@@ -11,7 +11,7 @@
 
 import type { DisplayInfo, InputEvent } from './display.ts';
 import { KEY_CODES } from './keys.ts';
-import { SCALE_STEPS, scaleOf, span, toPixels, type FromPage, type ScreenCursor, type ScreenInit, type ScreenWindow, type ShellMetrics, type ToPage, type ToPainterFromPage } from './screen.ts';
+import { SCALE_STEPS, scaleOf, span, toPixels, type FromPage, type ScreenCursor, type ScreenField, type ScreenInit, type ScreenWindow, type ShellMetrics, type ToPage, type ToPainterFromPage } from './screen.ts';
 import type { Shell, WindowOps } from './shell.ts';
 
 export interface ScreenOptions {
@@ -61,7 +61,14 @@ const STYLE = `
 :host { all: initial; display: block; position: relative; width: 100%; height: 100%; }
 .screen { position: absolute; inset: 0; overflow: hidden; background: #202020; outline: none; touch-action: none; user-select: none; -webkit-user-select: none; isolation: isolate; }
 .window, canvas { position: absolute; }
+.ime { position: absolute; z-index: -1; opacity: 0; pointer-events: none; padding: 0; border: 0; margin: 0; resize: none; overflow: hidden; white-space: pre; }
 `;
+
+/** A text field's purpose (zwp_text_input_v3.content_purpose) to the inputmode of a soft keyboard: digits, number, phone, url, email, pin. */
+const INPUT_MODES: Record<number, string> = { 2: 'numeric', 3: 'decimal', 4: 'tel', 5: 'url', 6: 'email', 9: 'numeric' };
+/** content_hint's bits the textarea follows: spellcheck, auto_capitalization, uppercase, titlecase, multiline; the purpose terminal. */
+const HINT = { spellcheck: 0x2, capitalize: 0x4, upper: 0x10, title: 0x20, multiline: 0x200 };
+const TERMINAL = 13;
 
 /** An error with its errno, as the display's (DisplayError, which this module does not load). */
 const failure = (errno: number, message: string): Error => Object.assign(new Error(message), { errno });
@@ -145,6 +152,11 @@ class PageScreen implements Screen {
   private readonly told = new Set<string>();
   /** The document's pointerlockchange and fullscreenchange are listened to (from a program's first want on). */
   private watching = false;
+  /**
+   * While a program has text input enabled (ToPage field): the textarea an input method composes in, at the program's
+   * cursor, and of a composition under way the part of the textarea's text before and after it (`base`, `tail`).
+   */
+  private ime: { ta: HTMLTextAreaElement; composing: boolean; base: number; tail: number } | null = null;
   private readonly off: (() => void)[] = [];
   private gone = false;
 
@@ -170,7 +182,7 @@ class PageScreen implements Screen {
     const { createShell, METRICS } = (await import(/* @vite-ignore */ new URL('shell.js', import.meta.url).href)) as typeof import('./shell.ts');
     this.metrics = METRICS;
     const ops: WindowOps = { update: (id, change) => this.call('update', id, change) as Promise<void>, close: (id) => this.call('close', id) as Promise<void> };
-    this.shell = createShell({ screen: this.root, root: this.shadow, focus: () => this.root.focus({ preventScroll: true }), ops });
+    this.shell = createShell({ screen: this.root, root: this.shadow, focus: () => this.keyTarget().focus({ preventScroll: true }), ops });
     this.shadow.adoptedStyleSheets = [...this.shadow.adoptedStyleSheets, this.shell.sheet];
   }
 
@@ -199,6 +211,7 @@ class PageScreen implements Screen {
       else if (ev.data.type === 'gpu') this.gpuCanvas(ev.data.surface);
       else if (ev.data.type === 'lock') this.want('pointer-lock', ev.data.on);
       else if (ev.data.type === 'fullscreen') this.want('fullscreen', ev.data.on);
+      else if (ev.data.type === 'field') this.field(ev.data.field);
     };
     this.output = this.measure();
     const init: ScreenInit = { page: this.page.port2, painter: painter.port2, ...this.output, visible: !document.hidden, shell: this.metrics, clipboard: this.clipboard };
@@ -254,9 +267,23 @@ class PageScreen implements Screen {
     this.off.push(() => this.root.removeEventListener(type, handler));
   }
 
+  /**
+   * Whether `node` is where the screen has the keyboard: its element, or the textarea of an input method in it (not
+   * the shell's buttons). A prototype in the three browsers: focus moving between the two fires blur and focusout on
+   * the one left, with the other as relatedTarget, in a page and in a frame alike.
+   */
+  private mine(node: EventTarget | null): boolean {
+    return node !== null && (node === this.root || node === this.ime?.ta);
+  }
+
   /** The screen has the keyboard (key events in it are its own, not those of the shell's buttons). */
   private focused(): boolean {
-    return this.shadow.activeElement === this.root;
+    return this.mine(this.shadow.activeElement);
+  }
+
+  /** What takes the keyboard in the screen: the input method's textarea while there is one, else the screen's element. */
+  private keyTarget(): HTMLElement {
+    return this.ime?.ta ?? this.root;
   }
 
   private listen(): void {
@@ -292,7 +319,7 @@ class PageScreen implements Screen {
         if (!ev.isPrimary) return;
         // Taken from the page: no text selection or dragging; focus is given by hand.
         ev.preventDefault();
-        root.focus({ preventScroll: true });
+        this.keyTarget().focus({ preventScroll: true });
         // A locked pointer cannot be captured (and needs no capture).
         if (!this.locked) root.setPointerCapture(ev.pointerId);
         this.gesture();
@@ -337,7 +364,9 @@ class PageScreen implements Screen {
     this.on(
       'keydown',
       (ev) => {
-        if (ev.target !== root || ev.isComposing || !Object.hasOwn(KEY_CODES, ev.code)) return;
+        // An input method's keys are its own: those of a composition, and the one that starts it (keyCode 229, before
+        // compositionstart, not isComposing yet); they bring preedit and text instead (field()). Not prevented.
+        if (!this.mine(ev.target) || ev.isComposing || ev.keyCode === 229 || !Object.hasOwn(KEY_CODES, ev.code)) return;
         // Repeats are the client's to make (wl_keyboard.repeat_info).
         if (ev.repeat || this.keys.has(ev.code)) return ev.preventDefault();
         this.keys.add(ev.code);
@@ -348,8 +377,9 @@ class PageScreen implements Screen {
         // has the pasted text as the selection when it sees the key.
         if (this.clipboard && pastes(ev)) {
           this.held.push(key);
-          // Editable for this key, so that every browser pastes (its paste is prevented: nothing goes in).
-          root.contentEditable = 'true';
+          // Editable for this key, so that every browser pastes (its paste is prevented: nothing goes in); the input
+          // method's textarea is.
+          if (ev.target === root) root.contentEditable = 'true';
           setTimeout(() => this.flushHeld());
           return;
         }
@@ -368,8 +398,9 @@ class PageScreen implements Screen {
       },
       false,
     );
-    // Focus gone (elsewhere on the page, another window): what is down would never come up.
-    this.on('blur', () => this.releaseAll());
+    // Focus gone (elsewhere on the page, another window): what is down would never come up. Not when it goes between
+    // the screen's element and the input method's textarea.
+    this.on('focusout', (ev) => this.mine(ev.target) && !this.mine(ev.relatedTarget) && this.releaseAll());
     if (!this.clipboard) return;
     // Firefox and WebKit fire paste at the document (the screen is not editable), Chromium at the screen.
     const onPaste = (ev: ClipboardEvent): void => {
@@ -517,6 +548,74 @@ class PageScreen implements Screen {
     if (this.told.has(`${what} ${name}`)) return;
     this.told.add(`${what} ${name}`);
     this.send({ type: 'refused', what, why: `${name}: ${message}`, blocked });
+  }
+
+  /**
+   * A program has text input enabled, its cursor rectangle at `f` (units; null: none has any more): a textarea there
+   * takes the keyboard while the screen has it, so that an input method composes in it and the browser puts its
+   * candidate window by the program's cursor; nothing of it shows (the program draws what is composed). Its composition
+   * goes to the program as preedit (each update) and text (at its end); text put in without one (an emoji panel,
+   * dictation) as text; keys go as before (keydown), prevented, so that nothing a key types comes twice. None, it goes:
+   * nothing listens or is sent.
+   */
+  private field(f: ScreenField | null): void {
+    let ime = this.ime;
+    if (!f) {
+      if (!ime) return;
+      this.ime = null;
+      if (this.shadow.activeElement === ime.ta) this.root.focus({ preventScroll: true });
+      ime.ta.remove();
+      return;
+    }
+    if (!ime) {
+      const ta = document.createElement('textarea');
+      ta.className = 'ime';
+      for (const [k, v] of Object.entries({ autocomplete: 'off', tabindex: '-1', 'aria-hidden': 'true' })) ta.setAttribute(k, v);
+      const had = this.focused();
+      ime = this.ime = { ta, composing: false, base: 0, tail: 0 };
+      this.listenField(ime);
+      this.root.append(ta);
+      if (had) ta.focus({ preventScroll: true });
+    }
+    const height = f.height || 16;
+    Object.assign(ime.ta.style, { left: `${f.x}px`, top: `${f.y}px`, width: `${Math.max(1, f.width)}px`, height: `${height}px`, fontSize: `${height}px`, lineHeight: `${height}px` });
+    const ta = ime.ta;
+    ta.inputMode = INPUT_MODES[f.purpose] ?? 'text';
+    ta.autocapitalize = f.hint & HINT.upper ? 'characters' : f.hint & HINT.title ? 'words' : f.hint & HINT.capitalize ? 'sentences' : 'off';
+    ta.spellcheck = (f.hint & HINT.spellcheck) !== 0;
+    ta.setAttribute('autocorrect', ta.spellcheck ? 'on' : 'off');
+    if (f.hint & HINT.multiline || f.purpose === TERMINAL) ta.enterKeyHint = 'enter';
+    else ta.removeAttribute('enterkeyhint');
+  }
+
+  /**
+   * The textarea's composition and text, to the display. A composition is read from the textarea at each of its input
+   * events (after the update: the text and the selection in it); its end commits its data. Text arrives once: Firefox
+   * fires one more input after compositionend (insertCompositionText, not composing), which is no new text.
+   */
+  private listenField(ime: { ta: HTMLTextAreaElement; composing: boolean; base: number; tail: number }): void {
+    const ta = ime.ta;
+    ta.addEventListener('compositionstart', () => {
+      ime.composing = true;
+      ime.base = ta.selectionStart;
+      ime.tail = ta.value.length - ta.selectionEnd;
+    });
+    ta.addEventListener('input', (ev) => {
+      const e = ev as globalThis.InputEvent;
+      if (ime.composing && (e.isComposing || e.inputType === 'insertCompositionText')) {
+        const text = ta.value.slice(ime.base, ta.value.length - ime.tail);
+        const at = (i: number): number => Math.min(Math.max(i - ime.base, 0), text.length);
+        this.input([{ type: 'preedit', text, cursor: at(ta.selectionStart), cursorEnd: at(ta.selectionEnd) }]);
+      } else if (!ime.composing && e.inputType === 'insertText' && e.data) {
+        this.input([{ type: 'text', text: e.data }]);
+        ta.value = '';
+      }
+    });
+    ta.addEventListener('compositionend', (ev) => {
+      ime.composing = false;
+      this.input([{ type: 'text', text: ev.data ?? '' }]);
+      ta.value = '';
+    });
   }
 
   private flushHeld(): void {

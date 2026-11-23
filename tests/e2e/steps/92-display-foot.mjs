@@ -163,13 +163,14 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
     return { w, t0 };
   };
   /**
-   * A click at `x`, `y`, then until the screen's element has the focus: in a frame on another origin, Chromium moves the
-   * keyboard there a little after the click (keys pressed at once went to the page, and a command lost its first letter).
+   * A click at `x`, `y`, then until the screen has the focus (its element, or the input method's textarea in it, foot
+   * having text input enabled): in a frame on another origin, Chromium moves the keyboard there a little after the
+   * click (keys pressed at once went to the page, and a command lost its first letter).
    */
   const clickToScreen = async (p, x, y) => {
     await clickIn(p, x, y);
     const doc = p.frames().find((f) => f.url().startsWith(frameUrl)) ?? p.mainFrame();
-    await doc.waitForFunction(() => document.hasFocus() && [...document.querySelectorAll('div')].find((d) => d.shadowRoot)?.shadowRoot.activeElement?.classList.contains('screen'), null, { timeout: 10000 });
+    await doc.waitForFunction(() => document.hasFocus() && [...document.querySelectorAll('div')].find((d) => d.shadowRoot)?.shadowRoot.activeElement?.closest('.screen'), null, { timeout: 10000 });
   };
   /** A click in the window's grid, away from text: it has the keyboard. */
   const focus = (p, w) => clickToScreen(p, w.x + w.width - 20, w.y + w.height - 20);
