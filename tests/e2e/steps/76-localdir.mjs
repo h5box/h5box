@@ -428,11 +428,20 @@ export default async function ({ page, step, assert, root, url, browserName, req
           await ok(q, 'mkdir -p /root/.npm && tar -xf /tmp/npm-cache.tar -C /root/.npm && rm /tmp/npm-cache.tar');
           await mountKept(q, name, contents);
           const ci = await ok(q, `cd /mnt/kept && npm ci --offline --ignore-scripts --no-audit --no-fund --loglevel=error >/dev/null && ${COUNT}`);
-          const synced = await q.evaluate(async () => {
-            const t0 = performance.now();
-            await window.h5box.sync();
-            return { ms: Math.round(performance.now() - t0), status: await window.h5box.volumeStatus('/mnt/kept') };
-          });
+          // A renderer of the page's that ends (the frame's, which the browser may end: docs/architecture.md, 浏览器差异
+          // 18) is told apart from one that only stops answering: when, from sync() on.
+          const t0 = Date.now();
+          let ended = null;
+          q.once('crash', () => (ended = Date.now() - t0));
+          const synced = await q
+            .evaluate(async () => {
+              const t0 = performance.now();
+              await window.h5box.sync();
+              return { ms: Math.round(performance.now() - t0), status: await window.h5box.volumeStatus('/mnt/kept') };
+            })
+            .catch((err) => {
+              throw ended === null ? err : new Error(`${err.message} (a renderer of the page ended ${ended} ms after sync() began)`);
+            });
           assert.deepEqual([synced.status.pending, synced.status.error], [false, null]);
           // The page goes; a new one mounts the directory again with the same volume. Playwright's Firefox never gets
           // through reloading a page whose box is in a frame on another origin (docs/testing.md): there the page is
