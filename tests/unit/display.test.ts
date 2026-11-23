@@ -3136,8 +3136,11 @@ describe('display: the clipboard with types (images)', () => {
 class DropHost extends FakeHost {
   readonly mounted = new Map<string, { path: string; blob: Blob | null }[]>();
   readonly busy = new Set<string>();
+  /** Set: a mount waits for it. */
+  hold: Promise<void> | null = null;
   async mountFiles(path: string, files: { path: string; blob: Blob | null }[]): Promise<void> {
     assert.ok(!this.mounted.has(path), `${path} mounted twice`);
+    await this.hold;
     this.mounted.set(path, files);
   }
   async unmountFiles(path: string): Promise<boolean> {
@@ -3361,6 +3364,31 @@ describe('display: drags into the box (wl_data_device enter, motion, leave, drop
       p.close();
       display.detach();
     }
+  });
+
+  it('a client that destroys its offer while its files go into the box gets no drop; the next drag enters it afresh', async () => {
+    const { host, display } = startDrops();
+    const a = await dropClient(host, display, 1);
+    let release = (): void => {};
+    host.hold = new Promise((r) => (release = r));
+    const done = display.input([{ type: 'drop', x: 10, y: 8, files: [{ path: 'f', blob: new Blob(['x']) }] }]);
+    await until(() => (a.heard(), a.all.some((l) => l.startsWith('enter'))), 'enter');
+    a.c.request(a.offer(), 'accept', [0, URIS]);
+    a.c.request(a.offer(), 'set_actions', [1, 1]);
+    await until(() => host.hold !== null && (a.heard(), a.all.includes('action 1')), 'taken');
+    await new Promise((r) => setTimeout(r, 10));
+    a.c.request(a.offer(), 'destroy');
+    await tick();
+    release();
+    await done;
+    host.hold = null;
+    await until(() => (a.heard(), a.all.includes('leave')), 'leave');
+    assert.ok(!a.all.includes('drop'), 'no drop');
+    const from = a.all.length;
+    const next = display.input([{ type: 'drop', x: 11, y: 8, text: 't' }]);
+    await until(() => (a.heard(), a.all.slice(from).some((l) => l.startsWith('enter 11 8'))), 'a new enter, not motion on the old offer');
+    a.c.request(a.offer(), 'accept', [0, null]);
+    await next;
   });
 
   it(`keeps the last ${16} drops' files: an older one goes once it is not in use`, async () => {

@@ -197,8 +197,11 @@ export class Drags {
         }
         uris = uriList(dir, data.files);
       }
-      // The client may have gone, or destroyed the offer, meanwhile.
-      if (this.target !== t || !t.offer || t.offer.destroyed || !t.device || t.device.destroyed) return false;
+      // The client may have gone, or destroyed the offer, meanwhile: the drag is over for it all the same.
+      if (this.target !== t || !t.offer || t.offer.destroyed || !t.device || t.device.destroyed) {
+        if (this.target === t) this.away();
+        return false;
+      }
       t.dropped = { uris: new TextEncoder().encode(uris), text: new TextEncoder().encode(data.text ?? '') };
       t.device.post('drop');
       // The offer stays the client's (receive, finish) until it destroys it; the drag is over.
