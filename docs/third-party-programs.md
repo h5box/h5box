@@ -412,6 +412,10 @@ gles3-check 的 vertex-arrays 改了判定（[gui.md](gui.md)“二期第 2 步�
 - 预处理同上表（只加信号检查，273 个循环）。产物是在 66c0061 之前、从与它相同的 `tools/toolchain` 编出的。没有新的第三方部件、许可文件与
   NOTICE 句子。
 
+回归默认的程序包是把上面两块合起来的 `w10/apps-g14b.tgz`（111,680,257 字节，sha256
+`17425c8d48d72567663572e64425fbf2381d57c47dc190575adb407a0c43b971`）：= `apps-g14.tgz` 只把 `gles3-check.wasm` 换成 `apps-flk2.tgz` 里的那一份
+（93 个文件，别的 92 个逐字节相同，逐个核对过）。
+
 ## 出附件：`tools/release/`
 
 ```sh
