@@ -429,6 +429,9 @@ mkrootfs 让它们随同名的程序进镜像（[images.md](images.md)“桌面�
 - foot 的图标是署名—相同方式共享的许可：原样随程序包与镜像分发可以，要署名并指明许可；改它（缩放出新的尺寸、换色）的成品要用同样的许可。
   不入库、不进页面脚本（页面只把盒里的图当 `<img>` 显示）。foot 的另两个条目（`foot-server.desktop`、`footclient.desktop`）不带。
 - 许可文件：foot 的 `LICENSE` 已在 `build-foot.sh` 的 `licenses/`；CC BY-SA 4.0 的全文发版时放进附件的许可目录（`https://creativecommons.org/licenses/by-sa/4.0/legalcode`）。
+- 出附件（`tools/release/`）：`stage.sh` 照搬程序包的全部文件，`check.sh` 要 `apps/` 的每个文件在 `THIRD-PARTY.md` 的“文件”表里有一行、每个组件有
+  `LICENSES/` 的目录：发版时 `THIRD-PARTY.md.in` 要加这 21 个文件的行（foot 的三个归 foot，图标的组件另起一行、许可 CC-BY-SA-4.0；示例的 18 个归 h5box），
+  `LICENSES/` 加 CC BY-SA 4.0 的目录。
 - NOTICE 要加的英文句子（发版时由维护者加，接在 foot 那一段后）：“foot.desktop is foot 1.28.0's desktop entry (MIT licence). foot.svg and foot.png are foot's
   icon from the same release (icons/hicolor), by Lennard Hofmann, licensed under the Creative Commons Attribution-ShareAlike 4.0 International licence
   (https://creativecommons.org/licenses/by-sa/4.0/), as the SVG's metadata states; they are distributed unmodified.”

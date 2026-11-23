@@ -10,7 +10,7 @@
   桌面上放什么由盒里的 `~/Desktop` 决定（往里放 `.desktop` 就多一个图标，删掉就少一个），同普通的 Linux 桌面。
 - **嵌入方**：`attach(el, { desktop: true })` 打开桌面模式（默认关）；挑启动器里的程序与次序、换文字、换肤、给启动的程序加环境变量，都是
   选项（见“选项与样式”）。不用页面也能用：`box.display.apps()`、`icon()`、`launch()`、`onApps()` 在页面、frame、Node 三处一样。
-- **agent**：同样的四个方法（另一条线把它们接进 agent 的工具）：`apps()` 看有哪些程序，`launch()` 起一个、拿到进程号，`windows()` 里窗口的
+- **agent**：同样的四个方法（下一步把它们接进 agent 的工具）：`apps()` 看有哪些程序，`launch()` 起一个、拿到进程号，`windows()` 里窗口的
   `app` 说它属于哪个程序。
 
 ```ts
@@ -31,7 +31,7 @@ await box.display.attach(el, { desktop: { lang: 'zh-CN' } });          // 桌面
 | `apps({ lang? }): Promise<AppInfo[]>` | 程序：applications 目录里的条目（按 desktop file ID，先后见下）与 `~/Desktop` 里的启动器（`desktop: true`，`id` 是它在盒里的路径）。`lang` 是 BCP 47（`zh-CN`）或 POSIX（`zh_CN.UTF-8`），名字、通用名、说明取那种语言的（`Name[zh_CN]`），没有就取原样的；不给 `lang` 就是原样的。没 `enable()` 是 `ENODEV`，`lang` 不是字符串 `EINVAL` |
 | `icon(名字或 id, { size? }): Promise<AppIcon \| null>` | 图标的图：主题里的名字、绝对路径、或程序的 id（取它的 `Icon`）。`size` 是要的像素（CSS 像素乘 `devicePixelRatio`，默认 48，1–1024 的整数，别的 `EINVAL`）。回 `{ type: 'image/png' \| 'image/svg+xml', data, width }`（SVG 的 `width` 是 null）；找不到、不是 PNG 或 SVG、过上限是 null |
 | `launch(id, { files?, uris?, env? }): Promise<number>` | 照 `Exec` 起程序，**不经 shell**；`Terminal=true` 的在 foot 里起；起来了回进程号（窗口什么时候出来看 `windows()`/`onWindows()`）。没有这个程序、程序文件或 `Path` 的目录 `ENOENT`；`Terminal=true` 而盒里没有 foot 也是 `ENOENT`（消息说明）；`Type=Link` 是 `EOPNOTSUPP`（打开链接等网页窗口）；`files`、`uris` 与字段码对不上、参数不对 `EINVAL` |
-| `onApps(listener, { lang? }): () => void` | 程序有变化（条目或启动器增、删、改，挂载变了）时，以 `apps({ lang })` 的样子调 `listener`；一阵变化静下来 100 ms 后合成一次说，订阅时不先调。返回的函数停止 |
+| `onApps(listener, { lang? }): () => void` | 程序有变化（条目或启动器增、删、改，挂载变了）时，以 `apps({ lang })` 的样子调 `listener`；一阵变化静下来 100 ms 后合成一次说（一直不停时，从第一个变化起至多等 1 秒），订阅时不先调。返回的函数停止 |
 
 类型从 `h5box` 与 `h5box/node` 导出：`AppInfo`、`AppIcon`、`AppsOptions`、`IconOptions`、`LaunchOptions`；`DesktopOptions`、`DesktopStrings` 只从 `h5box`。
 `WindowInfo` 多一个可选的 `app`（见“窗口与程序”）。精简 box 的这四个方法与别的显示方法一样 `EOPNOTSUPP`。
@@ -109,7 +109,7 @@ interface LaunchOptions { files?: string[]; uris?: string[]; env?: Record<string
 `launch()`、桌面模式）之后窗口才带 `app`：没人用时一个文件也不读，`windows()` 与以前逐字段相同。
 
 **变化**：有人听（`onApps()`、桌面模式的页面）时，内核用 inotify 看各 applications 目录（与读到的子目录）、`~/Desktop`，不在的看它最近的上级
-（`mkdir -p` 建出来也知道），另看挂载表（家目录挂上卷、tmpfs）；变了等 100 ms 静下来重读一遍，内容真变了才说（`onApps()` 一次、页面一条消息）。
+（`mkdir -p` 建出来也知道），另看挂载表（家目录挂上卷、tmpfs）；变了等它静下来 100 ms（一直不停时至多等 1 秒）重读一遍，内容真变了才说（`onApps()` 一次、页面一条消息）。
 没人听时不看，`apps()` 每次重读。没看见的：符号链接指向的文件改了（它所在的 applications 目录本来就在看的除外）、目录挂载（本地目录、OPFS）在盒外的
 改动（下一次重读时才有）。
 
@@ -139,7 +139,7 @@ interface LaunchOptions { files?: string[]; uris?: string[]; env?: Record<string
   名字），图标都是同一个通用的 SVG（`app.svg`，本项目的许可）；`node tools/toolchain/desktop.mjs <程序目录>` 给目录里有的程序放上。`sdl3-demo` 的
   `StartupWMClass` 是它的 app_id `org.h5box.sdl3-demo`。
 - **运行时**：往盒里的 `~/.local/share/applications`（只给这个家目录）或 `/usr/share/applications` 写 `.desktop`，往 `~/Desktop` 放启动器；图标放
-  `~/.local/share/icons/hicolor/…`。在听的人（桌面）100 ms 后就看到。
+  `~/.local/share/icons/hicolor/…`。在听的人（桌面）约 100 ms 后就看到。
 
 ## 外壳的桌面模式
 
@@ -244,7 +244,7 @@ interface DesktopOptions {          // 经 postMessage 进 frame：只能是数�
 桌面出现不靠盒里起进程：列出与图标都是内核一侧读文件。双击到窗口的时间几乎都是 foot 自己起动（同 display.md“foot 的用时”）。
 
 **关着时逐像素相同**：同一个嵌入页、同样的两个窗口（先后映射），b249512 的 `dist/` 与这一版的各截一张整页的图，Chromium 153 页面 DPR 1、DPR 2、
-跨源 frame 三种都逐字节相同（本机，一次性的核对；浏览器步骤另核对关着时不载入 `desktop.js`、面板的标签与高度同以前）。
+跨源 frame 三种都逐字节相同（本机三轮，一次性的核对，脚本不入库；两个窗口同时起时映射的先后不定，截图本来就会不同，所以让它们先后映射；浏览器步骤另核对关着时不载入 `desktop.js`、面板的标签与高度同以前）。
 
 ## 测试
 
@@ -252,7 +252,7 @@ interface DesktopOptions {          // 经 postMessage 进 frame：只能是数�
   `%F`/`%i` 不单独；字段码的展开（文件、地址、`file://` 互转与编码、`%i %c %k %%`、过时的码、三种 `EINVAL`）；登记（先后与 ID、子目录、Link、桌面的
   启动器、Hidden 盖住同 ID、TryExec、OnlyShowIn/NotShowIn、NoDisplay、SingleMainWindow、读不成的条目与日志、上限）；`/etc/skel` 只给新家目录、删掉的
   不回来、链接失效的不出；图标（大小正好、SVG、最近的 PNG、`@2`、`~/.local` 靠前、pixmaps、路径、id、假 PNG、过大、坏参数）；启动（PATH、Path、
-  家目录、环境、Terminal 进 foot、没有 foot、各种错）；等窗口（进程号、app_id、按 StartupWMClass、退出算失败）；看目录（订阅不说、变化合并、
+  家目录、环境、Terminal 进 foot、没有 foot、各种错）；等窗口（进程号、app_id、按 StartupWMClass、退出算失败）；看目录（订阅不说、变化合并（静下来 100 ms、一直不停时至多 1 秒）、
   没变不说、重新看、停了不看）。
 - 集成 `tests/integration/desktop.test.ts`（Node）：演示镜像里 `enable()` 之前 `ENODEV`，列出与本地化，程序包的条目与 `/etc/skel` 的启动器，SVG 图标；
   `launch()` 的窗口带 `app`，别处起的按 `StartupWMClass`、对不上的没有 `app`；没出窗口就退出的日志（退出码与标准错误）；Terminal=true 没有 foot、
@@ -272,14 +272,14 @@ interface DesktopOptions {          // 经 postMessage 进 frame：只能是数�
    网页窗口里打开。
 3. **用网页窗口做的文件管理与看图**：`~/Desktop` 里的普通文件与文件夹上桌面（这一步只认 `.desktop`）、双击按 `MimeType` 选程序打开、拖动排列与记住位置。
 4. **第一批盒里的图形程序**：编辑器、看图、浏览文件等真正的程序（GTK、Qt 不在盒里）带它们自己的条目。
-5. **给 agent 的工具**（另一条线）：把 `apps()`、`launch()`、`windows()` 等接进 agent 的工具，输入的来源与仲裁，页面上“agent 在操作”的提示。
+5. **给 agent 的工具**（单独的一步）：把 `apps()`、`launch()`、`windows()` 等接进 agent 的工具，输入的来源与仲裁，页面上“agent 在操作”的提示。
 
 以后可加的：启动器的搜索（`Keywords`）与分类、右键菜单与 `Actions`、桌面图标拖动与位置、通知区、多桌面、触摸与手机布局、别的图标主题与 `index.theme`、
 `Terminal=true` 用别的终端、DPR 变了重新取图标（现在接上时按当时的取）。
 
 ## 要用户定的
 
-- 演示页：仓库里的演示页没有屏幕，这一步没加入口（第 5 项不适用）；要不要在演示页加一个“桌面”（带屏幕与桌面模式）的入口，加的话放哪些程序。
+- 演示页：仓库里的演示页没有屏幕，这一步没加入口；要不要在演示页加一个“桌面”（带屏幕与桌面模式）的入口，加的话放哪些程序。
 - 默认图标的来源用 `/etc/skel/Desktop`（新家目录复制一次）；删掉整个 `~/Desktop` 会恢复默认，是否要改成只复制一次（记在家目录里）。
 - foot 的图标：它的 SVG 里写的许可是 CC BY-SA 4.0（作者 Lennard Hofmann，图形来自 freesvg.org），不是 foot 的 MIT；只随程序包分发、不入库，发版时
   NOTICE 与程序包的清单要写明（见 [third-party-programs.md](third-party-programs.md)）。是否接受，或换成自己画的。
