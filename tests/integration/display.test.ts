@@ -456,6 +456,30 @@ describe('display', { skip: ready ? false : 'needs python3 and its library in de
     console.log(`  sdl3-demo: first frame ${firstFrame} ms after start`);
   });
 
+  it('libwayland-client with a text input (--text-input): enter, preedit, commit with a surrogate pair, done; its cursor sent again after the done', { skip: hasApp('wl-client') && readFileSync(join(APPS_DIR, 'wl-client.wasm')).includes('--text-input') ? false : 'needs the wl-client of apps-g10 (--text-input)' }, async () => {
+    const c = await program(box, '/usr/bin/wl-client', ['ime', 'org.example.ime', '120', '80', '808080', '--text-input']);
+    await c.until(/^ti enter$/m);
+    // It enabled its text input at enter (its first commit).
+    for (let i = 0; i < 100; i++) {
+      try {
+        await box.display.input([{ type: 'preedit', text: 'pin', cursor: 1, cursorEnd: 3 }]);
+        break;
+      } catch {
+        await new Promise((r) => setTimeout(r, 30));
+      }
+    }
+    await box.display.input([{ type: 'text', text: '拼音😀' }]);
+    await c.until(/^commit "拼音😀"\ndone 1$/m);
+    assert.match(c.out, /^preedit "pin" 1 3\ndone 1\n/m);
+    // Three characters on, it sends its cursor again: the next done counts that commit.
+    await new Promise((r) => setTimeout(r, 50));
+    await box.display.input([{ type: 'text', text: 'x' }]);
+    await c.until(/^commit "x"\ndone 2$/m);
+    await box.display.close((await box.display.windows()).find((w) => w.pid === c.pid)!.id);
+    assert.equal(await c.exit, 0);
+    await gone(c.pid);
+  });
+
   it('an SDL3 program enables text input (SDL_StartTextInput: zwp_text_input_v3): text an input method commits is its text', { skip: hasApp('sdl3-demo') ? false : 'needs sdl3-demo in demo/apps' }, async () => {
     const c = await program(box, '/usr/bin/sdl3-demo', ['160', '120', 'ff8000']);
     await c.until(/^presented 160 120$/m);

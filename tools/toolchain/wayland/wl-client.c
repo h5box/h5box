@@ -3,7 +3,7 @@
  * Python client of tests/integration/display-cases.ts does, through the library:
  *
  *   wl-client TITLE APP_ID WIDTH HEIGHT RRGGBB [--frames N] [--bad] [--scale N] [--resize] [--maximize]
- *             [--copy TEXT] [--paste]
+ *             [--copy TEXT] [--paste] [--text-input]
  *
  * Connects to $XDG_RUNTIME_DIR/$WAYLAND_DISPLAY, makes a toplevel window whose wl_shm buffer (a memfd it maps)
  * holds four quadrants: red, green, blue and RRGGBB; answers configures, and prints what it is sent, a line each,
@@ -19,7 +19,10 @@
  * prints "drawn W H". --maximize: once mapped, asks to be maximized (xdg_toplevel.set_maximized). --copy TEXT: once
  * it has the keyboard, sets the selection (wl_data_device) to a source of text/plain;charset=utf-8 that writes TEXT
  * ("sent TYPE"; "cancelled" once replaced). --paste: reads each selection it is offered as that type and prints
- * "paste TEXT", or "selection none".
+ * "paste TEXT", or "selection none". --text-input: a text input (zwp_text_input_v3), enabled at each enter with the
+ * content type terminal and a cursor rectangle of 2 × 18 at (X, 20), X 10 at first and 10 more for each character
+ * committed (sent again after the done that answers its commit): "ti enter", "ti leave", "preedit TEXT BEGIN END"
+ * (TEXT in double quotes), "commit TEXT", "done SERIAL".
  *
  * Built with the Wayland client stack (tools/toolchain/build-wayland.sh); h5box's, Apache-2.0 OR MIT.
  */
@@ -35,6 +38,7 @@
 #include <unistd.h>
 #include <wayland-client.h>
 
+#include "text-input-unstable-v3-client-protocol.h"
 #include "xdg-shell-client-protocol.h"
 
 static struct wl_compositor *compositor;
@@ -55,6 +59,7 @@ static uint32_t rgb;
 static int asked_width, asked_height, drawn_width, drawn_height;
 static const char *copy_text;
 static int paste;
+static struct zwp_text_input_manager_v3 *text_input_manager;
 
 static void fail(const char *what) {
   fprintf(stderr, "wl-client: %s: %s\n", what, strerror(errno));
@@ -81,6 +86,8 @@ static void registry_global(void *data, struct wl_registry *registry, uint32_t n
     wm_base = wl_registry_bind(registry, name, &xdg_wm_base_interface, 1);
   else if (strcmp(interface, wl_data_device_manager_interface.name) == 0)
     data_manager = wl_registry_bind(registry, name, &wl_data_device_manager_interface, up_to(version, 3));
+  else if (strcmp(interface, zwp_text_input_manager_v3_interface.name) == 0)
+    text_input_manager = wl_registry_bind(registry, name, &zwp_text_input_manager_v3_interface, 1);
 }
 
 static void registry_global_remove(void *data, struct wl_registry *registry, uint32_t name) {}
@@ -358,6 +365,58 @@ static void keyboard_repeat_info(void *data, struct wl_keyboard *k, int32_t rate
 static const struct wl_keyboard_listener keyboard_listener = {keyboard_keymap, keyboard_enter,     keyboard_leave,
                                                               keyboard_key,    keyboard_modifiers, keyboard_repeat_info};
 
+/* --- text input ----------------------------------------------------------------------------------------------- */
+
+/* The cursor's x as last sent and as it is now; the commits made (what a done's serial counts). */
+static int32_t ti_sent = -1, ti_x = 10;
+static uint32_t ti_commits;
+
+static void ti_commit(struct zwp_text_input_v3 *ti) {
+  zwp_text_input_v3_set_cursor_rectangle(ti, ti_x, 20, 2, 18);
+  zwp_text_input_v3_commit(ti);
+  ti_sent = ti_x;
+  ti_commits++;
+}
+
+static void ti_enter(void *data, struct zwp_text_input_v3 *ti, struct wl_surface *s) {
+  printf("ti enter\n");
+  zwp_text_input_v3_enable(ti);
+  zwp_text_input_v3_set_content_type(ti, ZWP_TEXT_INPUT_V3_CONTENT_HINT_NONE, ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_TERMINAL);
+  ti_commit(ti);
+}
+
+static void ti_leave(void *data, struct zwp_text_input_v3 *ti, struct wl_surface *s) {
+  printf("ti leave\n");
+}
+
+static void ti_preedit(void *data, struct zwp_text_input_v3 *ti, const char *text, int32_t begin, int32_t end) {
+  printf("preedit \"%s\" %d %d\n", text ? text : "", begin, end);
+}
+
+/* The characters of UTF-8 `text` (its bytes that do not continue one). */
+static int32_t characters(const char *text) {
+  int32_t n = 0;
+  for (; *text; text++) n += (*text & 0xc0) != 0x80;
+  return n;
+}
+
+static void ti_commit_string(void *data, struct zwp_text_input_v3 *ti, const char *text) {
+  printf("commit \"%s\"\n", text ? text : "");
+  if (text) ti_x += 10 * characters(text);
+}
+
+static void ti_delete(void *data, struct zwp_text_input_v3 *ti, uint32_t before, uint32_t after) {
+  printf("delete %u %u\n", before, after);
+}
+
+static void ti_done(void *data, struct zwp_text_input_v3 *ti, uint32_t serial) {
+  printf("done %u\n", serial);
+  if (serial == ti_commits && ti_x != ti_sent) ti_commit(ti);
+}
+
+static const struct zwp_text_input_v3_listener text_input_listener = {ti_enter, ti_leave, ti_preedit, ti_commit_string,
+                                                                      ti_delete, ti_done};
+
 /* --- frames ----------------------------------------------------------------------------------------------------- */
 
 static int frame_done;
@@ -393,14 +452,14 @@ static void dispatch(struct wl_display *display) {
 int main(int argc, char **argv) {
   if (argc < 6) {
     fprintf(stderr, "usage: wl-client TITLE APP_ID WIDTH HEIGHT RRGGBB [--frames N] [--bad] [--scale N] [--resize] [--maximize]"
-                    " [--copy TEXT] [--paste]\n");
+                    " [--copy TEXT] [--paste] [--text-input]\n");
     return 2;
   }
   setvbuf(stdout, NULL, _IOLBF, 0);
   const char *title = argv[1], *app_id = argv[2];
   int width = atoi(argv[3]), height = atoi(argv[4]);
   rgb = strtoul(argv[5], NULL, 16);
-  int frames = 0, bad = 0, maximize = 0;
+  int frames = 0, bad = 0, maximize = 0, text_input = 0;
   for (int i = 6; i < argc; i++) {
     if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc) frames = atoi(argv[++i]);
     else if (strcmp(argv[i], "--scale") == 0 && i + 1 < argc) scale = atoi(argv[++i]);
@@ -409,6 +468,7 @@ int main(int argc, char **argv) {
     else if (strcmp(argv[i], "--resize") == 0) resize = 1;
     else if (strcmp(argv[i], "--maximize") == 0) maximize = 1;
     else if (strcmp(argv[i], "--paste") == 0) paste = 1;
+    else if (strcmp(argv[i], "--text-input") == 0) text_input = 1;
   }
 
   display = wl_display_connect(NULL);
@@ -427,6 +487,9 @@ int main(int argc, char **argv) {
     data_device = wl_data_device_manager_get_data_device(data_manager, seat);
     wl_data_device_add_listener(data_device, &device_listener, NULL);
   }
+  if (text_input && text_input_manager)
+    zwp_text_input_v3_add_listener(zwp_text_input_manager_v3_get_text_input(text_input_manager, seat), &text_input_listener,
+                                   NULL);
 
   surface = wl_compositor_create_surface(compositor);
   wl_surface_add_listener(surface, &surface_listener, NULL);

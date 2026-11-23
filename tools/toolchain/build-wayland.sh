@@ -24,8 +24,8 @@
 #
 # wayland-scanner, from the same Wayland release, is built for the build
 # machine and turns protocol descriptions into C: Wayland's own (in the
-# library), SDL's (it carries its own), and xdg-shell of wayland-protocols 1.45
-# (MIT) for wl-client. libxkbcommon needs a newer Meson than the image's
+# library), SDL's (it carries its own), and xdg-shell and text-input-unstable-v3 of
+# wayland-protocols 1.45 for wl-client. libxkbcommon needs a newer Meson than the image's
 # (1.3.2): Meson 1.12.1 (Apache-2.0) runs from its release archive, for the
 # whole script.
 #
@@ -174,9 +174,12 @@ unpack "wayland-protocols-$protocols_version.tar.xz" wayland-protocols
 xdg="$build/wayland-protocols/stable/xdg-shell/xdg-shell.xml"
 step wl-client wayland-scanner client-header "$xdg" "$build/xdg-shell-client-protocol.h"
 step wl-client wayland-scanner private-code "$xdg" "$build/xdg-shell-protocol.c"
+ti="$build/wayland-protocols/unstable/text-input/text-input-unstable-v3.xml"
+step wl-client wayland-scanner client-header "$ti" "$build/text-input-unstable-v3-client-protocol.h"
+step wl-client wayland-scanner private-code "$ti" "$build/text-input-unstable-v3-protocol.c"
 # shellcheck disable=SC2046 # pkg-config's flags are words
 step wl-client wali-cc -O2 -I"$build" -o "$out/wl-client.wasm" "$here/wayland/wl-client.c" "$build/xdg-shell-protocol.c" \
-  $($host pkg-config --cflags --libs wayland-client)
+  "$build/text-input-unstable-v3-protocol.c" $($host pkg-config --cflags --libs wayland-client)
 # shellcheck disable=SC2046
 step sdl3-demo wali-cc -O2 -o "$out/sdl3-demo.wasm" "$here/wayland/sdl3-demo.c" $($host pkg-config --cflags --libs --static sdl3)
 
