@@ -396,6 +396,18 @@ describe('lite box: what it has not', () => {
     assert.equal(box.portalUrl, null);
   });
 
+  it('persistStorage(): asks where its storage is (its frame, through the link; else this page), as a full box does', async () => {
+    const { link } = heldLink();
+    const asked: string[] = [];
+    link.persist = async () => (asked.push('persist'), false);
+    assert.equal(await new LiteBox(link, { reason: REASON, commands: [] }).persistStorage(), false);
+    assert.deepEqual(asked, ['persist']);
+    // This page's, where there is no navigator.storage (Node here; a page that is not a secure context): a rejection, not a throw.
+    const { link: own } = heldLink();
+    const asking = new LiteBox(own, { reason: REASON, commands: [] }).persistStorage();
+    await assert.rejects(asking, { code: 'EOPNOTSUPP', message: /no navigator\.storage/ });
+  });
+
   it('names the boot options it does not honor', () => {
     assert.deepEqual(ignoredOptions({}), []);
     assert.deepEqual(ignoredOptions({ fallback: 'lite', hostname: 'x', commands: {}, limits: { fsBytes: 1 }, jsExecutables: false }), []);

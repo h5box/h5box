@@ -35,6 +35,12 @@ export interface FrameBoot {
   fallback?: 'lite';
 }
 
+/** The frame's first message; `persist`: it takes persist requests (a frame.js older than h5box.js does not say so). */
+export interface FrameHello {
+  type: typeof FRAME_HELLO;
+  persist?: true;
+}
+
 export interface FrameStart {
   type: typeof FRAME_HELLO;
   boot: FrameBoot;
@@ -54,7 +60,9 @@ export type FrameRequest =
   /** Are you there? The frame's main thread answers at once, whatever its kernel does (api/frame.ts watchFrame). */
   | { type: 'ping' }
   /** box.display.attach(), detach(): the frame shows the display in its own document, or stops (docs/display.md). */
-  | { type: 'display'; id: number; op: 'attach' | 'detach'; options?: ScreenOptions };
+  | { type: 'display'; id: number; op: 'attach' | 'detach'; options?: ScreenOptions }
+  /** box.persistStorage(): navigator.storage.persist() in the frame's document, whose origin keeps the box's storage. */
+  | { type: 'persist'; id: number };
 
 export type FrameReply =
   /**
@@ -70,7 +78,9 @@ export type FrameReply =
   | { type: 'failed'; message: string }
   | { type: 'pong' }
   /** How a display request went: the output once attached, or the error. */
-  | { type: 'display'; id: number; info?: DisplayInfo; error?: string; errno?: number };
+  | { type: 'display'; id: number; info?: DisplayInfo; error?: string; errno?: number }
+  /** The browser's answer to a persist request, or its error. */
+  | { type: 'persisted'; id: number; persisted?: boolean; error?: string; errno?: number };
 
 /**
  * A URL as a CSP source expression: http(s) and ws(s) only, without query

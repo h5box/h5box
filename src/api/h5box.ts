@@ -9,6 +9,7 @@ import type { ExportInfo, ExportOptions, RestoreInfo, RestoreOptions, SnapshotIn
 import type { LazyFileSpec, MountInfo, MountSource, PortService, ProcessInfo, ServiceEvent, SpawnRequest } from '../kernel/service.ts';
 import type { BoxUsage, GroupLimits, LimitEvent, LimitHit } from '../kernel/limits.ts';
 import { H5BoxError, isH5BoxError, type KernelLink } from './link.ts';
+import { persistHere } from './link.ts';
 import { BoxAudit } from './audit.ts';
 import { BoxDisplay, type ScreenHost } from './display.ts';
 // --- host commands (begin) ---
@@ -1160,6 +1161,17 @@ export class H5Box {
    */
   sync(): Promise<void> {
     return this.link.call('sync');
+  }
+
+  /**
+   * Asks the browser to keep the storage of the box's origin when space runs short: navigator.storage.persist() in
+   * the document whose origin it is (this page, or with BootOptions.frame the frame's), for the image cache and OPFS
+   * mounts. Resolves with the browser's answer: Firefox asks the user first, Chromium and Safari decide by themselves.
+   * Volumes are where their store is (indexedDbVolumeStore: this page's origin, which this page asks for itself).
+   * Under Node, true: nothing evicts the host's files. EOPNOTSUPP where the document has no navigator.storage.
+   */
+  persistStorage(): Promise<boolean> {
+    return this.link.persist ? this.link.persist() : persistHere();
   }
 
   // --- portals -----------------------------------------------------------------------------

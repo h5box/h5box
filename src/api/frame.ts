@@ -9,7 +9,7 @@
 // carry no more than success or an error message, and this page derives
 // portal URLs itself.
 
-import { FRAME_HELLO, type FrameBoot, type FrameReply, type FrameRequest, type FrameStart } from '../frame/protocol.ts';
+import { FRAME_HELLO, type FrameBoot, type FrameHello, type FrameReply, type FrameRequest, type FrameStart } from '../frame/protocol.ts';
 import { PORTAL_PREFIX } from '../portal/protocol.ts';
 import { E } from '../shared/errno.ts';
 import type { ScreenHost } from './display.ts';
@@ -90,8 +90,8 @@ export function refusedBy(ev: SecurityPolicyViolationEvent, url: URL): string | 
   return FRAME_DIRECTIVES.map((name) => directives.get(name)).find(Boolean) ?? directive;
 }
 
-/** Waits for the frame page in `iframe` to say it runs. */
-function started(iframe: HTMLIFrameElement, url: URL): Promise<void> {
+/** Waits for the frame page in `iframe` to say it runs: its hello. */
+function started(iframe: HTMLIFrameElement, url: URL): Promise<FrameHello> {
   const origin = url.origin;
   return new Promise((resolve, reject) => {
     const done = (): void => {
@@ -116,7 +116,7 @@ function started(iframe: HTMLIFrameElement, url: URL): Promise<void> {
     const onMessage = (ev: MessageEvent): void => {
       if (ev.source !== iframe.contentWindow || ev.origin !== origin || (ev.data as { type?: unknown })?.type !== FRAME_HELLO) return;
       done();
-      resolve();
+      resolve(ev.data as FrameHello);
     };
     // This page's policy refused the frame: no need to wait for a load that may never come. The event goes to
     // the iframe (in a shadow root too: it is composed) or to the document, and on to this window either way.
@@ -223,8 +223,9 @@ export async function openFrame(options: FrameOptions, boot: FrameBoot): Promise
   const ready = started(iframe, url);
   // In a shadow root too: the frame's messages come from its window wherever the element is.
   parent.append(iframe);
+  let hello: FrameHello;
   try {
-    await ready;
+    hello = await ready;
   } catch (err) {
     iframe.remove();
     throw err;
@@ -234,6 +235,7 @@ export async function openFrame(options: FrameOptions, boot: FrameBoot): Promise
   const control = new MessageChannel();
   const pending = new Map<number, { resolve: (capture: boolean) => void; reject: (err: Error) => void; csp?: string }>();
   const displays = new Map<number, { resolve: (reply: Extract<FrameReply, { type: 'display' }>) => void; reject: (err: Error) => void }>();
+  const persisting = new Map<number, { resolve: (persisted: boolean) => void; reject: (err: Error) => void }>();
   /**
    * The frame went away (watchFrame: the iframe out of the document, neither its page nor its worker answering,
    * a new page in it): the box ends as a lite box that stops responding does (lite/box.ts), and this page hears
@@ -250,9 +252,10 @@ export async function openFrame(options: FrameOptions, boot: FrameBoot): Promise
     iframe.remove();
     kernel.port1.close();
     control.port1.close();
-    for (const p of [...pending.values(), ...displays.values()]) p.reject(link.failure ?? new H5BoxError('the box was shut down'));
+    for (const p of [...pending.values(), ...displays.values(), ...persisting.values()]) p.reject(link.failure ?? new H5BoxError('the box was shut down'));
     pending.clear();
     displays.clear();
+    persisting.clear();
   };
   // Nothing goes to a frame out of the document: a call then fails at once, without waiting for the next look.
   const port: KernelPort = {
@@ -286,6 +289,11 @@ export async function openFrame(options: FrameOptions, boot: FrameBoot): Promise
       const p = displays.get(reply.id);
       displays.delete(reply.id);
       p?.resolve(reply);
+    } else if (reply?.type === 'persisted') {
+      const p = persisting.get(reply.id);
+      persisting.delete(reply.id);
+      if (reply.error !== undefined) p?.reject(new H5BoxError(String(reply.error), typeof reply.errno === 'number' ? reply.errno : undefined));
+      else p?.resolve(reply.persisted === true);
     }
   };
   const start: FrameStart = { type: FRAME_HELLO, boot };
@@ -316,6 +324,16 @@ export async function openFrame(options: FrameOptions, boot: FrameBoot): Promise
     // The frame passes a capture request to its service worker; the answer comes from the document, on `reply`.
     portals.capture = capture ? (request, reply) => control.port1.postMessage({ type: 'capture', request } satisfies FrameRequest, [reply]) : null;
     return new URL(`${PORTAL_PREFIX}${box}/`, url).href;
+  };
+  // box.persistStorage(): the frame's document asks, its origin keeps the box's storage. No time limit: Firefox asks
+  // the user, who may take long. A frame.js older than h5box.js says nothing of it in its hello.
+  link.persist = async () => {
+    if (hello.persist !== true) throw new H5BoxError(`EOPNOTSUPP: box.persistStorage(): the frame ${url.href} is older than h5box.js`, E.OPNOTSUPP);
+    const id = nextId++;
+    return new Promise((resolve, reject) => {
+      persisting.set(id, { resolve, reject });
+      control.port1.postMessage({ type: 'persist', id } satisfies FrameRequest);
+    });
   };
   return { link, portals, screens: frameScreens(iframe, (request) => {
     const id = nextId++;

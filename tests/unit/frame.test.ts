@@ -295,7 +295,7 @@ describe('the frame in the embedding page (openFrame)', () => {
       for (const l of [...(listeners.get(type) ?? [])]) l(ev);
     };
     /** A message to the page's window, as from `source`. */
-    const message = (source: unknown, origin = BOX) => dispatch('message', { source, origin, data: { type: FRAME_HELLO } });
+    const message = (source: unknown, origin = BOX, hello: object = {}) => dispatch('message', { source, origin, data: { type: FRAME_HELLO, ...hello } });
     /** A securitypolicyviolation event of this page's policy (by default: its frame-src refused the frame's URL). */
     const violation = (init: Partial<SecurityPolicyViolationEvent>) =>
       dispatch('securitypolicyviolation', { disposition: 'enforce', effectiveDirective: 'frame-src', violatedDirective: 'frame-src', originalPolicy: "frame-src 'self'", ...init });
@@ -462,7 +462,7 @@ describe('the frame in the embedding page (openFrame)', () => {
    * and its kernel answers no call but spawn (`frame.calls` are those it got). `look()` is one look of the
    * watch, `ms` later, messages flushed.
    */
-  async function started({ silent = false } = {}) {
+  async function started({ silent = false, hello = {} } = {}) {
     mock.timers.enable({ apis: ['setTimeout'] });
     const clock = { now: 0 };
     mock.method(performance, 'now', () => clock.now);
@@ -470,7 +470,7 @@ describe('the frame in the embedding page (openFrame)', () => {
     const parent = new FakeNode();
     const opening = openFrame({ url: `${BOX}/frame.html`, parent: parent as unknown as Element }, boot);
     const iframe = iframes.at(-1)!;
-    message(iframe.contentWindow);
+    message(iframe.contentWindow, BOX, hello);
     const { link, portals } = await opening;
     const [kernel, control] = iframe.posted[0].ports;
     // `old`: a frame.js older than h5box.js: 'none' knows nothing of the portals' csp (it serves without, and does
@@ -485,9 +485,12 @@ describe('the frame in the embedding page (openFrame)', () => {
       portals: [] as FrameRequest[],
       old: false as false | 'none' | 'owner',
       reply: null as Record<string, unknown> | null,
+      /** persistStorage() asked of the frame: their ids (the test answers on the port). */
+      persists: [] as number[],
     };
     control.onmessage = (ev: MessageEvent) => {
       const req = ev.data as FrameRequest;
+      if (req.type === 'persist') frame.persists.push(req.id);
       if (req.type === 'portals') {
         frame.portals.push(req);
         const said = frame.old === 'none' ? {} : frame.old === 'owner' ? { csp: req.csp } : { csp: req.csp, worker: true as const };
@@ -672,6 +675,38 @@ describe('the frame in the embedding page (openFrame)', () => {
     mock.timers.tick(300);
     await closed;
     for (const p of ports) p.close();
+  });
+
+  it("persistStorage(): the frame's document asks the browser, its answer comes however late (Firefox asks the user); a frame older than h5box.js is not asked", async () => {
+    const { link, frame, ports, look } = await started({ hello: { persist: true } });
+    const asked = link.persist!();
+    await flush();
+    // An hour on, the user has not answered yet: still pending.
+    for (let i = 0; i < 3600; i++) await look();
+    assert.equal(await settled(asked), false);
+    ports[1].postMessage({ type: 'persisted', id: frame.persists[0], persisted: true } satisfies FrameReply);
+    await flush();
+    assert.equal(await asked, true);
+    const refused = assert.rejects(link.persist!(), { code: 'EOPNOTSUPP', message: 'EOPNOTSUPP: no storage manager' });
+    await flush();
+    ports[1].postMessage({ type: 'persisted', id: frame.persists[1], error: 'EOPNOTSUPP: no storage manager', errno: 95 } satisfies FrameReply);
+    await flush();
+    await refused;
+    const closed = link.close();
+    mock.timers.tick(300);
+    await closed;
+    for (const p of ports) p.close();
+    restore();
+    mock.timers.reset();
+    mock.restoreAll();
+    // A frame.js older than h5box.js does not say it takes the request.
+    const old = await started();
+    await assert.rejects(old.link.persist!(), { code: 'EOPNOTSUPP', message: `EOPNOTSUPP: box.persistStorage(): the frame ${BOX}/frame.html is older than h5box.js` });
+    assert.deepEqual(old.frame.persists, []);
+    const closing = old.link.close();
+    mock.timers.tick(300);
+    await closing;
+    for (const p of old.ports) p.close();
   });
 
   it('captures: a frame whose service worker takes them gets the request with the port the document answers on; an older frame is not asked', async () => {

@@ -41,6 +41,21 @@ export interface KernelLink {
   onFailure?(listener: (err: H5BoxError) => void): () => void;
   /** The kernel is in this thread: arguments reach it as they are, not as structured clones (LocalLink). */
   readonly local?: boolean;
+  /**
+   * box.persistStorage() where the box's storage is not this page's: the frame's document asks (api/frame.ts);
+   * under Node, true (LocalLink). Without it, this page asks (persistHere()).
+   */
+  persist?(): Promise<boolean>;
+}
+
+/**
+ * navigator.storage.persist() in this document: the browser's answer (Firefox asks the user first, the others decide
+ * by themselves). EOPNOTSUPP where there is no StorageManager (not a secure context).
+ */
+export async function persistHere(): Promise<boolean> {
+  const storage = globalThis.navigator?.storage;
+  if (typeof storage?.persist !== 'function') throw new H5BoxError('EOPNOTSUPP: box.persistStorage(): this document has no navigator.storage (not a secure context)', E.OPNOTSUPP);
+  return storage.persist();
 }
 
 export interface SerializedError {
@@ -90,6 +105,11 @@ export class LocalLink implements KernelLink {
     const service = this.service;
     this.service = null;
     return service ? service.shutdown() : Promise.resolve();
+  }
+
+  /** Nothing evicts a Node process's storage: the host's files, the box's memory until it ends. */
+  async persist(): Promise<boolean> {
+    return true;
   }
 }
 
@@ -236,6 +256,8 @@ export class WorkerLink implements KernelLink {
   onPong: (() => void) | null = null;
   /** Starts a GPU worker for the kernel, with its port (FromKernelWorker 'gpu'); without one, the kernel waits in vain and its process gets ENODEV. */
   onGpu: ((port: MessagePort) => void) | null = null;
+  /** KernelLink.persist: set for a box in a frame (api/frame.ts). */
+  persist?: () => Promise<boolean>;
 
   /**
    * `boot` may still be on its way (see boot()); the port's handler is

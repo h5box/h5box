@@ -34,6 +34,10 @@ describe('public API', () => {
     assert.deepEqual(await p.exited, { code: 0, signal: null });
   });
 
+  it('persistStorage(): true under Node, whose storage nothing evicts', async () => {
+    assert.equal(await box.persistStorage(), true);
+  });
+
   it('rejects when the executable does not exist', async () => {
     await assert.rejects(async () => await box.run('/bin/nope'), { code: 'ENOENT' });
   });

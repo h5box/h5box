@@ -16,6 +16,7 @@ import { BoxAudit } from '../api/audit.ts';
 import { BoxDisplay } from '../api/display.ts';
 import { HostCommandHost, type HostCommand, type HostCommandHandler, type HostCommandInfo } from '../api/hostcmd.ts';
 import { H5BoxError, type KernelLink, type WorkerLink } from '../api/link.ts';
+import { persistHere } from '../api/link.ts';
 import type { LimitHit } from '../kernel/limits.ts';
 import type { ServiceEvent } from '../kernel/service.ts';
 import { handleAccess, serveAccess, type DirHandleLike } from '../shared/dir-access.ts';
@@ -548,6 +549,11 @@ export class LiteBox {
   /** A shell that lives across commands (what an agent's bash tool runs in: src/agent). */
   openShell(options: LiteShellOptions = {}): LiteShell {
     return new LiteShell(this, options);
+  }
+
+  /** As H5Box.persistStorage(): this page's storage, or its frame's (the box's files are in memory, its mounts the page's). */
+  persistStorage(): Promise<boolean> {
+    return this.link.persist ? this.link.persist() : persistHere();
   }
 
   /** As H5Box.onFailure: called once if the box stops on its own (its worker stopped answering, its frame went away). */

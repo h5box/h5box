@@ -25,6 +25,7 @@
 import { noSharedMemory, sharedMemoryMissing } from '../api/isolation.ts';
 import type { LiteBootMessage } from '../lite/protocol.ts';
 import { WorkerLink, serializeError, type BootMessage, type FromKernelWorker } from '../api/link.ts';
+import { persistHere } from '../api/link.ts';
 import { requestCapture, servePortals, workerCaptures } from '../portal/client.ts';
 import { portalPolicyError } from '../portal/protocol.ts';
 import { E } from '../shared/errno.ts';
@@ -194,9 +195,19 @@ addEventListener('message', function onStart(ev: MessageEvent) {
     // Passed on as it is: the worker checks it, the document answers the embedder on the port.
     else if (req?.type === 'capture' && ev.ports[0]) requestCapture(req.request, ev.ports[0]);
     else if (req?.type === 'display') void serveDisplay(req).then((reply) => control.postMessage(reply));
+    // box.persistStorage() (a lite box's storage is this origin's too): always answered, the embedder waits for it.
+    else if (req?.type === 'persist') {
+      persistHere().then(
+        (persisted) => control.postMessage({ type: 'persisted', id: req.id, persisted } satisfies FrameReply),
+        (err) => {
+          const { message, errno } = serializeError(err);
+          control.postMessage({ type: 'persisted', id: req.id, error: message, errno } satisfies FrameReply);
+        },
+      );
+    }
   };
   start(msg.boot, port, control).catch((err) =>
     port.postMessage({ type: 'boot-error', error: serializeError(err) } satisfies FromKernelWorker),
   );
 });
-if (parent !== window) parent.postMessage({ type: FRAME_HELLO }, '*');
+if (parent !== window) parent.postMessage({ type: FRAME_HELLO, persist: true }, '*');
