@@ -1,0 +1,12 @@
+# h5box's example program (docs/desktop.md). SPDX-License-Identifier: Apache-2.0
+[Desktop Entry]
+Type=Application
+Name=WebGPU Windows
+Name[zh_CN]=WebGPU 双窗口
+GenericName=WebGPU Demo
+GenericName[zh_CN]=WebGPU 演示
+Comment=Two windows of one process, drawn with webgpu.h
+Comment[zh_CN]=一个进程的两个窗口，用 webgpu.h 画
+Exec=wgpu-windows
+Icon=wgpu-windows
+Categories=Graphics;

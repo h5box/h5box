@@ -1,0 +1,12 @@
+# h5box's example program (docs/desktop.md). SPDX-License-Identifier: Apache-2.0
+[Desktop Entry]
+Type=Application
+Name=LVGL Widgets
+Name[zh_CN]=LVGL 小部件
+GenericName=Widget Demo
+GenericName[zh_CN]=小部件演示
+Comment=LVGL 9's widgets, drawn in software
+Comment[zh_CN]=LVGL 9 的小部件，软件绘制
+Exec=lvgl-demo
+Icon=lvgl-demo
+Categories=Development;

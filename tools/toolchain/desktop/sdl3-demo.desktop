@@ -1,0 +1,13 @@
+# h5box's example program (docs/desktop.md). SPDX-License-Identifier: Apache-2.0
+[Desktop Entry]
+Type=Application
+Name=SDL3 Demo
+Name[zh_CN]=SDL3 演示
+GenericName=Window Demo
+GenericName[zh_CN]=窗口演示
+Comment=An SDL3 window, drawn by SDL's software renderer
+Comment[zh_CN]=SDL3 的窗口，软件渲染
+Exec=sdl3-demo 480 320 3366cc
+Icon=sdl3-demo
+Categories=Development;
+StartupWMClass=org.h5box.sdl3-demo

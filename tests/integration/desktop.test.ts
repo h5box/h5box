@@ -1,0 +1,226 @@
+// The box's applications (docs/desktop.md) under Node, headless: box.display.apps(), icon(), launch(), onApps() over
+// desktop entries in a real box; windows that know their application (by the launched process, by app_id); a
+// launch that quits before its window; the desktop of a new home from /etc/skel, on a volume mounted before or after
+// enable(), and a launcher deleted staying deleted in the next box; the image's entries and icons (mkrootfs's
+// desktopEntries); foot's own entry and icons (its release's, in the program package from apps-dk1 on).
+
+import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, before, describe, it } from 'node:test';
+import { bootH5Box, hostDirVolumeStore, type AppInfo, type H5Box, type WindowInfo } from '../../src/node/index.ts';
+import { buildImage } from '../../tools/mkimage.mjs';
+import { rootfsEntries } from '../../tools/mkrootfs.mjs';
+import { WAYLAND_CLIENT_PY } from './display-cases.ts';
+import { APPS_DIR, hasApp, rootfsImage } from './helpers.ts';
+
+const entry = (keys: Record<string, string>): string => `[Desktop Entry]\n${Object.entries({ Type: 'Application', ...keys }).map(([k, v]) => `${k}=${v}`).join('\n')}\n`;
+const code = (c: string) => (err: unknown): boolean => (err as { code?: string }).code === c;
+
+async function until<T>(what: string, get: () => Promise<T | undefined | false>, ms = 30_000): Promise<T> {
+  for (const end = performance.now() + ms; ; await new Promise((r) => setTimeout(r, 20))) {
+    const v = await get();
+    if (v) return v;
+    if (performance.now() > end) throw new Error(`timed out waiting for ${what}`);
+  }
+}
+
+const PY = hasApp('python3') && existsSync(join(APPS_DIR, 'python3-lib.tar.gz'));
+
+describe('applications in the demo image', { skip: !PY && 'needs python3 (demo/apps)' }, () => {
+  let box: H5Box;
+  const logs: string[] = [];
+  before(async () => {
+    ({ box } = bootH5Box({ log: (level, message) => logs.push(`[${level}] ${message}`) }));
+    await box.mountImage(await rootfsImage());
+    await box.writeFile('/tmp/wl.py', WAYLAND_CLIENT_PY);
+    await box.writeFile('/usr/share/applications/org.example.Py.desktop', entry({ Name: 'Python client', 'Name[zh_CN]': 'Python 客户', Exec: 'python3 /tmp/wl.py py org.example.other 120 80 ff0000', Icon: 'sdl3-demo' }));
+    await box.writeFile('/usr/local/share/applications/wm.desktop', entry({ Name: 'By WM class', Exec: 'python3 /tmp/wl.py wm org.example.wm 100 60 00ff00', StartupWMClass: 'org.example.wm' }));
+    await box.writeFile('/usr/share/applications/quits.desktop', entry({ Name: 'Quits', Exec: 'sh -c "echo something went wrong >&2; exit 3"' }));
+    await box.writeFile('/usr/share/applications/top.desktop', entry({ Name: 'Top', Exec: 'top', Terminal: 'true' }));
+    await box.writeFile('/usr/share/applications/site.desktop', entry({ Type: 'Link', Name: 'Site', URL: 'https://example.com/' }));
+  });
+  after(() => box?.shutdown());
+
+  it('says ENODEV before enable()', async () => {
+    await assert.rejects(box.display.apps(), code('ENODEV'));
+    await assert.rejects(box.display.launch('x.desktop'), code('ENODEV'));
+  });
+
+  it('lists the entries, localized, the package\'s with them; the new home\'s desktop from /etc/skel', async () => {
+    await box.display.enable();
+    const t0 = performance.now();
+    const apps = await box.display.apps({ lang: 'zh-CN' });
+    const ms = performance.now() - t0;
+    const py = apps.find((a) => a.id === 'org.example.Py.desktop');
+    assert.deepEqual(py, { id: 'org.example.Py.desktop', type: 'Application', name: 'Python 客户', icon: 'sdl3-demo', exec: 'python3 /tmp/wl.py py org.example.other 120 80 ff0000', categories: [], mimeTypes: [], file: '/usr/share/applications/org.example.Py.desktop' });
+    assert.ok(apps.some((a) => a.id === 'wm.desktop' && a.startupWMClass === 'org.example.wm'));
+    assert.ok(apps.some((a) => a.id === 'site.desktop' && a.type === 'Link' && a.url === 'https://example.com/'));
+    // Named-only programs' entries are not in an image of every file.
+    assert.ok(!apps.some((a) => a.id === 'foot.desktop' || a.id === 'lvgl-demo.desktop'));
+    if (existsSync(join(APPS_DIR, 'sdl3-demo.desktop'))) {
+      const sdl = apps.find((a) => a.id === 'sdl3-demo.desktop');
+      assert.equal(sdl?.name, 'SDL3 演示');
+      assert.ok(apps.some((a) => a.id === '/root/Desktop/sdl3-demo.desktop' && a.desktop), 'the default launcher');
+      assert.equal((await box.exec('readlink /root/Desktop/sdl3-demo.desktop')).stdout, '/usr/share/applications/sdl3-demo.desktop\n');
+      const icon = await box.display.icon('sdl3-demo.desktop', { size: 64 });
+      assert.equal(icon?.type, 'image/svg+xml');
+    }
+    console.log(`  apps(): ${apps.length} applications in ${ms.toFixed(1)} ms`);
+  });
+
+  it('launches: the window is the application\'s by its process; another by its app_id', async () => {
+    const pid = await box.display.launch('org.example.Py.desktop');
+    const w = await until('the launched window', async () => (await box.display.windows()).find((x) => x.pid === pid));
+    assert.deepEqual([w.title, w.appId, w.app], ['py', 'org.example.other', 'org.example.Py.desktop']);
+    // Started otherwise (not by launch()): known by its app_id, as StartupWMClass says.
+    const other = box.run('/usr/bin/python3', ['/tmp/wl.py', 'wm2', 'org.example.wm', '90', '50', '0000ff']);
+    const opid = await other.started;
+    const w2 = await until('the other window', async () => (await box.display.windows()).find((x) => x.pid === opid));
+    assert.equal(w2.app, 'wm.desktop');
+    // One of no application: no app.
+    const third = box.run('/usr/bin/python3', ['/tmp/wl.py', 'none', 'org.example.none', '90', '50', '0000ff']);
+    const tpid = await third.started;
+    const w3 = await until('the third window', async () => (await box.display.windows()).find((x) => x.pid === tpid));
+    assert.equal('app' in w3, false);
+    for (const x of [w, w2, w3]) await box.display.close(x.id);
+    await until('the windows gone', async () => (await box.display.windows()).length === 0);
+  });
+
+  it('says why a launched program quit before it showed a window; errors for what cannot be launched', async () => {
+    const pid = await box.display.launch('quits.desktop');
+    const line = await until('the log line', async () => logs.find((l) => l.includes(`quits.desktop (process ${pid}) quit before it showed a window`)));
+    assert.match(line, /exit code 3: something went wrong$/);
+    await assert.rejects(box.display.launch('top.desktop'), (err: Error & { code?: string }) => err.code === 'ENOENT' && /Terminal=true\), and the box has no foot/.test(err.message));
+    await assert.rejects(box.display.launch('site.desktop'), code('EOPNOTSUPP'));
+    await assert.rejects(box.display.launch('nothing.desktop'), code('ENOENT'));
+    await assert.rejects(box.display.launch('org.example.Py.desktop', { files: ['/tmp/wl.py'] }), code('EINVAL'));
+    await assert.rejects(box.display.icon('sdl3-demo', { size: 0 }), code('EINVAL'));
+    assert.equal(await box.display.icon('no-such-icon'), null);
+  });
+
+  it('tells of changes once they settle, merged; a mount over the home is one', async () => {
+    const seen: AppInfo[][] = [];
+    const stop = box.display.onApps((apps) => seen.push(apps), { lang: 'zh-CN' });
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(seen.length, 0, 'none on subscribing');
+    await box.writeFile('/root/.local/share/applications/a.desktop', entry({ Name: 'A', Exec: 'true' }));
+    await box.writeFile('/root/.local/share/applications/b.desktop', entry({ Name: 'B', Exec: 'true' }));
+    await until('a change', async () => seen.length > 0);
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(seen.length, 1, 'two files, one change');
+    assert.ok(seen[0].some((a) => a.id === 'a.desktop') && seen[0].some((a) => a.id === 'b.desktop'));
+    // A launcher put on the desktop.
+    await box.exec('cp /usr/share/applications/org.example.Py.desktop /root/Desktop/py.desktop');
+    await until('the launcher', async () => seen.at(-1)!.some((a) => a.id === '/root/Desktop/py.desktop' && a.name === 'Python 客户'));
+    // A tmpfs over the home: its desktop goes (and a new one comes from /etc/skel).
+    const n = seen.length;
+    await box.exec('mount -t tmpfs none /root');
+    await until('the mount', async () => seen.length > n && !seen.at(-1)!.some((a) => a.id === '/root/Desktop/py.desktop'));
+    stop();
+    await box.exec('umount /root');
+  });
+});
+
+describe('the desktop of a home on a volume', { skip: !hasApp('busybox') && 'needs BusyBox (demo/apps)' }, () => {
+  const dir = mkdtempSync(join(tmpdir(), 'h5box-desktop-'));
+  const boxes: H5Box[] = [];
+  let image: Uint8Array;
+  before(async () => {
+    const entries = await rootfsEntries({ appsDir: APPS_DIR, programs: ['busybox'] });
+    entries.push({ path: '/usr/share/applications/one.desktop', data: entry({ Name: 'One', Exec: 'true' }), mode: 0o644 });
+    entries.push({ path: '/usr/share/applications/two.desktop', data: entry({ Name: 'Two', Exec: 'true' }), mode: 0o644 });
+    entries.push({ path: '/etc/skel/Desktop/one.desktop', type: 'symlink', target: '/usr/share/applications/one.desktop' });
+    entries.push({ path: '/etc/skel/Desktop/two.desktop', type: 'symlink', target: '/usr/share/applications/two.desktop' });
+    image = buildImage({ entries, level: 0 }).image;
+  });
+  after(async () => {
+    await Promise.all(boxes.map((b) => b.shutdown().catch(() => {})));
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const boot = async (): Promise<H5Box> => {
+    const { box } = bootH5Box();
+    boxes.push(box);
+    await box.mountImage(image);
+    return box;
+  };
+  const volume = (name: string) => ({ type: 'volume' as const, store: hostDirVolumeStore(join(dir, name)), key: name });
+  const launchers = async (box: H5Box): Promise<string[]> => (await box.display.apps()).filter((a) => a.desktop).map((a) => a.id);
+
+  it('has the defaults on an empty volume mounted before enable(); one deleted stays deleted in the next box, mounted after', async () => {
+    const a = await boot();
+    await a.mount('/root', volume('v1'));
+    await a.display.enable();
+    assert.deepEqual(await launchers(a), ['/root/Desktop/one.desktop', '/root/Desktop/two.desktop']);
+    assert.equal((await a.exec('rm /root/Desktop/two.desktop')).exitCode, 0);
+    assert.deepEqual(await launchers(a), ['/root/Desktop/one.desktop']);
+    await a.shutdown();
+    // The next box: the image's own /root gets the defaults first (listed before the mount), then the volume covers it.
+    const b = await boot();
+    await b.display.enable();
+    const seen: string[][] = [];
+    b.display.onApps((apps) => seen.push(apps.filter((x) => x.desktop).map((x) => x.id)));
+    assert.deepEqual(await launchers(b), ['/root/Desktop/one.desktop', '/root/Desktop/two.desktop']);
+    await b.mount('/root', volume('v1'));
+    await until('the volume\'s desktop', async () => seen.length > 0);
+    assert.deepEqual(seen.at(-1), ['/root/Desktop/one.desktop']);
+    assert.deepEqual(await launchers(b), ['/root/Desktop/one.desktop']);
+  });
+
+  it('has the defaults on an empty volume mounted after enable(), whose home already had a desktop', async () => {
+    const c = await boot();
+    await c.display.enable();
+    // A home of its own: the volume's first mount takes what /root had, so a volume of a home without a desktop.
+    await c.exec('rm -rf /root/Desktop');
+    const store = volume('v2');
+    await c.mount('/root', store);
+    await c.unmount('/root');
+    await c.exec('mkdir -p /root/Desktop && touch /root/Desktop/not-a-launcher');
+    await c.mount('/root', store);
+    assert.deepEqual(await launchers(c), ['/root/Desktop/one.desktop', '/root/Desktop/two.desktop']);
+  });
+});
+
+const FOOT = ['foot.wasm', 'foot-data.tar.gz', 'foot.desktop', 'foot.svg', 'foot.png', 'bash.wasm', 'busybox.wasm'].every((f) => existsSync(join(APPS_DIR, f)));
+
+describe("foot's own entry and icons", { skip: !FOOT && 'needs foot with its desktop entry and icons in demo/apps (apps-dk1)' }, () => {
+  let box: H5Box;
+  const logs: string[] = [];
+  before(async () => {
+    ({ box } = bootH5Box({ log: (level, message) => logs.push(`[${level}] ${message}`) }));
+    await box.mountImage(buildImage({ entries: await rootfsEntries({ appsDir: APPS_DIR, programs: ['busybox', 'bash', 'foot'] }), level: 0 }).image);
+    await box.writeFile('/usr/share/applications/hello.desktop', entry({ Name: 'Hello', Exec: 'sh -c "echo hello-from-terminal > /tmp/hello; exec sleep 600"', Terminal: 'true' }));
+    await box.display.enable();
+  });
+  after(() => box?.shutdown());
+
+  it('is in the image where foot\'s install puts it, on the new home\'s desktop', async () => {
+    const files = await box.exec('ls -l /usr/share/applications/foot.desktop /usr/share/icons/hicolor/48x48/apps/foot.png /usr/share/icons/hicolor/scalable/apps/foot.svg && readlink /etc/skel/Desktop/foot.desktop');
+    assert.equal(files.exitCode, 0, files.stderr);
+    assert.match(files.stdout, /\/usr\/share\/applications\/foot\.desktop\n$/);
+    const apps = await box.display.apps({ lang: 'zh-CN' });
+    const foot = apps.find((a) => a.id === 'foot.desktop');
+    assert.deepEqual(foot, { id: 'foot.desktop', type: 'Application', name: 'Foot', genericName: 'Terminal', comment: 'A wayland native terminal emulator', icon: 'foot', exec: 'foot', categories: ['System', 'TerminalEmulator'], mimeTypes: [], file: '/usr/share/applications/foot.desktop' });
+    assert.ok(apps.some((a) => a.id === '/root/Desktop/foot.desktop'));
+    const png = await box.display.icon('foot.desktop', { size: 48 });
+    assert.deepEqual([png?.type, png?.width], ['image/png', 48]);
+    const svg = await box.display.icon('foot', { size: 96 });
+    assert.equal(svg?.type, 'image/svg+xml');
+  });
+
+  it('launches foot: its window is foot.desktop\'s; Terminal=true runs the command in foot', async () => {
+    const t0 = performance.now();
+    const pid = await box.display.launch('foot.desktop');
+    const w = await until('foot\'s window', async () => (await box.display.windows()).find((x: WindowInfo) => x.pid === pid));
+    console.log(`  launch('foot.desktop'): window ${Math.round(performance.now() - t0)} ms after`);
+    assert.deepEqual([w.appId, w.app], ['foot', 'foot.desktop']);
+    const hpid = await box.display.launch('hello.desktop');
+    const h = await until('the terminal\'s window', async () => (await box.display.windows()).find((x) => x.pid === hpid));
+    assert.deepEqual([h.appId, h.app], ['foot', 'hello.desktop']);
+    assert.equal(await until('the command\'s file', async () => (await box.exists('/tmp/hello')) && (await box.readFile('/tmp/hello', 'utf-8'))), 'hello-from-terminal\n');
+    for (const x of [w, h]) await box.display.close(x.id);
+    await until('the windows gone', async () => (await box.display.windows()).length === 0);
+    assert.deepEqual(logs.filter((l) => l.includes('quit before it showed a window')), []);
+  });
+});

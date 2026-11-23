@@ -1,0 +1,12 @@
+# h5box's example program (docs/desktop.md). SPDX-License-Identifier: Apache-2.0
+[Desktop Entry]
+Type=Application
+Name=raylib Demo
+Name[zh_CN]=raylib 演示
+GenericName=Game Demo
+GenericName[zh_CN]=游戏演示
+Comment=raylib on OpenGL ES: the arrow keys move the ball
+Comment[zh_CN]=raylib（OpenGL ES）：方向键移动小球
+Exec=raylib-demo
+Icon=raylib-demo
+Categories=Game;

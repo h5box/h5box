@@ -1,0 +1,12 @@
+# h5box's example program (docs/desktop.md). SPDX-License-Identifier: Apache-2.0
+[Desktop Entry]
+Type=Application
+Name=Dear ImGui Demo
+Name[zh_CN]=Dear ImGui 演示
+GenericName=GUI Demo
+GenericName[zh_CN]=界面演示
+Comment=Dear ImGui's demo window, on SDL3 and OpenGL ES
+Comment[zh_CN]=Dear ImGui 的演示窗口（SDL3 与 OpenGL ES）
+Exec=imgui-demo
+Icon=imgui-demo
+Categories=Development;

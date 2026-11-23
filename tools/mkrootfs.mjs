@@ -9,6 +9,8 @@
 //   /bin/busybox                      with BusyBox: /bin/sh and every applet, linked
 //   /{bin,sbin,usr/bin,usr/sbin}/*    where `busybox --install -s` puts them
 //   /usr/bin/<name>                   every program in the apps directory (BusyBox by a link)
+//   /usr/share/applications, icons    with a program: its desktop entry and icon (<name>.desktop, .svg, .png
+//   /etc/skel/Desktop                  next to it), and a link on a new home's desktop (desktopEntries)
 //   /usr/bin/<command>                the commands of the on-demand userland (tools/userland.mjs: GNU
 //                                     coreutils, grep, ...), also where BusyBox had the same name,
 //                                     and the files they read (tzdata, terminfo, file's magic)
@@ -138,6 +140,35 @@ export function appFiles(appsDir, programs) {
     warnings.push("neither busybox.wasm nor bash.wasm: /bin/sh is the toolbox's small shell, and an agent's shell session cannot start");
   }
   return { files, warnings };
+}
+
+/**
+ * A program's desktop entry and icon (docs/desktop.md), files next to it in the apps directory named after it, with it in
+ * an image: <name>.desktop in /usr/share/applications and, unless NoDisplay, linked from /etc/skel/Desktop (what a new
+ * home's desktop starts with); <name>.svg in the hicolor theme's scalable/apps, <name>.png in its NxN/apps by its size
+ * (/usr/share/pixmaps if it is not square).
+ */
+export function desktopEntries(appsDir, name) {
+  const out = [];
+  const at = (ext) => {
+    const p = appsDir ? path.join(appsDir, `${name}.${ext}`) : null;
+    return p && fs.existsSync(p) && fs.statSync(p).isFile() ? p : null;
+  };
+  const desktop = at('desktop');
+  if (desktop) {
+    const id = `/usr/share/applications/${name}.desktop`;
+    out.push({ path: id, source: desktop, mode: 0o644 });
+    if (!/^NoDisplay\s*=\s*(true|1)\s*$/m.test(fs.readFileSync(desktop, 'utf8'))) out.push({ path: `/etc/skel/Desktop/${name}.desktop`, type: 'symlink', target: id });
+  }
+  const svg = at('svg');
+  if (svg) out.push({ path: `/usr/share/icons/hicolor/scalable/apps/${name}.svg`, source: svg, mode: 0o644 });
+  const png = at('png');
+  if (png) {
+    const head = fs.readFileSync(png).subarray(0, 24);
+    const side = head.length === 24 && head.readUInt32BE(16) === head.readUInt32BE(20) ? head.readUInt32BE(16) : 0;
+    out.push({ path: side ? `/usr/share/icons/hicolor/${side}x${side}/apps/${name}.png` : `/usr/share/pixmaps/${name}.png`, source: png, mode: 0o644 });
+  }
+  return out;
 }
 
 /**
@@ -314,6 +345,7 @@ export async function rootfsEntries({ appsDir, programs: only, wheels = [], extr
   for (const [name, host] of apps) {
     if (name === 'busybox') addLink('/usr/bin/busybox', '/bin/busybox');
     else addHostFile(`/usr/bin/${name}`, host, 0o755);
+    entries.push(...desktopEntries(appsDir, name));
   }
   if (bash) {
     addLink('/bin/bash', '/usr/bin/bash');

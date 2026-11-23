@@ -32,6 +32,8 @@ export const WANTS: Record<string, string[]>;
 /** The files of `appsDir` an image takes (file name -> host path) and the warnings; throws on an unknown name or a missing need. */
 export function appFiles(appsDir: string | undefined, programs?: string[]): { files: Map<string, string>; warnings: string[] };
 export function busyboxApplets(binary: string): Promise<string[]>;
+/** Program `name`'s desktop entry and icon in `appsDir` (<name>.desktop, .svg, .png), as image entries (docs/desktop.md). */
+export function desktopEntries(appsDir: string | undefined, name: string): ImageSpecEntry[];
 export function rootfsEntries(options?: RootfsOptions): Promise<ImageSpecEntry[]>;
 /**
  * matplotlib's font cache for an image of `entries` (all of them: rootfsEntries' and the files added after), as

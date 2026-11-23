@@ -1,0 +1,12 @@
+# h5box's example program (docs/desktop.md). SPDX-License-Identifier: Apache-2.0
+[Desktop Entry]
+Type=Application
+Name=Gears
+Name[zh_CN]=齿轮
+GenericName=OpenGL ES Demo
+GenericName[zh_CN]=OpenGL ES 演示
+Comment=The classic gears, with OpenGL ES 2
+Comment[zh_CN]=经典的齿轮（OpenGL ES 2）
+Exec=es2gears
+Icon=es2gears
+Categories=Graphics;

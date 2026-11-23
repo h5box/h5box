@@ -1,0 +1,12 @@
+# h5box's example program (docs/desktop.md). SPDX-License-Identifier: Apache-2.0
+[Desktop Entry]
+Type=Application
+Name=WebGPU Triangle
+Name[zh_CN]=WebGPU 三角形
+GenericName=WebGPU Demo
+GenericName[zh_CN]=WebGPU 演示
+Comment=A triangle drawn with webgpu.h
+Comment[zh_CN]=用 webgpu.h 画的三角形
+Exec=wgpu-triangle
+Icon=wgpu-triangle
+Categories=Graphics;
