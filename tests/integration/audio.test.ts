@@ -111,7 +111,7 @@ describe('/dev/dsp', () => {
         const t0 = performance.now();
         const r = await exec(['tone', String(rate), String(channels), String(bits), String(hz), '600']);
         assert.equal(r.code, 0, r.stderr);
-        const m = /^tone (\d+) bytes in (\d+) ms, writes (\d+), eagain 0, write us avg (\d+) max (\d+), odelay (\d+)\n$/.exec(r.stdout);
+        const m = /^tone (\d+) bytes in (\d+) ms, writes (\d+), eagain 0, write us avg (\d+) max (\d+), odelay (\d+) avg (\d+)\n$/.exec(r.stdout);
         assert.ok(m, r.stdout);
         assert.equal(Number(m[1]), (rate * channels * (bits / 8) * 600) / 1000);
         // Blocking writes keep the program to the stream's rate: 600 ms of sound less what the buffer holds.

@@ -7,6 +7,7 @@ import { describe, it } from 'node:test';
 import { createRing, DONE, DRAIN, KERNEL, OWNER, PAUSE, READ, Renderer, S16LE, sampleAt, STATE, STOP, U8, UNDERRUNS, WORKLET, WRITE } from '../../src/audio/ring.ts';
 import { layout, MIN_BUFFER_MS } from '../../src/kernel/dsp.ts';
 import { createOssAdapter } from '../../src/runtime/wali/oss.ts';
+import { boxAudio } from '../../src/api/audio.ts';
 import { Mem } from '../../src/runtime/mem.ts';
 import { K } from '../../src/shared/kcalls.ts';
 import { AFMT_S16_LE, AFMT_U8, OSS_WRITE, SNDCTL } from '../../src/shared/oss.ts';
@@ -240,5 +241,19 @@ describe('WALI adapter for OSS', () => {
     assert.equal(oss.write(5, 1024, 4096), null);
     answers.set(OSS_WRITE, 4096);
     assert.equal(oss.write(5, 1024, 4096), null);
+  });
+});
+
+describe('box.audio without a kernel (a lite box)', () => {
+  it('is unavailable, and says so the same way: resume() and the volume change nothing, info() has no streams', async () => {
+    const { audio } = boxAudio(null);
+    const states: string[] = [];
+    audio.onState((s) => states.push(s));
+    await audio.resume();
+    audio.volume = 0.25;
+    audio.muted = true;
+    assert.deepEqual(await audio.info(), { state: 'unavailable', volume: 0.25, muted: true, streams: [] });
+    assert.deepEqual(states, ['unavailable']);
+    assert.throws(() => (audio.volume = 2), { code: 'EINVAL' });
   });
 });

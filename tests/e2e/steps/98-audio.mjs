@@ -3,8 +3,8 @@
 // has a tap (TAP, an init script): every node connected to a context's destination is also connected to an
 // analyser, whose last 0.68 s give the frequency and level.
 //
-//   page: the sine at its rate and level; held (Firefox: for a gesture; elsewhere the headless builds let a page play,
-//         so the context is suspended as a page without one would be) until a click on the page; volume and mute;
+//   page: the sine at its rate and level; held (the browsers under Playwright let a page play without a gesture, so the
+//         context is suspended as a page without one would be) until a click on the page; volume and mute;
 //         an underrun counted; the context closed when the program ends, when it is killed and when the box shuts down
 //   frame, without allow: ['autoplay']: held until a click in the frame (its display attached, so there is one)
 //   frame, with it: what a hidden frame does with no click, and after box.audio.resume() in a click on the page
@@ -108,7 +108,7 @@ export default async function ({ step, skip, assert, root, browserName }) {
         await window.until(() => box.audio.state !== 'idle', 'the stream to start');
       }, DSP);
       const first = await page.evaluate(() => window.box.audio.state);
-      // Firefox holds it for a gesture; Chromium's and WebKit's headless builds let a page play without one.
+      // Under Playwright the three let a page play without a gesture (Firefox by its profile's preferences); a held one gets a click.
       if (first === 'waiting') {
         await page.mouse.click(400, 300);
         await page.evaluate(() => window.until(() => window.box.audio.state !== 'waiting', 'a click to resume it', 3000)).catch(() => {});
@@ -157,7 +157,6 @@ export default async function ({ step, skip, assert, root, browserName }) {
           return out;
         }),
       );
-      if (browserName === 'firefox') assert.equal(first, 'waiting', JSON.stringify(r));
       assert.equal(r.rate, 48000, 'the context runs at the stream rate');
       assert.match(r.tone, /^tone 1152000 bytes in \d+ ms/);
       // Taken off at its rate, playing or held: 6 s of sound.
@@ -321,7 +320,8 @@ export default async function ({ step, skip, assert, root, browserName }) {
         });
         assert.equal(f.code, 0, f.err);
         assert.equal(f.heard.rate, 44100);
-        assert.ok(Math.abs(f.heard.hz - 440) < 3, JSON.stringify(f));
+        // lavfi's sine is at 1/8 of full scale.
+        assert.ok(Math.abs(f.heard.hz - 440) < 3 && Math.abs(f.heard.rms - 0.125 / Math.SQRT2) < 0.01, JSON.stringify(f));
         console.log(`  ffmpeg -f oss: ${JSON.stringify(f.heard)}`);
       }
       if (r.has.sdl) {

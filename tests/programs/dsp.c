@@ -3,7 +3,8 @@
 //   dsp probe                       open modes and every ioctl: a line each, "name value" or "name -ERRNO"
 //   dsp tone RATE CH BITS HZ MS [nonblock] [frag=N]
 //        plays a sine of HZ at half scale for MS ms in blocks of 4096 bytes (non-blocking: retried after EAGAIN
-//        with poll), then closes; prints bytes, time, writes, EAGAINs, write() times and GETODELAY after each
+//        with poll), then closes; prints bytes, time, writes, EAGAINs, write() times, the last GETODELAY and
+//        its average after each block (what a sample written waits before it is taken off)
 //   dsp hold RATE                   plays a sine without end, after printing "holding" once 300 ms are written
 //   dsp delay RATE                  writes 200 ms of silence, then GETODELAY and GETOPTR every 50 ms, 5 times
 //   dsp busy N                      opens it N times for writing: how many opened, and the errno of the last try
@@ -196,6 +197,7 @@ static int tone(int rate, int channels, int bits, int hz, int ms, int nonblock, 
   i64 total = (i64)rate * ms / 1000 * fb, done = 0, frame = 0;
   i64 writes = 0, eagain = 0, us = 0, max = 0, t0 = now_us();
   int odelay = 0;
+  i64 odelays = 0, blocks = 0;
   while (done < total) {
     int len = (int)(total - done < (i64)sizeof block ? total - done : (i64)sizeof block);
     len -= len % fb;
@@ -220,10 +222,12 @@ static int tone(int rate, int channels, int bits, int hz, int ms, int nonblock, 
     done += len;
     frame += len / fb;
     odelay = ictl(fd, SNDCTL_DSP_GETODELAY, 0);
+    odelays += odelay;
+    blocks++;
   }
   i64 elapsed = now_us() - t0;
-  print("tone %l bytes in %l ms, writes %l, eagain %l, write us avg %l max %l, odelay %d\n", done, elapsed / 1000, writes, eagain,
-        writes ? us / writes : 0, max, odelay);
+  print("tone %l bytes in %l ms, writes %l, eagain %l, write us avg %l max %l, odelay %d avg %l\n", done, elapsed / 1000, writes, eagain,
+        writes ? us / writes : 0, max, odelay, blocks ? odelays / blocks : 0);
   sys_close(fd);
   return 0;
 }
