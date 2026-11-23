@@ -290,8 +290,11 @@ unstable/xdg-decoration/xdg-decoration-unstable-v1.xml (MIT licence;
 Copyright © 2018 Simon Ser), staging/cursor-shape/cursor-shape-v1.xml (MIT
 licence; Copyright 2018 The Chromium Authors, Copyright 2023 Simon Ser),
 stable/viewporter/viewporter.xml (MIT licence; Copyright © 2013-2016
-Collabora, Ltd.) and staging/fractional-scale/fractional-scale-v1.xml (MIT
-licence; Copyright © 2022 Kenny Levinsen); their notices and the permission
+Collabora, Ltd.), staging/fractional-scale/fractional-scale-v1.xml (MIT
+licence; Copyright © 2022 Kenny Levinsen),
+unstable/relative-pointer/relative-pointer-unstable-v1.xml and
+unstable/pointer-constraints/pointer-constraints-unstable-v1.xml (MIT licence;
+Copyright © 2014 Jonas Ådahl, Copyright © 2015 Red Hat Inc.); their notices and the permission
 text are kept at the top of that file.
 The keymap it sends to its clients (src/display/keymap.ts) is a reduction by
 hand of what xkeyboard-config 2.48 describes for a US keyboard (keycodes/evdev,

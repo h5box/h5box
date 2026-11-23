@@ -209,6 +209,11 @@ agent 模块（[agent.md](agent.md)）：
   - 页面的 `BoxInfo` 带 `mode: 'lite'`，`tools` 里去掉 `jobs`、`snapshot`、`audit`；服务器一侧的 `RemoteToolkit.mode` 是 `'lite'`。
   - `files.download` 退回整个读，`files.upload` 先攒齐再整个写。
 
+### 请浏览器保留存储：`box.persistStorage()`
+
+与完整 box 相同：在 box 的存储所在的文档里调 `navigator.storage.persist()`（在 frame 里回退的由 frame 的文档调），返回浏览器的答复；
+文档没有 `navigator.storage`（不是安全上下文）时以 `EOPNOTSUPP` 拒绝（[architecture.md](architecture.md) 的“隔离的源”）。
+
 ## 不能做什么
 
 需要内核的接口都不支持，统一以 `H5BoxError`（`code` 为 `EOPNOTSUPP`）拒绝，消息如 `EOPNOTSUPP: box.mount() is not available in a lite box, which has no kernel (docs/lite.md)`：
