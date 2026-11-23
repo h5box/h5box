@@ -362,6 +362,29 @@ foot 不再丢输入法提交的字（[display.md](display.md)“输入法”的
   tools/toolchain/webgpu/wgpu-gen.h are generated from its webgpu.yml (webgpu.json), Copyright (c) 2019, "WebGPU native" developers, under the
   BSD 3-Clause License.”
 
+图形界面三期第 2 步（[webgpu.md](webgpu.md)“几个线程”“计算”“一个进程几个窗口”“现成的程序”）的程序，在工作站的程序包 `w10/apps-g13b.tgz` 里
+（109,575,479 字节，sha256 `221bd03764448211aa5a24a488bc1206e549183a31e278e18d4605874bf64274`；= `apps-g12e.tgz` 加 3 个文件、换掉 7 个，别的 82 个逐字节相同，逐个核对过；先做的 `apps-g13.tgz` 只少 `wgpu-windows.wasm`，别的逐字节相同，已删）。在镜像
+`h5box-toolchain:g12` 上用 `build-wayland.sh`、`build-webgpu.sh`、`build-gles.sh`、`build-raylib.sh`、`build-imgui.sh` 编（[toolchain.md](toolchain.md)
+“OpenGL ES”“WebGPU”“raylib 与 Dear ImGui”）；都只在镜像点名时进去（mkrootfs 的 `NAMED_ONLY`），不进演示镜像：
+
+| 文件 | 组件与版本 | 许可 | 构建时的提交 |
+| --- | --- | --- | --- |
+| `wgpu-compute.wasm`（87,616 字节，sha256 `684bb341207f0c7da7379c9040d2b08287508b85fd20d23c360654bb28ea93d3`；新） | h5box 的 WebGPU 计算示例（也跨线程）；静态链 h5box 的 libwebgpu（同 `wgpu-triangle.wasm`），不链 Wayland | Apache-2.0 OR MIT（h5box 的部分）；webgpu-headers 是 BSD-3-Clause | 90f89eb |
+| `wgpu-windows.wasm`（122,639 字节，sha256 `5124e8081671b906b46b8ad42cb73dc9dfa929aa18ba734c277f7e72acecc5fc`；新） | h5box 的两个窗口示例；库同 `wgpu-triangle.wasm` | 同 `wgpu-triangle.wasm` | 5210b54 |
+| `imgui-wgpu-demo.wasm`（3,633,998 字节，sha256 `15f97f2ba9c23573790ff34dc64029777b7458afcec4d186573295aa33e70e32`；新） | Dear ImGui 1.93.0 自己的 SDL3 + WebGPU 示例（`imgui*.cpp`、`imstb_*.h`、`imgui_impl_sdl3`、`imgui_impl_wgpu`、`examples/example_sdl3_wgpu/main.cpp` 原样，编时定义 `IMGUI_IMPL_WEBGPU_BACKEND_WGVK`；内置字体同 `imgui-demo.wasm`）；静态链 libwebgpu、SDL3 3.4.20（同 `imgui-demo.wasm` 的那份）、libEGL、libGLESv2、Wayland 1.24.0 的库、libxkbcommon 1.13.2，与 LLVM 的 libc++、libc++abi | 同 `imgui-demo.wasm`，另有 webgpu-headers 的 BSD-3-Clause | 90f89eb |
+| `wgpu-triangle.wasm`（150,149 字节，sha256 `b76860097712972bd0b34eb1243af4900f4c52278b30bda8104df59943b9010d`；换掉的） | 同上表，libwebgpu 重编（换线程排先后、动态偏移的上限）；程序不变 | 同上表 | 90f89eb |
+| `gles2-demo.wasm`（140,165 字节，sha256 `223b20efb524884a531c6bc3df312afb871922e28033b3550d72d914da221817`）、`es2gears.wasm`（122,602，`ec50bda60f57d9cc2fea3330f4b59a4bd989444d85667270cae14e43e725f32c`）、`gles3-check.wasm`（112,488，`23d5a466677d463fdf62afe823cb297afd6c5810cb28305de72e9615bef704ac`）、`sdl3-gl-demo.wasm`（2,258,604，`c40c839939c9db1ceacf45df48962cfbc1e184beb8eeb46ca7c1c80d8c9492ef`）、`raylib-demo.wasm`（815,652，`be0a2660b5691d28a2ba3f9f42d4d7f74334ffb17d29fadd6e0468ed3d378618`）、`imgui-demo.wasm`（3,591,243，`08c926ffd74c1068dbcdcb3b12a326c7bc9ce902098eda97fcfec50d4e7c0eea`）；换掉的 | 同上面各表，从当前源码重编（`ring.c`、`h5ring.h` 与 libwebgpu 共用，三期改过；关环与线程间的先后见 webgpu.md）；部件、版本与开关不变 | 不变 | 90f89eb |
+
+- 都静态链接 wali-musl 与 compiler-rt builtins（同上），经 `tools/prepare-wasm.mjs` 预处理（wgpu-compute、wgpu-windows、wgpu-triangle、gles2-demo、
+  es2gears、gles3-check、raylib-demo 只加信号检查；imgui-wgpu-demo、imgui-demo、sdl3-gl-demo 为 fork 过 Asyncify）。产物是在表里的提交之前、从与它
+  相同的 `tools/toolchain` 编出的（上传到工作站的那份与提交后的逐个核对过相同）。Dear ImGui、SDL3、raylib、GLFW 都没打新的补丁。
+- 许可文件：同上面各表（`build-imgui.sh` 收 ImGui 的 `LICENSE.txt` 与 SDL3 的，`build-webgpu.sh` 收 webgpu-headers 的）。都是宽松许可：源码附件不放它们的
+  源码，清单给上游地址、版本与 sha256（toolchain.md 的表）。没有 copyleft 的部件。
+- NOTICE 要加的英文句子（发版时由维护者加，接在 wgpu-triangle 那一句后）：“wgpu-compute.wasm and wgpu-windows.wasm link the same libwebgpu.
+  imgui-wgpu-demo.wasm contains Dear ImGui 1.93.0 (https://github.com/ocornut/imgui; MIT licence; Copyright (c) 2014-2026 Omar Cornut), its SDL3
+  and WebGPU backends and its SDL3 + WebGPU example, with the fonts imgui-demo.wasm has, and links libwebgpu, SDL3 3.4.20 (zlib licence), libEGL
+  and libGLESv2, Wayland 1.24.0, libxkbcommon 1.13.2 and LLVM's libc++ and libc++abi (Apache License 2.0 with LLVM exception).”
+
 ## 出附件：`tools/release/`
 
 ```sh
