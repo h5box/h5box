@@ -217,7 +217,9 @@ class PageScreen implements Screen {
   async withShell(): Promise<void> {
     const { createShell, METRICS } = (await import(/* @vite-ignore */ new URL('shell.js', import.meta.url).href)) as typeof import('./shell.ts');
     this.metrics = METRICS;
-    const ops: WindowOps = { update: (id, change) => this.call('update', id, change) as Promise<void>, close: (id) => this.call('close', id) as Promise<void> };
+    // The shell's buttons are the user's input too (an agent's waits after it, docs/display.md 输入的来源与仲裁): the display hears of it first.
+    const user = (): void => this.send({ type: 'input', events: [] });
+    const ops: WindowOps = { update: (id, change) => (user(), this.call('update', id, change) as Promise<void>), close: (id) => (user(), this.call('close', id) as Promise<void>) };
     this.shell = createShell({ screen: this.root, root: this.shadow, focus: () => this.keyTarget().focus({ preventScroll: true }), ops });
     this.shadow.adoptedStyleSheets = [...this.shadow.adoptedStyleSheets, this.shell.sheet];
   }

@@ -79,7 +79,7 @@ describe('agent: the desktop tools', () => {
     for (const t of DESKTOP_TOOLS) assert.equal((t.parameters as { additionalProperties: boolean }).additionalProperties, false);
     const [look] = toolDefinitions('openai-responses', DESKTOP_TOOLS) as { parameters: { properties: { action: { enum: string[] } } } }[];
     assert.deepEqual(look.parameters.properties.action.enum, ['windows', 'screenshot', 'wait', 'read_clipboard']);
-    // The names kept for the other step are not offered yet.
+    // The names kept for listing and starting the programs the box has are not offered yet.
     const manage = DESKTOP_TOOLS[2].parameters as { properties: { action: { enum: string[] } } };
     assert.ok(!manage.properties.action.enum.includes('apps') && !manage.properties.action.enum.includes('launch'));
     assert.deepEqual([DESKTOP_MAX_SIDE, DESKTOP_MAX_PIXELS], [1568, 1_150_000]);
@@ -152,6 +152,7 @@ describe('agent: the desktop tools', () => {
     assert.deepEqual(keyCodes('super'), ['MetaLeft']);
     assert.deepEqual(keyCodes('Page_Down'), ['PageDown']);
     assert.deepEqual(keyCodes('ctrl++'), ['ControlLeft', 'ShiftLeft', 'Equal']);
+    assert.deepEqual(keyCodes('ctrl+plus'), ['ControlLeft', 'ShiftLeft', 'Equal']);
     assert.deepEqual(keyCodes('F11'), ['F11']);
     assert.deepEqual(keyCodes('KeyQ'), ['KeyQ']);
     assert.throws(() => keyCodes('ctrl+'), /no keys/);

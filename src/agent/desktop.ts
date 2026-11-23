@@ -162,6 +162,8 @@ const KEY_NAMES: Record<string, string> = {
   minus: 'Minus', equal: 'Equal', comma: 'Comma', period: 'Period', slash: 'Slash', backslash: 'Backslash', semicolon: 'Semicolon', apostrophe: 'Quote', quote: 'Quote',
   grave: 'Backquote', backquote: 'Backquote', bracketleft: 'BracketLeft', bracketright: 'BracketRight',
 };
+/** Signs by name ("ctrl+plus"), typed as their characters are. */
+const SIGNS: Record<string, string> = { plus: '+', asterisk: '*', underscore: '_', at: '@', exclam: '!', question: '?', colon: ':', less: '<', greater: '>' };
 const MODIFIERS = new Set(['ControlLeft', 'ControlRight', 'ShiftLeft', 'ShiftRight', 'AltLeft', 'AltRight', 'MetaLeft', 'MetaRight']);
 
 /** A key's code for one name: a KeyboardEvent.code itself, a name, F1..F24, a letter or digit, or a character (with Shift if it needs it). */
@@ -171,6 +173,7 @@ function keyCode(name: string): string[] {
   if (Object.hasOwn(KEY_NAMES, low)) return [KEY_NAMES[low]];
   if (/^f([1-9]|1[0-9]|2[0-4])$/.test(low) && Object.hasOwn(KEY_CODES, low.toUpperCase())) return [low.toUpperCase()];
   if (/^[a-z]$/.test(low)) return [`Key${low.toUpperCase()}`];
+  if (Object.hasOwn(SIGNS, low)) return keyCode(SIGNS[low]);
   if ([...name].length === 1) {
     const k = keyFor(name);
     if (k) return k.shift ? ['ShiftLeft', k.code] : [k.code];
