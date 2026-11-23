@@ -292,6 +292,7 @@ relay；新线程把别的线程的广播当成起动消息；`docs/architecture
 | 87678bd（浏览器能力第一批：指针锁（相对指针与指针约束两个协议）、全屏与键盘锁、`box.persistStorage()`、frame 的 `allow` 认出 undefined；程序包 `apps-g9.tgz`；按改动，等于门槛的全部。第一轮跑在 ad1410d 上：Chromium 410/1（`90-display-page` 的 frame 一步丢键，查清是测试的竞争并改掉）、Firefox 393/2（`56-lite` 的两步，见下面 Firefox 内容进程崩溃一条）；这里记的是改掉之后的一轮；合入的树只比它多文档） | 1 | 12：483/0 | 702：1146/0 | 667：411/0 | 639：395/0 | — | 1：3/0 | 777 | 无 |
 | cc584c6（声音，只播放：盒里的 `/dev/dsp` 到页面上的 AudioWorklet、`box.audio`，SDL3 与 FFmpeg 重编出声；拣到浏览器能力第一批之上；程序包换成 `apps-g9-au1.tgz`；full） | 1 | 37：829/0 | 910：1162/0 | 624：415/0 | 837：399/0 | 826：394/1（已知的 `12-worker-reuse` 600 个进程 ENOMEM） | 234：167/0 | 974 | 无（带声音服务的浏览器镜像另跑 `98-audio`：Firefox 7/0、WebKit 7/0，43 s） |
 | 198fe8b（输入法与 CJK 字体层：合成器的 `zwp_text_input_v3`、页面上收组字的 textarea、`input()` 的 `text` 与 `preedit`、foot 打开输入法、Noto Sans SC 做成按需的字体层；拣到声音那一批之上；程序包换成 `apps-g10-au1.tgz`；full） | 1 | 49：835/0 | 870：1167/0 | 608：420/0 | 768：403/0 | 962：396/3（已知的 12-worker-reuse 600 个进程 ENOMEM；`43-curl-h2` 的两步各超过 300 s，见“没查清”） | 231：167/0 | 1063 | 无 |
+| 5bf85c0（修 foot 丢输入法提交的字：foot 打补丁，序号落后的 `done` 照协议应用；页面不再把同一任务的组字更新合到任务末尾；程序包换成 `apps-g10b.tgz`（只换 `foot.wasm`）；按改动；跑在拣入之前内容相同的树上） | 1 | 3.5：48/0 | 67：62/0 | 101：76/0 | 75：61/0 | 只跑显示与输入法的步骤：36/0 | 1.2：3/0 | 131 | 无（同一份源码换回 `apps-g10-au1.tgz` 只跑显示的集成测试：35 过 1 败，败的就是丢字那条，800 次丢 6 个） |
 
 Firefox 里本地目录的 1000 个文件（`76-localdir`，11-22，修在回归的容器上）：持久卷第 1 步的门槛（7cd4087，按改动）里这一步超过
 300 s 的时限，下一步因为它留下的循环还在写而多出一个目录；合入之前的树（07cdd6a）用同一份计划、同样的分核再跑，败在同一处，
@@ -421,13 +422,13 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
   `ffmpeg -f oss` 一条要程序包里的 ffmpeg 带 oss 输出（`apps-g9-au1` 起），旧程序包下失败；`sdl3-demo --beep` 一步在旧程序包下带原因跳过。
 - 浏览器步骤 `99-display-ime`：无头浏览器里没有真的输入法。Chromium 用 CDP 的 `Input.imeSetComposition`、`Input.insertText`（浏览器自己发的组字事件），
   再跑一遍页面里造的组字事件；Firefox、WebKit 用 Playwright 的 `keyboard.insertText` 与页面里造的组字事件。页面造的组字每次更新各占一个任务
-  （同一任务里的更新与结束只到一次提交，是产品的合并，不是丢）。Firefox 不往跨源 frame 里送输入、WebKit 锁不了指针，这两项带原因跳过。
+  （同一任务里的更新与结束是各次 preedit 加恰好一次提交）。Firefox 不往跨源 frame 里送输入、WebKit 锁不了指针，这两项带原因跳过。
   foot 一步要程序包里的 foot 带输入法（`apps-g10` 起），字形的核对还要字体层 `fonts-noto-sans-sc.tar.gz`；集成测试里 foot 输入法与字体层一组、
   `wl-client --text-input` 一条同样：旧程序包下都带原因跳过，所以换程序包之后要看这几条是“过”而不是“跳过”。
-- 已知限制（foot 丢提交的字，没修）：foot 1.28.0 只认序号等于它自己 commit 次数的 done，提交紧跟在它的一次 commit 之后到达时这段字丢。
-  本机 Node 用真 foot，每种间隔 20 次、共 280 次丢 5 次：先按键再 `text`，间隔 2 ms、20 ms 各 1 次；先 `preedit` 再 `text`，间隔 0 ms 2 次、2 ms 1 次，
-  5 ms 及以上不丢。回归里 foot 的两处（集成测试里 foot 输入法一组、`99-display-ime` 的 foot 一步）在按键之后只隔一次截图就送组字，仍可能碰上：
-  表现为组字没画在光标处，或提交的字没进文件。修好之前这样的失败按这一条归类、可单独复跑那一道；修好之后删掉这一条。
+- 集成测试里 foot 输入法一组的“every commit reaches the terminal…”：先按键或先 `preedit`，隔 0、2、5、20 ms 再 `text`，一次接一次各 100 次，
+  `cat` 收到的字须一个不少、不重、不乱序。它要打过补丁的 foot（`apps-g10b` 起）：在带输入法、没打补丁的 foot（`apps-g10`、`apps-g10-au1`）上
+  是失败而不是跳过（800 次丢 6–12 个；同 `ffmpeg -f oss` 那条的道理）。“each commit comes once…”（Python 客户、wl-client、sdl3-demo）新旧程序包都过；
+  这一条靠同一个 describe 里前面的用例打开显示，单独用 `--test-name-pattern` 挑它会以 `ENODEV` 失败。
 - 浏览器步骤 `97-display-lock`：无头浏览器里 Esc 不放开指针锁与全屏（步骤在屏幕的文档里调 `exitPointerLock()`、`exitFullscreen()`），锁着时真鼠标的
   移动量不可信（在页面里派发带 `movementX/Y` 的 `pointermove`）；Playwright 的 WebKit 没有窗口焦点、锁不了指针，Firefox 够不着跨源 frame 的文档、
   也不往里送输入，这几处带原因跳过；raylib 一步在两次 F 之间等 300 ms（松开与下一次按下落在它的同一帧里就看不到），程序包里的 raylib-demo 没有

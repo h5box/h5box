@@ -317,19 +317,19 @@ sha256 `6eaa13175dfafc99ed23567d0e8db1219b56b3ce65ca877c1e3c61a3f3a3df6b`；= `a
   声明在字体文件的 name 表里。
 - 与声音那一批合起来的程序包是 `w10/apps-g10-au1.tgz`（108,260,988 字节，sha256
   `e56de5e6c26e2a763db62f8fb5019bc10144033999f6febed6d53763d5c595c4`；= `apps-g9-au1.tgz` 换上这三个文件、加字体层，88 个文件逐个核对过），
-  回归默认用它。
+  输入法那一批合入时回归默认用它，foot 打补丁之后换成 `apps-g10b.tgz`。
 - `NOTICE` 里已加：字体层一段（Noto Sans SC 与它的 OFL 1.1），foot 与 wl-client 两段各一句（由 `text-input-unstable-v3.xml` 生成的代码）。
 
 foot 不再丢输入法提交的字（[display.md](display.md)“输入法”的 foot 一条）：重编的 `foot.wasm` 在工作站的程序包 `w10/apps-g10b.tgz` 里
 （108,246,775 字节，sha256 `276978554edec3ca827f0f2356b22947b7a659295beab181213bd69956fce369`；= `apps-g10-au1.tgz` 只换 `foot.wasm`，别的 87 个
-逐字节相同，逐个核对过）。在镜像 `h5box-toolchain:g5` 上编（[toolchain.md](toolchain.md)“foot”）：
+逐字节相同，逐个核对过；回归默认用它）。在镜像 `h5box-toolchain:g5` 上编（[toolchain.md](toolchain.md)“foot”）：
 
 | 文件 | 改了什么 | 许可 | 构建时的提交 |
 | --- | --- | --- | --- |
 | `foot.wasm`（3,390,264 字节，sha256 `32db6449ced5af73aa686c89d3b61c45b25efd3233e4b4561ab62b49fbebeff8`；换掉的） | **改过的构建**：foot 1.28.0 打了 h5box 的 `patches/foot-ime-done-serial.patch`（`ime.c`：序号落后的 text-input `done` 照协议应用，只丢最后一次 `enable`、`disable` 之前的；`wayland.h` 的座位多一个字段）；库、部件与开关不变 | 不变；补丁里 h5box 写的部分是 Apache-2.0 OR MIT，文件仍是 foot 的 MIT | b08a31b |
 
-- 上传到工作站的源码包是 b08a31b 的 `tools/toolchain`（`git archive`）；预处理同前（为 fork 过 Asyncify，5,139 个循环加信号检查）；`fc-cache.wasm`
-  与之前逐字节相同。没有新的第三方组件、没有新的许可文件；`NOTICE` 里 foot 一段的 “none of them patched” 要改成说 foot 打了这个补丁。
+- 上传到工作站的源码包是 e254ce4 的 `tools/toolchain`（`git archive`）；预处理同前（为 fork 过 Asyncify，5,139 个循环加信号检查）；`fc-cache.wasm`
+  与之前逐字节相同。没有新的第三方组件、没有新的许可文件；`NOTICE` 里 foot 一段写明只有 foot 打了这个补丁。
 
 ## 出附件：`tools/release/`
 
