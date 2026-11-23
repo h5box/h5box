@@ -108,9 +108,9 @@ function nudge(moves) {
 }
 
 /**
- * raylib reads keys once a frame: a press must last one (96-display-gl-apps.mjs holds 60 ms). On the workstation a
- * 60 ms F was missed once raylib was fullscreen (frames as large as the page, drawn without a GPU: longer than 60 ms,
- * presumably), so 300.
+ * raylib reads the keys' state once a frame: a press must last one (96-display-gl-apps.mjs holds 60 ms), and so must
+ * the gap before the next press of the same key. A second F right after the first one's release came in the same
+ * frame as that release and was never "pressed" for raylib (its Wayland traffic: release and press 1 ms apart).
  */
 const HOLD = 300;
 
@@ -484,6 +484,7 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
           await until(p, 'rl', /^fullscreen 1$/);
           await waitState(doc, 'fullscreen', true, "raylib's ToggleFullscreen()");
           await stateOf(p, w.id, 'fullscreen');
+          await p.waitForTimeout(HOLD);
           await p.keyboard.press('KeyF', { delay: HOLD });
           await until(p, 'rl', /^fullscreen 0$/);
           await waitState(doc, 'fullscreen', false, "raylib's ToggleFullscreen() again");
