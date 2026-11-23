@@ -190,14 +190,14 @@ done >"$out/licenses/mesa-demos.txt"
 
 # SDL3 again, with OpenGL ES: the Wayland video driver's EGL, the GLES2 renderer, EGL and GLES linked in. With the
 # joystick subsystem (its Linux driver, which finds no devices here): programs that init SDL_INIT_GAMEPAD, as Dear
-# ImGui's example does, fail to start without it.
+# ImGui's example does, fail to start without it. With audio through OSS, as build-wayland.sh's (docs/audio.md).
 mkdir -p "$build/sdl3"
 tar -xf "$src/SDL3-$sdl3_version.tar.gz" -C "$build/sdl3" --strip-components=1 --no-same-owner
 for p in "$here"/patches/sdl3-*.patch; do patch -s -p1 -d "$build/sdl3" <"$p"; done
 off=
-for o in AUDIO GPU CAMERA HAPTIC HIDAPI POWER SENSOR DIALOG TRAY X11 KMSDRM OFFSCREEN OPENGL \
+for o in GPU CAMERA HAPTIC HIDAPI POWER SENSOR DIALOG TRAY X11 KMSDRM OFFSCREEN OPENGL \
   VULKAN RENDER_GPU RENDER_VULKAN WAYLAND_SHARED WAYLAND_LIBDECOR DBUS IBUS LIBUDEV LIBURING PIPEWIRE PULSEAUDIO \
-  ALSA JACK SNDIO OSS FRIBIDI LIBTHAI ASSEMBLY DEPS_SHARED SHARED TESTS EXAMPLES TEST_LIBRARY INSTALL_DOCS; do
+  ALSA JACK SNDIO FRIBIDI LIBTHAI ASSEMBLY DEPS_SHARED SHARED TESTS EXAMPLES TEST_LIBRARY INSTALL_DOCS; do
   off="$off -DSDL_$o=OFF"
 done
 # shellcheck disable=SC2086 # $host and $off are lists of words
@@ -205,9 +205,11 @@ step SDL3-gl $host cmake -S "$build/sdl3" -B "$build/sdl3/build" -G Ninja \
   -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=wasm32 -DCMAKE_C_COMPILER=wali-cc \
   -DCMAKE_AR="$(command -v llvm-ar)" -DCMAKE_RANLIB="$(command -v llvm-ranlib)" \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS_RELEASE="-O2 -DNDEBUG -DWL_EGL_PLATFORM" -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR=lib \
-  -DSDL_STATIC=ON -DSDL_VIDEO=ON -DSDL_RENDER=ON -DSDL_WAYLAND=ON -DSDL_OPENGLES=ON -DSDL_VIDEO_STATIC_ANGLE=ON $off
+  -DSDL_STATIC=ON -DSDL_VIDEO=ON -DSDL_RENDER=ON -DSDL_WAYLAND=ON -DSDL_OPENGLES=ON -DSDL_VIDEO_STATIC_ANGLE=ON -DSDL_AUDIO=ON -DSDL_OSS=ON $off
 grep -q '^#define SDL_VIDEO_STATIC_ANGLE 1' "$build/sdl3/build/include-config-release/build_config/SDL_build_config.h" ||
   { echo "build-gles.sh: SDL's EGL is not linked in (SDL_VIDEO_STATIC_ANGLE)" >&2; exit 1; }
+grep -q '^#define SDL_AUDIO_DRIVER_OSS 1' "$build/sdl3/build/include-config-release/build_config/SDL_build_config.h" ||
+  { echo "build-gles.sh: SDL found no sys/soundcard.h: no OSS audio" >&2; exit 1; }
 step SDL3-gl ninja -C "$build/sdl3/build" -j"$jobs"
 # shellcheck disable=SC2046
 step sdl3-gl-demo wali-cc -O2 -Wl,--fatal-warnings -I"$build/sdl3/include" -I"$build/sdl3/build/include-revision" -o "$out/sdl3-gl-demo.wasm" \

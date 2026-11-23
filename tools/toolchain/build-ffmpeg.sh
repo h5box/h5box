@@ -27,7 +27,8 @@
 # built without its decoders for that reason. Not included: AV1 encoding
 # (libaom, SVT-AV1: see docs/toolchain.md), https:// input (a TLS library
 # would make it LGPL 3: pipe curl's output into ffmpeg instead), devices
-# other than lavfi (no camera or sound card in a box), ffplay (no display).
+# other than lavfi and the oss output (the box's /dev/dsp: -f oss /dev/dsp plays
+# sound, docs/audio.md; no camera, no recording), ffplay (no display).
 #
 # Sources are downloaded and checked into $FFMPEG_SRC (default: src/) and
 # built there; the libraries install into a private prefix,
@@ -246,7 +247,7 @@ set -- --prefix="$prefix" --enable-cross-compile --target-os=linux --arch=wasm \
   --pkg-config=pkg-config --pkg-config-flags=--static \
   --disable-shared --enable-static --disable-debug --disable-doc --disable-ffplay \
   --disable-autodetect --enable-pthreads --enable-zlib --enable-iconv \
-  --disable-indevs --enable-indev=lavfi --disable-outdevs \
+  --disable-indevs --enable-indev=lavfi --disable-outdevs --enable-outdev=oss \
   --enable-libopenh264 --enable-libvpx --enable-libopus --enable-libmp3lame --enable-libvorbis \
   --enable-libwebp --enable-libdav1d --disable-decoder=libopenh264 --enable-webcodecs
 [ "$gpl" = 1 ] && set -- "$@" --enable-gpl --enable-libx264 --enable-libx265
@@ -256,6 +257,8 @@ set -- "$@" --extra-cflags="-I$prefix/include -I$here/../../userland/include $cf
   --extra-ldflags="-L$prefix/lib $prefix/lib/startup.o -Wl,--max-memory=$max_memory" \
   ${FFMPEG_CONFIGURE_ARGS:-}
 step configure sh -c 'cd "$0" && ./configure "$@"' "$build" "$@"
+grep -q '^#define CONFIG_OSS_OUTDEV 1' "$build/config_components.h" ||
+  { echo "build-ffmpeg.sh: configure found no sys/soundcard.h: no oss output" >&2; exit 1; }
 step build make -C "$build" -j"$jobs"
 # One program for both (ffmpeg/multicall.c): ffprobe is a link to ffmpeg.
 step multicall make -C "$build" -f Makefile -f "$here/ffmpeg/multicall.mk" MULTICALL_C="$here/ffmpeg/multicall.c" \

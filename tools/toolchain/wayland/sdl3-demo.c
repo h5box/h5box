@@ -2,7 +2,7 @@
  * sdl3-demo: an SDL3 program for the display's tests (docs/display.md): SDL's Wayland video driver, its software
  * renderer, the keyboard through libxkbcommon, popup windows (xdg_popup).
  *
- *   sdl3-demo [WIDTH HEIGHT RRGGBB] [--hidpi]   160 120 ffff00 by default
+ *   sdl3-demo [WIDTH HEIGHT RRGGBB] [--hidpi] [--beep]   160 120 ffff00 by default
  *
  * Opens a resizable window (title "sdl3-demo", app id org.h5box.sdl3-demo) and draws four quadrants with the
  * renderer: red, green, blue and RRGGBB, as the other test clients do, again at each new size. Text input is on. It
@@ -18,11 +18,14 @@
  * the display dismisses it. The pointer resting on the window for half a second shows a tooltip below it
  * (SDL_WINDOW_TOOLTIP, 100 × 20, pale yellow: "tooltip X Y"), which goes when the pointer moves, a button is pressed or
  * the pointer leaves ("tooltip hidden"). --hidpi: the window draws at the display's scale, fractional ones too
- * (SDL_WINDOW_HIGH_PIXEL_DENSITY; "presented" then gives the pixels, not the units).
+ * (SDL_WINDOW_HIGH_PIXEL_DENSITY; "presented" then gives the pixels, not the units). --beep: SDL's audio too (OSS's
+ * /dev/dsp in h5box, docs/audio.md; "audio DRIVER RATE" once it is open): a press of the left button or a key plays
+ * a tone of 880 Hz for 200 ms ("beep").
  *
  * Built with the Wayland client stack (tools/toolchain/build-wayland.sh); h5box's, Apache-2.0 OR MIT.
  */
 #include <SDL3/SDL.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -33,6 +36,7 @@
 #define TIP_W 100
 #define TIP_H 20
 #define TIP_MS 500
+#define BEEP_RATE 48000
 
 static void draw(SDL_Renderer *r, int w, int h, Uint32 rgb) {
   const SDL_FRect quads[4] = {
@@ -95,9 +99,43 @@ static void open_popup(struct popup *p, SDL_Window *parent, int x, int y, int w,
   draw_popup(p);
 }
 
+/** The audio stream of --beep, at BEEP_RATE, mono; null if SDL has no audio (the window works without). */
+static SDL_AudioStream *open_beep(void) {
+  if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) {
+    fprintf(stderr, "sdl3-demo: no audio: %s\n", SDL_GetError());
+    return NULL;
+  }
+  const SDL_AudioSpec spec = {SDL_AUDIO_S16, 1, BEEP_RATE};
+  SDL_AudioStream *s = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
+  if (!s) {
+    fprintf(stderr, "sdl3-demo: SDL_OpenAudioDeviceStream: %s\n", SDL_GetError());
+    return NULL;
+  }
+  SDL_AudioSpec device;
+  SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(s), &device, NULL);
+  SDL_ResumeAudioStreamDevice(s);
+  printf("audio %s %d\n", SDL_GetCurrentAudioDriver(), device.freq);
+  return s;
+}
+
+/** 200 ms of 880 Hz at half scale, faded in and out over 5 ms. */
+static void beep(SDL_AudioStream *s) {
+  static Sint16 tone[BEEP_RATE / 5];
+  const int n = (int)SDL_arraysize(tone), fade = BEEP_RATE / 200;
+  for (int i = 0; i < n; i++) {
+    float level = i < fade ? (float)i / fade : i >= n - fade ? (float)(n - 1 - i) / fade : 1;
+    tone[i] = (Sint16)(16384 * level * sinf(2 * 3.14159265f * 880 * i / BEEP_RATE));
+  }
+  SDL_PutAudioStreamData(s, tone, sizeof tone);
+  printf("beep\n");
+}
+
 int main(int argc, char **argv) {
-  int hidpi = argc > 1 && strcmp(argv[argc - 1], "--hidpi") == 0;
-  int args = argc - hidpi;
+  int hidpi = 0, with_beep = 0, args = argc;
+  for (; args > 1 && strncmp(argv[args - 1], "--", 2) == 0; args--) {
+    if (strcmp(argv[args - 1], "--hidpi") == 0) hidpi = 1;
+    else if (strcmp(argv[args - 1], "--beep") == 0) with_beep = 1;
+  }
   int w = args > 3 ? atoi(argv[1]) : 160;
   int h = args > 3 ? atoi(argv[2]) : 120;
   Uint32 rgb = args > 3 ? (Uint32)strtoul(argv[3], NULL, 16) : 0xffff00;
@@ -122,6 +160,7 @@ int main(int argc, char **argv) {
     return 1;
   }
   printf("driver %s renderer %s\n", SDL_GetCurrentVideoDriver(), SDL_GetRendererName(renderer));
+  SDL_AudioStream *sound = with_beep ? open_beep() : NULL;
   SDL_StartTextInput(window);
 
   struct popup menu = {0}, tip = {0};
@@ -194,6 +233,7 @@ int main(int argc, char **argv) {
     case SDL_EVENT_MOUSE_BUTTON_UP:
       printf("button %d %d %.1f %.1f\n", e.button.button, e.button.down, e.button.x, e.button.y);
       if (!e.button.down) break;
+      if (sound && e.button.button == SDL_BUTTON_LEFT) beep(sound);
       rest = 0;
       close_popup(&tip, "tooltip hidden");
       close_popup(&menu, "menu closed");
@@ -220,6 +260,7 @@ int main(int argc, char **argv) {
       printf("key %s %s %s %04x\n", e.key.down ? "down" : "up", SDL_GetScancodeName(e.key.scancode),
              SDL_GetKeyName(e.key.key), e.key.mod);
       if (!e.key.down) break;
+      if (sound) beep(sound);
       if (e.key.scancode == SDL_SCANCODE_F2) {
         if (SDL_GetWindowFlags(window) & SDL_WINDOW_MAXIMIZED) SDL_RestoreWindow(window);
         else SDL_MaximizeWindow(window);
@@ -239,6 +280,7 @@ int main(int argc, char **argv) {
       printf("quit\n");
       close_popup(&tip, "tooltip hidden");
       close_popup(&menu, "menu closed");
+      SDL_DestroyAudioStream(sound);
       SDL_DestroyRenderer(renderer);
       SDL_DestroyWindow(window);
       SDL_Quit();

@@ -14,9 +14,9 @@
 #                                      patches/wayland-no-ffi.patch.
 #   libxkbcommon                       1.13.2 (MIT and X11-style: its LICENSE): keymaps (the display sends one),
 #                                      compose; no X11, no registry, no tools.
-#   libSDL3                            3.4.20 (zlib): the Wayland video driver and the
-#                                      software renderer, nothing else (no audio, GPU,
-#                                      OpenGL, Vulkan, joysticks, D-Bus, X11); a window
+#   libSDL3                            3.4.20 (zlib): the Wayland video driver, the
+#                                      software renderer and OSS audio (/dev/dsp), nothing
+#                                      else (no GPU, OpenGL, Vulkan, joysticks, D-Bus, X11); a window
 #                                      framebuffer in wl_shm buffers
 #                                      (patches/sdl3-wayland-framebuffer.patch), no EGL
 #                                      library asked for (patches/sdl3-wayland-no-egl.patch),
@@ -148,13 +148,14 @@ step libxkbcommon ninja -C "$build/xkbcommon/build" -j"$jobs" libxkbcommon.a
 # shellcheck disable=SC2086
 step libxkbcommon env DESTDIR="$root" $meson install -C "$build/xkbcommon/build" --no-rebuild
 
-# SDL3: the Wayland video driver and the software renderer.
+# SDL3: the Wayland video driver, the software renderer, and audio through OSS (/dev/dsp, docs/audio.md: SDL leaves
+# OSS off on Linux by default).
 unpack "SDL3-$sdl3_version.tar.gz" sdl3
 for p in "$here"/patches/sdl3-*.patch; do patch -s -p1 -d "$build/sdl3" <"$p"; done
 off=
-for o in AUDIO GPU CAMERA JOYSTICK HAPTIC HIDAPI POWER SENSOR DIALOG TRAY X11 KMSDRM OFFSCREEN OPENGL OPENGLES \
+for o in GPU CAMERA JOYSTICK HAPTIC HIDAPI POWER SENSOR DIALOG TRAY X11 KMSDRM OFFSCREEN OPENGL OPENGLES \
   VULKAN RENDER_GPU RENDER_VULKAN WAYLAND_SHARED WAYLAND_LIBDECOR DBUS IBUS LIBUDEV LIBURING PIPEWIRE PULSEAUDIO \
-  ALSA JACK SNDIO OSS FRIBIDI LIBTHAI ASSEMBLY DEPS_SHARED SHARED TESTS EXAMPLES TEST_LIBRARY INSTALL_DOCS; do
+  ALSA JACK SNDIO FRIBIDI LIBTHAI ASSEMBLY DEPS_SHARED SHARED TESTS EXAMPLES TEST_LIBRARY INSTALL_DOCS; do
   off="$off -DSDL_$o=OFF"
 done
 # shellcheck disable=SC2086 # $host and $off are lists of words
@@ -162,7 +163,9 @@ step SDL3 $host cmake -S "$build/sdl3" -B "$build/sdl3/build" -G Ninja \
   -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=wasm32 -DCMAKE_C_COMPILER=wali-cc \
   -DCMAKE_AR="$(command -v llvm-ar)" -DCMAKE_RANLIB="$(command -v llvm-ranlib)" \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS_RELEASE="-O2 -DNDEBUG" -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR=lib \
-  -DSDL_STATIC=ON -DSDL_VIDEO=ON -DSDL_RENDER=ON -DSDL_WAYLAND=ON $off
+  -DSDL_STATIC=ON -DSDL_VIDEO=ON -DSDL_RENDER=ON -DSDL_WAYLAND=ON -DSDL_AUDIO=ON -DSDL_OSS=ON $off
+grep -q '^#define SDL_AUDIO_DRIVER_OSS 1' "$build/sdl3/build/include-config-release/build_config/SDL_build_config.h" ||
+  { echo "build-wayland.sh: SDL found no sys/soundcard.h: no OSS audio" >&2; exit 1; }
 step SDL3 ninja -C "$build/sdl3/build" -j"$jobs"
 step SDL3 env DESTDIR="$root" cmake --install "$build/sdl3/build"
 
