@@ -114,6 +114,23 @@ Portal 预览页）写得到，改了它们，以后起的 box 就会跑被改�
 规则是：缺了就跑不起来的，不装、警告；缺了只少一部分的，照装、警告；嵌入方明确点名却做不到的，报错。不认识的文件
 （别的扩展名）不理会。没有程序目录或目录不存在时与只给输出文件相同，不警告。
 
+## 桌面条目与图标
+
+程序目录里与程序同名的 `<名>.desktop`、`<名>.svg`、`<名>.png`（不是程序，上面的名字表里没有它们）随那个程序进镜像，同程序本身的规则：整个目录进镜像
+时随整个目录，`--programs` 点名时只随点了名的（foot、LVGL 这类点名才进的程序，它们的条目也点名才进）。`tools/mkrootfs.mjs` 的 `desktopEntries`：
+
+| 程序目录里 | 镜像里 |
+| --- | --- |
+| `<名>.desktop` | `/usr/share/applications/<名>.desktop`（desktop file ID 就是 `<名>.desktop`）；不是 `NoDisplay=true` 的，另有 `/etc/skel/Desktop/<名>.desktop` 链到它（新家目录的桌面图标，[desktop.md](desktop.md)“默认的桌面图标”） |
+| `<名>.svg` | `/usr/share/icons/hicolor/scalable/apps/<名>.svg` |
+| `<名>.png` | 按 PNG 头里的大小：正方形进 `/usr/share/icons/hicolor/NxN/apps/<名>.png`，别的进 `/usr/share/pixmaps/<名>.png` |
+
+- 程序包里带它们的：foot（发布包自带的 `foot.desktop`、`foot.svg`、`foot.png`，`build-foot.sh` 放进输出目录）与示例程序（`tools/toolchain/desktop/` 的
+  条目与通用图标，`node tools/toolchain/desktop.mjs <程序目录>` 放进去）；从程序包 `apps-dk1` 起。演示镜像里只有 `sdl3-demo` 有。
+- 条目的 ID 不叫 `<名>.desktop` 的（反向域名）、要几种尺寸的图标：放进程序的数据包（解在 `/` 的 `.tar.gz`，同 `foot-data.tar.gz`），路径照它们自己的安装。
+- 嵌入方的程序：`--extra` 放到 `/usr/share/applications`、`/usr/share/icons/hicolor/…`；默认的桌面图标放 `/etc/skel/Desktop`（合并进 mkrootfs 放的）。
+  不带这几个文件的程序目录打出的镜像与以前逐字节相同。
+
 ## 可复现
 
 同样的输入得到逐字节相同的镜像：条目按路径排序，时间都取 `$SOURCE_DATE_EPOCH`（没有就是 0；`--extra` 的文件也是），宿主上的
@@ -382,3 +399,5 @@ wheel 打镜像（`buildRootfs`，`extra` 带一个现造的字体），启动�
 新盒第一次 `import matplotlib.pyplot` 用镜像带的字体缓存（没有“generated new fontManager”，文件的时间仍是镜像的），缓存里有那个字体
 （`findfont` 找得到，用它画字不警告），`rootfsEntries` + `fontCacheEntries` 再做一次逐字节相同，只装 numpy、pandas 时什么也不加。
 `rootfs.test.ts` 核对没装 matplotlib 时 `fontCacheEntries` 什么也不加、做不出来时警告的原文。
+`tests/integration/desktop.test.ts` 核对桌面条目与图标：演示镜像里有 `sdl3-demo` 的条目与 `/etc/skel/Desktop` 的链接、没有点名才进的 foot 与 LVGL 的；
+点名 foot 的镜像里 `foot.desktop`、`hicolor/48x48/apps/foot.png`、`scalable/apps/foot.svg` 与链接都在（程序包里没有这几个文件时那一组带原因跳过）。

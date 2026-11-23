@@ -55,16 +55,19 @@ await box.display.readClipboard('image/png');        // 选区按这个类型的
 await box.display.attach(document.querySelector('#screen'));  // 显示铺满这个元素：每个窗口一块 canvas，默认外壳、剪贴板
 await box.display.attach(el, { shell: false, clipboard: false }); // 不要默认外壳、不与系统剪贴板来往
 await box.display.attach(el, { drop: false });                // 拖到屏幕上的东西不进盒（归页面自己处理）
+await box.display.attach(el, { desktop: { lang: 'zh-CN' } }); // 外壳的桌面模式：桌面图标、任务栏（desktop.md）
 await box.display.detach();                                   // 取下来，回到无头
+
+await box.display.apps({ lang: 'zh-CN' });           // 盒里的程序（.desktop 的登记）；icon()、launch()、onApps() 见 desktop.md
 ```
 
 签名（`src/api/display.ts`，类型从 `h5box` 与 `h5box/node` 导出：`BoxDisplay`、`DisplayOptions`、`DisplayInfo`、`WindowInfo`、`DisplayInput`、
-`WindowChange`、`WindowState`；`AttachOptions` 只从 `h5box`）：
+`WindowChange`、`WindowState`；`AttachOptions` 只从 `h5box`；程序的类型见 [desktop.md](desktop.md)）：
 
 | 方法 | 说明 |
 | --- | --- |
 | `enable({ width?, height?, scale?, frameRate? }): Promise<DisplayInfo>` | 输出 1280×800 像素、缩放 1、帧回调每秒 10 次（0 < x ≤ 240）是默认；边长 1–8192；缩放是 1–4 之间的 120 分之几（1.25、1.5、1.1 可以，1.3333 是 `EINVAL`），见“分数缩放”。再调一次：选项相同（或不给）返回同一份，不同则 `EBUSY` |
-| `windows(): Promise<WindowInfo[]>` | 已映射的顶层窗口，自下而上：编号、标题、`app_id`、窗口几何（`set_window_geometry`，没有就是整个表面）在输出上的位置与大小、是否有键盘焦点、建它的进程号；`state`（`normal`、`maximized`、`fullscreen`、`minimized`）、`decorated`（框由外壳画）、`resizable`（最小与最大尺寸不同）；`inhibitsIdle: true`：它的程序要求别熄屏（见“常亮”），没有时不带这个字段 |
+| `windows(): Promise<WindowInfo[]>` | 已映射的顶层窗口，自下而上：编号、标题、`app_id`、窗口几何（`set_window_geometry`，没有就是整个表面）在输出上的位置与大小、是否有键盘焦点、建它的进程号；`state`（`normal`、`maximized`、`fullscreen`、`minimized`）、`decorated`（框由外壳画）、`resizable`（最小与最大尺寸不同）；`inhibitsIdle: true`：它的程序要求别熄屏（见“常亮”），没有时不带这个字段；`app`：它属于哪个登记的程序（`launch()` 起的按进程号，别的按 app_id；登记读过之后才有，对不上不带，见 [desktop.md](desktop.md)） |
 | `screenshot({ window? }): Promise<Uint8Array>` | PNG（8 位 RGBA）：整个输出（底色 #202020，不透明），或一个窗口的几何范围（保留它自己的透明度）。窗口还没有内容时 `EBUSY` |
 | `input(events): Promise<void>` | 依次注入；有一条不认得就整批不做（`EINVAL`）。`drop` 在程序答复之后才放下（至多 1 秒），一次接一次；返回的 promise 在这一批（和之前）的 `drop` 做完时才成，同一批里它后面的别的事件不等它（见“拖入”） |
 | `close(id): Promise<void>` | 没有这个窗口时 `ENOENT` |
@@ -72,7 +75,8 @@ await box.display.detach();                                   // 取下来，回
 | `onWindows(listener): () => void` | 窗口有变化（来、去、移动、换大小、焦点、标题、状态）时，以 `windows()` 的样子调 `listener`，一个任务里的变化合成一次；返回的函数停止。订阅时不先调一次 |
 | `readClipboard(type?): Promise<string \| Uint8Array \| null>` | 盒里剪贴板（选区）的文本：没有、或没有文本类型时 `null`；程序的选区经管道读到它关上为止，5 秒没写入 `ETIMEDOUT`，过 16 MiB `EFBIG`。给了 `type`（MIME 类型，如 `'image/png'`，大小写不论）：选区按这个类型的字节，没有这个类型 `null`，过 64 MiB `EFBIG`；空串 `EINVAL` |
 | `writeClipboard(data): Promise<void>` | `data` 成为盒里的剪贴板，有键盘的程序当即得到它（别的程序在拿到键盘时）：文本（以五种文本类型提供），或 `{ 类型: 字节 }`（`Uint8Array`、`Blob`（程序要时才读）或文本按 UTF-8，1–64 个类型，只提供这些）；别的 `EINVAL` |
-| `attach(container, { scale?, shell?, clipboard?, drop? }): Promise<DisplayInfo>` | 显示接到页面上，铺满 `container`（一个元素，要有大小），输出跟它走；`scale` 同 `enable()` 的，不给就按 `devicePixelRatio` 取到 120 分之几（限在 1–4）并跟着变；`shell: false` 不要默认外壳；`clipboard: false` 不与系统剪贴板来往（见“剪贴板”）；`drop: false` 拖到屏幕上的东西不进盒（见“拖入”）。回答接上时的输出。已接着 `EBUSY`，不是元素 `EINVAL` |
+| `attach(container, { scale?, shell?, clipboard?, drop?, desktop? }): Promise<DisplayInfo>` | 显示接到页面上，铺满 `container`（一个元素，要有大小），输出跟它走；`scale` 同 `enable()` 的，不给就按 `devicePixelRatio` 取到 120 分之几（限在 1–4）并跟着变；`shell: false` 不要默认外壳；`clipboard: false` 不与系统剪贴板来往（见“剪贴板”）；`drop: false` 拖到屏幕上的东西不进盒（见“拖入”）；`desktop: true` 或选项：外壳的桌面模式（默认关，见 [desktop.md](desktop.md)；与 `shell: false` 一起、选项不对是 `EINVAL`）。回答接上时的输出。已接着 `EBUSY`，不是元素 `EINVAL` |
+| `apps({ lang? })`、`icon(名字或 id, { size? })`、`launch(id, { files?, uris?, env? })`、`onApps(listener, { lang? })` | 盒里的程序（freedesktop 的 `.desktop` 与图标）：列出、取图标、启动（回进程号）、听变化，见 [desktop.md](desktop.md) |
 | `detach(): Promise<void>` | 取下来：页面上的东西全拿走，输出回到 `enable()` 给的；没接着时什么也不做 |
 
 - 没 `enable()` 时其余的都是 `ENODEV`，box 里也没有套接字、没有监听，`box.env` 里没有那两个变量，`display.js` 也没下载。
@@ -338,6 +342,9 @@ commit 不上传。
   程序，所以从屏幕之后往回（Shift+Tab）或从页面上别处到这些按钮；在按钮上按 Enter、空格就是点。
 - **展台模式**：只有一个窗口且它全屏时，没有框也没有面板（同一套，不另做）。
 - **高分屏**：框与面板是 DOM 与 SVG 图标，由浏览器按 `devicePixelRatio` 画，不糊（DPR 2 下标题栏与窗口内容的交界没有混色，浏览器步骤核对）。
+- **桌面模式**（桌面第 1 步，`attach(container, { desktop })`，默认关）：同一个外壳多出桌面图标与任务栏（启动器、窗口按钮带程序的图标与名字、时钟），
+  脚本 `desktop.js` 只在要它时载入；外壳为它留了三个口子（按钮的文字 `labels`、放窗口按钮的 `tasks`、画窗口按钮的 `decorate`），关着时与以前逐像素
+  相同。见 [desktop.md](desktop.md)。
 - **自己画外壳**（不用 frame 时）：`shell: false`，然后用 `windows()`/`onWindows()` 与 `update()`、`close()` 做。合成器这时不给窗口框命中
   （没有外壳尺寸），拖动缩放由自己的界面调 `update()` 做；屏幕元素自成层叠上下文，自己的元素放在容器里、盖在屏幕上面或旁边（交错在
   窗口之间的框做不到，这一版不提供）。浏览器步骤用一个只有 `update()` 与 `onWindows()` 的“外壳”核对这条路走得通。

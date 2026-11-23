@@ -416,6 +416,23 @@ gles3-check 的 vertex-arrays 改了判定（[gui.md](gui.md)“二期第 2 步�
 `17425c8d48d72567663572e64425fbf2381d57c47dc190575adb407a0c43b971`）：= `apps-g14.tgz` 只把 `gles3-check.wasm` 换成 `apps-flk2.tgz` 里的那一份
 （93 个文件，别的 92 个逐字节相同，逐个核对过）。
 
+桌面第 1 步（[desktop.md](desktop.md)）的桌面条目与图标，在工作站的程序包 `w10/apps-dk1.tgz` 里（111,692,025 字节，sha256
+`44ff30a5d303b1c107ad2761417f480bf7d2dd0aca0d276d0006a3b376f1a8ef`；= `apps-g14b.tgz` 加 21 个文件，别的 93 个逐字节相同，逐个核对过）。不是程序：
+mkrootfs 让它们随同名的程序进镜像（[images.md](images.md)“桌面条目与图标”），没有重编任何程序：
+
+| 文件 | 是什么 | 许可 | 来自 |
+| --- | --- | --- | --- |
+| `foot.desktop`（222 字节，sha256 `6e6cc17d67eee442cc59290a1b72ef904a71084a319b349ea520ef81a3cee3d3`） | foot 1.28.0 发布包里的 `foot.desktop`，原样 | MIT（foot 的 `LICENSE`） | `foot-1.28.0.tar.gz`（codeberg.org/dnkl/foot，sha256 `ee73c292a4b457004b38c2df178eac025ab0b849fdd9e13253c1f8b5cf110710`）；`build-foot.sh` 自 ca89ad0 起放进输出目录 |
+| `foot.svg`（3,165 字节，sha256 `afd748355f6feffb2203982abc963d9c503121b8fb394c23dbbcc9ba546e6e04`）、`foot.png`（977 字节，48×48，sha256 `dc3b240009fbf926225d939220b5c3294d8043ca701ff32910070813d0e1591c`） | 同一个发布包的 `icons/hicolor/scalable/apps/foot.svg`、`icons/hicolor/48x48/apps/foot.png`，原样 | **CC BY-SA 4.0**：SVG 自己的元数据写明（作者 Lennard Hofmann，即 foot 的 README 致谢的 Ordoviz；图形来自 freesvg.org 的 human-footprints）；PNG 是同一个图标、没有元数据，按同样的许可对待 | 同上 |
+| `es2gears`、`imgui-demo`、`imgui-wgpu-demo`、`lvgl-demo`、`raylib-demo`、`sdl3-demo`、`wgpu-rs-triangle`、`wgpu-triangle`、`wgpu-windows` 的 `.desktop` 与 `.svg`（18 个） | h5box 的最小桌面条目（`tools/toolchain/desktop/<名>.desktop`）与通用图标（`app.svg`，各一份同样的），`tools/toolchain/desktop.mjs` 放进程序包 | Apache-2.0（h5box 的） | ca89ad0 |
+
+- foot 的图标是署名—相同方式共享的许可：原样随程序包与镜像分发可以，要署名并指明许可；改它（缩放出新的尺寸、换色）的成品要用同样的许可。
+  不入库、不进页面脚本（页面只把盒里的图当 `<img>` 显示）。foot 的另两个条目（`foot-server.desktop`、`footclient.desktop`）不带。
+- 许可文件：foot 的 `LICENSE` 已在 `build-foot.sh` 的 `licenses/`；CC BY-SA 4.0 的全文发版时放进附件的许可目录（`https://creativecommons.org/licenses/by-sa/4.0/legalcode`）。
+- NOTICE 要加的英文句子（发版时由维护者加，接在 foot 那一段后）：“foot.desktop is foot 1.28.0's desktop entry (MIT licence). foot.svg and foot.png are foot's
+  icon from the same release (icons/hicolor), by Lennard Hofmann, licensed under the Creative Commons Attribution-ShareAlike 4.0 International licence
+  (https://creativecommons.org/licenses/by-sa/4.0/), as the SVG's metadata states; they are distributed unmodified.”
+
 ## 出附件：`tools/release/`
 
 ```sh
