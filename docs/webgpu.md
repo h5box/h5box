@@ -252,8 +252,8 @@ libwayland-egl.so.1、libxkbcommon.so.0 这几个名字，从构建时生成的�
 
 - **dawn-wgpu 0.1.2 不能直接用**：它依赖 dawn-rs，dawn-rs 的 FFI 与安全包装是从 Dawn 的 `dawn.json` 与 Dawn 自己的 `webgpu.h` 按目标生成的，只有
   x86_64、aarch64 的（wasm32 的指针宽度不同，结构的布局就不同），构建脚本链 Dawn 的库与 libstdc++；dawn-wgpu 还用 Dawn 的扩展（例如
-  `FeatureName::DawnInternalUsages`）、要 wgpu 的 `webgpu`、`gles`、`vulkan` 等特性。可以照它写：wgpu 30 的 `custom` 接口有 20 来个 trait、两百多个
-  方法，dawn-wgpu 的映射约 4,000 行；FFI 由 webgpu.h 生成（bindgen 按 wasm32）即可，不用 Dawn 的生成器。
+  `FeatureName::DawnInternalUsages`）、要 wgpu 的 `webgpu`、`gles`、`vulkan` 等特性。可以照它写：wgpu 30 的 `custom` 接口有 29 个 trait、153 个
+  方法（`dispatch.rs` 里数的），dawn-wgpu 的映射约 4,000 行；FFI 由 webgpu.h 生成（bindgen 按 wasm32）即可，不用 Dawn 的生成器。
 - 程序换后端只改建 instance 的那一行（`Instance::new` → `Instance::from_custom`），其余是 wgpu 的公开 API。
 
 ### 撞到并补上的
@@ -261,7 +261,7 @@ libwayland-egl.so.1、libxkbcommon.so.0 这几个名字，从构建时生成的�
 - **EGL 的配置不说能“原生呈现”**：wgpu-hal 在 Linux 上只拿 `EGL_NATIVE_RENDERABLE` 为真的配置向窗口呈现，h5box 的 EGL 原来报假，wgpu 对窗口找不到
   adapter（“gl not compatible with provided surface”）。改为真（同 Mesa，`gles/egl.c`），浏览器步骤先失败后通过。
 - **GL 函数的参数宽度**：WALI 的 `long` 64 位、指针 32 位，Khronos 的 `GLintptr`、`GLsizeiptr` 在 h5box 的 libGLESv2 里是 64 位，glow 当 `isize`（32 位）调，
-  经函数指针调到就是类型不符的陷阱。`static-dl.c` 让 `eglGetProcAddress` 给这几个函数（`glBufferData`、`glBufferSubData`、`glMapBufferRange`、
+  经函数指针调到就是类型不符的陷阱（没等撞到：按 `khrplatform.h` 与 glow 的类型推出来的，先补上）。`static-dl.c` 让 `eglGetProcAddress` 给这几个函数（`glBufferData`、`glBufferSubData`、`glMapBufferRange`、
   `glFlushMappedBufferRange`、`glBindBufferRange`、`glCopyBufferSubData`）一层按 Rust 宽度的垫片；脚本核对 libGLESv2 里带这两种参数的函数都有垫片。
 - **rustix 先 `dlsym(RTLD_DEFAULT)` 找 libc 的函数**（`memfd_create` 等），找不到才自己 `syscall()`，而 wali-musl 的 `syscall()` 不认 `memfd_create`
   （`ENOSYS`），sctk 建共享内存池就失败、winit 起不来。静态程序不导出它的 libc，`static-dl.c` 让 `dlsym(RTLD_DEFAULT)` 也查一张 libc 的小表（构建时
@@ -283,10 +283,10 @@ libwayland-egl.so.1、libxkbcommon.so.0 这几个名字，从构建时生成的�
 | 起动到第一帧 | 212–218 ms | 90–94 ms | 86–87 ms |
 | 程序（预处理后 / gzip -9） | 6,620,067 / 2,090,051 字节（链接产物 5,432,803 / 1,618,087） | 同左 | 150,149 / 57,647 字节 |
 
-- 本机（4 核）的 Chromium：gles 那份每帧进程 0.96–1.13 ms、GPU Worker 1.37–1.46 ms、第一帧 383–453 ms；同一份源码没过预处理的链接产物（另一次）
-  进程 0–0.13 ms、第一帧 174–195 ms。整轮回归里（d0c3585，各道同时跑）gles 那份每帧 21.3–22.6 ms（跟不上页面）、进程 5.9–6.4 ms、GPU Worker
+- 整轮回归里（d0c3585，各道同时跑）gles 那份每帧 21.3–22.6 ms（跟不上页面）、进程 5.9–6.4 ms、GPU Worker
   3.4–3.6 ms、第一帧 417–948 ms，wgpu-triangle 16.7–18.1 ms、0.9–3.3 ms、0.3–0.6 ms、130–164 ms。
-- **Asyncify 的代价看得出来**：本机同一份源码预处理前后，进程一侧每帧多约 1 ms，到第一帧多约 200 ms，体积大 22%（下文“限制”）。
+- **Asyncify 的代价**：本机（4 核）同一份链接产物与它预处理后的那份交替各跑两遍这一步，进程一侧每帧 0–0.42 ms 对 0.71–1.89 ms，到第一帧
+  164–220 ms 对 386–413 ms，体积大 22%（下文“限制”）；工作站空闲时预处理后的那份是 0.08–0.25 ms、212–218 ms（没量预处理前的）。
 - 在不带开关的 Chromium（回归用的那个）里量过没预处理的早一版：GPU Worker 执行命令每帧 13.1–13.2 ms：WebGL 在那里慢得多（GL 的命令在 Worker 里
   同步等 GPU 进程，[gui.md](gui.md)“二期第 2 步”），帧仍跟页面。
 - 每帧 119 条：wgpu-hal 的 GLES 画进它自己的渲染缓冲，present 时 `glBlitFramebuffer` 到窗口再 `eglSwapBuffers`（它的源码），其余是状态与提交，
@@ -300,10 +300,10 @@ libwayland-egl.so.1、libxkbcommon.so.0 这几个名字，从构建时生成的�
 | 程序大小 | 6.6 MB（gzip 2.1 MB），一个三角形 | 只有 instance 与 adapter 的探路程序 409 KB；整个后端约 4,000 行 Rust（照 dawn-wgpu），估计远小于 gles 那条（没有 naga 与 wgpu-core） |
 | 哪些浏览器能画 | Worker 里有 WebGL 2 的：Chromium、Firefox；WebKit（26.6，Linux 构建）没有 | 有 WebGPU adapter 的：这里只有带开关的 Chromium；Firefox、WebKit 在这里没有 |
 | 每帧（三角形，工作站） | 进程 0.1–0.3 ms，GPU Worker 0.5–0.8 ms（Firefox 3.3 ms），119 条命令；第一帧 0.1–0.2 s | 用 wgpu-triangle 代：进程约 0、GPU Worker 0.3 ms，17 条；第一帧 0.09 s |
-| 改 crate | 条件编译（机械替换）与 winit 一处 | 不用改 |
+| 改 crate | 条件编译（机械替换）与 winit 一处 | 只开 `custom` 的 wgpu 不用改；有窗口的程序仍要 winit 那些（条件、rustix、libwayland 与 libxkbcommon 的表） |
 
 **建议**：程序默认走自定义后端（WebGPU），没有 adapter 时退到 gles 后端（WebGL 2）。做法只用公开 API：先 `Instance::from_custom` 建 instance、
-`request_adapter`，失败了再 `Instance::new` 只开 `Backends::GL` 重来；winit、表面与其余代码不变。代价是体积：退路要把 gles 后端整个（wgpu-core、naga
+`request_adapter`，失败了再 `Instance::new` 只开 `Backends::GL` 重来；winit、表面与其余代码不变（两条都开的程序没有编过：自定义后端还没写完）。代价是体积：退路要把 gles 后端整个（wgpu-core、naga
 等，约 5 MB）链进来；只在有 WebGPU 的平台上用的程序只开 `custom`。自定义后端做完之前，gles 后端是 Rust 程序在这里唯一能画的路，Chromium、
 Firefox 都能用，与二期的 GL 程序同一条执行端。
 
@@ -311,7 +311,7 @@ Firefox 都能用，与二期的 GL 程序同一条执行端。
 
 - **只有 winit 0.31 的测试版**：winit 0.30（与钉着它的 eframe、egui 0.37）要 rustix 0.38，编不出来；egui（第 4 项）没做。
 - **程序都过 Asyncify**：std 的锁（与 parking_lot）经 libc 的 `syscall()` 进内核，wali-musl 的 `syscall()` 把每个系统调用的导入都带进来，其中有
-  `SYS_fork`，prepare-wasm 就给整个程序做 Asyncify（[toolchain-rust.md](toolchain-rust.md)“wgpu 与 winit”）：wgpu-rs-triangle 预处理后大 22%，每帧进程一侧多约
+  `SYS_fork`，prepare-wasm 就给整个程序做 Asyncify（[toolchain-rust.md](toolchain-rust.md)“wgpu 与 winit”）：wgpu-rs-triangle 预处理后大 22%，本机每帧进程一侧多约
   1 ms、第一帧晚约 200 ms（上文“数字”）。让 wali-musl 的  不带 fork 是 libc 的改动，没做（要问的）。
 - 键盘：winit 的键表经静态链进的 libxkbcommon，盒里没有 Compose 文件（stderr 报一行 “couldn't find a Compose file”，同 [display.md](display.md)），
   没有死键组合。

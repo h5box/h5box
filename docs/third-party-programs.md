@@ -385,7 +385,7 @@ foot 不再丢输入法提交的字（[display.md](display.md)“输入法”的
   and WebGPU backends and its SDL3 + WebGPU example, with the fonts imgui-demo.wasm has, and links libwebgpu, SDL3 3.4.20 (zlib licence), libEGL
   and libGLESv2, Wayland 1.24.0, libxkbcommon 1.13.2 and LLVM's libc++ and libc++abi (Apache License 2.0 with LLVM exception).”
 
-图形界面三期第 3 步（[webgpu.md](webgpu.md)“Rust：wgpu”）的程序，在工作站的程序包 `w10/apps-g14.tgz` 里（= `apps-g13b.tgz` 加这一个文件，别的逐字节相同）。
+图形界面三期第 3 步（[webgpu.md](webgpu.md)“Rust：wgpu”）的程序，在工作站的程序包 `w10/apps-g14.tgz` 里（111,682,163 字节，sha256 `bb3f7280da9099f2e25018a6fa1f6666eeb440977e9be27de2038534eb445816`；= `apps-g13b.tgz` 加这一个文件，别的 92 个逐字节相同，逐个核对过）。
 在镜像 `h5box-toolchain-rust:g14` 上用 `build-wayland.sh`、`build-gles.sh`、`rust/build-wgpu-rs.sh` 编（[toolchain-rust.md](toolchain-rust.md)“wgpu 与 winit”）；
 只在镜像点名时进去（mkrootfs 的 `NAMED_ONLY`），不进演示镜像：
 
