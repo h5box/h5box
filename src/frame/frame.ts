@@ -124,7 +124,7 @@ async function start(boot: FrameBoot, port: MessagePort, control: MessagePort): 
   // GPU workers for the processes that draw with OpenGL ES (src/gpu): from blob: URLs, as the others.
   link.onGpu = (port) =>
     void download(gpuUrl).then(
-      (source) => startWorker(gpuUrl, source, 'h5box-gpu').postMessage({ type: 'gpu-port', port } satisfies GpuStart, [port]),
+      (source) => startWorker(gpuUrl, source, 'h5box-gpu').postMessage({ type: 'gpu-port', port, url: gpuUrl } satisfies GpuStart, [port]),
       (err) => console.error(`[h5box] the GPU worker (gpu.worker.js) could not be loaded: ${err}`),
     );
   // Sound plays in this document (audio.js, audio.worklet.js next to this page): the embedder's gestures do not reach it.

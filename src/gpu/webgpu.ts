@@ -1,0 +1,1031 @@
+// The GPU worker's side of webgpu.h (docs/webgpu.md): carries out a process's webgpu.h calls, which its libwebgpu
+// (tools/toolchain/webgpu) puts in the ring as commands (webgpu-ops.ts), on the browser's WebGPU. Loaded on demand
+// (gpu.webgpu.js, the first time a process asks for WebGPU): a GPU worker of a process that only uses OpenGL ES never
+// has it.
+//
+// The process names every object (ids from 1, its library's count); the worker keeps what each id is. A method with
+// a callback carries a future's id: the worker answers it in the process's event ring (an event the library reads
+// when it waits or processes events). A surface's frames are drawn into a texture of the worker's own, copied into
+// the window's canvas when presented: the canvas's own texture does not outlive the task that drew it (Chromium 153:
+// a submit to it after the task ended gives "Destroyed texture used in a submit"), and the worker ends tasks within
+// a frame (it waits for the bell, it lets the browser have turns).
+//
+// Nothing the process put is trusted: a command that makes no sense ends its ring (RingError); what WebGPU throws
+// (a type it does not take) goes to the device's uncaptured errors, as its own validation errors do.
+
+import { DATA_INLINE, DATA_NONE, DATA_POINTER } from './commands.ts';
+import type { ProcessMemory } from './gles.ts';
+import { RingError, RingWriter, type Command, type RingReader } from './ring.ts';
+import { ENUMS, METHODS, STRUCTS } from './webgpu-api.ts';
+import { EVENT, EVENT_RING_BYTES, isDirect, MADE, METHOD_OP, OWN, OWN_ENCODING, SURFACE_KEY, WEBGPU_VERSION } from './webgpu-ops.ts';
+
+/** What the executor needs of its worker. */
+export interface WebGpuHost {
+  /** The worker's navigator.gpu (none: requestAdapter fails). */
+  gpu: GPU | undefined;
+  /** A canvas of the worker's own, for a surface no page shows. */
+  canvas(width: number, height: number): OffscreenCanvas;
+  captured(id: number, width: number, height: number, rgba: Uint8Array | null): void;
+  log(message: string): void;
+  now(): number;
+}
+
+/** The process's memory as the executor reads it: views of its buffer now (it may have grown). */
+export interface WebGpuMemory extends ProcessMemory {
+  buffer(): ArrayBufferLike;
+}
+
+/** How long a surface's present waits for the display to say which canvas it has (session.ts's CANVAS_WAIT_MS). */
+const SURFACE_WAIT_MS = 5000;
+
+/** WebGPU's flags the worker uses itself (the same in webgpu.h; a worker that has no WebGPU has no GPUTextureUsage). */
+const TEXTURE_COPY_SRC = 1;
+const TEXTURE_COPY_DST = 2;
+const TEXTURE_RENDER_ATTACHMENT = 0x10;
+const BUFFER_MAP_READ = 1;
+const BUFFER_COPY_DST = 8;
+const MAP_READ = 1;
+
+const value = (e: string, v: string): number => ENUMS[e].indexOf(v);
+const camel = (s: string): string => s.replace(/_(\w)/g, (_, c: string) => c.toUpperCase());
+
+/** Words of the process's memory, read in turn: a command's (in the ring) or the stream after it. */
+class Words {
+  i32!: Int32Array;
+  u8!: Uint8Array;
+  at = 0;
+  end = 0;
+  private static readonly f64 = new Float64Array(1);
+  private static readonly f64i = new Int32Array(Words.f64.buffer);
+  private static readonly f32 = new Float32Array(1);
+  private static readonly f32i = new Int32Array(Words.f32.buffer);
+  private static readonly text = new TextDecoder();
+
+  over(i32: Int32Array, at: number, end: number): this {
+    if (this.i32 !== i32) {
+      this.i32 = i32;
+      this.u8 = new Uint8Array(i32.buffer, i32.byteOffset, i32.length * 4);
+    }
+    this.at = at;
+    this.end = end;
+    return this;
+  }
+  u32(): number {
+    if (this.at >= this.end) throw new RingError('a command ends before its arguments');
+    return this.i32[this.at++] >>> 0;
+  }
+  i32v(): number {
+    return this.u32() | 0;
+  }
+  f32(): number {
+    Words.f32i[0] = this.u32();
+    return Words.f32[0];
+  }
+  f64(): number {
+    Words.f64i[0] = this.u32();
+    Words.f64i[1] = this.u32();
+    return Words.f64[0];
+  }
+  /** A u64 as a number; the sentinel (all ones) as undefined. */
+  u64(): number | undefined {
+    const lo = this.u32();
+    const hi = this.u32();
+    return lo === 0xffffffff && hi === 0xffffffff ? undefined : hi * 0x100000000 + lo;
+  }
+  /** A string; null for none. */
+  string(): string | null {
+    const n = this.u32();
+    if (n === 0xffffffff) return null;
+    const words = Math.ceil(n / 4);
+    if (words > this.end - this.at) throw new RingError(`a string of ${n} bytes past the command's end`);
+    const from = this.at * 4;
+    this.at += words;
+    // TextDecoder takes no views of shared memory.
+    return Words.text.decode(this.u8.slice(from, from + n));
+  }
+  /** A count of elements of at least `min` words each that fit in what is left. */
+  count(min: number): number {
+    const n = this.u32();
+    if (n * min > this.end - this.at) throw new RingError(`${n} elements past the command's end`);
+    return n;
+  }
+}
+
+type Dec = (w: Words) => unknown;
+
+/** A method as the worker carries it out. */
+interface Method {
+  key: string;
+  js: string;
+  /** Ids of what it makes (the object it returns first), and whether a future's id follows. */
+  made: number;
+  future: boolean;
+  /** Its arguments as words (true), or as a stream after them. */
+  direct: boolean;
+  args: Dec[];
+  /** The type of the object it returns, if it does. */
+  returns: string | null;
+  /** WebGPU's method called with the words decoded, for one of words alone that makes nothing (the most often called). */
+  fast: ((t: unknown, w: Words) => void) | null;
+}
+
+/** Calls method `js` of its object with arguments `d` decoded in turn: a function for each count (no array, no spread). */
+function invoker(js: string, d: Dec[]): (t: unknown, w: Words) => void {
+  type T = Record<string, (...a: unknown[]) => unknown>;
+  const [a, b, c, e, f, g] = d;
+  switch (d.length) {
+    case 0:
+      return (t) => (t as T)[js]();
+    case 1:
+      return (t, w) => (t as T)[js](a(w));
+    case 2:
+      return (t, w) => (t as T)[js](a(w), b(w));
+    case 3:
+      return (t, w) => (t as T)[js](a(w), b(w), c(w));
+    case 4:
+      return (t, w) => (t as T)[js](a(w), b(w), c(w), e(w));
+    case 5:
+      return (t, w) => (t as T)[js](a(w), b(w), c(w), e(w), f(w));
+    default:
+      return (t, w) => (t as T)[js](a(w), b(w), c(w), e(w), f(w), g(w), ...d.slice(6).map((x) => x(w)));
+  }
+}
+
+/** A surface (wgpuInstanceCreateSurface on a wl_surface) as the worker has it. */
+interface Surface {
+  id: number;
+  /** The window's canvas on the page: undefined until the display says, null for none (the worker's own then). */
+  page: OffscreenCanvas | null | undefined;
+  canvas: OffscreenCanvas | null;
+  context: GPUCanvasContext | null;
+  /** The configuration (wgpuSurfaceConfigure), and the texture frames are drawn into. */
+  config: { device: GPUDevice; format: GPUTextureFormat; usage: number; width: number; height: number; viewFormats: GPUTextureFormat[]; alphaMode: string } | null;
+  texture: GPUTexture | null;
+  /** Captures waiting for its next frame (box.display.screenshot()). */
+  captures: number[];
+  /** When a present first waited for the canvas. */
+  since: number;
+}
+
+export class WebGpuSession {
+  private readonly host: WebGpuHost;
+  private readonly mem: WebGpuMemory;
+  private readonly methods: (Method | undefined)[] = [];
+  private readonly decs = new Map<string, Dec>();
+  /** What each id is. */
+  private readonly objects = new Map<number, unknown>();
+  /** The device each object belongs to (where its errors go), and the ids of the devices. */
+  private readonly owner = new WeakMap<object, GPUDevice>();
+  private readonly deviceIds = new Map<GPUDevice, number>();
+  private readonly surfaces = new Map<number, Surface>();
+  /** Canvases the display gave before their surfaces came. */
+  private readonly early = new Map<number, OffscreenCanvas | null>();
+  private events: RingWriter | null = null;
+  /** Events the ring had no room for: put as it empties. */
+  private readonly pending: [number, number[], Uint8Array][] = [];
+  private retry: ReturnType<typeof setTimeout> | null = null;
+  private readonly words = new Words();
+  private readonly stream = new Words();
+  /** Frames presented, ever. */
+  presents = 0;
+  private closed = false;
+  /** Dynamic offsets go to setBindGroup through this (WebGPU takes no views of shared memory there). */
+  private readonly offsets = new Uint32Array(1024);
+
+  constructor(host: WebGpuHost, mem: WebGpuMemory) {
+    this.host = host;
+    this.mem = mem;
+    for (const [op, o, m, args, ret, callback] of METHODS) {
+      const key = `${o}.${m}`;
+      if (OWN_ENCODING.has(key)) continue;
+      const direct = isDirect(args);
+      const made = (ret?.startsWith('o.') ? 1 : 0) + (MADE[key]?.length ?? 0);
+      // Dynamic offsets (a last array of u32 that goes as words) go to WebGPU as a non-shared copy.
+      const decs = args.map((k, i) => (direct && k === 'A.u32' && i === args.length - 1 ? (w: Words) => this.dynamicOffsets(w) : this.dec(k)));
+      this.methods[op - METHOD_OP] = {
+        key,
+        js: camel(m),
+        made,
+        future: callback !== null,
+        direct,
+        args: decs,
+        returns: ret?.startsWith('o.') ? ret.slice(2) : null,
+        fast: direct && !made && !callback && !OWN_JS[key] && m !== 'set_label' ? invoker(camel(m), decs) : null,
+      };
+    }
+  }
+
+  // --- decoding ------------------------------------------------------------------------------------------------
+
+  /** The decoder of kind `kind` (webgpu-ops.ts), made once. */
+  private dec(kind: string): Dec {
+    let d = this.decs.get(kind);
+    if (d) return d;
+    d = this.makeDec(kind);
+    this.decs.set(kind, d);
+    return d;
+  }
+
+  private makeDec(kind: string): Dec {
+    const sentinel = kind.endsWith('?');
+    const k = sentinel ? kind.slice(0, -1) : kind;
+    const ref = k.slice(2);
+    // A kind with a reference (e.enum, S.struct, A.kind) by its letter and dot.
+    switch (k[1] === '.' ? k.slice(0, 2) : k) {
+      case 'u32':
+        return sentinel ? undefinedAt(0xffffffff, (w) => w.u32()) : (w) => w.u32();
+      case 'usize':
+        return undefinedAt(0xffffffff, (w) => w.u32());
+      case 'i32':
+        return (w) => w.i32v();
+      case 'u16':
+        return (w) => w.u32() & 0xffff;
+      case 'f32':
+        return sentinel ? undefinedAt(NaN, (w) => w.f32()) : (w) => w.f32();
+      case 'f64':
+        return (w) => w.f64();
+      case 'u64':
+        return (w) => w.u64();
+      case 'bool':
+        return (w) => w.u32() !== 0;
+      case 's':
+        return (w) => w.string() ?? '';
+      case 'n':
+        return (w) => w.string() ?? undefined;
+      case 'x':
+      case 'p':
+        return () => undefined;
+      case 'e.': {
+        const values = ENUMS[ref];
+        return (w) => values[w.u32()] ?? undefined;
+      }
+      case 'b.':
+        return (w) => w.u32();
+      case 'o.':
+        return (w) => this.object(w.u32());
+      case 'S.':
+        return this.structDec(ref);
+      case 'P.': {
+        const s = this.structDec(ref);
+        return (w) => (w.u32() ? s(w) : undefined);
+      }
+      case 'A.': {
+        if (ref === 'S.constant_entry') {
+          const e = this.structDec('constant_entry');
+          // WebGPU's constants are a record.
+          return (w) => {
+            const n = w.count(3);
+            const out: Record<string, number> = {};
+            for (let i = 0; i < n; i++) {
+              const c = e(w) as { key: string; value: number };
+              out[c.key] = c.value;
+            }
+            return out;
+          };
+        }
+        const e = this.dec(ref);
+        return (w) => {
+          const n = w.count(1);
+          const out = new Array(n);
+          for (let i = 0; i < n; i++) out[i] = e(w);
+          return out;
+        };
+      }
+      default:
+        throw new Error(`no decoder for kind ${kind}`);
+    }
+  }
+
+  /** A struct's decoder: its members (camelCase, those with no value left out), its chain's merged in, then FIX's. */
+  private structDec(name: string): Dec {
+    const spec = STRUCTS[name];
+    if (!spec) throw new Error(`no struct ${name}`);
+    let ms: [string, Dec][] | null = null;
+    const fix = FIX[name];
+    return (w) => {
+      ms ??= spec.members.map(([m, k]) => [camel(m), this.dec(k)]);
+      const out: Record<string, unknown> = {};
+      for (const [m, d] of ms) {
+        const v = d(w);
+        if (v !== undefined) out[m] = v;
+      }
+      if (spec.chain === 'in') {
+        for (let sType = w.u32(); sType; sType = w.u32()) {
+          const ext = EXTENSIONS[sType];
+          if (!ext) throw new RingError(`a chained struct of sType ${sType}`);
+          Object.assign(out, this.structDec(ext)(w));
+        }
+      }
+      return fix ? fix(out) : out;
+    };
+  }
+
+  /** The object of `id` (0: none). */
+  private object(id: number): unknown {
+    if (id === 0) return undefined;
+    const o = this.objects.get(id);
+    if (o === undefined) throw new RingError(`no object ${id}`);
+    return o;
+  }
+
+  /** The stream after command `c`'s first `head` words; whether it came by pointer (then the command answers). */
+  private streamOf(r: RingReader, c: Command, head: number): boolean {
+    const i = r.i32;
+    const at = c.at + head;
+    const end = c.at + c.words;
+    const how = head < c.words ? i[at] : DATA_NONE;
+    if (how === DATA_NONE) {
+      this.stream.over(i, at, at);
+      return false;
+    }
+    if (how === DATA_INLINE) {
+      const words = Math.ceil((i[at + 1] >>> 0) / 4);
+      if (at + 2 + words > end) throw new RingError('inline data past the command\'s end');
+      this.stream.over(i, at + 2, at + 2 + words);
+      return false;
+    }
+    if (how !== DATA_POINTER) throw new RingError(`data of kind ${how}`);
+    const ptr = i[at + 1] >>> 0;
+    const len = i[at + 2] >>> 0;
+    if (ptr % 4 || !this.mem.bytes(ptr, len)) throw new RingError(`data at ${ptr} (${len} bytes) is not in the memory`);
+    const all = new Int32Array(this.mem.buffer());
+    this.stream.over(all, ptr / 4, (ptr + len) / 4);
+    return true;
+  }
+
+  // --- commands --------------------------------------------------------------------------------------------------
+
+  /** Whether command `c` must wait (a present before the display said which canvas its surface has): its surface's key. */
+  mustWait(r: RingReader, c: Command): number | null {
+    if (c.op !== PRESENT) return null;
+    const s = this.surfaces.get(r.i32[c.at] >>> 0);
+    if (!s || s.page !== undefined) return null;
+    if (!s.since) s.since = this.host.now();
+    if (this.host.now() - s.since < SURFACE_WAIT_MS) return (s.id | SURFACE_KEY) >>> 0;
+    this.host.log(`WebGPU: the display said nothing of surface ${s.id}'s canvas in ${SURFACE_WAIT_MS} ms: drawn into the worker's own`);
+    s.page = null;
+    return null;
+  }
+
+  /** Whether the display has said which canvas surface `key` has (or it waited long enough). */
+  canvasKnown(key: number): boolean {
+    const s = this.surfaces.get(key & ~SURFACE_KEY);
+    return !s || s.page !== undefined || this.host.now() - s.since >= SURFACE_WAIT_MS;
+  }
+
+  /** Carries out command `c` (advanced past); true if it presented a frame (the worker lets the browser show it). */
+  run(r: RingReader, c: Command): boolean {
+    this.flushEvents();
+    if (c.op === OWN.instance) return this.instance(r, c), false;
+    if (c.op === OWN.release) {
+      this.release(r.i32[c.at] >>> 0);
+      return false;
+    }
+    const m = this.methods[c.op - METHOD_OP];
+    if (!m) return this.own(r, c);
+    const w = this.words.over(r.i32, c.at, c.at + c.words);
+    const self = w.u32();
+    if (!self) throw new RingError(`${m.key} of no object`);
+    const target = this.object(self);
+    if (m.fast) {
+      try {
+        m.fast(target, w);
+      } catch (err) {
+        if (err instanceof RingError) throw err;
+        this.uncaptured(this.deviceOf(target), 'validation', `${m.key}: ${(err as Error)?.message ?? err}`);
+      }
+      return false;
+    }
+    const made: number[] = [];
+    for (let i = 0; i < m.made; i++) made.push(w.u32());
+    const future = m.future ? w.u32() : 0;
+    const answers = !m.direct && this.streamOf(r, c, w.at - c.at);
+    const from = m.direct ? w : this.stream;
+    const args: unknown[] = [];
+    for (const d of m.args) args.push(d(from));
+    try {
+      this.call(m, target, made, future, args);
+    } finally {
+      if (answers) r.answer();
+    }
+    return false;
+  }
+
+  /** setBindGroup's dynamic offsets: none, or a non-shared copy and its length. */
+  private dynamicOffsets(w: Words): unknown {
+    const n = w.count(1);
+    if (!n) return undefined;
+    if (n > this.offsets.length) throw new RingError(`${n} dynamic offsets`);
+    for (let i = 0; i < n; i++) this.offsets[i] = w.u32();
+    return this.offsets.subarray(0, n);
+  }
+
+  /** Method `m` of `target` with `args`; what it makes gets ids `made`; a future's answer when it is done. */
+  private call(m: Method, target: unknown, made: number[], future: number, args: unknown[]): void {
+    const own = OWN_JS[m.key];
+    try {
+      if (own) return own.call(this, target, made, future, args);
+      if (m.js === 'setLabel') {
+        (target as { label: string }).label = args[0] as string;
+        return;
+      }
+      const t = target as Record<string, (...a: unknown[]) => unknown>;
+      const v = t[m.js](...args);
+      if (m.returns) this.made(made[0], v, target);
+    } catch (err) {
+      if (err instanceof RingError) throw err;
+      // What WebGPU throws (a type it does not take): an error of the device's, as its validation errors are.
+      if (m.returns && !this.objects.has(made[0])) this.objects.set(made[0], null);
+      this.uncaptured(this.deviceOf(target), 'validation', `${m.key}: ${(err as Error)?.message ?? err}`);
+    }
+  }
+
+  /** `id` is `v`, made by (or with) `parent`: its errors go to the same device. */
+  private made(id: number, v: unknown, parent: unknown): void {
+    if (this.objects.has(id)) throw new RingError(`object ${id} made twice`);
+    this.objects.set(id, v);
+    const d = this.deviceOf(parent);
+    if (d && v && typeof v === 'object') this.owner.set(v, d);
+  }
+
+  private deviceOf(o: unknown): GPUDevice | undefined {
+    if (!o || typeof o !== 'object') return undefined;
+    return this.deviceIds.has(o as GPUDevice) ? (o as GPUDevice) : this.owner.get(o);
+  }
+
+  private release(id: number): void {
+    const o = this.objects.get(id);
+    this.objects.delete(id);
+    const s = this.surfaces.get(id);
+    if (s) {
+      s.context?.unconfigure();
+      s.texture?.destroy();
+      for (const cid of s.captures) this.host.captured(cid, 0, 0, null);
+      this.surfaces.delete(id);
+    }
+    // Its id goes; it stays a device until it is destroyed or the session ends (close()).
+    if (this.deviceIds.get(o as GPUDevice) === id) this.deviceIds.set(o as GPUDevice, 0);
+  }
+
+  /** The library says which process it is: its event ring, its version. Answers [same version, the worker's]. */
+  private instance(r: RingReader, c: Command): void {
+    const [id, version, base] = [r.i32[c.at] >>> 0, r.i32[c.at + 1], r.i32[c.at + 2] >>> 0];
+    if (version !== WEBGPU_VERSION) {
+      this.host.log(`WebGPU: the program's libwebgpu is of version ${version}, the worker's ${WEBGPU_VERSION}: no adapter for it`);
+      return r.answer([0, WEBGPU_VERSION]);
+    }
+    if (!this.events) {
+      const buffer = this.mem.buffer();
+      if (base % 64 || base + 64 + EVENT_RING_BYTES > buffer.byteLength) throw new RingError(`no event ring at ${base}`);
+      this.events = new RingWriter(buffer, base, EVENT_RING_BYTES);
+    }
+    // The instance is the library's: here only a name, what its methods are called on.
+    this.objects.set(id, { instance: id });
+    r.answer([1, WEBGPU_VERSION]);
+  }
+
+  /** The commands laid out by hand (OWN_ENCODING). */
+  private own(r: RingReader, c: Command): boolean {
+    const w = this.words.over(r.i32, c.at, c.at + c.words);
+    switch (c.op) {
+      case MAP_ASYNC: {
+        // [buffer, future, mode, offset, size, the library's copy]
+        const buffer = this.object(w.u32()) as GPUBuffer;
+        const [future, mode, offset, size, ptr] = [w.u32(), w.u32(), w.u32(), w.u32(), w.u32()];
+        this.mapAsync(buffer, future, mode, offset, size, ptr);
+        return false;
+      }
+      case UNMAP: {
+        // [buffer, offset] + what the process wrote into its copy of a range mapped for writing (none for reading)
+        const buffer = this.object(w.u32()) as GPUBuffer;
+        const offset = w.u32();
+        return this.withData(r, c, 2, buffer, 'buffer.unmap', (bytes) => {
+          if (bytes.length) new Uint8Array(buffer.getMappedRange(offset, bytes.length)).set(bytes);
+          buffer.unmap();
+        });
+      }
+      case WRITE_BUFFER: {
+        // [queue, buffer, offset (two words)] + the data
+        const queue = this.object(w.u32()) as GPUQueue;
+        const buffer = this.object(w.u32()) as GPUBuffer;
+        const offset = w.u64() ?? 0;
+        // Inline (the most): straight from the ring, WebGPU takes views of shared memory here (no copy, no view made).
+        if (r.i32[c.at + 4] === DATA_INLINE && c.words >= 6) {
+          const n = r.i32[c.at + 5] >>> 0;
+          if (6 + Math.ceil(n / 4) > c.words) throw new RingError('inline data past the command\'s end');
+          try {
+            queue.writeBuffer(buffer, offset, r.u8, (c.at + 6) * 4, n);
+          } catch (err) {
+            this.uncaptured(this.deviceOf(queue), 'validation', `queue.write_buffer: ${(err as Error)?.message ?? err}`);
+          }
+          return false;
+        }
+        return this.withData(r, c, 4, queue, 'queue.write_buffer', (bytes) => queue.writeBuffer(buffer, offset, bytes));
+      }
+      case WRITE_TEXTURE: {
+        // [queue, inline] + the destination, the layout and the size as a stream, then the pixels: inline, their
+        // length and the bytes; else [pointer, length], and the command answers once they are read.
+        const queue = this.object(w.u32()) as GPUQueue;
+        const inline = w.u32();
+        return this.withData(r, c, 2, queue, 'queue.write_texture', (bytes, words) => {
+          const s = this.stream.over(words, 0, words.length);
+          const dst = this.dec('P.texel_copy_texture_info')(s) as GPUTexelCopyTextureInfo;
+          const layout = this.dec('P.texel_copy_buffer_layout')(s) as GPUTexelCopyBufferLayout;
+          const size = this.dec('P.extent_3D')(s) as GPUExtent3DDict;
+          let pixels: Uint8Array | null;
+          if (inline) {
+            const n = s.u32();
+            if (s.at * 4 + n > bytes.length) throw new RingError('texture data past the command\'s end');
+            pixels = bytes.subarray(s.at * 4, s.at * 4 + n);
+          } else pixels = this.mem.bytes(s.u32(), s.u32());
+          if (!pixels) throw new RingError('texture data not in the memory');
+          queue.writeTexture(dst, pixels, layout, size);
+        }, !inline);
+      }
+      case GET_CURRENT_TEXTURE: {
+        // [surface, the texture's id]
+        const s = this.surfaces.get(w.u32());
+        const id = w.u32();
+        const t = s ? this.frameTexture(s) : null;
+        this.objects.set(id, t);
+        if (t && s?.config) this.owner.set(t, s.config.device);
+        return false;
+      }
+      case PRESENT:
+        return this.present(w.u32());
+      default:
+        if (SET_IMMEDIATES.has(c.op)) {
+          // [encoder, offset] + the data
+          const encoder = this.object(w.u32()) as { setImmediates?: (offset: number, data: Uint8Array) => void };
+          const offset = w.u32();
+          return this.withData(r, c, 2, encoder, 'set_immediates', (bytes) => {
+            if (!encoder.setImmediates) throw new Error('this browser has no immediates (setImmediates)');
+            encoder.setImmediates(offset, bytes.slice());
+          });
+        }
+        throw new RingError(`no WebGPU command of op ${c.op}`);
+    }
+  }
+
+  /**
+   * Calls `f` with command `c`'s data after its first `head` words (commands.ts's DATA_*: inline, by pointer, none),
+   * as bytes and as words; what WebGPU throws goes to the device of `on` as `what`'s error. Answers the command if its
+   * data came by pointer (or, `answers`, anyway): the process waits until it is read.
+   */
+  private withData(r: RingReader, c: Command, head: number, on: unknown, what: string, f: (bytes: Uint8Array, words: Int32Array) => void, answers = false): boolean {
+    const i = r.i32;
+    const at = c.at + head;
+    const how = head < c.words ? i[at] : DATA_NONE;
+    let bytes: Uint8Array | null = new Uint8Array(0);
+    if (how === DATA_INLINE) {
+      const n = i[at + 1] >>> 0;
+      if (at + 2 + Math.ceil(n / 4) > c.at + c.words) throw new RingError('inline data past the command\'s end');
+      bytes = r.u8.subarray((at + 2) * 4, (at + 2) * 4 + n);
+    } else if (how === DATA_POINTER) {
+      answers = true;
+      bytes = this.mem.bytes(i[at + 1] >>> 0, i[at + 2] >>> 0);
+      if (!bytes || bytes.byteOffset % 4) {
+        r.answer();
+        throw new RingError(`data at ${i[at + 1] >>> 0} (${i[at + 2] >>> 0} bytes) is not in the memory`);
+      }
+    } else if (how !== DATA_NONE) throw new RingError(`data of kind ${how}`);
+    try {
+      f(bytes, new Int32Array(bytes.buffer, bytes.byteOffset, bytes.length >> 2));
+    } catch (err) {
+      if (err instanceof RingError) throw err;
+      this.uncaptured(this.deviceOf(on), 'validation', `${what}: ${(err as Error)?.message ?? err}`);
+    } finally {
+      if (answers) r.answer();
+    }
+    return false;
+  }
+
+  // --- the methods the worker carries out by hand ---------------------------------------------------------------
+
+  requestAdapter(instance: unknown, [id]: number[], future: number, [options]: unknown[]): void {
+    const o = (options ?? {}) as GPURequestAdapterOptions & { backendType?: string; featureLevel?: string; xrCompatible?: boolean };
+    const unavailable = value('request_adapter_status', 'unavailable');
+    if (o.backendType && o.backendType !== 'webgpu') return this.done(future, unavailable, `the backend ${o.backendType} is not here: only the browser's WebGPU`);
+    const gpu = this.host.gpu;
+    if (!gpu) return this.done(future, unavailable, 'this browser has no WebGPU in a worker');
+    gpu.requestAdapter({ featureLevel: o.featureLevel, powerPreference: o.powerPreference, forceFallbackAdapter: o.forceFallbackAdapter, xrCompatible: o.xrCompatible } as GPURequestAdapterOptions).then(
+      (adapter) => {
+        if (!adapter) return this.done(future, unavailable, 'the browser gave no WebGPU adapter (WebGPU is turned off here, or the GPU is blocked)');
+        this.objects.set(id, adapter);
+        this.done(future, value('request_adapter_status', 'success'), '', this.described(adapter.info, adapter.features, adapter.limits, gpu));
+      },
+      (err) => this.done(future, value('request_adapter_status', 'error'), String(err?.message ?? err)),
+    );
+  }
+
+  requestDevice(adapter: unknown, [id, queueId, lost]: number[], future: number, [descriptor]: unknown[]): void {
+    const a = adapter as GPUAdapter;
+    const d = (descriptor ?? {}) as GPUDeviceDescriptor & { requiredLimits?: Record<string, number> };
+    // Limits the browser does not know are left out (it would reject them), with a word in the log.
+    if (d.requiredLimits) {
+      for (const k of Object.keys(d.requiredLimits)) {
+        if (!(k in a.limits)) {
+          this.host.log(`WebGPU: requestDevice: the browser has no limit ${k}: not asked for`);
+          delete d.requiredLimits[k];
+        }
+      }
+    }
+    a.requestDevice(d).then(
+      (device) => {
+        this.objects.set(id, device);
+        this.deviceIds.set(device, id);
+        this.objects.set(queueId, device.queue);
+        this.owner.set(device.queue, device);
+        device.onuncapturederror = (ev) => {
+          ev.preventDefault();
+          this.uncaptured(device, errorType(ev.error), ev.error.message);
+        };
+        device.lost.then((info) => {
+          if (this.closed) return;
+          this.done(lost, value('device_lost_reason', info.reason === 'destroyed' ? 'destroyed' : 'unknown'), info.message);
+        });
+        this.done(future, value('request_device_status', 'success'), '', this.described(device.adapterInfo ?? a.info, device.features, device.limits, this.host.gpu!));
+      },
+      (err) => {
+        this.done(lost, value('device_lost_reason', 'failed-creation'), String(err?.message ?? err));
+        this.done(future, value('request_device_status', 'error'), String(err?.message ?? err));
+      },
+    );
+  }
+
+  popErrorScope(device: unknown, _made: number[], future: number): void {
+    (device as GPUDevice).popErrorScope().then(
+      (err) => this.done(future, value('pop_error_scope_status', 'success'), err?.message ?? '', [], [value('error_type', err ? errorType(err) : 'no-error')]),
+      (err) => this.done(future, value('pop_error_scope_status', 'error'), String(err?.message ?? err)),
+    );
+  }
+
+  onSubmittedWorkDone(queue: unknown, _made: number[], future: number): void {
+    (queue as GPUQueue).onSubmittedWorkDone().then(
+      () => this.done(future, value('queue_work_done_status', 'success'), ''),
+      (err) => this.done(future, value('queue_work_done_status', 'error'), String(err?.message ?? err)),
+    );
+  }
+
+  createPipelineAsync(kind: 'Render' | 'Compute', device: unknown, [id]: number[], future: number, [descriptor]: unknown[]): void {
+    const d = device as GPUDevice;
+    const made = kind === 'Render' ? d.createRenderPipelineAsync(descriptor as GPURenderPipelineDescriptor) : d.createComputePipelineAsync(descriptor as GPUComputePipelineDescriptor);
+    made.then(
+      (p) => {
+        this.made(id, p, d);
+        this.done(future, value('create_pipeline_async_status', 'success'), '');
+      },
+      (err: GPUPipelineError | Error) => {
+        this.objects.set(id, null);
+        const status = (err as GPUPipelineError).reason === 'internal' ? 'internal-error' : 'validation-error';
+        this.done(future, value('create_pipeline_async_status', status), String(err?.message ?? err));
+      },
+    );
+  }
+
+  getCompilationInfo(module: unknown, _made: number[], future: number): void {
+    (module as GPUShaderModule).getCompilationInfo().then(
+      (info) => {
+        const p = new Payload();
+        p.word(info.messages.length);
+        for (const m of info.messages) {
+          p.string(m.message);
+          p.word(value('compilation_message_type', m.type));
+          for (const v of [m.lineNum, m.linePos, m.offset, m.length]) p.word(v).word(0);
+        }
+        this.done(future, value('compilation_info_request_status', 'success'), '', p.parts);
+      },
+      () => this.done(future, value('compilation_info_request_status', 'success'), '', new Payload().word(0).parts),
+    );
+  }
+
+  createSurface(_instance: unknown, [id]: number[]): void {
+    const s: Surface = { id, page: undefined, canvas: null, context: null, config: null, texture: null, captures: [], since: 0 };
+    const key = (id | SURFACE_KEY) >>> 0;
+    if (this.early.has(key)) {
+      s.page = this.early.get(key);
+      this.early.delete(key);
+    }
+    this.surfaces.set(id, s);
+    this.objects.set(id, s);
+  }
+
+  configure(surface: unknown, _made: number[], _future: number, [config]: unknown[]): void {
+    const s = surface as Surface;
+    const c = config as Surface['config'] & { presentMode?: string };
+    s.config = { device: c!.device, format: c!.format, usage: c!.usage ?? TEXTURE_RENDER_ATTACHMENT, width: Math.max(1, c!.width), height: Math.max(1, c!.height), viewFormats: c!.viewFormats ?? [], alphaMode: c!.alphaMode ?? 'auto' };
+    s.texture?.destroy();
+    s.texture = null;
+  }
+
+  unconfigure(surface: unknown): void {
+    const s = surface as Surface;
+    s.config = null;
+    s.texture?.destroy();
+    s.texture = null;
+    s.context?.unconfigure();
+  }
+
+  // --- surfaces ----------------------------------------------------------------------------------------------------
+
+  /** The display says which canvas surface `key` has (null: none, there is no page). */
+  canvas(key: number, canvas: OffscreenCanvas | null): void {
+    const s = this.surfaces.get(key & ~SURFACE_KEY);
+    key >>>= 0;
+    if (!s) {
+      this.early.set(key, canvas);
+      return;
+    }
+    s.page = canvas;
+    s.context = null;
+    s.canvas = null;
+  }
+
+  /** The texture a frame of `s` is drawn into: the worker's own, the configured size, format and usage. */
+  private frameTexture(s: Surface): GPUTexture | null {
+    const c = s.config;
+    if (!c) return null;
+    if (!s.texture) {
+      s.texture = c.device.createTexture({
+        label: `surface ${s.id}`,
+        size: [c.width, c.height],
+        format: c.format,
+        usage: c.usage | TEXTURE_COPY_SRC,
+        viewFormats: c.viewFormats,
+      });
+    }
+    return s.texture;
+  }
+
+  /** wgpuSurfacePresent: the frame's texture copied into the window's canvas, and to captures waiting for it. */
+  private present(id: number): boolean {
+    const s = this.surfaces.get(id);
+    const c = s?.config;
+    if (!s || !c || !s.texture) return false;
+    try {
+      if (!s.context) {
+        s.canvas = s.page ?? this.host.canvas(c.width, c.height);
+        s.context = s.canvas.getContext('webgpu') as GPUCanvasContext | null;
+        if (!s.context) throw new Error('the window\'s canvas has no WebGPU context (it has another kind already)');
+      }
+      const canvas = s.canvas!;
+      if (canvas.width !== c.width || canvas.height !== c.height) {
+        canvas.width = c.width;
+        canvas.height = c.height;
+      }
+      const format = c.format.replace('-srgb', '') as GPUTextureFormat;
+      const alphaMode = c.alphaMode === 'premultiplied' ? 'premultiplied' : 'opaque';
+      const conf = s.context.getConfiguration?.();
+      if (!conf || conf.device !== c.device || conf.format !== format || conf.alphaMode !== alphaMode) {
+        s.context.configure({ device: c.device, format, usage: TEXTURE_RENDER_ATTACHMENT | TEXTURE_COPY_DST, alphaMode });
+      }
+      const encoder = c.device.createCommandEncoder({ label: `present ${s.id}` });
+      encoder.copyTextureToTexture({ texture: s.texture }, { texture: s.context.getCurrentTexture() }, [c.width, c.height]);
+      c.device.queue.submit([encoder.finish()]);
+      if (s.captures.length) this.capture(s, s.captures.splice(0));
+      this.presents++;
+      return true;
+    } catch (err) {
+      this.uncaptured(c.device, 'validation', `surface.present: ${(err as Error)?.message ?? err}`);
+      return false;
+    }
+  }
+
+  /** The next frame of surface `key`, for box.display.screenshot(). */
+  captureNext(id: number, key: number): void {
+    const s = this.surfaces.get(key & ~SURFACE_KEY);
+    if (!s) this.host.captured(id, 0, 0, null);
+    else s.captures.push(id);
+  }
+
+  /** The frame in `s`'s texture read back, RGBA rows top to bottom, for captures `ids`. */
+  private capture(s: Surface, ids: number[]): void {
+    const c = s.config!;
+    const bgra = c.format.startsWith('bgra8');
+    if (!bgra && !c.format.startsWith('rgba8')) {
+      for (const id of ids) this.host.captured(id, 0, 0, null);
+      return;
+    }
+    const row = Math.ceil((c.width * 4) / 256) * 256;
+    const buffer = c.device.createBuffer({ size: row * c.height, usage: BUFFER_COPY_DST | BUFFER_MAP_READ });
+    const encoder = c.device.createCommandEncoder();
+    encoder.copyTextureToBuffer({ texture: s.texture! }, { buffer, bytesPerRow: row }, [c.width, c.height]);
+    c.device.queue.submit([encoder.finish()]);
+    const [w, h] = [c.width, c.height];
+    buffer.mapAsync(MAP_READ).then(
+      () => {
+        const src = new Uint8Array(buffer.getMappedRange());
+        const out = new Uint8Array(w * h * 4);
+        for (let y = 0; y < h; y++) out.set(src.subarray(y * row, y * row + w * 4), y * w * 4);
+        buffer.destroy();
+        if (bgra) for (let p = 0; p < out.length; p += 4) [out[p], out[p + 2]] = [out[p + 2], out[p]];
+        if (c.alphaMode !== 'premultiplied') for (let p = 3; p < out.length; p += 4) out[p] = 255;
+        ids.forEach((id, i) => this.host.captured(id, w, h, i === ids.length - 1 ? out : out.slice()));
+      },
+      () => ids.forEach((id) => this.host.captured(id, 0, 0, null)),
+    );
+  }
+
+  // --- events ------------------------------------------------------------------------------------------------------
+
+  /** Future `future` is done: its status, message, and what else its method gives (`words` before, `parts` after). */
+  private done(future: number, status: number, message: string, parts: Payload['parts'] = [], words: number[] = []): void {
+    const p = new Payload();
+    p.string(message);
+    p.parts.push(...parts);
+    this.event(EVENT.future, [future, status, words[0] ?? 0, words[1] ?? 0], p.bytes());
+  }
+
+  private uncaptured(device: GPUDevice | undefined, type: string, message: string): void {
+    const id = device ? this.deviceIds.get(device) : undefined;
+    if (!id) {
+      this.host.log(`WebGPU: ${message}`);
+      return;
+    }
+    this.event(EVENT.error, [id, value('error_type', type)], new Payload().string(message).bytes());
+  }
+
+  private event(op: number, args: number[], bytes: Uint8Array): void {
+    if (this.closed) return;
+    this.pending.push([op, args, bytes]);
+    this.flushEvents();
+  }
+
+  /** Puts the events waiting for room; tries again soon while some still wait. */
+  private flushEvents(): void {
+    const ring = this.events;
+    if (!ring || !this.pending.length) return;
+    let put = false;
+    while (this.pending.length) {
+      const [op, args, bytes] = this.pending[0];
+      if (!ring.put(op, args, bytes, [], false)) break;
+      this.pending.shift();
+      put = true;
+    }
+    if (put) ring.ring();
+    if (this.pending.length && !this.retry) {
+      this.retry = setTimeout(() => {
+        this.retry = null;
+        this.flushEvents();
+      }, 1);
+    }
+  }
+
+  /** An adapter's or a device's: its info, features, limits, and the canvas format this browser prefers. */
+  private described(info: GPUAdapterInfo, features: GPUSupportedFeatures, limits: GPUSupportedLimits, gpu: GPU): Payload['parts'] {
+    const p = new Payload();
+    for (const s of [info.vendor, info.architecture, info.device, info.description]) p.string(s ?? '');
+    p.word(value('adapter_type', info.isFallbackAdapter ? 'cpu' : 'unknown'));
+    p.word(info.subgroupMinSize ?? 0).word(info.subgroupMaxSize ?? 0);
+    const fs = [...features].map((f) => value('feature_name', f)).filter((v) => v > 0);
+    p.word(fs.length);
+    for (const f of fs) p.word(f);
+    const ls = STRUCTS.limits.members;
+    p.word(ls.length);
+    for (const [m] of ls) {
+      const v = (limits as unknown as Record<string, number | undefined>)[camel(m)];
+      if (v === undefined) p.word(0xffffffff).word(0xffffffff);
+      else p.word(v % 0x100000000).word(Math.floor(v / 0x100000000));
+    }
+    p.word(value('texture_format', gpu.getPreferredCanvasFormat()));
+    return p.parts;
+  }
+
+  // --- the end -----------------------------------------------------------------------------------------------------
+
+  /** Lets go of everything: devices destroyed (their memory goes at once), canvases unconfigured. */
+  close(): void {
+    this.closed = true;
+    if (this.retry) clearTimeout(this.retry);
+    for (const s of this.surfaces.values()) {
+      s.context?.unconfigure();
+      for (const id of s.captures) this.host.captured(id, 0, 0, null);
+    }
+    for (const d of this.deviceIds.keys()) d.destroy();
+    this.surfaces.clear();
+    this.objects.clear();
+    this.deviceIds.clear();
+  }
+
+  private mapAsync(buffer: GPUBuffer, future: number, mode: number, offset: number, size: number, ptr: number): void {
+    const status = (s: string): number => value('map_async_status', s);
+    buffer.mapAsync(mode, offset, size).then(
+      () => {
+        // The mapped bytes into the library's copy, read or write alike (a write mapping starts with what is there).
+        const dst = this.mem.bytes(ptr, size);
+        if (!dst) return this.done(future, status('error'), `the buffer's copy at ${ptr} is not in the memory`);
+        dst.set(new Uint8Array(buffer.getMappedRange(offset, size)));
+        this.done(future, status('success'), '');
+      },
+      (err) => this.done(future, status(err?.name === 'AbortError' ? 'aborted' : 'error'), String(err?.message ?? err)),
+    );
+  }
+}
+
+/** A decoder whose value `sentinel` (webgpu.h's "undefined": all ones, NaN) means none. */
+function undefinedAt(sentinel: number, d: (w: Words) => number): Dec {
+  return Number.isNaN(sentinel)
+    ? (w) => {
+        const v = d(w);
+        return Number.isNaN(v) ? undefined : v;
+      }
+    : (w) => {
+        const v = d(w);
+        return v === sentinel ? undefined : v;
+      };
+}
+
+/** WebGPU's error's type, as error_type's value. */
+function errorType(err: GPUError): string {
+  if (typeof GPUValidationError !== 'undefined' && err instanceof GPUValidationError) return 'validation';
+  if (typeof GPUOutOfMemoryError !== 'undefined' && err instanceof GPUOutOfMemoryError) return 'out-of-memory';
+  if (typeof GPUInternalError !== 'undefined' && err instanceof GPUInternalError) return 'internal';
+  return 'unknown';
+}
+
+/** Words and strings for the event ring, as the library reads them. */
+class Payload {
+  readonly parts: (number | Uint8Array)[] = [];
+  private static readonly text = new TextEncoder();
+  word(v: number): this {
+    this.parts.push(v >>> 0);
+    return this;
+  }
+  string(s: string): this {
+    const b = Payload.text.encode(s);
+    this.parts.push(b.length, b);
+    return this;
+  }
+  bytes(): Uint8Array {
+    let n = 0;
+    for (const p of this.parts) n += typeof p === 'number' ? 4 : Math.ceil(p.length / 4) * 4;
+    const out = new Uint8Array(n);
+    const dv = new DataView(out.buffer);
+    let at = 0;
+    for (const p of this.parts) {
+      if (typeof p === 'number') {
+        dv.setUint32(at, p, true);
+        at += 4;
+      } else {
+        out.set(p, at);
+        at += Math.ceil(p.length / 4) * 4;
+      }
+    }
+    return out;
+  }
+}
+
+/** The structs that are in chains, by sType. */
+const EXTENSIONS: Record<number, string> = Object.fromEntries(Object.entries(STRUCTS).filter(([, s]) => s.chain === 'ext').map(([n, s]) => [s.sType!, n]));
+
+/** Where webgpu.h's structs and WebGPU's JS dictionaries differ: the decoded struct made WebGPU's. */
+const FIX: Record<string, (o: Record<string, unknown>) => unknown> = {
+  // A resource: a buffer (with its range), a sampler or a texture view.
+  bind_group_entry: ({ binding, buffer, offset, size, sampler, textureView }) => ({ binding, resource: buffer ? { buffer, offset, size } : (sampler ?? textureView) }),
+  // The kinds of binding that are not used are left out.
+  bind_group_layout_entry: (o) => {
+    for (const k of ['buffer', 'sampler', 'texture', 'storageTexture']) {
+      const v = o[k] as Record<string, unknown> | undefined;
+      if (v && Object.values(v).includes('binding-not-used')) delete o[k];
+    }
+    return o;
+  },
+  // WebGPU's buffer copy has the layout's members itself.
+  texel_copy_buffer_info: ({ layout, buffer }) => ({ ...(layout as object), buffer }),
+  // A hole in the attachments.
+  render_pass_color_attachment: (o) => (o.view ? o : null),
+  // No layout: the pipeline's own.
+  render_pipeline_descriptor: (o) => ({ layout: 'auto', ...o }),
+  compute_pipeline_descriptor: (o) => ({ layout: 'auto', ...o }),
+  // SPIR-V is not WebGPU's: a shader module without code (its error says so).
+  shader_source_SPIRV: () => ({ code: undefined }),
+};
+
+const methodOp = (key: string): number => METHODS.find(([, o, m]) => `${o}.${m}` === key)![0];
+const MAP_ASYNC = methodOp('buffer.map_async');
+const UNMAP = methodOp('buffer.unmap');
+const WRITE_BUFFER = methodOp('queue.write_buffer');
+const WRITE_TEXTURE = methodOp('queue.write_texture');
+const GET_CURRENT_TEXTURE = methodOp('surface.get_current_texture');
+const PRESENT = methodOp('surface.present');
+const SET_IMMEDIATES = new Set(['render_pass_encoder', 'compute_pass_encoder', 'render_bundle_encoder'].map((o) => methodOp(`${o}.set_immediates`)));
+
+type Own = (this: WebGpuSession, target: unknown, made: number[], future: number, args: unknown[]) => void;
+/** The methods the worker carries out by hand (after the generic decoding of their arguments). */
+const OWN_JS: Record<string, Own> = {
+  'instance.request_adapter': WebGpuSession.prototype.requestAdapter,
+  'instance.create_surface': WebGpuSession.prototype.createSurface,
+  'adapter.request_device': WebGpuSession.prototype.requestDevice,
+  'device.pop_error_scope': WebGpuSession.prototype.popErrorScope,
+  'device.create_render_pipeline_async': function (t, m, f, a) {
+    this.createPipelineAsync('Render', t, m, f, a);
+  },
+  'device.create_compute_pipeline_async': function (t, m, f, a) {
+    this.createPipelineAsync('Compute', t, m, f, a);
+  },
+  'queue.on_submitted_work_done': WebGpuSession.prototype.onSubmittedWorkDone,
+  'shader_module.get_compilation_info': WebGpuSession.prototype.getCompilationInfo,
+  'surface.configure': WebGpuSession.prototype.configure,
+  'surface.unconfigure': WebGpuSession.prototype.unconfigure,
+};
+

@@ -1102,6 +1102,29 @@ describe('OpenGL ES without a GPU (Node: no WebGL, no GPU worker)', { skip: hasA
   });
 });
 
+describe('WebGPU without a GPU (Node: no WebGPU, no GPU worker)', { skip: hasApp('wgpu-triangle') ? false : 'needs wgpu-triangle in demo/apps (tools/toolchain/build-webgpu.sh; the program package apps-g12)' }, () => {
+  it('requestAdapter\'s callback says unavailable, and why (no /dev/gpu), once; the program exits, nothing hangs', async () => {
+    const { buildImage } = await import('../../tools/mkimage.mjs');
+    const { rootfsEntries } = await import('../../tools/mkrootfs.mjs');
+    const logs: string[] = [];
+    const { box } = bootH5Box({ log: (level, message) => logs.push(`[${level}] ${message}`) });
+    try {
+      await box.mountImage(buildImage({ entries: await rootfsEntries({ appsDir: APPS_DIR, programs: ['busybox', 'wgpu-triangle'] }), level: 0 }).image);
+      await box.display.enable();
+      const t0 = performance.now();
+      const p = await program(box, '/usr/bin/wgpu-triangle', ['--frames', '3']);
+      assert.equal(await p.exit, 3);
+      assert.ok(performance.now() - t0 < 20000, 'it does not wait for an answer that cannot come');
+      // WebGPU's own status (WGPURequestAdapterStatus_Unavailable is 3) and the library's message.
+      assert.match(p.out, /^no-adapter 3 no GPU here \(\/dev\/gpu: No such file or directory\): WebGPU needs a browser page with WebGPU in workers$/m);
+      assert.equal(p.out.match(/^libwebgpu: no GPU here/gm)?.length, 1, 'said once');
+      assert.deepEqual(logs.filter((l) => /\[(warn|error)\]|unimplemented/.test(l)), []);
+    } finally {
+      await box.shutdown();
+    }
+  });
+});
+
 describe('foot at a fractional scale (wp_fractional_scale_v1, wp_viewporter)', { skip: footReady ? false : 'needs foot.wasm and foot-data.tar.gz in demo/apps, with busybox and bash' }, () => {
   it('draws at 1.5 itself: buffers of the units times 1.5, its viewport the units; the picture is its buffer, one for one', async () => {
     const { buildImage } = await import('../../tools/mkimage.mjs');

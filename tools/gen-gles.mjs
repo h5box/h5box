@@ -46,6 +46,8 @@ export function generate() {
   out.push('', '/* /dev/gpu (src/gpu/protocol.ts). */');
   def('H5_GPU_IOC_CONNECT', `0x${P.GPU_IOC_CONNECT.toString(16)}`);
   def('H5_GPU_IOC_RING', `0x${P.GPU_IOC_RING.toString(16)}`);
+  def('H5_GPU_API_GLES', P.GPU_API_GLES);
+  def('H5_GPU_API_WEBGPU', P.GPU_API_WEBGPU);
   out.push('', '/* Shared values (src/gpu/commands.ts). */');
   for (const [k, v] of Object.entries(C)) {
     if (typeof v === 'number') def(`H5_${k}`, v);

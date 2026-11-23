@@ -18,36 +18,9 @@
 #include <GLES2/gl2ext.h>
 #include <GLES3/gl3.h>
 
-/* --- the ring (ring.c)----------------------------------------------------------------------------------- */
-
-/* Whether this process has its GPU worker (connecting the first time: /dev/gpu); errno says why not. */
-int h5_connect(void);
-/* The words of a new command `op` with `nargs` argument words and room after them for `bytes` of data (to fill
- * at h5_data(w, nargs)); NULL where the thread has no ring (no GPU, or it was lost). h5_end() puts it in. */
-uint32_t *h5_begin(int op, int nargs, size_t bytes);
-void h5_end(void);
-/* Rings the bell and waits for the worker to answer the last command: its RESULT words, or NULL if the ring was lost. */
-const uint32_t *h5_wait(void);
-/* Rings the bell if anything was put in since it last rang: the worker gets on with it. 0 if the thread has no ring
- * or it was lost (the worker went, or gave it up): what was put in is not carried out. */
-int h5_flush(void);
-/* The thread's ring goes (h5CloseRing; the thread ends, or the process forked). */
-void h5_close_ring(void);
-/* Puts command `op`: `nargs` argument words from `args`, then `data` (`len` bytes; none if NULL) inline when short,
- * else by pointer, waiting for the worker to read it. Returns the answer's words if it waited, else NULL. */
-const uint32_t *h5_data_cmd(int op, int nargs, const uint32_t *args, const void *data, size_t len);
-/* The same for a command that answers however its data goes: its answer's words; NULL if it could not be put or the ring was lost. */
-const uint32_t *h5_data_ask(int op, int nargs, const uint32_t *args, const void *data, size_t len);
-/* Puts command `op` whose data is at `offset` in the bound pixel buffer (`len` bytes, where the call needs it). */
-void h5_offset_cmd(int op, int nargs, const uint32_t *args, uintptr_t offset, size_t len);
-/* The commands this thread has put in, ever (h5_begin). */
-extern _Thread_local uint64_t h5_puts;
-
-static inline uint32_t h5_float(float f) {
-  uint32_t u;
-  memcpy(&u, &f, 4);
-  return u;
-}
+/* The ring (ring.c), with the ops and the shared values; with H5GL_DEFINE_FUNCTIONS (gles2.c), the GL functions that
+ * only put their command (commands.h). */
+#include "h5ring.h"
 
 /* --- a context's GL state the library keeps (gles2.c) ---------------------------------------------------- */
 
@@ -115,8 +88,5 @@ void h5_gl_current(struct h5_gl *gl);
 void h5_gl_free(struct h5_gl *gl);
 /* Records `error` for glGetError (the first one stays until it is taken); `why`, if not NULL, goes to stderr once. */
 void h5_error(GLenum error, const char *why);
-
-/* The ops and the shared values; with H5GL_DEFINE_FUNCTIONS (gles2.c), the GL functions that only put their command. */
-#include "commands.h"
 
 #endif

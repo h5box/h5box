@@ -3,13 +3,15 @@
 // gets the process's memory and its threads' rings (ring.ts), and carries out their commands on WebGL 2 contexts
 // (session.ts, gles.ts); the display gives it the page's canvases of the windows the process draws with EGL. It
 // never blocks (a worker that does shows no frames in Chromium and WebKit): it waits for a ring's bell with
-// waitAsync, after looking for more work a little while.
+// waitAsync, after looking for more work a little while. A process that uses webgpu.h gets the worker's WebGPU too
+// (webgpu.ts: gpu.webgpu.js, loaded next to this script the first time it asks), on the same rings.
 
 import { reliableWaitAsync, type WaitAsync } from '../shared/wait-async.ts';
 import { stats } from './gles.ts';
-import type { FromGpu, GpuStart, ToGpu } from './protocol.ts';
+import { GPU_API_WEBGPU, type FromGpu, type GpuStart, type ToGpu } from './protocol.ts';
 import { RingError, RingReader } from './ring.ts';
 import { CANVAS_WAIT_MS, GpuSession, WasmMemory, type Ring } from './session.ts';
+import type { WebGpuSession } from './webgpu.ts';
 
 declare const self: DedicatedWorkerGlobalScope;
 
@@ -24,6 +26,8 @@ const counts = { rings: 0, wakes: 0, turns: 0, swaps: 0, captures: 0, snapshots:
 Object.assign(self, { h5boxGpu: counts });
 
 let port: MessagePort | null = null;
+/** This script's address: its own, or where the page got it when it started it from a blob: URL (GpuStart.url). */
+let scriptUrl = self.location?.href ?? '';
 let session: GpuSession | null = null;
 /** The process's memory. */
 let memory: WasmMemory | null = null;
@@ -95,14 +99,51 @@ function finish(last: FromGpu): void {
   self.close();
 }
 
-function start(wasm: WebAssembly.Memory, native: boolean): void {
-  if (!(wasm?.buffer instanceof SharedArrayBuffer)) return finish({ type: 'unsupported', reason: 'the process memory is not shared' });
+/** The worker's navigator.gpu, if this browser has WebGPU in workers. */
+const gpu = (): GPU | undefined => (self.navigator as WorkerNavigator & { gpu?: GPU }).gpu;
+
+/** WebGL 2's renderer here, or null for none. */
+function webgl(): string | null {
   const probe = typeof OffscreenCanvas === 'function' ? new OffscreenCanvas(1, 1).getContext('webgl2') : null;
-  if (!probe) return finish({ type: 'unsupported', reason: 'this browser has no WebGL 2 in a worker' });
+  if (!probe) return null;
   const info = probe.getExtension('WEBGL_debug_renderer_info');
   const renderer = String(probe.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : probe.RENDERER));
   // A worker has few live contexts (Chromium: 4): the probe's goes at once.
   probe.getExtension('WEBGL_lose_context')?.loseContext();
+  return renderer;
+}
+
+/** The session's WebGPU (gpu.webgpu.js, next to this script), loaded the first time a process asks for it. */
+function webgpu(): WebGpuSession {
+  try {
+    importScripts(new URL('gpu.webgpu.js', scriptUrl).href);
+  } catch (err) {
+    throw new RingError(`WebGPU's part of the GPU worker (gpu.webgpu.js) could not be loaded: ${err}`);
+  }
+  const { WebGpuSession: Session } = (self as unknown as { h5boxWebGpu: typeof import('./webgpu.ts') }).h5boxWebGpu;
+  return new Session(
+    {
+      gpu: gpu(),
+      canvas: (w, h) => new OffscreenCanvas(w, h),
+      captured: (id, width, height, rgba) => {
+        counts.captures++;
+        send({ type: 'captured', id, width, height, rgba }, rgba ? [rgba.buffer] : []);
+      },
+      log: (message) => console.warn(`[h5box gpu] ${message}`),
+      now: () => performance.now(),
+    },
+    memory!,
+  );
+}
+
+function start(wasm: WebAssembly.Memory, native: boolean, api: number): void {
+  if (!(wasm?.buffer instanceof SharedArrayBuffer)) return finish({ type: 'unsupported', reason: 'the process memory is not shared' });
+  // What the process connected for, checked (a process that later uses the other API has it unchecked).
+  let renderer: string | null;
+  if (api === GPU_API_WEBGPU) {
+    if (!gpu()) return finish({ type: 'unsupported', reason: 'this browser has no WebGPU in a worker (navigator.gpu)' });
+    renderer = 'WebGPU';
+  } else if (!(renderer = webgl())) return finish({ type: 'unsupported', reason: 'this browser has no WebGL 2 in a worker' });
   memory = new WasmMemory(wasm);
   waitAsync = reliableWaitAsync(native);
   session = new GpuSession(
@@ -115,6 +156,7 @@ function start(wasm: WebAssembly.Memory, native: boolean): void {
       ringError: (base, message) => send({ type: 'ring-error', base, message }),
       log: (message) => console.warn(`[h5box gpu] ${message}`),
       now: () => performance.now(),
+      webgpu,
     },
     memory,
   );
@@ -124,7 +166,7 @@ function start(wasm: WebAssembly.Memory, native: boolean): void {
 function fromKernel(m: ToGpu): void {
   switch (m.type) {
     case 'start':
-      return start(m.memory, m.native);
+      return start(m.memory, m.native, m.api);
     case 'ring': {
       if (!session || !memory) return;
       try {
@@ -155,5 +197,6 @@ function fromKernel(m: ToGpu): void {
 self.onmessage = (ev: MessageEvent<GpuStart>) => {
   if (ev.data?.type !== 'gpu-port' || port) return;
   port = ev.data.port;
+  if (ev.data.url) scriptUrl = ev.data.url;
   port.onmessage = (e: MessageEvent<ToGpu>) => fromKernel(e.data);
 };

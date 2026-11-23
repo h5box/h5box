@@ -6,14 +6,23 @@
 // A process asks for its worker through /dev/gpu (its library, tools/toolchain/gles: open, then the ioctls below;
 // their numbers are in the library's generated header too).
 
-/** ioctl(fd, GPU_IOC_CONNECT, 0): this process's GPU worker, started if it has none; returns 0. ENODEV where there is no WebGL to have. */
+/**
+ * ioctl(fd, GPU_IOC_CONNECT, api): this process's GPU worker, started if it has none; returns 0. ENODEV where there
+ * is none of `api` to have (GPU_API_GLES: no WebGL 2 in a worker; GPU_API_WEBGPU: no navigator.gpu in one).
+ */
 export const GPU_IOC_CONNECT = 0x4801;
 /** ioctl(fd, GPU_IOC_RING, base): the ring (ring.ts) at `base` of the process's memory is a thread's, for its worker to read. */
 export const GPU_IOC_RING = 0x4802;
+/** GPU_IOC_CONNECT's APIs: what the worker looks for when it starts (a process that later uses the other gets no check). */
+export const GPU_API_GLES = 0;
+export const GPU_API_WEBGPU = 1;
 
 export type ToGpu =
-  /** The process's memory; `native`: whether this host's own Atomics.waitAsync can be relied on (shared/wait-async.ts). */
-  | { type: 'start'; memory: WebAssembly.Memory; native: boolean }
+  /**
+   * The process's memory; `native`: whether this host's own Atomics.waitAsync can be relied on (shared/wait-async.ts);
+   * `api`: what the process first connected for (GPU_API_*), the worker checks it has that.
+   */
+  | { type: 'start'; memory: WebAssembly.Memory; native: boolean; api: number }
   /** A thread's ring at `base` of the memory (the kernel checked it lies within). */
   | { type: 'ring'; base: number }
   /**
@@ -37,8 +46,12 @@ export type FromGpu =
   | { type: 'captured'; id: number; width: number; height: number; rgba: Uint8Array | null }
   | { type: 'closed' };
 
-/** What the page gives a GPU worker it starts for the kernel: the port to the kernel. */
+/**
+ * What the page gives a GPU worker it starts for the kernel: the port to the kernel; `url`, the worker's own script's,
+ * where it was started from a blob: URL (frame mode): gpu.webgpu.js is loaded from next to it.
+ */
 export interface GpuStart {
   type: 'gpu-port';
   port: MessagePort;
+  url?: string;
 }

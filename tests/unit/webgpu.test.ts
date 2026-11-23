@@ -1,0 +1,421 @@
+// webgpu.h on the browser's WebGPU (src/gpu/webgpu.ts, docs/webgpu.md), the parts that need no browser: the C half
+// is what the generator writes; WebGPU's JS names of webgpu.yml's enums; commands as the library puts them (encoded
+// here as tools/toolchain/webgpu/wgpu.c's walker does, from the same tables) carried out on a WebGPU of the test's
+// own, with what each call got; ids, futures answered in the event ring (which rings its bell: the library's wait
+// sleeps on it), errors; what makes no sense ends the ring; the kernel's sessions by API.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { describe, it } from 'node:test';
+import { generateC, OUT } from '../../tools/gen-webgpu.mjs';
+import { DATA_INLINE, DATA_POINTER } from '../../src/gpu/commands.ts';
+import { GPU_API_GLES, GPU_API_WEBGPU, type ToGpu } from '../../src/gpu/protocol.ts';
+import { BELL, RESULT, RingError, RingReader, RingWriter } from '../../src/gpu/ring.ts';
+import { WebGpuSession, type WebGpuHost } from '../../src/gpu/webgpu.ts';
+import { ENUMS, METHODS, STRUCTS } from '../../src/gpu/webgpu-api.ts';
+import { EVENT, isDirect, MADE, OWN, SURFACE_KEY, WEBGPU_VERSION } from '../../src/gpu/webgpu-ops.ts';
+import { Gpu } from '../../src/kernel/gpu.ts';
+import type { Kernel } from '../../src/kernel/kernel.ts';
+import { Mm } from '../../src/kernel/mm.ts';
+import type { Process } from '../../src/kernel/task.ts';
+import { E, type KError } from '../../src/shared/errno.ts';
+
+const op = (key: string): number => METHODS.find(([, o, m]) => `${o}.${m}` === key)![0];
+const value = (e: string, v: string): number => ENUMS[e].indexOf(v);
+
+/** A stream as wgpu.c's walker makes it: `v` of kind `kind`, structs given with webgpu.yml's member names. */
+function put(w: number[], kind: string, v: unknown): void {
+  const k = kind.replace('?', '');
+  const enc = new TextEncoder();
+  if (k === 'x' || k === 'p') return;
+  // A member not given: webgpu.h's "undefined" (the INIT macros' value) where it has one.
+  if (v === undefined && kind.endsWith('?')) v = k === 'f32' ? NaN : k === 'u64' ? 0xffffffffffffffffn : 0xffffffff;
+  if (k === 'u64' || k === 'f64') {
+    const b = new DataView(new ArrayBuffer(8));
+    if (k === 'f64') b.setFloat64(0, (v as number) ?? 0, true);
+    else b.setBigUint64(0, BigInt((v as number | bigint | undefined) ?? 0), true);
+    w.push(b.getUint32(0, true), b.getUint32(4, true));
+  } else if (k === 'f32') {
+    const b = new DataView(new ArrayBuffer(4));
+    b.setFloat32(0, (v as number) ?? 0, true);
+    w.push(b.getUint32(0, true));
+  } else if (k === 's' || k === 'n') {
+    if (v === undefined || v === null) return void w.push(k === 'n' ? 0xffffffff : 0);
+    const b = enc.encode(v as string);
+    w.push(b.length);
+    const padded = new Uint8Array(Math.ceil(b.length / 4) * 4);
+    padded.set(b);
+    w.push(...new Uint32Array(padded.buffer));
+  } else if (k.startsWith('S.')) putStruct(w, k.slice(2), (v ?? {}) as Record<string, unknown>);
+  else if (k.startsWith('P.')) {
+    w.push(v ? 1 : 0);
+    if (v) putStruct(w, k.slice(2), v as Record<string, unknown>);
+  } else if (k.startsWith('A.')) {
+    const a = (v ?? []) as unknown[];
+    w.push(a.length);
+    for (const e of a) put(w, k.slice(2), e);
+  } else if (k.startsWith('e.')) w.push(typeof v === 'string' ? value(k.slice(2), v) : ((v as number) ?? 0));
+  else w.push(((v as number) ?? 0) >>> 0);
+}
+
+function putStruct(w: number[], name: string, o: Record<string, unknown>): void {
+  const spec = STRUCTS[name];
+  for (const [m, kind] of spec.members) put(w, kind, o[m]);
+  if (spec.chain !== 'in') return;
+  for (const [ext, v] of (o.$chain ?? []) as [string, Record<string, unknown>][]) {
+    w.push(STRUCTS[ext].sType!);
+    putStruct(w, ext, v);
+  }
+  w.push(0);
+}
+
+/** A WebGPU of the test's own: objects that record what was called on them. */
+function fakeGpu() {
+  const calls: string[] = [];
+  const object = (name: string, extra: Record<string, unknown> = {}): Record<string, unknown> =>
+    new Proxy(
+      { name, ...extra },
+      {
+        get(t, p) {
+          if (p === 'toJSON') return () => `<${name}>`;
+          if (p in t || typeof p !== 'string' || p === 'then') return (t as Record<string, unknown>)[p as string];
+          return (...args: unknown[]) => {
+            // writeBuffer(buffer, offset, memory, dataOffset, size): the bytes it takes.
+            if (p === 'writeBuffer' && args.length === 5) args = [args[0], args[1], (args[2] as Uint8Array).subarray(args[3] as number, (args[3] as number) + (args[4] as number))];
+            calls.push(`${name}.${p}(${JSON.stringify(args, (_k, x) => (ArrayBuffer.isView(x) ? `bytes:${Array.from(x as Uint8Array).join(',')}` : x)).slice(1, -1)})`);
+            if (p.startsWith('create') || p.startsWith('begin') || p === 'finish' || p === 'getBindGroupLayout') return object(`${p.replace(/^(create|begin)/, '').toLowerCase()}${calls.length}`);
+            return undefined;
+          };
+        },
+      },
+    );
+  let lost!: (info: { reason: string; message: string }) => void;
+  const queue = object('queue');
+  const device = object('device', { queue, lost: new Promise((r) => (lost = r)), onuncapturederror: null, adapterInfo: undefined, features: new Set(['shader-f16']), limits: { maxBindGroups: 4 } });
+  const adapter = {
+    name: 'adapter',
+    info: { vendor: 'test', architecture: 'fake', device: '', description: 'a fake adapter', subgroupMinSize: 4, subgroupMaxSize: 64 },
+    features: new Set(['depth-clip-control', 'shader-f16', 'no-such-feature']),
+    limits: { maxBindGroups: 4, maxBufferSize: 2 ** 40 },
+    requestDevice: async (d: unknown) => {
+      calls.push(`adapter.requestDevice(${JSON.stringify(d)})`);
+      return device;
+    },
+  };
+  const gpu = { requestAdapter: async () => adapter, getPreferredCanvasFormat: () => 'bgra8unorm' } as unknown as GPU;
+  return { calls, gpu, device, queue, lost: (reason: string, message: string) => lost({ reason, message }) };
+}
+
+/** A process's memory, its command ring at 1024 and event ring at 65536; the executor serving it. */
+function harness(gpu?: GPU) {
+  const buffer = new SharedArrayBuffer(1 << 20);
+  const u8 = new Uint8Array(buffer);
+  const mem = { bytes: (p: number, n: number) => (p >= 0 && n >= 0 && p + n <= u8.length ? u8.subarray(p, p + n) : null), buffer: () => buffer };
+  const logs: string[] = [];
+  const host: WebGpuHost = { gpu, canvas: () => ({}) as OffscreenCanvas, captured: () => {}, log: (m) => logs.push(m), now: () => performance.now() };
+  const s = new WebGpuSession(host, mem);
+  const w = new RingWriter(buffer, 1024, 16384);
+  const r = new RingReader(buffer, 1024);
+  /** Carries out what was written; what each command answered. */
+  const run = () => {
+    const answers: Int32Array[] = [];
+    for (let c = r.next(); c; c = r.next()) {
+      r.advance(c);
+      const reply = Atomics.load(w.i32, (1024 >> 2) + 3);
+      s.run(r, c);
+      if (Atomics.load(w.i32, (1024 >> 2) + 3) !== reply) answers.push(w.i32.slice((1024 >> 2) + RESULT, (1024 >> 2) + RESULT + 2));
+    }
+    r.done();
+    return answers;
+  };
+  /** Puts method `key`'s command: [object][ids][future][arguments] as the library lays them out. */
+  const call = (key: string, self: number, ids: number[], args: unknown[] = [], future?: number) => {
+    const [, , , kinds, , callback] = METHODS.find(([, o, m]) => `${o}.${m}` === key)!;
+    const head = [self, ...ids, ...(callback ? [future!] : [])];
+    const stream: number[] = [];
+    kinds.forEach((k, i) => put(stream, k, args[i]));
+    if (isDirect(kinds)) w.put(op(key), [...head, ...stream]);
+    else w.put(op(key), [...head, DATA_INLINE, stream.length * 4], new Uint8Array(new Uint32Array(stream).buffer));
+  };
+  const events = () => {
+    const out: { op: number; words: number[] }[] = [];
+    const er = new RingReader(buffer, 65536);
+    for (let c = er.next(); c; c = er.next()) {
+      out.push({ op: c.op, words: Array.from(er.i32.subarray(c.at, c.at + c.words)) });
+      er.advance(c);
+    }
+    er.done();
+    return out;
+  };
+  const instance = () => {
+    w.put(OWN.instance, [1, WEBGPU_VERSION, 65536]);
+    return run();
+  };
+  return { s, w, r, run, call, events, instance, logs, buffer, u8 };
+}
+
+/** The string at word `at` of an event's words (the length, then the bytes). */
+const text = (words: number[], at: number): string => new TextDecoder().decode(new Uint8Array(new Uint32Array(words.slice(at + 1)).buffer, 0, words[at]));
+const tick = () => new Promise((r) => setTimeout(r, 0));
+
+describe('webgpu: the C half', () => {
+  it('tools/toolchain/webgpu/wgpu-gen.h is what tools/gen-webgpu.mjs writes', async () => {
+    assert.equal(fs.readFileSync(OUT, 'utf8'), await generateC(), 'run: node tools/gen-webgpu.mjs');
+  });
+
+  it('every method has an op of its own, above the library\'s own ones and OpenGL ES\'s', () => {
+    const ops = METHODS.map(([o]) => o);
+    assert.equal(new Set(ops).size, ops.length);
+    assert.ok(ops.every((o) => o >= 0x1000 && o < OWN.instance));
+    assert.equal(MADE['adapter.request_device'].length, 3);
+  });
+});
+
+describe('webgpu: webgpu.yml\'s enums as WebGPU\'s JS has them', () => {
+  it('texture formats, vertex formats and features: the WebGPU specification\'s names', () => {
+    const formats = ENUMS.texture_format;
+    for (const f of ['r8unorm', 'rgba8unorm-srgb', 'bgra8unorm', 'rgb10a2unorm', 'rg11b10ufloat', 'rgb9e5ufloat', 'depth24plus-stencil8', 'depth32float-stencil8', 'stencil8', 'bc1-rgba-unorm-srgb', 'bc6h-rgb-ufloat', 'etc2-rgb8a1unorm', 'eac-rg11snorm', 'astc-10x10-unorm-srgb', 'r16unorm']) assert.ok(formats.includes(f), f);
+    for (const f of ['unorm10-10-10-2', 'unorm8x4-bgra', 'float32x3']) assert.ok(ENUMS.vertex_format.includes(f), f);
+    for (const f of ['depth32float-stencil8', 'rg11b10ufloat-renderable', 'bgra8unorm-storage', 'texture-compression-bc-sliced-3d', 'texture-formats-tier1', 'shader-f16']) assert.ok(ENUMS.feature_name.includes(f), f);
+    assert.deepEqual([ENUMS.load_op[0], ENUMS.load_op[1], ENUMS.load_op[2]], [null, 'load', 'clear']);
+    assert.deepEqual(ENUMS.optional_bool, [false, true, null]);
+    assert.equal(ENUMS.texture_view_dimension[3], '2d-array');
+  });
+});
+
+describe('webgpu: commands carried out on WebGPU', () => {
+  it('the instance: the event ring and the versions; another version gets no WebGPU', () => {
+    const h = harness();
+    assert.deepEqual(Array.from(h.instance()[0]), [1, WEBGPU_VERSION]);
+    h.w.put(OWN.instance, [2, WEBGPU_VERSION + 1, 65536]);
+    assert.deepEqual(Array.from(h.run()[0]), [0, WEBGPU_VERSION]);
+    assert.match(h.logs[0], /version/);
+  });
+
+  it('requestAdapter where the browser has no WebGPU: the future is done, unavailable, with why, and the bell rings', async () => {
+    const h = harness(undefined);
+    h.instance();
+    const bell = Atomics.load(new Int32Array(h.buffer), (65536 >> 2) + BELL);
+    h.call('instance.request_adapter', 1, [2], [undefined], 3);
+    h.run();
+    await tick();
+    const [e] = h.events();
+    assert.equal(e.op, EVENT.future);
+    assert.equal(e.words[0], 3);
+    assert.equal(e.words[1], value('request_adapter_status', 'unavailable'));
+    assert.match(text(e.words, 4), /no WebGPU/);
+    assert.ok(Atomics.load(new Int32Array(h.buffer), (65536 >> 2) + BELL) !== bell, 'the bell rang (the library sleeps on it)');
+  });
+
+  it('requestAdapter and requestDevice: info, features and limits back; a device and its queue by the library\'s ids', async () => {
+    const g = fakeGpu();
+    const h = harness(g.gpu);
+    h.instance();
+    h.call('instance.request_adapter', 1, [2], [{ power_preference: 'high-performance' }], 3);
+    h.run();
+    await tick();
+    const [a] = h.events();
+    assert.equal(a.words[1], value('request_adapter_status', 'success'));
+    // The message (empty), then vendor, architecture, device, description.
+    assert.equal(a.words[4], 0);
+    assert.equal(text(a.words, 5), 'test');
+    h.call('adapter.request_device', 2, [4, 5, 6], [{ label: 'dev', required_features: ['shader-f16'], required_limits: { max_bind_groups: 4, max_immediate_size: 16 } }], 7);
+    h.run();
+    await tick();
+    const [d] = h.events();
+    assert.equal(d.words[0], 7);
+    assert.equal(d.words[1], value('request_device_status', 'success'));
+    // Limits not asked for (webgpu.h's undefined) left out, and one the browser does not know (with a word in the log).
+    assert.match(g.calls.find((c) => c.startsWith('adapter.requestDevice'))!, /^adapter.requestDevice\(\{"label":"dev","requiredFeatures":\["shader-f16"\],"requiredLimits":\{"maxBindGroups":4\},"defaultQueue":\{"label":""\}\}\)$/);
+    assert.match(h.logs.join('\n'), /no limit maxImmediateSize/);
+    // The queue: id 5, writeBuffer goes to it.
+    h.call('device.create_buffer', 4, [8], [{ label: 'vb', usage: 0x28, size: 64, mapped_at_creation: false }]);
+    const data = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]);
+    h.w.put(op('queue.write_buffer'), [5, 8, 16, 0, DATA_INLINE, data.length], data);
+    h.run();
+    assert.ok(g.calls.includes('device.createBuffer({"label":"vb","usage":40,"size":64,"mappedAtCreation":false})'), g.calls.join('\n'));
+    assert.ok(g.calls.some((c) => c.startsWith('queue.writeBuffer("<buffer') && c.endsWith('16,"bytes:1,2,3,4,5,6,7,8")')), g.calls.join('\n'));
+    // The device lost: its future (6) answered with the reason.
+    g.lost('destroyed', 'gone');
+    await tick();
+    const [lost] = h.events();
+    assert.deepEqual([lost.words[0], lost.words[1]], [6, value('device_lost_reason', 'destroyed')]);
+  });
+
+  it('a render pass: its descriptor made WebGPU\'s; setBindGroup with dynamic offsets (a copy), draw, end', async () => {
+    const g = fakeGpu();
+    const h = harness(g.gpu);
+    h.instance();
+    h.call('instance.request_adapter', 1, [2], [undefined], 3);
+    h.run();
+    await tick();
+    h.call('adapter.request_device', 2, [4, 5, 6], [undefined], 7);
+    h.run();
+    await tick();
+    h.call('device.create_command_encoder', 4, [10], [undefined]);
+    h.call('device.create_texture', 4, [11], [{ usage: 0x10, dimension: '2d', size: { width: 8, height: 8, depth_or_array_layers: 1 }, format: 'bgra8unorm', mip_level_count: 1, sample_count: 1 }]);
+    h.call('texture.create_view', 11, [12], [undefined]);
+    h.call('command_encoder.begin_render_pass', 10, [13], [{ color_attachments: [{ view: 12, depth_slice: 0xffffffff, load_op: 'clear', store_op: 'store', clear_value: { r: 0, g: 0.25, b: 0.5, a: 1 } }] }]);
+    h.call('device.create_bind_group', 4, [14], [{ layout: 0, entries: [{ binding: 0, buffer: 11, offset: 0, size: 0xffffffffffffffffn }] }]);
+    h.call('render_pass_encoder.set_bind_group', 13, [], [0, 14, [256, 512]]);
+    h.call('render_pass_encoder.draw', 13, [], [3, 1, 0, 0]);
+    h.call('render_pass_encoder.end', 13, []);
+    h.run();
+    const c = g.calls.join('\n');
+    assert.match(c, /createTexture\(\{"label":"","usage":16,"dimension":"2d","size":\{"width":8,"height":8,"depthOrArrayLayers":1\},"format":"bgra8unorm","mipLevelCount":1,"sampleCount":1,"viewFormats":\[\]\}\)/);
+    // The depth slice not given (webgpu.h's undefined): left out.
+    assert.match(c, /beginRenderPass\(\{"label":"","colorAttachments":\[\{"view":"<view\d+>","loadOp":"clear","storeOp":"store","clearValue":\{"r":0,"g":0.25,"b":0.5,"a":1\}\}\]\}\)/);
+    // A bind group's buffer: WebGPU's resource; the whole size: not given.
+    assert.match(c, /createBindGroup\(\{"label":"","entries":\[\{"binding":0,"resource":\{"buffer":"<texture\d+>","offset":0\}\}\]\}\)/);
+    assert.match(c, /renderpass\d+\.setBindGroup\(0,"<bindgroup\d+>","bytes:256,512"\)/);
+    assert.match(c, /renderpass\d+\.draw\(3,1,0,0\)/);
+    assert.match(c, /renderpass\d+\.end\(\)/);
+  });
+
+  it('mapAsync: the mapped bytes into the library\'s copy, then the future; unmap writes back what was written', async () => {
+    const h = harness(fakeGpu().gpu);
+    h.instance();
+    const mapped = new Uint8Array([9, 8, 7, 6]);
+    const buf = {
+      name: 'buf',
+      mapAsync: async () => {},
+      getMappedRange: () => mapped.buffer,
+      unmap: () => {},
+    };
+    (h.s as unknown as { objects: Map<number, unknown> }).objects.set(20, buf);
+    h.w.put(op('buffer.map_async'), [20, 21, 1, 0, 4, 4096]);
+    h.run();
+    await tick();
+    assert.deepEqual(Array.from(h.u8.subarray(4096, 4100)), [9, 8, 7, 6]);
+    assert.equal(h.events()[0].words[1], value('map_async_status', 'success'));
+    // Unmap after a write mapping: the bytes, inline.
+    const back = new Uint8Array([1, 1, 2, 2]);
+    h.w.put(op('buffer.unmap'), [20, 0, DATA_INLINE, 4], back);
+    h.run();
+    assert.deepEqual(Array.from(mapped), [1, 1, 2, 2]);
+  });
+
+  it('a descriptor by pointer (long): read from the process\'s memory, and the command answers (the library waits)', () => {
+    const g = fakeGpu();
+    const h = harness(g.gpu);
+    (h.s as unknown as { objects: Map<number, unknown> }).objects.set(4, g.device);
+    const stream: number[] = [];
+    put(stream, 'P.shader_module_descriptor', { label: 'big', $chain: [['shader_source_WGSL', { code: 'x'.repeat(40000) }]] });
+    new Uint32Array(h.buffer, 8192, stream.length).set(stream);
+    h.w.put(op('device.create_shader_module'), [4, 30, DATA_POINTER, 8192, stream.length * 4]);
+    assert.equal(h.run().length, 1, 'answered');
+    assert.ok(g.calls.some((c) => c.startsWith('device.createShaderModule({"label":"big","code":"xxx')));
+  });
+
+  it('what WebGPU throws goes to the device\'s uncaptured errors; an id that is nothing, or a short command, ends the ring', async () => {
+    const g = fakeGpu();
+    const h = harness(g.gpu);
+    h.instance();
+    h.call('instance.request_adapter', 1, [2], [undefined], 3);
+    h.run();
+    await tick();
+    h.call('adapter.request_device', 2, [4, 5, 6], [undefined], 7);
+    h.run();
+    await tick();
+    h.events();
+    // The browser's own uncaptured error.
+    (g.device as unknown as { onuncapturederror: (ev: unknown) => void }).onuncapturederror({ preventDefault() {}, error: { message: 'bad' } });
+    await tick();
+    const [e] = h.events();
+    assert.equal(e.op, EVENT.error);
+    assert.deepEqual([e.words[0], e.words[1]], [4, value('error_type', 'unknown')]);
+    assert.equal(text(e.words, 2), 'bad');
+    h.call('render_pass_encoder.draw', 999, [], [3, 1, 0, 0]);
+    assert.throws(() => h.run(), RingError);
+    const h2 = harness(g.gpu);
+    h2.w.put(op('render_pass_encoder.draw'), [0, 3]);
+    assert.throws(() => h2.run(), RingError);
+  });
+
+  it('a surface\'s frame: drawn into the worker\'s own texture, copied into the window\'s canvas at present (an sRGB format: the canvas\'s plain one)', async () => {
+    const g = fakeGpu();
+    const h = harness(g.gpu);
+    h.instance();
+    h.call('instance.request_adapter', 1, [2], [undefined], 3);
+    h.run();
+    await tick();
+    h.call('adapter.request_device', 2, [4, 5, 6], [undefined], 7);
+    h.run();
+    await tick();
+    const configured: unknown[] = [];
+    const context = { configure: (c: unknown) => configured.push(c), getCurrentTexture: () => ({ toJSON: () => '<canvas texture>' }), getConfiguration: () => configured.at(-1) };
+    const canvas = { width: 0, height: 0, getContext: (kind: string) => (kind === 'webgpu' ? context : null) };
+    h.call('instance.create_surface', 1, [40], [{ label: 'win' }]);
+    h.s.canvas((SURFACE_KEY | 40) >>> 0, canvas as unknown as OffscreenCanvas);
+    h.call('surface.configure', 40, [], [{ device: 4, format: 'bgra8unorm-srgb', usage: 0x10, width: 320, height: 240, alpha_mode: 'opaque', present_mode: 'fifo' }]);
+    h.w.put(op('surface.get_current_texture'), [40, 41]);
+    h.call('texture.create_view', 41, [42], [undefined]);
+    h.run();
+    // Not on the canvas yet: the worker's texture, the configured size and format, which can be copied from.
+    assert.match(g.calls.join('\n'), /device\.createTexture\(\{"label":"surface 40","size":\[320,240\],"format":"bgra8unorm-srgb","usage":17,"viewFormats":\[\]\}\)/);
+    h.w.put(op('surface.present'), [40]);
+    let presented = false;
+    for (let c = h.r.next(); c; c = h.r.next()) {
+      h.r.advance(c);
+      presented ||= h.s.run(h.r, c);
+    }
+    assert.ok(presented, 'present says so: the worker lets the browser show the frame');
+    assert.deepEqual([canvas.width, canvas.height], [320, 240]);
+    assert.equal((configured[0] as { format: string }).format, 'bgra8unorm');
+    assert.match(g.calls.join('\n'), /copyTextureToTexture\(\{"texture":"<texture\d+>"\},\{"texture":"<canvas texture>"\},\[320,240\]\)\ncommandencoder\d+\.finish\(\)\nqueue\.submit/);
+  });
+
+  it('surfaces have keys of their own (SURFACE_KEY): a canvas given early goes to the surface made later', () => {
+    const h = harness(fakeGpu().gpu);
+    h.instance();
+    // As the display gives it: Wayland's uint, a number above 2^31 here.
+    h.s.canvas((SURFACE_KEY | 40) >>> 0, null);
+    h.call('instance.create_surface', 1, [40], [{ label: 'win' }]);
+    h.run();
+    assert.equal(h.s.canvasKnown(SURFACE_KEY | 40), true);
+    assert.equal(h.s.canvasKnown(SURFACE_KEY | 41), true, 'no such surface: nothing to wait for');
+  });
+});
+
+describe('webgpu: the kernel\'s sessions by API (/dev/gpu)', () => {
+  function kernelGpu(no: number | null) {
+    const workers: ToGpu[][] = [];
+    const ports: MessagePort[] = [];
+    const k = { platform: { nativeWaitAsync: () => true, log: () => {} } } as unknown as Kernel;
+    const gpu = new Gpu(k, (port) => {
+      const heard: ToGpu[] = [];
+      workers.push(heard);
+      ports.push(port);
+      port.onmessage = (ev: MessageEvent<ToGpu>) => {
+        heard.push(ev.data);
+        if (ev.data.type === 'start') port.postMessage(ev.data.api === no ? { type: 'unsupported', reason: `no ${no}` } : { type: 'ready', renderer: 'test' });
+      };
+      port.start();
+    });
+    const proc = (pid: number) => {
+      const memory = new WebAssembly.Memory({ initial: 4, maximum: 16, shared: true });
+      return { pid, memory, mm: new Mm(memory, 0, 16 * 65536) } as unknown as Process;
+    };
+    return { gpu, workers, proc, close: () => ports.forEach((p) => p.close()) };
+  }
+
+  it('the worker is told the API; no WebGPU does not keep OpenGL ES from a later process, nor the other way', async () => {
+    const t = kernelGpu(GPU_API_WEBGPU);
+    const u = kernelGpu(GPU_API_GLES);
+    try {
+    await assert.rejects(t.gpu.connect(t.proc(1), GPU_API_WEBGPU), (e: KError) => e.errno === E.NODEV);
+    assert.equal((t.workers[0][0] as Extract<ToGpu, { type: 'start' }>).api, GPU_API_WEBGPU);
+    await assert.rejects(t.gpu.connect(t.proc(2), GPU_API_WEBGPU), (e: KError) => e.errno === E.NODEV);
+    assert.equal(t.workers.length, 1, 'told at once');
+    await t.gpu.connect(t.proc(3), GPU_API_GLES);
+    assert.equal(t.workers.length, 2);
+    await assert.rejects(u.gpu.connect(u.proc(1)), (e: KError) => e.errno === E.NODEV);
+    const s = await u.gpu.connect(u.proc(2), GPU_API_WEBGPU);
+    // A thread's ring of that process goes to its session, whichever API it connected for.
+    assert.equal(await u.gpu.session(s.proc), s);
+    } finally {
+      t.close();
+      u.close();
+    }
+  });
+});
+

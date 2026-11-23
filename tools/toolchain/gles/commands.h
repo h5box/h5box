@@ -28,6 +28,8 @@
 /* /dev/gpu (src/gpu/protocol.ts). */
 #define H5_GPU_IOC_CONNECT 0x4801
 #define H5_GPU_IOC_RING 0x4802
+#define H5_GPU_API_GLES 0
+#define H5_GPU_API_WEBGPU 1
 
 /* Shared values (src/gpu/commands.ts). */
 #define H5_CONTEXT_ALPHA 1

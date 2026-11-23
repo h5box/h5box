@@ -4,10 +4,14 @@
 // straight to the page (or a canvas of the worker's own where no page shows the display, a pbuffer, none for
 // surfaceless). A window whose context draws on another canvas (made current with another surface first, or
 // shown on a page only later) gets each frame as an ImageBitmap (slower: the minimal prototype measured it).
+// webgpu.h's commands (isWebGpu) and surfaces (keys with SURFACE_KEY) go to the session's WebGPU
+// (webgpu.ts, gpu.webgpu.js), which the worker loads the first time one comes (SessionHost.webgpu).
 
 import { CONTEXT_ALPHA, CONTEXT_ANTIALIAS, CONTEXT_DEPTH, CONTEXT_PRESERVE, CONTEXT_STENCIL, COMMANDS, DATA_POINTER, OPS, SURFACE_PBUFFER, SURFACE_WINDOW } from './commands.ts';
 import { GL_INVALID_OPERATION, GlesContext, isGl, type ProcessMemory } from './gles.ts';
 import { RingError, type Command, type RingReader } from './ring.ts';
+import type { WebGpuSession } from './webgpu.ts';
+import { isWebGpu, SURFACE_KEY } from './webgpu-ops.ts';
 
 /** EGL's errors that h5MakeCurrent answers (0: none). */
 export const EGL_BAD_ACCESS = 0x3002;
@@ -45,6 +49,8 @@ export interface SessionHost {
   ringError(base: number, message: string): void;
   log(message: string): void;
   now(): number;
+  /** The session's WebGPU, made (and its script loaded) the first time; RingError if it cannot be (none: no WebGPU). */
+  webgpu?(): WebGpuSession;
 }
 
 interface Context {
@@ -91,6 +97,8 @@ export class GpuSession {
   swaps = 0;
   /** Times a ring stopped at a command that waits for the browser (a fence, a query): the worker lets it have a turn. */
   yields = 0;
+  /** webgpu.h's, once a command of it came. */
+  private wgpu: WebGpuSession | null = null;
 
   constructor(host: SessionHost, mem: ProcessMemory) {
     this.host = host;
@@ -117,9 +125,9 @@ export class GpuSession {
         }
         if (this.mustWait(ring, c)) return false;
         r.advance(c);
-        this.run(ring, c);
+        const presented = this.run(ring, c);
         // A frame swapped: the browser shows it once the worker's task ends, so the next one waits for another.
-        if (!this.rings.has(r.base) || c.op === OPS.h5Swap) return true;
+        if (!this.rings.has(r.base) || c.op === OPS.h5Swap || presented) return true;
       }
     } catch (err) {
       if (!(err instanceof RingError)) throw err;
@@ -137,8 +145,22 @@ export class GpuSession {
     this.host.ringError(ring.reader.base, why);
   }
 
+  /** webgpu.h's part of the session, made the first time (the canvases the display gave it before go to it). */
+  private webgpu(): WebGpuSession {
+    if (this.wgpu) return this.wgpu;
+    if (!this.host.webgpu) throw new RingError('a WebGPU command where the worker has no WebGPU');
+    const w = (this.wgpu = this.host.webgpu());
+    for (const [key, canvas] of this.early) {
+      if (!(key & SURFACE_KEY)) continue;
+      this.early.delete(key);
+      w.canvas(key, canvas);
+    }
+    return w;
+  }
+
   /** The display says which canvas window `id` has (null: none, there is no page). */
   canvas(id: number, canvas: OffscreenCanvas | null): void {
+    if (id & SURFACE_KEY && this.wgpu) return this.wgpu.canvas(id, canvas);
     const s = this.surfaces.get(id);
     if (!s) {
       this.early.set(id, canvas);
@@ -155,6 +177,12 @@ export class GpuSession {
     const now = this.host.now();
     return [...this.rings.values()].filter((r) => {
       if (!r.waiting) return false;
+      if (r.waiting.surface & SURFACE_KEY) {
+        // A WebGPU surface's present: it decides how long it waits (webgpu.ts).
+        if (!this.wgpu?.canvasKnown(r.waiting.surface)) return false;
+        r.waiting = null;
+        return true;
+      }
       const s = this.surfaces.get(r.waiting.surface);
       if (s && s.page === undefined && now - r.waiting.since < CANVAS_WAIT_MS) return false;
       if (s && s.page === undefined) {
@@ -168,6 +196,11 @@ export class GpuSession {
 
   /** The surface's next frame, for box.display.screenshot(). */
   capture(id: number, surface: number): void {
+    if (surface & SURFACE_KEY) {
+      if (this.wgpu) this.wgpu.captureNext(id, surface);
+      else this.host.captured(id, 0, 0, null);
+      return;
+    }
     const s = this.surfaces.get(surface);
     if (!s) this.host.captured(id, 0, 0, null);
     else s.captures.push(id);
@@ -175,6 +208,7 @@ export class GpuSession {
 
   /** Lets go of everything: contexts lost, rings no more read. */
   close(): void {
+    this.wgpu?.close();
     for (const c of this.contexts.values()) c.gles?.destroy();
     for (const s of this.surfaces.values()) for (const id of s.captures) this.host.captured(id, 0, 0, null);
     this.contexts.clear();
@@ -184,6 +218,12 @@ export class GpuSession {
 
   /** h5MakeCurrent of a context first made current with a window the display has said nothing of yet: wait. */
   private mustWait(ring: Ring, c: Command): boolean {
+    if (isWebGpu(c.op)) {
+      const key = this.webgpu().mustWait(ring.reader, c);
+      if (key === null) return false;
+      ring.waiting ??= { surface: key, since: this.host.now() };
+      return true;
+    }
     if (c.op !== OPS.h5MakeCurrent) return false;
     const i32 = ring.reader.i32;
     const ctx = this.contexts.get(i32[c.at]);
@@ -193,7 +233,19 @@ export class GpuSession {
     return true;
   }
 
-  private run(ring: Ring, c: Command): void {
+  /** Carries out command `c`; true if it presented a WebGPU surface's frame. */
+  private run(ring: Ring, c: Command): boolean {
+    const r = ring.reader;
+    if (isWebGpu(c.op)) {
+      const presented = this.webgpu().run(r, c);
+      if (presented) this.swaps++;
+      return presented;
+    }
+    this.runGles(ring, c);
+    return false;
+  }
+
+  private runGles(ring: Ring, c: Command): void {
     const r = ring.reader;
     const spec = COMMANDS[c.op];
     // Not a command of this version: the ring is the process's own doing.

@@ -15,7 +15,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "h5gl.h"
+#include "h5ring.h"
 
 /* A thread's ring: 512 KiB of commands. */
 #define RING_SIZE (512u << 10)
@@ -43,7 +43,8 @@ struct ring {
 
 _Thread_local uint64_t h5_puts;
 static int gpu_fd = -1;
-static int gpu_errno;
+/* For each API (H5_GPU_API_*): connected, or why not (errno). */
+static int api_ok[2], api_errno[2];
 static pthread_mutex_t connecting = PTHREAD_MUTEX_INITIALIZER;
 static _Thread_local struct ring *ring;
 static _Thread_local int ring_failed;
@@ -61,11 +62,13 @@ static void wake(volatile uint32_t *p) {
 __attribute__((__import_module__("wali"), __import_name__("SYS_futex")))
 long long h5_sys_futex(volatile uint32_t *uaddr, int op, uint32_t val, const struct timespec *timeout, uint32_t *uaddr2, uint32_t val3);
 
-/* Waits while *p is `seen` (or 10 ms: the caller looks again). */
-static void sleep_on(volatile uint32_t *p, uint32_t seen) {
-  struct timespec ten = {0, 10 * 1000 * 1000};
-  h5_sys_futex(p, FUTEX_WAIT_PRIVATE, seen, &ten, NULL, 0);
+void h5_sleep_on(volatile uint32_t *p, uint32_t seen, uint64_t ns) {
+  struct timespec t = {(time_t)(ns / 1000000000u), (long)(ns % 1000000000u)};
+  h5_sys_futex(p, FUTEX_WAIT_PRIVATE, seen, &t, NULL, 0);
 }
+
+/* Waits while *p is `seen` (or 10 ms: the caller looks again). */
+static void sleep_on(volatile uint32_t *p, uint32_t seen) { h5_sleep_on(p, seen, 10 * 1000 * 1000); }
 
 static void ring_gone(void *unused) {
   (void)unused;
@@ -76,35 +79,44 @@ static void ring_gone(void *unused) {
 static void forked(void) {
   if (gpu_fd >= 0) close(gpu_fd);
   gpu_fd = -1;
-  gpu_errno = 0;
+  memset(api_ok, 0, sizeof api_ok);
+  memset(api_errno, 0, sizeof api_errno);
   ring = NULL;
   ring_failed = 0;
   pthread_mutex_init(&connecting, NULL);
 }
 
-int h5_connect(void) {
+int h5_connect_as(int api) {
   pthread_mutex_lock(&connecting);
-  if (gpu_fd < 0 && !gpu_errno) {
-    int fd = open("/dev/gpu", O_RDWR | O_CLOEXEC);
-    if (fd < 0 || ioctl(fd, H5_GPU_IOC_CONNECT, 0) < 0) {
-      gpu_errno = errno ? errno : ENODEV;
-      if (fd >= 0) close(fd);
+  if (!api_ok[api] && !api_errno[api]) {
+    /* One descriptor for both APIs: the process has one session in the kernel (kernel/gpu.ts). */
+    int fd = gpu_fd >= 0 ? gpu_fd : open("/dev/gpu", O_RDWR | O_CLOEXEC);
+    if (fd < 0 || ioctl(fd, H5_GPU_IOC_CONNECT, (unsigned long)api) < 0) {
+      api_errno[api] = errno ? errno : ENODEV;
+      if (fd >= 0 && fd != gpu_fd) close(fd);
     } else {
-      gpu_fd = fd;
-      pthread_key_create(&ring_key, ring_gone);
-      pthread_atfork(NULL, NULL, forked);
+      if (gpu_fd < 0) {
+        gpu_fd = fd;
+        pthread_key_create(&ring_key, ring_gone);
+        pthread_atfork(NULL, NULL, forked);
+      }
+      api_ok[api] = 1;
     }
   }
-  int ok = gpu_fd >= 0;
-  if (!ok) errno = gpu_errno;
+  int ok = api_ok[api];
+  if (!ok) errno = api_errno[api];
   pthread_mutex_unlock(&connecting);
   return ok;
 }
 
+int h5_connect(void) { return h5_connect_as(H5_GPU_API_GLES); }
+
 /* The thread's ring, made and given to the worker the first time. */
 static struct ring *get_ring(void) {
   if (ring || ring_failed) return ring;
-  if (!h5_connect()) return NULL;
+  /* Connected for either API: the ring is the same. Not after an API was refused (libwebgpu's commands then go nowhere,
+   * they do not start a worker for OpenGL ES). */
+  if (gpu_fd < 0 && (api_errno[H5_GPU_API_WEBGPU] || !h5_connect())) return NULL;
   struct ring *r = calloc(1, sizeof *r);
   void *mem = NULL;
   if (!r || posix_memalign(&mem, H5_RING_HEADER_BYTES, H5_RING_HEADER_BYTES + RING_SIZE)) {

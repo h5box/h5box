@@ -263,3 +263,18 @@ RUN set -eux; \
     mkdir wasm32-linux-muslwali/eh; \
     for l in libc++.a libc++abi.a libunwind.a; do ln -s "../../eh/$l" "wasm32-linux-muslwali/eh/$l"; done
 ENV CXX=wali-c++
+# webgpu-headers' webgpu.h (BSD-3-Clause), the API h5box's libwebgpu implements (tools/toolchain/webgpu,
+# docs/webgpu.md), and its licence: #include <webgpu/webgpu.h> finds it. The last layer: the ones above keep
+# their cache.
+ARG WEBGPU_HEADERS_COMMIT=a1dc77409bb2b8bd80540cbf4b8db219e123e909
+ARG WEBGPU_H_SHA256=0314dc40d4641dfe9638ae82071926c0a4136a4bf525c54098b58be345e9b4ed
+ARG WEBGPU_HEADERS_LICENSE_SHA256=17420d366df90c474bd70ad474694956cdb7fc64be70387a49a45458c4152d22
+RUN set -eux; \
+    url="https://raw.githubusercontent.com/webgpu-native/webgpu-headers/$WEBGPU_HEADERS_COMMIT"; \
+    h=/opt/wali/sysroot/include/webgpu/webgpu.h; \
+    l=/opt/wali/sysroot/share/licenses/webgpu-headers/LICENSE; \
+    mkdir -p "$(dirname "$h")" "$(dirname "$l")"; \
+    curl -fsSL -o "$h" "$url/webgpu.h"; \
+    curl -fsSL -o "$l" "$url/LICENSE"; \
+    echo "$WEBGPU_H_SHA256  $h" | sha256sum -c -; \
+    echo "$WEBGPU_HEADERS_LICENSE_SHA256  $l" | sha256sum -c -

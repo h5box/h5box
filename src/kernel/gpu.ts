@@ -8,7 +8,7 @@
 import { O_RDWR, S_IFCHR } from '../shared/abi.ts';
 import type { KValue } from '../shared/codec.ts';
 import { E, KError } from '../shared/errno.ts';
-import { GPU_IOC_CONNECT, GPU_IOC_RING, type FromGpu, type ToGpu } from '../gpu/protocol.ts';
+import { GPU_API_GLES, GPU_API_WEBGPU, GPU_IOC_CONNECT, GPU_IOC_RING, type FromGpu, type ToGpu } from '../gpu/protocol.ts';
 import { HEADER_BYTES, loseRing, MAGIC, RING_MAGIC, RING_VERSION, SIZE, validSize, VERSION } from '../gpu/ring.ts';
 import { makedev } from './devices.ts';
 import { File } from './fs/file.ts';
@@ -50,7 +50,7 @@ export class GpuSession {
    */
   readonly canvases = new Map<number, OffscreenCanvas>();
 
-  constructor(id: number, proc: Process, port: MessagePort, native: boolean, log: (message: string) => void) {
+  constructor(id: number, proc: Process, port: MessagePort, native: boolean, api: number, log: (message: string) => void) {
     this.id = id;
     this.proc = proc;
     this.memory = proc.memory!;
@@ -71,13 +71,15 @@ export class GpuSession {
           this.unsupported = true;
           this.unhold?.();
           this.unhold = null;
+          // Once a box and API: later processes are told at once (Gpu.unsupported).
+          log(`gpu: ${m.reason}`);
           reject(new KError(E.NODEV, `gpu: ${m.reason}`));
         } else this.heard(m);
       };
     });
     // Not started: closed (a worker that never answered may still have the memory: it stays held).
     this.started.catch(() => this.close());
-    this.post({ type: 'start', memory: this.memory, native });
+    this.post({ type: 'start', memory: this.memory, native, api });
   }
 
   private post(m: ToGpu, transfer: Transferable[] = []): void {
@@ -154,31 +156,40 @@ export class Gpu {
   private readonly request: (port: MessagePort) => void;
   private readonly sessions = new Map<Process, GpuSession>();
   private next = 1;
-  /** Set once a worker said there is no WebGL here: later processes are told at once. */
-  private unsupported: KError | null = null;
+  /** By API (GPU_API_*), once a worker said there is none of it here: later processes are told at once. */
+  private readonly unsupported = new Map<number, KError>();
 
   constructor(k: Kernel, request: (port: MessagePort) => void) {
     this.k = k;
     this.request = request;
   }
 
-  /** `proc`'s session, started if it has none. */
-  async connect(proc: Process): Promise<GpuSession> {
-    if (this.unsupported) throw this.unsupported;
+  /** `proc`'s session for `api`, started if it has none (the worker then checks it has `api`). */
+  async connect(proc: Process, api = GPU_API_GLES): Promise<GpuSession> {
+    const no = this.unsupported.get(api);
+    if (no) throw no;
     if (!proc.memory || !(proc.memory.buffer instanceof SharedArrayBuffer) || !proc.mm) throw new KError(E.NODEV, 'gpu: the process has no shared memory');
     let s = this.sessions.get(proc);
     if (!s) {
       if (this.sessions.size >= MAX_SESSIONS) throw new KError(E.BUSY, `gpu: the box has ${MAX_SESSIONS} GPU workers already`);
       const ch = new MessageChannel();
-      s = new GpuSession(this.next++, proc, ch.port1, this.k.platform.nativeWaitAsync?.() ?? true, (m) => this.k.platform.log('warn', m));
+      s = new GpuSession(this.next++, proc, ch.port1, this.k.platform.nativeWaitAsync?.() ?? true, api, (m) => this.k.platform.log('warn', m));
       this.sessions.set(proc, s);
       this.request(ch.port2);
       const started = s;
       s.started.catch((err: KError) => {
         if (this.sessions.get(proc) === started) this.sessions.delete(proc);
-        if (started.unsupported) this.unsupported = err;
+        if (started.unsupported) this.unsupported.set(api, err);
       });
     }
+    await s.started;
+    return s;
+  }
+
+  /** `proc`'s session, whichever API it connected for (a thread's ring goes to it); one for OpenGL ES if it has none. */
+  async session(proc: Process): Promise<GpuSession> {
+    const s = this.sessions.get(proc);
+    if (!s) return this.connect(proc);
     await s.started;
     return s;
   }
@@ -209,11 +220,14 @@ class GpuFile extends File {
   async ioctl(task: Task | null, request: number, arg: KValue): Promise<KValue> {
     if (!task) throw new KError(E.NOTTY);
     switch (request) {
-      case GPU_IOC_CONNECT:
-        await this.gpu.connect(task.proc);
+      case GPU_IOC_CONNECT: {
+        const api = Number(arg);
+        if (api !== GPU_API_GLES && api !== GPU_API_WEBGPU) throw new KError(E.INVAL);
+        await this.gpu.connect(task.proc, api);
         return 0;
+      }
       case GPU_IOC_RING: {
-        const s = await this.gpu.connect(task.proc);
+        const s = await this.gpu.session(task.proc);
         s.ring(Number(arg) >>> 0);
         return 0;
       }
