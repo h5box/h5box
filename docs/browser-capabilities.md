@@ -21,7 +21,7 @@
 | D 输入法 | 做（四期） | gui.md 已定隐藏 textarea 路线，三家可用；EditContext 只有 C | EditContext：C121 | 无 | 页面一侧 `display/page.ts`，合成器加 `text-input-v3` | 4–6 KB（推断） |
 | E 本机字体 | 不做 | 只有桌面 Chromium，要弹窗，指纹面大 | C103 | `allow="local-fonts"` | — | — |
 | F 键盘 | 全屏键盘锁已做（随 G）；布局识别观望 | `requestFullscreen({ keyboardLock })` F151、S26.4 有，C 用 `keyboard.lock()`；`getLayoutMap` 只有 C | 见正文 | `keyboard.lock()` 只在顶层 | `display/page.ts` | 含在 G 里 |
-| G 指针锁、全屏、手柄 | 指针锁与全屏已做；手柄后做 | 三家桌面都有；frame 由嵌入方用 `allow` 开 | 指针锁三家；全屏 C71 F64 S16.4 | frame：`allow: ['pointer-lock', 'fullscreen']` | 合成器两个协议、`display/page.ts`、`api/frame.ts` | 按需的 `display.js` +4.4 KB、`screen.js` +2.9 KB（gzip 1.2、0.9） |
+| G 指针锁、全屏、手柄 | 指针锁与全屏已做；手柄后做 | 三家桌面都有；frame 由嵌入方用 `allow` 开 | 指针锁三家；全屏 C71 F64 S16.4 | frame：`allow: ['pointer-lock', 'fullscreen']` | 合成器两个协议、`display/page.ts`、`api/frame.ts` | 按需的 `display.js` +4.4 KB、`screen.js` +3.0 KB（gzip 1.2、0.9） |
 | H 拖放与剪贴板 | 拖入与图片粘贴做；拖出不做 | `drop` 与 `paste` 事件不要权限（图片走 `paste` 是推断）；拖出没有跨浏览器的路 | `webkitGetAsEntry` 三家；`ClipboardItem` C76 F127 S13.1 | 写图片进系统剪贴板在 frame 要 `clipboard-write` | 合成器拖放、只读 Blob 挂载 | 3–5 KB（推断） |
 | I 声音 | 做：先播放 | AudioWorklet 收共享内存三家实测都行；SDL3、FFmpeg 的 OSS 后端认 Linux 的头文件（我们 sysroot 里有没有未核实） | AudioWorklet C66 F76 S14.1 | 要手势；隐藏的 frame 起不了声 | 内核 `/dev/dsp`、页面 Worklet；SDL3、FFmpeg 重编 | 3–5 KB（推断） |
 | J 小件 | 常亮做（随显示）；通知观望；画中画不做 | 常亮走 Wayland 的 idle-inhibit，盒里程序本来就会用 | Wake Lock C84 F126 S16.4 | frame：`screen-wake-lock` | 合成器一个协议 | <0.5 KB |

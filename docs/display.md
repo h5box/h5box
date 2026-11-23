@@ -436,6 +436,11 @@ commit 不上传。
   屏幕占满显示器，输出随之变成显示器的大小，全屏的窗口随之 `configure` 到那么大。程序 `unset_fullscreen`（或窗口被关、最小化）时页面
   退出浏览器的全屏；浏览器自己退出（Esc）时把程序也 `configure` 出全屏（还原原来的大小与位置）。嵌入方、外壳的 `update()` 改的状态
   不带页面进出浏览器的全屏（那是嵌入方自己的事）。
+- 请求还没完成时程序就撤了：全屏的，请求完成后页面当即退出、放开键盘（不再留在全屏里锁着键盘）；指针锁的，浏览器的锁到来时已没有锁可
+  生效，合成器让页面放开。浏览器步骤把 `requestFullscreen`、`requestPointerLock` 推迟 800 ms 来造出这两种情形。
+- 容器可以在嵌入方的 shadow root 里（attach 收页面上任何元素）：那时 `document.fullscreenElement` 是嵌入方的宿主元素，所以“浏览器是否还在
+  我们的全屏里”按屏幕元素所在的根（`getRootNode()`，文档或那个 shadow root）的 `fullscreenElement` 判断；指针锁按屏幕自己的 shadow root 的
+  `pointerLockElement` 判断，本来就不受影响。浏览器步骤核对容器在 open 的 shadow root 里时全屏照常（改之前程序当即被 configure 出全屏）。
 - 键盘锁：请求全屏时带 `{ navigationUI: 'hide', keyboardLock: 'browser' }`，Firefox 151、Safari 26.4 起读这个选项；Chromium 不读，全屏
   之后另调 `navigator.keyboard.lock()`（锁全部键，规范规定只在顶层的页面里可用）；退出全屏时 `unlock()`。锁住时 Esc 要按住才退出
   全屏、Ctrl+W 等进到程序（各浏览器的说法，无头的浏览器不执行这些快捷键，没有实测）。
@@ -458,6 +463,8 @@ commit 不上传。
 | frame 开：锁、相对移动、浏览器放开；全屏；`keyboard.lock()` 被拒的日志 | 过 | 同上，没测 | 全屏过，锁跳过 |
 | raylib-demo（GLFW）：`DisableCursor()` 后点击锁住、相对移动推球、`EnableCursor()` 放开、`ToggleFullscreen()` 进出 | 过 | 无头的 Worker 没有 WebGL（96 为此起 Xvfb，这里没起），跳过 | Worker 没有 WebGL，跳过 |
 | `persistStorage()`：页面 / frame 不开 / frame 开 | false / false / false（同那个文档的 `persisted()`） | 3 秒没有答复（弹窗，Playwright 不答）/ false / false | false / false / false |
+| 请求未完成时程序撤了：全屏（页面；frame 开）/ 指针锁（页面） | 过；过 / 过 | 过；frame 没测 / 过 | 过；过 / 锁跳过 |
+| 容器在 open 的 shadow root 里：F 进全屏后仍全屏 | 过 | 过 | 过 |
 
 - 无头浏览器里测不了的照实绕开：Esc 不放开锁与全屏（步骤在屏幕的文档里调 `exitPointerLock()`、`exitFullscreen()`，与浏览器放开走同一条
   路）；锁着时真鼠标报的移动量不是鼠标的（Chromium 每次移动报一次去、一次回，原型与步骤都量到），相对移动由页面里派发的带
@@ -1032,7 +1039,7 @@ WebKit 26.6 的 Worker 里没有 WebGL 2：只跑“EGL 起不来（`EGL_NOT_INI
 | `h5box.js` | 91 319 / 33 325 | 92 705 / 33 775 | +1 386 / +450（frame 的 `allow` 映射与报错 +583 / +254，`persistStorage()` +803 / +196） |
 | `kernel.worker.js`、`process.worker.js`、`display.worker.js`、`shell.js` | | | 0（`display.worker.js` 的 gzip −1：只是压缩） |
 | `display.js`（按需） | 69 733 / 24 326 | 74 091 / 25 543 | +4 358 / +1 217（两个协议的表与接线、页面的锁与全屏消息、拒绝的日志） |
-| `screen.js`（按需） | 10 423 / 4 369 | 13 344 / 5 244 | +2 921 / +875（手势里的指针锁与全屏、键盘锁、拒绝） |
+| `screen.js`（按需） | 10 423 / 4 369 | 13 463 / 5 273 | +3 040 / +904（手势里的指针锁与全屏、键盘锁、拒绝） |
 | `frame.js` | 15 285 / 6 548 | 15 714 / 6 678 | +429 / +130（frame 文档的 `persist()`） |
 | `lite.js` | 24 545 / 9 351 | 24 844 / 9 449 | +299 / +98（`persistStorage()`） |
 
