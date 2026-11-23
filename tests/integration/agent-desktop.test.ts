@@ -1,0 +1,203 @@
+// The desktop tools (src/agent/desktop.ts, docs/agent.md 桌面工具) in a box under Node, on the Python client of the
+// display's tests (display-cases.ts): offered only when asked for; a shell that came before the display, and a
+// program started with run that still finds it; the list, a screenshot and the input it sees; waits; window
+// operations; the clipboard; positions that no longer fit; the audit record; and the same, word for word, across a
+// connection, where the page must allow the desktop.
+
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { after, before, describe, it } from 'node:test';
+import { Client } from '@modelcontextprotocol/client';
+import { InMemoryTransport } from '@modelcontextprotocol/server';
+import { createMcpServer } from '../../src/agent/mcp.ts';
+import { bootH5Box, mountImage, type H5Box } from '../../src/node/index.ts';
+import { DESKTOP_TOOLS, genericTools, runTool } from '../../src/agent/generic.ts';
+import { AgentToolkit, type Toolkit, type ToolOutput } from '../../src/agent/toolkit.ts';
+import { ToolkitHub } from '../../src/agent/remote/client.ts';
+import { serveToolkit } from '../../src/agent/remote/serve.ts';
+import { memoryTransports } from '../../src/agent/remote/transport.ts';
+import { imageInfo } from '../../src/agent/image.ts';
+import { decodePng, WAYLAND_CLIENT_PY } from './display-cases.ts';
+import { APPS_DIR, hasApp, rootfsImage } from './helpers.ts';
+
+const ready = hasApp('python3') && existsSync(join(APPS_DIR, 'python3-lib.tar.gz'));
+
+async function bootBox(): Promise<H5Box> {
+  const { box, kernel } = bootH5Box({ audit: true });
+  await mountImage(kernel, await rootfsImage());
+  await box.writeFile('/tmp/wl.py', WAYLAND_CLIENT_PY);
+  return box;
+}
+
+/** What a job printed so far, waited for until it matches. */
+async function printed(kit: Toolkit, job: number, pattern: RegExp, seen: { text: string }, ms = 20000): Promise<string> {
+  const end = performance.now() + ms;
+  for (;;) {
+    const r = await kit.jobs.read(job);
+    seen.text += r.stdout + r.stderr;
+    if (pattern.test(seen.text)) return seen.text;
+    if (performance.now() > end) throw new Error(`timed out waiting for ${pattern}; the program printed:\n${seen.text}`);
+    await new Promise((r) => setTimeout(r, 25));
+  }
+}
+
+const look = (kit: Toolkit, args: object) => runTool(kit, 'desktop_look', args);
+const input = (kit: Toolkit, args: object) => runTool(kit, 'desktop_input', args);
+const manage = (kit: Toolkit, args: object) => runTool(kit, 'desktop_manage', args);
+
+describe('agent: the desktop tools', { skip: !ready && 'needs python3 and python3-lib.tar.gz in demo/apps' }, () => {
+  let box: H5Box;
+  let kit: AgentToolkit;
+  before(async () => {
+    box = await bootBox();
+    kit = new AgentToolkit(box, { desktop: true, cwd: '/root' });
+  });
+  after(async () => {
+    await kit?.close();
+    await box?.shutdown();
+  });
+
+  it('is offered only when asked for; before the display is on, says so', async () => {
+    const plain = new AgentToolkit(box);
+    assert.equal(plain.offersDesktop, false);
+    assert.ok(!genericTools(plain).some((t) => t.name.startsWith('desktop_')));
+    assert.deepEqual((await runTool(plain, 'desktop_look', { action: 'windows' })).content, 'Error: unknown tool desktop_look');
+    assert.deepEqual(genericTools(kit).slice(-3).map((t) => t.name), DESKTOP_TOOLS.map((t) => t.name));
+    // The shell starts before the display: it has none of its variables.
+    assert.equal((await kit.bash('echo "[$WAYLAND_DISPLAY]"')).content, '[]');
+    const off = await look(kit, { action: 'windows' });
+    assert.deepEqual(off, { content: 'Error: the sandbox has no desktop on: the application around it has not turned its display on', isError: true });
+    await box.display.enable();
+  });
+
+  let job = 0;
+  const out = { text: '' };
+  it('starts a program with run (with the display\'s variables, which the older shell lacks), and lists its window', async () => {
+    const r = await manage(kit, { action: 'run', command: 'python3 /tmp/wl.py one org.test.one 200 100 ff00ff' });
+    assert.equal(r.isError, false, r.content);
+    assert.match(r.content, /^Started "python3 \/tmp\/wl.py one org.test.one 200 100 ff00ff" in the background \(job (\d+)\)\.\nNew: window 1 "one" \(org\.test\.one\): at 0, 0, 200x100, has the keyboard\.$/);
+    job = Number(/job (\d+)/.exec(r.content)![1]);
+    const list = await look(kit, { action: 'windows' });
+    assert.equal(list.content, 'The screen, as you see it in screenshots: 1280x800 pixels; positions are in these pixels.\nWindows, bottom to top:\n- window 1 "one" (org.test.one): at 0, 0, 200x100, has the keyboard');
+    const ended = await manage(kit, { action: 'run', command: 'exit 3' });
+    assert.match(ended.content, /^"exit 3" ended \(exit code 3\) without showing a window\.$/);
+    assert.equal(ended.isError, true);
+  });
+
+  it('gives a screenshot that fits the limits, with the windows; clicks and types where the model says', async () => {
+    const shot = await look(kit, { action: 'screenshot' });
+    assert.equal(shot.images?.length, 1);
+    const info = imageInfo(shot.images![0].data)!;
+    assert.deepEqual([info.mimeType, info.width, info.height], ['image/png', 1280, 800]);
+    const img = decodePng(shot.images![0].data);
+    assert.deepEqual([...img.rgba.subarray(0, 3)], [255, 0, 0], 'the window\'s red quadrant at the top left');
+    assert.match(shot.content, /^A screenshot of the screen, 1280x800 pixels: x, y for desktop_input are pixels of it\. The windows' title bars are not in it\.\nWindows, bottom to top:\n- window 1 "one"/);
+    const click = await input(kit, { actions: [{ type: 'click', x: 150, y: 75 }, { type: 'type', text: 'hi' }, { type: 'key', keys: 'ctrl+a' }] });
+    assert.equal(click.content, 'Done: clicked at 150, 75; typed 2 character(s); pressed ctrl+a.\nNo window changed.');
+    await printed(kit, job, /button 272 1\nbutton 272 0[\s\S]*key 35 1\nkey 35 0\nkey 23 1\nkey 23 0\nkey 29 1\nkey 30 1\nkey 30 0\nkey 29 0/, out);
+    assert.match(out.text, /pointer motion 150\.5 75\.5/, 'the middle of the pixel');
+    const scrolled = await input(kit, { actions: [{ type: 'scroll', x: 10, y: 10, dy: 2 }, { type: 'wait', ms: 10 }, { type: 'drag', x: 20, y: 20, to_x: 60, to_y: 40 }] });
+    assert.equal(scrolled.content, 'Done: scrolled 2 down at 10, 10; waited 0.01 s; dragged from 20, 20 to 60, 40.\nNo window changed.');
+    await printed(kit, job, /discrete 0 2[\s\S]*button 272 1\n(pointer motion [\d.]+ [\d.]+\n){5}button 272 0/, out);
+  });
+
+  it('refuses what does not fit: off the screen, a window\'s picture out of date, a key it does not know; nothing is done', async () => {
+    assert.deepEqual(await input(kit, { actions: [{ type: 'click', x: 1280, y: 10 }] }), { content: 'Error: 1280, 10 is off the screen, which is 1280x800 pixels as you see it', isError: true });
+    assert.deepEqual(await input(kit, { actions: [{ type: 'key', keys: 'ctrl+nope' }] }), { content: 'Error: no key "nope": use names such as Return, Tab, Escape, BackSpace, Delete, Up, F5, ctrl, shift, alt, super, or a letter, digit or sign', isError: true });
+    assert.match((await input(kit, { window: 1, actions: [{ type: 'click', x: 1, y: 1 }] })).content, /^Error: take a screenshot of window 1 first/);
+    const one = await look(kit, { action: 'screenshot', window: 1 });
+    assert.equal(one.content, 'A screenshot of window 1 "one" alone, 200x100 pixels: give desktop_input window: 1, and x, y are pixels of this image.');
+    const moved = await manage(kit, { action: 'move', window: 1, x: 300, y: 200 });
+    assert.equal(moved.content, 'Window 1: move.\nChanged: window 1 "one" (org.test.one): at 300, 200, 200x100, has the keyboard.');
+    // Moved, its picture still fits: the click goes where the window is now.
+    const inside = await input(kit, { window: 1, actions: [{ type: 'click', x: 10, y: 10 }] });
+    assert.equal(inside.content, 'Done: clicked at 10, 10.\nNo window changed.');
+    await printed(kit, job, /pointer enter 10\.5 10\.5|pointer motion 10\.5 10\.5/, out);
+    // Resized since its picture (a client that draws at the size asked of it): its positions may have moved, so no.
+    const grown = await manage(kit, { action: 'run', command: 'python3 /tmp/wl.py three org.test.three 100 80 0000ff --resize' });
+    const three = Number(/New: window (\d+) "three"/.exec(grown.content)?.[1]);
+    assert.ok(three, grown.content);
+    await look(kit, { action: 'screenshot', window: three });
+    const resized = await manage(kit, { action: 'resize', window: three, width: 150, height: 120 });
+    assert.match(resized.content, new RegExp(`^Window ${three}: resize\\.\\nChanged: window ${three} "three" \\(org\\.test\\.three\\): at \\d+, \\d+, 150x120`), resized.content);
+    const stale = await input(kit, { window: three, actions: [{ type: 'click', x: 5, y: 5 }] });
+    assert.deepEqual(stale, { content: `window ${three} changed size since your screenshot of it: take a new one.`, isError: true });
+    await manage(kit, { action: 'close', window: three });
+    await look(kit, { action: 'wait', until: 'closes', window: three, timeout_ms: 20000 });
+    const typed = await input(kit, { actions: [{ type: 'type', text: '中' }] });
+    assert.equal(typed.content, 'The program with the keyboard takes no text from an input method, and the keyboard cannot type "中": only ASCII can be typed into it. Action 1 was not done.');
+    assert.equal(typed.isError, true);
+  });
+
+  it('waits for a window to appear and to close, and closes one; the clipboard both ways', async () => {
+    const started = manage(kit, { action: 'run', command: 'sleep 0.3; python3 /tmp/wl.py two org.test.two 64 64 00ff00' });
+    const seen = await look(kit, { action: 'wait', until: 'appears', title: 'TWO', timeout_ms: 20000 });
+    assert.match(seen.content, /^A window with "TWO" in its title appeared \(after [\d.]+ s\)\.\nWindows, bottom to top:\n- window 1 "one" .*\n- window (\d+) "two" \(org\.test\.two\): at \d+, \d+, 64x64, has the keyboard$/);
+    const two = Number(/window (\d+) "two"/.exec(seen.content)![1]);
+    assert.match((await started).content, new RegExp(`New: window ${two} "two"`));
+    const none = await look(kit, { action: 'wait', until: 'appears', app_id: 'org.none', timeout_ms: 100 });
+    assert.match(none.content, /^A window of org\.none did not appear within 0\.1 s\./);
+    const closing = look(kit, { action: 'wait', until: 'closes', window: two, timeout_ms: 20000 });
+    const closed = await manage(kit, { action: 'close', window: two });
+    assert.match(closed.content, new RegExp(`^Asked window ${two} to close \\(its program may ask first, such as to save\\)\\.\\n(Closed: window ${two} "two"\\.|No window changed yet)`));
+    assert.match((await closing).content, new RegExp(`^Window ${two} closed \\(after [\\d.]+ s\\)\\.`));
+    assert.equal((await manage(kit, { action: 'write_clipboard', text: 'copied' })).content, 'The clipboard holds that text now (6 characters): paste it with ctrl+v (in a terminal such as foot, ctrl+shift+v).');
+    assert.equal((await look(kit, { action: 'read_clipboard' })).content, "The clipboard's text (6 characters):\ncopied");
+  });
+
+  it('records each call in the audit record, as the other tools', async () => {
+    const events = (await box.audit.read({ limit: 100000 })).events as { type: string; name?: string; args?: string }[];
+    const calls = events.filter((e) => e.type === 'tool' && e.name?.startsWith('desktop_'));
+    assert.ok(calls.length >= 10, `${calls.length}`);
+    assert.ok(calls.some((e) => e.name === 'desktop_input' && /"type":"click"/.test(e.args ?? '')));
+    assert.equal(events.filter((e) => e.type === 'tool-end').length >= calls.length, true);
+  });
+
+  it('gives the same across a connection, once the page allows the desktop', async () => {
+    const serveWith = async (tools?: string[]) => {
+      const hub = new ToolkitHub({ authenticate: () => 'run', toolkit: { desktop: true } });
+      const page = serveToolkit(kit, () => {
+        const [a, b] = memoryTransports();
+        void hub.accept(b).catch(() => {});
+        return a;
+      }, tools ? { allow: { tools: tools as never } } : {});
+      await page.ready;
+      return { hub, page, remote: await hub.toolkit('run') };
+    };
+    const plain = await serveWith();
+    assert.equal(plain.remote.offersDesktop, false, 'not allowed by default');
+    assert.ok(!plain.remote.tools.includes('display'));
+    await plain.page.close();
+    plain.hub.close();
+    const { hub, page, remote } = await serveWith(['shell', 'jobs', 'read', 'display']);
+    try {
+      assert.equal(remote.offersDesktop, true);
+      const same = async (tool: string, args: object): Promise<ToolOutput> => {
+        const here = await runTool(kit, tool, args);
+        const there = await runTool(remote, tool, args);
+        assert.deepEqual({ ...there, images: there.images?.map((i) => [i.mimeType, i.width, i.height]) }, { ...here, images: here.images?.map((i) => [i.mimeType, i.width, i.height]) }, tool);
+        return there;
+      };
+      await same('desktop_look', { action: 'windows' });
+      await same('desktop_look', { action: 'screenshot' });
+      await same('desktop_look', { action: 'read_clipboard' });
+      await same('desktop_input', { actions: [{ type: 'move', x: 5, y: 5 }] });
+      await same('desktop_look', { action: 'wait', until: 'appears', window: 1, timeout_ms: 1000 });
+      await same('desktop_input', { actions: [{ type: 'click', x: 9999, y: 1 }] });
+      // MCP: the desktop tools listed for a toolkit that offers them (the remote one: the page allows them), the screenshot as an image.
+      const [a, b] = InMemoryTransport.createLinkedPair();
+      await createMcpServer(remote).connect(a);
+      const client = new Client({ name: 'test', version: '1' });
+      await client.connect(b);
+      const listed = (await client.listTools()).tools.filter((t) => t.name.startsWith('desktop_'));
+      assert.deepEqual(listed.map((t) => [t.name, t.annotations?.readOnlyHint ?? false]), [['desktop_look', true], ['desktop_input', false], ['desktop_manage', false]]);
+      const shot = (await client.callTool({ name: 'desktop_look', arguments: { action: 'screenshot' } })).content as { type: string }[];
+      assert.deepEqual(shot.map((c) => c.type), ['text', 'image']);
+      await client.close();
+    } finally {
+      await page.close();
+      hub.close();
+    }
+  });
+});

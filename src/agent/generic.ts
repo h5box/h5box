@@ -3,6 +3,7 @@
 // API wants (OpenAI Responses or Chat Completions functions, Claude's custom
 // tools); runTool() takes the arguments as an object or as a JSON string.
 
+import type { InputAction, WaitUntil } from './desktop.ts';
 import type { ToolImage } from './image.ts';
 import { toBase64 } from './remote/protocol.ts';
 import { guard, type Toolkit, type ToolOutput } from './toolkit.ts';
@@ -136,9 +137,98 @@ export const CHECKPOINT_TOOLS: readonly FunctionTool[] = [
   },
 ];
 
-/** The function tools `kit` offers: the generic ones, and the checkpoint tools if it offers them (Toolkit.offersCheckpoints). */
+const num = (description: string) => ({ type: 'number', description });
+const oneOf = (values: string[], description: string) => ({ type: 'string', enum: values, description });
+
+/**
+ * The desktop of the sandbox for the model (docs/agent.md 桌面工具): offered only when the toolkit has options.desktop
+ * and a display (genericTools(), Toolkit.offersDesktop). desktop_look only looks (and waits); desktop_input is the
+ * pointer and keys; desktop_manage the windows, starting a program and the clipboard. desktop_manage's actions `apps`
+ * (the programs there are) and `launch` (start one by name) are kept for when the box tells its programs.
+ */
+export const DESKTOP_TOOLS: readonly FunctionTool[] = [
+  {
+    name: 'desktop_look',
+    description:
+      "Look at the sandbox's graphical desktop, where its programs' windows are: list the windows (cheap: titles, places, " +
+      'which has the keyboard), take a screenshot of the screen or of one window (costly: list or wait instead when that ' +
+      "tells you enough), wait for a window to appear, close or change, or read the clipboard's text. Positions are " +
+      "pixels of the screen's screenshot, the list's too; the windows' title bars are not in screenshots.",
+    parameters: obj(
+      {
+        action: oneOf(['windows', 'screenshot', 'wait', 'read_clipboard'], 'What to do.'),
+        window: int('screenshot: of this window alone (its pixels are then what desktop_input takes with window). wait: for this window.'),
+        until: oneOf(['appears', 'closes', 'changes'], 'wait: until a window that matches appears (at once if there is one), until none is left, or until it (with nothing to match: any window) changes. Default appears.'),
+        title: s('wait: a window whose title contains this (any case).'),
+        app_id: s('wait: a window of this app id.'),
+        timeout_ms: int('wait: how long at most (default 10000, at most 60000).'),
+      },
+      ['action'],
+    ),
+  },
+  {
+    name: 'desktop_input',
+    description:
+      'Use the mouse and keyboard on the desktop, as a person would: the actions run in order. x, y are pixels of your ' +
+      'last screenshot of the screen (or of the windows list), or with window, of your last screenshot of that window. ' +
+      'The result says what was done and how the windows changed; it has no screenshot unless you ask (screenshot: true). ' +
+      'The user may use the desktop too: what they do comes first, and you are told when your input was not done.',
+    parameters: obj(
+      {
+        actions: {
+          type: 'array',
+          description: 'The actions, in order.',
+          items: obj(
+            {
+              type: oneOf(['move', 'click', 'double_click', 'triple_click', 'mouse_down', 'mouse_up', 'drag', 'scroll', 'key', 'type', 'wait'], 'What to do: mouse_down presses a button until a later mouse_up; drag presses at x, y, moves to to_x, to_y and releases.'),
+              x: num('Where (the pointer moves there first); left out: where the pointer is.'),
+              y: num('Where, as x.'),
+              to_x: num('drag: where it ends.'),
+              to_y: num('drag: where it ends.'),
+              button: oneOf(['left', 'right', 'middle'], 'The mouse button (default left).'),
+              keys: s('key: a key or keys pressed together, joined by +, such as "Return", "ctrl+s", "alt+Tab", "shift+F10"; click, drag, scroll: keys held meanwhile, such as "ctrl".'),
+              repeat: int('key: how many times (default 1, at most 100).'),
+              text: s('type: the text to type (any language goes in where the program takes an input method\'s text; else ASCII only).'),
+              dx: int('scroll: steps of the wheel to the right (negative: left).'),
+              dy: int('scroll: steps of the wheel down (negative: up).'),
+              ms: int('wait: milliseconds to pause (default 500, at most 10000).'),
+            },
+            ['type'],
+          ),
+        },
+        window: int("The window whose screenshot x, y are pixels of (default: the screen's)."),
+        screenshot: bool('Add a screenshot after the actions (of the screen, or of window if given).'),
+      },
+      ['actions'],
+    ),
+  },
+  {
+    name: 'desktop_manage',
+    description:
+      'Manage the desktop: start a graphical program (run: it says which window opened; use it rather than bash, whose ' +
+      'shell may not know the display), and act on a window as its title bar would: activate (raise it and give it the ' +
+      'keyboard), close (its program may ask first, such as to save), maximize, minimize, restore, fullscreen, move, ' +
+      "resize (positions and sizes in the screen's screenshot pixels); or put text on the clipboard.",
+    parameters: obj(
+      {
+        action: oneOf(['run', 'activate', 'close', 'maximize', 'minimize', 'restore', 'fullscreen', 'move', 'resize', 'write_clipboard'], 'What to do.'),
+        window: int('The window (its number in the list).'),
+        command: s('run: the command line of the program, such as "foot" or "python3 /root/app.py".'),
+        x: int('move: where its top left goes.'),
+        y: int('move: where its top left goes.'),
+        width: int('resize: its new width.'),
+        height: int('resize: its new height.'),
+        text: s('write_clipboard: the text.'),
+        timeout_ms: int('run: how long to wait for its window (default 10000, at most 60000).'),
+      },
+      ['action'],
+    ),
+  },
+];
+
+/** The function tools `kit` offers: the generic ones, and the checkpoint and desktop tools if it offers them (Toolkit.offersCheckpoints, offersDesktop). */
 export function genericTools(kit: Toolkit): FunctionTool[] {
-  return [...GENERIC_TOOLS, ...(kit.offersCheckpoints ? CHECKPOINT_TOOLS : [])];
+  return [...GENERIC_TOOLS, ...(kit.offersCheckpoints ? CHECKPOINT_TOOLS : []), ...(kit.offersDesktop ? DESKTOP_TOOLS : [])];
 }
 
 export type ToolFormat = 'openai-responses' | 'openai-chat' | 'anthropic';
@@ -187,7 +277,7 @@ export function imageDataUrl(image: ToolImage): string {
 /** A Chat Completions user message of text and images (image_url, data URLs). */
 export interface ImagesMessage {
   role: 'user';
-  content: ({ type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } })[];
+  content: ({ type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string; detail?: 'original' } })[];
 }
 
 /**
@@ -206,7 +296,7 @@ export function toolImagesMessage(results: readonly { id: string; output: ToolOu
       { type: 'text', text: 'The images the tool calls above returned (a tool message cannot hold them):' },
       ...withImages.flatMap(({ id, output }) => [
         { type: 'text' as const, text: `${id}: ${output.content}` },
-        ...(output.images ?? []).map((i) => ({ type: 'image_url' as const, image_url: { url: imageDataUrl(i) } })),
+        ...(output.images ?? []).map((i) => ({ type: 'image_url' as const, image_url: { url: imageDataUrl(i), ...(i.detail ? { detail: i.detail } : {}) } })),
       ]),
     ],
   };
@@ -222,8 +312,38 @@ export function runCheckpointTool(kit: Toolkit, name: string, rawArgs: unknown):
   });
 }
 
-/** Runs a generic tool call (a checkpoint tool too, if the toolkit offers them); `rawArgs` is an object or a JSON string. */
+/** Runs desktop_look, desktop_input or desktop_manage, whatever the toolkit's options (for an adapter that offered them). */
+export function runDesktopTool(kit: Toolkit, name: string, rawArgs: unknown, options: { signal?: AbortSignal } = {}): Promise<ToolOutput> {
+  return guard(async () => {
+    const a = args(rawArgs);
+    const d = kit.desktop;
+    const { signal } = options;
+    if (name === 'desktop_input') {
+      if (!Array.isArray(a.actions)) throw new ToolError('actions must be a list of actions, such as [{"type": "click", "x": 10, "y": 20}]');
+      return d.input(a.actions as InputAction[], { window: opt<number>(a, 'window', 'number'), screenshot: opt<boolean>(a, 'screenshot', 'boolean'), signal });
+    }
+    const action = req<string>(a, 'action', 'string');
+    if (name === 'desktop_look') {
+      if (action === 'windows') return d.windows();
+      if (action === 'screenshot') return d.screenshot(opt<number>(a, 'window', 'number'));
+      if (action === 'read_clipboard') return d.readClipboard();
+      if (action !== 'wait') throw new ToolError('action must be windows, screenshot, wait or read_clipboard');
+      const until = opt<string>(a, 'until', 'string') ?? 'appears';
+      if (!['appears', 'closes', 'changes'].includes(until)) throw new ToolError('until must be appears, closes or changes');
+      const match = { id: opt<number>(a, 'window', 'number'), title: opt<string>(a, 'title', 'string'), appId: opt<string>(a, 'app_id', 'string') };
+      if (until !== 'changes' && match.id === undefined && match.title === undefined && match.appId === undefined) throw new ToolError(`wait until ${until} needs window, title or app_id: which window`);
+      return d.wait(until as WaitUntil, match, opt<number>(a, 'timeout_ms', 'number') ?? 10000, signal);
+    }
+    if (name !== 'desktop_manage') throw new ToolError(`unknown tool ${name}`);
+    if (action === 'run') return d.run(req<string>(a, 'command', 'string'), opt<number>(a, 'timeout_ms', 'number'), signal);
+    if (action === 'write_clipboard') return d.writeClipboard(req<string>(a, 'text', 'string'));
+    return d.manage(action, req<number>(a, 'window', 'number'), { x: opt(a, 'x', 'number'), y: opt(a, 'y', 'number'), width: opt(a, 'width', 'number'), height: opt(a, 'height', 'number') }, signal);
+  });
+}
+
+/** Runs a generic tool call (a checkpoint or desktop tool too, if the toolkit offers them); `rawArgs` is an object or a JSON string. */
 export function runTool(kit: Toolkit, name: string, rawArgs: unknown, options: { signal?: AbortSignal } = {}): Promise<ToolOutput> {
+  if (kit.offersDesktop && DESKTOP_TOOLS.some((t) => t.name === name)) return kit.recordCall(name, rawArgs, () => runDesktopTool(kit, name, rawArgs, options));
   return kit.recordCall(name, rawArgs, () => kit.offersCheckpoints && CHECKPOINT_TOOLS.some((t) => t.name === name) ? runCheckpointTool(kit, name, rawArgs) : guard(async () => {
     const a = args(rawArgs);
     switch (name) {

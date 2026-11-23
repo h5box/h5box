@@ -1,0 +1,218 @@
+// The desktop tools (src/agent/desktop.ts, docs/agent.md 桌面工具) on a display of the test's own: the tools'
+// definitions and arguments, positions from a scaled picture back to the output, the output bound to them (ESTALE),
+// what the model is told when the user comes first, keys by name, and Claude's and OpenAI's computer tools mapped
+// onto them.
+
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { claudeTools, runClaudeTools, CLAUDE_COMPUTER_HALT, CLAUDE_COMPUTER_TOOLSET } from '../../src/agent/claude.ts';
+import { DESKTOP_MAX_PIXELS, DESKTOP_MAX_SIDE, keyCodes, type DisplayOps } from '../../src/agent/desktop.ts';
+import { DESKTOP_TOOLS, genericTools, runTool, toolDefinitions } from '../../src/agent/generic.ts';
+import { functionCallOutput, runOpenAIToolCalls } from '../../src/agent/openai.ts';
+import { Toolkit, type ToolkitOptions } from '../../src/agent/toolkit.ts';
+import { H5BoxError } from '../../src/api/link.ts';
+import type { InputEvent, InputOptions, WindowInfo } from '../../src/display/index.ts';
+import { fitWithin } from '../../src/display/pixels.ts';
+import { encodePng } from '../../src/display/png.ts';
+
+const win = (id: number, over: Partial<WindowInfo> = {}): WindowInfo => ({ id, title: `w${id}`, appId: 'org.t', x: 100, y: 200, width: 400, height: 300, focused: false, pid: 9, state: 'normal', decorated: true, resizable: true, ...over });
+
+/** A display of the test's: an output, windows, and what it was sent; `refuse` makes the next input fail so. */
+function fakeDisplay(output = { width: 3136, height: 1600, scale: 2 }) {
+  const sent: { events: InputEvent[]; options: InputOptions }[] = [];
+  const state = { output, windows: [win(1, { focused: true })], refuse: null as Error | null, clipboard: null as string | null };
+  const ops: DisplayOps = {
+    info: async () => ({ ...state.output, frameRate: 60, socket: '/run/user/0/wayland-0', env: { XDG_RUNTIME_DIR: '/run/user/0', WAYLAND_DISPLAY: 'wayland-0' } }),
+    windows: async () => state.windows.map((w) => ({ ...w })),
+    async capture(o) {
+      const area = o.window !== undefined ? { ...state.windows.find((w) => w.id === o.window)! } : o.region ?? { x: 0, y: 0, width: state.output.width, height: state.output.height };
+      const [w, h] = fitWithin(area.width, area.height, o.maxSide, o.maxPixels);
+      const data = await encodePng(w, h, new Uint8Array(w * h * 4));
+      return { image: { mimeType: 'image/png', data, width: w, height: h }, area: { x: area.x, y: area.y, width: area.width, height: area.height }, output: { ...state.output }, windows: state.windows.map((x) => ({ ...x })) };
+    },
+    async input(events, options) {
+      if (state.refuse) {
+        const err = state.refuse;
+        state.refuse = null;
+        throw err;
+      }
+      if (options.output && (options.output.width !== state.output.width || options.output.scale !== state.output.scale)) throw new H5BoxError('the output is another', 116);
+      sent.push({ events, options });
+    },
+    update: async () => {},
+    close: async () => {},
+    operator: async () => ({ who: null, pointer: null, holding: false, wait: 0 }),
+    readClipboard: async () => state.clipboard,
+    writeClipboard: async (t) => void (state.clipboard = t),
+    wait: async (_until, _m, ms) => ({ met: false, windows: state.windows.map((w) => ({ ...w })), ms }),
+  };
+  return { ops, sent, state };
+}
+
+class FakeKit extends Toolkit {
+  readonly files = null as never;
+  readonly jobs = { list: async () => [] } as never;
+  override readonly display: DisplayOps;
+  constructor(display: DisplayOps, options: ToolkitOptions = { desktop: true }) {
+    super(options);
+    this.display = display;
+  }
+  protected get audited() {
+    return false;
+  }
+  auditNote = async () => 0;
+  shell = async () => null as never;
+  exec = async () => null as never;
+  close = async () => {};
+  checkpoint = async () => null as never;
+  rollback = async () => null as never;
+  dropCheckpoint = async () => {};
+  checkpoints = async () => [];
+}
+
+describe('agent: the desktop tools', () => {
+  it('are offered only with options.desktop and a display; their schemas are strict objects', () => {
+    const { ops } = fakeDisplay();
+    assert.equal(new FakeKit(ops, {}).offersDesktop, false);
+    const kit = new FakeKit(ops);
+    assert.deepEqual(genericTools(kit).slice(-3).map((t) => t.name), ['desktop_look', 'desktop_input', 'desktop_manage']);
+    for (const t of DESKTOP_TOOLS) assert.equal((t.parameters as { additionalProperties: boolean }).additionalProperties, false);
+    const [look] = toolDefinitions('openai-responses', DESKTOP_TOOLS) as { parameters: { properties: { action: { enum: string[] } } } }[];
+    assert.deepEqual(look.parameters.properties.action.enum, ['windows', 'screenshot', 'wait', 'read_clipboard']);
+    // The names kept for the other step are not offered yet.
+    const manage = DESKTOP_TOOLS[2].parameters as { properties: { action: { enum: string[] } } };
+    assert.ok(!manage.properties.action.enum.includes('apps') && !manage.properties.action.enum.includes('launch'));
+    assert.deepEqual([DESKTOP_MAX_SIDE, DESKTOP_MAX_PIXELS], [1568, 1_150_000]);
+  });
+
+  it('lists the windows in the pixels of the scaled screen, and turns the model\'s positions back into output pixels', async () => {
+    const { ops, sent } = fakeDisplay();
+    const kit = new FakeKit(ops);
+    const list = await runTool(kit, 'desktop_look', { action: 'windows' });
+    const [vw, vh] = fitWithin(3136, 1600, DESKTOP_MAX_SIDE, DESKTOP_MAX_PIXELS);
+    assert.deepEqual([vw, vh], [1501, 765]);
+    const k = vw / 3136;
+    const ky = vh / 1600;
+    assert.equal(list.content, `The screen, as you see it in screenshots: ${vw}x${vh} pixels; positions are in these pixels.\nWindows, bottom to top:\n- window 1 "w1" (org.t): at ${Math.round(100 * k)}, ${Math.round(200 * ky)}, ${Math.round(400 * k)}x${Math.round(300 * ky)}, has the keyboard`);
+    await runTool(kit, 'desktop_input', { actions: [{ type: 'click', x: 100, y: 50 }] });
+    const ev = sent[0].events[0] as { x: number; y: number };
+    // The middle of the picture's pixel (100, 50), in output pixels.
+    assert.ok(Math.abs(ev.x - 100.5 / k) < 0.01 && Math.abs(ev.y - (50.5 * 1600) / vh) < 0.01, JSON.stringify(ev));
+    assert.deepEqual(sent[0].options, { source: 'agent', output: { width: 3136, height: 1600, scale: 2 } });
+    const shot = await runTool(kit, 'desktop_look', { action: 'screenshot' });
+    assert.deepEqual([shot.images![0].width, shot.images![0].height, shot.images![0].detail], [vw, vh, 'original']);
+    // A window's own picture: its pixels, from its corner wherever it is now.
+    await runTool(kit, 'desktop_look', { action: 'screenshot', window: 1 });
+    await runTool(kit, 'desktop_input', { window: 1, actions: [{ type: 'click', x: 0, y: 0 }] });
+    assert.deepEqual(sent[1].events[0], { type: 'pointer', x: 100.5, y: 200.5 });
+    assert.deepEqual(sent[1].options, { source: 'agent' });
+  });
+
+  it('asks the model to look first, and to look again once the output changed (ESTALE): nothing is done', async () => {
+    const { ops, sent, state } = fakeDisplay({ width: 1280, height: 800, scale: 1 });
+    const kit = new FakeKit(ops);
+    assert.match((await runTool(kit, 'desktop_input', { actions: [{ type: 'click', x: 1, y: 1 }] })).content, /^Error: look first/);
+    // Keys need no place.
+    assert.equal((await runTool(kit, 'desktop_input', { actions: [{ type: 'key', keys: 'Return' }] })).isError, false);
+    await runTool(kit, 'desktop_look', { action: 'screenshot' });
+    state.output = { width: 1600, height: 900, scale: 1.25 };
+    const r = await runTool(kit, 'desktop_input', { actions: [{ type: 'click', x: 10, y: 10 }, { type: 'type', text: 'x' }] });
+    assert.equal(r.isError, true);
+    assert.match(r.content, /^The screen changed since you last looked \(its size or scale\): your positions no longer fit it\. Actions 1 to 2 were not done\. Take a new screenshot/);
+    assert.equal(sent.length, 1, 'only the Return');
+    assert.match((await runTool(kit, 'desktop_input', { actions: [{ type: 'click', x: 1, y: 1 }] })).content, /^Error: look first/, 'the old picture is forgotten');
+  });
+
+  it('tells the model why its input was not done when the user comes first, and what to do', async () => {
+    const { ops, state, sent } = fakeDisplay({ width: 1280, height: 800, scale: 1 });
+    const kit = new FakeKit(ops);
+    await runTool(kit, 'desktop_look', { action: 'windows' });
+    state.refuse = new H5BoxError('the user holds a key or button on the screen', 16);
+    const held = await runTool(kit, 'desktop_input', { actions: [{ type: 'move', x: 1, y: 1 }] });
+    assert.deepEqual(held, { content: 'The user is using the desktop (they are holding a key or button): what they do comes first. Action 1 was not done. Wait, then take a screenshot (things may have changed) before you try again; if they keep using it, ask them.', isError: true });
+    state.refuse = new H5BoxError('the user is using the screen: an agent\'s input waits until 2000 ms after their last (1234 ms more)', 16);
+    assert.match((await runTool(kit, 'desktop_input', { actions: [{ type: 'key', keys: 'a' }, { type: 'key', keys: 'b' }] })).content, /they used it just now; wait at least 1\.3 s\): what they do comes first\. Actions 1 to 2 were not done\./);
+    // A drag: pressed, then the user takes over.
+    let n = 0;
+    const input = ops.input;
+    ops.input = async (events, options) => {
+      if (++n === 3) throw new H5BoxError('released', 125);
+      return input(events, options);
+    };
+    const drag = await runTool(kit, 'desktop_input', { actions: [{ type: 'click', x: 5, y: 5 }, { type: 'drag', x: 10, y: 10, to_x: 50, to_y: 50 }] });
+    assert.match(drag.content, /^Done: clicked at 5, 5\.\nThe user took over the desktop while you held keys or buttons down \(during drag\): they were released for you\. Action 2 was not done\./);
+    assert.equal(sent.length, 2, "the click and the drag's press");
+  });
+
+  it('knows keys by the names models write them', () => {
+    assert.deepEqual(keyCodes('ctrl+shift+t'), ['ControlLeft', 'ShiftLeft', 'KeyT']);
+    assert.deepEqual(keyCodes('Return'), ['Enter']);
+    assert.deepEqual(keyCodes('alt+Tab'), ['AltLeft', 'Tab']);
+    assert.deepEqual(keyCodes(['CTRL', 'A']), ['ControlLeft', 'KeyA']);
+    assert.deepEqual(keyCodes('super'), ['MetaLeft']);
+    assert.deepEqual(keyCodes('Page_Down'), ['PageDown']);
+    assert.deepEqual(keyCodes('ctrl++'), ['ControlLeft', 'ShiftLeft', 'Equal']);
+    assert.deepEqual(keyCodes('F11'), ['F11']);
+    assert.deepEqual(keyCodes('KeyQ'), ['KeyQ']);
+    assert.throws(() => keyCodes('ctrl+'), /no keys/);
+    assert.throws(() => keyCodes('hyper'), /no key "hyper"/);
+  });
+
+  it('runs Claude\'s computer use toolset: members on the desktop, the toolset echoed, a batch halted at the first failure', async () => {
+    const { ops, sent, state } = fakeDisplay({ width: 1280, height: 800, scale: 1 });
+    const kit = new FakeKit(ops);
+    const tools = claudeTools({ desktop: kit, computer: true });
+    assert.deepEqual(tools.at(-1), CLAUDE_COMPUTER_TOOLSET);
+    assert.deepEqual(tools.filter((t) => typeof t.name === 'string' && t.name.startsWith('desktop_')).map((t) => t.name), ['desktop_look', 'desktop_manage']);
+    const use = (id: string, name: string, input: object) => ({ type: 'tool_use', id, name, input, toolset_name: 'computer' });
+    const turn = await runClaudeTools(kit, [
+      use('a', 'screenshot', {}),
+      use('b', 'left_click', { coordinate: [640, 60], text: 'shift' }),
+      use('c', 'key', { text: 'ctrl+s', repeat: 2 }),
+      use('d', 'scroll', { coordinate: [10, 10], scroll_direction: 'up', scroll_amount: 3 }),
+      use('e', 'cursor_position', {}),
+      { type: 'tool_use', id: 'f', name: 'bash', input: { command: 'ls' }, toolset_name: 'browser' },
+    ]);
+    assert.deepEqual(turn.results.map((r) => [r.tool_use_id, r.toolset_name, r.is_error ?? false]), [['a', 'computer', false], ['b', 'computer', false], ['c', 'computer', false], ['d', 'computer', false], ['e', 'computer', false]]);
+    assert.deepEqual(turn.unhandled.map((u) => u.id), ['f'], 'another toolset is not ours, whatever its name');
+    assert.equal((turn.results[0].content as { type: string }[])[1].type, 'image');
+    assert.equal(turn.results[4].content, 'X=10, Y=10');
+    assert.deepEqual(sent[0].events, [{ type: 'pointer', x: 640.5, y: 60.5 }, { type: 'key', key: 'ShiftLeft', pressed: true }, { type: 'button', button: 'left', pressed: true }, { type: 'button', button: 'left', pressed: false }, { type: 'key', key: 'ShiftLeft', pressed: false }]);
+    assert.equal(sent[1].events.length, 8, 'ctrl+s twice');
+    assert.deepEqual(sent[2].events.at(-1), { type: 'scroll', dx: 0, dy: -3 });
+    state.refuse = new H5BoxError('the user holds a key or button on the screen', 16);
+    const halted = await runClaudeTools(kit, [use('g', 'type', { text: 'a' }), use('h', 'key', { text: 'Return' }), use('i', 'screenshot', {})]);
+    assert.deepEqual(halted.results.map((r) => [r.is_error ?? false, typeof r.content === 'string' ? r.content.slice(0, 20) : 'image']), [[true, 'The user is using th'], [true, CLAUDE_COMPUTER_HALT.slice(0, 20)], [true, CLAUDE_COMPUTER_HALT.slice(0, 20)]]);
+    assert.equal(halted.results[1].content, CLAUDE_COMPUTER_HALT);
+  });
+
+  it('runs OpenAI\'s computer_call: its actions in order, the screenshot after them as the output; leaves one with safety checks', async () => {
+    const { ops, sent } = fakeDisplay({ width: 1280, height: 800, scale: 1 });
+    const kit = new FakeKit(ops);
+    const first = await runOpenAIToolCalls(kit, [{ type: 'computer_call', call_id: 'c1', actions: [{ type: 'screenshot' }] }] as never);
+    const out = first.items[0] as { type: string; call_id: string; output: { type: string; image_url: string; detail: string } };
+    assert.deepEqual([out.type, out.call_id, out.output.type, out.output.detail, out.output.image_url.slice(0, 22)], ['computer_call_output', 'c1', 'computer_screenshot', 'original', 'data:image/png;base64,']);
+    assert.equal(first.notes, undefined);
+    const second = await runOpenAIToolCalls(kit, [
+      {
+        type: 'computer_call',
+        call_id: 'c2',
+        actions: [
+          { type: 'click', button: 'wheel', x: 405, y: 157 },
+          { type: 'type', text: 'penguin' },
+          { type: 'keypress', keys: ['CTRL', 'A'] },
+          { type: 'scroll', x: 1, y: 1, scroll_x: 0, scroll_y: 250 },
+          { type: 'drag', path: [{ x: 1, y: 1 }, { x: 5, y: 5 }, { x: 9, y: 9 }] },
+        ],
+      },
+      { type: 'computer_call', call_id: 'c3', actions: [{ type: 'click', x: 1, y: 1 }], pending_safety_checks: [{ id: 's1', code: 'malicious_instructions' }] },
+    ] as never);
+    assert.deepEqual(second.items.map((i) => (i as { call_id: string }).call_id), ['c2']);
+    assert.deepEqual(second.unhandled.map((i) => (i as unknown as { call_id: string }).call_id), ['c3']);
+    assert.match(second.notes![0].text, /^Done: clicked middle at 405, 157; typed 7 character\(s\); pressed CTRL\+A; scrolled 3 down at 1, 1; dragged from 1, 1 to 9, 9\./);
+    assert.deepEqual(sent[0].events.slice(1), [{ type: 'button', button: 'middle', pressed: true }, { type: 'button', button: 'middle', pressed: false }]);
+    // The desktop tools as functions get their pictures with detail "original".
+    const f = functionCallOutput('x', await runTool(kit, 'desktop_look', { action: 'screenshot' })) as { output: { type: string; detail?: string }[] };
+    assert.equal(f.output[1].detail, 'original');
+  });
+});

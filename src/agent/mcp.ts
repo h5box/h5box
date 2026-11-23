@@ -7,7 +7,7 @@
 // docs/agent-remote.md has the setup; examples/agent-remote runs one.
 
 import { McpServer, fromJsonSchema, type JsonSchemaType } from '@modelcontextprotocol/server';
-import { CHECKPOINT_TOOLS, GENERIC_TOOLS, runCheckpointTool, runTool } from './generic.ts';
+import { CHECKPOINT_TOOLS, DESKTOP_TOOLS, GENERIC_TOOLS, runCheckpointTool, runDesktopTool, runTool } from './generic.ts';
 import { toBase64, type ToolGroup } from './remote/protocol.ts';
 import { withAgentNotes, type Toolkit } from './toolkit.ts';
 
@@ -23,6 +23,11 @@ export interface McpOptions {
    * box; false for a function).
    */
   checkpoints?: boolean;
+  /**
+   * Offer the desktop tools too (desktop_look, desktop_input, desktop_manage; docs/agent.md 桌面工具). Default: whether
+   * the toolkit offers them (Toolkit.offersDesktop: its options.desktop, and a display it may use; false for a function).
+   */
+  desktop?: boolean;
 }
 
 /** Where the box's notes for a model are, as a resource. */
@@ -39,9 +44,12 @@ const NEEDS: Record<string, ToolGroup[]> = {
   grep: ['search'],
   checkpoint: ['snapshot'],
   restore_checkpoint: ['snapshot'],
+  desktop_look: ['display'],
+  desktop_input: ['display'],
+  desktop_manage: ['display'],
 };
 
-const READ_ONLY = new Set(['read_file', 'list_dir', 'glob', 'grep', 'checkpoint']);
+const READ_ONLY = new Set(['read_file', 'list_dir', 'glob', 'grep', 'checkpoint', 'desktop_look']);
 
 const INSTRUCTIONS =
   'These tools run in a Linux sandbox (an h5box box: WebAssembly programs in a browser tab). ' +
@@ -56,20 +64,24 @@ export function createMcpServer(toolkit: Toolkit | (() => Toolkit | Promise<Tool
   const allowed = typeof toolkit === 'function' ? null : (toolkit as { tools?: readonly ToolGroup[] }).tools;
   const server = new McpServer({ name: options.name ?? 'h5box', version: options.version ?? '1' }, { instructions: INSTRUCTIONS });
   const checkpoints = options.checkpoints ?? (typeof toolkit !== 'function' && toolkit.offersCheckpoints);
-  for (const tool of [...GENERIC_TOOLS, ...(checkpoints ? CHECKPOINT_TOOLS : [])]) {
+  const desktop = options.desktop ?? (typeof toolkit !== 'function' && toolkit.offersDesktop);
+  for (const tool of [...GENERIC_TOOLS, ...(checkpoints ? CHECKPOINT_TOOLS : []), ...(desktop ? DESKTOP_TOOLS : [])]) {
     if (options.tools ? !options.tools.includes(tool.name) : allowed && !NEEDS[tool.name].every((g) => allowed.includes(g))) continue;
     server.registerTool(
       tool.name,
       {
         description: tool.description,
         inputSchema: fromJsonSchema(tool.parameters as JsonSchemaType),
-        annotations: READ_ONLY.has(tool.name) ? { readOnlyHint: true } : { destructiveHint: tool.name !== 'write_file', openWorldHint: tool.name === 'bash' },
+        annotations: READ_ONLY.has(tool.name) ? { readOnlyHint: true } : { destructiveHint: tool.name !== 'write_file', openWorldHint: tool.name === 'bash' || tool.name === 'desktop_manage' },
       },
       async (args, ctx) => {
         try {
+          const k = await kit();
           const out = NEEDS[tool.name].includes('snapshot')
-            ? await runCheckpointTool(await kit(), tool.name, args)
-            : await runTool(await kit(), tool.name, args, { signal: ctx.mcpReq.signal });
+            ? await runCheckpointTool(k, tool.name, args)
+            : NEEDS[tool.name].includes('display')
+              ? await k.recordCall(tool.name, args, () => runDesktopTool(k, tool.name, args, { signal: ctx.mcpReq.signal }))
+              : await runTool(k, tool.name, args, { signal: ctx.mcpReq.signal });
           const images = (out.images ?? []).map((i) => ({ type: 'image' as const, data: toBase64(i.data), mimeType: i.mimeType }));
           return { content: [{ type: 'text' as const, text: out.content }, ...images], ...(out.isError ? { isError: true } : {}) };
         } catch (err) {

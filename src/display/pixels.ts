@@ -41,3 +41,9 @@ function straight(run: Int32Array, dst: Int32Array, d: number, n: number): void 
     }
   }
 }
+
+/** `width` × `height` scaled to have at most `maxSide` pixels a side and `maxPixels` pixels (never up): what capture() gives. */
+export function fitWithin(width: number, height: number, maxSide: number, maxPixels: number): [number, number] {
+  const k = Math.min(1, maxSide / Math.max(width, height), Math.sqrt(maxPixels / (width * height)));
+  return k >= 1 ? [width, height] : [Math.max(1, Math.floor(width * k)), Math.max(1, Math.floor(height * k))];
+}

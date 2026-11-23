@@ -304,6 +304,8 @@ export async function displayCall(k: Kernel, op: string, args: unknown[], tell: 
     switch (op) {
       case 'windows':
         return d.windowList();
+      case 'info':
+        return d.info();
       case 'screenshot':
         return await d.screenshot((args[0] ?? {}) as { window?: number });
       case 'capture':

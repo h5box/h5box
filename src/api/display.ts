@@ -109,6 +109,11 @@ export class BoxDisplay {
     return info;
   }
 
+  /** The display as it is now: as enable() answered, with the output as it is (attached: the page's). */
+  info(): Promise<DisplayInfo> {
+    return this.call('info');
+  }
+
   /** The windows on the output, bottom to top. */
   windows(): Promise<WindowInfo[]> {
     return this.call('windows');

@@ -13,8 +13,10 @@
 // box is gone, and its toolkit says so on every call (box_lost).
 
 import type { ExecOptions, ExecResult } from '../../api/exec.ts';
+import type { DisplayInfo, InputEvent, InputOptions, Operator, WindowChange, WindowInfo } from '../../display/index.ts';
+import type { DesktopCapture, DisplayOps, Rect, WaitUntil, WindowMatch } from '../desktop.ts';
 import type { Entry, GlobResult, GrepOptions, GrepResult, ImageRead, ReadResult, SearchOptions } from '../files.ts';
-import { givenAsIs, imageInfo, type ImageInfo, type ImageLimits } from '../image.ts';
+import { givenAsIs, imageInfo, type ImageInfo, type ImageLimits, type ToolImage } from '../image.ts';
 import type { JobInfo, JobOutput } from '../jobs.ts';
 import type { ShellResult, ShellRunOptions } from '../shell.ts';
 import type { RestoreInfo, RestoreOptions, SnapshotInfo } from '../../kernel/snapshot.ts';
@@ -441,6 +443,8 @@ export class RemoteToolkit extends Toolkit {
   private readonly lite: boolean;
   readonly files: RemoteFiles;
   readonly jobs: RemoteJobs;
+  /** The page's desktop, if it allows it (the `display` group). */
+  override readonly display: RemoteDisplay | null;
   state: RemoteState = 'offline';
   /** Why the box was lost, once it is. */
   lostReason = '';
@@ -463,6 +467,7 @@ export class RemoteToolkit extends Toolkit {
     this.lite = info.mode === 'lite';
     this.files = new RemoteFiles(this);
     this.jobs = new RemoteJobs(this);
+    this.display = this.tools.includes('display') ? new RemoteDisplay(this) : null;
     this.own = new RemoteShell(this, 0);
   }
 
@@ -774,20 +779,7 @@ export class RemoteFiles implements FileOps {
       (stream as InStream | null)?.fail(new RemoteError('cancelled', 'no image'));
       return r;
     }
-    const { data, total } = await bytes!;
-    // What the page says of the copy is not taken: its type and size are read from its bytes.
-    let got: ImageInfo | null = null;
-    try {
-      got = total <= image.maxBytes ? imageInfo(data) : null;
-    } catch {
-      // Damaged: as not an image.
-    }
-    const asked = `(at most ${image.maxSide} pixels a side and ${image.maxBytes} bytes)`;
-    const from = `${r.path}: the page serving this sandbox gave`;
-    if (total > image.maxBytes) throw new ToolError(`${from} ${total} bytes, beyond what was asked for ${asked}`);
-    if (!got || !givenAsIs(got) || got.frames !== 1) throw new ToolError(`${from} ${total} bytes that are not a still PNG, JPEG, WebP or GIF image`);
-    if (Math.max(got.width, got.height) > image.maxSide) throw new ToolError(`${from} an image of ${got.width}x${got.height} pixels, ${total} bytes, beyond what was asked for ${asked}`);
-    return { path: r.path, image: r.image, given: { mimeType: got.mimeType, data, width: got.width, height: got.height } };
+    return { path: r.path, image: r.image, given: received(r.path, await bytes!, image) };
   }
   write(path: string, content: string): Promise<{ path: string; created: boolean; bytes: number }> {
     return this.kit.call('files.write', { path, content });
@@ -830,6 +822,64 @@ async function gather(s: InStream, max: number): Promise<{ data: Uint8Array; tot
     at += p.byteLength;
   }
   return { data, total };
+}
+
+/** An image the page sent for `name`, checked: what the page says of it is not taken, its type and size are read from its bytes. */
+function received(name: string, { data, total }: { data: Uint8Array; total: number }, image: ImageLimits): ToolImage {
+  let got: ImageInfo | null = null;
+  try {
+    got = total <= image.maxBytes ? imageInfo(data) : null;
+  } catch {
+    // Damaged: as not an image.
+  }
+  const asked = `(at most ${image.maxSide} pixels a side and ${image.maxBytes} bytes)`;
+  const from = `${name}: the page serving this sandbox gave`;
+  if (total > image.maxBytes) throw new ToolError(`${from} ${total} bytes, beyond what was asked for ${asked}`);
+  if (!got || !givenAsIs(got) || got.frames !== 1) throw new ToolError(`${from} ${total} bytes that are not a still PNG, JPEG, WebP or GIF image`);
+  if (Math.max(got.width, got.height) > image.maxSide) throw new ToolError(`${from} an image of ${got.width}x${got.height} pixels, ${total} bytes, beyond what was asked for ${asked}`);
+  return { mimeType: got.mimeType, data, width: got.width, height: got.height };
+}
+
+/** The desktop of the remote box (DisplayOps): the page's display, which takes the server's input as an agent's. */
+export class RemoteDisplay implements DisplayOps {
+  private readonly kit: RemoteToolkit;
+
+  constructor(kit: RemoteToolkit) {
+    this.kit = kit;
+  }
+
+  info(): Promise<DisplayInfo> {
+    return this.kit.call('display.info');
+  }
+  windows(): Promise<WindowInfo[]> {
+    return this.kit.call('display.windows');
+  }
+  operator(): Promise<Operator> {
+    return this.kit.call('display.operator');
+  }
+  async capture(options: { window?: number; region?: Rect; maxSide: number; maxPixels: number; maxBytes: number }): Promise<DesktopCapture> {
+    let bytes: Promise<{ data: Uint8Array; total: number }> | null = null;
+    const r = await this.kit.call<Omit<DesktopCapture, 'image'>>('display.capture', { ...options }, { download: (s) => void (bytes = gather(s, options.maxBytes)).catch(() => {}) });
+    return { area: r.area, output: r.output, windows: r.windows, image: received('the screenshot', await bytes!, options) };
+  }
+  input(events: InputEvent[], options: InputOptions): Promise<void> {
+    return this.kit.call('display.input', { events, ...(options.output ? { output: options.output } : {}) });
+  }
+  update(id: number, change: WindowChange, options: InputOptions): Promise<void> {
+    return this.kit.call('display.update', { window: id, change, ...(options.output ? { output: options.output } : {}) });
+  }
+  close(id: number): Promise<void> {
+    return this.kit.call('display.close', { window: id });
+  }
+  readClipboard(): Promise<string | null> {
+    return this.kit.call('display.readClipboard');
+  }
+  writeClipboard(text: string): Promise<void> {
+    return this.kit.call('display.writeClipboard', { text });
+  }
+  wait(until: WaitUntil, match: WindowMatch, timeoutMs: number, signal?: AbortSignal): Promise<{ met: boolean; windows: WindowInfo[]; ms: number }> {
+    return this.kit.call('display.wait', { until, match, timeoutMs }, { signal, waitOnAbort: true, timeoutMs: timeoutMs + 30000 });
+  }
 }
 
 /** Background jobs in the remote box (Jobs' interface, every call asynchronous). */

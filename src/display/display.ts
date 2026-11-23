@@ -34,7 +34,7 @@ import type { DisplayHost, FileHandle, GpuLink } from './host.ts';
 import { keymapText, Modifiers } from './keymap.ts';
 import { BUTTON_CODES, KEY_CODES, keyFor } from './keys.ts';
 import { encodePng } from './png.ts';
-import { convert } from './pixels.ts';
+import { convert, fitWithin } from './pixels.ts';
 import { ADJUST_BITS, complete, MAX_ANCHOR, newRules, place as placePopup, type Rect, type Rules } from './positioner.ts';
 import { CURSOR_SHAPES, ERR, GLOBALS } from './protocol.ts';
 import { ARGB8888, BOTTOM, framePart, LEFT, RIGHT, SCALE_STEPS, scaleOf, span, TITLE, toPixels, TOP, XRGB8888, type FromPage, type FromPainter, type ScreenCursor, type ScreenField, type ScreenFrame, type ScreenInit, type ScreenWindow, type ShellMetrics, type ToPage, type ToPainter } from './screen.ts';
@@ -3222,12 +3222,6 @@ export class Display implements ClientHost {
       }
     }
   }
-}
-
-/** `width` × `height` scaled to have at most `maxSide` pixels a side and `maxPixels` pixels (never up). */
-export function fitWithin(width: number, height: number, maxSide: number, maxPixels: number): [number, number] {
-  const k = Math.min(1, maxSide / Math.max(width, height), Math.sqrt(maxPixels / (width * height)));
-  return k >= 1 ? [width, height] : [Math.max(1, Math.floor(width * k)), Math.max(1, Math.floor(height * k))];
 }
 
 /** The `width` × `height` part at (x, y) of RGBA pixels `stride` pixels a row. */

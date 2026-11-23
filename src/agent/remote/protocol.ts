@@ -69,12 +69,14 @@ export function checkLimits(l: unknown): Limits {
 /**
  * What the server may do with a box, in groups of operations; the page
  * chooses (ServeOptions.allow.tools) and says in BoxInfo.tools. `audit`
- * (reading the box's audit record) only if the page names it: not by default.
+ * (reading the box's audit record) and `display` (the desktop the user sees:
+ * its pictures, pointer and keys, clipboard) only if the page names them: not
+ * by default.
  */
-export type ToolGroup = 'exec' | 'shell' | 'jobs' | 'read' | 'write' | 'search' | 'snapshot' | 'audit';
-export const TOOL_GROUPS: readonly ToolGroup[] = ['exec', 'shell', 'jobs', 'read', 'write', 'search', 'snapshot', 'audit'];
-/** The groups a page allows unless it says (all but `audit`). */
-export const DEFAULT_TOOL_GROUPS: readonly ToolGroup[] = TOOL_GROUPS.filter((g) => g !== 'audit');
+export type ToolGroup = 'exec' | 'shell' | 'jobs' | 'read' | 'write' | 'search' | 'snapshot' | 'audit' | 'display';
+export const TOOL_GROUPS: readonly ToolGroup[] = ['exec', 'shell', 'jobs', 'read', 'write', 'search', 'snapshot', 'audit', 'display'];
+/** The groups a page allows unless it says (all but `audit` and `display`). */
+export const DEFAULT_TOOL_GROUPS: readonly ToolGroup[] = TOOL_GROUPS.filter((g) => g !== 'audit' && g !== 'display');
 /** Longest an audit.read waits for new events. */
 export const AUDIT_WAIT_MAX_MS = 30000;
 

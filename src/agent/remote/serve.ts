@@ -8,6 +8,8 @@
 import type { CommandLimits } from '../../api/h5box.ts';
 import { H5BoxError, isH5BoxError } from '../../api/link.ts';
 import { concat as concatBytes } from '../../api/output.ts';
+import type { InputOptions } from '../../display/index.ts';
+import type { DisplayOps, WindowMatch } from '../desktop.ts';
 import { absoluteGlob, resolvePath, type GrepOptions } from '../files.ts';
 import type { ImageLimits } from '../image.ts';
 import { ToolError } from '../text.ts';
@@ -101,8 +103,8 @@ interface Running {
   flushTimer: ReturnType<typeof setTimeout> | null;
 }
 
-/** What a lite box (docs/lite.md) has not: background jobs, checkpoints, an audit record to read. */
-const LITE_LACKS: readonly ToolGroup[] = ['jobs', 'snapshot', 'audit'];
+/** What a lite box (docs/lite.md) has not: background jobs, checkpoints, an audit record to read, a display. */
+const LITE_LACKS: readonly ToolGroup[] = ['jobs', 'snapshot', 'audit', 'display'];
 /** Output bytes in one event; output held for a call while the connection is congested. */
 const EVENT_BYTES = 32 * 1024;
 const EVENT_HOLD = 256 * 1024;
@@ -121,6 +123,7 @@ const GROUP_TEXT: Record<ToolGroup, string> = {
   search: 'searching files',
   snapshot: 'taking and restoring checkpoints',
   audit: 'reading the audit record',
+  display: 'using the desktop',
 };
 /** audit.note: notes a second a box takes from the server, and at most at once. */
 const NOTE_RATE = 50;
@@ -335,13 +338,16 @@ export class ToolkitServer {
     if (op.group === 'audit' && !served.info.tools.includes('audit')) {
       return void reply(new RemoteError('not_allowed', "reading the box's audit record is not allowed: the page must list 'audit' in allow.tools (it is not there by default)"));
     }
+    if (op.group === 'display' && !served.info.tools.includes('display')) {
+      return void reply(new RemoteError('not_allowed', "the desktop is not allowed: the page must list 'display' in allow.tools (it is not there by default)"));
+    }
     if (op.group && !served.info.tools.includes(op.group)) return void reply(new ToolError(`${GROUP_TEXT[op.group]} is not allowed in this box`));
     if (this.calls.size >= (this.options.maxCalls ?? 256)) return void reply(new RemoteError('busy', 'too many calls under way'));
     const r: Running = { id: m.id, op, channel: ch, served, ac: new AbortController(), stream: m.stream === true, done: false, held: [], heldBytes: 0, skipped: { stdout: 0, stderr: 0 }, flushTimer: null };
     const args = m.args && typeof m.args === 'object' ? m.args : {};
     // Set up now: DATA frames may follow the call at once. An image read goes as a download does.
     if (m.op === 'files.upload') r.upload = new InStream(ch, m.id);
-    if (m.op === 'files.download' || (m.op === 'files.read' && args.image != null)) r.download = new OutStream(ch, m.id);
+    if (m.op === 'files.download' || m.op === 'display.capture' || (m.op === 'files.read' && args.image != null)) r.download = new OutStream(ch, m.id);
     this.calls.set(m.id, r);
     const ctx: Ctx = {
       kit: served.kit,
@@ -515,6 +521,24 @@ function imageArg(c: Ctx, v: unknown): ImageLimits | null {
   if (!Number.isSafeInteger(maxSide) || !Number.isSafeInteger(maxBytes) || maxSide! < 1 || maxBytes! < 1) throw new RemoteError('invalid', 'image must be { maxSide, maxBytes }, positive integers');
   return { maxSide: maxSide!, maxBytes: maxBytes! };
 }
+
+/** The box's display (a lite box has none, and is never offered the group). */
+function displayOf(c: Ctx): DisplayOps {
+  if (!c.kit.display) throw new ToolError('this box has no desktop');
+  return c.kit.display;
+}
+
+/** The server's call is an agent's, whatever it says; with the output its coordinates were worked out for, if it gives one. */
+function agentOptions(a: Args): InputOptions {
+  const output = a.output;
+  if (output === undefined || output === null) return { source: 'agent' };
+  if (typeof output !== 'object' || Array.isArray(output)) throw new RemoteError('invalid', 'output must be { width, height, scale }');
+  const { width, height, scale } = output as Record<string, unknown>;
+  return { source: 'agent', output: { width: width as number, height: height as number, scale: scale as number } };
+}
+
+/** Longest a display.wait waits. */
+const DISPLAY_WAIT_MAX_MS = 60000;
 
 /** Connections with an audit.read waiting for events (one each at a time). */
 const auditWaiting = new WeakSet<Channel>();
@@ -778,6 +802,45 @@ const OPS: Record<string, Op> = {
     },
   },
   notes: { group: null, run: (c) => readAgentNotes(c.kit.box, c.kit.options.notesPath) },
+  // The desktop (docs/agent.md 桌面工具): the server's input is always an agent's, which the user's comes before.
+  'display.info': { group: 'display', run: (c) => displayOf(c).info() },
+  'display.windows': { group: 'display', run: (c) => displayOf(c).windows() },
+  'display.operator': { group: 'display', run: (c) => displayOf(c).operator() },
+  'display.capture': {
+    group: 'display',
+    async run(c, a) {
+      const limits = imageArg(c, { maxSide: a.maxSide, maxBytes: a.maxBytes });
+      if (!limits) throw new ToolError('this page gives no images');
+      if (!Number.isSafeInteger(a.maxPixels) || (a.maxPixels as number) < 1) throw new RemoteError('invalid', 'maxPixels must be a positive integer');
+      const { image, ...rest } = await displayOf(c).capture({ window: opt(a, 'window'), region: opt(a, 'region'), maxSide: limits.maxSide, maxPixels: a.maxPixels as number, maxBytes: limits.maxBytes });
+      // The picture's bytes go as DATA frames before the result, as an image read's do.
+      await c.download!.write(image.data, true);
+      return { ...rest, image: { mimeType: image.mimeType, width: image.width, height: image.height, bytes: image.data.byteLength } };
+    },
+  },
+  'display.input': {
+    group: 'display',
+    run: async (c, a) => {
+      if (!Array.isArray(a.events)) throw new RemoteError('invalid', 'events must be a list');
+      await displayOf(c).input(a.events, agentOptions(a));
+    },
+  },
+  'display.update': { group: 'display', run: async (c, a) => displayOf(c).update(a.window as number, a.change as never, agentOptions(a)) },
+  'display.close': { group: 'display', run: async (c, a) => displayOf(c).close(a.window as number, agentOptions(a)) },
+  'display.readClipboard': { group: 'display', run: (c) => displayOf(c).readClipboard() },
+  'display.writeClipboard': { group: 'display', run: (c, a) => displayOf(c).writeClipboard(str(a, 'text')) },
+  'display.wait': {
+    group: 'display',
+    abortable: true,
+    async run(c, a) {
+      const until = a.until;
+      if (until !== 'appears' && until !== 'closes' && until !== 'changes') throw new RemoteError('invalid', 'until must be appears, closes or changes');
+      const m = (a.match ?? {}) as WindowMatch;
+      if (typeof m !== 'object' || Array.isArray(m)) throw new RemoteError('invalid', 'match must be an object');
+      const match: WindowMatch = { id: opt(m as Args, 'id'), title: opt(m as Args, 'title'), appId: opt(m as Args, 'appId'), except: Array.isArray(m.except) ? m.except.filter(Number.isSafeInteger) : undefined };
+      return displayOf(c).wait(until, match, Math.min(count(a, 'timeoutMs', 0), DISPLAY_WAIT_MAX_MS), c.signal);
+    },
+  },
   'audit.read': {
     group: 'audit',
     abortable: true,

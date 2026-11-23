@@ -17,6 +17,8 @@ export interface ToolImage {
   data: Uint8Array;
   width: number;
   height: number;
+  /** 'original': positions on it matter (a desktop's screenshot): an API that would scale it is asked not to (OpenAI's detail). */
+  detail?: 'original';
 }
 
 /** What a model is given of an image, at most. */

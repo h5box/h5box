@@ -10,6 +10,7 @@ import type { LiteBox } from '../lite/box.ts';
 import { isH5BoxError } from '../api/link.ts';
 import type { LimitHit } from '../kernel/limits.ts';
 import type { RestoreInfo, RestoreOptions, SnapshotInfo } from '../kernel/snapshot.ts';
+import { boxDisplay, Desktop, type DesktopOptions, type DisplayOps } from './desktop.ts';
 import { Files, type ImageRead, type ReadResult, type SearchOptions } from './files.ts';
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_SIDE, describeImage, typeName, type ImageLimits, type Resizer, type ToolImage } from './image.ts';
 import { Jobs, type JobInfo, type JobOutput } from './jobs.ts';
@@ -69,6 +70,13 @@ export interface ToolkitOptions extends ShellOptions {
    * binary file, as any other. Default: on, with ImageOptions' defaults.
    */
   images?: false | ImageOptions;
+  /**
+   * Gives the model the box's desktop (docs/agent.md 桌面工具): its windows, screenshots, pointer and keys, window
+   * operations, the clipboard's text (the tools desktop_look, desktop_input, desktop_manage). Off by default; with
+   * options, screenshots' limits (DesktopOptions). The box's side must have a display: not a lite box; a remote page
+   * must allow the `display` group.
+   */
+  desktop?: boolean | DesktopOptions;
 }
 
 /** What the model is told when the box's side gives no images and it read a binary file. */
@@ -216,6 +224,9 @@ export interface JobOps {
 export abstract class Toolkit {
   abstract readonly files: FileOps;
   abstract readonly jobs: JobOps;
+  /** The box's display, if it has one the tools may use (null: none here, a lite box, or a remote page that does not allow it). */
+  readonly display: DisplayOps | null = null;
+  private desktopTools: Desktop | null = null;
   readonly options: ToolkitOptions;
   /** Names this toolkit's calls in the audit record (`call`: `<id>-<n>`). */
   private readonly callPrefix = Math.random().toString(36).slice(2, 8);
@@ -347,6 +358,33 @@ export abstract class Toolkit {
         `/tmp, /run and mounted directories were not changed. Your checkpoints are kept: ${this.checkpointList()}.`,
       ].join('\n');
     });
+  }
+
+  /** Whether the model gets the desktop tools: options.desktop, and a display to use (Toolkit.display). */
+  get offersDesktop(): boolean {
+    return !!this.options.desktop && this.display !== null;
+  }
+
+  /** The desktop tools' state and text (desktop.ts): what the model last saw, which its positions are in. */
+  get desktop(): Desktop {
+    const display = this.display;
+    if (!display) throw new ToolError('this sandbox has no desktop the tools may use');
+    const kit = this;
+    this.desktopTools ??= new Desktop(
+      {
+        display,
+        jobs: this.jobs,
+        get imageLimits() {
+          return kit.readsImages ? kit.imageLimits : null;
+        },
+        get noImages() {
+          return kit.imageLimits ? NO_IMAGES.replace(/: if this is an image.*/, ': screenshots cannot be shown to you. List the windows instead.') : 'This toolkit gives no images (images: false): screenshots cannot be shown to you. List the windows instead.';
+        },
+        maxChars: this.maxChars,
+      },
+      typeof this.options.desktop === 'object' ? this.options.desktop : {},
+    );
+    return this.desktopTools;
   }
 
   /** What an image given to the model may be at most (options.images), or null if the model is given none. */
@@ -602,6 +640,7 @@ export class AgentToolkit extends Toolkit {
   readonly box: H5Box | LiteBox;
   readonly files: Files;
   readonly jobs: Jobs;
+  override readonly display: DisplayOps | null;
   private session: Promise<ShellOps & { readonly closed: boolean }> | null = null;
 
   constructor(box: H5Box | LiteBox, options: ToolkitOptions = {}) {
@@ -613,6 +652,7 @@ export class AgentToolkit extends Toolkit {
       resize: this.options.images ? this.options.images.resize : undefined,
     });
     this.jobs = new Jobs(box, { cwd: this.options.cwd, env: this.options.env, limits: this.options.limits });
+    this.display = box.mode === 'lite' ? null : boxDisplay(box, this.options.images ? this.options.images.resize : undefined);
   }
 
   override get mode(): 'full' | 'lite' {

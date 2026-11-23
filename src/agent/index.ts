@@ -12,10 +12,13 @@ export { walk, type WalkOptions } from './walk.ts';
 export { applyUpdate, createFromDiff, parsePatch, type PatchOperation } from './patch.ts';
 export { ToolError, isToolError, replaceExact, insertAfterLine } from './text.ts';
 export { AgentToolkit, AGENT_NOTES, Toolkit, limitNote, readAgentNotes, withAgentNotes, type FileOps, type ImageOptions, type JobOps, type ShellOps, type ToolOutput, type ToolkitOptions } from './toolkit.ts';
-export { CHECKPOINT_TOOLS, GENERIC_TOOLS, genericTools, runCheckpointTool, runTool, toolDefinitions, toolImagesMessage, type FunctionTool, type ImagesMessage, type ToolFormat } from './generic.ts';
+export { CHECKPOINT_TOOLS, DESKTOP_TOOLS, GENERIC_TOOLS, genericTools, runCheckpointTool, runDesktopTool, runTool, toolDefinitions, toolImagesMessage, type FunctionTool, type ImagesMessage, type ToolFormat } from './generic.ts';
+export { DESKTOP_MAX_PIXELS, DESKTOP_MAX_SIDE, Desktop, boxDisplay, keyCodes, waitWindows, type DesktopCapture, type DesktopOptions, type DisplayOps, type InputAction, type WaitUntil, type WindowMatch } from './desktop.ts';
 export type { RestoreInfo, RestoreOptions, SnapshotInfo } from '../kernel/snapshot.ts';
 export {
   CLAUDE_BASH_TOOL,
+  CLAUDE_COMPUTER_HALT,
+  CLAUDE_COMPUTER_TOOLSET,
   claudeTextEditorTool,
   claudeTools,
   runClaudeTool,
@@ -27,19 +30,25 @@ export {
 export {
   OPENAI_APPLY_PATCH_FUNCTION,
   OPENAI_APPLY_PATCH_TOOL,
+  OPENAI_COMPUTER_TOOL,
   OPENAI_SHELL_TOOL,
   applyPatchFunction,
   functionCallOutput,
   runApplyPatchCall,
+  runComputerCall,
   runOpenAIToolCalls,
   runShellCall,
   type ApplyPatchCall,
   type ApplyPatchCallOutput,
+  type ComputerAction,
+  type ComputerCall,
+  type ComputerCallOutput,
+  type SafetyCheck,
   type ShellCall,
   type ShellCallOutput,
 } from './openai.ts';
 // The tools across a connection: a page serves its box (serveToolkit), the agent's server uses it (ToolkitHub, RemoteToolkit).
 export { serveToolkit, ToolkitServer, type AllowOptions, type ServeOptions, type ServeState } from './remote/serve.ts';
-export { RemoteFiles, RemoteJobs, RemoteShell, RemoteToolkit, ToolkitHub, type HubOptions, type RemoteState } from './remote/client.ts';
+export { RemoteDisplay, RemoteFiles, RemoteJobs, RemoteShell, RemoteToolkit, ToolkitHub, type HubOptions, type RemoteState } from './remote/client.ts';
 export { memoryTransports, webSocketTransport, type Transport, type TransportHandlers, type WebSocketLike } from './remote/transport.ts';
 export { AUDIT_WAIT_MAX_MS, CLOSE, DEFAULT_LIMITS, DEFAULT_TOOL_GROUPS, PROTOCOL, RemoteError, TOOL_GROUPS, VERSIONS, isRemoteError, type BoxInfo, type Limits, type ToolGroup } from './remote/protocol.ts';
