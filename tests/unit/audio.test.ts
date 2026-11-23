@@ -164,8 +164,9 @@ describe('audio renderer', () => {
 
 describe('/dev/dsp layout', () => {
   it('honours SNDCTL_DSP_SETFRAGMENT within bounds, and buffers at least MIN_BUFFER_MS', () => {
-    // SDL3 at 48 kHz stereo: two fragments of 4096 bytes (42.7 ms) are kept.
-    assert.deepEqual([layout(AFMT_S16_LE, 2, 48000, 0x2000c).fragment, layout(AFMT_S16_LE, 2, 48000, 0x2000c).fragments], [4096, 2]);
+    // SDL3 at 48 kHz stereo asks for two fragments of 4096 bytes (42.7 ms): it gets four (85.3 ms).
+    const sdl = layout(AFMT_S16_LE, 2, 48000, 0x2000c);
+    assert.deepEqual([sdl.fragment, sdl.fragments], [4096, 4]);
     // Two of 256 bytes would be 2.7 ms: more fragments make up MIN_BUFFER_MS.
     const small = layout(AFMT_S16_LE, 2, 48000, 0x20008);
     assert.equal(small.fragment, 256);

@@ -41,8 +41,8 @@ const MAX_FRAGMENT = 32768;
 /** Without SNDCTL_DSP_SETFRAGMENT: fragments of about this long, and a buffer of about this long. */
 const DEFAULT_FRAGMENT_MS = 20;
 const DEFAULT_BUFFER_MS = 200;
-/** The least a stream buffers, whatever it asks: what the browser takes off at once, with room to spare (docs/audio.md). */
-export const MIN_BUFFER_MS = 40;
+/** The least a stream buffers, whatever it asks: less runs dry under load (docs/audio.md, "缓冲"). */
+export const MIN_BUFFER_MS = 80;
 /** The most. */
 const MAX_BUFFER_BYTES = 1 << 20;
 /** Files open for writing at once: a stream and an AudioContext each. */
