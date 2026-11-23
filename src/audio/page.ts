@@ -138,13 +138,13 @@ export function createPlayer(workletUrl: string): Player {
           }
           if (s.closed) return;
           if (m.type === 'gain') {
-            s.gain = m.gain;
-            // A 20 ms ramp from the value it has now: no click.
+            // A 20 ms ramp from the last one's target: no click.
             const gain = s.node?.parameters.get('gain');
             const t = s.ctx.currentTime;
             gain?.cancelScheduledValues(t);
-            gain?.setValueAtTime(gain.value, t);
+            gain?.setValueAtTime(s.gain, t);
             gain?.linearRampToValueAtTime(m.gain, t + 0.02);
+            s.gain = m.gain;
           } else if (m.type === 'resume') s.ctx.resume().catch(() => {});
           else if (m.type === 'end') {
             // Playing: the worklet says when it is done; held or not started, nothing more will sound.
