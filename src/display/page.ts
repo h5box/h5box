@@ -127,8 +127,9 @@ class PageScreen implements Screen {
   /** Where the pointer was last sent to. */
   private pointer = { x: NaN, y: NaN };
   /**
-   * What programs want of the browser now (ToPage lock, fullscreen); the pointer locked to the screen (and a request
-   * for it under way); the page fullscreen for them; when the user last pressed a button or key on the screen
+   * What programs want of the browser now (ToPage lock, fullscreen); the pointer locked to the screen (a request for it
+   * under way; locked once at least: no sandbox keeps it out); the page fullscreen for them; when the user last pressed
+   * a button or key on the screen
    * (performance.now()); pointer locks tried with unadjusted movement (until the browser says it has none); what this
    * document may never have (the frame's sandbox or permissions policy keeps it out: not asked for again); the
    * refusals told to the display's log (by what and error, once each).
@@ -136,6 +137,7 @@ class PageScreen implements Screen {
   private readonly wants = { 'pointer-lock': false, fullscreen: false };
   private locked = false;
   private locking = false;
+  private lockedOnce = false;
   private fullscreen = false;
   private pressed = -Infinity;
   private unadjusted = true;
@@ -422,6 +424,7 @@ class PageScreen implements Screen {
       const locked = this.shadow.pointerLockElement === this.root;
       if (locked === this.locked) return;
       this.locked = locked;
+      this.lockedOnce ||= locked;
       // Unlocked, the pointer is where the browser shows it: the next move says where.
       this.pointer = { x: NaN, y: NaN };
       this.send({ type: 'lock', on: locked });
@@ -460,9 +463,10 @@ class PageScreen implements Screen {
       }
       await ask();
     } catch (err) {
-      // A frame without allow-pointer-lock in its sandbox: SecurityError (Chromium, WebKit). Others pass (Chromium's
-      // NotAllowedError for requests too soon after the last lock, WebKit's WrongDocumentError without focus).
-      this.refuse('pointer-lock', err, (err as Error)?.name === 'SecurityError');
+      // A frame without allow-pointer-lock in its sandbox: SecurityError (all three), before any lock here (one
+      // after a lock, as for a user's Escape, is not the sandbox). Others pass (Chromium's NotAllowedError for requests
+      // too soon after the last lock, WebKit's WrongDocumentError without focus).
+      this.refuse('pointer-lock', err, (err as Error)?.name === 'SecurityError' && !this.lockedOnce);
     } finally {
       this.locking = false;
     }

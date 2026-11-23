@@ -421,8 +421,10 @@ commit 不上传。
 - 浏览器放开（Esc、切到别的窗口或标签页、页面隐藏、程序的锁失效后页面调 `exitPointerLock()`）：`pointerlockchange`，客户收到
   `unlocked`；persistent 的锁仍然要，下一次按下再锁（Chromium 在刚放开后的约一秒里拒绝新的请求：`NotAllowedError`，下次按下再要）。
 - 拿不到时如实：客户收不到 `locked`；浏览器的拒绝写进合成器的日志（内核日志，`dmesg`；同一种错误一个页面一次）。frame 的沙箱没有
-  `allow-pointer-lock`（`SecurityError`）时日志说怎么开（`a box in a frame needs boot({ frame: { url, allow: ['pointer-lock'] } })`），
-  这个页面此后不再请求；别的拒绝（频率限制、WebKit 的“窗口没有焦点”）下次按下再要。
+  `allow-pointer-lock`（这个文档还没锁成过时的 `SecurityError`；三家都是这个名字，同源的沙箱 iframe 的原型核实，Firefox 的消息是
+  “Pointer Lock API is restricted via sandbox.”）时日志说怎么开（`a box in a frame needs boot({ frame: { url, allow:
+  ['pointer-lock'] } })`），这个页面此后不再请求；锁成过之后的 `SecurityError`（Chromium 对用户按 Esc 之后太快的请求也可能这样答，没能在无头里
+  核实）与别的拒绝（频率限制、WebKit 的“窗口没有焦点”）都只记日志、下次按下再要。
 - 不用时零开销：`pointerlockchange`、`fullscreenchange` 的监听在程序第一次要锁或全屏时才加；按下与按键只多记一个时刻。
 
 **全屏与键盘锁**：
@@ -1028,7 +1030,7 @@ WebKit 26.6 的 Worker 里没有 WebGL 2：只跑“EGL 起不来（`EGL_NOT_INI
 | `h5box.js` | 91 319 / 33 325 | 92 705 / 33 775 | +1 386 / +450（frame 的 `allow` 映射与报错 +583 / +254，`persistStorage()` +803 / +196） |
 | `kernel.worker.js`、`process.worker.js`、`display.worker.js`、`shell.js` | | | 0（`display.worker.js` 的 gzip −1：只是压缩） |
 | `display.js`（按需） | 69 733 / 24 326 | 74 091 / 25 543 | +4 358 / +1 217（两个协议的表与接线、页面的锁与全屏消息、拒绝的日志） |
-| `screen.js`（按需） | 10 423 / 4 369 | 13 292 / 5 226 | +2 869 / +857（手势里的指针锁与全屏、键盘锁、拒绝） |
+| `screen.js`（按需） | 10 423 / 4 369 | 13 344 / 5 244 | +2 921 / +875（手势里的指针锁与全屏、键盘锁、拒绝） |
 | `frame.js` | 15 285 / 6 548 | 15 714 / 6 678 | +429 / +130（frame 文档的 `persist()`） |
 | `lite.js` | 24 545 / 9 351 | 24 844 / 9 449 | +299 / +98（`persistStorage()`） |
 
