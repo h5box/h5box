@@ -168,7 +168,8 @@ frame 一栏没测成，原因没查。
   （lock 做全；confine 如实不支持：浏览器限不住真指针），页面在人按下的手势里锁指针（先带 `unadjustedMovement`，失败再不带），把
   `movementX/Y` 送成相对移动，锁上与放开都告诉客户；frame 里由嵌入方用 `allow` 开，没开时客户拿不到锁、日志说怎么开。raylib（GLFW）的
   `DisableCursor()` 不改就用上。实测补充（2026-11-23 的原型 `g9/proto-1.log` 与浏览器步骤）：三家的 `requestPointerLock()` 都返回 promise，
-  不加速的那次失败时也发 `pointerlockerror`；Chromium 刚放开后约一秒里再要被拒（`NotAllowedError`）；Playwright 的 WebKit 这一回在顶层也
+  不加速的那次失败时也发 `pointerlockerror`；Chromium 在几次很快的锁与放开之后再要被拒（`NotAllowedError`：“Too many pointer lock requests in a short window of time”，窗口多长
+  没量）；Playwright 的 WebKit 这一回在顶层也
   锁不住（`WrongDocumentError`：窗口没有焦点），与 11-22 的“成”不同，原因没查；无头里 Esc 不放开锁，锁着时真鼠标报的移动量不是鼠标的。
 - 手柄：内核还没有 `/dev/input/event*`，我们的 SDL3 关了 JOYSTICK（`build-wayland.sh`），SDL 的 evdev 要的 ioctl 比外部报告列的多；
   Firefox 没有震动。等有人要再做。Chromium 的 frame 默认就允许 `gamepad`（实测的 `featurePolicy`）。

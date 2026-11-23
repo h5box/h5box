@@ -420,7 +420,8 @@ commit 不上传。
   支持不加速的移动，Chromium、Firefox 第二次要都成；以后这个页面直接不带）；一次只要一个。锁在屏幕元素上，锁着时 `pointermove` 等事件的
   `movementX/Y`（乘缩放）成为 `relative` 输入，不再送位置，`pointerleave` 不算离开，按下时不 `setPointerCapture`。
 - 浏览器放开（Esc、切到别的窗口或标签页、页面隐藏、程序的锁失效后页面调 `exitPointerLock()`）：`pointerlockchange`，客户收到
-  `unlocked`；persistent 的锁仍然要，下一次按下再锁（Chromium 在刚放开后的约一秒里拒绝新的请求：`NotAllowedError`，下次按下再要）。
+  `unlocked`；persistent 的锁仍然要，下一次按下再锁（Chromium 在几次很快的锁与放开之后拒绝新的请求：`NotAllowedError`“Too many pointer lock requests in a short window
+  of time”，原型里见到，窗口多长没量；下次按下再要；浏览器步骤在放开后等 1.5 秒再点）。
 - 拿不到时如实：客户收不到 `locked`；浏览器的拒绝写进合成器的日志（内核日志，`dmesg`；同一种错误一个页面一次）。frame 的沙箱没有
   `allow-pointer-lock`（这个文档还没锁成过时的 `SecurityError`；三家都是这个名字，同源的沙箱 iframe 的原型核实，Firefox 的消息是
   “Pointer Lock API is restricted via sandbox.”）时日志说怎么开（`a box in a frame needs boot({ frame: { url, allow:
