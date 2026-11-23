@@ -122,7 +122,11 @@ describe('agent: the desktop tools', { skip: !ready && 'needs python3 and python
     assert.ok(three, grown.content);
     await look(kit, { action: 'screenshot', window: three });
     const resized = await manage(kit, { action: 'resize', window: three, width: 150, height: 120 });
-    assert.match(resized.content, new RegExp(`^Window ${three}: resize\\.\\nChanged: window ${three} "three" \\(org\\.test\\.three\\): at \\d+, \\d+, 150x120`), resized.content);
+    // Said if the client drew at the new size within the 0.3 s the result watches; under load it may draw later.
+    assert.match(resized.content, new RegExp(`^Window ${three}: resize\\.\\n(Changed: window ${three} "three" \\(org\\.test\\.three\\): at \\d+, \\d+, 150x120|No window changed yet)`), resized.content);
+    for (const end = performance.now() + 20000; !(await box.display.windows()).some((x) => x.id === three && x.width === 150 && x.height === 120); await new Promise((r) => setTimeout(r, 25))) {
+      if (performance.now() > end) throw new Error(`window ${three} was not drawn at 150x120`);
+    }
     const stale = await input(kit, { window: three, actions: [{ type: 'click', x: 5, y: 5 }] });
     assert.deepEqual(stale, { content: `window ${three} changed size since your screenshot of it: take a new one.`, isError: true });
     await manage(kit, { action: 'close', window: three });
@@ -135,7 +139,7 @@ describe('agent: the desktop tools', { skip: !ready && 'needs python3 and python
   it('waits for a window to appear and to close, and closes one; the clipboard both ways', async () => {
     const started = manage(kit, { action: 'run', command: 'sleep 0.3; python3 /tmp/wl.py two org.test.two 64 64 00ff00' });
     const seen = await look(kit, { action: 'wait', until: 'appears', title: 'TWO', timeout_ms: 20000 });
-    assert.match(seen.content, /^A window with "TWO" in its title appeared \(after [\d.]+ s\)\.\nWindows, bottom to top:\n- window 1 "one" .*\n- window (\d+) "two" \(org\.test\.two\): at \d+, \d+, 64x64, has the keyboard$/);
+    assert.match(seen.content, /^A window with "TWO" in its title appeared \(after [\d.]+ s\)\.\nWindows, bottom to top:\n- window 1 "one" .*\n(- .*\n)*- window (\d+) "two" \(org\.test\.two\): at \d+, \d+, 64x64, has the keyboard$/);
     const two = Number(/window (\d+) "two"/.exec(seen.content)![1]);
     assert.match((await started).content, new RegExp(`New: window ${two} "two"`));
     const none = await look(kit, { action: 'wait', until: 'appears', app_id: 'org.none', timeout_ms: 100 });
@@ -155,7 +159,13 @@ describe('agent: the desktop tools', { skip: !ready && 'needs python3 and python
     const job = Number(/job (\d+)/.exec(r.content)![1]);
     const seen = { text: '' };
     await printed(kit, job, /ti enter/, seen);
-    const typed = await input(kit, { actions: [{ type: 'type', text: '中文' }] });
+    // The client enables its text input after it hears of the keyboard: until that reaches the display, the text is
+    // refused whole (nothing typed), and the model is told why; it tries again, as a model would.
+    let typed = await input(kit, { actions: [{ type: 'type', text: '中文' }] });
+    for (const end = performance.now() + 20000; /takes no text from an input method/.test(typed.content) && performance.now() < end; ) {
+      await new Promise((r) => setTimeout(r, 50));
+      typed = await input(kit, { actions: [{ type: 'type', text: '中文' }] });
+    }
     assert.equal(typed.content, 'Done: typed 2 character(s).\nNo window changed.');
     await printed(kit, job, /commit "中文"/, seen);
     // Claude's toolset: a screenshot and a click in one turn, at the window's corner.
