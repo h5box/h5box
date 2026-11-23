@@ -35,6 +35,31 @@ export interface FrameOptions {
    * docs/architecture.md, 隔离的源).
    */
   parent?: Element | ShadowRoot;
+  /**
+   * What the frame may ask the browser for besides its scripts, its origin and cross-origin isolation: none by
+   * default (docs/architecture.md, 隔离的源). 'pointer-lock' (the iframe's sandbox gets allow-pointer-lock): the
+   * display locks the pointer for a program that asks (games, 3D views); 'fullscreen': the display goes fullscreen
+   * for a program that asks in a user's gesture; 'screen-wake-lock', 'autoplay' (sound without a click in the frame),
+   * 'clipboard-write' (images to the system's clipboard): for what later versions do with them. Each but the first
+   * goes into the iframe's allow attribute. An unknown name fails boot() with EINVAL.
+   */
+  allow?: FrameCapability[];
+}
+
+/** What FrameOptions.allow can list, in the order the iframe's attributes have them. */
+export const FRAME_CAPABILITIES = ['pointer-lock', 'fullscreen', 'screen-wake-lock', 'autoplay', 'clipboard-write'] as const;
+export type FrameCapability = (typeof FRAME_CAPABILITIES)[number];
+
+/** The iframe's sandbox and allow attributes with `capabilities` (FrameOptions.allow); EINVAL for one not in FRAME_CAPABILITIES. */
+export function frameAttributes(capabilities: readonly FrameCapability[] = []): { sandbox: string; allow: string } {
+  if (!Array.isArray(capabilities)) throw new H5BoxError('EINVAL: frame.allow: not a list of capabilities', E.INVAL);
+  const bad = capabilities.find((c) => !FRAME_CAPABILITIES.includes(c));
+  if (bad !== undefined) throw new H5BoxError(`EINVAL: frame.allow: unknown capability ${JSON.stringify(bad)}: one of ${FRAME_CAPABILITIES.join(', ')}`, E.INVAL);
+  const given = FRAME_CAPABILITIES.filter((c) => capabilities.includes(c));
+  return {
+    sandbox: given[0] === 'pointer-lock' ? 'allow-scripts allow-same-origin allow-pointer-lock' : 'allow-scripts allow-same-origin',
+    allow: ['cross-origin-isolated', ...given.filter((c) => c !== 'pointer-lock')].join('; '),
+  };
 }
 
 /** How long the frame page may take to start once it has loaded. */
@@ -183,12 +208,14 @@ export async function openFrame(options: FrameOptions, boot: FrameBoot): Promise
   const parent = options.parent ?? document.body ?? document.documentElement;
   // An iframe outside the document never loads: boot() would wait for it forever.
   if (!parent.isConnected) throw new H5BoxError('EINVAL: frame.parent is not in the document', E.INVAL);
-  const iframe = document.createElement('iframe');
   // Cross-origin isolation (SharedArrayBuffer) reaches another origin's frame of an isolated page only if
-  // delegated. A frame page isolated by its own Document-Isolation-Policy does not need it.
-  iframe.allow = 'cross-origin-isolated';
-  // The frame needs its origin (storage, service worker) and scripts, nothing else: no popups, no navigating this page.
-  iframe.setAttribute('sandbox', 'allow-scripts allow-same-origin');
+  // delegated (a frame page isolated by its own Document-Isolation-Policy does not need it). The frame needs its
+  // origin (storage, service worker) and scripts, nothing else (no popups, no navigating this page) but what the
+  // embedder allows.
+  const { sandbox, allow } = frameAttributes(options.allow);
+  const iframe = document.createElement('iframe');
+  iframe.allow = allow;
+  iframe.setAttribute('sandbox', sandbox);
   iframe.hidden = true;
   iframe.title = 'h5box';
   iframe.src = url.href;

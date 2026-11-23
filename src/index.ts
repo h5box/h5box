@@ -74,7 +74,7 @@ export type { CaptureOptions, PortalCapture } from './api/h5box.ts';
 export type { LazyFileSpec, ProcessInfo } from './kernel/service.ts';
 export type { ImageInfo } from './kernel/fs/imagefs.ts';
 export type { ExportInfo, ExportOptions, RestoreInfo, RestoreOptions, SnapshotInfo } from './kernel/snapshot.ts';
-export type { FrameOptions } from './api/frame.ts';
+export type { FrameCapability, FrameOptions } from './api/frame.ts';
 export type { LiteBox, LiteMountSource, LiteShell, LiteShellOptions, LiteShellResult, LiteShellRunOptions } from './lite/box.ts';
 export type { DirHandleLike, FileHandleLike, WritableLike } from './shared/dir-access.ts';
 export type { FetchHandler, FetchHandlers } from './api/fetchnet.ts';

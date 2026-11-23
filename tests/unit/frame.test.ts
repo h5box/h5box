@@ -6,7 +6,7 @@
 
 import assert from 'node:assert/strict';
 import { afterEach, describe, it, mock } from 'node:test';
-import { MISSES, SILENCE_MS, WATCH_MS, openFrame, watchFrame } from '../../src/api/frame.ts';
+import { FRAME_CAPABILITIES, MISSES, SILENCE_MS, WATCH_MS, frameAttributes, openFrame, watchFrame, type FrameCapability } from '../../src/api/frame.ts';
 import { H5Box, type PortalInfo, type PortalOptions } from '../../src/api/h5box.ts';
 import { FRAME_HELLO, type FrameBoot, type FrameReply, type FrameRequest } from '../../src/frame/protocol.ts';
 import { CAPTURE_REQUEST, type CaptureRequest } from '../../src/portal/protocol.ts';
@@ -257,9 +257,13 @@ describe('the frame in the embedding page (openFrame)', () => {
     parentNode: FakeNode | null = null;
     onload: (() => void) | null = null;
     src = '';
+    allow = '';
+    readonly attributes: Record<string, string> = {};
     readonly posted: { message: unknown; origin: string; ports: MessagePort[] }[] = [];
     readonly contentWindow = { postMessage: (message: unknown, origin: string, ports: MessagePort[]) => void this.posted.push({ message, origin, ports }) };
-    setAttribute(): void {}
+    setAttribute(name: string, value: string): void {
+      this.attributes[name] = value;
+    }
     get isConnected(): boolean {
       return !!this.parentNode?.isConnected;
     }
@@ -321,6 +325,38 @@ describe('the frame in the embedding page (openFrame)', () => {
     assert.deepEqual([iframe.posted[0].origin, iframe.posted[0].ports.length, (iframe.posted[0].message as { type: string }).type], [BOX, 2, FRAME_HELLO]);
     await link.close();
     assert.deepEqual(parent.children, []);
+  });
+
+  it("allows the frame nothing but its scripts, its origin and isolation unless the embedder lists more (allow); refuses what it does not know before any iframe", async () => {
+    mock.timers.enable({ apis: ['setTimeout'] });
+    const { iframes } = page();
+    const parent = new FakeNode();
+    void openFrame({ url: `${BOX}/frame.html`, parent: parent as unknown as Element }, boot).catch(() => {});
+    assert.deepEqual([iframes[0].attributes, iframes[0].allow], [{ sandbox: 'allow-scripts allow-same-origin' }, 'cross-origin-isolated']);
+    void openFrame({ url: `${BOX}/frame.html`, parent: parent as unknown as Element, allow: ['fullscreen', 'pointer-lock'] }, boot).catch(() => {});
+    assert.deepEqual([iframes[1].attributes, iframes[1].allow], [{ sandbox: 'allow-scripts allow-same-origin allow-pointer-lock' }, 'cross-origin-isolated; fullscreen']);
+    for (const bad of [['camera'], ['fullscreen', 'Fullscreen'], 'fullscreen', [1]]) {
+      await assert.rejects(openFrame({ url: `${BOX}/frame.html`, parent: parent as unknown as Element, allow: bad as FrameCapability[] }, boot), {
+        code: 'EINVAL',
+        message: /^EINVAL: frame\.allow: /,
+      });
+    }
+    assert.equal(iframes.length, 2);
+  });
+
+  it('maps each capability: pointer-lock to the sandbox, the others to allow, in one order whatever the order given', () => {
+    assert.deepEqual(frameAttributes(), { sandbox: 'allow-scripts allow-same-origin', allow: 'cross-origin-isolated' });
+    assert.deepEqual(frameAttributes([]), frameAttributes());
+    assert.deepEqual(frameAttributes(['clipboard-write', 'autoplay', 'screen-wake-lock', 'fullscreen', 'pointer-lock', 'fullscreen']), {
+      sandbox: 'allow-scripts allow-same-origin allow-pointer-lock',
+      allow: 'cross-origin-isolated; fullscreen; screen-wake-lock; autoplay; clipboard-write',
+    });
+    assert.deepEqual(FRAME_CAPABILITIES, ['pointer-lock', 'fullscreen', 'screen-wake-lock', 'autoplay', 'clipboard-write']);
+    assert.throws(() => frameAttributes(['geolocation' as FrameCapability]), {
+      code: 'EINVAL',
+      message: 'EINVAL: frame.allow: unknown capability "geolocation": one of pointer-lock, fullscreen, screen-wake-lock, autoplay, clipboard-write',
+    });
+    assert.throws(() => frameAttributes('fullscreen' as unknown as FrameCapability[]), { code: 'EINVAL', message: 'EINVAL: frame.allow: not a list of capabilities' });
   });
 
   it('goes into the body by default; refuses a parent outside the document; removes a frame that does not start', async () => {
