@@ -5,7 +5,7 @@
 //   h5box-dist-<version>.tar.gz   one directory, h5box-dist-<version>/: every file the build wrote to
 //                                 dist/ (h5box.js, agent.js, lite.js, the three workers, frame.html,
 //                                 frame.js, portal.sw.js, portal.capture.js, display.js, screen.js, display.worker.js,
-//                                 gpu.worker.js, audio.js, audio.worklet.js and their source maps), LICENSE, NOTICE,
+//                                 gpu.worker.js, gpu.webgpu.js, audio.js, audio.worklet.js and their source maps), LICENSE, NOTICE,
 //                                 THIRD-PARTY-LICENSES.txt (the licences of the npm packages bundled
 //                                 in them, read off the source maps) and MANIFEST.json (version,
 //                                 commit, each file's size and sha256)
