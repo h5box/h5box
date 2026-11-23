@@ -581,7 +581,7 @@ WebKit 的 `insertText` 是不经组字放进来的文字（可信）；Firefox�
 | `sdl3-demo`：提交成 SDL 的文本 | 过 | 过 | 过 |
 | foot（程序包 apps-g10，挂字体层）：textarea 在提示符后、随光标每字一格；组字画在光标处；中文进 bash，同一任务的组字也不丢；“中”“文”画成不同的字 | 过 | 过 | 过 |
 
-工作站的回归（按改动的门槛，各道同时跑）与只跑显示步骤的 WebKit 记录轮。第一次跑（61644d3）时 Firefox 的 foot 一步丢过“中文”（上面 foot
+工作站的回归（按改动的门槛，各道同时跑）与只跑显示步骤的 WebKit 记录轮。第一次跑（ca63746）时 Firefox 的 foot 一步丢过“中文”（上面 foot
 一条说的原因），改了页面之后同一处过；WebKit 的 `insertText`、Chromium 的 CDP 组字在跨源 frame 里照常。
 
 **要人测**：三家桌面版各用中文拼音、日文、韩文输入法在 foot 与 `sdl3-demo` 里打一段：候选框是否在光标下面、跟着光标走；选词时的 Enter、空格、

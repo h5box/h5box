@@ -941,7 +941,8 @@ Asyncify 与 2,778 个循环的信号检查，本机 38 秒），进 `apps-g6.tg
 浏览器能力第二批给 `wl-client` 加了 `--text-input`（[display.md](display.md)“输入法”）：脚本多生成 `text-input-unstable-v3.xml` 的客户端代码、
 链进 wl-client（SDL3 的部分不变）。在 `h5box-toolchain:g5` 上重编：链接产物 120,709 字节，预处理后 111,722（gzip 45,344，sha256
 `bc0e05c439262841a7e74ea04c17d1be2b1569d3008f1cdb0ec6ffdb911da9e5`；256 个循环的信号检查），进 `apps-g10.tgz`；同一次编出的 `sdl3-demo.wasm`
-与 apps-g6 的链接产物逐字节相同（`01de2474…a5271a`），没换。
+与 apps-g6 的链接产物逐字节相同（`01de2474…a5271a`），没换（那一次用的脚本还没有下一节给 SDL3 加的声音开关；合起来的程序包里的
+`sdl3-demo.wasm` 是下一节重编的那一份）。
 
 ### 声音（OSS）
 

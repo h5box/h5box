@@ -294,8 +294,12 @@ Collabora, Ltd.), staging/fractional-scale/fractional-scale-v1.xml (MIT
 licence; Copyright © 2022 Kenny Levinsen),
 unstable/relative-pointer/relative-pointer-unstable-v1.xml and
 unstable/pointer-constraints/pointer-constraints-unstable-v1.xml (MIT licence;
-Copyright © 2014 Jonas Ådahl, Copyright © 2015 Red Hat Inc.); their notices and the permission
-text are kept at the top of that file.
+Copyright © 2014 Jonas Ådahl, Copyright © 2015 Red Hat Inc.), and
+unstable/text-input/text-input-unstable-v3.xml (Copyright © 2012, 2013 Intel
+Corporation, Copyright © 2015, 2016 Jan Arne Petersen, Copyright © 2017, 2018
+Red Hat, Inc., Copyright © 2018 Purism SPC; under that file's own permission
+notice, which is not the MIT licence's); their notices and the permission
+texts are kept at the top of that file.
 The keymap it sends to its clients (src/display/keymap.ts) is a reduction by
 hand of what xkeyboard-config 2.48 describes for a US keyboard (keycodes/evdev,
 types/basic and numpad, compat/basic, misc, ledcaps and lednum, symbols/pc,
@@ -310,7 +314,11 @@ tools/toolchain/build-wayland.sh; in the program package the tests use, in no
 release yet), link Wayland 1.24.0 (MIT licence), libxkbcommon 1.13.2 (MIT and
 X11-style licences, in its LICENSE) and, the second, SDL3 3.4.20 (zlib
 licence), with the patches in tools/toolchain/patches/ (h5box's parts:
-Apache-2.0 OR MIT).
+Apache-2.0 OR MIT). wl-client.wasm also contains code generated from
+xdg-shell.xml (MIT licence) and text-input-unstable-v3.xml of wayland-protocols
+1.45 (Copyright © 2012, 2013 Intel Corporation, Copyright © 2015, 2016 Jan
+Arne Petersen, Copyright © 2017, 2018 Red Hat, Inc., Copyright © 2018 Purism
+SPC; under the permission notice in that file).
 
 The terminal foot.wasm (built by tools/toolchain/build-foot.sh; in the program
 package the tests use, in no release yet; an image carries it only where it is
@@ -324,7 +332,18 @@ copyright (c) 2026 The FreeType Project (https://freetype.org). All rights
 reserved. Its data, foot-data.tar.gz, holds DejaVu Sans Mono 2.35 with its
 LICENSE (the Bitstream Vera and Arev font licences; DejaVu's changes are in
 the public domain), foot's terminfo (MIT licence) and h5box's fonts.conf and
-foot.ini.
+foot.ini. Built with its input method support, foot.wasm contains code
+generated from text-input-unstable-v3.xml of wayland-protocols 1.45, under the
+copyright and permission notice of that file (as for wl-client.wasm above).
+
+The CJK font layer, fonts-noto-sans-sc.tar.gz (made by
+tools/toolchain/fonts-cjk.mjs; in the program package the tests use, in no
+release yet; an image carries it only where it is named), contains Noto Sans
+SC 2.004, regular (https://github.com/notofonts/noto-cjk, release Sans2.004),
+unmodified, Copyright 2014-2021 Adobe (http://www.adobe.com/), licensed under
+the SIL Open Font License, Version 1.1, whose text is in that package
+(/usr/share/fonts/noto-sans-sc/LICENSE), with h5box's fontconfig file for it
+(Apache-2.0 OR MIT) and the cache fontconfig 2.18.4 made of its directory.
 
 The LVGL demo, lvgl-demo.wasm (built by tools/toolchain/build-lvgl.sh; in the
 program package the tests use, in no release yet; an image carries it only
