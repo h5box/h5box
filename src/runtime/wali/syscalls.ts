@@ -115,17 +115,10 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
     return done;
   };
 
-  // --- sound (begin) ---
-  const oss = createOssAdapter(mem, call);
-  // --- sound (end) ---
-  const write = (fd: number, buf: number, count: number): number => {
+  const copyWrite = (fd: number, buf: number, count: number): number => {
     buf >>>= 0;
     count >>>= 0;
     if (count === 0) return n(K.write, fd, mem.bytes(buf, 0));
-    // --- sound (begin) ---
-    const played = oss.write(fd, buf, count);
-    if (played !== null) return played;
-    // --- sound (end) ---
     let done = 0;
     while (done < count) {
       const want = Math.min(count - done, MAX_IO_BYTES);
@@ -136,6 +129,12 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
     }
     return done;
   };
+
+  // --- sound (begin) ---
+  const oss = createOssAdapter(mem, call, host.sys.channel.hdr);
+  const write = (fd: number, buf: number, count: number): number =>
+    count >>> 0 ? oss.write(fd, buf >>> 0, count >>> 0, () => copyWrite(fd, buf, count)) : copyWrite(fd, buf, count);
+  // --- sound (end) ---
 
   const pread = (fd: number, buf: number, count: number, offset: number): number => {
     buf >>>= 0;

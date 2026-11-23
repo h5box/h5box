@@ -9,6 +9,7 @@
 
 import { O_ACCMODE, O_NONBLOCK, O_RDONLY, POLLOUT, POLLWRNORM, S_IFCHR } from '../shared/abi.ts';
 import type { KValue } from '../shared/codec.ts';
+import { CH_DSP } from '../shared/channel.ts';
 import { E, KError } from '../shared/errno.ts';
 import {
   AFMT_QUERY,
@@ -371,6 +372,8 @@ class DspFile extends File {
   }
 
   write(task: Task | null, data: Uint8Array): number | Promise<number> {
+    // Through the channel: the process side writes here with OSS_WRITE from now on (runtime/wali/oss.ts).
+    if (task?.server) task.server.channel.hdr[CH_DSP] = 1;
     return this.play(task, data.byteLength, (from, to) => data.subarray(from, to));
   }
 

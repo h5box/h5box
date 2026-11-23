@@ -1,10 +1,13 @@
 // WALI adapter for /dev/dsp (kernel/dsp.ts): the OSS ioctls' arguments (an int, audio_buf_info, count_info) as the
-// kernel's plain values (shared/oss.ts), and writes to a descriptor that took one of them as OSS_WRITE, which the
-// kernel copies from this process's memory into the ring itself: the samples are copied once on their way.
+// kernel's plain values (shared/oss.ts), and writes to a descriptor this thread knows is /dev/dsp as OSS_WRITE, which
+// the kernel copies from this process's memory into the ring itself: the samples are copied once on their way. A
+// thread knows it once the descriptor took an OSS ioctl there, or a write there went to /dev/dsp (the kernel says so
+// in the channel's CH_DSP word): a program may set the device up on one thread and write on another (FFmpeg does).
 
 import type { KValue } from '../../shared/codec.ts';
 import { E } from '../../shared/errno.ts';
 import { K } from '../../shared/kcalls.ts';
+import { CH_DSP } from '../../shared/channel.ts';
 import { OSS_WRITE, SNDCTL, type BufInfo, type CountInfo } from '../../shared/oss.ts';
 import type { Mem } from '../mem.ts';
 
@@ -39,12 +42,13 @@ const OSS_ARGS: ReadonlyMap<number, OssArg> = new Map<number, OssArg>([
 export interface OssAdapter {
   /** The ioctl, if `req` is one of OSS's; null otherwise. */
   ioctl(fd: number, req: number, argp: number): number | null;
-  /** The write, if `fd` took an OSS ioctl; null otherwise (write it as any other). */
-  write(fd: number, buf: number, count: number): number | null;
+  /** The write: as OSS_WRITE to a descriptor known to be /dev/dsp, else as `copy` writes to any file. */
+  write(fd: number, buf: number, count: number, copy: () => number): number;
 }
 
-export function createOssAdapter(mem: Mem, call: (nr: number, ...args: KValue[]) => KValue): OssAdapter {
-  /** Descriptors that took an OSS ioctl: most likely /dev/dsp still (the kernel says ENOTTY if not). */
+/** `hint`: the header of this thread's syscall channel, whose CH_DSP word the kernel sets in a write to /dev/dsp. */
+export function createOssAdapter(mem: Mem, call: (nr: number, ...args: KValue[]) => KValue, hint: Int32Array): OssAdapter {
+  /** Descriptors known to be /dev/dsp, most likely still (the kernel says ENOTTY if not). */
   const dsp = new Set<number>();
   return {
     ioctl(fd, req, argp) {
@@ -69,14 +73,16 @@ export function createOssAdapter(mem: Mem, call: (nr: number, ...args: KValue[])
       }
       return 0;
     },
-    write(fd, buf, count) {
-      if (!dsp.has(fd)) return null;
-      const r = call(K.ioctl, fd, OSS_WRITE, [buf >>> 0, count >>> 0]) as number;
-      // Another file now (closed, and the number reused): it writes as usual from now on.
-      if (r === -E.NOTTY || r === -E.BADF) {
+    write(fd, buf, count, copy) {
+      if (dsp.has(fd)) {
+        const r = call(K.ioctl, fd, OSS_WRITE, [buf, count]) as number;
+        if (r !== -E.NOTTY && r !== -E.BADF) return r;
+        // Another file now (closed, and the number reused): it writes as usual from now on.
         dsp.delete(fd);
-        return null;
       }
+      hint[CH_DSP] = 0;
+      const r = copy();
+      if (hint[CH_DSP]) dsp.add(fd);
       return r;
     },
   };

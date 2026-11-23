@@ -10,6 +10,7 @@ import { createOssAdapter } from '../../src/runtime/wali/oss.ts';
 import { boxAudio } from '../../src/api/audio.ts';
 import { Mem } from '../../src/runtime/mem.ts';
 import { K } from '../../src/shared/kcalls.ts';
+import { CH_DSP } from '../../src/shared/channel.ts';
 import { AFMT_S16_LE, AFMT_U8, OSS_WRITE, SNDCTL } from '../../src/shared/oss.ts';
 
 /** `frames` frames of S16LE with `channels`, each sample the value `f(frame, channel)`. */
@@ -194,7 +195,15 @@ describe('WALI adapter for OSS', () => {
       calls.push([nr, ...args]);
       return (nr === K.ioctl ? (answers.get(args[1] as number) ?? -25) : -38) as never;
     };
-    return { mem, calls, oss: createOssAdapter(mem, call as never) };
+    // The channel header's CH_DSP word, as the kernel sets it in a write to /dev/dsp.
+    const hint = new Int32Array(16);
+    /** A write through the channel: `count` bytes, to /dev/dsp or not. */
+    const copy = (toDsp: boolean) => (): number => {
+      calls.push(['copy']);
+      if (toDsp) hint[CH_DSP] = 1;
+      return 4096;
+    };
+    return { mem, calls, hint, copy, oss: createOssAdapter(mem, call as never, hint) };
   }
 
   it('passes an int in and writes the int that came back', () => {
@@ -218,29 +227,46 @@ describe('WALI adapter for OSS', () => {
     assert.deepEqual([0, 4, 8].map((o) => mem.i32at(256 + o)), [99999, 2, 1234]);
   });
 
-  it('gives back the errno, leaves other requests alone, and writes from memory only after an OSS ioctl took', () => {
-    const { mem, calls, oss } = adapter(new Map<number, unknown>([[SNDCTL.DSP_GETISPACE, -22], [OSS_WRITE, 4096]]));
+  it('gives back the errno, leaves other requests alone, and writes as any file until it knows the descriptor', () => {
+    const { mem, calls, copy, oss } = adapter(new Map<number, unknown>([[SNDCTL.DSP_GETISPACE, -22], [OSS_WRITE, 4096]]));
     mem.setI32(64, 7);
     assert.equal(oss.ioctl(3, SNDCTL.DSP_GETISPACE, 64), -22);
     assert.equal(mem.i32at(64), 7);
     assert.equal(oss.ioctl(3, 0x5401, 64), null); // TCGETS
-    // Not seen take one: written as any other file.
-    assert.equal(oss.write(4, 1024, 4096), null);
-    assert.equal(oss.write(3, 1024, 4096), null);
+    // Neither an OSS ioctl nor a write that reached /dev/dsp: through the channel, every time.
+    for (const fd of [4, 3, 3]) assert.equal(oss.write(fd, 1024, 4096, copy(false)), 4096);
     assert.equal(oss.ioctl(3, SNDCTL.DSP_GETFMTS, 64), -25);
-    assert.equal(oss.write(3, 1024, 4096), null);
+    assert.equal(oss.write(3, 1024, 4096, copy(false)), 4096);
+    assert.deepEqual(calls.filter((c) => c[0] === 'copy').length, 4);
+    assert.equal(calls.some((c) => c[2] === OSS_WRITE), false);
   });
 
   it('writes from memory to a descriptor that took one, until the kernel says it is another file now', () => {
     const answers = new Map<number, unknown>([[SNDCTL.DSP_GETFMTS, 0x18], [OSS_WRITE, 4096]]);
-    const { calls, oss } = adapter(answers);
+    const { calls, copy, oss } = adapter(answers);
     assert.equal(oss.ioctl(5, SNDCTL.DSP_GETFMTS, 64), 0);
-    assert.equal(oss.write(5, 1024, 4096), 4096);
+    assert.equal(oss.write(5, 1024, 4096, copy(false)), 4096);
     assert.deepEqual(calls.at(-1), [K.ioctl, 5, OSS_WRITE, [1024, 4096]]);
+    // ENOTTY: another file now (the number reused); written through the channel, from then on too.
     answers.set(OSS_WRITE, -25);
-    assert.equal(oss.write(5, 1024, 4096), null);
+    assert.equal(oss.write(5, 1024, 4096, copy(false)), 4096);
+    assert.deepEqual(calls.slice(-2), [[K.ioctl, 5, OSS_WRITE, [1024, 4096]], ['copy']]);
     answers.set(OSS_WRITE, 4096);
-    assert.equal(oss.write(5, 1024, 4096), null);
+    oss.write(5, 1024, 4096, copy(false));
+    assert.deepEqual(calls.at(-1), ['copy']);
+  });
+
+  it('knows a descriptor from a write that reached /dev/dsp, as on a thread that never set the device up (FFmpeg)', () => {
+    const { calls, copy, oss } = adapter(new Map<number, unknown>([[OSS_WRITE, 4096]]));
+    // The first write goes through the channel; the kernel says it went to /dev/dsp.
+    assert.equal(oss.write(7, 1024, 4096, copy(true)), 4096);
+    assert.deepEqual(calls.at(-1), ['copy']);
+    assert.equal(oss.write(7, 1024, 4096, copy(true)), 4096);
+    assert.deepEqual(calls.at(-1), [K.ioctl, 7, OSS_WRITE, [1024, 4096]]);
+    // A write to another file clears what an earlier one said.
+    assert.equal(oss.write(8, 1024, 4096, copy(false)), 4096);
+    oss.write(8, 1024, 4096, copy(false));
+    assert.deepEqual(calls.at(-1), ['copy']);
   });
 });
 
