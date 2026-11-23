@@ -111,8 +111,8 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
       throw new Error(`${err.message}\n${name} printed:\n${await p.evaluate((n) => window.g.outs[n]?.text, name)}`);
     });
   const out = (p, name) => p.evaluate((n) => window.g.outs[n].text, name);
-  /** The screen's document: the page's, or the frame's. */
-  const screenDoc = (p, frame) => (frame ? p.frames().find((f) => f.url().startsWith(frameUrl)) : p);
+  /** The screen's document: the page's, or the frame's (none in Playwright's Firefox, which cannot reach a cross-origin frame). */
+  const screenDoc = (p, frame) => (frame ? p.frames().find((f) => f.url().startsWith(frameUrl)) ?? null : p);
   const state = (doc) => doc.evaluate(() => {
     const { locked, fullscreen } = window.h5screen();
     return { locked, fullscreen, calls: window.h5calls.splice(0) };
@@ -154,8 +154,17 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
       [frame ? frameUrl : null, frame?.allow ?? null, image, WAYLAND_CLIENT_PY],
     );
     const doc = screenDoc(p, frame);
-    await doc.evaluate(spy);
+    await doc?.evaluate(spy);
     return doc;
+  };
+  /**
+   * The client's configure once the browser has the screen fullscreen: the size of the screen's element then (the
+   * viewport in Chromium, the screen in Firefox: 1366 x 768 headless), with the state.
+   */
+  const fullConfigure = async (doc) => {
+    await waitState(doc, 'fullscreen', true, 'fullscreen');
+    const [w, h] = await doc.evaluate(() => [window.h5screen().root.clientWidth, window.h5screen().root.clientHeight]);
+    return new RegExp(`^configure ${w} ${h} fullscreen,activated$`);
   };
   /** The browser lets the pointer or fullscreen go in the screen's document, as on Escape. */
   const letGo = (doc, what) => doc.evaluate((what) => (what === 'lock' ? document.exitPointerLock() : document.exitFullscreen()), what);
@@ -163,13 +172,14 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
   /** persistStorage() as the screen's document answers persisted() after it; 'pending' after 3 s (a question to the user). */
   const persist = async (p, doc) => {
     const got = await p.evaluate(() => Promise.race([window.box.persistStorage().then((v) => v, (e) => `${e.code}: ${e.message}`), new Promise((r) => setTimeout(() => r('pending'), 3000))]));
-    const persisted = await doc.evaluate(() => navigator.storage.persisted());
+    const persisted = doc ? await doc.evaluate(() => navigator.storage.persisted()) : 'not reached';
     return { got, persisted };
   };
   const checkPersist = async (p, doc, where) => {
     const { got, persisted } = await persist(p, doc);
     console.log(`  persistStorage() ${where}: ${got} (navigator.storage.persisted() there: ${persisted})`);
     if (got === 'pending') assert.equal(browserName, 'firefox', `persistStorage() ${where} gave no answer in 3 s`);
+    else if (!doc) assert.equal(typeof got, 'boolean', `persistStorage() ${where}`);
     else assert.equal(got, persisted, `persistStorage() ${where} is the browser's answer`);
   };
   const lockWorks = browserName !== 'webkit';
@@ -228,9 +238,9 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
       await p.mouse.click(30, 20);
       await p.keyboard.press('KeyF');
       await until(p, 'fs', /^ask fullscreen$/);
-      await waitState(doc, 'fullscreen', true, 'after F');
-      // The page fullscreen: the output is the viewport, the client configured to it with the state.
-      await until(p, 'fs', /^configure 1000 700 fullscreen,activated$/);
+      // The page fullscreen: the output is the screen's element then, the client configured to it with the state.
+      const full = await fullConfigure(doc);
+      await until(p, 'fs', full);
       await stateOf(p, w.id, 'fullscreen');
       let { calls } = await state(doc);
       assert.deepEqual(calls.filter((c) => c.startsWith('requestFullscreen')), ['requestFullscreen {"navigationUI":"hide","keyboardLock":"browser"}']);
@@ -243,9 +253,10 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
       ({ calls } = await state(doc));
       assert.deepEqual(calls, browserName === 'chromium' ? ['keyboard.unlock null'] : []);
       // F again: in; F: the client out, and the page with it.
+      const before = (await out(p, 'fs')).length;
       await p.keyboard.press('KeyF');
       await waitState(doc, 'fullscreen', true, 'F again');
-      await until(p, 'fs', /configure 1000 700 fullscreen,activated\n(.*\n)*$/);
+      await p.waitForFunction(([f, s]) => new RegExp(s, 'm').test(window.g.outs.fs.text.slice(f)), [before, full.source], { timeout: 10000 });
       await p.keyboard.press('KeyF');
       await until(p, 'fs', /^ask normal$/);
       await waitState(doc, 'fullscreen', false, 'F out');
@@ -293,8 +304,7 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
             assert.equal((await state(doc)).fullscreen, false);
             assert.match(await dmesg(p), /display: the browser did not go fullscreen for a program that asked \(TypeError: .*\): a box in a frame needs boot\(\{ frame: \{ url, allow: \['fullscreen'\] \} \}\)/);
           } else {
-            await waitState(doc, 'fullscreen', true, 'F in the frame');
-            await until(p, 'fr', /^configure 1000 700 fullscreen,activated$/);
+            await until(p, 'fr', await fullConfigure(doc));
             if (browserName === 'chromium') {
               // keyboard.lock() is for top-level pages: the log says so (once).
               for (const end = Date.now() + 5000; !/did not lock the keyboard/.test(await dmesg(p)) && Date.now() < end; ) await p.waitForTimeout(100);
@@ -336,12 +346,19 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
           await p.mouse.click(w.x + 100, w.y + 100, { delay: HOLD });
           await waitState(doc, 'locked', true, "raylib's DisableCursor() and a click");
           // GLFW's first relative motion after a DisableCursor() from before the pointer came is from (0, 0), its
-          // virtual cursor's start (docs/display.md): the next are the movement.
-          const first = (await out(p, 'rl')).length;
+          // virtual cursor's start (docs/display.md), and the headless browser's own movement under the lock comes in
+          // too: once the program has seen some and is quiet, a movement is a frame's delta of its own.
           await doc.evaluate(nudge, [[7, -3]]);
-          await p.waitForFunction(([n, f]) => /^delta /m.test(window.g.outs[n].text.slice(f)), ['rl', first], { timeout: 10000 });
+          await until(p, 'rl', /^delta /);
+          for (let before = '', now = await out(p, 'rl'); now !== before; ) {
+            await p.waitForTimeout(300);
+            [before, now] = [now, await out(p, 'rl')];
+          }
+          const from = (await out(p, 'rl')).length;
           await doc.evaluate(nudge, [[5, 4]]);
-          await until(p, 'rl', /^delta 5 4$/);
+          await p.waitForFunction(([n, f]) => /^delta 5 4$/m.test(window.g.outs[n].text.slice(f)), ['rl', from], { timeout: 10000 }).catch(async (err) => {
+            throw new Error(`${err.message}\nrl printed after the movement:\n${(await out(p, 'rl')).slice(from)}`);
+          });
           // L: EnableCursor(): GLFW destroys its lock, the page lets the browser's go.
           await p.keyboard.press('KeyL', { delay: HOLD });
           await until(p, 'rl', /^cursor enabled$/);
