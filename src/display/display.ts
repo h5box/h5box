@@ -26,6 +26,7 @@
 // activated; a press anywhere but on its client's surfaces dismisses the grabbing popups, and goes to no one.
 
 import { type AppIcon, type AppInfo, Apps, type AppsOptions, type IconOptions, type LaunchOptions } from './apps.ts';
+import { Arbiter, type Operator } from './arbiter.ts';
 import { Client, type ClientHost, type Resource } from './client.ts';
 import { Clipboard, type HostData, hostData, MAX_DATA, textData } from './clipboard.ts';
 import { DECIDE_MS, type DropData, dropData, Drags } from './dnd.ts';
@@ -146,6 +147,28 @@ export type InputEvent =
    */
   | { type: 'drop'; x: number; y: number; files?: (File | { path: string; blob: Blob | null })[]; text?: string };
 
+/**
+ * Whose call it is (input(), update(), close()): `source: 'agent'`, an agent's, which the user's input comes before
+ * (arbiter.ts: EBUSY, ECANCELED); none, the embedder's own. `output`: the output the call's coordinates were worked out
+ * for (as capture() gave it): ESTALE, and nothing done, if it is another now.
+ */
+export interface InputOptions {
+  source?: 'agent';
+  output?: { width: number; height: number; scale: number };
+}
+
+/** A picture capture() took, with what was on the output then. */
+export interface Capture {
+  /** PNG, `width` × `height` pixels: `area` of the output, scaled down to fit if asked. */
+  png: Uint8Array;
+  width: number;
+  height: number;
+  /** What it shows, in output pixels: the output, a window's geometry, or a region of the output. */
+  area: { x: number; y: number; width: number; height: number };
+  output: { width: number; height: number; scale: number };
+  windows: WindowInfo[];
+}
+
 /** A failure of the embedder's call, with its errno. */
 export class DisplayError extends Error {
   readonly errno: number;
@@ -158,6 +181,7 @@ const ENOENT = 2;
 const EBUSY = 16;
 const EINVAL = 22;
 const EOPNOTSUPP = 95;
+const ESTALE = 116;
 
 const RUNTIME_DIR = '/run/user/0';
 const SOCKET = 'wayland-0';
@@ -568,6 +592,12 @@ function positive(name: string, v: unknown, fallback: number, max: number, integ
   return v;
 }
 
+/** The agent's quiet and idle times attach() gives (ScreenInit.agent): whole milliseconds up to a minute, else the default. */
+function agentTimes(a: ScreenInit['agent']): { quietMs?: number; idleMs?: number } {
+  const ms = (v: unknown): number | undefined => (Number.isSafeInteger(v) && (v as number) >= 0 && (v as number) <= 60000 ? (v as number) : undefined);
+  return { quietMs: ms(a?.quietMs), idleMs: ms(a?.idleMs) };
+}
+
 /** A shell's metric (ShellMetrics, units): an integer from 0 to 256, else 0. */
 const metric = (v: unknown): number => (Number.isInteger(v) && (v as number) >= 0 && (v as number) <= 256 ? (v as number) : 0);
 
@@ -675,6 +705,15 @@ export class Display implements ClientHost {
   /** The box's applications (apps.ts), from the first call that needs them; who hears they changed (watchApps). */
   private appRegistry: Apps | null = null;
   private appsWatcher: (() => void) | null = null;
+  /**
+   * The user's input and an agent's on the one seat (arbiter.ts). Who is operating goes to the page and the watcher
+   * (operator()) once an agent has called, or someone watches: before, nothing is sent and no timer runs.
+   */
+  private readonly arbiter = new Arbiter(() => performance.now());
+  private agentSeen = false;
+  private operatorWatcher: ((operator: Operator) => void) | null = null;
+  private operatorTold = '';
+  private operatorTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(host: DisplayHost, options: DisplayOptions = {}, log: (message: string) => void = () => {}) {
     this.host = host;
@@ -2288,6 +2327,8 @@ export class Display implements ClientHost {
     const screen: Screen = { page: init.page, painter: init.painter, visible: init.visible, ticking: false, layout: '', drawing: new Map(), cursor: 'default', copies: false, shell, clipboard: init.clipboard === true, lockWanted: false, fullscreenWanted: false, field: 'null', desktop: init.desktop === true };
     if (screen.desktop) this.apps_().watch('page', true);
     this.screen = screen;
+    this.arbiter.attach(agentTimes(init.agent));
+    this.operatorTold = '';
     // A lock on a page waits for the browser's.
     this.pageLock = false;
     screen.page.onmessage = (ev: MessageEvent<FromPage>) => this.screen === screen && this.fromPage(screen, ev.data);
@@ -2299,6 +2340,7 @@ export class Display implements ClientHost {
     this.sendCursor();
     this.reschedule();
     if (screen.desktop) screen.page.postMessage({ type: 'launches', launches: this.appRegistry!.launching() });
+    this.tellOperator();
     return this.info();
   }
 
@@ -2322,6 +2364,8 @@ export class Display implements ClientHost {
     const h = this.headless;
     this.setOutput(h.width, h.height, h.scale, true);
     this.reschedule();
+    this.arbiter.detach();
+    this.tellOperator();
   }
 
   /** Frame callbacks that wait are asked for again, the way they come now (the page's frames, or the timer). */
@@ -2334,6 +2378,7 @@ export class Display implements ClientHost {
 
   private fromPage(screen: Screen, m: FromPage): void {
     try {
+      if (m.type === 'input' || m.type === 'drag' || m.type === 'drop' || m.type === 'paste') this.fromUser(m.type === 'input' ? m.events : []);
       if (m.type === 'input') this.feed(m.events, true);
       else if (m.type === 'leave') {
         if (this.buttonsDown.size || this.moving) return;
@@ -2647,8 +2692,12 @@ export class Display implements ClientHost {
     this.apps_().watch('embedder', listener !== null);
   }
 
-  /** Changes a window as the shell would (WindowChange): ENOENT for no such window, EINVAL for a change that is none. */
-  update(id: number, change: WindowChange): void {
+  /**
+   * Changes a window as the shell would (WindowChange): ENOENT for no such window, EINVAL for a change that is none;
+   * an agent's (InputOptions) may be refused.
+   */
+  update(id: number, change: WindowChange, options?: InputOptions): void {
+    const agent = this.fromAgent(options);
     const w = this.window(id);
     if (typeof change !== 'object' || change === null) throw new DisplayError(EINVAL, 'update: the change is not an object');
     const k = this.scale;
@@ -2692,6 +2741,7 @@ export class Display implements ClientHost {
     if (focused) this.activate(w);
     this.updatePointer();
     this.refresh();
+    if (agent) this.agentDid([]);
   }
 
   private window(id: unknown): Window {
@@ -2700,15 +2750,90 @@ export class Display implements ClientHost {
     return w;
   }
 
-  /** Asks the window's client to close it (xdg_toplevel.close). */
-  close(id: number): void {
+  /** Asks the window's client to close it (xdg_toplevel.close); an agent's call (InputOptions) may be refused. */
+  close(id: number, options?: InputOptions): void {
+    const agent = this.fromAgent(options);
     this.window(id).top.res.post('close');
+    if (agent) this.agentDid([]);
   }
 
-  /** Feeds input, in order, as a page's would come; resolves once the drops among it (and before it) are done. */
-  input(events: InputEvent[]): Promise<void> {
+  /**
+   * Feeds input, in order, as a page's would come; resolves once the drops among it (and before it) are done. An
+   * agent's (InputOptions) may be refused, whole: EBUSY, ECANCELED (arbiter.ts), ESTALE (another output).
+   */
+  input(events: InputEvent[], options?: InputOptions): Promise<void> {
+    const agent = this.fromAgent(options);
     this.feed(events, false);
+    if (agent) this.agentDid(events);
     return this.dropping;
+  }
+
+  /** Whether a call is an agent's (and taken now): EINVAL for options that are none, the arbiter's refusal, ESTALE. */
+  private fromAgent(options: InputOptions | undefined): boolean {
+    if (options === undefined) return false;
+    if (typeof options !== 'object' || options === null) throw new DisplayError(EINVAL, 'the options are not an object');
+    const { source, output } = options;
+    if (source !== undefined && source !== 'agent') throw new DisplayError(EINVAL, `source: not 'agent': ${String(source)}`);
+    if (source) {
+      this.agentSeen = true;
+      const refused = this.arbiter.refusal();
+      if (refused) {
+        this.tellOperator();
+        throw new DisplayError(refused.errno, refused.message);
+      }
+    }
+    if (output !== undefined && (output?.width !== this.width || output.height !== this.height || output.scale !== this.scale)) {
+      const was = output && typeof output === 'object' ? `${String(output.width)}x${String(output.height)} at scale ${String(output.scale)}` : String(output);
+      throw new DisplayError(ESTALE, `the output is ${this.width}x${this.height} at scale ${this.scale} now, not ${was}: the coordinates were worked out for another`);
+    }
+    return source === 'agent';
+  }
+
+  /** An agent's call was taken. */
+  private agentDid(events: InputEvent[]): void {
+    this.arbiter.agent(events);
+    this.tellOperator();
+  }
+
+  /** The user's input (the page's: `events`, or a drag, a drop, a paste): the agent's keys and buttons released first. */
+  private fromUser(events: InputEvent[]): void {
+    const before = this.arbiter.user(events);
+    if (before.length) this.feed(before, true);
+    this.tellOperator();
+  }
+
+  /** Who is operating the seat now (arbiter.ts). */
+  operator(): Operator {
+    return this.arbiter.state();
+  }
+
+  /** Calls `listener` with who is operating each time that changes (who, the agent's pointer, holding); null: no one. */
+  watchOperator(listener: ((operator: Operator) => void) | null): void {
+    this.operatorWatcher = listener;
+    this.tellOperator();
+  }
+
+  /** Who is operating, to the page and the watcher if it changed (once an agent called, or while watched); again when the quiet or idle time runs out. */
+  private tellOperator(): void {
+    if (this.operatorTimer !== null) clearTimeout(this.operatorTimer);
+    this.operatorTimer = null;
+    if (!this.agentSeen && !this.operatorWatcher) return;
+    const operator = this.arbiter.state();
+    const json = JSON.stringify([operator.who, operator.pointer, operator.holding]);
+    if (json !== this.operatorTold) {
+      this.operatorTold = json;
+      this.screen?.page.postMessage({ type: 'operator', operator });
+      this.operatorWatcher?.(operator);
+    }
+    const next = this.arbiter.next();
+    if (next === null) return;
+    const timer = setTimeout(() => {
+      this.operatorTimer = null;
+      this.tellOperator();
+    }, next + 1);
+    // Under Node, it keeps no process alive.
+    (timer as { unref?: () => void }).unref?.();
+    this.operatorTimer = timer;
   }
 
   /** Input from the embedder, or from the page (`page`: its text where no text input is enabled any more is dropped). */
@@ -2963,30 +3088,74 @@ export class Display implements ClientHost {
 
   /** A PNG of the output, or of one window (its geometry, with its own transparency). */
   async screenshot(options: { window?: number } = {}): Promise<Uint8Array> {
+    return (await this.capture({ window: options?.window })).png;
+  }
+
+  /**
+   * A picture of the output, of a window (its geometry, with its own transparency) or of a region of the output (output
+   * pixels), scaled down to at most `maxSide` pixels a side and `maxPixels` pixels (averaging; never up), with the output
+   * and the windows as they were when it was drawn: what coordinates on it mean.
+   */
+  async capture(options: { window?: number; region?: { x: number; y: number; width: number; height: number }; maxSide?: number; maxPixels?: number } = {}): Promise<Capture> {
+    if (typeof options !== 'object' || options === null) throw new DisplayError(EINVAL, 'capture: the options are not an object');
+    const { window, region } = options;
+    const limit = (v: unknown, name: string): number => {
+      if (v === undefined) return Infinity;
+      if (!Number.isSafeInteger(v) || (v as number) < 1) throw new DisplayError(EINVAL, `capture: ${name} is not a positive integer: ${String(v)}`);
+      return v as number;
+    };
+    const maxSide = limit(options.maxSide, 'maxSide');
+    const maxPixels = limit(options.maxPixels, 'maxPixels');
+    if (window !== undefined && region !== undefined) throw new DisplayError(EINVAL, 'capture: a window or a region, not both');
     const k = this.scale;
-    if (options.window !== undefined) {
-      const w = this.window(options.window);
+    let out: Uint8ClampedArray;
+    let area: Capture['area'];
+    let windows: WindowInfo[];
+    if (window !== undefined) {
+      const w = this.window(window);
       const g = this.geometry(w);
       const width = toPixels(g.width, k);
       const height = toPixels(g.height, k);
       if (width === 0 || height === 0) throw new DisplayError(EBUSY, `window ${w.id} has nothing to show yet`);
       const got = await this.captures(this.layers(w).map((p) => p.s));
-      const out = new Uint8ClampedArray(width * height * 4);
-      for (const p of this.layers(w)) this.draw(out, width, height, p.s, toPixels(p.x - g.x, k), toPixels(p.y - g.y, k), got);
-      unpremultiply(out);
-      return encodePng(width, height, new Uint8Array(out.buffer));
+      // What it is now (the window may have gone, or changed, meanwhile).
+      const now = this.geometry(this.window(window));
+      out = new Uint8ClampedArray(width * height * 4);
+      for (const p of this.layers(w)) this.draw(out, width, height, p.s, toPixels(p.x - now.x, k), toPixels(p.y - now.y, k), got);
+      windows = this.windowList();
+      const info = windows.find((i) => i.id === w.id)!;
+      area = { x: info.x, y: info.y, width, height };
+    } else {
+      const got = await this.captures(this.windows.flatMap((w) => (w.top.minimized ? [] : this.layers(w).map((p) => p.s))));
+      out = new Uint8ClampedArray(this.width * this.height * 4);
+      const px = new Uint32Array(out.buffer);
+      px.fill(new Uint32Array(new Uint8Array(BACKGROUND).buffer)[0]);
+      // Drawing may drop a client whose buffer is gone (pixels()), and its windows with it.
+      for (const w of [...this.windows]) {
+        if (w.top.minimized) continue;
+        const o = this.origin(w);
+        for (const p of this.layers(w)) this.draw(out, this.width, this.height, p.s, toPixels(o.x + p.x, k), toPixels(o.y + p.y, k), got);
+      }
+      windows = this.windowList();
+      area = { x: 0, y: 0, width: this.width, height: this.height };
+      if (region !== undefined) {
+        const r = region as Partial<Capture['area']> | null;
+        const ok = (v: unknown): v is number => Number.isSafeInteger(v);
+        if (!r || typeof r !== 'object' || !ok(r.x) || !ok(r.y) || !ok(r.width) || !ok(r.height)) throw new DisplayError(EINVAL, 'capture: region is not { x, y, width, height } in whole pixels');
+        const x0 = Math.max(0, r.x);
+        const y0 = Math.max(0, r.y);
+        const x1 = Math.min(this.width, r.x + r.width);
+        const y1 = Math.min(this.height, r.y + r.height);
+        if (x1 <= x0 || y1 <= y0) throw new DisplayError(EINVAL, `capture: region ${r.width}x${r.height} at ${r.x},${r.y} is not on the ${this.width}x${this.height} output`);
+        out = crop(out, this.width, x0, y0, x1 - x0, y1 - y0);
+        area = { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
+      }
     }
-    const got = await this.captures(this.windows.flatMap((w) => (w.top.minimized ? [] : this.layers(w).map((p) => p.s))));
-    const out = new Uint8ClampedArray(this.width * this.height * 4);
-    const px = new Uint32Array(out.buffer);
-    px.fill(new Uint32Array(new Uint8Array(BACKGROUND).buffer)[0]);
-    // Drawing may drop a client whose buffer is gone (pixels()), and its windows with it.
-    for (const w of [...this.windows]) {
-      if (w.top.minimized) continue;
-      const o = this.origin(w);
-      for (const p of this.layers(w)) this.draw(out, this.width, this.height, p.s, toPixels(o.x + p.x, k), toPixels(o.y + p.y, k), got);
-    }
-    return encodePng(this.width, this.height, new Uint8Array(out.buffer));
+    const output = { width: this.width, height: this.height, scale: this.scale };
+    const [width, height] = fitWithin(area.width, area.height, maxSide, maxPixels);
+    if (width !== area.width || height !== area.height) out = shrink(out, area.width, area.height, width, height);
+    if (window !== undefined) unpremultiply(out);
+    return { png: await encodePng(width, height, new Uint8Array(out.buffer, out.byteOffset, out.byteLength)), width, height, area, output, windows };
   }
 
   /**
@@ -3053,6 +3222,56 @@ export class Display implements ClientHost {
       }
     }
   }
+}
+
+/** `width` × `height` scaled to have at most `maxSide` pixels a side and `maxPixels` pixels (never up). */
+export function fitWithin(width: number, height: number, maxSide: number, maxPixels: number): [number, number] {
+  const k = Math.min(1, maxSide / Math.max(width, height), Math.sqrt(maxPixels / (width * height)));
+  return k >= 1 ? [width, height] : [Math.max(1, Math.floor(width * k)), Math.max(1, Math.floor(height * k))];
+}
+
+/** The `width` × `height` part at (x, y) of RGBA pixels `stride` pixels a row. */
+function crop(px: Uint8ClampedArray, stride: number, x: number, y: number, width: number, height: number): Uint8ClampedArray {
+  const out = new Uint8ClampedArray(width * height * 4);
+  for (let r = 0; r < height; r++) out.set(px.subarray(((y + r) * stride + x) * 4, ((y + r) * stride + x + width) * 4), r * width * 4);
+  return out;
+}
+
+/** RGBA pixels (premultiplied) `width` × `height` made `w` × `h` (no larger), each the average of the box of them it covers. */
+function shrink(px: Uint8ClampedArray, width: number, height: number, w: number, h: number): Uint8ClampedArray {
+  const out = new Uint8ClampedArray(w * h * 4);
+  const xs = Int32Array.from({ length: w + 1 }, (_, i) => Math.floor((i * width) / w));
+  const sum = new Float64Array(w * 4);
+  for (let ty = 0; ty < h; ty++) {
+    const y0 = Math.floor((ty * height) / h);
+    const y1 = Math.floor(((ty + 1) * height) / h);
+    sum.fill(0);
+    for (let y = y0; y < y1; y++) {
+      let i = y * width * 4;
+      for (let tx = 0; tx < w; tx++) {
+        let r = 0;
+        let g = 0;
+        let b = 0;
+        let a = 0;
+        for (let x = xs[tx]; x < xs[tx + 1]; x++, i += 4) {
+          r += px[i];
+          g += px[i + 1];
+          b += px[i + 2];
+          a += px[i + 3];
+        }
+        const o = tx * 4;
+        sum[o] += r;
+        sum[o + 1] += g;
+        sum[o + 2] += b;
+        sum[o + 3] += a;
+      }
+    }
+    for (let tx = 0; tx < w; tx++) {
+      const n = (xs[tx + 1] - xs[tx]) * (y1 - y0);
+      for (let c = 0; c < 4; c++) out[(ty * w + tx) * 4 + c] = sum[tx * 4 + c] / n;
+    }
+  }
+  return out;
 }
 
 /** Premultiplied alpha to straight (what PNG holds). */

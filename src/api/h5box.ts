@@ -656,6 +656,9 @@ export class H5Box {
       case 'apps':
         this.display.deliverApps();
         break;
+      case 'operator':
+        this.display.deliverOperator(event.operator);
+        break;
       // --- sound (begin) ---
       case 'audio':
         this.sound.deliver(event.state);

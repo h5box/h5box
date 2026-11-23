@@ -20,7 +20,7 @@ import { mountVolume, openVolume, volumesOf, type Volume, type VolumeOptions, ty
 import { isVolumeStore, localVolumeError, portStore, type LocalVolume, type VolumeStore } from '../shared/volume-store.ts';
 import type { Audit, AuditBatch, AuditEvent, NoteSource } from './audit.ts';
 import { displayCall } from './display.ts';
-import type { WindowInfo } from '../display/index.ts';
+import type { Operator, WindowInfo } from '../display/index.ts';
 // --- sound (begin) ---
 import type { AudioInfo, AudioState } from './dsp.ts';
 // --- sound (end) ---
@@ -380,6 +380,8 @@ export type ServiceEvent =
   | { type: 'windows'; windows: WindowInfo[] }
   /** The display's applications may have changed, while the embedder watches them (box.display.onApps). */
   | { type: 'apps' }
+  /** Who operates the display's seat changed, while the embedder watches it (box.display.onOperator). */
+  | { type: 'operator'; operator: Operator }
   // --- sound (begin) ---
   /** The box's sound changed state (box.audio, docs/audio.md). */
   | { type: 'audio'; state: AudioState }

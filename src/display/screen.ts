@@ -9,6 +9,7 @@
 //   painter ⇄ display: the buffers to draw (ToPainter); what was drawn, the page's frames (FromPainter)
 
 import type { LaunchFailure } from './apps.ts';
+import type { Operator } from './arbiter.ts';
 import type { InputEvent, WindowInfo } from './display.ts';
 import type { Rect } from './positioner.ts';
 
@@ -142,7 +143,9 @@ export type ToPage =
   /** To a desktop: the launches waiting for their first window (box.display.launch()'s), oldest first. */
   | { type: 'launches'; launches: { pid: number; app: string }[] }
   /** To a desktop: a launched program quit before it showed a window. */
-  | ({ type: 'failed' } & LaunchFailure);
+  | ({ type: 'failed' } & LaunchFailure)
+  /** Who is operating the seat (arbiter.ts), once an agent has: the page shows the agent's pointer and a notice while it is the agent. */
+  | { type: 'operator'; operator: Operator };
 
 export type FromPage =
   /** Input from the page's events, as box.display.input() takes it. */
@@ -220,6 +223,8 @@ export interface ScreenInit {
   clipboard: boolean;
   /** The page shows a desktop (docs/desktop.md): it is told of the applications and the launches. */
   desktop?: boolean;
+  /** How long an agent's input waits after the user's, and counts as operating after its last (arbiter.ts); defaults if left out. */
+  agent?: { quietMs?: number; idleMs?: number };
 }
 
 /** The pixel formats of wl_shm the display takes. */

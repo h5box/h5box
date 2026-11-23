@@ -4,7 +4,7 @@
 // the clients keep them (their shared mappings, mm.ts), memfd files of its own (fs/memfd.ts), and pipes, through
 // which it reads the clipboard of a client and gives a client the host's (pipe.ts).
 
-import type { BoxFiles, ClientConnection, Display, DisplayHost, FileHandle, GpuLink, ScreenInit, WindowInfo } from '../display/index.ts';
+import type { BoxFiles, ClientConnection, Display, DisplayHost, FileHandle, GpuLink, Operator, ScreenInit, WindowInfo } from '../display/index.ts';
 import * as A from '../shared/abi.ts';
 import { E, KError } from '../shared/errno.ts';
 import type { File } from './fs/file.ts';
@@ -273,10 +273,11 @@ function kernelError(err: unknown): unknown {
 }
 
 /**
- * KernelService.display(): `op` is one of H5Box.display's calls, or watch, watchApps; `tell` sends the windows, and
- * word that the applications changed, while the embedder watches them; `storage` takes dropped files in.
+ * KernelService.display(): `op` is one of H5Box.display's calls, or watch, watchApps, watchOperator; `tell` sends the
+ * windows, word that the applications changed, and who operates the seat, while the embedder watches them; `storage`
+ * takes dropped files in.
  */
-export async function displayCall(k: Kernel, op: string, args: unknown[], tell: (event: { type: 'windows'; windows: WindowInfo[] } | { type: 'apps' }) => void, storage: DropStorage): Promise<unknown> {
+export async function displayCall(k: Kernel, op: string, args: unknown[], tell: (event: { type: 'windows'; windows: WindowInfo[] } | { type: 'apps' } | { type: 'operator'; operator: Operator }) => void, storage: DropStorage): Promise<unknown> {
   try {
     let display = displays.get(k);
     if (op === 'enable') {
@@ -305,14 +306,16 @@ export async function displayCall(k: Kernel, op: string, args: unknown[], tell: 
         return d.windowList();
       case 'screenshot':
         return await d.screenshot((args[0] ?? {}) as { window?: number });
+      case 'capture':
+        return await d.capture((args[0] ?? {}) as never);
       case 'input':
-        await d.input(args[0] as never);
+        await d.input(args[0] as never, args[1] as never);
         return undefined;
       case 'close':
-        d.close(args[0] as number);
+        d.close(args[0] as number, args[1] as never);
         return undefined;
       case 'update':
-        d.update(args[0] as number, args[1] as never);
+        d.update(args[0] as number, args[1] as never, args[2] as never);
         return undefined;
       case 'watch':
         d.watch(args[0] ? (windows) => tell({ type: 'windows', windows }) : null);
@@ -326,6 +329,11 @@ export async function displayCall(k: Kernel, op: string, args: unknown[], tell: 
       case 'watchApps':
         d.watchApps(args[0] ? () => tell({ type: 'apps' }) : null);
         return undefined;
+      case 'operator':
+        return d.operator();
+      case 'watchOperator':
+        d.watchOperator(args[0] ? (operator) => tell({ type: 'operator', operator }) : null);
+        return d.operator();
       case 'readClipboard':
         return await d.readClipboard(args[0] as string | undefined);
       case 'writeClipboard':

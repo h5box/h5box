@@ -1,6 +1,7 @@
 // The display (docs/display.md): dist/display.js, which the kernel loads when the embedder enables the display
 // (kernel/display.ts), or an import under Node.
 
-export { Display, DisplayError, type DisplayInfo, type DisplayOptions, type InputEvent, type WindowChange, type WindowInfo, type WindowState } from './display.ts';
+export { Display, DisplayError, type Capture, type DisplayInfo, type DisplayOptions, type InputEvent, type InputOptions, type WindowChange, type WindowInfo, type WindowState } from './display.ts';
+export type { Operator } from './arbiter.ts';
 export type { BoxFiles, ClientConnection, DisplayHost, FileHandle, GpuLink } from './host.ts';
 export type { ScreenInit } from './screen.ts';

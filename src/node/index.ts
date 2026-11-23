@@ -21,7 +21,7 @@ export type { ExecOptions, ExecResult } from '../api/exec.ts';
 export type { BoxLimits, BoxUsage, GroupUsage, LimitEvent, LimitHit, LimitKind, ProcessUsage } from '../kernel/limits.ts';
 export type { AuditBatch, AuditEvent, AuditOptions, FileOp, NoteEvent } from '../kernel/audit.ts';
 export type { BoxAudit } from '../api/audit.ts';
-export type { BoxDisplay, DisplayInfo, DisplayInput, DisplayOptions, WindowChange, WindowInfo, WindowState } from '../api/display.ts';
+export type { BoxDisplay, DisplayCapture, DisplayInfo, DisplayInput, DisplayInputOptions, DisplayOperator, DisplayOptions, WindowChange, WindowInfo, WindowState } from '../api/display.ts';
 export type { AppIcon, AppInfo, AppsOptions, IconOptions, LaunchOptions } from '../api/display.ts';
 export type { AudioInfo, AudioState, AudioStreamInfo, BoxAudio } from '../api/audio.ts'; // sound
 // --- host commands (begin) ---

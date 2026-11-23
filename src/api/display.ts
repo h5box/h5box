@@ -2,14 +2,14 @@
 
 import type { AppIcon, AppInfo, AppsOptions, IconOptions, LaunchOptions } from '../display/apps.ts';
 import type { DesktopOptions, DesktopStrings } from '../display/desktop.ts';
-import type { DisplayInfo, DisplayOptions, InputEvent, WindowChange, WindowInfo, WindowState } from '../display/index.ts';
+import type { Capture, DisplayInfo, DisplayOptions, InputEvent, InputOptions, Operator, WindowChange, WindowInfo, WindowState } from '../display/index.ts';
 import type { Screen, ScreenOptions } from '../display/page.ts';
 import type { GpuStart } from '../gpu/protocol.ts';
 import { E } from '../shared/errno.ts';
 import { handedIfBlob } from '../shared/handoff.ts';
 import { H5BoxError, type KernelLink, type WorkerLink } from './link.ts';
 
-export type { DisplayInfo, DisplayOptions, InputEvent as DisplayInput, ScreenOptions as AttachOptions, WindowChange, WindowInfo, WindowState };
+export type { Capture as DisplayCapture, DisplayInfo, DisplayOptions, InputEvent as DisplayInput, InputOptions as DisplayInputOptions, Operator as DisplayOperator, ScreenOptions as AttachOptions, WindowChange, WindowInfo, WindowState };
 export type { AppIcon, AppInfo, AppsOptions, DesktopOptions, DesktopStrings, IconOptions, LaunchOptions };
 
 /** Where the display goes on a page: this page (pageScreens), or the box's frame (api/frame.ts). */
@@ -79,8 +79,9 @@ export class BoxDisplay {
   private readonly env: () => Record<string, string>;
   /** null: no page to show it on (Node). */
   private readonly screens: ScreenHost | null;
-  /** Who hears of the windows as they change (onWindows). */
+  /** Who hears of the windows as they change (onWindows), and of who operates the seat (onOperator). */
   private listeners: ((windows: WindowInfo[]) => void)[] = [];
+  private operatorListeners: ((operator: Operator) => void)[] = [];
   /** Who hears of the applications as they change (onApps), with the language each wants them in. */
   private appListeners: { listener: (apps: AppInfo[]) => void; options: AppsOptions }[] = [];
 
@@ -104,6 +105,7 @@ export class BoxDisplay {
     Object.assign(this.env(), info.env);
     if (this.listeners.length) this.watch(true);
     if (this.appListeners.length) this.watchApps(true);
+    if (this.operatorListeners.length) this.watchOperator(true);
     return info;
   }
 
@@ -118,30 +120,68 @@ export class BoxDisplay {
   }
 
   /**
+   * A picture as screenshot() takes it, or of a `region` of the output (output pixels), scaled down to at most
+   * `maxSide` pixels a side and `maxPixels` pixels if larger, with the output and the windows as they were when it
+   * was drawn: what its pixels are on the output (`area`). An agent's coordinates on it are worked out from these.
+   */
+  capture(options: { window?: number; region?: { x: number; y: number; width: number; height: number }; maxSide?: number; maxPixels?: number } = {}): Promise<Capture> {
+    return this.call('capture', options);
+  }
+
+  /**
    * Pointer, button, wheel and key events, in order, as a page's input would come; and an input method's `text` and
    * `preedit`, for the program with the keyboard's enabled text input (zwp_text_input_v3; without one, `text` is typed
    * key by key and `preedit` is EINVAL).
    */
-  input(events: InputEvent[]): Promise<void> {
+  input(events: InputEvent[], options?: InputOptions): Promise<void> {
     // Dropped files go to the kernel handed over (shared/handoff.ts); the kernel checks the rest.
     const handed = (e: InputEvent): InputEvent =>
       e?.type === 'drop' && Array.isArray(e.files)
         ? { ...e, files: e.files.map((f) => (f instanceof Blob ? handedIfBlob(f) : f && typeof f === 'object' ? { ...f, blob: handedIfBlob(f.blob) } : f)) }
         : e;
-    return this.call('input', Array.isArray(events) ? events.map(handed) : events);
+    return this.call('input', Array.isArray(events) ? events.map(handed) : events, ...(options === undefined ? [] : [options]));
   }
 
-  /** Asks a window's program to close it (xdg_toplevel.close). */
-  close(window: number): Promise<void> {
-    return this.call('close', window);
+  /** Asks a window's program to close it (xdg_toplevel.close); `options` as input()'s. */
+  close(window: number, options?: InputOptions): Promise<void> {
+    return this.call('close', window, ...(options === undefined ? [] : [options]));
   }
 
   /**
    * Changes a window as a shell does (WindowChange: raise and focus it, its state, its place, the size asked of its
    * program). ENOENT for no such window, EINVAL for a change that is none.
    */
-  update(window: number, change: WindowChange): Promise<void> {
-    return this.call('update', window, change);
+  update(window: number, change: WindowChange, options?: InputOptions): Promise<void> {
+    return this.call('update', window, change, ...(options === undefined ? [] : [options]));
+  }
+
+  /**
+   * Who is operating the display's seat: the user (on the page: holding a key or button, or within the quiet time
+   * after their input), an agent (input(), update() and close() with `source: 'agent'`, within its idle time), or
+   * neither; where the agent put the pointer; how long an agent's input waits (docs/display.md 输入的来源与仲裁).
+   */
+  operator(): Promise<Operator> {
+    return this.call('operator');
+  }
+
+  /** Calls `listener` with operator() each time who operates, the agent's pointer or the user's holding changes; returns what stops it. */
+  onOperator(listener: (operator: Operator) => void): () => void {
+    this.operatorListeners.push(listener);
+    if (this.operatorListeners.length === 1) this.watchOperator(true);
+    return () => {
+      const n = this.operatorListeners.length;
+      this.operatorListeners = this.operatorListeners.filter((l) => l !== listener);
+      if (n && !this.operatorListeners.length) this.watchOperator(false);
+    };
+  }
+
+  private watchOperator(on: boolean): void {
+    if (this.link) this.link.call('display', 'watchOperator', on).catch(() => {});
+  }
+
+  /** @internal Who operates the seat changed (ServiceEvent 'operator'). */
+  deliverOperator(operator: Operator): void {
+    for (const l of this.operatorListeners) l(operator);
   }
 
   /**

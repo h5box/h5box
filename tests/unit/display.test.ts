@@ -3456,3 +3456,128 @@ describe('display: drags into the box (wl_data_device enter, motion, leave, drop
     assert.equal(host.mounted.size, 16);
   });
 });
+
+describe('display: an agent\'s input and the user\'s (arbiter.ts)', () => {
+  /** A display on a page whose agent times are short, a client with a pointer and keyboard on its 20 × 20 window. */
+  async function seat(agent = { quietMs: 40, idleMs: 60 }) {
+    const { host, display } = start({ width: 100, height: 100 });
+    const c = await connect(host);
+    const ids = await c.setup();
+    const pointer = c.id('wl_pointer');
+    const keyboard = c.id('wl_keyboard');
+    c.request(ids.seat, 'get_pointer', [pointer]);
+    c.request(ids.seat, 'get_keyboard', [keyboard]);
+    await c.window(host, ids, 20, 20, solid(20, 20, [0, 0, 255, 255]));
+    const page = new MessageChannel();
+    const painter = new MessageChannel();
+    const toPage: ToPage[] = [];
+    page.port1.onmessage = (ev) => toPage.push(ev.data);
+    display.attach({ page: page.port2, painter: painter.port2, width: 100, height: 100, scale: 1, visible: true, shell: null, clipboard: false, agent });
+    c.events();
+    const heard = (): string[] => c.events().filter((e) => (e.id === pointer || e.id === keyboard) && ['button', 'key', 'motion'].includes(e.name)).map((e) => `${e.name}(${e.args.slice(e.name === 'motion' ? 1 : 2).join(',')})`);
+    const operators = () => toPage.filter((m): m is Extract<ToPage, { type: 'operator' }> => m.type === 'operator').map((m) => m.operator);
+    return { display, heard, operators, fromPage: (m: FromPage) => page.port1.postMessage(m), close: () => (page.port1.close(), painter.port1.close()) };
+  }
+  const agent = { source: 'agent' } as const;
+
+  it('refuses an agent\'s input whole while the user holds a button, and within the quiet time after; the embedder\'s own goes on', async () => {
+    const s = await seat();
+    s.fromPage({ type: 'input', events: [{ type: 'pointer', x: 5, y: 5 }, { type: 'button', pressed: true }] });
+    let seen: string[] = [];
+    await until(() => (seen.push(...s.heard()), seen.includes('button(272,1)')), 'the user\'s press');
+    assert.throws(() => s.display.input([{ type: 'key', key: 'KeyA', pressed: true }, { type: 'key', key: 'KeyA', pressed: false }], agent), { errno: 16, message: /holds a key or button/ });
+    assert.throws(() => s.display.update(1, { state: 'maximized' }, agent), { errno: 16 });
+    assert.throws(() => s.display.close(1, agent), { errno: 16 });
+    // Input with no source is the embedder's own: as before.
+    s.display.input([{ type: 'key', key: 'KeyB', pressed: true }, { type: 'key', key: 'KeyB', pressed: false }]);
+    await tick();
+    assert.deepEqual(s.heard(), ['key(48,1)', 'key(48,0)'], 'none of the agent\'s keys came');
+    s.fromPage({ type: 'input', events: [{ type: 'button', pressed: false }] });
+    seen = [];
+    await until(() => (seen.push(...s.heard()), seen.includes('button(272,0)')), 'the user\'s release');
+    assert.throws(() => s.display.input([{ type: 'pointer', x: 6, y: 6 }], agent), { errno: 16, message: /ms more/ });
+    await new Promise((r) => setTimeout(r, 50));
+    await s.display.input([{ type: 'pointer', x: 6, y: 6 }], agent);
+    await tick();
+    assert.deepEqual(s.heard(), ['motion(6,6)']);
+    s.close();
+  });
+
+  it('releases what the agent holds before the user\'s input, and refuses the agent\'s next call once (ECANCELED)', async () => {
+    const s = await seat();
+    await s.display.input([{ type: 'pointer', x: 8, y: 8 }, { type: 'button', pressed: true }, { type: 'key', key: 'ShiftLeft', pressed: true }], agent);
+    await tick();
+    assert.deepEqual(s.heard(), ['motion(8,8)', 'button(272,1)', 'key(42,1)']);
+    s.fromPage({ type: 'input', events: [{ type: 'pointer', x: 3, y: 4 }] });
+    const seen: string[] = [];
+    await until(() => (seen.push(...s.heard()), seen.includes('motion(3,4)')), 'the user\'s move');
+    // Released first, last pressed first; then the user's move.
+    assert.deepEqual(seen, ['key(42,0)', 'button(272,0)', 'motion(3,4)']);
+    assert.throws(() => s.display.input([{ type: 'button', pressed: false }], agent), { errno: 125, message: /released/ });
+    // Told once; then the quiet time, then the agent again.
+    assert.throws(() => s.display.input([{ type: 'pointer', x: 9, y: 9 }], agent), { errno: 16 });
+    await new Promise((r) => setTimeout(r, 50));
+    await s.display.input([{ type: 'pointer', x: 9, y: 9 }], agent);
+    await tick();
+    assert.deepEqual(s.heard(), ['motion(9,9)']);
+    s.close();
+  });
+
+  it('checks an agent\'s coordinates against the output they were worked out for (ESTALE)', async () => {
+    const { display } = start({ width: 64, height: 48, scale: 2 });
+    assert.throws(() => display.input([{ type: 'pointer', x: 1, y: 1 }], { source: 'agent', output: { width: 64, height: 48, scale: 1 } }), { errno: 116, message: /64x48 at scale 2 now, not 64x48 at scale 1/ });
+    await display.input([{ type: 'pointer', x: 1, y: 1 }], { source: 'agent', output: { width: 64, height: 48, scale: 2 } });
+    assert.throws(() => display.input([], { source: 'robot' } as never), { errno: 22 });
+  });
+
+  it('tells the page who operates once an agent has, and only then; the agent\'s pointer until its idle time runs out', async () => {
+    const s = await seat({ quietMs: 20, idleMs: 60 });
+    s.fromPage({ type: 'input', events: [{ type: 'pointer', x: 2, y: 2 }] });
+    await new Promise((r) => setTimeout(r, 40));
+    assert.deepEqual(s.operators(), [], 'no agent yet: nothing is sent');
+    await s.display.input([{ type: 'pointer', x: 30, y: 40 }], agent);
+    await until(() => s.operators().length === 1, 'the agent operates');
+    assert.deepEqual(s.operators()[0], { who: 'agent', pointer: { x: 30, y: 40 }, holding: false, wait: 0 });
+    assert.equal(s.display.operator().who, 'agent');
+    await until(() => s.operators().length === 2, 'the agent stopped');
+    assert.deepEqual(s.operators()[1], { who: null, pointer: null, holding: false, wait: 0 });
+    // The user: holding, and then nobody again.
+    s.fromPage({ type: 'input', events: [{ type: 'button', pressed: true }] });
+    await until(() => s.operators().at(-1)?.holding === true, 'the user holds');
+    s.fromPage({ type: 'input', events: [{ type: 'button', pressed: false }] });
+    await until(() => s.operators().at(-1)?.who === null, 'quiet again');
+    s.close();
+  });
+});
+
+describe('display: capture()', () => {
+  it('scales the output down to fit, averaging; gives a region, a window, and the output and windows with them', async () => {
+    const { host, display } = start({ width: 40, height: 20, scale: 2 });
+    const c = await connect(host);
+    const ids = await c.setup();
+    // 10 × 5 units, 20 × 10 pixels, at (0, 0): left half red, right half blue.
+    const px = new Uint8Array(20 * 10 * 4);
+    for (let i = 0; i < 200; i++) px.set(i % 20 < 10 ? [0, 0, 255, 255] : [255, 0, 0, 255], i * 4);
+    await c.window(host, ids, 20, 10, px, { scale: 2 });
+    const whole = await display.capture();
+    assert.deepEqual([whole.width, whole.height, whole.area, whole.output], [40, 20, { x: 0, y: 0, width: 40, height: 20 }, { width: 40, height: 20, scale: 2 }]);
+    assert.deepEqual(whole.windows, display.windowList());
+    const half = await display.capture({ maxSide: 20 });
+    const img = decodePng(half.png);
+    assert.deepEqual([half.width, half.height, img.width, img.height], [20, 10, 20, 10]);
+    assert.deepEqual(pixel(img, 0, 0), [255, 0, 0, 255]);
+    assert.deepEqual(pixel(img, 7, 0), [0, 0, 255, 255]);
+    assert.deepEqual(pixel(img, 12, 7), [0x20, 0x20, 0x20, 255]);
+    const few = await display.capture({ maxPixels: 200 });
+    assert.deepEqual([few.width, few.height], [20, 10]);
+    const region = await display.capture({ region: { x: 8, y: 2, width: 100, height: 4 }, maxSide: 1000 });
+    assert.deepEqual([region.width, region.height, region.area], [32, 4, { x: 8, y: 2, width: 32, height: 4 }]);
+    assert.deepEqual(pixel(decodePng(region.png), 0, 0), [255, 0, 0, 255]);
+    assert.deepEqual(pixel(decodePng(region.png), 4, 0), [0, 0, 255, 255]);
+    const win = await display.capture({ window: 1, maxSide: 10 });
+    assert.deepEqual([win.width, win.height, win.area], [10, 5, { x: 0, y: 0, width: 20, height: 10 }]);
+    await assert.rejects(display.capture({ region: { x: 50, y: 0, width: 4, height: 4 } }), { errno: 22 });
+    await assert.rejects(display.capture({ window: 1, region: { x: 0, y: 0, width: 4, height: 4 } }), { errno: 22 });
+    await assert.rejects(display.capture({ maxSide: 0 }), { errno: 22 });
+  });
+});
