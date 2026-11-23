@@ -73,7 +73,7 @@ h5box/
 │   ├── wasm/         加载时改写 Wasm：内存改为共享导入，导出函数表和全局
 │   ├── portal/       Service Worker、页面侧 client、WebSocket 垫片、前端路由、截图、公网分享
 │   ├── frame/        frame 页面（专用源上）：启动内核、加 CSP、注册并回答 Portal 的 SW
-│   ├── display/      显示：合成器（窗口管理、剪贴板、输入法）、页面侧 screen.js、外壳 shell.js、画师。禁：import 内核（只经 host.ts）
+│   ├── display/      显示：合成器、程序登记、screen.js、外壳 shell.js、桌面 desktop.js、画师。禁：import 内核（只经 host.ts）
 │   ├── gpu/          GPU Worker：命令环，GLES、EGL→WebGL 2，webgpu.h→WebGPU；C 侧 toolchain/gles/、webgpu/
 │   ├── audio/        声音的页面一侧（→ audio.js、audio.worklet.js）：每条流一个 AudioContext，Worklet 读共享内存里的环
 │   ├── lite/         精简 box：LiteBox（→ lite.js）、Worker 的服务（→ lite.worker.js）、目录挂载与符号链接、just-bash 补丁
@@ -129,7 +129,7 @@ flowchart TB
     prog["用户程序 .wasm（C、Rust；共享内存由内核创建并持有）"]; snd["声音 audio.js（按需）：/dev/dsp 的环 → AudioWorklet"]
     js["JS 可执行文件 Node.js（默认关闭）→ 原生库：TLS、Brotli、zstd、nghttp2、SQLite"]
     idb[("卷的存放处：嵌入方给，如 IndexedDB")]; rootfs[("rootfs.h5img：Range 按需下载，Cache API 缓存")]
-    disp["显示 display.js（按需进内核）：Wayland 子集、窗口、剪贴板、输入法、截图；显示 Worker 画、外壳画框、GPU Worker 画 GL 与 WebGPU"]
+    disp["显示 display.js（按需进内核）：Wayland 子集、窗口、程序登记、剪贴板；显示 Worker 画、外壳画框与桌面、GPU Worker 画 GL、WebGPU"]
   end
   srv --> model
   srv -- "工具调用：页面发起的 WebSocket" --> agent
@@ -169,6 +169,7 @@ flowchart TB
 - `docs/volumes.md`：持久卷（`box.mount` 的 `volume`、目录挂载的 `localVolume`）：用法、存放接口、语义、格式、落盘、合并、数字、分步。
 - `docs/gui.md`：图形界面与两条桥的调研（形态、实验、线程与命令环、分期、取舍）；`docs/webgpu.md`：WebGPU 的选型、做法与数字。
 - `docs/display.md`：显示：`box.display` 的用法、窗口与屏幕、外壳、剪贴板、键盘、输入法、指针锁与全屏、拖入、常亮、协议。
+- `docs/desktop.md`：桌面：`.desktop` 的登记与图标、`apps`/`icon`/`launch`/`onApps`、默认图标、外壳的桌面模式、上限、数字、分步。
 - `docs/browser-capabilities.md`：浏览器轻量能力的核实、实测与取舍；已做：指针锁全屏、frame 的 `allow`、存储、声音、输入法、拖入、常亮
 - `docs/audio.md`：声音（只播放）：`box.audio` 的用法、`/dev/dsp` 与 ioctl 表、采样率与缓冲、手势、frame、数字、要人测、以后。
 - `docs/audit.md`：审计记录：事件与字段、归属（含 HTTPS）、汇总、note 的来源、远程读取的开关、检查点与回滚、开销。
@@ -244,7 +245,7 @@ flowchart TB
 - 11-22 04:40 用户决定（存储）：做 box 自己的持久卷（`docs/volumes.md`），不给逐文件挂载合批；存放处由嵌入方给；
   同一个卷的第二个 box 拒绝（`EBUSY`）、不给只读视图。
 - 11-22 07:11 用户决定（图形界面）：两条桥都做、重性能与体积，gui.md 七项取舍按建议；WebGPU 三步已合入（Rust 的 wgpu 走 gles 后端），两批并行。
-- 11-24 04:17 用户决定（桌面）：做轻量桌面（图标、任务栏，agent 能操控），先只做电脑浏览器；盒里的程序与网页窗口都认。
+- 11-24 04:17 用户决定（桌面）：做轻量桌面（图标、任务栏，agent 能操控），先只做电脑浏览器；盒里的程序与网页窗口都认；第 1 步已合入。
 - 11-17 18:00 用户决定（方向）：AI agent 跑在 box 外、把 box 当执行沙箱；手机端与真机 Safari 以后再测。
 - 11-17 用户决定：21:47 已发布的 C 程序（BusyBox、bash、git、curl 等）暂不在 w10 工具链上重编，libc 的修复随下次重编带上；
   22:02 “网关解密注入”暂不做，优先考虑不部署网关的场景；22:38 上游的问题统一不上报（文档里只记“已知的上游问题与绕法”）；
@@ -265,11 +266,11 @@ flowchart TB
   十 agent 工具、Rust、GNU；十一 原生插件、sqlite、上限；十二 fetch、本地目录、远程通道；十三 Worker 复用；十四 快照；十五 审计；十六 宿主命令；十九 精简。
 - 11-22 10:00 踩坑（卷）：文件内容会被放掉（`MemFile.drop`）：`load()` 后要在同一段同步代码里用，隔着 await 的用 `readAsync`。
 - 11-22 14:39 踩坑（显示）：WebKit 的 Worker 无 WebGL，26.6 没有 moveBefore；Firefox 不让画布跨源进出隔离文档，偶尔读不出带共享内存的消息。
-- 环境（11-16 04:45 授权，已延到 11-24）：工作站是用户 Windows 主机里的 WSL（Docker，24 核与内存共用）：主会话加子代理
+- 环境（11-16 04:45 授权，已延到 11-25）：工作站是用户 Windows 主机里的 WSL（Docker，24 核与内存共用）：主会话加子代理
   合计最多 16 个核、容器可同时跑（11-19 用户放宽；是 0-15 号线程，即 8 个物理核）；WSL 的文件缓存不还给 Windows，临时目录和大文件
   用完即删。一切在 `~/h5box-toolchain/` 和 Docker 里（名字以 `h5box-` 开头），不改动宿主。演示 `demo-w8/`（容器 `h5box-demo`，回环
   8080/8090/8091）；回归入口 `w11-regress/regress.sh <源码包> <sha256> [参数]`（缓存 `cache/`、结果 `results/`），
-  产物包 `w10/apps-g14b.tgz`（换包 `H5BOX_APPS=`）。DNS 是 fake-IP，网关带 `--allow-net`。几批共用时一次只跑一个吃 CPU 的：
+  产物包 `w10/apps-dk1.tgz`（换包 `H5BOX_APPS=`）。DNS 是 fake-IP，网关带 `--allow-net`。几批共用时一次只跑一个吃 CPU 的：
   `regress.sh` 自己排队，别的起容器的命令包在 `w11-regress/with-lock.mjs` 里（`--list` 看队列）；队列里只放多核的编译与回归。
 - 踩坑：云端会话容器装不了 LLVM ≥ 21（真实工具链只在工作站）；4 核 15 GB，几批并行时本机只跑定向测试；会被平台重启（文件在、
   后台进程没了，被打断的子代理发消息即续上）。出网的 TLS 被代理重签：盒内连真实互联网用直连后端加 `allowPrivate`、信任 `/root/.ccr/ca-bundle.crt`。
