@@ -1,0 +1,58 @@
+foot drops a text-input-v3 done whose serial is not the number of commits it
+has made. foot commits a cursor rectangle each time its cursor moves (a key's
+echo, a preedit drawn), so a commit string the compositor sends before that
+commit reaches it carries the serial before, and the text never reaches the
+terminal. The protocol says such a done is applied as normal (the client only
+waits for a matching one before sending its own state again). This applies
+it, and drops only a done sent before the compositor saw foot's last enable
+or disable: those reset the state its changes were made to (foot disables
+and enables again to reset the input method, as for search).
+The change is h5box's (Apache-2.0 OR MIT); the files stay under foot's MIT
+license.
+
+--- a/ime.c
++++ b/ime.c
+@@ -156,8 +156,15 @@
+     struct seat *seat = data;
+     struct terminal *term = seat->ime_focus;
+
+-    if (seat->ime.serial != serial) {
+-        LOG_DBG("IME serial mismatch: expected=0x%08x, got 0x%08x",
++    /*
++     * A serial behind ours means the compositor had not yet seen our
++     * latest commits (cursor rectangles, mostly): the protocol says to
++     * apply the changes all the same. Only a done sent before it saw
++     * our last enable or disable is dropped, since that request reset
++     * the state those changes were made to.
++     */
++    if ((int32_t)(serial - seat->ime.reset_serial) < 0) {
++        LOG_DBG("IME serial from before the last reset: expected=0x%08x, got 0x%08x",
+                 seat->ime.serial, serial);
+         return;
+     }
+@@ -446,6 +453,7 @@
+
+     zwp_text_input_v3_commit(seat->wl_text_input);
+     seat->ime.serial++;
++    seat->ime.reset_serial = seat->ime.serial;
+ }
+
+ void
+@@ -463,6 +471,7 @@
+     zwp_text_input_v3_disable(seat->wl_text_input);
+     zwp_text_input_v3_commit(seat->wl_text_input);
+     seat->ime.serial++;
++    seat->ime.reset_serial = seat->ime.serial;
+ }
+
+ void
+--- a/wayland.h
++++ b/wayland.h
+@@ -263,6 +263,7 @@
+         } surrounding;
+
+         uint32_t serial;
++        uint32_t reset_serial;  /* serial after the last enable or disable */
+     } ime;
+ #endif
+ };
