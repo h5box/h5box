@@ -40,6 +40,16 @@ async function setup(image) {
       d.style.cssText = `position: fixed; left: 0; top: 0; width: ${w}px; height: ${h}px`;
       return d;
     },
+    /** A container in an open shadow root of the page's (an embedder's widget that keeps to its own root). */
+    shadowContainer(w, h) {
+      const outer = document.createElement('div');
+      outer.id = 'widget';
+      document.body.append(outer);
+      const d = document.createElement('div');
+      d.style.cssText = `position: fixed; left: 0; top: 0; width: ${w}px; height: ${h}px`;
+      outer.attachShadow({ mode: 'open' }).append(d);
+      return d;
+    },
     run(name, path, args) {
       const o = (this.outs[name] = { text: '', code: null });
       window.box.run(path, args, { onStdout: (d) => (o.text += dec.decode(d)), onStderr: (d) => (o.text += dec.decode(d)) }).then(
@@ -70,10 +80,13 @@ function spy() {
   wrap(Element.prototype, 'requestFullscreen', 'requestFullscreen');
   wrap(navigator.keyboard, 'lock', 'keyboard.lock');
   wrap(navigator.keyboard, 'unlock', 'keyboard.unlock');
+  // The screen's element, in the document or in an open shadow root of one of its elements; fullscreen as its own root
+  // (document, or that shadow root) has it: document.fullscreenElement is the outer host there.
   window.h5screen = () => {
-    const host = [...document.querySelectorAll('div')].find((d) => d.shadowRoot?.querySelector('.screen'));
+    const roots = [document, ...[...document.querySelectorAll('*')].map((e) => e.shadowRoot).filter(Boolean)];
+    const host = roots.flatMap((r) => [...r.querySelectorAll('div')]).find((d) => d.shadowRoot?.querySelector('.screen'));
     const root = host?.shadowRoot.querySelector('.screen');
-    return { host, root, locked: !!root && host.shadowRoot.pointerLockElement === root, fullscreen: !!host && document.fullscreenElement === host };
+    return { host, root, locked: !!root && host.shadowRoot.pointerLockElement === root, fullscreen: !!host && host.getRootNode().fullscreenElement === host };
   };
 }
 
@@ -157,16 +170,16 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
     assert.fail(`window ${id} is ${s}, not ${want}`);
   };
   /** Boots a box (in a frame with `allow`, or none: on the page), its display on a 640 x 400 container, the spy where the screen is. */
-  const start = async (p, frame, image = 'demo/rootfs.h5img') => {
+  const start = async (p, frame, image = 'demo/rootfs.h5img', inShadow = false) => {
     await p.evaluate(
-      async ([url, allow, image, client]) => {
+      async ([url, allow, image, client, inShadow]) => {
         const frame = url && { url, parent: window.g.container(640, 400), ...(allow ? { allow } : {}) };
         window.box = await window.g.boot(frame ? { frame, rootfs: new URL(`/${image}`, url).href } : {});
         await window.box.writeFile('/tmp/wl.py', client);
         await window.box.display.enable();
-        await window.box.display.attach(window.g.container(640, 400), { shell: false });
+        await window.box.display.attach(inShadow ? window.g.shadowContainer(640, 400) : window.g.container(640, 400), { shell: false });
       },
-      [frame ? frameUrl : null, frame?.allow ?? null, image, WAYLAND_CLIENT_PY],
+      [frame ? frameUrl : null, frame?.allow ?? null, image, WAYLAND_CLIENT_PY, inShadow],
     );
     const doc = screenDoc(p, frame);
     await doc?.evaluate(spy);
@@ -348,6 +361,27 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
         await waitState(doc, 'locked', false, "the browser's lock that came too late");
         await p.evaluate(() => window.box.shutdown());
       });
+
+    await step('fullscreen with the container in an open shadow root of the page: the screen stays fullscreen (document.fullscreenElement is the outer host there)', async () => {
+      const p = await open();
+      const doc = await start(p, null, 'demo/rootfs.h5img', true);
+      await python(p, 'sh', ['sh', 'org.example.shadow', '200', '100', 'ff00ff', '--fullscreen']);
+      await until(p, 'sh', /^mapped$/);
+      const w = await windowOf(p, 'sh');
+      await p.mouse.click(30, 20);
+      await p.keyboard.press('KeyF');
+      await until(p, 'sh', /^ask fullscreen$/);
+      const full = await fullConfigure(doc);
+      await until(p, 'sh', full);
+      await p.waitForTimeout(1000);
+      assert.equal((await state(doc)).fullscreen, true, "the browser's fullscreen, a second on");
+      await stateOf(p, w.id, 'fullscreen');
+      const text = await out(p, 'sh');
+      assert.doesNotMatch(text.slice(text.lastIndexOf(full.source.slice(1, -1))), /^configure (?!.*fullscreen)/m, 'no configure out of fullscreen after it');
+      await letGo(doc, 'fullscreen');
+      await until(p, 'sh', /^configure 200 100 activated$/);
+      await p.evaluate(() => window.box.shutdown());
+    });
 
     for (const allow of [null, ['pointer-lock', 'fullscreen']]) {
       const where = allow ? "in a frame with allow: ['pointer-lock', 'fullscreen']" : 'in a frame without allow';

@@ -430,7 +430,7 @@ class PageScreen implements Screen {
       this.send({ type: 'lock', on: locked });
     };
     const onFullscreen = (): void => {
-      if (!this.fullscreen || this.shadow.host === doc.fullscreenElement) return;
+      if (!this.fullscreen || this.inFullscreen()) return;
       this.leaveFullscreen();
       this.wants.fullscreen = false;
       this.send({ type: 'fullscreen', on: false });
@@ -499,8 +499,15 @@ class PageScreen implements Screen {
   private leaveFullscreen(): void {
     this.fullscreen = false;
     (navigator as { keyboard?: { unlock?(): void } }).keyboard?.unlock?.();
-    const doc = this.root.ownerDocument;
-    if (doc.fullscreenElement === this.shadow.host) void doc.exitFullscreen().catch(() => {});
+    if (this.inFullscreen()) void this.root.ownerDocument.exitFullscreen().catch(() => {});
+  }
+
+  /**
+   * Whether the browser has the screen fullscreen, as the root its element is in says: the document's
+   * fullscreenElement is the outermost shadow host where the container is in a shadow root of the page's.
+   */
+  private inFullscreen(): boolean {
+    return (this.shadow.host.getRootNode() as Document | ShadowRoot).fullscreenElement === this.shadow.host;
   }
 
   /** What the browser refused, to the display's log (once for each error); `blocked`: this document may never have it. */
