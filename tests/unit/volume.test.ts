@@ -1288,6 +1288,18 @@ describe("volumes of the page's store (box.mount, the kernel behind a port)", ()
     await until(() => ended === 1, 'the end');
   });
 
+  it("hands the kernel a Blob of the page's own for what the store gives, never the store's object (docs/volumes.md, frame mode)", async () => {
+    const stored = new Blob(['layer'], { type: 'application/octet-stream' });
+    const sent: { id: number; result?: unknown }[] = [];
+    const port = { onmessage: null as ((ev: { data: unknown }) => void) | null, postMessage: (m: { id: number; result?: unknown }) => void sent.push(m) };
+    serveStore({ list: async () => [], get: async () => stored, put: async () => {}, delete: async () => {} }, port as unknown as MessagePort, () => {});
+    port.onmessage!({ data: { id: 1, op: 'get', args: ['layer-1'] } });
+    await until(() => sent.length === 1, 'the reply');
+    const got = sent[0].result as Blob;
+    assert.ok(got instanceof Blob && got !== stored);
+    assert.deepEqual([await got.text(), got.type], ['layer', 'application/octet-stream']);
+  });
+
   it("serves the page's store while the volume is mounted: unmounted (by the box too), refused, or shut down, the page lets go", async () => {
     const store = new MemoryStore();
     const { box, k, served, volumes: vols } = workerBox();

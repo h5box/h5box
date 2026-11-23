@@ -68,12 +68,19 @@ const name = (n: unknown): string => {
  * Does the calls that come in on `port` (from portStore() in the box's kernel)
  * on `store`, until the kernel is done with it (the volume went): then `end`.
  * What comes in is not trusted: names must be strings, data a Blob, which goes
- * on as it is (a Blob is passed by reference, not copied).
+ * on as it is (a Blob is passed by reference, not copied). What get() gives goes
+ * out as a Blob made here of it (by reference too): the kernel never holds the
+ * store's own Blob, which may be IndexedDB's; Chromium now and then ends a
+ * renderer that slices an IndexedDB Blob another renderer handed to it
+ * (docs/volumes.md, frame mode).
  */
 export function serveStore(store: VolumeStore, port: MessagePort, end: () => void): void {
   const ops: Record<string, (args: unknown[]) => Promise<unknown>> = {
     list: () => store.list(),
-    get: ([n]) => store.get(name(n)),
+    get: async ([n]) => {
+      const blob = await store.get(name(n));
+      return blob instanceof Blob ? new Blob([blob], { type: blob.type }) : blob;
+    },
     put: ([n, data]) => {
       if (!(data instanceof Blob)) throw new TypeError('not a Blob');
       return store.put(name(n), data);
