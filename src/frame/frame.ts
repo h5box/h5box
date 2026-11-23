@@ -24,8 +24,7 @@
 
 import { noSharedMemory, sharedMemoryMissing } from '../api/isolation.ts';
 import type { LiteBootMessage } from '../lite/protocol.ts';
-import { WorkerLink, serializeError, type BootMessage, type FromKernelWorker } from '../api/link.ts';
-import { persistHere } from '../api/link.ts';
+import { WorkerLink, persistHere, serializeError, type BootMessage, type FromKernelWorker } from '../api/link.ts';
 import { requestCapture, servePortals, workerCaptures } from '../portal/client.ts';
 import { portalPolicyError } from '../portal/protocol.ts';
 import { E } from '../shared/errno.ts';

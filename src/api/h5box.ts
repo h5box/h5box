@@ -8,8 +8,7 @@ import type { ImageInfo, MountedImage } from '../kernel/fs/imagefs.ts';
 import type { ExportInfo, ExportOptions, RestoreInfo, RestoreOptions, SnapshotInfo } from '../kernel/snapshot.ts';
 import type { LazyFileSpec, MountInfo, MountSource, PortService, ProcessInfo, ServiceEvent, SpawnRequest } from '../kernel/service.ts';
 import type { BoxUsage, GroupLimits, LimitEvent, LimitHit } from '../kernel/limits.ts';
-import { H5BoxError, isH5BoxError, type KernelLink } from './link.ts';
-import { persistHere } from './link.ts';
+import { H5BoxError, isH5BoxError, persistHere, type KernelLink } from './link.ts';
 import { BoxAudit } from './audit.ts';
 import { BoxDisplay, type ScreenHost } from './display.ts';
 // --- sound (begin) ---
