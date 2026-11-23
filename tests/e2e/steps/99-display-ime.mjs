@@ -236,6 +236,17 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
       got = (await out(p, 'ti')).slice(from);
       assert.equal(got.match(/^commit /gm).length, 1, `one commit: ${got}`);
       assert.doesNotMatch(got, /^key /m, `no key: ${got}`);
+      // A composition's last update and its end in one task (Chromium's commit): only the text goes, no preedit just before
+      // it (a client that moves its cursor for the preedit sends a commit meanwhile, and foot ignores a done of another
+      // serial). Updates in tasks of their own go each.
+      from = (await out(p, 'ti')).length;
+      await doc.evaluate(synth, [['start'], ['update', 'pin', 3, 3]]);
+      await since(p, 'ti', from, /^preedit "pin" 3 3$/);
+      await doc.evaluate(synth, [['update', '拼', 1, 1], ['update', '拼音', 2, 2], ['end', '拼音']]);
+      await since(p, 'ti', from, /^commit "拼音"\ndone \d+$/);
+      await p.waitForTimeout(300);
+      got = (await out(p, 'ti')).slice(from);
+      assert.match(got, /^preedit "pin" 3 3\ndone \d+\ncommit "拼音"\ndone \d+\n/m, `the last updates not sent before the end: ${got}`);
       // A paste with the textarea focused: the system's clipboard becomes the box's, nothing goes into the textarea.
       await p.fill('#text', 'pasted while composing');
       await p.focus('#text');
@@ -339,13 +350,14 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
           for (const end = Date.now() + 30000; !(await cells(0, 0, 2)).ink; await p.waitForTimeout(50)) if (Date.now() > end) assert.fail('no prompt');
           // In the grid, within the container (640 x 400; foot's window is 720 x 432).
           await clickIn(p, w.x + 300, w.y + 200);
-          const s = await imeWhen(doc, (x) => x.focus === 'textarea', 'foot has text input: the textarea has the keyboard');
-          // Its cursor rectangle: the textarea moves with the cursor, a cell a character.
+          await imeWhen(doc, (x) => x.focus === 'textarea', 'foot has text input: the textarea has the keyboard');
+          // Its cursor rectangle: the textarea at the cursor, after the prompt ("$ "), then a cell on for each character.
+          const s = await imeWhen(doc, (x) => x.textarea && x.textarea.left - w.x === 2 * cw, 'the textarea after the prompt');
           for (const ch of 'clear; echo ') {
             const [first, second] = keysFor(ch);
             await p.keyboard.press(first.key === 'ShiftLeft' ? `Shift+${second.key}` : first.key);
           }
-          const moved = await imeWhen(doc, (x) => x.textarea && Math.round(x.textarea.left - s.textarea.left) === 12 * cw, 'the textarea 12 cells on');
+          const moved = await imeWhen(doc, (x) => x.textarea && x.textarea.left - w.x === 14 * cw, 'the textarea 12 cells on');
           console.log(`  foot's cursor rectangle: the textarea at ${s.textarea.left - w.x}, ${s.textarea.top - w.y} (${s.textarea.height} high), then ${moved.textarea.left - w.x} after 12 characters; inputmode ${s.textarea.inputMode}`);
           // Composing: drawn at the cursor (row 0, after "$ clear; echo ": column 14).
           const before = await cells(0, 14, 4);
@@ -365,16 +377,23 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
             await c.send('Input.insertText', { text: '中文' });
             await c.detach();
           } else await doc.evaluate(synth, [['update', '中文', 2, 2], ['end', '中文']]);
+          // A composition whose last update and end come in one task (as a commit does in Chromium): in every browser, made in
+          // the page. foot ignores a done whose serial is not its count of commits, and sends a commit of its own when an
+          // update moves its cursor: the text must not be lost to that.
+          await doc.evaluate(synth, [['start'], ['update', 'pin', 3, 3]]);
+          await p.waitForTimeout(300);
+          await doc.evaluate(synth, [['update', '拼音', 2, 2], ['end', '拼音']]);
+          await p.waitForTimeout(300);
           for (const ch of ' > /tmp/ime; cat /tmp/ime\n') {
             const [first, second] = keysFor(ch);
             await p.keyboard.press(first.key === 'ShiftLeft' ? `Shift+${second.key}` : first.key);
           }
           let text = null;
-          for (const end = Date.now() + 30000; text !== '中文\n' && Date.now() < end; await p.waitForTimeout(50)) {
+          for (const end = Date.now() + 30000; text !== '中文拼音\n' && Date.now() < end; await p.waitForTimeout(50)) {
             text = await p.evaluate(async () => ((await window.box.exists('/tmp/ime')) ? window.box.readFile('/tmp/ime', 'utf-8') : null));
           }
-          assert.equal(text, '中文\n');
-          // Once the next prompt is drawn (row 1; clear ran first), cat's line is row 0: 中 in columns 0-1, 文 in 2-3.
+          assert.equal(text, '中文拼音\n');
+          // Once the next prompt is drawn (row 1; clear ran first), cat's line is row 0: 中 in columns 0-1, 文 in 2-3, 拼音 after.
           // Without the layer no glyph is drawn for either (the same cells).
           for (const end = Date.now() + 10000; !(await cells(1, 0, 2)).ink && Date.now() < end; ) await p.waitForTimeout(30);
           await p.waitForTimeout(200);

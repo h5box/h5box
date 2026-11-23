@@ -590,11 +590,19 @@ class PageScreen implements Screen {
 
   /**
    * The textarea's composition and text, to the display. A composition is read from the textarea at each of its input
-   * events (after the update: the text and the selection in it); its end commits its data. Text arrives once: Firefox
-   * fires one more input after compositionend (insertCompositionText, not composing), which is no new text.
+   * events (after the update: the text and the selection in it), and goes once the task is done, the last of the task's
+   * updates: an end in the same task (Chromium's commit is an update and the end at once) commits its data instead.
+   * foot ignores a done whose serial is not its count of commits, and an update that moves its cursor makes it commit
+   * one: a commit right behind such an update would come with the serial before it, and be lost. Text arrives once:
+   * Firefox fires one more input after compositionend (insertCompositionText, not composing), which is no new text.
    */
   private listenField(ime: { ta: HTMLTextAreaElement; composing: boolean; base: number; tail: number }): void {
     const ta = ime.ta;
+    let update: InputEvent | null = null;
+    const send = (): void => {
+      if (update) this.input([update]);
+      update = null;
+    };
     ta.addEventListener('compositionstart', () => {
       ime.composing = true;
       ime.base = ta.selectionStart;
@@ -605,7 +613,8 @@ class PageScreen implements Screen {
       if (ime.composing && (e.isComposing || e.inputType === 'insertCompositionText')) {
         const text = ta.value.slice(ime.base, ta.value.length - ime.tail);
         const at = (i: number): number => Math.min(Math.max(i - ime.base, 0), text.length);
-        this.input([{ type: 'preedit', text, cursor: at(ta.selectionStart), cursorEnd: at(ta.selectionEnd) }]);
+        if (!update) setTimeout(send);
+        update = { type: 'preedit', text, cursor: at(ta.selectionStart), cursorEnd: at(ta.selectionEnd) };
       } else if (!ime.composing && e.inputType === 'insertText' && e.data) {
         this.input([{ type: 'text', text: e.data }]);
         ta.value = '';
@@ -613,6 +622,7 @@ class PageScreen implements Screen {
     });
     ta.addEventListener('compositionend', (ev) => {
       ime.composing = false;
+      update = null;
       this.input([{ type: 'text', text: ev.data ?? '' }]);
       ta.value = '';
     });
