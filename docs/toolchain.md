@@ -950,7 +950,7 @@ Asyncify 与 2,778 个循环的信号检查，本机 38 秒），进 `apps-g6.tg
   不在 `config.h`）。
 
 为声音在镜像 `h5box-toolchain:g5` 上重编了链 SDL3 的三个程序与默认（LGPL）版 FFmpeg（`FFMPEG_SRC=src-ff`，同发布的做法；以前在
-`w7-ffmpeg` 上编，换到 g5 是照“libc 的修正随下次重编带上”的决定，带上 w10 起的 libc 修正），进程序包 `apps-au1.tgz`。脚本是 6db64f9 的，
+`w7-ffmpeg` 上编，换到 g5 是照“libc 的修正随下次重编带上”的决定，带上 w10 起的 libc 修正），进程序包 `apps-au1.tgz`。脚本是 de5af0a 的，
 源码包都由脚本按钉住的版本与 sha256 取、核对，一次 `tools/toolchain/run.sh`（`H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain:g5`）里依次跑：
 
 | 程序 | 命令（在前一行之后） | 源码 | 声音的开关 |

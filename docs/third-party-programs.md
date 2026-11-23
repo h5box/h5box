@@ -275,9 +275,9 @@ sha256 `6eaa13175dfafc99ed23567d0e8db1219b56b3ce65ca877c1e3c61a3f3a3df6b`；= `a
 
 | 文件 | 组件与版本 | 许可 | 构建时的提交 |
 | --- | --- | --- | --- |
-| `raylib-demo.wasm`（815,375 字节，sha256 `3725a8dfc737eca19cd9f81638d4077eea2ba8c864c6eb54d4b416314ead4dfc`；换掉 `apps-g8.tgz` 的那一份） | 同上表的 `raylib-demo.wasm`，示例加了 L（`DisableCursor()`）、F（`ToggleFullscreen()`）与 `--lock`；库与部件不变（GLFW 带的 Wayland 协议文件里本来就有相对指针与指针约束两个，生成的代码这回被用上） | 同上表 | c06a00d |
+| `raylib-demo.wasm`（815,375 字节，sha256 `3725a8dfc737eca19cd9f81638d4077eea2ba8c864c6eb54d4b416314ead4dfc`；换掉 `apps-g8.tgz` 的那一份） | 同上表的 `raylib-demo.wasm`，示例加了 L（`DisableCursor()`）、F（`ToggleFullscreen()`）与 `--lock`；库与部件不变（GLFW 带的 Wayland 协议文件里本来就有相对指针与指针约束两个，生成的代码这回被用上） | 同上表 | 2a32784 |
 
-- 产物是在 c06a00d 之前、从与它相同的源码编出的；预处理同上表（只加信号检查）。许可文件与 NOTICE 要加的段落同上表，不用另加。
+- 产物是在 2a32784 之前、从与它相同的源码编出的；预处理同上表（只加信号检查）。许可文件与 NOTICE 要加的段落同上表，不用另加。
 
 声音（[audio.md](audio.md)，盒里的 `/dev/dsp`）重编的四个程序，在工作站的程序包 `w10/apps-au1.tgz` 里（101,038,408 字节，sha256
 `abeafc8ba82a011503cf54b9b44c750e863fd2b56726115027e3b8961886ed27`；= `apps-g8.tgz` 换掉这四个文件，别的 83 个逐字节相同）。在镜像
@@ -285,12 +285,12 @@ sha256 `6eaa13175dfafc99ed23567d0e8db1219b56b3ce65ca877c1e3c61a3f3a3df6b`；= `a
 
 | 文件 | 改了什么 | 许可 | 构建时的提交 |
 | --- | --- | --- | --- |
-| `ffmpeg.wasm`（26,953,144 字节，sha256 `23f1c2a56be90b3aa3cd98a739950e9f05867d70294a8c0c1fb5fef2b4952f9a`；换掉的） | 默认（LGPL）版加 FFmpeg 自己的 `oss` 输出设备（`libavdevice/oss.c`、`oss_enc.c`）；改在 g5 上编（以前是 `w7-ffmpeg`），带上 w10 起的 libc 修正 | 不变：LGPL-2.1-or-later | 6db64f9 |
-| `sdl3-demo.wasm`（1,958,736 字节，sha256 `2912222365f081b010327bff0678a9a92d73395a4697433cf354fa1f03f64a33`；换掉的） | SDL3 加音频子系统与 OSS（`dsp`）驱动；程序加 `--beep` | 不变 | 6db64f9 |
-| `sdl3-gl-demo.wasm`（2,258,388 字节，sha256 `a38a9cfd88ed517bdf1d79e407c3afa3973df91aa00ebcbda200e00d7068046e`；换掉的） | SDL3 加音频子系统与 OSS 驱动 | 不变 | 6db64f9 |
-| `imgui-demo.wasm`（3,591,025 字节，sha256 `c7110ce3a59e6b3e6f2e93a7c0cfca3e44701d86be968a722d797127f600aaaa`；换掉的） | 同上（链的是 `build-gles.sh` 的 SDL3） | 不变 | 6db64f9 |
+| `ffmpeg.wasm`（26,953,144 字节，sha256 `23f1c2a56be90b3aa3cd98a739950e9f05867d70294a8c0c1fb5fef2b4952f9a`；换掉的） | 默认（LGPL）版加 FFmpeg 自己的 `oss` 输出设备（`libavdevice/oss.c`、`oss_enc.c`）；改在 g5 上编（以前是 `w7-ffmpeg`），带上 w10 起的 libc 修正 | 不变：LGPL-2.1-or-later | de5af0a |
+| `sdl3-demo.wasm`（1,958,736 字节，sha256 `2912222365f081b010327bff0678a9a92d73395a4697433cf354fa1f03f64a33`；换掉的） | SDL3 加音频子系统与 OSS（`dsp`）驱动；程序加 `--beep` | 不变 | de5af0a |
+| `sdl3-gl-demo.wasm`（2,258,388 字节，sha256 `a38a9cfd88ed517bdf1d79e407c3afa3973df91aa00ebcbda200e00d7068046e`；换掉的） | SDL3 加音频子系统与 OSS 驱动 | 不变 | de5af0a |
+| `imgui-demo.wasm`（3,591,025 字节，sha256 `c7110ce3a59e6b3e6f2e93a7c0cfca3e44701d86be968a722d797127f600aaaa`；换掉的） | 同上（链的是 `build-gles.sh` 的 SDL3） | 不变 | de5af0a |
 
-- 预处理同前（ffmpeg 只加信号检查，三个 SDL 程序为 fork 过 Asyncify）。产物是在 6db64f9 之前、从与它相同的源码编出的。
+- 预处理同前（ffmpeg 只加信号检查，三个 SDL 程序为 fork 过 Asyncify）。产物是在 de5af0a 之前、从与它相同的源码编出的。
 - 没有新的第三方组件，许可文件与 NOTICE 不用加东西：多编进来的都是 SDL3（Zlib）与 FFmpeg（LGPL）自己的源文件。GPL 版 FFmpeg 没有重编，
   发版时要的话照同样的开关重编。
 - 上面两批合起来的程序包是 `w10/apps-g9-au1.tgz`（101,040,118 字节，sha256
