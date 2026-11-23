@@ -3,8 +3,8 @@
 // (mkrootfs names wgpu-triangle, which no other image has). On the page and in a frame on another origin: the window's
 // pixels on the page and in box.display.screenshot(), the last frame read back (mapAsync), an error scope's validation
 // error, a timed wait that times out, the device lost when destroyed, the GPU worker gone when the program exits (and
-// when it is killed while drawing, and at shutdown). Then the numbers: requestAdapter and requestDevice, a command's
-// cost and round trips, frame times, submit to shown, the sizes.
+// when it is killed while drawing, and at shutdown), a wait that fails when the worker gives the ring up. Then the
+// numbers: requestAdapter and requestDevice, a command's cost and round trips, frame times, submit to shown, the sizes.
 //
 // Headless Chromium gives WebGPU an adapter only with switches (SwiftShader through Vulkan, docs/webgpu.md): the step
 // starts a Chromium of its own with them; the run's browser, and every other step, keeps none. In the run's browser
@@ -65,7 +65,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
   const apps = path.join(root, 'demo/apps');
   const missing = ['wgpu-triangle.wasm', 'busybox.wasm'].filter((f) => !fs.existsSync(path.join(apps, f)));
   if (missing.length) {
-    skip('WebGPU on a page', `demo/apps has no ${missing.join(', ')} (tools/toolchain/build-webgpu.sh; the program package apps-g12d)`);
+    skip('WebGPU on a page', `demo/apps has no ${missing.join(', ')} (tools/toolchain/build-webgpu.sh; the program package apps-g12e)`);
     return;
   }
   const IMAGE = `demo/e2e-webgpu-${randomBytes(4).toString('hex')}.h5img`;
@@ -93,7 +93,13 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
       throw new Error(`${err.message}\n${name} printed:\n${await p.evaluate((n) => window.g.outs[n]?.text, name)}`);
     });
   const out = (p, name) => p.evaluate((n) => window.g.outs[n].text, name);
-  const exited = (p, name, ms = 30000) => p.waitForFunction((n) => window.g.outs[n].code !== null, name, { timeout: ms }).then(() => p.evaluate((n) => window.g.outs[n].code, name));
+  const exited = (p, name, ms = 30000) =>
+    p.waitForFunction((n) => window.g.outs[n].code !== null, name, { timeout: ms }).then(
+      () => p.evaluate((n) => window.g.outs[n].code, name),
+      async (err) => {
+        throw new Error(`${err.message}\n${name} printed:\n${await out(p, name)}`);
+      },
+    );
   const windowOf = async (p, title) => {
     let w;
     for (const end = Date.now() + 30000; Date.now() < end; await p.waitForTimeout(30)) {
@@ -121,7 +127,17 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
       [frame ? frameUrl : null, IMAGE, movable, w, h],
     );
   };
-  const gpuWorker = (p) => p.waitForEvent('worker', { predicate: (x) => x.url().includes('gpu.worker.js'), timeout: 30000 });
+  /**
+   * The GPU worker (the one there is: one process draws at a time here): by its script's name, or in a frame (every
+   * worker from a blob: URL) by self.h5boxGpu. A process worker blocked in a system call does not answer: given up on.
+   */
+  const isGpu = (x) => x.url().includes('gpu.worker.js') || Promise.race([x.evaluate(() => typeof self.h5boxGpu === 'object').catch(() => false), new Promise((r) => setTimeout(r, 500, false))]);
+  const gpuWorker = async (p) => {
+    for (const end = Date.now() + 10000; Date.now() < end; await p.waitForTimeout(50))
+      for (const x of p.workers()) if (await isGpu(x)) return x;
+    throw new Error('no GPU worker among the page\'s workers');
+  };
+  const goes = (p, gw, what) => Promise.race([new Promise((resolve) => gw.once('close', resolve)), p.waitForTimeout(10000).then(() => assert.fail(`${what}: the GPU worker is still there 10 s after`))]);
 
   /** Whether workers on `browser`'s pages get a WebGPU adapter. */
   const adapterIn = async (browser) =>
@@ -160,8 +176,6 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
     for (const where of ['page', 'frame']) {
       await step(`WebGPU (${where}): the triangle on the page and in screenshot(), read back, an error scope, the device lost, the GPU worker gone at exit`, async () => {
         const p = await open(browser);
-        // In a frame every worker is started from a blob: URL: the page's is told by its script's name.
-        const worker = where === 'page' ? gpuWorker(p) : null;
         await start(p, where === 'frame');
         await p.evaluate(() => window.g.run('tri', '/usr/bin/wgpu-triangle', ['--size', '320x240']));
         await until(p, 'tri', /^first-frame /);
@@ -180,12 +194,11 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         await seen(p, [corner, middle], [BACKGROUND, TRIANGLE], 'the window on the page');
         const pic = await p.evaluate(async ([pts]) => window.g.pixels(await window.box.display.screenshot(), pts), [[corner, middle]]);
         assert.ok(near(pic[0], BACKGROUND) && near(pic[1], TRIANGLE), `screenshot(): ${JSON.stringify(pic)}`);
-        const gw = await worker;
-        const gone = gw && new Promise((resolve) => gw.once('close', resolve));
+        const gone = goes(p, await gpuWorker(p), 'exit');
         await p.evaluate((id) => window.box.display.close(id), w.id);
         await until(p, 'tri', /^close$/);
         assert.equal(await exited(p, 'tri'), 0);
-        if (gone) await Promise.race([gone, p.waitForTimeout(10000).then(() => assert.fail('the GPU worker is still there 10 s after its program exited'))]);
+        await gone;
         // N frames: the last one read back, the device destroyed (its lost callback says so).
         await p.evaluate(() => window.g.run('n', '/usr/bin/wgpu-triangle', ['--frames', '30']));
         assert.equal(await exited(p, 'n'), 0, await out(p, 'n'));
@@ -197,23 +210,27 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
       });
     }
 
-    await step('WebGPU: the GPU worker goes when its program is killed while drawing, and when the box shuts down', async () => {
-      const p = await open(browser);
-      await start(p, false);
-      for (const how of ['kill', 'shutdown']) {
-        const worker = gpuWorker(p);
-        await p.evaluate(() => window.g.run('tri', '/usr/bin/wgpu-triangle', []));
-        await until(p, 'tri', /^first-frame /);
-        const gw = await worker;
-        const gone = new Promise((resolve) => gw.once('close', resolve));
-        if (how === 'kill') {
-          await p.evaluate(() => window.g.run('kill', '/bin/busybox', ['killall', '-9', 'wgpu-triangle']));
-          assert.equal(await exited(p, 'kill'), 0, await out(p, 'kill'));
-          assert.equal(await exited(p, 'tri'), 128 + 9);
-        } else await p.evaluate(() => window.box.shutdown());
-        await Promise.race([gone, p.waitForTimeout(10000).then(() => assert.fail(`${how}: the GPU worker is still there 10 s after`))]);
-      }
-    });
+    for (const where of ['page', 'frame']) {
+      await step(`WebGPU (${where}): a wait ends with an error when the GPU worker gives the ring up; the worker goes when its program is killed while drawing, and at shutdown`, async () => {
+        const p = await open(browser);
+        await start(p, where === 'frame');
+        // A command the worker does not know: it gives the ring up, and the program's wait for work done fails (WGPUWaitStatus_Error).
+        await p.evaluate(() => window.g.run('lose', '/usr/bin/wgpu-triangle', ['--lose-ring']));
+        assert.equal(await exited(p, 'lose'), 5, await out(p, 'lose'));
+        assert.match(await out(p, 'lose'), /^wait-error 3$/m);
+        for (const how of ['kill', 'shutdown']) {
+          await p.evaluate(() => window.g.run('tri', '/usr/bin/wgpu-triangle', []));
+          await until(p, 'tri', /^first-frame /);
+          const gone = goes(p, await gpuWorker(p), how);
+          if (how === 'kill') {
+            await p.evaluate(() => window.g.run('kill', '/bin/busybox', ['killall', '-9', 'wgpu-triangle']));
+            assert.equal(await exited(p, 'kill'), 0, await out(p, 'kill'));
+            assert.equal(await exited(p, 'tri'), 128 + 9);
+          } else await p.evaluate(() => window.box.shutdown());
+          await gone;
+        }
+      });
+    }
 
     await step('WebGPU, numbers: requestAdapter and requestDevice, a command\'s cost and round trips, frame times, submit to shown, sizes', async () => {
       const p = await open(browser);

@@ -4,7 +4,7 @@
  * core and a Wayland surface (WGPUSurfaceSourceWaylandSurface): what a program for another implementation of
  * webgpu.h would do. For the display's tests and for measuring:
  *
- *   wgpu-triangle [--frames N] [--size WxH] [--immediate] [--bench N]
+ *   wgpu-triangle [--frames N] [--size WxH] [--immediate] [--bench N] [--lose-ring]
  *
  * Prints a line for each thing that happens: "adapter VENDOR | ARCHITECTURE | DESCRIPTION", "request-ms ADAPTER
  * DEVICE" (requestAdapter and requestDevice, each to its callback), "error-scope TYPE MESSAGE" (a buffer of usages
@@ -18,7 +18,9 @@
  * carried out, N writeBuffer calls, and round trips (the ring's: requestAdapter for Vulkan, answered by the worker;
  * onSubmittedWorkDone with nothing submitted): "bench N draw-put NS draw-end-to-end NS write-put NS round-trip US p90
  * US work-done US p90 US". Without an adapter (no GPU worker, no WebGPU in the browser) it prints "no-adapter STATUS
- * MESSAGE" and exits 3; "wait-error STATUS" and exit 5 when a wait cannot end (the GPU worker went).
+ * MESSAGE" and exits 3; "wait-error STATUS" and exit 5 when a wait cannot end (the GPU worker went). For a test,
+ * --lose-ring puts a command the worker does not know (as a broken library would), so that the worker gives the
+ * ring up, then waits for work done: "wait-error 3" and exit 5 (6 if the wait ended otherwise).
  *
  * h5box's own (SPDX-License-Identifier: Apache-2.0 OR MIT).
  */
@@ -153,6 +155,10 @@ static void on_error(WGPUDevice const *d, WGPUErrorType type, WGPUStringView m, 
 
 static WGPUInstance instance;
 
+/* libwebgpu's ring (h5ring.h): only for --lose-ring. */
+extern uint32_t *h5_begin(int op, int nargs, size_t bytes);
+extern void h5_end(void);
+
 /* Waits for `f` (as long as it takes); "wait-error STATUS" and exit 5 if it never can be (the GPU worker went). */
 static void wait_for(WGPUFuture f) {
   WGPUFutureWaitInfo info = {f, 0};
@@ -174,12 +180,13 @@ static const char *names[] = {"?", "no-error", "validation", "out-of-memory", "i
 int main(int argc, char **argv) {
   double start = now_ms();
   long frames = 0, bench = 0;
-  int immediate = 0;
+  int immediate = 0, lose = 0;
   for (int i = 1; i < argc; i++) {
     if (!strcmp(argv[i], "--frames") && i + 1 < argc) frames = atol(argv[++i]);
     else if (!strcmp(argv[i], "--size") && i + 1 < argc) sscanf(argv[++i], "%dx%d", &width, &height);
     else if (!strcmp(argv[i], "--bench") && i + 1 < argc) bench = atol(argv[++i]);
     else if (!strcmp(argv[i], "--immediate")) immediate = 1;
+    else if (!strcmp(argv[i], "--lose-ring")) lose = 1;
   }
   setvbuf(stdout, NULL, _IOLBF, 0);
 
@@ -248,6 +255,14 @@ int main(int argc, char **argv) {
   double tw = now_ms();
   WGPUWaitStatus w50 = wgpuInstanceWaitAny(instance, 1, &never, 50000000u);
   printf("wait-timeout %u %u %.1f\n", w0, w50, now_ms() - tw);
+  if (lose) {
+    /* An op in the library's own range that no command has. */
+    if (h5_begin(0x18ff, 0, 0)) h5_end();
+    struct answer w = {0};
+    wait_for(wgpuQueueOnSubmittedWorkDone(queue, (WGPUQueueWorkDoneCallbackInfo){.mode = WGPUCallbackMode_WaitAnyOnly, .callback = on_done, .userdata1 = &w}));
+    printf("not-lost\n");
+    return 6;
+  }
 
   /* An error, as the browser's WebGPU reports it: a buffer of usages that do not go together. */
   struct answer scope = {0};
