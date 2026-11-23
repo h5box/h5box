@@ -981,7 +981,8 @@ SDL 的音频子系统（混音、格式转换、`dsp` 驱动）让三个程序�
 浏览器能力第四批给 `sdl3-demo` 加了拖放的打印、Ctrl+V 读 PNG 与 F3（[display.md](display.md)“拖入”“常亮”），在 `h5box-toolchain:g5` 上用同一个
 `build-wayland.sh` 重编（库与开关不变）：链接产物 1,595,828 字节，预处理后 1,961,306（gzip `-9` 581,773，sha256 `3a1eaf31…1304b874`；Asyncify 与
 2,971 个循环的信号检查，本机 43 秒），进 `apps-g11.tgz`。同一次构建把改之前的 `sdl3-demo.c` 链上这次编的库、同样预处理，与 `apps-g10b.tgz` 里的
-那份逐字节相同（`29122223…3f64a33`），所以库就是原来的。工作站上 gitlab.freedesktop.org 连不上（下载停在头 8 KiB），Wayland 与 wayland-protocols
+那份逐字节相同（`29122223…3f64a33`），所以库就是原来的（那份源码以 `sdl3-demo.orig.c` 的名字编，链接产物 1,594,424 字节，比上表的 1,594,419
+多 5 字节，与文件名多出的 `.orig` 一样长，推断是名字进了产物；预处理之后相同）。工作站上 gitlab.freedesktop.org 连不上（下载停在头 8 KiB），Wayland 与 wayland-protocols
 的源码包是从别处取来放进 `$WAYLAND_SRC` 的，脚本照样按钉住的 sha256 核对（`fetch` 遇到已有的文件不再下载）。
 
 ## foot：终端与它的库

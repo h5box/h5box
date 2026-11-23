@@ -332,7 +332,7 @@ foot 不再丢输入法提交的字（[display.md](display.md)“输入法”的
   与之前逐字节相同。没有新的第三方组件、没有新的许可文件；`NOTICE` 里 foot 一段写明只有 foot 打了这个补丁。
 
 拖入、粘贴图片与常亮（[display.md](display.md)“拖入”“剪贴板”“常亮”）：重编的 `sdl3-demo.wasm` 在工作站的程序包 `w10/apps-g11.tgz` 里
-（108,262,920 字节，sha256 `7f8b71a3aa0ee6da9a82e6d21c8320677489405760c757e97fc65b9ecb56e528`；= `apps-g10b.tgz` 只换 `sdl3-demo.wasm`，别的 89 个
+（108,262,920 字节，sha256 `7f8b71a3aa0ee6da9a82e6d21c8320677489405760c757e97fc65b9ecb56e528`；= `apps-g10b.tgz` 只换 `sdl3-demo.wasm`，别的 87 个
 逐字节相同，逐个核对过）。在镜像 `h5box-toolchain:g5` 上用 `build-wayland.sh` 编（[toolchain.md](toolchain.md)“Wayland 客户端栈”）：
 
 | 文件 | 改了什么 | 许可 | 构建时的提交 |

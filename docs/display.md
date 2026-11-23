@@ -435,7 +435,8 @@ commit 不上传。
 **页面上**（`src/display/page-drop.ts`；`attach` 的 `drop`，默认开，与 `clipboard` 同一个约定）：
 
 - 屏幕元素上的 `dragenter`、`dragover`、`dragleave`、`drop`：带 `Files` 或 `text/plain` 的拖动由屏幕接管（`preventDefault`，浏览器不会打开放下的
-  文件、离开页面），别的（只有 `text/html` 之类）照旧归页面。每到一个新位置把输出的像素位置交给合成器，`dropEffect` 用合成器最近一次的答复
+  文件、离开页面），别的（只有 `text/html` 之类）照旧归页面。默认外壳的面板在屏幕的 shadow root 里、屏幕元素之外：那里的拖动也拦下，
+  `dropEffect` 是 none（放不下，浏览器也不打开）。每到一个新位置把输出的像素位置交给合成器，`dropEffect` 用合成器最近一次的答复
   （浏览器要在 `dragover` 里同步定，所以比程序的答复晚一个 `dragover`，几十到几百毫秒）。进出屏幕里的子元素不算离开（按 enter、leave 计数）。
 - 放下时同步取 `dataTransfer.files` 与各项的 `webkitGetAsEntry()`（只在事件里有效），之后读文件夹的条目；文件是 File（就是 Blob，经
   MessagePort 交给内核 Worker 不复制内容）。没有文件时取 `text/plain`。
@@ -498,14 +499,17 @@ await box.display.input([{ type: 'drop', x: 50, y: 40, text: '一段文字' }]);
 | 页面：小文件、64 MiB 的文件、文件夹（含空目录）进盒，sha256 一致；接受的客户 `dropEffect` 是 copy、拒绝的是 none 且浏览器不放下；文字 | 过（可信的拖动） | 过（造的；中文名的文件；没有文件夹：造的 DataTransfer 放不进目录） | 过（同 Firefox；造的 DataTransfer 设不上 `dropEffect`，读回总是 none，这一项没核对） |
 | 跨源 frame（没有新的 `allow`）：同上 | 过 | Playwright 够不着跨源 frame，没测 | 过（同上） |
 | `drop: false`：拖动归页面 | 过 | 过 | 过 |
+| 默认外壳的面板上：造的拖动被拦下；Chromium 自己的拖动在面板上放下文件，页面不离开 | 过 | 过（造的） | 过（造的） |
 | 粘贴 PNG（页面、frame）：客户按 `image/png` 读到同样像素的 PNG | 过（重新编码，120 → 116 字节） | 页面过（造的，逐字节相同）；frame 没测 | 过（造的，逐字节相同） |
 | 常亮：有抑制器要、没了放、隐藏再可见重新要 | 无头的 Chromium 一律拒（`Wake Lock permission request denied`，`Browser.grantPermissions` 的 `wakeLockScreen` 也不行；完整版 Chromium 的新无头授权之后能拿到，原型核实），日志如实；状态机用页面里的哨兵核对 | 过（真的哨兵） | 过（真的哨兵） |
 | frame 不开 `screen-wake-lock`：日志说怎么开；开了：Chromium 报权限，别的拿到 | 过 | 日志一条过（frame 里拿没拿到够不着看） | 过（开了拿到） |
 | `sdl3-demo`（程序包 apps-g11）：拖入成 SDL 的 drop 事件、CRC 对得上；它默认的抑制器让页面要 Wake Lock | 过 | 过（造的拖入） | 过（造的拖入） |
 
-工作站的回归（按改动的门槛，程序包 apps-g11，三轮：2538007、430ddb0、731a508）：Node、Chromium、Firefox 全过。WebKit 26.6 只跑显示的步骤（89–97 与两个 99）的
-记录轮（731a508）：57 过 2 败、38 跳过，败的两条都是这一步“造的 DataTransfer 的 `dropEffect`”（上表）；改成先试设一次、设不上就不核对之后，只跑这个步骤
-文件的一轮 Firefox、WebKit 各 12 过 0 败。
+工作站的回归（按改动的门槛，程序包 apps-g11）：2538007、430ddb0、731a508 三轮 Node、Chromium、Firefox 全过；加了面板那一处之后的 a68f7b2 一轮
+只有 Chromium 的 `76-localdir`“node_modules 落在卷里”一步的 frame 模式败了一次（frame 的页面与内核 Worker 10 秒没有回音，探活把它停了；这一步不开显示，
+同时另一片在跑 `75-bigfile` 的 ffmpeg），别的全过。WebKit 26.6 只跑显示的步骤（89–97 与两个 99）的记录轮：731a508 上 57 过 2 败、38 跳过，败的两条都是这一步
+“造的 DataTransfer 的 `dropEffect`”（上表）；改成先试设一次、设不上就不核对之后，只跑这个步骤文件的一轮 Firefox、WebKit 各 12 过 0 败，a68f7b2 上的记录轮
+60 过 0 败、38 跳过。
 
 **要人测**：从桌面（Windows 资源管理器、macOS Finder、Linux 文件管理器）拖文件、多个文件、文件夹（含很大的文件与很多小文件）进 `sdl3-demo`
 与 Python 客户的窗口，看 `dropEffect` 的光标（接受的窗口上是复制、空处与拒绝的窗口上是禁止）与放下后的内容；从别的页面拖选中的字、拖一张
@@ -1366,7 +1370,7 @@ foot 打了补丁、页面不再合并组字更新之后（`apps-g10b.tgz`，与
 | `kernel.worker.js` | 467 890 / 159 889 | 468 278 / 160 027 | +388 / +138（显示的宿主挂、收拖入的文件，`readClipboard` 的类型，`input()` 等拖入做完） |
 | `process.worker.js`、`display.worker.js`、`shell.js`、`frame.js` | | | 0（逐字节不变） |
 | `display.js`（按需） | 79 450 / 27 272 | 87 977 / 30 015 | +8 527 / +2 743：常亮 +1 028 / +269，带类型的剪贴板 +1 681 / +479，拖入 +5 818 / +1 995 |
-| `screen.js`（按需） | 15 654 / 6 142 | 18 947 / 7 368 | +3 293 / +1 226：常亮 +1 176 / +405，粘贴图片 +92 / +54，拖入 +2 025 / +767 |
+| `screen.js`（按需） | 15 654 / 6 142 | 19 229 / 7 413 | +3 575 / +1 271：常亮 +1 176 / +405，粘贴图片 +92 / +54，拖入 +2 307 / +812 |
 | `lite.js` | 25 577 / 9 740 | 25 580 / 9 736 | +3 / −4（同 `h5box.js`） |
 
 程序包里的 `sdl3-demo.wasm`（`apps-g11.tgz`）：预处理后 1,961,306 字节（gzip `-9` 581,773），之前 1,958,736（+2,570）；链接产物 1,595,828。
