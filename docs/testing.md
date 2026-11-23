@@ -372,6 +372,8 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
   （`lite.worker.js` 与两个核心 Worker 逐字节没变）；内核日志最近的两条仍是那一处签名，但 WSL 上它的时间戳对不上真实时间，没法确认就是这一次。
   没有单独复跑：改掉另一处测试竞争之后的下一轮（87678bd）Firefox 整道 395 步全过。
   同日再 1 次：foot 那一批合入前的分支一轮（10cb3bc，过 256、败 4，另 3 条是那一批自己的、已修），下一轮（915372e）整道 369 步全过。
+  11-23 又 1 次：Blob 绕法那一批合入前在它自己的树上的第二轮门槛（过 413、败 1），`56-lite` 那一步 `Target crashed`，内核日志是
+  同一处签名；单独复跑这一道 414 步全过。
 - 没查清（Firefox）：`run.mjs` 的 Vim 一步等 30 s 超时 1 次（11-21，Rust 扩展那一批合入前的分支一轮，8ca5f51；那一批没改 `src/`，
   也没改这一步）。终端上打了 `vim /tmp/edited.txt`，30 s 里屏上没等到 `~` 开头的行；同一页此前的步骤用时正常，超时之后紧接着的
   一步（BusyBox，447 ms）也正常。vim 当时其实已经起来、停在普通模式：后面一步打的 `sh` 被它当成命令、进了插入模式，之后在终端上
@@ -501,21 +503,24 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
   那一批没碰卷），同一页余下的 6 步跟着失败。这一片之前跑过 `55-frame` 里故意让 frame 的进程崩掉的一步，宿主内核日志里这一轮只有
   那一次崩溃（int3）。没能复现：单跑 `77-volumes` 2 遍、与 `55-frame` 同一页在两棵树上各 1 遍、整道 3 遍都过，合并后的门槛
   （9f243dd）也过。再出现时留下浏览器的崩溃转储与那一页的控制台输出，再定是浏览器的还是我们的。
-- 没查清（Chromium）：`76-localdir` 的 “node_modules kept in a volume (localVolume)” 一步，frame 模式下 `npm ci` 写进卷之后的
-  `h5box.sync()` 不返回，10 s 后探活以 “neither its page nor the box's worker has answered” 停掉 box。box 在跨源 frame 里，
-  目录句柄与卷的存放处（`indexedDbVolumeStore`）都在嵌入方的页面上；过的时候 frame 里这次 `sync()` 342–387 ms。首见于 11-23 拖入那一批合入前的
-  b03478d 门槛；之后只跑 75–77 的 Chromium 计划（3 分片，每轮约 1 分钟）：那一批的树 13 轮 1 次，那一批之前的树（79f6050，代码同 main 的 22bb4df）
-  15 轮 1 次，所以不是那一批的代码带来的。之后在合入后的 5b82aeb 上两个程序包交替各跑 20 轮：`apps-g11` 1 次，`apps-g10b` 0 次。合起来
-  4 次都在用 `apps-g11` 的轮次里（这样的 45 轮，含那一批自己此前的三轮门槛），用别的程序包的 64 轮（其中 `apps-g10b` 28 轮）一次没有，
-  只凭偶然这样分的概率约 3%。`apps-g11` 只换了这一步用不到的 `sdl3-demo.wasm`，怎么牵连到这一步没有查（例如由程序包做出的镜像布局变了）。
-  同一分片后面的步骤（含 frame 模式的）照常过；宿主内核日志里看不到这几次有新的崩溃记录（int3、segfault；它的时间戳对不上真实时间，
-  只能按先后与条数判断），frame 是活着不答还是被浏览器收掉，这次提交落没落盘，都没有查；是不是只在容器里的无头 Chromium 上，也没有查。
-  再出现时要留下：停掉之前 frame 的文档还答不答 `evaluate`、浏览器的 stderr、frame 页面与内核 Worker 各自最后一次回音的时刻与当时在等的
-  存放处操作、存放处里卷的清单。
-- 没查清（Chromium）：浏览器整个退出 2 次（11-23，上一条的两轮对照里各 1 次：79f6050 用 `apps-g10b`，5b82aeb 用 `apps-g11`）：`76-localdir` 的 “npm ci with node_modules in the box,
-  against on the directory” 一步 `Target page, context or browser has been closed`，同一分片后面 4 步跟着败；宿主内核日志里是浏览器进程
-  `Chrome_IOThread` 的 `trap int3`（`55-frame` 故意崩掉的是 frame 的进程，记作 `Chrome_ChildIOT`；这两轮都没跑 `55-frame`），两次的指令地址
-  低位相同，是同一处。
+- 查到了直接原因、绕法已上、没证实已修（Chromium）：`76-localdir` 的 “node_modules kept in a volume (localVolume)” 一步，frame 模式下
+  `npm ci` 写进卷之后的 `h5box.sync()` 不返回，10 s 后探活以 “neither its page nor the box's worker has answered” 停掉 box（11-23 的门槛与
+  对照里 4 次，都在用 `apps-g11` 的轮次里）。加了取证之后抓到 1 次：`sync()` 开始后约 0.2 s，浏览器的 stderr 是 “Terminating render process
+  for bad Mojo message: … Bad blob references in BlobRegistry::Register”，frame 的文档 `Target crashed`、它的 Worker 全没了，嵌入方的页面照常，
+  宿主内核日志里没有记录（进程是浏览器结束的）；存放处里多了一层而清单还是上一代，即层写完、清单没写就断了。这一段内核把刚写的层读回来切片读，
+  被切的是嵌入方从 IndexedDB 取出、经端口交给 frame 的 Blob。绕法见 [architecture.md](architecture.md) 的缺口 18（5997f24）：嵌入方交给内核的
+  Blob 一律由交出它的页面另做一个（`src/shared/handoff.ts`）。机理是按 Chromium main 的源码推断的，不用 h5box 的最小复现约 7 万轮没复现。
+  修前修后都用 `apps-g11`：只跑 75–77 的计划，修前带取证的 35 轮 0 次、修后 42 轮 0 次；只跑 76、页面与 frame 交替，修前 49 轮 1 次、修后 48 轮
+  0 次。发生率本来就低，这些数只说明与绕法相符。程序包这一层（两包做出的镜像只差 sdl3-demo，从第 364 块起错位）怎么牵连没查。这一步失败时报错
+  里写明页面的渲染进程是否在 `sync()` 之后结束、隔了多久（8613ffe）。修后再出现按新问题查，不复跑。
+- 没查清（Chromium）：浏览器整个退出 5 次（11-23：上一条的两轮换包对照里各 1 次，79f6050 用 `apps-g10b`、5b82aeb 用 `apps-g11`；上一条取证与
+  修后的循环里 3 次，其中 1 次在修后）：都在 `76-localdir` 的 “npm ci with node_modules in the box, against on the directory” 一步（页面模式，
+  不用 frame），`Target page, context or browser has been closed`，同一分片后面 4 步跟着败；宿主内核日志里是浏览器进程 `Chrome_IOThread` 的
+  `trap int3`（`55-frame` 故意崩掉的是 frame 的进程，记作 `Chrome_ChildIOT`；这几轮都没跑 `55-frame`），指令地址都在同一处；截下的浏览器
+  stderr 在退出前没有消息。只跑 75–77 的 77 轮里出现 3 次，比上一条常见；与上一条的关系没建立，上一条的绕法不碰它。
+- 没查清（Chromium）：`79-cxx` 的步骤全部通过之后，这个步骤文件在步骤之外 300 s 没有进展 1 次（11-23，Blob 绕法那一批合入前在它自己的树上的
+  第一轮门槛，Chromium 过 379、败 1），当时页面与内核都还在回答；疑是卡在关掉页面代做的目录服务（`served.close()`），没证实。本机跑 3 遍都过，
+  那一批单独复跑 Chromium 一道 431 步全过（不算数），整轮重跑的下一轮这一道也全过。
 - 没查清（Firefox）：`75-bigfile` 的“256 MiB 写进 OPFS、读、`getFile()`、下载、再挂成 File”一步等 `download` 事件 30 s 超时 1 次
   （11-22，图形界面一期第 1 步合并之前的 e749015 一轮，那一批没碰这一步；代码相同的下一轮与合并后的一轮都过）。这一步在 Firefox 里
   整步 23–34 s（此前 8 轮都过），离 Playwright 默认的 30 s 本来就近；再出现时先量下载事件之前各段的用时，再定是放宽时限还是查浏览器。

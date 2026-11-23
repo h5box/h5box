@@ -187,7 +187,7 @@ flowchart TB
 ## 项目约束
 - 源码以 `.ts` 扩展名互相导入，由 Node 类型擦除直接运行；产物默认 minify，盒内可见的名字不得取自类名或函数名。
   错误类在各包里各有一份：判断用 `isH5BoxError`、`isToolError`，不用 instanceof。
-- 内核的宿主差异经 `platform.ts` 注入；包装或转发对象时用展开保留未知成员。
+- 内核的宿主差异经 `platform.ts` 注入；包装或转发对象时用展开保留未知成员；嵌入方的 Blob 一律经 `shared/handoff.ts` 进内核。
 - 新增系统调用四处同步：`kcalls.ts` 编号、`kernel/sys/*` 实现、`wali/syscalls.ts` 适配、测试；并行开发时号段先分好再用（已用 124–126、
   140–142、150–178、180–184、190–196、215、230–231、240–241，余 197–199）；通道头第 15 字 `CH_CANCEL`。
 - 进程之间不共享内存：跨进程的状态放进内核，做不到的明确失败（`ENODEV`）；三个 SQLite 共用 `tools/toolchain/sqlite-noshm.c`。
