@@ -337,7 +337,7 @@ foot 不再丢输入法提交的字（[display.md](display.md)“输入法”的
 
 | 文件 | 改了什么 | 许可 | 构建时的提交 |
 | --- | --- | --- | --- |
-| `sdl3-demo.wasm`（1,961,306 字节，sha256 `3a1eaf310616352a4b0dd46f04d4db513d7baecb73872d34bd16b28d1304b874`；换掉的） | 程序打印 SDL 的拖放事件（拖来的文件读一遍报大小与 CRC-32）、Ctrl+V 先读 `image/png`、F3 切换屏保；库、补丁与开关不变 | 不变 | 0cb8de5 |
+| `sdl3-demo.wasm`（1,961,306 字节，sha256 `3a1eaf310616352a4b0dd46f04d4db513d7baecb73872d34bd16b28d1304b874`；换掉的） | 程序打印 SDL 的拖放事件（拖来的文件读一遍报大小与 CRC-32）、Ctrl+V 先读 `image/png`、F3 切换屏保；库、补丁与开关不变 | 不变 | cf2ee03 |
 
 - 库没变的凭据：同一次构建里把改之前的 `sdl3-demo.c` 链上新编的库、照样预处理，与 `apps-g10b.tgz` 里的 `sdl3-demo.wasm` 逐字节相同（sha256
   `2912222365f081b010327bff0678a9a92d73395a4697433cf354fa1f03f64a33`）。预处理同前（为 fork 过 Asyncify，2,971 个循环加信号检查）。没有新的第三方
