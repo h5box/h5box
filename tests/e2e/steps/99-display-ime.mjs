@@ -50,9 +50,9 @@ async function setup(image) {
       }
       return t;
     },
-    run(name, path, args) {
+    run(name, path, args, env) {
       const o = (this.outs[name] = { text: '', code: null });
-      window.box.run(path, args, { onStdout: (d) => (o.text += dec.decode(d)), onStderr: (d) => (o.text += dec.decode(d)) }).then(
+      window.box.run(path, args, { env, onStdout: (d) => (o.text += dec.decode(d)), onStderr: (d) => (o.text += dec.decode(d)) }).then(
         (c) => (o.code = c),
         (e) => (o.code = String(e)),
       );
@@ -68,7 +68,7 @@ function ime() {
   const active = shadow?.activeElement;
   return {
     textarea: ta ? { left: ta.offsetLeft, top: ta.offsetTop, height: ta.offsetHeight, value: ta.value, inputMode: ta.inputMode, enterKeyHint: ta.enterKeyHint } : null,
-    focus: !active ? 'none' : active === ta ? 'textarea' : active.classList.contains('screen') ? 'screen' : active.tagName,
+    focus: !active ? `none (the document's: ${document.activeElement?.tagName}, has focus: ${document.hasFocus()})` : active === ta ? 'textarea' : active.classList.contains('screen') ? 'screen' : active.tagName,
   };
 }
 
@@ -293,15 +293,99 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
     else
       await step('sdl3-demo (SDL3 enables text input): text an input method commits is its text', async () => {
         const p = await open();
-        await start(p, null);
+        const doc = await start(p, null);
         await p.evaluate(() => window.g.run('sdl', '/usr/bin/sdl3-demo', ['200', '150', '00ffff']));
         await until(p, 'sdl', /^presented 200 150$/);
         const w = await windowOf(p, 'sdl3-demo');
         await clickIn(p, w.x + 50, w.y + 50);
+        // SDL enables its text input once its window has the keyboard: the textarea comes then.
+        await imeWhen(doc, (x) => x.focus === 'textarea', "sdl3-demo's text input: the textarea has the keyboard");
         const from = (await out(p, 'sdl')).length;
         await commitText(p, '你好');
         await since(p, 'sdl', from, /^text 你好$/);
         await p.evaluate(() => window.box.shutdown());
+      });
+
+    // foot built with IME (its text-input-v3 interface is in it: apps-g10 on), on an image of the step's own with the
+    // CJK font layer where the program package has it (mkrootfs names fonts-noto-sans-sc).
+    const footIme = ['busybox.wasm', 'bash.wasm', 'foot-data.tar.gz'].every(have) && have('foot.wasm') && fs.readFileSync(path.join(apps, 'foot.wasm')).includes('zwp_text_input_manager_v3');
+    const cjk = have('fonts-noto-sans-sc.tar.gz');
+    if (!footIme) skip('foot with an input method', 'demo/apps has no foot.wasm built with IME (the program package apps-g10), or not its data, busybox and bash');
+    else
+      await step(`foot with an input method${cjk ? ' and the CJK font layer' : ''}: the textarea at its cursor; composing shows at the cursor; Chinese committed into bash${cjk ? ', drawn as characters' : ''}`, async () => {
+        const image = `demo/e2e-ime-${randomBytes(4).toString('hex')}.h5img`;
+        const { rootfsEntries } = await import('../../../tools/mkrootfs.mjs');
+        const { writeImage } = await import('../../../tools/mkimage.mjs');
+        writeImage(path.join(root, image), { entries: await rootfsEntries({ appsDir: apps, programs: ['busybox', 'bash', 'foot', ...(cjk ? ['fonts-noto-sans-sc'] : [])] }) });
+        try {
+          const p = await open(image);
+          const doc = await start(p, null, image);
+          await p.evaluate(() => window.g.run('foot', '/usr/bin/foot', ['bash', '--norc', '--noprofile'], { HOME: '/root', PS1: '$ ' }));
+          const w = await windowOf(p, 'foot');
+          const cw = w.width / 80;
+          const ch = w.height / 24;
+          /** The cells of row `r` from column `c`, `n` of them, in the window's picture (RGB), and whether any is unlike foot's background. */
+          const cells = (r, c, n) =>
+            p.evaluate(
+              async ([id, x0, y0, w, h]) => {
+                const bitmap = await createImageBitmap(new Blob([await window.box.display.screenshot({ window: id })], { type: 'image/png' }));
+                const g = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d', { willReadFrequently: true });
+                g.drawImage(bitmap, 0, 0);
+                const px = Array.from(g.getImageData(x0, y0, w, h).data).filter((_, i) => i % 4 !== 3);
+                return { px: px.join(','), ink: px.some((v) => Math.abs(v - 0x24) > 24) };
+              },
+              [w.id, c * cw, r * ch, n * cw, ch],
+            );
+          for (const end = Date.now() + 30000; !(await cells(0, 0, 2)).ink; await p.waitForTimeout(50)) if (Date.now() > end) assert.fail('no prompt');
+          // In the grid, within the container (640 x 400; foot's window is 720 x 432).
+          await clickIn(p, w.x + 300, w.y + 200);
+          const s = await imeWhen(doc, (x) => x.focus === 'textarea', 'foot has text input: the textarea has the keyboard');
+          // Its cursor rectangle: the textarea moves with the cursor, a cell a character.
+          for (const ch of 'clear; echo ') {
+            const [first, second] = keysFor(ch);
+            await p.keyboard.press(first.key === 'ShiftLeft' ? `Shift+${second.key}` : first.key);
+          }
+          const moved = await imeWhen(doc, (x) => x.textarea && Math.round(x.textarea.left - s.textarea.left) === 12 * cw, 'the textarea 12 cells on');
+          console.log(`  foot's cursor rectangle: the textarea at ${s.textarea.left - w.x}, ${s.textarea.top - w.y} (${s.textarea.height} high), then ${moved.textarea.left - w.x} after 12 characters; inputmode ${s.textarea.inputMode}`);
+          // Composing: drawn at the cursor (row 0, after "$ clear; echo ": column 14).
+          const before = await cells(0, 14, 4);
+          if (cdp) {
+            const c = await cdp(p);
+            await c.send('Input.imeSetComposition', { text: 'zhong', selectionStart: 5, selectionEnd: 5 });
+            await c.detach();
+          } else await doc.evaluate(synth, [['start'], ['update', 'zhong', 5, 5]]);
+          let during = before;
+          for (let i = 0; i < 100 && during.px === before.px; i++) {
+            await p.waitForTimeout(30);
+            during = await cells(0, 14, 4);
+          }
+          assert.notEqual(during.px, before.px, 'the preedit drawn at the cursor');
+          if (cdp) {
+            const c = await cdp(p);
+            await c.send('Input.insertText', { text: '中文' });
+            await c.detach();
+          } else await doc.evaluate(synth, [['update', '中文', 2, 2], ['end', '中文']]);
+          for (const ch of ' > /tmp/ime; cat /tmp/ime\n') {
+            const [first, second] = keysFor(ch);
+            await p.keyboard.press(first.key === 'ShiftLeft' ? `Shift+${second.key}` : first.key);
+          }
+          let text = null;
+          for (const end = Date.now() + 30000; text !== '中文\n' && Date.now() < end; await p.waitForTimeout(50)) {
+            text = await p.evaluate(async () => ((await window.box.exists('/tmp/ime')) ? window.box.readFile('/tmp/ime', 'utf-8') : null));
+          }
+          assert.equal(text, '中文\n');
+          // Once the next prompt is drawn (row 1; clear ran first), cat's line is row 0: 中 in columns 0-1, 文 in 2-3.
+          // Without the layer no glyph is drawn for either (the same cells).
+          for (const end = Date.now() + 10000; !(await cells(1, 0, 2)).ink && Date.now() < end; ) await p.waitForTimeout(30);
+          await p.waitForTimeout(200);
+          const [left, right] = [await cells(0, 0, 2), await cells(0, 2, 2)];
+          if (cjk) assert.deepEqual([left.ink, right.ink, left.px !== right.px], [true, true, true], 'two different characters drawn');
+          else assert.equal(left.px, right.px, 'no glyph for either without the layer');
+          await p.evaluate((id) => window.box.display.close(id), w.id);
+          await p.evaluate(() => window.box.shutdown());
+        } finally {
+          fs.rmSync(path.join(root, image), { force: true });
+        }
       });
   } finally {
     for (const c of opened.splice(0)) await c.close();

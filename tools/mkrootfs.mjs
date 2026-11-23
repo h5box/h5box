@@ -66,9 +66,10 @@ export const NEEDS = {
  * Files an image has only when `programs` names them (or a file named needs them): not in an image of every file of
  * the apps directory, the demo's among them. foot is the display's terminal, lvgl-demo LVGL's widgets demo, and
  * gles2-demo, gles3-check, es2gears and sdl3-gl-demo draw with OpenGL ES: of use only to an embedder that shows the
- * display (docs/display.md, docs/gui.md), or to the browser tests.
+ * display (docs/display.md, docs/gui.md), or to the browser tests. fonts-noto-sans-sc is the CJK font layer
+ * (tools/toolchain/fonts-cjk.mjs, docs/images.md): 8 MB that only an embedder who wants those characters drawn takes.
  */
-export const NAMED_ONLY = new Set(['foot.wasm', 'foot-data.tar.gz', 'lvgl-demo.wasm', 'gles2-demo.wasm', 'gles3-check.wasm', 'es2gears.wasm', 'sdl3-gl-demo.wasm', 'raylib-demo.wasm', 'imgui-demo.wasm']);
+export const NAMED_ONLY = new Set(['foot.wasm', 'foot-data.tar.gz', 'lvgl-demo.wasm', 'gles2-demo.wasm', 'gles3-check.wasm', 'es2gears.wasm', 'sdl3-gl-demo.wasm', 'raylib-demo.wasm', 'imgui-demo.wasm', 'fonts-noto-sans-sc.tar.gz']);
 
 /** Files without which a part of a program does not work: the image has the program all the same. */
 export const WANTS = {
@@ -581,7 +582,8 @@ Writes a root filesystem image for boot({ rootfs }) and h5box --rootfs (docs/ima
 its SHA-256, which boot({ rootfsSha256 }) pins it by.
 
   --apps <dir>          the programs to put in it: every file of <dir> (<name>.wasm, node.jsexe,
-                        <name>.tar.gz, ca-certificates.crt) but foot, lvgl-demo and the GL demos; without it, only the bundled toolbox
+                        <name>.tar.gz, ca-certificates.crt) but foot, lvgl-demo, the GL demos and the CJK fonts
+                        (fonts-noto-sans-sc); without it, only the bundled toolbox
   --programs <names>    only these of them (a name is a file name without its extension, e.g.
                         busybox,node,npm), with the files they need (npm: node; python3: its library;
                         git: its HTTP transport; HTTPS clients: ca-certificates; foot: its fonts)

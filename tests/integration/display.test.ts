@@ -9,8 +9,10 @@
 // and SIGHUP for the shell when its window is closed. OpenGL ES has no GPU under Node: EGL says so, SDL3 draws without.
 
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { bootH5Box, type DisplayInput, type H5Box, type Kernel, type WindowInfo } from '../../src/node/index.ts';
@@ -823,6 +825,107 @@ describe('foot, the terminal', { skip: footReady ? false : 'needs foot.wasm and 
     for (let i = 0; i < 100 && (await box.display.windows()).length; i++) await new Promise((r) => setTimeout(r, 10));
     assert.deepEqual(await box.display.windows(), []);
     assert.deepEqual(logs.filter((l) => /\[(warn|error)\]|unimplemented/.test(l)), []);
+  });
+});
+
+// foot built with IME (its text-input-v3 interface is in it then: apps-g10 on) and the CJK font layer
+// (fonts-noto-sans-sc.tar.gz, tools/toolchain/fonts-cjk.mjs): two boxes of foot's image, one with the layer mounted.
+const footIme = footReady && readFileSync(join(APPS_DIR, 'foot.wasm')).includes('zwp_text_input_manager_v3');
+const cjkLayer = existsSync(join(APPS_DIR, 'fonts-noto-sans-sc.tar.gz'));
+
+describe('foot with an input method, and the CJK font layer', { skip: footIme ? false : 'needs a foot.wasm built with IME (the program package apps-g10), foot-data.tar.gz, busybox and bash' }, () => {
+  const boxes: H5Box[] = [];
+  after(async () => {
+    for (const b of boxes) await b.shutdown();
+  });
+  /** A box of foot's image (the layer mounted on it with `layer`), foot running bash, its window, and how long and how much. */
+  const footBox = async (layer: Uint8Array | null) => {
+    const { buildImage } = await import('../../tools/mkimage.mjs');
+    const { rootfsEntries } = await import('../../tools/mkrootfs.mjs');
+    const logs: string[] = [];
+    const { box } = bootH5Box({ log: (level, message) => logs.push(`[${level}] ${message}`) });
+    boxes.push(box);
+    await box.mountImage(buildImage({ entries: await rootfsEntries({ appsDir: APPS_DIR, programs: ['busybox', 'bash', 'foot'] }), level: 0 }).image);
+    const mounted = layer && (await box.mountImage(layer));
+    await box.display.enable();
+    const caches = (await box.readDirectory('/var/cache/fontconfig')).map((e) => e.name).sort();
+    const t0 = performance.now();
+    const foot = await program(box, '/usr/bin/foot', ['bash', '--norc', '--noprofile'], { HOME: '/root', PS1: '$ ' });
+    let w: WindowInfo | undefined;
+    for (const end = performance.now() + 30000; !(w = (await box.display.windows()).find((x) => x.pid === foot.pid)); await new Promise((r) => setTimeout(r, 20))) {
+      if (performance.now() > end) throw new Error(`no window of foot; it printed:\n${foot.out}`);
+    }
+    const mapped = performance.now() - t0;
+    const memory = (await box.usage()).processes.filter((p) => p.pid === foot.pid).reduce((n, p) => n + p.memoryBytes, 0);
+    return { box, foot, w, logs, caches, mapped, memory, mountMs: mounted?.mountMs ?? 0 };
+  };
+  /** The cells of row `r` of `w`'s picture from column `c` for `n` columns, as RGB bytes; and whether any is unlike the background. */
+  const cells = async (box: H5Box, w: WindowInfo, r: number, c: number, n: number) => {
+    const img = decodePng(await box.display.screenshot({ window: w.id }));
+    const cw = w.width / 80;
+    const ch = w.height / 24;
+    const out: number[] = [];
+    for (let y = r * ch; y < (r + 1) * ch; y++) for (let x = c * cw; x < (c + n) * cw; x++) out.push(...at(img, x, y));
+    return { bytes: Buffer.from(out), ink: out.some((v) => Math.abs(v - 0x24) > 24) };
+  };
+
+  it('commits Chinese text from input() to bash (text-input-v3), and shows what is composed; with the layer the characters are drawn, not boxes; no font directory read, no cache written', async () => {
+    // The layer as an embedder mounts it: the package unpacked, an image of it dated 0 (docs/images.md).
+    let layer: Uint8Array | null = null;
+    if (cjkLayer) {
+      const { buildImage, entriesFromDirectory } = await import('../../tools/mkimage.mjs');
+      const dir = mkdtempSync(join(tmpdir(), 'h5box-cjk-'));
+      try {
+        execFileSync('tar', ['-xzf', join(APPS_DIR, 'fonts-noto-sans-sc.tar.gz'), '-C', dir]);
+        layer = buildImage({ entries: entriesFromDirectory(dir, '/', { mtime: 0 }).filter((e) => e.path !== '/'), mtime: 0 }).image;
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+    const results: { name: string; halves: boolean[]; same: boolean }[] = [];
+    for (const l of cjkLayer ? [null, layer] : [null]) {
+      const { box, foot, w, logs, caches, mapped, memory, mountMs } = await footBox(l);
+      const type = (text: string) => box.display.input(keysFor(text));
+      // The prompt drawn: then the keyboard and the text input are foot's.
+      for (const end = performance.now() + 30000; !(await cells(box, w, 0, 0, 2)).ink; await new Promise((r) => setTimeout(r, 50))) {
+        if (performance.now() > end) throw new Error(`no prompt; foot printed:\n${foot.out}`);
+      }
+      const t0 = performance.now();
+      await type('clear; echo ');
+      // Composing: foot draws the preedit at its cursor (row 0, after "$ clear; echo ", 14 columns).
+      const before = await cells(box, w, 0, 14, 4);
+      await box.display.input([{ type: 'preedit', text: 'zhong', cursor: 5 }]);
+      let during = before;
+      for (let i = 0; i < 100 && during.bytes.equals(before.bytes); i++) {
+        await new Promise((r) => setTimeout(r, 30));
+        during = await cells(box, w, 0, 14, 4);
+      }
+      assert.ok(!during.bytes.equals(before.bytes), 'the preedit drawn at the cursor');
+      await box.display.input([{ type: 'text', text: '中文' }]);
+      await type(' > /tmp/cjk; cat /tmp/cjk\n');
+      for (const end = performance.now() + 30000; !(await box.exists('/tmp/cjk')) || (await box.readFile('/tmp/cjk', 'utf-8')) !== '中文\n'; await new Promise((r) => setTimeout(r, 50))) {
+        if (performance.now() > end) throw new Error(`/tmp/cjk: ${(await box.exists('/tmp/cjk')) ? JSON.stringify(await box.readFile('/tmp/cjk', 'utf-8')) : 'none'}; foot printed:\n${foot.out}`);
+      }
+      const committed = performance.now() - t0;
+      // Once the next prompt is drawn (row 1; clear ran first), cat's line is row 0: 中 in columns 0-1, 文 in 2-3 (double
+      // width). Boxes (or nothing) are the same for both; glyphs differ.
+      for (const end = performance.now() + 10000; !(await cells(box, w, 1, 0, 2)).ink && performance.now() < end; ) await new Promise((r) => setTimeout(r, 30));
+      await new Promise((r) => setTimeout(r, 200));
+      const left = await cells(box, w, 0, 0, 2);
+      const right = await cells(box, w, 0, 2, 2);
+      const name = l ? 'with the layer' : 'without';
+      results.push({ name, halves: [left.ink, right.ink], same: left.bytes.equals(right.bytes) });
+      // No font directory read, no cache written: the caches are the image's (and the layer's).
+      assert.deepEqual((await box.readDirectory('/var/cache/fontconfig')).map((e) => e.name).sort(), caches);
+      assert.equal(caches.length, l ? 3 : 2);
+      assert.deepEqual(logs.filter((x) => /\[(warn|error)\]|unimplemented/.test(x)), []);
+      console.log(`  foot ${name}: window ${Math.round(mapped)} ms after start, memory ${Math.round(memory / 1048576)} MiB; text committed and run ${Math.round(committed)} ms${l ? `; the layer mounted in ${Math.round(mountMs)} ms` : ''}`);
+      await box.display.close(w.id);
+      await foot.exit;
+    }
+    // Without the layer: no glyph for either (the same box, or nothing); with it: two different characters, both drawn.
+    assert.equal(results[0].same, true, `without the layer: ${JSON.stringify(results[0])}`);
+    if (cjkLayer) assert.deepEqual(results[1], { name: 'with the layer', halves: [true, true], same: false });
   });
 });
 

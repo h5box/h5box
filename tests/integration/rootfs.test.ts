@@ -316,6 +316,16 @@ describe('an image of some programs (docs/images.md)', () => {
     assert.deepEqual(named.warnings, []);
   });
 
+  it('the CJK font layer (fonts-noto-sans-sc): only when named (NAMED_ONLY), unpacked at /', async () => {
+    const layer = { 'usr/share/fonts/noto-sans-sc/NotoSansSC-Regular.otf': 'otf', 'etc/fonts/conf.d/65-noto-sans-sc.conf': 'c', 'var/cache/fontconfig/x-le32d8.cache-12': 'k' };
+    const d = dir({ 'bash.wasm': 'b', 'fonts-noto-sans-sc.tar.gz': layer });
+    const every = await build(d);
+    for (const p of Object.keys(layer)) assert.ok(!every.paths.has(`/${p}`), p);
+    const named = await build(d, ['bash', 'fonts-noto-sans-sc']);
+    for (const p of Object.keys(layer)) assert.ok(named.paths.has(`/${p}`), p);
+    assert.deepEqual(named.warnings, []);
+  });
+
   it('the command line: --help, the options, exit status', () => {
     const cli = join(import.meta.dirname, '../../tools/mkrootfs.mjs');
     const run = (...args: string[]) => spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8' });
