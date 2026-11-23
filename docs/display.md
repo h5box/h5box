@@ -876,7 +876,9 @@ box.run('/usr/bin/foot', ['bash']);   // 不给命令时跑 $SHELL（没有就�
 
 **能做的**（集成测试无头核对一遍，浏览器步骤在页面与 frame 里用真的键鼠再核对）：bash 里打字跑命令，`ls --color` 的颜色，vim 全屏
 编辑、存盘；拖窗口框的角或 `update()` 改大小，foot 按整格取大小、`TIOCSWINSZ`，shell 收到 SIGWINCH、`stty size` 是新的行列（foot 等
-大小停住 100 ms 才告诉 shell，`resize-delay-ms`）；滚轮翻回滚再回底；鼠标选中即进盒里的剪贴板，页面上同时进系统剪贴板，Ctrl+Shift+C、
+大小停住 100 ms 才告诉 shell，`resize-delay-ms`）。shell 还在跑命令时改的，SIGWINCH 给那个命令的进程组；刚回到提示符、readline
+还没装上它的处理函数时到的，bash 的 WINCH trap 要等下一个键才跑：两样都与原生 Linux 的 bash 5.2 一样（拖慢 `rt_sigaction` 核对过），只是
+负载下这两段在这里长到几十毫秒，所以集成测试等 shell 停在 `poll`（readline 等输入）再改大小；滚轮翻回滚再回底；鼠标选中即进盒里的剪贴板，页面上同时进系统剪贴板，Ctrl+Shift+C、
 Ctrl+Insert 再放一次，Ctrl+Shift+V、Shift+Insert 粘贴系统剪贴板的文本（见“剪贴板”）；光标在网格上是 `text`；关窗（框上的关闭或
 `close()`）时 foot 退出、关掉 pty 的主端，内核挂断终端，shell 收到 SIGHUP（与 SIGCONT）。交互的 bash 这时读到 EOF 先退出、不跑它的
 HUP trap——原生 Linux 上同样（用同样的步骤核对过），所以测试里等 SIGHUP 的是 `exec sh -c 'trap … HUP; …'`。

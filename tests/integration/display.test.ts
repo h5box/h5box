@@ -804,6 +804,14 @@ describe('foot, the terminal', { skip: footReady ? false : 'needs foot.wasm and 
   it('resized, the shell has the new rows and columns (TIOCSWINSZ, SIGWINCH)', async () => {
     await type("trap 'echo winch >> /tmp/foot-winch' WINCH; stty size > /tmp/foot-size\n");
     assert.equal(await fileThat('/tmp/foot-size', (t) => t.length > 0), '24 80\n');
+    // Resized only once the shell waits for input again. Before that the signal goes to stty's group while stty still
+    // has the terminal, or reaches bash while readline sets up its handlers, and bash runs the trap only at the next
+    // key: as on Linux, where the gaps are a few microseconds; a busy machine widens them here to tens of milliseconds.
+    for (const end = performance.now() + 30000; ; await new Promise((r) => setTimeout(r, 20))) {
+      const shell = (await box.processes()).find((p) => p.ppid === foot.pid && p.comm === 'bash');
+      if (shell?.threads.every((t) => t.call === 'poll')) break;
+      if (performance.now() > end) throw new Error(`the shell is not waiting for input: ${JSON.stringify(shell)}`);
+    }
     await box.display.update(id, { width: 400, height: 300 });
     for (const end = performance.now() + 30000; (await window()).width === 80 * cell.width && performance.now() < end; ) await new Promise((r) => setTimeout(r, 50));
     const w = await window();
