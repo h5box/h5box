@@ -1346,6 +1346,8 @@ Node 里（同为 V8）同步编 1.1 MB 的 SQLite 只要 1.6–3 ms，函数到
     存放处给的 `Blob`，frame 模式下那是嵌入方从 IndexedDB 取出、经端口交给 frame 的。绕法：存放处的服务一端（`serveStore`）把 `get`
     给的 `Blob` 在页面里另做一个（`new Blob([blob])`，按引用、不复制）再交出，内核只切页面登记过的 `Blob`；页面自己引用 IndexedDB 的
     `Blob` 就是不用 frame 时内核所在的情形，那边没出过。复现与对照数字见 [testing.md](testing.md)；上游问题没有上报。
+    只改了卷的存放处：嵌入方经 API 交给 frame 里内核的别的 `Blob`（`boot()` 的快照、`mountImage()`、`files` 挂载）要是从 IndexedDB 取的，
+    内核切它们时同样可能出这事，没有改，也没有测。
 
 上一轮记的两条已经不成立：Firefox 里 Node 的 worker_threads 起不来（合并前端工程一轮之后两遍都通过，那一轮改了线程间消息的路径；没有单独定位是哪一处改动修好的），WebKit 的 `alarm(1)` 晚到约 0.5 秒（`waitAsync` 的误判所致）。Chromium 的整轮测试曾偶发卡住（旧基线上另一台机器 6 遍里 3 遍、工作站上 1 遍；CPU 空闲，卡点都紧邻 Playwright 的请求拦截 `page.route`/`unroute` 或由它供给的请求），不再用请求拦截之后工作站 10 遍、本机 5 遍没有再出现，原因没有证实；再出现时运行器会报出卡住时的状态。
 
