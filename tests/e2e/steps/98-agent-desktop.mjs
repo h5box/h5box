@@ -1,0 +1,172 @@
+// The desktop tools (src/agent/desktop.ts, dist/agent.js) on a display attached to a page (docs/agent.md 桌面工具,
+// docs/display.md 输入的来源与仲裁, 操作提示), in an empty embedding page (../embedders.mjs) and in a frame on another
+// origin. An output of 1600 x 1000 is more than a screenshot gives (1356 x 847): the agent clicks the C client's
+// window (wl-client) where the scaled picture shows it, and the click lands there. Playwright's real mouse held: the
+// agent's input is refused; let go, it waits out the quiet time, then goes on; the agent holding a button when the
+// user moves: the button goes up first, and the agent's next call is told the user took over. The notice is in the
+// screen's shadow root while the agent operates, its mark at the agent's pointer, and goes after the idle time. With
+// H5BOX_SHOTS=<directory>, a picture of the page with the notice is kept there. Playwright's Firefox sends no mouse
+// events into a cross-origin iframe: there, the steps with the real mouse are skipped in the frame, with the reason.
+import { serveEmbedders } from '../embedders.mjs';
+
+/** In the page: boot() with the demo's image, a fixed container, the agent module, the notice in the screen's shadow root. */
+async function setup() {
+  const { boot } = await import('/dist/h5box.js');
+  window.agent = await import('/dist/agent.js');
+  document.body.style.margin = '0';
+  window.g = {
+    boot: (options = {}) => boot({ rootfs: '/demo/rootfs.h5img', ...options }),
+    container(w, h) {
+      let d = document.getElementById('screen');
+      if (!d) {
+        d = document.createElement('div');
+        d.id = 'screen';
+        document.body.append(d);
+      }
+      d.style.cssText = `position: fixed; left: 0; top: 0; width: ${w}px; height: ${h}px`;
+      return d;
+    },
+    tool: (name, args) => window.agent.runTool(window.kit, name, args),
+    /** What a job printed so far (the agent's run starts programs as jobs). */
+    printed: async (job) => {
+      const r = await window.kit.jobs.read(job);
+      window.g.outs[job] = (window.g.outs[job] ?? '') + r.stdout + r.stderr;
+      return window.g.outs[job];
+    },
+    outs: {},
+  };
+}
+
+/** The notice in the screen's shadow root of `doc` (this document, or the frame's): shown, its text, its mark's place. */
+function notice() {
+  const host = [...document.querySelectorAll('body *')].find((e) => e.shadowRoot?.querySelector('.screen'));
+  const layer = host?.shadowRoot.querySelector('.agent');
+  if (!layer) return { made: false };
+  const mark = layer.querySelector('.pointer');
+  return { made: true, shown: !layer.hidden, text: layer.querySelector('.notice').textContent, mark: mark.hidden ? null : mark.style.transform };
+}
+
+export default async function ({ page, step, assert, has, root, browserName }) {
+  if (!(await has('/usr/bin/wl-client'))) return;
+  const browser = page.context().browser();
+  const pages = await serveEmbedders(root);
+  const frameUrl = `http://localhost:${pages.port}/dist/frame.html`;
+  const opened = [];
+  const open = async () => {
+    const context = await browser.newContext({ viewport: { width: 1700, height: 1100 }, locale: 'zh-CN' });
+    opened.push(context);
+    const p = await context.newPage();
+    await p.goto(pages.pageAt());
+    await p.evaluate(setup);
+    return p;
+  };
+  /** The frame's document if the box is in one, else the page. */
+  const docOf = (p) => p.frames().find((f) => f.url().includes('/dist/frame.html')) ?? p.mainFrame();
+  const tool = (p, name, args) => p.evaluate(([n, a]) => window.g.tool(n, a), [name, args]);
+  const until = async (p, job, pattern, ms = 30000) => {
+    let text = '';
+    for (const end = Date.now() + ms; Date.now() < end; await p.waitForTimeout(25)) if (pattern.test((text = await p.evaluate((j) => window.g.printed(j), job)))) return text;
+    throw new Error(`timed out waiting for ${pattern}; the program printed:\n${text}`);
+  };
+  const quietMs = 1500;
+  const idleMs = 4000;
+
+  /** The steps for a box on page `p` (in a frame or not): the client, the scaled click, the user first, the notice. */
+  const desktop = async (p, where, realMouse) => {
+    const run = await tool(p, 'desktop_manage', { action: 'run', command: 'wl-client agent org.example.agent 200 120 ffff00' });
+    assert.equal(run.isError, false, run.content);
+    const job = Number(/job (\d+)/.exec(run.content)[1]);
+    await until(p, job, /^mapped$/m);
+    const shot = await tool(p, 'desktop_look', { action: 'screenshot' });
+    const img = shot.images[0];
+    assert.deepEqual([img.width, img.height], [1356, 847], `${where}: the 1600 x 1000 output scaled to fit`);
+    const w = (await p.evaluate(() => window.box.display.windows()))[0];
+    const k = 1356 / 1600;
+    // Where the picture shows the window's middle, in the picture's pixels.
+    const [x, y] = [Math.floor((w.x + 100) * k), Math.floor((w.y + 60) * k)];
+    const click = await tool(p, 'desktop_input', { actions: [{ type: 'click', x, y }] });
+    assert.match(click.content, /^Done: clicked at /, click.content);
+    // The client hears it at its own place of that pixel's middle: within a pixel of its middle.
+    const heard = await until(p, job, /pointer (?:motion|enter) [\d.]+ [\d.]+\nbutton 272 1\nbutton 272 0/m);
+    const [, hx, hy] = /pointer (?:motion|enter) ([\d.]+) ([\d.]+)\nbutton 272 1\nbutton 272 0/m.exec(heard);
+    assert.ok(Math.abs(Number(hx) - 100) <= 1.5 && Math.abs(Number(hy) - 60) <= 1.5, `${where}: the click is at ${hx}, ${hy} of the window, not its middle (100, 60)`);
+    // The notice: shown, in Chinese (the browser's language), its mark at the agent's pointer.
+    const n1 = await docOf(p).evaluate(notice);
+    assert.deepEqual([n1.made, n1.shown, n1.text], [true, true, 'Agent 正在操作'], `${where}: the notice`);
+    assert.match(n1.mark ?? '', /^translate\(\d+(\.\d+)?px, \d+(\.\d+)?px\)$/);
+    if (process.env.H5BOX_SHOTS) await p.screenshot({ path: `${process.env.H5BOX_SHOTS}/agent-notice-${where}-${browserName}.png` });
+    for (const end = Date.now() + idleMs + 3000; (await docOf(p).evaluate(notice)).shown && Date.now() < end; ) await p.waitForTimeout(50);
+    assert.equal((await docOf(p).evaluate(notice)).shown, false, `${where}: the notice goes after the idle time`);
+    if (!realMouse) return;
+
+    // The user holds the real mouse button: the agent's input is refused, nothing of it reaches the client.
+    const cx = w.x + 20;
+    const cy = w.y + 20;
+    await p.mouse.move(cx, cy);
+    await p.mouse.down();
+    await until(p, job, /button 272 1\n?$/);
+    const held = await tool(p, 'desktop_input', { actions: [{ type: 'key', keys: 'a' }] });
+    assert.deepEqual([held.isError, /holding a key or button/.test(held.content)], [true, true], held.content);
+    await p.mouse.up();
+    const quiet = await tool(p, 'desktop_input', { actions: [{ type: 'key', keys: 'a' }] });
+    assert.match(quiet.content, /used it just now/, `${where}: within the quiet time`);
+    assert.doesNotMatch(await p.evaluate((j) => window.g.printed(j), job), /key 30 1/, 'no key of the agent\'s');
+    await p.waitForTimeout(quietMs + 100);
+    const after = await tool(p, 'desktop_input', { actions: [{ type: 'key', keys: 'a' }] });
+    assert.equal(after.isError, false, after.content);
+    await until(p, job, /key 30 1\nkey 30 0/);
+
+    // The agent holds the button; the user moves the mouse: the agent's button comes up first, then the user's move.
+    const down = await tool(p, 'desktop_input', { actions: [{ type: 'mouse_down', x, y }] });
+    assert.equal(down.isError, false, down.content);
+    await until(p, job, /button 272 1\n?$/);
+    await p.mouse.move(cx + 10, cy + 10);
+    const order = await until(p, job, /button 272 1\nbutton 272 0\npointer motion 30\.0 30\.0/);
+    assert.ok(order, `${where}: released before the user's move`);
+    const told = await tool(p, 'desktop_input', { actions: [{ type: 'mouse_up' }] });
+    assert.match(told.content, /The user took over the desktop while you held keys or buttons down: they were released for you/, told.content);
+    const operator = await p.evaluate(() => window.box.display.operator());
+    assert.equal(operator.who, 'user');
+  };
+
+  try {
+    await step('agent desktop on a page: a scaled screenshot clicked where it shows, the user first, the notice', async () => {
+      const p = await open();
+      await p.evaluate(async ([quietMs, idleMs]) => {
+        window.box = await window.g.boot();
+        await window.box.display.enable();
+        await window.box.display.attach(window.g.container(1600, 1000), { agent: { quietMs, idleMs } });
+        window.kit = new window.agent.AgentToolkit(window.box, { desktop: true });
+      }, [quietMs, idleMs]);
+      await desktop(p, 'page', true);
+      // Turned off: no notice made, the rules as before.
+      await p.evaluate(async () => {
+        await window.box.display.detach();
+        await window.box.display.attach(window.g.container(1600, 1000), { agent: { notice: false } });
+      });
+      await tool(p, 'desktop_look', { action: 'windows' });
+      const moved = await tool(p, 'desktop_input', { actions: [{ type: 'move', x: 5, y: 5 }] });
+      assert.equal(moved.isError, false, moved.content);
+      assert.equal((await p.evaluate(notice)).made, false, 'notice: false makes none');
+      await p.evaluate(() => window.box.shutdown());
+    });
+
+    await step('agent desktop in a frame on another origin: the same, the notice in the frame\'s document', async () => {
+      const p = await open();
+      const movable = await p.evaluate(() => typeof Element.prototype.moveBefore === 'function');
+      await p.evaluate(async ([url, movable, quietMs, idleMs]) => {
+        const frame = movable ? url : { url, parent: window.g.container(1600, 1000) };
+        window.box = await window.g.boot({ frame, rootfs: new URL('/demo/rootfs.h5img', url).href });
+        await window.box.display.enable();
+        await window.box.display.attach(window.g.container(1600, 1000), { agent: { quietMs, idleMs } });
+        window.kit = new window.agent.AgentToolkit(window.box, { desktop: true });
+      }, [frameUrl, movable, quietMs, idleMs]);
+      if (browserName === 'firefox') console.log("  the real mouse in the frame not tried: Playwright's Firefox sends no mouse events into a cross-origin iframe");
+      await desktop(p, 'frame', browserName !== 'firefox');
+      await p.evaluate(() => window.box.shutdown());
+    });
+  } finally {
+    for (const c of opened) await c.close();
+    await pages.close();
+  }
+}
