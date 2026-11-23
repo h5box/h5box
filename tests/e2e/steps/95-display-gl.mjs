@@ -297,6 +297,9 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         assert.equal(code, 0, text);
         assert.match(text, /^checks 12 failed 0$/m);
         console.log(`  ${text.match(/^local .*$/m)[0]}`);
+        // Printed by the gles3-check of apps-flk2 on: the library's part of a vertex array object made and deleted.
+        const vaos = text.match(/^vertex-arrays .*$/m);
+        if (vaos) console.log(`  ${vaos[0]}`);
         await p.evaluate(() => window.box.shutdown());
       });
     } else skip('OpenGL ES 3.0 on a real WebGL 2 (gles3-check)', 'demo/apps has no gles3-check.wasm (tools/toolchain/build-gles.sh)');

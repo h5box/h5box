@@ -431,15 +431,14 @@ static void local_answers(void) {
         "viewport %d, blend %d then %d (0x%x, 0x%x), blend on %d off %d, max %d, scissor %g, %.2f %.2f %.2f us", set, src, after, refused, then, on, off, max, scissor[3], local, asked, errors);
 }
 
-static void vertex_arrays(void) {
-  /* Made and deleted over and over (Dear ImGui does it each frame), an element array buffer bound in each: what the
-   * library keeps of one goes with it, so the last are made as quickly as the first. */
-  GLuint b;
-  glGenBuffers(1, &b);
-  double t[3];
-  for (int half = 0, i = 0; half < 2; half++) {
-    t[half] = now_us();
-    for (int end = i + 20000; i < end; i++) {
+/* The quickest of n stretches of `each` vertex array objects made, bound with element array buffer b, and deleted,
+ * the worker caught up before each: microseconds each. */
+static double quickest(GLuint b, int n, int each) {
+  double q = 1e300;
+  for (int s = 0; s < n; s++) {
+    glFinish();
+    double t0 = now_us();
+    for (int i = 0; i < each; i++) {
       GLuint v;
       glGenVertexArrays(1, &v);
       glBindVertexArray(v);
@@ -447,13 +446,38 @@ static void vertex_arrays(void) {
       glBindVertexArray(0);
       glDeleteVertexArrays(1, &v);
     }
+    double t = (now_us() - t0) / each;
+    if (t < q) q = t;
   }
-  t[2] = now_us();
+  return q;
+}
+
+static void vertex_arrays(void) {
+  /* Made and deleted over and over (Dear ImGui does it each frame), an element array buffer bound in each: what the
+   * library keeps of one goes with it, so the last are made as quickly as the first. Timed is the library's part:
+   * stretches of 5000 (4 commands, 44 bytes each time: 220 KB of the ring's 512 KiB), the worker caught up before
+   * each, so that none waits for room (that would time the worker, whose pace the machine's load sets). The quickest
+   * of the first 3 against the quickest of 8 after 5 more: load only ever adds time. A busy spell of the machine can
+   * outlast 8 stretches (on a 4-core machine, an idle one, a sixth of the runs had all 8 at 1.7 to 2 times the start),
+   * so 8 more are timed while the end is not under twice the start (4 times at most), and it fails only if the end
+   * is then 3 times the start: a library that keeps something of each object gets slower with each 8, a busy machine
+   * does not. The ring goes round once first, with the same binding outside any vertex array object (nothing kept
+   * for it): stretches written before the ring had gone round were quicker than the later ones (0.065 against 0.08 us
+   * on an idle machine). */
+  enum { EACH = 5000, TRIES = 4 };
+  GLuint b;
+  glGenBuffers(1, &b);
+  for (int i = 0; i < 50000; i++) glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, b);
+  double first = quickest(b, 3, EACH), last;
+  quickest(b, 5, EACH);
+  int tries = 0;
+  do last = quickest(b, 8, EACH);
+  while (++tries < TRIES && !(last < 2 * first));
   glFinish();
   glDeleteBuffers(1, &b);
-  double first = (t[1] - t[0]) / 20000, second = (t[2] - t[1]) / 20000;
   GLenum e = error();
-  check("vertex-arrays", second < 10 && !e, "%.2f us each at first, %.2f us at the end, error 0x%x", first, second, e);
+  printf("vertex-arrays %.3f us each at first, %.3f us at the end (%d of %d)\n", first, last, tries, TRIES);
+  check("vertex-arrays", last < 3 * first && !e, "%.3f us each at first, %.3f us at the end, error 0x%x", first, last, e);
 }
 
 static void binaries(void) {

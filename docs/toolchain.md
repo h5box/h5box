@@ -1184,7 +1184,8 @@ libwayland-client、-egl、-cursor 与 libxkbcommon，用它的 wayland-scanner�
 - gles2-demo、es2gears 不 fork、不 setjmp，预处理只加信号检查；sdl3-gl-demo 与 sdl3-demo 一样经 Asyncify（SDL 的消息框会 fork）。
 - **ES 3.0 齐不齐由脚本核对**（第 2 步）：`GLES3/gl3.h` 声明的每个 `gl*` 都要在 `llvm-nm` 列出的 `gles2.o` 里，少一个就失败。
   `gles/gles3-check.c` 是测试程序（不进演示镜像）：在真实的 WebGL 上逐类核对 ES 3.0（采样器、3D 纹理、像素缓冲、映射、栅栏、查询、变换
-  反馈、统一块、整数、本地答的查询、顶点数组、程序二进制），打出 `checks 12 failed 0`。
+  反馈、统一块、整数、本地答的查询、顶点数组、程序二进制），打出 `checks 12 failed 0`。顶点数组一项比同一次运行里开头与后面库的耗时，
+  不看绝对值（`apps-flk2` 起，[gui.md](gui.md)“二期第 2 步”）。
 - **Rust 的程序**（wgpu 的 gles 后端，三期第 3 步）链这两个库与 Wayland、libxkbcommon 的静态库，crate 原本 `dlopen` 它们：做法见
   [toolchain-rust.md](toolchain-rust.md)“wgpu 与 winit”（`--wrap` 的 dlopen 与符号表，`GLintptr`、`GLsizeiptr` 按 Rust 宽度的垫片）。
 - **SDL3 带手柄子系统**（第 2 步）：Dear ImGui 的示例 `SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)`，没有它起不来；开的是它的 Linux 驱动
@@ -1197,7 +1198,7 @@ libwayland-client、-egl、-cursor 与 libxkbcommon，用它的 wayland-scanner�
 | `gles2-demo.wasm` | 149,712 | 140,165 | 58,163 | `223b20ef…da221817` |
 | `es2gears.wasm` | 133,205 | 122,602 | 51,131 | `ec50bda6…e725f32c` |
 | `sdl3-gl-demo.wasm` | 1,840,057 | 2,258,604 | 656,760 | `c40c8399…8c9492ef` |
-| `gles3-check.wasm` | 123,414 | 112,488 | 43,969 | `23d5a466…bef704ac` |
+| `gles3-check.wasm`（`apps-flk2`：vertex-arrays 改了判定） | 123,611 | 112,703 | 44,127 | `c3b05c5b…45781bbf` |
 
 `libEGL.a` 51,694、`libGLESv2.a` 60,838（第 2 步 60,256，第 1 步 43,338、38,822）；第 1 步时链进程序的部分按名字段量：gles2-demo 里 64 个函数 13.4 KiB
 代码，sdl3-gl-demo 里 249 个 32.4 KiB（SDL 经 `eglGetProcAddress` 取，整张表都链进去）。
