@@ -45,7 +45,12 @@ export const PAD = 0;
 export const MAX_WORDS = 0xffff;
 
 /** Why a ring cannot be read: a header that is not a ring's, or a command that makes no sense. */
-export class RingError extends Error {}
+export class RingError extends Error {
+  override name = 'RingError';
+}
+
+/** Whether `err` is a RingError: by its name, as gpu.webgpu.js is a bundle of its own, with its own copy of the class. */
+export const isRingError = (err: unknown): err is RingError => err instanceof Error && err.name === 'RingError';
 
 /** Whether `size` is a ring's size. */
 export const validSize = (size: number): boolean => size >= MIN_SIZE && size <= MAX_SIZE && (size & (size - 1)) === 0;

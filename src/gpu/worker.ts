@@ -9,7 +9,7 @@
 import { reliableWaitAsync, type WaitAsync } from '../shared/wait-async.ts';
 import { stats } from './gles.ts';
 import { GPU_API_WEBGPU, type FromGpu, type GpuStart, type ToGpu } from './protocol.ts';
-import { RingError, RingReader } from './ring.ts';
+import { isRingError, RingError, RingReader } from './ring.ts';
 import { CANVAS_WAIT_MS, GpuSession, WasmMemory, type Ring } from './session.ts';
 import type { WebGpuSession } from './webgpu.ts';
 
@@ -174,7 +174,7 @@ function fromKernel(m: ToGpu): void {
         // On the memory as it is now: the ring may be where it grew since the start.
         loop(session.addRing(new RingReader(memory.buffer(), m.base)));
       } catch (err) {
-        if (!(err instanceof RingError)) throw err;
+        if (!isRingError(err)) throw err;
         send({ type: 'ring-error', base: m.base, message: err.message });
       }
       return;

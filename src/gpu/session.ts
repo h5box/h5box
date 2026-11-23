@@ -9,7 +9,7 @@
 
 import { CONTEXT_ALPHA, CONTEXT_ANTIALIAS, CONTEXT_DEPTH, CONTEXT_PRESERVE, CONTEXT_STENCIL, COMMANDS, DATA_POINTER, OPS, SURFACE_PBUFFER, SURFACE_WINDOW } from './commands.ts';
 import { GL_INVALID_OPERATION, GlesContext, isGl, type ProcessMemory } from './gles.ts';
-import { RingError, type Command, type RingReader } from './ring.ts';
+import { isRingError, RingError, type Command, type RingReader } from './ring.ts';
 import type { WebGpuSession } from './webgpu.ts';
 import { isWebGpu, SURFACE_KEY } from './webgpu-ops.ts';
 
@@ -130,7 +130,7 @@ export class GpuSession {
         if (!this.rings.has(r.base) || c.op === OPS.h5Swap || presented) return true;
       }
     } catch (err) {
-      if (!(err instanceof RingError)) throw err;
+      if (!isRingError(err)) throw err;
       this.dropRing(ring, err.message);
       return true;
     } finally {

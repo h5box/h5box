@@ -15,7 +15,7 @@
 
 import { DATA_INLINE, DATA_NONE, DATA_POINTER } from './commands.ts';
 import type { ProcessMemory } from './gles.ts';
-import { RingError, RingWriter, type Command, type RingReader } from './ring.ts';
+import { isRingError, RingError, RingWriter, type Command, type RingReader } from './ring.ts';
 import { ENUMS, METHODS, STRUCTS } from './webgpu-api.ts';
 import { EVENT, EVENT_RING_BYTES, isDirect, MADE, METHOD_OP, OWN, OWN_ENCODING, SURFACE_KEY, WEBGPU_VERSION } from './webgpu-ops.ts';
 
@@ -428,7 +428,7 @@ export class WebGpuSession {
       try {
         m.fast(target, w);
       } catch (err) {
-        if (err instanceof RingError) throw err;
+        if (isRingError(err)) throw err;
         this.uncaptured(this.deviceOf(target), 'validation', `${m.key}: ${(err as Error)?.message ?? err}`);
       }
       return false;
@@ -484,7 +484,7 @@ export class WebGpuSession {
       const v = t[m.js](...given(args));
       if (m.returns) this.made(made[0], v, target);
     } catch (err) {
-      if (err instanceof RingError) throw err;
+      if (isRingError(err)) throw err;
       // What WebGPU throws (a type it does not take): an error of the device's, as its validation errors are.
       if (m.returns && !this.objects.has(made[0])) this.objects.set(made[0], null);
       this.uncaptured(this.deviceOf(target), 'validation', `${m.key}: ${(err as Error)?.message ?? err}`);
@@ -643,7 +643,7 @@ export class WebGpuSession {
     try {
       f(bytes, new Int32Array(bytes.buffer, bytes.byteOffset, bytes.length >> 2));
     } catch (err) {
-      if (err instanceof RingError) throw err;
+      if (isRingError(err)) throw err;
       this.uncaptured(this.deviceOf(on), 'validation', `${what}: ${(err as Error)?.message ?? err}`);
     } finally {
       if (answers) r.answer();

@@ -10,6 +10,7 @@ import { generateC, OUT } from '../../tools/gen-webgpu.mjs';
 import { DATA_INLINE, DATA_POINTER } from '../../src/gpu/commands.ts';
 import { GPU_API_GLES, GPU_API_WEBGPU, type ToGpu } from '../../src/gpu/protocol.ts';
 import { BELL, RESULT, RingError, RingReader, RingWriter } from '../../src/gpu/ring.ts';
+import { GpuSession, type SessionHost } from '../../src/gpu/session.ts';
 import { WebGpuSession, type WebGpuHost } from '../../src/gpu/webgpu.ts';
 import { ENUMS, METHODS, STRUCTS } from '../../src/gpu/webgpu-api.ts';
 import { EVENT, isDirect, MADE, OWN, SURFACE_KEY, WEBGPU_VERSION } from '../../src/gpu/webgpu-ops.ts';
@@ -335,6 +336,11 @@ describe('webgpu: commands carried out on WebGPU', () => {
     const h2 = harness(g.gpu);
     h2.w.put(op('render_pass_encoder.draw'), [0, 3]);
     assert.throws(() => h2.run(), RingError);
+    // An op in the library's own range that no command has (wgpu-triangle --lose-ring puts it).
+    const h3 = harness(g.gpu);
+    h3.instance();
+    h3.w.put(0x18ff, []);
+    assert.throws(() => h3.run(), RingError);
   });
 
   it('a surface\'s frame: drawn into the worker\'s own texture, copied into the window\'s canvas at present (an sRGB format: the canvas\'s plain one)', async () => {
@@ -379,6 +385,28 @@ describe('webgpu: commands carried out on WebGPU', () => {
     h.run();
     assert.equal(h.s.canvasKnown(SURFACE_KEY | 40), true);
     assert.equal(h.s.canvasKnown(SURFACE_KEY | 41), true, 'no such surface: nothing to wait for');
+  });
+});
+
+describe('webgpu: in the GPU worker\'s session', () => {
+  it('a RingError of gpu.webgpu.js (a bundle of its own, with its own copy of ring.ts) gives the ring up, as the worker\'s own do', async () => {
+    // ring.ts loaded a second time: another RingError class, as the other bundle has.
+    const other = (await import(new URL('../../src/gpu/ring.ts?another-bundle', import.meta.url).href)) as typeof import('../../src/gpu/ring.ts');
+    assert.notEqual(other.RingError, RingError);
+    const buffer = new SharedArrayBuffer(1 << 20);
+    const u8 = new Uint8Array(buffer);
+    const mem = { bytes: (p: number, n: number) => (p >= 0 && n >= 0 && p + n <= u8.length ? u8.subarray(p, p + n) : null), buffer: () => buffer };
+    const errors: string[] = [];
+    const webgpu = { mustWait: () => null, run: () => { throw new other.RingError('no WebGPU command of op 6399'); }, close() {} } as unknown as WebGpuSession;
+    const host: SessionHost = { canvas: () => ({}) as OffscreenCanvas, captured() {}, ringError: (_base, m) => void errors.push(m), log() {}, now: () => 0, webgpu: () => webgpu };
+    const s = new GpuSession(host, mem);
+    const w = new RingWriter(buffer, 1024, 16384);
+    const rg = s.addRing(new RingReader(buffer, 1024));
+    w.put(0x18ff, []);
+    w.ring();
+    assert.equal(s.serve(rg), true);
+    assert.deepEqual(errors, ['no WebGPU command of op 6399']);
+    assert.equal(w.lost, true);
   });
 });
 

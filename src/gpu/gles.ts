@@ -42,7 +42,7 @@ import {
   type CommandSpec,
 } from './commands.ts';
 import { dispatch } from './dispatch.ts';
-import { RingError, type Command, type RingReader } from './ring.ts';
+import { isRingError, RingError, type Command, type RingReader } from './ring.ts';
 
 /** The process's memory, as the worker reads and writes it: a view of [ptr, ptr + len), taken again if it grew; null if it is not all there. */
 export interface ProcessMemory {
@@ -544,7 +544,7 @@ export class GlesContext {
         }
         return null;
       } catch (err) {
-        if (err instanceof RingError) throw err;
+        if (isRingError(err)) throw err;
         this.fail(GL_INVALID_VALUE, `${COMMANDS[c!.op]!.name}: ${(err as Error)?.message ?? err}`);
       }
     }
