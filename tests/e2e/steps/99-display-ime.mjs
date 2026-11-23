@@ -205,28 +205,39 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
     s = await imeWhen(doc, (x) => x.textarea?.left - w.x === 40, 'the textarea at the cursor moved by three characters');
     assert.equal(s.textarea.value, '');
     if (full) {
-      // A composition: preedit at each update, its end the text (Chromium: its own; others: made in the page).
-      from = (await out(p, 'ti')).length;
-      if (cdp) {
-        const c = await cdp(p);
-        await c.send('Input.imeSetComposition', { text: 'ni', selectionStart: 2, selectionEnd: 2 });
+      // A composition: preedit at each update, its end the text; Enter (and any key) while composing is the input
+      // method's, not the client's. Chromium's own (CDP), then one made in the page in every browser, each update in a
+      // task of its own (updates and an end in one task are one commit, below).
+      const compose = async (how) => {
+        from = (await out(p, 'ti')).length;
+        await how();
+        await since(p, 'ti', from, /^commit "你"\ndone \d+$/);
+        await p.waitForTimeout(300);
+        const got = (await out(p, 'ti')).slice(from);
+        assert.match(got, /^preedit "ni" 2 2\ndone \d+\npreedit "你" 0 3\ndone \d+\ncommit "你"/m);
+        assert.doesNotMatch(got, /^key 28 /m, 'Enter ending the composition is not the client\'s');
+      };
+      if (cdp)
+        await compose(async () => {
+          const c = await cdp(p);
+          await c.send('Input.imeSetComposition', { text: 'ni', selectionStart: 2, selectionEnd: 2 });
+          await since(p, 'ti', from, /^preedit "ni" 2 2$/);
+          await c.send('Input.imeSetComposition', { text: '你', selectionStart: 0, selectionEnd: 1 });
+          await since(p, 'ti', from, /^preedit "你" 0 3$/);
+          await c.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Process', code: 'Enter', windowsVirtualKeyCode: 229 });
+          await c.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+          // The commit: Chromium's last update (the text, its caret at the end) and the end in one task: one commit.
+          await c.send('Input.insertText', { text: '你' });
+          await c.detach();
+        });
+      await compose(async () => {
+        await doc.evaluate(synth, [['start'], ['update', 'ni', 2, 2]]);
         await since(p, 'ti', from, /^preedit "ni" 2 2$/);
-        await c.send('Input.imeSetComposition', { text: '你', selectionStart: 0, selectionEnd: 1 });
+        await doc.evaluate(synth, [['update', '你', 0, 1]]);
         await since(p, 'ti', from, /^preedit "你" 0 3$/);
-        // Enter (and any key) while composing is the input method's (keyCode 229): not the client's.
-        await c.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Process', code: 'Enter', windowsVirtualKeyCode: 229 });
-        await c.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
-        await c.send('Input.insertText', { text: '你' });
-        await c.detach();
-      } else {
-        await doc.evaluate(synth, [['start'], ['update', 'ni', 2, 2], ['update', '你', 0, 1], ['key', 'Enter', { key: 'Enter', isComposing: true }], ['end', '你']]);
-      }
-      await since(p, 'ti', from, /^commit "你"\ndone \d+$/);
-      await p.waitForTimeout(300);
-      let got = (await out(p, 'ti')).slice(from);
-      // Chromium's last update before the end (the text, its caret at the end) comes as preedit too.
-      assert.match(got, /^preedit "ni" 2 2\ndone \d+\npreedit "你" 0 3\ndone \d+\n(preedit "你" 3 3\ndone \d+\n)?commit "你"/m);
-      assert.doesNotMatch(got, /^key 28 /m, 'Enter ending the composition is not the client\'s');
+        await doc.evaluate(synth, [['key', 'Enter', { key: 'Enter', isComposing: true }], ['end', '你']]);
+      });
+      let got;
       // Firefox's order (the last input after compositionend) commits once; Safari's Enter after compositionend
       // (keyCode 229) and the key that starts a composition (keyCode 229, not composing yet) are not the client's.
       from = (await out(p, 'ti')).length;
