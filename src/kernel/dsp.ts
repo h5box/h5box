@@ -68,7 +68,10 @@ export interface AudioStreamInfo {
   underruns: number;
   /** Render quanta (128 frames) the worklet has played of it. */
   quanta: number;
-  /** The sound goes out (false: held for a gesture; null: the host has not said yet). */
+  /**
+   * The browser lets it play (false: held for a gesture; null: the host has not said yet). Said as its context runs,
+   * which can be a moment before the worklet is in place: the samples wait in the ring meanwhile.
+   */
   running: boolean | null;
   /** From the ring to the output, ms, as the host reports it. */
   latencyMs: number;

@@ -48,9 +48,10 @@ function TAP() {
     }
     return connect.call(this, destination, ...rest);
   };
-  /** The frequency (rising zero crossings) and RMS level of what the last tap has heard lately. */
+  /** The frequency (rising zero crossings) and RMS level of what the last tap of an open context has heard lately. */
   audio.heard = () => {
-    const tap = audio.taps.at(-1);
+    // A closed context's analyser keeps what it last heard: not the stream playing now.
+    const tap = audio.taps.filter((t) => t.context.state !== 'closed').at(-1);
     if (!tap) return null;
     const x = new Float32Array(tap.fftSize);
     tap.getFloatTimeDomainData(x);
@@ -347,12 +348,14 @@ export default async function ({ page: demo, step, skip, assert, root, browserNa
           return skip('audio (programs): sdl3-demo --beep', 'this sdl3-demo has no --beep (an older program package)');
         }
         assert.equal(s.audio[0], 'dsp');
-        // SDL plays silence from the start: once that runs (a new context may take a while to), a key beeps. The
-        // beep goes through SDL's buffer and the ring: the loudest the tap hears in the next 3 s.
+        // SDL plays silence from the start: once that runs (a new context may take a while to) and its node is on the
+        // tap (a context says it runs before audio.js has added the worklet), a key beeps. The beep goes through SDL's
+        // buffer and the ring: the loudest the tap hears in the next 3 s.
         const waitedMs = await page.evaluate(async (pid) => {
           const t = performance.now();
           for (const end = t + 10000; performance.now() < end; await window.sleep(50)) {
-            if ((await window.box.audio.info()).streams.find((x) => x.pid === pid)?.running) return Math.round(performance.now() - t);
+            const running = (await window.box.audio.info()).streams.find((x) => x.pid === pid)?.running;
+            if (running && window.__audio.heard()?.rate === 48000) return Math.round(performance.now() - t);
           }
           throw new Error("SDL's sound never ran");
         }, s.pid);
@@ -367,7 +370,7 @@ export default async function ({ page: demo, step, skip, assert, root, browserNa
           return best;
         });
         console.log(`  sdl3-demo --beep: SDL's ${s.audio[0]} driver at ${s.audio[1]} Hz, its sound ran ${waitedMs} ms after it said so; heard ${JSON.stringify(heard)}`);
-        assert.ok(heard && heard.rms > 0.05, JSON.stringify(heard));
+        assert.ok(heard && heard.rate === 48000 && Math.abs(heard.hz - 880) < 10 && heard.rms > 0.05, JSON.stringify(heard));
       } else skip('audio (programs): sdl3-demo --beep', 'no sdl3-demo in demo/apps');
       await page.evaluate(() => window.box.shutdown());
     });
