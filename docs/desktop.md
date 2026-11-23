@@ -46,7 +46,6 @@ interface AppInfo {
   url?: string;                                           // Link
   categories: string[]; mimeTypes: string[]; startupWMClass?: string;
   noDisplay?: true;              // 不进菜单（NoDisplay，或 OnlyShowIn/NotShowIn 不含 h5box）；launch() 照样起
-  singleMainWindow?: true;       // 桌面上再点它是切到已有的窗口
   desktop?: true;                // ~/Desktop 里的启动器
   file: string;                  // 条目在盒里的路径
 }
@@ -81,9 +80,8 @@ interface LaunchOptions { files?: string[]; uris?: string[]; env?: Record<string
 | `Categories`、`MimeType` | 照实报出；按 MIME 的打开方式不做 |
 | `StartupWMClass` | 窗口的 app_id 是它时，窗口算这个程序的 |
 | `URL` | `Link` 的地址，照实报出；打开它等网页窗口那一步 |
-| `SingleMainWindow` | 桌面上再点它，有窗口就切过去 |
 
-不认的键（读进来不用）：`Keywords`（启动器还没有搜索）、`Actions` 与动作组（还没有右键菜单）、`DBusActivatable`（盒里没有 D-Bus；只有它没有
+不认的键（读进来不用）：`SingleMainWindow`（再点一次总是再起一个，见“外壳的桌面模式”）、`Keywords`（启动器还没有搜索）、`Actions` 与动作组（还没有右键菜单）、`DBusActivatable`（盒里没有 D-Bus；只有它没有
 `Exec` 的条目不进列表）、`StartupNotify`（没有 `xdg_activation_v1`，启动反馈用进程号与窗口自己做）、`PrefersNonDefaultGPU`（只有一个 GPU）、
 `Version`、`X-*` 扩展键。
 
@@ -104,7 +102,9 @@ interface LaunchOptions { files?: string[]; uris?: string[]; env?: Record<string
   各个上下文目录（`apps` 等）都看。挑法：正好是要的大小的 PNG；没有就 SVG（随便缩放）；再没有就大小最近的 PNG（一样近取大的）。
 - 只认 PNG（看文件头）与 SVG（`.svg` 且里面有 `<svg`）；XPM、SVGZ 不认。
 
-**窗口与程序**（`WindowInfo.app`）：`launch()` 起的进程的窗口，就是那个程序的（进程号对上，`exec` 后不变）；别的窗口按 app_id 对：等于某个
+**窗口与程序**（`WindowInfo.app`）：`launch()` 起的进程的窗口，就是那个程序的（进程号对上，`exec` 后不变）；从桌面上的启动器起的，若这个启动器
+就是某个登记的程序自己的条目（文件名是它的 ID、内容相同：`/etc/skel/Desktop` 里的链接，或原样的拷贝），窗口算那个程序的（`foot.desktop`，不是
+`/root/Desktop/foot.desktop`）：一个程序一个 id，不看是从哪里起的；改过内容或换了名字的启动器是它自己。别的窗口按 app_id 对：等于某个
 条目 ID 去掉 `.desktop`、或它的 `StartupWMClass`，再不行不分大小写再比一次。都对不上就没有 `app`。只有登记读过（`apps()`、`onApps()`、
 `launch()`、桌面模式）之后窗口才带 `app`：没人用时一个文件也不读，`windows()` 与以前逐字段相同。
 
@@ -157,12 +157,13 @@ interface LaunchOptions { files?: string[]; uris?: string[]; env?: Record<string
 - **启动中**：从点下去到它的第一个窗口出来（进程号对上，或同一个程序的 app_id）、进程退出、或 30 秒，任务栏里有一个“正在启动 某某…”的占位
   （`role="status"`），桌面图标变暗闪动（`aria-busy`）。这是显示发给页面的（任何人的 `launch()` 都算，agent 起的程序用户也看得见）。没出窗口就退出的，
   右下角给一句“某某 没有打开窗口就退出了（3）”，第二行是它标准错误的最后一行；内核日志也记一条。
-- **再点一次**：起一个新的（终端、编辑器常要几个窗口，与多数桌面一样）；条目写了 `SingleMainWindow=true` 而它已有窗口，就切到那个窗口。
+- **再点一次**：起一个新的（终端、编辑器常要几个窗口，与多数桌面一样）。只该有一个窗口的程序再点时切过去（`SingleMainWindow`）留到有这样的
+  程序时再做。
 - **语言**：程序名按 `lang`（默认 `navigator.language`）；外壳自己的几条文字（桌面、程序、任务栏、启动中、失败、窗口框的四个按钮）给中文（`zh*`）
   与英文两套，`strings` 换任何一条。
 - **键盘与无障碍**：都是真的 `<button>`；网格 `role="group"`、`aria-label` 是“桌面”，菜单 `role="menu"`/`menuitem`，任务栏 `role="toolbar"`、
   `aria-label` 是“任务栏”。Tab 能到：同现在的外壳，焦点在屏幕上时 Tab 归程序，从任务栏往回（Shift+Tab）到桌面的图标。
-- **只经公开的接口**：列出、取图标、启动、切窗口用的是 `apps`、`icon`、`launch`、`update` 这几个调用（页面模式走嵌入页的内核链路，frame 模式走
+- **只经公开的接口**：列出、取图标、启动用的是 `apps`、`icon`、`launch` 这几个调用，窗口按钮照旧经 `update`、`close`（页面模式走嵌入页的内核链路，frame 模式走
   frame 文档自己的），与嵌入方的相同；“程序变了”“启动中”“没出窗口”是显示经屏幕的端口发给页面的（同布局消息），frame 的文档收不到内核发给嵌入方的事件。
 - **给网页窗口留的位置**：`AppInfo.type` 是判别字段（以后多一种）；任务栏的窗口按钮由外壳按窗口建，桌面的东西只经 `decorate`（画一个按钮）与
   `tasks`（放按钮的那一块）接上，网页窗口的按钮以后放进同一块。
@@ -251,9 +252,9 @@ WebKit 26.6 的记录轮（工作站，八个步骤文件同时跑）：`attach(
 
 - 单元 `tests/unit/desktop.test.ts`：组、注释、CRLF、后一个键算、四种坏文件；转义与列表；语言的次序与查找；`Exec` 的引号、转义、坏引号、未知字段码、
   `%F`/`%i` 不单独；字段码的展开（文件、地址、`file://` 互转与编码、`%i %c %k %%`、过时的码、三种 `EINVAL`）；登记（先后与 ID、子目录、Link、桌面的
-  启动器、Hidden 盖住同 ID、TryExec、OnlyShowIn/NotShowIn、NoDisplay、SingleMainWindow、读不成的条目与日志、上限）；`/etc/skel` 只给新家目录、删掉的
+  启动器、Hidden 盖住同 ID、TryExec、OnlyShowIn/NotShowIn、NoDisplay、读不成的条目与日志、上限）；`/etc/skel` 只给新家目录、删掉的
   不回来、链接失效的不出；图标（大小正好、SVG、最近的 PNG、`@2`、`~/.local` 靠前、pixmaps、路径、id、假 PNG、过大、坏参数）；启动（PATH、Path、
-  家目录、环境、Terminal 进 foot、没有 foot、各种错）；等窗口（进程号、app_id、按 StartupWMClass、退出算失败）；看目录（订阅不说、变化合并（静下来 100 ms、一直不停时至多 1 秒）、
+  家目录、环境、Terminal 进 foot、没有 foot、各种错）；等窗口（进程号、app_id、按 StartupWMClass、退出算失败）；桌面上的启动器起的窗口算谁的（链接、换名的拷贝、改过的）；看目录（订阅不说、变化合并（静下来 100 ms、一直不停时至多 1 秒）、
   没变不说、重新看、停了不看）。
 - 集成 `tests/integration/desktop.test.ts`（Node）：演示镜像里 `enable()` 之前 `ENODEV`，列出与本地化，程序包的条目与 `/etc/skel` 的启动器，SVG 图标；
   `launch()` 的窗口带 `app`，别处起的按 `StartupWMClass`、对不上的没有 `app`；没出窗口就退出的日志（退出码与标准错误）；Terminal=true 没有 foot、
@@ -282,7 +283,7 @@ WebKit 26.6 的记录轮（工作站，八个步骤文件同时跑）：`attach(
 4. **第一批盒里的图形程序**：编辑器、看图、浏览文件等真正的程序（GTK、Qt 不在盒里）带它们自己的条目。
 5. **给 agent 的工具**（单独的一步）：把 `apps()`、`launch()`、`windows()` 等接进 agent 的工具，输入的来源与仲裁，页面上“agent 在操作”的提示。
 
-以后可加的：启动器的搜索（`Keywords`）与分类、右键菜单与 `Actions`、桌面图标拖动与位置、通知区、多桌面、触摸与手机布局、别的图标主题与 `index.theme`、
+以后可加的：只该有一个窗口的程序再点时切过去（`SingleMainWindow`）、启动器的搜索（`Keywords`）与分类、右键菜单与 `Actions`、桌面图标拖动与位置、通知区、多桌面、触摸与手机布局、别的图标主题与 `index.theme`、
 `Terminal=true` 用别的终端、DPR 变了重新取图标（现在接上时按当时的取）。
 
 ## 要用户定的

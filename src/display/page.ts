@@ -212,7 +212,7 @@ class PageScreen implements Screen {
   /** Loads the desktop (desktop.js, next to this script) into the shell; its taskbar's height is the panel's. */
   async withDesktop(options: DesktopOptions): Promise<void> {
     const { createDesktop } = (await import(/* @vite-ignore */ new URL('desktop.js', import.meta.url).href)) as typeof import('./desktop.ts');
-    const desktop = (this.desktop = createDesktop({ host: this.host, root: this.shadow, screen: this.root, shell: this.shell!, call: this.call, focus: () => this.keyTarget().focus({ preventScroll: true }), options }));
+    const desktop = (this.desktop = createDesktop({ host: this.host, root: this.shadow, screen: this.root, shell: this.shell!, call: this.call, options }));
     this.shadow.adoptedStyleSheets = [...this.shadow.adoptedStyleSheets, desktop.sheet];
     this.metrics = { ...this.metrics!, panel: desktop.panel() };
   }

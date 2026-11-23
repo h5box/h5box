@@ -1,7 +1,7 @@
 // The desktop (dist/desktop.js, docs/desktop.md): the default shell's desktop mode, which box.display.attach(el,
 // { desktop }) asks for: the box's launchers on the desktop (~/Desktop), a taskbar with a launcher of its
 // applications, a button for each window and a clock. It lists, draws and starts applications through the display's
-// public calls (apps, icon, launch, update), as box.display does; it hears from the display, as the shell does, on the
+// public calls (apps, icon, launch), as box.display does; it hears from the display, as the shell does, on the
 // screen's port: that the applications changed, the launches waiting for a window, and one that quit before it showed
 // one. What the box gives it is shown as text (textContent) and as images (data: URLs in <img>), never as markup.
 
@@ -62,8 +62,6 @@ export interface DesktopHost {
   screen: HTMLElement;
   shell: Shell;
   call: DisplayCall;
-  /** Gives the screen the keyboard. */
-  focus(): void;
   options: DesktopOptions;
 }
 
@@ -320,7 +318,7 @@ export function createDesktop(h: DesktopHost): Desktop {
         const d = doc.createElement('div');
         d.className = 'launching starting';
         d.setAttribute('role', 'status');
-        d.append(img(l.app, TASK_ICON), span(words.starting.replace('{name}', nameOf(l.app))));
+        d.append(img(l.app, TASK_ICON), span(words.starting.replace('{name}', () => nameOf(l.app))));
         return d;
       }),
     );
@@ -426,14 +424,8 @@ export function createDesktop(h: DesktopHost): Desktop {
   };
   toast.addEventListener('click', () => (toast.hidden = true));
 
-  /** Starts application `id`, or raises its window where it has one main window and it is there. */
+  /** Starts application `id`: another of it each time (as most desktops do). */
   const launch = (id: string): void => {
-    const app = byId.get(id);
-    const w = app?.singleMainWindow && windows.find((x) => x.info.app === id);
-    if (w) {
-      void h.call('update', w.id, { focused: true }).then(() => h.focus(), () => {});
-      return;
-    }
     (h.call('launch', id, options.env ? { env: options.env } : {}) as Promise<number>).catch((err: Error) => say(`${nameOf(id)}: ${err?.message ?? err}`));
   };
 
@@ -476,7 +468,7 @@ export function createDesktop(h: DesktopHost): Desktop {
         markLaunching();
       } else {
         const status = m.signal ? `SIG${m.signal}` : String(m.code);
-        say(words.failed.replace('{name}', nameOf(m.app)).replace('{status}', status), m.stderr);
+        say(words.failed.replace('{name}', () => nameOf(m.app)).replace('{status}', status), m.stderr);
       }
     },
     remove() {

@@ -44,8 +44,6 @@ export interface AppInfo {
   startupWMClass?: string;
   /** Not to be shown in menus (NoDisplay=true; OnlyShowIn or NotShowIn that leave this desktop out): launch() starts it all the same. */
   noDisplay?: true;
-  /** It has one main window (SingleMainWindow=true): the desktop raises that window rather than start another. */
-  singleMainWindow?: true;
   /** A launcher on the desktop: a `.desktop` file in ~/Desktop. */
   desktop?: true;
   /** Where its desktop entry is in the box. */
@@ -144,6 +142,11 @@ interface Entry {
   /** An Application's Exec as arguments (splitExec()). */
   argv: string[];
   desktop: boolean;
+  /**
+   * The application its windows are of (WindowInfo.app): itself; for a launcher on the desktop that is an application's
+   * own entry (a link to it, as /etc/skel/Desktop has them, or a copy), that application.
+   */
+  app: string;
 }
 
 interface Scan {
@@ -176,9 +179,12 @@ export class Apps {
   private settling: ReturnType<typeof setTimeout> | null = null;
   /** When the first of the changes not read yet came (performance.now()). */
   private since = 0;
-  /** Launched processes, alive, by pid: their application; those still waiting for their first window. */
+  /**
+   * Launched processes, alive, by pid: the application their windows are of (Entry.app); those still waiting for their
+   * first window, with what was launched (`app`: a launcher on the desktop is its own) and whose windows they wait for (`of`).
+   */
   private readonly byPid = new Map<number, string>();
-  private readonly pending = new Map<number, { app: string; timer: ReturnType<typeof setTimeout> }>();
+  private readonly pending = new Map<number, { app: string; of: string; timer: ReturnType<typeof setTimeout> }>();
   /** What was logged (each once). */
   private readonly told = new Set<string>();
 
@@ -268,7 +274,6 @@ export class Apps {
       mimeTypes: list(k.get('MimeType')),
       ...opt('startupWMClass', raw('StartupWMClass')),
       ...opt('noDisplay', hidden ? true : undefined),
-      ...opt('singleMainWindow', truth(k.get('SingleMainWindow')) ? true : undefined),
       ...opt('desktop', e.desktop ? true : undefined),
       file: e.file,
     };
@@ -332,7 +337,7 @@ export class Apps {
       const tryExec = keys.get('TryExec');
       if (tryExec && !this.which(unescape(tryExec))) return undefined;
     } else if (!keys.get('URL')) return this.tell(`${file} is left out: a Link with no URL`), undefined;
-    return { id, file, keys, type, argv, desktop };
+    return { id, file, keys, type, argv, desktop, app: id };
   }
 
   private async scan(): Promise<Scan> {
@@ -360,6 +365,11 @@ export class Apps {
     for (const d of DATA) await walk(`${d}/applications`, '', 0);
     dirs.push(DESKTOP);
     for (const n of names(DESKTOP)) if (!n.dir && n.name.endsWith('.desktop')) await read(`${DESKTOP}/${n.name}`, `${DESKTOP}/${n.name}`, true);
+    // A launcher on the desktop named as an application and with its keys is that application's: one program, one id.
+    for (const e of entries.values()) {
+      const of = e.desktop ? entries.get(e.id.slice(DESKTOP.length + 1)) : undefined;
+      if (of && !of.desktop && of.keys.size === e.keys.size && [...of.keys].every(([k, v]) => e.keys.get(k) === v)) e.app = of.id;
+    }
     // The hicolor theme's directories: NxN (and NxN@S), scalable; each with its contexts (apps, …). No index.theme is read.
     const themes: Scan['themes'] = [];
     for (const base of ICONS) {
@@ -395,7 +405,7 @@ export class Apps {
   mapped(pid: number, appId: string): void {
     let hit = this.pending.has(pid) ? pid : undefined;
     const app = hit === undefined && this.appOf(pid, appId);
-    if (app) for (const [p, x] of this.pending) if (x.app === app && hit === undefined) hit = p;
+    if (app) for (const [p, x] of this.pending) if (x.of === app && hit === undefined) hit = p;
     if (hit === undefined) return;
     clearTimeout(this.pending.get(hit)!.timer);
     this.pending.delete(hit);
@@ -441,10 +451,10 @@ export class Apps {
     }
     const cwd = this.files.stat(dir)?.dir ? dir : '/';
     const { pid, exited } = await this.start(path, argv, { ...ENV, ...this.env(), ...env }, cwd);
-    this.byPid.set(pid, id);
+    this.byPid.set(pid, e.app);
     const timer = setTimeout(() => this.pending.delete(pid) && this.events.launches(), LAUNCH_MS);
     (timer as { unref?(): void }).unref?.();
-    this.pending.set(pid, { app: id, timer });
+    this.pending.set(pid, { app: id, of: e.app, timer });
     this.events.launches();
     void exited.then(({ status, stderr }) => {
       this.byPid.delete(pid);

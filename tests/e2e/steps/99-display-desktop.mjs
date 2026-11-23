@@ -122,9 +122,10 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
     }
     throw new Error(`${what}: ${JSON.stringify(s)}`);
   };
-  const windowOf = async (p, app, what) => {
+  /** A window of application `app` (not one of `others`, by id), once there is one. */
+  const windowOf = async (p, app, what, others = []) => {
     for (const end = Date.now() + 30000; Date.now() < end; await p.waitForTimeout(30)) {
-      const w = (await p.evaluate(() => window.box.display.windows())).find((x) => x.app === app);
+      const w = (await p.evaluate(() => window.box.display.windows())).find((x) => x.app === app && !others.includes(x.id));
       if (w) return w;
     }
     throw new Error(`${what}: no window of ${app}`);
@@ -178,7 +179,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
     const apps = await p.evaluate(() => window.box.display.apps({ lang: 'zh-CN' }));
     assert.deepEqual(apps.filter((a) => a.desktop).map((a) => a.name).sort(), ['Foot', 'SDL3 演示']);
     await p.evaluate(() => window.box.display.launch('/root/Desktop/foot.desktop'));
-    const w = await windowOf(p, '/root/Desktop/foot.desktop', 'foot in the frame');
+    const w = await windowOf(p, 'foot.desktop', 'foot in the frame');
     assert.equal(w.appId, 'foot');
     skip(`desktop (${label}): its DOM, the launcher and the keys`, "Playwright's Firefox cannot reach into a cross-origin iframe (no evaluation, no input)");
     await p.evaluate((id) => window.box.display.close(id), w.id);
@@ -209,9 +210,12 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
     const t1 = Date.now();
     if (input) await p.mouse.dblclick(s.icons[0].x, s.icons[0].y);
     else await p.evaluate(() => window.box.display.launch('/root/Desktop/foot.desktop'));
-    const foot = await windowOf(p, '/root/Desktop/foot.desktop', 'foot from the desktop');
+    // A launcher on the desktop that is the application's own entry: its window is the application's.
+    const foot = await windowOf(p, 'foot.desktop', 'foot from the desktop');
     numbers.push(`${label}: ${input ? 'double click' : 'launch()'} to foot's window ${Date.now() - t1} ms`);
-    s = await until(p, frame, (x) => x.tasks.length === 1 && x.tasks[0].src && x.launching.length === 0, "foot's taskbar button");
+    // Its own picture, once the display gave it (until then the button has the one of applications without an icon).
+    const own = (t) => /;bas/.test(t.src ?? '');
+    s = await until(p, frame, (x) => x.tasks.length === 1 && own(x.tasks[0]) && x.launching.length === 0, "foot's taskbar button");
     // 20 pixels: no PNG of the size, foot's SVG.
     assert.deepEqual(s.tasks[0], { text: 'Foot', src: 'data:image/svg+xml;bas', pressed: 'true' });
     assert.deepEqual(s.frameLabels, ['最小化', '最大化', '关闭']);
@@ -239,7 +243,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
       await p.keyboard.press('Enter');
       const sdl = await windowOf(p, 'sdl3-demo.desktop', 'sdl3-demo from the launcher');
       assert.equal(sdl.appId, 'org.h5box.sdl3-demo');
-      s = await until(p, frame, (x) => x.menu.hidden && x.tasks.length === 2 && x.tasks.every((t) => t.src), 'two taskbar buttons');
+      s = await until(p, frame, (x) => x.menu.hidden && x.tasks.length === 2 && x.tasks.every(own), 'two taskbar buttons');
       assert.deepEqual(s.tasks.map((t) => t.text), ['Foot', 'SDL3 演示']);
       // The desktop by keyboard: from the launcher back (Shift+Tab) past the windows' frames to the selected icon.
       await p.evaluate(() => window.box.display.windows().then((ws) => Promise.all(ws.map((w) => window.box.display.update(w.id, { state: 'minimized' })))));
@@ -252,7 +256,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
       s = await until(p, frame, (x) => x.icons[1].label === 'true' && /SDL3 演示$/.test(x.focus), 'the next icon selected');
       assert.deepEqual(s.icons.map((i) => i.tab), [-1, 0]);
       await p.keyboard.press('Enter');
-      await windowOf(p, '/root/Desktop/sdl3-demo.desktop', 'sdl3-demo from the keyboard');
+      await windowOf(p, 'sdl3-demo.desktop', 'another sdl3-demo, from the keyboard', [sdl.id]);
     } else skip(`desktop (${label}): the launcher and the keys`, "Playwright's Firefox delivers no input into a cross-origin iframe");
     // A launch that quits before its window: the desktop says so.
     await p.evaluate(() => window.box.display.launch('quits.desktop'));

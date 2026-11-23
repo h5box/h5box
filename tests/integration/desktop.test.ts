@@ -218,8 +218,12 @@ describe("foot's own entry and icons", { skip: !FOOT && 'needs foot with its des
     const hpid = await box.display.launch('hello.desktop');
     const h = await until('the terminal\'s window', async () => (await box.display.windows()).find((x) => x.pid === hpid));
     assert.deepEqual([h.appId, h.app], ['foot', 'hello.desktop']);
+    // From its launcher on the desktop (a link to the application's entry): the same application, not another.
+    const dpid = await box.display.launch('/root/Desktop/foot.desktop');
+    const d = await until('the window of the launcher on the desktop', async () => (await box.display.windows()).find((x) => x.pid === dpid));
+    assert.deepEqual([d.appId, d.app], ['foot', 'foot.desktop']);
     assert.equal(await until('the command\'s file', async () => (await box.exists('/tmp/hello')) && (await box.readFile('/tmp/hello', 'utf-8'))), 'hello-from-terminal\n');
-    for (const x of [w, h]) await box.display.close(x.id);
+    for (const x of [w, h, d]) await box.display.close(x.id);
     await until('the windows gone', async () => (await box.display.windows()).length === 0);
     assert.deepEqual(logs.filter((l) => l.includes('quit before it showed a window')), []);
   });

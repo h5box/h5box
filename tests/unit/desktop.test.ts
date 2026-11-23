@@ -5,7 +5,7 @@
 // and the limits.
 
 import assert from 'node:assert/strict';
-import { describe, it } from 'node:test';
+import { describe, it, mock } from 'node:test';
 import { Apps, DESKTOP, LAUNCH_MS, MAX_ENTRIES, MAX_ENTRY, MAX_ICON, SKEL, type AppsEvents, type LaunchFailure } from '../../src/display/apps.ts';
 import { expandExec, list, locales, localized, parseEntry, splitExec, unescape } from '../../src/display/desktop-entry.ts';
 import type { BoxFiles } from '../../src/display/host.ts';
@@ -208,14 +208,14 @@ describe('the registry', () => {
     f.put('/usr/share/applications/d.desktop', entry({ Name: 'D', Exec: 'x', TryExec: '/usr/bin/there', OnlyShowIn: 'GNOME;KDE;' }));
     f.put('/usr/share/applications/e.desktop', entry({ Name: 'E', Exec: 'x', OnlyShowIn: 'h5box;' }));
     f.put('/usr/share/applications/f.desktop', entry({ Name: 'F', Exec: 'x', NotShowIn: 'h5box;' }));
-    f.put('/usr/share/applications/g.desktop', entry({ Name: 'G', Exec: 'x', NoDisplay: 'true', SingleMainWindow: 'true' }));
+    f.put('/usr/share/applications/g.desktop', entry({ Name: 'G', Exec: 'x', NoDisplay: 'true' }));
     const list = await registry(f).apps.list();
-    assert.deepEqual(list.map((a) => [a.id, a.noDisplay ?? false, a.singleMainWindow ?? false]), [
-      ['a.desktop', false, false],
-      ['d.desktop', true, false],
-      ['e.desktop', false, false],
-      ['f.desktop', true, false],
-      ['g.desktop', true, true],
+    assert.deepEqual(list.map((a) => [a.id, a.noDisplay ?? false]), [
+      ['a.desktop', false],
+      ['d.desktop', true],
+      ['e.desktop', false],
+      ['f.desktop', true],
+      ['g.desktop', true],
     ]);
   });
 
@@ -384,62 +384,126 @@ describe('the registry', () => {
     assert.ok(LAUNCH_MS >= 10_000);
   });
 
-  it('while watched, reads again once changes settle and says so once, only when something changed', async () => {
+  it("a window of a launcher on the desktop that is an application's own entry is the application's", async () => {
     const f = new Files();
-    f.put('/usr/share/applications/a.desktop', entry({ Name: 'A', Exec: 'x' }));
-    const { apps, changed } = registry(f);
-    apps.watch('embedder', true);
-    await pause(20);
-    assert.equal(f.watches.length, 1);
-    assert.ok(f.watches[0].dirs.includes('/usr/share/applications') && f.watches[0].dirs.includes('/root/.local/share/applications') && f.watches[0].dirs.includes(DESKTOP));
-    const reads = f.reads;
-    // Listed from what was read while watched.
-    await apps.list();
-    assert.equal(f.reads, reads);
-    f.put('/usr/share/applications/b.desktop', entry({ Name: 'B', Exec: 'x' }));
-    f.change();
-    f.change();
-    f.change();
-    await pause(250);
-    assert.equal(changed(), 1);
-    assert.deepEqual((await apps.list()).map((a) => a.id), ['a.desktop', 'b.desktop']);
-    // Watched again: the new read's directories.
-    assert.equal(f.watches.filter((w) => w.on).length, 1);
-    f.change();
-    await pause(250);
-    assert.equal(changed(), 1);
-    apps.watch('embedder', false);
-    assert.equal(f.watches.filter((w) => w.on).length, 0);
-    f.put('/usr/share/applications/c.desktop', entry({ Name: 'C', Exec: 'x' }));
-    f.change();
-    await pause(250);
-    assert.equal(changed(), 1);
-    // Unwatched, a list reads anew.
-    assert.equal((await apps.list()).length, 3);
+    f.nodes.set('/root', 'dir');
+    f.put('/usr/bin/foot', 'x', 0o755);
+    f.put('/usr/share/applications/foot.desktop', entry({ Name: 'Foot', Exec: 'foot' }));
+    f.put('/usr/share/applications/other.desktop', entry({ Name: 'Other', Exec: 'foot' }));
+    // A link to the application's entry (as /etc/skel/Desktop has them), a copy under another name, one that differs.
+    f.link(`${DESKTOP}/foot.desktop`, '/usr/share/applications/foot.desktop');
+    f.put(`${DESKTOP}/mine.desktop`, entry({ Name: 'Foot', Exec: 'foot' }));
+    f.put(`${DESKTOP}/other.desktop`, entry({ Name: 'Other', Exec: 'foot --title=mine' }));
+    const { apps, started } = registry(f);
+    const linked = await apps.launch(`${DESKTOP}/foot.desktop`);
+    const named = await apps.launch(`${DESKTOP}/mine.desktop`);
+    const differs = await apps.launch(`${DESKTOP}/other.desktop`);
+    assert.equal(apps.appOf(linked, 'foot'), 'foot.desktop');
+    assert.equal(apps.appOf(named, 'foot'), `${DESKTOP}/mine.desktop`);
+    assert.equal(apps.appOf(differs, 'foot'), `${DESKTOP}/other.desktop`);
+    // What was launched is what is starting (the icon on the desktop shows it); the application's window ends it.
+    assert.deepEqual(apps.launching(), [{ pid: linked, app: `${DESKTOP}/foot.desktop` }, { pid: named, app: `${DESKTOP}/mine.desktop` }, { pid: differs, app: `${DESKTOP}/other.desktop` }]);
+    apps.mapped(555, 'foot');
+    assert.deepEqual(apps.launching().map((l) => l.pid), [named, differs]);
+    for (const s of started) s.exit(0);
+    await pause(0);
+  });
+
+  /** The registry's clock and timers in the test's hands: `pass(ms)` is that much time, and what was due in it done. */
+  const clock = (): { pass(ms: number): Promise<void>; restore(): void } => {
+    let now = 1000;
+    mock.timers.enable({ apis: ['setTimeout'] });
+    const perf = mock.method(performance, 'now', () => now);
+    // The reads the timers start are promises of the fake files: a few turns of the loop finish them.
+    const idle = async (): Promise<void> => {
+      for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+    };
+    return {
+      async pass(ms) {
+        for (let i = 0; i < ms; i++) {
+          now++;
+          mock.timers.tick(1);
+        }
+        await idle();
+      },
+      restore() {
+        perf.mock.restore();
+        mock.timers.reset();
+      },
+    };
+  };
+
+  it('while watched, reads again once changes settle and says so once, only when something changed', async () => {
+    const t = clock();
+    try {
+      const f = new Files();
+      f.put('/usr/share/applications/a.desktop', entry({ Name: 'A', Exec: 'x' }));
+      const { apps, changed } = registry(f);
+      apps.watch('embedder', true);
+      await t.pass(0);
+      assert.equal(f.watches.length, 1);
+      assert.ok(f.watches[0].dirs.includes('/usr/share/applications') && f.watches[0].dirs.includes('/root/.local/share/applications') && f.watches[0].dirs.includes(DESKTOP));
+      const reads = f.reads;
+      // Listed from what was read while watched.
+      await apps.list();
+      assert.equal(f.reads, reads);
+      f.put('/usr/share/applications/b.desktop', entry({ Name: 'B', Exec: 'x' }));
+      f.change();
+      f.change();
+      f.change();
+      await t.pass(250);
+      assert.equal(changed(), 1);
+      assert.deepEqual((await apps.list()).map((a) => a.id), ['a.desktop', 'b.desktop']);
+      // Watched again: the new read's directories.
+      assert.equal(f.watches.filter((w) => w.on).length, 1);
+      f.change();
+      await t.pass(250);
+      assert.equal(changed(), 1);
+      apps.watch('embedder', false);
+      assert.equal(f.watches.filter((w) => w.on).length, 0);
+      f.put('/usr/share/applications/c.desktop', entry({ Name: 'C', Exec: 'x' }));
+      f.change();
+      await t.pass(250);
+      assert.equal(changed(), 1);
+      // Unwatched, a list reads anew.
+      assert.equal((await apps.list()).length, 3);
+    } finally {
+      t.restore();
+    }
   });
 
   it('reads again once changes have been quiet for 100 ms, or a second after the first while they go on', async () => {
-    const f = new Files();
-    f.put('/usr/share/applications/a.desktop', entry({ Name: 'A', Exec: 'x' }));
-    const { apps, changed } = registry(f);
-    apps.watch('embedder', true);
-    await pause(20);
-    for (let i = 0; i < 6; i++) {
-      f.put(`/usr/share/applications/x${i}.desktop`, entry({ Name: 'X', Exec: 'x' }));
-      f.change();
-      await pause(20);
+    const t = clock();
+    try {
+      const f = new Files();
+      f.put('/usr/share/applications/a.desktop', entry({ Name: 'A', Exec: 'x' }));
+      const { apps, changed } = registry(f);
+      apps.watch('embedder', true);
+      await t.pass(0);
+      for (let i = 0; i < 6; i++) {
+        f.put(`/usr/share/applications/x${i}.desktop`, entry({ Name: 'X', Exec: 'x' }));
+        f.change();
+        await t.pass(20);
+      }
+      // The last of them was 20 ms ago: quiet for 100 ms is 80 ms from now.
+      await t.pass(79);
+      assert.equal(changed(), 0, 'not while they have been quiet for less than 100 ms');
+      await t.pass(1);
+      assert.equal(changed(), 1, 'six changes close together, told once');
+      await t.pass(300);
+      assert.equal(changed(), 1);
+      // Changes that go on, 30 ms apart: told a second after the first of them, and not before.
+      let at = 0;
+      for (let i = 0; i * 30 < 1600; i++) {
+        f.put(`/usr/share/applications/y${i}.desktop`, entry({ Name: 'Y', Exec: 'x' }));
+        f.change();
+        await t.pass(30);
+        if (!at && changed() === 2) at = (i + 1) * 30;
+      }
+      assert.equal(at, 1020, 'told in the 30 ms that hold the second after the first of the changes');
+      apps.watch('embedder', false);
+    } finally {
+      t.restore();
     }
-    await pause(300);
-    assert.equal(changed(), 1, 'six changes close together, told once');
-    const t0 = performance.now();
-    let at = 0;
-    for (let i = 0; performance.now() - t0 < 1600; i++) {
-      f.put(`/usr/share/applications/y${i}.desktop`, entry({ Name: 'Y', Exec: 'x' }));
-      f.change();
-      await pause(30);
-      if (!at && changed() === 2) at = performance.now() - t0;
-    }
-    assert.ok(at > 900 && at < 1600, `told ${Math.round(at)} ms after the first of changes that went on`);
-    apps.watch('embedder', false);
   });
 });
