@@ -405,6 +405,69 @@ describe('webgpu: commands carried out on WebGPU', () => {
     assert.match(g.calls.join('\n'), /copyTextureToTexture\(\{"texture":"<texture\d+>"\},\{"texture":"<canvas texture>"\},\[320,240\]\)\ncommandencoder\d+\.finish\(\)\nqueue\.submit/);
   });
 
+  it('two surfaces of one process: each its own canvas, configuration, texture and frames; one let go, the other presents on', async () => {
+    const g = fakeGpu();
+    const h = harness(g.gpu);
+    h.instance();
+    h.call('instance.request_adapter', 1, [2], [undefined], 3);
+    h.run();
+    await tick();
+    h.call('adapter.request_device', 2, [4, 5, 6], [undefined], 7);
+    h.run();
+    await tick();
+    const windows = [40, 50].map((id) => {
+      const w = { id, configured: [] as { format: string }[], unconfigured: 0, canvas: null as unknown as { width: number; height: number } };
+      const context = {
+        configure: (c: { format: string }) => w.configured.push(c),
+        unconfigure: () => w.unconfigured++,
+        getCurrentTexture: () => ({ toJSON: () => `<canvas ${id}>` }),
+        getConfiguration: () => w.configured.at(-1),
+      };
+      w.canvas = { width: 0, height: 0, getContext: (kind: string) => (kind === 'webgpu' ? context : null) } as unknown as typeof w.canvas;
+      h.call('instance.create_surface', 1, [id], [{ label: `win${id}` }]);
+      h.s.canvas((SURFACE_KEY | id) >>> 0, w.canvas as unknown as OffscreenCanvas);
+      return w;
+    });
+    const size = (id: number) => (id === 40 ? [320, 240] : [160, 120]);
+    for (const { id } of windows) {
+      const [width, height] = size(id);
+      h.call('surface.configure', id, [], [{ device: 4, format: id === 40 ? 'bgra8unorm' : 'rgba8unorm', usage: 0x10, width, height, alpha_mode: 'opaque', present_mode: 'fifo' }]);
+    }
+    const present = (ids: number[]) => {
+      for (const id of ids) {
+        h.w.put(op('surface.get_current_texture'), [id, id + 1]);
+        h.w.put(op('surface.present'), [id]);
+      }
+      let presented = 0;
+      for (let c = h.r.next(); c; c = h.r.next()) {
+        h.r.advance(c);
+        if (h.s.run(h.r, c)) presented++;
+      }
+      return presented;
+    };
+    assert.equal(present([40, 50]), 2);
+    for (const w of windows) {
+      assert.deepEqual([w.canvas.width, w.canvas.height], size(w.id));
+      assert.equal(w.configured[0].format, w.id === 40 ? 'bgra8unorm' : 'rgba8unorm');
+    }
+    assert.match(g.calls.join('\n'), /copyTextureToTexture\(\{"texture":"<texture\d+>"\},\{"texture":"<canvas 40>"\},\[320,240\]\)/);
+    assert.match(g.calls.join('\n'), /copyTextureToTexture\(\{"texture":"<texture\d+>"\},\{"texture":"<canvas 50>"\},\[160,120\]\)/);
+    // The first let go (its window closed): its canvas unconfigured, a capture of it answered at once with nothing;
+    // the second presents on.
+    h.w.put(OWN.release, [40]);
+    h.run();
+    assert.equal(windows[0].unconfigured, 1);
+    const captured: number[] = [];
+    (h.s as unknown as { host: WebGpuHost }).host.captured = (id) => void captured.push(id);
+    h.s.captureNext(9, (SURFACE_KEY | 40) >>> 0);
+    assert.deepEqual(captured, [9]);
+    const copies = () => g.calls.filter((c) => c.includes('<canvas 50>')).length;
+    const before = copies();
+    assert.equal(present([50]), 1);
+    assert.equal(copies(), before + 1);
+    assert.equal(windows[1].unconfigured, 0);
+  });
+
   it('surfaces have keys of their own (SURFACE_KEY): a canvas given early goes to the surface made later', () => {
     const h = harness(fakeGpu().gpu);
     h.instance();
