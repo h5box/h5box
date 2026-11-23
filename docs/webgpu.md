@@ -24,6 +24,8 @@ WGPUSurface surface = wgpuInstanceCreateSurface(instance, &(WGPUSurfaceDescripto
 
 - 页面上：程序在 `box.display` 的窗口里画（[display.md](display.md)“OpenGL ES 的窗口”，WebGPU 的表面同样经 `h5box_gpu_v1`）；截图
   `box.display.screenshot()` 有它下一次 present 的那一帧。frame 模式一样（GPU Worker 在 frame 的文档里）。
+- 示例 `wgpu-compute`（`tools/toolchain/webgpu/wgpu-compute.c`，同样只在镜像点名时进）：计算管线，不建窗口、不链 Wayland，见下文“几个线程”
+  与“计算”。
 - 示例 `wgpu-triangle`（`tools/toolchain/webgpu/wgpu-triangle.c`，程序包里，镜像点名才进）：蓝底上一个橙色三角形，顶点缓冲、绑定组里的
   uniform、WGSL；`--frames N` 画 N 帧后读回最后一帧（`mapAsync`）打出中间与角上的像素、销毁设备（打出 `device-lost destroyed`）后退出；
   `--bench N` 量命令的开销与往返；`--immediate` 不等页面的帧；画之前打出 `wait-timeout`（WaitAny 等不会发生的设备丢失：超时 0 与 50 ms）。
@@ -100,6 +102,33 @@ WebGPU”的一层（emdawnwebgpu）。B：按 `webgpu.yml` 自己生成序列�
 事件环满了（不该：库每次等、每次处理事件都读它）Worker 把事件留着，空了再写。设备丢失：`device.lost` 兑现时答丢失的 Future
 （`Destroyed`、`Unknown`）；requestDevice 失败时是 `FailedCreation`；程序先放掉了设备，回调的 device 是 NULL（上游的规定）。
 
+### 几个线程
+
+- webgpu.h 的对象属于进程：一个线程建的，别的线程可以接着用（先后由程序自己用锁、条件变量排好）。每线程仍是一个环，Worker 按环各自读，
+  环与环之间本来没有先后；库在**换线程**时补上（`gles/ring.c` 的 `follow()`）：一个线程放 webgpu.h 的命令（op ≥ `H5_ORDERED_OP`，即
+  0x1000，库自己的 instance、release 也在内）时，若上一条这种命令是别的线程放的，先把那个线程的环推到它最后一条命令的末尾（`HEAD` 用
+  比较交换只往前推：那个线程按批告诉 Worker，可能还没说到那里），按它的门铃，等 Worker 读到那里（先空转，再在它的 `TAIL` 上 futex），
+  再放自己的。于是先建后用、先用后放（release）与程序给的顺序一样。只有换线程的那一下要等（一次往返的量级）；一直在一个线程上，每条
+  命令只多一次读与比较（`last`）和一次普通的存（`ended`），量不出来（下文“数字”）。OpenGL ES 的命令不参与：上下文属于线程，换线程由
+  `eglMakeCurrent` 管。`h5_close_ring` 与 `follow()` 共用一把锁，一个环关掉之后不会再有线程去读它。
+- 线程结束时它的环关掉（`h5CloseRing`）：Worker 先告诉写的一方都读完了、再忘掉这个环；之后新线程的环常落在同一个地址（内存放掉又拿到），
+  内核照样再交给 Worker，Worker 正在读的环不读第二遍。这两处是这一步补上的：以前线程退出时一直等，同一地址的新环永远没人读。
+- WaitAny 在哪个线程上都看得出等不来了：除了本线程的环，还看进程的事件环。Worker 放弃一个放过 webgpu.h 命令的环（坏命令：它后面放的 Future
+  永远没有回答，不管谁在等）、会话关闭时，事件环作废并改门铃，睡在它上面的 WaitAny 醒来返回 `WaitStatus_Error`。只放过 GL 命令的环作废不连累。
+- 示例 `wgpu-compute --threads R`（`tools/toolchain/webgpu/wgpu-compute.c`）：每轮三个新线程，第一个建缓冲、计算管线与绑定组并写数据，
+  第二个在它建好之后马上用（录、提交、要 work done 与 map 两个 Future 交给第三个），第三个从不放命令、无限期地等两个 Future、核对结果；
+  `--lose-ring` 让第二个线程先放一条 Worker 不认识的命令，第三个的等待以 `wait-error 3` 结束。把 `follow()` 的调用去掉编的库跑
+  `--threads 20` 在页面与 frame 里都以 `wait-error 3` 失败（第二个线程的环因用到没有的对象被放弃），有它时 20 轮都对。
+
+### 计算
+
+- `wgpu-compute`（一个线程）：4096 个 u32 的 storage buffer 按 256 个一组做组内前缀和（WGSL 的 workgroup 变量与 `workgroupBarrier`），
+  `atomicAdd` 求总和；管线用 `createComputePipelineAsync`（WaitAny 等它的 Future），`dispatchWorkgroups` 一遍、`dispatchWorkgroupsIndirect`
+  （参数在 Indirect 缓冲里）一遍，每遍先 `clearBuffer`、算完拷进可映射的缓冲、`mapAsync` 读回在 CPU 上逐个核对。写错的着色器在校验错误
+  作用域里建：pop 得到 `validation` 与浏览器的说明；拿它异步建管线，回调得 `ValidationError`。这些不用另写：方法与结构由生成器按
+  webgpu.yml 给，计算管线的异步与渲染管线同一条路，没给布局时 `FIX` 补 `'auto'`。
+- 本机（4 核，SwiftShader）：createComputePipelineAsync 到回调 60–87 ms，一遍分派到读回 21–39 ms。
+
 ### 表面
 
 - `wgpuInstanceCreateSurface` 只认 `WGPUSurfaceSourceWaylandSurface`（别的 `NULL`，stderr 说一句）。库在程序的连接上另开一个事件队列、
@@ -173,6 +202,10 @@ Chromium 153 无头加上面的开关（SwiftShader），`99-display-webgpu.mjs`
   启动的带开关 Chromium 里交替各跑 8 轮 `--bench 10000`（每轮 201 次连着的往返，轮次顺序隔轮对调）。只经环的往返有它中位 5.1–10.0 µs、
   p90 15.1–30.0 µs，没它 20.0–25.1 µs、34.9–44.9 µs，8 轮里没有一轮重叠：Worker 几微秒就答，睡下去再被叫醒要多十几微秒。等浏览器 Promise
   的往返（onSubmittedWorkDone）两者一样（中位 805–825 对 785–830 µs、p90 855–880 对 850–865 µs）：答得慢的等待里先看一会门铃没有显出代价。
+- **换线程时排先后（上文“几个线程”）在单线程程序上的开销量不出来**：同一次启动的带开关 Chromium 里（工作站），apps-g12e 的 wgpu-triangle
+  （之前）与带 `follow()` 的库重编的（之后）交替各 8 轮 `--bench 10000`：生产方每条（setBindGroup + draw）之前 20.5–26.0 ns、之后 22.3–24.5 ns
+  （另一轮 31.0 ns），端到端 457–603 对 456–556 ns，只经环的往返中位 5.1–15.1 对 10.0 µs。`wgpu-compute --threads 20` 的一轮（三个新线程：
+  建缓冲与管线、马上用、等两个 Future；含 createComputePipelineAsync 与线程的起停）本机 67–134 ms。
 - 本机 4 个核上 box 的线程与 SwiftShader 争核，端到端偏大；GLES 一侧同样的量本机也比工作站大一倍上下。
 
 ## 限制
@@ -180,9 +213,8 @@ Chromium 153 无头加上面的开关（SwiftShader），`99-display-webgpu.mjs`
 - 只有核心 API；Dawn、wgpu-native 的扩展不做。`wgpuInstanceGetWGSLLanguageFeatures` 答空（浏览器的 `wgslLanguageFeatures` 没有问），
   `HasWGSLLanguageFeature` 是 0。SPIR-V 的着色器、Wayland 以外的表面、`MultipleDevicesPerAdapter`、`ShaderSourceSPIRV` 两个 instance 特性不给
   （要了就 `wgpuCreateInstance` 返回 NULL）。`set_immediates` 只在浏览器有 `setImmediates` 时才行，否则是 uncaptured 错误。
-- **几个线程同时用 WebGPU**：每线程一个环，Worker 按环各自读，环与环之间没有先后。单线程（或一个线程建、只在它上面用）的程序照常；
-  一个线程建的对象另一个线程马上用，可能 Worker 先读到用它的那条（`no object`，那个环作废）。以后在换线程时同步一次（EGL 换线程的做法）。
-  WaitAny 看的是调用它的线程自己的环作废没有：一个从没放过命令的线程等别的线程的 Future，Worker 走了它也看不出，超时无限时一直等。
+- **几个线程用 WebGPU**：命令的先后只按程序排好的（上文“几个线程”）；两个线程不排先后地同时用同一个对象（例如同时往一个 pass 里录），
+  命令怎样交错不定，同原生实现（webgpu.h 的 encoder、pass 不能几个线程同时用）。几个线程轮流放命令时，每换一次线程等一次 Worker 读完上一个。
 - 一个进程的 WebGPU 与 GLES 共用一个 GPU Worker：进程先连 WebGPU、后用 GL 时，WebGL 2 没有探测，没有时到 `eglMakeCurrent` 才失败
   （`EGL_BAD_ALLOC`），而不是 `eglInitialize`。
 - 设备放掉（最后一个引用）时 Worker 只忘掉它，GPU 内存等回收或进程结束（`destroy()` 照常立即释放）。
@@ -197,7 +229,7 @@ Chromium 153 无头加上面的开关（SwiftShader），`99-display-webgpu.mjs`
 
 ## 以后
 
-- 换线程时同步，几个线程用一个设备。`mapSync()`（Chromium 145 起在 Worker 里试验）若进了标准，`mapAsync` 在 Worker 里可以少一次异步。
+- `mapSync()`（Chromium 145 起在 Worker 里试验）若进了标准，`mapAsync` 在 Worker 里可以少一次异步。
 - wgpu 的自定义后端（Rust）、Dawn 写的 C++ 示例、Dear ImGui 的 `imgui_impl_wgpu`、计算管线与多窗口的覆盖（三期后面的批次）。
 - 热路径若还要快：由生成器写一个 switch（同 GLES 的 `dispatch.ts`）代替事先建好的调用。
 

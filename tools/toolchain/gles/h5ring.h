@@ -43,6 +43,10 @@ void h5_sleep_on(volatile uint32_t *p, uint32_t seen, uint64_t ns);
  * in a few microseconds, and waking from a sleep takes tens). */
 int h5_spin_on(volatile uint32_t *p, uint32_t seen);
 
+/* The first of webgpu.h's ops (src/gpu/webgpu-ops.ts's METHOD_OP; the unit tests check it): its commands keep the
+ * order the program gives them across threads (ring.c). */
+#define H5_ORDERED_OP 0x1000
+
 static inline uint32_t h5_float(float f) {
   uint32_t u;
   memcpy(&u, &f, 4);

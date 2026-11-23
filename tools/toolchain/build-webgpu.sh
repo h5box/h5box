@@ -1,12 +1,12 @@
 #!/bin/sh
-# Builds h5box's libwebgpu (tools/toolchain/webgpu, docs/webgpu.md), static, and wgpu-triangle on it. Runs inside the
+# Builds h5box's libwebgpu (tools/toolchain/webgpu, docs/webgpu.md), static, and its examples on it. Runs inside the
 # toolchain image, g12 or later (webgpu-headers' webgpu.h in the sysroot), after build-wayland.sh with the same
 # $WAYLAND_SRC: it links that script's libwayland-client, runs its wayland-scanner, and installs the library into its
 # root (wayland-root: libwebgpu.a, webgpu.pc), for whatever is built there next.
 #
 #   H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain:g12 tools/toolchain/run.sh sh -c \
 #     'tools/toolchain/build-wayland.sh out/wayland && tools/toolchain/build-webgpu.sh out/webgpu'
-#   node tools/prepare-wasm.mjs out/webgpu/wgpu-triangle.wasm demo/apps/wgpu-triangle.wasm -O
+#   for p in wgpu-triangle wgpu-compute; do node tools/prepare-wasm.mjs out/webgpu/$p.wasm demo/apps/$p.wasm -O; done
 #
 # The library puts each call into the thread's command ring for the process's GPU worker (ring.c of
 # tools/toolchain/gles, the same ring as OpenGL ES's); wgpu-gen.h is written by tools/gen-webgpu.mjs from
@@ -15,8 +15,8 @@
 # none links no Wayland). wgpuGetProcAddress's table (procs.c) is written here from what the library defines. Every
 # function webgpu.h declares is defined: a program never fails to link for want of one.
 #
-# out-dir (default: out/webgpu) receives wgpu-triangle.wasm, licenses/, versions.txt (versions, licences, sources,
-# sha256, sizes) and the build log.
+# out-dir (default: out/webgpu) receives the examples, wgpu-triangle.wasm (a window) and wgpu-compute.wasm (compute,
+# across threads too), licenses/, versions.txt (versions, licences, sources, sha256, sizes) and the build log.
 set -eu
 
 protocols_version=${WAYLAND_PROTOCOLS_VERSION:-1.45}
@@ -108,6 +108,10 @@ step wgpu-triangle wayland-scanner private-code "$xdg" "$build/xdg-shell-protoco
 # shellcheck disable=SC2046
 step wgpu-triangle wali-cc -O2 -Wall -Werror -Wl,--fatal-warnings -I"$build" -o "$out/wgpu-triangle.wasm" "$here/webgpu/wgpu-triangle.c" \
   "$build/xdg-shell-protocol.c" $($host pkg-config --cflags --libs --static webgpu wayland-client)
+# wgpu-compute: compute, on one thread and across three (it makes no surface: no Wayland is linked in).
+# shellcheck disable=SC2046
+step wgpu-compute wali-cc -O2 -Wall -Werror -Wl,--fatal-warnings -o "$out/wgpu-compute.wasm" "$here/webgpu/wgpu-compute.c" \
+  $($host pkg-config --cflags --libs --static webgpu)
 
 cp /opt/wali/sysroot/share/licenses/webgpu-headers/LICENSE "$out/licenses/webgpu-headers.txt"
 {

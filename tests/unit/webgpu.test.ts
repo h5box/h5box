@@ -13,7 +13,7 @@ import { BELL, RESULT, RingError, RingReader, RingWriter, STATE, STATE_LOST, STA
 import { GpuSession, type SessionHost } from '../../src/gpu/session.ts';
 import { WebGpuSession, type WebGpuHost } from '../../src/gpu/webgpu.ts';
 import { ENUMS, METHODS, STRUCTS } from '../../src/gpu/webgpu-api.ts';
-import { EVENT, isDirect, MADE, MAX_DYNAMIC_OFFSETS, OWN, SURFACE_KEY, WEBGPU_VERSION } from '../../src/gpu/webgpu-ops.ts';
+import { EVENT, isDirect, isWebGpu, MADE, MAX_DYNAMIC_OFFSETS, METHOD_OP, OWN, SURFACE_KEY, WEBGPU_VERSION } from '../../src/gpu/webgpu-ops.ts';
 import { Gpu } from '../../src/kernel/gpu.ts';
 import type { Kernel } from '../../src/kernel/kernel.ts';
 import { Mm } from '../../src/kernel/mm.ts';
@@ -168,6 +168,12 @@ describe('webgpu: the C half', () => {
     assert.equal(new Set(ops).size, ops.length);
     assert.ok(ops.every((o) => o >= 0x1000 && o < OWN.instance));
     assert.equal(MADE['adapter.request_device'].length, 3);
+  });
+
+  it('the ring\'s ordered commands (kept in the program\'s order across threads, gles/ring.c) are webgpu.h\'s, its own included', () => {
+    const h = fs.readFileSync(new URL('../../tools/toolchain/gles/h5ring.h', import.meta.url), 'utf8');
+    assert.equal(Number(h.match(/^#define H5_ORDERED_OP (0x[0-9a-f]+)$/m)?.[1]), METHOD_OP);
+    assert.ok(Object.values(OWN).every((o) => isWebGpu(o) && o >= METHOD_OP));
   });
 });
 

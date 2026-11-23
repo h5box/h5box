@@ -4,6 +4,11 @@
  * signal, and the kernel wakes it when the worker goes, STATE then says LOST). The process gets its worker
  * through /dev/gpu (kernel/gpu.ts); a thread gives its ring when it first puts a command in.
  *
+ * The worker reads each ring on its own: commands of two threads have no order between them. webgpu.h's objects are
+ * the process's, not a thread's, so its commands (H5_ORDERED_OP and up) keep the order the program gives them: a
+ * thread that puts one after another thread did first has the worker read the other's up to where its last command
+ * ended (follow()). OpenGL ES's are a context's, and EGL orders a context's change of thread itself (eglMakeCurrent).
+ *
  * h5box's own (SPDX-License-Identifier: Apache-2.0 OR MIT).
  */
 #include <errno.h>
@@ -39,6 +44,8 @@ struct ring {
   uint32_t told;
   /* TAIL as last read: there is room up to it at least. */
   uint32_t tail;
+  /* Where the last command put in ends (h5_end): how far another thread lets the worker read it (follow()). */
+  volatile uint32_t ended;
 };
 
 _Thread_local uint64_t h5_puts;
@@ -49,9 +56,11 @@ static pthread_mutex_t connecting = PTHREAD_MUTEX_INITIALIZER;
 static _Thread_local struct ring *ring;
 static _Thread_local int ring_failed;
 static pthread_key_t ring_key;
+/* The ring that put the last ordered command (follow()), and the lock of its change (a ring goes only once it is not it). */
+static struct ring *last;
+static pthread_mutex_t following = PTHREAD_MUTEX_INITIALIZER;
 
 static uint32_t load(volatile uint32_t *p) { return __atomic_load_n(p, __ATOMIC_ACQUIRE); }
-static void store(volatile uint32_t *p, uint32_t v) { __atomic_store_n(p, v, __ATOMIC_RELEASE); }
 
 static void wake(volatile uint32_t *p) {
   __builtin_wasm_memory_atomic_notify((int *)p, 1);
@@ -89,7 +98,9 @@ static void forked(void) {
   memset(api_errno, 0, sizeof api_errno);
   ring = NULL;
   ring_failed = 0;
+  last = NULL;
   pthread_mutex_init(&connecting, NULL);
+  pthread_mutex_init(&following, NULL);
 }
 
 int h5_connect_as(int api) {
@@ -150,10 +161,16 @@ static struct ring *get_ring(void) {
 
 static int lost(struct ring *r) { return load(&r->h[H5_W_STATE]) != H5_RING_STATE_OK; }
 
+/* HEAD at least at `pos` (another thread may have moved it on: follow()). */
+static void head_at_least(struct ring *r, uint32_t pos) {
+  uint32_t head = load(&r->h[H5_W_HEAD]);
+  while ((int32_t)(pos - head) > 0 && !__atomic_compare_exchange_n(&r->h[H5_W_HEAD], &head, pos, 0, __ATOMIC_SEQ_CST, __ATOMIC_ACQUIRE));
+}
+
 /* The worker may read what was put in. */
 static void tell(struct ring *r) {
   r->told = r->next;
-  store(&r->h[H5_W_HEAD], r->next);
+  head_at_least(r, r->next);
 }
 
 static void bell(struct ring *r) {
@@ -175,9 +192,35 @@ static int room(struct ring *r, uint32_t bytes) {
   }
 }
 
+/*
+ * Before this thread's first ordered command since another thread put one: the worker reads the other ring up to
+ * where its last command ended (HEAD moved on there, as its thread may not have told it yet: HEAD is told in batches),
+ * and this thread goes on once it has. An object that thread made is then there for this one's commands, and one it
+ * let go of is gone only after, in the order the program put them (it orders the threads: the other's command came
+ * first if it ended before this thread knew of it).
+ */
+static void follow(struct ring *r) {
+  pthread_mutex_lock(&following);
+  struct ring *o = last;
+  __atomic_store_n(&last, r, __ATOMIC_RELAXED);
+  if (o && o != r) {
+    uint32_t until = o->ended;
+    head_at_least(o, until);
+    __atomic_fetch_add(&o->h[H5_W_BELL], 1, __ATOMIC_SEQ_CST);
+    wake(&o->h[H5_W_BELL]);
+    for (int i = 0;; i++) {
+      uint32_t tail = load(&o->h[H5_W_TAIL]);
+      if ((int32_t)(tail - until) >= 0 || lost(o)) break;
+      if (i >= SPIN) sleep_on(&o->h[H5_W_TAIL], tail);
+    }
+  }
+  pthread_mutex_unlock(&following);
+}
+
 uint32_t *h5_begin(int op, int nargs, size_t bytes) {
   struct ring *r = ring ? ring : get_ring();
   if (!r) return NULL;
+  if (op >= H5_ORDERED_OP && __atomic_load_n(&last, __ATOMIC_RELAXED) != r) follow(r);
   uint32_t words = 1 + (uint32_t)nargs + (uint32_t)((bytes + 3) / 4);
   if (words > H5_RING_MAX_WORDS || words * 4 > r->size) return NULL;
   uint32_t off = r->next & (r->size - 1);
@@ -198,6 +241,7 @@ uint32_t *h5_begin(int op, int nargs, size_t bytes) {
 
 void h5_end(void) {
   struct ring *r = ring;
+  r->ended = r->next;
   if (r->next - r->rung >= BELL_EVERY) bell(r);
   else if (r->next - r->told >= TELL_EVERY) tell(r);
 }
@@ -241,6 +285,10 @@ void h5_close_ring(void) {
       sleep_on(&r->h[H5_W_TAIL], tail);
     }
   }
+  /* No thread follows it any more (follow() holds the lock while it reads the ring). */
+  pthread_mutex_lock(&following);
+  if (last == r) __atomic_store_n(&last, NULL, __ATOMIC_RELAXED);
+  pthread_mutex_unlock(&following);
   ring = NULL;
   pthread_setspecific(ring_key, NULL);
   free((void *)r->h);
