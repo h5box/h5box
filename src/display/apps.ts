@@ -1,5 +1,15 @@
 // The box's applications (docs/desktop.md): what freedesktop's desktop entries in the box say, as the embedder, an agent
 // and the desktop shell list, draw and start them through box.display (apps(), icon(), launch(), onApps()).
+//
+// The registry (Apps) reads the box's files through the display's host (DisplayHost.files): the entries in the
+// applications directories by desktop file ID, the first in precedence of an ID winning (a Hidden one hides it), the
+// launchers in ~/Desktop, and the hicolor icon theme's directories. Nothing is read until asked; while someone watches
+// (onApps, a desktop on a page), the host's watch says when to read again, and a change is told once it settles.
+// A new home (no ~/Desktop) gets the image's /etc/skel/Desktop: the defaults stay where a volume covers /root, and a
+// launcher the user deletes stays deleted.
+
+import { EINVAL, ENOENT, expandExec, failure, list, localized, locales, parseEntry, splitExec, truth, unescape, type Keys } from './desktop-entry.ts';
+import type { BoxFiles, DisplayHost } from './host.ts';
 
 /** An application of the box: a desktop entry (freedesktop's Desktop Entry Specification), as the box has it now. */
 export interface AppInfo {
@@ -73,4 +83,415 @@ export interface LaunchOptions {
   uris?: string[];
   /** More environment for the program, over the box's defaults (PATH, HOME, USER, LANG) and the display's two. */
   env?: Record<string, string>;
+}
+
+/** A launched program that quit before it showed a window: its application, process, exit code or signal, last line on stderr. */
+export interface LaunchFailure {
+  app: string;
+  pid: number;
+  code: number | null;
+  signal: number | null;
+  stderr: string;
+}
+
+/** What the registry tells the display. */
+export interface AppsEvents {
+  /** The applications changed (while watched). */
+  changed(): void;
+  /** The launches that wait for their first window changed (launching()). */
+  launches(): void;
+  /** A launched program quit before it showed a window. */
+  failed(f: LaunchFailure): void;
+  log(message: string): void;
+}
+
+const HOME = '/root';
+/** $XDG_DATA_HOME and $XDG_DATA_DIRS as the specification has them by default, in precedence. */
+const DATA = [`${HOME}/.local/share`, '/usr/local/share', '/usr/share'];
+export const DESKTOP = `${HOME}/Desktop`;
+/** What a new home's desktop starts with (as useradd copies /etc/skel). */
+export const SKEL = '/etc/skel/Desktop';
+const PATH = ['/usr/local/sbin', '/usr/local/bin', '/usr/sbin', '/usr/bin', '/sbin', '/bin'];
+/** The icon theme's base directories (Icon Theme Specification), and the place of icons of no theme. */
+const ICONS = [`${HOME}/.icons`, ...DATA.map((d) => `${d}/icons`)];
+const PIXMAPS = '/usr/share/pixmaps';
+/** The environment programs are launched with, under the display's variables and the launch's own. */
+const ENV = { PATH: PATH.join(':'), HOME, USER: 'root', LANG: 'C.UTF-8' };
+/** This desktop's name, as OnlyShowIn and NotShowIn would list it (XDG_CURRENT_DESKTOP). */
+const DESKTOP_NAME = 'h5box';
+const EOPNOTSUPP = 95;
+
+/** Desktop entries read in all (the applications directories and the desktop), and the bytes of one. */
+export const MAX_ENTRIES = 512;
+export const MAX_ENTRY = 64 << 10;
+/** The bytes of an icon's picture. */
+export const MAX_ICON = 512 << 10;
+/** Directories below an applications directory that are read (their entries' IDs have their names). */
+const MAX_DEPTH = 3;
+/** Characters of a name, generic name or comment. */
+const MAX_TEXT = 256;
+/** How long a launch waits for its first window (the page shows it starting meanwhile). */
+export const LAUNCH_MS = 30_000;
+/** How long changes settle before the registry is read again. */
+const SETTLE_MS = 100;
+
+interface Entry {
+  id: string;
+  file: string;
+  keys: Keys;
+  type: 'Application' | 'Link';
+  /** An Application's Exec as arguments (splitExec()). */
+  argv: string[];
+  desktop: boolean;
+}
+
+interface Scan {
+  entries: Map<string, Entry>;
+  /** The icon theme's directories with their size in pixels (0: scalable). */
+  themes: { dir: string; px: number }[];
+  /** The directories it read entries from (or would have): what is watched. */
+  dirs: string[];
+  /** What it found, as text: a change is a different one. */
+  sig: string;
+  /** Applications by the app_id their windows have: their ID without .desktop, StartupWMClass; and lower case. */
+  byAppId: Map<string, string>;
+  byLower: Map<string, string>;
+}
+
+const PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+
+/** The box's applications (the module's comment says how). */
+export class Apps {
+  private readonly files: BoxFiles;
+  private readonly start: NonNullable<DisplayHost['spawn']>;
+  private readonly env: () => Record<string, string>;
+  private readonly events: AppsEvents;
+  /** The latest scan (what app_id lookups use), and one that stays current while watched. */
+  private last: Scan | null = null;
+  private fresh: Promise<Scan> | null = null;
+  /** Who watches (the embedder, the page); the host's watch while anyone does; a read again due. */
+  private readonly watchers = new Set<string>();
+  private unwatch: (() => void) | null = null;
+  private settling: ReturnType<typeof setTimeout> | null = null;
+  /** Launched processes, alive, by pid: their application; those still waiting for their first window. */
+  private readonly byPid = new Map<number, string>();
+  private readonly pending = new Map<number, { app: string; timer: ReturnType<typeof setTimeout> }>();
+  /** What was logged (each once). */
+  private readonly told = new Set<string>();
+
+  constructor(files: BoxFiles, spawn: NonNullable<DisplayHost['spawn']>, env: () => Record<string, string>, events: AppsEvents) {
+    this.files = files;
+    this.start = spawn;
+    this.env = env;
+    this.events = events;
+  }
+
+  private tell(message: string): void {
+    if (this.told.size >= MAX_ENTRIES || this.told.has(message)) return;
+    this.told.add(message);
+    this.events.log(`display: ${message}`);
+  }
+
+  /** `who` watches the applications, or no longer: the host's watch runs while anyone does. */
+  watch(who: string, on: boolean): void {
+    const had = this.watchers.size > 0;
+    if (on) this.watchers.add(who);
+    else this.watchers.delete(who);
+    if (!had && this.watchers.size) this.reread(false);
+    else if (had && !this.watchers.size) {
+      this.unwatch?.();
+      this.unwatch = null;
+      this.fresh = null;
+      if (this.settling) clearTimeout(this.settling);
+      this.settling = null;
+    }
+  }
+
+  /** Reads again (once changes settle: `settle`), watches what it read, and says so if what it found changed. */
+  private reread(settle: boolean): void {
+    if (this.settling) return;
+    const go = (): void => {
+      this.settling = null;
+      const before = this.last?.sig;
+      const scan = (this.fresh = this.scan());
+      void scan.then((s) => {
+        if (!this.watchers.size || this.fresh !== scan) return;
+        this.unwatch?.();
+        this.unwatch = this.files.watch(s.dirs, () => this.reread(true));
+        if (settle && s.sig !== before) this.events.changed();
+      });
+    };
+    if (settle) this.settling = setTimeout(go, SETTLE_MS);
+    else go();
+  }
+
+  /** The applications now: the watched scan, or a new one. */
+  private current(): Promise<Scan> {
+    return (this.watchers.size && this.fresh) || this.scan();
+  }
+
+  async list(options: AppsOptions = {}): Promise<AppInfo[]> {
+    const lang = options?.lang;
+    if (lang !== undefined && typeof lang !== 'string') throw failure(EINVAL, 'apps: lang is not a string');
+    const tries = locales(lang);
+    return [...(await this.current()).entries.values()].map((e) => this.info(e, tries));
+  }
+
+  private info(e: Entry, tries: string[]): AppInfo {
+    const k = e.keys;
+    const text = (key: string): string | undefined => localized(k, key, tries)?.slice(0, MAX_TEXT) || undefined;
+    const raw = (key: string): string | undefined => (k.has(key) ? unescape(k.get(key)!) : undefined) || undefined;
+    const only = list(k.get('OnlyShowIn'));
+    const hidden = truth(k.get('NoDisplay')) || (k.has('OnlyShowIn') && !only.includes(DESKTOP_NAME)) || list(k.get('NotShowIn')).includes(DESKTOP_NAME);
+    const app = e.type === 'Application';
+    const opt = <K extends keyof AppInfo>(key: K, v: AppInfo[K] | undefined): Partial<AppInfo> => (v === undefined ? {} : { [key]: v });
+    return {
+      id: e.id,
+      type: e.type,
+      name: text('Name')!,
+      ...opt('genericName', text('GenericName')),
+      ...opt('comment', text('Comment')),
+      ...opt('icon', text('Icon')),
+      ...opt('exec', app ? raw('Exec') : undefined),
+      ...opt('path', app ? raw('Path') : undefined),
+      ...opt('terminal', app && truth(k.get('Terminal')) ? true : undefined),
+      ...opt('url', app ? undefined : raw('URL')),
+      categories: list(k.get('Categories')),
+      mimeTypes: list(k.get('MimeType')),
+      ...opt('startupWMClass', raw('StartupWMClass')),
+      ...opt('noDisplay', hidden ? true : undefined),
+      ...opt('singleMainWindow', truth(k.get('SingleMainWindow')) ? true : undefined),
+      ...opt('desktop', e.desktop ? true : undefined),
+      file: e.file,
+    };
+  }
+
+  /** The program `name` is: an absolute path to an executable file, or one found on PATH; null if there is none. */
+  private which(name: string): string | null {
+    const ok = (p: string): boolean => {
+      const st = this.files.stat(p);
+      return !!st && !st.dir && (st.mode & 0o111) !== 0;
+    };
+    if (name.startsWith('/')) return ok(name) ? name : null;
+    if (!name || name.includes('/')) return null;
+    for (const dir of PATH) if (ok(`${dir}/${name}`)) return `${dir}/${name}`;
+    return null;
+  }
+
+  /** A new home (no ~/Desktop) gets the image's default launchers. */
+  private async seed(): Promise<void> {
+    const f = this.files;
+    if (f.stat(DESKTOP) || !f.stat(HOME)?.dir || !f.stat(SKEL)?.dir) return;
+    try {
+      await f.copyDir(SKEL, DESKTOP);
+    } catch (err) {
+      this.tell(`the desktop's default launchers (${SKEL}) could not go to ${DESKTOP}: ${(err as Error)?.message ?? err}`);
+    }
+  }
+
+  /** The entry in `file`: null if Hidden (it hides others of its ID); undefined if it is none the registry takes (logged). */
+  private async load(file: string, id: string, desktop: boolean): Promise<Entry | null | undefined> {
+    const bytes = await this.files.read(file, MAX_ENTRY);
+    if (!bytes) {
+      if ((this.files.stat(file)?.size ?? 0) > MAX_ENTRY) this.tell(`${file} is left out: more than ${MAX_ENTRY} bytes`);
+      return undefined;
+    }
+    let keys: Keys;
+    try {
+      keys = parseEntry(new TextDecoder().decode(bytes));
+    } catch (err) {
+      this.tell(`${file} is no desktop entry: ${(err as Error).message}`);
+      return undefined;
+    }
+    if (truth(keys.get('Hidden'))) return null;
+    const type = keys.get('Type');
+    // Directory entries are for menus; other types are none of the specification's.
+    if (type !== 'Application' && type !== 'Link') {
+      if (type !== 'Directory') this.tell(`${file} is left out: its Type is ${type ?? 'missing'}`);
+      return undefined;
+    }
+    if (!keys.get('Name')) return this.tell(`${file} is left out: it has no Name`), undefined;
+    let argv: string[] = [];
+    if (type === 'Application') {
+      const exec = keys.get('Exec');
+      if (!exec) return this.tell(`${file} is left out: it has no Exec (D-Bus activation is not supported)`), undefined;
+      try {
+        argv = splitExec(exec);
+      } catch (err) {
+        return this.tell(`${file} is left out: ${(err as Error).message}`), undefined;
+      }
+      // Not installed: as if it were not there (GLib does the same).
+      const tryExec = keys.get('TryExec');
+      if (tryExec && !this.which(unescape(tryExec))) return undefined;
+    } else if (!keys.get('URL')) return this.tell(`${file} is left out: a Link with no URL`), undefined;
+    return { id, file, keys, type, argv, desktop };
+  }
+
+  private async scan(): Promise<Scan> {
+    await this.seed();
+    const f = this.files;
+    const entries = new Map<string, Entry>();
+    const taken = new Set<string>();
+    const dirs: string[] = [];
+    let budget = MAX_ENTRIES;
+    const read = async (file: string, id: string, desktop: boolean): Promise<void> => {
+      if (budget-- <= 0) return this.tell(`more than ${MAX_ENTRIES} desktop entries: those past that are left out`);
+      const e = await this.load(file, id, desktop);
+      if (e !== undefined) taken.add(id);
+      if (e) entries.set(id, e);
+    };
+    const names = (dir: string): { name: string; dir: boolean }[] => (f.list(dir) ?? []).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    const walk = async (dir: string, prefix: string, depth: number): Promise<void> => {
+      dirs.push(dir);
+      for (const n of names(dir)) {
+        if (n.dir) {
+          if (depth < MAX_DEPTH) await walk(`${dir}/${n.name}`, `${prefix}${n.name}-`, depth + 1);
+        } else if (n.name.endsWith('.desktop') && !taken.has(prefix + n.name)) await read(`${dir}/${n.name}`, prefix + n.name, false);
+      }
+    };
+    for (const d of DATA) await walk(`${d}/applications`, '', 0);
+    dirs.push(DESKTOP);
+    for (const n of names(DESKTOP)) if (!n.dir && n.name.endsWith('.desktop')) await read(`${DESKTOP}/${n.name}`, `${DESKTOP}/${n.name}`, true);
+    // The hicolor theme's directories: NxN (and NxN@S), scalable; each with its contexts (apps, …). No index.theme is read.
+    const themes: Scan['themes'] = [];
+    for (const base of ICONS) {
+      for (const n of names(`${base}/hicolor`)) {
+        const m = /^(\d+)x\1(?:@(\d+))?$/.exec(n.name);
+        if (!n.dir || (!m && n.name !== 'scalable')) continue;
+        const px = m ? Number(m[1]) * Number(m[2] ?? 1) : 0;
+        for (const c of names(`${base}/hicolor/${n.name}`)) if (c.dir) themes.push({ dir: `${base}/hicolor/${n.name}/${c.name}`, px });
+      }
+    }
+    const byAppId = new Map<string, string>();
+    const byLower = new Map<string, string>();
+    for (const e of entries.values()) {
+      if (e.desktop || e.type !== 'Application') continue;
+      const stem = e.id.slice(0, -'.desktop'.length);
+      const wm = e.keys.has('StartupWMClass') ? unescape(e.keys.get('StartupWMClass')!) : '';
+      for (const key of [stem, wm]) if (key && !byAppId.has(key)) byAppId.set(key, e.id);
+      for (const key of [stem, wm]) if (key && !byLower.has(key.toLowerCase())) byLower.set(key.toLowerCase(), e.id);
+    }
+    const sig = JSON.stringify([...entries.values()].map((e) => [e.id, e.file, [...e.keys]]));
+    const scan: Scan = { entries, themes, dirs, sig, byAppId, byLower };
+    this.last = scan;
+    return scan;
+  }
+
+  /** The application a window of process `pid` with `appId` belongs to: what launch() started it as, else by its app_id. */
+  appOf(pid: number, appId: string): string | undefined {
+    const s = this.last;
+    return this.byPid.get(pid) ?? (appId && s ? (s.byAppId.get(appId) ?? s.byLower.get(appId.toLowerCase())) : undefined);
+  }
+
+  /** A window of process `pid` with `appId` is shown: the launch that waited for it is done. */
+  mapped(pid: number, appId: string): void {
+    let hit = this.pending.has(pid) ? pid : undefined;
+    const app = hit === undefined && this.appOf(pid, appId);
+    if (app) for (const [p, x] of this.pending) if (x.app === app && hit === undefined) hit = p;
+    if (hit === undefined) return;
+    clearTimeout(this.pending.get(hit)!.timer);
+    this.pending.delete(hit);
+    this.events.launches();
+  }
+
+  /** The launches that wait for their first window (for LAUNCH_MS at most), oldest first. */
+  launching(): { pid: number; app: string }[] {
+    return [...this.pending].map(([pid, p]) => ({ pid, app: p.app }));
+  }
+
+  async launch(id: string, options: LaunchOptions = {}): Promise<number> {
+    if (typeof id !== 'string' || !id) throw failure(EINVAL, 'launch: the id is not a string');
+    const o = options ?? {};
+    const strings = (v: unknown, name: string): string[] => {
+      if (v === undefined) return [];
+      if (!Array.isArray(v) || v.some((x) => typeof x !== 'string' || !x)) throw failure(EINVAL, `launch: ${name} is not a list of strings`);
+      return v as string[];
+    };
+    const files = strings(o.files, 'files');
+    const uris = strings(o.uris, 'uris');
+    if (files.some((p) => !p.startsWith('/'))) throw failure(EINVAL, 'launch: files are absolute paths in the box');
+    const env = o.env ?? {};
+    if (typeof env !== 'object' || Array.isArray(env) || Object.entries(env).some(([k, v]) => typeof v !== 'string' || !/^[^=\0]+$/.test(k))) {
+      throw failure(EINVAL, 'launch: env is not an object of strings');
+    }
+    const e = (await this.current()).entries.get(id);
+    if (!e) throw failure(ENOENT, `no application ${id}`);
+    const k = e.keys;
+    if (e.type === 'Link') throw failure(EOPNOTSUPP, `${id} is a link (${unescape(k.get('URL')!)}): links open in web windows, which are not there yet`);
+    const name = unescape(k.get('Name')!);
+    let argv = expandExec(e.argv, { files, uris, icon: k.has('Icon') ? unescape(k.get('Icon')!) : undefined, name, file: e.file });
+    let path = this.which(argv[0]);
+    if (!path) throw failure(ENOENT, `${id}: the box has no program ${argv[0]} (its Exec)`);
+    if (truth(k.get('Terminal'))) {
+      path = this.which('foot');
+      if (!path) throw failure(ENOENT, `${id} runs in a terminal (Terminal=true), and the box has no foot`);
+      argv = ['foot', '--', ...argv];
+    }
+    const dir = k.has('Path') ? unescape(k.get('Path')!) : HOME;
+    if (!this.files.stat(dir)?.dir) {
+      if (k.has('Path')) throw failure(ENOENT, `${id}: no directory ${dir} (its Path)`);
+    }
+    const cwd = this.files.stat(dir)?.dir ? dir : '/';
+    const { pid, exited } = await this.start(path, argv, { ...ENV, ...this.env(), ...env }, cwd);
+    this.byPid.set(pid, id);
+    const timer = setTimeout(() => this.pending.delete(pid) && this.events.launches(), LAUNCH_MS);
+    (timer as { unref?(): void }).unref?.();
+    this.pending.set(pid, { app: id, timer });
+    this.events.launches();
+    void exited.then(({ status, stderr }) => {
+      this.byPid.delete(pid);
+      const p = this.pending.get(pid);
+      if (!p) return;
+      clearTimeout(p.timer);
+      this.pending.delete(pid);
+      this.events.launches();
+      const signal = status & 0x7f;
+      const last = stderr.split('\n').map((l) => l.trim()).filter(Boolean).pop() ?? '';
+      this.events.failed({ app: id, pid, code: signal ? null : (status >> 8) & 0xff, signal: signal || null, stderr: last.slice(-300) });
+    });
+    return pid;
+  }
+
+  async icon(name: string, options: IconOptions = {}): Promise<AppIcon | null> {
+    const size = options?.size ?? 48;
+    if (!Number.isInteger(size) || size < 1 || size > 1024) throw failure(EINVAL, `icon: size is not a whole number from 1 to 1024: ${String(size)}`);
+    if (typeof name !== 'string' || !name) throw failure(EINVAL, 'icon: the name is not a string');
+    const s = await this.current();
+    let icon: string | undefined = name;
+    if (name.endsWith('.desktop')) {
+      const e = s.entries.get(name);
+      icon = e && localized(e.keys, 'Icon', []);
+      if (!icon) return null;
+    }
+    if (icon.startsWith('/')) return this.image(icon);
+    if (icon.includes('/') || icon === '.' || icon === '..' || icon.length > 255) return null;
+    const stem = icon.replace(/\.(png|svg|xpm)$/, '');
+    const f = this.files;
+    const has = (p: string): boolean => f.stat(p)?.dir === false;
+    // A PNG of the size; else an SVG (it scales); else the PNG nearest the size, the larger of two as near.
+    let best: { path: string; d: number } | null = null;
+    let svg: string | null = null;
+    for (const t of s.themes) {
+      if (!svg && has(`${t.dir}/${stem}.svg`)) svg = `${t.dir}/${stem}.svg`;
+      if (!t.px || !has(`${t.dir}/${stem}.png`)) continue;
+      const d = t.px === size ? -1 : Math.abs(t.px - size) * 2 - (t.px > size ? 1 : 0);
+      if (!best || d < best.d) best = { path: `${t.dir}/${stem}.png`, d };
+    }
+    const found = best?.d === -1 ? best.path : (svg ?? best?.path ?? [`${PIXMAPS}/${stem}.svg`, `${PIXMAPS}/${stem}.png`].find(has));
+    return found ? this.image(found) : null;
+  }
+
+  /** The picture in `path`: a PNG (by its signature) or an SVG (by its name and an <svg> in it); null if it is neither or too large. */
+  private async image(path: string): Promise<AppIcon | null> {
+    const data = await this.files.read(path, MAX_ICON);
+    if (!data) {
+      if ((this.files.stat(path)?.size ?? 0) > MAX_ICON) this.tell(`the icon ${path} is not shown: more than ${MAX_ICON} bytes`);
+      return null;
+    }
+    if (data.byteLength > 24 && PNG.every((b, i) => data[i] === b)) {
+      return { type: 'image/png', data, width: new DataView(data.buffer, data.byteOffset).getUint32(16) };
+    }
+    if (path.endsWith('.svg') && /<svg[\s>]/.test(new TextDecoder().decode(data.subarray(0, 4096)))) return { type: 'image/svg+xml', data, width: null };
+    return null;
+  }
 }

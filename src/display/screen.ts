@@ -8,6 +8,7 @@
 //                      leaving, the output's size and scale, visibility (FromPage)
 //   painter ⇄ display: the buffers to draw (ToPainter); what was drawn, the page's frames (FromPainter)
 
+import type { LaunchFailure } from './apps.ts';
 import type { InputEvent, WindowInfo } from './display.ts';
 import type { Rect } from './positioner.ts';
 
@@ -135,7 +136,13 @@ export type ToPage =
   /** A program asked for fullscreen (xdg_toplevel.set_fullscreen) and has it: the page goes fullscreen in the user's gesture; false: it leaves the fullscreen it went to. */
   | { type: 'fullscreen'; on: boolean }
   /** What the page's drag over the screen does now (its dropEffect): copy where the program under it takes it. */
-  | { type: 'drag'; effect: 'copy' | 'none' };
+  | { type: 'drag'; effect: 'copy' | 'none' }
+  /** To a desktop (ScreenInit.desktop): the box's applications changed (box.display.apps() has them). */
+  | { type: 'apps' }
+  /** To a desktop: the launches waiting for their first window (box.display.launch()'s), oldest first. */
+  | { type: 'launches'; launches: { pid: number; app: string }[] }
+  /** To a desktop: a launched program quit before it showed a window. */
+  | ({ type: 'failed' } & LaunchFailure);
 
 export type FromPage =
   /** Input from the page's events, as box.display.input() takes it. */
@@ -211,6 +218,8 @@ export interface ScreenInit {
   visible: boolean;
   shell: ShellMetrics | null;
   clipboard: boolean;
+  /** The page shows a desktop (docs/desktop.md): it is told of the applications and the launches. */
+  desktop?: boolean;
 }
 
 /** The pixel formats of wl_shm the display takes. */

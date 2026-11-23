@@ -110,6 +110,8 @@ export class Vfs {
   private nextMountId = 1;
   /** The audit record, when it is on (audit.ts): told of every change made here. */
   audit: Audit | null = null;
+  /** Told when the mount table changes, while the display's applications are watched (kernel/display.ts). */
+  mountsChanged: (() => void) | null = null;
 
   constructor(rootSb: SuperBlock, source = '/dev/root') {
     this.rootSb = rootSb;
@@ -162,6 +164,7 @@ export class Vfs {
     if (same) same.push(m);
     else this.byRoot.set(m.root, [m]);
     this.table.push(m);
+    this.mountsChanged?.();
     return m;
   }
 
@@ -176,6 +179,7 @@ export class Vfs {
     const i = this.table.indexOf(m);
     if (i >= 0) this.table.splice(i, 1);
     if (!this.table.some((o) => o.sb === m.sb)) m.sb.release();
+    this.mountsChanged?.();
   }
 
   /** Moves a mount so that it covers the node `at` ends at (MS_MOVE). */
@@ -184,6 +188,7 @@ export class Vfs {
     m.over = at[at.length - 1].inode;
     m.path = pathToString(at);
     this.mounts.set(m.over, m);
+    this.mountsChanged?.();
   }
 
   isMountPoint(inode: Inode): boolean {

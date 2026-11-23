@@ -1,0 +1,420 @@
+// The box's applications (docs/desktop.md), without a kernel: desktop entries as the Desktop Entry Specification has
+// them (groups, escapes, lists, localized keys, the Exec key's quoting and field codes), and the registry (apps.ts)
+// over files of its own: precedence and desktop file IDs, Hidden, NoDisplay, TryExec, OnlyShowIn, the desktop and
+// its defaults from /etc/skel, icons by the hicolor theme's directories, launches, changes told once they settle,
+// and the limits.
+
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { Apps, DESKTOP, LAUNCH_MS, MAX_ENTRIES, MAX_ENTRY, MAX_ICON, SKEL, type AppsEvents, type LaunchFailure } from '../../src/display/apps.ts';
+import { expandExec, list, locales, localized, parseEntry, splitExec, unescape } from '../../src/display/desktop-entry.ts';
+import type { BoxFiles } from '../../src/display/host.ts';
+
+const enc = new TextEncoder();
+const errno = (n: number) => (err: unknown): boolean => (err as { errno?: number }).errno === n;
+
+describe('desktop entries', () => {
+  it('reads the [Desktop Entry] group: comments, CRLF, spaces around =, a later key winning, later groups left', () => {
+    const k = parseEntry('# a comment\r\n\r\n[Desktop Entry]\r\nType = Application\nName=A\nName[zh_CN]=甲\nName=B\n# x\n[Desktop Action new]\nName=New\n');
+    assert.deepEqual([...k], [['Type', 'Application'], ['Name', 'B'], ['Name[zh_CN]', '甲']]);
+  });
+
+  it('refuses what is no desktop entry', () => {
+    assert.throws(() => parseEntry('Name=A\n'), /a key before any group/);
+    assert.throws(() => parseEntry('[KDE Desktop Entry]\nName=A\n'), /not \[Desktop Entry\]/);
+    assert.throws(() => parseEntry('[Desktop Entry]\nName A\n'), /not a key = value line/);
+    assert.throws(() => parseEntry('[Desktop Entry]\nN ame=A\n'), /not a key = value line/);
+    assert.throws(() => parseEntry('# nothing\n'), /no \[Desktop Entry\] group/);
+  });
+
+  it('undoes escapes; splits lists at the semicolons not escaped', () => {
+    assert.equal(unescape('a\\sb\\nc\\td\\re\\\\f\\x'), 'a b\nc\td\re\\f\\x');
+    assert.deepEqual(list('System;TerminalEmulator;'), ['System', 'TerminalEmulator']);
+    assert.deepEqual(list('a\\;b;c\\sd'), ['a;b', 'c d']);
+    assert.deepEqual(list(undefined), []);
+  });
+
+  it('looks localized keys up as the specification orders them', () => {
+    assert.deepEqual(locales('zh-CN'), ['zh_CN', 'zh']);
+    assert.deepEqual(locales('zh-Hans-CN'), ['zh_CN', 'zh']);
+    assert.deepEqual(locales('sr_RS.UTF-8@latin'), ['sr_RS@latin', 'sr_RS', 'sr@latin', 'sr']);
+    assert.deepEqual(locales('en'), ['en']);
+    assert.deepEqual(locales(''), []);
+    assert.deepEqual(locales('C'), []);
+    const k = parseEntry('[Desktop Entry]\nName=Files\nName[zh]=文件\nName[zh_TW]=檔案\nName[sr@latin]=Datoteke\n');
+    assert.equal(localized(k, 'Name', locales('zh-TW')), '檔案');
+    assert.equal(localized(k, 'Name', locales('zh-CN')), '文件');
+    assert.equal(localized(k, 'Name', locales('sr-RS@latin')), 'Datoteke');
+    assert.equal(localized(k, 'Name', locales('de')), 'Files');
+    assert.equal(localized(k, 'Comment', locales('de')), undefined);
+  });
+
+  it("splits Exec: double quotes with \\\" \\` \\$ \\\\ in them, the string's escapes first, nothing of a shell", () => {
+    assert.deepEqual(splitExec('foot'), ['foot']);
+    assert.deepEqual(splitExec('  vim   -p  %F '), ['vim', '-p', '%F']);
+    assert.deepEqual(splitExec('sh -c "echo \\\\"a b\\\\" \\\\$HOME \\\\`x\\\\`"'), ['sh', '-c', 'echo "a b" $HOME `x`']);
+    assert.deepEqual(splitExec('a "" b'), ['a', '', 'b']);
+    assert.deepEqual(splitExec('prog --x=$HOME *.txt ~ | >'), ['prog', '--x=$HOME', '*.txt', '~', '|', '>']);
+    assert.deepEqual(splitExec('a\\sb'), ['a', 'b']);
+    assert.throws(() => splitExec('sh -c "echo'), /does not end/);
+    assert.throws(() => splitExec('prog %x'), /unknown field code %x/);
+    assert.throws(() => splitExec('prog --files=%F'), /%F is not an argument of its own/);
+    assert.throws(() => splitExec('prog --icon=%i'), /%i is not an argument of its own/);
+    assert.throws(() => splitExec('   '), /Exec is empty/);
+  });
+
+  it('fills the field codes in', () => {
+    const fill = { files: [] as string[], uris: [] as string[], icon: 'foot', name: 'Foot', file: '/usr/share/applications/foot.desktop' };
+    assert.deepEqual(expandExec(['foot', '%f'], fill), ['foot']);
+    assert.deepEqual(expandExec(['foot', '%i', '%c', '%k', '100%%', '%d'], fill), ['foot', '--icon', 'foot', 'Foot', '/usr/share/applications/foot.desktop', '100%']);
+    assert.deepEqual(expandExec(['vim', '%f'], { ...fill, files: ['/tmp/a b.txt'] }), ['vim', '/tmp/a b.txt']);
+    assert.deepEqual(expandExec(['vim', '--file=%f'], { ...fill, uris: ['file:///tmp/a%20b.txt'] }), ['vim', '--file=/tmp/a b.txt']);
+    assert.deepEqual(expandExec(['vim', '%F'], { ...fill, files: ['/a', '/b'], uris: ['file:///c'] }), ['vim', '/a', '/b', '/c']);
+    assert.deepEqual(expandExec(['open', '%U'], { ...fill, files: ['/tmp/中 文'], uris: ['https://example.com/'] }), ['open', 'file:///tmp/%E4%B8%AD%20%E6%96%87', 'https://example.com/']);
+    assert.deepEqual(expandExec(['x', '%i'], { ...fill, icon: undefined }), ['x']);
+    assert.throws(() => expandExec(['foot'], { ...fill, files: ['/a'] }), errno(22));
+    assert.throws(() => expandExec(['vim', '%f'], { ...fill, files: ['/a', '/b'] }), /one file or URI at a time/);
+    assert.throws(() => expandExec(['vim', '%F'], { ...fill, uris: ['https://example.com/'] }), /opens files, not https/);
+  });
+});
+
+/** Files of a box of its own: paths to bytes, directories, symbolic links; watches as they are asked for. */
+class Files implements BoxFiles {
+  readonly nodes = new Map<string, Uint8Array | 'dir' | { link: string; mode?: number }>([['/', 'dir']]);
+  readonly modes = new Map<string, number>();
+  watches: { dirs: string[]; changed: () => void; on: boolean }[] = [];
+  reads = 0;
+
+  put(path: string, data: string | Uint8Array, mode = 0o644): void {
+    for (let p = path.slice(0, path.lastIndexOf('/')); p; p = p.slice(0, p.lastIndexOf('/'))) this.nodes.set(p, 'dir');
+    this.nodes.set(path, typeof data === 'string' ? enc.encode(data) : data);
+    this.modes.set(path, mode);
+  }
+
+  link(path: string, target: string): void {
+    this.put(path, '');
+    this.nodes.set(path, { link: target });
+  }
+
+  remove(path: string): void {
+    for (const p of [...this.nodes.keys()]) if (p === path || p.startsWith(`${path}/`)) this.nodes.delete(p);
+  }
+
+  private resolve(path: string): string {
+    const n = this.nodes.get(path);
+    return n && typeof n === 'object' && 'link' in n ? this.resolve(n.link) : path;
+  }
+
+  stat(path: string): { dir: boolean; mode: number; size: number } | null {
+    const p = this.resolve(path);
+    const n = this.nodes.get(p);
+    if (!n) return null;
+    return n === 'dir' ? { dir: true, mode: 0o755, size: 0 } : { dir: false, mode: this.modes.get(p) ?? 0o644, size: (n as Uint8Array).byteLength };
+  }
+
+  list(path: string): { name: string; dir: boolean }[] | null {
+    const p = this.resolve(path);
+    if (this.nodes.get(p) !== 'dir') return null;
+    const names = [...this.nodes.keys()].filter((k) => k !== p && k.startsWith(p === '/' ? '/' : `${p}/`) && !k.slice(p.length + 1).includes('/'));
+    return names.map((k) => ({ name: k.slice(p.length + 1), dir: this.stat(k)?.dir === true }));
+  }
+
+  async read(path: string, max: number): Promise<Uint8Array | null> {
+    this.reads++;
+    const st = this.stat(path);
+    return st && !st.dir && st.size <= max ? (this.nodes.get(this.resolve(path)) as Uint8Array) : null;
+  }
+
+  async copyDir(from: string, path: string): Promise<void> {
+    this.nodes.set(path, 'dir');
+    for (const { name } of this.list(from)!) this.nodes.set(`${path}/${name}`, this.nodes.get(`${from}/${name}`)!);
+  }
+
+  watch(dirs: string[], changed: () => void): () => void {
+    const w = { dirs, changed, on: true };
+    this.watches.push(w);
+    return () => (w.on = false);
+  }
+
+  /** A change in the box: every live watch hears of it, as the kernel's would. */
+  change(): void {
+    for (const w of this.watches) if (w.on) w.changed();
+  }
+}
+
+interface Started {
+  path: string;
+  argv: string[];
+  env: Record<string, string>;
+  cwd: string;
+  pid: number;
+  exit(status: number, stderr?: string): void;
+}
+
+function registry(files: Files): { apps: Apps; started: Started[]; told: string[]; launches: number[]; failed: LaunchFailure[]; changed: () => number } {
+  const started: Started[] = [];
+  const told: string[] = [];
+  const failed: LaunchFailure[] = [];
+  const launches: number[] = [];
+  let changes = 0;
+  let pid = 100;
+  const events: AppsEvents = { changed: () => changes++, launches: () => launches.push(apps.launching().length), failed: (f) => failed.push(f), log: (m) => told.push(m) };
+  const apps: Apps = new Apps(
+    files,
+    async (path, argv, env, cwd) => {
+      let exit!: (r: { status: number; stderr: string }) => void;
+      const exited = new Promise<{ status: number; stderr: string }>((r) => (exit = r));
+      const s = { path, argv, env, cwd, pid: ++pid, exit: (status: number, stderr = '') => exit({ status, stderr }) };
+      started.push(s);
+      return { pid: s.pid, exited };
+    },
+    () => ({ XDG_RUNTIME_DIR: '/run/user/0', WAYLAND_DISPLAY: 'wayland-0' }),
+    events,
+  );
+  return { apps, started, told, launches, failed, changed: () => changes };
+}
+
+const entry = (keys: Record<string, string>): string => `[Desktop Entry]\n${Object.entries({ Type: 'Application', ...keys }).map(([k, v]) => `${k}=${v}`).join('\n')}\n`;
+const pause = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+describe('the registry', () => {
+  it('lists the applications directories by desktop file ID, the first in precedence winning, and the desktop', async () => {
+    const f = new Files();
+    f.put('/usr/share/applications/foot.desktop', entry({ Name: 'Foot', Exec: 'foot', Icon: 'foot', Categories: 'System;TerminalEmulator;', StartupWMClass: 'footwm' }));
+    f.put('/root/.local/share/applications/foot.desktop', entry({ Name: 'My foot', 'Name[zh_CN]': '我的脚', Exec: 'foot -e top', Path: '/tmp', Terminal: 'false' }));
+    f.put('/usr/local/share/applications/kde/org.example.Viewer.desktop', entry({ Name: 'Viewer', Exec: 'viewer %U', MimeType: 'image/png;image/jpeg;', Comment: 'Views\\simages' }));
+    f.put('/usr/share/applications/site.desktop', entry({ Type: 'Link', Name: 'Site', URL: 'https://example.com/' }));
+    f.put('/usr/share/applications/menu.directory', 'x');
+    f.put('/root/Desktop/notes.desktop', entry({ Name: 'Notes', Exec: 'vim', Terminal: 'true', NoDisplay: 'true' }));
+    f.put('/root/Desktop/readme.txt', 'not an entry');
+    const { apps } = registry(f);
+    const list = await apps.list({ lang: 'zh_CN.UTF-8' });
+    assert.deepEqual(list.map((a) => a.id), ['foot.desktop', 'kde-org.example.Viewer.desktop', 'site.desktop', '/root/Desktop/notes.desktop']);
+    assert.deepEqual(list[0], { id: 'foot.desktop', type: 'Application', name: '我的脚', exec: 'foot -e top', path: '/tmp', categories: [], mimeTypes: [], file: '/root/.local/share/applications/foot.desktop' });
+    assert.deepEqual(list[1], { id: 'kde-org.example.Viewer.desktop', type: 'Application', name: 'Viewer', comment: 'Views images', exec: 'viewer %U', categories: [], mimeTypes: ['image/png', 'image/jpeg'], file: '/usr/local/share/applications/kde/org.example.Viewer.desktop' });
+    assert.deepEqual(list[2], { id: 'site.desktop', type: 'Link', name: 'Site', url: 'https://example.com/', categories: [], mimeTypes: [], file: '/usr/share/applications/site.desktop' });
+    assert.deepEqual(list[3], { id: '/root/Desktop/notes.desktop', type: 'Application', name: 'Notes', exec: 'vim', terminal: true, categories: [], mimeTypes: [], noDisplay: true, desktop: true, file: '/root/Desktop/notes.desktop' });
+  });
+
+  it('takes Hidden as deleted (hiding the ID), drops what TryExec finds missing, keeps NoDisplay and OnlyShowIn out of menus', async () => {
+    const f = new Files();
+    f.put('/usr/bin/there', 'x', 0o755);
+    f.put('/usr/bin/plain', 'x', 0o644);
+    f.put('/usr/share/applications/gone.desktop', entry({ Name: 'Gone', Exec: 'there' }));
+    f.put('/root/.local/share/applications/gone.desktop', entry({ Name: 'Gone', Exec: 'there', Hidden: 'true' }));
+    f.put('/usr/share/applications/a.desktop', entry({ Name: 'A', Exec: 'there', TryExec: 'there' }));
+    f.put('/usr/share/applications/b.desktop', entry({ Name: 'B', Exec: 'x', TryExec: 'missing' }));
+    f.put('/usr/share/applications/c.desktop', entry({ Name: 'C', Exec: 'x', TryExec: '/usr/bin/plain' }));
+    f.put('/usr/share/applications/d.desktop', entry({ Name: 'D', Exec: 'x', TryExec: '/usr/bin/there', OnlyShowIn: 'GNOME;KDE;' }));
+    f.put('/usr/share/applications/e.desktop', entry({ Name: 'E', Exec: 'x', OnlyShowIn: 'h5box;' }));
+    f.put('/usr/share/applications/f.desktop', entry({ Name: 'F', Exec: 'x', NotShowIn: 'h5box;' }));
+    f.put('/usr/share/applications/g.desktop', entry({ Name: 'G', Exec: 'x', NoDisplay: 'true', SingleMainWindow: 'true' }));
+    const list = await registry(f).apps.list();
+    assert.deepEqual(list.map((a) => [a.id, a.noDisplay ?? false, a.singleMainWindow ?? false]), [
+      ['a.desktop', false, false],
+      ['d.desktop', true, false],
+      ['e.desktop', false, false],
+      ['f.desktop', true, false],
+      ['g.desktop', true, true],
+    ]);
+  });
+
+  it('leaves out what is no application it can start, saying why once', async () => {
+    const f = new Files();
+    f.put('/usr/share/applications/1.desktop', '[Desktop Entry]\nName=No type\nExec=x\n');
+    f.put('/usr/share/applications/2.desktop', entry({ Exec: 'x' }));
+    f.put('/usr/share/applications/3.desktop', entry({ Name: 'D-Bus', DBusActivatable: 'true' }));
+    f.put('/usr/share/applications/4.desktop', entry({ Name: 'Quote', Exec: 'sh -c "x' }));
+    f.put('/usr/share/applications/5.desktop', entry({ Type: 'Link', Name: 'No URL' }));
+    f.put('/usr/share/applications/6.desktop', '[Desktop Action x]\nName=y\n');
+    f.put('/usr/share/applications/7.desktop', entry({ Type: 'Directory', Name: 'Menu' }));
+    f.put('/usr/share/applications/8.desktop', entry({ Name: 'Big', Exec: 'x', Comment: 'x'.repeat(MAX_ENTRY) }));
+    const { apps, told } = registry(f);
+    assert.deepEqual(await apps.list(), []);
+    await apps.list();
+    assert.deepEqual(told, [
+      'display: /usr/share/applications/1.desktop is left out: its Type is missing',
+      'display: /usr/share/applications/2.desktop is left out: it has no Name',
+      'display: /usr/share/applications/3.desktop is left out: it has no Exec (D-Bus activation is not supported)',
+      'display: /usr/share/applications/4.desktop is left out: Exec has a quote that does not end',
+      'display: /usr/share/applications/5.desktop is left out: a Link with no URL',
+      'display: /usr/share/applications/6.desktop is no desktop entry: the first group is [Desktop Action x], not [Desktop Entry]',
+      `display: /usr/share/applications/8.desktop is left out: more than ${MAX_ENTRY} bytes`,
+    ]);
+  });
+
+  it(`reads at most ${MAX_ENTRIES} entries and three directories down; names and comments are cut at 256 characters`, async () => {
+    const f = new Files();
+    for (let i = 0; i < MAX_ENTRIES + 3; i++) f.put(`/usr/share/applications/a${String(i).padStart(4, '0')}.desktop`, entry({ Name: `A${i}`, Exec: 'x' }));
+    f.put('/usr/local/share/applications/a/b/c/d.desktop', entry({ Name: 'Three down', Exec: 'x' }));
+    f.put('/usr/local/share/applications/a/b/c/d/e.desktop', entry({ Name: 'Four down', Exec: 'x' }));
+    f.put('/root/.local/share/applications/long.desktop', entry({ Name: 'n'.repeat(300), Exec: 'x' }));
+    const { apps, told } = registry(f);
+    const list = await apps.list();
+    assert.equal(list.length, MAX_ENTRIES);
+    assert.equal(list[0].name.length, 256);
+    assert.ok(list.some((a) => a.id === 'a-b-c-d.desktop'));
+    assert.ok(!list.some((a) => a.id === 'a-b-c-d-e.desktop'));
+    assert.equal(told.filter((t) => t.includes(`more than ${MAX_ENTRIES} desktop entries`)).length, 1);
+  });
+
+  it("gives a new home the image's desktop (/etc/skel/Desktop), and never again once it has one", async () => {
+    const f = new Files();
+    f.put('/usr/share/applications/foot.desktop', entry({ Name: 'Foot', Exec: 'foot' }));
+    f.link(`${SKEL}/foot.desktop`, '/usr/share/applications/foot.desktop');
+    f.put('/etc/skel/Desktop/web.desktop', entry({ Type: 'Link', Name: 'Web', URL: 'https://example.com/' }));
+    const { apps } = registry(f);
+    // No home: nothing to give.
+    assert.deepEqual((await apps.list()).map((a) => a.id), ['foot.desktop']);
+    f.nodes.set('/root', 'dir');
+    assert.deepEqual((await apps.list()).filter((a) => a.desktop).map((a) => a.id), [`${DESKTOP}/foot.desktop`, `${DESKTOP}/web.desktop`]);
+    assert.deepEqual(f.nodes.get(`${DESKTOP}/foot.desktop`), { link: '/usr/share/applications/foot.desktop' });
+    // The user deletes one: it stays deleted.
+    f.remove(`${DESKTOP}/web.desktop`);
+    assert.deepEqual((await apps.list()).filter((a) => a.desktop).map((a) => a.id), [`${DESKTOP}/foot.desktop`]);
+    // A link whose target went: no launcher.
+    f.remove('/usr/share/applications/foot.desktop');
+    assert.deepEqual(await apps.list(), []);
+  });
+
+  it('finds icons as the hicolor theme has them: the size, else SVG, else the nearest PNG; pixmaps; paths; an id', async () => {
+    const f = new Files();
+    const png = (w: number): Uint8Array => {
+      const b = new Uint8Array(33);
+      b.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]);
+      new DataView(b.buffer).setUint32(16, w);
+      return b;
+    };
+    for (const n of [16, 48, 128]) f.put(`/usr/share/icons/hicolor/${n}x${n}/apps/term.png`, png(n));
+    f.put('/usr/share/icons/hicolor/scalable/apps/term.svg', '<svg xmlns="http://www.w3.org/2000/svg"/>');
+    f.put('/usr/share/icons/hicolor/32x32/apps/onlypng.png', png(32));
+    f.put('/usr/share/icons/hicolor/64x64/apps/onlypng.png', png(64));
+    f.put('/usr/share/icons/hicolor/24x24@2/apps/hidpi.png', png(48));
+    f.put('/root/.local/share/icons/hicolor/48x48/apps/term.png', png(49));
+    f.put('/usr/share/pixmaps/old.png', png(40));
+    f.put('/opt/x/logo.svg', '<?xml version="1.0"?>\n<svg width="1"/>');
+    f.put('/opt/x/fake.png', 'GIF89a…');
+    f.put('/opt/x/big.png', new Uint8Array(MAX_ICON + 1));
+    f.put('/usr/share/applications/term.desktop', entry({ Name: 'Term', Exec: 'x', Icon: 'term.png' }));
+    f.put('/usr/share/applications/none.desktop', entry({ Name: 'None', Exec: 'x' }));
+    const { apps, told } = registry(f);
+    const width = async (name: string, size?: number): Promise<number | null | undefined> => (await apps.icon(name, size === undefined ? {} : { size }))?.width;
+    // ~/.local/share/icons comes first.
+    assert.equal(await width('term'), 49);
+    assert.equal(await width('term', 16), 16);
+    assert.equal(await width('term', 100), null);
+    assert.equal((await apps.icon('term', { size: 100 }))?.type, 'image/svg+xml');
+    assert.equal(await width('onlypng', 48), 64);
+    assert.equal(await width('onlypng', 40), 32);
+    assert.equal(await width('hidpi', 48), 48);
+    assert.equal(await width('old'), 40);
+    assert.equal(await width('term.desktop', 128), 128);
+    assert.equal(await apps.icon('none.desktop'), null);
+    assert.equal(await apps.icon('nothing.desktop'), null);
+    assert.equal((await apps.icon('/opt/x/logo.svg'))?.type, 'image/svg+xml');
+    assert.equal(await apps.icon('/opt/x/fake.png'), null);
+    assert.equal(await apps.icon('/opt/x/big.png'), null);
+    assert.equal(await apps.icon('../x'), null);
+    assert.equal(await apps.icon('missing'), null);
+    assert.ok(told.includes(`display: the icon /opt/x/big.png is not shown: more than ${MAX_ICON} bytes`));
+    await assert.rejects(apps.icon('term', { size: 0 }), errno(22));
+    await assert.rejects(apps.icon('term', { size: 1.5 }), errno(22));
+    await assert.rejects(apps.icon(''), errno(22));
+  });
+
+  it('launches: Exec without a shell, found on PATH, in its Path or home, with the environment; in foot for Terminal=true', async () => {
+    const f = new Files();
+    f.nodes.set('/root', 'dir');
+    f.put('/usr/bin/foot', 'x', 0o755);
+    f.put('/usr/local/bin/viewer', 'x', 0o755);
+    f.put('/tmp/x', 'x');
+    f.put('/usr/share/applications/foot.desktop', entry({ Name: 'Foot', Exec: 'foot' }));
+    f.put('/usr/share/applications/viewer.desktop', entry({ Name: 'Viewer', Exec: 'viewer --title "%c" %F', Path: '/tmp' }));
+    f.put('/usr/share/applications/top.desktop', entry({ Name: 'Top', Exec: 'viewer top', Terminal: 'true' }));
+    f.put('/usr/share/applications/nope.desktop', entry({ Name: 'Nope', Exec: 'nope' }));
+    f.put('/usr/share/applications/nodir.desktop', entry({ Name: 'No dir', Exec: 'foot', Path: '/nowhere' }));
+    f.put('/usr/share/applications/site.desktop', entry({ Type: 'Link', Name: 'Site', URL: 'https://example.com/' }));
+    const { apps, started } = registry(f);
+    assert.equal(await apps.launch('foot.desktop', { env: { LANG: 'zh_CN.UTF-8', X: '1' } }), 101);
+    assert.deepEqual(started[0], { ...started[0], path: '/usr/bin/foot', argv: ['foot'], cwd: '/root' });
+    assert.deepEqual(started[0].env, { PATH: '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin', HOME: '/root', USER: 'root', LANG: 'zh_CN.UTF-8', XDG_RUNTIME_DIR: '/run/user/0', WAYLAND_DISPLAY: 'wayland-0', X: '1' });
+    await apps.launch('viewer.desktop', { files: ['/tmp/a b'], uris: ['file:///tmp/c'] });
+    assert.deepEqual([started[1].path, started[1].argv, started[1].cwd], ['/usr/local/bin/viewer', ['viewer', '--title', 'Viewer', '/tmp/a b', '/tmp/c'], '/tmp']);
+    await apps.launch('top.desktop');
+    assert.deepEqual([started[2].path, started[2].argv], ['/usr/bin/foot', ['foot', '--', 'viewer', 'top']]);
+    await assert.rejects(apps.launch('nope.desktop'), /the box has no program nope/);
+    await assert.rejects(apps.launch('nodir.desktop'), /no directory \/nowhere/);
+    await assert.rejects(apps.launch('missing.desktop'), errno(2));
+    await assert.rejects(apps.launch('site.desktop'), errno(95));
+    await assert.rejects(apps.launch('foot.desktop', { files: ['/tmp/x'] }), /opens no files/);
+    await assert.rejects(apps.launch('foot.desktop', { files: ['relative'] }), errno(22));
+    await assert.rejects(apps.launch('foot.desktop', { env: { A: 1 as unknown as string } }), errno(22));
+    f.remove('/usr/bin/foot');
+    await assert.rejects(apps.launch('top.desktop'), /runs in a terminal \(Terminal=true\), and the box has no foot/);
+  });
+
+  it('a launch waits for its first window, by pid or app_id; one that quits first is a failure; windows know their application', async () => {
+    const f = new Files();
+    f.nodes.set('/root', 'dir');
+    f.put('/usr/bin/foot', 'x', 0o755);
+    f.put('/usr/share/applications/foot.desktop', entry({ Name: 'Foot', Exec: 'foot' }));
+    f.put('/usr/share/applications/org.example.Two.desktop', entry({ Name: 'Two', Exec: 'foot', StartupWMClass: 'two-wm' }));
+    const { apps, started, launches, failed } = registry(f);
+    const a = await apps.launch('foot.desktop');
+    const b = await apps.launch('foot.desktop');
+    const c = await apps.launch('org.example.Two.desktop');
+    assert.deepEqual(apps.launching(), [{ pid: a, app: 'foot.desktop' }, { pid: b, app: 'foot.desktop' }, { pid: c, app: 'org.example.Two.desktop' }]);
+    assert.equal(apps.appOf(a, 'whatever'), 'foot.desktop');
+    assert.equal(apps.appOf(999, 'foot'), 'foot.desktop');
+    assert.equal(apps.appOf(999, 'FOOT'), 'foot.desktop');
+    assert.equal(apps.appOf(999, 'two-wm'), 'org.example.Two.desktop');
+    assert.equal(apps.appOf(999, 'org.example.Two'), 'org.example.Two.desktop');
+    assert.equal(apps.appOf(999, 'other'), undefined);
+    apps.mapped(b, 'foot');
+    // Another process's window of the application (a launcher that forks) ends the oldest launch of it.
+    apps.mapped(555, 'two-wm');
+    assert.deepEqual(apps.launching(), [{ pid: a, app: 'foot.desktop' }]);
+    started[0].exit(1 << 8, 'foot: warn: x\nfoot: error: no wayland\n\n');
+    started[1].exit(0);
+    await pause(0);
+    assert.deepEqual(failed, [{ app: 'foot.desktop', pid: a, code: 1, signal: null, stderr: 'foot: error: no wayland' }]);
+    assert.deepEqual(apps.launching(), []);
+    assert.deepEqual(launches, [1, 2, 3, 2, 1, 0]);
+    assert.equal(apps.appOf(a, ''), undefined);
+    assert.ok(LAUNCH_MS >= 10_000);
+  });
+
+  it('while watched, reads again once changes settle and says so once, only when something changed', async () => {
+    const f = new Files();
+    f.put('/usr/share/applications/a.desktop', entry({ Name: 'A', Exec: 'x' }));
+    const { apps, changed } = registry(f);
+    apps.watch('embedder', true);
+    await pause(20);
+    assert.equal(f.watches.length, 1);
+    assert.ok(f.watches[0].dirs.includes('/usr/share/applications') && f.watches[0].dirs.includes('/root/.local/share/applications') && f.watches[0].dirs.includes(DESKTOP));
+    const reads = f.reads;
+    // Listed from what was read while watched.
+    await apps.list();
+    assert.equal(f.reads, reads);
+    f.put('/usr/share/applications/b.desktop', entry({ Name: 'B', Exec: 'x' }));
+    f.change();
+    f.change();
+    f.change();
+    await pause(250);
+    assert.equal(changed(), 1);
+    assert.deepEqual((await apps.list()).map((a) => a.id), ['a.desktop', 'b.desktop']);
+    // Watched again: the new read's directories.
+    assert.equal(f.watches.filter((w) => w.on).length, 1);
+    f.change();
+    await pause(250);
+    assert.equal(changed(), 1);
+    apps.watch('embedder', false);
+    assert.equal(f.watches.filter((w) => w.on).length, 0);
+    f.put('/usr/share/applications/c.desktop', entry({ Name: 'C', Exec: 'x' }));
+    f.change();
+    await pause(250);
+    assert.equal(changed(), 1);
+    // Unwatched, a list reads anew.
+    assert.equal((await apps.list()).length, 3);
+  });
+});

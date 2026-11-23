@@ -25,6 +25,7 @@
 // a page, but no window of their own. One that grabs (xdg_popup.grab) has the keyboard while its window stays
 // activated; a press anywhere but on its client's surfaces dismisses the grabbing popups, and goes to no one.
 
+import { type AppIcon, type AppInfo, Apps, type AppsOptions, type IconOptions, type LaunchOptions } from './apps.ts';
 import { Client, type ClientHost, type Resource } from './client.ts';
 import { Clipboard, type HostData, hostData, MAX_DATA, textData } from './clipboard.ts';
 import { DECIDE_MS, type DropData, dropData, Drags } from './dnd.ts';
@@ -35,7 +36,7 @@ import { encodePng } from './png.ts';
 import { convert } from './pixels.ts';
 import { ADJUST_BITS, complete, MAX_ANCHOR, newRules, place as placePopup, type Rect, type Rules } from './positioner.ts';
 import { CURSOR_SHAPES, ERR, GLOBALS } from './protocol.ts';
-import { ARGB8888, BOTTOM, framePart, LEFT, RIGHT, SCALE_STEPS, scaleOf, span, TITLE, toPixels, TOP, XRGB8888, type FromPage, type FromPainter, type ScreenCursor, type ScreenField, type ScreenFrame, type ScreenInit, type ScreenWindow, type ShellMetrics, type ToPainter } from './screen.ts';
+import { ARGB8888, BOTTOM, framePart, LEFT, RIGHT, SCALE_STEPS, scaleOf, span, TITLE, toPixels, TOP, XRGB8888, type FromPage, type FromPainter, type ScreenCursor, type ScreenField, type ScreenFrame, type ScreenInit, type ScreenWindow, type ShellMetrics, type ToPage, type ToPainter } from './screen.ts';
 import { MAX_PIECE, TextInputs, utf8Length } from './textinput.ts';
 import { INTERFACES } from './wire.ts';
 
@@ -155,6 +156,7 @@ export class DisplayError extends Error {
 const ENOENT = 2;
 const EBUSY = 16;
 const EINVAL = 22;
+const EOPNOTSUPP = 95;
 
 const RUNTIME_DIR = '/run/user/0';
 const SOCKET = 'wayland-0';
@@ -539,6 +541,8 @@ interface Screen {
   fullscreenWanted: boolean;
   /** The text field the page was last told of (ToPage field), as JSON: 'null' for none. */
   field: string;
+  /** The page shows a desktop (ScreenInit.desktop): it hears of the applications and the launches. */
+  desktop: boolean;
 }
 
 /** A move or resize the display makes of a window as the pointer goes, until the buttons are up: by its frame, or as its client asked. */
@@ -667,6 +671,9 @@ export class Display implements ClientHost {
   private readonly drags: Drags;
   private dropping: Promise<void> = Promise.resolve();
   private hostDrop = false;
+  /** The box's applications (apps.ts), from the first call that needs them; who hears they changed (watchApps). */
+  private appRegistry: Apps | null = null;
+  private appsWatcher: (() => void) | null = null;
 
   constructor(host: DisplayHost, options: DisplayOptions = {}, log: (message: string) => void = () => {}) {
     this.host = host;
@@ -1873,6 +1880,7 @@ export class Display implements ClientHost {
     const w: Window = { id: this.nextWindow++, top: t, x: step + (f?.border ?? 0), y: step + (f ? f.title + f.border : 0), popups: [] };
     t.window = w;
     this.windows.push(w);
+    this.appRegistry?.mapped(t.res.client.pid, t.appId);
     const s = t.xdg.surface;
     for (const out of this.seats.get(s.client)?.outputs ?? []) s.res.post('enter', out.id);
     this.setFocus(w);
@@ -2276,7 +2284,8 @@ export class Display implements ClientHost {
     if (this.screen) throw new DisplayError(EBUSY, 'the display is attached to a page already');
     const { width, height, scale } = settings({ width: init.width, height: init.height, scale: init.scale });
     const shell = init.shell ? { title: metric(init.shell.title), border: metric(init.shell.border), panel: metric(init.shell.panel) } : null;
-    const screen: Screen = { page: init.page, painter: init.painter, visible: init.visible, ticking: false, layout: '', drawing: new Map(), cursor: 'default', copies: false, shell, clipboard: init.clipboard === true, lockWanted: false, fullscreenWanted: false, field: 'null' };
+    const screen: Screen = { page: init.page, painter: init.painter, visible: init.visible, ticking: false, layout: '', drawing: new Map(), cursor: 'default', copies: false, shell, clipboard: init.clipboard === true, lockWanted: false, fullscreenWanted: false, field: 'null', desktop: init.desktop === true };
+    if (screen.desktop) this.apps_().watch('page', true);
     this.screen = screen;
     // A lock on a page waits for the browser's.
     this.pageLock = false;
@@ -2288,6 +2297,7 @@ export class Display implements ClientHost {
     for (const w of this.windows) for (const p of this.layers(w)) this.paint(p.s);
     this.sendCursor();
     this.reschedule();
+    if (screen.desktop) screen.page.postMessage({ type: 'launches', launches: this.appRegistry!.launching() });
     return this.info();
   }
 
@@ -2304,6 +2314,7 @@ export class Display implements ClientHost {
     }
     screen.page.close();
     screen.painter.close();
+    if (screen.desktop) this.appRegistry!.watch('page', false);
     this.pageLock = false;
     // A drag of the page's that was going on is over.
     if (!this.hostDrop) this.drags.leave();
@@ -2579,8 +2590,60 @@ export class Display implements ClientHost {
         decorated: this.decorated(t),
         resizable: this.resizable(t),
         ...(this.inhibitors.size > 0 && !t.minimized && this.layers(w).some((p) => this.inhibitors.has(p.s)) && { inhibitsIdle: true as const }),
+        ...this.appOf(t),
       };
     });
+  }
+
+  /** The application of a window's toplevel, where the registry knows it (it is read only once asked for). */
+  private appOf(t: Toplevel): { app?: string } {
+    const app = this.appRegistry?.appOf(t.res.client.pid, t.appId);
+    return app ? { app } : {};
+  }
+
+  // --- applications (apps.ts, docs/desktop.md) ---------------------------------------
+
+  /** The registry of the box's applications, made when first needed: its changes go to the watcher and the page. */
+  private apps_(): Apps {
+    if (this.appRegistry) return this.appRegistry;
+    const { boxFiles: files, spawn } = this.host;
+    if (!files || !spawn) throw new DisplayError(EOPNOTSUPP, 'this display has no box to find applications in');
+    const toPage = (m: ToPage): void => {
+      if (this.screen?.desktop) this.screen.page.postMessage(m);
+    };
+    const r: Apps = new Apps(files, spawn.bind(this.host), () => this.info().env, {
+      changed: () => {
+        this.appsWatcher?.();
+        toPage({ type: 'apps' });
+        // The windows' applications may be others now.
+        this.refresh();
+      },
+      launches: () => toPage({ type: 'launches', launches: r.launching() }),
+      failed: (f) => {
+        this.log_(`display: ${f.app} (process ${f.pid}) quit before it showed a window: ${f.signal ? `signal ${f.signal}` : `exit code ${f.code}`}${f.stderr ? `: ${f.stderr}` : ''}`);
+        toPage({ type: 'failed', ...f });
+      },
+      log: this.log_,
+    });
+    return (this.appRegistry = r);
+  }
+
+  apps(options: AppsOptions = {}): Promise<AppInfo[]> {
+    return this.apps_().list(options);
+  }
+
+  icon(name: string, options: IconOptions = {}): Promise<AppIcon | null> {
+    return this.apps_().icon(name, options);
+  }
+
+  launch(id: string, options: LaunchOptions = {}): Promise<number> {
+    return this.apps_().launch(id, options);
+  }
+
+  /** Calls `listener` when the applications change (settled, once for changes close together); null: no one. */
+  watchApps(listener: (() => void) | null): void {
+    this.appsWatcher = listener;
+    this.apps_().watch('embedder', listener !== null);
   }
 
   /** Changes a window as the shell would (WindowChange): ENOENT for no such window, EINVAL for a change that is none. */

@@ -4,12 +4,13 @@
 // the clients keep them (their shared mappings, mm.ts), memfd files of its own (fs/memfd.ts), and pipes, through
 // which it reads the clipboard of a client and gives a client the host's (pipe.ts).
 
-import type { ClientConnection, Display, DisplayHost, FileHandle, GpuLink, ScreenInit, WindowInfo } from '../display/index.ts';
+import type { BoxFiles, ClientConnection, Display, DisplayHost, FileHandle, GpuLink, ScreenInit, WindowInfo } from '../display/index.ts';
 import * as A from '../shared/abi.ts';
 import { E, KError } from '../shared/errno.ts';
 import type { File } from './fs/file.ts';
 import { addSeals, createMemfd } from './fs/memfd.ts';
 import type { Gpu } from './gpu.ts';
+import { InotifyGroup } from './inotify.ts';
 import type { Kernel } from './kernel.ts';
 import { Mm } from './mm.ts';
 import { HostUnixListener } from './net/unix-host.ts';
@@ -22,16 +23,111 @@ export interface DropStorage {
   unmount(path: string): Promise<void>;
 }
 
+/** The box's files as root has them, for the display's applications (display/apps.ts); any failure is "none". */
+class KernelFiles implements BoxFiles {
+  private readonly k: Kernel;
+  constructor(k: Kernel) {
+    this.k = k;
+  }
+
+  stat(path: string): { dir: boolean; mode: number; size: number } | null {
+    try {
+      const st = this.k.vfs.stat(this.k.hostCtx, this.k.vfs.root, path, 0, null);
+      return { dir: (st.mode & A.S_IFMT) === A.S_IFDIR, mode: st.mode & 0o7777, size: st.size };
+    } catch {
+      return null;
+    }
+  }
+
+  list(path: string): { name: string; dir: boolean }[] | null {
+    try {
+      const inode = this.k.vfs.resolveInode(this.k.hostCtx, this.k.vfs.root, path, true, null);
+      if (!inode.isDir) return null;
+      const names = inode.readdir(null).map((e) => e.name).filter((n) => n !== '.' && n !== '..');
+      return names.map((name) => ({ name, dir: this.stat(`${path}/${name}`)?.dir === true }));
+    } catch {
+      return null;
+    }
+  }
+
+  async read(path: string, max: number): Promise<Uint8Array | null> {
+    const st = this.stat(path);
+    if (!st || st.dir || st.size > max) return null;
+    try {
+      const data = await this.k.readFile(path);
+      return data.byteLength > max ? null : data;
+    } catch {
+      return null;
+    }
+  }
+
+  async copyDir(from: string, path: string): Promise<void> {
+    const vfs = this.k.vfs;
+    vfs.mkdir(this.k.hostCtx, this.k.hostCred, vfs.root, path, 0o755, null);
+    for (const e of vfs.resolveInode(this.k.hostCtx, vfs.root, from, true, null).readdir(null)) {
+      const name = e.name;
+      if (name === '.' || name === '..') continue;
+      if (e.inode.isSymlink) this.k.symlink(vfs.readlink(this.k.hostCtx, vfs.root, `${from}/${name}`, null), `${path}/${name}`);
+      else if (!e.inode.isDir) this.k.writeFile(`${path}/${name}`, await this.k.readFile(`${from}/${name}`), e.inode.mode & 0o777);
+    }
+  }
+
+  watch(dirs: string[], changed: () => void): () => void {
+    const vfs = this.k.vfs;
+    const group = new InotifyGroup();
+    const names = A.IN_CREATE | A.IN_DELETE | A.IN_MOVED_FROM | A.IN_MOVED_TO | A.IN_DELETE_SELF | A.IN_MOVE_SELF;
+    for (const dir of dirs) {
+      // The directory itself, or the nearest one above it that there is (it may be made).
+      for (let p = dir; p; p = p.slice(0, p.lastIndexOf('/'))) {
+        try {
+          const inode = vfs.resolveInode(this.k.hostCtx, vfs.root, p, true, null);
+          if (inode.isDir) group.addWatch(inode, p === dir ? names | A.IN_CLOSE_WRITE | A.IN_ATTRIB : names);
+          break;
+        } catch {
+          // Not there: the one above.
+        }
+      }
+    }
+    let stopped = false;
+    const tell = (): void => {
+      if (stopped) return;
+      if (group.pending) group.read(group.pendingBytes);
+      changed();
+    };
+    group.readWait.add({ wake: tell });
+    const mounts = vfs.mountsChanged;
+    vfs.mountsChanged = () => {
+      mounts?.();
+      tell();
+    };
+    return () => {
+      stopped = true;
+      group.close();
+      if (vfs.mountsChanged !== mounts) vfs.mountsChanged = mounts;
+    };
+  }
+}
+
 class KernelDisplayHost implements DisplayHost {
   private readonly k: Kernel;
   private readonly storage: DropStorage;
   private listener: HostUnixListener | null = null;
-  private readonly files = new Map<FileHandle, File>();
+  private readonly handles = new Map<FileHandle, File>();
   private next = 1;
+  readonly boxFiles: BoxFiles;
 
   constructor(k: Kernel, storage: DropStorage) {
     this.k = k;
     this.storage = storage;
+    this.boxFiles = new KernelFiles(k);
+  }
+
+  async spawn(path: string, argv: string[], env: Record<string, string>, cwd: string): Promise<{ pid: number; exited: Promise<{ status: number; stderr: string }> }> {
+    let stderr = '';
+    const decoder = new TextDecoder();
+    // The end of what it says on stderr: why it quit, if it does.
+    const proc = await this.k.spawn({ path, argv, env, cwd, stderr: (d) => (stderr = (stderr + decoder.decode(d, { stream: true })).slice(-1024)) });
+    return { pid: proc.pid, exited: this.k.waitExit(proc).then((status) => ({ status, stderr })) };
   }
 
   async mountFiles(path: string, files: { path: string; blob: Blob | null }[]): Promise<void> {
@@ -55,12 +151,12 @@ class KernelDisplayHost implements DisplayHost {
 
   private handle(file: File): FileHandle {
     const h = this.next++;
-    this.files.set(h, file);
+    this.handles.set(h, file);
     return h;
   }
 
   private file(h: FileHandle): File {
-    const f = this.files.get(h);
+    const f = this.handles.get(h);
     if (!f) throw new KError(E.BADF, `no file ${h}`);
     return f;
   }
@@ -151,8 +247,8 @@ class KernelDisplayHost implements DisplayHost {
   }
 
   release(h: FileHandle): void {
-    this.files.get(h)?.unref();
-    this.files.delete(h);
+    this.handles.get(h)?.unref();
+    this.handles.delete(h);
   }
 }
 
@@ -177,10 +273,10 @@ function kernelError(err: unknown): unknown {
 }
 
 /**
- * KernelService.display(): `op` is enable, windows, screenshot, input, close, update, watch, attach or detach
- * (H5Box.display); `tell` sends the windows while the embedder watches them; `storage` takes dropped files in.
+ * KernelService.display(): `op` is one of H5Box.display's calls, or watch, watchApps; `tell` sends the windows, and
+ * word that the applications changed, while the embedder watches them; `storage` takes dropped files in.
  */
-export async function displayCall(k: Kernel, op: string, args: unknown[], tell: (windows: WindowInfo[]) => void, storage: DropStorage): Promise<unknown> {
+export async function displayCall(k: Kernel, op: string, args: unknown[], tell: (event: { type: 'windows'; windows: WindowInfo[] } | { type: 'apps' }) => void, storage: DropStorage): Promise<unknown> {
   try {
     let display = displays.get(k);
     if (op === 'enable') {
@@ -219,8 +315,17 @@ export async function displayCall(k: Kernel, op: string, args: unknown[], tell: 
         d.update(args[0] as number, args[1] as never);
         return undefined;
       case 'watch':
-        d.watch(args[0] ? tell : null);
+        d.watch(args[0] ? (windows) => tell({ type: 'windows', windows }) : null);
         return d.windowList();
+      case 'apps':
+        return await d.apps(args[0] as never);
+      case 'icon':
+        return await d.icon(args[0] as string, args[1] as never);
+      case 'launch':
+        return await d.launch(args[0] as string, args[1] as never);
+      case 'watchApps':
+        d.watchApps(args[0] ? () => tell({ type: 'apps' }) : null);
+        return undefined;
       case 'readClipboard':
         return await d.readClipboard(args[0] as string | undefined);
       case 'writeClipboard':

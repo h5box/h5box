@@ -56,6 +56,30 @@ export interface DisplayHost {
    * and the display offers no h5box_gpu_v1.
    */
   gpu?(pid: number): GpuLink | null;
+  /** The box's files as root has them, for its applications (apps.ts); a host without them has no applications. */
+  boxFiles?: BoxFiles;
+  /**
+   * Starts `path` with `argv` (not through a shell), `env` and working directory `cwd`: its process id once started, and
+   * when it ends, its wait status and the end of what it wrote to stderr (its stdout and the rest go nowhere).
+   */
+  spawn?(path: string, argv: string[], env: Record<string, string>, cwd: string): Promise<{ pid: number; exited: Promise<{ status: number; stderr: string }> }>;
+}
+
+/** The box's files, paths absolute, symbolic links followed (but by copyDir()). */
+export interface BoxFiles {
+  /** The names in directory `path`, each with whether it is a directory; null if `path` is no directory. */
+  list(path: string): { name: string; dir: boolean }[] | null;
+  /** What `path` is: a directory or not, its permission bits and size; null if there is nothing. */
+  stat(path: string): { dir: boolean; mode: number; size: number } | null;
+  /** The bytes of file `path`; null if there is none, or it has more than `max`. */
+  read(path: string, max: number): Promise<Uint8Array | null>;
+  /** Makes directory `path` with a copy of each file and symbolic link in directory `from` (a new home's ~/Desktop of /etc/skel's). */
+  copyDir(from: string, path: string): Promise<void>;
+  /**
+   * Calls `changed` when a name in one of `dirs` comes, goes or has its file written (or, of one that is not there,
+   * when the nearest directory above it that is gets a name), and when the box's mounts change; returns what stops it.
+   */
+  watch(dirs: string[], changed: () => void): () => void;
 }
 
 /** A process's GPU worker, as the display talks to it about the windows the process draws with EGL. */
