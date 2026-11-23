@@ -24,7 +24,8 @@
 #
 # and, as foot's Meson subprojects (its build falls back to them): fcft 3.3.3 (MIT; no SVG glyphs, no shaping
 # unless FOOT_SHAPING=1), tllist 1.1.0 (MIT), and wayland-protocols 1.45 (MIT, the one build-wayland.sh fetches).
-# foot 1.28.0 (MIT) is built without IME (no text-input-v3 here), themes, documentation, tests or a utmp helper;
+# foot 1.28.0 (MIT) is built with IME (zwp_text_input_v3, the display's input methods), without themes,
+# documentation, tests or a utmp helper;
 # its terminfo (foot, foot-direct) is compiled by the image's tic. No patch is applied to any of them.
 #
 # out-dir (default: out/foot) receives foot.wasm, fc-cache.wasm (fontconfig's, which foot-data.mjs runs in a box
@@ -224,7 +225,7 @@ for p in "fcft-$fcft_version.tar.gz fcft" "tllist-$tllist_version.tar.gz tllist"
   mkdir -p "$build/foot/subprojects/$2"
   tar -xf "$src/$1" -C "$build/foot/subprojects/$2" --strip-components=1 --no-same-owner
 done
-step foot meson_lib foot -Dwerror=false -Ddocs=disabled -Dthemes=false -Dime=false -Dtests=false -Dterminfo=enabled \
+step foot meson_lib foot -Dwerror=false -Ddocs=disabled -Dthemes=false -Dime=true -Dtests=false -Dterminfo=enabled \
   -Dutmp-backend=none -Dgrapheme-clustering=$foot_shaping --force-fallback-for=fcft,tllist,wayland-protocols \
   -Dfcft:svg-backend=none -Dfcft:grapheme-shaping=$foot_shaping -Dfcft:run-shaping=disabled -Dfcft:docs=disabled \
   -Dfcft:examples=false -Dwayland-protocols:tests=false -Dbuild.pkg_config_path="$src/wayland-native/lib/pkgconfig"

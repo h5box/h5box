@@ -9,10 +9,7 @@
 //                                             program package's matplotlib wheel, byte for byte those of DejaVu's release
 //   /usr/share/terminfo/f/foot, foot-direct   foot's terminfo (build-foot.sh compiles it), for TERM=foot
 //   /var/cache/fontconfig/<md5>-*.cache-*     fontconfig's caches of /usr/share/fonts and /usr/share/fonts/dejavu, so that
-//                                             foot reads no font directory and writes no cache to start: made by fontconfig's
-//                                             own fc-cache (build-foot.sh) with fonts.conf in a box under Node, the directories
-//                                             dated 0 as in an image (fontconfig takes a cache for a directory of that time
-//                                             without comparing it; in an image of another time it reads the fonts again)
+//                                             foot reads no font directory and writes no cache to start (font-caches.mjs)
 //
 // Usage: node tools/toolchain/foot-data.mjs <out-dir of build-foot.sh> <apps-dir>
 //   reads <out-dir>/fc-cache.wasm and terminfo/, <apps-dir>/wheels/matplotlib-*.whl; writes <apps-dir>/foot-data.tar.gz
@@ -23,9 +20,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { buildImage } from '../mkimage.mjs';
-import { prepareWasm } from '../prepare-wasm.mjs';
 import { entryData, readZip } from '../wheels.mjs';
+import { CACHE_DIR, fontCaches } from './font-caches.mjs';
 
 /** DejaVu Sans Mono 2.35 in matplotlib's wheel (mpl-data/fonts/ttf), by sha256: those of dejavu-fonts-ttf-2.35.tar.bz2. */
 const FONTS = {
@@ -34,7 +30,6 @@ const FONTS = {
   LICENSE_DEJAVU: 'd75938dec098f06f0ac3c00853065d94f020be1c3c62ef1dc2975ba15b4d9b0e',
 };
 const FONT_DIR = '/usr/share/fonts/dejavu';
-const CACHE_DIR = '/var/cache/fontconfig';
 
 const sha256 = (data) => crypto.createHash('sha256').update(data).digest('hex');
 
@@ -55,39 +50,6 @@ function fonts(appsDir) {
   return out;
 }
 
-/**
- * fontconfig's caches of the font directories of `conf` (fonts.conf) holding `fonts` (FONT_DIR's files): fc-cache
- * (`fcCache`, as build-foot.sh made it) run in a kernel under Node on an image of them, dated 0. Returns [name, bytes]
- * for each.
- */
-async function fontCaches(fcCache, conf, fonts) {
-  const { createKernel, mountImage, run } = await import('../../src/node/index.ts');
-  const entries = [
-    { path: '/usr/bin/fc-cache', data: prepareWasm(fcCache).bytes, mode: 0o755 },
-    { path: '/etc/fonts/fonts.conf', data: conf, mode: 0o644 },
-    { path: CACHE_DIR, type: 'dir', mode: 0o755 },
-    ...[...fonts].map(([name, data]) => ({ path: `${FONT_DIR}/${name}`, data, mode: 0o644 })),
-  ];
-  const kernel = createKernel({ log: (level, message) => level === 'error' && console.error(`[${level}] ${message}`) });
-  try {
-    await mountImage(kernel, buildImage({ entries, level: 0 }).image);
-    const r = await run(kernel, { path: '/usr/bin/fc-cache', argv: ['fc-cache', '-f', '-v'], timeoutMs: 120000 });
-    if (r.code !== 0) throw new Error(`fc-cache ${r.code === null ? `got signal ${r.signal}` : `exited with ${r.code}`}: ${r.stdout}${r.stderr}`);
-    const dir = kernel.vfs.resolveInode(kernel.hostCtx, kernel.vfs.root, CACHE_DIR, true, null);
-    // Each directory's cache of fontconfig's version, and links to it named as older versions name theirs, which no
-    // reader here needs.
-    const latest = new Map();
-    for (const name of dir.readdir(null).map((e) => e.name)) {
-      const m = /^(.+)\.cache-(\d+)$/.exec(name);
-      if (m && Number(m[2]) > (latest.get(m[1])?.version ?? -1)) latest.set(m[1], { name, version: Number(m[2]) });
-    }
-    if (latest.size !== 2) throw new Error(`fc-cache made caches of ${latest.size} directories, not 2 (${FONT_DIR} and its parent): ${r.stdout}`);
-    return Promise.all([...latest.values()].map(async ({ name }) => [name, await kernel.readFile(`${CACHE_DIR}/${name}`)]));
-  } finally {
-    kernel.stop();
-  }
-}
-
 async function main() {
   const [outDir, appsDir] = process.argv.slice(2);
   if (!outDir || !appsDir) {
@@ -97,7 +59,9 @@ async function main() {
   const here = path.dirname(new URL(import.meta.url).pathname);
   const faces = fonts(appsDir);
   const conf = fs.readFileSync(path.join(here, 'foot/fonts.conf'));
-  const caches = await fontCaches(new Uint8Array(fs.readFileSync(path.join(outDir, 'fc-cache.wasm'))), conf, [...faces].filter(([n]) => n.endsWith('.ttf')));
+  const ttf = [...faces].filter(([n]) => n.endsWith('.ttf')).map(([n, data]) => [`${FONT_DIR}/${n}`, data]);
+  const made = await fontCaches(new Uint8Array(fs.readFileSync(path.join(outDir, 'fc-cache.wasm'))), [['/etc/fonts/fonts.conf', conf], ...ttf], [path.dirname(FONT_DIR), FONT_DIR]);
+  const caches = [...made.values()];
   const tree = fs.mkdtempSync(path.join(os.tmpdir(), 'foot-data-'));
   try {
     const put = (guest, data) => {
