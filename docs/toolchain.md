@@ -950,7 +950,17 @@ Asyncify 与 2,778 个循环的信号检查，本机 38 秒），进 `apps-g6.tg
   不在 `config.h`）。
 
 为声音在镜像 `h5box-toolchain:g5` 上重编了链 SDL3 的三个程序与默认（LGPL）版 FFmpeg（`FFMPEG_SRC=src-ff`，同发布的做法；以前在
-`w7-ffmpeg` 上编，换到 g5 是照“libc 的修正随下次重编带上”的决定，带上 w10 起的 libc 修正），进程序包 `apps-au1.tgz`：
+`w7-ffmpeg` 上编，换到 g5 是照“libc 的修正随下次重编带上”的决定，带上 w10 起的 libc 修正），进程序包 `apps-au1.tgz`。脚本是 6db64f9 的，
+源码包都由脚本按钉住的版本与 sha256 取、核对，一次 `tools/toolchain/run.sh`（`H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain:g5`）里依次跑：
+
+| 程序 | 命令（在前一行之后） | 源码 | 声音的开关 |
+| --- | --- | --- | --- |
+| `sdl3-demo.wasm` | `build-wayland.sh out/wayland` | SDL3 3.4.20、Wayland 1.24.0、wayland-protocols 1.45、libxkbcommon 1.13.2；程序 `tools/toolchain/wayland/sdl3-demo.c` | SDL：`-DSDL_AUDIO=ON -DSDL_OSS=ON` |
+| `sdl3-gl-demo.wasm` | `build-gles.sh out/gles` | 同一份 SDL3 另编一次（带 GL），加脚本里的 libEGL、libGLESv2 | 同上 |
+| `imgui-demo.wasm` | `build-imgui.sh out/imgui` | Dear ImGui 1.93.0，链上一行的 SDL3 | 同上 |
+| `ffmpeg.wasm` | `FFMPEG_SRC=src-ff build-ffmpeg.sh out/ffmpeg` | FFmpeg 9.0.2，zlib 1.4、libogg 1.3.6、libvorbis 1.3.7、Opus 1.6.1、LAME 4.0、libwebp 1.6.0、dav1d 1.5.4、openh264 2.7.0、libvpx 1.17.0 | `--enable-outdev=oss`（默认 LGPL 版） |
+
+之后照各自一节的命令预处理（`node tools/prepare-wasm.mjs`，三个 SDL 程序带 `-O`、为 fork 做 Asyncify，FFmpeg 只加信号检查）：
 
 | | 链接产物 | 预处理后 | gzip（预处理后） | 预处理 | 以前（预处理后） |
 | --- | --: | --: | --: | --- | --: |
