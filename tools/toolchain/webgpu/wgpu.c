@@ -783,6 +783,7 @@ WGPU_EXPORT WGPUWaitStatus wgpuInstanceWaitAny(WGPUInstance instance, size_t fut
     if (h5_lost()) return WGPUWaitStatus_Error;
     uint64_t now = now_ns();
     if (!timeoutNS || now >= end || !ev.h) return WGPUWaitStatus_TimedOut;
+    if (h5_spin_on(&ev.h[H5_W_BELL], bell)) continue;
     /* A signal or the bell ends the sleep: look again. */
     h5_sleep_on(&ev.h[H5_W_BELL], bell, end - now < 100000000u ? end - now : 100000000u);
   }

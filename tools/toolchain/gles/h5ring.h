@@ -39,6 +39,9 @@ void h5_offset_cmd(int op, int nargs, const uint32_t *args, uintptr_t offset, si
 extern _Thread_local uint64_t h5_puts;
 /* Waits while *p is `seen`, at most `ns` nanoseconds (the futex system call: a signal ends it too). */
 void h5_sleep_on(volatile uint32_t *p, uint32_t seen, uint64_t ns);
+/* Whether *p stops being `seen` while looked at a little (as h5_wait does before it sleeps: an awake worker answers
+ * in a few microseconds, and waking from a sleep takes tens). */
+int h5_spin_on(volatile uint32_t *p, uint32_t seen);
 
 static inline uint32_t h5_float(float f) {
   uint32_t u;

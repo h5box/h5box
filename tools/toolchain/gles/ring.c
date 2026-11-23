@@ -67,6 +67,12 @@ void h5_sleep_on(volatile uint32_t *p, uint32_t seen, uint64_t ns) {
   h5_sys_futex(p, FUTEX_WAIT_PRIVATE, seen, &t, NULL, 0);
 }
 
+int h5_spin_on(volatile uint32_t *p, uint32_t seen) {
+  for (int i = 0; i < SPIN; i++)
+    if (load(p) != seen) return 1;
+  return 0;
+}
+
 /* Waits while *p is `seen` (or 10 ms: the caller looks again). */
 static void sleep_on(volatile uint32_t *p, uint32_t seen) { h5_sleep_on(p, seen, 10 * 1000 * 1000); }
 
