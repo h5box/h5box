@@ -160,6 +160,23 @@ WebGPU”的一层（emdawnwebgpu）。B：按 `webgpu.yml` 自己生成序列�
 Worker 只查那一种：要 WebGPU 时不再建 WebGL 的探测上下文（不会挤掉页面上别的 WebGL 上下文），某种 API 没有的记录也按 API 分开
 （WebKit 上 GL 失败不连带 WebGPU，反之亦然）。
 
+## 现成的程序：Dear ImGui 1.93.0
+
+- `imgui-wgpu-demo` 是 Dear ImGui 自己的 SDL3 + WebGPU 示例（`examples/example_sdl3_wgpu/main.cpp`）加 `imgui_impl_sdl3`、`imgui_impl_wgpu`，
+  **一个文件都没改**，链 libwebgpu 与 `build-gles.sh` 的 SDL3（与 OpenGL ES 版的 imgui-demo 同一份）；只在镜像点名时进。
+- `imgui_impl_wgpu` 认三种 webgpu.h，编时必须定义其一：`IMGUI_IMPL_WEBGPU_BACKEND_DAWN`（Dawn 的头文件，示例还用 Dawn 的 C++ 包装
+  `webgpu_cpp.h`）、`_WGPU`（wgpu-native：多包含它的 `wgpu.h`，示例调它的 `wgpuSetLogCallback`、`wgpuSetLogLevel` 两个扩展，也不等 Future：
+  wgpu-native 当场调回调）、`_WGVK`（WGVK：照上游 webgpu-headers 写，示例用 WaitAny 等 adapter 与 device）。libwebgpu 是上游 a1dc7740 的
+  核心 API，与第三种一致：**编时定义 `IMGUI_IMPL_WEBGPU_BACKEND_WGVK`，别的不用改**。与 a1dc7740 没有对不上的地方：示例与后端用到的结构、
+  枚举与函数都在核心里，编译只有示例自己的一条警告（`CreateWGPUSurface` 在 Linux 上既非 Wayland 也非 X11 时没有返回值，上游的代码）。
+  代价只在名字与体积：后端把自己叫 “imgui_impl_wgpu (WGVK, Native)”（`io.BackendRendererName`）；它为 WGVK 带的 SPIR-V 着色器（WGSL 建不成时
+  的退路）也编了进来，用不到。
+- 表面：示例按 SDL 的窗口属性取 `wl_display`、`wl_surface`（`SDL_PROP_WINDOW_WAYLAND_*`），经后端的 `ImGui_ImplWGPU_CreateWGPUSurfaceHelper`
+  建 `WGPUSurfaceSourceWaylandSurface`，与 wgpu-triangle 同一条路；Fifo，alpha `Auto`。
+- 要留意的一处（不改）：后端建着色器时包一个校验错误作用域，pop 的回调是 `AllowSpontaneous`，把结果写进它栈上的一个变量，不等就往下走。
+  本库的 spontaneous 回调在下一次进库（submit、present、WaitAny、ProcessEvents）时才调，那时那个变量已经不在；回调只在着色器有错时写它，
+  后端的 WGSL 没错，所以碰不到。
+
 ## 浏览器与测试用的开关
 
 - **Chromium**：有 GPU 的机器上按 [gui.md](gui.md) 2.4 的平台默认开。**无头的 Chromium 要开关才有可用的 adapter**：只加

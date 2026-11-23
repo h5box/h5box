@@ -2,16 +2,22 @@
 // programs; no other image has them): wgpu-compute, compute on one thread (a scan dispatched directly and indirectly,
 // read back; a shader's validation error in its scope, and the asynchronous pipeline made of it failing) and across
 // three (one makes the objects, another uses them at once, a third that puts no command waits for the futures; new
-// threads every round), and a wait that ends when the GPU worker gives another thread's ring up; on the page and in a
-// frame on another origin.
+// threads every round), and a wait that ends when the GPU worker gives another thread's ring up; Dear ImGui's own
+// SDL3 + WebGPU example (imgui-wgpu-demo) on the page and in a frame on another origin: its frames on the page and in
+// box.display.screenshot(), a click on "Demo Window" closes the demo's window, closed it exits. Then the numbers of
+// the same window on OpenGL ES (imgui-demo) and on WebGPU, in one Chromium: each frame's CPU in the process and in the
+// GPU worker, its commands and bytes, start to the first frame, the programs' sizes.
 //
 // As 99-display-webgpu.mjs: headless Chromium has an adapter only with switches, which only the step's own Chromium
 // gets; in the run's browser the programs must get requestAdapter's failure (checked), and the rest is skipped there.
+// Playwright's Firefox delivers no input into a cross-origin iframe (none here has an adapter anyway).
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
+import { gzipSync } from 'node:zlib';
 import { serveEmbedders } from '../embedders.mjs';
+import { clickIn } from '../frame-focus.mjs';
 
 /** Chromium's switches for a WebGPU adapter without a GPU: the step's own browser only, never the product's. */
 const WEBGPU_SWITCHES = ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-vulkan=swiftshader', '--use-webgpu-adapter=swiftshader', '--use-angle=swiftshader'];
@@ -41,21 +47,44 @@ async function setup(image) {
         (e) => (o.code = String(e)),
       );
     },
+    /** The RGBA of a PNG (bytes, or base64) at `points`. */
+    async pixels(png, points) {
+      const bytes = typeof png === 'string' ? Uint8Array.from(atob(png), (c) => c.charCodeAt(0)) : png;
+      const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
+      const g = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d', { willReadFrequently: true });
+      g.drawImage(bitmap, 0, 0);
+      return points.map(([x, y]) => Array.from(g.getImageData(x, y, 1, 1).data));
+    },
+    /** A process's CPU time so far, ms (/proc/<pid>/stat: user and system, in ticks of 10 ms), by its name. */
+    async cpu(comm) {
+      const p = (await window.box.processes()).find((x) => x.comm === comm);
+      if (!p) return null;
+      const stat = await window.box.readFile(`/proc/${p.pid}/stat`, 'utf-8');
+      const f = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+      return (Number(f[11]) + Number(f[12])) * 10;
+    },
   };
 }
+
+const near = (got, want, d = 6) => got.slice(0, 3).every((v, i) => Math.abs(v - want[i]) <= d);
+/** imgui-wgpu-demo: its window's title; as imgui-demo's (96-display-gl-apps): the clear colour, the "Demo Window" checkbox, a point of the demo's window. */
+const IG = { title: 'Dear ImGui SDL3+WebGPU example', clear: [115, 140, 153], checkbox: [77, 113], demo: [900, 400] };
+const HOLD = 60;
 
 export default async function ({ page, step, skip, assert, root, browserName }) {
   const apps = path.join(root, 'demo/apps');
   const have = (f) => fs.existsSync(path.join(apps, f));
   const compute = have('wgpu-compute.wasm');
-  if (!have('busybox.wasm') || !compute) {
-    skip('webgpu.h\'s programs', 'demo/apps has no wgpu-compute.wasm (build-webgpu.sh; the program package apps-g13)');
+  const imgui = have('imgui-wgpu-demo.wasm');
+  if (!have('busybox.wasm') || (!compute && !imgui)) {
+    skip('webgpu.h\'s programs', 'demo/apps has neither wgpu-compute.wasm nor imgui-wgpu-demo.wasm (build-webgpu.sh, build-imgui.sh; the program package apps-g13)');
     return;
   }
+  const gl = have('imgui-demo.wasm');
   const IMAGE = `demo/e2e-webgpu-apps-${randomBytes(4).toString('hex')}.h5img`;
   const { rootfsEntries } = await import('../../../tools/mkrootfs.mjs');
   const { writeImage } = await import('../../../tools/mkimage.mjs');
-  const programs = ['busybox', 'wgpu-compute'];
+  const programs = ['busybox', ...(compute ? ['wgpu-compute'] : []), ...(imgui ? ['imgui-wgpu-demo'] : []), ...(imgui && gl ? ['imgui-demo'] : [])];
   writeImage(path.join(root, IMAGE), { entries: await rootfsEntries({ appsDir: apps, programs }) });
   const pages = await serveEmbedders(root);
   const frameUrl = `http://localhost:${pages.port}/dist/frame.html`;
@@ -85,6 +114,21 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         throw new Error(`${err.message}\n${name} printed:\n${await out(p, name)}`);
       },
     );
+  const windowOf = async (p, title, name) => {
+    let all = [];
+    for (const end = Date.now() + 30000; Date.now() < end; await p.waitForTimeout(30)) {
+      all = await p.evaluate(() => window.box.display.windows());
+      const w = all.find((x) => x.title === title);
+      if (w) return w;
+    }
+    throw new Error(`no window ${title} in ${JSON.stringify(all)}; ${name} printed:\n${await out(p, name)}`);
+  };
+  const shown = async (p, points) => p.evaluate(([png, pts]) => window.g.pixels(png, pts), [(await p.screenshot()).toString('base64'), points]);
+  const seen = async (p, points, want, what, ms = 15000) => {
+    let got = await shown(p, points);
+    for (const end = Date.now() + ms; !got.every((g) => near(g, want)) && Date.now() < end; got = await shown(p, points)) await p.waitForTimeout(50);
+    got.forEach((g, i) => assert.ok(near(g, want), `${what}: ${points[i]}: ${g} is not ${want}`));
+  };
   const start = async (p, frame, w = 1290, h = 810) => {
     const movable = await p.evaluate(() => typeof Element.prototype.moveBefore === 'function');
     await p.evaluate(
@@ -154,8 +198,75 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
           console.log(`  ${where}: ${text.match(/^times .*$/m)[0]}; ${threads.match(/^threads .*$/m)[0]} (a round's ms)`);
           await p.evaluate(() => window.box.shutdown());
         });
+      if (imgui)
+        await step(`Dear ImGui on WebGPU (${where}): its frames on the page and in screenshot(), a click on "Demo Window" closes the demo, closed it exits`, async () => {
+          const p = await open(browser);
+          await start(p, frame);
+          await p.evaluate(() => window.g.run('ig', '/usr/bin/imgui-wgpu-demo', []));
+          const w = await windowOf(p, IG.title, 'ig');
+          const corner = [w.x + w.width - 20, w.y + w.height - 20];
+          const demo = [w.x + IG.demo[0], w.y + IG.demo[1]];
+          await seen(p, [corner], IG.clear, 'the clear colour');
+          const [before] = await shown(p, [demo]);
+          assert.ok(!near(before, IG.clear, 20), `the demo's window at ${demo}: ${before}`);
+          const [pic] = await p.evaluate(async (pts) => window.g.pixels(await window.box.display.screenshot(), pts), [corner]);
+          assert.ok(near(pic, IG.clear), `screenshot(): the clear colour: ${pic}`);
+          await clickIn(p, w.x + IG.checkbox[0], w.y + IG.checkbox[1], { delay: HOLD });
+          await seen(p, [demo], IG.clear, 'the demo closed by its checkbox');
+          await p.evaluate((id) => window.box.display.close(id), w.id);
+          assert.equal(await exited(p, 'ig'), 0, await out(p, 'ig'));
+          // Nothing from libwebgpu, nor the example's own complaint (xkbcommon's about a compose file is a warning: display.md).
+          assert.doesNotMatch(await out(p, 'ig'), /libwebgpu:|Unrecoverable|uncaptured/);
+          await p.evaluate(() => window.box.shutdown());
+        });
     }
 
+    if (imgui && gl)
+      await step('Dear ImGui on OpenGL ES and on WebGPU, numbers (one Chromium, in turn, twice): each frame\'s CPU in the process and in the GPU worker, its commands and bytes, start to the first frame, sizes', async () => {
+        const got = { 'imgui-demo': [], 'imgui-wgpu-demo': [] };
+        for (const round of [0, 1]) {
+          for (const prog of round ? ['imgui-wgpu-demo', 'imgui-demo'] : ['imgui-demo', 'imgui-wgpu-demo']) {
+            const p = await open(browser);
+            const worker = p.waitForEvent('worker', { predicate: (x) => x.url().includes('gpu.worker.js'), timeout: 30000 });
+            await start(p, false);
+            const t0 = await p.evaluate((n) => (window.g.run('ig', `/usr/bin/${n}`, []), performance.now() + performance.timeOrigin), prog);
+            const gw = await worker;
+            const counts = () => gw.evaluate(() => ({ ...self.h5boxGpu, now: performance.now() + performance.timeOrigin }));
+            let c = await counts();
+            for (const end = Date.now() + 30000; c.swaps < 1 && Date.now() < end; c = await counts());
+            const first = c.now - t0;
+            await p.waitForTimeout(1000);
+            const sample = async () => ({ ...(await counts()), cpu: await p.evaluate((n) => window.g.cpu(n), prog) });
+            const a = await sample();
+            await p.waitForTimeout(4000);
+            const b = await sample();
+            const frames = b.swaps - a.swaps;
+            assert.ok(frames > 30, `${prog}: ${frames} frames in ${Math.round(b.now - a.now)} ms`);
+            got[prog].push({
+              first,
+              frame: (b.now - a.now) / frames,
+              process: (b.cpu - a.cpu) / frames,
+              busy: (b.busy - a.busy) / frames,
+              spin: (b.spin - a.spin) / frames,
+              commands: (b.commands - a.commands) / frames,
+              bytes: (b.bytes - a.bytes) / frames,
+            });
+            await p.evaluate(() => window.box.shutdown());
+          }
+        }
+        const size = (f) => fs.statSync(path.join(apps, f)).size;
+        const gz = (f) => gzipSync(fs.readFileSync(path.join(apps, f)), { level: 9 }).length;
+        for (const [prog, rs] of Object.entries(got)) {
+          const span = (k, d = 2) => {
+            const xs = rs.map((r) => r[k]);
+            return `${Math.min(...xs).toFixed(d)}-${Math.max(...xs).toFixed(d)}`;
+          };
+          console.log(
+            `  ${prog}: a frame ${span('frame')} ms; process CPU ${span('process')} ms; GPU worker busy ${span('busy', 3)} ms, spin ${span('spin', 3)} ms; ` +
+              `${span('commands', 0)} commands, ${span('bytes', 0)} bytes; first frame ${span('first', 0)} ms; ${size(`${prog}.wasm`)} bytes (gzip -9 ${gz(`${prog}.wasm`)})`,
+          );
+        }
+      });
   } finally {
     for (const c of opened) await c.close();
     await own?.close();
