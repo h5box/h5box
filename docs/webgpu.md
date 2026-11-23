@@ -109,11 +109,13 @@ WebGPU”的一层（emdawnwebgpu）。B：按 `webgpu.yml` 自己生成序列�
   环与环之间本来没有先后；库在**换线程**时补上（`gles/ring.c` 的 `follow()`）：一个线程放 webgpu.h 的命令（op ≥ `H5_ORDERED_OP`，即
   0x1000，库自己的 instance、release 也在内）时，若上一条这种命令是别的线程放的，先把那个线程的环推到它最后一条命令的末尾（`HEAD` 用
   比较交换只往前推：那个线程按批告诉 Worker，可能还没说到那里），按它的门铃，等 Worker 读到那里（先空转，再在它的 `TAIL` 上 futex），
-  再放自己的。于是先建后用、先用后放（release）与程序给的顺序一样。只有换线程的那一下要等（一次往返的量级）；一直在一个线程上，每条
+  再放自己的。于是先建后用、先用后放（release）与程序给的顺序一样。只有换线程的那一下要等 Worker 读到那里（没有单独量，下文 wgpu-compute
+  每轮的时间里含它）；一直在一个线程上，每条
   命令只多一次读与比较（`last`）和一次普通的存（`ended`），量不出来（下文“数字”）。OpenGL ES 的命令不参与：上下文属于线程，换线程由
   `eglMakeCurrent` 管。`h5_close_ring` 与 `follow()` 共用一把锁，一个环关掉之后不会再有线程去读它。
-- 线程结束时它的环关掉（`h5CloseRing`）：Worker 先告诉写的一方都读完了、再忘掉这个环；之后新线程的环常落在同一个地址（内存放掉又拿到），
-  内核照样再交给 Worker，Worker 正在读的环不读第二遍。这两处是这一步补上的：以前线程退出时一直等，同一地址的新环永远没人读。
+- 线程结束时它的环关掉（`h5CloseRing`）：Worker 先告诉写的一方都读完了、再忘掉这个环；之后新线程的环可能落在同一个地址（内存放掉又
+  拿到；没有单独核对它是否真落在同一处），内核照样再交给 Worker，Worker 正在读的环不读第二遍。这两处是这一步补上的（单元测试先在原来的
+  代码上失败）：以前线程退出时一直等 Worker 告诉它读完，同一地址的新环内核不再转给 Worker。
 - WaitAny 在哪个线程上都看得出等不来了：除了本线程的环，还看进程的事件环。Worker 放弃一个放过 webgpu.h 命令的环（坏命令：它后面放的 Future
   永远没有回答，不管谁在等）、会话关闭时，事件环作废并改门铃，睡在它上面的 WaitAny 醒来返回 `WaitStatus_Error`。只放过 GL 命令的环作废不连累。
 - 示例 `wgpu-compute --threads R`（`tools/toolchain/webgpu/wgpu-compute.c`）：每轮三个新线程，第一个建缓冲、计算管线与绑定组并写数据，
@@ -153,7 +155,8 @@ WebGPU”的一层（emdawnwebgpu）。B：按 `webgpu.yml` 自己生成序列�
 - 每个 `wl_surface` 一个 `WGPUSurface`，各自 configure、getCurrentTexture、present；Fifo 的 present 等的是**这个表面**上一帧的帧回调
   （`surface.c` 每个表面一个事件队列与节流），GPU Worker 里每个表面一块 canvas、一张自己的纹理，截图里各是自己下一次 present 的那一帧。
 - 示例 `wgpu-windows`（`tools/toolchain/webgpu/wgpu-windows.c`，只在镜像点名时进）：两个 320×240 的窗口、一个设备，每个窗口一个线程画
-  （各自的环，先后按上文“几个线程”排），主线程管窗口的事件。每个线程只等自己表面的帧回调，所以一个窗口的帧慢下来不拖另一个；一个线程
+  （各自的环，先后按上文“几个线程”排），主线程管窗口的事件。每个线程只等自己表面的帧回调，按做法一个窗口的帧慢下来不拖另一个（没专门测
+  一个窗口不出帧的情形）；一个线程
   依次 present 几个 Fifo 的表面也行，但那样其中一个不出帧时整个循环跟着停（原生 Wayland 上的 Fifo 同样）。关掉一个窗口：它的线程放掉
   表面（Worker 解除它的 canvas 的配置、忘掉它），主线程再销毁 xdg 与 `wl_surface`，另一个照画；两个都关掉时退出 0。
 - 不用改库：表面、帧节奏与截图本来就按表面分。
@@ -233,8 +236,40 @@ Chromium 153 无头加上面的开关（SwiftShader），`99-display-webgpu.mjs`
 - **换线程时排先后（上文“几个线程”）在单线程程序上的开销量不出来**：同一次启动的带开关 Chromium 里（工作站），apps-g12e 的 wgpu-triangle
   （之前）与带 `follow()` 的库重编的（之后）交替各 8 轮 `--bench 10000`：生产方每条（setBindGroup + draw）之前 20.5–26.0 ns、之后 22.3–24.5 ns
   （另一轮 31.0 ns），端到端 457–603 对 456–556 ns，只经环的往返中位 5.1–15.1 对 10.0 µs。`wgpu-compute --threads 20` 的一轮（三个新线程：
-  建缓冲与管线、马上用、等两个 Future；含 createComputePipelineAsync 与线程的起停）本机 67–134 ms。
+  建缓冲与管线、马上用、等两个 Future；含 createComputePipelineAsync 与线程的起停）本机 67–134 ms，工作站回归里 50–142 ms（页面与 frame）。
 - 本机 4 个核上 box 的线程与 SwiftShader 争核，端到端偏大；GLES 一侧同样的量本机也比工作站大一倍上下。
+- **第 2 步的体积**：`gpu.webgpu.js` 63,335 → 63,414 字节（gzip 17,505 → 17,558）：动态偏移的上限、放弃环时让事件环作废（`lose()`），去掉了
+  用不到的 `dynamicOffsets`。`gpu.worker.js` 58,332 → 58,710（16,885 → 17,030）：关环时先告诉写的一方、同一地址的环只读一个、放弃放过
+  webgpu.h 命令的环时连带事件环，以及给量用的条数、字节与时间（`self.h5boxGpu`）。`kernel.worker.js` 468,467 → 468,468（160,084 → 160,086）：同一
+  地址的环再转给 Worker。`h5box.js`、`process.worker.js`、`frame.js`、`display.js` 不变。`libwebgpu.a` 111,610 → 111,914（ring 6,046 → 6,276：
+  `follow()`、比较交换地告诉 HEAD；wgpu 66,962 → 67,035：WaitAny 看事件环、动态偏移的上限），wgpu-triangle.wasm 预处理后 149,444 → 150,149
+  （gzip 56,886 → 57,123）。
+
+### Dear ImGui：OpenGL ES 版与 WebGPU 版
+
+同一个界面（Dear ImGui 1.93.0 自己的示例，1280×800，Fifo），同一次启动的带开关 Chromium 153 里轮流各跑两遍（`99-display-webgpu-apps.mjs`
+打出的），每遍起动 1 s 后量 4 s：每帧的时间、进程一侧的 CPU（`/proc/<pid>/stat` 的 utime + stime，内核按 10 ms 采样）、GPU Worker 一侧
+执行命令的时间与等门铃前空转的时间、每帧读的命令条数与环里的字节（按指针传的大块数据不在内）、起动到第一帧。工作站是回归里的一道
+（这一道 4 个核，90f89eb），本机 4 核。
+
+| 项 | imgui-demo（OpenGL ES） | imgui-wgpu-demo（WebGPU） |
+| --- | --- | --- |
+| 每帧 | 工作站 28.1–29.1 ms；本机 30.0–31.5 ms | 74.2–75.6 ms；68.0–69.2 ms |
+| 进程一侧的 CPU，每帧 | 5.0–7.0 ms；2.9–3.8 ms | 6.2–6.5 ms；2.4–2.9 ms |
+| GPU Worker：执行命令 / 等门铃前空转，每帧 | 23.3–25.2 / 0.65–0.68 ms；27.3–28.4 / 0.64–0.66 ms | 0.37–0.48 / 0.92–1.07 ms；0.68–0.76 / 0.97–1.02 ms |
+| 每帧的命令、环里的字节 | 62 条、41.7–42.0 KB | 39 条、7.7–7.9 KB |
+| 起动到第一帧 | 416–510 ms；406–419 ms | 294–372 ms；345 ms |
+| 程序（预处理后 / gzip -9） | 3,591,243 / 1,161,331 字节 | 3,633,998 / 1,174,364 字节 |
+
+- **慢在 GPU 进程，不在命令环与执行端**：本机把窗口改小再量（`box.display.update`，脚本不入库），WebGPU 版每帧 1280×800 71.6 ms、640×400
+  20.0 ms、320×200 16.7 ms（跟页面），OpenGL ES 版 29.6、17.0、16.7 ms：都随像素数降，是 SwiftShader 在 CPU 上光栅化的量；WebGPU 版 GPU Worker
+  一侧每帧不到 1.1 ms，进程一侧几毫秒。WebGPU 版每个像素贵约 2.4 倍的原因没查实：ImGui 的 WGSL 片元着色器每个像素一次 `pow`（gamma），
+  OpenGL 版的没有；Dawn 与 ANGLE 用 SwiftShader 的方式也不同。真 GPU 上没量（要人测）。
+- OpenGL ES 版的 GPU Worker 一侧时间长，是 WebGL 的调用在 Worker 里同步等 GPU 进程（同样随像素数降：640×400 时 3.25 ms）；WebGPU 的调用不等，
+  执行命令每帧不到 0.5 ms（工作站），平均每条约 10 µs，多半是 submit、present（一次整帧的拷贝与提交）、建视图与 pass 这几条在浏览器
+  WebGPU 里的开销，生成 switch 只省得了解码那几十纳秒一条：**不是瓶颈，“以后”里的生成 switch 不做**。
+- 体积：WebGPU 版多 42,755 字节（gzip 13,033）：libwebgpu 与 `imgui_impl_wgpu`（含它为 WGVK 带的 SPIR-V 着色器）代替 `imgui_impl_opengl3`；
+  两个都链 SDL3 带的 EGL 与 GLES（同一份 SDL3）。
 
 ## 限制
 
@@ -251,7 +286,8 @@ Chromium 153 无头加上面的开关（SwiftShader），`99-display-webgpu.mjs`
 ## 要人测的
 
 - 有 GPU 的 Chromium（Windows、macOS、ChromeOS；Linux 上 144 起的 Intel Gen12+、147 起的 NVIDIA 加 Wayland）：`wgpu-triangle` 在页面与 frame 里
-  画得出、`--bench` 与 `--frames` 的数，与这里的 SwiftShader 比。
+  画得出、`--bench` 与 `--frames` 的数，与这里的 SwiftShader 比；`imgui-wgpu-demo` 与 `imgui-demo` 1280×800 每帧的时间（这里 WebGPU 版慢在
+  SwiftShader 光栅化，真 GPU 上该跟页面）；`wgpu-windows` 两个窗口各自的帧。
 - Firefox 141+（Windows）、145/147+（macOS）上 Worker 里的 WebGPU：同上；Linux 上的 Firefox 应得到 `no-adapter`。
 - Safari 26（macOS、iOS）：Worker 里有没有 `navigator.gpu` 与 adapter，OffscreenCanvas 的 `webgpu` 上下文出不出帧。
 
@@ -259,7 +295,8 @@ Chromium 153 无头加上面的开关（SwiftShader），`99-display-webgpu.mjs`
 
 - `mapSync()`（Chromium 145 起在 Worker 里试验）若进了标准，`mapAsync` 在 Worker 里可以少一次异步。
 - wgpu 的自定义后端（Rust）、Dawn 写的 C++ 示例（三期的下一步）。
-- 热路径若还要快：由生成器写一个 switch（同 GLES 的 `dispatch.ts`）代替事先建好的调用。
+- 热路径若还要快：由生成器写一个 switch（同 GLES 的 `dispatch.ts`）代替事先建好的调用。第 2 步拿 Dear ImGui 量过（上文“数字”），执行端
+  每帧不到 0.5 ms、不是瓶颈，没做；一帧上万条命令的程序再量。
 
 ## 怎样量的
 

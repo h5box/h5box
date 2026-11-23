@@ -1188,29 +1188,29 @@ libwayland-client、-egl、-cursor 与 libxkbcommon，用它的 wayland-scanner�
 - **SDL3 带手柄子系统**（第 2 步）：Dear ImGui 的示例 `SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)`，没有它起不来；开的是它的 Linux 驱动
   （盒里没有 `/dev/input`，找不到设备），HIDAPI 仍关。sdl3-gl-demo 因此大 11%。
 
-**体积**（字节；gzip 是 `-9`；第 2 步重编的）：
+**体积**（字节；gzip 是 `-9`；三期第 2 步重编的：`ring.c`、`h5ring.h` 两个库共用，WebGPU 改过之后从同一份源码重编，镜像 g12）：
 
 | | 链接产物 | 预处理后 | gzip（预处理后） | sha256（预处理后） |
 | --- | --: | --: | --: | --- |
-| `gles2-demo.wasm` | 149,606 | 139,890 | 58,338 | `f4fe0066…bbedbb50` |
-| `es2gears.wasm` | 133,194 | 122,467 | 51,443 | `a4ef7760…784cb9a4` |
-| `sdl3-gl-demo.wasm` | 1,811,816 | 2,215,599 | 649,970 | `96a81bad…b7fd13c5` |
-| `gles3-check.wasm` | 123,356 | 112,284 | 44,227 | `9738e572…79357b0d` |
+| `gles2-demo.wasm` | 149,712 | 140,165 | 58,163 | `223b20ef…da221817` |
+| `es2gears.wasm` | 133,205 | 122,602 | 51,131 | `ec50bda6…e725f32c` |
+| `sdl3-gl-demo.wasm` | 1,840,057 | 2,258,604 | 656,760 | `c40c8399…8c9492ef` |
+| `gles3-check.wasm` | 123,414 | 112,488 | 43,969 | `23d5a466…bef704ac` |
 
-`libEGL.a` 51,694、`libGLESv2.a` 60,256（第 1 步 43,338、38,822）；第 1 步时链进程序的部分按名字段量：gles2-demo 里 64 个函数 13.4 KiB
+`libEGL.a` 51,694、`libGLESv2.a` 60,838（第 2 步 60,256，第 1 步 43,338、38,822）；第 1 步时链进程序的部分按名字段量：gles2-demo 里 64 个函数 13.4 KiB
 代码，sdl3-gl-demo 里 249 个 32.4 KiB（SDL 经 `eglGetProcAddress` 取，整张表都链进去）。
 
-## WebGPU：libwebgpu 与 wgpu-triangle
+## WebGPU：libwebgpu 与示例
 
 ```sh
 H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain:g12 tools/toolchain/run.sh sh -c \
   'tools/toolchain/build-wayland.sh out/wayland && tools/toolchain/build-webgpu.sh out/webgpu'   # build-webgpu.sh 本身 2 秒
-node tools/prepare-wasm.mjs out/webgpu/wgpu-triangle.wasm demo/apps/wgpu-triangle.wasm -O
+for p in wgpu-triangle wgpu-compute wgpu-windows; do node tools/prepare-wasm.mjs out/webgpu/$p.wasm demo/apps/$p.wasm -O; done
 node tools/gen-webgpu.mjs                       # 改了 src/gpu/webgpu-api.ts 或 webgpu-ops.ts 之后：重写 webgpu/wgpu-gen.h
 node tools/gen-webgpu.mjs --from webgpu.json --commit <webgpu-headers 的提交>   # 换 webgpu.h 时：重写 webgpu-api.ts（op 保持）
 ```
 
-三期第 1 步（[webgpu.md](webgpu.md)）。要镜像 g12（`webgpu.h` 在 sysroot 里，上文“现在的镜像”）与同一个 `$WAYLAND_SRC` 里先跑过的
+三期第 1 步（[webgpu.md](webgpu.md)）；第 2 步加了示例 `wgpu-compute`（计算、跨线程，不链 Wayland）与 `wgpu-windows`（两个窗口）。要镜像 g12（`webgpu.h` 在 sysroot 里，上文“现在的镜像”）与同一个 `$WAYLAND_SRC` 里先跑过的
 `build-wayland.sh`（链它的 libwayland-client，用它的 wayland-scanner 与下载的 wayland-protocols）。`libwebgpu.a` 与 `webgpu.pc`
 （`Requires.private: wayland-client`）装进它的根，之后在那里编的程序可以 `pkg-config webgpu`。
 
@@ -1231,22 +1231,27 @@ node tools/gen-webgpu.mjs --from webgpu.json --commit <webgpu-headers 的提交>
 
 | | 链接产物 | 预处理后 | gzip（预处理后） | sha256（预处理后） |
 | --- | --: | --: | --: | --- |
-| `wgpu-triangle.wasm` | 159,965 | 149,444 | 56,886 | `65f73837…8b9debaf` |
+| `wgpu-triangle.wasm` | 160,523 | 150,149 | 57,123 | `b7686009…43b9010d` |
+| `wgpu-compute.wasm` | 94,053 | 87,616 | 33,298 | `684bb341…28ea93d3` |
+| `wgpu-windows.wasm` | 132,418 | 122,639 | 47,295 | `5124e808…acecc5fc` |
 
-`libwebgpu.a` 111,610 字节（目标文件：wgpu 66,962、surface 3,556、procs 26,319、ring 6,046、协议 1,369）。链进程序的部分（`-O2`，strip 后，
+第 2 步的；第 1 步的 wgpu-triangle 159,965、149,444、56,886。`libwebgpu.a` 111,914 字节（目标文件：wgpu 67,035、surface 3,556、procs 26,319、ring 6,276、
+协议 1,369；第 1 步 111,610，ring 6,046）。链进程序的部分（`-O2`，strip 后，
 减去空程序 13,755 / gzip 6,117；6c6ba84 的库）：整个库连同 libwayland-client 121,560（gzip 38,644）；只建、放一个 instance 31,452（13,069）。
 
 ## raylib 与 Dear ImGui
 
 ```sh
-H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain:g5 tools/toolchain/run.sh sh -c 'tools/toolchain/build-wayland.sh out/wayland &&
-  tools/toolchain/build-gles.sh out/gles && tools/toolchain/build-raylib.sh out/raylib && tools/toolchain/build-imgui.sh out/imgui'
+H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain:g12 tools/toolchain/run.sh sh -c 'tools/toolchain/build-wayland.sh out/wayland &&
+  tools/toolchain/build-webgpu.sh out/webgpu && tools/toolchain/build-gles.sh out/gles &&
+  tools/toolchain/build-raylib.sh out/raylib && tools/toolchain/build-imgui.sh out/imgui'
 node tools/prepare-wasm.mjs out/raylib/raylib-demo.wasm demo/apps/raylib-demo.wasm -O
-node tools/prepare-wasm.mjs out/imgui/imgui-demo.wasm demo/apps/imgui-demo.wasm -O   # Asyncify：本机 4 核约 90 秒
+for p in imgui-demo imgui-wgpu-demo; do node tools/prepare-wasm.mjs out/imgui/$p.wasm demo/apps/$p.wasm -O; done   # Asyncify：本机 4 核各约 90 秒
 ```
 
 二期第 2 步（[gui.md](gui.md)“二期第 2 步”）的两个真实程序，都在 `build-gles.sh` 之后、同一个 `$WAYLAND_SRC` 里编（链它装进根里的
-libEGL、libGLESv2 与 Wayland 的库，用它的 wayland-scanner；imgui 链它编的带 GL 的 SDL3）。不要新镜像（g5 就行），16 个线程各几秒。
+libEGL、libGLESv2 与 Wayland 的库，用它的 wayland-scanner；imgui 链它编的带 GL 的 SDL3）；三期第 2 步的 `imgui-wgpu-demo`（[webgpu.md](webgpu.md)
+“现成的程序”）还要 `build-webgpu.sh` 装进根里的 libwebgpu，所以 `build-imgui.sh` 要镜像 g12。16 个线程各几秒。
 
 | 部件 | 版本 | 许可 | 来源（sha256） |
 | --- | --- | --- | --- |
@@ -1254,7 +1259,7 @@ libEGL、libGLESv2 与 Wayland 的库，用它的 wayland-scanner；imgui 链它
 | GLFW（raylib 6.2 带的 `src/external/glfw`，Wayland 后端） | 3.5.1（`glfw3.h` 的版本号） | Zlib | 同上 |
 | GLFW 的 Wayland 协议（`deps/wayland/*.xml`，wayland-scanner 生成代码） | raylib 6.2 带的 | MIT | 同上 |
 | stb_image_resize2（raylib 6.2 带的） | 同上 | MIT 或公有领域（Unlicense） | 同上 |
-| Dear ImGui（`imgui*.cpp`、`imstb_*.h`、SDL3 与 OpenGL3 后端、`examples/example_sdl3_opengl3/main.cpp`） | 1.93.0 | MIT；`imstb_*.h` 是 stb 的（MIT 或公有领域）；内置字体 ProggyClean 与 ProggyForever 是 MIT | GitHub 的标签包，`f7bf6bc7…51c8eeee` |
+| Dear ImGui（`imgui*.cpp`、`imstb_*.h`、SDL3、OpenGL3 与 WebGPU 后端、`examples/example_sdl3_opengl3/main.cpp`、`examples/example_sdl3_wgpu/main.cpp`） | 1.93.0 | MIT；`imstb_*.h` 是 stb 的（MIT 或公有领域）；内置字体 ProggyClean 与 ProggyForever 是 MIT | GitHub 的标签包，`f7bf6bc7…51c8eeee` |
 
 `out/raylib/`、`out/imgui/` 各有 `versions.txt`（部件、版本、许可、来源、sha256、字节数）与 `licenses/`（raylib 的 `LICENSE`、GLFW 的
 `LICENSE.md`、stb_image_resize2 的许可段；ImGui 的 `LICENSE.txt`、SDL3 的 `LICENSE.txt`）。
@@ -1273,15 +1278,20 @@ libEGL、libGLESv2 与 Wayland 的库，用它的 wayland-scanner；imgui 链它
   只改了示例时只重编它：在工作站上 `build-wayland.sh`、`build-gles.sh`、`build-raylib.sh` 连着跑（前两个只为装好根里的库，它们的程序不用），
   16 个线程共约 50 秒。
 - **Dear ImGui 的示例原样编**：`-DIMGUI_IMPL_OPENGL_ES3`（GLSL `#version 300 es`、`GLES3/gl3.h`，不要加载器），链 `build-gles.sh` 的
-  `libSDL3.a`；与 sdl3-gl-demo 一样经 Asyncify。
+  `libSDL3.a`；与 sdl3-gl-demo 一样经 Asyncify。WebGPU 的示例 `-DIMGUI_IMPL_WEBGPU_BACKEND_WGVK`（后端认的三种 webgpu.h 里照上游写的那种），
+  链 `pkg-config webgpu` 与同一份 SDL3（它带 EGL，所以 libEGL、libGLESv2 也链进来）；编时只有示例自己的一条 `-Wreturn-type` 警告。
 - 链接都加 `-Wl,--fatal-warnings`，客户的 EGL 用 `pkg-config --cflags egl`（同“OpenGL ES”）。
 
 **体积**（字节；gzip 是 `-9`）：
 
 | | 链接产物 | 预处理后 | gzip（预处理后） | sha256（预处理后） |
 | --- | --: | --: | --: | --- |
-| `raylib-demo.wasm` | 872,241 | 815,375 | 269,594 | `3725a8df…4ead4dfc` |
-| `imgui-demo.wasm` | 2,709,749 | 3,548,628 | 1,154,691 | `7d2a629a…44d1c1a9` |
+| `raylib-demo.wasm` | 872,347 | 815,652 | 269,805 | `be0a2660…3d378618` |
+| `imgui-demo.wasm` | 2,737,654 | 3,591,243 | 1,161,331 | `08c926ff…4e7c0eea` |
+| `imgui-wgpu-demo.wasm` | 2,775,368 | 3,633,998 | 1,174,364 | `15f97f2b…33e70e32` |
+
+三期第 2 步从当前源码重编的（镜像 g12；二期第 2 步时 raylib-demo 872,241、815,375、269,594，imgui-demo 2,709,749、3,548,628、1,154,691，之后
+声音那一批给 SDL3 加了音频，imgui-demo 3,591,025）。
 
 ## GNU 用户态与常用工具
 

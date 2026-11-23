@@ -6,7 +6,7 @@
 > [display.md](display.md)与下面的“一期的分步”；二期第 1 步（GLES → WebGL 的最小通路：GPU Worker、命令环、EGL）已做，见下面的
 > “二期第 1 步”；第 2 步（ES 3.0 补齐、执行端提速、raylib 与 Dear ImGui）已做，见“二期第 2 步”。二期之后先做浏览器能力（用户 11-23 定），
 > 第一批（指针锁、全屏与键盘锁，frame 由嵌入方用 `allow` 开）已做，见 [display.md](display.md)“指针锁、全屏与键盘锁”。三期第 1 步（4.2 的选型
-> 与 webgpu.h → WebGPU 的最小通路）已做，见 [webgpu.md](webgpu.md)。用来拍板“操作系统 UI”做成什么样、OpenGL ES → WebGL 与 webgpu.h → WebGPU
+> 与 webgpu.h → WebGPU 的最小通路）、第 2 步（几个线程、计算、两个窗口、Dear ImGui 的 WebGPU 后端）已做，见 [webgpu.md](webgpu.md)。用来拍板“操作系统 UI”做成什么样、OpenGL ES → WebGL 与 webgpu.h → WebGPU
 > 两条桥怎么接、分几期。实测：本机 Playwright 1.63 的 Chromium 153（无头、SwiftShader 软件渲染、4 核容器）；Firefox 155、
 > WebKit 26.6（Linux 构建）与同环境的 Chromium 在工作站的容器里（没有 GPU，Mesa 的软件 GL，2026-11-22，见 2.3）。
 > GPU 一侧的性能在这两处都量不出来；真的 Safari 与移动版没测。
@@ -50,7 +50,7 @@
 | --- | --- | --- | --- |
 | 一 显示底座 + Wayland 最小集（只有 `wl_shm`） | 页面里出窗口：foot 终端、SDL3 软件渲染的小游戏、LVGL 示例；能拖动、缩放、键鼠、文本剪贴板；`box.display` 给 agent 截图、列窗口、注入输入 | 4–6 | 内核要补 `memfd_create`、宿主一侧的 AF_UNIX 端点、按映射读客户进程的内存；工具包对 D-Bus、udev 的依赖；xkb 键盘布局 |
 | 二 GLES → WebGL | GPU Worker 与命令环；EGL（Wayland、surfaceless、pbuffer）；SDL3 的 GL 渲染器、raylib、Dear ImGui、glmark2-es2-wayland 在窗口里跑 | 5–8 | WebGL 与 GLES 的差（第 3 节）；WebKit 的上传入口不收共享内存（多一次拷贝）；每个 Worker 4 个上下文 |
-| 三 webgpu.h → WebGPU | 同一 GPU Worker 加 WebGPU；Dawn 的 C++ 示例、wgpu（自定义后端）的 Rust 示例、ImGui 的 WebGPU 后端（第 1 步已做，2026-11-23，[webgpu.md](webgpu.md)：选型定为按 webgpu.yml 自己生成序列化、走 GLES 的命令环；上游核心 webgpu.h 的盒内库 `libwebgpu`、按需载入的 `gpu.webgpu.js`、Wayland 表面、Future 与带超时的 WaitAny，示例 `wgpu-triangle` 在 Chromium 上画出三角形） | 4–6 | Linux 上浏览器支持有限（Chrome 只对部分 GPU 默认开，Firefox Linux 仍在 Nightly）；webgpu.h 的扩展部分不稳定 |
+| 三 webgpu.h → WebGPU | 同一 GPU Worker 加 WebGPU；Dawn 的 C++ 示例、wgpu（自定义后端）的 Rust 示例、ImGui 的 WebGPU 后端（第 1 步已做，2026-11-23，[webgpu.md](webgpu.md)：选型定为按 webgpu.yml 自己生成序列化、走 GLES 的命令环；上游核心 webgpu.h 的盒内库 `libwebgpu`、按需载入的 `gpu.webgpu.js`、Wayland 表面、Future 与带超时的 WaitAny，示例 `wgpu-triangle` 在 Chromium 上画出三角形；第 2 步已做：几个线程按程序排的先后用一个设备、计算管线、一个进程两个窗口、Dear ImGui 自己的 SDL3 + WebGPU 示例不改一个文件就跑，示例 `wgpu-compute`、`wgpu-windows`、`imgui-wgpu-demo`） | 4–6 | Linux 上浏览器支持有限（Chrome 只对部分 GPU 默认开，Firefox Linux 仍在 Nightly）；webgpu.h 的扩展部分不稳定 |
 | 四 兼容与打磨（按需挑） | 输入法（`text-input-v3`，浏览器一侧见 [browser-capabilities.md](browser-capabilities.md) 的 D；已做，2026-11-23，[display.md](display.md)“输入法”）、分数缩放、CJK 字体层（已做，同日，[images.md](images.md)“字体”）、Xwayland、给 agent 的界面树、GTK4/Qt6 大程序 | 每项 1–4 | 各项独立，可延后 |
 
 **Firefox、WebKit 实测之后（2026-11-22，2.3）**，与上面的推荐有冲突的两处：
@@ -578,7 +578,9 @@ present 不直接呈现 `getCurrentTexture()` 的那张：帧画进 GPU Worker �
 - **winit** 的 Wayland 后端关掉 `wayland-dlopen` 时是纯 Rust 的协议实现，开着则 `dlopen` libwayland-client（盒里也行），接上显示 Worker
   即可；egui、Slint、Bevy 跟着它。
 - **Dawn 写的 C++ 程序**：链盒内的 `libwebgpu`（本项目的 webgpu.h 实现），只用核心 API 的不用改；用了 Dawn 扩展的要改。
-- **SDL3、GLFW、Dear ImGui**：窗口走 Wayland，渲染各自已有 GL 或 WebGPU 后端（ImGui 有 `imgui_impl_wgpu`），不用改。
+- **SDL3、GLFW、Dear ImGui**：窗口走 Wayland，渲染各自已有 GL 或 WebGPU 后端（ImGui 有 `imgui_impl_wgpu`），不用改。已核对（三期第 2 步，
+  [webgpu.md](webgpu.md)“现成的程序”）：ImGui 1.93.0 的 SDL3 + WebGPU 示例一个文件不改就跑；它的后端认 Dawn、wgpu-native、WGVK 三种
+  webgpu.h，WGVK 那种照上游写，编时定义它即可。
 
 ## 5. 两条桥一起
 
@@ -594,7 +596,9 @@ present 不直接呈现 `getCurrentTexture()` 的那张：帧画进 GPU Worker �
 
 三期第 1 步之后（[webgpu.md](webgpu.md)）：命令环、门铃与 `ring.c` 两个库共用（GLES 的 op 在 1024 以下，webgpu.h 的从 `0x1000` 起）；GPU Worker
 同一个，WebGPU 的部分（`gpu.webgpu.js`）在进程第一次用时才载入，`/dev/gpu` 连接时说明要哪种 API；表面都经 `h5box_gpu_v1`（WebGPU 的表面号带
-最高位），显示与内核没有改；Fifo 等的是同一个帧回调；截图同样请 GPU Worker 读回下一帧。
+最高位），显示与内核没有改；Fifo 等的是同一个帧回调；截图同样请 GPU Worker 读回下一帧。第 2 步：环仍是每线程一个，webgpu.h 的命令在
+`ring.c` 里跨线程按程序排的先后（换线程时等 Worker 读完上一个线程的环，[webgpu.md](webgpu.md)“几个线程”），GLES 的不参与（上下文属于线程，
+EGL 管）；线程结束时关环、同一地址的新环照读，两个 API 都受益。
 
 **一块 canvas 只能取一种上下文**（`getContext` 取过 `webgl2` 就取不到 `webgpu`、`2d`）：显示 Worker 按表面的内容类型分配——
 `wl_shm` 的表面由它自己用 2D 上下文画（不占 WebGL 名额）；第一次有 EGL 或 WebGPU 表面建在某个 `wl_surface` 上时，换一块新的 canvas
@@ -607,7 +611,8 @@ GPU 默认开、Firefox 仍在 Nightly，这里只能靠 SwiftShader 开关测�
 **最小可用范围**：GLES 是 ES 2.0 全部 + ES 3.0 里 WebGL2 有的部分、EGL 1.5 子集（上节）、客户端顶点数组、只写映射、扩展映射；
 先不做 ES 3.1+、程序二进制、EGLImage、共享上下文。webgpu.h 是上游稳定的核心 API、Future 的三种模式与带超时的 `WaitAny`、
 Wayland 表面、错误作用域、设备丢失；不做各实现的私有扩展。webgpu.h 的这些三期第 1 步都有了（202 个函数都定义，按核心 API 的全部方法生成；
-在浏览器里核对过的是示例用到的那部分，[webgpu.md](webgpu.md)“限制”）。
+在浏览器里核对过的是示例用到的那部分，[webgpu.md](webgpu.md)“限制”）；第 2 步在浏览器里加核了计算管线（异步建、直接与间接分派、
+着色器的校验错误）、几个线程用一个设备、一个进程两个表面与 Dear ImGui 的整个 WebGPU 后端。
 
 ## 6. 显示 Worker 与内核要补的
 
