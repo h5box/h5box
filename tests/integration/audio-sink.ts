@@ -19,6 +19,8 @@ export interface SinkStream {
   endAsked: boolean;
   /** The sink let it go. */
   ended: boolean;
+  /** When it let go (performance.now()). */
+  endedAt: number;
   resumes: number;
 }
 
@@ -48,7 +50,10 @@ export function createSink(opts: { running?: boolean; latency?: number } = {}): 
       const close = (): void => {
         if (timer) clearInterval(timer);
         timer = null;
-        if (s) s.ended = true;
+        if (s) {
+          s.ended = true;
+          s.endedAt = performance.now();
+        }
         closers.delete(close);
         post({ type: 'ended' });
         port.close();
@@ -76,7 +81,7 @@ export function createSink(opts: { running?: boolean; latency?: number } = {}): 
           const ring = new Ring(m.ring);
           renderer = new Renderer(ring, m.rate);
           gain = m.gain;
-          s = { rate: m.rate, ring, out: Array.from({ length: ring.channels }, () => []), gains: [m.gain], running: false, endAsked: false, ended: false, resumes: 0 };
+          s = { rate: m.rate, ring, out: Array.from({ length: ring.channels }, () => []), gains: [m.gain], running: false, endAsked: false, ended: false, endedAt: 0, resumes: 0 };
           streams.push(s);
           if (opts.running === false) post({ type: 'state', running: false, latency: 0 });
           else run();
@@ -98,12 +103,21 @@ export function createSink(opts: { running?: boolean; latency?: number } = {}): 
   };
 }
 
-/** The frequency of a sine in `x` (rate `rate`), from its rising zero crossings, and its RMS level. */
+const median = (v: number[]): number => v.sort((a, b) => a - b)[v.length >> 1] ?? 0;
+
+/**
+ * The frequency of a sine in `x` (rate `rate`) and its RMS level: the median period between rising zero crossings and
+ * the median level of blocks of 1024 frames, so that a gap (an underrun on a loaded machine) changes neither.
+ */
 export function measure(x: number[], rate: number): { hz: number; rms: number } {
   const crossings: number[] = [];
   for (let i = 1; i < x.length; i++) if (x[i - 1] < 0 && x[i] >= 0) crossings.push(i - x[i] / (x[i] - x[i - 1]));
-  const hz = crossings.length > 1 ? ((crossings.length - 1) * rate) / (crossings[crossings.length - 1] - crossings[0]) : 0;
-  let sum = 0;
-  for (const v of x) sum += v * v;
-  return { hz, rms: Math.sqrt(sum / Math.max(1, x.length)) };
+  const periods = crossings.slice(1).map((c, i) => c - crossings[i]);
+  const levels: number[] = [];
+  for (let b = 0; b + 1024 <= x.length; b += 1024) {
+    let sum = 0;
+    for (let i = b; i < b + 1024; i++) sum += x[i] * x[i];
+    levels.push(Math.sqrt(sum / 1024));
+  }
+  return { hz: periods.length ? rate / median(periods) : 0, rms: median(levels) };
 }

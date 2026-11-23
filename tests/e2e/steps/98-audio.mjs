@@ -13,12 +13,19 @@
 // A browser whose AudioContext never runs, click or not (Firefox in a container without a sound server), plays
 // nothing anywhere: then the steps check that programs keep time and the box cleans up, and say why the rest is skipped.
 
-import { createRequire } from 'node:module';
 import { serveEmbedders } from '../embedders.mjs';
 
 const DSP = '/opt/tests/dsp';
-/** A hidden frame with allow: ['autoplay']: its state with no click, and after box.audio.resume() in a click on the page. */
-const AUTOPLAY = { chromium: ['playing', 'playing'], firefox: ['playing', 'playing'], webkit: ['playing', 'playing'] };
+/**
+ * What a box in a frame does, as measured in each browser (docs/audio.md, frame): without allow: ['autoplay'], its
+ * state before a click, after one on the page beside the frame, after one in the frame; with it and the frame hidden,
+ * with no click and after box.audio.resume() in a click on the page.
+ */
+const FRAME = {
+  chromium: { plain: ['waiting', 'waiting', 'playing'], autoplay: ['playing', 'playing'] },
+  firefox: { plain: ['waiting', 'waiting', 'playing'], autoplay: ['playing', 'playing'] },
+  webkit: { plain: ['waiting', 'waiting', 'playing'], autoplay: ['playing', 'playing'] },
+};
 
 /** In every document of the context: AudioContexts and taps on what goes to their destinations. */
 function TAP() {
@@ -60,26 +67,26 @@ function TAP() {
 
 /** Whether a bare AudioContext can run in this page after a click (no: no sound device here, or none allowed). */
 async function contextRuns() {
+  const within = (p, ms, value) => Promise.race([p, new Promise((r) => setTimeout(() => r(value), ms))]);
   const c = new AudioContext();
-  const ran = await Promise.race([c.resume().then(() => true), new Promise((r) => setTimeout(() => r(false), 3000))]);
-  await c.close().catch(() => {});
+  const ran = await within(c.resume().then(() => true), 3000, false);
+  await within(c.close().catch(() => {}), 1000);
   return ran;
 }
 
-export default async function ({ step, skip, assert, root, browserName }) {
-  const playwright = createRequire(import.meta.url)('playwright');
-  const browser = await playwright[browserName].launch();
+export default async function ({ page: demo, step, skip, assert, root, browserName }) {
   const server = await serveEmbedders(root);
   const frameOrigin = `http://localhost:${server.port}`;
-  const context = await browser.newContext({ viewport: { width: 800, height: 600 } });
+  const context = await demo.context().browser().newContext({ viewport: { width: 800, height: 600 } });
   await context.addInitScript(TAP);
   const errors = [];
   const newPage = async () => {
     const page = await context.newPage();
     page.on('pageerror', (err) => errors.push(String(err)));
     await page.goto(server.pageAt());
-    // In the page: boot (in a frame for `frame`), and the box's states as they come.
-    await page.evaluate(async () => {
+    // In the page: boot (in a frame for `frame`), the box's states as they come, and a program that plays a 440 Hz
+    // sine (stereo, 48 kHz, half scale) until it is killed.
+    await page.evaluate(async (dsp) => {
       const { boot } = await import('/dist/h5box.js');
       window.bootBox = async (options) => {
         const box = await boot(options);
@@ -94,209 +101,193 @@ export default async function ({ step, skip, assert, root, browserName }) {
         }
       };
       window.sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-    });
+      window.hold = async (box) => {
+        let out = '';
+        const p = box.run(dsp, ['hold', '48000'], { onStdout: (d) => (out += new TextDecoder().decode(d)) });
+        await window.until(() => out.includes('holding'), 'the program to play');
+        // It ends killed or with the box (whose calls then fail): neither is an error here.
+        p.then(
+          () => {},
+          () => {},
+        );
+        // Not the process itself: it is a thenable, which an await would wait out.
+        return { kill: () => p.kill(9).catch(() => {}) };
+      };
+    }, DSP);
     return page;
   };
+  /** The tap's measure (in `frame`, the page's by default) once `ok` holds of it, or after 3 s: a change goes through the kernel first. */
+  const settled = (page, ok, frame = page) =>
+    frame.evaluate(async (ok) => {
+      const test = new Function('h', `return ${ok}`);
+      const end = performance.now() + 3000;
+      let h;
+      while (!test((h = window.__audio.heard())) && performance.now() < end) await new Promise((r) => setTimeout(r, 100));
+      return h;
+    }, ok);
   let silent = false;
   try {
     await step('audio (page): the sine at its rate and level; held, then a click on the page resumes it; volume, mute, an underrun; closed at the end, on kill and at shutdown', async () => {
       const page = await newPage();
-      await page.evaluate(async (dsp) => {
+      await page.evaluate(async () => {
         const box = (window.box = await window.bootBox({ rootfs: '/demo/rootfs.h5img' }));
-        window.t0 = performance.now();
-        window.tone = box.exec([dsp, 'tone', '48000', '2', '16', '1000', '6000']);
-        await window.until(() => box.audio.state !== 'idle', 'the stream to start');
-      }, DSP);
+        window.held = await window.hold(box);
+      });
       const first = await page.evaluate(() => window.box.audio.state);
       // Under Playwright the three let a page play without a gesture (Firefox by its profile's preferences); a held one gets a click.
       if (first === 'waiting') {
         await page.mouse.click(400, 300);
         await page.evaluate(() => window.until(() => window.box.audio.state !== 'waiting', 'a click to resume it', 3000)).catch(() => {});
       }
-      const r = await page.evaluate(async () => {
-        const box = window.box;
-        const out = { first: box.states.at(-1), state: box.audio.state, rate: window.__audio.contexts[0]?.sampleRate };
-        if (box.audio.state === 'playing') {
-          await window.sleep(1000);
-          out.full = window.__audio.heard();
-          out.info = (await box.audio.info()).streams[0];
-          // Held as a page without a gesture would hold it: the box waits, a click resumes it (the listener is on the
-          // document only meanwhile).
-          await window.__audio.contexts[0].suspend();
-          await window.until(() => box.audio.state === 'waiting', 'the box to say it waits');
-        }
-        return out;
-      });
+      const r = await page.evaluate(() => ({ first: window.box.states.slice(), state: window.box.audio.state, rate: window.__audio.contexts[0]?.sampleRate }));
       if (r.state === 'playing') {
+        r.full = await settled(page, 'Math.abs(h.rms - 0.354) < 0.03');
+        r.info = await page.evaluate(async () => (await window.box.audio.info()).streams[0]);
+        // Held as a page without a gesture would hold it: the box waits, a click resumes it (the listener is on the
+        // document only meanwhile).
+        await page.evaluate(async () => {
+          await window.__audio.contexts[0].suspend();
+          await window.until(() => window.box.audio.state === 'waiting', 'the box to say it waits');
+        });
         await page.mouse.click(400, 300);
         r.resumed = await page.evaluate(async () => {
           await window.until(() => window.box.audio.state === 'playing', 'a click to resume it', 3000).catch(() => {});
           return window.box.audio.state;
         });
+        await page.evaluate(() => (window.box.audio.volume = 0.5));
+        r.half = await settled(page, 'Math.abs(h.rms - 0.177) < 0.02');
+        await page.evaluate(() => (window.box.audio.muted = true));
+        r.muted = await settled(page, 'h.rms < 0.005');
+        await page.evaluate(() => (window.box.audio.muted = false));
       }
+      // Killed: its sound stops, its context closes.
       Object.assign(
         r,
         await page.evaluate(async () => {
-          const box = window.box;
-          const out = {};
-          if (box.audio.state === 'playing') {
-            // What the tap heard once the change has gone through the kernel to the page (WebKit's kernel can be slow to
-            // pass it on), or after 3 s.
-            const settled = async (ok) => {
-              const end = performance.now() + 3000;
-              let h;
-              while (!ok((h = window.__audio.heard())) && performance.now() < end) await window.sleep(100);
-              return h;
-            };
-            box.audio.volume = 0.5;
-            await window.sleep(700);
-            out.half = await settled((h) => Math.abs(h.rms - 0.177) < 0.02);
-            box.audio.muted = true;
-            await window.sleep(700);
-            out.muted = await settled((h) => h.rms < 0.005);
-          }
-          const t = await window.tone;
-          out.toneMs = Math.round(performance.now() - window.t0);
-          out.tone = t.stdout.trim();
-          await window.until(() => box.audio.state === 'idle', 'idle after the program');
-          await window.until(() => window.__audio.states().every((s) => s === 'closed'), 'the context to close', 3000).catch(() => {});
-          out.after = window.__audio.states();
-          out.states = box.states;
-          return out;
+          const t = performance.now();
+          window.held.kill();
+          await window.until(() => window.__audio.contexts[0]?.state === 'closed', 'the context of a killed program to close', 3000).catch(() => {});
+          return { killedMs: Math.round(performance.now() - t), afterKill: window.__audio.states() };
         }),
       );
-      assert.equal(r.rate, 48000, 'the context runs at the stream rate');
-      assert.match(r.tone, /^tone 1152000 bytes in \d+ ms/);
-      // Taken off at its rate, playing or held: 6 s of sound.
-      assert.ok(r.toneMs > 5000 && r.toneMs < 10000, `${r.toneMs} ms`);
-      assert.deepEqual(r.after, ['closed']);
+      assert.equal(r.rate, 48000, `the context runs at the stream's rate: ${JSON.stringify(r)}`);
+      assert.deepEqual(r.afterKill, ['closed'], JSON.stringify(r));
       if (!r.full) {
         silent = !(await page.evaluate(contextRuns));
         assert.ok(silent, `held after a click, though a context can run here: ${JSON.stringify(r)}`);
-        assert.deepEqual(r.states, ['idle', 'waiting', 'idle']);
-        skip('audio (page): what reaches the output', `${browserName} ${browser.version()} has no sound output here: an AudioContext never runs, a click or not`);
+        skip('audio (page): what reaches the output', `${browserName} has no sound output here: an AudioContext never runs, a click or not`);
       } else {
-        assert.ok(Math.abs(r.full.hz - 1000) < 5, JSON.stringify(r));
-        assert.ok(Math.abs(r.full.rms - 0.354) < 0.03, JSON.stringify(r));
+        assert.ok(Math.abs(r.full.hz - 440) < 3 && Math.abs(r.full.rms - 0.354) < 0.03, JSON.stringify(r));
         assert.equal(r.resumed, 'playing', JSON.stringify(r));
         assert.ok(Math.abs(r.half.rms - 0.177) < 0.02, JSON.stringify(r));
         assert.ok(r.muted.rms < 0.005, JSON.stringify(r));
-        assert.deepEqual(r.states.slice(-4), ['playing', 'waiting', 'playing', 'idle'], JSON.stringify(r));
         console.log(
-          `  page: ${r.full.hz} Hz at ${r.full.rms} RMS (first ${r.first}), half ${r.half.rms}, muted ${r.muted.rms}; buffer ${r.info.bufferBytes} bytes,` +
-            ` latency after the ring ${r.info.latencyMs} ms, ${r.info.underruns} underruns; states ${r.states.join(' > ')}`,
+          `  page: ${r.full.hz} Hz at ${r.full.rms} RMS (states ${r.first.join(' > ')}), half ${r.half.rms}, muted ${r.muted.rms}; buffer ${r.info.bufferBytes} bytes,` +
+            ` latency after the ring ${r.info.latencyMs} ms; the context closed ${r.killedMs} ms after the kill`,
         );
       }
-      // An underrun: 300 ms of sound, nothing for 500 ms while the stream stays open, 300 ms more.
       const u = await page.evaluate(async (dsp) => {
         const box = window.box;
+        const out = {};
+        // 2 s of sound: taken off at its rate, played or held; then the stream plays out and its context closes.
+        const t0 = performance.now();
+        const tone = await box.exec([dsp, 'tone', '48000', '2', '16', '1000', '2000']);
+        out.toneMs = Math.round(performance.now() - t0);
+        out.tone = tone.stdout.trim();
+        await window.until(() => box.audio.state === 'idle', 'idle after the program');
+        await window.until(() => window.__audio.contexts.at(-1).state === 'closed', 'its context to close', 3000).catch(() => {});
+        out.afterTone = window.__audio.contexts.at(-1).state;
+        // An underrun: 300 ms of sound, nothing for 500 ms while the stream stays open, 300 ms more.
         let done = false;
         const gap = box.exec([dsp, 'gap', '48000']).finally(() => (done = true));
-        let underruns = 0;
+        out.underruns = 0;
         while (!done) {
-          underruns = Math.max(underruns, (await box.audio.info()).streams[0]?.underruns ?? 0);
+          out.underruns = Math.max(out.underruns, (await box.audio.info()).streams[0]?.underruns ?? 0);
           await window.sleep(50);
         }
         await gap;
-        // Killed: its sound stops, its context closes.
-        const hold = box.run(dsp, ['hold', '48000']);
-        await window.until(() => box.audio.state !== 'idle', 'the held stream to start');
-        await window.sleep(500);
-        const n = window.__audio.contexts.length;
-        hold.kill(9);
-        const t = performance.now();
-        await window.until(() => window.__audio.contexts[n - 1]?.state === 'closed', 'the context of a killed program to close', 3000);
-        const killedMs = Math.round(performance.now() - t);
         // Shut down while it plays: closed too.
-        box.run(dsp, ['hold', '48000']);
-        await window.until(() => window.__audio.contexts.length > n && box.audio.state !== 'idle', 'another stream');
-        await window.sleep(300);
+        await window.hold(box);
+        const n = window.__audio.contexts.length;
         await box.shutdown();
-        await window.until(() => window.__audio.states().every((s) => s === 'closed'), 'every context to close after shutdown', 3000);
-        return { underruns, killedMs, after: window.__audio.states() };
+        await window.until(() => window.__audio.states().every((s) => s === 'closed'), 'every context to close after shutdown', 3000).catch(() => {});
+        out.afterShutdown = window.__audio.states().slice(n - 1);
+        return out;
       }, DSP);
+      assert.match(u.tone, /^tone 384000 bytes in \d+ ms/);
+      assert.ok(u.toneMs > 1500 && u.toneMs < 8000, `${u.toneMs} ms`);
+      assert.equal(u.afterTone, 'closed');
+      assert.deepEqual(u.afterShutdown, ['closed']);
       if (!silent) assert.ok(u.underruns >= 1, JSON.stringify(u));
-      assert.ok(u.after.every((s) => s === 'closed'), JSON.stringify(u));
-      console.log(`  page: the context of a killed program closed in ${u.killedMs} ms; ${u.underruns} underrun in the gap`);
+      console.log(`  page: 2 s of sound written in ${u.toneMs} ms; ${u.underruns} underrun in the gap`);
       await page.close();
     });
 
-    await step('audio (frame, no autoplay): held until a click in the frame, then the sine', async () => {
-      const page = await newPage();
-      const r = await page.evaluate(
-        async ({ origin, dsp }) => {
-          const div = document.body.appendChild(document.createElement('div'));
-          div.style.cssText = 'width: 640px; height: 480px';
-          const box = (window.box = await window.bootBox({ frame: { url: `${origin}/dist/frame.html`, parent: div }, rootfs: `${origin}/demo/rootfs.h5img` }));
-          await box.display.enable();
-          await box.display.attach(div);
-          window.tone = box.exec([dsp, 'tone', '44100', '1', '16', '441', '6000']);
-          await window.until(() => box.audio.state !== 'idle', 'the stream to start');
-          await window.sleep(1000);
-          return { state: box.audio.state };
-        },
-        { origin: frameOrigin, dsp: DSP },
-      );
-      // A click on the page beside the frame is not one in the frame.
-      await page.mouse.click(700, 550);
-      await page.waitForTimeout(800);
-      const beside = await page.evaluate(() => window.box.audio.state);
-      await page.mouse.click(320, 240);
-      const after = await page.evaluate(async () => {
-        await window.until(() => window.box.audio.state === 'playing', 'a click in the frame to resume it', 3000).catch(() => {});
-        return window.box.audio.state;
+    for (const autoplay of [false, true]) {
+      const name = autoplay
+        ? 'audio (frame, allow autoplay): a hidden frame with no click, then box.audio.resume() in a click on the page'
+        : 'audio (frame, no autoplay): held until a click in the frame, then the sine';
+      await step(name, async () => {
+        const page = await newPage();
+        await page.evaluate(
+          async ({ origin, autoplay }) => {
+            const div = document.body.appendChild(document.createElement('div'));
+            div.style.cssText = 'width: 640px; height: 480px';
+            const frame = { url: `${origin}/dist/frame.html`, parent: div, ...(autoplay ? { allow: ['autoplay'] } : {}) };
+            const box = (window.box = await window.bootBox({ frame, rootfs: `${origin}/demo/rootfs.h5img` }));
+            if (autoplay) {
+              const button = document.body.appendChild(document.createElement('button'));
+              button.textContent = 'sound';
+              button.style.cssText = 'position: fixed; right: 0; bottom: 0; width: 100px; height: 60px';
+              button.onclick = () => box.audio.resume();
+            } else {
+              // Its display on the page, so that the frame is there to click in.
+              await box.display.enable();
+              await box.display.attach(div);
+            }
+            window.held = await window.hold(box);
+            await window.until(() => box.audio.state !== 'idle', 'the stream to start');
+            await window.sleep(1000);
+          },
+          { origin: frameOrigin, autoplay },
+        );
+        const seen = [await page.evaluate(() => window.box.audio.state)];
+        const clickThen = async () => {
+          await page.evaluate(() => window.until(() => window.box.audio.state === 'playing', 'the sound', 3000).catch(() => {}));
+          seen.push(await page.evaluate(() => window.box.audio.state));
+        };
+        if (autoplay) {
+          await page.click('button');
+          await clickThen();
+        } else {
+          // A click on the page beside the frame is not one in the frame.
+          await page.mouse.click(700, 550);
+          await page.waitForTimeout(800);
+          seen.push(await page.evaluate(() => window.box.audio.state));
+          await page.mouse.click(320, 240);
+          await clickThen();
+        }
+        // Playwright reaches the cross-origin frame in Chromium and WebKit, not Firefox: there the worklet's quanta tell.
+        const frame = page.frames().find((f) => f.url().startsWith(frameOrigin));
+        const heard = seen.at(-1) === 'playing' && frame ? await settled(page, 'Math.abs(h.rms - 0.354) < 0.03', frame) : null;
+        const info = (await page.evaluate(() => window.box.audio.info())).streams[0];
+        await page.evaluate(async () => {
+          window.held.kill();
+          await window.box.shutdown();
+        });
+        console.log(`  frame${autoplay ? ' with autoplay, hidden' : ''}: ${seen.join(' > ')}; heard ${JSON.stringify(heard)}; quanta ${info?.quanta}`);
+        await page.close();
+        if (silent) {
+          assert.equal(seen.at(-1), 'waiting');
+          return skip(`${name}: what reaches the output`, 'no sound output in this browser (above)');
+        }
+        assert.deepEqual(seen, FRAME[browserName][autoplay ? 'autoplay' : 'plain'], 'the frame behaves otherwise than measured');
+        if (seen.at(-1) !== 'playing') return;
+        assert.ok(info.quanta > 0, JSON.stringify(info));
+        if (frame) assert.ok(Math.abs(heard.hz - 440) < 3 && Math.abs(heard.rms - 0.354) < 0.03, JSON.stringify(heard));
       });
-      await page.waitForTimeout(1000);
-      const frame = page.frames().find((f) => f.url().startsWith(frameOrigin));
-      const heard = after === 'playing' && frame ? await frame.evaluate(() => window.__audio.heard()) : null;
-      const info = await page.evaluate(() => window.box.audio.info());
-      await page.evaluate(async () => {
-        await window.tone;
-        await window.box.shutdown();
-      });
-      console.log(`  frame: before ${r.state}, after a click beside it ${beside}, in it ${after}; heard ${JSON.stringify(heard)}; quanta ${info.streams[0]?.quanta}`);
-      if (silent) {
-        assert.equal(after, 'waiting');
-        return skip('audio (frame): what reaches the output', 'no sound output in this browser (above)');
-      }
-      if (browserName !== 'webkit') assert.deepEqual([r.state, beside], ['waiting', 'waiting']);
-      assert.equal(after, 'playing');
-      assert.ok(info.streams[0].quanta > 0, JSON.stringify(info));
-      // Playwright reaches the cross-origin frame in Chromium and WebKit, not Firefox: there the worklet's quanta tell.
-      if (frame) assert.ok(Math.abs(heard.hz - 441) < 3 && Math.abs(heard.rms - 0.354) < 0.03, JSON.stringify(heard));
-    });
+    }
 
-    await step('audio (frame, allow autoplay): a hidden frame with no click, then box.audio.resume() in a click on the page', async () => {
-      const page = await newPage();
-      await page.evaluate(
-        async ({ origin, dsp }) => {
-          const box = (window.box = await window.bootBox({ frame: { url: `${origin}/dist/frame.html`, allow: ['autoplay'] }, rootfs: `${origin}/demo/rootfs.h5img` }));
-          const button = document.body.appendChild(document.createElement('button'));
-          button.textContent = 'sound';
-          button.style.cssText = 'width: 200px; height: 100px';
-          button.onclick = () => box.audio.resume();
-          window.tone = box.exec([dsp, 'tone', '22050', '2', '8', '300', '5000']);
-          await window.until(() => box.audio.state !== 'idle', 'the stream to start');
-          await window.sleep(1500);
-        },
-        { origin: frameOrigin, dsp: DSP },
-      );
-      const noClick = await page.evaluate(() => window.box.audio.state);
-      await page.click('button');
-      const afterResume = await page.evaluate(async () => {
-        await window.until(() => window.box.audio.state === 'playing', 'resume() to let it play', 3000).catch(() => {});
-        return window.box.audio.state;
-      });
-      const info = await page.evaluate(() => window.box.audio.info());
-      await page.evaluate(async () => {
-        await window.tone;
-        await window.box.shutdown();
-      });
-      console.log(`  frame with autoplay: hidden, no click: ${noClick}; after resume() in a click on the page: ${afterResume}; quanta ${info.streams[0]?.quanta}`);
-      if (silent) return assert.equal(afterResume, 'waiting');
-      // What each browser does here, as measured (docs/audio.md, frame): the gesture on the page does not reach a frame.
-      assert.deepEqual([noClick, afterResume], AUTOPLAY[browserName], 'the frame with autoplay behaves otherwise than measured');
-    });
 
     await step('audio (programs): sdl3-demo --beep plays a tone at a key; ffmpeg -f oss plays a sine', async () => {
       const page = await newPage();
@@ -366,7 +357,6 @@ export default async function ({ step, skip, assert, root, browserName }) {
     assert.deepEqual(errors, []);
   } finally {
     await context.close();
-    await browser.close();
     await server.close();
   }
 }

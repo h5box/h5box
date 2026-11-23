@@ -78,6 +78,40 @@ try {
       );
     }
   }
+  // SDL3 itself (sdl3-demo --beep, headless display): it asks for two fragments, waits for one free with GETOSPACE
+  // every 10 ms and writes silence between beeps; its stream as the box reports it after --seconds.
+  for (const busy of [false, true]) {
+    const label = `sdl3-demo --beep, ${busy ? 'a spinning program per core' : 'idle'}`;
+    if (only && !only.test(label)) continue;
+    const started = page.evaluate(
+      async ([dsp, seconds, busy]) => {
+        const box = window.box;
+        if (!(await box.exists('/usr/bin/sdl3-demo'))) return { missing: true };
+        await box.display.enable();
+        let out = '';
+        const sdl = box.run('/usr/bin/sdl3-demo', ['--beep'], { env: box.env, onStdout: (d) => (out += new TextDecoder().decode(d)) });
+        sdl.then(
+          () => {},
+          () => {},
+        );
+        const spinners = busy ? Array.from({ length: navigator.hardwareConcurrency }, () => box.run(dsp.replace('dsp', 'spin'), ['until-int'])) : [];
+        for (const p of spinners) p.then(() => {}, () => {});
+        await new Promise((r) => setTimeout(r, seconds * 1000));
+        const s = (await box.audio.info()).streams[0];
+        for (const p of [sdl, ...spinners]) await p.kill(9).catch(() => {});
+        return { s, audio: /audio .*/.exec(out)?.[0] };
+      },
+      [DSP, seconds, busy],
+    );
+    await page.waitForTimeout(1500);
+    await page.mouse.click(5, 5);
+    const r = await started;
+    if (r.missing) {
+      console.log(`${label}: no sdl3-demo in demo/apps`);
+      break;
+    }
+    console.log(`${label}: ${r.audio}; underruns ${r.s?.underruns}, buffer ${r.s?.bufferBytes} bytes, ${r.s?.quanta} quanta, ${r.s?.latencyMs} ms after the ring, running ${r.s?.running}`);
+  }
   const w = await page.evaluate(async (dsp) => (await window.box.exec([dsp, 'bench', '2000'])).stdout.trim(), DSP);
   console.log(`write() of 4096 bytes: ${w}`);
   const q = await page.evaluate((code) => {

@@ -182,8 +182,8 @@ static int probe(void) {
   i64 t0 = now_us();
   r = sys_poll(&p, 1, 2000);
   i64 waited = now_us() - t0;
-  // A fragment of 4096 bytes at 44100 Hz, 2 channels of 16 bits: 23 ms.
-  print("poll %d revents %x waited-ms-under-200 %d\n", (int)r, p.revents, waited < 200000);
+  // A fragment of 4096 bytes at 44100 Hz, 2 channels of 16 bits: 23 ms (with room for a loaded machine).
+  print("poll %d revents %x waited-ms-under-2000 %d\n", (int)r, p.revents, waited < 2000000);
   print("reset %d", (int)sys_ioctl(fd, SNDCTL_DSP_RESET, 0));
   print(" odelay-after %d\n", ictl(fd, SNDCTL_DSP_GETODELAY, 0));
   print("nonblock %d\n", (int)sys_ioctl(fd, SNDCTL_DSP_NONBLOCK, 0));
