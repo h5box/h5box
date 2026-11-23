@@ -131,7 +131,8 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
   };
 
   // --- sound (begin) ---
-  const oss = createOssAdapter(mem, call, host.sys.channel.hdr);
+  // The Node.js runtime's native library hands over a client with call() and no channel (nodejs/bindings/native.ts).
+  const oss = createOssAdapter(mem, call, (host.sys.channel as SyscallClient['channel'] | undefined)?.hdr ?? null);
   const write = (fd: number, buf: number, count: number): number =>
     count >>> 0 ? oss.write(fd, buf >>> 0, count >>> 0, () => copyWrite(fd, buf, count)) : copyWrite(fd, buf, count);
   // --- sound (end) ---

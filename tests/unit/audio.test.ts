@@ -7,10 +7,11 @@ import { describe, it } from 'node:test';
 import { createRing, DONE, DRAIN, KERNEL, OWNER, PAUSE, READ, Renderer, S16LE, sampleAt, STATE, STOP, U8, UNDERRUNS, WORKLET, WRITE } from '../../src/audio/ring.ts';
 import { layout, MIN_BUFFER_MS } from '../../src/kernel/dsp.ts';
 import { createOssAdapter } from '../../src/runtime/wali/oss.ts';
+import { createWaliSyscalls } from '../../src/runtime/wali/syscalls.ts';
 import { boxAudio } from '../../src/api/audio.ts';
 import { Mem } from '../../src/runtime/mem.ts';
 import { K } from '../../src/shared/kcalls.ts';
-import { CH_DSP } from '../../src/shared/channel.ts';
+import { CH_DSP, type SyscallClient } from '../../src/shared/channel.ts';
 import { AFMT_S16_LE, AFMT_U8, OSS_WRITE, SNDCTL } from '../../src/shared/oss.ts';
 
 /** `frames` frames of S16LE with `channels`, each sample the value `f(frame, channel)`. */
@@ -268,6 +269,40 @@ describe('WALI adapter for OSS', () => {
     assert.equal(oss.write(8, 1024, 4096, copy(false)), 4096);
     oss.write(8, 1024, 4096, copy(false));
     assert.deepEqual(calls.at(-1), ['copy']);
+  });
+
+  it("writes as before through a client with no channel, as the Node.js runtime's native library makes the layer", () => {
+    const mem = new Mem(new WebAssembly.Memory({ initial: 1 }));
+    const calls: unknown[][] = [];
+    // nodejs/bindings/native.ts hands createWaliSyscalls only these three of the client.
+    const sys = {
+      call: (nr: number, ...args: unknown[]) => (calls.push([nr, ...args]), nr === K.write ? (args[1] as Uint8Array).byteLength : -38),
+      realtime: null,
+      signalPending: () => false,
+    };
+    const no = (): never => {
+      throw new Error('not here');
+    };
+    const wali = createWaliSyscalls({
+      mem,
+      sys: sys as unknown as SyscallClient,
+      pid: 1,
+      tid: 1,
+      argv: [],
+      envFile: '',
+      bootTime: 0,
+      cpuCount: 1,
+      exit: no,
+      exitThread: no,
+      execUnwind: no,
+      fork: no,
+      setjmp: no,
+      longjmp: no,
+      log: () => {},
+      hasFunction: () => false,
+    });
+    assert.equal(wali.SYS_write(3, 1024, 4096), 4096);
+    assert.deepEqual(calls.map((c) => c[0]), [K.write]);
   });
 });
 

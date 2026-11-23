@@ -46,8 +46,11 @@ export interface OssAdapter {
   write(fd: number, buf: number, count: number, copy: () => number): number;
 }
 
-/** `hint`: the header of this thread's syscall channel, whose CH_DSP word the kernel sets in a write to /dev/dsp. */
-export function createOssAdapter(mem: Mem, call: (nr: number, ...args: KValue[]) => KValue, hint: Int32Array): OssAdapter {
+/**
+ * `hint`: the header of this thread's syscall channel, whose CH_DSP word the kernel sets in a write to /dev/dsp; null
+ * where there is none to read (then only an OSS ioctl tells).
+ */
+export function createOssAdapter(mem: Mem, call: (nr: number, ...args: KValue[]) => KValue, hint: Int32Array | null): OssAdapter {
   /** Descriptors known to be /dev/dsp, most likely still (the kernel says ENOTTY if not). */
   const dsp = new Set<number>();
   return {
@@ -80,6 +83,7 @@ export function createOssAdapter(mem: Mem, call: (nr: number, ...args: KValue[])
         // Another file now (closed, and the number reused): it writes as usual from now on.
         dsp.delete(fd);
       }
+      if (!hint) return copy();
       hint[CH_DSP] = 0;
       const r = copy();
       if (hint[CH_DSP]) dsp.add(fd);
