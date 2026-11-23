@@ -7,6 +7,7 @@
 // rendering of a quantum costs (audio/ring.ts's Renderer, run in the page: the audio thread cannot be timed from inside).
 //
 // Usage: npm run build && [BROWSER=firefox|webkit] node tests/e2e/audio-bench.mjs [--seconds 60] [--only <regex>]
+//          [--buffers default,0x2000c,...]   (SETFRAGMENT's arguments to try; 0x2000c is SDL3's at 48 kHz stereo)
 // A browser that cannot play here (no sound device) waits for ever: Firefox needs a sound server in its container
 // (docs/audio.md has the image used).
 
@@ -17,7 +18,9 @@ import { parseArgs } from 'node:util';
 import * as esbuild from 'esbuild';
 import { serveEmbedders } from './embedders.mjs';
 
-const { values: opts } = parseArgs({ options: { seconds: { type: 'string', default: '60' }, only: { type: 'string' } } });
+const { values: opts } = parseArgs({
+  options: { seconds: { type: 'string', default: '60' }, only: { type: 'string' }, buffers: { type: 'string', default: 'default,0x2000c' } },
+});
 const seconds = Number(opts.seconds);
 const only = opts.only ? new RegExp(opts.only) : null;
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -39,10 +42,8 @@ try {
     const { boot } = await import('/dist/h5box.js');
     window.box = await boot({ rootfs: '/demo/rootfs.h5img' });
   });
-  for (const [name, frag] of [
-    ['default buffer', ''],
-    ['SDL3 buffer (2 x 4096)', 'frag=0x2000c'],
-  ]) {
+  // SNDCTL_DSP_SETFRAGMENT's argument of each (0xMMMMSSSS: MMMM fragments of 2^SSSS bytes), 'default' for none.
+  for (const [name, frag] of opts.buffers.split(',').map((b) => (b === 'default' ? ['default buffer', ''] : [`buffer ${Number(b) >>> 16} x ${2 ** (Number(b) & 0xffff)}`, `frag=${b}`]))) {
     for (const busy of [false, true]) {
       const label = `${name}, ${busy ? 'a spinning program per core' : 'idle'}`;
       if (only && !only.test(label)) continue;

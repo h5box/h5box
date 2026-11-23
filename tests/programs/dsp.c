@@ -10,8 +10,9 @@
 //   dsp busy N                      opens it N times for writing: how many opened, and the errno of the last try
 //   dsp sync RATE                   writes 300 ms, then SNDCTL_DSP_SYNC: how long it took
 //   dsp gap RATE                    300 ms of a sine, nothing for 500 ms (the device runs dry), 300 ms more
-//   dsp bench N                     N writes of 4096 bytes that fit, each way: on the descriptor that took the ioctls
-//                                   (the kernel copies from memory) and on a dup() of it (through the syscall channel)
+//   dsp bench N                     N writes of 4096 bytes that fit, each way, in 10 rounds that take turns: on the
+//                                   descriptor that took the ioctls (the kernel copies from memory) and on a dup() of it
+//                                   (through the syscall channel); the median ns of a write each way
 #include "wali.h"
 
 // The OSS requests (shared/oss.ts has the same table): direction, type 'P', number, size.
@@ -329,6 +330,17 @@ static i64 write_us(int fd, int ctl, int n) {
   return us;
 }
 
+/** The median of `n` values (sorts them). */
+static i64 median(i64 *v, int n) {
+  for (int i = 1; i < n; i++)
+    for (int j = i; j > 0 && v[j - 1] > v[j]; j--) {
+      i64 t = v[j];
+      v[j] = v[j - 1];
+      v[j - 1] = t;
+    }
+  return v[n / 2];
+}
+
 static int bench(int n) {
   int fd = open_dsp(O_WRONLY);
   // 16384 bytes of buffer: a block always fits after a reset.
@@ -337,8 +349,14 @@ static int bench(int n) {
   memset(block, 0, sizeof block);
   write_us(fd, fd, 20);
   write_us(copy, fd, 20);
-  i64 direct = write_us(fd, fd, n), through = write_us(copy, fd, n);
-  print("bench direct %l ns, through the channel %l ns\n", direct * 1000 / n, through * 1000 / n);
+  // Turn about, 10 rounds of n/10 each way: the medians of the rounds.
+  enum { ROUNDS = 10 };
+  i64 direct[ROUNDS], through[ROUNDS];
+  for (int r = 0; r < ROUNDS; r++) {
+    direct[r] = write_us(fd, fd, n / ROUNDS) * 1000 / (n / ROUNDS);
+    through[r] = write_us(copy, fd, n / ROUNDS) * 1000 / (n / ROUNDS);
+  }
+  print("bench direct %l ns, through the channel %l ns\n", median(direct, ROUNDS), median(through, ROUNDS));
   sys_close(copy);
   sys_close(fd);
   return 0;
