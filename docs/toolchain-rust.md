@@ -96,7 +96,9 @@ thread-local、`Mutex`/`Condvar`、`RwLock`、`Barrier`、`OnceLock`、`park`、
 - **栈溢出**：wasm 没有保护页。主线程的栈在内存最前面（目标链接时 `--stack-first`），溢出时访存越界，进程以
   SIGSEGV 结束；线程的栈在堆里，溢出会悄悄改坏别的内存。std 给线程的默认栈 2 MiB（`RUST_MIN_STACK` 可改）。
 - 直接调用 wali-musl 没有的 libc 函数（例如 `libc::statx`）是链接错误（“坑”2）；std 自己用到的都在。
-- 运行时还不能装共享库（`dlopen()`，[dynamic-loading.md](dynamic-loading.md) 的第 2 步）；`cdylib` 用下面的侧模块目标编。
+- Rust 写的主程序还做不成能装共享库的那种（`-rdynamic` 链接没成：libc 重复定义，放开之后又缺 compiler-rt 的 `__multc3`，见
+  [webgpu.md](webgpu.md)“Rust：wgpu”）；crate 要 `dlopen()` 的 C 库静态链进并由 `static-dl.c` 回答。C 的主程序装 Rust 编的库没有问题：
+  `cdylib` 用下面的侧模块目标编（[dynamic-loading.md](dynamic-loading.md)）。
 
 ## 共享库（侧模块）
 

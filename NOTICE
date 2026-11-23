@@ -416,6 +416,19 @@ Cornut), its SDL3 and WebGPU backends and its SDL3 + WebGPU example, with the
 fonts imgui-demo.wasm has, and links libwebgpu, SDL3 3.4.20 (zlib licence),
 libEGL and libGLESv2, Wayland 1.24.0, libxkbcommon 1.13.2 and LLVM's libc++ and
 libc++abi (Apache License 2.0 with LLVM exception).
+wgpu-rs-triangle.wasm (in the same package) is h5box's example of wgpu
+(https://github.com/gfx-rs/wgpu; MIT or Apache License 2.0) with winit
+(https://github.com/rust-windowing/winit; Apache License 2.0); it contains
+wgpu 30.0.2, naga 30.0.2, glow 0.17.0, winit 0.31.0-beta.4,
+smithay-client-toolkit 0.21.1, the wayland-rs crates, calloop 0.14.5,
+khronos-egl 6.0.0, xkbcommon-dl 0.4.2, rustix 1.1.6, libloading 0.8.9 (ISC
+licence) and the other Rust crates listed in its crates.txt, all under
+permissive licences (MIT, Apache-2.0, Zlib, ISC, BSD-2-Clause, Unlicense,
+Unicode-3.0), and links h5box's libEGL and libGLESv2, Wayland 1.24.0 and
+libxkbcommon 1.13.2. wgpu, wgpu-core, wgpu-hal, wgpu-types, glow, the winit
+crates and rustix are built with the changes that
+tools/toolchain/rust/patch-wasm-linux.sh and patch-rustix.sh make to them
+(a wasm32 Linux target is not a web page).
 
 The demo page's bundle, demo/dist/main.js (not in dist/), contains xterm.js
 (@xterm/xterm, MIT licence, Copyright (c) 2017-2019, The xterm.js authors,

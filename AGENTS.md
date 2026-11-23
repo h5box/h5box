@@ -92,7 +92,7 @@ h5box/
 ├── tools/            prepare-wasm、build-programs、mkimage、mkrootfs、wheels、userland.mjs（按需程序登记表）、
 │                     cors-proxy.mjs（跨域代理）、empty-package/（空包）、release/（出发版附件）。禁：被 src/ 导入
 │   ├── toolchain/    C/C++ 工具链：wali-cc、构建脚本、补丁、node-native/、ffmpeg/、wheels/（包配方）、wayland/（显示的客户）
-│   │   └── rust/     Rust 工具链：Dockerfile、wali-rust-ld、unwind.c、std 补丁、rg 与 fd 的配方
+│   │   └── rust/     Rust 工具链：Dockerfile、wali-rust-ld、unwind.c、std 补丁、rg、fd 与 wgpu 的配方
 │   └── nodejs/       Node.js 运行时的构建（含打包 npm）、夹具获取、Node 自带测试的运行器
 ├── scripts/          build.mjs（esbuild 打包）、serve.mjs（静态服务器：COOP/COEP，frame 页面另发 DIP）
 ├── demo/             演示页：xterm 终端、进程面板、Files 栏、Portal 预览与分享、活动面板（审计）；apps/ 放第三方产物，禁入库
@@ -243,7 +243,7 @@ flowchart TB
   pip 能装的纯 Python 包不进程序包；19:25 下一个带程序包的版本起，源码附件不放宽松许可组件的源码（清单照旧给地址与 sha256）。
 - 11-22 04:40 用户决定（存储）：做 box 自己的持久卷（`docs/volumes.md`），不给逐文件挂载合批；存放处由嵌入方给；
   同一个卷的第二个 box 拒绝（`EBUSY`）、不给只读视图。
-- 11-22 07:11 用户决定（图形界面）：两条桥都做、重性能与体积，gui.md 七项取舍按建议；WebGPU 第 1、2 步已合入，两批并行。
+- 11-22 07:11 用户决定（图形界面）：两条桥都做、重性能与体积，gui.md 七项取舍按建议；WebGPU 三步已合入（Rust 的 wgpu 走 gles 后端），两批并行。
 - 11-24 04:17 用户决定（桌面）：做轻量桌面（图标、任务栏，agent 能操控），先只做电脑浏览器；盒里的程序与网页窗口都认。
 - 11-17 18:00 用户决定（方向）：AI agent 跑在 box 外、把 box 当执行沙箱；手机端与真机 Safari 以后再测。
 - 11-17 用户决定：21:47 已发布的 C 程序（BusyBox、bash、git、curl 等）暂不在 w10 工具链上重编，libc 的修复随下次重编带上；
@@ -269,7 +269,7 @@ flowchart TB
   合计最多 16 个核、容器可同时跑（11-19 用户放宽；是 0-15 号线程，即 8 个物理核）；WSL 的文件缓存不还给 Windows，临时目录和大文件
   用完即删。一切在 `~/h5box-toolchain/` 和 Docker 里（名字以 `h5box-` 开头），不改动宿主。演示 `demo-w8/`（容器 `h5box-demo`，回环
   8080/8090/8091）；回归入口 `w11-regress/regress.sh <源码包> <sha256> [参数]`（缓存 `cache/`、结果 `results/`），
-  产物包 `w10/apps-g13b.tgz`（换包 `H5BOX_APPS=`）。DNS 是 fake-IP，网关带 `--allow-net`。几批共用时一次只跑一个吃 CPU 的：
+  产物包 `w10/apps-g14.tgz`（换包 `H5BOX_APPS=`）。DNS 是 fake-IP，网关带 `--allow-net`。几批共用时一次只跑一个吃 CPU 的：
   `regress.sh` 自己排队，别的起容器的命令包在 `w11-regress/with-lock.mjs` 里（`--list` 看队列）；队列里只放多核的编译与回归。
 - 踩坑：云端会话容器装不了 LLVM ≥ 21（真实工具链只在工作站）；4 核 15 GB，几批并行时本机只跑定向测试；会被平台重启（文件在、
   后台进程没了，被打断的子代理发消息即续上）。出网的 TLS 被代理重签：盒内连真实互联网用直连后端加 `allowPrivate`、信任 `/root/.ccr/ca-bundle.crt`。

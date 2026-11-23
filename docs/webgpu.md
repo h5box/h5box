@@ -272,7 +272,7 @@ libwayland-egl.so.1、libxkbcommon.so.0 这几个名字，从构建时生成的�
 
 `99-display-wgpu-rs.mjs` 打出的，wgpu-rs-triangle 是程序包里那一份（预处理后）。Chromium 153 那两列在带 WebGPU 开关的 Chromium 里与 C 的 wgpu-triangle
 （webgpu.h → libwebgpu：自定义后端要走的那条路）轮流各跑两遍；Firefox 155 在步骤自己的 X 显示上（无头的 Firefox 没有它就没有 WebGL）。640×480，Fifo，
-起动 1 s 后量 4 s（口径同上文“Dear ImGui”）。工作站是单跑这一步的那一轮（3a20619，机器空闲）。
+起动 1 s 后量 4 s（口径同上文“Dear ImGui”）。工作站是单跑这一步的那一轮（f965b12，机器空闲）。
 
 | 项 | gles 后端，Chromium | gles 后端，Firefox | wgpu-triangle（C），Chromium |
 | --- | --- | --- | --- |
@@ -283,7 +283,7 @@ libwayland-egl.so.1、libxkbcommon.so.0 这几个名字，从构建时生成的�
 | 起动到第一帧 | 212–218 ms | 90–94 ms | 86–87 ms |
 | 程序（预处理后 / gzip -9） | 6,620,067 / 2,090,051 字节（链接产物 5,432,803 / 1,618,087） | 同左 | 150,149 / 57,647 字节 |
 
-- 整轮回归里（d0c3585，各道同时跑）gles 那份每帧 21.3–22.6 ms（跟不上页面）、进程 5.9–6.4 ms、GPU Worker
+- 整轮回归里（6b37b63，各道同时跑）gles 那份每帧 21.3–22.6 ms（跟不上页面）、进程 5.9–6.4 ms、GPU Worker
   3.4–3.6 ms、第一帧 417–948 ms，wgpu-triangle 16.7–18.1 ms、0.9–3.3 ms、0.3–0.6 ms、130–164 ms。
 - **Asyncify 的代价**：本机（4 核）同一份链接产物与它预处理后的那份交替各跑两遍这一步，进程一侧每帧 0–0.42 ms 对 0.71–1.89 ms，到第一帧
   164–220 ms 对 386–413 ms，体积大 22%（下文“限制”）；工作站空闲时预处理后的那份是 0.08–0.25 ms、212–218 ms（没量预处理前的）。

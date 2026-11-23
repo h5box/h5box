@@ -296,6 +296,7 @@ relay；新线程把别的线程的广播当成起动消息；`docs/architecture
 | b0f136d（浏览器能力第四批：拖入文件、文件夹与文字，带类型的剪贴板与粘贴图片，屏幕常亮；合入时修了页面的输入打断正在放下的拖入；程序包换成 `apps-g11.tgz`（只换 `sdl3-demo.wasm`）；按改动） | 1 | 18：369/0 | 837：1175/0 | 604：431/0 | 732：414/0 | 只跑 90、91 与两个 99：28/1（只作记录，`91-display-shell` 的 frame 一步页面 30 s 没 load） | 1.7：3/0 | 939 | 无 |
 | cf514f1（图形界面三期第 1 步：webgpu.h 经命令环到浏览器的 WebGPU，`gpu.webgpu.js` 按需载入，示例 `wgpu-triangle`；程序包换成 `apps-g12e.tgz`（只多 `wgpu-triangle.wasm`）；按改动；跑在拣入之前代码相同的树上，合入的树只多文档） | 1 | 12：229/0 | 718：1176/0 | 690：437/0 | 605：415/0 | 55：62/0（只跑 89–97 与 99 的显示步骤，含 `99-display-webgpu`；只作记录） | 1.2：3/0 | 806 | 无 |
 | 619c6d1（三批合起来：WebGPU 第 1 步之后，frame 里嵌入方交给内核的 Blob 由交出它的页面另做一个，与三期第 2 步（几个线程、计算、两个窗口、ImGui 的 WebGPU 版、GL 程序用新源码重编）；程序包换成 `apps-g13b.tgz`；按改动） | 1 | 14：360/0 | 792：1176/0 | 797：444/1；单独复跑 222：445/0 | 632：416/0 | 三期第 2 步那一批自己的一轮只跑显示与 GPU 的步骤：63/0（只作记录） | 1.8：3/0 | 886；复跑 250 | Chromium 的 `95-display-gl` 里 gles3-check 的 vertex-arrays 超过耗时上限（见“没查清”）；此前前两批合起来的 7c64bcc 集成败在 `display-drop` 的第二次放下，三期第 2 步那一批自己的第二轮集成败在 foot 的 WINCH，都登记为没查清 |
+| 23b72a3（图形界面三期第 3 步：Rust 的 wgpu 经 gles 后端画，窗口用 winit 的 Wayland；EGL 的配置报告本机可渲染；程序包换成 `apps-g14.tgz`（只多 `wgpu-rs-triangle.wasm`）；按改动） | 1 | 3.7：48/0 | 767：1177/0 | 776：447/0 | 675：418/0 | 这一批自己的一轮只跑显示与 GPU 的步骤：7/0，38 步带原因跳过（Worker 里没有 WebGL 2 与 WebGPU）；新步骤单独再跑：4/0（只作记录） | 1.2：3/0 | 862 | 一次全绿，没有复跑；Firefox 比上一行多的 2 步是新步骤在自己起的 Xvfb 上画的那几项 |
 
 Firefox 里本地目录的 1000 个文件（`76-localdir`，11-22，修在回归的容器上）：持久卷第 1 步的门槛（7cd4087，按改动）里这一步超过
 300 s 的时限，下一步因为它留下的循环还在写而多出一个目录；合入之前的树（07cdd6a）用同一份计划、同样的分核再跑，败在同一处，
@@ -448,6 +449,10 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
 - 浏览器步骤 `99-display-webgpu-apps`：`wgpu-compute`（计算管线、几个线程）、`wgpu-windows`（一个进程两个窗口）、`imgui-wgpu-demo`
   （与 GL 版的 `imgui-demo` 在同一次启动的带开关 Chromium 里比每帧的数，只记不按速度卡）；开关与“没有 adapter”的核对同 `99-display-webgpu`；
   程序包里没有这些程序（`apps-g13b` 起）时带原因跳过；在 Chromium 上约 43 s。
+- 浏览器步骤 `99-display-wgpu-rs`：Rust 的 wgpu（gles 后端）画三角形，核对页面上与 `screenshot()` 的像素、最后一帧的读回、GPU Worker 随退出而去；
+  Chromium 在运行用的浏览器里画，每帧的数在步骤自己起的带开关 Chromium 里与 `wgpu-triangle` 轮流量（只记不按速度卡）；Firefox 的无头模式下 Worker
+  没有 WebGL，步骤在自己起的 Xvfb 上另起一个 Firefox（同 `95-display-gl`），机器没有 Xvfb 时只核对“没有 adapter、退出码 3”；WebKit 核对的也是这一条。
+  程序包里没有 `wgpu-rs-triangle.wasm`（`apps-g14` 起）时带原因跳过。集成 `wgpu-rs.test.ts`：Node 里程序得到没有 adapter、退出码 3，不挂住。
 - 浏览器步骤 `97-display-lock`：无头浏览器里 Esc 不放开指针锁与全屏（步骤在屏幕的文档里调 `exitPointerLock()`、`exitFullscreen()`），锁着时真鼠标的
   移动量不可信（在页面里派发带 `movementX/Y` 的 `pointermove`）；Playwright 的 WebKit 没有窗口焦点、锁不了指针，Firefox 够不着跨源 frame 的文档、
   也不往里送输入，这几处带原因跳过；raylib 一步在两次 F 之间等 300 ms（松开与下一次按下落在它的同一帧里就看不到），程序包里的 raylib-demo 没有
