@@ -113,7 +113,7 @@ export default async function ({ page: demo, step, skip, assert, root, browserNa
           () => {},
         );
         // Not the process itself: it is a thenable, which an await would wait out.
-        return { kill: () => p.kill(9).catch(() => {}) };
+        return { pid: await p.started, kill: (signal = 9) => p.kill(signal).catch(() => {}) };
       };
     }, DSP);
     return page;
@@ -188,8 +188,9 @@ export default async function ({ page: demo, step, skip, assert, root, browserNa
             ` latency after the ring ${r.info.latencyMs} ms; the context closed ${r.killedMs} ms after the kill`,
         );
       }
-      const u = await page.evaluate(async (dsp) => {
+      const u = await page.evaluate(async ({ dsp, silent }) => {
         const box = window.box;
+        const stream = async (pid) => (await box.audio.info()).streams.find((s) => s.pid === pid);
         const out = {};
         // 2 s of sound: taken off at its rate, played or held; then the stream plays out and its context closes.
         const t0 = performance.now();
@@ -199,29 +200,31 @@ export default async function ({ page: demo, step, skip, assert, root, browserNa
         await window.until(() => box.audio.state === 'idle', 'idle after the program');
         await window.until(() => window.__audio.contexts.at(-1).state === 'closed', 'its context to close', 3000).catch(() => {});
         out.afterTone = window.__audio.contexts.at(-1).state;
-        // An underrun: 300 ms of sound, nothing for 500 ms while the stream stays open, 300 ms more.
-        let done = false;
-        const gap = box.exec([dsp, 'gap', '48000']).finally(() => (done = true));
-        out.underruns = 0;
-        while (!done) {
-          out.underruns = Math.max(out.underruns, (await box.audio.info()).streams[0]?.underruns ?? 0);
-          await window.sleep(50);
-        }
-        await gap;
+        // An underrun: a program whose sound runs (a new context may take a while to) stops for 500 ms, its stream
+        // open, and goes on.
+        const t1 = performance.now();
+        const held = await window.hold(box);
+        for (const end = performance.now() + 5000; !silent && !(await stream(held.pid))?.running && performance.now() < end; ) await window.sleep(50);
+        out.runsMs = Math.round(performance.now() - t1);
+        const before = (await stream(held.pid))?.underruns ?? 0;
+        await held.kill(19); // SIGSTOP
+        await window.sleep(500);
+        await held.kill(18); // SIGCONT
+        await window.sleep(300);
+        out.underruns = ((await stream(held.pid))?.underruns ?? 0) - before;
         // Shut down while it plays: closed too.
-        await window.hold(box);
         const n = window.__audio.contexts.length;
         await box.shutdown();
         await window.until(() => window.__audio.states().every((s) => s === 'closed'), 'every context to close after shutdown', 3000).catch(() => {});
         out.afterShutdown = window.__audio.states().slice(n - 1);
         return out;
-      }, DSP);
+      }, { dsp: DSP, silent });
       assert.match(u.tone, /^tone 384000 bytes in \d+ ms/);
       assert.ok(u.toneMs > 1500 && u.toneMs < 8000, `${u.toneMs} ms`);
       assert.equal(u.afterTone, 'closed');
       assert.deepEqual(u.afterShutdown, ['closed']);
       if (!silent) assert.ok(u.underruns >= 1, JSON.stringify(u));
-      console.log(`  page: 2 s of sound written in ${u.toneMs} ms; ${u.underruns} underrun in the gap`);
+      console.log(`  page: 2 s of sound written in ${u.toneMs} ms; ${u.underruns} underrun while the program was stopped; its sound ran ${u.runsMs} ms after it started`);
       await page.close();
     });
 
@@ -344,14 +347,26 @@ export default async function ({ page: demo, step, skip, assert, root, browserNa
           return skip('audio (programs): sdl3-demo --beep', 'this sdl3-demo has no --beep (an older program package)');
         }
         assert.equal(s.audio[0], 'dsp');
+        // SDL plays silence from the start: once that runs (a new context may take a while to), a key beeps. The
+        // beep goes through SDL's buffer and the ring: the loudest the tap hears in the next 3 s.
+        const waitedMs = await page.evaluate(async (pid) => {
+          const t = performance.now();
+          for (const end = t + 10000; performance.now() < end; await window.sleep(50)) {
+            if ((await window.box.audio.info()).streams.find((x) => x.pid === pid)?.running) return Math.round(performance.now() - t);
+          }
+          throw new Error("SDL's sound never ran");
+        }, s.pid);
         await page.mouse.click(80, 60);
         await page.keyboard.press('a');
         const heard = await page.evaluate(async () => {
-          await window.until(() => window.box.audio.state === 'playing', 'SDL to play');
-          await window.sleep(150);
-          return window.__audio.heard();
+          let best = null;
+          for (const end = performance.now() + 3000; !(best?.rms > 0.05) && performance.now() < end; await window.sleep(50)) {
+            const h = window.__audio.heard();
+            if (h && (!best || h.rms > best.rms)) best = h;
+          }
+          return best;
         });
-        console.log(`  sdl3-demo --beep: SDL's ${s.audio[0]} driver at ${s.audio[1]} Hz, heard ${JSON.stringify(heard)}`);
+        console.log(`  sdl3-demo --beep: SDL's ${s.audio[0]} driver at ${s.audio[1]} Hz, its sound ran ${waitedMs} ms after it said so; heard ${JSON.stringify(heard)}`);
         assert.ok(heard && heard.rms > 0.05, JSON.stringify(heard));
       } else skip('audio (programs): sdl3-demo --beep', 'no sdl3-demo in demo/apps');
       await page.evaluate(() => window.box.shutdown());
