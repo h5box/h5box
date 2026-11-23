@@ -248,7 +248,9 @@ static EGLint attrib_of(const struct config *c, EGLint attribute, EGLBoolean *kn
   case EGL_SURFACE_TYPE: return EGL_WINDOW_BIT | EGL_PBUFFER_BIT;
   case EGL_COLOR_BUFFER_TYPE: return EGL_RGB_BUFFER;
   case EGL_CONFIG_CAVEAT: return EGL_NONE;
-  case EGL_NATIVE_RENDERABLE: return EGL_FALSE;
+  /* What GL draws, the window system (the display) shows: Mesa's EGL says so too, and wgpu presents only with a config
+   * that does (otherwise its gles backend finds no adapter for a window). */
+  case EGL_NATIVE_RENDERABLE: return EGL_TRUE;
   case EGL_NATIVE_VISUAL_ID: return 0;
   case EGL_NATIVE_VISUAL_TYPE: return EGL_NONE;
   case EGL_LEVEL: case EGL_LUMINANCE_SIZE: case EGL_ALPHA_MASK_SIZE: return 0;
