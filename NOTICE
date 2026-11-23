@@ -409,6 +409,13 @@ WebGPU example wgpu-triangle.wasm (built by tools/toolchain/build-webgpu.sh; in
 the program package the tests use, in no release yet; an image carries it only
 where it is named) links libwebgpu, Wayland 1.24.0 (MIT licence) and code
 generated from xdg-shell.xml of wayland-protocols 1.45 (MIT licence).
+wgpu-compute.wasm and wgpu-windows.wasm link the same libwebgpu.
+imgui-wgpu-demo.wasm contains Dear ImGui 1.93.0
+(https://github.com/ocornut/imgui; MIT licence; Copyright (c) 2014-2026 Omar
+Cornut), its SDL3 and WebGPU backends and its SDL3 + WebGPU example, with the
+fonts imgui-demo.wasm has, and links libwebgpu, SDL3 3.4.20 (zlib licence),
+libEGL and libGLESv2, Wayland 1.24.0, libxkbcommon 1.13.2 and LLVM's libc++ and
+libc++abi (Apache License 2.0 with LLVM exception).
 
 The demo page's bundle, demo/dist/main.js (not in dist/), contains xterm.js
 (@xterm/xterm, MIT licence, Copyright (c) 2017-2019, The xterm.js authors,

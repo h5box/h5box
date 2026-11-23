@@ -444,6 +444,9 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
   截图取像素核对颜色与位置、读回、错误作用域、设备丢失、带超时的等待、环作废时等待报错、杀掉与关机后 GPU Worker 10 s 内收掉，页面与 frame
   两种；运行用的浏览器与别的步骤不加开关。要程序包里的 `wgpu-triangle.wasm`（`apps-g12e` 起），旧程序包下带原因跳过。页面模式里
   `--lose-ring` 之后紧接着杀进程，理论上可能要等上一个 GPU Worker 关掉（没出现过）。
+- 浏览器步骤 `99-display-webgpu-apps`：`wgpu-compute`（计算管线、几个线程）、`wgpu-windows`（一个进程两个窗口）、`imgui-wgpu-demo`
+  （与 GL 版的 `imgui-demo` 在同一次启动的带开关 Chromium 里比每帧的数，只记不按速度卡）；开关与“没有 adapter”的核对同 `99-display-webgpu`；
+  程序包里没有这些程序（`apps-g13b` 起）时带原因跳过；在 Chromium 上约 43 s。
 - 浏览器步骤 `97-display-lock`：无头浏览器里 Esc 不放开指针锁与全屏（步骤在屏幕的文档里调 `exitPointerLock()`、`exitFullscreen()`），锁着时真鼠标的
   移动量不可信（在页面里派发带 `movementX/Y` 的 `pointermove`）；Playwright 的 WebKit 没有窗口焦点、锁不了指针，Firefox 够不着跨源 frame 的文档、
   也不往里送输入，这几处带原因跳过；raylib 一步在两次 F 之间等 300 ms（松开与下一次按下落在它的同一帧里就看不到），程序包里的 raylib-demo 没有
@@ -521,6 +524,13 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
 - 没查清（Chromium）：`79-cxx` 的步骤全部通过之后，这个步骤文件在步骤之外 300 s 没有进展 1 次（11-23，Blob 绕法那一批合入前在它自己的树上的
   第一轮门槛，Chromium 过 379、败 1），当时页面与内核都还在回答；疑是卡在关掉页面代做的目录服务（`served.close()`），没证实。本机跑 3 遍都过，
   那一批单独复跑 Chromium 一道 431 步全过（不算数），整轮重跑的下一轮这一道也全过。
+- 没查清（集成）：`display-drop.test.ts` 的 “drops files on a window that takes them …” 一条，第二次放下（一个文件夹）时程序在
+  `drag enter` 之后 1 s 内没有接受，合成器照设计给了 `leave`（`DECIDE_MS`），等 “dropped …/folder dir 2” 超时 1 次（11-24，WebGPU 第 1 步
+  与 frame 的 Blob 绕法合起来的树 7c64bcc 的门槛，集成 4 个并行）。第一次放下（含 96 MiB 的文件）照常；那一批的 `display.input()` 只是把
+  Blob 另做一个，不复制。疑是负载下程序 1 s 内没来得及接受，没查实。
+- 没查清（集成）：`display.test.ts` 的 foot 一组 “resized, the shell has the new rows and columns”，改大小之后 30 s `/tmp/foot-winch`
+  还是空的 1 次（11-24，三期第 2 步那一批合入前在它自己的树上的第二轮门槛；第一轮与本机整组两遍都过）。疑是测试在 `stty` 刚写完文件、
+  shell 还没把终端要回前台时就改了大小，SIGWINCH 发给了 stty 的进程组（Linux 也是这样），没查实。
 - 没查清（Firefox）：`75-bigfile` 的“256 MiB 写进 OPFS、读、`getFile()`、下载、再挂成 File”一步等 `download` 事件 30 s 超时 1 次
   （11-22，图形界面一期第 1 步合并之前的 e749015 一轮，那一批没碰这一步；代码相同的下一轮与合并后的一轮都过）。这一步在 Firefox 里
   整步 23–34 s（此前 8 轮都过），离 Playwright 默认的 30 s 本来就近；再出现时先量下载事件之前各段的用时，再定是放宽时限还是查浏览器。
