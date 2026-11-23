@@ -531,6 +531,10 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
 - 没查清（集成）：`display.test.ts` 的 foot 一组 “resized, the shell has the new rows and columns”，改大小之后 30 s `/tmp/foot-winch`
   还是空的 1 次（11-24，三期第 2 步那一批合入前在它自己的树上的第二轮门槛；第一轮与本机整组两遍都过）。疑是测试在 `stty` 刚写完文件、
   shell 还没把终端要回前台时就改了大小，SIGWINCH 发给了 stty 的进程组（Linux 也是这样），没查实。
+- 没查清（Chromium）：`95-display-gl` 的 gles3-check “vertex-arrays” 一项，后半段每轮（建、绑、删一个 VAO，5 条命令）11.67 µs，超过 10 µs
+  的限 1 次（11-24，WebGPU 第 1 步、frame 的 Blob 绕法与三期第 2 步合起来的树 619c6d1 的门槛；前半段 5.65 µs）。这一项按绝对耗时判定，
+  原意是看反复建删时库里留下的东西让后面变慢。GL 程序在三期第 2 步用新的 `ring.c` 重编，此前用新程序的两轮门槛与旧程序的历次门槛都过；
+  日志只在失败时打出这一项的数，没有可比的记录。生产方等环里的空位时耗时跟着 GPU Worker 变，是不是负载造成的没查。
 - 没查清（Firefox）：`75-bigfile` 的“256 MiB 写进 OPFS、读、`getFile()`、下载、再挂成 File”一步等 `download` 事件 30 s 超时 1 次
   （11-22，图形界面一期第 1 步合并之前的 e749015 一轮，那一批没碰这一步；代码相同的下一轮与合并后的一轮都过）。这一步在 Firefox 里
   整步 23–34 s（此前 8 轮都过），离 Playwright 默认的 30 s 本来就近；再出现时先量下载事件之前各段的用时，再定是放宽时限还是查浏览器。
