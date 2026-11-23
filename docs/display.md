@@ -32,6 +32,7 @@ await box.display.input([
   { type: 'button', pressed: true },                 // button: 'left'（默认）| 'right' | 'middle' | 'side' | 'extra' | Linux 按钮码
   { type: 'button', pressed: false },
   { type: 'scroll', dy: 1 },                         // 滚轮的格数，向下、向右为正
+  { type: 'relative', dx: 5, dy: -2 },               // 相对移动（输出的像素）：程序锁了指针时只给它，没锁时像鼠标一样挪动指针
   { type: 'key', key: 'KeyA', pressed: true },       // KeyboardEvent.code，或 Linux 键码
   { type: 'key', key: 'KeyA', pressed: false },
 ]);
