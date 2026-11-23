@@ -20,6 +20,7 @@ import { HostCommandHost, type HostCommand, type HostCommandHandler, type HostCo
 import { endProcesses, exec, terminateTree, type ExecOptions, type ExecResult } from './exec.ts';
 import { browserHandle, handleAccess, serveAccess, type DirHandleLike } from '../shared/dir-access.ts';
 import { ServedDirs } from '../shared/dir-overlap.ts';
+import { handedIfBlob, handedOver } from '../shared/handoff.ts';
 import { isVolumeStore, localVolumeError, serveStore, type LocalVolume, type VolumeStore } from '../shared/volume-store.ts';
 import type { VolumeStatus } from '../kernel/fs/volume.ts';
 import { gitOverlay } from './git-overlay.ts';
@@ -915,7 +916,7 @@ export class H5Box {
   mountImage(image: string | URL | Uint8Array | Blob, options: { sha256?: string } = {}): Promise<ImageInfo> {
     const location = (globalThis as { location?: { href: string } }).location;
     const source =
-      image instanceof Uint8Array || image instanceof Blob ? image : location ? new URL(String(image), location.href).href : String(image);
+      image instanceof Uint8Array ? image : image instanceof Blob ? handedOver(image) : location ? new URL(String(image), location.href).href : String(image);
     return this.link.call<ImageInfo>('mountImage', source, options.sha256 ?? null);
   }
 
@@ -985,7 +986,7 @@ export class H5Box {
       let spec: MountSource;
       if (source.type === 'files') {
         const files = Array.from(source.files, (f) =>
-          f instanceof Blob ? { path: (f as File).webkitRelativePath || (f as File).name, blob: f } : { path: f.path, blob: f.blob },
+          f instanceof Blob ? { path: (f as File).webkitRelativePath || (f as File).name, blob: handedOver(f) } : { path: f.path, blob: handedIfBlob(f.blob) },
         );
         spec = { type: 'blobs', files };
       } else spec = source;

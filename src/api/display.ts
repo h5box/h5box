@@ -4,6 +4,7 @@ import type { DisplayInfo, DisplayOptions, InputEvent, WindowChange, WindowInfo,
 import type { Screen, ScreenOptions } from '../display/page.ts';
 import type { GpuStart } from '../gpu/protocol.ts';
 import { E } from '../shared/errno.ts';
+import { handedIfBlob } from '../shared/handoff.ts';
 import { H5BoxError, type KernelLink, type WorkerLink } from './link.ts';
 
 export type { DisplayInfo, DisplayOptions, InputEvent as DisplayInput, ScreenOptions as AttachOptions, WindowChange, WindowInfo, WindowState };
@@ -116,7 +117,12 @@ export class BoxDisplay {
    * key by key and `preedit` is EINVAL).
    */
   input(events: InputEvent[]): Promise<void> {
-    return this.call('input', events);
+    // Dropped files go to the kernel handed over (shared/handoff.ts); the kernel checks the rest.
+    const handed = (e: InputEvent): InputEvent =>
+      e?.type === 'drop' && Array.isArray(e.files)
+        ? { ...e, files: e.files.map((f) => (f instanceof Blob ? handedIfBlob(f) : f && typeof f === 'object' ? { ...f, blob: handedIfBlob(f.blob) } : f)) }
+        : e;
+    return this.call('input', Array.isArray(events) ? events.map(handed) : events);
   }
 
   /** Asks a window's program to close it (xdg_toplevel.close). */
@@ -149,7 +155,9 @@ export class BoxDisplay {
    * offered as those types alone. EINVAL for anything else.
    */
   writeClipboard(data: string | Record<string, Uint8Array | Blob | string>): Promise<void> {
-    return this.call('writeClipboard', data);
+    // Blobs go to the kernel handed over (shared/handoff.ts); the kernel checks the rest.
+    const handed = data && typeof data === 'object' && Object.getPrototypeOf(data) === Object.prototype ? Object.fromEntries(Object.entries(data).map(([k, v]) => [k, handedIfBlob(v)])) : data;
+    return this.call('writeClipboard', handed);
   }
 
   /**

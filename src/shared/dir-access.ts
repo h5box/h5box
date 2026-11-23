@@ -16,6 +16,7 @@
 // with the interface, not one to clone) reaches it.
 
 import { E, KError } from './errno.ts';
+import { handedIfBlob } from './handoff.ts';
 
 /** What the File System API's errors (DOMException names) mean as errnos; any other name is EIO. */
 const ERRNO: Record<string, number> = {
@@ -508,7 +509,8 @@ export function serveAccess(access: DirAccess, port: MessagePort): void {
   const ops: Record<string, (args: unknown[]) => Promise<unknown>> = {
     list: ([p]) => access.list(checkPath(p)),
     stat: ([p]) => access.stat(checkPath(p)),
-    file: ([p]) => access.file(checkPath(p)),
+    // A handle of the embedder's own may give any Blob (shared/handoff.ts).
+    file: ([p]) => access.file(checkPath(p)).then(handedIfBlob),
     create: ([p, dir]) => access.create(checkPath(p), dir === true),
     remove: ([p, recursive]) => access.remove(checkPath(p), recursive === true),
     move: ([from, to]) => access.move(checkPath(from), checkPath(to)),

@@ -4,6 +4,8 @@
 // share this interface; in a browser the page serves its store to the kernel's
 // worker over a MessagePort (serveStore, portStore).
 
+import { handedIfBlob } from './handoff.ts';
+
 export interface VolumeStore {
   /** All the names stored. */
   list(): Promise<string[]>;
@@ -69,18 +71,13 @@ const name = (n: unknown): string => {
  * on `store`, until the kernel is done with it (the volume went): then `end`.
  * What comes in is not trusted: names must be strings, data a Blob, which goes
  * on as it is (a Blob is passed by reference, not copied). What get() gives goes
- * out as a Blob made here of it (by reference too): the kernel never holds the
- * store's own Blob, which may be IndexedDB's; Chromium now and then ends a
- * renderer that slices an IndexedDB Blob another renderer handed to it
- * (docs/volumes.md, frame mode).
+ * out handed over (shared/handoff.ts): never the store's own Blob, which may be
+ * IndexedDB's.
  */
 export function serveStore(store: VolumeStore, port: MessagePort, end: () => void): void {
   const ops: Record<string, (args: unknown[]) => Promise<unknown>> = {
     list: () => store.list(),
-    get: async ([n]) => {
-      const blob = await store.get(name(n));
-      return blob instanceof Blob ? new Blob([blob], { type: blob.type }) : blob;
-    },
+    get: ([n]) => store.get(name(n)).then(handedIfBlob),
     put: ([n, data]) => {
       if (!(data instanceof Blob)) throw new TypeError('not a Blob');
       return store.put(name(n), data);
