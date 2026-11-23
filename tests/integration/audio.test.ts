@@ -267,6 +267,23 @@ describe('/dev/dsp', () => {
     }
   });
 
+  it('starts no stream again when the kernel stops under a program that waits to write', async () => {
+    const sink = createSink();
+    const { kernel } = withSink(sink);
+    try {
+      const out: string[] = [];
+      await kernel.spawn({ path: '/bin/dsp', argv: ['dsp', 'hold', '48000'], stdout: (d) => out.push(Buffer.from(d).toString()) });
+      await until(() => out.join('').includes('holding'), 'the program to play');
+      kernel.stop();
+      await new Promise((r) => setTimeout(r, 200));
+      assert.equal(sink.streams.length, 1);
+      assert.equal(kernel.audio.streams.size, 0);
+    } finally {
+      sink.close();
+      kernel.stop();
+    }
+  });
+
   it('plays several programs at once, as many streams; EBUSY past 8 open', async () => {
     const sink = createSink();
     const { kernel, exec } = withSink(sink);

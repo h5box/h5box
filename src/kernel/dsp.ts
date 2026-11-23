@@ -554,7 +554,7 @@ class DspFile extends File {
   protected release(): void {
     this.audio.open--;
     // A killed process's sound stops at once; otherwise what it wrote plays out (as close() drains on Linux, but
-    // without making the closer wait). When the kernel stops, Audio.stop() has stopped every stream already.
+    // without making the closer wait). When the kernel stops, its processes are killed: their streams stop.
     const owner = this.owner;
     this.stream?.end(!(owner !== null && owner.state !== 'running' && signaled(owner.exitStatus)));
     this.stream = null;

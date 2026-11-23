@@ -663,12 +663,13 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     this.running = false;
     this.acct.stop();
     this.workers.stop();
-    // --- sound (begin) ---
-    this.audio.stop();
-    // --- sound (end) ---
     Atomics.add(this.doorbell, 0, 1);
     Atomics.notify(this.doorbell, 0);
     for (const proc of [...this.procs.values()]) this.exitProcess(proc, A.wstatusSignaled(A.SIG.KILL));
+    // --- sound (begin) ---
+    // After the processes: their waits to write are interrupted first, none goes on into a new stream.
+    this.audio.stop();
+    // --- sound (end) ---
     this.memoryPool.clear();
     // --- outbound networking (begin) ---
     this.net.shutdown();
