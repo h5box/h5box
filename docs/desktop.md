@@ -270,7 +270,8 @@ WebKit 26.6 的记录轮（工作站，八个步骤文件同时跑）：`attach(
 - 工作站的门槛（按改动，程序包 apps-dk1）：bd5ccc3 一轮全过：类型检查、单元 407、集成 1186（跳过 2）、Chromium 452、Firefox 423（跳过 18）、
   无程序包的 Chromium 3（这一步带原因跳过）。之前的 b67bd26 一轮只有 Firefox 的 frame 一步败（够不着 frame 的文档），改成看像素之后过。
   WebKit 26.6 只跑显示的 15 个步骤文件的记录轮（bd5ccc3，15 个分片 8 个同时跑）：69 过、0 败、41 跳过（都是已有的原因：Worker 没有 WebGL 2 与
-  WebGPU、无头的窗口没有焦点锁不住指针）；这一步四步都过（页面与 frame 的 DOM、键盘、DPR 2 都核对了）。
+  WebGPU、无头的窗口没有焦点锁不住指针）；这一步四步都过（页面与 frame 的 DOM、键盘、DPR 2 都核对了）。加了“名字当文本”之后的 af0e74c 只跑这个
+  步骤文件：Chromium、Firefox、WebKit 各 8 过 0 败。
 
 ## 分步与以后
 
