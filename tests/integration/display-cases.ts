@@ -7,7 +7,7 @@ import { inflateSync } from 'node:zlib';
 
 /**
  * python3 /tmp/wl.py TITLE APP_ID WIDTH HEIGHT RRGGBB [--frames N [--redraw]] [--bad] [--scale N] [--resize]
- *                    [--copy TEXT|--copy-bytes N|--copy-key TEXT] [--paste] [--cursor] [--lock]
+ *                    [--copy TEXT|--copy-bytes N|--copy-key TEXT] [--paste] [--cursor] [--lock] [--fullscreen]
  *
  * Connects to $XDG_RUNTIME_DIR/$WAYLAND_DISPLAY, binds the globals, makes a toplevel window whose wl_shm buffer
  * (a memfd it maps) holds four quadrants: red, green, blue and RRGGBB; answers configures, and prints what it is
@@ -28,7 +28,8 @@ import { inflateSync } from 'node:zlib';
  * closed N", topmost first); on a popup, those above it are, and the new one opens on it. "popup N X Y W H" for its
  * configure (relative to its parent), "popup_done N" when the display dismisses it (the client destroys it then).
  * --lock: once mapped, asks for a persistent pointer lock on its surface (zwp_pointer_constraints_v1) and hears relative
- * motion (zwp_relative_pointer_v1): "locked", "unlocked", "relative DX DY".
+ * motion (zwp_relative_pointer_v1): "locked", "unlocked", "relative DX DY". --fullscreen: each press of F asks for
+ * fullscreen, or out of it where the last configure had it ("ask fullscreen", "ask normal").
  */
 export const WAYLAND_CLIENT_PY = String.raw`
 import mmap, os, socket, struct, sys, time
@@ -193,6 +194,7 @@ def handle(obj, op, p):
         w, h, n = struct.unpack_from('<iiI', p)
         states = struct.unpack_from('<%dI' % (n // 4), p, 12)
         out('configure', w, h, ','.join(STATES.get(x, str(x)) for x in states) or '-')
+        full[0] = 2 in states
         if w > 0 and h > 0:
             asked[0] = (w, h)
     elif k == 'toplevel' and op == 1:
@@ -252,6 +254,9 @@ def handle(obj, op, p):
             if copy_key and struct.unpack_from('<I', p, 12)[0] == 1:
                 set_selection(struct.unpack_from('<I', p)[0], copy_key)
                 out('copy')
+            if '--fullscreen' in opts and struct.unpack_from('<II', p, 8) == (33, 1):
+                send(toplevel, 12) if full[0] else send(toplevel, 11, u(0))
+                out('ask', 'normal' if full[0] else 'fullscreen')
     elif k == 'relative':
         out('relative', *[v / 256 for v in struct.unpack_from('<ii', p, 8)])
     elif k == 'locked':
@@ -312,6 +317,7 @@ if copy is not None or copy_key or '--paste' in opts:
     device = new()
     kind[device] = 'device'
     send(manager, 1, u(device) + u(seat))
+full = [False]
 if '--lock' in opts:
     constraints = bind('zwp_pointer_constraints_v1', 1, 'constraints')
     relative = new()

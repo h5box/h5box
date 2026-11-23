@@ -116,7 +116,9 @@ export type ToPage =
    * keyboard) once the browser locks the pointer to the screen: the page asks for that in the user's gesture (the
    * press that made a program want it, or the next press on the screen); false: no lock is wanted, let it go.
    */
-  | { type: 'lock'; on: boolean };
+  | { type: 'lock'; on: boolean }
+  /** A program asked for fullscreen (xdg_toplevel.set_fullscreen) and has it: the page goes fullscreen in the user's gesture; false: it leaves the fullscreen it went to. */
+  | { type: 'fullscreen'; on: boolean };
 
 export type FromPage =
   /** Input from the page's events, as box.display.input() takes it. */
@@ -133,11 +135,13 @@ export type FromPage =
   | { type: 'canvas'; surface: number; canvas: OffscreenCanvas }
   /** The browser locked the pointer to the screen, or let it go (Esc, another window, the page hidden, exitPointerLock()). */
   | { type: 'lock'; on: boolean }
+  /** The browser left the fullscreen the page went to for programs (Esc): they are configured out of it. */
+  | { type: 'fullscreen'; on: false }
   /**
    * The browser refused what a program wanted of it (its error, once each): the display's log says so; `blocked`: the
-   * document may never have it (a frame's sandbox), it is not asked for again.
+   * document may never have it (a frame's sandbox or permissions policy, or not top-level), it is not asked for again.
    */
-  | { type: 'refused'; what: 'pointer-lock'; why: string; blocked: boolean };
+  | { type: 'refused'; what: 'pointer-lock' | 'fullscreen' | 'keyboard-lock'; why: string; blocked: boolean };
 
 export type ToPainter =
   /**

@@ -48,14 +48,14 @@ const STEP = [100, 3, 1];
 /** Layouts the screen keeps the times of, for measurements (docs/display.md, 数字): on its element, h5boxLayouts. */
 const TIMINGS = 64;
 /**
- * How long after the user's press on the screen what a program asks of the browser (a pointer lock) is
+ * How long after the user's press on the screen what a program asks of the browser (a pointer lock, fullscreen) is
  * still asked for in that gesture: the program's request comes a few round trips after the press; later, it waits for
  * the next press (the browsers' activation lasts longer: fullscreen 3 s after a press worked in all three).
  */
 const GESTURE_MS = 1000;
 
-/** What a program may want of the browser (ToPage lock), as the display's log names it (FromPage refused). */
-type Want = 'pointer-lock';
+/** What a program may want of the browser (ToPage lock, fullscreen), as the display's log names them (FromPage refused). */
+type Want = 'pointer-lock' | 'fullscreen';
 
 const STYLE = `
 :host { all: initial; display: block; position: relative; width: 100%; height: 100%; }
@@ -127,20 +127,21 @@ class PageScreen implements Screen {
   /** Where the pointer was last sent to. */
   private pointer = { x: NaN, y: NaN };
   /**
-   * What programs want of the browser now (ToPage lock); the pointer locked to the screen (and a request for it
-   * under way); when the user last pressed a button or key on the screen
+   * What programs want of the browser now (ToPage lock, fullscreen); the pointer locked to the screen (and a request
+   * for it under way); the page fullscreen for them; when the user last pressed a button or key on the screen
    * (performance.now()); pointer locks tried with unadjusted movement (until the browser says it has none); what this
    * document may never have (the frame's sandbox or permissions policy keeps it out: not asked for again); the
    * refusals told to the display's log (by what and error, once each).
    */
-  private readonly wants = { 'pointer-lock': false };
+  private readonly wants = { 'pointer-lock': false, fullscreen: false };
   private locked = false;
   private locking = false;
+  private fullscreen = false;
   private pressed = -Infinity;
   private unadjusted = true;
   private readonly blocked = new Set<Want>();
   private readonly told = new Set<string>();
-  /** The document's pointerlockchange is listened to (from a program's first want on). */
+  /** The document's pointerlockchange and fullscreenchange are listened to (from a program's first want on). */
   private watching = false;
   private readonly off: (() => void)[] = [];
   private gone = false;
@@ -195,6 +196,7 @@ class PageScreen implements Screen {
       else if (ev.data.type === 'cursor') this.cursor(ev.data.cursor);
       else if (ev.data.type === 'gpu') this.gpuCanvas(ev.data.surface);
       else if (ev.data.type === 'lock') this.want('pointer-lock', ev.data.on);
+      else if (ev.data.type === 'fullscreen') this.want('fullscreen', ev.data.on);
     };
     this.output = this.measure();
     const init: ScreenInit = { page: this.page.port2, painter: painter.port2, ...this.output, visible: !document.hidden, shell: this.metrics, clipboard: this.clipboard };
@@ -337,7 +339,7 @@ class PageScreen implements Screen {
         // Repeats are the client's to make (wl_keyboard.repeat_info).
         if (ev.repeat || this.keys.has(ev.code)) return ev.preventDefault();
         this.keys.add(ev.code);
-        // Esc gives no activation (it leaves a lock).
+        // Esc gives no activation (it leaves a lock or fullscreen).
         if (ev.code !== 'Escape') this.gesture();
         const key: InputEvent = { type: 'key', key: ev.code, pressed: true };
         // With the clipboard, a pasting key brings the browser's paste: the key waits for it, so that the client
@@ -394,10 +396,11 @@ class PageScreen implements Screen {
   /** What programs want of the browser and do not have yet, asked for (in a gesture). */
   private grant(): void {
     if (this.wants['pointer-lock'] && !this.locked) void this.lockPointer();
+    if (this.wants.fullscreen && !this.fullscreen) void this.goFullscreen();
   }
 
   /**
-   * A program wants a pointer lock (`on`), or no longer: asked for now if the user pressed something on
+   * A program wants a pointer lock or fullscreen (`on`), or no longer: asked for now if the user pressed something on
    * the screen just before (the program asked in answer), else at the next press; let go.
    */
   private want(what: Want, on: boolean): void {
@@ -406,10 +409,11 @@ class PageScreen implements Screen {
     if (on) {
       this.watch();
       if (performance.now() - this.pressed < GESTURE_MS && navigator.userActivation?.isActive !== false) this.grant();
-    } else if (this.locked) doc.exitPointerLock();
+    } else if (what === 'pointer-lock' && this.locked) doc.exitPointerLock();
+    else if (what === 'fullscreen' && this.fullscreen) this.leaveFullscreen();
   }
 
-  /** From a program's first want on: the browser's lock as it comes and goes (Esc, another window). */
+  /** From a program's first want on: the browser's lock and fullscreen as they come and go (Esc, another window). */
   private watch(): void {
     if (this.watching) return;
     this.watching = true;
@@ -422,8 +426,18 @@ class PageScreen implements Screen {
       this.pointer = { x: NaN, y: NaN };
       this.send({ type: 'lock', on: locked });
     };
+    const onFullscreen = (): void => {
+      if (!this.fullscreen || this.shadow.host === doc.fullscreenElement) return;
+      this.leaveFullscreen();
+      this.wants.fullscreen = false;
+      this.send({ type: 'fullscreen', on: false });
+    };
     doc.addEventListener('pointerlockchange', onLock);
-    this.off.push(() => doc.removeEventListener('pointerlockchange', onLock));
+    doc.addEventListener('fullscreenchange', onFullscreen);
+    this.off.push(() => {
+      doc.removeEventListener('pointerlockchange', onLock);
+      doc.removeEventListener('fullscreenchange', onFullscreen);
+    });
   }
 
   /**
@@ -454,10 +468,38 @@ class PageScreen implements Screen {
     }
   }
 
+  /**
+   * The screen fullscreen, with the keyboard locked as far as the browser lets: Firefox 151 and Safari 26.4 by the
+   * keyboardLock option (Chromium reads none), Chromium by navigator.keyboard.lock(), in a top-level page only.
+   */
+  private async goFullscreen(): Promise<void> {
+    if (this.blocked.has('fullscreen')) return;
+    // A frame without allow="fullscreen" in its iframe.
+    if (!this.root.ownerDocument.fullscreenEnabled) return this.refuse('fullscreen', new TypeError('fullscreen is disabled in this document'), true);
+    this.fullscreen = true;
+    try {
+      await this.shadow.host.requestFullscreen({ navigationUI: 'hide', keyboardLock: 'browser' } as FullscreenOptions);
+    } catch (err) {
+      this.fullscreen = false;
+      return this.refuse('fullscreen', err, false);
+    }
+    const keyboard = (navigator as { keyboard?: { lock?(): Promise<void> } }).keyboard;
+    // InvalidStateError in a frame (Chromium: top-level pages only).
+    keyboard?.lock?.().catch((err: unknown) => this.refuse('keyboard-lock', err, (err as Error)?.name === 'InvalidStateError'));
+  }
+
+  /** Out of the fullscreen this page went to, the keyboard let go. */
+  private leaveFullscreen(): void {
+    this.fullscreen = false;
+    (navigator as { keyboard?: { unlock?(): void } }).keyboard?.unlock?.();
+    const doc = this.root.ownerDocument;
+    if (doc.fullscreenElement === this.shadow.host) void doc.exitFullscreen().catch(() => {});
+  }
+
   /** What the browser refused, to the display's log (once for each error); `blocked`: this document may never have it. */
-  private refuse(what: Want, err: unknown, blocked: boolean): void {
+  private refuse(what: Want | 'keyboard-lock', err: unknown, blocked: boolean): void {
     const { name, message } = (err ?? {}) as Error;
-    if (blocked) this.blocked.add(what);
+    if (blocked && what !== 'keyboard-lock') this.blocked.add(what);
     if (this.told.has(`${what} ${name}`)) return;
     this.told.add(`${what} ${name}`);
     this.send({ type: 'refused', what, why: `${name}: ${message}`, blocked });
@@ -617,6 +659,7 @@ class PageScreen implements Screen {
   remove(): void {
     this.gone = true;
     if (this.locked) this.root.ownerDocument.exitPointerLock();
+    if (this.fullscreen) this.leaveFullscreen();
     for (const off of this.off.splice(0)) off();
     this.shell?.remove();
     this.host.remove();

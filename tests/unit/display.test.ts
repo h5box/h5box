@@ -2660,11 +2660,51 @@ describe('display: pointer lock and relative motion (zwp_pointer_constraints_v1,
       // The page's refusals, to the log: one this document may never have says how a frame gets it; others not.
       p.fromPage({ type: 'refused', what: 'pointer-lock', why: "SecurityError: Blocked pointer lock on an element because the element's frame is sandboxed", blocked: true });
       p.fromPage({ type: 'refused', what: 'pointer-lock', why: 'NotAllowedError: Too many pointer lock requests in a short window of time.', blocked: false });
-      await until(() => logs.length === 2, 'two logs');
+      p.fromPage({ type: 'refused', what: 'fullscreen', why: 'TypeError: Disallowed by permissions policy', blocked: true });
+      p.fromPage({ type: 'refused', what: 'keyboard-lock', why: 'InvalidStateError: lock() must be called from a primary top-level browsing context.', blocked: true });
+      await until(() => logs.length === 4, 'four logs');
       assert.deepEqual(logs, [
         "display: the browser did not lock the pointer for a program that asked (SecurityError: Blocked pointer lock on an element because the element's frame is sandboxed): a box in a frame needs boot({ frame: { url, allow: ['pointer-lock'] } })",
         'display: the browser did not lock the pointer for a program that asked (NotAllowedError: Too many pointer lock requests in a short window of time.): asked again at the next press on the screen',
+        "display: the browser did not go fullscreen for a program that asked (TypeError: Disallowed by permissions policy): a box in a frame needs boot({ frame: { url, allow: ['fullscreen'] } })",
+        'display: the browser did not lock the keyboard for a program that asked (InvalidStateError: lock() must be called from a primary top-level browsing context.): Chromium locks it in a top-level page only, not in a frame',
       ]);
+    } finally {
+      p.close();
+      display.detach();
+    }
+  });
+
+  it("a program's own fullscreen is the page's to go to, in a gesture; leaving it in the browser takes the program out of it", async () => {
+    const { host, display } = start({ width: 200, height: 100 });
+    const c = await connect(host);
+    const ids = await c.setup();
+    const w = await c.window(host, ids, 50, 40, solid(50, 40, RED));
+    const p = attachPage(display, { width: 200, height: 100, scale: 1 });
+    try {
+      const fulls = () => p.toPage.filter((m) => m.type === 'fullscreen').map((m) => (m as Extract<ToPage, { type: 'fullscreen' }>).on);
+      c.events();
+      c.request(w.top, 'set_fullscreen', [0]);
+      await until(() => fulls().length === 1, 'fullscreen wanted');
+      let cf = configures(c.events(), w.top, w.xdg).at(-1)!;
+      assert.deepEqual([cf.width, cf.height, cf.states.sort()], [200, 100, [STATE.fullscreen, STATE.activated]]);
+      await redraw(c, host, ids, w, cf.serial, 200, 100);
+      assert.equal(display.windowList()[0].state, 'fullscreen');
+      // The browser left fullscreen (Esc): the program is configured out of it; the page is told it is no longer wanted.
+      p.fromPage({ type: 'fullscreen', on: false });
+      await until(() => fulls().length === 2, 'fullscreen no longer wanted');
+      cf = configures(c.events(), w.top, w.xdg).at(-1)!;
+      assert.deepEqual([cf.width, cf.height, cf.states], [50, 40, [STATE.activated]]);
+      assert.deepEqual(fulls(), [true, false]);
+      // update() is the embedder's: no fullscreen of the page for it.
+      display.update(1, { state: 'fullscreen' });
+      await new Promise((r) => setTimeout(r, 20));
+      assert.deepEqual(fulls(), [true, false]);
+      c.request(w.top, 'set_fullscreen', [0]);
+      await until(() => fulls().length === 3, 'wanted again');
+      c.request(w.top, 'unset_fullscreen');
+      await until(() => fulls().length === 4, 'not wanted');
+      assert.deepEqual(fulls(), [true, false, true, false]);
     } finally {
       p.close();
       display.detach();

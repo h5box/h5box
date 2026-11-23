@@ -309,8 +309,8 @@ describe('display', { skip: ready ? false : 'needs python3 and its library in de
     await c.exit;
   });
 
-  it('pointer lock (zwp_pointer_constraints_v1) and relative motion (zwp_relative_pointer_v1): on its window with the keyboard, relative motion alone, off and on again with the keyboard', async () => {
-    const c = await client(box, ['locker', 'org.example.locker', '200', '100', 'ff00ff', '--lock']);
+  it('pointer lock (zwp_pointer_constraints_v1) and relative motion (zwp_relative_pointer_v1): on its window with the keyboard, relative motion alone, off and on again with the keyboard; fullscreen as the client asks', async () => {
+    const c = await client(box, ['locker', 'org.example.locker', '200', '100', 'ff00ff', '--lock', '--fullscreen']);
     await c.until(/^mapped$/m);
     const w = (await box.display.windows()).find((x) => x.pid === c.pid)!;
     // Headless, the lock activates once the pointer is on its surface (its window, new, has the keyboard).
@@ -331,6 +331,13 @@ describe('display', { skip: ready ? false : 'needs python3 and its library in de
     assert.match(c.out.slice(from), /^locked$/m);
     await other.kill();
     await other.exit;
+    // F: the client asks for fullscreen, the configure has the output's size and the state; again: back.
+    await box.display.input([key('KeyF', true), key('KeyF', false)]);
+    await c.until(/^ask fullscreen\n(key 33 0\n)?configure 1280 800 fullscreen,activated$/m);
+    for (let i = 0; i < 100 && (await box.display.windows()).find((x) => x.id === w.id)?.state !== 'fullscreen'; i++) await new Promise((r) => setTimeout(r, 10));
+    assert.equal((await box.display.windows()).find((x) => x.id === w.id)?.state, 'fullscreen');
+    await box.display.input([key('KeyF', true), key('KeyF', false)]);
+    await c.until(/^ask normal\n(key 33 0\n)?configure 200 100 activated$/m);
     await c.kill();
     await c.exit;
   });

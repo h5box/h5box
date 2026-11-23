@@ -420,6 +420,8 @@ class Toplevel {
   /** The states it is asked to be in (configure), those of the last configure its client committed, and minimized (the display's alone). */
   maximized = false;
   fullscreen = false;
+  /** Fullscreen as its client asked (set_fullscreen), which on a page the page goes to with it. */
+  ownFullscreen = false;
   applied = { maximized: false, fullscreen: false };
   minimized = false;
   /** Its client's bounds (set_min_size, set_max_size; 0: none), in units, and those its next commit sets. */
@@ -500,8 +502,9 @@ interface Screen {
   shell: ShellMetrics | null;
   /** The page passes text between the selection and the system's clipboard. */
   clipboard: boolean;
-  /** What the page was last told: whether a program wants the pointer locked (ToPage lock). */
+  /** What the page was last told programs want of the browser (ToPage lock, fullscreen). */
   lockWanted: boolean;
+  fullscreenWanted: boolean;
 }
 
 /** A move or resize the display makes of a window as the pointer goes, until the buttons are up: by its frame, or as its client asked. */
@@ -1678,8 +1681,8 @@ export class Display implements ClientHost {
       set_max_size: (w: number, h: number) => (t.pendingMax = size(w, h)),
       set_maximized: () => this.ask(t, true, t.fullscreen),
       unset_maximized: () => this.ask(t, false, t.fullscreen),
-      set_fullscreen: () => this.ask(t, t.maximized, true),
-      unset_fullscreen: () => this.ask(t, t.maximized, false),
+      set_fullscreen: () => this.fullscreen(t, true),
+      unset_fullscreen: () => this.fullscreen(t, false),
       set_minimized: () => t.window && this.minimize(t.window),
     };
     res.onDestroy = () => {
@@ -1778,6 +1781,13 @@ export class Display implements ClientHost {
     t.fullscreen = fullscreen;
     if (!normal && !maximized && !fullscreen) t.size = t.normalSize;
     if (t.xdg.started) this.configure(t);
+  }
+
+  /** The client's own set_fullscreen, unset_fullscreen (and the browser leaving the fullscreen the page went to for it). */
+  private fullscreen(t: Toplevel, on: boolean): void {
+    t.ownFullscreen = on;
+    this.ask(t, t.maximized, on);
+    this.refresh();
   }
 
   /** Asks the client for a size (units): an interactive resize (`resizing`) asks for the next once the client has the last. */
@@ -2199,7 +2209,7 @@ export class Display implements ClientHost {
     if (this.screen) throw new DisplayError(EBUSY, 'the display is attached to a page already');
     const { width, height, scale } = settings({ width: init.width, height: init.height, scale: init.scale });
     const shell = init.shell ? { title: metric(init.shell.title), border: metric(init.shell.border), panel: metric(init.shell.panel) } : null;
-    const screen: Screen = { page: init.page, painter: init.painter, visible: init.visible, ticking: false, layout: '', drawing: new Map(), cursor: 'default', copies: false, shell, clipboard: init.clipboard === true, lockWanted: false };
+    const screen: Screen = { page: init.page, painter: init.painter, visible: init.visible, ticking: false, layout: '', drawing: new Map(), cursor: 'default', copies: false, shell, clipboard: init.clipboard === true, lockWanted: false, fullscreenWanted: false };
     this.screen = screen;
     // A lock on a page waits for the browser's.
     this.pageLock = false;
@@ -2265,9 +2275,14 @@ export class Display implements ClientHost {
         this.constrain();
         // Locked by the browser with no lock to activate (it ended meanwhile): let it go.
         if (this.pageLock && !this.locked) screen.page.postMessage({ type: 'lock', on: (screen.lockWanted = false) });
+      } else if (m.type === 'fullscreen') {
+        for (const w of this.windows) if (w.top.ownFullscreen) this.fullscreen(w.top, false);
       } else if (m.type === 'refused') {
-        const how = m.blocked ? `a box in a frame needs boot({ frame: { url, allow: ['${m.what}'] } })` : 'asked again at the next press on the screen';
-        this.log_(`display: the browser did not lock the pointer for a program that asked (${String(m.why)}): ${how}`);
+        const lock = m.what === 'keyboard-lock';
+        const how = lock
+          ? m.blocked ? 'Chromium locks it in a top-level page only, not in a frame' : 'asked again at the next fullscreen'
+          : m.blocked ? `a box in a frame needs boot({ frame: { url, allow: ['${m.what}'] } })` : 'asked again at the next press on the screen';
+        this.log_(`display: the browser did not ${lock ? 'lock the keyboard' : m.what === 'fullscreen' ? 'go fullscreen' : 'lock the pointer'} for a program that asked (${String(m.why)}): ${how}`);
       }
     } catch (err) {
       this.log_(`display: the page sent what the display does not take: ${(err as Error).message}`);
@@ -2325,6 +2340,8 @@ export class Display implements ClientHost {
         }
       }
       if (!screen) return;
+      const fullscreen = this.windows.some((w) => w.top.ownFullscreen && !w.top.minimized);
+      if (fullscreen !== screen.fullscreenWanted) screen.page.postMessage({ type: 'fullscreen', on: (screen.fullscreenWanted = fullscreen) });
       const windows: ScreenWindow[] = this.windows.map((w, i) => {
         const o = this.origin(w);
         const s = w.top.xdg.surface;
@@ -2459,6 +2476,8 @@ export class Display implements ClientHost {
     if (focused !== undefined && focused !== true) throw new DisplayError(EINVAL, 'update: focused can only be true');
     if (focused && state === 'minimized') throw new DisplayError(EINVAL, 'update: a minimized window cannot have the keyboard');
     const t = w.top;
+    // The embedder's state: no fullscreen of the page's for it (minimized, the client's comes back with the window).
+    if (state && state !== 'minimized') t.ownFullscreen = false;
     if (state === 'minimized') this.minimize(w);
     else if (state) {
       t.minimized = false;
