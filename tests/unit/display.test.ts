@@ -355,6 +355,17 @@ describe('display: wire format', () => {
     assert.equal(op('wl_keyboard', 'modifiers', 'events'), 4);
     assert.equal(op('wl_output', 'scale', 'events'), 3);
     assert.equal(op('xdg_wm_base', 'pong'), 3);
+    assert.equal(op('zwp_relative_pointer_manager_v1', 'get_relative_pointer'), 1);
+    assert.equal(op('zwp_pointer_constraints_v1', 'confine_pointer'), 2);
+    assert.equal(op('zwp_locked_pointer_v1', 'set_region'), 2);
+    assert.equal(op('zwp_locked_pointer_v1', 'unlocked', 'events'), 1);
+    assert.equal(op('zwp_confined_pointer_v1', 'unconfined', 'events'), 1);
+    // relative_motion: a 64-bit time in microseconds as two words, then four fixed (24.8) values.
+    const rel = INTERFACES.get('zwp_relative_pointer_v1')!;
+    const bytes = encodeMessage(9, 0, rel.events[0], [1, 0x80000001, 2.5, -0.25, 2.5, -0.25], []);
+    assert.deepEqual([...new Int32Array(bytes.slice().buffer)], [9, (32 << 16) | 0, 1, 0x80000001 | 0, 640, -64, 640, -64]);
+    const lock = INTERFACES.get('zwp_pointer_constraints_v1')!.requests[1];
+    assert.deepEqual(lock.args.map((a) => `${a.nullable ? '?' : ''}${a.type}:${a.iface}`), ['n:zwp_locked_pointer_v1', 'o:wl_surface', 'o:wl_pointer', '?o:wl_region', 'u:null']);
   });
 });
 
@@ -364,7 +375,7 @@ describe('display: clients', () => {
     assert.equal(host.path, '/run/user/0/wayland-0');
     const c = await connect(host);
     const ids = await c.setup();
-    assert.deepEqual([...c.globals.keys()], ['wl_compositor', 'wl_shm', 'wl_seat', 'wl_output', 'xdg_wm_base', 'zxdg_decoration_manager_v1', 'wl_data_device_manager', 'wl_subcompositor', 'wp_cursor_shape_manager_v1', 'wp_viewporter', 'wp_fractional_scale_manager_v1']);
+    assert.deepEqual([...c.globals.keys()], ['wl_compositor', 'wl_shm', 'wl_seat', 'wl_output', 'xdg_wm_base', 'zxdg_decoration_manager_v1', 'wl_data_device_manager', 'wl_subcompositor', 'wp_cursor_shape_manager_v1', 'wp_viewporter', 'wp_fractional_scale_manager_v1', 'zwp_relative_pointer_manager_v1', 'zwp_pointer_constraints_v1']);
     const bound = c.events().map((e) => `${e.iface}.${e.name}`);
     assert.deepEqual(bound, ['wl_shm.format', 'wl_shm.format', 'wl_seat.capabilities', 'wl_seat.name', 'wl_output.geometry', 'wl_output.mode', 'wl_output.scale', 'wl_output.done']);
     const w = await c.window(host, ids, 10, 6, solid(10, 6, [0, 0, 255, 255]));
@@ -2482,6 +2493,182 @@ describe('display: surfaces GPU workers draw (h5box_gpu_v1)', () => {
     await tick();
     const err = c.events().find((e) => e.name === 'error');
     assert.deepEqual(err?.args.slice(0, 2), [gpu, 1], 'no_gpu');
+  });
+});
+
+describe('display: pointer lock and relative motion (zwp_pointer_constraints_v1, zwp_relative_pointer_manager_v1)', () => {
+  const ONESHOT = 1;
+  const PERSISTENT = 2;
+  /** A client with a pointer, a relative pointer and the constraints global, and its window of 40 × 30 units, focused. */
+  async function locking(host: FakeHost, pid = 7) {
+    const c = await connect(host, pid);
+    const ids = await c.setup();
+    const bind = (iface: string): number => {
+      const id = c.id(iface);
+      c.request(ids.registry, 'bind', [c.globals.get(iface), iface, 1, id]);
+      return id;
+    };
+    const constraints = bind('zwp_pointer_constraints_v1');
+    const manager = bind('zwp_relative_pointer_manager_v1');
+    const pointer = c.id('wl_pointer');
+    c.request(ids.seat, 'get_pointer', [pointer]);
+    const relative = c.id('zwp_relative_pointer_v1');
+    c.request(manager, 'get_relative_pointer', [relative, pointer]);
+    const w = await c.window(host, ids, 40, 30, solid(40, 30, RED));
+    const lock = (lifetime: number, region: number | null = null, what: 'lock_pointer' | 'confine_pointer' = 'lock_pointer'): number => {
+      const id = c.id(what === 'lock_pointer' ? 'zwp_locked_pointer_v1' : 'zwp_confined_pointer_v1');
+      c.request(constraints, what, [id, w.surface, pointer, region ?? 0, lifetime]);
+      return id;
+    };
+    /** The pointer's events since the last call, but frames: name(args), the time and serials left out. */
+    const seen = async (): Promise<string[]> => {
+      await tick();
+      return c.events().flatMap((e) => {
+        if (e.id === relative) return [`relative(${e.args.slice(2).join(',')})`];
+        if (e.iface === 'zwp_locked_pointer_v1' || e.iface === 'zwp_confined_pointer_v1') return [e.name];
+        if (e.id !== pointer || e.name === 'frame') return [];
+        return [`${e.name}(${e.args.slice(e.name === 'motion' ? 1 : 2).filter((v) => typeof v === 'number').join(',')})`];
+      });
+    };
+    return { c, ids, w, constraints, pointer, relative, lock, seen };
+  }
+
+  it('sends relative motion along with absolute motion to the client under the pointer that asked, in units', async () => {
+    const { host, display } = start({ width: 200, height: 200, scale: 2 });
+    const a = await locking(host);
+    display.input([{ type: 'pointer', x: 10, y: 10 }]);
+    await a.seen();
+    display.input([{ type: 'pointer', x: 16, y: 6 }, { type: 'relative', dx: 4, dy: 2 }]);
+    // A relative move moves the pointer by so much, as a mouse does; both are told of it.
+    assert.deepEqual(await a.seen(), ['relative(3,-2,3,-2)', 'motion(8,3)', 'relative(2,1,2,1)', 'motion(10,4)']);
+    assert.throws(() => display.input([{ type: 'relative', dx: 'x' } as never]), { errno: 22 });
+  });
+
+  it('locks the pointer on the surface under it with the keyboard: no motion while locked, relative motion only; buttons as before; a persistent lock again once its window has the keyboard again', async () => {
+    const { host, display } = start({ width: 200, height: 200 });
+    const a = await locking(host);
+    display.input([{ type: 'pointer', x: 5, y: 5 }]);
+    await a.seen();
+    const locked = a.lock(PERSISTENT);
+    assert.deepEqual(await a.seen(), ['locked']);
+    display.input([{ type: 'pointer', x: 30, y: 20 }, { type: 'relative', dx: 7, dy: -3 }, { type: 'button', pressed: true }, { type: 'button', pressed: false }]);
+    assert.deepEqual(await a.seen(), ['relative(7,-3,7,-3)', 'button(272,1)', 'button(272,0)']);
+    // Another window takes the keyboard: unlocked; back: locked again.
+    const b = await connect(host, 8);
+    const bIds = await b.setup();
+    await b.window(host, bIds, 10, 10, solid(10, 10, GREEN));
+    assert.deepEqual((await a.seen()).filter((e) => !e.startsWith('leave') && !e.startsWith('enter')), ['unlocked']);
+    display.update(1, { focused: true });
+    display.input([{ type: 'pointer', x: 5, y: 5 }]);
+    assert.ok((await a.seen()).includes('locked'));
+    // Destroyed: no event; motion as before.
+    a.c.request(locked, 'destroy');
+    await tick();
+    display.input([{ type: 'pointer', x: 6, y: 6 }]);
+    assert.deepEqual(await a.seen(), ['relative(1,1,1,1)', 'motion(6,6)']);
+  });
+
+  it('a oneshot lock is done once deactivated; a region keeps it off until the pointer is in it, and set_region waits for the commit', async () => {
+    const { host, display } = start({ width: 200, height: 200 });
+    const a = await locking(host);
+    const region = a.c.id('wl_region');
+    a.c.request(a.ids.compositor, 'create_region', [region]);
+    a.c.request(region, 'add', [20, 0, 20, 30]);
+    display.input([{ type: 'pointer', x: 5, y: 5 }]);
+    await a.seen();
+    const locked = a.lock(ONESHOT, region);
+    assert.deepEqual(await a.seen(), [], 'the pointer is not in the region');
+    display.input([{ type: 'pointer', x: 25, y: 5 }]);
+    assert.deepEqual(await a.seen(), ['relative(20,0,20,0)', 'motion(25,5)', 'locked']);
+    display.update(1, { state: 'minimized' });
+    assert.ok((await a.seen()).includes('unlocked'));
+    display.update(1, { focused: true });
+    display.input([{ type: 'pointer', x: 26, y: 5 }]);
+    assert.ok(!(await a.seen()).includes('locked'), 'a oneshot lock never again');
+    a.c.request(locked, 'destroy');
+    // A new region applies at the commit.
+    const again = a.lock(PERSISTENT, region);
+    assert.ok((await a.seen()).includes('locked'));
+    a.c.request(again, 'destroy');
+    await tick();
+    display.input([{ type: 'pointer', x: 5, y: 5 }]);
+    await a.seen();
+    const third = a.lock(PERSISTENT, region);
+    const whole = a.c.id('wl_region');
+    a.c.request(a.ids.compositor, 'create_region', [whole]);
+    a.c.request(whole, 'add', [0, 0, 40, 30]);
+    a.c.request(third, 'set_region', [whole]);
+    assert.deepEqual(await a.seen(), []);
+    a.c.request(a.w.surface, 'commit');
+    assert.deepEqual(await a.seen(), ['locked']);
+  });
+
+  it('a confinement never activates (browsers cannot confine the pointer); one constraint a surface; a bad lifetime; the surface gone', async () => {
+    const { host, display } = start({ width: 200, height: 200 });
+    const a = await locking(host);
+    display.input([{ type: 'pointer', x: 5, y: 5 }]);
+    await a.seen();
+    const confined = a.lock(PERSISTENT, null, 'confine_pointer');
+    display.input([{ type: 'pointer', x: 6, y: 5 }]);
+    assert.deepEqual(await a.seen(), ['relative(1,0,1,0)', 'motion(6,5)']);
+    a.lock(PERSISTENT);
+    await tick();
+    assert.deepEqual(a.c.events().find((e) => e.name === 'error')?.args.slice(0, 2), [a.constraints, 1]);
+    // Another client: a lifetime that is neither.
+    const b = await locking(host, 8);
+    b.lock(3);
+    await tick();
+    assert.deepEqual(b.c.events().find((e) => e.name === 'error')?.args.slice(0, 2), [1, 1]);
+    // A third: its surface goes while locked.
+    const d = await locking(host, 9);
+    display.input([{ type: 'pointer', x: 70, y: 70 }]);
+    await d.seen();
+    d.lock(PERSISTENT);
+    assert.deepEqual(await d.seen(), ['locked']);
+    d.c.request(d.w.top, 'destroy');
+    d.c.request(d.w.xdg, 'destroy');
+    d.c.request(d.w.surface, 'destroy');
+    assert.deepEqual((await d.seen()).filter((e) => e === 'locked' || e === 'unlocked'), ['unlocked']);
+    void confined;
+  });
+
+  it("on a page: the lock waits for the browser's; the page hears whether one is wanted, the browser's refusal goes to the log", async () => {
+    const { host, display, logs } = start({ width: 200, height: 200 });
+    const a = await locking(host);
+    const p = attachPage(display, { width: 200, height: 200, scale: 1 });
+    try {
+      p.fromPage({ type: 'input', events: [{ type: 'pointer', x: 5, y: 5 }] });
+      await until(() => p.toPage.some((m) => m.type === 'layout'), 'the layout');
+      await a.seen();
+      const locks = () => p.toPage.filter((m) => m.type === 'lock').map((m) => (m as Extract<ToPage, { type: 'lock' }>).on);
+      const locked = a.lock(PERSISTENT);
+      await until(() => locks().length === 1, 'a lock wanted');
+      assert.deepEqual([locks(), await a.seen()], [[true], []], 'not locked before the browser');
+      const sent = a.c.conn.sent.length;
+      p.fromPage({ type: 'lock', on: true });
+      await until(() => a.c.conn.sent.length > sent, 'locked');
+      p.fromPage({ type: 'input', events: [{ type: 'relative', dx: 3, dy: 4 }] });
+      await new Promise((r) => setTimeout(r, 20));
+      // The browser let it go (Esc): unlocked, still wanted (persistent); the page asks again at the next press.
+      p.fromPage({ type: 'lock', on: false });
+      await new Promise((r) => setTimeout(r, 20));
+      assert.deepEqual(await a.seen(), ['locked', 'relative(3,4,3,4)', 'unlocked']);
+      assert.deepEqual(locks(), [true]);
+      a.c.request(locked, 'destroy');
+      await until(() => locks().length === 2, 'no lock wanted');
+      assert.deepEqual(locks(), [true, false]);
+      // The page's refusals, to the log: one this document may never have says how a frame gets it; others not.
+      p.fromPage({ type: 'refused', what: 'pointer-lock', why: "SecurityError: Blocked pointer lock on an element because the element's frame is sandboxed", blocked: true });
+      p.fromPage({ type: 'refused', what: 'pointer-lock', why: 'NotAllowedError: Too many pointer lock requests in a short window of time.', blocked: false });
+      await until(() => logs.length === 2, 'two logs');
+      assert.deepEqual(logs, [
+        "display: the browser did not lock the pointer for a program that asked (SecurityError: Blocked pointer lock on an element because the element's frame is sandboxed): a box in a frame needs boot({ frame: { url, allow: ['pointer-lock'] } })",
+        'display: the browser did not lock the pointer for a program that asked (NotAllowedError: Too many pointer lock requests in a short window of time.): asked again at the next press on the screen',
+      ]);
+    } finally {
+      p.close();
+      display.detach();
+    }
   });
 });
 

@@ -104,6 +104,8 @@ export interface WindowChange {
 /** Input, in output pixels; a button or key is pressed (`pressed: true`) and released (`pressed: false`). */
 export type InputEvent =
   | { type: 'pointer'; x: number; y: number }
+  /** The pointer moved by so much (a mouse's movement): while a program has it locked, only that program hears of it. */
+  | { type: 'relative'; dx?: number; dy?: number }
   | { type: 'button'; button?: 'left' | 'right' | 'middle' | 'side' | 'extra' | number; pressed: boolean }
   /** Wheel steps, down and right positive. */
   | { type: 'scroll'; dx?: number; dy?: number }
@@ -147,6 +149,9 @@ const RESIZE_EDGES = new Set([0, 1, 2, 4, 5, 6, 8, 9, 10]);
 /** zxdg_toplevel_decoration_v1's modes. */
 const CLIENT_SIDE = 1;
 const SERVER_SIDE = 2;
+/** zwp_pointer_constraints_v1's lifetimes. */
+const ONESHOT = 1;
+const PERSISTENT = 2;
 const STATES: readonly WindowState[] = ['normal', 'maximized', 'fullscreen', 'minimized'];
 /** Two presses on a title bar this soon one after the other and this close together (units) maximize or restore the window. */
 const DOUBLE_PRESS_MS = 400;
@@ -293,6 +298,8 @@ class Surface {
   fractional: Resource | null = null;
   source: Rect | null = null;
   destination: { width: number; height: number } | null = null;
+  /** The pointer constraint its client asked for on it (one at most). */
+  constraint: Constraint | null = null;
 
   constructor(res: Resource) {
     this.res = res;
@@ -322,6 +329,22 @@ class Surface {
   get mapped(): boolean {
     return !!(this.buffer ?? this.kept);
   }
+}
+
+/**
+ * A pointer constraint (zwp_pointer_constraints_v1) on a surface: a lock (zwp_locked_pointer_v1), or a confinement
+ * (zwp_confined_pointer_v1), which never activates: a browser can lock the pointer, not confine it. Its region (null:
+ * the whole surface), and the one set_region gives at the surface's next commit; active; defunct (a oneshot one once
+ * deactivated, or its surface gone): never active again.
+ */
+interface Constraint {
+  res: Resource;
+  lock: boolean;
+  persistent: boolean;
+  region: Region | null;
+  pending: Region | null | undefined;
+  active: boolean;
+  defunct: boolean;
 }
 
 /** A configure sequence sent: its serial, and the states it gave (a toplevel's) or the place (a popup's). */
@@ -447,6 +470,8 @@ interface Placed {
  */
 interface Seat {
   pointers: Set<Resource>;
+  /** Its zwp_relative_pointer_v1 objects. */
+  relative: Set<Resource>;
   keyboards: Set<Resource>;
   outputs: Set<Resource>;
   entered: number;
@@ -475,6 +500,8 @@ interface Screen {
   shell: ShellMetrics | null;
   /** The page passes text between the selection and the system's clipboard. */
   clipboard: boolean;
+  /** What the page was last told: whether a program wants the pointer locked (ToPage lock). */
+  lockWanted: boolean;
 }
 
 /** A move or resize the display makes of a window as the pointer goes, until the buttons are up: by its frame, or as its client asked. */
@@ -565,6 +592,13 @@ export class Display implements ClientHost {
   private pointerY = 0;
   private pointerOn: Surface | null = null;
   private away = false;
+  /**
+   * Pointer constraints that exist (nothing is looked at while there are none), the lock active, and whether the
+   * browser has locked the pointer to the page (a lock activates on a page only then; headless at once).
+   */
+  private constraints = 0;
+  private locked: Constraint | null = null;
+  private pageLock = false;
   /** A move or resize going on, and the last press on a title bar (two make a double press). */
   private moving: Grab | null = null;
   private titlePress: { w: Window; at: number; x: number; y: number } | null = null;
@@ -632,7 +666,7 @@ export class Display implements ClientHost {
       }
       const client = new Client(conn, this);
       this.clients.add(client);
-      this.seats.set(client, { pointers: new Set(), keyboards: new Set(), outputs: new Set(), entered: 0, pressed: 0 });
+      this.seats.set(client, { pointers: new Set(), relative: new Set(), keyboards: new Set(), outputs: new Set(), entered: 0, pressed: 0 });
       client.display.impl = {
         sync: (cb: Resource) => {
           cb.post('done', this.serial);
@@ -775,7 +809,100 @@ export class Display implements ClientHost {
           get_surface: (g: Resource, surface: Resource, key: number) => this.newGpuSurface(res, g, this.surfaces.get(surface)!, key),
         };
         break;
+      case 'zwp_relative_pointer_manager_v1':
+        res.impl = {
+          destroy: () => res.destroy(),
+          get_relative_pointer: (r: Resource) => {
+            seat.relative.add(r);
+            r.impl.destroy = () => r.destroy();
+            r.onDestroy = () => seat.relative.delete(r);
+          },
+        };
+        break;
+      case 'zwp_pointer_constraints_v1': {
+        const constrain = (lock: boolean) => (c: Resource, s: Resource, _p: Resource, region: Resource | null, lifetime: number) => this.newConstraint(res, c, this.surfaces.get(s)!, region, lifetime, lock);
+        res.impl = { destroy: () => res.destroy(), lock_pointer: constrain(true), confine_pointer: constrain(false) };
+        break;
+      }
     }
+  }
+
+  /**
+   * zwp_pointer_constraints_v1.lock_pointer, confine_pointer: a constraint on `s` (already_constrained if it has one),
+   * which constrain() activates when it may.
+   */
+  private newConstraint(manager: Resource, res: Resource, s: Surface, region: Resource | null, lifetime: number, lock: boolean): void {
+    if (s.constraint) manager.fail(ERR.constraints.alreadyConstrained, 'the surface has a pointer constraint already');
+    if (lifetime !== ONESHOT && lifetime !== PERSISTENT) res.client.display.fail(ERR.display.invalidMethod, `invalid pointer constraint lifetime ${lifetime}`);
+    const c: Constraint = { res, lock, persistent: lifetime === PERSISTENT, region: region && [...this.regions.get(region)!], pending: undefined, active: false, defunct: false };
+    s.constraint = c;
+    this.constraints++;
+    res.impl = {
+      destroy: () => res.destroy(),
+      set_region: (r: Resource | null) => (c.pending = r && [...this.regions.get(r)!]),
+    };
+    res.onDestroy = () => {
+      this.constraints--;
+      if (s.constraint === c) s.constraint = null;
+      if (this.locked === c) this.locked = null;
+      this.constrain();
+    };
+    this.constrain();
+  }
+
+  /**
+   * The lock that may be active: on the surface under the pointer, whose window has the keyboard, with the pointer in
+   * its region (only for it to activate: a locked pointer does not move).
+   */
+  private lockable(): Constraint | null {
+    const s = this.pointerOn;
+    const c = s?.constraint;
+    if (!c?.lock || c.defunct || !this.focus || this.windowOf(s!) !== this.focus) return null;
+    if (c.active || !c.region) return c;
+    const at = this.local(s!);
+    return inRegion(c.region, at.x, at.y) ? c : null;
+  }
+
+  /**
+   * The lock that may be active is (on a page, once the browser has locked the pointer), and one that may not any
+   * more is not: `unlocked`, a oneshot one defunct. On a page, the page hears whether a lock is wanted.
+   */
+  private constrain(): void {
+    const screen = this.screen;
+    if (!this.constraints && !this.locked && !screen?.lockWanted) return;
+    const c = this.lockable();
+    const on = c && (!screen || this.pageLock) ? c : null;
+    const old = this.locked;
+    if (old && old !== on) {
+      this.locked = null;
+      old.active = false;
+      old.res.post('unlocked');
+      if (!old.persistent) old.defunct = true;
+    }
+    if (on && !on.defunct && !this.locked) {
+      this.locked = on;
+      on.active = true;
+      on.res.post('locked');
+    }
+    const wanted = !!c && !c.defunct;
+    if (screen && screen.lockWanted !== wanted) {
+      screen.lockWanted = wanted;
+      screen.page.postMessage({ type: 'lock', on: wanted });
+    }
+  }
+
+  /**
+   * Relative motion (units) to the relative pointers of the client under the pointer, if it has any (whether it had):
+   * the same as accelerated and not, which the page does not tell apart. The wl_pointer.frame is the caller's.
+   */
+  private relative(dx: number, dy: number): boolean {
+    const s = this.pointerOn;
+    const seat = s && this.seats.get(s.client);
+    if (!seat?.relative.size || (!dx && !dy)) return false;
+    // A 64-bit time in microseconds, of no particular base.
+    const us = Math.round(performance.now() * 1000);
+    for (const r of seat.relative) r.post('relative_motion', Math.floor(us / 2 ** 32), us >>> 0, dx, dy, dx, dy);
+    return true;
   }
 
   /**
@@ -940,6 +1067,14 @@ export class Display implements ClientHost {
       s.pendingStack = null;
       this.show(s, null);
       if (this.cursor && 'surface' in this.cursor && this.cursor.surface === s) this.cursor = { surface: null, x: 0, y: 0 };
+      // Its constraint is defunct (the client is to destroy it), unlocked first if it was locked.
+      const c = s.constraint;
+      if (c) {
+        if (this.locked === c) this.locked = null;
+        if (c.active) c.res.post('unlocked');
+        Object.assign(c, { active: false, defunct: true });
+        s.constraint = null;
+      }
       if (this.pointerOn === s) this.pointerOn = null;
       if (this.grab === s) this.grab = null;
       if (w) {
@@ -1162,6 +1297,12 @@ export class Display implements ClientHost {
     const was = before && new Set(this.layers(before).map((p) => p.s));
     if (st.scale !== undefined) s.scale = st.scale;
     if (st.input !== undefined) s.input = st.input;
+    const c = s.constraint;
+    if (c?.pending !== undefined) {
+      c.region = c.pending;
+      c.pending = undefined;
+      this.constrain();
+    }
     if (st.source !== undefined) s.source = st.source;
     if (st.destination !== undefined) s.destination = st.destination;
     if (st.buffer !== undefined) {
@@ -1847,6 +1988,7 @@ export class Display implements ClientHost {
       this.updateKeyboard();
       this.configure(w.top);
     }
+    this.constrain();
     this.refresh();
   }
 
@@ -1968,8 +2110,14 @@ export class Display implements ClientHost {
     } else if (part) this.beginGrab(t, part);
   }
 
-  /** Sends enter and leave if the surface under the pointer changed; whether it did. */
+  /** Sends enter and leave if the surface under the pointer changed (a lock there may activate, or end); whether it did. */
   private updatePointer(): boolean {
+    const changed = this.repoint();
+    this.constrain();
+    return changed;
+  }
+
+  private repoint(): boolean {
     const s = this.surfaceAtPointer();
     const old = this.pointerOn;
     if (s === old) return false;
@@ -2051,8 +2199,10 @@ export class Display implements ClientHost {
     if (this.screen) throw new DisplayError(EBUSY, 'the display is attached to a page already');
     const { width, height, scale } = settings({ width: init.width, height: init.height, scale: init.scale });
     const shell = init.shell ? { title: metric(init.shell.title), border: metric(init.shell.border), panel: metric(init.shell.panel) } : null;
-    const screen: Screen = { page: init.page, painter: init.painter, visible: init.visible, ticking: false, layout: '', drawing: new Map(), cursor: 'default', copies: false, shell, clipboard: init.clipboard === true };
+    const screen: Screen = { page: init.page, painter: init.painter, visible: init.visible, ticking: false, layout: '', drawing: new Map(), cursor: 'default', copies: false, shell, clipboard: init.clipboard === true, lockWanted: false };
     this.screen = screen;
+    // A lock on a page waits for the browser's.
+    this.pageLock = false;
     screen.page.onmessage = (ev: MessageEvent<FromPage>) => this.screen === screen && this.fromPage(screen, ev.data);
     screen.painter.onmessage = (ev: MessageEvent<FromPainter>) => this.screen === screen && this.fromPainter(screen, ev.data);
     this.setOutput(width, height, scale, true);
@@ -2077,6 +2227,7 @@ export class Display implements ClientHost {
     }
     screen.page.close();
     screen.painter.close();
+    this.pageLock = false;
     const h = this.headless;
     this.setOutput(h.width, h.height, h.scale, true);
     this.reschedule();
@@ -2109,6 +2260,14 @@ export class Display implements ClientHost {
         // The page's canvas of a surface a GPU worker draws: the worker's (a surface gone meanwhile has none).
         const s = [...this.gpuSurfaces].find((x) => x.canvas === m.surface);
         if (s?.gpu) s.gpu.link.canvas(s.gpu.key, m.canvas);
+      } else if (m.type === 'lock') {
+        this.pageLock = m.on === true;
+        this.constrain();
+        // Locked by the browser with no lock to activate (it ended meanwhile): let it go.
+        if (this.pageLock && !this.locked) screen.page.postMessage({ type: 'lock', on: (screen.lockWanted = false) });
+      } else if (m.type === 'refused') {
+        const how = m.blocked ? `a box in a frame needs boot({ frame: { url, allow: ['${m.what}'] } })` : 'asked again at the next press on the screen';
+        this.log_(`display: the browser did not lock the pointer for a program that asked (${String(m.why)}): ${how}`);
       }
     } catch (err) {
       this.log_(`display: the page sent what the display does not take: ${(err as Error).message}`);
@@ -2359,17 +2518,15 @@ export class Display implements ClientHost {
       case 'pointer': {
         const x = num(e.x, 'x') / this.scale;
         const y = num(e.y, 'y') / this.scale;
+        return () => this.movePointer(x, y);
+      }
+      case 'relative': {
+        const dx = num(e.dx, 'dx') / this.scale;
+        const dy = num(e.dy, 'dy') / this.scale;
+        // Locked, the pointer stays: the lock's client alone hears of the movement.
         return () => {
-          this.pointerX = x;
-          this.pointerY = y;
-          this.away = false;
-          if (this.moving) return this.drag();
-          if (this.updatePointer() || !this.pointerOn) return;
-          const at = this.local(this.pointerOn);
-          for (const p of this.pointers()) {
-            p.post('motion', time(), at.x, at.y);
-            p.post('frame');
-          }
+          if (!this.locked) return this.movePointer(this.pointerX + dx, this.pointerY + dy);
+          if (this.relative(dx, dy)) for (const p of this.pointers()) p.post('frame');
         };
       }
       case 'button': {
@@ -2462,6 +2619,31 @@ export class Display implements ClientHost {
       default:
         throw new DisplayError(EINVAL, `input: unknown event type ${String((e as { type?: unknown })?.type)}`);
     }
+  }
+
+  /**
+   * The pointer to (x, y), units, unless it is locked: enter and leave, or motion on the same surface and relative
+   * motion with it (not with an enter: from off the surface, the movement is no client's); a window moved or resized
+   * with it.
+   */
+  private movePointer(x: number, y: number): void {
+    if (this.locked) return;
+    const dx = x - this.pointerX;
+    const dy = y - this.pointerY;
+    this.pointerX = x;
+    this.pointerY = y;
+    this.away = false;
+    if (this.moving) return this.drag();
+    if (!this.repoint() && this.pointerOn) {
+      this.relative(dx, dy);
+      const at = this.local(this.pointerOn);
+      for (const p of this.pointers()) {
+        p.post('motion', now32(), at.x, at.y);
+        p.post('frame');
+      }
+    }
+    // A lock activates once the pointer is where it may.
+    this.constrain();
   }
 
   /** The selection's text: null if there is none or it has none (Clipboard.read). */

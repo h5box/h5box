@@ -110,7 +110,13 @@ export type ToPage =
    * Surface canvas `surface` is drawn by a process's GPU worker: the page makes its canvas now (before the surface
    * shows anything: the process's context is made on it) and sends it back to go to the worker (FromPage 'canvas').
    */
-  | { type: 'gpu'; surface: number };
+  | { type: 'gpu'; surface: number }
+  /**
+   * A program's pointer lock may activate (zwp_locked_pointer_v1: the pointer on its surface, its window with the
+   * keyboard) once the browser locks the pointer to the screen: the page asks for that in the user's gesture (the
+   * press that made a program want it, or the next press on the screen); false: no lock is wanted, let it go.
+   */
+  | { type: 'lock'; on: boolean };
 
 export type FromPage =
   /** Input from the page's events, as box.display.input() takes it. */
@@ -124,7 +130,14 @@ export type FromPage =
   /** The page is shown or hidden (document.visibilityState): frames come from the page or, hidden, at the frame rate. */
   | { type: 'visible'; visible: boolean }
   /** The canvas of a surface a GPU worker draws (ToPage 'gpu'), handed over (transferred) for the worker. */
-  | { type: 'canvas'; surface: number; canvas: OffscreenCanvas };
+  | { type: 'canvas'; surface: number; canvas: OffscreenCanvas }
+  /** The browser locked the pointer to the screen, or let it go (Esc, another window, the page hidden, exitPointerLock()). */
+  | { type: 'lock'; on: boolean }
+  /**
+   * The browser refused what a program wanted of it (its error, once each): the display's log says so; `blocked`: the
+   * document may never have it (a frame's sandbox), it is not asked for again.
+   */
+  | { type: 'refused'; what: 'pointer-lock'; why: string; blocked: boolean };
 
 export type ToPainter =
   /**

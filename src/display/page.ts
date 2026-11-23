@@ -47,6 +47,15 @@ const STEP = [100, 3, 1];
 
 /** Layouts the screen keeps the times of, for measurements (docs/display.md, 数字): on its element, h5boxLayouts. */
 const TIMINGS = 64;
+/**
+ * How long after the user's press on the screen what a program asks of the browser (a pointer lock) is
+ * still asked for in that gesture: the program's request comes a few round trips after the press; later, it waits for
+ * the next press (the browsers' activation lasts longer: fullscreen 3 s after a press worked in all three).
+ */
+const GESTURE_MS = 1000;
+
+/** What a program may want of the browser (ToPage lock), as the display's log names it (FromPage refused). */
+type Want = 'pointer-lock';
 
 const STYLE = `
 :host { all: initial; display: block; position: relative; width: 100%; height: 100%; }
@@ -117,6 +126,22 @@ class PageScreen implements Screen {
   private output = { width: 0, height: 0, scale: 0 };
   /** Where the pointer was last sent to. */
   private pointer = { x: NaN, y: NaN };
+  /**
+   * What programs want of the browser now (ToPage lock); the pointer locked to the screen (and a request for it
+   * under way); when the user last pressed a button or key on the screen
+   * (performance.now()); pointer locks tried with unadjusted movement (until the browser says it has none); what this
+   * document may never have (the frame's sandbox or permissions policy keeps it out: not asked for again); the
+   * refusals told to the display's log (by what and error, once each).
+   */
+  private readonly wants = { 'pointer-lock': false };
+  private locked = false;
+  private locking = false;
+  private pressed = -Infinity;
+  private unadjusted = true;
+  private readonly blocked = new Set<Want>();
+  private readonly told = new Set<string>();
+  /** The document's pointerlockchange is listened to (from a program's first want on). */
+  private watching = false;
   private readonly off: (() => void)[] = [];
   private gone = false;
 
@@ -169,6 +194,7 @@ class PageScreen implements Screen {
       else if (ev.data.type === 'copy') this.copy(ev.data.text);
       else if (ev.data.type === 'cursor') this.cursor(ev.data.cursor);
       else if (ev.data.type === 'gpu') this.gpuCanvas(ev.data.surface);
+      else if (ev.data.type === 'lock') this.want('pointer-lock', ev.data.on);
     };
     this.output = this.measure();
     const init: ScreenInit = { page: this.page.port2, painter: painter.port2, ...this.output, visible: !document.hidden, shell: this.metrics, clipboard: this.clipboard };
@@ -199,6 +225,13 @@ class PageScreen implements Screen {
     this.send({ type: 'output', ...o });
     // The canvases are placed by the scale (layout()).
     if (rescaled) this.layout(this.windows);
+  }
+
+  /** The pointer's move by an event: where it is (at()), or, locked to the screen, its movement (output pixels). */
+  private moved(ev: MouseEvent): InputEvent[] {
+    if (!this.locked) return this.at(ev);
+    const k = this.output.scale;
+    return ev.movementX || ev.movementY ? [{ type: 'relative', dx: ev.movementX * k, dy: ev.movementY * k }] : [];
   }
 
   /** The pointer's move to where an event is, in output pixels: none if it is where it was. */
@@ -256,8 +289,10 @@ class PageScreen implements Screen {
         // Taken from the page: no text selection or dragging; focus is given by hand.
         ev.preventDefault();
         root.focus({ preventScroll: true });
-        root.setPointerCapture(ev.pointerId);
-        this.input([...this.at(ev), ...button(ev.button, true)]);
+        // A locked pointer cannot be captured (and needs no capture).
+        if (!this.locked) root.setPointerCapture(ev.pointerId);
+        this.gesture();
+        this.input([...this.moved(ev), ...button(ev.button, true)]);
       },
       false,
     );
@@ -265,17 +300,17 @@ class PageScreen implements Screen {
       if (!ev.isPrimary) return;
       // A second button pressed or released while one is down comes as a move (chorded buttons).
       const chord = ev.button >= 0 ? button(ev.button, (ev.buttons & BUTTON_BITS[ev.button]) !== 0) : [];
-      this.input([...this.at(ev), ...chord]);
+      this.input([...this.moved(ev), ...chord]);
     });
     this.on('pointerup', (ev) => {
-      if (ev.isPrimary) this.input([...this.at(ev), ...button(ev.button, false)]);
+      if (ev.isPrimary) this.input([...this.moved(ev), ...button(ev.button, false)]);
     });
     this.on('pointercancel', (ev) => {
       if (ev.isPrimary) this.input([...this.buttons].flatMap((b) => button(b, false)));
     });
     // Off the screen (out of the container, onto the shell's panel): no window is under the pointer.
     this.on('pointerleave', (ev) => {
-      if (!ev.isPrimary || this.buttons.size) return;
+      if (!ev.isPrimary || this.buttons.size || this.locked) return;
       this.pointer = { x: NaN, y: NaN };
       this.send({ type: 'leave' });
     });
@@ -290,7 +325,7 @@ class PageScreen implements Screen {
         const dy = Math.trunc(this.wheel.y);
         this.wheel.x -= dx;
         this.wheel.y -= dy;
-        if (dx || dy) this.input([...this.at(ev), { type: 'scroll', dx, dy }]);
+        if (dx || dy) this.input([...this.moved(ev), { type: 'scroll', dx, dy }]);
       },
       false,
     );
@@ -302,6 +337,8 @@ class PageScreen implements Screen {
         // Repeats are the client's to make (wl_keyboard.repeat_info).
         if (ev.repeat || this.keys.has(ev.code)) return ev.preventDefault();
         this.keys.add(ev.code);
+        // Esc gives no activation (it leaves a lock).
+        if (ev.code !== 'Escape') this.gesture();
         const key: InputEvent = { type: 'key', key: ev.code, pressed: true };
         // With the clipboard, a pasting key brings the browser's paste: the key waits for it, so that the client
         // has the pasted text as the selection when it sees the key.
@@ -346,6 +383,84 @@ class PageScreen implements Screen {
     const doc = root.ownerDocument;
     doc.addEventListener('paste', onPaste, true);
     this.off.push(() => doc.removeEventListener('paste', onPaste, true));
+  }
+
+  /** The user pressed a button or key on the screen: what programs want of the browser is asked for in this gesture. */
+  private gesture(): void {
+    this.pressed = performance.now();
+    this.grant();
+  }
+
+  /** What programs want of the browser and do not have yet, asked for (in a gesture). */
+  private grant(): void {
+    if (this.wants['pointer-lock'] && !this.locked) void this.lockPointer();
+  }
+
+  /**
+   * A program wants a pointer lock (`on`), or no longer: asked for now if the user pressed something on
+   * the screen just before (the program asked in answer), else at the next press; let go.
+   */
+  private want(what: Want, on: boolean): void {
+    this.wants[what] = on;
+    const doc = this.root.ownerDocument;
+    if (on) {
+      this.watch();
+      if (performance.now() - this.pressed < GESTURE_MS && navigator.userActivation?.isActive !== false) this.grant();
+    } else if (this.locked) doc.exitPointerLock();
+  }
+
+  /** From a program's first want on: the browser's lock as it comes and goes (Esc, another window). */
+  private watch(): void {
+    if (this.watching) return;
+    this.watching = true;
+    const doc = this.root.ownerDocument;
+    const onLock = (): void => {
+      const locked = this.shadow.pointerLockElement === this.root;
+      if (locked === this.locked) return;
+      this.locked = locked;
+      // Unlocked, the pointer is where the browser shows it: the next move says where.
+      this.pointer = { x: NaN, y: NaN };
+      this.send({ type: 'lock', on: locked });
+    };
+    doc.addEventListener('pointerlockchange', onLock);
+    this.off.push(() => doc.removeEventListener('pointerlockchange', onLock));
+  }
+
+  /**
+   * Locks the pointer to the screen, without the system's acceleration where the browser can (unadjustedMovement: on
+   * Linux none of the three headless can, NotSupportedError), else with: in the same gesture, one request at a time.
+   * All three answer with a promise (pointerlockerror comes for the first try too, so it says nothing here).
+   */
+  private async lockPointer(): Promise<void> {
+    const ask = (options?: { unadjustedMovement: true }): Promise<void> | undefined => (this.root.requestPointerLock as (o?: object) => Promise<void> | undefined).call(this.root, options);
+    if (this.blocked.has('pointer-lock') || this.locking) return;
+    this.locking = true;
+    try {
+      if (this.unadjusted) {
+        try {
+          return await ask({ unadjustedMovement: true });
+        } catch (err) {
+          if ((err as Error)?.name !== 'NotSupportedError') throw err;
+          this.unadjusted = false;
+        }
+      }
+      await ask();
+    } catch (err) {
+      // A frame without allow-pointer-lock in its sandbox: SecurityError (Chromium, WebKit). Others pass (Chromium's
+      // NotAllowedError for requests too soon after the last lock, WebKit's WrongDocumentError without focus).
+      this.refuse('pointer-lock', err, (err as Error)?.name === 'SecurityError');
+    } finally {
+      this.locking = false;
+    }
+  }
+
+  /** What the browser refused, to the display's log (once for each error); `blocked`: this document may never have it. */
+  private refuse(what: Want, err: unknown, blocked: boolean): void {
+    const { name, message } = (err ?? {}) as Error;
+    if (blocked) this.blocked.add(what);
+    if (this.told.has(`${what} ${name}`)) return;
+    this.told.add(`${what} ${name}`);
+    this.send({ type: 'refused', what, why: `${name}: ${message}`, blocked });
   }
 
   private flushHeld(): void {
@@ -501,6 +616,7 @@ class PageScreen implements Screen {
 
   remove(): void {
     this.gone = true;
+    if (this.locked) this.root.ownerDocument.exitPointerLock();
     for (const off of this.off.splice(0)) off();
     this.shell?.remove();
     this.host.remove();

@@ -34,9 +34,16 @@
 //
 //     Copyright © 2022 Kenny Levinsen
 //
+//   relative-pointer-unstable-v1.xml and pointer-constraints-unstable-v1.xml of wayland-protocols 1.45
+//   (zwp_relative_pointer_*, zwp_pointer_constraints_v1, zwp_locked_pointer_v1, zwp_confined_pointer_v1), whose
+//   notices follow (the same in both):
+//
+//     Copyright © 2014      Jonas Ådahl
+//     Copyright © 2015      Red Hat Inc.
+//
 //   (h5box_gpu_v1 and h5box_gpu_surface_v1 are h5box's own: tools/toolchain/gles/h5box-gpu-v1.xml.)
 //
-//   All six carry the same permission:
+//   All eight carry the same permission:
 //
 //     Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
 //     associated documentation files (the "Software"), to deal in the Software without restriction, including
@@ -253,6 +260,27 @@ wp_fractional_scale_manager_v1 1
 wp_fractional_scale_v1 1
 > destroy
 < preferred_scale u
+zwp_relative_pointer_manager_v1 1
+> destroy
+> get_relative_pointer n:zwp_relative_pointer_v1 o:wl_pointer
+zwp_relative_pointer_v1 1
+> destroy
+< relative_motion u u f f f f
+zwp_pointer_constraints_v1 1
+> destroy
+> lock_pointer n:zwp_locked_pointer_v1 o:wl_surface o:wl_pointer ?o:wl_region u
+> confine_pointer n:zwp_confined_pointer_v1 o:wl_surface o:wl_pointer ?o:wl_region u
+zwp_locked_pointer_v1 1
+> destroy
+> set_cursor_position_hint f f
+> set_region ?o:wl_region
+< locked
+< unlocked
+zwp_confined_pointer_v1 1
+> destroy
+> set_region ?o:wl_region
+< confined
+< unconfined
 h5box_gpu_v1 1
 > destroy
 > get_surface n:h5box_gpu_surface_v1 o:wl_surface u
@@ -276,6 +304,8 @@ export const GLOBALS: [string, number][] = [
   ['wp_fractional_scale_manager_v1', 1],
   // Only where processes have GPU workers (DisplayHost.gpu).
   ['h5box_gpu_v1', 1],
+  ['zwp_relative_pointer_manager_v1', 1],
+  ['zwp_pointer_constraints_v1', 1],
 ];
 
 /** wp_cursor_shape_device_v1's shapes (1 to 34 at version 1) are CSS's cursors, by name: the shape's value is its place here. */
@@ -305,6 +335,7 @@ export const ERR = {
   viewporter: { viewportExists: 0 },
   viewport: { badValue: 0, badSize: 1, outOfBuffer: 2, noSurface: 3 },
   fractionalScale: { exists: 0 },
+  constraints: { alreadyConstrained: 1 },
   gpu: { surfaceExists: 0, noGpu: 1 },
   gpuSurface: { invalidSize: 0 },
 } as const;

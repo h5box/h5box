@@ -309,6 +309,32 @@ describe('display', { skip: ready ? false : 'needs python3 and its library in de
     await c.exit;
   });
 
+  it('pointer lock (zwp_pointer_constraints_v1) and relative motion (zwp_relative_pointer_v1): on its window with the keyboard, relative motion alone, off and on again with the keyboard', async () => {
+    const c = await client(box, ['locker', 'org.example.locker', '200', '100', 'ff00ff', '--lock']);
+    await c.until(/^mapped$/m);
+    const w = (await box.display.windows()).find((x) => x.pid === c.pid)!;
+    // Headless, the lock activates once the pointer is on its surface (its window, new, has the keyboard).
+    await box.display.input([{ type: 'pointer', x: w.x + 10, y: w.y + 10 }]);
+    await c.until(/^pointer enter 10\.0 10\.0\nlocked$/m);
+    // Locked: the pointer stays where it is, the client hears relative motion alone; buttons as ever.
+    let from = c.out.length;
+    await box.display.input([{ type: 'pointer', x: w.x + 50, y: w.y + 50 }, { type: 'relative', dx: 7, dy: -3 }, { type: 'button', pressed: true }, { type: 'button', pressed: false }]);
+    await c.until(/^relative 7\.0 -3\.0\nbutton 272 1\nbutton 272 0$/m);
+    assert.doesNotMatch(c.out.slice(from), /^pointer (motion|leave)/m);
+    // Another window takes the keyboard: unlocked; its window has it again: locked again (a persistent lock).
+    const other = await client(box, ['other', 'org.example.other', '50', '50', '00ffff']);
+    await c.until(/^unlocked$/m);
+    from = c.out.length;
+    await box.display.update(w.id, { focused: true });
+    await box.display.input([{ type: 'pointer', x: w.x + 12, y: w.y + 11 }]);
+    for (let i = 0; i < 1500 && !/^locked$/m.test(c.out.slice(from)); i++) await new Promise((r) => setTimeout(r, 20));
+    assert.match(c.out.slice(from), /^locked$/m);
+    await other.kill();
+    await other.exit;
+    await c.kill();
+    await c.exit;
+  });
+
   // Real client libraries (tools/toolchain/build-wayland.sh): libwayland-client, and SDL3 with libxkbcommon.
   const key = (name: string, pressed: boolean): DisplayInput => ({ type: 'key', key: name, pressed });
   const gone = async (pid: number): Promise<void> => {

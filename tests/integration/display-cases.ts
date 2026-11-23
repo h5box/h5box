@@ -7,7 +7,7 @@ import { inflateSync } from 'node:zlib';
 
 /**
  * python3 /tmp/wl.py TITLE APP_ID WIDTH HEIGHT RRGGBB [--frames N [--redraw]] [--bad] [--scale N] [--resize]
- *                    [--copy TEXT|--copy-bytes N|--copy-key TEXT] [--paste] [--cursor]
+ *                    [--copy TEXT|--copy-bytes N|--copy-key TEXT] [--paste] [--cursor] [--lock]
  *
  * Connects to $XDG_RUNTIME_DIR/$WAYLAND_DISPLAY, binds the globals, makes a toplevel window whose wl_shm buffer
  * (a memfd it maps) holds four quadrants: red, green, blue and RRGGBB; answers configures, and prints what it is
@@ -27,6 +27,8 @@ import { inflateSync } from 'node:zlib';
  * pointer is, sliding and flipping to stay on the output: on the window, the popups open are closed first ("popup
  * closed N", topmost first); on a popup, those above it are, and the new one opens on it. "popup N X Y W H" for its
  * configure (relative to its parent), "popup_done N" when the display dismisses it (the client destroys it then).
+ * --lock: once mapped, asks for a persistent pointer lock on its surface (zwp_pointer_constraints_v1) and hears relative
+ * motion (zwp_relative_pointer_v1): "locked", "unlocked", "relative DX DY".
  */
 export const WAYLAND_CLIENT_PY = String.raw`
 import mmap, os, socket, struct, sys, time
@@ -250,6 +252,10 @@ def handle(obj, op, p):
             if copy_key and struct.unpack_from('<I', p, 12)[0] == 1:
                 set_selection(struct.unpack_from('<I', p)[0], copy_key)
                 out('copy')
+    elif k == 'relative':
+        out('relative', *[v / 256 for v in struct.unpack_from('<ii', p, 8)])
+    elif k == 'locked':
+        out('locked' if op == 0 else 'unlocked')
 
     elif k == 'device' and op == 0:
         offer = struct.unpack_from('<I', p)[0]
@@ -306,6 +312,11 @@ if copy is not None or copy_key or '--paste' in opts:
     device = new()
     kind[device] = 'device'
     send(manager, 1, u(device) + u(seat))
+if '--lock' in opts:
+    constraints = bind('zwp_pointer_constraints_v1', 1, 'constraints')
+    relative = new()
+    kind[relative] = 'relative'
+    send(bind('zwp_relative_pointer_manager_v1', 1, 'relative manager'), 1, u(relative) + u(pointer))
 
 surface, xdg_surface, toplevel = new(), new(), new()
 kind[surface], kind[xdg_surface], kind[toplevel] = 'surface', 'xdg_surface', 'toplevel'
@@ -352,6 +363,10 @@ out('mapped')
 
 if '--bad' in opts:
     send(9999, 0)
+if '--lock' in opts:
+    lock = new()
+    kind[lock] = 'locked'
+    send(constraints, 1, u(lock) + u(surface) + u(pointer) + u(0) + u(2))
 if frames:
     t0 = time.monotonic()
     for n in range(frames):
