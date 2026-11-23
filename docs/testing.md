@@ -429,6 +429,7 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
   `cat` 收到的字须一个不少、不重、不乱序。它要打过补丁的 foot（`apps-g10b` 起）：在带输入法、没打补丁的 foot（`apps-g10`、`apps-g10-au1`）上
   是失败而不是跳过（800 次丢 6–12 个；同 `ffmpeg -f oss` 那条的道理）。“each commit comes once…”（Python 客户、wl-client、sdl3-demo）新旧程序包都过；
   这一条靠同一个 describe 里前面的用例打开显示，单独用 `--test-name-pattern` 挑它会以 `ENODEV` 失败。
+  `99-display-ime` 的 foot 一步也要打过补丁的 foot：页面不再合并同一任务里的更新与结束，没打补丁的 foot 上这一步可能丢字而失败（偶发，不是跳过）。
 - 浏览器步骤 `97-display-lock`：无头浏览器里 Esc 不放开指针锁与全屏（步骤在屏幕的文档里调 `exitPointerLock()`、`exitFullscreen()`），锁着时真鼠标的
   移动量不可信（在页面里派发带 `movementX/Y` 的 `pointermove`）；Playwright 的 WebKit 没有窗口焦点、锁不了指针，Firefox 够不着跨源 frame 的文档、
   也不往里送输入，这几处带原因跳过；raylib 一步在两次 F 之间等 300 ms（松开与下一次按下落在它的同一帧里就看不到），程序包里的 raylib-demo 没有
