@@ -148,11 +148,6 @@ export class Drags {
     this.update();
   }
 
-  /** A drag that is not being dropped ends (its end never came): leave. */
-  interrupt(): void {
-    if (this.kind) this.leave();
-  }
-
   /** The drag left the windows, or ended without a drop. */
   leave(): void {
     this.away();

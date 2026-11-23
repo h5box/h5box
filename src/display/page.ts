@@ -335,6 +335,7 @@ class PageScreen implements Screen {
       'pointerdown',
       (ev) => {
         if (!ev.isPrimary) return;
+        this.drops?.ended();
         // Taken from the page: no text selection or dragging; focus is given by hand.
         ev.preventDefault();
         this.keyTarget().focus({ preventScroll: true });
@@ -347,6 +348,7 @@ class PageScreen implements Screen {
     );
     this.on('pointermove', (ev) => {
       if (!ev.isPrimary) return;
+      this.drops?.ended();
       // A second button pressed or released while one is down comes as a move (chorded buttons).
       const chord = ev.button >= 0 ? button(ev.button, (ev.buttons & BUTTON_BITS[ev.button]) !== 0) : [];
       this.input([...this.moved(ev), ...chord]);
@@ -749,7 +751,7 @@ class PageScreen implements Screen {
     for (const [id, box] of this.boxes) if (!boxes.has(id)) (box.remove(), this.boxes.delete(id));
     this.shell?.layout(windows);
     this.wake.want(windows.some((w) => w.info.inhibitsIdle === true));
-    const timings =((this.host as { h5boxLayouts?: { at: number; ms: number }[] }).h5boxLayouts ??= []);
+    const timings = ((this.host as { h5boxLayouts?: { at: number; ms: number }[] }).h5boxLayouts ??= []);
     if (timings.push({ at: t0, ms: performance.now() - t0 }) > TIMINGS) timings.shift();
   }
 

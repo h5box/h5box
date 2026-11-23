@@ -13,6 +13,11 @@ type DropFile = { path: string; blob: Blob | null };
 export interface PageDrops {
   /** What the display says a drop would do now (ToPage drag). */
   effect: 'copy' | 'none';
+  /**
+   * The pointer is on the page again (no pointer event comes while a drag goes on): a drag whose end never came (the
+   * element under it went) is over. Not one that was dropped: its files are being read, the drop follows.
+   */
+  ended(): void;
   off(): void;
 }
 
@@ -73,7 +78,12 @@ async function filesOf(files: File[], entries: (FileSystemEntry | null)[]): Prom
 export function listenDrops(root: HTMLElement, around: EventTarget, place: (ev: DragEvent) => { x: number; y: number }, send: (m: FromPage) => void): PageDrops {
   let depth = 0;
   let last = '';
-  const drops: PageDrops = { effect: 'none', off: () => {} };
+  const left = (): void => {
+    depth = 0;
+    drops.effect = 'none';
+    send({ type: 'dragleave' });
+  };
+  const drops: PageDrops = { effect: 'none', ended: () => void (depth > 0 && left()), off: () => {} };
   const over = (ev: DragEvent): void => {
     const kind = carried(ev.dataTransfer);
     if (!kind) return;
@@ -102,10 +112,7 @@ export function listenDrops(root: HTMLElement, around: EventTarget, place: (ev: 
     [
       'dragleave',
       (ev) => {
-        if (!carried(ev.dataTransfer) || --depth > 0) return;
-        depth = 0;
-        drops.effect = 'none';
-        send({ type: 'dragleave' });
+        if (carried(ev.dataTransfer) && --depth <= 0) left();
       },
     ],
     [

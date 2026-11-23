@@ -102,7 +102,8 @@ function spy() {
 
 /**
  * In the screen's document: a drag made in the page (untrusted) at (x, y) of the screen: the files of the file input
- * and `made` (in memory: [name, text]), or `text`; dragover `overs` times 100 ms apart, then drop unless `drop` is false.
+ * and `made` (in memory: [name, text]), or `text`; dragover `overs` times 100 ms apart, then drop, or dragleave if `drop`
+ * is false, or nothing more if it is null.
  * The dropEffect the screen left at the last dragover, or null where a DataTransfer of the page's keeps none that is set
  * (WebKit: its dropEffect stays 'none'; only a drag of the browser's has one to set).
  */
@@ -122,7 +123,7 @@ async function madeDrag({ x, y, made = [], inputs = false, text = null, overs = 
   const probe = new DataTransfer();
   probe.dropEffect = 'copy';
   const effect = probe.dropEffect === 'copy' ? dt.dropEffect : null;
-  fire(drop ? 'drop' : 'dragleave');
+  if (drop !== null) fire(drop ? 'drop' : 'dragleave');
   return effect;
 }
 
@@ -333,6 +334,18 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
       assert.equal(prevented, false);
       await p.waitForTimeout(300);
       assert.doesNotMatch(await out(p, 'ignored'), /^drag enter/m);
+      await p.evaluate(() => window.box.shutdown());
+    });
+
+    await step('a drag whose end never came (no dragleave, no drop) is over once the pointer moves on the screen again', async () => {
+      const p = await open();
+      const doc = await start(p, null);
+      await python(p, 'taker', ['--drop'], 0, 0);
+      await doc.evaluate(madeDrag, { x: 30, y: 20, text: 'x', overs: 1, drop: null });
+      await until(p, 'taker', /^drag enter/);
+      // The browser sends no pointer event while a drag goes on: one that comes says it is over.
+      await p.mouse.move(40, 25);
+      await until(p, 'taker', /^drag leave\n(.*\n)*pointer enter/);
       await p.evaluate(() => window.box.shutdown());
     });
 

@@ -655,9 +655,13 @@ export class Display implements ClientHost {
   private readonly textInputs = new TextInputs(() => this.refresh());
   /** zwp_idle_inhibitor_v1 objects, counted by the surface each is on (WindowInfo.inhibitsIdle). */
   private readonly inhibitors = new Map<Surface, number>();
-  /** Drags from outside the box (dnd.ts); the page hears what its dropEffect should be. The embedder's drops, one after another. */
+  /**
+   * Drags from outside the box (dnd.ts); the page hears what its dropEffect should be. The embedder's drops, one after
+   * another (and after a drop of the page's that is going into the box); while one is under way, the drag is not the page's.
+   */
   private readonly drags: Drags;
   private dropping: Promise<void> = Promise.resolve();
+  private hostDrop = false;
 
   constructor(host: DisplayHost, options: DisplayOptions = {}, log: (message: string) => void = () => {}) {
     this.host = host;
@@ -2297,7 +2301,7 @@ export class Display implements ClientHost {
     screen.painter.close();
     this.pageLock = false;
     // A drag of the page's that was going on is over.
-    this.drags.leave();
+    if (!this.hostDrop) this.drags.leave();
     const h = this.headless;
     this.setOutput(h.width, h.height, h.scale, true);
     this.reschedule();
@@ -2313,15 +2317,14 @@ export class Display implements ClientHost {
 
   private fromPage(screen: Screen, m: FromPage): void {
     try {
-      if (m.type === 'input') {
-        // Input again: a drag of the page's whose end never came (its element went from under it) is over.
-        this.drags.interrupt();
-        this.feed(m.events, true);
-      }
+      if (m.type === 'input') this.feed(m.events, true);
       else if (m.type === 'leave') {
         if (this.buttonsDown.size || this.moving) return;
         this.away = true;
         this.updatePointer();
+      } else if (this.hostDrop && (m.type === 'drag' || m.type === 'dragleave' || m.type === 'drop')) {
+        // A drop of the embedder's is under way: not the page's to move or end.
+        if (m.type === 'drop') this.log_("display: what was dropped is not taken: a drop of the embedder's was under way");
       } else if (m.type === 'drag') {
         // A drag from outside the box over the screen (the page's dragenter, dragover): what it carries, where it is.
         if (!this.drags.active) this.drags.begin(m.files ? 'files' : 'text');
@@ -2345,7 +2348,9 @@ export class Display implements ClientHost {
           this.updatePointer();
         } else {
           this.dragTo(m.x / this.scale, m.y / this.scale);
-          void this.drags.drop(data).then(() => this.updatePointer());
+          const done = this.drags.drop(data).then(() => void this.updatePointer());
+          // A drop of the embedder's that comes meanwhile waits for it.
+          this.dropping = this.dropping.then(() => done).catch(() => {});
         }
       } else if (m.type === 'paste') {
         if (screen.clipboard && typeof m.text === 'string') this.paste(m.text, m.image);
@@ -2838,10 +2843,15 @@ export class Display implements ClientHost {
 
   /** The embedder's drop (input()): a drag of `data` to (x, y), units, dropped there once the program there answers. */
   private async dropAt(x: number, y: number, data: DropData): Promise<void> {
-    this.drags.begin(data.files.length ? 'files' : 'text');
-    this.dragTo(x, y);
-    await this.drags.decided(DECIDE_MS);
-    await this.drags.drop(data);
+    this.hostDrop = true;
+    try {
+      this.drags.begin(data.files.length ? 'files' : 'text');
+      this.dragTo(x, y);
+      await this.drags.decided(DECIDE_MS);
+      await this.drags.drop(data);
+    } finally {
+      this.hostDrop = false;
+    }
     this.updatePointer();
   }
 

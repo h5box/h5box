@@ -195,6 +195,25 @@ describe('display on a page: drags onto the screen (listenDrops)', () => {
     assert.deepEqual(sent.splice(0), [], 'nothing once off');
   });
 
+  it('a drag whose end never came is over once the pointer is back on the page; one that was dropped is not (its files are being read)', async () => {
+    const { drops, sent, fire } = screen();
+    fire(dragEvent('dragenter', FILES));
+    drops.effect = 'copy';
+    sent.splice(0);
+    drops.ended();
+    assert.deepEqual(sent.splice(0), [{ type: 'dragleave' }]);
+    assert.equal(drops.effect, 'none');
+    drops.ended();
+    assert.deepEqual(sent.splice(0), [], 'once');
+    fire(dragEvent('dragenter', FILES));
+    fire(dragEvent('drop', { types: ['Files'], files: [new File([], 'dir')], entries: [dirEntry('dir', [])] }));
+    sent.splice(0);
+    drops.ended();
+    assert.deepEqual(sent.splice(0), [], 'dropped: nothing to end');
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(sent.splice(0)[0]?.type, 'drop');
+  });
+
   it("drops files under unique names, a folder with what is in it (an empty directory too), or the text; a folder that cannot be read says so", async () => {
     const { sent, fire } = screen();
     const a = new File(['a'], 'a.txt');

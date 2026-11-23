@@ -224,7 +224,7 @@ export async function displayCall(k: Kernel, op: string, args: unknown[], tell: 
       case 'readClipboard':
         return await d.readClipboard(args[0] as string | undefined);
       case 'writeClipboard':
-        d.writeClipboard(args[0] as string);
+        d.writeClipboard(args[0] as never);
         return undefined;
       case 'attach':
         return d.attach(args[0] as ScreenInit);

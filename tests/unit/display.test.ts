@@ -3333,7 +3333,7 @@ describe('display: drags into the box (wl_data_device enter, motion, leave, drop
     assert.throws(() => display.input([{ type: 'drop', x: 1, y: 1 }]), { errno: 22 }, 'neither files nor text');
   });
 
-  it("drops of the embedder's one after another, each once the one before is done; a page's drag that never ended ends at its next input", async () => {
+  it("drops of the embedder's one after another, each once the one before is done; the page's input ends no drag, and the page moves no drop of the embedder's", async () => {
     const { host, display } = startDrops();
     const a = await dropClient(host, display, 1);
     // A client that takes each drag as it enters (as SDL does).
@@ -3354,12 +3354,33 @@ describe('display: drags into the box (wl_data_device enter, motion, leave, drop
     }
     const p = attachPage(display, { width: 200, height: 100, scale: 1 });
     try {
+      // The page's drop comes once its files are read (a folder's entries: tasks later): the pointer moving on the
+      // page meanwhile does not end the drag.
       p.fromPage({ type: 'drag', x: 10, y: 5, files: true });
       await until(() => (a.heard(), a.all.filter((l) => l.startsWith('enter')).length === 3), 'enter');
-      // No dragleave, no drop: the pointer moves on the page again.
+      a.c.request(a.offer(), 'accept', [0, URIS]);
+      a.c.request(a.offer(), 'set_actions', [1, 1]);
+      await until(() => p.toPage.some((m) => m.type === 'drag' && m.effect === 'copy'), 'copy');
       p.fromPage({ type: 'input', events: [{ type: 'pointer', x: 20, y: 6 }] });
-      await until(() => (a.heard(), a.all.at(-1) === 'pointer enter'), 'the pointer back');
-      assert.equal(a.all.at(-2), 'leave');
+      p.fromPage({ type: 'drop', x: 10, y: 5, files: [{ path: 'dir', blob: null }, { path: 'dir/three', blob: new Blob(['3']) }], text: null });
+      await until(() => (a.heard(), a.all.filter((l) => l === 'drop').length === 3), 'the drop after the pointer moved');
+      assert.ok(host.mounted.has('/run/user/0/drop/3'));
+      assert.ok(!a.all.includes('leave'), 'no leave');
+      // A drop of the embedder's waits for its program's answer: the page's input and drags meanwhile neither end
+      // nor move it.
+      const from = a.all.length;
+      const done = display.input([{ type: 'drop', x: 12, y: 9, files: [{ path: 'four', blob: new Blob(['4']) }] }]);
+      await until(() => (a.heard(), a.all.slice(from).some((l) => l.startsWith('enter'))), 'enter');
+      p.fromPage({ type: 'input', events: [{ type: 'pointer', x: 21, y: 7 }] });
+      p.fromPage({ type: 'drag', x: 150, y: 50, files: true });
+      p.fromPage({ type: 'dragleave' });
+      await new Promise((r) => setTimeout(r, 20));
+      a.c.request(a.offer(), 'accept', [0, URIS]);
+      a.c.request(a.offer(), 'set_actions', [1, 1]);
+      await done;
+      await until(() => (a.heard(), a.all.slice(from).includes('drop')), "the embedder's drop");
+      assert.deepEqual(a.all.slice(from).filter((l) => l.startsWith('enter') || l === 'drop' || l === 'leave'), [`enter 12 9 ${URIS}`, 'drop']);
+      assert.ok(host.mounted.has('/run/user/0/drop/4'));
     } finally {
       p.close();
       display.detach();
