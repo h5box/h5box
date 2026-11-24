@@ -467,8 +467,8 @@ RELEASE_OUT=<出附件的目录> RELEASE_PREV=<上一个带程序包的 release 
 - 现在的内容是 v0.4.0 之后那一版的：在 v0.4.0 的 `stage/` 上（`RELEASE_PREV_VERSION` 默认 0.4.0）换 `ffmpeg.wasm`（de5af0a）与 `node.jsexe`，
   加图形界面的 17 个程序与数据包、21 个桌面文件（程序包 `w10/apps-dk1b.tgz`）；`node.jsexe` 的提交与 sha256 还是 0.4.0 的，发版时照下面换。
   v0.4.0 的两个附件由 0b24a77 的这几个脚本出，v0.3.0 的由 ebf2525 的（拿 v0.1.0 的 `stage/` 重跑与 release 上的逐字节相同）。
-- 试做（工作站，2026-11-24，3fe18ce 的脚本；`RELEASE_PREV` 是 v0.4.0 的 `stage/`，程序包 `apps-dk1b.tgz`，`node.jsexe` 仍取 v0.4.0 用的那份，
-  版本号只作标记）：三步都过（54 s），只出了一遍。程序包附件 114,578,896 字节，888 个文件（`apps/` 115 个）：680 个是 v0.4.0 那份的硬链接，208 个是新的
+- 试做（工作站，2026-11-24，c201fe9 的脚本与文档；`RELEASE_PREV` 是 v0.4.0 的 `stage/`，程序包 `apps-dk1b.tgz`，`node.jsexe` 仍取 v0.4.0 用的那份，
+  版本号只作标记）：三步都过（55 s），只出了一遍。程序包附件 114,578,508 字节，888 个文件（`apps/` 115 个）：680 个是 v0.4.0 那份的硬链接，208 个是新的
   （`apps/` 40 个、`LICENSES/` 165 个、三个文档）；源码附件 1,102,172,160 字节，515 个文件：389 个硬链接，126 个新的（`upstream/` 25 个：图形界面的程序
   的源码包、Khronos 的九个头文件、`webgpu.h` 与它的 `LICENSE`、Noto 的发布附件；78 个 crate；13 个 `toolchain-<提交>.tar.gz`；新的 6 个补丁；
   `wgpu-rs-triangle.crates.txt` 与 `crates.tsv`；`README.md`、`SHA256SUMS`），去掉 `toolchain-3582087.tar.gz`。新的源码按脚本钉的地址取、sha256 都对上
