@@ -508,8 +508,8 @@ API 再缩一次、坐标就对不上；1568 与 115 万像素在两档里都原
   文档说新模型在 Claude API 上只收工具集。
 - OpenAI（Responses）：`tools` 里加 `OPENAI_COMPUTER_TOOL`（`{ type: 'computer' }`）。`runOpenAIToolCalls` 在 `kit.offersDesktop` 时执行
   `computer_call`：`actions`（旧的单个 `action` 也认）依次映射成上面的动作（`click` 的 `button` 中 `wheel`→中键、`back`/`forward`→侧键；`keys`
-  数组按 `+` 连起来；`scroll` 的 `scroll_x`/`scroll_y` 按 100 像素一格；`drag` 的 `path`；`wait` 一秒；`screenshot` 不另做），做完截整屏，
-  回 `computer_call_output`，`output` 是 `{ type: 'computer_screenshot', image_url, detail: 'original' }`。依据：developers.openai.com 的
+  数组按 `+` 连起来；`scroll` 的 `scroll_x`/`scroll_y` 按 100 一格（参考没写单位，照集成示例的除以 100）；`drag` 的 `path`；`wait` 一秒；`screenshot` 不另做），做完截整屏，
+  回 `computer_call_output`，`output` 是 `{ type: 'computer_screenshot', image_url, detail: 'original' }`（`detail` 照指南的示例给，参考的结构里只列 `image_url` 与 `file_id`）。依据：developers.openai.com 的
   tools-computer-use、tools-computer-use-integration、Responses 的 create 参考（2026-11-24 读，东八时间）。参考里 `computer_call_output` 只有截图、
   `acknowledged_safety_checks` 与 `status`，没有放文字的地方：被拒或参数不对时动作停下，截图照回，工具的那段文字放在结果的
   `notes: [{ call_id, text }]` 里，由嵌入方决定要不要另发一条消息（没有自己编一条消息塞进 `input`）。带 `pending_safety_checks` 的

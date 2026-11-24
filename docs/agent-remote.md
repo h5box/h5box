@@ -586,12 +586,12 @@ P→S {"t":"result","id":3,"value":{"stdout":"","stderr":"","exitCode":null,"sig
 - **页面只连向嵌入方写定的地址。** 在公网上用 `wss:`，对端的身份由 TLS 保证。服务器在 WebSocket 升级时应检查 `Origin`，只接受自己应用的源（示例里是这样做的）；`maxPayload` 设成比 `frame` 略大即可。
 - **页面决定服务器能做什么。** `allow.tools` 关掉的分组一律拒绝，并以 `ToolError` 告诉模型原因。
 - **审计流默认不给服务器读。** 它可能含命令行参数、URL 和工具参数；要读须页面显式允许 `audit`。服务器写的 `audit.note` 标为 `source: 'remote'`，是它的自述（[audit.md](audit.md)）。
-- **桌面默认不给服务器用。** 它是用户看着、可能也在用的屏幕：截图里有用户看到的东西，键鼠与剪贴板直接作用于用户眼前的程序；要用须页面显式允许 `display`（与 `audit` 同一个惯例：默认的分组只碰 box 的文件与命令）。允许了，服务器的输入也一律是 agent 的（`source: 'agent'`），用户的输入优先（[display.md](display.md)“输入的来源与仲裁”），页面上有“正在操作”的提示。`display` 也能起盒里登记的程序（`display.launch`，照条目的 `Exec`，不要 `jobs`）：只允许 `display` 而不允许 `exec`、`jobs` 的页面，服务器仍能起这些程序。
+- **桌面默认不给服务器用。** 它是用户看着、可能也在用的屏幕：截图里有用户看到的东西，键鼠与剪贴板直接作用于用户眼前的程序；要用须页面显式允许 `display`（与 `audit` 同一个惯例：默认的分组只碰 box 的文件与命令）。允许了，服务器的输入也一律是 agent 的（`source: 'agent'`），用户的输入优先（[display.md](display.md)“输入的来源与仲裁”），页面上有“正在操作”的提示。`display` 也能起盒里登记的程序（`display.launch`，照条目的 `Exec`，不要 `jobs`）：只允许 `display` 而不允许 `exec`、`jobs` 的页面，服务器仍能起这些程序。**允许 `display` 就等于允许执行命令**：往终端窗口里打字就是任意命令（`launch` 还能自己起一个终端），不比 `exec` 弱，路径限制对它同样不构成边界；这一组不分只看与动手。
 - **路径限制只约束文件工具。** `allow.read`、`allow.write` 管的是 `files.*`、`download`、`upload`、`glob`、`grep` 用到的路径：
   - 先规范化 `..`。
   - 允许的目录之下不许经过符号链接。
   - glob 从模式的固定部分起找，这部分也必须在允许的目录里；结果再过滤一遍。
-  - **只要开着 `exec`、`shell` 或 `jobs`，路径限制就不构成边界**：命令能读写 box 里的一切。只想让 agent 看和改某几个目录时，把这三组关掉。
+  - **只要开着 `exec`、`shell`、`jobs` 或 `display`，路径限制就不构成边界**：命令能读写 box 里的一切（`display` 能往终端里打字）。只想让 agent 看和改某几个目录时，把这几组都关掉（`display` 本来就默认关）。
 - **写要授予的挂载，授予只在页面一侧给。** 页面用 `box.mount(…, { writable: 'granted' })` 挂上的目录（[local-dir.md](local-dir.md) 的“写要授予”），经这个通道跑的命令一律没有授予（`exec`、`shell.run`、`jobs.start` 都不带）：服务器一侧的 `RemoteToolkit` 收到 `writable` 就以 `not_allowed` 拒绝，协议里也没有这一项，服务器不能凭一条消息给自己授权。要让某条命令改它，由页面问过用户后在页面一侧带着授予跑。经这个通道的文件工具（`files.write` 等，页面的 `allow.write` 管）走嵌入方的接口，不受授予限制。
 - **沙箱的边界仍然是 box。** 命令碰不到页面、页面的源和用户的其他数据。出网与否由 `boot({ network })` 决定。要把 box 和嵌入页面也隔开，用 `boot({ frame })`：连接和凭据都留在嵌入页面，box 里的程序拿不到（见“box 在独立源的 frame 里”）。
 - **服务器不能让页面去连别的地方。** 协议里没有这样的操作。页面的资源也有上限：同时最多 `maxCalls` 个调用，消息和流受 limits 约束，事件暂存有上限。

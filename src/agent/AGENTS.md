@@ -23,6 +23,9 @@
   `Files.read` 带 `image` 返回 `ImageRead`，`Toolkit.imageOutput` 写给模型的那一行，各适配按自己的 API 带上图；
   页面里用 `canvasResizer` 缩放，Node 用嵌入方的 `resize`；`images: false` 时图片照旧是 binary file。
   不是盒里文件的图走公开的 `toolImage(bytes, 选项)`，与 `fitImage` 共用同一段，报错不带针对文件的建议。
+- 桌面工具（`docs/agent.md` 的“桌面工具”）：`desktop.ts` 的 `desktop_look`、`desktop_input`、`desktop_manage`，默认关
+  （`desktop` 选项，`kit.offersDesktop`）；坐标是模型上一张图的像素，动作之后默认不回图；Claude 的 computer use 工具集、
+  OpenAI 的 `computer_call` 映射到同一组动作；远程是 `display` 组（默认不给，给了等于给执行命令）。
 - 写要授予的挂载（`docs/local-dir.md`）：`sh.run`、`Toolkit.bash` 的 `writable` 只由嵌入方给（工具定义与适配层都不带，
   远程通道拒绝）；会话没把命令跑起来也要 `endCommand`（授予不留在 shell 上）；没写回的在 `writeBackErrors`。
 - 精简 box（`docs/lite.md`）：`AgentToolkit` 也接 `LiteBox`，会话是 `LiteShell`（`kit.openShell()` 按 `mode` 选），
@@ -30,7 +33,7 @@
 - 核心验证命令：`node --test tests/unit/agent*.test.ts`；`node --test --test-concurrency=1` 跑
   `tests/integration/agent*.test.ts`（镜像按 `demo/apps` 现打，会话的用例缺 BusyBox 即跳过；三种适配在本地与远程
   逐项比对；真实 WebSocket、MCP、边车）与 `audit.test.ts` 的工具与远程部分；浏览器
-  `STEPS='80-agent|81-agent-remote|83-agent-images' npm run test:e2e`；
+  `STEPS='80-agent|81-agent-remote|83-agent-images|98-agent-desktop' npm run test:e2e`；
   宿主侧搜索的代价 `tests/e2e/agent-bench.mjs`。
 
 ## 项目目录树
@@ -44,10 +47,11 @@ src/agent/           禁：绕过公共 API 碰 box（从 src/kernel、src/lite 
 ├── walk.ts          宿主侧走树：守 .gitignore，每 50 ms 让出一次事件循环
 │                    禁：grep、glob 加内核服务或调 box 里的命令（内核只有一个线程，长调用会卡住所有进程）
 ├── image.ts         图片：认图、文件头与结构、GIF 第一帧、按上限缩放（页面里用画布）
+├── desktop.ts       桌面工具：看（窗口、截图、等待、剪贴板、程序）、一串键鼠动作、窗口操作与起程序
 ├── patch.ts         V4A 补丁（OpenAI 的 apply_patch）
 ├── text.ts          纯文本工具：引号、行号、替换、裁剪；ToolError
 ├── claude.ts、openai.ts、generic.ts   三种适配
-├── mcp.ts           MCP 服务器（官方 SDK v2）：7 个通用工具、环境说明的资源与提示
+├── mcp.ts           MCP 服务器（官方 SDK v2）：7 个通用工具（开着桌面多 3 个）、环境说明的资源与提示
 │                    禁：MCP SDK 出这里与 examples/（它是开发依赖）
 └── remote/          protocol（版本、帧、错误、关闭码）、channel、serve（页面）、client（服务器）、transport
 ```
@@ -80,7 +84,9 @@ flowchart TB
   超时只在 shell 不回来时；结束了组里的进程后让 shell 读一次 `jobs` 再读标记，它们的输出与作业记录不进下一条命令。
 - 会话的输出只按标记归属，不加按时间的等待：先到的标记结束命令；停止一条命令时，从它的标记到 `settle()` 的标记之间到的都归它
   （`ShellSession.stopping`；ash 被 SIGCHLD 打断读时往 stdout 写的换行就在这里）。
-- 路径限制（`allow.read`、`allow.write`）只约束文件工具：开着 exec、shell、jobs 时不构成边界，文档里照实写。
+- 路径限制（`allow.read`、`allow.write`）只约束文件工具：开着 exec、shell、jobs、display 时不构成边界，文档里照实写。
+- 桌面的输入一律带 `source: 'agent'` 与模型上一张图的 `output`；被用户让掉（EBUSY、ECANCELED、ESTALE）照实告诉模型，
+  不自己重试；盒里来的字（窗口标题、app id、程序名）加引号再给模型。
 - 凭据只交给嵌入方的 `authenticate`，随即从消息里删掉，不保存、不写日志；页面只连嵌入方写定的地址。
 - 工具调用的审计只在 `recordCall` 记，每个适配入口包一次、不叠加；写审计失败不影响调用，没开审计时不碰 box。
 - box 做不到的工具不交给模型：适配层看 `kit.offersCheckpoints`（Claude 用 `claudeTools({ checkpoints: kit })`）；远程页面对

@@ -318,6 +318,15 @@ bash 的 `time` 与宿主对时（`tests/integration/bash.test.ts`，11-22，修
 （没被设时同原来）。在测试进程里把 `Date.now` 拨前 1750 ms 模拟：旧判定败（real=1.975），新判定过。这台机器上断言盒里
 墙上时钟的间隔、窗口 w 秒的测试，每次有约 w/34 的机会碰上；要量间隔用单调时钟，或者照这一条把时钟被设的量算进去。
 
+11-24 又两处，同一个原因（agent 的桌面工具合并之后的门槛，cc616ed 一轮）。这天同样的量法（每 20 ms 比一次，110 秒）得到约每 32 秒
+被拨前 2.7–3.1 秒（4 次，共 11.6 秒），比 11-22 的大。集成 `syscalls.test.ts` 的“墙上时钟跟随宿主”第一条断言得 −3251.7 ms：内核至多
+每秒比一次，宿主时钟刚被拨过、还没到下一次比较时盒里的钟就落后这一截；判定改成问到跟上为止（至多 3 秒，按单调时钟）；在本机把
+`Date.now` 拨前 3250 ms 复现（−3249.6 ms），改后同样拨时钟通过。Firefox 的 `98-agent-desktop`“提示在闲下来之后消失”败（提示还在）：
+那一步的时限是测试进程里按 `Date.now()` 算的，留给提示消失的余量 3000 ms，与量到的单步一般大——与时钟被拨相符，没有证实：本机
+（Chromium）拨前 3250 ms 时通过，拨前 6500 ms 才败出同样的报错（`{ mark, top }` 不为 0）；时限改用 `performance.now()`，同样拨
+6500 ms 通过（fab035b）。测试里按 `Date.now()` 算时限的还有 19 个文件 66 行（多是显示的步骤），没有一起改：排在后面一并换成单调
+时钟并加一条检查。
+
 JS 可执行文件的等待用例（`tests/integration/jsexe.test.ts`，11-22，修在测试上）：图形界面一期第 1 步合并之前的一轮（e749015）里
 “wait for events…”报 `after <100 ms`，那一批没碰这里。探针在 `setTimeout(100)` 之后要求 `performance.now()` 已走满 100 ms；
 Node 的定时器按取整到毫秒、可能已经过时的循环时刻排，会早到：本机起 400 个 100 ms 的定时器（之间夹着不到 1 ms 的忙等），
@@ -465,6 +474,13 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
   Chromium 在运行用的浏览器里画，每帧的数在步骤自己起的带开关 Chromium 里与 `wgpu-triangle` 轮流量（只记不按速度卡）；Firefox 的无头模式下 Worker
   没有 WebGL，步骤在自己起的 Xvfb 上另起一个 Firefox（同 `95-display-gl`），机器没有 Xvfb 时只核对“没有 adapter、退出码 3”；WebKit 核对的也是这一条。
   程序包里没有 `wgpu-rs-triangle.wasm`（`apps-g14` 起）时带原因跳过。集成 `wgpu-rs.test.ts`：Node 里程序得到没有 adapter、退出码 3，不挂住。
+- 浏览器步骤 `98-agent-desktop`（[agent.md](agent.md) 的“桌面工具”、[display.md](display.md) 的“输入的来源与仲裁”）：页面上的屏幕 1600×1000、
+  截图缩到 1356×847，agent 照缩过的图点中 C 客户的窗口；真鼠标按着时 agent 的输入被拒、松开后等过安静时间再做；agent 按着键时用户一动先替它
+  松开、下一次调用被告知；点外壳的面板、桌面模式下按任务栏或启动器也算用户的输入；容器变了大小旧坐标被拒、重新截图后点中；“正在操作”的
+  提示与 agent 的指针在屏幕的 shadow root 里、闲下来后消失（页面截图里也核对颜色）；另一个源的 frame 里同样。Playwright 的 Firefox 不往跨源
+  frame 里送鼠标：那里用真鼠标的几步带原因跳过，提示只在截图里看。`H5BOX_SHOTS=<目录>` 留一张带提示的页面截图。单元 `display-arbiter`、
+  `display-agent-mark`、`agent-desktop`；集成 `agent-desktop.test.ts`（真实的 Wayland 客户、输入法的中文、两家电脑工具的调用，
+  `--test-concurrency=1`）。
 - 浏览器步骤 `99-display-desktop`（[desktop.md](desktop.md) 的“测试”）：外壳的桌面模式——关着时不载入 `desktop.js`、面板同以前；页面与 frame 里的桌面图标、
   双击起 foot、带图标的任务栏按钮、启动器菜单与键盘、没出窗口的提示、嵌入方的选项、DPR 2 取大一号的图标；自己打一个点名 busybox、bash、foot、
   sdl3-demo 的镜像，跑完即删；程序包里没有 foot 的条目（`apps-dk1` 起）时带原因跳过。Playwright 的 Firefox 对跨源 frame 既不能执行脚本也不送输入：
