@@ -501,6 +501,7 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
 - 没查清（宿主一侧，集成）：`nodejs-workers.test.ts` 的“delivers what threads post just before they end (BroadcastChannel)”单跑集成一道时
   败 1 次（11-21，字体缓存一批的 976782b，11 路同时跑；18 s 后进程 `exit null`）。用例走 `boot()`、不经镜像，与那一批的改动无关；
   同一棵树的整套里这条过了。与上面 worker 的 Atomics 与 BroadcastChannel 那条可能是同一件事，没有新的证据。
+  第 2 次（11-25，v0.5.0 定版的树 070b214，单跑集成一道、11 路）：同样 `exit null`；同一棵树的整套里这条过了。
 - 查清（测试自己的竞争，已修）：`55-node-workers` 的同步调用在 Firefox 里败过 2 次（11-22）。步骤只等一次 `Atomics.wait`：worker
   在 `store(flag, 1)` 与 `notify` 之间被耽搁时，主线程看到 flag 就取走回话（`not-equal`），下一次调用的等待随即被上一次迟到的 notify
   叫醒（`ok`，flag 仍是 0），回话还没发，`receiveMessageOnPort` 得 `undefined`。原生 Node 照样（store 与 notify 之间加 200 µs 即可复现）；
