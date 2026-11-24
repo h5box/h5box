@@ -90,7 +90,8 @@ flowchart TB
   （`ShellSession.stopping`；ash 被 SIGCHLD 打断读时往 stdout 写的换行就在这里）。
 - 路径限制（`allow.read`、`allow.write`）只约束文件工具：开着 exec、shell、jobs、display 时不构成边界，文档里照实写。
 - 桌面的输入一律带 `source: 'agent'` 与模型上一张图的 `output`；被用户让掉（EBUSY、ECANCELED、ESTALE）照实告诉模型，
-  不自己重试；盒里来的字（窗口标题、app id、程序名）加引号再给模型。
+  不自己重试；盒里来的字（窗口标题、app id、程序名）加引号再给模型。起程序也带来源：`launch` 带 `source: 'agent'`，`run` 的作业以
+  `jobs.start(…, { source: 'agent' })` 起，在页面一侧拿到进程号时就调 `box.display.started()`（远程也在页面一侧，不隔一个来回）。
 - 凭据只交给嵌入方的 `authenticate`，随即从消息里删掉，不保存、不写日志；页面只连嵌入方写定的地址。
 - 工具调用的审计只在 `recordCall` 记，每个适配入口包一次、不叠加；写审计失败不影响调用，没开审计时不碰 box。
 - box 做不到的工具不交给模型：适配层看 `kit.offersCheckpoints`（Claude 用 `claudeTools({ checkpoints: kit })`）；远程页面对
