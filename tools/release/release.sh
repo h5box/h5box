@@ -16,8 +16,10 @@
 #                   h5box-src/ (git archive of the commits that stage.sh and components.tsv name:
 #                   toolchain-<commit>.tar.gz of tools/toolchain with the prefix toolchain-<commit>/,
 #                   h5box-<commit>.tar.gz of the whole tree), dl/ (the upstream files that the previous release's
-#                   source attachment lacks, by their own names: source packages, wheels, crates) and wheels/
-#                   (<package>.crates.txt of each Rust extension, as tools/toolchain/wheels/build.sh wrote it)
+#                   source attachment lacks, by their own names: source packages, single files, wheels, crates;
+#                   and <crate>-<version>/<file>, each licence text that a crate-licence line of components.tsv
+#                   names) and wheels/ (<name>.crates.txt of each Rust extension and of each cargo line's
+#                   program, as its build wrote it: wheels/build.sh, rust/build-wgpu-rs.sh in tools/toolchain)
 #
 #   RELEASE_OUT=/data/rel RELEASE_PREV=/data/rel-0.4.0/stage RELEASE_APPS=/data/apps.tgz \
 #     RELEASE_INPUTS=/data/rel-inputs tools/release/release.sh <version> <YYYY-MM-DD>
