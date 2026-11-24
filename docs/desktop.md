@@ -275,15 +275,17 @@ const id = await box.display.launch('notes.desktop');              // 网页窗�
   - 用 frame：frame 的源，本来是盒的地盘，嵌入方本来不信任 frame 发来的东西，所以默认开（用户、agent 放进去的都认）。三种浏览器里它都在
     frame 的源上：写得到这个源的 IndexedDB、Cache（镜像缓存、卷的存放处若在那里）、能注销 Portal 的 Service Worker，同一个嵌入方下共用这个源的
     别的 box 也够得着（同 [architecture.md](architecture.md) 对 Portal 预览页的说法：只有互相信任的 box 才共用一个源）。Document-Isolation-Policy
-    只挡窗口：Chromium 的 frame 文档带它，同源的 iframe 碰不到 frame 的文档（实测 `SecurityError`）；Firefox、WebKit 没有，碰得到（实测可读：
-    内核的连接、屏幕、给嵌入方的控制端口都在那里），即盒里的页面能经它用这个盒。以前 Portal 的预览要嵌入方自己打开，现在盒里的 Link 加
+    只挡窗口：Chromium 的 frame 文档带它，同源的 iframe 碰不到 frame 的文档（实测 `SecurityError`）；Firefox、WebKit 没有，碰得到（实测，
+    `56-frame-reach.mjs`）：经它调内核只剩 frame 自己调的那些（屏幕、Portal 的流、只读的文件），嵌入方专属的调用 `EACCES`（622628b）；仍能冒充屏幕、
+    给嵌入方发假的回复，见 [app-packages.md](app-packages.md)“安全”。以前 Portal 的预览要嵌入方自己打开，现在盒里的 Link 加
     `launch()` 就让一段盒里的脚本在这个源上跑（用户 2026-11-24 定：照此默认开，frame 的源算盒子里面；给嵌入方的后果见
     [app-packages.md](app-packages.md)“安全”）。
 - **不加 sandbox、credentialless**：Portal 的 Service Worker 不给不透明源的 iframe 供内容（原型：`sandbox="allow-scripts"` 的 iframe 三种浏览器都
   不经 SW，取到服务器的 404）；credentialless 的 iframe 在另一个存储分区，也没有这个 SW。CSP 用 `enablePortals({ csp })` 的。另有
   `referrerpolicy="no-referrer"`（嵌入页的地址不给盒里的服务）、不进 Tab 次序。应用包也这样同源地给（用户定的）；每个窗口一个不透明源的做法量过、没选（app-packages.md“实测”）。
-- **frame 的 `allow` 它也有**（按 Permissions Policy 的规则推出，没量）：网页窗口的 iframe 与 frame 的文档同源、不带 `allow` 属性，嵌入方经
-  `frame.allow` 给 frame 的能力（全屏、屏幕常亮、自动出声、写剪贴板）同源的子 frame 默认继承；盒里的程序经显示本来就用得到这些，没有多出新的。
+- **frame 的 `allow` 它也有**：网页窗口的 iframe 与 frame 的文档同源、不带 `allow` 属性，嵌入方经 `frame.allow` 给 frame 的能力（全屏、屏幕常亮、
+  自动出声、写剪贴板）同源的子 frame 默认继承（实测：给了全屏与写剪贴板时网页窗口里 `fullscreenEnabled` 三家都是 true，写剪贴板 Chromium 里是允许的，
+  Firefox、WebKit 查不了；常亮、出声没量）；盒里的程序经显示本来就用得到这些，没有多出新的。
   frame 的 `sandbox` 标志同样落在它身上。
 - **frame 的 CSP 不变**：Portal 与 frame 同源，`default-src 'self'` 已放行；跨源的 iframe 在 frame 里仍被拦下。
 - 标题只当文本放（`textContent`、`title`、`aria-label`）。

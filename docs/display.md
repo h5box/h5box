@@ -541,7 +541,8 @@ agent 在操作时（`operator().who` 是 `'agent'`），屏幕上有它指针�
 - 每次放下的文件是一个只读的 Blob 挂载（`fs/blobs.ts`，与 `box.mount(path, { type: 'files' })` 同一个驱动）：`/run/user/0/drop/N/`（N 从 1
   起逐次加 1），文件名照原样（同名的第二个起改成 `名 (2).扩展名`，页面一侧做），文件夹连同它下面的一切（`webkitGetAsEntry` 读出，空目录也在）。
   文件按需读：程序读到哪一段才从 Blob 取哪一段（1 MiB 一块，整个挂载缓存 16 块），不整份读进内存，也不计入盒的文件字节上限。只读：写是
-  `EROFS`。`/proc/mounts` 里是 `blobs /run/user/0/drop/N blobfs ro,…`。
+  `EROFS`。`/proc/mounts` 里是 `blobs /run/user/0/drop/N blobfs ro,…`。`/run/user/0/drop` 在要授予的挂载（`writable: 'granted'`）上时不收：
+  显示没有授予，同没有授予的程序（客户收到 `leave`，日志说 `… needs a grant to change`；桌面的默认启动器、往客户的文件里写剪贴板也一样）。
 - `/run` 不进快照（`VOLATILE_PATHS`）：回滚到检查点之后挂载还在、文件照读；导出的快照与克隆的 box 里没有这些文件（Node 里核对过）。
 - 只留最近 16 次（`KEEP`）的：第 17 次放下时收掉最早的那次，有进程正在用（打开着、工作目录在里面）就留着，下一次放下再试。
 - 一次至多 4096 项（文件与目录，`MAX_DROP`），名字一段至多 255 字节、不能是 `.`、`..`、空的，同一路径两次：整次不收（页面拖来的记日志
