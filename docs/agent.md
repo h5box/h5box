@@ -472,7 +472,7 @@ API 再缩一次、坐标就对不上；1568 与 115 万像素在两档里都原
 | 一张 1280×800 的整屏（无头的默认输出，原样） | 1334 | 1000 |
 | 1600×1000 的页面输出 → 1356×847 | 1519 | 1161 |
 | 3840×2160（DPR 2 的大容器）→ 1430×804 | 1508 | 1170 |
-| 三个工具的定义（`toolDefinitions('anthropic', DESKTOP_TOOLS)`） | 5155 个字符，约 1300 token（按 4 字符一 token 估，没有用分词器量） | 同 |
+| 三个工具的定义（`toolDefinitions('anthropic', DESKTOP_TOOLS)`） | 5538 个字符，约 1400 token（按 4 字符一 token 估，没有用分词器量） | 同 |
 | 一次典型操作的结果（`Done: clicked at 150, 75; typed 2 character(s).` 加 `No window changed.`） | 约 70 个字符，约 20 token | 同 |
 
 所以动作之后默认不回图：一张图是一次文字结果的六七十倍。结果里说做了什么、0.3 秒内窗口有什么变化（新窗口、关掉的、改了的、键盘到了哪个），
@@ -520,9 +520,10 @@ API 再缩一次、坐标就对不上；1568 与 115 万像素在两档里都原
 参数摘要里有模型打的字（`type` 的 `text`），与 bash 的命令一样。
 
 **不用时的开销与体积**：不开 `desktop` 时工具集里没有它们，`AgentToolkit` 只多一个不调用的 `display` 对象；合成器在 agent 第一次调用之前不发
-`operator` 消息、不起定时器，页面不建提示。`dist/agent.js` 141902 → 179730 字节（gzip -9：50366 → 63287，多出的主要是给模型的说明与文字）；
-核心脚本：`h5box.js` 94425 → 95166（34422 → 34587）、`kernel.worker.js` 468468 → 468706（160090 → 160148）、`process.worker.js` 不变；按需载入的
-`display.js`、`screen.js` 见 [display.md](display.md)“操作提示”。
+`operator` 消息、不起定时器，页面不建提示。之前是桌面第 1 步合入后的 140ce31：
+`dist/agent.js` 141902 → 181999 字节（gzip -9：50366 → 63963，+27%，多出的主要是给模型的说明与文字）；核心脚本：`h5box.js` 95153 → 95894
+（34617 → 34787）、`kernel.worker.js` 470445 → 470671（160653 → 160708）、`process.worker.js` 不变；`lite.js` 26790 → 27469（10106 → 10243）；
+按需载入的 `display.js`、`screen.js` 见 [display.md](display.md)“操作提示”。
 
 **限制**：动作之后看 0.3 秒的窗口变化，每次调用多这么久；`run` 等窗口时轮询后台任务的状态（每 100 ms）；`launch` 起的程序没出窗口就
 退出时，模型要等到 `timeout_ms` 才知道没有窗口；`cursor_position` 报的是 agent
