@@ -74,6 +74,7 @@ export function createWebWindows(h: WebHost): WebWindows {
   const focus = (id: number): void => void h.call('update', id, { focused: true }).catch(() => {});
 
   const loaded = (id: number, s: Shown): void => {
+    s.frame.style.display = '';
     if (!s.loading) return;
     s.loading = false;
     if (times[id]) times[id].loaded ??= now();
@@ -122,7 +123,6 @@ export function createWebWindows(h: WebHost): WebWindows {
     f.tabIndex = -1;
     f.title = w.info.title;
     f.addEventListener('load', () => {
-      loaded(w.id, s);
       // Firefox tells the screen's document nothing when the page takes the keyboard itself; the page's own window hears of
       // it, where it is reachable (this origin's; another's, Chromium's frame with DIP, tells the screen: focusout).
       try {
@@ -130,7 +130,11 @@ export function createWebWindows(h: WebHost): WebWindows {
       } catch {
         // Not reachable.
       }
+      loaded(w.id, s);
     });
+    // A window that opens without the keyboard shows its page once it has loaded (or has the keyboard): a page that
+    // focuses itself as it loads (autofocus, a script) cannot while it is not shown, and once it is, it is heard of.
+    if (!w.info.focused) f.style.display = 'none';
     setTimeout(() => loaded(w.id, s), LOAD_MS);
     f.src = w.web!.url;
     el.append(f);
@@ -203,6 +207,7 @@ export function createWebWindows(h: WebHost): WebWindows {
         const whole = Number.isInteger(h.scale());
         Object.assign(s.el.style, { left: `${whole ? 0 : w.x}px`, top: `${whole ? 0 : w.y}px`, width: `${w.width}px`, height: `${w.height}px` });
         s.focused = w.info.focused;
+        if (s.focused) s.frame.style.display = '';
         cover(w.id, s, !s.focused);
         if (s.loading) w.loading = true;
       }
