@@ -1,8 +1,8 @@
 // The desktop tools (src/agent/desktop.ts, docs/agent.md 桌面工具) in a box under Node, on the Python client of the
 // display's tests (display-cases.ts): offered only when asked for; a shell that came before the display, and a
 // program started with run that still finds it; the list, a screenshot and the input it sees; waits; window
-// operations; the clipboard; positions that no longer fit; the audit record; and the same, word for word, across a
-// connection, where the page must allow the desktop.
+// operations; the clipboard; positions that no longer fit; the programs the box has, one launched by its id; the audit
+// record; and the same, word for word, across a connection, where the page must allow the desktop.
 
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
@@ -198,6 +198,22 @@ describe('agent: the desktop tools', { skip: !ready && 'needs python3 and python
     await look(kit, { action: 'wait', until: 'closes', window: id, timeout_ms: 20000 });
   });
 
+  it('lists the programs the box has and launches one by its id: its window, which the display knows as that program\'s', async () => {
+    await box.writeFile('/usr/share/applications/org.test.Launched.desktop', '[Desktop Entry]\nType=Application\nName=Launched client\nComment=A window of the tests\nExec=python3 /tmp/wl.py launched org.test.launched 90 60 0000ff\n');
+    const list = await look(kit, { action: 'apps' });
+    assert.match(list.content, /^Programs \(\d+\), by id: start one with desktop_manage, action launch\.\n/);
+    assert.match(list.content, /^- "org\.test\.Launched\.desktop": "Launched client", "A window of the tests"$/m);
+    const r = await manage(kit, { action: 'launch', app: 'org.test.Launched.desktop', timeout_ms: 20000 });
+    const id = Number(/^Launched "org\.test\.Launched\.desktop" \(process \d+\)\.\nNew: window (\d+) "launched" \(org\.test\.launched\): at \d+, \d+, 90x60/.exec(r.content)?.[1]);
+    assert.ok(id && !r.isError, r.content);
+    assert.equal((await box.display.windows()).find((w) => w.id === id)?.app, 'org.test.Launched.desktop');
+    const none = await manage(kit, { action: 'launch', app: 'org.test.None.desktop' });
+    assert.deepEqual([none.isError, none.content], [true, 'Error: launch "org.test.None.desktop": no application org.test.None.desktop (list the programs: desktop_look, action apps)']);
+    const closing = look(kit, { action: 'wait', until: 'closes', window: id, timeout_ms: 20000 });
+    await manage(kit, { action: 'close', window: id });
+    assert.match((await closing).content, /closed/);
+  });
+
   it('records each call in the audit record, as the other tools', async () => {
     const events = (await box.audit.read({ limit: 100000 })).events as { type: string; name?: string; args?: string }[];
     const calls = events.filter((e) => e.type === 'tool' && e.name?.startsWith('desktop_'));
@@ -234,6 +250,7 @@ describe('agent: the desktop tools', { skip: !ready && 'needs python3 and python
       await same('desktop_look', { action: 'windows' });
       await same('desktop_look', { action: 'screenshot' });
       await same('desktop_look', { action: 'read_clipboard' });
+      await same('desktop_look', { action: 'apps' });
       await same('desktop_input', { actions: [{ type: 'move', x: 5, y: 5 }] });
       await same('desktop_look', { action: 'wait', until: 'appears', window: 1, timeout_ms: 1000 });
       await same('desktop_input', { actions: [{ type: 'click', x: 9999, y: 1 }] });

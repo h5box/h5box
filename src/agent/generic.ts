@@ -142,9 +142,9 @@ const oneOf = (values: string[], description: string) => ({ type: 'string', enum
 
 /**
  * The desktop of the sandbox for the model (docs/agent.md 桌面工具): offered only when the toolkit has options.desktop
- * and a display (genericTools(), Toolkit.offersDesktop). desktop_look only looks (and waits); desktop_input is the
- * pointer and keys; desktop_manage the windows, starting a program and the clipboard. desktop_manage's actions `apps`
- * (the programs there are) and `launch` (start one by name) are kept for when the box tells its programs.
+ * and a display (genericTools(), Toolkit.offersDesktop). desktop_look only looks (and waits), and lists the programs the
+ * box has (docs/desktop.md); desktop_input is the pointer and keys; desktop_manage the windows, starting a program (one
+ * of those by its id, or a command line) and the clipboard.
  */
 export const DESKTOP_TOOLS: readonly FunctionTool[] = [
   {
@@ -152,11 +152,12 @@ export const DESKTOP_TOOLS: readonly FunctionTool[] = [
     description:
       "Look at the sandbox's graphical desktop, where its programs' windows are: list the windows (cheap: titles, places, " +
       'which has the keyboard), take a screenshot of the screen or of one window (costly: list or wait instead when that ' +
-      "tells you enough), wait for a window to appear, close or change, or read the clipboard's text. Positions are " +
-      "pixels of the screen's screenshot, the list's too; the windows' title bars are not in screenshots.",
+      "tells you enough), wait for a window to appear, close or change, read the clipboard's text, or list the programs " +
+      "there are to launch (apps). Positions are pixels of the screen's screenshot, the list's too; the windows' title " +
+      'bars are not in screenshots.',
     parameters: obj(
       {
-        action: oneOf(['windows', 'screenshot', 'wait', 'read_clipboard'], 'What to do.'),
+        action: oneOf(['windows', 'screenshot', 'wait', 'read_clipboard', 'apps'], 'What to do.'),
         window: int('screenshot: of this window alone (its pixels are then what desktop_input takes with window). wait: for this window.'),
         until: oneOf(['appears', 'closes', 'changes'], 'wait: until a window that matches appears (at once if there is one), until none is left, or until it (with nothing to match: any window) changes. Default appears.'),
         title: s('wait: a window whose title contains this (any case).'),
@@ -205,21 +206,23 @@ export const DESKTOP_TOOLS: readonly FunctionTool[] = [
   {
     name: 'desktop_manage',
     description:
-      'Manage the desktop: start a graphical program (run: it says which window opened; use it rather than bash, whose ' +
-      'shell may not know the display), and act on a window as its title bar would: activate (raise it and give it the ' +
-      'keyboard), close (its program may ask first, such as to save), maximize, minimize, restore, fullscreen, move, ' +
+      'Manage the desktop: start a graphical program (launch one of the programs desktop_look lists by its id, or run a ' +
+      'command line; either says which window opened; use them rather than bash, whose shell may not know the display), ' +
+      'and act on a window as its title bar would: activate (raise it and give it the keyboard), close (its program may ' +
+      'ask first, such as to save), maximize, minimize, restore, fullscreen, move, ' +
       "resize (positions and sizes in the screen's screenshot pixels); or put text on the clipboard.",
     parameters: obj(
       {
-        action: oneOf(['run', 'activate', 'close', 'maximize', 'minimize', 'restore', 'fullscreen', 'move', 'resize', 'write_clipboard'], 'What to do.'),
+        action: oneOf(['launch', 'run', 'activate', 'close', 'maximize', 'minimize', 'restore', 'fullscreen', 'move', 'resize', 'write_clipboard'], 'What to do.'),
         window: int('The window (its number in the list).'),
+        app: s('launch: the id of the program, as desktop_look (action apps) lists it, such as "foot.desktop".'),
         command: s('run: the command line of the program, such as "foot" or "python3 /root/app.py".'),
         x: int('move: where its top left goes.'),
         y: int('move: where its top left goes.'),
         width: int('resize: its new width.'),
         height: int('resize: its new height.'),
         text: s('write_clipboard: the text.'),
-        timeout_ms: int('run: how long to wait for its window (default 10000, at most 60000).'),
+        timeout_ms: int('launch, run: how long to wait for its window (default 10000, at most 60000).'),
       },
       ['action'],
     ),
@@ -327,7 +330,8 @@ export function runDesktopTool(kit: Toolkit, name: string, rawArgs: unknown, opt
       if (action === 'windows') return d.windows();
       if (action === 'screenshot') return d.screenshot(opt<number>(a, 'window', 'number'));
       if (action === 'read_clipboard') return d.readClipboard();
-      if (action !== 'wait') throw new ToolError('action must be windows, screenshot, wait or read_clipboard');
+      if (action === 'apps') return d.apps();
+      if (action !== 'wait') throw new ToolError('action must be windows, screenshot, wait, read_clipboard or apps');
       const until = opt<string>(a, 'until', 'string') ?? 'appears';
       if (!['appears', 'closes', 'changes'].includes(until)) throw new ToolError('until must be appears, closes or changes');
       const match = { id: opt<number>(a, 'window', 'number'), title: opt<string>(a, 'title', 'string'), appId: opt<string>(a, 'app_id', 'string') };
@@ -335,6 +339,7 @@ export function runDesktopTool(kit: Toolkit, name: string, rawArgs: unknown, opt
       return d.wait(until as WaitUntil, match, opt<number>(a, 'timeout_ms', 'number') ?? 10000, signal);
     }
     if (name !== 'desktop_manage') throw new ToolError(`unknown tool ${name}`);
+    if (action === 'launch') return d.launch(req<string>(a, 'app', 'string'), opt<number>(a, 'timeout_ms', 'number'), signal);
     if (action === 'run') return d.run(req<string>(a, 'command', 'string'), opt<number>(a, 'timeout_ms', 'number'), signal);
     if (action === 'write_clipboard') return d.writeClipboard(req<string>(a, 'text', 'string'));
     return d.manage(action, req<number>(a, 'window', 'number'), { x: opt(a, 'x', 'number'), y: opt(a, 'y', 'number'), width: opt(a, 'width', 'number'), height: opt(a, 'height', 'number') }, signal);

@@ -829,6 +829,9 @@ const OPS: Record<string, Op> = {
   'display.close': { group: 'display', run: async (c, a) => displayOf(c).close(a.window as number, agentOptions(a)) },
   'display.readClipboard': { group: 'display', run: (c) => displayOf(c).readClipboard() },
   'display.writeClipboard': { group: 'display', run: (c, a) => displayOf(c).writeClipboard(str(a, 'text')) },
+  // The box's programs (docs/desktop.md): starting one runs what its entry says, as the desktop's launcher would.
+  'display.apps': { group: 'display', run: (c) => displayOf(c).apps() },
+  'display.launch': { group: 'display', run: (c, a) => displayOf(c).launch(str(a, 'app')) },
   'display.wait': {
     group: 'display',
     abortable: true,

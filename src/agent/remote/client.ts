@@ -13,6 +13,7 @@
 // box is gone, and its toolkit says so on every call (box_lost).
 
 import type { ExecOptions, ExecResult } from '../../api/exec.ts';
+import type { AppInfo } from '../../display/apps.ts';
 import type { DisplayInfo, InputEvent, InputOptions, Operator, WindowChange, WindowInfo } from '../../display/index.ts';
 import type { DesktopCapture, DisplayOps, Rect, WaitUntil, WindowMatch } from '../desktop.ts';
 import type { Entry, GlobResult, GrepOptions, GrepResult, ImageRead, ReadResult, SearchOptions } from '../files.ts';
@@ -876,6 +877,12 @@ export class RemoteDisplay implements DisplayOps {
   }
   writeClipboard(text: string): Promise<void> {
     return this.kit.call('display.writeClipboard', { text });
+  }
+  apps(): Promise<AppInfo[]> {
+    return this.kit.call('display.apps');
+  }
+  launch(id: string): Promise<number> {
+    return this.kit.call('display.launch', { app: id });
   }
   wait(until: WaitUntil, match: WindowMatch, timeoutMs: number, signal?: AbortSignal): Promise<{ met: boolean; windows: WindowInfo[]; ms: number }> {
     return this.kit.call('display.wait', { until, match, timeoutMs }, { signal, waitOnAbort: true, timeoutMs: timeoutMs + 30000 });

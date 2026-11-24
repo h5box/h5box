@@ -9,6 +9,7 @@
 // user's comes first (docs/display.md 输入的来源与仲裁), and a refusal says what to do. Pictures are scaled to at most
 // DESKTOP_MAX_SIDE pixels a side and DESKTOP_MAX_PIXELS pixels, which the models' APIs take as they are.
 
+import type { AppInfo } from '../display/apps.ts';
 import type { Capture, DisplayInfo, InputEvent, InputOptions, Operator, WindowChange, WindowInfo } from '../display/index.ts';
 import { KEY_CODES, keyFor } from '../display/keys.ts';
 import { fitWithin } from '../display/pixels.ts';
@@ -69,6 +70,9 @@ export interface DisplayOps {
   operator(): Promise<Operator>;
   readClipboard(): Promise<string | null>;
   writeClipboard(text: string): Promise<void>;
+  /** The box's programs (box.display.apps(), docs/desktop.md), and starting one by its id: its process's number. */
+  apps(): Promise<AppInfo[]>;
+  launch(id: string): Promise<number>;
   /** Waits until windows matching `match` appear, are all closed, or change (the list, if `match` names none): at most `timeoutMs`. */
   wait(until: WaitUntil, match: WindowMatch, timeoutMs: number, signal?: AbortSignal): Promise<{ met: boolean; windows: WindowInfo[]; ms: number }>;
 }
@@ -142,6 +146,8 @@ export function boxDisplay(box: H5Box, resize?: Resizer): DisplayOps {
     operator: () => d.operator(),
     readClipboard: () => d.readClipboard(),
     writeClipboard: (text) => d.writeClipboard(text),
+    apps: () => d.apps(),
+    launch: (id) => d.launch(id),
     wait: (until, match, ms, signal) => waitWindows(d, until, match, ms, signal),
   };
 }
@@ -404,6 +410,16 @@ export class Desktop {
     return `The clipboard's text (${text.length} characters):\n${clip(text, this.host.maxChars, 'paste it into a file instead (in a terminal) and read that in parts')}`;
   }
 
+  /** The programs to launch: those the desktop's launcher lists (applications, not hidden, not the desktop's launchers). */
+  async apps(): Promise<string> {
+    const all = await this.call('the programs', () => this.display.apps());
+    const list = all.filter((a) => a.type === 'Application' && !a.noDisplay && !a.desktop);
+    if (!list.length) return 'The sandbox lists no programs: start one with desktop_manage, action run (a command line).';
+    const line = (a: AppInfo): string =>
+      `- ${JSON.stringify(a.id)}: ${JSON.stringify(a.name)}${a.genericName ? ` (${JSON.stringify(a.genericName)})` : ''}${a.comment ? `, ${JSON.stringify(a.comment)}` : ''}${a.terminal ? ', runs in a terminal' : ''}`;
+    return clip([`Programs (${list.length}), by id: start one with desktop_manage, action launch.`, ...list.map(line)].join('\n'), this.host.maxChars);
+  }
+
   // --- input ----------------------------------------------------------------------------
 
   /** A point of the model's (x, y in the last screenshot of the screen, or of window `window`) in output pixels, and the output it is bound to. */
@@ -639,18 +655,41 @@ export class Desktop {
       }
       return false;
     })();
-    const shown = await this.display.wait('appears', { except: before.map((w) => w.id) }, ms, AbortSignal.any([signals, abortOn(ended)]));
+    const fresh = await this.opened(before, ms, AbortSignal.any([signals, abortOn(ended)]));
     stop.abort();
-    if (shown.met) {
-      const fresh = shown.windows.filter((w) => !before.some((b) => b.id === w.id));
-      return { content: `Started ${JSON.stringify(command)} in the background (job ${job.id}).\n${fresh.map((w) => `New: ${this.describe(w, v)}.`).join('\n')}`, isError: false };
-    }
+    if (fresh) return { content: `Started ${JSON.stringify(command)} in the background (job ${job.id}).\n${fresh.map((w) => `New: ${this.describe(w, v)}.`).join('\n')}`, isError: false };
     const r = (await ended) ? await this.host.jobs.read(job.id) : null;
     if (r && !r.running) {
       const output = this.host.maxChars > 0 ? clip(`${r.stdout}${r.stderr}`.trim(), Math.min(4000, this.host.maxChars)) : '';
       return { content: `${JSON.stringify(command)} ended (${r.signal ? `signal ${r.signal}` : `exit code ${r.exitCode}`}) without showing a window.${output ? `\nIts output:\n${output}` : ''}`, isError: true };
     }
     return { content: `Started ${JSON.stringify(command)} in the background (job ${job.id}): it is still running, and no window appeared within ${ms / 1000} s. Wait for one (desktop_look, action wait) or list the windows.`, isError: false };
+  }
+
+  /** Starts a program the box lists (apps) by its id, as the desktop's launcher would, and says which window it opened. */
+  async launch(id: string, timeoutMs = RUN_MS, signal?: AbortSignal): Promise<ToolOutput> {
+    if (typeof id !== 'string' || !id) throw new ToolError('launch needs app: the id of a program (desktop_look, action apps)');
+    const v = this.screen ?? (await this.look());
+    const before = await this.call('the windows', () => this.display.windows());
+    let pid: number;
+    try {
+      pid = await this.display.launch(id);
+    } catch (err) {
+      if (isH5BoxError(err) && ['ENOENT', 'EOPNOTSUPP', 'EINVAL'].includes(err.code)) {
+        throw new ToolError(`launch ${JSON.stringify(id)}: ${err.message.replace(/^E[A-Z]+: /, '')}${err.code === 'ENOENT' ? ' (list the programs: desktop_look, action apps)' : ''}`);
+      }
+      throw displayFailure(err, 'launch') ?? err;
+    }
+    const ms = Math.min(Math.max(0, timeoutMs), WAIT_MAX_MS);
+    const fresh = await this.opened(before, ms, signal);
+    if (fresh) return { content: `Launched ${JSON.stringify(id)} (process ${pid}).\n${fresh.map((w) => `New: ${this.describe(w, v)}.`).join('\n')}`, isError: false };
+    return { content: `Launched ${JSON.stringify(id)} (process ${pid}): no window appeared within ${ms / 1000} s (it may still be starting, or it quit). Wait for one (desktop_look, action wait) or list the windows.`, isError: false };
+  }
+
+  /** The windows that appear that were not `before`, within `ms`; null if none did. */
+  private async opened(before: WindowInfo[], ms: number, signal?: AbortSignal): Promise<WindowInfo[] | null> {
+    const shown = await this.display.wait('appears', { except: before.map((w) => w.id) }, ms, signal);
+    return shown.met ? shown.windows.filter((w) => !before.some((b) => b.id === w.id)) : null;
   }
 
   async writeClipboard(text: string): Promise<string> {

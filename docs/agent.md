@@ -438,11 +438,11 @@ kit.offersDesktop;                                       // true：options.deskt
 | | `screenshot`（`window` 可选） | 整个屏幕或一个窗口的图，随图给窗口清单（截图里没有窗口框） |
 | | `wait`（`until`：`appears`、`closes`、`changes`；`window`、`title`（包含，不分大小写）、`app_id`；`timeout_ms` 默认 10000、至多 60000） | 等窗口出现、关掉、变化，用 `onWindows()`，不反复截图 |
 | | `read_clipboard` | 剪贴板的文本 |
+| | `apps` | 能起的程序（`box.display.apps()`，同桌面启动器列的：`type` 是 `Application`、不是 `noDisplay`、不是 `~/Desktop` 的启动器）：id、名字、通用名、说明（盒里来的字一律加引号）、要不要终端 |
 | `desktop_input` | `actions`：`move`、`click`、`double_click`、`triple_click`、`mouse_down`、`mouse_up`、`drag`（`x, y` 到 `to_x, to_y`）、`scroll`（`dx`、`dy` 格数）、`key`（`keys`：`"ctrl+s"`、`"Return"`；`repeat`）、`type`（`text`，任何文字：程序启用了输入法就走 `text` 事件，否则只能 ASCII）、`wait`（`ms`）；`button`；`keys` 在 click、drag、scroll 上是按着的修饰键。`window`：坐标是那个窗口截图的像素；`screenshot: true`：做完再给一张图 | 依次做，一个动作是一批或几批（拖动：按下、四步、松开，间隔 15 ms） |
-| `desktop_manage` | `run`（`command`）、`activate`、`close`、`maximize`、`minimize`、`restore`、`fullscreen`、`move`（`x, y`）、`resize`（`width, height`）、`write_clipboard`（`text`） | 起图形程序、窗口操作、写剪贴板 |
+| `desktop_manage` | `launch`（`app`：`apps` 列的 id）、`run`（`command`）、`activate`、`close`、`maximize`、`minimize`、`restore`、`fullscreen`、`move`（`x, y`）、`resize`（`width, height`）、`write_clipboard`（`text`） | 起图形程序、窗口操作、写剪贴板 |
 
-留给以后的名字：`desktop_manage` 的 `apps`（列出有哪些程序）与 `launch`（按名字启动），等 box 能报出它的程序（桌面的程序登记）再接；现在
-不在给模型的枚举里。
+程序见 [desktop.md](desktop.md)：`apps` 在只读的 `desktop_look` 里，`launch` 只给 id（不给 `files`、`uris`、`env`）。
 
 **坐标只有一种说法**：模型看到的那张图的像素。整屏截图与窗口清单是同一套（没截过图也能按清单里的位置点）；带 `window` 的坐标是那个窗口
 截图的像素（窗口挪了照样对，以它现在的位置为准）。工具把它换成输出像素（取像素的中点），**绑定出图那一刻的输出**：
@@ -472,7 +472,7 @@ API 再缩一次、坐标就对不上；1568 与 115 万像素在两档里都原
 | 一次典型操作的结果（`Done: clicked at 150, 75; typed 2 character(s).` 加 `No window changed.`） | 约 70 个字符，约 20 token | 同 |
 
 所以动作之后默认不回图：一张图是一次文字结果的六七十倍。结果里说做了什么、0.3 秒内窗口有什么变化（新窗口、关掉的、改了的、键盘到了哪个），
-模型要看时自己加 `screenshot: true` 或单独截图。等窗口用 `wait`，起程序用 `run`（它等新窗口出现），都不用截图。
+模型要看时自己加 `screenshot: true` 或单独截图。等窗口用 `wait`，起程序用 `launch` 或 `run`（它们等新窗口出现），都不用截图。
 
 **用户优先**（[display.md](display.md)“输入的来源与仲裁”）：输入与窗口操作都带 `source: 'agent'`。被让掉时，模型得到能据此行动的文字，
 `isError: true`，没做的不会悄悄丢：
@@ -482,9 +482,12 @@ API 再缩一次、坐标就对不上；1568 与 115 万像素在两档里都原
 - agent 按着时用户接手：`The user took over the desktop while you held keys or buttons down (during drag): they were released for you. Action 2 was not done. Take a screenshot before you go on.`
 - 已做的照样列出（`Done: …`），从被拒的那个起不做。
 
-**起图形程序**：`desktop_manage` 的 `run` 经后台任务起（`kit.jobs`，环境带 `box.display.info()` 的两个变量），等新窗口出现（至多
-`timeout_ms`）或程序退出，回答新窗口或它的退出码与输出。会话的 shell 早于 `enable()` 起来时没有这两个变量（`box.env` 只影响此后起的进程），
-`run` 不受影响；工具的说明也叫模型用 `run` 而不是 bash。
+**起图形程序**：`desktop_manage` 的 `launch` 按 `apps` 列的 id 经 `box.display.launch()` 起（同用户双击桌面图标：环境一样，任务栏有
+“正在启动”，窗口带 `app`），等新窗口出现（至多 `timeout_ms`），回答进程号与新窗口；没出窗口时照实说（没有给嵌入方的“退出了”事件，不等它）；
+没有这个 id、是链接、要终端而盒里没有 foot，回答显示的原话并叫模型先列程序。`run` 经后台任务起一条命令（`kit.jobs`，环境带
+`box.display.info()` 的两个变量），等新窗口出现或程序退出，回答新窗口或它的退出码与输出。会话的 shell 早于 `enable()` 起来时没有这两个
+变量（`box.env` 只影响此后起的进程），`run` 不受影响；工具的说明也叫模型用 `launch`、`run` 而不是 bash。起程序不是键鼠，不被用户的输入拒绝
+（见 display.md“输入的来源与仲裁”）。
 
 **各适配怎样开**：
 
@@ -517,7 +520,8 @@ API 再缩一次、坐标就对不上；1568 与 115 万像素在两档里都原
 核心脚本：`h5box.js` 94425 → 95166（34422 → 34587）、`kernel.worker.js` 468468 → 468706（160090 → 160148）、`process.worker.js` 不变；按需载入的
 `display.js`、`screen.js` 见 [display.md](display.md)“操作提示”。
 
-**限制**：动作之后看 0.3 秒的窗口变化，每次调用多这么久；`run` 等窗口时轮询后台任务的状态（每 100 ms）；`cursor_position` 报的是 agent
+**限制**：动作之后看 0.3 秒的窗口变化，每次调用多这么久；`run` 等窗口时轮询后台任务的状态（每 100 ms）；`launch` 起的程序没出窗口就
+退出时，模型要等到 `timeout_ms` 才知道没有窗口；`cursor_position` 报的是 agent
 自己最后放指针的地方，用户动过之后不准；拖动是直线上的四步（`path` 给了就按它）；在 Node 里屏幕字节超过 `maxBytes` 时要 `resize`。
 
 ## 接到 Claude
@@ -697,12 +701,12 @@ for (;;) {
   `tests/unit/lite.test.ts` 的精简 box 一条，`tests/e2e/steps/83-agent-images.mjs`（页面里缩图、透明 PNG 变白底 JPEG、动图、`toolImage()` 用画布缩一张不是文件的图，不用 frame 与 frame 模式各一遍）。
 - `tests/e2e/agent-bench.mjs`（手动运行）：宿主侧 grep/glob 与 box 里的命令在页面模式和 frame 模式下的耗时、主线程停顿和内核调用延迟。
 - `tests/e2e/steps/80-agent.mjs`：在页面里用 `dist/agent.js`，把写死的 Claude 与 OpenAI 工具调用交给演示的 box 执行，核对结果。
-- 桌面工具：`tests/unit/agent-desktop.test.ts`（假的显示：只在开着且有显示时给出、模式是封闭的对象、`apps`/`launch` 不在枚举里；缩放后的
+- 桌面工具：`tests/unit/agent-desktop.test.ts`（假的显示：只在开着且有显示时给出、模式是封闭的对象；缩放后的
   清单与点击换回输出像素的中点并带 `output`、窗口截图的坐标；没看先点、输出变了 `ESTALE` 之后旧图作废；用户按着、安静期、拖动中被接手的文字；
-  键名；Claude 工具集的成员（含 `zoom` 的区域换算、`hold_key` 的按住与被接手时提前松开、`wait`）、`toolset_name`、别的工具集不接、一批里失败之后的停止文字；OpenAI 的 `computer_call` 与它的映射、`notes`、带安全检查的
+  键名；程序的列出（同启动器的筛法、引号）与 `launch` 的三种回答（新窗口、没出窗口、没有这个 id）；Claude 工具集的成员（含 `zoom` 的区域换算、`hold_key` 的按住与被接手时提前松开、`wait`）、`toolset_name`、别的工具集不接、一批里失败之后的停止文字；OpenAI 的 `computer_call` 与它的映射、`notes`、带安全检查的
   不执行、旧式的单个 `action`、`runComputerCall` 回带确认过的检查、函数工具的图带 `detail`）。`tests/integration/agent-desktop.test.ts`（Node，Python 客户）：不开时没有、没开显示时说明；早于显示的 shell
   里没有变量而 `run` 起的程序连得上；清单、整屏截图（像素核对）、点击打字组合键滚轮拖动按序到达且落在像素中点；出界、没看过的窗口、不认得的键、
-  窗口挪了照样点中、改了大小被拒、打不出的中文；带输入法的客户收到“中文”的提交；Claude 工具集的截图与点击、OpenAI 的 `computer_call` 打到真实客户；`onOperator()` 订阅时先给一次当时的状态、agent 点击后给一次它与指针的位置；等出现、等不到、等关掉；剪贴板两个方向；审计里有记录；远程不放开时不给、放开后逐字相同；MCP 列出
+  窗口挪了照样点中、改了大小被拒、打不出的中文；带输入法的客户收到“中文”的提交；Claude 工具集的截图与点击、OpenAI 的 `computer_call` 打到真实客户；`onOperator()` 订阅时先给一次当时的状态、agent 点击后给一次它与指针的位置；等出现、等不到、等关掉；剪贴板两个方向；列出盒里写的条目、按 id 起出窗口且窗口的 `app` 是它、没有的 id；审计里有记录；远程不放开时不给、放开后逐字相同；MCP 列出
   三个、只读的标注、截图是图。浏览器 `tests/e2e/steps/98-agent-desktop.mjs`（页面与跨源 frame）：1600×1000 的输出截成 1356×847、按图点到窗口
   正中（程序收到的位置在一个像素内）；提示出现（浏览器语言中文时是中文）、圈在 agent 的指针处、空闲后消失、`notice: false` 不建；Playwright 的
   真鼠标按着时 agent 被拒、松开后安静期内仍被拒、过后照常；agent 按着按钮时用户一动，程序先收到松开再收到用户的移动，agent 被告知用户接手了；

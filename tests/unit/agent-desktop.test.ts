@@ -11,6 +11,7 @@ import { DESKTOP_TOOLS, genericTools, runTool, toolDefinitions } from '../../src
 import { functionCallOutput, runComputerCall, runOpenAIToolCalls } from '../../src/agent/openai.ts';
 import { Toolkit, type ToolkitOptions } from '../../src/agent/toolkit.ts';
 import { H5BoxError } from '../../src/api/link.ts';
+import type { AppInfo } from '../../src/display/apps.ts';
 import type { InputEvent, InputOptions, WindowInfo } from '../../src/display/index.ts';
 import { fitWithin } from '../../src/display/pixels.ts';
 import { encodePng } from '../../src/display/png.ts';
@@ -20,7 +21,9 @@ const win = (id: number, over: Partial<WindowInfo> = {}): WindowInfo => ({ id, t
 /** A display of the test's: an output, windows, and what it was sent; `refuse` makes the next input fail so. */
 function fakeDisplay(output = { width: 3136, height: 1600, scale: 2 }) {
   const sent: { events: InputEvent[]; options: InputOptions }[] = [];
-  const state = { output, windows: [win(1, { focused: true })], refuse: null as Error | null, clipboard: null as string | null };
+  const app = (id: string, over: Partial<AppInfo> = {}): AppInfo => ({ id, type: 'Application', name: id.replace('.desktop', ''), exec: id, categories: [], mimeTypes: [], file: `/usr/share/applications/${id}`, ...over });
+  const apps = [app('foot.desktop', { name: 'Foot', genericName: 'Terminal', comment: 'A "fast" terminal' }), app('top.desktop', { terminal: true }), app('helper.desktop', { noDisplay: true }), app('site.desktop', { type: 'Link' }), app('/root/Desktop/foot.desktop', { desktop: true })];
+  const state = { output, windows: [win(1, { focused: true })], refuse: null as Error | null, clipboard: null as string | null, apps, launched: [] as string[] };
   const ops: DisplayOps = {
     info: async () => ({ ...state.output, frameRate: 60, socket: '/run/user/0/wayland-0', env: { XDG_RUNTIME_DIR: '/run/user/0', WAYLAND_DISPLAY: 'wayland-0' } }),
     windows: async () => state.windows.map((w) => ({ ...w })),
@@ -44,7 +47,17 @@ function fakeDisplay(output = { width: 3136, height: 1600, scale: 2 }) {
     operator: async () => ({ who: null, pointer: null, holding: false, wait: 0 }),
     readClipboard: async () => state.clipboard,
     writeClipboard: async (t) => void (state.clipboard = t),
-    wait: async (_until, _m, ms) => ({ met: false, windows: state.windows.map((w) => ({ ...w })), ms }),
+    apps: async () => state.apps,
+    async launch(id) {
+      if (!state.apps.some((a) => a.id === id)) throw new H5BoxError(`ENOENT: no application ${id}`, 2);
+      state.launched.push(id);
+      if (id === 'foot.desktop') state.windows.push(win(7, { title: 'foot', appId: 'foot', pid: 42, app: id }));
+      return 42;
+    },
+    wait: async (until, m, ms) => {
+      const met = until === 'appears' && state.windows.some((w) => !m.except?.includes(w.id));
+      return { met, windows: state.windows.map((w) => ({ ...w })), ms: met ? 0 : ms };
+    },
   };
   return { ops, sent, state };
 }
@@ -78,10 +91,9 @@ describe('agent: the desktop tools', () => {
     assert.deepEqual(genericTools(kit).slice(-3).map((t) => t.name), ['desktop_look', 'desktop_input', 'desktop_manage']);
     for (const t of DESKTOP_TOOLS) assert.equal((t.parameters as { additionalProperties: boolean }).additionalProperties, false);
     const [look] = toolDefinitions('openai-responses', DESKTOP_TOOLS) as { parameters: { properties: { action: { enum: string[] } } } }[];
-    assert.deepEqual(look.parameters.properties.action.enum, ['windows', 'screenshot', 'wait', 'read_clipboard']);
-    // The names kept for listing and starting the programs the box has are not offered yet.
+    assert.deepEqual(look.parameters.properties.action.enum, ['windows', 'screenshot', 'wait', 'read_clipboard', 'apps']);
     const manage = DESKTOP_TOOLS[2].parameters as { properties: { action: { enum: string[] } } };
-    assert.ok(!manage.properties.action.enum.includes('apps') && !manage.properties.action.enum.includes('launch'));
+    assert.equal(manage.properties.action.enum[0], 'launch');
     assert.deepEqual([DESKTOP_MAX_SIDE, DESKTOP_MAX_PIXELS], [1568, 1_150_000]);
   });
 
@@ -142,6 +154,29 @@ describe('agent: the desktop tools', () => {
     const drag = await runTool(kit, 'desktop_input', { actions: [{ type: 'click', x: 5, y: 5 }, { type: 'drag', x: 10, y: 10, to_x: 50, to_y: 50 }] });
     assert.match(drag.content, /^Done: clicked at 5, 5\.\nThe user took over the desktop while you held keys or buttons down \(during drag\): they were released for you\. Action 2 was not done\./);
     assert.equal(sent.length, 2, "the click and the drag's press");
+  });
+
+  it('lists the programs the launcher would, and launches one by its id: the window it opened, or why not', async () => {
+    const { ops, state } = fakeDisplay();
+    const kit = new FakeKit(ops);
+    const list = await runTool(kit, 'desktop_look', { action: 'apps' });
+    assert.deepEqual(list.content.split('\n'), [
+      'Programs (2), by id: start one with desktop_manage, action launch.',
+      '- "foot.desktop": "Foot" ("Terminal"), "A \\"fast\\" terminal"',
+      '- "top.desktop": "top", runs in a terminal',
+    ]);
+    const r = await runTool(kit, 'desktop_manage', { action: 'launch', app: 'foot.desktop' });
+    assert.equal(r.isError, false, r.content);
+    assert.match(r.content, /^Launched "foot\.desktop" \(process 42\)\.\nNew: window 7 "foot" \(foot\): /);
+    assert.deepEqual(state.launched, ['foot.desktop']);
+    // No window in time: said, not an error (it may come later).
+    const late = await runTool(kit, 'desktop_manage', { action: 'launch', app: 'top.desktop', timeout_ms: 0 });
+    assert.deepEqual([late.isError, late.content], [false, 'Launched "top.desktop" (process 42): no window appeared within 0 s (it may still be starting, or it quit). Wait for one (desktop_look, action wait) or list the windows.']);
+    const none = await runTool(kit, 'desktop_manage', { action: 'launch', app: 'nothing.desktop' });
+    assert.deepEqual([none.isError, none.content], [true, 'Error: launch "nothing.desktop": no application nothing.desktop (list the programs: desktop_look, action apps)']);
+    assert.match((await runTool(kit, 'desktop_manage', { action: 'launch' })).content, /app/);
+    state.apps = [];
+    assert.match((await runTool(kit, 'desktop_look', { action: 'apps' })).content, /^The sandbox lists no programs: start one with desktop_manage, action run/);
   });
 
   it('knows keys by the names models write them', () => {
