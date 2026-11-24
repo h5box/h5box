@@ -13,7 +13,6 @@
 import { DEFAULT_MAX_OUTPUT, type ExecOptions, type ExecResult } from '../api/exec.ts';
 import type { CommandLimits, FileEntry, FileStat, H5Box, MountInfo, StorageSource } from '../api/h5box.ts';
 import { BoxAudit } from '../api/audit.ts';
-import { BoxDisplay } from '../api/display.ts';
 import { boxAudio } from '../api/audio.ts'; // sound
 import { HostCommandHost, type HostCommand, type HostCommandHandler, type HostCommandInfo } from '../api/hostcmd.ts';
 import { H5BoxError, persistHere, type KernelLink, type WorkerLink } from '../api/link.ts';
@@ -23,6 +22,7 @@ import { handleAccess, serveAccess, type DirHandleLike } from '../shared/dir-acc
 import { ServedDirs } from '../shared/dir-overlap.ts';
 import { E } from '../shared/errno.ts';
 import type { BootOptions } from '../index.ts';
+import { liteDisplay } from './display.ts';
 import type { LiteExecReply, LiteExecRequest, LiteInfo } from './protocol.ts';
 
 const encoder = new TextEncoder();
@@ -251,8 +251,8 @@ export class LiteBox {
   readonly shellCommands: string[];
   /** As a box booted without `audit`: notes give 0, reading the record fails. */
   readonly audit: BoxAudit;
-  /** A lite box has no display: every call fails with EOPNOTSUPP. */
-  readonly display = new BoxDisplay(null, () => this.env);
+  /** A lite box has no display: every call fails with EOPNOTSUPP (display.ts). */
+  readonly display = liteDisplay();
   // --- sound (begin) ---
   /** A lite box has no sound: its state is 'unavailable', resume() changes nothing. */
   readonly audio = boxAudio(null).audio;

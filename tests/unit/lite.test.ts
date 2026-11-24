@@ -18,7 +18,9 @@ import { serveToolkit } from '../../src/agent/remote/serve.ts';
 import { memoryTransports } from '../../src/agent/remote/transport.ts';
 import { AgentToolkit, claudeTools, genericTools, runClaudeTool, runTool, withAgentNotes } from '../../src/agent/index.ts';
 import type { BootOptions } from '../../src/index.ts';
+import { BoxDisplay } from '../../src/api/display.ts';
 import { ignoredOptions, LITE_UNSUPPORTED, LiteBox, startLite } from '../../src/lite/box.ts';
+import { liteDisplay } from '../../src/lite/display.ts';
 import type { LiteBootMessage } from '../../src/lite/protocol.ts';
 import { LiteService, serveLite } from '../../src/lite/service.ts';
 import { JUST_BASH_BROWSER, patchJustBash } from '../../src/lite/just-bash-patch.ts';
@@ -618,6 +620,32 @@ describe('lite box: sessions and the agent tools', () => {
       await page.close();
       hub.close();
       await kit.close();
+    }
+  });
+});
+
+describe('lite box: box.display (src/lite/display.ts)', () => {
+  it('answers each call as box.display does without a kernel: the same errors (EOPNOTSUPP, its words), the same returns', async () => {
+    const lite = liteDisplay() as unknown as Record<string, (...args: unknown[]) => unknown>;
+    const full = new BoxDisplay(null, () => ({})) as unknown as Record<string, (...args: unknown[]) => unknown>;
+    // Every public method of BoxDisplay's (the private ones are its own business).
+    const own = new Set(['constructor', 'call', 'watch', 'watchApps', 'watchOperator', 'change']);
+    assert.deepEqual(Object.keys(lite).sort(), Object.getOwnPropertyNames(BoxDisplay.prototype).filter((n) => !own.has(n)).sort());
+    const outcome = async (f: (...args: unknown[]) => unknown, args: unknown[]) => {
+      const r = f(...args);
+      if (!(r instanceof Promise)) return typeof r === 'function' ? 'a function' : r;
+      return r.then(
+        (v) => ({ value: v }),
+        (e: H5BoxError) => ({ name: e.name, code: e.code, errno: e.errno, message: e.message, h5box: isH5BoxError(e) }),
+      );
+    };
+    for (const name of Object.keys(lite)) {
+      const args = name.startsWith('on') ? [() => {}] : [];
+      const got = await outcome(lite[name], args);
+      assert.deepEqual(got, await outcome(full[name].bind(full), args), name);
+      if (!name.startsWith('on') && !['answerLink', 'deliver', 'deliverApps', 'deliverOperator', 'remove'].includes(name)) {
+        assert.deepEqual([(got as { code: string }).code, (got as { h5box: boolean }).h5box], ['EOPNOTSUPP', true], name);
+      }
     }
   });
 });
