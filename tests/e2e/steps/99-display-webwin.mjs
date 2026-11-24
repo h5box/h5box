@@ -4,9 +4,10 @@
 // box's pages open (in a frame they do, in the page only what attach()'s web.links lets), other addresses not, and what
 // the page reaches; a web window and foot's raised in turn (the display's stack and the element at the point agree; the
 // page is not loaded again, minimized and restored neither); the keyboard handed over between foot and a web window's
-// input both ways; its frame by a real mouse; the desktop's taskbar and icon, the frame's buttons, "starting"; then the
-// numbers. Playwright's Firefox can neither evaluate in nor send input into a cross-origin frame: there the page's
-// messages to the top page, the page's pixels and box.display's calls stand in, and the rest is skipped with the reason.
+// input both ways; its frame by a real mouse; drags across iframes; the desktop's taskbar and icon, the frame's buttons,
+// "starting"; then the numbers. Playwright's Firefox can neither evaluate in nor send input into a cross-origin frame:
+// there the page's messages to the top page, the page's pixels and box.display's calls stand in, and the rest is skipped
+// with the reason.
 // Clicks before keys: clickIn(). Time limits by performance.now().
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
@@ -58,7 +59,7 @@ function look(points = []) {
   return {
     frames: [...root.querySelectorAll('.web iframe')].map((f) => ({ sandbox: f.getAttribute('sandbox'), credentialless: f.hasAttribute('credentialless'), allow: f.getAttribute('allow'), referrer: f.referrerPolicy, tab: f.tabIndex, src: f.src, rect: rect(f) })),
     frameRects: [...root.querySelectorAll('.frame')].map((f) => ({ window: f.dataset.window, rect: rect(f) })),
-    covers: root.querySelectorAll('.web .cover').length,
+    off: root.querySelectorAll('.web.off').length,
     at: points.map(([x, y]) => at(x, y)),
     active: root.activeElement ? `${root.activeElement.tagName.toLowerCase()}.${root.activeElement.className}` : null,
     tasks: [...root.querySelectorAll('.panel .tasks button')].map((b) => ({ text: b.textContent, src: b.querySelector('img')?.src.slice(0, 22) ?? null, pressed: b.getAttribute('aria-pressed'), busy: b.getAttribute('aria-busy'), starting: b.classList.contains('starting') })),
@@ -201,9 +202,9 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         const x = await state(p, frame, [overlap]);
         return x?.at[0] === 'iframe' && x;
       });
-      assert.equal(s.covers, 0, 'no cover over the web window with the keyboard');
+      assert.equal(s.off, 0, 'the iframe of the web window with the keyboard takes pointer events');
     } else assert.ok(near(await pixel(p, ...overlap), GREEN), 'the web window over foot (pixels)');
-    // foot raised (by the embedder): its canvas at the point, a cover over the web window.
+    // foot raised (by the embedder): its canvas at the point; the web window's iframe takes no pointer events (its element is at the point).
     await call(p, 'update', footId, { focused: true });
     ws = await windows(p);
     assert.deepEqual(ws.map((x) => [x.id, x.focused]), [[w.id, false], [footId, true]]);
@@ -212,7 +213,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         const x = await state(p, frame, [overlap, webOnly]);
         return x?.at[0] === 'canvas' && x;
       });
-      assert.deepEqual([s.at[1], s.covers], ['div.cover', 1]);
+      assert.deepEqual([s.at[1], s.off], ['div.web off', 1]);
     } else {
       await until(p, 'foot over the web window (pixels)', async () => !near(await pixel(p, ...overlap), GREEN));
     }
@@ -227,33 +228,33 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
       await call(p, 'close', footId);
       return;
     }
-    // Keys: foot, then the web window's input (a click on its cover raises it and gives the iframe the keyboard), then foot again;
+    // Keys: foot, then the web window's input (a click on it raises it and gives the iframe the keyboard), then foot again;
     // each once the page shows what the display says (its layouts come after the calls).
     // (In a frame on another origin Chromium routes a click and keys by what its browser process holds, which follows the
-    // frame's document a frame later than its DOM. The step waits for that: a new frame drawn after the cover came, the
-    // page's blur once the screen took the keyboard back. A person is slower.)
+    // frame's document a frame later than its DOM. The step waits for that: a new frame drawn after the iframe stopped
+    // taking pointer events, the page's blur once the screen took the keyboard back. A person is slower.)
     const settled = () => screenOf(p, frame).evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
     const screenHas = () => until(p, 'the screen has the keyboard', async () => /^(div\.screen|textarea\.ime)$/.test((await state(p, frame)).active ?? ''));
     const keys = async () => (await said(p)).filter((m) => m.webwin === `${label}-w` && m.key).map((m) => m.key);
-    await until(p, 'the page has foot over the web window', async () => (await state(p, frame)).covers === 1);
+    await until(p, 'the page has foot over the web window', async () => (await state(p, frame)).off === 1);
     await settled();
     await clickIn(p, ...footOnly);
     await screenHas();
     await p.keyboard.type('one');
     await p.keyboard.press('Enter');
     const n = (await said(p)).length;
-    // foot has the keyboard: the page has a cover over the web window (its layout comes after the click).
-    await until(p, 'a cover over the web window', async () => (await state(p, frame)).covers === 1);
+    // foot has the keyboard: the web window's iframe takes no pointer events (the page's layout comes after the click).
+    await until(p, 'the iframe takes no pointer events', async () => (await state(p, frame)).off === 1);
     await settled();
-    // The press on the cover is the user's input, which the screen's own handler does not get (an agent's waits after it):
+    // The press on the web window is the user's input, which the screen's own handler does not get (an agent's waits after it):
     // the display hears of it once the user has been quiet.
     const operator = async () => (await p.evaluate(() => window.box.display.operator())).who;
     await until(p, 'the user has been quiet', async () => (await operator()) !== 'user');
     await clickIn(p, ...webOnly);
-    await until(p, "the press on the cover is the user's", async () => (await operator()) === 'user');
+    await until(p, "the press on the web window is the user's", async () => (await operator()) === 'user');
     await until(p, 'the page in it has the keyboard', async () => (await said(p)).slice(n).some((m) => m.webwin === `${label}-w` && m.focus));
     ws = await windows(p);
-    assert.deepEqual(ws.map((x) => [x.id, x.focused]), [[footId, false], [w.id, true]], 'the click on the cover raised it');
+    assert.deepEqual(ws.map((x) => [x.id, x.focused]), [[footId, false], [w.id, true]], 'the click on the web window raised it');
     await p.keyboard.type('two');
     await until(p, 'the keys in the page', async () => (await keys()).length >= 3);
     const m0 = (await said(p)).length;
@@ -294,8 +295,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
 
   /**
    * The web window's frame by a real mouse: its title bar dragged over foot, its right border, a double click on it, its
-   * maximize button twice; then a click on foot raises foot (nothing of those presses is left behind); foot's title bar
-   * dragged across the web window's iframe in one move (the screen's pointer capture keeps it the page's).
+   * maximize button twice; then a click on foot raises foot (nothing of those presses is left behind).
    */
   const frames = async (p, frame, webId, footId) => {
     const geo = async (id) => (await windows(p)).find((x) => x.id === id);
@@ -304,7 +304,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
     // iframes as of a frame before. Here: no iframe at the point, then two frames drawn.
     const settled = () => screenOf(p, frame).evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
     const on = async (point, what) => {
-      await until(p, `${what}: no iframe at ${point}`, async () => !/^(iframe|div\.cover)/.test((await state(p, frame, [point])).at[0] ?? 'iframe'));
+      await until(p, `${what}: no iframe at ${point}`, async () => !/^(iframe|div\.web)/.test((await state(p, frame, [point])).at[0] ?? 'iframe'));
       await settled();
     };
     const drag = async (from, to, what, steps = 5) => {
@@ -353,14 +353,78 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
     await p.mouse.click(f0.x + 60, f0.y + 60);
     await until(p, 'foot raised by a click', async () => (await windows(p)).at(-1).id === footId);
     assert.deepEqual([(await geo(footId)).x, (await geo(footId)).y], [f0.x, f0.y], 'foot not moved by the click');
-    // foot's title bar, in one move to a point over the web window's iframe (not under foot then): foot follows.
-    g = await geo(webId);
-    const target = [g.x + g.width - 20, g.y + g.height - 20];
-    await drag([f0.x + 60, f0.y - 15], target, "foot's title bar", 1);
-    await until(p, 'foot dragged across the iframe', async () => {
-      const x = await geo(footId);
-      return x.x === f0.x + target[0] - (f0.x + 60) && x.y === f0.y + target[1] - (f0.y - 15);
-    });
+  };
+
+  /**
+   * Drags by a real mouse across web windows' iframes, each in 20 moves 16 ms apart (a person's pace): foot's title bar
+   * across a web window; a web window's right border, then its bottom-left corner, into its own iframe; a web window's
+   * title bar across another web window. Each window ends where the pointer took it; nothing is held after the release
+   * (operator().holding); a move after it moves nothing. The moves the screen's element got go in the numbers.
+   */
+  const drags = async (p, frame, label) => {
+    const footId = await foot(p);
+    await link(p, `${label}-d1`, { name: 'D1' });
+    await link(p, `${label}-d2`, { name: 'D2' });
+    const w1 = (await launchWeb(p, `${label}-d1`, `${label}-d1`)).w.id;
+    const w2 = (await launchWeb(p, `${label}-d2`, `${label}-d2`)).w.id;
+    const place = async () => {
+      await call(p, 'update', footId, { x: 20, y: 60, width: 400, height: 250 });
+      await call(p, 'update', w2, { x: 520, y: 60, width: 300, height: 150 });
+      await call(p, 'update', w1, { x: 500, y: 300, width: 400, height: 300, focused: true });
+    };
+    const geo = async (id) => {
+      const w = (await windows(p)).find((x) => x.id === id);
+      return [w.x, w.y, w.width, w.height];
+    };
+    const settled = () => screenOf(p, frame).evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    // The moves with a button down that the screen's element gets.
+    const count = () =>
+      screenOf(p, frame).evaluate(() => {
+        const root = (document.querySelector('#screen > div') ?? document.body.lastElementChild).shadowRoot.querySelector('.screen');
+        const c = { moves: 0 };
+        const on = (e) => e.buttons && c.moves++;
+        root.addEventListener('pointermove', on, true);
+        window.counted = () => (root.removeEventListener('pointermove', on, true), c.moves);
+      });
+    const results = [];
+    const drag = async (what, id, from, by, change) => {
+      await place();
+      await until(p, `${what}: no iframe at ${from}`, async () => !/^(iframe|div\.web)/.test((await state(p, frame, [from])).at[0] ?? 'iframe'));
+      await settled();
+      const before = await geo(id);
+      const want = change(before);
+      await count();
+      await p.mouse.move(...from);
+      await p.mouse.down();
+      for (let i = 1; i <= 20; i++) {
+        await p.mouse.move(from[0] + (by[0] * i) / 20, from[1] + (by[1] * i) / 20);
+        await p.waitForTimeout(16);
+      }
+      await p.mouse.up();
+      const after = await until(p, `${what}: where the pointer took it`, async () => {
+        const g = await geo(id);
+        return g.join() === want.join() && g;
+      }, 2000).catch(() => geo(id));
+      const moves = await screenOf(p, frame).evaluate(() => window.counted());
+      const { holding } = await p.evaluate(() => window.box.display.operator());
+      // With no button down, over no window.
+      await p.mouse.move(960, 40, { steps: 4 });
+      await p.waitForTimeout(150);
+      const later = await geo(id);
+      results.push({ what, moves, after, want, holding, moved: later.join() !== after.join() });
+      // Whatever was left held, let go (a click where there is no window) before the next.
+      await p.mouse.click(960, 40);
+    };
+    const f = [20, 60];
+    await drag("foot's title bar across a web window", footId, [f[0] + 100, f[1] - 15], [500, 350], (b) => [b[0] + 500, b[1] + 350, b[2], b[3]]);
+    await drag("a web window's right border into its iframe", w1, [902, 450], [-200, 0], (b) => [b[0], b[1], b[2] - 200, b[3]]);
+    await drag("a web window's bottom-left corner into its iframe", w1, [498, 602], [150, -100], (b) => [b[0] + 150, b[1], b[2] - 150, b[3] - 100]);
+    await drag("a web window's title bar across another", w2, [620, 45], [50, 350], (b) => [b[0] + 50, b[1] + 350, b[2], b[3]]);
+    const line = `${label} (${browserName}): drags across iframes, moves the screen got of 20: ${results.map((r) => `${r.moves}${r.after.join() === r.want.join() && !r.holding && !r.moved ? '' : ` (ended at ${r.after.join(', ')} for ${r.want.join(', ')}${r.holding ? ', held after' : ''}${r.moved ? ', moved after' : ''})`}`).join(', ')}`;
+    console.log(`    ${line}`);
+    numbers.push(line);
+    for (const r of results) assert.deepEqual([r.after, r.holding, r.moved], [r.want, false, false], `${r.what}: where it ended, held after the release, moved after it`);
+    for (const id of [w1, w2, footId]) await call(p, 'close', id);
   };
 
   /**
@@ -561,6 +625,18 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         await start(p, frame, {}, frame ? undefined : 'all');
         await serve(p, frame);
         await stack(p, frame, label);
+        await p.evaluate(() => window.box.shutdown());
+      });
+
+      await step(`web windows (${label}): drags across iframes by a real mouse end where the pointer took them, nothing held after`, async () => {
+        if (!reach) {
+          skip(`web windows (${label}): drags across iframes`, "Playwright's Firefox delivers no input into a cross-origin iframe");
+          return;
+        }
+        const p = await open();
+        await start(p, frame, {}, frame ? undefined : 'all');
+        await serve(p, frame);
+        await drags(p, frame, label);
         await p.evaluate(() => window.box.shutdown());
       });
 

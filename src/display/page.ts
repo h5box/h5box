@@ -401,6 +401,7 @@ class PageScreen implements Screen {
         if (!this.locked) root.setPointerCapture(ev.pointerId);
         this.gesture();
         this.input([...this.moved(ev), ...button(ev.button, true)]);
+        root.classList.toggle('held', this.buttons.size > 0);
       },
       false,
     );
@@ -767,8 +768,12 @@ class PageScreen implements Screen {
     this.buttonsUp();
   }
 
-  /** The screen's buttons are up: a web window's keyboard, which waits for them (webwin.ts), goes where the display has it. */
+  /**
+   * The screen's buttons are up: no longer held (while they are, its element has the class held: web windows' iframes
+   * take no pointer events, webwin.ts); a web window's keyboard, which waits for them, goes where the display has it.
+   */
   private buttonsUp(): void {
+    this.root.classList.toggle('held', this.buttons.size > 0);
     const web = this.webwin;
     if (web && !(web instanceof Promise) && !this.buttons.size) web.keyboard();
   }

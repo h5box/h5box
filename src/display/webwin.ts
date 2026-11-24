@@ -2,10 +2,12 @@
 // has a web window, and not before. The display stacks, places, sizes and focuses web windows as it does the clients'
 // (page.ts puts their elements where it says, at their z-index); this puts an iframe of the window's page (a page of the
 // box's own server, through the Portal) into its element once, and keeps it there while the window lives: the iframe is
-// never moved again, so that it is not loaded again (raising a window changes its z-index alone). A window without the
-// keyboard has a cover over its iframe: a press there raises it and gives the iframe the keyboard; the press goes no
-// further. A press on a web window's frame is told to the display ahead of the input (FromPage press), which moves,
-// resizes or raises the window by it. The screen's pointer capture keeps a drag's moves this page's over any iframe.
+// never moved again, so that it is not loaded again (raising a window changes its z-index alone). The iframe of a
+// window without the keyboard takes no pointer events: a press there is on the window's element, raises the window and
+// gives the iframe the keyboard; the press goes no further. A press on a web window's frame is told to the display ahead
+// of the input (FromPage press), which moves, resizes or raises the window by it. While a button is down on the screen
+// (the screen's element has the class held, page.ts) no iframe takes pointer events either: the screen's pointer capture
+// does not keep the moves over another process's iframe (Chromium's frame mode), so a drag across one went to it.
 
 import type { DisplayCall } from './page.ts';
 import { framePart, type FromPage, type ScreenWindow } from './screen.ts';
@@ -49,14 +51,13 @@ const LOAD_MS = 30_000;
 const STYLE = `
 .web { position: absolute; overflow: hidden; background: #fff; color: #222; }
 .web > iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; display: block; }
-.web > .cover { position: absolute; inset: 0; }
+.web.off > iframe, .held .web > iframe { pointer-events: none; }
 `;
 
 /** A web window's iframe on the page. */
 interface Shown {
   el: HTMLDivElement;
   frame: HTMLIFrameElement;
-  cover: HTMLDivElement | null;
   loading: boolean;
   focused: boolean;
 }
@@ -83,39 +84,26 @@ export function createWebWindows(h: WebHost): WebWindows {
     h.relayout();
   };
 
-  /** Over the iframe of a window without the keyboard: a press there raises the window and gives the iframe the keyboard. */
-  const cover = (id: number, s: Shown, on: boolean): void => {
-    if (!on) {
-      s.cover?.remove();
-      s.cover = null;
-      return;
-    }
-    if (s.cover) return;
-    const c = (s.cover = doc.createElement('div'));
-    c.className = 'cover';
-    c.addEventListener('pointerdown', (ev) => {
-      // The press is the window's (no text selection): the screen takes the keyboard, and the iframe once the display's
-      // layout says the window has it (keyboard()), which takes the cover away. Not at the press: Firefox moves the focus
-      // after it, to the iframe's element then (its document left without the keyboard).
-      ev.preventDefault();
-      ev.stopPropagation();
-      // The user's input, which the screen's own handler does not get now (an agent's waits after it, arbiter.ts).
-      h.send({ type: 'input', events: [] });
-      h.focusScreen();
-      focus(id);
-    });
-    s.el.append(c);
-  };
-
   const create = (w: ScreenWindow): Shown => {
     const el = doc.createElement('div');
     el.className = 'web';
     const f = doc.createElement('iframe');
-    const s: Shown = { el, frame: f, cover: null, loading: true, focused: false };
+    const s: Shown = { el, frame: f, loading: true, focused: false };
     times[w.id] = { opened: now() };
     // The pointer over a web window is on none of the clients' windows; a press or a move there is not the screen's input.
     el.addEventListener('pointerenter', (ev) => ev.buttons || h.leave());
     for (const type of ['pointerdown', 'pointerup', 'pointermove', 'wheel', 'contextmenu', 'dragenter', 'dragover', 'drop'] as const) el.addEventListener(type, (ev) => ev.stopPropagation());
+    // A press on a window without the keyboard (its iframe takes none) is the window's, not the page's (no text selection):
+    // the screen takes the keyboard, and the iframe once the display's layout says the window has it (keyboard()). Not at
+    // the press: Firefox moves the focus after it, to the iframe's element then (its document left without the keyboard).
+    el.addEventListener('pointerdown', (ev) => {
+      if (s.focused) return;
+      ev.preventDefault();
+      // The user's input, which the screen's own handler does not get (an agent's waits after it, arbiter.ts).
+      h.send({ type: 'input', events: [] });
+      h.focusScreen();
+      focus(w.id);
+    });
     // The Portal's page as it is: its own policy (enablePortals({ csp })), no sandbox (the Portal's service worker serves
     // no opaque origin), no credentialless (another storage partition, without that worker). Nothing of the page's
     // address goes to the box's server; out of the page's Tab order (the window is reached by its taskbar button).
@@ -208,7 +196,7 @@ export function createWebWindows(h: WebHost): WebWindows {
         Object.assign(s.el.style, { left: `${whole ? 0 : w.x}px`, top: `${whole ? 0 : w.y}px`, width: `${w.width}px`, height: `${w.height}px` });
         s.focused = w.info.focused;
         if (s.focused) s.frame.style.display = '';
-        cover(w.id, s, !s.focused);
+        s.el.classList.toggle('off', !s.focused);
         if (s.loading) w.loading = true;
       }
       for (const [id, s] of shown) {
