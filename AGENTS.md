@@ -190,7 +190,7 @@ flowchart TB
   错误类在各包里各有一份：判断用 `isH5BoxError`、`isToolError`，不用 instanceof。
 - 内核的宿主差异经 `platform.ts` 注入；包装或转发对象时用展开保留未知成员；嵌入方的 Blob 一律经 `shared/handoff.ts` 进内核。
 - 新增系统调用四处同步：`kcalls.ts` 编号、`kernel/sys/*` 实现、`wali/syscalls.ts` 适配、测试；并行开发时号段先分好再用（已用 124–126、
-  140–142、150–178、180–184、190–196、215、230–231、240–241，余 197–199）；通道头第 15 字 `CH_CANCEL`。
+  140–142、150–178、180–184、190–197、215、230–231、240–241，余 198–199）；通道头第 15 字 `CH_CANCEL`。
 - 进程之间不共享内存：跨进程的状态放进内核，做不到的明确失败（`ENODEV`）；三个 SQLite 共用 `tools/toolchain/sqlite-noshm.c`。
 - 程序与共享库都过 `tools/prepare-wasm.mjs`（Asyncify、循环头与 wait 后的信号检查；可重跑，没过的库不装）；Binaryen 不开
   `Features.All`。无 libc 用线程要定义 `WALI_THREADS`；信号按 WALI（SIG_DFL 0，SIG_IGN -2，处理函数 1 且表里没有 1 号项当忽略）。
@@ -203,7 +203,7 @@ flowchart TB
   复验（`demo-smoke.mjs`）。行为与 Linux 对不上时先在真实 Linux 上跑出结论（`tests/programs/native/`），再改内核并逐条断言。
 - 异步等待不直接用 `Atomics.waitAsync`（WebKit 的不可靠）：内核用 `waitAsync(platform, …)`，JS 可执行文件用
   `ScriptContext.waitAsync`，判据在 `shared/wait-async.ts`。辅助 Worker 等待期间留着引用；叫醒对方要改字的值，不能只 notify。
-- 时钟：墙上时刻经 `BoxRealtime`、宿主时钟用 `hostNow()`；时限与耗时用 `performance.now()`，跨线程的截止用墙上时刻（宿主时钟各线程不一定一致）。
+- 时钟：墙上时刻经 `BoxRealtime`、宿主时钟用 `hostNow()`（进程 Worker 载入映像前对到内核的）；时限用 `performance.now()`，跨线程的用墙上时刻。
 - V8 对别的线程增长共享内存是懒通知：回应前等别的线程看见（`growthSeen`），新线程实例化后 `memory.grow(0)`（改 `mm.ts` 时保住）；新进程的内存由内核线程建。
 - 浏览器里内核做完事空转 0.5 ms 再等门铃（`Platform.idleSpinMs`），改主循环要在三种浏览器各量 `git status` 与终端输出。
 - 合入 `main` 前 `npm run regress`（按改动）在 Node、Chromium、Firefox 全绿（本机只有 Chromium，其余在工作站）；发版前

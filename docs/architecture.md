@@ -1178,7 +1178,7 @@ Node 里（同为 V8）同步编 1.1 MB 的 SQLite 只要 1.6–3 ms，函数到
 | 一页能同时持有的共享 WebAssembly 内存按最大值算总额（缺口 3） | WebKit | 分配被拒时内核把最大值逐次减半再试（`kernel/mempool.ts`，不低于 64 MiB 和映像的初始大小）。一页里的第二个 box（出站网络那一步）原来 `git clone` 报 `cannot exec 'git-remote-http': Out of memory`，修改前单独跑也是这样；现在它拿到 1 GiB 或 512 MiB 的内存，照常通过 |
 | `performance.timeOrigin + performance.now()` 与 `Date.now()` 相差可达约 1 ms，正负都有；同是前者，两个 Worker 读到的也差一个精度单位（Chromium 5 µs，Firefox、WebKit 20 µs）：一个 Worker 写下读数、另一个一看到就读自己的，可能更早 | 前一条 Firefox 总是、Chromium 在负载下；后一条三种都是 | 内核与进程统一用 `hostNow()`（`shared/channel.ts`），Node 运行时用宿主的同一个时钟，不再用 `Date.now()`。墙上时钟是门铃页里的 `BoxRealtime`：宿主时钟加 clock_settime 的偏移，但不早于最后一次设定的时间（缺口 10）；宿主的墙上时钟走开了，内核把它跟着设过去（缺口 17）。启动时刻、进程起始时刻、uptime 也用 `hostNow()`。进程的 `clock_gettime` 读数逐次至少多 1 纳秒（缺口 14） |
 | `performance.timeOrigin` 不是常数：每读一次都由单调时钟、墙上时钟先后各读一次现算，线程在两次之间被换下时，这一次的 origin 晚了它等的那么久，下一次读 `timeOrigin + now()` 就比上一次早（`browser-quirks.mjs`：工作站 4 个核上 12–24 个忙线程时，一个 Worker 里 8 秒回退 1 ms 以上 32–50 次，最多 40 ms；空闲时 origin 也在约 0.4 ms 以内摆动） | WebKit（Chromium、Firefox、Node 里是常数） | `hostNow()` 每 100 ms 才读一次 origin，读两次取小的（晚的那次只会偏大），之间只读 `performance.now()`；宿主的时钟被调时照旧跟上，至多晚 100 ms（缺口 16） |
-| Worker 的 `performance.timeOrigin` 按它第一次用到时钟那一刻的墙上时钟算：宿主的墙上时钟被拨（对时、手动调、休眠之后）之后才起（或才第一次读时钟）的 Worker，`timeOrigin + now()` 比页面与此前的 Worker 快（或慢）整整一次拨动，一直如此（工作站 11-24：拨前 2.9 s 之后起的 Worker 快 2915 ms，之前起、读过时钟的不变，之前起、之后才读的快 3403 ms；之后载入的跨源 frame 快 3403 ms）。Firefox 同一个内容进程里的 Worker 与 frame 不受影响，另一个进程的页面同样快 3403 ms；Node 的 worker 线程不受影响（差 0.9 ms） | Chromium（进程之间：两者都是） | 精简 box 跨线程的截止仍用 `Date.now()`（只在等着时碰上拨动才吃亏）。内核与进程的 `hostNow()` 同样受影响（盒里量到：拨动之后起的进程 Worker 里 `CLOCK_MONOTONIC` 与盒里的墙上时钟比内核的快内核起来以来的各次拨动之和）：进程 Worker 跑头一个映像之前问内核要它的宿主时钟（一次往返），差 100 ms 以上就把自己的对过去（缺口 19，[testing.md](testing.md)“宿主时钟被拨”） |
+| Worker 的 `performance.timeOrigin` 按它第一次用到时钟那一刻的墙上时钟算：宿主的墙上时钟被拨（对时、手动调、休眠之后）之后才起（或才第一次读时钟）的 Worker，`timeOrigin + now()` 比页面与此前的 Worker 快（或慢）整整一次拨动，一直如此（工作站 11-24：拨前 2.9 s 之后起的 Worker 快 2915 ms，之前起、读过时钟的不变，之前起、之后才读的快 3403 ms；之后载入的跨源 frame 快 3403 ms）。Firefox 同一个内容进程里的 Worker 与 frame 不受影响，另一个进程的页面同样快 3403 ms；Node 的 worker 线程不受影响（差 0.9 ms） | Chromium（进程之间：两者都是） | 精简 box 跨线程的截止仍用 `Date.now()`（只在等着时碰上拨动才吃亏）。内核与进程的 `hostNow()` 同样受影响（盒里量到：拨动之后起的进程 Worker 里 `CLOCK_MONOTONIC` 与盒里的墙上时钟比内核的快内核起来以来的各次拨动之和）：进程 Worker 跑每个映像之前比一次（内核随映像发它的 `wallAhead()`），两边不一样才问内核要它的宿主时钟（一次往返，答得慢时至多三次），差 100 ms 以上就把自己的对过去（缺口 19，[testing.md](testing.md)“宿主时钟被拨”） |
 | 一个线程增长了共享的 WebAssembly 内存之后，别的线程要到下一次栈检查（循环头、函数入口）或调出 WebAssembly 才知道新大小，在那之前对新增部分的原子读改写越界陷入（普通读写不会）；新线程的实例有时一开始就以为内存比实际小，批量操作（`memory.copy`）也越界 | V8（Chromium、Node.js）；Firefox、WebKit 没有 | 内核增长了进程的内存之后，这个进程的任何系统调用都先等别的线程看见新大小再返回（`kernel/sigpoll.ts` 的 `growthSeen`，缺口 13）；新线程的实例建好后运行时 `memory.grow(0)`，让引擎把大小告诉它；内存每次至少多长八分之一，减少增长的次数。复现在 `browser-quirks.mjs`（Chromium 4000 次增长 1 次陷入，Firefox、WebKit 各 8000 次 0 次）和 `tests/programs/growrace.c` |
 | 只剩 reader 在读（或已转交给 Service Worker）的 `ReadableStream` 对象会被回收，流本身还活着 | WebKit 的门户响应体；复现脚本里 Chromium 也是 | 门户响应体用 `FinalizationRegistry` 兜底关闭被丢弃的流，原来登记的是流对象，WebKit 里长下载、SSE 和 frame 里的 `box.fetch` 读到一半连接就被关掉；改为登记流的底层 source（`portal/client.ts`），它与流同生死 |
 | 页面取消 Service Worker 流式交付的响应体时，控制台报 “A ServiceWorker intercepted the request and encountered an unexpected error” | Firefox | 浏览器行为，不经 h5box 也一样（复现脚本），无从避免；e2e 的控制台检查在 Firefox 放过这一条（门户的流步骤故意取消），真实站点的检查也放过（预览离开已停服务器的页面时偶尔正有响应在传） |
@@ -1373,17 +1373,20 @@ Node 里（同为 V8）同步编 1.1 MB 的 SQLite 只要 1.6–3 ms，函数到
     两端算出的数之间，往返超过 1 ms 时再问、至多三次、取交集，取中间；减去剩下的一半仍差 100 ms 以上，就把自己的宿主时钟移过去
     （`shared/channel.ts` 的 `alignHostClock`、`hostSkew`）。100 ms 与盒里的墙上时钟跟宿主的用同一个界（缺口 17）：Firefox、WebKit（两边都
     现读 origin，它跟着墙上时钟走，缺口 16）不移，Node 的 worker 线程隔着拨动差 0.9 ms 不移，WebKit 晚读到的 origin 也不当作拨动。移的量并进
-    每 100 ms 读一次的 origin，读一次时钟不多做事；宿主的钟没被拨过时不多一次往返，读数与原来逐位相同；差 50–100 ms 的（宿主慢慢对时积下的）
+    每 100 ms 读一次的 origin，读一次时钟不多做事；宿主的钟没被拨过时 wasm 映像不多一次往返，读数与原来逐位相同；差 50–100 ms 的（宿主慢慢对时积下的）
     问一次、记下、不移，之后不再问。每个映像都比一次：拨动正落在内核读数与 Worker 读数之间时，差着的两边可能看着一样，下一个映像比出来。
-    Node.js 运行时起来时问一次、把 `host.timeOrigin` 移过去。内核 Worker 是参照，不移；页面一侧不按自己的钟给内核时间
+    Node.js 运行时（JS 可执行文件不经上面这一段）每次起来自己问一次（答得慢时至多三次）、把 `host.timeOrigin` 移过去，不看宿主的钟
+    拨没拨过：这一次往返的耗时没量，“移过去”也没在真差着的时候跑过。内核 Worker 是参照，不移；页面一侧不按自己的钟给内核时间
     （API 只用 `performance.now()` 量时长），内核晚于页面起也就没有关系（读代码）。精简 box 不用宿主时钟，截止仍是墙上时刻（上表）。
     改之后同样的量法：Chromium 4 次拨动之后起的进程（16 个同时起时至少一半在新起的 Worker 里）108 个读数，内核盖的时间都落在进程盖之前、之后两次
     读的 `CLOCK_REALTIME` 之间或外面不到 0.24 ms，timerfd 300–308 ms；Firefox、WebKit 照旧不差；`10-clock` 的新一步在改之前的树上 2 遍都败、
-    改之后都过。代价：读一次时钟、同一个 Worker 接连起进程与改之前一样；没拨过钟时一次也不问（三种浏览器都数过）；拨过之后 Chromium 里
+    改之后都过。代价：读一次时钟、同一个 Worker 接连起进程与改之前一样；没拨过钟时 wasm 映像一次也不问（三种浏览器都数过）；拨过之后 Chromium 里
     每个新 Worker 头一个进程问一次，3.25 → 3.58 ms（数都在 [testing.md](testing.md)）；`process.worker.js` 多 550 字节（gzip 224），
     `kernel.worker.js` 多 168 字节（gzip 90），别的产物不变。还在的：100 ms 以内的差不移（宿主慢慢对时积下的、
     Node 的 0.9 ms）；Node.js 运行时原生库读的 `CLOCK_MONOTONIC` 是 Worker 自己的 `performance.now()`（从 Worker 起来算，不是从盒子起来），
-    原来就这样，没有改。测试：单元测试 `realtime` 注入起点各不相同的宿主时钟；集成测试让每个映像都去问（起动、线程、fork 与 exec）；`sysmisc`
+    原来就这样，没有改。没验证的：WebKit 里现读 origin 比原来勤了（每个映像内核与 Worker 各读一次），缺口 16 的负载对照没有重做；
+    Worker 问内核的那几次都读到晚了 100 ms 以上的 origin 的话会移错，到它的下一个映像才比回来（推断，没碰上过）；宿主的钟往回拨没量过。
+    测试：单元测试 `realtime` 注入起点各不相同的宿主时钟；集成测试让每个映像都去问（起动、线程、fork 与 exec）；`sysmisc`
     加 `kernel-clocks`（进程的两种时钟与内核的 uptime、盖的文件时间相差不到 0.1 s）；浏览器步骤 `10-clock` 的第二步在页面载入之后宿主的钟被拨过时
     （工作站）在演示的 box 里一次起 12 个 `sysmisc kernel-clocks`（池里至多留 8 个空闲的，至少 4 个在新起的 Worker 里），别处跳过。
 
