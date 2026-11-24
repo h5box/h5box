@@ -266,18 +266,15 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
   窗口载入完才显示；点网页窗口的第一下只激活；还键盘时嵌入方的输入框收到一对 blur/focus）与应用包的现状（开不开的门仍叫 `web.links`、没有目录
   索引页与单页回退、包的 WebSocket 不连盒里的服务）都接受；再做一轮就先发 v0.5.0。
   源码附件照常生成、核对，但先不传 release，留在所有者的电脑上（目前仍是内部版本）。
-- 发版前的这一轮（在做）：源码附件只略去第一类（[third-party-programs.md](third-party-programs.md)“做法（还没做）”）连同下面“发版前要做”的几项核对；
-  堵上 frame 模式下盒里页面冒充嵌入方的洞（Firefox、WebKit 里盒里页面与 frame 同源，拿得到 frame 对内核的连接，实测写进要授予的挂载、读到审计）：
-  有嵌入方端口时 frame 的通道只给 frame 自己要用的方法，量镜像块缓存与 SW 注册能否被盒里页面改动，写给嵌入方的说明。
-  发版之后：应用包第 2–6 步（[app-packages.md](app-packages.md)“分步”）。
+- **v0.5.0 已发布**（2026-11-24，UTC；标签在 ab224a2，[release](https://github.com/h5box/h5box/releases/tag/v0.5.0)）：带 dist 发布件与程序包；
+  对应源码附件留在出附件的机器上（工作站 `w48-main/rel050/out-1`）。这一轮做了：源码附件只略去第一类（内核源码不附、compiler-rt 只附
+  23.1.0 的那个目录）；堵上 frame 模式下盒里页面冒充嵌入方的洞（frame 的通道只给 frame 自己要用的方法，`docs/app-packages.md`“安全”）；
+  发布件带上 `LICENSES/`。下游已告知（版本、不兼容的变化、安全与建议）。
+- 接着做：应用包第 2–6 步（[app-packages.md](app-packages.md)“分步”）；不给镜像摘要时缓存可被同源页面换掉（要么每次启动重读头与索引、
+  要么靠浏览器的 HTTP 缓存重验）；盒里页面与控制面分源；bash 会话中止后多一个换行；单跑集成 11 路时 worker 的 BroadcastChannel。
 - 待用户定：
   - 字体层进不进发出去的程序包（+7.2 MB）；发不发可挂载的 `.h5img`；字体只带简体中文够不够；默认的桌面图标只在没有 `~/Desktop` 时拷进去。
   - 同一个目录以两个可写挂载挂两处、在两处之间 `mv`：认出这种挂法还是拒绝。
-- 发版前要做：[NOTICE](../NOTICE) 里讲附件内容与“还没进哪一版”的几句按实际附件逐句核；compiler-rt 的 builtins 是 23.1.0、附的 LLVM 源码是 23.1.4，
-  内核 UAPI 头的源码没附，都还没下结论；附件里的头文件与工具链所用的一致没核。
-- 下一版要告诉嵌入方的接口变化：`dist/` 多了 `webwin.js`（与 `screen.js` 放在一起）；`LiteBox.display` 的类型；`box.display.started()` 与
-  `LaunchOptions.source`；网页窗口与应用包；frame 模式下网页窗口默认开的后果；`WebLink` 改成带 `type` 的联合（按 `port` 判断的旧回调对包不放行）；
-  `AppInfo.type` 多 `'Package'` 与 `entry`；frame 控制端口多 `keyboard`（`frame.js` 与 `h5box.js` 新旧混用时不还键盘，其余照旧）。
 
 ## 路线图
 

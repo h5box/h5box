@@ -6,7 +6,7 @@
 > 桌面第 2 步的第一段（2026-11-24）：**网页窗口**这一层：盒自己的服务给的页面（`Type=Link` 的条目，经 Portal）成为桌面上的窗口，与 Wayland
 > 的窗口在同一个栈里，见“网页窗口”；应用包在它之上做。
 > 第 2 步第二段（2026-11-24）：用户正在操作时 agent 起的程序（`launch()` 带 `source: 'agent'`、agent 的 `run`）的新窗口不拿键盘、开在用户的
-> 窗口下面，见“agent 怎样用桌面”；应用包的原型与设计稿（待审）见 [app-packages.md](app-packages.md)。
+> 窗口下面，见“agent 怎样用桌面”；应用包见 [app-packages.md](app-packages.md)（第 1 步已做，随 v0.5.0 发出）。
 
 ## 这是什么，谁怎么用
 

@@ -1,8 +1,8 @@
 # release 附带的程序包：组件清单
 
-程序包随 v0.4.0 的 release 附带：相对 v0.3.0 的附件换了 `python3.wasm`、`python3-lib.tar.gz`、`tzdata.tar.gz`、`zip.wasm`、`unzip.wasm`（重编）与 `node.jsexe`（发版回归在 6aa95a0 的树上生成的那份），加了 `wheels/` 的 23 个 wheel，别的文件逐字节相同（v0.3.0 的相对 v0.1.0 换了 `unzip.wasm`、`ffmpeg.wasm` 与 `node.jsexe`；0.2.0 沿用 0.1.0 的，没有重编）。
+程序包随 v0.5.0 的 release 附带（2026-11-24 发布，UTC）：相对 v0.4.0 换了 `ffmpeg.wasm`（加 OSS 输出）与 `node.jsexe`（发版回归在 070b214 的树上生成的那份），加了图形界面的 17 个程序与数据包、21 个桌面文件（见“v0.5.0 相对 v0.4.0 的改动”），别的逐字节相同。v0.4.0 的相对 v0.3.0 换了 `python3.wasm`、`python3-lib.tar.gz`、`tzdata.tar.gz`、`zip.wasm`、`unzip.wasm`（重编）与 `node.jsexe`（发版回归在 6aa95a0 的树上生成的那份），加了 `wheels/` 的 23 个 wheel，别的文件逐字节相同（v0.3.0 的相对 v0.1.0 换了 `unzip.wasm`、`ffmpeg.wasm` 与 `node.jsexe`；0.2.0 沿用 0.1.0 的，没有重编）。
 
-v0.4.0 的 GitHub release 带两个附件：`h5box-apps-<版本>.tar.gz`（`demo/apps/` 的预编译程序，装法见 [README](../README.md)）与 `h5box-apps-<版本>-source.tar`（对应源码；v0.1.0、v0.3.0 的附件仍在各自的 release 里）。下表由 0.4.0 附件里的 `THIRD-PARTY.md` 生成；完整的组件表（上游地址、源码包与 sha256、补丁、许可文件）和构建记录以附件为准。这些程序不入库，也不在浏览器 bundle 里（见 [NOTICE](../NOTICE)）。
+v0.5.0 的 GitHub release 只带程序包；它的对应源码附件 `h5box-apps-0.5.0-source.tar` 目前不随 release 发布，留在出附件的机器上（所有者 2026-11-25 定，仍是内部版本）。v0.4.0 的 GitHub release 带两个附件：`h5box-apps-<版本>.tar.gz`（`demo/apps/` 的预编译程序，装法见 [README](../README.md)）与 `h5box-apps-<版本>-source.tar`（对应源码；v0.1.0、v0.3.0 的附件仍在各自的 release 里）。下表由 0.4.0 附件里的 `THIRD-PARTY.md` 生成；完整的组件表（上游地址、源码包与 sha256、补丁、许可文件）和构建记录以附件为准。这些程序不入库，也不在浏览器 bundle 里（见 [NOTICE](../NOTICE)）。
 
 | 文件 | 组件与版本 | 许可 | 构建时的提交 |
 | --- | --- | --- | --- |
@@ -167,7 +167,9 @@ v0.4.0（2026-11-21 发布）的程序包是它的发版回归所用的那份。
   分发、许可与版权声明随附即可；字体文件就是它的源码，在 matplotlib 的 sdist 里）；fontTools 的 `LICENSE.external` 说的 OFL 测试字体不在 wheel 里。
   这些组件的源码包仍都随附。
 
-## 下一个带程序包的版本要加的（未发布）
+## v0.5.0 相对 v0.4.0 的改动
+
+v0.5.0（2026-11-24 发布，UTC）的程序包就是它的发版回归所用的那份（`w10/apps-dk1b.tgz`）；下面各节按做的先后写，当时说的工作站上的包都已随 v0.5.0 发出。
 
 图形界面一期的两个测试客户（[display.md](display.md)“真实的客户端”），在工作站的程序包 `w10/apps-g4.tgz` 里（= `apps-d7.tgz` 加这两个
 文件，别的逐字节相同；`apps-g2.tgz` 里是第 3 步之二之前的那一版）。用 `tools/toolchain/build-wayland.sh` 在镜像 `h5box-toolchain:g2` 上编（[toolchain.md](toolchain.md)“Wayland 客户端栈”）：
@@ -440,8 +442,8 @@ RELEASE_OUT=<出附件的目录> RELEASE_PREV=<上一个带程序包的 release 
   （名字、提交、`Cargo.lock` 的路径；`wheels/<名字>.crates.txt` 是构建输出的链接清单），包里没有许可文件的 crate 要有 `crate-licence` 行（从它仓库里
   `.cargo_vcs_info.json` 所记的那个提交取的许可文件与 sha256，放在 `dl/<crate>-<版本>/`；没点名的照旧让 `stage.sh` 失败）；`THIRD-PARTY.md.in` 加“文件”“组件”“构建记录”的行
   （`check.sh` 也核对“组件”里写的每个 `upstream/` 路径与 sha256 在源码附件里）。
-- 现在的内容是 v0.4.0 之后那一版的：在 v0.4.0 的 `stage/` 上（`RELEASE_PREV_VERSION` 默认 0.4.0）换 `ffmpeg.wasm`（de5af0a）与 `node.jsexe`，
-  加图形界面的 17 个程序与数据包、21 个桌面文件（程序包 `w10/apps-dk1b.tgz`）；`node.jsexe` 的提交与 sha256 还是 0.4.0 的，发版时照下面换。
+- 现在的内容是 v0.5.0 的：在 v0.4.0 的 `stage/` 上（`RELEASE_PREV_VERSION` 默认 0.4.0）换 `ffmpeg.wasm`（de5af0a）与 `node.jsexe`，
+  加图形界面的 17 个程序与数据包、21 个桌面文件（程序包 `w10/apps-dk1b.tgz`）；`node.jsexe` 取 070b214 的发版回归生成的那份。
   v0.4.0 的两个附件由 0b24a77 的这几个脚本出，v0.3.0 的由 ebf2525 的（拿 v0.1.0 的 `stage/` 重跑与 release 上的逐字节相同）。
 - 试做（工作站，2026-11-24，按当时 `tools/release` 的脚本与文档；`RELEASE_PREV` 是 v0.4.0 的 `stage/`，程序包 `apps-dk1b.tgz`，`node.jsexe` 仍取
   v0.4.0 用的那份，版本号只作标记）：三步都过（59 s），只出了一遍。程序包附件 114,578,993 字节，889 个文件（`apps/` 115 个）：680 个是 v0.4.0 那份的

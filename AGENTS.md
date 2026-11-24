@@ -258,13 +258,12 @@ flowchart TB
   构建脚本同放一个 release，旧程序不重编）；17:45 链进第三方程序的自有源文件 `Apache-2.0 OR MIT`；18:05 带上 WALI 预编译的 vim。
 - 已发布：11-19 v0.2.0（`main` b4f5652：给下游的 17 件、镜像格式版本 3；只带 dist 发布件）；11-20 v0.3.0（6f3c907：
   Portal 的 CSP、写要授予的挂载、读图片、截图；重发程序包）；11-21 v0.4.0（0b24a77：动态装载与 23 个 wheel；附件的 `stage/` 在
-  `w48-main/rel040/out-e`）。演示仍是 v0.3.0（`w48-main/demo030/`，回滚副本 `w11-regress/demo-w8-src-f678d45`）。
+  `w48-main/rel040/out-e`）；11-25 v0.5.0（ab224a2：图形界面与桌面、frame 通道最小权限；附件在 `w48-main/rel050/out-1`）。
+  演示仍是 v0.3.0（`w48-main/demo030/`，回滚副本 `w11-regress/demo-w8-src-f678d45`）。
   发版附件：`tools/release/release.sh <版本> [日期]`（四个 `RELEASE_*` 变量给位置）出程序包与源码两个附件，wheel 与源码、
   许可的对应在 `components.tsv`，`node.jsexe` 取发版回归生成的那份；11-25 01:52 用户定源码附件先不传、留在用户电脑（内部版本）；
   release 的 `SHA256SUMS` = `pack:dist` 的加传上的附件各一行；经用户 Windows 主机登录的 `gh` 建草稿、核对再发（每次单独授权，删临时文件）。
 - 踩坑：单元测试里 MessageChannel 不关，test runner 不退出；BusyBox ash 前台跑 applet 不起新进程，按进程个数写的断言要分 shell。
-- 各波：四 Python、中继、Node；五 隔离源、TLS、npm；六 wasi、Vite；七 WebCodecs、外部存储、FFmpeg；八 HTTP/2、UDP；九 WebKit 卡死；
-  十 agent 工具、Rust、GNU；十一 原生插件、sqlite、上限；十二 fetch、本地目录、远程通道；十三 Worker 复用；十四 快照；十五 审计；十六 宿主命令；十九 精简。
 - 11-22 10:00 踩坑（卷）：文件内容会被放掉（`MemFile.drop`）：`load()` 后要在同一段同步代码里用，隔着 await 的用 `readAsync`。
 - 11-22 14:39 踩坑（显示）：WebKit 的 Worker 无 WebGL，26.6 没有 moveBefore；Firefox 不让画布跨源进出隔离文档，偶尔读不出带共享内存的消息。
 - 环境（11-16 04:45 授权，已延到 11-26）：工作站是用户 Windows 主机里的 WSL（Docker，24 核与内存共用）：主会话加子代理
