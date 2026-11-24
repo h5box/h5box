@@ -349,7 +349,7 @@ const box = await boot({ fallback: 'lite', commands });   // baseUrl 默认就�
   - 每条命令行都有截止时间（`timeoutMs`，默认 10 分钟），交给 just-bash 自己的 `maxExecutionTimeMs`。不让出的循环也在那时停下。
   - Worker 另有一个定时器，在命令等待时（`sleep`、宿主命令）结束它。
   - 截止时刻从页面发出命令时算起：排在别的命令后面等过的，到 Worker 手里只剩余下的时间；已经过了截止的，不再运行，直接给超时的结果（`timedOut: true`）。
-  - 截止随请求以墙上时刻传给 Worker（跨线程只能用它），Worker 取“到截止的剩余时间”与原始时长中较小的一个：墙上时钟往回拨时，命令也不会比给它的时长跑得更久。
+  - 截止随请求以墙上时刻传给 Worker（跨线程、frame 模式下还跨进程），Worker 取“到截止的剩余时间”与原始时长中较小的一个：墙上时钟往回拨时，命令也不会比给它的时长跑得更久；往前跳时，只有正排在别的命令后面等着的那条少了跳的那么多。不用宿主时钟（`performance.timeOrigin + performance.now()`）：Chromium 里 Worker 的可以与页面的差一次拨动那么多、而且一直差下去（工作站实测 3403 ms，[testing.md](testing.md)“宿主时钟被拨”）。
   - just-bash 自己的截止（每条语句前比较）原是按墙上时钟（`Date.now()`）算的，墙上时钟往前跳时在途的命令会提前以超时结束；补丁改成单调时钟（见“补丁”）。
 - **中止。**
   - 中止的消息要等 shell 下一次停顿才处理：`sleep`、宿主命令、一次执行结束。

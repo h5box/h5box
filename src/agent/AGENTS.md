@@ -26,8 +26,8 @@
 - 桌面工具（`docs/agent.md` 的“桌面工具”）：`desktop.ts` 的 `desktop_look`、`desktop_input`、`desktop_manage`，默认关
   （`desktop` 选项，`kit.offersDesktop`）；坐标是模型上一张图的像素，动作之后默认不回图；Claude 的 computer use 工具集、
   OpenAI 的 `computer_call` 映射到同一组动作；远程是 `display` 组（默认不给，给了等于给执行命令）。
-  `desktop.ts` 单独打成 `dist/agent.desktop.js`，`kit.desktop()` 第一次被调时才载入（`scripts/build.mjs` 的 `agentDesktop`）；
-  定义、适配的映射与显示接口（`display-ops.ts`）在 `agent.js` 里。
+  `desktop.ts` 单独打成 `dist/agent.desktop.js`，`kit.desktop()` 第一次被调时才载入（`build.mjs` 的
+  `agentDesktop`）；定义、适配的映射与显示接口（`display-ops.ts`）在 `agent.js` 里。
 - 写要授予的挂载（`docs/local-dir.md`）：`sh.run`、`Toolkit.bash` 的 `writable` 只由嵌入方给（工具定义与适配层都不带，
   远程通道拒绝）；会话没把命令跑起来也要 `endCommand`（授予不留在 shell 上）；没写回的在 `writeBackErrors`。
 - 精简 box（`docs/lite.md`）：`AgentToolkit` 也接 `LiteBox`，会话是 `LiteShell`（`kit.openShell()` 按 `mode` 选），

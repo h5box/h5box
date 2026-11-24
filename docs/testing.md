@@ -151,13 +151,17 @@ npm run regress:docker -- full               # 有 Docker 的机器：备好树�
 - 真要墙上时钟的（与盒里的钟或宿主的钟比、文件时间、当名字或给人看的时间、存下来要跨过 Service Worker 重启的时间）在那一行
   末尾写 `// wall clock: <为什么>`。`tests/unit/wall-clock.test.ts` 读 `src/`、`tests/`、`scripts/` 的全部代码：没标记的
   `Date.now`（调用或取用；赋值与比较不算）、不带参数的 `new Date`、`Date()` 都算失败，列出文件与行号；注释里的不算。
-  跨线程的截止仍用墙上时刻（标明理由），如精简 box 页面给 Worker 的命令行截止。
+  跨线程的截止仍用墙上时刻（标明理由）：宿主时钟 `performance.timeOrigin + performance.now()` 在线程之间不一定一致，见下面的数。
 - 压测：`H5BOX_CLOCK_STEP=<步长 ms>/<间隔 ms>` 加 `node --import ./scripts/clock-step.ts`，墙上时钟每过一个间隔被拨前一个步长：
   `H5BOX_CLOCK_STEP=3000/2000 node --import ./scripts/clock-step.ts --test tests/integration/syscalls.test.ts`；浏览器步骤（先构建）
   `H5BOX_CLOCK_STEP=10000/500 STEP_FILES=97-display-lock.mjs node --import ./scripts/clock-step.ts tests/e2e/run.mjs`。同一时刻跳的有：
   这个线程、从模块起的 worker_threads（Node 下的内核与进程，`eval` 起的不跑 `--import`）、继承环境的子进程（`node --test` 的），以及
   Playwright 开的每个上下文里的页面与 frame（init script）；页面的 Worker、Service Worker 不跳，单调时钟不动。门槛不跑它
   （`regress:docker` 不传这个变量）；自测 `tests/unit/clock-step.test.ts`。
+- 宿主时钟在线程、进程之间不一定一致（工作站，等一次真实的拨动 2.9–3.4 s，前后比较 `performance.timeOrigin + now()`）：Chromium 153 里拨动之后
+  才起或才第一次读时钟的 Worker 比页面快整整一个步长（2915 ms、3403 ms），之后载入的跨源 frame、另一个上下文的页面也是；Firefox 155 里同一个
+  内容进程的 Worker 与 frame 不变，另一个上下文的页面快 3403 ms；Node 的 worker 线程不变（差 0.9 ms）。所以精简 box 的命令行截止仍是墙上时刻；
+  内核与进程的 `hostNow()` 在 Chromium 里也会受影响（推断，没在盒里量；[architecture.md](architecture.md)“浏览器差异”），没有改。
 - 换成单调时钟的那一批（11-24）：拨前 10 s/0.5 s 时 `97-display-lock` 3 步、10 s/0.1 s 时 `91-display-shell` 1 步按墙上时钟的时限提前到点
   失败，换了之后同样的拨法这几个文件全过；3 s/2 s 下 `syscalls`、`volume`、`bash` 的集成测试（留着墙上时钟的比较）全过。
 
@@ -391,14 +395,15 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
   通过的中位 99 s、95% 不超过 130 s、最长 186 s）。那一轮各道比步数相同的前一轮（相当于 49d6829）慢 20–26%（集成 1011 对 803 s、Chromium 960 对 803 s、
   Firefox 819 对 671 s、整轮 1127 对 918 s），机器为什么慢没查。用例不开显示：不开显示时走得到的那一批的代码，只有挂载表变化时叫一声的钩子（没人听时什么也不做）。
   单独复跑集成通过（这个文件 107 s）。到点的是 `src/portal/client.ts` 的 `FETCH_TIMEOUT_MS`（产品一侧的时限）。
-  11-24 对照“宿主时钟被拨”重查，排除了这个原因：(1) 请求路上的时限都按单调时钟——`box.fetch` 的 30 s 是宿主的 `setTimeout`；每个请求新开
+  11-24 对照“宿主时钟被拨”重查，没有复现、也找不到会因此丢请求的地方：(1) 请求路上的时限都按单调时钟——`box.fetch` 的 30 s 是宿主的 `setTimeout`；每个请求新开
   连接、带 `Connection: close`（没有 keep-alive 的竞争）；盒里 Node 的定时器按 `host.now()`，HTTP 服务器的头与请求时限按 http_parser 绑定的单调
   时钟；内核的 poll、epoll、futex、nanosleep 按 `performance.now()` 的截止。看得见拨动的只有盒里 JS 的 `Date.now()`（就是宿主的墙上时钟，
   next、webpack 都用）与文件时间（盒里的钟，跟宿主至多晚 1 秒）。(2) Node 的 worker 线程在宿主时钟被拨之后才起的，`timeOrigin + now()` 仍与主
   线程一致（工作站隔着一次 3342 ms 的拨动，差 0.9 ms），`hostNow()` 不会在内核与进程之间分叉。(3) 注入：`scripts/clock-step.ts` 把测试进程、内核
   （盒里的钟跟着走）与盒里 Node 的墙上时钟一起拨（本机核对：盒里的 node 4.5 s 里 `Date.now()` 多走 20 s，`date` 跟着），工作站上每轮删掉 `.next`
-  重起 `next dev --webpack` 发同样的头一批请求：拨 3 s/4 s、10 s/5 s 各 4 轮（每轮碰上 3–6 次拨动），不拨 8 轮（其中 4 轮碰上工作站真的拨动），全部应答；首页现编 8.8–11.2 s，
-  `/dyn` 4.1–4.6 s，`/api` 0.5–0.9 s，拨不拨一样。剩下的推测是负载：轻载时首页现编约 10 s，失败那一轮这个文件用了 145 s（中位 99 s），离 30 s 只有
+  重起 `next dev --webpack` 发同样的头一批请求：拨 3 s/4 s、10 s/5 s 各 4 轮（每轮碰上 3–6 次拨动），3 s/1 s 24 轮（每轮 16–19 次，合计约 440 次拨动），
+  不拨 8 轮（其中 4 轮碰上工作站真的拨动），全部应答；首页现编 8.8–11.2 s，`/dyn` 3.8–4.7 s，`/api` 0.5–0.9 s，拨不拨一样。门槛里两次失败都在整套并行的
+  负载下，这些试验是轻载的，所以只能说时钟被拨不是充分条件。剩下的推测是负载：轻载时首页现编约 10 s，失败那一轮这个文件用了 145 s（中位 99 s），离 30 s 只有
   三倍的余量；没证实。测试改成请求失败时报出各请求的发出时刻与用时、next 的输出，再出现时看首页是现编得慢还是没有应答。
 - 没查清（Firefox）：`56-lite` 的“page stays smooth”页面定时器晚了 306 ms（上限 100 ms）1 次（11-24，e1bd3a6 的门槛；那一步空转的循环用了 17.6 s）。
   工作站 184 轮里中位 20 ms、95% 不超过 54 ms，此前最大的是 83 ms 与下面 Firefox 崩溃那一条里的 113 ms。光是机器忙解释不了：循环用了 18.0–24.0 s 的
@@ -596,12 +601,13 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
   第一轮门槛，Chromium 过 379、败 1），当时页面与内核都还在回答；疑是卡在关掉页面代做的目录服务（`served.close()`），没证实。本机跑 3 遍都过，
   那一批单独复跑 Chromium 一道 431 步全过（不算数），整轮重跑的下一轮这一道也全过。11-24 本机单跑这个文件 21 遍
   （6 遍空载、15 遍加 6 个忙线程）都过，没复现；单跑重现不了门槛里分片的上下文。
-- 查清（测试自己的竞争，已修，11-24）：Firefox 的 `98-agent-desktop` 页面一步“within the quiet time”败 1 次（893eaf5 的门槛，此前没出现过）：
+- 推测的原因（机制实测，原处没复现；测试已改，11-24）：Firefox 的 `98-agent-desktop` 页面一步“within the quiet time”败 1 次（时钟一批的第一轮门槛，此前没出现过）：
   用户松开鼠标之后 agent 的那一下没有得到“used it just now”。用户的输入经屏幕自己的 MessagePort 到合成器，agent 的调用经内核 Worker 的
   `postMessage`，Firefox 里端口上的消息常晚于页面之后才开始的往返（工作站 Firefox 155：发一条之后紧接着往返，第一次往返时 300 次里 298–300 次
   还没到，两次往返之后 69–112 次；Chromium 0–1 次），松开还没到时合成器当用户还按着。之前多数时候过，是 Playwright 的 `evaluate` 本身的往返给了
-  余量。改成等合成器听到（`operator()` 不再 holding，或 who 是 user）再让 agent 动，面板按钮与启动器的三处同理；失败时报出 agent 收到的原话与
-  距松开的毫秒数。仲裁按到达的先后，写进 [display.md](display.md)“输入的来源与仲裁”。
+  余量。原处没复现：轻载下 Firefox 与 Chromium 各 40 次 `mouse.up()` 之后立即问 `operator()`，合成器每次都已听到松开；那一次失败的原话没留下。
+  改成等合成器听到（`operator()` 不再 holding，或 who 是 user）再让 agent 动，面板按钮与启动器的三处同理；失败时报出 agent 收到的原话与
+  距松开的毫秒数。仲裁按到达的先后，写进 [display.md](display.md)“输入的来源与仲裁”。改后的两轮门槛 Firefox 都全过（下面的表）。
 - 查清并修掉（产品，11-24）：集成 `display-drop.test.ts` 的 “drops files on a window that takes them …” 第二次放下被拒 1 次（7c64bcc 的门槛）。
   合成器收到 `accept`、`set_actions` 里的第一样就算程序答复了；测试的客户每条消息单独写一次，负载下另一样晚到一两毫秒，判定时动作还是 none，
   于是 `leave`。不是程序慢，也不是 `DECIDE_MS` 到了：归类的 51 次被拒都是 enter 之后 1–6 ms 收到 `accept` 随即判定。改成两样都到才算答复

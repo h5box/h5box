@@ -38,7 +38,10 @@ export interface LiteExecRequest {
   stdin?: string | Uint8Array;
   /**
    * When it must have ended (Date.now() time, the page's and the worker's alike): counted from when the page
-   * sent it, so that a command line that waited behind another gets no more time than it was given.
+   * sent it, so that a command line that waited behind another gets no more time than it was given. Not the host
+   * clock (performance.timeOrigin + now()): in Chromium a worker's may be a step of the wall clock off its page's
+   * (docs/testing.md, 宿主时钟被拨), and that for the box's life; the wall clock's steps cost only a command line
+   * that waits while one comes.
    */
   deadline: number;
   /** Milliseconds it was given: it never runs longer, even when the wall clock is set back while it waits. */
