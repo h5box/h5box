@@ -343,14 +343,12 @@ generated from text-input-unstable-v3.xml of wayland-protocols 1.45, under the
 copyright and permission notice of that file (as for wl-client.wasm above).
 
 With foot.wasm that program package carries foot 1.28.0's desktop entry,
-foot.desktop (MIT licence), and foot's icon from the same release, foot.svg
-and foot.png (icons/hicolor), all three unmodified; an image has them only
-where foot is named. The icon is licensed under the Creative Commons
-Attribution-ShareAlike 4.0 International licence
-(https://creativecommons.org/licenses/by-sa/4.0/), as the SVG's metadata
-states; that metadata names Lennard Hofmann as its creator and
-https://freesvg.org/human-footprints as its source, and foot's README credits
-Ordoviz for designing and contributing the logo.
+foot.desktop (MIT licence), unmodified; an image has it only where foot is
+named. The icon beside it, foot.svg and foot.png, is h5box's own drawing
+(tools/toolchain/desktop/, Apache-2.0), installed under foot's icon name by
+tools/toolchain/desktop.mjs. foot's own icon (icons/hicolor in its release,
+under the Creative Commons Attribution-ShareAlike 4.0 International licence)
+is not part of the package.
 
 The CJK font layer, fonts-noto-sans-sc.tar.gz (made by
 tools/toolchain/fonts-cjk.mjs; in the program package the tests use, in no

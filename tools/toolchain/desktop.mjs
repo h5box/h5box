@@ -1,8 +1,10 @@
 #!/usr/bin/env node
-// Puts the example programs' desktop entries (tools/toolchain/desktop/<name>.desktop, h5box's own) into an apps
-// directory, with the generic icon (desktop/app.svg) as <name>.svg, for each program the directory has (<name>.wasm):
-// mkrootfs takes them into an image with their programs (desktopEntries, docs/desktop.md). foot's are its own
-// (build-foot.sh copies them out of its release). Files there already are replaced; the same inputs give the same bytes.
+// Puts h5box's own desktop files into an apps directory, for each program the directory has (<name>.wasm): the
+// example programs' desktop entries (tools/toolchain/desktop/<name>.desktop) with the generic icon (desktop/app.svg)
+// as <name>.svg; and for foot, whose desktop entry is its release's (build-foot.sh), the terminal icon
+// (desktop/foot.svg, and foot.png, its picture at 48x48) in place of the release's, which is CC BY-SA 4.0.
+// mkrootfs takes them into an image with their programs (desktopEntries, docs/desktop.md). Files there already are
+// replaced; the same inputs give the same bytes.
 //
 // Usage: node tools/toolchain/desktop.mjs <apps-dir>
 
@@ -22,4 +24,8 @@ for (const f of fs.readdirSync(here).sort()) {
   fs.copyFileSync(path.join(here, f), path.join(apps, f));
   fs.writeFileSync(path.join(apps, `${name}.svg`), icon);
   console.log(`${name}: ${name}.desktop, ${name}.svg`);
+}
+if (fs.existsSync(path.join(apps, 'foot.wasm'))) {
+  for (const f of ['foot.svg', 'foot.png']) fs.copyFileSync(path.join(here, f), path.join(apps, f));
+  console.log('foot: foot.svg, foot.png');
 }

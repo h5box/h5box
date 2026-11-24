@@ -2,10 +2,10 @@
 // desktop entries in a real box; windows that know their application (by the launched process, by app_id); a
 // launch that quits before its window; the desktop of a new home from /etc/skel, on a volume mounted before or after
 // enable(), and a launcher deleted staying deleted in the next box; the image's entries and icons (mkrootfs's
-// desktopEntries); foot's own entry and icons (its release's, in the program package from apps-dk1 on).
+// desktopEntries); foot's entry (its release's) and icons (h5box's own), in the program package from apps-dk1b on.
 
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
@@ -184,7 +184,7 @@ describe('the desktop of a home on a volume', { skip: !hasApp('busybox') && 'nee
 
 const FOOT = ['foot.wasm', 'foot-data.tar.gz', 'foot.desktop', 'foot.svg', 'foot.png', 'bash.wasm', 'busybox.wasm'].every((f) => existsSync(join(APPS_DIR, f)));
 
-describe("foot's own entry and icons", { skip: !FOOT && 'needs foot with its desktop entry and icons in demo/apps (apps-dk1)' }, () => {
+describe("foot's own entry and icons", { skip: !FOOT && 'needs foot with its desktop entry and icons in demo/apps (apps-dk1b)' }, () => {
   let box: H5Box;
   const logs: string[] = [];
   before(async () => {
@@ -207,6 +207,9 @@ describe("foot's own entry and icons", { skip: !FOOT && 'needs foot with its des
     assert.deepEqual([png?.type, png?.width], ['image/png', 48]);
     const svg = await box.display.icon('foot', { size: 96 });
     assert.equal(svg?.type, 'image/svg+xml');
+    // The package carries h5box's own icons for foot, not its release's (CC BY-SA 4.0): tools/toolchain/desktop.mjs.
+    const own = (f: string): Buffer => readFileSync(new URL(`../../tools/toolchain/desktop/${f}`, import.meta.url));
+    assert.deepEqual([Buffer.from(png?.data ?? []).equals(own('foot.png')), Buffer.from(svg?.data ?? []).equals(own('foot.svg'))], [true, true]);
   });
 
   it('launches foot: its window is foot.desktop\'s; Terminal=true runs the command in foot', async () => {
