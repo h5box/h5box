@@ -61,8 +61,11 @@ describe('the dist package (scripts/pack-dist.mjs)', () => {
     const agent = readFileSync(join(repo, 'dist/agent.js'), 'utf8');
     assert.ok(agent.includes('import("./agent.desktop.js")') && !agent.includes('took over the desktop'), 'agent.js leaves the desktop tools to agent.desktop.js');
     assert.ok(readFileSync(join(repo, 'dist/agent.desktop.js'), 'utf8').includes('took over the desktop'));
-    const names = [...built, 'LICENSE', 'NOTICE', 'THIRD-PARTY-LICENSES.txt', 'MANIFEST.json'].sort();
-    assert.deepEqual(readdirSync(dir).sort(), names);
+    // The licence texts NOTICE points to go along whole, among them those of code that is in the built files.
+    const texts = readdirSync(join(repo, 'LICENSES')).map((f) => `LICENSES/${f}`);
+    for (const f of ['LICENSES/wayland-protocols.txt', 'LICENSES/xkeyboard-config-COPYING.txt']) assert.ok(texts.includes(f), f);
+    const names = [...built, 'LICENSE', 'NOTICE', 'THIRD-PARTY-LICENSES.txt', 'MANIFEST.json', ...texts].sort();
+    assert.deepEqual(readdirSync(dir).sort(), [...new Set(names.map((n) => n.split('/')[0]))].sort());
     assert.deepEqual(sums.slice(1).map((l) => l.slice(66)), names.map((n) => `${top}/${n}`));
     const manifest = JSON.parse(readFileSync(join(dir, 'MANIFEST.json'), 'utf8'));
     assert.equal(manifest.version, version);

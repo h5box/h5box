@@ -1,90 +1,9 @@
 // The interfaces the display speaks, at the versions it offers: their requests and events in order (the opcode
 // is the place), each argument's type, the interface of objects and new ids, and the version a message came in.
-// Written by hand from the protocol descriptions, keeping only what is used:
-//
-//   wayland.xml of Wayland 1.24.0 (wl_*), whose notice follows:
-//
-//     Copyright © 2008-2011 Kristian Høgsberg
-//     Copyright © 2010-2011 Intel Corporation
-//     Copyright © 2012-2013 Collabora, Ltd.
-//
-//   xdg-shell.xml of wayland-protocols 1.45 (xdg_*), whose notice follows:
-//
-//     Copyright © 2008-2013 Kristian Høgsberg
-//     Copyright © 2013      Rafael Antognolli
-//     Copyright © 2013      Jasper St. Pierre
-//     Copyright © 2010-2013 Intel Corporation
-//     Copyright © 2015-2017 Samsung Electronics Co., Ltd
-//     Copyright © 2015-2017 Red Hat Inc.
-//
-//   xdg-decoration-unstable-v1.xml of wayland-protocols 1.45 (zxdg_*decoration*), whose notice follows:
-//
-//     Copyright © 2018 Simon Ser
-//
-//   cursor-shape-v1.xml of wayland-protocols 1.45 (wp_cursor_shape_*), whose notice follows:
-//
-//     Copyright 2018 The Chromium Authors
-//     Copyright 2023 Simon Ser
-//
-//   viewporter.xml of wayland-protocols 1.45 (wp_viewporter, wp_viewport), whose notice follows:
-//
-//     Copyright © 2013-2016 Collabora, Ltd.
-//
-//   fractional-scale-v1.xml of wayland-protocols 1.45 (wp_fractional_scale_*), whose notice follows:
-//
-//     Copyright © 2022 Kenny Levinsen
-//
-//   relative-pointer-unstable-v1.xml and pointer-constraints-unstable-v1.xml of wayland-protocols 1.45
-//   (zwp_relative_pointer_*, zwp_pointer_constraints_v1, zwp_locked_pointer_v1, zwp_confined_pointer_v1), whose
-//   notices follow (the same in both):
-//
-//     Copyright © 2014      Jonas Ådahl
-//     Copyright © 2015      Red Hat Inc.
-//
-//   idle-inhibit-unstable-v1.xml of wayland-protocols 1.45 (zwp_idle_inhibit_manager_v1, zwp_idle_inhibitor_v1),
-//   whose notice follows:
-//
-//     Copyright © 2015 Samsung Electronics Co., Ltd
-//
-//   (h5box_gpu_v1 and h5box_gpu_surface_v1 are h5box's own: tools/toolchain/gles/h5box-gpu-v1.xml.)
-//
-//   text-input-unstable-v3.xml of wayland-protocols 1.45 (zwp_text_input_*v3), whose notice follows, with its own
-//   permission:
-//
-//     Copyright © 2012, 2013 Intel Corporation
-//     Copyright © 2015, 2016 Jan Arne Petersen
-//     Copyright © 2017, 2018 Red Hat, Inc.
-//     Copyright © 2018       Purism SPC
-//
-//     Permission to use, copy, modify, distribute, and sell this software and its documentation for any purpose is
-//     hereby granted without fee, provided that the above copyright notice appear in all copies and that both that
-//     copyright notice and this permission notice appear in supporting documentation, and that the name of the
-//     copyright holders not be used in advertising or publicity pertaining to distribution of the software without
-//     specific, written prior permission.  The copyright holders make no representations about the suitability of
-//     this software for any purpose.  It is provided "as is" without express or implied warranty.
-//
-//     THE COPYRIGHT HOLDERS DISCLAIM ALL WARRANTIES WITH REGARD TO THIS SOFTWARE, INCLUDING ALL IMPLIED WARRANTIES OF
-//     MERCHANTABILITY AND FITNESS, IN NO EVENT SHALL THE COPYRIGHT HOLDERS BE LIABLE FOR ANY SPECIAL, INDIRECT OR
-//     CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
-//     ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
-//     PERFORMANCE OF THIS SOFTWARE.
-//
-//   The other nine carry the same permission:
-//
-//     Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
-//     associated documentation files (the "Software"), to deal in the Software without restriction, including
-//     without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-//     copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the
-//     following conditions:
-//
-//     The above copyright notice and this permission notice (including the next paragraph) shall be included in
-//     all copies or substantial portions of the Software.
-//
-//     THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-//     TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL
-//     THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
-//     CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-//     DEALINGS IN THE SOFTWARE.
+// Written by hand from the protocol descriptions, keeping only what is used: wayland.xml of Wayland 1.24.0
+// (wl_*) and descriptions of wayland-protocols 1.45. LICENSES/wayland-protocols.txt names each, with the
+// interfaces taken from it, its copyright notices and its permission. h5box_gpu_v1 and h5box_gpu_surface_v1
+// are h5box's own (tools/toolchain/gles/h5box-gpu-v1.xml).
 //
 // Format: an interface line "name version"; then its requests ("> name") and events ("< name"), each followed by
 // its arguments: i int, u uint, f fixed, s string, o object, n new id, a array, h file descriptor; "?" before

@@ -7,10 +7,10 @@
 //                                 process.worker.js, lite.worker.js, frame.html, frame.js, portal.sw.js,
 //                                 portal.capture.js, display.js, screen.js, shell.js, desktop.js, webwin.js,
 //                                 display.worker.js, gpu.worker.js, gpu.webgpu.js, audio.js, audio.worklet.js and
-//                                 their source maps), LICENSE, NOTICE,
-//                                 THIRD-PARTY-LICENSES.txt (the licences of the npm packages bundled
-//                                 in them, read off the source maps) and MANIFEST.json (version,
-//                                 commit, each file's size and sha256)
+//                                 their source maps), LICENSE, NOTICE, LICENSES/ (the licence texts
+//                                 NOTICE points to, whole), THIRD-PARTY-LICENSES.txt (the licences of
+//                                 the npm packages bundled in them, read off the source maps) and
+//                                 MANIFEST.json (version, commit, each file's size and sha256)
 //   SHA256SUMS                    the package's sha256 and each of its files' (h5box-dist-<version>/…),
 //                                 as sha256sum writes them
 //
@@ -110,6 +110,9 @@ export function packDist({ out = path.join(root, 'release'), build = true } = {}
   const built = fs.readdirSync(dist).sort();
   const files = new Map(built.map((f) => [f, fs.readFileSync(path.join(dist, f))]));
   for (const f of ['LICENSE', 'NOTICE']) files.set(f, fs.readFileSync(path.join(root, f)));
+  for (const f of fs.readdirSync(path.join(root, 'LICENSES')).sort()) {
+    files.set(`LICENSES/${f}`, fs.readFileSync(path.join(root, 'LICENSES', f)));
+  }
   files.set('THIRD-PARTY-LICENSES.txt', Buffer.from(thirdPartyLicenses(bundledPackages(dist, built))));
   const listed = [...files.keys()].sort().map((p) => ({ path: p, bytes: files.get(p).length, sha256: sha256(files.get(p)) }));
   files.set('MANIFEST.json', Buffer.from(`${JSON.stringify({ name: 'h5box-dist', version, commit: id, files: listed }, null, 2)}\n`));

@@ -301,7 +301,7 @@ unstable/text-input/text-input-unstable-v3.xml (Copyright © 2012, 2013 Intel
 Corporation, Copyright © 2015, 2016 Jan Arne Petersen, Copyright © 2017, 2018
 Red Hat, Inc., Copyright © 2018 Purism SPC; under that file's own permission
 notice, which is not the MIT licence's); their notices and the permission
-texts are kept at the top of src/display/protocol.ts.
+texts are reproduced in LICENSES/wayland-protocols.txt.
 The keymap it sends to its clients (src/display/keymap.ts) is a reduction by
 hand of what xkeyboard-config 2.48 describes for a US keyboard (keycodes/evdev,
 types/basic and numpad, compat/basic, misc, ledcaps and lednum, symbols/pc,
