@@ -274,10 +274,11 @@ const id = await box.display.launch('notes.desktop');              // 网页窗�
     别的 box 也够得着（同 [architecture.md](architecture.md) 对 Portal 预览页的说法：只有互相信任的 box 才共用一个源）。Document-Isolation-Policy
     只挡窗口：Chromium 的 frame 文档带它，同源的 iframe 碰不到 frame 的文档（实测 `SecurityError`）；Firefox、WebKit 没有，碰得到（实测可读：
     内核的连接、屏幕、给嵌入方的控制端口都在那里），即盒里的页面能经它用这个盒。以前 Portal 的预览要嵌入方自己打开，现在盒里的 Link 加
-    `launch()` 就让一段盒里的脚本在这个源上跑（见“要用户定的”，应用包要核实）。
+    `launch()` 就让一段盒里的脚本在这个源上跑（用户 2026-11-24 定：照此默认开，frame 的源算盒子里面；给嵌入方的后果见
+    [app-packages.md](app-packages.md)“安全”）。
 - **不加 sandbox、credentialless**：Portal 的 Service Worker 不给不透明源的 iframe 供内容（原型：`sandbox="allow-scripts"` 的 iframe 三种浏览器都
   不经 SW，取到服务器的 404）；credentialless 的 iframe 在另一个存储分区，也没有这个 SW。CSP 用 `enablePortals({ csp })` 的。另有
-  `referrerpolicy="no-referrer"`（嵌入页的地址不给盒里的服务）、不进 Tab 次序。每个包隔离到自己的不透明源行不行是应用包要核实的。
+  `referrerpolicy="no-referrer"`（嵌入页的地址不给盒里的服务）、不进 Tab 次序。应用包也这样同源地给（用户定的）；每个窗口一个不透明源的做法量过、没选（app-packages.md“实测”）。
 - **frame 的 `allow` 它也有**（按 Permissions Policy 的规则推出，没量）：网页窗口的 iframe 与 frame 的文档同源、不带 `allow` 属性，嵌入方经
   `frame.allow` 给 frame 的能力（全屏、屏幕常亮、自动出声、写剪贴板）同源的子 frame 默认继承；盒里的程序经显示本来就用得到这些，没有多出新的。
   frame 的 `sandbox` 标志同样落在它身上。
@@ -480,9 +481,6 @@ WebKit 26.6 的记录轮（工作站，八个步骤文件同时跑）：`attach(
 
 - 默认图标只在家目录还没有 `~/Desktop` 时复制一次：以后的版本内置了新程序，老用户的桌面上不会多出它的图标（启动器里有）；删掉整个 `~/Desktop`
   会恢复默认。要不要改成“新内置的程序给老用户的桌面补上”（得在家目录里记下给过哪些）。
-- 网页窗口：用 frame 时盒里的页面默认就开，而它在 frame 的源上（写得到那里的存储、能注销 Portal 的 SW、够得着共用这个源的别的 box），Firefox、
-  WebKit 里还碰得到 frame 的文档（内核的连接、给嵌入方的控制端口在那里，见“网页窗口”的“安全”）；是照现在默认开，还是改成嵌入方明说才开：与应用包怎么给内容是同一问
-  （frame 的源算不算盒子里面），见 [app-packages.md](app-packages.md)“要用户定的”。
 - 网页窗口：不用 frame 时嵌入方的同意现在是 `attach()` 的 `web.links` 函数（每次启动问一次，收到条目的 id、地址、端口）；应用包来了“装”是另一个
   动作，那时同意放在装的时候还是开的时候。
 - agent 的 `apps` 只列 `Application`，agent 发现不了 `Link` 程序（能 `launch()`，但不知道它在）；桌面的启动器列出全部 `Link`，指向别处、开不了的
@@ -495,5 +493,6 @@ WebKit 26.6 的记录轮（工作站，八个步骤文件同时跑）：`attach(
 - 内置程序（文件管理、文本编辑、看图）做成应用包，排在应用包能用之后；盒里的图形程序（上面的第 4 步）不为它们先做。
 - 11-24：网页做的程序走应用包；用 frame 时用户与 agent 都能装，不用时默认只有嵌入方能装；嵌入方给网址的程序暂不做（见分步的第 2 步）。
 - 11-24：应用包的权限就等于盒里任何一个程序的权限，信任边界是盒子而不是包（清单不声明能力，装与用不问；见 [app-packages.md](app-packages.md)）。
+- 11-24：frame 模式下网页窗口默认开，应用包用同源（frame 的源上的页面够得着什么、给嵌入方的后果见 app-packages.md“安全”）。
 
 先这样定了、可以改的：登记放在 `display.js` 里，不另做按需的脚本（见“数字”）；演示页没有屏幕，这一步没加“桌面”的入口，排在后面的候选里。
