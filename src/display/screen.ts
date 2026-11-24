@@ -22,6 +22,8 @@ export interface ShellMetrics {
   title: number;
   border: number;
   panel: number;
+  /** How far from the left new windows start (a desktop leaves its column of icons free); none: 0. */
+  left?: number;
 }
 
 /** A window's frame, where the shell draws it, in units: its title bar is `title` high above the window's geometry, its border `border` wide all round. */
@@ -78,6 +80,16 @@ export interface ScreenWindow {
   surfaces: ScreenSurface[];
   /** As box.display.windows() gives it. */
   info: WindowInfo;
+  /** A web window's content (docs/desktop.md 网页窗口), which the page makes in its element (webwin.ts): no surfaces. */
+  web?: WebContent;
+  /** The page's own: a web window whose content is loading (the desktop shows it as starting). */
+  loading?: true;
+}
+
+/** What a web window shows: application `app`'s page of the box's own server, at `url`, the Portal's address of it (an iframe). */
+export interface WebContent {
+  app: string;
+  url: string;
 }
 
 /**
@@ -180,7 +192,13 @@ export type FromPage =
    * The browser refused what a program wanted of it (its error, once each): the display's log says so; `blocked`: the
    * document may never have it (a frame's sandbox or permissions policy, or not top-level), it is not asked for again.
    */
-  | { type: 'refused'; what: 'pointer-lock' | 'fullscreen' | 'keyboard-lock' | 'wake-lock'; why: string; blocked: boolean };
+  | { type: 'refused'; what: 'pointer-lock' | 'fullscreen' | 'keyboard-lock' | 'wake-lock'; why: string; blocked: boolean }
+  /**
+   * A button goes down on web window `window`'s frame at (x, y), output pixels, at `part` of it (framePart(); 0: not the
+   * left button): told ahead of the input, so that the display moves, resizes or raises the window and the press goes
+   * to no client under it.
+   */
+  | { type: 'press'; window: number; part: number; x: number; y: number };
 
 export type ToPainter =
   /**

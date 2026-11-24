@@ -40,6 +40,7 @@ describe('applications in the demo image', { skip: !PY && 'needs python3 (demo/a
     await box.writeFile('/usr/share/applications/quits.desktop', entry({ Name: 'Quits', Exec: 'sh -c "echo something went wrong >&2; exit 3"' }));
     await box.writeFile('/usr/share/applications/top.desktop', entry({ Name: 'Top', Exec: 'top', Terminal: 'true' }));
     await box.writeFile('/usr/share/applications/site.desktop', entry({ Type: 'Link', Name: 'Site', URL: 'https://example.com/' }));
+    await box.writeFile('/usr/share/applications/page.desktop', entry({ Type: 'Link', Name: 'Page', URL: 'http://localhost:8123/' }));
   });
   after(() => box?.shutdown());
 
@@ -93,7 +94,10 @@ describe('applications in the demo image', { skip: !PY && 'needs python3 (demo/a
     const line = await until('the log line', async () => logs.find((l) => l.includes(`quits.desktop (process ${pid}) quit before it showed a window`)));
     assert.match(line, /exit code 3: something went wrong$/);
     await assert.rejects(box.display.launch('top.desktop'), (err: Error & { code?: string }) => err.code === 'ENOENT' && /Terminal=true\), and the box has no foot/.test(err.message));
-    await assert.rejects(box.display.launch('site.desktop'), code('EOPNOTSUPP'));
+    // A Link: a page of the box's own server opens in a web window, which needs a page (docs/desktop.md 网页窗口); no other address.
+    await assert.rejects(box.display.launch('site.desktop'), (err: Error & { code?: string }) => err.code === 'EOPNOTSUPP' && /pages of the box's own servers only/.test(err.message));
+    await assert.rejects(box.display.launch('page.desktop'), (err: Error & { code?: string }) => err.code === 'EOPNOTSUPP' && /needs the display on a page/.test(err.message));
+    assert.ok((await box.display.windows()).every((w) => !('kind' in w)), "the clients' windows have no kind");
     await assert.rejects(box.display.launch('nothing.desktop'), code('ENOENT'));
     await assert.rejects(box.display.launch('org.example.Py.desktop', { files: ['/tmp/wl.py'] }), code('EINVAL'));
     await assert.rejects(box.display.icon('sdl3-demo', { size: 0 }), code('EINVAL'));

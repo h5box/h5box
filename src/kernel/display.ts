@@ -4,7 +4,7 @@
 // the clients keep them (their shared mappings, mm.ts), memfd files of its own (fs/memfd.ts), and pipes, through
 // which it reads the clipboard of a client and gives a client the host's (pipe.ts).
 
-import type { BoxFiles, ClientConnection, Display, DisplayHost, FileHandle, GpuLink, Operator, ScreenInit, WindowInfo } from '../display/index.ts';
+import type { BoxFiles, ClientConnection, Display, DisplayHost, FileHandle, GpuLink, Operator, ScreenInit, WebAsk, WindowInfo } from '../display/index.ts';
 import * as A from '../shared/abi.ts';
 import { E, KError } from '../shared/errno.ts';
 import type { File } from './fs/file.ts';
@@ -277,7 +277,13 @@ function kernelError(err: unknown): unknown {
  * windows, word that the applications changed, and who operates the seat, while the embedder watches them; `storage`
  * takes dropped files in.
  */
-export async function displayCall(k: Kernel, op: string, args: unknown[], tell: (event: { type: 'windows'; windows: WindowInfo[] } | { type: 'apps' } | { type: 'operator'; operator: Operator }) => void, storage: DropStorage): Promise<unknown> {
+export async function displayCall(
+  k: Kernel,
+  op: string,
+  args: unknown[],
+  tell: (event: { type: 'windows'; windows: WindowInfo[] } | { type: 'apps' } | { type: 'operator'; operator: Operator } | ({ type: 'webAsk' } & WebAsk)) => void,
+  storage: DropStorage,
+): Promise<unknown> {
   try {
     let display = displays.get(k);
     if (op === 'enable') {
@@ -292,6 +298,8 @@ export async function displayCall(k: Kernel, op: string, args: unknown[], tell: 
       display = load().then((m) => {
         const host = k.gpu ? new GpuDisplayHost(k, storage, k.gpu) : new KernelDisplayHost(k, storage);
         const d = new m.Display(host, options as object, (message) => k.platform.log('warn', message));
+        // Whether a Link's page opens in a web window, and where (the Portal's address), is the embedder's to say.
+        d.asker = (ask) => tell({ type: 'webAsk', ...ask });
         d.start();
         return d;
       });
@@ -336,6 +344,9 @@ export async function displayCall(k: Kernel, op: string, args: unknown[], tell: 
       case 'watchOperator':
         d.watchOperator(args[0] ? (operator) => tell({ type: 'operator', operator }) : null);
         return d.operator();
+      case 'webAnswer':
+        d.webAnswer(args[0] as number, args[1]);
+        return undefined;
       case 'readClipboard':
         return await d.readClipboard(args[0] as string | undefined);
       case 'writeClipboard':

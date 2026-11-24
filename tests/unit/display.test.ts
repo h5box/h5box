@@ -4,7 +4,7 @@
 
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { Display, type DisplayOptions } from '../../src/display/display.ts';
+import { Display, type DisplayOptions, type WebAsk } from '../../src/display/display.ts';
 import type { ClientConnection, DisplayHost, FileHandle, GpuLink } from '../../src/display/host.ts';
 import { KEYMAP_CODES, keymapText, MOD, Modifiers } from '../../src/display/keymap.ts';
 import { KEY_CODES } from '../../src/display/keys.ts';
@@ -3579,5 +3579,278 @@ describe('display: capture()', () => {
     await assert.rejects(display.capture({ region: { x: 50, y: 0, width: 4, height: 4 } }), { errno: 22 });
     await assert.rejects(display.capture({ window: 1, region: { x: 0, y: 0, width: 4, height: 4 } }), { errno: 22 });
     await assert.rejects(display.capture({ maxSide: 0 }), { errno: 22 });
+  });
+});
+
+/** A host whose box has the desktop entries in `entries` (in /usr/share/applications), for launch(); nothing it starts quits. */
+class AppsHost extends FakeHost {
+  readonly entries = new Map<string, string>();
+  private readonly dir = '/usr/share/applications';
+  private entry(p: string): string | undefined {
+    return p.startsWith(`${this.dir}/`) ? this.entries.get(p.slice(this.dir.length + 1)) : undefined;
+  }
+  readonly boxFiles: NonNullable<DisplayHost['boxFiles']> = {
+    list: (p) => (p === this.dir ? [...this.entries.keys()].map((name) => ({ name, dir: false })) : null),
+    stat: (p) => (p === this.dir ? { dir: true, mode: 0o755, size: 0 } : this.entry(p) !== undefined ? { dir: false, mode: 0o644, size: this.entry(p)!.length } : null),
+    read: async (p) => (this.entry(p) !== undefined ? new TextEncoder().encode(this.entry(p)) : null),
+    copyDir: async () => {},
+    watch: () => () => {},
+  };
+  readonly spawn = async (): Promise<{ pid: number; exited: Promise<{ status: number; stderr: string }> }> => ({ pid: 99, exited: new Promise(() => {}) });
+}
+
+describe('display: web windows (docs/desktop.md 网页窗口)', () => {
+  const PLACEHOLDER = [0x3c, 0x44, 0x52, 255];
+  const layoutOf = (p: ReturnType<typeof attachPage>) => p.toPage.filter((m): m is Extract<ToPage, { type: 'layout' }> => m.type === 'layout').at(-1)?.windows ?? [];
+  /** A Link entry to `url`; the Portal's address of a page of the box's (as the embedder answers). */
+  const link = (name: string, url = 'http://localhost:8123/index.html'): string => `[Desktop Entry]\nType=Link\nName=${name}\nURL=${url}\n`;
+  const portalOf = (a: WebAsk): string => `http://127.0.0.1:8080/__portal__/b/${a.port}/${a.path.slice(1)}`;
+  /**
+   * A display with a client that has a keyboard and a pointer, and its 200 × 200 window at (0, 0); a Link to a page of
+   * the box's (notes.desktop), which the embedder lets open.
+   */
+  async function setup() {
+    const host = new AppsHost();
+    host.entries.set('notes.desktop', link('Notes'));
+    const display = new Display(host, { width: 400, height: 300 });
+    display.asker = (a) => queueMicrotask(() => display.webAnswer(a.ask, { url: portalOf(a) }));
+    display.start();
+    const c = await connect(host);
+    const ids = await c.setup();
+    const keyboard = c.id('wl_keyboard');
+    const pointer = c.id('wl_pointer');
+    c.request(ids.seat, 'get_keyboard', [keyboard]);
+    c.request(ids.seat, 'get_pointer', [pointer]);
+    const win = await c.window(host, ids, 200, 200, solid(200, 200, [0, 0, 255, 255]));
+    return { host, display, c, keyboard, pointer, win };
+  }
+  const page = (display: Display) => attachPage(display, { width: 400, height: 300, scale: 1 }, true, SHELL);
+  /** The names of the events of object `id` among the client's since the last call. */
+  const names = (c: TestClient, id: number): string[] => c.events().filter((e) => e.id === id).map((e) => e.name);
+
+  it("opens only on a page; is in the stack with the clients' windows, on top with the keyboard (the client is told it left); pictures show a placeholder", async () => {
+    const { display, c, keyboard } = await setup();
+    await assert.rejects(display.launch('notes.desktop'), (err: Error & { errno?: number }) => err.errno === 95 && /needs the display on a page/.test(err.message));
+    const p = page(display);
+    try {
+      c.events();
+      assert.equal(await display.launch('notes.desktop'), 2);
+      // Placed as the second new window is (32 on, and its frame); its size within the work area: the output less the panel and a title bar.
+      const [first, web] = display.windowList();
+      assert.deepEqual(web, { id: 2, title: 'Notes', appId: '', x: 37, y: 67, width: 400, height: 234, focused: true, pid: 0, state: 'normal', decorated: true, resizable: true, app: 'notes.desktop', kind: 'web', url: 'http://localhost:8123/index.html' });
+      assert.deepEqual([first.id, first.focused, first.kind], [1, false, undefined]);
+      await tick();
+      assert.deepEqual(names(c, keyboard), ['leave']);
+      await until(() => layoutOf(p).length === 2, 'the layout with the web window');
+      const [w1, w2] = layoutOf(p);
+      assert.deepEqual([w1.id, w2.id, w2.surfaces, w2.hidden], [1, 2, [], false]);
+      assert.deepEqual(w2.web, { app: 'notes.desktop', url: 'http://127.0.0.1:8080/__portal__/b/8123/index.html' });
+      assert.deepEqual(w2.frame, { x: 32, y: 32, width: 410, height: 274, title: 30, border: 5 });
+      // The client's window again: it has the keyboard back and is raised over the web window.
+      display.update(1, { focused: true });
+      await tick();
+      assert.deepEqual(names(c, keyboard), ['enter', 'modifiers']);
+      assert.deepEqual(display.windowList().map((w) => [w.id, w.focused]), [[2, false], [1, true]]);
+      // The output's picture: the web window's place is a placeholder (what it shows is the page's), the client's window over it.
+      const png = decodePng(await display.screenshot());
+      assert.deepEqual(pixel(png, 300, 200), PLACEHOLDER);
+      assert.deepEqual(pixel(png, 100, 100), [255, 0, 0, 255]);
+      // A picture of it alone: not to be had, in the words the agent's tools pass on (src/agent/desktop.ts).
+      await assert.rejects(display.screenshot({ window: 2 }), (err: Error & { errno?: number }) => err.errno === 95 && err.message === 'window 2 is a web window: its content is not in pictures');
+      const shot = await display.capture({ maxSide: 200 });
+      assert.deepEqual([shot.width, shot.windows.map((w) => w.kind ?? 'wayland')], [200, ['web', 'wayland']]);
+    } finally {
+      p.close();
+      display.detach();
+    }
+  });
+
+  it('update() and close() take effect at once: place, size, maximized, fullscreen, minimized; the keyboard goes back', async () => {
+    const { display, c, keyboard } = await setup();
+    const p = page(display);
+    try {
+      const id = await display.launch('notes.desktop');
+      const web = () => display.windowList().find((w) => w.id === id)!;
+      display.update(id, { x: 50, y: 60, width: 150, height: 100 });
+      assert.deepEqual([web().x, web().y, web().width, web().height], [50, 60, 150, 100]);
+      display.update(id, { state: 'maximized' });
+      assert.deepEqual([web().state, web().x, web().y, web().width, web().height], ['maximized', 0, 30, 400, 234]);
+      display.update(id, { state: 'fullscreen' });
+      assert.deepEqual([web().state, web().x, web().y, web().width, web().height], ['fullscreen', 0, 0, 400, 300]);
+      await until(() => layoutOf(p).find((w) => w.id === id)?.frame === null, 'no frame in fullscreen');
+      display.update(id, { state: 'normal' });
+      assert.deepEqual([web().state, web().x, web().y, web().width, web().height], ['normal', 50, 60, 150, 100]);
+      c.events();
+      display.update(id, { state: 'minimized' });
+      assert.deepEqual([web().state, web().focused, display.windowList()[0].focused], ['minimized', false, true]);
+      await tick();
+      assert.deepEqual(names(c, keyboard), ['enter', 'modifiers']);
+      await until(() => layoutOf(p).find((w) => w.id === id)?.hidden === true, 'hidden on the page');
+      display.update(id, { focused: true });
+      assert.deepEqual([web().state, web().focused], ['normal', true]);
+      assert.throws(() => display.update(id, { state: 'sideways' as never }), { errno: 22 });
+      display.close(id);
+      assert.deepEqual(display.windowList().map((w) => [w.id, w.focused]), [[1, true]]);
+      assert.throws(() => display.close(id), { errno: 2 });
+    } finally {
+      p.close();
+      display.detach();
+    }
+  });
+
+  it("a press on a web window's frame moves, resizes, maximizes or raises it, and goes to no client under it", async () => {
+    const { display, c, pointer } = await setup();
+    const p = page(display);
+    try {
+      const id = await display.launch('notes.desktop');
+      display.update(id, { width: 150, height: 100 });
+      const web = () => display.windowList().find((w) => w.id === id)!;
+      /** The page's press on the frame at (x, y), part `part` (FromPage press, then its input), moves to `to`, and the release. */
+      const press = async (part: number, x: number, y: number, to: [number, number][], button: 'left' | 'right' = 'left') => {
+        p.fromPage({ type: 'press', window: id, part, x, y });
+        p.fromPage({ type: 'input', events: [{ type: 'pointer', x, y }, { type: 'button', button, pressed: true }] });
+        for (const [px, py] of to) p.fromPage({ type: 'input', events: [{ type: 'pointer', x: px, y: py }] });
+        p.fromPage({ type: 'input', events: [{ type: 'button', button, pressed: false }] });
+        await new Promise((r) => setTimeout(r, 20));
+      };
+      c.events();
+      // The title bar, over the client's window (0, 0, 200 × 200): dragged by (50, 30).
+      await press(16, 100, 50, [[120, 60], [150, 80]]);
+      assert.deepEqual([web().x, web().y, web().width], [87, 97, 150]);
+      // Twice in a row: maximized; twice again: back.
+      await press(16, 100, 80, []);
+      await press(16, 100, 80, []);
+      assert.equal(web().state, 'maximized');
+      await press(16, 100, 10, [[150, 150]]);
+      await press(16, 100, 10, []);
+      assert.deepEqual([web().state, web().x, web().y], ['normal', 87, 97]);
+      // The left border: 20 wider to the left, its right edge where it was.
+      await press(4, 84, 150, [[64, 150]]);
+      assert.deepEqual([web().x, web().width, web().x + web().width], [67, 170, 237]);
+      // Another button (part 0): raised over the client's window, nothing more.
+      display.update(1, { focused: true });
+      await press(0, 100, 90, [[150, 150]], 'right');
+      assert.deepEqual(display.windowList().map((w) => [w.id, w.focused]), [[1, false], [id, true]]);
+      assert.deepEqual([web().x, web().y], [67, 97]);
+      // (The pointer's coming and going over the frame is the page's to tell: webwin.ts says it left the clients' windows.)
+      const got = names(c, pointer);
+      assert.ok(!got.includes('button'), `the client under the frame heard of no press: ${got.join(' ')}`);
+    } finally {
+      p.close();
+      display.detach();
+    }
+  });
+
+  it("an agent's button held: the user's press on a web window's frame lets it go first, and drags the window", async () => {
+    const { display } = await setup();
+    const p = page(display);
+    try {
+      const id = await display.launch('notes.desktop');
+      display.update(id, { width: 150, height: 100 });
+      const web = () => display.windowList().find((w) => w.id === id)!;
+      await display.input([{ type: 'pointer', x: 300, y: 250 }, { type: 'button', button: 'left', pressed: true }], { source: 'agent' });
+      p.fromPage({ type: 'press', window: id, part: 16, x: 100, y: 50 });
+      p.fromPage({ type: 'input', events: [{ type: 'pointer', x: 100, y: 50 }, { type: 'button', button: 'left', pressed: true }] });
+      p.fromPage({ type: 'input', events: [{ type: 'pointer', x: 150, y: 80 }] });
+      p.fromPage({ type: 'input', events: [{ type: 'button', button: 'left', pressed: false }] });
+      await new Promise((r) => setTimeout(r, 20));
+      assert.deepEqual([web().x, web().y], [87, 97]);
+      assert.equal(display.operator().who, 'user');
+    } finally {
+      p.close();
+      display.detach();
+    }
+  });
+
+  it("a Link to a page of the box's opens once the embedder says where: refused with no embedder; its answer; other addresses not asked about", async () => {
+    const { host, display } = await setup();
+    host.entries.set('site.desktop', link('Site', 'https://example.com/a'));
+    host.entries.set('outside.desktop', link('Outside', 'http://192.168.1.2:8123/'));
+    host.entries.set('tls.desktop', link('TLS', 'https://localhost:8443/'));
+    host.entries.set('ftp.desktop', link('Files', 'ftp://localhost/'));
+    host.entries.set('user.desktop', link('User', 'http://u:p@localhost:8123/'));
+    host.entries.set('query.desktop', link('Query', 'http://app.localhost:3000/a/b?c=1#d'));
+    const p = page(display);
+    const asked: WebAsk[] = [];
+    try {
+      display.asker = null;
+      await assert.rejects(display.launch('notes.desktop'), (err: Error & { errno?: number }) => err.errno === 13 && /no embedder/.test(err.message));
+      let answer: (a: WebAsk) => unknown = (a) => ({ url: portalOf(a) });
+      display.asker = (a) => {
+        asked.push(a);
+        queueMicrotask(() => display.webAnswer(a.ask, answer(a)));
+      };
+      const id = await display.launch('query.desktop');
+      assert.deepEqual(asked, [{ ask: asked[0].ask, app: 'query.desktop', url: 'http://app.localhost:3000/a/b?c=1#d', port: 3000, path: '/a/b?c=1#d' }]);
+      const w = display.windowList().find((x) => x.id === id)!;
+      assert.deepEqual([w.title, w.app, w.kind, w.url, w.pid], ['Query', 'query.desktop', 'web', 'http://app.localhost:3000/a/b?c=1#d', 0]);
+      await until(() => layoutOf(p).some((x) => x.id === id && x.web?.url === 'http://127.0.0.1:8080/__portal__/b/3000/a/b?c=1#d'), "the Portal's address on the page");
+      answer = () => ({ error: 'EACCES: not this one', errno: 13 });
+      await assert.rejects(display.launch('notes.desktop'), (err: Error & { errno?: number }) => err.errno === 13 && /not this one/.test(err.message));
+      answer = () => ({ url: 'javascript:alert(1)' });
+      await assert.rejects(display.launch('notes.desktop'), { errno: 13 });
+      // Not asked about: not a page of the box's own server (EOPNOTSUPP), a user name, files to open (EINVAL).
+      const n = asked.length;
+      for (const other of ['site.desktop', 'outside.desktop', 'tls.desktop', 'ftp.desktop']) await assert.rejects(display.launch(other), { errno: 95 }, other);
+      await assert.rejects(display.launch('user.desktop'), { errno: 22 });
+      await assert.rejects(display.launch('notes.desktop', { files: ['/tmp/x'] }), { errno: 22 });
+      assert.equal(asked.length, n);
+    } finally {
+      p.close();
+      display.detach();
+    }
+  });
+
+  it('at most 16 web windows; detach() closes them all', async () => {
+    const { display } = await setup();
+    const p = page(display);
+    try {
+      for (let i = 0; i < 16; i++) await display.launch('notes.desktop');
+      await assert.rejects(display.launch('notes.desktop'), { errno: 11 });
+      await until(() => layoutOf(p).length === 17, 'the layout with them');
+      display.detach();
+      assert.deepEqual(display.windowList().map((w) => w.id), [1]);
+    } finally {
+      p.close();
+      display.detach();
+    }
+  });
+
+  it("a desktop's shell (ShellMetrics.left): new windows start right of its icons, of both kinds; without one as before", async () => {
+    const host = new AppsHost();
+    host.entries.set('notes.desktop', link('Notes'));
+    const display = new Display(host, { width: 400, height: 300 });
+    display.asker = (a) => queueMicrotask(() => display.webAnswer(a.ask, { url: portalOf(a) }));
+    display.start();
+    const p = attachPage(display, { width: 400, height: 300, scale: 1 }, true, { ...SHELL, left: 110 } as typeof SHELL);
+    try {
+      const c = await connect(host);
+      const ids = await c.setup();
+      await c.window(host, ids, 20, 20, solid(20, 20, [0, 0, 255, 255]));
+      await display.launch('notes.desktop');
+      // The first a column of icons (110) and its border on; the second 32 more, as ever.
+      assert.deepEqual(display.windowList().map((w) => [w.x, w.y]), [[115, 35], [147, 67]]);
+    } finally {
+      p.close();
+      display.detach();
+    }
+  });
+
+  it('input() over a web window has a result of its own', { skip: '注入的输入进网页窗口要靠页面里的脚本（应用包那一步）：现在注入的按下落到它下面的窗口，它有键盘时注入的键没人收（docs/desktop.md）' }, async () => {
+    const { display, c, pointer } = await setup();
+    const p = page(display);
+    try {
+      const id = await display.launch('notes.desktop');
+      display.update(id, { width: 150, height: 100 });
+      c.events();
+      // A press inside the web window (at 100, 100, over the client's window) is the web window's, not the client's.
+      await display.input([{ type: 'pointer', x: 100, y: 100 }, { type: 'button', pressed: true }, { type: 'button', pressed: false }]);
+      const got = names(c, pointer);
+      assert.ok(!got.includes('button') && !got.includes('enter'), `the client under the web window heard: ${got.join(' ')}`);
+      assert.equal(display.windowList().at(-1)!.kind, 'web', 'the web window stays on top');
+    } finally {
+      p.close();
+      display.detach();
+    }
   });
 });

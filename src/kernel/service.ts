@@ -20,7 +20,7 @@ import { mountVolume, openVolume, volumesOf, type Volume, type VolumeOptions, ty
 import { isVolumeStore, localVolumeError, portStore, type LocalVolume, type VolumeStore } from '../shared/volume-store.ts';
 import type { Audit, AuditBatch, AuditEvent, NoteSource } from './audit.ts';
 import { displayCall } from './display.ts';
-import type { Operator, WindowInfo } from '../display/index.ts';
+import type { Operator, WebAsk, WindowInfo } from '../display/index.ts';
 // --- sound (begin) ---
 import type { AudioInfo, AudioState } from './dsp.ts';
 // --- sound (end) ---
@@ -382,6 +382,8 @@ export type ServiceEvent =
   | { type: 'apps' }
   /** Who operates the display's seat changed, while the embedder watches it (box.display.onOperator). */
   | { type: 'operator'; operator: Operator }
+  /** Does a Link entry's page of the box's own server open in a web window, and where? The embedder answers ask `ask` (display call webAnswer). */
+  | ({ type: 'webAsk' } & WebAsk)
   // --- sound (begin) ---
   /** The box's sound changed state (box.audio, docs/audio.md). */
   | { type: 'audio'; state: AudioState }

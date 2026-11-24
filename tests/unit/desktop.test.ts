@@ -507,3 +507,45 @@ describe('the registry', () => {
     }
   });
 });
+
+describe('the registry: Link entries in web windows (docs/desktop.md 网页窗口)', () => {
+  const link = (name: string, url: string): string => entry({ Type: 'Link', Name: name, URL: url });
+
+  it("what launch() opens: a page of the box's own server (http: on its hosts), with its port and path; no other address", async () => {
+    const f = new Files();
+    f.put('/usr/share/applications/foot.desktop', entry({ Name: 'Foot', Exec: 'foot' }));
+    const pages: [string, number, string][] = [
+      ['http://localhost:8123/index.html?id=1#top', 8123, '/index.html?id=1#top'],
+      ['http://127.0.0.2/', 80, '/'],
+      ['http://app.localhost:3000/a/b', 3000, '/a/b'],
+      ['http://0.0.0.0:5000', 5000, '/'],
+      ['http://10.0.2.15:81/x', 81, '/x'],
+      ['http://[::1]:8080/', 8080, '/'],
+    ];
+    pages.forEach(([url], i) => f.put(`/usr/share/applications/p${i}.desktop`, link(`P${i}`, url)));
+    const other = ['https://localhost:8443/', 'http://example.com/', 'https://example.com/', 'http://192.168.1.2:8123/', 'http://localhost.example/', 'gopher://localhost/', 'file:///etc/passwd'];
+    other.forEach((url, i) => f.put(`/usr/share/applications/o${i}.desktop`, link(`O${i}`, url)));
+    const bad = ['http://u:p@localhost:8123/', `http://localhost:8123/${'a'.repeat(2048)}`, 'not an address'];
+    bad.forEach((url, i) => f.put(`/usr/share/applications/b${i}.desktop`, link(`B${i}`, url)));
+    const { apps } = registry(f);
+    for (const [i, [url, port, path]] of pages.entries()) assert.deepEqual(await apps.webLaunch(`p${i}.desktop`), { app: `p${i}.desktop`, name: `P${i}`, url, port, path });
+    for (const [i, url] of other.entries()) await assert.rejects(apps.webLaunch(`o${i}.desktop`), errno(95), url);
+    for (const [i, url] of bad.entries()) await assert.rejects(apps.webLaunch(`b${i}.desktop`), errno(22), url);
+    assert.equal(await apps.webLaunch('foot.desktop'), null);
+    assert.equal(await apps.webLaunch('none.desktop'), null);
+    await assert.rejects(apps.webLaunch('p0.desktop', { uris: ['http://localhost:8123/'] }), errno(22));
+    await assert.rejects(apps.launch('p0.desktop'), errno(95));
+    // Listed all the same (the desktop's launcher too): launch() says which open.
+    assert.equal((await apps.list()).filter((a) => a.type === 'Link').length, pages.length + other.length + bad.length);
+  });
+
+  it('SingleMainWindow=true: an entry that should have one window (the desktop raises it)', async () => {
+    const f = new Files();
+    f.put('/usr/share/applications/one.desktop', entry({ Name: 'One', Exec: 'x', SingleMainWindow: 'true' }));
+    f.put('/usr/share/applications/many.desktop', entry({ Name: 'Many', Exec: 'x', SingleMainWindow: 'false' }));
+    f.put('/usr/share/applications/page.desktop', entry({ Type: 'Link', Name: 'Page', URL: 'http://localhost:8123/', SingleMainWindow: 'true' }));
+    f.put('/usr/share/applications/other.desktop', link('Other', 'http://localhost:8124/'));
+    const { apps } = registry(f);
+    assert.deepEqual((await apps.list()).map((a) => [a.id, a.singleMainWindow]).sort(), [['many.desktop', undefined], ['one.desktop', true], ['other.desktop', undefined], ['page.desktop', true]]);
+  });
+});

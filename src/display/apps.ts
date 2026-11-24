@@ -19,8 +19,8 @@ export interface AppInfo {
    */
   id: string;
   /**
-   * What it is: a program in the box ('Application'), or a link to a URL ('Link', which launch() does not open yet:
-   * web windows come later). Kinds of applications that are not the box's (an embedder's web page) may come later.
+   * What it is: a program in the box ('Application'), or a link to a URL ('Link'): launch() opens a page of the box's
+   * own server in a web window (docs/desktop.md 网页窗口), and no other address.
    */
   type: 'Application' | 'Link';
   /** Its name (Name), in the language asked for where the entry has one (Name[zh_CN]), else as it is. */
@@ -46,6 +46,11 @@ export interface AppInfo {
   noDisplay?: true;
   /** A launcher on the desktop: a `.desktop` file in ~/Desktop. */
   desktop?: true;
+  /**
+   * It should have one window (SingleMainWindow=true): the desktop raises the window it has instead of starting
+   * another. launch() starts another all the same.
+   */
+  singleMainWindow?: true;
   /** Where its desktop entry is in the box. */
   file: string;
 }
@@ -118,6 +123,36 @@ const ENV = { PATH: PATH.join(':'), HOME, USER: 'root', LANG: 'C.UTF-8' };
 /** This desktop's name, as OnlyShowIn and NotShowIn would list it (XDG_CURRENT_DESKTOP). */
 const DESKTOP_NAME = 'h5box';
 const EOPNOTSUPP = 95;
+
+/** The characters of a Link's address that opens in a web window, at most. */
+export const MAX_ADDRESS = 2048;
+
+/**
+ * A host that is the box itself, as the box's network has them (kernel/net/addr.ts isLocalAddress, dns.ts): localhost
+ * and its names, 127.0.0.0/8, 0.0.0.0, the box's address, [::1], [::].
+ */
+const BOX_HOST = /^(localhost|.+\.localhost|127\.\d+\.\d+\.\d+|0\.0\.0\.0|10\.0\.2\.15|\[::1?\])$/;
+
+/**
+ * The page of the box's own server that a Link's address is (docs/desktop.md 网页窗口): http: on one of the box's hosts,
+ * its port and path (with the query and fragment). An address that is none, one with a user name or password, or of
+ * more than MAX_ADDRESS characters is EINVAL; another scheme (https: too: the Portal speaks HTTP to the box's servers)
+ * or host is EOPNOTSUPP: web windows show the box's own pages only.
+ */
+export function boxPage(url: string): { port: number; path: string } {
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    throw failure(EINVAL, `not an address: ${String(url).slice(0, 80)}`);
+  }
+  if (url.length > MAX_ADDRESS) throw failure(EINVAL, `an address of more than ${MAX_ADDRESS} characters: ${url.slice(0, 80)}…`);
+  if (u.username || u.password) throw failure(EINVAL, `${u.protocol}//…@${u.host}: an address with a user name or password`);
+  if (u.protocol !== 'http:' || !BOX_HOST.test(u.hostname)) {
+    throw failure(EOPNOTSUPP, `${url.slice(0, 80)}: web windows show pages of the box's own servers only (http://localhost:<port>/…)`);
+  }
+  return { port: Number(u.port || 80), path: u.pathname + u.search + u.hash };
+}
 
 /** Desktop entries read in all (the applications directories and the desktop), and the bytes of one. */
 export const MAX_ENTRIES = 512;
@@ -251,6 +286,19 @@ export class Apps {
     return [...(await this.current()).entries.values()].map((e) => this.info(e, tries));
   }
 
+  /**
+   * What launch(id) opens in a web window: a Link entry's page of the box's own server (boxPage(), which refuses other
+   * addresses), the application its window is of and its name; null for an Application (or none: launch() says so).
+   * EINVAL for files or uris (a web window takes none).
+   */
+  async webLaunch(id: string, options: LaunchOptions = {}): Promise<{ app: string; name: string; url: string; port: number; path: string } | null> {
+    const e = typeof id === 'string' && id ? (await this.current()).entries.get(id) : undefined;
+    if (e?.type !== 'Link') return null;
+    if (options?.files?.length || options?.uris?.length) throw failure(EINVAL, `launch: ${id} opens in a web window, which takes no files or uris`);
+    const url = unescape(e.keys.get('URL')!);
+    return { app: e.app, name: unescape(e.keys.get('Name')!).slice(0, MAX_TEXT), url, ...boxPage(url) };
+  }
+
   private info(e: Entry, tries: string[]): AppInfo {
     const k = e.keys;
     const text = (key: string): string | undefined => localized(k, key, tries)?.slice(0, MAX_TEXT) || undefined;
@@ -275,6 +323,7 @@ export class Apps {
       ...opt('startupWMClass', raw('StartupWMClass')),
       ...opt('noDisplay', hidden ? true : undefined),
       ...opt('desktop', e.desktop ? true : undefined),
+      ...opt('singleMainWindow', truth(k.get('SingleMainWindow')) ? true : undefined),
       file: e.file,
     };
   }
@@ -435,7 +484,7 @@ export class Apps {
     const e = (await this.current()).entries.get(id);
     if (!e) throw failure(ENOENT, `no application ${id}`);
     const k = e.keys;
-    if (e.type === 'Link') throw failure(EOPNOTSUPP, `${id} is a link (${unescape(k.get('URL')!)}): links open in web windows, which are not there yet`);
+    if (e.type === 'Link') throw failure(EOPNOTSUPP, `${id} is a link (${unescape(k.get('URL')!)}): it opens in a web window, not as a process`);
     const name = unescape(k.get('Name')!);
     let argv = expandExec(e.argv, { files, uris, icon: k.has('Icon') ? unescape(k.get('Icon')!) : undefined, name, file: e.file });
     let path = this.which(argv[0]);
