@@ -189,12 +189,11 @@ export interface CallMessage {
  */
 export const FRAME_CALLS = ['httpOpen', 'httpHead', 'streamRead', 'streamWrite', 'streamShutdown', 'streamClose', 'connectPort', 'open', 'read', 'close', 'display'] as const satisfies readonly (keyof KernelService)[];
 export type FrameCall = (typeof FRAME_CALLS)[number];
-/** Of display(): the screen's operations. */
-export const SCREEN_OPS = ['attach', 'detach', 'update', 'close', 'apps', 'icon', 'launch'] as const;
-export type ScreenOp = (typeof SCREEN_OPS)[number];
 /** Of display(): the screen's operations and an application package's files. */
-export const FRAME_DISPLAY_OPS = [...SCREEN_OPS, 'appFile'] as const;
+export const FRAME_DISPLAY_OPS = ['attach', 'detach', 'update', 'close', 'apps', 'icon', 'launch', 'appFile'] as const;
 export type FrameDisplayOp = (typeof FRAME_DISPLAY_OPS)[number];
+/** The screen's (display/page.ts). */
+export type ScreenOp = Exclude<FrameDisplayOp, 'appFile'>;
 type FrameSignature<M extends FrameCall> = M extends 'display' ? (op: FrameDisplayOp, ...args: unknown[]) => Promise<unknown> : KernelService[M];
 /** The kernel as the frame's side calls it: FRAME_CALLS, each with its own arguments and result. */
 export interface FrameKernel {
