@@ -64,10 +64,10 @@ h5box-apps-@VERSION@-source/
 | `vim.wasm` | vim、ncurses-for-vim、wali-musl | —（WALI 编的，见 `upstream/wali/`） |
 | `wl-client.wasm` | wayland、wayland-protocols、wali-musl | `h5box/toolchain-9abb912.tar.gz` |
 | `sdl3-demo.wasm` | sdl3、wayland、libxkbcommon、wali-musl | `h5box/toolchain-cf2ee03.tar.gz` |
-| `foot.wasm` | foot、fcft、tllist、pixman、freetype（2.15.0）、fontconfig、expat、wayland、wayland-protocols、libxkbcommon、wali-musl | `h5box/toolchain-b08a31b.tar.gz` |
+| `foot.wasm` | foot、fcft、tllist、pixman、freetype（2.15.0）、fontconfig、expat、wayland、wayland-protocols、libxkbcommon、wali-musl | `h5box/toolchain-e254ce4.tar.gz` |
 | `foot-data.tar.gz` | matplotlib（DejaVu 字体）、foot（terminfo）、fontconfig（fc-cache） | `h5box/toolchain-944b7f3.tar.gz` |
 | `fonts-noto-sans-sc.tar.gz` | noto-sans-sc、fontconfig（fc-cache） | `h5box/toolchain-ca63746.tar.gz` |
-| `lvgl-demo.wasm` | lvgl、wayland、wayland-protocols、libxkbcommon、wali-musl | `h5box/toolchain-78f42a4.tar.gz` |
+| `lvgl-demo.wasm` | lvgl、wayland、wayland-protocols、libxkbcommon、wali-musl | `h5box/toolchain-524beb6.tar.gz` |
 | `gles2-demo.wasm`、`es2gears.wasm`、`sdl3-gl-demo.wasm`、`raylib-demo.wasm`、`imgui-demo.wasm`、`imgui-wgpu-demo.wasm`、`wgpu-triangle.wasm`、`wgpu-compute.wasm` | khronos、mesa-demos、sdl3、raylib、imgui、webgpu-headers、wayland、wayland-protocols、libxkbcommon、llvm、wali-musl（各自用到哪些见 THIRD-PARTY.md） | `h5box/toolchain-1f2a3dd.tar.gz` |
 | `gles3-check.wasm` | khronos、wayland、wayland-protocols、wali-musl | `h5box/toolchain-66c0061.tar.gz` |
 | `wgpu-windows.wasm` | webgpu-headers、wayland、wayland-protocols、wali-musl | `h5box/toolchain-b2ce038.tar.gz` |

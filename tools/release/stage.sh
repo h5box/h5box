@@ -158,8 +158,17 @@ rustlocks "$H" sources.tsv "$SRC/upstream" | while IFS="$tab" read -r r lockfile
     [ -e "$SRC/rust/crates/$n-$v.crate" ] || ln "$IN/dl/$n-$v.crate" "$SRC/rust/crates/"
     lic=$(sed -n "s/^$n v$v\( (proc-macro)\)\{0,1\}  //p" "$SRC/rust/$r.crates.txt")
     files=$(cratelic "$SRC/rust/crates/$n-$v.crate" | tr '\n' ' ' | sed 's/ $//')
+    # A crate without licence files: those its crate-licence lines name (dl/<name>-<version>/<file>, with that sha256).
+    named=$(rows crate-licence | awk -F '\t' -v n="$n" -v v="$v" '$1 == n && $2 == v { printf "%s%s", sep, $3; sep = " " }')
+    [ -n "$files" ] || files=$named
     [ -n "$files" ] || { echo "$n-$v.crate has no licence file" >&2; exit 1; }
-    if [ ! -e "$BIN/LICENSES/rust-crates/$n-$v" ]; then
+    if [ ! -e "$BIN/LICENSES/rust-crates/$n-$v" ] && [ "$files" = "$named" ]; then
+      mkdir "$BIN/LICENSES/rust-crates/$n-$v"
+      rows crate-licence | awk -F '\t' -v n="$n" -v v="$v" '$1 == n && $2 == v { print $3 "\t" $5 }' | while IFS="$tab" read -r x h; do
+        [ "$(sha256sum < "$IN/dl/$n-$v/$x" | cut -c1-64)" = "$h" ] || { echo "dl/$n-$v/$x is not $h" >&2; exit 1; }
+        cp "$IN/dl/$n-$v/$x" "$BIN/LICENSES/rust-crates/$n-$v/$x"
+      done
+    elif [ ! -e "$BIN/LICENSES/rust-crates/$n-$v" ]; then
       # shellcheck disable=SC2046 # one member per licence file
       tar -xzf "$SRC/rust/crates/$n-$v.crate" -C "$BIN/LICENSES/rust-crates" $(for x in $files; do echo "$n-$v/$x"; done)
     fi

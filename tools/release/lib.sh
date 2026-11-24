@@ -150,14 +150,9 @@ crates() {
   awk '{ print $1, substr($2, 2) }' "$1"
 }
 
-# cratelic <.crate>: the licence files at the top of a crate, by name (as 0.1.0 chose them); a crate that has none
-# (profiling 1.0.18) gives its Cargo.toml, where its licence and authors are written.
+# cratelic <.crate>: the licence files at the top of a crate, by name (as 0.1.0 chose them); nothing for a crate that
+# has none (components.tsv's crate-licence lines name where the licence files of such a crate come from).
 cratelic() {
   b=$(basename "$1" .crate)
-  tar -tzf "$1" | sed -n "s|^$b/\([^/]*\)\$|\1|p" > "$TMPD/crate-top"
-  if grep -q -i -E '^(licen[cs]e|copying|copyright|unlicense|notice)' "$TMPD/crate-top"; then
-    grep -i -E '^(licen[cs]e|copying|copyright|unlicense|notice)' "$TMPD/crate-top" | LC_ALL=C sort
-  else
-    grep -x Cargo.toml "$TMPD/crate-top"
-  fi
+  tar -tzf "$1" | sed -n "s|^$b/\([^/]*\)\$|\1|p" | grep -i -E '^(licen[cs]e|copying|copyright|unlicense|notice)' | LC_ALL=C sort
 }

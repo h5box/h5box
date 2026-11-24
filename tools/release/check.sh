@@ -139,6 +139,13 @@ rustlocks "$S/h5box" "$TMPD/sources.tsv" "$S/upstream" | while IFS="$tab" read -
   done < "$TMPD/crates"
   echo "$r: $n crates from crates.io, of $(wc -l < "$TMPD/crates") in rust/$r.crates.txt"
 done
+# A crate without licence files has those its crate-licence lines name, with their sha256, and its row lists them.
+rows crate-licence | while IFS="$tab" read -r c v x u h; do
+  [ "$(sha256sum < "$B/LICENSES/rust-crates/$c-$v/$x" 2>/dev/null | cut -c1-64)" = "$h" ] ||
+    fail "LICENSES/rust-crates/$c-$v/$x is not there or not $h ($u)"
+  awk -F '\t' -v c="$c" -v v="$v" -v x="$x" '$1 == c && $2 == v && index(" " $5 " ", " " x " ")' "$B/LICENSES/rust-crates/crates.tsv" | grep -q . ||
+    fail "LICENSES/rust-crates/crates.tsv does not list $x for $c $v"
+done
 
 # Each source that a row of THIRD-PARTY.md's 组件 gives with its sha256 is in the source attachment with it.
 section 组件 | grep -o '`upstream/[^`]*`<br>`[0-9a-f]\{64\}`' | tr -d '`' | sed 's|<br>| |' | while read -r p h; do
