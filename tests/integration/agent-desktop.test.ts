@@ -222,17 +222,19 @@ describe('agent: the desktop tools', { skip: !ready && 'needs python3 and python
     assert.equal(events.filter((e) => e.type === 'tool-end').length >= calls.length, true);
   });
 
+  /** The toolkit served to a remote one over a connection in memory; `tools`: the groups the page allows (the defaults if none). */
+  const serveWith = async (tools?: string[]) => {
+    const hub = new ToolkitHub({ authenticate: () => 'run', toolkit: { desktop: true } });
+    const page = serveToolkit(kit, () => {
+      const [a, b] = memoryTransports();
+      void hub.accept(b).catch(() => {});
+      return a;
+    }, tools ? { allow: { tools: tools as never } } : {});
+    await page.ready;
+    return { hub, page, remote: await hub.toolkit('run') };
+  };
+
   it('gives the same across a connection, once the page allows the desktop', async () => {
-    const serveWith = async (tools?: string[]) => {
-      const hub = new ToolkitHub({ authenticate: () => 'run', toolkit: { desktop: true } });
-      const page = serveToolkit(kit, () => {
-        const [a, b] = memoryTransports();
-        void hub.accept(b).catch(() => {});
-        return a;
-      }, tools ? { allow: { tools: tools as never } } : {});
-      await page.ready;
-      return { hub, page, remote: await hub.toolkit('run') };
-    };
     const plain = await serveWith();
     assert.equal(plain.remote.offersDesktop, false, 'not allowed by default');
     assert.ok(!plain.remote.tools.includes('display'));
@@ -267,6 +269,34 @@ describe('agent: the desktop tools', { skip: !ready && 'needs python3 and python
     } finally {
       await page.close();
       hub.close();
+    }
+  });
+
+  it("a remote job with source 'agent' is told to the display on the page's side, only where the page allows the desktop", async () => {
+    const told: [number, unknown][] = [];
+    const started = box.display.started.bind(box.display);
+    box.display.started = (pid, options) => {
+      told.push([pid, options]);
+      return started(pid, options);
+    };
+    const allowed = await serveWith(['shell', 'jobs', 'read', 'display']);
+    const plain = await serveWith();
+    try {
+      const job = await allowed.remote.jobs.start('true', { source: 'agent' });
+      assert.deepEqual(told, [[job.pid, { source: 'agent' }]], 'allowed: told as its process starts');
+      await allowed.remote.jobs.start('true');
+      assert.equal(told.length, 1, 'no source: not told');
+      await plain.remote.jobs.start('true', { source: 'agent' });
+      assert.equal(told.length, 1, 'the desktop not allowed: not told');
+      await assert.rejects(allowed.remote.jobs.start('true', { source: 'robot' as never }), /source must be 'agent'/);
+      await assert.rejects(plain.remote.jobs.start('true', { source: 'robot' as never }), /source must be 'agent'/);
+      assert.equal(told.length, 1);
+    } finally {
+      box.display.started = started;
+      for (const s of [allowed, plain]) {
+        await s.page.close();
+        s.hub.close();
+      }
     }
   });
 });
