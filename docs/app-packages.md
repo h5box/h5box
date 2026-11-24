@@ -1,28 +1,31 @@
-# 应用包：设计稿（待审）
+# 应用包：设计稿
 
-> 状态：设计稿与原型（2026-11-24），**没有实现**，审过再做。原型在 [prototypes/app-packages/](../prototypes/app-packages/README.md)：不起盒，
+> 状态：设计稿与原型（2026-11-24），**没有实现**。权限的模型用户已定（见下一段），怎么给内容还等一问的回答（“要用户定的”）。原型在 [prototypes/app-packages/](../prototypes/app-packages/README.md)：不起盒，
 > 包的文件由宿主页放在内存里当作从盒里读出的，其余（SW、iframe、策略、头）照 h5box 的部署。表里只有它量到的数（浏览器、模式、轮数都写着），
 > 推出来的标“推断”。网页窗口这一层（已做）见 [desktop.md](desktop.md)“网页窗口”。
 
+**权限的模型（用户 2026-11-24 定）**：应用包的权限就等于盒里任何一个程序的权限，信任边界是盒子而不是包。所以清单不声明能力，装与用都没有
+逐包的同意，包与包之间不设墙；要守的只有盒子这一道：页面拿到的不比盒里的程序多。
+
 ## 这是什么，能做什么，怎么用
 
-**应用包**是用网页做的程序：一个 zip（扩展名 `.h5app`），里面一个清单 `manifest.json`（名字、图标、入口页、要用的能力）加网页代码。装进盒的
+**应用包**是用网页做的程序：一个 zip（扩展名 `.h5app`），里面一个清单 `manifest.json`（名字、图标、入口页）加网页代码。装进盒的
 文件系统后它是一个登记的程序：桌面上有图标、启动器里有它，双击或 `launch()` 开在网页窗口里，与 Wayland 的窗口一起叠放、进任务栏。内容由 h5box
 从盒里的文件直接给，不要盒里起 HTTP 服务。页面里有 h5box 的**标准脚本**，经它：
 
 - **agent 看得见、操作得了**：截图里有窗口的内容（页面自己把 DOM 画成图交给屏幕），agent 的点击、打字由标准脚本在页面里合成；
 - **用户在窗口里的操作算用户的**（仲裁的安静期照常，agent 让着）；
-- 标题随页面；清单里声明了的能力（读写盒里的某个目录、跑命令）经屏幕调盒，没声明的调不了。
+- 标题随页面；读写盒里的文件、跑命令经屏幕调盒：每个包都有，权限同盒里的程序，不声明也不问。
 
-每个包的页面关在**它自己的不透明源**里：碰不到嵌入页、frame 的文档、这个源的存储与 Service Worker，也碰不到别的包（见“安全”）。
+推荐的做法下每个窗口的页面在一个**不透明源**里：碰不到嵌入页、frame 的文档、这个源的存储与 Service Worker（见“安全”）。这是为了页面
+不比盒里的程序多拿，不是为了把包与包隔开；用不用它，见“要用户定的”。
 
 ```json
 {
   "id": "org.example.notes",
   "name": "Notes", "name@zh-CN": "笔记",
   "icon": "icon.svg",
-  "entry": "index.html",
-  "capabilities": ["files:~/Notes", "run"]
+  "entry": "index.html"
 }
 ```
 
@@ -34,6 +37,8 @@
 | 不用 frame 时 | 默认只有嵌入方能装：盒里放进目录的包不登记，除非嵌入方的 `web.packages` 说可以（同 `web.links` 的理由，见“安全”） | 同上 |
 
 ## 推荐的做法
+
+（“要用户定的”那一问答“不算”时的做法；答“算”时是“方案对比”的 (a)：不拼文档，没有 `load()`/`file()`。）
 
 **入口页由 Portal 的 SW 给，作为一个整文档，带 `Content-Security-Policy: sandbox allow-scripts` 和 h5box 自己的一条策略；别的文件不经 SW，
 由标准脚本经消息向屏幕要，在页面自己的源里变成 `blob:` 地址。** 装的时候 h5box 把包的入口页与它直接引用的样式、脚本、图片拼成一个文档
@@ -167,7 +172,7 @@ frame 策略原样）、`frame-relaxed`（它加 `'unsafe-inline'`、`frame-src 
 
 ## 安全
 
-包里的页面是盒里来的、不可信的内容（同盒里的程序）。推荐做法下它在一个**不透明源**里（`self.origin` 是 `"null"`），每个窗口一个；下面按模式写
+包里的页面是盒里来的、不可信的内容，权限按盒里的程序算（用户定的）：要看的是它够得着的有没有比盒里的程序多。推荐做法下它在一个**不透明源**里（`self.origin` 是 `"null"`），每个窗口一个；下面按模式写
 它够得着什么。“实测”指原型量到的（三种浏览器的分别见“实测”的表），“推断”按规范与沙箱标志推的。
 
 | 够不够得着 | 页面模式（屏幕在嵌入页） | frame 模式（屏幕在盒的 frame） |
@@ -175,17 +180,19 @@ frame 策略原样）、`frame-relaxed`（它加 `'unsafe-inline'`、`frame-src 
 | 嵌入页、frame 的文档（`parent.document`、`top`） | 够不着（实测 `SecurityError`） | 够不着（实测） |
 | 这个源的 IndexedDB、Cache、`localStorage`、cookie | 没有（实测 `SecurityError`：不透明源没有存储） | 同左（实测） |
 | Service Worker（注册、注销、`controller`） | 够不着（实测：`navigator.serviceWorker` 本身就抛 `SecurityError`，三家） | 同左 |
-| 别的包、同一个包的另一个窗口 | 够不着（每个不透明源都不同；推断） | 同左 |
+| 别的包、同一个包的另一个窗口 | 够不着（每个不透明源都不同；推断）。附带的，不是目标：包之间不设墙，经盒里的文件本来就互相够得着 | 同左 |
 | 出网（`fetch`、XHR、WebSocket、图片） | 只按页面自己的策略：h5box 的策略 `connect-src 'none'`、图与字体只许 `data:`、`blob:` 时，对嵌入页与 frame 的源的 `fetch` 都被拦（实测）；不给这条策略时它是普通网页，CORS 放行的地方都去得了（实测 `fetch` 嵌入页的源 200） | 同左（策略来自响应，不继承 frame 的；实测） |
 | 导航顶层、弹窗、下载、表单提交 | 没有（沙箱只给 `allow-scripts`：顶层导航、`window.open`、表单都不许；实测 `window.open` 回 `null`、Chromium 记“sandboxed frame … allow-popups”）；下载与表单是推断 | 同左 |
 | 把自己导航走 | 能（沙箱不管 iframe 自己的导航）：导航到别的地址就不是包的页面了；屏幕看 iframe 的 `load` 与标准脚本的 hello 认出来，关窗或回到入口页（推断，没量） | 同左 |
 | frame 的 `allow` 给的能力（全屏、写剪贴板、常亮、自动出声） | — | 推断，没量：Permissions Policy 下跨源（不透明源）的子 frame 不继承，要 iframe 的 `allow` 委派（原型的 frame 本来就没被委派这些，同源的 (a) 也被拦，量不出“继承不继承”）。要给哪样，照清单加 |
-| 盒（读写文件、跑命令） | 只经标准接口、按清单声明的能力，屏幕每次核对 | 同左 |
+| 盒（读写文件、跑命令） | 只经标准接口：整个盒的文件与命令，同盒里的程序（内核照常管：只读的与要授予才能写的挂载、上限、审计；经它起的命令不带嵌入方的授予） | 同左 |
 | 用户的键盘 | 它的窗口有键盘时才有；页面自己 `focus()` 抢键盘（实测三家都抢得到）由屏幕挡住或拿回（为网页窗口做的那三条，见 desktop.md“网页窗口”）：载入时的挡得住；载入之后的，Firefox 里不告诉屏幕、屏幕又够不着不透明源的窗口，拿不回（推断，见“实测”3） | 同左 |
 
 - **和现在的网页窗口比**：网页窗口（`Link`，Portal 给、与屏幕的文档同源）写得到 frame 源的存储、能注销 Portal 的 SW、在 Firefox 与 WebKit 里碰得到
-  frame 的文档；应用包这些都没有。所以“用 frame 时默认装”对应用包没有这一层顾虑。
-- **不用 frame 时**：页面已经够不着嵌入页了，但清单里的能力（`files:`、`run`）就是嵌入方这个盒的权限，所以“默认只有嵌入方能装”照旧（用户定的）。
+  frame 的文档；应用包这些都没有。所以“用 frame 时默认装”对应用包没有这一层顾虑。这几样都在内核之外：碰得到 frame 的文档就拿得到内核的
+  连接与给嵌入方的控制端口（desktop.md“网页窗口”的“安全”，实测可读），那是嵌入方用这个盒的一层，比盒里的程序多（例如给命令授予写权限、
+  不经上限与审计：这半句按接口推的，没逐项验）。
+- **不用 frame 时**：“默认只有嵌入方能装”照旧（用户定的）：没有 frame 这道墙，什么能上嵌入页里的屏幕由嵌入方说。
 - **标准脚本与页面在同一个源里**：页面能改它、冒充它说的话（标题、截图、用户的输入）。屏幕把这些都当页面说的：截图当不可信的图（同
   `capturePortal()`）、“用户在操作”只延长 agent 的等待（一直冒充就让 agent 一直等：拒绝服务，盒里的程序本来就能让桌面没法用）、标题只当文本放。
 - **消息**：屏幕只认那个 iframe 的 `contentWindow` 发来的，回给它时目标写 `'*'`（不透明源没有能写的源）：别的窗口拿到这个 iframe 的引用也只能
@@ -199,25 +206,25 @@ frame 策略原样）、`frame-relaxed`（它加 `'unsafe-inline'`、`frame-src 
 用的是窗口消息，没量端口）。
 
 ```ts
-// 页面一侧：window.h5box（标准脚本放的，只有清单声明的能力才有对应的方法）
+// 页面一侧：window.h5box（标准脚本放的，每个包都一样）
 interface H5BoxPage {
   readonly app: { id: string; name: string };
   load(path: string): Promise<void>;                    // 包里的脚本：要字节，在本源建 blob: 再跑（原型的 std.load）
   file(path: string): Promise<Blob>;                    // 包里的文件（数据、图片、Worker 的脚本：new Worker(URL.createObjectURL(blob))）
-  // 能力（manifest.capabilities 声明了才有；每次调用屏幕再核一次清单）：
-  files?: { read(path: string): Promise<Uint8Array>; write(path: string, data: Uint8Array | string): Promise<void>; list(dir: string): Promise<string[]> };
-  run?(command: string, options?: { cwd?: string }): Promise<{ code: number; stdout: string; stderr: string }>;
+  // 盒：每个包都有，权限同盒里的程序（整个盒的文件；命令不带嵌入方的授予，照常记审计、算上限）
+  files: { read(path: string): Promise<Uint8Array>; write(path: string, data: Uint8Array | string): Promise<void>; list(dir: string): Promise<string[]> };
+  run(command: string, options?: { cwd?: string }): Promise<{ code: number; stdout: string; stderr: string }>;
 }
 // 屏幕一侧（h5box 内部，不公开）：页面说的 hello、标题、用户的输入（trusted 的按下、键、滚轮）、截图的结果；屏幕说的 config、文件、合成输入、截图请求
 ```
 
-能力的写法：`"files:<目录>"`（只这个目录下，路径按盒里的解析、不跟出目录的符号链接，同 agent 文件工具的 `allow.read`/`write` 的判断），`"run"`
-（跑命令，等于给了盒里的 root，清单里写了，装的时候要嵌入方或用户点头）。没有“联网”这一项：页面的网络由 h5box 给页面的策略管（`connect-src
-'none'`），要联网经盒（`run` 一条 `curl`，或以后加一项经盒的出站网络）。
+`files` 是整个盒的文件（路径按盒里的解析，权限是盒里跑程序的那个用户的），`run` 跑命令：都同盒里的程序，不声明、不问（用户定的），所以清单里
+没有能力一项。页面的网络由 h5box 给页面的策略管（`connect-src 'none'`），要联网经盒（`run` 一条 `curl`，或以后加一项经盒的出站网络）：盒里的
+程序的网络本来就是盒的那一套。
 
 **嵌入方**：`box.display.install(blob | Uint8Array, { replace? }): Promise<AppInfo>`（拆包、校验、放进 `~/.local/share/h5box/apps/<id>/`，回登记出的程序）；
 `attach(el, { web: { packages?: (info) => boolean } })`：不用 frame 时盒里自己放进目录的包要不要认（默认不认），用 frame 时默认认、给了函数由它定。
-`AppInfo.type` 多一种 `'Package'`，带 `capabilities: string[]`、`entry: string`。
+`AppInfo.type` 多一种 `'Package'`，带 `entry: string`。
 
 **agent**：桌面工具不变：`launch` 起它（`desktop_look` 的 `apps` 列 `Package`），截图里有它的内容，`desktop_input` 的点击落在它的窗口上时由屏幕转给
 标准脚本合成（坐标换成页面的 CSS 像素）。合成不了的（见“实测”的合成输入一表）照实回答模型。
@@ -229,7 +236,7 @@ interface H5BoxPage {
 - **放在哪**：系统的 `/usr/share/h5box/apps/<id>/`（打进镜像，`mkrootfs` 的 `--extra`），用户的 `~/.local/share/h5box/apps/<id>/`（家目录挂卷时
   随卷走，同 `~/.local/share/applications`）。一个包一个目录（解开的），目录名是清单的 `id`。`.h5app` 文件放进 `~/.local/share/h5box/apps/` 时由
   h5box 解开成目录（解开之后删掉 zip）。
-- **清单**：JSON，必填 `id`（反向域名，`[a-z0-9.-]`，至多 128 字符）、`name`、`entry`；可选 `name@<lang>`、`icon`（包里的 PNG 或 SVG）、`capabilities`、
+- **清单**：JSON，必填 `id`（反向域名，`[a-z0-9.-]`，至多 128 字符）、`name`、`entry`；可选 `name@<lang>`、`icon`（包里的 PNG 或 SVG）、
   `version`、`comment`。不认的键忽略并记日志（同 `.desktop` 的“不认的键”）。至多 16 KiB。
 - **怎样变成 `AppInfo`**：`apps.ts` 的登记在读 `applications` 目录之外再读这两个目录（每个子目录一个 `manifest.json`），`type: 'Package'`、`id` 是清单的
   `id`、`file` 是清单的路径；同 ID 先后照 XDG 的次序（用户的盖住系统的）。图标走已有的 `icon()`（绝对路径那一支）。
@@ -246,7 +253,8 @@ interface H5BoxPage {
 
 ## 分步
 
-每一步能单独合入：
+每一步能单独合入。第 1 步里“怎么给内容”的那一半（拼文档、带 `sandbox` 的路由）等“要用户定的”的回答；登记、清单、拆包与 `install()`
+两种答法都一样，可以先做：
 
 1. **登记与打开**：`Package` 类型（读两个 apps 目录的清单、看变化、图标），装时把入口页拼成一个文档（内联它直接引用的样式、脚本、图片），
    Portal 的 SW 加一条给它的路由（`sandbox allow-scripts` 加 h5box 的策略，COEP、CORP 同 Portal），在网页窗口里开。标准脚本只做最小的：
@@ -255,25 +263,31 @@ interface H5BoxPage {
 2. **agent 看得见**：标准脚本的截图（SnapDOM，按需向屏幕要，不随每个页面载入），屏幕把网页窗口的那块画进 `screenshot()`/`capture()`。
 3. **agent 操作得了、用户的输入算数**：注入的输入落在包的窗口上时转给标准脚本合成；页面里 trusted 的输入报给仲裁。
 4. **装**：`.h5app` 的拆包与校验、`box.display.install()`、拖入、agent 放进目录；不用 frame 时的 `web.packages`。
-5. **能力**：`files:`、`run` 的接口与清单的核对，装时的同意。
+5. **盒的接口**：`files`、`run`（每个包都有，同盒里的程序；没有清单的核对，也没有装时的同意）。
 6. **内置程序**（文件管理、文本编辑、看图）做成应用包（desktop.md 的第 3 步）。
 
 ## 要用户定的
 
-1. **推荐方案定不定**（SW 给整文档、`sandbox` 加 h5box 的策略、别的文件经标准脚本要）。定了，写应用包的人要接受这几条：包里的文件不能用相对地址
-   直接取（入口页直接引用的装时拼进去，动态的经标准脚本要；模块之间的静态 `import` 与样式里的地址取不取得到还没量，见“推荐的做法”的代价）；
-   没有这个源的存储（要存东西经标准接口存到盒里）；页面不直接联网（`connect-src 'none'`，要联网经盒，清单里以后可以加一项）。推荐：定。
-   另一种（宿主拼 `srcdoc`、不靠 SW）在页面模式能用，在 frame 模式要放宽 frame 的策略（内联脚本、`frame-src blob:`），推荐不走。
-2. **谁点头**：`run` 能力等于盒里的 root，`files:` 是盒里一个目录的读写。带能力的包要有人同意才生效——这与 desktop.md“要用户定的”里“同意放在装的
-   时候还是开的时候”是同一个问题，一起定。推荐：装的时候问，由嵌入方给的回调答（同 `web.links`）；frame 模式下用户拖入、agent 放进目录的包没人答时，
-   带 `run` 的不装（不带能力的照装）。
-3. **网页窗口（`Link`）在 frame 模式默认开不开**：仍是 desktop.md“要用户定的”第二条那一个问题，这里只补事实。应用包在不透明源里，不受它影响；`Link`
-   的页面仍与屏幕的文档同源，够得着什么见“安全”的“和现在的网页窗口比”；`Link` 现在改不成不透明源（盒里服务器的页面子资源多，不能拼）。
+用户 2026-11-24 定了“应用包的权限就等于盒里任何一个程序的权限，信任边界是盒子而不是包”，原来的“带能力的包谁点头”一问没有了。剩下的两问
+（应用包怎么给内容、`Link` 网页窗口在 frame 模式默认开不开）是同一问：
+
+**frame 的源算不算盒子里面？** 盒里的程序由内核管着。frame 的源里是内核自己、屏幕、给嵌入方的控制端口、这个源的存储与 Portal 的 SW；与它同源的
+页面三种浏览器里都写得到这个源的存储、能注销 SW，Firefox、WebKit 里还碰得到 frame 的文档（desktop.md“网页窗口”的“安全”），都在内核之外，
+比盒里的程序多（见“安全”的“和现在的网页窗口比”）。用 frame 时盒里的程序现在就能不经嵌入方把一个同源的 `Link` 页面开上屏幕（已合入，默认开），
+同源的应用包不比它多什么，所以两处要一起答：
+
+| 答 | 应用包 | `Link` 网页窗口（frame 模式、嵌入方没给 `web.links`） | 代价 |
+| --- | --- | --- | --- |
+| **不算**（推荐） | “推荐的做法”：不透明源，盒只经标准接口 | 默认不开，嵌入方用 `web.links` 明说才开（现在默认开，要改） | 写包的人：入口页直接引用的装时拼进去、别的经标准脚本要，没有这个源的存储，不直接联网；模块之间的静态 `import` 与样式里的地址取不取得到还没量 |
+| 算 | 同源，SW 按文件给（“方案对比”的 (a)）：普通网页的写法，不拼，没有 `load()`/`file()` | 照现在默认开 | 嵌入方给盒定的规矩（只读与要授予才能写的挂载、上限、审计）管不到盒里的页面：Firefox、WebKit 里页面拿得到嵌入方用这个盒的那一层，三种浏览器里都动得了这个源的存储与 SW（后果是按接口推的，没逐项验） |
+
+推荐“不算”：只有它让“等于盒里任何一个程序的权限”不多也不少。不用 frame 时不受这一问影响（默认只有嵌入方能装，用户定的）。
 
 ## 已有定论的与实现时定的（可以反悔）
 
-- 不用 frame 时盒里放进目录的包默认不认，`web.packages` 回 `true` 才认：用户 2026-11-24 定的“不用 frame 时默认只有嵌入方能装”。不透明源之后它够不着
-  嵌入页了，但 `run`、`files:` 仍是嵌入方这个盒的权限，所以不改。
+- 不用 frame 时盒里放进目录的包默认不认，`web.packages` 回 `true` 才认：用户 2026-11-24 定的“不用 frame 时默认只有嵌入方能装”，照旧。
+- 权限的模型：用户 2026-11-24 定的“应用包的权限就等于盒里任何一个程序的权限，信任边界是盒子而不是包”。清单没有能力一项，装与用都不问，
+  包与包之间不设墙。
 - 子资源：入口页直接引用的装时拼，动态的运行时要（只做运行时要的话入口页是一个空壳加脚本，首屏多几个来回，每个来回的数没量）。
 - 盖板：第 1 步改成“没键盘的网页窗口的 iframe 不接指针事件、按在窗口元素上”（原型三种结构里都接得住；没画东西的盖板在原型的 Chromium frame 模式
   接不住、在产品的浏览器步骤里接得住，差别没查清）。
