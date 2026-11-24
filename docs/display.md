@@ -368,7 +368,8 @@ commit 不上传。
 “桌面工具”都这样带，远程通道上服务器的输入一律当 agent 的）。不带来源的调用是嵌入方自己的：不仲裁、不计入，与以前一样。状态机在合成器里
 （`src/display/arbiter.ts`，单调时钟），无头与页面同一份，`display.ts` 只在输入的入口接它。
 
-**规则**（先写成文字再实现，每条都有先拒后过的单元测试 `tests/unit/display-arbiter.test.ts`）：
+**规则**（先写成文字再实现，每条都有单元测试：1–5 在 `tests/unit/display-arbiter.test.ts`（测试名里的 rule 1–4 是这里的 2–5），
+6 与合成器里的被拒、松开的次序在 `tests/unit/display.test.ts`）：
 
 1. 没接页面（无头、Node）时没有用户，不仲裁，agent 的输入照常进。
 2. 用户按着键或按钮时，agent 的调用整个被拒：`EBUSY`（“the user holds a key or button on the screen …”），什么也不做。
