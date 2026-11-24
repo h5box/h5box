@@ -1,7 +1,8 @@
 // What the screen shows while an agent operates the display (docs/display.md 操作提示): a mark where the agent put
 // the pointer (the system's cursor stays where the user's mouse is), and a notice that an agent is operating. Both
 // go when the display says the agent is not (its idle time ran out, or the user took over). Made on the first word
-// of an agent; in the screen's shadow root, over the windows and the shell's panel, taking no pointer events.
+// of an agent; in the screen's shadow root, over the windows, the shell's panel and the desktop's menu, taking no
+// pointer events.
 
 import type { Operator } from './arbiter.ts';
 
@@ -9,7 +10,7 @@ import type { Operator } from './arbiter.ts';
 export const NOTICE = { zh: 'Agent 正在操作', en: 'An agent is operating' } as const;
 
 const STYLE = `
-.agent { position: absolute; inset: 0; z-index: 2; pointer-events: none; overflow: hidden; }
+.agent { position: absolute; inset: 0; z-index: 3; pointer-events: none; overflow: hidden; }
 .agent[hidden] { display: none; }
 .agent .notice { position: absolute; top: 8px; left: 50%; transform: translateX(-50%); max-width: calc(100% - 32px); box-sizing: border-box;
   padding: 4px 12px 4px 26px; border-radius: 12px; background: rgb(20 20 20 / 86%); color: #fff; box-shadow: 0 0 0 1px #f0a020;

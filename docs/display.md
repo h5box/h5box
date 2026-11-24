@@ -411,7 +411,7 @@ agent 第一次调用之前（且没人订阅时）合成器不发这类消息�
 agent 在操作时（`operator().who` 是 `'agent'`），屏幕上有它指针的位置（一个橙色的圈，中心一点，黑边，与系统光标分得清）和顶部居中的
 “Agent 正在操作”（英文 “An agent is operating”；`role="status"`）。agent 停下空闲时长之后、或用户一动，就藏起来。
 
-- 单独的文件 `src/display/agent-mark.ts`：屏幕的 shadow root 里一层（盖在窗口与外壳的面板之上，`pointer-events: none`，样式是它自己的
+- 单独的文件 `src/display/agent-mark.ts`：屏幕的 shadow root 里一层（盖在窗口、外壳的面板与桌面的菜单之上（`z-index: 3`），`pointer-events: none`，样式是它自己的
   构造样式表），页面收到合成器第一条说 agent 在操作的消息时才建；`page.ts` 只在收消息处接一行，外壳（`shell.ts`）不改。
 - 文字：默认按浏览器的语言（`navigator.language` 是 `zh` 开头的用中文，否则英文）；`attach(el, { agent: { notice: '…' } })` 换成自己的，
   `notice: false` 不建这一层（嵌入方用 `onOperator()` 自己画）。规则照旧。
