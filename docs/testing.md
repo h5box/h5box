@@ -575,6 +575,9 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
 - 没查清（WebKit，只作记录）：`43-curl-h2` 的 “git clone, push and fetch through a Wisp gateway” 与 “timings of 20 small requests and 32 MiB
   downloads” 两步在整套里各超过 300 s 1 次（11-23，输入法一批的 198fe8b；同一分片里前一步 curl 经 Wisp 的 HTTP/2 用例 17 s 过）；这两步那一批没改，
   这份清单里此前没有它们的记录，没有单独复跑。
+- 没查清（WebKit，只作记录）：`92-display-foot` 的 frame 模式 “ls drew its directories in blue” 败 1 次（11-24，应用包第 1 步合入前在它自己的
+  树上，836d7c9，只跑显示的 18 个步骤文件、八片同时跑）：`ls --color` 之后等显示静下来再截屏数蓝色的点，没数够；工作站留下的结果里第一次。那一批
+  没碰 foot、屏幕与画师（`screen.js`、`display.worker.js` 逐字节相同），这一步不开 Portal、不用登记；没复跑。
 - 没查清（WebKit，只作记录）：`90-display-page` 败 1 次（11-23，输入法一批合入前的一轮，对应 main 上的 fe73872）：`waitForFunction` 之后读
   `windows()` 找不到 sdl3-demo；这一步那一批没改，同一批前后两轮都过。
 - 没查清（WebKit，只作记录）：`45-python` 的线程一步在整套里败 1 次（11-21，字体缓存一批的 976782b）：输出里是 `parallel False`，
@@ -674,6 +677,11 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
   宿主时钟）在 Node 里只在映像起动正跨着宿主的钟被拨时才走到，这个对照碰上它的机会很小。合入时另在本机把内核随映像发的 `wallAhead`
   改偏 1 s（不入库），让每个映像都问：整份 `agent.test.ts` 两路同时各跑 20 遍，40 遍 37 条全过。读代码：`host_time` 在内核里当场答，
   不等、不看信号；进程被停住时这一次往返变长，只让那一次的界变宽，再问的收窄。原因仍没查清。
+- 查清（测试自己的竞争，没修）：集成 `shell.test.ts` 的 “lists processes from /proc” 要 `sh -c ps` 在 `ps` 读 `/proc` 时是 `S`，1 次是 `R`
+  （11-24，应用包第 1 步合入前在它自己的树上的门槛，836d7c9：集成 1200 过 1 败，输出 `66 1 R sh -c ps`、`67 66 R ps`；那一批没碰内核的进程、
+  procfs 与 toolbox，`kernel.worker.js` 只多转一个显示的调用）。`procState()` 只在每个线程都在内核里等着时报 `S`；shell 与 ps 各在自己的
+  Worker 上，shell 的 `wait4` 还没到内核（fork 之后、或请求还在通道上）时 ps 已读了 `/proc`，负载高时露出来。要修得让 ps 在 shell 确定
+  睡下之后才读（不靠加等待）。
 - 没查清（Firefox）：`75-bigfile` 的“256 MiB 写进 OPFS、读、`getFile()`、下载、再挂成 File”一步等 `download` 事件 30 s 超时 1 次
   （11-22，图形界面一期第 1 步合并之前的 e749015 一轮，那一批没碰这一步；代码相同的下一轮与合并后的一轮都过）。这一步在 Firefox 里
   整步 23–34 s（此前 8 轮都过），离 Playwright 默认的 30 s 本来就近；再出现时先量下载事件之前各段的用时，再定是放宽时限还是查浏览器。
