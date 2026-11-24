@@ -49,6 +49,11 @@ export type DisplayCall = (op: 'attach' | 'detach' | 'update' | 'close' | 'apps'
 export interface Screen {
   /** The output as it was when attached. */
   readonly info: DisplayInfo;
+  /**
+   * Where the keyboard went, as the embedder's page sees it (the screen in a frame sees none of it): to an element of that
+   * page, or from it into the frame (a page of the box's took it if the screen did not since: `taken`, attachScreen()).
+   */
+  keyboardTo(to: 'page' | 'frame'): void;
   /** Takes the screen off the page and the display back to no page. */
   detach(): Promise<void>;
   /** Takes the screen off the page, without telling the display (the box is gone). */
@@ -106,16 +111,19 @@ const pastes = (ev: KeyboardEvent): boolean => ((ev.ctrlKey || ev.metaKey) && ev
 /**
  * Puts the display on the page in `container` (the element made fills it: give the container a size), with a
  * painter that `painter` starts, through `call`. Rejects with the display's error (ENODEV: not enabled; EBUSY:
- * on a page already; EINVAL) after taking what it put there away again.
+ * on a page already; EINVAL) after taking what it put there away again. `embedder`: the screen is in a frame, and the
+ * embedder's page hears of the keyboard once it went there (keyboardTo()): that the screen heard so (`away`), that a
+ * page of the box's took it by itself (`taken`: back to the embedder's element); without it, the page the screen is in
+ * is the embedder's.
  */
-export async function attachScreen(container: Element, call: DisplayCall, painter: () => Worker | Promise<Worker>, options: ScreenOptions = {}): Promise<Screen> {
+export async function attachScreen(container: Element, call: DisplayCall, painter: () => Worker | Promise<Worker>, options: ScreenOptions = {}, embedder?: (is: 'away' | 'taken') => void): Promise<Screen> {
   const scale = options.scale === undefined ? undefined : scaleOf(options.scale);
   if (scale === null) throw failure(EINVAL, `EINVAL: scale: not a number from 1 to 4 in 120ths: ${String(options.scale)}`);
   const desktop = options.desktop === true ? {} : options.desktop || null;
   if (desktop !== null && (typeof desktop !== 'object' || options.shell === false)) {
     throw failure(EINVAL, `EINVAL: desktop: ${options.shell === false ? "it is the default shell's, which shell: false leaves out" : 'not true, false or an object'}`);
   }
-  const screen = new PageScreen(container, call, scale, options.clipboard !== false, options.drop !== false, options.agent);
+  const screen = new PageScreen(container, call, scale, options.clipboard !== false, options.drop !== false, options.agent, embedder);
   try {
     if (options.shell !== false) await screen.withShell();
     if (desktop) await screen.withDesktop(desktop);
@@ -196,8 +204,19 @@ class PageScreen implements Screen {
   private gone = false;
   /** Web windows' content (webwin.ts, dist/webwin.js), loaded with the first of them. */
   private webwin: WebWindows | Promise<void> | null = null;
+  /**
+   * The keyboard is away on the embedder's page (an element of it has the focus, or no element: not the screen): web
+   * windows' pages may not take it (webwin.ts). From the focus going there (this page's focusin; a frame's:
+   * keyboardTo()) until the screen takes it (takeKeyboard()) or it comes into the screen (not into a web window's page);
+   * the screen's element has the class away meanwhile. Where it went in this page (`outside`), to give it back there; in a
+   * frame the embedder's page is told (`embedder`).
+   */
+  private away = true;
+  private outside: HTMLElement | null = null;
+  private readonly embedder: ((is: 'away' | 'taken') => void) | undefined;
 
-  constructor(container: Element, call: DisplayCall, scale: number | undefined, clipboard: boolean, drop: boolean, agent: ScreenOptions['agent']) {
+  constructor(container: Element, call: DisplayCall, scale: number | undefined, clipboard: boolean, drop: boolean, agent: ScreenOptions['agent'], embedder?: (is: 'away' | 'taken') => void) {
+    this.embedder = embedder;
     this.call = call;
     this.agent = agent;
     this.fixedScale = scale;
@@ -356,7 +375,34 @@ class PageScreen implements Screen {
   private takeKeyboard(): void {
     const active = this.shadow.activeElement as HTMLElement | null;
     if (active && !this.mine(active) && this.root.contains(active)) active.blur();
+    this.setAway(false);
     this.keyTarget().focus({ preventScroll: true });
+  }
+
+  private setAway(on: boolean): void {
+    this.away = on;
+    this.root.classList.toggle('away', on);
+  }
+
+  keyboardTo(to: 'page' | 'frame'): void {
+    if (to === 'frame') {
+      if (this.away) this.embedder?.('taken');
+      return;
+    }
+    this.setAway(true);
+    this.embedder?.('away');
+  }
+
+  /** The keyboard back to the embedder's page, from a page of the box's that took it while it was away there. */
+  private giveBack(): void {
+    if (this.embedder) return this.embedder('taken');
+    const outside = this.outside;
+    if (!outside?.isConnected) return void (this.shadow.activeElement as HTMLElement | null)?.blur();
+    // Firefox and WebKit may keep it as the active element while the page has the keyboard: focus() alone does nothing
+    // then; Firefox moves the keyboard back with its window's focus().
+    outside.ownerDocument.defaultView?.focus();
+    outside.blur();
+    outside.focus({ preventScroll: true });
   }
 
   private listen(): void {
@@ -495,6 +541,21 @@ class PageScreen implements Screen {
       this.shadow.addEventListener(type, chrome, { capture: true, passive: true });
       this.off.push(() => this.shadow.removeEventListener(type, chrome, { capture: true }));
     }
+    // Where the keyboard is: the screen (focusin in its host, not in a web window's page: its element, the input method's
+    // textarea, the shell's buttons), or an element of the page outside it. Away until the screen has it.
+    const doc = root.ownerDocument;
+    const focusIn = (ev: FocusEvent): void => {
+      const path = ev.composedPath();
+      if (path.includes(this.host)) return void (path[0] instanceof HTMLIFrameElement || this.setAway(false));
+      this.outside = path[0] instanceof HTMLElement ? path[0] : null;
+      this.setAway(true);
+    };
+    doc.addEventListener('focusin', focusIn, true);
+    this.off.push(() => doc.removeEventListener('focusin', focusIn, true));
+    let active = doc.activeElement;
+    while (active?.shadowRoot?.activeElement && active !== this.host) active = active.shadowRoot.activeElement;
+    if (active instanceof HTMLElement && active !== doc.body && active !== this.host) this.outside = active;
+    this.setAway(!doc.hasFocus() || this.shadow.activeElement === null);
     if (this.dropping) {
       const drops = (this.drops = listenDrops(root, this.shadow, (ev) => this.where(ev), (m) => this.send(m)));
       this.off.push(() => drops.off());
@@ -516,7 +577,6 @@ class PageScreen implements Screen {
       }
       this.flushHeld();
     };
-    const doc = root.ownerDocument;
     doc.addEventListener('paste', onPaste, true);
     this.off.push(() => doc.removeEventListener('paste', onPaste, true));
   }
@@ -874,6 +934,8 @@ class PageScreen implements Screen {
         scale: () => this.output.scale,
         focused: () => this.focused(),
         focusScreen: () => this.takeKeyboard(),
+        away: () => this.away,
+        giveBack: () => this.giveBack(),
         pressing: () => this.buttons.size > 0,
         relayout: () => {
           this.shell?.layout(this.windows);

@@ -4,10 +4,10 @@
 // box's pages open (in a frame they do, in the page only what attach()'s web.links lets), other addresses not, and what
 // the page reaches; a web window and foot's raised in turn (the display's stack and the element at the point agree; the
 // page is not loaded again, minimized and restored neither); the keyboard handed over between foot and a web window's
-// input both ways; its frame by a real mouse; drags across iframes; the desktop's taskbar and icon, the frame's buttons,
-// "starting"; then the numbers. Playwright's Firefox can neither evaluate in nor send input into a cross-origin frame:
-// there the page's messages to the top page, the page's pixels and box.display's calls stand in, and the rest is skipped
-// with the reason.
+// input both ways; its frame by a real mouse; drags across iframes; pages that focus themselves while the user types in
+// the embedder's own input; the desktop's taskbar and icon, the frame's buttons, "starting"; then the numbers.
+// Playwright's Firefox can neither evaluate in nor send input into a cross-origin frame: there the page's messages to
+// the top page, the page's pixels and box.display's calls stand in, and the rest is skipped with the reason.
 // Clicks before keys: clickIn(). Time limits by performance.now().
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
@@ -70,7 +70,7 @@ function look(points = []) {
   };
 }
 
-export default async function ({ page, step, skip, assert, root, browserName }) {
+export default async function ({ page, step: run, skip, assert, root, browserName }) {
   const apps = path.join(root, 'demo/apps');
   const missing = NEEDS.filter((f) => !fs.existsSync(path.join(apps, f)));
   if (missing.length) {
@@ -90,6 +90,15 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
   const frameOrigin = `http://localhost:${pages.port}`;
   const opened = [];
   const numbers = [];
+  // Each step's browser contexts closed once it ends: a page left open with its boxes and web windows' pages holds the
+  // browser's resources, and later steps' pages then fail to load (net::ERR_INSUFFICIENT_RESOURCES, Chromium).
+  const step = async (name, fn) => {
+    try {
+      await run(name, fn);
+    } finally {
+      for (const c of opened.splice(0)) await c.close().catch(() => {});
+    }
+  };
   const open = async (options = { viewport: { width: 1000, height: 700 } }) => {
     const context = await browser.newContext(options);
     opened.push(context);
@@ -200,7 +209,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
     if (reach) {
       const s = await until(p, 'the web window over foot', async () => {
         const x = await state(p, frame, [overlap]);
-        return x?.at[0] === 'iframe' && x;
+        return ['iframe', 'div.web'].includes(x?.at[0]) && x;
       });
       assert.equal(s.off, 0, 'the iframe of the web window with the keyboard takes pointer events');
     } else assert.ok(near(await pixel(p, ...overlap), GREEN), 'the web window over foot (pixels)');
@@ -428,6 +437,138 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
   };
 
   /**
+   * The keyboard in the embedder's own input (not on the screen), focused before the display is attached, while web
+   * windows open whose pages take the keyboard themselves: focus() as they load and 500 ms after (one the agent's tool
+   * launches, one the embedder's launch() without a source), and an input with autofocus (the agent's). The user types
+   * into the input meanwhile, a key every 40 ms: the focus stays there, and each key goes there (in a frame, Chromium:
+   * at most one a page, the key at the instant it took the keyboard, docs/desktop.md). Then with the user idle, a page
+   * that focuses itself: the next keys go to the input. Then the keyboard into the screen (the panel's button) and back
+   * to the input, and the same with typing. Then the user clicks the topmost web window: one click gives its page the
+   * keyboard, and a key goes there. Where the keys went goes in the numbers.
+   */
+  const embedderTyping = async (p, frame, label) => {
+    await p.evaluate(() => {
+      const input = Object.assign(document.createElement('input'), { id: 'mine' });
+      input.style.cssText = 'position: fixed; left: 10px; top: 715px; width: 300px';
+      document.body.append(input);
+    });
+    await p.mouse.click(100, 725);
+    await until(p, 'the input has the keyboard', () => p.evaluate(() => document.activeElement?.id === 'mine'));
+    await start(p, frame, {}, frame ? undefined : 'all');
+    await serve(p, frame);
+    await p.evaluate(async () => {
+      window.agent = await import('/dist/agent.js');
+      window.kit = new window.agent.AgentToolkit(window.box, { desktop: true });
+    });
+    await p.evaluate((html) => window.box.writeFile('/srv/www/auto.html', html.replace('<input id="i">', '<input id="i" autofocus>')), html);
+    const ids = { agent: `${label}-ka`, embedder: `${label}-ke`, autofocus: `${label}-kf`, idle: `${label}-ki`, panel: `${label}-kp` };
+    const page = (id, query = '&refocus=500') => link(p, id, { url: `http://localhost:${PORT}/index.html?id=${id}${query}` });
+    await page(ids.agent);
+    await page(ids.embedder);
+    await link(p, ids.autofocus, { url: `http://localhost:${PORT}/auto.html?id=${ids.autofocus}&focus=none` });
+    await page(ids.idle, '&focus=none&refocus=300');
+    await page(ids.panel, '&focus=none&refocus=300');
+    const reach = !(frame && browserName === 'firefox');
+    // The keys the screen's element gets (where Playwright reaches its document).
+    if (reach)
+      await screenOf(p, frame).evaluate(() => {
+        const root = (document.querySelector('#screen > div') ?? document.body.lastElementChild).shadowRoot.querySelector('.screen');
+        window.screenKeys = 0;
+        root.addEventListener('keydown', () => window.screenKeys++, true);
+      });
+    const tool = (name, args) => p.evaluate(([n, a]) => window.agent.runTool(window.kit, n, a), [name, args]);
+    const told = (id, what) => until(p, `${id}: ${what}`, async () => (await said(p)).some((m) => m.webwin === id && m[what]));
+    const keysOf = async (id) => (await said(p)).filter((m) => m.webwin === id && m.key).map((m) => m.key);
+    const input = () => p.evaluate(() => document.getElementById('mine').value);
+    assert.equal(await p.evaluate(() => document.activeElement?.id), 'mine', 'the input has the keyboard after attach()');
+    /** Types a key every 40 ms while `during` runs; what was typed. */
+    const typing = async (during) => {
+      let stop = false;
+      let typed = '';
+      const keys = (async () => {
+        for (let i = 0; !stop; i++) {
+          const ch = 'abcdefghijklmnopqrstuvwxyz'[i % 26];
+          await p.keyboard.type(ch);
+          typed += ch;
+          await p.waitForTimeout(40);
+        }
+      })();
+      try {
+        await during();
+      } finally {
+        stop = true;
+        await keys;
+      }
+      return typed;
+    };
+    const typed = await typing(async () => {
+      await tool('desktop_manage', { action: 'launch', app: `${ids.agent}.desktop`, timeout_ms: 30000 });
+      await told(ids.agent, 'refocused');
+      await call(p, 'launch', `${ids.embedder}.desktop`);
+      await told(ids.embedder, 'refocused');
+      await tool('desktop_manage', { action: 'launch', app: `${ids.autofocus}.desktop`, timeout_ms: 30000 });
+      await told(ids.autofocus, 'ran');
+      await p.waitForTimeout(600);
+    });
+    await p.waitForTimeout(200);
+    const value = await input();
+    const active = await p.evaluate(() => document.activeElement?.id || document.activeElement?.localName);
+    const pages = {};
+    for (const k of ['agent', 'embedder', 'autofocus']) pages[k] = (await keysOf(ids[k])).join('');
+    const screen = reach ? await screenOf(p, frame).evaluate(() => window.screenKeys) : null;
+    const line = `${label} (${browserName}): ${typed.length} keys typed into the embedder's input while three pages that focus themselves opened: ${value.length} in the input, ${screen ?? 'unreachable'} on the screen, in the pages ${JSON.stringify(pages)}; the focus then on ${active}`;
+    console.log(`    ${line}`);
+    numbers.push(line);
+    assert.equal(active, 'mine', `the focus left in the embedder's input (${line})`);
+    // In a frame (Chromium) a key at the instant a page takes the keyboard reaches it: the embedder gives it back a task later.
+    const leaked = frame && browserName === 'chromium' ? Object.values(pages).reduce((n, k) => n + k.length, 0) : 0;
+    assert.ok(Object.values(pages).every((k) => k.length <= (frame && browserName === 'chromium' ? 1 : 0)), `no key in the pages (${line})`);
+    assert.equal(value.length + leaked, typed.length, `every other key in the input (${line})`);
+    // Idle: a page focuses itself, then the user types.
+    await call(p, 'launch', `${ids.idle}.desktop`);
+    await told(ids.idle, 'refocused');
+    await p.waitForTimeout(100);
+    await p.keyboard.type('xyz');
+    await until(p, 'the keys after the idle page in the input', async () => (await input()).endsWith('xyz'), 5000).catch(() => {});
+    assert.deepEqual([(await input()).endsWith('xyz'), await keysOf(ids.idle)], [true, []], `idle: the keys went to the input (it has ${JSON.stringify(await input())})`);
+    if (!reach) {
+      skip(`web windows (${label}): the panel's button and a click into a web window after typing in the embedder's input`, "Playwright's Firefox delivers no input into a cross-origin iframe");
+      for (const w of await windows(p)) await call(p, 'close', w.id);
+      return;
+    }
+    // The keyboard into the screen and back: a press on the panel's first button (the screen takes the keyboard), then on
+    // the input again; the user types while the agent's page focuses itself: each key goes to the input.
+    const button = await screenOf(p, frame).evaluate(() => {
+      const r = (document.querySelector('#screen > div') ?? document.body.lastElementChild).shadowRoot.querySelector('.panel .tasks button').getBoundingClientRect();
+      return [r.left + r.width / 2, r.top + r.height / 2];
+    });
+    await clickIn(p, ...button);
+    await until(p, 'the screen has the keyboard', async () => (await p.evaluate(() => document.activeElement?.id)) !== 'mine');
+    await p.mouse.click(100, 725);
+    await until(p, 'the input has the keyboard again', () => p.evaluate(() => document.activeElement?.id === 'mine'));
+    const start2 = await input();
+    const typed2 = await typing(async () => {
+      await tool('desktop_manage', { action: 'launch', app: `${ids.panel}.desktop`, timeout_ms: 30000 });
+      await told(ids.panel, 'refocused');
+      await p.waitForTimeout(300);
+    });
+    const panel = (await keysOf(ids.panel)).join('');
+    assert.ok(panel.length <= (frame && browserName === 'chromium' ? 1 : 0), `after the screen had the keyboard: no key in the page (it got ${JSON.stringify(panel)})`);
+    assert.equal((await input()).length - start2.length + panel.length, typed2.length, 'after the screen had the keyboard: every other key in the input');
+    // The user clicks the topmost web window: its page has the keyboard after one click, and the next key goes there.
+    const w = (await windows(p)).at(-1);
+    const id = Object.values(ids).find((x) => w.url.includes(`id=${x}`));
+    const m = (await said(p)).length;
+    const before = await input();
+    await clickIn(p, w.x + w.width / 2, w.y + w.height / 2);
+    await until(p, 'its page has the keyboard after one click', async () => (await said(p)).slice(m).some((x) => x.webwin === id && (x.press || x.focus)), 5000);
+    await p.keyboard.type('q');
+    await until(p, 'the key in its page', async () => (await said(p)).slice(m).some((x) => x.webwin === id && x.key === 'q'));
+    assert.equal(await input(), before, 'not in the input');
+    for (const w of await windows(p)) await call(p, 'close', w.id);
+  };
+
+  /**
    * The user types into foot without a pause long enough to end their quiet time (a key every 40 ms) while the agent's
    * tools start three programs: one launched (an entry's foot, which writes what it gets as it gets it), one run (a job's
    * foot, the same), a web window. Each opens under foot, without the keyboard, and the tools say so; foot gets every
@@ -639,6 +780,12 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         await start(p, frame, {}, frame ? undefined : 'all');
         await serve(p, frame);
         await drags(p, frame, label);
+        await p.evaluate(() => window.box.shutdown());
+      });
+
+      await step(`web windows (${label}): pages that focus themselves while the user types in the embedder's own input get no key, the focus stays there`, async () => {
+        const p = await open({ viewport: { width: 1000, height: 760 } });
+        await embedderTyping(p, frame, label);
         await p.evaluate(() => window.box.shutdown());
       });
 

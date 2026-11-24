@@ -4,7 +4,8 @@
 <!-- What the browser step 99-display-webwin.mjs has the box's web server give web windows: it says to the top page that it
      ran (where, and whether it reaches its parent), each key and press it gets and when it gets or loses the keyboard;
      green all over. With slow=1 its load waits 1.5 s more: an image from the server's long poll (relative: the Portal's
-     path). -->
+     path).
+     It focuses its input as it loads (focus=none: not), and with refocus=<ms> again that long after its load. -->
 <style>html, body { margin: 0; height: 100%; background: #00aa00; } input { font-size: 20px; }</style>
 <input id="i">
 <script>
@@ -33,5 +34,7 @@
   addEventListener('focus', tell);
   addEventListener('blur', () => setTimeout(tell));
   setInterval(tell, 30);
-  input.focus();
+  if (params.get('focus') !== 'none') input.focus();
+  const again = Number(params.get('refocus'));
+  if (again) addEventListener('load', () => setTimeout(() => (input.focus(), post({ refocused: true })), again));
 </script>

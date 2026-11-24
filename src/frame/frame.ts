@@ -93,6 +93,8 @@ async function startLite(boot: FrameBoot, reason: string, port: MessagePort, con
 
 /** Serves the embedder's requests for portals once the kernel has been started (start()). */
 let servePortalRequest: ((req: Extract<FrameRequest, { type: 'portals' }>) => void) | null = null;
+/** The embedder says where the keyboard went, for the display shown here. */
+let keyboardTo: (to: 'page' | 'frame') => void = () => {};
 /** Serves box.display.attach() and detach() once the kernel has been started; until then they fail. */
 let serveDisplay: (req: Extract<FrameRequest, { type: 'display' }>) => Promise<FrameReply> = async (req) => ({
   type: 'display',
@@ -102,12 +104,12 @@ let serveDisplay: (req: Extract<FrameRequest, { type: 'display' }>) => Promise<F
 });
 
 /** The display shown in this page (box.display.attach()): it fills the page, which fills the iframe. */
-async function showDisplay(link: WorkerLink, options: Extract<FrameRequest, { type: 'display' }>['options']): Promise<Screen> {
+async function showDisplay(link: WorkerLink, options: Extract<FrameRequest, { type: 'display' }>['options'], keyboard: (is: 'away' | 'taken') => void): Promise<Screen> {
   const { attachScreen } = (await import(screenUrl)) as typeof import('../display/page.ts');
   document.documentElement.style.height = '100%';
   Object.assign(document.body.style, { margin: '0', height: '100%', overflow: 'hidden' });
   const painter = async (): Promise<Worker> => startWorker(painterUrl, await download(painterUrl), 'h5box-display');
-  return attachScreen(document.body, (op, ...args) => link.call('display', op, ...args), painter, options);
+  return attachScreen(document.body, (op, ...args) => link.call('display', op, ...args), painter, options, keyboard);
 }
 
 async function start(boot: FrameBoot, port: MessagePort, control: MessagePort): Promise<void> {
@@ -165,6 +167,7 @@ async function start(boot: FrameBoot, port: MessagePort, control: MessagePort): 
     );
   };
   let screen: Screen | null = null;
+  keyboardTo = (to) => screen?.keyboardTo(to);
   serveDisplay = async (req) => {
     try {
       if (req.op === 'detach') {
@@ -174,7 +177,7 @@ async function start(boot: FrameBoot, port: MessagePort, control: MessagePort): 
         return { type: 'display', id: req.id };
       }
       // Attached already: the kernel says EBUSY.
-      screen = await showDisplay(link, req.options);
+      screen = await showDisplay(link, req.options, (is) => tell({ type: 'keyboard', is }));
       return { type: 'display', id: req.id, info: screen.info };
     } catch (err) {
       const errno = (err as { errno?: unknown })?.errno;
@@ -197,6 +200,7 @@ addEventListener('message', function onStart(ev: MessageEvent) {
     // Passed on as it is: the worker checks it, the document answers the embedder on the port.
     else if (req?.type === 'capture' && ev.ports[0]) requestCapture(req.request, ev.ports[0]);
     else if (req?.type === 'display') void serveDisplay(req).then((reply) => control.postMessage(reply));
+    else if (req?.type === 'keyboard' && (req.to === 'page' || req.to === 'frame')) keyboardTo(req.to);
     // box.persistStorage() (a lite box's storage is this origin's too): always answered, the embedder waits for it.
     else if (req?.type === 'persist') {
       persistHere().then(

@@ -237,6 +237,8 @@ export async function openFrame(options: FrameOptions, boot: FrameBoot): Promise
   const pending = new Map<number, { resolve: (capture: boolean) => void; reject: (err: Error) => void; csp?: string }>();
   const displays = new Map<number, { resolve: (reply: Extract<FrameReply, { type: 'display' }>) => void; reject: (err: Error) => void }>();
   const persisting = new Map<number, { resolve: (persisted: boolean) => void; reject: (err: Error) => void }>();
+  /** While the display is shown in the frame: where the keyboard goes in this page. */
+  let keyboard: ReturnType<typeof watchKeyboard> | null = null;
   /**
    * The frame went away (watchFrame: the iframe out of the document, neither its page nor its worker answering,
    * a new page in it): the box ends as a lite box that stops responding does (lite/box.ts), and this page hears
@@ -249,6 +251,7 @@ export async function openFrame(options: FrameOptions, boot: FrameBoot): Promise
   };
   const close = (): void => {
     watch.stop();
+    keyboard?.stop();
     removeEventListener('message', onHello);
     iframe.remove();
     kernel.port1.close();
@@ -295,7 +298,7 @@ export async function openFrame(options: FrameOptions, boot: FrameBoot): Promise
       persisting.delete(reply.id);
       if (reply.error !== undefined) p?.reject(new H5BoxError(String(reply.error), typeof reply.errno === 'number' ? reply.errno : undefined));
       else p?.resolve(reply.persisted === true);
-    }
+    } else if (reply?.type === 'keyboard' && (reply.is === 'away' || reply.is === 'taken')) keyboard?.said(reply.is);
   };
   const start: FrameStart = { type: FRAME_HELLO, boot };
   iframe.contentWindow?.postMessage(start, url.origin, [kernel.port2, control.port2]);
@@ -336,7 +339,11 @@ export async function openFrame(options: FrameOptions, boot: FrameBoot): Promise
       control.port1.postMessage({ type: 'persist', id } satisfies FrameRequest);
     });
   };
-  return { link, portals, screens: frameScreens(iframe, (request) => {
+  const watchKeys = (on: boolean): void => {
+    keyboard?.stop();
+    keyboard = on ? watchKeyboard(iframe, (to) => control.port1.postMessage({ type: 'keyboard', to } satisfies FrameRequest)) : null;
+  };
+  return { link, portals, screens: frameScreens(iframe, watchKeys, (request) => {
     const id = nextId++;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -360,7 +367,7 @@ export async function openFrame(options: FrameOptions, boot: FrameBoot): Promise
  * Element.moveBefore(): where a browser has none, only an iframe already in the container (FrameOptions.parent)
  * can be shown there.
  */
-function frameScreens(iframe: HTMLIFrameElement, ask: (request: Omit<Extract<FrameRequest, { type: 'display' }>, 'type' | 'id'>) => Promise<Extract<FrameReply, { type: 'display' }>>): ScreenHost {
+function frameScreens(iframe: HTMLIFrameElement, watchKeys: (on: boolean) => void, ask: (request: Omit<Extract<FrameRequest, { type: 'display' }>, 'type' | 'id'>) => Promise<Extract<FrameReply, { type: 'display' }>>): ScreenHost {
   let shown = false;
   const answer = async (request: Parameters<typeof ask>[0]): Promise<Extract<FrameReply, { type: 'display' }>> => {
     const reply = await ask(request);
@@ -394,6 +401,7 @@ function frameScreens(iframe: HTMLIFrameElement, ask: (request: Omit<Extract<Fra
       iframe.style.cssText = 'display: block; width: 100%; height: 100%; border: 0';
       try {
         const { info } = await answer({ op: 'attach', options });
+        if (shown) watchKeys(true);
         return info!;
       } catch (err) {
         shown = false;
@@ -404,6 +412,7 @@ function frameScreens(iframe: HTMLIFrameElement, ask: (request: Omit<Extract<Fra
     async detach() {
       if (!shown) return;
       shown = false;
+      watchKeys(false);
       try {
         await answer({ op: 'detach' });
       } finally {
@@ -412,5 +421,53 @@ function frameScreens(iframe: HTMLIFrameElement, ask: (request: Omit<Extract<Fra
     },
     // The iframe goes with the box.
     remove() {},
+  };
+}
+
+/**
+ * The keyboard in this page while the display is shown in the box's frame (docs/desktop.md 网页窗口). Where it goes to an
+ * element of this page, the frame hears it is away (its web windows' pages may not take it). Where it then comes into the
+ * frame, the frame hears of that too (its document hears nothing of it itself in Chromium) and answers `taken` if the
+ * screen did not take it since (a press there, the focus coming into it): a page of the box's took it by itself, and it
+ * goes back to the element it came from. The frame's answer comes after its word of any press before (one port), and
+ * not in the event in which the focus went (taken back there, the keys still went to the page: Chromium). A frame that
+ * has not said it heard `away` (one older than this script) says nothing more either.
+ */
+function watchKeyboard(iframe: HTMLIFrameElement, tell: (to: 'page' | 'frame') => void): { said(is: 'away' | 'taken'): void; stop(): void } {
+  const doc = iframe.ownerDocument;
+  const view = doc.defaultView!;
+  /** The element with the focus, in shadow roots too. */
+  const active = (): Element | null => {
+    let at = doc.activeElement;
+    while (at?.shadowRoot?.activeElement) at = at.shadowRoot.activeElement;
+    return at;
+  };
+  const now = active();
+  let last: HTMLElement | null = now instanceof HTMLElement && now !== iframe && now !== doc.body ? now : null;
+  /** The frame speaks this. */
+  let armed = false;
+  const onFocusIn = (ev: FocusEvent): void => {
+    const at = ev.composedPath()[0];
+    if (at === iframe) return;
+    last = at instanceof HTMLElement ? at : null;
+    tell('page');
+  };
+  // Into the frame: this window loses the focus, the iframe the active element as it does.
+  const onBlur = (): void => void (armed && active() === iframe && tell('frame'));
+  doc.addEventListener('focusin', onFocusIn, true);
+  view.addEventListener('blur', onBlur);
+  if (now !== iframe) tell('page');
+  return {
+    said(is) {
+      if (is === 'away') armed = true;
+      else if (active() === iframe) {
+        if (last?.isConnected) last.focus({ preventScroll: true });
+        else iframe.blur();
+      }
+    },
+    stop() {
+      doc.removeEventListener('focusin', onFocusIn, true);
+      view.removeEventListener('blur', onBlur);
+    },
   };
 }

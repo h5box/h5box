@@ -7,7 +7,9 @@
 // gives the iframe the keyboard; the press goes no further. A press on a web window's frame is told to the display ahead
 // of the input (FromPage press), which moves, resizes or raises the window by it. While a button is down on the screen
 // (the screen's element has the class held, page.ts) no iframe takes pointer events either: the screen's pointer capture
-// does not keep the moves over another process's iframe (Chromium's frame mode), so a drag across one went to it.
+// does not keep the moves over another process's iframe (Chromium's frame mode), so a drag across one went to it. Nor
+// while the keyboard is away on the embedder's page (the class away, page.ts): a page that takes it then by itself
+// (focus() in it, autofocus) has it given back there, and the user's own press comes to the screen first.
 
 import type { DisplayCall } from './page.ts';
 import { framePart, type FromPage, type ScreenWindow } from './screen.ts';
@@ -28,6 +30,9 @@ export interface WebHost {
   /** The screen has the keyboard (its element or its input method's textarea); give it the keyboard. */
   focused(): boolean;
   focusScreen(): void;
+  /** The keyboard is away on the embedder's page; give it back there (from a page of the box's that took it). */
+  away(): boolean;
+  giveBack(): void;
   /** A button is down on the screen (it holds the pointer). */
   pressing(): boolean;
   /** The shell and the desktop again (a window's content finished loading). */
@@ -51,7 +56,7 @@ const LOAD_MS = 30_000;
 const STYLE = `
 .web { position: absolute; overflow: hidden; background: #fff; color: #222; }
 .web > iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; display: block; }
-.web.off > iframe, .held .web > iframe { pointer-events: none; }
+.web.off > iframe, .held .web > iframe, .away .web > iframe { pointer-events: none; }
 `;
 
 /** A web window's iframe on the page. */
@@ -112,18 +117,22 @@ export function createWebWindows(h: WebHost): WebWindows {
     f.tabIndex = -1;
     f.title = w.info.title;
     f.addEventListener('load', () => {
-      // Firefox tells the screen's document nothing when the page takes the keyboard itself; the page's own window hears of
-      // it, where it is reachable (this origin's; another's, Chromium's frame with DIP, tells the screen: focusout).
+      // Firefox tells the screen's document nothing when the page takes the keyboard itself, nor do Firefox and WebKit move
+      // the active element here when it takes it from the embedder's page; the page's own window hears of it, where it is
+      // reachable (this origin's; another's, Chromium's frame with DIP, tells the screen: focusout). And WebKit lets a page
+      // not shown take it as it loads: has it already?
       try {
-        f.contentWindow?.addEventListener('focus', reclaim, true);
+        f.contentWindow?.addEventListener('focus', () => reclaim(s), true);
+        if (f.contentDocument?.hasFocus()) reclaim(s);
       } catch {
         // Not reachable.
       }
       loaded(w.id, s);
     });
-    // A window that opens without the keyboard shows its page once it has loaded (or has the keyboard): a page that
-    // focuses itself as it loads (autofocus, a script) cannot while it is not shown, and once it is, it is heard of.
-    if (!w.info.focused) f.style.display = 'none';
+    // A window that opens without the keyboard, or while the keyboard is away, shows its page once it has loaded (or has
+    // the keyboard): a page that focuses itself as it loads (autofocus, a script) cannot while it is not shown (but in
+    // WebKit: load() above), and once it is, it is heard of.
+    if (!w.info.focused || h.away()) f.style.display = 'none';
     setTimeout(() => loaded(w.id, s), LOAD_MS);
     f.src = w.web!.url;
     el.append(f);
@@ -147,28 +156,43 @@ export function createWebWindows(h: WebHost): WebWindows {
     h.send({ type: 'press', window: w.id, part, x: at.x, y: at.y });
   };
   h.shadow.addEventListener('pointerdown', onPress as EventListener, true);
-  // A page that takes the keyboard itself (focus() in it: autofocus, a script) while its window does not have it: the
-  // keyboard goes back to the screen, where the display has it. What says so: the screen's focusout (Chromium, WebKit), the
-  // page's own window's focus (Firefox, which fires nothing here: create()). The iframe is the active element once the
-  // focus moved: at once in the page's document, a task later in a frame's (Chromium). Taken back in the page's focus
-  // event itself, the keys still went to the page (Chromium): later, as here.
-  const back = (): void => {
-    const active = h.shadow.activeElement;
-    if ([...shown.values()].some((s) => s.frame === active && !s.focused)) h.focusScreen();
+  // A page that takes the keyboard itself (focus() in it: autofocus, a script) while its window does not have it, or
+  // while the keyboard is away on the embedder's page: it goes back to the screen, where the display has it, or to the
+  // embedder's page. What says so: the screen's focusout (Chromium, WebKit), the page's own window's focus (Firefox, which
+  // fires nothing here: create()), this document's window losing the focus (the page's: Chromium, WebKit). In a frame
+  // where none of these comes (Chromium: the keyboard went from the embedder's page into the page in it), the embedder's
+  // page sees it itself (api/frame.ts). The iframe is the active element once the focus moved: at once in the page's
+  // document, a task later in a frame's (Chromium). Taken back in the page's focus event itself, the keys still went to
+  // the page (Chromium): later, as here.
+  const back = (page?: Shown): void => {
+    const s = page ?? [...shown.values()].find((x) => x.frame === h.shadow.activeElement);
+    if (!s || (s.focused && !h.away())) return;
+    // The page that said it took it (its window's focus): unless it has let it go again since.
+    try {
+      if (page && !page.frame.contentDocument?.hasFocus()) return;
+    } catch {
+      return;
+    }
+    if (h.away()) h.giveBack();
+    else h.focusScreen();
   };
-  const reclaim = (): void => {
-    queueMicrotask(back);
-    setTimeout(back);
+  const reclaim = (page?: Shown): void => {
+    queueMicrotask(() => back(page));
+    setTimeout(() => back(page));
   };
-  h.screen.addEventListener('focusout', reclaim);
+  const onFocusOut = (): void => reclaim();
+  const view = doc.defaultView;
+  h.screen.addEventListener('focusout', onFocusOut);
+  view?.addEventListener('blur', onFocusOut);
 
   /**
    * The keyboard where the display has it, while the screen has it: into a web window's iframe, or back to the screen.
    * Not while a button is down on the screen (a press on a web window's frame): the screen losing the focus lets its
-   * buttons go, which would end the drag; the screen asks again once they are up.
+   * buttons go, which would end the drag; the screen asks again once they are up. Nor while the keyboard is away on the
+   * embedder's page (a frame's document keeps its own element as the active one then).
    */
   const keyboard = (): void => {
-    if (h.pressing()) return;
+    if (h.pressing() || h.away()) return;
     const focused = windows.find((w) => w.info.focused);
     const active = h.shadow.activeElement;
     const inWeb = [...shown.values()].some((s) => s.el.contains(active));
@@ -196,7 +220,7 @@ export function createWebWindows(h: WebHost): WebWindows {
         const whole = Number.isInteger(h.scale());
         Object.assign(s.el.style, { left: `${whole ? 0 : w.x}px`, top: `${whole ? 0 : w.y}px`, width: `${w.width}px`, height: `${w.height}px` });
         s.focused = w.info.focused;
-        if (s.focused) s.frame.style.display = '';
+        if (s.focused && !h.away()) s.frame.style.display = '';
         s.el.classList.toggle('off', !s.focused);
         if (s.loading) w.loading = true;
       }
@@ -211,7 +235,8 @@ export function createWebWindows(h: WebHost): WebWindows {
     keyboard,
     remove() {
       h.shadow.removeEventListener('pointerdown', onPress as EventListener, true);
-      h.screen.removeEventListener('focusout', reclaim);
+      h.screen.removeEventListener('focusout', onFocusOut);
+      view?.removeEventListener('blur', onFocusOut);
       for (const s of shown.values()) s.el.remove();
       shown.clear();
     },
