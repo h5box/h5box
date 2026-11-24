@@ -182,6 +182,26 @@ export interface CallMessage {
 }
 
 /**
+ * The kernel's calls the frame's own document makes (src/frame): the Portal it serves (portal/client.ts) and the screen
+ * it shows (display/page.ts). The others are the embedder's. The box's pages share the frame's origin and, where the
+ * browser lets them (Firefox, WebKit), its document: with an embedder's port the kernel worker serves the page that
+ * started it these and no other (kernel/frame-gate.ts), and the frame's side calls through FrameKernel, which has none.
+ */
+export const FRAME_CALLS = ['httpOpen', 'httpHead', 'streamRead', 'streamWrite', 'streamShutdown', 'streamClose', 'connectPort', 'open', 'read', 'close', 'display'] as const satisfies readonly (keyof KernelService)[];
+export type FrameCall = (typeof FRAME_CALLS)[number];
+/** Of display(): the screen's operations. */
+export const SCREEN_OPS = ['attach', 'detach', 'update', 'close', 'apps', 'icon', 'launch'] as const;
+export type ScreenOp = (typeof SCREEN_OPS)[number];
+/** Of display(): the screen's operations and an application package's files. */
+export const FRAME_DISPLAY_OPS = [...SCREEN_OPS, 'appFile'] as const;
+export type FrameDisplayOp = (typeof FRAME_DISPLAY_OPS)[number];
+type FrameSignature<M extends FrameCall> = M extends 'display' ? (op: FrameDisplayOp, ...args: unknown[]) => Promise<unknown> : KernelService[M];
+/** The kernel as the frame's side calls it: FRAME_CALLS, each with its own arguments and result. */
+export interface FrameKernel {
+  call<M extends FrameCall>(method: M, ...args: Parameters<FrameSignature<M>>): Promise<Awaited<ReturnType<FrameSignature<M>>>>;
+}
+
+/**
  * Are you there? The worker (a kernel's or a lite box's) answers `pong` at once on the port it came on, from
  * its message handler and not through its calls: a sign of life of its own (api/frame.ts watchFrame).
  */

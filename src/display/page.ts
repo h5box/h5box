@@ -9,6 +9,7 @@
 // on, a paste there becomes the box's selection, and a copy in the box goes to the system's clipboard while the
 // user's gesture lasts.
 
+import type { ScreenOp } from '../api/link.ts';
 import { agentMark, noticeText, type AgentMark } from './agent-mark.ts';
 import type { Operator } from './arbiter.ts';
 import type { Desktop, DesktopOptions } from './desktop.ts';
@@ -44,7 +45,7 @@ export interface ScreenOptions {
  * The kernel's calls of the display that the screen makes: attach (with a ScreenInit), detach, the window operations of
  * the shell, and the applications' calls of a desktop (box.display's apps, icon, launch).
  */
-export type DisplayCall = (op: 'attach' | 'detach' | 'update' | 'close' | 'apps' | 'icon' | 'launch', ...args: unknown[]) => Promise<unknown>;
+export type DisplayCall = (op: ScreenOp, ...args: unknown[]) => Promise<unknown>;
 
 export interface Screen {
   /** The output as it was when attached. */

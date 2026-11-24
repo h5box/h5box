@@ -7,7 +7,7 @@
 
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, openAsBlob, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, openAsBlob, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
@@ -241,5 +241,37 @@ describe('display: drops, typed clipboard and idle inhibitors under Node', { ski
 
   it('left no warnings in the kernel log', () => {
     assert.deepEqual(logs.filter((l) => l.startsWith('[warn]') && !/couldn't find a Compose file/.test(l)), []);
+  });
+});
+
+describe('display: a drop where a change needs a grant', { skip: ready ? false : 'needs python3 and its library in demo/apps' }, () => {
+  const logs: string[] = [];
+  let box: H5Box;
+  const dir = mkdtempSync(join(tmpdir(), 'h5box-drop-granted-'));
+  before(async () => {
+    box = bootH5Box({ log: (level, message) => logs.push(`[${level}] ${message}`) }).box;
+    await box.mountImage(await rootfsImage());
+    await box.writeFile('/tmp/wl.py', WAYLAND_CLIENT_PY);
+    // Where drops go (display/dnd.ts DROP_DIR), on a mount whose changes need a grant.
+    await box.mount('/run/user/0/drop', { type: 'host', directory: dir }, { writable: 'granted' });
+    await box.display.enable({ width: 400, height: 300 });
+  });
+  after(async () => {
+    await box?.shutdown();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('is not taken, as a program without a grant changes nothing there: the drag leaves, nothing is made, the log says why', async () => {
+    const p = run(box, '/usr/bin/python3', ['/tmp/wl.py', 'granted', 'org.example.granted', '200', '100', 'ff00ff', '--drop']);
+    await p.until(/^mapped$/m);
+    const w = (await box.display.windows()).find((x) => x.title === 'granted')!;
+    await box.display.update(w.id, { x: 0, y: 0, focused: true });
+    await box.display.input([{ type: 'drop', x: 20, y: 10, files: [{ path: 'x.txt', blob: new Blob(['x']) }] }]);
+    await p.until(/^drag leave$/m);
+    assert.doesNotMatch(p.out, /^dropped /m);
+    assert.deepEqual(readdirSync(dir), []);
+    assert.ok(logs.some((l) => /drop\/1 needs a grant to change/.test(l)), logs.join('\n'));
+    await box.display.close(w.id);
+    assert.equal(await p.exit, 0);
   });
 });

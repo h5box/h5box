@@ -23,6 +23,22 @@ export interface DropStorage {
   unmount(path: string): Promise<void>;
 }
 
+/**
+ * Whether a change at `path` needs a grant (a mount's writable: 'granted', docs/local-dir.md): the display holds none, and
+ * the screen that asks for its changes (the desktop's default launchers, a drop) may be the box's own pages' doing (the
+ * frame's document, kernel/frame-gate.ts), so there it changes nothing, as a program without one (EROFS). Where `path` is
+ * not yet, the nearest directory above it decides.
+ */
+function needsGrant(k: Kernel, path: string): boolean {
+  for (let p = path; ; p = p.slice(0, p.lastIndexOf('/')) || '/') {
+    try {
+      return k.vfs.resolveInode(k.hostCtx, k.vfs.root, p, true, null).sb.grants !== null;
+    } catch {
+      if (p === '/') return false;
+    }
+  }
+}
+
 /** The box's files as root has them, for the display's applications (display/apps.ts); any failure is "none". */
 class KernelFiles implements BoxFiles {
   private readonly k: Kernel;
@@ -62,6 +78,7 @@ class KernelFiles implements BoxFiles {
   }
 
   async copyDir(from: string, path: string): Promise<void> {
+    if (needsGrant(this.k, path)) throw new KError(E.ROFS, `${path} needs a grant to change`);
     const vfs = this.k.vfs;
     vfs.mkdir(this.k.hostCtx, this.k.hostCred, vfs.root, path, 0o755, null);
     for (const e of vfs.resolveInode(this.k.hostCtx, vfs.root, from, true, null).readdir(null)) {
@@ -136,6 +153,7 @@ class KernelDisplayHost implements DisplayHost {
   }
 
   async mountFiles(path: string, files: { path: string; blob: Blob | null }[]): Promise<void> {
+    if (needsGrant(this.k, path)) throw new KError(E.ROFS, `${path} needs a grant to change`);
     await this.storage.mount(path, files);
   }
 
@@ -235,6 +253,8 @@ class KernelDisplayHost implements DisplayHost {
 
   async writeAll(h: FileHandle, data: Uint8Array, ms: number): Promise<boolean> {
     const f = this.file(h);
+    // A client's file on a mount that needs grants (one that held a grant gave it to the display): see needsGrant().
+    if (f.inode && f.inode.sb.grants !== null) return false;
     const end = performance.now() + ms;
     for (let at = 0; at < data.byteLength; ) {
       const ready = f.poll();

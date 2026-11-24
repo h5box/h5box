@@ -276,6 +276,20 @@ describe('the desktop of a home on a volume', { skip: !hasApp('busybox') && 'nee
     await c.mount('/root', store);
     assert.deepEqual(await launchers(c), ['/root/Desktop/one.desktop', '/root/Desktop/two.desktop']);
   });
+
+  it('puts no defaults on a home whose changes need a grant (as a program without one)', async () => {
+    const home = mkdtempSync(join(dir, 'granted-'));
+    const d = await boot();
+    await d.mount('/root', { type: 'host', directory: home }, { writable: 'granted' });
+    await d.display.enable();
+    assert.deepEqual(await launchers(d), []);
+    assert.equal(existsSync(join(home, 'Desktop')), false);
+    // With a grant a command makes it; the display's launchers come from there.
+    const made = await d.exec('mkdir /root/Desktop && cp /usr/share/applications/one.desktop /root/Desktop/', { writable: ['/root'] });
+    assert.equal(made.exitCode, 0, made.stderr);
+    await until('the launcher', async () => (await launchers(d)).length > 0);
+    assert.deepEqual(await launchers(d), ['/root/Desktop/one.desktop']);
+  });
 });
 
 const FOOT = ['foot.wasm', 'foot-data.tar.gz', 'foot.desktop', 'foot.svg', 'foot.png', 'bash.wasm', 'busybox.wasm'].every((f) => existsSync(join(APPS_DIR, f)));

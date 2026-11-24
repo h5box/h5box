@@ -1,8 +1,9 @@
 // A box on an origin of its own (src/frame, src/api/frame.ts): the frame's
 // Content-Security-Policy, the kernel link over a port that a frame hands
 // over, the error of a frame or page without shared memory, and portals
-// served where the frame says. The browser side is
-// tests/e2e/steps/55-frame.mjs and 56-frame-isolation.mjs.
+// served where the frame says; what the kernel worker serves the frame's own
+// page (FrameGate). The browser side is tests/e2e/steps/55-frame.mjs,
+// 56-frame-isolation.mjs and 56-frame-reach.mjs.
 
 import assert from 'node:assert/strict';
 import { afterEach, describe, it, mock } from 'node:test';
@@ -11,12 +12,14 @@ import { H5Box, type PortalInfo, type PortalOptions } from '../../src/api/h5box.
 import { FRAME_HELLO, type FrameBoot, type FrameReply, type FrameRequest } from '../../src/frame/protocol.ts';
 import { CAPTURE_REQUEST, type CaptureRequest } from '../../src/portal/protocol.ts';
 import { NO_SHARED_MEMORY, noSharedMemory, sharedMemoryMissing } from '../../src/api/isolation.ts';
-import { H5BoxError, LocalLink, WorkerLink, isH5BoxError, serializeError, type CallMessage, type FromKernelWorker, type KernelLink, type ToKernelWorker } from '../../src/api/link.ts';
+import { FRAME_CALLS, FRAME_DISPLAY_OPS, H5BoxError, LocalLink, WorkerLink, isH5BoxError, serializeError, type CallMessage, type FrameKernel, type FromKernelWorker, type KernelLink, type ToKernelWorker } from '../../src/api/link.ts';
 import { cspSource, framePolicy } from '../../src/frame/protocol.ts';
+import { FrameGate } from '../../src/kernel/frame-gate.ts';
 import { KernelService, type ServiceEvent } from '../../src/kernel/service.ts';
 import { Socket } from '../../src/kernel/net/socket.ts';
 import { createKernel } from '../../src/node/index.ts';
 import * as A from '../../src/shared/abi.ts';
+import { E } from '../../src/shared/errno.ts';
 
 describe('frame policy', () => {
   it('turns endpoints into source expressions: a prefix with a trailing "/", else one resource', () => {
@@ -888,5 +891,68 @@ describe('watching a frame (watchFrame)', () => {
     assert.deepEqual(state.lost, []);
     look(1);
     assert.deepEqual(state.lost, ['its iframe was taken out of the document']);
+  });
+});
+
+describe("the frame's page calls what the frame's side calls (FrameGate)", () => {
+  const refused = (errno: number) => (err: unknown) => (err as { errno?: number }).errno === errno && /^E[A-Z]+: /.test((err as Error).message);
+  /** display()'s operations that are the embedder's (kernel/display.ts displayCall). */
+  const EMBEDDERS_DISPLAY = ['enable', 'windows', 'info', 'screenshot', 'capture', 'input', 'watch', 'started', 'watchApps', 'operator', 'watchOperator', 'webAnswer', 'readClipboard', 'writeClipboard'];
+
+  it('refuses every other method of the kernel service with EACCES, before it is made', () => {
+    const gate = new FrameGate();
+    const methods = Object.getOwnPropertyNames(KernelService.prototype).filter((m) => m !== 'constructor' && typeof Object.getOwnPropertyDescriptor(KernelService.prototype, m)?.value === 'function');
+    const others = methods.filter((m) => !(FRAME_CALLS as readonly string[]).includes(m));
+    for (const m of ['writeFile', 'spawn', 'startCommand', 'auditRead', 'auditNote', 'mount', 'unmount', 'snapshot', 'restoreSnapshot', 'fetchReply', 'hostCommandWrite', 'write', 'shutdown']) assert.ok(others.includes(m), m);
+    for (const m of others) assert.throws(() => gate.check(m, []), refused(E.ACCES), m);
+    assert.throws(() => gate.check('no such method', []), refused(E.ACCES));
+    for (const m of FRAME_CALLS) assert.ok(methods.includes(m), `${m} is a method of the service`);
+  });
+
+  it("display(): the screen's operations and a package's files; the embedder's are refused", () => {
+    const gate = new FrameGate();
+    for (const op of FRAME_DISPLAY_OPS) gate.check('display', [op, {}]);
+    for (const op of [...EMBEDDERS_DISPLAY, undefined, 7]) assert.throws(() => gate.check('display', [op]), refused(E.ACCES), String(op));
+  });
+
+  it('opens files for reading only', () => {
+    const gate = new FrameGate();
+    gate.check('open', ['/etc/passwd', A.O_RDONLY]);
+    for (const flags of [A.O_WRONLY, A.O_RDWR, A.O_RDONLY | A.O_TRUNC, A.O_RDONLY | A.O_CREAT, A.O_WRONLY | A.O_CREAT | A.O_TRUNC, undefined]) {
+      assert.throws(() => gate.check('open', ['/tmp/x', flags, 0o644]), refused(E.ACCES), String(flags));
+    }
+  });
+
+  it('uses only the streams and files it opened, until it closes them', () => {
+    const gate = new FrameGate();
+    for (const m of ['httpHead', 'streamRead', 'streamWrite', 'streamShutdown', 'streamClose']) assert.throws(() => gate.check(m, [3]), refused(E.BADF), m);
+    gate.done('httpOpen', [8080, {}], 3);
+    gate.done('connectPort', [8080], 4);
+    for (const id of [3, 4]) for (const m of ['httpHead', 'streamRead', 'streamWrite', 'streamShutdown', 'streamClose']) gate.check(m, [id]);
+    assert.throws(() => gate.check('streamRead', [5]), refused(E.BADF), "another's stream");
+    gate.done('streamClose', [3], undefined);
+    assert.throws(() => gate.check('streamRead', [3]), refused(E.BADF), 'closed');
+    for (const m of ['read', 'close']) assert.throws(() => gate.check(m, [1]), refused(E.BADF), m);
+    gate.done('open', ['/etc/passwd', A.O_RDONLY], 1);
+    gate.check('read', [1, 4]);
+    gate.check('close', [1]);
+    gate.done('close', [1], undefined);
+    assert.throws(() => gate.check('read', [1, 4]), refused(E.BADF), 'closed');
+  });
+
+  it('FrameKernel has those calls and no other (a type check)', () => {
+    const kernel = null as FrameKernel | null;
+    if (kernel) {
+      void kernel.call('open', '/etc/passwd', A.O_RDONLY);
+      void kernel.call('display', 'appFile', 'org.example', 'GET', 'index.html');
+      // @ts-expect-error the embedder's
+      void kernel.call('writeFile', '/tmp/x', new Uint8Array());
+      // @ts-expect-error the embedder's
+      void kernel.call('spawn', { path: '/bin/sh', argv: [], env: [] });
+      // @ts-expect-error the embedder's display call
+      void kernel.call('display', 'webAnswer', 1, null);
+    }
+    const link: FrameKernel = new LocalLink();
+    assert.ok(link);
   });
 });

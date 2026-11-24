@@ -47,13 +47,13 @@ export interface AudioControl {
 }
 
 /** The players of the boxes whose sound plays on this page: what resume() calls in the embedder's gesture. */
-const players = new WeakMap<KernelLink, () => Player | null>();
+const players = new WeakMap<object, () => Player | null>();
 
 /**
  * Plays a box's streams on this document, from audio.js and audio.worklet.js at `base`, loaded when its first
  * stream starts: on the page for a box on it, in the frame's document for a box in a frame.
  */
-export function playAudio(link: WorkerLink, base: URL): void {
+export function playAudio(link: Pick<WorkerLink, 'onAudio'>, base: URL): void {
   let player: Player | null = null;
   let loading: Promise<Player> | undefined;
   link.onAudio = (port) => {

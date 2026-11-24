@@ -24,7 +24,7 @@
 
 import { noSharedMemory, sharedMemoryMissing } from '../api/isolation.ts';
 import type { LiteBootMessage } from '../lite/protocol.ts';
-import { WorkerLink, persistHere, serializeError, type BootMessage, type FromKernelWorker } from '../api/link.ts';
+import { WorkerLink, persistHere, serializeError, type BootMessage, type FrameKernel, type FromKernelWorker } from '../api/link.ts';
 import { requestCapture, servePortals, workerCaptures } from '../portal/client.ts';
 import { portalPolicyError } from '../portal/protocol.ts';
 import { E } from '../shared/errno.ts';
@@ -104,12 +104,12 @@ let serveDisplay: (req: Extract<FrameRequest, { type: 'display' }>) => Promise<F
 });
 
 /** The display shown in this page (box.display.attach()): it fills the page, which fills the iframe. */
-async function showDisplay(link: WorkerLink, options: Extract<FrameRequest, { type: 'display' }>['options'], keyboard: (is: 'away' | 'taken') => void): Promise<Screen> {
+async function showDisplay(kernel: FrameKernel, options: Extract<FrameRequest, { type: 'display' }>['options'], keyboard: (is: 'away' | 'taken') => void): Promise<Screen> {
   const { attachScreen } = (await import(screenUrl)) as typeof import('../display/page.ts');
   document.documentElement.style.height = '100%';
   Object.assign(document.body.style, { margin: '0', height: '100%', overflow: 'hidden' });
   const painter = async (): Promise<Worker> => startWorker(painterUrl, await download(painterUrl), 'h5box-display');
-  return attachScreen(document.body, (op, ...args) => link.call('display', op, ...args), painter, options, keyboard);
+  return attachScreen(document.body, (op, ...args) => kernel.call('display', op, ...args), painter, options, keyboard);
 }
 
 async function start(boot: FrameBoot, port: MessagePort, control: MessagePort): Promise<void> {
@@ -121,7 +121,8 @@ async function start(boot: FrameBoot, port: MessagePort, control: MessagePort): 
   enforce(framePolicy(serviceWorkerUrl, [...(wisp ? [wisp] : []), ...boot.connect], fetchSources(boot.network)));
   const [kernelSource, processSource] = await scripts;
   const worker = startWorker(kernelUrl, kernelSource, 'h5box-kernel');
-  const link = new WorkerLink(worker, null, () => worker.terminate());
+  // It calls the kernel as FrameKernel: the kernel worker serves this page those calls and no other (kernel/frame-gate.ts).
+  const link: FrameKernel & Pick<WorkerLink, 'ready' | 'onGpu' | 'onAudio' | 'fail'> = new WorkerLink(worker, null, () => worker.terminate());
   link.ready.catch(() => {}); // the embedder hears of it
   // GPU workers for the processes that draw with OpenGL ES (src/gpu): from blob: URLs, as the others.
   link.onGpu = (port) =>

@@ -13,6 +13,7 @@ import { serializeError, type BootMessage, type CallMessage, type FromKernelWork
 import { restarting } from '../shared/errno.ts';
 import { nativeWaitAsyncWorks, reliableWaitAsync } from '../shared/wait-async.ts';
 import { workerScriptUrl } from '../shared/worker-script.ts';
+import { FrameGate } from './frame-gate.ts';
 import { Kernel } from './kernel.ts';
 import { anyHostMatches } from './net/fetch-rules.ts';
 import { PageFetch } from './net/fetch-page.ts';
@@ -139,15 +140,20 @@ function network(n: BootMessage['network'], page: PageFetch) {
   );
 }
 
-function serve(peer: Peer, { id, method, args }: CallMessage): void {
+/** `gate`: what the page that started this worker may call, when it is a frame's (frame-gate.ts). */
+function serve(peer: Peer, { id, method, args }: CallMessage, gate: FrameGate | null = null): void {
   const target = service as unknown as Record<string, (...a: unknown[]) => unknown> | null;
   Promise.resolve()
     .then(() => {
+      gate?.check(method, args);
       if (!target || typeof target[method] !== 'function') throw new Error(`unknown kernel method ${method}`);
       return restarting(() => target[method](...args));
     })
     .then(
-      (result) => peer.postMessage({ type: 'result', id, result }),
+      (result) => {
+        gate?.done(method, args, result);
+        peer.postMessage({ type: 'result', id, result });
+      },
       (err) => peer.postMessage({ type: 'result', id, error: serializeError(err) }),
     );
 }
@@ -226,9 +232,17 @@ function boot(msg: BootMessage): void {
   }
 }
 
+let booted = false;
+/** With an embedder's port, the page that started this worker is a frame's: it calls what the frame's side calls. */
+let gate: FrameGate | null = null;
 self.onmessage = (ev: MessageEvent) => {
   const msg = ev.data as ToKernelWorker;
-  if (msg.type === 'boot') boot(msg);
-  else if (msg.type === 'call') serve(self, msg);
+  if (msg.type === 'boot') {
+    // Once: another boot would hand its port a kernel.
+    if (booted) return;
+    booted = true;
+    gate = msg.port ? new FrameGate() : null;
+    boot(msg);
+  } else if (msg.type === 'call') serve(self, msg, gate);
   else if (msg.type === 'ping') self.postMessage({ type: 'pong' } satisfies FromKernelWorker);
 };

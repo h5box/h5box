@@ -9,7 +9,7 @@
 
 import { O_RDONLY } from '../shared/abi.ts';
 import { E } from '../shared/errno.ts';
-import { H5BoxError, type KernelLink } from '../api/link.ts';
+import { H5BoxError, type FrameKernel } from '../api/link.ts';
 import type { PackageFile } from '../display/packages.ts';
 import type { HttpHead, HttpRequest } from '../kernel/net/http.ts';
 import {
@@ -71,7 +71,7 @@ function message(err: unknown): string {
   return String((err as Error)?.message ?? err);
 }
 
-function closer(link: KernelLink, id: number): () => void {
+function closer(link: FrameKernel, id: number): () => void {
   let open = true;
   return () => {
     if (!open) return;
@@ -93,13 +93,13 @@ function bytes(chunk: unknown): Uint8Array {
 
 /** Sends a request to `port` and resolves once the response head has arrived. */
 export async function openResponse(
-  link: KernelLink,
+  link: FrameKernel,
   port: number,
   req: HttpRequest,
   signal?: AbortSignal | null,
 ): Promise<StreamedResponse> {
   signal?.throwIfAborted();
-  const id = await link.call<number>('httpOpen', port, req);
+  const id = await link.call('httpOpen', port, req);
   const release = closer(link, id);
   let controller: ReadableStreamDefaultController<Uint8Array> | null = null;
   const onAbort = (): void => {
@@ -114,7 +114,7 @@ export async function openResponse(
   if (signal?.aborted) onAbort();
   let head: HttpHead;
   try {
-    head = await link.call<HttpHead>('httpHead', id);
+    head = await link.call('httpHead', id);
   } catch (err) {
     done();
     throw signal?.aborted ? signal.reason : err;
@@ -126,7 +126,7 @@ export async function openResponse(
     async pull(c) {
       let chunk: Uint8Array;
       try {
-        chunk = await link.call<Uint8Array>('streamRead', id, READ_SIZE);
+        chunk = await link.call('streamRead', id, READ_SIZE);
       } catch (err) {
         done();
         throw err;
@@ -151,7 +151,7 @@ export async function openResponse(
 
 /** Sends a request to `port` and resolves with the whole response. */
 export async function fetchResponse(
-  link: KernelLink,
+  link: FrameKernel,
   port: number,
   req: HttpRequest,
   signal?: AbortSignal | null,
@@ -187,8 +187,8 @@ export async function fetchResponse(
 }
 
 /** Opens a TCP connection to `port` in the box. */
-export async function openConnection(link: KernelLink, port: number): Promise<BoxConnection> {
-  const id = await link.call<number>('connectPort', port);
+export async function openConnection(link: FrameKernel, port: number): Promise<BoxConnection> {
+  const id = await link.call('connectPort', port);
   const release = closer(link, id);
   let readDone = false;
   let writeDone = false;
@@ -213,7 +213,7 @@ export async function openConnection(link: KernelLink, port: number): Promise<Bo
     async pull(c) {
       let chunk: Uint8Array;
       try {
-        chunk = await link.call<Uint8Array>('streamRead', id, READ_SIZE);
+        chunk = await link.call('streamRead', id, READ_SIZE);
       } catch (err) {
         close();
         throw err;
@@ -256,7 +256,7 @@ export async function openConnection(link: KernelLink, port: number): Promise<Bo
  * The boxes this context serves to the portal service worker, by id: their link; the policy they asked for (null:
  * none), and what hears that the worker adds another one instead (a later call on this origin gave it).
  */
-const served = new Map<string, { link: KernelLink; csp: string | null; replaced?: (csp: string | null) => void }>();
+const served = new Map<string, { link: FrameKernel; csp: string | null; replaced?: (csp: string | null) => void }>();
 /** This context's registrations, one after another: two calls of this context do not race to be the last. */
 let registering: Promise<unknown> = Promise.resolve();
 /** The containers whose messages this context answers (one: navigator.serviceWorker). */
@@ -295,7 +295,7 @@ export function requestCapture(request: CaptureRequest, reply: MessagePort): voi
  * Called again for `box`, it is served with what this call says (docs/architecture.md, Portal: 嵌入方追加的 CSP).
  */
 export async function servePortals(
-  link: KernelLink,
+  link: FrameKernel,
   box: string,
   serviceWorkerUrl: string | URL,
   csp?: string,
@@ -423,7 +423,7 @@ function answerPortalWorker(event: MessageEvent): void {
 
 const failed = (port: MessagePort) => (err: unknown): void => port.postMessage({ type: 'error', message: message(err) } satisfies FetchReply);
 
-function serveFetch(link: KernelLink, port: MessagePort, to: number, request: HttpRequest, signal: AbortSignal): void {
+function serveFetch(link: FrameKernel, port: MessagePort, to: number, request: HttpRequest, signal: AbortSignal): void {
   openResponse(link, to, request, signal).then((res) => reply(port, res, res.body), failed(port));
 }
 
@@ -431,8 +431,8 @@ function serveFetch(link: KernelLink, port: MessagePort, to: number, request: Ht
  * Serves a file of package `app` (docs/app-packages.md): the display finds it by what it registered and says what goes
  * back, with the file's bytes, or the file to read as a stream (a large one).
  */
-function serveAppFile(link: KernelLink, port: MessagePort, app: string, method: string, path: string): void {
-  link.call<PackageFile>('display', 'appFile', app, method, path).then((r) => reply(port, r, r.file === undefined ? (r.body ?? new Uint8Array(0)) : fileBody(link, r.file)), failed(port));
+function serveAppFile(link: FrameKernel, port: MessagePort, app: string, method: string, path: string): void {
+  (link.call('display', 'appFile', app, method, path) as Promise<PackageFile>).then((r) => reply(port, r, r.file === undefined ? (r.body ?? new Uint8Array(0)) : fileBody(link, r.file)), failed(port));
 }
 
 /** Hands a response to the worker, its head as it is (the worker puts the embedder's policy before it) and its body. */
@@ -448,8 +448,8 @@ function reply(port: MessagePort, head: HttpHead, body: ReadableStream<Uint8Arra
 }
 
 /** File `path` of the box as a stream that reads as its reader wants: its handle closes at the end, when cancelled, or once dropped. */
-function fileBody(link: KernelLink, path: string): ReadableStream<Uint8Array> {
-  const handle = link.call<number>('open', path, O_RDONLY);
+function fileBody(link: FrameKernel, path: string): ReadableStream<Uint8Array> {
+  const handle = link.call('open', path, O_RDONLY);
   handle.catch(() => {}); // a failure is the stream's (pull)
   let open = true;
   const release = (): void => {
@@ -460,7 +460,7 @@ function fileBody(link: KernelLink, path: string): ReadableStream<Uint8Array> {
     async pull(c) {
       let chunk: Uint8Array;
       try {
-        chunk = await link.call<Uint8Array>('read', await handle, READ_SIZE);
+        chunk = await link.call('read', await handle, READ_SIZE);
       } catch (err) {
         release();
         throw err;
@@ -476,7 +476,7 @@ function fileBody(link: KernelLink, path: string): ReadableStream<Uint8Array> {
   return new ReadableStream(source);
 }
 
-function serveConnect(link: KernelLink, op: ConnectOp, requester: MessagePort): void {
+function serveConnect(link: FrameKernel, op: ConnectOp, requester: MessagePort): void {
   openConnection(link, op.port).then(
     (conn) => {
       const reply: ConnectReply = { type: 'connected', readable: conn.readable, writable: conn.writable };
