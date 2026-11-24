@@ -483,6 +483,7 @@ RELEASE_OUT=<出附件的目录> RELEASE_PREV=<上一个带程序包的 release 
   只核对清单里有上游地址、版本与 sha256、`LICENSES/` 里有许可文本；构建脚本（`h5box/`）与 h5box 的补丁（`patches/`）照旧全放。归类要逐个
   对着清单核，不凭印象；条款要单独看的：vim（Vim 许可）、Info-ZIP、FreeType（按 FTL 用）、Qhull（[NOTICE](../NOTICE) 现在写着源码附件里有
   它没改过的 8.0.2，不放的话那一句要跟着改）。不放的那些在工作站另留一份存档，不随 release 发。
+  crate 的许可表达式里 `AND` 的每一项都要在 `check.sh` 的宽松表里，`OR` 有一项在就行；动手前先用不改的脚本把上次试做的两份附件逐字节复现出来。
 - 发版当天要人工做的：
   1. 发版的树跑完整套回归（`npm run regress -- full`，程序包就是 `RELEASE_APPS` 那份）之后，把它生成的 `node.jsexe`、`npm.tar.gz`（`regress:docker`
      缓存的 `programs/<键>/`）放进 `node/`；`stage.sh` 的 `NODE_COMMIT` 改成那棵树的提交、`NODE_SHA256` 改成那份 `node.jsexe` 的 sha256，

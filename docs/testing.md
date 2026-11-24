@@ -595,7 +595,7 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
   11-24 `page.goto` 30 s 超时又 1 次，在别的步骤文件上：只跑显示的 17 个步骤文件、八片同时跑的记录轮里，`99-display-webwin` 页面模式的
   “raised in turn with foot by z-index…” 一步打开嵌入方的页面（`/embedder`，等 `load`）没等到（agent 起的新窗口那一批合入前的第二轮，内容同 08d54f5）；
   走到这里还没有起盒（盒是页面载入之后才起的），这一步是那一批之前就有的；同样的记录轮另四轮（2bfd15f、38c2514、7e89502 与此前 5b4fca5 的五个文件一轮）都过。
-  同日又 1 次，在 `99-display-drop` 的 frame 一步（嵌入方的页面 30 s 没 load；网页窗口拖过 iframe 那一批的门槛 4feb87e，17 片两片同时跑），那一批没改这个步骤文件，
+  同日又 1 次，在 `99-display-drop` 的 frame 一步（嵌入方的页面 30 s 没 load；网页窗口拖过 iframe 那一批合入之前在自己的树上的门槛，17 片两片同时跑），那一批没改这个步骤文件，
   同一批此前两轮这一步都过。
   11-21 又两步各超过 300 s 1 次，步骤没有输出、`page.evaluate` 一直没返回（页面崩了它会立刻抛错）：`66-tailwind` 的 “a new project, npm install, vite build”（重叠挂载那一批
   合入前的分支一轮，815fe28）、`85-limits` 的 fork 炸弹一步（合入后的 0a46b4c 一轮；这一步不碰挂载）；同一天另两轮整套
