@@ -433,7 +433,7 @@ sha256 `b43a248e07908f23ddfb72e669b2656e96c36fd8cb34e7c8db444b339c874710`）：=
   逐字节比对程序包里的这两个文件与仓库里的。foot 的另两个条目（`foot-server.desktop`、`footclient.desktop`）不带。
 - 许可文件：foot 的 `LICENSE` 已在 `build-foot.sh` 的 `licenses/`（`foot.desktop` 归它）；图标是本项目的，不另要许可文件。
 - 出附件（`tools/release/`）：`stage.sh` 照搬程序包的全部文件，`check.sh` 要 `apps/` 的每个文件在 `THIRD-PARTY.md` 的“文件”表里有一行、每个组件有
-  `LICENSES/` 的目录：发版时 `THIRD-PARTY.md.in` 要加这 21 个文件的行（`foot.desktop` 归 foot；`foot.svg`、`foot.png` 与示例的 18 个归 h5box）。
+  `LICENSES/` 的目录：`THIRD-PARTY.md.in` 已加这 21 个文件的行（`foot.desktop` 归 foot；`foot.svg`、`foot.png` 与示例的 18 个归 h5box）。
 - NOTICE 已写明（接在 foot 那一段后）：`foot.desktop` 是 MIT、原样；旁边的图标是 h5box 自己画的，foot 自己的图标不在程序包里。
 
 ## 出附件：`tools/release/`
@@ -459,9 +459,21 @@ RELEASE_OUT=<出附件的目录> RELEASE_PREV=<上一个带程序包的 release 
   （`node.jsexe` 的提交与 sha256、`patches/` 取哪个提交、去掉上一版的哪些文件、别的按名字加的文件）与三个文档 `THIRD-PARTY.md.in`、`README-bin.md.in`、
   `README-src.md.in`（`@VERSION@`、`@NFILES@`、`@NWHEELS@` 与 wheel 的“文件”“组件”、源码对应、构建工具几张表的行由 `stage.sh` 填）。再加一个 wheel：
   `components.tsv` 加一行 `wheel`、它新的源码各一行 `src`（构建工具写 `-`）；是新的提交编的就在 `THIRD-PARTY.md.in` 的构建记录加一行
-  “wheels <提交>”、`h5box-src/` 加那个提交的 toolchain；`dl/` 放新的源码包（Rust 的另放 `wheels/<包>.crates.txt` 与新的 crate）。
-- 现在的内容是 v0.4.0 的（在 v0.3.0 上换 `python3.wasm`、`python3-lib.tar.gz`、`tzdata.tar.gz`、`zip.wasm`、`unzip.wasm`、`node.jsexe`，加
-  `wheels/` 的 23 个 wheel）。v0.3.0 的两个附件由 ebf2525 的这几个脚本出（拿 v0.1.0 的 `stage/` 重跑与 release 上的逐字节相同）。
+  “wheels <提交>”、`h5box-src/` 加那个提交的 toolchain；`dl/` 放新的源码包（Rust 的另放 `wheels/<包>.crates.txt` 与新的 crate）。再加一个程序：
+  它的脚本钉的源码一行 `pin`（提交、脚本、变量；`.mjs` 的 `x: '<sha256>'` 与文件清单的 `<路径> <sha256>` 也认），上一版附件里没有的源码各一行
+  `up`（组件、文件名、许可文件：`stage.sh` 放进 `upstream/<组件>/` 与 `LICENSES/<组件>/`，`check.sh` 逐字节核对），Rust 程序一行 `cargo`
+  （名字、提交、`Cargo.lock` 的路径；`wheels/<名字>.crates.txt` 是构建输出的链接清单）；`THIRD-PARTY.md.in` 加“文件”“组件”“构建记录”的行
+  （`check.sh` 也核对“组件”里写的每个 `upstream/` 路径与 sha256 在源码附件里）。
+- 现在的内容是 v0.4.0 之后那一版的：在 v0.4.0 的 `stage/` 上（`RELEASE_PREV_VERSION` 默认 0.4.0）换 `ffmpeg.wasm`（de5af0a）与 `node.jsexe`，
+  加图形界面的 17 个程序与数据包、21 个桌面文件（程序包 `w10/apps-dk1b.tgz`）；`node.jsexe` 的提交与 sha256 还是 0.4.0 的，发版时照下面换。
+  v0.4.0 的两个附件由 0b24a77 的这几个脚本出，v0.3.0 的由 ebf2525 的（拿 v0.1.0 的 `stage/` 重跑与 release 上的逐字节相同）。
+- 试做（工作站，2026-11-24，3fe18ce 的脚本；`RELEASE_PREV` 是 v0.4.0 的 `stage/`，程序包 `apps-dk1b.tgz`，`node.jsexe` 仍取 v0.4.0 用的那份，
+  版本号只作标记）：三步都过（54 s），只出了一遍。程序包附件 114,578,896 字节，888 个文件（`apps/` 115 个）：680 个是 v0.4.0 那份的硬链接，208 个是新的
+  （`apps/` 40 个、`LICENSES/` 165 个、三个文档）；源码附件 1,102,172,160 字节，515 个文件：389 个硬链接，126 个新的（`upstream/` 25 个：图形界面的程序
+  的源码包、Khronos 的九个头文件、`webgpu.h` 与它的 `LICENSE`、Noto 的发布附件；78 个 crate；13 个 `toolchain-<提交>.tar.gz`；新的 6 个补丁；
+  `wgpu-rs-triangle.crates.txt` 与 `crates.tsv`；`README.md`、`SHA256SUMS`），去掉 `toolchain-3582087.tar.gz`。新的源码按脚本钉的地址取、sha256 都对上
+  （Wayland 与 mesa-demos 从工作站下载太慢，换一台机器从同样的地址取）。新加的三项检查（`up` 行的许可文件、`cargo` 行的 crate、“组件”写的
+  sha256）各用一个故意弄坏的输入看它失败过。
 - 试做（工作站，2026-11-21；`RELEASE_PREV` 是 v0.3.0 的 `stage/`，程序包 `apps-d7.tgz`（76 个文件，23 个 wheel），`node.jsexe` 取 1491cc7 那轮整套
   回归生成的）：三步都过（56–59 s）。程序包附件 98,992,937 字节，686 个文件（`apps/` 77 个）：420 个是 v0.3.0 那份的硬链接，266 个是新的（`apps/`
   30 个、`LICENSES/` 233 个、三个文档）；源码附件 833,515,520 字节，393 个文件：253 个硬链接，140 个新的（`upstream/` 38 个：37 个 wheel 的源码包与发布的
