@@ -90,6 +90,16 @@ export default async function ({ page, step, assert, has, root, browserName }) {
       ),
     );
   const tool = (p, name, args) => p.evaluate(([n, a]) => window.g.tool(n, a), [name, args]);
+  /**
+   * Until the display has heard the user's last input (operator() passes `test`). The screen sends it on a port of its
+   * own, the agent's calls go in the kernel worker's messages: Firefox may deliver the port's message after round trips
+   * the page began later (docs/testing.md), and the agent's next call would come first.
+   */
+  const untilHeard = async (p, test, what) => {
+    let o;
+    for (const end = performance.now() + 10000; !test((o = await p.evaluate(() => window.box.display.operator()))) && performance.now() < end; ) await p.waitForTimeout(10);
+    assert.ok(test(o), `${what}: ${JSON.stringify(o)}`);
+  };
   const until = async (p, job, pattern, ms = 30000) => {
     let text = '';
     for (const end = performance.now() + ms; performance.now() < end; await p.waitForTimeout(25)) if (pattern.test((text = await p.evaluate((j) => window.g.printed(j), job)))) return text;
@@ -144,8 +154,10 @@ export default async function ({ page, step, assert, has, root, browserName }) {
     const held = await tool(p, 'desktop_input', { actions: [{ type: 'key', keys: 'a' }] });
     assert.deepEqual([held.isError, /holding a key or button/.test(held.content)], [true, true], held.content);
     await p.mouse.up();
+    await untilHeard(p, (o) => !o.holding, `${where}: the user let go`);
+    const up = performance.now();
     const quiet = await tool(p, 'desktop_input', { actions: [{ type: 'key', keys: 'a' }] });
-    assert.match(quiet.content, /used it just now/, `${where}: within the quiet time`);
+    assert.match(quiet.content, /used it just now/, `${where}: within the quiet time, ${Math.round(performance.now() - up)} ms after the user let go the agent was told: ${quiet.content}`);
     assert.doesNotMatch(await p.evaluate((j) => window.g.printed(j), job), /key 30 1/, 'no key of the agent\'s');
     await p.waitForTimeout(quietMs + 100);
     const after = await tool(p, 'desktop_input', { actions: [{ type: 'key', keys: 'a' }] });
@@ -178,6 +190,7 @@ export default async function ({ page, step, assert, has, root, browserName }) {
       const { job } = await desktop(p, 'page', true);
       // The shell's buttons are the user's too: a click on the panel starts the quiet time.
       await p.locator('.panel button').first().click();
+      await untilHeard(p, (o) => o.who === 'user', "the panel's button is the user's");
       const panel = await tool(p, 'desktop_input', { actions: [{ type: 'key', keys: 'a' }] });
       assert.match(panel.content, /used it just now/, 'after the panel\'s button');
       await p.waitForTimeout(quietMs + 100);
@@ -229,7 +242,7 @@ export default async function ({ page, step, assert, has, root, browserName }) {
       // The launcher's button takes its press (the screen does not see it): still the user's, the notice goes at once.
       await p.locator('.launcher').click();
       assert.equal(await p.locator('.menu').isVisible(), true, 'the launcher opened its menu');
-      assert.equal((await p.evaluate(() => window.box.display.operator())).who, 'user', 'a press on the launcher is the user\'s');
+      await untilHeard(p, (o) => o.who === 'user', "a press on the launcher is the user's");
       assert.equal((await p.evaluate(notice)).shown, false, 'the notice goes when the user presses the launcher');
       const pressed = await tool(p, 'desktop_input', { actions: [{ type: 'key', keys: 'a' }] });
       assert.match(pressed.content, /used it just now/, 'after a press on the launcher');
@@ -239,7 +252,7 @@ export default async function ({ page, step, assert, has, root, browserName }) {
       await p.locator('.launcher').focus();
       await move(320);
       await p.keyboard.press('ArrowDown');
-      assert.equal((await p.evaluate(() => window.box.display.operator())).who, 'user', 'a key on the launcher is the user\'s');
+      await untilHeard(p, (o) => o.who === 'user', "a key on the launcher is the user's");
       const keyed = await tool(p, 'desktop_input', { actions: [{ type: 'key', keys: 'a' }] });
       assert.match(keyed.content, /used it just now/, 'after a key on the launcher');
       // A click with no press or key before it (assistive technology activates buttons so) is the user's too.
@@ -247,7 +260,7 @@ export default async function ({ page, step, assert, has, root, browserName }) {
       await p.waitForTimeout(quietMs + 100);
       await move(340);
       await p.locator('.launcher').dispatchEvent('click');
-      assert.equal((await p.evaluate(() => window.box.display.operator())).who, 'user', 'a click alone on the launcher is the user\'s');
+      await untilHeard(p, (o) => o.who === 'user', "a click alone on the launcher is the user's");
       await p.evaluate(() => window.box.shutdown());
     });
 

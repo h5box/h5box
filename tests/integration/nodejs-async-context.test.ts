@@ -81,10 +81,20 @@ describe('Next.js 16 in a box', { skip: missing || (!fixture && 'needs the nextj
   after(async () => box?.shutdown());
   const NEXT = 'env NEXT_TELEMETRY_DISABLED=1 node node_modules/next/dist/bin/next';
 
-  /** The three pages, as two requests with their own headers and cookies, at once. */
-  const pages = async (port: number) => {
+  /**
+   * The three pages, as two requests with their own headers and cookies, at once. A request that fails says when each
+   * was sent and how long it took (since the server was ready), and what the server said.
+   */
+  const pages = async (port: number, said: () => string) => {
+    const t0 = performance.now();
+    const timed: string[] = [];
     const get = async (path: string, n: number) => {
-      const r = await box.fetch(port, { path, headers: { 'x-test': `T${n}`, cookie: `k=v${n}` } });
+      const sent = performance.now();
+      const r = await box.fetch(port, { path, headers: { 'x-test': `T${n}`, cookie: `k=v${n}` } }).catch((err: Error) => {
+        timed.push(`${path} ${Math.round(sent - t0)} + ${Math.round(performance.now() - sent)} ms: ${err.message}`);
+        throw new Error(`${path}: ${err.message}; the requests (sent at + took): ${timed.join(', ')}; the server said:\n${said().slice(-3000)}`);
+      });
+      timed.push(`${path} ${Math.round(sent - t0)} + ${Math.round(performance.now() - sent)} ms`);
       return { status: r.status, text: new TextDecoder().decode(r.body) };
     };
     const home = await get('/', 0);
@@ -102,7 +112,7 @@ describe('Next.js 16 in a box', { skip: missing || (!fixture && 'needs the nextj
   it('next dev --webpack renders each request with its own headers and cookies', async () => {
     const server = await serve(`${NEXT} dev --webpack -p 3000`, /Ready in/);
     try {
-      await pages(3000);
+      await pages(3000, server.output);
       assert.doesNotMatch(server.output(), /Invariant|⨯/, server.output());
     } finally {
       await server.stop();
@@ -116,7 +126,7 @@ describe('Next.js 16 in a box', { skip: missing || (!fixture && 'needs the nextj
     assert.match(build.out, /ƒ \/dyn/);
     const server = await serve(`${NEXT} start -p 3001`, /Ready in/);
     try {
-      await pages(3001);
+      await pages(3001, server.output);
     } finally {
       await server.stop();
     }
