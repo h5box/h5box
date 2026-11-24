@@ -73,7 +73,7 @@ h5box/
 │   ├── wasm/         加载时改写 Wasm：内存改为共享导入，导出函数表和全局
 │   ├── portal/       Service Worker、页面侧 client、WebSocket 垫片、前端路由、截图、公网分享
 │   ├── frame/        frame 页面（专用源上）：启动内核、加 CSP、注册并回答 Portal 的 SW
-│   ├── display/      显示：合成器、仲裁、程序登记、screen.js、外壳 shell.js、桌面 desktop.js、画师。禁：import 内核（只经 host.ts）
+│   ├── display/      显示：合成器、仲裁、程序登记、画师；页面 screen、shell、desktop、网页窗口 webwin。禁：import 内核（只经 host.ts）
 │   ├── gpu/          GPU Worker：命令环，GLES、EGL→WebGL 2，webgpu.h→WebGPU；C 侧 toolchain/gles/、webgpu/
 │   ├── audio/        声音的页面一侧（→ audio.js、audio.worklet.js）：每条流一个 AudioContext，Worklet 读共享内存里的环
 │   ├── lite/         精简 box：LiteBox（→ lite.js）、Worker 的服务（→ lite.worker.js）、目录挂载与符号链接、just-bash 补丁
@@ -137,7 +137,7 @@ flowchart TB
   page -- "postMessage：调用与事件" --> kernel
   page -. "frame 模式：MessagePort" .-> frame -.-> kernel
   page -. "回退（fallback: lite）：调用与事件" .-> lite
-  sw -- "端口请求" --> page
+  sw -- "端口请求（预览、桌面的网页窗口）" --> page
   visitor --> relay -- "一个 WebSocket，每个访客一个流" --> page
   kernel --> fs --> ext
   fs --> idb & rootfs
@@ -169,7 +169,7 @@ flowchart TB
 - `docs/volumes.md`：持久卷（`box.mount` 的 `volume`、目录挂载的 `localVolume`）：用法、存放接口、语义、格式、落盘、合并、数字、分步。
 - `docs/gui.md`：图形界面与两条桥的调研（形态、实验、线程与命令环、分期、取舍）；`docs/webgpu.md`：WebGPU 的选型、做法与数字。
 - `docs/display.md`：显示：`box.display` 的用法、窗口与屏幕、外壳、剪贴板、键盘、输入法、指针锁与全屏、拖入、常亮、agent 与用户的仲裁、协议。
-- `docs/desktop.md`：桌面：`.desktop` 的登记与图标、`apps`/`icon`/`launch`/`onApps`、默认图标、外壳的桌面模式、上限、数字、分步。
+- `docs/desktop.md`：桌面：`.desktop` 的登记与图标、`apps`/`icon`/`launch`/`onApps`、桌面模式、网页窗口与它的安全、分步、要用户定的。
 - `docs/browser-capabilities.md`：浏览器轻量能力的核实、实测与取舍；已做：指针锁全屏、frame 的 `allow`、存储、声音、输入法、拖入、常亮
 - `docs/audio.md`：声音（只播放）：`box.audio` 的用法、`/dev/dsp` 与 ioctl 表、采样率与缓冲、手势、frame、数字、要人测、以后。
 - `docs/audit.md`：审计记录：事件与字段、归属（含 HTTPS）、汇总、note 的来源、远程读取的开关、检查点与回滚、开销。
@@ -203,7 +203,7 @@ flowchart TB
   复验（`demo-smoke.mjs`）。行为与 Linux 对不上时先在真实 Linux 上跑出结论（`tests/programs/native/`），再改内核并逐条断言。
 - 异步等待不直接用 `Atomics.waitAsync`（WebKit 的不可靠）：内核用 `waitAsync(platform, …)`，JS 可执行文件用
   `ScriptContext.waitAsync`，判据在 `shared/wait-async.ts`。辅助 Worker 等待期间留着引用；叫醒对方要改字的值，不能只 notify。
-- 时钟：墙上时刻经 `BoxRealtime`、宿主时钟用 `hostNow()`；时限与耗时用 `performance.now()`；读墙上时钟的行标 `// wall clock: 理由`。
+- 时钟：墙上时刻经 `BoxRealtime`、宿主时钟用 `hostNow()`；时限与耗时用 `performance.now()`，跨线程的截止用墙上时刻（宿主时钟各线程不一定一致）。
 - V8 对别的线程增长共享内存是懒通知：回应前等别的线程看见（`growthSeen`），新线程实例化后 `memory.grow(0)`（改 `mm.ts` 时保住）；新进程的内存由内核线程建。
 - 浏览器里内核做完事空转 0.5 ms 再等门铃（`Platform.idleSpinMs`），改主循环要在三种浏览器各量 `git status` 与终端输出。
 - 合入 `main` 前 `npm run regress`（按改动）在 Node、Chromium、Firefox 全绿（本机只有 Chromium，其余在工作站）；发版前
@@ -244,8 +244,8 @@ flowchart TB
   pip 能装的纯 Python 包不进程序包；19:25 下一个带程序包的版本起，源码附件不放宽松许可组件的源码（清单照旧给地址与 sha256）。
 - 11-22 04:40 用户决定（存储）：做持久卷（`docs/volumes.md`），不给逐文件挂载合批；存放处由嵌入方给；同卷第二个 box 拒绝（`EBUSY`），不给只读视图。
 - 11-22 07:11 用户决定（图形界面）：两条桥都做、重性能与体积，gui.md 七项取舍按建议；WebGPU 三步已合入（Rust 的 wgpu 走 gles 后端），两批并行。
-- 11-24 用户决定（桌面）：04:17 轻量桌面（图标、任务栏，agent 能操控），先只做电脑浏览器；08:05 内置程序用网页窗口做；09:53 程序打成应用包
-  （清单加网页代码，带标准接口），用 frame 时用户拖入、agent 放入都能装，不用时默认只嵌入方能装；09:58 盒子优先的用户是 AI，嵌入方给网址的程序暂不做。
+- 11-24 用户决定（桌面）：04:17 轻量桌面（图标、任务栏，agent 能操控），先只做电脑浏览器；08:05 内置程序用网页窗口做；09:53 程序打成应用包，用
+  frame 时用户拖入、agent 放入都能装，不用时默认只嵌入方能装；09:58 盒子优先的用户是 AI，嵌入方给网址的程序暂不做。待定（发版前）：frame 里网页窗口默认开。
 - 11-17 18:00 用户决定（方向）：AI agent 跑在 box 外、把 box 当执行沙箱；手机端与真机 Safari 以后再测。
 - 11-17 用户决定：21:47 已发布的 C 程序（BusyBox、bash、git、curl 等）暂不在 w10 工具链上重编，libc 的修复随下次重编带上；
   22:02 “网关解密注入”暂不做，优先考虑不部署网关的场景；22:38 上游的问题统一不上报（文档里只记“已知的上游问题与绕法”）；

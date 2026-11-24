@@ -306,6 +306,8 @@ const id = await box.display.launch('notes.desktop');              // 网页窗�
   输入：frame 模式下它看像素与接口，其余带原因跳过。时限用 `performance.now()`。
 - 工作站只跑这个步骤文件：第一轮 Chromium 12 过 0 败，Firefox 10 过 2 败（页面模式点盖板、点 foot 之后键盘没交过去，产品的问题，
   见上表“激活”“键盘交接”），WebKit 11 过 1 败（步骤自己的：按外壳的按钮之后等顶层页面的焦点进 frame）；修了之后三种浏览器各 12 过 0 败。
+- 没验证的：`shell: false`（嵌入方自己画外壳）下的网页窗口；分数缩放下 iframe 的位置（代码按输出的角摆，没有步骤核对）；Firefox 的 frame 模式下
+  iframe 里的 DOM 与键盘（Playwright 够不着）；真机 Safari；内容的服务器没起时窗口里的样子（Portal 的错误页）；载入超过 30 秒的页面。
 
 **体积**（`node scripts/build.mjs`，minify；gzip 是 `gzip -9 < 文件 | wc -c`，字节；之前是 12f56d4，之后是这一步合入的树）：
 
