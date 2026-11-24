@@ -320,8 +320,8 @@ Corporation, Copyright 1996, 1998 The Open Group, Copyright (c) 1996 by Silicon
 Graphics Computer Systems, Inc., Copyright (c) 1996 X Consortium).
 
 The display's test clients, wl-client.wasm and sdl3-demo.wasm (built by
-tools/toolchain/build-wayland.sh; in the program package the tests use, in no
-release yet), link Wayland 1.24.0 (MIT licence), libxkbcommon 1.13.2 (MIT and
+tools/toolchain/build-wayland.sh; in the program package from
+0.5.0), link Wayland 1.24.0 (MIT licence), libxkbcommon 1.13.2 (MIT and
 X11-style licences, in its LICENSE) and, the second, SDL3 3.4.20 (zlib
 licence), with the patches in tools/toolchain/patches/ (h5box's parts:
 Apache-2.0 OR MIT). wl-client.wasm also contains code generated from
@@ -331,7 +331,7 @@ Arne Petersen, Copyright © 2017, 2018 Red Hat, Inc., Copyright © 2018 Purism
 SPC; under the permission notice in that file).
 
 The terminal foot.wasm (built by tools/toolchain/build-foot.sh; in the program
-package the tests use, in no release yet; an image carries it only where it is
+package from 0.5.0; an image carries it only where it is
 named) contains foot 1.28.0, fcft 3.3.3 and tllist 1.1.0 (MIT licence),
 pixman 0.46.4 (MIT licence), FreeType 2.15.0 (the FreeType License; its BDF
 and PCF drivers under X11-style licences), fontconfig 2.18.4
@@ -359,8 +359,8 @@ under the Creative Commons Attribution-ShareAlike 4.0 International licence)
 is not part of the package.
 
 The CJK font layer, fonts-noto-sans-sc.tar.gz (made by
-tools/toolchain/fonts-cjk.mjs; in the program package the tests use, in no
-release yet; an image carries it only where it is named), contains Noto Sans
+tools/toolchain/fonts-cjk.mjs; in the program package from
+0.5.0; an image carries it only where it is named), contains Noto Sans
 SC 2.004, regular (https://github.com/notofonts/noto-cjk, release Sans2.004),
 unmodified, Copyright 2014-2021 Adobe (http://www.adobe.com/), licensed under
 the SIL Open Font License, Version 1.1, whose text is in that package
@@ -368,7 +368,7 @@ the SIL Open Font License, Version 1.1, whose text is in that package
 (Apache-2.0 OR MIT) and the cache fontconfig 2.18.4 made of its directory.
 
 The LVGL demo, lvgl-demo.wasm (built by tools/toolchain/build-lvgl.sh; in the
-program package the tests use, in no release yet; an image carries it only
+program package from 0.5.0; an image carries it only
 where it is named), contains LVGL 9.6.0 (MIT licence, Copyright (c) 2025 LVGL
 Kft) with its UNSCII 16 font (public domain) and the images of its widgets
 demo, patched by tools/toolchain/patches/lvgl-wayland-memfd.patch (h5box's
@@ -382,8 +382,8 @@ WebGL 2; its translation follows the uniform location and pixel size logic of
 Emscripten's library_webgl.js (https://github.com/emscripten-core/emscripten;
 MIT licence, Copyright 2010 The Emscripten Authors).
 The OpenGL ES examples gles2-demo.wasm, es2gears.wasm and sdl3-gl-demo.wasm
-(built by tools/toolchain/build-gles.sh; in the program package the tests use,
-in no release yet; an image carries them only where it is named) link h5box's
+(built by tools/toolchain/build-gles.sh; in the program package from
+0.5.0; an image carries them only where it is named) link h5box's
 libEGL and libGLESv2 (tools/toolchain/gles/), built with the Khronos EGL and
 OpenGL ES headers (EGL-Registry and OpenGL-Registry, Copyright The Khronos
 Group Inc., under the Apache License 2.0 and the MIT licence), Wayland 1.24.0
@@ -396,7 +396,7 @@ Ltd), and sdl3-gl-demo.wasm links SDL3 3.4.20 (zlib licence).
 
 The OpenGL ES programs raylib-demo.wasm, imgui-demo.wasm and gles3-check.wasm
 (built by tools/toolchain/build-raylib.sh, build-imgui.sh and build-gles.sh;
-in the program package the tests use, in no release yet; an image carries them
+in the program package from 0.5.0; an image carries them
 only where it is named) link h5box's libEGL and libGLESv2, Wayland 1.24.0 and
 libxkbcommon 1.13.2 as the OpenGL ES examples do. raylib-demo.wasm contains
 raylib 6.2 (https://github.com/raysan5/raylib; zlib licence; Copyright (c)
@@ -422,7 +422,7 @@ webgpu.yml (webgpu.json) of webgpu-headers
 a1dc77409bb2b8bd80540cbf4b8db219e123e909; BSD 3-Clause License, Copyright (c)
 2019, "WebGPU native" developers); libwebgpu is built with its webgpu.h. The
 WebGPU example wgpu-triangle.wasm (built by tools/toolchain/build-webgpu.sh; in
-the program package the tests use, in no release yet; an image carries it only
+the program package from 0.5.0; an image carries it only
 where it is named) links libwebgpu, Wayland 1.24.0 (MIT licence) and code
 generated from xdg-shell.xml of wayland-protocols 1.45 (MIT licence).
 wgpu-compute.wasm and wgpu-windows.wasm link the same libwebgpu.
