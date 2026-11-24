@@ -125,8 +125,9 @@ Portal 预览页）写得到，改了它们，以后起的 box 就会跑被改�
 | `<名>.svg` | `/usr/share/icons/hicolor/scalable/apps/<名>.svg` |
 | `<名>.png` | 按 PNG 头里的大小：正方形进 `/usr/share/icons/hicolor/NxN/apps/<名>.png`，别的进 `/usr/share/pixmaps/<名>.png` |
 
-- 程序包里带它们的：foot（发布包自带的 `foot.desktop`、`foot.svg`、`foot.png`，`build-foot.sh` 放进输出目录）与示例程序（`tools/toolchain/desktop/` 的
-  条目与通用图标，`node tools/toolchain/desktop.mjs <程序目录>` 放进去）；从程序包 `apps-dk1` 起。演示镜像里只有 `sdl3-demo` 有。
+- 程序包里带它们的：foot（发布包自带的 `foot.desktop`，`build-foot.sh` 放进输出目录；图标 `foot.svg`、`foot.png` 是本项目自己画的）与示例程序
+  （`tools/toolchain/desktop/` 的条目与通用图标）；本项目的这些由 `node tools/toolchain/desktop.mjs <程序目录>` 放进去。从程序包 `apps-dk1` 起
+  （foot 的图标自 `apps-dk1b` 起是自己画的）。演示镜像里只有 `sdl3-demo` 有。
 - 条目的 ID 不叫 `<名>.desktop` 的（反向域名）、要几种尺寸的图标：放进程序的数据包（解在 `/` 的 `.tar.gz`，同 `foot-data.tar.gz`），路径照它们自己的安装。
 - 嵌入方的程序：`--extra` 放到 `/usr/share/applications`、`/usr/share/icons/hicolor/…`；默认的桌面图标放 `/etc/skel/Desktop`（合并进 mkrootfs 放的）。
   不带这几个文件的程序目录打出的镜像与以前逐字节相同。

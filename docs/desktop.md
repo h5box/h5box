@@ -132,8 +132,9 @@ interface LaunchOptions { files?: string[]; uris?: string[]; env?: Record<string
   “桌面条目与图标”：`<名>.desktop` → `/usr/share/applications/<名>.desktop`（与 `/etc/skel/Desktop` 的链接），`<名>.svg` →
   `/usr/share/icons/hicolor/scalable/apps/`，`<名>.png` → 按它的大小进 `/usr/share/icons/hicolor/NxN/apps/`（不是正方形进 `/usr/share/pixmaps/`）。
   别的文件名（反向域名的 ID）、多个尺寸，放进程序的数据包（解在 `/`，同 `foot-data.tar.gz`）。
-- **foot**：用它发布包自带的 `foot.desktop` 与图标（`scalable/apps/foot.svg`、`48x48/apps/foot.png`），一字不改：`build-foot.sh` 把它们放进输出目录，
-  随 `foot.wasm` 进程序包，以后重编自动带上。`foot-server.desktop`、`footclient.desktop` 不带（那两个程序没编，带了是起不来的启动器）。foot 窗口的
+- **foot**：用它发布包自带的 `foot.desktop`，一字不改：`build-foot.sh` 把它放进输出目录，随 `foot.wasm` 进程序包，以后重编自动带上。图标是本项目
+  自己画的终端图标（`tools/toolchain/desktop/foot.svg` 与它 48 像素的 `foot.png`，在镜像里是 `scalable/apps/foot.svg`、`48x48/apps/foot.png`），
+  `desktop.mjs` 在程序目录里有 `foot.wasm` 时放上；发布包自己的图标是 CC BY-SA 4.0，不带（见“用户定了的”）。`foot-server.desktop`、`footclient.desktop` 不带（那两个程序没编，带了是起不来的启动器）。foot 窗口的
   app_id 是 `foot`，对上 `foot.desktop`。
 - **示例程序**（LVGL、raylib、Dear ImGui、SDL3、es2gears、三个 WebGPU 的与 Rust 的 wgpu）：`tools/toolchain/desktop/` 各一个最小的条目（中英两种
   名字），图标都是同一个通用的 SVG（`app.svg`，本项目的许可）；`node tools/toolchain/desktop.mjs <程序目录>` 给目录里有的程序放上。`sdl3-demo` 的
@@ -286,7 +287,7 @@ WebKit 26.6 的记录轮（工作站，八个步骤文件同时跑）：`attach(
 1. **这一步**：登记与启动的四个方法、窗口对上程序、外壳的桌面模式、程序的条目与图标。
 2. **网页窗口**：嵌入方用网页做的程序（iframe 的窗口，与 Wayland 的窗口一起叠放、进任务栏）；它们的登记（`AppInfo` 的另一种 `type`）；`Link` 的条目在
    网页窗口里打开。
-3. **用网页窗口做的文件管理与看图**：`~/Desktop` 里的普通文件与文件夹上桌面（这一步只认 `.desktop`）、双击按 `MimeType` 选程序打开、拖动排列与记住位置。
+3. **内置程序，用网页窗口做**（文件管理、文本编辑、看图）：`~/Desktop` 里的普通文件与文件夹上桌面（这一步只认 `.desktop`）、双击按 `MimeType` 选程序打开、拖动排列与记住位置。
 4. **第一批盒里的图形程序**：编辑器、看图、浏览文件等真正的程序（GTK、Qt 不在盒里）带它们自己的条目。
 5. **给 agent 的工具**（单独的一步）：把 `apps()`、`launch()`、`windows()` 等接进 agent 的工具，输入的来源与仲裁，页面上“agent 在操作”的提示。
 
@@ -295,10 +296,13 @@ WebKit 26.6 的记录轮（工作站，八个步骤文件同时跑）：`attach(
 
 ## 要用户定的
 
-- foot 的图标：它的 SVG 里写的许可是 CC BY-SA 4.0（作者 Lennard Hofmann，图形来自 freesvg.org），不是 foot 的 MIT。原样分发并署名、指明许可就可以
-  （NOTICE 已写；见 [third-party-programs.md](third-party-programs.md)），改它的成品要用同样的许可。接受它，还是换成自己画的终端图标：定下来之前，
-  带它的东西不往外发；现在它只在工作站的程序包里，不入库。
 - 默认图标只在家目录还没有 `~/Desktop` 时复制一次：以后的版本内置了新程序，老用户的桌面上不会多出它的图标（启动器里有）；删掉整个 `~/Desktop`
   会恢复默认。要不要改成“新内置的程序给老用户的桌面补上”（得在家目录里记下给过哪些）。
+
+用户定了的（11-24）：
+
+- foot 的图标换成自己画的终端图标（8f3a273，程序包 `apps-dk1b` 起）。foot 发布包的图标是 CC BY-SA 4.0，不是 foot 的 MIT，不再带；经过见
+  [third-party-programs.md](third-party-programs.md)。
+- 内置程序（文件管理、文本编辑、看图）用网页窗口做，排在网页窗口那一步之后；盒里的图形程序（上面的第 4 步）不为它们先做。
 
 先这样定了、可以改的：登记放在 `display.js` 里，不另做按需的脚本（见“数字”）；演示页没有屏幕，这一步没加“桌面”的入口，排在后面的候选里。

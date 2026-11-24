@@ -418,23 +418,23 @@ gles3-check 的 vertex-arrays 改了判定（[gui.md](gui.md)“二期第 2 步�
 
 桌面第 1 步（[desktop.md](desktop.md)）的桌面条目与图标，在工作站的程序包 `w10/apps-dk1.tgz` 里（111,692,025 字节，sha256
 `44ff30a5d303b1c107ad2761417f480bf7d2dd0aca0d276d0006a3b376f1a8ef`；= `apps-g14b.tgz` 加 21 个文件，别的 93 个逐字节相同，逐个核对过）。不是程序：
-mkrootfs 让它们随同名的程序进镜像（[images.md](images.md)“桌面条目与图标”），没有重编任何程序：
+mkrootfs 让它们随同名的程序进镜像（[images.md](images.md)“桌面条目与图标”），没有重编任何程序。现在用的是 `w10/apps-dk1b.tgz`（111,691,847 字节，
+sha256 `b43a248e07908f23ddfb72e669b2656e96c36fd8cb34e7c8db444b339c874710`）：= `apps-dk1.tgz` 只换 `foot.svg`、`foot.png` 两个文件（别的 112 个逐字节相同，
+逐个核对过），由仓库的 `tools/toolchain/desktop.mjs` 在解开的 `apps-dk1` 上放出来。下表是 `apps-dk1b` 的：
 
 | 文件 | 是什么 | 许可 | 来自 |
 | --- | --- | --- | --- |
 | `foot.desktop`（222 字节，sha256 `6e6cc17d67eee442cc59290a1b72ef904a71084a319b349ea520ef81a3cee3d3`） | foot 1.28.0 发布包里的 `foot.desktop`，原样 | MIT（foot 的 `LICENSE`） | `foot-1.28.0.tar.gz`（codeberg.org/dnkl/foot，sha256 `ee73c292a4b457004b38c2df178eac025ab0b849fdd9e13253c1f8b5cf110710`）；`build-foot.sh` 自 68d1d92 起放进输出目录 |
-| `foot.svg`（3,165 字节，sha256 `afd748355f6feffb2203982abc963d9c503121b8fb394c23dbbcc9ba546e6e04`）、`foot.png`（977 字节，48×48，sha256 `dc3b240009fbf926225d939220b5c3294d8043ca701ff32910070813d0e1591c`） | 同一个发布包的 `icons/hicolor/scalable/apps/foot.svg`、`icons/hicolor/48x48/apps/foot.png`，原样 | **CC BY-SA 4.0**：SVG 自己的元数据写明（作者写的是 Lennard Hofmann；foot 的 README 致谢 Ordoviz 设计了这个图标；图形来自 freesvg.org 的 human-footprints）；PNG 是同一个图标、没有元数据，按同样的许可对待 | 同上 |
+| `foot.svg`（672 字节，sha256 `24ea7b28815516acb538884f3be9c157e148f0a1739fb75fc322987ecd5691dd`）、`foot.png`（981 字节，48×48，sha256 `ba32c298f3afd3245a81b470a092979ed9579bb7b0f336aec8b31152858be0e5`） | h5box 自己画的终端图标（`tools/toolchain/desktop/foot.svg`；`foot.png` 是它按 48 像素画出来的），用 foot 的图标名：`tools/toolchain/desktop.mjs` 在程序目录里有 `foot.wasm` 时放进去 | Apache-2.0（h5box 的） | 8f3a273 |
 | `es2gears`、`imgui-demo`、`imgui-wgpu-demo`、`lvgl-demo`、`raylib-demo`、`sdl3-demo`、`wgpu-rs-triangle`、`wgpu-triangle`、`wgpu-windows` 的 `.desktop` 与 `.svg`（18 个） | h5box 的最小桌面条目（`tools/toolchain/desktop/<名>.desktop`）与通用图标（`app.svg`，各一份同样的），`tools/toolchain/desktop.mjs` 放进程序包 | Apache-2.0（h5box 的） | 68d1d92 |
 
-- foot 的图标是署名—相同方式共享的许可：原样随程序包与镜像分发可以，要署名并指明许可；改它（缩放出新的尺寸、换色）的成品要用同样的许可。
-  不入库、不进页面脚本（页面只把盒里的图当 `<img>` 显示）。foot 的另两个条目（`foot-server.desktop`、`footclient.desktop`）不带。
-- 许可文件：foot 的 `LICENSE` 已在 `build-foot.sh` 的 `licenses/`；CC BY-SA 4.0 的全文发版时放进附件的许可目录（`https://creativecommons.org/licenses/by-sa/4.0/legalcode`）。
+- foot 发布包自己的图标（`icons/hicolor` 的 `foot.svg`、`foot.png`；SVG 的元数据写明 CC BY-SA 4.0）不带：用户 11-24 决定换成自己画的。带它的只有
+  `apps-dk1.tgz`，只在工作站，没有往外发过（发版、演示、给下游的镜像都没有）；`build-foot.sh` 自 8f3a273 起不再取它。集成测试 `desktop.test.ts`
+  逐字节比对程序包里的这两个文件与仓库里的。foot 的另两个条目（`foot-server.desktop`、`footclient.desktop`）不带。
+- 许可文件：foot 的 `LICENSE` 已在 `build-foot.sh` 的 `licenses/`（`foot.desktop` 归它）；图标是本项目的，不另要许可文件。
 - 出附件（`tools/release/`）：`stage.sh` 照搬程序包的全部文件，`check.sh` 要 `apps/` 的每个文件在 `THIRD-PARTY.md` 的“文件”表里有一行、每个组件有
-  `LICENSES/` 的目录：发版时 `THIRD-PARTY.md.in` 要加这 21 个文件的行（foot 的三个归 foot，图标的组件另起一行、许可 CC-BY-SA-4.0；示例的 18 个归 h5box），
-  `LICENSES/` 加 CC BY-SA 4.0 的目录。
-- NOTICE 已写明（接在 foot 那一段后）：`foot.desktop` 是 MIT；图标是 CC BY-SA 4.0、原样分发，署名照两处来源分开写——SVG 的元数据写的作者是
-  Lennard Hofmann、图形来自 freesvg.org 的 human-footprints，foot 的 README 致谢 Ordoviz 设计并贡献了这个图标（两处都对着 1.28.0 的原文核对过）。
-- 这个图标用不用还要用户定（[desktop.md](desktop.md)“要用户定的”）：定下来之前，带它的东西不往外发（发版、演示、给下游的镜像）。
+  `LICENSES/` 的目录：发版时 `THIRD-PARTY.md.in` 要加这 21 个文件的行（`foot.desktop` 归 foot；`foot.svg`、`foot.png` 与示例的 18 个归 h5box）。
+- NOTICE 已写明（接在 foot 那一段后）：`foot.desktop` 是 MIT、原样；旁边的图标是 h5box 自己画的，foot 自己的图标不在程序包里。
 
 ## 出附件：`tools/release/`
 
