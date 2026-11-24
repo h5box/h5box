@@ -494,6 +494,16 @@ API 再缩一次、坐标就对不上；1568 与 115 万像素在两档里都原
 变量（`box.env` 只影响此后起的进程），`run` 不受影响；工具的说明也叫模型用 `launch`、`run` 而不是 bash。起程序不是键鼠，不被用户的输入拒绝
 （见 display.md“输入的来源与仲裁”）。
 
+**用户正在操作时起的程序**：`launch` 带 `source: 'agent'`（`DisplayOps.launch` 的第二个参数，远程的 `display.launch` 在页面一侧一律加上），`run`
+的作业以 `jobs.start(command, { env, source: 'agent' })` 起（`Jobs.start` 拿到进程号就调 `box.display.started(pid, { source: 'agent' })`，远程时
+也在页面一侧，早于程序能开窗口）。合成器据此把用户正在操作时开的新窗口放在用户的窗口下面、不给键盘（[display.md](display.md)“agent 起的新窗口”）。
+新窗口都没拿键盘时回答多一行，本地与远程逐字相同：
+
+- 用户在操作（问 `operator()`）：`It does not have the keyboard: the user is using the desktop, so it opened under the window they are in, which keeps the keyboard (what they type stays theirs). Before you type into it, activate it (desktop_manage, action activate, window 3): while they keep using the desktop that is refused and says how long to wait; if they go on, ask them.`
+- 别的缘故：`It does not have the keyboard: activate it (desktop_manage, action activate, window 3) before you type into it.`
+
+工具的定义不变（多出的只在这种回答里）。只有桌面工具的 `run` 带来源：模型经通用的 `jobs` 工具或 bash 起的图形程序认不出是 agent 的，照以前。
+
 **各适配怎样开**：
 
 - 通用函数工具：`genericTools(kit)` 多出三个，`runTool` 认它们；图片同读图片（Chat Completions 用 `toolImagesMessage()`，带 `detail`）。

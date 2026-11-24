@@ -625,7 +625,15 @@ const OPS: Record<string, Op> = {
       c.served.shells.delete(a.shell as number);
     },
   },
-  'jobs.start': { group: 'jobs', run: (c, a) => c.kit.jobs.start(str(a, 'command'), { cwd: opt(a, 'cwd'), env: opt(a, 'env'), limits: limitsArg(c, a) }) },
+  'jobs.start': {
+    group: 'jobs',
+    run: (c, a) => {
+      // The desktop's run (source 'agent'): its windows are an agent's, said here as its process starts (not a round trip later).
+      if (a.source !== undefined && a.source !== 'agent') throw new RemoteError('invalid', "source must be 'agent'");
+      const source = a.source === 'agent' && c.served.info.tools.includes('display') ? ('agent' as const) : undefined;
+      return c.kit.jobs.start(str(a, 'command'), { cwd: opt(a, 'cwd'), env: opt(a, 'env'), limits: limitsArg(c, a), source });
+    },
+  },
   'jobs.read': { group: 'jobs', run: async (c, a) => c.kit.jobs.read(a.id as number) },
   'jobs.wait': {
     group: 'jobs',
@@ -831,7 +839,7 @@ const OPS: Record<string, Op> = {
   'display.writeClipboard': { group: 'display', run: (c, a) => displayOf(c).writeClipboard(str(a, 'text')) },
   // The box's programs (docs/desktop.md): starting one runs what its entry says, as the desktop's launcher would.
   'display.apps': { group: 'display', run: (c) => displayOf(c).apps() },
-  'display.launch': { group: 'display', run: (c, a) => displayOf(c).launch(str(a, 'app')) },
+  'display.launch': { group: 'display', run: (c, a) => displayOf(c).launch(str(a, 'app'), { source: 'agent' }) },
   'display.wait': {
     group: 'display',
     abortable: true,

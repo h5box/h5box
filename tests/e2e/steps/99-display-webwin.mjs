@@ -51,8 +51,13 @@ function look(points = []) {
     const e = root.elementFromPoint(x, y);
     return e ? `${e.tagName.toLowerCase()}${e.className ? `.${e.className}` : ''}` : null;
   };
+  const rect = (e) => {
+    const r = e.getBoundingClientRect();
+    return [r.left, r.top, r.width, r.height];
+  };
   return {
-    frames: [...root.querySelectorAll('.web iframe')].map((f) => ({ sandbox: f.getAttribute('sandbox'), credentialless: f.hasAttribute('credentialless'), allow: f.getAttribute('allow'), referrer: f.referrerPolicy, tab: f.tabIndex, src: f.src })),
+    frames: [...root.querySelectorAll('.web iframe')].map((f) => ({ sandbox: f.getAttribute('sandbox'), credentialless: f.hasAttribute('credentialless'), allow: f.getAttribute('allow'), referrer: f.referrerPolicy, tab: f.tabIndex, src: f.src, rect: rect(f) })),
+    frameRects: [...root.querySelectorAll('.frame')].map((f) => ({ window: f.dataset.window, rect: rect(f) })),
     covers: root.querySelectorAll('.web .cover').length,
     at: points.map(([x, y]) => at(x, y)),
     active: root.activeElement ? `${root.activeElement.tagName.toLowerCase()}.${root.activeElement.className}` : null,
@@ -358,6 +363,131 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
     });
   };
 
+  /**
+   * The user types into foot without a pause long enough to end their quiet time (a key every 40 ms) while the agent's
+   * tools start three programs: one launched (an entry's foot, which writes what it gets as it gets it), one run (a job's
+   * foot, the same), a web window. Each opens under foot, without the keyboard, and the tools say so; foot gets every
+   * key, they none. Once the user is quiet, the agent raises its foot and types into it.
+   */
+  const agentWhileTyping = async (p, frame, label) => {
+    const raw = (file) => `stty -icanon -echo; exec cat > ${file}`;
+    await p.evaluate(async (exec) => {
+      window.agent = await import('/dist/agent.js');
+      window.kit = new window.agent.AgentToolkit(window.box, { desktop: true });
+      await window.box.writeFile('/usr/share/applications/agent-foot.desktop', `[Desktop Entry]\nType=Application\nName=Agent foot\nExec=foot -- /bin/sh -c "${exec}"\n`);
+    }, raw('/tmp/agent-typed'));
+    assert.equal((await p.evaluate(() => window.box.exec('command -v stty'))).exitCode, 0, 'stty in the image');
+    await link(p, `${label}-ag`, { name: 'Agent web' });
+    const tool = (name, args) => p.evaluate(([n, a]) => window.agent.runTool(window.kit, n, a), [name, args]);
+    const footId = await foot(p);
+    const read = (file) => p.evaluate((f) => window.box.readFile(f, 'utf-8').catch(() => null), file);
+    const keysOf = async (id) => (await said(p)).filter((m) => m.webwin === id && m.key).map((m) => m.key);
+    await until(p, "foot's window on the page", async () => (await state(p, frame, [[100, 120]]))?.at[0] === 'canvas');
+    await clickIn(p, 100, 120);
+    await until(p, 'the screen has the keyboard', async () => /^(div\.screen|textarea\.ime)$/.test((await state(p, frame)).active ?? ''));
+    let stop = false;
+    let typed = '';
+    let replies = [];
+    const typing = (async () => {
+      for (let i = 0; !stop; i++) {
+        const ch = 'abcdefghijklmnopqrstuvwxyz'[i % 26];
+        await p.keyboard.type(ch);
+        typed += ch;
+        await p.waitForTimeout(40);
+      }
+    })();
+    try {
+      await until(p, 'the display heard the user', async () => (await p.evaluate(() => window.box.display.operator())).who === 'user');
+      const launched = await tool('desktop_manage', { action: 'launch', app: 'agent-foot.desktop', timeout_ms: 30000 });
+      const job = await tool('desktop_manage', { action: 'run', command: `foot -- /bin/sh -c '${raw('/tmp/run-typed')}'`, timeout_ms: 30000 });
+      const web = await tool('desktop_manage', { action: 'launch', app: `${label}-ag.desktop`, timeout_ms: 30000 });
+      replies = [launched, job, web];
+      await ran(p, `${label}-ag`);
+      // A while more: what the agent started is all there, and the user goes on typing.
+      await p.waitForTimeout(600);
+    } finally {
+      stop = true;
+      await typing;
+    }
+    await p.keyboard.press('Enter');
+    const ws = await windows(p);
+    const got = await until(p, 'what foot got', async () => {
+      const t = await read('/tmp/typed');
+      return t?.endsWith('\n') && t;
+    }).catch(() => read('/tmp/typed'));
+    assert.deepEqual([await read('/tmp/agent-typed'), await read('/tmp/run-typed'), await keysOf(`${label}-ag`)], ['', '', []], `the new windows got none (foot got ${JSON.stringify(got)})`);
+    assert.equal(got, `${typed}\n`, `foot got every key, ${typed.length} of them`);
+    assert.deepEqual([ws.at(-1).id, ws.at(-1).focused, ws.length, ws.filter((w) => w.focused).length], [footId, true, 4, 1], `foot on top with the keyboard: ${JSON.stringify(ws.map((w) => [w.id, w.title, w.focused]))}`);
+    numbers.push(`${label} (${browserName}): ${typed.length} keys typed while the agent started three programs: all in foot`);
+    for (const r of replies) {
+      assert.equal(r.isError, false, r.content);
+      assert.match(r.content, /\nIt does not have the keyboard: the user is using the desktop, so it opened under the window they are in/, r.content);
+    }
+    // The user stops: the agent raises its foot (activate) and types into it.
+    await until(p, 'the user is quiet', async () => (await p.evaluate(() => window.box.display.operator())).who !== 'user', 10000);
+    const mine = ws.find((w) => w.app === 'agent-foot.desktop');
+    assert.ok(mine, 'the launched foot is the entry\'s');
+    const activated = await tool('desktop_manage', { action: 'activate', window: mine.id });
+    assert.equal(activated.isError, false, activated.content);
+    const keys = await tool('desktop_input', { actions: [{ type: 'type', text: 'ok' }] });
+    assert.equal(keys.isError, false, keys.content);
+    await until(p, 'the agent typed into its foot', async () => (await read('/tmp/agent-typed')) === 'ok');
+    for (const w of await windows(p)) await call(p, 'close', w.id);
+  };
+
+  /**
+   * A web window without the default shell (shell: false: placed by update(), no frame) and with it at a fractional scale
+   * (1.5: the page puts windows' elements at the output's corner and webwin.ts the iframe at its place): the iframe covers
+   * the window's geometry (windows(): output pixels, over the scale), its frame around it; its page shows there and takes
+   * a click and a key.
+   */
+  const placed = async (p, frame, label) => {
+    const reach = !(frame && browserName === 'firefox');
+    for (const [options, k] of [[{ shell: false }, 1], [{ scale: 1.5 }, 1.5]]) {
+      await p.evaluate(() => window.box.display.detach());
+      await attach(p, options, frame ? undefined : 'all');
+      const id = `${label}-g${options.shell === false ? 'bare' : 'scaled'}`;
+      await link(p, id, { name: 'G' });
+      const { w } = await launchWeb(p, id, id);
+      await call(p, 'update', w.id, { x: 150, y: 120, width: 450, height: 300 });
+      const g = (await windows(p)).find((x) => x.id === w.id);
+      const want = [g.x / k, g.y / k, g.width / k, g.height / k];
+      assert.deepEqual(want, [100 * (1.5 / k), 80 * (1.5 / k), 300 * (1.5 / k), 200 * (1.5 / k)], `${JSON.stringify(options)}: the window's geometry`);
+      const close = (a, b) => a.length === b.length && a.every((v, i) => Math.abs(v - b[i]) <= 1);
+      if (reach) {
+        const s = await until(p, `${JSON.stringify(options)}: the iframe at the window's place`, async () => {
+          const x = await state(p, frame);
+          return close(x.frames[0]?.rect ?? [], want) && x;
+        }).catch(async (err) => assert.fail(`${err.message}; the iframe: ${JSON.stringify((await state(p, frame)).frames.map((f) => f.rect))}, the window ${JSON.stringify(want)}`));
+        const frameRect = s.frameRects.find((f) => f.window === String(w.id))?.rect ?? null;
+        if (options.shell === false) assert.equal(frameRect, null, 'no frame without the shell');
+        else assert.ok(frameRect && close(frameRect, [want[0] - 5, want[1] - 35, want[2] + 10, want[3] + 40]), `its frame (title 30, border 5) around it: ${JSON.stringify(frameRect)}`);
+        numbers.push(`${label} (${browserName}) ${JSON.stringify(options)}: the iframe at ${s.frames[0].rect.map((v) => Math.round(v * 100) / 100).join(', ')} for ${want.join(', ')}`);
+        // A click in it, then a key: its page's.
+        const m = (await said(p)).length;
+        await clickIn(p, want[0] + 40, want[1] + 100);
+        // (In a frame Chromium at times gives the page the keyboard at a second click only: the page focused itself as it
+        // loaded and lost it to the screen. What happened is in the numbers.)
+        const hasKeys = () => until(p, 'its page has the keyboard', async () => (await said(p)).filter((x) => x.webwin === id && (x.focus || x.blur)).at(-1)?.focus, 2000).then(() => true, () => false);
+        let clicks = 1;
+        if (!(await hasKeys())) {
+          clicks++;
+          await clickIn(p, want[0] + 60, want[1] + 120);
+          assert.ok(await hasKeys(), 'its page has the keyboard after a second click');
+        }
+        numbers.push(`${label} (${browserName}) ${JSON.stringify(options)}: its page had the keyboard after ${clicks} click(s)`);
+        await p.keyboard.type('q');
+        await until(p, 'the key in its page', async () => (await said(p)).slice(m).some((x) => x.webwin === id && x.key === 'q'));
+      }
+      // What shows (wherever the screen is): its page's green inside its corners (below the page's input box), not just
+      // outside its left and right edges.
+      const bottom = want[1] + want[3] - 3;
+      await until(p, `${JSON.stringify(options)}: its page where the window is`, async () => near(await pixel(p, want[0] + 3, bottom), GREEN) && near(await pixel(p, want[0] + want[2] - 3, bottom), GREEN));
+      assert.ok(!near(await pixel(p, want[0] - 3, bottom), GREEN) && !near(await pixel(p, want[0] + want[2] + 3, bottom), GREEN), 'not green outside it');
+      await call(p, 'close', w.id);
+    }
+  };
+
   try {
     await step('web windows: none, no new script (webwin.js); launch() of a Link to a page of the box\'s without a page: EOPNOTSUPP', async () => {
       const p = await open();
@@ -431,6 +561,26 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         await start(p, frame, {}, frame ? undefined : 'all');
         await serve(p, frame);
         await stack(p, frame, label);
+        await p.evaluate(() => window.box.shutdown());
+      });
+
+      await step(`web windows (${label}): what an agent starts while the user types in foot opens under it and gets no key; the agent's once they stop`, async () => {
+        if (!reach) {
+          skip(`web windows (${label}): an agent's programs while the user types`, "Playwright's Firefox delivers no input into a cross-origin iframe");
+          return;
+        }
+        const p = await open();
+        await start(p, frame, {}, frame ? undefined : 'all');
+        await serve(p, frame);
+        await agentWhileTyping(p, frame, label);
+        await p.evaluate(() => window.box.shutdown());
+      });
+
+      await step(`web windows (${label}): without the shell (shell: false) and at a fractional scale (1.5), the iframe where the window is`, async () => {
+        const p = await open();
+        await start(p, frame, {}, frame ? undefined : 'all');
+        await serve(p, frame);
+        await placed(p, frame, label);
         await p.evaluate(() => window.box.shutdown());
       });
 

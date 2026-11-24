@@ -145,6 +145,18 @@ export function createWebWindows(h: WebHost): WebWindows {
     h.send({ type: 'press', window: w.id, part, x: at.x, y: at.y });
   };
   h.shadow.addEventListener('pointerdown', onPress as EventListener, true);
+  // A page that takes the keyboard itself (focus() in it: autofocus, a script) while its window does not have it: the
+  // keyboard goes back to the screen, where the display has it. The iframe is the active element once the focus moved:
+  // at once in the page's document, a task later in a frame's (Chromium).
+  const back = (): void => {
+    const active = h.shadow.activeElement;
+    if ([...shown.values()].some((s) => s.frame === active && !s.focused)) h.focusScreen();
+  };
+  const reclaim = (): void => {
+    queueMicrotask(back);
+    setTimeout(back);
+  };
+  h.screen.addEventListener('focusout', reclaim);
 
   /**
    * The keyboard where the display has it, while the screen has it: into a web window's iframe, or back to the screen.
@@ -194,6 +206,7 @@ export function createWebWindows(h: WebHost): WebWindows {
     keyboard,
     remove() {
       h.shadow.removeEventListener('pointerdown', onPress as EventListener, true);
+      h.screen.removeEventListener('focusout', reclaim);
       for (const s of shown.values()) s.el.remove();
       shown.clear();
     },

@@ -60,8 +60,11 @@ export class Jobs {
     this.opts = options;
   }
 
-  /** Starts `command` in the background; stdin is empty. */
-  async start(command: string, options: { cwd?: string; env?: Record<string, string>; limits?: CommandLimits } = {}): Promise<JobInfo> {
+  /**
+   * Starts `command` in the background; stdin is empty. `source: 'agent'` (the desktop's run): the display is told its
+   * windows are an agent's (box.display.started()) as soon as its process is there, before any window of it can be.
+   */
+  async start(command: string, options: { cwd?: string; env?: Record<string, string>; limits?: CommandLimits; source?: 'agent' } = {}): Promise<JobInfo> {
     const limit = this.opts.maxBufferBytes ?? 256 * 1024;
     const job: Job = { info: null as unknown as JobInfo, proc: null as unknown as Process, out: new OutputBuffer(limit), err: new OutputBuffer(limit) };
     job.proc = this.box.run(this.opts.shell ?? '/bin/sh', ['-c', command], {
@@ -72,6 +75,8 @@ export class Jobs {
       limits: options.limits ?? this.opts.limits,
     });
     const pid = await job.proc.started;
+    // Not told (no display, a lite box): its windows are as any (docs/display.md).
+    if (options.source === 'agent') await this.box.display.started(pid, { source: 'agent' }).catch(() => {});
     job.info = { id: this.nextId++, pid, command, running: true, exitCode: null, signal: null, startedAt: Date.now(), limitsHit: [] }; // wall clock: when it started, for people to read
     void job.proc.exited.then((s) => {
       job.info.running = false;

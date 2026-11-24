@@ -5,6 +5,8 @@
 > 步骤（见“分步与以后”）；给 agent 的见“agent 怎样用桌面”。显示本身见 [display.md](display.md)。
 > 桌面第 2 步的第一段（2026-11-24）：**网页窗口**这一层：盒自己的服务给的页面（`Type=Link` 的条目，经 Portal）成为桌面上的窗口，与 Wayland
 > 的窗口在同一个栈里，见“网页窗口”；应用包在它之上做。
+> 第 2 步第二段（2026-11-24）：用户正在操作时 agent 起的程序（`launch()` 带 `source: 'agent'`、agent 的 `run`）的新窗口不拿键盘、开在用户的
+> 窗口下面，见“agent 怎样用桌面”；应用包的原型与设计稿见 [app-packages.md](app-packages.md)。
 
 ## 这是什么，谁怎么用
 
@@ -32,7 +34,7 @@ await box.display.attach(el, { desktop: { lang: 'zh-CN' } });          // 桌面
 | --- | --- |
 | `apps({ lang? }): Promise<AppInfo[]>` | 程序：applications 目录里的条目（按 desktop file ID，先后见下）与 `~/Desktop` 里的启动器（`desktop: true`，`id` 是它在盒里的路径）。`lang` 是 BCP 47（`zh-CN`）或 POSIX（`zh_CN.UTF-8`），名字、通用名、说明取那种语言的（`Name[zh_CN]`），没有就取原样的；不给 `lang` 就是原样的。没 `enable()` 是 `ENODEV`，`lang` 不是字符串 `EINVAL` |
 | `icon(名字或 id, { size? }): Promise<AppIcon \| null>` | 图标的图：主题里的名字、绝对路径、或程序的 id（取它的 `Icon`）。`size` 是要的像素（CSS 像素乘 `devicePixelRatio`，默认 48，1–1024 的整数，别的 `EINVAL`）。回 `{ type: 'image/png' \| 'image/svg+xml', data, width }`（SVG 的 `width` 是 null）；找不到、不是 PNG 或 SVG、过上限是 null |
-| `launch(id, { files?, uris?, env? }): Promise<number>` | 照 `Exec` 起程序，**不经 shell**；`Terminal=true` 的在 foot 里起；起来了回进程号（窗口什么时候出来看 `windows()`/`onWindows()`）。没有这个程序、程序文件或 `Path` 的目录 `ENOENT`；`Terminal=true` 而盒里没有 foot 也是 `ENOENT`（消息说明）；`files`、`uris` 与字段码对不上、参数不对 `EINVAL`。`Type=Link` 指向盒自己的服务的页面时在网页窗口里开，回**窗口的 id**；指向别处是 `EOPNOTSUPP`（见“网页窗口”） |
+| `launch(id, { files?, uris?, env?, source? }): Promise<number>` | 照 `Exec` 起程序，**不经 shell**；`Terminal=true` 的在 foot 里起；起来了回进程号（窗口什么时候出来看 `windows()`/`onWindows()`）。没有这个程序、程序文件或 `Path` 的目录 `ENOENT`；`Terminal=true` 而盒里没有 foot 也是 `ENOENT`（消息说明）；`files`、`uris` 与字段码对不上、参数不对 `EINVAL`。`Type=Link` 指向盒自己的服务的页面时在网页窗口里开，回**窗口的 id**；指向别处是 `EOPNOTSUPP`（见“网页窗口”）。`source: 'agent'`：agent 起的，用户正在操作时它的新窗口不拿键盘（见“agent 怎样用桌面”），别的值 `EINVAL` |
 | `onApps(listener, { lang? }): () => void` | 程序有变化（条目或启动器增、删、改，挂载变了）时，以 `apps({ lang })` 的样子调 `listener`；一阵变化静下来 100 ms 后合成一次说（一直不停时，从第一个变化起至多等 1 秒），订阅时不先调。返回的函数停止 |
 
 类型从 `h5box` 与 `h5box/node` 导出：`AppInfo`、`AppIcon`、`AppsOptions`、`IconOptions`、`LaunchOptions`；`DesktopOptions`、`DesktopStrings` 只从 `h5box`。
@@ -52,7 +54,7 @@ interface AppInfo {
   singleMainWindow?: true;       // SingleMainWindow=true：桌面上再点时切到它已有的窗口
   file: string;                  // 条目在盒里的路径
 }
-interface LaunchOptions { files?: string[]; uris?: string[]; env?: Record<string, string> }
+interface LaunchOptions { files?: string[]; uris?: string[]; env?: Record<string, string>; source?: 'agent' }
 ```
 
 ## 登记：读哪些文件、认哪些键
@@ -209,7 +211,11 @@ interface DesktopOptions {          // 经 postMessage 进 frame：只能是数�
 - **起程序**：`desktop_look` 的 `apps` 列出盒里条目中能起的程序（`type` 是 `Application`、不是 `noDisplay`、不是 `~/Desktop` 的启动器；
   id、名字、通用名、说明，盒里来的字加引号）；`desktop_manage` 的 `launch` 按 id 经 `launch()` 起，等新窗口出来，回答新窗口（不报 `launch()` 回的数）。与用户双击图标走同一个
   调用：环境一样，任务栏同样有“正在启动”，窗口按钮带程序的图标，用户看得见 agent 起了什么。只给 id：`files`、`uris`、`env` 不给模型。没有登记的
-  程序用 `run`（一条命令，经后台任务起）。起程序不是键鼠，不被用户的输入拒绝，新窗口照常拿键盘（与 `run` 相同）。
+  程序用 `run`（一条命令，经后台任务起）。起程序不是键鼠，不被用户的输入拒绝。
+- **用户正在操作时 agent 起的新窗口**（`launch` 带 `source: 'agent'`，`run` 的作业经 `started()` 认，[display.md](display.md)“输入的来源与仲裁”的
+  “agent 起的新窗口”）：不拿键盘，插在用户有键盘的窗口下面（没有窗口有键盘时在最上面），用户打的字一个也不进去；用户没在操作时同以前。任务栏
+  照常多一个窗口按钮，不另加“有新窗口”的示意。工具回答新窗口时多一句它没拿键盘、因为用户在用桌面，叫模型先 `activate`（用户安静下来之前这一步
+  被拒并说要等多久）。用户自己起的（启动器、桌面图标、终端里敲的命令）与嵌入方不带来源的 `launch()` 不变。
 - **网页窗口**（盒里的页面的窗口，见“网页窗口”）：agent 的清单里叫 `web window`，没有 app_id（进程号是 0，不靠它认）；截图里是一块
   占位，内容不在图里；注入的键鼠进不去（落到它下面的窗口或空处）。工具的说明里写明了；`apps` 不列 `Link`。对网页窗口里的东西的操作这一批不做。
 - **切窗口**：`activate`、`minimize` 等经 `update()`，与任务栏的窗口按钮同一个调用，照仲裁的规则。窗口清单与截图同一套坐标。
@@ -247,7 +253,7 @@ const id = await box.display.launch('notes.desktop');              // 网页窗�
 | `update()`、`close()` | 当即生效（没有客户要问）：位置、大小（1 到最大边长）、`normal`、`maximized`（输出减面板减标题栏）、`fullscreen`（整个输出，没有框）、`minimized`；`close(id)` 与框上的关闭按钮当即关上。agent 的调用（`source: 'agent'`）照仲裁的规则 |
 | 激活 | 没有键盘的网页窗口的 iframe 上盖一层透明的（cover）：按在上面抬起它，屏幕先拿键盘，合成器的布局说它有了再放进 iframe、拿掉盖板（按下时就聚焦 iframe 的话，Firefox 随后把焦点挪到 iframe 元素上，页面反倒没键盘）；**第一下不进页面**。原型：点进没有焦点的跨源 iframe，三种浏览器的宿主页都收不到指针事件，从一个 iframe 点到另一个什么事件也没有；现在的页面虽与屏幕同源，应用包可能换到别的源，所以仍靠盖板 |
 | 拖动与缩放 | 屏幕元素按下时的指针捕获（原有）让拖过 iframe 的移动仍是页面的（原型：三种浏览器有捕获 17/17 次移动到宿主）；网页窗口框上的按下页面先告诉合成器（`FromPage press`，框上的三个按钮除外），合成器用 Wayland 窗口那一套框的拖动、缩放、双击最大化。按着时焦点不随布局挪进 iframe（挪了屏幕失焦、松开全部按键，拖动就断了），松开后再挪 |
-| 键盘交接 | 网页窗口拿到键盘：合成器 `leave` 原来的客户，页面把焦点放进 iframe（屏幕有键盘时）；回到 Wayland 的窗口、或没有窗口有键盘：焦点回屏幕，先让 iframe 失焦（Firefox 不把焦点从 iframe 挪到包着它的屏幕元素上，最小化时也把键盘留在藏起的 iframe 里）。浏览器步骤核对 foot 与网页窗口的输入框来回各收到自己的键 |
+| 键盘交接 | 网页窗口拿到键盘：合成器 `leave` 原来的客户，页面把焦点放进 iframe（屏幕有键盘时）；回到 Wayland 的窗口、或没有窗口有键盘：焦点回屏幕，先让 iframe 失焦（Firefox 不把焦点从 iframe 挪到包着它的屏幕元素上，最小化时也把键盘留在藏起的 iframe 里）。浏览器步骤核对 foot 与网页窗口的输入框来回各收到自己的键。**页面自己拿焦点**（载入时 `focus()`、`autofocus`、脚本）而它的窗口没有键盘时，屏幕当即拿回（屏幕失焦后看 iframe 成了焦点：页面模式里当场就是，Chromium 的 frame 里晚一个任务，所以两处都看）：没有这一条时，agent 开的网页窗口里一个载入时聚焦输入框的页面把用户正在打的字全接走了（浏览器步骤对着旧代码败） |
 | 截图 | `screenshot()`、`capture()` 的整个输出里网页窗口是一块不透明的占位色（`#3c4452`），**内容不在图里**；单截它 `EOPNOTSUPP`（`window N is a web window: its content is not in pictures`，agent 的工具原样转述） |
 | `input()` | 输入路径的函数没改：注入的指针落在网页窗口上时落到它下面的 Wayland 窗口（或空处），网页窗口有键盘时注入的键没人收。进网页窗口要靠页面里的脚本（应用包那一步）；单元与浏览器步骤里各一条带这个原因的跳过 |
 | 仲裁 | 页面说的框上的按下（`FromPage press`）与盖板上的按下也算用户的输入：agent 按着的键先替它松开，再开始拖动（否则这次松开把刚开始的拖动结束了）。用户在页面里面的操作合成器看不到（iframe 里的事件到不了屏幕 shadow root 上的捕获），不算 |
@@ -306,8 +312,14 @@ const id = await box.display.launch('notes.desktop');              // 网页窗�
   输入：frame 模式下它看像素与接口，其余带原因跳过。时限用 `performance.now()`。
 - 工作站只跑这个步骤文件：第一轮 Chromium 12 过 0 败，Firefox 10 过 2 败（页面模式点盖板、点 foot 之后键盘没交过去，产品的问题，
   见上表“激活”“键盘交接”），WebKit 11 过 1 败（步骤自己的：按外壳的按钮之后等顶层页面的焦点进 frame）；修了之后三种浏览器各 12 过 0 败。
-- 没验证的：`shell: false`（嵌入方自己画外壳）下的网页窗口；分数缩放下 iframe 的位置（代码按输出的角摆，没有步骤核对）；Firefox 的 frame 模式下
-  iframe 里的 DOM 与键盘（Playwright 够不着）；真机 Safari；内容的服务器没起时窗口里的样子（Portal 的错误页）；载入超过 30 秒的页面。
+- 第 2 步第二段补的（同一个步骤文件）：`shell: false` 下的网页窗口（没有框，`update()` 摆到 150, 120、450 × 300）与缩放 1.5 下带框的网页窗口
+  （`attach(el, { scale: 1.5 })`，输出像素 150, 120 是 100, 80 个单位）：iframe 的 `getBoundingClientRect()` 与 `windows()` 的几何除以缩放相差
+  不过 1 像素，带框时框在它四周（标题栏 30、边 5）；页面的绿色在窗口的两个下角里、不在两边之外（Firefox 的 frame 模式只看像素）；点进去打一个键
+  进了页面。Chromium 的 frame 模式下页面载入时自己聚焦、随后失去焦点（不是屏幕拿回的：拿回那一段的日志里没有它）之后，第一下点进页面有时不给它
+  键盘，第二下给（本机四轮六次里四次要点第二下，步骤把点了几下记进数字；没查清，改之前的代码上这一步只跑过一次，那次一下就给了）。agent 在用户打字时起的程序见
+  [display.md](display.md)“agent 起的新窗口”的测试。
+- 没验证的：Firefox 的 frame 模式下 iframe 里的 DOM 与键盘（Playwright 够不着）；真机 Safari；内容的服务器没起时窗口里的样子（Portal 的错误页）；
+  载入超过 30 秒的页面。
 
 **体积**（`node scripts/build.mjs`，minify；gzip 是 `gzip -9 < 文件 | wc -c`，字节；之前是 12f56d4，之后是这一步合入的树）：
 

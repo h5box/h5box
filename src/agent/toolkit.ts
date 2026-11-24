@@ -209,7 +209,8 @@ export type ShellOps = Pick<ShellSession, 'run' | 'restart' | 'cwd' | 'close'>;
 
 /** Background jobs (Jobs, whose reads are immediate, or its remote counterpart, whose are not). */
 export interface JobOps {
-  start(command: string, options?: { cwd?: string; env?: Record<string, string>; limits?: CommandLimits }): Promise<JobInfo>;
+  /** `source: 'agent'`: the job's windows are an agent's (Jobs.start). */
+  start(command: string, options?: { cwd?: string; env?: Record<string, string>; limits?: CommandLimits; source?: 'agent' }): Promise<JobInfo>;
   read(id: number): JobOutput | Promise<JobOutput>;
   wait(id: number, timeoutMs?: number): Promise<JobOutput>;
   kill(id: number, graceMs?: number): Promise<JobOutput>;

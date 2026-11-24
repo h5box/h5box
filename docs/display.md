@@ -23,6 +23,8 @@
 > 桌面给 agent（2026-11-24）：**输入的来源与仲裁**（`input()`、`update()`、`close()` 的 `source: 'agent'`，用户优先，坐标所对的
 > `output` 过期即 `ESTALE`；`operator()`、`onOperator()`）、页面上的**操作提示**（agent 的指针与“正在操作”）、`capture()`（缩小的图连同
 > 那一刻的输出与窗口）与 `info()`，见“输入的来源与仲裁”“操作提示”；给模型的工具见 [agent.md](agent.md)“桌面工具”。
+> 桌面第 2 步第二段（2026-11-24）：用户正在操作时 **agent 起的程序的新窗口不拿键盘、不盖住用户在用的窗口**（`launch()` 的 `source: 'agent'`、
+> `started()`），见“输入的来源与仲裁”的“agent 起的新窗口”。
 
 ## 用法
 
@@ -90,7 +92,8 @@ await box.display.attach(el, { web: { links: ({ app, port }) => port === 8123 } 
 | `readClipboard(type?): Promise<string \| Uint8Array \| null>` | 盒里剪贴板（选区）的文本：没有、或没有文本类型时 `null`；程序的选区经管道读到它关上为止，5 秒没写入 `ETIMEDOUT`，过 16 MiB `EFBIG`。给了 `type`（MIME 类型，如 `'image/png'`，大小写不论）：选区按这个类型的字节，没有这个类型 `null`，过 64 MiB `EFBIG`；空串 `EINVAL` |
 | `writeClipboard(data): Promise<void>` | `data` 成为盒里的剪贴板，有键盘的程序当即得到它（别的程序在拿到键盘时）：文本（以五种文本类型提供），或 `{ 类型: 字节 }`（`Uint8Array`、`Blob`（程序要时才读）或文本按 UTF-8，1–64 个类型，只提供这些）；别的 `EINVAL` |
 | `attach(container, { scale?, shell?, clipboard?, drop?, desktop?, agent?, web? }): Promise<DisplayInfo>` | 显示接到页面上，铺满 `container`（一个元素，要有大小），输出跟它走；`scale` 同 `enable()` 的，不给就按 `devicePixelRatio` 取到 120 分之几（限在 1–4）并跟着变；`shell: false` 不要默认外壳；`clipboard: false` 不与系统剪贴板来往（见“剪贴板”）；`drop: false` 拖到屏幕上的东西不进盒（见“拖入”）；`desktop: true` 或选项：外壳的桌面模式（默认关，见 [desktop.md](desktop.md)；与 `shell: false` 一起、选项不对是 `EINVAL`）；`agent: { quietMs?, idleMs?, notice? }`：用户输入后 agent 等多久、agent 停下多久算不在操作（整毫秒，0–60000，别的值用默认），提示的文字或 `false`（见“输入的来源与仲裁”“操作提示”；都是纯数据，frame 模式照样传）；`web: { links? }`：盒里 `Link` 条目的页面开不开在网页窗口里（函数，收到 `{ url, app, port }`，回 `true` 才开；不给时 frame 模式开、不用 frame 时不开；留在嵌入方的页面里，不进 frame；不是函数 `EINVAL`，见 [desktop.md](desktop.md)“网页窗口”）。回答接上时的输出。已接着 `EBUSY`，不是元素 `EINVAL` |
-| `apps({ lang? })`、`icon(名字或 id, { size? })`、`launch(id, { files?, uris?, env? })`、`onApps(listener, { lang? })` | 盒里的程序（freedesktop 的 `.desktop` 与图标）：列出、取图标、启动（回进程号；指向盒自己的服务的 `Link` 开网页窗口，回窗口的 id）、听变化，见 [desktop.md](desktop.md) |
+| `apps({ lang? })`、`icon(名字或 id, { size? })`、`launch(id, { files?, uris?, env?, source? })`、`onApps(listener, { lang? })` | 盒里的程序（freedesktop 的 `.desktop` 与图标）：列出、取图标、启动（回进程号；指向盒自己的服务的 `Link` 开网页窗口，回窗口的 id；`source: 'agent'` 见下一行）、听变化，见 [desktop.md](desktop.md) |
+| `started(pid, { source: 'agent' }): Promise<void>` | 进程 `pid` 是 agent 起的：用户正在操作时，它与它起的进程（终端上的除外）的新窗口不拿键盘、不盖住用户在用的窗口（见“输入的来源与仲裁”的“agent 起的新窗口”）。`launch()` 带 `source: 'agent'` 时自己说。已经没有的进程什么也不做；`source` 不是 `'agent'`、`pid` 不是正整数 `EINVAL` |
 | `detach(): Promise<void>` | 取下来：页面上的东西全拿走，输出回到 `enable()` 给的；没接着时什么也不做 |
 
 - 没 `enable()` 时其余的都是 `ENODEV`，box 里也没有套接字、没有监听，`box.env` 里没有那两个变量，`display.js` 也没下载。
@@ -394,7 +397,7 @@ commit 不上传。
   一次”；工具一侧一个动作的各批依次发（拖动是按下、中途、松开几批），被拒即停，余下的不发，效果相同，也不会因为合成器猜错了动作的边界而
   拒掉 agent 的下一个动作。
 - 窗口操作（`update()`、`close()`）也照 2–4：用户正拖着窗口时，agent 不能把它最大化或关掉。剪贴板（`readClipboard`、`writeClipboard`）
-  不争键鼠，不仲裁；起程序（agent 的 `run`、`launch`，见 [desktop.md](desktop.md)“agent 怎样用桌面”）也不仲裁，新窗口照常拿键盘。外壳与桌面自己的东西（标题栏与任务栏的按钮、启动器与它的菜单、桌面图标，见 [desktop.md](desktop.md)）自己接按下与键，
+  不争键鼠，不仲裁；起程序（agent 的 `run`、`launch`，见 [desktop.md](desktop.md)“agent 怎样用桌面”）也不被拒，它的新窗口按下面“agent 起的新窗口”放。外壳与桌面自己的东西（标题栏与任务栏的按钮、启动器与它的菜单、桌面图标，见 [desktop.md](desktop.md)）自己接按下与键，
   不经合成器的输入：页面在屏幕的 shadow root 上捕获阶段听按下、键、滚轮与点击（没有按下的点击：辅助技术），落在它们上的（路径里有 `<button>`，或不在屏幕元素里；键：
   焦点不在屏幕上）先告诉合成器一次用户的输入（空的一批），所以它们同样开始安静期、替 agent 松开、藏起提示。焦点挪过去、指针移过不算。
 - 被拒的是整批：一批里的事件在同一个任务里进合成器，中间插不进用户的输入，所以一批要么全做要么全不做，结果是确定的。
@@ -402,6 +405,29 @@ commit 不上传。
   浏览器不保证先后。Firefox 155 里端口上的一条常晚于页面之后才开始的往返（工作站实测：发一条之后紧接着往返，第一次往返时 300 次里 298–300 次
   还没到，两次往返之后仍有 69–112 次；Chromium 0–1 次），所以用户刚松开时 agent 的下一次调用可能被当作“还按着”拒掉，刚按下时 agent 的一批
   可能先进去。远程的 agent 隔着网络，本来也没有与用户的先后可言；规则管的是合成器知道的。测试要等合成器听到用户的输入（`operator()`）再让 agent 动。
+
+**agent 起的新窗口**（桌面第 2 步第二段）：用户正在操作（`operator().who` 是 `'user'`：按着键或按钮，或在安静期内，同上面的规则 2、3，
+不另立判据）时映射的 agent 的新窗口**不拿键盘、不盖住用户在用的窗口**：插在栈里有键盘的那个窗口（Wayland 的或网页窗口）的正下方，那个窗口
+留着键盘，它的客户什么也不会收到；没有窗口有键盘（用户在点任务栏、桌面）时放在最上面、仍不拿键盘。位置照常错开，任务栏照常多一个按钮，不另加
+“有新窗口”的示意（最小的做法：新窗口多半露在用户的窗口旁边，agent 的工具会说它没拿键盘）。用户没在操作时、没接页面时（没有用户）与以前相同：最上面、拿键盘。
+
+- **怎样算 agent 的**，只认确实的来源，认不出来的照以前：
+  - `launch(id, { source: 'agent' })` 起的程序（[desktop.md](desktop.md)），连同它起的进程；它开的网页窗口。
+  - `started(pid, { source: 'agent' })` 说过的进程，连同它起的进程：agent 的 `run`（后台作业，`h5box/agent` 的 `Jobs.start` 带 `source: 'agent'`）
+    在作业的进程一起来、页面拿到进程号时就说，早于它能映射任何窗口（远程时这一步在页面一侧做，不隔一个来回）。
+  - “连同它起的”按内核的进程组（`limits.ts` 的组：宿主起的进程各一组，fork 出来的跟着，父进程退了也不出组）认，不按进程树；显示经宿主的
+    `process(pid)`（`host.ts`）问一个窗口的客户在哪个组、在不在终端上，组没了记的也就没了（`WeakSet`）。
+  - 不算：在终端上的进程（有控制终端：在 agent 起的 foot 里敲的命令，同用户自己的）；**有键盘的那个客户自己的新窗口**（用户正在 agent 起的
+    程序里，它弹出的对话框是用户要的）；嵌入方不带来源的 `launch()`、外壳的启动器与桌面图标、终端里敲的命令。
+- **之后**：agent 要用它就 `update(id, { focused: true }, { source: 'agent' })`，照规则 2、3 等用户安静下来（之前 `EBUSY`），之后抬到最上、拿键盘。
+  agent 的工具（`desktop_manage` 的 `launch`、`run`）在新窗口没拿键盘时多回一句为什么、怎么办（[agent.md](agent.md)“桌面工具”）。
+- 只看映射的那一刻：agent 的程序以后再开的窗口，用户正在操作、它的客户又没有键盘时，同样放在下面。嵌入方自己替它的 agent 起的程序要同样
+  处理，就调 `started()`。`xdg_activation_v1`（客户凭启动时给的令牌要焦点）不做。
+- 测试：单元 `display.test.ts` 的 “an agent's new windows” 一组（放在下面、用户的客户收不到 `leave`、下一个键仍是用户窗口的；安静期内 agent 的
+  `update({ focused })` 是 `EBUSY`、之后抬起；不算 agent 的三种；`launch()` 带来源的程序与网页窗口；坏参数；取下页面后照常；对着改之前的代码败）、
+  `agent-desktop.test.ts`（工具的回话）；浏览器 `99-display-webwin.mjs`（页面与 frame：真键盘每 40 ms 一个键往 foot 里打，其间 agent 的工具
+  `launch` 一个 foot、`run` 一个 foot、`launch` 一个网页窗口，三个都开在 foot 下面、一个键也没收到，foot 收齐；用户停下后 agent 抬起它的 foot
+  再打字；对着改之前的代码败：键进了新开的三个窗口）。
 
 **单独给 agent 一个 seat，不做**。依据：
 

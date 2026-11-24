@@ -63,6 +63,12 @@ export interface DisplayHost {
    * when it ends, its wait status and the end of what it wrote to stderr (its stdout and the rest go nowhere).
    */
   spawn?(path: string, argv: string[], env: Record<string, string>, cwd: string): Promise<{ pid: number; exited: Promise<{ status: number; stderr: string }> }>;
+  /**
+   * Process `pid`, as far as whose its windows are goes (an agent's, docs/display.md 输入的来源与仲裁): its group (what
+   * the host started it, or the process it came of, as: one object for all of them while any is left) and whether it
+   * is on a terminal; null if there is no such process. A host without it: no window is told to be an agent's.
+   */
+  process?(pid: number): { group: object | null; terminal: boolean } | null;
 }
 
 /** The box's files, paths absolute, symbolic links followed (but by copyDir()). */

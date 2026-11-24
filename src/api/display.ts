@@ -296,6 +296,15 @@ export class BoxDisplay {
   }
 
   /**
+   * Says that process `pid` is one an agent started (`source: 'agent'`; launch() with it says so itself): while the user
+   * operates, the new windows of it and of what it starts (not of what is typed on a terminal) take neither the keyboard
+   * nor the top of the stack (docs/display.md 输入的来源与仲裁). Nothing for a process that is no more.
+   */
+  started(pid: number, options: { source: 'agent' }): Promise<void> {
+    return this.call('started', pid, options);
+  }
+
+  /**
    * @internal Does a Link entry's page of the box's own server open in a web window, and where (ServiceEvent webAsk)?
    * attach()'s web.links says whether, else: where the screen is in the box's frame it does, where it is in this page
    * it does not (its page would be on this page's origin); it opens through the Portal (box.enablePortals() first).

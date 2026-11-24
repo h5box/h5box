@@ -470,7 +470,7 @@ async def run_in_box(run_id: str, command: str) -> str:
 | `shell.open` | shell | `cwd`，`env`，`limits`（这个会话每条命令的默认上限） |
 | `shell.run` | shell | `shell`（0 或省略为默认会话），`command`，`timeoutMs`（默认 120000），`maxOutputBytes`，`limits` |
 | `shell.restart`、`shell.cwd`、`shell.close` | shell | `shell` |
-| `jobs.start` | jobs | `command`，`cwd`，`env`，`limits` |
+| `jobs.start` | jobs | `command`，`cwd`，`env`，`limits`，`source`（可选，只能是 `'agent'`：桌面工具的 `run` 带它，页面在作业的进程起来时就调 `box.display.started()`，它的窗口算 agent 的；页面没允许 `display` 时不调；别的值 `invalid`） |
 | `jobs.read`、`jobs.forget` | jobs | `id` |
 | `jobs.wait` | jobs | `id`，`timeoutMs`（默认 30000） |
 | `jobs.kill` | jobs | `id`，`graceMs` |
@@ -497,7 +497,7 @@ async def run_in_box(run_id: str, command: str) -> str:
 | `display.update`、`display.close` | display | `window`，`change`（`update`），`output`（可无）：同上，当 agent 的窗口操作 |
 | `display.readClipboard`、`display.writeClipboard` | display | （无）；`text`：剪贴板的文本 |
 | `display.wait` | display | `until`（`appears`、`closes`、`changes`），`match`（`{ id, title, appId, except }`），`timeoutMs`（至多 60000）：可取消，取消时以当时的窗口回答 |
-| `display.apps`、`display.launch` | display | （无）；`app`：程序的 id。`box.display.apps()`、`launch(id)`（[desktop.md](desktop.md)），回答程序清单、进程号（开在网页窗口里的 `Link` 是窗口号） |
+| `display.apps`、`display.launch` | display | （无）；`app`：程序的 id。`box.display.apps()`、`launch(id, { source: 'agent' })`（[desktop.md](desktop.md)：来源由页面一律加上，同输入），回答程序清单、进程号（开在网页窗口里的 `Link` 是窗口号） |
 | `audit.read` | audit（默认不允许） | `since`，`limit`（默认 1000，最多 5000），`waitMs`（没有事件时最多等多久，上限 30000；每条连接同时只有一个在等）：结果 `{ events, last, dropped }` |
 | `audit.note` | — | `event`（`{ type, … }`，不能是内核的类型，至多 8 KiB）：结果 `{ seq }`；box 没开审计时 `seq` 为 0 |
 | `close` | — | （无）：结束默认会话（下次用时重开）、`shell.open` 开的会话和后台进程 |
@@ -586,7 +586,7 @@ P→S {"t":"result","id":3,"value":{"stdout":"","stderr":"","exitCode":null,"sig
 - **页面只连向嵌入方写定的地址。** 在公网上用 `wss:`，对端的身份由 TLS 保证。服务器在 WebSocket 升级时应检查 `Origin`，只接受自己应用的源（示例里是这样做的）；`maxPayload` 设成比 `frame` 略大即可。
 - **页面决定服务器能做什么。** `allow.tools` 关掉的分组一律拒绝，并以 `ToolError` 告诉模型原因。
 - **审计流默认不给服务器读。** 它可能含命令行参数、URL 和工具参数；要读须页面显式允许 `audit`。服务器写的 `audit.note` 标为 `source: 'remote'`，是它的自述（[audit.md](audit.md)）。
-- **桌面默认不给服务器用。** 它是用户看着、可能也在用的屏幕：截图里有用户看到的东西，键鼠与剪贴板直接作用于用户眼前的程序；要用须页面显式允许 `display`（与 `audit` 同一个惯例：默认的分组只碰 box 的文件与命令）。允许了，服务器的输入也一律是 agent 的（`source: 'agent'`），用户的输入优先（[display.md](display.md)“输入的来源与仲裁”），页面上有“正在操作”的提示。`display` 也能起盒里登记的程序（`display.launch`，照条目的 `Exec`，不要 `jobs`）：只允许 `display` 而不允许 `exec`、`jobs` 的页面，服务器仍能起这些程序。**允许 `display` 就等于允许执行命令**：往终端窗口里打字就是任意命令（`launch` 还能自己起一个终端），不比 `exec` 弱，路径限制对它同样不构成边界；这一组不分只看与动手。
+- **桌面默认不给服务器用。** 它是用户看着、可能也在用的屏幕：截图里有用户看到的东西，键鼠与剪贴板直接作用于用户眼前的程序；要用须页面显式允许 `display`（与 `audit` 同一个惯例：默认的分组只碰 box 的文件与命令）。允许了，服务器的输入也一律是 agent 的（`source: 'agent'`），用户的输入优先（[display.md](display.md)“输入的来源与仲裁”），页面上有“正在操作”的提示。`display` 也能起盒里登记的程序（`display.launch`，照条目的 `Exec`，不要 `jobs`；它与带 `source` 的 `jobs.start` 起的程序，用户正在操作时新窗口不拿键盘、开在用户的窗口下面，[display.md](display.md)“agent 起的新窗口”）：只允许 `display` 而不允许 `exec`、`jobs` 的页面，服务器仍能起这些程序。**允许 `display` 就等于允许执行命令**：往终端窗口里打字就是任意命令（`launch` 还能自己起一个终端），不比 `exec` 弱，路径限制对它同样不构成边界；这一组不分只看与动手。
 - **路径限制只约束文件工具。** `allow.read`、`allow.write` 管的是 `files.*`、`download`、`upload`、`glob`、`grep` 用到的路径：
   - 先规范化 `..`。
   - 允许的目录之下不许经过符号链接。

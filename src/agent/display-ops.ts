@@ -43,7 +43,7 @@ export interface DisplayOps {
   writeClipboard(text: string): Promise<void>;
   /** The box's programs (box.display.apps(), docs/desktop.md), and starting one by its id: its process's number. */
   apps(): Promise<AppInfo[]>;
-  launch(id: string): Promise<number>;
+  launch(id: string, options: { source: 'agent' }): Promise<number>;
   /** Waits until windows matching `match` appear, are all closed, or change (the list, if `match` names none): at most `timeoutMs`. */
   wait(until: WaitUntil, match: WindowMatch, timeoutMs: number, signal?: AbortSignal): Promise<{ met: boolean; windows: WindowInfo[]; ms: number }>;
 }
@@ -118,7 +118,7 @@ export function boxDisplay(box: H5Box, resize?: Resizer): DisplayOps {
     readClipboard: () => d.readClipboard(),
     writeClipboard: (text) => d.writeClipboard(text),
     apps: () => d.apps(),
-    launch: (id) => d.launch(id),
+    launch: (id, options) => d.launch(id, options),
     wait: (until, match, ms, signal) => waitWindows(d, until, match, ms, signal),
   };
 }

@@ -897,7 +897,7 @@ export class RemoteJobs implements JobOps {
     this.kit = kit;
   }
 
-  start(command: string, options: { cwd?: string; env?: Record<string, string>; limits?: CommandLimits } = {}): Promise<JobInfo> {
+  start(command: string, options: { cwd?: string; env?: Record<string, string>; limits?: CommandLimits; source?: 'agent' } = {}): Promise<JobInfo> {
     const limits = options.limits ?? this.kit.options.limits;
     return this.kit.call('jobs.start', { command, ...options, ...(limits ? { limits } : {}) });
   }

@@ -86,6 +86,11 @@ export interface LaunchOptions {
   uris?: string[];
   /** More environment for the program, over the box's defaults (PATH, HOME, USER, LANG) and the display's two. */
   env?: Record<string, string>;
+  /**
+   * 'agent': an agent starts it (docs/display.md 输入的来源与仲裁): while the user operates, its new windows take
+   * neither the keyboard nor the top of the stack. None: the embedder's, or the user's (the desktop's launcher).
+   */
+  source?: 'agent';
 }
 
 /** A launched program that quit before it showed a window: its application, process, exit code or signal, last line on stderr. */

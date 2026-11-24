@@ -113,6 +113,11 @@ class FakeHost implements DisplayHost {
   createFile(data: Uint8Array): FileHandle {
     return this.file(data.slice());
   }
+  /** The processes the test says what they are (DisplayHost.process): by default none is known. */
+  readonly procs = new Map<number, { group: object; terminal: boolean }>();
+  process(pid: number): { group: object | null; terminal: boolean } | null {
+    return this.procs.get(pid) ?? null;
+  }
   release(h: FileHandle): void {
     assert.ok(this.files.delete(h), `file ${h} released twice`);
     const end = this.pipes.get(h);
@@ -3582,21 +3587,27 @@ describe('display: capture()', () => {
   });
 });
 
-/** A host whose box has the desktop entries in `entries` (in /usr/share/applications), for launch(); nothing it starts quits. */
+/**
+ * A host whose box has the desktop entries in `entries` (in /usr/share/applications) and the programs in `programs`, for
+ * launch(); what it starts is process 99, 100, …, and never quits.
+ */
 class AppsHost extends FakeHost {
   readonly entries = new Map<string, string>();
+  readonly programs = new Set<string>();
+  nextPid = 99;
   private readonly dir = '/usr/share/applications';
   private entry(p: string): string | undefined {
     return p.startsWith(`${this.dir}/`) ? this.entries.get(p.slice(this.dir.length + 1)) : undefined;
   }
   readonly boxFiles: NonNullable<DisplayHost['boxFiles']> = {
     list: (p) => (p === this.dir ? [...this.entries.keys()].map((name) => ({ name, dir: false })) : null),
-    stat: (p) => (p === this.dir ? { dir: true, mode: 0o755, size: 0 } : this.entry(p) !== undefined ? { dir: false, mode: 0o644, size: this.entry(p)!.length } : null),
+    stat: (p) =>
+      p === this.dir ? { dir: true, mode: 0o755, size: 0 } : this.programs.has(p) ? { dir: false, mode: 0o755, size: 1 } : this.entry(p) !== undefined ? { dir: false, mode: 0o644, size: this.entry(p)!.length } : null,
     read: async (p) => (this.entry(p) !== undefined ? new TextEncoder().encode(this.entry(p)) : null),
     copyDir: async () => {},
     watch: () => () => {},
   };
-  readonly spawn = async (): Promise<{ pid: number; exited: Promise<{ status: number; stderr: string }> }> => ({ pid: 99, exited: new Promise(() => {}) });
+  readonly spawn = async (): Promise<{ pid: number; exited: Promise<{ status: number; stderr: string }> }> => ({ pid: this.nextPid++, exited: new Promise(() => {}) });
 }
 
 describe('display: web windows (docs/desktop.md 网页窗口)', () => {
@@ -3851,6 +3862,151 @@ describe('display: web windows (docs/desktop.md 网页窗口)', () => {
     } finally {
       p.close();
       display.detach();
+    }
+  });
+});
+
+describe("display: an agent's new windows while the user operates (docs/display.md 输入的来源与仲裁)", () => {
+  const agent = { source: 'agent' } as const;
+  const QUIET_MS = 200;
+  /**
+   * A display on a page (the user's quiet time QUIET_MS) whose box has a program (app.desktop, /usr/bin/app) and a Link
+   * (notes.desktop); the user's window (process 7, a group of its own) has the keyboard. Processes 50 and 51 are of one
+   * group, which started(50) makes an agent's; so is 52, on a terminal.
+   */
+  async function setup() {
+    const host = new AppsHost();
+    host.entries.set('app.desktop', '[Desktop Entry]\nType=Application\nName=App\nExec=/usr/bin/app\n');
+    host.programs.add('/usr/bin/app');
+    host.entries.set('notes.desktop', '[Desktop Entry]\nType=Link\nName=Notes\nURL=http://localhost:8123/\n');
+    const group = {};
+    host.procs.set(7, { group: {}, terminal: false });
+    for (const pid of [50, 51]) host.procs.set(pid, { group, terminal: false });
+    host.procs.set(52, { group, terminal: true });
+    const display = new Display(host, { width: 400, height: 300 });
+    display.asker = (a) => queueMicrotask(() => display.webAnswer(a.ask, { url: `http://127.0.0.1:8080/__portal__/b/${a.port}${a.path}` }));
+    display.start();
+    const page = new MessageChannel();
+    const painter = new MessageChannel();
+    page.port1.onmessage = () => {};
+    display.attach({ page: page.port2, painter: painter.port2, width: 400, height: 300, scale: 1, visible: true, shell: null, clipboard: false, agent: { quietMs: QUIET_MS, idleMs: 60 } });
+    /** A client of process `pid` with a keyboard; its 20 × 20 windows; its keyboard's events since the last call. */
+    const client = async (pid: number) => {
+      const c = await connect(host, pid);
+      const ids = await c.setup();
+      const keyboard = c.id('wl_keyboard');
+      c.request(ids.seat, 'get_keyboard', [keyboard]);
+      await tick();
+      const window = () => c.window(host, ids, 20, 20, solid(20, 20, [0, 0, 255, 255]));
+      return { c, window, keys: () => c.events().filter((e) => e.id === keyboard).map((e) => (e.name === 'key' ? `key(${e.args[2]},${e.args[3]})` : e.name)) };
+    };
+    const user = await client(7);
+    await user.window();
+    user.keys();
+    /** The user types a key on the page; resolves once the display heard it (who operates is the user). */
+    const type = async (key = 'KeyA') => {
+      page.port1.postMessage({ type: 'input', events: [{ type: 'key', key, pressed: true }, { type: 'key', key, pressed: false }] } satisfies FromPage);
+      await until(() => display.operator().who === 'user', "the user's key heard");
+    };
+    const stack = () => display.windowList().map((w) => [w.id, w.focused]);
+    const close = () => {
+      page.port1.close();
+      painter.port1.close();
+      display.detach();
+    };
+    return { host, display, client, user, type, stack, close };
+  }
+  const quiet = () => new Promise((r) => setTimeout(r, QUIET_MS + 20));
+
+  it("a window of an agent's process maps under the user's, without the keyboard; the agent raises it once they are quiet; when they are, as ever", async () => {
+    const s = await setup();
+    try {
+      s.display.started(50, agent);
+      const a = await s.client(51);
+      await s.type();
+      a.keys();
+      await a.window();
+      // Under the user's window, which keeps the keyboard: its client hears nothing of it, and gets the next key.
+      assert.deepEqual(s.stack(), [[2, false], [1, true]]);
+      assert.deepEqual(a.keys(), []);
+      s.user.keys();
+      await s.type('KeyB');
+      await until(() => s.user.keys().includes('key(48,0)'), "the user's next key in their window");
+      // The agent's way to it: refused while the user is there (EBUSY), taken once they are quiet.
+      assert.throws(() => s.display.update(2, { focused: true }, agent), { errno: 16 });
+      await quiet();
+      s.display.update(2, { focused: true }, agent);
+      assert.deepEqual(s.stack(), [[1, false], [2, true]]);
+      await tick();
+      assert.deepEqual(a.keys(), ['enter', 'modifiers']);
+      // Quiet now: the agent's next window is as any, on top with the keyboard.
+      await quiet();
+      await a.window();
+      assert.deepEqual(s.stack(), [[1, false], [2, false], [3, true]]);
+    } finally {
+      s.close();
+    }
+  });
+
+  it("not an agent's, the user operating: on top with the keyboard as ever (the embedder's launch, a process on a terminal, the client with the keyboard)", async () => {
+    const s = await setup();
+    try {
+      s.display.started(50, agent);
+      // The embedder's launch() (no source): process 99, a group of its own.
+      s.host.procs.set(99, { group: {}, terminal: false });
+      assert.equal(await s.display.launch('app.desktop'), 99);
+      const e = await s.client(99);
+      await s.type();
+      await e.window();
+      assert.deepEqual(s.stack().at(-1), [2, true]);
+      // A process of the agent's group on a terminal (what someone typed in a terminal the agent started).
+      const t = await s.client(52);
+      await s.type();
+      await t.window();
+      assert.deepEqual(s.stack().at(-1), [3, true]);
+      // The agent's program has the keyboard (the user is in it) and opens another window: theirs, a dialog say.
+      const a = await s.client(51);
+      await quiet();
+      await a.window();
+      assert.deepEqual(s.stack().at(-1), [4, true]);
+      await s.type();
+      await a.window();
+      assert.deepEqual(s.stack().at(-1), [5, true]);
+    } finally {
+      s.close();
+    }
+  });
+
+  it("launch() with source 'agent': its program's windows and its web window go under the user's; other sources EINVAL; no page, no user", async () => {
+    const s = await setup();
+    try {
+      const group = {};
+      s.host.procs.set(99, { group, terminal: false });
+      s.host.procs.set(120, { group, terminal: false });
+      assert.equal(await s.display.launch('app.desktop', agent), 99);
+      // A child of it (its group): under the user's window.
+      const a = await s.client(120);
+      await s.type();
+      await a.window();
+      assert.deepEqual(s.stack(), [[2, false], [1, true]]);
+      // Its web window, the same; the embedder's on top with the keyboard.
+      await s.type();
+      const web = await s.display.launch('notes.desktop', agent);
+      assert.deepEqual(s.stack(), [[2, false], [web, false], [1, true]]);
+      await s.type();
+      const own = await s.display.launch('notes.desktop');
+      assert.deepEqual(s.stack().at(-1), [own, true]);
+      await assert.rejects(s.display.launch('app.desktop', { source: 'robot' } as never), { errno: 22 });
+      assert.throws(() => s.display.started(50, {} as never), { errno: 22 });
+      assert.throws(() => s.display.started(-1, agent), { errno: 22 });
+      // A process that is no more (or never was): nothing to take, nothing said.
+      s.display.started(4242, agent);
+      // Taken off the page: no user, the agent's windows as any.
+      s.close();
+      await a.window();
+      assert.equal(s.stack().at(-1)![1], true);
+    } finally {
+      s.close();
     }
   });
 });

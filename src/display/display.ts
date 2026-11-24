@@ -778,6 +778,8 @@ export class Display implements ClientHost {
    */
   private readonly arbiter = new Arbiter(() => performance.now());
   private agentSeen = false;
+  /** The groups of the processes an agent started (launch() with source 'agent', started()), while they last (DisplayHost.process). */
+  private readonly agentGroups = new WeakSet<object>();
   private operatorWatcher: ((operator: Operator) => void) | null = null;
   private operatorTold = '';
   private operatorTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1986,13 +1988,49 @@ export class Display implements ClientHost {
     const f = this.framed(t) ? this.screen!.shell! : null;
     const w: Window = { id: this.nextWindow++, top: t, x: step + (f?.border ?? 0) + (this.screen?.shell?.left ?? 0), y: step + (f ? f.title + f.border : 0), popups: [] };
     t.window = w;
-    this.stack.push(w);
     this.appRegistry?.mapped(t.res.client.pid, t.appId);
     const s = t.xdg.surface;
     for (const out of this.seats.get(s.client)?.outputs ?? []) s.res.post('enter', out.id);
-    this.focusOn(w);
+    this.add(w, this.userOperating() && this.agentClient(t.res.client));
     this.updatePointer();
     this.refresh();
+  }
+
+  /**
+   * A new window goes on top with the keyboard; one of an agent's (`aside`, while the user operates) under the window
+   * with the keyboard, which keeps it (on top where none has it), so that what the user types stays theirs.
+   */
+  private add(w: Shown, aside: boolean): void {
+    const keeps = aside ? (this.focus ?? this.webFocus) : null;
+    if (keeps) this.stack.splice(this.stack.indexOf(keeps), 0, w);
+    else this.stack.push(w);
+    if (!aside) this.focusOn(w);
+  }
+
+  /** The user operates the seat now: holds a key or button, or used the page within the quiet time (arbiter.ts). */
+  private userOperating(): boolean {
+    return this.arbiter.state().who === 'user';
+  }
+
+  /**
+   * Whether `c`'s windows are an agent's: its process is in the group of one an agent started, not on a terminal (what
+   * someone typed there), and it is not the client with the keyboard (the user in an agent's program opens its dialog).
+   */
+  private agentClient(c: Client): boolean {
+    if (this.focus?.top.res.client === c) return false;
+    const p = this.host.process?.(c.pid);
+    return !!p?.group && !p.terminal && this.agentGroups.has(p.group);
+  }
+
+  /**
+   * Process `pid` is one an agent started (`source: 'agent'`): the windows of its group (it, and what it starts but on
+   * a terminal) are an agent's. Nothing for a process that is no more. EINVAL for a source or pid that is none.
+   */
+  started(pid: number, options: { source: 'agent' }): void {
+    if (options?.source !== 'agent') throw new DisplayError(EINVAL, `started: source: not 'agent': ${String(options?.source)}`);
+    if (!Number.isSafeInteger(pid) || pid < 1) throw new DisplayError(EINVAL, `started: not a process id: ${String(pid)}`);
+    const group = this.host.process?.(pid)?.group;
+    if (group) this.agentGroups.add(group);
   }
 
   private unmap(t: Toplevel): void {
@@ -2840,12 +2878,18 @@ export class Display implements ClientHost {
    * (its id), once the embedder said where it opens (asker, webAnswer()).
    */
   async launch(id: string, options: LaunchOptions = {}): Promise<number> {
+    const source = options?.source;
+    if (source !== undefined && source !== 'agent') throw new DisplayError(EINVAL, `launch: source: not 'agent': ${String(source)}`);
     const link = await this.apps_().webLaunch(id, options);
-    if (!link) return this.apps_().launch(id, options);
+    if (!link) {
+      const pid = await this.apps_().launch(id, options);
+      if (source) this.started(pid, { source });
+      return pid;
+    }
     if (!this.screen) throw new DisplayError(EOPNOTSUPP, `${id} opens in a web window, which needs the display on a page (box.display.attach()): it has none`);
     const ask = this.nextAsk++;
     const url = await this.askLink({ ask, app: link.app, url: link.url, port: link.port, path: link.path });
-    return this.openWeb({ app: link.app, url }, link.url, link.name);
+    return this.openWeb({ app: link.app, url }, link.url, link.name, source === 'agent');
   }
 
   /** Whether the embedder lets a Link's page open: the Portal's address of it, or its error (EACCES by default). */
@@ -2876,9 +2920,10 @@ export class Display implements ClientHost {
 
   /**
    * A web window showing `web` (`address` in the box), titled `title`, WEB_WIDTH × WEB_HEIGHT units (within the output's
-   * work area), placed as new windows are, on top with the keyboard; its id. EAGAIN past MAX_WEB_WINDOWS.
+   * work area), placed as new windows are, on top with the keyboard (an agent's, as add() says); its id. EAGAIN past
+   * MAX_WEB_WINDOWS.
    */
-  private openWeb(web: WebContent, address: string, title: string, width = WEB_WIDTH, height = WEB_HEIGHT): number {
+  private openWeb(web: WebContent, address: string, title: string, agent: boolean): number {
     const screen = this.screen;
     if (!screen) throw new DisplayError(EOPNOTSUPP, `${web.app} opens in a web window, which needs the display on a page: it was taken off`);
     if (this.stack.filter(isWeb).length >= MAX_WEB_WINDOWS) throw new DisplayError(EAGAIN, `${web.app}: ${MAX_WEB_WINDOWS} web windows are open already`);
@@ -2892,13 +2937,12 @@ export class Display implements ClientHost {
       title: title.slice(0, MAX_TITLE),
       x: step + (f?.border ?? 0) + (f?.left ?? 0),
       y: step + (f ? f.title + f.border : 0),
-      width: Math.max(1, Math.min(Math.round(width), area.width)),
-      height: Math.max(1, Math.min(Math.round(height), area.height)),
+      width: Math.max(1, Math.min(WEB_WIDTH, area.width)),
+      height: Math.max(1, Math.min(WEB_HEIGHT, area.height)),
       state: 'normal',
       minimized: false,
     };
-    this.stack.push(w);
-    this.focusOn(w);
+    this.add(w, agent && this.userOperating());
     this.updatePointer();
     this.refresh();
     return w.id;

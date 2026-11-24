@@ -531,7 +531,7 @@ export class Desktop {
     const v = this.screen ?? (await this.look());
     const info = await this.call('the desktop', () => this.display.info());
     const before = await this.display.windows();
-    const job = await this.host.jobs.start(command, { env: info.env });
+    const job = await this.host.jobs.start(command, { env: info.env, source: 'agent' });
     const ms = Math.min(Math.max(0, timeoutMs), WAIT_MAX_MS);
     const stop = new AbortController();
     const signals = signal ? AbortSignal.any([signal, stop.signal]) : stop.signal;
@@ -546,7 +546,7 @@ export class Desktop {
     })();
     const fresh = await this.opened(before, ms, AbortSignal.any([signals, abortOn(ended)]));
     stop.abort();
-    if (fresh) return { content: `Started ${JSON.stringify(command)} in the background (job ${job.id}).\n${fresh.map((w) => `New: ${this.describe(w, v)}.`).join('\n')}`, isError: false };
+    if (fresh) return { content: `Started ${JSON.stringify(command)} in the background (job ${job.id}).\n${await this.news(fresh, v)}`, isError: false };
     const r = (await ended) ? await this.host.jobs.read(job.id) : null;
     if (r && !r.running) {
       const output = this.host.maxChars > 0 ? clip(`${r.stdout}${r.stderr}`.trim(), Math.min(4000, this.host.maxChars)) : '';
@@ -562,7 +562,7 @@ export class Desktop {
     const before = await this.call('the windows', () => this.display.windows());
     try {
       // What it answers is a process's number, or a web window's (docs/desktop.md): the new windows say what came.
-      await this.display.launch(id);
+      await this.display.launch(id, { source: 'agent' });
     } catch (err) {
       if (isH5BoxError(err) && err.code !== 'ENODEV') {
         throw new ToolError(`launch ${JSON.stringify(id)}: ${err.message.replace(/^E[A-Z]+: /, '')}${err.code === 'ENOENT' ? ' (list the programs: desktop_look, action apps)' : ''}`);
@@ -571,8 +571,25 @@ export class Desktop {
     }
     const ms = Math.min(Math.max(0, timeoutMs), WAIT_MAX_MS);
     const fresh = await this.opened(before, ms, signal);
-    if (fresh) return { content: `Launched ${JSON.stringify(id)}.\n${fresh.map((w) => `New: ${this.describe(w, v)}.`).join('\n')}`, isError: false };
+    if (fresh) return { content: `Launched ${JSON.stringify(id)}.\n${await this.news(fresh, v)}`, isError: false };
     return { content: `Launched ${JSON.stringify(id)}: no window appeared within ${ms / 1000} s (it may still be starting, or it quit). Wait for one (desktop_look, action wait) or list the windows.`, isError: false };
+  }
+
+  /**
+   * The new windows of a program this agent started; where none of them has the keyboard, that it does not, and why: while
+   * the user operates, an agent's new windows open under theirs without it (docs/display.md 输入的来源与仲裁).
+   */
+  private async news(fresh: WindowInfo[], v: ScreenView): Promise<string> {
+    const lines = fresh.map((w) => `New: ${this.describe(w, v)}.`);
+    const w = fresh.find((x) => x.state !== 'minimized');
+    if (!w || fresh.some((x) => x.focused)) return lines.join('\n');
+    const user = (await this.display.operator().catch(() => null))?.who === 'user';
+    lines.push(
+      user
+        ? `It does not have the keyboard: the user is using the desktop, so it opened under the window they are in, which keeps the keyboard (what they type stays theirs). Before you type into it, activate it (desktop_manage, action activate, window ${w.id}): while they keep using the desktop that is refused and says how long to wait; if they go on, ask them.`
+        : `It does not have the keyboard: activate it (desktop_manage, action activate, window ${w.id}) before you type into it.`,
+    );
+    return lines.join('\n');
   }
 
   /** The windows that appear that were not `before`, within `ms`; null if none did. */

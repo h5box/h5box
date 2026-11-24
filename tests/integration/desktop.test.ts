@@ -89,6 +89,21 @@ describe('applications in the demo image', { skip: !PY && 'needs python3 (demo/a
     await until('the windows gone', async () => (await box.display.windows()).length === 0);
   });
 
+  it("takes an agent's launch and started() (source 'agent'; what they change shows on a page alone); EINVAL for other sources", async () => {
+    const pid = await box.display.launch('org.example.Py.desktop', { source: 'agent' });
+    const w = await until('the launched window', async () => (await box.display.windows()).find((x) => x.pid === pid));
+    // Headless there is no user: on top with the keyboard, as any.
+    assert.deepEqual([w.app, w.focused], ['org.example.Py.desktop', true]);
+    await box.display.started(pid, { source: 'agent' });
+    // A process that is no more: nothing to say.
+    await box.display.started(99999, { source: 'agent' });
+    await assert.rejects(box.display.launch('org.example.Py.desktop', { source: 'robot' as never }), code('EINVAL'));
+    await assert.rejects(box.display.started(pid, {} as never), code('EINVAL'));
+    await assert.rejects(box.display.started(0, { source: 'agent' }), code('EINVAL'));
+    await box.display.close(w.id);
+    await until('the window gone', async () => (await box.display.windows()).length === 0);
+  });
+
   it('says why a launched program quit before it showed a window; errors for what cannot be launched', async () => {
     const pid = await box.display.launch('quits.desktop');
     const line = await until('the log line', async () => logs.find((l) => l.includes(`quits.desktop (process ${pid}) quit before it showed a window`)));

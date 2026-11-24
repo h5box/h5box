@@ -24,7 +24,7 @@ function fakeDisplay(output = { width: 3136, height: 1600, scale: 2 }) {
   const sent: { events: InputEvent[]; options: InputOptions }[] = [];
   const app = (id: string, over: Partial<AppInfo> = {}): AppInfo => ({ id, type: 'Application', name: id.replace('.desktop', ''), exec: id, categories: [], mimeTypes: [], file: `/usr/share/applications/${id}`, ...over });
   const apps = [app('foot.desktop', { name: 'Foot', genericName: 'Terminal', comment: 'A "fast" terminal' }), app('top.desktop', { terminal: true }), app('helper.desktop', { noDisplay: true }), app('site.desktop', { type: 'Link' }), app('/root/Desktop/foot.desktop', { desktop: true })];
-  const state = { output, windows: [win(1, { focused: true })], refuse: null as Error | null, clipboard: null as string | null, apps, launched: [] as string[] };
+  const state = { output, windows: [win(1, { focused: true })], refuse: null as Error | null, clipboard: null as string | null, apps, launched: [] as string[], who: null as 'user' | 'agent' | null };
   const ops: DisplayOps = {
     info: async () => ({ ...state.output, frameRate: 60, socket: '/run/user/0/wayland-0', env: { XDG_RUNTIME_DIR: '/run/user/0', WAYLAND_DISPLAY: 'wayland-0' } }),
     windows: async () => state.windows.map((w) => ({ ...w })),
@@ -46,13 +46,13 @@ function fakeDisplay(output = { width: 3136, height: 1600, scale: 2 }) {
     },
     update: async () => {},
     close: async () => {},
-    operator: async () => ({ who: null, pointer: null, holding: false, wait: 0 }),
+    operator: async () => ({ who: state.who, pointer: null, holding: false, wait: 0 }),
     readClipboard: async () => state.clipboard,
     writeClipboard: async (t) => void (state.clipboard = t),
     apps: async () => state.apps,
-    async launch(id) {
+    async launch(id, options) {
       if (!state.apps.some((a) => a.id === id)) throw new H5BoxError(`ENOENT: no application ${id}`, 2);
-      state.launched.push(id);
+      state.launched.push(`${id} ${options.source}`);
       if (id === 'foot.desktop') state.windows.push(win(7, { title: 'foot', appId: 'foot', pid: 42, app: id }));
       return 42;
     },
@@ -170,7 +170,7 @@ describe('agent: the desktop tools', () => {
     const r = await runTool(kit, 'desktop_manage', { action: 'launch', app: 'foot.desktop' });
     assert.equal(r.isError, false, r.content);
     assert.match(r.content, /^Launched "foot\.desktop"\.\nNew: window 7 "foot" \(foot\): /);
-    assert.deepEqual(state.launched, ['foot.desktop']);
+    assert.deepEqual(state.launched, ['foot.desktop agent'], "the agent's launch");
     // No window in time: said, not an error (it may come later).
     const late = await runTool(kit, 'desktop_manage', { action: 'launch', app: 'top.desktop', timeout_ms: 0 });
     assert.deepEqual([late.isError, late.content], [false, 'Launched "top.desktop": no window appeared within 0 s (it may still be starting, or it quit). Wait for one (desktop_look, action wait) or list the windows.']);
@@ -179,6 +179,29 @@ describe('agent: the desktop tools', () => {
     assert.match((await runTool(kit, 'desktop_manage', { action: 'launch' })).content, /app/);
     state.apps = [];
     assert.match((await runTool(kit, 'desktop_look', { action: 'apps' })).content, /^The sandbox lists no programs: start one with desktop_manage, action run/);
+  });
+
+  it("says when the program it started opened without the keyboard, and why: the user is using the desktop (docs/display.md)", async () => {
+    const { ops, state } = fakeDisplay();
+    const kit = new FakeKit(ops);
+    state.who = 'user';
+    const r = await runTool(kit, 'desktop_manage', { action: 'launch', app: 'foot.desktop' });
+    assert.deepEqual(r.content.split('\n').slice(2), [
+      'It does not have the keyboard: the user is using the desktop, so it opened under the window they are in, which keeps the keyboard (what they type stays theirs). Before you type into it, activate it (desktop_manage, action activate, window 7): while they keep using the desktop that is refused and says how long to wait; if they go on, ask them.',
+    ]);
+    // Not the user's doing (they are not there): only that it has not.
+    state.who = null;
+    state.windows.pop();
+    assert.equal((await runTool(kit, 'desktop_manage', { action: 'launch', app: 'foot.desktop' })).content.split('\n')[2], 'It does not have the keyboard: activate it (desktop_manage, action activate, window 7) before you type into it.');
+    // With it: nothing more said.
+    state.windows.pop();
+    const launch = ops.launch;
+    ops.launch = async (id, options) => {
+      const pid = await launch(id, options);
+      state.windows.at(-1)!.focused = true;
+      return pid;
+    };
+    assert.equal((await runTool(kit, 'desktop_manage', { action: 'launch', app: 'foot.desktop' })).content.split('\n').length, 2);
   });
 
   it('quotes an app id that is not a plain name, as it quotes titles: neither can pass for a line of the list', async () => {

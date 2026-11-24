@@ -130,6 +130,11 @@ class KernelDisplayHost implements DisplayHost {
     return { pid: proc.pid, exited: this.k.waitExit(proc).then((status) => ({ status, stderr })) };
   }
 
+  process(pid: number): { group: object | null; terminal: boolean } | null {
+    const p = this.k.procs.get(pid);
+    return p ? { group: p.group, terminal: p.ctty !== null } : null;
+  }
+
   async mountFiles(path: string, files: { path: string; blob: Blob | null }[]): Promise<void> {
     await this.storage.mount(path, files);
   }
@@ -336,6 +341,9 @@ export async function displayCall(
         return await d.icon(args[0] as string, args[1] as never);
       case 'launch':
         return await d.launch(args[0] as string, args[1] as never);
+      case 'started':
+        d.started(args[0] as number, args[1] as never);
+        return undefined;
       case 'watchApps':
         d.watchApps(args[0] ? () => tell({ type: 'apps' }) : null);
         return undefined;
