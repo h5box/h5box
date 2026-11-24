@@ -260,14 +260,14 @@ flowchart TB
   Portal 的 CSP、写要授予的挂载、读图片、截图；重发程序包）；11-21 v0.4.0（0b24a77：动态装载与 23 个 wheel；附件的 `stage/` 在
   `w48-main/rel040/out-e`）。演示仍是 v0.3.0（`w48-main/demo030/`，回滚副本 `w11-regress/demo-w8-src-f678d45`）。
   发版附件：`tools/release/release.sh <版本> [日期]`（四个 `RELEASE_*` 变量给位置）出程序包与源码两个附件，wheel 与源码、
-  许可的对应在 `components.tsv`，`node.jsexe` 取发版回归生成的那份；release 的 `SHA256SUMS` 是 `pack:dist` 的那份后接两个附件
-  各一行；经用户 Windows 主机上登录的 `gh` 先建草稿、核对 sha256 再发布（每次发版单独授权，传完删掉那台主机上的临时文件）。
+  许可的对应在 `components.tsv`，`node.jsexe` 取发版回归生成的那份；11-25 01:52 用户定源码附件先不传、留在用户电脑（内部版本）；
+  release 的 `SHA256SUMS` = `pack:dist` 的加传上的附件各一行；经用户 Windows 主机登录的 `gh` 建草稿、核对再发（每次单独授权，删临时文件）。
 - 踩坑：单元测试里 MessageChannel 不关，test runner 不退出；BusyBox ash 前台跑 applet 不起新进程，按进程个数写的断言要分 shell。
 - 各波：四 Python、中继、Node；五 隔离源、TLS、npm；六 wasi、Vite；七 WebCodecs、外部存储、FFmpeg；八 HTTP/2、UDP；九 WebKit 卡死；
   十 agent 工具、Rust、GNU；十一 原生插件、sqlite、上限；十二 fetch、本地目录、远程通道；十三 Worker 复用；十四 快照；十五 审计；十六 宿主命令；十九 精简。
 - 11-22 10:00 踩坑（卷）：文件内容会被放掉（`MemFile.drop`）：`load()` 后要在同一段同步代码里用，隔着 await 的用 `readAsync`。
 - 11-22 14:39 踩坑（显示）：WebKit 的 Worker 无 WebGL，26.6 没有 moveBefore；Firefox 不让画布跨源进出隔离文档，偶尔读不出带共享内存的消息。
-- 环境（11-16 04:45 授权，已延到 11-25）：工作站是用户 Windows 主机里的 WSL（Docker，24 核与内存共用）：主会话加子代理
+- 环境（11-16 04:45 授权，已延到 11-26）：工作站是用户 Windows 主机里的 WSL（Docker，24 核与内存共用）：主会话加子代理
   合计最多 16 个核、容器可同时跑（11-19 用户放宽；是 0-15 号线程，即 8 个物理核）；WSL 的文件缓存不还给 Windows，临时目录和大文件
   用完即删。一切在 `~/h5box-toolchain/` 和 Docker 里（名字以 `h5box-` 开头），不改动宿主。演示 `demo-w8/`（容器 `h5box-demo`，回环
   8080/8090/8091）；回归入口 `w11-regress/regress.sh <源码包> <sha256> [参数]`（缓存 `cache/`、结果 `results/`），
