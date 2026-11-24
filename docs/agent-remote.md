@@ -497,7 +497,7 @@ async def run_in_box(run_id: str, command: str) -> str:
 | `display.update`、`display.close` | display | `window`，`change`（`update`），`output`（可无）：同上，当 agent 的窗口操作 |
 | `display.readClipboard`、`display.writeClipboard` | display | （无）；`text`：剪贴板的文本 |
 | `display.wait` | display | `until`（`appears`、`closes`、`changes`），`match`（`{ id, title, appId, except }`），`timeoutMs`（至多 60000）：可取消，取消时以当时的窗口回答 |
-| `display.apps`、`display.launch` | display | （无）；`app`：程序的 id。`box.display.apps()`、`launch(id)`（[desktop.md](desktop.md)），回答程序清单、进程号 |
+| `display.apps`、`display.launch` | display | （无）；`app`：程序的 id。`box.display.apps()`、`launch(id)`（[desktop.md](desktop.md)），回答程序清单、进程号（开在网页窗口里的 `Link` 是窗口号） |
 | `audit.read` | audit（默认不允许） | `since`，`limit`（默认 1000，最多 5000），`waitMs`（没有事件时最多等多久，上限 30000；每条连接同时只有一个在等）：结果 `{ events, last, dropped }` |
 | `audit.note` | — | `event`（`{ type, … }`，不能是内核的类型，至多 8 KiB）：结果 `{ seq }`；box 没开审计时 `seq` 为 0 |
 | `close` | — | （无）：结束默认会话（下次用时重开）、`shell.open` 开的会话和后台进程 |

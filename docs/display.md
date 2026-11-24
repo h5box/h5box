@@ -68,6 +68,7 @@ await box.display.attach(el, { agent: { quietMs: 2000, idleMs: 5000, notice: 'AI
 await box.display.detach();                                   // 取下来，回到无头
 
 await box.display.apps({ lang: 'zh-CN' });           // 盒里的程序（.desktop 的登记）；icon()、launch()、onApps() 见 desktop.md
+await box.display.attach(el, { web: { links: ({ app, port }) => port === 8123 } }); // 不用 frame 时哪些盒里的页面开在网页窗口里（默认不开）
 ```
 
 签名（`src/api/display.ts`，类型从 `h5box` 与 `h5box/node` 导出：`BoxDisplay`、`DisplayOptions`、`DisplayInfo`、`WindowInfo`、`DisplayInput`、
@@ -77,7 +78,7 @@ await box.display.apps({ lang: 'zh-CN' });           // 盒里的程序（.deskt
 | --- | --- |
 | `enable({ width?, height?, scale?, frameRate? }): Promise<DisplayInfo>` | 输出 1280×800 像素、缩放 1、帧回调每秒 10 次（0 < x ≤ 240）是默认；边长 1–8192；缩放是 1–4 之间的 120 分之几（1.25、1.5、1.1 可以，1.3333 是 `EINVAL`），见“分数缩放”。再调一次：选项相同（或不给）返回同一份，不同则 `EBUSY` |
 | `windows(): Promise<WindowInfo[]>` | 已映射的顶层窗口，自下而上：编号、标题、`app_id`、窗口几何（`set_window_geometry`，没有就是整个表面）在输出上的位置与大小、是否有键盘焦点、建它的进程号；`state`（`normal`、`maximized`、`fullscreen`、`minimized`）、`decorated`（框由外壳画）、`resizable`（最小与最大尺寸不同）；`inhibitsIdle: true`：它的程序要求别熄屏（见“常亮”），没有时不带这个字段；`app`：它属于哪个登记的程序（`launch()` 起的按进程号，别的按 app_id；登记读过之后才有，对不上不带，见 [desktop.md](desktop.md)） |
-| `screenshot({ window? }): Promise<Uint8Array>` | PNG（8 位 RGBA）：整个输出（底色 #202020，不透明），或一个窗口的几何范围（保留它自己的透明度）。窗口还没有内容时 `EBUSY` |
+| `screenshot({ window? }): Promise<Uint8Array>` | PNG（8 位 RGBA）：整个输出（底色 #202020，不透明），或一个窗口的几何范围（保留它自己的透明度）。窗口还没有内容时 `EBUSY`。网页窗口在整个输出里是一块占位色，单截它 `EOPNOTSUPP`（[desktop.md](desktop.md)“网页窗口”；`capture()` 同） |
 | `info(): Promise<DisplayInfo>` | 显示现在的样子：同 `enable()` 的回答，宽高与缩放是此刻的输出（接着页面时是页面的） |
 | `capture({ window?, region?, maxSide?, maxPixels? }): Promise<DisplayCapture>` | 同 `screenshot()` 的图，或输出上的一块（`region`：输出像素的 `{ x, y, width, height }`，裁到输出里；与 `window` 只能给一个），长边超过 `maxSide`、像素超过 `maxPixels` 时由合成器按方块平均缩小（不放大）；回答 `{ png, width, height, area, output, windows }`：图的大小、它画的是输出上哪一块（输出像素）、那一刻的输出与窗口清单（与画图在同一个任务里取）。坐标依它换算 |
 | `input(events, options?): Promise<void>` | 依次注入；有一条不认得就整批不做（`EINVAL`）。`drop` 在程序答复之后才放下（至多 1 秒），一次接一次；返回的 promise 在这一批（和之前）的 `drop` 做完时才成，同一批里它后面的别的事件不等它（见“拖入”）。`options`（`DisplayInputOptions`）：`source: 'agent'` 是 agent 的输入，可能被拒（`EBUSY`、`ECANCELED`，见“输入的来源与仲裁”）；`output: { width, height, scale }` 是这批坐标所依据的输出，不是现在的输出就 `ESTALE`、什么也不做。不给选项的与以前一样 |
@@ -88,8 +89,8 @@ await box.display.apps({ lang: 'zh-CN' });           // 盒里的程序（.deskt
 | `onOperator(listener): () => void` | `who`、`pointer`、`holding` 变了时调 `listener`（安静期、空闲时长到点时也会变）；返回的函数停止。开始订阅时（此前没有订阅者）先以当时的状态调一次，之后的订阅者等下一次变化 |
 | `readClipboard(type?): Promise<string \| Uint8Array \| null>` | 盒里剪贴板（选区）的文本：没有、或没有文本类型时 `null`；程序的选区经管道读到它关上为止，5 秒没写入 `ETIMEDOUT`，过 16 MiB `EFBIG`。给了 `type`（MIME 类型，如 `'image/png'`，大小写不论）：选区按这个类型的字节，没有这个类型 `null`，过 64 MiB `EFBIG`；空串 `EINVAL` |
 | `writeClipboard(data): Promise<void>` | `data` 成为盒里的剪贴板，有键盘的程序当即得到它（别的程序在拿到键盘时）：文本（以五种文本类型提供），或 `{ 类型: 字节 }`（`Uint8Array`、`Blob`（程序要时才读）或文本按 UTF-8，1–64 个类型，只提供这些）；别的 `EINVAL` |
-| `attach(container, { scale?, shell?, clipboard?, drop?, desktop?, agent? }): Promise<DisplayInfo>` | 显示接到页面上，铺满 `container`（一个元素，要有大小），输出跟它走；`scale` 同 `enable()` 的，不给就按 `devicePixelRatio` 取到 120 分之几（限在 1–4）并跟着变；`shell: false` 不要默认外壳；`clipboard: false` 不与系统剪贴板来往（见“剪贴板”）；`drop: false` 拖到屏幕上的东西不进盒（见“拖入”）；`desktop: true` 或选项：外壳的桌面模式（默认关，见 [desktop.md](desktop.md)；与 `shell: false` 一起、选项不对是 `EINVAL`）；`agent: { quietMs?, idleMs?, notice? }`：用户输入后 agent 等多久、agent 停下多久算不在操作（整毫秒，0–60000，别的值用默认），提示的文字或 `false`（见“输入的来源与仲裁”“操作提示”；都是纯数据，frame 模式照样传）。回答接上时的输出。已接着 `EBUSY`，不是元素 `EINVAL` |
-| `apps({ lang? })`、`icon(名字或 id, { size? })`、`launch(id, { files?, uris?, env? })`、`onApps(listener, { lang? })` | 盒里的程序（freedesktop 的 `.desktop` 与图标）：列出、取图标、启动（回进程号）、听变化，见 [desktop.md](desktop.md) |
+| `attach(container, { scale?, shell?, clipboard?, drop?, desktop?, agent?, web? }): Promise<DisplayInfo>` | 显示接到页面上，铺满 `container`（一个元素，要有大小），输出跟它走；`scale` 同 `enable()` 的，不给就按 `devicePixelRatio` 取到 120 分之几（限在 1–4）并跟着变；`shell: false` 不要默认外壳；`clipboard: false` 不与系统剪贴板来往（见“剪贴板”）；`drop: false` 拖到屏幕上的东西不进盒（见“拖入”）；`desktop: true` 或选项：外壳的桌面模式（默认关，见 [desktop.md](desktop.md)；与 `shell: false` 一起、选项不对是 `EINVAL`）；`agent: { quietMs?, idleMs?, notice? }`：用户输入后 agent 等多久、agent 停下多久算不在操作（整毫秒，0–60000，别的值用默认），提示的文字或 `false`（见“输入的来源与仲裁”“操作提示”；都是纯数据，frame 模式照样传）；`web: { links? }`：盒里 `Link` 条目的页面开不开在网页窗口里（函数，收到 `{ url, app, port }`，回 `true` 才开；不给时 frame 模式开、不用 frame 时不开；留在嵌入方的页面里，不进 frame；不是函数 `EINVAL`，见 [desktop.md](desktop.md)“网页窗口”）。回答接上时的输出。已接着 `EBUSY`，不是元素 `EINVAL` |
+| `apps({ lang? })`、`icon(名字或 id, { size? })`、`launch(id, { files?, uris?, env? })`、`onApps(listener, { lang? })` | 盒里的程序（freedesktop 的 `.desktop` 与图标）：列出、取图标、启动（回进程号；指向盒自己的服务的 `Link` 开网页窗口，回窗口的 id）、听变化，见 [desktop.md](desktop.md) |
 | `detach(): Promise<void>` | 取下来：页面上的东西全拿走，输出回到 `enable()` 给的；没接着时什么也不做 |
 
 - 没 `enable()` 时其余的都是 `ENODEV`，box 里也没有套接字、没有监听，`box.env` 里没有那两个变量，`display.js` 也没下载。
@@ -157,6 +158,10 @@ await box.display.apps({ lang: 'zh-CN' });           // 盒里的程序（.deskt
   输出）的窗口挪回来。无头没有框（`decorated` 仍报客户的意思）。
 - **通知**：`onWindows()` 由内核的事件（`ServiceEvent` 的 `windows`）送来，只在有人订阅时发；合成器在一个任务结束时比较 `windows()`
   的 JSON，变了才发。frame 模式下事件照常到嵌入页。
+- **网页窗口**（桌面第 2 步，[desktop.md](desktop.md)“网页窗口”）：同一个栈（`stack`）里也有没有客户的窗口，`kind: 'web'`：叠放、激活、
+  `update()`、`close()`、最小化最大化全屏照上面的做，只是当即生效；它有键盘时没有客户有（`setFocus(null)`，原来的客户收到 `leave`）。截图里是占位。
+  输入路径（`feed`、`check`、`under`、`setFocus` 等）没改，它们经 `windows` 只看客户的窗口；网页窗口框上的按下由页面先告诉合成器
+  （`FromPage` 的 `press`，也算用户的输入），之后的拖动、缩放、双击最大化走同一套。
 
 ## 子表面与光标
 
@@ -358,6 +363,8 @@ commit 不上传。
 - **桌面模式**（桌面第 1 步，`attach(container, { desktop })`，默认关）：同一个外壳多出桌面图标与任务栏（启动器、窗口按钮带程序的图标与名字、时钟），
   脚本 `desktop.js` 只在要它时载入；外壳为它留了三个口子（按钮的文字 `labels`、放窗口按钮的 `tasks`、画窗口按钮的 `decorate`），关着时与以前逐像素
   相同。见 [desktop.md](desktop.md)。
+- **网页窗口**：框与面板按钮同 Wayland 的窗口（框带 `data-window`，网页窗口框上的按下由 `webwin.js` 先告诉合成器，框上的三个按钮除外）；
+  iframe 在窗口的元素里，由 `webwin.js` 放一次、不再移动（[desktop.md](desktop.md)“网页窗口”）。`shell: false` 时网页窗口没有框，由自己的界面用 `update()` 摆。
 - **自己画外壳**（不用 frame 时）：`shell: false`，然后用 `windows()`/`onWindows()` 与 `update()`、`close()` 做。合成器这时不给窗口框命中
   （没有外壳尺寸），拖动缩放由自己的界面调 `update()` 做；屏幕元素自成层叠上下文，自己的元素放在容器里、盖在屏幕上面或旁边（交错在
   窗口之间的框做不到，这一版不提供）。浏览器步骤用一个只有 `update()` 与 `onWindows()` 的“外壳”核对这条路走得通。

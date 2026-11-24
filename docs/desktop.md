@@ -3,6 +3,8 @@
 > 状态：桌面第 1 步（2026-11-24）。盒里的程序按 freedesktop 的规范登记（`.desktop` 与图标），`box.display` 的四个公开方法列出、取图标、启动、
 > 听变化；默认外壳多一个桌面模式：桌面上的启动器、任务栏（启动器、窗口按钮带图标、时钟）。只做电脑浏览器；网页做的窗口、文件管理在后面的
 > 步骤（见“分步与以后”）；给 agent 的见“agent 怎样用桌面”。显示本身见 [display.md](display.md)。
+> 桌面第 2 步的第一段（2026-11-24）：**网页窗口**这一层：盒自己的服务给的页面（`Type=Link` 的条目，经 Portal）成为桌面上的窗口，与 Wayland
+> 的窗口在同一个栈里，见“网页窗口”；应用包在它之上做。
 
 ## 这是什么，谁怎么用
 
@@ -30,7 +32,7 @@ await box.display.attach(el, { desktop: { lang: 'zh-CN' } });          // 桌面
 | --- | --- |
 | `apps({ lang? }): Promise<AppInfo[]>` | 程序：applications 目录里的条目（按 desktop file ID，先后见下）与 `~/Desktop` 里的启动器（`desktop: true`，`id` 是它在盒里的路径）。`lang` 是 BCP 47（`zh-CN`）或 POSIX（`zh_CN.UTF-8`），名字、通用名、说明取那种语言的（`Name[zh_CN]`），没有就取原样的；不给 `lang` 就是原样的。没 `enable()` 是 `ENODEV`，`lang` 不是字符串 `EINVAL` |
 | `icon(名字或 id, { size? }): Promise<AppIcon \| null>` | 图标的图：主题里的名字、绝对路径、或程序的 id（取它的 `Icon`）。`size` 是要的像素（CSS 像素乘 `devicePixelRatio`，默认 48，1–1024 的整数，别的 `EINVAL`）。回 `{ type: 'image/png' \| 'image/svg+xml', data, width }`（SVG 的 `width` 是 null）；找不到、不是 PNG 或 SVG、过上限是 null |
-| `launch(id, { files?, uris?, env? }): Promise<number>` | 照 `Exec` 起程序，**不经 shell**；`Terminal=true` 的在 foot 里起；起来了回进程号（窗口什么时候出来看 `windows()`/`onWindows()`）。没有这个程序、程序文件或 `Path` 的目录 `ENOENT`；`Terminal=true` 而盒里没有 foot 也是 `ENOENT`（消息说明）；`Type=Link` 是 `EOPNOTSUPP`（打开链接等网页窗口）；`files`、`uris` 与字段码对不上、参数不对 `EINVAL` |
+| `launch(id, { files?, uris?, env? }): Promise<number>` | 照 `Exec` 起程序，**不经 shell**；`Terminal=true` 的在 foot 里起；起来了回进程号（窗口什么时候出来看 `windows()`/`onWindows()`）。没有这个程序、程序文件或 `Path` 的目录 `ENOENT`；`Terminal=true` 而盒里没有 foot 也是 `ENOENT`（消息说明）；`files`、`uris` 与字段码对不上、参数不对 `EINVAL`。`Type=Link` 指向盒自己的服务的页面时在网页窗口里开，回**窗口的 id**；指向别处是 `EOPNOTSUPP`（见“网页窗口”） |
 | `onApps(listener, { lang? }): () => void` | 程序有变化（条目或启动器增、删、改，挂载变了）时，以 `apps({ lang })` 的样子调 `listener`；一阵变化静下来 100 ms 后合成一次说（一直不停时，从第一个变化起至多等 1 秒），订阅时不先调。返回的函数停止 |
 
 类型从 `h5box` 与 `h5box/node` 导出：`AppInfo`、`AppIcon`、`AppsOptions`、`IconOptions`、`LaunchOptions`；`DesktopOptions`、`DesktopStrings` 只从 `h5box`。
@@ -39,7 +41,7 @@ await box.display.attach(el, { desktop: { lang: 'zh-CN' } });          // 桌面
 ```ts
 interface AppInfo {
   id: string;                    // desktop file ID（'foot.desktop'），或 ~/Desktop 里启动器的路径
-  type: 'Application' | 'Link';  // 以后网页做的程序可能是别的值：用到它的代码按 type 分开
+  type: 'Application' | 'Link';  // 应用包来了会多一种值：用到它的代码按 type 分开
   name: string; genericName?: string; comment?: string;   // 按 lang
   icon?: string;                 // Icon 的值
   exec?: string; path?: string; terminal?: true;          // Application
@@ -47,6 +49,7 @@ interface AppInfo {
   categories: string[]; mimeTypes: string[]; startupWMClass?: string;
   noDisplay?: true;              // 不进菜单（NoDisplay，或 OnlyShowIn/NotShowIn 不含 h5box）；launch() 照样起
   desktop?: true;                // ~/Desktop 里的启动器
+  singleMainWindow?: true;       // SingleMainWindow=true：桌面上再点时切到它已有的窗口
   file: string;                  // 条目在盒里的路径
 }
 interface LaunchOptions { files?: string[]; uris?: string[]; env?: Record<string, string> }
@@ -79,9 +82,10 @@ interface LaunchOptions { files?: string[]; uris?: string[]; env?: Record<string
 | `OnlyShowIn`、`NotShowIn` | 这个桌面叫 `h5box`：`OnlyShowIn` 里没有它、或 `NotShowIn` 里有它，算 `noDisplay` |
 | `Categories`、`MimeType` | 照实报出；按 MIME 的打开方式不做 |
 | `StartupWMClass` | 窗口的 app_id 是它时，窗口算这个程序的 |
-| `URL` | `Link` 的地址，照实报出；打开它等网页窗口那一步 |
+| `URL` | `Link` 的地址，照实报出；盒自己的服务的页面（`http://localhost:端口/…`）`launch()` 在网页窗口里开，别的地址不开（见“网页窗口”） |
+| `SingleMainWindow` | `true`：`singleMainWindow: true`，桌面上再点时切到它已有的窗口 |
 
-不认的键（读进来不用）：`SingleMainWindow`（再点一次总是再起一个，见“外壳的桌面模式”）、`Keywords`（启动器还没有搜索）、`Actions` 与动作组（还没有右键菜单）、`DBusActivatable`（盒里没有 D-Bus；只有它没有
+不认的键（读进来不用）：`Keywords`（启动器还没有搜索）、`Actions` 与动作组（还没有右键菜单）、`DBusActivatable`（盒里没有 D-Bus；只有它没有
 `Exec` 的条目不进列表）、`StartupNotify`（没有 `xdg_activation_v1`，启动反馈用进程号与窗口自己做）、`PrefersNonDefaultGPU`（只有一个 GPU）、
 `Version`、`X-*` 扩展键。
 
@@ -151,23 +155,24 @@ interface LaunchOptions { files?: string[]; uris?: string[]; env?: Record<string
   Enter 启动，方向键在网格里移（上下是一列里的前后，左右跳一列），Home、End 到头尾；整个网格只有选中的那个在 Tab 次序里（roving tabindex）。按在
   桌面空处取消选中。不能拖动排列（以后）。
 - **任务栏**（默认外壳的面板，高度 `--h5box-taskbar-height`，默认 40）：左边启动器按钮（`aria-haspopup="menu"`、`aria-expanded`），点开是全部
-  `type` 为 `Application`、不是 `noDisplay` 的程序（带图标，按名字的语言次序排，不分组：现在程序少，分组要等有了分类的界面再说），上下键、
+  不是 `noDisplay` 的程序与 `Link`（`~/Desktop` 里的启动器除外；带图标，按名字的语言次序排，不分组：现在程序少，分组要等有了分类的界面再说），上下键、
   Home/End 移，Enter 启动，Esc 关上并回到按钮，Tab 或按在外面也关上；按钮上按上、下键直接打开到末项、首项。中间是现有的窗口按钮，带程序的图标与
   本地化的名字（窗口属于哪个程序见上；不属于的用窗口标题和一个通用图标），`title` 是“名字 — 窗口标题”。右边时钟，按语言的时、分，`title` 是完整的
   日期；只在页面可见时有一个对准下一分钟的定时器。
 - **启动中**：从点下去到它的第一个窗口出来（进程号对上，或同一个程序的 app_id）、进程退出、或 30 秒，任务栏里有一个“正在启动 某某…”的占位
   （`role="status"`），桌面图标变暗闪动（`aria-busy`）。这是显示发给页面的（任何人的 `launch()` 都算，agent 起的程序用户也看得见）。没出窗口就退出的，
   右下角给一句“某某 没有打开窗口就退出了（3）”，第二行是它标准错误的最后一行；内核日志也记一条。
-- **再点一次**：起一个新的（终端、编辑器常要几个窗口，与多数桌面一样）。只该有一个窗口的程序再点时切过去（`SingleMainWindow`）留到有这样的
-  程序时再做。
+- **再点一次**：起一个新的（终端、编辑器常要几个窗口，与多数桌面一样）；只该有一个窗口的程序（条目的 `SingleMainWindow=true`）已有窗口时
+  抬起它、屏幕拿键盘（那个窗口恰好刚没了就照常启动），它还在启动时再点不起第二个。`launch()` 本身每次都开新的。
+- **新窗口的摆放**：从第一列图标的右边起（外壳报给显示的 `left`：图标列连两边留白，默认 110），仍每个错开 32；不是桌面模式、无头时没有这一项，坐标同以前。
 - **语言**：程序名按 `lang`（默认 `navigator.language`）；外壳自己的几条文字（桌面、程序、任务栏、启动中、失败、窗口框的四个按钮）给中文（`zh*`）
   与英文两套，`strings` 换任何一条。
 - **键盘与无障碍**：都是真的 `<button>`；网格 `role="group"`、`aria-label` 是“桌面”，菜单 `role="menu"`/`menuitem`，任务栏 `role="toolbar"`、
   `aria-label` 是“任务栏”。Tab 能到：同现在的外壳，焦点在屏幕上时 Tab 归程序，从任务栏往回（Shift+Tab）到桌面的图标。
 - **只经公开的接口**：列出、取图标、启动用的是 `apps`、`icon`、`launch` 这几个调用，窗口按钮照旧经 `update`、`close`（页面模式走嵌入页的内核链路，frame 模式走
   frame 文档自己的），与嵌入方的相同；“程序变了”“启动中”“没出窗口”是显示经屏幕的端口发给页面的（同布局消息），frame 的文档收不到内核发给嵌入方的事件。
-- **给网页窗口留的位置**：`AppInfo.type` 是判别字段（以后多一种）；任务栏的窗口按钮由外壳按窗口建，桌面的东西只经 `decorate`（画一个按钮）与
-  `tasks`（放按钮的那一块）接上，网页窗口的按钮以后放进同一块。
+- **网页窗口**：任务栏按钮、启动器、桌面图标对两种窗口一样（见“网页窗口”）；网页窗口的页面载入中，它的任务栏按钮与桌面图标像程序启动时一样
+  变暗闪动（`aria-busy`），至多 30 秒。`AppInfo.type` 仍是判别字段（应用包来了多一种）。
 
 ### 选项与样式
 
@@ -205,12 +210,115 @@ interface DesktopOptions {          // 经 postMessage 进 frame：只能是数�
   id、名字、通用名、说明，盒里来的字加引号）；`desktop_manage` 的 `launch` 按 id 经 `launch()` 起，等新窗口出来，回答新窗口（不报 `launch()` 回的数）。与用户双击图标走同一个
   调用：环境一样，任务栏同样有“正在启动”，窗口按钮带程序的图标，用户看得见 agent 起了什么。只给 id：`files`、`uris`、`env` 不给模型。没有登记的
   程序用 `run`（一条命令，经后台任务起）。起程序不是键鼠，不被用户的输入拒绝，新窗口照常拿键盘（与 `run` 相同）。
-- **网页窗口**（用网页做的程序的窗口，另一步加）：agent 的清单里叫 `web window`，没有 app_id（进程号是 0，不靠它认）；截图里是一块
-  占位，内容不在图里；注入的键鼠进不去（落到它下面的窗口或空处）。工具的说明里写明了；`apps` 不列网页的程序。对网页窗口的操作这一批不做。
+- **网页窗口**（盒里的页面的窗口，见“网页窗口”）：agent 的清单里叫 `web window`，没有 app_id（进程号是 0，不靠它认）；截图里是一块
+  占位，内容不在图里；注入的键鼠进不去（落到它下面的窗口或空处）。工具的说明里写明了；`apps` 不列 `Link`。对网页窗口里的东西的操作这一批不做。
 - **切窗口**：`activate`、`minimize` 等经 `update()`，与任务栏的窗口按钮同一个调用，照仲裁的规则。窗口清单与截图同一套坐标。
 - **用户优先**：用户点桌面图标、任务栏、启动器与它的菜单，焦点在它们上时按键，或只发点击（辅助技术），都是用户的输入（页面在屏幕的 shadow root 上捕获，见
   display.md“输入的来源与仲裁”的取舍）：开始安静期，agent 按着的先替它松开，“Agent 正在操作”的提示当即藏起。只把焦点挪过去、指针移过不算。
 - **提示在桌面之上**：提示那一层（`z-index: 3`）叠在任务栏、启动器菜单与右下角的提示（2）之上，`pointer-events: none`，不挡用户点。
+
+## 网页窗口
+
+桌面第 2 步的第一段：网页窗口这一层。盒自己的服务给的页面成为桌面上的窗口：与 Wayland 的窗口在**同一个栈**里叠放，有同样的框（标题栏、
+三个按钮、拖动、缩放、双击最大化）与任务栏按钮，从同一个登记（`Type=Link` 的条目：启动器、桌面图标、`launch()`）启动。合成器仍是窗口栈唯一的
+主人（`src/display/display.ts`）；页面一侧只往合成器给的窗口元素里放一个 iframe（`src/display/webwin.ts` → `dist/webwin.js`，第一个网页窗口
+出现时才载入）。应用包（清单、内容由 h5box 从盒里的文件直接给、带标准脚本）在这一层之上做（“分步与以后”第 2 步）。
+
+```ts
+// 盒里：一个 Link 条目，地址是盒自己的服务（这里是 8123 端口上的 httpd）；SingleMainWindow=true 时桌面上再点切到已有的窗口
+await box.writeFile('/usr/share/applications/notes.desktop', '[Desktop Entry]\nType=Link\nName=笔记\nURL=http://localhost:8123/\n');
+await box.enablePortals({ serviceWorkerUrl: '/portal.sw.js' });   // 页面经 Portal 打开（frame 模式不用给 serviceWorkerUrl）
+// 不用 frame 时嵌入方明说才开（盒里的页面那时与嵌入页同源）；frame 模式不给 web.links 也开
+await box.display.attach(el, { desktop: true, web: { links: ({ app, url, port }) => app === 'notes.desktop' } });
+const id = await box.display.launch('notes.desktop');              // 网页窗口的 id，不是进程号
+(await box.display.windows()).find((w) => w.kind === 'web' && w.id === id);   // url 是盒里的地址
+```
+
+| 项 | 怎样 |
+| --- | --- |
+| 开得了的 | `Type=Link`，`URL` 是盒自己的主机上的 `http:`（`localhost`、`*.localhost`、`127.0.0.0/8`、`0.0.0.0`、`10.0.2.15`、`[::1]`、`[::]`，同盒的网络），经 Portal 打开（`/__portal__/<盒>/<端口>/路径`）。别的主机、`https:`（Portal 对盒的服务只说 HTTP）、别的协议是 `EOPNOTSUPP`（嵌入方给网址当程序暂不做，见“用户定了的”）；带用户名密码、过 2048 个字符 `EINVAL`；`files`、`uris` `EINVAL`。启动器照样列出全部 `Link`，开不了的点了说原因 |
+| 谁让它开 | 给了 `attach()` 的 `web.links`（函数，收到 `{ url, app, port }`，回 `true` 才开）就由它定，两种模式都是；没给时屏幕在 frame 里就开（用户、agent 放进盒里的 `Link` 都认），在嵌入页里不开（`EACCES`）。理由见“安全”。`links` 留在嵌入方的页面里（函数进不了 frame），不是函数 `EINVAL` |
+| 别的失败 | 没接上页面（无头、Node）`EOPNOTSUPP`；没 `enablePortals()` `EOPNOTSUPP`；嵌入方 30 秒不答 `EACCES`；网页窗口过 16 个 `EAGAIN` |
+| 问答 | 内核问嵌入方（`ServiceEvent` 的 `webAsk`：`{ ask, app, url, port, path }`），嵌入方回 Portal 的地址（显示的调用 `webAnswer`）；判断在 `box.display` 里，十来行，不另载脚本 |
+| `WindowInfo` | `kind: 'web'`（Wayland 的窗口不带这个字段，`windows()` 对它们与以前逐字段相同）；`pid` 0（没有进程）；`appId` ''；`app` 是它的条目（`~/Desktop` 的启动器是它的路径）；`url` 是盒里的地址（条目的 `URL`）；`title` 是条目的名字（只当文本）；`decorated`、`resizable` 是 true |
+| `launch()` 的返回 | 窗口的 id。窗口的 id 与进程号都是从 1 起的小整数：按 `AppInfo.type` 分开（`Application` 用 `pid`，`Link` 用 `kind === 'web' && id`） |
+| 大小与摆放 | 起始 800 × 600 单位（限在输出的工作区里），摆放同新窗口（桌面模式下从图标列右边起） |
+| 叠放与焦点 | 同一个栈：按下、`update({ focused })`、任务栏都抬到最上；**抬起只改 `z-index`**，iframe 不重新挂（重新挂会重新载入；浏览器步骤核对抬起、最小化再还原五次页面只载入一次）。网页窗口有键盘时没有 Wayland 的客户有（原来那个收到 `wl_keyboard.leave`）；有键盘的窗口没了或最小化，键盘给栈里最上面显示着的那个，不论种类 |
+| `update()`、`close()` | 当即生效（没有客户要问）：位置、大小（1 到最大边长）、`normal`、`maximized`（输出减面板减标题栏）、`fullscreen`（整个输出，没有框）、`minimized`；`close(id)` 与框上的关闭按钮当即关上。agent 的调用（`source: 'agent'`）照仲裁的规则 |
+| 激活 | 没有键盘的网页窗口的 iframe 上盖一层透明的（cover）：按在上面抬起它，屏幕先拿键盘，合成器的布局说它有了再放进 iframe、拿掉盖板（按下时就聚焦 iframe 的话，Firefox 随后把焦点挪到 iframe 元素上，页面反倒没键盘）；**第一下不进页面**。原型：点进没有焦点的跨源 iframe，三种浏览器的宿主页都收不到指针事件，从一个 iframe 点到另一个什么事件也没有；现在的页面虽与屏幕同源，应用包可能换到别的源，所以仍靠盖板 |
+| 拖动与缩放 | 屏幕元素按下时的指针捕获（原有）让拖过 iframe 的移动仍是页面的（原型：三种浏览器有捕获 17/17 次移动到宿主）；网页窗口框上的按下页面先告诉合成器（`FromPage press`，框上的三个按钮除外），合成器用 Wayland 窗口那一套框的拖动、缩放、双击最大化。按着时焦点不随布局挪进 iframe（挪了屏幕失焦、松开全部按键，拖动就断了），松开后再挪 |
+| 键盘交接 | 网页窗口拿到键盘：合成器 `leave` 原来的客户，页面把焦点放进 iframe（屏幕有键盘时）；回到 Wayland 的窗口、或没有窗口有键盘：焦点回屏幕，先让 iframe 失焦（Firefox 不把焦点从 iframe 挪到包着它的屏幕元素上，最小化时也把键盘留在藏起的 iframe 里）。浏览器步骤核对 foot 与网页窗口的输入框来回各收到自己的键 |
+| 截图 | `screenshot()`、`capture()` 的整个输出里网页窗口是一块不透明的占位色（`#3c4452`），**内容不在图里**；单截它 `EOPNOTSUPP`（`window N is a web window: its content is not in pictures`，agent 的工具原样转述） |
+| `input()` | 输入路径的函数没改：注入的指针落在网页窗口上时落到它下面的 Wayland 窗口（或空处），网页窗口有键盘时注入的键没人收。进网页窗口要靠页面里的脚本（应用包那一步）；单元与浏览器步骤里各一条带这个原因的跳过 |
+| 仲裁 | 页面说的框上的按下（`FromPage press`）与盖板上的按下也算用户的输入：agent 按着的键先替它松开，再开始拖动（否则这次松开把刚开始的拖动结束了）。用户在页面里面的操作合成器看不到（iframe 里的事件到不了屏幕 shadow root 上的捕获），不算 |
+| `detach()`、`attach()` | 网页窗口属于页面：`detach()` 关掉全部；再 `attach()` 不回来（要再 `launch()`，页面重新载入） |
+| 快照、关停 | 显示的状态本来不在快照里；条目在盒的文件里，随盒走。盒关停时随页面上的屏幕一起没了 |
+| 载入中 | 任务栏按钮与桌面图标显示“正在启动”（`aria-busy`），到 iframe 的 `load` 或 30 秒 |
+
+**agent 经屏幕看不到、也操作不了网页窗口里的东西**：内容不在截图里，注入的输入也进不去（上表）。用户已知情；能做到什么程度放在“分步与以后”。
+
+### 安全
+
+- **只认盒自己的服务给的页面**：别的地址一律 `EOPNOTSUPP`（看上表）。iframe 只由 h5box 自己的代码建，地址是嵌入方回的 Portal 的地址。
+- **页面与承载屏幕的文档同源**（按构造：Portal 就在那个源上；浏览器步骤三种浏览器、两种模式核对）：
+  - 不用 frame：那是嵌入页的源，盒里的页面能读写嵌入页（实测 `parent.document` 可读）。盒里任何东西都能写一个 Link 条目再 `launch()`，等于
+    “放进去就装上”，所以默认不开（`EACCES`），嵌入方用 `web.links` 明说才开（用户定的“不用 frame 时默认只有嵌入方能装”）。
+  - 用 frame：frame 的源，本来是盒的地盘，嵌入方本来不信任 frame 发来的东西，所以默认开（用户、agent 放进去的都认）。三种浏览器里它都在
+    frame 的源上：写得到这个源的 IndexedDB、Cache（镜像缓存、卷的存放处若在那里）、能注销 Portal 的 Service Worker，同一个嵌入方下共用这个源的
+    别的 box 也够得着（同 [architecture.md](architecture.md) 对 Portal 预览页的说法：只有互相信任的 box 才共用一个源）。Document-Isolation-Policy
+    只挡窗口：Chromium 的 frame 文档带它，同源的 iframe 碰不到 frame 的文档（实测 `SecurityError`）；Firefox、WebKit 没有，碰得到（实测可读：
+    内核的连接、屏幕、给嵌入方的控制端口都在那里），即盒里的页面能经它用这个盒。以前 Portal 的预览要嵌入方自己打开，现在盒里的 Link 加
+    `launch()` 就让一段盒里的脚本在这个源上跑（见“要用户定的”，应用包要核实）。
+- **不加 sandbox、credentialless**：Portal 的 Service Worker 不给不透明源的 iframe 供内容（原型：`sandbox="allow-scripts"` 的 iframe 三种浏览器都
+  不经 SW，取到服务器的 404）；credentialless 的 iframe 在另一个存储分区，也没有这个 SW。CSP 用 `enablePortals({ csp })` 的。另有
+  `referrerpolicy="no-referrer"`（嵌入页的地址不给盒里的服务）、不进 Tab 次序。每个包隔离到自己的不透明源行不行是应用包要核实的。
+- **frame 的 CSP 不变**：Portal 与 frame 同源，`default-src 'self'` 已放行；跨源的 iframe 在 frame 里仍被拦下。
+- 标题只当文本放（`textContent`、`title`、`aria-label`）。
+
+| 上限 | 值 | 超过时 |
+| --- | --- | --- |
+| 网页窗口 | 16 | `EAGAIN` |
+| 地址 | 2048 个字符 | `EINVAL` |
+| 等嵌入方回答 | 30 秒 | `EACCES` |
+| 显示“正在启动” | 30 秒 | 不再显示 |
+
+### 测试与数字
+
+- 单元 `display.test.ts` 的“web windows”一组：只在页面上开、与客户的窗口同栈、拿键盘时客户收到 `leave`、截图的占位与单截的回答；`update()` 的
+  各种状态与 `close()`；框上的按下移动、缩放、双击最大化、别的按钮只抬起，框下的客户收不到按下；agent 按着键时用户拖框（先松开 agent 的，对着
+  旧代码败）；Link 的问答（没有嵌入方 `EACCES`、它的回答、Portal 的地址、问时带端口与路径），不问的（别的主机、`https:`、`ftp:` 是 `EOPNOTSUPP`，
+  用户名、`files` 是 `EINVAL`）；16 个上限、`detach()` 关掉全部；桌面模式的 `left`；注入的输入那一条带原因跳过。`desktop.test.ts`：Link 的地址
+  哪些是盒自己的服务（主机、端口、路径），哪些不是；`SingleMainWindow`。`display-web-links.test.ts`（假的内核链路与屏幕）：嵌入方怎样回答——
+  不给 `web.links` 时页面里拒、frame 里给 Portal 的地址、没有 Portal 是 `EOPNOTSUPP`；给了时两种模式都由它定，只有 `true` 算数，可以是异步的，
+  抛错算拒，问时带地址、条目、端口，函数不进屏幕；`web` 不对是 `EINVAL`，`detach()` 之后忘了它，Node 下不答。集成（Node）：Link 两种回答
+  （别处的、要页面的），客户的窗口没有 `kind`。
+- 浏览器 `99-display-webwin.mjs`（页面与 frame；内容都由盒里的 `httpd` 经 Portal 给，`tests/e2e/webwin-content.html` 把它跑了、碰不碰得到
+  承载屏幕的文档、键、焦点发给顶层页面）：没有网页窗口不载入 `webwin.js`；没接页面 `EOPNOTSUPP`；页面模式不给 `web.links` 时拒（有 Portal
+  也拒）、给了才开，frame 模式默认开、`web.links` 说不时拒，别的主机与 `https:` 拒；iframe 的属性；与 foot 交替抬起（`windows()` 的次序与那一点上的
+  元素两头核对），最小化再还原、抬起五次页面只载入一次；键盘在 foot 与网页窗口的输入框之间来回；真鼠标拖标题栏、拉边框、双击、最大化按钮
+  按两次之后点 foot 只抬起它，foot 的标题栏一下拖过 iframe；桌面上 `~/Desktop` 的 Link 启动器（`SingleMainWindow=true`）、“正在启动”（页面里一张
+  向服务器长轮询 1.5 秒的图让载入慢下来）、框与任务栏的按钮、双击图标两次只有一个窗口。Playwright 的 Firefox 对跨源 frame 既不能执行也不送
+  输入：frame 模式下它看像素与接口，其余带原因跳过。时限用 `performance.now()`。
+- 工作站只跑这个步骤文件：第一轮 Chromium 12 过 0 败，Firefox 10 过 2 败（页面模式点盖板、点 foot 之后键盘没交过去，产品的问题，
+  见上表“激活”“键盘交接”），WebKit 11 过 1 败（步骤自己的：按外壳的按钮之后等顶层页面的焦点进 frame）；修了之后三种浏览器各 12 过 0 败。
+
+**体积**（`node scripts/build.mjs`，minify；gzip 是 `gzip -9`，字节；之前是 cea930a，之后是这一步做完的树）：
+
+| 文件 | 之前 | 之后 | 增量 |
+| --- | --: | --: | --: |
+| `h5box.js` | 95 894 / 34 787 | 97 067 / 35 201 | +1 173 / +414（`attach()` 的 `web`、回答 `webAsk`、`launch()` 的说明） |
+| `lite.js` | 27 469 / 10 243 | 28 561 / 10 629 | +1 092 / +386（同上，`BoxDisplay` 是同一份） |
+| `kernel.worker.js` | 470 671 / 160 708 | 470 752 / 160 740 | +81 / +32（`webAnswer` 的转发、`webAsk` 事件） |
+| `display.js`（按需） | 108 851 / 37 846 | 115 009 / 39 827 | +6 158 / +1 981（栈里的网页窗口、Link 的地址与问答、截图的占位） |
+| `screen.js`（按需） | 22 587 / 8 591 | 24 039 / 8 987 | +1 452 / +396（载入 `webwin.js`、焦点与离开的钩子、拿键盘前先让 iframe 失焦） |
+| `shell.js`、`desktop.js`（按需） | 6 618 / 2 642、13 882 / 5 399 | 6 651 / 2 653、14 563 / 5 689 | +33 / +11、+681 / +290（框带 `data-window`；启动器列 Link、载入中、图标列的宽、再点切到已有窗口） |
+| `webwin.js`（新，按需，第一个网页窗口时） | — | 3 066 / 1 561 | |
+| `frame.js` 与其余 | | | 0（`agent.js` 只差压缩器起的名字） |
+
+不用网页窗口的人：`h5box.js` 多约 0.4 KB gzip，一个新脚本也不载（浏览器步骤按请求的脚本名核对：只有 `screen.js`、`shell.js`）。
+
+**用时**（`launch()` 到页面的第一个脚本：嵌入页里调 `launch()` 到页面发给顶层页面的第一条消息，两个时刻都在顶层页面里取）：工作站四轮
+页面模式 Chromium 21–28、Firefox 32–39、WebKit 27–43 ms，frame 模式 18–28、27–35、25–40 ms；本机 Chromium（4 核）23、44 ms。
 
 ## 上限与安全
 
@@ -307,18 +415,31 @@ WebKit 26.6 的记录轮（工作站，八个步骤文件同时跑）：`attach(
    文件系统后登记成程序（`AppInfo` 的另一种 `type`），在网页窗口里打开（iframe 的窗口，与 Wayland 的窗口一起叠放、进任务栏），内容由 h5box
    从盒里给，带一套标准接口。用 frame 时用户拖入、agent 放进目录都能装；不用 frame 时默认只有嵌入方能装（盒里给出的页面那时与嵌入页面
    同源）。嵌入方给一个网址当程序的形态暂不做：盒子优先的用户是 AI，agent 看不进跨源的页面。先做网页窗口这一层，再做应用包。
+   网页窗口这一层已做（见“网页窗口”）：内容是盒自己的服务经 Portal 给的页面，登记是 `Link` 条目。应用包要做的：从盒里的文件直接给内容（Portal
+   的 SW 现在只有按端口的路由）；页面里带的标准脚本（经它截图、合成事件操作、把用户在窗口里的操作报给仲裁：现在 iframe 里的事件到不了屏幕
+   shadow root 上的捕获）；每个包隔离到自己的不透明源行不行（SW 给不给沙箱 iframe 供内容）。
 3. **内置程序，做成应用包**（文件管理、文本编辑、看图）：`~/Desktop` 里的普通文件与文件夹上桌面（这一步只认 `.desktop`）、双击按 `MimeType` 选程序打开、拖动排列与记住位置。
 4. **第一批盒里的图形程序**：编辑器、看图、浏览文件等真正的程序（GTK、Qt 不在盒里）带它们自己的条目。
 5. **给 agent 的工具**（已做，与网页窗口并行）：桌面工具（窗口、截图、键鼠、窗口操作、列程序、按 id 启动）、输入的来源与仲裁、页面上“agent 在操作”的
    提示（见“agent 怎样用桌面”）。
 
-以后可加的：只该有一个窗口的程序再点时切过去（`SingleMainWindow`）、启动器的搜索（`Keywords`）与分类、右键菜单与 `Actions`、桌面图标拖动与位置、通知区、多桌面、触摸与手机布局、别的图标主题与 `index.theme`、
+以后可加的：启动器的搜索（`Keywords`）与分类、右键菜单与 `Actions`、桌面图标拖动与位置、通知区、多桌面、触摸与手机布局、别的图标主题与 `index.theme`、
 `Terminal=true` 用别的终端、DPR 变了重新取图标（现在接上时按当时的取）。
+
+网页窗口以后可加的（这一步不做）：截图里有网页窗口的内容、往它里面注入输入（都要靠页面里的脚本，应用包那一步；页面与承载屏幕的文档同源时由
+页面把 DOM 重画进图同 `capturePortal()`，合成的 DOM 事件 `isTrusted` 是 false，表单、焦点、输入法、默认动作都与真的不同）；标题随页面的
+`document.title`；页面的图标；`launch(id, { uris })`；内容的服务器没起时窗口里的提示（现在是 Portal 的错误页）。
 
 ## 要用户定的
 
 - 默认图标只在家目录还没有 `~/Desktop` 时复制一次：以后的版本内置了新程序，老用户的桌面上不会多出它的图标（启动器里有）；删掉整个 `~/Desktop`
   会恢复默认。要不要改成“新内置的程序给老用户的桌面补上”（得在家目录里记下给过哪些）。
+- 网页窗口：用 frame 时盒里的页面默认就开，而它在 frame 的源上（写得到那里的存储、能注销 Portal 的 SW、够得着共用这个源的别的 box），Firefox、
+  WebKit 里还碰得到 frame 的文档（内核的连接、给嵌入方的控制端口在那里，见“网页窗口”的“安全”）；是照现在默认开，还是等应用包核实隔离之后再默认开。
+- 网页窗口：不用 frame 时嵌入方的同意现在是 `attach()` 的 `web.links` 函数（每次启动问一次，收到条目的 id、地址、端口）；应用包来了“装”是另一个
+  动作，那时同意放在装的时候还是开的时候。
+- agent 的 `apps` 只列 `Application`，agent 发现不了 `Link` 程序（能 `launch()`，但不知道它在）；桌面的启动器列出全部 `Link`，指向别处、开不了的
+  也列。要不要都改成只列开得了的。
 
 用户定了的（11-24）：
 

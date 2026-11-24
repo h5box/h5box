@@ -445,9 +445,9 @@ kit.offersDesktop;                                       // true：options.deskt
 
 程序见 [desktop.md](desktop.md)：`apps` 在只读的 `desktop_look` 里，`launch` 只给 id（不给 `files`、`uris`、`env`）。
 
-**网页窗口**（嵌入方或 h5box 用网页做的窗口，见 [desktop.md](desktop.md)“agent 怎样用桌面”）：清单里叫 `web window`，没有 app_id、
-进程号是 0；截图里是一块占位，内容不在图里，单截它时回答显示的原话；注入的键鼠进不去（落到它下面的窗口或空处）。工具的说明里写了这一句。
-`apps` 只列 `Application`，不列网页的程序。
+**网页窗口**（盒自己的服务给的页面的窗口，`Type=Link` 的条目开它，见 [desktop.md](desktop.md)“网页窗口”）：清单里叫 `web window`，没有
+app_id、进程号是 0；截图里是一块占位，内容不在图里，单截它时回答显示的原话；注入的键鼠进不去（落到它下面的窗口或空处）。工具的说明里写了这一句。
+`apps` 只列 `Application`，不列 `Link`。
 
 **坐标只有一种说法**：模型看到的那张图的像素。整屏截图与窗口清单是同一套（没截过图也能按清单里的位置点）；带 `window` 的坐标是那个窗口
 截图的像素（窗口挪了照样对，以它现在的位置为准）。工具把它换成输出像素（取像素的中点），**绑定出图那一刻的输出**：
