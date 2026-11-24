@@ -114,7 +114,7 @@ const STYLE = `
 .taskbar .tasks img, .taskbar .launching img { width: ${TASK_ICON}px; height: ${TASK_ICON}px; flex: none; }
 .taskbar .tasks span, .taskbar .launching span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .taskbar .launching { flex: 0 1 200px; min-width: 40px; height: 100%; padding: 0 10px; box-sizing: border-box; border-radius: 4px; opacity: 0.8; font-style: italic; }
-.taskbar button.launcher { flex: none; width: calc(var(--p) - 6px); height: 100%; padding: 0; display: inline-grid; place-items: center; background: transparent; }
+.taskbar button.launcher { flex: none; height: 100%; aspect-ratio: 1; min-width: 0; padding: 0; display: inline-grid; place-items: center; place-content: center; background: transparent; }
 .taskbar button.launcher:hover, .taskbar button.launcher[aria-expanded="true"] { background: rgb(255 255 255 / 14%); }
 .taskbar button.launcher svg { width: 20px; height: 20px; fill: currentColor; stroke: none; }
 .taskbar .pending { display: flex; flex: 0 1 auto; min-width: 0; gap: 4px; height: 100%; }

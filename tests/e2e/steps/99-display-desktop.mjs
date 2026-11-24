@@ -7,7 +7,7 @@
 // desktop, attach() is as before: no desktop.js, the panel as it was. In a frame on another origin the same, the
 // desktop in the frame's document (Playwright's Firefox delivers no input into a cross-origin iframe: there the
 // embedder's launch() stands in for the double click). Then the numbers: attach() to the desktop drawn, double click to
-// foot's window. With H5BOX_DESKTOP_SHOTS=<dir>, the page's screenshots go there (the desktop, the launcher open, foot).
+// foot's window. With H5BOX_DESKTOP_SHOTS=<dir>, the page's screenshots go there (the desktop, the launcher open, foot; the launcher open at devicePixelRatio 2).
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -59,7 +59,7 @@ function look() {
     tasks,
     desk: root.querySelector('.desk')?.getAttribute('aria-label') ?? null,
     panel: { label: root.querySelector('.panel')?.getAttribute('aria-label'), height: root.querySelector('.panel')?.getBoundingClientRect().height },
-    launcher: launcher && { label: launcher.getAttribute('aria-label'), popup: launcher.getAttribute('aria-haspopup'), expanded: launcher.getAttribute('aria-expanded'), x: lr.left + lr.width / 2, y: lr.top + lr.height / 2 },
+    launcher: launcher && { label: launcher.getAttribute('aria-label'), popup: launcher.getAttribute('aria-haspopup'), expanded: launcher.getAttribute('aria-expanded'), x: lr.left + lr.width / 2, y: lr.top + lr.height / 2, size: [lr.width, lr.height], off: ((g) => [g.left + g.width / 2 - lr.left - lr.width / 2, g.top + g.height / 2 - lr.top - lr.height / 2])(launcher.querySelector('svg').getBoundingClientRect()) },
     menu: menu && { hidden: menu.hidden, role: menu.getAttribute('role'), items: [...menu.querySelectorAll('[role="menuitem"]')].map((b) => b.textContent) },
     clock: root.querySelector('.clock')?.textContent ?? null,
     launching: [...root.querySelectorAll('.launching')].map((d) => d.textContent),
@@ -199,6 +199,8 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
     assert.deepEqual(s.panel.label, '任务栏');
     assert.equal(s.panel.height, 40);
     assert.deepEqual(s.launcher && [s.launcher.label, s.launcher.popup, s.launcher.expanded], ['程序', 'menu', 'false']);
+    // Its button is a square (as high as the taskbar within its padding), its picture in the middle of it.
+    assert.ok(s.launcher.size[0] === s.launcher.size[1] && s.launcher.size[1] >= 30 && s.launcher.off.every((d) => Math.abs(d) <= 0.5), JSON.stringify(s.launcher));
     assert.match(s.clock, /\d{1,2}:\d{2}/);
     assert.ok(s.scripts.includes('desktop.js'), JSON.stringify(s.scripts));
     numbers.push(`${label}: attach() to the desktop drawn ${Math.round(s.timings.drawn - t0)} ms (listed ${Math.round(s.timings.listed - t0)} ms)`);
@@ -322,6 +324,11 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
       // foot has a 48x48 PNG and an SVG: 96 pixels asked for, the SVG.
       assert.deepEqual(s.icons.map((i) => [i.name, i.src]), [['Foot', 'data:image/svg+xml;bas'], ['SDL3 Demo', 'data:image/svg+xml;bas']]);
       assert.deepEqual([s.launcher.label, s.desk], ['Applications', 'Desktop']);
+      if (shots && browserName !== 'firefox') {
+        await clickIn(p, s.launcher.x, s.launcher.y);
+        await until(p, false, (x) => x.menu && !x.menu.hidden, 'the launcher open');
+        await shot(p, 'page-dpr2-launcher');
+      }
       await p.evaluate(() => window.box.shutdown());
     });
 
