@@ -10,7 +10,8 @@ import type { LiteBox } from '../lite/box.ts';
 import { isH5BoxError } from '../api/link.ts';
 import type { LimitHit } from '../kernel/limits.ts';
 import type { RestoreInfo, RestoreOptions, SnapshotInfo } from '../kernel/snapshot.ts';
-import { boxDisplay, Desktop, type DesktopOptions, type DisplayOps } from './desktop.ts';
+import type { Desktop, DesktopOptions } from './desktop.ts';
+import { boxDisplay, type DisplayOps } from './display-ops.ts';
 import { Files, type ImageRead, type ReadResult, type SearchOptions } from './files.ts';
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_SIDE, describeImage, typeName, type ImageLimits, type Resizer, type ToolImage } from './image.ts';
 import { Jobs, type JobInfo, type JobOutput } from './jobs.ts';
@@ -226,7 +227,7 @@ export abstract class Toolkit {
   abstract readonly jobs: JobOps;
   /** The box's display, if it has one the tools may use (null: none here, a lite box, or a remote page that does not allow it). */
   readonly display: DisplayOps | null = null;
-  private desktopTools: Desktop | null = null;
+  private desktopTools: Promise<Desktop> | null = null;
   readonly options: ToolkitOptions;
   /** Names this toolkit's calls in the audit record (`call`: `<id>-<n>`). */
   private readonly callPrefix = Math.random().toString(36).slice(2, 8);
@@ -365,12 +366,19 @@ export abstract class Toolkit {
     return !!this.options.desktop && this.display !== null;
   }
 
-  /** The desktop tools' state and text (desktop.ts): what the model last saw, which its positions are in. */
-  get desktop(): Desktop {
+  /**
+   * The desktop tools' state and text: what the model last saw, which its positions are in. Their code (desktop.ts)
+   * is loaded at the first call: dist/agent.desktop.js, next to agent.js (scripts/build.mjs).
+   */
+  desktop(): Promise<Desktop> {
     const display = this.display;
-    if (!display) throw new ToolError('this sandbox has no desktop the tools may use');
+    if (!display) return Promise.reject(new ToolError('this sandbox has no desktop the tools may use'));
     const kit = this;
-    this.desktopTools ??= new Desktop(
+    const loading = import('./desktop.ts').catch((err: unknown) => {
+      this.desktopTools = null;
+      throw new Error(`cannot load the desktop tools (${(err as Error)?.message ?? err}): agent.desktop.js goes next to agent.js`);
+    });
+    this.desktopTools ??= loading.then(({ Desktop }) => new Desktop(
       {
         display,
         jobs: this.jobs,
@@ -383,7 +391,7 @@ export abstract class Toolkit {
         maxChars: this.maxChars,
       },
       typeof this.options.desktop === 'object' ? this.options.desktop : {},
-    );
+    ));
     return this.desktopTools;
   }
 

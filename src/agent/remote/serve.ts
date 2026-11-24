@@ -9,7 +9,7 @@ import type { CommandLimits } from '../../api/h5box.ts';
 import { H5BoxError, isH5BoxError } from '../../api/link.ts';
 import { concat as concatBytes } from '../../api/output.ts';
 import type { InputOptions } from '../../display/index.ts';
-import type { DisplayOps, WindowMatch } from '../desktop.ts';
+import type { DisplayOps, WindowMatch } from '../display-ops.ts';
 import { absoluteGlob, resolvePath, type GrepOptions } from '../files.ts';
 import type { ImageLimits } from '../image.ts';
 import { ToolError } from '../text.ts';

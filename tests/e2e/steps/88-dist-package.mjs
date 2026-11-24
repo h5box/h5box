@@ -56,7 +56,7 @@ export default async function ({ step, assert, root, page }) {
       fs.mkdirSync(site);
       fs.renameSync(path.join(tmp, path.basename(packed.package, '.tar.gz')), path.join(site, 'h5box'));
       fs.symlinkSync(path.join(root, 'demo/rootfs.h5img'), path.join(site, 'rootfs.h5img'));
-      for (const name of ['h5box.js', 'kernel.worker.js', 'process.worker.js', 'frame.html', 'lite.worker.js', 'agent.js', 'LICENSE', 'MANIFEST.json']) {
+      for (const name of ['h5box.js', 'kernel.worker.js', 'process.worker.js', 'frame.html', 'lite.worker.js', 'agent.js', 'agent.desktop.js', 'LICENSE', 'MANIFEST.json']) {
         assert.ok(fs.existsSync(path.join(site, 'h5box', name)), name);
       }
     });

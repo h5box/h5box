@@ -420,8 +420,9 @@ const system = await withAgentNotes(kit, 'You work in a Linux sandbox.'); // 列
 ### 桌面工具（默认关）
 
 box 开了显示（[display.md](display.md)）时，模型可以像人一样用桌面：列窗口、截图、键鼠、窗口操作、剪贴板、等窗口。外壳的窗口框、面板是
-页面的 DOM，不在截图里、也点不到，所以模型不“点图标”，而是经窗口与程序做（列程序、按名字启动等桌面的程序登记合入后再接，见下）。实现在
-`src/agent/desktop.ts`。
+页面的 DOM，不在截图里、也点不到，所以模型不“点图标”，而是经窗口与程序做（列程序、按名字启动等桌面的程序登记合入后再接，见下）。工具在
+`src/agent/desktop.ts`，打成单独的 `dist/agent.desktop.js`，第一次用到时才载入（见下面“不用时的开销与体积”）；它用的显示接口 `DisplayOps`
+（本地的 `boxDisplay`、远程的 `RemoteDisplay`）在 `src/agent/display-ops.ts`，随 `agent.js`。
 
 ```ts
 const kit = new AgentToolkit(box, { desktop: true });   // 或 { desktop: { maxSide: 1568, maxPixels: 1_150_000 } }
@@ -520,10 +521,26 @@ API 再缩一次、坐标就对不上；1568 与 115 万像素在两档里都原
 参数摘要里有模型打的字（`type` 的 `text`），与 bash 的命令一样。
 
 **不用时的开销与体积**：不开 `desktop` 时工具集里没有它们，`AgentToolkit` 只多一个不调用的 `display` 对象；合成器在 agent 第一次调用之前不发
-`operator` 消息、不起定时器，页面不建提示。之前是桌面第 1 步合入后的 140ce31：
-`dist/agent.js` 141902 → 181999 字节（gzip -9：50366 → 63963，+27%，多出的主要是给模型的说明与文字）；核心脚本：`h5box.js` 95153 → 95894
-（34617 → 34787）、`kernel.worker.js` 470445 → 470671（160653 → 160708）、`process.worker.js` 不变；`lite.js` 26790 → 27469（10106 → 10243）；
-按需载入的 `display.js`、`screen.js` 见 [display.md](display.md)“操作提示”。
+`operator` 消息、不起定时器，页面不建提示。工具的代码（`Desktop`：窗口清单、截图的换算、键名、动作、给模型的文字）在 `dist/agent.desktop.js`，
+`kit.desktop()` 第一次被调（模型第一次用桌面工具）时才从 `agent.js` 旁边载入；不开桌面的人不下载它，精简 box 不会用到它。工具的定义
+（名字、说明、JSON Schema）、各适配的映射与远程的 `display` 组留在 `agent.js`：建工具清单（`claudeTools`、`genericTools`、MCP）照旧是同步的。
+
+| 字节（minify；`gzip -9 < 文件 \| wc -c`） | 桌面工具之前（140ce31，那时量的） | 合入后、拆之前 | 只拆执行（现在） | 连定义也拆（量过，没做） |
+|---|--:|--:|--:|--:|
+| `agent.js` | 141902；50366 | 182055；63981 | 158824；55967 | 154925；54868 |
+| `agent.desktop.js` | — | — | 25089；9618 | 29644；11179 |
+
+连定义也拆只再省 3899 字节（gzip 1099），却要让建工具清单的几个函数在开桌面时变成异步、每个适配跟着改，所以没做。拆下的块不与 `agent.js`
+共用模块：它自带一份 `ToolError`、键表等（判断错误用 `isToolError`），两个合起来比拆前多 1858 字节（gzip 1604），只有用桌面的人下载这一份。
+
+为此改了的接口（桌面工具在 v0.4.0 之后才有，没有发布过）：`Toolkit.desktop` 原是同步的取值，现在是 `kit.desktop(): Promise<Desktop>`（载入
+并建好那份状态）；`h5box/agent` 不再导出 `Desktop`、`keyCodes` 的值（`Desktop`、`DesktopOptions`、`InputAction` 仍导出类型），`boxDisplay`、
+`waitWindows`、`DESKTOP_MAX_SIDE`、`DESKTOP_MAX_PIXELS` 与 `DisplayOps` 等类型照旧。`agent.desktop.js` 要与 `agent.js` 放在一起（`pack:dist`
+带着它；`agent.js` 里是 `import('./agent.desktop.js')`，嵌入方再打包时它会跟着进来）；Node 直接跑源码时载入的是 `desktop.ts`。载入失败时调用
+以 `cannot load the desktop tools (…): agent.desktop.js goes next to agent.js` 失败，下次调用再试。
+
+合入桌面工具时其余脚本的变化（相对 140ce31）：`h5box.js` 95153 → 95894（34617 → 34787）、`kernel.worker.js` 470445 → 470671（160653 → 160708）、
+`process.worker.js` 不变、`lite.js` 26790 → 27469（10106 → 10243）；按需载入的 `display.js`、`screen.js` 见 [display.md](display.md)“操作提示”。
 
 **限制**：动作之后看 0.3 秒的窗口变化，每次调用多这么久；`run` 等窗口时轮询后台任务的状态（每 100 ms）；`launch` 起的程序没出窗口就
 退出时，模型要等到 `timeout_ms` 才知道没有窗口；`cursor_position` 报的是 agent

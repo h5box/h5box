@@ -98,7 +98,7 @@ function desktopAction(a: ComputerAction): InputAction | null {
 export async function runComputerCall(kit: Toolkit, call: ComputerCall, options: { acknowledged?: SafetyCheck[]; signal?: AbortSignal } = {}): Promise<{ output: ComputerCallOutput; note: string }> {
   const actions = (Array.isArray(call.actions) ? call.actions : call.action ? [call.action] : []).map(desktopAction).filter((a): a is InputAction => a !== null);
   return kit.recordCall('computer', call.actions ?? call.action ?? {}, async () => {
-    const d = kit.desktop;
+    const d = await kit.desktop();
     let note = '';
     if (actions.length) {
       try {

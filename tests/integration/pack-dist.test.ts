@@ -53,10 +53,14 @@ describe('the dist package (scripts/pack-dist.mjs)', () => {
     // What it holds: every file of the build, the licences and the manifest.
     const dir = join(a, top);
     const built = readdirSync(join(repo, 'dist')).sort();
-    for (const f of ['h5box.js', 'agent.js', 'lite.js', 'kernel.worker.js', 'process.worker.js', 'lite.worker.js', 'frame.js', 'portal.sw.js', 'portal.capture.js']) {
+    for (const f of ['h5box.js', 'agent.js', 'agent.desktop.js', 'lite.js', 'kernel.worker.js', 'process.worker.js', 'lite.worker.js', 'frame.js', 'portal.sw.js', 'portal.capture.js']) {
       assert.ok(built.includes(f) && built.includes(`${f}.map`), f);
     }
     assert.ok(built.includes('frame.html'));
+    // The agent's desktop tools are a file of their own, which agent.js loads from next to it when they are first used.
+    const agent = readFileSync(join(repo, 'dist/agent.js'), 'utf8');
+    assert.ok(agent.includes('import("./agent.desktop.js")') && !agent.includes('took over the desktop'), 'agent.js leaves the desktop tools to agent.desktop.js');
+    assert.ok(readFileSync(join(repo, 'dist/agent.desktop.js'), 'utf8').includes('took over the desktop'));
     const names = [...built, 'LICENSE', 'NOTICE', 'THIRD-PARTY-LICENSES.txt', 'MANIFEST.json'].sort();
     assert.deepEqual(readdirSync(dir).sort(), names);
     assert.deepEqual(sums.slice(1).map((l) => l.slice(66)), names.map((n) => `${top}/${n}`));

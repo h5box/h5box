@@ -3,7 +3,8 @@
 // API wants (OpenAI Responses or Chat Completions functions, Claude's custom
 // tools); runTool() takes the arguments as an object or as a JSON string.
 
-import type { InputAction, WaitUntil } from './desktop.ts';
+import type { InputAction } from './desktop.ts';
+import type { WaitUntil } from './display-ops.ts';
 import type { ToolImage } from './image.ts';
 import { toBase64 } from './remote/protocol.ts';
 import { guard, type Toolkit, type ToolOutput } from './toolkit.ts';
@@ -320,7 +321,7 @@ export function runCheckpointTool(kit: Toolkit, name: string, rawArgs: unknown):
 export function runDesktopTool(kit: Toolkit, name: string, rawArgs: unknown, options: { signal?: AbortSignal } = {}): Promise<ToolOutput> {
   return guard(async () => {
     const a = args(rawArgs);
-    const d = kit.desktop;
+    const d = await kit.desktop();
     const { signal } = options;
     if (name === 'desktop_input') {
       if (!Array.isArray(a.actions)) throw new ToolError('actions must be a list of actions, such as [{"type": "click", "x": 10, "y": 20}]');

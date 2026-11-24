@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Builds h5box.
 //
-//   dist/                the library: h5box.js (+ agent.js) + kernel.worker.js + process.worker.js (+ display.js,
+//   dist/                the library: h5box.js (+ agent.js, with agent.desktop.js) + kernel.worker.js + process.worker.js (+ display.js,
 //                        and screen.js + display.worker.js + shell.js + desktop.js, which show the display on a page,
 //                        and gpu.worker.js, a process's OpenGL ES on WebGL, with gpu.webgpu.js, its webgpu.h on WebGPU),
 //                        portal.sw.js with portal.capture.js (what a portal document loads to
@@ -44,6 +44,18 @@ const justBashPatch = {
   },
 };
 
+/**
+ * agent.desktop.js: the agent's desktop tools (src/agent/desktop.ts), which agent.js loads when they are first used
+ * (Toolkit.desktop()): its import of them stays an import of the file next to it. Node runs the sources as they are.
+ */
+const agentDesktop = {
+  name: 'agent-desktop',
+  setup(build) {
+    const toolkit = path.join(root, 'src/agent/toolkit.ts');
+    build.onResolve({ filter: /^\.\/desktop\.ts$/ }, (args) => (args.kind === 'dynamic-import' && args.importer === toolkit ? { path: './agent.desktop.js', external: true } : undefined));
+  },
+};
+
 /** One library/app module plus the scripts it needs next to it: workers, portal service worker, frame page. */
 function targets(outdir, entry) {
   return [
@@ -52,7 +64,13 @@ function targets(outdir, entry) {
     // shell.js: the default shell (src/display/shell.ts), which screen.js loads unless attach() is told not to;
     // desktop.js: its desktop mode (src/display/desktop.ts), which screen.js loads when attach() asks for it.
     // audio.js: the document's side of the sound (src/audio/page.ts, docs/audio.md), loaded when a program first plays.
-    { ...common, entryPoints: { ...entry, lite: 'src/lite/box.ts', screen: 'src/display/page.ts', shell: 'src/display/shell.ts', desktop: 'src/display/desktop.ts', audio: 'src/audio/page.ts' }, outdir, format: 'esm' },
+    {
+      ...common,
+      entryPoints: { ...entry, lite: 'src/lite/box.ts', screen: 'src/display/page.ts', shell: 'src/display/shell.ts', desktop: 'src/display/desktop.ts', audio: 'src/audio/page.ts' },
+      outdir,
+      format: 'esm',
+      plugins: [agentDesktop],
+    },
     {
       ...common,
       entryPoints: {
@@ -90,9 +108,9 @@ function targets(outdir, entry) {
 
 /** The bundles, as esbuild options; npm run regress reads what goes into each (scripts/regress-plan.ts). */
 export const builds = [
-  // agent.js: the tools for AI agents (src/agent), a module of their own over the public API.
-  ...targets('dist', { h5box: 'src/index.ts', agent: 'src/agent/index.ts' }),
-  ...targets('demo/dist', { main: 'demo/main.ts', agent: 'src/agent/index.ts' }),
+  // agent.js: the tools for AI agents (src/agent), a module of their own over the public API; agent.desktop.js its desktop tools.
+  ...targets('dist', { h5box: 'src/index.ts', agent: 'src/agent/index.ts', 'agent.desktop': 'src/agent/desktop.ts' }),
+  ...targets('demo/dist', { main: 'demo/main.ts', agent: 'src/agent/index.ts', 'agent.desktop': 'src/agent/desktop.ts' }),
   // The portal service worker of the demo's own page, with the script its documents draw themselves with. Its URL
   // determines its scope, so the demo serves it from the site root.
   { ...common, entryPoints: { 'portal.sw': 'src/portal/sw.ts', 'portal.capture': 'src/portal/capture-draw.ts' }, outdir: 'demo', format: 'iife', sourcemap: false },

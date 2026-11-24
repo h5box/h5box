@@ -13,7 +13,9 @@ export { applyUpdate, createFromDiff, parsePatch, type PatchOperation } from './
 export { ToolError, isToolError, replaceExact, insertAfterLine } from './text.ts';
 export { AgentToolkit, AGENT_NOTES, Toolkit, limitNote, readAgentNotes, withAgentNotes, type FileOps, type ImageOptions, type JobOps, type ShellOps, type ToolOutput, type ToolkitOptions } from './toolkit.ts';
 export { CHECKPOINT_TOOLS, DESKTOP_TOOLS, GENERIC_TOOLS, genericTools, runCheckpointTool, runDesktopTool, runTool, toolDefinitions, toolImagesMessage, type FunctionTool, type ImagesMessage, type ToolFormat } from './generic.ts';
-export { DESKTOP_MAX_PIXELS, DESKTOP_MAX_SIDE, Desktop, boxDisplay, keyCodes, waitWindows, type DesktopCapture, type DesktopOptions, type DisplayOps, type InputAction, type WaitUntil, type WindowMatch } from './desktop.ts';
+export { DESKTOP_MAX_PIXELS, DESKTOP_MAX_SIDE, boxDisplay, waitWindows, type DesktopCapture, type DisplayOps, type WaitUntil, type WindowMatch } from './display-ops.ts';
+// The tools' code is loaded when they are first used (Toolkit.desktop(), dist/agent.desktop.js): here, its types.
+export type { Desktop, DesktopOptions, InputAction } from './desktop.ts';
 export type { RestoreInfo, RestoreOptions, SnapshotInfo } from '../kernel/snapshot.ts';
 export {
   CLAUDE_BASH_TOOL,

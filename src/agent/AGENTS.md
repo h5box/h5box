@@ -26,6 +26,8 @@
 - 桌面工具（`docs/agent.md` 的“桌面工具”）：`desktop.ts` 的 `desktop_look`、`desktop_input`、`desktop_manage`，默认关
   （`desktop` 选项，`kit.offersDesktop`）；坐标是模型上一张图的像素，动作之后默认不回图；Claude 的 computer use 工具集、
   OpenAI 的 `computer_call` 映射到同一组动作；远程是 `display` 组（默认不给，给了等于给执行命令）。
+  `desktop.ts` 单独打成 `dist/agent.desktop.js`，`kit.desktop()` 第一次被调时才载入（`scripts/build.mjs` 的 `agentDesktop`）；
+  定义、适配的映射与显示接口（`display-ops.ts`）在 `agent.js` 里。
 - 写要授予的挂载（`docs/local-dir.md`）：`sh.run`、`Toolkit.bash` 的 `writable` 只由嵌入方给（工具定义与适配层都不带，
   远程通道拒绝）；会话没把命令跑起来也要 `endCommand`（授予不留在 shell 上）；没写回的在 `writeBackErrors`。
 - 精简 box（`docs/lite.md`）：`AgentToolkit` 也接 `LiteBox`，会话是 `LiteShell`（`kit.openShell()` 按 `mode` 选），
@@ -47,7 +49,9 @@ src/agent/           禁：绕过公共 API 碰 box（从 src/kernel、src/lite 
 ├── walk.ts          宿主侧走树：守 .gitignore，每 50 ms 让出一次事件循环
 │                    禁：grep、glob 加内核服务或调 box 里的命令（内核只有一个线程，长调用会卡住所有进程）
 ├── image.ts         图片：认图、文件头与结构、GIF 第一帧、按上限缩放（页面里用画布）
-├── desktop.ts       桌面工具：看（窗口、截图、等待、剪贴板、程序）、一串键鼠动作、窗口操作与起程序
+├── desktop.ts       桌面工具：看（窗口、截图、等待、剪贴板、程序）、一串键鼠动作、窗口操作与起程序（→ agent.desktop.js）
+│                    禁：被别的模块静态导入值（只经 Toolkit.desktop() 动态载入；导入类型可以）
+├── display-ops.ts   工具用的显示接口 DisplayOps、boxDisplay（box.display）、等窗口
 ├── patch.ts         V4A 补丁（OpenAI 的 apply_patch）
 ├── text.ts          纯文本工具：引号、行号、替换、裁剪；ToolError
 ├── claude.ts、openai.ts、generic.ts   三种适配

@@ -15,7 +15,7 @@
 import type { ExecOptions, ExecResult } from '../../api/exec.ts';
 import type { AppInfo } from '../../display/apps.ts';
 import type { DisplayInfo, InputEvent, InputOptions, Operator, WindowChange, WindowInfo } from '../../display/index.ts';
-import type { DesktopCapture, DisplayOps, Rect, WaitUntil, WindowMatch } from '../desktop.ts';
+import type { DesktopCapture, DisplayOps, Rect, WaitUntil, WindowMatch } from '../display-ops.ts';
 import type { Entry, GlobResult, GrepOptions, GrepResult, ImageRead, ReadResult, SearchOptions } from '../files.ts';
 import { givenAsIs, imageInfo, type ImageInfo, type ImageLimits, type ToolImage } from '../image.ts';
 import type { JobInfo, JobOutput } from '../jobs.ts';

@@ -88,7 +88,7 @@ const modifiers = (v: unknown): string | undefined => (typeof v === 'string' && 
 /** Runs one member of Claude's computer use toolset on the desktop tools. */
 function computerMember(kit: Toolkit, name: string, input: Record<string, unknown>, signal?: AbortSignal): Promise<ToolOutput> {
   return guard(async () => {
-    const d = kit.desktop;
+    const d = await kit.desktop();
     const at = (key = 'coordinate'): Partial<InputAction> => (input[key] === undefined ? {} : { x: pair(input[key], key)[0], y: pair(input[key], key)[1] });
     const run = (a: InputAction) => d.input([a], { signal });
     switch (name) {

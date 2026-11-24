@@ -6,7 +6,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { claudeTools, runClaudeTools, CLAUDE_COMPUTER_HALT, CLAUDE_COMPUTER_TOOLSET } from '../../src/agent/claude.ts';
-import { DESKTOP_MAX_PIXELS, DESKTOP_MAX_SIDE, keyCodes, type DisplayOps } from '../../src/agent/desktop.ts';
+import { keyCodes } from '../../src/agent/desktop.ts';
+import { DESKTOP_MAX_PIXELS, DESKTOP_MAX_SIDE, type DisplayOps } from '../../src/agent/display-ops.ts';
 import { DESKTOP_TOOLS, genericTools, runTool, toolDefinitions } from '../../src/agent/generic.ts';
 import { functionCallOutput, runComputerCall, runOpenAIToolCalls } from '../../src/agent/openai.ts';
 import { Toolkit, type ToolkitOptions } from '../../src/agent/toolkit.ts';
