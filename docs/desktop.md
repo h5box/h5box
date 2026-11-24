@@ -6,7 +6,7 @@
 > 桌面第 2 步的第一段（2026-11-24）：**网页窗口**这一层：盒自己的服务给的页面（`Type=Link` 的条目，经 Portal）成为桌面上的窗口，与 Wayland
 > 的窗口在同一个栈里，见“网页窗口”；应用包在它之上做。
 > 第 2 步第二段（2026-11-24）：用户正在操作时 agent 起的程序（`launch()` 带 `source: 'agent'`、agent 的 `run`）的新窗口不拿键盘、开在用户的
-> 窗口下面，见“agent 怎样用桌面”。
+> 窗口下面，见“agent 怎样用桌面”；应用包的原型与设计稿（待审）见 [app-packages.md](app-packages.md)。
 
 ## 这是什么，谁怎么用
 
@@ -327,6 +327,9 @@ const id = await box.display.launch('notes.desktop');              // 网页窗�
   （Chromium 页面 23、frame 22，Firefox 页面 20，WebKit 页面 28、frame 20）；`shell: false` 与缩放 1.5 下 iframe 都在窗口的几何上，Chromium 的 frame 模式
   那两次都要点第二下（上一条说的原有的情形），别处一下。WebKit 26.6 的记录轮（显示的 17 个步骤文件）：0e614c6 85/0、914faec 84/1（`99-display-webwin`
   里原有的一步 `page.goto` 30 秒超时，八片同时跑）、24ff04a 85/0，都跳过 42。
+- 已知的（应用包的原型量到的，[app-packages.md](app-packages.md)“实测”3）：Chromium 的 frame 模式下按着屏幕拖过网页窗口的 iframe，指针捕获只留住
+  13 次移动里的 3 次（拖窗口跨过它会断；浏览器步骤只拖一下，没露出来），页面模式与 WebKit 13 次都在；同一处没画东西的盖板在原型里接不住按下（这里的
+  浏览器步骤里接得住，差别没查清）。
 - 没验证的：Firefox 的 frame 模式下 iframe 里的 DOM 与键盘（Playwright 够不着）；真机 Safari；内容的服务器没起时窗口里的样子（Portal 的错误页）；
   载入超过 30 秒的页面。
 

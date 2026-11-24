@@ -1,0 +1,46 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>app packages: the embedding page</title>
+<!-- The embedding page (cross-origin isolated, as h5box's needs it). mode=page: the screen's document is this page, and
+     host.js runs here; mode=frame: the screen's document is the box's frame on the other origin (screen.html, as boot()
+     puts frame.html: allow="cross-origin-isolated", sandbox="allow-scripts allow-same-origin"), host.js runs there.
+     What the host says comes here as messages either way (Playwright's Firefox cannot reach into the frame):
+     window.said, and window.call(op, arg) asks the host. -->
+<style>html, body { margin: 0; } iframe#frame { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; }</style>
+<script>
+  const mode = new URLSearchParams(location.search).get('mode') ?? 'page';
+  window.said = [];
+  const pending = new Map();
+  let n = 0;
+  let target = null;
+  addEventListener('message', (e) => {
+    const m = e.data;
+    if (!m?.host) return;
+    if (m.reply !== undefined && pending.has(m.reply)) {
+      pending.get(m.reply)(m.value);
+      pending.delete(m.reply);
+    } else window.said.push({ ...m, at: performance.now() });
+  });
+  window.call = (op, arg) =>
+    new Promise((resolve) => {
+      const id = ++n;
+      pending.set(id, resolve);
+      target.postMessage({ cmd: op, arg, id }, '*');
+    });
+  if (mode === 'frame') {
+    const csp = new URLSearchParams(location.search).get('csp') ?? '';
+    const f = document.createElement('iframe');
+    f.id = 'frame';
+    f.allow = 'cross-origin-isolated';
+    f.sandbox = 'allow-scripts allow-same-origin';
+    f.src = `http://localhost:${location.port}/screen.html?mode=frame${csp ? `&csp=${csp}` : ''}`;
+    document.documentElement.append(f);
+    target = f.contentWindow;
+  } else {
+    target = window;
+    const s = document.createElement('script');
+    s.type = 'module';
+    s.src = '/host.js?mode=page';
+    document.head.append(s);
+  }
+</script>

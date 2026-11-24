@@ -1,0 +1,8 @@
+<!doctype html>
+<meta charset="utf-8">
+<!--policy-->
+<title>app packages: the box's frame</title>
+<!-- The box's frame (mode=frame): on its own origin, with h5box's frame policy (the server puts it above; it lets no
+     inline style or script run, so there is none here). host.js is the screen's side: it holds the package, answers the
+     service worker and opens the package's windows. -->
+<script type="module" src="/host.js?mode=frame"></script>

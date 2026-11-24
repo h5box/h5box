@@ -1,0 +1,17 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Package</title>
+<!-- The package's entry page: the standard script first (h5box's, std.js), then what a web app has: a stylesheet, an
+     image, a classic script (with a Worker and a fetch), an ES module (with a dynamic import); and the controls the
+     standard script's synthetic input is tried on. All by relative paths, as a package's files are. -->
+<script src="std.js"></script>
+<link rel="stylesheet" href="style.css">
+<h1 id="h">Package</h1>
+<p><button id="btn">Button</button> <a id="link" href="#target">Link</a> <input id="inp" value=""> <select id="sel"><option>one</option><option>two</option></select></p>
+<div id="ce" contenteditable="true">edit</div>
+<div id="scroller"><div id="tall">tall</div></div>
+<img id="img" src="img.svg" width="40" height="40" alt="">
+<div id="drag" draggable="true">drag me</div>
+<p id="target">target</p>
+<script src="app.js"></script>
+<script type="module" src="mod.js"></script>
