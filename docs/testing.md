@@ -160,8 +160,31 @@ npm run regress:docker -- full               # 有 Docker 的机器：备好树�
   （`regress:docker` 不传这个变量）；自测 `tests/unit/clock-step.test.ts`。
 - 宿主时钟在线程、进程之间不一定一致（工作站，等一次真实的拨动 2.9–3.4 s，前后比较 `performance.timeOrigin + now()`）：Chromium 153 里拨动之后
   才起或才第一次读时钟的 Worker 比页面快整整一个步长（2915 ms、3403 ms），之后载入的跨源 frame、另一个上下文的页面也是；Firefox 155 里同一个
-  内容进程的 Worker 与 frame 不变，另一个上下文的页面快 3403 ms；Node 的 worker 线程不变（差 0.9 ms）。所以精简 box 的命令行截止仍是墙上时刻；
-  内核与进程的 `hostNow()` 在 Chromium 里也会受影响（推断，没在盒里量；[architecture.md](architecture.md)“浏览器差异”），没有改。
+  内容进程的 Worker 与 frame 不变，另一个上下文的页面快 3403 ms；Node 的 worker 线程不变（差 0.9 ms）。所以精简 box 的命令行截止仍是墙上时刻。
+  盒里的内核与进程 Worker 在 Chromium 里也受影响，量到之后改了（下一条，[architecture.md](architecture.md) 缺口 19）。
+- 盒里怎么量的（11-24，工作站，一个只为量写的程序与步骤，不入库）：页面里起一个 box（页面或 frame），先起一个一直在跑的进程，等页面看到
+  `Date.now() - performance.now()` 跳 1 s 以上（真实的拨动），立刻、2 秒后各比一次：进程读 `CLOCK_MONOTONIC` 与内核的 `/proc/uptime`（百分之一秒），
+  读 `CLOCK_REALTIME` 与它刚让内核盖了时间的文件；一次起 1、3、8 或 16 个进程（复用的、池里预起的、新起的 Worker 都有），再起 timerfd 的绝对 300 ms
+  （两种时钟）量多久到点；每轮两次拨动。改之前 Chromium 153 三轮 10 次拨动（2414–3226 ms）：拨动之后新起的 Worker 里两个时钟都快一次拨动
+  （页面 2412–3120 ms，frame 2698–3103 ms），隔着两次拨动起的快 4889–4890 ms，94 个读数；timerfd 的 300 ms 要 2715–3420 ms（26 次）；拨动之前起的
+  与一直在跑的 80 个读数相差 −0.3–2.1 ms、单调 ±6 ms（uptime 的粒度）。Firefox 155、WebKit 26.6 各一轮各 4 次拨动，各 76 个读数相差 ±1.2 ms、
+  ±5 ms，timerfd 300–327 ms。改之后（同一个量法再记下进程盖之前、之后两次读的 `CLOCK_REALTIME`）：Chromium 一轮 4 次拨动（2128–2592 ms，
+  页面与 frame；每次拨动之后一次起 16 个，至少 8 个在新起的 Worker 里），108 个读数都不差：内核盖的时间落在两次读之间，或在外面不到 0.24 ms
+  （21 个，都在 16 个同时起时），单调 ±5 ms，timerfd 300–308 ms；WebKit 一轮 4 次拨动 108 个、Firefox 一轮 2 次拨动 54 个读数全在两次读之间，
+  timerfd 300–317 ms。页面的 `Date.now()`（进程结束后页面上读）比内核盖的时间晚 −0.6–7 ms，改前改后、三种浏览器一样；只有改之前的两轮里
+  拨动后的头一批（内核上一次比着宿主的钟还不到 1 s）晚一次拨动（2475、2688 ms，共 9 个）：盒里的钟还没跟上，缺口 17 原有的、至多 1 s。
+  浏览器步骤 `10-clock` 的第二步只在页面载入之后宿主的钟被拨过时跑（`HOST_STEP_WAIT=<秒>` 先等这么久，门槛不传）：
+  工作站 Chromium `HOST_STEP_WAIT=40 STEP_FILES=10-clock.mjs`，改之前的树 2 遍都败（新起的 Worker 里 `CLOCK_MONOTONIC` 快 2482、2441 ms，
+  `CLOCK_REALTIME` 快 2487、2438 ms），改之后 2 遍都过；不等的话碰不碰得上看运气：先跑 `run.mjs` 自己的步骤再跑它的两遍里，改之前的
+  一遍这一步跳过（页面载入以来宿主的钟没被拨过），改之后的一遍跑了、过了。
+- 代价（工作站，改之前、之后的树轮流，一个 box 里：`clock_gettime` 连读 100 万次三遍，同一个 Worker 接连起 300 个进程，结束用过的 Worker 后
+  在新预起的 Worker 里起进程 90 次、按盒子起来以来宿主的钟被拨过没有分两组取中位数；Chromium 4 个 box，Firefox、WebKit 各 3 个）：读一次
+  `CLOCK_REALTIME` Chromium 147–168 → 138–166 ns、Firefox 119–153 → 114–137 ns、WebKit 188–197 → 180–195 ns，`CLOCK_MONOTONIC` 128–151 →
+  123–148、122–132 → 106–128、89–96 → 83–99 ns（WebKit 另有一遍 2581 ns：那 100 万次中间碰上拨动，它的单调时钟跟着跳，缺口 16）；同一个
+  Worker 接连起进程 0.69–1.01 ms，前后一样。新 Worker 头一个进程（中位数）：没拨过钟时 Chromium 3.34、3.23 → 3.28、3.30 ms，Firefox 2.68 →
+  2.71 ms，WebKit 4.19 → 4.26 ms；拨过之后 Chromium 3.25、3.25 → 3.58、3.59 ms（这时新 Worker 都要问一次内核），Firefox 2.78 → 2.73 ms，
+  WebKit 4.08 → 4.44 ms（各一遍；WebKit 里没有问，这一差算抖动）。问了几次（`boot({ trace: true })` 数 `host_time`，拨动之前、之后各起
+  10、20 个新 Worker）：Chromium 0、20 次（每个一次），Firefox、WebKit 0、0 次。
 - 换成单调时钟的那一批（11-24）：拨前 10 s/0.5 s 时 `97-display-lock` 3 步、10 s/0.1 s 时 `91-display-shell` 1 步按墙上时钟的时限提前到点
   失败，换了之后同样的拨法这几个文件全过；3 s/2 s 下 `syscalls`、`volume`、`bash` 的集成测试（留着墙上时钟的比较）全过。
 
