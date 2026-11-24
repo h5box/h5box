@@ -1,0 +1,100 @@
+// Who lets a Link's page of the box's own server open in a web window (docs/desktop.md 网页窗口): box.display's answer
+// to the display's ask (ServiceEvent webAsk), by attach()'s web.links, else by where the screen is; and attach()'s check
+// of web. With a fake kernel link and fake screens: the display's side is display.test.ts's, the browser's the step's.
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { BoxDisplay, type ScreenHost } from '../../src/api/display.ts';
+import type { WebAsk } from '../../src/display/display.ts';
+
+/** A box.display whose screen is `here` (this page) or in a frame, with portals or not; what it answers, by ask. */
+function setup(here: boolean, portals = true) {
+  const answers = new Map<number, unknown>();
+  const attached: unknown[] = [];
+  const link = {
+    call: async (method: string, op: string, ...args: unknown[]) => {
+      if (method === 'display' && op === 'webAnswer') answers.set(args[0] as number, args[1]);
+      return undefined;
+    },
+    onEvent: () => {},
+    close: async () => {},
+  };
+  const screens: ScreenHost = {
+    here,
+    attach: async (_el, options) => {
+      attached.push(options);
+      return { width: 800, height: 600, scale: 1, frameRate: 60, socket: '', env: {} };
+    },
+    detach: async () => {},
+    remove: () => {},
+  };
+  const display = new BoxDisplay(link as never, () => ({}), screens, () => (portals ? (port) => `http://127.0.0.1:8080/__portal__/b/${port}/` : null));
+  let next = 1;
+  /** The answer to an ask about Link `app`'s page on port 8123, path /a?b. */
+  const ask = async (app = 'notes.desktop'): Promise<unknown> => {
+    const a: WebAsk = { ask: next++, app, url: 'http://localhost:8123/a?b', port: 8123, path: '/a?b' };
+    display.answerLink(a);
+    for (let i = 0; i < 50 && !answers.has(a.ask); i++) await new Promise((r) => setTimeout(r, 1));
+    return answers.get(a.ask);
+  };
+  const el = { nodeType: 1 } as unknown as Element;
+  return { display, ask, attached, el };
+}
+
+const refused = (errno: number, re: RegExp) => (r: unknown): boolean => {
+  const x = r as { errno?: number; error?: string };
+  return x?.errno === errno && re.test(x.error ?? '');
+};
+
+describe('box.display: which Link pages open in web windows (web.links)', () => {
+  it("without web.links: none in this page (EACCES), each in a frame (the Portal's address)", async () => {
+    const page = setup(true);
+    await page.display.attach(page.el, {});
+    assert.ok(refused(13, /web: \{ links \}/)(await page.ask()));
+    const frame = setup(false);
+    await frame.display.attach(frame.el, {});
+    assert.deepEqual(await frame.ask(), { url: 'http://127.0.0.1:8080/__portal__/b/8123/a?b' });
+    // Without portals: EOPNOTSUPP (in a frame; in this page it is refused first).
+    const bare = setup(false, false);
+    await bare.display.attach(bare.el, {});
+    assert.ok(refused(95, /enablePortals/)(await bare.ask()));
+  });
+
+  it('web.links decides, in a frame too: only true opens; async; one that throws refuses; it is asked with the url, app and port', async () => {
+    for (const here of [true, false]) {
+      const s = setup(here);
+      const asked: unknown[] = [];
+      let answer: (l: { app: string }) => unknown = () => true;
+      await s.display.attach(s.el, { desktop: true, web: { links: (l) => (asked.push(l), answer(l) as boolean) } });
+      // The function stays with the embedder: the screen is given the rest.
+      assert.deepEqual(s.attached, [{ desktop: true }]);
+      assert.deepEqual(await s.ask(), { url: 'http://127.0.0.1:8080/__portal__/b/8123/a?b' });
+      assert.deepEqual(asked, [{ url: 'http://localhost:8123/a?b', app: 'notes.desktop', port: 8123 }]);
+      answer = () => 'yes';
+      assert.ok(refused(13, /web\.links does not let it open/)(await s.ask()), 'truthy is not true');
+      answer = async (l) => l.app === 'notes.desktop';
+      assert.deepEqual(await s.ask(), { url: 'http://127.0.0.1:8080/__portal__/b/8123/a?b' });
+      assert.ok(refused(13, /does not let it open/)(await s.ask('other.desktop')));
+      answer = () => {
+        throw new Error('no way');
+      };
+      assert.ok(refused(13, /no way/)(await s.ask()));
+    }
+  });
+
+  it("attach(): web is { links?: a function } (EINVAL); detach() forgets it; Node (no screens) is not asked", async () => {
+    const s = setup(true);
+    for (const web of [null, 3, { links: ['http://localhost:8123/'] }, { links: true }]) {
+      await assert.rejects(s.display.attach(s.el, { web } as never), { errno: 22 }, JSON.stringify(web));
+    }
+    await s.display.attach(s.el, { web: { links: () => true } });
+    assert.ok('url' in ((await s.ask()) as object));
+    await s.display.detach();
+    await s.display.attach(s.el, {});
+    assert.ok(refused(13, /web: \{ links \}/)(await s.ask()), 'detach() forgot web.links');
+    const answers: unknown[] = [];
+    const node = new BoxDisplay({ call: async (...a: unknown[]) => answers.push(a), onEvent: () => {}, close: async () => {} } as never, () => ({}), null);
+    node.answerLink({ ask: 1, app: 'a', url: 'http://localhost:1/', port: 1, path: '/' });
+    await new Promise((r) => setTimeout(r, 5));
+    assert.deepEqual(answers, []);
+  });
+});

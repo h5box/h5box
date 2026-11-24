@@ -557,7 +557,7 @@ export class H5Box {
     this.framed = portals !== undefined;
     this.portalHost = portals ?? pagePortals(link);
     this.audit = new BoxAudit(link, audit);
-    this.display = new BoxDisplay(link, () => this.env, screens);
+    this.display = new BoxDisplay(link, () => this.env, screens, () => this.portalUrl);
     // --- sound (begin) ---
     this.sound = boxAudio(link);
     this.audio = this.sound.audio;
@@ -658,6 +658,9 @@ export class H5Box {
         break;
       case 'operator':
         this.display.deliverOperator(event.operator);
+        break;
+      case 'webAsk':
+        this.display.answerLink(event);
         break;
       // --- sound (begin) ---
       case 'audio':

@@ -372,6 +372,7 @@ function frameScreens(iframe: HTMLIFrameElement, ask: (request: Omit<Extract<Fra
     iframe.hidden = true;
   };
   return {
+    here: false,
     async attach(container, options) {
       if (shown) throw new H5BoxError('EBUSY: box.display is attached to a page already: detach() first', E.BUSY);
       if (!container.contains(iframe)) {

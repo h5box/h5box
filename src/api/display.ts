@@ -2,15 +2,37 @@
 
 import type { AppIcon, AppInfo, AppsOptions, IconOptions, LaunchOptions } from '../display/apps.ts';
 import type { DesktopOptions, DesktopStrings } from '../display/desktop.ts';
-import type { Capture, DisplayInfo, DisplayOptions, InputEvent, InputOptions, Operator, WindowChange, WindowInfo, WindowState } from '../display/index.ts';
+import type { Capture, DisplayInfo, DisplayOptions, InputEvent, InputOptions, Operator, WebAsk, WindowChange, WindowInfo, WindowState } from '../display/index.ts';
 import type { Screen, ScreenOptions } from '../display/page.ts';
 import type { GpuStart } from '../gpu/protocol.ts';
 import { E } from '../shared/errno.ts';
 import { handedIfBlob } from '../shared/handoff.ts';
 import { H5BoxError, type KernelLink, type WorkerLink } from './link.ts';
 
-export type { Capture as DisplayCapture, DisplayInfo, DisplayOptions, InputEvent as DisplayInput, InputOptions as DisplayInputOptions, Operator as DisplayOperator, ScreenOptions as AttachOptions, WindowChange, WindowInfo, WindowState };
+export type { Capture as DisplayCapture, DisplayInfo, DisplayOptions, InputEvent as DisplayInput, InputOptions as DisplayInputOptions, Operator as DisplayOperator, WindowChange, WindowInfo, WindowState };
 export type { AppIcon, AppInfo, AppsOptions, DesktopOptions, DesktopStrings, IconOptions, LaunchOptions };
+
+/** What box.display.attach() takes: the screen's options, and which of the box's pages open in web windows (`web`). */
+export interface AttachOptions extends ScreenOptions {
+  web?: WebWindowOptions;
+}
+
+/** attach(el, { web }) (docs/desktop.md 网页窗口): which Link entries' pages of the box's own servers open in web windows. */
+export interface WebWindowOptions {
+  /**
+   * Whether Link entry `app`'s page (`url` as the entry has it, on the box's server at `port`) opens: true, it does. By
+   * default the box's pages open where the screen is in the box's frame, and none where it is in this page (launch() is
+   * EACCES): there a page of the box's would be on this page's origin. The embedder keeps it (a frame is not given it).
+   */
+  links?: (link: WebLink) => boolean | Promise<boolean>;
+}
+
+/** What WebWindowOptions.links is asked about. */
+export interface WebLink {
+  url: string;
+  app: string;
+  port: number;
+}
 
 /** Where the display goes on a page: this page (pageScreens), or the box's frame (api/frame.ts). */
 export interface ScreenHost {
@@ -18,6 +40,8 @@ export interface ScreenHost {
   detach(): Promise<void>;
   /** The box is gone: what is on the page goes, without a word to the box. */
   remove(): void;
+  /** Whether the screen is in this page's document (not in the box's frame). */
+  readonly here: boolean;
 }
 
 /** An error of the display's own code (DisplayError, page.ts), with its errno, as the API's. */
@@ -43,6 +67,7 @@ export function pageScreens(link: WorkerLink, base: URL): ScreenHost {
     worker.postMessage({ type: 'gpu-port', port } satisfies GpuStart, [port]);
   };
   return {
+    here: true,
     async attach(container, options) {
       if (screen || busy) throw new H5BoxError('EBUSY: box.display is attached to a page already: detach() first', E.BUSY);
       busy = true;
@@ -84,11 +109,16 @@ export class BoxDisplay {
   private operatorListeners: ((operator: Operator) => void)[] = [];
   /** Who hears of the applications as they change (onApps), with the language each wants them in. */
   private appListeners: { listener: (apps: AppInfo[]) => void; options: AppsOptions }[] = [];
+  /** The Portal's address of one of the box's ports, once box.enablePortals() made them (null: not yet). */
+  private readonly portalUrl: () => ((port: number) => string) | null;
+  /** Which Link entries' pages open in web windows, while attached (attach()'s web.links). */
+  private links: WebWindowOptions['links'] = undefined;
 
-  constructor(link: KernelLink | null, env: () => Record<string, string>, screens: ScreenHost | null = null) {
+  constructor(link: KernelLink | null, env: () => Record<string, string>, screens: ScreenHost | null = null, portalUrl: () => ((port: number) => string) | null = () => null) {
     this.link = link;
     this.env = env;
     this.screens = screens;
+    this.portalUrl = portalUrl;
   }
 
   private call<T>(op: string, ...args: unknown[]): Promise<T> {
@@ -254,10 +284,38 @@ export class BoxDisplay {
 
   /**
    * Starts application `id` (its Exec, not through a shell; in foot where Terminal=true), with `files` or `uris` for
-   * its field codes: resolves with the process id once it has started. ENOENT for no such application or program.
+   * its field codes: resolves with the process id once it has started. A Link to a page of the box's own server opens
+   * in a web window instead (docs/desktop.md 网页窗口): resolves with the window's id (WindowInfo.id; it has no
+   * process). ENOENT for no such application or program; EOPNOTSUPP for a Link to another address, or a web window
+   * without a page or without the Portal (box.enablePortals()); EACCES for one attach()'s web.links does not let open.
    */
   launch(id: string, options: LaunchOptions = {}): Promise<number> {
     return this.call('launch', id, options);
+  }
+
+  /**
+   * @internal Does a Link entry's page of the box's own server open in a web window, and where (ServiceEvent webAsk)?
+   * attach()'s web.links says whether, else: where the screen is in the box's frame it does, where it is in this page
+   * it does not (its page would be on this page's origin); it opens through the Portal (box.enablePortals() first).
+   */
+  answerLink(ask: WebAsk): void {
+    const screens = this.screens;
+    // No page (Node): web windows cannot be; there is nothing to ask.
+    if (!screens) return;
+    const links = this.links;
+    const answer = async (): Promise<{ url: string }> => {
+      const yes = links ? (await links({ url: ask.url, app: ask.app, port: ask.port })) === true : !screens.here;
+      if (!yes) {
+        const why = links ? "attach()'s web.links does not let it open" : "the screen is in this page, where it opens only if attach(el, { web: { links } }) lets it: its page would be on this page's origin";
+        throw new H5BoxError(`EACCES: ${ask.app}: ${ask.url}: ${why}`, E.ACCES);
+      }
+      const portal = this.portalUrl();
+      if (!portal) throw new H5BoxError(`EOPNOTSUPP: ${ask.app}: ${ask.url} is a page of the box's own server, which opens through the Portal: box.enablePortals() first`, E.OPNOTSUPP);
+      return { url: portal(ask.port) + ask.path.slice(1) };
+    };
+    void answer()
+      .catch((err: unknown) => ({ error: String((err as Error)?.message ?? err), errno: (err as { errno?: number })?.errno ?? E.ACCES }))
+      .then((reply) => this.link?.call('display', 'webAnswer', ask.ask, reply).catch(() => {}));
   }
 
   /**
@@ -298,22 +356,33 @@ export class BoxDisplay {
    * in the user's gestures, unless `clipboard: false`. Resolves with the output as it is then. ENODEV before
    * enable(), EBUSY while attached, EOPNOTSUPP where there is no page (Node, a lite box).
    */
-  attach(container: Element, options: ScreenOptions = {}): Promise<DisplayInfo> {
+  attach(container: Element, options: AttachOptions = {}): Promise<DisplayInfo> {
     if (!this.link) return this.call('attach');
     if (!this.screens) return Promise.reject(new H5BoxError('EOPNOTSUPP: box.display.attach() needs a page to show the display on: under Node it has none (box.display.screenshot() works everywhere)', E.OPNOTSUPP));
     if (container?.nodeType !== 1) return Promise.reject(new H5BoxError('EINVAL: box.display.attach(): the container is not an element', E.INVAL));
-    return this.screens.attach(container, options);
+    const { web, ...screen } = options ?? {};
+    const links = web?.links;
+    if (web !== undefined && (typeof web !== 'object' || web === null || (links !== undefined && typeof links !== 'function'))) {
+      return Promise.reject(new H5BoxError('EINVAL: box.display.attach(): web is not { links?: a function }', E.INVAL));
+    }
+    // Which pages open stays with the embedder (a function would not go into a frame); the screen has the rest.
+    return this.screens.attach(container, screen).then((info) => {
+      this.links = links;
+      return info;
+    });
   }
 
   /** Takes the display off the page: headless again, with the output enable() gave. */
   detach(): Promise<void> {
     if (!this.link) return this.call('detach');
     if (!this.screens) return Promise.reject(new H5BoxError('EOPNOTSUPP: box.display.detach(): under Node the display has no page', E.OPNOTSUPP));
+    this.links = undefined;
     return this.screens.detach();
   }
 
   /** @internal The box is gone: what is on the page goes. */
   remove(): void {
+    this.links = undefined;
     this.screens?.remove();
   }
 }
