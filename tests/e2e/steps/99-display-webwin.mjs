@@ -1,0 +1,522 @@
+// Web windows (docs/desktop.md 网页窗口) in an empty embedding page (../embedders.mjs), in the page and in a frame on
+// another origin, with an image of busybox, bash and foot. What a web window shows is a page of the box's own server (a
+// Link entry to http://localhost:<port>/…), through the Portal. Without a web window no new script loads; who lets the
+// box's pages open (in a frame they do, in the page only what attach()'s web.links lets), other addresses not, and what
+// the page reaches; a web window and foot's raised in turn (the display's stack and the element at the point agree; the
+// page is not loaded again, minimized and restored neither); the keyboard handed over between foot and a web window's
+// input both ways; its frame by a real mouse; the desktop's taskbar and icon, the frame's buttons, "starting"; then the
+// numbers. Playwright's Firefox can neither evaluate in nor send input into a cross-origin frame: there the page's
+// messages to the top page, the page's pixels and box.display's calls stand in, and the rest is skipped with the reason.
+// Clicks before keys: clickIn(). Time limits by performance.now().
+import { randomBytes } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { serveEmbedders } from '../embedders.mjs';
+import { clickIn } from '../frame-focus.mjs';
+
+const PROGRAMS = ['busybox', 'bash', 'foot'];
+const NEEDS = ['foot.wasm', 'foot-data.tar.gz', 'foot.desktop', 'busybox.wasm', 'bash.wasm'];
+/** The page web windows show (tests/e2e/webwin-content.html), served by the box's own web server (toolbox httpd) on PORT. */
+const CONTENT = 'tests/e2e/webwin-content.html';
+const PORT = 8123;
+const GREEN = [0, 0xaa, 0];
+
+/** In the page: boot() with the step's image, a fixed container, and what the pages in web windows say (window.said). */
+async function setup(image) {
+  const { boot } = await import('/dist/h5box.js');
+  document.body.style.margin = '0';
+  window.said = [];
+  addEventListener('message', (e) => e.data?.webwin && window.said.push({ ...e.data, at: performance.now() }));
+  window.g = {
+    boot: (options = {}) => boot({ rootfs: `/${image}`, ...options }),
+    container(w, h) {
+      let d = document.getElementById('screen');
+      if (!d) {
+        d = document.createElement('div');
+        d.id = 'screen';
+        document.body.append(d);
+      }
+      d.style.cssText = `position: fixed; left: 0; top: 0; width: ${w}px; height: ${h}px`;
+      return d;
+    },
+  };
+}
+
+/** In the document the screen is in: its web windows' elements, the element at points, the scripts it loaded. */
+function look(points = []) {
+  const host = document.querySelector('#screen > div') ?? document.body.lastElementChild;
+  const root = host?.shadowRoot;
+  if (!root) return null;
+  const at = (x, y) => {
+    const e = root.elementFromPoint(x, y);
+    return e ? `${e.tagName.toLowerCase()}${e.className ? `.${e.className}` : ''}` : null;
+  };
+  return {
+    frames: [...root.querySelectorAll('.web iframe')].map((f) => ({ sandbox: f.getAttribute('sandbox'), credentialless: f.hasAttribute('credentialless'), allow: f.getAttribute('allow'), referrer: f.referrerPolicy, tab: f.tabIndex, src: f.src })),
+    covers: root.querySelectorAll('.web .cover').length,
+    at: points.map(([x, y]) => at(x, y)),
+    active: root.activeElement ? `${root.activeElement.tagName.toLowerCase()}.${root.activeElement.className}` : null,
+    tasks: [...root.querySelectorAll('.panel .tasks button')].map((b) => ({ text: b.textContent, src: b.querySelector('img')?.src.slice(0, 22) ?? null, pressed: b.getAttribute('aria-pressed'), busy: b.getAttribute('aria-busy'), starting: b.classList.contains('starting') })),
+    icons: [...root.querySelectorAll('.desk .icon')].map((b) => { const r = b.getBoundingClientRect(); return { name: b.textContent, starting: b.classList.contains('starting'), x: r.left + r.width / 2, y: r.top + r.height / 2 }; }),
+    frameButtons: [...root.querySelectorAll('.frame')].map((f) => ({ window: f.dataset.window, ...Object.fromEntries([...f.querySelectorAll('button')].map((b) => { const r = b.getBoundingClientRect(); return [b.className, [r.left + r.width / 2, r.top + r.height / 2]]; })) })),
+    times: host.h5boxWebWindows ?? null,
+    scripts: performance.getEntriesByType('resource').map((e) => e.name.split('/').pop()).filter((n) => /^(webwin|screen|shell|desktop)\.js$/.test(n)),
+  };
+}
+
+export default async function ({ page, step, skip, assert, root, browserName }) {
+  const apps = path.join(root, 'demo/apps');
+  const missing = NEEDS.filter((f) => !fs.existsSync(path.join(apps, f)));
+  if (missing.length) {
+    skip('web windows', `demo/apps has no ${missing.join(', ')}`);
+    return;
+  }
+  const IMAGE = `demo/e2e-webwin-${randomBytes(4).toString('hex')}.h5img`;
+  const { rootfsEntries } = await import('../../../tools/mkrootfs.mjs');
+  const { writeImage } = await import('../../../tools/mkimage.mjs');
+  const entries = await rootfsEntries({ appsDir: apps, programs: PROGRAMS });
+  writeImage(path.join(root, IMAGE), { entries });
+  const html = fs.readFileSync(path.join(root, CONTENT), 'utf8');
+  const browser = page.context().browser();
+  const pages = await serveEmbedders(root);
+  const frameUrl = `http://localhost:${pages.port}/dist/frame.html`;
+  const pageOrigin = `http://127.0.0.1:${pages.port}`;
+  const frameOrigin = `http://localhost:${pages.port}`;
+  const opened = [];
+  const numbers = [];
+  const open = async (options = { viewport: { width: 1000, height: 700 } }) => {
+    const context = await browser.newContext(options);
+    opened.push(context);
+    const p = await context.newPage();
+    // Errors of the step's own pages (run.mjs hears only its page's).
+    p.on('pageerror', (e) => console.log(`    page error: ${e}`));
+    await p.goto(pages.pageAt());
+    await p.evaluate(setup, IMAGE);
+    return p;
+  };
+  /** The document the screen is in: the page, or its frame on another origin (none where Playwright cannot reach it). */
+  const screenOf = (p, frame) => (frame ? p.frames().find((f) => f.url().startsWith(frameUrl)) : p);
+  const state = (p, frame, points) => screenOf(p, frame).evaluate(look, points);
+  const said = (p) => p.evaluate(() => window.said);
+  /** `test`'s first truthy answer, within `ms`. */
+  const until = async (p, what, test, ms = 15000) => {
+    let s;
+    for (const end = performance.now() + ms; performance.now() < end; await p.waitForTimeout(30)) {
+      s = await test();
+      if (s) return s;
+    }
+    throw new Error(`${what}: ${JSON.stringify(await said(p))}`);
+  };
+  const ran = (p, id, ms) => until(p, `the page ${id} ran`, async () => (await said(p)).find((m) => m.webwin === id && m.ran), ms).catch(() => null);
+  const windows = (p) => p.evaluate(() => window.box.display.windows());
+  const call = (p, fn, ...args) => p.evaluate(([fn, args]) => window.box.display[fn](...args), [fn, args]);
+  /** What launch(id) answers: 'opened', or the error's code and message. */
+  const code = (p, id) => p.evaluate((id) => window.box.display.launch(id).then(() => 'opened', (e) => `${e.code} ${e.message}`), id);
+  /** attach() with `options`, and web.links: `links` 'all' (each opens), 'none' (none does), or none given. */
+  const attach = (p, options, links) =>
+    p.evaluate(
+      ([options, links]) => window.box.display.attach(window.g.container(1000, 700), links ? { ...options, web: { links: () => links === 'all' } } : options),
+      [options, links],
+    );
+  /** boot(), enable(), attach(): in this page, or in a frame on another origin. */
+  const start = async (p, frame, options, links) => {
+    const movable = await p.evaluate(() => typeof Element.prototype.moveBefore === 'function');
+    await p.evaluate(
+      async ([url, movable, image]) => {
+        const container = window.g.container(1000, 700);
+        const frame = url && (movable ? url : { url, parent: container });
+        window.box = await window.g.boot(frame ? { frame, rootfs: new URL(`/${image}`, url).href } : {});
+        await window.box.display.enable();
+      },
+      [frame ? frameUrl : null, movable, IMAGE],
+    );
+    await attach(p, options, links);
+  };
+  /** The box's web server on PORT with the page, through the Portal (box.enablePortals()). */
+  const serve = (p, frame) =>
+    p.evaluate(
+      async ([frame, port, html]) => {
+        const box = window.box;
+        await box.enablePortals(frame ? {} : { serviceWorkerUrl: '/dist/portal.sw.js' });
+        await box.writeFile('/srv/www/index.html', html);
+        window.server = box.run('/bin/toolbox', ['httpd', '-p', String(port), '/srv/www']);
+        for (let i = 0; i < 200 && !(await box.fetch(port, { path: '/index.html' }).then((r) => r.status === 200, () => false)); i++) await new Promise((r) => setTimeout(r, 50));
+      },
+      [frame, PORT, html],
+    );
+  /** A Link entry `id`.desktop (in `dir`) to the box's page that says it is `id` (or to `url`), named `name`. */
+  const link = (p, id, { name = id, url = `http://localhost:${PORT}/index.html?id=${id}`, dir = '/usr/share/applications', keys = '' } = {}) =>
+    p.evaluate(([file, text]) => window.box.writeFile(file, text), [`${dir}/${id}.desktop`, `[Desktop Entry]\nType=Link\nName=${name}\nURL=${url}\n${keys}`]);
+  /** The page's pixel at (x, y) (CSS pixels), R G B. */
+  const pixel = async (p, x, y) =>
+    p.evaluate(
+      async ([png, x, y]) => {
+        const bitmap = await createImageBitmap(new Blob([Uint8Array.from(atob(png), (c) => c.charCodeAt(0))], { type: 'image/png' }));
+        const g = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d', { willReadFrequently: true });
+        g.drawImage(bitmap, 0, 0);
+        return Array.from(g.getImageData(x, y, 1, 1).data.slice(0, 3));
+      },
+      [(await p.screenshot()).toString('base64'), x, y],
+    );
+  const near = (a, b) => a.every((v, i) => Math.abs(v - b[i]) < 24);
+  /** The launch of Link `id` as a web window: its window, and when its page said it ran (ms after the call, both in the top page). */
+  const launchWeb = async (p, id, says, ms) => {
+    const t0 = await p.evaluate(() => performance.now());
+    const wid = await call(p, 'launch', `${id}.desktop`);
+    const w = (await windows(p)).find((x) => x.id === wid);
+    const r = says ? await ran(p, says, ms) : null;
+    return { w, ms: r ? Math.round(r.at - t0) : null };
+  };
+
+  /** foot running `cat > /tmp/typed`, its window placed at (20, 60). */
+  const foot = async (p) => {
+    await p.evaluate(() => {
+      window.footed = window.box.run('/usr/bin/foot', ['--', '/bin/sh', '-c', 'cat > /tmp/typed']);
+    });
+    const w = await until(p, "foot's window", async () => (await windows(p)).find((x) => x.appId === 'foot'), 30000);
+    await call(p, 'update', w.id, { x: 20, y: 60 });
+    return w.id;
+  };
+
+  /** A web window and foot's raised in turn, the page loaded once; the keyboard handed over between them. */
+  const stack = async (p, frame, label) => {
+    const reach = !(frame && browserName === 'firefox');
+    const footId = await foot(p);
+    await link(p, `${label}-w`, { name: 'Web' });
+    const { w } = await launchWeb(p, `${label}-w`, `${label}-w`);
+    await call(p, 'update', w.id, { x: 500, y: 300, width: 400, height: 300 });
+    const overlap = [600, 400];
+    const webOnly = [850, 550];
+    const footOnly = [100, 120];
+    // The web window is on top, with the keyboard; foot under it.
+    let ws = await windows(p);
+    assert.deepEqual(ws.map((x) => [x.kind ?? 'wayland', x.focused]), [['wayland', false], ['web', true]]);
+    if (reach) {
+      const s = await until(p, 'the web window over foot', async () => {
+        const x = await state(p, frame, [overlap]);
+        return x?.at[0] === 'iframe' && x;
+      });
+      assert.equal(s.covers, 0, 'no cover over the web window with the keyboard');
+    } else assert.ok(near(await pixel(p, ...overlap), GREEN), 'the web window over foot (pixels)');
+    // foot raised (by the embedder): its canvas at the point, a cover over the web window.
+    await call(p, 'update', footId, { focused: true });
+    ws = await windows(p);
+    assert.deepEqual(ws.map((x) => [x.id, x.focused]), [[w.id, false], [footId, true]]);
+    if (reach) {
+      const s = await until(p, 'foot over the web window', async () => {
+        const x = await state(p, frame, [overlap, webOnly]);
+        return x?.at[0] === 'canvas' && x;
+      });
+      assert.deepEqual([s.at[1], s.covers], ['div.cover', 1]);
+    } else {
+      await until(p, 'foot over the web window (pixels)', async () => !near(await pixel(p, ...overlap), GREEN));
+    }
+    // Minimized and restored: the same document (it said it ran once).
+    await call(p, 'update', w.id, { state: 'minimized' });
+    await call(p, 'update', w.id, { focused: true });
+    await call(p, 'update', footId, { focused: true });
+    assert.equal((await said(p)).filter((m) => m.webwin === `${label}-w` && m.ran).length, 1, 'loaded once');
+    if (!reach) {
+      skip(`web windows (${label}): the keyboard between foot and a web window`, "Playwright's Firefox delivers no input into a cross-origin iframe");
+      await call(p, 'close', w.id);
+      await call(p, 'close', footId);
+      return;
+    }
+    // Keys: foot, then the web window's input (a click on its cover raises it and gives the iframe the keyboard), then foot again;
+    // each once the page shows what the display says (its layouts come after the calls).
+    // (In a frame on another origin Chromium routes a click and keys by what its browser process holds, which follows the
+    // frame's document a frame later than its DOM. The step waits for that: a new frame drawn after the cover came, the
+    // page's blur once the screen took the keyboard back. A person is slower.)
+    const settled = () => screenOf(p, frame).evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    const screenHas = () => until(p, 'the screen has the keyboard', async () => /^(div\.screen|textarea\.ime)$/.test((await state(p, frame)).active ?? ''));
+    const keys = async () => (await said(p)).filter((m) => m.webwin === `${label}-w` && m.key).map((m) => m.key);
+    await until(p, 'the page has foot over the web window', async () => (await state(p, frame)).covers === 1);
+    await settled();
+    await clickIn(p, ...footOnly);
+    await screenHas();
+    await p.keyboard.type('one');
+    await p.keyboard.press('Enter');
+    const n = (await said(p)).length;
+    // foot has the keyboard: the page has a cover over the web window (its layout comes after the click).
+    await until(p, 'a cover over the web window', async () => (await state(p, frame)).covers === 1);
+    await settled();
+    await clickIn(p, ...webOnly);
+    await until(p, 'the page in it has the keyboard', async () => (await said(p)).slice(n).some((m) => m.webwin === `${label}-w` && m.focus));
+    ws = await windows(p);
+    assert.deepEqual(ws.map((x) => [x.id, x.focused]), [[footId, false], [w.id, true]], 'the click on the cover raised it');
+    await p.keyboard.type('two');
+    await until(p, 'the keys in the page', async () => (await keys()).length >= 3);
+    const m0 = (await said(p)).length;
+    await clickIn(p, ...footOnly);
+    await screenHas();
+    await until(p, 'the page lost the keyboard', async () => (await said(p)).slice(m0).some((m) => m.webwin === `${label}-w` && m.blur));
+    await p.keyboard.type('three');
+    await p.keyboard.press('Enter');
+    const typed = await until(p, 'what foot got', async () => {
+      const t = await p.evaluate(() => window.box.readFile('/tmp/typed', 'utf-8').catch(() => ''));
+      return t.includes('three') && t;
+    });
+    assert.equal(typed, 'one\nthree\n', `foot got its keys only (the page got ${JSON.stringify(await keys())})`);
+    assert.deepEqual(await keys(), ['t', 'w', 'o'], 'the web window got its keys only');
+    ws = await windows(p);
+    assert.deepEqual(ws.map((x) => [x.id, x.focused]), [[w.id, false], [footId, true]]);
+    // The panel's button gives the web window the keyboard again: the screen takes it at the click, the iframe once the
+    // display's layout says the web window has it (outside the click).
+    const button = await screenOf(p, frame).evaluate(() => {
+      const b = (document.querySelector('#screen > div') ?? document.body.lastElementChild).shadowRoot.querySelectorAll('.panel .tasks button')[1];
+      const r = b.getBoundingClientRect();
+      return [r.left + r.width / 2, r.top + r.height / 2];
+    });
+    const m = (await said(p)).length;
+    await clickIn(p, ...button);
+    await until(p, 'the page in it has the keyboard again', async () => (await said(p)).slice(m).some((x) => x.webwin === `${label}-w` && x.focus));
+    // A key after it: in the page. (In a frame Chromium routes keys by the frame its browser process holds focused, which
+    // follows an iframe focused outside a click later than the iframe says it has the focus: a person's key comes later.)
+    if (!frame) {
+      await p.keyboard.type('z');
+      await until(p, 'the key in the page', async () => (await said(p)).slice(m).some((x) => x.webwin === `${label}-w` && x.key === 'z'));
+    }
+    assert.equal((await said(p)).filter((x) => x.webwin === `${label}-w` && x.ran).length, 1, 'loaded once, raised five times');
+    await frames(p, frame, w.id, footId);
+    await call(p, 'close', w.id);
+    await call(p, 'close', footId);
+  };
+
+  /**
+   * The web window's frame by a real mouse: its title bar dragged over foot, its right border, a double click on it, its
+   * maximize button twice; then a click on foot raises foot (nothing of those presses is left behind); foot's title bar
+   * dragged across the web window's iframe in one move (the screen's pointer capture keeps it the page's).
+   */
+  const frames = async (p, frame, webId, footId) => {
+    const geo = async (id) => (await windows(p)).find((x) => x.id === id);
+    const pageHas = (test, what) => until(p, what, async () => test(await state(p, frame)));
+    // A press lands on what the page has at that point once it is drawn: in a frame, Chromium hit-tests the frame's
+    // iframes as of a frame before. Here: no iframe at the point, then two frames drawn.
+    const settled = () => screenOf(p, frame).evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    const on = async (point, what) => {
+      await until(p, `${what}: no iframe at ${point}`, async () => !/^(iframe|div\.cover)/.test((await state(p, frame, [point])).at[0] ?? 'iframe'));
+      await settled();
+    };
+    const drag = async (from, to, what, steps = 5) => {
+      await on(from, what);
+      await p.mouse.move(...from);
+      await p.mouse.down();
+      await p.mouse.move(...to, { steps });
+      await p.mouse.up();
+    };
+    await call(p, 'update', webId, { focused: true });
+    let g = await geo(webId);
+    // The title bar is the 30 pixels above the geometry: dragged by (-140, -35), over foot.
+    await drag([g.x + 200, g.y - 15], [g.x + 60, g.y - 50], 'its title bar');
+    const h = await until(p, 'the web window dragged', async () => {
+      const x = await geo(webId);
+      return x.x === g.x - 140 && x;
+    });
+    assert.deepEqual([h.y, h.focused, (await windows(p)).at(-1).id], [g.y - 35, true, webId]);
+    // Its right border (5 pixels right of the geometry): 60 wider.
+    await drag([h.x + h.width + 2, h.y + 100], [h.x + h.width + 62, h.y + 100], 'its right border');
+    g = await until(p, 'the web window resized', async () => {
+      const x = await geo(webId);
+      return x.width === h.width + 60 && x;
+    });
+    // A double click on the title bar: maximized; again (its title bar now at the top): back.
+    await on([g.x + 200, g.y - 15], 'its title bar');
+    await p.mouse.dblclick(g.x + 200, g.y - 15);
+    await until(p, 'maximized by a double click', async () => (await geo(webId)).state === 'maximized');
+    await on([400, 15], 'its title bar at the top');
+    await p.mouse.dblclick(400, 15);
+    await until(p, 'back by a double click', async () => (await geo(webId)).state === 'normal');
+    // The maximize button, then the same button (restore): where the page has it, drawn.
+    const button = async (where) => {
+      const b = (await pageHas((s) => s.frameButtons.find((f) => f.window === String(webId) && f.maximize[0] > 0 && where(f.maximize[1])), 'its frame')).maximize;
+      await settled();
+      return b;
+    };
+    await p.mouse.click(...(await button((y) => y > 30)));
+    await until(p, 'maximized by its button', async () => (await geo(webId)).state === 'maximized');
+    await p.mouse.click(...(await button((y) => y < 30)));
+    await until(p, 'restored by its button', async () => (await geo(webId)).state === 'normal');
+    // Nothing left behind: a click on foot raises it, and foot stays where it is.
+    const f0 = await geo(footId);
+    await button((y) => y > 30);
+    await on([f0.x + 60, f0.y + 60], 'foot');
+    await p.mouse.click(f0.x + 60, f0.y + 60);
+    await until(p, 'foot raised by a click', async () => (await windows(p)).at(-1).id === footId);
+    assert.deepEqual([(await geo(footId)).x, (await geo(footId)).y], [f0.x, f0.y], 'foot not moved by the click');
+    // foot's title bar, in one move to a point over the web window's iframe (not under foot then): foot follows.
+    g = await geo(webId);
+    const target = [g.x + g.width - 20, g.y + g.height - 20];
+    await drag([f0.x + 60, f0.y - 15], target, "foot's title bar", 1);
+    await until(p, 'foot dragged across the iframe', async () => {
+      const x = await geo(footId);
+      return x.x === f0.x + target[0] - (f0.x + 60) && x.y === f0.y + target[1] - (f0.y - 15);
+    });
+  };
+
+  try {
+    await step('web windows: none, no new script (webwin.js); launch() of a Link to a page of the box\'s without a page: EOPNOTSUPP', async () => {
+      const p = await open();
+      await p.evaluate(async () => {
+        window.box = await window.g.boot();
+        await window.box.display.enable();
+      });
+      await link(p, 'n');
+      assert.match(await code(p, 'n.desktop'), /^EOPNOTSUPP .*needs the display on a page/);
+      await attach(p, {});
+      await foot(p);
+      const s = await state(p, false);
+      assert.deepEqual(s.scripts.sort(), ['screen.js', 'shell.js']);
+      await p.evaluate(() => window.box.shutdown());
+    });
+
+    for (const frame of [false, true]) {
+      const label = frame ? 'frame' : 'page';
+      const reach = !(frame && browserName === 'firefox');
+      const screenOrigin = frame ? frameOrigin : pageOrigin;
+      await step(`web windows (${label}): the box's pages open ${frame ? 'by default' : "where attach()'s web.links lets them"}, through the Portal; no other address; what the page reaches`, async () => {
+        const p = await open();
+        await start(p, frame, {});
+        await link(p, `${label}-a`, { name: 'A' });
+        await link(p, 'outside', { url: 'http://192.0.2.1:8123/' });
+        await link(p, 'tls', { url: `https://localhost:${PORT}/` });
+        // Not a page of the box's own server: EOPNOTSUPP, whoever asks.
+        assert.match(await code(p, 'outside.desktop'), /^EOPNOTSUPP .*pages of the box's own servers only/);
+        assert.match(await code(p, 'tls.desktop'), /^EOPNOTSUPP .*pages of the box's own servers only/);
+        if (frame) {
+          // In a frame the box's pages open (a page of the box's is on the frame's origin, which is the box's): the Portal first.
+          assert.match(await code(p, `${label}-a.desktop`), /^EOPNOTSUPP .*enablePortals/);
+        } else {
+          // In the page none opens unless attach()'s web.links lets it: its page would be on the embedder's origin.
+          assert.match(await code(p, `${label}-a.desktop`), /^EACCES .*web: \{ links \}/);
+          await serve(p, frame);
+          assert.match(await code(p, `${label}-a.desktop`), /^EACCES .*web: \{ links \}/, 'with the Portal too');
+          await p.evaluate(() => window.box.display.detach());
+          await attach(p, {}, 'all');
+        }
+        if (frame) await serve(p, frame);
+        const { w, ms } = await launchWeb(p, `${label}-a`, `${label}-a`);
+        const r = await ran(p, `${label}-a`);
+        assert.ok(r, "the box's page ran");
+        assert.deepEqual([w.kind, w.app, w.url, w.title, w.pid, w.appId], ['web', `${label}-a.desktop`, `http://localhost:${PORT}/index.html?id=${label}-a`, 'A', 0, '']);
+        numbers.push(`${label} (${browserName}): launch() to the box's page's first script ${ms} ms`);
+        assert.equal(r.origin, screenOrigin, "the Portal's page is on the origin of the screen's document");
+        // What the box's page reaches: the screen's document, but where that document isolates itself (Chromium's frame, DIP).
+        const reaches = frame && browserName === 'chromium' ? 'err:SecurityError' : 'ok:string';
+        assert.equal(r.parentAccess, reaches, `the box's page and the screen's document (${label}, ${browserName})`);
+        numbers.push(`${label} (${browserName}): the box's page reaches the screen's document: ${r.parentAccess}`);
+        if (reach) {
+          const s = await state(p, frame);
+          assert.deepEqual(s.frames.map((f) => [f.sandbox, f.credentialless, f.allow, f.referrer, f.tab, f.src.startsWith(`${screenOrigin}/__portal__/`)]), [[null, false, null, 'no-referrer', -1, true]], "the Portal's own policy, no other");
+          assert.deepEqual(s.scripts.filter((n) => n === 'webwin.js'), ['webwin.js'], 'webwin.js with the first web window');
+        }
+        // What web.links says goes, in a frame too.
+        await p.evaluate(() => window.box.display.detach());
+        await attach(p, {}, 'none');
+        assert.match(await code(p, `${label}-a.desktop`), /^EACCES .*web\.links does not let it open/);
+        await p.evaluate(async (port) => {
+          const closed = new Promise((resolve) => window.box.onPortalClosed((x) => x === port && resolve(x)));
+          await window.box.stopPortal(port);
+          await closed;
+        }, PORT);
+        await p.evaluate(() => window.box.shutdown());
+      });
+
+      await step(`web windows (${label}): raised in turn with foot by z-index, the page not loaded again; the keyboard handed over both ways; its frame by the mouse`, async () => {
+        const p = await open();
+        await start(p, frame, {}, frame ? undefined : 'all');
+        await serve(p, frame);
+        await stack(p, frame, label);
+        await p.evaluate(() => window.box.shutdown());
+      });
+
+      await step(`web windows (${label}): the desktop's taskbar and icon, "starting" while the page loads, the frame's buttons`, async () => {
+        const p = await open();
+        await start(p, frame, { desktop: { lang: 'zh-CN' } }, frame ? undefined : 'all');
+        await serve(p, frame);
+        const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><rect width="8" height="8" fill="#c0f"/></svg>';
+        await p.evaluate(async (svg) => {
+          await window.box.exec('mkdir -p /root/Desktop');
+          await window.box.writeFile('/root/slow.svg', svg);
+        }, svg);
+        // A launcher on the desktop: its page's load waits 1.5 s more (slow=1); one window (SingleMainWindow).
+        const id = '/root/Desktop/slow.desktop';
+        await link(p, 'slow', { name: '慢', dir: '/root/Desktop', url: `http://localhost:${PORT}/index.html?id=${label}-slow&slow=1`, keys: 'Icon=/root/slow.svg\nSingleMainWindow=true\n' });
+        await until(p, 'the launcher listed', async () => (await p.evaluate(() => window.box.display.apps())).some((a) => a.id === id && a.desktop && a.singleMainWindow));
+        if (reach) await until(p, 'its icon on the desktop', async () => (await state(p, frame)).icons.some((i) => i.name === '慢'));
+        const wid = await call(p, 'launch', id);
+        // Placed right of the desktop's column of icons (10 + 90 + 10), and its border.
+        assert.deepEqual([(await windows(p)).find((w) => w.id === wid).x, (await windows(p)).find((w) => w.id === wid).app], [115, id]);
+        if (reach) {
+          // Starting until its page loaded (1.5 s): the button busy; then its icon and name.
+          const busy = await until(p, 'the button starting', async () => {
+            const s = await state(p, frame);
+            return s.tasks.find((t) => t.starting && t.busy === 'true') && s;
+          });
+          assert.ok(busy.icons.some((i) => i.name === '慢' && i.starting), 'on the desktop, starting');
+          const s = await until(p, 'loaded', async () => {
+            const x = await state(p, frame);
+            return x.tasks.length === 1 && !x.tasks[0].starting && x.tasks[0].src?.startsWith('data:image/svg+xml') && x;
+          });
+          assert.deepEqual([s.tasks[0].text, s.tasks[0].pressed, s.tasks[0].busy], ['慢', 'true', null]);
+          assert.deepEqual(s.icons.filter((i) => i.starting), [], 'the icon on the desktop no longer starting');
+          // The frame's minimize button, then the taskbar's button: back, not loaded again; the close button. (Plain clicks:
+          // no key follows, and a press on the shell's buttons leaves the keyboard where it is: in WebKit the top page's
+          // focus stays off the frame then.)
+          const fb = s.frameButtons.find((f) => f.window === String(wid));
+          await p.mouse.click(...fb.minimize);
+          await until(p, 'minimized', async () => (await windows(p)).find((w) => w.id === wid)?.state === 'minimized');
+          const t = await state(p, frame);
+          const button = await screenOf(p, frame).evaluate(() => {
+            const b = (document.querySelector('#screen > div') ?? document.body.lastElementChild).shadowRoot.querySelector('.panel .tasks button');
+            const r = b.getBoundingClientRect();
+            return [r.left + r.width / 2, r.top + r.height / 2];
+          });
+          await p.mouse.click(...button);
+          await until(p, 'restored', async () => (await windows(p)).find((w) => w.id === wid)?.state === 'normal');
+          assert.equal(t.tasks.length, 1);
+          // Its page has the keyboard again: the last it said of it.
+          await until(p, 'the iframe has the keyboard', async () => (await said(p)).filter((m) => m.webwin === `${label}-slow` && (m.focus || m.blur)).at(-1)?.focus);
+          assert.equal((await said(p)).filter((m) => m.webwin === `${label}-slow` && m.ran).length, 1, 'loaded once');
+          // The page shows its frame again (the display's layout comes after its windows() says so).
+          const shown = await until(p, 'its frame shown', async () => (await state(p, frame)).frameButtons.find((f) => f.window === String(wid) && f.close[0] > 0));
+          // (No key follows, and the iframe that had the keyboard goes: a plain click.)
+          await p.mouse.click(...shown.close);
+          await until(p, 'closed', async () => !(await windows(p)).some((w) => w.id === wid));
+          // Its icon on the desktop, twice: one window (SingleMainWindow: the second raises it); each once the page shows
+          // what the display says (the desktop goes by the page's windows).
+          const icon = (await until(p, 'gone from the page', async () => {
+            const x = await state(p, frame);
+            return x.frameButtons.length === 0 && x.tasks.length === 0 && x;
+          })).icons.find((i) => i.name === '慢');
+          await p.mouse.dblclick(icon.x, icon.y);
+          const one = await until(p, 'a window from the desktop', async () => (await windows(p)).find((w) => w.app === id));
+          await until(p, 'on the page', async () => (await state(p, frame)).tasks.length === 1);
+          await call(p, 'update', one.id, { state: 'minimized' });
+          await p.mouse.dblclick(icon.x, icon.y);
+          await until(p, 'raised again', async () => (await windows(p)).find((w) => w.id === one.id)?.state === 'normal');
+          assert.deepEqual((await windows(p)).map((w) => w.id), [one.id], 'not another');
+        } else {
+          await ran(p, `${label}-slow`);
+          skip(`web windows (${label}): the taskbar's DOM and clicks`, "Playwright's Firefox cannot reach into a cross-origin iframe");
+          await call(p, 'update', wid, { state: 'minimized' });
+          await call(p, 'update', wid, { focused: true });
+          assert.equal((await said(p)).filter((m) => m.webwin === `${label}-slow` && m.ran).length, 1, 'loaded once');
+          await call(p, 'close', wid);
+        }
+        await p.evaluate(() => window.box.shutdown());
+      });
+    }
+
+    await step('web windows: injected input on a web window', async () => {
+      skip('web windows: injected input on a web window', '注入的输入进网页窗口要靠页面里的脚本（应用包那一步）：现在注入的指针落到它下面的窗口，它有键盘时注入的键没人收（docs/desktop.md）');
+    });
+
+    await step('web windows: the numbers', async () => {
+      for (const n of numbers) console.log(`    ${n}`);
+    });
+  } finally {
+    for (const c of opened) await c.close().catch(() => {});
+    await pages.close();
+    fs.rmSync(path.join(root, IMAGE), { force: true });
+  }
+}

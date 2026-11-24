@@ -1,0 +1,35 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>web window page</title>
+<!-- What the browser step 99-display-webwin.mjs has the box's web server give web windows: it says to the top page that it
+     ran (where, and whether it reaches its parent), each key it gets and when it gets or loses the keyboard; green all
+     over. With slow=1 its load waits 1.5 s more: an image from the server's long poll (relative: the Portal's path). -->
+<style>html, body { margin: 0; height: 100%; background: #00aa00; } input { font-size: 20px; }</style>
+<input id="i">
+<script>
+  const params = new URLSearchParams(location.search);
+  const id = params.get('id');
+  let parentAccess;
+  try {
+    parentAccess = 'ok:' + typeof parent.document.title;
+  } catch (e) {
+    parentAccess = 'err:' + e.name;
+  }
+  const post = (m) => top.postMessage({ webwin: id, ...m }, '*');
+  post({ ran: true, origin: String(self.origin), parentAccess, born: performance.timeOrigin });
+  if (params.get('slow')) document.body.append(Object.assign(new Image(), { src: '_stream?n=1&ms=0&delay=1500' }));
+  const input = document.getElementById('i');
+  addEventListener('keydown', (e) => post({ key: e.key }));
+  // Whether it has the keyboard, as it changes: Firefox fires no focus at this window when the page above focuses the
+  // iframe (it does fire blur when it goes), so the document's hasFocus() is looked at too.
+  let has = null;
+  const tell = () => {
+    if (document.hasFocus() === has) return;
+    has = document.hasFocus();
+    post(has ? { focus: true } : { blur: true });
+  };
+  addEventListener('focus', tell);
+  addEventListener('blur', () => setTimeout(tell));
+  setInterval(tell, 30);
+  input.focus();
+</script>
