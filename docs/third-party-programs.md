@@ -463,32 +463,62 @@ RELEASE_OUT=<出附件的目录> RELEASE_PREV=<上一个带程序包的 release 
   没用：三个文档里 `node.jsexe` 那棵树的提交是手写的，还停在试做与上一版的（`h5box-1491cc7`、构建记录的 1eb313c），源码附件里却是
   `h5box-6aa95a0`，原来的 `check.sh` 拦不住。现在这个提交由 `stage.sh` 按 `NODE_COMMIT` 填（`@NODE_COMMIT@`），`check.sh` 核对文档提到的
   `h5box/` 源码包与构建记录每行打头的提交在源码附件里都有（两条检查各用上一次出的附件看它失败过）。
-- **下一个带程序包的版本起，源码附件不放宽松许可组件的源码**（项目所有者 2026-11-21 定；v0.4.0 及以前的附件不动）——还没做。范围
-  2026-11-24 定：只略去下面第一类（只进宽松许可程序的），第二类（许可要逐个读的）照旧附，读过条款之后再说。当时估的“795 MiB 里约 650–680 MiB 是宽松许可的”是按组件自己的许可数的，不对：宽松许可的源码静态链接进
-  GPL、LGPL 的程序之后，是那个程序的对应源码的一部分，要照旧附。2026-11-24 按“每个发出去的程序”重数（v0.4.0 摆好的源码附件逐文件的
-  大小，合计 833,207,848 字节，下面的 MB 是 10^6 字节；各组件的许可取自 `THIRD-PARTY.md` 的许可列，没有逐个重读许可原文，所以“能略去”
-  的数是上限）：
-  - 能略去的约 219.5 MB（26%）：只进宽松许可程序的 OpenSSL 53.3、Pillow 47.1、186 个宽松许可的 crate 23.1、numpy 20.9、HarfBuzz 19.5、
-    contourpy 13.3、Rust 标准库源码 7.0 MB 等。
-  - 约 209.7 MB 要看几种许可怎么读，没定：Node.js 源码包 129.0（npm 是 Artistic-2.0）、matplotlib 32.7（捆绑 OFL-1.1 的字体）、CPython 24.2
-    （pip 内置的 certifi 是 MPL-2.0）、FreeType 5.4 与 zstd 2.4（双许可，一支是 GPL）、pandas 5.9、lxml 4.2、jq 2.0、unzip 1.5、zip 1.1、
-    Qhull 1.3（条款是自由文本或自成一体，要逐个看）。
-  - 照旧必须附的约 404.0 MB：ffmpeg（LGPL）这一串 277.6（其中 LLVM 179.3 与 openh264 60.3 只因 openh264 是 C++、把 libc++ 带进了
-    `ffmpeg.wasm`；另有 opus、libvpx、libwebp、lame、libvorbis、dav1d、libogg、zlib）；GPL 的程序与链进它们的库（wali-musl、zlib、curl、
-    Mbed TLS、nghttp2、expat、ncurses、PCRE2 等）、vim 一串与 MPL 的 ca-certificates 合起来约 115.6；构建脚本与补丁 10.8。
-  - 对现在回归用的程序包（比 v0.4.0 多图形界面与桌面的程序、字体）：照上面的分法数 2026-11-24 试做出的源码附件（合计 1,101.7 MB），
-    只略去第一类是 431.2 MB、剩 670.5 MB；连第二类一起是 693.4 MB、剩 408.3 MB。归类还没有逐个对着许可原文核，431.2 MB 是上限：
-    实现时逐个核，拿不准的照旧附。
-  做法（还没做）：去留按每个发出去的程序定，不按组件自己的许可定；`components.tsv` 给每个组件标要不要附源码，`stage.sh` 只放标了的（连上一版 `stage/` 里沿用的也按这个标记去掉），`check.sh` 对不附的
-  只核对清单里有上游地址、版本与 sha256、`LICENSES/` 里有许可文本；构建脚本（`h5box/`）与 h5box 的补丁（`patches/`）照旧全放。归类要逐个
-  对着清单核，不凭印象；条款要单独看的：vim（Vim 许可）、Info-ZIP、FreeType（按 FTL 用）、Qhull（[NOTICE](../NOTICE) 现在写着源码附件里有
-  它没改过的 8.0.2，不放的话那一句要跟着改）。不放的那些在工作站另留一份存档，不随 release 发。
-  crate 的许可表达式里 `AND` 的每一项都要在 `check.sh` 的宽松表里，`OR` 有一项在就行；动手前先用不改的脚本把上次试做的两份附件逐字节复现出来。
+- **源码附件只略去只进宽松许可程序的组件的源码**（项目所有者 2026-11-21 定、2026-11-24 定范围；v0.4.0 及以前的附件不动）——
+  `tools/release` 做了，下一个带程序包的版本起用。
+  - 做法：`components.tsv` 的 `omit upstream <组件>`（`upstream/<组件>/` 整个目录，上一版沿用的也算）与 `omit crates <程序>`（只被这些程序链接的
+    crate，按 `LICENSES/rust-crates/crates.tsv` 的“linked into”）是唯一标“不附”的地方（`omit upstream` 带第四列许可说明文件的只有内核源码，见下面“三件”）；`stage.sh` 把它们移进 `$RELEASE_OUT/archive/`（同样的
+    路径，带 `SHA256SUMS`；留在出附件的机器上，不随 release 发），“组件”一行写“不附”并给上游地址与 sha256，源码附件 `README.md` 的“不附的
+    源码”列出它们（`OMITTED`）。构建脚本（`h5box/`）与补丁（`patches/`）照旧全放。`check.sh` 加了：不附的不在源码附件里；“组件”那一行有地址、
+    版本、`archive/` 里每个文件（签名除外）的 sha256，`LICENSES/<组件>/` 不空；crate 在 `rust/crates/crates.tsv` 有行、sha256 与存档的相同；
+    上一版源码附件（`patches/` 与 `work/skip.list` 除外）与这一版输入的每个源码文件不在源码附件就在 `archive/`（所以要 `RELEASE_PREV`）；
+    “文件”表里含不附组件的每一行，许可列与同行各组件在“组件”表的许可列都没有 GPL、MPL、OFL 一类（按名字第一个词对；“组件”表里没有的打印
+    `unchecked`）；不附的 crate 的许可表达式只用 `lib.sh` 的 `spdx` 宽松表（MIT、Apache-2.0、BSD-2-Clause、BSD-3-Clause、Unlicense、
+    Unicode-3.0，各对着 `LICENSES/rust-crates/` 里一份该许可的原文认过；`/` 按 AND，`WITH` 一律不算）。同一文件里第二类组件的条款怎么读，
+    机械核不了，靠下面的归类。
+  - 归类（2026-11-24 试做的源码附件 1,101,709,357 字节，逐项；MB 是 10^6 字节）：一个组件只有在它进的每个发出去的文件里都没有 copyleft 的
+    部件、自己的许可文件读下来是宽松的、没有分发时给源码的条款时才略去；同一文件里有第二类组件（许可要逐条读的）时，只认 NOTICE 与
+    `THIRD-PARTY.md` 写明的那一支（FreeType 按 FTL、Zstandard 按 BSD-3-Clause、Mbed TLS 在 node-native 里按 Apache-2.0），别的算拿不准、照旧附。
+    略去 129.5 MB：29 个组件 109.6 MB（Pillow 47.1、numpy 20.9、mesa-demos 14.8、contourpy 13.3、file 2.7、libjpeg-turbo 2.5、OpenJPEG 2.2、
+    libpng 1.1、tzdata、Lua、linenoise、ripgrep、fd，与 kiwisolver、cppy、PyYAML、libyaml、MarkupSafe、jiter、pydantic-core、rpds-py 和九个纯
+    Python 包），只被 ripgrep、fd、jiter、pydantic-core、rpds-py 链接的 146 个 crate 19.9 MB。许可按 `LICENSES/<组件>/` 的文本认作：MIT-CMU
+    （Pillow）、IJG 加 BSD-3-Clause 加 Zlib（libjpeg-turbo）、libpng-2.0、BSD-2-Clause（OpenJPEG、file、linenoise）、BSD-3-Clause 与它的
+    捆绑件的 BSD、MIT、Zlib、0BSD、Apache-2.0 OR BSD-3-Clause、NCSA、公有领域（numpy）、三个文件开头的 MIT（mesa-demos）、公有领域
+    （tzdata）、MIT（Lua 等）、Unlicense OR MIT（ripgrep）、MIT OR Apache-2.0（fd）。
+  - 拿不准而照旧附的（单列，合计 299.4 MB：组件 285.4、crate 14.0）：与 libxkbcommon（许可里有 DEC、HPND 的自由文本）同在一个程序里的 LVGL 111.5、raylib 53.0、
+    SDL3 15.7、Rust 标准库 7.0、Dear ImGui 2.2、foot、fcft、tllist、pixman 2.6、Wayland、wayland-protocols、Khronos 头文件、webgpu-headers 1.1、
+    wgpu-rs-triangle 与 std 的 119 个 crate 14.0；与 CPython 同在 `python3.wasm` 的 OpenSSL 53.3、SQLite 3.3、XZ Utils 2.8、bzip2 0.8；与
+    Node.js 同在 `node.jsexe` 的 Brotli 0.6；与 matplotlib、Qhull 同在的 HarfBuzz 19.5、SheenBidi 2.6、libraqm 0.3、pybind11 0.3；与 lxml 同在的
+    libxml2 3.2、libxslt 1.5；自己的许可文件不是单一的宽松许可文本的 OpenSSH 2.4（多段自由文本）、fontTools 1.2（`LICENSE.external` 列着 OFL
+    的字体）、regex 0.4（CNRI-Python）、typing-extensions（PSF-2.0）。略去的 129.5 加这 299.4 是 429.0 MB，比上限 431.2 MB 少的 2.2 MB 对不上
+    上次逐项的表（那张表不在仓库里）。
+  - 发版前一直没下结论的三件（2026-11-24 查，工作站的 15 个工具链镜像 `docker run --rm` 只读）：每个镜像的
+    `libclang_rt.builtins.a` 都是 wasi-sdk 34 的 `libclang_rt-34.0.tar.gz`（Dockerfile 自 91c071d 起钉的 sha256 `eee3e634…`）里的那份，库里的
+    版本串是 `23.1.0-wasi-sdk (… llvm-project 895aa2c…)`；wasi-sdk-34 的 `src/llvm-project` 子模块正是 895aa2c，它在 llvmorg-23.1.0
+    （ea7d852）之前 28 个提交，这 28 个提交没有动 `compiler-rt/`；附着的 23.1.4 与 23.1.0 的 `compiler-rt/lib/builtins` 有一个文件
+    （`clear_cache.c`）不同。所以源码附件加了 LLVM 23.1.0 发布包（179,140,728 字节，sha256 与 GitHub 发布页给的 `ab1f0e3e…` 相同）里的
+    `compiler-rt/` 目录：`components.tsv` 的 `part` 行，`stage.sh` 按 sha256 认过 `dl/` 里的发布包后用 `lib.sh` 的 `part` 原样抽出、打包成
+    `upstream/llvm/llvm-project-23.1.0.src-compiler-rt.tar.gz`（5,077 个成员，按名字排序、属主 0、时间取发布包里这个目录的、`gzip -n -9`；
+    4,503,411 字节，`296de024…`，工作站与本机各抽一次逐字节相同），整包放进 `archive/`，`check.sh` 从它再抽一次比对；23.1.4 的整包照旧附
+    （libc++ 用它）。各镜像 `linux/version.h` 都是 6.18.63，Dockerfile 自 ab92ce9 起钉 `linux-6.18.63.tar.xz`（`81764a54…`）；内核源码不附
+    （`omit upstream linux-uapi Linux-syscall-note`，经 `up` 行进 `archive/`，`pin 8f3a273 Dockerfile LINUX_SHA256` 核对出处，`patches/` 里两个
+    `linux-uapi-*.patch` 照旧附）：进程序的只是这些头文件定义的常量、结构体与宏，试做的程序包里 `apps/` 的文件与其中各 tar 包、wheel 的成员共
+    11,004 个，其中没有 `linux/`、`asm/`、`asm-generic/` 下的头文件（只有 numpy、lxml 自己的 33 个 `.h`；`check.sh` 每次照此核）。依据是程序包的
+    `LICENSES/linux-uapi/Linux-syscall-note`：说明里写着用来“to mark user space API (uapi) header files so they can be included into non GPL
+    compliant user space application code”，正文写着“NOTE! This copyright does *not* cover user programs that use kernel services by normal
+    system calls - this is merely considered normal use of the kernel, and does *not* fall under the heading of "derived work".”。头文件：g12 起镜像里的
+    `webgpu/webgpu.h` 与它的 `LICENSE` 和附着的逐字节相同；Khronos 的头文件不在镜像里，`build-gles.sh` 编时按钉的 sha256 取，与附着的是同一批
+    sha256；wali-musl 243ec00 打上 8f3a273 的补丁后，`include/` 与 `arch/{generic,wasm32}/bits` 的 220 个头文件与各镜像 sysroot 里的逐字节相同，只有 `linux/futex.h`（Dockerfile 写明由 UAPI 的那份盖掉）与 w5、w7-ffmpeg（及同一 ID 的 latest、rust:w7-ffmpeg）的 `bits/float.h` 不同，这几个镜像建于 ff4f2ae 加 `wali-musl-ldbl128.patch` 之前，按它们构建记录里的提交（58df833、7651796、b5159b4）的补丁打出来的 `bits/float.h` 与镜像里的相同（w5 的 `bits/alltypes.h` 也不同，是生成的，没有比）；UAPI 头文件由 `make headers` 生成，不能与源码包逐字节比，比的是版本。
+  - 试做（工作站，2026-11-25，`RELEASE_INPUTS` 是上一次的输入加上面两个上游包）：三步都过（97、89 s），两遍逐字节相同。程序包附件
+    114,575,303 字节（`f157a317…`），`apps/` 115 个文件与上一次试做的逐字节相同；源码附件 976,977,920 字节（`2953dd0a…`），335 个文件；
+    `archive/` 183 个文件 464,056,014 字节（略去的 129,530,110、内核源码 155,385,176、LLVM 23.1.0 整包 179,140,728）。新加的检查各在一份
+    改坏的副本上看它失败过（`omit upstream zlib`；存档里换掉一个 wheel；删掉存档里一个文件；`omit crates std` 与 `wgpu-rs-triangle`，
+    MPL-2.0 的 `fortanix-sgx-abi` 被拦下；`part` 打包的时间改掉一秒；许可说明换成不存在的文件；程序包里放一个 `include/linux/types.h`）。
 - 发版当天要人工做的：
   1. 发版的树跑完整套回归（`npm run regress -- full`，程序包就是 `RELEASE_APPS` 那份）之后，把它生成的 `node.jsexe`、`npm.tar.gz`（`regress:docker`
      缓存的 `programs/<键>/`）放进 `node/`；`stage.sh` 的 `NODE_COMMIT` 改成那棵树的提交、`NODE_SHA256` 改成那份 `node.jsexe` 的 sha256，
      `h5box-src/` 放那棵树的 `h5box-<提交>.tar.gz`；`tools/toolchain` 在 8f3a273 之后又改过的话，`PATCHES_COMMIT` 改成最后编进程序包的那个提交。
   2. `RELEASE_APPS` 换成发版回归所用的程序包；它与试做的那份比多了、换了 wheel 或程序时，照上一条改 `components.tsv`、三个文档与输入。
   3. 定日期：`release.sh` 的第二个参数给发版当天（UTC），它是两个附件里每个成员的时间；同样的输入与日期再出一遍，两个附件逐字节相同。
-  4. `check.sh` 打出 `CHECK-DONE`；release 的 `SHA256SUMS` 是 `pack:dist` 的那份后接这两个附件各一行。
+  4. `check.sh` 打出 `CHECK-DONE`（它要 `RELEASE_PREV`：上一版源码附件的每个文件不在这一版里就要在 `archive/`）；release 的 `SHA256SUMS`
+     是 `pack:dist` 的那份后接这两个附件各一行。`$RELEASE_OUT/archive/`（不附的源码与它的 `SHA256SUMS`）留在出附件的机器上，不上传。
   5. 发布之后：本页上面的表按新附件的 `THIRD-PARTY.md` 更新，“相对上一版的改动”一节改写成已发布的说明。

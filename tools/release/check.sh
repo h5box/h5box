@@ -13,7 +13,12 @@
 #   - every crate that the list of a Rust extension or of a cargo line names and its Cargo.lock takes from
 #     crates.io is in rust/crates/ with the checksum the Cargo.lock gives, in both crates.tsv, with its licence files;
 #   - every h5box/ archive that the three documents name is in the source attachment, and so is the tree
-#     of each commit that THIRD-PARTY.md's 构建记录 gives.
+#     of each commit that THIRD-PARTY.md's 构建记录 gives;
+#   - what components.tsv's omit lines name is in archive/ (stage.sh's, with its SHA256SUMS) and not in the source
+#     attachment, with its url, version and sha256 in the documents and its licence files in LICENSES/; a crate
+#     only with a licence of permissive identifiers (lib.sh: spdx); every source file of the previous release
+#     ($RELEASE_PREV) and of this one's inputs is in one of the two; and no file that THIRD-PARTY.md's 文件 says an
+#     omitted component goes into has a copyleft licence or component, as far as the two tables tell.
 # It prints FAIL and what for each problem it finds, and fails when there is one. Needs unzip besides tar.
 set -eu
 [ $# -eq 1 ] || { echo "usage: check.sh <version>" >&2; exit 2; }
@@ -24,6 +29,8 @@ T=$R/check
 BIN=h5box-apps-$V
 SRC=h5box-apps-$V-source
 tab=$(printf '\t')
+PREV=$(cd "${RELEASE_PREV:?the previous release's stage/}" && pwd)
+P=${RELEASE_PREV_VERSION:-0.4.0}
 cd "$R"
 sha256sum -c SHA256SUMS
 rm -rf "$T" && mkdir "$T"
@@ -42,10 +49,15 @@ B=$T/$BIN
 S=$T/$SRC
 TMPD=$T/tmp
 mkdir "$TMPD"
+: > "$TMPD/added"
 . "$here/lib.sh"
 fails=$T/fails
 : > "$fails"
 fail() { echo "FAIL $*" | tee -a "$fails"; }
+# A source of the release is in the source attachment, or in archive/ when an omit line of components.tsv names it.
+A=$R/archive
+at() { if [ -f "$S/$1" ]; then echo "$S/$1"; else echo "$A/$1"; fi; }
+cat "$S/SHA256SUMS" "$A/SHA256SUMS" > "$TMPD/sums"
 
 # --- apps/ and its SHA256SUMS -------------------------------------------------------------------------
 (cd "$B/apps" && find . -type f | sed 's|^\./||' | LC_ALL=C sort | xargs -d '\n' sha256sum) | cmp -s - "$R/work/apps.sha256" &&
@@ -71,7 +83,7 @@ rows pin | while IFS="$tab" read -r c s vars; do
   t=$(tc "$S/h5box" "$c")
   for x in $vars; do
     h=$(pin "$t/$s" "$x")
-    if [ -n "$h" ] && grep -q "^$h  upstream/" "$S/SHA256SUMS"; then echo "ok $c $s $x: $(grep "^$h  upstream/" "$S/SHA256SUMS" | cut -c67-)"
+    if [ -n "$h" ] && grep -q "^$h  upstream/" "$TMPD/sums"; then echo "ok $c $s $x: $(grep "^$h  upstream/" "$TMPD/sums" | cut -c67-)"
     else fail "$c's $s pins $x=$h, which is no file under upstream/"; fi
   done
 done
@@ -79,8 +91,8 @@ done
 # --- the wheels: sources, licence files, patches, the pure-Python ones ---------------------------------
 sources "$S/h5box" > "$TMPD/sources.tsv"
 awk -F '\t' '$7 != "-" && !seen[$5]++' "$TMPD/sources.tsv" | while IFS="$tab" read -r r c v k u h comp n l f; do
-  a=$S/upstream/$comp/${u##*/}
-  grep -qxF "$h  upstream/$comp/${u##*/}" "$S/SHA256SUMS" || { fail "$r ($c) pins ${u##*/} $h: not upstream/$comp/ with that sha256"; continue; }
+  a=$(at "upstream/$comp/${u##*/}")
+  grep -qxF "$h  upstream/$comp/${u##*/}" "$TMPD/sums" || { fail "$r ($c) pins ${u##*/} $h: not upstream/$comp/ with that sha256"; continue; }
   licfiles "$a" "$f" > "$TMPD/lic"
   [ -s "$TMPD/lic" ] || fail "LICENSES/$comp/: components.tsv lists no licence file"
   while read -r m; do
@@ -97,7 +109,7 @@ rows wheel | while IFS="$tab" read -r r c x; do
   [ "$(echo "$first" | cut -f4)" = pure ] || continue
   u=$(echo "$first" | cut -f5)
   w=$B/apps/wheels/${u##*/}
-  pub=$S/upstream/$(echo "$first" | cut -f7)/${u##*/}
+  pub=$(at "upstream/$(echo "$first" | cut -f7)/${u##*/}")
   [ -f "$w" ] || { fail "apps/wheels/ has no ${w##*/}"; continue; }
   cmp -s "$w" "$pub" && continue
   # The published wheel with build.sh's .pyc: the same files but RECORD, and only __pycache__/*.pyc besides.
@@ -111,8 +123,8 @@ done
 
 # --- the programs' sources that components.tsv's up lines name, and their licence files --------------------
 rows up | while IFS="$tab" read -r comp file f; do
-  a=$S/upstream/$comp/$file
-  grep -q "^[0-9a-f]\{64\}  upstream/$comp/$file\$" "$S/SHA256SUMS" || { fail "upstream/$comp/$file is not there"; continue; }
+  a=$(at "upstream/$comp/$file")
+  grep -q "^[0-9a-f]\{64\}  upstream/$comp/$file\$" "$TMPD/sums" || { fail "upstream/$comp/$file is not there"; continue; }
   [ "$f" = - ] && continue
   licfiles "$a" "$f" | while read -r m; do
     licence "$a" "$m" | cmp -s - "$B/LICENSES/$comp/$(licpath "$m" "$file")" || fail "LICENSES/$comp/$(licpath "$m" "$file") is not $m of $file"
@@ -122,6 +134,7 @@ echo "programs' sources: $(rows up | wc -l) up lines"
 
 # --- the crates of the Rust code -----------------------------------------------------------------------------
 rustlocks "$S/h5box" "$TMPD/sources.tsv" "$S/upstream" | while IFS="$tab" read -r r lockfile; do
+  [ -e "$lockfile" ] || lockfile=$A/${lockfile#"$S/"}
   [ -f "$S/rust/$r.crates.txt" ] || { fail "rust/$r.crates.txt is not there"; continue; }
   lock "$lockfile" > "$TMPD/lock"
   n=0
@@ -131,7 +144,8 @@ rustlocks "$S/h5box" "$TMPD/sources.tsv" "$S/upstream" | while IFS="$tab" read -
     [ -n "$sum" ] || { fail "rust/$r.crates.txt: $c $v is not in ${lockfile##*/}'s Cargo.lock"; continue; }
     [ "$sum" != - ] || continue
     n=$((n + 1))
-    [ "$(sha256sum < "$S/rust/crates/$c-$v.crate" 2>/dev/null | cut -c1-64)" = "$sum" ] || fail "rust/crates/$c-$v.crate is not there or not $sum"
+    echo "rust/crates/$c-$v.crate" >> "$TMPD/added"
+    [ "$(sha256sum < "$(at "rust/crates/$c-$v.crate")" 2>/dev/null | cut -c1-64)" = "$sum" ] || fail "rust/crates/$c-$v.crate is not there or not $sum"
     [ -n "$(ls -A "$B/LICENSES/rust-crates/$c-$v" 2>/dev/null)" ] || fail "LICENSES/rust-crates/$c-$v/ is not there or empty"
     grep -q "^$c$tab$v$tab$sum$tab" "$S/rust/crates/crates.tsv" || fail "rust/crates/crates.tsv has no row of $c $v"
     awk -F '\t' -v c="$c" -v v="$v" -v r="$r" '$1 == c && $2 == v && index("," $4 ",", "," r ",")' "$B/LICENSES/rust-crates/crates.tsv" | grep -q . ||
@@ -145,6 +159,92 @@ rows crate-licence | while IFS="$tab" read -r c v x u h; do
     fail "LICENSES/rust-crates/$c-$v/$x is not there or not $h ($u)"
   awk -F '\t' -v c="$c" -v v="$v" -v x="$x" '$1 == c && $2 == v && index(" " $5 " ", " " x " ")' "$B/LICENSES/rust-crates/crates.tsv" | grep -q . ||
     fail "LICENSES/rust-crates/crates.tsv does not list $x for $c $v"
+done
+
+# --- what components.tsv's omit lines leave out of the source attachment (archive/ has it) ---------------------
+(cd "$A" && sha256sum -c --quiet SHA256SUMS) || fail "archive/SHA256SUMS: a sha256 that is not its file's"
+omitted "$B/LICENSES/rust-crates/crates.tsv" "$A" > "$TMPD/omitted" || fail "archive/ lacks a directory that an omit line names"
+rows part | awk -F '\t' '{ print "upstream/" $1 "/" $2 }' >> "$TMPD/omitted"
+[ "$(cut -c67- "$A/SHA256SUMS" | LC_ALL=C sort)" = "$(LC_ALL=C sort "$TMPD/omitted")" ] ||
+  fail "archive/SHA256SUMS does not list exactly what the omit lines name"
+# An omitted component: not in the source attachment; its row of 组件 gives its url, version and the sha256 of each
+# of its files (signatures aside); LICENSES/<component>/ is there.
+rows omit | awk -F '\t' '$1 == "upstream" { print $2 }' | while read -r c; do
+  [ ! -e "$S/upstream/$c" ] || fail "upstream/$c/ is omitted, but the source attachment has it"
+  section 组件 | awk -F '|' -v l="\`LICENSES/$c/\`" 'index($(NF - 1), l)' > "$TMPD/row"
+  [ "$(wc -l < "$TMPD/row")" -ge 1 ] || { fail "upstream/$c/ is omitted, and 组件 has no row with LICENSES/$c/"; continue; }
+  grep -q '<https\{0,1\}://' "$TMPD/row" || fail "组件 $c: no url"
+  awk -F '|' '{ v = $3; gsub(/ /, "", v); if (v == "" || v == "—") exit 1 }' "$TMPD/row" || fail "组件 $c: no version"
+  ! grep -q "\`upstream/$c/" "$TMPD/row" || fail "组件 $c: names upstream/$c/, which is omitted"
+  grep "  upstream/$c/" "$A/SHA256SUMS" | grep -v -e '\.asc$' -e '\.sig$' | while read -r h f; do
+    grep -q "$h" "$TMPD/row" || fail "组件 $c: does not give the sha256 of $f ($h)"
+  done
+  [ -n "$(ls -A "$B/LICENSES/$c" 2>/dev/null)" ] || fail "LICENSES/$c/ is not there or empty"
+done
+# An omitted crate: not in the source attachment; rust/crates/crates.tsv gives its sha256 (archive/'s), LICENSES/ its
+# licence files; its licence expression is of permissive identifiers only (lib.sh: spdx).
+sed -n 's|^rust/crates/\(.*\)\.crate$|\1|p' "$TMPD/omitted" | while read -r nv; do
+  [ ! -e "$S/rust/crates/$nv.crate" ] || fail "rust/crates/$nv.crate is omitted, but the source attachment has it"
+  h=$(sha256sum < "$A/rust/crates/$nv.crate" 2>/dev/null | cut -c1-64)
+  awk -F '\t' -v k="$nv" -v h="$h" '$1 "-" $2 == k && $3 == h' "$S/rust/crates/crates.tsv" | grep -q . ||
+    fail "rust/crates/crates.tsv has no row of $nv with $h"
+  [ -n "$(ls -A "$B/LICENSES/rust-crates/$nv" 2>/dev/null)" ] || fail "LICENSES/rust-crates/$nv/ is not there or empty"
+  l=$(awk -F '\t' -v k="$nv" '$1 "-" $2 == k { print $3 }' "$B/LICENSES/rust-crates/crates.tsv")
+  [ "$(spdx "$l")" = 1 ] || fail "rust/crates/$nv.crate is omitted, but its licence is $l"
+done
+# Nothing goes missing: each file of the previous release's source attachment (but patches/ and what stage.sh makes
+# anew or drops by name, work/skip.list) and each source this release adds (up lines, the wheels' sources, the crates)
+# is in the source attachment or in archive/.
+{
+  (cd "$PREV/h5box-apps-$P-source" && find . \( -type f -o -type l \) ! -path './patches/*') | grep -v -x -F -f "$R/work/skip.list" | sed 's|^\./||'
+  { rows up; rows part; } | awk -F '\t' '{ print "upstream/" $1 "/" $2 }'
+  awk -F '\t' '$7 != "-" { n = split($5, u, "/"); print "upstream/" $7 "/" u[n] }' "$TMPD/sources.tsv"
+  cat "$TMPD/added"
+} | LC_ALL=C sort -u > "$TMPD/expected"
+cut -c67- "$TMPD/sums" | LC_ALL=C sort -u | LC_ALL=C comm -23 "$TMPD/expected" - > "$TMPD/lost"
+while read -r f; do fail "$f is neither in the source attachment nor in archive/"; done < "$TMPD/lost"
+echo "source: $(wc -l < "$TMPD/expected") files of $P's and of this release's inputs, $(wc -l < "$TMPD/omitted") of them in archive/"
+# An omitted component goes into no file whose row of 文件 gives a copyleft licence or names a component whose row of
+# 组件 does: as far as the two tables tell (a component is the first word of its name; "按 <licence> 用" is the one
+# used). A component of such a row that 组件 has no row of is printed, unchecked; so are the crates (by licence above).
+copyleft='GPL|MPL|OFL|EPL-|CDDL|EUPL'
+section 组件 | awk -F '|' '{ n = $2; sub(/^ +/, "", n); sub(/[ （].*/, "", n); l = $4; if (match(l, /按 [^ ）]+ 用/)) l = substr(l, RSTART, RLENGTH); print n "\t" l }' > "$TMPD/lic"
+section 文件 | awk -F '|' '{ print $4 "\t" $5 }' > "$TMPD/files"
+rows omit | awk -F '\t' '$1 == "upstream" && NF == 2 { print $2 }' | while read -r c; do
+  n=$(section 组件 | awk -F '|' -v l="\`LICENSES/$c/\`" 'index($(NF - 1), l) { n = $2; sub(/^ +/, "", n); sub(/[ （].*/, "", n); print n; exit }')
+  awk -F '\t' -v n="$n" -v re="$copyleft" 'NR == FNR { lic[$1] = lic[$1] " " $2; next }
+    { k = split($1, t, /, /); hit = 0
+      for (i = 1; i <= k; i++) { x = t[i]; sub(/^ +/, "", x); sub(/[ （].*/, "", x); w[i] = x; if (x == n) hit = 1 }
+      if (!hit) next; found = 1
+      l = $2; if (match(l, /按 [^ ）]+ 用/)) l = substr(l, RSTART, RLENGTH)
+      if (l ~ re) printf "FAIL %s goes into a file whose licence is%s\n", n, l
+      for (i = 1; i <= k; i++) if (!(w[i] in lic)) printf "unchecked: %s, with %s\n", w[i], n
+        else if (lic[w[i]] ~ re) printf "FAIL %s goes into a file with %s:%s\n", n, w[i], lic[w[i]] }
+    END { if (!found) printf "FAIL %s (upstream/%s/) is in no row of 文件\n", n, c }' c="$c" "$TMPD/lic" "$TMPD/files"
+done | sort -u | tee "$TMPD/copyleft" | grep -v '^FAIL' || true
+grep '^FAIL' "$TMPD/copyleft" | while read -r x m; do fail "$m"; done
+# An omit line with a licence note: the note is in LICENSES/<component>/, and no file of apps/ (nor a member of its
+# tarballs and wheels) is a header of the kernel's UAPI directories (linux/, asm/, asm-generic/): only what they
+# define is compiled into the programs.
+rows omit | awk -F '\t' '$1 == "upstream" && NF == 3 { print $2 "\t" $3 }' | while IFS="$tab" read -r c note; do
+  [ -s "$B/LICENSES/$c/$note" ] || fail "LICENSES/$c/$note is not there or empty"
+  (cd "$B/apps" && { find . -type f | sed 's|^\./||'
+    find . -name '*.tar.gz' -o -name '*.tgz' | while read -r a; do tar -tzf "$a"; done
+    find . -name '*.whl' | while read -r a; do unzip -Z1 "$a"; done; }) > "$TMPD/members"
+  grep -E '(^|/)(linux|asm|asm-generic)/[^/]*\.h$' "$TMPD/members" > "$TMPD/uapi" || true
+  [ ! -s "$TMPD/uapi" ] || fail "upstream/$c/ is omitted on $note, but the package holds $(head -n 1 "$TMPD/uapi")"
+  echo "$c: omitted on LICENSES/$c/$note; $(wc -l < "$TMPD/members") files and members of apps/, no UAPI header among them"
+done
+# A part line's directory, packed again from the package in archive/, is the source attachment's; its licence files
+# are LICENSES/<component>/'s; 组件 gives the package's url and sha256.
+rows part | while IFS="$tab" read -r comp file h dir u f; do
+  [ "$(sha256sum < "$A/upstream/$comp/$file" 2>/dev/null | cut -c1-64)" = "$h" ] || { fail "archive/upstream/$comp/$file is not there or not $h"; continue; }
+  p=upstream/$comp/$(partname "$file" "$dir")
+  [ -f "$S/$p" ] || { fail "$p is not there"; continue; }
+  part "$A/upstream/$comp/$file" "$dir" "$TMPD/part.tar.gz"
+  if cmp -s "$TMPD/part.tar.gz" "$S/$p"; then echo "ok $p: $dir of $file, packed again"; else fail "$p is not $dir of $file packed again"; fi
+  for m in $f; do licence "$S/$p" "$m" | cmp -s - "$B/LICENSES/$comp/$m" || fail "LICENSES/$comp/$m is not $m of $p"; done
+  section 组件 | grep -F "<$u>" | grep -q "$h" || fail "组件 gives no row with $u and $h"
 done
 
 # Each source that a row of THIRD-PARTY.md's 组件 gives with its sha256 is in the source attachment with it.

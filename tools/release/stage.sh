@@ -128,6 +128,17 @@ rows up | while IFS="$tab" read -r comp file f; do
     licence "$SRC/upstream/$comp/$file" "$m" > "$to"
   done
 done
+# One directory of an upstream package (components.tsv's part lines); the package goes to archive/ below.
+rows part | while IFS="$tab" read -r comp file h dir u f; do
+  [ "$(sha256sum < "$IN/dl/$file" | cut -c1-64)" = "$h" ] || { echo "dl/$file is not $h ($u)" >&2; exit 1; }
+  mkdir -p "$SRC/upstream/$comp"
+  part "$IN/dl/$file" "$dir" "$SRC/upstream/$comp/$(partname "$file" "$dir")"
+  echo "upstream/$comp/$(partname "$file" "$dir"): $dir of $file" >&2
+  for m in $f; do
+    to=$BIN/LICENSES/$comp/$m
+    [ -e "$to" ] || { mkdir -p "$(dirname "$to")" && licence "$IN/dl/$file" "$m" > "$to"; }
+  done
+done
 # The toolchains of the commits that built what is new, and the tree of node.jsexe.
 for c in $(commits) "$PATCHES_COMMIT"; do
   [ -e "$SRC/h5box/toolchain-$c.tar.gz" ] || ln "$H/toolchain-$c.tar.gz" "$SRC/h5box/"
@@ -190,6 +201,27 @@ merge() { # <the column of what links it>
 } > "$BIN/LICENSES/rust-crates/crates.tsv"
 { cat "$OLD_SRC/rust/crates/crates.tsv"; awk -F '\t' 'BEGIN { OFS = FS } { print $1, $2, $6, $4 }' crates-new.tsv; } | merge 4 > "$SRC/rust/crates/crates.tsv"
 
+# --- what components.tsv's omit lines name: out of the source attachment, into archive/ (not released) ----------
+# omitted.list: each file's path under the source attachment; archive/ has them at the same paths, and its SHA256SUMS.
+rm -rf "$R/archive" && mkdir "$R/archive"
+omitted "$BIN/LICENSES/rust-crates/crates.tsv" "$SRC" > omitted.list
+LC_ALL=C sort -o omitted.list omitted.list
+while read -r p; do
+  [ -f "$SRC/$p" ] || { echo "components.tsv omits $p, which the source attachment does not have" >&2; exit 1; }
+  mkdir -p "$R/archive/${p%/*}" && mv "$SRC/$p" "$R/archive/$p"
+done < omitted.list
+find "$SRC/upstream" -type d -empty -delete
+rows part | while IFS="$tab" read -r comp file x; do
+  mkdir -p "$R/archive/upstream/$comp" && ln "$IN/dl/$file" "$R/archive/upstream/$comp/$file" && echo "upstream/$comp/$file"
+done >> omitted.list
+LC_ALL=C sort -o omitted.list omitted.list
+(cd "$R/archive" && xargs -d '\n' sha256sum < "$W/omitted.list") > "$R/archive/SHA256SUMS"
+# OMITTED (the source attachment's README.md): what that is.
+{
+  printf -- '- `upstream/` 下的 %s 个组件：%s\n' "$(rows omit | awk -F '\t' '$1 == "upstream" && NF == 2' | wc -l)" "$(rows omit | awk -F '\t' '$1 == "upstream" && NF == 2 { printf "%s%s", s, $2; s = "、" }')"
+  printf -- '- `rust/crates/` 里只由 %s 链接的 %s 个 crate\n' "$(rows omit | awk -F '\t' '$1 == "crates" { printf "%s%s", s, $2; s = "、" }')" "$(grep -c '^rust/crates/' omitted.list)"
+} > OMITTED.md
+
 # --- documents: the wheels' rows ----------------------------------------------------------------------
 # WHEEL_FILES (THIRD-PARTY.md, 文件), WHEEL_COMPONENTS (组件), WHEEL_SOURCES and WHEEL_TOOLS (the source
 # attachment's README.md), from wheels.tsv, sources.tsv and new.tsv.
@@ -221,10 +253,11 @@ while IFS="$tab" read -r comp file h u n l r; do
       if [ "$rr" = "$comp" ]; then echo "\`$x\`"; else echo "\`$x\`（$rr 的配方打）"; fi
     done
   done | awk '!seen[$0]++ { printf "%s%s", sep, $0; sep = "<br>" }')
-  printf '| %s | %s | %s | <%s> | `upstream/%s/%s`<br>`%s` | %s | `LICENSES/%s/` |\n' "$n" "$(verof "$file")" "$l" "$u" "$comp" "$file" "$h" "${p:-—}" "$comp"
+  if grep -qx "upstream/$comp/$file" omitted.list; then where="不附：<$u><br>\`$h\`"; else where="\`upstream/$comp/$file\`<br>\`$h\`"; fi
+  printf '| %s | %s | %s | <%s> | %s | %s | `LICENSES/%s/` |\n' "$n" "$(verof "$file")" "$l" "$u" "$where" "${p:-—}" "$comp"
 done < new.tsv > WHEEL_COMPONENTS.md
 rust=$({ awk -F '\t' '$4 == "rust" { print $1 }' wheels.tsv; rows cargo | cut -f1; } | awk '{ printf "%s%s", sep, $1; sep = "、" }')
-[ -z "$rust" ] || printf '| %s 链接的 crate | 见 rust/crates/crates.tsv | 宽松许可（各 crate 一行，见 LICENSES/rust-crates/crates.tsv） | <https://crates.io/> | rust/crates/*.crate（各自链接的见 `rust/<名字>.crates.txt`） | — | `LICENSES/rust-crates/` |\n' "$rust" >> WHEEL_COMPONENTS.md
+[ -z "$rust" ] || printf '| %s 链接的 crate | 见 rust/crates/crates.tsv | 宽松许可（各 crate 一行，见 LICENSES/rust-crates/crates.tsv） | <https://crates.io/> | rust/crates/*.crate（各自链接的见 `rust/<名字>.crates.txt`）；只进宽松许可程序的不附：<https://static.crates.io/crates/>，名字、版本与 sha256 见 `rust/crates/crates.tsv` | — | `LICENSES/rust-crates/` |\n' "$rust" >> WHEEL_COMPONENTS.md
 for d in THIRD-PARTY README-bin README-src; do
   sed -e "s/@VERSION@/$V/g" -e "s/@NFILES@/$nfiles/g" -e "s/@NWHEELS@/$nwheels/g" -e "s/@NODE_COMMIT@/$NODE_COMMIT/g" "$here/$d.md.in" |
     awk '/^@[A-Z_]+@$/ { f = substr($0, 2, length($0) - 2) ".md"; while ((getline l < f) > 0) print l; close(f); next } { print }' > "$d.md"

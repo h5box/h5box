@@ -5,8 +5,9 @@
 # xz, sha256sum, unzip and the files named by these variables (absolute paths, or relative to where it is started):
 #
 #   RELEASE_OUT     where the release is made (made if it is not there): stage/ (the attachments laid out), the
-#                   two attachments and their SHA256SUMS, and work/ (the documents filled in, apps.sha256,
-#                   source.sha256, what stage.sh read and wrote)
+#                   two attachments and their SHA256SUMS, archive/ (the sources that components.tsv's omit lines
+#                   leave out of the source attachment, with their SHA256SUMS: kept here, not released) and work/
+#                   (the documents filled in, apps.sha256, source.sha256, what stage.sh read and wrote)
 #   RELEASE_PREV    the stage/ of the release this one builds on (the one after 0.4.0 on 0.4.0's), with its
 #                   h5box-apps-<previous>/ and h5box-apps-<previous>-source/; RELEASE_PREV_VERSION (default 0.4.0)
 #                   names it. Read only: what is unchanged is a hard link to its file, so it must be on the same

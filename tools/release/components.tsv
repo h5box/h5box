@@ -27,6 +27,19 @@
 # cargo <name> <commit> <Cargo.lock>
 #   A Rust program's crates, as a Rust extension's: the build's list is wheels/<name>.crates.txt of the inputs
 #   (build-wgpu-rs.sh's crates.txt), their checksums tools/toolchain/<Cargo.lock> of that commit.
+# omit upstream <component> [<licence note>] | omit crates <program>
+#   Source that the source attachment does not carry (docs/third-party-programs.md says which and why): the files of
+#   upstream/<component>/ (the previous release's too), or the crates.io crates whose every program in
+#   LICENSES/rust-crates/crates.tsv's "linked into" (ripgrep is rg.wasm's) is an omit crates line's. stage.sh moves
+#   them to archive/ of $RELEASE_OUT, with its SHA256SUMS (kept where the release is made, not released); check.sh
+#   checks them against THIRD-PARTY.md, LICENSES/, crates.tsv and the list of permissive SPDX identifiers it has.
+#   A line with a licence note (a file of LICENSES/<component>/) leaves out the source of headers whose definitions
+#   alone go into the programs: check.sh checks that note and that the package holds none of the headers.
+# part <component> <file> <sha256> <directory> <url> <licence files>
+#   One directory of an upstream package that the source attachment carries alone: stage.sh checks dl/<file> (as
+#   published at <url>) against the sha256, packs <its top directory>/<directory>/ as upstream/<component>/<file without
+#   .tar.*>-<directory>.tar.gz (lib.sh: part) and keeps the package in archive/; check.sh packs it again and compares.
+#   The licence files are paths under the package's top directory.
 # crate-licence <crate> <version> <file> <url> <sha256>
 #   A licence file of a crate whose .crate has none (only a crate named here may lack them; stage.sh fails on any
 #   other): <file> of its repository at the commit its .cargo_vcs_info.json names, dl/<crate>-<version>/<file> of
@@ -164,3 +177,41 @@ cargo	wgpu-rs-triangle	f28f030	rust/wgpu-rs-triangle/Cargo.lock
 
 crate-licence	profiling	1.0.18	LICENSE-APACHE	https://raw.githubusercontent.com/aclysma/profiling/8271551172eb6fa4cba47369aedd93790c623df9/LICENSE-APACHE	10d30a673cd5e9349bdc02aeb48f14b3386d27d0da32df8f0a555d4aa16aa551
 crate-licence	profiling	1.0.18	LICENSE-MIT	https://raw.githubusercontent.com/aclysma/profiling/8271551172eb6fa4cba47369aedd93790c623df9/LICENSE-MIT	c8167fdeeed46d3f244d3f85c5bf998ce889343691c32be2c61a8bc4b5c08333
+pin	8f3a273	Dockerfile	LINUX_SHA256
+up	linux-uapi	linux-6.18.63.tar.xz	COPYING
+part	llvm	llvm-project-23.1.0.src.tar.xz	ab1f0e3ec52448c33e8782eaf0422504b87c7b016b22514653ee0d8fcee479ff	compiler-rt	https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.0/llvm-project-23.1.0.src.tar.xz	compiler-rt/LICENSE.TXT
+omit	upstream	pillow
+omit	upstream	numpy
+omit	upstream	mesa-demos
+omit	upstream	contourpy
+omit	upstream	file
+omit	upstream	libjpeg-turbo
+omit	upstream	openjpeg
+omit	upstream	libpng
+omit	upstream	tzdata
+omit	upstream	jiter
+omit	upstream	libyaml
+omit	upstream	pydantic-core
+omit	upstream	pydantic
+omit	upstream	lua
+omit	upstream	python-dateutil
+omit	upstream	ripgrep
+omit	upstream	markupsafe
+omit	upstream	fd
+omit	upstream	pyyaml
+omit	upstream	packaging
+omit	upstream	pyparsing
+omit	upstream	kiwisolver
+omit	upstream	linenoise
+omit	upstream	rpds-py
+omit	upstream	typing-inspection
+omit	upstream	annotated-types
+omit	upstream	six
+omit	upstream	cppy
+omit	upstream	cycler
+omit	upstream	linux-uapi	Linux-syscall-note
+omit	crates	ripgrep
+omit	crates	fd
+omit	crates	jiter
+omit	crates	pydantic-core
+omit	crates	rpds-py

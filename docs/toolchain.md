@@ -12,7 +12,7 @@ Rust 程序的工具链建在这个镜像之上，见 [toolchain-rust.md](toolch
 | 目标三元组 | `wasm32-unknown-linux-muslwali` | LLVM 上游（≥ 21）；`long` 64 位、指针 32 位，结构体布局同 x86-64 |
 | clang / wasm-ld | LLVM 23.1.4 | 官方发布包 `LLVM-23.1.4-Linux-X64.tar.xz`（校验 sha256），只解出编 C 要用的部分 |
 | libc | wali-musl `243ec00` + `tools/toolchain/patches/wali-musl-*.patch` | 与 WALI 仓库 `wali.toml`、`Makefile` 的做法相同；w12 起以默认可见性编、打开 long double 的格式化 |
-| compiler-rt builtins | wasi-sdk 34 的 wasm32 builtins + `wali_rt.o` | 同 WALI 的 `toolchains/rt_builtins/update.sh`；w12 起去掉调试信息 |
+| compiler-rt builtins | wasi-sdk 34 的 wasm32 builtins + `wali_rt.o`（库里的版本串 `23.1.0-wasi-sdk`，llvm-project 895aa2c 编的；它的 `compiler-rt/` 与 llvmorg-23.1.0 的相同） | 同 WALI 的 `toolchains/rt_builtins/update.sh`；w12 起去掉调试信息 |
 | Linux UAPI 头文件 | Linux 6.18.63（longterm）x86 + `patches/linux-uapi-*.patch` | kernel.org 发布包（校验 sha256），`make headers`，同 Alpine 的 linux-headers |
 | libc++、libc++abi | LLVM 23.1.4 的 `runtimes`（不带异常）；w12 起另有一份位置无关的（`lib/pic`，给共享库）；d6x 起另有带 WebAssembly 异常的两份（`lib/eh`、`lib/pic/eh`，连同 libunwind） | 同版本的源码包 `llvm-project-23.1.4.src.tar.xz`（校验 sha256），只解出要用的目录 |
 

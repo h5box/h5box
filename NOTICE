@@ -67,6 +67,14 @@ are only ever separate programs in a root filesystem image.
 Each GitHub release of h5box may come with a package of such programs,
 prebuilt: h5box-apps-<version>.tar.gz (the files of demo/apps/), with their
 corresponding source in h5box-apps-<version>-source.tar in the same release.
+Releases after 0.4.0 leave out of that attachment the sources of components
+that are under permissive licences and go only into files with no
+copyleft-licensed part, and the Linux kernel source the UAPI headers used
+at build time are made from (only what those headers define goes into the
+programs, and the package holds none of the headers; see
+LICENSES/linux-uapi/Linux-syscall-note in it); the package's THIRD-PARTY.md
+gives the upstream address and sha256 of each of them, and its LICENSES/
+their licence files.
 Neither is part of this repository or of the browser bundles. Each program
 keeps its own licence: the package's THIRD-PARTY.md lists, for every file,
 the components it is made of, their licences, their source packages and the
@@ -75,7 +83,7 @@ holds each component's licence files as its source tree has them
 (docs/third-party-programs.md sums the list up). From 0.4.0 the package
 also holds the wheels of demo/apps/wheels/, and its THIRD-PARTY.md lists each
 of them in the same way, with the sources of what is built into them in the
-source attachment. Its lua.wasm and vim.wasm
+source attachment, but those left out as above. Its lua.wasm and vim.wasm
 are the WALI project's prebuilt Lua 5.4.6 (MIT licence) and Vim 9.0 (the Vim
 licence), built from unmodified sources, which h5box only runs through
 tools/prepare-wasm.mjs.

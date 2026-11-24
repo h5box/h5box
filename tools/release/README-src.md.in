@@ -1,23 +1,26 @@
 # h5box @VERSION@ 程序包的对应源码
 
-同一个 release 的 `h5box-apps-@VERSION@.tar.gz` 里那些程序的对应源码。哪个程序由哪些组件构成、每个源码包的 sha256 与构建记录，见该附件的 `THIRD-PARTY.md`；本附件的 `SHA256SUMS` 列出这里每个文件的 sha256。上游源码包都是原样（没有重新压缩），文件名与 sha256 同构建脚本里钉的一致。
+同一个 release 的 `h5box-apps-@VERSION@.tar.gz` 里那些程序的对应源码。哪个程序由哪些组件构成、每个源码包的 sha256 与构建记录，见该附件的 `THIRD-PARTY.md`；本附件的 `SHA256SUMS` 列出这里每个文件的 sha256。上游源码包都是原样（没有重新压缩），文件名与 sha256 同构建脚本里钉的一致。自 @VERSION@ 起，只进宽松许可程序的组件的源码不附，见下面的“不附的源码”。
 
 ## 目录
 
 ```text
 h5box-apps-@VERSION@-source/
-├── upstream/<组件>/   上游源码包（GNU 的另附签名）、Python 包的 sdist（纯 Python 的：PyPI 上发布的 wheel）；lua、vim、ncurses 镜像、wali-musl、
+├── upstream/<组件>/   上游源码包（GNU 的另附签名）、Python 包的 sdist（纯 Python 的：PyPI 上发布的 wheel）；vim、ncurses 镜像、wali-musl、
 │                      LVGL、raylib、Dear ImGui、libxkbcommon 是 GitHub 对该标签或提交的归档，WALI-<提交>-build-files.tar.gz 是 WALI 那个
-│                      提交的构建文件（Makefile、toolchains/）；khronos/、webgpu-headers/ 是按提交取的单个文件
+│                      提交的构建文件（Makefile、toolchains/）；khronos/、webgpu-headers/ 是按提交取的单个文件；
+│                      llvm/ 的 `llvm-project-23.1.0.src-compiler-rt.tar.gz` 是 builtins 的源码（见“工具链”）
 ├── patches/           h5box 对第三方源码的补丁（8f3a273 的 tools/toolchain/patches、rust/patches 与 wheels/*.patch）
 ├── h5box/             toolchain-<提交>.tar.gz：各次构建时的 tools/toolchain/；h5box-<提交>.tar.gz：整个仓库
 │                      （aca413e：0.1.0 时的 prepare-wasm；6aa95a0：0.4.0 起重编、新加的程序所用的 prepare-wasm；
 │                      @NODE_COMMIT@：node.jsexe 的源码与 package-lock.json）
-└── rust/              crates/：ripgrep、fd、Rust 标准库、Rust 写的 Python 扩展与 wgpu-rs-triangle 链接的 crate 原包（crates.tsv：
-                       名字、版本、Cargo.lock 的 checksum、谁用到）；rg.crates.txt、fd.crates.txt、<名字>.crates.txt：链接清单
+└── rust/              crates/：ripgrep、fd、Rust 标准库、Rust 写的 Python 扩展与 wgpu-rs-triangle 链接的 crate 原包（只进宽松许可
+                       程序的不附；crates.tsv 列出全部：名字、版本、Cargo.lock 的 checksum、谁用到）；rg.crates.txt、fd.crates.txt、<名字>.crates.txt：链接清单
 ```
 
 ## 哪个源码对应哪个程序
+
+下表的目录里，“不附的源码”一节列出的那些不在本附件里。
 
 | 程序 | 源码（upstream/ 下） | 构建时的 tools/toolchain |
 | --- | --- | --- |
@@ -78,6 +81,16 @@ h5box-apps-@VERSION@-source/
 
 wali-musl 243ec00 与本项目的补丁链进本项目工具链编的每个 C 程序；`lua.wasm` 用 WALI c8a7c99 的工具链（wali-musl 243ec00），`vim.wasm` 用 WALI a77af44 的（wali-musl e22819ef）。`node.jsexe` 的源码是 `h5box/h5box-@NODE_COMMIT@.tar.gz`（`src/nodejs/`、`tools/nodejs/build.mjs`）加 Node.js 26.13.1 的源码包，它从 npm 装的依赖按 `package-lock.json`；`npm.tar.gz` 是该源码包的 `deps/npm`。
 
+## 不附的源码
+
+一个组件的源码不附，当且仅当它链进或装进的每一个发出去的文件里都没有 copyleft 许可的部件，并且它自己的许可是宽松的、没有分发时要给源码的条款；去留按 `THIRD-PARTY.md` 的“文件”“组件”两张表与 `LICENSES/` 里的许可原文逐个定，许可要逐条读的组件和与它们同在一个文件里的组件照旧附。crate 另按 `LICENSES/rust-crates/crates.tsv` 的许可表达式：每一项都是 MIT、Apache-2.0、BSD-2-Clause、BSD-3-Clause、Unlicense、Unicode-3.0 之一（OR 有一支是即可）。构建脚本（`h5box/`）与补丁（`patches/`）全附。不附的是：
+
+@OMITTED@
+
+它们在 `THIRD-PARTY.md` 的“组件”里那一行写“不附”，给上游地址、版本与 sha256；crate 的名字、版本与 sha256 在 `rust/crates/crates.tsv`，按 `https://static.crates.io/crates/<名字>/<名字>-<版本>.crate` 取；许可文件仍在程序包附件的 `LICENSES/`。重编时按地址取来、核对 sha256，与别的源码包一起放进 `src/`。
+
+Linux 内核源码 `linux-6.18.63.tar.xz`（编译时所用 UAPI 头文件的来源；`patches/linux-uapi-*.patch` 照旧附）也不附：进程序的只是这些头文件定义的常量、结构体与宏，程序包里没有头文件本身。依据是程序包的 `LICENSES/linux-uapi/Linux-syscall-note`：它的说明写着用来“to mark user space API (uapi) header files so they can be included into non GPL compliant user space application code”，正文写着“NOTE! This copyright does *not* cover user programs that use kernel services by normal system calls - this is merely considered normal use of the kernel, and does *not* fall under the heading of "derived work".”地址与 sha256 见 `THIRD-PARTY.md` 的“组件”。
+
 ## 重编
 
 工具链在 Docker 镜像里，宿主只要 Docker 与 Node.js ≥ 22.18。在 h5box 仓库里（或解开 `h5box/h5box-@NODE_COMMIT@.tar.gz`，把构建时的 `tools/toolchain/` 换成对应的 `h5box/toolchain-<提交>.tar.gz`）：
@@ -106,11 +119,11 @@ Python 包：`tools/toolchain/wheels/build.sh <包> <输出目录>`，配方 `to
 | --- | --- |
 @WHEEL_TOOLS@
 
-## 工具链（不附源码）
+## 工具链
 
 - clang、wasm-ld：LLVM 23.1.4 的官方发布包 `LLVM-23.1.4-Linux-X64.tar.xz`（sha256 `25d814fda50d5fb0084b42be09605d8b1595d49d5e2e03a3345d7e112ff6f9f3`），libc++、libc++abi、libunwind 由同版本的源码包编（`upstream/llvm/`）；Dockerfile 在 `tools/toolchain/`。
-- compiler-rt builtins：wasi-sdk 34 的 `libclang_rt-34.0.tar.gz`（sha256 `eee3e634dcf71aa22b1333391623cf5c9965a637dc428a27b1a858c026c587f1`），取其中 wasm32 的 `libclang_rt.builtins.a`，加 `wali_rt.o`（同 WALI 的 `toolchains/rt_builtins/update.sh`）。
-- Linux UAPI 头文件：`linux-6.18.63.tar.xz`（sha256 `81764a545072d160748beff4d9de2e7d95aa9f16e8261110288f067a2cc61d71`），加 `patches/linux-uapi-*.patch`，`make headers`。
+- compiler-rt builtins：wasi-sdk 34 的 `libclang_rt-34.0.tar.gz`（sha256 `eee3e634dcf71aa22b1333391623cf5c9965a637dc428a27b1a858c026c587f1`），取其中 wasm32 的 `libclang_rt.builtins.a`，加 `wali_rt.o`（同 WALI 的 `toolchains/rt_builtins/update.sh`）。这个库由 llvm-project 895aa2c 编出（库里的版本串是 `23.1.0-wasi-sdk`），那个提交的 `compiler-rt/` 与 llvmorg-23.1.0 的相同；源码是 `upstream/llvm/llvm-project-23.1.0.src-compiler-rt.tar.gz`：LLVM 23.1.0 的发布包 <https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.0/llvm-project-23.1.0.src.tar.xz>（sha256 `ab1f0e3ec52448c33e8782eaf0422504b87c7b016b22514653ee0d8fcee479ff`，整包不附）里的 `compiler-rt/` 目录（含它的 `LICENSE.TXT`），原样抽出，按名字排序、属主 0、每个成员的时间取发布包里这个目录的时间，`gzip -n -9` 打包。
+- Linux UAPI 头文件：`linux-6.18.63.tar.xz`（sha256 `81764a545072d160748beff4d9de2e7d95aa9f16e8261110288f067a2cc61d71`），加 `patches/linux-uapi-*.patch`，`make headers`；这个源码包不附，见“不附的源码”。
 - Rust：nightly 2026-11-17（static.rust-lang.org 的 rustc、cargo、rust-std、rust-src，sha256 在 `tools/toolchain/rust/Dockerfile`；`upstream/rust/` 有 rust-src 与当天的 channel 清单）。
 - 预处理：Binaryen 132.0.0（npm 的 `binaryen`，按 `package-lock.json`）。
 - 图形界面的程序的构建工具：Meson 1.12.1（`build-wayland.sh` 钉了它的发布包的 sha256）、gperf 3.1，只在构建机上运行、不进产物；wayland-scanner 由 `upstream/wayland/` 的源码编，只在构建时生成代码。

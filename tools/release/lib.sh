@@ -156,3 +156,56 @@ cratelic() {
   b=$(basename "$1" .crate)
   tar -tzf "$1" | sed -n "s|^$b/\([^/]*\)\$|\1|p" | grep -i -E '^(licen[cs]e|copying|copyright|unlicense|notice)' | LC_ALL=C sort
 }
+
+# omitted <LICENSES/rust-crates/crates.tsv> <dir>: what components.tsv's omit lines name, as paths under the source
+# attachment: each file of <dir>/upstream/<component>/, and rust/crates/<name>-<version>.crate of each crate whose
+# every program ("linked into") is an omit crates line's.
+omitted() {
+  for c in $(rows omit | awk -F '\t' '$1 == "upstream" { print $2 }'); do
+    [ -d "$2/upstream/$c" ] || { echo "components.tsv omits upstream/$c, which $2 does not have" >&2; return 1; }
+    (cd "$2" && find "upstream/$c" -type f)
+  done
+  rows omit | awk -F '\t' 'NR == FNR { if ($1 == "crates") o[$2] = 1; next }
+    !/^#/ { n = split($4, g, ","); for (i = 1; i <= n; i++) if (!(g[i] in o)) next; print "rust/crates/" $1 "-" $2 ".crate" }' - "$1"
+}
+
+# partname <file> <directory>: the name of a part line's package: <file> without .tar.*, -<directory>.tar.gz.
+partname() {
+  echo "${1%.tar.*}-$2.tar.gz"
+}
+
+# part <package> <directory> <out>: <directory> under the package's top directory, packed the same way each time:
+# names sorted, owner 0, the time the package gives that directory as every member's, its modes (as finalize.sh's:
+# u+rw,go+r,go-w), gzip -n -9.
+part() {
+  rm -rf "$TMPD/part" && mkdir "$TMPD/part"
+  t=$(top "$1")
+  tar -xpf "$1" -C "$TMPD/part" "$t/$2"
+  m=$(stat -c %Y "$TMPD/part/$t/$2")
+  (cd "$TMPD/part" && tar --owner=0 --group=0 --numeric-owner --sort=name --mtime=@"$m" --mode=u+rw,go+r,go-w -cf - "$t/$2") |
+    gzip -n -9 > "$3"
+  rm -rf "$TMPD/part"
+}
+
+# spdx <expression>: 1 when a crate's licence expression lets it be left out of the source attachment, 0 when not:
+# every term of an AND, one of an OR, is in the list below ("/" is read as AND; X WITH Y is never in it). Each
+# identifier was put there after reading a licence text of that name among LICENSES/rust-crates/.
+spdx() {
+  echo "$1" | sed 's|/| AND |g; s/(/ ( /g; s/)/ ) /g' | awk -v ok='MIT Apache-2.0 BSD-2-Clause BSD-3-Clause Unlicense Unicode-3.0' '
+    function flat(e,   o, a, n, i, m, j, all) {
+      n = split(e, o, / OR /)
+      for (i = 1; i <= n; i++) { m = split(o[i], a, / AND /); all = 1; for (j = 1; j <= m; j++) if (a[j] != "1") all = 0; if (all) return 1 }
+      return 0
+    }
+    BEGIN { split(ok, l, " "); for (i in l) yes[l[i]] = 1 }
+    { e = ""
+      for (i = 1; i <= NF; i++) {
+        t = $i
+        if (t == "WITH") { sub(/[^ ]+ $/, "", e); e = e "0 "; i++; continue }
+        if (t != "AND" && t != "OR" && t != "(" && t != ")") t = (t in yes) ? 1 : 0
+        e = e t " "
+      }
+      gsub(/  +/, " ", e)
+      while (match(e, /\( [^()]*\)/)) e = substr(e, 1, RSTART - 1) flat(substr(e, RSTART + 2, RLENGTH - 4)) substr(e, RSTART + RLENGTH)
+      sub(/ +$/, "", e); print flat(e) }'
+}
