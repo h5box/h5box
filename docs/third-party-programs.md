@@ -196,7 +196,7 @@ sha256 `16f1abed95cbe0cbade4c188cf004ef857f107cebffeebcf24f628fdf6eff068`；= `a
   `tools/prepare-wasm.mjs` 预处理（为 fork 过 Asyncify，加信号检查）。foot 与这一批新加的库都没打补丁。Meson 1.12.1、gperf 3.1 只是构建工具，不进产物。
 - 许可文件（`build-foot.sh` 收在输出的 `licenses/`）：foot、fcft、tllist 的 `LICENSE`，pixman、Expat、fontconfig 的 `COPYING`，FreeType 的
   `docs/FTL.TXT`；Wayland、wayland-protocols、libxkbcommon 的同上；DejaVu 的 `LICENSE` 在数据包里。FreeType 的许可要求在文档里写明用了它
-  （FTL 第 3 条），发版时 NOTICE 里要有那一句。都是宽松许可：源码附件不放它们的源码，清单给上游地址、版本与 sha256（toolchain.md“foot”的表）。
+  （FTL 第 3 条），NOTICE 里 foot 那一段已有那一句（“Portions of this software are copyright …”）。都是宽松许可：源码附件不放它们的源码，清单给上游地址、版本与 sha256（toolchain.md“foot”的表）。
 
 图形界面一期收尾（[display.md](display.md)“LVGL：小部件演示”“真实的客户端”）的两个文件，在工作站的程序包 `w10/apps-g6.tgz` 里
 （98,751,777 字节，sha256 `6278b5985ae78f2c6b81a4860c526c02aaf198ad93985697f06aa5d97d8e0cb1`；= `apps-g5.tgz` 加 `lvgl-demo.wasm`、换掉
@@ -205,7 +205,7 @@ sha256 `16f1abed95cbe0cbade4c188cf004ef857f107cebffeebcf24f628fdf6eff068`；= `a
 
 | 文件 | 组件与版本 | 许可 | 构建时的提交 |
 | --- | --- | --- | --- |
-| `lvgl-demo.wasm`（1,057,123 字节，sha256 `54b3840cd057591e5c3d68411afb91e891c26ac450e606bd7e784bd1322d43a3`） | h5box 的 LVGL 示例；静态链 LVGL 9.6.0（h5box 的 `lvgl-wayland-memfd.patch`；内置字体只有 UNSCII 16，演示自带的图片）、Wayland 1.24.0 的 libwayland-client 与 -cursor（`wayland-no-ffi.patch`）、libxkbcommon 1.13.2，与由 wayland-protocols 1.45 的 `xdg-shell.xml`、`xdg-output-unstable-v1.xml` 生成的代码 | Apache-2.0 OR MIT（h5box 的部分）；LVGL 是 MIT（UNSCII 字体是公有领域）；Wayland、wayland-protocols 是 MIT；libxkbcommon 同上表 | 78f42a4 |
+| `lvgl-demo.wasm`（1,057,123 字节，sha256 `54b3840cd057591e5c3d68411afb91e891c26ac450e606bd7e784bd1322d43a3`） | h5box 的 LVGL 示例；静态链 LVGL 9.6.0（h5box 的 `lvgl-wayland-memfd.patch`；内置字体只有 UNSCII 16，演示自带的图片）、Wayland 1.24.0 的 libwayland-client 与 -cursor（`wayland-no-ffi.patch`）、libxkbcommon 1.13.2，与由 wayland-protocols 1.45 的 `xdg-shell.xml`、`xdg-output-unstable-v1.xml` 生成的代码 | Apache-2.0 OR MIT（h5box 的部分）；LVGL 是 MIT（UNSCII 字体是公有领域）；Wayland、wayland-protocols 是 MIT；libxkbcommon 同上表 | 524beb6（`tools/toolchain` 的树与构建时用的相同） |
 | `sdl3-demo.wasm`（1,854,547 字节，sha256 `ab880a89182fcbe25bbab9b7d2408ccb9d36f9d054b7c9864f75a2b24ef13e48`；换掉 `apps-g5.tgz` 的那一份） | 同上表的 `sdl3-demo.wasm`，程序加了菜单、工具提示与 `--hidpi`；库与补丁不变 | 同上表 | 425e393 |
 
 - `lvgl-demo.wasm` 静态链接 wali-musl 与 compiler-rt builtins（同上），经 `tools/prepare-wasm.mjs` 预处理（只加信号检查）。LVGL 的补丁里 h5box 的
@@ -231,13 +231,7 @@ sha256 `16f1abed95cbe0cbade4c188cf004ef857f107cebffeebcf24f628fdf6eff068`；= `a
 - 许可文件（`build-gles.sh` 收在输出的 `licenses/`）：SDL3 的 `LICENSE.txt`，mesa-demos 三个文件开头的声明（mesa-demos 的发布包没有单独的许可
   文件），Khronos 头文件的声明；Wayland、wayland-protocols、libxkbcommon 的同上。都是宽松许可：源码附件不放它们的源码，清单给上游地址、
   版本与 sha256（toolchain.md“OpenGL ES”的表）。
-- NOTICE 要加的英文句子（发版时由维护者加）：“es2gears.wasm contains es2gears.c, eglut.c and util/matrix.c from mesa-demos 9.0.0
-  (https://gitlab.freedesktop.org/mesa/demos), Copyright (C) 1999-2001 Brian Paul, Copyright (C) 2010 LunarG Inc., Copyright (C) 2010 Kristian
-  Høgsberg, Copyright (C) 2010 Chia-I Wu, Copyright (C) 2023 Collabora Ltd, under the MIT license.”；“libEGL and libGLESv2 in
-  gles2-demo.wasm, es2gears.wasm and sdl3-gl-demo.wasm are built with the Khronos EGL and OpenGL ES headers (EGL-Registry, OpenGL-Registry),
-  Copyright The Khronos Group Inc., under the Apache License 2.0 and the MIT license.”；“The GLES-to-WebGL translation in dist/gpu.worker.js follows
-  the uniform location and pixel size logic of Emscripten's library_webgl.js (https://github.com/emscripten-core/emscripten), Copyright 2010 The
-  Emscripten Authors, under the MIT license.”
+- NOTICE 里已写明：mesa-demos 的三个文件与 Khronos 的头文件在“The OpenGL ES examples gles2-demo.wasm, es2gears.wasm and sdl3-gl-demo.wasm …”一段，Emscripten 的 library_webgl.js 在它前面“The GPU worker, dist/gpu.worker.js …”一段。
 
 图形界面二期第 2 步（[gui.md](gui.md)“二期第 2 步”，[display.md](display.md)“OpenGL ES 的窗口”）的程序，在工作站的程序包 `w10/apps-g8.tgz` 里
 （100,978,414 字节，sha256 `dd53ee411c38c838b0c9f2ca0047bd0c725bec50349e96718585eb45dc0050a8`；= `apps-g7.tgz` 加 3 个文件、换掉 3 个，别的
@@ -258,16 +252,7 @@ sha256 `16f1abed95cbe0cbade4c188cf004ef857f107cebffeebcf24f628fdf6eff068`；= `a
 - 许可文件（`build-raylib.sh`、`build-imgui.sh` 收在输出的 `licenses/`）：raylib 的 `LICENSE`、GLFW 的 `LICENSE.md`、stb_image_resize2
   的许可段，Dear ImGui 的 `LICENSE.txt`、SDL3 的 `LICENSE.txt`；其余同上。都是宽松许可：源码附件不放它们的源码，清单给上游地址、版本与
   sha256（toolchain.md“raylib 与 Dear ImGui”的表）。没有 copyleft 的部件。
-- NOTICE 要加的英文段落（发版时由维护者加，接在 OpenGL ES 示例那一段后）：“The OpenGL ES programs raylib-demo.wasm, imgui-demo.wasm and
-  gles3-check.wasm (built by tools/toolchain/build-raylib.sh, build-imgui.sh and build-gles.sh; in the program package the tests use, in no
-  release yet; an image carries them only where it is named) link h5box's libEGL and libGLESv2, Wayland 1.24.0 and libxkbcommon 1.13.2 as the
-  OpenGL ES examples do. raylib-demo.wasm contains raylib 6.2 (https://github.com/raysan5/raylib; zlib licence; Copyright (c) 2013-2026
-  Ramon Santamaria (@raysan5)) with the GLFW 3.5.1 it carries (https://www.glfw.org; zlib licence; Copyright (c) 2002-2006 Marcus Geelnard,
-  Copyright (c) 2006-2019 Camilla Löwy), stb_image_resize2 (https://github.com/nothings/stb; MIT licence, Copyright (c) 2017 Sean Barrett,
-  or public domain) and code generated from the Wayland protocol files GLFW carries (MIT licence). imgui-demo.wasm contains Dear ImGui
-  1.93.0 (https://github.com/ocornut/imgui; MIT licence; Copyright (c) 2014-2026 Omar Cornut) with its ProggyClean font (MIT licence;
-  Copyright (c) 2004, 2005 Tristan Grimmer) and ProggyForever font (MIT licence; Copyright (c) 2026 Disco Hello, Copyright (c) 2019, 2023
-  Tristan Grimmer), and links SDL3 3.4.20 (zlib licence) and LLVM's libc++ and libc++abi (Apache License 2.0 with LLVM exception).”
+- NOTICE 里已写明：“The OpenGL ES programs raylib-demo.wasm, imgui-demo.wasm and gles3-check.wasm …”一段（接在 OpenGL ES 示例那一段后）。
 
 浏览器能力第一批（[display.md](display.md)“指针锁、全屏与键盘锁”）换掉的一个文件，在工作站的程序包 `w10/apps-g9.tgz` 里（100,976,215 字节，
 sha256 `6eaa13175dfafc99ed23567d0e8db1219b56b3ce65ca877c1e3c61a3f3a3df6b`；= `apps-g8.tgz` 换掉 `raylib-demo.wasm`，别的 86 个逐字节相同）。
@@ -326,7 +311,7 @@ foot 不再丢输入法提交的字（[display.md](display.md)“输入法”的
 
 | 文件 | 改了什么 | 许可 | 构建时的提交 |
 | --- | --- | --- | --- |
-| `foot.wasm`（3,390,264 字节，sha256 `32db6449ced5af73aa686c89d3b61c45b25efd3233e4b4561ab62b49fbebeff8`；换掉的） | **改过的构建**：foot 1.28.0 打了 h5box 的 `patches/foot-ime-done-serial.patch`（`ime.c`：序号落后的 text-input `done` 照协议应用，只丢最后一次 `enable`、`disable` 之前的；`wayland.h` 的座位多一个字段）；库、部件与开关不变 | 不变；补丁里 h5box 写的部分是 Apache-2.0 OR MIT，文件仍是 foot 的 MIT | b08a31b |
+| `foot.wasm`（3,390,264 字节，sha256 `32db6449ced5af73aa686c89d3b61c45b25efd3233e4b4561ab62b49fbebeff8`；换掉的） | **改过的构建**：foot 1.28.0 打了 h5box 的 `patches/foot-ime-done-serial.patch`（`ime.c`：序号落后的 text-input `done` 照协议应用，只丢最后一次 `enable`、`disable` 之前的；`wayland.h` 的座位多一个字段）；库、部件与开关不变 | 不变；补丁里 h5box 写的部分是 Apache-2.0 OR MIT，文件仍是 foot 的 MIT | e254ce4（`tools/toolchain` 的树与构建时用的相同） |
 
 - 上传到工作站的源码包是 e254ce4 的 `tools/toolchain`（`git archive`）；预处理同前（为 fork 过 Asyncify，5,139 个循环加信号检查）；`fc-cache.wasm`
   与之前逐字节相同。没有新的第三方组件、没有新的许可文件；`NOTICE` 里 foot 一段写明只有 foot 打了这个补丁。
@@ -342,7 +327,7 @@ foot 不再丢输入法提交的字（[display.md](display.md)“输入法”的
 - 库没变的凭据：同一次构建里把改之前的 `sdl3-demo.c` 链上新编的库、照样预处理，与 `apps-g10b.tgz` 里的 `sdl3-demo.wasm` 逐字节相同（sha256
   `2912222365f081b010327bff0678a9a92d73395a4697433cf354fa1f03f64a33`）。预处理同前（为 fork 过 Asyncify，2,971 个循环加信号检查）。没有新的第三方
   组件、没有新的许可文件。合成器的协议表多了 wayland-protocols 1.45 的 `idle-inhibit-unstable-v1.xml`（MIT，Samsung Electronics 2015），在
-  `dist/display.js` 里，不在程序包里；`NOTICE` 里协议表那一段要加上这份文件（由维护者加）。
+  `dist/display.js` 里，不在程序包里；`NOTICE` 里协议表那一段（“The display (src/display/, docs/display.md) …”）已列这份文件。
 
 图形界面三期第 1 步（[webgpu.md](webgpu.md)）的示例，在工作站的程序包 `w10/apps-g12e.tgz` 里（108,308,688 字节，sha256
 `59810af2ebc77a786590993c3a07668e36514a1a99a91e63cc773221e3eacf8f`；= `apps-g11.tgz` 加这一个文件，别的 88 个逐字节相同，逐个核对过）。用
@@ -357,10 +342,7 @@ foot 不再丢输入法提交的字（[display.md](display.md)“输入法”的
   从与它相同的 C 源码编出的（`tools/toolchain` 上传到工作站编，与提交后的逐个核对过相同）。
 - 许可文件：webgpu-headers 的 `LICENSE`（`build-webgpu.sh` 收在输出的 `licenses/webgpu-headers.txt`）；Wayland、wayland-protocols 的同上。都是
   宽松许可：源码附件不放它们的源码，清单给上游地址、版本与 sha256（toolchain.md“WebGPU”的表）。没有 copyleft 的部件。
-- NOTICE 要加的英文句子（发版时由维护者加）：“libwebgpu in wgpu-triangle.wasm is built with webgpu.h from webgpu-headers
-  (https://github.com/webgpu-native/webgpu-headers, commit a1dc77409bb2b8bd80540cbf4b8db219e123e909), and src/gpu/webgpu-api.ts and
-  tools/toolchain/webgpu/wgpu-gen.h are generated from its webgpu.yml (webgpu.json), Copyright (c) 2019, "WebGPU native" developers, under the
-  BSD 3-Clause License.”
+- NOTICE 里已写明：“The GPU worker's WebGPU part, dist/gpu.webgpu.js …”一段（webgpu-headers 的提交、许可与由 webgpu.yml 生成的两个文件）。
 
 图形界面三期第 2 步（[webgpu.md](webgpu.md)“几个线程”“计算”“一个进程几个窗口”“现成的程序”）的程序，在工作站的程序包 `w10/apps-g13b.tgz` 里
 （109,575,479 字节，sha256 `221bd03764448211aa5a24a488bc1206e549183a31e278e18d4605874bf64274`；= `apps-g12e.tgz` 加 3 个文件、换掉 7 个，别的 82 个逐字节相同，逐个核对过；先做的 `apps-g13.tgz` 只少 `wgpu-windows.wasm`，别的逐字节相同，已删）。在镜像
@@ -380,10 +362,7 @@ foot 不再丢输入法提交的字（[display.md](display.md)“输入法”的
   相同的 `tools/toolchain` 编出的（上传到工作站的那份与提交后的逐个核对过相同）。Dear ImGui、SDL3、raylib、GLFW 都没打新的补丁。
 - 许可文件：同上面各表（`build-imgui.sh` 收 ImGui 的 `LICENSE.txt` 与 SDL3 的，`build-webgpu.sh` 收 webgpu-headers 的）。都是宽松许可：源码附件不放它们的
   源码，清单给上游地址、版本与 sha256（toolchain.md 的表）。没有 copyleft 的部件。
-- NOTICE 要加的英文句子（发版时由维护者加，接在 wgpu-triangle 那一句后）：“wgpu-compute.wasm and wgpu-windows.wasm link the same libwebgpu.
-  imgui-wgpu-demo.wasm contains Dear ImGui 1.93.0 (https://github.com/ocornut/imgui; MIT licence; Copyright (c) 2014-2026 Omar Cornut), its SDL3
-  and WebGPU backends and its SDL3 + WebGPU example, with the fonts imgui-demo.wasm has, and links libwebgpu, SDL3 3.4.20 (zlib licence), libEGL
-  and libGLESv2, Wayland 1.24.0, libxkbcommon 1.13.2 and LLVM's libc++ and libc++abi (Apache License 2.0 with LLVM exception).”
+- NOTICE 里已写明：同一段里“wgpu-compute.wasm and wgpu-windows.wasm link the same libwebgpu. imgui-wgpu-demo.wasm contains …”几句。
 
 图形界面三期第 3 步（[webgpu.md](webgpu.md)“Rust：wgpu”）的程序，在工作站的程序包 `w10/apps-g14.tgz` 里（111,682,163 字节，sha256 `bb3f7280da9099f2e25018a6fa1f6666eeb440977e9be27de2038534eb445816`；= `apps-g13b.tgz` 加这一个文件，别的 92 个逐字节相同，逐个核对过）。
 在镜像 `h5box-toolchain-rust:g14` 上用 `build-wayland.sh`、`build-gles.sh`、`rust/build-wgpu-rs.sh` 编（[toolchain-rust.md](toolchain-rust.md)“wgpu 与 winit”）；
@@ -395,11 +374,7 @@ foot 不再丢输入法提交的字（[display.md](display.md)“输入法”的
 
 - 静态链接 wali-musl 与 compiler-rt builtins（同上），经 `tools/prepare-wasm.mjs` 预处理（std 与 parking_lot 的锁经 libc 的 `syscall()`，带进 `SYS_fork`，所以过
   Asyncify，加信号检查）。crate 来自 crates.io，按 `Cargo.lock` 的 checksum；都是宽松许可：源码附件不放它们的源码，清单给 crate 的名字、版本与许可（`crates.txt`）。
-- NOTICE 要加的英文句子（发版时由维护者加）：“wgpu-rs-triangle.wasm is h5box's example of wgpu (https://github.com/gfx-rs/wgpu; MIT or Apache License
-  2.0) with winit (https://github.com/rust-windowing/winit; Apache License 2.0); it contains wgpu 30.0.2, naga 30.0.2, glow 0.17.0, winit 0.31.0-beta.4,
-  smithay-client-toolkit 0.21.1, the wayland-rs crates, calloop 0.14.5, khronos-egl 6.0.0, xkbcommon-dl 0.4.2, rustix 1.1.6, libloading 0.8.9 (ISC licence)
-  and the other Rust crates listed in its crates.txt, all under permissive licences (MIT, Apache-2.0, Zlib, ISC, BSD-2-Clause, Unlicense, Unicode-3.0),
-  and links h5box's libEGL and libGLESv2, Wayland 1.24.0 and libxkbcommon 1.13.2.”
+- NOTICE 里已写明：“wgpu-rs-triangle.wasm (in the same package) is h5box's example of wgpu …”一段（另写了 patch-wasm-linux.sh、patch-rustix.sh 改过的 crate）。
 
 gles3-check 的 vertex-arrays 改了判定（[gui.md](gui.md)“二期第 2 步”），在工作站的程序包 `w10/apps-flk2.tgz` 里（109,575,423 字节，sha256
 `d60518845b8ed6c2977fa633358203e2b5010ec6379cbe306b2c0a7f140bffa1`；= `apps-g13b.tgz` 只换这一个文件，别的 91 个逐字节相同，逐个核对过）。在镜像
@@ -462,18 +437,20 @@ RELEASE_OUT=<出附件的目录> RELEASE_PREV=<上一个带程序包的 release 
   “wheels <提交>”、`h5box-src/` 加那个提交的 toolchain；`dl/` 放新的源码包（Rust 的另放 `wheels/<包>.crates.txt` 与新的 crate）。再加一个程序：
   它的脚本钉的源码一行 `pin`（提交、脚本、变量；`.mjs` 的 `x: '<sha256>'` 与文件清单的 `<路径> <sha256>` 也认），上一版附件里没有的源码各一行
   `up`（组件、文件名、许可文件：`stage.sh` 放进 `upstream/<组件>/` 与 `LICENSES/<组件>/`，`check.sh` 逐字节核对），Rust 程序一行 `cargo`
-  （名字、提交、`Cargo.lock` 的路径；`wheels/<名字>.crates.txt` 是构建输出的链接清单）；`THIRD-PARTY.md.in` 加“文件”“组件”“构建记录”的行
+  （名字、提交、`Cargo.lock` 的路径；`wheels/<名字>.crates.txt` 是构建输出的链接清单），包里没有许可文件的 crate 要有 `crate-licence` 行（从它仓库里
+  `.cargo_vcs_info.json` 所记的那个提交取的许可文件与 sha256，放在 `dl/<crate>-<版本>/`；没点名的照旧让 `stage.sh` 失败）；`THIRD-PARTY.md.in` 加“文件”“组件”“构建记录”的行
   （`check.sh` 也核对“组件”里写的每个 `upstream/` 路径与 sha256 在源码附件里）。
 - 现在的内容是 v0.4.0 之后那一版的：在 v0.4.0 的 `stage/` 上（`RELEASE_PREV_VERSION` 默认 0.4.0）换 `ffmpeg.wasm`（de5af0a）与 `node.jsexe`，
   加图形界面的 17 个程序与数据包、21 个桌面文件（程序包 `w10/apps-dk1b.tgz`）；`node.jsexe` 的提交与 sha256 还是 0.4.0 的，发版时照下面换。
   v0.4.0 的两个附件由 0b24a77 的这几个脚本出，v0.3.0 的由 ebf2525 的（拿 v0.1.0 的 `stage/` 重跑与 release 上的逐字节相同）。
-- 试做（工作站，2026-11-24，c201fe9 的脚本与文档；`RELEASE_PREV` 是 v0.4.0 的 `stage/`，程序包 `apps-dk1b.tgz`，`node.jsexe` 仍取 v0.4.0 用的那份，
-  版本号只作标记）：三步都过（55 s），只出了一遍。程序包附件 114,578,508 字节，888 个文件（`apps/` 115 个）：680 个是 v0.4.0 那份的硬链接，208 个是新的
-  （`apps/` 40 个、`LICENSES/` 165 个、三个文档）；源码附件 1,102,172,160 字节，515 个文件：389 个硬链接，126 个新的（`upstream/` 25 个：图形界面的程序
-  的源码包、Khronos 的九个头文件、`webgpu.h` 与它的 `LICENSE`、Noto 的发布附件；78 个 crate；13 个 `toolchain-<提交>.tar.gz`；新的 6 个补丁；
-  `wgpu-rs-triangle.crates.txt` 与 `crates.tsv`；`README.md`、`SHA256SUMS`），去掉 `toolchain-3582087.tar.gz`。新的源码按脚本钉的地址取、sha256 都对上
-  （Wayland 与 mesa-demos 从工作站下载太慢，换一台机器从同样的地址取）。新加的三项检查（`up` 行的许可文件、`cargo` 行的 crate、“组件”写的
-  sha256）各用一个故意弄坏的输入看它失败过。
+- 试做（工作站，2026-11-24，按当时 `tools/release` 的脚本与文档；`RELEASE_PREV` 是 v0.4.0 的 `stage/`，程序包 `apps-dk1b.tgz`，`node.jsexe` 仍取
+  v0.4.0 用的那份，版本号只作标记）：三步都过（59 s），只出了一遍。程序包附件 114,578,993 字节，889 个文件（`apps/` 115 个）：680 个是 v0.4.0 那份的
+  硬链接，209 个是新的（`apps/` 40 个、`LICENSES/` 166 个、三个文档）；源码附件 1,102,172,160 字节，515 个文件：389 个硬链接，126 个新的（`upstream/`
+  25 个：图形界面的程序的源码包、Khronos 的九个头文件、`webgpu.h` 与它的 `LICENSE`、Noto 的发布附件；78 个 crate；13 个 `toolchain-<提交>.tar.gz`；
+  新的 6 个补丁；`wgpu-rs-triangle.crates.txt` 与 `crates.tsv`；`README.md`、`SHA256SUMS`），去掉 `toolchain-3582087.tar.gz`。新的源码按脚本钉的地址取、
+  sha256 都对上（Wayland 与 mesa-demos 从工作站下载太慢，换一台机器从同样的地址取）；profiling 的两个许可文件从它的仓库在 `.cargo_vcs_info.json`
+  所记的提交上取。新加的几项检查各用一个故意弄坏的输入看它失败过：`up` 行的许可文件、`cargo` 行的 crate、“组件”写的 sha256（`check.sh`），
+  一个没点名又没有许可文件的 crate（`stage.sh` 停在“bit-set-0.10.0.crate has no licence file”）。
 - 试做（工作站，2026-11-21；`RELEASE_PREV` 是 v0.3.0 的 `stage/`，程序包 `apps-d7.tgz`（76 个文件，23 个 wheel），`node.jsexe` 取 1491cc7 那轮整套
   回归生成的）：三步都过（56–59 s）。程序包附件 98,992,937 字节，686 个文件（`apps/` 77 个）：420 个是 v0.3.0 那份的硬链接，266 个是新的（`apps/`
   30 个、`LICENSES/` 233 个、三个文档）；源码附件 833,515,520 字节，393 个文件：253 个硬链接，140 个新的（`upstream/` 38 个：37 个 wheel 的源码包与发布的
