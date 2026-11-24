@@ -3,13 +3,21 @@
 // sees it come in apps() as the display watches, and launches it in a web window: in the page only where attach()'s
 // web.links lets it (it is asked of a package, no port), in a frame by default. The package's page checks itself and says
 // so to the top page (Playwright's Firefox cannot reach into a cross-origin frame): module imports, relative and dynamic,
-// an absolute path, CSS with @import and url(), fetch of its JSON, the shim, a WebSocket (it has no server), another
+// an absolute path, CSS with @import and url(), fetch of its JSON and of a file of more than 1 MiB (which the box's page
+// streams), the shim, a WebSocket (it has no server), another
 // package's address and paths out of it refused; it goes to a second page and back, and reloads; then it reads its JSON
 // again and again: rewritten, the new; its entry page rewritten, a new window has it; its directory deleted, gone from
 // apps() and its address no more. Time limits by performance.now().
 import { serveEmbedders } from '../embedders.mjs';
 
 const USER = '/root/.local/share/h5box/apps';
+/** A file of the package's larger than what goes whole (1 MiB): its bytes are (i * 7 + 3) mod 256. */
+const BIG = 1.5 * 1024 * 1024;
+const bigSum = () => {
+  let h = 0;
+  for (let i = 0; i < BIG; i++) h = (h * 31 + ((i * 7 + 3) & 255)) >>> 0;
+  return h;
+};
 
 /** In the page: boot() of no image, a fixed container, and what the package's pages say (window.said). */
 async function setup() {
@@ -60,6 +68,13 @@ const tryIt = async (f) => { try { return await f(); } catch (e) { return String
 out.b = await tryIt(async () => (await import('./lib/b.js')).b);
 out.abs = await tryIt(async () => (await import('/abs.js')).abs);
 out.json = await tryIt(async () => (await (await fetch('data/d.json')).json()).v);
+out.big = await tryIt(async () => {
+  const r = await fetch('data/big.bin');
+  const bytes = new Uint8Array(await r.arrayBuffer());
+  let h = 0;
+  for (const b of bytes) h = (h * 31 + b) >>> 0;
+  return [r.status, r.headers.get('content-type'), bytes.length, h];
+});
 out.color = getComputedStyle(document.getElementById('p')).color;
 out.bg = await new Promise((resolve) => {
   const img = new Image();
@@ -168,6 +183,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         const files = packageFiles(id);
         await p.evaluate((dir) => window.box.createDirectory(dir, { recursive: true }), `${USER}/${id}`);
         await write(p, id, files);
+        await p.evaluate(([file, n]) => window.box.writeFile(file, Uint8Array.from({ length: n }, (_, i) => (i * 7 + 3) & 255)), [`${USER}/${id}/data/big.bin`, BIG]);
         await until(p, 'listed', async () => (await p.evaluate(() => window.listed.at(-1) ?? [])).includes(id));
         if (!frame) {
           // In the page none opens unless web.links lets it (its page would be on the embedder's origin).
@@ -194,6 +210,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
           b: 'b',
           abs: 'abs',
           json: 1,
+          big: [200, 'application/octet-stream', BIG, bigSum()],
           color: 'rgb(0, 170, 0)',
           bg: 7,
           ws: 'error',

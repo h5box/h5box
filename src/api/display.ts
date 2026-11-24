@@ -269,8 +269,9 @@ export class BoxDisplay {
 
   /**
    * The applications of the box (docs/desktop.md): the desktop entries in the applications directories
-   * (~/.local/share, /usr/local/share, /usr/share; the first of an id wins) and the launchers in ~/Desktop, by id.
-   * Names in `lang` where the entries have them.
+   * (~/.local/share, /usr/local/share, /usr/share; the first of an id wins) and the launchers in ~/Desktop, by id; and
+   * the application packages in ~/.local/share/h5box/apps and /usr/share/h5box/apps (docs/app-packages.md). Names in
+   * `lang` where the entries have them.
    */
   apps(options: AppsOptions = {}): Promise<AppInfo[]> {
     return this.call('apps', options);
@@ -286,10 +287,11 @@ export class BoxDisplay {
 
   /**
    * Starts application `id` (its Exec, not through a shell; in foot where Terminal=true), with `files` or `uris` for
-   * its field codes: resolves with the process id once it has started. A Link to a page of the box's own server opens
-   * in a web window instead (docs/desktop.md 网页窗口): resolves with the window's id (WindowInfo.id; it has no
-   * process). ENOENT for no such application or program; EOPNOTSUPP for a Link to another address, or a web window
-   * without a page or without the Portal (box.enablePortals()); EACCES for one attach()'s web.links does not let open.
+   * its field codes: resolves with the process id once it has started. A Link to a page of the box's own server, and an
+   * application package's entry page, open in a web window instead (docs/desktop.md 网页窗口, docs/app-packages.md):
+   * resolves with the window's id (WindowInfo.id; it has no process). ENOENT for no such application or program;
+   * EOPNOTSUPP for a Link to another address, or a web window without a page or without the Portal
+   * (box.enablePortals()); EACCES for one attach()'s web.links does not let open.
    */
   launch(id: string, options: LaunchOptions = {}): Promise<number> {
     return this.call('launch', id, options);

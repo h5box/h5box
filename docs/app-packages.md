@@ -75,10 +75,11 @@ Worker 都照常，不用打包。页面里有 Portal 给每个页面都插的�
   那份，不重读全部条目。
 - **往返与体积**：开一个包的窗口与开 `Link` 的问答一样（`webAsk`、`webAnswer`，不多一次）；之后包里每个至多 1 MiB 的文件是页面与内核之间一次往返
   （`appFile`；`Link` 的每个请求是 `httpOpen`、`httpHead`、至少两次 `streamRead`），更大的多 `open`、每 64 KiB 一次 `read`、读到头的一次与 `close`
-  （单元测试按调用数核对）。本机 Chromium 一轮，`launch()` 到包的入口页报告（它先载完模块、样式、图、JSON，取三个不给的地址、连一次 WebSocket）：
-  页面模式 203 ms、frame 模式 87 ms。`node scripts/build.mjs` 之后（字节，gzip 是 `gzip -9`；之前是 f3e94b8）：`portal.sw.js` +124 / +69、
-  `h5box.js` +734 / +369、`frame.js` +1 025 / +464、`kernel.worker.js` +53 / +18、`display.js`（按需）+6 086 / +2 254、`agent.desktop.js`（按需）
-  +84 / +33；`webwin.js`、`screen.js`、`shell.js`、`desktop.js`、`agent.js`、`lite.js` 逐字节相同。
+  （单元测试按调用数核对）。本机 Chromium，`launch()` 到包的入口页报告（它先载完模块、样式、图、JSON 与一个 1.5 MiB 的文件，取三个不给的地址、
+  连一次 WebSocket）：两轮，页面模式 203、137 ms，frame 模式 87、135 ms（第一轮还没有那个大文件）。`node scripts/build.mjs` 之后（字节，gzip 是
+  `gzip -9`；之前是 f3e94b8）：`portal.sw.js` +124 / +69、`h5box.js` +752 / +249、`frame.js` +1 043 / +467、`kernel.worker.js` +53 / +18、
+  `display.js`（按需）+6 176 / +2 275、`agent.desktop.js`（按需）+84 / +33；`webwin.js`、`screen.js`、`shell.js`、`desktop.js`、`agent.js`、
+  `lite.js` 逐字节相同。
 
 ## 实测
 
@@ -310,7 +311,7 @@ type WebLink =                                 // web.links 被问的：分得�
 - **地址与消息**：`/__portal__/<盒>/app/<id>/<路径>`；SW 发给持有盒的页面的 `fetch` 带 `app`（不带 `port`），页面向显示要（`appFile`），回 `FetchReply`
   的形状；内核里只多了 `displayCall` 转这一个调用的一支。垫片（`portal.sw.js`）只多认得 `app/<id>` 的那点（`portalAt()`、`portalName()`）与下一条。
 - **WebSocket**：包没有端口。包的页面里，指向页面自己的源、不带端口前缀的地址（`new WebSocket('/ws')`，相对地址也是）与包的地址当即失败（`error`、
-  `close` 1006），写明包没有服务器；写全某个端口的 Portal 地址（`/__portal__/<盒>/<端口>/…`）的照常连到那个端口，别的源交给浏览器的 WebSocket。
+  `close` 1006：按代码，浏览器步骤只核对了 `error`），写明包没有服务器；写全某个端口的 Portal 地址（`/__portal__/<盒>/<端口>/…`）的照常连到那个端口，别的源交给浏览器的 WebSocket。
   “包连盒里的服务”不在第 1 步。
 - **各回什么**：只认 `GET`、`HEAD`，别的 405（`Allow: GET, HEAD`）；没登记的 id、没有的文件、目录（包括包的根，没有索引页）、以 `/` 结尾却是文件的
   地址 404；解码之后有空段、`.`、`..`、NUL 或解不了码的 400；文件 200，`HEAD` 只有头（`Content-Length` 是文件的大小）。错误的正文是一行纯文本，
@@ -319,8 +320,8 @@ type WebLink =                                 // web.links 被问的：分得�
   `charset=utf-8`），不认的 `application/octet-stream`；`Cache-Control: no-store`（导航也带：文件随时会被改写，WebKit 的内存缓存不能给旧的）；
   `Content-Length` 在整个带回时。其余是 Portal 加的（嵌入方的 CSP、COEP、CORP）。
 - **大文件**：至多 1 MiB 的整个带回（显示读一次），更大的经内核的文件句柄按 64 KiB 流（读者要时才读）。大小为 0 的（空文件，也是设备、管道）给空的
-  正文，不读。WebKit 不能转移流，Portal 原有的退路照旧：页面先读完整个再交给 SW（同 `Link` 的响应，那里没有上限）。
-- **登记读几遍**：有网页窗口开着时显示一直看着登记（`watch('web')`），包的请求用看着的那份；没人看时每个请求重读一遍全部条目（只有不经窗口直接取包的
+  正文，不读；登记读清单、`.desktop` 条目、图标时也一样（指向 `/dev/zero` 的图标原来会让内核一直读下去，单元测试核对不读）。不能转移流的浏览器（推断 WebKit 是这样，没有核对它走的是哪条路）照 Portal 原有的退路：页面先读完整个再交给 SW（同 `Link` 的响应，那里没有上限）。
+- **登记读几遍**：有网页窗口开着时（`Link` 的也算）显示一直看着登记（`watch('web')`），包的请求用看着的那份；没人看时每个请求重读一遍全部条目（只有不经窗口直接取包的
   地址时）。看着的那份在一阵变化之后 100 ms 才更新：刚放进去的包在这之前取不到、`launch()` 也找不到（同 `.desktop`）。
 - 截图里的图片：原型的同源做法在 Firefox 里经 SW 的 SVG 图片没画进去（“实测”2）；产品的 `capturePortal()` 有没有同样的问题，第 2 步先量。
 - 盖板：第 1 步改成“没键盘的网页窗口的 iframe 不接指针事件、按在窗口元素上”（原型三种结构里都接得住；没画东西的盖板在原型的 Chromium frame 模式

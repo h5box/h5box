@@ -380,9 +380,14 @@ export class Apps {
     }
   }
 
+  /** The bytes of file `path`, as BoxFiles.read(); none of one of size 0 are read (a device or a pipe would not end). */
+  private read(path: string, max: number): Promise<Uint8Array | null> {
+    return this.files.stat(path)?.size === 0 ? Promise.resolve(new Uint8Array(0)) : this.files.read(path, max);
+  }
+
   /** The entry in `file`: null if Hidden (it hides others of its ID); undefined if it is none the registry takes (logged). */
   private async load(file: string, id: string, desktop: boolean): Promise<Entry | null | undefined> {
-    const bytes = await this.files.read(file, MAX_ENTRY);
+    const bytes = await this.read(file, MAX_ENTRY);
     if (!bytes) {
       if ((this.files.stat(file)?.size ?? 0) > MAX_ENTRY) this.tell(`${file} is left out: more than ${MAX_ENTRY} bytes`);
       return undefined;
@@ -583,7 +588,7 @@ export class Apps {
 
   /** The picture in `path`: a PNG (by its signature) or an SVG (by its name and an <svg> in it); null if it is neither or too large. */
   private async image(path: string): Promise<AppIcon | null> {
-    const data = await this.files.read(path, MAX_ICON);
+    const data = await this.read(path, MAX_ICON);
     if (!data) {
       if ((this.files.stat(path)?.size ?? 0) > MAX_ICON) this.tell(`the icon ${path} is not shown: more than ${MAX_ICON} bytes`);
       return null;

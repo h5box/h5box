@@ -210,6 +210,13 @@ describe('packages: the registry', () => {
     assert.equal((await apps.icon('org.example.notes'))?.type, 'image/svg+xml');
     assert.equal((await apps.icon(`${SYSTEM}/org.example.notes/icon.svg`))?.type, 'image/svg+xml');
     assert.equal(await apps.icon('org.example.plain'), null);
+    // An icon, or a desktop entry, that is a device: nothing to read (it would not end), none shown.
+    files.put('/dev/zero', 'device');
+    files.put(`${SYSTEM}/org.example.dev/manifest.json`, manifest({ id: 'org.example.dev', name: 'Dev', entry: 'i.html', icon: 'icon.png' }));
+    files.link(`${SYSTEM}/org.example.dev/icon.png`, '/dev/zero');
+    files.link('/usr/share/applications/zero.desktop', '/dev/zero');
+    assert.equal(await apps.icon('org.example.dev'), null);
+    assert.deepEqual((await apps.list()).map((a) => a.id).sort(), ['org.example.dev', 'org.example.notes', 'org.example.plain']);
     assert.deepEqual(await apps.webLaunch('org.example.notes'), {
       app: 'org.example.notes',
       name: 'Notes',

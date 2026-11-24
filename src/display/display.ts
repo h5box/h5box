@@ -102,7 +102,7 @@ export interface WindowInfo {
    * 网页窗口), whose content is the page's: its pid is 0 (no process), its appId '', its app the application it shows.
    */
   kind?: 'web';
-  /** A web window's address in the box (its Link's URL: a page of the box's own server). */
+  /** A web window's address in the box (its Link's URL: a page of the box's own server; a package's entry page as a file: URL). */
   url?: string;
 }
 
