@@ -170,6 +170,7 @@ flowchart TB
 - `docs/gui.md`：图形界面与两条桥的调研（形态、实验、线程与命令环、分期、取舍）；`docs/webgpu.md`：WebGPU 的选型、做法与数字。
 - `docs/display.md`：显示：`box.display` 的用法、窗口与屏幕、外壳、剪贴板、键盘、输入法、指针锁与全屏、拖入、常亮、agent 与用户的仲裁、协议。
 - `docs/desktop.md`：桌面：`.desktop` 的登记与图标、`apps`/`icon`/`launch`/`onApps`、桌面模式、网页窗口与它的安全、分步、要用户定的。
+- `docs/app-packages.md`：应用包的设计稿（待审，没有实现）：包与清单、隔离做法与代价、实测（原型在 `prototypes/app-packages/`）、分步、要用户定的。
 - `docs/browser-capabilities.md`：浏览器轻量能力的核实、实测与取舍；已做：指针锁全屏、frame 的 `allow`、存储、声音、输入法、拖入、常亮
 - `docs/audio.md`：声音（只播放）：`box.audio` 的用法、`/dev/dsp` 与 ioctl 表、采样率与缓冲、手势、frame、数字、要人测、以后。
 - `docs/audit.md`：审计记录：事件与字段、归属（含 HTTPS）、汇总、note 的来源、远程读取的开关、检查点与回滚、开销。

@@ -424,6 +424,7 @@ const box = await boot({ fallback: 'lite', commands });   // baseUrl 默认就�
 - `lite.worker.js` 的绝大部分是 just-bash 浏览器版本身：它已经打成一个压缩过的文件（1.26 MB），摇树不起作用，只导出 `InMemoryFs` 也有 909 KB。所以页面一侧不引用它，全放在 Worker 里。
 - 浏览器测试断言：隔离的页面带 `fallback` 时，一个 `lite*.js` 也不请求。
 - 挂载目录（`dirfs.ts`、页面一侧的 `handleAccess`/`serveAccess`）加了这些（不带 source map 的构建，对 62b0aa1）：`lite.js` 13,463 → 20,703 B（gzip -9 5,539 → 8,242），`lite.worker.js` 1,290,437 → 1,303,187 B（gzip -9 364,274 → 368,167）；`h5box.js` +51 B。
+- 精简 box 没有显示：`box.display` 换成一个只会拒绝的桩（`src/lite/display.ts`：每个调用照没有内核的 `box.display` 拒绝，`EOPNOTSUPP`，同样的错误类型与消息；三个订阅回停止的函数），`lite.js` 29,017 → 24,746 B（gzip -9 10,764 → 9,615；974f65f，后一个数在 7e89502 上又量过一遍）。
 
 ## 依赖与许可
 
