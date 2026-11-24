@@ -1,7 +1,7 @@
 // The release package of the built files (scripts/pack-dist.mjs, docs/architecture.md 构建与发布件):
 // packed from the dist/ this run built, checked with sha256sum -c, unpacked, and served on its own by
 // scripts/serve.mjs at /h5box/ (with the demo's image beside it, as an embedder would host one). A page of
-// that server boots a full box with the package's files (and agent.js runs a command in it), one in the
+// that server boots a full box with the package's files (and agent.js runs a command in it and loads its desktop tools), one in the
 // package's frame.html, and, on a page without cross-origin isolation, the package's lite box.
 
 import { execFileSync } from 'node:child_process';
@@ -28,8 +28,10 @@ async function bootFromPackage({ base, frameBase, mode }) {
     const out = { mode: box.mode, stdout: r.stdout, exitCode: r.exitCode };
     if (mode === 'page') {
       const { AgentToolkit } = await limit('import agent.js', import(`${base}agent.js`));
-      const kit = new AgentToolkit(box, { cwd: '/root' });
+      const kit = new AgentToolkit(box, { cwd: '/root', desktop: true });
       out.agent = (await limit('kit.exec()', kit.exec('echo agent-ok'))).stdout;
+      // The desktop tools come from agent.desktop.js next to agent.js, loaded at their first use.
+      out.desktop = typeof (await limit('kit.desktop()', kit.desktop())).input;
       await limit('kit.close()', kit.close());
     }
     return out;
@@ -72,11 +74,11 @@ export default async function ({ step, assert, root, page }) {
     p.on('console', (msg) => msg.type() === 'error' && errors.push(msg.text()));
     p.on('pageerror', (err) => errors.push(String(err)));
 
-    await step('dist package: a page boots a full box from it, and agent.js runs a command there', async () => {
+    await step('dist package: a page boots a full box from it, agent.js runs a command there and loads its desktop tools', async () => {
       // Any document of the server will do: it is cross-origin isolated (scripts/serve.mjs).
       await p.goto(`http://127.0.0.1:${isolated}/h5box/MANIFEST.json`);
       const r = await p.evaluate(bootFromPackage, { base: `http://127.0.0.1:${isolated}/h5box/`, mode: 'page' });
-      assert.deepEqual(r, { mode: 'full', stdout: 'Linux\nfrom-the-package\n', exitCode: 0, agent: 'agent-ok\n' });
+      assert.deepEqual(r, { mode: 'full', stdout: 'Linux\nfrom-the-package\n', exitCode: 0, agent: 'agent-ok\n', desktop: 'function' });
     });
 
     await step("dist package: a box in the package's frame.html", async () => {
