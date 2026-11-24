@@ -520,5 +520,6 @@ RELEASE_OUT=<出附件的目录> RELEASE_PREV=<上一个带程序包的 release 
   2. `RELEASE_APPS` 换成发版回归所用的程序包；它与试做的那份比多了、换了 wheel 或程序时，照上一条改 `components.tsv`、三个文档与输入。
   3. 定日期：`release.sh` 的第二个参数给发版当天（UTC），它是两个附件里每个成员的时间；同样的输入与日期再出一遍，两个附件逐字节相同。
   4. `check.sh` 打出 `CHECK-DONE`（它要 `RELEASE_PREV`：上一版源码附件的每个文件不在这一版里就要在 `archive/`）；release 的 `SHA256SUMS`
-     是 `pack:dist` 的那份后接这两个附件各一行。`$RELEASE_OUT/archive/`（不附的源码与它的 `SHA256SUMS`）留在出附件的机器上，不上传。
+     是 `pack:dist` 的那份后接传上去的附件各一行。目前仍是内部版本：源码附件照常出、核对，但不传 release，留在出附件的机器上
+     （所有者 2026-11-25 定），它的 sha256 记在同一目录。`$RELEASE_OUT/archive/`（不附的源码与它的 `SHA256SUMS`）留在出附件的机器上，不上传。
   5. 发布之后：本页上面的表按新附件的 `THIRD-PARTY.md` 更新，“相对上一版的改动”一节改写成已发布的说明。
