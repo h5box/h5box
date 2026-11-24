@@ -702,6 +702,10 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
 - 没查清（WebKit，只作记录）：`99-display-webwin` 页面模式的“what an agent starts while the user types in foot opens under it and gets no key”
   败 1 次（11-25，303de82 的记录轮，显示的 18 个步骤文件加 `56-frame-reach`、八片同时跑）：foot 收到的少了一个 `h`。
   同一代码只跑这一个步骤文件两轮、2bd6e5c 两轮都过。那一批的改动在页面模式下不起作用（没有嵌入方的端口）。
+- 没查清（集成，负载下）：`agent.test.ts` 的“ends everything an aborted command started and keeps the shell (bash)”败 1 次（11-25，
+  v0.5.0 定版的树 070b214 的整套回归，Chromium、Firefox、WebKit 同时在跑）：中止之后下一条命令的输出开头多一个换行（`'\n130 /tmp\n…'`）。
+  ash 的同一现象此前已改成按标记归属（上面“这一批修掉的”），bash 是第一次。会话的代码（`src/agent/shell.ts`）那一批没改。推断与 ash 那次
+  同类：bash 在收尾的标记之后、等下一行时往 stdout 写了一个换行；没复现。
 
 门槛的某一道失败时不自动重试，先对照上面的归类：是“产品的问题”“没查清”“测试自己的时限”里列着的已知偶发，就单独复跑那一道
 （`--lane <道>`），通过才算过，并在这一批的合入记录里记一次；不在里面的按新问题处理（定位、归类，修掉或补进这张清单）。
