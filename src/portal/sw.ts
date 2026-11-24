@@ -4,9 +4,14 @@
 //
 //   /__portal__/<box id>/<port>/<path>
 //
+// and the box's packages (docs/app-packages.md) one for their files:
+//
+//   /__portal__/<box id>/app/<package id>/<path>
+//
 // Requests to those URLs never reach the network. The worker finds the page
 // that owns the box, which performs the request against the box's TCP port
-// and hands back the response with its body as a stream: bytes reach the
+// (or reads the package's file in the box: the display says which, by what it
+// registered) and hands back the response with its body as a stream: bytes reach the
 // requesting document as the server produces them, and a document that stops
 // reading (an aborted fetch, a closed frame) closes the connection in the box.
 // Pages loaded through a portal (for example in an iframe) keep working when
@@ -40,6 +45,8 @@ import {
   POLICY_QUERY,
   PORTAL_PREFIX,
   SHIM_ATTRIBUTE,
+  portalAt,
+  portalName,
   portalWorkerPolicy,
   type CaptureOp,
   type CaptureQuery,
@@ -52,6 +59,7 @@ import {
   type OwnerQuery,
   type Policy,
   type PolicyQuery,
+  type Portal,
 } from './protocol.ts';
 import { installCapture } from './capture.ts';
 import { installRouting } from './routing.ts';
@@ -67,30 +75,17 @@ const CLIENTS_CACHE = 'h5box-portal-clients';
 /** A remembered client that is gone is forgotten after this long (a new one is not there yet). */
 const CLIENT_GRACE_MS = 60000;
 
-interface Portal {
-  box: string;
-  port: number;
-}
-
-interface Target extends Portal {
-  path: string;
-}
+type Target = Portal & { path: string };
 
 const encoder = new TextEncoder();
 
 function parse(pathname: string, search: string): Target | null {
-  if (!pathname.startsWith(PORTAL_PREFIX)) return null;
-  const rest = pathname.slice(PORTAL_PREFIX.length);
-  const m = /^([^/]+)\/(\d+)(\/.*)?$/.exec(rest);
-  if (!m) return null;
-  return { box: m[1], port: Number(m[2]), path: (m[3] ?? '/') + search };
+  const at = pathname.startsWith(PORTAL_PREFIX) ? portalAt(pathname.slice(PORTAL_PREFIX.length)) : null;
+  return at && { ...at.portal, path: at.path + search };
 }
 
-/** The portal of a "<box>/<port>" value (the shim's attribute, a remembered client). */
-function portalOf(value: string | null | undefined): Portal | null {
-  const m = /^([^/]+)\/(\d+)$/.exec(value ?? '');
-  return m ? { box: m[1], port: Number(m[2]) } : null;
-}
+/** The portal a name (portalName(): the shim's attribute, a remembered client) names. */
+const portalOf = (value: string | null | undefined): Portal | null => portalAt(value ?? '')?.portal ?? null;
 
 /**
  * A Location header of the box's server (which is "localhost:<port>" to
@@ -106,7 +101,7 @@ export function portalLocation(value: string, target: Target, origin: string): s
     return value;
   }
   if (url.origin !== server) return value;
-  return `${origin}${PORTAL_PREFIX}${target.box}/${target.port}${url.pathname}${url.search}${url.hash}`;
+  return `${origin}${PORTAL_PREFIX}${portalName(target)}${url.pathname}${url.search}${url.hash}`;
 }
 
 function concat(a: Uint8Array, b: Uint8Array): Uint8Array {
@@ -250,11 +245,12 @@ export function startServiceWorker(sw: ServiceWorkerGlobalScope): void {
     restored = true;
   })();
 
-  async function remember(id: string, { box, port }: Portal): Promise<void> {
-    portalClients.set(id, { box, port });
+  async function remember(id: string, portal: Portal): Promise<void> {
+    const name = portalName(portal);
+    portalClients.set(id, portalOf(name)!);
     try {
       const cache = await sw.caches.open(CLIENTS_CACHE);
-      await cache.put(keyOf(id), Response.json({ portal: `${box}/${port}`, at: Date.now() })); // wall clock: kept in the cache across the worker's restarts
+      await cache.put(keyOf(id), Response.json({ portal: name, at: Date.now() })); // wall clock: kept in the cache across the worker's restarts
       for (const key of await cache.keys()) {
         const entry = await (await cache.match(key))?.json();
         if (Date.now() - (entry?.at ?? 0) > CLIENT_GRACE_MS && !(await sw.clients.get(idOf(key)))) { // wall clock: kept in the cache across the worker's restarts
@@ -311,7 +307,7 @@ export function startServiceWorker(sw: ServiceWorkerGlobalScope): void {
   /** `csp`: the server's policies. One with a nonce, the embedder's first, lets the shim run with the same nonce. */
   function shimTag(target: Target, csp: string | null): Uint8Array {
     const nonce = /'nonce-([^']+)'/.exec(`${policyNow() ?? ''} ${csp ?? ''}`)?.[1];
-    const attrs = `src="${escapeAttribute(shimSrc)}" ${SHIM_ATTRIBUTE}="${escapeAttribute(`${target.box}/${target.port}`)}"`;
+    const attrs = `src="${escapeAttribute(shimSrc)}" ${SHIM_ATTRIBUTE}="${escapeAttribute(portalName(target))}"`;
     return encoder.encode(`<script ${attrs}${nonce ? ` nonce="${escapeAttribute(nonce)}"` : ''}></script>`);
   }
 
@@ -326,7 +322,7 @@ export function startServiceWorker(sw: ServiceWorkerGlobalScope): void {
     });
     const op: FetchOp = {
       type: 'fetch',
-      port: target.port,
+      ...(target.app === undefined ? { port: target.port } : { app: target.app }),
       request: { method: request.method, path: target.path, headers: [...request.headers], body },
     };
     owner.postMessage(op);
@@ -491,7 +487,7 @@ if (typeof ServiceWorkerGlobalScope === 'function' && globalThis instanceof Serv
   const home = portalOf(shim?.getAttribute(SHIM_ATTRIBUTE));
   if (shim && home) {
     installWebSocketShim(home);
-    installRouting(home.box, home.port);
+    installRouting(portalName(home));
     // Its drawing script, next to this one (with its query, a version say), with this one's nonce (a policy that lets
     // this one in by it).
     installCapture(new URL(CAPTURE_SCRIPT + new URL(shim.src).search, shim.src).href, shim.nonce);

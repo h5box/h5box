@@ -33,6 +33,7 @@ import { DECIDE_MS, type DropData, dropData, Drags } from './dnd.ts';
 import type { DisplayHost, FileHandle, GpuLink } from './host.ts';
 import { keymapText, Modifiers } from './keymap.ts';
 import { BUTTON_CODES, KEY_CODES, keyFor } from './keys.ts';
+import { packageFile, type PackageFile } from './packages.ts';
 import { encodePng } from './png.ts';
 import { convert, fitWithin } from './pixels.ts';
 import { ADJUST_BITS, complete, MAX_ANCHOR, newRules, place as placePopup, type Rect, type Rules } from './positioner.ts';
@@ -195,13 +196,14 @@ const ESTALE = 116;
 /**
  * What the embedder is asked when Link entry `app` is launched (ServiceEvent 'webAsk', docs/desktop.md 网页窗口): whether
  * its page of the box's own server, `url` as the entry has it (`port`, `path`), opens in a web window, and at which
- * address of the Portal's. It answers with webAnswer().
+ * address of the Portal's. It answers with webAnswer(). For package `app` (docs/app-packages.md) there is no `port`:
+ * `url` is its entry page's file in the box, `path` where the package's portal has it.
  */
 export interface WebAsk {
   ask: number;
   app: string;
   url: string;
-  port: number;
+  port?: number;
   path: string;
 }
 
@@ -2943,6 +2945,8 @@ export class Display implements ClientHost {
       minimized: false,
     };
     this.add(w, agent && this.userOperating());
+    // While web windows are open the registry stays read (a package's files go by it, apps.ts package()).
+    this.apps_().watch('web', true);
     this.updatePointer();
     this.refresh();
     return w.id;
@@ -2954,6 +2958,7 @@ export class Display implements ClientHost {
     if (i < 0) return;
     if (this.moving?.w === w) this.moving = null;
     this.stack.splice(i, 1);
+    if (!this.stack.some(isWeb)) this.appRegistry?.watch('web', false);
     if (this.webFocus === w) this.focusOn(this.topmost());
     this.updatePointer();
     this.refresh();
@@ -2964,6 +2969,12 @@ export class Display implements ClientHost {
     w.minimized = false;
     w.state = state;
     this.refresh();
+  }
+
+  /** What the Portal gives for `method` on `path` of package `id` (packages.ts packageFile()), by what is registered now. */
+  async appFile(id: string, method: string, path: string): Promise<PackageFile> {
+    const [i, m, p] = [id, method, path].map(String);
+    return packageFile(this.host.boxFiles!, await this.apps_().package(i), i, m, p);
   }
 
   /** Calls `listener` when the applications change (settled, once for changes close together); null: no one. */

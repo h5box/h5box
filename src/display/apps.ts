@@ -1,5 +1,6 @@
-// The box's applications (docs/desktop.md): what freedesktop's desktop entries in the box say, as the embedder, an agent
-// and the desktop shell list, draw and start them through box.display (apps(), icon(), launch(), onApps()).
+// The box's applications (docs/desktop.md): what freedesktop's desktop entries in the box say, and the box's application
+// packages (packages.ts, docs/app-packages.md), as the embedder, an agent and the desktop shell list, draw and start them
+// through box.display (apps(), icon(), launch(), onApps()).
 //
 // The registry (Apps) reads the box's files through the display's host (DisplayHost.files): the entries in the
 // applications directories by desktop file ID, the first in precedence of an ID winning (a Hidden one hides it), the
@@ -10,19 +11,22 @@
 
 import { EINVAL, ENOENT, expandExec, failure, list, localized, locales, parseEntry, splitExec, truth, unescape, type Keys } from './desktop-entry.ts';
 import type { BoxFiles, DisplayHost } from './host.ts';
+import { packageInfo, packageLaunch, scanPackages, type Package } from './packages.ts';
 
 /** An application of the box: a desktop entry (freedesktop's Desktop Entry Specification), as the box has it now. */
 export interface AppInfo {
   /**
    * Its desktop file ID (the entry's path below an `applications` directory, `/` as `-`: 'foot.desktop'); for a
-   * launcher on the desktop (a `.desktop` file in ~/Desktop) its path in the box ('/root/Desktop/foot.desktop').
+   * launcher on the desktop (a `.desktop` file in ~/Desktop) its path in the box ('/root/Desktop/foot.desktop'); a
+   * package's id ('org.example.notes').
    */
   id: string;
   /**
-   * What it is: a program in the box ('Application'), or a link to a URL ('Link'): launch() opens a page of the box's
-   * own server in a web window (docs/desktop.md 网页窗口), and no other address.
+   * What it is: a program in the box ('Application'); a link to a URL ('Link'): launch() opens a page of the box's
+   * own server in a web window (docs/desktop.md 网页窗口), and no other address; or an application package ('Package',
+   * docs/app-packages.md): launch() opens its entry page in a web window. Code that tells them apart goes by this.
    */
-  type: 'Application' | 'Link';
+  type: 'Application' | 'Link' | 'Package';
   /** Its name (Name), in the language asked for where the entry has one (Name[zh_CN]), else as it is. */
   name: string;
   /** What kind of program it is (GenericName: 'Terminal'), and a line about it (Comment): localized likewise. */
@@ -37,6 +41,8 @@ export interface AppInfo {
   terminal?: true;
   /** A Link's URL. */
   url?: string;
+  /** A package's entry page: a path in it (its directory is where `file`, its manifest, is). */
+  entry?: string;
   /** Categories and MIME types it says it is of and handles (Categories, MimeType). */
   categories: string[];
   mimeTypes: string[];
@@ -200,6 +206,8 @@ interface Scan {
   /** Applications by the app_id their windows have: their ID without .desktop, StartupWMClass; and lower case. */
   byAppId: Map<string, string>;
   byLower: Map<string, string>;
+  /** The application packages by id (packages.ts). */
+  packages: Map<string, Package>;
 }
 
 const PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
@@ -216,6 +224,8 @@ export class Apps {
   /** Who watches (the embedder, the page); the host's watch while anyone does; a read again due. */
   private readonly watchers = new Set<string>();
   private unwatch: (() => void) | null = null;
+  /** The directories the host's watch has. */
+  private watched: string[] = [];
   private settling: ReturnType<typeof setTimeout> | null = null;
   /** When the first of the changes not read yet came (performance.now()). */
   private since = 0;
@@ -250,6 +260,7 @@ export class Apps {
     else if (had && !this.watchers.size) {
       this.unwatch?.();
       this.unwatch = null;
+      this.watched = [];
       this.fresh = null;
       if (this.settling) clearTimeout(this.settling);
       this.settling = null;
@@ -269,7 +280,11 @@ export class Apps {
         if (!this.watchers.size || this.fresh !== scan) return;
         this.unwatch?.();
         this.unwatch = this.files.watch(s.dirs, () => this.reread(true));
+        // What changed in a directory watched only from now on (a package's manifest written after it was read) went unseen.
+        const grew = s.dirs.some((d) => !this.watched.includes(d));
+        this.watched = s.dirs;
         if (settle && s.sig !== before) this.events.changed();
+        if (grew) this.reread(true);
       });
     };
     if (!settle) return go();
@@ -288,16 +303,25 @@ export class Apps {
     const lang = options?.lang;
     if (lang !== undefined && typeof lang !== 'string') throw failure(EINVAL, 'apps: lang is not a string');
     const tries = locales(lang);
-    return [...(await this.current()).entries.values()].map((e) => this.info(e, tries));
+    const s = await this.current();
+    return [...[...s.entries.values()].map((e) => this.info(e, tries)), ...[...s.packages.values()].map((p) => packageInfo(p, tries))];
+  }
+
+  /** Package `id` as registered now (packages.ts); undefined for none. */
+  async package(id: string): Promise<Package | undefined> {
+    return (await this.current()).packages.get(id);
   }
 
   /**
    * What launch(id) opens in a web window: a Link entry's page of the box's own server (boxPage(), which refuses other
-   * addresses), the application its window is of and its name; null for an Application (or none: launch() says so).
-   * EINVAL for files or uris (a web window takes none).
+   * addresses), or a package's entry page (packageLaunch(): no port), the application its window is of and its name; null
+   * for an Application (or none: launch() says so). EINVAL for files or uris (a web window takes none).
    */
-  async webLaunch(id: string, options: LaunchOptions = {}): Promise<{ app: string; name: string; url: string; port: number; path: string } | null> {
-    const e = typeof id === 'string' && id ? (await this.current()).entries.get(id) : undefined;
+  async webLaunch(id: string, options: LaunchOptions = {}): Promise<{ app: string; name: string; url: string; port?: number; path: string } | null> {
+    const s = typeof id === 'string' && id ? await this.current() : undefined;
+    const p = s?.packages.get(id);
+    if (p) return packageLaunch(p, options);
+    const e = s?.entries.get(id);
     if (e?.type !== 'Link') return null;
     if (options?.files?.length || options?.uris?.length) throw failure(EINVAL, `launch: ${id} opens in a web window, which takes no files or uris`);
     const url = unescape(e.keys.get('URL')!);
@@ -419,6 +443,8 @@ export class Apps {
     for (const d of DATA) await walk(`${d}/applications`, '', 0);
     dirs.push(DESKTOP);
     for (const n of names(DESKTOP)) if (!n.dir && n.name.endsWith('.desktop')) await read(`${DESKTOP}/${n.name}`, `${DESKTOP}/${n.name}`, true);
+    const { packages, dirs: packageDirs } = await scanPackages(f, (m) => this.tell(m), (id) => taken.has(id));
+    dirs.push(...packageDirs);
     // A launcher on the desktop named as an application and with its keys is that application's: one program, one id.
     for (const e of entries.values()) {
       const of = e.desktop ? entries.get(e.id.slice(DESKTOP.length + 1)) : undefined;
@@ -443,8 +469,8 @@ export class Apps {
       for (const key of [stem, wm]) if (key && !byAppId.has(key)) byAppId.set(key, e.id);
       for (const key of [stem, wm]) if (key && !byLower.has(key.toLowerCase())) byLower.set(key.toLowerCase(), e.id);
     }
-    const sig = JSON.stringify([...entries.values()].map((e) => [e.id, e.file, [...e.keys]]));
-    const scan: Scan = { entries, themes, dirs, sig, byAppId, byLower };
+    const sig = JSON.stringify([[...entries.values()].map((e) => [e.id, e.file, [...e.keys]]), [...packages.values()]]);
+    const scan: Scan = { entries, themes, dirs, sig, byAppId, byLower, packages };
     this.last = scan;
     return scan;
   }
@@ -530,11 +556,13 @@ export class Apps {
     if (typeof name !== 'string' || !name) throw failure(EINVAL, 'icon: the name is not a string');
     const s = await this.current();
     let icon: string | undefined = name;
-    if (name.endsWith('.desktop')) {
+    const p = s.packages.get(name);
+    if (p) icon = p.icon && `${p.dir}/${p.icon}`;
+    else if (name.endsWith('.desktop')) {
       const e = s.entries.get(name);
       icon = e && localized(e.keys, 'Icon', []);
-      if (!icon) return null;
     }
+    if (!icon) return null;
     if (icon.startsWith('/')) return this.image(icon);
     if (icon.includes('/') || icon === '.' || icon === '..' || icon.length > 255) return null;
     const stem = icon.replace(/\.(png|svg|xpm)$/, '');

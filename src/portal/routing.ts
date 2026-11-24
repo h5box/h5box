@@ -1,6 +1,7 @@
 // Front-end routing in portal documents.
 //
-// A portal document's address is /__portal__/<box>/<port>/<path>, so a router
+// A portal document's address is /__portal__/<box>/<port>/<path> (a package's:
+// /__portal__/<box>/app/<id>/<path>, protocol.ts portalAt()), so a router
 // in history mode (React Router, Vue Router) that matches location.pathname
 // against "/" and "/about" matches nothing. In a frame (the preview), the
 // document therefore drops the prefix from its address before the
@@ -30,10 +31,10 @@
 
 import { PORTAL_PREFIX } from './protocol.ts';
 
-/** Keeps the routes of the portal document of `box` and `port` at the root, see above. */
-export function installRouting(box: string, port: number): void {
+/** Keeps the routes of the document of portal `name` (protocol.ts portalName()) at the root, see above. */
+export function installRouting(name: string): void {
   if (!('navigation' in window)) return;
-  const prefix = `${PORTAL_PREFIX}${box}/${port}`;
+  const prefix = PORTAL_PREFIX + name;
   /** A URL on the document's own server that does not say so (no prefix). */
   const own = (url: URL): boolean => url.origin === location.origin && !url.pathname.startsWith(PORTAL_PREFIX);
   const withPrefix = (href: string): string => {

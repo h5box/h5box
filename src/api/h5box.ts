@@ -557,7 +557,7 @@ export class H5Box {
     this.framed = portals !== undefined;
     this.portalHost = portals ?? pagePortals(link);
     this.audit = new BoxAudit(link, audit);
-    this.display = new BoxDisplay(link, () => this.env, screens, () => this.portalUrl);
+    this.display = new BoxDisplay(link, () => this.env, screens, () => this.portals.base);
     // --- sound (begin) ---
     this.sound = boxAudio(link);
     this.audio = this.sound.audio;

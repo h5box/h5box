@@ -1,6 +1,6 @@
-// Who lets a Link's page of the box's own server open in a web window (docs/desktop.md 网页窗口): box.display's answer
-// to the display's ask (ServiceEvent webAsk), by attach()'s web.links, else by where the screen is; and attach()'s check
-// of web. With a fake kernel link and fake screens: the display's side is display.test.ts's, the browser's the step's.
+// Who lets a Link's page of the box's own server, or a package's entry page (docs/app-packages.md), open in a web window
+// (docs/desktop.md 网页窗口): box.display's answer to the display's ask (ServiceEvent webAsk), by attach()'s web.links,
+// else by where the screen is; and attach()'s check of web. With a fake kernel link and fake screens: the display's side is display.test.ts's, the browser's the step's.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { BoxDisplay, type ScreenHost } from '../../src/api/display.ts';
@@ -30,11 +30,16 @@ function setup(here: boolean, portals = true) {
     detach: () => gate.detach,
     remove: () => {},
   };
-  const display = new BoxDisplay(link as never, () => ({}), screens, () => (portals ? (port) => `http://127.0.0.1:8080/__portal__/b/${port}/` : null));
+  const display = new BoxDisplay(link as never, () => ({}), screens, () => (portals ? 'http://127.0.0.1:8080/__portal__/b/' : null));
   let next = 1;
-  /** Asks about Link `app`'s page on port 8123, path /a?b: the ask's number; its answer, once there is one. */
-  const deliver = (app = 'notes.desktop'): number => {
-    const a: WebAsk = { ask: next++, app, url: 'http://localhost:8123/a?b', port: 8123, path: '/a?b' };
+  /**
+   * Asks about Link `app`'s page on port 8123, path /a?b (a package `app`'s: its entry page, sub/a b.html): the ask's
+   * number; its answer, once there is one.
+   */
+  const deliver = (app = 'notes.desktop', pkg = false): number => {
+    const a: WebAsk = pkg
+      ? { ask: next++, app, url: `file:///usr/share/h5box/apps/${app}/sub/a%20b.html`, path: '/sub/a%20b.html' }
+      : { ask: next++, app, url: 'http://localhost:8123/a?b', port: 8123, path: '/a?b' };
     display.answerLink(a);
     return a.ask;
   };
@@ -42,7 +47,7 @@ function setup(here: boolean, portals = true) {
     for (let i = 0; i < 50 && !answers.has(n); i++) await new Promise((r) => setTimeout(r, 1));
     return answers.get(n);
   };
-  const ask = (app?: string): Promise<unknown> => wait(deliver(app));
+  const ask = (app?: string, pkg?: boolean): Promise<unknown> => wait(deliver(app, pkg));
   const el = { nodeType: 1 } as unknown as Element;
   return { display, ask, deliver, wait, answers, gate, attached, el };
 }
@@ -75,7 +80,7 @@ describe('box.display: which Link pages open in web windows (web.links)', () => 
       // The function stays with the embedder: the screen is given the rest.
       assert.deepEqual(s.attached, [{ desktop: true }]);
       assert.deepEqual(await s.ask(), { url: 'http://127.0.0.1:8080/__portal__/b/8123/a?b' });
-      assert.deepEqual(asked, [{ url: 'http://localhost:8123/a?b', app: 'notes.desktop', port: 8123 }]);
+      assert.deepEqual(asked, [{ type: 'Link', url: 'http://localhost:8123/a?b', app: 'notes.desktop', port: 8123 }]);
       answer = () => 'yes';
       assert.ok(refused(13, /web\.links does not let it open/)(await s.ask()), 'truthy is not true');
       answer = async (l) => l.app === 'notes.desktop';
@@ -85,6 +90,29 @@ describe('box.display: which Link pages open in web windows (web.links)', () => 
         throw new Error('no way');
       };
       assert.ok(refused(13, /no way/)(await s.ask()));
+    }
+  });
+
+  it("a package asks as a Link does, without a port: web.links tells it by its type; it opens at the package's portal", async () => {
+    const page = setup(true);
+    await page.display.attach(page.el, {});
+    assert.ok(refused(13, /org\.example\.notes: file:.*web: \{ links \}/)(await page.ask('org.example.notes', true)));
+    const frame = setup(false);
+    await frame.display.attach(frame.el, {});
+    assert.deepEqual(await frame.ask('org.example.notes', true), { url: 'http://127.0.0.1:8080/__portal__/b/app/org.example.notes/sub/a%20b.html' });
+    const bare = setup(false, false);
+    await bare.display.attach(bare.el, {});
+    assert.ok(refused(95, /org\.example\.notes: .*package.*enablePortals/)(await bare.ask('org.example.notes', true)));
+    for (const here of [true, false]) {
+      const s = setup(here);
+      const asked: unknown[] = [];
+      await s.display.attach(s.el, { web: { links: (l) => (asked.push(l), l.type === 'Package') } });
+      assert.deepEqual(await s.ask('org.example.notes', true), { url: 'http://127.0.0.1:8080/__portal__/b/app/org.example.notes/sub/a%20b.html' });
+      assert.ok(refused(13, /does not let it open/)(await s.ask()));
+      assert.deepEqual(asked, [
+        { type: 'Package', url: 'file:///usr/share/h5box/apps/org.example.notes/sub/a%20b.html', app: 'org.example.notes' },
+        { type: 'Link', url: 'http://localhost:8123/a?b', app: 'notes.desktop', port: 8123 },
+      ]);
     }
   });
 

@@ -554,6 +554,64 @@ describe("portals: the embedder's Content-Security-Policy (PortalOptions.csp)", 
     }
   });
 
+  it("a package's address (docs/app-packages.md): the box's page answers with what the display gives, as a port's (the policy, COEP, the shim); its documents' requests follow it, also once the worker was started again; a large file streams", async () => {
+    const o = world();
+    const big = new Uint8Array(200 * 1024).map((_, i) => i % 251);
+    const asked: unknown[][] = [];
+    const handles = new Map<number, number>();
+    const link: KernelLink = {
+      call: async <T>(method: string, ...args: unknown[]) => {
+        asked.push([method, ...args]);
+        if (method === 'display' && args[0] === 'appFile') {
+          const [, id, , path] = args as string[];
+          if (id !== 'org.x') return { status: 404, statusText: 'Not Found', headers: [['Content-Type', 'text/plain; charset=utf-8']], body: encoder.encode('no package\n') } as T;
+          if (path === '/big.bin') return { status: 200, statusText: 'OK', headers: [['Content-Type', 'application/octet-stream']], body: null, file: '/pk/big.bin' } as T;
+          const html = path.startsWith('/index.html') || path.startsWith('/two.html');
+          const body = encoder.encode(html ? `<!doctype html><p>${path}` : `/* ${path} */`);
+          return { status: 200, statusText: 'OK', headers: [['Content-Type', html ? 'text/html; charset=utf-8' : 'text/javascript; charset=utf-8'], ['Cache-Control', 'no-store']], body } as T;
+        }
+        if (method === 'open') return (handles.set(handles.size + 1, 0), handles.size) as T;
+        if (method === 'read') {
+          const at = handles.get(args[0] as number)!;
+          handles.set(args[0] as number, at + (args[1] as number));
+          return big.slice(at, at + (args[1] as number)) as T;
+        }
+        if (method === 'close') return (handles.delete(args[0] as number), undefined) as T;
+        throw new Error(`unexpected ${method}`);
+      },
+      onEvent() {},
+      close: async () => {},
+    };
+    await servePortals(link, 'b1', SW, POLICY);
+    const doc = handled(await o.request('/__portal__/b1/app/org.x/index.html?v=1', { mode: 'navigate', resultingClientId: 'pkg' }));
+    assert.equal(doc.text, '<!doctype html><script src="/dist/portal.sw.js" data-h5box-portal="b1/app/org.x"></script><p>/index.html?v=1');
+    assert.deepEqual(
+      ['content-security-policy', 'cross-origin-embedder-policy', 'cache-control', 'content-type'].map((h) => doc.headers.get(h)),
+      [POLICY, 'require-corp', 'no-store', 'text/html; charset=utf-8'],
+    );
+    // Its document's own requests, by its client (an address without the prefix, as in a frame), and its next page by its referrer.
+    assert.equal(handled(await o.request('/a/b.js', { clientId: 'pkg' })).text, '/* /a/b.js */');
+    assert.equal(handled(await o.request('/two.html', { mode: 'navigate', referrer: '/__portal__/b1/app/org.x/index.html', resultingClientId: 'two' })).text.endsWith('<p>/two.html'), true);
+    o.restart();
+    assert.equal(handled(await o.request('/c.js', { clientId: 'pkg' })).text, '/* /c.js */');
+    assert.deepEqual(
+      asked.filter((a) => a[1] === 'appFile').map((a) => a.slice(2)),
+      [
+        ['org.x', 'GET', '/index.html?v=1'],
+        ['org.x', 'GET', '/a/b.js'],
+        ['org.x', 'GET', '/two.html'],
+        ['org.x', 'GET', '/c.js'],
+      ],
+    );
+    const none = handled(await o.request('/__portal__/b1/app/org.y/index.html'));
+    assert.deepEqual([none.status, none.text, none.headers.get('content-security-policy')], [404, 'no package\n', POLICY]);
+    // A large file: read in pieces as the reader wants them, its handle closed at the end.
+    const res = await o.request('/__portal__/b1/app/org.x/big.bin');
+    assert.notEqual(res, 'not handled');
+    assert.equal(asked.filter((a) => a[0] === 'read').length, Math.ceil(big.byteLength / (64 * 1024)) + 1);
+    assert.deepEqual([handles.size, asked.filter((a) => a[0] === 'open')], [0, [['open', '/pk/big.bin', 0]]]);
+  });
+
   it('the worker makes every response in one place (boxResponse), where the policy goes in: a new kind of response cannot leave it out', async () => {
     const source = await readFile(new URL('../../src/portal/sw.ts', import.meta.url), 'utf8');
     const made = source.match(/new Response\(|Response\.(json|error|redirect)\(/g);

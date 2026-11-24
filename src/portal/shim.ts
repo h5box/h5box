@@ -9,20 +9,19 @@
 // worker. Any other URL gets the browser's WebSocket. The connection closes
 // when the socket does, or when the document goes away.
 //
+// A package (docs/app-packages.md) has no server: a WebSocket to its addresses
+// (in its documents, the page's own origin without a port's prefix) fails as
+// one that nothing accepts.
+//
 // Not covered: workers started by the document (they keep the browser's
 // WebSocket), documents that are not HTML (an SVG image, a PDF), and pages
 // whose Content-Security-Policy blocks the script (unless it allows the page's
 // origin, or uses a nonce, which the script element then carries).
 
-import { CONNECT_REQUEST, PORTAL_PREFIX, type ConnectReply, type ConnectRequest } from './protocol.ts';
+import { CONNECT_REQUEST, PORTAL_PREFIX, portalAt, type ConnectReply, type ConnectRequest, type Portal } from './protocol.ts';
 import { BoxWebSocket, type ByteDuplex } from './websocket.ts';
 
-interface Route {
-  box: string;
-  port: number;
-  path: string;
-  url: string;
-}
+type Route = Portal & { path: string; url: string };
 
 /**
  * Asks the page owning `box`, through the service worker, for a connection to
@@ -55,11 +54,10 @@ async function connectThroughPortal(box: string, port: number): Promise<ByteDupl
   return { readable: reply.readable, writable: reply.writable, close: release };
 }
 
-/** Installs the shim in a document served by `home`, the portal of a box's port. */
-export function installWebSocketShim(home: { box: string; port: number }): void {
+/** Installs the shim in a document served by `home`, the portal of a box's port or package. */
+export function installWebSocketShim(home: Portal): void {
   const Native = globalThis.WebSocket;
   if (!Native) return;
-  const portalPath = new RegExp(`^${PORTAL_PREFIX}([^/]+)/(\\d+)(/.*)?$`);
 
   /** Where a WebSocket URL leads, if it is served by a box. */
   const route = (url: string | URL): Route | null => {
@@ -73,10 +71,9 @@ export function installWebSocketShim(home: { box: string; port: number }): void 
     else if (u.protocol === 'https:') u.protocol = 'wss:';
     // Other schemes and fragments: the browser's WebSocket reports the error.
     if ((u.protocol !== 'ws:' && u.protocol !== 'wss:') || u.host !== location.host || u.hash) return null;
-    const p = portalPath.exec(u.pathname);
-    if (p) return { box: p[1], port: Number(p[2]), path: (p[3] ?? '/') + u.search, url: u.href };
+    const p = u.pathname.startsWith(PORTAL_PREFIX) ? portalAt(u.pathname.slice(PORTAL_PREFIX.length)) : null;
     // An absolute path: the document's own portal, as for its other requests.
-    return { ...home, path: u.pathname + u.search, url: u.href };
+    return { ...(p ? p.portal : home), path: (p ? p.path : u.pathname) + u.search, url: u.href };
   };
 
   const headers = (): [string, string][] => {
@@ -93,7 +90,9 @@ export function installWebSocketShim(home: { box: string; port: number }): void 
     if (!new.target) throw new TypeError("Failed to construct 'WebSocket': Please use the 'new' operator.");
     const to = route(url);
     if (!to) return Reflect.construct(Native, protocols === undefined ? [url] : [url, protocols], new.target);
-    return new BoxWebSocket(() => connectThroughPortal(to.box, to.port), {
+    const connect = (): Promise<ByteDuplex> =>
+      to.app === undefined ? connectThroughPortal(to.box, to.port) : Promise.reject(new Error(`${to.url}: package ${to.app} has no server`));
+    return new BoxWebSocket(connect, {
       url: to.url,
       host: `localhost:${to.port}`,
       path: to.path,

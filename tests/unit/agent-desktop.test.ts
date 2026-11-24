@@ -23,7 +23,7 @@ const win = (id: number, over: Partial<WindowInfo> = {}): WindowInfo => ({ id, t
 function fakeDisplay(output = { width: 3136, height: 1600, scale: 2 }) {
   const sent: { events: InputEvent[]; options: InputOptions }[] = [];
   const app = (id: string, over: Partial<AppInfo> = {}): AppInfo => ({ id, type: 'Application', name: id.replace('.desktop', ''), exec: id, categories: [], mimeTypes: [], file: `/usr/share/applications/${id}`, ...over });
-  const apps = [app('foot.desktop', { name: 'Foot', genericName: 'Terminal', comment: 'A "fast" terminal' }), app('top.desktop', { terminal: true }), app('helper.desktop', { noDisplay: true }), app('site.desktop', { type: 'Link' }), app('/root/Desktop/foot.desktop', { desktop: true })];
+  const apps = [app('foot.desktop', { name: 'Foot', genericName: 'Terminal', comment: 'A "fast" terminal' }), app('top.desktop', { terminal: true }), app('helper.desktop', { noDisplay: true }), app('site.desktop', { type: 'Link' }), app('org.example.notes', { type: 'Package', name: 'Notes', entry: 'index.html' }), app('/root/Desktop/foot.desktop', { desktop: true })];
   const state = { output, windows: [win(1, { focused: true })], refuse: null as Error | null, clipboard: null as string | null, apps, launched: [] as string[], who: null as 'user' | 'agent' | null };
   const ops: DisplayOps = {
     info: async () => ({ ...state.output, frameRate: 60, socket: '/run/user/0/wayland-0', env: { XDG_RUNTIME_DIR: '/run/user/0', WAYLAND_DISPLAY: 'wayland-0' } }),
@@ -163,9 +163,10 @@ describe('agent: the desktop tools', () => {
     const kit = new FakeKit(ops);
     const list = await runTool(kit, 'desktop_look', { action: 'apps' });
     assert.deepEqual(list.content.split('\n'), [
-      'Programs (2), by id: start one with desktop_manage, action launch.',
+      'Programs (3), by id: start one with desktop_manage, action launch.',
       '- "foot.desktop": "Foot" ("Terminal"), "A \\"fast\\" terminal"',
       '- "top.desktop": "top", runs in a terminal',
+      '- "org.example.notes": "Notes", a web page: opens in a web window',
     ]);
     const r = await runTool(kit, 'desktop_manage', { action: 'launch', app: 'foot.desktop' });
     assert.equal(r.isError, false, r.content);

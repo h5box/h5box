@@ -3,6 +3,9 @@
 // launch that quits before its window; the desktop of a new home from /etc/skel, on a volume mounted before or after
 // enable(), and a launcher deleted staying deleted in the next box; the image's entries and icons (mkrootfs's
 // desktopEntries); foot's entry (its release's) and icons (h5box's own), in the program package from apps-dk1b on.
+// Application packages (docs/app-packages.md) in a box of no image: registered as their directories and manifests come
+// (watched), a bad one beside the others, gone with their directory; their files as the Portal asks the display for
+// them; launch() without a page.
 
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -139,6 +142,80 @@ describe('applications in the demo image', { skip: !PY && 'needs python3 (demo/a
     await until('the mount', async () => seen.length > n && !seen.at(-1)!.some((a) => a.id === '/root/Desktop/py.desktop'));
     stop();
     await box.exec('umount /root');
+  });
+});
+
+describe('application packages (docs/app-packages.md)', () => {
+  let box: H5Box;
+  const logs: string[] = [];
+  const USER = '/root/.local/share/h5box/apps';
+  const SYSTEM = '/usr/share/h5box/apps';
+  const manifest = (id: string, more: Record<string, string> = {}): string => JSON.stringify({ id, name: id.toUpperCase(), entry: 'index.html', ...more });
+  before(async () => {
+    ({ box } = bootH5Box({ log: (level, message) => logs.push(`[${level}] ${message}`) }));
+    await box.display.enable();
+  });
+  after(() => box?.shutdown());
+  /** The packages listed now, by id. */
+  const packages = async (): Promise<string[]> => (await box.display.apps()).filter((a) => a.type === 'Package').map((a) => a.id);
+  /** What the Portal is given for `path` of package `id` (as the box's page asks: portal/client.ts). */
+  const file = (id: string, path: string, method = 'GET') =>
+    (box as unknown as { link: { call<T>(...a: unknown[]): Promise<T> } }).link.call<{ status: number; headers: [string, string][]; body: Uint8Array | null; file?: string }>('display', 'appFile', id, method, path);
+
+  it('registers what is put in the two directories as it comes, a directory first and its manifest after too; a bad manifest beside them; gone with its directory', async () => {
+    const seen: AppInfo[][] = [];
+    const stop = box.display.onApps((apps) => seen.push(apps));
+    const has = (id: string) => async () => seen.at(-1)?.some((a) => a.id === id && a.type === 'Package');
+    // Watched from the first change heard on (what came before the first read is no change).
+    await box.writeFile('/usr/share/applications/first.desktop', entry({ Type: 'Link', Name: 'First', URL: 'http://localhost:1/' }));
+    await until('the first change', async () => seen.at(-1)?.some((a) => a.id === 'first.desktop'));
+    await box.writeFile(`${SYSTEM}/org.example.sys/manifest.json`, manifest('org.example.sys', { icon: 'i.svg' }));
+    await box.writeFile(`${SYSTEM}/org.example.sys/i.svg`, '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"/>');
+    await until('the system package', has('org.example.sys'));
+    // The directory first; its manifest a while after: an agent writing one file at a time.
+    await box.createDirectory(`${USER}/org.example.mine`, { recursive: true });
+    await new Promise((r) => setTimeout(r, 250));
+    await box.writeFile(`${USER}/org.example.mine/manifest.json`, manifest('org.example.mine'));
+    await until('the package whose manifest came after its directory', has('org.example.mine'));
+    // A bad one: the others stay, and the log says why.
+    await box.writeFile(`${USER}/org.example.bad/manifest.json`, '{ "id": "org.example.bad", ');
+    await box.writeFile(`${USER}/org.example.next/manifest.json`, manifest('org.example.next'));
+    await until('the next package', has('org.example.next'));
+    assert.deepEqual((await packages()).sort(), ['org.example.mine', 'org.example.next', 'org.example.sys']);
+    assert.ok(logs.some((l) => l.includes(`${USER}/org.example.bad is left out: manifest.json: it is no JSON`)), logs.join('\n'));
+    // The user's over the system's.
+    await box.writeFile(`${USER}/org.example.sys/manifest.json`, manifest('org.example.sys', { name: 'Mine' }));
+    await until("the user's over the system's", async () => seen.at(-1)?.find((a) => a.id === 'org.example.sys')?.name === 'Mine');
+    await box.remove(`${USER}/org.example.sys`, { recursive: true });
+    await until("the system's again", async () => seen.at(-1)?.find((a) => a.id === 'org.example.sys')?.name === 'ORG.EXAMPLE.SYS');
+    assert.equal((await box.display.icon('org.example.sys'))?.type, 'image/svg+xml');
+    await box.remove(`${USER}/org.example.mine`, { recursive: true });
+    await until('the package gone with its directory', async () => !(await has('org.example.mine')()));
+    stop();
+  });
+
+  it("gives a registered package's files to the Portal: whole, or a large one by its path; not another's, not out of it", async () => {
+    await box.writeFile(`${USER}/org.example.files/manifest.json`, manifest('org.example.files'));
+    await box.writeFile(`${USER}/org.example.files/index.html`, '<!doctype html><p>files');
+    await box.writeFile(`${USER}/org.example.files/big.bin`, new Uint8Array((1 << 20) + 1));
+    const ok = await file('org.example.files', '/index.html?x');
+    assert.deepEqual([ok.status, new TextDecoder().decode(ok.body!), ok.headers[0]], [200, '<!doctype html><p>files', ['Content-Type', 'text/html; charset=utf-8']]);
+    const big = await file('org.example.files', '/big.bin');
+    assert.deepEqual([big.status, big.body, big.file], [200, null, `${USER}/org.example.files/big.bin`]);
+    assert.equal((await file('org.example.files', '/..%2forg.example.next%2fmanifest.json')).status, 400);
+    assert.equal((await file('org.example.files', '/missing')).status, 404);
+    assert.equal((await file('org.example.none', '/index.html')).status, 404);
+    assert.equal((await file('org.example.files', '/index.html', 'PUT')).status, 405);
+    // A device has no size: given empty, not read.
+    await box.symlink('/dev/zero', `${USER}/org.example.files/zero`);
+    const zero = await file('org.example.files', '/zero');
+    assert.deepEqual([zero.status, zero.body?.byteLength], [200, 0]);
+  });
+
+  it('launch() under Node: EOPNOTSUPP (a web window needs a page), EINVAL for files', async () => {
+    await box.writeFile(`${USER}/org.example.files/manifest.json`, manifest('org.example.files'));
+    await assert.rejects(box.display.launch('org.example.files'), (err: Error & { code?: string }) => err.code === 'EOPNOTSUPP' && /org\.example\.files opens in a web window, which needs the display on a page/.test(err.message));
+    await assert.rejects(box.display.launch('org.example.files', { files: ['/tmp/x'] }), code('EINVAL'));
   });
 });
 

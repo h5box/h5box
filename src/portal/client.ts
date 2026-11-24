@@ -1,13 +1,16 @@
 // The embedder's side of portals: HTTP responses whose bodies stream as the
 // server produces them, raw TCP connections into the box, and the answers to
-// the portal service worker (given by the frame, for a box in one).
+// the portal service worker (given by the frame, for a box in one), the files
+// of the box's packages among them.
 //
 // Every stream pulls from the kernel only when its reader wants more, so a
 // server never gets further ahead of its reader than the socket buffers.
 // Cancelling a stream closes the connection in the box.
 
+import { O_RDONLY } from '../shared/abi.ts';
 import { E } from '../shared/errno.ts';
 import { H5BoxError, type KernelLink } from '../api/link.ts';
+import type { PackageFile } from '../display/packages.ts';
 import type { HttpHead, HttpRequest } from '../kernel/net/http.ts';
 import {
   OWNER_QUERY,
@@ -411,24 +414,66 @@ function answerPortalWorker(event: MessageEvent): void {
   port.onmessage = (ev: MessageEvent) => {
     const op = ev.data as FetchOp | ConnectOp | { type: 'cancel' };
     if (op.type === 'cancel') abort.abort(new DOMException('The request was cancelled.', 'AbortError'));
-    else if (op.type === 'fetch') serveFetch(link, port, op, abort.signal);
+    else if (op.type === 'fetch' && op.app !== undefined) serveAppFile(link, port, op.app, op.request.method, op.request.path);
+    else if (op.type === 'fetch') serveFetch(link, port, op.port, op.request, abort.signal);
     else if (op.type === 'connect' && ev.ports[0]) serveConnect(link, op, ev.ports[0]);
   };
   port.postMessage({ type: 'owner' });
 }
 
-function serveFetch(link: KernelLink, port: MessagePort, op: FetchOp, signal: AbortSignal): void {
-  const fail = (err: unknown): void => port.postMessage({ type: 'error', message: message(err) } satisfies FetchReply);
-  openResponse(link, op.port, op.request, signal).then((res) => {
-    // The server's headers as they are: the worker puts the embedder's policy before them.
-    const reply: FetchReply = { type: 'response', status: res.status, statusText: res.statusText, headers: res.headers, body: res.body };
-    try {
-      port.postMessage(reply, [res.body as unknown as Transferable]);
-    } catch {
-      // This browser cannot transfer streams: send the whole body instead.
-      new Response(res.body).arrayBuffer().then((body) => port.postMessage({ ...reply, body: new Uint8Array(body) }), fail);
-    }
-  }, fail);
+const failed = (port: MessagePort) => (err: unknown): void => port.postMessage({ type: 'error', message: message(err) } satisfies FetchReply);
+
+function serveFetch(link: KernelLink, port: MessagePort, to: number, request: HttpRequest, signal: AbortSignal): void {
+  openResponse(link, to, request, signal).then((res) => reply(port, res, res.body), failed(port));
+}
+
+/**
+ * Serves a file of package `app` (docs/app-packages.md): the display finds it by what it registered and says what goes
+ * back, with the file's bytes, or the file to read as a stream (a large one).
+ */
+function serveAppFile(link: KernelLink, port: MessagePort, app: string, method: string, path: string): void {
+  link.call<PackageFile>('display', 'appFile', app, method, path).then((r) => reply(port, r, r.file === undefined ? (r.body ?? new Uint8Array(0)) : fileBody(link, r.file)), failed(port));
+}
+
+/** Hands a response to the worker, its head as it is (the worker puts the embedder's policy before it) and its body. */
+function reply(port: MessagePort, head: HttpHead, body: ReadableStream<Uint8Array> | Uint8Array): void {
+  const reply: FetchReply = { type: 'response', status: head.status, statusText: head.statusText, headers: head.headers, body };
+  if (!(body instanceof ReadableStream)) return port.postMessage(reply);
+  try {
+    port.postMessage(reply, [body as unknown as Transferable]);
+  } catch {
+    // This browser cannot transfer streams: send the whole body instead.
+    new Response(body).arrayBuffer().then((whole) => port.postMessage({ ...reply, body: new Uint8Array(whole) }), failed(port));
+  }
+}
+
+/** File `path` of the box as a stream that reads as its reader wants: its handle closes at the end, when cancelled, or once dropped. */
+function fileBody(link: KernelLink, path: string): ReadableStream<Uint8Array> {
+  const handle = link.call<number>('open', path, O_RDONLY);
+  handle.catch(() => {}); // a failure is the stream's (pull)
+  let open = true;
+  const release = (): void => {
+    if (open) handle.then((h) => link.call('close', h)).catch(() => {});
+    open = false;
+  };
+  const source: UnderlyingDefaultSource<Uint8Array> = {
+    async pull(c) {
+      let chunk: Uint8Array;
+      try {
+        chunk = await link.call<Uint8Array>('read', await handle, READ_SIZE);
+      } catch (err) {
+        release();
+        throw err;
+      }
+      if (chunk.byteLength > 0) return c.enqueue(chunk);
+      release();
+      c.close();
+    },
+    cancel: release,
+  };
+  // As openResponse()'s: the source lives as long as the stream does.
+  orphans?.register(source, release);
+  return new ReadableStream(source);
 }
 
 function serveConnect(link: KernelLink, op: ConnectOp, requester: MessagePort): void {

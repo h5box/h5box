@@ -355,6 +355,8 @@ export async function displayCall(
       case 'webAnswer':
         d.webAnswer(args[0] as number, args[1]);
         return undefined;
+      case 'appFile':
+        return await d.appFile(args[0] as string, args[1] as string, args[2] as string);
       case 'readClipboard':
         return await d.readClipboard(args[0] as string | undefined);
       case 'writeClipboard':

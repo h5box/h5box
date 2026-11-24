@@ -17,22 +17,22 @@ export interface AttachOptions extends ScreenOptions {
   web?: WebWindowOptions;
 }
 
-/** attach(el, { web }) (docs/desktop.md 网页窗口): which Link entries' pages of the box's own servers open in web windows. */
+/**
+ * attach(el, { web }) (docs/desktop.md 网页窗口): which Link entries' pages of the box's own servers, and which application
+ * packages (docs/app-packages.md), open in web windows.
+ */
 export interface WebWindowOptions {
   /**
-   * Whether Link entry `app`'s page (`url` as the entry has it, on the box's server at `port`) opens: true, it does. By
-   * default the box's pages open where the screen is in the box's frame, and none where it is in this page (launch() is
-   * EACCES): there a page of the box's would be on this page's origin. The embedder keeps it (a frame is not given it).
+   * Whether Link entry `app`'s page (`url` as the entry has it, on the box's server at `port`), or package `app`'s entry
+   * page (`url`: its file in the box), opens: true, it does. By default the box's pages open where the screen is in the
+   * box's frame, and none where it is in this page (launch() is EACCES): there a page of the box's would be on this page's
+   * origin. The embedder keeps it (a frame is not given it).
    */
   links?: (link: WebLink) => boolean | Promise<boolean>;
 }
 
-/** What WebWindowOptions.links is asked about. */
-export interface WebLink {
-  url: string;
-  app: string;
-  port: number;
-}
+/** What WebWindowOptions.links is asked about: a Link entry's page, or a package's (it has no server: no `port`). */
+export type WebLink = { type: 'Link'; url: string; app: string; port: number } | { type: 'Package'; url: string; app: string; port?: undefined };
 
 /** Where the display goes on a page: this page (pageScreens), or the box's frame (api/frame.ts). */
 export interface ScreenHost {
@@ -109,18 +109,18 @@ export class BoxDisplay {
   private operatorListeners: ((operator: Operator) => void)[] = [];
   /** Who hears of the applications as they change (onApps), with the language each wants them in. */
   private appListeners: { listener: (apps: AppInfo[]) => void; options: AppsOptions }[] = [];
-  /** The Portal's address of one of the box's ports, once box.enablePortals() made them (null: not yet). */
-  private readonly portalUrl: () => ((port: number) => string) | null;
+  /** Where the box's portals are (/__portal__/<box>/ on their origin), once box.enablePortals() made them (null: not yet). */
+  private readonly portalBase: () => string | null;
   /** The screen attach() put on a page, with its web.links (which Link entries' pages open in web windows); null on none. */
   private shown: { links: WebWindowOptions['links'] } | null = null;
   /** The attach() and detach() still going on. */
   private changing: Promise<unknown> = Promise.resolve();
 
-  constructor(link: KernelLink | null, env: () => Record<string, string>, screens: ScreenHost | null = null, portalUrl: () => ((port: number) => string) | null = () => null) {
+  constructor(link: KernelLink | null, env: () => Record<string, string>, screens: ScreenHost | null = null, portalBase: () => string | null = () => null) {
     this.link = link;
     this.env = env;
     this.screens = screens;
-    this.portalUrl = portalUrl;
+    this.portalBase = portalBase;
   }
 
   private call<T>(op: string, ...args: unknown[]): Promise<T> {
@@ -305,9 +305,10 @@ export class BoxDisplay {
   }
 
   /**
-   * @internal Does a Link entry's page of the box's own server open in a web window, and where (ServiceEvent webAsk)?
-   * attach()'s web.links says whether, else: where the screen is in the box's frame it does, where it is in this page
-   * it does not (its page would be on this page's origin); it opens through the Portal (box.enablePortals() first).
+   * @internal Does a Link entry's page of the box's own server, or a package's, open in a web window, and where
+   * (ServiceEvent webAsk)? attach()'s web.links says whether, else: where the screen is in the box's frame it does, where
+   * it is in this page it does not (its page would be on this page's origin); it opens through the Portal
+   * (box.enablePortals() first).
    */
   answerLink(ask: WebAsk): void {
     const screens = this.screens;
@@ -322,15 +323,17 @@ export class BoxDisplay {
       const shown = this.shown;
       if (!shown) throw new H5BoxError(`EOPNOTSUPP: ${ask.app}: ${ask.url} opens in a web window, and the display is on no page`, E.OPNOTSUPP);
       const links = shown.links;
-      const yes = links ? (await links({ url: ask.url, app: ask.app, port: ask.port })) === true : !screens.here;
+      const pkg = ask.port === undefined;
+      const link: WebLink = pkg ? { type: 'Package', url: ask.url, app: ask.app } : { type: 'Link', url: ask.url, app: ask.app, port: ask.port! };
+      const yes = links ? (await links(link)) === true : !screens.here;
       if (shown !== this.shown) throw new H5BoxError(`EACCES: ${ask.app}: ${ask.url}: the display was taken off the page while web.links was asked`, E.ACCES);
       if (!yes) {
         const why = links ? "attach()'s web.links does not let it open" : "the screen is in this page, where it opens only if attach(el, { web: { links } }) lets it: its page would be on this page's origin";
         throw new H5BoxError(`EACCES: ${ask.app}: ${ask.url}: ${why}`, E.ACCES);
       }
-      const portal = this.portalUrl();
-      if (!portal) throw new H5BoxError(`EOPNOTSUPP: ${ask.app}: ${ask.url} is a page of the box's own server, which opens through the Portal: box.enablePortals() first`, E.OPNOTSUPP);
-      return { url: portal(ask.port) + ask.path.slice(1) };
+      const portal = this.portalBase();
+      if (portal === null) throw new H5BoxError(`EOPNOTSUPP: ${ask.app}: ${ask.url} is a page of the box's ${pkg ? 'package' : 'own server'}, which opens through the Portal: box.enablePortals() first`, E.OPNOTSUPP);
+      return { url: `${portal}${pkg ? `app/${ask.app}` : ask.port}${ask.path}` };
     };
     void answer()
       .catch((err: unknown) => ({ error: String((err as Error)?.message ?? err), errno: (err as { errno?: number })?.errno ?? E.ACCES }))
