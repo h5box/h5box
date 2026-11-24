@@ -28,6 +28,7 @@ function fakeDisplay(output = { width: 3136, height: 1600, scale: 2 }) {
     info: async () => ({ ...state.output, frameRate: 60, socket: '/run/user/0/wayland-0', env: { XDG_RUNTIME_DIR: '/run/user/0', WAYLAND_DISPLAY: 'wayland-0' } }),
     windows: async () => state.windows.map((w) => ({ ...w })),
     async capture(o) {
+      if (o.window !== undefined && state.windows.some((w) => w.id === o.window && 'kind' in w)) throw new H5BoxError(`EOPNOTSUPP: window ${o.window} is a web window: its content is not in pictures`, 95);
       const area = o.window !== undefined ? { ...state.windows.find((w) => w.id === o.window)! } : o.region ?? { x: 0, y: 0, width: state.output.width, height: state.output.height };
       const [w, h] = fitWithin(area.width, area.height, o.maxSide, o.maxPixels);
       const data = await encodePng(w, h, new Uint8Array(w * h * 4));
@@ -167,16 +168,26 @@ describe('agent: the desktop tools', () => {
     ]);
     const r = await runTool(kit, 'desktop_manage', { action: 'launch', app: 'foot.desktop' });
     assert.equal(r.isError, false, r.content);
-    assert.match(r.content, /^Launched "foot\.desktop" \(process 42\)\.\nNew: window 7 "foot" \(foot\): /);
+    assert.match(r.content, /^Launched "foot\.desktop"\.\nNew: window 7 "foot" \(foot\): /);
     assert.deepEqual(state.launched, ['foot.desktop']);
     // No window in time: said, not an error (it may come later).
     const late = await runTool(kit, 'desktop_manage', { action: 'launch', app: 'top.desktop', timeout_ms: 0 });
-    assert.deepEqual([late.isError, late.content], [false, 'Launched "top.desktop" (process 42): no window appeared within 0 s (it may still be starting, or it quit). Wait for one (desktop_look, action wait) or list the windows.']);
+    assert.deepEqual([late.isError, late.content], [false, 'Launched "top.desktop": no window appeared within 0 s (it may still be starting, or it quit). Wait for one (desktop_look, action wait) or list the windows.']);
     const none = await runTool(kit, 'desktop_manage', { action: 'launch', app: 'nothing.desktop' });
     assert.deepEqual([none.isError, none.content], [true, 'Error: launch "nothing.desktop": no application nothing.desktop (list the programs: desktop_look, action apps)']);
     assert.match((await runTool(kit, 'desktop_manage', { action: 'launch' })).content, /app/);
     state.apps = [];
     assert.match((await runTool(kit, 'desktop_look', { action: 'apps' })).content, /^The sandbox lists no programs: start one with desktop_manage, action run/);
+  });
+
+  it('copes with a web window (docs/desktop.md): no process, no app id; listed as such, its picture not to be had', async () => {
+    const { ops, state } = fakeDisplay();
+    state.windows.push(Object.assign(win(8, { title: 'Docs', appId: '', pid: 0, app: 'docs' }), { kind: 'web' as const }));
+    const kit = new FakeKit(ops);
+    const list = await runTool(kit, 'desktop_look', { action: 'windows' });
+    assert.match(list.content, /\n- web window 8 "Docs": at \d+, \d+, \d+x\d+$/);
+    const shot = await runTool(kit, 'desktop_look', { action: 'screenshot', window: 8 });
+    assert.deepEqual([shot.isError, shot.content], [true, 'Error: the screenshot of window 8: window 8 is a web window: its content is not in pictures']);
   });
 
   it('knows keys by the names models write them', () => {

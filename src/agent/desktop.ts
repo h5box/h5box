@@ -260,7 +260,8 @@ function displayFailure(err: unknown, what: string): ToolError | null {
     case 'ENODEV':
       return new ToolError('the sandbox has no desktop on: the application around it has not turned its display on');
     case 'EOPNOTSUPP':
-      return new ToolError('this sandbox has no desktop');
+      // A lite box has no display (the tools are not offered); here: what the display cannot do, such as a web window's picture.
+      return new ToolError(`${what}: ${err.message.replace(/^E[A-Z]+: /, '')}`);
     case 'EBUSY':
       if (/nothing to show/.test(err.message)) return new ToolError(`${what}: the window has not drawn anything yet; wait a moment and try again`);
       return null;
@@ -323,8 +324,10 @@ export class Desktop {
     return `at ${r(w.x, v.kx)}, ${r(w.y, v.ky)}, ${r(w.width, v.kx)}x${r(w.height, v.ky)}${w.state === 'normal' ? '' : `, ${w.state}`}`;
   }
 
+  /** A window as the model reads it: a web window (kind 'web', docs/desktop.md) has no process, no app id, nothing in pictures. */
   private describe(w: WindowInfo, v: ScreenView): string {
-    return `window ${w.id} ${JSON.stringify(w.title)}${w.appId ? ` (${w.appId})` : ''}: ${this.place(w, v)}${w.focused ? ', has the keyboard' : ''}`;
+    const web = 'kind' in w && w.kind === 'web';
+    return `${web ? 'web window' : 'window'} ${w.id} ${JSON.stringify(w.title)}${w.appId ? ` (${w.appId})` : ''}: ${this.place(w, v)}${w.focused ? ', has the keyboard' : ''}`;
   }
 
   private list(windows: WindowInfo[], v: ScreenView): string {
@@ -671,19 +674,19 @@ export class Desktop {
     if (typeof id !== 'string' || !id) throw new ToolError('launch needs app: the id of a program (desktop_look, action apps)');
     const v = this.screen ?? (await this.look());
     const before = await this.call('the windows', () => this.display.windows());
-    let pid: number;
     try {
-      pid = await this.display.launch(id);
+      // What it answers is a process's number, or a web window's (docs/desktop.md): the new windows say what came.
+      await this.display.launch(id);
     } catch (err) {
-      if (isH5BoxError(err) && ['ENOENT', 'EOPNOTSUPP', 'EINVAL'].includes(err.code)) {
+      if (isH5BoxError(err) && err.code !== 'ENODEV') {
         throw new ToolError(`launch ${JSON.stringify(id)}: ${err.message.replace(/^E[A-Z]+: /, '')}${err.code === 'ENOENT' ? ' (list the programs: desktop_look, action apps)' : ''}`);
       }
       throw displayFailure(err, 'launch') ?? err;
     }
     const ms = Math.min(Math.max(0, timeoutMs), WAIT_MAX_MS);
     const fresh = await this.opened(before, ms, signal);
-    if (fresh) return { content: `Launched ${JSON.stringify(id)} (process ${pid}).\n${fresh.map((w) => `New: ${this.describe(w, v)}.`).join('\n')}`, isError: false };
-    return { content: `Launched ${JSON.stringify(id)} (process ${pid}): no window appeared within ${ms / 1000} s (it may still be starting, or it quit). Wait for one (desktop_look, action wait) or list the windows.`, isError: false };
+    if (fresh) return { content: `Launched ${JSON.stringify(id)}.\n${fresh.map((w) => `New: ${this.describe(w, v)}.`).join('\n')}`, isError: false };
+    return { content: `Launched ${JSON.stringify(id)}: no window appeared within ${ms / 1000} s (it may still be starting, or it quit). Wait for one (desktop_look, action wait) or list the windows.`, isError: false };
   }
 
   /** The windows that appear that were not `before`, within `ms`; null if none did. */

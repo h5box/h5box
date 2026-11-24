@@ -204,7 +204,7 @@ describe('agent: the desktop tools', { skip: !ready && 'needs python3 and python
     assert.match(list.content, /^Programs \(\d+\), by id: start one with desktop_manage, action launch\.\n/);
     assert.match(list.content, /^- "org\.test\.Launched\.desktop": "Launched client", "A window of the tests"$/m);
     const r = await manage(kit, { action: 'launch', app: 'org.test.Launched.desktop', timeout_ms: 20000 });
-    const id = Number(/^Launched "org\.test\.Launched\.desktop" \(process \d+\)\.\nNew: window (\d+) "launched" \(org\.test\.launched\): at \d+, \d+, 90x60/.exec(r.content)?.[1]);
+    const id = Number(/^Launched "org\.test\.Launched\.desktop"\.\nNew: window (\d+) "launched" \(org\.test\.launched\): at \d+, \d+, 90x60/.exec(r.content)?.[1]);
     assert.ok(id && !r.isError, r.content);
     assert.equal((await box.display.windows()).find((w) => w.id === id)?.app, 'org.test.Launched.desktop');
     const none = await manage(kit, { action: 'launch', app: 'org.test.None.desktop' });

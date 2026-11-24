@@ -154,7 +154,8 @@ export const DESKTOP_TOOLS: readonly FunctionTool[] = [
       'which has the keyboard), take a screenshot of the screen or of one window (costly: list or wait instead when that ' +
       "tells you enough), wait for a window to appear, close or change, read the clipboard's text, or list the programs " +
       "there are to launch (apps). Positions are pixels of the screen's screenshot, the list's too; the windows' title " +
-      'bars are not in screenshots.',
+      'bars are not in screenshots. A web window (so listed) is a blank block in screenshots, and desktop_input does not ' +
+      'reach it.',
     parameters: obj(
       {
         action: oneOf(['windows', 'screenshot', 'wait', 'read_clipboard', 'apps'], 'What to do.'),
