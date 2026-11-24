@@ -217,9 +217,7 @@ class PageScreen implements Screen {
   async withShell(): Promise<void> {
     const { createShell, METRICS } = (await import(/* @vite-ignore */ new URL('shell.js', import.meta.url).href)) as typeof import('./shell.ts');
     this.metrics = METRICS;
-    // The shell's buttons are the user's input too (an agent's waits after it, docs/display.md 输入的来源与仲裁): the display hears of it first.
-    const user = (): void => this.send({ type: 'input', events: [] });
-    const ops: WindowOps = { update: (id, change) => (user(), this.call('update', id, change) as Promise<void>), close: (id) => (user(), this.call('close', id) as Promise<void>) };
+    const ops: WindowOps = { update: (id, change) => this.call('update', id, change) as Promise<void>, close: (id) => this.call('close', id) as Promise<void> };
     this.shell = createShell({ screen: this.root, root: this.shadow, focus: () => this.keyTarget().focus({ preventScroll: true }), ops });
     this.shadow.adoptedStyleSheets = [...this.shadow.adoptedStyleSheets, this.shell.sheet];
   }
@@ -468,6 +466,18 @@ class PageScreen implements Screen {
     // Focus gone (elsewhere on the page, another window): what is down would never come up. Not when it goes between
     // the screen's element and the input method's textarea.
     this.on('focusout', (ev) => this.mine(ev.target) && !this.mine(ev.relatedTarget) && this.releaseAll());
+    // The shell's and the desktop's own things (buttons of the frames and the taskbar, the launcher and its menu, the
+    // desktop's icons) take their presses, keys and wheels, which the screen does not see: they are the user's input too
+    // (an agent's waits after it, docs/display.md 输入的来源与仲裁), the display hears of it first.
+    const chrome = (ev: Event): void => {
+      const path = ev.composedPath();
+      const screens = ev.type === 'keydown' ? this.mine(path[0] ?? null) : path.includes(root) && !path.some((t) => t instanceof HTMLButtonElement);
+      if (!screens) this.send({ type: 'input', events: [] });
+    };
+    for (const type of ['pointerdown', 'keydown', 'wheel'] as const) {
+      this.shadow.addEventListener(type, chrome, { capture: true, passive: true });
+      this.off.push(() => this.shadow.removeEventListener(type, chrome, { capture: true }));
+    }
     if (this.dropping) {
       const drops = (this.drops = listenDrops(root, this.shadow, (ev) => this.where(ev), (m) => this.send(m)));
       this.off.push(() => drops.off());

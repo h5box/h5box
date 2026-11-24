@@ -4,9 +4,9 @@
 // window (wl-client) where the scaled picture shows it, and the click lands there. Playwright's real mouse held: the
 // agent's input is refused; let go, it waits out the quiet time, then goes on; the agent holding a button when the
 // user moves: the button goes up first, and the agent's next call is told the user took over; a click on the shell's
-// panel counts as the user's too. The container resized under the agent's picture: its click is refused, and lands
-// after a new screenshot. The notice is in the
-// screen's shadow root while the agent operates, its mark at the agent's pointer, and goes after the idle time. With
+// panel counts as the user's too, and with the desktop mode a press or a key on the launcher (focus put there is not).
+// The container resized under the agent's picture: its click is refused, and lands after a new screenshot. The notice
+// is in the screen's shadow root while the agent operates, its mark at the agent's pointer, and goes after the idle time. With
 // H5BOX_SHOTS=<directory>, a picture of the page with the notice is kept there. The notice is checked in pictures of the
 // page too (its orange at the top and at the mark), and in the screen's document where Playwright reaches it. Playwright's
 // Firefox sends no mouse events into a cross-origin iframe, nor reaches into its document: there, the steps with the
@@ -208,6 +208,40 @@ export default async function ({ page, step, assert, has, root, browserName }) {
       const moved = await tool(p, 'desktop_input', { actions: [{ type: 'move', x: 5, y: 5 }] });
       assert.equal(moved.isError, false, moved.content);
       assert.equal((await p.evaluate(notice)).made, false, 'notice: false makes none');
+      await p.evaluate(() => window.box.shutdown());
+    });
+
+    await step('agent desktop with the desktop mode: a press or a key on the taskbar is the user\'s input, the notice goes', async () => {
+      const p = await open();
+      await p.evaluate(async ([quietMs, idleMs]) => {
+        window.box = await window.g.boot();
+        await window.box.display.enable();
+        await window.box.display.attach(window.g.container(1600, 1000), { desktop: true, agent: { quietMs, idleMs } });
+        window.kit = new window.agent.AgentToolkit(window.box, { desktop: true });
+      }, [quietMs, idleMs]);
+      await tool(p, 'desktop_look', { action: 'windows' });
+      const move = async (x) => {
+        const r = await tool(p, 'desktop_input', { actions: [{ type: 'move', x, y: 300 }] });
+        assert.equal(r.isError, false, r.content);
+        assert.deepEqual([(await p.evaluate(() => window.box.display.operator())).who, (await p.evaluate(notice)).shown], ['agent', true], 'the agent operates, the notice shows');
+      };
+      await move(300);
+      // The launcher's button takes its press (the screen does not see it): still the user's, the notice goes at once.
+      await p.locator('.launcher').click();
+      assert.equal(await p.locator('.menu').isVisible(), true, 'the launcher opened its menu');
+      assert.equal((await p.evaluate(() => window.box.display.operator())).who, 'user', 'a press on the launcher is the user\'s');
+      assert.equal((await p.evaluate(notice)).shown, false, 'the notice goes when the user presses the launcher');
+      const pressed = await tool(p, 'desktop_input', { actions: [{ type: 'key', keys: 'a' }] });
+      assert.match(pressed.content, /used it just now/, 'after a press on the launcher');
+      await p.keyboard.press('Escape');
+      await p.waitForTimeout(quietMs + 100);
+      // Focus put on the launcher is no input; a key there is.
+      await p.locator('.launcher').focus();
+      await move(320);
+      await p.keyboard.press('ArrowDown');
+      assert.equal((await p.evaluate(() => window.box.display.operator())).who, 'user', 'a key on the launcher is the user\'s');
+      const keyed = await tool(p, 'desktop_input', { actions: [{ type: 'key', keys: 'a' }] });
+      assert.match(keyed.content, /used it just now/, 'after a key on the launcher');
       await p.evaluate(() => window.box.shutdown());
     });
 

@@ -706,7 +706,8 @@ for (;;) {
   三个、只读的标注、截图是图。浏览器 `tests/e2e/steps/98-agent-desktop.mjs`（页面与跨源 frame）：1600×1000 的输出截成 1356×847、按图点到窗口
   正中（程序收到的位置在一个像素内）；提示出现（浏览器语言中文时是中文）、圈在 agent 的指针处、空闲后消失、`notice: false` 不建；Playwright 的
   真鼠标按着时 agent 被拒、松开后安静期内仍被拒、过后照常；agent 按着按钮时用户一动，程序先收到松开再收到用户的移动，agent 被告知用户接手了；
-  用户点面板的按钮也开始安静期；改了容器大小之后旧图上的点击 `ESTALE`，重截一张（1313×875）后点中。
+  用户点面板的按钮也开始安静期；桌面模式下点启动器、焦点在启动器上按键都算用户的输入（`operator()` 是 `user`、提示当即藏起、agent 被拒），
+  只把焦点挪过去不算；改了容器大小之后旧图上的点击 `ESTALE`，重截一张（1313×875）后点中。
   提示也从页面的截图核对（顶部与指针处的橙色，出现与消失）。Playwright 的 Firefox 不往跨源 iframe 送鼠标事件、也进不了它的文档：frame 里真鼠标那几步跳过，提示只凭截图核对。
 - 宿主命令的测试（含 agent 的 bash 工具调用它、给模型的说明）列在 [host-commands.md](host-commands.md) 的“测试”一节。
 - 跨连接的工具与 MCP 的测试（`tests/unit/agent-remote.test.ts`、`tests/integration/agent-remote.test.ts`、`tests/e2e/steps/81-agent-remote.mjs`）列在 [agent-remote.md](agent-remote.md) 的“测试”一节。
