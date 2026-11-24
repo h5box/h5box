@@ -240,7 +240,12 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
     // foot has the keyboard: the page has a cover over the web window (its layout comes after the click).
     await until(p, 'a cover over the web window', async () => (await state(p, frame)).covers === 1);
     await settled();
+    // The press on the cover is the user's input, which the screen's own handler does not get (an agent's waits after it):
+    // the display hears of it once the user has been quiet.
+    const operator = async () => (await p.evaluate(() => window.box.display.operator())).who;
+    await until(p, 'the user has been quiet', async () => (await operator()) !== 'user');
     await clickIn(p, ...webOnly);
+    await until(p, "the press on the cover is the user's", async () => (await operator()) === 'user');
     await until(p, 'the page in it has the keyboard', async () => (await said(p)).slice(n).some((m) => m.webwin === `${label}-w` && m.focus));
     ws = await windows(p);
     assert.deepEqual(ws.map((x) => [x.id, x.focused]), [[footId, false], [w.id, true]], 'the click on the cover raised it');

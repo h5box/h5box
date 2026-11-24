@@ -10,6 +10,8 @@ import type { WebAsk } from '../../src/display/display.ts';
 function setup(here: boolean, portals = true) {
   const answers = new Map<number, unknown>();
   const attached: unknown[] = [];
+  /** What the screens' attach() and detach() wait for (the page's side of them takes its time). */
+  const gate = { attach: Promise.resolve(), detach: Promise.resolve() };
   const link = {
     call: async (method: string, op: string, ...args: unknown[]) => {
       if (method === 'display' && op === 'webAnswer') answers.set(args[0] as number, args[1]);
@@ -21,23 +23,28 @@ function setup(here: boolean, portals = true) {
   const screens: ScreenHost = {
     here,
     attach: async (_el, options) => {
+      await gate.attach;
       attached.push(options);
       return { width: 800, height: 600, scale: 1, frameRate: 60, socket: '', env: {} };
     },
-    detach: async () => {},
+    detach: () => gate.detach,
     remove: () => {},
   };
   const display = new BoxDisplay(link as never, () => ({}), screens, () => (portals ? (port) => `http://127.0.0.1:8080/__portal__/b/${port}/` : null));
   let next = 1;
-  /** The answer to an ask about Link `app`'s page on port 8123, path /a?b. */
-  const ask = async (app = 'notes.desktop'): Promise<unknown> => {
+  /** Asks about Link `app`'s page on port 8123, path /a?b: the ask's number; its answer, once there is one. */
+  const deliver = (app = 'notes.desktop'): number => {
     const a: WebAsk = { ask: next++, app, url: 'http://localhost:8123/a?b', port: 8123, path: '/a?b' };
     display.answerLink(a);
-    for (let i = 0; i < 50 && !answers.has(a.ask); i++) await new Promise((r) => setTimeout(r, 1));
-    return answers.get(a.ask);
+    return a.ask;
   };
+  const wait = async (n: number): Promise<unknown> => {
+    for (let i = 0; i < 50 && !answers.has(n); i++) await new Promise((r) => setTimeout(r, 1));
+    return answers.get(n);
+  };
+  const ask = (app?: string): Promise<unknown> => wait(deliver(app));
   const el = { nodeType: 1 } as unknown as Element;
-  return { display, ask, attached, el };
+  return { display, ask, deliver, wait, answers, gate, attached, el };
 }
 
 const refused = (errno: number, re: RegExp) => (r: unknown): boolean => {
@@ -79,6 +86,42 @@ describe('box.display: which Link pages open in web windows (web.links)', () => 
       };
       assert.ok(refused(13, /no way/)(await s.ask()));
     }
+  });
+
+  it("an ask while attach() or detach() goes on is the screen's they end with: its web.links, not what a frame does without one", async () => {
+    const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 5));
+    const s = setup(false);
+    let open!: () => void;
+    s.gate.attach = new Promise<void>((r) => (open = r));
+    const asked: string[] = [];
+    const attaching = s.display.attach(s.el, { web: { links: (l) => (asked.push(l.app), false) } });
+    // The display has the screen, and asks, before attach() is through here.
+    const early = s.deliver();
+    await tick();
+    assert.equal(s.answers.get(early), undefined, 'no answer before attach() is through');
+    open();
+    await attaching;
+    assert.ok(refused(13, /web\.links does not let it open/)(await s.wait(early)));
+    assert.deepEqual(asked, ['notes.desktop']);
+    // detach() going on: no answer by what a frame does without web.links; off the page, nothing opens.
+    s.gate.detach = new Promise<void>((r) => (open = r));
+    const detaching = s.display.detach();
+    const late = s.deliver();
+    await tick();
+    assert.equal(s.answers.get(late), undefined, 'no answer before detach() is through');
+    open();
+    await detaching;
+    assert.ok(refused(95, /on no page/)(await s.wait(late)));
+    assert.ok(refused(95, /on no page/)(await s.ask()), 'in a frame too, a screen that is on no page opens none');
+    // web.links' yes for a screen that was taken off meanwhile opens nothing on the next.
+    let say!: (yes: boolean) => void;
+    await s.display.attach(s.el, { web: { links: () => new Promise<boolean>((r) => (say = r)) } });
+    const slow = s.deliver();
+    await tick();
+    await s.display.detach();
+    await s.display.attach(s.el, { web: { links: () => false } });
+    say(true);
+    assert.ok(refused(13, /while web\.links was asked/)(await s.wait(slow)));
   });
 
   it("attach(): web is { links?: a function } (EINVAL); detach() forgets it; Node (no screens) is not asked", async () => {

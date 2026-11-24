@@ -237,7 +237,7 @@ const id = await box.display.launch('notes.desktop');              // 网页窗�
 | 项 | 怎样 |
 | --- | --- |
 | 开得了的 | `Type=Link`，`URL` 是盒自己的主机上的 `http:`（`localhost`、`*.localhost`、`127.0.0.0/8`、`0.0.0.0`、`10.0.2.15`、`[::1]`、`[::]`，同盒的网络），经 Portal 打开（`/__portal__/<盒>/<端口>/路径`）。别的主机、`https:`（Portal 对盒的服务只说 HTTP）、别的协议是 `EOPNOTSUPP`（嵌入方给网址当程序暂不做，见“用户定了的”）；带用户名密码、过 2048 个字符 `EINVAL`；`files`、`uris` `EINVAL`。启动器照样列出全部 `Link`，开不了的点了说原因 |
-| 谁让它开 | 给了 `attach()` 的 `web.links`（函数，收到 `{ url, app, port }`，回 `true` 才开）就由它定，两种模式都是；没给时屏幕在 frame 里就开（用户、agent 放进盒里的 `Link` 都认），在嵌入页里不开（`EACCES`）。理由见“安全”。`links` 留在嵌入方的页面里（函数进不了 frame），不是函数 `EINVAL` |
+| 谁让它开 | 给了 `attach()` 的 `web.links`（函数，收到 `{ url, app, port }`，回 `true` 才开）就由它定，两种模式都是；没给时屏幕在 frame 里就开（用户、agent 放进盒里的 `Link` 都认），在嵌入页里不开（`EACCES`）。理由见“安全”。`links` 留在嵌入方的页面里（函数进不了 frame），不是函数 `EINVAL`。`attach()`、`detach()` 还没做完时来的询问等它做完再答，按做完之后那块屏幕的 `web.links`（屏幕不在页面上了 `EOPNOTSUPP`；问 `web.links` 的工夫屏幕被拿下又接上，`EACCES`）：合成器一有屏幕就可能来问，而 frame 模式不给 `web.links` 是开，不等的话嵌入方说了不也挡不住这一段 |
 | 别的失败 | 没接上页面（无头、Node）`EOPNOTSUPP`；没 `enablePortals()` `EOPNOTSUPP`；嵌入方 30 秒不答 `EACCES`；网页窗口过 16 个 `EAGAIN` |
 | 问答 | 内核问嵌入方（`ServiceEvent` 的 `webAsk`：`{ ask, app, url, port, path }`），嵌入方回 Portal 的地址（显示的调用 `webAnswer`）；判断在 `box.display` 里，十来行，不另载脚本 |
 | `WindowInfo` | `kind: 'web'`（Wayland 的窗口不带这个字段，`windows()` 对它们与以前逐字段相同）；`pid` 0（没有进程）；`appId` ''；`app` 是它的条目（`~/Desktop` 的启动器是它的路径）；`url` 是盒里的地址（条目的 `URL`）；`title` 是条目的名字（只当文本）；`decorated`、`resizable` 是 true |
@@ -272,6 +272,9 @@ const id = await box.display.launch('notes.desktop');              // 网页窗�
 - **不加 sandbox、credentialless**：Portal 的 Service Worker 不给不透明源的 iframe 供内容（原型：`sandbox="allow-scripts"` 的 iframe 三种浏览器都
   不经 SW，取到服务器的 404）；credentialless 的 iframe 在另一个存储分区，也没有这个 SW。CSP 用 `enablePortals({ csp })` 的。另有
   `referrerpolicy="no-referrer"`（嵌入页的地址不给盒里的服务）、不进 Tab 次序。每个包隔离到自己的不透明源行不行是应用包要核实的。
+- **frame 的 `allow` 它也有**（按 Permissions Policy 的规则推出，没量）：网页窗口的 iframe 与 frame 的文档同源、不带 `allow` 属性，嵌入方经
+  `frame.allow` 给 frame 的能力（全屏、屏幕常亮、自动出声、写剪贴板）同源的子 frame 默认继承；盒里的程序经显示本来就用得到这些，没有多出新的。
+  frame 的 `sandbox` 标志同样落在它身上。
 - **frame 的 CSP 不变**：Portal 与 frame 同源，`default-src 'self'` 已放行；跨源的 iframe 在 frame 里仍被拦下。
 - 标题只当文本放（`textContent`、`title`、`aria-label`）。
 
@@ -290,32 +293,34 @@ const id = await box.display.launch('notes.desktop');              // 网页窗�
   用户名、`files` 是 `EINVAL`）；16 个上限、`detach()` 关掉全部；桌面模式的 `left`；注入的输入那一条带原因跳过。`desktop.test.ts`：Link 的地址
   哪些是盒自己的服务（主机、端口、路径），哪些不是；`SingleMainWindow`。`display-web-links.test.ts`（假的内核链路与屏幕）：嵌入方怎样回答——
   不给 `web.links` 时页面里拒、frame 里给 Portal 的地址、没有 Portal 是 `EOPNOTSUPP`；给了时两种模式都由它定，只有 `true` 算数，可以是异步的，
-  抛错算拒，问时带地址、条目、端口，函数不进屏幕；`web` 不对是 `EINVAL`，`detach()` 之后忘了它，Node 下不答。集成（Node）：Link 两种回答
+  抛错算拒，问时带地址、条目、端口，函数不进屏幕；`attach()`、`detach()` 还没做完时来的询问不按“frame 里没给 `web.links` 就开”答、等做完按
+  那块屏幕的答，屏幕不在页面上不开，问到一半屏幕换了不开（对着改之前的代码败：`attach()` 没回来时 frame 里直接放行）；`web` 不对是 `EINVAL`，
+  `detach()` 之后忘了它，Node 下不答。集成（Node）：Link 两种回答
   （别处的、要页面的），客户的窗口没有 `kind`。
 - 浏览器 `99-display-webwin.mjs`（页面与 frame；内容都由盒里的 `httpd` 经 Portal 给，`tests/e2e/webwin-content.html` 把它跑了、碰不碰得到
   承载屏幕的文档、键、焦点发给顶层页面）：没有网页窗口不载入 `webwin.js`；没接页面 `EOPNOTSUPP`；页面模式不给 `web.links` 时拒（有 Portal
   也拒）、给了才开，frame 模式默认开、`web.links` 说不时拒，别的主机与 `https:` 拒；iframe 的属性；与 foot 交替抬起（`windows()` 的次序与那一点上的
-  元素两头核对），最小化再还原、抬起五次页面只载入一次；键盘在 foot 与网页窗口的输入框之间来回；真鼠标拖标题栏、拉边框、双击、最大化按钮
+  元素两头核对），最小化再还原、抬起五次页面只载入一次；键盘在 foot 与网页窗口的输入框之间来回，其间等用户安静下来再点盖板、`operator()` 变回 `user`（按在盖板上算用户的输入；去掉页面里报这一下的那行就败）；真鼠标拖标题栏、拉边框、双击、最大化按钮
   按两次之后点 foot 只抬起它，foot 的标题栏一下拖过 iframe；桌面上 `~/Desktop` 的 Link 启动器（`SingleMainWindow=true`）、“正在启动”（页面里一张
   向服务器长轮询 1.5 秒的图让载入慢下来）、框与任务栏的按钮、双击图标两次只有一个窗口。Playwright 的 Firefox 对跨源 frame 既不能执行也不送
   输入：frame 模式下它看像素与接口，其余带原因跳过。时限用 `performance.now()`。
 - 工作站只跑这个步骤文件：第一轮 Chromium 12 过 0 败，Firefox 10 过 2 败（页面模式点盖板、点 foot 之后键盘没交过去，产品的问题，
   见上表“激活”“键盘交接”），WebKit 11 过 1 败（步骤自己的：按外壳的按钮之后等顶层页面的焦点进 frame）；修了之后三种浏览器各 12 过 0 败。
 
-**体积**（`node scripts/build.mjs`，minify；gzip 是 `gzip -9`，字节；之前是 cea930a，之后是这一步做完的树）：
+**体积**（`node scripts/build.mjs`，minify；gzip 是 `gzip -9 < 文件 | wc -c`，字节；之前是 12f56d4，之后是这一步合入的树）：
 
 | 文件 | 之前 | 之后 | 增量 |
 | --- | --: | --: | --: |
-| `h5box.js` | 95 894 / 34 787 | 97 067 / 35 201 | +1 173 / +414（`attach()` 的 `web`、回答 `webAsk`、`launch()` 的说明） |
-| `lite.js` | 27 469 / 10 243 | 28 561 / 10 629 | +1 092 / +386（同上，`BoxDisplay` 是同一份） |
-| `kernel.worker.js` | 470 671 / 160 708 | 470 752 / 160 740 | +81 / +32（`webAnswer` 的转发、`webAsk` 事件） |
-| `display.js`（按需） | 108 851 / 37 846 | 115 009 / 39 827 | +6 158 / +1 981（栈里的网页窗口、Link 的地址与问答、截图的占位） |
-| `screen.js`（按需） | 22 587 / 8 591 | 24 039 / 8 987 | +1 452 / +396（载入 `webwin.js`、焦点与离开的钩子、拿键盘前先让 iframe 失焦） |
-| `shell.js`、`desktop.js`（按需） | 6 618 / 2 642、13 882 / 5 399 | 6 651 / 2 653、14 563 / 5 689 | +33 / +11、+681 / +290（框带 `data-window`；启动器列 Link、载入中、图标列的宽、再点切到已有窗口） |
-| `webwin.js`（新，按需，第一个网页窗口时） | — | 3 066 / 1 561 | |
-| `frame.js` 与其余 | | | 0（`agent.js` 只差压缩器起的名字） |
+| `h5box.js` | 95 894 / 34 778 | 97 523 / 35 336 | +1 629 / +558（`attach()` 的 `web`、回答 `webAsk` 连同等 `attach()`/`detach()` 做完、`launch()` 的说明） |
+| `lite.js` | 27 469 / 10 235 | 29 017 / 10 764 | +1 548 / +529（同上：精简 box 带着同一份 `BoxDisplay`，只为让 `box.display` 的调用报 `EOPNOTSUPP`，用不上这些） |
+| `kernel.worker.js` | 470 671 / 160 691 | 470 752 / 160 723 | +81 / +32（`webAnswer` 的转发、`webAsk` 事件） |
+| `display.js`（按需） | 108 851 / 37 835 | 115 009 / 39 816 | +6 158 / +1 981（栈里的网页窗口、Link 的地址与问答、截图的占位） |
+| `screen.js`（按需） | 22 587 / 8 581 | 24 039 / 8 977 | +1 452 / +396（载入 `webwin.js`、焦点与离开的钩子、拿键盘前先让 iframe 失焦） |
+| `shell.js`、`desktop.js`（按需） | 6 618 / 2 633、13 882 / 5 388 | 6 651 / 2 644、14 563 / 5 678 | +33 / +11、+681 / +290（框带 `data-window`；启动器列 Link、载入中、图标列的宽、再点切到已有窗口） |
+| `webwin.js`（新，按需，第一个网页窗口时） | — | 3 066 / 1 551 | |
+| `frame.js`、`agent.js`、`agent.desktop.js`、`process.worker.js` | | | 0（逐字节数相同） |
 
-不用网页窗口的人：`h5box.js` 多约 0.4 KB gzip，一个新脚本也不载（浏览器步骤按请求的脚本名核对：只有 `screen.js`、`shell.js`）。
+不用网页窗口的人：`h5box.js` 多约 0.6 KB gzip，一个新脚本也不载（浏览器步骤按请求的脚本名核对：只有 `screen.js`、`shell.js`）。
 
 **用时**（`launch()` 到页面的第一个脚本：嵌入页里调 `launch()` 到页面发给顶层页面的第一条消息，两个时刻都在顶层页面里取）：工作站四轮
 页面模式 Chromium 21–28、Firefox 32–39、WebKit 27–43 ms，frame 模式 18–28、27–35、25–40 ms；本机 Chromium（4 核）23、44 ms。

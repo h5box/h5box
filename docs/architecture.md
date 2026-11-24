@@ -644,7 +644,7 @@ try {
 
 启动多出的约 20–30 ms 是 iframe 文档、`frame.js` 和两个 Worker 脚本的下载（重新验证）以及从 blob: 启动内核 Worker。调用和终端输出看不出差别：端口直通内核 Worker。上表是 `frame.html` 还不带 DIP 时测的：Playwright 默认的 Chromium（headless shell）不做站点隔离，那时 frame 与嵌入页面同在一个渲染进程（嵌入页面主线程忙 600 ms，frame 的定时器也停着）。带 DIP 的 frame 进自己的进程，同一步骤里 frame 的调用与回显中位数变成 0.11–0.16 ms（页面里仍是 0.05 ms），是跨进程的 MessagePort 的代价，不是 DIP 本身：完整的 Chromium（`channel: 'chromium'`，有站点隔离）里 frame 带不带 DIP 都在自己的进程，调用、回显都约 0.1 ms，与嵌入页面不隔离时一样。演示页冷启动（新的浏览器上下文）状态栏显示约 200 ms。
 
-**启动时读、同源 JS 写得到的东西**。box 所在的源（不用 frame 时是嵌入页面的源，用 frame 时是 frame 的源）上，写得到这个源的存储的 JS 有：JavaScript 可执行文件（`jsExecutables`，Node.js 运行时就是这个源的 Worker 里的 JS）、Portal 页面（预览在 iframe 里的也是）、不用 frame 时嵌入页面上的一切脚本。下表是启动时会读的、它们写得到的东西：一次越界改了它们，以后起的 box 读进来，就成了长期驻留。
+**启动时读、同源 JS 写得到的东西**。box 所在的源（不用 frame 时是嵌入页面的源，用 frame 时是 frame 的源）上，写得到这个源的存储的 JS 有：JavaScript 可执行文件（`jsExecutables`，Node.js 运行时就是这个源的 Worker 里的 JS）、Portal 页面（预览在 iframe 里的、桌面的网页窗口里的也是；网页窗口不用嵌入方动手，盒里一个 Link 条目加 `launch()` 就开，用 frame 时默认放行，见 [desktop.md](desktop.md)“网页窗口”的“安全”）、不用 frame 时嵌入页面上的一切脚本。下表是启动时会读的、它们写得到的东西：一次越界改了它们，以后起的 box 读进来，就成了长期驻留。
 
 | 东西 | 启动时怎么读 | 被改之后 | 现在 |
 | --- | --- | --- | --- |

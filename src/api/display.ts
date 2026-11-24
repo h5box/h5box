@@ -111,8 +111,10 @@ export class BoxDisplay {
   private appListeners: { listener: (apps: AppInfo[]) => void; options: AppsOptions }[] = [];
   /** The Portal's address of one of the box's ports, once box.enablePortals() made them (null: not yet). */
   private readonly portalUrl: () => ((port: number) => string) | null;
-  /** Which Link entries' pages open in web windows, while attached (attach()'s web.links). */
-  private links: WebWindowOptions['links'] = undefined;
+  /** The screen attach() put on a page, with its web.links (which Link entries' pages open in web windows); null on none. */
+  private shown: { links: WebWindowOptions['links'] } | null = null;
+  /** The attach() and detach() still going on. */
+  private changing: Promise<unknown> = Promise.resolve();
 
   constructor(link: KernelLink | null, env: () => Record<string, string>, screens: ScreenHost | null = null, portalUrl: () => ((port: number) => string) | null = () => null) {
     this.link = link;
@@ -302,9 +304,17 @@ export class BoxDisplay {
     const screens = this.screens;
     // No page (Node): web windows cannot be; there is nothing to ask.
     if (!screens) return;
-    const links = this.links;
     const answer = async (): Promise<{ url: string }> => {
+      // The display asks as soon as it has the screen, and until it has none: the answer is of the screen that an
+      // attach() or detach() still going on ends with (its web.links, not what a frame does without one).
+      let c: unknown;
+      do await (c = this.changing);
+      while (c !== this.changing);
+      const shown = this.shown;
+      if (!shown) throw new H5BoxError(`EOPNOTSUPP: ${ask.app}: ${ask.url} opens in a web window, and the display is on no page`, E.OPNOTSUPP);
+      const links = shown.links;
       const yes = links ? (await links({ url: ask.url, app: ask.app, port: ask.port })) === true : !screens.here;
+      if (shown !== this.shown) throw new H5BoxError(`EACCES: ${ask.app}: ${ask.url}: the display was taken off the page while web.links was asked`, E.ACCES);
       if (!yes) {
         const why = links ? "attach()'s web.links does not let it open" : "the screen is in this page, where it opens only if attach(el, { web: { links } }) lets it: its page would be on this page's origin";
         throw new H5BoxError(`EACCES: ${ask.app}: ${ask.url}: ${why}`, E.ACCES);
@@ -366,23 +376,34 @@ export class BoxDisplay {
       return Promise.reject(new H5BoxError('EINVAL: box.display.attach(): web is not { links?: a function }', E.INVAL));
     }
     // Which pages open stays with the embedder (a function would not go into a frame); the screen has the rest.
-    return this.screens.attach(container, screen).then((info) => {
-      this.links = links;
-      return info;
-    });
+    return this.change(
+      this.screens.attach(container, screen).then((info) => {
+        this.shown = { links };
+        return info;
+      }),
+    );
+  }
+
+  /** An attach() or detach() going on: asks about Link pages wait for it (answerLink()). */
+  private change<T>(op: Promise<T>): Promise<T> {
+    this.changing = Promise.allSettled([this.changing, op]);
+    return op;
   }
 
   /** Takes the display off the page: headless again, with the output enable() gave. */
   detach(): Promise<void> {
     if (!this.link) return this.call('detach');
     if (!this.screens) return Promise.reject(new H5BoxError('EOPNOTSUPP: box.display.detach(): under Node the display has no page', E.OPNOTSUPP));
-    this.links = undefined;
-    return this.screens.detach();
+    return this.change(
+      this.screens.detach().then(() => {
+        this.shown = null;
+      }),
+    );
   }
 
   /** @internal The box is gone: what is on the page goes. */
   remove(): void {
-    this.links = undefined;
+    this.shown = null;
     this.screens?.remove();
   }
 }
