@@ -474,10 +474,22 @@ RELEASE_OUT=<出附件的目录> RELEASE_PREV=<上一个带程序包的 release 
   没用：三个文档里 `node.jsexe` 那棵树的提交是手写的，还停在试做与上一版的（`h5box-1491cc7`、构建记录的 1eb313c），源码附件里却是
   `h5box-6aa95a0`，原来的 `check.sh` 拦不住。现在这个提交由 `stage.sh` 按 `NODE_COMMIT` 填（`@NODE_COMMIT@`），`check.sh` 核对文档提到的
   `h5box/` 源码包与构建记录每行打头的提交在源码附件里都有（两条检查各用上一次出的附件看它失败过）。
-- **下一个带程序包的版本起，源码附件不放宽松许可组件的源码**（项目所有者 2026-11-21 定；v0.4.0 及以前的附件不动）。v0.4.0 的源码附件
-  795 MiB 里约 650–680 MiB 是宽松许可的（`upstream/` 里 LLVM 171、Node.js 123、openh264 58、OpenSSL 51、Pillow 45、matplotlib 32、CPython 24、
-  numpy 20、HarfBuzz 19 MiB 等，再加 23 MiB 的 crate），许可只要求带许可文本与署名；GPL、LGPL 的组件与 vim 合起来约 100–120 MiB，照旧必须附。
-  做法：`components.tsv` 给每个组件标要不要附源码，`stage.sh` 只放标了的（连上一版 `stage/` 里沿用的也按这个标记去掉），`check.sh` 对不附的
+- **下一个带程序包的版本起，源码附件不放宽松许可组件的源码**（项目所有者 2026-11-21 定；v0.4.0 及以前的附件不动）——还没做，范围待
+  项目所有者按下面的数再定。当时估的“795 MiB 里约 650–680 MiB 是宽松许可的”是按组件自己的许可数的，不对：宽松许可的源码静态链接进
+  GPL、LGPL 的程序之后，是那个程序的对应源码的一部分，要照旧附。2026-11-24 按“每个发出去的程序”重数（v0.4.0 摆好的源码附件逐文件的
+  大小，合计 833,207,848 字节，下面的 MB 是 10^6 字节；各组件的许可取自 `THIRD-PARTY.md` 的许可列，没有逐个重读许可原文，所以“能略去”
+  的数是上限）：
+  - 能略去的约 219.5 MB（26%）：只进宽松许可程序的 OpenSSL 53.3、Pillow 47.1、186 个宽松许可的 crate 23.1、numpy 20.9、HarfBuzz 19.5、
+    contourpy 13.3、Rust 标准库源码 7.0 MB 等。
+  - 约 209.7 MB 要看几种许可怎么读，没定：Node.js 源码包 129.0（npm 是 Artistic-2.0）、matplotlib 32.7（捆绑 OFL-1.1 的字体）、CPython 24.2
+    （pip 内置的 certifi 是 MPL-2.0）、FreeType 5.4 与 zstd 2.4（双许可，一支是 GPL）、pandas 5.9、lxml 4.2、jq 2.0、unzip 1.5、zip 1.1、
+    Qhull 1.3（条款是自由文本或自成一体，要逐个看）。
+  - 照旧必须附的约 404.0 MB：ffmpeg（LGPL）这一串 277.6（其中 LLVM 179.3 与 openh264 60.3 只因 openh264 是 C++、把 libc++ 带进了
+    `ffmpeg.wasm`；另有 opus、libvpx、libwebp、lame、libvorbis、dav1d、libogg、zlib）；GPL 的程序与链进它们的库（wali-musl、zlib、curl、
+    Mbed TLS、nghttp2、expat、ncurses、PCRE2 等）、vim 一串与 MPL 的 ca-certificates 合起来约 115.6；构建脚本与补丁 10.8。
+  - 对现在回归用的程序包（比 v0.4.0 多图形界面与桌面的程序、字体）估下来：只略去第一类时源码附件约 670 MB，连第二类一起略去约 410 MB
+    （估算：新组件的源码包大小多取自下载地址报的长度，没逐个取回）。
+  做法（范围定了之后）：去留按每个发出去的程序定，不按组件自己的许可定；`components.tsv` 给每个组件标要不要附源码，`stage.sh` 只放标了的（连上一版 `stage/` 里沿用的也按这个标记去掉），`check.sh` 对不附的
   只核对清单里有上游地址、版本与 sha256、`LICENSES/` 里有许可文本；构建脚本（`h5box/`）与 h5box 的补丁（`patches/`）照旧全放。归类要逐个
   对着清单核，不凭印象；条款要单独看的：vim（Vim 许可）、Info-ZIP、FreeType（按 FTL 用）、Qhull（[NOTICE](../NOTICE) 现在写着源码附件里有
   它没改过的 8.0.2，不放的话那一句要跟着改）。不放的那些在工作站另留一份存档，不随 release 发。
