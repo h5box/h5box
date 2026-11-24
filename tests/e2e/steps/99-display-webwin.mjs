@@ -530,18 +530,20 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         // A click in it, then a key: its page's.
         const m = (await said(p)).length;
         await clickIn(p, want[0] + 40, want[1] + 100);
-        // (In a frame Chromium at times gives the page the keyboard at a second click only: the page focused itself as it
-        // loaded and lost it to the screen. What happened is in the numbers.)
-        const hasKeys = () => until(p, 'its page has the keyboard', async () => (await said(p)).filter((x) => x.webwin === id && (x.focus || x.blur)).at(-1)?.focus, 2000).then(() => true, () => false);
-        let clicks = 1;
-        if (!(await hasKeys())) {
-          clicks++;
-          await clickIn(p, want[0] + 60, want[1] + 120);
-          assert.ok(await hasKeys(), 'its page has the keyboard after a second click');
-        }
-        numbers.push(`${label} (${browserName}) ${JSON.stringify(options)}: its page had the keyboard after ${clicks} click(s)`);
+        // One click, right after the iframe moved to its place, gives its page the keyboard: the page gets the press, or
+        // (in a frame Chromium routes it by what its browser process holds, a frame behind the frame's document) the
+        // iframe's element in the screen's document does, which gives the iframe the keyboard; or the page had it already
+        // (it focused itself as it loaded, WebKit) and keeps it. The next key goes to the page.
+        await until(p, 'its page told of the click', async () => (await said(p)).slice(m).some((x) => x.webwin === id && (x.press || x.focus)), 2000).catch(() => {});
+        await screenOf(p, frame)?.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))).catch(() => {});
         await p.keyboard.type('q');
-        await until(p, 'the key in its page', async () => (await said(p)).slice(m).some((x) => x.webwin === id && x.key === 'q'));
+        await until(p, 'the key in its page after one click', async () => (await said(p)).slice(m).some((x) => x.webwin === id && x.key === 'q')).catch(async (err) =>
+          assert.fail(`${err.message}; at the click ${JSON.stringify(await screenOf(p, frame).evaluate(([x, y]) => {
+            const r = (document.querySelector('#screen > div') ?? document.body.lastElementChild).shadowRoot;
+            const e = r.elementFromPoint(x, y);
+            return { at: e && `${e.localName}.${e.className}`, active: r.activeElement?.localName, top: document.activeElement?.localName, root: r.querySelector('.screen').className };
+          }, [want[0] + 40, want[1] + 100]).catch(() => null))}`),
+        );
       }
       // What shows (wherever the screen is): its page's green inside its corners (below the page's input box), not just
       // outside its left and right edges.

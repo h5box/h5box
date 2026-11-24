@@ -72,7 +72,6 @@ export function createWebWindows(h: WebHost): WebWindows {
   /** When each opened and its page loaded (performance.timeOrigin + performance.now()), for measurements: h5boxWebWindows on the screen's shadow host. */
   const times: Record<number, { opened: number; loaded?: number }> = ((h.shadow.host as { h5boxWebWindows?: Record<number, { opened: number; loaded?: number }> }).h5boxWebWindows ??= {});
   const now = (): number => performance.timeOrigin + performance.now();
-  const focus = (id: number): void => void h.call('update', id, { focused: true }).catch(() => {});
 
   const loaded = (id: number, s: Shown): void => {
     s.frame.style.display = '';
@@ -93,16 +92,18 @@ export function createWebWindows(h: WebHost): WebWindows {
     // The pointer over a web window is on none of the clients' windows; a press or a move there is not the screen's input.
     el.addEventListener('pointerenter', (ev) => ev.buttons || h.leave());
     for (const type of ['pointerdown', 'pointerup', 'pointermove', 'wheel', 'contextmenu', 'dragenter', 'dragover', 'drop'] as const) el.addEventListener(type, (ev) => ev.stopPropagation());
-    // A press on a window without the keyboard (its iframe takes none) is the window's, not the page's (no text selection):
-    // the screen takes the keyboard, and the iframe once the display's layout says the window has it (keyboard()). Not at
-    // the press: Firefox moves the focus after it, to the iframe's element then (its document left without the keyboard).
+    // A press that comes to the window's element is the window's, not the page's (no text selection): its iframe takes
+    // no pointer events (a window without the keyboard), or the browser sent the press here and not into the page
+    // (Chromium's frame mode, a frame after the iframe moved: the default there took the keyboard from the page and gave it
+    // nowhere). The screen takes the keyboard, and the iframe once the display says the window has it: its layout, or the
+    // answer where nothing changed (keyboard()). Not at the press: Firefox moves the focus after it, to the iframe's
+    // element then (its document left without the keyboard).
     el.addEventListener('pointerdown', (ev) => {
-      if (s.focused) return;
       ev.preventDefault();
       // The user's input, which the screen's own handler does not get (an agent's waits after it, arbiter.ts).
       h.send({ type: 'input', events: [] });
       h.focusScreen();
-      focus(w.id);
+      h.call('update', w.id, { focused: true }).then(() => s.focused && keyboard(), () => {});
     });
     // The Portal's page as it is: its own policy (enablePortals({ csp })), no sandbox (the Portal's service worker serves
     // no opaque origin), no credentialless (another storage partition, without that worker). Nothing of the page's
