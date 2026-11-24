@@ -63,12 +63,16 @@ export interface DesktopHost {
   shell: Shell;
   call: DisplayCall;
   options: DesktopOptions;
+  /** Gives the screen the keyboard (a window it raised has it from then on). */
+  focus(): void;
 }
 
 export interface Desktop {
   readonly sheet: CSSStyleSheet;
   /** The taskbar's height as styled, in CSS pixels: the panel's of the display's shell metrics. */
   panel(): number;
+  /** Where new windows start from the left, in CSS pixels, so as not to cover the first column of icons (ShellMetrics.left). */
+  left(): number;
   /** The windows changed (the screen's layout). */
   layout(windows: ScreenWindow[]): void;
   /** The display's word for a desktop. */
@@ -204,6 +208,10 @@ export function createDesktop(h: DesktopHost): Desktop {
   let byId = new Map<string, AppInfo>();
   let windows: ScreenWindow[] = [];
   let launching: { pid: number; app: string }[] = [];
+  /** The applications of the web windows that load, as markLaunching() last drew them. */
+  let loadingApps = '';
+  /** Applications that should have one window whose launch() this desktop made and is not answered yet. */
+  const starting = new Set<string>();
   const icons = new Map<string, Promise<string | null>>();
   const iconOf = (id: string | undefined, css: number): Promise<string | null> => {
     if (!id || !byId.get(id)?.icon) return Promise.resolve(null);
@@ -304,9 +312,13 @@ export function createDesktop(h: DesktopHost): Desktop {
       b.replaceChildren(img(app?.id, TASK_ICON), span(name));
     }
     b.title = title === name ? name : `${name} — ${title}`;
+    // A web window whose content is loading shows as starting, as a program does until its window comes.
+    b.classList.toggle('starting', w.loading === true);
+    if (w.loading) b.setAttribute('aria-busy', 'true');
+    else b.removeAttribute('aria-busy');
   };
   const markLaunching = (): void => {
-    const ids = new Set(launching.map((l) => l.app));
+    const ids = new Set([...launching.map((l) => l.app), ...windows.filter((w) => w.loading && w.info.app).map((w) => w.info.app!)]);
     for (const b of deskIcons()) {
       const on = ids.has(b.dataset.id!);
       b.classList.toggle('starting', on);
@@ -349,9 +361,10 @@ export function createDesktop(h: DesktopHost): Desktop {
   menu.hidden = true;
   h.root.append(menu);
   const items = (): HTMLButtonElement[] => [...menu.querySelectorAll('button')] as HTMLButtonElement[];
+  // Programs and links (a page of the box's own server opens in a web window); not the launchers in ~/Desktop.
   const listed = (): AppInfo[] => {
     if (options.apps) return options.apps.map((id) => byId.get(id)).filter((a): a is AppInfo => !!a && !a.desktop);
-    return apps.filter((a) => !a.desktop && !a.noDisplay && a.type === 'Application').sort((a, b) => collator.compare(a.name, b.name));
+    return apps.filter((a) => !a.desktop && !a.noDisplay).sort((a, b) => collator.compare(a.name, b.name));
   };
   const drawMenu = (): void => {
     const list = listed();
@@ -426,7 +439,23 @@ export function createDesktop(h: DesktopHost): Desktop {
 
   /** Starts application `id`: another of it each time (as most desktops do). */
   const launch = (id: string): void => {
-    (h.call('launch', id, options.env ? { env: options.env } : {}) as Promise<number>).catch((err: Error) => say(`${nameOf(id)}: ${err?.message ?? err}`));
+    const single = byId.get(id)?.singleMainWindow === true;
+    const start = (): void => {
+      if (single) starting.add(id);
+      (h.call('launch', id, options.env ? { env: options.env } : {}) as Promise<number>).then(
+        () => starting.delete(id),
+        (err: Error) => (starting.delete(id), say(`${nameOf(id)}: ${err?.message ?? err}`)),
+      );
+    };
+    // One that should have one window (SingleMainWindow=true): not again while it starts; one
+    // that has its window: raised instead (one gone meanwhile: started). Its windows are the application's (a launcher on
+    // the desktop that is its own entry is named as it).
+    if (single && (starting.has(id) || launching.some((l) => l.app === id))) return;
+    const own = id.slice(id.lastIndexOf('/') + 1);
+    const w = single ? windows.find((x) => x.info.app === id || x.info.app === own) : undefined;
+    if (!w) return start();
+    (h.call('update', w.id, { focused: true }) as Promise<void>).catch(start);
+    h.focus();
   };
 
   // The applications, as the display has them now (and again each time it says they changed).
@@ -458,8 +487,18 @@ export function createDesktop(h: DesktopHost): Desktop {
   return {
     sheet,
     panel: () => Math.round(panel.getBoundingClientRect().height) || 40,
+    // The first column of icons and the padding on both its sides, as styled: new windows start right of it.
+    left: () => {
+      const s = getComputedStyle(desk);
+      return Math.round((parseFloat(s.paddingLeft) || 0) * 2 + (parseFloat(s.gridAutoColumns) || 0));
+    },
     layout(list) {
       windows = list;
+      // The applications whose web windows load (the page's flag on the windows it was given, cleared in place).
+      const now = list.flatMap((w) => (w.loading && w.info.app ? [w.info.app] : [])).join('\n');
+      if (now === loadingApps) return;
+      loadingApps = now;
+      markLaunching();
     },
     message(m) {
       if (m.type === 'apps') refresh();

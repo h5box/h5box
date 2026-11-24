@@ -46,7 +46,7 @@ export const USES: Record<string, { bundles: string[]; source: RegExp }> = {
   frame: { bundles: ['frame.js'], source: /\bframe\.(?:html|js)\b|[{,]\s*frame\s*[:,}]|[?&]frame=/ },
   portal: { bundles: ['portal.sw.js', 'portal.capture.js'], source: /portal/i },
   agent: { bundles: ['agent.js', 'agent.desktop.js'], source: /\bagent\.js\b/ },
-  display: { bundles: ['display.js', 'screen.js', 'display.worker.js', 'shell.js', 'desktop.js', 'gpu.worker.js', 'gpu.webgpu.js'], source: /\.display\.\w|\bdisplay\.js\b/ },
+  display: { bundles: ['display.js', 'screen.js', 'display.worker.js', 'shell.js', 'desktop.js', 'webwin.js', 'gpu.worker.js', 'gpu.webgpu.js'], source: /\.display\.\w|\bdisplay\.js\b/ },
   audio: { bundles: ['audio.js', 'audio.worklet.js'], source: /\.audio\.\w|\baudio\.js\b|\/dev\/dsp\b/ },
 };
 

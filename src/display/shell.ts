@@ -134,6 +134,8 @@ class Frame {
   constructor(host: ShellHost, id: number, labels: ShellLabels) {
     this.labels = labels;
     this.el.className = 'frame';
+    // Whose frame it is: a press on a web window's frame is told to the display apart (webwin.ts).
+    this.el.dataset.window = String(id);
     this.el.setAttribute('role', 'group');
     const edge = document.createElement('div');
     edge.className = 'edge';

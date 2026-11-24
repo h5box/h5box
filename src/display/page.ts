@@ -18,6 +18,7 @@ import { listenDrops, type PageDrops } from './page-drop.ts';
 import { SCALE_STEPS, scaleOf, span, toPixels, type FromPage, type ScreenCursor, type ScreenField, type ScreenInit, type ScreenWindow, type ShellMetrics, type ToPage, type ToPainterFromPage } from './screen.ts';
 import type { Shell, WindowOps } from './shell.ts';
 import { ScreenWake } from './wake.ts';
+import type { WebWindows } from './webwin.ts';
 
 export interface ScreenOptions {
   /** Pixels per CSS pixel, 1 to 4 in 120ths: devicePixelRatio (in 120ths) by default, and following it. */
@@ -193,6 +194,8 @@ class PageScreen implements Screen {
   private mark: AgentMark | null = null;
   private readonly off: (() => void)[] = [];
   private gone = false;
+  /** Web windows' content (webwin.ts, dist/webwin.js), loaded with the first of them. */
+  private webwin: WebWindows | Promise<void> | null = null;
 
   constructor(container: Element, call: DisplayCall, scale: number | undefined, clipboard: boolean, drop: boolean, agent: ScreenOptions['agent']) {
     this.call = call;
@@ -218,16 +221,16 @@ class PageScreen implements Screen {
     const { createShell, METRICS } = (await import(/* @vite-ignore */ new URL('shell.js', import.meta.url).href)) as typeof import('./shell.ts');
     this.metrics = METRICS;
     const ops: WindowOps = { update: (id, change) => this.call('update', id, change) as Promise<void>, close: (id) => this.call('close', id) as Promise<void> };
-    this.shell = createShell({ screen: this.root, root: this.shadow, focus: () => this.keyTarget().focus({ preventScroll: true }), ops });
+    this.shell = createShell({ screen: this.root, root: this.shadow, focus: () => this.takeKeyboard(), ops });
     this.shadow.adoptedStyleSheets = [...this.shadow.adoptedStyleSheets, this.shell.sheet];
   }
 
   /** Loads the desktop (desktop.js, next to this script) into the shell; its taskbar's height is the panel's. */
   async withDesktop(options: DesktopOptions): Promise<void> {
     const { createDesktop } = (await import(/* @vite-ignore */ new URL('desktop.js', import.meta.url).href)) as typeof import('./desktop.ts');
-    const desktop = (this.desktop = createDesktop({ host: this.host, root: this.shadow, screen: this.root, shell: this.shell!, call: this.call, options }));
+    const desktop = (this.desktop = createDesktop({ host: this.host, root: this.shadow, screen: this.root, shell: this.shell!, call: this.call, options, focus: () => this.takeKeyboard() }));
     this.shadow.adoptedStyleSheets = [...this.shadow.adoptedStyleSheets, desktop.sheet];
-    this.metrics = { ...this.metrics!, panel: desktop.panel() };
+    this.metrics = { ...this.metrics!, panel: desktop.panel(), left: desktop.left() };
   }
 
   async start(worker: Worker): Promise<void> {
@@ -346,6 +349,16 @@ class PageScreen implements Screen {
     return this.ime?.ta ?? this.root;
   }
 
+  /**
+   * Gives the screen the keyboard. Out of a web window's iframe first, where it is: Firefox does not move the focus to
+   * the screen's element from an element inside it (a workstation experiment: focus() there left it in the iframe).
+   */
+  private takeKeyboard(): void {
+    const active = this.shadow.activeElement as HTMLElement | null;
+    if (active && !this.mine(active) && this.root.contains(active)) active.blur();
+    this.keyTarget().focus({ preventScroll: true });
+  }
+
   private listen(): void {
     const root = this.root;
     const resize = new ResizeObserver(() => this.resized());
@@ -383,7 +396,7 @@ class PageScreen implements Screen {
         this.drops?.ended();
         // Taken from the page: no text selection or dragging; focus is given by hand.
         ev.preventDefault();
-        this.keyTarget().focus({ preventScroll: true });
+        this.takeKeyboard();
         // A locked pointer cannot be captured (and needs no capture).
         if (!this.locked) root.setPointerCapture(ev.pointerId);
         this.gesture();
@@ -392,7 +405,7 @@ class PageScreen implements Screen {
       false,
     );
     this.on('pointermove', (ev) => {
-      if (!ev.isPrimary) return;
+      if (!ev.isPrimary || this.overWeb(ev)) return;
       this.drops?.ended();
       // A second button pressed or released while one is down comes as a move (chorded buttons).
       const chord = ev.button >= 0 ? button(ev.button, (ev.buttons & BUTTON_BITS[ev.button]) !== 0) : [];
@@ -400,9 +413,11 @@ class PageScreen implements Screen {
     });
     this.on('pointerup', (ev) => {
       if (ev.isPrimary) this.input([...this.moved(ev), ...button(ev.button, false)]);
+      this.buttonsUp();
     });
     this.on('pointercancel', (ev) => {
       if (ev.isPrimary) this.input([...this.buttons].flatMap((b) => button(b, false)));
+      this.buttonsUp();
     });
     // Off the screen (out of the container, onto the shell's panel): no window is under the pointer.
     this.on('pointerleave', (ev) => {
@@ -749,6 +764,13 @@ class PageScreen implements Screen {
     this.keys.clear();
     this.buttons.clear();
     if (events.length) this.input(events);
+    this.buttonsUp();
+  }
+
+  /** The screen's buttons are up: a web window's keyboard, which waits for them (webwin.ts), goes where the display has it. */
+  private buttonsUp(): void {
+    const web = this.webwin;
+    if (web && !(web instanceof Promise) && !this.buttons.size) web.keyboard();
   }
 
   /**
@@ -807,11 +829,58 @@ class PageScreen implements Screen {
       this.worker!.postMessage({ type: 'gone', surface: id } satisfies ToPainterFromPage);
     }
     for (const [id, box] of this.boxes) if (!boxes.has(id)) (box.remove(), this.boxes.delete(id));
+    if (this.webwin && !(this.webwin instanceof Promise)) this.webwin.layout(windows);
+    else if (!this.webwin && windows.some((w) => w.web)) this.webwin = this.loadWebWindows();
     this.shell?.layout(windows);
     this.desktop?.layout(windows);
     this.wake.want(windows.some((w) => w.info.inhibitsIdle === true));
     const timings = ((this.host as { h5boxLayouts?: { at: number; ms: number }[] }).h5boxLayouts ??= []);
     if (timings.push({ at: t0, ms: performance.now() - t0 }) > TIMINGS) timings.shift();
+  }
+
+  /** The pointer left the clients' windows for a web window (once: until it moves over them again). */
+  private leaveWindows(): void {
+    if (Number.isNaN(this.pointer.x)) return;
+    this.pointer = { x: NaN, y: NaN };
+    this.send({ type: 'leave' });
+  }
+
+  /** A move with no button down over a web window's frame: on none of the clients' windows (the display does not hit-test web windows). */
+  private overWeb(ev: PointerEvent): boolean {
+    const web = this.webwin;
+    if (!web || web instanceof Promise || this.buttons.size || !web.over(ev)) return false;
+    this.leaveWindows();
+    return true;
+  }
+
+  /** Loads the web windows' content (webwin.js, next to this script) for the first layout that has one; then lays them out. */
+  private async loadWebWindows(): Promise<void> {
+    try {
+      const { createWebWindows } = (await import(/* @vite-ignore */ new URL('webwin.js', import.meta.url).href)) as typeof import('./webwin.ts');
+      if (this.gone) return;
+      const web = createWebWindows({
+        screen: this.root,
+        shadow: this.shadow,
+        box: (id) => this.boxes.get(id),
+        call: this.call,
+        send: (m) => this.send(m),
+        leave: () => this.leaveWindows(),
+        where: (ev) => this.where(ev),
+        scale: () => this.output.scale,
+        focused: () => this.focused(),
+        focusScreen: () => this.takeKeyboard(),
+        pressing: () => this.buttons.size > 0,
+        relayout: () => {
+          this.shell?.layout(this.windows);
+          this.desktop?.layout(this.windows);
+        },
+      });
+      this.webwin = web;
+      this.shadow.adoptedStyleSheets = [...this.shadow.adoptedStyleSheets, web.sheet];
+      this.layout(this.windows);
+    } catch (err) {
+      console.error(`[h5box] web windows could not be shown: webwin.js did not load: ${(err as Error)?.message ?? err}`);
+    }
   }
 
   /**
@@ -862,6 +931,7 @@ class PageScreen implements Screen {
     if (this.locked) this.root.ownerDocument.exitPointerLock();
     if (this.fullscreen) this.leaveFullscreen();
     for (const off of this.off.splice(0)) off();
+    if (this.webwin && !(this.webwin instanceof Promise)) this.webwin.remove();
     this.desktop?.remove();
     this.shell?.remove();
     this.host.remove();
