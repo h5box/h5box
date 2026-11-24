@@ -1,6 +1,7 @@
 // Memory management and miscellaneous syscalls.
 
 import * as A from '../../shared/abi.ts';
+import { hostNow } from '../../shared/channel.ts';
 import { E, KError } from '../../shared/errno.ts';
 import { K } from '../../shared/kcalls.ts';
 import { ExtOpenFile } from '../fs/extfs.ts';
@@ -61,4 +62,6 @@ export function installMiscSyscalls(k: Kernel): void {
     k.platform.log('info', `[${task.tid}] ${message}`);
     return 0;
   };
+
+  h[K.host_time] = () => hostNow(true);
 }

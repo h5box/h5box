@@ -5,6 +5,7 @@
 import type { ScriptContext } from '../runtime/script.ts';
 import { installAsyncContext, nativeThenUntilCarrying } from './asynccontext.ts';
 import { AT_FDCWD, TCGETS } from '../shared/abi.ts';
+import { hostSkew } from '../shared/channel.ts';
 import { K } from '../shared/kcalls.ts';
 import { utf8Decode, utf8Encode } from './bindings/buffer.ts';
 import { createVersions, sourceLineAt } from './bindings/core.ts';
@@ -137,6 +138,8 @@ export function start(ctx: ScriptContext, host: Host): void {
 
 function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void {
   const sys = new Sys(ctx.channel, ctx.doorbell, ctx.waitAsync, () => host.timeOrigin + host.now());
+  // This worker's host clock against the kernel's: every clock of the runtime counts from host.timeOrigin.
+  host.timeOrigin += hostSkew(() => host.timeOrigin + host.now(), () => sys.call(K.host_time) as number).by;
   const loop = new Loop(sys, host);
   sys.onInterrupt = () => loop.takeSignals();
   const cli = thread ? workerCommandLine(thread) : parseCommandLine(ctx.argv, ctx.env);

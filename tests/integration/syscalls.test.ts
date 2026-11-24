@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
+import type { StartMessage } from '../../src/kernel/platform.ts';
+import { K } from '../../src/shared/kcalls.ts';
 import { boot, type TestKernel } from './helpers.ts';
 
 describe('syscall behaviour', () => {
@@ -175,13 +177,52 @@ describe('syscall behaviour', () => {
   });
   // --- end pty and inotify ---
 
+  it("a process worker whose host clock may not be the kernel's asks the kernel for it, in each kind of start", async () => {
+    // As if the host's wall clock was set a second ahead right after the kernel read it for each image it sent
+    // (shared/channel.ts alignHostClock): every worker asks. Node.js's worker threads' clocks are the kernel's, so
+    // nothing is moved, and the processes' clocks still read the kernel's (sysmisc kernel-clocks).
+    const k = t.kernel as unknown as { startMessage(...a: unknown[]): StartMessage };
+    const sent = k.startMessage;
+    const answer = t.kernel.handlers[K.host_time];
+    let asked = 0;
+    t.kernel.handlers[K.host_time] = (...a) => (asked++, answer(...a));
+    /** Runs a program, its threads, a shell's fork and exec: how many asked, and whether the host's clock was set meanwhile. */
+    const run = async () => {
+      const n = asked;
+      const ahead = () => Date.now() - performance.now(); // wall clock: whether the host's was set meanwhile
+      const before = ahead();
+      for (const argv of [['sysmisc', 'kernel-clocks'], ['threads'], ['sh', '-c', 'sysmisc kernel-clocks; exit $?']]) {
+        const r = await t.exec(argv);
+        assert.equal(r.code, 0, `${argv.join(' ')}: ${r.stderr}${r.stdout}`);
+      }
+      return { asks: asked - n, set: Math.abs(ahead() - before) >= 50 };
+    };
+    try {
+      // Where the host's clock was set right between the kernel's reading and a worker's (a workstation's every half
+      // minute, H5BOX_CLOCK_STEP's), that worker asks, rightly: run again.
+      let quiet = await run();
+      for (let i = 0; quiet.set && i < 10; i++) quiet = await run();
+      assert.equal(quiet.asks, 0, 'nobody asks where the host clocks agree');
+      k.startMessage = function (...a) {
+        const m = sent.apply(this, a);
+        m.wallAhead -= 1000;
+        return m;
+      };
+      const { asks } = await run();
+      assert.ok(asks >= 6, `asked ${asks} times`);
+    } finally {
+      k.startMessage = sent;
+      t.kernel.handlers[K.host_time] = answer;
+    }
+  });
+
   // --- administration, kernel log, SysV IPC, signalfd (begin) ---
-  it('sendfile, UNIX datagrams, kernel log, init, mounts, names, clock, sched, signalfd', async () => {
+  it("the kernel's clocks, sendfile, UNIX datagrams, kernel log, init, mounts, names, clock, sched, signalfd", async () => {
     const r = await t.exec(['sysmisc']);
     assert.equal(r.code, 0, r.stderr + r.stdout);
     for (const line of [
-      'sendfile ok', 'unix datagram ok', 'kernel log ok', 'init ok', 'mounts ok', 'names and clock ok', 'sched ok',
-      'refused ok', 'signalfd ok',
+      'kernel clocks ok', 'sendfile ok', 'unix datagram ok', 'kernel log ok', 'init ok', 'mounts ok', 'names and clock ok',
+      'sched ok', 'refused ok', 'signalfd ok',
     ]) {
       assert.ok(r.stdout.includes(line + '\n'), `missing "${line}" in:\n${r.stdout}`);
     }

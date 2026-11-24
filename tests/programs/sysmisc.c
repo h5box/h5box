@@ -402,6 +402,44 @@ static void test_names_and_clock(void) {
   print("names and clock ok\n");
 }
 
+// --- the kernel's clocks ---------------------------------------------------------------------
+
+static i64 ms_of(const struct ktimespec *t) { return t->sec * 1000 + t->nsec / 1000000; }
+
+// A process's clocks are the kernel's, in whatever worker it runs: CLOCK_MONOTONIC the uptime, CLOCK_REALTIME the
+// time the kernel stamps a file with. A worker started after the host's wall clock was set reads a host clock of
+// its own that much ahead (Chromium: docs/architecture.md, 浏览器差异). To a tenth of a second: /proc/uptime counts
+// hundredths. A box's wall clock follows the host's (a step every half minute on a workstation): one that moved
+// between the readings is read again.
+static void test_kernel_clocks(void) {
+  char path[32] = "/tmp/kernel-clock-";
+  usize n = strlen(path);
+  for (i64 pid = sys_getpid(); pid > 0; pid /= 10) path[n++] = (char)('0' + pid % 10);
+  path[n] = 0;
+  for (int tries = 0;; tries++) {
+    struct ktimespec m0, r0, m1, r1;
+    struct kstat st;
+    CHECK(sys_clock_gettime(CLOCK_MONOTONIC, &m0) == 0 && sys_clock_gettime(CLOCK_REALTIME, &r0) == 0);
+    const char *up = slurp("/proc/uptime");
+    i64 up_ms = 0;
+    for (; *up != ' '; up++)
+      if (*up != '.') up_ms = up_ms * 10 + (*up - '0');
+    up_ms *= 10;
+    write_file(path, "t");
+    CHECK(sys_stat(path, &st) == 0 && sys_unlink(path) == 0);
+    CHECK(sys_clock_gettime(CLOCK_MONOTONIC, &m1) == 0 && sys_clock_gettime(CLOCK_REALTIME, &r1) == 0);
+    i64 stamp = st.mtime_sec * 1000 + st.mtime_nsec / 1000000;
+    int mono = up_ms >= ms_of(&m0) - 100 && up_ms <= ms_of(&m1) + 100;
+    int real = stamp >= ms_of(&r0) - 100 && stamp <= ms_of(&r1) + 100;
+    if (mono && real) break;
+    if (tries == 2) {
+      eprint("CLOCK_MONOTONIC %l ms, uptime %l ms; CLOCK_REALTIME %l ms, stamped %l ms\n", ms_of(&m0), up_ms, ms_of(&r0), stamp);
+      CHECK(mono && real);
+    }
+  }
+  print("kernel clocks ok\n");
+}
+
 static void names_as_user(void) {
   CHECK(sys_sethostname("nope", 4) == -EPERM);
   CHECK(sys_setdomainname("nope", 4) == -EPERM);
@@ -567,8 +605,9 @@ static void test_signalfd(void) {
 }
 
 int app_main(int argc, char **argv) {
-  (void)argc;
-  (void)argv;
+  test_kernel_clocks();
+  // `sysmisc kernel-clocks`: that alone (tests/e2e/steps/10-clock.mjs, in workers started after the host set its clock).
+  if (argc == 2 && strcmp(argv[1], "kernel-clocks") == 0) return 0;
   test_sendfile();
   test_unix_dgram();
   test_klog();

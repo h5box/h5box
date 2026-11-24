@@ -7,7 +7,7 @@
 // syscall is an ordinary synchronous call.
 
 import * as A from '../shared/abi.ts';
-import { BoxRealtime, CH_NR, Channel, SyscallServer, createDoorbell, hostNow } from '../shared/channel.ts';
+import { BoxRealtime, CH_NR, Channel, SyscallServer, createDoorbell, hostNow, wallAhead } from '../shared/channel.ts';
 import { CodecOverflow, type KValue } from '../shared/codec.ts';
 import { E, KError, errnoName, restarting } from '../shared/errno.ts';
 import { kcallName } from '../shared/kcalls.ts';
@@ -999,6 +999,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
       env: proc.env,
       envFile: `/proc/${proc.pid}/environ.wali`,
       bootTime: this.bootTime,
+      wallAhead: wallAhead(hostNow),
       debug: this.trace,
       // --- signal poll (begin) ---
       signalWord: this.newPollWord(task),

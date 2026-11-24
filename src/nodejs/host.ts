@@ -21,7 +21,8 @@ export const LANGUAGE_GLOBALS: ReadonlySet<string> = new Set([
 export interface Host {
   /** Milliseconds since `timeOrigin` (performance.now()). */
   now(): number;
-  readonly timeOrigin: number;
+  /** performance.timeOrigin, moved to the kernel's clock when the runtime starts (bootstrap.ts). */
+  timeOrigin: number;
   /** The JavaScript heap, where the host tells (Chromium's performance.memory); null elsewhere. */
   heap(): { used: number; total: number; limit: number } | null;
   getRandomValues<T extends ArrayBufferView>(array: T): T;

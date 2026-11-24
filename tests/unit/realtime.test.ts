@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { BoxRealtime, createDoorbell, hostClock as clockOver } from '../../src/shared/channel.ts';
+import { BoxRealtime, alignHostClock, createDoorbell, hostClock as clockOver, hostSkew, wallAhead, type WorkerClock } from '../../src/shared/channel.ts';
 
 /** A host clock, as one worker reads it, that moves only when told. */
 function hostClock(ms: number): { now: () => number; advance: (by: number) => void } {
@@ -140,6 +140,167 @@ describe('the host clock (hostClock)', () => {
     host.setAhead(3_600_000);
     for (let i = 0; i < 400_000; i++) now(); // 200 ms
     assert.ok(Math.abs(now() - host.wall()) < 0.01, `${now() - host.wall()} ms from the host's wall clock`);
+  });
+});
+
+/**
+ * Workers on one machine: a monotonic clock they all share, and each its own performance (Chromium's):
+ * the time origin is the wall clock at the moment the worker started, so the host clock
+ * (timeOrigin + now()) of a worker started after the host's wall clock was set differs by the set.
+ */
+function machine(wall0: number) {
+  let mono = 0;
+  let set = 0;
+  return {
+    worker: () => {
+      const start = mono;
+      const origin = wall0 + set + start;
+      return { now: () => mono - start, timeOrigin: origin };
+    },
+    /** A worker whose origin is worked out at each reading (WebKit's): it follows the wall clock. */
+    following: () => {
+      const start = mono;
+      return { now: () => mono - start, get timeOrigin() { return wall0 + set + start; } };
+    },
+    /** The host's wall clock in whole ms (Date.now()). */
+    wall: () => Math.floor(wall0 + set + mono),
+    advance: (ms: number) => void (mono += ms),
+    /** The host's wall clock is set `ms` ahead (time synchronisation, a sleep). */
+    setAhead: (ms: number) => void (set += ms),
+  };
+}
+
+type Machine = ReturnType<typeof machine>;
+
+/**
+ * What the kernel and a process worker do for an image (kernel.ts startMessage, runtime/process.ts): the kernel
+ * sends its wallAhead(), the worker aligns its clock; `ask` is the round trip to the kernel.
+ */
+function align(m: Machine, kernel: WorkerClock, proc: WorkerClock, ask: () => number = () => kernel(true)): number {
+  return alignHostClock(proc, wallAhead(kernel, m.wall), ask, m.wall);
+}
+
+describe("a process worker's host clock against the kernel's (alignHostClock, hostSkew)", () => {
+  it("moves the clock of a worker started after the host set its wall clock ahead to the kernel's", () => {
+    const m = machine(1_763_000_000_000.25);
+    const kernel = clockOver(m.worker());
+    const bootTime = kernel();
+    m.advance(9_700);
+    m.setAhead(3_120.4); // measured on a workstation: 2.4 to 3.2 s every half minute
+    m.advance(5);
+    const proc = clockOver(m.worker());
+    assert.ok(Math.abs(proc() - kernel() - 3_120.4) < 1e-3, 'before: a step ahead');
+    // The kernel answers in a round trip of 30 µs, reading its clock 20 µs in.
+    const ask = () => {
+      m.advance(0.02);
+      const k = kernel(true);
+      m.advance(0.01);
+      return k;
+    };
+    const moved = align(m, kernel, proc, ask);
+    assert.ok(Math.abs(moved + 3_120.4) < 0.015, `moved ${moved} ms`);
+    const doorbell = createDoorbell();
+    const kernelRt = new BoxRealtime(doorbell, kernel);
+    const procRt = new BoxRealtime(doorbell, proc);
+    kernelRt.set(T);
+    for (let i = 0; i < 1000; i++) {
+      m.advance(7.3);
+      assert.ok(Math.abs(proc() - kernel()) <= 0.015, `CLOCK_MONOTONIC ${proc() - bootTime - (kernel() - bootTime)} ms from the kernel's`);
+      assert.ok(Math.abs(procRt.now() - kernelRt.now()) <= 0.015, `CLOCK_REALTIME ${procRt.now() - kernelRt.now()} ms from the kernel's`);
+    }
+    assert.equal(align(m, kernel, proc, () => assert.fail('asked again')), 0, 'the next image: nothing to ask');
+  });
+
+  it('leaves a worker within a tenth of a second of the kernel alone, to the bit: within half of that it never asks, beyond that once', () => {
+    for (const apart of [0, 0.005, 0.7, -0.7, 49, -49, 99, -99]) {
+      const m = machine(1_763_000_000_000.25);
+      const kernel = clockOver(m.worker());
+      m.advance(1_000);
+      m.setAhead(apart);
+      const perf = m.worker();
+      const proc = clockOver(perf);
+      let asked = 0;
+      assert.equal(align(m, kernel, proc, () => (asked++, kernel(true))), 0, `${apart} ms`);
+      assert.equal(asked > 0, Math.abs(apart) > 50, `${apart} ms: asked ${asked} times`);
+      m.advance(12.5);
+      assert.equal(proc(), perf.timeOrigin + perf.now(), `${apart} ms`);
+      // Asked once and left as it was: not asked again at the next image, nor moved.
+      assert.equal(align(m, kernel, proc, () => assert.fail(`${apart} ms: asked again`)), 0);
+      assert.equal(proc(), perf.timeOrigin + perf.now(), `${apart} ms`);
+    }
+    for (const apart of [101, -101, 8 * 3_600_000]) {
+      const m = machine(1_763_000_000_000.25);
+      const kernel = clockOver(m.worker());
+      m.advance(1_000);
+      m.setAhead(apart);
+      const proc = clockOver(m.worker());
+      assert.ok(Math.abs(align(m, kernel, proc) + apart) < 1e-3, `${apart} ms`);
+      assert.ok(Math.abs(proc() - kernel()) < 1e-3, `${apart} ms`);
+    }
+  });
+
+  it('is told at the next image when the host set its wall clock between the kernel\'s reading and the worker\'s', () => {
+    const m = machine(1_763_000_000_000.25);
+    const kernel = clockOver(m.worker());
+    m.advance(1_000);
+    const before = clockOver(m.worker()); // started before the set: the kernel's clock
+    m.setAhead(2_500);
+    const after = clockOver(m.worker()); // after it: 2.5 s ahead
+    // The kernel's reading is from before a set of 2.5 s, the workers' from after it.
+    const sent = wallAhead(kernel, m.wall);
+    m.setAhead(2_500);
+    assert.equal(alignHostClock(before, sent, () => kernel(true), m.wall), 0, 'asked, and nothing to move');
+    assert.equal(alignHostClock(after, sent, () => assert.fail('the set hides it'), m.wall), 0);
+    assert.equal(align(m, kernel, after), -2_500, 'the next image');
+    assert.ok(Math.abs(after() - kernel()) < 1e-3 && Math.abs(before() - kernel()) < 1e-3);
+  });
+
+  it('asks again while the answers leave much open, and narrows it down; slower answers move only what they cannot explain', () => {
+    const m = machine(1_763_000_000_000.25);
+    const kernel = clockOver(m.worker());
+    m.advance(60_000);
+    m.setAhead(2_915);
+    const proc = clockOver(m.worker());
+    // The kernel reads its clock at once and the answer comes late; then it reads late and answers at once: each trip
+    // leaves 40 ms or 6 ms open, the two together 20 µs.
+    const trips: [number, number][] = [[0.01, 40], [6, 0.01], [3, 3]];
+    let asked = 0;
+    const { by: moved } = hostSkew(() => proc(true), () => {
+      const [before, after] = trips[asked++];
+      m.advance(before);
+      const k = kernel(true);
+      m.advance(after);
+      return k;
+    });
+    assert.equal(asked, 2);
+    assert.ok(Math.abs(moved + 2_915) <= 0.01, `moved ${moved} ms`);
+
+    // A busy kernel: every answer takes a second. A step can be told from that, to within half of it.
+    const busy = clockOver(m.worker());
+    m.setAhead(3_000);
+    const late = clockOver(m.worker());
+    const { by } = hostSkew(() => late(true), () => (m.advance(1_000), busy(true)));
+    assert.ok(Math.abs(by + 3_000) <= 500, `moved ${by} ms`);
+    // Answers so slow that a step of 150 ms might be the wait: nothing is moved.
+    const next = clockOver(m.worker());
+    m.setAhead(150);
+    const near = clockOver(m.worker());
+    assert.equal(hostSkew(() => near(true), () => (m.advance(200), next(true))).by, 0);
+  });
+
+  it('reads the origin afresh, so that one that follows the wall clock (WebKit) is not moved after a step', () => {
+    const m = machine(1_763_000_000_000.25);
+    const kernel = clockOver(m.following());
+    m.advance(30_000);
+    kernel();
+    const proc = clockOver(m.following());
+    proc();
+    m.advance(10);
+    m.setAhead(3_000); // neither has read its origin since
+    assert.equal(align(m, kernel, proc, () => assert.fail('asked')), 0);
+    assert.equal(hostSkew(() => proc(true), () => kernel(true)).by, 0);
+    m.advance(150);
+    assert.ok(Math.abs(proc() - kernel()) < 1e-3);
   });
 });
 

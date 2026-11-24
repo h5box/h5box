@@ -5,7 +5,7 @@
 // handlers and thread start-up.
 
 import * as A from '../shared/abi.ts';
-import { Channel, SyscallClient, hostNow } from '../shared/channel.ts';
+import { Channel, SyscallClient, alignHostClock, hostNow } from '../shared/channel.ts';
 import type { KValue } from '../shared/codec.ts';
 import { E } from '../shared/errno.ts';
 import { K } from '../shared/kcalls.ts';
@@ -184,6 +184,8 @@ export class ProcessRuntime implements WaliHost {
   load(msg: StartMessage): void {
     if (msg.channel && msg.doorbell) {
       this.sys = new SyscallClient(new Channel(msg.channel), msg.doorbell);
+      // This worker's host clock against the kernel's: CLOCK_MONOTONIC, CLOCK_REALTIME.
+      alignHostClock(hostNow, msg.wallAhead, () => this.sys.call(K.host_time) as number);
       this.stats = msg.stats ? new ProcessStats(msg.stats.sab, msg.tid) : null;
       this.stats?.timeCalls(this.sys);
     }

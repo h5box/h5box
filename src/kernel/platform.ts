@@ -135,6 +135,8 @@ export interface StartMessage {
   threadArg?: number;
   /** Wall-clock time (ms) the kernel booted: the origin of CLOCK_MONOTONIC. */
   bootTime: number;
+  /** The kernel's wallAhead() as it sent this: a worker whose own differs asks it for its clock (shared/channel.ts). */
+  wallAhead: number;
   debug?: boolean;
   // --- signal poll (begin) ---
   /** Address of the thread's signal word in `memory` (images with `signalPoll`). */

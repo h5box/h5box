@@ -82,8 +82,22 @@ const DOORBELL_REALTIME = 8;
 /** How long a reading of the time origin serves, in ms. */
 const ORIGIN_MS = 100;
 
+/**
+ * How far the host's wall clock gets from the host clock before the box's clock is moved after it, in ms;
+ * and how far a process worker's host clock may be from the kernel's before it is moved to the kernel's.
+ */
+const FOLLOW_MS = 100;
+
 /** The host's clock in ms, as one worker reads it; `fresh`: with the time origin read now. */
 export type HostClock = (fresh?: boolean) => number;
+
+/** A worker's own host clock (hostClock). */
+export interface WorkerClock extends HostClock {
+  /** Moves it `ms` on, or back, for good: a process worker's to the kernel's (alignHostClock). */
+  shift(ms: number): void;
+  /** How far the kernel's was ahead of it after the last round trip (alignHostClock): what was left unmoved, in ms. */
+  apart: number;
+}
 
 /**
  * hostNow() over `perf`: the global, or a stand-in in a test.
@@ -97,17 +111,85 @@ export type HostClock = (fresh?: boolean) => number;
  * 8 s of reading). A reading can only be late, so the smaller of two is the
  * one that is not; and a host clock that is set is still followed.
  */
-export function hostClock(perf: Pick<Performance, 'now' | 'timeOrigin'>): HostClock {
+export function hostClock(perf: Pick<Performance, 'now' | 'timeOrigin'>): WorkerClock {
   let origin = 0;
   let readAt = Number.NEGATIVE_INFINITY;
-  return (fresh) => {
+  let skew = 0;
+  const clock = (fresh?: boolean): number => {
     const t = perf.now();
     if (fresh || t - readAt >= ORIGIN_MS) {
-      origin = Math.min(perf.timeOrigin, perf.timeOrigin);
+      origin = Math.min(perf.timeOrigin, perf.timeOrigin) + skew;
       readAt = t;
     }
     return origin + t;
   };
+  clock.shift = (ms: number): void => {
+    skew += ms;
+    readAt = Number.NEGATIVE_INFINITY;
+  };
+  clock.apart = 0;
+  return clock;
+}
+
+/** Round trips to the kernel hostSkew makes at most, while what they tell leaves more than ALIGN_WITHIN_MS open. */
+const ALIGN_TRIES = 3;
+const ALIGN_WITHIN_MS = 1;
+
+/**
+ * How much to add to a process worker's host clock (`read`, afresh) for it to read the kernel's (`by`: 0 where the
+ * two are less than FOLLOW_MS apart), and how far apart they are left (`left`). `kernel` asks the kernel for its
+ * clock, a round trip: the kernel read its clock between the worker's two readings, so the difference lies between
+ * what it is taken for at either end; up to ALIGN_TRIES round trips narrow that down, and the answer is the middle
+ * (good to half of the narrowest trip, or better).
+ *
+ * Each worker's performance.timeOrigin is its own. Chromium takes it from the wall clock as the worker starts: in a
+ * worker started after the host's wall clock was set (time synchronisation, a sleep), the host clock is ahead of the
+ * kernel's by as much as it was set since the kernel started, or behind, for as long as the worker lives
+ * (docs/architecture.md, 缺口 19: 2.4 to 4.9 s on a workstation whose clock is set ahead every half minute), and
+ * with it CLOCK_MONOTONIC, CLOCK_REALTIME and the absolute times a process gives the kernel (timerfd). Smaller
+ * differences are left as they are: Firefox's workers and WebKit's (whose origin follows the wall clock) did not
+ * differ across a step, Node.js's worker threads by 0.9 ms, and a late reading of WebKit's origin is no step; nor is
+ * a difference the round trip's length could account for taken for one.
+ */
+export function hostSkew(read: () => number, kernel: () => number): { by: number; left: number } {
+  let low = Number.NEGATIVE_INFINITY;
+  let high = Number.POSITIVE_INFINITY;
+  for (let i = 0; i < ALIGN_TRIES && high - low >= ALIGN_WITHIN_MS; i++) {
+    const sent = read();
+    const k = kernel();
+    const back = read();
+    low = Math.max(low, k - back);
+    high = Math.min(high, k - sent);
+  }
+  const skew = (low + high) / 2;
+  const by = Math.abs(skew) - (high - low) / 2 >= FOLLOW_MS ? skew : 0;
+  return { by, left: skew - by };
+}
+
+/**
+ * How far the host's wall clock (`wall`: Date.now()) is ahead of `clock`, read afresh. Two workers whose host clocks
+ * agree find the same, to the millisecond Date.now() is rounded to (Firefox's two differ by up to one, 浏览器差异);
+ * the kernel sends its own with each image (StartMessage), and a process worker asks the kernel for its clock only
+ * where the two differ by FOLLOW_MS / 2 more than they did after its last round trip (alignHostClock): none where the
+ * host's clock was never set, one where it was and the worker started after.
+ */
+export function wallAhead(clock: HostClock, wall?: () => number): number {
+  return (wall ? wall() : Date.now()) - clock(true); // wall clock: compared with another worker's, to tell whether the host clocks differ
+}
+
+/**
+ * Process side, before each image: moves this worker's host clock to the kernel's (hostSkew) where the two may differ
+ * more than they did. `kernelAhead` is the kernel's wallAhead() as it sent the image, `ask` the round trip to it
+ * (K.host_time). How far it moved it. Again at each image: where the host's wall clock was set between the kernel's
+ * reading and this worker's, two clocks that differ can look alike, and the next image tells; a difference too small
+ * to move (`apart`) is not asked about again.
+ */
+export function alignHostClock(clock: WorkerClock, kernelAhead: number, ask: () => number, wall?: () => number): number {
+  if (Math.abs(wallAhead(clock, wall) - kernelAhead - clock.apart) < FOLLOW_MS / 2) return 0;
+  const { by, left } = hostSkew(() => clock(true), ask);
+  clock.shift(by);
+  clock.apart = left;
+  return by;
 }
 
 /**
@@ -128,9 +210,7 @@ export function createDoorbell(): SharedArrayBuffer {
 const RT_OFFSET = 0;
 const RT_FLOOR = 1;
 
-/** How far the host's wall clock gets from the host clock before the box's clock is moved after it, in ms. */
-const FOLLOW_MS = 100;
-/** How often the kernel compares the two, in ms. */
+/** How often the kernel compares the host's wall clock with the host clock (FOLLOW_MS), in ms. */
 const FOLLOW_EVERY_MS = 1000;
 
 /**
