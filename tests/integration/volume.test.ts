@@ -56,7 +56,7 @@ describe('volumes through box.mount', { skip: NEEDS }, () => {
     assert.equal(status.pending, false);
     assert.equal(status.error, null);
     assert.ok(status.gen >= 1 && status.layers >= 1 && status.layers <= status.gen, JSON.stringify(status));
-    assert.ok(typeof status.committedAt === 'number' && Math.abs(status.committedAt - Date.now()) < 60_000, JSON.stringify(status));
+    assert.ok(typeof status.committedAt === 'number' && Math.abs(status.committedAt - Date.now()) < 60_000, JSON.stringify(status)); // wall clock: the box's clock against the host's
     // Not yet committed: pending until a commit.
     await sh(a, 'echo later > /root/later.txt');
     assert.equal((await a.volumeStatus('/root')).pending, true);

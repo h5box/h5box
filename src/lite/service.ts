@@ -140,7 +140,7 @@ export class LiteService {
     const started = performance.now();
     // What is left of its time: it may have waited here behind a command line that ran on. Never more than it
     // was given, though the wall clock be set back meanwhile.
-    const timeoutMs = Math.min(req.deadline - Date.now(), req.timeoutMs);
+    const timeoutMs = Math.min(req.deadline - Date.now(), req.timeoutMs); // wall clock: the page's deadline (LiteExecRequest.deadline)
     if (timeoutMs <= 0) {
       const none = req.binary ? new Uint8Array(0) : '';
       const reply: LiteExecReply = { stdout: none, stderr: none, exitCode: null, timedOut: true, aborted: false, truncated: false, durationMs: 0 };

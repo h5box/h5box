@@ -147,7 +147,7 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
     return { locked, fullscreen, calls: window.h5calls.splice(0) };
   });
   const waitState = async (doc, key, want, what) => {
-    for (const end = Date.now() + 10000; Date.now() < end; await new Promise((r) => setTimeout(r, 30))) {
+    for (const end = performance.now() + 10000; performance.now() < end; await new Promise((r) => setTimeout(r, 30))) {
       if ((await doc.evaluate(() => window.h5screen()))[key] === want) return;
     }
     assert.fail(`${what}: the browser's ${key} is not ${want} after 10 s`);
@@ -159,7 +159,7 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
     return text;
   });
   const windowOf = async (p, title) => {
-    for (const end = Date.now() + 30000; Date.now() < end; await p.waitForTimeout(30)) {
+    for (const end = performance.now() + 30000; performance.now() < end; await p.waitForTimeout(30)) {
       const w = (await p.evaluate(() => window.box.display.windows())).find((x) => x.title === title);
       if (w) return w;
     }
@@ -167,7 +167,7 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
   };
   const stateOf = async (p, id, want) => {
     let s;
-    for (const end = Date.now() + 10000; Date.now() < end; await p.waitForTimeout(30)) if ((s = (await p.evaluate(() => window.box.display.windows())).find((x) => x.id === id)?.state) === want) return;
+    for (const end = performance.now() + 10000; performance.now() < end; await p.waitForTimeout(30)) if ((s = (await p.evaluate(() => window.box.display.windows())).find((x) => x.id === id)?.state) === want) return;
     assert.fail(`window ${id} is ${s}, not ${want}`);
   };
   /** Boots a box (in a frame with `allow`, or none: on the page), its display on a 640 x 400 container, the spy where the screen is. */
@@ -423,7 +423,7 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
             await until(p, 'fr', await fullConfigure(doc));
             if (browserName === 'chromium') {
               // keyboard.lock() is for top-level pages: the log says so (once).
-              for (const end = Date.now() + 5000; !/did not lock the keyboard/.test(await dmesg(p)) && Date.now() < end; ) await p.waitForTimeout(100);
+              for (const end = performance.now() + 5000; !/did not lock the keyboard/.test(await dmesg(p)) && performance.now() < end; ) await p.waitForTimeout(100);
               assert.match(await dmesg(p), /display: the browser did not lock the keyboard for a program that asked \(InvalidStateError: .*\): Chromium locks it in a top-level page only, not in a frame/);
             }
             await letGo(doc, 'fullscreen');

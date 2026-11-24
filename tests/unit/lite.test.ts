@@ -193,6 +193,21 @@ describe('lite box: command lines', () => {
     early.abort();
     assert.equal((await box.exec('echo never', { signal: early.signal })).aborted, true);
   });
+
+  it("keeps a command line's deadline on the monotonic clock: the wall clock stepped ahead ends nothing", async () => {
+    const box = await lite();
+    const realNow = Date.now; // wall clock: the test moves it
+    const running = box.exec('sleep 0.3; echo done', { timeoutMs: 10_000 });
+    await sleep(100);
+    // Time synchronisation steps the clock as the command line runs: past its deadline, by the wall clock.
+    Date.now = () => realNow() + 3_600_000;
+    try {
+      const r = await running;
+      assert.deepEqual([r.stdout, r.stderr, r.exitCode, r.timedOut], ['done\n', '', 0, false]);
+    } finally {
+      Date.now = realNow;
+    }
+  });
 });
 
 describe('lite box: the patched just-bash', () => {
@@ -259,7 +274,7 @@ describe('lite box: files', () => {
     await fs.mkdir('/home/user/skills', { recursive: true });
     fs.mount('/home/user/skills', readOnly);
     const run = (command: string, env: Record<string, string> = { HOME: '/home/user' }) =>
-      service.exec({ id: 1, command, cwd: '/', env, deadline: Date.now() + 10_000, timeoutMs: 10_000, maxOutputBytes: 1 << 20, state: true });
+      service.exec({ id: 1, command, cwd: '/', env, deadline: Date.now() + 10_000, timeoutMs: 10_000, maxOutputBytes: 1 << 20, state: true }); // wall clock: the protocol's deadline
     const r = await run('export A=1; cd; echo x > skills/f; echo "rc=$?"; echo y >> ~/skills/s.sh || echo fallback; cat skills/s.sh 2>&1 > skills/g; B=2');
     // The words go where fd 2 is when the redirection fails: after 2>&1, to stdout.
     assert.equal(r.stdout, 'rc=1\nfallback\nbash: skills/g: Read-only file system\n');
@@ -445,7 +460,7 @@ describe('lite box: what it has not', () => {
 
   it('keeps its hang check on a clock that does not jump: the wall clock set an hour ahead fails nothing', async () => {
     const box = await threadBox(50);
-    const realNow = Date.now;
+    const realNow = Date.now; // wall clock: the test moves it
     const a = box.exec('sleep 0.4; echo a', { timeoutMs: 5000 });
     const b = box.exec('sleep 0.2; echo b', { timeoutMs: 5000 });
     await sleep(50);

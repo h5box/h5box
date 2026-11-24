@@ -89,7 +89,7 @@ for (const which of ['on', 'off']) {
   if (r.code !== 0) throw new Error(`setting up the box failed: ${r.stderr}`);
 }
 
-const results = { generated: new Date().toISOString(), host: 'chromium', browser: version, reps: REPS, workloads: [], threads: [] };
+const results = { generated: new Date().toISOString(), host: 'chromium', browser: version, reps: REPS, workloads: [], threads: [] }; // wall clock: when the results were made
 const save = () => {
   mkdirSync(dirname(opts.out), { recursive: true });
   let out = results;

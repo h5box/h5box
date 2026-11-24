@@ -48,7 +48,7 @@ const server = http.createServer((req, res) => {
   if (u.pathname === '/swap-sw.js') return res.setHeader('Content-Type', 'text/javascript'), res.end(SWAP_SW);
   res.setHeader('Content-Type', 'text/html');
   if (u.pathname === '/with-iframe') {
-    withIframeLoads.push(Date.now());
+    withIframeLoads.push(performance.now());
     // A cross-origin iframe (localhost vs 127.0.0.1).
     return res.end(`<!doctype html><title>outer</title><iframe src="http://localhost:${server.address().port}/inner"></iframe>`);
   }
@@ -261,10 +261,10 @@ const checks = {
   },
   // performance.timeOrigin + performance.now() can run behind Date.now() by up to about a millisecond:
   // in Firefox always, in Chromium under load (shared/channel.ts hostNow).
-  async 'performance.timeOrigin + performance.now() reads earlier than Date.now()'(page) {
+  async 'performance.timeOrigin + performance.now() reads earlier than Date.now()'(page) { // wall clock: what the quirk is about
     const min = await page.evaluate(() => {
       let m = Infinity;
-      for (let i = 0; i < 20000; i++) m = Math.min(m, performance.timeOrigin + performance.now() - Date.now());
+      for (let i = 0; i < 20000; i++) m = Math.min(m, performance.timeOrigin + performance.now() - Date.now()); // wall clock: what the quirk is about
       return m;
     });
     return [min < -0.05, `by up to ${(-min).toFixed(2)} ms`];

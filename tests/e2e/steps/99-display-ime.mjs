@@ -132,11 +132,11 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
   const screenDoc = (p, frame) => (frame ? p.frames().find((f) => f.url().startsWith(frameUrl)) ?? null : p);
   const imeWhen = async (doc, test, what) => {
     let s;
-    for (const end = Date.now() + 10000; Date.now() < end; await new Promise((r) => setTimeout(r, 30))) if (test((s = await doc.evaluate(ime)))) return s;
+    for (const end = performance.now() + 10000; performance.now() < end; await new Promise((r) => setTimeout(r, 30))) if (test((s = await doc.evaluate(ime)))) return s;
     assert.fail(`${what}: ${JSON.stringify(s)}`);
   };
   const windowOf = async (p, title) => {
-    for (const end = Date.now() + 30000; Date.now() < end; await p.waitForTimeout(30)) {
+    for (const end = performance.now() + 30000; performance.now() < end; await p.waitForTimeout(30)) {
       const w = (await p.evaluate(() => window.box.display.windows())).find((x) => x.title === title);
       if (w) return w;
     }
@@ -359,7 +359,7 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
               },
               [w.id, c * cw, r * ch, n * cw, ch],
             );
-          for (const end = Date.now() + 30000; !(await cells(0, 0, 2)).ink; await p.waitForTimeout(50)) if (Date.now() > end) assert.fail('no prompt');
+          for (const end = performance.now() + 30000; !(await cells(0, 0, 2)).ink; await p.waitForTimeout(50)) if (performance.now() > end) assert.fail('no prompt');
           // In the grid, within the container (640 x 400; foot's window is 720 x 432).
           await clickIn(p, w.x + 300, w.y + 200);
           await imeWhen(doc, (x) => x.focus === 'textarea', 'foot has text input: the textarea has the keyboard');
@@ -401,13 +401,13 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
             await p.keyboard.press(first.key === 'ShiftLeft' ? `Shift+${second.key}` : first.key);
           }
           let text = null;
-          for (const end = Date.now() + 30000; text !== '中文拼音\n' && Date.now() < end; await p.waitForTimeout(50)) {
+          for (const end = performance.now() + 30000; text !== '中文拼音\n' && performance.now() < end; await p.waitForTimeout(50)) {
             text = await p.evaluate(async () => ((await window.box.exists('/tmp/ime')) ? window.box.readFile('/tmp/ime', 'utf-8') : null));
           }
           assert.equal(text, '中文拼音\n');
           // Once the next prompt is drawn (row 1; clear ran first), cat's line is row 0: 中 in columns 0-1, 文 in 2-3, 拼音 after.
           // Without the layer no glyph is drawn for either (the same cells).
-          for (const end = Date.now() + 10000; !(await cells(1, 0, 2)).ink && Date.now() < end; ) await p.waitForTimeout(30);
+          for (const end = performance.now() + 10000; !(await cells(1, 0, 2)).ink && performance.now() < end; ) await p.waitForTimeout(30);
           await p.waitForTimeout(200);
           const [left, right] = [await cells(0, 0, 2), await cells(0, 2, 2)];
           if (cjk) assert.deepEqual([left.ink, right.ink, left.px !== right.px], [true, true, true], 'two different characters drawn');

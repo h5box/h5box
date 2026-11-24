@@ -171,7 +171,7 @@ const save = () => {
   writeFileSync(opts.out, JSON.stringify(out, null, 1));
   writeSummary('node', out);
 };
-const results = { generated: new Date().toISOString(), reps: REPS, workloads: [], short: [], concurrency: [], threads: [], variants: {} };
+const results = { generated: new Date().toISOString(), reps: REPS, workloads: [], short: [], concurrency: [], threads: [], variants: {} }; // wall clock: when the results were made
 const VARIANT_WORKLOADS = /^(git-status|python-import|grep-node_modules|spawn-true|spawn-bash|getppid|fork-burst)$/;
 
 // This machine first, before any box shares the event loop (their kernels and workers would delay

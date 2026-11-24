@@ -28,7 +28,7 @@ console.log(`runtime: ${(bytes.length / 1024).toFixed(0)} KiB, gzip ${(gzipSync(
 
 // A CPU-bound script: the same file natively and in the box.
 const CPU = `let n = 0; for (let i = 2; i < 3e6; i++) { let p = true; for (let d = 2; d * d <= i; d++) if (i % d === 0) { p = false; break; } if (p) n++; }
-const t0 = Date.now(); const o = {}; for (let i = 0; i < 3e5; i++) o['k' + (i % 1000)] = JSON.stringify({ i, s: 'x'.repeat(i % 50) }).length;
+const o = {}; for (let i = 0; i < 3e5; i++) o['k' + (i % 1000)] = JSON.stringify({ i, s: 'x'.repeat(i % 50) }).length;
 console.log(n, Object.keys(o).length);`;
 // worker_threads: a worker's start, a message's round trip (events; Atomics.wait and receiveMessageOnPort).
 const THREADS = `const { Worker, MessageChannel, receiveMessageOnPort, isMainThread, parentPort, workerData } = require('worker_threads');

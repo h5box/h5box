@@ -11,13 +11,13 @@ describe('syscall behaviour', () => {
 
   it("the wall clock follows the host's, the monotonic clock does not (the host's clock set ahead and back)", async () => {
     const uptime = async () => Number((await t.exec(['cat', '/proc/uptime'])).stdout.split(' ')[0]);
-    const realNow = Date.now;
+    const realNow = Date.now; // wall clock: the test moves it
     // The kernel compares the clocks when it reads its own, at most once a second: a step of the host's clock just
     // before (WSL sets it ahead by seconds at a time, docs/testing.md) is followed at the next comparison. Asked
     // until it is, on the monotonic clock.
     const away = async () => {
-      let d = t.kernel.clock.now() - Date.now();
-      for (const end = performance.now() + 3000; Math.abs(d) >= 50 && performance.now() < end; d = t.kernel.clock.now() - Date.now()) await new Promise((resolve) => setTimeout(resolve, 100));
+      let d = t.kernel.clock.now() - Date.now(); // wall clock: the box's clock against the host's
+      for (const end = performance.now() + 3000; Math.abs(d) >= 50 && performance.now() < end; d = t.kernel.clock.now() - Date.now()) await new Promise((resolve) => setTimeout(resolve, 100)); // wall clock: the box's clock against the host's
       return d;
     };
     const up0 = await uptime();
@@ -30,7 +30,7 @@ describe('syscall behaviour', () => {
       // With no thread running: the kernel compares when it reads the clock (a file the page writes is stamped).
       t.kernel.writeFile('/tmp/stamped', '');
       const mtime = t.kernel.vfs.resolveInode(t.kernel.hostCtx, t.kernel.vfs.root, '/tmp/stamped', true, null).mtime;
-      assert.ok(Math.abs(mtime - Date.now()) < 50, `a file written an hour ahead: ${mtime - Date.now()} ms from the host's clock`);
+      assert.ok(Math.abs(mtime - Date.now()) < 50, `a file written an hour ahead: ${mtime - Date.now()} ms from the host's clock`); // wall clock: the box's clock against the host's
       const up1 = await uptime();
       const d1 = await away();
       assert.ok(Math.abs(d1) < 50, `an hour ahead: ${d1} ms from the host's clock`);
@@ -141,13 +141,13 @@ describe('syscall behaviour', () => {
   });
 
   it("timerfd: an absolute time on the realtime clock is a time on the box's clock (set an hour back)", async () => {
-    t.kernel.clock.set(Date.now() - 3_600_000);
+    t.kernel.clock.set(Date.now() - 3_600_000); // wall clock: the box's clock against the host's
     try {
       const r = await t.exec(['event']);
       assert.equal(r.code, 0, r.stderr + r.stdout);
       assert.ok(r.stdout.includes('timerfd ok\n'), r.stdout);
     } finally {
-      t.kernel.clock.set(Date.now());
+      t.kernel.clock.set(Date.now()); // wall clock: the box's clock against the host's
     }
   });
   // --- event syscalls (end) ---

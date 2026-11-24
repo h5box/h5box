@@ -118,7 +118,7 @@ function phases(snaps) {
   };
 }
 
-const results = { generated: new Date().toISOString(), reps: REPS, pool: opts.pool ?? null, workloads: [] };
+const results = { generated: new Date().toISOString(), reps: REPS, pool: opts.pool ?? null, workloads: [] }; // wall clock: when the results were made
 const only = opts.only ? new RegExp(opts.only) : null;
 for (const w of WORKLOADS.filter((w) => !only || only.test(w.name))) {
   await Promise.all([once(on, w), once(off, w)]);

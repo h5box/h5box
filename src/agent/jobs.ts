@@ -72,7 +72,7 @@ export class Jobs {
       limits: options.limits ?? this.opts.limits,
     });
     const pid = await job.proc.started;
-    job.info = { id: this.nextId++, pid, command, running: true, exitCode: null, signal: null, startedAt: Date.now(), limitsHit: [] };
+    job.info = { id: this.nextId++, pid, command, running: true, exitCode: null, signal: null, startedAt: Date.now(), limitsHit: [] }; // wall clock: when it started, for people to read
     void job.proc.exited.then((s) => {
       job.info.running = false;
       job.info.exitCode = s.code;

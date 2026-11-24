@@ -128,7 +128,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
   const exited = (p, name, ms = 20000) => p.waitForFunction((n) => window.g.outs[n].code !== null, name, { timeout: ms }).then(() => p.evaluate((n) => window.g.outs[n].code, name));
   const windowOf = async (p, title, name) => {
     let all = [];
-    for (const end = Date.now() + 30000; Date.now() < end; await p.waitForTimeout(30)) {
+    for (const end = performance.now() + 30000; performance.now() < end; await p.waitForTimeout(30)) {
       all = await p.evaluate(() => window.box.display.windows());
       const w = all.find((x) => x.title === title);
       if (w) return w;
@@ -138,7 +138,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
   const shown = async (p, points) => (await p.evaluate(([png, pts]) => window.g.pixels(png, pts), [(await p.screenshot()).toString('base64'), points])).at;
   const seen = async (p, points, want, what, ms = 15000) => {
     let got = await shown(p, points);
-    for (const end = Date.now() + ms; !got.every((g) => near(g, want)) && Date.now() < end; got = await shown(p, points)) await p.waitForTimeout(50);
+    for (const end = performance.now() + ms; !got.every((g) => near(g, want)) && performance.now() < end; got = await shown(p, points)) await p.waitForTimeout(50);
     got.forEach((g, i) => assert.ok(near(g, want), `${what}: ${points[i]}: ${g} is not ${want}`));
   };
   const picture = (p, points) => p.evaluate(async (pts) => (await window.g.pixels(await window.box.display.screenshot(), pts)).at, points);
@@ -224,9 +224,9 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
             await seen(p, [demo], IG.clear, 'the demo closed by its checkbox');
             await keyboardBack(p);
             await p.keyboard.press('Space', { delay: HOLD });
-            const end = Date.now() + 15000;
+            const end = performance.now() + 15000;
             let again = (await shown(p, [demo]))[0];
-            for (; near(again, IG.clear, 20) && Date.now() < end; again = (await shown(p, [demo]))[0]) await p.waitForTimeout(50);
+            for (; near(again, IG.clear, 20) && performance.now() < end; again = (await shown(p, [demo]))[0]) await p.waitForTimeout(50);
             assert.ok(!near(again, IG.clear, 20), `the demo opened again by Space: ${again}`);
           }
           await p.evaluate((id) => window.box.display.close(id), w.id);
@@ -250,10 +250,10 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         const lat = [];
         for (let i = 0; i < 6; i++) {
           const want = RL.backgrounds[(i + 1) % 2];
-          const t0 = Date.now();
+          const t0 = performance.now();
           await p.keyboard.down('Space');
-          for (const end = Date.now() + 5000; !near((await shown(p, [[w.x + 600, w.y + 60]]))[0], want) && Date.now() < end; );
-          lat.push(Date.now() - t0);
+          for (const end = performance.now() + 5000; !near((await shown(p, [[w.x + 600, w.y + 60]]))[0], want) && performance.now() < end; );
+          lat.push(Math.round(performance.now() - t0));
           await p.keyboard.up('Space');
           // raylib sees the key up before the next press (an up and a down in one of its frames is no press).
           await p.waitForTimeout(HOLD);
@@ -285,12 +285,12 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         for (let i = 0; i < 3; i++) {
           // Closed by a click; opened again by Space, timed (the demo's window takes the keyboard: the next round clicks again).
           await clickIn(p, w.x + IG.checkbox[0], w.y + IG.checkbox[1], { delay: HOLD });
-          for (const end = Date.now() + 5000; (await demoShown()) && Date.now() < end; );
+          for (const end = performance.now() + 5000; (await demoShown()) && performance.now() < end; );
           await keyboardBack(p);
-          const t1 = Date.now();
+          const t1 = performance.now();
           await p.keyboard.down('Space');
-          for (const end = Date.now() + 5000; !(await demoShown()) && Date.now() < end; );
-          lat.push(Date.now() - t1);
+          for (const end = performance.now() + 5000; !(await demoShown()) && performance.now() < end; );
+          lat.push(Math.round(performance.now() - t1));
           await p.keyboard.up('Space');
         }
         lines.push(`imgui-demo key to frame: keydown to the page's picture ${median(lat)} ms (${Math.min(...lat)}-${Math.max(...lat)}, Playwright's screenshots in it)`);

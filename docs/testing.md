@@ -84,7 +84,8 @@ npm run regress:docker -- full               # 有 Docker 的机器：备好树�
 | declarations | `*.d.ts`、`*.d.mts` | 只有类型检查 |
 | docs | `*.md`、`docs/`、`LICENSES/`、`.gitignore` | 不跑 |
 
-另外：只为类型而导入的文件（esbuild 去掉了这种导入）只跑类型检查；任何 `.ts` 改动都跑类型检查；计划里只要有测试，
+另外：只为类型而导入的文件（esbuild 去掉了这种导入）只跑类型检查；任何 `.ts` 改动都跑类型检查；`src/`、`tests/`、`scripts/`
+里任何代码文件（`.ts`、`.mjs` 等）改了，单元一道就带上 `tests/unit/wall-clock.test.ts`（下面“宿主时钟被拨”）；计划里只要有测试，
 单元一道就带上 `tests/unit/regress.test.ts`（它拿规则核对整棵树）。
 
 **拿不准就全跑**：一个改动的路径既不在任何测试的依赖里、也没有规则管它、又不是文档，计划就跑门槛的全部
@@ -140,6 +141,25 @@ npm run regress:docker -- full               # 有 Docker 的机器：备好树�
   `USES` 的模式认得出。新的包要在 `CORE_BUNDLES` 或 `USES` 里登记，`regress.test.ts` 会提醒。缺了夹具之类的前提跑不了的步骤，
   用 `ctx.skip(步骤名, 原因)` 登记（结果文件的 `reason`，汇总里列出），不要不声不响地 `return`。
 - 新目录、新种类的文件：`regress.test.ts` 的一致性测试要求树里每个文件都落在导入、名字、规则或文档之一，否则失败并列出来。
+
+## 宿主时钟被拨
+
+- 时限、超时、轮询到点、耗时一律按单调时钟（`performance.now()`）算：测试进程、页面、Worker 里都是；Node 与浏览器的定时器本来就是。
+  墙上时钟（`Date.now()`、`new Date()`）会被对时拨动、被人调、随休眠走过去，按它算的时限提前到点或永不到点。工作站（WSL）上
+  墙上时钟 11-22 约每 34 秒被拨前 1.7–2.0 秒，11-24 约每 32 秒 2.7–3.1 秒，这样的失败出过三回（11-18 一批、下面 bash 的 `time`、
+  11-24 两处）。
+- 真要墙上时钟的（与盒里的钟或宿主的钟比、文件时间、当名字或给人看的时间、存下来要跨过 Service Worker 重启的时间）在那一行
+  末尾写 `// wall clock: <为什么>`。`tests/unit/wall-clock.test.ts` 读 `src/`、`tests/`、`scripts/` 的全部代码：没标记的
+  `Date.now`（调用或取用；赋值与比较不算）、不带参数的 `new Date`、`Date()` 都算失败，列出文件与行号；注释里的不算。
+  跨线程的截止仍用墙上时刻（标明理由），如精简 box 页面给 Worker 的命令行截止。
+- 压测：`H5BOX_CLOCK_STEP=<步长 ms>/<间隔 ms>` 加 `node --import ./scripts/clock-step.ts`，墙上时钟每过一个间隔被拨前一个步长：
+  `H5BOX_CLOCK_STEP=3000/2000 node --import ./scripts/clock-step.ts --test tests/integration/syscalls.test.ts`；浏览器步骤（先构建）
+  `H5BOX_CLOCK_STEP=10000/500 STEP_FILES=97-display-lock.mjs node --import ./scripts/clock-step.ts tests/e2e/run.mjs`。同一时刻跳的有：
+  这个线程、从模块起的 worker_threads（Node 下的内核与进程，`eval` 起的不跑 `--import`）、继承环境的子进程（`node --test` 的），以及
+  Playwright 开的每个上下文里的页面与 frame（init script）；页面的 Worker、Service Worker 不跳，单调时钟不动。门槛不跑它
+  （`regress:docker` 不传这个变量）；自测 `tests/unit/clock-step.test.ts`。
+- 换成单调时钟的那一批（11-24）：拨前 10 s/0.5 s 时 `97-display-lock` 3 步、10 s/0.1 s 时 `91-display-shell` 1 步按墙上时钟的时限提前到点
+  失败，换了之后同样的拨法这几个文件全过；3 s/2 s 下 `syscalls`、`volume`、`bash` 的集成测试（留着墙上时钟的比较）全过。
 
 ## 并行与分片
 
@@ -325,8 +345,7 @@ bash 的 `time` 与宿主对时（`tests/integration/bash.test.ts`，11-22，修
 `Date.now` 拨前 3250 ms 复现（−3249.6 ms），改后同样拨时钟通过。Firefox 的 `98-agent-desktop`“提示在闲下来之后消失”败（提示还在）：
 那一步的时限是测试进程里按 `Date.now()` 算的，留给提示消失的余量 3000 ms，与量到的单步一般大——与时钟被拨相符，没有证实：本机
 （Chromium）拨前 3250 ms 时通过，拨前 6500 ms 才败出同样的报错（`{ mark, top }` 不为 0）；时限改用 `performance.now()`，同样拨
-6500 ms 通过（fab035b）。测试里按 `Date.now()` 算时限的还有 19 个文件 66 行（多是显示的步骤），没有一起改：排在后面一并换成单调
-时钟并加一条检查。
+6500 ms 通过（fab035b）。其余按 `Date.now()` 算时限的随后一并换掉，并加了检查（上面“宿主时钟被拨”）。
 
 JS 可执行文件的等待用例（`tests/integration/jsexe.test.ts`，11-22，修在测试上）：图形界面一期第 1 步合并之前的一轮（e749015）里
 “wait for events…”报 `after <100 ms`，那一批没碰这里。探针在 `setTimeout(100)` 之后要求 `performance.now()` 已走满 100 ms；

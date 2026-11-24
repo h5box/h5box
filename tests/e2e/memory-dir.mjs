@@ -24,7 +24,7 @@ export function installMemoryDir() {
         d = d.dir.get(n);
       }
       if (p.endsWith('/')) return;
-      d.dir.set(names[names.length - 1], { data: new TextEncoder().encode(data), mtime: Date.now() });
+      d.dir.set(names[names.length - 1], { data: new TextEncoder().encode(data), mtime: Date.now() }); // wall clock: a file's time
     };
     for (const [p, data] of Object.entries(files)) put(p, data);
     const check = (name) => {
@@ -87,7 +87,7 @@ export function installMemoryDir() {
           close: async () => {
             const n = this.node();
             n.data = buf;
-            n.mtime = Date.now();
+            n.mtime = Date.now(); // wall clock: a file's time
           },
           abort: async () => {},
         };
@@ -130,7 +130,7 @@ export function installMemoryDir() {
         if (!n) {
           if (!create) throw dom('NotFoundError');
           await changing(at);
-          this.node.dir.set(name, { data: new Uint8Array(0), mtime: Date.now() });
+          this.node.dir.set(name, { data: new Uint8Array(0), mtime: Date.now() }); // wall clock: a file's time
         }
         return new FileHandle(this.node, name, at);
       }

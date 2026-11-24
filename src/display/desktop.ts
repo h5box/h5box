@@ -332,7 +332,7 @@ export function createDesktop(h: DesktopHost): Desktop {
     if (tick !== null) clearTimeout(tick);
     tick = null;
     if (doc.hidden) return;
-    const now = new Date();
+    const now = new Date(); // wall clock: the time the taskbar shows
     clock.textContent = time.format(now);
     clock.dateTime = now.toISOString();
     clock.title = date.format(now);

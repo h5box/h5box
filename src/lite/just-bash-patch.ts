@@ -76,6 +76,18 @@ const PATCHES: Patch[] = [
       'return h?h({fs:this.ctx.fs,cwd:this.ctx.state.cwd,commands:this.ctx.commands,path:t,args:n,depth:d,shell:f,' +
       'run:(c,a)=>this.runCommand(c,a,a.map(()=>!0),r,!0,!0),script:(p,a)=>this.executeUserScript(p,a,r,d+1)}):f()}',
   },
+  // The command line's deadline on the monotonic clock: the wall clock, which time synchronisation steps, ended one early.
+  { why: 'the command line starts on the monotonic clock', find: 'startedAt=Date.now();', replace: 'startedAt=performance.now();' }, // wall clock: the text replaced
+  {
+    why: 'its deadline is checked on the monotonic clock',
+    find: 'Date.now()-this.startedAt>this.limits.maxExecutionTimeMs', // wall clock: the text replaced
+    replace: 'performance.now()-this.startedAt>this.limits.maxExecutionTimeMs',
+  },
+  {
+    why: 'what is left of its time is on the monotonic clock',
+    find: 'maxExecutionTimeMs-(Date.now()-this.startedAt)', // wall clock: the text replaced
+    replace: 'maxExecutionTimeMs-(performance.now()-this.startedAt)',
+  },
 ];
 
 /** The hooks' object: declared at the end, read only when commands run. */

@@ -355,7 +355,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     this.threadReserveBytes = opts.threadReserveBytes ?? this.platform.threadReserveBytes ?? 0;
     this.doorbellSab = createDoorbell();
     this.doorbell = new Int32Array(this.doorbellSab);
-    this.clock = new BoxRealtime(this.doorbellSab, hostNow, () => Date.now());
+    this.clock = new BoxRealtime(this.doorbellSab, hostNow, () => Date.now()); // wall clock: the box's clock follows it
 
     this.rootfs = new MemFs(this, 'rootfs');
     this.rootfs.clock = this.clock;

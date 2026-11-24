@@ -80,13 +80,13 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
   /** Waits for the page to show `want` at `points`. */
   const seen = async (p, points, want, what) => {
     let got = await shown(p, points);
-    for (const end = Date.now() + 10000; !got.every((g, i) => near(g, want[i])) && Date.now() < end; got = await shown(p, points)) await p.waitForTimeout(50);
+    for (const end = performance.now() + 10000; !got.every((g, i) => near(g, want[i])) && performance.now() < end; got = await shown(p, points)) await p.waitForTimeout(50);
     got.forEach((g, i) => assert.ok(near(g, want[i]), `${what}: ${points[i]}: ${g} is not ${want[i]}`));
   };
   const windows = (p) => p.evaluate(() => window.box.display.windows());
   const windowWhen = async (p, title, test, what) => {
     let w;
-    for (const end = Date.now() + 20000; Date.now() < end; await p.waitForTimeout(30)) {
+    for (const end = performance.now() + 20000; performance.now() < end; await p.waitForTimeout(30)) {
       w = (await windows(p)).find((x) => x.title === title);
       if (w && test(w)) return w;
     }
@@ -211,7 +211,7 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
           const pressed = (await p.evaluate(() => window.g.presses)).at(-1);
           // The menu's frame (120 x 72), put into its canvas after the press, then shown at the page's next frame.
           let got;
-          for (const end = Date.now() + 5000; !(got = (await worker.evaluate(() => self.h5boxFrames.slice())).find((x) => x.width === 120 && x.height === 72 && x.at > pressed && x.shown !== undefined)) && Date.now() < end; ) await p.waitForTimeout(5);
+          for (const end = performance.now() + 5000; !(got = (await worker.evaluate(() => self.h5boxFrames.slice())).find((x) => x.width === 120 && x.height === 72 && x.at > pressed && x.shown !== undefined)) && performance.now() < end; ) await p.waitForTimeout(5);
           if (got) lat.push(got.at + got.shown - pressed);
         }
         assert.ok(lat.length >= 8, `${lat.length} menus timed`);

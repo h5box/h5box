@@ -129,7 +129,7 @@ export abstract class File {
   stat(): KStat {
     if (this.inode) return this.inode.stat();
     if (!this.anonIno) this.anonIno = nextAnonIno++;
-    const now = Date.now();
+    const now = Date.now(); // wall clock: a file's time
     return {
       dev: 0,
       ino: this.anonIno,

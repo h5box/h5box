@@ -100,7 +100,7 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
   const near = (got, want) => got.slice(0, 3).every((v, i) => Math.abs(v - want[i]) <= 2);
   const seen = async (p, points, want, what) => {
     let got = await shown(p, points);
-    for (const end = Date.now() + 10000; !got.every((g, i) => near(g, want[i])) && Date.now() < end; got = await shown(p, points)) await p.waitForTimeout(50);
+    for (const end = performance.now() + 10000; !got.every((g, i) => near(g, want[i])) && performance.now() < end; got = await shown(p, points)) await p.waitForTimeout(50);
     got.forEach((g, i) => assert.ok(near(g, want[i]), `${what}: ${points[i]}: ${g} is not ${want[i]}`));
   };
   const showsWindow = (p, x, y, w, h, rgb, what) => {
@@ -111,7 +111,7 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
   /** Waits for the window of program `title` to be as `test` says, then gives it. */
   const windowWhen = async (p, title, test, what) => {
     let w;
-    for (const end = Date.now() + 20000; Date.now() < end; await p.waitForTimeout(30)) {
+    for (const end = performance.now() + 20000; performance.now() < end; await p.waitForTimeout(30)) {
       w = (await windows(p)).find((x) => x.title === title);
       if (w && test(w)) return w;
     }
@@ -123,10 +123,10 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
    * after windows() has the change, and a click at where the button was goes to the window.
    */
   const button = async (p, w, name) => {
-    for (const end = Date.now() + 20000; ; await p.waitForTimeout(30)) {
+    for (const end = performance.now() + 20000; ; await p.waitForTimeout(30)) {
       const [x, y] = await p.evaluate((s) => window.g.centre(s), `.frame .${name}`);
       if (x > w.x && x < w.x + w.width && y > w.y - 30 && y < w.y) return [x, y];
-      if (Date.now() > end) throw new Error(`the ${name} button is at ${x}, ${y}, not on the title bar of ${JSON.stringify(w)}`);
+      if (performance.now() > end) throw new Error(`the ${name} button is at ${x}, ${y}, not on the title bar of ${JSON.stringify(w)}`);
     }
   };
   const python = (p, name, args) => p.evaluate(([n, a]) => window.g.run(n, '/usr/bin/python3', ['/tmp/wl.py', ...a]), [name, args]);
@@ -150,9 +150,9 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
     await step('default shell: frames and panel; drag, resize, double click, the buttons, the panel by keyboard, kiosk', async () => {
       const p = await open({ viewport: { width: 1100, height: 800 } });
       await start(p);
-      const t0 = Date.now();
+      const t0 = performance.now();
       await p.evaluate(() => window.box.display.attach(window.g.container(1000, 700)));
-      const attached = Date.now() - t0;
+      const attached = Math.round(performance.now() - t0);
       assert.equal(await p.evaluate(() => window.g.shell().querySelector('.panel').getAttribute('role')), 'toolbar');
       await python(p, 'a', ['alpha', 'org.example.alpha', '200', '120', 'ff00ff', '--resize']);
       await until(p, 'a', /^mapped$/);
@@ -386,13 +386,13 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
       // Resized by its top left corner (its bottom right one is off the container): configures, and the client
       // draws each size.
       const before = (await p.evaluate(() => window.g.outs.big.text)).split('\n').length;
-      const t2 = Date.now();
+      const t2 = performance.now();
       await p.mouse.move(moved.x - 3, moved.y - 33);
       await p.mouse.down();
       for (let i = 1; i <= 30; i++) await p.mouse.move(moved.x - 3 + i * 4, moved.y - 33 + i * 3);
       await p.mouse.up();
       await until(p, 'big', /^configure 1160 710 activated$/);
-      const ms = Date.now() - t2;
+      const ms = Math.round(performance.now() - t2);
       const lines = (await p.evaluate(() => window.g.outs.big.text)).split('\n').slice(before);
       const drawnSizes = lines.filter((l) => l.startsWith('drawn')).length;
       const f = (await worker.evaluate(() => self.h5boxFrames)).slice(-drawnSizes);

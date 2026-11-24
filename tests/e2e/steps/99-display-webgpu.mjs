@@ -102,7 +102,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
     );
   const windowOf = async (p, title) => {
     let w;
-    for (const end = Date.now() + 30000; Date.now() < end; await p.waitForTimeout(30)) {
+    for (const end = performance.now() + 30000; performance.now() < end; await p.waitForTimeout(30)) {
       w = (await p.evaluate(() => window.box.display.windows())).find((x) => x.title === title);
       if (w) return w;
     }
@@ -112,7 +112,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
   /** Waits until the page shows `want` (RGB) at each of `points`, at most 10 s. */
   const seen = async (p, points, wants, what) => {
     let got = await shown(p, points);
-    for (const end = Date.now() + 10000; !got.every((g, i) => near(g, wants[i])) && Date.now() < end; got = await shown(p, points)) await p.waitForTimeout(50);
+    for (const end = performance.now() + 10000; !got.every((g, i) => near(g, wants[i])) && performance.now() < end; got = await shown(p, points)) await p.waitForTimeout(50);
     got.forEach((g, i) => assert.ok(near(g, wants[i]), `${what}: ${points[i]}: ${g} is not ${wants[i]}`));
   };
   const start = async (p, frame, w = 900, h = 600) => {
@@ -133,7 +133,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
    */
   const isGpu = (x) => x.url().includes('gpu.worker.js') || Promise.race([x.evaluate(() => typeof self.h5boxGpu === 'object').catch(() => false), new Promise((r) => setTimeout(r, 500, false))]);
   const gpuWorker = async (p) => {
-    for (const end = Date.now() + 10000; Date.now() < end; await p.waitForTimeout(50))
+    for (const end = performance.now() + 10000; performance.now() < end; await p.waitForTimeout(50))
       for (const x of p.workers()) if (await isGpu(x)) return x;
     throw new Error('no GPU worker among the page\'s workers');
   };

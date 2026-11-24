@@ -217,7 +217,7 @@ describe('channel', () => {
     ca.heartbeat(20, 100);
     cb.heartbeat(20, 100);
     await sleep(50);
-    const realNow = Date.now;
+    const realNow = Date.now; // wall clock: the test moves it
     Date.now = () => realNow() + 3_600_000;
     try {
       await sleep(200);
@@ -333,7 +333,7 @@ describe('calls', () => {
     const { hub, page } = setup({ kit });
     const remote = await hub.toolkit('run-1');
     assert.equal(await remote.auditNote({ type: 'turn' }), 1);
-    const realNow = Date.now;
+    const realNow = Date.now; // wall clock: the test moves it
     Date.now = () => realNow() - 3_600_000;
     try {
       assert.equal(await remote.auditNote({ type: 'turn' }), 1);

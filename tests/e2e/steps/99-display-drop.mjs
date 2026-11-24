@@ -211,7 +211,7 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
     return text;
   });
   const logged = async (p, pattern, what) => {
-    for (const end = Date.now() + 10000; Date.now() < end; await p.waitForTimeout(100)) if (pattern.test(await dmesg(p))) return;
+    for (const end = performance.now() + 10000; performance.now() < end; await p.waitForTimeout(100)) if (pattern.test(await dmesg(p))) return;
     assert.fail(`${what}: the kernel's log has no ${pattern}:\n${await dmesg(p)}`);
   };
   /** Boots a box (in a frame with `allow`, or on the page), its display on a 640 x 400 container, the spy where the screen is. */
@@ -235,7 +235,7 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
     await p.evaluate(([n, a]) => window.g.run(n, '/usr/bin/python3', ['/tmp/wl.py', n, `org.example.${n}`, '200', '100', 'ff00ff', ...a]), [name, args]);
     await until(p, name, /^mapped$/);
     let w;
-    for (const end = Date.now() + 10000; !(w = (await p.evaluate(() => window.box.display.windows())).find((x) => x.title === name)) && Date.now() < end; ) await p.waitForTimeout(30);
+    for (const end = performance.now() + 10000; !(w = (await p.evaluate(() => window.box.display.windows())).find((x) => x.title === name)) && performance.now() < end; ) await p.waitForTimeout(30);
     await p.evaluate(([id, x, y]) => window.box.display.update(id, { x, y }), [w.id, x, y]);
     return w.id;
   };
@@ -271,10 +271,10 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
           await cdpDrag(p, 30, 20, files(small, big));
           const [, size, digest] = await dropped(p, 'taker', 'a b.txt');
           assert.deepEqual([Number(size), digest], [fs.statSync(small).size, sha(fs.readFileSync(small))]);
-          const t0 = Date.now();
+          const t0 = performance.now();
           const [, bigSize, bigDigest] = await dropped(p, 'taker', 'big.bin');
           assert.deepEqual([Number(bigSize), bigDigest], [bigBytes.byteLength, sha(bigBytes)], 'the large file read back in the box');
-          console.log(`  ${where}: the ${bigBytes.byteLength >> 20} MiB file read through in the box ${Date.now() - t0} ms after the small one`);
+          console.log(`  ${where}: the ${bigBytes.byteLength >> 20} MiB file read through in the box ${Math.round(performance.now() - t0)} ms after the small one`);
           assert.ok(await doc.evaluate(() => window.h5drag.effects.includes('copy') && window.h5drag.drops === 1), 'copy, and the browser dropped');
           // A folder: what is in it, an empty directory too.
           await cdpDrag(p, 30, 20, files(folder));
@@ -426,7 +426,7 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
       assert.deepEqual((await calls()).calls, 0, 'nothing asked before a program asks');
       await python(p, 'awake', ['--inhibit']);
       await until(p, 'awake', /^inhibit on$/);
-      for (const end = Date.now() + 10000; (await calls()).results.length === 0 && Date.now() < end; ) await p.waitForTimeout(50);
+      for (const end = performance.now() + 10000; (await calls()).results.length === 0 && performance.now() < end; ) await p.waitForTimeout(50);
       const first = await calls();
       console.log(`  ${browserName}'s answer to the wake lock on a page: ${first.results.join(', ')}`);
       if (first.results[0] !== 'ok') {
@@ -440,25 +440,25 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
         await p.keyboard.press('KeyI');
         await until(p, 'awake', /^inhibit on\n(.*\n)*inhibit on$/);
       } else await clickIn(p, 30, 20);
-      for (const end = Date.now() + 10000; (await calls()).results.at(-1) !== 'ok' && Date.now() < end; ) await p.waitForTimeout(50);
+      for (const end = performance.now() + 10000; (await calls()).results.at(-1) !== 'ok' && performance.now() < end; ) await p.waitForTimeout(50);
       let w = await calls();
       assert.equal(w.results.at(-1), 'ok', `held: ${w.results}`);
       // No inhibitor: let go.
       await p.keyboard.press('KeyI');
       await until(p, 'awake', /^inhibit off$/);
-      for (const end = Date.now() + 10000; (await calls()).results.at(-1) !== 'released' && Date.now() < end; ) await p.waitForTimeout(50);
+      for (const end = performance.now() + 10000; (await calls()).results.at(-1) !== 'released' && performance.now() < end; ) await p.waitForTimeout(50);
       w = await calls();
       assert.equal(w.results.at(-1), 'released', `let go: ${w.results}`);
       const n = w.calls;
       // Again; hidden (the browser lets it go), not asked while hidden; shown: asked again.
       await p.keyboard.press('KeyI');
-      for (const end = Date.now() + 10000; (await calls()).calls === n && Date.now() < end; ) await p.waitForTimeout(50);
+      for (const end = performance.now() + 10000; (await calls()).calls === n && performance.now() < end; ) await p.waitForTimeout(50);
       await doc.evaluate(visibility, true);
       await p.waitForTimeout(300);
       w = await calls();
       assert.deepEqual([w.calls, w.results.at(-1)], [n + 1, 'released'], `hidden: ${w.results}`);
       await doc.evaluate(visibility, false);
-      for (const end = Date.now() + 10000; (await calls()).calls === n + 1 && Date.now() < end; ) await p.waitForTimeout(50);
+      for (const end = performance.now() + 10000; (await calls()).calls === n + 1 && performance.now() < end; ) await p.waitForTimeout(50);
       w = await calls();
       assert.equal(w.calls, n + 2, 'asked again once shown');
       await p.evaluate(() => window.box.shutdown());
@@ -474,7 +474,7 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
         if (!allow) {
           await logged(p, /display: the browser did not keep the screen on for a program that asked \(NotAllowedError: .*\): a box in a frame needs boot\(\{ frame: \{ url, allow: \['screen-wake-lock'\] \} \}\)/, 'the frame\'s policy');
         } else if (doc) {
-          for (const end = Date.now() + 10000; (await doc.evaluate(() => window.h5wake.results.length)) === 0 && Date.now() < end; ) await p.waitForTimeout(50);
+          for (const end = performance.now() + 10000; (await doc.evaluate(() => window.h5wake.results.length)) === 0 && performance.now() < end; ) await p.waitForTimeout(50);
           const results = await doc.evaluate(() => window.h5wake.results);
           console.log(`  ${browserName} ${where}: ${results.join(', ')}`);
           if (chromium) await logged(p, /display: the browser did not keep the screen on for a program that asked \(NotAllowedError: Wake Lock permission request denied\): asked again/, 'a permission, not the policy');
@@ -492,7 +492,7 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
         await p.evaluate(() => window.g.run('sdl', '/usr/bin/sdl3-demo', ['160', '120', '00ffff']));
         await until(p, 'sdl', /^presented /);
         let w;
-        for (const end = Date.now() + 10000; !(w = (await p.evaluate(() => window.box.display.windows())).find((x) => x.title === 'sdl3-demo')) && Date.now() < end; ) await p.waitForTimeout(30);
+        for (const end = performance.now() + 10000; !(w = (await p.evaluate(() => window.box.display.windows())).find((x) => x.title === 'sdl3-demo')) && performance.now() < end; ) await p.waitForTimeout(30);
         await p.evaluate((id) => window.box.display.update(id, { x: 0, y: 0 }), w.id);
         if (chromium) await cdpDrag(p, 40, 30, files(small));
         else {
@@ -504,7 +504,7 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
         assert.match(await out(p, 'sdl'), new RegExp(`^drop file /run/user/0/drop/\\d+/a b\\.txt ${body.byteLength} ${crc32(body).toString(16).padStart(8, '0')}$`, 'm'));
         // Its own inhibitor (SDL_HINT_VIDEO_ALLOW_SCREENSAVER is off by default): the page asked for the wake lock.
         assert.equal((await p.evaluate(() => window.box.display.windows())).find((x) => x.id === w.id)?.inhibitsIdle, true);
-        for (const end = Date.now() + 10000; (await doc.evaluate(() => window.h5wake.calls)) === 0 && Date.now() < end; ) await p.waitForTimeout(50);
+        for (const end = performance.now() + 10000; (await doc.evaluate(() => window.h5wake.calls)) === 0 && performance.now() < end; ) await p.waitForTimeout(50);
         assert.ok((await doc.evaluate(() => window.h5wake.calls)) > 0, 'the wake lock asked for');
         await p.evaluate((id) => window.box.display.close(id), w.id);
         await until(p, 'sdl', /^quit$/);

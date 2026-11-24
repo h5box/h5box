@@ -361,7 +361,7 @@ function prune(dir: string, keep: number): void {
   for (const x of [...stale, ...kept.slice(keep)]) fs.rmSync(path.join(dir, x.e), { recursive: true, force: true });
 }
 
-const touch = (p: string) => fs.utimesSync(p, new Date(), new Date());
+const touch = (p: string) => fs.utimesSync(p, new Date(), new Date()); // wall clock: a file's time
 
 /** Copies a directory's files by hard links where it can (the same file system), else by copying. */
 function linkFiles(from: string, to: string, skip: string[]): void {

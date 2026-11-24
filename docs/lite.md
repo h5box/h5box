@@ -350,7 +350,7 @@ const box = await boot({ fallback: 'lite', commands });   // baseUrl 默认就�
   - Worker 另有一个定时器，在命令等待时（`sleep`、宿主命令）结束它。
   - 截止时刻从页面发出命令时算起：排在别的命令后面等过的，到 Worker 手里只剩余下的时间；已经过了截止的，不再运行，直接给超时的结果（`timedOut: true`）。
   - 截止随请求以墙上时刻传给 Worker（跨线程只能用它），Worker 取“到截止的剩余时间”与原始时长中较小的一个：墙上时钟往回拨时，命令也不会比给它的时长跑得更久。
-  - just-bash 自己的截止是按墙上时钟算的（每条语句前比较 `Date.now()`）：墙上时钟往前跳时，在途的命令可能提前以超时结束。这只让那条命令超时，不会让 box 失效。
+  - just-bash 自己的截止（每条语句前比较）原是按墙上时钟（`Date.now()`）算的，墙上时钟往前跳时在途的命令会提前以超时结束；补丁改成单调时钟（见“补丁”）。
 - **中止。**
   - 中止的消息要等 shell 下一次停顿才处理：`sleep`、宿主命令、一次执行结束。
   - 一直空转的命令要等到命令数上限或截止时间，默认限制下不超过约 1 s。
@@ -441,10 +441,11 @@ const box = await boot({ fallback: 'lite', commands });   // baseUrl 默认就�
 just-bash 没有扩展点的地方，h5box 在加载它的浏览器版（`dist/bundle/browser.js`）时打补丁，不 fork、不拷贝：
 
 - 补丁在 `src/lite/just-bash-patch.ts`：每处是“一段原文 → 替换”，原文在文件里必须恰好出现一次；再在末尾加一个导出 `h5boxHooks`。替换只把事交给 `h5boxHooks` 上的函数，做法写在 TypeScript 里（`src/lite/shell-hooks.ts`，Worker 的服务导入它时装上）。
-- 现在两处：
+- 现在三类：
   - 重定向打不开文件时问 `openFailure`，只让这一条命令失败（见“限制”里的“文件系统的错误”）。
+  - 命令行的截止（`maxExecutionTimeMs`）的起点与比较从 `Date.now()` 换成 `performance.now()`（三段原文）：墙上时钟被对时拨前时不再提前结束命令（`tests/unit/lite.test.ts` 把 `Date.now` 拨前一小时，原来在途的命令即刻超时）。
   - 解释器方法 `executeUserScript`（执行脚本文件的唯一入口：按路径、按 PATH、hash 表里的都经它；`bash x`、`source x` 不经它）整个交给 `script`，带上文件系统、工作目录、命令表、层数，和三个办法：照 just-bash 原样跑（`shell`）、执行一个命令（解释器的 `runCommand`，带这个脚本的 stdin）、再执行一个脚本（层数加一）。`#!` 的解读全在 `shell-hooks.ts`（见“脚本文件与 `#!`”）。
-- 为什么打补丁：just-bash 3.6.0 与 3.6.1 都没有接管“执行一个脚本文件”的扩展点（`.d.ts`、README、`AGENTS.md` 里都没有；3.6.1 的这个函数没变，同样一律当 bash 跑）。在这一层不改它的办法都站不住：包一层文件系统分不清读文件的是 `cat` 还是执行；自定义命令只能按命令名接管，脚本是按路径找到的；AST 变换插件看不到运行时才定下来的命令词（`"$(dirname "$0")/x"`、PATH 里的名字）；重定向的打开失败 just-bash 不看错误的形式，任何错误都抛出（只认它自己不导出的错误类）。
+- 为什么打补丁：just-bash 3.6.0 与 3.6.1 都没有接管“执行一个脚本文件”的扩展点（`.d.ts`、README、`AGENTS.md` 里都没有；3.6.1 的这个函数没变，同样一律当 bash 跑）。在这一层不改它的办法都站不住：包一层文件系统分不清读文件的是 `cat` 还是执行；自定义命令只能按命令名接管，脚本是按路径找到的；AST 变换插件看不到运行时才定下来的命令词（`"$(dirname "$0")/x"`、PATH 里的名字）；重定向的打开失败 just-bash 不看错误的形式，任何错误都抛出（只认它自己不导出的错误类）。截止用哪个时钟没有选项（执行上限只给时长，起点是建立执行上下文时的 `Date.now()`）。
 - 打包与直接跑源码走同一份：`scripts/build.mjs` 给 `lite.worker.js` 的 esbuild 加一个 onLoad 插件；Node 用 `node --import ./src/lite/just-bash-register.ts`（`module.registerHooks` 的 load 钩子，`npm run test:unit` 带着它）。Node 的 worker 线程不跑 `--import` 的模块，要先 `import` 这个文件（`tests/unit/lite.test.ts` 的 `threadBox`）。
 - 对不上时明确失败：原文找不到或不止一处，构建和导入都以 `… h5box's patch (…) does not fit … written for just-bash 3.6.0` 失败；没打补丁就加载了 just-bash（如单独跑测试文件忘了 `--import`），`shell-hooks.ts` 以 `just-bash/browser is not patched for h5box …` 失败。
 - 升级 just-bash 时：先看补丁的每段原文还在不在、意思变没变（压缩后的变量名会变），改 `just-bash-patch.ts` 里的版本号。

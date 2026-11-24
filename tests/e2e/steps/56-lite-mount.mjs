@@ -283,16 +283,16 @@ export default async function ({ page, step, assert, root }) {
     await p.goto(`http://127.0.0.1:${plain}/lite-mount-embedder`);
 
     await step('lite box: mounts the page\'s directories (its own handle and OPFS), the worker in the page', async () => {
-      const t0 = Date.now();
+      const t0 = performance.now();
       const r = await p.evaluate(scenario, null);
-      console.log(`  page's worker: the whole round in ${Date.now() - t0} ms (a write the user confirms after 1.5 s: ${Math.round(r.slowMs)} ms)`);
+      console.log(`  page's worker: the whole round in ${Math.round(performance.now() - t0)} ms (a write the user confirms after 1.5 s: ${Math.round(r.slowMs)} ms)`);
       check(r, false);
     });
 
     await step('lite box: mounts the page\'s directories in a frame without shared memory, the page serving the handles', async () => {
-      const t0 = Date.now();
+      const t0 = performance.now();
       const r = await p.evaluate(scenario, `http://localhost:${frames}/dist/frame.html`);
-      console.log(`  frame's worker: the whole round in ${Date.now() - t0} ms`);
+      console.log(`  frame's worker: the whole round in ${Math.round(performance.now() - t0)} ms`);
       check(r, true);
     });
 

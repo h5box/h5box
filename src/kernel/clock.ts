@@ -9,4 +9,4 @@ export interface WallClock {
 }
 
 /** The clock of filesystems that are not (yet) part of a box. */
-export const HOST_CLOCK: WallClock = { now: () => Date.now() };
+export const HOST_CLOCK: WallClock = { now: () => Date.now() }; // wall clock: file times

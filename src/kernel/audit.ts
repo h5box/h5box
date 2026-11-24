@@ -237,7 +237,7 @@ export class Audit {
   // --- the buffer ------------------------------------------------------------------
 
   private push(e: (Body | NoteEvent | MarkEvent) & Owner): void {
-    const event = { seq: ++this.seq, time: Date.now(), ...e } as AuditEvent;
+    const event = { seq: ++this.seq, time: Date.now(), ...e } as AuditEvent; // wall clock: an event's time
     const size = JSON.stringify(event).length + 1;
     this.held.push(event);
     this.sizes.push(size);
@@ -496,7 +496,7 @@ export class Audit {
     const key = `${owner.pid}\0${owner.cmd ?? ''}\0${dir}`;
     let f = this.folds.get(key);
     if (!f) {
-      f = { type: 'files', ...owner, path: dir, mount: w.mount, fs: w.fs, ops: {}, bytes: 0, since: Date.now() };
+      f = { type: 'files', ...owner, path: dir, mount: w.mount, fs: w.fs, ops: {}, bytes: 0, since: Date.now() }; // wall clock: when its first change was
       this.folds.set(key, f);
       this.foldTimer ??= setTimeout(() => {
         this.foldTimer = null;

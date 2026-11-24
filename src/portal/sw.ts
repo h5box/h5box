@@ -254,10 +254,10 @@ export function startServiceWorker(sw: ServiceWorkerGlobalScope): void {
     portalClients.set(id, { box, port });
     try {
       const cache = await sw.caches.open(CLIENTS_CACHE);
-      await cache.put(keyOf(id), Response.json({ portal: `${box}/${port}`, at: Date.now() }));
+      await cache.put(keyOf(id), Response.json({ portal: `${box}/${port}`, at: Date.now() })); // wall clock: kept in the cache across the worker's restarts
       for (const key of await cache.keys()) {
         const entry = await (await cache.match(key))?.json();
-        if (Date.now() - (entry?.at ?? 0) > CLIENT_GRACE_MS && !(await sw.clients.get(idOf(key)))) {
+        if (Date.now() - (entry?.at ?? 0) > CLIENT_GRACE_MS && !(await sw.clients.get(idOf(key)))) { // wall clock: kept in the cache across the worker's restarts
           portalClients.delete(idOf(key));
           await cache.delete(key);
         }

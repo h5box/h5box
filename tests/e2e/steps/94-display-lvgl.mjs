@@ -70,7 +70,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
   };
   const windowWhen = async (p, title, test, what) => {
     let w;
-    for (const end = Date.now() + 30000; Date.now() < end; await p.waitForTimeout(30)) {
+    for (const end = performance.now() + 30000; performance.now() < end; await p.waitForTimeout(30)) {
       w = (await p.evaluate(() => window.box.display.windows())).find((x) => x.title === title);
       if (w && test(w)) return w;
     }
@@ -158,7 +158,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
       await p.evaluate(() => window.g.run('lvgl', '/usr/bin/lvgl-demo', []));
       const w = await windowWhen(p, 'lvgl-demo', (x) => x.width === 800, 'lvgl-demo started');
       let f = [];
-      for (const end = Date.now() + 30000; !(f = await frames()).some((x) => x.at > t0 && x.shown !== undefined) && Date.now() < end; ) await p.waitForTimeout(10);
+      for (const end = performance.now() + 30000; !(f = await frames()).some((x) => x.at > t0 && x.shown !== undefined) && performance.now() < end; ) await p.waitForTimeout(10);
       const firstFrame = f.find((x) => x.at > t0 && x.shown !== undefined);
       const first = Math.round(firstFrame.at + firstFrame.shown - t0);
       await settled(p, w.id);
@@ -171,7 +171,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         const k = await p.evaluate(() => window.g.now());
         await p.keyboard.press('KeyX');
         let got;
-        for (const end = Date.now() + 5000; !(got = (await frames()).find((x) => x.at > k && x.shown !== undefined)) && Date.now() < end; ) await p.waitForTimeout(5);
+        for (const end = performance.now() + 5000; !(got = (await frames()).find((x) => x.at > k && x.shown !== undefined)) && performance.now() < end; ) await p.waitForTimeout(5);
         if (got) lat.push(got.at + got.shown - k);
       }
       const mem = (await p.evaluate(() => window.box.usage())).processes.filter((x) => x.comm === 'lvgl-demo').reduce((n, x) => n + x.memoryBytes, 0);

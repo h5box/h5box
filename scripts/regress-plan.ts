@@ -34,6 +34,9 @@ export const OWN_STEPS = 'run.mjs';
 const RUNNER = 'tests/e2e/run.mjs';
 /** Checks the rules against the whole tree: in the unit lane whenever a plan runs any test. */
 export const PLANNER_TEST = 'tests/unit/regress.test.ts';
+/** Reads the code of src/, tests/ and scripts/ for reads of the wall clock that do not say why: in the unit lane whenever that code changes. */
+export const CLOCK_TEST = 'tests/unit/wall-clock.test.ts';
+export const CLOCK_CHECKED = /^(src|tests|scripts)\/.+\.(ts|mts|cts|mjs|cjs|js)$/;
 
 /** The browser bundles (scripts/build.mjs's outputs, by file name): every step loads the core ones. */
 export const CORE_BUNDLES = ['main.js', 'h5box.js', 'kernel.worker.js', 'process.worker.js'];
@@ -356,8 +359,9 @@ export function plan(graph: Graph, changed: string[], tier: Tier = 'affected'): 
       add(lane, file, why);
     };
     const steps = (file: string, why: string) => BROWSER_GATE.forEach((lane) => pick(lane, file, why));
-    // The type check alone does not cover a path.
+    // The type check alone does not cover a path, nor does the wall clock check.
     if (TYPED.test(p)) add('typecheck', ALL, p);
+    if (CLOCK_CHECKED.test(p) && graph.tests.unit.includes(CLOCK_TEST)) add('unit', CLOCK_TEST, `${p}: code the wall clock check reads`);
     // Imports and named files.
     for (const lane of nodeLanes) {
       const preload = NODE_TESTS[lane].preload;

@@ -217,7 +217,7 @@ describe('Wisp client: UDP', () => {
   it('does not take a stream for idle when the wall clock jumps an hour ahead', async () => {
     const { ws, ep } = await opened(backend(2000));
     const first = ws.streamOf('first.test', 9);
-    const realNow = Date.now;
+    const realNow = Date.now; // wall clock: the test moves it
     Date.now = () => realNow() + 3_600_000;
     try {
       // Two sweeps (every udpIdleMs / 4) at least.

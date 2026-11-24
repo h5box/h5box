@@ -154,7 +154,7 @@ export class CertAuthority {
     const cn = `h5box fetch ca ${tag}`;
     const parts = rdns(cn);
     const name = seq(...parts);
-    const now = Date.now();
+    const now = Date.now(); // wall clock: a certificate's validity
     const der = await signCert(subtle, pair.privateKey, {
       issuer: name,
       subject: name,
@@ -191,7 +191,7 @@ export class CertAuthority {
     const spki = new Uint8Array(await subtle.exportKey('spki', pair.publicKey));
     const ip = ipv4(name);
     const san = ip ? tlv(0x87, ip) : tlv(0x82, new TextEncoder().encode(name));
-    const now = Date.now();
+    const now = Date.now(); // wall clock: a certificate's validity
     const der = await signCert(subtle, this.key, {
       issuer: this.name,
       subject: seq(...rdns(name.slice(0, 64))),

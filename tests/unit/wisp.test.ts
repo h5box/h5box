@@ -288,7 +288,7 @@ describe('Wisp client', () => {
     await until(() => server.of(WISP_CONNECT).length === 1);
     const id = server.of(WISP_CONNECT)[0].stream;
     busy.conn?.write(text('request'));
-    const realNow = Date.now;
+    const realNow = Date.now; // wall clock: the test moves it
     Date.now = () => realNow() + 3_600_000;
     try {
       const t0 = performance.now();

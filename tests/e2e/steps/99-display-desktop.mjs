@@ -116,7 +116,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
   const state = (p, frame) => screenOf(p, frame).evaluate(look);
   const until = async (p, frame, test, what, ms = 30000) => {
     let s;
-    for (const end = Date.now() + ms; Date.now() < end; await p.waitForTimeout(30)) {
+    for (const end = performance.now() + ms; performance.now() < end; await p.waitForTimeout(30)) {
       s = await state(p, frame);
       if (s && test(s)) return s;
     }
@@ -124,7 +124,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
   };
   /** A window of application `app` (not one of `others`, by id), once there is one. */
   const windowOf = async (p, app, what, others = []) => {
-    for (const end = Date.now() + 30000; Date.now() < end; await p.waitForTimeout(30)) {
+    for (const end = performance.now() + 30000; performance.now() < end; await p.waitForTimeout(30)) {
       const w = (await p.evaluate(() => window.box.display.windows())).find((x) => x.app === app && !others.includes(x.id));
       if (w) return w;
     }
@@ -170,7 +170,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
     // The first launcher's picture is 48 x 48 at (31, 16) of the desk (10 px padding, 90 px cells); the taskbar is the bottom 40 px.
     const at = { wallpaper: [300, 120], icon: [55, 40], beside: [200, 40], taskbar: [450, 590] };
     let px;
-    for (const end = Date.now() + 30000; Date.now() < end; await p.waitForTimeout(100)) {
+    for (const end = performance.now() + 30000; performance.now() < end; await p.waitForTimeout(100)) {
       const got = await pixels(p, Object.values(at));
       px = Object.fromEntries(Object.keys(at).map((k, i) => [k, got[i]]));
       if (far(px.wallpaper, [0x20, 0x20, 0x20]) && far(px.icon, px.beside) && far(px.taskbar, px.wallpaper)) break;
@@ -207,12 +207,12 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
     const input = !(frame && browserName === 'firefox');
     if (frame) await screenOf(p, frame).evaluate(watchLaunching);
     else await p.evaluate(watchLaunching);
-    const t1 = Date.now();
+    const t1 = performance.now();
     if (input) await p.mouse.dblclick(s.icons[0].x, s.icons[0].y);
     else await p.evaluate(() => window.box.display.launch('/root/Desktop/foot.desktop'));
     // A launcher on the desktop that is the application's own entry: its window is the application's.
     const foot = await windowOf(p, 'foot.desktop', 'foot from the desktop');
-    numbers.push(`${label}: ${input ? 'double click' : 'launch()'} to foot's window ${Date.now() - t1} ms`);
+    numbers.push(`${label}: ${input ? 'double click' : 'launch()'} to foot's window ${Math.round(performance.now() - t1)} ms`);
     // Its own picture, once the display gave it (until then the button has the one of applications without an icon).
     const own = (t) => /;bas/.test(t.src ?? '');
     s = await until(p, frame, (x) => x.tasks.length === 1 && own(x.tasks[0]) && x.launching.length === 0, "foot's taskbar button");
@@ -305,8 +305,8 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
       const id = (await p.evaluate(() => window.box.display.launch('foot.desktop')), (await windowOf(p, 'foot.desktop', 'foot')).id);
       await p.evaluate((id) => window.box.display.update(id, { state: 'maximized' }), id);
       let max;
-      for (const end = Date.now() + 20000; !(max = (await p.evaluate(() => window.box.display.windows())).find((x) => x.id === id && x.state === 'maximized')); await p.waitForTimeout(30)) {
-        if (Date.now() > end) throw new Error('foot not maximized');
+      for (const end = performance.now() + 20000; !(max = (await p.evaluate(() => window.box.display.windows())).find((x) => x.id === id && x.state === 'maximized')); await p.waitForTimeout(30)) {
+        if (performance.now() > end) throw new Error('foot not maximized');
       }
       // Maximized: the output less the taskbar (48) and the title bar (30).
       assert.equal(max.y + max.height <= 600 - 48, true, JSON.stringify(max));

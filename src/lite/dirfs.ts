@@ -149,7 +149,7 @@ export class DirFs implements IFileSystem {
   private invalidated = 0;
   /** Changes under way: until they are made, what the box knows of the storage stands. */
   private changing = 0;
-  private readonly mounted = Date.now();
+  private readonly mounted = Date.now(); // wall clock: a file's time
   private closed = false;
 
   private constructor(access: DirAccess, readOnly: boolean, at: string) {
@@ -251,7 +251,7 @@ export class DirFs implements IFileSystem {
           const entries = new Map<string, Entry>();
           for (const i of items) {
             const was = cur?.entries.get(i.name);
-            entries.set(i.name, i.dir ? { dir: true, size: 0, mtime: was?.dir ? was.mtime : Date.now() } : { dir: false, size: i.size, mtime: i.mtime });
+            entries.set(i.name, i.dir ? { dir: true, size: 0, mtime: was?.dir ? was.mtime : Date.now() } : { dir: false, size: i.size, mtime: i.mtime }); // wall clock: a file's time
           }
           const listing = { entries, checked: dirClock.now() };
           // The box changed the storage (with nothing known to stand), or the page said it changed: what asked
@@ -517,7 +517,7 @@ export class DirFs implements IFileSystem {
               return false;
             },
           );
-          this.put(at, { dir: true, size: 0, mtime: Date.now() });
+          this.put(at, { dir: true, size: 0, mtime: Date.now() }); // wall clock: a file's time
           if (made) this.listings.set(at.join('/'), { entries: new Map(), checked: dirClock.now() });
         });
       }
@@ -532,7 +532,7 @@ export class DirFs implements IFileSystem {
       await this.change(op, [names], async () => {
         await this.access.create(names, !!options.directory);
         if (!options.directory) return this.learn(names);
-        this.put(names, { dir: true, size: 0, mtime: Date.now() });
+        this.put(names, { dir: true, size: 0, mtime: Date.now() }); // wall clock: a file's time
         this.listings.set(names.join('/'), { entries: new Map(), checked: dirClock.now() });
       });
     });
@@ -586,7 +586,7 @@ export class DirFs implements IFileSystem {
         else await this.access.move(from, to);
         this.take(from);
         this.take(to);
-        if (e.dir) this.put(to, { dir: true, size: 0, mtime: Date.now() });
+        if (e.dir) this.put(to, { dir: true, size: 0, mtime: Date.now() }); // wall clock: a file's time
         else await this.learn(to);
       });
     });

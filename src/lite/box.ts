@@ -352,7 +352,7 @@ export class LiteBox {
       env: from.vars,
       stdin: options.stdin,
       // From now: a command line that waits in the worker behind another still ends at its own deadline.
-      deadline: Date.now() + timeoutMs,
+      deadline: Date.now() + timeoutMs, // wall clock: across threads (and processes, a frame's worker), as LiteExecRequest.deadline says
       timeoutMs,
       maxOutputBytes: options.maxOutputBytes ?? DEFAULT_MAX_OUTPUT,
       binary,

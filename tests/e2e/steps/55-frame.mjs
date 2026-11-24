@@ -666,7 +666,7 @@ export default async function ({ page, step, assert, root, url, requested, brows
           return out;
         });
         await p.waitForTimeout(1500);
-        const t0 = Date.now();
+        const t0 = performance.now();
         const spun = await Promise.race([
           held.evaluate(() => {
             const end = performance.now() + 15_000;
@@ -675,7 +675,7 @@ export default async function ({ page, step, assert, root, url, requested, brows
           }),
           new Promise((resolve) => setTimeout(() => resolve('the hold did not end within 30 s'), 30_000)),
         ]);
-        const heldMs = Date.now() - t0;
+        const heldMs = Math.round(performance.now() - t0);
         const answered = await calls;
         const after = await p.evaluate(async () => {
           // A few more looks; then a command, which the kernel runs.

@@ -88,7 +88,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
   const windows = (p) => p.evaluate(() => window.box.display.windows());
   const windowWhen = async (p, title, test, what) => {
     let w;
-    for (const end = Date.now() + 30000; Date.now() < end; await p.waitForTimeout(30)) {
+    for (const end = performance.now() + 30000; performance.now() < end; await p.waitForTimeout(30)) {
       w = (await windows(p)).find((x) => x.title === title);
       if (w && test(w)) return w;
     }
@@ -97,7 +97,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
   /** Waits for `file` in the box to hold what `test` likes, and gives its text. */
   const fileThat = async (p, file, test, ms = 30000) => {
     let text = null;
-    for (const end = Date.now() + ms; Date.now() < end; await p.waitForTimeout(50)) {
+    for (const end = performance.now() + ms; performance.now() < end; await p.waitForTimeout(50)) {
       text = await p.evaluate(async (f) => ((await window.box.exists(f)) ? window.box.readFile(f, 'utf-8') : null), file);
       if (text !== null && test(text)) return text;
     }
@@ -377,7 +377,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         const frames = () => worker.evaluate(() => self.h5boxFrames.slice());
         const { w, t0 } = await foot(p);
         let f = [];
-        for (const end = Date.now() + 30000; !(f = await frames()).some((x) => x.at > t0) && Date.now() < end; ) await p.waitForTimeout(10);
+        for (const end = performance.now() + 30000; !(f = await frames()).some((x) => x.at > t0) && performance.now() < end; ) await p.waitForTimeout(10);
         const first = Math.round(f.find((x) => x.at > t0).at - t0);
         await p.evaluate(() => window.box.writeFile('/tmp/big.txt', Array.from({ length: 16384 }, (_, i) => `line ${String(i).padStart(6, '0')} ${'x'.repeat(49)}`).join('\n') + '\n'));
         // The mouse goes by CSS pixels: the window's place and size in them.
@@ -399,7 +399,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
           const k = await p.evaluate(() => window.g.now());
           await p.keyboard.press('KeyX');
           let got;
-          for (const end = Date.now() + 5000; !(got = (await frames()).find((x) => x.at > k && x.shown !== undefined)) && Date.now() < end; ) await p.waitForTimeout(5);
+          for (const end = performance.now() + 5000; !(got = (await frames()).find((x) => x.at > k && x.shown !== undefined)) && performance.now() < end; ) await p.waitForTimeout(5);
           if (got) lat.push(got.at + got.shown - k);
         }
         const usage = async (comm) => (await p.evaluate(() => window.box.usage())).processes.filter((x) => x.comm === comm).reduce((n, x) => n + x.memoryBytes, 0);

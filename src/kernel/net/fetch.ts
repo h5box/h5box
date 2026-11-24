@@ -333,7 +333,7 @@ export class FetchBackend implements NetBackend {
       conn = new HttpBridge(this, sink, window, origin);
     } else {
       if (!this.allowed(host)) {
-        this.record({ kind: 'connect', time: Date.now(), host, port, route: 'refused' }, sink);
+        this.record({ kind: 'connect', time: Date.now(), host, port, route: 'refused' }, sink); // wall clock: a record's time
         throw new NetError('EPERM', `${host} is not in the fetch network's allowlist`);
       }
       conn = new Sniffer(this, sink, window, host, port);
@@ -880,7 +880,7 @@ class HttpBridge implements NetConnection {
   /** Makes one request and writes its response; false if the connection must close after it. */
   private async exchange(head: RequestHead, body: Uint8Array | null): Promise<boolean> {
     const { host, port } = this.origin;
-    const rec: NetRecord = { kind: 'http', time: Date.now(), host, port, method: head.method, route: this.net.route(host), bytes: 0 };
+    const rec: NetRecord = { kind: 'http', time: Date.now(), host, port, method: head.method, route: this.net.route(host), bytes: 0 }; // wall clock: a record's time
     const t0 = performance.now();
     try {
       return await this.respond(head, body, rec);
@@ -1042,7 +1042,7 @@ class HttpBridge implements NetConnection {
     });
     const host = this.origin.host;
     // Opened by the kernel for every host: neither headers outside the box nor a handler reach a WebSocket.
-    this.net.record({ kind: 'websocket', time: Date.now(), host, port: this.origin.port, url, status: opened ? 101 : FAILURE_STATUS, route: opened ? 'direct' : 'failed' }, this.sink);
+    this.net.record({ kind: 'websocket', time: Date.now(), host, port: this.origin.port, url, status: opened ? 101 : FAILURE_STATUS, route: opened ? 'direct' : 'failed' }, this.sink); // wall clock: a record's time
     if (this.closed) return void ws.close(1000);
     if (!opened) return this.fail(FAILURE_STATUS, `the browser could not open a WebSocket to ${url}`);
     this.ws = ws;

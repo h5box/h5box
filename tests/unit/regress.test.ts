@@ -9,6 +9,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { before, describe, it } from 'node:test';
 import {
+  CLOCK_CHECKED,
+  CLOCK_TEST,
   CORE_BUNDLES,
   NODE_TESTS,
   OWN_STEPS,
@@ -63,11 +65,11 @@ const CASES: Case[] = [
     unknown: ['newdir/thing.txt'],
   },
   {
-    name: 'a step file alone: that file in both browsers and without demo/apps, and the planner test',
+    name: 'a step file alone: that file in both browsers and without demo/apps, the wall clock check and the planner test',
     changed: ['tests/e2e/steps/12-image-integrity.mjs'],
     lanes: ['unit', ...BROWSERS, 'e2e-noapps:chromium'],
     files: {
-      unit: [PLANNER_TEST],
+      unit: [CLOCK_TEST, PLANNER_TEST],
       'e2e:chromium': ['12-image-integrity.mjs'],
       'e2e:firefox': ['12-image-integrity.mjs'],
       'e2e-noapps:chromium': ['12-image-integrity.mjs'],
@@ -163,7 +165,14 @@ const CASES: Case[] = [
     files: { integration: ['tests/integration/pack-dist.test.ts'], 'e2e:chromium': ['88-dist-package.mjs'] },
   },
   { name: 'the toolchain runs nothing', changed: ['tools/toolchain/build-git.sh', 'tools/build-programs.mjs'], lanes: [], quiet: 2 },
-  { name: 'a module imported for its types alone: the type check', changed: ['src/lite/protocol.ts'], lanes: ['typecheck'], quiet: 1 },
+  {
+    name: 'a module imported for its types alone: the type check, and the wall clock check that reads all code',
+    changed: ['src/lite/protocol.ts'],
+    lanes: ['typecheck', 'unit'],
+    files: { unit: [CLOCK_TEST, PLANNER_TEST] },
+    quiet: 1,
+  },
+  { name: 'a script run by hand: the wall clock check', changed: ['tests/e2e/browser-quirks.mjs'], lanes: ['unit'], files: { unit: [CLOCK_TEST, PLANNER_TEST] }, quiet: 1 },
   { name: 'a dependency: everything of the gate', changed: ['package-lock.json'], lanes: GATE, files: { unit: null, 'e2e:firefox': null } },
 ];
 
@@ -215,6 +224,14 @@ describe('regress plan: the rules against the tree', () => {
   it('every file of the tree is covered by an import, a name, a rule or documentation', () => {
     const uncovered = [...graph.files].filter((f) => plan(graph, [f]).unknown.length);
     assert.deepEqual(uncovered, [], 'give these a rule in scripts/regress-plan.ts (RULES), or import them from a test');
+  });
+
+  it('a change of any code the wall clock check reads runs it', () => {
+    const unchecked = [...graph.files].filter((f) => {
+      const unit = CLOCK_CHECKED.test(f) ? filesOf(plan(graph, [f]), 'unit') : null;
+      return unit === undefined || (unit !== null && !unit.includes(CLOCK_TEST));
+    });
+    assert.deepEqual(unchecked, []);
   });
 
   it('every step file can be selected, in both browser lanes', () => {

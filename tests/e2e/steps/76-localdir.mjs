@@ -430,9 +430,9 @@ export default async function ({ page, step, assert, root, url, browserName, req
           const ci = await ok(q, `cd /mnt/kept && npm ci --offline --ignore-scripts --no-audit --no-fund --loglevel=error >/dev/null && ${COUNT}`);
           // A renderer of the page's that ends (the frame's, which the browser may end: docs/architecture.md, 浏览器差异
           // 18) is told apart from one that only stops answering: when, from sync() on.
-          const t0 = Date.now();
+          const t0 = performance.now();
           let ended = null;
-          q.once('crash', () => (ended = Date.now() - t0));
+          q.once('crash', () => (ended = Math.round(performance.now() - t0)));
           const synced = await q
             .evaluate(async () => {
               const t0 = performance.now();
@@ -620,10 +620,10 @@ export default async function ({ page, step, assert, root, url, browserName, req
           ['in a frame', fp],
         ]) {
           await pg.evaluate(installMemoryDir);
-          const t0 = Date.now();
+          const t0 = performance.now();
           const r = await pg.evaluate(ownHandle);
           console.log(
-            `     ${where}: ${Date.now() - t0} ms in all; invalidate() and cat ${r.invalidateMs.toFixed(1)} ms; ls without it, ${r.notYetMs.toFixed(1)} ms later: ${JSON.stringify(r.notYet.out)}`,
+            `     ${where}: ${Math.round(performance.now() - t0)} ms in all; invalidate() and cat ${r.invalidateMs.toFixed(1)} ms; ls without it, ${r.notYetMs.toFixed(1)} ms later: ${JSON.stringify(r.notYet.out)}`,
           );
           const what = `${where}: ${JSON.stringify(r)}`;
           assert.deepEqual(r.info, { path: '/mnt/own', fstype: 'localdir', writable: 'always', files: 1, directories: 2, bytes: 6 }, what);

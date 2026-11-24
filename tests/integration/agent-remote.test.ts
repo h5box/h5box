@@ -475,7 +475,7 @@ describe('an MCP sidecar for several users (examples/agent-remote)', SKIP, () =>
   const kits: AgentToolkit[] = [];
   /** A token as a backend in any language signs one (an HS256 JWT). */
   const token = (sub: string, expS = 300) =>
-    new SignJWT({}).setProtectedHeader({ alg: 'HS256' }).setSubject(sub).setJti(randomBytes(12).toString('hex')).setExpirationTime(Math.floor(Date.now() / 1000) + expS).sign(new TextEncoder().encode(SECRET));
+    new SignJWT({}).setProtectedHeader({ alg: 'HS256' }).setSubject(sub).setJti(randomBytes(12).toString('hex')).setExpirationTime(Math.floor(Date.now() / 1000) + expS).sign(new TextEncoder().encode(SECRET)); // wall clock: a token's expiry
   /** A user's page: its boxes, each a toolkit in its own directory. */
   async function userPage(identity: string, boxes: { name: string; dir: string; allow?: ServeOptions['allow'] }[]) {
     let page: ToolkitServer | null = null;

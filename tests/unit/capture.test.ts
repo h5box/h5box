@@ -222,7 +222,7 @@ describe('capturePortal(): through the portal service worker', () => {
    */
   async function worker(docs: { id: string; portal: string; marks?: string[] }[]) {
     const cache = new Map<string, Response>();
-    for (const d of docs) cache.set(`${ORIGIN}${PORTAL_PREFIX}.clients/${d.id}`, Response.json({ portal: d.portal, at: Date.now() }));
+    for (const d of docs) cache.set(`${ORIGIN}${PORTAL_PREFIX}.clients/${d.id}`, Response.json({ portal: d.portal, at: Date.now() })); // wall clock: as the service worker stamps it
     const caches = {
       open: async () => ({
         keys: async () => [...cache.keys()].map((url) => ({ url })),

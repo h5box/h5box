@@ -220,7 +220,7 @@ for (const r of gaps) {
   t.classes[r.cls] = (t.classes[r.cls] ?? 0) + 1;
 }
 const summary = {
-  generated: new Date().toISOString(),
+  generated: new Date().toISOString(), // wall clock: when the results were made
   minutes: +((performance.now() - t0) / 60000).toFixed(1),
   overall: tally(results),
   byCat,

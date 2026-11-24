@@ -117,7 +117,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
       },
     );
   const windowOf = async (p, name) => {
-    for (const end = Date.now() + 30000; Date.now() < end; await p.waitForTimeout(30)) {
+    for (const end = performance.now() + 30000; performance.now() < end; await p.waitForTimeout(30)) {
       const w = (await p.evaluate(() => window.box.display.windows())).find((x) => x.title === PROGRAM);
       if (w) return w;
     }
@@ -126,7 +126,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
   const shown = async (p, points) => p.evaluate(([png, pts]) => window.g.pixels(png, pts), [(await p.screenshot()).toString('base64'), points]);
   const seen = async (p, points, wants, what) => {
     let got = await shown(p, points);
-    for (const end = Date.now() + 10000; !got.every((g, i) => near(g, wants[i])) && Date.now() < end; got = await shown(p, points)) await p.waitForTimeout(50);
+    for (const end = performance.now() + 10000; !got.every((g, i) => near(g, wants[i])) && performance.now() < end; got = await shown(p, points)) await p.waitForTimeout(50);
     got.forEach((g, i) => assert.ok(near(g, wants[i]), `${what}: ${points[i]}: ${g} is not ${wants[i]}`));
   };
   const start = async (p, w = 900, h = 600) =>

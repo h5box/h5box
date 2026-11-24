@@ -66,7 +66,7 @@ class UdpServers {
       out[2] = msg[2];
       out[3] = 0xec; // precision
       out.write('GPS', 12);
-      const now = Date.now() / 1000 + NTP_AHEAD_S + 2208988800;
+      const now = Date.now() / 1000 + NTP_AHEAD_S + 2208988800; // wall clock: NTP's time
       const stamp = (at: number): void => {
         out.writeUInt32BE(Math.floor(now), at);
         out.writeUInt32BE(Math.floor((now % 1) * 2 ** 32), at + 4);
@@ -215,7 +215,7 @@ for (const [kind, makeNetwork] of KINDS) {
       });
 
       it('BusyBox ntpd sets the clock from an NTP server outside the box', async () => {
-        const before = Date.now() / 1000;
+        const before = Date.now() / 1000; // wall clock: NTP's time
         await sh(`ntpd -n -q -p ${HOST}:${servers.ntp}`);
         const now = Number(await sh('date +%s'));
         assert.ok(Math.abs(now - before - NTP_AHEAD_S) < 60, `${now - before} s ahead`);

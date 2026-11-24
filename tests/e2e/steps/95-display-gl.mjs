@@ -133,7 +133,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
   const exited = (p, name, ms = 20000) => p.waitForFunction((n) => window.g.outs[n].code !== null, name, { timeout: ms }).then(() => p.evaluate((n) => window.g.outs[n].code, name));
   const windowOf = async (p, title, test = () => true) => {
     let w;
-    for (const end = Date.now() + 30000; Date.now() < end; await p.waitForTimeout(30)) {
+    for (const end = performance.now() + 30000; performance.now() < end; await p.waitForTimeout(30)) {
       w = (await p.evaluate(() => window.box.display.windows())).find((x) => x.title === title);
       if (w && test(w)) return w;
     }
@@ -144,7 +144,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
   /** Waits until the page shows colour `want` (RGB) at each of `points`, at most 10 s. */
   const seen = async (p, points, want, what) => {
     let got = await shown(p, points);
-    for (const end = Date.now() + 10000; !got.every((g) => near(g, want)) && Date.now() < end; got = await shown(p, points)) await p.waitForTimeout(50);
+    for (const end = performance.now() + 10000; !got.every((g) => near(g, want)) && performance.now() < end; got = await shown(p, points)) await p.waitForTimeout(50);
     got.forEach((g, i) => assert.ok(near(g, want), `${what}: ${points[i]}: ${g} is not ${want}`));
   };
   /** box.display.screenshot()'s pixels at `points` (output pixels). */
@@ -279,7 +279,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         assert.ok(!near(px, BACKGROUNDS[0]) && px[3] === 255, `ES ${es}: the middle of the pbuffer: ${px}`);
       }
       const gpus = () => p.workers().filter((x) => x.url().includes('gpu.worker.js'));
-      for (const end = Date.now() + 10000; gpus().length && Date.now() < end; ) await p.waitForTimeout(50);
+      for (const end = performance.now() + 10000; gpus().length && performance.now() < end; ) await p.waitForTimeout(50);
       // Playwright's Firefox does not always report the end of a worker (the first GPU worker of this page: it lost its
       // context, said it was done, and answers nothing more, but stays listed): a worker that answers is one still there.
       const left = await Promise.all(gpus().map((x) => Promise.race([x.evaluate(() => JSON.stringify(self.h5boxGpu)), p.waitForTimeout(2000).then(() => null)]).catch(() => null)));
@@ -333,7 +333,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         const clip = { x: w.x, y: w.y, width: w.width, height: w.height };
         let last = await p.screenshot({ clip });
         let changes = 0;
-        for (const end = Date.now() + 15000; changes < 2 && Date.now() < end; ) {
+        for (const end = performance.now() + 15000; changes < 2 && performance.now() < end; ) {
           await p.waitForTimeout(300);
           const shot = await p.screenshot({ clip });
           changes = shot.equals(last) ? 0 : changes + 1;
@@ -370,11 +370,11 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
       const inBox = [];
       for (let i = 0; i < 10; i++) {
         const want = BACKGROUNDS[(i + 1) % 3];
-        const t0 = Date.now();
+        const t0 = performance.now();
         await p.keyboard.press('KeyA');
         let got;
-        for (const end = Date.now() + 5000; !near((got = await shown(p, [[w.x + 4, w.y + 4]]))[0], want) && Date.now() < end; );
-        lat.push(Date.now() - t0);
+        for (const end = performance.now() + 5000; !near((got = await shown(p, [[w.x + 4, w.y + 4]]))[0], want) && performance.now() < end; );
+        lat.push(Math.round(performance.now() - t0));
         await p.waitForTimeout(100);
       }
       for (const m of (await out(p, 'keys')).matchAll(/^key-to-frame ([\d.]+)$/gm)) inBox.push(Number(m[1]));

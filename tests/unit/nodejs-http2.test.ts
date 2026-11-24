@@ -18,7 +18,7 @@ import { NATIVE_LIB } from '../../tools/nodejs/build.mjs';
 (globalThis as Record<string, unknown>).NODE_HTTP2_CONSTANTS = JSON.parse(JSON.stringify(http2.constants));
 const rt = {
   host: { getRandomValues: <T extends ArrayBufferView>(a: T) => crypto.getRandomValues(a as never) as T, now: () => performance.now() },
-  sys: { realtime: { now: () => Date.now() } },
+  sys: { realtime: { now: () => Date.now() } }, // wall clock: the box's realtime clock
   loop: { setImmediate() {}, defer() {} },
   require: (id: string) => (id === 'buffer' ? { Buffer } : null),
 } as unknown as Runtime;

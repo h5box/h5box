@@ -86,7 +86,7 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
    */
   const seen = async (p, points, want, what) => {
     let got = await shown(p, points);
-    for (const end = Date.now() + 10000; !got.every((g, i) => near(g, want[i])) && Date.now() < end; got = await shown(p, points)) await p.waitForTimeout(50);
+    for (const end = performance.now() + 10000; !got.every((g, i) => near(g, want[i])) && performance.now() < end; got = await shown(p, points)) await p.waitForTimeout(50);
     got.forEach((g, i) => assert.ok(near(g, want[i]), `${what}: ${points[i]}: ${g} is not ${want[i]}`));
   };
   const showsWindow = (p, x, y, w, h, rgb, what) => {
@@ -100,7 +100,7 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
   /** The times of the last frames of painter `w` (painter.ts), once there are `n` of them. */
   const frames = async (w, n) => {
     let last = 'nothing';
-    for (const end = Date.now() + 30000; Date.now() < end; await new Promise((r) => setTimeout(r, 5))) {
+    for (const end = performance.now() + 30000; performance.now() < end; await new Promise((r) => setTimeout(r, 5))) {
       const f = await w.evaluate(() => self.h5boxFrames).catch((err) => void (last = err.message));
       if (f && f.length >= n) return f;
       if (f) last = `${f.length} frames, ${JSON.stringify(await w.evaluate(() => self.h5boxPainter).catch(() => null))}`;
@@ -149,7 +149,7 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
       assert.deepEqual(pic.size, [640, 400]);
       assert.deepEqual(pic.at[0], [255, 0, 0, 255]);
       await p.evaluate(() => window.g.container(800, 500));
-      for (const end = Date.now() + 10000; (pic = await picture(p, 30, 20)).size[0] !== 800 && Date.now() < end; ) await p.waitForTimeout(50);
+      for (const end = performance.now() + 10000; (pic = await picture(p, 30, 20)).size[0] !== 800 && performance.now() < end; ) await p.waitForTimeout(50);
       assert.deepEqual(pic.size, [800, 500]);
       // SDL3: its window, a click, Shift+A as text.
       await p.evaluate(() => window.g.run('sdl', '/usr/bin/sdl3-demo', ['160', '120', '00ffff']));
@@ -253,11 +253,11 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
       // The first frame after attach(): the window is there already.
       await p.evaluate(() => window.box.display.detach());
       const painter = nextPainter(p);
-      const t0 = Date.now();
+      const t0 = performance.now();
       await p.evaluate(() => window.box.display.attach(window.g.container(1280, 800), { shell: false }));
-      const attached = Date.now() - t0;
+      const attached = Math.round(performance.now() - t0);
       const [first] = await frames(await painter, 1);
-      console.log(`  attach() ${attached} ms, its first frame drawn ${Date.now() - t0} ms after the call (converting ${round(first.convert)} ms, into the canvas ${round(first.put)} ms)`);
+      console.log(`  attach() ${attached} ms, its first frame drawn ${Math.round(performance.now() - t0)} ms after the call (converting ${round(first.convert)} ms, into the canvas ${round(first.put)} ms)`);
       await showsWindow(p, 0, 0, 1280, 800, '808080', 'the redrawn window');
       await p.evaluate(async () => window.box.display.close((await window.box.display.windows())[0].id));
       await until(p, 'fast', /^close$/);

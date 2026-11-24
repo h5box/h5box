@@ -120,7 +120,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
     );
   const windowOf = async (p, title, name) => {
     let all = [];
-    for (const end = Date.now() + 30000; Date.now() < end; await p.waitForTimeout(30)) {
+    for (const end = performance.now() + 30000; performance.now() < end; await p.waitForTimeout(30)) {
       all = await p.evaluate(() => window.box.display.windows());
       const w = all.find((x) => x.title === title);
       if (w) return w;
@@ -130,7 +130,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
   const shown = async (p, points) => p.evaluate(([png, pts]) => window.g.pixels(png, pts), [(await p.screenshot()).toString('base64'), points]);
   const seen = async (p, points, want, what, ms = 15000) => {
     let got = await shown(p, points);
-    for (const end = Date.now() + ms; !got.every((g) => near(g, want)) && Date.now() < end; got = await shown(p, points)) await p.waitForTimeout(50);
+    for (const end = performance.now() + ms; !got.every((g) => near(g, want)) && performance.now() < end; got = await shown(p, points)) await p.waitForTimeout(50);
     got.forEach((g, i) => assert.ok(near(g, want), `${what}: ${points[i]}: ${g} is not ${want}`));
   };
   const start = async (p, frame, w = 1290, h = 810) => {
@@ -273,7 +273,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
             const gw = await worker;
             const counts = () => gw.evaluate(() => ({ ...self.h5boxGpu, now: performance.now() + performance.timeOrigin }));
             let c = await counts();
-            for (const end = Date.now() + 30000; c.swaps < 1 && Date.now() < end; c = await counts());
+            for (const end = performance.now() + 30000; c.swaps < 1 && performance.now() < end; c = await counts());
             const first = c.now - t0;
             await p.waitForTimeout(1000);
             const sample = async () => ({ ...(await counts()), cpu: await p.evaluate((n) => window.g.cpu(n), prog) });

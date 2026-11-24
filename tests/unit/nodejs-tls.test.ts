@@ -20,7 +20,7 @@ import { BOX_CERT as CERT, BOX_KEY as KEY } from '../integration/tls-fixture.ts'
 /** What the bindings take from a node process: random numbers, the clock. */
 const rt = {
   host: { getRandomValues: <T extends ArrayBufferView>(a: T) => crypto.getRandomValues(a as never) as T, now: () => performance.now() },
-  sys: { realtime: { now: () => Date.now() } },
+  sys: { realtime: { now: () => Date.now() } }, // wall clock: the box's realtime clock
 } as unknown as Runtime;
 
 const pemOf = (s: string): Uint8Array => D.pemBlocks(s)[0].der;

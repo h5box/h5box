@@ -182,7 +182,7 @@ describe('ending processes: the grace period', () => {
     const t0 = performance.now();
     const sent: [number, number][] = [];
     let alive = true;
-    const realNow = Date.now;
+    const realNow = Date.now; // wall clock: the test moves it
     const look = (): boolean => {
       if (Date.now === realNow) Date.now = () => realNow() + 3_600_000;
       return alive;

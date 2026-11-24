@@ -112,9 +112,9 @@ export default async function ({ page, step, assert, url, requested }) {
     if (!(await p.evaluate(() => window.h5box.exists('/bin/busybox')))) return console.log('     (needs BusyBox)');
 
     await step('mount grants: a directory of OPFS needing grants, box.exec with and without one, a job left running, a shell session', async () => {
-      const t0 = Date.now();
+      const t0 = performance.now();
       check(await p.evaluate(grants, { kind: 'directory', name: 'grants-dir', at: '/mnt/granted' }), 'directory');
-      console.log(`     ${Date.now() - t0} ms`);
+      console.log(`     ${Math.round(performance.now() - t0)} ms`);
     });
 
     await step("mount grants: OPFS the kernel mounts itself ({ type: 'opfs' }), the same", async () => {
@@ -127,9 +127,9 @@ export default async function ({ page, step, assert, url, requested }) {
       try {
         await fp.goto(`${url}?frame=${encodeURIComponent(frameUrl)}`);
         await fp.waitForSelector('#status[data-state="ready"]', { timeout: 30000 });
-        const t0 = Date.now();
+        const t0 = performance.now();
         check(await fp.evaluate(grants, { kind: 'directory', name: 'grants-framed', at: '/mnt/granted' }), 'frame');
-        console.log(`     ${Date.now() - t0} ms`);
+        console.log(`     ${Math.round(performance.now() - t0)} ms`);
       } finally {
         await fp.close();
       }

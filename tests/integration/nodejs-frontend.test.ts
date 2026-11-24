@@ -143,7 +143,7 @@ for (const fw of FRAMEWORKS) {
         await until('the hot update', () => messages.some(update));
         console.log(`  hot update ${Math.round(performance.now() - t1)} ms after the edit`);
         assert.ok(!messages.some((m) => JSON.parse(m).type === 'full-reload'), messages.join('\n'));
-        assert.match((await get(5173, `/${fw.component}?t=${Date.now()}`)).text, /Clicked/);
+        assert.match((await get(5173, `/${fw.component}?t=${Date.now()}`)).text, /Clicked/); // wall clock: a query no cache has seen
         ws.close();
       } finally {
         await dev.stop();
