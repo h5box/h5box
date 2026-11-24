@@ -242,6 +242,12 @@ export default async function ({ page, step, assert, has, root, browserName }) {
       assert.equal((await p.evaluate(() => window.box.display.operator())).who, 'user', 'a key on the launcher is the user\'s');
       const keyed = await tool(p, 'desktop_input', { actions: [{ type: 'key', keys: 'a' }] });
       assert.match(keyed.content, /used it just now/, 'after a key on the launcher');
+      // A click with no press or key before it (assistive technology activates buttons so) is the user's too.
+      await p.keyboard.press('Escape');
+      await p.waitForTimeout(quietMs + 100);
+      await move(340);
+      await p.locator('.launcher').dispatchEvent('click');
+      assert.equal((await p.evaluate(() => window.box.display.operator())).who, 'user', 'a click alone on the launcher is the user\'s');
       await p.evaluate(() => window.box.shutdown());
     });
 
