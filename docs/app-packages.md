@@ -71,14 +71,14 @@ Worker 都照常，不用打包。页面里有 Portal 给每个页面都插的�
 - **打开**：`launch(<id>)` 与 `Link` 同一条路（`display.ts` 的 `launch()`、`askLink()`、`openWeb()` 原样）：问嵌入方（`webAsk`，没有 `port`），
   嵌入方的 `box.display` 按 `web.links` 定开不开（frame 里没给 `web.links` 就开，页面里不开，`EACCES`），回 Portal 的地址
   `<Portal 的根>/app/<id>/<entry>`；网页窗口载入它（`webwin.ts` 没改）。窗口的 `app` 是包的 `id`，标题是清单的 `name`，`url` 是入口页在盒里的
-  `file:` 地址；任务栏、启动器的图标经 `icon(<id>)` 取清单的 `icon`。有网页窗口开着时显示一直看着登记（`watch('web')`），包的每个请求用看着的
+  `file:` 地址；任务栏、启动器的图标经 `icon(<id>)` 取清单的 `icon`。有包的网页窗口开着时显示一直看着登记（`watch('web')`），包的每个请求用看着的
   那份，不重读全部条目。
 - **往返与体积**：开一个包的窗口与开 `Link` 的问答一样（`webAsk`、`webAnswer`，不多一次）；之后包里每个至多 1 MiB 的文件是页面与内核之间一次往返
   （`appFile`；`Link` 的每个请求是 `httpOpen`、`httpHead`、至少两次 `streamRead`），更大的多 `open`、每 64 KiB 一次 `read`、读到头的一次与 `close`
   （单元测试按调用数核对）。本机 Chromium，`launch()` 到包的入口页报告（它先载完模块、样式、图、JSON 与一个 1.5 MiB 的文件，取三个不给的地址、
-  连一次 WebSocket）：两轮，页面模式 203、137 ms，frame 模式 87、135 ms（第一轮还没有那个大文件）。`node scripts/build.mjs` 之后（字节，gzip 是
+  连一次 WebSocket）：三轮，页面模式 203、137、127 ms，frame 模式 87、135、132 ms（第一轮还没有那个大文件）。`node scripts/build.mjs` 之后（字节，gzip 是
   `gzip -9`；之前是 f3e94b8）：`portal.sw.js` +124 / +69、`h5box.js` +752 / +249、`frame.js` +1 043 / +467、`kernel.worker.js` +53 / +18、
-  `display.js`（按需）+6 176 / +2 275、`agent.desktop.js`（按需）+84 / +33；`webwin.js`、`screen.js`、`shell.js`、`desktop.js`、`agent.js`、
+  `display.js`（按需）+6 234 / +2 298、`agent.desktop.js`（按需）+84 / +33；`webwin.js`、`screen.js`、`shell.js`、`desktop.js`、`agent.js`、
   `lite.js` 逐字节相同。
 
 ## 实测
@@ -321,7 +321,7 @@ type WebLink =                                 // web.links 被问的：分得�
   `Content-Length` 在整个带回时。其余是 Portal 加的（嵌入方的 CSP、COEP、CORP）。
 - **大文件**：至多 1 MiB 的整个带回（显示读一次），更大的经内核的文件句柄按 64 KiB 流（读者要时才读）。大小为 0 的（空文件，也是设备、管道）给空的
   正文，不读；登记读清单、`.desktop` 条目、图标时也一样（指向 `/dev/zero` 的图标原来会让内核一直读下去，单元测试核对不读）。不能转移流的浏览器（推断 WebKit 是这样，没有核对它走的是哪条路）照 Portal 原有的退路：页面先读完整个再交给 SW（同 `Link` 的响应，那里没有上限）。
-- **登记读几遍**：有网页窗口开着时（`Link` 的也算）显示一直看着登记（`watch('web')`），包的请求用看着的那份；没人看时每个请求重读一遍全部条目（只有不经窗口直接取包的
+- **登记读几遍**：有包的网页窗口开着时显示一直看着登记（`watch('web')`；`Link` 的窗口不算，它的行为不变），包的请求用看着的那份；没人看时每个请求重读一遍全部条目（只有不经窗口直接取包的
   地址时）。看着的那份在一阵变化之后 100 ms 才更新：刚放进去的包在这之前取不到、`launch()` 也找不到（同 `.desktop`）。
 - 截图里的图片：原型的同源做法在 Firefox 里经 SW 的 SVG 图片没画进去（“实测”2）；产品的 `capturePortal()` 有没有同样的问题，第 2 步先量。
 - 盖板：第 1 步改成“没键盘的网页窗口的 iframe 不接指针事件、按在窗口元素上”（原型三种结构里都接得住；没画东西的盖板在原型的 Chromium frame 模式

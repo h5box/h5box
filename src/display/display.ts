@@ -2891,7 +2891,10 @@ export class Display implements ClientHost {
     if (!this.screen) throw new DisplayError(EOPNOTSUPP, `${id} opens in a web window, which needs the display on a page (box.display.attach()): it has none`);
     const ask = this.nextAsk++;
     const url = await this.askLink({ ask, app: link.app, url: link.url, port: link.port, path: link.path });
-    return this.openWeb({ app: link.app, url }, link.url, link.name, source === 'agent');
+    const opened = this.openWeb({ app: link.app, url }, link.url, link.name, source === 'agent');
+    // While a package's window is open the registry stays read: its files go by it (apps.ts package()).
+    if (link.port === undefined) this.apps_().watch('web', true);
+    return opened;
   }
 
   /** Whether the embedder lets a Link's page open: the Portal's address of it, or its error (EACCES by default). */
@@ -2945,8 +2948,6 @@ export class Display implements ClientHost {
       minimized: false,
     };
     this.add(w, agent && this.userOperating());
-    // While web windows are open the registry stays read (a package's files go by it, apps.ts package()).
-    this.apps_().watch('web', true);
     this.updatePointer();
     this.refresh();
     return w.id;
@@ -2958,7 +2959,8 @@ export class Display implements ClientHost {
     if (i < 0) return;
     if (this.moving?.w === w) this.moving = null;
     this.stack.splice(i, 1);
-    if (!this.stack.some(isWeb)) this.appRegistry?.watch('web', false);
+    // A package's window: its address is a file: URL (a Link's is the box's server's).
+    if (!this.stack.some((x) => isWeb(x) && x.address.startsWith('file:'))) this.appRegistry?.watch('web', false);
     if (this.webFocus === w) this.focusOn(this.topmost());
     this.updatePointer();
     this.refresh();
