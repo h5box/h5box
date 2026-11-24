@@ -374,24 +374,30 @@ export abstract class Toolkit {
     const display = this.display;
     if (!display) return Promise.reject(new ToolError('this sandbox has no desktop the tools may use'));
     const kit = this;
-    const loading = import('./desktop.ts').catch((err: unknown) => {
-      this.desktopTools = null;
-      throw new Error(`cannot load the desktop tools (${(err as Error)?.message ?? err}): agent.desktop.js goes next to agent.js`);
-    });
-    this.desktopTools ??= loading.then(({ Desktop }) => new Desktop(
-      {
-        display,
-        jobs: this.jobs,
-        get imageLimits() {
-          return kit.readsImages ? kit.imageLimits : null;
+    const load = (): Promise<Desktop> =>
+      import('./desktop.ts').then(
+        ({ Desktop }) =>
+          new Desktop(
+            {
+              display,
+              jobs: this.jobs,
+              get imageLimits() {
+                return kit.readsImages ? kit.imageLimits : null;
+              },
+              get noImages() {
+                return kit.imageLimits ? NO_IMAGES.replace(/: if this is an image.*/, ': screenshots cannot be shown to you. List the windows instead.') : 'This toolkit gives no images (images: false): screenshots cannot be shown to you. List the windows instead.';
+              },
+              maxChars: this.maxChars,
+            },
+            typeof this.options.desktop === 'object' ? this.options.desktop : {},
+          ),
+        (err: unknown) => {
+          // The next call tries again.
+          this.desktopTools = null;
+          throw new Error(`cannot load the desktop tools (${(err as Error)?.message ?? err}): agent.desktop.js goes next to agent.js`);
         },
-        get noImages() {
-          return kit.imageLimits ? NO_IMAGES.replace(/: if this is an image.*/, ': screenshots cannot be shown to you. List the windows instead.') : 'This toolkit gives no images (images: false): screenshots cannot be shown to you. List the windows instead.';
-        },
-        maxChars: this.maxChars,
-      },
-      typeof this.options.desktop === 'object' ? this.options.desktop : {},
-    ));
+      );
+    this.desktopTools ??= load();
     return this.desktopTools;
   }
 
