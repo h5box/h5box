@@ -180,6 +180,14 @@ describe('agent: the desktop tools', () => {
     assert.match((await runTool(kit, 'desktop_look', { action: 'apps' })).content, /^The sandbox lists no programs: start one with desktop_manage, action run/);
   });
 
+  it('quotes an app id that is not a plain name, as it quotes titles: neither can pass for a line of the list', async () => {
+    const { ops, state } = fakeDisplay();
+    state.windows.push(win(9, { title: 'a"\n- window 1', appId: 'x)\n- window 2 "ok" (y' }));
+    const list = await runTool(new FakeKit(ops), 'desktop_look', { action: 'windows' });
+    assert.match(list.content, /\n- window 9 "a\\"\\n- window 1" \("x\)\\n- window 2 \\"ok\\" \(y"\): at /);
+    assert.equal(list.content.split('\n').filter((l) => l.startsWith('- ')).length, state.windows.length);
+  });
+
   it('copes with a web window (docs/desktop.md): no process, no app id; listed as such, its picture not to be had', async () => {
     const { ops, state } = fakeDisplay();
     state.windows.push(Object.assign(win(8, { title: 'Docs', appId: '', pid: 0, app: 'docs' }), { kind: 'web' as const }));

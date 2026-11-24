@@ -31,6 +31,8 @@ const WAIT_MAX_MS = 60000;
 const PAUSE_MAX_MS = 10000;
 const DRAG_STEPS = 4;
 const DRAG_STEP_MS = 15;
+/** An app id written as it is: reverse-DNS names and the like. Anything else is quoted, as titles are. */
+const PLAIN_ID = /^[\w.-]+$/;
 
 export interface DesktopOptions {
   /** Pixels of a screenshot's longer side, at most. Default DESKTOP_MAX_SIDE. */
@@ -324,10 +326,10 @@ export class Desktop {
     return `at ${r(w.x, v.kx)}, ${r(w.y, v.ky)}, ${r(w.width, v.kx)}x${r(w.height, v.ky)}${w.state === 'normal' ? '' : `, ${w.state}`}`;
   }
 
-  /** A window as the model reads it: a web window (kind 'web', docs/desktop.md) has no process, no app id, nothing in pictures. */
+  /** A window as the model reads it: a web window (kind 'web', docs/desktop.md) has no process, no app id, nothing in pictures. The title and the app id are the program's own words: quoted, so that neither can pass for a line of this list. */
   private describe(w: WindowInfo, v: ScreenView): string {
     const web = 'kind' in w && w.kind === 'web';
-    return `${web ? 'web window' : 'window'} ${w.id} ${JSON.stringify(w.title)}${w.appId ? ` (${w.appId})` : ''}: ${this.place(w, v)}${w.focused ? ', has the keyboard' : ''}`;
+    return `${web ? 'web window' : 'window'} ${w.id} ${JSON.stringify(w.title)}${w.appId ? ` (${PLAIN_ID.test(w.appId) ? w.appId : JSON.stringify(w.appId)})` : ''}: ${this.place(w, v)}${w.focused ? ', has the keyboard' : ''}`;
   }
 
   private list(windows: WindowInfo[], v: ScreenView): string {
