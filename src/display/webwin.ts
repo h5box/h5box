@@ -121,7 +121,16 @@ export function createWebWindows(h: WebHost): WebWindows {
     f.referrerPolicy = 'no-referrer';
     f.tabIndex = -1;
     f.title = w.info.title;
-    f.addEventListener('load', () => loaded(w.id, s));
+    f.addEventListener('load', () => {
+      loaded(w.id, s);
+      // Firefox tells the screen's document nothing when the page takes the keyboard itself; the page's own window hears of
+      // it, where it is reachable (this origin's; another's, Chromium's frame with DIP, tells the screen: focusout).
+      try {
+        f.contentWindow?.addEventListener('focus', reclaim, true);
+      } catch {
+        // Not reachable.
+      }
+    });
     setTimeout(() => loaded(w.id, s), LOAD_MS);
     f.src = w.web!.url;
     el.append(f);
@@ -146,8 +155,10 @@ export function createWebWindows(h: WebHost): WebWindows {
   };
   h.shadow.addEventListener('pointerdown', onPress as EventListener, true);
   // A page that takes the keyboard itself (focus() in it: autofocus, a script) while its window does not have it: the
-  // keyboard goes back to the screen, where the display has it. The iframe is the active element once the focus moved:
-  // at once in the page's document, a task later in a frame's (Chromium).
+  // keyboard goes back to the screen, where the display has it. What says so: the screen's focusout (Chromium, WebKit), the
+  // page's own window's focus (Firefox, which fires nothing here: create()). The iframe is the active element once the
+  // focus moved: at once in the page's document, a task later in a frame's (Chromium). Taken back in the page's focus
+  // event itself, the keys still went to the page (Chromium): later, as here.
   const back = (): void => {
     const active = h.shadow.activeElement;
     if ([...shown.values()].some((s) => s.frame === active && !s.focused)) h.focusScreen();
