@@ -89,7 +89,8 @@ const REAL = [
   ['inPage', (r) => `${r.host.user.join('+') || '无'}；键 ${Array.isArray(r.pageKeys) ? r.pageKeys.filter((k) => k === 'x').length : '?'}`, '点进页面打字：屏幕听到的用户输入；页面收到的键'],
   ['toFrame', (r) => (Array.isArray(r.page) ? r.page.join('') || '无' : '?'), 'frame.focus() 之后的键在页面'],
   ['back', (r) => r.host.join('') || '无', '拿回屏幕之后的键在屏幕'],
-  ['afterGrab', (r) => `页面 ${Array.isArray(r.page) ? r.page.join('') || '无' : '?'}，屏幕 ${r.host.join('') || '无'}`, '页面自己 focus() 之后的键'],
+  ['grabFresh', (r) => `页面 ${Array.isArray(r.after.page) ? r.after.page.filter((k) => k === 'q').join('') || '无' : '?'}，屏幕 ${r.after.host.join('') || '无'}`, '没被点过的页面自己 focus() 之后的键'],
+  ['afterGrab', (r) => `页面 ${Array.isArray(r.page) ? r.page.join('') || '无' : '?'}，屏幕 ${r.host.join('') || '无'}`, '被点过的页面自己 focus() 之后的键'],
 ];
 for (const v of ['a', 'b-inline']) {
   for (const [k, f, label] of REAL) console.log(`| \`${v}\` · ${label} | ${per((vs) => (vs?.[v]?.real?.[k] ? f(vs[v].real[k]) : undefined)).join(' | ')} |`);

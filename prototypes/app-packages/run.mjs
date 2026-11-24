@@ -113,6 +113,19 @@ async function real(page, call) {
     await call('guard', false);
     return { moves: l.moves, captured: l.capturedMoves, downs: l.downs, pageUser: l.user };
   };
+  // The page takes the keyboard itself before any press went into it (no user activation of its own): the screen has the
+  // keyboard (a press on it, not on the page), a key; then the page's focus(), a key.
+  await page.mouse.click(200, 360);
+  await call('focus', 'screen');
+  await page.keyboard.type('k');
+  await wait(100);
+  const g0 = await call('log');
+  r.grabFresh = { before: g0.keys, grab: await call('std', 'grab') };
+  await wait(100);
+  await page.keyboard.type('q');
+  await wait(150);
+  r.grabFresh.after = { host: (await call('log')).keys, page: await keysOf(call) };
+  await call('focus', 'screen');
   // Before anything went into the page, and again after.
   r.coverFirst = await covered('clear');
   r.captureFirst = await dragged();
@@ -138,7 +151,7 @@ async function real(page, call) {
   await page.keyboard.type('n');
   await wait(100);
   r.back = { host: (await call('log')).keys, page: await keysOf(call) };
-  // The page takes the keyboard itself, the screen having it: where do the next keys go?
+  // The page takes the keyboard itself again, now that a press went into it: where do the next keys go?
   r.grab = await call('std', 'grab');
   await wait(100);
   await page.keyboard.type('q');
