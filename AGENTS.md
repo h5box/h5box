@@ -203,7 +203,7 @@ flowchart TB
   复验（`demo-smoke.mjs`）。行为与 Linux 对不上时先在真实 Linux 上跑出结论（`tests/programs/native/`），再改内核并逐条断言。
 - 异步等待不直接用 `Atomics.waitAsync`（WebKit 的不可靠）：内核用 `waitAsync(platform, …)`，JS 可执行文件用
   `ScriptContext.waitAsync`，判据在 `shared/wait-async.ts`。辅助 Worker 等待期间留着引用；叫醒对方要改字的值，不能只 notify。
-- 时钟：墙上时刻经 `BoxRealtime`、宿主时钟用 `hostNow()`；时限与卡死判定用单调时钟（`performance.now()`），跨线程的截止才用墙上时刻。
+- 时钟：墙上时刻经 `BoxRealtime`、宿主时钟用 `hostNow()`；时限与耗时用 `performance.now()`；读墙上时钟的行标 `// wall clock: 理由`。
 - V8 对别的线程增长共享内存是懒通知：回应前等别的线程看见（`growthSeen`），新线程实例化后 `memory.grow(0)`（改 `mm.ts` 时保住）；新进程的内存由内核线程建。
 - 浏览器里内核做完事空转 0.5 ms 再等门铃（`Platform.idleSpinMs`），改主循环要在三种浏览器各量 `git status` 与终端输出。
 - 合入 `main` 前 `npm run regress`（按改动）在 Node、Chromium、Firefox 全绿（本机只有 Chromium，其余在工作站）；发版前
