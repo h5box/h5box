@@ -1,8 +1,9 @@
 # 应用包：设计
 
-> 状态：设计与原型（2026-11-24），**没有实现**。做法用户已定（下一段）：应用包与网页窗口一样同源，经 Portal 从盒里的文件给。原型在
-> [prototypes/app-packages/](../prototypes/app-packages/README.md)（不起盒，量的是选型时比的几种做法）；“实测”一节是那时量的原样，里面不透明源的
-> 各行是没选的做法的记录。网页窗口这一层（已做）见 [desktop.md](desktop.md)“网页窗口”。
+> 状态：“分步”的第 1 步**登记与打开**已做（2026-11-24）：`AppInfo.type` 的 `'Package'`、Portal 的 SW 从盒里的文件给包的文件、`launch()`
+> 在网页窗口里开（“做法”的“第 1 步怎样做的”、“装与登记”、“实现时定的”）；其余各步仍是设计。做法用户已定（下一段）：应用包与网页窗口一样同源，
+> 经 Portal 从盒里的文件给。原型在 [prototypes/app-packages/](../prototypes/app-packages/README.md)（不起盒，量的是选型时比的几种做法）；“实测”一节是
+> 那时量的原样，里面不透明源的各行是没选的做法的记录。网页窗口这一层（已做）见 [desktop.md](desktop.md)“网页窗口”。
 
 **已定的（用户 2026-11-24）**：应用包的权限就等于盒里任何一个程序的权限，信任边界是盒子而不是包；frame 模式下网页窗口默认开，应用包用同源；
 用 frame 时用户拖入、agent 放进目录都能装，不用 frame 时默认只有嵌入方能装；嵌入方给网址的程序暂不做。所以清单不声明能力，装与用都没有逐包的
@@ -52,6 +53,32 @@ Worker 都照常，不用打包。页面里有 Portal 给每个页面都插的�
 为什么是同源（“实测”的“方案对比”(a)），不是每个窗口一个不透明源（(b-inline)、(b-locked)，原来推荐的）：用户定的。信任边界是盒子，frame 的源算
 盒子里面，包不必比盒里的服务给的页面（`Link`，用 frame 时默认就开）关得更紧；同源下包是普通的网页，不用装时拼文档、不用经脚本要文件，写包的
 （多半是 agent）不用学一套限制。代价在“安全”。
+
+**第 1 步怎样做的**（代码：`src/display/packages.ts`，`apps.ts`、`display.ts` 里的调用处；`src/portal/` 的 `protocol.ts`、`sw.ts`、`client.ts`）：
+
+- **SW 里“端口或包”是一种形状**：`protocol.ts` 的 `Portal`（`{ box, port }` 或 `{ box, app }`），名字是 `<盒>/<端口>` 或 `<盒>/app/<id>`
+  （`portalName()`，地址里 `__portal__/` 之后的那段，`portalAt()` 反过来读）。`parse()`、记住的客户表（连同存在 Cache 里的那份）、垫片的属性
+  （`data-h5box-portal="<盒>/app/<id>"`）、`installRouting(名字)`、WebSocket 垫片都用它：frame 里文档的地址去了前缀之后（`routing.ts`），包里的相对
+  地址、绝对路径（`/x.js`）、CSS 里的地址按发请求的客户端回到这个包，导航按带前缀的 referrer 或文档自己补回的前缀；SW 被浏览器停过再起来也认得
+  （客户表从 Cache 读回）。第 2 步的截图经同一张表找包的文档：表里的值说得出是哪个包。
+- **谁读文件、走哪条消息**：SW 照旧先问“谁持有这个盒”，再在那条通道上发 `fetch`，带 `app` 而不带 `port`（`FetchOp`）。持有盒的页面（或 frame，
+  `client.ts`）向显示要（`box.display` 的内部调用 `appFile`，在内核的 Worker 里，`packageFile()`）：按登记的结果找这个 id 的包（`Apps.package()`，
+  与 `apps()`、`launch()` 同一份登记，页面一侧不另写目录的规则），解析路径、读文件，回 `FetchReply` 的头（状态、`Content-Type`、
+  `Cache-Control: no-store`、`Content-Length`）与正文。至多 1 MiB 的文件整个带回（显示读一次，一次往返）；更大的只回它在盒里的路径，页面用内核
+  的文件句柄（`open`，`read` 每次 64 KiB，`close`）把它流给 SW：读者要时才读，读完、取消、被丢弃（`FinalizationRegistry`）时关句柄。之后同端口的
+  响应走 `forward()` 那条路：嵌入方的 CSP、COEP、CORP，子资源再加 `no-store`，HTML 的导航插垫片，正文经中转流。`Content-Type` 的表在
+  `display.js` 里，不进 `portal.sw.js`。
+- **打开**：`launch(<id>)` 与 `Link` 同一条路（`display.ts` 的 `launch()`、`askLink()`、`openWeb()` 原样）：问嵌入方（`webAsk`，没有 `port`），
+  嵌入方的 `box.display` 按 `web.links` 定开不开（frame 里没给 `web.links` 就开，页面里不开，`EACCES`），回 Portal 的地址
+  `<Portal 的根>/app/<id>/<entry>`；网页窗口载入它（`webwin.ts` 没改）。窗口的 `app` 是包的 `id`，标题是清单的 `name`，`url` 是入口页在盒里的
+  `file:` 地址；任务栏、启动器的图标经 `icon(<id>)` 取清单的 `icon`。有网页窗口开着时显示一直看着登记（`watch('web')`），包的每个请求用看着的
+  那份，不重读全部条目。
+- **往返与体积**：开一个包的窗口与开 `Link` 的问答一样（`webAsk`、`webAnswer`，不多一次）；之后包里每个至多 1 MiB 的文件是页面与内核之间一次往返
+  （`appFile`；`Link` 的每个请求是 `httpOpen`、`httpHead`、至少两次 `streamRead`），更大的多 `open`、每 64 KiB 一次 `read`、读到头的一次与 `close`
+  （单元测试按调用数核对）。本机 Chromium 一轮，`launch()` 到包的入口页报告（它先载完模块、样式、图、JSON，取三个不给的地址、连一次 WebSocket）：
+  页面模式 203 ms、frame 模式 87 ms。`node scripts/build.mjs` 之后（字节，gzip 是 `gzip -9`；之前是 f3e94b8）：`portal.sw.js` +124 / +69、
+  `h5box.js` +734 / +369、`frame.js` +1 025 / +464、`kernel.worker.js` +53 / +18、`display.js`（按需）+6 086 / +2 254、`agent.desktop.js`（按需）
+  +84 / +33；`webwin.js`、`screen.js`、`shell.js`、`desktop.js`、`agent.js`、`lite.js` 逐字节相同。
 
 ## 实测
 
@@ -181,6 +208,10 @@ frame 策略原样）、`frame-relaxed`（它加 `'unsafe-inline'`、`frame-src 
   `web.links` 说不。
 - **不用 frame 时**：页面在嵌入页的源上。盒里的程序能改写包的文件（装好之后也能），所以“嵌入方装的”不成其为一种信任：门在打开的时候
   （`web.links`，每次问），`install()` 只是拆包。这是用户定的“不用 frame 时默认只有嵌入方能装”的落法，同 `Link`。
+- **路由上不另设门**（第 1 步）：包的地址（`/__portal__/<盒>/app/<id>/…`）与某个端口的地址一样，同源的页面都取得到（嵌入页、frame 的文档、
+  盒里别的页面与包），不带令牌、不看是谁取；门只在 `launch()` 开窗口时（`web.links`）。这不多给什么：取得到的是登记了的包的文件，它们本来就是
+  盒里的程序能读能写的；路径出不了包的目录（解码之后不许空段、`.`、`..`、NUL），包里的符号链接照盒里文件的规矩跟（指到包外的文件也给：
+  包的权限本来就等于盒里的程序）。
 - **存储**：这个源的 `localStorage`、IndexedDB 是共用的（所有的包、盒里服务的页面，用 frame 时还有 h5box 自己的），不在盒的卷、快照、上限里。
   包要留的东西经 `files` 存进盒里。
 - **垫片与页面在同一个文档里**：页面能改它、冒充它说的话（标题、截图、用户的输入）。屏幕把这些都当页面说的：截图当不可信的图（同
@@ -204,25 +235,50 @@ interface H5BoxPage {
 `Link` 的页面给不给 `window.h5box`：第 5 步定（同源、同一个垫片，给了也不多出权限）。
 
 **嵌入方**：`box.display.install(blob | Uint8Array, { replace? }): Promise<AppInfo>`（拆包、校验、放进 `~/.local/share/h5box/apps/<id>/`，回登记出的程序；
-不是信任的凭据）。开不开仍是 `attach(el, { web: { links } })` 那一个函数：包来问时带条目与地址，没有端口。`AppInfo.type` 多一种 `'Package'`，带
-`entry: string`。
+不是信任的凭据；第 4 步）。开不开仍是 `attach(el, { web: { links } })` 那一个函数：包来问时带条目与地址，没有端口。第 1 步做了的：
 
-**agent**：桌面工具不变：`launch` 起它（`desktop_look` 的 `apps` 列 `Package`），截图里有它的内容，`desktop_input` 的点击落在它的窗口上时由屏幕转给
+```ts
+interface AppInfo {
+  type: 'Application' | 'Link' | 'Package';   // 第三个值：按 type 分开的代码要认它
+  id: string;                                  // 包：清单的 id（'org.example.notes'）
+  name: string; comment?: string;              // 包：name（按 lang 取 name@<lang>）、comment
+  icon?: string;                               // 包：图标在盒里的绝对路径（icon() 认它，icon(<id>) 也给它）
+  entry?: string;                              // 包：入口页，包里的路径
+  file: string;                                // 包：清单在盒里的路径
+  categories: string[]; mimeTypes: string[];   // 包：空的
+  // …其余同 desktop.md
+}
+type WebLink =                                 // web.links 被问的：分得清链接与包
+  | { type: 'Link'; app: string; url: string; port: number }
+  | { type: 'Package'; app: string; url: string; port?: undefined };   // url：入口页的 file: 地址
+// WindowInfo：包的网页窗口 kind 'web'、app 是包的 id、url 是入口页的 file: 地址、title 是清单的 name
+```
+
+**agent**：桌面工具不变：`launch` 起它（`desktop_look` 的 `apps` 列 `Package`，那一行说它是网页、开在网页窗口里：第 1 步做了），截图里有它的内容，`desktop_input` 的点击落在它的窗口上时由屏幕转给
 页面里的脚本合成（坐标换成页面的 CSS 像素）。合成不了的（见“实测”的合成输入一表）照实回答模型。
 
 ## 装与登记
 
-这一节主要是读代码后给的方案，原型只验了两点（解包的两种办法）。
+放在哪、清单、怎样变成 `AppInfo`、看变化是第 1 步做了的（`packages.ts` 的 `parseManifest()`、`scanPackages()`，单元 `tests/unit/packages.test.ts`、
+集成 `tests/integration/desktop.test.ts` 的“application packages”一组）；解包与上限是第 4 步的方案，原型只验了解包的两种办法。
 
 - **放在哪**：系统的 `/usr/share/h5box/apps/<id>/`（打进镜像，`mkrootfs` 的 `--extra`），用户的 `~/.local/share/h5box/apps/<id>/`（家目录挂卷时
-  随卷走，同 `~/.local/share/applications`）。一个包一个目录（解开的），目录名是清单的 `id`。`.h5app` 文件放进 `~/.local/share/h5box/apps/` 时由
-  h5box 解开成目录（解开之后删掉 zip）。
-- **清单**：JSON，必填 `id`（反向域名，`[a-z0-9.-]`，至多 128 字符）、`name`、`entry`；可选 `name@<lang>`、`icon`（包里的 PNG 或 SVG）、
-  `version`、`comment`。不认的键忽略并记日志（同 `.desktop` 的“不认的键”）。至多 16 KiB。
-- **怎样变成 `AppInfo`**：`apps.ts` 的登记在读 `applications` 目录之外再读这两个目录（每个子目录一个 `manifest.json`），`type: 'Package'`、`id` 是清单的
-  `id`、`file` 是清单的路径；同 ID 先后照 XDG 的次序（用户的盖住系统的）。图标走已有的 `icon()`（绝对路径那一支）。
-- **看变化**：`BoxFiles.watch(dirs)` 现有的“条目变了”的路能复用：把两个 apps 目录加进看的目录（inotify 看目录里名字的来去与写，已经按“不在的看最近
-  的上级”处理）；包目录里的文件改了不重新登记（只看 `manifest.json` 所在的那层，推断够用：装与卸都是目录的来去）。
+  随卷走，同 `~/.local/share/applications`）。一个包一个目录（解开的），目录名是清单的 `id`，不等的不登记。`.h5app` 文件放进
+  `~/.local/share/h5box/apps/` 时由 h5box 解开成目录（解开之后删掉 zip；第 4 步）。
+- **清单**：UTF-8 的 JSON 对象，至多 16 KiB；必填 `id`（`[a-z0-9.-]`，1 到 128 个字符）、`name`、`entry`；可选 `name@<lang>`（BCP 47 或 POSIX 的
+  语言，按 `.desktop` 的次序找：`zh-CN` 先 `zh_CN` 再 `zh`）、`icon`（包里的 PNG 或 SVG）、`version`、`comment`。都是至少一个字符的字符串；`entry`、
+  `icon` 是包里的相对路径（不以 `/` 起头，没有空段、`.`、`..`、NUL，至多 1024 个字符）；名字与说明报出时截到 256 个字符。认得的键值不对、语言认不出
+  的 `name@…`，整份清单不登记，内核日志说一次为什么（`display: <包的目录> is left out: …`，同 `.desktop`）；不认的键忽略，日志说一次
+  （`display: <清单>: <键> is no key of a manifest's: it is ignored`）。没有 `manifest.json`、它是目录、空的（大小 0：设备、管道也是，不读）、过 16 KiB
+  的，同样不登记、日志说。这些都不从 `apps()` 抛出去，也不挡别的条目。
+- **怎样变成 `AppInfo`**：登记在读 `applications` 目录与 `~/Desktop` 之后再读这两个目录（每个子目录一个 `manifest.json`，按名字的次序，两个目录合计
+  至多 256 个子目录），`type: 'Package'`、`id` 是清单的 `id`、`file` 是清单的路径、`entry` 原样、`icon` 是图标在盒里的绝对路径、`categories`、
+  `mimeTypes` 是空的；排在条目与启动器之后。同 ID 照 XDG 的次序（用户的盖住系统的；用户那份清单不对时不盖，系统的照样登记，同 `.desktop` 读不成的
+  条目）。图标走已有的 `icon()`（绝对路径那一支）；`icon(<包的 id>)` 也给它（桌面的任务栏、启动器按 id 取）。
+- **看变化**：`BoxFiles.watch(dirs)` 现有的“条目变了”的路：看的目录多了两个 apps 目录与每个包目录（inotify 看目录里名字的来去与写，不在的看最近的
+  上级），所以包目录的来去、包目录那一层的写（`manifest.json`）重读一遍登记，内容真变了才说；包里别的文件改了也会重读，但登记不变、不说（子目录里的
+  改动根本不看）。删掉目录即注销。“先建目录、后写清单”：重读之后看的目录多了的，再读一次（多出来的目录在读到它与开始看它之间写的，否则没人看见；
+  对 `applications` 的子目录也一样）。
 - **解包谁来做**（原型验了这两种）：
   - 盒里的 `unzip`：演示镜像里有 Info-ZIP 的 `unzip` 6.00（`/usr/bin/unzip`）；Node 里起盒、50 个文件的包，`unzip -o -q` 在盒里报 `real 0.02s`，
     `box.exec()` 从调用到回来 75 ms（本机一次）。但不是每个镜像都有它（BusyBox 的 `unzip` applet 没核对开没开）。
@@ -236,8 +292,8 @@ interface H5BoxPage {
 
 每一步能单独合入：
 
-1. **登记与打开**：`Package` 类型（读两个 apps 目录的清单、看变化、图标）；Portal 的 SW 多一条路由，从盒里的文件给包的文件（带垫片与 Portal 的
-   头）；`launch()` 在网页窗口里开，过 `Link` 的那道门（用 frame 时默认开，不用时嵌入方说了才开）。
+1. **登记与打开**（已做，2026-11-24）：`Package` 类型（读两个 apps 目录的清单、看变化、图标）；Portal 的 SW 多一条路由，从盒里的文件给包的文件
+   （带垫片与 Portal 的头）；`launch()` 在网页窗口里开，过 `Link` 的那道门（用 frame 时默认开，不用时嵌入方说了才开）。
 2. **agent 看得见**：网页窗口（`Link` 与 `Package`）的内容画进 `screenshot()`/`capture()`（复用 `capturePortal()` 的重画）；标题随页面。
 3. **agent 操作得了、用户的输入算数**：注入的输入落在网页窗口上时转给页面里按需载入的脚本合成；页面里 trusted 的输入报给仲裁。
 4. **装**：`.h5app` 的拆包与校验、`box.display.install()`、拖入、agent 放进目录。
@@ -247,7 +303,25 @@ interface H5BoxPage {
 ## 实现时定的（可以反悔）
 
 - 开不开的那道门包与 `Link` 共用 `web.links`（同一种风险：盒里的页面开成窗口）。名字对包不贴切，发版前可以改。
-- 包的地址的形状、SW 向盒要文件走哪条消息、`Content-Type` 的表、垫片里加多少。
+- **`web.links` 被问的**（第 1 步，公开类型的变化）：`WebLink` 是 `{ type: 'Link', app, url, port }` 或 `{ type: 'Package', app, url }`（`type` 同
+  `AppInfo.type`，包的 `url` 是入口页的 `file:` 地址，没有 `port`）。原来只看 `port` 的回调对包拿到 `undefined`：按数比较的不放行（不开、`EACCES`），
+  要开包得看 `type`。`WindowInfo.url` 对包也是那个 `file:` 地址。
+- **与 `.desktop` 条目同 ID**：`.desktop` 的赢，包不登记，日志说一次。只有以 `.desktop` 结尾的包 id 撞得上（启动器的 id 是路径，包的 id 没有 `/`）。
+- **地址与消息**：`/__portal__/<盒>/app/<id>/<路径>`；SW 发给持有盒的页面的 `fetch` 带 `app`（不带 `port`），页面向显示要（`appFile`），回 `FetchReply`
+  的形状；内核里只多了 `displayCall` 转这一个调用的一支。垫片（`portal.sw.js`）只多认得 `app/<id>` 的那点（`portalAt()`、`portalName()`）与下一条。
+- **WebSocket**：包没有端口。包的页面里，指向页面自己的源、不带端口前缀的地址（`new WebSocket('/ws')`，相对地址也是）与包的地址当即失败（`error`、
+  `close` 1006），写明包没有服务器；写全某个端口的 Portal 地址（`/__portal__/<盒>/<端口>/…`）的照常连到那个端口，别的源交给浏览器的 WebSocket。
+  “包连盒里的服务”不在第 1 步。
+- **各回什么**：只认 `GET`、`HEAD`，别的 405（`Allow: GET, HEAD`）；没登记的 id、没有的文件、目录（包括包的根，没有索引页）、以 `/` 结尾却是文件的
+  地址 404；解码之后有空段、`.`、`..`、NUL 或解不了码的 400；文件 200，`HEAD` 只有头（`Content-Length` 是文件的大小）。错误的正文是一行纯文本，
+  说的是哪个包、哪个路径。查询串不看（`?v=2` 照样给那个文件）。不做 `Range`（整个文件，200）。
+- **头**：`Content-Type` 按扩展名一张表（网页、脚本、样式、JSON、source map、wasm、SVG 与常见图片、字体、音视频、文本、PDF；文本类带
+  `charset=utf-8`），不认的 `application/octet-stream`；`Cache-Control: no-store`（导航也带：文件随时会被改写，WebKit 的内存缓存不能给旧的）；
+  `Content-Length` 在整个带回时。其余是 Portal 加的（嵌入方的 CSP、COEP、CORP）。
+- **大文件**：至多 1 MiB 的整个带回（显示读一次），更大的经内核的文件句柄按 64 KiB 流（读者要时才读）。大小为 0 的（空文件，也是设备、管道）给空的
+  正文，不读。WebKit 不能转移流，Portal 原有的退路照旧：页面先读完整个再交给 SW（同 `Link` 的响应，那里没有上限）。
+- **登记读几遍**：有网页窗口开着时显示一直看着登记（`watch('web')`），包的请求用看着的那份；没人看时每个请求重读一遍全部条目（只有不经窗口直接取包的
+  地址时）。看着的那份在一阵变化之后 100 ms 才更新：刚放进去的包在这之前取不到、`launch()` 也找不到（同 `.desktop`）。
 - 截图里的图片：原型的同源做法在 Firefox 里经 SW 的 SVG 图片没画进去（“实测”2）；产品的 `capturePortal()` 有没有同样的问题，第 2 步先量。
 - 盖板：第 1 步改成“没键盘的网页窗口的 iframe 不接指针事件、按在窗口元素上”（原型三种结构里都接得住；没画东西的盖板在原型的 Chromium frame 模式
   接不住、在产品的浏览器步骤里接得住，差别没查清）。

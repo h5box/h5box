@@ -164,9 +164,16 @@ npm run test:e2e
 
 **Service Worker 协议**（`src/portal/protocol.ts`、`sw.ts`）。SW 不再把请求广播给所有页面，而是先问“谁拥有 box X”（每个窗口一个 MessageChannel，拥有者回 `owner`，10 秒无人认领回 502；列出之后已经不在的窗口跳过，WebKit 往它发消息抛 `NotFoundError`），再在该通道上发 `fetch`。拥有者把响应体作为可转移的 `ReadableStream` 交回（不能转移流的浏览器退回整体字节），SW 再经一个 `highWaterMark: 0` 的中转流交给浏览器，背压和取消因此一路传到内核；`event.waitUntil` 让 SW 活到正文结束，请求的 `signal` 中止时 SW 发 `cancel`。
 
+**应用包的文件**（[app-packages.md](app-packages.md)“第 1 步怎样做的”）。一个 Portal 是盒的一个端口或一个包（`protocol.ts` 的 `Portal`，名字
+`<box>/<端口>` 或 `<box>/app/<id>`）：地址、垫片的属性、SW 记住的客户表（与它在 Cache 里的那份）、前端路由的前缀都按这一种形状，所以包的文档去了
+前缀之后，它的相对地址、绝对路径仍回到这个包。包的地址（`/__portal__/<box>/app/<id>/<路径>`）的 `fetch` 带 `app` 不带 `port`，拥有者不连端口，
+向显示要文件（`box.display` 的内部调用 `appFile`，按登记的结果找包、解析路径、定 `Content-Type`），回的仍是 `FetchReply`：头与整份正文（至多
+1 MiB），或文件在盒里的路径，由拥有者经内核的文件句柄（`open`、`read`、`close`）流出。之后加头、插垫片、转流同端口的响应。路由上没有门：同源的
+页面取得到，同端口的地址。包的页面里连自己的源、不带端口前缀的 WebSocket 当即失败（包没有服务器）。
+
 **WebSocket**（`src/portal/websocket.ts`）。`BoxWebSocket` 在任意字节流上实现 RFC 6455 客户端和浏览器的 `WebSocket` 接口：握手（Sec-WebSocket-Key/Accept，SHA-1 用 `crypto.subtle`，子协议协商，拒绝未请求的扩展）、带掩码的帧、文本（严格 UTF-8）与二进制（`binaryType` blob/arraybuffer）、分片重组（中间可夹控制帧）、自动回 pong、关闭握手（关闭码与原因校验，服务器 5 秒不回应按 1006 处理）、`bufferedAmount`。不支持扩展（无压缩）。`box.webSocket(port, path, protocols, { headers })` 把它接在 `box.connect` 上。
 
-**WebSocket shim**（`src/portal/shim.ts`）。SW 看不到 WebSocket，所以它给经 Portal 导航得到的 HTML 文档（`mode: navigate` 且 `text/html`）在开头插入 `<script src="<SW 脚本自身>" data-h5box-portal="<box>/<端口>">`：放在 BOM、空白、注释和 doctype 之后，不改变文档模式；同一个脚本在页面里运行时不注册 SW，而是替换 `window.WebSocket`，并让前端路由在根上（见下文“前端路由”）。同源 URL（即 Portal 文档自己的服务器，含 `/__portal__/<box>/<端口>/…` 形式和相对路径）改走 box：shim 把一个 MessagePort 发给 SW，SW 找到拥有者后把端口转交，拥有者打开 `box.connect` 并把 `readable`/`writable` 转移给文档，之后 SW 不再参与；握手带 `Origin` 和 `document.cookie`。其他 URL 交给浏览器原生的 WebSocket，`instanceof WebSocket` 对两者都成立。文档在用连接期间持有一个 Web Lock（名字随请求交给拥有者，拥有者也去申请它）：WebSocket 关闭或文档消失（iframe 被移除、导航离开）时浏览器释放锁，拥有者随即关闭连接。MessagePort 的关闭和 `pagehide` 都不可靠（实测 Chromium 里被移除的 iframe 的连接不会因此关闭），所以用锁。CSP 头里有 nonce 时插入的脚本带上同一个 nonce。
+**WebSocket shim**（`src/portal/shim.ts`）。SW 看不到 WebSocket，所以它给经 Portal 导航得到的 HTML 文档（`mode: navigate` 且 `text/html`）在开头插入 `<script src="<SW 脚本自身>" data-h5box-portal="<box>/<端口>">`（包的文档是 `<box>/app/<id>`）：放在 BOM、空白、注释和 doctype 之后，不改变文档模式；同一个脚本在页面里运行时不注册 SW，而是替换 `window.WebSocket`，并让前端路由在根上（见下文“前端路由”）。同源 URL（即 Portal 文档自己的服务器，含 `/__portal__/<box>/<端口>/…` 形式和相对路径）改走 box：shim 把一个 MessagePort 发给 SW，SW 找到拥有者后把端口转交，拥有者打开 `box.connect` 并把 `readable`/`writable` 转移给文档，之后 SW 不再参与；握手带 `Origin` 和 `document.cookie`。其他 URL 交给浏览器原生的 WebSocket，`instanceof WebSocket` 对两者都成立。文档在用连接期间持有一个 Web Lock（名字随请求交给拥有者，拥有者也去申请它）：WebSocket 关闭或文档消失（iframe 被移除、导航离开）时浏览器释放锁，拥有者随即关闭连接。MessagePort 的关闭和 `pagehide` 都不可靠（实测 Chromium 里被移除的 iframe 的连接不会因此关闭），所以用锁。CSP 头里有 nonce 时插入的脚本带上同一个 nonce。
 
 shim 不覆盖的情况：文档创建的 Worker（里面仍是原生 WebSocket）；不是 HTML 的入口（SVG、PDF、经 `fetch` 取回再写入的 HTML、`srcdoc`、`about:blank` 和 `document.write` 出来的文档）；CSP 既不允许本源脚本也没有 nonce 的页面；在 shim 运行前保存了 `WebSocket` 引用的代码不存在（shim 是文档的第一个脚本）。HttpOnly cookie 和服务器经 Portal 设置的 cookie 不会出现在握手里（SW 构造的响应不能设置 cookie，这是 Portal 原有的限制）。
 
