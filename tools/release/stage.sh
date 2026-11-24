@@ -34,10 +34,10 @@ W=$R/work
 BIN=$R/stage/h5box-apps-$V
 SRC=$R/stage/h5box-apps-$V-source
 H=$IN/h5box-src
-# The tree node.jsexe was built from (the whole repository, h5box-src/h5box-<commit>.tar.gz), and its sha256: 0.4.0's
-# until the release's regression gives the next.
-NODE_COMMIT=6aa95a0
-NODE_SHA256=e1302edc8ee5c73cc7442b61e213821df858ef2b5b264629193727c446af7c76
+# The tree node.jsexe was built from (the whole repository, h5box-src/h5box-<commit>.tar.gz), and its sha256: those of
+# 0.5.0's release regression.
+NODE_COMMIT=070b214
+NODE_SHA256=ad478dea26edda1d6d6d9bf290379f4715d3fe642ff4c9d04e04194ad98c2ca6
 # patches/ of the source attachment: this commit's tools/toolchain/patches, rust/patches and wheels/*.patch.
 PATCHES_COMMIT=8f3a273
 # What the previous release's source attachment has that nothing in this package was built from any more: the
