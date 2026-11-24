@@ -439,7 +439,7 @@ kit.offersDesktop;                                       // true：options.deskt
 | | `screenshot`（`window` 可选） | 整个屏幕或一个窗口的图，随图给窗口清单（截图里没有窗口框） |
 | | `wait`（`until`：`appears`、`closes`、`changes`；`window`、`title`（包含，不分大小写）、`app_id`；`timeout_ms` 默认 10000、至多 60000） | 等窗口出现、关掉、变化，用 `onWindows()`，不反复截图 |
 | | `read_clipboard` | 剪贴板的文本 |
-| | `apps` | 能起的程序（`box.display.apps()` 里 `type` 是 `Application`、不是 `noDisplay`、不是 `~/Desktop` 的启动器的）：id、名字、通用名、说明（盒里来的字一律加引号）、要不要终端 |
+| | `apps` | 能起的程序（`box.display.apps()` 里 `type` 是 `Application` 或 `Package`、不是 `noDisplay`、不是 `~/Desktop` 的启动器的）：id、名字、通用名、说明（盒里来的字一律加引号）、要不要终端；包那一行写明它开在网页窗口里 |
 | `desktop_input` | `actions`：`move`、`click`、`double_click`、`triple_click`、`mouse_down`、`mouse_up`、`drag`（`x, y` 到 `to_x, to_y`）、`scroll`（`dx`、`dy` 格数）、`key`（`keys`：`"ctrl+s"`、`"Return"`；`repeat`）、`type`（`text`，任何文字：程序启用了输入法就走 `text` 事件，否则只能 ASCII）、`wait`（`ms`）；`button`；`keys` 在 click、drag、scroll 上是按着的修饰键。`window`：坐标是那个窗口截图的像素；`screenshot: true`：做完再给一张图 | 依次做，一个动作是一批或几批（拖动：按下、四步、松开，间隔 15 ms） |
 | `desktop_manage` | `launch`（`app`：`apps` 列的 id）、`run`（`command`）、`activate`、`close`、`maximize`、`minimize`、`restore`、`fullscreen`、`move`（`x, y`）、`resize`（`width, height`）、`write_clipboard`（`text`） | 起图形程序、窗口操作、写剪贴板 |
 
@@ -447,7 +447,7 @@ kit.offersDesktop;                                       // true：options.deskt
 
 **网页窗口**（盒自己的服务给的页面的窗口，`Type=Link` 的条目开它，见 [desktop.md](desktop.md)“网页窗口”）：清单里叫 `web window`，没有
 app_id、进程号是 0；截图里是一块占位，内容不在图里，单截它时回答显示的原话；注入的键鼠进不去（落到它下面的窗口或空处）。工具的说明里写了这一句。
-`apps` 只列 `Application`，不列 `Link`。
+`apps` 只列 `Application` 与应用包（`Package`），不列 `Link`。
 
 **坐标只有一种说法**：模型看到的那张图的像素。整屏截图与窗口清单是同一套（没截过图也能按清单里的位置点）；带 `window` 的坐标是那个窗口
 截图的像素（窗口挪了照样对，以它现在的位置为准）。工具把它换成输出像素（取像素的中点），**绑定出图那一刻的输出**：

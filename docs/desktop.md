@@ -32,7 +32,7 @@ await box.display.attach(el, { desktop: { lang: 'zh-CN' } });          // 桌面
 
 | 方法 | 说明 |
 | --- | --- |
-| `apps({ lang? }): Promise<AppInfo[]>` | 程序：applications 目录里的条目（按 desktop file ID，先后见下）与 `~/Desktop` 里的启动器（`desktop: true`，`id` 是它在盒里的路径）。`lang` 是 BCP 47（`zh-CN`）或 POSIX（`zh_CN.UTF-8`），名字、通用名、说明取那种语言的（`Name[zh_CN]`），没有就取原样的；不给 `lang` 就是原样的。没 `enable()` 是 `ENODEV`，`lang` 不是字符串 `EINVAL` |
+| `apps({ lang? }): Promise<AppInfo[]>` | 程序：applications 目录里的条目（按 desktop file ID，先后见下）与 `~/Desktop` 里的启动器（`desktop: true`，`id` 是它在盒里的路径），还有应用包（`~/.local/share/h5box/apps`、`/usr/share/h5box/apps` 里每个目录一个 `manifest.json`，`type: 'Package'`，见 [app-packages.md](app-packages.md)）。`lang` 是 BCP 47（`zh-CN`）或 POSIX（`zh_CN.UTF-8`），名字、通用名、说明取那种语言的（`Name[zh_CN]`），没有就取原样的；不给 `lang` 就是原样的。没 `enable()` 是 `ENODEV`，`lang` 不是字符串 `EINVAL` |
 | `icon(名字或 id, { size? }): Promise<AppIcon \| null>` | 图标的图：主题里的名字、绝对路径、或程序的 id（取它的 `Icon`）。`size` 是要的像素（CSS 像素乘 `devicePixelRatio`，默认 48，1–1024 的整数，别的 `EINVAL`）。回 `{ type: 'image/png' \| 'image/svg+xml', data, width }`（SVG 的 `width` 是 null）；找不到、不是 PNG 或 SVG、过上限是 null |
 | `launch(id, { files?, uris?, env?, source? }): Promise<number>` | 照 `Exec` 起程序，**不经 shell**；`Terminal=true` 的在 foot 里起；起来了回进程号（窗口什么时候出来看 `windows()`/`onWindows()`）。没有这个程序、程序文件或 `Path` 的目录 `ENOENT`；`Terminal=true` 而盒里没有 foot 也是 `ENOENT`（消息说明）；`files`、`uris` 与字段码对不上、参数不对 `EINVAL`。`Type=Link` 指向盒自己的服务的页面时在网页窗口里开，回**窗口的 id**；指向别处是 `EOPNOTSUPP`（见“网页窗口”）。`source: 'agent'`：agent 起的，用户正在操作时它的新窗口不拿键盘（见“agent 怎样用桌面”），别的值 `EINVAL` |
 | `onApps(listener, { lang? }): () => void` | 程序有变化（条目或启动器增、删、改，挂载变了）时，以 `apps({ lang })` 的样子调 `listener`；一阵变化静下来 100 ms 后合成一次说（一直不停时，从第一个变化起至多等 1 秒），订阅时不先调。返回的函数停止 |
@@ -43,11 +43,12 @@ await box.display.attach(el, { desktop: { lang: 'zh-CN' } });          // 桌面
 ```ts
 interface AppInfo {
   id: string;                    // desktop file ID（'foot.desktop'），或 ~/Desktop 里启动器的路径
-  type: 'Application' | 'Link';  // 应用包来了会多一种值：用到它的代码按 type 分开
+  type: 'Application' | 'Link' | 'Package';  // 应用包见 app-packages.md；用到它的代码按 type 分开
   name: string; genericName?: string; comment?: string;   // 按 lang
   icon?: string;                 // Icon 的值
   exec?: string; path?: string; terminal?: true;          // Application
   url?: string;                                           // Link
+  entry?: string;                                         // Package：入口页，包里的路径
   categories: string[]; mimeTypes: string[]; startupWMClass?: string;
   noDisplay?: true;              // 不进菜单（NoDisplay，或 OnlyShowIn/NotShowIn 不含 h5box）；launch() 照样起
   desktop?: true;                // ~/Desktop 里的启动器
@@ -118,6 +119,8 @@ interface LaunchOptions { files?: string[]; uris?: string[]; env?: Record<string
 （`mkdir -p` 建出来也知道），另看挂载表（家目录挂上卷、tmpfs）；变了等它静下来 100 ms（一直不停时至多等 1 秒）重读一遍，内容真变了才说（`onApps()` 一次、页面一条消息）。
 没人听时不看，`apps()` 每次重读。没看见的：符号链接指向的文件改了（它所在的 applications 目录本来就在看的除外）、目录挂载（本地目录、OPFS）在盒外的
 改动（下一次重读时才有）。
+开始看时登记读两遍（第二遍在 100 ms 后：看的目录多了就再读一次，免得新目录在读到与开始看之间写进的没人看见）；看的目录多了两个 apps 目录与每个包目录；
+有应用包的网页窗口开着时也一直在看（`Link` 的窗口不算）。图标与条目大小为 0 的不读。
 
 ## 默认的桌面图标：`/etc/skel/Desktop`
 
@@ -157,7 +160,7 @@ interface LaunchOptions { files?: string[]; uris?: string[]; env?: Record<string
   Enter 启动，方向键在网格里移（上下是一列里的前后，左右跳一列），Home、End 到头尾；整个网格只有选中的那个在 Tab 次序里（roving tabindex）。按在
   桌面空处取消选中。不能拖动排列（以后）。
 - **任务栏**（默认外壳的面板，高度 `--h5box-taskbar-height`，默认 40）：左边启动器按钮（`aria-haspopup="menu"`、`aria-expanded`），点开是全部
-  不是 `noDisplay` 的程序与 `Link`（`~/Desktop` 里的启动器除外；带图标，按名字的语言次序排，不分组：现在程序少，分组要等有了分类的界面再说），上下键、
+  不是 `noDisplay` 的程序、`Link` 与应用包（`~/Desktop` 里的启动器除外；带图标，按名字的语言次序排，不分组：现在程序少，分组要等有了分类的界面再说），上下键、
   Home/End 移，Enter 启动，Esc 关上并回到按钮，Tab 或按在外面也关上；按钮上按上、下键直接打开到末项、首项。中间是现有的窗口按钮，带程序的图标与
   本地化的名字（窗口属于哪个程序见上；不属于的用窗口标题和一个通用图标），`title` 是“名字 — 窗口标题”。右边时钟，按语言的时、分，`title` 是完整的
   日期；只在页面可见时有一个对准下一分钟的定时器。
@@ -208,7 +211,7 @@ interface DesktopOptions {          // 经 postMessage 进 frame：只能是数�
 
 - **agent 看到的是窗口，不是桌面**：它的截图是合成器画的输出（`capture()`：窗口叠在底色上）。桌面图标、任务栏、启动器菜单是页面的 DOM，不在
   图里；agent 的点击进合成器，落在那个位置的窗口或空处，到不了它们。所以 agent 不靠点图标、点任务栏起程序或切窗口。
-- **起程序**：`desktop_look` 的 `apps` 列出盒里条目中能起的程序（`type` 是 `Application`、不是 `noDisplay`、不是 `~/Desktop` 的启动器；
+- **起程序**：`desktop_look` 的 `apps` 列出盒里条目中能起的程序（`type` 是 `Application` 或 `Package`、不是 `noDisplay`、不是 `~/Desktop` 的启动器；包那一行写明它是网页、开在网页窗口里；
   id、名字、通用名、说明，盒里来的字加引号）；`desktop_manage` 的 `launch` 按 id 经 `launch()` 起，等新窗口出来，回答新窗口（不报 `launch()` 回的数）。与用户双击图标走同一个
   调用：环境一样，任务栏同样有“正在启动”，窗口按钮带程序的图标，用户看得见 agent 起了什么。只给 id：`files`、`uris`、`env` 不给模型。没有登记的
   程序用 `run`（一条命令，经后台任务起）。起程序不是键鼠，不被用户的输入拒绝。
@@ -235,7 +238,7 @@ interface DesktopOptions {          // 经 postMessage 进 frame：只能是数�
 await box.writeFile('/usr/share/applications/notes.desktop', '[Desktop Entry]\nType=Link\nName=笔记\nURL=http://localhost:8123/\n');
 await box.enablePortals({ serviceWorkerUrl: '/portal.sw.js' });   // 页面经 Portal 打开（frame 模式不用给 serviceWorkerUrl）
 // 不用 frame 时嵌入方明说才开（盒里的页面那时与嵌入页同源）；frame 模式不给 web.links 也开
-await box.display.attach(el, { desktop: true, web: { links: ({ app, url, port }) => app === 'notes.desktop' } });
+await box.display.attach(el, { desktop: true, web: { links: ({ type, app }) => type === 'Package' || app === 'notes.desktop' } });
 const id = await box.display.launch('notes.desktop');              // 网页窗口的 id，不是进程号
 (await box.display.windows()).find((w) => w.kind === 'web' && w.id === id);   // url 是盒里的地址
 ```
@@ -243,11 +246,11 @@ const id = await box.display.launch('notes.desktop');              // 网页窗�
 | 项 | 怎样 |
 | --- | --- |
 | 开得了的 | `Type=Link`，`URL` 是盒自己的主机上的 `http:`（`localhost`、`*.localhost`、`127.0.0.0/8`、`0.0.0.0`、`10.0.2.15`、`[::1]`、`[::]`，同盒的网络），经 Portal 打开（`/__portal__/<盒>/<端口>/路径`）。别的主机、`https:`（Portal 对盒的服务只说 HTTP）、别的协议是 `EOPNOTSUPP`（嵌入方给网址当程序暂不做，见“用户定了的”）；带用户名密码、过 2048 个字符 `EINVAL`；`files`、`uris` `EINVAL`。启动器照样列出全部 `Link`，开不了的点了说原因 |
-| 谁让它开 | 给了 `attach()` 的 `web.links`（函数，收到 `{ url, app, port }`，回 `true` 才开）就由它定，两种模式都是；没给时屏幕在 frame 里就开（用户、agent 放进盒里的 `Link` 都认），在嵌入页里不开（`EACCES`）。理由见“安全”。`links` 留在嵌入方的页面里（函数进不了 frame），不是函数 `EINVAL`。`attach()`、`detach()` 还没做完时来的询问等它做完再答，按做完之后那块屏幕的 `web.links`（屏幕不在页面上了 `EOPNOTSUPP`；问 `web.links` 的工夫屏幕被拿下又接上，`EACCES`）：合成器一有屏幕就可能来问，而 frame 模式不给 `web.links` 是开，不等的话嵌入方说了不也挡不住这一段 |
+| 谁让它开 | 给了 `attach()` 的 `web.links`（函数，收到 `WebLink`：`{ type: 'Link', url, app, port }`，或应用包的 `{ type: 'Package', url, app }`（`url` 是入口页的 `file:` 地址，没有 `port`）；回 `true` 才开）就由它定，两种模式都是；没给时屏幕在 frame 里就开（用户、agent 放进盒里的 `Link` 与应用包都认），在嵌入页里不开（`EACCES`）。理由见“安全”。`links` 留在嵌入方的页面里（函数进不了 frame），不是函数 `EINVAL`。`attach()`、`detach()` 还没做完时来的询问等它做完再答，按做完之后那块屏幕的 `web.links`（屏幕不在页面上了 `EOPNOTSUPP`；问 `web.links` 的工夫屏幕被拿下又接上，`EACCES`）：合成器一有屏幕就可能来问，而 frame 模式不给 `web.links` 是开，不等的话嵌入方说了不也挡不住这一段 |
 | 别的失败 | 没接上页面（无头、Node）`EOPNOTSUPP`；没 `enablePortals()` `EOPNOTSUPP`；嵌入方 30 秒不答 `EACCES`；网页窗口过 16 个 `EAGAIN` |
 | 问答 | 内核问嵌入方（`ServiceEvent` 的 `webAsk`：`{ ask, app, url, port, path }`），嵌入方回 Portal 的地址（显示的调用 `webAnswer`）；判断在 `box.display` 里，十来行，不另载脚本 |
 | `WindowInfo` | `kind: 'web'`（Wayland 的窗口不带这个字段，`windows()` 对它们与以前逐字段相同）；`pid` 0（没有进程）；`appId` ''；`app` 是它的条目（`~/Desktop` 的启动器是它的路径）；`url` 是盒里的地址（条目的 `URL`）；`title` 是条目的名字（只当文本）；`decorated`、`resizable` 是 true |
-| `launch()` 的返回 | 窗口的 id。窗口的 id 与进程号都是从 1 起的小整数：按 `AppInfo.type` 分开（`Application` 用 `pid`，`Link` 用 `kind === 'web' && id`） |
+| `launch()` 的返回 | 窗口的 id。窗口的 id 与进程号都是从 1 起的小整数：按 `AppInfo.type` 分开（`Application` 用 `pid`，`Link` 与 `Package` 用 `kind === 'web' && id`） |
 | 大小与摆放 | 起始 800 × 600 单位（限在输出的工作区里），摆放同新窗口（桌面模式下从图标列右边起） |
 | 叠放与焦点 | 同一个栈：按下、`update({ focused })`、任务栏都抬到最上；**抬起只改 `z-index`**，iframe 不重新挂（重新挂会重新载入；浏览器步骤核对抬起、最小化再还原五次页面只载入一次）。网页窗口有键盘时没有 Wayland 的客户有（原来那个收到 `wl_keyboard.leave`）；有键盘的窗口没了或最小化，键盘给栈里最上面显示着的那个，不论种类 |
 | `update()`、`close()` | 当即生效（没有客户要问）：位置、大小（1 到最大边长）、`normal`、`maximized`（输出减面板减标题栏）、`fullscreen`（整个输出，没有框）、`minimized`；`close(id)` 与框上的关闭按钮当即关上。agent 的调用（`source: 'agent'`）照仲裁的规则 |
