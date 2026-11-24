@@ -9,7 +9,7 @@ rows() {
 
 # commits: the h5box commits whose tools/toolchain/ components.tsv reads.
 commits() {
-  { rows wheel | cut -f2; rows pin | cut -f1; } | LC_ALL=C sort -u
+  { rows wheel | cut -f2; rows pin | cut -f1; rows cargo | cut -f2; } | LC_ALL=C sort -u
 }
 
 # tc <dir> <commit>: that commit's tools/toolchain, from <dir>/toolchain-<commit>.tar.gz, unpacked once into $TMPD.
@@ -18,9 +18,12 @@ tc() {
   echo "$TMPD/toolchain-$2/tools/toolchain"
 }
 
-# pin <file> <variable>: the sha256 that the script sets the variable to.
+# pin <file> <variable>: the sha256 that the script sets the variable to (x=<sha256>, x=${X:-<sha256>},
+# ARG x=<sha256>, a .mjs's x: '<sha256>'), or that its line "<variable> <sha256>" gives (a path of a list of files).
 pin() {
-  sed -n "s/^\(ARG \)\{0,1\}$2=\(\${[A-Z0-9_]*:-\)\{0,1\}\([0-9a-f]\{64\}\)}\{0,1\}\$/\3/p" "$1"
+  v=$(printf '%s' "$2" | sed 's/[.]/\\./g')
+  sed -n -e "s|^\(ARG \)\{0,1\}$v=\(\${[A-Z0-9_]*:-\)\{0,1\}\([0-9a-f]\{64\}\)}\{0,1\}\$|\3|p" \
+    -e "s|^ *$v: '\([0-9a-f]\{64\}\)',\{0,1\}\$|\1|p" -e "s|^$v \([0-9a-f]\{64\}\)\$|\1|p" "$1"
 }
 
 # recipe <tools/toolchain> <recipe>: "<version> <c|rust|pure>", then "<url> <sha256>" of each source it pins
@@ -67,11 +70,21 @@ top() {
   tar -tf "$1" | head -n 1 | cut -d/ -f1
 }
 
+# archive <file>: tar (a tarball, a crate), zip (a wheel too) or file (no archive: its own only member).
+archive() {
+  case $1 in
+  *.tar.gz | *.tgz | *.tar.xz | *.tar.bz2 | *.crate) echo tar ;;
+  *.whl | *.zip) echo zip ;;
+  *) echo file ;;
+  esac
+}
+
 # members <archive>: its members, a tarball's under its top directory.
 members() {
-  case $1 in
-  *.whl) unzip -Z1 "$1" ;;
-  *) tar -tf "$1" | sed -n "s|^$(top "$1")/||p" ;;
+  case $(archive "$1") in
+  zip) unzip -Z1 "$1" ;;
+  tar) tar -tf "$1" | sed -n "s|^$(top "$1")/||p" ;;
+  file) basename "$1" ;;
   esac
 }
 
@@ -91,15 +104,16 @@ licfiles() {
   set +f
 }
 
-# licence <archive> <member>: one licence file's bytes.
+# licence <archive> <member>: one licence file's bytes (a file that is no archive: the file).
 licence() {
-  case $1 in
-  *.whl) unzip -p "$1" "$2" ;;
-  *) tar -xOf "$1" "$(top "$1")/$2" ;;
+  case $(archive "$1") in
+  zip) unzip -p "$1" "$2" ;;
+  tar) tar -xOf "$1" "$(top "$1")/$2" ;;
+  file) [ "$2" = "$(basename "$1")" ] && cat "$1" ;;
   esac
 }
 
-# licpath <member> <archive>: where it goes under LICENSES/<component>/ (a wheel's by its name, a tarball's by
+# licpath <member> <archive>: where it goes under LICENSES/<component>/ (a wheel's by its name, the others' by
 # its path).
 licpath() {
   case $2 in *.whl) echo "${1##*/}" ;; *) echo "$1" ;; esac
@@ -110,10 +124,10 @@ verof() {
   echo "$1" | sed -E 's/(-py[23][^-]*-none-any)?\.(whl|tar\.gz|tar\.xz|tgz|crate)$//; s/^.*[-_]v?([0-9])/\1/; s/^v//'
 }
 
-# lock <sdist>: "<name> <version> <checksum>" of each package of the sdist's Cargo.lock; the checksum is - for
-# one that is not taken from a registry (the sdist's own).
+# lock <sdist or Cargo.lock>: "<name> <version> <checksum>" of each package of the Cargo.lock (an sdist's); the
+# checksum is - for one that is not taken from a registry (the project's own).
 lock() {
-  tar -xzOf "$1" "$(top "$1")/Cargo.lock" | awk '
+  case $1 in */Cargo.lock) cat "$1" ;; *) tar -xzOf "$1" "$(top "$1")/Cargo.lock" ;; esac | awk '
     function out() { if (n != "") print n, v, (s ~ /^registry/ ? c : "-"); n = v = s = c = "" }
     /^\[\[package\]\]/ { out() }
     /^(name|version|source|checksum) = / { x = $3; gsub(/"/, "", x)
@@ -121,13 +135,29 @@ lock() {
     END { out() }'
 }
 
+# rustlocks <dir of toolchain tarballs> <sources.tsv> <upstream/>: "<name>\t<Cargo.lock or the sdist that has it>"
+# of the Rust code whose crates the attachments carry: each Rust wheel (its sdist's) and each cargo line of
+# components.tsv (that commit's tools/toolchain/<path>).
+rustlocks() {
+  awk -F '\t' '$4 == "rust" && $7 != "-" && !seen[$1]++ { print $1 "\t" $7 "\t" $5 }' "$2" | while IFS='	' read -r r comp u; do
+    printf '%s\t%s\n' "$r" "$3/$comp/${u##*/}"
+  done
+  rows cargo | while IFS='	' read -r n c p; do printf '%s\t%s\n' "$n" "$(tc "$1" "$c")/$p"; done
+}
+
 # crates <crates.txt>: "<name> <version>" of each crate in a build's list (cargo tree: "<name> v<version>  <licence>").
 crates() {
   awk '{ print $1, substr($2, 2) }' "$1"
 }
 
-# cratelic <.crate>: the licence files at the top of a crate, by name (as 0.1.0 chose them).
+# cratelic <.crate>: the licence files at the top of a crate, by name (as 0.1.0 chose them); a crate that has none
+# (profiling 1.0.18) gives its Cargo.toml, where its licence and authors are written.
 cratelic() {
   b=$(basename "$1" .crate)
-  tar -tzf "$1" | sed -n "s|^$b/\([^/]*\)\$|\1|p" | grep -i -E '^(licen[cs]e|copying|copyright|unlicense|notice)' | LC_ALL=C sort
+  tar -tzf "$1" | sed -n "s|^$b/\([^/]*\)\$|\1|p" > "$TMPD/crate-top"
+  if grep -q -i -E '^(licen[cs]e|copying|copyright|unlicense|notice)' "$TMPD/crate-top"; then
+    grep -i -E '^(licen[cs]e|copying|copyright|unlicense|notice)' "$TMPD/crate-top" | LC_ALL=C sort
+  else
+    grep -x Cargo.toml "$TMPD/crate-top"
+  fi
 }

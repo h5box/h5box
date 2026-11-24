@@ -1,6 +1,6 @@
 # h5box @VERSION@ 程序包
 
-h5box 演示页与测试用的预编译程序：BusyBox、bash、GNU 用户态（coreutils、grep、sed、find、awk、tar、make……）、git、curl、Python 3.14（与预编的 Python 包：numpy、pandas、matplotlib、Pillow、lxml、pydantic 等）、sqlite3、FFmpeg、ripgrep、fd、jq、vim、lua、OpenSSH 客户端，以及实验性的 Node.js 运行时。它们是编译成 WebAssembly（WALI）的 Linux 程序，只能在 h5box 里运行。
+h5box 演示页与测试用的预编译程序：BusyBox、bash、GNU 用户态（coreutils、grep、sed、find、awk、tar、make……）、git、curl、Python 3.14（与预编的 Python 包：numpy、pandas、matplotlib、Pillow、lxml、pydantic 等）、sqlite3、FFmpeg、ripgrep、fd、jq、vim、lua、OpenSSH 客户端，实验性的 Node.js 运行时，以及在 h5box 的显示里开窗口的图形界面程序（终端 foot、SDL3、LVGL、OpenGL ES、raylib、Dear ImGui 与 WebGPU 的示例）和它们的字体、桌面条目与图标。它们是编译成 WebAssembly（WALI）的 Linux 程序，只能在 h5box 里运行。
 
 ## 安装
 
@@ -18,7 +18,7 @@ npm run build
 
 ## 内容
 
-- `apps/`：@NFILES@ 个文件。相对 0.3.0 的附件换了 `python3.wasm`、`python3-lib.tar.gz`、`tzdata.tar.gz`、`zip.wasm`、`unzip.wasm` 与 `node.jsexe`（按这一版的源码重新生成），加了 `wheels/`（@NWHEELS@ 个 Python 包的 wheel 与它们的 `SHA256SUMS`；`tools/mkrootfs.mjs --wheels` 按清单装进镜像），别的逐字节相同；这个 `python3.wasm` 要配同一版起的 h5box；全部与 h5box @VERSION@ 回归测试所用的逐字节相同（`node.jsexe`、`npm.tar.gz` 是回归测试时由被测的源码树生成的那两份）。
+- `apps/`：@NFILES@ 个文件（`wheels/` 是 @NWHEELS@ 个 Python 包的 wheel 与它们的 `SHA256SUMS`；`tools/mkrootfs.mjs --wheels` 按清单装进镜像）。相对 0.4.0 的附件换了 `ffmpeg.wasm`（加了 `/dev/dsp` 的 oss 输出）与 `node.jsexe`（按这一版的源码重新生成），加了图形界面的 17 个程序与数据包和 21 个桌面条目与图标（`tools/mkrootfs.mjs` 只在点名时装 foot 与各个 OpenGL ES、WebGPU 示例，见 `THIRD-PARTY.md`），别的逐字节相同；图形界面的程序要配同一版起的 h5box（`box.display`）；全部与 h5box @VERSION@ 回归测试所用的逐字节相同（`node.jsexe`、`npm.tar.gz` 是回归测试时由被测的源码树生成的那两份）。
 - `THIRD-PARTY.md`：每个文件由哪些组件构成、许可、对应源码、构建时的仓库提交。
 - `LICENSES/<组件>/`：各组件源码树里的许可文件原样。
 - `SHA256SUMS`：本附件里每个文件的 sha256。

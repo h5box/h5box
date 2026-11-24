@@ -5,16 +5,16 @@
 #   h5box-apps-<v>/         apps/ (the package's, node.jsexe the regression's), LICENSES/, THIRD-PARTY.md, README.md
 #   h5box-apps-<v>-source/  upstream/<component>/, h5box/, patches/, rust/, README.md
 # What the previous release has unchanged is a hard link (to the file its stage/ links to), never a copy, and
-# nothing here writes to it: permissions are left to tar (finalize.sh). Added: the package's files that differ
-# from the previous one's; what components.tsv names (the wheels' sources from their recipes, and the
-# toolchains of the commits it names) with the licence files it lists; the crates that the Rust extensions
-# link, with theirs; what this script names. The documents are THIRD-PARTY.md.in, README-bin.md.in and
-# README-src.md.in next to this script, with the version, the numbers of files and the wheels' rows filled in.
-# It writes work/apps.sha256 and work/source.sha256; check.sh checks the attachments. Light: links, small
-# copies, sha256sum.
+# nothing here writes to it, nor to a path that is such a link: permissions are left to tar (finalize.sh). Added:
+# the package's files that differ from the previous one's; what components.tsv names (the wheels' sources from
+# their recipes, the programs' new sources, the toolchains of the commits it names) with the licence files it
+# lists; the crates that the Rust code links, with theirs; what this script names. The documents are
+# THIRD-PARTY.md.in, README-bin.md.in and README-src.md.in next to this script, with the version, the numbers of
+# files and the wheels' rows filled in. It writes work/apps.sha256 and work/source.sha256; check.sh checks the
+# attachments. Light: links, small copies, sha256sum.
 #
-# As it is, it stages 0.4.0 on 0.3.0: python3.wasm and python3-lib.tar.gz, tzdata.tar.gz, zip.wasm and
-# unzip.wasm rebuilt, node.jsexe the regression's, and wheels/.
+# As it is, it stages the release after 0.4.0 on 0.4.0: ffmpeg.wasm rebuilt, the programs of the graphical
+# interface with their data, the desktop entries and icons, node.jsexe the regression's.
 set -eu
 [ $# -eq 1 ] || { echo "usage: stage.sh <version>" >&2; exit 2; }
 V=$1
@@ -27,21 +27,22 @@ R=$(cd "$RELEASE_OUT" && pwd)
 PREV=$(cd "$RELEASE_PREV" && pwd)
 IN=$(cd "$RELEASE_INPUTS" && pwd)
 APPS=$(cd "$(dirname "$RELEASE_APPS")" && pwd)/$(basename "$RELEASE_APPS")
-P=${RELEASE_PREV_VERSION:-0.3.0}
+P=${RELEASE_PREV_VERSION:-0.4.0}
 OLD_BIN=$PREV/h5box-apps-$P
 OLD_SRC=$PREV/h5box-apps-$P-source
 W=$R/work
 BIN=$R/stage/h5box-apps-$V
 SRC=$R/stage/h5box-apps-$V-source
 H=$IN/h5box-src
-# The tree node.jsexe was built from (the whole repository, h5box-src/h5box-<commit>.tar.gz), and its sha256.
+# The tree node.jsexe was built from (the whole repository, h5box-src/h5box-<commit>.tar.gz), and its sha256: 0.4.0's
+# until the release's regression gives the next.
 NODE_COMMIT=6aa95a0
 NODE_SHA256=e1302edc8ee5c73cc7442b61e213821df858ef2b5b264629193727c446af7c76
 # patches/ of the source attachment: this commit's tools/toolchain/patches, rust/patches and wheels/*.patch.
-PATCHES_COMMIT=ce20cc4
+PATCHES_COMMIT=8f3a273
 # What the previous release's source attachment has that nothing in this package was built from any more: the
-# toolchain of its unzip.wasm and the tree of its node.jsexe.
-DROPPED='./h5box/toolchain-3532848.tar.gz ./h5box/h5box-1eb313c.tar.gz'
+# toolchain of its ffmpeg.wasm. (Its h5box-6aa95a0.tar.gz stays when NODE_COMMIT moves on: python3.wasm's prepare-wasm.)
+DROPPED='./h5box/toolchain-3582087.tar.gz'
 tab=$(printf '\t')
 mkdir -p "$W"
 cd "$W"
@@ -89,53 +90,73 @@ printf '%s\n' ./README.md ./SHA256SUMS ./rust/crates/crates.tsv $DROPPED > skip.
 cp -al "$OLD_BIN/LICENSES" "$BIN/LICENSES"
 rm "$BIN/LICENSES/rust-crates/crates.tsv"
 
-# The wheels' sources but the build tools, each with its licence files (zlib and libwebp are the previous
-# release's). A component's licence files are its first source's; check.sh fails when another version's
-# differ. new.tsv: component, file, sha256, url, name, licence, recipe; for the documents.
-awk -F '\t' '$7 != "-"' sources.tsv | while IFS="$tab" read -r r c v k u h comp n l f; do
+# The wheels' sources but the build tools, each with its licence files; what the previous release has is its own.
+# A component's licence files are its first source's; check.sh fails when another version's differ. new.tsv:
+# component, file, sha256, url, name, licence, recipe of each that THIRD-PARTY.md.in has no row of (zlib and
+# libwebp have one); for the documents.
+awk -F '\t' '$7 != "-" && !seen[$5]++' sources.tsv | while IFS="$tab" read -r r c v k u h comp n l f; do
   file=${u##*/}
-  [ ! -e "$SRC/upstream/$comp/$file" ] || continue
-  mkdir -p "$SRC/upstream/$comp"
-  ln "$IN/dl/$file" "$SRC/upstream/$comp/$file"
+  if [ ! -e "$SRC/upstream/$comp/$file" ]; then
+    mkdir -p "$SRC/upstream/$comp"
+    ln "$IN/dl/$file" "$SRC/upstream/$comp/$file"
+    echo "upstream/$comp/$file: new" >&2
+  fi
   if [ ! -e "$BIN/LICENSES/$comp" ]; then
-    licfiles "$IN/dl/$file" "$f" | while read -r m; do
+    licfiles "$SRC/upstream/$comp/$file" "$f" | while read -r m; do
       to=$BIN/LICENSES/$comp/$(licpath "$m" "$file")
       mkdir -p "$(dirname "$to")"
-      licence "$IN/dl/$file" "$m" > "$to"
+      licence "$SRC/upstream/$comp/$file" "$m" > "$to"
     done
+    echo "LICENSES/$comp/: new" >&2
   fi
-  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$comp" "$file" "$h" "$u" "$n" "$l" "$r"
-  echo "upstream/$comp/$file, LICENSES/$comp/: new" >&2
+  grep -qF "\`upstream/$comp/$file\`" "$here/THIRD-PARTY.md.in" ||
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$comp" "$file" "$h" "$u" "$n" "$l" "$r"
 done > new.tsv
-# python3.wasm links bzip2's libbz2 now (liblzma and libzstd are the previous release's, for xz.wasm and zstd.wasm).
-mkdir "$SRC/upstream/bzip2" "$BIN/LICENSES/bzip2"
-ln "$IN/dl/bzip2-1.0.8.tar.gz" "$SRC/upstream/bzip2/"
-licence "$IN/dl/bzip2-1.0.8.tar.gz" LICENSE > "$BIN/LICENSES/bzip2/LICENSE"
+# The programs' sources that the previous release lacks (components.tsv's up lines; the pin lines check them),
+# with their licence files. A licence file already there is a link to the previous release's: left as it is.
+rows up | while IFS="$tab" read -r comp file f; do
+  if [ ! -e "$SRC/upstream/$comp/$file" ]; then
+    mkdir -p "$SRC/upstream/$comp"
+    ln "$IN/dl/$file" "$SRC/upstream/$comp/$file"
+    echo "upstream/$comp/$file: new" >&2
+  fi
+  [ "$f" = - ] && continue
+  licfiles "$SRC/upstream/$comp/$file" "$f" | while read -r m; do
+    to=$BIN/LICENSES/$comp/$(licpath "$m" "$file")
+    [ ! -e "$to" ] || continue
+    mkdir -p "$(dirname "$to")"
+    licence "$SRC/upstream/$comp/$file" "$m" > "$to"
+  done
+done
 # The toolchains of the commits that built what is new, and the tree of node.jsexe.
 for c in $(commits) "$PATCHES_COMMIT"; do
   [ -e "$SRC/h5box/toolchain-$c.tar.gz" ] || ln "$H/toolchain-$c.tar.gz" "$SRC/h5box/"
 done
-ln "$H/h5box-$NODE_COMMIT.tar.gz" "$SRC/h5box/"
+[ -e "$SRC/h5box/h5box-$NODE_COMMIT.tar.gz" ] || ln "$H/h5box-$NODE_COMMIT.tar.gz" "$SRC/h5box/"
 mkdir "$SRC/patches"
 t=$(tc "$H" "$PATCHES_COMMIT")
 for p in "$t"/patches/*.patch "$t"/rust/patches/*.patch "$t"/wheels/*.patch; do
   if cmp -s "$p" "$OLD_SRC/patches/${p##*/}"; then ln "$(readlink -f "$OLD_SRC/patches/${p##*/}")" "$SRC/patches/"; else cp "$p" "$SRC/patches/"; fi
 done
 
-# --- the crates of the Rust extensions (as rg's and fd's: rust/crates/, crates.tsv twice) -------------
-# A crate that the sdist's Cargo.lock takes from crates.io, of the extension's list (build.sh's
-# <package>.crates.txt in wheels/ of the inputs): its .crate (from dl/) and its licence files. Path crates are
-# the sdist's own.
+# --- the crates of the Rust code (as rg's and fd's: rust/crates/, crates.tsv twice) -------------------
+# A crate that the Cargo.lock (a Rust extension's sdist's, or a cargo line's) takes from crates.io, of the build's
+# list (<name>.crates.txt in wheels/ of the inputs: build.sh's, build-wgpu-rs.sh's crates.txt): its .crate (from
+# dl/) and its licence files. Path crates are the project's own. A list the previous release has stays its link.
 : > crates-new.tsv
-awk -F '\t' '$4 == "rust" && $7 != "-" && !seen[$1]++ { print $1 "\t" $7 "\t" $5 }' sources.tsv | while IFS="$tab" read -r r comp u; do
-  cp "$IN/wheels/$r.crates.txt" "$SRC/rust/$r.crates.txt"
-  lock "$SRC/upstream/$comp/${u##*/}" > "lock-$r"
+rustlocks "$H" sources.tsv "$SRC/upstream" | while IFS="$tab" read -r r lockfile; do
+  if [ -e "$SRC/rust/$r.crates.txt" ]; then
+    cmp -s "$IN/wheels/$r.crates.txt" "$SRC/rust/$r.crates.txt" || { echo "wheels/$r.crates.txt differs from $P's" >&2; exit 1; }
+  else
+    cp "$IN/wheels/$r.crates.txt" "$SRC/rust/$r.crates.txt"
+  fi
+  lock "$lockfile" > "lock-$r"
   crates "$SRC/rust/$r.crates.txt" | while read -r n v; do
     sum=$(awk -v n="$n" -v v="$v" '$1 == n && $2 == v { print $3 }' "lock-$r")
     [ -n "$sum" ] || { echo "rust/$r.crates.txt: $n $v is not in the sdist's Cargo.lock" >&2; exit 1; }
     [ "$sum" != - ] || continue
     [ -e "$SRC/rust/crates/$n-$v.crate" ] || ln "$IN/dl/$n-$v.crate" "$SRC/rust/crates/"
-    lic=$(sed -n "s/^$n v$v  //p" "$SRC/rust/$r.crates.txt")
+    lic=$(sed -n "s/^$n v$v\( (proc-macro)\)\{0,1\}  //p" "$SRC/rust/$r.crates.txt")
     files=$(cratelic "$SRC/rust/crates/$n-$v.crate" | tr '\n' ' ' | sed 's/ $//')
     [ -n "$files" ] || { echo "$n-$v.crate has no licence file" >&2; exit 1; }
     if [ ! -e "$BIN/LICENSES/rust-crates/$n-$v" ]; then
@@ -193,8 +214,8 @@ while IFS="$tab" read -r comp file h u n l r; do
   done | awk '!seen[$0]++ { printf "%s%s", sep, $0; sep = "<br>" }')
   printf '| %s | %s | %s | <%s> | `upstream/%s/%s`<br>`%s` | %s | `LICENSES/%s/` |\n' "$n" "$(verof "$file")" "$l" "$u" "$comp" "$file" "$h" "${p:-—}" "$comp"
 done < new.tsv > WHEEL_COMPONENTS.md
-rust=$(awk -F '\t' '$4 == "rust" { printf "%s%s", sep, $1; sep = "、" }' wheels.tsv)
-[ -z "$rust" ] || printf '| %s 链接的 crate | 见 rust/crates/crates.tsv | 宽松许可（各 crate 一行，见 LICENSES/rust-crates/crates.tsv） | <https://crates.io/> | rust/crates/*.crate（各扩展链接的见 `rust/<包>.crates.txt`） | — | `LICENSES/rust-crates/` |\n' "$rust" >> WHEEL_COMPONENTS.md
+rust=$({ awk -F '\t' '$4 == "rust" { print $1 }' wheels.tsv; rows cargo | cut -f1; } | awk '{ printf "%s%s", sep, $1; sep = "、" }')
+[ -z "$rust" ] || printf '| %s 链接的 crate | 见 rust/crates/crates.tsv | 宽松许可（各 crate 一行，见 LICENSES/rust-crates/crates.tsv） | <https://crates.io/> | rust/crates/*.crate（各自链接的见 `rust/<名字>.crates.txt`） | — | `LICENSES/rust-crates/` |\n' "$rust" >> WHEEL_COMPONENTS.md
 for d in THIRD-PARTY README-bin README-src; do
   sed -e "s/@VERSION@/$V/g" -e "s/@NFILES@/$nfiles/g" -e "s/@NWHEELS@/$nwheels/g" -e "s/@NODE_COMMIT@/$NODE_COMMIT/g" "$here/$d.md.in" |
     awk '/^@[A-Z_]+@$/ { f = substr($0, 2, length($0) - 2) ".md"; while ((getline l < f) > 0) print l; close(f); next } { print }' > "$d.md"

@@ -17,7 +17,16 @@
 #   members; they are copied into LICENSES/<component>/ as they are.
 # pin <commit> <script> <variables>
 #   A rebuilt program's sources: each variable that tools/toolchain/<script> of that commit sets to a sha256
-#   (x=<sha256>, x=${X:-<sha256>}, ARG x=<sha256>) must be the sha256 of a file under upstream/.
+#   (x=<sha256>, x=${X:-<sha256>}, ARG x=<sha256>, x: '<sha256>' in a .mjs; or a path whose line in a list of
+#   files is "<path> <sha256>") must be the sha256 of a file under upstream/.
+# up <component> <file> <licence files>
+#   A source of a rebuilt or new program that the previous release's source attachment lacks (the pin lines name
+#   its sha256): dl/<file> of the inputs goes to upstream/<component>/<file>, and its licence files (as a src
+#   line's: paths under a tarball's top directory, a zip's members; a file that is no archive is its own) to
+#   LICENSES/<component>/; - for none besides the other up lines of the component.
+# cargo <name> <commit> <Cargo.lock>
+#   A Rust program's crates, as a Rust extension's: the build's list is wheels/<name>.crates.txt of the inputs
+#   (build-wgpu-rs.sh's crates.txt), their checksums tools/toolchain/<Cargo.lock> of that commit.
 
 wheel	numpy	a8057c3	LLVM 的 libc++、libc++abi, compiler-rt builtins
 wheel	pandas	a8057c3	LLVM 的 libc++、libc++abi, compiler-rt builtins
@@ -100,3 +109,51 @@ pin	a8057c3	build-tzdata.sh	tzdata_sha256 tzcode_sha256
 pin	a8057c3	build-infozip.sh	zip_sha256 zip_debian_sha256 unzip_sha256 unzip_debian_sha256 unzip_ubuntu_sha256
 pin	a8057c3	Dockerfile	LLVM_SRC_SHA256
 pin	66c5b9f	Dockerfile	LLVM_SRC_SHA256
+
+pin	de5af0a	build-ffmpeg.sh	ffmpeg_sha256 openh264_sha256 libvpx_sha256 opus_sha256 ogg_sha256 vorbis_sha256 lame_sha256 webp_sha256 dav1d_sha256 zlib_sha256
+pin	de5af0a	Dockerfile	LLVM_SRC_SHA256
+pin	9abb912	build-wayland.sh	wayland_sha256 protocols_sha256 xkbcommon_sha256 sdl3_sha256
+pin	cf2ee03	build-wayland.sh	wayland_sha256 protocols_sha256 xkbcommon_sha256 sdl3_sha256
+pin	78f42a4	build-lvgl.sh	lvgl_sha256
+pin	b08a31b	build-foot.sh	pixman_sha256 freetype_sha256 expat_sha256 fontconfig_sha256 fcft_sha256 tllist_sha256 foot_sha256 protocols_sha256
+pin	944b7f3	build-foot.sh	pixman_sha256 freetype_sha256 expat_sha256 fontconfig_sha256 fcft_sha256 tllist_sha256 foot_sha256 protocols_sha256
+pin	ca63746	fonts-cjk.mjs	sha256
+pin	68d1d92	build-foot.sh	foot_sha256
+pin	1f2a3dd	build-wayland.sh	wayland_sha256 protocols_sha256 xkbcommon_sha256 sdl3_sha256
+pin	1f2a3dd	build-gles.sh	demos_sha256 EGL/egl.h EGL/eglext.h EGL/eglplatform.h KHR/khrplatform.h GLES2/gl2.h GLES2/gl2ext.h GLES2/gl2platform.h GLES3/gl3.h GLES3/gl3platform.h
+pin	1f2a3dd	build-raylib.sh	raylib_sha256
+pin	1f2a3dd	build-imgui.sh	imgui_sha256
+pin	1f2a3dd	Dockerfile	LLVM_SRC_SHA256 WEBGPU_H_SHA256 WEBGPU_HEADERS_LICENSE_SHA256
+pin	b2ce038	Dockerfile	WEBGPU_H_SHA256 WEBGPU_HEADERS_LICENSE_SHA256
+pin	66c0061	build-gles.sh	demos_sha256 EGL/egl.h EGL/eglext.h EGL/eglplatform.h KHR/khrplatform.h GLES2/gl2.h GLES2/gl2ext.h GLES2/gl2platform.h GLES3/gl3.h GLES3/gl3platform.h
+pin	f28f030	build-wayland.sh	wayland_sha256 protocols_sha256 xkbcommon_sha256 sdl3_sha256
+pin	f28f030	build-gles.sh	demos_sha256 EGL/egl.h EGL/eglext.h EGL/eglplatform.h KHR/khrplatform.h GLES2/gl2.h GLES2/gl2ext.h GLES2/gl2platform.h GLES3/gl3.h GLES3/gl3platform.h
+pin	f28f030	rust/Dockerfile	RUST_SRC_SHA256
+
+up	wayland	wayland-1.24.0.tar.xz	COPYING
+up	wayland-protocols	wayland-protocols-1.45.tar.xz	COPYING
+up	libxkbcommon	libxkbcommon-1.13.2.tar.gz	LICENSE
+up	sdl3	SDL3-3.4.20.tar.gz	LICENSE.txt
+up	pixman	pixman-0.46.4.tar.xz	COPYING
+up	fontconfig	fontconfig-2.18.4.tar.xz	COPYING
+up	fcft	fcft-3.3.3.tar.gz	LICENSE
+up	tllist	tllist-1.1.0.tar.gz	LICENSE
+up	foot	foot-1.28.0.tar.gz	LICENSE
+up	lvgl	lvgl-9.6.0.tar.gz	LICENCE.txt
+up	mesa-demos	mesa-demos-9.0.0.tar.xz	src/egl/opengles2/es2gears.c src/egl/eglut/eglut.c src/util/matrix.c
+up	khronos	egl.h	egl.h
+up	khronos	eglext.h	-
+up	khronos	eglplatform.h	-
+up	khronos	khrplatform.h	khrplatform.h
+up	khronos	gl2.h	gl2.h
+up	khronos	gl2ext.h	-
+up	khronos	gl2platform.h	gl2platform.h
+up	khronos	gl3.h	-
+up	khronos	gl3platform.h	-
+up	webgpu-headers	webgpu.h	-
+up	webgpu-headers	LICENSE	LICENSE
+up	raylib	raylib-6.2.tar.gz	LICENSE src/external/glfw/LICENSE.md src/external/stb_image_resize2.h
+up	imgui	imgui-1.93.0.tar.gz	LICENSE.txt
+up	noto-sans-sc	18_NotoSansSC.zip	LICENSE
+
+cargo	wgpu-rs-triangle	f28f030	rust/wgpu-rs-triangle/Cargo.lock

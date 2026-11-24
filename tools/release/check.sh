@@ -5,12 +5,13 @@
 # what they say against what they hold, by components.tsv and the toolchains in the source attachment:
 #   - apps/wheels/SHA256SUMS lists each wheel there, with its sha256;
 #   - every file of apps/ has a row in THIRD-PARTY.md's 文件, every row of its 组件 names a LICENSES/ directory
-#     that is there and not empty, and the licence files of the wheels' components are their sources' own;
+#     that is there and not empty, a source that a row gives with its sha256 is in upstream/ with it, and the
+#     licence files of the wheels' components and of the programs' new sources (up lines) are their sources' own;
 #   - what the rebuilt programs' scripts and the wheels' recipes pin is in upstream/ with that sha256, the
 #     patches a recipe applies are in patches/ as its commit has them, and a pure-Python wheel is its project's
 #     as published (or that with build.sh's .pyc added);
-#   - every crate that a Rust extension's list names and its sdist's Cargo.lock takes from crates.io is in
-#     rust/crates/ with the checksum the Cargo.lock gives, in both crates.tsv, with its licence files;
+#   - every crate that the list of a Rust extension or of a cargo line names and its Cargo.lock takes from
+#     crates.io is in rust/crates/ with the checksum the Cargo.lock gives, in both crates.tsv, with its licence files;
 #   - every h5box/ archive that the three documents name is in the source attachment, and so is the tree
 #     of each commit that THIRD-PARTY.md's 构建记录 gives.
 # It prints FAIL and what for each problem it finds, and fails when there is one. Needs unzip besides tar.
@@ -108,15 +109,26 @@ rows wheel | while IFS="$tab" read -r r c x; do
   fi
 done
 
-# --- the crates of the Rust extensions -------------------------------------------------------------------
-awk -F '\t' '$4 == "rust" && $7 != "-" && !seen[$1]++ { print $1 "\t" $7 "\t" $5 }' "$TMPD/sources.tsv" | while IFS="$tab" read -r r comp u; do
+# --- the programs' sources that components.tsv's up lines name, and their licence files --------------------
+rows up | while IFS="$tab" read -r comp file f; do
+  a=$S/upstream/$comp/$file
+  grep -q "^[0-9a-f]\{64\}  upstream/$comp/$file\$" "$S/SHA256SUMS" || { fail "upstream/$comp/$file is not there"; continue; }
+  [ "$f" = - ] && continue
+  licfiles "$a" "$f" | while read -r m; do
+    licence "$a" "$m" | cmp -s - "$B/LICENSES/$comp/$(licpath "$m" "$file")" || fail "LICENSES/$comp/$(licpath "$m" "$file") is not $m of $file"
+  done
+done
+echo "programs' sources: $(rows up | wc -l) up lines"
+
+# --- the crates of the Rust code -----------------------------------------------------------------------------
+rustlocks "$S/h5box" "$TMPD/sources.tsv" "$S/upstream" | while IFS="$tab" read -r r lockfile; do
   [ -f "$S/rust/$r.crates.txt" ] || { fail "rust/$r.crates.txt is not there"; continue; }
-  lock "$S/upstream/$comp/${u##*/}" > "$TMPD/lock"
+  lock "$lockfile" > "$TMPD/lock"
   n=0
   crates "$S/rust/$r.crates.txt" > "$TMPD/crates"
   while read -r c v; do
     sum=$(awk -v n="$c" -v v="$v" '$1 == n && $2 == v { print $3 }' "$TMPD/lock")
-    [ -n "$sum" ] || { fail "rust/$r.crates.txt: $c $v is not in ${u##*/}'s Cargo.lock"; continue; }
+    [ -n "$sum" ] || { fail "rust/$r.crates.txt: $c $v is not in ${lockfile##*/}'s Cargo.lock"; continue; }
     [ "$sum" != - ] || continue
     n=$((n + 1))
     [ "$(sha256sum < "$S/rust/crates/$c-$v.crate" 2>/dev/null | cut -c1-64)" = "$sum" ] || fail "rust/crates/$c-$v.crate is not there or not $sum"
@@ -128,6 +140,10 @@ awk -F '\t' '$4 == "rust" && $7 != "-" && !seen[$1]++ { print $1 "\t" $7 "\t" $5
   echo "$r: $n crates from crates.io, of $(wc -l < "$TMPD/crates") in rust/$r.crates.txt"
 done
 
+# Each source that a row of THIRD-PARTY.md's 组件 gives with its sha256 is in the source attachment with it.
+section 组件 | grep -o '`upstream/[^`]*`<br>`[0-9a-f]\{64\}`' | tr -d '`' | sed 's|<br>| |' | while read -r p h; do
+  grep -qxF "$h  $p" "$S/SHA256SUMS" || fail "THIRD-PARTY.md gives $p $h, which the source attachment does not have"
+done
 # The h5box/ archives that the documents name are in the source attachment, and so is the tree of the commit
 # that each row of THIRD-PARTY.md's 构建记录 gives first.
 for d in "$B/THIRD-PARTY.md" "$B/README.md" "$S/README.md"; do
