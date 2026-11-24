@@ -92,7 +92,7 @@ export default async function ({ page, step, assert, has, root, browserName }) {
   const tool = (p, name, args) => p.evaluate(([n, a]) => window.g.tool(n, a), [name, args]);
   const until = async (p, job, pattern, ms = 30000) => {
     let text = '';
-    for (const end = Date.now() + ms; Date.now() < end; await p.waitForTimeout(25)) if (pattern.test((text = await p.evaluate((j) => window.g.printed(j), job)))) return text;
+    for (const end = performance.now() + ms; performance.now() < end; await p.waitForTimeout(25)) if (pattern.test((text = await p.evaluate((j) => window.g.printed(j), job)))) return text;
     throw new Error(`timed out waiting for ${pattern}; the program printed:\n${text}`);
   };
   const quietMs = 1500;
@@ -130,7 +130,7 @@ export default async function ({ page, step, assert, has, root, browserName }) {
     const [, hx, hy] = /pointer (?:motion|enter) ([\d.]+) ([\d.]+)\nbutton 272 1\nbutton 272 0/m.exec(heard);
     assert.ok(Math.abs(Number(hx) - 100) <= 1.5 && Math.abs(Number(hy) - 60) <= 1.5, `${where}: the click is at ${hx}, ${hy} of the window, not its middle (100, 60)`);
     let gone = await orange(p, w.x + 100, w.y + 60);
-    for (const end = Date.now() + idleMs + 3000; (gone.top || gone.mark) && Date.now() < end; gone = await orange(p, w.x + 100, w.y + 60)) await p.waitForTimeout(100);
+    for (const end = performance.now() + idleMs + 3000; (gone.top || gone.mark) && performance.now() < end; gone = await orange(p, w.x + 100, w.y + 60)) await p.waitForTimeout(100);
     assert.deepEqual(gone, { top: 0, mark: 0 }, `${where}: the notice goes after the idle time`);
     if (doc) assert.equal((await doc.evaluate(notice)).shown, false, `${where}: the notice is hidden`);
     if (!realMouse) return;
@@ -183,7 +183,7 @@ export default async function ({ page, step, assert, has, root, browserName }) {
       await p.waitForTimeout(quietMs + 100);
       // The output changes under the agent's picture (the container is resized): its click is refused, not made elsewhere.
       await p.evaluate(() => window.g.container(1500, 1000));
-      for (const end = Date.now() + 10000; (await p.evaluate(() => window.box.display.info())).width !== 1500 && Date.now() < end; ) await p.waitForTimeout(50);
+      for (const end = performance.now() + 10000; (await p.evaluate(() => window.box.display.info())).width !== 1500 && performance.now() < end; ) await p.waitForTimeout(50);
       const stale = await tool(p, 'desktop_input', { actions: [{ type: 'click', x: 100, y: 100 }] });
       assert.match(stale.content, /^The screen changed since you last looked \(its size or scale\)/, stale.content);
       assert.equal(stale.isError, true);
@@ -196,7 +196,7 @@ export default async function ({ page, step, assert, has, root, browserName }) {
       assert.equal(hit.isError, false, hit.content);
       const click = /pointer (?:motion|enter) ([\d.]+) ([\d.]+)\nbutton 272 1\nbutton 272 0/;
       let late = '';
-      for (const end = Date.now() + 30000; !click.test(late) && Date.now() < end; await p.waitForTimeout(25)) late = (await p.evaluate((j) => window.g.printed(j), job)).slice(before);
+      for (const end = performance.now() + 30000; !click.test(late) && performance.now() < end; await p.waitForTimeout(25)) late = (await p.evaluate((j) => window.g.printed(j), job)).slice(before);
       const [, lx, ly] = click.exec(late) ?? [late, NaN, NaN];
       assert.ok(Math.abs(Number(lx) - 50) <= 1.5 && Math.abs(Number(ly) - 30) <= 1.5, `after a new screenshot the click is at ${lx}, ${ly}, not 50, 30`);
       // Turned off: no notice made, the rules as before.
