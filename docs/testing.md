@@ -176,7 +176,9 @@ npm run regress:docker -- full               # 有 Docker 的机器：备好树�
   浏览器步骤 `10-clock` 的第二步只在页面载入之后宿主的钟被拨过时跑（`HOST_STEP_WAIT=<秒>` 先等这么久，门槛不传）：
   工作站 Chromium `HOST_STEP_WAIT=40 STEP_FILES=10-clock.mjs`，改之前的树 2 遍都败（新起的 Worker 里 `CLOCK_MONOTONIC` 快 2482、2441 ms，
   `CLOCK_REALTIME` 快 2487、2438 ms），改之后 2 遍都过；不等的话碰不碰得上看运气：先跑 `run.mjs` 自己的步骤再跑它的两遍里，改之前的
-  一遍这一步跳过（页面载入以来宿主的钟没被拨过），改之后的一遍跑了、过了。
+  一遍这一步跳过（页面载入以来宿主的钟没被拨过），改之后的一遍跑了、过了。上面与下一条“改之后”的数是在差 50–100 ms 的记下、不再问
+  （`apart`）加上之前的树上量的，那一改只管不到 100 ms 的差，这些情形里不起作用；合入前的门槛（按改动）里这一步在 Chromium、Firefox 都跑了
+  （页面载入以来宿主的钟被拨了 5180、5181 ms）、都过。
 - 代价（工作站，改之前、之后的树轮流，一个 box 里：`clock_gettime` 连读 100 万次三遍，同一个 Worker 接连起 300 个进程，结束用过的 Worker 后
   在新预起的 Worker 里起进程 90 次、按盒子起来以来宿主的钟被拨过没有分两组取中位数；Chromium 4 个 box，Firefox、WebKit 各 3 个）：读一次
   `CLOCK_REALTIME` Chromium 147–168 → 138–166 ns、Firefox 119–153 → 114–137 ns、WebKit 188–197 → 180–195 ns，`CLOCK_MONOTONIC` 128–151 →
@@ -656,7 +658,12 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
   工作站 Chromium、Firefox 空载与带负载共 210 轮、本机 120 轮都是第一回就过；拿掉 c0300be 修复的库每轮都败（比值 10–59）。那种库在负载下
   每轮要 45–60 s，接近这一步 60 s 的等待：可能报成超时而不是 FAIL 行，两者都算失败。
 - 没查清（集成，只在比门槛重的负载下，只作记录）：foot 输入法的 “commits Chinese text…” 2 次、“scrolls back with the wheel” 1 次（11-24，查上面
-  三条时：集成的 6 个核上 3 个 `display.test.ts` 加放下的循环，再加 6 个忙线程）；错误信息没留下，没查。门槛的负载下没出现过。
+  三条时：集成的 6 个核上 3 个 `display.test.ts` 加放下的循环，再加 6 个忙线程）；错误信息没留下，没查。门槛的负载下 11-24 出现 1 次
+  （进程 Worker 宿主时钟那一批合入前的一轮，“commits Chinese text…”：`input()` 报 `EINVAL`，有键盘的程序没开 text input），单独复跑
+  集成一道 1196 个全过。
+- 没查清（集成）：`agent.test.ts` 的 “gives what stopping a command brings out to that command, not to the next (bash)” 等不到
+  `last words` 1 次（11-24，进程 Worker 宿主时钟那一批合入前的第一轮，输出只有 `started`）；那一批不碰 shell 会话与信号，Node 里也不多一次
+  往返。工作站两棵树（改之前、之后）各两个容器同时跑这一条（每个 2 核）10 分钟，bash 各 124 次都过，没复现。
 - 没查清（Firefox）：`75-bigfile` 的“256 MiB 写进 OPFS、读、`getFile()`、下载、再挂成 File”一步等 `download` 事件 30 s 超时 1 次
   （11-22，图形界面一期第 1 步合并之前的 e749015 一轮，那一批没碰这一步；代码相同的下一轮与合并后的一轮都过）。这一步在 Firefox 里
   整步 23–34 s（此前 8 轮都过），离 Playwright 默认的 30 s 本来就近；再出现时先量下载事件之前各段的用时，再定是放宽时限还是查浏览器。
