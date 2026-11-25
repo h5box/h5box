@@ -260,7 +260,7 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
 - **精简 box 的限制**（[lite.md](lite.md)）：不是 Linux、不跑程序，只有模拟的 bash 和它自带的命令，没有 git、Python、Node、网络和后台进程；命令超时或被中止时拿不到已有的输出；输出不流式（管道、`onStdout`、宿主命令都是结束后一次给）；空转的循环里中止要等 shell 的计数上限或截止时间；函数与别名不跨调用；文件在内存里（页面给的目录可以挂进来，但不能嵌套挂载，文件一律 `0755`、没有链接，读一个文件至多 64 MiB）；`seq` 至多给 10 万个数；一个 box 一个 Worker，排在长命令后面的命令过了自己的截止就按超时结束；所有在途命令都过了各自的截止约 10 秒（按单调时钟，到点后再等一轮确认）仍不回答才判为卡死，整个 box 以 `EIO` 失效、要重新启动；Firefox 里逐条执行 shell 语句偏慢（测试用的 Firefox 循环每轮约 0.32 ms，其中约三分之二是调试代理抓异步调用栈的代价，关掉后约 0.1 ms；Chromium 约 0.009 ms），处理大文本的单条命令只慢 1–3.5 倍。
 - **FFmpeg 的限制**：没有 AV1 的软件编码（留给浏览器的编码器，经 `/dev/webcodecs`）；不直接读 https 地址（`curl -sL … | ffmpeg -i -` 可用，`http://` 直接可用）；程序 26.9 MB（gzip 9.2 MB），第一次运行时下载；没有汇编优化，所以比原生慢（视频解码单线程约 2.2–2.8 倍，VP9 编码约 3.6–4.5 倍，音频 1.7–3.4 倍）；程序的内存随用随长（小任务 28–50 MiB），只有 WebKit 里内核在多线程进程（ffmpeg、git 等）起第一个线程时让它的内存在已映射的部分之后留出 256 MiB（躲开 WebKit 在多线程进程内存增长时的卡死与崩溃；不计入用量，进程结束后随内存回到池子）；浏览器的编码器旋钮少（没有 B 帧、lookahead 之类），各家还有自己的毛病（WebKit 的 VP8、VP9 不按码率，AV1 会让页面崩溃；Firefox 解码给 RGB、没写颜色的流颜色不对）；线程数默认取浏览器报告的核数，限核的容器里 Firefox、WebKit 报的是宿主的核数，软件 VP8 编码会因线程过多而慢一个量级（用 `-threads` 指定）。
 
-## 接着做与待定（2026-11-25）
+## 接着做与待定（2026-11-26）
 
 - 项目所有者 2026-11-25 定：网页窗口现有的输入行为（Chromium 的 frame 模式下页面自己拿走键盘那一刻至多 1 个键进页面；屏幕还没被按过时开的
   窗口载入完才显示；点网页窗口的第一下只激活；还键盘时嵌入方的输入框收到一对 blur/focus）与应用包的现状（开不开的门仍叫 `web.links`、没有目录
@@ -275,7 +275,11 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
   `w10/apps-bbu.tgz`，随下一个带程序包的版本发出（[third-party-programs.md](third-party-programs.md)“下一个带程序包的版本要加的”）。
 - 接着做：应用包第 2–6 步（[app-packages.md](app-packages.md)“分步”）；不给镜像摘要时缓存可被同源页面换掉（要么每次启动重读头与索引、
   要么靠浏览器的 HTTP 缓存重验）；盒里页面与控制面分源；bash 会话中止后多一个换行；单跑集成 11 路时 worker 的 BroadcastChannel。
+- wgpu 自定义后端（拿不到 WebGPU adapter 时退回 gles）：写成任务书 [tasks/wgpu-custom-backend.md](tasks/wgpu-custom-backend.md)，
+  项目所有者 11-26 安排队友去做。
 - 待用户定：
+  - Rust 程序都过 Asyncify（std 的锁经 libc 的 `syscall()` 带进 `SYS_fork`）：改不改 wali-musl，让 `syscall()` 不带 fork（程序小约 22%、
+    每帧省约 1 ms、第一帧早约 200 ms；[webgpu.md](webgpu.md)“Rust：wgpu”的“限制”）。
   - 字体层进不进发出去的程序包（+7.2 MB）；发不发可挂载的 `.h5img`；字体只带简体中文够不够；默认的桌面图标只在没有 `~/Desktop` 时拷进去。
   - 同一个目录以两个可写挂载挂两处、在两处之间 `mv`：认出这种挂法还是拒绝。
   - 截图等页面画出内容再截（下游 11-25 提：单页应用挂载前就截成白图）：加 `waitFor`（`'load'`、`'content'`、`{ selector }`，等不到照截并标

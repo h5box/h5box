@@ -420,7 +420,7 @@ Chromium 153 无头加上面的开关（SwiftShader），`99-display-webgpu.mjs`
 ## 以后
 
 - `mapSync()`（Chromium 145 起在 Worker 里试验）若进了标准，`mapAsync` 在 Worker 里可以少一次异步。
-- 接 libwebgpu 的 wgpu 自定义后端（这一步只探了路，见“Rust：wgpu”）、Dawn 写的 C++ 示例（三期的下一步）。
+- 接 libwebgpu 的 wgpu 自定义后端（这一步只探了路，见“Rust：wgpu”；任务书 [tasks/wgpu-custom-backend.md](tasks/wgpu-custom-backend.md)）、Dawn 写的 C++ 示例（三期的下一步）。
 - 热路径若还要快：由生成器写一个 switch（同 GLES 的 `dispatch.ts`）代替事先建好的调用。第 2 步拿 Dear ImGui 量过（上文“数字”），执行端
   每帧不到 0.7 ms、不是瓶颈，没做；一帧上万条命令的程序再量。
 
