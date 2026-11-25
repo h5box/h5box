@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds BusyBox (static, defconfig minus what cannot work) for h5box.
+# Builds BusyBox (static, defconfig minus what cannot work, with Unicode) for h5box.
 # Runs inside the toolchain image:
 #
 #   tools/toolchain/run.sh tools/toolchain/build-busybox.sh [out-dir]
@@ -40,6 +40,12 @@ disable="
   IFPLUGD ETHER_WAKE IFENSLAVE NAMEIF SLATTACH TUNCTL ZCIP BRCTL UDHCPC UDHCPC6
   FEATURE_WGET_OPENSSL
 "
+# Options turned on: every printable character on output and in the shell's
+# line editing. defconfig takes anything past U+02FF for unprintable and wide
+# or combining characters for unusable, so ls printed 论文五.docx as ???.docx
+# and the shell echoed typed Chinese as ?. 0 lets them all through (BusyBox
+# reads it as up to U+2FFFF).
+enable="LAST_SUPPORTED_WCHAR=0 UNICODE_WIDE_WCHARS=y UNICODE_COMBINING_WCHARS=y"
 
 mkdir -p "$src" "$out"
 tarball="$src/busybox-$version.tar.bz2"
@@ -63,10 +69,14 @@ set_opt() { # name value: y, n, or a quoted string
 }
 set_opt STATIC y
 for name in $disable; do set_opt "$name" n; done
+for opt in $enable; do set_opt "${opt%%=*}" "${opt#*=}"; done
 # shellcheck disable=SC2086
 yes '' | make -C "$build" -s $tools oldconfig >/dev/null
 for name in $disable; do
   if grep -q "^CONFIG_$name=y" "$config"; then echo "warning: CONFIG_$name is still enabled" >&2; fi
+done
+for opt in $enable; do
+  grep -q "^CONFIG_$opt\$" "$config" || { echo "CONFIG_$opt did not take" >&2; exit 1; }
 done
 
 start=$(date +%s)

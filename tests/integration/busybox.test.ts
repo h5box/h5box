@@ -33,6 +33,7 @@ const CHECKS: Check[] = [
   ['ls', 'cd /root/t && ls', 'fruits.txt\nnums.txt\nscript.sh\nsub\n'],
   ['ls -l', 'ls -l /root/t/fruits.txt', /^-rw-r--r-- +1 root +root +31 .* \/root\/t\/fruits.txt\n$/],
   ['ls -R', 'ls -R /root/t/sub', /deep:\nb\.txt/],
+  ['ls: names outside ASCII', 'mkdir /tmp/u && cd /tmp/u && touch 论文五.docx "$(printf "cafe\\314\\201")" && ls', 'cafe\u0301\n论文五.docx\n'],
   ['cat', 'cat /root/t/fruits.txt', 'banana\napple\ncherry\napple\ndate\n'],
   ['cat from stdin', 'cat', 'piped\n', 'piped\n'],
   ['cp -r', 'cp -r /root/t/sub /tmp/cp && ls /tmp/cp/deep', 'b.txt\n'],
@@ -246,6 +247,13 @@ describe('BusyBox applets', { skip: !hasApp('busybox') && 'demo/apps/busybox.was
       await type('echo hi $((6*7))\r', /hi 42\r?\n\$ $/);
       await type('\x1b[A\r', /hi 42\r?\n\$ $/);
       await type('cat /root/t/fru\t\r', /banana\r?\n[\s\S]*date\r?\n\$ $/);
+    });
+
+    it('line editing shows what is typed outside ASCII', STEP, async () => {
+      t.kernel.mkdirp('/root/u');
+      t.kernel.writeFile('/root/u/论文五.txt', enc.encode('五\n'));
+      await type('echo 论文五 é\r', /echo 论文五 é\r?\n论文五 é\r?\n\$ $/);
+      await type('cat /root/u/论\t\r', /\/root\/u\/论文五\.txt [^\n]*\n五\r?\n\$ $/);
     });
 
     it('^C interrupts the foreground job', STEP, async () => {
