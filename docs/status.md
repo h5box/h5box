@@ -278,6 +278,11 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
 - 待用户定：
   - 字体层进不进发出去的程序包（+7.2 MB）；发不发可挂载的 `.h5img`；字体只带简体中文够不够；默认的桌面图标只在没有 `~/Desktop` 时拷进去。
   - 同一个目录以两个可写挂载挂两处、在两处之间 `mv`：认出这种挂法还是拒绝。
+  - 截图等页面画出内容再截（下游 11-25 提：单页应用挂载前就截成白图）：加 `waitFor`（`'load'`、`'content'`、`{ selector }`，等不到照截并标
+    `settled: false`），端口方式默认改不改成 `'content'`；何时做。
+  - 终端里编辑中文：BusyBox 的 `vi` 不认 UTF-8（中文显示成 `.`），要不要加一个认 UTF-8 的编辑器（如 nano）。
+  - FilmCraft（纯 Rust 的视频剪辑器，MIT 或 Apache-2.0）的网页版作应用包：11-25 评估契合（静态站点、单线程、有 `window.filmcraft` 的
+    agent 接口与父页桥），所有者说再说。
 
 ## 路线图
 
