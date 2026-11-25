@@ -1,0 +1,11 @@
+[package]
+name = "rustix-038-check"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+linux-raw-sys = { version = "0.4.15", default-features = false, features = ["general", "net", "no_std"] }
+rustix = { version = "0.38.44", features = ["event", "fs", "net", "process", "termios", "thread", "time"] }
+# Uses rustix 1.1. This exercises the two patch versions in one Cargo graph.
+tempfile = "3.27"

@@ -1,0 +1,143 @@
+WALI uses the x86-64 ioctl encoding and packed epoll records. Its C
+long is 64-bit, so futex uses the syscall and timespec of a 64-bit ABI.
+Use the static libc memfd_create symbol because syscall() omits that
+number and dlsym cannot see it without a static symbol table.
+Use the WALI message layouts and helpers for SCM_RIGHTS.
+
+--- a/src/ioctl/linux.rs
++++ b/src/ioctl/linux.rs
+@@ -47,6 +47,7 @@
+     target_arch = "arm",
+     target_arch = "s390x",
+     target_arch = "x86_64",
++    all(target_arch = "wasm32", target_os = "linux"),
+     target_arch = "aarch64",
+     target_arch = "riscv32",
+     target_arch = "riscv64",
+--- a/src/event/epoll.rs
++++ b/src/event/epoll.rs
+@@ -254,6 +254,7 @@
+                 not(target_os = "android"),
+             ),
+             target_arch = "x86_64",
++            target_arch = "wasm32",
+         )
+     ),
+     repr(packed)
+--- a/src/backend/libc/thread/syscalls.rs
++++ b/src/backend/libc/thread/syscalls.rs
+@@ -22,7 +22,7 @@
+ #[cfg(all(
+     linux_kernel,
+     target_pointer_width = "32",
+-    not(any(target_arch = "aarch64", target_arch = "x86_64"))
++    not(any(target_arch = "aarch64", target_arch = "x86_64", target_arch = "wasm32"))
+ ))]
+ use crate::utils::option_as_ptr;
+ use core::mem::MaybeUninit;
+@@ -453,7 +453,7 @@
+ 
+     #[cfg(all(
+         target_pointer_width = "32",
+-        not(any(target_arch = "aarch64", target_arch = "x86_64"))
++        not(any(target_arch = "aarch64", target_arch = "x86_64", target_arch = "wasm32"))
+     ))]
+     {
+         // TODO: Upstream this to the libc crate.
+@@ -484,7 +484,8 @@
+     #[cfg(any(
+         target_pointer_width = "64",
+         target_arch = "aarch64",
+-        target_arch = "x86_64"
++        target_arch = "x86_64",
++        target_arch = "wasm32"
+     ))]
+     {
+         syscall! {
+@@ -524,7 +525,7 @@
+ ) -> io::Result<usize> {
+     #[cfg(all(
+         target_pointer_width = "32",
+-        not(any(target_arch = "aarch64", target_arch = "x86_64"))
++        not(any(target_arch = "aarch64", target_arch = "x86_64", target_arch = "wasm32"))
+     ))]
+     {
+         // TODO: Upstream this to the libc crate.
+@@ -564,7 +565,8 @@
+     #[cfg(any(
+         target_pointer_width = "64",
+         target_arch = "aarch64",
+-        target_arch = "x86_64"
++        target_arch = "x86_64",
++        target_arch = "wasm32"
+     ))]
+     {
+         syscall! {
+@@ -595,7 +597,7 @@
+ #[cfg(linux_kernel)]
+ #[cfg(all(
+     target_pointer_width = "32",
+-    not(any(target_arch = "aarch64", target_arch = "x86_64"))
++    not(any(target_arch = "aarch64", target_arch = "x86_64", target_arch = "wasm32"))
+ ))]
+ unsafe fn futex_old_timespec(
+     uaddr: *const AtomicU32,
+--- a/src/backend/libc/fs/syscalls.rs
++++ b/src/backend/libc/fs/syscalls.rs
+@@ -1711,7 +1711,10 @@
+         ) -> c::c_int
+     }
+ 
+-    #[cfg(linux_kernel)]
++    #[cfg(all(linux_kernel, target_arch = "wasm32"))]
++    use c::memfd_create;
++
++    #[cfg(all(linux_kernel, not(target_arch = "wasm32")))]
+     weak_or_syscall! {
+         fn memfd_create(
+             name: *const c::c_char,
+@@ -1757,10 +1760,8 @@
+         ))
+     }
+ }
+-#[cfg(all(linux_kernel, target_pointer_width = "32"))]
+-const SYS_OPENAT2: i32 = 437;
+-#[cfg(all(linux_kernel, target_pointer_width = "64"))]
+-const SYS_OPENAT2: i64 = 437;
++#[cfg(linux_kernel)]
++const SYS_OPENAT2: c::c_long = 437;
+ 
+ #[cfg(target_os = "linux")]
+ pub(crate) fn sendfile(
+--- a/src/backend/libc/c.rs
++++ b/src/backend/libc/c.rs
+@@ -6,6 +6,29 @@
+ // things below.
+ pub(crate) use libc::*;
+ 
++// WALI uses musl's LP64 ancillary padding and alignment with 32-bit pointers.
++// libc's Rust bindings choose the message layout from the pointer width.
++#[cfg(all(linux_kernel, target_arch = "wasm32", feature = "net"))]
++pub(crate) use linux_raw_sys::{
++    cmsg_macros::{CMSG_DATA, CMSG_FIRSTHDR, CMSG_LEN, CMSG_NXTHDR, CMSG_SPACE},
++    net::{cmsghdr, msghdr},
++};
++
++#[cfg(all(linux_kernel, target_arch = "wasm32", feature = "net"))]
++#[allow(unsafe_code)]
++pub(crate) unsafe fn sendmsg(fd: c_int, msg: *const msghdr, flags: c_int) -> ssize_t {
++    // SAFETY: The caller supplies a WALI msghdr. libc::sendmsg declares a
++    // pointer to the Rust libc type, but the linked wali-musl reads the WALI type.
++    unsafe { libc::sendmsg(fd, msg.cast(), flags) }
++}
++
++#[cfg(all(linux_kernel, target_arch = "wasm32", feature = "net"))]
++#[allow(unsafe_code)]
++pub(crate) unsafe fn recvmsg(fd: c_int, msg: *mut msghdr, flags: c_int) -> ssize_t {
++    // SAFETY: The caller supplies a writable WALI msghdr, as wali-musl expects.
++    unsafe { libc::recvmsg(fd, msg.cast(), flags) }
++}
++
+ /// `PROC_SUPER_MAGIC`—The magic number for the procfs filesystem.
+ #[cfg(all(linux_kernel, target_env = "musl"))]
+ pub(crate) const PROC_SUPER_MAGIC: u32 = 0x0000_9fa0;

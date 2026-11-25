@@ -1,0 +1,59 @@
+Match the WALI syscall layouts for iovecs, socket messages and signals.
+
+--- a/src/wasm32_wali/general.rs
++++ b/src/wasm32_wali/general.rs
+@@ -451,7 +451,7 @@
+ pub set_tid_size: __u64,
+ pub cgroup: __u64,
+ }
+-#[repr(C)]
++#[repr(C, packed(4))]
+ #[derive(Debug, Copy, Clone)]
+ pub struct sigaction {
+ pub sa_handler: __sighandler_t,
+@@ -464,7 +464,7 @@
+ pub struct sigaltstack {
+ pub ss_sp: *mut crate::ctypes::c_void,
+ pub ss_flags: crate::ctypes::c_int,
+-pub ss_size: __kernel_size_t,
++pub ss_size: usize,
+ }
+ #[repr(C)]
+ #[derive(Debug, Copy, Clone)]
+@@ -653,7 +653,7 @@
+ #[derive(Debug, Copy, Clone)]
+ pub struct iovec {
+ pub iov_base: *mut crate::ctypes::c_void,
+-pub iov_len: __kernel_size_t,
++pub iov_len: usize,
+ }
+ #[repr(C, packed)]
+ #[derive(Copy, Clone)]
+--- a/src/wasm32_wali/net.rs
++++ b/src/wasm32_wali/net.rs
+@@ -733,17 +733,20 @@
+ #[derive(Debug, Copy, Clone)]
+ pub struct msghdr {
+ pub msg_name: *mut crate::ctypes::c_void,
+-pub msg_namelen: crate::ctypes::c_int,
++pub msg_namelen: crate::ctypes::c_uint,
+ pub msg_iov: *mut iovec,
+-pub msg_iovlen: usize,
++pub msg_iovlen: crate::ctypes::c_int,
++pub __pad1: crate::ctypes::c_int,
+ pub msg_control: *mut crate::ctypes::c_void,
+-pub msg_controllen: usize,
+-pub msg_flags: crate::ctypes::c_uint,
++pub msg_controllen: crate::ctypes::c_uint,
++pub __pad2: crate::ctypes::c_int,
++pub msg_flags: crate::ctypes::c_int,
+ }
+ #[repr(C)]
+ #[derive(Debug, Copy, Clone)]
+ pub struct cmsghdr {
+-pub cmsg_len: usize,
++pub cmsg_len: crate::ctypes::c_uint,
++pub __pad1: crate::ctypes::c_int,
+ pub cmsg_level: crate::ctypes::c_int,
+ pub cmsg_type: crate::ctypes::c_int,
+ }
