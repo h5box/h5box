@@ -309,7 +309,7 @@ Firefox 都能用，与二期的 GL 程序同一条执行端。
 
 ### 限制
 
-- **只有 winit 0.31 的测试版**：winit 0.30（与钉着它的 eframe、egui 0.37）要 rustix 0.38，编不出来；egui（第 4 项）没做。
+- **只有 winit 0.31 的测试版**：winit 0.30（与钉着它的 eframe、egui 0.37）要 rustix 0.38，编不出来；egui（第 4 项）没做，任务书见 [tasks/egui.md](tasks/egui.md)。
 - **程序都过 Asyncify**：std 的锁（与 parking_lot）经 libc 的 `syscall()` 进内核，wali-musl 的 `syscall()` 把每个系统调用的导入都带进来，其中有
   `SYS_fork`，prepare-wasm 就给整个程序做 Asyncify（[toolchain-rust.md](toolchain-rust.md)“wgpu 与 winit”）：wgpu-rs-triangle 预处理后大 22%，本机每帧进程一侧多约
   1 ms、第一帧晚约 200 ms（上文“数字”）。让 wali-musl 的  不带 fork 是 libc 的改动，没做（要问的）。

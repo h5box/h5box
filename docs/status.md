@@ -277,6 +277,8 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
   要么靠浏览器的 HTTP 缓存重验）；盒里页面与控制面分源；bash 会话中止后多一个换行；单跑集成 11 路时 worker 的 BroadcastChannel。
 - wgpu 自定义后端（拿不到 WebGPU adapter 时退回 gles）：写成任务书 [tasks/wgpu-custom-backend.md](tasks/wgpu-custom-backend.md)，
   项目所有者 11-26 安排队友去做。
+- egui（eframe 0.37 钉在 winit 0.30，要 rustix 0.38，盒里编不出来）：写成任务书 [tasks/egui.md](tasks/egui.md)，项目所有者 11-26
+  安排别人去试。
 - 待用户定：
   - Rust 程序都过 Asyncify（std 的锁经 libc 的 `syscall()` 带进 `SYS_fork`）：改不改 wali-musl，让 `syscall()` 不带 fork（程序小约 22%、
     每帧省约 1 ms、第一帧早约 200 ms；[webgpu.md](webgpu.md)“Rust：wgpu”的“限制”）。
