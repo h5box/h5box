@@ -1,0 +1,12 @@
+# h5box's example program (docs/desktop.md). SPDX-License-Identifier: Apache-2.0
+[Desktop Entry]
+Type=Application
+Name=egui Demo (wgpu)
+Name[zh_CN]=egui 演示（wgpu）
+GenericName=GUI Demo
+GenericName[zh_CN]=界面演示
+Comment=An eframe window rendered with wgpu's GLES backend
+Comment[zh_CN]=用 wgpu 的 GLES 后端绘制的 eframe 窗口
+Exec=egui-wgpu-demo
+Icon=egui-wgpu-demo
+Categories=Development;

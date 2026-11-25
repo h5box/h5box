@@ -1,0 +1,12 @@
+# h5box's example program (docs/desktop.md). SPDX-License-Identifier: Apache-2.0
+[Desktop Entry]
+Type=Application
+Name=egui Demo (glow)
+Name[zh_CN]=egui 演示（glow）
+GenericName=GUI Demo
+GenericName[zh_CN]=界面演示
+Comment=An eframe window rendered with glow and OpenGL ES
+Comment[zh_CN]=用 glow 和 OpenGL ES 绘制的 eframe 窗口
+Exec=egui-glow-demo
+Icon=egui-glow-demo
+Categories=Development;
