@@ -16,14 +16,16 @@
 # Linux: its types are Send and Sync (WALI has threads), the gles backend goes through EGL, which wgpu-hal loads
 # with dlopen (as it does libwayland-client and libwayland-egl; winit, libxkbcommon).
 #
-# One edit besides: winit asks rustix for its thread module (only for gettid()), and winit-wayland for that and
-# the system module, which rustix's libc backend does not build here (they use linux-raw-sys, which patch-rustix.sh
-# empties on this target); winit's main-thread check asks for the thread id with syscall() instead (wali-musl has
-# no gettid()).
+# winit 0.31 asks rustix for its thread module (only for gettid()), and winit-wayland for that and the system
+# module. The rustix 1.1 patch empties linux-raw-sys, so winit's main-thread check uses syscall() instead
+# (wali-musl has no gettid()). winit 0.30 with rustix 0.38 can use its thread module, but only X11 needs system.
+# Its KDE blur protocol is not available in h5box and has an LGPL protocol definition, so leave it out.
+# egui-winit uses smithay-clipboard on Wayland, so the WALI copy leaves out arboard and its X11 dependencies.
 set -eu
 
 [ -f Cargo.lock ] || { echo "no Cargo.lock here: run cargo generate-lockfile first" >&2; exit 1; }
 [ $# -gt 0 ] || set -- wgpu wgpu-core wgpu-hal wgpu-types glow winit winit-core winit-common winit-wayland
+here=$(cd "$(dirname "$0")" && pwd)
 # Every platform's crates: for this target, before the edits, cargo would not fetch the Linux ones (wgpu-core,
 # wgpu-hal, the Wayland crates, rustix for patch-rustix.sh after this).
 cargo fetch >/dev/null
@@ -37,21 +39,36 @@ awk -v want=" $* " '/^name = / { n = $3; getline; v = $3; gsub(/"/, "", n); gsub
   while read -r name version; do
     dir="$dest/$name-$version"
     cp -r "$registry/$name-$version" "$dest/"
+    case "$name:$version" in
+      winit:0.30.*)
+        patch -d "$dir" -p1 --batch <"$here/patches/winit-0.30-no-kwin-blur.patch" ;;
+    esac
     find "$dir" \( -name '*.rs' -o -name Cargo.toml \) -exec sed -i -E \
       -e 's/target_arch *= *"wasm32"/all(target_arch = "wasm32", not(target_os = "linux"))/g' \
       -e 's/target_family *= *"wasm"/all(target_family = "wasm", not(target_os = "linux"))/g' {} +
-    case "$name" in
-      winit)
+    removed_rustix_features=
+    case "$name:$version" in
+      winit:0.30.*)
+        sed -i '/^\[target\..*\.dependencies\.rustix\]$/,/^$/{/^    "system",$/d}' "$dir/Cargo.toml"
+        removed_rustix_features='"system"' ;;
+      winit:*)
         sed -i '/^\[target\..*\.dependencies\.rustix\]$/,/^$/{/^    "thread",$/d}' "$dir/Cargo.toml"
         sed -i 's/^    rustix::thread::gettid() == rustix::process::getpid()$/    unsafe { libc::syscall(libc::SYS_gettid) == libc::getpid().into() }/' \
           "$dir/src/platform_impl/linux/mod.rs"
         grep -q 'libc::syscall(libc::SYS_gettid) == libc::getpid().into()' "$dir/src/platform_impl/linux/mod.rs" ||
-          { echo "$name-$version: an edit did not apply" >&2; exit 1; } ;;
-      winit-wayland)
-        sed -i '/^\[dependencies\.rustix\]$/,/^$/{/^    "system",$/d;/^    "thread",$/d}' "$dir/Cargo.toml" ;;
+          { echo "$name-$version: an edit did not apply" >&2; exit 1; }
+        removed_rustix_features='"thread"\|"system"' ;;
+      winit-wayland:*)
+        sed -i '/^\[dependencies\.rustix\]$/,/^$/{/^    "system",$/d;/^    "thread",$/d}' "$dir/Cargo.toml"
+        removed_rustix_features='"thread"\|"system"' ;;
+      egui-winit:*)
+        sed -i '/^clipboard = \[/,/^\]/{/^    "arboard",$/d}' "$dir/Cargo.toml"
+        clipboard=$(sed -n '/^clipboard = \[/,/^\]/p' "$dir/Cargo.toml")
+        echo "$clipboard" | grep -q '"smithay-clipboard"' && ! echo "$clipboard" | grep -q '"arboard"' ||
+          { echo "$name-$version: could not select the Wayland clipboard" >&2; exit 1; } ;;
     esac
-    if [ "$name" = winit ] || [ "$name" = winit-wayland ]; then
-      ! sed -n '/dependencies\.rustix\]$/,/^$/p' "$dir/Cargo.toml" | grep -q '"thread"\|"system"' ||
+    if [ -n "$removed_rustix_features" ]; then
+      ! sed -n '/dependencies\.rustix\]$/,/^$/p' "$dir/Cargo.toml" | grep -q "$removed_rustix_features" ||
         { echo "$name-$version: rustix's thread or system module still asked for" >&2; exit 1; }
     fi
     echo "$name = { path = \"$PWD/$dir\" }" >>.cargo/wali-wasm.toml
