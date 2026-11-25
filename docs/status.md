@@ -270,6 +270,9 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
   对应源码附件留在出附件的机器上（工作站 `w48-main/rel050/out-1`）。这一轮做了：源码附件只略去第一类（内核源码不附、compiler-rt 只附
   23.1.0 的那个目录）；堵上 frame 模式下盒里页面冒充嵌入方的洞（frame 的通道只给 frame 自己要用的方法，`docs/app-packages.md`“安全”）；
   发布件带上 `LICENSES/`。下游已告知（版本、不兼容的变化、安全与建议）。
+- 下游报 BusyBox 的 `ls` 把中文名显示成 `???`（11-25）：BusyBox 的 Unicode 设定沿用 defconfig，`ls` 与交互 shell 把 U+02FF 以后的
+  字符都显示成 `?`（GNU `ls`、bash 正常）。已改 `build-busybox.sh` 重编（875eca2），新的 `busybox.wasm` 在工作站
+  `w10/apps-bbu.tgz`，随下一个带程序包的版本发出（[third-party-programs.md](third-party-programs.md)“下一个带程序包的版本要加的”）。
 - 接着做：应用包第 2–6 步（[app-packages.md](app-packages.md)“分步”）；不给镜像摘要时缓存可被同源页面换掉（要么每次启动重读头与索引、
   要么靠浏览器的 HTTP 缓存重验）；盒里页面与控制面分源；bash 会话中止后多一个换行；单跑集成 11 路时 worker 的 BroadcastChannel。
 - 待用户定：

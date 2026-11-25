@@ -208,8 +208,8 @@ flowchart TB
 - V8 对别的线程增长共享内存是懒通知：回应前等别的线程看见（`growthSeen`），新线程实例化后 `memory.grow(0)`（改 `mm.ts` 时保住）；新进程的内存由内核线程建。
 - 浏览器里内核做完事空转 0.5 ms 再等门铃（`Platform.idleSpinMs`），改主循环要在三种浏览器各量 `git status` 与终端输出。
 - 合入 `main` 前 `npm run regress`（按改动）在 Node、Chromium、Firefox 全绿（本机只有 Chromium，其余在工作站）；发版前
-  `npm run regress -- full` 全绿，WebKit 只作记录；换了 `demo/apps` 或浏览器镜像也跑 full。失败不自动重试：先归类，只有
-  `docs/testing.md` 列为已知偶发的才单独复跑那一道并记一次。测试读不经导入的文件：路径写成字面量或在 `RULES` 加一条。
+  `npm run regress -- full` 全绿，WebKit 只作记录；换浏览器镜像也跑 full，程序包只换个别程序则计划上加跑用它的文件。
+  失败不重试：先归类，testing.md 列的已知偶发才单独复跑那一道并记一次。测试读不经导入的文件：路径写字面量或加进 `RULES`。
 - 许可证 Apache-2.0：浏览器产物只用宽松许可的依赖，copyleft 的只作为镜像里独立的、不入库的程序；新增第三方材料记进
   NOTICE；随 release 分发的程序附许可文本与清单，copyleft 组件的对应源码放同一个 release，链进去的自有源文件 `Apache-2.0 OR MIT`。
   不用 BrowserPod 的代码或资源，只依据公开资料；模型标识和个人信息不进提交、代码、文档。
@@ -270,7 +270,7 @@ flowchart TB
   合计最多 16 个核、容器可同时跑（11-19 用户放宽；是 0-15 号线程，即 8 个物理核）；WSL 的文件缓存不还给 Windows，临时目录和大文件
   用完即删。一切在 `~/h5box-toolchain/` 和 Docker 里（名字以 `h5box-` 开头），不改动宿主。演示 `demo-w8/`（容器 `h5box-demo`，回环
   8080/8090/8091）；回归入口 `w11-regress/regress.sh <源码包> <sha256> [参数]`（缓存 `cache/`、结果 `results/`），
-  产物包 `w10/apps-dk1b.tgz`（换包 `H5BOX_APPS=`）。DNS 是 fake-IP，网关带 `--allow-net`。几批共用时一次只跑一个吃 CPU 的：
+  产物包 `w10/apps-bbu.tgz`（换包 `H5BOX_APPS=`）。DNS 是 fake-IP，网关带 `--allow-net`。几批共用时一次只跑一个吃 CPU 的：
   `regress.sh` 自己排队，别的起容器的命令包在 `w11-regress/with-lock.mjs` 里（`--list` 看队列）；队列里只放多核的编译与回归。
 - 踩坑：云端会话容器装不了 LLVM ≥ 21（真实工具链只在工作站）；4 核 15 GB，几批并行时本机只跑定向测试；会被平台重启（文件在、
   后台进程没了，被打断的子代理发消息即续上）。出网的 TLS 被代理重签：盒内连真实互联网用直连后端加 `allowPrivate`、信任 `/root/.ccr/ca-bundle.crt`。

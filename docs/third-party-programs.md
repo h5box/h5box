@@ -413,6 +413,15 @@ sha256 `b43a248e07908f23ddfb72e669b2656e96c36fd8cb34e7c8db444b339c874710`）：=
   `LICENSES/` 的目录：`THIRD-PARTY.md.in` 已加这 21 个文件的行（`foot.desktop` 归 foot；`foot.svg`、`foot.png` 与示例的 18 个归 h5box）。
 - NOTICE 已写明（接在 foot 那一段后）：`foot.desktop` 是 MIT、原样；旁边的图标是 h5box 自己画的，foot 自己的图标不在程序包里。
 
+## 下一个带程序包的版本要加的（未发布）
+
+在工作站的程序包 `w10/apps-bbu.tgz` 里（= `apps-dk1b.tgz` 只换 `busybox.wasm`，别的 113 个文件逐字节相同）：
+
+- `busybox.wasm`：BusyBox 1.36.1 重编，打开 Unicode 的三项（[toolchain.md](toolchain.md)“BusyBox”），`ls` 与交互 shell 不再把中文
+  显示成 `?`。用 875eca2 的 `build-busybox.sh` 在镜像 `h5box-toolchain:g12` 上编，预处理后 2,221,519 字节，sha256
+  `f10b042d7ab8ac26d4481168fe258c11fb1515ac9ddeb8ee89087d323052da3b`（v0.5.0 里的是 58df833 编的，2,243,635 字节）。许可
+  （GPL-2.0-only）与源码包不变；发版时上面表里这一行的提交换成 875eca2，源码附件照旧附 BusyBox 的源码。
+
 ## 出附件：`tools/release/`
 
 ```sh

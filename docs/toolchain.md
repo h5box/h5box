@@ -317,7 +317,11 @@ BusyBox 1.36.1 的 tc 还在用）；其余操作的是 box 里没有的东西�
 时先找 `openssl` 程序，找不到再退回自带的 TLS，而这个回退要 vfork 的父子共享内存（我们的 vfork 是
 fork），关掉后直接用自带的 TLS（不校验证书）。有了 UAPI 头文件以后，`init`、`setpriv`、
 `ifconfig`、`ip`（及 `ipaddr` 等 6 个）、`mke2fs`/`mkfs.ext2`、`mkdosfs`/`mkfs.vfat` 也编进来了。
-输出目录里有 `applets.txt`（350 个）和 `busybox.config`。编译产物约 1.34 MB，预处理后约 2.24 MB。
+另外打开 Unicode 的三项：`LAST_SUPPORTED_WCHAR=0`（BusyBox 按到 U+2FFFF 处理）、`UNICODE_WIDE_WCHARS`、
+`UNICODE_COMBINING_WCHARS`。defconfig 把 U+02FF 以后的字符当不可打印、宽字符与组合字符也不用：`ls` 把
+`论文五.docx` 显示成 `???.docx`，交互 shell 里打的中文、Tab 补全出的中文名也是 `?`（与 `LANG` 无关）。
+`vi` 不认 UTF-8（中文显示成 `.`），这几项管不到它。
+输出目录里有 `applets.txt`（350 个）和 `busybox.config`。编译产物约 1.35 MB，预处理后约 2.22 MB（镜像 g12）。
 
 ## bash
 
