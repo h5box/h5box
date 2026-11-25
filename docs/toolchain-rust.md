@@ -217,7 +217,7 @@ node tools/prepare-wasm.mjs out/wgpu-rs/wgpu-rs-triangle.wasm demo/apps/wgpu-rs-
 3. **Asyncify**：std 的 futex（`Mutex` 等）与 parking_lot 经 libc 的 `syscall()` 进内核，wali-musl 的 `syscall()` 按号分派到每个系统调用的导入，
    其中有 `SYS_fork`，prepare-wasm 就给整个程序做 Asyncify（wgpu-rs-triangle 5,432,803 → 6,620,067 字节，本机 190 秒）。不只用了
    `Command` 的程序（上文）：一个只有 std、4 个线程抢一把 `Mutex` 的程序也导入 `SYS_fork`（工作站上编的，`llvm-nm` 看得到 `syscall_vargs`）。
-   要省掉得让 `syscall()` 不带 fork（libc 的改动，没做）。
+   要省掉得让 `syscall()` 不带 fork（libc 的改动；项目所有者 11-26 同意做，还没做）。
 4. **坑**：wali-musl 没有 `gettid()`（链得上，调用是陷阱：弱的未定义符号）；`cargo fetch --target` 在改条件之前取不全（见 1）。
 
 ## 第三方 crate

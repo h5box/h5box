@@ -279,9 +279,10 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
   项目所有者 11-26 安排队友去做。
 - egui（eframe 0.37 钉在 winit 0.30，要 rustix 0.38，盒里编不出来）：写成任务书 [tasks/egui.md](tasks/egui.md)，项目所有者 11-26
   安排别人去试。
+- wali-musl 的 `syscall()` 不带 fork（项目所有者 11-26 同意）：现在 std 的锁经 `syscall()` 带进 `SYS_fork`，Rust 程序整个过 Asyncify
+  （大约大 22%、每帧进程一侧多约 1 ms、第一帧晚约 200 ms）。改 `patches/wali-musl-*.patch`，C 与 Rust 工具链镜像换新标签，重编受影响的
+  程序（rg、fd、`wgpu-rs-triangle` 与调 `syscall()` 的 C 程序），在工作站上做；两份任务书照旧用现在的镜像，换了以后重编、重量。
 - 待用户定：
-  - Rust 程序都过 Asyncify（std 的锁经 libc 的 `syscall()` 带进 `SYS_fork`）：改不改 wali-musl，让 `syscall()` 不带 fork（程序小约 22%、
-    每帧省约 1 ms、第一帧早约 200 ms；[webgpu.md](webgpu.md)“Rust：wgpu”的“限制”）。
   - 字体层进不进发出去的程序包（+7.2 MB）；发不发可挂载的 `.h5img`；字体只带简体中文够不够；默认的桌面图标只在没有 `~/Desktop` 时拷进去。
   - 同一个目录以两个可写挂载挂两处、在两处之间 `mv`：认出这种挂法还是拒绝。
   - 截图等页面画出内容再截（下游 11-25 提：单页应用挂载前就截成白图）：加 `waitFor`（`'load'`、`'content'`、`{ selector }`，等不到照截并标
