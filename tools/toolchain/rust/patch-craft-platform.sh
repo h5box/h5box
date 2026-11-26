@@ -55,7 +55,7 @@ find "$dir" \( -name .cargo -o -name .git -o -name target -o -name tests -o -nam
     our %excluded;
     BEGIN { %excluded = map { $_ => 1 } split /\n/, $ENV{CRAFT_CFG_EXCLUDE}; }
     my $relative = substr($ARGV, length $ENV{CRAFT_CFG_ROOT});
-    if ($excluded{$relative}) { print; next; }
+    next if $excluded{$relative};
     # Files containing Wasm instructions may test the architecture itself.
     # Leave those to a targeted patch, even when the check spans several lines.
     if (/\b(?:arch::wasm32|simd128)\b/) {
