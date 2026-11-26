@@ -21,8 +21,8 @@ const WEBGPU = 'egui-webgpu-demo';
 const WEBGPU_GL = 'egui-webgpu-gl-demo';
 /** What the WebGPU builds say on stderr (h5box_wgpu::pick's words); libwebgpu's reason where there is no adapter. */
 const ON_WEBGPU = /^h5box-wgpu: backend webgpu$/m;
-const FELL_BACK = /^h5box-wgpu: backend gl \(webgpu: .*(no WebGPU|gave no WebGPU adapter)/m;
-const NO_WEBGPU = new RegExp(`^${WEBGPU}: display or renderer unavailable \\(webgpu: .*(no WebGPU|gave no WebGPU adapter)`, 'm');
+const FELL_BACK = /^h5box-wgpu: backend gl \(webgpu: .*(no WebGPU|no GPU here|gave no WebGPU adapter)/m;
+const NO_WEBGPU = new RegExp(`^${WEBGPU}: display or renderer unavailable \\(webgpu: .*(no WebGPU|no GPU here|gave no WebGPU adapter)`, 'm');
 const TRIANGLE = 'wgpu-rs-triangle';
 const MARKS = [[24, 24], [64, 24]];
 const COLORS = [[32, 128, 224, 255], [224, 80, 32, 255]];

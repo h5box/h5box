@@ -573,7 +573,7 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
   集成 `egui.test.ts` 在 Node 核对四版各自的失败（EGL、libwebgpu 各报一次，只走 WebGPU 的退出 3）。本机 Chromium 158 上 WebGPU 两版画不上页面、
   读回失败（webgpu.md“浏览器与测试用的开关”），这几步要在工作站的 Chromium 153 上过。
   两份 rustix ABI 夹具另在原生 Linux 和盒内各自运行，核对输出。
-  程序包从 `apps-egui.tgz` 起带这两个示例。`H5BOX_EGUI_BENCH=1` 时只量性能，每个场景两次并交换次序。数字不设回归阈值。
+  GL 的两个示例从 `apps-egui.tgz` 起在程序包里，WebGPU 的两个从 `apps-egwg.tgz` 起。`H5BOX_EGUI_BENCH=1` 时只量性能，每个场景两次并交换次序。数字不设回归阈值。
 - 浏览器步骤 `98-agent-desktop`（[agent.md](agent.md) 的“桌面工具”、[display.md](display.md) 的“输入的来源与仲裁”）：页面上的屏幕 1600×1000、
   截图缩到 1356×847，agent 照缩过的图点中 C 客户的窗口；真鼠标按着时 agent 的输入被拒、松开后等过安静时间再做；agent 按着键时用户一动先替它
   松开、下一次调用被告知；点外壳的面板、桌面模式下按任务栏或启动器也算用户的输入；容器变了大小旧坐标被拒、重新截图后点中；“正在操作”的
