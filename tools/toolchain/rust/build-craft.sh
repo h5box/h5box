@@ -181,6 +181,8 @@ if [[ ${CRAFT_REUSE_SOURCES:-0} != 1 ]]; then
     trap 'tail -40 "$notes" >&3' ERR
     prepare_sources
   ) 3>&2 >"$notes" 2>&1
+  # Cargo treats vendored sources as immutable, so restaging patches invalidates its cache.
+  rm -rf "$CARGO_TARGET_DIR"
 fi
 if (( ! ${#CRAFT_FONT_FILES[@]} )); then unset CRAFT_FONTS_DIR; fi
 action=${CRAFT_ACTION:-build}
