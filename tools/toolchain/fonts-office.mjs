@@ -67,7 +67,7 @@ try {
   const tar = execFileSync('tar', [
     '--sort=name', '--mtime=@0', '--owner=0', '--group=0', '--numeric-owner', '-C', tree, '-cf', '-', 'etc', 'usr', 'var',
   ], { maxBuffer: 32 * 1024 * 1024 });
-  const tgz = execFileSync('gzip', ['-n9'], { input: tar });
+  const tgz = execFileSync('gzip', ['-n9'], { input: tar, maxBuffer: tar.byteLength });
   const out = path.join(apps, 'fonts-office.tar.gz');
   fs.writeFileSync(out, tgz);
   console.log(`${out}: ${tgz.byteLength} bytes, sha256 ${createHash('sha256').update(tgz).digest('hex')}, ${caches.size} font caches`);
