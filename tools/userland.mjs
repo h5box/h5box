@@ -67,11 +67,13 @@ export const ON_DEMAND = [
   { app: 'fd' },
   { data: 'tzdata' },
   { app: 'ffmpeg', commands: ['ffmpeg', 'ffprobe'] },
-  // The terminal of the display (tools/toolchain/build-foot.sh, foot-data.mjs): only in an image that names it (mkrootfs's NAMED_ONLY).
-  { app: 'foot', data: 'foot-data' },
-  // The CJK font layer (tools/toolchain/fonts-cjk.mjs): likewise.
+  // Desktop programs are only installed when named (mkrootfs's NAMED_ONLY).
+  { app: 'foot' },
+  { app: 'wordcraft' },
+  // Font configuration and layers can be shared by multiple programs or selected directly.
+  { data: 'foot-data' },
   { data: 'fonts-noto-sans-sc' },
-  { app: 'wordcraft', data: 'fonts-office' },
+  { data: 'fonts-office' },
 ];
 
 /**

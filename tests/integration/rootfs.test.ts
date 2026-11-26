@@ -319,8 +319,8 @@ describe('an image of some programs (docs/images.md)', () => {
       'wordcraft.wasm': 'w',
       'wordcraft-cli.wasm': 'c',
     });
-    const fonts = ['/etc/fonts/fonts.conf', '/etc/fonts/conf.d/65-office-fonts.conf',
-      '/usr/share/fonts/office/carlito/OFL.txt', '/usr/share/fonts/noto-sans-sc/NotoSansSC-Regular.otf'];
+    const officeFonts = ['/etc/fonts/fonts.conf', '/etc/fonts/conf.d/65-office-fonts.conf', '/usr/share/fonts/office/carlito/OFL.txt'];
+    const fonts = [...officeFonts, '/usr/share/fonts/noto-sans-sc/NotoSansSC-Regular.otf'];
     const defaults = await build(d);
     assert.ok(!defaults.paths.has('/usr/bin/wordcraft'));
     assert.ok(!defaults.paths.has('/usr/bin/wordcraft-cli'));
@@ -332,6 +332,10 @@ describe('an image of some programs (docs/images.md)', () => {
       for (const file of fonts) assert.ok(named.paths.has(file), file);
       assert.deepEqual(named.warnings, []);
     }
+    const office = await build(d, ['bash', 'fonts-office']);
+    for (const file of officeFonts) assert.ok(office.paths.has(file), file);
+    for (const app of ['foot', 'wordcraft', 'wordcraft-cli']) assert.ok(!office.paths.has(`/usr/bin/${app}`));
+    assert.deepEqual(office.warnings, []);
     const bare = await build(dir({ 'bash.wasm': 'b', 'wordcraft.wasm': 'w' }), ['bash', 'wordcraft']);
     assert.ok(bare.paths.has('/usr/bin/wordcraft'));
     assert.match(bare.warnings.join('\n'), /fonts-office\.tar\.gz/);
