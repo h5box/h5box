@@ -149,7 +149,8 @@ prepare_sources() {
     patch --batch --forward --fuzz=0 --no-backup-if-mismatch -p1 -d "$crate" <"$here/patches/harfbuzz-subset-vendor.patch"
     "$here/patch-craft-platform.sh" --clear-checksum "$crate"
   done
-  for entry in craft-proof-0.1.0=craft-proof-no-language-data.patch \
+  for entry in cap-primitives-4.0.3=cap-primitives-wali-openat2.patch \
+               craft-proof-0.1.0=craft-proof-no-language-data.patch \
                dirs-sys-0.5.0=dirs-sys-0.5-no-option-ext.patch \
                ring-0.17.14=ring-wali.patch \
                rustix-1.1.6=rustix-1.1-wali-syscall.patch; do
