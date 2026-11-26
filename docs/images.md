@@ -78,16 +78,19 @@ Portal 预览页）写得到，改了它们，以后起的 box 就会跑被改�
 | `python3.wasm` | `python3-lib.tar.gz`（标准库、pip） |
 | `python3-lib.tar.gz` | `python3.wasm` |
 | `git-remote-http.wasm` | `git.wasm` |
+| `foot.wasm`、`fonts-office.tar.gz` | `foot-data.tar.gz`（基础字面、fontconfig 配置） |
 
 | 想要（没有时程序在，少一部分功能） | |
 |---|---|
 | `git.wasm` | `git-remote-http.wasm`（HTTP(S) 传输）、`ca-certificates.crt` |
 | `curl.wasm`、`python3.wasm`、`node.jsexe` | `ca-certificates.crt` |
 | `file.wasm`、`tput.wasm` | `file-magic.tar.gz`、`terminfo.tar.gz`（登记表里的 `data`） |
+| `wordcraft.wasm`、`wordcraft-cli.wasm` | `foot-data.tar.gz`、`fonts-noto-sans-sc.tar.gz`、`fonts-office.tar.gz` |
 
 不自动带上的，要用就自己写上：
 
 - `wl-copy`、`wl-paste` 用于盒内剪贴板，只有 `--programs` 点名才安装。用前要启用显示，参见 [剪贴板](display.md#剪贴板)。
+- `wordcraft`、`wordcraft-cli` 按名字安装，并带上上表的字体数据。可用 `box.display.launch('wordcraft.desktop')` 启动桌面版。
 - `busybox` 或 `bash`：没有它们 `/bin/sh` 是 toolbox 的小 shell，agent 的 shell 会话起不来（`ShellSession` 要 bash 或 BusyBox），
   npm 的脚本也只能跑最简单的。
 - `tlsproxy`：fetch 网络（`boot({ network: { fetch } })`）上的 HTTPS 由它终结（[fetch-network.md](fetch-network.md)）；

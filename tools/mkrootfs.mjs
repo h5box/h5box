@@ -626,11 +626,11 @@ Writes a root filesystem image for boot({ rootfs }) and h5box --rootfs (docs/ima
 its SHA-256, which boot({ rootfsSha256 }) pins it by.
 
   --apps <dir>          the programs to put in it: every file of <dir> (<name>.wasm, node.jsexe,
-                        <name>.tar.gz, ca-certificates.crt) but foot, lvgl-demo, the GL demos and the CJK fonts
-                        (fonts-noto-sans-sc); without it, only the bundled toolbox
+                        <name>.tar.gz, ca-certificates.crt) except the named-only programs and data
+                        in docs/images.md; without it, only the bundled toolbox
   --programs <names>    only these of them (a name is a file name without its extension, e.g.
                         busybox,node,npm), with the files they need (npm: node; python3: its library;
-                        git: its HTTP transport; HTTPS clients: ca-certificates; foot: its fonts)
+                        git: its HTTP transport; HTTPS clients: ca-certificates; foot and WordCraft: fonts)
   --wheels <names>      Python packages to install into the image (e.g. numpy,pyyaml): the wheel of each
                         in <dir>/wheels, as the box's pip installs it (pip list shows it, pip uninstall
                         removes it), with the packages it needs that <dir>/wheels has; python3 comes

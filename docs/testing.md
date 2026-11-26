@@ -581,6 +581,9 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
 - 剪贴板控制协议的门槛用带 `wl-copy`、`wl-paste` 的程序包。`affected` 的计划须包含
   `display-data-control.test.ts` 与 Chromium、Firefox 的 `99-display-data-control.mjs`，没有选到时经 `--plan-file` 加上。
   两个浏览器还要有 `egui-glow-demo`，验证普通 Wayland 客户端和两个命令互通。WebKit 只作记录。
+- WordCraft 的门槛用 `apps-wordcraft.tgz`。把集成 `wordcraft.test.ts`、`rootfs.test.ts` 和两种浏览器的 `99-display-wordcraft.mjs`
+  加入 `affected` 计划，并保留上面的剪贴板与 egui 步骤。页面和 frame 都验证 DOCX 的绘制、简中输入、保存和富文本粘贴。
+  Chromium 页面另测内置选择框和 egui 互相粘贴。Node 与 WebKit 核对桌面版无 GPU 时会报错退出。
 - 浏览器步骤 `98-agent-desktop`（[agent.md](agent.md) 的“桌面工具”、[display.md](display.md) 的“输入的来源与仲裁”）：页面上的屏幕 1600×1000、
   截图缩到 1356×847，agent 照缩过的图点中 C 客户的窗口；真鼠标按着时 agent 的输入被拒、松开后等过安静时间再做；agent 按着键时用户一动先替它
   松开、下一次调用被告知；点外壳的面板、桌面模式下按任务栏或启动器也算用户的输入；容器变了大小旧坐标被拒、重新截图后点中；“正在操作”的

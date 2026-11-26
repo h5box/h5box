@@ -378,6 +378,10 @@ FreeType、Expat 和 fontconfig 与 foot 共用 `build-font-libs.sh` 的配方�
 fontconfig 查找。两个程序用 `opt-level=z`、fat LTO 和一个 codegen unit 链接，再过 Asyncify
 与信号检查。按 [镜像用法](images.md#放自己的文件) 选装，程序包见 [第三方清单](third-party-programs.md)。
 
+启用显示后，可用 `box.display.launch('wordcraft.desktop', { files: ['/tmp/example.docx'] })` 从桌面条目打开文档。
+条目设好内置选择框。直接用 `box.exec` 启动时设置 `WORDCRAFT_FILE_DIALOG=builtin`，用 `LANG=zh_CN.UTF-8` 选择简体中文。
+CLI 转换示例：`wordcraft-cli convert input.txt output.docx`，用 `wordcraft-cli text output.docx` 读回文本。
+
 在 g14（rustc 1.102.0-nightly `5df8c02af`）上的测量以字节为单位，下表的 gzip 用 `gzip -n -9`。
 
 | 产物 | 上游 release 链接体积 | 体积优化后链接体积 | 预处理后 | gzip -9 | 预处理耗时 / 峰值 RSS |
@@ -442,6 +446,16 @@ Chromium 153 和 Firefox 155 的页面与 frame 中打开该文档，截图有�
 20 页这组每种浏览器各跑一次，用的是光标修复前的程序。光标每 530 ms 改变亮灭，
 淡入淡出时每 16 ms 请求一次重画。选中文字时没有淡入淡出，计时仍唤醒界面。
 `wordcraft-idle.patch` 在 WALI 保持聚焦光标常亮，键入时的移动动画和 IME 上报照旧。
+
+用交付的 Wasm 重测 20 页文档。打开后、点击光标后、整篇选中、键入后，各静置 4 秒。
+表里的首帧与键入耗时取观察到的第一次换帧。换帧计数和截图采样会影响键入数字。
+
+| 浏览器 | 启动到首次换帧 | 键入到换帧 | 各段空闲 CPU / 换帧 | 线性内存 / 线程 |
+| --- | ---: | ---: | ---: | ---: |
+| Chromium 153 | 2,364 ms | 158 ms | 0 ms / 0 | 81 MiB / 10–11 |
+| Firefox 155 | 2,007 ms | 113 ms | 0 ms / 0 | 78 MiB / 10–11 |
+
+键入后两个浏览器都观察到 4 次换帧。复制能读到首末页，保存后 CLI 能读回修改。
 
 在固定 g14、相同容器路径与同一套静态库的条件下，将共用脚本换回 `f05b004`，重编后四个
 `wgpu-rs-*` 和两个 egui 示例的链接产物逐字节相同。用 w10 同样对照的 `rustix-check` 也相同。
