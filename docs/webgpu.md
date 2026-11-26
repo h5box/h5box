@@ -378,14 +378,16 @@ Worker 里没有 adapter 时由 eframe 自己建 GLES 后端。四者用 winit 0
 GL 两版在 Chromium 和 Firefox 的页面与 frame 模式都核对了屏幕和盒内像素、关窗、缩放、按键与中文组字、可区分的汉字以及嵌入方读写文本剪贴板。
 `--frames 8` 的读回像素也单独检查。Linux 工作站上的 WebKit 与 Node 没有这条渲染通路，两种示例分别报出原因并非零退出。
 
-WebGPU 两版（6ea9ca7，只在本机核对）：
+WebGPU 两版（6ea9ca7；画图与读回在工作站 49fb317 的门槛里核对）：
 
 - 带开关的 Chromium 158（上文“浏览器与测试用的开关”）里，页面与 frame 上的按键、中文组字、剪贴板、缩放、关窗、静止时不呈现都通过，
   stderr 是 `h5box-wgpu: backend webgpu`，没有校验错误（h5box-wgpu 把 uncaptured 错误报成 panic）。**画到页面与 `--frames 8` 的读回在 158 上
-  失败**：canvas 不上页面、`mapAsync` 失败，程序退出 4，同 C 的 wgpu-triangle 与 `wgpu-rs-triangle-webgpu`。要在工作站的 Chromium 153 上核对，这一轮没跑。
+  失败**：canvas 不上页面、`mapAsync` 失败，程序退出 4，同 C 的 wgpu-triangle 与 `wgpu-rs-triangle-webgpu`。工作站带开关的 Chromium 153 上
+  页面与 frame 的画图、读回与上面的操作都对（49fb317 的门槛）。
 - Worker 里没有 adapter 时（不带开关的 Chromium、Node）：`egui-webgpu-demo` 在建窗口之前打出 `egui-webgpu-demo: display or renderer unavailable
   (webgpu: the browser gave no WebGPU adapter (…))`，退出 3，不挂住；`egui-webgpu-gl-demo` 打出 `h5box-wgpu: backend gl (webgpu: …)` 后在 GL 上画，
-  页面与 frame 的像素、读回与操作同 GL 两版，都过。Firefox、WebKit 本机没有，没跑（工作站的 Firefox 155 Worker 里没有 `navigator.gpu`，应同前者）。
+  页面与 frame 的像素、读回与操作同 GL 两版，都过。工作站的 Firefox 155（Worker 里没有 `navigator.gpu`）同样：只走 WebGPU 的说 “no GPU here”
+  退出 3，两条都开的退回 GL 画对（49fb317 的门槛）。WebKit 没跑。
 - h5box-wgpu 不用补：eframe 用到的表面能力（libwebgpu 先报 adapter 偏好的格式，eframe 取第一个 RGBA8 或 BGRA8 的非 sRGB 格式，不透明窗口的
   alpha 用 `Auto`）、改大小时重配表面、`write_buffer_with` 的暂存、截图读回（复制管线的 `get_bind_group_layout` 与 `map_async`）、每个视口一个
   表面，现有代码都有。egui-wgpu 只在只走 WebGPU 那版改一处日志（adapter 日志行里的厂商名来自 wgpu-hal 的表）。
@@ -417,7 +419,7 @@ GPU Worker 取执行命令的时间，不计自旋等待。CPU 的计时步长�
 | Firefox 155 | wgpu | 340–431 | 16.62–16.70 | 0.00–0.04 | 3.91–3.95 | 181–183 |
 | Firefox 155 | wgpu-rs-triangle | 216–231 | 16.69–16.70 | 0.00–0.04 | 3.46–3.58 | 119 |
 
-WebGPU 两版**还没在工作站上量**。下表是本机同一口径量的（6ea9ca7，`H5BOX_EGUI_BENCH=1`）：4 核的容器，Playwright 的 Chromium 158，五个程序都在
+WebGPU 两版没在工作站上量（回归的容器不传 `H5BOX_EGUI_BENCH`，要量得先让 `regress-docker` 能传）。下表是本机同一口径量的（6ea9ca7，`H5BOX_EGUI_BENCH=1`）：4 核的容器，Playwright 的 Chromium 158，五个程序都在
 步骤自己起的带开关的那个浏览器里，WebGL 与 WebGPU 都是 SwiftShader。本机的 WebGL 在 Worker 里同步等 GPU 进程（上文“数字”），GL 那几版的
 GPU Worker 一侧比工作站慢得多，只宜同表相比。158 上 WebGPU 的帧不上页面（见上），GPU Worker 照常执行与呈现。
 
