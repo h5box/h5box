@@ -1,0 +1,19 @@
+rustix 1.1.6 (Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT).
+WALI has 32-bit pointers and 64-bit libc syscall words.
+
+--- a/src/weak.rs
++++ b/src/weak.rs
+@@ -225,11 +225,11 @@
+             // On 64-bit platforms, also coerce `i64` and `u64` since `c_long`
+             // is 64-bit and can hold those values.
+-            #[cfg(target_pointer_width = "64")]
++            #[cfg(any(target_pointer_width = "64", all(target_arch = "wasm32", target_os = "linux")))]
+             impl AsSyscallArg for i64 {
+                 type SyscallArgType = ::libc::c_long;
+                 fn into_syscall_arg(self) -> Self::SyscallArgType { self }
+             }
+-            #[cfg(target_pointer_width = "64")]
++            #[cfg(any(target_pointer_width = "64", all(target_arch = "wasm32", target_os = "linux")))]
+             impl AsSyscallArg for u64 {
+                 type SyscallArgType = ::libc::c_ulong;
+                 fn into_syscall_arg(self) -> Self::SyscallArgType { self }

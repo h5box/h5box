@@ -147,11 +147,15 @@ prepare_sources() {
     patch --batch --forward --fuzz=0 --no-backup-if-mismatch -p1 -d "$crate" <"$here/patches/harfbuzz-subset-vendor.patch"
     "$here/patch-craft-platform.sh" --clear-checksum "$crate"
   done
-  local dirs_sys="$vendor/dirs-sys-0.5.0"
-  if [[ -d "$dirs_sys" ]]; then
-    patch --batch --forward --fuzz=0 --no-backup-if-mismatch -p1 -d "$dirs_sys" <"$here/patches/dirs-sys-0.5-no-option-ext.patch"
-    "$here/patch-craft-platform.sh" --clear-checksum "$dirs_sys"
-  fi
+  for entry in craft-proof-0.1.0=craft-proof-no-language-data.patch \
+               dirs-sys-0.5.0=dirs-sys-0.5-no-option-ext.patch \
+               ring-0.17.14=ring-wali.patch \
+               rustix-1.1.6=rustix-1.1-wali-syscall.patch; do
+    crate="$vendor/${entry%%=*}"
+    [[ -d "$crate" ]] || continue
+    patch --batch --forward --fuzz=0 --no-backup-if-mismatch -p1 -d "$crate" <"$here/patches/${entry#*=}"
+    "$here/patch-craft-platform.sh" --clear-checksum "$crate"
+  done
   for crate in "$vendor"/libc-0.2.*; do
     [[ -d "$crate" ]] || continue
     patch --batch --forward --fuzz=0 --no-backup-if-mismatch -p1 -d "$crate" <"$here/patches/libc-0.2-wali-cmsg.patch"
