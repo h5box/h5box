@@ -3,8 +3,7 @@ available on WALI and skip the optional dictionary and hyphenation data.
 
 --- a/build.rs
 +++ b/build.rs
-@@ -78,8 +78,12 @@
-     println!("cargo::rustc-check-cfg=cfg(craft_proof_embed, values(\"pl\", \"pt\", \"it\", \"de\", \"ru\"))");
+@@ -79,7 +79,11 @@
      let opted = opted_in();
      let required = std::env::var("CRAFT_I18N_REQUIRED").is_ok_and(|v| v.trim() == "1");
      let level = if required { "error" } else { "warning" };
