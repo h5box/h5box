@@ -1,0 +1,34 @@
+wait_for() runs a command without job control (as the box's agent shell
+does) with SIGINT caught by wait_sigint_handler, and first stores the handler
+it replaces in old_sigint_handler. A SIGINT that arrives between the two
+(right as sigaction returns) finds old_sigint_handler unset: the handler then
+installs the handler for a non-interactive shell (bash is sourcing a file),
+resends the signal and the shell dies of it. The comment above the code
+already calls it a race. h5box takes signals as a system call returns, so the
+window is the time a call waits for the kernel: an agent that interrupts a
+command as it starts loses its shell about once in 200 times. SIGINT is held
+off while the handlers are swapped.
+
+--- a/jobs.c
++++ b/jobs.c
+@@ -3088,7 +3088,12 @@
+   if (job_control == 0 || (subshell_environment&SUBSHELL_COMSUB))
+     {
+       SigHandler *temp_sigint_handler;
++      sigset_t iset, ioset;
+ 
++      /* A SIGINT that comes after wait_sigint_handler is installed and before
++	 old_sigint_handler is set finds nothing to restore: the shell then
++	 dies of it.  Hold it off until both are done. */
++      BLOCK_SIGNAL (SIGINT, iset, ioset);
+       temp_sigint_handler = old_sigint_handler;
+       old_sigint_handler = set_signal_handler (SIGINT, wait_sigint_handler);
+       if (old_sigint_handler == wait_sigint_handler)
+@@ -3099,6 +3104,7 @@
+       waiting_for_child = 0;
+       if (old_sigint_handler == SIG_IGN)
+ 	set_signal_handler (SIGINT, old_sigint_handler);
++      UNBLOCK_SIGNAL (ioset);
+     }
+ 
+   termination_state = last_command_exit_value;

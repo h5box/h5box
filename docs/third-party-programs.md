@@ -465,6 +465,12 @@ eframe 走 h5box-wgpu 的两个示例（[webgpu.md](webgpu.md)“eframe 0.37 第
   `f10b042d7ab8ac26d4481168fe258c11fb1515ac9ddeb8ee89087d323052da3b`（v0.5.0 里的是 58df833 编的，2,243,635 字节）。许可
   （GPL-2.0-only）与源码包不变；发版时上面表里这一行的提交换成 875eca2，源码附件照旧附 BusyBox 的源码。
 
+`bash.wasm` 要重编，还没进工作站的程序包：`build-bash.sh` 多打一份 h5box 的补丁 `patches/bash-wait-for-sigint.patch`
+（[toolchain.md](toolchain.md)“bash”：`wait_for` 换 SIGINT 处理函数时的竞争，agent 中止命令时偶尔弄死 shell）。本机在镜像
+`h5box-toolchain:g12` 上编、`prepare-wasm.mjs -O` 预处理后 2,310,850 字节，sha256 `db4ee855dcdcd228d5b11edcb3c8ac7da5fcc0261493e1c8e2bfada872f27013`
+（同一镜像不打这份补丁 2,310,766 字节）。许可（GPL-3.0-or-later）不变；发版时上面表里这一行写上 h5box 的补丁、换提交，源码附件带上补丁。
+没换之前，`agent.test.ts` 里不停写的作业被中止那一例（bash）约每 25 轮败一次（每轮 8 次中止都在命令刚起来时）。
+
 工作站的 `w10/apps-egui.tgz` 以 `apps-bbu.tgz` 为底，保留原有 114 个文件的内容，增加两份 WASM、两份 `.desktop` 及两份通用图标。
 整个新包 118,316,415 字节，sha256 `7e0f3bc2a25bc4b82b6a5525204fafd36d1cfb6167301608b9c626dc2009daad`。程序和字体层均由镜像点名装入。
 原包的 egui 条目和图标来自 Windows 检出，四份文本是 CRLF。下面的剪贴板候选包从提交归档重新生成了这四份文件。

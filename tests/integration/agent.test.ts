@@ -270,7 +270,9 @@ describe('shell session', { skip: !BUSYBOX && 'needs bash or BusyBox in demo/app
       }
     });
 
-    // Jobs that write without pause: the box serves some of their writes in the same go as the shell's mark.
+    // Jobs that write without pause: the box serves some of their writes in the same go as the shell's mark. Each
+    // abort comes as the command starts, when bash without patches/bash-wait-for-sigint.patch dies of the ^C about
+    // once in 200 times.
     it(`gives what its jobs write as the mark comes to the aborted command, not to the next (${name})`, { skip }, async () => {
       const own = await ShellSession.start(box, { cwd: '/root', killGraceMs: 2000, ...(shell ? { shell: [...shell] } : {}) });
       try {
