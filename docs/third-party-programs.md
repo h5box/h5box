@@ -416,23 +416,29 @@ sha256 `b43a248e07908f23ddfb72e669b2656e96c36fd8cb34e7c8db444b339c874710`）：=
 ## 下一个带程序包的版本要加的（未发布）
 
 wgpu 的自定义后端（[webgpu.md](webgpu.md)“Rust：wgpu”，分支 `wgpu-custom-backend`）的程序：**程序包还没编**。要在工作站上编成
-`w10/apps-wgrs.tgz`（= `apps-bbu.tgz` 加下表的新文件、换 `wgpu-rs-triangle.wasm`；不覆盖已有的包）：8cf1947 的 `build-wayland.sh`、
-`build-gles.sh`、`build-webgpu.sh` 之后 `rust/build-wgpu-rs.sh`，镜像 `h5box-toolchain-rust:g14`，`prepare-wasm.mjs -O` 预处理，
-`tools/toolchain/desktop.mjs` 放桌面条目；只在镜像点名时进去（`NAMED_ONLY`）。字节数是本机同一提交、同一镜像编的（预处理后），工作站编了
-以后换成那边的字节数与 sha256：
+`w10/apps-wgrs.tgz`（= `apps-egui.tgz` 加下表的新文件、换 `wgpu-rs-triangle.wasm`；不覆盖已有的包）：在工作站上用 82e8dfa（程序的
+源码同 8cf1947）依次跑 `build-wayland.sh`、`build-gles.sh`、`build-webgpu.sh`、`rust/build-wgpu-rs.sh`，镜像 `h5box-toolchain-rust:g14`，
+`prepare-wasm.mjs -O` 预处理，`tools/toolchain/desktop.mjs` 放桌面条目；只在镜像点名时进去（`NAMED_ONLY`）。整个包 121,849,109 字节，
+sha256 `db2c5f44e1f57888aba5c8d878a2633bd3c9ab3d03353645724a8eb732750f59`。同一次也重编了 egui 的两个示例，与 `apps-egui.tgz` 里的逐字节
+相同；它们的 `.desktop` 与图标改成 LF 换行（`apps-egui.tgz` 里是 CRLF：那个包是在 Windows 的检出上打的；读桌面条目时去掉 `\r`，
+不影响使用）。
 
 | 文件 | 组件 | 许可 | 构建时的提交 |
 | --- | --- | --- | --- |
-| `wgpu-rs-triangle-webgpu.wasm`（2,945,408 字节；新） | h5box 的 Rust 示例（`rust/wgpu-rs-triangle/`，特性 `webgpu`）与 wgpu 的自定义后端 `rust/h5box-wgpu/`；wgpu 30.0.2 与 wgpu-types（不带 wgpu-core、naga、wgpu-hal、glow）、winit 与 Wayland 的 crate（同 wgpu-rs-triangle），Rust 的 std；静态链 libwebgpu、libwayland-client、libxkbcommon | 同上文 wgpu-rs-triangle 那一行 | 8cf1947 |
-| `wgpu-rs-triangle-both.wasm`（7,250,414；新） | 同上，特性 `webgpu gles`：两条后端都有，另静态链 libEGL、libGLESv2、libwayland-egl | 同上 | 8cf1947 |
-| `wgpu-rs-compute.wasm`（972,825；新） | h5box 的 Rust 计算示例（`rust/wgpu-rs-compute/`）与 h5box-wgpu；没有 winit；静态链 libwebgpu、libwayland-client | 同上 | 8cf1947 |
+| `wgpu-rs-triangle-webgpu.wasm`（2,945,412 字节；新） | h5box 的 Rust 示例（`rust/wgpu-rs-triangle/`，特性 `webgpu`）与 wgpu 的自定义后端 `rust/h5box-wgpu/`；wgpu 30.0.2 与 wgpu-types（不带 wgpu-core、naga、wgpu-hal、glow）、winit 与 Wayland 的 crate（同 wgpu-rs-triangle），Rust 的 std；静态链 libwebgpu、libwayland-client、libxkbcommon | 同上文 wgpu-rs-triangle 那一行 | 8cf1947 |
+| `wgpu-rs-triangle-both.wasm`（7,250,403；新） | 同上，特性 `webgpu gles`：两条后端都有，另静态链 libEGL、libGLESv2、libwayland-egl | 同上 | 8cf1947 |
+| `wgpu-rs-compute.wasm`（972,856；新） | h5box 的 Rust 计算示例（`rust/wgpu-rs-compute/`）与 h5box-wgpu；没有 winit；静态链 libwebgpu、libwayland-client | 同上 | 8cf1947 |
 | `wgpu-rs-triangle.wasm`（6,640,574；重编） | 同上文那一行；源码改了取 adapter 的那段与读回失败时的退出 | 同上 | 8cf1947 |
 | `wgpu-rs-triangle-webgpu.desktop`、`.svg`，`wgpu-rs-triangle-both.desktop`、`.svg` | h5box 的桌面条目与通用图标 | Apache-2.0（h5box 的） | 8cf1947 |
 
 - crate：新的只有 h5box 自己的 h5box-wgpu 与 wgpu-rs-compute（路径依赖，Apache-2.0 OR MIT）；三个新程序的 `crates.txt` 除此之外都是
   wgpu-rs-triangle 那份的子集（逐个对过），许可同上。没有拷别人的代码（webgpu.md“自定义后端”）。
+- sha256：`-webgpu` `f8ff5ca8e0144b1e98ab28103a46434d621a5242ac44873c9576ad98f49b32f7`，`-both`
+  `8c3ff1086ea9a5e277ab32757fdd5777c9d134ef3b00bff0d1342f96d2cb205c`，`wgpu-rs-compute`
+  `736e88401308574deeaff60d433037e224a9615ad920b3efe7a84d70235ae71f`，`wgpu-rs-triangle`
+  `44962a3943dc3f8a347fee841ea217a5cb32bb0643f4a6f65d3365eeef28fd8b`。
 - 已改好：`components.tsv` 的四行 `cargo`（8cf1947），`THIRD-PARTY.md.in`（文件表、桌面条目、构建表 wgpu-rs 一行改 8cf1947、生成的
-  `ffi.rs`），`README-src.md.in`，NOTICE 接在 wgpu-rs-triangle 那一段后加一段。编了程序包以后在这里补字节数、sha256 与包的 sha256。
+  `ffi.rs`），`README-src.md.in`，NOTICE 接在 wgpu-rs-triangle 那一段后加一段。
 
 在工作站的程序包 `w10/apps-bbu.tgz` 里（= `apps-dk1b.tgz` 只换 `busybox.wasm`，别的 113 个文件逐字节相同）：
 
