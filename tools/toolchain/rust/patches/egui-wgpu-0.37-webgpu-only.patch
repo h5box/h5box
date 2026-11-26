@@ -1,0 +1,47 @@
+egui-wgpu 0.37.0 (MIT OR Apache-2.0), on WebGPU alone (patch-wasm-linux.sh --webgpu-only): wgpu has no wgpu-hal there,
+whose table names the vendor in the adapter's log line; say its id, as on the web.
+
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -499,19 +499,7 @@
+         write!(summary, ", driver_info: {driver_info:?}").ok();
+     }
+     if *vendor != 0 {
+-        #[cfg(not(target_arch = "wasm32"))]
+-        {
+-            write!(
+-                summary,
+-                ", vendor: {} (0x{vendor:04X})",
+-                parse_vendor_id(*vendor)
+-            )
+-            .ok();
+-        }
+-        #[cfg(target_arch = "wasm32")]
+-        {
+-            write!(summary, ", vendor: 0x{vendor:04X}").ok();
+-        }
++        write!(summary, ", vendor: 0x{vendor:04X}").ok();
+     }
+     if *device != 0 {
+         write!(summary, ", device: 0x{device:02X}").ok();
+@@ -535,20 +523,3 @@
+ 
+     summary
+ }
+-
+-/// Tries to parse the adapter's vendor ID to a human-readable string.
+-#[cfg(not(target_arch = "wasm32"))]
+-pub fn parse_vendor_id(vendor_id: u32) -> &'static str {
+-    match vendor_id {
+-        wgpu::hal::auxil::db::amd::VENDOR => "AMD",
+-        wgpu::hal::auxil::db::apple::VENDOR => "Apple",
+-        wgpu::hal::auxil::db::arm::VENDOR => "ARM",
+-        wgpu::hal::auxil::db::broadcom::VENDOR => "Broadcom",
+-        wgpu::hal::auxil::db::imgtec::VENDOR => "Imagination Technologies",
+-        wgpu::hal::auxil::db::intel::VENDOR => "Intel",
+-        wgpu::hal::auxil::db::mesa::VENDOR => "Mesa",
+-        wgpu::hal::auxil::db::nvidia::VENDOR => "NVIDIA",
+-        wgpu::hal::auxil::db::qualcomm::VENDOR => "Qualcomm",
+-        _ => "Unknown",
+-    }
+-}

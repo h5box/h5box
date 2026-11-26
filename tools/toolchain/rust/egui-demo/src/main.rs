@@ -6,9 +6,9 @@ use std::time::{Duration, Instant};
 
 use eframe::{App, Frame, NativeOptions, Renderer, egui};
 
-#[cfg(not(feature = "wgpu"))]
+#[cfg(not(any(feature = "wgpu", feature = "webgpu")))]
 const NAME: &str = "egui-glow-demo";
-#[cfg(feature = "wgpu")]
+#[cfg(all(feature = "wgpu", not(feature = "webgpu")))]
 const NAME: &str = "egui-wgpu-demo";
 
 const CJK: &str = "中文显示";
@@ -150,9 +150,9 @@ fn main() -> ExitCode {
     };
     #[allow(unused_mut)] // only wgpu needs adapter options
     let mut native = NativeOptions {
-        #[cfg(not(feature = "wgpu"))]
+        #[cfg(not(any(feature = "wgpu", feature = "webgpu")))]
         renderer: Renderer::Glow,
-        #[cfg(feature = "wgpu")]
+        #[cfg(any(feature = "wgpu", feature = "webgpu"))]
         renderer: Renderer::Wgpu,
         viewport: egui::ViewportBuilder::default()
             .with_app_id(NAME)
@@ -171,6 +171,18 @@ fn main() -> ExitCode {
             ..Default::default()
         });
         native.wgpu_options.wgpu_setup = eframe::egui_wgpu::WgpuSetup::CreateNew(setup);
+    }
+    // With wgpu besides, the GL setup above stays when WebGPU gives no adapter.
+    #[cfg(feature = "webgpu")]
+    match webgpu() {
+        Ok(setup) => native.wgpu_options.wgpu_setup = setup,
+        #[cfg(feature = "wgpu")]
+        Err(why) => eprintln!("h5box-wgpu: backend gl ({why})"),
+        #[cfg(not(feature = "wgpu"))]
+        Err(why) => {
+            eprintln!("{NAME}: display or renderer unavailable ({why})");
+            return ExitCode::from(3);
+        }
     }
 
     let captured = Arc::new(AtomicBool::new(false));
@@ -198,4 +210,28 @@ fn main() -> ExitCode {
         return ExitCode::from(4);
     }
     ExitCode::SUCCESS
+}
+
+// The WebGPU builds' names after main, so that the lines before are those glow's and wgpu's were built from (their
+// panic messages' places are in the programs).
+#[cfg(all(feature = "webgpu", not(feature = "wgpu")))]
+const NAME: &str = "egui-webgpu-demo";
+#[cfg(all(feature = "webgpu", feature = "wgpu"))]
+const NAME: &str = "egui-webgpu-gl-demo";
+
+/// h5box's WebGPU (h5box-wgpu): the device for eframe to paint with, made before the window (WebGPU's adapter is not
+/// the window's; eframe makes the window's surface on the instance). Says "h5box-wgpu: backend webgpu" on stderr.
+/// Err: why WebGPU gives none ("webgpu: ...").
+#[cfg(feature = "webgpu")]
+fn webgpu() -> Result<eframe::egui_wgpu::WgpuSetup, String> {
+    use eframe::egui_wgpu::{WgpuSetup, WgpuSetupExisting, wgpu};
+    // No surface yet; GL is eframe's (above), so h5box-wgpu is built without its own.
+    let gl = wgpu::InstanceDescriptor::new_without_display_handle;
+    let h5box_wgpu::Picked { instance, adapter, .. } = h5box_wgpu::pick(wgpu::PowerPreference::None, gl, |_| Ok(None))?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_limits: wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits()),
+        ..Default::default()
+    }))
+    .map_err(|e| format!("webgpu: {e}"))?;
+    Ok(WgpuSetup::Existing(WgpuSetupExisting { instance, adapter, device, queue }))
 }
