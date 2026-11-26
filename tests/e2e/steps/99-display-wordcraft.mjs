@@ -146,9 +146,18 @@ async function save(p, file, assert) {
 
 async function checkDocumentClipboard(p, assert, expected) {
   const rich = 'Rich paste from h5box';
-  await p.evaluate((text) => window.box.display.writeClipboard(text), rich);
-  await waitFor(() => p.evaluate(() => window.box.display.readClipboard()), (text) => text === rich, 'writeClipboard publishes text');
-  await p.waitForTimeout(750);
+  await p.evaluate((text) => {
+    const run = (window.wlCopyRun = { result: null, stderr: '' });
+    const decoder = new TextDecoder();
+    const proc = window.box.run('/usr/bin/wl-copy', ['--foreground', '--type', 'text/plain;charset=utf-8'], {
+      stdin: text,
+      onStderr: (bytes) => { run.stderr += decoder.decode(bytes, { stream: true }); },
+    });
+    proc.exited.then((status) => { run.result = status; }, (error) => { run.result = { error: String(error) }; });
+  }, rich);
+  await waitFor(() => p.evaluate(async () => ({ text: await window.box.display.readClipboard(), run: window.wlCopyRun })),
+    (state) => state.text === rich || state.run?.result, 'wl-copy publishes text');
+  await p.waitForTimeout(250);
   await ctrl(p, 'KeyV');
   const pasted = await save(p, DOCUMENT_PATH, assert);
   assert.equal(pasted, expected + rich);
