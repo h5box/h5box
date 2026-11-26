@@ -174,9 +174,36 @@ up	imgui	imgui-1.93.0.tar.gz	LICENSE.txt
 up	noto-sans-sc	18_NotoSansSC.zip	LICENSE
 
 cargo	wgpu-rs-triangle	f28f030	rust/wgpu-rs-triangle/Cargo.lock
+cargo	egui-glow-demo	5a0deae	rust/egui-demo/Cargo.lock
+cargo	egui-wgpu-demo	5a0deae	rust/egui-demo/Cargo.lock
 
 crate-licence	profiling	1.0.18	LICENSE-APACHE	https://raw.githubusercontent.com/aclysma/profiling/8271551172eb6fa4cba47369aedd93790c623df9/LICENSE-APACHE	10d30a673cd5e9349bdc02aeb48f14b3386d27d0da32df8f0a555d4aa16aa551
 crate-licence	profiling	1.0.18	LICENSE-MIT	https://raw.githubusercontent.com/aclysma/profiling/8271551172eb6fa4cba47369aedd93790c623df9/LICENSE-MIT	c8167fdeeed46d3f244d3f85c5bf998ce889343691c32be2c61a8bc4b5c08333
+crate-licence	accesskit	0.25.2	LICENSE-APACHE	https://raw.githubusercontent.com/AccessKit/accesskit/f3026222559c7f5f46d8f25cb7404de68eb149f0/LICENSE-APACHE	62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a
+crate-licence	accesskit	0.25.2	LICENSE-MIT	https://raw.githubusercontent.com/AccessKit/accesskit/f3026222559c7f5f46d8f25cb7404de68eb149f0/LICENSE-MIT	23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3
+crate-licence	accesskit	0.25.2	LICENSE.chromium	https://raw.githubusercontent.com/AccessKit/accesskit/f3026222559c7f5f46d8f25cb7404de68eb149f0/LICENSE.chromium	845022e0c1db1abb41a6ba4cd3c4b674ec290f3359d9d3c78ae558d4c0ed9308
+crate-licence	ecolor	0.37.0	LICENSE-APACHE	https://raw.githubusercontent.com/emilk/egui/841a328ba2dd8f6996beb7189ebb7fc00e668a2a/LICENSE-APACHE	8173d5c29b4f956d532781d2b86e4e30f83e6b7878dce18c919451d6ba707c90
+crate-licence	ecolor	0.37.0	LICENSE-MIT	https://raw.githubusercontent.com/emilk/egui/841a328ba2dd8f6996beb7189ebb7fc00e668a2a/LICENSE-MIT	95ca92f5f8ea5231f1580b3a2a799e8260af3114b900e1def5355a7f44bcf60c
+crate-licence	eframe	0.37.0	LICENSE-APACHE	https://raw.githubusercontent.com/emilk/egui/3c6eb8261c3293ad9c7ea1ed58487e038860ebef/LICENSE-APACHE	8173d5c29b4f956d532781d2b86e4e30f83e6b7878dce18c919451d6ba707c90
+crate-licence	eframe	0.37.0	LICENSE-MIT	https://raw.githubusercontent.com/emilk/egui/3c6eb8261c3293ad9c7ea1ed58487e038860ebef/LICENSE-MIT	95ca92f5f8ea5231f1580b3a2a799e8260af3114b900e1def5355a7f44bcf60c
+crate-licence	egui	0.37.0	LICENSE-APACHE	https://raw.githubusercontent.com/emilk/egui/841a328ba2dd8f6996beb7189ebb7fc00e668a2a/LICENSE-APACHE	8173d5c29b4f956d532781d2b86e4e30f83e6b7878dce18c919451d6ba707c90
+crate-licence	egui	0.37.0	LICENSE-MIT	https://raw.githubusercontent.com/emilk/egui/841a328ba2dd8f6996beb7189ebb7fc00e668a2a/LICENSE-MIT	95ca92f5f8ea5231f1580b3a2a799e8260af3114b900e1def5355a7f44bcf60c
+crate-licence	egui-wgpu	0.37.0	LICENSE-APACHE	https://raw.githubusercontent.com/emilk/egui/841a328ba2dd8f6996beb7189ebb7fc00e668a2a/LICENSE-APACHE	8173d5c29b4f956d532781d2b86e4e30f83e6b7878dce18c919451d6ba707c90
+crate-licence	egui-wgpu	0.37.0	LICENSE-MIT	https://raw.githubusercontent.com/emilk/egui/841a328ba2dd8f6996beb7189ebb7fc00e668a2a/LICENSE-MIT	95ca92f5f8ea5231f1580b3a2a799e8260af3114b900e1def5355a7f44bcf60c
+crate-licence	egui-winit	0.37.0	LICENSE-APACHE	https://raw.githubusercontent.com/emilk/egui/841a328ba2dd8f6996beb7189ebb7fc00e668a2a/LICENSE-APACHE	8173d5c29b4f956d532781d2b86e4e30f83e6b7878dce18c919451d6ba707c90
+crate-licence	egui-winit	0.37.0	LICENSE-MIT	https://raw.githubusercontent.com/emilk/egui/841a328ba2dd8f6996beb7189ebb7fc00e668a2a/LICENSE-MIT	95ca92f5f8ea5231f1580b3a2a799e8260af3114b900e1def5355a7f44bcf60c
+crate-licence	egui_glow	0.37.0	LICENSE-APACHE	https://raw.githubusercontent.com/emilk/egui/841a328ba2dd8f6996beb7189ebb7fc00e668a2a/LICENSE-APACHE	8173d5c29b4f956d532781d2b86e4e30f83e6b7878dce18c919451d6ba707c90
+crate-licence	egui_glow	0.37.0	LICENSE-MIT	https://raw.githubusercontent.com/emilk/egui/841a328ba2dd8f6996beb7189ebb7fc00e668a2a/LICENSE-MIT	95ca92f5f8ea5231f1580b3a2a799e8260af3114b900e1def5355a7f44bcf60c
+crate-licence	emath	0.37.0	LICENSE-APACHE	https://raw.githubusercontent.com/emilk/egui/841a328ba2dd8f6996beb7189ebb7fc00e668a2a/LICENSE-APACHE	8173d5c29b4f956d532781d2b86e4e30f83e6b7878dce18c919451d6ba707c90
+crate-licence	emath	0.37.0	LICENSE-MIT	https://raw.githubusercontent.com/emilk/egui/841a328ba2dd8f6996beb7189ebb7fc00e668a2a/LICENSE-MIT	95ca92f5f8ea5231f1580b3a2a799e8260af3114b900e1def5355a7f44bcf60c
+crate-licence	epaint	0.37.0	LICENSE-APACHE	https://raw.githubusercontent.com/emilk/egui/841a328ba2dd8f6996beb7189ebb7fc00e668a2a/LICENSE-APACHE	8173d5c29b4f956d532781d2b86e4e30f83e6b7878dce18c919451d6ba707c90
+crate-licence	epaint	0.37.0	LICENSE-MIT	https://raw.githubusercontent.com/emilk/egui/841a328ba2dd8f6996beb7189ebb7fc00e668a2a/LICENSE-MIT	95ca92f5f8ea5231f1580b3a2a799e8260af3114b900e1def5355a7f44bcf60c
+crate-licence	epaint_default_fonts	0.37.0	LICENSE-APACHE	https://raw.githubusercontent.com/emilk/egui/841a328ba2dd8f6996beb7189ebb7fc00e668a2a/LICENSE-APACHE	8173d5c29b4f956d532781d2b86e4e30f83e6b7878dce18c919451d6ba707c90
+crate-licence	epaint_default_fonts	0.37.0	LICENSE-MIT	https://raw.githubusercontent.com/emilk/egui/841a328ba2dd8f6996beb7189ebb7fc00e668a2a/LICENSE-MIT	95ca92f5f8ea5231f1580b3a2a799e8260af3114b900e1def5355a7f44bcf60c
+crate-licence	epaint_default_fonts	0.37.0	Hack-Regular.txt	https://raw.githubusercontent.com/emilk/egui/841a328ba2dd8f6996beb7189ebb7fc00e668a2a/crates/epaint_default_fonts/fonts/Hack-Regular.txt	47c0cccbeec7e8614548cc485588b28149e7874188df5f41b36efebcee285c87
+crate-licence	epaint_default_fonts	0.37.0	UFL.txt	https://raw.githubusercontent.com/emilk/egui/841a328ba2dd8f6996beb7189ebb7fc00e668a2a/crates/epaint_default_fonts/fonts/UFL.txt	2f0015108d68627bd788d313f529c21ff4da2c2c42a5e1f3883acc83480f9002
+crate-licence	epaint_default_fonts	0.37.0	emoji-icon-font-mit-license.txt	https://raw.githubusercontent.com/emilk/egui/841a328ba2dd8f6996beb7189ebb7fc00e668a2a/crates/epaint_default_fonts/fonts/emoji-icon-font-mit-license.txt	b9d2c1d909aa149996fd4c91dcb92b2362a04431640c1d200959da94caf8cde1
+crate-licence	epaint_default_fonts	0.37.0	OFL.txt	https://raw.githubusercontent.com/emilk/egui/841a328ba2dd8f6996beb7189ebb7fc00e668a2a/crates/epaint_default_fonts/fonts/OFL.txt	6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2
 pin	8f3a273	Dockerfile	LINUX_SHA256
 up	linux-uapi	linux-6.18.63.tar.xz	COPYING
 part	llvm	llvm-project-23.1.0.src.tar.xz	ab1f0e3ec52448c33e8782eaf0422504b87c7b016b22514653ee0d8fcee479ff	compiler-rt	https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.0/llvm-project-23.1.0.src.tar.xz	compiler-rt/LICENSE.TXT

@@ -362,6 +362,21 @@ relay；新线程把别的线程的广播当成起动消息；`docs/architecture
 | 070b214（v0.5.0 定版的树：frame 的通道只服务 frame 自己要调的方法、源码附件只略去第一类、发布件带 `LICENSES/`、版本号 0.5.0；整套） | 1 | 42：967/0（跳过 1） | 990：1202/1（跳过 2）；单跑 11 路两次各 1202/1，按 3 路单跑 559：1203/0（跳过 2） | 791：477/0（跳过 1） | 987：448/0（跳过 25） | 只作记录：75 个步骤文件跑完 74 个，败 2 条（worker 复用 600 个进程；`fd` 的 `-x`/`-X`，那一片随后卡住，到 1 小时时限被停） | 245：171/0（跳过 18） | 3903 | 集成：整套里 bash 会话中止后多一个换行（新，已列）；单跑 11 路时两次都是 worker 的 BroadcastChannel（已列） |
 | 875eca2（BusyBox 打开 Unicode 的三项，`ls` 与交互 shell 不再把中文显示成 `?`；程序包换成 `apps-bbu.tgz`（= `apps-dk1b.tgz` 只换 `busybox.wasm`）；按 `affected` 的计划加跑 `userland`、`rootfs` 两个集成文件与 `46-userland`） | 1 | 3：37/0 | 20：247/0 | 11：43/0（跳过 33） | 12：43/0（跳过 33） | 没跑 | 没跑 | 41 | 无 |
 
+`5a0deae` 的 eframe 门槛在工作站通过，记录在 `w11-regress/results/egui-affected-1126-090430/`。用 `apps-egui.tgz` 和
+`affected` 的计划，经 `--plan-file` 加跑 egui 的 Node 和浏览器文件。各道均无失败。
+
+| 环境 | 通过 | 跳过 | 耗时（s） |
+| --- | ---: | ---: | ---: |
+| 类型检查 | 1 | 0 | 2.2 |
+| 单元 | 52 | 0 | 6.4 |
+| Node 集成 | 1,207 | 2 | 1,139 |
+| Chromium | 485 | 1 | 888 |
+| Firefox | 456 | 25 | 1,049 |
+| WebKit（只记录 egui 步骤） | 4 | 33 | 6.5 |
+| Chromium 无程序包 | 3 | 27 | 1.8 |
+
+另重编 `rustix-check`、rg、fd 和 `wgpu-rs-triangle`，链接产物逐字节相同。后三个程序过预处理后也与现有程序包里的文件一致。
+
 Firefox 里本地目录的 1000 个文件（`76-localdir`，11-22，修在回归的容器上）：持久卷第 1 步的门槛（7cd4087，按改动）里这一步超过
 300 s 的时限，下一步因为它留下的循环还在写而多出一个目录；合入之前的树（07cdd6a）用同一份计划、同样的分核再跑，败在同一处，
 所以与那一批无关。这一步在 Firefox 里历来随负载在 17–168 s 之间，这两轮是头一回超时。只跑这一个步骤文件（两种浏览器各一页，
@@ -556,6 +571,11 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
   Chromium 在运行用的浏览器里画，每帧的数在步骤自己起的带开关 Chromium 里与 `wgpu-triangle` 轮流量（只记不按速度卡）；Firefox 的无头模式下 Worker
   没有 WebGL，步骤在自己起的 Xvfb 上另起一个 Firefox（同 `95-display-gl`），机器没有 Xvfb 时只核对“没有 adapter、退出码 3”；WebKit 核对的也是这一条。
   程序包里没有 `wgpu-rs-triangle.wasm`（`apps-g14` 起）时带原因跳过。集成 `wgpu-rs.test.ts`：Node 里程序得到没有 adapter、退出码 3，不挂住。
+- 浏览器步骤 `99-display-egui` 在 Chromium 与带 Xvfb 的 Firefox 上测两种渲染器，核对页面和 frame 的帧、按钮、文本、缩放、关窗和读回像素。
+  Playwright 的 Firefox 无法操作跨源 frame 的文档。那一路用 `box.display.input()` 给 Wayland 发键鼠及组字，其余场景通过浏览器事件输入。
+  没有 Worker WebGL 2 时核对两个程序的退出码和报错。集成 `egui.test.ts` 在 Node 核对同样的失败。
+  两份 rustix ABI 夹具另在原生 Linux 和盒内各自运行，核对输出。
+  工作站用 `apps-egui.tgz` 跑门槛。`H5BOX_EGUI_BENCH=1` 时只量性能，每个场景两次并交换次序。数字不设回归阈值。
 - 浏览器步骤 `98-agent-desktop`（[agent.md](agent.md) 的“桌面工具”、[display.md](display.md) 的“输入的来源与仲裁”）：页面上的屏幕 1600×1000、
   截图缩到 1356×847，agent 照缩过的图点中 C 客户的窗口；真鼠标按着时 agent 的输入被拒、松开后等过安静时间再做；agent 按着键时用户一动先替它
   松开、下一次调用被告知；点外壳的面板、桌面模式下按任务栏或启动器也算用户的输入；容器变了大小旧坐标被拒、重新截图后点中；“正在操作”的

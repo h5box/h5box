@@ -92,7 +92,7 @@ h5box/
 ├── tools/            prepare-wasm、build-programs、mkimage、mkrootfs、wheels、userland.mjs（按需程序登记表）、
 │                     cors-proxy.mjs（跨域代理）、empty-package/（空包）、release/（出发版附件）。禁：被 src/ 导入
 │   ├── toolchain/    C/C++ 工具链：wali-cc、构建脚本、补丁、node-native/、ffmpeg/、wheels/（包配方）、wayland/（显示的客户）
-│   │   └── rust/     Rust 工具链：Dockerfile、wali-rust-ld、unwind.c、std 补丁、rg、fd 与 wgpu 的配方
+│   │   └── rust/     Rust 工具链、std 与 rustix 补丁、rg、fd、wgpu 和 eframe 示例的构建配方
 │   └── nodejs/       Node.js 运行时的构建（含打包 npm）、夹具获取、Node 自带测试的运行器
 ├── scripts/          build.mjs（esbuild 打包）、serve.mjs（静态服务器：COOP/COEP，frame 页面另发 DIP）
 ├── demo/             演示页：xterm 终端、进程面板、Files 栏、Portal 预览与分享、活动面板（审计）；apps/ 放第三方产物，禁入库
@@ -158,6 +158,7 @@ flowchart TB
 - `docs/testing.md`：回归手册：两档（按改动、整套）、命令、选择规则、收尾检查、结果文件、在 Docker 里各道同时跑。
 - `docs/architecture.md`：架构、镜像格式、Portal 与中继、出站网络、隔离的源、信号、进程之间、Node.js、浏览器差异与缺口。
 - `docs/toolchain.md`：C 工具链手册（镜像、编译与预处理、各程序的构建、C 扩展、Wayland 客户端栈、踩坑）；Rust 见 `toolchain-rust.md`。
+- `docs/toolchain-rust.md`：Rust/WALI 工具链、rustix 0.38 与 1.1、wgpu 与 eframe 两种渲染器的构建。
 - `docs/agent.md`：给外部 agent 的执行沙箱：`box.exec` 与进程控制、`h5box/agent` 的会话、文件与桌面工具、各家适配。
 - `docs/agent-remote.md`：agent 在服务器、box 在浏览器：部署、断线语义、MCP 与边车、协议（可照着实现另一端）、安全边界。
 - `docs/fetch-network.md`：免网关的 fetch 网络：分流、TLS 终结、证书与信任、头的规则、失败时、密钥注入与白名单。
@@ -245,8 +246,8 @@ flowchart TB
 - 11-21 用户决定：00:17 Python 的原生包预装进镜像、由嵌入方按清单挑（不发索引、不改 pip 配置）；08:43 lxml 写 GBK 不做，
   pip 能装的纯 Python 包不进程序包；19:25 下一个带程序包的版本起源码附件不放宽松许可组件的源码；11-24 19:08 范围：只略去只进宽松许可程序的那一类。
 - 11-22 04:40 用户决定（存储）：做持久卷（`docs/volumes.md`），不给逐文件挂载合批；存放处由嵌入方给；同卷第二个 box 拒绝（`EBUSY`），不给只读视图。
-- 11-22 07:11 用户决定（图形界面）：两条桥都做、重性能与体积，gui.md 七项取舍按建议；WebGPU 三步已合入（Rust 的 wgpu 走 gles 后端），两批并行。
-- 11-26 用户决定（图形界面）：06:52 wgpu 自定义后端（含退回 gles）、07:08 egui 各写成任务书（`docs/tasks/`）交出去做，这边不动。
+- 11-22 07:11 用户决定（图形界面）：两条桥都做，重性能与体积，`gui.md` 七项取舍按建议。Rust 的 wgpu 已走 GLES。
+- 11-26 06:52 与 07:08 用户决定：wgpu 自定义后端和 egui 分开做。07:25 同意另改 wali-musl，使 `syscall()` 不带 fork。
 - 11-24 用户决定（桌面）：04:17 轻量桌面，先只做电脑浏览器；08:05 内置程序用网页窗口做；09:53 程序打成应用包，用 frame 时谁都能装、不用时默认只嵌入方能装；
   09:58 给网址的程序暂不做；18:28 应用包的权限等于盒里任何一个程序的权限，信任边界是盒子而不是包；18:48 frame 模式下网页窗口默认开，应用包用同源。
   11-25 00:36 网页窗口现有的输入行为与应用包的现状（`web.links` 的名字、没有索引页、包不连盒里的服务）都接受；再做一轮就先发 v0.5.0。

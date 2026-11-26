@@ -422,6 +422,19 @@ sha256 `b43a248e07908f23ddfb72e669b2656e96c36fd8cb34e7c8db444b339c874710`）：=
   `f10b042d7ab8ac26d4481168fe258c11fb1515ac9ddeb8ee89087d323052da3b`（v0.5.0 里的是 58df833 编的，2,243,635 字节）。许可
   （GPL-2.0-only）与源码包不变；发版时上面表里这一行的提交换成 875eca2，源码附件照旧附 BusyBox 的源码。
 
+工作站的 `w10/apps-egui.tgz` 以 `apps-bbu.tgz` 为底，保留原有 114 个文件的内容，增加两份 WASM、两份 `.desktop` 及两份通用图标。
+整个新包 118,316,415 字节，sha256 `7e0f3bc2a25bc4b82b6a5525204fafd36d1cfb6167301608b9c626dc2009daad`。程序和字体层均由镜像点名装入。
+
+| 增加的程序 | 预处理后（字节） | sha256 |
+| --- | ---: | --- |
+| `egui-glow-demo.wasm` | 7,860,657 | `6a99a4cf49694c3206b0b97131c8e429aeb3bda21195efabceea8f82c86a7` |
+| `egui-wgpu-demo.wasm` | 11,638,048 | `5b382a65b1b2dc23a66a8cac76896c84466c8718fed3f80124cc3505bf727f17` |
+
+两个程序按 `5a0deae` 在 `h5box-toolchain-rust:g14` 构建并预处理。出源码附件时，将该提交的 `tools/toolchain/` 随工具链归档放入 `h5box-src/`。
+把 `crates-glow.txt` 和 `crates-wgpu.txt` 分别放到 `wheels/egui-glow-demo.crates.txt` 和 `wheels/egui-wgpu-demo.crates.txt`。
+`components.tsv` 钉了对应的 `Cargo.lock` 与上游许可文件，其中包括 epaint 自带字体的许可。CJK 使用包里已有的 Noto Sans SC 字体层。
+构建与选特性见 [Rust 工具链手册](toolchain-rust.md#eframe-与-winit-030)。
+
 ## 出附件：`tools/release/`
 
 ```sh

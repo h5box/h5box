@@ -446,6 +446,28 @@ crates and rustix are built with the changes that
 tools/toolchain/rust/patch-wasm-linux.sh and patch-rustix.sh make to them
 (a wasm32 Linux target is not a web page).
 
+The Rust toolchain also has WALI build patches for rustix 0.38.44
+(https://github.com/bytecodealliance/rustix, source revision
+acf4a284ea893efa93953e1ff2f2f0ab00be1cdc) and linux-raw-sys 0.4.15
+(https://github.com/sunfishcode/linux-raw-sys, source revision
+77e4a4223b14957ad8fa2958ea411cd4b54314e7). Both use Apache-2.0 WITH
+LLVM-exception OR Apache-2.0 OR MIT. The build copies the source packages
+with their copyright and licence files before applying the target changes.
+The egui build also applies the WALI epoll event layout to rustix 1.1.6
+under the same upstream licences.
+
+egui-glow-demo.wasm and egui-wgpu-demo.wasm contain eframe and egui 0.37.0
+(https://github.com/emilk/egui, MIT OR Apache-2.0), winit 0.30.13
+(Apache-2.0), their Wayland clipboard support, and respectively egui_glow
+and glutin or egui-wgpu and wgpu 30.0.2 with its GLES backend. They use the
+same static EGL, GLES, Wayland and libxkbcommon libraries as the Rust triangle.
+The build patches crates to select native Linux on WALI and omits winit's
+KDE blur bindings. The epaint default fonts include Hack (MIT and Bitstream
+Vera), Ubuntu Light (Ubuntu Font Licence 1.0) and egui's icon font (MIT).
+See the per-program crates.txt lists and the original licence texts for all
+dependencies, including the Chromium BSD licence carried by AccessKit.
+Noto Sans SC is read from the optional CJK image layer.
+
 The demo page's bundle, demo/dist/main.js (not in dist/), contains xterm.js
 (@xterm/xterm, MIT licence, Copyright (c) 2017-2019, The xterm.js authors,
 Copyright (c) 2014-2016, SourceLair Private Company, Copyright (c) 2012-2013,

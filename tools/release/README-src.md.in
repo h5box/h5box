@@ -10,11 +10,11 @@ h5box-apps-@VERSION@-source/
 │                      LVGL、raylib、Dear ImGui、libxkbcommon 是 GitHub 对该标签或提交的归档，WALI-<提交>-build-files.tar.gz 是 WALI 那个
 │                      提交的构建文件（Makefile、toolchains/）；khronos/、webgpu-headers/ 是按提交取的单个文件；
 │                      llvm/ 的 `llvm-project-23.1.0.src-compiler-rt.tar.gz` 是 builtins 的源码（见“工具链”）
-├── patches/           h5box 对第三方源码的补丁（8f3a273 的 tools/toolchain/patches、rust/patches 与 wheels/*.patch）
+├── patches/           h5box 对第三方源码的补丁（5a0deae 的 tools/toolchain/patches、rust/patches 与 wheels/*.patch）
 ├── h5box/             toolchain-<提交>.tar.gz：各次构建时的 tools/toolchain/；h5box-<提交>.tar.gz：整个仓库
 │                      （aca413e：0.1.0 时的 prepare-wasm；6aa95a0：0.4.0 起重编、新加的程序所用的 prepare-wasm；
 │                      @NODE_COMMIT@：node.jsexe 的源码与 package-lock.json）
-└── rust/              crates/：ripgrep、fd、Rust 标准库、Rust 写的 Python 扩展与 wgpu-rs-triangle 链接的 crate 原包（只进宽松许可
+└── rust/              crates/：ripgrep、fd、Rust 标准库、Rust 扩展及 wgpu、eframe 示例的 crate 原包（只进宽松许可
                        程序的不附；crates.tsv 列出全部：名字、版本、Cargo.lock 的 checksum、谁用到）；rg.crates.txt、fd.crates.txt、<名字>.crates.txt：链接清单
 ```
 
@@ -76,6 +76,7 @@ h5box-apps-@VERSION@-source/
 | `wgpu-windows.wasm` | webgpu-headers、wayland、wayland-protocols、wali-musl | `h5box/toolchain-b2ce038.tar.gz` |
 | `wgpu-rs-triangle.wasm` | rust、khronos、wayland、libxkbcommon、wali-musl、以及 `rust/crates/`（`rust/wgpu-rs-triangle.crates.txt`） | `h5box/toolchain-f28f030.tar.gz` |
 | `foot.desktop` | foot | `h5box/toolchain-68d1d92.tar.gz` |
+| `egui-glow-demo.wasm`、`egui-wgpu-demo.wasm` 与对应桌面文件 | rust、khronos、wayland、libxkbcommon、wali-musl 与 `rust/egui-*-demo.crates.txt` 列出的原始 crate | `h5box/toolchain-5a0deae.tar.gz` |
 | 别的 `*.desktop`、`*.svg` 与 `foot.png` | —（h5box 的 `tools/toolchain/desktop/`） | `h5box/toolchain-68d1d92.tar.gz`、`h5box/toolchain-8f3a273.tar.gz`（foot 的图标） |
 @WHEEL_SOURCES@
 
@@ -110,6 +111,8 @@ node tools/prepare-wasm.mjs out/busybox/busybox.wasm demo/apps/busybox.wasm -O
 `ffmpeg.wasm`（de5af0a）与图形界面的程序在之后的镜像上编：h5box-toolchain:g5（ffmpeg、wl-client、sdl3-demo、foot、lvgl-demo）、h5box-toolchain:g12（OpenGL ES 与 WebGPU 的示例；g12 起 Dockerfile 把 webgpu-headers 的 `webgpu.h` 放进 sysroot）与以 g12 为底的 Rust 镜像 h5box-toolchain-rust:g14（wgpu-rs-triangle）；各用哪个提交的脚本见 THIRD-PARTY.md 的“构建记录”。`build-ffmpeg.sh` 用到的 `userland/include/h5box-webcodecs.h` 在 `h5box/h5box-aca413e.tar.gz` 里，与 de5af0a 的相同。图形界面的程序先跑 `build-wayland.sh`（Wayland、libxkbcommon、SDL3 装进同一个前缀），再跑 `build-foot.sh`、`build-lvgl.sh`、`build-gles.sh`、`build-raylib.sh`、`build-imgui.sh`、`build-webgpu.sh` 或 `rust/build-wgpu-rs.sh`（同一个 `WAYLAND_SRC`）；`foot-data.tar.gz`、`fonts-noto-sans-sc.tar.gz` 与桌面条目由 `tools/toolchain/foot-data.mjs`、`fonts-cjk.mjs`、`desktop.mjs` 在宿主的 Node.js 上做。Khronos 的头文件与 `webgpu.h` 是单个文件，`build-gles.sh` 与 Dockerfile 按提交从 raw.githubusercontent.com 取、核对 sha256。wgpu-rs-triangle 的 crate 由 cargo 按 `tools/toolchain/rust/wgpu-rs-triangle/Cargo.lock` 从 crates.io 取，`patch-wasm-linux.sh`、`patch-rustix.sh` 再改取下来的副本。
 
 Python 包：`tools/toolchain/wheels/build.sh <包> <输出目录>`，配方 `tools/toolchain/wheels/<包>.sh` 钉了 sdist、链进扩展的库与构建工具的 sha256（源码目录 `PYTHON_SRC`，先由 `build-python.sh` 出解释器的开发包，`PYTHON_DEV` 指它；用法在 h5box 的 `docs/toolchain.md`）。各个 wheel 所用的提交与镜像见 THIRD-PARTY.md 的“构建记录”：a8057c3 的在按它的 Dockerfile 建的镜像上编，66c5b9f 与 ce20cc4 的在按 66c5b9f 的建的镜像（带 C++ 异常的 libc++）上编，Rust 写的三个（ac6362a）在 Rust 镜像（`tools/toolchain/rust/Dockerfile`，以 C 镜像为底）上编。它们的 crate 由 cargo 按 sdist 的 `Cargo.lock` 从 crates.io 取（`--locked`）：`rust/crates/` 有链接进扩展的那些，构建时 cargo 另要过程宏、构建脚本与别的平台的 crate（同一份 `Cargo.lock` 钉着）。matplotlib 的 C/C++ 库是它自己的 meson 子项目（`subprojects/*.wrap` 指的发布包，就是 `upstream/` 里的 freetype、harfbuzz、libraqm、sheenbidi、qhull，补丁在 sdist 的 `subprojects/packagefiles/`）。纯 Python 的包取 PyPI 上发布的 wheel（`upstream/<包>/` 就是它，配方钉了它的 sha256），`build.sh` 加上 `.pyc`。
+
+eframe 示例同样用 g14，先构建 Wayland 和 GLES 库，再在同一 `WAYLAND_SRC` 跑 `rust/build-egui.sh`，最后按 Rust 工具链手册预处理。
 
 ## Python 包的构建工具（不附源码）
 

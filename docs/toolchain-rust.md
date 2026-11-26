@@ -217,8 +217,66 @@ node tools/prepare-wasm.mjs out/wgpu-rs/wgpu-rs-triangle.wasm demo/apps/wgpu-rs-
 3. **Asyncify**：std 的 futex（`Mutex` 等）与 parking_lot 经 libc 的 `syscall()` 进内核，wali-musl 的 `syscall()` 按号分派到每个系统调用的导入，
    其中有 `SYS_fork`，prepare-wasm 就给整个程序做 Asyncify（wgpu-rs-triangle 5,432,803 → 6,620,067 字节，本机 190 秒）。不只用了
    `Command` 的程序（上文）：一个只有 std、4 个线程抢一把 `Mutex` 的程序也导入 `SYS_fork`（工作站上编的，`llvm-nm` 看得到 `syscall_vargs`）。
-   要省掉得让 `syscall()` 不带 fork（libc 的改动，没做）。
+   要省掉得让 `syscall()` 不带 fork。项目所有者 11-26 同意另做这项 libc 改动。本文的构建仍用原镜像。
 4. **坑**：wali-musl 没有 `gettid()`（链得上，调用是陷阱：弱的未定义符号）；`cargo fetch --target` 在改条件之前取不全（见 1）。
+
+## eframe 与 winit 0.30
+
+eframe 0.37.0、egui-winit 0.37.0 与 egui-wgpu 0.37.0 仍依赖 winit 0.30.13。winit 0.31.0-beta.4
+已经用上 rustix 1.x，egui 的已发布版本和上游主分支仍走 0.30。开工时核对了
+[crates.io 的 eframe 索引](https://index.crates.io/ef/ra/eframe)与[上游清单](https://github.com/emilk/egui/blob/0.37.0/Cargo.toml)。
+
+| 原型 | 工作站上的结果 | 取舍 |
+| --- | --- | --- |
+| rustix 0.38.44 与 linux-raw-sys 0.4.15 | 用 WALI 布局补齐 libc 后端所需的原始类型，在 g14 上编出最小程序 | 保留 winit、calloop 与 SCTK 的原版依赖，也能支持其他 rustix 0.38 程序，采用这条 |
+| winit 0.30 换成 rustix 1.1.6 | calloop 0.14.5、calloop-wayland-source 0.4.1、SCTK 0.20.0 加一处 poll 参数适配，原生与 WALI 的编译检查都通过。SCTK 0.21.1 有 12 个 API 错误 | 可作为后备，需要长期维护 winit 的依赖与调用补丁 |
+| 直接用 winit 0.31 接 egui | egui-wgpu 0.37.0 补平台条件后，GLES 标签原型通过 WALI 编译检查 | 应用要自己处理事件循环、输入与绘制，现有的 eframe 程序需改写 |
+
+在仓库根目录先用 `npm run build` 生成浏览器模块，再用 g14 构建。`build-egui.sh` 与三角形示例使用同一个 Wayland/GLES 前缀，分别编出单渲染器的两个程序。
+
+```sh
+H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain-rust:g14 tools/toolchain/run.sh sh -ec '
+  tools/toolchain/build-wayland.sh out/wayland
+  tools/toolchain/build-gles.sh out/gles
+  tools/toolchain/rust/build-egui.sh out/egui
+'
+for app in egui-glow-demo egui-wgpu-demo; do
+  node tools/prepare-wasm.mjs "out/egui/$app.wasm" "demo/apps/$app.wasm" -O
+done
+node tools/toolchain/desktop.mjs demo/apps
+node tools/mkrootfs.mjs demo/rootfs.h5img --apps demo/apps \
+  --programs busybox,egui-glow-demo,egui-wgpu-demo,fonts-noto-sans-sc
+```
+
+这两个示例和字体层只在点名时进镜像。用 `npm run serve -- --root .` 从仓库根目录提供文件，同源页面可以这样启动示例。
+
+```html
+<div id="screen" style="width: 800px; height: 600px"></div>
+<script type="module">
+  import { boot } from '/dist/h5box.js';
+  const box = await boot({ rootfs: '/demo/rootfs.h5img' });
+  await box.display.enable();
+  await box.display.attach(document.querySelector('#screen'));
+  box.run('/usr/bin/egui-glow-demo');
+</script>
+```
+
+换成 `/usr/bin/egui-wgpu-demo` 可运行 wgpu 版。`--frames N` 取第 N 帧的两个像素，输出后退出。`--continuous` 用来测连续重画。
+`crates.txt` 是两种构建的清单，`crates-glow.txt` 与 `crates-wgpu.txt` 分列。两个产物都要过预处理与 Asyncify。
+
+依赖以 `egui-demo/Cargo.lock` 为准。`patch-wasm-linux.sh` 带显式 crate 列表，把 WALI 放进原生平台分支。
+winit 0.30 保留 rustix 的 `thread`，去掉 X11 用的 `system`。剪贴板用 smithay-clipboard，将文本经 Wayland 传给显示端。
+KDE 窗口模糊在 WALI 构建里关闭。glow 经 glutin 使用 EGL。wgpu 用 `wgpu_no_default_features`，只开 GL 后端。
+两种渲染器都经 GPU Worker 的 WebGL 2。`static-dl.sh` 复用三角形示例的链接与符号表处理。
+
+移植其他 eframe 程序时，按示例的 `Cargo.toml` 选 Wayland、剪贴板和一个渲染器。
+用自己的 `Cargo.lock` 跑配方中的两个补丁脚本，使用它们生成的 Cargo 配置与同一组静态链接选项。
+渲染特性、平台依赖、字体与预处理可参照 `build-egui.sh` 和 `egui-demo/`。
+
+`system_fonts` 试验把 fontique 需要的 fontconfig、FreeType 和 Expat 静态链进去，每个程序的链接产物约多 1.88 MB。
+试验版的静态符号表少了 `FcFreeTypeQuery` 和 `FcPatternGetFTFace`，fontique 因此没载入系统字体。
+交付版用 `FontDefinitions` 读取 `/usr/share/fonts/noto-sans-sc/NotoSansSC-Regular.otf`
+并加入回退列表，字体仍由镜像点名安装。中文输入经 winit 的 Wayland text-input-v3，使用盒里已有的输入法通道。
 
 ## 第三方 crate
 
@@ -241,10 +299,18 @@ node tools/prepare-wasm.mjs out/wgpu-rs/wgpu-rs-triangle.wasm demo/apps/wgpu-rs-
     `statx` 在“musl、不用 linux-raw-sys”时把 `STATX__RESERVED` 定义了两次（上游没有目标走这条路，是 rustix 的 bug）。
     测试工程 `tools/toolchain/rust/rustix-check/`（terminal_size 0.4.4、tempfile 3.27、clap 4.6 带 `wrap_help`，rustix
     1.1.6）：不打补丁 6 个编译错误；打了之后在 box 里 60 列的终端上 terminal_size 得到 (60, 20)、clap 的帮助按 60 列折行，
-    管道里得到 None、按默认宽度，tempfile 的三种用法都对。只适用于 rustix 1.1：1.0.x 和 0.38.x 的 libc 后端到处用
-    linux-raw-sys 的类型（各约 30 个错误），要真给 linux-raw-sys 加一个 wasm32 架构才行，没有做。1.0 的工程
-    `cargo update -p rustix` 就到 1.1；还在 0.38 的（如 terminal_size 0.3、tempfile 3.10；tempfile 3.20 起已是
-    rustix 1）要升级依赖。脚本对打不上的版本或改不上的行直接报错，rustix 出新版后先跑一遍测试工程。
+    管道里得到 None、按默认宽度，tempfile 的三种用法都对。1.0.x 仍需用 `cargo update -p rustix` 到 1.1。
+  - **rustix 0.38**：libc 后端仍引用 linux-raw-sys 的常量和类型，因此在 0.4.15 上为 WALI 启用 x86-64 的模块。
+    WALI 的指针是 32 位，C `long` 是 64 位。模块复用 x86-64 UAPI，按 WALI 调整信号与套接字缓冲区的布局。
+    libc 后端使用 WALI 的 `msghdr`、`cmsghdr` 和对齐规则，以便传递 `SCM_RIGHTS`。futex 使用 64 位时间的普通调用号，
+    `openat2` 的号按 libc 的参数类型传。`memfd_create` 直接调已链接的 libc 函数，避免通用 `syscall()` 报 `ENOSYS`。
+    `patch-rustix.sh` 可同时为 0.38/0.4 与 1.1/0.12 打补丁，各用自己的 Cargo patch 键。
+    `tools/toolchain/rust/rustix-038-check/` 在原生 x86-64 Linux 和盒里验证了 ABI、epoll 的 64 位值、描述符传递、
+    `FIONREAD`、futex 超时和唤醒、`gettid`、临时文件。旧的 `rustix-check` 重编后链接产物逐字节相同。
+  - **rustix 1.1 的 epoll**：egui 的两个 calloop 版本经 polling 读取 rustix 1.1 的事件，原本按 16 字节取数据。
+    WALI 的布局是 12 字节，64 位数据位于第 4 字节。两个描述符同时就绪时，错读会打断 Wayland 事件和剪贴板的分发。
+    `build-egui.sh` 用 `patch-rustix.sh --wali-epoll` 补上布局。`rustix-epoll-check/` 在原生 Linux 和盒内
+    都读回了两个完整的 64 位值。不带参数时，保持旧构建配方。
 - **pcre2-sys**：见上面的 rg。
 - **jemalloc**（tikv-jemallocator）：rg、fd 只在 64 位 musl 上用它，这个目标不链。
 - **libc crate 的 `SIG_IGN`**：它给这个目标的 `SIG_IGN` 是 Linux 的 1，wali-musl 和 h5box 用 -2（1 可以是函数表下标）。

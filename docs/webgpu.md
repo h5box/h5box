@@ -4,7 +4,8 @@
 > 窗口、Dear ImGui 的 WebGPU 后端），第 3 步（2026-11-24：Rust 的 wgpu，见“Rust：wgpu”）。盒里的 C 程序照上游 webgpu.h 写（webgpu-headers 的
 > 核心 API），链 h5box 的 `libwebgpu`，在 Wayland 窗口里画；调用经进程的 GPU Worker（二期的那一个）落到浏览器的 WebGPU。选的是**自己
 > 按 webgpu.yml 生成序列化、走 GLES 的命令环**（下文“选型”），不用 Dawn wire。只在有 WebGPU adapter 的浏览器上能画（取舍 7）；没有时程序
-> 得到 webgpu.h 规定的失败。wgpu 自定义后端的其余部分、Dawn 写的 C++ 示例是三期的下一步。
+> 得到 webgpu.h 规定的失败。三期第 3 步第 4 项的 eframe 示例使用 GPU Worker 的 WebGL 2，见下文“eframe 0.37 第 4 项”。
+> wgpu 自定义后端的其余部分、Dawn 写的 C++ 示例是三期的下一步。
 
 ## 用法
 
@@ -215,8 +216,8 @@ winit 0.31 的 Wayland 后端：蓝底上一个橙色三角形（同 wgpu-triang
   libwayland-client 是链进来还是 `dlopen`。
 - **dlopen 不止 libEGL**：wgpu-hal 30 经 khronos-egl `dlopen` libEGL，经 wayland-sys（开着 `dlopen`）装 libwayland-client 与 libwayland-egl；winit
   经 xkbcommon-dl 装 libxkbcommon（这一个没有静态的选项，装不上时 winit-wayland 在键盘出现时 `unwrap()` 失败）。
-- **winit 0.30 用不了**：它（连同 calloop 0.13、sctk 0.19）要 rustix 0.38，`patch-rustix.sh` 只能改 1.1（[toolchain-rust.md](toolchain-rust.md)“第三方 crate”）。
-  0.31 的测试版全用 rustix 1.x。eframe 0.37、egui-winit 0.37、egui-wgpu 0.37 都钉在 winit 0.30.13，所以 egui 这一步编不出来（第 4 项没做）。
+- winit 0.30、calloop 0.13 与 SCTK 0.19 用 rustix 0.38，winit 0.31 的测试版用 1.x。`patch-rustix.sh` 支持这两组依赖。
+  eframe 0.37 走 winit 0.30.13，构建方式与取舍见 [Rust 工具链手册](toolchain-rust.md#eframe-与-winit-030)。
 
 办法是 `tools/toolchain/rust/patch-wasm-linux.sh`：把这几个 crate 从 registry 拷出来，条件里的 `target_arch = "wasm32"`、`target_family = "wasm"` 一律换成
 “wasm32 且不是 Linux”，wgpu 就照 Linux 编（类型是 Send、Sync：WALI 有线程），winit 就用 Wayland。机械的替换，不改逻辑；只另改一处：winit 只为
@@ -309,13 +310,49 @@ Firefox 都能用，与二期的 GL 程序同一条执行端。
 
 ### 限制
 
-- **只有 winit 0.31 的测试版**：winit 0.30（与钉着它的 eframe、egui 0.37）要 rustix 0.38，编不出来；egui（第 4 项）没做，任务书见 [tasks/egui.md](tasks/egui.md)。
+- eframe 两种渲染器都需要 GPU Worker 支持 WebGL 2。Node 没有 `/dev/gpu`，工作站的 WebKit Worker 没有 WebGL 2。
 - **程序都过 Asyncify**：std 的锁（与 parking_lot）经 libc 的 `syscall()` 进内核，wali-musl 的 `syscall()` 把每个系统调用的导入都带进来，其中有
   `SYS_fork`，prepare-wasm 就给整个程序做 Asyncify（[toolchain-rust.md](toolchain-rust.md)“wgpu 与 winit”）：wgpu-rs-triangle 预处理后大 22%，本机每帧进程一侧多约
-  1 ms、第一帧晚约 200 ms（上文“数字”）。让 wali-musl 的  不带 fork 是 libc 的改动，没做（要问的）。
+  1 ms、第一帧晚约 200 ms（上文“数字”）。项目所有者 11-26 同意另改 wali-musl，使 `syscall()` 不带 fork。当前构建仍需 Asyncify。
 - 键盘：winit 的键表经静态链进的 libxkbcommon，盒里没有 Compose 文件（stderr 报一行 “couldn't find a Compose file”，同 [display.md](display.md)），
   没有死键组合。
 - 只测了 SwiftShader 上的 Chromium 153（与回归里的 Firefox 155）；真 GPU 上没量（要人测）。
+
+### eframe 0.37 第 4 项
+
+`egui-glow-demo` 走 glutin、EGL 与 OpenGL ES。`egui-wgpu-demo` 走 wgpu 30 的 GLES 后端。两者用 winit 0.30.13 的 Wayland 后端，渲染都落到现有 GPU Worker 的 WebGL 2。
+Chromium 和 Firefox 的页面与 frame 模式都核对了屏幕和盒内像素、关窗、缩放、按键与中文组字、可区分的汉字以及嵌入方读写文本剪贴板。
+`--frames 8` 的读回像素也单独检查。Linux 工作站上的 WebKit 与 Node 没有这条渲染通路，两种示例分别报出原因并非零退出。
+构建方式及 Noto Sans SC 回退字体见 [Rust 工具链手册](toolchain-rust.md#eframe-与-winit-030)。
+
+普通界面默认选 **Glow**。同一示例 gzip 后少约 31%，在两种浏览器上首帧更早，GPU Worker 每帧执行命令也更省。
+已有 wgpu 绘制代码或依赖 eframe 的 wgpu 渲染接口时选 **wgpu**，其能力以 GLES 后端映射到 WebGL 2 的范围为限。
+
+| 程序 | 链接后（字节） | 预处理后（字节） | gzip -9（字节） |
+| --- | ---: | ---: | ---: |
+| `egui-glow-demo` | 6,734,570 | 7,860,657 | 2,711,236 |
+| `egui-wgpu-demo` | 9,639,684 | 11,638,048 | 3,910,175 |
+| `wgpu-rs-triangle` | 5,432,803 | 6,620,067 | 2,100,385 |
+
+三个盒内程序都做了 Asyncify。这里比较 WASM 文件，不含运行时与另装的 Noto Sans SC。网页版 `eframe_template` 的 WASM 约 7.4 MiB，
+gzip 约 3.0 MiB，完整网页演示约 11.5 MiB、gzip 约 4.4 MiB。两者的内容与盒内示例各有不同，数值只用于估计下载量。见 [gui.md](gui.md)。
+
+在空闲的工作站上用 0–7 号逻辑线程串行量，每个窗口 640×480。Chromium 使用 SwiftShader，Firefox 在 Xvfb 上用软件 GL。
+每个场景跑两次并交换程序次序。首帧从 `box.exec` 前量到观察到 GPU Worker 第一次交换缓冲，取各场景的最小与最大值。
+连续重画在首帧后等 1 秒采样约 4 秒。帧间隔用时长除以呈现次数，进程 CPU 取 `/proc/<pid>/stat` 的用户态与内核态计时，
+GPU Worker 取执行命令的时间，不计自旋等待。CPU 的计时步长为 10 ms，表里的 0.00 表示没记到一个计时单位。
+
+| 浏览器 | 程序 | 首帧（ms） | 帧间隔（ms） | 进程 CPU（ms/帧） | GPU Worker（ms/帧） | 命令/帧 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Chromium 153 | Glow | 433–447 | 16.61–16.68 | 0.00 | 0.41–0.43 | 36 |
+| Chromium 153 | wgpu | 778–854 | 16.61 | 0.12–0.46 | 0.71–0.80 | 182 |
+| Chromium 153 | wgpu-rs-triangle | 335–373 | 16.62 | 0.00 | 0.52–0.56 | 119 |
+| Firefox 155 | Glow | 263–331 | 16.69 | 0.00–0.08 | 0.61 | 36 |
+| Firefox 155 | wgpu | 340–431 | 16.62–16.70 | 0.00–0.04 | 3.91–3.95 | 181–183 |
+| Firefox 155 | wgpu-rs-triangle | 216–231 | 16.69–16.70 | 0.00–0.04 | 3.46–3.58 | 119 |
+
+两种 eframe 渲染器静止时的每次 4 秒采样都测得 0 次呈现、0 条 GPU 命令和 0 个进程 CPU 计时单位。没有帧可用于求每帧时间。
+三角形一直重画，只量了连续场景。未量实体 GPU，也未试完整 `egui_demo_app` 或 egui 的文件拖入。自定义 wgpu 后端留在独立任务里。
 
 ## 浏览器与测试用的开关
 
