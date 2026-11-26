@@ -18,7 +18,8 @@
 #
 # With --webgpu-only first (a program on h5box-wgpu alone, wgpu's custom backend), wgpu itself keeps taking this
 # target for a web page's, so that it leaves wgpu-core, wgpu-hal and naga out: its build script only counts the
-# target among those whose wgpu types are Send and Sync (send_sync), as on Linux. wgpu-types is edited as above.
+# target among those whose wgpu types are Send and Sync (send_sync), as on Linux. wgpu-types is edited as above, and
+# egui-wgpu too, but for the vendor's name in its adapter's log line, from wgpu-hal's table (patches/).
 #
 # winit 0.31 asks rustix for its thread module (only for gettid()), and winit-wayland for that and the system
 # module. The rustix 1.1 patch empties linux-raw-sys, so winit's main-thread check uses syscall() instead
@@ -54,6 +55,8 @@ awk -v want=" $* " '/^name = / { n = $3; getline; v = $3; gsub(/"/, "", n); gsub
     case "$name:$version" in
       winit:0.30.*)
         patch -d "$dir" -p1 --batch <"$here/patches/winit-0.30-no-kwin-blur.patch" ;;
+      egui-wgpu:0.37.*)
+        [ -z "$webgpu_only" ] || patch -d "$dir" -p1 --batch <"$here/patches/egui-wgpu-0.37-webgpu-only.patch" ;;
     esac
     find "$dir" \( -name '*.rs' -o -name Cargo.toml \) -exec sed -i -E \
       -e 's/target_arch *= *"wasm32"/all(target_arch = "wasm32", not(target_os = "linux"))/g' \

@@ -1,4 +1,9 @@
-// Native eframe through Wayland and the GL bridge, both on a page and in a frame.
+// Native eframe through Wayland, on a page and in a frame: glow and wgpu's GL backend on the GL bridge (WebGL 2 in the
+// GPU worker), and wgpu through h5box-wgpu on the worker's WebGPU (docs/webgpu.md "eframe 0.37"). egui-webgpu-demo
+// has WebGPU alone; egui-webgpu-gl-demo takes WebGPU first and eframe's GL when WebGPU gives no adapter. Headless
+// Chromium gives workers an adapter only with switches (99-display-webgpu.mjs): the WebGPU builds draw in a Chromium of
+// the step's own that has them. Where workers have no adapter (the run's browsers), egui-webgpu-demo says why and exits
+// 3, and egui-webgpu-gl-demo draws on GL.
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
@@ -12,6 +17,12 @@ import { clickIn } from '../frame-focus.mjs';
 
 const { chromium, firefox } = createRequire(import.meta.url)('playwright');
 const PROGRAMS = ['egui-glow-demo', 'egui-wgpu-demo'];
+const WEBGPU = 'egui-webgpu-demo';
+const WEBGPU_GL = 'egui-webgpu-gl-demo';
+/** What the WebGPU builds say on stderr (h5box_wgpu::pick's words); libwebgpu's reason where there is no adapter. */
+const ON_WEBGPU = /^h5box-wgpu: backend webgpu$/m;
+const FELL_BACK = /^h5box-wgpu: backend gl \(webgpu: .*(no WebGPU|gave no WebGPU adapter)/m;
+const NO_WEBGPU = new RegExp(`^${WEBGPU}: display or renderer unavailable \\(webgpu: .*(no WebGPU|gave no WebGPU adapter)`, 'm');
 const TRIANGLE = 'wgpu-rs-triangle';
 const MARKS = [[24, 24], [64, 24]];
 const COLORS = [[32, 128, 224, 255], [224, 80, 32, 255]];
@@ -92,9 +103,8 @@ async function waitFor(read, predicate, description, timeout = 30000, interval =
   throw new Error(description + ': ' + JSON.stringify(value));
 }
 
-async function hasWorkerGl(page) {
-  return page.evaluate(() => new Promise((resolve) => {
-    const script = "postMessage(!!new OffscreenCanvas(1, 1).getContext('webgl2'))";
+async function inWorker(page, script) {
+  return page.evaluate((script) => new Promise((resolve) => {
     const url = URL.createObjectURL(new Blob([script], { type: 'text/javascript' }));
     const worker = new Worker(url);
     const done = (supported) => {
@@ -104,8 +114,10 @@ async function hasWorkerGl(page) {
     };
     worker.onmessage = ({ data }) => done(data);
     worker.onerror = () => done(false);
-  }));
+  }), script);
 }
+const hasWorkerGl = (page) => inWorker(page, "postMessage(!!new OffscreenCanvas(1, 1).getContext('webgl2'))");
+const hasWorkerAdapter = (page) => inWorker(page, 'navigator.gpu ? navigator.gpu.requestAdapter().then((a) => postMessage(!!a), () => postMessage(false)) : postMessage(false)');
 
 async function firefoxWithGl() {
   const xvfb = ['/usr/bin/Xvfb', '/usr/local/bin/Xvfb'].find((file) => fs.existsSync(file));
@@ -127,7 +139,9 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
   const withApp = (name) => fs.existsSync(path.join(appsDir, name + '.wasm'));
   if (!PROGRAMS.some(withApp)) return skip('egui', 'demo/apps has neither eframe renderer');
   const image = 'demo/e2e-egui-' + randomBytes(4).toString('hex') + '.h5img';
-  const programs = ['busybox', ...PROGRAMS, 'fonts-noto-sans-sc', ...(withApp(TRIANGLE) ? [TRIANGLE] : [])];
+  const webgpuBuilds = [WEBGPU, WEBGPU_GL].filter(withApp);
+  if (webgpuBuilds.length < 2) skip('egui on h5box\'s WebGPU', `demo/apps has no ${[WEBGPU, WEBGPU_GL].filter((n) => !withApp(n)).join(', ')} (build-egui.sh, the program package that brings them)`);
+  const programs = ['busybox', ...PROGRAMS, ...webgpuBuilds, 'fonts-noto-sans-sc', ...(withApp(TRIANGLE) ? [TRIANGLE] : [])];
   assert.ok(PROGRAMS.every(withApp) && fs.existsSync(path.join(appsDir, 'fonts-noto-sans-sc.tar.gz')), 'the egui package has both renderers and the CJK font');
   const entries = await rootfsEntries({ appsDir, programs });
   writeImage(path.join(root, image), { entries, level: 0 });
@@ -135,6 +149,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
   const frameUrl = 'http://localhost:' + pages.port + '/dist/frame.html';
   let extraFirefox;
   let measurementBrowser;
+  let webgpuChromium;
   const withPage = async (browser, frame, test) => {
     const context = await browser.newContext({ viewport: { width: 960, height: 700 }, deviceScaleFactor: 1 });
     try {
@@ -183,7 +198,10 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
     await p.evaluate((id) => window.box.display.close(id), w.id);
     const r = await result(p);
     assert.equal(r.exitCode, 0, JSON.stringify(r));
+    return r;
   };
+  /** The page's GPU worker (the program's: it goes with it). */
+  const gpuWorker = (p) => waitFor(() => p.workers().find((w) => w.url().includes('gpu.worker.js')), Boolean, 'the GPU worker');
   const input = (p, events) => p.evaluate((events) => window.box.display.input(events), events);
   const press = (key) => [{ type: 'key', key, pressed: true }, { type: 'key', key, pressed: false }];
   const ctrl = (p, key) => input(p, [{ type: 'key', key: 'ControlLeft', pressed: true }, ...press(key), { type: 'key', key: 'ControlLeft', pressed: false }]);
@@ -196,23 +214,35 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
       browser = extraFirefox.browser;
       gl = true;
     }
+    // Where workers have no WebGPU adapter (the run's browsers).
+    const runAdapter = await hasWorkerAdapter(page);
+    if (webgpuBuilds.length === 2 && !runAdapter) {
+      await step(WEBGPU + ' where workers have no WebGPU adapter (' + browserName + '): it says why and exits 3', async () => withPage(page.context().browser(), false, async (p) => {
+        await run(p, WEBGPU, ['--frames', '3']);
+        const r = await result(p);
+        assert.equal(r.exitCode, 3, JSON.stringify(r));
+        assert.match(r.stderr, NO_WEBGPU);
+        console.log('  ' + r.stderr.match(new RegExp(`^${WEBGPU}: .*$`, 'm'))[0]);
+      }));
+    }
     if (!gl) {
-      await step('egui without worker WebGL 2 exits with a GPU error', async () => withPage(browser, false, async (p) => {
-        for (const program of PROGRAMS) {
+      await step('egui on GL without worker WebGL 2 exits with a GPU error', async () => withPage(browser, false, async (p) => {
+        for (const program of [...PROGRAMS, ...(webgpuBuilds.length === 2 ? [WEBGPU_GL] : [])]) {
           await run(p, program, ['--frames', '3']);
           const r = await result(p);
           assert.ok(r.exitCode > 0, JSON.stringify(r));
           assert.match(r.stdout + r.stderr, /EGL|OpenGL|adapter|GPU/i);
+          if (program === WEBGPU_GL) assert.match(r.stderr, FELL_BACK);
         }
       }));
       assert.equal(browserName, 'webkit', 'Chromium and Firefox must paint egui');
       return;
     }
 
-    const measuring = process.env.H5BOX_EGUI_BENCH === '1';
-    if (!measuring) for (const frame of [false, true]) for (const program of PROGRAMS) {
-      await step(program + ' on ' + (frame ? 'a frame' : 'the page') + ' paints, edits, copies and pastes, resizes, and closes', async () =>
-        withPage(browser, frame, async (p) => {
+    // `program` in `on` (a browser): `backend`, what it says on stderr (none for glow and wgpu).
+    const interacts = (on, frame, program, backend) =>
+      step(program + ' on ' + (frame ? 'a frame' : 'the page') + ' paints, edits, copies and pastes, resizes, and closes', async () =>
+        withPage(on, frame, async (p) => {
           // Establish the embedder's selection before the application gets the seat.
           await p.evaluate(() => window.box.display.writeClipboard('pasted 中文'));
           // The compositor captures a GPU window at its next present.
@@ -274,19 +304,61 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
           const resized = await findWindow(p, program, (w) => w.width === 720 && w.height === 500);
           await until(p, /^size 720 500$/m);
           await waitFor(() => pagePixels(p, resized), carriesMarks, 'redrawn after resizing');
-          await close(p, resized);
+          const r = await close(p, resized);
+          if (backend) assert.match(r.stderr, backend);
         }),
       );
-      await step(program + ' on ' + (frame ? 'a frame' : 'the page') + ' presents and reads back eight frames', async () =>
-        withPage(browser, frame, async (p) => {
+    // On the page, before: nothing presented while nothing changes (as the GL renderers, docs/webgpu.md).
+    const readsBack = (on, frame, program, backend) =>
+      step(program + ' on ' + (frame ? 'a frame' : 'the page') + (frame ? '' : ' stays idle,') + ' presents and reads back eight frames', async () =>
+        withPage(on, frame, async (p) => {
+          if (!frame) {
+            await run(p, program, []);
+            const w = await findWindow(p, program);
+            await waitFor(() => pagePixels(p, w), carriesMarks, program + ' pixels');
+            const gpu = await gpuWorker(p);
+            await p.waitForTimeout(1000);
+            const swaps = () => gpu.evaluate(() => self.h5boxGpu.swaps);
+            const before = await swaps();
+            await p.waitForTimeout(2000);
+            assert.equal(await swaps() - before, 0, program + ' presents while idle');
+            await close(p, w);
+          }
           await run(p, program, ['--frames', '8']);
           const r = await result(p);
           assert.equal(r.exitCode, 0, JSON.stringify(r));
           assert.match(r.stdout, /^frames 8$/m);
           const lines = ['blue', 'orange'].map((name) => r.stdout.match(new RegExp('^pixel ' + name + ' ([0-9 ]+)$', 'm'))?.[1].split(' ').map(Number));
           assert.ok(carriesMarks({ pixels: lines }), r.stdout);
+          if (backend) assert.match(r.stderr, backend);
         }),
       );
+
+    // The browser with GL (Firefox's on an X display) may have one.
+    const glAdapter = browser === page.context().browser() ? runAdapter : await (async () => {
+      const context = await browser.newContext();
+      try {
+        const p = await context.newPage();
+        await p.goto(pages.pageAt());
+        return await hasWorkerAdapter(p);
+      } finally {
+        await context.close();
+      }
+    })();
+    const measuring = process.env.H5BOX_EGUI_BENCH === '1';
+    if (!measuring) {
+      const onGl = [...PROGRAMS.map((program) => [program, null]), ...(webgpuBuilds.length === 2 && !glAdapter ? [[WEBGPU_GL, FELL_BACK]] : [])];
+      for (const frame of [false, true]) for (const [program, backend] of onGl) {
+        await interacts(browser, frame, program, backend);
+        await readsBack(browser, frame, program, backend);
+      }
+      // Chromium: one of the step's own with the WebGPU switches; elsewhere the browser with GL, if its workers have an adapter.
+      if (browserName === 'chromium') webgpuChromium = await chromium.launch({ args: WEBGPU_SWITCHES });
+      const onWebgpu = webgpuChromium ?? (glAdapter ? browser : null);
+      if (webgpuBuilds.length === 2 && onWebgpu) for (const frame of [false, true]) for (const program of webgpuBuilds) {
+        await interacts(onWebgpu, frame, program, ON_WEBGPU);
+        await readsBack(onWebgpu, frame, program, ON_WEBGPU);
+      }
     }
 
     // Time the renderers separately from the regression lanes so they do not compete for CPU.
@@ -321,7 +393,9 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         }));
         await close(p, w);
       });
-      const names = [...PROGRAMS, ...(withApp(TRIANGLE) ? [TRIANGLE] : [])];
+      // The WebGPU builds take WebGPU in the Chromium with the switches; egui-webgpu-gl-demo falls back to GL in Firefox.
+      const webgpuNames = webgpuBuilds.length < 2 ? [] : measurementBrowser ? webgpuBuilds : glAdapter ? webgpuBuilds : [WEBGPU_GL];
+      const names = [...PROGRAMS, ...webgpuNames, ...(withApp(TRIANGLE) ? [TRIANGLE] : [])];
       for (const order of [names, [...names].reverse()]) {
         for (const program of order) {
           if (program !== TRIANGLE) await measure(program, false);
@@ -331,6 +405,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
     });
   } finally {
     await measurementBrowser?.close();
+    await webgpuChromium?.close();
     await extraFirefox?.close();
     await pages.close();
     fs.rmSync(path.join(root, image), { force: true });

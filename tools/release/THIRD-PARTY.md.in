@@ -85,6 +85,9 @@
 | `foot.desktop` | foot 的桌面条目（foot 发布包里的，原样） | foot | MIT | desktop-foot |
 | `egui-glow-demo.wasm`<br>`egui-wgpu-demo.wasm` | h5box 的 eframe 0.37 示例，分别用 glow 与 wgpu 的 GLES 后端 | h5box 自己的代码, 各程序链接的 crate, Rust 标准库, libEGL、libGLESv2, Khronos 的头文件, Wayland 的 libwayland-client、-egl, libxkbcommon, wali-musl, compiler-rt builtins | 许可清单见 `LICENSES/rust-crates/` | egui |
 | `egui-glow-demo.desktop`<br>`egui-glow-demo.svg`<br>`egui-wgpu-demo.desktop`<br>`egui-wgpu-demo.svg` | egui 示例的桌面条目与通用图标 | h5box 自己的代码 | Apache-2.0 | egui |
+| `egui-webgpu-demo.wasm` | 同一个 eframe 示例，只走 h5box 的 WebGPU（egui-wgpu、wgpu 经 h5box-wgpu；不带 wgpu-core、naga、wgpu-hal） | h5box 自己的代码（h5box-wgpu、libwebgpu）, egui-webgpu-demo 链接的 crate, Rust 标准库, webgpu-headers, Wayland 的 libwayland-client, libxkbcommon, wali-musl, compiler-rt builtins | 许可清单见 `LICENSES/rust-crates/` | egui-webgpu |
+| `egui-webgpu-gl-demo.wasm` | 同上，先 WebGPU、没有 adapter 时走 wgpu 的 GLES 后端 | h5box 自己的代码（h5box-wgpu、libwebgpu、libEGL、libGLESv2）, egui-webgpu-gl-demo 链接的 crate, Rust 标准库, webgpu-headers, Khronos 的头文件, Wayland 的 libwayland-client、-egl, libxkbcommon, wali-musl, compiler-rt builtins | 许可清单见 `LICENSES/rust-crates/` | egui-webgpu |
+| `egui-webgpu-demo.desktop`<br>`egui-webgpu-demo.svg`<br>`egui-webgpu-gl-demo.desktop`<br>`egui-webgpu-gl-demo.svg` | 这两个示例的桌面条目与通用图标 | h5box 自己的代码 | Apache-2.0 | egui-webgpu |
 | `foot.svg`<br>`foot.png` | h5box 画的终端图标（用 foot 的图标名） | h5box 自己的代码 | Apache-2.0 | desktop-icons |
 | `es2gears.desktop`<br>`es2gears.svg`<br>`imgui-demo.desktop`<br>`imgui-demo.svg`<br>`imgui-wgpu-demo.desktop`<br>`imgui-wgpu-demo.svg`<br>`lvgl-demo.desktop`<br>`lvgl-demo.svg`<br>`raylib-demo.desktop`<br>`raylib-demo.svg`<br>`sdl3-demo.desktop`<br>`sdl3-demo.svg`<br>`wgpu-rs-triangle.desktop`<br>`wgpu-rs-triangle.svg`<br>`wgpu-rs-triangle-both.desktop`<br>`wgpu-rs-triangle-both.svg`<br>`wgpu-rs-triangle-webgpu.desktop`<br>`wgpu-rs-triangle-webgpu.svg`<br>`wgpu-triangle.desktop`<br>`wgpu-triangle.svg`<br>`wgpu-windows.desktop`<br>`wgpu-windows.svg` | h5box 的桌面条目与通用图标（`app.svg`，各一份同样的） | h5box 自己的代码 | Apache-2.0 | desktop |
 @WHEEL_FILES@
@@ -216,6 +219,7 @@
 | wgpu-rs | 8cf1947 | h5box-toolchain-rust:g14（以 g12 为底；rust/Dockerfile 的 nightly 与 rg、fd 的相同） | build-wayland.sh、build-gles.sh、build-webgpu.sh 之后 rust/build-wgpu-rs.sh 编四个程序：crate 按 `rust/wgpu-rs-triangle/Cargo.lock`、`rust/wgpu-rs-compute/Cargo.lock` 从 crates.io 取，`rust/h5box-wgpu/` 是路径依赖（h5box 的），patch-wasm-linux.sh、patch-rustix.sh 在构建时改几个 crate 的条件编译（改的是取下来的副本，原包在 `rust/crates/`）；为 fork 过 Asyncify。源码附件的 `rust/<程序>.crates.txt` 是 build-wgpu-rs.sh 写的（先打这两个补丁脚本，再 `cargo tree -e normal`），含过程宏与它们的依赖（只在构建机上运行，不进产物）。 |
 | desktop | 68d1d92 | 无（`node tools/toolchain/desktop.mjs`） | 条目是 `tools/toolchain/desktop/<名>.desktop`，图标是同目录的 `app.svg`，原样放进程序包。 |
 | egui | 5a0deae | h5box-toolchain-rust:g14 | 用与 wgpu 示例相同的 Wayland、GLES 前缀，执行 `rust/build-egui.sh`，再做 Asyncify 和信号检查。两种构建各有一份 `rust/egui-*-demo.crates.txt`。桌面文件由 `desktop.mjs` 生成。 |
+| egui-webgpu | 6ea9ca7 | h5box-toolchain-rust:g14 | 同 egui，前缀另要 build-webgpu.sh 的 libwebgpu；同一次 `rust/build-egui.sh` 编四个程序，glow、wgpu 两版与 5a0deae 的逐字节相同。只走 WebGPU 的一版用自己的工程副本，wgpu 按 `patch-wasm-linux.sh --webgpu-only` 改，egui-wgpu 另打 `rust/patches/egui-wgpu-0.37-webgpu-only.patch`（只改 adapter 日志行里的厂商名）。`rust/h5box-wgpu/` 是路径依赖（h5box 的）。 |
 | desktop-foot | 68d1d92 | 无 | build-foot.sh 自 68d1d92 起把 foot 发布包里的 `foot.desktop` 原样放进输出目录，desktop.mjs 放进程序包。 |
 | desktop-icons | 8f3a273 | 无（`node tools/toolchain/desktop.mjs`） | `tools/toolchain/desktop/foot.svg` 与它按 48 像素画出的 `foot.png`，原样放进程序包（程序目录里有 `foot.wasm` 时）。 |
 | lua | —（WALI 项目编的） | WALI 的工具链（c8a7c99：wali-musl 243ec00、llvm-22 的 builtins） | 取自 WALI 仓库 c8a7c99 的 examples/precompiled/lua/lua.wasm（blob 7519d680，与 WALI 现在的 HEAD 0aed9c2 相同），经 tools/prepare-wasm.mjs（不加 -O）处理后与包里逐字节相同。 |
@@ -255,7 +259,7 @@
 
 - **桌面条目与图标**：`foot.desktop` 是 foot 发布包里的原样；它旁边的 `foot.svg`、`foot.png` 是 h5box 自己画的（foot 自己的图标不带）。别的 `.desktop` 与 `.svg` 是 h5box 的最小条目与通用图标。
 
-- **eframe**：以 `rust/egui-demo/Cargo.lock` 固定依赖。构建时为 WALI 调整 crate 的平台条件和 rustix 0.38，并关闭 winit 0.30 的 KDE 模糊。配方和补丁在对应的工具链源码包。程序内置 Hack（MIT 与 Bitstream Vera）、Ubuntu Light（Ubuntu Font Licence 1.0）和 egui 图标字体（MIT），原文在 `LICENSES/rust-crates/epaint_default_fonts-0.37.0/`。`self_cell` 使用 Apache-2.0。中文使用另装的 Noto Sans SC。
+- **eframe**：以 `rust/egui-demo/Cargo.lock` 固定依赖。构建时为 WALI 调整 crate 的平台条件和 rustix 0.38，并关闭 winit 0.30 的 KDE 模糊；`egui-webgpu-demo` 另把 egui-wgpu 的 adapter 日志行改成只写厂商号（没有 wgpu-hal 的厂商表）。配方和补丁在对应的工具链源码包。程序内置 Hack（MIT 与 Bitstream Vera）、Ubuntu Light（Ubuntu Font Licence 1.0）和 egui 图标字体（MIT），原文在 `LICENSES/rust-crates/epaint_default_fonts-0.37.0/`。`self_cell` 使用 Apache-2.0。中文使用另装的 Noto Sans SC。
 
 ### h5box 自己的部分
 
