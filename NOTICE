@@ -369,6 +369,17 @@ the SIL Open Font License, Version 1.1, whose text is in that package
 (/usr/share/fonts/noto-sans-sc/LICENSE), with h5box's fontconfig file for it
 (Apache-2.0 OR MIT) and the cache fontconfig 2.18.4 made of its directory.
 
+The optional fonts-office.tar.gz layer contains the unmodified Carlito,
+Caladea, Liberation Sans, Liberation Serif and Liberation Mono faces from
+craft-fonts at 26a79230872f9b2acd3dd68500677e294350ab94. Carlito is copyright
+2013 The Carlito Project Authors, Caladea copyright 2012 The Caladea Project
+Authors, and the three Liberation families carry the 2010 Google
+Corporation and 2012 Red Hat, Inc. notices. Each family carries its original
+SIL Open Font License 1.1 in its own directory in the layer. The five families
+come with h5box's fontconfig aliases and prebuilt caches. The WordCraft
+desktop entry uses WordCraft's own SVG icon from its pinned source tree
+(MIT OR Apache-2.0).
+
 The LVGL demo, lvgl-demo.wasm (built by tools/toolchain/build-lvgl.sh; in the
 program package from 0.5.0; an image carries it only
 where it is named), contains LVGL 9.6.0 (MIT licence, Copyright (c) 2025 LVGL
@@ -501,6 +512,41 @@ Both protocols carry their own notices and permission in
 LICENSES/wayland-protocols.txt. The build copies and patches libc 0.2.191
 (MIT OR Apache-2.0) to match WALI's socket message headers. The commands
 are built outside this repository.
+
+The ArtCraft build recipe (tools/toolchain/rust/build-craft.sh) stages
+WordCraft 0.18.1 (https://github.com/storytold/wordcraft, commit
+77a530b1796b7d19cfac3242502bf294751606b9), craft-libs (commit b436ae992591173ce53fdb1314421ba2d8897e49),
+and the Simplified Chinese catalog of craft-i18n (commit e56d26244bbac099bfd42e23fb12f78a4be418a7),
+under MIT OR Apache-2.0. The locked egui and winit forks are from
+https://github.com/storytold/egui (f5025284445ea19c35f746d96fc0b75468b3f560,
+MIT OR Apache-2.0) and https://github.com/storytold/winit (Apache-2.0).
+Its patch files and platform script select native Linux on WALI and adapt
+the renderer, fonts and desktop services. The sources keep their licence
+files and copyright notices.
+
+WordCraft uses the same static EGL, GLES, Wayland and libxkbcommon
+libraries as the egui examples, and the same FreeType, Expat and fontconfig
+libraries as foot. Its UI includes a subset of the Simplified Chinese
+Noto Sans CJK SC face from craft-fonts (commit
+26a79230872f9b2acd3dd68500677e294350ab94, SIL Open Font License 1.1, original
+notice as for the Noto Sans SC layer above), and the epaint default fonts
+with their MIT, Bitstream Vera, Ubuntu Font Licence and SIL Open Font
+License notices. The HarfBuzz subsetter's C++ sources (MIT-Modern-Variant)
+and its Rust wrapper (MIT) are used when building on the host.
+
+The optional fonts-office.tar.gz layer carries twenty unchanged font faces
+from the same craft-fonts commit. Carlito, Caladea and the Liberation Sans,
+Serif and Mono families retain their separate SIL Open Font License 1.1
+texts and copyright notices. The layer also contains h5box's fontconfig
+aliases and caches made by fc-cache.
+
+The recipe also patches ring 0.17.14 (Apache-2.0 AND ISC, including its
+BoringSSL and fiat notices), cap-primitives 4.0.3 (Apache-2.0 WITH
+LLVM-exception OR Apache-2.0 OR MIT), dirs-sys 0.5.0 (MIT OR Apache-2.0),
+libc and rustix. See the build's crate lists and original texts for the
+other dependencies and data, including the Unicode data and webpki-roots
+(CDLA-Permissive-2.0). The binaries and downloaded sources are built and
+kept outside this repository.
 
 The demo page's bundle, demo/dist/main.js (not in dist/), contains xterm.js
 (@xterm/xterm, MIT licence, Copyright (c) 2017-2019, The xterm.js authors,

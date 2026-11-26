@@ -24,9 +24,13 @@
 #   its sha256): dl/<file> of the inputs goes to upstream/<component>/<file>, and its licence files (as a src
 #   line's: paths under a tarball's top directory, a zip's members; a file that is no archive is its own) to
 #   LICENSES/<component>/; - for none besides the other up lines of the component.
+# git-src <component> <archive> <repository> <full commit> <sha256> <licence files>
+#   Git snapshot in dl/, from git archive at that commit, gzip -n -6. Snapshot path selection is in README-src.md.in.
+#   Cargo.lock Git dependencies resolve by repository and full commit. The archive is also listed in THIRD-PARTY.md.
 # cargo <name> <commit> <Cargo.lock>
 #   A Rust program's crates, as a Rust extension's: the build's list is wheels/<name>.crates.txt of the inputs
-#   (build-wgpu-rs.sh's crates.txt), their checksums tools/toolchain/<Cargo.lock> of that commit.
+#   (build-wgpu-rs.sh's crates.txt). The lockfile is under tools/toolchain/ of that commit, or in the
+#   named source archive when the path starts with upstream/.
 # omit upstream <component> [<licence note>] | omit crates <program>
 #   Source that the source attachment does not carry (docs/third-party-programs.md says which and why): the files of
 #   upstream/<component>/ (the previous release's too), or the crates.io crates whose every program in
@@ -44,6 +48,7 @@
 #   A licence file of a crate whose .crate has none (only a crate named here may lack them; stage.sh fails on any
 #   other): <file> of its repository at the commit its .cargo_vcs_info.json names, dl/<crate>-<version>/<file> of
 #   the inputs, copied into LICENSES/rust-crates/<crate>-<version>/; check.sh checks its sha256.
+# crate-member <crate> <version> <path>: a notice from a nonstandard path within the crate itself.
 
 wheel	numpy	a8057c3	LLVM 的 libc++、libc++abi, compiler-rt builtins
 wheel	pandas	a8057c3	LLVM 的 libc++、libc++abi, compiler-rt builtins
@@ -120,6 +125,7 @@ src	*	*/versioneer-*.whl	-
 src	*	*/pybind11-*.whl	-
 src	*	*/maturin-*.whl	-
 
+pin	875eca2	build-busybox.sh	sha256
 pin	25fccdd	build-python.sh	python_sha256 openssl_sha256 sqlite_sha256 zlib_sha256 bzip2_sha256 xz_sha256 zstd_sha256
 pin	25fccdd	Dockerfile	LLVM_SRC_SHA256
 pin	a8057c3	build-tzdata.sh	tzdata_sha256 tzcode_sha256
@@ -175,6 +181,16 @@ up	imgui	imgui-1.93.0.tar.gz	LICENSE.txt
 up	noto-sans-sc	18_NotoSansSC.zip	LICENSE
 up	wl-clipboard-rs	wl-clipboard-rs-0.9.4.tar.gz	LICENSE-MIT LICENSE-APACHE
 
+git-src	wordcraft	wordcraft-77a530b1796b7d19cfac3242502bf294751606b9.tar.gz	https://github.com/storytold/wordcraft	77a530b1796b7d19cfac3242502bf294751606b9	f377bb00e7b9d58d861bcebe06f16e01b8ced550731bd11fae75072e98f43581	LICENSE-APACHE LICENSE-MIT NOTICE ATTRIBUTION.md assets/app-icon/README.md
+git-src	craft-i18n	craft-i18n-e56d26244bbac099bfd42e23fb12f78a4be418a7.tar.gz	https://github.com/storytold/craft-i18n	e56d26244bbac099bfd42e23fb12f78a4be418a7	87281178f13a4f9fe07689a7a424d732c4a1c355d199b996975ec6979a701d67	LICENSE-APACHE LICENSE-MIT
+git-src	craft-fonts	craft-fonts-26a79230872f9b2acd3dd68500677e294350ab94.tar.gz	https://github.com/storytold/craft-fonts	26a79230872f9b2acd3dd68500677e294350ab94	fd0c45f6d2c73ccc731df75ef501354d263238fbc09e96c6ab9528ad20031f90	fonts/noto-sans-cjk-sc/OFL.txt fonts/carlito/OFL.txt fonts/caladea/OFL.txt fonts/liberation-sans/OFL.txt fonts/liberation-serif/OFL.txt fonts/liberation-mono/OFL.txt
+git-src	craft-libs	craft-libs-b436ae992591173ce53fdb1314421ba2d8897e49.tar.gz	https://github.com/storytold/craft-libs	b436ae992591173ce53fdb1314421ba2d8897e49	9ba5e250ef694f3192ac69ddc77197ee55e3bbfeaa838362708465c66ff0e4ee	LICENSE-APACHE LICENSE-MIT NOTICE crates/image-codecs/NOTICE crates/platform/LICENSE-APACHE crates/platform/LICENSE-MIT crates/platform/NOTICE crates/ui-contract/icons/*/LICENSE crates/text/assets/spell/LICENSE-SCOWL.txt licenses/pdf-backend/*/LICENSE* licenses/pdf-backend/hayro-interpret/assets/LICENSE_FOXIT licenses/pdf-backend/hayro-interpret/assets/CGATS_LICENSE.txt vendor/linesweeper/LICENSE*
+git-src	storytold-egui	storytold-egui-f5025284445ea19c35f746d96fc0b75468b3f560.tar.gz	https://github.com/storytold/egui	f5025284445ea19c35f746d96fc0b75468b3f560	9626ca1e2d34cf5608a053e7bc7396728c340928851b0eac538a185b676e89db	LICENSE-APACHE LICENSE-MIT crates/epaint_default_fonts/fonts/Hack-Regular.txt crates/epaint_default_fonts/fonts/OFL.txt crates/epaint_default_fonts/fonts/UFL.txt crates/epaint_default_fonts/fonts/egui-icons.txt crates/epaint_default_fonts/fonts/emoji-icon-font-mit-license.txt
+git-src	storytold-winit	storytold-winit-a517b3846ee8457d84ee4975110bfda6797c44dc.tar.gz	https://github.com/storytold/winit	a517b3846ee8457d84ee4975110bfda6797c44dc	eab3db81fad2cc673c892819442d55bdfe577c8fb484e78f3018b392693856c8	LICENSE
+git-src	vectorcraft	vectorcraft-6b3a6b8788ebcb420d69449199cbdf323888d27e.tar.gz	https://github.com/storytold/vectorcraft	6b3a6b8788ebcb420d69449199cbdf323888d27e	806eb46aebb281ac0a81cb42f97914ab9c46d3b6d5b594b0a43af999aa6e87a6	LICENSE-APACHE LICENSE-MIT NOTICE
+git-src	winprint	winprint-64e7afd4d1483512385012c340ecaaaf0f3beb7f.tar.gz	https://github.com/storytold/winprint.rs	64e7afd4d1483512385012c340ecaaaf0f3beb7f	582322da06e9827ee4b94c9d1f3d1f26c0e645208bf877c8f71efdac084014b7	LICENSE.md crates/gdi/LICENSE-APACHE crates/gdi/LICENSE-MIT
+git-src	harfbuzz-subset	harfbuzz-subset-f32ed1e548eaa8852bff47e49a90629a013a2faa.tar.gz	https://github.com/storytold/harfbuzz	f32ed1e548eaa8852bff47e49a90629a013a2faa	6308725848a030f1492da3b8985a7a1166784e2e8e8a20007af138c5f1df1f25	COPYING src/ms-use/COPYING rust/harfbuzz-subset-sys/README.md
+
 cargo	wgpu-rs-triangle	8cf1947	rust/wgpu-rs-triangle/Cargo.lock
 cargo	wgpu-rs-triangle-webgpu	8cf1947	rust/wgpu-rs-triangle/Cargo.lock
 cargo	wgpu-rs-triangle-both	8cf1947	rust/wgpu-rs-triangle/Cargo.lock
@@ -185,6 +201,8 @@ cargo	egui-webgpu-demo	6ea9ca7	rust/egui-demo/Cargo.lock
 cargo	egui-webgpu-gl-demo	6ea9ca7	rust/egui-demo/Cargo.lock
 cargo	wl-copy	8ad6f03	rust/wl-clipboard/Cargo.lock
 cargo	wl-paste	8ad6f03	rust/wl-clipboard/Cargo.lock
+cargo	wordcraft	654d97d	upstream/wordcraft/wordcraft-77a530b1796b7d19cfac3242502bf294751606b9.tar.gz
+cargo	wordcraft-cli	654d97d	upstream/wordcraft/wordcraft-77a530b1796b7d19cfac3242502bf294751606b9.tar.gz
 
 crate-licence	profiling	1.0.18	LICENSE-APACHE	https://raw.githubusercontent.com/aclysma/profiling/8271551172eb6fa4cba47369aedd93790c623df9/LICENSE-APACHE	10d30a673cd5e9349bdc02aeb48f14b3386d27d0da32df8f0a555d4aa16aa551
 crate-licence	profiling	1.0.18	LICENSE-MIT	https://raw.githubusercontent.com/aclysma/profiling/8271551172eb6fa4cba47369aedd93790c623df9/LICENSE-MIT	c8167fdeeed46d3f244d3f85c5bf998ce889343691c32be2c61a8bc4b5c08333
@@ -213,6 +231,17 @@ crate-licence	epaint_default_fonts	0.37.0	Hack-Regular.txt	https://raw.githubuse
 crate-licence	epaint_default_fonts	0.37.0	UFL.txt	https://raw.githubusercontent.com/emilk/egui/841a328ba2dd8f6996beb7189ebb7fc00e668a2a/crates/epaint_default_fonts/fonts/UFL.txt	2f0015108d68627bd788d313f529c21ff4da2c2c42a5e1f3883acc83480f9002
 crate-licence	epaint_default_fonts	0.37.0	emoji-icon-font-mit-license.txt	https://raw.githubusercontent.com/emilk/egui/841a328ba2dd8f6996beb7189ebb7fc00e668a2a/crates/epaint_default_fonts/fonts/emoji-icon-font-mit-license.txt	b9d2c1d909aa149996fd4c91dcb92b2362a04431640c1d200959da94caf8cde1
 crate-licence	epaint_default_fonts	0.37.0	OFL.txt	https://raw.githubusercontent.com/emilk/egui/841a328ba2dd8f6996beb7189ebb7fc00e668a2a/crates/epaint_default_fonts/fonts/OFL.txt	6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2
+crate-licence	accesskit	0.25.1	LICENSE-APACHE	https://raw.githubusercontent.com/AccessKit/accesskit/ce8164ba92995cfa86005b6259115e08c8244253/LICENSE-APACHE	62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a
+crate-licence	accesskit	0.25.1	LICENSE-MIT	https://raw.githubusercontent.com/AccessKit/accesskit/ce8164ba92995cfa86005b6259115e08c8244253/LICENSE-MIT	23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3
+crate-licence	accesskit	0.25.1	LICENSE.chromium	https://raw.githubusercontent.com/AccessKit/accesskit/ce8164ba92995cfa86005b6259115e08c8244253/LICENSE.chromium	845022e0c1db1abb41a6ba4cd3c4b674ec290f3359d9d3c78ae558d4c0ed9308
+crate-licence	alloc-stdlib	0.2.4	LICENSE	https://raw.githubusercontent.com/dropbox/rust-alloc-no-stdlib/ae42d22078b98549e987d2f03d12df7b984fde47/LICENSE	c0c56f26d9c051cac4d200c34c84e7ae9aaa853e01a982a1df08b09931e518ae
+crate-licence	alloc-stdlib	0.3.0	LICENSE	https://raw.githubusercontent.com/dropbox/rust-alloc-no-stdlib/0a81fd6928ea3b33c8cd484aa4575d50ffb98012/LICENSE	c0c56f26d9c051cac4d200c34c84e7ae9aaa853e01a982a1df08b09931e518ae
+crate-licence	wuff	0.2.9	LICENSE	https://raw.githubusercontent.com/nicoburns/wuff/78e67f52713c0a2c36bd083fea18ba029565c9ec/LICENSE	4b373ba4395e35d44ba1f41202c179b57ca3c5ba5e4a1aaafa1547aede7e1eb7
+crate-licence	zune-inflate	0.2.54	LICENSE-ZLIB	https://raw.githubusercontent.com/etemesi254/zune-image/69502ce83fdfecdd0beefd677e2abb3781b29d98/LICENSE-ZLIB	7fa429541e55b1509909e058f2d21a37467e4958ec713b357f6e0cf9dc4ee352
+crate-member	jpeg-encoder	0.6.1	src/fdct.rs
+crate-member	ring	0.17.14	src/polyfill/once_cell/LICENSE-APACHE
+crate-member	ring	0.17.14	src/polyfill/once_cell/LICENSE-MIT
+crate-member	ring	0.17.14	third_party/fiat/LICENSE
 pin	8f3a273	Dockerfile	LINUX_SHA256
 up	linux-uapi	linux-6.18.63.tar.xz	COPYING
 part	llvm	llvm-project-23.1.0.src.tar.xz	ab1f0e3ec52448c33e8782eaf0422504b87c7b016b22514653ee0d8fcee479ff	compiler-rt	https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.0/llvm-project-23.1.0.src.tar.xz	compiler-rt/LICENSE.TXT
@@ -254,3 +283,4 @@ omit	crates	pydantic-core
 omit	crates	rpds-py
 omit	crates	wl-copy
 omit	crates	wl-paste
+omit	crates	wordcraft-cli

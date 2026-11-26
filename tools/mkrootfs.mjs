@@ -54,6 +54,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
  */
 const APP_FILE = /^(.+)\.(wasm|jsexe|tar\.gz|crt)$/;
 const CA = 'ca-certificates.crt';
+const DOCUMENT_FONTS = ['foot-data.tar.gz', 'fonts-noto-sans-sc.tar.gz', 'fonts-office.tar.gz'];
 
 /** Files that cannot work without others: the image leaves them out when those are missing. */
 export const NEEDS = {
@@ -62,6 +63,7 @@ export const NEEDS = {
   'python3-lib.tar.gz': ['python3.wasm'],
   'git-remote-http.wasm': ['git.wasm'],
   'foot.wasm': ['foot-data.tar.gz'],
+  'fonts-office.tar.gz': ['foot-data.tar.gz'],
 };
 
 /**
@@ -74,7 +76,8 @@ export const NAMED_ONLY = new Set([
   'wgpu-triangle.wasm', 'wgpu-compute.wasm', 'wgpu-windows.wasm', 'imgui-wgpu-demo.wasm', 'wgpu-rs-triangle.wasm',
   'wgpu-rs-triangle-webgpu.wasm', 'wgpu-rs-triangle-both.wasm', 'wgpu-rs-compute.wasm',
   'egui-glow-demo.wasm', 'egui-wgpu-demo.wasm', 'egui-webgpu-demo.wasm', 'egui-webgpu-gl-demo.wasm',
-  'fonts-noto-sans-sc.tar.gz', 'wl-copy.wasm', 'wl-paste.wasm',
+  'fonts-noto-sans-sc.tar.gz', 'fonts-office.tar.gz', 'wl-copy.wasm', 'wl-paste.wasm',
+  'wordcraft.wasm', 'wordcraft-cli.wasm',
 ]);
 
 /** Files without which a part of a program does not work: the image has the program all the same. */
@@ -83,12 +86,17 @@ export const WANTS = {
   'curl.wasm': [CA],
   'python3.wasm': [CA],
   'node.jsexe': [CA],
+  'wordcraft.wasm': DOCUMENT_FONTS,
+  'wordcraft-cli.wasm': DOCUMENT_FONTS,
   ...Object.fromEntries(ON_DEMAND.filter((l) => l.app && l.data).map((l) => [`${l.app}.wasm`, [`${l.data}.tar.gz`]])),
 };
 
 const WHY = {
   [CA]: 'HTTPS over a gateway or the direct network cannot verify servers (the fetch network brings its own authority)',
   'git-remote-http.wasm': 'git has no HTTP(S) transport',
+  'foot-data.tar.gz': 'fontconfig configuration and the base fonts are missing',
+  'fonts-noto-sans-sc.tar.gz': 'documents lack the bundled CJK font',
+  'fonts-office.tar.gz': 'documents lack the metrics-compatible office fonts',
 };
 
 const programName = (file) => APP_FILE.exec(file)[1];
@@ -618,11 +626,11 @@ Writes a root filesystem image for boot({ rootfs }) and h5box --rootfs (docs/ima
 its SHA-256, which boot({ rootfsSha256 }) pins it by.
 
   --apps <dir>          the programs to put in it: every file of <dir> (<name>.wasm, node.jsexe,
-                        <name>.tar.gz, ca-certificates.crt) but foot, lvgl-demo, the GL demos and the CJK fonts
-                        (fonts-noto-sans-sc); without it, only the bundled toolbox
+                        <name>.tar.gz, ca-certificates.crt) except the named-only programs and data
+                        in docs/images.md; without it, only the bundled toolbox
   --programs <names>    only these of them (a name is a file name without its extension, e.g.
                         busybox,node,npm), with the files they need (npm: node; python3: its library;
-                        git: its HTTP transport; HTTPS clients: ca-certificates; foot: its fonts)
+                        git: its HTTP transport; HTTPS clients: ca-certificates; foot and WordCraft: fonts)
   --wheels <names>      Python packages to install into the image (e.g. numpy,pyyaml): the wheel of each
                         in <dir>/wheels, as the box's pip installs it (pip list shows it, pip uninstall
                         removes it), with the packages it needs that <dir>/wheels has; python3 comes

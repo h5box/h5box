@@ -124,37 +124,93 @@ verof() {
   echo "$1" | sed -E 's/(-py[23][^-]*-none-any)?\.(whl|tar\.gz|tar\.xz|tgz|crate)$//; s/^.*[-_]v?([0-9])/\1/; s/^v//'
 }
 
-# lock <sdist or Cargo.lock>: "<name> <version> <checksum>" of each package of the Cargo.lock (an sdist's); the
-# checksum is - for one that is not taken from a registry (the project's own).
+# program_srcs: program source archives and the original licence members each supplies.
+program_srcs() {
+  rows up
+  rows git-src | cut -f1,2,6
+}
+
+# git_archive <Cargo.lock git source>: the component archive for a pinned repository and commit.
+git_archive() {
+  rows git-src | awk -F '\t' -v source="$1" '
+    { url = $3; sub(/[.]git$/, "", url)
+      s = source; sub(/^git[+]/, "", s); sub(/[?#].*$/, "", s); sub(/[.]git$/, "", s)
+      if (s == url && source ~ ("#" $4 "$")) print "upstream/" $1 "/" $2 }
+  '
+}
+
+# lock <sdist or Cargo.lock>: name, version, source, checksum (a dash for an absent field).
 lock() {
-  case $1 in */Cargo.lock) cat "$1" ;; *) tar -xzOf "$1" "$(top "$1")/Cargo.lock" ;; esac | awk '
-    function out() { if (n != "") print n, v, (s ~ /^registry/ ? c : "-"); n = v = s = c = "" }
-    /^\[\[package\]\]/ { out() }
-    /^(name|version|source|checksum) = / { x = $3; gsub(/"/, "", x)
-      if ($1 == "name") n = x; else if ($1 == "version") v = x; else if ($1 == "source") s = x; else c = x }
+  case $1 in */Cargo.lock) cat "$1" ;; *) tar -xOf "$1" "$(top "$1")/Cargo.lock" ;; esac | awk '
+    function out() {
+      if (n != "") printf "%s\t%s\t%s\t%s\n", n, v, (s == "" ? "-" : s), (c == "" ? "-" : c)
+      n = v = s = c = ""
+    }
+    /^\[\[/ { out(); package = ($0 == "[[package]]") }
+    package && /^(name|version|source|checksum) = / {
+      x = $3; gsub(/"/, "", x)
+      if ($1 == "name") n = x; else if ($1 == "version") v = x; else if ($1 == "source") s = x; else c = x
+    }
     END { out() }'
 }
 
-# rustlocks <dir of toolchain tarballs> <sources.tsv> <upstream/>: "<name>\t<Cargo.lock or the sdist that has it>"
-# of the Rust code whose crates the attachments carry: each Rust wheel (its sdist's) and each cargo line of
-# components.tsv (that commit's tools/toolchain/<path>).
+# rustlocks <toolchain archives> <sources.tsv> <source root>: program and its Cargo.lock or enclosing archive.
 rustlocks() {
-  awk -F '\t' '$4 == "rust" && $7 != "-" && !seen[$1]++ { print $1 "\t" $7 "\t" $5 }' "$2" | while IFS='	' read -r r comp u; do
-    printf '%s\t%s\n' "$r" "$3/$comp/${u##*/}"
+  awk -F '\t' '$4 == "rust" && $7 != "-" && !seen[$1]++ { print $1 "\t" $7 "\t" $5 }' "$2" | while IFS="$(printf '\t')" read -r recipe component url; do
+    printf '%s\t%s\n' "$recipe" "$3/upstream/$component/${url##*/}"
   done
-  rows cargo | while IFS='	' read -r n c p; do printf '%s\t%s\n' "$n" "$(tc "$1" "$c")/$p"; done
+  rows cargo | while IFS="$(printf '\t')" read -r name commit path; do
+    case $path in upstream/*) printf '%s\t%s/%s\n' "$name" "$3" "$path" ;;
+      *) printf '%s\t%s/%s\n' "$name" "$(tc "$1" "$commit")" "$path" ;;
+    esac
+  done
 }
 
-# crates <crates.txt>: "<name> <version>" of each crate in a build's list (cargo tree: "<name> v<version>  <licence>").
-crates() {
-  awk '{ print $1, substr($2, 2) }' "$1"
+# rustdeps <crates.txt> <parsed lock>: name, version, licence, source, checksum of each crate in the build.
+rustdeps() {
+  awk -F '\t' '
+    FILENAME == ARGV[1] {
+      key = $1 SUBSEP $2
+      if (key in source) ambiguous[key] = 1
+      source[key] = $3; checksum[key] = $4
+      next
+    }
+    NF {
+      split($0, fields, / +/); name = fields[1]; version = substr(fields[2], 2); key = name SUBSEP version
+      offset = index($0, "  "); license = substr($0, offset + 2)
+      # A local workspace crate can leave the licence field empty. Its source archive
+      # supplies the project licence. Registry and Git dependencies must name theirs.
+      if (!(key in source) || ambiguous[key] || !offset || (license == "" && source[key] != "-")) {
+        print FILENAME ": cannot resolve " $0 " in Cargo.lock" > "/dev/stderr"; bad = 1; next
+      }
+      if (license == "") license = "-"
+      if (source[key] ~ /^git[+]/) {
+        s = substr(source[key], 5); hash = s; sub(/^.*#/, "", hash); sub(/#.*/, "", s)
+        # Cargo prints the Git URL and an abbreviated copy of the commit from Cargo.lock.
+        prefix = "(" s "#"
+        if (index($0, prefix) == 0) {
+          print FILENAME ": incorrect Git source for " name " " version > "/dev/stderr"; bad = 1; next
+        }
+        from = substr($0, index($0, prefix) + length(prefix)); sub(/[)].*$/, "", from)
+        if (length(from) < 7 || index(hash, from) != 1) {
+          print FILENAME ": incorrect Git commit for " name " " version > "/dev/stderr"; bad = 1; next
+        }
+      }
+      printf "%s\t%s\t%s\t%s\t%s\n", name, version, license, source[key], checksum[key]
+    }
+    END { exit bad }' "$2" "$1"
 }
 
-# cratelic <.crate>: the licence files at the top of a crate, by name (as 0.1.0 chose them); nothing for a crate that
-# has none (components.tsv's crate-licence lines name where the licence files of such a crate come from).
-cratelic() {
-  b=$(basename "$1" .crate)
-  tar -tzf "$1" | sed -n "s|^$b/\([^/]*\)\$|\1|p" | grep -i -E '^(licen[cs]e|copying|copyright|unlicense|notice)' | LC_ALL=C sort
+# crate_members <.crate> <name> <version>: its original licence and notice files relative to the archive root.
+crate_members() (
+  { tar -tzf "$1" | sed -n "s|^$2-$3/||p" |
+      grep -i -E '^((licen[cs]e|copying|copyright|unlicense|notice)[^/]*$|licen[cs]es/[^/]+$)' || true
+    rows crate-member | awk -F '\t' -v n="$2" -v v="$3" '$1 == n && $2 == v { print $3 }'
+  } | LC_ALL=C sort -u
+)
+
+named_licences() {
+  rows crate-licence | awk -F '\t' -v n="$1" -v v="$2" '$1 == n && $2 == v { print $3 }'
 }
 
 # omitted <LICENSES/rust-crates/crates.tsv> <dir>: what components.tsv's omit lines name, as paths under the source
@@ -166,7 +222,7 @@ omitted() {
     (cd "$2" && find "upstream/$c" -type f)
   done
   rows omit | awk -F '\t' 'NR == FNR { if ($1 == "crates") o[$2] = 1; next }
-    !/^#/ { n = split($4, g, ","); for (i = 1; i <= n; i++) if (!(g[i] in o)) next; print "rust/crates/" $1 "-" $2 ".crate" }' - "$1"
+    !/^#/ && NF >= 5 { n = split($4, g, ","); for (i = 1; i <= n; i++) if (!(g[i] in o)) next; print "rust/crates/" $1 "-" $2 ".crate" }' - "$1"
 }
 
 # partname <file> <directory>: the name of a part line's package: <file> without .tar.*, -<directory>.tar.gz.
@@ -191,7 +247,7 @@ part() {
 # every term of an AND, one of an OR, is in the list below ("/" is read as AND; X WITH Y is never in it). Each
 # identifier was put there after reading a licence text of that name among LICENSES/rust-crates/.
 spdx() {
-  echo "$1" | sed 's|/| AND |g; s/(/ ( /g; s/)/ ) /g' | awk -v ok='MIT Apache-2.0 BSD-2-Clause BSD-3-Clause Unlicense Unicode-3.0 Zlib' '
+  echo "$1" | sed 's|/| AND |g; s/(/ ( /g; s/)/ ) /g' | awk -v ok='MIT Apache-2.0 BSD-2-Clause BSD-3-Clause Unlicense Unicode-3.0 Zlib 0BSD ISC IJG CDLA-Permissive-2.0' '
     function flat(e,   o, a, n, i, m, j, all) {
       n = split(e, o, / OR /)
       for (i = 1; i <= n; i++) { m = split(o[i], a, / AND /); all = 1; for (j = 1; j <= m; j++) if (a[j] != "1") all = 0; if (all) return 1 }

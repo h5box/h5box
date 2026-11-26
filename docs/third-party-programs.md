@@ -475,7 +475,7 @@ eframe 走 h5box-wgpu 的两个示例（[webgpu.md](webgpu.md)“eframe 0.37 第
 
 工作站的 `w10/apps-egui.tgz` 以 `apps-bbu.tgz` 为底，保留原有 114 个文件的内容，增加两份 WASM、两份 `.desktop` 及两份通用图标。
 整个新包 118,316,415 字节，sha256 `7e0f3bc2a25bc4b82b6a5525204fafd36d1cfb6167301608b9c626dc2009daad`。程序和字体层均由镜像点名装入。
-原包的 egui 条目和图标来自 Windows 检出，四份文本是 CRLF。下面的剪贴板候选包从提交归档重新生成了这四份文件。
+原包的 egui 条目和图标来自 Windows 检出，四份文本是 CRLF。`apps-wgrs.tgz` 已从提交归档生成 LF 版本。
 
 | 增加的程序 | 预处理后（字节） | sha256 |
 | --- | ---: | --- |
@@ -489,6 +489,7 @@ eframe 走 h5box-wgpu 的两个示例（[webgpu.md](webgpu.md)“eframe 0.37 第
 
 工作站的 `w10/apps-wgrs-data-control.tgz` 以 `w10/apps-wgrs.tgz` 为底，原有 127 个文件内容全同。
 新增 `wl-copy.wasm`、`wl-paste.wasm`，egui 的桌面条目和图标沿用底包的 LF 文件。外层文本扫描无 CR。
+内嵌的数据层有 8 个上游文本含 CR，随底包原样保留。新打包的文本从提交归档或 Linux 检出获取。
 新包 122,956,582 字节，sha256 `11f068a96e7bf44c1b1c90d33b6652976677f75bbf472c32d073eac1eae526e8`。
 
 | 程序 | 链接后（字节） | 预处理后（字节） | gzip -9（字节） | 预处理（秒，峰值 KiB） |
@@ -505,6 +506,27 @@ eframe 走 h5box-wgpu 的两个示例（[webgpu.md](webgpu.md)“eframe 0.37 第
 `apps-wgrs-data-control.tgz`；`wl-copy.wasm` sha256 `a001a9505bd88e61626c338cdbf71da6b5effee5caa7d8e543e9d54039abb986`，`wl-paste.wasm`
 `e5be1758381812b7df5c613173362bd157dbe808a28bbd7296cd02162d69262e`），别的文件逐字节相同。整个包 129,773,026 字节，sha256
 `daf7575cc3e68bef933d980f4adb98011cec6efe4bc35d7a286af5e4618b89fe`。
+
+工作站的 `w10/apps-wordcraft.tgz` 在 `apps-clip.tgz` 上加桌面版、CLI、桌面条目、原版 SVG 图标和办公字体层。
+底包 135 个文件逐字节相同。新包 179,254,742 字节，sha256 `abe36a5a400241e2b899b075c5d447f578ae5c6e5089bfaf56180ed1abc730bf`。
+桌面条目和字体配置按提交归档生成，图标从上游提交归档提取。解包后外层与新字体层的文本没有 CR。
+
+| 增加的文件 | 字节 | sha256 |
+| --- | ---: | --- |
+| `wordcraft.wasm` | 94,875,001 | `e8ffeb3d8a6c355d4e4b5e06d368205f2f4ccf382cc6851ec0c34bf203e95632` |
+| `wordcraft-cli.wasm` | 42,074,100 | `28c8b19f172c11f268d4f4dc22c8ddc1d79e2e5607cbb20dd350e7d9e1f9772c` |
+| `wordcraft.desktop` | 484 | `e1431604cbe15cf6ac803c5e944176d713b8acd0a673f3744625923467a7180d` |
+| `wordcraft.svg` | 961 | `9a68cb7f7d11df7e5001125d3bd7fad2f5cc4dcdb1df66006cbcfae887e61b46` |
+| `fonts-office.tar.gz` | 3,714,631 | `b0e225ce0edeae2aaa67ec1e065724d3bc4efc145bfbe63248ae5aeb8fd5ea9a` |
+
+WordCraft 0.18.1 从 `77a530b1796b7d19cfac3242502bf294751606b9` 构建，配方和源码附件的补丁取 h5box 的 `654d97d`。
+发版输入有 `dl/` 中 `components.tsv` 钉定的 Git 归档、两个程序对应的 `wheels/wordcraft*.crates.txt`、
+以及 `h5box-src/{toolchain,h5box}-654d97d.tar.gz`。Git 依赖在 `rust/git-crates.tsv` 标出处，许可文件仍在程序包附件。
+办公字体各带 OFL-1.1 原文。详见 [Rust 构建配方](toolchain-rust.md#artcraft-应用)和[办公字体层](images.md#放自己的文件)。
+
+本地附件试装在 `wordcraft-attachment.E40cWF/out`。试装输入在 `wordcraft-attachment.E40cWF/inputs`，日志为 `check-3.log`。
+三步 209 秒，得到 `CHECK-DONE`。
+校验了两份附件的摘要、许可文本、字体文件与别名、桌面条目、图标，以及 `654d97d` 的补丁。
 
 ## 出附件：`tools/release/`
 

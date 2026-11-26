@@ -1,0 +1,30 @@
+HarfBuzz's Git package uses C++ source files outside its crate directory.
+Read the staged copy of its pinned source when building from cargo vendor.
+
+--- a/build.rs
++++ b/build.rs
+@@ -1,5 +1,4 @@
+-//! Compiles the HarfBuzz subsetter amalgamation from the repository's `src/`
+-//! (build scripts run in the package directory, `rust/harfbuzz-subset-sys`).
++//! Compiles the HarfBuzz subsetter amalgamation from the staged Git source.
+
+ fn main() {
+     let mut build = cc::Build::new();
+@@ -14,7 +13,7 @@
+         .flag_if_supported("-fno-rtti")
+         .flag_if_supported("-fno-threadsafe-statics")
+         .flag_if_supported("-fvisibility-inlines-hidden")
+-        .file("../../src/harfbuzz-subset.cc");
++        .file("upstream/src/harfbuzz-subset.cc");
+     if std::env::var("CARGO_CFG_TARGET_FAMILY").is_ok_and(|f| f.split(',').any(|f| f == "unix")) {
+         // pthread mutexes rather than std::mutex, as meson configures it.
+         build.define("HAVE_PTHREAD", "1");
+@@ -24,7 +23,7 @@
+         // same flag.
+         build.flag("/bigobj");
+     }
+     build.compile("harfbuzz-subset");
+-    println!("cargo:rerun-if-changed=../../src");
++    println!("cargo:rerun-if-changed=upstream/src");
+     println!("cargo:rerun-if-changed=build.rs");
+ }

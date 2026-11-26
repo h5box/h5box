@@ -92,7 +92,7 @@ h5box/
 ├── tools/            prepare-wasm、build-programs、mkimage、mkrootfs、wheels、userland.mjs（按需程序登记表）、
 │                     cors-proxy.mjs（跨域代理）、empty-package/（空包）、release/（出发版附件）。禁：被 src/ 导入
 │   ├── toolchain/    C/C++ 工具链：wali-cc、构建脚本、补丁、node-native/、ffmpeg/、wheels/（包配方）、wayland/（显示的客户）
-│   │   └── rust/     Rust 工具链、std 与 rustix 补丁、rg、fd、wgpu 与 eframe 示例、h5box-wgpu（wgpu 接 libwebgpu）
+│   │   └── rust/     Rust 工具链、std 与 rustix 补丁、rg、fd、ArtCraft、wgpu、eframe、h5box-wgpu（接 libwebgpu）
 │   └── nodejs/       Node.js 运行时的构建（含打包 npm）、夹具获取、Node 自带测试的运行器
 ├── scripts/          build.mjs（esbuild 打包）、serve.mjs（静态服务器：COOP/COEP，frame 页面另发 DIP）
 ├── demo/             演示页：xterm 终端、进程面板、Files 栏、Portal 预览与分享、活动面板（审计）；apps/ 放第三方产物，禁入库
@@ -158,7 +158,7 @@ flowchart TB
 - `docs/testing.md`：回归手册：两档（按改动、整套）、命令、选择规则、收尾检查、结果文件、在 Docker 里各道同时跑。
 - `docs/architecture.md`：架构、镜像格式、Portal 与中继、出站网络、隔离的源、信号、进程之间、Node.js、浏览器差异与缺口。
 - `docs/toolchain.md`：C 工具链手册（镜像、编译与预处理、各程序的构建、C 扩展、Wayland 客户端栈、踩坑）；Rust 见 `toolchain-rust.md`。
-- `docs/toolchain-rust.md`：Rust/WALI 工具链、rustix 0.38 与 1.1、wgpu 与 eframe 两种渲染器的构建。
+- `docs/toolchain-rust.md`：Rust/WALI、rustix、wgpu 与 eframe 构建、ArtCraft 配方与 WordCraft 实测。
 - `docs/agent.md`：给外部 agent 的执行沙箱：`box.exec` 与进程控制、`h5box/agent` 的会话、文件与桌面工具、各家适配。
 - `docs/agent-remote.md`：agent 在服务器、box 在浏览器：部署、断线语义、MCP 与边车、协议（可照着实现另一端）、安全边界。
 - `docs/fetch-network.md`：免网关的 fetch 网络：分流、TLS 终结、证书与信任、头的规则、失败时、密钥注入与白名单。

@@ -1,0 +1,18 @@
+craft-proof 0.1.0 (MIT OR Apache-2.0). Leave the upstream built-in word list
+available on WALI and skip the optional dictionary and hyphenation data.
+
+--- a/build.rs
++++ b/build.rs
+@@ -79,7 +79,11 @@
+     let opted = opted_in();
+     let required = std::env::var("CRAFT_I18N_REQUIRED").is_ok_and(|v| v.trim() == "1");
+     let level = if required { "error" } else { "warning" };
+-    let dir = match std::env::var_os("CRAFT_I18N_DIR").filter(|d| !d.is_empty()) {
++    println!("cargo::rerun-if-env-changed=CRAFT_PROOF_LOCALES_ONLY");
++    let locales_only = std::env::var("CRAFT_PROOF_LOCALES_ONLY").as_deref() == Ok("1");
++    let input = std::env::var_os("CRAFT_I18N_DIR").filter(|d| !locales_only && !d.is_empty());
++    let dir = match input {
++        None if locales_only => None,
+         Some(d) => match language_data(&PathBuf::from(d)) {
+             Ok(dir) => Some(dir),
+             Err(e) => {

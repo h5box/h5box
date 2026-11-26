@@ -338,6 +338,144 @@ done
 `--type text/html`、`--type image/png` 指定类型。程序包未带 MIME 识别数据库，自动识别仅区分普通文本与二进制。
 用法和权限见 [剪贴板](display.md#剪贴板)，程序包见 [第三方程序清单](third-party-programs.md#下一个带程序包的版本要加的未发布)。
 
+## ArtCraft 应用
+
+`tools/toolchain/rust/build-craft.sh` 接收应用配方和输出目录。`craft/wordcraft.env` 钉住 WordCraft 0.18.1
+的提交 `77a530b1796b7d19cfac3242502bf294751606b9`，同时编桌面版和 CLI。craft-libs、egui 与 winit 分叉
+由应用的 `Cargo.lock` 钉住。应用和资源用 `git archive` 展开，保留 LF。
+
+用 g14 的容器，先以同一 `WAYLAND_SRC` 运行 `build-wayland.sh` 和 `build-gles.sh`。容器另需宿主
+`gcc` 和 `g++`。构建界面字体的 HarfBuzz 在宿主运行，由 `HOST_CC`、`HOST_CXX` 选编译器
+（默认 `/usr/bin/gcc`、`/usr/bin/g++`），目标的 C/C++ 仍用 WALI 工具链。
+
+```sh
+# 在具备 Wayland/GLES 静态前缀和宿主编译器的 g14 容器内
+tools/toolchain/rust/build-craft.sh tools/toolchain/rust/craft/wordcraft.env out/wordcraft
+# 在盒外预处理链接产物
+mkdir -p out/wordcraft/prepared
+for app in wordcraft wordcraft-cli; do
+  node tools/prepare-wasm.mjs "out/wordcraft/$app.wasm" "out/wordcraft/prepared/$app.wasm"
+done
+```
+
+默认先按锁文件取齐各平台源包，再以 `cargo vendor` 统一放置 Git 和 registry 依赖。Cargo 在副本中
+展开了 workspace 继承的清单字段，WALI 补丁可按同一格式处理。被改的源包保留版本和许可，清空
+`.cargo-checksum.json` 的 `files`。构建离线并带 `--locked`。要拆开探路，可用
+`CRAFT_ACTION=prepare` 只备源码和清单，再用 `CRAFT_REUSE_SOURCES=1 CRAFT_ACTION=check` 检查；
+改配方或补丁后重新备源码，切换工具链或静态库前缀时另设 `CRAFT_SRC`。输出的 `crates.txt` 是
+选定目标的普通依赖清单，审许可时还要从 Cargo 的 unit graph 区分目标库、宿主库、宏和构建脚本。
+
+平台脚本只处理配方选定的 crate，把网页用的 wasm 条件加上 Linux 例外。涉及架构指令和 SIMD 的
+文件留给单独的补丁。winit 0.30 走 Wayland 和 rustix 0.38，rustix 1.1 也启用 WALI epoll 布局。
+cap-primitives 沿用上游在没有 `openat2` 时的逐级查找。libc 的控制消息沿用剪贴板命令的补丁。
+ring 走 wasm32 的 C 实现，下载字体的代码可编入。WordCraft 用 eframe 的 Glow 渲染器，保留
+egui 自己的 AccessKit 树。构建去掉平台读屏器、自动更新和 X11 窗口。盒内启动设
+`WORDCRAFT_FILE_DIALOG=builtin`，文档剪贴板经 `ext_data_control_v1`。
+
+FreeType、Expat 和 fontconfig 与 foot 共用 `build-font-libs.sh` 的配方。静态表也提供
+`FcFreeTypeQuery`、`FcPatternGetFTFace`。翻译只取 `craft-i18n.rev` 对应的 `locales/zh-hans`，
+不取字典或断字表。配方从 craft-fonts 取 Noto Sans CJK SC，按翻译裁出界面用字，文档字体仍由
+fontconfig 查找。两个程序用 `opt-level=z`、fat LTO 和一个 codegen unit 链接，再过 Asyncify
+与信号检查。按 [镜像用法](images.md#放自己的文件) 选装，程序包见 [第三方清单](third-party-programs.md)。
+
+启用显示后，可用 `box.display.launch('wordcraft.desktop', { files: ['/tmp/example.docx'] })` 从桌面条目打开文档。
+条目设好内置选择框。直接用 `box.exec` 启动时设置 `WORDCRAFT_FILE_DIALOG=builtin`，用 `LANG=zh_CN.UTF-8` 选择简体中文。
+CLI 转换示例：`wordcraft-cli convert input.txt output.docx`，用 `wordcraft-cli text output.docx` 读回文本。
+
+在 g14（rustc 1.102.0-nightly `5df8c02af`）上的测量以字节为单位，下表的 gzip 用 `gzip -n -9`。
+
+| 产物 | 上游 release 链接体积 | 体积优化后链接体积 | 预处理后 | gzip -9 | 预处理耗时 / 峰值 RSS |
+| --- | ---: | ---: | ---: | ---: | --- |
+| wordcraft | 189,080,498 | 78,243,454 | 94,875,001 | 32,312,859 | 12 分 02 秒 / 2.59 GiB |
+| wordcraft-cli | 60,296,802 | 33,890,842 | 42,074,100 | 13,839,770 | 6 分 10 秒 / 1.29 GiB |
+
+桌面版链接产物的代码、函数名和数据段分别为 45.54、17.99 和 14.50 MB。CLI 分别为 20.40、5.76 和
+7.66 MB。按函数符号粗分，两个程序各约有 0.47 MB 的 fontconfig、FreeType 和 Expat 代码，桌面版的
+Glow 与 glutin 约 0.05 MB，zbus 与 zvariant 约 0.001 MB。内联代码归入调用方。构建图里没有 wgpu。
+桌面版内嵌的五份 egui 字体共 1,417,504 字节，另有下表的简中子集。CLI 没有嵌入这六份字面。
+两份预处理产物都因 `wali.SYS_fork` 过了 Asyncify。函数名段被去掉，代码段变成 80.16 与 34.35 MB。
+网页版为约 13 MB，gzip 后约 5 MB，和这里运行于盒内的原生程序是不同的目标。
+
+桌面版代码按链接符号粗分，`craft_ui_contract` 约 11.22 MB，`wordcraft_ui_egui` 约 2.36 MB，
+文档引擎和模型 `wordcraft_engine`、`wordcraft_doc` 合计约 3.44 MB，通用 Rust `core`、`alloc` 合计
+约 5.36 MB。类型的单态化与跨库内联会影响归属。先从上游 UI 契约的特性和代码生成规模入手，省下
+的也是 Asyncify 要处理的代码。库的线程及进程分支还需配合 wali-musl 的 `syscall()` 改动再量。
+字体、静态 fontconfig 和 Glow 都只占小部分，当前用于简中首帧、文档布局和窗口绘制。
+
+| 字体来源 | 字体数据 | gzip -9 或字体层 |
+| --- | ---: | ---: |
+| g14 按简中翻译裁过的内嵌界面字体 | 638,944 | 536,432 |
+| 现有 Noto Sans SC 字体层 | 8,331,336 | 7,209,006 |
+| Carlito、Caladea、Liberation 的 20 个字面 | 7,426,636 | 3,714,631（办公字体层） |
+
+g14 的简中界面子集覆盖翻译中的全部 1,019 个 CJK 字符，轮廓与原字面相同。全量 Noto Sans SC 同样覆盖，
+上游裁日文字体的来源字面少 274 字。度量兼容的文档字体若内嵌，7,426,636 字节是字体本身的量，
+还没有用重链接测量程序的实际增量。交付时将它们放在按需的 [文档字体层](images.md#放自己的文件)。
+
+去掉简中子集后重链并预处理，桌面版为 94,236,698 字节，gzip 后为 31,774,868 字节，少 539,551 字节。
+CLI 的链接产物逐字节相同。两版都用现有的 Noto Sans SC 层打开同一页文档，每种浏览器交替各跑两次。
+
+| 浏览器 | 内嵌简中子集的首帧（ms） | 只走 fontconfig 的首帧（ms） |
+| --- | ---: | ---: |
+| Chromium 153 | 2,409–2,529 | 2,559–2,604 |
+| Firefox 155 | 1,946–2,463 | 2,058–2,105 |
+
+只走 fontconfig 时，正文的简中能画出，首帧的菜单和按钮仍是方框。保留内嵌子集，界面首帧可读。
+
+用现有字体层做临时镜像，Node 上的 CLI 把中英文 TXT 转成 DOCX 并用 `text` 读回。桌面版在
+Chromium 153 和 Firefox 155 的页面与 frame 中打开该文档，截图有内容，标题为 `roundtrip - WordCraft`，
+关闭后退出 0。Node 与 Linux WebKit 26.6 报没有 GPU，退出 1。设 `LANG=zh_CN.UTF-8` 后菜单和
+状态栏为简体中文。上游缺字库提示和选择框的少数字段仍有英文。文档要用镜像里未装的 Aptos 时会显示缺字体提示。
+
+交付回归在 Chromium 与 Firefox 的页面和 frame 验证中文编辑、保存、读取剪贴板的 HTML 与纯文本，以及把嵌入方给的
+HTML 粘入后保存，CLI 转回 HTML 核对粗体。Chromium 页面另验 WordCraft 和 egui 双向传文字，以及内置选择框另存和重开。
+重开用例核对文档标题和文件内容。另一次重开后立即发送按键的探针未观察到文字变化，原因未定。
+
+| 浏览器 | 打开一页文档至观察到有效画面（页面 / frame，ms） | 空闲线性内存 | 线程 |
+| --- | --- | ---: | ---: |
+| Chromium 153 | 2,619–2,905 / 2,499–2,595 | 72 MiB | 10 |
+| Firefox 155 | 2,009–2,418 / 1,967–2,076 | 73 MiB | 10 |
+
+开始时间取 `box.exec` 前，画面以约 70 ms 间隔检查。有效画面后等 1 秒，再取 4 秒的进程 CPU。
+浏览器各测两次，`box.usage()` 的用户态和内核态计量增量均为 0。页面模式的 GPU Worker 也没有交换缓冲。
+
+20 页的探针文档用 DejaVu Sans Mono，每页一段，中间有显式分页。两个浏览器都在页面模式打开，
+键入一个 `x` 后按 Ctrl+S，由 CLI 读回修改后仍有首尾两页的内容。键入到观察到交换缓冲以约 5 ms 间隔检查。
+
+| 浏览器 | 20 页文档到可见画面（ms） | 键入到换帧（ms） | 期间进程 CPU（ms） | 首帧后空闲 4 秒进程 CPU（ms） | 线性内存 / 线程 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Chromium 153 | 2,666 | 124 | 123 | 616（22 次换帧） | 85 MiB / 10 |
+| Firefox 155 | 2,012 | 99 | 102 | 774（30 次换帧） | 78 MiB / 10 |
+
+20 页这组每种浏览器各跑一次，用的是光标修复前的程序。光标每 530 ms 改变亮灭，
+淡入淡出时每 16 ms 请求一次重画。选中文字时没有淡入淡出，计时仍唤醒界面。
+`wordcraft-idle.patch` 在 WALI 保持聚焦光标常亮，键入时的移动动画和 IME 上报照旧。
+
+用交付的 Wasm 重测 20 页文档。打开后、点击光标后、整篇选中、键入后，各静置 4 秒。
+表里的首帧与键入耗时取观察到的第一次换帧。换帧计数和截图采样会影响键入数字。
+
+| 浏览器 | 启动到首次换帧 | 键入到换帧 | 各段空闲 CPU / 换帧 | 线性内存 / 线程 |
+| --- | ---: | ---: | ---: | ---: |
+| Chromium 153 | 2,364 ms | 158 ms | 0 ms / 0 | 81 MiB / 10–11 |
+| Firefox 155 | 2,007 ms | 113 ms | 0 ms / 0 | 78 MiB / 10–11 |
+
+键入后两个浏览器都观察到 4 次换帧。复制能读到首末页，保存后 CLI 能读回修改。
+
+在固定 g14、相同容器路径与同一套静态库的条件下，将共用脚本换回 `f05b004`，重编后四个
+`wgpu-rs-*` 和两个 egui 示例的链接产物逐字节相同。用 w10 同样对照的 `rustix-check` 也相同。
+`rg`、`fd`、GLES 三角形与两个 egui 示例预处理后和 `apps-wgrs.tgz` 内逐字节一致。该包内
+另三个 WebGPU 程序与两次对照重编有少量代码和数据段差异。两套脚本在相同条件下输出相同，差异的
+具体构建输入待查。共用字体库前后的 `foot.wasm`、`fc-cache.wasm` 也相同。
+
+移植其他 ArtCraft 应用时，按各自的锁文件复核 Git 分叉、目标依赖和许可。用 eframe 自带的绘制路径
+可选 Glow；有 wgpu 绘制回调的应用需单独核对其后端要求。翻译、字体、桌面服务和文件对话框由各应用
+的配方与补丁选择。
+
+ArtCraft 家在 storytold 名下公开的别的应用：PhotoCraft、LightCraft、FilmCraft、DesignCraft、VectorCraft、PdfCraft、
+EffectCraft、DeckCraft（仓库 slidecraft）、GridCraft（仓库 sheetcraft）、CADCraft、TextureCraft 与 ArtCraft Launcher。
+除 Craft Anything 还在 eframe 0.36 外都是 eframe 0.37，用 storytold/winit 的同一个提交 `a517b384`；egui 分叉和 craft-libs
+各钉各的提交。EffectCraft、LightCraft、TextureCraft 直接用 wgpu，CADCraft 用 egui-wgpu，要走 h5box-wgpu（[webgpu.md](webgpu.md)）。
+
 ## 第三方 crate
 
 - **rustix**（连同 linux-raw-sys）：没有 wasm32 Linux 的支持。rustix 在这个目标上自己会选 libc 后端，但它的

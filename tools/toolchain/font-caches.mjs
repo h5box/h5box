@@ -1,5 +1,5 @@
 // fontconfig's caches of font directories, made as a box would make them, for the data packages that bring fonts
-// (foot-data.mjs, fonts-cjk.mjs): fontconfig's own fc-cache (build-foot.sh) run in a kernel under Node on an image of
+// (foot-data.mjs, fonts-cjk.mjs, fonts-office.mjs): fontconfig's own fc-cache (build-foot.sh) runs in a kernel under Node on an image of
 // the files, its directories dated 0 as in an image (fontconfig takes the cache of a directory of that time without
 // comparing it; in an image of another time it reads the fonts again and writes caches of its own).
 

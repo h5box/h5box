@@ -1,0 +1,16 @@
+eframe calls the Glow exit hook with the GL context. Use the same cleanup as wgpu.
+
+--- a/apps/wordcraft/src/main.rs
++++ b/apps/wordcraft/src/main.rs
+@@ -132,6 +132,11 @@
+     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+         self.ui_pass(ui, Some(frame));
+     }
++    #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
++        self.finish();
++    }
++    #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+     fn on_exit(&mut self) {
+         self.finish();
+     }

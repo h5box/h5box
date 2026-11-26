@@ -3,6 +3,7 @@
 ## 项目导航
 - 在盒外构建 WALI Rust 程序与回归夹具。入口是各 `build-*.sh` 脚本。
 - 图形示例在 `h5box-toolchain-rust:g14` 构建，需要已装好的 Wayland、GLES 与 libwebgpu 静态库。
+- ArtCraft 应用用 `build-craft.sh`，参数给 `craft/` 下的配方。宿主 HarfBuzz 构建用 g++。
 
 ## 项目目录树
 ```text
@@ -16,7 +17,8 @@ rust/
 ├── wgpu-rs-triangle/    wgpu 30 的三角形：按特性编 gles、webgpu、两条都开三种
 ├── wgpu-rs-compute/     wgpu 计算示例，只走 WebGPU
 ├── wl-clipboard/       wl-copy、wl-paste 的上游锁文件，配方 build-wl-clipboard.sh
-└── patches/             Rust 标准库及第三方 crate 补丁
+├── craft/              ArtCraft 应用的版本和构建参数
+└── patches/            Rust 标准库、第三方 crate 及 WordCraft 的补丁
 ```
 
 ## 项目架构图
@@ -36,6 +38,7 @@ flowchart TB
 
 ## 项目约束
 - 构建脚本只修改工作目录里的 crate 副本。保留 registry 源包和许可。
+- ArtCraft 工作区和附加资源用 git archive 展开。Git 与 registry 依赖一同 vendor，修改后清空校验表的 files。
 - wgpu 与 egui 的构建共用 `static-dl.sh` 的 `static_dl`、`static_dl_link`。新参数须保持原脚本的默认产物一致。
 - 只走 WebGPU 的程序不得链进 wgpu-core、wgpu-hal、naga（`build-wgpu-rs.sh`、`build-egui.sh` 查 crate 清单）。
 

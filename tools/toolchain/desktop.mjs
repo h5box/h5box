@@ -3,6 +3,7 @@
 // example programs' desktop entries (tools/toolchain/desktop/<name>.desktop) with the generic icon (desktop/app.svg)
 // as <name>.svg; and for foot, whose desktop entry is its release's (build-foot.sh), the terminal icon
 // (desktop/foot.svg, and foot.png, its picture at 48x48) in place of the release's, which is CC BY-SA 4.0.
+// WordCraft uses its upstream SVG, copied next to its Wasm by build-craft.sh.
 // mkrootfs takes them into an image with their programs (desktopEntries, docs/desktop.md). Files there already are
 // replaced; the same inputs give the same bytes.
 //
@@ -21,8 +22,13 @@ const icon = fs.readFileSync(path.join(here, 'app.svg'));
 for (const f of fs.readdirSync(here).sort()) {
   const name = f.endsWith('.desktop') ? f.slice(0, -'.desktop'.length) : null;
   if (!name || !fs.existsSync(path.join(apps, `${name}.wasm`))) continue;
+  const svg = path.join(apps, `${name}.svg`);
+  if (name === 'wordcraft') {
+    if (!fs.existsSync(svg)) throw new Error(`stage WordCraft's built icon at ${svg}`);
+  } else {
+    fs.writeFileSync(svg, icon);
+  }
   fs.copyFileSync(path.join(here, f), path.join(apps, f));
-  fs.writeFileSync(path.join(apps, `${name}.svg`), icon);
   console.log(`${name}: ${name}.desktop, ${name}.svg`);
 }
 if (fs.existsSync(path.join(apps, 'foot.wasm'))) {

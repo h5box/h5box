@@ -49,6 +49,7 @@ cd "$W"
 rm -rf "$R/stage" tmp && mkdir -p "$BIN/apps" "$SRC" tmp/apps
 TMPD=$W/tmp
 . "$here/lib.sh"
+WORDCRAFT_COMMIT=$(rows cargo | awk -F '\t' '$1 == "wordcraft" {print $2}')
 
 # --- binary: apps/ ---------------------------------------------------------------------------------
 tar -xzf "$APPS" -C tmp/apps
@@ -81,14 +82,14 @@ nwheels=$(wc -l < wheels.tsv)
 [ "$nwheels" -eq "$(find "$BIN/apps/wheels" -name '*.whl' | wc -l)" ] || { echo "apps/wheels/ has wheels that components.tsv does not name" >&2; exit 1; }
 
 # --- source: the previous release's, linked, but for patches/, what is made anew and what is dropped ---
-printf '%s\n' ./README.md ./SHA256SUMS ./rust/crates/crates.tsv $DROPPED > skip.list
+printf '%s\n' ./README.md ./SHA256SUMS ./rust/crates/crates.tsv ./rust/git-crates.tsv $DROPPED > skip.list
 (cd "$OLD_SRC" && find . \( -type f -o -type l \) ! -path './patches/*') | grep -v -x -F -f skip.list | LC_ALL=C sort |
   while read -r p; do
     mkdir -p "$SRC/${p%/*}"
     ln "$(readlink -f "$OLD_SRC/$p")" "$SRC/$p"
   done
 cp -al "$OLD_BIN/LICENSES" "$BIN/LICENSES"
-rm "$BIN/LICENSES/rust-crates/crates.tsv"
+rm -f "$BIN/LICENSES/rust-crates/crates.tsv" "$BIN/LICENSES/rust-crates/git-crates.tsv"
 
 # The wheels' sources but the build tools, each with its licence files; what the previous release has is its own.
 # A component's licence files are its first source's; check.sh fails when another version's differ. new.tsv:
@@ -114,7 +115,7 @@ awk -F '\t' '$7 != "-" && !seen[$5]++' sources.tsv | while IFS="$tab" read -r r 
 done > new.tsv
 # The programs' sources that the previous release lacks (components.tsv's up lines; the pin lines check them),
 # with their licence files. A licence file already there is a link to the previous release's: left as it is.
-rows up | while IFS="$tab" read -r comp file f; do
+program_srcs | while IFS="$tab" read -r comp file f; do
   if [ ! -e "$SRC/upstream/$comp/$file" ]; then
     mkdir -p "$SRC/upstream/$comp"
     ln "$IN/dl/$file" "$SRC/upstream/$comp/$file"
@@ -141,11 +142,13 @@ rows part | while IFS="$tab" read -r comp file h dir u f; do
     [ -e "$to" ] || { mkdir -p "$(dirname "$to")" && licence "$IN/dl/$file" "$m" > "$to"; }
   done
 done
-# The toolchains of the commits that built what is new, and the tree of node.jsexe.
+# The toolchains of the commits that built what is new, and the trees of node.jsexe and WordCraft.
 for c in $(commits) "$PATCHES_COMMIT"; do
   [ -e "$SRC/h5box/toolchain-$c.tar.gz" ] || ln "$H/toolchain-$c.tar.gz" "$SRC/h5box/"
 done
-[ -e "$SRC/h5box/h5box-$NODE_COMMIT.tar.gz" ] || ln "$H/h5box-$NODE_COMMIT.tar.gz" "$SRC/h5box/"
+for c in "$NODE_COMMIT" "$WORDCRAFT_COMMIT"; do
+  [ -e "$SRC/h5box/h5box-$c.tar.gz" ] || ln "$H/h5box-$c.tar.gz" "$SRC/h5box/"
+done
 mkdir "$SRC/patches"
 t=$(tc "$H" "$PATCHES_COMMIT")
 for p in "$t"/patches/*.patch "$t"/rust/patches/*.patch "$t"/wheels/*.patch; do
@@ -153,47 +156,67 @@ for p in "$t"/patches/*.patch "$t"/rust/patches/*.patch "$t"/wheels/*.patch; do
 done
 
 # --- the crates of the Rust code (as rg's and fd's: rust/crates/, crates.tsv twice) -------------------
-# A crate that the Cargo.lock (a Rust extension's sdist's, or a cargo line's) takes from crates.io, of the build's
-# list (<name>.crates.txt in wheels/ of the inputs: build.sh's, build-wgpu-rs.sh's crates.txt): its .crate (from
-# dl/) and its licence files. Path crates are the project's own. A list the previous release has stays its link.
+# The registry packages keep the usual .crate, checksum and licence rows. Git packages name their exact pinned source
+# and its licence directory separately: a crates.io crate and a Git fork can have the same name and version.
 : > crates-new.tsv
-rustlocks "$H" sources.tsv "$SRC/upstream" | while IFS="$tab" read -r r lockfile; do
+: > git-crates.tsv
+rustlocks "$H" sources.tsv "$SRC" > rustlocks.tsv
+while IFS="$tab" read -r r lockfile; do
   if [ -e "$SRC/rust/$r.crates.txt" ]; then
     cmp -s "$IN/wheels/$r.crates.txt" "$SRC/rust/$r.crates.txt" || { echo "wheels/$r.crates.txt differs from $P's" >&2; exit 1; }
   else
     cp "$IN/wheels/$r.crates.txt" "$SRC/rust/$r.crates.txt"
   fi
-  lock "$lockfile" > "lock-$r"
-  crates "$SRC/rust/$r.crates.txt" | while read -r n v; do
-    sum=$(awk -v n="$n" -v v="$v" '$1 == n && $2 == v { print $3 }' "lock-$r")
-    [ -n "$sum" ] || { echo "rust/$r.crates.txt: $n $v is not in the sdist's Cargo.lock" >&2; exit 1; }
-    [ "$sum" != - ] || continue
-    [ -e "$SRC/rust/crates/$n-$v.crate" ] || ln "$IN/dl/$n-$v.crate" "$SRC/rust/crates/"
-    lic=$(sed -n "s/^$n v$v\( (proc-macro)\)\{0,1\}  //p" "$SRC/rust/$r.crates.txt")
-    files=$(cratelic "$SRC/rust/crates/$n-$v.crate" | tr '\n' ' ' | sed 's/ $//')
-    # A crate without licence files: those its crate-licence lines name (dl/<name>-<version>/<file>, with that sha256).
-    named=$(rows crate-licence | awk -F '\t' -v n="$n" -v v="$v" '$1 == n && $2 == v { printf "%s%s", sep, $3; sep = " " }')
-    [ -n "$files" ] || files=$named
+  lock "$lockfile" > "$TMPD/lock"
+  rustdeps "$SRC/rust/$r.crates.txt" "$TMPD/lock" > "$TMPD/deps"
+  [ -s "$TMPD/deps" ] || { echo "rust/$r.crates.txt is empty" >&2; exit 1; }
+  while IFS="$tab" read -r n v lic source sum; do
+    case $source in
+    -) continue ;; # Workspace crates share the app's source package and licence.
+    git+*)
+      p=$(git_archive "$source")
+      [ -f "$SRC/$p" ] || { echo "$n $v: no source archive for $source" >&2; exit 1; }
+      comp=${p%/*}
+      printf '%s\t%s\t%s\t%s\t%s\t%s\tLICENSES/%s/\n' "$n" "$v" "$lic" "$r" "$source" "$p" "${comp#upstream/}" >> git-crates.tsv
+      continue ;;
+    registry+*) ;;
+    *) echo "unsupported Cargo.lock source $source" >&2; exit 1 ;;
+    esac
+    a="$SRC/rust/crates/$n-$v.crate"
+    [ -e "$a" ] || ln "$IN/dl/$n-$v.crate" "$a"
+    members=$(crate_members "$a" "$n" "$v")
+    named=$(named_licences "$n" "$v")
+    files=$(printf '%s\n%s\n' "$members" "$named" | grep -v '^$' | LC_ALL=C sort -u | paste -sd ' ' -)
     [ -n "$files" ] || { echo "$n-$v.crate has no licence file" >&2; exit 1; }
-    if [ ! -e "$BIN/LICENSES/rust-crates/$n-$v" ] && [ "$files" = "$named" ]; then
-      mkdir "$BIN/LICENSES/rust-crates/$n-$v"
+    for x in $members; do
+      to="$BIN/LICENSES/rust-crates/$n-$v/$x"
+      [ -e "$to" ] || { mkdir -p "$(dirname "$to")"; licence "$a" "$x" > "$to"; }
+    done
+    if [ -n "$named" ]; then
       rows crate-licence | awk -F '\t' -v n="$n" -v v="$v" '$1 == n && $2 == v { print $3 "\t" $5 }' | while IFS="$tab" read -r x h; do
+        to="$BIN/LICENSES/rust-crates/$n-$v/$x"
         [ "$(sha256sum < "$IN/dl/$n-$v/$x" | cut -c1-64)" = "$h" ] || { echo "dl/$n-$v/$x is not $h" >&2; exit 1; }
-        cp "$IN/dl/$n-$v/$x" "$BIN/LICENSES/rust-crates/$n-$v/$x"
+        [ -e "$to" ] || { mkdir -p "$(dirname "$to")"; cp "$IN/dl/$n-$v/$x" "$to"; }
       done
-    elif [ ! -e "$BIN/LICENSES/rust-crates/$n-$v" ]; then
-      # shellcheck disable=SC2046 # one member per licence file
-      tar -xzf "$SRC/rust/crates/$n-$v.crate" -C "$BIN/LICENSES/rust-crates" $(for x in $files; do echo "$n-$v/$x"; done)
     fi
     printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$n" "$v" "$lic" "$r" "$files" "$sum" >> crates-new.tsv
-  done
-done
+  done < "$TMPD/deps"
+done < rustlocks.tsv
+{
+  printf '# name\tversion\tlicence (Cargo.toml)\tused by\tCargo.lock source\tsource archive\tlicence files under\n'
+  LC_ALL=C sort -u git-crates.tsv
+} > "$SRC/rust/git-crates.tsv"
+cp "$SRC/rust/git-crates.tsv" "$BIN/LICENSES/rust-crates/git-crates.tsv"
 # Rows of the same crate are one, with what links it joined.
 merge() { # <the column of what links it>
   awk -F '\t' -v k="$1" 'BEGIN { OFS = FS } {
       key = $1 FS $2
       if (!(key in row)) { row[key] = $0; next }
       m = split(row[key], a, FS); if (index("," a[k] ",", "," $k ",") == 0) a[k] = a[k] "," $k
+      if (m == 5) {
+        count = split($5, files, " ")
+        for (i = 1; i <= count; i++) if (index(" " a[5] " ", " " files[i] " ") == 0) a[5] = a[5] " " files[i]
+      }
       s = a[1]; for (i = 2; i <= m; i++) s = s OFS a[i]; row[key] = s
     } END { for (key in row) print row[key] }' | LC_ALL=C sort -t "$tab" -k1,1 -k2,2
 }
@@ -261,7 +284,7 @@ done < new.tsv > WHEEL_COMPONENTS.md
 rust=$({ awk -F '\t' '$4 == "rust" { print $1 }' wheels.tsv; rows cargo | cut -f1; } | awk '{ printf "%s%s", sep, $1; sep = "、" }')
 [ -z "$rust" ] || printf '| %s 链接的 crate | 见 rust/crates/crates.tsv | 宽松许可（各 crate 一行，见 LICENSES/rust-crates/crates.tsv） | <https://crates.io/> | rust/crates/*.crate（各自链接的见 `rust/<名字>.crates.txt`）；只进宽松许可程序的不附：<https://static.crates.io/crates/>，名字、版本与 sha256 见 `rust/crates/crates.tsv` | — | `LICENSES/rust-crates/` |\n' "$rust" >> WHEEL_COMPONENTS.md
 for d in THIRD-PARTY README-bin README-src; do
-  sed -e "s/@VERSION@/$V/g" -e "s/@NFILES@/$nfiles/g" -e "s/@NWHEELS@/$nwheels/g" -e "s/@NODE_COMMIT@/$NODE_COMMIT/g" "$here/$d.md.in" |
+  sed -e "s/@VERSION@/$V/g" -e "s/@NFILES@/$nfiles/g" -e "s/@NWHEELS@/$nwheels/g" -e "s/@NODE_COMMIT@/$NODE_COMMIT/g" -e "s/@PATCHES_COMMIT@/$PATCHES_COMMIT/g" -e "s/@WORDCRAFT_COMMIT@/$WORDCRAFT_COMMIT/g" "$here/$d.md.in" |
     awk '/^@[A-Z_]+@$/ { f = substr($0, 2, length($0) - 2) ".md"; while ((getline l < f) > 0) print l; close(f); next } { print }' > "$d.md"
   ! grep -n '@[A-Z_]*@' "$d.md" || { echo "$d.md: placeholder left" >&2; exit 1; }
 done

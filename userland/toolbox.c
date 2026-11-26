@@ -738,7 +738,7 @@ static int cmd_yes(int argc, char **argv) {
 
 // --- system utilities -------------------------------------------------------------------
 
-static int cmd_env(void) {
+static int print_environment(void) {
   for (char **e = environ; *e; e++) print("%s\n", *e);
   return 0;
 }
@@ -1608,6 +1608,23 @@ static void unset_env(const char *name) {
   }
 }
 
+static int cmd_env(int argc, char **argv) {
+  int i = argc > 1 && !strcmp(argv[1], "--") ? 2 : 1;
+  for (; i < argc; i++) {
+    char *value = argv[i];
+    while (*value && *value != '=') value++;
+    if (!*value || value == argv[i]) break;
+    *value = 0;
+    set_env(argv[i], value + 1);
+    *value = '=';
+  }
+  if (i == argc) return print_environment();
+  char *full = find_in_path(argv[i]);
+  i64 err = full ? sys_execve(full, argv + i, environ) : -ENOENT;
+  fail(argv[i], err);
+  return err == -ENOENT || err == -ENOTDIR ? 127 : 126;
+}
+
 static int name_char(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'; }
 
 // Appends the expansion of a $-reference starting at *sp (just after '$').
@@ -2292,7 +2309,8 @@ static int run_applet(int argc, char **argv) {
   if (!strcmp(name, "tee")) return cmd_tee(argc, argv);
   if (!strcmp(name, "seq")) return cmd_seq(argc, argv);
   if (!strcmp(name, "yes")) return cmd_yes(argc, argv);
-  if (!strcmp(name, "env") || !strcmp(name, "printenv")) return cmd_env();
+  if (!strcmp(name, "env")) return cmd_env(argc, argv);
+  if (!strcmp(name, "printenv")) return print_environment();
   if (!strcmp(name, "uname")) return cmd_uname(argc, argv);
   if (!strcmp(name, "hostname")) return cmd_hostname();
   if (!strcmp(name, "sleep")) return cmd_sleep(argc, argv);

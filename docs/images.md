@@ -78,16 +78,19 @@ Portal 预览页）写得到，改了它们，以后起的 box 就会跑被改�
 | `python3.wasm` | `python3-lib.tar.gz`（标准库、pip） |
 | `python3-lib.tar.gz` | `python3.wasm` |
 | `git-remote-http.wasm` | `git.wasm` |
+| `foot.wasm`、`fonts-office.tar.gz` | `foot-data.tar.gz`（基础字面、fontconfig 配置） |
 
 | 想要（没有时程序在，少一部分功能） | |
 |---|---|
 | `git.wasm` | `git-remote-http.wasm`（HTTP(S) 传输）、`ca-certificates.crt` |
 | `curl.wasm`、`python3.wasm`、`node.jsexe` | `ca-certificates.crt` |
 | `file.wasm`、`tput.wasm` | `file-magic.tar.gz`、`terminfo.tar.gz`（登记表里的 `data`） |
+| `wordcraft.wasm`、`wordcraft-cli.wasm` | `foot-data.tar.gz`、`fonts-noto-sans-sc.tar.gz`、`fonts-office.tar.gz` |
 
 不自动带上的，要用就自己写上：
 
 - `wl-copy`、`wl-paste` 用于盒内剪贴板，只有 `--programs` 点名才安装。用前要启用显示，参见 [剪贴板](display.md#剪贴板)。
+- `wordcraft`、`wordcraft-cli` 按名字安装，并带上上表的字体数据。可用 `box.display.launch('wordcraft.desktop')` 启动桌面版。
 - `busybox` 或 `bash`：没有它们 `/bin/sh` 是 toolbox 的小 shell，agent 的 shell 会话起不来（`ShellSession` 要 bash 或 BusyBox），
   npm 的脚本也只能跑最简单的。
 - `tlsproxy`：fetch 网络（`boot({ network: { fetch } })`）上的 HTTPS 由它终结（[fetch-network.md](fetch-network.md)）；
@@ -363,7 +366,42 @@ await box.mountImage('https://example.com/fonts.h5img', { sha256: '<mkimage 打�
   `rcParams['font.family'] = ['Noto Sans SC', 'DejaVu Sans']` 画中文标题不警告、画出的是字（Node 里的盒，看过 PNG；只用 DejaVu Sans 时四个
   “Glyph … missing” 的警告、画成方框）。运行中挂上的不在镜像的缓存里，用前 `fontManager.addfont('/usr/share/fonts/noto-sans-sc/NotoSansSC-Regular.otf')`（这条没验证）。
 
-**字体**：`--extra fonts:/usr/share/fonts/truetype/<名字>`（Debian 的布局）。镜像里没有 fontconfig（没有 `fc-list`、`fc-cache`），
+**文档字体层**（`fonts-office.tar.gz`，3,714,631 字节）：在 `/usr/share/fonts/office/` 安装 Carlito、Caladea
+和 Liberation Sans、Serif、Mono，每个字族有常规、加粗、斜体、粗斜体及原样保留的 OFL-1.1 文本。
+`/etc/fonts/conf.d/65-office-fonts.conf` 在所求字族未装时用度量兼容的替代字体。
+
+| 文档所求字族 | 系统替代字体 |
+| --- | --- |
+| Calibri | Carlito |
+| Cambria | Caladea |
+| Arial | Liberation Sans |
+| Times New Roman | Liberation Serif |
+| Courier New | Liberation Mono |
+
+从 craft-fonts 的 `26a79230872f9b2acd3dd68500677e294350ab94` 做源归档，再用 fontconfig 2.18.4
+在盒内生成 6 份缓存。生成方法同 CJK 层，镜像保持零时戳时可直接用这些缓存。
+
+```sh
+node tools/toolchain/fonts-office.mjs out/foot demo/apps
+node tools/mkrootfs.mjs box.h5img --apps demo/apps --programs busybox,wordcraft,wordcraft-cli
+```
+
+也可单独点名 `fonts-office`。点名 WordCraft 或 CLI 时，镜像会带上可用的办公字体、CJK 层和
+`foot-data` 的 fontconfig 基础配置。只取配置和字体也能使用这些层，无需安装 foot 程序。
+
+工作站用盒内的 fontconfig 核对了表中五个别名。装层时分别命中对应字体文件，卸掉这层时
+五个查询均回落到 DejaVu Sans Mono。另用 WordCraft 打开一份逐行指定这五个字族的 DOCX。
+装层后缺字体提示从 5 项降到 0，显示出相应的衬线、无衬线和等宽字形。两次生成的字体层逐字节相同。
+
+| 浏览器 | 装层后首帧（ms） | 不装层首帧（ms） |
+| --- | ---: | ---: |
+| Chromium 153 | 2,532–2,754 | 2,366–2,566 |
+| Firefox 155 | 2,070–2,192 | 1,875–1,976 |
+
+从 `box.exec` 前量到有文档标题和有效画面，每个组合跑两次，次序反转。
+比较两棵只差办公字体层的镜像，两边均用同一份桌面程序和简中界面子集。这组在修改光标重画前测量。
+
+**字体**：`--extra fonts:/usr/share/fonts/truetype/<名字>`（Debian 的布局）。镜像里没有 fontconfig 工具（没有 `fc-list`、`fc-cache`），
 用字体的程序按路径读，例如把路径或读出的字节交给生成文档的库。matplotlib 只自带 DejaVu、STIX 等西文字体，中日韩的字画成方框并警告
 `Glyph … missing from font(s) DejaVu Sans`。它的字体缓存记着 `/usr/share/fonts/` 及其子目录、`~/.fonts`、`~/.local/share/fonts` 里的字体；
 镜像带的那份是 `mkrootfs` 放完 `--extra` 之后做的（见“Python 包”），所以 `--extra` 放进去的 `.ttf`/`.otf` 都在里面，用时写
