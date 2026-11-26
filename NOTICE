@@ -445,6 +445,16 @@ libxkbcommon 1.13.2. wgpu, wgpu-core, wgpu-hal, wgpu-types, glow, the winit
 crates and rustix are built with the changes that
 tools/toolchain/rust/patch-wasm-linux.sh and patch-rustix.sh make to them
 (a wasm32 Linux target is not a web page).
+wgpu-rs-triangle-webgpu.wasm, wgpu-rs-triangle-both.wasm and
+wgpu-rs-compute.wasm (in the program package from the release after 0.5.0)
+are h5box's builds of the same kind on h5box-wgpu, h5box's custom backend for
+wgpu, which links libwebgpu: -webgpu and wgpu-rs-compute contain wgpu 30.0.2
+and wgpu-types without wgpu-core, naga, wgpu-hal and glow; -both contains
+both backends. Each contains the Rust crates listed in its crates.txt, under
+the permissive licences above, and links libwebgpu and Wayland 1.24.0; the
+triangles also libxkbcommon 1.13.2, -both also libEGL and libGLESv2. The same
+changes are made to the crates (for -webgpu and wgpu-rs-compute only one to
+wgpu's build script).
 
 The demo page's bundle, demo/dist/main.js (not in dist/), contains xterm.js
 (@xterm/xterm, MIT licence, Copyright (c) 2017-2019, The xterm.js authors,

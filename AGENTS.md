@@ -92,7 +92,8 @@ h5box/
 ├── tools/            prepare-wasm、build-programs、mkimage、mkrootfs、wheels、userland.mjs（按需程序登记表）、
 │                     cors-proxy.mjs（跨域代理）、empty-package/（空包）、release/（出发版附件）。禁：被 src/ 导入
 │   ├── toolchain/    C/C++ 工具链：wali-cc、构建脚本、补丁、node-native/、ffmpeg/、wheels/（包配方）、wayland/（显示的客户）
-│   │   └── rust/     Rust 工具链：Dockerfile、wali-rust-ld、unwind.c、std 补丁、rg、fd 与 wgpu 的配方
+│   │   └── rust/     Rust 工具链：Dockerfile、wali-rust-ld、unwind.c、std 补丁、rg、fd 与 wgpu 的配方；
+│   │                 h5box-wgpu/（wgpu 接 libwebgpu 的自定义后端，ffi.rs 由 gen-webgpu.mjs 生成）
 │   └── nodejs/       Node.js 运行时的构建（含打包 npm）、夹具获取、Node 自带测试的运行器
 ├── scripts/          build.mjs（esbuild 打包）、serve.mjs（静态服务器：COOP/COEP，frame 页面另发 DIP）
 ├── demo/             演示页：xterm 终端、进程面板、Files 栏、Portal 预览与分享、活动面板（审计）；apps/ 放第三方产物，禁入库
@@ -245,8 +246,8 @@ flowchart TB
 - 11-21 用户决定：00:17 Python 的原生包预装进镜像、由嵌入方按清单挑（不发索引、不改 pip 配置）；08:43 lxml 写 GBK 不做，
   pip 能装的纯 Python 包不进程序包；19:25 下一个带程序包的版本起源码附件不放宽松许可组件的源码；11-24 19:08 范围：只略去只进宽松许可程序的那一类。
 - 11-22 04:40 用户决定（存储）：做持久卷（`docs/volumes.md`），不给逐文件挂载合批；存放处由嵌入方给；同卷第二个 box 拒绝（`EBUSY`），不给只读视图。
-- 用户决定（图形界面）：11-22 07:11 两条桥都做、重性能与体积，gui.md 七项取舍按建议；11-26 06:52 wgpu 自定义后端、07:08 egui
-  写成任务书（`docs/tasks/`）交出去做，这边不动；07:25 wali-musl 的 `syscall()` 不带 fork（Rust 程序免 Asyncify），这边做。
+- 用户决定（图形界面）：11-22 07:11 两条桥都做、重性能与体积，gui.md 七项取舍按建议；11-26 07:08 egui 写成任务书
+  （`docs/tasks/`）交出去做，这边不动；07:25 wali-musl 的 `syscall()` 不带 fork（Rust 程序免 Asyncify），这边做。
 - 11-24 用户决定（桌面）：04:17 轻量桌面，先只做电脑浏览器；08:05 内置程序用网页窗口做；09:53 程序打成应用包，用 frame 时谁都能装、不用时默认只嵌入方能装；
   09:58 给网址的程序暂不做；18:28 应用包的权限等于盒里任何一个程序的权限，信任边界是盒子而不是包；18:48 frame 模式下网页窗口默认开，应用包用同源。
   11-25 00:36 网页窗口现有的输入行为与应用包的现状（`web.links` 的名字、没有索引页、包不连盒里的服务）都接受；再做一轮就先发 v0.5.0。
@@ -267,6 +268,7 @@ flowchart TB
   release 的 `SHA256SUMS` = `pack:dist` 的加传上的附件各一行；经用户 Windows 主机登录的 `gh` 建草稿、核对再发（每次单独授权，删临时文件）。
 - 踩坑：单元测试里 MessageChannel 不关，test runner 不退出；BusyBox ash 前台跑 applet 不起新进程，按进程个数写的断言要分 shell。
 - 11-22 10:00 踩坑（卷）：文件内容会被放掉（`MemFile.drop`）：`load()` 后要在同一段同步代码里用，隔着 await 的用 `readAsync`。
+- 11-26 08:14 踩坑：本机 Playwright 的 Chromium 158 上 WebGPU 画不上页面、用过表面后 mapAsync 失败（main 同样），画图在工作站核对。
 - 11-22 14:39 踩坑（显示）：WebKit 的 Worker 无 WebGL，26.6 没有 moveBefore；Firefox 不让画布跨源进出隔离文档，偶尔读不出带共享内存的消息。
 - 环境（11-16 04:45 授权，已延到 11-26）：工作站是用户 Windows 主机里的 WSL（Docker，24 核与内存共用）：主会话加子代理
   合计最多 16 个核、容器可同时跑（11-19 用户放宽；是 0-15 号线程，即 8 个物理核）；WSL 的文件缓存不还给 Windows，临时目录和大文件

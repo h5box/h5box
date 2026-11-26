@@ -14,7 +14,7 @@ h5box-apps-@VERSION@-source/
 ├── h5box/             toolchain-<提交>.tar.gz：各次构建时的 tools/toolchain/；h5box-<提交>.tar.gz：整个仓库
 │                      （aca413e：0.1.0 时的 prepare-wasm；6aa95a0：0.4.0 起重编、新加的程序所用的 prepare-wasm；
 │                      @NODE_COMMIT@：node.jsexe 的源码与 package-lock.json）
-└── rust/              crates/：ripgrep、fd、Rust 标准库、Rust 写的 Python 扩展与 wgpu-rs-triangle 链接的 crate 原包（只进宽松许可
+└── rust/              crates/：ripgrep、fd、Rust 标准库、Rust 写的 Python 扩展与 Rust 的 wgpu 示例链接的 crate 原包（只进宽松许可
                        程序的不附；crates.tsv 列出全部：名字、版本、Cargo.lock 的 checksum、谁用到）；rg.crates.txt、fd.crates.txt、<名字>.crates.txt：链接清单
 ```
 
@@ -74,7 +74,7 @@ h5box-apps-@VERSION@-source/
 | `gles2-demo.wasm`、`es2gears.wasm`、`sdl3-gl-demo.wasm`、`raylib-demo.wasm`、`imgui-demo.wasm`、`imgui-wgpu-demo.wasm`、`wgpu-triangle.wasm`、`wgpu-compute.wasm` | khronos、mesa-demos、sdl3、raylib、imgui、webgpu-headers、wayland、wayland-protocols、libxkbcommon、llvm、wali-musl（各自用到哪些见 THIRD-PARTY.md） | `h5box/toolchain-1f2a3dd.tar.gz` |
 | `gles3-check.wasm` | khronos、wayland、wayland-protocols、wali-musl | `h5box/toolchain-66c0061.tar.gz` |
 | `wgpu-windows.wasm` | webgpu-headers、wayland、wayland-protocols、wali-musl | `h5box/toolchain-b2ce038.tar.gz` |
-| `wgpu-rs-triangle.wasm` | rust、khronos、wayland、libxkbcommon、wali-musl、以及 `rust/crates/`（`rust/wgpu-rs-triangle.crates.txt`） | `h5box/toolchain-f28f030.tar.gz` |
+| `wgpu-rs-triangle.wasm`、`wgpu-rs-triangle-webgpu.wasm`、`wgpu-rs-triangle-both.wasm`、`wgpu-rs-compute.wasm` | rust、webgpu-headers、khronos、wayland、libxkbcommon、wali-musl、以及 `rust/crates/`（`rust/<程序>.crates.txt`） | `h5box/toolchain-8cf1947.tar.gz` |
 | `foot.desktop` | foot | `h5box/toolchain-68d1d92.tar.gz` |
 | 别的 `*.desktop`、`*.svg` 与 `foot.png` | —（h5box 的 `tools/toolchain/desktop/`） | `h5box/toolchain-68d1d92.tar.gz`、`h5box/toolchain-8f3a273.tar.gz`（foot 的图标） |
 @WHEEL_SOURCES@

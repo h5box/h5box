@@ -72,7 +72,7 @@
 
 - 改 wali-musl 的 `syscall()`（去掉 Rust 程序的 Asyncify 要靠它）：项目所有者 11-26 已同意，另外做，会换工具链镜像。这里照旧用
   现在的镜像、照旧过 Asyncify（预处理后大约大 22%），数字照实写；换了镜像以后重编、重量一次。
-- wgpu 的自定义后端：另一份任务书 [wgpu-custom-backend.md](wgpu-custom-backend.md) 在做；做好以后 egui-wgpu 可以换上它，不在这里做。
+- wgpu 的自定义后端：已有（`h5box-wgpu`，[webgpu.md](../webgpu.md)“Rust：wgpu”）；egui-wgpu 可以换上它，不在这里做。
 - x11、读屏器、开浏览器链接。拖文件进窗口能顺带测就测，不要求。
 - 不动 GLES、WebGPU 的执行端和显示一侧的协议实现；真有缺口，先停下来说明。
 
