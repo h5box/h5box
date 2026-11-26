@@ -32,7 +32,7 @@ notes="$out/prepare.log"
   cargo fetch --locked
   "$here/patch-wasm-linux.sh" eframe egui egui-winit egui-wgpu egui_glow \
     glutin glutin-winit glow wgpu wgpu-core wgpu-hal wgpu-types winit
-  "$here/patch-rustix.sh"
+  "$here/patch-rustix.sh" --wali-epoll
 ) >>"$notes" 2>&1 || { tail -25 "$notes" >&2; exit 1; }
 
 for renderer in glow wgpu; do
