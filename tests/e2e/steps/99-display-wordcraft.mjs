@@ -4,10 +4,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { writeImage } from '../../../tools/mkimage.mjs';
 import { rootfsEntries } from '../../../tools/mkrootfs.mjs';
+import { CLIPBOARD_TOOLS } from '../../integration/display-data-control-cases.ts';
+import { keysFor } from '../../integration/display-cases.ts';
 import {
   DOCUMENT_PATH, NO_WORDCRAFT_GPU, WORDCRAFT, WORDCRAFT_CLI, WORDCRAFT_ENV,
 } from '../../integration/wordcraft-cases.ts';
-import { keysFor } from '../../integration/display-cases.ts';
 import { serveEmbedders } from '../embedders.mjs';
 import { clickIn } from '../frame-focus.mjs';
 import { firefoxWithGl, hasWorkerGl, startEgui, waitFor } from './99-display-egui.mjs';
@@ -16,9 +17,11 @@ const EGUI = 'egui-glow-demo';
 const OPENING_LINE = 'A page from WordCraft.';
 const CHINESE_EDIT = '汉字';
 const DOCUMENT_FONT = 'DejaVu Sans Mono';
-const SAVE_AS_PATH = '/tmp/wordcraft-dialog.docx';
-const OPEN_TARGET_PATH = '/tmp/wordcraft-open-target.docx';
-const OPEN_TARGET_TEXT = 'A different document.';
+const PLAIN_MIME = 'text/plain;charset=utf-8';
+const HTML_MIME = 'text/html';
+const SAVE_AS_DIR = '/tmp/wordcraft-chooser';
+const SAVE_AS_NAME = 'wordcraft-dialog.docx';
+const SAVE_AS_PATH = SAVE_AS_DIR + '/' + SAVE_AS_NAME;
 
 function runCli(p, args) {
   return p.evaluate(([args, env]) => window.box.exec(['/usr/bin/wordcraft-cli', ...args], { env, timeoutMs: 30000 }), [args, WORDCRAFT_ENV]);
@@ -30,7 +33,7 @@ async function startWordCraft(p, file, launch = false) {
     if (launch) {
       const apps = await window.box.display.apps({ lang: 'zh_CN' });
       if (!apps.some((a) => a.id === 'wordcraft.desktop')) throw new Error('wordcraft.desktop is not registered');
-      run.pid = await window.box.display.launch('wordcraft.desktop', { files: [file], env });
+      run.pid = await window.box.display.launch('wordcraft.desktop', { files: [file], env: { LANG: env.LANG } });
       return;
     }
     window.box.exec(['/usr/bin/wordcraft', ...(file ? [file] : [])], { env, timeoutMs: 180000 }).then(
@@ -51,8 +54,10 @@ function wordCraftResult(p) {
 function launchedWordCraftGone(p) {
   return waitFor(() => p.evaluate(async () => {
     const { pid } = window.wordCraftRun;
-    return pid && !(await window.box.processes()).some((p) => p.pid === pid);
-  }), Boolean, 'launched WordCraft closes', 30000);
+    const running = (await window.box.processes()).some((p) => p.pid === pid);
+    const windows = (await window.box.display.windows()).filter((w) => w.pid === pid);
+    return { running, windows: windows.map((w) => w.title) };
+  }), ({ running, windows }) => !running && !windows.length, 'launched WordCraft closes', 30000);
 }
 
 async function createDocument(p, assert) {
@@ -68,12 +73,14 @@ async function createDocument(p, assert) {
 
 function paintedWindow(p) {
   return waitFor(() => p.evaluate(async () => {
-    const { result, error } = window.wordCraftRun;
+    const { result, error, pid } = window.wordCraftRun;
     if (result || error) throw new Error('WordCraft stopped before painting: ' + JSON.stringify(window.wordCraftRun));
     const windows = await window.box.display.windows();
-    const w = windows.find((w) => w.app === 'wordcraft.desktop' || w.title === 'wordcraft - WordCraft' || /WordCraft/i.test(w.title));
+    const w = windows.find((w) => w.title === 'wordcraft - WordCraft');
+    if (!w && pid && !(await window.box.processes()).some((p) => p.pid === pid)) throw new Error('wordcraft.desktop quit before painting');
     if (!w) return { titles: windows.map((w) => w.title) };
     const png = await window.box.display.screenshot({ window: w.id });
+    if (!png?.length) return { window: w, colors: 0 };
     const bitmap = await createImageBitmap(new Blob([png], { type: 'image/png' }));
     const canvas = new OffscreenCanvas(100, 100);
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
@@ -92,6 +99,13 @@ const input = (p, events) => p.evaluate((events) => window.box.display.input(eve
 const key = (key, pressed) => ({ type: 'key', key, pressed });
 const press = (name) => [key(name, true), key(name, false)];
 const ctrl = (p, name) => input(p, [key('ControlLeft', true), ...press(name), key('ControlLeft', false)]);
+const pointerClick = (p, x, y) => input(p, [
+  { type: 'pointer', x, y }, { type: 'button', pressed: true }, { type: 'button', pressed: false },
+]);
+const clickDocument = (p, w) => pointerClick(p, w.x + 330, w.y + 295);
+const windowTitle = (p, id) => p.evaluate(async (id) => (await window.box.display.windows()).find((w) => w.id === id)?.title, id);
+const dirtyDocument = (p, w) => waitFor(() => windowTitle(p, w.id), (title) => title?.includes(' • - WordCraft'), 'WordCraft marks the document as edited', 15000);
+const closeWindow = (p, id) => p.evaluate((id) => window.box.display.close(id), id);
 
 function focusedIme() {
   return [...document.querySelectorAll('div')].some((el) => {
@@ -110,18 +124,8 @@ async function composeChinese(p, w, screen, browserName) {
     await screen.waitForFunction(focusedIme, null, { timeout: 10000 });
   } else {
     // Playwright's Firefox cannot direct native keyboard input into the cross-origin frame.
-    await input(p, [
-      { type: 'pointer', x, y }, { type: 'button', pressed: true }, { type: 'button', pressed: false },
-    ]);
-    await waitFor(() => p.evaluate(async () => {
-      try {
-        await window.box.display.input([{ type: 'preedit', text: '' }]);
-        return true;
-      } catch (error) {
-        if (error.code !== 'EINVAL') throw error;
-        return false;
-      }
-    }), Boolean, 'WordCraft enables Wayland text input');
+    await pointerClick(p, x, y);
+    await waitForTextInput(p, 'WordCraft');
   }
   await input(p, [...press('End'), ...press('KeyX')]);
   if (!screen) return input(p, [{ type: 'preedit', text: 'hanzi' }, { type: 'text', text: CHINESE_EDIT }]);
@@ -138,86 +142,104 @@ async function composeChinese(p, w, screen, browserName) {
   }
 }
 
-async function save(p, file, assert) {
-  const mtime = () => p.evaluate(async (file) => (await window.box.stat(file)).mtimeMs, file);
-  const before = await mtime();
-  await ctrl(p, 'KeyS');
-  await waitFor(mtime, (time) => time !== before, 'Ctrl+S writes ' + file, 15000);
+function waitForTextInput(p, app) {
+  return waitFor(() => p.evaluate(async () => {
+    try {
+      await window.box.display.input([{ type: 'preedit', text: '' }]);
+      return true;
+    } catch (error) {
+      if (error.code !== 'EINVAL') throw error;
+      return false;
+    }
+  }), Boolean, app + ' enables Wayland text input');
+}
+
+async function documentText(p, file, assert) {
   const read = await runCli(p, ['text', file]);
   assert.equal(read.exitCode, 0, JSON.stringify(read));
   return read.stdout.trimEnd();
 }
 
-async function checkDocumentClipboard(p, assert, expected) {
-  await ctrl(p, 'KeyA');
-  await ctrl(p, 'KeyC');
-  const copy = await waitFor(
-    () => p.evaluate(() => window.box.display.readClipboard()),
-    (text) => text?.trimEnd() === expected,
-    'Ctrl+C copies the edited document',
-  );
-  const html = await p.evaluate(async () => {
-    const data = await window.box.display.readClipboard('text/html');
-    return data && new TextDecoder().decode(data);
-  });
-  assert.ok(html?.includes(expected), JSON.stringify({ copy, html }));
-  assert.match(html, /<(p|span|div)\b/i);
-
-  const pasted = await p.evaluate(async () => ({
-    plain: await window.box.exec(['/usr/bin/wl-paste', '--no-newline', '--type', 'text/plain;charset=utf-8'], { timeoutMs: 15000 }),
-    html: await window.box.exec(['/usr/bin/wl-paste', '--no-newline', '--type', 'text/html'], { timeoutMs: 15000 }),
-  }));
-  assert.equal(pasted.plain.exitCode, 0, JSON.stringify(pasted.plain));
-  assert.equal(pasted.plain.stdout, expected);
-  assert.equal(pasted.html.exitCode, 0, JSON.stringify(pasted.html));
-  assert.match(pasted.html.stdout, /<(p|span|div)\b/i);
-
-  // WordCraft's own offer includes the formatted fragment. Delete the selection and paste it
-  // back so the editor consumes that same offer through its normal Ctrl+V path.
-  await input(p, press('Backspace'));
-  await ctrl(p, 'KeyV');
-  const restored = await save(p, DOCUMENT_PATH, assert);
-  assert.equal(restored, expected);
-  return { html, restored };
+async function save(p, file, assert) {
+  const mtime = () => p.evaluate(async (file) => (await window.box.stat(file)).mtimeMs, file);
+  const before = await mtime();
+  await ctrl(p, 'KeyS');
+  await waitFor(mtime, (time) => time !== before, 'Ctrl+S writes ' + file, 15000);
+  return documentText(p, file, assert);
 }
 
-async function checkBuiltInFileDialog(p, assert) {
-  const exists = (file) => p.evaluate(async (file) => {
-    try {
-      await window.box.stat(file);
-      return true;
-    } catch {
-      return false;
-    }
-  }, file);
+function readClipboard(p, mime) {
+  return p.evaluate(async (mime) => {
+    if (!mime) return window.box.display.readClipboard();
+    const bytes = await window.box.display.readClipboard(mime);
+    return bytes && new TextDecoder().decode(bytes);
+  }, mime);
+}
+
+async function wlPaste(p, mime, assert) {
+  const pasted = await p.evaluate((mime) => window.box.exec(['/usr/bin/wl-paste', '--no-newline', '--type', mime], { timeoutMs: 15000 }), mime);
+  assert.equal(pasted.exitCode, 0, JSON.stringify(pasted));
+  return pasted.stdout;
+}
+
+async function checkDocumentClipboard(p, w, assert, expected) {
+  await ctrl(p, 'KeyA');
+  await ctrl(p, 'KeyC');
+  await waitFor(() => readClipboard(p), (text) => text === expected, 'WordCraft copies the edited document');
+  const copiedHtml = await readClipboard(p, HTML_MIME);
+  assert.ok(copiedHtml?.includes(expected), JSON.stringify(copiedHtml));
+  assert.match(copiedHtml, /<(p|span|div)\b/i);
+  assert.equal(await wlPaste(p, HTML_MIME, assert), copiedHtml);
+
+  const rich = 'Rich paste from h5box';
+  const html = '<p><strong>' + rich + '</strong></p>';
+  await p.evaluate((data) => window.box.display.writeClipboard(data), { [PLAIN_MIME]: rich, [HTML_MIME]: html });
+  assert.equal(await wlPaste(p, PLAIN_MIME, assert), rich);
+  assert.equal(await wlPaste(p, HTML_MIME, assert), html);
+  // The selection still spans the document. A Wayland paste may finish after the key returns.
+  await ctrl(p, 'KeyV');
+  await dirtyDocument(p, w);
+  assert.equal(await save(p, DOCUMENT_PATH, assert), rich);
+  const converted = await runCli(p, ['convert', DOCUMENT_PATH, '/tmp/pasted.html']);
+  assert.equal(converted.exitCode, 0, JSON.stringify(converted));
+  const formatted = await p.evaluate(async () => new TextDecoder().decode(await window.box.readFile('/tmp/pasted.html')));
+  assert.match(formatted, /<strong>Rich paste from h5box<\/strong>/);
+  return rich;
+}
+
+async function checkBuiltInFileDialog(p, w, assert, expected) {
+  const mkdir = await p.evaluate((dir) => window.box.exec(['/bin/mkdir', dir]), SAVE_AS_DIR);
+  assert.equal(mkdir.exitCode, 0, JSON.stringify(mkdir));
+  const exists = (file) => p.evaluate((file) => window.box.exists(file), file);
+  const title = () => windowTitle(p, w.id);
+  const savedTitle = 'wordcraft-dialog - WordCraft';
+
   await input(p, press('F12'));
   await p.waitForTimeout(500);
-  // The chooser focuses Folder path first. The list is the next stop and File name follows it.
+  // From the focused Folder path, go past the file list to File name. Accepting a path
+  // in another folder lists that folder before saving, then remembers it for Open.
   await input(p, [...press('Tab'), ...press('Tab')]);
   await ctrl(p, 'KeyA');
-  await input(p, [...keysFor('wordcraft-dialog.docx'), ...press('Enter')]);
-  await waitFor(() => exists(SAVE_AS_PATH), Boolean, 'built-in Save As writes a DOCX', 30000);
-  const saved = await runCli(p, ['text', SAVE_AS_PATH]);
-  assert.equal(saved.exitCode, 0, JSON.stringify(saved));
+  await input(p, [...keysFor(SAVE_AS_PATH), ...press('Enter')]);
+  await waitFor(() => exists(SAVE_AS_PATH), Boolean, 'built-in Save As writes the DOCX in the chosen folder');
+  await waitFor(title, (name) => name === savedTitle, 'WordCraft shows the new document name');
+  assert.equal(await documentText(p, SAVE_AS_PATH, assert), expected);
 
-  const target = await runCli(p, [
-    'run',
-    '--cmd', 'format.font=' + JSON.stringify({ name: DOCUMENT_FONT }),
-    '--cmd', 'text.insert=' + JSON.stringify({ text: OPEN_TARGET_TEXT }),
-    '--save', OPEN_TARGET_PATH,
-  ]);
-  assert.equal(target.exitCode, 0, JSON.stringify(target));
+  await ctrl(p, 'KeyW');
+  await waitFor(title, (name) => name === 'WordCraft', 'WordCraft closes the document');
   await ctrl(p, 'KeyO');
   await p.waitForTimeout(500);
-  await input(p, [...press('Tab'), ...press('Tab')]);
-  await ctrl(p, 'KeyA');
-  await input(p, [...keysFor('wordcraft-open-target.docx'), ...press('Enter')]);
-  await input(p, [...press('End'), ...keysFor('!')]);
-  const opened = await save(p, OPEN_TARGET_PATH, assert);
-  assert.equal(opened, OPEN_TARGET_TEXT + '!');
+  // The remembered folder is a child of /tmp, so the breadcrumb also takes a Tab.
+  await input(p, [...press('Tab'), ...press('Tab'), ...press('Tab')]);
+  await input(p, [...keysFor(SAVE_AS_NAME), ...press('Enter')]);
+  await waitFor(title, (name) => name === savedTitle, 'built-in Open reopens the saved document');
+  assert.equal(await documentText(p, SAVE_AS_PATH, assert), expected);
 }
 
 async function checkEguiInterop(p, assert, wordWindow, expected) {
+  await ctrl(p, 'KeyA');
+  await ctrl(p, 'KeyC');
+  await waitFor(() => readClipboard(p), (text) => text === expected, 'WordCraft republishes the saved text');
   await p.evaluate((name) => window.runProgram(name, []), EGUI);
   const until = (predicate, description) => waitFor(async () => {
     const run = await p.evaluate(() => window.eguiRun);
@@ -230,48 +252,35 @@ async function checkEguiInterop(p, assert, wordWindow, expected) {
     () => p.evaluate(async (name) => (await window.box.display.windows()).find((w) => w.title === name && w.focused), EGUI),
     Boolean, 'egui gets the keyboard',
   );
-  const focusEgui = async () => {
-    await input(p, [
-      { type: 'pointer', x: eguiWindow.x + Number(tx), y: eguiWindow.y + Number(ty) },
-      { type: 'button', pressed: true }, { type: 'button', pressed: false },
-    ]);
-    await waitFor(() => p.evaluate(async () => {
-      try {
-        await window.box.display.input([{ type: 'preedit', text: '' }]);
-        return true;
-      } catch (error) {
-        if (error.code !== 'EINVAL') throw error;
-        return false;
-      }
-    }), Boolean, 'egui enables text input');
-  };
-  await focusEgui();
+  await pointerClick(p, eguiWindow.x + Number(tx), eguiWindow.y + Number(ty));
+  await waitForTextInput(p, 'egui');
   await ctrl(p, 'KeyV');
   await until((text) => text.includes(`text ${expected}`), 'egui receives WordCraft clipboard');
+  const fromEgui = expected + '!';
+  await input(p, [...press('End'), ...keysFor('!')]);
+  await until((text) => text.includes(`text ${fromEgui}`), 'egui edits the text');
   await ctrl(p, 'KeyA');
   await ctrl(p, 'KeyC');
-  const copied = await p.evaluate(() => window.box.exec(['/usr/bin/wl-paste', '--no-newline', '--type', 'text/plain;charset=utf-8'], { timeoutMs: 15000 }));
-  assert.equal(copied.exitCode, 0, JSON.stringify(copied));
-  assert.equal(copied.stdout, expected);
-
-  await input(p, [
-    { type: 'pointer', x: wordWindow.x + 330, y: wordWindow.y + 295 },
-    { type: 'button', pressed: true }, { type: 'button', pressed: false },
-  ]);
-  await input(p, press('End'));
+  await waitFor(() => readClipboard(p), (text) => text === fromEgui, 'egui copies the edited text');
+  await p.evaluate((id) => window.box.display.update(id, { focused: true }), wordWindow.id);
+  await clickDocument(p, wordWindow);
+  await ctrl(p, 'KeyA');
   await ctrl(p, 'KeyV');
-  const merged = await save(p, DOCUMENT_PATH, assert);
-  assert.equal(merged, expected + expected);
-  await p.evaluate((id) => window.box.display.close(id), eguiWindow.id);
+  await dirtyDocument(p, wordWindow);
+  assert.equal(await save(p, DOCUMENT_PATH, assert), fromEgui);
+  await closeWindow(p, eguiWindow.id);
   const exit = await waitFor(() => p.evaluate(() => window.eguiRun.result), Boolean, 'egui closes');
   assert.equal(exit.exitCode, 0, JSON.stringify(exit));
+  return fromEgui;
 }
 
 export default async function ({ page, step, skip, assert, root, browserName }) {
   const appsDir = path.join(root, 'demo/apps');
   const have = (file) => fs.existsSync(path.join(appsDir, file));
   if (!have('wordcraft.wasm') || !have('wordcraft-cli.wasm')) return skip('WordCraft', 'demo/apps needs wordcraft and wordcraft-cli');
-  const programs = [WORDCRAFT, WORDCRAFT_CLI, EGUI];
+  const programs = [WORDCRAFT, WORDCRAFT_CLI, EGUI, ...CLIPBOARD_TOOLS];
+  const missing = ['wordcraft.desktop', ...[EGUI, ...CLIPBOARD_TOOLS].map((app) => app + '.wasm')].filter((file) => !have(file));
+  assert.deepEqual(missing, [], 'the WordCraft program package includes its desktop entry and the clipboard clients');
   const image = 'demo/e2e-wordcraft-' + randomBytes(4).toString('hex') + '.h5img';
   // Build just the image this step needs. A fresh context and box for each embedder keep settings and selections apart.
   const entries = await rootfsEntries({ appsDir, programs });
@@ -326,12 +335,12 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         await composeChinese(p, w, screen, browserName);
         const edited = OPENING_LINE + 'x' + CHINESE_EDIT;
         assert.equal(await save(p, DOCUMENT_PATH, assert), edited);
-        await checkDocumentClipboard(p, assert, edited);
+        const pasted = await checkDocumentClipboard(p, w, assert, edited);
         if (!frame && browserName === 'chromium') {
-          await checkEguiInterop(p, assert, w, edited);
-          await checkBuiltInFileDialog(p, assert);
+          const fromEgui = await checkEguiInterop(p, assert, w, pasted);
+          await checkBuiltInFileDialog(p, w, assert, fromEgui);
         }
-        await p.evaluate((id) => window.box.display.close(id), w.id);
+        await closeWindow(p, w.id);
         if (launched) await launchedWordCraftGone(p);
         else {
           const result = await wordCraftResult(p);
