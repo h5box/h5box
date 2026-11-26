@@ -9,8 +9,8 @@
   （`bootH5Box`、`createKernel`）、命令行 `bin/h5box.mjs`；内核 `kernel/kernel.ts`，进程 `runtime/process.ts`。
 - 系统调用链：`shared/kcalls.ts` 编号 → `kernel/sys/*.ts` 实现 → `runtime/wali/syscalls.ts`（套接字 `sockets.ts`）
   按 WALI 布局适配。信号在系统调用边界和循环头取（`tools/prepare-wasm.mjs` 加检查，信号字在 `kernel/sigpoll.ts`）。
-- 进程启动（`docs/process-start.md`）：进程或线程干净结束后 Worker 回池子（`kernel/workerpool.ts`）给下一个 fork、
-  exec、线程用，`KernelOptions.workerReuse` 默认开；内存池 `mempool.ts` 空闲时只清写过的部分（`Mm.dirtyBytes`）。
+- 进程启动（`docs/process-start.md`）：进程或线程干净结束后 Worker 回池子（`kernel/workerpool.ts`），`workerReuse` 默认开；
+  内存池空闲时只清写过的（`Mm.dirtyBytes`）；Node 宿主的新 Worker 经 load 钩子取宿主擦除好的 JS（`node/platform.ts`）。
 - 进程间不共享内存：描述符 `net/scm.ts`、命名信号量 `sys/psem.ts`、文件锁 `fs/locks.ts`；`MAP_SHARED` 是副本，冲突得 `ENODEV`。
 - agent 接口：`box.exec`（超时、AbortSignal 结束整棵进程树，输出截头尾）、`writeStdin`、`kill`、`terminate`；`src/agent/`
   （`h5box/agent`、`h5box/agent/mcp`）：shell 会话、后台进程、文件工具、三种适配、远程通道与 MCP，见 `src/agent/AGENTS.md`。

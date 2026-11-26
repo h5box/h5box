@@ -3,7 +3,8 @@
 // that start one process after another (a shell loop, a pipeline, git, Python's fork) and the
 // phases of each start (KernelOptions.stats): waiting for a worker, instantiating, copying the
 // parent's memory, up to the image's first system call. Two boxes run each workload: one with
-// statistics (phases) and one without (the wall time as it is). Also counts the workers made.
+// statistics (phases) and one without (the wall time as it is). Also counts the workers made, and
+// times new process workers until they can take a message (new-worker).
 //
 // Usage: node tests/compat/procstart.mjs [--only <regex>] [--reps N] [--out <file>] [--pool N]
 // Needs demo/apps (bash, BusyBox, git, Python).
@@ -48,6 +49,7 @@ function makeRepo(dir) {
 const forkLoop = (gap) => `python3 -c 'import os, time\nfor i in range(20):\n    time.sleep(${gap})\n    pid = os.fork()\n    if pid == 0: os._exit(0)\n    os.waitpid(pid, 0)'`;
 const PIPE5 = 'cat README.md | tr a-z A-Z | sort | uniq -c | wc -l';
 const REPO = `${ROOT}/procstart-repo`;
+const THREADS20 = "const { Worker } = require('worker_threads'); for (let i = 0; i < 20; i++) new Worker('0', { eval: true });";
 
 /** `cmd` runs in bash -c from the host; `host` instead starts processes from the host itself. */
 const WORKLOADS = [
@@ -59,6 +61,8 @@ const WORKLOADS = [
   { name: 'git-status-30', what: 'git status --short 30 次（400 个文件的仓库）', cmd: 'for i in $(seq 30); do git status --short > /dev/null; done', cwd: REPO },
   { name: 'fork-burst', what: 'Python 连着 fork+waitpid 20 次', cmd: forkLoop(0) },
   { name: 'fork-idle', what: 'Python fork+waitpid 20 次，每次前睡 0.2 s（墙上时间不含睡眠）', cmd: forkLoop(0.2), sleepMs: 20 * 200 },
+  { name: 'node-10', what: 'Node.js 程序 `node -e 0` 连着 10 次（每个要一个新 Worker）', cmd: 'for i in $(seq 10); do node -e 0; done' },
+  { name: 'node-threads-20', what: '一个 Node.js 程序起 20 个线程（worker_threads）并等它们结束', cmd: `node -e ${JSON.stringify(THREADS20)}` },
 ];
 
 prepareFixture();
@@ -85,7 +89,7 @@ function countWorkers(box) {
 countWorkers(on);
 countWorkers(off);
 
-const { run } = await import('../../src/node/index.ts');
+const { createNodePlatform, run } = await import('../../src/node/index.ts');
 async function once(box, w) {
   await sleep(THINK_MS);
   box.kernel.stats?.reset();
@@ -136,6 +140,37 @@ for (const w of WORKLOADS.filter((w) => !only || only.test(w.name))) {
   const p = row.phases;
   const show = (k) => (p[k] ? `${k} ${p[k].avg}` : '');
   console.log(`${w.name}: ${row.wallMs} ms, ${row.workersMade} workers made; ${['start.wait', 'fork.wait', 'exec.wait', 'thread.wait', 'start.instantiate', 'fork.instantiate', 'exec.instantiate', 'fork.copy', 'start.first', 'fork.first', 'exec.first'].map(show).filter(Boolean).join(', ')}; kernel ${JSON.stringify(row.kernel)}`);
+}
+/**
+ * New process workers of the Node platform until their first message (they say they are ready): ten one at a time,
+ * 50 ms apart, as procstart-bench.mjs does in Chromium, then ten at once. CPU: all of this process's threads, per worker.
+ */
+async function newWorkers() {
+  const platform = createNodePlatform({ log: () => {} });
+  const time = async (n) => {
+    const c0 = process.cpuUsage();
+    const t0 = performance.now();
+    const workers = Array.from({ length: n }, () => platform.createProcessWorker());
+    await Promise.all(workers.map((w) => new Promise((resolve, reject) => ((w.onmessage = resolve), (w.onerror = reject)))));
+    const wallMs = performance.now() - t0;
+    const c = process.cpuUsage(c0);
+    for (const w of workers) w.terminate();
+    return { wallMs, cpuMs: (c.user + c.system) / 1000 / n };
+  };
+  await time(1);
+  const one = [];
+  for (let i = 0; i < 10; i++) {
+    await sleep(50);
+    one.push(await time(1));
+  }
+  await sleep(THINK_MS);
+  const ten = await time(10);
+  const r = (x) => +x.toFixed(1);
+  return { wallMs: r(median(one.map((t) => t.wallMs))), cpuMs: r(median(one.map((t) => t.cpuMs))), tenWallMs: r(ten.wallMs), tenCpuMs: r(ten.cpuMs) };
+}
+if (!only || only.test('new-worker')) {
+  const w = (results.newWorker = await newWorkers());
+  console.log(`new-worker: one at a time ${w.wallMs} ms, CPU ${w.cpuMs} ms; ten at once ${w.tenWallMs} ms, CPU ${w.tenCpuMs} ms each`);
 }
 if (opts.out) {
   mkdirSync(dirname(opts.out), { recursive: true });
