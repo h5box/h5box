@@ -1,6 +1,8 @@
 // Node.js host: process workers are worker_threads. Used by the test suite
 // and the command-line runner.
 
+import { readFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
 import { availableParallelism } from 'node:os';
 import { Worker } from 'node:worker_threads';
 import { deflateRaw } from 'node:zlib';
@@ -41,13 +43,76 @@ function withFloor(limits: WorkerLimits): WorkerLimits {
 
 const WORKER_URL = new URL('../runtime/worker.node.ts', import.meta.url);
 
+/** The relative .ts imports of a module, static and dynamic, once its types are gone. */
+const IMPORT = /\b(?:from|import)\s*\(?\s*(['"])(\.\.?\/[^'"\n]+\.ts)\1/g;
+
+/**
+ * The process worker's modules as JavaScript, by URL: the worker's entry and what it imports, their types
+ * stripped by Node's own stripper here, once per host process. A worker given these does not start that
+ * stripper in its own isolate, which is most of what a new worker costs (docs/process-start.md).
+ */
+let workerModules: [string, string][] | undefined;
+function processWorkerModules(): [string, string][] {
+  if (workerModules) return workerModules;
+  const modules = new Map<string, string>();
+  const visit = (url: URL): void => {
+    if (modules.has(url.href)) return;
+    const js = stripTypeScriptTypes(readFileSync(url, 'utf8'));
+    modules.set(url.href, js);
+    for (const m of js.matchAll(IMPORT)) visit(new URL(m[2], url));
+  };
+  // stripTypeScriptTypes says, once per process, that it is experimental: nothing the embedder can act on.
+  const emitWarning = process.emitWarning;
+  process.emitWarning = ((warning: string | Error, ...rest: unknown[]) => {
+    const type = typeof rest[0] === 'string' ? rest[0] : (rest[0] as { type?: string } | undefined)?.type;
+    if (type !== 'ExperimentalWarning') emitWarning.call(process, warning, ...(rest as []));
+  }) as typeof process.emitWarning;
+  try {
+    visit(WORKER_URL);
+  } finally {
+    process.emitWarning = emitWarning;
+  }
+  return (workerModules = [...modules]);
+}
+
+/**
+ * A process worker's own first code, plain JavaScript: hands its module loader the modules above, then
+ * imports the entry. A .ts module not among them is an error rather than one Node strips here.
+ */
+const WORKER_BOOT = `
+const { registerHooks } = require('node:module');
+const { workerData } = require('node:worker_threads');
+const modules = new Map(workerData.modules);
+registerHooks({
+  load(url, context, next) {
+    const source = modules.get(url);
+    if (source !== undefined) return { format: 'module', source, shortCircuit: true };
+    if (url.endsWith('.ts')) throw new Error(url + ' is not among the process worker modules the host prepared');
+    return next(url, context);
+  },
+});
+import(workerData.entry);
+`;
+
+/**
+ * The host's V8 flag that sizes the old generation of every isolate, worker or not, over the worker's
+ * `resourceLimits` (V8 takes the flag first): the last one in NODE_OPTIONS then the command line, as given.
+ */
+export function hostHeapFlag(execArgv: readonly string[], nodeOptions = ''): string | undefined {
+  return [...nodeOptions.split(/\s+/), ...execArgv].findLast((arg) =>
+    /^--max[-_](?:old[-_]space|heap)[-_]size=/.test(arg),
+  );
+}
+
 class NodeWorker implements TransferringWorker {
   onmessage: ((data: unknown) => void) | null = null;
   onerror: ((error: unknown) => void) | null = null;
   private readonly worker: Worker;
 
   constructor(limits: WorkerLimits) {
-    this.worker = new Worker(WORKER_URL, {
+    this.worker = new Worker(WORKER_BOOT, {
+      eval: true,
+      workerData: { modules: processWorkerModules(), entry: WORKER_URL.href },
       stdout: false,
       stderr: false,
       // Workers inherit the parent's flags; one that only applies to code given
@@ -77,6 +142,14 @@ export function createNodePlatform(opts: NodePlatformOptions = {}): LimitingPlat
     });
   const limitMb = opts.memoryLimitMb ?? DEFAULT_MEMORY_LIMIT_MB;
   const defaults: WorkerLimits = limitMb > 0 ? { maxOldGenerationSizeMb: limitMb } : {};
+  const heapFlag = hostHeapFlag(process.execArgv, process.env.NODE_OPTIONS);
+  if (heapFlag && limitMb > 0) {
+    log(
+      'warn',
+      `the host's ${heapFlag} (NODE_OPTIONS or the command line) sets the heap of every process worker: ` +
+        `JavaScript programs in the box get that, not memoryLimitMb (${limitMb} MiB) nor the box's memory limit`,
+    );
+  }
   return {
     createProcessWorker: (limits?: WorkerLimits) => new NodeWorker(withFloor({ ...defaults, ...limits })),
     yieldMacrotask: () => new Promise<void>((resolve) => setImmediate(resolve)),

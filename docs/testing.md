@@ -513,16 +513,18 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
   npm 上发布的 `@rolldown/binding-wasm32-wasi`，不是这里编的；没在原生 Node 上用同一个绑定复现过。下一轮同样的用例过了。
   第 2 次（11-22，图形界面一期第 3 步之一的门槛，c7c6efb）：同一个 panic 出在 `nodejs-frontend.test.ts` 的 react-ts 模板 `npm run build`，
   单独复跑集成一道通过。
-- 没查清（宿主一侧，集成）：`nodejs-workers.test.ts` 的“delivers what threads post just before they end (BroadcastChannel)”单跑集成一道、
-  11 路时败过 3 次（11-21 的 976782b 一次，11-25 的 070b214 两次），都是 20 s 到了进程 `exit null`；整套里与按 3 路单跑都过。用例走
-  `boot()`、不经镜像。11-27 查到这里：本机（4 核 16 GB）复现不了。集成一道 `full` 11 路（负载约 36）里这条过，同时另起的循环 60 轮
-  全过、最慢 9.2 s；只给 1 个核 10–11 s；空闲时 2.75 s。这一例吃 CPU：50 个线程各起一份 Node 运行时，每个约 205 ms CPU（其中
-  123–139 ms 是 Node 宿主在新 isolate 里加载 `src/runtime/worker.node.ts` 的 23 个 TS 模块，打成一个 JS 文件时 39 ms），整例约 10.5 s
-  CPU、峰值 RSS 2.6 GB；主线程起 50 个 Worker 的那个循环就要 1.65–1.9 s，循环完之前一条消息也不收。平均分不到约半个核就超时，与
-  “11 路败、3 路过”相符，但没有证实。分辨慢与挂住看报错：慢的话 18 s 时的线程清单里还有几十个线程、多是 `-, channel idle`（在跑 JS），
-  挂住的话只剩主线程在 `wait_events`；用例现在还报 `/tmp/last-words.js.state`：收到几条消息、几个线程已结束、各自的退出码（丢了消息
-  就是“49 条、50 个已结束、都是 0”）。是慢的话，修法是让 Node 宿主起线程便宜些（比如进程 Worker 加载打包好的一个文件；宿主现在按
-  TS 源码发布，要定）。本机跑这一文件要去掉 `NODE_OPTIONS` 里的 `--max-old-space-size`，否则堆上限那一例必败（[limits.md](limits.md)）。
+- 多半查清（宿主一侧，集成，缺 CPU）：`nodejs-workers.test.ts` 的“delivers what threads post just before they end (BroadcastChannel)”单跑
+  集成一道、11 路时败过 3 次（11-21 的 976782b 一次，11-25 的 070b214 两次），都是 20 s 到了进程 `exit null`；整套里与按 3 路
+  单跑都过。用例走 `boot()`、不经镜像，起 50 个线程、各起一份 Node 运行时。“分到的 CPU 不够”在本机证实到这一步：用 cgroup
+  的配额只给这一例一个核的一部分，它就以同样的样子败——20 s 时没跑完，随后正常结束（`all 50`、退出 0），18 s 时的线程清单
+  里还有 20–44 个线程在跑 JS（`-, channel request` 或 `idle`），一次也没挂住。门槛上那 3 次没有线程清单，是不是这样要等下一次。
+  11-27 Node 宿主起 Worker 变便宜（[process-start.md](process-start.md)“Node 宿主的新 Worker”）后整例 CPU 10.7–11.6 s →
+  8.5–8.7 s。各种限制下的墙上时间（改前 → 改后，4 核 16 GB 的云端容器）：空闲 2.85–3.03 → 2.26–2.32 s；`taskset` 1 个核
+  10 遍 9.7–10.5 → 6.8–8.4 s；配额半个核 5 遍 19.8–21.6 s（4 遍过 20 s）→ 16.8–17.9 s（都没过）；0.4 个核 5 遍 25.5–27.5 →
+  20.0–22.1 s（都过 20 s）；旁边跑集成一道 `full` 11 路时循环 60 遍都过，中位 3.9 → 3.4 s、最慢 9.2 → 5.9 s。所以要的 CPU
+  从平均约半个核降到约 0.42 个核：会少败，更挤的机器上仍会。再败时看 18 s 的线程清单（几十个线程、多在跑 JS 是慢；只剩主
+  线程在 `wait_events` 是挂住）与 `/tmp/last-words.js.state`（丢了消息是“49 条、50 个已结束、都是 0”）。本机跑这一文件要去掉
+  `NODE_OPTIONS` 里的 `--max-old-space-size`，否则堆上限那一例必败（[limits.md](limits.md)；起 box 时有警告）。
 - 查清（测试自己的竞争，已修）：`55-node-workers` 的同步调用在 Firefox 里败过 2 次（11-22）。步骤只等一次 `Atomics.wait`：worker
   在 `store(flag, 1)` 与 `notify` 之间被耽搁时，主线程看到 flag 就取走回话（`not-equal`），下一次调用的等待随即被上一次迟到的 notify
   叫醒（`ok`，flag 仍是 0），回话还没发，`receiveMessageOnPort` 得 `undefined`。原生 Node 照样（store 与 notify 之间加 200 µs 即可复现）；
