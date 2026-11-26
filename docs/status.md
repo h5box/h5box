@@ -281,6 +281,8 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
 - bash 在 `wait_for` 换 SIGINT 处理函数时的竞争（agent 中止命令时偶尔弄死 shell）已打补丁，重编的 `bash.wasm` 在工作站
   `w10/apps-bsig.tgz`，随下一个带程序包的版本发出（[third-party-programs.md](third-party-programs.md)“下一个带程序包的版本要加的”）。门槛偶发的两条：中止后多一个换行已修，
   BroadcastChannel 那条查到哪里见 [testing.md](testing.md) 的偶发清单。
+- Node 宿主起进程 Worker 偏贵（每个新 isolate 加载 23 个 TS 模块，约 130 ms CPU），宿主的 `--max-old-space-size` 让 JS 进程的
+  内存上限失效：写成任务书 [tasks/node-worker-start.md](tasks/node-worker-start.md)，11-27 交给不连工作站的队友。
 - wali-musl 的 `syscall()` 不带 fork（项目所有者 11-26 同意，这边做）：Rust 程序因此整个过 Asyncify（大约大 22%、第一帧更晚）。
   写成任务书 [tasks/wali-syscall.md](tasks/wali-syscall.md)（含 rustix 的 epoll 修正改成默认），11-27 交给连得上工作站的队友。
 - 待用户定：
