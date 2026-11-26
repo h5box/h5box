@@ -61,6 +61,12 @@ describe('shell and utilities', () => {
     );
   });
 
+  it('env sets variables and passes arguments to a program', async () => {
+    const r = await t.exec(['/bin/env', 'ONE=a b', 'TWO=c', '/bin/sh', '-c', 'echo "$ONE:$TWO"; exit 4']);
+    assert.equal(r.stdout, 'a b:c\n');
+    assert.equal(r.code, 4);
+  });
+
   it('changes directory', async () => {
     const r = await sh('cd /tmp && pwd; cd /nonexistent || echo failed; pwd');
     assert.equal(r.out, '/tmp\nfailed\n/tmp\n');
