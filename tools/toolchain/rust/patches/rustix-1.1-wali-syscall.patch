@@ -1,5 +1,5 @@
 rustix 1.1.6 (Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT).
-WALI has 32-bit pointers and 64-bit libc syscall words.
+WALI has 32-bit pointers and 64-bit libc syscall words and statfs fields.
 
 --- a/src/weak.rs
 +++ b/src/weak.rs
@@ -17,3 +17,23 @@ WALI has 32-bit pointers and 64-bit libc syscall words.
              impl AsSyscallArg for u64 {
                  type SyscallArgType = ::libc::c_ulong;
                  fn into_syscall_arg(self) -> Self::SyscallArgType { self }
+--- a/src/backend/libc/fs/types.rs
++++ b/src/backend/libc/fs/types.rs
+@@ -1149,6 +1149,7 @@
+ #[cfg(all(
+     any(target_os = "android", all(target_os = "linux", target_env = "musl")),
+     target_pointer_width = "32",
++    not(all(target_arch = "wasm32", target_os = "linux")),
+ ))]
+ pub type FsWord = u32;
+
+@@ -1156,8 +1157,8 @@
+ #[cfg(all(
+     any(target_os = "android", all(target_os = "linux", target_env = "musl")),
+     not(target_arch = "s390x"),
+-    target_pointer_width = "64",
++    any(target_pointer_width = "64", all(target_arch = "wasm32", target_os = "linux")),
+ ))]
+ pub type FsWord = u64;
+
+ /// `__fsword_t`

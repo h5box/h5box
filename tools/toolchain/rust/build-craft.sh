@@ -50,6 +50,8 @@ export PKG_CONFIG_ALLOW_CROSS=1 PKG_CONFIG_ALL_STATIC=1
 export PKG_CONFIG_LIBDIR="$root/usr/lib/pkgconfig"
 export CRAFT_I18N_DIR="$build_dir/i18n" CRAFT_FONTS_DIR="$build_dir/fonts"
 export CRAFT_I18N_REQUIRED=1
+# Build scripts can also run for host dependencies. The staged input has only UI translations.
+export CRAFT_PROOF_LOCALES_ONLY=1
 
 # Each input lives in its own Git cache. Extract only tracked files with LF line endings.
 stage_git() { # url commit archive-destination [paths...]
