@@ -191,7 +191,7 @@ WordCraft 是第一个。
 
 ### 三、进盒子
 
-1. **程序包**：放进工作站上的一个新包，例如 `w10/apps-wordcraft.tgz`，以 `apps-egui.tgz` 为底，不覆盖已有的包。在
+1. **程序包**：放进工作站上的一个新包，例如 `w10/apps-wordcraft.tgz`，以 `w10/apps-wgrs-data-control.tgz` 为底。在
    [third-party-programs.md](../third-party-programs.md)“下一个带程序包的版本要加的（未发布）”一节写清楚。
 2. **桌面入口**（`tools/toolchain/desktop/`）：起动时带上 `WORDCRAFT_FILE_DIALOG=builtin`，图标用它自己的。
 3. **镜像**：在 `tools/mkrootfs.mjs` 里把 `wordcraft`、`wordcraft-cli`（以及 `wl-copy`、`wl-paste`）放进 `NAMED_ONLY`。wordcraft 要的
@@ -200,8 +200,7 @@ WordCraft 是第一个。
 ## 不做
 
 - zenity 兼容程序（11-26 定先不做）。
-- wgpu 的自定义后端，另有任务书 [wgpu-custom-backend.md](wgpu-custom-backend.md)。wali-musl 的 `syscall()` 改动另做，WordCraft 起子进程，
-  用不上它。
+- wgpu 的自定义后端已合入，见 [WebGPU 手册](../webgpu.md#rustwgpu)。wali-musl 的 `syscall()` 改动另做，WordCraft 起子进程仍需 Asyncify。
 - 主选区（中键粘贴）。从盒里往系统剪贴板写文本以外的类型：图片、HTML 照旧只在盒里，嵌入方经 `readClipboard(type)` 读。
 - 打印、朗读、自动更新、读屏器、打开链接和文件夹（`xdg-open`）；拼写词典与断字表。
 - 新的字体层：字体层进不进程序包，还在等项目所有者定。

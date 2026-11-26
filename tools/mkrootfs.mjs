@@ -72,6 +72,7 @@ export const NAMED_ONLY = new Set([
   'foot.wasm', 'foot-data.tar.gz', 'lvgl-demo.wasm',
   'gles2-demo.wasm', 'gles3-check.wasm', 'es2gears.wasm', 'sdl3-gl-demo.wasm', 'raylib-demo.wasm', 'imgui-demo.wasm',
   'wgpu-triangle.wasm', 'wgpu-compute.wasm', 'wgpu-windows.wasm', 'imgui-wgpu-demo.wasm', 'wgpu-rs-triangle.wasm',
+  'wgpu-rs-triangle-webgpu.wasm', 'wgpu-rs-triangle-both.wasm', 'wgpu-rs-compute.wasm',
   'egui-glow-demo.wasm', 'egui-wgpu-demo.wasm', 'fonts-noto-sans-sc.tar.gz',
   'wl-copy.wasm', 'wl-paste.wasm',
 ]);

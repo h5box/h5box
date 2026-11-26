@@ -1,71 +1,106 @@
 #!/bin/sh
-# Sourced after common.sh by the Rust windowed builds. Uses root, build_dir, here and notes.
-# Writes and links static-dl.o.
+# Sourced after common.sh by the Rust builds that link C libraries their crates load with dlopen (build-wgpu-rs.sh,
+# build-egui.sh). Uses root, here and notes; defines:
+#
+#   static_dl dir library...       dir/static-dl.o: static-dl.c with the tables of the libraries named (egl,
+#                                  wayland_client, wayland_egl, xkbcommon; none is fine) and of the libc's functions
+#                                  rustix looks for with dlsym(RTLD_DEFAULT). With egl, it also checks that
+#                                  static-dl.c's shims are libGLESv2's functions with a GLintptr or GLsizeiptr argument.
+#   static_dl_link dir -lname...   cargo's link arguments for it: dlopen, dlsym, dlclose and dlerror wrapped,
+#                                  dir/static-dl.o, then the libraries. They replace the ones of the call before.
+#
+# The variables of the functions start with sd_, so that they leave the caller's alone.
 
-# The tables: for each library, the symbols its archive defines (functions and data) that its headers declare.
 cflags="-O2 -D_GNU_SOURCE -DWL_EGL_PLATFORM -DEGL_EGLEXT_PROTOTYPES -I$root/usr/include"
-table() { # array archive pattern header...
-  array=$1 archive=$2 prefix=$3
-  shift 3
-  for h in "$@"; do echo "#include <$h>"; done >"$build_dir/$array.c"
+sd_rustflags=$CARGO_TARGET_WASM32_WALI_LINUX_MUSL_RUSTFLAGS
+
+# table dir array archive pattern header...: for a library, the symbols its archive defines (functions and data)
+# that its headers declare.
+table() {
+  sd_dir=$1 sd_array=$2 sd_archive=$3 sd_prefix=$4
+  shift 4
+  for sd_h in "$@"; do echo "#include <$sd_h>"; done >"$sd_dir/$sd_array.c"
   # shellcheck disable=SC2086 # $cflags is a list of words
-  wali-cc $cflags -E "$build_dir/$array.c" | grep -o "\b$prefix[A-Za-z0-9_]*\b" | LC_ALL=C sort -u >"$build_dir/$array.declared"
-  llvm-nm --defined-only --extern-only "$archive" | awk '$2 ~ /^[TDRB]$/ { print $3 }' | grep -x "$prefix[A-Za-z0-9_]*" | LC_ALL=C sort -u |
-    LC_ALL=C comm -12 - "$build_dir/$array.declared" >"$build_dir/$array.symbols"
-  [ -s "$build_dir/$array.symbols" ] || { echo "$0: no symbols for $array in $archive" >&2; exit 1; }
-  echo "static const struct static_symbol $array[] = {"
-  awk '{ printf "  {\"%s\", (void *)&%s},\n", $1, $1 }' "$build_dir/$array.symbols"
+  wali-cc $cflags -E "$sd_dir/$sd_array.c" | grep -o "\b$sd_prefix[A-Za-z0-9_]*\b" | LC_ALL=C sort -u >"$sd_dir/$sd_array.declared"
+  llvm-nm --defined-only --extern-only "$sd_archive" | awk '$2 ~ /^[TDRB]$/ { print $3 }' | grep -x "$sd_prefix[A-Za-z0-9_]*" |
+    LC_ALL=C sort -u | LC_ALL=C comm -12 - "$sd_dir/$sd_array.declared" >"$sd_dir/$sd_array.symbols"
+  [ -s "$sd_dir/$sd_array.symbols" ] || { echo "$0: no symbols for $sd_array in $sd_archive" >&2; exit 1; }
+  echo "static const struct static_symbol $sd_array[] = {"
+  awk '{ printf "  {\"%s\", (void *)&%s},\n", $1, $1 }' "$sd_dir/$sd_array.symbols"
   echo "};"
 }
-{
-  echo '/* Written by tools/toolchain/rust/build-wgpu-rs.sh: the libraries linked in, for static-dl.c. */'
-  for h in EGL/egl.h EGL/eglext.h GLES3/gl3.h; do echo "#include <$h>"; done
-  echo '#include "static-dl.c"'
-  for h in wayland-client.h wayland-egl.h xkbcommon/xkbcommon.h xkbcommon/xkbcommon-compose.h \
-    sys/mman.h sys/random.h unistd.h stdio.h sys/resource.h sched.h sys/stat.h; do
-    echo "#include <$h>"
-  done
-  # eglGetProcAddress gives OpenGL ES with Rust's widths (static-dl.c).
-  table egl "$root/usr/lib/libEGL.a" egl EGL/egl.h EGL/eglext.h |
-    sed 's/^  {"eglGetProcAddress", (void \*)&eglGetProcAddress},$/  {"eglGetProcAddress", (void *)\&static_dl_eglGetProcAddress},/'
-  table wayland_client "$root/usr/lib/libwayland-client.a" wl_ wayland-client.h
-  table wayland_egl "$root/usr/lib/libwayland-egl.a" wl_egl_ wayland-egl.h
-  table xkbcommon "$root/usr/lib/libxkbcommon.a" xkb_ xkbcommon/xkbcommon.h xkbcommon/xkbcommon-compose.h
-  # dlsym(RTLD_DEFAULT): the libc's functions rustix looks for before it makes the system call itself.
-  table libc_default "$WASM_MUSL_SYSROOT/lib/libc.a" '\(memfd_create\|getrandom\|syncfs\|renameat2\|mlock2\|statx\|prlimit64\|setns\)' \
-    sys/mman.h sys/random.h unistd.h stdio.h sys/resource.h sched.h sys/stat.h
-  echo 'static const char *const egl_names[] = {"libEGL.so.1", "libEGL.so", NULL};'
-  echo 'static const char *const wayland_client_names[] = {"libwayland-client.so.0", "libwayland-client.so", NULL};'
-  echo 'static const char *const wayland_egl_names[] = {"libwayland-egl.so.1", "libwayland-egl.so", NULL};'
-  echo 'static const char *const xkbcommon_names[] = {"libxkbcommon.so.0", "libxkbcommon.so", NULL};'
-  echo '#define LIBRARY(l) {l##_names, l, sizeof l / sizeof l[0]}'
-  echo 'const struct static_library static_dl_libraries[] = {LIBRARY(egl), LIBRARY(wayland_client), LIBRARY(wayland_egl), LIBRARY(xkbcommon)};'
-  echo 'const size_t static_dl_count = sizeof static_dl_libraries / sizeof static_dl_libraries[0];'
-  echo 'const struct static_library static_dl_default = {NULL, libc_default, sizeof libc_default / sizeof libc_default[0]};'
-} >"$build_dir/static-dl-libraries.c"
-grep -q '"eglGetProcAddress", (void \*)&static_dl_eglGetProcAddress' "$build_dir/static-dl-libraries.c" ||
-  { echo "$0: eglGetProcAddress is not static-dl.c's" >&2; exit 1; }
-# static-dl.c's shims are libGLESv2's functions with a GLintptr or GLsizeiptr argument, all of them.
-llvm-nm --defined-only --extern-only "$root/usr/lib/libGLESv2.a" | awk '$2 == "T" && $3 ~ /^gl/ { print $3 }' | LC_ALL=C sort -u >"$build_dir/gles.defined"
-grep -h 'GL_APIENTRY gl' "$root/usr/include/GLES2/gl2.h" "$root/usr/include/GLES2/gl2ext.h" "$root/usr/include/GLES3/gl3.h" |
-  grep 'GLintptr\|GLsizeiptr' | sed 's/.*GL_APIENTRY \(gl[A-Za-z0-9]*\).*/\1/' | LC_ALL=C sort -u |
-  LC_ALL=C comm -12 - "$build_dir/gles.defined" >"$build_dir/gles.wide"
-grep -o 'SHIM(gl[A-Za-z0-9]*)' "$here/static-dl.c" | sed 's/SHIM(\(.*\))/\1/' | LC_ALL=C sort -u >"$build_dir/gles.shimmed"
-cmp -s "$build_dir/gles.wide" "$build_dir/gles.shimmed" || {
-  echo "$0: static-dl.c's shims are not libGLESv2's functions with a GLintptr or GLsizeiptr argument:" >&2
-  diff "$build_dir/gles.wide" "$build_dir/gles.shimmed" >&2
-  exit 1
-}
-# shellcheck disable=SC2086
-wali-cc $cflags -Wall -Wextra -Werror -I"$here" -c "$build_dir/static-dl-libraries.c" -o "$build_dir/static-dl.o" >>"$notes" 2>&1 ||
-  { tail -20 "$notes" >&2; exit 1; }
-wc -l "$build_dir"/*.symbols >>"$notes"
 
-# libloading links -ldl; wali-musl's dlopen is in its libc, as musl's, which has an empty libdl.a for that.
-llvm-ar rc "$build_dir/libdl.a"
-link=
-for a in --wrap=dlopen --wrap=dlsym --wrap=dlclose --wrap=dlerror "$build_dir/static-dl.o" "-L$build_dir" "-L$root/usr/lib" \
-  -lEGL -lGLESv2 -lwayland-client -lwayland-egl -lxkbcommon; do
-  link="$link -C link-arg=$a"
-done
-export CARGO_TARGET_WASM32_WALI_LINUX_MUSL_RUSTFLAGS="$CARGO_TARGET_WASM32_WALI_LINUX_MUSL_RUSTFLAGS$link"
+static_dl() {
+  sd_dir=$1
+  shift
+  sd_gl=
+  case " $* " in *" egl "*) sd_gl=1 ;; esac
+  {
+    echo '/* Written by tools/toolchain/rust/static-dl.sh: the libraries linked in, for static-dl.c. */'
+    # With EGL: eglGetProcAddress gives OpenGL ES with Rust's widths (static-dl.c).
+    [ -z "$sd_gl" ] || for sd_h in EGL/egl.h EGL/eglext.h GLES3/gl3.h; do echo "#include <$sd_h>"; done
+    echo '#include "static-dl.c"'
+    for sd_h in wayland-client.h wayland-egl.h xkbcommon/xkbcommon.h xkbcommon/xkbcommon-compose.h \
+      sys/mman.h sys/random.h unistd.h stdio.h sys/resource.h sched.h sys/stat.h; do
+      echo "#include <$sd_h>"
+    done
+    for sd_l in "$@"; do
+      case $sd_l in
+        egl) table "$sd_dir" egl "$root/usr/lib/libEGL.a" egl EGL/egl.h EGL/eglext.h |
+          sed 's/^  {"eglGetProcAddress", (void \*)&eglGetProcAddress},$/  {"eglGetProcAddress", (void *)\&static_dl_eglGetProcAddress},/' ;;
+        wayland_client) table "$sd_dir" wayland_client "$root/usr/lib/libwayland-client.a" wl_ wayland-client.h ;;
+        wayland_egl) table "$sd_dir" wayland_egl "$root/usr/lib/libwayland-egl.a" wl_egl_ wayland-egl.h ;;
+        xkbcommon) table "$sd_dir" xkbcommon "$root/usr/lib/libxkbcommon.a" xkb_ xkbcommon/xkbcommon.h xkbcommon/xkbcommon-compose.h ;;
+        *) echo "$0: static_dl: no table for $sd_l" >&2; exit 1 ;;
+      esac
+    done
+    table "$sd_dir" libc_default "$WASM_MUSL_SYSROOT/lib/libc.a" '\(memfd_create\|getrandom\|syncfs\|renameat2\|mlock2\|statx\|prlimit64\|setns\)' \
+      sys/mman.h sys/random.h unistd.h stdio.h sys/resource.h sched.h sys/stat.h
+    for sd_l in "$@"; do
+      case $sd_l in
+        egl) echo 'static const char *const egl_names[] = {"libEGL.so.1", "libEGL.so", NULL};' ;;
+        wayland_client) echo 'static const char *const wayland_client_names[] = {"libwayland-client.so.0", "libwayland-client.so", NULL};' ;;
+        wayland_egl) echo 'static const char *const wayland_egl_names[] = {"libwayland-egl.so.1", "libwayland-egl.so", NULL};' ;;
+        xkbcommon) echo 'static const char *const xkbcommon_names[] = {"libxkbcommon.so.0", "libxkbcommon.so", NULL};' ;;
+      esac
+    done
+    echo '#define LIBRARY(l) {l##_names, l, sizeof l / sizeof l[0]}'
+    # None (a program that loads no library): one entry that is not counted.
+    printf 'const struct static_library static_dl_libraries[%s] = {' "$(($# > 0 ? $# : 1))"
+    sd_sep=
+    for sd_l in "$@"; do printf '%sLIBRARY(%s)' "$sd_sep" "$sd_l"; sd_sep=', '; done
+    echo '};'
+    echo "const size_t static_dl_count = $#;"
+    echo 'const struct static_library static_dl_default = {NULL, libc_default, sizeof libc_default / sizeof libc_default[0]};'
+  } >"$sd_dir/static-dl-libraries.c"
+  if [ -n "$sd_gl" ]; then
+    grep -q '"eglGetProcAddress", (void \*)&static_dl_eglGetProcAddress' "$sd_dir/static-dl-libraries.c" ||
+      { echo "$0: eglGetProcAddress is not static-dl.c's" >&2; exit 1; }
+    llvm-nm --defined-only --extern-only "$root/usr/lib/libGLESv2.a" | awk '$2 == "T" && $3 ~ /^gl/ { print $3 }' | LC_ALL=C sort -u >"$sd_dir/gles.defined"
+    grep -h 'GL_APIENTRY gl' "$root/usr/include/GLES2/gl2.h" "$root/usr/include/GLES2/gl2ext.h" "$root/usr/include/GLES3/gl3.h" |
+      grep 'GLintptr\|GLsizeiptr' | sed 's/.*GL_APIENTRY \(gl[A-Za-z0-9]*\).*/\1/' | LC_ALL=C sort -u |
+      LC_ALL=C comm -12 - "$sd_dir/gles.defined" >"$sd_dir/gles.wide"
+    grep -o 'SHIM(gl[A-Za-z0-9]*)' "$here/static-dl.c" | sed 's/SHIM(\(.*\))/\1/' | LC_ALL=C sort -u >"$sd_dir/gles.shimmed"
+    cmp -s "$sd_dir/gles.wide" "$sd_dir/gles.shimmed" || {
+      echo "$0: static-dl.c's shims are not libGLESv2's functions with a GLintptr or GLsizeiptr argument:" >&2
+      diff "$sd_dir/gles.wide" "$sd_dir/gles.shimmed" >&2
+      exit 1
+    }
+  fi
+  # shellcheck disable=SC2086
+  wali-cc $cflags -Wall -Wextra -Werror -I"$here" -c "$sd_dir/static-dl-libraries.c" -o "$sd_dir/static-dl.o" >>"$notes" 2>&1 ||
+    { tail -20 "$notes" >&2; exit 1; }
+  wc -l "$sd_dir"/*.symbols >>"$notes"
+}
+
+static_dl_link() {
+  sd_dir=$1
+  shift
+  # libloading links -ldl; wali-musl's dlopen is in its libc, as musl's, which has an empty libdl.a for that.
+  llvm-ar rc "$sd_dir/libdl.a"
+  sd_link=
+  for sd_a in --wrap=dlopen --wrap=dlsym --wrap=dlclose --wrap=dlerror "$sd_dir/static-dl.o" "-L$sd_dir" "-L$root/usr/lib" "$@"; do
+    sd_link="$sd_link -C link-arg=$sd_a"
+  done
+  export CARGO_TARGET_WASM32_WALI_LINUX_MUSL_RUSTFLAGS="$sd_rustflags$sd_link"
+}

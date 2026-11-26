@@ -73,7 +73,7 @@ h5box/
 │   ├── wasm/         加载时改写 Wasm：内存改为共享导入，导出函数表和全局
 │   ├── portal/       Service Worker、页面侧 client、WebSocket 垫片、前端路由、截图、公网分享
 │   ├── frame/        frame 页面（专用源上）：启动内核、加 CSP、注册并回答 Portal 的 SW
-│   ├── display/      合成器、画师、桌面、输入；两种剪贴板协议共用选区。禁止 import 内核（只经 host.ts）
+│   ├── display/      显示：合成器、仲裁、程序登记、画师；页面 screen、shell、desktop、网页窗口 webwin。禁：import 内核（只经 host.ts）
 │   ├── gpu/          GPU Worker：命令环，GLES、EGL→WebGL 2，webgpu.h→WebGPU；C 侧 toolchain/gles/、webgpu/
 │   ├── audio/        声音的页面一侧（→ audio.js、audio.worklet.js）：每条流一个 AudioContext，Worklet 读共享内存里的环
 │   ├── lite/         精简 box：LiteBox（→ lite.js）、Worker 的服务（→ lite.worker.js）、目录挂载与符号链接、just-bash 补丁
@@ -92,7 +92,7 @@ h5box/
 ├── tools/            prepare-wasm、build-programs、mkimage、mkrootfs、wheels、userland.mjs（按需程序登记表）、
 │                     cors-proxy.mjs（跨域代理）、empty-package/（空包）、release/（出发版附件）。禁：被 src/ 导入
 │   ├── toolchain/    C/C++ 工具链：wali-cc、构建脚本、补丁、node-native/、ffmpeg/、wheels/（包配方）、wayland/（显示的客户）
-│   │   └── rust/     Rust 工具链、std 与 rustix 补丁、rg、fd、wgpu 和 eframe 示例的构建配方
+│   │   └── rust/     Rust 工具链、std 与 rustix 补丁、rg、fd、wgpu 与 eframe 示例、h5box-wgpu（wgpu 接 libwebgpu）
 │   └── nodejs/       Node.js 运行时的构建（含打包 npm）、夹具获取、Node 自带测试的运行器
 ├── scripts/          build.mjs（esbuild 打包）、serve.mjs（静态服务器：COOP/COEP，frame 页面另发 DIP）
 ├── demo/             演示页：xterm 终端、进程面板、Files 栏、Portal 预览与分享、活动面板（审计）；apps/ 放第三方产物，禁入库
@@ -273,7 +273,7 @@ flowchart TB
   合计最多 16 个核、容器可同时跑（11-19 用户放宽；是 0-15 号线程，即 8 个物理核）；WSL 的文件缓存不还给 Windows，临时目录和大文件
   用完即删。一切在 `~/h5box-toolchain/` 和 Docker 里（名字以 `h5box-` 开头），不改动宿主。演示 `demo-w8/`（容器 `h5box-demo`，回环
   8080/8090/8091）；回归入口 `w11-regress/regress.sh <源码包> <sha256> [参数]`（缓存 `cache/`、结果 `results/`），
-  产物包 `w10/apps-egui.tgz`（换包 `H5BOX_APPS=`）。DNS 是 fake-IP，网关带 `--allow-net`。几批共用时一次只跑一个吃 CPU 的：
+  产物包 `w10/apps-wgrs.tgz`（换包 `H5BOX_APPS=`）。DNS 是 fake-IP，网关带 `--allow-net`。几批共用时一次只跑一个吃 CPU 的：
   `regress.sh` 自己排队，别的起容器的命令包在 `w11-regress/with-lock.mjs` 里（`--list` 看队列）；队列里只放多核的编译与回归。
 - 踩坑：云端会话容器装不了 LLVM ≥ 21（真实工具链只在工作站）；4 核 15 GB，几批并行时本机只跑定向测试；会被平台重启（文件在、
   后台进程没了，被打断的子代理发消息即续上）。出网的 TLS 被代理重签：盒内连真实互联网用直连后端加 `allowPrivate`、信任 `/root/.ccr/ca-bundle.crt`。

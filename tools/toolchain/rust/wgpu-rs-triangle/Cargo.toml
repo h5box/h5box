@@ -1,4 +1,6 @@
-# wgpu-rs-triangle: a window drawn with wgpu's public API (docs/webgpu.md "Rust"), built by build-wgpu-rs.sh.
+# wgpu-rs-triangle: a window drawn with wgpu's public API (docs/webgpu.md "Rust：wgpu"), built by build-wgpu-rs.sh
+# three ways: wgpu's GL backend (the default features), h5box's WebGPU (--no-default-features --features webgpu: no
+# wgpu-core, naga or wgpu-hal), or both (--features webgpu: WebGPU first, GL when it gives no adapter).
 [package]
 name = "wgpu-rs-triangle"
 version = "0.1.0"
@@ -6,11 +8,18 @@ edition = "2024"
 license = "Apache-2.0 OR MIT"
 publish = false
 
+[features]
+default = ["gles"]
+gles = ["wgpu/gles", "wgpu/parking_lot", "h5box-wgpu?/gles"]
+webgpu = ["dep:h5box-wgpu"]
+
 [dependencies]
+h5box-wgpu = { path = "../h5box-wgpu", optional = true }
 log = { version = "0.4", optional = true }
 pollster = "0.4"
-wgpu = { version = "30.0.2", default-features = false, features = ["gles", "wgsl", "std", "parking_lot"] }
-winit = { version = "=0.31.0-beta.4", default-features = false, features = ["wayland"] }
+wgpu = { version = "30.0.2", default-features = false, features = ["wgsl", "std"] }
+# libwayland-client through dlopen (static-dl.c), as wgpu-hal asks for it in the gles build: the same in every build.
+winit = { version = "=0.31.0-beta.4", default-features = false, features = ["wayland", "wayland-dlopen"] }
 
 [profile.release]
 codegen-units = 1

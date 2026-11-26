@@ -175,7 +175,10 @@ up	imgui	imgui-1.93.0.tar.gz	LICENSE.txt
 up	noto-sans-sc	18_NotoSansSC.zip	LICENSE
 up	wl-clipboard-rs	wl-clipboard-rs-0.9.4.tar.gz	LICENSE-MIT LICENSE-APACHE
 
-cargo	wgpu-rs-triangle	f28f030	rust/wgpu-rs-triangle/Cargo.lock
+cargo	wgpu-rs-triangle	8cf1947	rust/wgpu-rs-triangle/Cargo.lock
+cargo	wgpu-rs-triangle-webgpu	8cf1947	rust/wgpu-rs-triangle/Cargo.lock
+cargo	wgpu-rs-triangle-both	8cf1947	rust/wgpu-rs-triangle/Cargo.lock
+cargo	wgpu-rs-compute	8cf1947	rust/wgpu-rs-compute/Cargo.lock
 cargo	egui-glow-demo	5a0deae	rust/egui-demo/Cargo.lock
 cargo	egui-wgpu-demo	5a0deae	rust/egui-demo/Cargo.lock
 cargo	wl-copy	8ad6f03	rust/wl-clipboard/Cargo.lock

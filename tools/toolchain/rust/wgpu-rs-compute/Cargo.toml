@@ -1,0 +1,19 @@
+# wgpu-rs-compute: compute with wgpu's public API on h5box's WebGPU (h5box-wgpu, docs/webgpu.md "Rust：wgpu"), as
+# wgpu-compute.c does with webgpu.h; built by build-wgpu-rs.sh. No window and no winit (libwebgpu's surfaces still
+# link libwayland-client in).
+[package]
+name = "wgpu-rs-compute"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0 OR MIT"
+publish = false
+
+[dependencies]
+h5box-wgpu = { path = "../h5box-wgpu" }
+pollster = "0.4"
+wgpu = { version = "30.0.2", default-features = false, features = ["wgsl", "std"] }
+
+[profile.release]
+codegen-units = 1
+lto = true
+panic = "abort"

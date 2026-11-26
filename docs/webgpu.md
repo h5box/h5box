@@ -1,11 +1,11 @@
 # WebGPU：webgpu.h 到浏览器的 WebGPU
 
 > 状态：图形界面三期第 1 步（2026-11-23，[gui.md](gui.md) 4.2 的选型与一条最小通路），第 2 步（2026-11-24：几个线程、计算、一个进程几个
-> 窗口、Dear ImGui 的 WebGPU 后端），第 3 步（2026-11-24：Rust 的 wgpu，见“Rust：wgpu”）。盒里的 C 程序照上游 webgpu.h 写（webgpu-headers 的
-> 核心 API），链 h5box 的 `libwebgpu`，在 Wayland 窗口里画；调用经进程的 GPU Worker（二期的那一个）落到浏览器的 WebGPU。选的是**自己
-> 按 webgpu.yml 生成序列化、走 GLES 的命令环**（下文“选型”），不用 Dawn wire。只在有 WebGPU adapter 的浏览器上能画（取舍 7）；没有时程序
-> 得到 webgpu.h 规定的失败。三期第 3 步第 4 项的 eframe 示例使用 GPU Worker 的 WebGL 2，见下文“eframe 0.37 第 4 项”。
-> wgpu 自定义后端的其余部分、Dawn 写的 C++ 示例是三期的下一步。
+> 窗口、Dear ImGui 的 WebGPU 后端），第 3 步（Rust 的 wgpu，见“Rust：wgpu”：11-24 gles 后端，11-26 接 libwebgpu 的自定义后端）。盒里的
+> C 程序照上游 webgpu.h 写（webgpu-headers 的核心 API），链 h5box 的 `libwebgpu`，在 Wayland 窗口里画；调用经进程的 GPU Worker（二期的
+> 那一个）落到浏览器的 WebGPU。选的是**自己按 webgpu.yml 生成序列化、走 GLES 的命令环**（下文“选型”），不用 Dawn wire。只在有 WebGPU
+> adapter 的浏览器上能画（取舍 7）；没有时程序得到 webgpu.h 规定的失败。三期第 3 步第 4 项的 eframe 示例使用 GPU Worker 的
+> WebGL 2，见下文“eframe 0.37 第 4 项”。Dawn 写的 C++ 示例是三期的下一步。
 
 ## 用法
 
@@ -195,14 +195,60 @@ Worker 只查那一种：要 WebGPU 时不再建 WebGL 的探测上下文（不�
 
 ## Rust：wgpu
 
-三期第 3 步（2026-11-24）。示例 `wgpu-rs-triangle`（`tools/toolchain/rust/wgpu-rs-triangle/`，只在镜像点名时进）只用 wgpu 30 的公开 API 与
-winit 0.31 的 Wayland 后端：蓝底上一个橙色三角形（同 wgpu-triangle），`--frames N` 画 N 帧后把最后一帧再画进一张纹理、读回、打出中间与角上的像素；
-没有 adapter 时打出 `no-adapter …`、退出码 3。编法见 [toolchain-rust.md](toolchain-rust.md)“wgpu 与 winit”。wgpu 在这个目标上有两条路：
+三期第 3 步：wgpu 30 的 gles 后端（2026-11-24）与接 libwebgpu 的自定义后端 `h5box-wgpu`（2026-11-26）。示例都在 `tools/toolchain/rust/`，只用 wgpu
+的公开 API 与 winit 0.31 的 Wayland 后端，只在镜像点名时进；编法见 [toolchain-rust.md](toolchain-rust.md)“wgpu 与 winit”。
 
-- **gles 后端**（wgpu 自带：wgpu-core、naga、wgpu-hal 的 GLES、glow）：经 h5box 的 EGL 与 OpenGL ES 落到 GPU Worker 的 WebGL 2（二期那条路）。
-  程序一行不改；要改的是 crate 的条件编译（下面“wgpu 与 winit 在 wasm32 的 Linux 上”）。
-- **自定义后端**（`wgpu::Instance::from_custom`，wgpu 只开 `custom`）：把 wgpu 的调用落到 libwebgpu（本项目的 webgpu.h），WGSL 原样交给浏览器，
-  不链 wgpu-core、naga、hal。这一步只探了路（下面“自定义后端”）。
+| 程序 | cargo 特性 | 走的路 | 链进的 wgpu |
+| --- | --- | --- | --- |
+| `wgpu-rs-triangle` | `gles`（默认） | wgpu 的 gles 后端 → h5box 的 EGL → GPU Worker 的 WebGL 2（二期那条） | wgpu、wgpu-core、naga、wgpu-hal、glow |
+| `wgpu-rs-triangle-webgpu` | `webgpu` | h5box-wgpu（`Instance::from_custom`）→ libwebgpu → GPU Worker → 浏览器的 WebGPU | wgpu 的 API 层与 wgpu-types |
+| `wgpu-rs-triangle-both` | `webgpu gles` | 先 WebGPU，拿不到 adapter 时退回 gles | 两者 |
+| `wgpu-rs-compute` | — | h5box-wgpu，没有窗口 | 同只开 WebGPU |
+
+三角形三种编法同一份源码（只换取 adapter 的那个函数）：蓝底上一个橙色三角形（同 wgpu-triangle），`--frames N` 画 N 帧后把最后一帧再画进
+一张纹理、读回、打出中间与角上的像素；没有 adapter 时打出 `no-adapter …`、退出码 3；读回失败打出 `read-back-failed …`、退出码 4。计算示例同
+`wgpu-compute.c`（存储缓冲、直接与间接 dispatch、`map_async` 读回核对），再核对：一个有错的着色器在校验错误作用域里拿到、它的编译信息、
+WebGPU 没有的功能（`clear_texture`）报成错误、几个线程、`destroy()` 之后 device-lost 回调得 `Destroyed`。
+
+### 自定义后端：h5box-wgpu
+
+`tools/toolchain/rust/h5box-wgpu/`（h5box 自己写的，Apache-2.0 OR MIT）实现 wgpu 30.0.2 `custom` 接口的 29 个 trait：`context.rs`（instance、
+等 Future）、`device.rs`（adapter、device、queue、错误、设备丢失、`poll`）、`objects.rs`（各对象、encoder 与 pass）、`surface.rs`、`conv.rs`（wgpu
+的值与 webgpu.h 的互换）、`raw.rs`（引用），手写约 2,850 行；`ffi.rs`（2,876 行）是生成的。wgpu 只开 `custom`、`std`、`wgsl`：WGSL 原样交给
+浏览器，程序里没有 wgpu-core、naga、wgpu-hal（`build-wgpu-rs.sh` 按 `crates.txt` 核对，失败就停；名字段里也一个没有。`naga-types` 是 wgpu-types
+用的只有类型的小 crate）。程序用 `h5box_wgpu::pick()`（或 `instance()`）取 adapter，其余是 wgpu 的公开 API。定下的（都能撤回）：
+
+- **FFI 由 `tools/gen-webgpu.mjs` 写，不用 bindgen**：与 `wgpu-gen.h`、执行端同出 `src/gpu/webgpu-api.ts`（webgpu.h a1dc7740 的表），结构按
+  wasm32 的布局，`ffi.rs` 编译时核对 90 个结构的大小；单元测试核对 `ffi.rs` 是生成器现在写的。bindgen 要 libclang，Rust 镜像里没有。生成时
+  补正了一处：`WGPUShaderSourceSPIRV.code` 是指针，表里原记成 `u32`，改成指针（`p`，不进命令环）；libwebgpu 本来就不收 SPIR-V，没有程序
+  发这一段，`gpu.webgpu.js` 只差 2 字节，别的命令格式不变。
+- **异步与等待**：回调都是 `AllowSpontaneous`。wgpu 要 await 的（`request_adapter`、`request_device`、`pop_error_scope`、`get_compilation_info`）
+  是一个 future，被 poll 时等在 `wgpuInstanceWaitAny`（带超时的是 `TimedWaitAny`）上：futex 等事件环的门铃，`pollster::block_on` 不空转。
+  不 await 的回调（`map_async`、`on_submitted_work_done`）记在 instance 的待办表里，libwebgpu 在下一次进库（WaitAny、ProcessEvents、submit、
+  present）时调。`poll(Poll)` 调 ProcessEvents；`poll(Wait)` 先要一次 OnSubmittedWorkDone，再等待办表清空（至多到超时），返回时提交过的工作
+  已做完、之前要的 map 回调都调过了。GPU Worker 走了（WaitAny 答 `Error`）：future 以错误结束，待办的回调以失败调到，设备报丢失
+  （`Unknown`，“the GPU worker is gone”），都不挂住。
+- **线程**：只开 WebGPU 的编法也让 wgpu 照 Linux 把类型当 `Send`、`Sync`：`patch-wasm-linux.sh --webgpu-only` 只改 wgpu 的 `build.rs` 里
+  `send_sync` 的条件（其余照旧当网页，wgpu-core、hal、naga 就不进来）。h5box-wgpu 的对象能跨线程（libwebgpu 的引用计数是原子的，命令
+  按程序排的先后执行，上文“几个线程”）。计算示例每轮：一个线程建缓冲与 bind group、`write_buffer`，另一个线程录 dispatch、提交、要 map，
+  主线程 `poll` 等、核对。
+- **wgpu 有、WebGPU 没有的**：报成校验错误，不 panic：光追（BLAS/TLAS 与它们的操作）、pipeline cache、外部纹理、SPIR-V 与 GLSL 的着色器、
+  passthrough 着色器、mesh shader、multiview、`multi_draw_*_count`、`clear_texture`、pipeline statistics 与 pass 里、encoder 上的时间戳、
+  `PolygonMode` 非 Fill、保守光栅化、`ClampToBorder`、原子存储纹理、WebGPU 没有的用途位与查询类型、表面的色彩空间。做法：向 libwebgpu
+  建一个 WGSL 引用没定义的名字（如 `h5box_not_supported_clear_texture`）的着色器模块，浏览器编不过，它的错误（消息里有这个名字）进当时最里层
+  的校验错误作用域，没有就进 uncaptured，对象给一个替身。这样错误与浏览器自己的同序（同一个环、同一个作用域栈，几个线程也对），代价是
+  一次编译。只剩一处有意的 panic：没有设 uncaptured 处理时的 uncaptured 错误（wgpu 默认的处理也 panic）。
+- **特性与上限**：只报 adapter 答的 WebGPU 特性，wgpu 的原生特性一个不报；`request_device` 要了没有的特性或高于 adapter 的上限时得
+  `RequestDeviceError`。downlevel 给全的（WebGPU 本来就全）。`get_internal_counters`、内存报告是空的，调试器捕获什么都不做。
+- **表面**：winit 的 Wayland 句柄转成 `WGPUSurfaceSourceWaylandSurface`；`get_capabilities` 照 libwebgpu 答的（两种格式与它们的 sRGB 视图、
+  RGBA16Float；Fifo、Immediate；Opaque、PreMultiplied）；present 经 queue。
+- **错误与设备丢失**：浏览器的校验错误进 wgpu 的错误作用域与 `on_uncaptured_error`；`destroy()` 之后 device-lost 回调得 `Destroyed`；编译
+  信息由 `get_compilation_info` 给（浏览器的消息、行与列）。
+- **退路与 stderr**：`pick()` 先 WebGPU：`request_adapter`，有了再建表面（WebGPU 的表面是页面上的一块 canvas，没有 adapter 时不建）；开了 `gles`
+  时退到只开 `Backends::GL` 的 instance，先建表面再要 adapter（EGL 的 adapter 跟窗口走）。stderr 一行 `h5box-wgpu: backend webgpu` 或
+  `h5box-wgpu: backend gl (webgpu: 原因)`；都没有时 `no-adapter` 行里两边的原因都在（`webgpu: …; gl: …`）。
+- **没有拷代码**：照着 wgpu 自己的浏览器后端（`src/backend/webgpu.rs`）的映射与 dawn-wgpu 接 webgpu.h 的写法写，代码是自己的，NOTICE 不加。
+  dawn-wgpu 不能直接用：它的 FFI 是从 Dawn 的 `dawn.json` 按 x86_64、aarch64 生成的，还用 Dawn 的扩展、要链 Dawn。
 
 ### wgpu 与 winit 在 wasm32 的 Linux 上
 
@@ -222,14 +268,14 @@ winit 0.31 的 Wayland 后端：蓝底上一个橙色三角形（同 wgpu-triang
 办法是 `tools/toolchain/rust/patch-wasm-linux.sh`：把这几个 crate 从 registry 拷出来，条件里的 `target_arch = "wasm32"`、`target_family = "wasm"` 一律换成
 “wasm32 且不是 Linux”，wgpu 就照 Linux 编（类型是 Send、Sync：WALI 有线程），winit 就用 Wayland。机械的替换，不改逻辑；只另改一处：winit 只为
 `gettid()` 要 rustix 的 `thread`（winit-wayland 还要 `system`），rustix 的 libc 后端在这个目标上编不出这两块，改为用 `syscall(SYS_gettid)`
-（wali-musl 没有 `gettid()`）。自定义后端那条（wgpu 只开 `custom`）不用改任何 crate：没有 wgpu-core、hal，也没有 web-sys。
+（wali-musl 没有 `gettid()`）。只开 WebGPU 的程序用 `--webgpu-only`：wgpu 只改 `send_sync` 那一处（上文），winit 那几个照样改。
 
 ### EGL 等库：静态链接，不用侧模块（第 0 项）
 
 二期的 libEGL、libGLESv2 是静态库，盒里没有可 `dlopen` 的 `.so`。两条路：编成侧模块让 crate 照常 `dlopen`，或静态链进程序、让那几次
 `dlopen` 落到链进来的函数上。**定静态**：程序链接时 `--wrap=dlopen,dlsym,dlclose,dlerror`，`static-dl.c` 认得 libEGL.so.1、libwayland-client.so.0、
-libwayland-egl.so.1、libxkbcommon.so.0 这几个名字，从构建时生成的表里答符号（表是各静态库定义、头文件也声明的那些：46、84、4、108 个），别的名字
-仍交给 libc 的 `dlopen`。crate 一行不改。量的（字节，链接产物，工作站 rs4；侧模块与主程序用的是同一份源码与库）：
+libwayland-egl.so.1、libxkbcommon.so.0 这几个名字（每个程序只认它链了的），从构建时生成的表里答符号（表是各静态库定义、头文件也声明的那些：
+46、84、4、108 个），别的名字仍交给 libc 的 `dlopen`。crate 一行不改。量的（字节，链接产物，工作站 rs4；侧模块与主程序用的是同一份源码与库）：
 
 | | 静态（定的） | 侧模块 |
 | --- | --- | --- |
@@ -238,85 +284,89 @@ libwayland-egl.so.1、libxkbcommon.so.0 这几个名字，从构建时生成的�
 | 每次调用 | 程序里的调用（glow 本来就经函数指针） | 进侧模块要过一层包装（记帧数，[dynamic-loading.md](dynamic-loading.md)）；每个线程各实例化一遍各库 |
 | 现有的 GL 程序 | 不变（`build-gles.sh` 不用改） | 不变（多编一份 `.so`），但镜像里多四个库 |
 
-侧模块那条比静态至少多 0.79 MB（导出的整个 libc），至多 1.28 MB（再加上四个库里程序用不到的部分；静态程序里本来就有它们用到的部分，
-没有单独量），都没算预处理；每帧的 GL 调用也多一层；静态那条的代价是每个这样的程序要带这张表（几 KB）与
-`--wrap` 的链接参数，由 `build-wgpu-rs.sh` 写好。Rust 程序本身做成 `-rdynamic` 的主程序没做成：`--whole-archive` 的 libc 与 rustc 自己链的那份重复
-定义，允许重复之后整个 libc 又要 compiler-rt 的 `__multc3`（`cpowl`），rustc 不链它；上面空程序的数已经说明了主程序那一侧的代价。
-
-### 自定义后端：链得起来吗
-
-探路的程序（脚本不入库）：wgpu 只开 `custom`、`std`、`parking_lot`，自己写 `InstanceInterface` 与 `AdapterInterface`，经 FFI 调 libwebgpu 的
-`wgpuCreateInstance`（要 `TimedWaitAny`）、`wgpuInstanceRequestAdapter`、`wgpuInstanceWaitAny`、`wgpuAdapterGetInfo`，别的方法 `unimplemented!()`。
-**链得起来**：没有未定义的符号，导入只有 `wali.*`（152 个）；链接产物 409,299 字节，预处理后 476,469（std 的 futex 经 `syscall()`，带进 `SYS_fork`，
-所以过 Asyncify，同下文）。在本机带开关的 Chromium 153 里 113 ms 跑完：`wgpu::Instance::from_custom` → libwebgpu → GPU Worker → 浏览器的 adapter
-（SwiftShader），`get_info()` 拿到 “google | swiftshader”。
-
-- **dawn-wgpu 0.1.2 不能直接用**：它依赖 dawn-rs，dawn-rs 的 FFI 与安全包装是从 Dawn 的 `dawn.json` 与 Dawn 自己的 `webgpu.h` 按目标生成的，只有
-  x86_64、aarch64 的（wasm32 的指针宽度不同，结构的布局就不同），构建脚本链 Dawn 的库与 libstdc++；dawn-wgpu 还用 Dawn 的扩展（例如
-  `FeatureName::DawnInternalUsages`）、要 wgpu 的 `webgpu`、`gles`、`vulkan` 等特性。可以照它写：wgpu 30 的 `custom` 接口有 29 个 trait、153 个
-  方法（`dispatch.rs` 里数的），dawn-wgpu 的映射约 4,000 行；FFI 由 webgpu.h 生成（bindgen 按 wasm32）即可，不用 Dawn 的生成器。
-- 程序换后端只改建 instance 的那一行（`Instance::new` → `Instance::from_custom`），其余是 wgpu 的公开 API。
+侧模块那条比静态至少多 0.79 MB（导出的整个 libc），至多 1.28 MB（再加上四个库里程序用不到的部分），都没算预处理；每帧的 GL 调用也多一层；
+静态那条的代价是每个这样的程序要带这张表（几 KB）与 `--wrap` 的链接参数，由 `build-wgpu-rs.sh` 写好。Rust 程序本身做成 `-rdynamic` 的主程序
+没做成：`--whole-archive` 的 libc 与 rustc 自己链的那份重复定义，允许重复之后整个 libc 又要 compiler-rt 的 `__multc3`（`cpowl`），rustc 不链它。
 
 ### 撞到并补上的
 
 - **EGL 的配置不说能“原生呈现”**：wgpu-hal 在 Linux 上只拿 `EGL_NATIVE_RENDERABLE` 为真的配置向窗口呈现，h5box 的 EGL 原来报假，wgpu 对窗口找不到
   adapter（“gl not compatible with provided surface”）。改为真（同 Mesa，`gles/egl.c`），浏览器步骤先失败后通过。
 - **GL 函数的参数宽度**：WALI 的 `long` 64 位、指针 32 位，Khronos 的 `GLintptr`、`GLsizeiptr` 在 h5box 的 libGLESv2 里是 64 位，glow 当 `isize`（32 位）调，
-  经函数指针调到就是类型不符的陷阱（没等撞到：按 `khrplatform.h` 与 glow 的类型推出来的，先补上）。`static-dl.c` 让 `eglGetProcAddress` 给这几个函数（`glBufferData`、`glBufferSubData`、`glMapBufferRange`、
-  `glFlushMappedBufferRange`、`glBindBufferRange`、`glCopyBufferSubData`）一层按 Rust 宽度的垫片；脚本核对 libGLESv2 里带这两种参数的函数都有垫片。
+  经函数指针调到就是类型不符的陷阱（按 `khrplatform.h` 与 glow 的类型推出来的，先补上）。`static-dl.c` 让 `eglGetProcAddress` 给这几个函数（`glBufferData`、
+  `glBufferSubData`、`glMapBufferRange`、`glFlushMappedBufferRange`、`glBindBufferRange`、`glCopyBufferSubData`）一层按 Rust 宽度的垫片；脚本核对 libGLESv2
+  里带这两种参数的函数都有垫片。
 - **rustix 先 `dlsym(RTLD_DEFAULT)` 找 libc 的函数**（`memfd_create` 等），找不到才自己 `syscall()`，而 wali-musl 的 `syscall()` 不认 `memfd_create`
   （`ENOSYS`），sctk 建共享内存池就失败、winit 起不来。静态程序不导出它的 libc，`static-dl.c` 让 `dlsym(RTLD_DEFAULT)` 也查一张 libc 的小表（构建时
   从 `libc.a` 与头文件取：`memfd_create`、`getrandom`、`syncfs`、`renameat2`、`statx` 等里 wali-musl 有的）。
+- **只开 WebGPU 的 winit 要 `wayland-dlopen`**：不开时 wayland-sys 的构建脚本用 pkg-config 找 libwayland-client，交叉编译时找不到；开了就经
+  `dlopen`，落到 `static-dl.c` 的表上（同 gles 那份）。
 - 别的不用补：EGL 忽略窗口表面的 `EGL_RENDER_BUFFER`；khronos-egl、wayland-sys、xkbcommon-dl 要的符号表里都有（逐个核对过）；没有撞到内核的缺口。
 
 ### 数字
 
-`99-display-wgpu-rs.mjs` 打出的，wgpu-rs-triangle 是程序包里那一份（预处理后）。Chromium 153 那两列在带 WebGPU 开关的 Chromium 里与 C 的 wgpu-triangle
-（webgpu.h → libwebgpu：自定义后端要走的那条路）轮流各跑两遍；Firefox 155 在步骤自己的 X 显示上（无头的 Firefox 没有它就没有 WebGL）。640×480，Fifo，
-起动 1 s 后量 4 s（口径同上文“Dear ImGui”）。工作站是单跑这一步的那一轮（f965b12，机器空闲）。
+`99-display-wgpu-rs.mjs` 打出的：同一次启动的带开关 Chromium 153 里四个程序轮流各跑两遍，640×480，Fifo，起动 1 s 后量 4 s（口径同上文“Dear ImGui”）；
+工作站空闲时单跑这一步（11-26，af1c53d 的树），程序是 `apps-wgrs.tgz` 里的（82e8dfa 编，程序的源码同 8cf1947），gzip 是 zlib 的 9 级。
 
-| 项 | gles 后端，Chromium | gles 后端，Firefox | wgpu-triangle（C），Chromium |
+| 项 | gles 后端 | 只开 WebGPU | 两条都开（走 WebGPU） | wgpu-triangle（C） |
+| --- | --- | --- | --- | --- |
+| 每帧 | 16.62–16.68 ms | 16.62–16.68 ms | 16.62–16.68 ms | 16.68–16.69 ms |
+| 进程一侧的 CPU，每帧（10 ms 一跳的采样） | 0 | 0 | 0 | 0 |
+| GPU Worker：执行命令 / 等门铃前空转，每帧 | 0.42–0.45 / 0.62–0.63 ms | 0.16–0.18 / 0.50 ms | 0.16–0.18 / 0.50 ms | 0.16 / 0.53–0.54 ms |
+| 每帧的命令、环里的字节 | 119 条、1,520 字节 | 17 条、404 字节 | 同左 | 17 条、348 字节 |
+| 起动到第一帧 | 210–257 ms | 60–74 ms | 64–77 ms | 81–82 ms |
+| 链接产物（gzip） | 5,446,587（1,629,970） | 2,621,713（733,002） | 5,941,239（1,765,406） | 160,523（61,625） |
+| 预处理后（gzip） | 6,640,574（2,106,474） | 2,945,412（916,709） | 7,250,403（2,282,282） | 150,149（57,647） |
+
+- 计算示例：链接产物 804,206（gzip 265,415）、预处理后 972,856（325,938）字节；65,536 个数的那一轮 58.7 ms（建缓冲、管线、dispatch、读回），8 轮
+  跨线程的每轮 17.1–24.9 ms（中位 20.3）。
+- 本机（4 核的容器，Playwright 带的 Chromium 158，8cf1947 编的同一组）：每帧都跟页面；GPU Worker 执行命令 gles 9.86–9.98 ms（本机的 WebGL 在
+  Worker 里同步等 GPU 进程），另三个 0.10–0.17 ms；第一帧 gles 271–296 ms、另三个 78–96 ms；计算示例 95.5 ms、每轮 47.6–65.8 ms。
+- 只开 WebGPU 与 C 的同一个三角形每帧一样是 17 条命令（多 56 字节，没有逐条拆开看），GPU Worker 一侧同量；进程一侧采样不到。gles 后端每帧
+  119 条（wgpu-hal 画进自己的渲染缓冲，present 时 `glBlitFramebuffer` 到窗口再 `eglSwapBuffers`），GPU Worker 执行命令是只开 WebGPU 的 2.5 倍多。
+- **体积的大头**（只开 WebGPU，本机编的链接产物 2,621,709 = 代码 1,685,402 + 数据 388,928 + 名字段 528,922 等；按函数名分 crate，代码字节）：窗口与 Wayland
+  743,063（wayland-client 298,650、winit-wayland 216,436、sctk 49,554、libxkbcommon 37,442、wayland-protocols 25,107、libloading 23,939、libwayland-client
+  23,572 等），Rust 的 core、std、alloc、hashbrown 与回溯（gimli、rustc-demangle 等）539,346，libc 等 C 229,695，wgpu 一侧 103,376（h5box-wgpu 59,359、
+  libwebgpu 28,668、wgpu-types 15,349），程序自己 21,919。gles 那份多的是 naga 863,919、wgpu-core 476,980、wgpu-hal 161,192 与它们在 core、alloc
+  里展开的泛型；两条都开的再多 wgpu 的 core 后端分派（wgpu 196,910）。计算示例的代码 586,628：没有 winit，Rust 369,598、wgpu 一侧 99,531。
+- **Asyncify 的代价**照旧（下文“限制”）：预处理后大 12%（只开 WebGPU）到 22%（gles、两条都开、计算 21%）。
+
+- Firefox 155 的 Worker 里没有 WebGPU，只有 gles 后端画：工作站空闲时（f965b12，`apps-g14` 里那一份）每帧 16.69 ms、进程一侧 0–0.04 ms、
+  GPU Worker 3.25–3.42 / 0.68–0.70 ms、第一帧 90–94 ms；af1c53d 的复跑里（Firefox 三片同时跑）3.10–3.13 / 0.66–0.68 ms、第一帧 72–73 ms。
+- 整轮回归里（82e8dfa 的门槛，各道同时跑）：gles 每帧 16.61–18.55 ms、进程一侧 0–4.31 ms、GPU Worker 执行命令 0.50–1.70 ms、第一帧 239–401 ms；
+  只开 WebGPU 16.68–17.93 ms、0–3.44 ms、0.16–0.32 ms、63–287 ms；C 的 wgpu-triangle 16.62–16.69 ms、0、0.23–0.28 ms、84–118 ms。
+- 在不带开关的 Chromium（回归用的那个）里 gles 后端 GPU Worker 执行命令每帧 13.1–13.2 ms：WebGL 在那里慢得多（GL 的命令在 Worker 里同步等
+  GPU 进程，[gui.md](gui.md)“二期第 2 步”），帧仍跟页面。
+
+### 三种编法的比较与建议
+
+| | gles 后端 | 只开 WebGPU | 两条都开 |
 | --- | --- | --- | --- |
-| 每帧 | 16.62–16.69 ms（跟页面） | 16.69 ms | 16.68–16.69 ms |
-| 进程一侧的 CPU，每帧（10 ms 一跳的采样） | 0.08–0.25 ms | 0–0.04 ms | 0 ms |
-| GPU Worker：执行命令 / 等门铃前空转，每帧 | 0.49–0.83 / 1.01–1.12 ms | 3.25–3.42 / 0.68–0.70 ms | 0.30–0.34 / 0.71–0.73 ms |
-| 每帧的命令、环里的字节 | 119 条、1,520 字节 | 同左 | 17 条、348 字节 |
-| 起动到第一帧 | 212–218 ms | 90–94 ms | 86–87 ms |
-| 程序（预处理后 / gzip -9） | 6,620,067 / 2,090,051 字节（链接产物 5,432,803 / 1,618,087） | 同左 | 150,149 / 57,647 字节 |
+| 程序（预处理后，gzip） | 6.6 MB（2.1 MB） | 2.9 MB（0.9 MB），一大半是 winit 与 Wayland | 7.3 MB（2.3 MB） |
+| 哪些浏览器能画 | Worker 里有 WebGL 2 的：Chromium、Firefox；WebKit（26.6，Linux 构建）没有 | 有 WebGPU adapter 的：这里只有带开关的 Chromium | 两者之和 |
+| 每帧（三角形） | 119 条命令，GPU Worker 一侧随 WebGL 的同步等待（工作站 0.4–0.5 ms，本机近 10 ms） | 17 条，GPU Worker 0.1–0.2 ms，同 C 的 wgpu-triangle | 走哪条同哪条 |
+| 起动到第一帧（工作站） | 210–257 ms | 60–74 ms | 64–77 ms（走 WebGPU） |
+| 着色器 | naga 把 WGSL 译成 GLSL，再由 WebGL 编 | WGSL 原样交给浏览器 | 同走的那条 |
 
-- 整轮回归里（6b37b63，各道同时跑）gles 那份每帧 21.3–22.6 ms（跟不上页面）、进程 5.9–6.4 ms、GPU Worker
-  3.4–3.6 ms、第一帧 417–948 ms，wgpu-triangle 16.7–18.1 ms、0.9–3.3 ms、0.3–0.6 ms、130–164 ms。
-- **Asyncify 的代价**：本机（4 核）同一份链接产物与它预处理后的那份交替各跑两遍这一步，进程一侧每帧 0–0.42 ms 对 0.71–1.89 ms，到第一帧
-  164–220 ms 对 386–413 ms，体积大 22%（下文“限制”）；工作站空闲时预处理后的那份是 0.08–0.25 ms、212–218 ms（没量预处理前的）。
-- 在不带开关的 Chromium（回归用的那个）里量过没预处理的早一版：GPU Worker 执行命令每帧 13.1–13.2 ms：WebGL 在那里慢得多（GL 的命令在 Worker 里
-  同步等 GPU 进程，[gui.md](gui.md)“二期第 2 步”），帧仍跟页面。
-- 每帧 119 条：wgpu-hal 的 GLES 画进它自己的渲染缓冲，present 时 `glBlitFramebuffer` 到窗口再 `eglSwapBuffers`（它的源码），其余是状态与提交，
-  没有逐条拆开看；wgpu-triangle 是 webgpu.h 的 17 条。
-
-### 两条后端的比较与建议
-
-| | gles 后端（做了） | 自定义后端 → libwebgpu（探了路） |
-| --- | --- | --- |
-| 链进程序的 | wgpu-core、naga（WGSL → GLSL）、wgpu-hal、glow，EGL、GLES 与 Wayland、libxkbcommon | wgpu 的 API 层、libwebgpu；WGSL 原样交给浏览器 |
-| 程序大小 | 6.6 MB（gzip 2.1 MB），一个三角形 | 只有 instance 与 adapter 的探路程序 409 KB；整个后端约 4,000 行 Rust（照 dawn-wgpu），估计远小于 gles 那条（没有 naga 与 wgpu-core） |
-| 哪些浏览器能画 | Worker 里有 WebGL 2 的：Chromium、Firefox；WebKit（26.6，Linux 构建）没有 | 有 WebGPU adapter 的：这里只有带开关的 Chromium；Firefox、WebKit 在这里没有 |
-| 每帧（三角形，工作站） | 进程 0.1–0.3 ms，GPU Worker 0.5–0.8 ms（Firefox 3.3 ms），119 条命令；第一帧 0.1–0.2 s | 用 wgpu-triangle 代：进程约 0、GPU Worker 0.3 ms，17 条；第一帧 0.09 s |
-| 改 crate | 条件编译（机械替换）与 winit 一处 | 只开 `custom` 的 wgpu 不用改；有窗口的程序仍要 winit 那些（条件、rustix、libwayland 与 libxkbcommon 的表） |
-
-**建议**：程序默认走自定义后端（WebGPU），没有 adapter 时退到 gles 后端（WebGL 2）。做法只用公开 API：先 `Instance::from_custom` 建 instance、
-`request_adapter`，失败了再 `Instance::new` 只开 `Backends::GL` 重来；winit、表面与其余代码不变（两条都开的程序没有编过：自定义后端还没写完）。代价是体积：退路要把 gles 后端整个（wgpu-core、naga
-等，约 5 MB）链进来；只在有 WebGPU 的平台上用的程序只开 `custom`。自定义后端做完之前，gles 后端是 Rust 程序在这里唯一能画的路，Chromium、
-Firefox 都能用，与二期的 GL 程序同一条执行端。
+**建议**：只面向有 WebGPU 的浏览器的程序只开 `webgpu`（小一半多、第一帧快 3 倍、每帧的命令少 6 倍）；要在今天的 Firefox、没有 GPU 的机器上也能
+画的开 `webgpu gles`（多 4.3 MB，走 WebGPU 时与只开 WebGPU 的同快）；只开 `gles` 不再有理由，留着作对照与回归。程序只改取 adapter 的那几行
+（`h5box_wgpu::pick`），winit、表面与其余代码不变。
 
 ### 限制
 
 - eframe 两种渲染器都需要 GPU Worker 支持 WebGL 2。Node 没有 `/dev/gpu`，工作站的 WebKit Worker 没有 WebGL 2。
+- **WebGPU 那条画到页面上、读回只在工作站的 Chromium 153 上核对过**（82e8dfa 的门槛：页面与 frame 两种都对）。本机 Playwright 带的 Chromium 158
+  （无头、同样的开关、SwiftShader）上 WebGPU 的 canvas 不上页面、也不进截图，用过表面之后 `mapAsync` 失败（浏览器说 “A valid external Instance reference no longer
+  exists”），C 的 wgpu-triangle 一样（`99-display-webgpu.mjs` 在本机同样失败），没有表面的计算正常；程序如实退出 4（`read-back-failed`），不挂住。
+  没查是 Chromium 的回退还是无头配置的问题（上文“浏览器与测试用的开关”）。Firefox 155（工作站）的 Worker 里没有 `navigator.gpu`：只开 WebGPU 的
+  两个程序说 “no GPU here” 退出 3，两条都开的退回 GL 画对。WebKit 没跑（门槛里只作记录的一道，这次没选）。
 - **程序都过 Asyncify**：std 的锁（与 parking_lot）经 libc 的 `syscall()` 进内核，wali-musl 的 `syscall()` 把每个系统调用的导入都带进来，其中有
-  `SYS_fork`，prepare-wasm 就给整个程序做 Asyncify（[toolchain-rust.md](toolchain-rust.md)“wgpu 与 winit”）：wgpu-rs-triangle 预处理后大 22%，本机每帧进程一侧多约
-  1 ms、第一帧晚约 200 ms（上文“数字”）。项目所有者 11-26 同意另改 wali-musl，使 `syscall()` 不带 fork。当前构建仍需 Asyncify。
+  `SYS_fork`，prepare-wasm 就给整个程序做 Asyncify（[toolchain-rust.md](toolchain-rust.md)“wgpu 与 winit”）：预处理后大 12–22%，gles 那份本机每帧
+  进程一侧多约 1 ms、第一帧晚约 200 ms。让 wali-musl 的 `syscall()` 不带 fork 是 libc 的改动，项目所有者 11-26 同意做，还没做；换了镜像以后重编、重量。
+- **只有 WebGPU 的核心**：wgpu 的原生特性、上面列的 WebGPU 没有的功能都是校验错误；没有 Dawn、wgpu-native 的扩展。
 - 键盘：winit 的键表经静态链进的 libxkbcommon，盒里没有 Compose 文件（stderr 报一行 “couldn't find a Compose file”，同 [display.md](display.md)），
   没有死键组合。
-- 只测了 SwiftShader 上的 Chromium 153（与回归里的 Firefox 155）；真 GPU 上没量（要人测）。
+- 只在 SwiftShader 上量过；真 GPU 上没量（要人测）。
 
 ### eframe 0.37 第 4 项
 
@@ -364,6 +414,9 @@ GPU Worker 取执行命令的时间，不计自旋等待。CPU 的计时步长�
   同一个文件先在运行用的 Chromium（不带开关）里跑 `wgpu-triangle`，核对它得到“浏览器没给 adapter”（下表第三行）、退出码 3。
 - **Firefox 155、WebKit 26.6**（工作站，没有 GPU 的 Linux）：Worker 里没有 `navigator.gpu`（[gui.md](gui.md) 2.3）。步骤核对程序得到的是
   `no-adapter 3 no GPU here (/dev/gpu: No such device)`（退出码 3），其余带原因跳过；WebKit 是只记录的一轮。
+- **Chromium 158**（2026-11-26 本机 Playwright 带的，无头，开关同上）：有 adapter、计算对，但 WebGPU 的 canvas 不上页面也不进
+  `screenshot()`（那块是 32,32,32 的底色），用过表面之后 `mapAsync` 失败（“A valid external Instance reference no longer exists”）；main 上的
+  wgpu-triangle 一样，`99-display-webgpu.mjs` 画图与数字三步失败。没查是浏览器的回退还是无头配置；回归的浏览器升到 158 之前要先查清。
 - 真的 GPU 上的 Chromium、Firefox（Windows、macOS 上默认开）、Safari 26：没测，见“要人测的”。
 
 ## 数字
@@ -444,20 +497,20 @@ Chromium 153 无头加上面的开关（SwiftShader），`99-display-webgpu.mjs`
 - 一个进程的 WebGPU 与 GLES 共用一个 GPU Worker：进程先连 WebGPU、后用 GL 时，WebGL 2 没有探测，没有时到 `eglMakeCurrent` 才失败
   （`EGL_BAD_ALLOC`），而不是 `eglInitialize`。
 - 设备放掉（最后一个引用）时 Worker 只忘掉它，GPU 内存等回收或进程结束（`destroy()` 照常立即释放）。
-- 只测了 SwiftShader 上的 Chromium 153。
+- 只在 SwiftShader 上的 Chromium 153 核对过画图（158 见上文“浏览器与测试用的开关”）。
 
 ## 要人测的
 
 - 有 GPU 的 Chromium（Windows、macOS、ChromeOS；Linux 上 144 起的 Intel Gen12+、147 起的 NVIDIA 加 Wayland）：`wgpu-triangle` 在页面与 frame 里
   画得出、`--bench` 与 `--frames` 的数，与这里的 SwiftShader 比；`imgui-wgpu-demo` 与 `imgui-demo` 1280×800 每帧的时间（这里 WebGPU 版慢在
-  SwiftShader 光栅化，真 GPU 上该跟页面）；`wgpu-windows` 两个窗口各自的帧。
+  SwiftShader 光栅化，真 GPU 上该跟页面）；`wgpu-windows` 两个窗口各自的帧；`wgpu-rs-triangle-webgpu`、`-both` 与 `wgpu-rs-compute`。
 - Firefox 141+（Windows）、145/147+（macOS）上 Worker 里的 WebGPU：同上；Linux 上的 Firefox 应得到 `no-adapter`。
 - Safari 26（macOS、iOS）：Worker 里有没有 `navigator.gpu` 与 adapter，OffscreenCanvas 的 `webgpu` 上下文出不出帧。
 
 ## 以后
 
 - `mapSync()`（Chromium 145 起在 Worker 里试验）若进了标准，`mapAsync` 在 Worker 里可以少一次异步。
-- 接 libwebgpu 的 wgpu 自定义后端（这一步只探了路，见“Rust：wgpu”；任务书 [tasks/wgpu-custom-backend.md](tasks/wgpu-custom-backend.md)）、Dawn 写的 C++ 示例（三期的下一步）。
+- Dawn 写的 C++ 示例（三期的下一步）。
 - 热路径若还要快：由生成器写一个 switch（同 GLES 的 `dispatch.ts`）代替事先建好的调用。第 2 步拿 Dear ImGui 量过（上文“数字”），执行端
   每帧不到 0.7 ms、不是瓶颈，没做；一帧上万条命令的程序再量。
 

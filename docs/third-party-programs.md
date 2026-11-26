@@ -415,6 +415,31 @@ sha256 `b43a248e07908f23ddfb72e669b2656e96c36fd8cb34e7c8db444b339c874710`）：=
 
 ## 下一个带程序包的版本要加的（未发布）
 
+wgpu 的自定义后端（[webgpu.md](webgpu.md)“Rust：wgpu”）的程序，在工作站的程序包
+`w10/apps-wgrs.tgz` 里（= `apps-egui.tgz` 加下表的新文件、换 `wgpu-rs-triangle.wasm`；回归默认用它）：在工作站上用 82e8dfa（程序的
+源码同 8cf1947）依次跑 `build-wayland.sh`、`build-gles.sh`、`build-webgpu.sh`、`rust/build-wgpu-rs.sh`，镜像 `h5box-toolchain-rust:g14`，
+`prepare-wasm.mjs -O` 预处理，`tools/toolchain/desktop.mjs` 放桌面条目；只在镜像点名时进去（`NAMED_ONLY`）。整个包 121,849,109 字节，
+sha256 `db2c5f44e1f57888aba5c8d878a2633bd3c9ab3d03353645724a8eb732750f59`。同一次也重编了 egui 的两个示例，与 `apps-egui.tgz` 里的逐字节
+相同；它们的 `.desktop` 与图标改成 LF 换行（`apps-egui.tgz` 里是 CRLF：那个包是在 Windows 的检出上打的；读桌面条目时去掉 `\r`，
+不影响使用）。
+
+| 文件 | 组件 | 许可 | 构建时的提交 |
+| --- | --- | --- | --- |
+| `wgpu-rs-triangle-webgpu.wasm`（2,945,412 字节；新） | h5box 的 Rust 示例（`rust/wgpu-rs-triangle/`，特性 `webgpu`）与 wgpu 的自定义后端 `rust/h5box-wgpu/`；wgpu 30.0.2 与 wgpu-types（不带 wgpu-core、naga、wgpu-hal、glow）、winit 与 Wayland 的 crate（同 wgpu-rs-triangle），Rust 的 std；静态链 libwebgpu、libwayland-client、libxkbcommon | 同上文 wgpu-rs-triangle 那一行 | 8cf1947 |
+| `wgpu-rs-triangle-both.wasm`（7,250,403；新） | 同上，特性 `webgpu gles`：两条后端都有，另静态链 libEGL、libGLESv2、libwayland-egl | 同上 | 8cf1947 |
+| `wgpu-rs-compute.wasm`（972,856；新） | h5box 的 Rust 计算示例（`rust/wgpu-rs-compute/`）与 h5box-wgpu；没有 winit；静态链 libwebgpu、libwayland-client | 同上 | 8cf1947 |
+| `wgpu-rs-triangle.wasm`（6,640,574；重编） | 同上文那一行；源码改了取 adapter 的那段与读回失败时的退出 | 同上 | 8cf1947 |
+| `wgpu-rs-triangle-webgpu.desktop`、`.svg`，`wgpu-rs-triangle-both.desktop`、`.svg` | h5box 的桌面条目与通用图标 | Apache-2.0（h5box 的） | 8cf1947 |
+
+- crate：新的只有 h5box 自己的 h5box-wgpu 与 wgpu-rs-compute（路径依赖，Apache-2.0 OR MIT）；三个新程序的 `crates.txt` 除此之外都是
+  wgpu-rs-triangle 那份的子集（逐个对过），许可同上。没有拷别人的代码（webgpu.md“自定义后端”）。
+- sha256：`-webgpu` `f8ff5ca8e0144b1e98ab28103a46434d621a5242ac44873c9576ad98f49b32f7`，`-both`
+  `8c3ff1086ea9a5e277ab32757fdd5777c9d134ef3b00bff0d1342f96d2cb205c`，`wgpu-rs-compute`
+  `736e88401308574deeaff60d433037e224a9615ad920b3efe7a84d70235ae71f`，`wgpu-rs-triangle`
+  `44962a3943dc3f8a347fee841ea217a5cb32bb0643f4a6f65d3365eeef28fd8b`。
+- 已改好：`components.tsv` 的四行 `cargo`（8cf1947），`THIRD-PARTY.md.in`（文件表、桌面条目、构建表 wgpu-rs 一行改 8cf1947、生成的
+  `ffi.rs`），`README-src.md.in`，NOTICE 接在 wgpu-rs-triangle 那一段后加一段。
+
 在工作站的程序包 `w10/apps-bbu.tgz` 里（= `apps-dk1b.tgz` 只换 `busybox.wasm`，别的 113 个文件逐字节相同）：
 
 - `busybox.wasm`：BusyBox 1.36.1 重编，打开 Unicode 的三项（[toolchain.md](toolchain.md)“BusyBox”），`ls` 与交互 shell 不再把中文
@@ -436,9 +461,9 @@ sha256 `b43a248e07908f23ddfb72e669b2656e96c36fd8cb34e7c8db444b339c874710`）：=
 `components.tsv` 钉了对应的 `Cargo.lock` 与上游许可文件，其中包括 epaint 自带字体的许可。CJK 使用包里已有的 Noto Sans SC 字体层。
 构建与选特性见 [Rust 工具链手册](toolchain-rust.md#eframe-与-winit-030)。
 
-工作站的 `wordcraft-3f4caa1.7jqGZ2/apps-lf.GfMYTV/apps-egui-data-control-lf.tgz` 以 `w10/apps-egui.tgz` 为底。
-增加 `wl-copy.wasm`、`wl-paste.wasm`，用 `5a0deae` 的 LF 归档替换 egui 的四份桌面文件。
-候选包 119,417,966 字节，sha256 `3e43683e1685590567c2ba5ad2b4b0bc56e6fb180d34eea33981c9eea44f18d4`。
+工作站的 `w10/apps-wgrs-data-control.tgz` 以 `w10/apps-wgrs.tgz` 为底，原有 127 个文件内容全同。
+新增 `wl-copy.wasm`、`wl-paste.wasm`，egui 的桌面条目和图标沿用底包的 LF 文件。外层文本扫描无 CR。
+新包 122,956,582 字节，sha256 `11f068a96e7bf44c1b1c90d33b6652976677f75bbf472c32d073eac1eae526e8`。
 
 | 程序 | 链接后（字节） | 预处理后（字节） | gzip -9（字节） | 预处理（秒，峰值 KiB） |
 | --- | ---: | ---: | ---: | ---: |
@@ -448,7 +473,7 @@ sha256 `b43a248e07908f23ddfb72e669b2656e96c36fd8cb34e7c8db444b339c874710`）：=
 按 `8ad6f03` 在 g14 构建。放进发版输入的有 `dl/wl-clipboard-rs-0.9.4.tar.gz`、`components.tsv` 指定的工具链归档，
 以及 `wheels/wl-copy.crates.txt` 与 `wheels/wl-paste.crates.txt`（两者取 `out/wali-cmsg/crates.txt`）。
 两程序的 crate 许可经核对为宽松许可。出附件时照规则保留许可和补丁，略去仅由宽松许可程序链接且符合规则的源码。
-LF 候选包的本地附件试装跑过 `stage.sh`、`finalize.sh` 和 `check.sh`，94 秒，结果 `CHECK-DONE`。
+合并前基于 `apps-egui.tgz` 的 LF 候选包曾通过本地附件试装，94 秒，结果 `CHECK-DONE`。
 
 ## 出附件：`tools/release/`
 

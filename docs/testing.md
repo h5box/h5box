@@ -363,6 +363,7 @@ relay；新线程把别的线程的广播当成起动消息；`docs/architecture
 | 875eca2（BusyBox 打开 Unicode 的三项，`ls` 与交互 shell 不再把中文显示成 `?`；程序包换成 `apps-bbu.tgz`（= `apps-dk1b.tgz` 只换 `busybox.wasm`）；按 `affected` 的计划加跑 `userland`、`rootfs` 两个集成文件与 `46-userland`） | 1 | 3：37/0 | 20：247/0 | 11：43/0（跳过 33） | 12：43/0（跳过 33） | 没跑 | 没跑 | 41 | 无 |
 | 5a0deae（eframe 0.37 的 `egui-glow-demo`、`egui-wgpu-demo` 与 rustix 0.38、epoll 的补丁；程序包换成 `apps-egui.tgz`（= `apps-bbu.tgz` 加两个示例的 6 个文件）；按 `affected` 的计划经 `--plan-file` 加跑 egui 的 Node 与浏览器文件，结果在 `egui-affected-1126-090430`；`rustix-check`、rg、fd、`wgpu-rs-triangle` 用改过的脚本重编，链接产物逐字节相同，后三个预处理后与程序包里的一致） | 1 | 6.4：52/0 | 1139：1207/0（跳过 2） | 888：485/0（跳过 1） | 1049：456/0（跳过 25） | 只记录 egui 那个步骤文件：4/0（跳过 33），6.5 s | 1.8：3/0（跳过 27） | 1296 | 无 |
 | 8efdb1a（合入 egui 的树：5a0deae 之后的 a929273、915eaa3、8efdb1a 只改文档、`NOTICE` 与发版附件的模板；按改动选到的 4 个文件，程序包 `apps-egui.tgz`） | 没跑 | 3.5：35/0 | 3.9：1/0 | 4.2：8/0（跳过 33） | 5.6：8/0（跳过 33） | 没跑 | 没跑 | 29 | 无 |
+| af1c53d（合入 wgpu 自定义后端 h5box-wgpu：82e8dfa 把它合到 main 的 3f4caa1 上，`static-dl.sh` 改成 wgpu 与 egui 两个构建共用的函数；af1c53d 改正 `99-display-wgpu-rs` 的两处正则；程序包换成 `apps-wgrs.tgz`（= `apps-egui.tgz` 加 `wgpu-rs-*` 三个新程序、换 `wgpu-rs-triangle`；egui 两个示例逐字节不变，桌面条目与图标改成 LF）；按 `affected` 的计划经 `--plan-file`：单元 4 个文件、集成全部、Chromium 与 Firefox 全部步骤、不带程序包的一道 1 个步骤文件；第一轮跑在 82e8dfa 上，合入的树比它多那处测试的改正与文档） | 1 | 4.7：71/0 | 803：1210/0（跳过 2） | 875：490/0（跳过 1） | 第一轮 760：455/3（跳过 24）；改正后 474：359/1（跳过 17）；单独复跑 279：458/0（跳过 25） | 没跑 | 1.2：3/0（跳过 27） | 971；改正后 529；复跑 318 | 第一轮 Firefox 3 处：`99-display-wgpu-rs` 没有 adapter、退回 GL 两步的正则漏了 libwebgpu 的 “no GPU here”（测试写窄了，af1c53d 改正）；`99-display-webwin` frame 模式打字一步少一个键（下文那一条的第 2 次）。改正后的一轮 Firefox 在 `12-worker-reuse` 碰上内容进程崩溃（下文那一条），那一片余下的没跑，单独复跑这一道 458 步全过。改正后 Chromium 与不带程序包的一道只跑 `99-display-wgpu-rs`：10/0（跳过 33）、3/0（跳过 27）；另单跑这一步量空闲时的数（webgpu.md“Rust：wgpu”） |
 
 Firefox 里本地目录的 1000 个文件（`76-localdir`，11-22，修在回归的容器上）：持久卷第 1 步的门槛（7cd4087，按改动）里这一步超过
 300 s 的时限，下一步因为它留下的循环还在写而多出一个目录；合入之前的树（07cdd6a）用同一份计划、同样的分核再跑，败在同一处，
@@ -470,6 +471,7 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
   （`lite.worker.js` 与两个核心 Worker 逐字节没变）；内核日志最近的两条仍是那一处签名，但 WSL 上它的时间戳对不上真实时间，没法确认就是这一次。
   没有单独复跑：改掉另一处测试竞争之后的下一轮（87678bd）Firefox 整道 395 步全过。
   同日再 1 次：foot 那一批合入前的分支一轮（10cb3bc，过 256、败 4，另 3 条是那一批自己的、已修），下一轮（915372e）整道 369 步全过。
+  11-26 又 1 次：wgpu 合入的门槛改正测试之后那一轮（af1c53d，过 359、败 1），单独复跑这一道 458 步全过。
   11-23 又 1 次：Blob 绕法那一批合入前在它自己的树上的第二轮门槛（过 413、败 1），`56-lite` 那一步 `Target crashed`，内核日志是
   同一处签名；单独复跑这一道 414 步全过。
   11-24 又 2 次，都在 600 个进程一步：网页窗口那一批合入前在它自己的树上的两轮（提交不在 main 上；过 277、败 1 与过 349、败 1），
@@ -554,10 +556,15 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
 - 浏览器步骤 `99-display-webgpu-apps`：`wgpu-compute`（计算管线、几个线程）、`wgpu-windows`（一个进程两个窗口）、`imgui-wgpu-demo`
   （与 GL 版的 `imgui-demo` 在同一次启动的带开关 Chromium 里比每帧的数，只记不按速度卡）；开关与“没有 adapter”的核对同 `99-display-webgpu`；
   程序包里没有这些程序（`apps-g13b` 起）时带原因跳过；在 Chromium 上约 43 s。
-- 浏览器步骤 `99-display-wgpu-rs`：Rust 的 wgpu（gles 后端）画三角形，核对页面上与 `screenshot()` 的像素、最后一帧的读回、GPU Worker 随退出而去；
-  Chromium 在运行用的浏览器里画，每帧的数在步骤自己起的带开关 Chromium 里与 `wgpu-triangle` 轮流量（只记不按速度卡）；Firefox 的无头模式下 Worker
-  没有 WebGL，步骤在自己起的 Xvfb 上另起一个 Firefox（同 `95-display-gl`），机器没有 Xvfb 时只核对“没有 adapter、退出码 3”；WebKit 核对的也是这一条。
-  程序包里没有 `wgpu-rs-triangle.wasm`（`apps-g14` 起）时带原因跳过。集成 `wgpu-rs.test.ts`：Node 里程序得到没有 adapter、退出码 3，不挂住。
+- 浏览器步骤 `99-display-wgpu-rs`：Rust 的 wgpu 画三角形（[webgpu.md](webgpu.md)“Rust：wgpu”），核对页面上与 `screenshot()` 的像素、最后一帧的读回、
+  GPU Worker 随退出而去。gles 后端（`wgpu-rs-triangle`）在运行用的浏览器里画（Firefox 的无头模式下 Worker 没有 WebGL，步骤在自己起的 Xvfb 上另起
+  一个 Firefox，同 `95-display-gl`）；那里没有 WebGPU adapter：`-webgpu` 与 `wgpu-rs-compute` 退出 3，`-both` 退回 GL 画对（stderr 说退了）。
+  Chromium 再由步骤自己起带开关的浏览器（开关同 `99-display-webgpu`）：`-webgpu` 在页面与 frame 里画、`-both` 走 WebGPU 读回对，计算示例
+  （直接与间接 dispatch、错误作用域、编译信息、`clear_texture` 报成校验错误、8 轮跨线程、`destroy()` 得 `Destroyed`），再与 `wgpu-triangle`
+  轮流量每帧的数（只记不按速度卡）。WebKit 的 Worker 没有 WebGL 与 WebGPU：四个程序都退出 3。程序包里没有 `wgpu-rs-triangle.wasm`
+  （`apps-g14` 起）时整步跳过，没有另三个（`apps-wgrs` 之前的包）时只跑 gles 的那几步。集成 `wgpu-rs.test.ts`：Node 里四个程序都得到没有 adapter、
+  原因各说一次、退出码 3，不挂住。本机 Playwright 的 Chromium 158 上 `-webgpu` 画不上页面（`99-display-webgpu` 的 C 程序同样，webgpu.md
+  “浏览器与测试用的开关”），这两步只在工作站的 Chromium 153 上过。
 - 浏览器步骤 `99-display-egui` 在 Chromium 与带 Xvfb 的 Firefox 上测两种渲染器，核对页面和 frame 的帧、按钮、文本、缩放、关窗和读回像素。
   Playwright 的 Firefox 无法操作跨源 frame 的文档。那一路用 `box.display.input()` 给 Wayland 发键鼠及组字，其余场景通过浏览器事件输入。
 - 剪贴板控制协议的门槛用带 `wl-copy`、`wl-paste` 的程序包。`affected` 的计划须包含
@@ -570,7 +577,7 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
   结果在 `w11-regress/results/wordcraft-lf-1126-125307`。镜像中的条目与图标逐字节对上提交归档。
   没有 Worker WebGL 2 时核对两个程序的退出码和报错。集成 `egui.test.ts` 在 Node 核对同样的失败。
   两份 rustix ABI 夹具另在原生 Linux 和盒内各自运行，核对输出。
-  工作站用 `apps-egui.tgz` 跑门槛。`H5BOX_EGUI_BENCH=1` 时只量性能，每个场景两次并交换次序。数字不设回归阈值。
+  程序包从 `apps-egui.tgz` 起带这两个示例。`H5BOX_EGUI_BENCH=1` 时只量性能，每个场景两次并交换次序。数字不设回归阈值。
 - 浏览器步骤 `98-agent-desktop`（[agent.md](agent.md) 的“桌面工具”、[display.md](display.md) 的“输入的来源与仲裁”）：页面上的屏幕 1600×1000、
   截图缩到 1356×847，agent 照缩过的图点中 C 客户的窗口；真鼠标按着时 agent 的输入被拒、松开后等过安静时间再做；agent 按着键时用户一动先替它
   松开、下一次调用被告知；点外壳的面板、桌面模式下按任务栏或启动器也算用户的输入；容器变了大小旧坐标被拒、重新截图后点中；“正在操作”的
@@ -717,9 +724,11 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
   （11-22，图形界面一期第 1 步合并之前的 e749015 一轮，那一批没碰这一步；代码相同的下一轮与合并后的一轮都过）。这一步在 Firefox 里
   整步 23–34 s（此前 8 轮都过），离 Playwright 默认的 30 s 本来就近；再出现时先量下载事件之前各段的用时，再定是放宽时限还是查浏览器。
 - 没查清（Firefox，负载下）：`99-display-webwin` 的 frame 模式“pages that focus themselves while the user types in the embedder's own input”
-  里最后一下（“idle”：页面自己聚焦、报回之后 100 ms 打 `xyz`）败 1 次（11-25，frame 通道最小权限那一批的门槛 303de82，三片 Firefox 与
-  两片 Chromium、集成同时在跑）：`xyz` 既没进嵌入方的输入框，也没进页面（5 s 内）。前面 41 个键都对。同一代码只跑这一个步骤文件两轮、改之前的
-  2bd6e5c 两轮，四轮交替都过。那一批改的代码不在这条路上（键盘的交接不调内核）。推断是负载下嵌入方拿回焦点晚于那 100 ms，按键落进了 frame。
+  败 2 次，都是按键既没进嵌入方的输入框、也没进页面（frame 里的屏幕 Firefox 够不着，没查）。11-25（frame 通道最小权限那一批的门槛 303de82，
+  三片 Firefox 与两片 Chromium、集成同时在跑）败在最后一下（“idle”：页面自己聚焦、报回之后 100 ms 打 `xyz`，5 s 内没到），前面 41 个键都对；
+  同一代码只跑这一个步骤文件两轮、改之前的 2bd6e5c 两轮，四轮交替都过。11-26（wgpu 合入的门槛 82e8dfa，各道同时跑）是三个页面开着时打的
+  41 个键少了 1 个；改正测试的下一轮（af1c53d）这一步过。两批改的代码都不在这条路上（键盘的交接不调内核）。推断是负载下嵌入方拿回焦点晚，
+  按键落进了 frame。
 - 没查清（WebKit，只作记录）：`99-display-webwin` 页面模式的“what an agent starts while the user types in foot opens under it and gets no key”
   败 1 次（11-25，303de82 的记录轮，显示的 18 个步骤文件加 `56-frame-reach`、八片同时跑）：foot 收到的少了一个 `h`。
   同一代码只跑这一个步骤文件两轮、2bd6e5c 两轮都过。那一批的改动在页面模式下不起作用（没有嵌入方的端口）。

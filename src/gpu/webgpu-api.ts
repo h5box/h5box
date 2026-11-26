@@ -163,7 +163,7 @@ export const STRUCTS: Record<string, StructSpec> = {
   sampler_binding_layout: { members: [['type', 'e.sampler_binding_type']], chain: 'in', size: 8 },
   sampler_descriptor: { members: [['label', 's'], ['address_mode_u', 'e.address_mode'], ['address_mode_v', 'e.address_mode'], ['address_mode_w', 'e.address_mode'], ['mag_filter', 'e.filter_mode'], ['min_filter', 'e.filter_mode'], ['mipmap_filter', 'e.mipmap_filter_mode'], ['lod_min_clamp', 'f32'], ['lod_max_clamp', 'f32'], ['compare', 'e.compare_function'], ['max_anisotropy', 'u16']], chain: 'in', size: 52 },
   shader_module_descriptor: { members: [['label', 's']], chain: 'in', size: 12 },
-  shader_source_SPIRV: { members: [['code_size', 'u32'], ['code', 'u32']], chain: 'ext', sType: 1, size: 16 },
+  shader_source_SPIRV: { members: [['code_size', 'u32'], ['code', 'p']], chain: 'ext', sType: 1, size: 16 },
   shader_source_WGSL: { members: [['code', 's']], chain: 'ext', sType: 2, size: 16 },
   stencil_face_state: { members: [['compare', 'e.compare_function'], ['fail_op', 'e.stencil_operation'], ['depth_fail_op', 'e.stencil_operation'], ['pass_op', 'e.stencil_operation']], size: 16 },
   storage_texture_binding_layout: { members: [['access', 'e.storage_texture_access'], ['format', 'e.texture_format'], ['view_dimension', 'e.texture_view_dimension']], chain: 'in', size: 16 },
@@ -343,4 +343,40 @@ export const METHODS: readonly (readonly [number, string, string, readonly strin
   [4239, 'texture', 'get_usage', [], 'b.texture_usage', null],
   [4240, 'texture', 'destroy', [], null, null],
   [4241, 'texture_view', 'set_label', ['s'], null, null],
+];
+
+/** The bitflags (webgpu.h's WGPUFlags, 64 bits): [entry, value]. */
+export const BITFLAGS: Record<string, readonly (readonly [string, number])[]> = {
+  buffer_usage: [['none', 0], ['map_read', 1], ['map_write', 2], ['copy_src', 4], ['copy_dst', 8], ['index', 16], ['vertex', 32], ['uniform', 64], ['storage', 128], ['indirect', 256], ['query_resolve', 512]],
+  color_write_mask: [['none', 0], ['red', 1], ['green', 2], ['blue', 4], ['alpha', 8], ['all', 15]],
+  map_mode: [['none', 0], ['read', 1], ['write', 2]],
+  shader_stage: [['none', 0], ['vertex', 1], ['fragment', 2], ['compute', 4]],
+  texture_usage: [['none', 0], ['copy_src', 1], ['copy_dst', 2], ['texture_binding', 4], ['storage_binding', 8], ['render_attachment', 16], ['transient_attachment', 32]],
+};
+
+/** The callbacks: their arguments' kinds (before the two userdata; *o. points to an object); `mode`: whether their info has one. */
+export const CALLBACKS: Record<string, { args: readonly string[]; mode: boolean }> = {
+  buffer_map: { args: ['e.map_async_status', 's'], mode: true },
+  compilation_info: { args: ['e.compilation_info_request_status', 'P.compilation_info'], mode: true },
+  create_compute_pipeline_async: { args: ['e.create_pipeline_async_status', 'o.compute_pipeline', 's'], mode: true },
+  create_render_pipeline_async: { args: ['e.create_pipeline_async_status', 'o.render_pipeline', 's'], mode: true },
+  device_lost: { args: ['*o.device', 'e.device_lost_reason', 's'], mode: true },
+  pop_error_scope: { args: ['e.pop_error_scope_status', 'e.error_type', 's'], mode: true },
+  queue_work_done: { args: ['e.queue_work_done_status', 's'], mode: true },
+  request_adapter: { args: ['e.request_adapter_status', 'o.adapter', 's'], mode: true },
+  request_device: { args: ['e.request_device_status', 'o.device', 's'], mode: true },
+  uncaptured_error: { args: ['*o.device', 'e.error_type', 's'], mode: false },
+};
+
+/** The functions of no object, and each struct's FreeMembers: [name, argument kinds, what it returns (null: nothing)]. */
+export const FUNCTIONS: readonly (readonly [string, readonly string[], string | null])[] = [
+  ['create_instance', ['P.instance_descriptor'], 'o.instance'],
+  ['get_instance_features', ['P.supported_instance_features'], null],
+  ['get_instance_limits', ['P.instance_limits'], 'e.status'],
+  ['has_instance_feature', ['e.instance_feature_name'], 'bool'],
+  ['adapter_info_free_members', ['S.adapter_info'], null],
+  ['supported_features_free_members', ['S.supported_features'], null],
+  ['supported_instance_features_free_members', ['S.supported_instance_features'], null],
+  ['supported_WGSL_language_features_free_members', ['S.supported_WGSL_language_features'], null],
+  ['surface_capabilities_free_members', ['S.surface_capabilities'], null],
 ];

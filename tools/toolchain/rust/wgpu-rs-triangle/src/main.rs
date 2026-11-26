@@ -1,6 +1,8 @@
 //! wgpu-rs-triangle: a window drawn with wgpu's public API only (docs/webgpu.md "Rust"): an orange triangle over
 //! a blue background, from a vertex buffer, coloured by a uniform in a bind group, with a WGSL shader; the window is
-//! winit's (Wayland). What a wgpu program for any platform does; for the display's tests and for measuring:
+//! winit's (Wayland). What a wgpu program for any platform does; for the display's tests and for measuring. Built
+//! with the feature `webgpu` it draws with h5box's WebGPU (h5box-wgpu: wgpu's custom backend), and with `gles` as
+//! well it falls back to wgpu's GL backend when WebGPU gives no adapter (stderr says which it took):
 //!
 //!   wgpu-rs-triangle [--frames N] [--size WxH]
 //!
@@ -67,22 +69,16 @@ impl Gpu {
             .with_title("wgpu-rs-triangle")
             .with_surface_size(winit::dpi::PhysicalSize::new(app.size.0, app.size.1));
         let window = event_loop.create_window(attrs).map_err(|e| e.to_string())?;
-        let mut desc = wgpu::InstanceDescriptor::new_with_display_handle(Box::new(event_loop.owned_display_handle()));
-        desc.backends = wgpu::Backends::GL;
-        let instance = wgpu::Instance::new(desc);
-        let target = wgpu::SurfaceTargetUnsafe::RawHandle {
-            raw_display_handle: Some(window.rwh_06_display_handle().display_handle().map_err(|e| e.to_string())?.as_raw()),
-            raw_window_handle: window.rwh_06_window_handle().window_handle().map_err(|e| e.to_string())?.as_raw(),
-        };
+        let display = window.rwh_06_display_handle().display_handle().map_err(|e| e.to_string())?.as_raw();
+        let handle = window.rwh_06_window_handle().window_handle().map_err(|e| e.to_string())?.as_raw();
+        let gl = || wgpu::InstanceDescriptor::new_with_display_handle(Box::new(event_loop.owned_display_handle()));
         // SAFETY: the window outlives the surface (both are in Gpu, the surface dropped first).
-        // No backend for the window: no adapter either (the gles backend's EGL did not start: no GPU worker).
-        let surface = unsafe { instance.create_surface_unsafe(target) }.map_err(|e| format!("no-adapter {e}"))?;
+        let surface = |instance: &wgpu::Instance| {
+            let target = wgpu::SurfaceTargetUnsafe::RawHandle { raw_display_handle: Some(display), raw_window_handle: handle };
+            unsafe { instance.create_surface_unsafe(target) }.map_err(|e| e.to_string())
+        };
         let t0 = Instant::now();
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            compatible_surface: Some(&surface),
-            ..Default::default()
-        }))
-        .map_err(|e| format!("no-adapter {e}"))?;
+        let (surface, adapter) = adapter(gl, surface).map_err(|e| format!("no-adapter {e}"))?;
         let t1 = Instant::now();
         let info = adapter.get_info();
         println!("adapter {} | {:?} | {}", info.name, info.backend, info.driver);
@@ -230,8 +226,10 @@ impl Gpu {
         );
         self.queue.submit([encoder.finish()]);
         let slice = buffer.slice(..);
-        slice.map_async(wgpu::MapMode::Read, |r| r.expect("map"));
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |r| drop(tx.send(r)));
         self.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| e.to_string())?;
+        rx.try_recv().map_err(|_| "map_async: no answer".to_string())?.map_err(|e| format!("map_async: {e}"))?;
         let data = slice.get_mapped_range().map_err(|e| e.to_string())?;
         let bgra = matches!(self.config.format, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb);
         let pixel = |x: u32, y: u32| {
@@ -317,6 +315,35 @@ impl ApplicationHandler for App {
             _ => {}
         }
     }
+}
+
+/// The window's surface and an adapter for it: h5box's WebGPU (then wgpu's GL with both features).
+#[cfg(feature = "webgpu")]
+fn adapter(
+    gl: impl FnOnce() -> wgpu::InstanceDescriptor,
+    surface: impl Fn(&wgpu::Instance) -> Result<wgpu::Surface<'static>, String>,
+) -> Result<(wgpu::Surface<'static>, wgpu::Adapter), String> {
+    let picked = h5box_wgpu::pick(wgpu::PowerPreference::None, gl, |i| surface(i).map(Some))?;
+    Ok((picked.surface.expect("a surface"), picked.adapter))
+}
+
+/// The window's surface and an adapter for it: wgpu's GL backend. No backend for the window: no adapter either (the
+/// gles backend's EGL did not start: no GPU worker).
+#[cfg(not(feature = "webgpu"))]
+fn adapter(
+    gl: impl FnOnce() -> wgpu::InstanceDescriptor,
+    surface: impl Fn(&wgpu::Instance) -> Result<wgpu::Surface<'static>, String>,
+) -> Result<(wgpu::Surface<'static>, wgpu::Adapter), String> {
+    let mut desc = gl();
+    desc.backends = wgpu::Backends::GL;
+    let instance = wgpu::Instance::new(desc);
+    let surface = surface(&instance)?;
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        compatible_surface: Some(&surface),
+        ..Default::default()
+    }))
+    .map_err(|e| e.to_string())?;
+    Ok((surface, adapter))
 }
 
 /// The log of wgpu and winit on stderr (WGPU_RS_LOG).

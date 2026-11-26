@@ -196,26 +196,44 @@ box 里 rg 比 BusyBox grep 快三倍多，但多线程反而慢：每个文件�
 
 ```sh
 H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain-rust:g14 tools/toolchain/run.sh sh -c 'tools/toolchain/build-wayland.sh out/wayland &&
-  tools/toolchain/build-gles.sh out/gles && tools/toolchain/rust/build-wgpu-rs.sh out/wgpu-rs'
-node tools/prepare-wasm.mjs out/wgpu-rs/wgpu-rs-triangle.wasm demo/apps/wgpu-rs-triangle.wasm -O
+  tools/toolchain/build-gles.sh out/gles && tools/toolchain/build-webgpu.sh out/webgpu &&
+  tools/toolchain/rust/build-wgpu-rs.sh out/wgpu-rs'
+node tools/prepare-wasm.mjs out/wgpu-rs/wgpu-rs-triangle-webgpu.wasm demo/apps/wgpu-rs-triangle-webgpu.wasm -O   # 每个程序一行
 ```
 
-`wgpu-rs-triangle/`（[webgpu.md](webgpu.md)“Rust：wgpu”）只用 wgpu 30.0.2 的公开 API 与 winit 0.31.0-beta.4 的 Wayland 后端，依赖钉在它的
-`Cargo.lock`。`build-wgpu-rs.sh` 把它拷进 `$WAYLAND_SRC/wgpu-rs-build/` 再编（cargo 的产物在 `$WAYLAND_SRC/wgpu-rs-target/`，下次增量），要同一个
-`WAYLAND_SRC` 里先跑过 `build-wayland.sh` 与 `build-gles.sh`（链它们装进根里的静态库）。三件事：
+`build-wgpu-rs.sh` 编四个程序（`PROGRAMS` 可只点其中几个）：`wgpu-rs-triangle/` 的三种编法与 `wgpu-rs-compute/`（[webgpu.md](webgpu.md)
+“Rust：wgpu”）。它们只用 wgpu 30.0.2 的公开 API（三角形另用 winit 0.31.0-beta.4 的 Wayland 后端），依赖钉在各自的 `Cargo.lock`；WebGPU 那条
+后端是 `h5box-wgpu/`（wgpu 的 `custom` 接口经 FFI 调 libwebgpu，路径依赖）。
+
+| 程序 | cargo 特性 | wgpu 的补丁 | 链的库 |
+| --- | --- | --- | --- |
+| `wgpu-rs-triangle` | 默认（`gles`） | 全改 | libEGL、libGLESv2、libwayland-client、-egl、libxkbcommon |
+| `wgpu-rs-triangle-webgpu` | `--no-default-features --features webgpu` | `--webgpu-only` | libwebgpu、libwayland-client、libxkbcommon |
+| `wgpu-rs-triangle-both` | `--features webgpu`（加上默认的 `gles`） | 全改 | 上两行的并 |
+| `wgpu-rs-compute` | — | `--webgpu-only` | libwebgpu、libwayland-client（libwebgpu 的表面在 Wayland 上） |
+
+每个程序拷一份项目（连同 `h5box-wgpu/`）到 `$WAYLAND_SRC/wgpu-rs-build/<程序>/` 再编，cargo 的产物在 `$WAYLAND_SRC/wgpu-rs-target/<程序>/`
+（各自增量：`RUSTFLAGS` 不同，共用一个目录会互相作废）；要同一个 `WAYLAND_SRC` 里先跑过 `build-wayland.sh`、`build-gles.sh`、
+`build-webgpu.sh`（链它们装进根里的静态库）。输出 `<程序>.wasm` 与 `<程序>.crates.txt`（链进去的 crate 与许可）；只开 WebGPU 的程序若列出
+wgpu-core、wgpu-hal 或 naga，脚本失败。三件事：
 
 1. **条件编译**：`patch-wasm-linux.sh`（在 `patch-rustix.sh` 之前跑，用法同它：拷出 crate、改、写 `.cargo/wali-wasm.toml` 给 `--config`）。wgpu、
    wgpu-core、wgpu-hal、wgpu-types、glow、winit、winit-core、winit-common、winit-wayland 把一切 wasm32 当网页（选 web-sys、WebGL、winit-web），
-   脚本把它们 `Cargo.toml`、构建脚本与源码里的 `target_arch = "wasm32"`、`target_family = "wasm"` 一律换成“且不是 Linux”。另改 winit 一处：它只为
+   脚本把它们 `Cargo.toml`、构建脚本与源码里的 `target_arch = "wasm32"`、`target_family = "wasm"` 一律换成“且不是 Linux”。`--webgpu-only`
+   （只开 WebGPU 的程序）不这样改 wgpu：它照网页的样子不要 wgpu-core、wgpu-hal、naga，只把构建脚本的 `send_sync` 加上 Linux，wgpu 的类型就
+   同 Linux 一样是 Send、Sync（WALI 有线程）；wgpu-types 照旧改。另改 winit 一处：它只为
    `gettid()` 要 rustix 的 `thread`（winit-wayland 还要 `system`），rustix 的 libc 后端在这个目标上编不出这两块（用 linux-raw-sys，`patch-rustix.sh`
    把它清空了），改用 `syscall(SYS_gettid)`（wali-musl 没有 `gettid()`）。脚本先 `cargo fetch` 所有平台的 crate：改之前按这个目标取，取不到 wgpu-core、
    Wayland 那些 crate。calloop、polling、sctk、wayland-backend 用 rustix 1.1，照旧由 `patch-rustix.sh` 改。
 2. **dlopen 的库静态链进来**：khronos-egl、wayland-sys、xkbcommon-dl 用 libloading `dlopen` libEGL、libwayland-client、libwayland-egl、libxkbcommon。
-   脚本从这几个静态库定义、头文件也声明的符号写一张表（`static-dl-libraries.c`，含 `static-dl.c`），程序链接时加
+   wayland-sys 的 `dlopen` 在 gles 那份里由 wgpu-hal 打开，只开 WebGPU 时没人开、它就要 pkg-config 链 libwayland-client：三角形的
+   `Cargo.toml` 给 winit 明开 `wayland-dlopen`，三种编法同一条路。脚本按每个程序装的库（上表）写一张表（`static-dl-libraries.c`，含
+   `static-dl.c`；GL 的头文件与垫片只在有 EGL 的程序里），从这几个静态库定义、头文件也声明的符号里取，程序链接时加
    `--wrap=dlopen,dlsym,dlclose,dlerror` 与这几个库，表里的库名由表答，别的仍走 libc 的 `dlopen`。选这条的量与理由见 webgpu.md“EGL 等库”。
    libloading 要链 `-ldl`：wali-musl 的 `dlopen` 在 libc 里，脚本给一个空的 `libdl.a`（musl 也这样）。
 3. **Asyncify**：std 的 futex（`Mutex` 等）与 parking_lot 经 libc 的 `syscall()` 进内核，wali-musl 的 `syscall()` 按号分派到每个系统调用的导入，
-   其中有 `SYS_fork`，prepare-wasm 就给整个程序做 Asyncify（wgpu-rs-triangle 5,432,803 → 6,620,067 字节，本机 190 秒）。不只用了
+   其中有 `SYS_fork`，prepare-wasm 就给整个程序做 Asyncify（本机，8cf1947：wgpu-rs-triangle 5,446,587 → 6,640,574 字节，134 秒；
+   两条都开的 5,941,337 → 7,250,414，137 秒；只开 WebGPU 的 2,621,709 → 2,945,408，50 秒；wgpu-rs-compute 804,175 → 972,825，16 秒）。不只用了
    `Command` 的程序（上文）：一个只有 std、4 个线程抢一把 `Mutex` 的程序也导入 `SYS_fork`（工作站上编的，`llvm-nm` 看得到 `syscall_vargs`）。
    要省掉得让 `syscall()` 不带 fork。项目所有者 11-26 同意另做这项 libc 改动。本文的构建仍用原镜像。
 4. **坑**：wali-musl 没有 `gettid()`（链得上，调用是陷阱：弱的未定义符号）；`cargo fetch --target` 在改条件之前取不全（见 1）。
