@@ -318,6 +318,46 @@ done
 `--type text/html`、`--type image/png` 指定类型。程序包未带 MIME 识别数据库，自动识别仅区分普通文本与二进制。
 用法和权限见 [剪贴板](display.md#剪贴板)，程序包见 [第三方程序清单](third-party-programs.md#下一个带程序包的版本要加的未发布)。
 
+## ArtCraft 应用
+
+`tools/toolchain/rust/build-craft.sh` 接收应用配方和输出目录。`craft/wordcraft.env` 钉住 WordCraft 0.18.1
+的提交 `77a530b1796b7d19cfac3242502bf294751606b9`，同时编桌面版和 CLI。craft-libs、egui 与 winit 分叉
+由应用的 `Cargo.lock` 钉住。应用和资源用 `git archive` 展开，保留 LF。
+
+用 g14 的容器，先以同一 `WAYLAND_SRC` 运行 `build-wayland.sh` 和 `build-gles.sh`。容器另需宿主
+`gcc` 和 `g++`。构建界面字体的 HarfBuzz 在宿主运行，由 `HOST_CC`、`HOST_CXX` 选编译器
+（默认 `/usr/bin/gcc`、`/usr/bin/g++`），目标的 C/C++ 仍用 WALI 工具链。
+
+```sh
+# 在具备 Wayland/GLES 静态前缀和宿主编译器的 g14 容器内
+tools/toolchain/rust/build-craft.sh tools/toolchain/rust/craft/wordcraft.env out/wordcraft
+# 在盒外预处理链接产物
+mkdir -p out/wordcraft/prepared
+for app in wordcraft wordcraft-cli; do
+  node tools/prepare-wasm.mjs "out/wordcraft/$app.wasm" "out/wordcraft/prepared/$app.wasm"
+done
+```
+
+默认先按锁文件取齐各平台源包，再以 `cargo vendor` 统一放置 Git 和 registry 依赖。Cargo 在副本中
+展开了 workspace 继承的清单字段，WALI 补丁可按同一格式处理。被改的源包保留版本和许可，清空
+`.cargo-checksum.json` 的 `files`。构建离线并带 `--locked`。要拆开探路，可用
+`CRAFT_ACTION=prepare` 只备源码和清单，再用 `CRAFT_REUSE_SOURCES=1 CRAFT_ACTION=check` 检查；
+改配方或补丁后重新备源码，切换工具链或静态库前缀时另设 `CRAFT_SRC`。输出的 `crates.txt` 是
+选定目标的普通依赖清单，审许可时还要从 Cargo 的 unit graph 区分目标库、宿主库、宏和构建脚本。
+
+平台脚本只处理配方选定的 crate，把网页用的 wasm 条件加上 Linux 例外。涉及架构指令和 SIMD 的
+文件留给单独的补丁。winit 0.30 走 Wayland 和 rustix 0.38，rustix 1.1 也启用 WALI epoll 布局。
+cap-primitives 沿用上游在没有 `openat2` 时的逐级查找。libc 的控制消息沿用剪贴板命令的补丁。
+ring 走 wasm32 的 C 实现，下载字体的代码可编入。WordCraft 用 eframe 的 Glow 渲染器，保留
+egui 自己的 AccessKit 树。构建去掉平台读屏器、自动更新和 X11 窗口。盒内启动设
+`WORDCRAFT_FILE_DIALOG=builtin`，文档剪贴板经 `ext_data_control_v1`。
+
+FreeType、Expat 和 fontconfig 与 foot 共用 `build-font-libs.sh` 的配方。静态表也提供
+`FcFreeTypeQuery`、`FcPatternGetFTFace`。翻译只取 `craft-i18n.rev` 对应的 `locales/zh-hans`，
+不取字典或断字表。配方从 craft-fonts 取 Noto Sans CJK SC，按翻译裁出界面用字，文档字体仍由
+fontconfig 查找。两个程序用 `opt-level=z`、fat LTO 和一个 codegen unit 链接，再过 Asyncify
+与信号检查。程序包与镜像登记见任务书的下一步。
+
 ## 第三方 crate
 
 - **rustix**（连同 linux-raw-sys）：没有 wasm32 Linux 的支持。rustix 在这个目标上自己会选 libc 后端，但它的

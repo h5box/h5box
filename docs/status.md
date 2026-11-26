@@ -278,8 +278,9 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
   要么靠浏览器的 HTTP 缓存重验）；盒里页面与控制面分源；bash 会话中止后多一个换行；单跑集成 11 路时 worker 的 BroadcastChannel。
 - eframe 走 h5box-wgpu（egui 示例加只走 WebGPU 的编法，量体积与每帧，给出 eframe 程序默认用哪种渲染器的建议）：写成任务书
   [tasks/egui-webgpu.md](tasks/egui-webgpu.md)，项目所有者 11-26 安排队友去做。
-- WordCraft 原生版按 [tasks/wordcraft.md](tasks/wordcraft.md) 分步移植。第一步已支持 `ext_data_control_v1`，和普通 Wayland 客户端、
-  嵌入方共用选区。`wl-copy`、`wl-paste` 由镜像点名安装。桌面版和命令行版的构建配方待下一步，文件对话框用内置选择框。
+- WordCraft 原生版按 [tasks/wordcraft.md](tasks/wordcraft.md) 分步移植。`ext_data_control_v1` 已过门槛，
+  和普通 Wayland 客户端、嵌入方共用选区。`wl-copy`、`wl-paste` 由镜像点名安装。桌面版（Glow）与 CLI
+  已用 g14 链接，配方见 [toolchain-rust.md](toolchain-rust.md#artcraft-应用)。装包和完整桌面验收待下一步。
 - wali-musl 的 `syscall()` 不带 fork（项目所有者 11-26 同意，这边做）：现在 std 的锁经 `syscall()` 带进 `SYS_fork`，Rust 程序整个过
   Asyncify（大约大 22%、每帧进程一侧多约 1 ms、第一帧晚约 200 ms）。改 `patches/wali-musl-*.patch`，C 与 Rust 工具链镜像换新标签，
   重编受影响的程序（rg、fd、`wgpu-rs-*`、egui 的两个示例与调 `syscall()` 的 C 程序），在工作站上做。同一次重编把 `patch-rustix.sh`
