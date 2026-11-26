@@ -416,7 +416,7 @@ sha256 `b43a248e07908f23ddfb72e669b2656e96c36fd8cb34e7c8db444b339c874710`）：=
 ## 下一个带程序包的版本要加的（未发布）
 
 wgpu 的自定义后端（[webgpu.md](webgpu.md)“Rust：wgpu”）的程序，在工作站的程序包
-`w10/apps-wgrs.tgz` 里（= `apps-egui.tgz` 加下表的新文件、换 `wgpu-rs-triangle.wasm`；回归默认用它）：在工作站上用 82e8dfa（程序的
+`w10/apps-wgrs.tgz` 里（= `apps-egui.tgz` 加下表的新文件、换 `wgpu-rs-triangle.wasm`）：在工作站上用 82e8dfa（程序的
 源码同 8cf1947）依次跑 `build-wayland.sh`、`build-gles.sh`、`build-webgpu.sh`、`rust/build-wgpu-rs.sh`，镜像 `h5box-toolchain-rust:g14`，
 `prepare-wasm.mjs -O` 预处理，`tools/toolchain/desktop.mjs` 放桌面条目；只在镜像点名时进去（`NAMED_ONLY`）。整个包 121,849,109 字节，
 sha256 `db2c5f44e1f57888aba5c8d878a2633bd3c9ab3d03353645724a8eb732750f59`。同一次也重编了 egui 的两个示例，与 `apps-egui.tgz` 里的逐字节
@@ -440,23 +440,23 @@ sha256 `db2c5f44e1f57888aba5c8d878a2633bd3c9ab3d03353645724a8eb732750f59`。同�
 - 已改好：`components.tsv` 的四行 `cargo`（8cf1947），`THIRD-PARTY.md.in`（文件表、桌面条目、构建表 wgpu-rs 一行改 8cf1947、生成的
   `ffi.rs`），`README-src.md.in`，NOTICE 接在 wgpu-rs-triangle 那一段后加一段。
 
-eframe 走 h5box-wgpu 的两个示例（[webgpu.md](webgpu.md)“eframe 0.37 第 4 项”）：**程序包还没编**。要在工作站上编成 `w10/apps-egwg.tgz`
-（= `apps-wgrs.tgz` 加下表的 6 个文件；不覆盖已有的包）：6ea9ca7 的 `build-wayland.sh`、`build-gles.sh`、`build-webgpu.sh` 之后
-`rust/build-egui.sh`，镜像 `h5box-toolchain-rust:g14`，`prepare-wasm.mjs -O` 预处理，`tools/toolchain/desktop.mjs` 放桌面条目；只在镜像点名时进去
-（`NAMED_ONLY`）。同一次编出的 `egui-glow-demo.wasm`、`egui-wgpu-demo.wasm` 应与包里的逐字节相同（本机核对过：预处理后的 sha256
-同下文 `apps-egui.tgz` 那两行），不换。字节数与 sha256 是本机同一提交、同一镜像编的（预处理后），工作站编了以后换成那边的：
+eframe 走 h5box-wgpu 的两个示例（[webgpu.md](webgpu.md)“eframe 0.37 第 4 项”），在工作站的程序包 `w10/apps-egwg.tgz` 里
+（= `apps-wgrs.tgz` 加下表的 6 个文件，别的逐字节相同；回归默认用它）：在工作站上用 49fb317（程序的源码同 6ea9ca7）依次跑
+`build-wayland.sh`、`build-gles.sh`、`build-webgpu.sh`、`rust/build-egui.sh`，镜像 `h5box-toolchain-rust:g14`，`prepare-wasm.mjs -O` 预处理，
+`tools/toolchain/desktop.mjs` 放桌面条目；只在镜像点名时进去（`NAMED_ONLY`）。整个包 128,672,573 字节，sha256
+`ed25a7244bc6e681d0eea72e0d34d29fa017520c277598253abccffee642f889`。同一次编出的 `egui-glow-demo.wasm`、`egui-wgpu-demo.wasm` 与包里的逐字节相同，不换。
+字节数与 sha256 是预处理后的：
 
 | 文件 | 组件 | 许可 | 构建时的提交 |
 | --- | --- | --- | --- |
-| `egui-webgpu-demo.wasm`（8,004,217 字节，sha256 `798f16a60b431c705fc3869a7cb2c090bdfc37bb72dc348a00c75e4dd3b1446a`；新） | h5box 的 eframe 示例（`rust/egui-demo/`，特性 `webgpu`）与 `rust/h5box-wgpu/`；eframe、egui、egui-wgpu 0.37.0，wgpu 30.0.2 与 wgpu-types（不带 wgpu-core、naga、wgpu-hal、glow），winit 与 Wayland 的 crate，Rust 的 std；静态链 libwebgpu、libwayland-client、libxkbcommon | 同下文 `apps-egui.tgz` 的两个示例 | 6ea9ca7 |
-| `egui-webgpu-gl-demo.wasm`（12,209,076，`b63797ad477a139a7e16d2aa4e1ea41c8fa4725765b23d2d6288cf46426c25ce`；新） | 同上，特性 `webgpu wgpu`：另有 wgpu 的 GLES 后端（wgpu-core、wgpu-hal、naga、glow），另静态链 libEGL、libGLESv2、libwayland-egl | 同上 | 6ea9ca7 |
+| `egui-webgpu-demo.wasm`（8,004,220 字节，sha256 `3eb09a1928aea03ee24ae34f04a453bf13ae7f9989699bc9f5f807ac02120f84`；新） | h5box 的 eframe 示例（`rust/egui-demo/`，特性 `webgpu`）与 `rust/h5box-wgpu/`；eframe、egui、egui-wgpu 0.37.0，wgpu 30.0.2 与 wgpu-types（不带 wgpu-core、naga、wgpu-hal、glow），winit 与 Wayland 的 crate，Rust 的 std；静态链 libwebgpu、libwayland-client、libxkbcommon | 同下文 `apps-egui.tgz` 的两个示例 | 6ea9ca7 |
+| `egui-webgpu-gl-demo.wasm`（12,209,083，`4080a00672c4ab63887571d1b0d5d2fdf6877dc76544be786bcf6c195c2a3b11`；新） | 同上，特性 `webgpu wgpu`：另有 wgpu 的 GLES 后端（wgpu-core、wgpu-hal、naga、glow），另静态链 libEGL、libGLESv2、libwayland-egl | 同上 | 6ea9ca7 |
 | `egui-webgpu-demo.desktop`、`.svg`，`egui-webgpu-gl-demo.desktop`、`.svg` | h5box 的桌面条目与通用图标 | Apache-2.0（h5box 的） | 6ea9ca7 |
 
 - crate：两个程序的 `crates.txt` 都是已登记的 egui 两个示例与 `wgpu-rs-*` 那几份之并的子集（逐个对过），没有新的第三方 crate；h5box-wgpu 是
   h5box 的路径依赖。把 `crates-webgpu.txt`、`crates-webgpu-gl.txt` 放到 `wheels/egui-webgpu-demo.crates.txt`、`wheels/egui-webgpu-gl-demo.crates.txt`。
 - 已改好：`components.tsv` 的两行 `cargo`（6ea9ca7；`Cargo.lock` 多了 h5box-wgpu 与 pollster，glow、wgpu 两行仍是 5a0deae），
   `THIRD-PARTY.md.in`（文件表、构建表加 egui-webgpu 一行、eframe 的说明），`README-src.md.in`，NOTICE 接在 eframe 那一段后加一段。
-  编了程序包以后在这里补字节数、sha256 与包的 sha256。
 
 在工作站的程序包 `w10/apps-bbu.tgz` 里（= `apps-dk1b.tgz` 只换 `busybox.wasm`，别的 113 个文件逐字节相同）：
 
