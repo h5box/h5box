@@ -448,6 +448,7 @@ sha256 `b43a248e07908f23ddfb72e669b2656e96c36fd8cb34e7c8db444b339c874710`）：=
 按 `8ad6f03` 在 g14 构建。放进发版输入的有 `dl/wl-clipboard-rs-0.9.4.tar.gz`、`components.tsv` 指定的工具链归档，
 以及 `wheels/wl-copy.crates.txt` 与 `wheels/wl-paste.crates.txt`（两者取 `out/wali-cmsg/crates.txt`）。
 两程序的 crate 许可经核对为宽松许可。出附件时照规则保留许可和补丁，略去仅由宽松许可程序链接且符合规则的源码。
+LF 候选包的本地附件试装跑过 `stage.sh`、`finalize.sh` 和 `check.sh`，94 秒，结果 `CHECK-DONE`。
 
 ## 出附件：`tools/release/`
 

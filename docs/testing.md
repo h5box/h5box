@@ -566,6 +566,8 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
 - `e8483a1` 的工作站 `affected` 门槛使用 `apps-egui-data-control-cmsg.tgz`，1182 秒，全部要求的道通过。
   单元 284、集成 1210、Chromium 487、Firefox 458 条通过。WebKit 定向记录 4 条通过，因无 Worker WebGL 2 跳过 egui。
   结果在 `w11-regress/results/wordcraft-affected-1126-121048`。
+- 四份 egui 桌面文件改为 LF 后，候选包在 `586d6fe` 上复验桌面和剪贴板。集成 17 条，Chromium、Firefox 各 18 条通过。
+  结果在 `w11-regress/results/wordcraft-lf-1126-125307`。镜像中的条目与图标逐字节对上提交归档。
   没有 Worker WebGL 2 时核对两个程序的退出码和报错。集成 `egui.test.ts` 在 Node 核对同样的失败。
   两份 rustix ABI 夹具另在原生 Linux 和盒内各自运行，核对输出。
   工作站用 `apps-egui.tgz` 跑门槛。`H5BOX_EGUI_BENCH=1` 时只量性能，每个场景两次并交换次序。数字不设回归阈值。
