@@ -376,7 +376,7 @@ FreeType、Expat 和 fontconfig 与 foot 共用 `build-font-libs.sh` 的配方�
 `FcFreeTypeQuery`、`FcPatternGetFTFace`。翻译只取 `craft-i18n.rev` 对应的 `locales/zh-hans`，
 不取字典或断字表。配方从 craft-fonts 取 Noto Sans CJK SC，按翻译裁出界面用字，文档字体仍由
 fontconfig 查找。两个程序用 `opt-level=z`、fat LTO 和一个 codegen unit 链接，再过 Asyncify
-与信号检查。程序包与镜像登记见任务书的下一步。
+与信号检查。按 [镜像用法](images.md#放自己的文件) 选装，程序包见 [第三方清单](third-party-programs.md)。
 
 在 g14（rustc 1.102.0-nightly `5df8c02af`）上的测量以字节为单位，下表的 gzip 用 `gzip -n -9`。
 
@@ -392,15 +392,21 @@ Glow 与 glutin 约 0.05 MB，zbus 与 zvariant 约 0.001 MB。内联代码归�
 两份预处理产物都因 `wali.SYS_fork` 过了 Asyncify。函数名段被去掉，代码段变成 80.16 与 34.35 MB。
 网页版为约 13 MB，gzip 后约 5 MB，和这里运行于盒内的原生程序是不同的目标。
 
+桌面版代码按链接符号粗分，`craft_ui_contract` 约 11.22 MB，`wordcraft_ui_egui` 约 2.36 MB，
+文档引擎和模型 `wordcraft_engine`、`wordcraft_doc` 合计约 3.44 MB，通用 Rust `core`、`alloc` 合计
+约 5.36 MB。类型的单态化与跨库内联会影响归属。先从上游 UI 契约的特性和代码生成规模入手，省下
+的也是 Asyncify 要处理的代码。库的线程及进程分支还需配合 wali-musl 的 `syscall()` 改动再量。
+字体、静态 fontconfig 和 Glow 都只占小部分，当前用于简中首帧、文档布局和窗口绘制。
+
 | 字体来源 | 字体数据 | gzip -9 或字体层 |
 | --- | ---: | ---: |
 | g14 按简中翻译裁过的内嵌界面字体 | 638,944 | 536,432 |
 | 现有 Noto Sans SC 字体层 | 8,331,336 | 7,209,006 |
-| Carlito、Caladea、Liberation 的 20 个字面 | 7,426,636 | 3,714,584（试制字体层） |
+| Carlito、Caladea、Liberation 的 20 个字面 | 7,426,636 | 3,714,631（办公字体层） |
 
 g14 的简中界面子集覆盖翻译中的全部 1,019 个 CJK 字符，轮廓与原字面相同。全量 Noto Sans SC 同样覆盖，
 上游裁日文字体的来源字面少 274 字。度量兼容的文档字体若内嵌，7,426,636 字节是字体本身的量，
-还没有用重链接测量程序的实际增量。试制字体层含字体、许可、fontconfig 配置和缓存，供体积比较。
+还没有用重链接测量程序的实际增量。交付时将它们放在按需的 [文档字体层](images.md#放自己的文件)。
 
 去掉简中子集后重链并预处理，桌面版为 94,236,698 字节，gzip 后为 31,774,868 字节，少 539,551 字节。
 CLI 的链接产物逐字节相同。两版都用现有的 Noto Sans SC 层打开同一页文档，每种浏览器交替各跑两次。

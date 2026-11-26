@@ -363,7 +363,30 @@ await box.mountImage('https://example.com/fonts.h5img', { sha256: '<mkimage 打�
   `rcParams['font.family'] = ['Noto Sans SC', 'DejaVu Sans']` 画中文标题不警告、画出的是字（Node 里的盒，看过 PNG；只用 DejaVu Sans 时四个
   “Glyph … missing” 的警告、画成方框）。运行中挂上的不在镜像的缓存里，用前 `fontManager.addfont('/usr/share/fonts/noto-sans-sc/NotoSansSC-Regular.otf')`（这条没验证）。
 
-**字体**：`--extra fonts:/usr/share/fonts/truetype/<名字>`（Debian 的布局）。镜像里没有 fontconfig（没有 `fc-list`、`fc-cache`），
+**文档字体层**（`fonts-office.tar.gz`，3,714,631 字节）：在 `/usr/share/fonts/office/` 安装 Carlito、Caladea
+和 Liberation Sans、Serif、Mono，每个字族有常规、加粗、斜体、粗斜体及原样保留的 OFL-1.1 文本。
+`/etc/fonts/conf.d/65-office-fonts.conf` 在所求字族未装时用度量兼容的替代字体。
+
+| 文档所求字族 | 系统替代字体 |
+| --- | --- |
+| Calibri | Carlito |
+| Cambria | Caladea |
+| Arial | Liberation Sans |
+| Times New Roman | Liberation Serif |
+| Courier New | Liberation Mono |
+
+从 craft-fonts 的 `26a79230872f9b2acd3dd68500677e294350ab94` 做源归档，再用 fontconfig 2.18.4
+在盒内生成 6 份缓存。生成方法同 CJK 层，镜像保持零时戳时可直接用这些缓存。
+
+```sh
+node tools/toolchain/fonts-office.mjs out/foot demo/apps
+node tools/mkrootfs.mjs box.h5img --apps demo/apps --programs busybox,wordcraft,wordcraft-cli
+```
+
+也可单独点名 `fonts-office`。点名 WordCraft 或 CLI 时，镜像会带上可用的办公字体、CJK 层和
+`foot-data` 的 fontconfig 基础配置。只取配置和字体也能使用这些层，无需安装 foot 程序。
+
+**字体**：`--extra fonts:/usr/share/fonts/truetype/<名字>`（Debian 的布局）。镜像里没有 fontconfig 工具（没有 `fc-list`、`fc-cache`），
 用字体的程序按路径读，例如把路径或读出的字节交给生成文档的库。matplotlib 只自带 DejaVu、STIX 等西文字体，中日韩的字画成方框并警告
 `Glyph … missing from font(s) DejaVu Sans`。它的字体缓存记着 `/usr/share/fonts/` 及其子目录、`~/.fonts`、`~/.local/share/fonts` 里的字体；
 镜像带的那份是 `mkrootfs` 放完 `--extra` 之后做的（见“Python 包”），所以 `--extra` 放进去的 `.ttf`/`.otf` 都在里面，用时写
