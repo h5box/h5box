@@ -4,6 +4,8 @@
 // (wl_*) and descriptions of wayland-protocols 1.45. LICENSES/wayland-protocols.txt names each, with the
 // interfaces taken from it, its copyright notices and its permission. h5box_gpu_v1 and h5box_gpu_surface_v1
 // are h5box's own (tools/toolchain/gles/h5box-gpu-v1.xml).
+// ext-data-control-v1.xml: Copyright © 2018 Simon Ser, © 2019 Ivan Molodetskikh and © 2024 Neal Gompa.
+// Its permission is in LICENSES/wayland-protocols.txt.
 //
 // Format: an interface line "name version"; then its requests ("> name") and events ("< name"), each followed by
 // its arguments: i int, u uint, f fixed, s string, o object, n new id, a array, h file descriptor; "?" before
@@ -177,6 +179,27 @@ wl_data_device 3
 wl_data_device_manager 3
 > create_data_source n:wl_data_source
 > get_data_device n:wl_data_device o:wl_seat
+ext_data_control_manager_v1 1
+> create_data_source n:ext_data_control_source_v1
+> get_data_device n:ext_data_control_device_v1 o:wl_seat
+> destroy
+ext_data_control_device_v1 1
+> set_selection ?o:ext_data_control_source_v1
+> destroy
+> set_primary_selection ?o:ext_data_control_source_v1
+< data_offer n:ext_data_control_offer_v1
+< selection ?o:ext_data_control_offer_v1
+< finished
+< primary_selection ?o:ext_data_control_offer_v1
+ext_data_control_source_v1 1
+> offer s
+> destroy
+< send s h
+< cancelled
+ext_data_control_offer_v1 1
+> receive s h
+> destroy
+< offer s
 zxdg_decoration_manager_v1 1
 > destroy
 > get_toplevel_decoration n:zxdg_toplevel_decoration_v1 o:xdg_toplevel
@@ -276,6 +299,7 @@ export const GLOBALS: [string, number][] = [
   ['zwp_pointer_constraints_v1', 1],
   ['zwp_text_input_manager_v3', 1],
   ['zwp_idle_inhibit_manager_v1', 1],
+  ['ext_data_control_manager_v1', 1],
 ];
 
 /** wp_cursor_shape_device_v1's shapes (1 to 34 at version 1) are CSS's cursors, by name: the shape's value is its place here. */
@@ -299,6 +323,8 @@ export const ERR = {
   dataOffer: { invalidFinish: 0, invalidActionMask: 1, invalidAction: 2, invalidOffer: 3 },
   dataSource: { invalidActionMask: 0, invalidSource: 1 },
   dataDevice: { usedSource: 1 },
+  dataControlSource: { invalidOffer: 1 },
+  dataControlDevice: { usedSource: 1 },
   subcompositor: { badSurface: 0, badParent: 1 },
   subsurface: { badSurface: 0 },
   cursorShape: { invalidShape: 1 },

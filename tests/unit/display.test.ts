@@ -4,6 +4,7 @@
 
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { MAX_OBJECTS } from '../../src/display/client.ts';
 import { Display, type DisplayOptions, type WebAsk } from '../../src/display/display.ts';
 import type { ClientConnection, DisplayHost, FileHandle, GpuLink } from '../../src/display/host.ts';
 import { KEYMAP_CODES, keymapText, MOD, Modifiers } from '../../src/display/keymap.ts';
@@ -389,7 +390,7 @@ describe('display: clients', () => {
     assert.equal(host.path, '/run/user/0/wayland-0');
     const c = await connect(host);
     const ids = await c.setup();
-    assert.deepEqual([...c.globals.keys()], ['wl_compositor', 'wl_shm', 'wl_seat', 'wl_output', 'xdg_wm_base', 'zxdg_decoration_manager_v1', 'wl_data_device_manager', 'wl_subcompositor', 'wp_cursor_shape_manager_v1', 'wp_viewporter', 'wp_fractional_scale_manager_v1', 'zwp_relative_pointer_manager_v1', 'zwp_pointer_constraints_v1', 'zwp_text_input_manager_v3', 'zwp_idle_inhibit_manager_v1']);
+    assert.deepEqual([...c.globals.keys()], ['wl_compositor', 'wl_shm', 'wl_seat', 'wl_output', 'xdg_wm_base', 'zxdg_decoration_manager_v1', 'wl_data_device_manager', 'wl_subcompositor', 'wp_cursor_shape_manager_v1', 'wp_viewporter', 'wp_fractional_scale_manager_v1', 'zwp_relative_pointer_manager_v1', 'zwp_pointer_constraints_v1', 'zwp_text_input_manager_v3', 'zwp_idle_inhibit_manager_v1', 'ext_data_control_manager_v1']);
     const bound = c.events().map((e) => `${e.iface}.${e.name}`);
     assert.deepEqual(bound, ['wl_shm.format', 'wl_shm.format', 'wl_seat.capabilities', 'wl_seat.name', 'wl_output.geometry', 'wl_output.mode', 'wl_output.scale', 'wl_output.done']);
     const w = await c.window(host, ids, 10, 6, solid(10, 6, [0, 0, 255, 255]));
@@ -1293,21 +1294,21 @@ describe('display: clipboard', () => {
     const out: ({ offer: number; mimes: string[] } | null)[] = [];
     for (const e of events) {
       if (e.id === device && e.name === 'data_offer') mimes.set(e.args[0] as number, []);
-      if (e.iface === 'wl_data_offer' && e.name === 'offer') mimes.get(e.id)?.push(e.args[0] as string);
+      if (e.name === 'offer') mimes.get(e.id)?.push(e.args[0] as string);
       if (e.id === device && e.name === 'selection') out.push(e.args[0] ? { offer: e.args[0] as number, mimes: mimes.get(e.args[0] as number)! } : null);
     }
     return out;
   }
 
-  /** `k` receives offer `offer` as `mime` into a pipe of its own (wl_data_offer.receive); what comes, once its writers close it. */
-  function paste(host: FakeHost, k: Clip, offer: number, mime = UTF8): Promise<string> {
+  /** Reads the bytes of `offer` as `mime` after the writer closes the pipe. */
+  function paste(host: FakeHost, k: { c: TestClient }, offer: number, mime = UTF8): Promise<string> {
     const { read, write } = host.pipe();
     k.c.request(offer, 'receive', [mime, write], [write]);
     return host.drain(read);
   }
 
-  /** `k`'s source `source` answers the send it was sent with `text`; the type it was asked for. */
-  async function answer(host: FakeHost, k: Clip, source: number, text: string): Promise<string> {
+  /** Writes `text` into the pipe `source` was sent and returns the requested type. */
+  async function answer(host: FakeHost, k: { c: TestClient }, source: number, text: string): Promise<string> {
     let send: Event | undefined;
     for (let i = 0; i < 50 && !send; i++) {
       await tick();
@@ -1317,6 +1318,185 @@ describe('display: clipboard', () => {
     host.feed(send.args[1] as number, text);
     return send.args[0] as string;
   }
+
+  describe('ext_data_control_v1', () => {
+    const MANAGER = 'ext_data_control_manager_v1';
+    const DEVICE = 'ext_data_control_device_v1';
+    const SOURCE = 'ext_data_control_source_v1';
+    const OFFER = 'ext_data_control_offer_v1';
+
+    async function controlClient(host: FakeHost, pid: number) {
+      const c = await connect(host, pid);
+      const { registry, seat } = await c.setup();
+      assert.ok(c.globals.has(MANAGER));
+      const manager = c.id(MANAGER);
+      c.request(registry, 'bind', [c.globals.get(MANAGER), MANAGER, 1, manager]);
+      const device = c.id(DEVICE);
+      c.request(manager, 'get_data_device', [device, seat]);
+      await tick();
+      return { c, manager, device };
+    }
+
+    type Control = Awaited<ReturnType<typeof controlClient>>;
+
+    function controlSource({ c, manager }: Control, types: string[]): number {
+      const source = c.id(SOURCE);
+      c.request(manager, 'create_data_source', [source]);
+      for (const type of types) c.request(source, 'offer', [type]);
+      return source;
+    }
+
+    function controlCopy(k: Control, ...types: string[]): number {
+      const source = controlSource(k, types);
+      k.c.request(k.device, 'set_selection', [source]);
+      return source;
+    }
+
+    it('shares transfers with wl_data_device and announces the current selection to background clients', async () => {
+      const { host } = start();
+      const focused = await clipClient(host, 1, RED);
+      const setter = await controlClient(host, 2);
+      const reader = await controlClient(host, 3);
+      focused.c.events();
+      assert.deepEqual(selections(setter.c.events(), setter.device), [null]);
+      assert.deepEqual(selections(reader.c.events(), reader.device), [null]);
+
+      const types = ['text/html', 'image/png'];
+      const source = controlCopy(setter, ...types);
+      await tick();
+      const [coreOffer] = selections(focused.c.events(), focused.device);
+      assert.deepEqual(coreOffer?.mimes, types);
+      const events = reader.c.events();
+      assert.deepEqual(events.filter((e) => e.id === reader.device || e.iface === OFFER).map((e) => e.name), [
+        'data_offer', 'offer', 'offer', 'selection',
+      ]);
+      const [oldOffer] = selections(events, reader.device);
+      assert.deepEqual(oldOffer?.mimes, types);
+      const late = await controlClient(host, 4);
+      assert.deepEqual(selections(late.c.events(), late.device).map((s) => s?.mimes), [types]);
+
+      const html = paste(host, focused, coreOffer!.offer, 'text/html');
+      assert.equal(await answer(host, setter, source, '<b>é</b>'), 'text/html');
+      assert.equal(await html, '<b>é</b>');
+
+      const coreSource = copy(focused, [UTF8]);
+      await tick();
+      assert.ok(setter.c.events().some((e) => e.id === source && e.name === 'cancelled'));
+      assert.equal(await paste(host, reader, oldOffer!.offer, 'text/html'), '', 'the old offer is inert');
+      assert.ok(!setter.c.events().some((e) => e.id === source && e.name === 'send'));
+      const [newOffer] = selections(reader.c.events(), reader.device);
+      assert.deepEqual(newOffer?.mimes, [UTF8]);
+      const text = paste(host, reader, newOffer!.offer);
+      assert.equal(await answer(host, focused, coreSource, 'from the window'), UTF8);
+      assert.equal(await text, 'from the window');
+      assert.equal(host.pipes.size, 0);
+    });
+
+    it('clears the selection on null, source destruction and disconnect', async () => {
+      const { host, display } = start();
+      const setter = await controlClient(host, 1);
+      const reader = await controlClient(host, 2);
+      reader.c.events();
+      for (const clear of ['null', 'destroy', 'disconnect']) {
+        const source = controlCopy(setter, UTF8);
+        await tick();
+        const [selected] = selections(reader.c.events(), reader.device);
+        assert.deepEqual(selected?.mimes, [UTF8]);
+        reader.c.request(selected!.offer, 'destroy');
+        if (clear === 'null') setter.c.request(setter.device, 'set_selection', [0]);
+        if (clear === 'destroy') setter.c.request(source, 'destroy');
+        if (clear === 'disconnect') setter.c.conn.close();
+        await tick();
+        assert.deepEqual(selections(reader.c.events(), reader.device), [null], clear);
+        assert.equal(await display.readClipboard(), null);
+        if (clear === 'null') assert.ok(setter.c.events().some((e) => e.id === source && e.name === 'cancelled'));
+      }
+    });
+
+    it('ignores the primary selection and keeps existing devices and sources after the manager is destroyed', async () => {
+      const { host, display } = start();
+      const k = await controlClient(host, 1);
+      const source = controlSource(k, [UTF8]);
+      k.c.request(k.manager, 'destroy');
+      k.c.request(k.device, 'set_primary_selection', [source]);
+      await tick();
+      const events = k.c.events();
+      assert.deepEqual(selections(events, k.device), [null], 'only the initial selection');
+      assert.ok(!events.some((e) => e.name === 'primary_selection'));
+      assert.equal(await display.readClipboard(), null);
+      k.c.request(k.device, 'set_selection', [source]);
+      await tick();
+      assert.deepEqual(selections(k.c.events(), k.device).map((s) => s?.mimes), [[UTF8]], 'primary did not consume the source');
+      k.c.request(k.device, 'destroy');
+      await tick();
+      assert.ok(k.c.events().some((e) => e.name === 'delete_id' && e.args[0] === k.device));
+      display.writeClipboard('next');
+      await tick();
+      assert.ok(!k.c.events().some((e) => e.id === k.device));
+      assert.equal(await display.readClipboard(), 'next');
+    });
+
+    for (const request of ['set_selection', 'offer']) {
+      it(`rejects ${request} on an already used data control source`, async () => {
+        const { host, display } = start();
+        const k = await controlClient(host, 1);
+        const src = controlCopy(k, UTF8);
+        const on = request === 'offer' ? src : k.device;
+        k.c.request(on, request, [request === 'offer' ? 'text/html' : src]);
+        await tick();
+        assert.deepEqual(k.c.events().find((e) => e.name === 'error')?.args.slice(0, 2), [on, 1]);
+        assert.ok(k.c.conn.closed);
+        assert.equal(await display.readClipboard(), null);
+      });
+    }
+
+    it('makes page paste available without focus and sends page copy only from the focused process', async () => {
+      const { host, display } = start({ width: 200, height: 200 });
+      await clipClient(host, 1, RED);
+      const background = await controlClient(host, 2);
+      const sameProcess = await controlClient(host, 1);
+      background.c.events();
+      const page = attachPage(display, { width: 200, height: 200, scale: 1 }, true, null, true);
+      try {
+        page.fromPage({ type: 'paste', text: 'from the page' });
+        let offer: number | undefined;
+        await until(() => !!(offer = selections(background.c.events(), background.device)[0]?.offer), 'background client receives the page paste');
+        assert.equal(await paste(host, background, offer!), 'from the page');
+
+        const bg = controlCopy(background, UTF8);
+        await tick();
+        assert.ok(!background.c.events().some((e) => e.id === bg && e.name === 'send'), 'background selection does not trigger a page copy');
+        const bgText = display.readClipboard();
+        assert.equal(await answer(host, background, bg, 'inside the box'), UTF8);
+        assert.equal(await bgText, 'inside the box');
+
+        const src = controlCopy(sameProcess, 'text/html', UTF8);
+        assert.equal(await answer(host, sameProcess, src, 'focused process'), UTF8);
+        await until(() => page.toPage.some((m) => m.type === 'copy'), 'page receives the focused process selection');
+        assert.deepEqual(page.toPage.filter((m) => m.type === 'copy'), [{ type: 'copy', text: 'focused process' }]);
+      } finally {
+        page.close();
+        display.detach();
+      }
+    });
+
+    it('drops only the device client that cannot hold a new offer', async () => {
+      const { host, display } = start();
+      const crowded = await controlClient(host, 1);
+      const reader = await controlClient(host, 2);
+      reader.c.events();
+      const n = MAX_OBJECTS - crowded.c.kinds.size;
+      for (let i = 0; i < n; i++) controlSource(crowded, []);
+      await tick();
+      assert.ok(!crowded.c.conn.closed);
+      display.writeClipboard('for the remaining client');
+      await tick();
+      assert.deepEqual(crowded.c.events().find((e) => e.name === 'error')?.args.slice(0, 2), [1, 2]);
+      assert.ok(crowded.c.conn.closed);
+      const [selection] = selections(reader.c.events(), reader.device);
+      assert.equal(await paste(host, reader, selection!.offer), 'for the remaining client');
+    });
+  });
 
   it('copies from one client and pastes into another; a new selection cancels the old source', async () => {
     const { host, display } = start({ width: 200, height: 200 });

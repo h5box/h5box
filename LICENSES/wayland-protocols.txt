@@ -46,13 +46,20 @@ whose notice follows:
 
   Copyright © 2015 Samsung Electronics Co., Ltd
 
-text-input-unstable-v3.xml of wayland-protocols 1.45 (zwp_text_input_*v3), whose notice follows, with its own
-permission:
+text-input-unstable-v3.xml of wayland-protocols 1.45 (zwp_text_input_*v3), whose notice follows:
 
   Copyright © 2012, 2013 Intel Corporation
   Copyright © 2015, 2016 Jan Arne Petersen
   Copyright © 2017, 2018 Red Hat, Inc.
   Copyright © 2018       Purism SPC
+
+ext-data-control-v1.xml of wayland-protocols 1.45 (ext_data_control_*_v1), whose notice follows:
+
+  Copyright © 2018 Simon Ser
+  Copyright © 2019 Ivan Molodetskikh
+  Copyright © 2024 Neal Gompa
+
+These two carry the same permission:
 
   Permission to use, copy, modify, distribute, and sell this software and its documentation for any purpose is
   hereby granted without fee, provided that the above copyright notice appear in all copies and that both that

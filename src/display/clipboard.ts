@@ -1,10 +1,8 @@
-// The clipboard (wl_data_device_manager, docs/display.md): the selection, which the client with the keyboard sets
-// to a data source of its own (the types it offers, and the bytes of one sent through a pipe it is given when a
-// client asks), or the host sets to data of its own: text (box.display.writeClipboard(), a paste on the page), bytes
-// of other types (an image pasted on the page). The client with the keyboard is offered it (a wl_data_offer of each
-// data device) when it gets the keyboard and when it changes. The host reads it as text (readClipboard(), a copy to
-// the page), or as a type's bytes. A drag of a client's own is not done: its source is cancelled at once (drags from
-// outside the box: dnd.ts).
+// wl_data_device and ext_data_control_device_v1 share one clipboard selection (docs/display.md).
+// The host puts text and bytes into it. A client offers types and writes the bytes of one into a pipe when asked.
+// The client with the keyboard is offered the selection when it gets the keyboard and when the selection changes.
+// Devices using data control receive all changes. Only the process with the keyboard can copy text to the page.
+// A drag of a client's own is cancelled at once (drags from outside the box: dnd.ts).
 
 import type { Client, Resource } from './client.ts';
 import type { DisplayHost, FileHandle } from './host.ts';
@@ -67,13 +65,15 @@ export function hostData(v: unknown): HostData {
 
 export class Clipboard {
   private selection: Selection | null = null;
+  private selectionVersion = 0;
   private readonly sources = new WeakMap<Resource, Source>();
-  /** Each client's data devices. */
+  /** Each client's wl_data_device objects, used for drag and drop as well as the selection. */
   private readonly devices = new Map<Client, Set<Resource>>();
+  private readonly controls = new Set<Resource>();
   private readonly host: DisplayHost;
-  /** The client with the keyboard, which alone may set the selection and is offered it. */
+  /** The client with the keyboard, which receives wl_data_device offers. */
   private readonly focused: () => Client | null;
-  /** The client with the keyboard set the selection to a source with text. */
+  /** The process with the keyboard set the selection to a source with text. */
   private readonly copied: () => void;
 
   constructor(host: DisplayHost, focused: () => Client | null, copied: () => void) {
@@ -90,18 +90,29 @@ export class Clipboard {
     };
   }
 
-  private newSource(res: Resource): void {
+  /** ext_data_control_manager_v1, bound. */
+  bindControl(manager: Resource): void {
+    manager.impl = {
+      create_data_source: (res: Resource) => this.newSource(res, true),
+      get_data_device: (res: Resource) => this.newControl(res),
+      destroy: () => manager.destroy(),
+    };
+  }
+
+  private newSource(res: Resource, control = false): void {
     const source: Source = { res, types: [], used: false, dnd: false };
     this.sources.set(res, source);
     res.impl = {
-      offer: (type: string) => source.types.length < MAX_TYPES && !source.types.includes(type) && source.types.push(type),
-      destroy: () => res.destroy(),
-      set_actions: (actions: number) => {
-        if (actions & ~DND_ACTIONS) res.fail(ERR.dataSource.invalidActionMask, `invalid drag-and-drop actions ${actions}`);
-        source.dnd = true;
+      offer: (type: string) => {
+        if (control && source.used) res.fail(ERR.dataControlSource.invalidOffer, 'a selected source cannot offer more types');
+        if (source.types.length < MAX_TYPES && !source.types.includes(type)) source.types.push(type);
       },
+      destroy: () => res.destroy(),
     };
-    // Gone, it is no longer the selection (the client with the keyboard hears there is none).
+    if (!control) res.impl.set_actions = (actions: number) => {
+      if (actions & ~DND_ACTIONS) res.fail(ERR.dataSource.invalidActionMask, `invalid drag-and-drop actions ${actions}`);
+      source.dnd = true;
+    };
     res.onDestroy = () => this.selection === source && this.set(null);
   }
 
@@ -116,68 +127,109 @@ export class Clipboard {
     };
     res.impl = {
       start_drag: (source: Resource | null) => {
-        const s = source && this.use(res, source);
+        const s = this.use(res, source, ERR.dataDevice.usedSource);
         s?.res.post('cancelled');
       },
       set_selection: (source: Resource | null) => {
-        const s = source && this.use(res, source);
+        const s = this.use(res, source, ERR.dataDevice.usedSource);
         if (s?.dnd) s.res.fail(ERR.dataSource.invalidSource, 'a source for drag and drop cannot be the selection');
         // Only the client with the keyboard: another's source is cancelled, the selection stays.
         if (this.focused() !== client) s?.res.post('cancelled');
-        else this.set(s);
+        else this.set(s, true);
       },
       release: () => res.destroy(),
     };
-    if (this.focused() === client) this.offer(client, [res]);
+    if (this.focused() === client) this.offer([res]);
+  }
+
+  private newControl(res: Resource): void {
+    this.controls.add(res);
+    res.onDestroy = () => this.controls.delete(res);
+    res.impl = {
+      set_selection: (source: Resource | null) => {
+        const s = this.use(res, source, ERR.dataControlDevice.usedSource);
+        this.set(s, this.focused()?.pid === res.client.pid);
+      },
+      destroy: () => res.destroy(),
+      // A compositor without a primary selection ignores set_primary_selection.
+    };
+    this.offer([res]);
   }
 
   /** A source given to a device: used from now on, once only. */
-  private use(device: Resource, res: Resource): Source {
+  private use(device: Resource, res: Resource | null, usedSource: number): Source | null {
+    if (!res) return null;
     const s = this.sources.get(res)!;
-    if (s.used) device.fail(ERR.dataDevice.usedSource, 'the source was used already');
+    if (s.used) device.fail(usedSource, 'the source was used already');
     s.used = true;
     return s;
   }
 
-  /** The selection is `s` from now on: the source it replaces is cancelled, the client with the keyboard offered it. */
-  private set(s: Selection | null): void {
+  /** Replaces the selection and announces it to the client with the keyboard and to data control devices. */
+  private set(s: Selection | null, copyToPage = false): void {
     const old = this.selection;
     if (old && 'res' in old && old !== s) old.res.post('cancelled');
     this.selection = s;
+    const version = ++this.selectionVersion;
     const client = this.focused();
-    if (client) this.offer(client);
-    if (s && 'res' in s && this.textType(s)) this.copied();
+    if (client) this.focus(client);
+    if (this.selectionVersion !== version) return;
+    this.offer(this.controls);
+    if (copyToPage && this.selectionVersion === version && s && 'res' in s && this.textType(s)) this.copied();
   }
 
   /** The client with the keyboard is now `client`: it is offered the selection (before the keyboard enters). */
   focus(client: Client): void {
-    this.offer(client);
+    const devices = this.devices.get(client);
+    if (devices) this.offer(devices);
   }
 
-  /** Offers the selection to `client`'s data devices (all, or `devices`): a new wl_data_offer each, with the types, or none. */
-  private offer(client: Client, devices: Iterable<Resource> = this.devices.get(client) ?? []): void {
-    const s = this.selection;
+  /** Sends a new offer with its types, or an empty selection, to each device. */
+  private offer(devices: Iterable<Resource>): void {
+    const version = this.selectionVersion;
     for (const d of devices) {
-      if (!s) {
-        d.post('selection', null);
-        continue;
+      // Dropping a recipient may destroy the selection's source and announce its removal.
+      if (version !== this.selectionVersion) return;
+      if (d.client.dead) continue;
+      try {
+        this.offerTo(d);
+        // Apply the connection's outgoing limit during a broadcast to multiple devices.
+        d.client.flush();
+      } catch (err) {
+        d.client.failWith(err);
       }
-      const offer = client.createServer(INTERFACES.get('wl_data_offer')!, d.version);
-      offer.impl = {
-        receive: (type: string, fd: FileHandle) => this.receive(s, type, fd),
-        destroy: () => offer.destroy(),
-        finish: () => offer.fail(ERR.dataOffer.invalidFinish, 'finish: the offer is not of a drag and drop'),
-        set_actions: () => offer.fail(ERR.dataOffer.invalidOffer, 'set_actions: the offer is not of a drag and drop'),
-      };
-      d.post('data_offer', offer.id);
-      for (const t of 'res' in s ? s.types : s.data.keys()) offer.post('offer', t);
-      d.post('selection', offer.id);
     }
+  }
+
+  private offerTo(device: Resource): void {
+    const selection = this.selection;
+    if (!selection) return device.post('selection', null);
+    const control = device.iface.name === 'ext_data_control_device_v1';
+    const iface = INTERFACES.get(control ? 'ext_data_control_offer_v1' : 'wl_data_offer')!;
+    const offer = device.client.createServer(iface, device.version);
+    offer.impl.destroy = () => offer.destroy();
+    if (control) {
+      // A replaced offer is inert even if the client has kept it alive.
+      const version = this.selectionVersion;
+      offer.impl.receive = (type: string, fd: FileHandle) => {
+        const current = this.selection;
+        if (current && version === this.selectionVersion) this.receive(current, type, fd);
+        else this.host.release(fd);
+      };
+    } else {
+      const s = selection;
+      offer.impl.receive = (type: string, fd: FileHandle) => this.receive(s, type, fd);
+      offer.impl.finish = () => offer.fail(ERR.dataOffer.invalidFinish, 'finish: the offer is not of a drag and drop');
+      offer.impl.set_actions = () => offer.fail(ERR.dataOffer.invalidOffer, 'set_actions: the offer is not of a drag and drop');
+    }
+    device.post('data_offer', offer.id);
+    for (const t of 'res' in selection ? selection.types : selection.data.keys()) offer.post('offer', t);
+    device.post('selection', offer.id);
   }
 
   /**
    * A client asks an offer of `s` for its bytes as `type`, into `fd`: its source is asked to write them there
-   * (wl_data_source.send), the host's are written; with the source gone, `fd` is closed (no bytes).
+   * (send), the host's are written; with the source gone, `fd` is closed (no bytes).
    */
   private receive(s: Selection, type: string, fd: FileHandle): void {
     if ('data' in s) void give(this.host, s.data.get(type), fd);

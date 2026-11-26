@@ -941,6 +941,9 @@ export class Display implements ClientHost {
       case 'wl_data_device_manager':
         this.clipboard.bind(res);
         break;
+      case 'ext_data_control_manager_v1':
+        this.clipboard.bindControl(res);
+        break;
       case 'zwp_text_input_manager_v3':
         this.textInputs.bind(res);
         break;
@@ -3377,7 +3380,7 @@ export class Display implements ClientHost {
     return this.clipboard.readData(type);
   }
 
-  /** `data` as the selection, offered to the client with the keyboard: text, or bytes by type (hostData()). */
+  /** `data` as the selection: text, or bytes by type (hostData()). */
   writeClipboard(data: string | Record<string, Uint8Array | Blob | string>): void {
     this.clipboard.write(hostData(data));
   }
@@ -3394,7 +3397,7 @@ export class Display implements ClientHost {
     this.clipboard.write(data);
   }
 
-  /** The client with the keyboard copied text: on a page with the clipboard, the page gets it. */
+  /** The process with the keyboard copied text: on a page with the clipboard, the page gets it. */
   private copied(): void {
     const screen = this.screen;
     if (!screen?.clipboard) return;
