@@ -125,6 +125,7 @@ src	*	*/versioneer-*.whl	-
 src	*	*/pybind11-*.whl	-
 src	*	*/maturin-*.whl	-
 
+pin	875eca2	build-busybox.sh	sha256
 pin	25fccdd	build-python.sh	python_sha256 openssl_sha256 sqlite_sha256 zlib_sha256 bzip2_sha256 xz_sha256 zstd_sha256
 pin	25fccdd	Dockerfile	LLVM_SRC_SHA256
 pin	a8057c3	build-tzdata.sh	tzdata_sha256 tzcode_sha256

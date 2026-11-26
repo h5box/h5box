@@ -89,12 +89,10 @@
 | `egui-webgpu-gl-demo.wasm` | 同上，先 WebGPU、没有 adapter 时走 wgpu 的 GLES 后端 | h5box 自己的代码（h5box-wgpu、libwebgpu、libEGL、libGLESv2）, egui-webgpu-gl-demo 链接的 crate, Rust 标准库, webgpu-headers, Khronos 的头文件, Wayland 的 libwayland-client、-egl, libxkbcommon, wali-musl, compiler-rt builtins | 许可清单见 `LICENSES/rust-crates/` | egui-webgpu |
 | `egui-webgpu-demo.desktop`<br>`egui-webgpu-demo.svg`<br>`egui-webgpu-gl-demo.desktop`<br>`egui-webgpu-gl-demo.svg` | 这两个示例的桌面条目与通用图标 | h5box 自己的代码 | Apache-2.0 | egui-webgpu |
 | `wl-copy.wasm`<br>`wl-paste.wasm` | Wayland 剪贴板读写，镜像点名时安装 | wl-clipboard-rs, Rust 标准库, wali-musl, compiler-rt builtins | MIT OR Apache-2.0。依赖见 `LICENSES/rust-crates/crates.tsv`，协议声明见 `LICENSES/wl-clipboard-rs/wayland-protocols.txt` | wl-clipboard |
-| `wordcraft.wasm`<br>`wordcraft-cli.wasm` | WordCraft 原生桌面版与命令行版，镜像点名时安装 | WordCraft、craft-libs、craft-i18n、storytold/egui、storytold/winit、各程序链接的 Rust crate、Rust 标准库、静态 EGL、GLES、Wayland、fontconfig、FreeType、Expat、HarfBuzz subsetter、wali-musl、compiler-rt builtins | MIT OR Apache-2.0；字体和各依赖见 `LICENSES/` 与 `LICENSES/rust-crates/` | wordcraft |
-| `wordcraft.desktop`<br>`wordcraft.svg` | WordCraft 的桌面入口与原始 SVG 图标 | WordCraft 自己的资源，图标由 WordCraft 源码提供 | MIT OR Apache-2.0 | wordcraft |
-| `fonts-office.tar.gz` | Carlito、Caladea、Liberation Sans、Liberation Serif、Liberation Mono，及 fontconfig 的别名和缓存 | craft-fonts 的字体 | SIL Open Font License 1.1，五个字族各带自己的原文；配置与缓存 Apache-2.0 OR MIT | craft-fonts |
-| `wordcraft.wasm`<br>`wordcraft-cli.wasm` | WordCraft 原生桌面版与命令行版，镜像点名时安装 | WordCraft、craft-libs、craft-i18n、storytold/egui、storytold/winit、各程序链接的 Rust crate、Rust 标准库、静态 EGL、GLES、Wayland、fontconfig、FreeType、Expat、HarfBuzz subsetter、wali-musl、compiler-rt builtins | MIT OR Apache-2.0；字体和各依赖见 `LICENSES/` 与 `LICENSES/rust-crates/` | wordcraft |
-| `wordcraft.desktop`<br>`wordcraft.svg` | WordCraft 的桌面入口与原始 SVG 图标 | WordCraft 自己的资源，图标由 WordCraft 源码提供 | MIT OR Apache-2.0 | wordcraft |
-| `fonts-office.tar.gz` | Carlito、Caladea、Liberation Sans、Liberation Serif、Liberation Mono，及 fontconfig 的别名和缓存 | craft-fonts 的字体 | SIL Open Font License 1.1，五个字族各带自己的原文；配置与缓存 Apache-2.0 OR MIT | craft-fonts |
+| `wordcraft.wasm` | WordCraft 原生桌面版，含简中界面 | WordCraft, craft-libs, craft-i18n, craft-fonts, VectorCraft, storytold/egui, storytold/winit, 链接的 Rust crate, Rust 标准库, h5box 的 libEGL、libGLESv2, Khronos 的头文件, Wayland 的 libwayland-client、-egl, libxkbcommon, fontconfig, FreeType, Expat, wali-musl, compiler-rt builtins | MIT OR Apache-2.0。字体及各依赖的原文见 `LICENSES/` | wordcraft |
+| `wordcraft-cli.wasm` | WordCraft 命令行版 | WordCraft, craft-libs, VectorCraft, 链接的 Rust crate, Rust 标准库, fontconfig, FreeType, Expat, wali-musl, compiler-rt builtins | MIT OR Apache-2.0。各依赖的原文见 `LICENSES/` | wordcraft |
+| `wordcraft.desktop`<br>`wordcraft.svg` | WordCraft 桌面条目与图标 | h5box 的桌面条目, WordCraft 的 SVG 图标 | Apache-2.0（条目）、MIT OR Apache-2.0（图标） | wordcraft |
+| `fonts-office.tar.gz` | Word 文档常用字体的度量兼容替代字体、别名配置与缓存 | craft-fonts, h5box 的别名配置, fontconfig（fc-cache 生成缓存） | OFL-1.1（各字体原样且分别附许可原文），Apache-2.0（配置） | wordcraft |
 | `foot.svg`<br>`foot.png` | h5box 画的终端图标（用 foot 的图标名） | h5box 自己的代码 | Apache-2.0 | desktop-icons |
 | `es2gears.desktop`<br>`es2gears.svg`<br>`imgui-demo.desktop`<br>`imgui-demo.svg`<br>`imgui-wgpu-demo.desktop`<br>`imgui-wgpu-demo.svg`<br>`lvgl-demo.desktop`<br>`lvgl-demo.svg`<br>`raylib-demo.desktop`<br>`raylib-demo.svg`<br>`sdl3-demo.desktop`<br>`sdl3-demo.svg`<br>`wgpu-rs-triangle.desktop`<br>`wgpu-rs-triangle.svg`<br>`wgpu-rs-triangle-both.desktop`<br>`wgpu-rs-triangle-both.svg`<br>`wgpu-rs-triangle-webgpu.desktop`<br>`wgpu-rs-triangle-webgpu.svg`<br>`wgpu-triangle.desktop`<br>`wgpu-triangle.svg`<br>`wgpu-windows.desktop`<br>`wgpu-windows.svg` | h5box 的桌面条目与通用图标（`app.svg`，各一份同样的） | h5box 自己的代码 | Apache-2.0 | desktop |
 @WHEEL_FILES@
@@ -189,6 +187,15 @@
 | Dear ImGui（含 ProggyClean、ProggyForever 字体） | 1.93.0 | MIT（`imstb_*.h` 是 stb 的，MIT 或公有领域；两种字体是 MIT） | <https://github.com/ocornut/imgui> | `upstream/imgui/imgui-1.93.0.tar.gz`<br>`f7bf6bc76e5d79d40d751096663e6c5d18daf08129dd52e7f7b09e4251c8eeee` | — | `LICENSES/imgui/` |
 | Noto Sans SC 的常规体（noto-cjk Sans2.004 的发布附件 `18_NotoSansSC.zip` 里的 `NotoSansSC-Regular.otf`） | 2.004 | OFL-1.1 | <https://github.com/notofonts/noto-cjk> | `upstream/noto-sans-sc/18_NotoSansSC.zip`<br>`4d107c09ada479d3e48b6e78c83835773cbd9214bf6e12cdb7b60f8e068292ec` | — | `LICENSES/noto-sans-sc/` |
 | DejaVu Sans Mono 的常规、粗体（取自 matplotlib 的 wheel，与 `dejavu-fonts-ttf-2.35.tar.bz2` 里的逐字节相同） | 2.35 | Bitstream Vera 与 Arev 的字体许可（宽松；DejaVu 自己的改动属公有领域），见 `LICENSE_DEJAVU` | <https://dejavu-fonts.github.io/> | upstream/matplotlib/ 的 sdist 里的 `lib/matplotlib/mpl-data/fonts/ttf/` | — | `LICENSES/matplotlib/` |
+| WordCraft | 0.18.1（77a530b1796b7d19cfac3242502bf294751606b9） | MIT OR Apache-2.0 | <https://github.com/storytold/wordcraft> | `upstream/wordcraft/wordcraft-77a530b1796b7d19cfac3242502bf294751606b9.tar.gz`<br>`f377bb00e7b9d58d861bcebe06f16e01b8ced550731bd11fae75072e98f43581` | `wordcraft-*.patch` | `LICENSES/wordcraft/` |
+| craft-libs | b436ae992591173ce53fdb1314421ba2d8897e49 | MIT OR Apache-2.0，各 crate 自带材料见原文 | <https://github.com/storytold/craft-libs> | `upstream/craft-libs/craft-libs-b436ae992591173ce53fdb1314421ba2d8897e49.tar.gz`<br>`9ba5e250ef694f3192ac69ddc77197ee55e3bbfeaa838362708465c66ff0e4ee` | `wordcraft-craft-dialogs.patch`、`wordcraft-craft-ui-shell.patch`、`craft-proof-no-language-data.patch` | `LICENSES/craft-libs/` |
+| craft-i18n（仅简中界面翻译） | e56d26244bbac099bfd42e23fb12f78a4be418a7 | MIT OR Apache-2.0 | <https://github.com/storytold/craft-i18n> | `upstream/craft-i18n/craft-i18n-e56d26244bbac099bfd42e23fb12f78a4be418a7.tar.gz`<br>`87281178f13a4f9fe07689a7a424d732c4a1c355d199b996975ec6979a701d67` | — | `LICENSES/craft-i18n/` |
+| craft-fonts（Noto Sans CJK SC、Carlito、Caladea、Liberation） | 26a79230872f9b2acd3dd68500677e294350ab94 | OFL-1.1，各字族有独立的版权与许可原文 | <https://github.com/storytold/craft-fonts> | `upstream/craft-fonts/craft-fonts-26a79230872f9b2acd3dd68500677e294350ab94.tar.gz`<br>`fd0c45f6d2c73ccc731df75ef501354d263238fbc09e96c6ab9528ad20031f90` | Noto Sans CJK SC 按简中界面裁字 | `LICENSES/craft-fonts/` |
+| storytold/egui | f5025284445ea19c35f746d96fc0b75468b3f560 | MIT OR Apache-2.0，内置字体见各自原文 | <https://github.com/storytold/egui> | `upstream/storytold-egui/storytold-egui-f5025284445ea19c35f746d96fc0b75468b3f560.tar.gz`<br>`9626ca1e2d34cf5608a053e7bc7396728c340928851b0eac538a185b676e89db` | 平台特性由 `patch-wasm-linux.sh` 调整 | `LICENSES/storytold-egui/` |
+| storytold/winit | a517b3846ee8457d84ee4975110bfda6797c44dc | Apache-2.0 | <https://github.com/storytold/winit> | `upstream/storytold-winit/storytold-winit-a517b3846ee8457d84ee4975110bfda6797c44dc.tar.gz`<br>`eab3db81fad2cc673c892819442d55bdfe577c8fb484e78f3018b392693856c8` | `winit-0.30-no-kwin-blur.patch` | `LICENSES/storytold-winit/` |
+| VectorCraft | 6b3a6b8788ebcb420d69449199cbdf323888d27e | MIT OR Apache-2.0 | <https://github.com/storytold/vectorcraft> | `upstream/vectorcraft/vectorcraft-6b3a6b8788ebcb420d69449199cbdf323888d27e.tar.gz`<br>`806eb46aebb281ac0a81cb42f97914ab9c46d3b6d5b594b0a43af999aa6e87a6` | — | `LICENSES/vectorcraft/` |
+| winprint（含 craft-winprint-gdi） | 64e7afd4d1483512385012c340ecaaaf0f3beb7f | BSD-3-Clause（winprint）、MIT OR Apache-2.0（craft-winprint-gdi） | <https://github.com/storytold/winprint.rs> | `upstream/winprint/winprint-64e7afd4d1483512385012c340ecaaaf0f3beb7f.tar.gz`<br>`582322da06e9827ee4b94c9d1f3d1f26c0e645208bf877c8f71efdac084014b7` | 只保留当前目标可编的部分 | `LICENSES/winprint/` |
+| HarfBuzz subsetter（宿主构建时裁界面字形） | f32ed1e548eaa8852bff47e49a90629a013a2faa | MIT-Modern-Variant（HarfBuzz）、MIT（Rust 绑定） | <https://github.com/storytold/harfbuzz> | `upstream/harfbuzz-subset/harfbuzz-subset-f32ed1e548eaa8852bff47e49a90629a013a2faa.tar.gz`<br>`6308725848a030f1492da3b8985a7a1166784e2e8e8a20007af138c5f1df1f25` | `harfbuzz-subset-vendor.patch` | `LICENSES/harfbuzz-subset/` |
 @WHEEL_COMPONENTS@
 
 ## 构建记录
@@ -197,7 +204,7 @@
 
 | 构建 | 仓库提交 | 工具链镜像与参数 | 依据 |
 | --- | --- | --- | --- |
-| busybox | 58df833（build-busybox.sh 自 ff7c7f8 未变） | h5box-toolchain:w5（推断，见右） | 程序里的版本串是“BusyBox v1.36.1 (2026-11-16 08:42:23 UTC)”，晚于 ff7c7f8（08:30）与 58df833（08:40），早于下一次改动；此后各个演示目录里都是这一份（demo-w6 起未变）。镜像里 libc 的补丁与 58df833 相同。 |
+| busybox | 875eca2 | h5box-toolchain:g12 | `build-busybox.sh` 打开 Unicode 支持，可显示中文文件名。BusyBox 上游版本与许可沿用 0.5.0。 |
 | bash | 7651796（build-bash.sh 自 ab92ce9 未变） | 当时的镜像（Dockerfile 与补丁同 7651796，标签已不在） | 7651796 记“各程序用修过的 libc 重编”，所记大小（预处理后约 1.94 MB）与这一份（1,939,065 字节）相符；程序里没有 f1b2825 之前 libc 会打印的字串。demo-w6 起未变。 |
 | git | b5159b4 | h5box-toolchain:w7-ffmpeg，GIT_SRC=src-fresh | 最初在 7651796 时编出；b5159b4 在这个镜像上按原样重编两次，git.wasm、tlsproxy.wasm 与这一份逐字节相同（见该提交的说明）。 |
 | curl | b5159b4 | h5box-toolchain:w7-ffmpeg，GIT_SRC=src-fresh（目录名进了断言信息） | 构建机的 w8-curlh2 的产物，sha256 与包里的相同；连编两次逐字节相同。 |
@@ -229,7 +236,7 @@
 | egui | 5a0deae | h5box-toolchain-rust:g14 | 用与 wgpu 示例相同的 Wayland、GLES 前缀，执行 `rust/build-egui.sh`，再做 Asyncify 和信号检查。两种构建各有一份 `rust/egui-*-demo.crates.txt`。桌面文件由 `desktop.mjs` 生成。 |
 | egui-webgpu | 6ea9ca7 | h5box-toolchain-rust:g14 | 同 egui，前缀另要 build-webgpu.sh 的 libwebgpu；同一次 `rust/build-egui.sh` 编四个程序，glow、wgpu 两版与 5a0deae 的逐字节相同。只走 WebGPU 的一版用自己的工程副本，wgpu 按 `patch-wasm-linux.sh --webgpu-only` 改，egui-wgpu 另打 `rust/patches/egui-wgpu-0.37-webgpu-only.patch`（只改 adapter 日志行里的厂商名）。`rust/h5box-wgpu/` 是路径依赖（h5box 的）。 |
 | wl-clipboard | 8ad6f03 | h5box-toolchain-rust:g14 | 执行 `rust/build-wl-clipboard.sh`，再做 Asyncify 和信号检查。使用 Rust Wayland 后端，构建时应用 rustix 与 `libc-0.2-wali-cmsg.patch`。 |
-| wordcraft | 654d97d | h5box-toolchain-rust:g14 | `rust/build-craft.sh rust/craft/wordcraft.env` 固定 WordCraft、craft-libs、两个 storytold 分叉、简中翻译与界面字体。以 `opt-level=z`、fat LTO、一个 codegen unit 编译，静态链 EGL、GLES、Wayland、xkbcommon、fontconfig、FreeType、Expat；宿主 HarfBuzz subsetter 用 g++。WALI 平台补丁和 WordCraft 的 Glow、服务、字体、光标补丁在 `patches/`，两个 Wasm 均经 Asyncify 和信号检查。 |
+| wordcraft | @WORDCRAFT_COMMIT@ | h5box-toolchain-rust:g14 | `rust/build-craft.sh rust/craft/wordcraft.env` 固定 WordCraft、craft-libs、两个 storytold 分叉、简中翻译与界面字体。以 `opt-level=z`、fat LTO、一个 codegen unit 编译，静态链所用的 EGL、GLES、Wayland、xkbcommon、fontconfig、FreeType、Expat。宿主 HarfBuzz subsetter 用 g++。两个 Wasm 均经 Asyncify 和信号检查。`fonts-office.mjs` 装原有字面和别名配置，用盒内的 fc-cache 生成缓存。 |
 | desktop-foot | 68d1d92 | 无 | build-foot.sh 自 68d1d92 起把 foot 发布包里的 `foot.desktop` 原样放进输出目录，desktop.mjs 放进程序包。 |
 | desktop-icons | 8f3a273 | 无（`node tools/toolchain/desktop.mjs`） | `tools/toolchain/desktop/foot.svg` 与它按 48 像素画出的 `foot.png`，原样放进程序包（程序目录里有 `foot.wasm` 时）。 |
 | lua | —（WALI 项目编的） | WALI 的工具链（c8a7c99：wali-musl 243ec00、llvm-22 的 builtins） | 取自 WALI 仓库 c8a7c99 的 examples/precompiled/lua/lua.wasm（blob 7519d680，与 WALI 现在的 HEAD 0aed9c2 相同），经 tools/prepare-wasm.mjs（不加 -O）处理后与包里逐字节相同。 |
@@ -270,6 +277,8 @@
 - **桌面条目与图标**：`foot.desktop` 是 foot 发布包里的原样；它旁边的 `foot.svg`、`foot.png` 是 h5box 自己画的（foot 自己的图标不带）。别的 `.desktop` 与 `.svg` 是 h5box 的最小条目与通用图标。
 
 - **eframe**：以 `rust/egui-demo/Cargo.lock` 固定依赖。构建时为 WALI 调整 crate 的平台条件和 rustix 0.38，并关闭 winit 0.30 的 KDE 模糊；`egui-webgpu-demo` 另把 egui-wgpu 的 adapter 日志行改成只写厂商号（没有 wgpu-hal 的厂商表）。配方和补丁在对应的工具链源码包。程序内置 Hack（MIT 与 Bitstream Vera）、Ubuntu Light（Ubuntu Font Licence 1.0）和 egui 图标字体（MIT），原文在 `LICENSES/rust-crates/epaint_default_fonts-0.37.0/`。`self_cell` 使用 Apache-2.0。中文使用另装的 Noto Sans SC。
+
+- **WordCraft** 的 JPEG 编码使用 Independent JPEG Group 的代码，经 libjpeg-turbo 移植到 `jpeg-encoder`。原版权和许可在 `LICENSES/rust-crates/jpeg-encoder-0.6.1/src/fdct.rs`。`webpki-roots` 附 CDLA-Permissive-2.0 原文。ring 的 ISC、BoringSSL 和其他代码的许可在 `LICENSES/rust-crates/ring-0.17.14/`。两个程序的 crates.io 及 Git 依赖分别见 `LICENSES/rust-crates/crates.tsv`、`LICENSES/rust-crates/git-crates.tsv`。桌面版内嵌按简中界面裁过的 Noto Sans CJK SC，办公字体原样分发。各字族的 `OFL.txt` 在 `LICENSES/craft-fonts/fonts/` 下。
 
 ### h5box 自己的部分
 

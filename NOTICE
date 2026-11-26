@@ -534,6 +534,12 @@ with their MIT, Bitstream Vera, Ubuntu Font Licence and SIL Open Font
 License notices. The HarfBuzz subsetter's C++ sources (MIT-Modern-Variant)
 and its Rust wrapper (MIT) are used when building on the host.
 
+The optional fonts-office.tar.gz layer carries twenty unchanged font faces
+from the same craft-fonts commit. Carlito, Caladea and the Liberation Sans,
+Serif and Mono families retain their separate SIL Open Font License 1.1
+texts and copyright notices. The layer also contains h5box's fontconfig
+aliases and caches made by fc-cache.
+
 The recipe also patches ring 0.17.14 (Apache-2.0 AND ISC, including its
 BoringSSL and fiat notices), cap-primitives 4.0.3 (Apache-2.0 WITH
 LLVM-exception OR Apache-2.0 OR MIT), dirs-sys 0.5.0 (MIT OR Apache-2.0),
