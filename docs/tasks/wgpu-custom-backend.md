@@ -71,8 +71,10 @@ Chromium 上起动到第一帧 212–218 ms 对 86–87 ms（webgpu.md“数字�
 
 ## 不做
 
-- 改 wali-musl 的 `syscall()`：去掉 Rust 程序的 Asyncify 要靠它，项目所有者还没定。程序照旧过 Asyncify（预处理后大约 22%，数字里照实写）。
-- egui 与 eframe（钉在 winit 0.30，编不出来）、Dawn 写的 C++ 示例、webgpu.h 的扩展与各实现的私有扩展、真 GPU 上的测量（webgpu.md“要人测的”）。
+- 改 wali-musl 的 `syscall()`（去掉 Rust 程序的 Asyncify 要靠它）：项目所有者 11-26 已同意，另外做，会换工具链镜像。这里照旧用
+  现在的镜像、照旧过 Asyncify（预处理后大约大 22%），数字照实写；换了镜像以后重编、重量一次。
+- eframe 的 GLES 示例见 [webgpu.md](../webgpu.md#eframe-037-第-4-项)。这份任务不接 eframe，也不做 Dawn 写的 C++ 示例、
+  webgpu.h 的扩展与各实现的私有扩展或实体 GPU 的测量。
 - 不动 GLES 那条执行端与二期的 GL 程序。
 
 ## 验收
