@@ -31,7 +31,8 @@ describe('Node.js runtime: worker_threads', { skip }, () => {
 
   /**
    * Runs `script` (a CommonJS module at /tmp/<name>) with node; resolves with its output. One that fails says how far
-   * it got: its output, and for one that did not end, what its threads were doing before it was killed.
+   * it got: its output, what it noted in /tmp/<name>.state if it keeps one, and for one that did not end, what its
+   * threads were doing before it was killed.
    */
   const run = async (name: string, script: string, args: string[] = []) => {
     t.kernel.writeFile(`/tmp/${name}`, script, 0o644);
@@ -39,7 +40,8 @@ describe('Node.js runtime: worker_threads', { skip }, () => {
     const look = setTimeout(() => (stuck = threads()), LOOK_MS);
     const r = await t.exec(['/usr/bin/node', ...args, `/tmp/${name}`], { cwd: '/tmp', timeoutMs: RUN_MS });
     clearTimeout(look);
-    const what = `exit ${r.code}\n--- stdout\n${r.stdout}\n--- stderr\n${r.stderr}${stuck && `\n--- threads ${LOOK_MS} ms in\n${stuck}\n--- kernel log\n${t.logs.slice(-20).join('\n')}`}`;
+    const state = await t.kernel.readFile(`/tmp/${name}.state`).then((b) => new TextDecoder().decode(b), () => '');
+    const what = `exit ${r.code}\n--- stdout\n${r.stdout}\n--- stderr\n${r.stderr}${state && `\n--- /tmp/${name}.state\n${state}`}${stuck && `\n--- threads ${LOOK_MS} ms in\n${stuck}\n--- kernel log\n${t.logs.slice(-20).join('\n')}`}`;
     assert.equal(r.stderr, '', what);
     assert.equal(r.code, 0, what);
     return r.stdout;
@@ -378,13 +380,17 @@ describe('Node.js runtime: worker_threads', { skip }, () => {
 
   it('delivers what threads post just before they end (BroadcastChannel)', async () => {
     // Each thread posts and ends at once: the kernel may hear of its end before its message, which still arrives.
+    // The script notes how many messages it has and how its threads ended, for the report if it does not end.
     const out = await run(
       'last-words.js',
       `const { Worker, BroadcastChannel } = require('worker_threads');
+      const fs = require('fs');
       const bc = new BroadcastChannel('bye');
       let got = 0;
-      bc.onmessage = () => { if (++got === 50) { console.log('all', got); bc.close(); } };
-      for (let i = 0; i < 50; i++) new Worker("const bc = new (require('worker_threads').BroadcastChannel)('bye'); bc.postMessage(1); bc.close();", { eval: true });`,
+      const ended = [];
+      const note = () => fs.writeFileSync('/tmp/last-words.js.state', got + ' messages; ' + ended.length + ' threads ended: ' + ended.join(' ') + '\\n');
+      bc.onmessage = () => { got++; note(); if (got === 50) { console.log('all', got); bc.close(); } };
+      for (let i = 0; i < 50; i++) new Worker("const bc = new (require('worker_threads').BroadcastChannel)('bye'); bc.postMessage(1); bc.close();", { eval: true }).on('exit', (code) => { ended.push(code); note(); });`,
     );
     assert.equal(out, 'all 50\n');
   });

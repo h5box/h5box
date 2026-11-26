@@ -275,9 +275,9 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
   字符都显示成 `?`（GNU `ls`、bash 正常）。已改 `build-busybox.sh` 重编（875eca2），新的 `busybox.wasm` 在工作站
   `w10/apps-bbu.tgz`，随下一个带程序包的版本发出（[third-party-programs.md](third-party-programs.md)“下一个带程序包的版本要加的”）。
 - 接着做：应用包第 2–6 步（[app-packages.md](app-packages.md)“分步”）；盒里页面与控制面分源。
-- 门槛里的偶发：单跑集成 11 路时 worker 的 BroadcastChannel（bash 会话中止后多一个换行那条已修，[agent.md](agent.md) 的“中止”）：任务书
-  [tasks/gate-flakes.md](tasks/gate-flakes.md)，项目所有者 11-27 安排队友去做（不连工作站，门槛由主会话跑）。查这条时找到的 bash
-  竞争（中止时偶尔弄死 shell）已打补丁，`bash.wasm` 待在工作站重编进程序包（[third-party-programs.md](third-party-programs.md)“下一个带程序包的版本要加的”）。
+- bash 在 `wait_for` 换 SIGINT 处理函数时的竞争（agent 中止命令时偶尔弄死 shell）已打补丁，`bash.wasm` 待在工作站重编进程序包
+  （[third-party-programs.md](third-party-programs.md)“下一个带程序包的版本要加的”）。门槛偶发的两条：中止后多一个换行已修，
+  BroadcastChannel 那条查到哪里见 [testing.md](testing.md) 的偶发清单。
 - WordCraft 原生版按 [tasks/wordcraft.md](tasks/wordcraft.md) 分步移植。第一步已支持 `ext_data_control_v1`，和普通 Wayland 客户端、
   嵌入方共用选区。`wl-copy`、`wl-paste` 由镜像点名安装。桌面版和命令行版的构建配方待下一步，文件对话框用内置选择框。
 - wali-musl 的 `syscall()` 不带 fork（项目所有者 11-26 同意，这边做）：现在 std 的锁经 `syscall()` 带进 `SYS_fork`，Rust 程序整个过
