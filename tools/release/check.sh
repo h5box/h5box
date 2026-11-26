@@ -11,7 +11,8 @@
 #     patches a recipe applies are in patches/ as its commit has them, and a pure-Python wheel is its project's
 #     as published (or that with build.sh's .pyc added);
 #   - every crate that the list of a Rust extension or of a cargo line names and its Cargo.lock takes from
-#     crates.io is in rust/crates/ with the checksum the Cargo.lock gives, in both crates.tsv, with its licence files;
+#     crates.io is in rust/crates/ and in both crates.tsv with its licence files, and Git crates name their pinned
+#     source archives in both git-crates.tsv files;
 #   - every h5box/ archive that the three documents name is in the source attachment, and so is the tree
 #     of each commit that THIRD-PARTY.md's 构建记录 gives;
 #   - what components.tsv's omit lines name is in archive/ (stage.sh's, with its SHA256SUMS) and not in the source
@@ -121,8 +122,8 @@ rows wheel | while IFS="$tab" read -r r c x; do
   fi
 done
 
-# --- the programs' sources that components.tsv's up lines name, and their licence files --------------------
-rows up | while IFS="$tab" read -r comp file f; do
+# --- the programs' sources that components.tsv names, and their licence files --------------------
+program_srcs | while IFS="$tab" read -r comp file f; do
   a=$(at "upstream/$comp/$file")
   grep -q "^[0-9a-f]\{64\}  upstream/$comp/$file\$" "$TMPD/sums" || { fail "upstream/$comp/$file is not there"; continue; }
   [ "$f" = - ] && continue
@@ -130,31 +131,83 @@ rows up | while IFS="$tab" read -r comp file f; do
     licence "$a" "$m" | cmp -s - "$B/LICENSES/$comp/$(licpath "$m" "$file")" || fail "LICENSES/$comp/$(licpath "$m" "$file") is not $m of $file"
   done
 done
-echo "programs' sources: $(rows up | wc -l) up lines"
+echo "programs' sources: $(program_srcs | wc -l) archives"
 cmp -s "$here/../../LICENSES/wayland-protocols.txt" "$B/LICENSES/wl-clipboard-rs/wayland-protocols.txt" ||
   fail "LICENSES/wl-clipboard-rs/wayland-protocols.txt differs from the repository's notices"
 
+# The Git snapshots are pinned separately from registry checksums. Check the package and the provenance row.
+rows git-src | while IFS="$tab" read -r comp file url rev sha members; do
+  p="upstream/$comp/$file"
+  grep -qxF "$sha  $p" "$TMPD/sums" || fail "$p does not match the pinned snapshot $sha"
+  section 组件 | grep -F "\`LICENSES/$comp/\`" | grep -F "<$url>" | grep -F "$rev" | grep -F "$sha" >/dev/null ||
+    fail "组件 $comp: no row with the pinned Git source and archive hash"
+done
+# The desktop icon and the notices embedded in the office font layer come from the pinned snapshots.
+wordcraft_source=$(rows git-src | awk -F '\t' '$1 == "wordcraft" {print "upstream/" $1 "/" $2}')
+licence "$(at "$wordcraft_source")" assets/app-icon/hicolor/scalable/apps/ai.storyteller.wordcraft.svg |
+  cmp -s - "$B/apps/wordcraft.svg" || fail "apps/wordcraft.svg differs from the pinned upstream icon"
+for face in carlito caladea liberation-sans liberation-serif liberation-mono; do
+  tar -xOf "$B/apps/fonts-office.tar.gz" "usr/share/fonts/office/$face/OFL.txt" |
+    cmp -s - "$B/LICENSES/craft-fonts/fonts/$face/OFL.txt" || fail "fonts-office.tar.gz: $face/OFL.txt differs from craft-fonts"
+done
+
+# Compare every office font, preserving its original bytes and its licence next to it.
+font_source=$(rows git-src | awk -F '\t' '$1 == "craft-fonts" {print "upstream/" $1 "/" $2}')
+members "$S/$font_source" | grep -E '^fonts/(carlito|caladea|liberation-(sans|serif|mono))/[^/]+[.]ttf$' | while read -r f; do
+  tar -xOf "$B/apps/fonts-office.tar.gz" "usr/share/fonts/office/${f#fonts/}" > "$TMPD/font"
+  licence "$S/$font_source" "$f" | cmp -s - "$TMPD/font" || fail "fonts-office.tar.gz: ${f#fonts/} differs from craft-fonts"
+done
+wordcraft_commit=$(rows cargo | awk -F '\t' '$1 == "wordcraft" {print $2}')
+wordcraft_tc=$(tc "$S/h5box" "$wordcraft_commit")
+for p in "$wordcraft_tc"/rust/patches/wordcraft-*.patch; do
+  cmp -s "$p" "$S/patches/${p##*/}" || fail "patches/${p##*/} is not $wordcraft_commit's"
+done
+
 # --- the crates of the Rust code -----------------------------------------------------------------------------
-rustlocks "$S/h5box" "$TMPD/sources.tsv" "$S/upstream" | while IFS="$tab" read -r r lockfile; do
+rustlocks "$S/h5box" "$TMPD/sources.tsv" "$S" > "$TMPD/rustlocks"
+: > "$TMPD/git-crates.tsv"
+while IFS="$tab" read -r r lockfile; do
   [ -e "$lockfile" ] || lockfile=$A/${lockfile#"$S/"}
   [ -f "$S/rust/$r.crates.txt" ] || { fail "rust/$r.crates.txt is not there"; continue; }
   lock "$lockfile" > "$TMPD/lock"
-  n=0
-  crates "$S/rust/$r.crates.txt" > "$TMPD/crates"
-  while read -r c v; do
-    sum=$(awk -v n="$c" -v v="$v" '$1 == n && $2 == v { print $3 }' "$TMPD/lock")
-    [ -n "$sum" ] || { fail "rust/$r.crates.txt: $c $v is not in ${lockfile##*/}'s Cargo.lock"; continue; }
-    [ "$sum" != - ] || continue
+  rustdeps "$S/rust/$r.crates.txt" "$TMPD/lock" > "$TMPD/deps" || { fail "rust/$r.crates.txt disagrees with Cargo.lock"; continue; }
+  [ -s "$TMPD/deps" ] || { fail "rust/$r.crates.txt is empty"; continue; }
+  n=0 g=0
+  while IFS="$tab" read -r c v l source sum; do
+    case $source in
+    -) continue ;;
+    git+*)
+      p=$(git_archive "$source")
+      [ -f "$S/$p" ] || { fail "$c $v: no source archive for $source"; continue; }
+      comp=${p%/*}
+      printf '%s\t%s\t%s\t%s\t%s\t%s\tLICENSES/%s/\n' "$c" "$v" "$l" "$r" "$source" "$p" "${comp#upstream/}" >> "$TMPD/git-crates.tsv"
+      g=$((g + 1))
+      continue ;;
+    registry+*) ;;
+    *) fail "unsupported Cargo.lock source $source"; continue ;;
+    esac
     n=$((n + 1))
-    echo "rust/crates/$c-$v.crate" >> "$TMPD/added"
-    [ "$(sha256sum < "$(at "rust/crates/$c-$v.crate")" 2>/dev/null | cut -c1-64)" = "$sum" ] || fail "rust/crates/$c-$v.crate is not there or not $sum"
-    [ -n "$(ls -A "$B/LICENSES/rust-crates/$c-$v" 2>/dev/null)" ] || fail "LICENSES/rust-crates/$c-$v/ is not there or empty"
-    grep -q "^$c$tab$v$tab$sum$tab" "$S/rust/crates/crates.tsv" || fail "rust/crates/crates.tsv has no row of $c $v"
+    p="rust/crates/$c-$v.crate"
+    echo "$p" >> "$TMPD/added"
+    a=$(at "$p")
+    [ -f "$a" ] && [ "$(sha256sum < "$a" | cut -c1-64)" = "$sum" ] ||
+      { fail "$p is not there or not $sum"; continue; }
+    a_lic="$B/LICENSES/rust-crates/$c-$v"
+    [ -n "$(ls -A "$a_lic" 2>/dev/null)" ] || fail "LICENSES/rust-crates/$c-$v/ is not there or empty"
+    for x in $(crate_members "$a" "$c" "$v"); do
+      licence "$a" "$x" | cmp -s - "$a_lic/$x" || fail "LICENSES/rust-crates/$c-$v/$x differs from $p"
+    done
+    grep -qF "$c$tab$v$tab$sum$tab" "$S/rust/crates/crates.tsv" || fail "rust/crates/crates.tsv has no row of $c $v"
     awk -F '\t' -v c="$c" -v v="$v" -v r="$r" '$1 == c && $2 == v && index("," $4 ",", "," r ",")' "$B/LICENSES/rust-crates/crates.tsv" | grep -q . ||
       fail "LICENSES/rust-crates/crates.tsv has no row of $c $v linked into $r"
-  done < "$TMPD/crates"
-  echo "$r: $n crates from crates.io, of $(wc -l < "$TMPD/crates") in rust/$r.crates.txt"
-done
+  done < "$TMPD/deps"
+  echo "$r: $n crates from crates.io, $g from Git, of $(wc -l < "$TMPD/deps") in rust/$r.crates.txt"
+done < "$TMPD/rustlocks"
+LC_ALL=C sort -u "$TMPD/git-crates.tsv" > "$TMPD/git-crates.sorted"
+grep -v '^#' "$S/rust/git-crates.tsv" | cmp -s - "$TMPD/git-crates.sorted" ||
+  fail "rust/git-crates.tsv differs from the Git dependencies in Cargo.lock"
+cmp -s "$B/LICENSES/rust-crates/git-crates.tsv" "$S/rust/git-crates.tsv" ||
+  fail "LICENSES/rust-crates/git-crates.tsv differs from the source attachment"
 # A crate without licence files has those its crate-licence lines name, with their sha256, and its row lists them.
 rows crate-licence | while IFS="$tab" read -r c v x u h; do
   [ "$(sha256sum < "$B/LICENSES/rust-crates/$c-$v/$x" 2>/dev/null | cut -c1-64)" = "$h" ] ||
@@ -199,7 +252,7 @@ done
 # is in the source attachment or in archive/.
 {
   (cd "$PREV/h5box-apps-$P-source" && find . \( -type f -o -type l \) ! -path './patches/*') | grep -v -x -F -f "$R/work/skip.list" | sed 's|^\./||'
-  { rows up; rows part; } | awk -F '\t' '{ print "upstream/" $1 "/" $2 }'
+  { program_srcs; rows part; } | awk -F '\t' '{ print "upstream/" $1 "/" $2 }'
   awk -F '\t' '$7 != "-" { n = split($5, u, "/"); print "upstream/" $7 "/" u[n] }' "$TMPD/sources.tsv"
   cat "$TMPD/added"
 } | LC_ALL=C sort -u > "$TMPD/expected"
