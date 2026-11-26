@@ -67,11 +67,13 @@ export const NEEDS = {
 /**
  * Files an image has only when `programs` names them (or a file named needs them): not in an image of every file of
  * the apps directory, the demo's among them. foot is the display's terminal, lvgl-demo LVGL's widgets demo, and
- * gles2-demo, gles3-check, es2gears and sdl3-gl-demo draw with OpenGL ES (wgpu-triangle with WebGPU, wgpu-rs-triangle with wgpu): of use only to an embedder that shows the
- * display (docs/display.md, docs/gui.md), or to the browser tests. fonts-noto-sans-sc is the CJK font layer
- * (tools/toolchain/fonts-cjk.mjs, docs/images.md): 8 MB that only an embedder who wants those characters drawn takes.
+ * gles2-demo, gles3-check, es2gears and sdl3-gl-demo draw with OpenGL ES (wgpu-triangle with WebGPU; wgpu-rs-triangle
+ * and its -webgpu and -both builds with wgpu; wgpu-compute and wgpu-rs-compute compute with WebGPU): of use only to an
+ * embedder that shows the display (docs/display.md, docs/gui.md), or to the browser tests. fonts-noto-sans-sc is the
+ * CJK font layer (tools/toolchain/fonts-cjk.mjs, docs/images.md): 8 MB that only an embedder who wants those
+ * characters drawn takes.
  */
-export const NAMED_ONLY = new Set(['foot.wasm', 'foot-data.tar.gz', 'lvgl-demo.wasm', 'gles2-demo.wasm', 'gles3-check.wasm', 'es2gears.wasm', 'sdl3-gl-demo.wasm', 'raylib-demo.wasm', 'imgui-demo.wasm', 'wgpu-triangle.wasm', 'wgpu-compute.wasm', 'wgpu-windows.wasm', 'imgui-wgpu-demo.wasm', 'wgpu-rs-triangle.wasm', 'fonts-noto-sans-sc.tar.gz']);
+export const NAMED_ONLY = new Set(['foot.wasm', 'foot-data.tar.gz', 'lvgl-demo.wasm', 'gles2-demo.wasm', 'gles3-check.wasm', 'es2gears.wasm', 'sdl3-gl-demo.wasm', 'raylib-demo.wasm', 'imgui-demo.wasm', 'wgpu-triangle.wasm', 'wgpu-compute.wasm', 'wgpu-windows.wasm', 'imgui-wgpu-demo.wasm', 'wgpu-rs-triangle.wasm', 'wgpu-rs-triangle-webgpu.wasm', 'wgpu-rs-triangle-both.wasm', 'wgpu-rs-compute.wasm', 'fonts-noto-sans-sc.tar.gz']);
 
 /** Files without which a part of a program does not work: the image has the program all the same. */
 export const WANTS = {

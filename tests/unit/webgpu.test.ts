@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { describe, it } from 'node:test';
-import { generateC, OUT } from '../../tools/gen-webgpu.mjs';
+import { generateC, generateRust, OUT, RUST_OUT } from '../../tools/gen-webgpu.mjs';
 import { DATA_INLINE, DATA_POINTER } from '../../src/gpu/commands.ts';
 import { GPU_API_GLES, GPU_API_WEBGPU, type ToGpu } from '../../src/gpu/protocol.ts';
 import { BELL, RESULT, RingError, RingReader, RingWriter, STATE, STATE_LOST, STATE_OK } from '../../src/gpu/ring.ts';
@@ -161,6 +161,10 @@ const tick = () => new Promise((r) => setTimeout(r, 0));
 describe('webgpu: the C half', () => {
   it('tools/toolchain/webgpu/wgpu-gen.h is what tools/gen-webgpu.mjs writes', async () => {
     assert.equal(fs.readFileSync(OUT, 'utf8'), await generateC(), 'run: node tools/gen-webgpu.mjs');
+  });
+
+  it('the wgpu backend\'s Rust declarations (h5box-wgpu/src/ffi.rs) are what tools/gen-webgpu.mjs writes', async () => {
+    assert.equal(fs.readFileSync(RUST_OUT, 'utf8'), await generateRust(), 'run: node tools/gen-webgpu.mjs');
   });
 
   it('every method has an op of its own, above the library\'s own ones and OpenGL ES\'s', () => {
