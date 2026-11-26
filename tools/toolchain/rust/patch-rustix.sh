@@ -21,14 +21,21 @@
 #   a WALI module based on the x86-64 UAPI (64-bit long, 32-bit pointers)
 #   and teach rustix the corresponding ioctl, epoll and syscall ABI.
 # - With --wali-epoll, also correct the layout of epoll events in rustix 1.1.
+# - With --vendor DIR, edit versioned copies made by cargo vendor instead
+#   of copying them again. Cargo's source replacement keeps the lock sources.
 set -eu
 
 wali_epoll=false
 case "${1-}" in
   --wali-epoll) wali_epoll=true; shift ;;
 esac
+vendor=
+if [ "$#" -eq 2 ] && [ "$1" = --vendor ]; then
+  vendor=$2
+  shift 2
+fi
 if [ "$#" -ne 0 ]; then
-  echo "usage: $0 [--wali-epoll]" >&2
+  echo "usage: $0 [--wali-epoll] [--vendor DIR]" >&2
   exit 2
 fi
 
@@ -66,12 +73,16 @@ patch_raw_04() {
 }
 
 [ -f Cargo.lock ] || { echo "no Cargo.lock here: run cargo generate-lockfile first" >&2; exit 1; }
-cargo fetch --target wasm32-wali-linux-musl >/dev/null
-registry=$(ls -d "${CARGO_HOME:-$HOME/.cargo}"/registry/src/index.crates.io-* | head -1)
-dest=.cargo/wali-rustix
-rm -rf "$dest"
-mkdir -p "$dest"
-echo '[patch.crates-io]' >.cargo/wali-rustix.toml
+if [ -n "$vendor" ]; then
+  dest=$vendor
+else
+  cargo fetch --target wasm32-wali-linux-musl >/dev/null
+  registry=$(ls -d "${CARGO_HOME:-$HOME/.cargo}"/registry/src/index.crates.io-* | head -1)
+  dest=.cargo/wali-rustix
+  rm -rf "$dest"
+  mkdir -p "$dest"
+  echo '[patch.crates-io]' >.cargo/wali-rustix.toml
+fi
 
 for crate in $(awk '/^name = "(rustix|linux-raw-sys)"$/ { n = $3; getline; v = $3; gsub(/"/, "", n); gsub(/"/, "", v); print n "-" v }' Cargo.lock); do
   name=${crate%-*}
@@ -79,7 +90,7 @@ for crate in $(awk '/^name = "(rustix|linux-raw-sys)"$/ { n = $3; getline; v = $
     rustix-0.38.*|rustix-1.1.*) ;;
     rustix-*) echo "$crate: patch supports rustix 0.38 and 1.1" >&2; exit 1 ;;
   esac
-  cp -r "$registry/$crate" "$dest/"
+  [ -n "$vendor" ] || cp -r "$registry/$crate" "$dest/"
   dir="$dest/$crate"
   case "$crate" in
     linux-raw-sys-0.4.*)
@@ -100,10 +111,14 @@ for crate in $(awk '/^name = "(rustix|linux-raw-sys)"$/ { n = $3; getline; v = $
         patch --batch --forward --fuzz=0 -d "$dir" -p1 <"$here/patches/rustix-1.1-wali-epoll.patch"
       fi ;;
   esac
+  if [ -n "$vendor" ]; then
+    "$here/patch-craft-platform.sh" --clear-checksum "$dir"
+    continue
+  fi
   case "$crate" in
     rustix-0.38.*|linux-raw-sys-0.4.*)
       printf '"%s" = { package = "%s", path = "%s/%s" }\n' "$crate" "$name" "$PWD" "$dir" ;;
     *) echo "$name = { path = \"$PWD/$dir\" }" ;;
   esac >>.cargo/wali-rustix.toml
 done
-cat .cargo/wali-rustix.toml
+[ -n "$vendor" ] || cat .cargo/wali-rustix.toml
