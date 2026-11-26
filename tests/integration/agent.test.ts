@@ -227,7 +227,7 @@ describe('shell session', { skip: !BUSYBOX && 'needs bash or BusyBox in demo/app
         console.log(`  ${name}: an abort ended ${started.length} processes in ${ms} ms`);
         assert.equal(own.pid, pid);
         const next = await own.run('echo "$? $PWD"; f; kill -0 $EARLY && echo early; jobs | wc -l');
-        assert.equal(next.output, '130 /tmp\nf kept\nearly\n1\n');
+        assert.equal(next.output, '130 /tmp\nf kept\nearly\n1\n', `the next command: ${JSON.stringify({ stdout: next.stdout, stderr: next.stderr })}`);
         assert.equal((await other.run('kill -0 $THEIRS && echo theirs')).output, 'theirs\n');
         assert.ok(after.some((p) => p.argv.join(' ') === 'sleep 303'), "box.exec()'s command is left alone");
         execAbort.abort();
@@ -266,6 +266,27 @@ describe('shell session', { skip: !BUSYBOX && 'needs bash or BusyBox in demo/app
         assert.equal((await own.run('echo next')).output, 'next\n');
       } finally {
         abort.abort();
+        await own.close();
+      }
+    });
+
+    // Jobs that write without pause: the box serves some of their writes in the same go as the shell's mark.
+    it(`gives what its jobs write as the mark comes to the aborted command, not to the next (${name})`, { skip }, async () => {
+      const own = await ShellSession.start(box, { cwd: '/root', killGraceMs: 2000, ...(shell ? { shell: [...shell] } : {}) });
+      try {
+        for (let i = 1; i <= 8; i++) {
+          const abort = new AbortController();
+          let started = false;
+          const run = own.run('yes x >&2 & yes y & yes z >&2 & sleep 300', { signal: abort.signal, onOutput: () => void (started = true) });
+          for (let k = 0; k < 500 && !started; k++) await new Promise((r) => setTimeout(r, 20));
+          abort.abort();
+          const r = await run;
+          assert.deepEqual([r.aborted, r.restarted], [true, null], `abort ${i}`);
+          const next = await own.run('echo next');
+          const got = JSON.stringify({ stdout: next.stdout.slice(0, 40), stderr: next.stderr.slice(0, 40) });
+          assert.equal(next.output, 'next\n', `abort ${i}: the next command has ${got}`);
+        }
+      } finally {
         await own.close();
       }
     });
