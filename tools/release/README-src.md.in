@@ -79,6 +79,10 @@ h5box-apps-@VERSION@-source/
 | `egui-glow-demo.wasm`、`egui-wgpu-demo.wasm` 与对应桌面文件 | rust、khronos、wayland、libxkbcommon、wali-musl 与 `rust/egui-*-demo.crates.txt` 列出的原始 crate | `h5box/toolchain-5a0deae.tar.gz` |
 | `egui-webgpu-demo.wasm`、`egui-webgpu-gl-demo.wasm` 与对应桌面文件 | rust、webgpu-headers、khronos（`-gl` 那版）、wayland、libxkbcommon、wali-musl 与 `rust/egui-webgpu*-demo.crates.txt` 列出的原始 crate | `h5box/toolchain-6ea9ca7.tar.gz` |
 | `wl-copy.wasm`、`wl-paste.wasm` | wl-clipboard-rs（上游地址与摘要见 THIRD-PARTY.md）、rust、wali-musl 与 `rust/wl-*.crates.txt` 列出的原始 crate | `h5box/toolchain-8ad6f03.tar.gz` |
+| `wordcraft.wasm`、`wordcraft-cli.wasm`、`wordcraft.desktop`、`wordcraft.svg` | WordCraft 0.18.1、craft-libs、craft-i18n、craft-fonts、storytold/egui、storytold/winit 与 `rust/wordcraft*.crates.txt` 列出的 crate | `h5box/toolchain-654d97d.tar.gz`、`upstream/wordcraft/`、`upstream/craft-libs/`、`upstream/craft-i18n/`、`upstream/craft-fonts/`、`upstream/storytold-egui/`、`upstream/storytold-winit/` |
+| `fonts-office.tar.gz` | Carlito、Caladea、Liberation 字体及各自的 OFL-1.1 原文，fontconfig 别名与缓存由 h5box 生成 | `upstream/craft-fonts/`、`h5box/toolchain-654d97d.tar.gz` |
+| `wordcraft.wasm`、`wordcraft-cli.wasm`、`wordcraft.desktop`、`wordcraft.svg` | WordCraft 0.18.1、craft-libs、craft-i18n、craft-fonts、storytold/egui、storytold/winit 与 `rust/wordcraft*.crates.txt` 列出的 crate | `h5box/toolchain-654d97d.tar.gz`、`upstream/wordcraft/`、`upstream/craft-libs/`、`upstream/craft-i18n/`、`upstream/craft-fonts/`、`upstream/storytold-egui/`、`upstream/storytold-winit/` |
+| `fonts-office.tar.gz` | Carlito、Caladea、Liberation 字体及各自的 OFL-1.1 原文，fontconfig 别名与缓存由 h5box 生成 | `upstream/craft-fonts/`、`h5box/toolchain-654d97d.tar.gz` |
 | 别的 `*.desktop`、`*.svg` 与 `foot.png` | —（h5box 的 `tools/toolchain/desktop/`） | `h5box/toolchain-68d1d92.tar.gz`、`h5box/toolchain-8f3a273.tar.gz`（foot 的图标） |
 @WHEEL_SOURCES@
 
