@@ -250,23 +250,32 @@ eframe 0.37.0、egui-winit 0.37.0 与 egui-wgpu 0.37.0 仍依赖 winit 0.30.13�
 | winit 0.30 换成 rustix 1.1.6 | calloop 0.14.5、calloop-wayland-source 0.4.1、SCTK 0.20.0 加一处 poll 参数适配，原生与 WALI 的编译检查都通过。SCTK 0.21.1 有 12 个 API 错误 | 可作为后备，需要长期维护 winit 的依赖与调用补丁 |
 | 直接用 winit 0.31 接 egui | egui-wgpu 0.37.0 补平台条件后，GLES 标签原型通过 WALI 编译检查 | 应用要自己处理事件循环、输入与绘制，现有的 eframe 程序需改写 |
 
-在仓库根目录先用 `npm run build` 生成浏览器模块，再用 g14 构建。`build-egui.sh` 与三角形示例使用同一个 Wayland/GLES 前缀，分别编出单渲染器的两个程序。
+在仓库根目录先用 `npm run build` 生成浏览器模块，再用 g14 构建。`build-egui.sh` 与三角形示例使用同一个 Wayland、GLES 与
+libwebgpu 前缀，每种渲染器编出一个程序：
+
+| 程序 | 特性 | 渲染 | 静态链的 C 库 |
+| --- | --- | --- | --- |
+| `egui-glow-demo` | `glow` | glutin、EGL、OpenGL ES | libEGL、libGLESv2、libwayland-client、-egl、libxkbcommon |
+| `egui-wgpu-demo` | `wgpu` | wgpu 的 GLES 后端 | 同上 |
+| `egui-webgpu-demo` | `webgpu` | wgpu 经 h5box-wgpu 到浏览器的 WebGPU；没有 wgpu-core、wgpu-hal、naga | libwebgpu、libwayland-client、libxkbcommon |
+| `egui-webgpu-gl-demo` | `webgpu wgpu` | 先 WebGPU，没有 adapter 时 eframe 自己建 GLES 后端 | libwebgpu 加 GLES 那几个 |
 
 ```sh
 H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain-rust:g14 tools/toolchain/run.sh sh -ec '
   tools/toolchain/build-wayland.sh out/wayland
   tools/toolchain/build-gles.sh out/gles
+  tools/toolchain/build-webgpu.sh out/webgpu
   tools/toolchain/rust/build-egui.sh out/egui
 '
-for app in egui-glow-demo egui-wgpu-demo; do
+for app in egui-glow-demo egui-wgpu-demo egui-webgpu-demo egui-webgpu-gl-demo; do
   node tools/prepare-wasm.mjs "out/egui/$app.wasm" "demo/apps/$app.wasm" -O
 done
 node tools/toolchain/desktop.mjs demo/apps
 node tools/mkrootfs.mjs demo/rootfs.h5img --apps demo/apps \
-  --programs busybox,egui-glow-demo,egui-wgpu-demo,fonts-noto-sans-sc
+  --programs busybox,egui-glow-demo,egui-wgpu-demo,egui-webgpu-demo,egui-webgpu-gl-demo,fonts-noto-sans-sc
 ```
 
-这两个示例和字体层只在点名时进镜像。用 `npm run serve -- --root .` 从仓库根目录提供文件，同源页面可以这样启动示例。
+这四个示例和字体层只在点名时进镜像。用 `npm run serve -- --root .` 从仓库根目录提供文件，同源页面可以这样启动示例。
 
 ```html
 <div id="screen" style="width: 800px; height: 600px"></div>
@@ -279,13 +288,24 @@ node tools/mkrootfs.mjs demo/rootfs.h5img --apps demo/apps \
 </script>
 ```
 
-换成 `/usr/bin/egui-wgpu-demo` 可运行 wgpu 版。`--frames N` 取第 N 帧的两个像素，输出后退出。`--continuous` 用来测连续重画。
-`crates.txt` 是两种构建的清单，`crates-glow.txt` 与 `crates-wgpu.txt` 分列。两个产物都要过预处理与 Asyncify。
+换成其他三个名字运行别的渲染器。`--frames N` 取第 N 帧的两个像素，输出后退出。`--continuous` 用来测连续重画。
+走 WebGPU 的两版在 stderr 说走了哪条路，措辞同 `h5box_wgpu::pick`：`h5box-wgpu: backend webgpu`，或
+`h5box-wgpu: backend gl (webgpu: 原因)`。只走 WebGPU 的那版没有 adapter 时在建窗口之前打出
+`egui-webgpu-demo: display or renderer unavailable (webgpu: 原因)`、退出码 3。
+`crates.txt` 是四种构建的清单，`crates-<渲染器>.txt` 分列；`build-egui.sh` 查 `crates-webgpu.txt` 里没有 wgpu-core、wgpu-hal、naga。
+四个产物都要过预处理与 Asyncify。
 
 依赖以 `egui-demo/Cargo.lock` 为准。`patch-wasm-linux.sh` 带显式 crate 列表，把 WALI 放进原生平台分支。
 winit 0.30 保留 rustix 的 `thread`，去掉 X11 用的 `system`。剪贴板用 smithay-clipboard，将文本经 Wayland 传给显示端。
-KDE 窗口模糊在 WALI 构建里关闭。glow 经 glutin 使用 EGL。wgpu 用 `wgpu_no_default_features`，只开 GL 后端。
-两种渲染器都经 GPU Worker 的 WebGL 2。`static-dl.sh` 复用三角形示例的链接与符号表处理。
+KDE 窗口模糊在 WALI 构建里关闭。glow 经 glutin 使用 EGL。wgpu 用 `wgpu_no_default_features`，`wgpu` 特性只开 GL 后端。
+GL 的三版经 GPU Worker 的 WebGL 2。`static-dl.sh` 复用三角形示例的链接与符号表处理，每版按自己的链接行调 `static_dl_link`。
+
+`webgpu` 特性起动时用 `h5box_wgpu::pick`（不给表面、不开它的 `gles`）取 WebGPU 的 adapter，以 WebGL 2 的下限加 adapter 的纹理尺寸建
+device，经 `WgpuSetup::Existing` 交给 eframe；窗口的表面由 eframe 在这个 instance 上建。另开 `wgpu` 时退回的是 eframe 自己的
+`WgpuSetup::CreateNew`（只开 GL 后端），EGL 的 adapter 按窗口取，所以不先取。只走 WebGPU 的那版用自己的工程副本
+（`egui-build/webgpu/`），wgpu 以 `patch-wasm-linux.sh --webgpu-only` 打补丁；egui-wgpu 在这一版里另打
+`patches/egui-wgpu-0.37-webgpu-only.patch`：它的 adapter 日志行按 wgpu-hal 的表写厂商名，这一版没有 wgpu-hal，只写厂商号（同网页版）。
+新加的两个名字放在 `main.rs` 的末尾，前面的行号与 glow、wgpu 两版编时相同（panic 信息里的位置在程序里）：两版逐字节不变。
 
 移植其他 eframe 程序时，按示例的 `Cargo.toml` 选 Wayland、剪贴板和一个渲染器。
 用自己的 `Cargo.lock` 跑配方中的两个补丁脚本，使用它们生成的 Cargo 配置与同一组静态链接选项。
