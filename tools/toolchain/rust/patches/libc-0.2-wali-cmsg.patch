@@ -1,0 +1,57 @@
+WALI uses the x86-64 socket ABI with 32-bit pointers. Preserve musl's
+message padding and round control messages in units of a C long,
+as the WALI C headers do.
+
+--- a/src/new/musl/sys/socket.rs
++++ b/src/new/musl/sys/socket.rs
+@@ -13,13 +13,19 @@
+         #[cfg(all(target_pointer_width = "64", target_endian = "big"))]
+         __pad1: Padding<c_int>,
+         pub msg_iovlen: c_int,
+-        #[cfg(all(target_pointer_width = "64", target_endian = "little"))]
++        #[cfg(all(
++            any(target_pointer_width = "64", all(target_arch = "wasm32", target_os = "linux")),
++            target_endian = "little"
++        ))]
+         __pad1: Padding<c_int>,
+         pub msg_control: *mut c_void,
+         #[cfg(all(target_pointer_width = "64", target_endian = "big"))]
+         __pad2: Padding<c_int>,
+         pub msg_controllen: crate::socklen_t,
+-        #[cfg(all(target_pointer_width = "64", target_endian = "little"))]
++        #[cfg(all(
++            any(target_pointer_width = "64", all(target_arch = "wasm32", target_os = "linux")),
++            target_endian = "little"
++        ))]
+         __pad2: Padding<c_int>,
+         pub msg_flags: c_int,
+     }
+@@ -28,7 +34,10 @@
+         #[cfg(all(target_pointer_width = "64", target_endian = "big"))]
+         pub __pad1: c_int,
+         pub cmsg_len: crate::socklen_t,
+-        #[cfg(all(target_pointer_width = "64", target_endian = "little"))]
++        #[cfg(all(
++            any(target_pointer_width = "64", all(target_arch = "wasm32", target_os = "linux")),
++            target_endian = "little"
++        ))]
+         pub __pad1: c_int,
+         pub cmsg_level: c_int,
+         pub cmsg_type: c_int,
+
+--- a/src/unix/linux_like/mod.rs
++++ b/src/unix/linux_like/mod.rs
+@@ -1767,7 +1767,12 @@
+ }
+
+ const fn CMSG_ALIGN(len: usize) -> usize {
+-    (len + size_of::<usize>() - 1) & !(size_of::<usize>() - 1)
++    let width = if cfg!(all(target_arch = "wasm32", target_os = "linux", target_env = "musl")) {
++        size_of::<c_long>()
++    } else {
++        size_of::<usize>()
++    };
++    (len + width - 1) & !(width - 1)
+ }
+
+ f! {

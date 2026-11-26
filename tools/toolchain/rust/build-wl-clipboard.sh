@@ -34,6 +34,10 @@ export CARGO_TARGET_DIR="$src/wl-clipboard-target"
   cd "$work"
   cargo fetch --locked --target "$target"
   "$here/patch-rustix.sh"
+  # The Rust Wayland backend passes ancillary messages through libc.
+  cp -r "$CARGO_HOME"/registry/src/index.crates.io-*/libc-0.2.191 .cargo/wali-libc
+  patch --batch --forward --fuzz=0 -d .cargo/wali-libc -p1 <"$here/patches/libc-0.2-wali-cmsg.patch"
+  printf 'libc = { path = "%s/.cargo/wali-libc" }\n' "$PWD" >>.cargo/wali-rustix.toml
 ) >"$out/prepare.log" 2>&1 || { tail -40 "$out/prepare.log" >&2; exit 1; }
 
 set -- --config .cargo/wali-rustix.toml -p wl-clipboard-rs-tools --no-default-features
