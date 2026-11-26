@@ -818,10 +818,14 @@ try {
   // --- root filesystem image ---
   // The header and index are asked of the server at every boot (src/kernel/fs/image.ts: openImageUrl): Chromium's HTTP
   // cache answers on a 304; Firefox and WebKit are expected to get them again (docs/snapshots.md "格式与完整性").
+  // The first read is 256 KiB (HEAD_PROBE). Chromium's cache knows the file's length and revalidates only what the
+  // file has: an image smaller than that (the one without demo/apps) is asked for up to its end.
+  const first = Math.min(262144, imageSize);
   const onlyHead = (entries) => {
-    const head = { range: 'bytes=0-262143', status: 304, bytes: 0 };
-    if (browserName === 'chromium' || entries[0]?.status === 304) return assert.deepEqual(entries, [head]);
-    assert.deepEqual(entries, [{ ...head, status: 206, bytes: 262144 }]);
+    if (browserName === 'chromium' || entries[0]?.status === 304) {
+      return assert.deepEqual(entries, [{ range: `bytes=0-${first - 1}`, status: 304, bytes: 0 }]);
+    }
+    assert.deepEqual(entries, [{ range: 'bytes=0-262143', status: 206, bytes: first }]);
     console.log('     (the header and index came again: no HTTP cache of Range responses here)');
   };
   await step('a reload boots from the cached image: the header and index asked again, no chunks', async () => {
