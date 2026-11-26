@@ -468,7 +468,7 @@ eframe 走 h5box-wgpu 的两个示例（[webgpu.md](webgpu.md)“eframe 0.37 第
 `bash.wasm` 换成多打一份 h5box 补丁 `patches/bash-wait-for-sigint.patch` 的（[toolchain.md](toolchain.md)“bash”：`wait_for`
 换 SIGINT 处理函数时的竞争，agent 中止命令时偶尔弄死 shell）：用 4ea7cdc 的 `build-bash.sh` 在工作站的镜像 `h5box-toolchain:g12` 上编，
 预处理后 2,310,850 字节，sha256 `db4ee855dcdcd228d5b11edcb3c8ac7da5fcc0261493e1c8e2bfada872f27013`，与另一台机器上同一镜像编的逐字节相同（同一镜像
-不打这份补丁 2,310,766 字节）。在工作站的 `w10/apps-bsig.tgz` 里（回归默认用它）：= `apps-clip.tgz` 只换 `bash.wasm`，别的 134 个文件逐字节相同，整包
+不打这份补丁 2,310,766 字节）。在工作站的 `w10/apps-bsig.tgz` 里：= `apps-clip.tgz` 只换 `bash.wasm`，别的 134 个文件逐字节相同，整包
 129,928,557 字节，sha256 `508fd4d2b99676d0ddc5c875798b1db00ae0eb3d11a05900ac67780189c234b2`。许可（GPL-3.0-or-later）不变；发版时上面表里
 这一行写上 h5box 的补丁、提交换成 4ea7cdc，源码附件带上补丁。旧的 `bash.wasm` 下，`agent.test.ts` 里不停写的作业被中止那一例（bash）
 约每 25 轮败一次（每轮 8 次中止都在命令刚起来时）。
@@ -519,7 +519,8 @@ eframe 走 h5box-wgpu 的两个示例（[webgpu.md](webgpu.md)“eframe 0.37 第
 | `wordcraft.svg` | 961 | `9a68cb7f7d11df7e5001125d3bd7fad2f5cc4dcdb1df66006cbcfae887e61b46` |
 | `fonts-office.tar.gz` | 3,714,631 | `b0e225ce0edeae2aaa67ec1e065724d3bc4efc145bfbe63248ae5aeb8fd5ea9a` |
 
-WordCraft 0.18.1 从 `77a530b1796b7d19cfac3242502bf294751606b9` 构建，配方和源码附件的补丁取 h5box 的 `654d97d`。
+WordCraft 0.18.1 从 `77a530b1796b7d19cfac3242502bf294751606b9` 构建，配方取 h5box 的 `654d97d`；合入 main 后源码附件的补丁取
+合并提交 `dbf0d36`（`stage.sh` 的 `PATCHES_COMMIT`，它同时有 bash 与 WordCraft 的补丁），发版输入要多一份 `h5box-src/toolchain-dbf0d36.tar.gz`。
 发版输入有 `dl/` 中 `components.tsv` 钉定的 Git 归档、两个程序对应的 `wheels/wordcraft*.crates.txt`、
 以及 `h5box-src/{toolchain,h5box}-654d97d.tar.gz`。Git 依赖在 `rust/git-crates.tsv` 标出处，许可文件仍在程序包附件。
 办公字体各带 OFL-1.1 原文。详见 [Rust 构建配方](toolchain-rust.md#artcraft-应用)和[办公字体层](images.md#放自己的文件)。
@@ -527,6 +528,11 @@ WordCraft 0.18.1 从 `77a530b1796b7d19cfac3242502bf294751606b9` 构建，配方�
 本地附件试装在 `wordcraft-attachment.E40cWF/out`。试装输入在 `wordcraft-attachment.E40cWF/inputs`，日志为 `check-3.log`。
 三步 209 秒，得到 `CHECK-DONE`。
 校验了两份附件的摘要、许可文本、字体文件与别名、桌面条目、图标，以及 `654d97d` 的补丁。
+
+合入 main 时两边的程序合在工作站的 `w10/apps-wcb.tgz` 里（回归默认用它）：= `apps-wordcraft.tgz` 只换 `bash.wasm`（取自
+`apps-bsig.tgz`，sha256 `db4ee855dcdcd228d5b11edcb3c8ac7da5fcc0261493e1c8e2bfada872f27013`），140 个文件里别的逐字节相同；
+`apps-clip.tgz` 的 135 个文件都在，多出的是上表 5 个。桌面条目与图标没有 CR。整包 180,019,064 字节，sha256
+`c8b74b0ffe0a9f2a6d605a267a2d41fcb98b5bfaafd136e813f493e1ae416a26`。
 
 ## 出附件：`tools/release/`
 

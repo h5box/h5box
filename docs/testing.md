@@ -368,6 +368,7 @@ relay；新线程把别的线程的广播当成起动消息；`docs/architecture
 | 6f3da62（合入 WordCraft 第一部分：合成器的 `ext_data_control_v1` 与 wl-copy、wl-paste；cd2466d 把它合了 119329d 之后的 f05b004 合到 main 的 33e93d0 上，6f3da62 把源码附件的补丁目录改成 cd2466d；程序包换成 `apps-clip.tgz`（= `apps-egwg.tgz` 加 `wl-copy.wasm`、`wl-paste.wasm`）；按 `affected` 的计划经 `--plan-file`：单元 8 个文件、集成全部、Chromium 与 Firefox 全部步骤、不带程序包的一道 2 个步骤文件） | 1 | 12：284/0（跳过 1） | 889：1215/0（跳过 2） | 第一轮 852：501/4（跳过 1）；单独复跑 536：504/0（跳过 2） | 第一轮 726：388/1（跳过 25）；单独复跑 468：464/0（跳过 26） | 没跑 | 1.5：3/0（跳过 28） | 1029；复跑 593 | 第一轮两条已知偶发（下文）：Chromium 在 `77-volumes` 浏览器整个退出，同一分片后面 3 步跟着败；Firefox 在 `72-webcodecs` 内容进程崩溃，那一片余下的没跑。两道一起单独复跑全过，`99-display-data-control` 两家都过。合入之前在它自己的分支上跑过三轮：e8483a1 按 `affected`（程序包 `apps-egui-data-control-cmsg.tgz`）全过；586d6fe 复验桌面条目与剪贴板全过；f05b004（合了 119329d）一轮 Firefox 碰上 `99-display-webwin` 的偶发，单独复跑通过 |
 | f13c667（WordCraft 第二、三部分，底包 `apps-clip.tgz` 加两个程序、桌面条目、图标与办公字体层。按 `affected` 计划经 `--plan-file` 加跑 WordCraft、镜像、data-control 与 egui 相关文件。结果 `wordcraft-final-f13c667-1127-034938`） | 1 | 4.9：60/0 | 974：1219/0（跳过 2） | 842：507/0（跳过 1） | 963：467/0（跳过 25） | 11：7/0（跳过 34，只作记录） | 2.1：3/0（跳过 27） | 1002 | 无。此前候选树 c0f1659 的字体依赖被覆盖，桌面条目的 `env` 在 toolbox 下无法执行程序，粘贴测试也没有等到文档变更。修复后完整重跑本计划 |
 | 92fab47（合入镜像缓存与门槛偶发的修正：69a2bb2 把那条分支的 78af69d 合到 main 的 61dab6f 上——没给摘要时镜像的头与索引每次向服务器要、经浏览器的 HTTP 缓存重验，agent 中止命令时的输出归属，bash 的 `wait_for` 补丁；2da3268 把源码附件的补丁目录改成 4ea7cdc；92fab47 改正重载一步对小镜像的期望；程序包换成 `apps-bsig.tgz`（= `apps-clip.tgz` 只换 `bash.wasm`）；按 `affected` 的计划经 `--plan-file`：单元 21 个文件、集成 72 个文件、Chromium 与 Firefox 全部步骤、不带程序包的一道 2 个步骤文件） | 1 | 21：417/0 | 851：1217/0（跳过 2） | 第一轮 945：498/7（跳过 1）；92fab47 单独复跑 251：505/0（跳过 1） | 第一轮 782：464/1（跳过 24）；2da3268 单独复跑 298：464/0（跳过 26） | 没跑 | 第一轮 10：30/1；92fab47 复跑 9.5：31/0 | 1062；复跑 343、302 | 第一轮两条已知偶发（下文）：Chromium 在 `76-localdir` 浏览器整个退出，同一分片后面 6 步跟着败；Firefox 在 `99-display-webwin` 的 frame 打字少了 1 个键。不带程序包的一道败在重载一步：那个镜像 247,812 字节，比第一次读的 256 KiB 小，Chromium 的缓存只重验文件有的部分（`bytes=0-247811`），测试写死了 `bytes=0-262143`，92fab47 改成按镜像大小算（本机改前败、改后过）。Firefox 155 上重载时头和索引整份重下（206，262 144 字节） |
+| a493740（合入 WordCraft 第二、三部分：dbf0d36 把 WordCraft 分支的 231971e 合到 main 的 0280c9b 上，a493740 把源码附件的补丁目录改成 dbf0d36；程序包换成 `apps-wcb.tgz`（= `apps-wordcraft.tgz` 只换 `bash.wasm`）；按 `affected` 的计划经 `--plan-file`：单元 4 个文件、集成 73 个文件、Chromium 与 Firefox 全部步骤、不带程序包的一道 1 个步骤文件） | 1 | 4.2：60/0 | 796：1221/0（跳过 2） | 第一轮 898：506/1（跳过 1）；单独复跑 567：507/0（跳过 1） | 第一轮 716：466/1（跳过 24）；单独复跑 468：467/0（跳过 25） | 没跑 | 1.4：3/0（跳过 27） | 1010；复跑 635 | 第一轮 Firefox 碰上 `99-display-webwin` 的已知偶发；Chromium 败在 `92-display-foot` 的 frame 模式最后一步，新记一条（下文）。两道一起单独复跑全过，`99-display-wordcraft` 两家都过。WordCraft 分支上 f13c667 的一轮见上上一行 |
 
 Firefox 里本地目录的 1000 个文件（`76-localdir`，11-22，修在回归的容器上）：持久卷第 1 步的门槛（7cd4087，按改动）里这一步超过
 300 s 的时限，下一步因为它留下的循环还在写而多出一个目录；合入之前的树（07cdd6a）用同一份计划、同样的分核再跑，败在同一处，
@@ -742,12 +743,19 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
   （11-22，图形界面一期第 1 步合并之前的 e749015 一轮，那一批没碰这一步；代码相同的下一轮与合并后的一轮都过）。这一步在 Firefox 里
   整步 23–34 s（此前 8 轮都过），离 Playwright 默认的 30 s 本来就近；再出现时先量下载事件之前各段的用时，再定是放宽时限还是查浏览器。
 - 没查清（Firefox，负载下）：`99-display-webwin` 的 frame 模式“pages that focus themselves while the user types in the embedder's own input”
-  败 3 次，都是按键既没进嵌入方的输入框、也没进页面（frame 里的屏幕 Firefox 够不着，没查）。11-25（frame 通道最小权限那一批的门槛 303de82，
+  败 4 次，都是按键既没进嵌入方的输入框、也没进页面（frame 里的屏幕 Firefox 够不着，没查）。11-25（frame 通道最小权限那一批的门槛 303de82，
   三片 Firefox 与两片 Chromium、集成同时在跑）败在最后一下（“idle”：页面自己聚焦、报回之后 100 ms 打 `xyz`，5 s 内没到），前面 41 个键都对；
   同一代码只跑这一个步骤文件两轮、改之前的 2bd6e5c 两轮，四轮交替都过。11-26（wgpu 合入的门槛 82e8dfa，各道同时跑）是三个页面开着时打的
   41 个键少了 1 个；改正测试的下一轮（af1c53d）这一步过。两批改的代码都不在这条路上（键盘的交接不调内核）。推断是负载下嵌入方拿回焦点晚，
   按键落进了 frame。11-27（镜像缓存那一批合入的门槛 2da3268，各道同时跑）又是三个页面开着时打的 40 个键少了 1 个，
   单独复跑 Firefox 一道通过；那一批也不碰键盘。
+  11-27 又 1 次（WordCraft 第二、三部分合入的门槛 a493740），样子重些：三个页面开着时打的 37 个键只有 23 个进了输入框，
+  焦点最后停在 iframe 上没回嵌入方；单独复跑通过。同一步、同一处（嵌入方拿回焦点）。
+- 没查清（Chromium，负载下）：`92-display-foot` 的 frame 模式 “closed with the frame's button, it ends and the shell gets SIGHUP” 败 1 次
+  （11-27，WordCraft 第二、三部分合入的门槛 a493740，各道同时跑）：用真键盘打进 foot 的那一行命令没执行，30 s 里 `/tmp/ready` 没出现；
+  foot 已经起来（只打了平常那几条警告），同一个 frame 里前面五步（打字跑命令、光标、拖角、滚轮、复制粘贴）都过，页面模式的同一步也过。
+  这一批的两半各自的门槛里这一步都过（新 bash 在 2da3268、92fab47，WordCraft 在 f13c667），两半都不碰键盘与 frame 的焦点。
+  推断与上面 webwin 那条同类：负载下键盘焦点进 frame 晚，键丢了。单独复跑 Chromium 一道通过。
 - 没查清（WebKit，只作记录）：`99-display-webwin` 页面模式的“what an agent starts while the user types in foot opens under it and gets no key”
   败 1 次（11-25，303de82 的记录轮，显示的 18 个步骤文件加 `56-frame-reach`、八片同时跑）：foot 收到的少了一个 `h`。
   同一代码只跑这一个步骤文件两轮、2bd6e5c 两轮都过。那一批的改动在页面模式下不起作用（没有嵌入方的端口）。
