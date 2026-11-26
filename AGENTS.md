@@ -273,7 +273,7 @@ flowchart TB
   合计最多 16 个核、容器可同时跑（11-19 用户放宽；是 0-15 号线程，即 8 个物理核）；WSL 的文件缓存不还给 Windows，临时目录和大文件
   用完即删。一切在 `~/h5box-toolchain/` 和 Docker 里（名字以 `h5box-` 开头），不改动宿主。演示 `demo-w8/`（容器 `h5box-demo`，回环
   8080/8090/8091）；回归入口 `w11-regress/regress.sh <源码包> <sha256> [参数]`（缓存 `cache/`、结果 `results/`），
-  产物包 `w10/apps-egwg.tgz`（换包 `H5BOX_APPS=`）。DNS 是 fake-IP，网关带 `--allow-net`。几批共用时一次只跑一个吃 CPU 的：
+  产物包 `w10/apps-clip.tgz`（换包 `H5BOX_APPS=`）。DNS 是 fake-IP，网关带 `--allow-net`。几批共用时一次只跑一个吃 CPU 的：
   `regress.sh` 自己排队，别的起容器的命令包在 `w11-regress/with-lock.mjs` 里（`--list` 看队列）；队列里只放多核的编译与回归。
 - 踩坑：云端会话容器装不了 LLVM ≥ 21（真实工具链只在工作站）；4 核 15 GB，几批并行时本机只跑定向测试；会被平台重启（文件在、
   后台进程没了，被打断的子代理发消息即续上）。出网的 TLS 被代理重签：盒内连真实互联网用直连后端加 `allowPrivate`、信任 `/root/.ccr/ca-bundle.crt`。

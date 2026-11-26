@@ -365,6 +365,7 @@ relay；新线程把别的线程的广播当成起动消息；`docs/architecture
 | 8efdb1a（合入 egui 的树：5a0deae 之后的 a929273、915eaa3、8efdb1a 只改文档、`NOTICE` 与发版附件的模板；按改动选到的 4 个文件，程序包 `apps-egui.tgz`） | 没跑 | 3.5：35/0 | 3.9：1/0 | 4.2：8/0（跳过 33） | 5.6：8/0（跳过 33） | 没跑 | 没跑 | 29 | 无 |
 | af1c53d（合入 wgpu 自定义后端 h5box-wgpu：82e8dfa 把它合到 main 的 3f4caa1 上，`static-dl.sh` 改成 wgpu 与 egui 两个构建共用的函数；af1c53d 改正 `99-display-wgpu-rs` 的两处正则；程序包换成 `apps-wgrs.tgz`（= `apps-egui.tgz` 加 `wgpu-rs-*` 三个新程序、换 `wgpu-rs-triangle`；egui 两个示例逐字节不变，桌面条目与图标改成 LF）；按 `affected` 的计划经 `--plan-file`：单元 4 个文件、集成全部、Chromium 与 Firefox 全部步骤、不带程序包的一道 1 个步骤文件；第一轮跑在 82e8dfa 上，合入的树比它多那处测试的改正与文档） | 1 | 4.7：71/0 | 803：1210/0（跳过 2） | 875：490/0（跳过 1） | 第一轮 760：455/3（跳过 24）；改正后 474：359/1（跳过 17）；单独复跑 279：458/0（跳过 25） | 没跑 | 1.2：3/0（跳过 27） | 971；改正后 529；复跑 318 | 第一轮 Firefox 3 处：`99-display-wgpu-rs` 没有 adapter、退回 GL 两步的正则漏了 libwebgpu 的 “no GPU here”（测试写窄了，af1c53d 改正）；`99-display-webwin` frame 模式打字一步少一个键（下文那一条的第 2 次）。改正后的一轮 Firefox 在 `12-worker-reuse` 碰上内容进程崩溃（下文那一条），那一片余下的没跑，单独复跑这一道 458 步全过。改正后 Chromium 与不带程序包的一道只跑 `99-display-wgpu-rs`：10/0（跳过 33）、3/0（跳过 27）；另单跑这一步量空闲时的数（webgpu.md“Rust：wgpu”） |
 | 49fb317（合入 eframe 走 h5box-wgpu：7dc4402 把它合到 main 的 119329d 上，49fb317 给 `99-display-egui` 的两处正则补上 libwebgpu 的 “no GPU here”；程序包换成 `apps-egwg.tgz`（= `apps-wgrs.tgz` 加 `egui-webgpu-demo`、`egui-webgpu-gl-demo` 与它们的桌面条目、图标 6 个文件；同一次编出的 glow、wgpu 两版逐字节不变）；按 `affected` 的计划经 `--plan-file`：单元 3 个文件、集成全部、Chromium 与 Firefox 全部步骤、不带程序包的一道 1 个步骤文件） | 1 | 4.4：52/0 | 997：1212/0（跳过 2） | 968：503/0（跳过 1） | 774：463/0（跳过 25） | 没跑 | 1.4：3/0（跳过 27） | 1125 | 无。WebGPU 两版在带开关的 Chromium 153 里页面与 frame 都画对、读回对，按键、组字、剪贴板、缩放、关窗、静止不重画都过；不带开关的 Chromium 与 Firefox 里 `egui-webgpu-demo` 说明原因、退出 3，`egui-webgpu-gl-demo` 退回 GL，页面与 frame 都过 |
+| 6f3da62（合入 WordCraft 第一部分：合成器的 `ext_data_control_v1` 与 wl-copy、wl-paste；cd2466d 把它合了 119329d 之后的 f05b004 合到 main 的 33e93d0 上，6f3da62 把源码附件的补丁目录改成 cd2466d；程序包换成 `apps-clip.tgz`（= `apps-egwg.tgz` 加 `wl-copy.wasm`、`wl-paste.wasm`）；按 `affected` 的计划经 `--plan-file`：单元 8 个文件、集成全部、Chromium 与 Firefox 全部步骤、不带程序包的一道 2 个步骤文件） | 1 | 12：284/0（跳过 1） | 889：1215/0（跳过 2） | 第一轮 852：501/4（跳过 1）；单独复跑 536：504/0（跳过 2） | 第一轮 726：388/1（跳过 25）；单独复跑 468：464/0（跳过 26） | 没跑 | 1.5：3/0（跳过 28） | 1029；复跑 593 | 第一轮两条已知偶发（下文）：Chromium 在 `77-volumes` 浏览器整个退出，同一分片后面 3 步跟着败；Firefox 在 `72-webcodecs` 内容进程崩溃，那一片余下的没跑。两道一起单独复跑全过，`99-display-data-control` 两家都过。合入之前在它自己的分支上跑过三轮：e8483a1 按 `affected`（程序包 `apps-egui-data-control-cmsg.tgz`）全过；586d6fe 复验桌面条目与剪贴板全过；f05b004（合了 119329d）一轮 Firefox 碰上 `99-display-webwin` 的偶发，单独复跑通过 |
 
 Firefox 里本地目录的 1000 个文件（`76-localdir`，11-22，修在回归的容器上）：持久卷第 1 步的门槛（7cd4087，按改动）里这一步超过
 300 s 的时限，下一步因为它留下的循环还在写而多出一个目录；合入之前的树（07cdd6a）用同一份计划、同样的分核再跑，败在同一处，
@@ -473,6 +474,8 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
   没有单独复跑：改掉另一处测试竞争之后的下一轮（87678bd）Firefox 整道 395 步全过。
   同日再 1 次：foot 那一批合入前的分支一轮（10cb3bc，过 256、败 4，另 3 条是那一批自己的、已修），下一轮（915372e）整道 369 步全过。
   11-26 又 1 次：wgpu 合入的门槛改正测试之后那一轮（af1c53d，过 359、败 1），单独复跑这一道 458 步全过。
+  11-27 又 1 次，在 `72-webcodecs` 的 “boot({ webcodecs: false }) leaves the device out” 一步：WordCraft 第一部分合入的门槛（6f3da62，
+  过 388、败 1），内核日志是同一处签名（`DOM Worker` segfault at 8，低位 `b30`）；与 Chromium 一道一起单独复跑，这一道 464 步全过。
   11-23 又 1 次：Blob 绕法那一批合入前在它自己的树上的第二轮门槛（过 413、败 1），`56-lite` 那一步 `Target crashed`，内核日志是
   同一处签名；单独复跑这一道 414 步全过。
   11-24 又 2 次，都在 600 个进程一步：网页窗口那一批合入前在它自己的树上的两轮（提交不在 main 上；过 277、败 1 与过 349、败 1），
@@ -679,6 +682,9 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
   （其中一步是 `browserContext.newPage` 报的：浏览器没了）。内核日志的缓冲区里只有一条浏览器进程 `Chrome_IOThread` 的 `trap int3`
   （指令在 `chrome-headless-shell` 里的偏移 `0x6c6bde1`；此前几次的偏移没记下），按它前后各轮 `55-frame` 留下的 `Chrome_ChildIOT`
   推算落在这一轮里（内核日志的时间戳与墙上时钟对不上，只推得到前后几分钟）。没有复跑那棵树（它的提交后来改写过）。
+  11-27 又 1 次：WordCraft 第一部分合入的门槛（6f3da62，Chromium 过 501、败 4），`77-volumes` 的 “a box in a frame on another origin, its store
+  on this page's origin” 一步，同样的报错，同一分片后面 3 步跟着败；内核日志里 `Chrome_IOThread` 的 `trap int3` 偏移同样是 `0x6c6bde1`。
+  Chromium、Firefox 两道一起单独复跑全过。
 - 没查清（Chromium）：`79-cxx` 的步骤全部通过之后，这个步骤文件在步骤之外 300 s 没有进展 1 次（11-23，Blob 绕法那一批合入前在它自己的树上的
   第一轮门槛，Chromium 过 379、败 1），当时页面与内核都还在回答；疑是卡在关掉页面代做的目录服务（`served.close()`），没证实。本机跑 3 遍都过，
   那一批单独复跑 Chromium 一道 431 步全过（不算数），整轮重跑的下一轮这一道也全过。11-24 本机单跑这个文件 21 遍

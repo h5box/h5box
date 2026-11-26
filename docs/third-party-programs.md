@@ -441,7 +441,7 @@ sha256 `db2c5f44e1f57888aba5c8d878a2633bd3c9ab3d03353645724a8eb732750f59`。同�
   `ffi.rs`），`README-src.md.in`，NOTICE 接在 wgpu-rs-triangle 那一段后加一段。
 
 eframe 走 h5box-wgpu 的两个示例（[webgpu.md](webgpu.md)“eframe 0.37 第 4 项”），在工作站的程序包 `w10/apps-egwg.tgz` 里
-（= `apps-wgrs.tgz` 加下表的 6 个文件，别的逐字节相同；回归默认用它）：在工作站上用 49fb317（程序的源码同 6ea9ca7）依次跑
+（= `apps-wgrs.tgz` 加下表的 6 个文件，别的逐字节相同）：在工作站上用 49fb317（程序的源码同 6ea9ca7）依次跑
 `build-wayland.sh`、`build-gles.sh`、`build-webgpu.sh`、`rust/build-egui.sh`，镜像 `h5box-toolchain-rust:g14`，`prepare-wasm.mjs -O` 预处理，
 `tools/toolchain/desktop.mjs` 放桌面条目；只在镜像点名时进去（`NAMED_ONLY`）。整个包 128,672,573 字节，sha256
 `ed25a7244bc6e681d0eea72e0d34d29fa017520c277598253abccffee642f889`。同一次编出的 `egui-glow-demo.wasm`、`egui-wgpu-demo.wasm` 与包里的逐字节相同，不换。
@@ -492,6 +492,11 @@ eframe 走 h5box-wgpu 的两个示例（[webgpu.md](webgpu.md)“eframe 0.37 第
 以及 `wheels/wl-copy.crates.txt` 与 `wheels/wl-paste.crates.txt`（两者取 `out/wali-cmsg/crates.txt`）。
 两程序的 crate 许可经核对为宽松许可。出附件时照规则保留许可和补丁，略去仅由宽松许可程序链接且符合规则的源码。
 合并前基于 `apps-egui.tgz` 的 LF 候选包曾通过本地附件试装，94 秒，结果 `CHECK-DONE`。
+
+合入 main 时两边的程序合在工作站的 `w10/apps-clip.tgz` 里（回归默认用它）：= `apps-egwg.tgz` 加上面这两个命令（取自
+`apps-wgrs-data-control.tgz`；`wl-copy.wasm` sha256 `a001a9505bd88e61626c338cdbf71da6b5effee5caa7d8e543e9d54039abb986`，`wl-paste.wasm`
+`e5be1758381812b7df5c613173362bd157dbe808a28bbd7296cd02162d69262e`），别的文件逐字节相同。整个包 129,773,026 字节，sha256
+`daf7575cc3e68bef933d980f4adb98011cec6efe4bc35d7a286af5e4618b89fe`。
 
 ## 出附件：`tools/release/`
 
