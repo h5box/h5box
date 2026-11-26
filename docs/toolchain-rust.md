@@ -394,13 +394,13 @@ CLI 转换示例：`wordcraft-cli convert input.txt output.docx`，用 `wordcraf
 Glow 与 glutin 约 0.05 MB，zbus 与 zvariant 约 0.001 MB。内联代码归入调用方。构建图里没有 wgpu。
 桌面版内嵌的五份 egui 字体共 1,417,504 字节，另有下表的简中子集。CLI 没有嵌入这六份字面。
 两份预处理产物都因 `wali.SYS_fork` 过了 Asyncify。函数名段被去掉，代码段变成 80.16 与 34.35 MB。
-网页版为约 13 MB，gzip 后约 5 MB，和这里运行于盒内的原生程序是不同的目标。
+官方网页版 v0.18.1 实测为 60.99 MB，gzip 后为 22.43 MB。分段、crate 与实验构建见
+[WordCraft 体积测量](wordcraft-size.md)。
 
-桌面版代码按链接符号粗分，`craft_ui_contract` 约 11.22 MB，`wordcraft_ui_egui` 约 2.36 MB，
-文档引擎和模型 `wordcraft_engine`、`wordcraft_doc` 合计约 3.44 MB，通用 Rust `core`、`alloc` 合计
-约 5.36 MB。类型的单态化与跨库内联会影响归属。先从上游 UI 契约的特性和代码生成规模入手，省下
-的也是 Asyncify 要处理的代码。库的线程及进程分支还需配合 wali-musl 的 `syscall()` 改动再量。
-字体、静态 fontconfig 和 Glow 都只占小部分，当前用于简中首帧、文档布局和窗口绘制。
+按 Rust 符号的定义路径，桌面链接版的 `craft_ui_contract` 为 11.07 MB，
+`wordcraft_ui_egui` 为 2.30 MB，`wordcraft_engine` 加 `wordcraft_doc` 为 3.21 MB，
+`core` 加 `alloc` 为 6.18 MB。类型的单态化与跨库内联会影响归属。
+桌面的数据段含 6.87 MB 字体，另有 ICC、ICU、图标、词典和常量。
 
 | 字体来源 | 字体数据 | gzip -9 或字体层 |
 | --- | ---: | ---: |
