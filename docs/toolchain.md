@@ -338,13 +338,18 @@ GNU Bash 5.3 加官方补丁 bash53-001…020（即 5.3.20），发布包和每�
 WCONTINUED 不可用……）；`mksignames` 等辅助程序用镜像里的 gcc 编（信号编号同 x86-64）。输出目录里有
 `config.h`、`configure.log`、`build.log`。编译产物约 1.36 MB，预处理后约 1.94 MB。
 
-两处需要绕开：
+三处需要改：
 
 - **三参数 `main`**。wasm 上 C 启动代码调用两参数的 `main`（clang 改名为 `__main_argc_argv`），bash 的
   `main(argc, argv, env)` 链接不上。bash 本来有 `NO_MAIN_ENV_ARG` 开关（改从 `environ` 取），但只在两个系统上
   声明对应变量，`patches/bash-main-no-env-arg.patch` 补上，脚本编译时加 `-DNO_MAIN_ENV_ARG`。
 - **`long double` 的 printf**。wali-musl 的 printf 不支持 `long double`（格式化时 abort），脚本给
   `bash_cv_strtold_broken=yes`，printf 内建命令改用 `double`。
+- **`wait_for` 换 SIGINT 处理函数时的竞争**。没有作业控制时（agent 的会话），bash 等前台命令前先装上
+  `wait_sigint_handler`，再把换下来的记进 `old_sigint_handler`；SIGINT 恰在两步之间到，处理函数找不到原来的，装上非交互
+  shell 的那个（正在 `.` 一个文件）再给自己发一次，bash 就死于 SIGINT。box 在系统调用返回时递送信号，窗口是一次调用等内核的
+  时间：命令刚起来就中止时约 200 次碰上一次（3×800 次 11 次，打补丁后 0 次）。`patches/bash-wait-for-sigint.patch` 在换的
+  这两步期间挡住 SIGINT。
 
 在 box 里验证过的（`tests/integration/bash.test.ts`，Node 与 Chromium）：`-c` 与 `#!/usr/bin/bash` 脚本、管道、
 重定向、here-doc 与 here-string、命令与进程替换（`/dev/fd`）、数组与关联数组、`[[ ]]`、算术、函数、子 shell、

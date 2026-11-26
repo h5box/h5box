@@ -219,7 +219,7 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
 
 比 v0.3.0 的表（1eb313c：三个脚本 544.5 KiB（189.8 KiB），两种启动约 801 KiB、1.44 MiB）：`h5box.js` 79.0 → 80.5 KiB，`kernel.worker.js` 407.0 → 417.5 KiB，`process.worker.js` 58.6 → 88.3 KiB（动态装载的装载器与 C++ 异常的展开在进程的运行时里），`agent.js` 138.1 → 138.6 KiB，`lite.js` 21.3 → 22.2 KiB，别的不到 1 KiB。只有 toolbox 的镜像从 593.5 KiB 变成 233.7 KiB：只供测试的 `musl-dl` 不再进镜像，启动仍是一个请求，取到的就是整个镜像。带 `demo/apps` 全部程序、预装 numpy 与 pandas 的演示镜像 72,694,115 字节（69.3 MiB，9,502 个条目；v0.3.0 是 51.0 MiB、6,127 个），Chromium 冷缓存启动到 shell 的提示符读其中 979.4 KiB（3 个 Range 请求，照 `tests/e2e/image-bench.mjs` 的做法量的）；比 v0.3.0 多的 49.5 KiB 几乎都是索引（条目多了，142,681 字节），预装的包不用就不取。
 
-根文件系统是一个 `.h5img` 镜像：启动只取头和索引（第一个请求 256 KiB，索引之后紧接着就是 shell 的开头），文件在第一次打开时按 256 KiB 的压缩块下载并缓存（版本 3：每块按索引里的 SHA-256 核对，缓存里对不上的丢掉重取；嵌入方给了摘要时头和索引也核对）；刷新后只发一个验证请求，不再下载数据。一万个文件的镜像挂载约 50–75 ms。
+根文件系统是一个 `.h5img` 镜像：启动只取头和索引（第一个请求 256 KiB，索引之后紧接着就是 shell 的开头），文件在第一次打开时按 256 KiB 的压缩块下载并缓存（版本 3：每块按索引里的 SHA-256 核对，缓存里对不上的丢掉重取；嵌入方给了摘要时头和索引也核对）；刷新后头和索引仍向服务器要：Chromium 只发一个验证请求（304），Firefox、WebKit 推断重新下载这 256 KiB；块不再下载。一万个文件的镜像挂载约 50–75 ms。
 
 已知限制：
 
@@ -254,7 +254,7 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
 - Portal：请求体仍整体缓冲；经 Service Worker 的 `fetch()`，Chromium 会把响应体整份读进内存（`box.fetch` 的流是有界的）；页面内的 WebSocket 垫片不覆盖页面创建的 Worker、非 HTML 入口，以及既不允许本源脚本又没有 nonce 的 CSP；公网分享（`box.share`）要求页面一直开着，只有 HTTP/1.1，单个连接的吞吐受每个往返 512 KiB 的限制（往返 50 ms 时约 10 MB/s），box 里看不到访客的地址。`frame` 模式下 Portal 的 URL 只在嵌入页面的 iframe 里有效（浏览器按顶层站点给存储和 Service Worker 分区），而且 Portal 页面是普通网页，不受 frame 的网络策略约束：嵌入方自动加载它，box 里的程序就能借它任意联网；`enablePortals({ csp })` 追加的 CSP 挡得住写得不小心的页面，挡不住存心绕过的（导航带走数据、WebRTC、注销 SW 等，见 [architecture.md](architecture.md) 的“嵌入方追加的 CSP”）。这条策略一个源只有一条：同一个源上的 box 都用最后一次 `enablePortals()` 给的（给了另一条或不给都算；被换掉的 box 在 `onLog` 收到 `warn`），要不同的策略就分到不同的源；它要不放行同源的 worker 脚本（`worker-src 'none'` 或只放 `blob:`）才守得住，否则预览页能重新注册 Service Worker 把它换掉（这样的策略 `enablePortals()` 会记 `warn`）；换策略时预览页正有请求在途的话，Chromium 里接下来第一次导航可能卡住，Firefox、WebKit 里那一刻的请求落空，重新载入即可。
 - **浏览器**：自动测试在 Playwright 自带的 Chromium、Firefox、WebKit（都是 Linux 构建）里跑，数字见上面的[回归与各浏览器](#回归与各浏览器)。Chromium、Firefox 全部通过。WebKit 只作记录：速度已与 Chromium 同级，npm 也能经 HTTPS 装包；多线程进程起第一个线程时内核预留内存、预留过的大内存回到池子里循环之后，rg、fd 连跑的卡死没有了（10 遍里 0 遍，之前 1/10），盒内 curl/git 一组也快了（各步合计 33.8 → 25.9 秒）。剩下的问题在 WebKit 自己：共享内存增长时恰好碰上正在建或拆的实例，页面会崩溃（最近一轮没有出现，那一处没修）；一页能同时持有的共享内存按上限算额度，一个页面里长时间起很多进程、或多个 box 并存时会内存吃紧（最近一轮没过的步骤多属这一类）；程序自己代码的调用栈帧没有文件位置；WebCodecs 的 AV1 编码会让页面崩溃、VP9 画面不对。Firefox 的 `frame` 模式能用但终端输出慢（约 4 倍），也不支持 `Document-Isolation-Policy`（用 frame 时嵌入页面仍要隔离）；机器负载高时 Firefox 的内容进程会偶发崩溃（进程频繁起止、关掉一个 box 的时候；Firefox 里的原因没查清），现在进程的 Worker 晚 100 毫秒结束、关 box 时内核先收尾，同样负载下 30 遍测试从崩 10 遍降到 0 遍。各 Worker 读到的时钟相差几十微秒，进程读到的时间与内核给文件盖的时间可能前后差这么多。真正的 Safari（macOS、iOS）和各家的移动版没有测，WebKit 的结论只对 Playwright 的构建成立。细节和数字在 [architecture.md](architecture.md) 的“浏览器差异”。 frame 模式的页面重新载入、跳到别的页面再回来，在官方发布的 Firefox 155、160 上不经 Playwright 另验过（Linux，无头），正常；Playwright 的 Firefox 会跟丢这种页面（[testing.md](testing.md)），那里的浏览器步骤改成关掉页面另开一页。
 - 文件系统在内存里，单个文件上限 2 GiB（外部存储上的文件不在内存里，不受此限）；跨刷新保留靠卷：卷的存放处是嵌入方的，不用 frame 时同源的 JS（Portal 页面、JavaScript 可执行文件）写得到它，卷里若有登录 shell 执行的 `~/.profile`，摘要钉不住它（要钉住就不把它放进卷、改用带 `snapshotSha256` 的快照，见 [architecture.md](architecture.md) 的“启动时读、同源 JS 写得到的东西”）。来自镜像的文件第一次使用时整份读入内存。镜像更新后，卷的挂载点下仍以卷里的为准（第一次挂时带进卷的镜像文件不随新镜像更新）。
-- **镜像格式与摘要**：这一版写的是 `.h5img` 版本 3，v0.1.0 的 `dist` 读不了（`unsupported version 3`），`dist` 与镜像要一起换；新的 `dist` 照常读版本 1、2 的镜像与快照，但它们只有 CRC-32，带摘要时以 `EINVAL` 拒绝（要钉摘要就用新工具重打）。不给摘要时块仍按索引核对，但同源的 JS 能把缓存里的头、索引连同块一起换成另一个镜像的。摘要要放在 box 的源之外（[snapshots.md](snapshots.md) 的“格式与完整性”）。
+- **镜像格式与摘要**：这一版写的是 `.h5img` 版本 3，v0.1.0 的 `dist` 读不了（`unsupported version 3`），`dist` 与镜像要一起换；新的 `dist` 照常读版本 1、2 的镜像与快照，但它们只有 CRC-32，带摘要时以 `EINVAL` 拒绝（要钉摘要就用新工具重打）。不给摘要时块仍按索引核对，头和索引每次向服务器要（同源的 JS 换不掉，信的是服务器）；给了摘要连服务器也钉住，摘要要放在 box 的源之外（[snapshots.md](snapshots.md) 的“格式与完整性”）。
 - **`frame` 没了的判定**：iframe 被摘出文档、重新加载时当即判定；进程崩溃、被导航走时前台 10–11 秒才判定（后台每分钟一眼时 3–4 分钟）；`frame.js` 比 `h5box.js` 旧时只有前两种判定，`enablePortals({ csp })` 以 `EOPNOTSUPP` 拒绝（`portal.sw.js` 旧时 `enablePortals()` 等 10 秒后同样拒绝），所以 frame 的源上的 `dist/` 要与嵌入方打包的 `h5box.js` 同一版本。
 - **同一个目录挂在几处的余项**（[local-dir.md](local-dir.md) 的“同一个目录挂在两处”）：两处同时开着同一个文件各写各的，后写回的覆盖先写回的。认不出重叠的两处照旧是互不相干的两个文件系统，`cp`、`mv` 到文件自己在另一处的路径仍会清空或删掉它（v0.2.0、v0.3.0 里所有重叠的挂载都如此）：自己写的句柄没实现 `isSameEntry()`、`resolve()` 又不是同一个对象；完整 box 不用 frame 时浏览器的句柄与自己写的句柄之间；Node 里宿主目录与句柄之间。Node 运行时的 `fs.cpSync` 不比较路径（复制到自己时不报错，内容不变）。
 - **外部存储的限制**：页面的文件、OPFS、宿主目录挂载时读整棵目录树，挂载期间外部对目录的改动 box 看不到（本地目录不同：按需读、过期后核对，外面的改动看得到，见 [local-dir.md](local-dir.md)；用户磁盘上的目录只有 Chromium 能挂，`local` 子目录不给 `localVolume` 时卸载或刷新后要重装；存储上被它遮住的同名目录，其上级目录在 box 里删不掉（`ENOTEMPTY`）、逐项移动的存储上移不走（`EXDEV`），被遮住的目录原样保留）；不存权限、属主和时间（`chmod`、`chown`、`utimensat` 成功但不改，同 vfat），没有符号链接和硬链接；`rename` 不是原子的；页面选中的文件只读；同一个 OPFS 目录同时只能挂进一个 box；WebKit 的 OPFS 配额约 1000 MB（frame 模式在跨源 iframe 里，只有约十分之一），每个文件至少占约 1 MiB、大文件最多按两倍计，删掉的文件不退还用量；Firefox、Chromium 在 OPFS 上建大量小文件慢（每个几到几十毫秒）。
@@ -277,9 +277,9 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
   字符都显示成 `?`（GNU `ls`、bash 正常）。已改 `build-busybox.sh` 重编（875eca2），新的 `busybox.wasm` 在工作站
   `w10/apps-bbu.tgz`，随下一个带程序包的版本发出（[third-party-programs.md](third-party-programs.md)“下一个带程序包的版本要加的”）。
 - 接着做：应用包第 2–6 步（[app-packages.md](app-packages.md)“分步”）；盒里页面与控制面分源。
-- 不给镜像摘要时缓存可被同源页面换掉，以及门槛里两条偶发（bash 会话中止后多一个换行、单跑集成 11 路时 worker 的 BroadcastChannel）：
-  写成任务书 [tasks/image-cache.md](tasks/image-cache.md)、[tasks/gate-flakes.md](tasks/gate-flakes.md)，项目所有者 11-27 安排队友去做
-  （不连工作站，门槛由主会话跑）。
+- bash 在 `wait_for` 换 SIGINT 处理函数时的竞争（agent 中止命令时偶尔弄死 shell）已打补丁，`bash.wasm` 待在工作站重编进程序包
+  （[third-party-programs.md](third-party-programs.md)“下一个带程序包的版本要加的”）。门槛偶发的两条：中止后多一个换行已修，
+  BroadcastChannel 那条查到哪里见 [testing.md](testing.md) 的偶发清单。
 - WordCraft 原生版按 [tasks/wordcraft.md](tasks/wordcraft.md) 分步移植。第一步已支持 `ext_data_control_v1`，和普通 Wayland 客户端、
   嵌入方共用选区。`wl-copy`、`wl-paste` 由镜像点名安装。桌面版和命令行版的构建配方待下一步，文件对话框用内置选择框。
 - wali-musl 的 `syscall()` 不带 fork（项目所有者 11-26 同意，这边做）：现在 std 的锁经 `syscall()` 带进 `SYS_fork`，Rust 程序整个过

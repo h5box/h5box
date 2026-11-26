@@ -510,11 +510,16 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
   npm 上发布的 `@rolldown/binding-wasm32-wasi`，不是这里编的；没在原生 Node 上用同一个绑定复现过。下一轮同样的用例过了。
   第 2 次（11-22，图形界面一期第 3 步之一的门槛，c7c6efb）：同一个 panic 出在 `nodejs-frontend.test.ts` 的 react-ts 模板 `npm run build`，
   单独复跑集成一道通过。
-- 没查清（宿主一侧，集成）：`nodejs-workers.test.ts` 的“delivers what threads post just before they end (BroadcastChannel)”单跑集成一道时
-  败 1 次（11-21，字体缓存一批的 976782b，11 路同时跑；18 s 后进程 `exit null`）。用例走 `boot()`、不经镜像，与那一批的改动无关；
-  同一棵树的整套里这条过了。与上面 worker 的 Atomics 与 BroadcastChannel 那条可能是同一件事，没有新的证据。
-  第 2 次（11-25，v0.5.0 定版的树 070b214，单跑集成一道、11 路）：同样 `exit null`；同一棵树的整套里这条过了。再单跑一次（11 路）
-  还是它；按整套时的 3 路单跑则全过：看来与并行的路数有关。
+- 没查清（宿主一侧，集成）：`nodejs-workers.test.ts` 的“delivers what threads post just before they end (BroadcastChannel)”单跑集成一道、
+  11 路时败过 3 次（11-21 的 976782b 一次，11-25 的 070b214 两次），都是 20 s 到了进程 `exit null`；整套里与按 3 路单跑都过。用例走
+  `boot()`、不经镜像。11-27 查到这里：本机（4 核 16 GB）复现不了。集成一道 `full` 11 路（负载约 36）里这条过，同时另起的循环 60 轮
+  全过、最慢 9.2 s；只给 1 个核 10–11 s；空闲时 2.75 s。这一例吃 CPU：50 个线程各起一份 Node 运行时，每个约 205 ms CPU（其中
+  123–139 ms 是 Node 宿主在新 isolate 里加载 `src/runtime/worker.node.ts` 的 23 个 TS 模块，打成一个 JS 文件时 39 ms），整例约 10.5 s
+  CPU、峰值 RSS 2.6 GB；主线程起 50 个 Worker 的那个循环就要 1.65–1.9 s，循环完之前一条消息也不收。平均分不到约半个核就超时，与
+  “11 路败、3 路过”相符，但没有证实。分辨慢与挂住看报错：慢的话 18 s 时的线程清单里还有几十个线程、多是 `-, channel idle`（在跑 JS），
+  挂住的话只剩主线程在 `wait_events`；用例现在还报 `/tmp/last-words.js.state`：收到几条消息、几个线程已结束、各自的退出码（丢了消息
+  就是“49 条、50 个已结束、都是 0”）。是慢的话，修法是让 Node 宿主起线程便宜些（比如进程 Worker 加载打包好的一个文件；宿主现在按
+  TS 源码发布，要定）。本机跑这一文件要去掉 `NODE_OPTIONS` 里的 `--max-old-space-size`，否则堆上限那一例必败（[limits.md](limits.md)）。
 - 查清（测试自己的竞争，已修）：`55-node-workers` 的同步调用在 Firefox 里败过 2 次（11-22）。步骤只等一次 `Atomics.wait`：worker
   在 `store(flag, 1)` 与 `notify` 之间被耽搁时，主线程看到 flag 就取走回话（`not-equal`），下一次调用的等待随即被上一次迟到的 notify
   叫醒（`ok`，flag 仍是 0），回话还没发，`receiveMessageOnPort` 得 `undefined`。原生 Node 照样（store 与 notify 之间加 200 µs 即可复现）；
@@ -738,10 +743,6 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
 - 没查清（WebKit，只作记录）：`99-display-webwin` 页面模式的“what an agent starts while the user types in foot opens under it and gets no key”
   败 1 次（11-25，303de82 的记录轮，显示的 18 个步骤文件加 `56-frame-reach`、八片同时跑）：foot 收到的少了一个 `h`。
   同一代码只跑这一个步骤文件两轮、2bd6e5c 两轮都过。那一批的改动在页面模式下不起作用（没有嵌入方的端口）。
-- 没查清（集成，负载下）：`agent.test.ts` 的“ends everything an aborted command started and keeps the shell (bash)”败 1 次（11-25，
-  v0.5.0 定版的树 070b214 的整套回归，Chromium、Firefox、WebKit 同时在跑）：中止之后下一条命令的输出开头多一个换行（`'\n130 /tmp\n…'`）。
-  ash 的同一现象此前已改成按标记归属（上面“这一批修掉的”），bash 是第一次。会话的代码（`src/agent/shell.ts`）那一批没改。推断与 ash 那次
-  同类：bash 在收尾的标记之后、等下一行时往 stdout 写了一个换行；没复现。
 
 门槛的某一道失败时不自动重试，先对照上面的归类：是“产品的问题”“没查清”“测试自己的时限”里列着的已知偶发，就单独复跑那一道
 （`--lane <道>`），通过才算过，并在这一批的合入记录里记一次；不在里面的按新问题处理（定位、归类，修掉或补进这张清单）。

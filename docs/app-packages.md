@@ -208,7 +208,7 @@ frame 策略原样）、`frame-relaxed`（它加 `'unsafe-inline'`、`frame-src 
 | 同上，修之前（0f034c2） | 同上 | 都成了：带授予的 `spawn` 写进了嵌入方源上的 OPFS 目录，审计读得到、note 写得进，快照、挂载都做成了，嵌入方的响应被关掉。步骤在 Firefox 败（门槛道）、WebKit 败（记录道） |
 | frame 的控制端口（替换 `MessagePort.prototype.postMessage`，等下一个 `pong`） | 无从下手 | 拿得到，见下面“仍剩下的” |
 | 这个源的存储 | Cache（`h5box-images`、`h5box-portal-clients`）读写得到；OPFS、IndexedDB 能用 | 同左（WebKit 里非持久的上下文没有 OPFS） |
-| 改写镜像缓存：把镜像 A 缓存的头与索引换成镜像 B 的，留着 A 的 ETag，B 的块已在缓存里 | 同一个源上下一次不带摘要启动 A，读到的是 B 的文件；带 `rootfsSha256` 时丢掉那份、重读，读到 A，日志说一句 | 同左 |
+| 改写镜像缓存：把镜像 A 缓存的头与索引换成镜像 B 的，留着 A 的 ETag，B 的块已在缓存里 | 当时同一个源上下一次不带摘要启动 A，读到的是 B 的文件；带 `rootfsSha256` 时丢掉那份、重读，读到 A。11-27 起头与索引不进缓存、每次向服务器要：给不给摘要都读到 A（步骤 `12-image-integrity`，Chromium 158 本机） | 当时同左；改后待工作站的步骤 `12-image-integrity` |
 | Portal 的 SW | 看得见它的注册；用同一个 `portal.sw.js` 换个查询串重新注册，成了，此后 Portal 的响应不再带嵌入方的 CSP（嵌入方的 `onLog` 有没有那句被换掉的 `warn` 没量）；注销也成了，之后新开的 Portal 页拿到的是服务器的 404（`box.fetch` 不经 SW，照常）。用盒里服务给的脚本注册不成：取脚本的请求不经 SW，到了服务器（404） | 同左 |
 | 冒充“持有这个盒”的页面（SW 来问时说“是我”，再答一个假的响应） | 抢到一部分：两轮里本盒的请求 4/10、1/10，另一个盒的 2/10、2/10 | 0/10（两轮，真的持有者每次都先答） |
 | `FrameOptions.allow`（给了全屏、写剪贴板） | 网页窗口里两样都有（同源的子 frame 继承了 frame 的）；嵌入页自己放的预览两样都没有 | 网页窗口里有全屏；写剪贴板查不了（没有 `featurePolicy`） |
@@ -230,7 +230,7 @@ frame 策略原样）、`frame-relaxed`（它加 `'unsafe-inline'`、`frame-src 
   - 重载 frame、卸掉屏幕：拒绝服务（推断）。
 - **同一个 frame 源上的别的盒**：
   - Firefox、WebKit 里上一条对它们同样成立。
-  - 三家都共用这个源的存储与 SW：不给摘要时，镜像缓存能被换掉，以后在这个源上起的盒会跑别的镜像；SW 能被注销，Portal 的 CSP 能被换掉或去掉；
+  - 三家都共用这个源的存储与 SW：镜像缓存里的块能被删掉、塞满（只是多读；版本 1、2 的镜像的块还换得掉），SW 能被注销，Portal 的 CSP 能被换掉或去掉；
     Chromium 里能冒充持有者截走别的盒的 Portal 请求，答什么都行（量到的）；请求的正文在同一条消息里，推断也看得到。
 
 **给嵌入方的建议**：
@@ -241,7 +241,8 @@ frame 策略原样）、`frame-relaxed`（它加 `'unsafe-inline'`、`frame-src 
   Cache、IndexedDB、OPFS、SW 注册，盒里的页面都写得到。DIP 只在 Chromium 里挡住 frame 的文档。
 - **开关**：
   - 不同用户、不同信任域的盒用不同的 frame 源（`<id>.sandbox.example`，[architecture.md](architecture.md)“部署”）。同一个源上的盒互相够得着。
-  - 给镜像的摘要（`rootfsSha256`，快照与 `mountImage` 同理）：不给时，同源上的页面能换掉缓存里的镜像。
+  - 给镜像的摘要（`rootfsSha256`，快照与 `mountImage` 同理）：不给时信的是服务器（同源的页面换不掉缓存里的镜像，[snapshots.md](snapshots.md)“格式与完整性”）；
+    给了连服务器与 SW 的那条推断（同一节“剩下的”）也钉住。版本 1、2 的镜像重新写成版本 3。
   - `enablePortals({ csp })` 带 `worker-src 'none'`（或只放 `blob:`）：盒里的页面就注册不了 SW，换不掉 CSP；注销仍挡不住。
   - 不让盒里的页面在 frame 的源上跑：`web.links` 一律回 false，并且不放 Portal 预览。
 

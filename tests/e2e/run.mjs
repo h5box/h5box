@@ -816,7 +816,15 @@ try {
   });
 
   // --- root filesystem image ---
-  await step('a reload boots from the cached image: one revalidation, no chunks', async () => {
+  // The header and index are asked of the server at every boot (src/kernel/fs/image.ts: openImageUrl): Chromium's HTTP
+  // cache answers on a 304; Firefox and WebKit are expected to get them again (docs/snapshots.md "格式与完整性").
+  const onlyHead = (entries) => {
+    const head = { range: 'bytes=0-262143', status: 304, bytes: 0 };
+    if (browserName === 'chromium' || entries[0]?.status === 304) return assert.deepEqual(entries, [head]);
+    assert.deepEqual(entries, [{ ...head, status: 206, bytes: 262144 }]);
+    console.log('     (the header and index came again: no HTTP cache of Range responses here)');
+  };
+  await step('a reload boots from the cached image: the header and index asked again, no chunks', async () => {
     const before = imageLog.length;
     await page.reload();
     await page.waitForSelector('#status[data-state="ready"]', { timeout: 30000 });
@@ -825,10 +833,7 @@ try {
     // Files read before the reload (the portal step served these) come from the cache too.
     const readSome = () => Promise.all(['/srv/www/app.js', '/opt/tests/fs'].map((f) => window.h5box.readFile(f)));
     await page.evaluate(readSome);
-    if (browserName !== 'webkit') {
-      assert.deepEqual(imageLog.slice(before), [{ range: 'bytes=0-262143', status: 304, bytes: 0 }]);
-      return;
-    }
+    if (browserName !== 'webkit') return onlyHead(imageLog.slice(before));
     // Playwright's WebKit contexts are ephemeral, and there the Cache API keeps
     // nothing across a reload (docs/architecture.md, 浏览器差异): WebKit shows
     // the cache at work in a persistent context of its own.
@@ -841,7 +846,7 @@ try {
       await p.goto(home);
       await ready();
       await p.evaluate(readSome);
-      // The chunks and the index go into the cache in the background.
+      // The chunks and which image they are of go into the cache in the background.
       await p.evaluate(async () => {
         const cache = await caches.open('h5box-images');
         for (let i = 0; i < 100 && !(await cache.keys()).some((r) => r.url.includes('/head?')); i++) await new Promise((r) => setTimeout(r, 50));
@@ -851,7 +856,7 @@ try {
       await p.reload();
       await ready();
       await p.evaluate(readSome);
-      assert.deepEqual(imageLog.slice(start), [{ range: 'bytes=0-262143', status: 304, bytes: 0 }]);
+      onlyHead(imageLog.slice(start));
     } finally {
       await persistent.close();
       fs.rmSync(dir, { recursive: true, force: true });

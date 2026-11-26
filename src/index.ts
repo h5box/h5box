@@ -184,8 +184,9 @@ export interface BootOptions {
   frame?: string | URL | FrameOptions;
   /**
    * URL of a root filesystem image (*.h5img, built with tools/mkimage.mjs).
-   * Booting reads its index only; files are downloaded in ranges when first
-   * opened and kept in the Cache API, so a reload downloads nothing again.
+   * Booting reads its header and index only, from the server every time (the
+   * browser's HTTP cache answers when they have not changed); files are
+   * downloaded in ranges when first opened and kept in the Cache API.
    */
   rootfs?: string | URL;
   /**
@@ -206,8 +207,6 @@ export interface BootOptions {
   /**
    * The snapshot's SHA-256 (ExportInfo.sha256), as `rootfsSha256`: it pins
    * the layer and, through the digests its index lists, the images below.
-   * Give `rootfsSha256` too, so that a changed copy of `rootfs` in the cache
-   * is read again rather than refused.
    */
   snapshotSha256?: string;
   hostname?: string;

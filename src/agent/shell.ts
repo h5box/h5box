@@ -198,9 +198,10 @@ export class ShellSession {
   /** Output that arrived between commands (background jobs): it goes to the next command. */
   private pending = new Command(-1, 64 * 1024);
   /**
-   * A command the session is stopping (interrupt()): what the shell writes once its mark is in and until
-   * settle() asks for the next one is its own, not the next command's: its jobs' last words, and what the
-   * shell says as they end (ash, waiting for a line, writes a newline to stdout when a signal interrupts it).
+   * A command the session is stopping (interrupt()): what comes out once its mark is in and until settle()
+   * asks for the next one (or the session is done stopping it) is its own, not the next command's: its jobs'
+   * last words, what they write as the mark comes, what the shell says as they end (ash, waiting for a line,
+   * writes a newline to stdout when a signal interrupts it), and the newline bash's forks write on the ^C.
    */
   private stopping: Command | null = null;
   /** Why the last shell went away, when it went away by itself. */
@@ -485,25 +486,27 @@ export class ShellSession {
     const members = await this.members(group);
     let restarted: string | null = null;
     if (this.proc) {
-      await this.box.kill(-this.shellPid, SIGINT).catch(() => {});
-      // The interrupted line's own mark is lost with it: ask for another.
-      await this.send(`__h5box_mark ${cmd.id} $?\n`).catch(() => {});
       let back = false;
-      if (all) {
-        // A process between fork and exec misses ^C (it still has the shell's handler): an abort repeats it.
-        const deadline = performance.now() + grace;
-        while (!(back = await cmd.doneWithin(Math.min(50, deadline - performance.now()))) && performance.now() < deadline) {
-          await this.box.signalTree(group, SIGINT);
-        }
-      } else back = await cmd.doneWithin(grace);
-      if (!back || all) {
-        this.stopping = cmd;
-        try {
+      // From the ^C on, not from when the session hears of the mark: the box serves the calls of several processes
+      // in one go, so the mark and what a job writes right after it come before any of this code runs again.
+      this.stopping = cmd;
+      try {
+        await this.box.kill(-this.shellPid, SIGINT).catch(() => {});
+        // The interrupted line's own mark is lost with it: ask for another.
+        await this.send(`__h5box_mark ${cmd.id} $?\n`).catch(() => {});
+        if (all) {
+          // A process between fork and exec misses ^C (it still has the shell's handler): an abort repeats it.
+          const deadline = performance.now() + grace;
+          while (!(back = await cmd.doneWithin(Math.min(50, deadline - performance.now()))) && performance.now() < deadline) {
+            await this.box.signalTree(group, SIGINT);
+          }
+        } else back = await cmd.doneWithin(grace);
+        if (!back || all) {
           await terminateTree(this.box, group, grace);
           back = (back || (await cmd.doneWithin(grace))) && (await this.settle(cmd));
-        } finally {
-          this.stopping = null;
         }
+      } finally {
+        this.stopping = null;
       }
       if (!back || this.lost) restarted = await this.replace(this.lost ?? `the shell did not come back after the command was ${all ? 'cancelled' : 'interrupted'}`);
     } else restarted = await this.replace(this.lost ?? 'the shell went away');

@@ -126,8 +126,13 @@ await sh.close();
   shell 不换：工作目录、变量、函数、更早的命令留下的后台任务都在，下一条命令里 `$?` 是 130。随后让 shell 读两行（`jobs >/dev/null`
   和一个标记），它收掉这些进程、从作业表里删去（不然 ash 的 `jobs` 会在之后的命令里列出 “Terminated”）。从这条命令的标记到这个标记
   之间到的输出都归被中止的这条命令：结束进程的时候 shell 早已给出了标记，这时到的是那些进程最后的输出、shell 对它们说的话（BusyBox
-  1.36 的交互式 ash 在等下一行时被信号打断读，就往 stdout 写一个换行：后台任务被结束、SIGCHLD 到达时 ash 若已在等下一行就会这样，
-  以前这个换行偶尔跑进下一条命令）。本机 Node 里结束 7 个进程（bash）或 5 个（ash）约 30–90 ms。
+  1.36 的交互式 ash 在等下一行时被信号打断读，就往 stdout 写一个换行：后台任务被结束、SIGCHLD 到达时 ash 若已在等下一行就会这样）。
+  这样归属从发出 ^C 起算（超时也是，到会话停完这条命令为止），不等会话听到标记：内核一轮里接连处理几个进程的调用，shell 写标记和作业
+  紧接着写的同一轮到，会话的代码还没再跑。bash 的 `( … ) &` 子 shell 收到 ^C 时往 stderr 写一个换行，时刻跟 shell 的标记无关，
+  以前门槛的负载下偶尔这样跑进下一条命令。^C 若正赶上 bash 在 `wait_for` 里换 SIGINT 的处理函数（装上自己的、还没记下原来的），
+  bash 会死于这个信号、会话只好换 shell：这是 bash 自己的竞争（源码那里的注释就这么说），h5box 在系统调用返回时才递送信号，窗口是
+  一次调用等内核的时间，命令刚起来就中止时约 200 次碰上一次。box 的 bash 打了 `tools/toolchain/patches/bash-wait-for-sigint.patch`，
+  换处理函数时先挡住 SIGINT。本机 Node 里结束 7 个进程（bash）或 5 个（ash）约 30–90 ms。
 - 结果的 `ended`：停止这条命令时被结束的、它起的进程（`{ pid, comm }`）。中止时是全部；超时时只有前台的，后台的不在其中。
 - `restart()`、`close()` 和换 shell 时，除了 shell 的进程组和后代，也结束它各条命令的组里还剩的进程（脱离了 shell 的也在内）。
 - 两次命令之间后台任务的输出，归到下一条命令的输出开头，如同终端上看到的那样。
@@ -725,7 +730,7 @@ for (;;) {
 ## 测试
 
 - `tests/unit/agent.test.ts`：输出缓冲、标记扫描、精确替换与插入、V4A、给模型的文本、工具定义、模型给的通配（读法、回溯、长度与形状上限）、搜索的时间上限与让出事件循环。
-- `tests/integration/agent.test.ts`：在 Node 里用演示镜像跑 exec、标准输入流、超时与进程树、大输出、二进制输出、会话保持、后台任务（超时后照样活着；中止时前台、后台、孙进程、`setsid`、双重 fork、`nohup` 的都结束且不留在进程表里，shell 的 pid、变量、函数、更早的后台任务不变，别的会话与 `box.exec()` 的不受影响；停止时被结束的后台任务最后的输出归被中止的命令、不进下一条；bash 与 ash 各一遍）、文件工具、两家适配层和通用工具。
+- `tests/integration/agent.test.ts`：在 Node 里用演示镜像跑 exec、标准输入流、超时与进程树、大输出、二进制输出、会话保持、后台任务（超时后照样活着；中止时前台、后台、孙进程、`setsid`、双重 fork、`nohup` 的都结束且不留在进程表里，shell 的 pid、变量、函数、更早的后台任务不变，别的会话与 `box.exec()` 的不受影响；停止时被结束的后台任务最后的输出、不停地写的作业在标记前后写的都归被中止的命令、不进下一条；bash 与 ash 各一遍）、文件工具、两家适配层和通用工具。
 - 写要授予的挂载上的会话、`box.exec` 与 bash 工具：`tests/integration/mount-grants.test.ts`、`tests/e2e/steps/76-mount-grants.mjs`（[local-dir.md](local-dir.md) 的“测试”）。
 - 读图片：`tests/unit/agent-images.test.ts`（四种格式各两种以上真实编码器写的样图 `tests/images/`、各种 SOF、截断与伪造的文件头、像素数上限、
   `images: false`、offset/limit 的说明、动图第一帧、嵌入方的 `resize`；`toolImage()` 的原样、缩放、各种报错与上限的校验；各适配的结构与 user 消息；审计摘要；远程的逐项比对、DATA 帧、旧页面的退路），

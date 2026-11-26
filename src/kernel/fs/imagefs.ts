@@ -57,11 +57,11 @@ export interface ImageInfo {
 }
 
 export interface MountImageOptions {
-  /** Keeps the header, index and chunks of an image read from a URL across page loads. */
+  /** Keeps the chunks of an image read from a URL across page loads (its header and index are read from the server each time). */
   cache?: ImageCache | null;
   /**
    * The image's digest (hex): every byte read must trace back to it (image.ts).
-   * A copy in the cache that does not match goes and is read again; read
+   * A chunk in the cache that does not match goes and is read again; read
    * from the source, a header and index that do not fail with EIO, a chunk
    * that does not fails its read with EIO. A layer's lower images must be of
    * version 3 and those its index names by digest. EINVAL for an image of
@@ -211,11 +211,7 @@ export async function mountImage(kernel: Kernel, image: ImageSource, options: Mo
     if (!m) throw new KError(E.INVAL, `the snapshot goes over image ${id}, which is not mounted`);
     const want = lowerSha256?.[i];
     if (want !== undefined && m.sha256 !== want) {
-      throw new KError(
-        E.INVAL,
-        `the snapshot goes over image ${id} of SHA-256 ${want}; the one mounted has ${m.sha256}` +
-          (m.pinned ? '' : ' (mount it with its SHA-256, so that a copy in the cache that is not it is read again)'),
-      );
+      throw new KError(E.INVAL, `the snapshot goes over image ${id} of SHA-256 ${want}; the one mounted has ${m.sha256}`);
     }
     if (pinned && m.version !== IMAGE_VERSION) {
       throw new KError(E.INVAL, `the snapshot is pinned by its SHA-256, but image ${id} below it is of version ${m.version}, whose chunks have none`);
