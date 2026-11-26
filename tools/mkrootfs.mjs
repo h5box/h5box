@@ -54,6 +54,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
  */
 const APP_FILE = /^(.+)\.(wasm|jsexe|tar\.gz|crt)$/;
 const CA = 'ca-certificates.crt';
+const DOCUMENT_FONTS = ['foot-data.tar.gz', 'fonts-noto-sans-sc.tar.gz', 'fonts-office.tar.gz'];
 
 /** Files that cannot work without others: the image leaves them out when those are missing. */
 export const NEEDS = {
@@ -62,6 +63,7 @@ export const NEEDS = {
   'python3-lib.tar.gz': ['python3.wasm'],
   'git-remote-http.wasm': ['git.wasm'],
   'foot.wasm': ['foot-data.tar.gz'],
+  'fonts-office.tar.gz': ['foot-data.tar.gz'],
 };
 
 /**
@@ -74,7 +76,8 @@ export const NAMED_ONLY = new Set([
   'wgpu-triangle.wasm', 'wgpu-compute.wasm', 'wgpu-windows.wasm', 'imgui-wgpu-demo.wasm', 'wgpu-rs-triangle.wasm',
   'wgpu-rs-triangle-webgpu.wasm', 'wgpu-rs-triangle-both.wasm', 'wgpu-rs-compute.wasm',
   'egui-glow-demo.wasm', 'egui-wgpu-demo.wasm', 'egui-webgpu-demo.wasm', 'egui-webgpu-gl-demo.wasm',
-  'fonts-noto-sans-sc.tar.gz', 'wl-copy.wasm', 'wl-paste.wasm',
+  'fonts-noto-sans-sc.tar.gz', 'fonts-office.tar.gz', 'wl-copy.wasm', 'wl-paste.wasm',
+  'wordcraft.wasm', 'wordcraft-cli.wasm',
 ]);
 
 /** Files without which a part of a program does not work: the image has the program all the same. */
@@ -83,12 +86,17 @@ export const WANTS = {
   'curl.wasm': [CA],
   'python3.wasm': [CA],
   'node.jsexe': [CA],
+  'wordcraft.wasm': DOCUMENT_FONTS,
+  'wordcraft-cli.wasm': DOCUMENT_FONTS,
   ...Object.fromEntries(ON_DEMAND.filter((l) => l.app && l.data).map((l) => [`${l.app}.wasm`, [`${l.data}.tar.gz`]])),
 };
 
 const WHY = {
   [CA]: 'HTTPS over a gateway or the direct network cannot verify servers (the fetch network brings its own authority)',
   'git-remote-http.wasm': 'git has no HTTP(S) transport',
+  'foot-data.tar.gz': 'fontconfig configuration and the base fonts are missing',
+  'fonts-noto-sans-sc.tar.gz': 'documents lack the bundled CJK font',
+  'fonts-office.tar.gz': 'documents lack the metrics-compatible office fonts',
 };
 
 const programName = (file) => APP_FILE.exec(file)[1];

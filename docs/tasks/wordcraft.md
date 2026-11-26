@@ -181,8 +181,8 @@ WordCraft 是第一个。
    - 界面上的中文字形有两条路：一是嵌一个按翻译裁过字的 Noto Sans CJK SC（要改上面说的构建脚本）；二是运行时经 fontconfig 用盒里的
      Noto Sans SC 字体层。网页版的做法是裁日文界面字体，简体字有一部分不在日文字体里，所以要核对中文字形都对：不是日文字形，
      也不是方块。比体积和首帧再定。
-   - 文档字体这次不加，因为字体层进不进程序包还在等项目所有者定。回报里量清楚两条路的体积：一是从 craft-fonts 把 Carlito、Caladea、
-     Liberation 这些和 Word 常用字体度量相同的替代字体嵌进程序；二是把它们做成字体层，交给 fontconfig。
+   - 项目所有者 11-27 定了，文档字体做成按需系统层。Carlito、Caladea、Liberation 从钉定的 craft-fonts 取，
+     带上各字体的许可原文、fontconfig 的度量兼容别名和预制缓存。界面仍嵌简体中文子集。
    - fontconfig、FreeType、Expat 照 `build-foot.sh` 静态链进来。把它拆成共用的配方，不要再抄一份。补上 static-dl 表里缺的符号。
 5. **两个程序**：编出 `wordcraft` 和 `wordcraft-cli`，过 `tools/prepare-wasm.mjs`（Asyncify）。`crates.txt` 列出链进去的 crate 和许可：
    要宽松许可，逐个读 LICENSE 原文。改过的第三方 crate 照原许可保留版权声明，在 `NOTICE` 里记来源。
@@ -191,11 +191,12 @@ WordCraft 是第一个。
 
 ### 三、进盒子
 
-1. **程序包**：放进工作站上的一个新包，例如 `w10/apps-wordcraft.tgz`，以 `w10/apps-wgrs-data-control.tgz` 为底。在
+1. **程序包**：放进工作站上的一个新包，例如 `w10/apps-wordcraft.tgz`，以 `w10/apps-clip.tgz` 为底。在
    [third-party-programs.md](../third-party-programs.md)“下一个带程序包的版本要加的（未发布）”一节写清楚。
 2. **桌面入口**（`tools/toolchain/desktop/`）：起动时带上 `WORDCRAFT_FILE_DIALOG=builtin`，图标用它自己的。
 3. **镜像**：在 `tools/mkrootfs.mjs` 里把 `wordcraft`、`wordcraft-cli`（以及 `wl-copy`、`wl-paste`）放进 `NAMED_ONLY`。wordcraft 要的
-   数据（fontconfig 的配置、字体层）照 `NEEDS`/`WANTS` 的规矩写。`tools/release/components.tsv` 各加一条，去留照现有的规矩标。
+   数据（fontconfig 的配置、CJK 与文档字体层）由 `WANTS` 带上。文档字体包也放 `NAMED_ONLY`。
+   `tools/release/components.tsv` 各加一条，去留照现有的规矩标。
 
 ## 不做
 
@@ -203,7 +204,6 @@ WordCraft 是第一个。
 - wgpu 的自定义后端已合入，见 [WebGPU 手册](../webgpu.md#rustwgpu)。wali-musl 的 `syscall()` 改动另做，WordCraft 起子进程仍需 Asyncify。
 - 主选区（中键粘贴）。从盒里往系统剪贴板写文本以外的类型：图片、HTML 照旧只在盒里，嵌入方经 `readClipboard(type)` 读。
 - 打印、朗读、自动更新、读屏器、打开链接和文件夹（`xdg-open`）；拼写词典与断字表。
-- 新的字体层：字体层进不进程序包，还在等项目所有者定。
 - agent 经控制通道或 `wordcraft-cli mcp` 操作 WordCraft；测试要用控制通道可以用。
 - ArtCraft 家别的应用：配方留好接口，这次只编 WordCraft。
 - 不动 GLES、WebGPU 的执行端。显示一侧只加 data-control，发现别的缺口先停下来说明。
@@ -226,6 +226,7 @@ WordCraft 是第一个。
    - 两个程序的体积：链接产物、预处理后、gzip -9，并说明大头各占多少（字体、fontconfig、zbus、wgpu 或 glow 等）；和网页版的体积并列。
    - 预处理的时间和峰值内存。
    - 起动到第一帧；打开一份 20 页的文档；打一个字到画出来（进程一侧）。
+   - 对照装文档字体层前后的显示、字体匹配与首帧，写进 [images.md](../images.md)。
    - 静止时的 CPU（含剪贴板探测）；内存；线程数（rayon 等按 `available_parallelism` 开线程）。
 9. **不退步**：现有程序的产物逐字节不变；现有的 GL、WebGPU、wgpu-rs、egui 步骤和集成测试照旧通过。
 

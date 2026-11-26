@@ -306,6 +306,37 @@ describe('an image of some programs (docs/images.md)', () => {
     assert.ok(!(await build(bare)).paths.has('/usr/bin/foot'));
   });
 
+  it('WordCraft brings document fonts and configuration without the foot executable', async () => {
+    const d = dir({
+      'bash.wasm': 'b',
+      'foot.wasm': 'f',
+      'foot-data.tar.gz': { 'etc/fonts/fonts.conf': 'base' },
+      'fonts-noto-sans-sc.tar.gz': { 'usr/share/fonts/noto-sans-sc/NotoSansSC-Regular.otf': 'sc' },
+      'fonts-office.tar.gz': {
+        'etc/fonts/conf.d/65-office-fonts.conf': 'aliases',
+        'usr/share/fonts/office/carlito/OFL.txt': 'licence',
+      },
+      'wordcraft.wasm': 'w',
+      'wordcraft-cli.wasm': 'c',
+    });
+    const fonts = ['/etc/fonts/fonts.conf', '/etc/fonts/conf.d/65-office-fonts.conf',
+      '/usr/share/fonts/office/carlito/OFL.txt', '/usr/share/fonts/noto-sans-sc/NotoSansSC-Regular.otf'];
+    const defaults = await build(d);
+    assert.ok(!defaults.paths.has('/usr/bin/wordcraft'));
+    assert.ok(!defaults.paths.has('/usr/bin/wordcraft-cli'));
+    for (const file of fonts) assert.ok(!defaults.paths.has(file), file);
+    for (const app of ['wordcraft', 'wordcraft-cli']) {
+      const named = await build(d, ['bash', app]);
+      assert.ok(named.paths.has(`/usr/bin/${app}`));
+      assert.ok(!named.paths.has('/usr/bin/foot'));
+      for (const file of fonts) assert.ok(named.paths.has(file), file);
+      assert.deepEqual(named.warnings, []);
+    }
+    const bare = await build(dir({ 'bash.wasm': 'b', 'wordcraft.wasm': 'w' }), ['bash', 'wordcraft']);
+    assert.ok(bare.paths.has('/usr/bin/wordcraft'));
+    assert.match(bare.warnings.join('\n'), /fonts-office\.tar\.gz/);
+  });
+
   it('display demos and clipboard commands: only when named (NAMED_ONLY)', async () => {
     const programs = [
       'lvgl-demo', 'gles2-demo', 'gles3-check', 'es2gears', 'sdl3-gl-demo', 'raylib-demo', 'imgui-demo', 'wgpu-triangle',

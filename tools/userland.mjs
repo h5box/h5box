@@ -71,6 +71,7 @@ export const ON_DEMAND = [
   { app: 'foot', data: 'foot-data' },
   // The CJK font layer (tools/toolchain/fonts-cjk.mjs): likewise.
   { data: 'fonts-noto-sans-sc' },
+  { data: 'fonts-office' },
 ];
 
 /**
@@ -96,9 +97,8 @@ export function onDemandCommands(apps) {
 export function onDemandEntries(apps, entries, unpack = () => null) {
   const out = [];
   for (const { app, commands = [app], scripts = {}, data } of ON_DEMAND) {
-    if (app && !apps.has(app)) continue;
     if (data) out.push(...(unpack(data) ?? []));
-    if (!app) continue;
+    if (!app || !apps.has(app)) continue;
     for (const name of commands) if (name !== app) out.push({ path: `/usr/bin/${name}`, type: 'symlink', target: app });
     for (const [name, body] of Object.entries(scripts)) out.push({ path: `/usr/bin/${name}`, data: `#!/bin/sh\n${body}`, mode: 0o755 });
   }

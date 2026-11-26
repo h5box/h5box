@@ -233,5 +233,8 @@ if [[ "$action" == build ]]; then
   for bin in "${CRAFT_BINS[@]}"; do
     cp "$CARGO_TARGET_DIR/$target/release/$bin.wasm" "$out/$bin.wasm"
   done
+  if [[ -n ${CRAFT_DESKTOP_ICON:-} ]]; then
+    cp "$work/$CRAFT_DESKTOP_ICON" "$out/$app.svg"
+  fi
   (cd "$out" && sha256sum ./*.wasm >wasm.sha256)
 fi

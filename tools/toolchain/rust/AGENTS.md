@@ -17,9 +17,8 @@ rust/
 ├── wgpu-rs-triangle/    wgpu 30 的三角形：按特性编 gles、webgpu、两条都开三种
 ├── wgpu-rs-compute/     wgpu 计算示例，只走 WebGPU
 ├── wl-clipboard/       wl-copy、wl-paste 的上游锁文件，配方 build-wl-clipboard.sh
-├── craft/              ArtCraft 应用的版本、构建参数和专用补丁
-│   └── wordcraft/      桌面版与命令行版共用的应用补丁
-└── patches/             Rust 标准库及第三方 crate 补丁
+├── craft/              ArtCraft 应用的版本和构建参数
+└── patches/            Rust 标准库、第三方 crate 及 WordCraft 的补丁
 ```
 
 ## 项目架构图

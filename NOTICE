@@ -369,6 +369,17 @@ the SIL Open Font License, Version 1.1, whose text is in that package
 (/usr/share/fonts/noto-sans-sc/LICENSE), with h5box's fontconfig file for it
 (Apache-2.0 OR MIT) and the cache fontconfig 2.18.4 made of its directory.
 
+The optional fonts-office.tar.gz layer contains the unmodified Carlito,
+Caladea, Liberation Sans, Liberation Serif and Liberation Mono faces from
+craft-fonts at 26a79230872f9b2acd3dd68500677e294350ab94. Carlito is copyright
+2013 The Carlito Project Authors, Caladea copyright 2012 The Caladea Project
+Authors, and the three Liberation families carry the 2010 Google
+Corporation and 2012 Red Hat, Inc. notices. Each family carries its original
+SIL Open Font License 1.1 in its own directory in the layer. The five families
+come with h5box's fontconfig aliases and prebuilt caches. The WordCraft
+desktop entry uses WordCraft's own SVG icon from its pinned source tree
+(MIT OR Apache-2.0).
+
 The LVGL demo, lvgl-demo.wasm (built by tools/toolchain/build-lvgl.sh; in the
 program package from 0.5.0; an image carries it only
 where it is named), contains LVGL 9.6.0 (MIT licence, Copyright (c) 2025 LVGL
