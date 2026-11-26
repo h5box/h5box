@@ -364,7 +364,8 @@ relay；新线程把别的线程的广播当成起动消息；`docs/architecture
 | 5a0deae（eframe 0.37 的 `egui-glow-demo`、`egui-wgpu-demo` 与 rustix 0.38、epoll 的补丁；程序包换成 `apps-egui.tgz`（= `apps-bbu.tgz` 加两个示例的 6 个文件）；按 `affected` 的计划经 `--plan-file` 加跑 egui 的 Node 与浏览器文件，结果在 `egui-affected-1126-090430`；`rustix-check`、rg、fd、`wgpu-rs-triangle` 用改过的脚本重编，链接产物逐字节相同，后三个预处理后与程序包里的一致） | 1 | 6.4：52/0 | 1139：1207/0（跳过 2） | 888：485/0（跳过 1） | 1049：456/0（跳过 25） | 只记录 egui 那个步骤文件：4/0（跳过 33），6.5 s | 1.8：3/0（跳过 27） | 1296 | 无 |
 | 8efdb1a（合入 egui 的树：5a0deae 之后的 a929273、915eaa3、8efdb1a 只改文档、`NOTICE` 与发版附件的模板；按改动选到的 4 个文件，程序包 `apps-egui.tgz`） | 没跑 | 3.5：35/0 | 3.9：1/0 | 4.2：8/0（跳过 33） | 5.6：8/0（跳过 33） | 没跑 | 没跑 | 29 | 无 |
 | af1c53d（合入 wgpu 自定义后端 h5box-wgpu：82e8dfa 把它合到 main 的 3f4caa1 上，`static-dl.sh` 改成 wgpu 与 egui 两个构建共用的函数；af1c53d 改正 `99-display-wgpu-rs` 的两处正则；程序包换成 `apps-wgrs.tgz`（= `apps-egui.tgz` 加 `wgpu-rs-*` 三个新程序、换 `wgpu-rs-triangle`；egui 两个示例逐字节不变，桌面条目与图标改成 LF）；按 `affected` 的计划经 `--plan-file`：单元 4 个文件、集成全部、Chromium 与 Firefox 全部步骤、不带程序包的一道 1 个步骤文件；第一轮跑在 82e8dfa 上，合入的树比它多那处测试的改正与文档） | 1 | 4.7：71/0 | 803：1210/0（跳过 2） | 875：490/0（跳过 1） | 第一轮 760：455/3（跳过 24）；改正后 474：359/1（跳过 17）；单独复跑 279：458/0（跳过 25） | 没跑 | 1.2：3/0（跳过 27） | 971；改正后 529；复跑 318 | 第一轮 Firefox 3 处：`99-display-wgpu-rs` 没有 adapter、退回 GL 两步的正则漏了 libwebgpu 的 “no GPU here”（测试写窄了，af1c53d 改正）；`99-display-webwin` frame 模式打字一步少一个键（下文那一条的第 2 次）。改正后的一轮 Firefox 在 `12-worker-reuse` 碰上内容进程崩溃（下文那一条），那一片余下的没跑，单独复跑这一道 458 步全过。改正后 Chromium 与不带程序包的一道只跑 `99-display-wgpu-rs`：10/0（跳过 33）、3/0（跳过 27）；另单跑这一步量空闲时的数（webgpu.md“Rust：wgpu”） |
-| f05b004（把带 ext_data_control_v1 的树与 119329d 合并。用 apps-wgrs-data-control.tgz，按 affected 计划经 --plan-file 加跑 Node 的 data-control 与 egui 集成文件和两个浏览器步骤文件。结果在 wordcraft-merged-f05b004-1126-202625） | 1 | 16：284/0（跳过 1） | 895：1213/0（跳过 2） | 764：492/0（跳过 1） | 845：459/1（跳过 24），单独复跑 290：459/0（跳过 26） | 6.4：5/0（跳过 34） | 1.5：3/0（跳过 28） | 934，复跑 305 | Firefox 的 99-display-webwin 在 frame 模式中 39 个键少了 1 个，是下文已知偶发的第 3 次。同一份包和计划只复跑 Firefox，通过，结果在 wordcraft-merged-f05b004-firefox-1126-204945 |
+| 49fb317（合入 eframe 走 h5box-wgpu：7dc4402 把它合到 main 的 119329d 上，49fb317 给 `99-display-egui` 的两处正则补上 libwebgpu 的 “no GPU here”；程序包换成 `apps-egwg.tgz`（= `apps-wgrs.tgz` 加 `egui-webgpu-demo`、`egui-webgpu-gl-demo` 与它们的桌面条目、图标 6 个文件；同一次编出的 glow、wgpu 两版逐字节不变）；按 `affected` 的计划经 `--plan-file`：单元 3 个文件、集成全部、Chromium 与 Firefox 全部步骤、不带程序包的一道 1 个步骤文件） | 1 | 4.4：52/0 | 997：1212/0（跳过 2） | 968：503/0（跳过 1） | 774：463/0（跳过 25） | 没跑 | 1.4：3/0（跳过 27） | 1125 | 无。WebGPU 两版在带开关的 Chromium 153 里页面与 frame 都画对、读回对，按键、组字、剪贴板、缩放、关窗、静止不重画都过；不带开关的 Chromium 与 Firefox 里 `egui-webgpu-demo` 说明原因、退出 3，`egui-webgpu-gl-demo` 退回 GL，页面与 frame 都过 |
+| 6f3da62（合入 WordCraft 第一部分：合成器的 `ext_data_control_v1` 与 wl-copy、wl-paste；cd2466d 把它合了 119329d 之后的 f05b004 合到 main 的 33e93d0 上，6f3da62 把源码附件的补丁目录改成 cd2466d；程序包换成 `apps-clip.tgz`（= `apps-egwg.tgz` 加 `wl-copy.wasm`、`wl-paste.wasm`）；按 `affected` 的计划经 `--plan-file`：单元 8 个文件、集成全部、Chromium 与 Firefox 全部步骤、不带程序包的一道 2 个步骤文件） | 1 | 12：284/0（跳过 1） | 889：1215/0（跳过 2） | 第一轮 852：501/4（跳过 1）；单独复跑 536：504/0（跳过 2） | 第一轮 726：388/1（跳过 25）；单独复跑 468：464/0（跳过 26） | 没跑 | 1.5：3/0（跳过 28） | 1029；复跑 593 | 第一轮两条已知偶发（下文）：Chromium 在 `77-volumes` 浏览器整个退出，同一分片后面 3 步跟着败；Firefox 在 `72-webcodecs` 内容进程崩溃，那一片余下的没跑。两道一起单独复跑全过，`99-display-data-control` 两家都过。合入之前在它自己的分支上跑过三轮：e8483a1 按 `affected`（程序包 `apps-egui-data-control-cmsg.tgz`）全过；586d6fe 复验桌面条目与剪贴板全过；f05b004（合了 119329d）一轮 Firefox 碰上 `99-display-webwin` 的偶发，单独复跑通过 |
 
 Firefox 里本地目录的 1000 个文件（`76-localdir`，11-22，修在回归的容器上）：持久卷第 1 步的门槛（7cd4087，按改动）里这一步超过
 300 s 的时限，下一步因为它留下的循环还在写而多出一个目录；合入之前的树（07cdd6a）用同一份计划、同样的分核再跑，败在同一处，
@@ -473,6 +474,8 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
   没有单独复跑：改掉另一处测试竞争之后的下一轮（87678bd）Firefox 整道 395 步全过。
   同日再 1 次：foot 那一批合入前的分支一轮（10cb3bc，过 256、败 4，另 3 条是那一批自己的、已修），下一轮（915372e）整道 369 步全过。
   11-26 又 1 次：wgpu 合入的门槛改正测试之后那一轮（af1c53d，过 359、败 1），单独复跑这一道 458 步全过。
+  11-27 又 1 次，在 `72-webcodecs` 的 “boot({ webcodecs: false }) leaves the device out” 一步：WordCraft 第一部分合入的门槛（6f3da62，
+  过 388、败 1），内核日志是同一处签名（`DOM Worker` segfault at 8，低位 `b30`）；与 Chromium 一道一起单独复跑，这一道 464 步全过。
   11-23 又 1 次：Blob 绕法那一批合入前在它自己的树上的第二轮门槛（过 413、败 1），`56-lite` 那一步 `Target crashed`，内核日志是
   同一处签名；单独复跑这一道 414 步全过。
   11-24 又 2 次，都在 600 个进程一步：网页窗口那一批合入前在它自己的树上的两轮（提交不在 main 上；过 277、败 1 与过 349、败 1），
@@ -566,23 +569,18 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
   （`apps-g14` 起）时整步跳过，没有另三个（`apps-wgrs` 之前的包）时只跑 gles 的那几步。集成 `wgpu-rs.test.ts`：Node 里四个程序都得到没有 adapter、
   原因各说一次、退出码 3，不挂住。本机 Playwright 的 Chromium 158 上 `-webgpu` 画不上页面（`99-display-webgpu` 的 C 程序同样，webgpu.md
   “浏览器与测试用的开关”），这两步只在工作站的 Chromium 153 上过。
-- 浏览器步骤 `99-display-egui` 在 Chromium 与带 Xvfb 的 Firefox 上测两种渲染器，核对页面和 frame 的帧、按钮、文本、缩放、关窗和读回像素。
-  Playwright 的 Firefox 无法操作跨源 frame 的文档。那一路用 `box.display.input()` 给 Wayland 发键鼠及组字，其余场景通过浏览器事件输入。
+- 浏览器步骤 `99-display-egui` 在 Chromium 与带 Xvfb 的 Firefox 上测 GL 的两种渲染器，核对页面和 frame 的帧、按钮、文本、缩放、关窗和读回像素，
+  `--frames 8` 之前在页面上核对静止时 2 秒内 0 次呈现。Playwright 的 Firefox 无法操作跨源 frame 的文档。那一路用 `box.display.input()` 给 Wayland
+  发键鼠及组字，其余场景通过浏览器事件输入。走 WebGPU 的两版（没有时整段跳过）：Chromium 里步骤自己起带开关（同 `99-display-webgpu`）的浏览器，
+  两版在页面与 frame 上同样核对，stderr 是 `h5box-wgpu: backend webgpu`；运行用的浏览器 Worker 里没有 adapter 时，`egui-webgpu-demo` 说明原因、
+  退出 3，`egui-webgpu-gl-demo` 说 `backend gl (webgpu: …)` 后在 GL 上照 GL 两版核对。没有 Worker WebGL 2 时核对 GL 三版的退出码和报错。
+  集成 `egui.test.ts` 在 Node 核对四版各自的失败（EGL、libwebgpu 各报一次，只走 WebGPU 的退出 3）。本机 Chromium 158 上 WebGPU 两版画不上页面、
+  读回失败（webgpu.md“浏览器与测试用的开关”），这几步只在工作站的 Chromium 153 上过。
+  两份 rustix ABI 夹具另在原生 Linux 和盒内各自运行，核对输出。
+  GL 的两个示例从 `apps-egui.tgz` 起在程序包里，WebGPU 的两个从 `apps-egwg.tgz` 起。`H5BOX_EGUI_BENCH=1` 时只量性能，每个场景两次并交换次序。数字不设回归阈值。
 - 剪贴板控制协议的门槛用带 `wl-copy`、`wl-paste` 的程序包。`affected` 的计划须包含
   `display-data-control.test.ts` 与 Chromium、Firefox 的 `99-display-data-control.mjs`，没有选到时经 `--plan-file` 加上。
   两个浏览器还要有 `egui-glow-demo`，验证普通 Wayland 客户端和两个命令互通。WebKit 只作记录。
-- `e8483a1` 的工作站 `affected` 门槛使用 `apps-egui-data-control-cmsg.tgz`，1182 秒，全部要求的道通过。
-  单元 284、集成 1210、Chromium 487、Firefox 458 条通过。WebKit 定向记录 4 条通过，因无 Worker WebGL 2 跳过 egui。
-  结果在 `w11-regress/results/wordcraft-affected-1126-121048`。
-- 四份 egui 桌面文件改为 LF 后，候选包在 `586d6fe` 上复验桌面和剪贴板。集成 17 条，Chromium、Firefox 各 18 条通过。
-  结果在 `w11-regress/results/wordcraft-lf-1126-125307`。镜像中的条目与图标逐字节对上提交归档。
-  没有 Worker WebGL 2 时核对两个程序的退出码和报错。集成 `egui.test.ts` 在 Node 核对同样的失败。
-  两份 rustix ABI 夹具另在原生 Linux 和盒内各自运行，核对输出。
-  程序包从 `apps-egui.tgz` 起带这两个示例。`H5BOX_EGUI_BENCH=1` 时只量性能，每个场景两次并交换次序。数字不设回归阈值。
-- WordCraft 构建配方的定向回归在 `9a0d5f8` 上用重编的旧程序，经 `--plan-file` 跑 egui、GLES、WebGPU
-  与 wgpu-rs。结果在 `w11-regress/results/wordcraft-build-9a0d5f8-1126-234636`，总计 123 秒。
-  Node 6/0，Chromium 46/0，Firefox 31/0，WebKit 记录 9/0。WordCraft 本体另用临时镜像做文档与
-  显示探查，工作站的日志在 `wordcraft-build/out/size`，数字见 [toolchain-rust.md](toolchain-rust.md#artcraft-应用)。
 - 浏览器步骤 `98-agent-desktop`（[agent.md](agent.md) 的“桌面工具”、[display.md](display.md) 的“输入的来源与仲裁”）：页面上的屏幕 1600×1000、
   截图缩到 1356×847，agent 照缩过的图点中 C 客户的窗口；真鼠标按着时 agent 的输入被拒、松开后等过安静时间再做；agent 按着键时用户一动先替它
   松开、下一次调用被告知；点外壳的面板、桌面模式下按任务栏或启动器也算用户的输入；容器变了大小旧坐标被拒、重新截图后点中；“正在操作”的
@@ -684,6 +682,9 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
   （其中一步是 `browserContext.newPage` 报的：浏览器没了）。内核日志的缓冲区里只有一条浏览器进程 `Chrome_IOThread` 的 `trap int3`
   （指令在 `chrome-headless-shell` 里的偏移 `0x6c6bde1`；此前几次的偏移没记下），按它前后各轮 `55-frame` 留下的 `Chrome_ChildIOT`
   推算落在这一轮里（内核日志的时间戳与墙上时钟对不上，只推得到前后几分钟）。没有复跑那棵树（它的提交后来改写过）。
+  11-27 又 1 次：WordCraft 第一部分合入的门槛（6f3da62，Chromium 过 501、败 4），`77-volumes` 的 “a box in a frame on another origin, its store
+  on this page's origin” 一步，同样的报错，同一分片后面 3 步跟着败；内核日志里 `Chrome_IOThread` 的 `trap int3` 偏移同样是 `0x6c6bde1`。
+  Chromium、Firefox 两道一起单独复跑全过。
 - 没查清（Chromium）：`79-cxx` 的步骤全部通过之后，这个步骤文件在步骤之外 300 s 没有进展 1 次（11-23，Blob 绕法那一批合入前在它自己的树上的
   第一轮门槛，Chromium 过 379、败 1），当时页面与内核都还在回答；疑是卡在关掉页面代做的目录服务（`served.close()`），没证实。本机跑 3 遍都过，
   那一批单独复跑 Chromium 一道 431 步全过（不算数），整轮重跑的下一轮这一道也全过。11-24 本机单跑这个文件 21 遍

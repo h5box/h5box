@@ -480,6 +480,19 @@ See the per-program crates.txt lists and the original licence texts for all
 dependencies, including the Chromium BSD licence carried by AccessKit.
 Noto Sans SC is read from the optional CJK image layer.
 
+egui-webgpu-demo.wasm and egui-webgpu-gl-demo.wasm (in the program package
+from the release after 0.5.0) are h5box's builds of the same eframe demo on
+h5box-wgpu, which links libwebgpu: egui-webgpu-demo contains egui-wgpu and
+wgpu 30.0.2 with wgpu-types, without wgpu-core, naga, wgpu-hal and glow;
+egui-webgpu-gl-demo also contains wgpu's GLES backend. Each contains the
+Rust crates listed in its crates.txt, under the permissive licences above,
+and links libwebgpu, Wayland 1.24.0 and libxkbcommon 1.13.2;
+egui-webgpu-gl-demo also libEGL, libGLESv2 and libwayland-egl. The same
+changes are made to the crates; for egui-webgpu-demo wgpu gets only the one
+to its build script, and egui-wgpu prints the adapter's vendor id instead of
+the name from wgpu-hal's table
+(tools/toolchain/rust/patches/egui-wgpu-0.37-webgpu-only.patch).
+
 The optional wl-copy and wl-paste commands are built from wl-clipboard-rs
 and wl-clipboard-rs-tools 0.9.4 (https://github.com/YaLTeR/wl-clipboard-rs,
 MIT OR Apache-2.0). They use the Rust Wayland client and embed bindings

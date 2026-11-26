@@ -360,7 +360,7 @@ OffscreenCanvas 跨源进出（2.3 E5）在这里碰不到：frame 模式下屏�
 | Qt 6 Widgets（原生） | QtCore 6.5 MB + QtGui 11.3 + QtWidgets 8.6；Qt Quick 另 8.3 | 约 26.4 MB | — | LGPL / GPL / 商业 |
 | 盒里的显示服务器（原生） | Weston 5.0 + libweston 1.5；Xvfb 4.5；Xorg 核心 6.3；TigerVNC 服务器 2.9 | 2.9–6.5 MB | — | MIT / MIT / GPL |
 
-表里的 egui 是网页构建。盒内两个 eframe 示例的体积和帧时间见 [webgpu.md](webgpu.md#eframe-037-第-4-项)。
+表里的 egui 是网页构建。盒内四个 eframe 示例的体积和帧时间见 [webgpu.md](webgpu.md#eframe-037-第-4-项)。
 | Wayland 客户端库（原生） | libwayland-client 94 KB、libxkbcommon 317 KB | 0.4 MB | — | MIT |
 
 **选 A + B2（含 E 的窗口模型、D 作为全屏模式）**，不选的理由：
@@ -595,8 +595,8 @@ present 不直接呈现 `getCurrentTexture()` 的那张：帧画进 GPU Worker �
   后端总用 C 的 libwayland-client（`client_system`，`wayland-dlopen` 只决定链进来还是 `dlopen`），键盘经 xkbcommon-dl 一律 `dlopen` libxkbcommon。
   `tools/toolchain/rust/patch-wasm-linux.sh` 把这几个 crate 的 wasm32 条件改成“且不是 Linux”，dlopen 的库静态链进程序（`static-dl.c` 答那几次
   `dlopen`），wgpu 30 + winit 0.31 的程序就不改一行地画。补上 rustix 0.38 的 WALI 适配后，eframe 0.37 用 winit 0.30.13 跑 Wayland，
-  glow 与 wgpu 的 GLES 后端都经 WebGL 2（测量见 [webgpu.md](webgpu.md#eframe-037-第-4-项)）。自定义后端做成了 `h5box-wgpu`
-  （11-26，webgpu.md“Rust：wgpu”）；dawn-wgpu 0.1.2 不能直接用（dawn-rs 只有 x86_64、aarch64 的绑定，用 Dawn 的扩展）。
+  glow 与 wgpu 的 GLES 后端都经 WebGL 2。自定义后端做成了 `h5box-wgpu`（11-26，webgpu.md“Rust：wgpu”），eframe 的 wgpu 渲染器经它
+  走 WebGPU（另两个示例；测量与选哪种见 [webgpu.md](webgpu.md#eframe-037-第-4-项)）；dawn-wgpu 0.1.2 不能直接用（dawn-rs 只有 x86_64、aarch64 的绑定，用 Dawn 的扩展）。
 - **Dawn 写的 C++ 程序**：链盒内的 `libwebgpu`（本项目的 webgpu.h 实现），只用核心 API 的不用改；用了 Dawn 扩展的要改。
 - **SDL3、GLFW、Dear ImGui**：窗口走 Wayland，渲染各自已有 GL 或 WebGPU 后端（ImGui 有 `imgui_impl_wgpu`），不用改。已核对（三期第 2 步，
   [webgpu.md](webgpu.md)“现成的程序”）：ImGui 1.93.0 的 SDL3 + WebGPU 示例一个文件不改就跑；它的后端认 Dawn、wgpu-native、WGVK 三种

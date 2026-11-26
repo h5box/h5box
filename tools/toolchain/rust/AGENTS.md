@@ -8,7 +8,7 @@
 ## 项目目录树
 ```text
 rust/
-├── egui-demo/           同一份 eframe 示例，分别选 glow 与 wgpu
+├── egui-demo/           同一份 eframe 示例：glow、wgpu（GL）、webgpu（经 h5box-wgpu）、webgpu wgpu 四种编法
 │   └── src/main.rs      窗口内容、操作记录、帧读回
 ├── h5box-wgpu/          wgpu 30 的自定义后端，经 libwebgpu 到浏览器的 WebGPU
 │   └── src/ffi.rs       由 tools/gen-webgpu.mjs 生成，不手改
@@ -41,7 +41,7 @@ flowchart TB
 - 构建脚本只修改工作目录里的 crate 副本。保留 registry 源包和许可。
 - ArtCraft 工作区和附加资源用 git archive 展开。Git 与 registry 依赖一同 vendor，修改后清空校验表的 files。
 - wgpu 与 egui 的构建共用 `static-dl.sh` 的 `static_dl`、`static_dl_link`。新参数须保持原脚本的默认产物一致。
-- 只走 WebGPU 的程序不得链进 wgpu-core、wgpu-hal、naga（`build-wgpu-rs.sh` 查 crate 清单）。
+- 只走 WebGPU 的程序不得链进 wgpu-core、wgpu-hal、naga（`build-wgpu-rs.sh`、`build-egui.sh` 查 crate 清单）。
 
 ## 项目记忆
 - 11-26 09:24 eframe 0.37 保留 winit 0.30。rustix 0.38 与 1.1 补丁能同时应用。

@@ -73,8 +73,8 @@ export const NAMED_ONLY = new Set([
   'gles2-demo.wasm', 'gles3-check.wasm', 'es2gears.wasm', 'sdl3-gl-demo.wasm', 'raylib-demo.wasm', 'imgui-demo.wasm',
   'wgpu-triangle.wasm', 'wgpu-compute.wasm', 'wgpu-windows.wasm', 'imgui-wgpu-demo.wasm', 'wgpu-rs-triangle.wasm',
   'wgpu-rs-triangle-webgpu.wasm', 'wgpu-rs-triangle-both.wasm', 'wgpu-rs-compute.wasm',
-  'egui-glow-demo.wasm', 'egui-wgpu-demo.wasm', 'fonts-noto-sans-sc.tar.gz',
-  'wl-copy.wasm', 'wl-paste.wasm',
+  'egui-glow-demo.wasm', 'egui-wgpu-demo.wasm', 'egui-webgpu-demo.wasm', 'egui-webgpu-gl-demo.wasm',
+  'fonts-noto-sans-sc.tar.gz', 'wl-copy.wasm', 'wl-paste.wasm',
 ]);
 
 /** Files without which a part of a program does not work: the image has the program all the same. */

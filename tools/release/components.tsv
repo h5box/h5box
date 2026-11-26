@@ -181,6 +181,8 @@ cargo	wgpu-rs-triangle-both	8cf1947	rust/wgpu-rs-triangle/Cargo.lock
 cargo	wgpu-rs-compute	8cf1947	rust/wgpu-rs-compute/Cargo.lock
 cargo	egui-glow-demo	5a0deae	rust/egui-demo/Cargo.lock
 cargo	egui-wgpu-demo	5a0deae	rust/egui-demo/Cargo.lock
+cargo	egui-webgpu-demo	6ea9ca7	rust/egui-demo/Cargo.lock
+cargo	egui-webgpu-gl-demo	6ea9ca7	rust/egui-demo/Cargo.lock
 cargo	wl-copy	8ad6f03	rust/wl-clipboard/Cargo.lock
 cargo	wl-paste	8ad6f03	rust/wl-clipboard/Cargo.lock
 
