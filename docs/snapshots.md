@@ -117,15 +117,23 @@ const b3 = await box.clone({ hostname: 'worker-2' });              // 同样的�
 
 **给了摘要时**（`boot({ rootfs, rootfsSha256, snapshot, snapshotSha256 })`、`box.mountImage(image, { sha256 })`，Node 下 `mountImage(kernel, bytes, { sha256 })`）：
 
-- 头和索引不论来自缓存还是网络，先算摘要再用。缓存里的对不上：丢掉它，内核日志记一条 `warn`，改从服务器取一次，服务器的对上之后再丢掉它那个 id（`X-Image-Id`）下的块（与镜像本身的 id 相同时不丢，那些块读到时逐块核对）；服务器的也对不上，`mountImage()`（因而 `boot()`）以 `EIO` 失败，消息里有实际值和期望值：`EIO: <url>: the SHA-256 of the image's header and index is <实际>, not <期望> as given`。
+- 头和索引（每次从服务器来，见下面“没给摘要时”）先算摘要再用，对不上 `mountImage()`（因而 `boot()`）以 `EIO` 失败，消息里有实际值和期望值：`EIO: <url>: the SHA-256 of the image's header and index is <实际>, not <期望> as given`。
 - 每一块用之前按索引里的 SHA-256 核对：缓存里的对不上就丢掉、从源取（内核日志记第一块）；源来的对不上，那次读 `EIO: image chunk N is corrupt`（同以前 CRC 的做法），box 照常运行。
 - 镜像是版本 1、2（块只有 CRC-32）就拒绝：`EINVAL: … the image is of version 1, whose chunks have no SHA-256: a SHA-256 cannot pin it; write it again …`，哪怕给的正是它的头和索引的摘要。层的下层是版本 1、2 也拒绝（`EINVAL: the snapshot is pinned by its SHA-256, but image <id> below it is of version 1, whose chunks have none`）。
 - 摘要是 64 个十六进制数字，大小写都收；别的（短了、多了空白或换行、`sha256-…` 写法、不是字符串）`EINVAL`，什么也不读。`boot()` 在起 box 之前就查，`rootfsSha256` 没有 `rootfs`（`snapshotSha256` 没有 `snapshot`）也是 `EINVAL`。
 - `box.clone()` 按原来的摘要再挂同样的镜像；`ImageInfo` 带 `version` 和 `sha256`（读到的头和索引的摘要）。
 
-**没给摘要时**：版本 3 照样按 SHA-256 核对每一块（代替 CRC，防损坏），头里的 4 字节核对索引，行为与以前一致。但这防不了存心改：能改缓存的人能把头、索引和块一起换成另一个合法镜像（单元测试与浏览器步骤都实测：box 跑的是换进去的程序，服务器只回了一个 304）。
+**没给摘要时**：版本 3 照样按 SHA-256 核对每一块，头里的 4 字节核对索引。头和索引不放进 Cache API，每次打开都向服务器要（`HttpSource.revalidate`：`fetch(…, { cache: 'no-cache' })`），服务器说没变（304）时由浏览器的 HTTP 缓存给出上次收到的那份。同源的脚本写得到 Cache API，写不进 HTTP 缓存，所以缓存里怎么改，box 跑的都是服务器上的镜像（单元测试与浏览器步骤 `12-image-integrity` 实测：缓存里放上另一个镜像的头、索引与块，`X-Image-Id` 写成它的，ETag 照旧，读到的仍是原样，Chromium 里服务器只回一个 304）。块仍在 Cache API 里，按这样读到的索引逐块核对；缓存里另记一条“这个 URL 的块是哪个镜像的”（`/.h5box-image/head?<URL>`，空正文，`X-Image-Id`），镜像换了版本时据此删掉旧块，被改了只会多删、多读。这时信的是服务器：服务器上的镜像换了，box 就跑新的。
 
-**层与下层**：层的索引按 id 和摘要记下每个下层；挂层时下层要已挂上，而且读到的下层的摘要要等于层里记的（不论给没给层的摘要；对不上 `EINVAL: the snapshot goes over image <id> of SHA-256 <记下的>; the one mounted has <实际的>`，下层不是带着摘要挂的时候还提示给它摘要）。所以给了层的摘要，整个栈都追到这一个值：层的索引钉住下层的摘要，下层的摘要钉住下层的块。下层先挂，挂它时用的若是缓存里被改过的头，到挂层时才发现、启动失败；给了 `rootfsSha256` 就在挂下层时发现并重取，所以两个都给（嵌入方本来就知道基础镜像的摘要）。
+剩下的（推出来的标“推断”）：
+
+- **Firefox、WebKit**（推断，读的源码，本机没有这两家）：Firefox 只有 `bytes=0-` 这样的 Range 走 HTTP 缓存，WebKit 的 NetworkCache 不存 Range 响应，所以那里每次启动重新下载第一次读的 256 KiB，代价是下表“每次从服务器读”一栏。对错不受影响；工作站上的步骤 `12-image-integrity` 记下实际收到的是 304 还是 206。
+- **版本 1、2 的镜像**：块只有 CRC-32，缓存里的块照样换得掉（上表那行），重新写成版本 3 才堵上。
+- **删掉、塞满缓存**：只是多读，是拒绝服务，换不掉镜像。
+- **这个源上的 SW**：脚本只能是服务器上的（推荐的部署里只有 `portal.sw.js`），它只接 Portal 的地址和 Portal 里的文档、Worker 的请求，镜像的请求原样交给网络，同样经 HTTP 缓存。推断还有一条：SW 重启后从 Cache `h5box-portal-clients`（同源写得到）读回客户端表，写进内核 Worker 的客户端 id，镜像的请求就会被转给某个 box 的端口；这个 id 是浏览器随机给的，页面拿不到。给了摘要，这条也以 `EIO` 失败。
+- **服务器与 h5box 的脚本**：换得了它们的人不在这件事里（[architecture.md](architecture.md) 的“启动时读、同源 JS 写得到的东西”）；摘要只钉镜像。
+
+**层与下层**：层的索引按 id 和摘要记下每个下层；挂层时下层要已挂上，而且读到的下层的摘要要等于层里记的（不论给没给层的摘要；对不上 `EINVAL: the snapshot goes over image <id> of SHA-256 <记下的>; the one mounted has <实际的>`）。所以给了层的摘要，整个栈都追到这一个值：层的索引钉住下层的摘要，下层的摘要钉住下层的块。服务器上的下层不是层记下的那个时，给了 `rootfsSha256` 在挂下层时就失败（`EIO`，两个值），没给则到挂层时失败（上面的 `EINVAL`）。
 
 **本地存的快照**（嵌入方存在 box 所在的源的 OPFS、IndexedDB 里的导出；box 自己不往存储里写快照）：能纳入，做法就是导出时记下 `ExportInfo.sha256`、启动时作为 `snapshotSha256` 给回去（浏览器步骤 `12-image-integrity`：存在 OPFS 里的快照改一个字节，启动以 `EIO` 失败）。条件是摘要存在 box 的源上的 JS 写不到的地方：用 frame 时嵌入页面在另一个源上，它的存储、代码、服务器都行；不用 frame 时只能写在嵌入方的代码里或放在服务器上（这个源上的存储都写得到）。内存里的检查点（`box.snapshot()`）只在内核 Worker 的内存里，同源 JS 碰不到，不需要摘要；克隆用的不压缩导出也只在内存里。卷不是快照，摘要钉不住它（它的层由清单里的摘要核对，防得了损坏，防不了改得了存放处的人），见 [volumes.md](volumes.md) 的“信任”。
 
@@ -135,19 +143,19 @@ const b3 = await box.clone({ hostname: 'worker-2' });              // 同样的�
 | --- | --- | --- |
 | 文件被截短（数据区里） | 挂载前：文件长度与头里记的不符 | `EINVAL: not a valid h5img image: the file has N bytes, its header says M` |
 | 截在索引里 | 挂载前 | `EINVAL: … truncated index` |
-| 索引的任一字节变了 | 挂载前：头里的 4 字节（版本 3：SHA-256 的前 4 字节；版本 2：CRC-32）；给了摘要时先是摘要 | `EINVAL: … the index does not match its SHA-256`；给了摘要：缓存里的丢掉重取，服务器的 `EIO`（两个值） |
+| 索引的任一字节变了 | 挂载前：头里的 4 字节（版本 3：SHA-256 的前 4 字节；版本 2：CRC-32）；给了摘要时先是摘要 | `EINVAL: … the index does not match its SHA-256`；给了摘要：`EIO`（两个值） |
 | 索引能解开但内容不对 | 挂载前：逐字段核对（名字、类型、范围、深度、块表与数据区、对下层的引用不越界） | `EINVAL: … bad …` |
 | 某一块的字节变了（服务器上） | 读到那块时：块表里的 SHA-256 | 那次读 `EIO: image chunk N is corrupt`；box 照常启动，别的文件照常读 |
 | 缓存里的一块被改、CRC-32 补齐（补 4 个字节） | 读到那块时 | 版本 3：丢掉、从源重取那一块（一个 256 KiB 的 Range），读到的是原样；版本 1、2：照收，程序读到被改的字节 |
-| 缓存里的头和索引连同块换成另一个镜像（ETag 照旧） | 给了摘要：打开时 | 丢掉它，从服务器重取头和索引（一个 256 KiB 的 Range），再丢掉另一个镜像的块，块按 SHA-256 一块块核对，读到的是原样；没给摘要：发现不了，box 跑换进去的程序 |
+| 缓存里改成另一个镜像：原来存头和索引的地方放上它的（ETag 照旧）、`X-Image-Id` 写成它的、它的块放进去 | 不用发现：头和索引不从缓存读 | 给没给摘要，读到的都是服务器上的镜像；另一个镜像的块随后删掉，缓存里被换的块按 SHA-256 发现、重取 |
 | 服务器上的镜像不是钉住的那个 | 给了摘要：打开时 | `EIO: <url>: the SHA-256 of the image's header and index is <实际>, not <期望> as given`，`boot()` 失败 |
 | 给了摘要，镜像（或层的下层）是版本 1、2 | 打开时 | `EINVAL`：摘要钉不住只有 CRC 的块 |
 | box 运行中服务器上的文件被换掉 | 下一次请求：每个响应核对 ETag 与总长 | `EIO: <url> changed on the server; reload` |
 | 叠在别的基础镜像上 | 挂载前 | `EINVAL: the snapshot goes over image <id>, which is not mounted` |
 | 下层换成同 id 的另一个镜像（改过的头与索引） | 挂层时：下层的摘要对不上层里记的（版本 3 的层） | `EINVAL: the snapshot goes over image <id> of SHA-256 …; the one mounted has …` |
-| 缓存里的头或块坏了（没给摘要） | 打开或读时 | 不报错：丢掉缓存，从源重新取 |
+| 缓存里的块坏了（没给摘要） | 读到那块时 | 不报错：丢掉它，从源重新取 |
 
-**以前的 CRC**：对意外损坏够（漏掉随机损坏的概率约 2⁻³²），对存心改不够：补 4 个字节就能让一块的 CRC-32 对上（`tests/unit/image-forge.ts` 的 `forgeCrc`：CRC-32 对 GF(2) 是仿射的，解一个 32 × 32 的方程组），连索引一起改则什么都发现不了。版本 3 的块换成 SHA-256；但没有嵌入方给的摘要，索引本身仍只是“没坏”，不是“没被换”。
+**以前的 CRC**：对意外损坏够（漏掉随机损坏的概率约 2⁻³²），对存心改不够：补 4 个字节就能让一块的 CRC-32 对上（`tests/unit/image-forge.ts` 的 `forgeCrc`：CRC-32 对 GF(2) 是仿射的，解一个 32 × 32 的方程组），连索引一起改则什么都发现不了。版本 3 的块换成 SHA-256；没有嵌入方给的摘要时，索引就是服务器给的那份（“没给摘要时”），钉不住服务器。
 
 **代价**（Chromium 153，本容器 4 核，`npm run build && node tests/e2e/integrity-bench.mjs`：每格三次取中位数，表里是几次运行的中位数的范围；改前是同一脚本在改动前的树上，镜像是版本 1）：
 
@@ -159,6 +167,18 @@ const b3 = await box.clone({ hostname: 'worker-2' });              // 同样的�
 | 同上，缓存满 | 321–334 ms | 313–350 ms | 324–359 ms |
 
 看不出差别，几次运行之间的起伏比它大。一块 256 KiB：`crypto.subtle.digest` 在 Chromium 的 Worker 里 0.17 ms（约 1.5 GB/s），原来 JS 写的 CRC-32 是 0.21 ms；Node 里依次算 0.28 ms、并发 0.17 ms，CRC-32 0.29 ms。头和索引的摘要多算约 90 KiB，不到 0.1 ms。导出快照时每块多算一次 SHA-256（按上面的速度估算，200 MiB 约 0.1–0.2 s，没有实测）。
+
+**头和索引每次向服务器要的代价**（11-27，Chromium 158，本容器；口径同上表，加一行 DevTools 限速的缓存满启动，它也管内核 Worker 的请求。镜像是同规模的代用品：BusyBox 加填充，54.2 MiB、597 块、索引 99 576 字节，因为这里拿不到发布的程序。改前、改后各两轮交替跑，表里是两轮中位数的范围；“每次从服务器读”是比较时的原型：不用 HTTP 缓存，每次都下载第一次读的 256 KiB，Firefox、WebKit 推断就是这样，它那一栏是原型脚本五次的中位数，同一脚本量的改前依次是 148 / 137、131 / 122、215 / 206 ms）：
+
+| 启动到 shell（没给摘要 / 给了摘要） | 改前（头和索引在 Cache API） | 现在（HTTP 缓存重验） | 每次从服务器读 |
+| --- | --- | --- | --- |
+| 缓存空 | 161–163 / 141–158 ms | 145–152 / 147–149 ms | 141 / 141 ms |
+| 缓存满 | 140–154 / 139–155 ms | 129–149 / 148–150 ms | 142 / 136 ms |
+| 缓存满，40 ms、10 Mbit/s | 207–218 / 210–218 ms | 194–217 / 203–211 ms | 422 / 418 ms |
+| 缓存满时服务器每次发的 | 一个 304，0 字节 | 同左 | 一个 206，262 144 字节 |
+| 断网（页面已载入） | 起不了：约 2 ms 失败 | 同左 | 同左 |
+
+Chromium 里与改前分不出来；读 50 MiB 的两行也一样（缓存空 586–647 → 532–631 ms，缓存满 305–316 → 289–319 ms）。断网本来就起不了：h5box 的 Worker 脚本每次也向服务器要（`Cache-Control: no-cache`），三种做法一样；只有镜像的服务器连不上时，三种都约 50 ms 以 `EIO: cannot fetch <url>: Failed to fetch` 失败，不挂起。
 
 ## 安全边界
 
@@ -198,7 +218,7 @@ Chromium 的内核堆是 DevTools 协议的 `Runtime.getHeapUsage`（已用的�
 - `tests/unit/agent.test.ts`、`agent-remote.test.ts`：给模型的检查点工具（默认关、上限、只能回到自己的）、`snapshot.*` 与不允许时的拒绝；服务器只列出、回到、放掉自己建的（页面的按没有拒绝，重连后仍认），页面能回到、放掉服务器的。
 - `tests/integration/snapshot.test.ts`（Node，需要 BusyBox 与 git，没有就跳过）：git 项目试错后回滚；`kill` 与 `keep`；agent 的 shell 回到原目录；不在内的东西不进导出；fetch 网络扩充的证书包（真实的 `/etc/ssl/certs/ca-certificates.crt`，易失）：回滚不动、导出既不带也不写 whiteout，从导出启动的 box 拿到镜像原来的那份、有网络时并入自己这次的 CA；从导出启动两个 box 各改各的；模型经本地与内存连接建检查点并回滚；`box.clone` 与克隆的克隆。不需要 demo/apps 的：64 个的上限（页面到顶报 `ENOSPC`，模型的工具留 10 个并说明为什么建不了）；真实 box 上服务器碰页面的检查点得到的答复与不存在的 id 相同。
 - `tests/e2e/steps/82-snapshots.mjs`（Chromium）：页面里另起的 box 上检查点、试错、回滚；导出后从 Blob、OPFS 里的文件、另一个源上的 frame 里启动；`box.clone()`；OPFS 目录挂载里的 `local` 子目录随导出接回、磁盘上始终没有它。
-- 摘要（“格式与完整性”）：`tests/unit/image.test.ts` 的“images pinned by SHA-256”：版本 3 的写法；v0.1.0 写的版本 1 与改写回版本 1 的镜像照常读；缓存里一块被改、CRC-32 补齐，版本 3 发现并只重取这一块，版本 1 照收；缓存里的头和索引连同块换成另一个镜像，没给摘要时照跑（服务器只回 304），给了时丢掉、重取、读到原样；服务器上的镜像不是钉住的那个 `EIO`（消息带两个值）；版本 1 带摘要 `EINVAL`；不合法的写法 `EINVAL` 且不发请求。`tests/unit/snapshot.test.ts` 的“a snapshot from a URL”：层记下下层的摘要，钉住的层在钉住或没钉住的下层上照常；服务器上被改的层 `EIO`；同 id 的另一个下层（改写过的索引）不论钉不钉都 `EINVAL`；版本 1 的下层上的层能挂、钉不住；v0.1.0 的版本 2 层照常读、钉不住；克隆按原来的摘要再挂、经 API 不合法的写法 `EINVAL`。`tests/integration/rootfs.test.ts`：`mkrootfs` 打印的摘要与 `buildRootfs` 的结果、`od`/`head`/`sha256sum` 算出的相同，`mkimage --check` 读三种版本的输出、`--sha256` 的三种结果。浏览器步骤 `tests/e2e/steps/12-image-integrity.mjs`（见“格式与完整性”）；量具 `tests/e2e/integrity-bench.mjs`。
+- 摘要（“格式与完整性”）：`tests/unit/image.test.ts` 的“images pinned by SHA-256”：版本 3 的写法；v0.1.0 写的版本 1 与改写回版本 1 的镜像照常读；缓存里一块被改、CRC-32 补齐，版本 3 发现并只重取这一块，版本 1 照收；缓存里放上另一个镜像的头、索引与块、记它的 id，给没给摘要读到的都是服务器上的、另一个的块删掉；服务器上的镜像不是钉住的那个 `EIO`（消息带两个值）；版本 1 带摘要 `EINVAL`；不合法的写法 `EINVAL` 且不发请求。`tests/unit/snapshot.test.ts` 的“a snapshot from a URL”：层记下下层的摘要，钉住的层在钉住或没钉住的下层上照常；服务器上被改的层 `EIO`；同 id 的另一个下层（改写过的索引）不论钉不钉都 `EINVAL`；版本 1 的下层上的层能挂、钉不住；v0.1.0 的版本 2 层照常读、钉不住；克隆按原来的摘要再挂、经 API 不合法的写法 `EINVAL`。`tests/integration/rootfs.test.ts`：`mkrootfs` 打印的摘要与 `buildRootfs` 的结果、`od`/`head`/`sha256sum` 算出的相同，`mkimage --check` 读三种版本的输出、`--sha256` 的三种结果。浏览器步骤 `tests/e2e/steps/12-image-integrity.mjs`（见“格式与完整性”）；量具 `tests/e2e/integrity-bench.mjs`。
 - 量具：`tests/e2e/snapshot-fixture.mjs`、`tests/integration/snapshot-bench.ts`、`tests/e2e/snapshot-bench.mjs`。
 
 ## 限制

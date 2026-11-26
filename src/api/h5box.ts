@@ -915,7 +915,7 @@ export class H5Box {
    *
    * `sha256`: the image's digest (64 hex digits, as tools/mkimage.mjs and
    * exportSnapshot() give it), kept where nothing in the box's origin can
-   * write it. Every byte read then traces back to it: a copy in the cache
+   * write it. Every byte read then traces back to it: a chunk in the cache
    * that does not match is read again, a header and index from the source
    * that do not match fail the mount (EIO, both values in the message), a
    * chunk that does not fails that read (EIO). An image of version 1 or 2

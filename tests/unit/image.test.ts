@@ -412,41 +412,54 @@ describe('images pinned by SHA-256', () => {
     assert.ok(bytes.includes(0x41) && bytes.length === original.length);
   });
 
-  it('pins the header and index: a changed copy in the cache goes and is read again; one from the server fails, saying both digests', async () => {
+  it('reads the header and index from the server every time: what the cache has of them changes nothing; with a digest, ones from the server that are not it fail, saying both digests', async () => {
     const server = await imageServer();
     try {
       const spec = sampleEntries();
       const real = build(spec);
-      // What someone who can write the cache makes: the same tree, /bin/tool theirs.
+      // What someone who can write the cache would put there: the same tree, /bin/tool theirs.
       const evil = build(spec.map((e) => (e.path === '/bin/tool' ? { ...e, data: 'echo owned\n' } : e)));
       server.serve(real.image);
       const cache = memoryCache();
       const warnings: string[] = [];
       const open = (sha256?: string) => openImageUrl(server.url, { cache, sha256, warn: (m) => warnings.push(m) });
-      const tool = async (image: OpenedImage) => new TextDecoder().decode(await read(image, '/bin/tool'));
       assert.deepEqual(await read(await open(), '/bin/tool'), noise(3, 900));
       await settled();
-      const headKey = [...cache.entries.keys()].find((k) => k.includes('/.h5box-image/head?'))!;
-      const realHead = cache.entries.get(headKey)!;
-      // The copy of the header and index becomes the other image's (its ETag kept: the server says 304); its chunks go under its id.
-      const origin = new URL(server.url).origin;
-      cache.entries.set(headKey, evil.image.subarray(0, decodeHeader(evil.image).dataOffset));
-      cache.headers.set(headKey, { ...cache.headers.get(headKey), 'x-image-id': evil.id });
-      indexOf(evil.image).chunks.forEach((_, i) => cache.entries.set(`${origin}/.h5box-image/${evil.id}/${i}`, chunkOf(evil.image, i)));
+      // What the cache keeps of the image besides its chunks: which image they are of, nothing of the image itself.
+      const noteKey = [...cache.entries.keys()].find((k) => k.includes('/.h5box-image/head?'))!;
+      assert.equal(cache.entries.get(noteKey)!.length, 0);
+      assert.equal(cache.headers.get(noteKey)!['x-image-id'], real.id);
+      const realChunks = [...cache.entries.keys()].filter((k) => k.includes(`/${real.id}/`));
+      assert.ok(realChunks.length > 0);
 
-      // Without a digest: the box runs what was put there, and asks the server for nothing but whether the image changed.
-      const sent = server.sent.bytes;
-      assert.equal(await tool(await open()), 'echo owned\n');
-      assert.equal(server.sent.bytes, sent);
-      // With it: the copy goes, with the chunks under its id, and the image is read again.
-      const pinned = await open(real.sha256);
-      assert.deepEqual(await read(pinned, '/bin/tool'), noise(3, 900));
-      assert.equal(pinned.sha256, real.sha256);
-      assert.ok(server.sent.bytes > sent, 'read from the server');
-      assert.ok(![...cache.entries.keys()].some((k) => k.includes(evil.id)), "the other image's chunks are gone");
-      assert.match(warnings[0], /: the copy of its header and index in the cache is not the image pinned \(EIO: .*\); read again$/);
-      await settled();
-      assert.deepEqual(cache.entries.get(headKey), realHead);
+      // Everything the cache has: the other image's header and index (the key and the ETag the cache used to keep
+      // them under), its chunks under its id, and in place of each chunk kept, the other image's chunk of that number.
+      const origin = new URL(server.url).origin;
+      const evilChunks = indexOf(evil.image).chunks.map((_, i) => `${origin}/.h5box-image/${evil.id}/${i}`);
+      const forge = () => {
+        cache.entries.set(noteKey, evil.image.subarray(0, decodeHeader(evil.image).dataOffset));
+        cache.headers.set(noteKey, { etag: `"${sha256(real.image).slice(0, 16)}"`, 'x-image-id': evil.id });
+        evilChunks.forEach((k, i) => cache.entries.set(k, chunkOf(evil.image, i)));
+        for (const k of realChunks) cache.entries.set(k, chunkOf(evil.image, Number(k.slice(k.lastIndexOf('/') + 1))));
+      };
+      const tool = async (sha256?: string) => {
+        forge();
+        warnings.length = 0;
+        const { responses, bytes } = server.sent;
+        const image = await open(sha256);
+        assert.equal(image.sha256, real.sha256);
+        const data = await read(image, '/bin/tool');
+        // Node's fetch has no HTTP cache: the server sends the header and index each time.
+        assert.ok(server.sent.responses > responses && server.sent.bytes > bytes, 'asked the server');
+        assert.match(warnings.join('\n'), /^image [0-9a-f]+: chunk \d+ in the cache does not match the image; read again$/);
+        await settled();
+        assert.ok(!evilChunks.some((k) => cache.entries.has(k)), "the other image's chunks are gone");
+        assert.equal(cache.headers.get(noteKey)!['x-image-id'], real.id);
+        return data;
+      };
+      // Without a digest and with it alike: the image on the server, its chunks from the cache read again.
+      assert.deepEqual(await tool(), noise(3, 900));
+      assert.deepEqual(await tool(real.sha256), noise(3, 900));
 
       // From the server, a header and index that are not the image pinned fail the mount, saying both digests.
       server.serve(evil.image);

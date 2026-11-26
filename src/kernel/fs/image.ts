@@ -440,29 +440,27 @@ export class HttpSource implements ImageSource {
   }
 
   read(offset: number, length: number): Promise<Uint8Array> {
-    return this.fetchRange(offset, length, null) as Promise<Uint8Array>;
+    // The chunks have their own cache (the Cache API); the HTTP cache would only hold second copies.
+    return this.fetchRange(offset, length, 'no-store');
   }
 
-  /** Like read(), but resolves null if the file still has the entity tag `etag` (HTTP 304). */
-  readIfChanged(offset: number, length: number, etag: string): Promise<Uint8Array | null> {
-    return this.fetchRange(offset, length, etag);
+  /**
+   * Like read(), but the browser's HTTP cache may answer, once the server says the file has not changed
+   * (it is asked every time). What it gives is what the server sent: no script of the origin can write it.
+   */
+  revalidate(offset: number, length: number): Promise<Uint8Array> {
+    return this.fetchRange(offset, length, 'no-cache');
   }
 
-  private async fetchRange(offset: number, length: number, ifNoneMatch: string | null): Promise<Uint8Array | null> {
+  private async fetchRange(offset: number, length: number, cache: RequestCache): Promise<Uint8Array> {
     if (this.whole) return this.whole.subarray(offset, offset + length);
-    const headers: Record<string, string> = { Range: `bytes=${offset}-${offset + length - 1}` };
-    if (ifNoneMatch) headers['If-None-Match'] = ifNoneMatch;
+    const headers = { Range: `bytes=${offset}-${offset + length - 1}` };
     let res: Response;
     this.requests++;
     try {
-      // The chunks have their own cache (the Cache API); the HTTP cache would only hold second copies.
-      res = await fetch(this.url, { headers, cache: 'no-store' });
+      res = await fetch(this.url, { headers, cache });
     } catch (err) {
       throw new KError(E.IO, `cannot fetch ${this.url}: ${(err as Error).message}`);
-    }
-    if (res.status === 304 && ifNoneMatch) {
-      this.etag = ifNoneMatch;
-      return null;
     }
     const etag = res.headers.get('ETag');
     if (this.etag && etag && etag !== this.etag) throw new KError(E.IO, `${this.url} changed on the server; reload`);
@@ -525,7 +523,7 @@ export interface ReaderOptions {
   cacheBase?: string;
   /** Bytes of decompressed chunks kept in memory (LRU). Default 16 MiB. */
   memoryBudget?: number;
-  /** Hears of copies in the cache that did not match the image and were read again (a header and index; a reader's first chunk). */
+  /** Hears of chunks in the cache that did not match the image and were read again (a reader's first). */
   warn?: (message: string) => void;
 }
 
@@ -766,12 +764,12 @@ function expectedDigest(options: OpenOptions): string | null {
  * Header and index of an image (one read, two when the index is large), and
  * whatever the first read brought of the data region.
  */
-async function readHead(source: ImageSource, probe?: Uint8Array): Promise<{ head: Uint8Array; prefix: Uint8Array }> {
-  const first = probe ?? (await source.read(0, HEAD_PROBE));
+async function readHead(read: ImageSource['read']): Promise<{ head: Uint8Array; prefix: Uint8Array }> {
+  const first = await read(0, HEAD_PROBE);
   const header = decodeHeader(first);
   const end = header.indexOffset + header.indexLength;
   if (first.length >= end) return { head: first.subarray(0, end), prefix: first.subarray(header.dataOffset) };
-  const rest = await source.read(first.length, end - first.length);
+  const rest = await read(first.length, end - first.length);
   if (rest.length !== end - first.length) throw corrupt('truncated index');
   const head = new Uint8Array(end);
   head.set(first);
@@ -830,56 +828,31 @@ async function decodeHead(
 /** Opens an image: reads its header and index, and nothing else. */
 export async function openImage(source: ImageSource, options: OpenOptions = {}): Promise<OpenedImage> {
   const sha = expectedDigest(options);
-  const { head, prefix } = await readHead(source);
+  const { head, prefix } = await readHead((offset, length) => source.read(offset, length));
   return decodeHead(source, head, options, sha, null, prefix);
 }
 
 /**
- * Opens an image on a web server. With a cache, its header and index are kept
- * there and revalidated with If-None-Match, so that opening the same image
- * again costs one empty response; the chunks read are kept there as well.
- * With its digest given, a copy in the cache that does not have it goes, and
- * the image is read again from the server, which must have it; then the
- * chunks kept under the copy's id go too (those under the image's own id are
- * checked one by one as they are read).
+ * Opens an image on a web server. Its header and index are asked of the server every time: the browser's
+ * HTTP cache answers when the server says they have not changed (Chromium: the server sends nothing else),
+ * and no script of the origin can write it. With a cache (the Cache API, which every script of the origin
+ * can write), the chunks read are kept there under the image's id, each checked against the index as it is
+ * read; when the image at `url` changes, those of the version before go.
  */
 export async function openImageUrl(url: string, options: OpenOptions = {}): Promise<OpenedImage> {
   const sha = expectedDigest(options);
   const cache = options.cache ?? null;
   const source = new HttpSource(url);
-  const reading: ReaderOptions = { ...options, cache, cacheBase: url };
-  const headKey = new URL(`${CACHE_PATH}head?${encodeURIComponent(url)}`, url).href;
-  const saved = cache ? await cache.match(headKey).catch(() => undefined) : undefined;
-  const savedTag = saved?.headers.get('ETag');
-  let probe: Uint8Array | null = null;
-  /** The copy was not the image pinned (or damaged: the same to us). */
-  let stale = false;
-  if (cache && saved && savedTag) {
-    probe = await source.readIfChanged(0, HEAD_PROBE, savedTag);
-    if (probe === null) {
-      try {
-        return await decodeHead(source, new Uint8Array(await saved.arrayBuffer()), reading, sha, url);
-      } catch (err) {
-        // A damaged copy: read the image afresh. One that is not the image pinned goes first.
-        if (sha !== null) {
-          stale = true;
-          options.warn?.(`${url}: the copy of its header and index in the cache is not the image pinned (${(err as Error).message}); read again`);
-          await cache.delete(headKey).catch(() => {});
-        }
-      }
-    }
-  }
-  const { head, prefix } = await readHead(source, probe ?? undefined);
-  const image = await decodeHead(source, head, reading, sha, url, prefix);
-  if (cache && source.etag) {
+  const { head, prefix } = await readHead((offset, length) => source.revalidate(offset, length));
+  const image = await decodeHead(source, head, { ...options, cache, cacheBase: url }, sha, url, prefix);
+  if (cache) {
+    // Which image the chunks under `url` are of: what to drop when it changes (anyone on the origin can change the note: then chunks go that are read again).
+    const key = new URL(`${CACHE_PATH}head?${encodeURIComponent(url)}`, url).href;
     const id = image.reader.id;
-    const headers = { ETag: source.etag, 'X-Image-Id': id };
-    cache.put(headKey, new Response(head.slice(), { headers })).catch(() => {});
-    // The chunks of the version this one replaces, or of the copy that was not it, are of no further use.
-    const old = saved?.headers.get('X-Image-Id');
-    if (old && old !== id) {
-      const dropping = dropChunks(cache, url, old);
-      if (stale) await dropping;
+    const old = (await cache.match(key).catch(() => undefined))?.headers.get('X-Image-Id');
+    if (old !== id) {
+      cache.put(key, new Response(null, { headers: { 'X-Image-Id': id } })).catch(() => {});
+      if (old) void dropChunks(cache, url, old);
     }
   }
   return image;

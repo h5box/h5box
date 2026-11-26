@@ -556,7 +556,7 @@ describe('a snapshot from a URL', () => {
     await mountImage(pinned, base, { sha256: baseSha });
     await assert.rejects(mountSource(pinned, url(), { sha256: out.sha256 }), new RegExp(`EIO: .*: the SHA-256 of the image's header and index is [0-9a-f]{64}, not ${out.sha256} as given$`));
 
-    // Below, another image that says it is this one (a copy in the cache with its index rewritten): refused, pinned or not.
+    // Below, another image that says it is this one (its index rewritten): refused, pinned or not.
     const forged = reindex(base, (index) => ({ ...index, root: { ...index.root, c: index.root.c!.filter((e) => e.n !== 'etc') } }));
     assert.equal(indexOf(forged).id, id);
     serve(layer);
@@ -565,7 +565,7 @@ describe('a snapshot from a URL', () => {
       await mountImage(k2, forged);
       await assert.rejects(
         mountSource(k2, url(), { sha256 }),
-        new RegExp(`EINVAL: the snapshot goes over image ${id} of SHA-256 ${baseSha}; the one mounted has ${digestOf(forged)} \\(mount it with its SHA-256`),
+        new RegExp(`EINVAL: the snapshot goes over image ${id} of SHA-256 ${baseSha}; the one mounted has ${digestOf(forged)}$`),
       );
     }
 

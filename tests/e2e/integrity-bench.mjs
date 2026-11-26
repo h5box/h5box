@@ -5,7 +5,11 @@
 // (cold: from the server) and full (warm: from the Cache API), three times,
 // median. With images that pin their chunks by SHA-256 (version 3), once
 // without and once with the image's SHA-256 given (rootfsSha256,
-// mountImage(url, { sha256 })); older images are measured without.
+// mountImage(url, { sha256 })); older images are measured without. Then
+// boots to a shell with the cache full on a network of 40 ms and 10 Mbit/s
+// (DevTools' throttling, which the kernel worker's requests get too), and what
+// the server sent of the image for them: a 304 when the browser's HTTP cache
+// has its header and index.
 //
 // Usage: npm run build && node tests/e2e/integrity-bench.mjs
 
@@ -47,6 +51,10 @@ const digestOf = (bytes) => {
 };
 
 const server = createServer(demoDir);
+const sent = [];
+server.on('request', (req, res) => {
+  if (req.url.split('?')[0].endsWith('/rootfs.h5img')) res.on('finish', () => sent.push(`${res.statusCode} ${res.getHeader('content-length') ?? 0}`));
+});
 await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
 const base = `http://127.0.0.1:${server.address().port}/`;
 const browser = await chromium.launch();
@@ -54,6 +62,8 @@ const median = (xs) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
 
 try {
   const page = await browser.newPage();
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Network.enable');
   await page.goto(base);
   await page.waitForSelector('#status[data-state="ready"]', { timeout: 60000 });
   const variants = [null];
@@ -63,6 +73,8 @@ try {
   console.log(`chromium ${browser.version()}; demo image version ${version(demo)}, ${demo.length} bytes; bench image ${big.image.length} bytes, ${big.chunks} chunks`);
   for (const sha of variants) {
     for (const cold of [true, false]) {
+      // The browser's HTTP cache too: a cold boot has nothing of the image anywhere.
+      if (cold) await cdp.send('Network.clearBrowserCache');
       const r = await page.evaluate(
         async ({ cold, sha, bigName, files, runs }) => {
           const timed = async (fn) => {
@@ -101,6 +113,25 @@ try {
       const ms = (xs) => `${Math.round(median(xs))} ms (${xs.map((x) => Math.round(x)).join(' / ')})`;
       console.log(`${what.padEnd(34)} boot to shell ${ms(r.shell)}; read 50 MiB ${ms(r.read)}`);
     }
+    await cdp.send('Network.emulateNetworkConditions', { offline: false, latency: 40, downloadThroughput: 10e6 / 8, uploadThroughput: 5e6 / 8 });
+    const shell = [];
+    const mark = sent.length;
+    for (let i = 0; i < RUNS; i++) {
+      shell.push(
+        await page.evaluate(async (sha) => {
+          const t = performance.now();
+          const box = await window.boot({ rootfs: 'rootfs.h5img', ...(sha ? { rootfsSha256: sha.demo } : {}) });
+          const r = await box.exec(['/bin/sh', '-c', 'echo ready']);
+          if (r.stdout !== 'ready\n') throw new Error(JSON.stringify(r));
+          const ms = performance.now() - t;
+          await box.shutdown();
+          return ms;
+        }, sha),
+      );
+    }
+    await cdp.send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+    const what = `${sha ? 'with SHA-256 given' : 'without a digest'}, warm, 40 ms 10 Mbit/s`;
+    console.log(`${what.padEnd(34)} boot to shell ${Math.round(median(shell))} ms (${shell.map(Math.round).join(' / ')}); the server sent ${[...new Set(sent.slice(mark))].join(', ')}`);
   }
 } finally {
   await browser.close();
