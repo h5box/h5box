@@ -579,6 +579,10 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
   没有 Worker WebGL 2 时核对两个程序的退出码和报错。集成 `egui.test.ts` 在 Node 核对同样的失败。
   两份 rustix ABI 夹具另在原生 Linux 和盒内各自运行，核对输出。
   程序包从 `apps-egui.tgz` 起带这两个示例。`H5BOX_EGUI_BENCH=1` 时只量性能，每个场景两次并交换次序。数字不设回归阈值。
+- WordCraft 构建配方的定向回归在 `9a0d5f8` 上用重编的旧程序，经 `--plan-file` 跑 egui、GLES、WebGPU
+  与 wgpu-rs。结果在 `w11-regress/results/wordcraft-build-9a0d5f8-1126-234636`，总计 123 秒。
+  Node 6/0，Chromium 46/0，Firefox 31/0，WebKit 记录 9/0。WordCraft 本体另用临时镜像做文档与
+  显示探查，工作站的日志在 `wordcraft-build/out/size`，数字见 [toolchain-rust.md](toolchain-rust.md#artcraft-应用)。
 - 浏览器步骤 `98-agent-desktop`（[agent.md](agent.md) 的“桌面工具”、[display.md](display.md) 的“输入的来源与仲裁”）：页面上的屏幕 1600×1000、
   截图缩到 1356×847，agent 照缩过的图点中 C 客户的窗口；真鼠标按着时 agent 的输入被拒、松开后等过安静时间再做；agent 按着键时用户一动先替它
   松开、下一次调用被告知；点外壳的面板、桌面模式下按任务栏或启动器也算用户的输入；容器变了大小旧坐标被拒、重新截图后点中；“正在操作”的
