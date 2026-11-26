@@ -1,9 +1,9 @@
 #!/bin/sh
 # Sourced after common.sh by the Rust builds that link C libraries their crates load with dlopen (build-wgpu-rs.sh,
-# build-egui.sh). Uses root, here and notes; defines:
+# build-egui.sh, build-craft.sh). Uses root, here and notes; defines:
 #
 #   static_dl dir library...       dir/static-dl.o: static-dl.c with the tables of the libraries named (egl,
-#                                  wayland_client, wayland_egl, xkbcommon; none is fine) and of the libc's functions
+#                                  wayland_client, wayland_egl, xkbcommon, fontconfig; none is fine) and of the libc's functions
 #                                  rustix looks for with dlsym(RTLD_DEFAULT). With egl, it also checks that
 #                                  static-dl.c's shims are libGLESv2's functions with a GLintptr or GLsizeiptr argument.
 #   static_dl_link dir -lname...   cargo's link arguments for it: dlopen, dlsym, dlclose and dlerror wrapped,
@@ -20,8 +20,8 @@ table() {
   sd_dir=$1 sd_array=$2 sd_archive=$3 sd_prefix=$4
   shift 4
   for sd_h in "$@"; do echo "#include <$sd_h>"; done >"$sd_dir/$sd_array.c"
-  # shellcheck disable=SC2086 # $cflags is a list of words
-  wali-cc $cflags -E "$sd_dir/$sd_array.c" | grep -o "\b$sd_prefix[A-Za-z0-9_]*\b" | LC_ALL=C sort -u >"$sd_dir/$sd_array.declared"
+  # shellcheck disable=SC2086 # $sd_cflags is a list of words
+  wali-cc $sd_cflags -E "$sd_dir/$sd_array.c" | grep -o "\b$sd_prefix[A-Za-z0-9_]*\b" | LC_ALL=C sort -u >"$sd_dir/$sd_array.declared"
   llvm-nm --defined-only --extern-only "$sd_archive" | awk '$2 ~ /^[TDRB]$/ { print $3 }' | grep -x "$sd_prefix[A-Za-z0-9_]*" |
     LC_ALL=C sort -u | LC_ALL=C comm -12 - "$sd_dir/$sd_array.declared" >"$sd_dir/$sd_array.symbols"
   [ -s "$sd_dir/$sd_array.symbols" ] || { echo "$0: no symbols for $sd_array in $sd_archive" >&2; exit 1; }
@@ -34,7 +34,9 @@ static_dl() {
   sd_dir=$1
   shift
   sd_gl=
+  sd_cflags=$cflags
   case " $* " in *" egl "*) sd_gl=1 ;; esac
+  case " $* " in *" fontconfig "*) sd_cflags="$sd_cflags -I$root/usr/include/freetype2" ;; esac
   {
     echo '/* Written by tools/toolchain/rust/static-dl.sh: the libraries linked in, for static-dl.c. */'
     # With EGL: eglGetProcAddress gives OpenGL ES with Rust's widths (static-dl.c).
@@ -51,6 +53,11 @@ static_dl() {
         wayland_client) table "$sd_dir" wayland_client "$root/usr/lib/libwayland-client.a" wl_ wayland-client.h ;;
         wayland_egl) table "$sd_dir" wayland_egl "$root/usr/lib/libwayland-egl.a" wl_egl_ wayland-egl.h ;;
         xkbcommon) table "$sd_dir" xkbcommon "$root/usr/lib/libxkbcommon.a" xkb_ xkbcommon/xkbcommon.h xkbcommon/xkbcommon-compose.h ;;
+        fontconfig)
+          # yeslogic-fontconfig-sys also loads FcFreeTypeQuery and FcPatternGetFTFace from fcfreetype.h.
+          echo '#include <fontconfig/fontconfig.h>'
+          echo '#include <fontconfig/fcfreetype.h>'
+          table "$sd_dir" fontconfig "$root/usr/lib/libfontconfig.a" Fc fontconfig/fontconfig.h fontconfig/fcfreetype.h ;;
         *) echo "$0: static_dl: no table for $sd_l" >&2; exit 1 ;;
       esac
     done
@@ -62,6 +69,7 @@ static_dl() {
         wayland_client) echo 'static const char *const wayland_client_names[] = {"libwayland-client.so.0", "libwayland-client.so", NULL};' ;;
         wayland_egl) echo 'static const char *const wayland_egl_names[] = {"libwayland-egl.so.1", "libwayland-egl.so", NULL};' ;;
         xkbcommon) echo 'static const char *const xkbcommon_names[] = {"libxkbcommon.so.0", "libxkbcommon.so", NULL};' ;;
+        fontconfig) echo 'static const char *const fontconfig_names[] = {"libfontconfig.so.1", "libfontconfig.so", NULL};' ;;
       esac
     done
     echo '#define LIBRARY(l) {l##_names, l, sizeof l / sizeof l[0]}'
@@ -88,7 +96,7 @@ static_dl() {
     }
   fi
   # shellcheck disable=SC2086
-  wali-cc $cflags -Wall -Wextra -Werror -I"$here" -c "$sd_dir/static-dl-libraries.c" -o "$sd_dir/static-dl.o" >>"$notes" 2>&1 ||
+  wali-cc $sd_cflags -Wall -Wextra -Werror -I"$here" -c "$sd_dir/static-dl-libraries.c" -o "$sd_dir/static-dl.o" >>"$notes" 2>&1 ||
     { tail -20 "$notes" >&2; exit 1; }
   wc -l "$sd_dir"/*.symbols >>"$notes"
 }

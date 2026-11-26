@@ -43,12 +43,6 @@ set -eu
 
 pixman_version=${PIXMAN_VERSION:-0.46.4}
 pixman_sha256=${PIXMAN_SHA256:-a098c33924754ad43f981b740f6d576c70f9ed1006e12221b1845431ebce1239}
-freetype_version=${FREETYPE_VERSION:-2.15.0}
-freetype_sha256=${FREETYPE_SHA256:-93cd47eb719c325107f2d3cf087d06299e944c3b48a40b55537302304dea1dd5}
-expat_version=${EXPAT_VERSION:-2.10.0}
-expat_sha256=${EXPAT_SHA256:-c624ba2998fc65df1163a49641ff3f9ab73138b11641d92c86bee0fb01b1bc7f}
-fontconfig_version=${FONTCONFIG_VERSION:-2.18.4}
-fontconfig_sha256=${FONTCONFIG_SHA256:-95013637eff5f81d4871dd16cd098c273264c16d0f9f0b27cc43b81b2794bee3}
 fcft_version=${FCFT_VERSION:-3.3.3}
 fcft_sha256=${FCFT_SHA256:-bb298772d625e7d917373d541456f34f1957a9e22b16f17f64158b2c3816563c}
 tllist_version=${TLLIST_VERSION:-1.1.0}
@@ -61,36 +55,23 @@ utf8proc_version=${UTF8PROC_VERSION:-2.12.0}
 utf8proc_sha256=${UTF8PROC_SHA256:-f564011d38b2888d583d510b08e69ffa15aa117155db1b9b49ef1dfe1fa25111}
 protocols_version=${WAYLAND_PROTOCOLS_VERSION:-1.45}
 protocols_sha256=${WAYLAND_PROTOCOLS_SHA256:-4d2b2a9e3e099d017dc8107bf1c334d27bb87d9e4aff19a0c8d856d17cd41ef0}
-meson_version=${MESON_VERSION:-1.12.1}
 shaping=${FOOT_SHAPING:-0}
 out=${1:-out/foot}
 src=${WAYLAND_SRC:-src}
 jobs=$(nproc)
 here=$(cd "$(dirname "$0")" && pwd)
+. "$here/font-libs.sh"
 
 command -v wali-cc >/dev/null || { echo "run this inside the toolchain image (tools/toolchain/run.sh)" >&2; exit 1; }
 command -v gperf >/dev/null || { echo "the toolchain image has no gperf: build-foot.sh needs h5box-toolchain:g5 or later" >&2; exit 1; }
 [ -f "$src/wayland-root/usr/lib/libwayland-client.a" ] && [ -x "$src/wayland-native/bin/wayland-scanner" ] ||
   { echo "no Wayland client libraries in $src: run build-wayland.sh first (with the same WAYLAND_SRC)" >&2; exit 1; }
 
-fetch() { # url file sha256
-  if [ ! -f "$2" ]; then
-    curl -fsSL -o "$2.part" "$1"
-    mv "$2.part" "$2"
-  fi
-  echo "$3  $2" | sha256sum -c --quiet -
-}
-
 mkdir -p "$src" "$out"
 out=$(cd "$out" && pwd)
 src=$(cd "$src" && pwd)
 fetch "https://cairographics.org/releases/pixman-$pixman_version.tar.xz" "$src/pixman-$pixman_version.tar.xz" "$pixman_sha256"
-fetch "https://download.savannah.gnu.org/releases/freetype/freetype-$freetype_version.tar.xz" \
-  "$src/freetype-$freetype_version.tar.xz" "$freetype_sha256"
-fetch "https://github.com/libexpat/libexpat/releases/download/R_$(echo "$expat_version" | tr . _)/expat-$expat_version.tar.xz" \
-  "$src/expat-$expat_version.tar.xz" "$expat_sha256"
-fetch "https://gitlab.freedesktop.org/api/v4/projects/890/packages/generic/fontconfig/$fontconfig_version/fontconfig-$fontconfig_version.tar.xz" \
-  "$src/fontconfig-$fontconfig_version.tar.xz" "$fontconfig_sha256"
+font_libs_fetch
 fetch "https://codeberg.org/dnkl/fcft/releases/download/$fcft_version/fcft-$fcft_version.tar.gz" "$src/fcft-$fcft_version.tar.gz" "$fcft_sha256"
 fetch "https://codeberg.org/dnkl/tllist/releases/download/$tllist_version/tllist-$tllist_version.tar.gz" \
   "$src/tllist-$tllist_version.tar.gz" "$tllist_sha256"
@@ -112,51 +93,8 @@ cp -a "$src/wayland-root" "$root"
 mkdir -p "$build"
 log="$out/build.log"
 : >"$log"
-step() { # name command...
-  echo "=== $1" >>"$log"
-  shift
-  "$@" >>"$log" 2>&1 || { tail -40 "$log" >&2; echo "build-foot.sh: failed, see $log" >&2; exit 1; }
-}
-unpack() { # archive dir
-  mkdir -p "$build/$2"
-  tar -xf "$src/$1" -C "$build/$2" --strip-components=1 --no-same-owner
-}
-
-# The host's libraries are those under $root only (as build-wayland.sh: the cross file's properties; the rest: $host).
-host="env PKG_CONFIG_LIBDIR=$root/usr/lib/pkgconfig:$root/usr/share/pkgconfig PKG_CONFIG_SYSROOT_DIR=$root"
 export PATH="$src/wayland-native/bin:$PATH"
-cat >"$build/cross.ini" <<EOF
-[binaries]
-c = 'wali-cc'
-cpp = 'wali-c++'
-ar = 'llvm-ar'
-strip = 'llvm-strip'
-pkg-config = 'pkg-config'
-
-[properties]
-sys_root = '$root'
-pkg_config_libdir = '$root/usr/lib/pkgconfig:$root/usr/share/pkgconfig'
-
-[host_machine]
-system = 'linux'
-cpu_family = 'wasm32'
-cpu = 'wasm32'
-endian = 'little'
-EOF
-unpack "meson-$meson_version.tar.gz" meson
-meson="python3 $build/meson/meson.py"
-# The release build type, at -O2: with optimization and debug given alone the type stays "debug", for which foot
-# defines _DEBUG (and runs its unit tests each time it starts).
-meson_lib() { # dir options...
-  d="$build/$1"
-  shift
-  $meson setup "$d/build" "$d" --cross-file "$build/cross.ini" --prefix=/usr --libdir=lib --buildtype=release -Doptimization=2 \
-    -Db_ndebug=true --default-library=static -Dprefer_static=true --wrap-mode=nodownload "$@"
-}
-meson_install() { # dir
-  # shellcheck disable=SC2086 # $meson is a command and its script
-  env DESTDIR="$root" $meson install -C "$build/$1/build" --no-rebuild
-}
+font_libs_setup
 
 unpack "pixman-$pixman_version.tar.xz" pixman
 off=
@@ -168,36 +106,7 @@ step pixman meson_lib pixman $off -Dtimers=false
 step pixman ninja -C "$build/pixman/build" -j"$jobs"
 step pixman meson_install pixman
 
-unpack "freetype-$freetype_version.tar.xz" freetype
-# Its rasterizers setjmp() for each glyph (and longjmp() when out of memory): with WebAssembly exceptions, whose run
-# time (ffmpeg/sjlj.c) goes into libfreetype.a as build-ffmpeg.sh does for libvpx, rather than the box's setjmp,
-# which saves the stack through Asyncify each time.
-sjlj="-mexception-handling -mllvm -wasm-enable-sjlj -mllvm -wasm-use-legacy-eh"
-step FreeType meson_lib freetype -Dc_args="$sjlj" -Dbrotli=disabled -Dbzip2=disabled -Dharfbuzz=disabled -Dpng=disabled \
-  -Dzlib=disabled -Dtests=disabled
-step FreeType ninja -C "$build/freetype/build" -j"$jobs"
-step FreeType meson_install freetype
-# shellcheck disable=SC2086 # $sjlj is a list of words
-step FreeType wali-cc -O2 $sjlj -c "$here/ffmpeg/sjlj.c" -o "$build/sjlj.o"
-step FreeType llvm-ar rs "$root/usr/lib/libfreetype.a" "$build/sjlj.o"
-
-unpack "expat-$expat_version.tar.xz" expat
-# shellcheck disable=SC2086 # $host is a list of words
-step Expat $host cmake -S "$build/expat" -B "$build/expat/build" -G Ninja \
-  -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=wasm32 -DCMAKE_C_COMPILER=wali-cc \
-  -DCMAKE_AR="$(command -v llvm-ar)" -DCMAKE_RANLIB="$(command -v llvm-ranlib)" \
-  -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS_RELEASE="-O2 -DNDEBUG" -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR=lib \
-  -DEXPAT_SHARED_LIBS=OFF -DEXPAT_BUILD_TOOLS=OFF -DEXPAT_BUILD_EXAMPLES=OFF -DEXPAT_BUILD_TESTS=OFF -DEXPAT_BUILD_DOCS=OFF \
-  -DEXPAT_BUILD_FUZZERS=OFF -DEXPAT_BUILD_PKGCONFIG=ON
-step Expat ninja -C "$build/expat/build" -j"$jobs"
-step Expat env DESTDIR="$root" cmake --install "$build/expat/build"
-
-unpack "fontconfig-$fontconfig_version.tar.xz" fontconfig
-# The image's fonts.conf (foot-data.mjs) names the fonts; these are only the library's defaults.
-step fontconfig meson_lib fontconfig -Ddoc=disabled -Dnls=disabled -Dtests=disabled -Dtools=enabled -Dcache-build=disabled \
-  -Diconv=disabled -Dxml-backend=expat -Dfontations=disabled -Ddefault-fonts-dirs=/usr/share/fonts -Dadditional-fonts-dirs=no
-step fontconfig ninja -C "$build/fontconfig/build" -j"$jobs"
-step fontconfig meson_install fontconfig
+font_libs_build
 
 foot_shaping=disabled
 if [ "$shaping" = 1 ]; then
