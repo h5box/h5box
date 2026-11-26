@@ -94,22 +94,34 @@ async function checkEgui(p, assert) {
 
   const text = 'wl-copy to egui';
   await p.evaluate(async (text) => {
-    const owner = window.box.run('/usr/bin/wl-copy', ['--foreground', '--type', 'text/plain;charset=utf-8'], { stdin: text });
+    const state = (window.clipboardOwner = { stderr: '', exit: null });
+    const decoder = new TextDecoder();
+    const owner = window.box.run('/usr/bin/wl-copy', ['--foreground', '--type', 'text/plain;charset=utf-8'], {
+      stdin: text,
+      onStderr: (b) => { state.stderr += decoder.decode(b, { stream: true }); },
+    });
     owner.exited.then(
-      (status) => { window.clipboardOwnerExit = status; },
-      (error) => { window.clipboardOwnerExit = { error: String(error) }; },
+      (status) => { state.exit = status; },
+      (error) => { state.exit = { error: String(error) }; },
     );
     await owner.started;
   }, text);
-  await waitFor(() => p.evaluate(() => window.box.display.readClipboard()), (value) => value === text, 'wl-copy publishes text');
+  const publication = await waitFor(
+    () => p.evaluate(async () => ({ text: await window.box.display.readClipboard(), owner: window.clipboardOwner })),
+    (r) => r.text === text || r.owner.exit !== null,
+    'wl-copy publishes text',
+  );
+  assert.equal(publication.text, text, JSON.stringify(publication.owner));
   await ctrl('KeyV');
   await until(/^text wl-copy to egui$/m);
   await input([...press('End'), ...press('KeyA')]);
   await until(/^text wl-copy to eguia$/m);
   await ctrl('KeyA');
   await ctrl('KeyC');
-  const status = await waitFor(() => p.evaluate(() => window.clipboardOwnerExit), Boolean, 'wl-copy is cancelled by the egui selection');
-  assert.equal(status.code, 0, JSON.stringify(status));
+  const cancelled = await waitFor(
+    () => p.evaluate(() => window.clipboardOwner), (owner) => owner.exit !== null, 'wl-copy is cancelled by the egui selection',
+  );
+  assert.equal(cancelled.exit.code, 0, JSON.stringify(cancelled));
   const pasted = await p.evaluate(() => window.box.exec(['/usr/bin/wl-paste', '--no-newline', '--type', 'text/plain;charset=utf-8'], { timeoutMs: 15000 }));
   assert.equal(pasted.exitCode, 0, JSON.stringify(pasted));
   assert.equal(pasted.stdout, text + 'a');

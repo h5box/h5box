@@ -20,12 +20,21 @@ export const CLIPBOARD_CASES: ClipboardCase[] = [
 
 /** Also runs as a standalone page.evaluate() callback with window.box. No client has a keyboard. */
 export async function checkClipboardCase({ box, mime, data }: ClipboardCase & { box?: H5Box }) {
-  const h5box = box ?? (window as Window & { box: H5Box }).box;
+  const h5box = box ?? (window as typeof window & { box?: H5Box }).box;
+  if (!h5box) throw new Error('clipboard test needs a running box');
   const plain = mime === 'text/plain;charset=utf-8' && typeof data === 'string';
   const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : Uint8Array.from(data);
   const decoder = new TextDecoder();
   const equalBytes = (value: Uint8Array) => value.length === bytes.length && value.every((b, i) => b === bytes[i]);
   const selection = () => plain ? h5box.display.readClipboard() : h5box.display.readClipboard(mime);
+  const preview = (value: string | Uint8Array | null | undefined): string => {
+    if (value instanceof Uint8Array) {
+      const hex = Array.from(value.subarray(0, 24), (b) => b.toString(16).padStart(2, '0')).join(' ');
+      return `${value.length} bytes [${hex}${value.length > 24 ? ' …' : ''}]`;
+    }
+    if (typeof value === 'string') return JSON.stringify(value.length > 96 ? value.slice(0, 96) + '…' : value);
+    return String(value);
+  };
 
   let stderr = '';
   let exit: number | undefined;
@@ -43,7 +52,7 @@ export async function checkClipboardCase({ box, mime, data }: ClipboardCase & { 
       if (reason === 'publish' && exit !== undefined) break;
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
-    throw new Error(`${mime}: wl-copy failed to ${reason} selection; got ${JSON.stringify(got)}, exit ${exit}\n${stderr}`);
+    throw new Error(`${mime}: wl-copy failed to ${reason} selection; got ${preview(got)}, exit ${exit}\n${stderr}`);
   };
   try {
     await waitForSelection((value) => plain ? value === data : value instanceof Uint8Array && equalBytes(value), 'publish');
@@ -55,6 +64,9 @@ export async function checkClipboardCase({ box, mime, data }: ClipboardCase & { 
   await h5box.display.writeClipboard(plain ? data : { [mime]: bytes });
   const pasted = await h5box.exec(['/usr/bin/wl-paste', '--no-newline', '--type', mime], { encoding: 'buffer', timeoutMs: 15000 });
   if (pasted.exitCode !== 0 || pasted.truncated || !equalBytes(pasted.stdout)) {
-    throw new Error(`${mime}: wl-paste did not return the embedder's bytes; exit ${pasted.exitCode ?? pasted.signal}, timeout ${pasted.timedOut}, stdout ${pasted.stdout}\n${decoder.decode(pasted.stderr)}`);
+    throw new Error(
+      `${mime}: wl-paste did not return the embedder's bytes; exit ${pasted.exitCode ?? pasted.signal}, timeout ${pasted.timedOut}\n` +
+      `expected ${preview(bytes)}, got ${preview(pasted.stdout)}\n${decoder.decode(pasted.stderr)}`,
+    );
   }
 }
