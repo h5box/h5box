@@ -766,7 +766,7 @@ static const struct h5w_member h5w_m_shader_module_descriptor[] = {
 };
 static const struct h5w_member h5w_m_shader_source_SPIRV[] = {
   {H5W_K_U32, 0, 0, offsetof(WGPUShaderSourceSPIRV, codeSize), 0},
-  {H5W_K_U32, 0, 0, offsetof(WGPUShaderSourceSPIRV, code), 0},
+  {H5W_K_SKIP, 0, 0, offsetof(WGPUShaderSourceSPIRV, code), 0},
   {H5W_K_END, 0, 0, 0, 0},
 };
 static const struct h5w_member h5w_m_shader_source_WGSL[] = {

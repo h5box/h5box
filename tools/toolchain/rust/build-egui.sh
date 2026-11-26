@@ -26,6 +26,8 @@ export CARGO_TARGET_DIR="$src/egui-target"
 notes="$out/prepare.log"
 : >"$notes"
 . "$here/static-dl.sh"
+static_dl "$build_dir" egl wayland_client wayland_egl xkbcommon
+static_dl_link "$build_dir" -lEGL -lGLESv2 -lwayland-client -lwayland-egl -lxkbcommon
 
 (
   cd "$dir"

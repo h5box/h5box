@@ -347,6 +347,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "h5box-wgpu"
+version = "0.1.0"
+dependencies = [
+ "pollster",
+ "wgpu",
+]
+
+[[package]]
 name = "half"
 version = "2.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1624,6 +1632,7 @@ dependencies = [
 name = "wgpu-rs-triangle"
 version = "0.1.0"
 dependencies = [
+ "h5box-wgpu",
  "log",
  "pollster",
  "wgpu",

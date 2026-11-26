@@ -1,0 +1,16 @@
+# h5box-wgpu: wgpu's custom backend on h5box's WebGPU (libwebgpu -> the GPU worker -> the browser's WebGPU), for
+# Rust programs built for wasm32-wali-linux-musl (docs/webgpu.md "Rust：wgpu"). Links libwebgpu (build-webgpu.sh).
+[package]
+name = "h5box-wgpu"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0 OR MIT"
+publish = false
+
+[features]
+# wgpu's GL backend besides (EGL on h5box's WebGL 2): pick() falls back to it when WebGPU gives no adapter.
+gles = ["wgpu/gles"]
+
+[dependencies]
+pollster = "0.4"
+wgpu = { version = "30.0.2", default-features = false, features = ["custom", "std", "wgsl"] }

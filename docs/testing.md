@@ -554,10 +554,15 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
 - 浏览器步骤 `99-display-webgpu-apps`：`wgpu-compute`（计算管线、几个线程）、`wgpu-windows`（一个进程两个窗口）、`imgui-wgpu-demo`
   （与 GL 版的 `imgui-demo` 在同一次启动的带开关 Chromium 里比每帧的数，只记不按速度卡）；开关与“没有 adapter”的核对同 `99-display-webgpu`；
   程序包里没有这些程序（`apps-g13b` 起）时带原因跳过；在 Chromium 上约 43 s。
-- 浏览器步骤 `99-display-wgpu-rs`：Rust 的 wgpu（gles 后端）画三角形，核对页面上与 `screenshot()` 的像素、最后一帧的读回、GPU Worker 随退出而去；
-  Chromium 在运行用的浏览器里画，每帧的数在步骤自己起的带开关 Chromium 里与 `wgpu-triangle` 轮流量（只记不按速度卡）；Firefox 的无头模式下 Worker
-  没有 WebGL，步骤在自己起的 Xvfb 上另起一个 Firefox（同 `95-display-gl`），机器没有 Xvfb 时只核对“没有 adapter、退出码 3”；WebKit 核对的也是这一条。
-  程序包里没有 `wgpu-rs-triangle.wasm`（`apps-g14` 起）时带原因跳过。集成 `wgpu-rs.test.ts`：Node 里程序得到没有 adapter、退出码 3，不挂住。
+- 浏览器步骤 `99-display-wgpu-rs`：Rust 的 wgpu 画三角形（[webgpu.md](webgpu.md)“Rust：wgpu”），核对页面上与 `screenshot()` 的像素、最后一帧的读回、
+  GPU Worker 随退出而去。gles 后端（`wgpu-rs-triangle`）在运行用的浏览器里画（Firefox 的无头模式下 Worker 没有 WebGL，步骤在自己起的 Xvfb 上另起
+  一个 Firefox，同 `95-display-gl`）；那里没有 WebGPU adapter：`-webgpu` 与 `wgpu-rs-compute` 退出 3，`-both` 退回 GL 画对（stderr 说退了）。
+  Chromium 再由步骤自己起带开关的浏览器（开关同 `99-display-webgpu`）：`-webgpu` 在页面与 frame 里画、`-both` 走 WebGPU 读回对，计算示例
+  （直接与间接 dispatch、错误作用域、编译信息、`clear_texture` 报成校验错误、8 轮跨线程、`destroy()` 得 `Destroyed`），再与 `wgpu-triangle`
+  轮流量每帧的数（只记不按速度卡）。WebKit 的 Worker 没有 WebGL 与 WebGPU：四个程序都退出 3。程序包里没有 `wgpu-rs-triangle.wasm`
+  （`apps-g14` 起）时整步跳过，没有另三个（还没有程序包）时只跑 gles 的那几步。集成 `wgpu-rs.test.ts`：Node 里四个程序都得到没有 adapter、
+  原因各说一次、退出码 3，不挂住。本机 Playwright 的 Chromium 158 上 `-webgpu` 画不上页面（`99-display-webgpu` 的 C 程序同样，webgpu.md
+  “浏览器与测试用的开关”），这两步要在工作站的 Chromium 153 上过。
 - 浏览器步骤 `99-display-egui` 在 Chromium 与带 Xvfb 的 Firefox 上测两种渲染器，核对页面和 frame 的帧、按钮、文本、缩放、关窗和读回像素。
   Playwright 的 Firefox 无法操作跨源 frame 的文档。那一路用 `box.display.input()` 给 Wayland 发键鼠及组字，其余场景通过浏览器事件输入。
   没有 Worker WebGL 2 时核对两个程序的退出码和报错。集成 `egui.test.ts` 在 Node 核对同样的失败。

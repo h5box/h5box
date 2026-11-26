@@ -1,0 +1,12 @@
+# h5box's example program (docs/desktop.md). SPDX-License-Identifier: Apache-2.0
+[Desktop Entry]
+Type=Application
+Name=wgpu Triangle (Rust, WebGPU or GL)
+Name[zh_CN]=wgpu 三角形（Rust，WebGPU 或 GL）
+GenericName=WebGPU Demo
+GenericName[zh_CN]=WebGPU 演示
+Comment=A triangle drawn with Rust's wgpu (WebGPU where the browser has it, else OpenGL ES) and winit
+Comment[zh_CN]=用 Rust 的 wgpu（浏览器有 WebGPU 就用，没有就用 OpenGL ES）与 winit 画的三角形
+Exec=wgpu-rs-triangle-both
+Icon=wgpu-rs-triangle-both
+Categories=Graphics;

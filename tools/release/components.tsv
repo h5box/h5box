@@ -173,7 +173,10 @@ up	raylib	raylib-6.2.tar.gz	LICENSE src/external/glfw/LICENSE.md src/external/st
 up	imgui	imgui-1.93.0.tar.gz	LICENSE.txt
 up	noto-sans-sc	18_NotoSansSC.zip	LICENSE
 
-cargo	wgpu-rs-triangle	f28f030	rust/wgpu-rs-triangle/Cargo.lock
+cargo	wgpu-rs-triangle	8cf1947	rust/wgpu-rs-triangle/Cargo.lock
+cargo	wgpu-rs-triangle-webgpu	8cf1947	rust/wgpu-rs-triangle/Cargo.lock
+cargo	wgpu-rs-triangle-both	8cf1947	rust/wgpu-rs-triangle/Cargo.lock
+cargo	wgpu-rs-compute	8cf1947	rust/wgpu-rs-compute/Cargo.lock
 cargo	egui-glow-demo	5a0deae	rust/egui-demo/Cargo.lock
 cargo	egui-wgpu-demo	5a0deae	rust/egui-demo/Cargo.lock
 

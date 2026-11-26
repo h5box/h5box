@@ -4,8 +4,9 @@
 //   node tools/gen-webgpu.mjs --from <webgpu.json>   writes src/gpu/webgpu-api.ts from webgpu-headers' webgpu.json
 //                                                    (the machine-readable webgpu.yml; ops given before keep their numbers)
 //   node tools/gen-webgpu.mjs                        writes tools/toolchain/webgpu/wgpu-gen.h, the C half, from
-//                                                    webgpu-api.ts and webgpu-ops.ts
-//   node tools/gen-webgpu.mjs --check                exits 1 if wgpu-gen.h is not up to date (the unit tests check it too)
+//                                                    webgpu-api.ts and webgpu-ops.ts, and the Rust declarations of
+//                                                    webgpu.h (tools/toolchain/rust/h5box-wgpu/src/ffi.rs) from webgpu-api.ts
+//   node tools/gen-webgpu.mjs --check                exits 1 if either is not up to date (the unit tests check them too)
 //
 // The C half: the ops, the members of each struct as a table that one function walks to put a descriptor in the
 // ring (offsets from the header itself, sizes checked against what webgpu-api.ts says), the encoder of each method,
@@ -55,6 +56,8 @@ function kindOf(m) {
   const sentinel = typeof m.default === 'string' && /^constant\..*undefined$|^constant\.whole_(map_)?size$/.test(m.default) ? '?' : '';
   if (t.startsWith('array<')) return `A.${kindOf({ type: t.slice(6, -1) })}`;
   const [base, ref] = t.split('.');
+  // A pointer to numbers (SPIR-V's code): an address, as c_void's.
+  if (m.pointer && !['struct', 'object'].includes(base)) return 'p';
   switch (base) {
     case 'uint32':
       return 'u32' + sentinel;
@@ -199,6 +202,29 @@ export function fromJson(json, { commit, sha256 }, earlier = '') {
       out.push(`  [${ops.get(key)}, '${o.name}', '${m.name}', [${args.join(', ')}], ${ret}, ${m.callback ? `'${m.callback.split('.')[1]}'` : 'null'}],`);
     }
   }
+  out.push('];', '');
+  // For the Rust declarations only (generateRust; webgpu.ts does not import them, so they are not in its bundle).
+  out.push('/** The bitflags (webgpu.h\'s WGPUFlags, 64 bits): [entry, value]. */');
+  out.push('export const BITFLAGS: Record<string, readonly (readonly [string, number])[]> = {');
+  for (const b of y.bitflags) {
+    const value = (e, i) => (e.value_combination ? e.value_combination.reduce((v, n) => v | (1 << (b.entries.findIndex((x) => x.name === n) - 1)), 0) : i && 1 << (i - 1));
+    out.push(`  ${b.name}: [${b.entries.map((e, i) => `['${e.name}', ${value(e, i)}]`).join(', ')}],`);
+  }
+  out.push('};', '');
+  // An argument that points to an object (the device in the device-lost callback): *o.
+  const argKind = (a) => (a.pointer && a.type.startsWith('object.') ? '*' : '') + kindOf(a);
+  out.push(
+    '/** The callbacks: their arguments\' kinds (before the two userdata; *o. points to an object); `mode`: whether their info has one. */',
+    'export const CALLBACKS: Record<string, { args: readonly string[]; mode: boolean }> = {',
+  );
+  for (const c of y.callbacks) out.push(`  ${c.name}: { args: [${c.args.map((a) => `'${argKind(a)}'`).join(', ')}], mode: ${c.style === 'callback_mode'} },`);
+  out.push('};', '');
+  out.push(
+    '/** The functions of no object, and each struct\'s FreeMembers: [name, argument kinds, what it returns (null: nothing)]. */',
+    'export const FUNCTIONS: readonly (readonly [string, readonly string[], string | null])[] = [',
+  );
+  for (const f of y.functions) out.push(`  ['${f.name}', [${(f.args ?? []).map((a) => `'${kindOf(a)}'`).join(', ')}], ${f.returns ? `'${kindOf(f.returns)}'` : 'null'}],`);
+  for (const s of y.structs) if (s.free_members) out.push(`  ['${s.name}_free_members', ['S.${s.name}'], null],`);
   out.push('];', '');
   return out.join('\n');
 }
@@ -376,6 +402,165 @@ export async function generateC() {
   return out.join('\n');
 }
 
+// --- webgpu-api.ts → ffi.rs -----------------------------------------------------------------------------------
+
+export const RUST_OUT = path.join(here, 'toolchain/rust/h5box-wgpu/src/ffi.rs');
+
+/** A Rust constant's name for WebGPU's JS value `v` of an enum (rgba8unorm-srgb → RGBA8UNORM_SRGB, 2d → D2D). */
+const rustEnum = (v) => {
+  const s = String(v).replace(/[-.]/g, '_').toUpperCase();
+  return /^[0-9]/.test(s) ? `D${s}` : s;
+};
+
+/** A member's name in Rust (a keyword escaped). */
+const rustName = (n) => (['type', 'ref', 'mod', 'fn', 'loop', 'move', 'match', 'self', 'struct', 'impl'].includes(n) ? `r#${n}` : n);
+
+/** The Rust type of a kind; `ret`: what a function returns (a pointer it gives is mutable). */
+function rustType(kind, ret = false) {
+  const k = kind.replace('?', '');
+  const simple = { u32: 'u32', i32: 'i32', u16: 'u16', f32: 'f32', f64: 'f64', u64: 'u64', usize: 'usize', bool: 'WGPUBool', s: 'WGPUStringView', n: 'WGPUStringView' };
+  if (simple[k]) return simple[k];
+  if (k === 'p') return ret ? '*mut c_void' : '*const c_void';
+  if (k.startsWith('*o.')) return `*const WGPU${pascal(k.slice(3))}`;
+  if (k.startsWith('P.')) return `*const WGPU${pascal(k.slice(2))}`;
+  if (/^[ebosS]\./.test(k)) return `WGPU${pascal(k.slice(2))}`;
+  throw new Error(`no Rust type for kind ${kind}`);
+}
+
+/** A member's value in the struct's Default: webgpu.h's INIT macros' "undefined" where the kind has one, else zero. */
+function rustDefault(kind) {
+  if (kind.endsWith('?')) return { u32: 'u32::MAX', u64: 'u64::MAX', usize: 'usize::MAX', f32: 'f32::NAN' }[kind.slice(0, -1)];
+  if (kind === 's' || kind === 'n') return 'WGPUStringView::NULL';
+  if (kind.startsWith('S.') || kind === 'x') return 'Default::default()';
+  if (/^(P\.|o\.|p$)/.test(kind)) return 'core::ptr::null_mut()';
+  if (kind === 'f32' || kind === 'f64') return '0.0';
+  return '0';
+}
+
+/** The Rust declarations of webgpu.h for the wgpu backend (tools/toolchain/rust/h5box-wgpu, docs/webgpu.md). */
+export async function generateRust() {
+  const api = await import(`${API}?${Date.now()}`);
+  const out = [
+    '// Generated by tools/gen-webgpu.mjs from src/gpu/webgpu-api.ts: do not edit.',
+    `// webgpu.h of webgpu-headers ${api.HEADERS_COMMIT} (BSD-3-Clause, its notice in webgpu-api.ts) for Rust, laid out as`,
+    "// in wasm32 (the sizes are checked at compile time); h5box's own (SPDX-License-Identifier: Apache-2.0 OR MIT).",
+    '#![allow(non_camel_case_types, non_snake_case, non_upper_case_globals, dead_code, unused_imports, clippy::all)]',
+    '',
+    'use core::ffi::c_void;',
+    '',
+    'pub type WGPUBool = u32;',
+    'pub type WGPUFlags = u64;',
+    '/** The length of a string view that ends at a NUL (WGPU_STRLEN). */',
+    'pub const WGPU_STRLEN: usize = usize::MAX;',
+    '/** The rest of a buffer (WGPU_WHOLE_SIZE). */',
+    'pub const WGPU_WHOLE_SIZE: u64 = u64::MAX;',
+    '',
+    '#[repr(C)]',
+    '#[derive(Clone, Copy, Debug)]',
+    'pub struct WGPUStringView {',
+    '    pub data: *const u8,',
+    '    pub length: usize,',
+    '}',
+    'impl WGPUStringView {',
+    '    /** No string (WGPU_STRING_VIEW_INIT). */',
+    '    pub const NULL: Self = Self { data: core::ptr::null(), length: WGPU_STRLEN };',
+    '}',
+    'impl Default for WGPUStringView {',
+    '    fn default() -> Self {',
+    '        Self::NULL',
+    '    }',
+    '}',
+    '',
+    '#[repr(C)]',
+    '#[derive(Clone, Copy, Debug)]',
+    'pub struct WGPUChainedStruct {',
+    '    pub next: *mut WGPUChainedStruct,',
+    '    pub sType: WGPUSType,',
+    '}',
+    '',
+    '// The objects.',
+  ];
+  for (const o of api.OBJECTS) {
+    const T = `WGPU${pascal(o)}`;
+    out.push(`#[repr(C)]`, `pub struct ${T}Impl {`, '    _private: [u8; 0],', '}', `pub type ${T} = *mut ${T}Impl;`);
+  }
+  out.push('', '// The enums: one module of constants each, named after WebGPU\'s JS values (the first value with none: UNDEFINED).');
+  for (const [e, values] of Object.entries(api.ENUMS)) {
+    out.push(`pub type WGPU${pascal(e)} = u32;`, `pub mod ${e.toLowerCase()} {`);
+    const first = values.indexOf(null);
+    values.forEach((v, i) => {
+      if (v !== null) out.push(`    pub const ${rustEnum(v)}: u32 = ${i};`);
+      else if (i === first) out.push(`    pub const UNDEFINED: u32 = ${i};`);
+    });
+    out.push('}');
+  }
+  out.push('', '// The bitflags.');
+  for (const [b, entries] of Object.entries(api.BITFLAGS)) {
+    out.push(`pub type WGPU${pascal(b)} = WGPUFlags;`, `pub mod ${b} {`);
+    for (const [n, v] of entries) out.push(`    pub const ${n.toUpperCase()}: u64 = ${v};`);
+    out.push('}');
+  }
+  out.push('', '// The callbacks and their infos.');
+  for (const [c, { args, mode }] of Object.entries(api.CALLBACKS)) {
+    const T = `WGPU${pascal(c)}Callback`;
+    const params = args.map((k, i) => `a${i}: ${rustType(k)}`).concat(['userdata1: *mut c_void', 'userdata2: *mut c_void']);
+    out.push(`pub type ${T} = Option<unsafe extern "C" fn(${params.join(', ')})>;`);
+    out.push('#[repr(C)]', '#[derive(Clone, Copy, Debug)]', `pub struct ${T}Info {`, '    pub nextInChain: *mut WGPUChainedStruct,');
+    if (mode) out.push('    pub mode: WGPUCallbackMode,');
+    out.push(`    pub callback: ${T},`, '    pub userdata1: *mut c_void,', '    pub userdata2: *mut c_void,', '}');
+    out.push(`impl Default for ${T}Info {`, '    fn default() -> Self {', '        Self {', '            nextInChain: core::ptr::null_mut(),');
+    if (mode) out.push('            mode: 0,');
+    out.push('            callback: None,', '            userdata1: core::ptr::null_mut(),', '            userdata2: core::ptr::null_mut(),', '        }', '    }', '}');
+  }
+  // A member's kind: a callback info's from its name (device_lost_callback_info → device_lost).
+  const memberKind = (m, kind) => {
+    if (kind !== 'x') return kind;
+    const c = m.replace(/_callback_info$/, '');
+    if (!api.CALLBACKS[c]) throw new Error(`no callback for member ${m}`);
+    return `x.${c}`;
+  };
+  out.push('', '// The structs.');
+  for (const [s, spec] of Object.entries(api.STRUCTS)) {
+    const T = `WGPU${pascal(s)}`;
+    const fields = [];
+    if (spec.chain === 'in') fields.push(['nextInChain', '*mut WGPUChainedStruct', 'core::ptr::null_mut()']);
+    if (spec.chain === 'ext') fields.push(['chain', 'WGPUChainedStruct', `WGPUChainedStruct { next: core::ptr::null_mut(), sType: ${spec.sType} }`]);
+    for (const [m, k] of spec.members) {
+      const kind = memberKind(m, k);
+      if (kind.startsWith('A.')) {
+        fields.push([countOf(m), 'usize', '0'], [camel(m), `*const ${rustType(kind.slice(2))}`, 'core::ptr::null()']);
+      } else if (kind.startsWith('x.')) {
+        fields.push([camel(m), `WGPU${pascal(kind.slice(2))}CallbackInfo`, 'Default::default()']);
+      } else {
+        const t = kind === 'p' ? '*mut c_void' : rustType(kind);
+        fields.push([camel(m), t, t.startsWith('*const') ? 'core::ptr::null()' : rustDefault(kind)]);
+      }
+    }
+    out.push('#[repr(C)]', '#[derive(Clone, Copy, Debug)]', `pub struct ${T} {`);
+    for (const [n, t] of fields) out.push(`    pub ${rustName(n)}: ${t},`);
+    out.push('}', `impl Default for ${T} {`, '    fn default() -> Self {', '        Self {');
+    for (const [n, , d] of fields) out.push(`            ${rustName(n)}: ${d},`);
+    out.push('        }', '    }', '}');
+  }
+  out.push('', '// The sizes webgpu-api.ts gives, which wgpu-gen.h checks against the header.', '#[cfg(target_pointer_width = "32")]', 'const _: () = {');
+  for (const [s, spec] of Object.entries(api.STRUCTS)) out.push(`    assert!(core::mem::size_of::<WGPU${pascal(s)}>() == ${spec.size});`);
+  for (const [c, { mode }] of Object.entries(api.CALLBACKS)) out.push(`    assert!(core::mem::size_of::<WGPU${pascal(c)}CallbackInfo>() == ${mode ? 20 : 16});`);
+  out.push('};', '', '// The functions.', 'unsafe extern "C" {');
+  const params = (args) =>
+    args.flatMap((k, i) => (k.startsWith('A.') ? [`a${i}Count: usize`, `a${i}: *const ${rustType(k.slice(2))}`] : [`a${i}: ${rustType(k)}`]));
+  const ret = (r) => (r ? ` -> ${rustType(r, true)}` : '');
+  for (const [name, args, r] of api.FUNCTIONS) out.push(`    pub fn wgpu${pascal(name)}(${params(args).join(', ')})${ret(r)};`);
+  for (const [, o, m, args, r, callback] of api.METHODS) {
+    const ps = [`self_: WGPU${pascal(o)}`, ...params(args), ...(callback ? [`callbackInfo: WGPU${pascal(callback)}CallbackInfo`] : [])];
+    out.push(`    pub fn wgpu${pascal(o)}${pascal(m)}(${ps.join(', ')})${callback ? ' -> WGPUFuture' : ret(r)};`);
+  }
+  for (const o of api.OBJECTS) {
+    out.push(`    pub fn wgpu${pascal(o)}AddRef(self_: WGPU${pascal(o)});`, `    pub fn wgpu${pascal(o)}Release(self_: WGPU${pascal(o)});`);
+  }
+  out.push('}', '');
+  return out.join('\n');
+}
+
 /** webgpu-ops.ts's constants (fromJson needs METHOD_OP). */
 const OPS = await import(path.join(here, '../src/gpu/webgpu-ops.ts'));
 
@@ -422,12 +607,14 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     const sha256 = createHash('sha256').update(json).digest('hex');
     fs.writeFileSync(API, fromJson(json, { commit, sha256 }, fs.existsSync(API) ? fs.readFileSync(API, 'utf8') : ''));
   } else {
-    const text = await generateC();
-    if (process.argv.includes('--check')) {
-      if (!fs.existsSync(OUT) || fs.readFileSync(OUT, 'utf8') !== text) {
-        console.error(`${path.relative(process.cwd(), OUT)} is not up to date: node tools/gen-webgpu.mjs`);
-        process.exit(1);
+    let stale = false;
+    for (const [file, text] of [[OUT, await generateC()], [RUST_OUT, await generateRust()]]) {
+      if (!process.argv.includes('--check')) fs.writeFileSync(file, text);
+      else if (!fs.existsSync(file) || fs.readFileSync(file, 'utf8') !== text) {
+        console.error(`${path.relative(process.cwd(), file)} is not up to date: node tools/gen-webgpu.mjs`);
+        stale = true;
       }
-    } else fs.writeFileSync(OUT, text);
+    }
+    if (stale) process.exit(1);
   }
 }

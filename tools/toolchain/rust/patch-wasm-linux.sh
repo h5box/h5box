@@ -16,6 +16,10 @@
 # Linux: its types are Send and Sync (WALI has threads), the gles backend goes through EGL, which wgpu-hal loads
 # with dlopen (as it does libwayland-client and libwayland-egl; winit, libxkbcommon).
 #
+# With --webgpu-only first (a program on h5box-wgpu alone, wgpu's custom backend), wgpu itself keeps taking this
+# target for a web page's, so that it leaves wgpu-core, wgpu-hal and naga out: its build script only counts the
+# target among those whose wgpu types are Send and Sync (send_sync), as on Linux. wgpu-types is edited as above.
+#
 # winit 0.31 asks rustix for its thread module (only for gettid()), and winit-wayland for that and the system
 # module. The rustix 1.1 patch empties linux-raw-sys, so winit's main-thread check uses syscall() instead
 # (wali-musl has no gettid()). winit 0.30 with rustix 0.38 can use its thread module, but only X11 needs system.
@@ -23,6 +27,8 @@
 # egui-winit uses smithay-clipboard on Wayland, so the WALI copy leaves out arboard and its X11 dependencies.
 set -eu
 
+webgpu_only=
+[ "${1:-}" = --webgpu-only ] && { webgpu_only=1; shift; }
 [ -f Cargo.lock ] || { echo "no Cargo.lock here: run cargo generate-lockfile first" >&2; exit 1; }
 [ $# -gt 0 ] || set -- wgpu wgpu-core wgpu-hal wgpu-types glow winit winit-core winit-common winit-wayland
 here=$(cd "$(dirname "$0")" && pwd)
@@ -39,6 +45,12 @@ awk -v want=" $* " '/^name = / { n = $3; getline; v = $3; gsub(/"/, "", n); gsub
   while read -r name version; do
     dir="$dest/$name-$version"
     cp -r "$registry/$name-$version" "$dest/"
+    if [ "$name" = wgpu ] && [ -n "$webgpu_only" ]; then
+      sed -i 's/^        send_sync: { any($/        send_sync: { any(target_os = "linux",/' "$dir/build.rs"
+      grep -q 'send_sync: { any(target_os = "linux",$' "$dir/build.rs" || { echo "$name-$version: the send_sync edit did not apply" >&2; exit 1; }
+      echo "$name = { path = \"$PWD/$dir\" }" >>.cargo/wali-wasm.toml
+      continue
+    fi
     case "$name:$version" in
       winit:0.30.*)
         patch -d "$dir" -p1 --batch <"$here/patches/winit-0.30-no-kwin-blur.patch" ;;
