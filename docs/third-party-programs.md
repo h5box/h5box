@@ -424,6 +424,7 @@ sha256 `b43a248e07908f23ddfb72e669b2656e96c36fd8cb34e7c8db444b339c874710`）：=
 
 工作站的 `w10/apps-egui.tgz` 以 `apps-bbu.tgz` 为底，保留原有 114 个文件的内容，增加两份 WASM、两份 `.desktop` 及两份通用图标。
 整个新包 118,316,415 字节，sha256 `7e0f3bc2a25bc4b82b6a5525204fafd36d1cfb6167301608b9c626dc2009daad`。程序和字体层均由镜像点名装入。
+原包的 egui 条目和图标来自 Windows 检出，四份文本是 CRLF。下面的剪贴板候选包从提交归档重新生成了这四份文件。
 
 | 增加的程序 | 预处理后（字节） | sha256 |
 | --- | ---: | --- |
@@ -435,9 +436,9 @@ sha256 `b43a248e07908f23ddfb72e669b2656e96c36fd8cb34e7c8db444b339c874710`）：=
 `components.tsv` 钉了对应的 `Cargo.lock` 与上游许可文件，其中包括 epaint 自带字体的许可。CJK 使用包里已有的 Noto Sans SC 字体层。
 构建与选特性见 [Rust 工具链手册](toolchain-rust.md#eframe-与-winit-030)。
 
-工作站的 `wordcraft-wltools.meUEHq/apps-egui-data-control-cmsg.tgz` 以 `w10/apps-egui.tgz` 为底，
-只加 `wl-copy.wasm`、`wl-paste.wasm`，原有文件逐字节相同。新包 119,405,690 字节，
-sha256 `1eba5997f1d1af18b9e28ab4bf08fff59ac11353178b87f0cc40b84f7f284d69`。
+工作站的 `wordcraft-3f4caa1.7jqGZ2/apps-lf.GfMYTV/apps-egui-data-control-lf.tgz` 以 `w10/apps-egui.tgz` 为底。
+增加 `wl-copy.wasm`、`wl-paste.wasm`，用 `5a0deae` 的 LF 归档替换 egui 的四份桌面文件。
+候选包 119,417,966 字节，sha256 `3e43683e1685590567c2ba5ad2b4b0bc56e6fb180d34eea33981c9eea44f18d4`。
 
 | 程序 | 链接后（字节） | 预处理后（字节） | gzip -9（字节） | 预处理（秒，峰值 KiB） |
 | --- | ---: | ---: | ---: | ---: |
@@ -449,6 +450,11 @@ sha256 `1eba5997f1d1af18b9e28ab4bf08fff59ac11353178b87f0cc40b84f7f284d69`。
 两程序的 crate 许可经核对为宽松许可。出附件时照规则保留许可和补丁，略去仅由宽松许可程序链接且符合规则的源码。
 
 ## 出附件：`tools/release/`
+
+程序包以及要在盒内使用的桌面条目、图标、fontconfig 配置和脚本，都从 WSL 检出或提交归档生成。
+在 Windows 上导出时用 `git -c core.autocrlf=false archive`，核对的是提交中的 LF 字节。
+解开程序包后在 WSL 用 `grep -Ic $'\r'` 检查文本，数据层也要解开检查。
+原样带上的上游归档另记。当前 npm、Python 数据层里有上游自带的 Windows 脚本和 pip 的 `RECORD` 带 CR。
 
 ```sh
 RELEASE_OUT=<出附件的目录> RELEASE_PREV=<上一个带程序包的 release 的 stage/> RELEASE_APPS=<这一版回归所用的程序包.tgz> \

@@ -82,7 +82,7 @@
 | `foot.desktop` | foot 的桌面条目（foot 发布包里的，原样） | foot | MIT | desktop-foot |
 | `egui-glow-demo.wasm`<br>`egui-wgpu-demo.wasm` | h5box 的 eframe 0.37 示例，分别用 glow 与 wgpu 的 GLES 后端 | h5box 自己的代码, 各程序链接的 crate, Rust 标准库, libEGL、libGLESv2, Khronos 的头文件, Wayland 的 libwayland-client、-egl, libxkbcommon, wali-musl, compiler-rt builtins | 许可清单见 `LICENSES/rust-crates/` | egui |
 | `egui-glow-demo.desktop`<br>`egui-glow-demo.svg`<br>`egui-wgpu-demo.desktop`<br>`egui-wgpu-demo.svg` | egui 示例的桌面条目与通用图标 | h5box 自己的代码 | Apache-2.0 | egui |
-| `wl-copy.wasm`<br>`wl-paste.wasm` | Wayland 剪贴板读写，镜像点名时安装 | wl-clipboard-rs, 其余 Rust crate, Rust 标准库, wali-musl, compiler-rt builtins | MIT OR Apache-2.0；协议生成代码的声明见 `LICENSES/wl-clipboard-rs/wayland-protocols.txt` | wl-clipboard |
+| `wl-copy.wasm`<br>`wl-paste.wasm` | Wayland 剪贴板读写，镜像点名时安装 | wl-clipboard-rs, Rust 标准库, wali-musl, compiler-rt builtins | MIT OR Apache-2.0。依赖见 `LICENSES/rust-crates/crates.tsv`，协议声明见 `LICENSES/wl-clipboard-rs/wayland-protocols.txt` | wl-clipboard |
 | `foot.svg`<br>`foot.png` | h5box 画的终端图标（用 foot 的图标名） | h5box 自己的代码 | Apache-2.0 | desktop-icons |
 | `es2gears.desktop`<br>`es2gears.svg`<br>`imgui-demo.desktop`<br>`imgui-demo.svg`<br>`imgui-wgpu-demo.desktop`<br>`imgui-wgpu-demo.svg`<br>`lvgl-demo.desktop`<br>`lvgl-demo.svg`<br>`raylib-demo.desktop`<br>`raylib-demo.svg`<br>`sdl3-demo.desktop`<br>`sdl3-demo.svg`<br>`wgpu-rs-triangle.desktop`<br>`wgpu-rs-triangle.svg`<br>`wgpu-triangle.desktop`<br>`wgpu-triangle.svg`<br>`wgpu-windows.desktop`<br>`wgpu-windows.svg` | h5box 的桌面条目与通用图标（`app.svg`，各一份同样的） | h5box 自己的代码 | Apache-2.0 | desktop |
 @WHEEL_FILES@

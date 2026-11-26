@@ -563,6 +563,9 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
 - 剪贴板控制协议的门槛用带 `wl-copy`、`wl-paste` 的程序包。`affected` 的计划须包含
   `display-data-control.test.ts` 与 Chromium、Firefox 的 `99-display-data-control.mjs`，没有选到时经 `--plan-file` 加上。
   两个浏览器还要有 `egui-glow-demo`，验证普通 Wayland 客户端和两个命令互通。WebKit 只作记录。
+- `e8483a1` 的工作站 `affected` 门槛使用 `apps-egui-data-control-cmsg.tgz`，1182 秒，全部要求的道通过。
+  单元 284、集成 1210、Chromium 487、Firefox 458 条通过。WebKit 定向记录 4 条通过，因无 Worker WebGL 2 跳过 egui。
+  结果在 `w11-regress/results/wordcraft-affected-1126-121048`。
   没有 Worker WebGL 2 时核对两个程序的退出码和报错。集成 `egui.test.ts` 在 Node 核对同样的失败。
   两份 rustix ABI 夹具另在原生 Linux 和盒内各自运行，核对输出。
   工作站用 `apps-egui.tgz` 跑门槛。`H5BOX_EGUI_BENCH=1` 时只量性能，每个场景两次并交换次序。数字不设回归阈值。

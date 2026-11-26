@@ -218,9 +218,9 @@ flowchart TB
 - 分工：子代理独立 worktree、子会话独立分支，不改 AGENTS.md、README、NOTICE、status.md；主会话审查合并，回归通过后快进 `main`。
 - fetch 网络：头的取舍只改 `net/fetch-rules.ts` 的表；被拒回 403 加说明；注入的值与按主机的 `handler` 只在页面，按连接的
   真实主机选路；本次的 CA 只写易失文件；辅助进程端口登记 `internalPorts`、内存走 `rlimits`；请求记录只经 `onRecord`。
-- 工具链镜像以仓库里的 Dockerfile 为准（Rust 镜像以 C 镜像为底）：合并改动后在工作站重建并重编受影响的程序；wasm-ld 的
-  “signature mismatch” 警告当错误查，strip 时保留 `target_features`。自带的 C 程序只用 `tools/build-programs.mjs` 构建：
-  改 `userland/`、`tests/programs/` 后重跑并提交产物；按需下载的程序在 `tools/userland.mjs` 一行一个，镜像装什么由 mkrootfs 两张表定。
+- 工具链镜像以 Dockerfile 为准，合并后在工作站重建重编。wasm-ld 的 signature mismatch 当错误查，strip 保留 `target_features`。
+- 自带 C 程序只用 `tools/build-programs.mjs`。改 `userland/`、`tests/programs/` 后重跑并提交产物。
+- 程序包与盒内文本从 WSL 检出或 LF 的 `git archive` 构建。打包后用 `grep -Ic $'\r'` 核对文本。
 - 浏览器测试：新步骤写成 `tests/e2e/steps/*.mjs`（默认导出 `async (ctx) => {}`），不直接改 run.mjs；不用 `page.route()`
   （放文件走 `host-files.mjs`）；测试程序不开 TCP 监听（演示页会预览每个端口），必须监听的结束时停服务器、确认 Portal 消失。
 - 外部存储（`fs/extfs.ts`）：改动经 `ExtFs.run` 按序交驱动；查找要异步时抛 `Restart`（整个调用重跑），抛前不得改任何东西；核对只用
