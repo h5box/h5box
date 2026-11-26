@@ -306,13 +306,16 @@ describe('an image of some programs (docs/images.md)', () => {
     assert.ok(!(await build(bare)).paths.has('/usr/bin/foot'));
   });
 
-  it('lvgl-demo and the GL demos: only when named (NAMED_ONLY)', async () => {
-    const demos = ['lvgl-demo', 'gles2-demo', 'gles3-check', 'es2gears', 'sdl3-gl-demo', 'raylib-demo', 'imgui-demo', 'wgpu-triangle'];
-    const d = dir({ 'bash.wasm': 'b', ...Object.fromEntries(demos.map((n) => [`${n}.wasm`, n])) });
+  it('display demos and clipboard commands: only when named (NAMED_ONLY)', async () => {
+    const programs = [
+      'lvgl-demo', 'gles2-demo', 'gles3-check', 'es2gears', 'sdl3-gl-demo', 'raylib-demo', 'imgui-demo', 'wgpu-triangle',
+      'wl-copy', 'wl-paste',
+    ];
+    const d = dir({ 'bash.wasm': 'b', ...Object.fromEntries(programs.map((n) => [`${n}.wasm`, n])) });
     const all = await build(d);
-    for (const n of demos) assert.ok(!all.paths.has(`/usr/bin/${n}`), `${n} without its name`);
-    const named = await build(d, ['bash', ...demos]);
-    for (const n of demos) assert.ok(named.paths.has(`/usr/bin/${n}`), `${n} named`);
+    for (const n of programs) assert.ok(!all.paths.has(`/usr/bin/${n}`), `${n} without its name`);
+    const named = await build(d, ['bash', ...programs]);
+    for (const n of programs) assert.ok(named.paths.has(`/usr/bin/${n}`), `${n} named`);
     assert.deepEqual(named.warnings, []);
   });
 

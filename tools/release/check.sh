@@ -131,6 +131,8 @@ rows up | while IFS="$tab" read -r comp file f; do
   done
 done
 echo "programs' sources: $(rows up | wc -l) up lines"
+cmp -s "$here/../../LICENSES/wayland-protocols.txt" "$B/LICENSES/wl-clipboard-rs/wayland-protocols.txt" ||
+  fail "LICENSES/wl-clipboard-rs/wayland-protocols.txt differs from the repository's notices"
 
 # --- the crates of the Rust code -----------------------------------------------------------------------------
 rustlocks "$S/h5box" "$TMPD/sources.tsv" "$S/upstream" | while IFS="$tab" read -r r lockfile; do

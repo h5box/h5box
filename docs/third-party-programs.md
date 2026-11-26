@@ -467,6 +467,7 @@ eframe 走 h5box-wgpu 的两个示例（[webgpu.md](webgpu.md)“eframe 0.37 第
 
 工作站的 `w10/apps-egui.tgz` 以 `apps-bbu.tgz` 为底，保留原有 114 个文件的内容，增加两份 WASM、两份 `.desktop` 及两份通用图标。
 整个新包 118,316,415 字节，sha256 `7e0f3bc2a25bc4b82b6a5525204fafd36d1cfb6167301608b9c626dc2009daad`。程序和字体层均由镜像点名装入。
+原包的 egui 条目和图标来自 Windows 检出，四份文本是 CRLF。下面的剪贴板候选包从提交归档重新生成了这四份文件。
 
 | 增加的程序 | 预处理后（字节） | sha256 |
 | --- | ---: | --- |
@@ -478,7 +479,26 @@ eframe 走 h5box-wgpu 的两个示例（[webgpu.md](webgpu.md)“eframe 0.37 第
 `components.tsv` 钉了对应的 `Cargo.lock` 与上游许可文件，其中包括 epaint 自带字体的许可。CJK 使用包里已有的 Noto Sans SC 字体层。
 构建与选特性见 [Rust 工具链手册](toolchain-rust.md#eframe-与-winit-030)。
 
+工作站的 `w10/apps-wgrs-data-control.tgz` 以 `w10/apps-wgrs.tgz` 为底，原有 127 个文件内容全同。
+新增 `wl-copy.wasm`、`wl-paste.wasm`，egui 的桌面条目和图标沿用底包的 LF 文件。外层文本扫描无 CR。
+新包 122,956,582 字节，sha256 `11f068a96e7bf44c1b1c90d33b6652976677f75bbf472c32d073eac1eae526e8`。
+
+| 程序 | 链接后（字节） | 预处理后（字节） | gzip -9（字节） | 预处理（秒，峰值 KiB） |
+| --- | ---: | ---: | ---: | ---: |
+| `wl-copy` | 1,405,829 | 1,598,776 | 534,605 | 33.41，309,460 |
+| `wl-paste` | 1,489,638 | 1,679,383 | 559,469 | 33.94，321,120 |
+
+按 `8ad6f03` 在 g14 构建。放进发版输入的有 `dl/wl-clipboard-rs-0.9.4.tar.gz`、`components.tsv` 指定的工具链归档，
+以及 `wheels/wl-copy.crates.txt` 与 `wheels/wl-paste.crates.txt`（两者取 `out/wali-cmsg/crates.txt`）。
+两程序的 crate 许可经核对为宽松许可。出附件时照规则保留许可和补丁，略去仅由宽松许可程序链接且符合规则的源码。
+合并前基于 `apps-egui.tgz` 的 LF 候选包曾通过本地附件试装，94 秒，结果 `CHECK-DONE`。
+
 ## 出附件：`tools/release/`
+
+程序包以及要在盒内使用的桌面条目、图标、fontconfig 配置和脚本，都从 WSL 检出或提交归档生成。
+在 Windows 上导出时用 `git -c core.autocrlf=false archive`，核对的是提交中的 LF 字节。
+解开程序包后在 WSL 用 `grep -Ic $'\r'` 检查文本，数据层也要解开检查。
+原样带上的上游归档另记。当前 npm、Python 数据层里有上游自带的 Windows 脚本和 pip 的 `RECORD` 带 CR。
 
 ```sh
 RELEASE_OUT=<出附件的目录> RELEASE_PREV=<上一个带程序包的 release 的 stage/> RELEASE_APPS=<这一版回归所用的程序包.tgz> \

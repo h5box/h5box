@@ -276,8 +276,8 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
   `w10/apps-bbu.tgz`，随下一个带程序包的版本发出（[third-party-programs.md](third-party-programs.md)“下一个带程序包的版本要加的”）。
 - 接着做：应用包第 2–6 步（[app-packages.md](app-packages.md)“分步”）；不给镜像摘要时缓存可被同源页面换掉（要么每次启动重读头与索引、
   要么靠浏览器的 HTTP 缓存重验）；盒里页面与控制面分源；bash 会话中止后多一个换行；单跑集成 11 路时 worker 的 BroadcastChannel。
-- WordCraft 原生版（桌面版与命令行版编进盒子；合成器加 `ext_data_control_v1`，文件对话框用它自带的选择框，不做 zenity）：
-  写成任务书 [tasks/wordcraft.md](tasks/wordcraft.md)，项目所有者 11-26 交出去做。
+- WordCraft 原生版按 [tasks/wordcraft.md](tasks/wordcraft.md) 分步移植。第一步已支持 `ext_data_control_v1`，和普通 Wayland 客户端、
+  嵌入方共用选区。`wl-copy`、`wl-paste` 由镜像点名安装。桌面版和命令行版的构建配方待下一步，文件对话框用内置选择框。
 - wali-musl 的 `syscall()` 不带 fork（项目所有者 11-26 同意，这边做）：现在 std 的锁经 `syscall()` 带进 `SYS_fork`，Rust 程序整个过
   Asyncify（大约大 22%、每帧进程一侧多约 1 ms、第一帧晚约 200 ms）。改 `patches/wali-musl-*.patch`，C 与 Rust 工具链镜像换新标签，
   重编受影响的程序（rg、fd、`wgpu-rs-*`、egui 的四个示例与调 `syscall()` 的 C 程序），在工作站上做。同一次重编把 `patch-rustix.sh`

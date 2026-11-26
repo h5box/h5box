@@ -15,6 +15,7 @@ rust/
 ├── rustix-epoll-check/  rustix 1.1 的 epoll 回归夹具
 ├── wgpu-rs-triangle/    wgpu 30 的三角形：按特性编 gles、webgpu、两条都开三种
 ├── wgpu-rs-compute/     wgpu 计算示例，只走 WebGPU
+├── wl-clipboard/       wl-copy、wl-paste 的上游锁文件，配方 build-wl-clipboard.sh
 └── patches/             Rust 标准库及第三方 crate 补丁
 ```
 

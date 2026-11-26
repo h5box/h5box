@@ -191,7 +191,7 @@ part() {
 # every term of an AND, one of an OR, is in the list below ("/" is read as AND; X WITH Y is never in it). Each
 # identifier was put there after reading a licence text of that name among LICENSES/rust-crates/.
 spdx() {
-  echo "$1" | sed 's|/| AND |g; s/(/ ( /g; s/)/ ) /g' | awk -v ok='MIT Apache-2.0 BSD-2-Clause BSD-3-Clause Unlicense Unicode-3.0' '
+  echo "$1" | sed 's|/| AND |g; s/(/ ( /g; s/)/ ) /g' | awk -v ok='MIT Apache-2.0 BSD-2-Clause BSD-3-Clause Unlicense Unicode-3.0 Zlib' '
     function flat(e,   o, a, n, i, m, j, all) {
       n = split(e, o, / OR /)
       for (i = 1; i <= n; i++) { m = split(o[i], a, / AND /); all = 1; for (j = 1; j <= m; j++) if (a[j] != "1") all = 0; if (all) return 1 }

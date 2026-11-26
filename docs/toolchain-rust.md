@@ -316,6 +316,28 @@ device，经 `WgpuSetup::Existing` 交给 eframe；窗口的表面由 eframe 在
 交付版用 `FontDefinitions` 读取 `/usr/share/fonts/noto-sans-sc/NotoSansSC-Regular.otf`
 并加入回退列表，字体仍由镜像点名安装。中文输入经 winit 的 Wayland text-input-v3，使用盒里已有的输入法通道。
 
+## Wayland 剪贴板命令
+
+`build-wl-clipboard.sh` 从钉定的上游归档构建 `wl-clipboard-rs-tools` 0.9.4 的 `wl-copy` 与 `wl-paste`。
+两个命令走纯 Rust 的 Wayland 后端，与 WordCraft 的剪贴板库同版。按 `rust/wl-clipboard/Cargo.lock` 取 crate。
+锁文件将 rustix、libc 更新到 1.1.6、0.2.191，和 egui 示例相同。两条命令都过 Asyncify。
+
+```sh
+H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain-rust:g14 tools/toolchain/run.sh \
+  tools/toolchain/rust/build-wl-clipboard.sh out/wl-clipboard
+for app in wl-copy wl-paste; do
+  node tools/prepare-wasm.mjs "out/wl-clipboard/$app.wasm" "demo/apps/$app.wasm" -O
+done
+```
+
+这份配方单独给 libc 打 `libc-0.2-wali-cmsg.patch`。Rust libc 按指针宽度判断 musl 的 `msghdr`、`cmsghdr` 填充，
+但 WALI 的指针 32 位、C `long` 64 位。补丁补上控制消息的填充和 8 字节对齐。
+原版能设置选区，直到收取选区需要经 `SCM_RIGHTS` 传管道时才失败。补丁不改共享的构建配方。
+
+由镜像通过 `--programs wl-copy,wl-paste` 点名安装。用前启用显示。复制 HTML、PNG 时用
+`--type text/html`、`--type image/png` 指定类型。程序包未带 MIME 识别数据库，自动识别仅区分普通文本与二进制。
+用法和权限见 [剪贴板](display.md#剪贴板)，程序包见 [第三方程序清单](third-party-programs.md#下一个带程序包的版本要加的未发布)。
+
 ## 第三方 crate
 
 - **rustix**（连同 linux-raw-sys）：没有 wasm32 Linux 的支持。rustix 在这个目标上自己会选 libc 后端，但它的

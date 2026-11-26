@@ -87,6 +87,7 @@ Portal 预览页）写得到，改了它们，以后起的 box 就会跑被改�
 
 不自动带上的，要用就自己写上：
 
+- `wl-copy`、`wl-paste` 用于盒内剪贴板，只有 `--programs` 点名才安装。用前要启用显示，参见 [剪贴板](display.md#剪贴板)。
 - `busybox` 或 `bash`：没有它们 `/bin/sh` 是 toolbox 的小 shell，agent 的 shell 会话起不来（`ShellSession` 要 bash 或 BusyBox），
   npm 的脚本也只能跑最简单的。
 - `tlsproxy`：fetch 网络（`boot({ network: { fetch } })`）上的 HTTPS 由它终结（[fetch-network.md](fetch-network.md)）；

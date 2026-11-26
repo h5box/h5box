@@ -134,6 +134,8 @@ async function firefoxWithGl() {
   }
 }
 
+export { firefoxWithGl, hasWorkerGl, start as startEgui, waitFor };
+
 export default async function ({ page, step, skip, assert, root, browserName }) {
   const appsDir = path.join(root, 'demo/apps');
   const withApp = (name) => fs.existsSync(path.join(appsDir, name + '.wasm'));
