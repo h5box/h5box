@@ -286,7 +286,7 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
 - Node 宿主新起一个进程 Worker 便宜了一半（11-27）：宿主擦除一次类型，Worker 经 load 钩子取现成的 JS，76–78 → 40–42 ms、
   CPU 97–98 → 42–46 ms（[process-start.md](process-start.md)“Node 宿主的新 Worker”）；宿主的 `--max-old-space-size` 盖过 JS 进程
   的内存上限时起 box 有警告（[limits.md](limits.md)）。BroadcastChannel 那条偶发：本机证实缺 CPU 就以同样的样子超时，改后要的
-  CPU 从约半个核降到约 0.42 个核（[testing.md](testing.md) 的偶发清单）。待工作站门槛。
+  CPU 从约半个核降到约 0.42 个核（[testing.md](testing.md) 的偶发清单）。门槛 ccb7e35 全过。
 - wali-musl 的 `syscall()` 不带 fork（项目所有者 11-26 同意，这边做）：Rust 程序因此整个过 Asyncify（大约大 22%、第一帧更晚）。
   写成任务书 [tasks/wali-syscall.md](tasks/wali-syscall.md)（含 rustix 的 epoll 修正改成默认），11-27 交给连得上工作站的队友。
 - 待用户定：
