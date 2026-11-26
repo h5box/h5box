@@ -278,6 +278,8 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
   要么靠浏览器的 HTTP 缓存重验）；盒里页面与控制面分源；bash 会话中止后多一个换行；单跑集成 11 路时 worker 的 BroadcastChannel。
 - wgpu 自定义后端（拿不到 WebGPU adapter 时退回 gles）：写成任务书 [tasks/wgpu-custom-backend.md](tasks/wgpu-custom-backend.md)，
   项目所有者 11-26 安排队友去做。
+- WordCraft 原生版（桌面版与命令行版编进盒子；合成器加 `ext_data_control_v1`，文件对话框用它自带的选择框，不做 zenity）：
+  写成任务书 [tasks/wordcraft.md](tasks/wordcraft.md)，项目所有者 11-26 交出去做。
 - 项目所有者 11-26 同意另改 wali-musl。从通用 `syscall()` 里去掉 fork 后，只经它引入 `SYS_fork` 的程序可以免 Asyncify。
   将更新 `patches/wali-musl-*.patch`、新建 C 和 Rust 工具链镜像标签，并重编受影响的程序。自定义后端的任务仍用原镜像，换镜像后重编、复测。
   同一次重编把 `patch-rustix.sh` 的 epoll 修正改成默认：现在的 `wgpu-rs-triangle` 照旧配方编，rustix 1.1 按 16 字节读 epoll 事件，
