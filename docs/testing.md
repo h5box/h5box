@@ -366,6 +366,7 @@ relay；新线程把别的线程的广播当成起动消息；`docs/architecture
 | af1c53d（合入 wgpu 自定义后端 h5box-wgpu：82e8dfa 把它合到 main 的 3f4caa1 上，`static-dl.sh` 改成 wgpu 与 egui 两个构建共用的函数；af1c53d 改正 `99-display-wgpu-rs` 的两处正则；程序包换成 `apps-wgrs.tgz`（= `apps-egui.tgz` 加 `wgpu-rs-*` 三个新程序、换 `wgpu-rs-triangle`；egui 两个示例逐字节不变，桌面条目与图标改成 LF）；按 `affected` 的计划经 `--plan-file`：单元 4 个文件、集成全部、Chromium 与 Firefox 全部步骤、不带程序包的一道 1 个步骤文件；第一轮跑在 82e8dfa 上，合入的树比它多那处测试的改正与文档） | 1 | 4.7：71/0 | 803：1210/0（跳过 2） | 875：490/0（跳过 1） | 第一轮 760：455/3（跳过 24）；改正后 474：359/1（跳过 17）；单独复跑 279：458/0（跳过 25） | 没跑 | 1.2：3/0（跳过 27） | 971；改正后 529；复跑 318 | 第一轮 Firefox 3 处：`99-display-wgpu-rs` 没有 adapter、退回 GL 两步的正则漏了 libwebgpu 的 “no GPU here”（测试写窄了，af1c53d 改正）；`99-display-webwin` frame 模式打字一步少一个键（下文那一条的第 2 次）。改正后的一轮 Firefox 在 `12-worker-reuse` 碰上内容进程崩溃（下文那一条），那一片余下的没跑，单独复跑这一道 458 步全过。改正后 Chromium 与不带程序包的一道只跑 `99-display-wgpu-rs`：10/0（跳过 33）、3/0（跳过 27）；另单跑这一步量空闲时的数（webgpu.md“Rust：wgpu”） |
 | 49fb317（合入 eframe 走 h5box-wgpu：7dc4402 把它合到 main 的 119329d 上，49fb317 给 `99-display-egui` 的两处正则补上 libwebgpu 的 “no GPU here”；程序包换成 `apps-egwg.tgz`（= `apps-wgrs.tgz` 加 `egui-webgpu-demo`、`egui-webgpu-gl-demo` 与它们的桌面条目、图标 6 个文件；同一次编出的 glow、wgpu 两版逐字节不变）；按 `affected` 的计划经 `--plan-file`：单元 3 个文件、集成全部、Chromium 与 Firefox 全部步骤、不带程序包的一道 1 个步骤文件） | 1 | 4.4：52/0 | 997：1212/0（跳过 2） | 968：503/0（跳过 1） | 774：463/0（跳过 25） | 没跑 | 1.4：3/0（跳过 27） | 1125 | 无。WebGPU 两版在带开关的 Chromium 153 里页面与 frame 都画对、读回对，按键、组字、剪贴板、缩放、关窗、静止不重画都过；不带开关的 Chromium 与 Firefox 里 `egui-webgpu-demo` 说明原因、退出 3，`egui-webgpu-gl-demo` 退回 GL，页面与 frame 都过 |
 | 6f3da62（合入 WordCraft 第一部分：合成器的 `ext_data_control_v1` 与 wl-copy、wl-paste；cd2466d 把它合了 119329d 之后的 f05b004 合到 main 的 33e93d0 上，6f3da62 把源码附件的补丁目录改成 cd2466d；程序包换成 `apps-clip.tgz`（= `apps-egwg.tgz` 加 `wl-copy.wasm`、`wl-paste.wasm`）；按 `affected` 的计划经 `--plan-file`：单元 8 个文件、集成全部、Chromium 与 Firefox 全部步骤、不带程序包的一道 2 个步骤文件） | 1 | 12：284/0（跳过 1） | 889：1215/0（跳过 2） | 第一轮 852：501/4（跳过 1）；单独复跑 536：504/0（跳过 2） | 第一轮 726：388/1（跳过 25）；单独复跑 468：464/0（跳过 26） | 没跑 | 1.5：3/0（跳过 28） | 1029；复跑 593 | 第一轮两条已知偶发（下文）：Chromium 在 `77-volumes` 浏览器整个退出，同一分片后面 3 步跟着败；Firefox 在 `72-webcodecs` 内容进程崩溃，那一片余下的没跑。两道一起单独复跑全过，`99-display-data-control` 两家都过。合入之前在它自己的分支上跑过三轮：e8483a1 按 `affected`（程序包 `apps-egui-data-control-cmsg.tgz`）全过；586d6fe 复验桌面条目与剪贴板全过；f05b004（合了 119329d）一轮 Firefox 碰上 `99-display-webwin` 的偶发，单独复跑通过 |
+| 92fab47（合入镜像缓存与门槛偶发的修正：69a2bb2 把那条分支的 78af69d 合到 main 的 61dab6f 上——没给摘要时镜像的头与索引每次向服务器要、经浏览器的 HTTP 缓存重验，agent 中止命令时的输出归属，bash 的 `wait_for` 补丁；2da3268 把源码附件的补丁目录改成 4ea7cdc；92fab47 改正重载一步对小镜像的期望；程序包换成 `apps-bsig.tgz`（= `apps-clip.tgz` 只换 `bash.wasm`）；按 `affected` 的计划经 `--plan-file`：单元 21 个文件、集成 72 个文件、Chromium 与 Firefox 全部步骤、不带程序包的一道 2 个步骤文件） | 1 | 21：417/0 | 851：1217/0（跳过 2） | 第一轮 945：498/7（跳过 1）；92fab47 单独复跑 251：505/0（跳过 1） | 第一轮 782：464/1（跳过 24）；2da3268 单独复跑 298：464/0（跳过 26） | 没跑 | 第一轮 10：30/1；92fab47 复跑 9.5：31/0 | 1062；复跑 343、302 | 第一轮两条已知偶发（下文）：Chromium 在 `76-localdir` 浏览器整个退出，同一分片后面 6 步跟着败；Firefox 在 `99-display-webwin` 的 frame 打字少了 1 个键。不带程序包的一道败在重载一步：那个镜像 247,812 字节，比第一次读的 256 KiB 小，Chromium 的缓存只重验文件有的部分（`bytes=0-247811`），测试写死了 `bytes=0-262143`，92fab47 改成按镜像大小算（本机改前败、改后过）。Firefox 155 上重载时头和索引整份重下（206，262 144 字节） |
 
 Firefox 里本地目录的 1000 个文件（`76-localdir`，11-22，修在回归的容器上）：持久卷第 1 步的门槛（7cd4087，按改动）里这一步超过
 300 s 的时限，下一步因为它留下的循环还在写而多出一个目录；合入之前的树（07cdd6a）用同一份计划、同样的分核再跑，败在同一处，
@@ -677,7 +678,7 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
   修前修后都用 `apps-g11`：只跑 75–77 的计划，修前带取证的 35 轮 0 次、修后 42 轮 0 次；只跑 76、页面与 frame 交替，修前 49 轮 1 次、修后 48 轮
   0 次。发生率本来就低，这些数只说明与绕法相符。程序包这一层（两包做出的镜像只差 sdl3-demo，从第 364 块起错位）怎么牵连没查。这一步失败时报错
   里写明页面的渲染进程是否在 `sync()` 之后结束、隔了多久（8613ffe）。修后再出现按新问题查，不复跑。
-- 没查清（Chromium）：浏览器整个退出 5 次（11-23：上一条的两轮换包对照里各 1 次，79f6050 用 `apps-g10b`、5b82aeb 用 `apps-g11`；上一条取证与
+- 没查清（Chromium）：浏览器整个退出 8 次（11-23：上一条的两轮换包对照里各 1 次，79f6050 用 `apps-g10b`、5b82aeb 用 `apps-g11`；上一条取证与
   修后的循环里 3 次，其中 1 次在修后）：都在 `76-localdir` 的 “npm ci with node_modules in the box, against on the directory” 一步（页面模式，
   不用 frame），`Target page, context or browser has been closed`，同一分片后面 4 步跟着败；宿主内核日志里是浏览器进程 `Chrome_IOThread` 的
   `trap int3`（`55-frame` 故意崩掉的是 frame 的进程，记作 `Chrome_ChildIOT`；这几轮都没跑 `55-frame`），指令地址都在同一处；截下的浏览器
@@ -690,6 +691,8 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
   11-27 又 1 次：WordCraft 第一部分合入的门槛（6f3da62，Chromium 过 501、败 4），`77-volumes` 的 “a box in a frame on another origin, its store
   on this page's origin” 一步，同样的报错，同一分片后面 3 步跟着败；内核日志里 `Chrome_IOThread` 的 `trap int3` 偏移同样是 `0x6c6bde1`。
   Chromium、Firefox 两道一起单独复跑全过。
+  11-27 第 2 次：镜像缓存那一批合入的门槛（2da3268，Chromium 过 498、败 7），`76-localdir` 的 “node_modules kept in a volume” 一步，
+  同样的报错，同一分片后面 6 步跟着败；内核日志里 `Chrome_IOThread` 的 `trap int3` 偏移同样是 `0x6c6bde1`。两条 Chromium 道单独复跑全过。
 - 没查清（Chromium）：`79-cxx` 的步骤全部通过之后，这个步骤文件在步骤之外 300 s 没有进展 1 次（11-23，Blob 绕法那一批合入前在它自己的树上的
   第一轮门槛，Chromium 过 379、败 1），当时页面与内核都还在回答；疑是卡在关掉页面代做的目录服务（`served.close()`），没证实。本机跑 3 遍都过，
   那一批单独复跑 Chromium 一道 431 步全过（不算数），整轮重跑的下一轮这一道也全过。11-24 本机单跑这个文件 21 遍
@@ -735,11 +738,12 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
   （11-22，图形界面一期第 1 步合并之前的 e749015 一轮，那一批没碰这一步；代码相同的下一轮与合并后的一轮都过）。这一步在 Firefox 里
   整步 23–34 s（此前 8 轮都过），离 Playwright 默认的 30 s 本来就近；再出现时先量下载事件之前各段的用时，再定是放宽时限还是查浏览器。
 - 没查清（Firefox，负载下）：`99-display-webwin` 的 frame 模式“pages that focus themselves while the user types in the embedder's own input”
-  败 2 次，都是按键既没进嵌入方的输入框、也没进页面（frame 里的屏幕 Firefox 够不着，没查）。11-25（frame 通道最小权限那一批的门槛 303de82，
+  败 3 次，都是按键既没进嵌入方的输入框、也没进页面（frame 里的屏幕 Firefox 够不着，没查）。11-25（frame 通道最小权限那一批的门槛 303de82，
   三片 Firefox 与两片 Chromium、集成同时在跑）败在最后一下（“idle”：页面自己聚焦、报回之后 100 ms 打 `xyz`，5 s 内没到），前面 41 个键都对；
   同一代码只跑这一个步骤文件两轮、改之前的 2bd6e5c 两轮，四轮交替都过。11-26（wgpu 合入的门槛 82e8dfa，各道同时跑）是三个页面开着时打的
   41 个键少了 1 个；改正测试的下一轮（af1c53d）这一步过。两批改的代码都不在这条路上（键盘的交接不调内核）。推断是负载下嵌入方拿回焦点晚，
-  按键落进了 frame。
+  按键落进了 frame。11-27（镜像缓存那一批合入的门槛 2da3268，各道同时跑）又是三个页面开着时打的 40 个键少了 1 个，
+  单独复跑 Firefox 一道通过；那一批也不碰键盘。
 - 没查清（WebKit，只作记录）：`99-display-webwin` 页面模式的“what an agent starts while the user types in foot opens under it and gets no key”
   败 1 次（11-25，303de82 的记录轮，显示的 18 个步骤文件加 `56-frame-reach`、八片同时跑）：foot 收到的少了一个 `h`。
   同一代码只跑这一个步骤文件两轮、2bd6e5c 两轮都过。那一批的改动在页面模式下不起作用（没有嵌入方的端口）。

@@ -468,7 +468,7 @@ eframe 走 h5box-wgpu 的两个示例（[webgpu.md](webgpu.md)“eframe 0.37 第
 `bash.wasm` 换成多打一份 h5box 补丁 `patches/bash-wait-for-sigint.patch` 的（[toolchain.md](toolchain.md)“bash”：`wait_for`
 换 SIGINT 处理函数时的竞争，agent 中止命令时偶尔弄死 shell）：用 4ea7cdc 的 `build-bash.sh` 在工作站的镜像 `h5box-toolchain:g12` 上编，
 预处理后 2,310,850 字节，sha256 `db4ee855dcdcd228d5b11edcb3c8ac7da5fcc0261493e1c8e2bfada872f27013`，与另一台机器上同一镜像编的逐字节相同（同一镜像
-不打这份补丁 2,310,766 字节）。在工作站的 `w10/apps-bsig.tgz` 里：= `apps-clip.tgz` 只换 `bash.wasm`，别的 134 个文件逐字节相同，整包
+不打这份补丁 2,310,766 字节）。在工作站的 `w10/apps-bsig.tgz` 里（回归默认用它）：= `apps-clip.tgz` 只换 `bash.wasm`，别的 134 个文件逐字节相同，整包
 129,928,557 字节，sha256 `508fd4d2b99676d0ddc5c875798b1db00ae0eb3d11a05900ac67780189c234b2`。许可（GPL-3.0-or-later）不变；发版时上面表里
 这一行写上 h5box 的补丁、提交换成 4ea7cdc，源码附件带上补丁。旧的 `bash.wasm` 下，`agent.test.ts` 里不停写的作业被中止那一例（bash）
 约每 25 轮败一次（每轮 8 次中止都在命令刚起来时）。
@@ -501,7 +501,7 @@ eframe 走 h5box-wgpu 的两个示例（[webgpu.md](webgpu.md)“eframe 0.37 第
 两程序的 crate 许可经核对为宽松许可。出附件时照规则保留许可和补丁，略去仅由宽松许可程序链接且符合规则的源码。
 合并前基于 `apps-egui.tgz` 的 LF 候选包曾通过本地附件试装，94 秒，结果 `CHECK-DONE`。
 
-合入 main 时两边的程序合在工作站的 `w10/apps-clip.tgz` 里（回归默认用它）：= `apps-egwg.tgz` 加上面这两个命令（取自
+合入 main 时两边的程序合在工作站的 `w10/apps-clip.tgz` 里：= `apps-egwg.tgz` 加上面这两个命令（取自
 `apps-wgrs-data-control.tgz`；`wl-copy.wasm` sha256 `a001a9505bd88e61626c338cdbf71da6b5effee5caa7d8e543e9d54039abb986`，`wl-paste.wasm`
 `e5be1758381812b7df5c613173362bd157dbe808a28bbd7296cd02162d69262e`），别的文件逐字节相同。整个包 129,773,026 字节，sha256
 `daf7575cc3e68bef933d980f4adb98011cec6efe4bc35d7a286af5e4618b89fe`。
