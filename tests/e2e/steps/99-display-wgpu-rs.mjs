@@ -93,9 +93,9 @@ const COMPUTE = 'wgpu-rs-compute';
 /** What a program prints on each backend: wgpu's adapter line, h5box-wgpu's choice (none in the gles build). */
 const ON_GL = { adapter: /^adapter .* \| Gl \| /m };
 const ON_WEBGPU = { adapter: /^adapter .* \| BrowserWebGpu \| h5box libwebgpu$/m, backend: /^h5box-wgpu: backend webgpu$/m };
-const FELL_BACK = { ...ON_GL, backend: /^h5box-wgpu: backend gl \(webgpu: .*(no WebGPU|gave no WebGPU adapter)/m };
-/** The run's browser has no WebGPU adapter in workers: libwebgpu says why. */
-const NO_WEBGPU = /^no-adapter webgpu: .*(no WebGPU|gave no WebGPU adapter)/m;
+const FELL_BACK = { ...ON_GL, backend: /^h5box-wgpu: backend gl \(webgpu: .*(no WebGPU|no GPU here|gave no WebGPU adapter)/m };
+/** The run's browser has no WebGPU adapter in workers: libwebgpu says why (Firefox: no WebGPU in workers, /dev/gpu says ENODEV). */
+const NO_WEBGPU = /^no-adapter webgpu: .*(no WebGPU|no GPU here|gave no WebGPU adapter)/m;
 
 export default async function ({ page, step, skip, assert, root, browserName }) {
   const apps = path.join(root, 'demo/apps');
