@@ -415,8 +415,8 @@ sha256 `b43a248e07908f23ddfb72e669b2656e96c36fd8cb34e7c8db444b339c874710`）：=
 
 ## 下一个带程序包的版本要加的（未发布）
 
-wgpu 的自定义后端（[webgpu.md](webgpu.md)“Rust：wgpu”，分支 `wgpu-custom-backend`）的程序：**程序包还没编**。要在工作站上编成
-`w10/apps-wgrs.tgz`（= `apps-egui.tgz` 加下表的新文件、换 `wgpu-rs-triangle.wasm`；不覆盖已有的包）：在工作站上用 82e8dfa（程序的
+wgpu 的自定义后端（[webgpu.md](webgpu.md)“Rust：wgpu”）的程序，在工作站的程序包
+`w10/apps-wgrs.tgz` 里（= `apps-egui.tgz` 加下表的新文件、换 `wgpu-rs-triangle.wasm`；回归默认用它）：在工作站上用 82e8dfa（程序的
 源码同 8cf1947）依次跑 `build-wayland.sh`、`build-gles.sh`、`build-webgpu.sh`、`rust/build-wgpu-rs.sh`，镜像 `h5box-toolchain-rust:g14`，
 `prepare-wasm.mjs -O` 预处理，`tools/toolchain/desktop.mjs` 放桌面条目；只在镜像点名时进去（`NAMED_ONLY`）。整个包 121,849,109 字节，
 sha256 `db2c5f44e1f57888aba5c8d878a2633bd3c9ab3d03353645724a8eb732750f59`。同一次也重编了 egui 的两个示例，与 `apps-egui.tgz` 里的逐字节

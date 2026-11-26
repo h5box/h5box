@@ -305,44 +305,36 @@ libwayland-egl.so.1、libxkbcommon.so.0 这几个名字（每个程序只认它�
 
 ### 数字
 
-`99-display-wgpu-rs.mjs` 打出的：同一次启动的带开关 Chromium 里四个程序轮流各跑两遍，640×480，Fifo，起动 1 s 后量 4 s（口径同上文“Dear ImGui”）；
-程序是 8cf1947 编的，gzip 是 zlib 的 9 级。**这一轮只在本机量了**（4 核的容器，Playwright 带的 Chromium 158，见下文“限制”），工作站空闲时的数还没量。
+`99-display-wgpu-rs.mjs` 打出的：同一次启动的带开关 Chromium 153 里四个程序轮流各跑两遍，640×480，Fifo，起动 1 s 后量 4 s（口径同上文“Dear ImGui”）；
+工作站空闲时单跑这一步（11-26，af1c53d 的树），程序是 `apps-wgrs.tgz` 里的（82e8dfa 编，程序的源码同 8cf1947），gzip 是 zlib 的 9 级。
 
 | 项 | gles 后端 | 只开 WebGPU | 两条都开（走 WebGPU） | wgpu-triangle（C） |
 | --- | --- | --- | --- | --- |
-| 每帧 | 16.65–16.68 ms | 16.68–16.71 ms | 16.68–16.69 ms | 16.62–16.68 ms |
-| 进程一侧的 CPU，每帧（10 ms 一跳的采样） | 0–0.29 ms | 0 | 0 | 0 |
-| GPU Worker：执行命令 / 等门铃前空转，每帧 | 9.86–9.98 / 0.82–0.84 ms | 0.13–0.17 / 0.50–0.51 ms | 0.10–0.15 / 0.50 ms | 0.11–0.16 / 0.56–0.58 ms |
+| 每帧 | 16.62–16.68 ms | 16.62–16.68 ms | 16.62–16.68 ms | 16.68–16.69 ms |
+| 进程一侧的 CPU，每帧（10 ms 一跳的采样） | 0 | 0 | 0 | 0 |
+| GPU Worker：执行命令 / 等门铃前空转，每帧 | 0.42–0.45 / 0.62–0.63 ms | 0.16–0.18 / 0.50 ms | 0.16–0.18 / 0.50 ms | 0.16 / 0.53–0.54 ms |
 | 每帧的命令、环里的字节 | 119 条、1,520 字节 | 17 条、404 字节 | 同左 | 17 条、348 字节 |
-| 起动到第一帧 | 271–296 ms | 78–85 ms | 86–88 ms | 84–96 ms |
-| 链接产物（gzip） | 5,446,587（1,629,970） | 2,621,709（732,976） | 5,941,337（1,765,707） | 160,523（61,625） |
-| 预处理后（gzip） | 6,640,574（2,106,474） | 2,945,408（916,700） | 7,250,414（2,282,608） | 150,149（57,651） |
+| 起动到第一帧 | 210–257 ms | 60–74 ms | 64–77 ms | 81–82 ms |
+| 链接产物（gzip） | 5,446,587（1,629,970） | 2,621,713（733,002） | 5,941,239（1,765,406） | 160,523（61,625） |
+| 预处理后（gzip） | 6,640,574（2,106,474） | 2,945,412（916,709） | 7,250,403（2,282,282） | 150,149（57,647） |
 
-- 计算示例：链接产物 804,175（gzip 265,415）、预处理后 972,825（325,942）字节；65,536 个数的那一轮 95.5 ms（建缓冲、管线、dispatch、读回），8 轮
-  跨线程的每轮 47.6–65.8 ms（中位 51.6）。
+- 计算示例：链接产物 804,206（gzip 265,415）、预处理后 972,856（325,938）字节；65,536 个数的那一轮 58.7 ms（建缓冲、管线、dispatch、读回），8 轮
+  跨线程的每轮 17.1–24.9 ms（中位 20.3）。
+- 本机（4 核的容器，Playwright 带的 Chromium 158，8cf1947 编的同一组）：每帧都跟页面；GPU Worker 执行命令 gles 9.86–9.98 ms（本机的 WebGL 在
+  Worker 里同步等 GPU 进程），另三个 0.10–0.17 ms；第一帧 gles 271–296 ms、另三个 78–96 ms；计算示例 95.5 ms、每轮 47.6–65.8 ms。
 - 只开 WebGPU 与 C 的同一个三角形每帧一样是 17 条命令（多 56 字节，没有逐条拆开看），GPU Worker 一侧同量；进程一侧采样不到。gles 后端每帧
-  119 条（wgpu-hal 画进自己的渲染缓冲，present 时 `glBlitFramebuffer` 到窗口再 `eglSwapBuffers`），本机的 WebGL 在 Worker 里同步等 GPU 进程，
-  执行命令每帧近 10 ms（工作站 Chromium 153 量的是 0.5–0.8 ms，下表）。
-- **体积的大头**（只开 WebGPU，链接产物 2,621,709 = 代码 1,685,402 + 数据 388,928 + 名字段 528,922 等；按函数名分 crate，代码字节）：窗口与 Wayland
+  119 条（wgpu-hal 画进自己的渲染缓冲，present 时 `glBlitFramebuffer` 到窗口再 `eglSwapBuffers`），GPU Worker 执行命令是只开 WebGPU 的 2.5 倍多。
+- **体积的大头**（只开 WebGPU，本机编的链接产物 2,621,709 = 代码 1,685,402 + 数据 388,928 + 名字段 528,922 等；按函数名分 crate，代码字节）：窗口与 Wayland
   743,063（wayland-client 298,650、winit-wayland 216,436、sctk 49,554、libxkbcommon 37,442、wayland-protocols 25,107、libloading 23,939、libwayland-client
   23,572 等），Rust 的 core、std、alloc、hashbrown 与回溯（gimli、rustc-demangle 等）539,346，libc 等 C 229,695，wgpu 一侧 103,376（h5box-wgpu 59,359、
   libwebgpu 28,668、wgpu-types 15,349），程序自己 21,919。gles 那份多的是 naga 863,919、wgpu-core 476,980、wgpu-hal 161,192 与它们在 core、alloc
   里展开的泛型；两条都开的再多 wgpu 的 core 后端分派（wgpu 196,910）。计算示例的代码 586,628：没有 winit，Rust 369,598、wgpu 一侧 99,531。
 - **Asyncify 的代价**照旧（下文“限制”）：预处理后大 12%（只开 WebGPU）到 22%（gles、两条都开、计算 21%）。
 
-工作站上 gles 后端的那一轮（f965b12，机器空闲，单跑这一步；wgpu-rs-triangle 是 apps-g14 里那一份）：
-
-| 项 | gles 后端，Chromium 153 | gles 后端，Firefox 155 | wgpu-triangle（C），Chromium 153 |
-| --- | --- | --- | --- |
-| 每帧 | 16.62–16.69 ms（跟页面） | 16.69 ms | 16.68–16.69 ms |
-| 进程一侧的 CPU，每帧 | 0.08–0.25 ms | 0–0.04 ms | 0 ms |
-| GPU Worker：执行命令 / 等门铃前空转，每帧 | 0.49–0.83 / 1.01–1.12 ms | 3.25–3.42 / 0.68–0.70 ms | 0.30–0.34 / 0.71–0.73 ms |
-| 每帧的命令、环里的字节 | 119 条、1,520 字节 | 同左 | 17 条、348 字节 |
-| 起动到第一帧 | 212–218 ms | 90–94 ms | 86–87 ms |
-| 程序（预处理后 / gzip -9） | 6,620,067 / 2,090,051 字节 | 同左 | 150,149 / 57,647 字节 |
-
-- 整轮回归里（6b37b63，各道同时跑）gles 那份每帧 21.3–22.6 ms（跟不上页面）、进程 5.9–6.4 ms、GPU Worker 3.4–3.6 ms、第一帧 417–948 ms，
-  wgpu-triangle 16.7–18.1 ms、0.9–3.3 ms、0.3–0.6 ms、130–164 ms。
+- Firefox 155 的 Worker 里没有 WebGPU，只有 gles 后端画：工作站空闲时（f965b12，`apps-g14` 里那一份）每帧 16.69 ms、进程一侧 0–0.04 ms、
+  GPU Worker 3.25–3.42 / 0.68–0.70 ms、第一帧 90–94 ms；af1c53d 的复跑里（Firefox 三片同时跑）3.10–3.13 / 0.66–0.68 ms、第一帧 72–73 ms。
+- 整轮回归里（82e8dfa 的门槛，各道同时跑）：gles 每帧 16.61–18.55 ms、进程一侧 0–4.31 ms、GPU Worker 执行命令 0.50–1.70 ms、第一帧 239–401 ms；
+  只开 WebGPU 16.68–17.93 ms、0–3.44 ms、0.16–0.32 ms、63–287 ms；C 的 wgpu-triangle 16.62–16.69 ms、0、0.23–0.28 ms、84–118 ms。
 - 在不带开关的 Chromium（回归用的那个）里 gles 后端 GPU Worker 执行命令每帧 13.1–13.2 ms：WebGL 在那里慢得多（GL 的命令在 Worker 里同步等
   GPU 进程，[gui.md](gui.md)“二期第 2 步”），帧仍跟页面。
 
@@ -352,8 +344,8 @@ libwayland-egl.so.1、libxkbcommon.so.0 这几个名字（每个程序只认它�
 | --- | --- | --- | --- |
 | 程序（预处理后，gzip） | 6.6 MB（2.1 MB） | 2.9 MB（0.9 MB），一大半是 winit 与 Wayland | 7.3 MB（2.3 MB） |
 | 哪些浏览器能画 | Worker 里有 WebGL 2 的：Chromium、Firefox；WebKit（26.6，Linux 构建）没有 | 有 WebGPU adapter 的：这里只有带开关的 Chromium | 两者之和 |
-| 每帧（三角形） | 119 条命令，GPU Worker 一侧随 WebGL 的同步等待（工作站 0.5–0.8 ms，本机近 10 ms） | 17 条，GPU Worker 0.1–0.2 ms，同 C 的 wgpu-triangle | 走哪条同哪条 |
-| 起动到第一帧（本机） | 271–296 ms | 78–85 ms | 86–88 ms（走 WebGPU） |
+| 每帧（三角形） | 119 条命令，GPU Worker 一侧随 WebGL 的同步等待（工作站 0.4–0.5 ms，本机近 10 ms） | 17 条，GPU Worker 0.1–0.2 ms，同 C 的 wgpu-triangle | 走哪条同哪条 |
+| 起动到第一帧（工作站） | 210–257 ms | 60–74 ms | 64–77 ms（走 WebGPU） |
 | 着色器 | naga 把 WGSL 译成 GLSL，再由 WebGL 编 | WGSL 原样交给浏览器 | 同走的那条 |
 
 **建议**：只面向有 WebGPU 的浏览器的程序只开 `webgpu`（小一半多、第一帧快 3 倍、每帧的命令少 6 倍）；要在今天的 Firefox、没有 GPU 的机器上也能
@@ -366,7 +358,8 @@ libwayland-egl.so.1、libxkbcommon.so.0 这几个名字（每个程序只认它�
 - **WebGPU 那条画到页面上、读回只在工作站的 Chromium 153 上核对过**（82e8dfa 的门槛：页面与 frame 两种都对）。本机 Playwright 带的 Chromium 158
   （无头、同样的开关、SwiftShader）上 WebGPU 的 canvas 不上页面、也不进截图，用过表面之后 `mapAsync` 失败（浏览器说 “A valid external Instance reference no longer
   exists”），C 的 wgpu-triangle 一样（`99-display-webgpu.mjs` 在本机同样失败），没有表面的计算正常；程序如实退出 4（`read-back-failed`），不挂住。
-  没查是 Chromium 的回退还是无头配置的问题（上文“浏览器与测试用的开关”）。Firefox、WebKit 本机没有，没跑。
+  没查是 Chromium 的回退还是无头配置的问题（上文“浏览器与测试用的开关”）。Firefox 155（工作站）的 Worker 里没有 `navigator.gpu`：只开 WebGPU 的
+  两个程序说 “no GPU here” 退出 3，两条都开的退回 GL 画对。WebKit 没跑（门槛里只作记录的一道，这次没选）。
 - **程序都过 Asyncify**：std 的锁（与 parking_lot）经 libc 的 `syscall()` 进内核，wali-musl 的 `syscall()` 把每个系统调用的导入都带进来，其中有
   `SYS_fork`，prepare-wasm 就给整个程序做 Asyncify（[toolchain-rust.md](toolchain-rust.md)“wgpu 与 winit”）：预处理后大 12–22%，gles 那份本机每帧
   进程一侧多约 1 ms、第一帧晚约 200 ms。让 wali-musl 的 `syscall()` 不带 fork 是 libc 的改动，项目所有者 11-26 同意做，还没做；换了镜像以后重编、重量。

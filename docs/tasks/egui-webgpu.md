@@ -28,8 +28,7 @@
 - **静态链接**：`static-dl.sh` 里的 `static_dl`、`static_dl_link` 由 wgpu 和 egui 两个构建共用，按程序挑要链的库。
 - **接口**：egui-wgpu 0.37 有 `WgpuSetup::Existing(WgpuSetupExisting { instance, adapter, device, queue })`，可以把现成的实例和设备
   交给 eframe。eframe 自己再用这个实例给窗口建表面。
-- **基线**：上面这些合到 main 的提交是 82e8dfa。它的门槛还在工作站上跑，过了 main 就是它。现在先从开发分支 `claude/dreamy-fermat-l735gw`
-  的最新提交开工（82e8dfa 加上这份任务书），main 更新后再合进来。
+- **基线**：上面这些都在 main 上（门槛是 testing.md 的 af1c53d 一行），从 main 开工。工作站的回归默认用 `w10/apps-wgrs.tgz`。
 
 ## 先读
 
