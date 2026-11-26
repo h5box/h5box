@@ -16,7 +16,15 @@ rust/
 ```
 
 ## 项目架构图
-`Cargo.lock` → 补丁脚本生成本地 crate → cargo 交叉链接 → `prepare-wasm.mjs` → 程序包
+```mermaid
+flowchart TB
+  lock["各示例与夹具的 Cargo.lock"]
+  patch["patch-wasm-linux.sh、patch-rustix.sh：拷出 crate、改条件与 ABI、写 Cargo 配置"]
+  build["cargo 交叉编译（-Zbuild-std）；static-dl.sh 静态链进 EGL、Wayland、xkbcommon"]
+  prep["tools/prepare-wasm.mjs：预处理（含 Asyncify）"]
+  pkg[("程序包 w10/apps-*.tgz")]
+  lock --> patch --> build --> prep --> pkg
+```
 
 ## 项目文档
 - [Rust 工具链](../../../docs/toolchain-rust.md)记构建方法、版本与 ABI 取舍。

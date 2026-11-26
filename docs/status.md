@@ -279,8 +279,9 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
 - wgpu 自定义后端（拿不到 WebGPU adapter 时退回 gles）：写成任务书 [tasks/wgpu-custom-backend.md](tasks/wgpu-custom-backend.md)，
   项目所有者 11-26 安排队友去做。
 - 项目所有者 11-26 同意另改 wali-musl。从通用 `syscall()` 里去掉 fork 后，只经它引入 `SYS_fork` 的程序可以免 Asyncify。
-  将更新 `patches/wali-musl-*.patch`、新建 C 和 Rust 工具链镜像标签，并重编受影响的程序。当前 egui 与自定义后端任务仍用原镜像，
-  换镜像后需重编和复测。
+  将更新 `patches/wali-musl-*.patch`、新建 C 和 Rust 工具链镜像标签，并重编受影响的程序。自定义后端的任务仍用原镜像，换镜像后重编、复测。
+  同一次重编把 `patch-rustix.sh` 的 epoll 修正改成默认：现在的 `wgpu-rs-triangle` 照旧配方编，rustix 1.1 按 16 字节读 epoll 事件，
+  两个描述符同时就绪时会读错（[toolchain-rust.md](toolchain-rust.md)“rustix 1.1 的 epoll”）；egui 的两个示例已带上修正。
 - 待用户定：
   - 字体层进不进发出去的程序包（+7.2 MB）；发不发可挂载的 `.h5img`；字体只带简体中文够不够；默认的桌面图标只在没有 `~/Desktop` 时拷进去。
   - 同一个目录以两个可写挂载挂两处、在两处之间 `mv`：认出这种挂法还是拒绝。

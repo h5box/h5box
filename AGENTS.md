@@ -184,7 +184,7 @@ flowchart TB
 - `docs/dynamic-loading.md`：dlopen 与 Python 原生扩展的方案、证据与分步计划（第 1–7 步已做：wheel、C++ 异常、Rust 扩展、255 个库）。
 - `docs/node-{addons,async-context,sqlite}.md`：Node 子项目的专题（导航见 `src/nodejs/AGENTS.md`）。
 - `tests/programs/native/README.md`：在真实 Linux 上编测试程序、核对期望。
-- 子项目的 `AGENTS.md`：`gateway/`、`relay/`、`src/nodejs/`、`src/agent/`。
+- 子项目的 `AGENTS.md`：`gateway/`、`relay/`、`src/nodejs/`、`src/agent/`、`tools/toolchain/rust/`。
 - `README.md`：简介、快速开始、嵌入方法；保持精简，不随功能更新。`CLAUDE.md`：工作流约定。
 - `docs/demo.png`：演示页截图（README 引用）。`LICENSE`、`NOTICE`：Apache-2.0 与第三方材料的说明。
 
@@ -247,7 +247,7 @@ flowchart TB
   pip 能装的纯 Python 包不进程序包；19:25 下一个带程序包的版本起源码附件不放宽松许可组件的源码；11-24 19:08 范围：只略去只进宽松许可程序的那一类。
 - 11-22 04:40 用户决定（存储）：做持久卷（`docs/volumes.md`），不给逐文件挂载合批；存放处由嵌入方给；同卷第二个 box 拒绝（`EBUSY`），不给只读视图。
 - 11-22 07:11 用户决定（图形界面）：两条桥都做，重性能与体积，`gui.md` 七项取舍按建议。Rust 的 wgpu 已走 GLES。
-- 11-26 06:52 与 07:08 用户决定：wgpu 自定义后端和 egui 分开做。07:25 同意另改 wali-musl，使 `syscall()` 不带 fork。
+- 11-26 用户决定：06:52 wgpu 自定义后端、07:08 egui 写成任务书交出去做；07:25 同意改 wali-musl，让 `syscall()` 不带 fork（这边做）。
 - 11-24 用户决定（桌面）：04:17 轻量桌面，先只做电脑浏览器；08:05 内置程序用网页窗口做；09:53 程序打成应用包，用 frame 时谁都能装、不用时默认只嵌入方能装；
   09:58 给网址的程序暂不做；18:28 应用包的权限等于盒里任何一个程序的权限，信任边界是盒子而不是包；18:48 frame 模式下网页窗口默认开，应用包用同源。
   11-25 00:36 网页窗口现有的输入行为与应用包的现状（`web.links` 的名字、没有索引页、包不连盒里的服务）都接受；再做一轮就先发 v0.5.0。

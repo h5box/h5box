@@ -427,7 +427,7 @@ sha256 `b43a248e07908f23ddfb72e669b2656e96c36fd8cb34e7c8db444b339c874710`）：=
 
 | 增加的程序 | 预处理后（字节） | sha256 |
 | --- | ---: | --- |
-| `egui-glow-demo.wasm` | 7,860,657 | `6a99a4cf49694c3206b0b97131c8e429aeb3bda21195efabceea8f82c86a7` |
+| `egui-glow-demo.wasm` | 7,860,657 | `6a99a4cf49694c3206b0b97109131c8e429aeb3bda21195efabceea8f82c86a7` |
 | `egui-wgpu-demo.wasm` | 11,638,048 | `5b382a65b1b2dc23a66a8cac76896c84466c8718fed3f80124cc3505bf727f17` |
 
 两个程序按 `5a0deae` 在 `h5box-toolchain-rust:g14` 构建并预处理。出源码附件时，将该提交的 `tools/toolchain/` 随工具链归档放入 `h5box-src/`。
