@@ -1,0 +1,260 @@
+Use the program package for updates. Keep the built-in chooser and avoid system speech, printing, and appearance services in the box.
+
+diff --git a/apps/wordcraft/Cargo.toml b/apps/wordcraft/Cargo.toml
+index 8cfa39e..6f4bd3b 100644
+--- a/apps/wordcraft/Cargo.toml
++++ b/apps/wordcraft/Cargo.toml
+@@ -25,8 +25,6 @@ eframe = { workspace = true, features = ["default_fonts", "clipboard", "wayland"
+ egui = { workspace = true }
+ serde_json = { workspace = true }
+ log = { workspace = true }
+-# The nightly launch profile's refusal dialog (a native message box, like the app's other OS errors).
+-rfd = { workspace = true }
+ thiserror = { workspace = true }
+ # The suite's shared libraries: the runtime hooks (`ui`, `ui-app`), file dialogs, the control
+ # channel's arguments, the GPU choice, printing, settings and window placement, the OS appearance
+@@ -60,6 +58,8 @@ eframe = { workspace = true, features = ["glow"] }
+ [target.'cfg(not(all(target_arch = "wasm32", target_os = "linux")))'.dependencies]
+ eframe = { workspace = true, features = ["wgpu", "accesskit", "x11", "links"] }
+ craft = { workspace = true, features = ["gpu-startup"] }
++# The nightly launch profile's refusal dialog (a native message box, like the app's other OS errors).
++rfd = { workspace = true }
+
+ [target.'cfg(target_os = "macos")'.dependencies]
+ # Finder double-click, Open With, Dock drops and `open -a WordCraft letter.docx` arrive as a
+diff --git a/apps/wordcraft/src/main.rs b/apps/wordcraft/src/main.rs
+index 8ded4f1..806f428 100644
+--- a/apps/wordcraft/src/main.rs
++++ b/apps/wordcraft/src/main.rs
+@@ -12,7 +12,7 @@
+ #![cfg_attr(all(target_os = "windows", not(debug_assertions)), windows_subsystem = "windows")]
+ #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
+
+-#[cfg(target_os = "linux")]
++#[cfg(all(target_os = "linux", not(target_family = "wasm")))]
+ mod appimage_env;
+ #[cfg(test)]
+ mod build_channel;
+@@ -105,6 +105,7 @@ impl App {
+         if let Some(control) = self.control.take() {
+             control.shut_down();
+         }
++        #[cfg(not(target_family = "wasm"))]
+         if !launch_profile::current().is_nightly() {
+             self.app.start_pending_update();
+         }
+@@ -226,7 +227,7 @@ fn services(spool: Spool, intake: FileIntake, nightly: bool) -> Services {
+     #[cfg(not(any(unix, windows)))]
+     let make_default_app: Option<MakeDefault> = None;
+     Services {
+-        print: Some(spool),
++        print: (!cfg!(all(target_arch = "wasm32", target_os = "linux"))).then_some(spool),
+         templates_dir: wordcraft_control_key::settings_dir().map(|d| d.join("Templates")),
+         make_default_app,
+         intake: Some(intake),
+@@ -346,20 +347,23 @@ fn initialize_nightly_process_identity() -> Result<(), process_identity::Identit
+ /// session (a Launcher start has no terminal to read standard error from).
+ fn report_launch_profile_error(error: &str) {
+     complain(format_args!("launch profile: {error}"));
+-    let desktop_session = cfg!(windows)
+-        || cfg!(target_os = "macos")
+-        || (cfg!(target_os = "linux") && ["DISPLAY", "WAYLAND_DISPLAY"].into_iter().any(|key| std::env::var_os(key).is_some_and(|v| !v.is_empty())));
+-    if build_flavor::needs_native_error(build_flavor::COMPILED, desktop_session) {
+-        if let Err(identity) = initialize_nightly_process_identity() {
+-            complain(format_args!("launch profile: {identity}"));
+-            return;
++    #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
++    {
++        let desktop_session = cfg!(windows)
++            || cfg!(target_os = "macos")
++            || (cfg!(target_os = "linux") && ["DISPLAY", "WAYLAND_DISPLAY"].into_iter().any(|key| std::env::var_os(key).is_some_and(|v| !v.is_empty())));
++        if build_flavor::needs_native_error(build_flavor::COMPILED, desktop_session) {
++            if let Err(identity) = initialize_nightly_process_identity() {
++                complain(format_args!("launch profile: {identity}"));
++                return;
++            }
++            let _ = rfd::MessageDialog::new()
++                .set_title("WordCraft Nightly")
++                .set_description(error)
++                .set_level(rfd::MessageLevel::Error)
++                .set_buttons(rfd::MessageButtons::Ok)
++                .show();
+         }
+-        let _ = rfd::MessageDialog::new()
+-            .set_title("WordCraft Nightly")
+-            .set_description(error)
+-            .set_level(rfd::MessageLevel::Error)
+-            .set_buttons(rfd::MessageButtons::Ok)
+-            .show();
+     }
+ }
+
+@@ -428,19 +432,19 @@ fn main() -> eframe::Result {
+         std::process::exit(i32::from(result.is_err()));
+     }
+     // Linux: before anything reads another program's AppImage variables, or a thread starts (#5653).
+-    #[cfg(target_os = "linux")]
++    #[cfg(all(target_os = "linux", not(target_family = "wasm")))]
+     let start_over_failed = appimage_env::drop_inherited();
+     // Still carrying them, this process must never update itself: the update would replace the
+     // other program's file.
+-    #[cfg(target_os = "linux")]
++    #[cfg(all(target_os = "linux", not(target_family = "wasm")))]
+     let updates_unsafe = start_over_failed.is_some();
+-    #[cfg(not(target_os = "linux"))]
++    #[cfg(all(not(target_os = "linux"), not(target_family = "wasm")))]
+     let updates_unsafe = false;
+     // First, so the panic hook (set once, by this call; the later one only gives it the crash-log
+     // folder) and every start-up warning are recorded.
+     let logger = logs::install(LogNames::new("wordcraft"));
+     crash::install("WordCraft", env!("CARGO_PKG_VERSION"), None);
+-    #[cfg(target_os = "linux")]
++    #[cfg(all(target_os = "linux", not(target_family = "wasm")))]
+     if let Some(e) = start_over_failed {
+         log::error!("couldn't start again without another program's AppImage variables, so the self-update is off in this window: {e}");
+     }
+@@ -663,9 +667,13 @@ fn main() -> eframe::Result {
+                     .build(),
+             );
+             let shell = ShellInfo::current().backend(if x11 { Backend::X11 } else { Backend::from_env() });
++            #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++            let system = SystemReader::unwatched();
++            #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
++            let system = SystemReader::start(wake);
+             let spec = InstallSpec::new(shell, Arc::new(SystemWindows))
+                 .app_id(wordcraft_ui_egui::os_window::app_id())
+-                .system(SystemReader::start(wake))
++                .system(system)
+                 .clipboard(Clipboard::new(SystemClipboard::new().decoder(decode_png)))
+                 .placement(placement);
+             // PLAN: assumed `wordcraft_ui_egui::ui_fonts` re-exports sh.A10's `app::fonts::ui_fonts` (`mod app` is private; app-hub/shell-w11).
+@@ -689,6 +697,7 @@ fn main() -> eframe::Result {
+             if std::env::var("WORDCRAFT_FILE_DIALOG").is_ok_and(|v| v.trim().eq_ignore_ascii_case("builtin")) {
+                 app = app.with_fallback_chooser(true);
+             }
++            #[cfg(not(target_family = "wasm"))]
+             if nightly {
+                 // The Launcher installs Nightly; Help › Check for Updates says so instead.
+                 app.use_launcher_updates();
+diff --git a/crates/engine/Cargo.toml b/crates/engine/Cargo.toml
+index eccfbe6..6d3cb44 100644
+--- a/crates/engine/Cargo.toml
++++ b/crates/engine/Cargo.toml
+@@ -50,7 +50,7 @@ craft-font-catalog = { workspace = true }
+ # The local time zone's offset for Insert ▸ Date & Time and date fields (#1707); the web asks the browser's Date.
+ chrono = { workspace = true, features = ["clock"] }
+
+-[target.'cfg(all(unix, not(target_os = "macos"), not(all(target_arch = "wasm32", not(target_os = "linux")))))'.dependencies]
++[target.'cfg(all(unix, not(target_os = "macos"), not(target_family = "wasm")))'.dependencies]
+ # Speech Dispatcher's wire framing for Read Aloud (speech/ssip.rs).
+ craft-ssip = { workspace = true }
+
+diff --git a/crates/engine/src/speech.rs b/crates/engine/src/speech.rs
+index 233b13c..a712257 100644
+--- a/crates/engine/src/speech.rs
++++ b/crates/engine/src/speech.rs
+@@ -819,7 +819,12 @@ impl ReadAloud {
+         let mut s = lock(m);
+         if s.state == State::Playing && self.backend == Backend::System {
+             s.state = State::Stopped;
+-            s.error = Some("Read Aloud isn't available in the browser".into());
++            let reason = if cfg!(target_os = "linux") {
++                "Read Aloud is unavailable in the box"
++            } else {
++                "Read Aloud isn't available in the browser"
++            };
++            s.error = Some(reason.into());
+         }
+     }
+
+diff --git a/crates/ui-egui/Cargo.toml b/crates/ui-egui/Cargo.toml
+index 12f2e9c..39e7ce8 100644
+--- a/crates/ui-egui/Cargo.toml
++++ b/crates/ui-egui/Cargo.toml
+@@ -50,8 +50,12 @@ zbus = "=5.19.0"
+ # Comment times in the user's own time zone (`local_time.rs`); the web app asks the browser.
+ [target.'cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))'.dependencies]
+ chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
+-# The native file dialogs (rfd) and the self-updater (ureq, ring) do not build for wasm32.
+-craft = { workspace = true, features = ["dialogs", "update"] }
++# The box also uses craft-dialogs for the built-in chooser.
++craft = { workspace = true, features = ["dialogs"] }
++
++# The program package controls updates in the box.
++[target.'cfg(not(target_family = "wasm"))'.dependencies]
++craft = { workspace = true, features = ["update"] }
+
+ [target.'cfg(all(target_arch = "wasm32", not(target_os = "linux")))'.dependencies]
+ # The browser clock (`SystemTime::now()`/`Instant::now()` panic on wasm32).
+diff --git a/crates/ui-egui/src/app/commands.rs b/crates/ui-egui/src/app/commands.rs
+index 2c7b336..191234b 100644
+--- a/crates/ui-egui/src/app/commands.rs
++++ b/crates/ui-egui/src/app/commands.rs
+@@ -556,6 +556,9 @@ impl WordApp {
+     pub(crate) fn ui_command(&mut self, id: &str, p: &Value) -> Option<Result<Value, String>> {
+         let s = |k: &str| p.get(k).and_then(Value::as_str);
+         Some(Ok(match id {
++            #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++            "ui.checkForUpdates" | "help.checkForUpdates" => return Some(Err("WordCraft is updated through its program package.".into())),
++            #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+             "ui.checkForUpdates" | "help.checkForUpdates" => {
+                 crate::updates_ui::check(self);
+                 Value::Null
+diff --git a/crates/ui-egui/src/i18n/audit.rs b/crates/ui-egui/src/i18n/audit.rs
+index 23182a2..3737859 100644
+--- a/crates/ui-egui/src/i18n/audit.rs
++++ b/crates/ui-egui/src/i18n/audit.rs
+@@ -161,7 +161,7 @@ fn fresh_app(ctx: &egui::Context) -> WordApp {
+     app.session.read_aloud.backend = wordcraft_engine::speech::Backend::Hold;
+     // Help › Check for Updates answers "up to date" instead of asking GitHub, whose rate limit
+     // would otherwise put the updater's error text on screen.
+-    #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++    #[cfg(not(target_family = "wasm"))]
+     app.stub_update_check();
+     // Fonts install over the first frames.
+     for _ in 0..2 {
+@@ -342,6 +342,7 @@ fn math_placeholders_are_exact_math_input_only() {
+
+ /// Runtime data is exempt (links, the clock's dates and times), wording is not (#7463), and
+ /// Check for Updates never reaches the network.
++#[cfg(not(target_family = "wasm"))]
+ #[test]
+ fn runtime_data_is_exempt_and_wording_is_not() {
+     let ctx = crate::test_harness::context();
+diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
+index f615624..7e5f35c 100644
+--- a/crates/ui-egui/src/lib.rs
++++ b/crates/ui-egui/src/lib.rs
+@@ -7,7 +7,7 @@
+
+ /// WordCraft as craft-update knows it, with its 128 px icon and accent colour: the update
+ /// prompt shows both, and an AppImage's menu entry gets the icon.
+-#[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++#[cfg(not(target_family = "wasm"))]
+ pub const UPDATE_APP: craft::update::app::App = craft::update::app::App {
+     icon_png: Some(include_bytes!("../../../assets/app-icon/hicolor/128x128/apps/ai.storyteller.wordcraft.png")),
+     accent: Some([0x3f, 0x5f, 0xe0]),
+diff --git a/crates/ui-egui/src/ribbon/review.rs b/crates/ui-egui/src/ribbon/review.rs
+index 69c3262..174bf0f 100644
+--- a/crates/ui-egui/src/ribbon/review.rs
++++ b/crates/ui-egui/src/ribbon/review.rs
+@@ -223,6 +223,7 @@ pub(super) fn help(row: &mut RibbonRow<'_>, _app: &mut WordApp) {
+             .icon(IconId::new("help"))
+             .arrangement(Arrangement::Stacked)
+             .show(ui);
++        #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+         Button::command(CommandRef::new("ui.checkForUpdates"))
+             .label(tl!("Check for\nUpdates…").to_string())
+             .icon(IconId::new("checkForUpdates"))
+diff --git a/crates/ui-egui/src/updates_ui.rs b/crates/ui-egui/src/updates_ui.rs
+index 6c4f844..b93adb6 100644
+--- a/crates/ui-egui/src/updates_ui.rs
++++ b/crates/ui-egui/src/updates_ui.rs
+@@ -108,6 +108,7 @@ fn launcher_check() -> craft::update::updater::CheckSource {
+ }
+
+ /// Help ▸ Check for Updates. The result dialog opens from [`run`] while the updater has a status.
++#[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+ pub(crate) fn check(app: &mut WordApp) {
+     #[cfg(not(target_arch = "wasm32"))]
+     app.updates_rt.updater.check_now();

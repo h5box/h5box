@@ -1,0 +1,118 @@
+Use glow over the box EGL stack. Native desktop builds keep X11, external links and the AccessKit platform adapter.
+
+diff --git a/apps/wordcraft/Cargo.toml b/apps/wordcraft/Cargo.toml
+index 4451672..8cfa39e 100644
+--- a/apps/wordcraft/Cargo.toml
++++ b/apps/wordcraft/Cargo.toml
+@@ -21,7 +21,7 @@ wordcraft-ui-egui = { workspace = true }
+ wordcraft-geom = { workspace = true, features = ["image"] }
+ # The control key file's location (shared with the MCP bridge).
+ wordcraft-control-key = { workspace = true }
+-eframe = { workspace = true, features = ["default_fonts", "wgpu", "accesskit", "clipboard", "wayland", "x11", "links"] }
++eframe = { workspace = true, features = ["default_fonts", "clipboard", "wayland"] }
+ egui = { workspace = true }
+ serde_json = { workspace = true }
+ log = { workspace = true }
+@@ -36,7 +36,6 @@ craft = { workspace = true, features = [
+     "ui-app",
+     "dialogs",
+     "automation",
+-    "gpu-startup",
+     "print",
+     "settings",
+     "window",
+@@ -54,12 +53,20 @@ craft = { workspace = true, features = ["ui-testing"] }
+ # Icon + VERSIONINFO for wordcraft.exe; build.rs only uses it when the target is Windows.
+ winresource = "0.1"
+
++# The box supplies EGL over Wayland. It has no X server or external URL/AT-SPI service.
++[target.'cfg(all(target_arch = "wasm32", target_os = "linux"))'.dependencies]
++eframe = { workspace = true, features = ["glow"] }
++
++[target.'cfg(not(all(target_arch = "wasm32", target_os = "linux")))'.dependencies]
++eframe = { workspace = true, features = ["wgpu", "accesskit", "x11", "links"] }
++craft = { workspace = true, features = ["gpu-startup"] }
++
+ [target.'cfg(target_os = "macos")'.dependencies]
+ # Finder double-click, Open With, Dock drops and `open -a WordCraft letter.docx` arrive as a
+ # kAEOpenDocuments Apple event, which winit doesn't handle (#27).
+ craft = { workspace = true, features = ["platform-apple-events"] }
+
+-[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
++[target.'cfg(all(unix, not(any(target_os = "macos", all(target_arch = "wasm32", target_os = "linux")))))'.dependencies]
+ winit = { version = "0.30", default-features = false, features = ["x11"] }
+ # Check that the libraries winit's X11 backend opens are installed before choosing XWayland (see
+ # `x11_libraries` in main.rs). Both are already in the build through winit's `x11` feature, at
+diff --git a/apps/wordcraft/src/main.rs b/apps/wordcraft/src/main.rs
+index 890f855..8ded4f1 100644
+--- a/apps/wordcraft/src/main.rs
++++ b/apps/wordcraft/src/main.rs
+@@ -161,7 +161,7 @@ fn dropped_files(raw: &egui::RawInput) -> Vec<DroppedFile> {
+ /// recommended by the packages, so when `x11_libraries` reports some missing (it's asked only when
+ /// X11 would be forced) the app stays on Wayland: forced X11 without them failed to start, and
+ /// winit panicked without libxkbcommon-x11.
+-#[cfg(all(unix, not(target_os = "macos")))]
++#[cfg(all(unix, not(any(target_os = "macos", all(target_arch = "wasm32", target_os = "linux")))))]
+ fn uses_x11(
+     setting: wordcraft_ui_egui::DisplayServer,
+     env: impl Fn(&str) -> Option<std::ffi::OsString>,
+@@ -197,7 +197,7 @@ fn uses_x11(
+
+ /// `Err` naming the libraries winit's X11 backend opens at startup that can't be loaded: libX11,
+ /// libXcursor, libX11-xcb (which brings in libxcb), libXi, and libxkbcommon-x11 for the keyboard.
+-#[cfg(all(unix, not(target_os = "macos")))]
++#[cfg(all(unix, not(any(target_os = "macos", all(target_arch = "wasm32", target_os = "linux")))))]
+ fn x11_libraries() -> Result<(), String> {
+     use x11_dl::{xcursor::Xcursor, xinput2::XInput2, xlib::Xlib, xlib_xcb::Xlib_xcb};
+     let mut missing: Vec<String> = [Xlib::open().err(), Xcursor::open().err(), Xlib_xcb::open().err(), XInput2::open().err()]
+@@ -559,6 +559,8 @@ fn main() -> eframe::Result {
+             .with_fullsize_content_view(true)
+             .with_titlebar_shown(false)
+             .with_title_shown(false),
++        #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++        renderer: eframe::Renderer::Glow,
+         ..Default::default()
+     };
+     if let Some(icon) = app_icon() {
+@@ -566,6 +568,7 @@ fn main() -> eframe::Result {
+     }
+     // Before eframe creates the wgpu instance: the backends, power preference, shader compiler and
+     // the GPU that drives the screen (#603, #2652, #5199).
++    #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+     if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup {
+         craft::gpu::configure(setup);
+     }
+@@ -581,7 +584,7 @@ fn main() -> eframe::Result {
+         log::warn!("preferences: {report:?}");
+     }
+     let placement = Arc::new(Mutex::new(placement));
+-    #[cfg(all(unix, not(target_os = "macos")))]
++    #[cfg(all(unix, not(any(target_os = "macos", all(target_arch = "wasm32", target_os = "linux")))))]
+     let x11 = {
+         let display_server = settings.lock().get().display_server;
+         let (x11, why) = uses_x11(display_server, |name| std::env::var_os(name), x11_libraries);
+@@ -594,7 +597,7 @@ fn main() -> eframe::Result {
+         }
+         x11
+     };
+-    #[cfg(not(all(unix, not(target_os = "macos"))))]
++    #[cfg(not(all(unix, not(any(target_os = "macos", all(target_arch = "wasm32", target_os = "linux"))))))]
+     let x11 = false;
+     // What the OS asks of a running app arrives here; its wake repaints once the window exists.
+     let repaint: Arc<OnceLock<egui::Context>> = Arc::new(OnceLock::new());
+@@ -810,6 +813,7 @@ mod tests {
+
+     /// #2184: `WORDCRAFT_WAYLAND` beats the setting, Automatic keeps XWayland where there's an X
+     /// server, and a choice that isn't available falls back to the other.
++    #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+     #[test]
+     fn the_display_server_follows_the_variable_then_the_setting() {
+         use wordcraft_ui_egui::DisplayServer::{Auto, Wayland, X11};
+@@ -837,6 +841,7 @@ mod tests {
+     /// Without the X11 libraries (the packages only recommend them) X11 isn't forced, whatever asks
+     /// for it: forced X11 failed to start, and winit panicked without libxkbcommon-x11. The check
+     /// runs only when X11 would be forced.
++    #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+     #[test]
+     fn missing_x11_libraries_leave_the_app_on_wayland() {
+         use wordcraft_ui_egui::DisplayServer::{Auto, Wayland, X11};

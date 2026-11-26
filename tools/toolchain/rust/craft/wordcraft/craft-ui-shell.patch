@@ -1,0 +1,23 @@
+Let the app choose the WALI renderer and window system. The shared eframe shell does not use the wgpu or X11 APIs.
+
+diff --git a/Cargo.toml b/Cargo.toml
+index 53051e4..3cd568c 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -80,9 +80,11 @@ features = ["ui"]
+ [dependencies.eframe]
+ version = "0.37"
+-features = [
+-    "wgpu",
+-    "x11",
+-    "default_fonts",
+-]
++features = ["default_fonts"]
++optional = true
++default-features = false
++
++[target.'cfg(not(all(target_arch = "wasm32", target_os = "linux")))'.dependencies.eframe]
++version = "0.37"
++features = ["wgpu", "x11"]
+ optional = true
+ default-features = false
