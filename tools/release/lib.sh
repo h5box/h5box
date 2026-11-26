@@ -178,9 +178,12 @@ rustdeps() {
     NF {
       split($0, fields, / +/); name = fields[1]; version = substr(fields[2], 2); key = name SUBSEP version
       offset = index($0, "  "); license = substr($0, offset + 2)
-      if (!(key in source) || ambiguous[key] || !offset || license == "") {
+      # A local workspace crate can leave the licence field empty. Its source archive
+      # supplies the project licence. Registry and Git dependencies must name theirs.
+      if (!(key in source) || ambiguous[key] || !offset || (license == "" && source[key] != "-")) {
         print FILENAME ": cannot resolve " $0 " in Cargo.lock" > "/dev/stderr"; bad = 1; next
       }
+      if (license == "") license = "-"
       if (source[key] ~ /^git[+]/) {
         s = substr(source[key], 5); hash = s; sub(/^.*#/, "", hash); sub(/#.*/, "", s)
         # Cargo prints the Git URL and an abbreviated copy of the commit from Cargo.lock.

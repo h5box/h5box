@@ -159,8 +159,12 @@ members "$S/$font_source" | grep -E '^fonts/(carlito|caladea|liberation-(sans|se
 done
 wordcraft_commit=$(rows cargo | awk -F '\t' '$1 == "wordcraft" {print $2}')
 wordcraft_tc=$(tc "$S/h5box" "$wordcraft_commit")
-for p in "$wordcraft_tc"/rust/patches/wordcraft-*.patch; do
-  cmp -s "$p" "$S/patches/${p##*/}" || fail "patches/${p##*/} is not $wordcraft_commit's"
+cmp -s "$wordcraft_tc/desktop/wordcraft.desktop" "$B/apps/wordcraft.desktop" ||
+  fail "apps/wordcraft.desktop is not $wordcraft_commit's"
+tar -xOf "$B/apps/fonts-office.tar.gz" etc/fonts/conf.d/65-office-fonts.conf |
+  cmp -s - "$wordcraft_tc/fonts/65-office-fonts.conf" || fail "fonts-office.tar.gz: aliases are not $wordcraft_commit's"
+for p in "$wordcraft_tc"/rust/patches/*; do
+  case ${p##*/} in *.patch) cmp -s "$p" "$S/patches/${p##*/}" || fail "patches/${p##*/} is not $wordcraft_commit's" ;; esac
 done
 
 # --- the crates of the Rust code -----------------------------------------------------------------------------
