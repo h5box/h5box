@@ -449,7 +449,7 @@ sha256 `db2c5f44e1f57888aba5c8d878a2633bd3c9ab3d03353645724a8eb732750f59`。同�
 
 工作站的 `w10/apps-egui.tgz` 以 `apps-bbu.tgz` 为底，保留原有 114 个文件的内容，增加两份 WASM、两份 `.desktop` 及两份通用图标。
 整个新包 118,316,415 字节，sha256 `7e0f3bc2a25bc4b82b6a5525204fafd36d1cfb6167301608b9c626dc2009daad`。程序和字体层均由镜像点名装入。
-原包的 egui 条目和图标来自 Windows 检出，四份文本是 CRLF。下面的剪贴板候选包从提交归档重新生成了这四份文件。
+原包的 egui 条目和图标来自 Windows 检出，四份文本是 CRLF。`apps-wgrs.tgz` 已从提交归档生成 LF 版本。
 
 | 增加的程序 | 预处理后（字节） | sha256 |
 | --- | ---: | --- |
@@ -463,6 +463,7 @@ sha256 `db2c5f44e1f57888aba5c8d878a2633bd3c9ab3d03353645724a8eb732750f59`。同�
 
 工作站的 `w10/apps-wgrs-data-control.tgz` 以 `w10/apps-wgrs.tgz` 为底，原有 127 个文件内容全同。
 新增 `wl-copy.wasm`、`wl-paste.wasm`，egui 的桌面条目和图标沿用底包的 LF 文件。外层文本扫描无 CR。
+内嵌的数据层有 8 个上游文本含 CR，随底包原样保留。新打包的文本从提交归档或 Linux 检出获取。
 新包 122,956,582 字节，sha256 `11f068a96e7bf44c1b1c90d33b6652976677f75bbf472c32d073eac1eae526e8`。
 
 | 程序 | 链接后（字节） | 预处理后（字节） | gzip -9（字节） | 预处理（秒，峰值 KiB） |
