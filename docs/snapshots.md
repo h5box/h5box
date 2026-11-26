@@ -127,7 +127,7 @@ const b3 = await box.clone({ hostname: 'worker-2' });              // 同样的�
 
 剩下的（推出来的标“推断”）：
 
-- **Firefox、WebKit**（推断，读的源码，本机没有这两家）：Firefox 只有 `bytes=0-` 这样的 Range 走 HTTP 缓存，WebKit 的 NetworkCache 不存 Range 响应，所以那里每次启动重新下载第一次读的 256 KiB，代价是下表“每次从服务器读”一栏。对错不受影响；工作站上的步骤 `12-image-integrity` 记下实际收到的是 304 还是 206。
+- **Firefox、WebKit**：Firefox 只有 `bytes=0-` 这样的 Range 走 HTTP 缓存，WebKit 的 NetworkCache 不存 Range 响应（读的源码），所以那里每次启动重新下载第一次读的 256 KiB，代价是下表“每次从服务器读”一栏。Firefox 实测如此：工作站的 Firefox 155 上重载时头和索引重新下载（206，262 144 字节；11-27 门槛 2da3268 的 `run.mjs` 重载一步）；WebKit 没实测。对错不受影响。
 - **版本 1、2 的镜像**：块只有 CRC-32，缓存里的块照样换得掉（上表那行），重新写成版本 3 才堵上。
 - **删掉、塞满缓存**：只是多读，是拒绝服务，换不掉镜像。
 - **这个源上的 SW**：脚本只能是服务器上的（推荐的部署里只有 `portal.sw.js`），它只接 Portal 的地址和 Portal 里的文档、Worker 的请求，镜像的请求原样交给网络，同样经 HTTP 缓存。推断还有一条：SW 重启后从 Cache `h5box-portal-clients`（同源写得到）读回客户端表，写进内核 Worker 的客户端 id，镜像的请求就会被转给某个 box 的端口；这个 id 是浏览器随机给的，页面拿不到。给了摘要，这条也以 `EIO` 失败。
