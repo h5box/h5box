@@ -386,6 +386,18 @@ node tools/mkrootfs.mjs box.h5img --apps demo/apps --programs busybox,wordcraft,
 也可单独点名 `fonts-office`。点名 WordCraft 或 CLI 时，镜像会带上可用的办公字体、CJK 层和
 `foot-data` 的 fontconfig 基础配置。只取配置和字体也能使用这些层，无需安装 foot 程序。
 
+工作站用盒内的 fontconfig 核对了表中五个别名。装层时分别命中对应字体文件，卸掉这层时
+五个查询均回落到 DejaVu Sans Mono。另用 WordCraft 打开一份逐行指定这五个字族的 DOCX。
+装层后缺字体提示从 5 项降到 0，显示出相应的衬线、无衬线和等宽字形。两次生成的字体层逐字节相同。
+
+| 浏览器 | 装层后首帧（ms） | 不装层首帧（ms） |
+| --- | ---: | ---: |
+| Chromium 153 | 2,532–2,754 | 2,366–2,566 |
+| Firefox 155 | 2,070–2,192 | 1,875–1,976 |
+
+从 `box.exec` 前量到有文档标题和有效画面，每个组合跑两次，次序反转。
+比较两棵只差办公字体层的镜像，两边均用同一份实测桌面程序和简中界面子集。
+
 **字体**：`--extra fonts:/usr/share/fonts/truetype/<名字>`（Debian 的布局）。镜像里没有 fontconfig 工具（没有 `fc-list`、`fc-cache`），
 用字体的程序按路径读，例如把路径或读出的字节交给生成文档的库。matplotlib 只自带 DejaVu、STIX 等西文字体，中日韩的字画成方框并警告
 `Glyph … missing from font(s) DejaVu Sans`。它的字体缓存记着 `/usr/share/fonts/` 及其子目录、`~/.fonts`、`~/.local/share/fonts` 里的字体；
