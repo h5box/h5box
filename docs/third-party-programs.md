@@ -516,6 +516,10 @@ WordCraft 0.18.1 从 `77a530b1796b7d19cfac3242502bf294751606b9` 构建，配方�
 以及 `h5box-src/{toolchain,h5box}-654d97d.tar.gz`。Git 依赖在 `rust/git-crates.tsv` 标出处，许可文件仍在程序包附件。
 办公字体各带 OFL-1.1 原文。详见 [Rust 构建配方](toolchain-rust.md#artcraft-应用)和[办公字体层](images.md#放自己的文件)。
 
+本地附件试装在 `wordcraft-attachment.E40cWF/out`。试装输入在 `wordcraft-attachment.E40cWF/inputs`，日志为 `check-3.log`。
+三步 209 秒，得到 `CHECK-DONE`。
+校验了两份附件的摘要、许可文本、字体文件与别名、桌面条目、图标，以及 `654d97d` 的补丁。
+
 ## 出附件：`tools/release/`
 
 程序包以及要在盒内使用的桌面条目、图标、fontconfig 配置和脚本，都从 WSL 检出或提交归档生成。

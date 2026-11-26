@@ -233,6 +233,9 @@ WordCraft 是第一个。
      Firefox 装层 2,070–2,192 ms，不装 1,875–1,976 ms。配置与测量口径见 [镜像手册](../images.md#放自己的文件)。
 9. **不退步**：现有程序的产物逐字节不变；现有的 GL、WebGPU、wgpu-rs、egui 步骤和集成测试照旧通过。
 
+`apps-wordcraft.tgz` 已用 `f13c667` 的树跑完门槛。结果见 [回归手册](../testing.md)，安装、发行来源和实测分别在
+[镜像手册](../images.md)、[第三方程序清单](../third-party-programs.md)与 [Rust 工具链手册](../toolchain-rust.md#artcraft-应用)。
+
 ## 交付
 
 - **提交与合入**：在自己的分支上提交，格式照 CLAUDE.md（中文 `type:说明`，下面每行 `- 描述`）。“一”和“二、三”可以分开合入，各自过

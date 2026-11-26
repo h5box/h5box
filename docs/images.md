@@ -399,7 +399,7 @@ node tools/mkrootfs.mjs box.h5img --apps demo/apps --programs busybox,wordcraft,
 | Firefox 155 | 2,070–2,192 | 1,875–1,976 |
 
 从 `box.exec` 前量到有文档标题和有效画面，每个组合跑两次，次序反转。
-比较两棵只差办公字体层的镜像，两边均用同一份实测桌面程序和简中界面子集。
+比较两棵只差办公字体层的镜像，两边均用同一份桌面程序和简中界面子集。这组在修改光标重画前测量。
 
 **字体**：`--extra fonts:/usr/share/fonts/truetype/<名字>`（Debian 的布局）。镜像里没有 fontconfig 工具（没有 `fc-list`、`fc-cache`），
 用字体的程序按路径读，例如把路径或读出的字节交给生成文档的库。matplotlib 只自带 DejaVu、STIX 等西文字体，中日韩的字画成方框并警告
