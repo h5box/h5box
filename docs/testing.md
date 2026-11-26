@@ -560,14 +560,14 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
   Chromium 再由步骤自己起带开关的浏览器（开关同 `99-display-webgpu`）：`-webgpu` 在页面与 frame 里画、`-both` 走 WebGPU 读回对，计算示例
   （直接与间接 dispatch、错误作用域、编译信息、`clear_texture` 报成校验错误、8 轮跨线程、`destroy()` 得 `Destroyed`），再与 `wgpu-triangle`
   轮流量每帧的数（只记不按速度卡）。WebKit 的 Worker 没有 WebGL 与 WebGPU：四个程序都退出 3。程序包里没有 `wgpu-rs-triangle.wasm`
-  （`apps-g14` 起）时整步跳过，没有另三个（还没有程序包）时只跑 gles 的那几步。集成 `wgpu-rs.test.ts`：Node 里四个程序都得到没有 adapter、
+  （`apps-g14` 起）时整步跳过，没有另三个（`apps-wgrs` 之前的包）时只跑 gles 的那几步。集成 `wgpu-rs.test.ts`：Node 里四个程序都得到没有 adapter、
   原因各说一次、退出码 3，不挂住。本机 Playwright 的 Chromium 158 上 `-webgpu` 画不上页面（`99-display-webgpu` 的 C 程序同样，webgpu.md
-  “浏览器与测试用的开关”），这两步要在工作站的 Chromium 153 上过。
+  “浏览器与测试用的开关”），这两步只在工作站的 Chromium 153 上过。
 - 浏览器步骤 `99-display-egui` 在 Chromium 与带 Xvfb 的 Firefox 上测两种渲染器，核对页面和 frame 的帧、按钮、文本、缩放、关窗和读回像素。
   Playwright 的 Firefox 无法操作跨源 frame 的文档。那一路用 `box.display.input()` 给 Wayland 发键鼠及组字，其余场景通过浏览器事件输入。
   没有 Worker WebGL 2 时核对两个程序的退出码和报错。集成 `egui.test.ts` 在 Node 核对同样的失败。
   两份 rustix ABI 夹具另在原生 Linux 和盒内各自运行，核对输出。
-  工作站用 `apps-egui.tgz` 跑门槛。`H5BOX_EGUI_BENCH=1` 时只量性能，每个场景两次并交换次序。数字不设回归阈值。
+  程序包从 `apps-egui.tgz` 起带这两个示例。`H5BOX_EGUI_BENCH=1` 时只量性能，每个场景两次并交换次序。数字不设回归阈值。
 - 浏览器步骤 `98-agent-desktop`（[agent.md](agent.md) 的“桌面工具”、[display.md](display.md) 的“输入的来源与仲裁”）：页面上的屏幕 1600×1000、
   截图缩到 1356×847，agent 照缩过的图点中 C 客户的窗口；真鼠标按着时 agent 的输入被拒、松开后等过安静时间再做；agent 按着键时用户一动先替它
   松开、下一次调用被告知；点外壳的面板、桌面模式下按任务栏或启动器也算用户的输入；容器变了大小旧坐标被拒、重新截图后点中；“正在操作”的

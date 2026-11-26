@@ -363,8 +363,8 @@ libwayland-egl.so.1、libxkbcommon.so.0 这几个名字（每个程序只认它�
 ### 限制
 
 - eframe 两种渲染器都需要 GPU Worker 支持 WebGL 2。Node 没有 `/dev/gpu`，工作站的 WebKit Worker 没有 WebGL 2。
-- **WebGPU 那条画到页面上、读回只在工作站的 Chromium 153 上核对，这一轮还没跑**：本机只有 Playwright 带的 Chromium 158，它（无头、同样的开关、
-  SwiftShader）上 WebGPU 的 canvas 不上页面、也不进截图，用过表面之后 `mapAsync` 失败（浏览器说 “A valid external Instance reference no longer
+- **WebGPU 那条画到页面上、读回只在工作站的 Chromium 153 上核对过**（82e8dfa 的门槛：页面与 frame 两种都对）。本机 Playwright 带的 Chromium 158
+  （无头、同样的开关、SwiftShader）上 WebGPU 的 canvas 不上页面、也不进截图，用过表面之后 `mapAsync` 失败（浏览器说 “A valid external Instance reference no longer
   exists”），C 的 wgpu-triangle 一样（`99-display-webgpu.mjs` 在本机同样失败），没有表面的计算正常；程序如实退出 4（`read-back-failed`），不挂住。
   没查是 Chromium 的回退还是无头配置的问题（上文“浏览器与测试用的开关”）。Firefox、WebKit 本机没有，没跑。
 - **程序都过 Asyncify**：std 的锁（与 parking_lot）经 libc 的 `syscall()` 进内核，wali-musl 的 `syscall()` 把每个系统调用的导入都带进来，其中有
