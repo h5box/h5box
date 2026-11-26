@@ -278,6 +278,8 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
   要么靠浏览器的 HTTP 缓存重验）；盒里页面与控制面分源；bash 会话中止后多一个换行；单跑集成 11 路时 worker 的 BroadcastChannel。
 - wgpu 自定义后端（分支 `wgpu-custom-backend`，[webgpu.md](webgpu.md)“Rust：wgpu”）：代码、本机测试与文档做完，待工作站上编程序包、
   在 Chromium 153 上核对 WebGPU 那条的画图、量空闲时的数、过回归门槛，再经项目所有者确认合入。
+- eframe 走 h5box-wgpu（egui 示例加只走 WebGPU 的编法，量体积与每帧，给出 eframe 程序默认用哪种渲染器的建议）：写成任务书
+  [tasks/egui-webgpu.md](tasks/egui-webgpu.md)，项目所有者 11-26 安排队友去做。
 - WordCraft 原生版（桌面版与命令行版编进盒子；合成器加 `ext_data_control_v1`，文件对话框用它自带的选择框，不做 zenity）：
   写成任务书 [tasks/wordcraft.md](tasks/wordcraft.md)，项目所有者 11-26 交出去做。
 - wali-musl 的 `syscall()` 不带 fork（项目所有者 11-26 同意，这边做）：现在 std 的锁经 `syscall()` 带进 `SYS_fork`，Rust 程序整个过
