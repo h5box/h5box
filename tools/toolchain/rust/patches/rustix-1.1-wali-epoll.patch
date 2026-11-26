@@ -1,0 +1,13 @@
+Wali-musl and h5box exchange 12-byte epoll events with data at offset 4.
+Rustix's unpacked wasm32 Event instead aligns the 64-bit payload at 8.
+
+--- a/src/event/epoll.rs
++++ b/src/event/epoll.rs
+@@ -230,6 +230,7 @@
+                 not(target_os = "android"),
+             ),
+             target_arch = "x86_64",
++            target_arch = "wasm32",
+         )
+     ),
+     repr(packed)

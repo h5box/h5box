@@ -20,7 +20,17 @@
 # - For 0.38, the libc backend still uses linux-raw-sys's types. Give 0.4
 #   a WALI module based on the x86-64 UAPI (64-bit long, 32-bit pointers)
 #   and teach rustix the corresponding ioctl, epoll and syscall ABI.
+# - With --wali-epoll, also correct the layout of epoll events in rustix 1.1.
 set -eu
+
+wali_epoll=false
+case "${1-}" in
+  --wali-epoll) wali_epoll=true; shift ;;
+esac
+if [ "$#" -ne 0 ]; then
+  echo "usage: $0 [--wali-epoll]" >&2
+  exit 2
+fi
 
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 patch_raw_04() {
@@ -85,7 +95,10 @@ for crate in $(awk '/^name = "(rustix|linux-raw-sys)"$/ { n = $3; getline; v = $
         "$dir/src/backend/libc/fs/syscalls.rs"
       grep -q 'arch != "wasm32"' "$dir/build.rs" && grep -q 'target_arch = "wasm32"' "$dir/src/ioctl/linux.rs" &&
         grep -q 'all(linux_raw_dep, target_env = "musl")' "$dir/src/backend/libc/fs/syscalls.rs" ||
-        { echo "$crate: an edit did not apply" >&2; exit 1; } ;;
+        { echo "$crate: an edit did not apply" >&2; exit 1; }
+      if "$wali_epoll"; then
+        patch --batch --forward --fuzz=0 -d "$dir" -p1 <"$here/patches/rustix-1.1-wali-epoll.patch"
+      fi ;;
   esac
   case "$crate" in
     rustix-0.38.*|linux-raw-sys-0.4.*)
