@@ -435,6 +435,19 @@ sha256 `b43a248e07908f23ddfb72e669b2656e96c36fd8cb34e7c8db444b339c874710`）：=
 `components.tsv` 钉了对应的 `Cargo.lock` 与上游许可文件，其中包括 epaint 自带字体的许可。CJK 使用包里已有的 Noto Sans SC 字体层。
 构建与选特性见 [Rust 工具链手册](toolchain-rust.md#eframe-与-winit-030)。
 
+工作站的 `wordcraft-wltools.meUEHq/apps-egui-data-control-cmsg.tgz` 以 `w10/apps-egui.tgz` 为底，
+只加 `wl-copy.wasm`、`wl-paste.wasm`，原有文件逐字节相同。新包 119,405,690 字节，
+sha256 `1eba5997f1d1af18b9e28ab4bf08fff59ac11353178b87f0cc40b84f7f284d69`。
+
+| 程序 | 链接后（字节） | 预处理后（字节） | gzip -9（字节） | 预处理（秒，峰值 KiB） |
+| --- | ---: | ---: | ---: | ---: |
+| `wl-copy` | 1,405,829 | 1,598,776 | 534,605 | 33.41，309,460 |
+| `wl-paste` | 1,489,638 | 1,679,383 | 559,469 | 33.94，321,120 |
+
+按 `8ad6f03` 在 g14 构建。放进发版输入的有 `dl/wl-clipboard-rs-0.9.4.tar.gz`、`components.tsv` 指定的工具链归档，
+以及 `wheels/wl-copy.crates.txt` 与 `wheels/wl-paste.crates.txt`（两者取 `out/wali-cmsg/crates.txt`）。
+两程序的 crate 许可经核对为宽松许可。出附件时照规则保留许可和补丁，略去仅由宽松许可程序链接且符合规则的源码。
+
 ## 出附件：`tools/release/`
 
 ```sh

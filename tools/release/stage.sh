@@ -39,7 +39,7 @@ H=$IN/h5box-src
 NODE_COMMIT=070b214
 NODE_SHA256=ad478dea26edda1d6d6d9bf290379f4715d3fe642ff4c9d04e04194ad98c2ca6
 # patches/ of the source attachment: this commit's tools/toolchain/patches, rust/patches and wheels/*.patch.
-PATCHES_COMMIT=5a0deae
+PATCHES_COMMIT=8ad6f03
 # What the previous release's source attachment has that nothing in this package was built from any more: the
 # toolchain of its ffmpeg.wasm. (Its h5box-6aa95a0.tar.gz stays when NODE_COMMIT moves on: python3.wasm's prepare-wasm.)
 DROPPED='./h5box/toolchain-3582087.tar.gz'
@@ -128,6 +128,8 @@ rows up | while IFS="$tab" read -r comp file f; do
     licence "$SRC/upstream/$comp/$file" "$m" > "$to"
   done
 done
+# The Rust clipboard clients embed protocol bindings with notices separate from the crates' top-level licences.
+cp --remove-destination "$here/../../LICENSES/wayland-protocols.txt" "$BIN/LICENSES/wl-clipboard-rs/"
 # One directory of an upstream package (components.tsv's part lines); the package goes to archive/ below.
 rows part | while IFS="$tab" read -r comp file h dir u f; do
   [ "$(sha256sum < "$IN/dl/$file" | cut -c1-64)" = "$h" ] || { echo "dl/$file is not $h ($u)" >&2; exit 1; }

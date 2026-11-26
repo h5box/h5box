@@ -73,7 +73,7 @@ h5box/
 │   ├── wasm/         加载时改写 Wasm：内存改为共享导入，导出函数表和全局
 │   ├── portal/       Service Worker、页面侧 client、WebSocket 垫片、前端路由、截图、公网分享
 │   ├── frame/        frame 页面（专用源上）：启动内核、加 CSP、注册并回答 Portal 的 SW
-│   ├── display/      显示：合成器、仲裁、程序登记、画师；页面 screen、shell、desktop、网页窗口 webwin。禁：import 内核（只经 host.ts）
+│   ├── display/      合成器、画师、桌面、输入；两种剪贴板协议共用选区。禁止 import 内核（只经 host.ts）
 │   ├── gpu/          GPU Worker：命令环，GLES、EGL→WebGL 2，webgpu.h→WebGPU；C 侧 toolchain/gles/、webgpu/
 │   ├── audio/        声音的页面一侧（→ audio.js、audio.worklet.js）：每条流一个 AudioContext，Worklet 读共享内存里的环
 │   ├── lite/         精简 box：LiteBox（→ lite.js）、Worker 的服务（→ lite.worker.js）、目录挂载与符号链接、just-bash 补丁

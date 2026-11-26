@@ -10,7 +10,7 @@ h5box-apps-@VERSION@-source/
 │                      LVGL、raylib、Dear ImGui、libxkbcommon 是 GitHub 对该标签或提交的归档，WALI-<提交>-build-files.tar.gz 是 WALI 那个
 │                      提交的构建文件（Makefile、toolchains/）；khronos/、webgpu-headers/ 是按提交取的单个文件；
 │                      llvm/ 的 `llvm-project-23.1.0.src-compiler-rt.tar.gz` 是 builtins 的源码（见“工具链”）
-├── patches/           h5box 对第三方源码的补丁（5a0deae 的 tools/toolchain/patches、rust/patches 与 wheels/*.patch）
+├── patches/           h5box 对第三方源码的补丁（8ad6f03 的 tools/toolchain/patches、rust/patches 与 wheels/*.patch）
 ├── h5box/             toolchain-<提交>.tar.gz：各次构建时的 tools/toolchain/；h5box-<提交>.tar.gz：整个仓库
 │                      （aca413e：0.1.0 时的 prepare-wasm；6aa95a0：0.4.0 起重编、新加的程序所用的 prepare-wasm；
 │                      @NODE_COMMIT@：node.jsexe 的源码与 package-lock.json）
@@ -77,6 +77,7 @@ h5box-apps-@VERSION@-source/
 | `wgpu-rs-triangle.wasm` | rust、khronos、wayland、libxkbcommon、wali-musl、以及 `rust/crates/`（`rust/wgpu-rs-triangle.crates.txt`） | `h5box/toolchain-f28f030.tar.gz` |
 | `foot.desktop` | foot | `h5box/toolchain-68d1d92.tar.gz` |
 | `egui-glow-demo.wasm`、`egui-wgpu-demo.wasm` 与对应桌面文件 | rust、khronos、wayland、libxkbcommon、wali-musl 与 `rust/egui-*-demo.crates.txt` 列出的原始 crate | `h5box/toolchain-5a0deae.tar.gz` |
+| `wl-copy.wasm`、`wl-paste.wasm` | wl-clipboard-rs（上游地址与摘要见 THIRD-PARTY.md）、rust、wali-musl 与 `rust/wl-*.crates.txt` 列出的原始 crate | `h5box/toolchain-8ad6f03.tar.gz` |
 | 别的 `*.desktop`、`*.svg` 与 `foot.png` | —（h5box 的 `tools/toolchain/desktop/`） | `h5box/toolchain-68d1d92.tar.gz`、`h5box/toolchain-8f3a273.tar.gz`（foot 的图标） |
 @WHEEL_SOURCES@
 
@@ -84,7 +85,7 @@ wali-musl 243ec00 与本项目的补丁链进本项目工具链编的每个 C �
 
 ## 不附的源码
 
-一个组件的源码不附，当且仅当它链进或装进的每一个发出去的文件里都没有 copyleft 许可的部件，并且它自己的许可是宽松的、没有分发时要给源码的条款；去留按 `THIRD-PARTY.md` 的“文件”“组件”两张表与 `LICENSES/` 里的许可原文逐个定，许可要逐条读的组件和与它们同在一个文件里的组件照旧附。crate 另按 `LICENSES/rust-crates/crates.tsv` 的许可表达式：每一项都是 MIT、Apache-2.0、BSD-2-Clause、BSD-3-Clause、Unlicense、Unicode-3.0 之一（OR 有一支是即可）。构建脚本（`h5box/`）与补丁（`patches/`）全附。不附的是：
+一个组件的源码不附，当且仅当它链进或装进的每一个发出去的文件里都没有 copyleft 许可的部件，并且它自己的许可是宽松的、没有分发时要给源码的条款；去留按 `THIRD-PARTY.md` 的“文件”“组件”两张表与 `LICENSES/` 里的许可原文逐个定，许可要逐条读的组件和与它们同在一个文件里的组件照旧附。crate 另按 `LICENSES/rust-crates/crates.tsv` 的许可表达式：每一项都是 MIT、Apache-2.0、BSD-2-Clause、BSD-3-Clause、Unlicense、Unicode-3.0、Zlib 之一（OR 有一支是即可）。构建脚本（`h5box/`）与补丁（`patches/`）全附。不附的是：
 
 @OMITTED@
 

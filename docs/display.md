@@ -463,11 +463,20 @@ agent 在操作时（`operator().who` 是 `'agent'`），屏幕上有它指针�
 
 第 3 步之二；浏览器能力第四批起带类型的数据（图片）。盒里程序自己的拖放不做；从盒外拖进来的见“拖入”。
 
-**盒里**（`wl_data_device_manager` 第 3 版，`src/display/clipboard.ts`）：选区是有键盘的程序设的数据源（它提供的类型，被要时往合成器给的
+**普通 Wayland 客户端**（`wl_data_device_manager` 第 3 版，`src/display/clipboard.ts`）：选区可以是程序设的数据源（它提供的类型，被要时往合成器给的
 管道写），或宿主设的数据（按类型的字节：文本是五种文本类型的同一份 UTF-8，粘贴的图片是浏览器给的那个文件，程序要时才读）。程序在拿到键盘之前、以及选区在它有键盘时变了，每个数据设备收到一个新的 `wl_data_offer`（同规范；同一程序的另一个
 窗口拿到键盘不重发）。只认有键盘的程序的 `set_selection`（别的程序的源当即 `cancelled`）；新选区让旧的源 `cancelled`；源被销毁（程序退出）
 时选区清空，有键盘的程序收到 `selection(null)`。错误照规范：一个源用两次 `used_source`，选区的 offer 上 `finish` 是 `invalid_finish`、
 `set_actions` 是 `invalid_offer`，要拖放的源（`set_actions`）设成选区是 `invalid_source`。`start_drag` 的源立刻 `cancelled`。
+
+**剪贴板管理协议**（`ext_data_control_v1` 第 1 版）和 `wl_data_device` 共用选区。控制设备建好时和每次选区变化时都收到 `selection`。
+有数据时先发 `data_offer` 和 MIME 类型列表，空选区发 `selection(null)`。控制设备可以在没有键盘焦点时读写，`set_selection` 无需序号。
+它和普通数据设备都用 `receive` 取数据，源把所选类型的字节写进管道，或由合成器写入嵌入方给的数据。替换选区会取消旧源，销毁当前源会清空选区。
+同一个源只能用一次（`used_source`），设成选区后再加类型报 `invalid_offer`。主选区请求被忽略。
+
+在镜像里点名安装 `wl-copy`、`wl-paste` 后，启用 `box.display` 就能从盒里的 shell 操作选区，例如
+`wl-copy '一段文字'` 和 `wl-paste --no-newline`。传 HTML 或图片时，两个命令都可用 `--type` 指定 MIME 类型。
+数据由提供它的进程持有，该进程退出时选区清空。
 
 **嵌入方**：`readClipboard()` 按 `text/plain;charset=utf-8`、`UTF8_STRING`、`text/plain`、`TEXT`、`STRING` 的次序挑程序提供的类型
 （`STRING` 按 Latin-1 解，其余 UTF-8），经内核的管道读到程序关上为止；程序中途退出就是它写了的那些。`writeClipboard(text)` 的文本以这五种
@@ -490,7 +499,8 @@ agent 在操作时（`operator().who` 是 `'agent'`），屏幕上有它指针�
   frame 里也一样（不要新的 `allow`）。实测：Chromium 的粘贴把剪贴板里的图重新编成 PNG（写进 120 字节、读到 116 字节），像素相同；
   Firefox 155、WebKit 26.6 的无头剪贴板经粘贴给不出图片（`clipboard.write` 成功，按粘贴键来的 `paste` 里什么也没有），所以这两家只用页面里
   造的 `paste` 核对了页面的处理（见“拖入”之后的实测表）。
-- **盒里 → 系统**：有键盘的程序设了带文本的选区，合成器读出文本交给页面；页面在屏幕有键盘焦点、人的手势还算数时
+- **盒里 → 系统**：有键盘的程序设了带文本的选区，合成器读出文本交给页面。程序经 data-control 的另一个连接复制时，
+  合成器按内核给的 PID 核对它和持有键盘的连接是否属于同一个进程。页面在屏幕有键盘焦点、人的手势还算数时
   （`navigator.userActivation.isActive`）写进系统剪贴板：先 `document.execCommand('copy')`，在它同步发的 `copy` 事件里放进文本；没成（没触发 `copy`）再用 `navigator.clipboard.
   writeText`。手势过了就不写（文本只是盒里的选区）。程序是在人按键、点击之后复制的（Ctrl+C、菜单），从按下到写入是几个往返（几毫秒到几十
   毫秒），在手势的时限内。
@@ -503,7 +513,8 @@ agent 在操作时（`operator().who` 是 `'agent'`），屏幕上有它指针�
   都行，Chromium（Playwright 的无头）在页面里被拒（“Write permission denied”，没有授权），在跨源 frame 里被权限策略拦（iframe 的 `allow`
   没有 `clipboard-write`）；没有手势时三家都拒。`paste` 事件在不可编辑的焦点上三家都来（位置不同，见上），`keydown` 被 `preventDefault`
   就不来。Playwright 的 Firefox 不往跨源 iframe 送键，frame 里的 Firefox 没测成。
-- **安全**：盒里的程序**读不到**系统剪贴板，除非人在屏幕上粘贴（那段文本成为盒里的选区，此后拿到键盘的程序都能读，同 Wayland 的选区）；
+- **安全**：人在屏幕上粘贴时，页面把粘贴事件给的数据设为盒里的选区。之后盒内任何能连接 Wayland 的程序都能通过
+  `ext_data_control_v1` 随时读取它，键盘焦点不再是盒内选区的读取条件。盒里的程序拿不到系统剪贴板的其他内容。
   **改得了**系统剪贴板只在人在屏幕上按键、点击之后的手势时限内（浏览器定的，量到：Chromium、Firefox 2 秒内可以、6 秒不行；WebKit 的
   `execCommand` 300 毫秒内可以、2 秒不行，`writeText` 2 秒内可以），而且只有有键盘的程序：人正在用的那个程序可以在人按任何键时改它
   （与网页一样）。没有手势、后台的程序只改得了盒里的
@@ -874,6 +885,7 @@ iOS、Android 的软键盘（整词提交、退格、`inputmode`）。
 | `wp_viewporter`、`wp_viewport` | 1 | `set_source`、`set_destination`，五种错误，见“分数缩放” |
 | `wp_fractional_scale_manager_v1`、`wp_fractional_scale_v1` | 1 | `preferred_scale`（`fractional_scale_exists`），见“分数缩放” |
 | `wl_data_device_manager`、`wl_data_device`、`wl_data_source`、`wl_data_offer` | 3 | 选区（剪贴板）：`set_selection`、`offer`、`receive` → `send`、`cancelled`，见“剪贴板”；从盒外拖进来：`enter`、`motion`、`leave`、`drop`，offer 的 `source_actions`、`action`，`accept`、`set_actions`（`invalid_action_mask`、`invalid_action`）、`receive`、`finish`（`invalid_finish`），见“拖入”；程序自己的拖放不做（`start_drag` 的源立刻 `cancelled`） |
+| `ext_data_control_manager_v1`、`ext_data_control_device_v1`、`ext_data_control_source_v1`、`ext_data_control_offer_v1` | 1 | 与普通数据设备共用选区。支持 `set_selection`、`offer`、`receive` → `send`、`cancelled`，错误 `used_source`、`invalid_offer`。无主选区，见“剪贴板”。 |
 | `zxdg_decoration_manager_v1`、`zxdg_toplevel_decoration_v1` | 1 | `set_mode`、`unset_mode` → `configure`（默认服务端画框），见“窗口管理” |
 | `wp_cursor_shape_manager_v1`、`wp_cursor_shape_device_v1` | 1 | `get_pointer`、`set_shape`（34 个形状，`invalid_shape`），见“子表面与光标” |
 | `h5box_gpu_v1`、`h5box_gpu_surface_v1`（自己的） | 1 | `get_surface`（`surface_exists`、`no_gpu`）、`create_buffer`（`invalid_size`），只在有 GPU Worker 的宿主（页面）上通告，见“OpenGL ES 的窗口” |
@@ -1130,6 +1142,8 @@ URL 起，嵌入页的 CSP 要像对 `kernel.worker.js` 一样放行；frame 模
   frame 的 CSP 为此多放行 `img-src 'self' data:`（frame 文档里只有 h5box 自己的脚本，盒里的东西进不了它的 DOM）。
 - 套接字在 `/run/user/0/wayland-0`（目录 0700，属 root）：box 里的程序默认都是 root；以别的用户跑的程序连不上，要的话由嵌入方
   自己改权限。客户之间互相看不到：拿不到别人的缓冲、截不了图、发不了输入；截图与输入只来自嵌入方。
+- 选区的信任边界是整个盒子。能连接该套接字的程序都能经 data-control 读写选区，包括人在页面上粘贴进来的文本。
+  向系统剪贴板写文本仍要有键盘的进程、屏幕焦点和浏览器认可的手势。
 
 ## 与快照、审计、资源上限的关系
 

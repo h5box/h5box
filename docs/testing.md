@@ -560,6 +560,9 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
   程序包里没有 `wgpu-rs-triangle.wasm`（`apps-g14` 起）时带原因跳过。集成 `wgpu-rs.test.ts`：Node 里程序得到没有 adapter、退出码 3，不挂住。
 - 浏览器步骤 `99-display-egui` 在 Chromium 与带 Xvfb 的 Firefox 上测两种渲染器，核对页面和 frame 的帧、按钮、文本、缩放、关窗和读回像素。
   Playwright 的 Firefox 无法操作跨源 frame 的文档。那一路用 `box.display.input()` 给 Wayland 发键鼠及组字，其余场景通过浏览器事件输入。
+- 剪贴板控制协议的门槛用带 `wl-copy`、`wl-paste` 的程序包。`affected` 的计划须包含
+  `display-data-control.test.ts` 与 Chromium、Firefox 的 `99-display-data-control.mjs`，没有选到时经 `--plan-file` 加上。
+  两个浏览器还要有 `egui-glow-demo`，验证普通 Wayland 客户端和两个命令互通。WebKit 只作记录。
   没有 Worker WebGL 2 时核对两个程序的退出码和报错。集成 `egui.test.ts` 在 Node 核对同样的失败。
   两份 rustix ABI 夹具另在原生 Linux 和盒内各自运行，核对输出。
   工作站用 `apps-egui.tgz` 跑门槛。`H5BOX_EGUI_BENCH=1` 时只量性能，每个场景两次并交换次序。数字不设回归阈值。

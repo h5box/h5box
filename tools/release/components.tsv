@@ -146,6 +146,7 @@ pin	66c0061	build-gles.sh	demos_sha256 EGL/egl.h EGL/eglext.h EGL/eglplatform.h 
 pin	f28f030	build-wayland.sh	wayland_sha256 protocols_sha256 xkbcommon_sha256 sdl3_sha256
 pin	f28f030	build-gles.sh	demos_sha256 EGL/egl.h EGL/eglext.h EGL/eglplatform.h KHR/khrplatform.h GLES2/gl2.h GLES2/gl2ext.h GLES2/gl2platform.h GLES3/gl3.h GLES3/gl3platform.h
 pin	f28f030	rust/Dockerfile	RUST_SRC_SHA256
+pin	8ad6f03	rust/build-wl-clipboard.sh	sha256
 
 up	wayland	wayland-1.24.0.tar.xz	COPYING
 up	wayland-protocols	wayland-protocols-1.45.tar.xz	COPYING
@@ -172,10 +173,13 @@ up	webgpu-headers	LICENSE	LICENSE
 up	raylib	raylib-6.2.tar.gz	LICENSE src/external/glfw/LICENSE.md src/external/stb_image_resize2.h
 up	imgui	imgui-1.93.0.tar.gz	LICENSE.txt
 up	noto-sans-sc	18_NotoSansSC.zip	LICENSE
+up	wl-clipboard-rs	wl-clipboard-rs-0.9.4.tar.gz	LICENSE-MIT LICENSE-APACHE
 
 cargo	wgpu-rs-triangle	f28f030	rust/wgpu-rs-triangle/Cargo.lock
 cargo	egui-glow-demo	5a0deae	rust/egui-demo/Cargo.lock
 cargo	egui-wgpu-demo	5a0deae	rust/egui-demo/Cargo.lock
+cargo	wl-copy	8ad6f03	rust/wl-clipboard/Cargo.lock
+cargo	wl-paste	8ad6f03	rust/wl-clipboard/Cargo.lock
 
 crate-licence	profiling	1.0.18	LICENSE-APACHE	https://raw.githubusercontent.com/aclysma/profiling/8271551172eb6fa4cba47369aedd93790c623df9/LICENSE-APACHE	10d30a673cd5e9349bdc02aeb48f14b3386d27d0da32df8f0a555d4aa16aa551
 crate-licence	profiling	1.0.18	LICENSE-MIT	https://raw.githubusercontent.com/aclysma/profiling/8271551172eb6fa4cba47369aedd93790c623df9/LICENSE-MIT	c8167fdeeed46d3f244d3f85c5bf998ce889343691c32be2c61a8bc4b5c08333
@@ -236,9 +240,12 @@ omit	upstream	annotated-types
 omit	upstream	six
 omit	upstream	cppy
 omit	upstream	cycler
+omit	upstream	wl-clipboard-rs
 omit	upstream	linux-uapi	Linux-syscall-note
 omit	crates	ripgrep
 omit	crates	fd
 omit	crates	jiter
 omit	crates	pydantic-core
 omit	crates	rpds-py
+omit	crates	wl-copy
+omit	crates	wl-paste

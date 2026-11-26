@@ -12,6 +12,7 @@ rust/
 ├── rustix-038-check/    rustix 0.38 的 WALI ABI 夹具
 ├── rustix-epoll-check/  rustix 1.1 的 epoll 回归夹具
 ├── wgpu-rs-triangle/    wgpu 30 的 GLES 三角形示例
+├── wl-clipboard/       wl-copy、wl-paste 的上游锁文件，配方 build-wl-clipboard.sh
 └── patches/             Rust 标准库及第三方 crate 补丁
 ```
 

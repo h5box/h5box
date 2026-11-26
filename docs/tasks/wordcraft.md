@@ -120,6 +120,18 @@ WordCraft 是第一个。
 2. 再做“一”。它和 WordCraft 无关，可以先合入。
 3. 最后做“二”“三”。
 
+探路编译（11-26，`77a530b`，g14）用
+`cargo build --locked --release --keep-going --target wasm32-wali-linux-musl -Zbuild-std=std,panic_abort -p wordcraft -p wordcraft-cli`。
+首批错误是 `linux-raw-sys` 缺目标模块、winit 的 X11 依赖条件、wgpu-core 的 Vulkan 条件和 CLI 的
+`use_font_store` 被隐藏。宿主的 `harfbuzz-subset-sys` 误用 `wali-c++`，找不到 `cassert`。
+在临时容器补宿主 `g++`、设 `HOST_CXX` 后生成了宿主 HarfBuzz 的静态库。
+
+临时应用 rustix 补丁后，目标的 `cargo check` 还报 rfd 同时选中原生与网页实现。
+这份锁文件有多个 `linux-raw-sys` 版本，须先不带目标执行 `cargo fetch --locked`，Cargo patch 键按版本区分。
+初始 WALI 依赖图没有 `aws-lc-rs`，本轮未验证原生特性打开后的 ring 和最终链接。
+第一步已用 `wl-clipboard-rs` 0.9.4 验证 data-control。WordCraft 钉的是同一版 libc 0.2.191，可以复用
+`libc-0.2-wali-cmsg.patch` 修正纯 Rust Wayland 后端收发文件描述符的布局。
+
 ### 一、合成器：`ext_data_control_v1`
 
 1. **协议表**：在 `protocol.ts` 加四个接口（`ext_data_control_manager_v1`、`_device_v1`、`_source_v1`、`_offer_v1`），都是第 1 版，
