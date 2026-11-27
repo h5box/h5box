@@ -529,13 +529,13 @@ WordCraft 0.18.1 从 `77a530b1796b7d19cfac3242502bf294751606b9` 构建，配方�
 三步 209 秒，得到 `CHECK-DONE`。
 校验了两份附件的摘要、许可文本、字体文件与别名、桌面条目、图标，以及 `654d97d` 的补丁。
 
-合入 main 时两边的程序合在工作站的 `w10/apps-wcb.tgz` 里（回归默认用它）：= `apps-wordcraft.tgz` 只换 `bash.wasm`（取自
+合入 main 时两边的程序合在工作站的 `w10/apps-wcb.tgz` 里：= `apps-wordcraft.tgz` 只换 `bash.wasm`（取自
 `apps-bsig.tgz`，sha256 `db4ee855dcdcd228d5b11edcb3c8ac7da5fcc0261493e1c8e2bfada872f27013`），140 个文件里别的逐字节相同；
 `apps-clip.tgz` 的 135 个文件都在，多出的是上表 5 个。桌面条目与图标没有 CR。整包 180,019,064 字节，sha256
 `c8b74b0ffe0a9f2a6d605a267a2d41fcb98b5bfaafd136e813f493e1ae416a26`。
 
 wali-musl 的 `syscall()` 不再带 fork 以后（[toolchain.md](toolchain.md)“现在的镜像”），只为锁链进 `syscall()` 的 Rust 程序重编，
-不再过 Asyncify：工作站的 `w10/apps-sc1.tgz` = `apps-wcb.tgz` 只换下表 10 个程序，140 个文件里别的 130 个逐字节相同，文件名、次序、
+不再过 Asyncify：工作站的 `w10/apps-sc1.tgz`（回归默认用它）= `apps-wcb.tgz` 只换下表 10 个程序，140 个文件里别的 130 个逐字节相同，文件名、次序、
 属主与时间同底包。整包 161,980,468 字节（底包 180,019,064），sha256 `95719460b0ad532a9732faff9654d36ef9e6faed82c174248109248d7c530727`。
 10 个程序都用 `063ca2e` 在 `h5box-toolchain-rust:sc1` 上编（wgpu-rs 的四个用 `rust/build-wgpu-rs.sh`，eframe 的四个用 `rust/build-egui.sh`，
 WordCraft 两个用 `rust/build-craft.sh rust/craft/wordcraft.env`；前缀同前），`prepare-wasm.mjs` 预处理（wgpu-rs 与 eframe 加 `-O`，WordCraft 不加），
