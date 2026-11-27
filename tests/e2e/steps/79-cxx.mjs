@@ -42,12 +42,15 @@ export default async function ({ page, step, assert, has, capture }) {
       assert.equal(await has(`${CXX_DIR}/libcxa.so`), true);
     });
 
-    const c = CXX_CASES[9];
-    await step(c.name, async () => {
-      const r = await capture(`${PROG_DIR}/${c.prog}`, c.args.map((a) => (a === '$DIR' ? CXX_DIR : a)));
-      const problem = checkCxx(c, r.code, r.out);
-      assert.equal(problem, null, `${problem}\n${r.out}`);
-    });
+    const cxxCases = CXX_CASES.filter((c) => c.browser);
+    assert.ok(cxxCases.length > 0, 'no CXX_CASES marked for browser');
+    for (const c of cxxCases) {
+      await step(c.name, async () => {
+        const r = await capture(`${PROG_DIR}/${c.prog}`, c.args.map((a) => (a === '$DIR' ? CXX_DIR : a)));
+        const problem = checkCxx(c, r.code, r.out);
+        assert.equal(problem, null, `${problem}\n${r.out}`);
+      });
+    }
   } finally {
     await served.close();
   }

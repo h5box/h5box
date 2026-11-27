@@ -64,10 +64,16 @@ export default async function ({ page, step, assert, capture, root, url, request
       );
       const setup = await sh(GIT_LAYOUT + GIT_HTTP_LAYOUT + netSetup(servers.target, { git: true }));
       assert.equal(setup.code, 0, setup.out);
-      // Representative cases; the full CURL_H2_CASES and GIT_H2_CASES matrices run in outnet-h2.test.ts.
-      await cases([CURL_H2_CASES[0], CURL_H2_CASES[2]]);
+      // Representative cases marked with `browser` in h2-cases.ts; full matrices run in outnet-h2.test.ts.
+      const curlCases = CURL_H2_CASES.filter((c) => c.browser);
+      assert.ok(curlCases.length > 0, 'no CURL_H2_CASES marked for browser');
+      await cases(curlCases);
     });
-    await step('HTTP/2: git clone, push and fetch through a Wisp gateway', () => cases([GIT_H2_CASES[0]]));
+    await step('HTTP/2: git clone, push and fetch through a Wisp gateway', () => {
+      const gitCases = GIT_H2_CASES.filter((c) => c.browser);
+      assert.ok(gitCases.length > 0, 'no GIT_H2_CASES marked for browser');
+      return cases(gitCases);
+    });
   } finally {
     await page.evaluate(async () => {
       await window.outbox?.shutdown();

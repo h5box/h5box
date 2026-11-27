@@ -13,6 +13,8 @@ export interface PyCase {
   name: string;
   script: string;
   expected: string;
+  /** Why the browser runs this representative case (with docs/testing.md record where applicable). */
+  browser?: string;
 }
 
 /** What every case script starts with: $T is the cases' scratch directory, and the current one. */
@@ -452,6 +454,7 @@ export const PY_CASES: PyCase[] = [
   },
   {
     name: 'threads: threading, queue, ThreadPoolExecutor',
+    browser: 'CPython threads in browser Web Workers (docs/testing.md: WebKit 45-python threads)',
     script: `
       python3 - <<'EOF'
       import queue, threading, time
@@ -559,6 +562,7 @@ export const PY_CASES: PyCase[] = [
   },
   {
     name: 'signals: alarm, handlers, timers, KeyboardInterrupt in sleep and input()',
+    browser: 'Signal delivery and Asyncify poll in browser Web Workers',
     script: `
       python3 - <<'EOF'
       import os, signal, time

@@ -80,10 +80,14 @@ export default async function ({ page, step, assert, root, url, requested }) {
       const sh = (script) => run('/bin/sh', ['-c', `set -e\n${netVars(servers.target)}${script}`]);
       await step('outbound network: curl and git over HTTPS through Wisp (16 MiB down/up, clone/push/fetch)', async () => {
         await page.evaluate(([file, text]) => window.outbox.writeFile(file, text), [`${NET_DIR}/ca.crt`, servers.target.ca]);
-        // Seed $T/hs that GIT_HTTP_CASES[2] fetches into; the full matrix runs in outnet-http.test.ts.
+        // Seed $T/hs that the HTTPS git fetch case fetches into; full matrices run in outnet-http.test.ts.
         const setup = await sh(`${GIT_LAYOUT}${GIT_HTTP_LAYOUT}${netSetup(servers.target, { git: true })}\ngit clone -q "$HTTP/cgi-bin/git/repo.git" "$T/hs"`);
         assert.equal(setup.code, 0, setup.out);
-        for (const c of [CURL_CASES[5], GIT_HTTP_CASES[2]]) {
+        const curlCases = CURL_CASES.filter((c) => c.browserOutbound);
+        const gitCases = GIT_HTTP_CASES.filter((c) => c.browserOutbound);
+        assert.ok(curlCases.length > 0, 'no CURL_CASES marked for outbound browser');
+        assert.ok(gitCases.length > 0, 'no GIT_HTTP_CASES marked for outbound browser');
+        for (const c of [...curlCases, ...gitCases]) {
           const r = await sh(c.script);
           assert.equal(r.code, 0, `${c.name}\n${r.out}`);
           assert.equal(r.out, c.expected, c.name);

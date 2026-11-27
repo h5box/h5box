@@ -45,9 +45,10 @@ export default async function ({ page, step, assert, has, capture, type, expectO
     }
   });
 
-  // Representative browser worker/signal cases (docs/testing.md: WebKit threads); the full PY_CASES & PY_HTTP_CASES matrices run in python.test.ts.
-  const cases = PY_CASES.filter((c) => /^(threads|signals)/.test(c.name));
+  // Representative browser worker/signal cases marked with `browser` in python-cases.ts; full matrices run in python.test.ts.
+  const cases = PY_CASES.filter((c) => c.browser);
   await step('python: threads and signals in browser workers', async () => {
+    assert.ok(cases.length > 0, 'no PY_CASES marked for browser');
     for (const c of cases) {
       const t0 = performance.now();
       const r = await sh(PY_VARS + c.script);
@@ -70,7 +71,8 @@ export default async function ({ page, step, assert, has, capture, type, expectO
       } finally {
         await served.close();
       }
-      const extCases = [pyExtCases('plain')[0], ...pyExtCases('async').filter((c) => /fork/.test(c.name))];
+      const extCases = [...pyExtCases('plain'), ...pyExtCases('async')].filter((c) => c.browser);
+      assert.ok(extCases.length > 0, 'no pyExtCases marked for browser');
       for (const c of extCases) {
         const t1 = performance.now();
         const r = await sh(c.script);

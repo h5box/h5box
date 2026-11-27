@@ -87,6 +87,7 @@ const lines = (...l: string[]): string => [...l, ''].join('\n');
 export const CURL_H2_CASES: NetCase[] = [
   {
     name: 'HTTPS: HTTP/2 by ALPN by default, HTTP/1.1 on request, --http2 falls back where there is only HTTP/1.1',
+    browser: 'HTTP/2 ALPN negotiation over browser Wisp WebSocket gateway',
     script: `
       curl -sS --cacert "$H2CA" -w '%{http_version}\\n' "$H2/h2/proto"
       curl -sS --cacert "$H2CA" -I -o $T/head "$H2/h2/proto"
@@ -110,6 +111,7 @@ export const CURL_H2_CASES: NetCase[] = [
   {
     // The server answers only when all six wait at once: they were in flight together.
     name: 'six requests at once on one connection (--parallel)',
+    browser: 'Multiplexed parallel HTTP/2 streams over browser Wisp WebSocket gateway',
     script: `
       curl -sS --cacert "$H2CA" --parallel --parallel-max 10 -o "$T/p#1" "$H2/h2/barrier?n=6&i=[1-6]"
       cat $T/p1 $T/p2 $T/p3 $T/p4 $T/p5 $T/p6 > $T/p
@@ -182,6 +184,7 @@ export const CURL_H2_CASES: NetCase[] = [
 export const GIT_H2_CASES: NetCase[] = [
   {
     name: 'git clone, push and fetch over HTTP/2; http.version=HTTP/1.1 goes back',
+    browser: 'git-remote-http over HTTP/2 through Wisp gateway (docs/testing.md: WebKit 43-curl-h2 timeout)',
     script: `
       cd "$T" && rm -rf g2 g2b
       GIT_TRACE_CURL=$T/clone.trace git -c http.sslCAInfo="$H2CA" clone -q "$H2/cgi-bin/git/repo.git" g2

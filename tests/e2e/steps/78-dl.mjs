@@ -1,8 +1,8 @@
 // Dynamic loading in the browser (docs/dynamic-loading.md): the full suite
 // (basic, needed, fork, errors, 255 libs) runs under Node
-// (tests/integration/dl.test.ts). Here we keep the browser-engine cases:
-// multi-worker threads + TLS (DL_CASES[2]), Wasm exceptions inside a .so
-// (DL_CASES[5]), and synchronous compilation of 4/16 MB modules plus growing a
+// (tests/integration/dl.test.ts). Here we keep the browser-engine cases marked
+// with `browser` in dl-cases.ts (multi-worker threads + TLS, Wasm exceptions
+// inside a .so), plus synchronous compilation of 4/16 MB modules and growing a
 // WebAssembly.Table to 2^20 slots in a Web Worker.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -23,7 +23,9 @@ export default async function ({ page, step, assert, has, capture }) {
       assert.equal(await has(`${LIB_DIR}/libsqlite.so`), true);
     });
 
-    for (const c of [DL_CASES[2], DL_CASES[5]]) {
+    const dlCases = DL_CASES.filter((c) => c.browser);
+    assert.ok(dlCases.length > 0, 'no DL_CASES marked for browser');
+    for (const c of dlCases) {
       await step(c.name, async () => {
         const t0 = performance.now();
         const r = await capture(PROG, c.args);

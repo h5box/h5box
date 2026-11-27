@@ -48,8 +48,12 @@ export default async function ({ page, step, assert, has, capture, root }) {
         ${git ? GIT_LAYOUT + GIT_HTTP_LAYOUT : ''}
         ${netSetup(target, { git })}`);
       assert.equal(setup.code, 0, setup.out);
-      // Representative in-box HTTPS cases; the full CURL_CASES and GIT_HTTP_CASES matrices run in curl.test.ts and git-http.test.ts.
-      for (const c of [CURL_CASES[6], ...(git ? [GIT_HTTP_CASES[3]] : [])]) {
+      // Representative in-box HTTPS cases marked with `browser` in http-cases.ts; full matrices run in curl.test.ts and git-http.test.ts.
+      const curlCases = CURL_CASES.filter((c) => c.browser);
+      const gitCases = git ? GIT_HTTP_CASES.filter((c) => c.browser) : [];
+      assert.ok(curlCases.length > 0, 'no CURL_CASES marked for browser');
+      if (git) assert.ok(gitCases.length > 0, 'no GIT_HTTP_CASES marked for browser');
+      for (const c of [...curlCases, ...gitCases]) {
         const r = await sh(c.script);
         assert.equal(r.code, 0, `${c.name}\n${r.out}`);
         assert.equal(r.out, c.expected, c.name);

@@ -122,6 +122,8 @@ export interface CxxCase {
   absent?: RegExp[];
   /** The exit status, 128 + the signal for a signal (default 0). */
   status?: number;
+  /** Why the browser runs this representative case (with docs/testing.md record where applicable). */
+  browser?: string;
 }
 
 const DESTRUCTOR = /^destructor: /m;
@@ -190,6 +192,7 @@ export const CXX_CASES: CxxCase[] = [
   },
   {
     name: 'c++: across libraries: each way of throwing and catching, by type, rethrow, dynamic_cast, in a thread',
+    browser: 'C++ WebAssembly exceptions and dynamic_cast across .so libraries and browser worker threads (V8/SpiderMonkey/JSC)',
     prog: 'cxxdl',
     args: ['cross', '$DIR'],
     expect: [/^cross: 0 failure\(s\)$/m],

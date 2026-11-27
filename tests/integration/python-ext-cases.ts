@@ -274,15 +274,20 @@ const pybind11: PyCase = {
   ),
 };
 
-/** The groups above for `site`; the representative ones the browsers run too are marked. */
-export function pyExtCases(site: ExtSite): (PyCase & { browser: boolean })[] {
+/** The groups above for `site`; the representative ones the browsers run carry a `browser` reason. */
+export function pyExtCases(site: ExtSite): PyCase[] {
   return [
-    { ...callSites(site), browser: true },
-    { ...module(site), browser: false },
-    { ...threads(site), browser: true },
-    { ...processes(site), browser: true },
-    { ...xxlimited(site), browser: false },
-    ...(site === 'plain' ? [{ ...pybind11, browser: true }] : []),
+    { ...callSites(site), ...(site === 'plain' ? { browser: 'C extension call trampoline in browser Web Workers' } : {}) },
+    module(site),
+    threads(site),
+    {
+      ...processes(site),
+      ...(site === 'async'
+        ? { browser: 'Asyncify fork() inside a C extension callback in browser Web Workers (docs/testing.md: Chromium 45-python C extension modules)' }
+        : {}),
+    },
+    xxlimited(site),
+    ...(site === 'plain' ? [pybind11] : []),
   ];
 }
 

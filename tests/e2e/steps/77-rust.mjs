@@ -24,12 +24,15 @@ export default async function ({ step, assert, has, capture }) {
     assert.equal(r.out, '/usr/bin/rg\n/usr/bin/fd\nrg, fd\n');
   });
 
-  const c = RUST_CASES[5];
-  await step(c.name, async () => {
-    const t0 = performance.now();
-    const r = await sh(c.script);
-    assert.equal(r.code, 0, r.out);
-    assert.equal(r.out, c.expected);
-    if (process.env.VERBOSE) console.log(`  ${Math.round(performance.now() - t0)} ms`);
-  });
+  const rustCases = RUST_CASES.filter((c) => c.browser);
+  assert.ok(rustCases.length > 0, 'no RUST_CASES marked for browser');
+  for (const c of rustCases) {
+    await step(c.name, async () => {
+      const t0 = performance.now();
+      const r = await sh(c.script);
+      assert.equal(r.code, 0, r.out);
+      assert.equal(r.out, c.expected);
+      if (process.env.VERBOSE) console.log(`  ${Math.round(performance.now() - t0)} ms`);
+    });
+  }
 }

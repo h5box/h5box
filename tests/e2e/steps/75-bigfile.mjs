@@ -274,9 +274,10 @@ export default async function ({ page, step, assert, capture, has, url, root, re
       assert.deepEqual(info, { path: '/mnt/blobs', fstype: 'blobfs', writable: 'never', files: 2, directories: 1, bytes: 3 * MiB + 17 + 11 });
     });
 
-    // Pure VFS/CLI cases (dd/cp/tar, open-unlinked, vfat, git, sqlite, small ffmpeg) run in tests/integration/bigfile.test.ts;
-    // keep the browser-host cases here (Blob mount read-only semantics and >4 GiB sparse file under OPFS quota).
-    for (const c of [BIGFILE_CASES[1], BIGFILE_CASES[2]]) {
+    // Pure VFS/CLI cases run in tests/integration/bigfile.test.ts; run only entries marked with `browser` in bigfile-cases.ts.
+    const bigfileCases = BIGFILE_CASES.filter((c) => c.browser);
+    assert.ok(bigfileCases.length > 0, 'no BIGFILE_CASES marked for browser');
+    for (const c of bigfileCases) {
       await step(`bigfile: ${c.name}`, async () => {
         if (c.needs && !(await p.evaluate((n) => window.h5box.exists(`/usr/bin/${n}`), c.needs))) return console.log(`     (no ${c.needs})`);
         const r = await sh(p, c.script, { W: '/mnt/work', B: '/mnt/blobs', RAND_SHA: randSha, BIG: String(big), PATH: '/usr/bin:/bin' });

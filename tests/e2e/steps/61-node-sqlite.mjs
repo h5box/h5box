@@ -29,10 +29,14 @@ export default async function ({ page, step, assert, has, requested }) {
     // A runtime built without its native library has no node:sqlite.
     if ((await run(['/bin/sh', '-c', 'mkdir -p /tmp/sq && node -p process.versions.sqlite'])).out === 'undefined\n') return;
     await step('Node.js: node:sqlite (worker threads locking each other out in browser workers)', async () => {
-      const c = NODE_CASES[1];
-      const r = await run(['/usr/bin/node', '/tmp/sq/case1.js'], { '/tmp/sq/case1.js': c.script });
-      assert.equal(r.code, 0, `${c.name}\n${r.out}`);
-      assert.equal(r.out, c.expected, c.name);
+      const cases = NODE_CASES.filter((c) => c.browser);
+      assert.ok(cases.length > 0, 'no NODE_CASES marked for browser');
+      for (const [i, c] of cases.entries()) {
+        const file = `/tmp/sq/case${i}.js`;
+        const r = await run(['/usr/bin/node', file], { [file]: c.script });
+        assert.equal(r.code, 0, `${c.name}\n${r.out}`);
+        assert.equal(r.out, c.expected, c.name);
+      }
     });
   } finally {
     await page.evaluate(async () => {
