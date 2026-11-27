@@ -29,6 +29,7 @@
 // are in progress in a box; one more fails (EAGAIN) rather than waiting.
 
 import { O_RDWR, POLLIN, POLLOUT, S_IFCHR, signalName } from '../shared/abi.ts';
+import { decodeOsBytes } from '../shared/codec.ts';
 import { E, KError } from '../shared/errno.ts';
 import { DEFAULT_MAX_COMMAND_CALLS, HOST_COMMAND_NAME, HOST_COMMAND_PIECE } from '../shared/hostcmd.ts';
 import { makedev } from './devices.ts';
@@ -162,12 +163,11 @@ class HostCommandFile extends File {
     const envc = view.getUint32(4, true);
     const tty = view.getUint32(8, true);
     const strings: string[] = [];
-    const decoder = new TextDecoder();
     let at = 12;
     for (let i = 0; i < argc + envc; i++) {
       const end = body.indexOf(0, at);
       if (end < 0) throw new KError(E.INVAL);
-      strings.push(decoder.decode(body.subarray(at, end)));
+      strings.push(decodeOsBytes(body.subarray(at, end)));
       at = end + 1;
     }
     if (argc < 1) throw new KError(E.INVAL);

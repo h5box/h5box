@@ -38,6 +38,7 @@
 
 import * as A from '../shared/abi.ts';
 import { MAX_IO_BYTES, type SyscallClient } from '../shared/channel.ts';
+import { decodeOsBytes } from '../shared/codec.ts';
 import { E } from '../shared/errno.ts';
 import { K } from '../shared/kcalls.ts';
 import type { DlModule, WorkerToKernel } from '../kernel/platform.ts';
@@ -605,7 +606,7 @@ export class DynamicLinker {
     const p = this.libsAt + i * L_SIZE + L_PATH;
     let end = u8.indexOf(0, p);
     if (end < 0 || end > p + PATH_MAX) end = p + PATH_MAX;
-    return new TextDecoder().decode(u8.slice(p, end));
+    return decodeOsBytes(u8.subarray(p, end));
   }
 
   /** The committed entry loaded from `path`, or of the kernel's content `id`; -1 if none. */

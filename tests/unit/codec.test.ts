@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { Channel, SyscallServer } from '../../src/shared/channel.ts';
-import { CodecOverflow, Decoder, Encoder, decodeOsBytes, encodeOsBytes, osBytesLength, type KValue } from '../../src/shared/codec.ts';
+import { CodecOverflow, Decoder, Encoder, decodeOsBytes, encodeOsBytes, osBytesLength, utf8Decode, type KValue } from '../../src/shared/codec.ts';
 import { packStat, unpackStat, type KStat } from '../../src/shared/kcalls.ts';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -52,6 +52,16 @@ describe('syscall message codec', () => {
     // Distinct invalid bytes stay distinct and do not collide with U+FFFD.
     assert.notEqual(decodeOsBytes(new Uint8Array([0xfe])), decodeOsBytes(new Uint8Array([0xff])));
     assert.notEqual(decodeOsBytes(new Uint8Array([0xff])), '\ufffd');
+  });
+
+  it('keeps a leading byte-order mark: names, arguments and strings through the channel', () => {
+    const raw = new Uint8Array([0xef, 0xbb, 0xbf, 0x61]);
+    assert.equal(decodeOsBytes(raw), '\ufeffa');
+    assert.equal(decodeOsBytes(new Uint8Array([0xef, 0xbb, 0xbf, 0xff])), '\ufeff\udcff');
+    assert.deepEqual(encodeOsBytes(decodeOsBytes(raw)), raw);
+    assert.equal(utf8Decode(raw), '\ufeffa');
+    assert.equal(roundTrip('\ufeffa'), '\ufeffa');
+    assert.notEqual(roundTrip('\ufeffa'), roundTrip('a'));
   });
 
   it('round-trips nested structures and byte arrays', () => {

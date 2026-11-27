@@ -30,8 +30,9 @@ const T_OBJECT = 9;
 const T_BIGINT = 10;
 
 const textEncoder = new TextEncoder();
-const textDecoder = new TextDecoder('utf-8');
-const fatalTextDecoder = new TextDecoder('utf-8', { fatal: true });
+// ignoreBOM: a leading EF BB BF is part of the name, argument or text, not a mark to drop.
+const textDecoder = new TextDecoder('utf-8', { ignoreBOM: true });
+const fatalTextDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 export class CodecOverflow extends Error {
   constructor() {

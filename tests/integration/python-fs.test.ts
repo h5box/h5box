@@ -209,6 +209,22 @@ print(os.lstat(b"/tmp/raw-link").st_size, os.readlink(b"/tmp/raw-link").hex())
     }
   });
 
+  it('keeps a leading byte-order mark in names and arguments', async () => {
+    const out = await py(
+      t,
+      `
+import os, subprocess, sys, tempfile
+d = tempfile.mkdtemp().encode()
+for n in (b"\\xef\\xbb\\xbfbom", b"bom"):
+    open(os.path.join(d, n), "w").close()
+print(sorted(n.hex() for n in os.listdir(d)))
+r = subprocess.run([sys.executable, "-c", "import os,sys; print(os.fsencode(sys.argv[1]).hex(), os.environb[b'B'].hex())", b"\\xef\\xbb\\xbfa"], env={b"B": b"\\xef\\xbb\\xbfb"}, capture_output=True)
+print(r.stdout.decode().strip(), r.stderr.decode())
+`,
+    );
+    assert.equal(out, "['626f6d', 'efbbbf626f6d']\nefbbbf61 efbbbf62 \n");
+  });
+
   it('readv/writev/preadv/pwritev reject IOV_MAX and 32-bit ssize_t overflow with EINVAL', async () => {
     const out = await py(
       t,
