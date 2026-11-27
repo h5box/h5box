@@ -233,7 +233,13 @@ async function checkBuiltInFileDialog(p, w, assert, expected) {
   await input(p, [...press('Tab'), ...press('Tab'), ...press('Tab')]);
   await input(p, [...keysFor(SAVE_AS_NAME), ...press('Enter')]);
   await waitFor(title, (name) => name === savedTitle, 'built-in Open reopens the saved document');
-  assert.equal(await documentText(p, SAVE_AS_PATH, assert), expected);
+
+  // input() queues the keys. Wait for the document or typing can still change the chooser's file name.
+  // Use the browser's keyboard without clicking the reopened document.
+  await p.keyboard.press('End');
+  await p.keyboard.press('Shift+Digit1');
+  await dirtyDocument(p, w);
+  assert.equal(await save(p, SAVE_AS_PATH, assert), expected + '!');
 }
 
 async function checkEguiInterop(p, assert, wordWindow, expected) {
@@ -271,7 +277,6 @@ async function checkEguiInterop(p, assert, wordWindow, expected) {
   await closeWindow(p, eguiWindow.id);
   const exit = await waitFor(() => p.evaluate(() => window.eguiRun.result), Boolean, 'egui closes');
   assert.equal(exit.exitCode, 0, JSON.stringify(exit));
-  return fromEgui;
 }
 
 export default async function ({ page, step, skip, assert, root, browserName }) {
@@ -336,16 +341,27 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         const edited = OPENING_LINE + 'x' + CHINESE_EDIT;
         assert.equal(await save(p, DOCUMENT_PATH, assert), edited);
         const pasted = await checkDocumentClipboard(p, w, assert, edited);
-        if (!frame && browserName === 'chromium') {
-          const fromEgui = await checkEguiInterop(p, assert, w, pasted);
-          await checkBuiltInFileDialog(p, w, assert, fromEgui);
-        }
+        if (!frame && browserName === 'chromium') await checkEguiInterop(p, assert, w, pasted);
         await closeWindow(p, w.id);
         if (launched) await launchedWordCraftGone(p);
         else {
           const result = await wordCraftResult(p);
           assert.equal(result.exitCode, 0, JSON.stringify(result));
         }
+      }));
+    }
+
+    if (browserName !== 'webkit') {
+      await step('WordCraft accepts typing after reopening a DOCX', () => withPage(false, async (p) => {
+        // Rich paste can introduce Aptos; use a document made with a font the box has.
+        await createDocument(p, assert);
+        await startWordCraft(p, DOCUMENT_PATH, true);
+        const w = await paintedWindow(p);
+        await clickIn(p, w.x + 330, w.y + 295);
+        await p.waitForFunction(focusedIme, null, { timeout: 10000 });
+        await checkBuiltInFileDialog(p, w, assert, OPENING_LINE);
+        await closeWindow(p, w.id);
+        await launchedWordCraftGone(p);
       }));
     }
   } finally {
