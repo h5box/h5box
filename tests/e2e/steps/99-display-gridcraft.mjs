@@ -206,10 +206,7 @@ async function enterBuiltInChooserPath(p, w, targetPath, assert) {
       .then(() => true, () => false);
   }
   assert.ok(focused, 'the File name field gets focus');
-  const submit = await tool(p, 'desktop_input', {
-    // The typed text can overtake a shortcut sent just before it (it is no key): select, wait, then type.
-    actions: [{ type: 'key', keys: 'ctrl+a' }, { type: 'wait', ms: 300 }, { type: 'type', text: targetPath }, { type: 'wait', ms: 300 }, { type: 'key', keys: 'Return' }],
-  });
+  const submit = await tool(p, 'desktop_input', { actions: [{ type: 'key', keys: 'ctrl+a' }, { type: 'type', text: targetPath }, { type: 'key', keys: 'Return' }] });
   assert.equal(submit.isError, false, submit.content);
 }
 
