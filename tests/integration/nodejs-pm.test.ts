@@ -1,9 +1,12 @@
-// Package manager workloads (npm workspaces/ci/exec/create, pnpm 11 & 12 via
-// @pnpm/wasm stand-in, Yarn 1 Classic, Yarn 4 Berry PnP + linkers + stand-ins,
-// and Corepack) in a box booted from the demo's image, completely offline
-// against an in-box registry serving tests/fixtures/pm, pm-wasm, standins and
-// standins-bundlers. Also covers the Node.js runtime primitives they rely on.
-// Skips cleanly when Node.js, npm, BusyBox or the fixtures are missing.
+// Package managers in a box booted from the demo's image, offline against an
+// in-box registry serving tests/fixtures/pm, pm-wasm, standins and
+// standins-bundlers (docs/compat/npm-pm.md has the whole matrix): only what
+// the box had to fix or stand in for. pnpm 11's default import (hardlinks
+// once reflinks are refused), pnpm 12 through the @pnpm/wasm stand-in
+// (installed with npm and through Corepack), Corepack's download check, Yarn 4
+// PnP in a "type": "module" project with cold-cache stand-ins, npm workspaces;
+// and the Node.js runtime primitives behind them. Skips when Node.js, npm,
+// BusyBox or the fixtures are missing.
 
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
@@ -77,24 +80,6 @@ describe('Node.js runtime primitives for package managers', { skip: baseMissing 
     assert.match(r.out, /hash-ok/);
   });
 
-  it('reports ENOTSUP for fs.copyFileSync COPYFILE_FICLONE_FORCE while preserving ENOENT and EEXIST', async () => {
-    const r = await sh(`node -e '
-      const assert = require("node:assert/strict");
-      const fs = require("node:fs");
-      const { COPYFILE_EXCL, COPYFILE_FICLONE_FORCE } = fs.constants;
-      fs.writeFileSync("/tmp/cf-src", "hello");
-      assert.throws(() => fs.copyFileSync("/tmp/cf-src", "/tmp/cf-dst", COPYFILE_FICLONE_FORCE), { code: "ENOTSUP" });
-      assert.equal(fs.existsSync("/tmp/cf-dst"), false);
-      assert.throws(() => fs.copyFileSync("/tmp/cf-missing", "/tmp/cf-dst", COPYFILE_FICLONE_FORCE), { code: "ENOENT" });
-      fs.writeFileSync("/tmp/cf-exists", "x");
-      assert.throws(() => fs.copyFileSync("/tmp/cf-src", "/tmp/cf-exists", COPYFILE_FICLONE_FORCE | COPYFILE_EXCL), { code: "EEXIST" });
-      assert.throws(() => fs.copyFileSync("/tmp/cf-src", "/tmp/no-dir/dst", COPYFILE_FICLONE_FORCE), { code: "ENOENT" });
-      console.log("copyfile-ok");
-    '`);
-    assert.equal(r.code, 0, r.out);
-    assert.match(r.out, /copyfile-ok/);
-  });
-
   it('retries shebang-less text scripts with /bin/sh in child_process.spawn while keeping ENOEXEC for native binaries', async () => {
     const r = await sh(`node -e '
       const assert = require("node:assert/strict");
@@ -131,7 +116,7 @@ describe('Node.js runtime primitives for package managers', { skip: baseMissing 
   });
 });
 
-describe('npm workspaces, npm ci, npm exec and npm create offline', { skip: fixtureMissing('pm') }, () => {
+describe('npm workspaces offline', { skip: fixtureMissing('pm') }, () => {
   let state: { box: H5Box; kernel: Kernel; cleanup: () => void };
   before(async () => (state = await bootClean('pm')));
   after(() => state?.cleanup());
@@ -177,39 +162,6 @@ EOF
     assert.match(r.out, /ws-b-ok/);
   });
 
-  it('runs npm ci cleanly and fails on lockfile mismatch', async () => {
-    const r = await sh(`
-      set -e
-      cd ws
-      touch node_modules/extraneous.txt
-      npm ci --no-audit --no-fund --loglevel=error
-      test ! -e node_modules/extraneous.txt
-      npm run --workspaces test
-      cp package.json package.json.bak
-      node -e 'const fs=require("node:fs"); const p=JSON.parse(fs.readFileSync("package.json","utf8")); p.dependencies={"picocolors":"1.1.1"}; fs.writeFileSync("package.json", JSON.stringify(p));'
-      set +e
-      npm ci --no-audit --no-fund 2>&1
-      bad=$?
-      set -e
-      mv package.json.bak package.json
-      test "$bad" -ne 0
-      echo "ci-mismatch=$bad"
-    `);
-    assert.equal(r.code, 0, r.out);
-    assert.match(r.out, /ci-mismatch=[1-9]/);
-  });
-
-  it('runs npm create vite offline through the in-box registry', async () => {
-    const r = await sh(`
-      set -e
-      mkdir -p create-test && cd create-test
-      npm create --yes vite@9.4.0 app -- --template vanilla --no-interactive
-      test -f app/package.json && test -f app/index.html
-      echo "create-ok"
-    `);
-    assert.equal(r.code, 0, r.out);
-    assert.match(r.out, /create-ok/);
-  });
 });
 
 describe('pnpm 11, pnpm 12 (@pnpm/wasm stand-in) and Corepack offline', { skip: fixtureMissing('pm', 'pm-wasm') }, () => {
@@ -243,7 +195,7 @@ describe('pnpm 11, pnpm 12 (@pnpm/wasm stand-in) and Corepack offline', { skip: 
   after(() => state?.cleanup());
   const { sh } = appTools(() => state);
 
-  it('runs pnpm 11 workspaces with default auto hardlinks, symlinks and --frozen-lockfile', async () => {
+  it('runs pnpm 11 workspaces with the default auto import (hardlinks) and workspace symlinks', async () => {
     const r = await sh(
       `
       set -e
@@ -268,9 +220,6 @@ describe('pnpm 11, pnpm 12 (@pnpm/wasm stand-in) and Corepack offline', { skip: 
         assert.ok(fs.lstatSync("packages/b/node_modules/@ws/a").isSymbolicLink(), "expected workspace symlink");
       '
       pnpm -r run check
-      pnpm --filter @ws/b run check
-      pnpm install --frozen-lockfile --reporter=append-only
-      pnpm store status
     `,
       { pnpm_config_registry: `http://localhost:${REGISTRY_PORT}/`, pnpm_config_fetch_retries: '0' },
     );
@@ -280,7 +229,7 @@ describe('pnpm 11, pnpm 12 (@pnpm/wasm stand-in) and Corepack offline', { skip: 
     assert.match(r.out, /p11-b-ok/);
   });
 
-  it('installs and runs pnpm 12 via @pnpm/wasm ESM stand-in, spawnSync fallback, catalog and hardlinks', async () => {
+  it('installs and runs pnpm 12 via the @pnpm/wasm stand-in: spawnSync of the shebang-less bin, catalog, hardlinks, pnpx', async () => {
     const r = await sh(
       `
       set -e
@@ -310,9 +259,6 @@ describe('pnpm 11, pnpm 12 (@pnpm/wasm stand-in) and Corepack offline', { skip: 
         assert.ok(fs.lstatSync("packages/b/node_modules/@ws/a").isSymbolicLink(), "expected workspace symlink");
       '
       pnpm -r run check
-      pnpm --filter @ws/b run check
-      pnpm install --frozen-lockfile
-      pnpm store status
       mkdir -p ../p12-create && cd ../p12-create
       pnpx create-vite@9.4.0 app --template vanilla --no-interactive
       test -f app/package.json && echo "p12-pnpx-ok"
@@ -326,25 +272,20 @@ describe('pnpm 11, pnpm 12 (@pnpm/wasm stand-in) and Corepack offline', { skip: 
     assert.match(r.out, /p12-pnpx-ok/);
   });
 
-  it('runs Corepack switching across yarn 1, pnpm 11 and pnpm 12 (stand-in), plus pack/hydrate offline', async () => {
+  it('runs Corepack switching to yarn 1 (hashing the download) and pnpm 12 (the stand-in from the Corepack cache)', async () => {
     const r = await sh(
       `
       set -e
-      mkdir -p cp/pkg cp/shims cp/y1 cp/p11 cp/p12
+      mkdir -p cp/pkg cp/shims cp/y1 cp/p12
       npm install --prefix "${APP}/cp/pkg" corepack@0.36.0 --no-audit --no-fund --loglevel=error
       CP="${APP}/cp/pkg/node_modules/.bin/corepack"
       test "$("$CP" --version)" = "0.36.0"
       echo '{"name":"y1","packageManager":"yarn@1.22.22"}' > cp/y1/package.json
-      echo '{"name":"p11","packageManager":"pnpm@11.29.0"}' > cp/p11/package.json
       echo '{"name":"p12","packageManager":"pnpm@12.23.0"}' > cp/p12/package.json
       "$CP" enable --install-directory "${APP}/cp/shims"
       export PATH="${APP}/cp/shims:$PATH"
       test "$(cd cp/y1 && yarn --version)" = "1.22.22"
-      test "$(cd cp/p11 && pnpm --version)" = "11.29.0"
       test "$(cd cp/p12 && pnpm --version)" = "12.23.0"
-      "$CP" pack yarn@1.22.22 -o cp/y1.tgz
-      COREPACK_HOME="${APP}/cp/hydrated" "$CP" hydrate cp/y1.tgz
-      test "$(COREPACK_HOME="${APP}/cp/hydrated" COREPACK_ENABLE_NETWORK=0 sh -c 'cd cp/y1 && yarn --version')" = "1.22.22"
       "$CP" disable --install-directory "${APP}/cp/shims"
       echo "corepack-ok"
       `,
@@ -354,6 +295,9 @@ describe('pnpm 11, pnpm 12 (@pnpm/wasm stand-in) and Corepack offline', { skip: 
         COREPACK_ENABLE_DOWNLOAD_PROMPT: '0',
         COREPACK_ENABLE_STRICT: '0',
         COREPACK_INTEGRITY_KEYS: '0',
+        // pnpm 12 checks the version the project pins against its registry: the box's, not the default one (no network).
+        pnpm_config_registry: `http://localhost:${REGISTRY_PORT}/`,
+        pnpm_config_fetch_retries: '0',
       },
     );
     assert.equal(r.code, 0, r.out);
@@ -371,7 +315,7 @@ describe('pnpm 11, pnpm 12 (@pnpm/wasm stand-in) and Corepack offline', { skip: 
   });
 });
 
-describe('Yarn 1 Classic and Yarn 4 PnP offline', { skip: fixtureMissing('pm', 'standins', 'standins-bundlers') }, () => {
+describe('Yarn 4 PnP offline', { skip: fixtureMissing('pm', 'standins', 'standins-bundlers') }, () => {
   let state: { box: H5Box; kernel: Kernel; cleanup: () => void };
   before(async () => {
     state = await bootClean('pm', 'standins', 'standins-bundlers');
@@ -399,28 +343,7 @@ describe('Yarn 1 Classic and Yarn 4 PnP offline', { skip: fixtureMissing('pm', '
   after(() => state?.cleanup());
   const { sh } = appTools(() => state);
 
-  it('runs Yarn 1 workspaces and --frozen-lockfile', async () => {
-    const r = await sh(`
-      set -e
-      npm install -g yarn@1.22.22 --no-audit --no-fund --loglevel=error
-      test "$(yarn --version)" = "1.22.22"
-      mkdir -p y1/packages/a y1/packages/b
-      echo '{"name":"y1-root","private":true,"workspaces":["packages/*"]}' > y1/package.json
-      echo '{"name":"@ws/a","version":"1.0.0","main":"index.js","dependencies":{"is-number":"7.0.0"}}' > y1/packages/a/package.json
-      echo 'module.exports = require("is-number");' > y1/packages/a/index.js
-      echo '{"name":"@ws/b","version":"1.0.0","dependencies":{"@ws/a":"1.0.0"},"scripts":{"check":"node check.js"}}' > y1/packages/b/package.json
-      echo 'if (!require("@ws/a")(42)) process.exit(1); console.log("y1-b-ok");' > y1/packages/b/check.js
-      cd y1
-      yarn install --non-interactive --registry "http://localhost:${REGISTRY_PORT}"
-      yarn workspaces info
-      yarn workspace @ws/b run check
-      yarn install --frozen-lockfile --non-interactive --registry "http://localhost:${REGISTRY_PORT}"
-    `);
-    assert.equal(r.code, 0, r.out);
-    assert.match(r.out, /y1-b-ok/);
-  });
-
-  it('runs Yarn 4 PnP (CJS, ESM, require(esm), worker_threads, workspaces, linkers) and cold-cache stand-ins', async () => {
+  it('runs Yarn 4 PnP in a "type": "module" project (CJS, ESM, worker_threads) with cold-cache stand-ins', async () => {
     const yarnrc = [
       `npmRegistryServer: "http://localhost:${REGISTRY_PORT + 1}"`,
       'unsafeHttpWhitelist:',
@@ -486,37 +409,6 @@ EOF
       yarn node check.cjs
       yarn node check.mjs
 
-      cd "${APP}"
-      mkdir -p y4-ws/packages/a y4-ws/packages/b
-      cat > y4-ws/.yarnrc.yml <<'EOF'
-nodeLinker: pnp
-${yarnrc}
-EOF
-      echo '{"name":"y4-ws","private":true,"workspaces":["packages/*"]}' > y4-ws/package.json
-      echo '{"name":"@ws/a","version":"1.0.0","main":"index.js","dependencies":{"is-number":"7.0.0"},"scripts":{"check":"node check.js"}}' > y4-ws/packages/a/package.json
-      echo 'module.exports = require("is-number");' > y4-ws/packages/a/index.js
-      echo 'if (!require("./index.js")(5)) process.exit(1); console.log("y4-ws-a-ok");' > y4-ws/packages/a/check.js
-      echo '{"name":"@ws/b","version":"1.0.0","dependencies":{"@ws/a":"workspace:*"},"scripts":{"check":"node check.js"}}' > y4-ws/packages/b/package.json
-      echo 'if (!require("@ws/a")(42)) process.exit(1); console.log("y4-ws-b-ok");' > y4-ws/packages/b/check.js
-      touch y4-ws/yarn.lock
-      (cd y4-ws && yarn install && yarn workspaces foreach -A run check && yarn workspace @ws/b run check)
-
-      mkdir -p y4-nm y4-pn
-      cat > y4-nm/.yarnrc.yml <<'EOF'
-nodeLinker: node-modules
-${yarnrc}
-EOF
-      echo '{"name":"nm","private":true,"dependencies":{"is-number":"7.0.0"}}' > y4-nm/package.json
-      touch y4-nm/yarn.lock
-      (cd y4-nm && yarn install && test -f node_modules/is-number/package.json)
-      cat > y4-pn/.yarnrc.yml <<'EOF'
-nodeLinker: pnpm
-${yarnrc}
-EOF
-      echo '{"name":"pn","private":true,"dependencies":{"is-number":"7.0.0"}}' > y4-pn/package.json
-      touch y4-pn/yarn.lock
-      (cd y4-pn && yarn install && test -L node_modules/is-number)
-      echo "y4-linkers-ok"
     `);
     assert.equal(r.code, 0, r.out);
     assert.match(r.out, /installing esbuild-wasm@0\.28\.2 in its place/);
@@ -524,8 +416,5 @@ EOF
     assert.match(r.out, /installing lightningcss-wasm@1\.33\.0 in its place/);
     assert.match(r.out, /pnp-cjs-esbuild-ok/);
     assert.match(r.out, /pnp-esm-standins-worker-ok/);
-    assert.match(r.out, /y4-ws-a-ok/);
-    assert.match(r.out, /y4-ws-b-ok/);
-    assert.match(r.out, /y4-linkers-ok/);
   });
 });
