@@ -62,8 +62,9 @@ export function installIntrospection(enqueueMicrotask: (cb: () => void) => void)
   if (introspectionInstalled) return;
   introspectionInstalled = true;
 
+  const nativeRevocable = NativeProxy.revocable;
   const revocable = function revocable<T extends object>(target: T, handler: ProxyHandler<T>) {
-    const r = NativeProxy.revocable(target, handler);
+    const r = nativeRevocable.call(NativeProxy, target, handler);
     const entry: [object | null, object | null] = [target, handler];
     proxyDetails.set(r.proxy, entry);
     const revoke = () => {
@@ -75,19 +76,19 @@ export function installIntrospection(enqueueMicrotask: (cb: () => void) => void)
     return { proxy: r.proxy, revoke };
   };
   Object.defineProperty(revocable, 'name', { value: 'revocable', configurable: true });
+  // Install directly on NativeProxy before --frozen-intrinsics freezes it (avoids Proxy invariant errors).
+  Object.defineProperty(NativeProxy, 'revocable', {
+    value: revocable,
+    writable: true,
+    enumerable: false,
+    configurable: true,
+  });
 
   const TrackedProxy = new NativeProxy(NativeProxy, {
     construct(target, args) {
       const p = Reflect.construct(target, args) as object;
       proxyDetails.set(p, [args[0] as object, args[1] as object]);
       return p;
-    },
-    get(target, key, receiver) {
-      return key === 'revocable' ? revocable : Reflect.get(target, key, receiver);
-    },
-    getOwnPropertyDescriptor(target, key) {
-      const d = Reflect.getOwnPropertyDescriptor(target, key);
-      return key === 'revocable' && d ? { ...d, value: revocable } : d;
     },
   });
   Object.defineProperty(globalThis, 'Proxy', { value: TrackedProxy, writable: true, enumerable: false, configurable: true });

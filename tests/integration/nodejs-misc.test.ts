@@ -194,4 +194,29 @@ describe('Node.js block_list, webstorage, messaging, awaits and iterator safety'
     assert.equal(r2.code, 0, r2.stderr);
     assert.equal(r2.stdout, 'ok\n');
   });
+
+  it('supports --frozen-intrinsics with Proxy, --no-<v8-flag>, and non-hoisting vm.Script syntax validation', async () => {
+    const r = await t.exec(
+      [
+        '/usr/bin/node',
+        '--frozen-intrinsics',
+        '--no-turbo-fast-api-calls',
+        '--no-node-snapshot',
+        '-e',
+        `const assert = require('node:assert');
+         const vm = require('node:vm');
+         const { types } = require('node:util');
+         const rev = Proxy.revocable({}, {});
+         assert.strictEqual(types.isProxy(rev.proxy), true);
+         rev.revoke();
+         new vm.Script('function shouldNotLeakGlobal() {}');
+         assert.strictEqual('shouldNotLeakGlobal' in globalThis, false);
+         assert.throws(() => new vm.Script('return 1;'), SyntaxError);
+         console.log('ok');`,
+      ],
+      { cwd: '/work' },
+    );
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(r.stdout, 'ok\n');
+  });
 });

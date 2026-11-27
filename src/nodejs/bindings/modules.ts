@@ -264,12 +264,13 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
     }
   };
 
-  /** Validates script syntax without executing, throwing the engine's SyntaxError with an arrow message. */
+  /** Validates script syntax without executing or hoisting sloppy-mode bindings onto globalThis. */
   const checkScriptSyntax = (code: string, filename: string): void => {
     const clean = stripHashbang(code);
-    const strict = /^\s*(?:\/\/[^\n]*\n|\/\*[\s\S]*?\*\/\s*)*(['"])use strict\1\s*[;\n]/.test(clean);
     try {
-      indirectEval(`${strict ? "'use strict';" : ''}if (false) {\n${clean}\n}\n//# sourceURL=${filename}`);
+      indirectEval(`void (function(){\n${clean}\n})\n//# sourceURL=${filename}`);
+      const acorn = rt.require('internal/deps/acorn/acorn/dist/acorn');
+      acorn.parse(clean, { ecmaVersion: 'latest', sourceType: 'script', allowHashBang: true });
     } catch (err) {
       attachArrowMessage(err, code, filename, false);
       throw err;

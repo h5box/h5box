@@ -462,7 +462,7 @@ export function parseCommandLine(argv: string[], env: string[], envLoader?: EnvL
         }
         name = base;
         on = false;
-      } else if (!IGNORED.test(name) && !INSPECT.test(base)) {
+      } else if (!IGNORED.test(name) && !IGNORED.test(base) && !INSPECT.test(base)) {
         throw new UsageError(`bad option: ${rawOpt}`, 9);
       } else {
         name = base;
@@ -562,7 +562,7 @@ export function parseCommandLine(argv: string[], env: string[], envLoader?: EnvL
       return true;
     }
 
-    if (IGNORED.test(normalized)) {
+    if (IGNORED.test(normalized) || IGNORED.test(name)) {
       return true;
     }
 
