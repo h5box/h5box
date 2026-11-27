@@ -14,28 +14,24 @@
 #   it empty on WALI. Rustix's build script picks the libc backend and
 #   is told not to use linux-raw-sys with it (as --cfg rustix_no_linux_raw
 #   would); ioctl numbers use the generic encoding, as on x86-64, whose ABI
-#   WALI has; and the libc backend's statx defined STATX__RESERVED twice for
+#   WALI has; the libc backend's statx defined STATX__RESERVED twice for
 #   musl without linux-raw-sys (a bug in that combination, which no upstream
-#   target uses).
+#   target uses); and epoll events have WALI's 12-byte layout (x86-64's), not
+#   16 bytes with the data at 8 (rustix-1.1-wali-epoll.patch).
 # - For 0.38, the libc backend still uses linux-raw-sys's types. Give 0.4
 #   a WALI module based on the x86-64 UAPI (64-bit long, 32-bit pointers)
 #   and teach rustix the corresponding ioctl, epoll and syscall ABI.
-# - With --wali-epoll, also correct the layout of epoll events in rustix 1.1.
 # - With --vendor DIR, edit versioned copies made by cargo vendor instead
 #   of copying them again. Cargo's source replacement keeps the lock sources.
 set -eu
 
-wali_epoll=false
-case "${1-}" in
-  --wali-epoll) wali_epoll=true; shift ;;
-esac
 vendor=
 if [ "$#" -eq 2 ] && [ "$1" = --vendor ]; then
   vendor=$2
   shift 2
 fi
 if [ "$#" -ne 0 ]; then
-  echo "usage: $0 [--wali-epoll] [--vendor DIR]" >&2
+  echo "usage: $0 [--vendor DIR]" >&2
   exit 2
 fi
 
@@ -107,9 +103,7 @@ for crate in $(awk '/^name = "(rustix|linux-raw-sys)"$/ { n = $3; getline; v = $
       grep -q 'arch != "wasm32"' "$dir/build.rs" && grep -q 'target_arch = "wasm32"' "$dir/src/ioctl/linux.rs" &&
         grep -q 'all(linux_raw_dep, target_env = "musl")' "$dir/src/backend/libc/fs/syscalls.rs" ||
         { echo "$crate: an edit did not apply" >&2; exit 1; }
-      if "$wali_epoll"; then
-        patch --batch --forward --fuzz=0 -d "$dir" -p1 <"$here/patches/rustix-1.1-wali-epoll.patch"
-      fi ;;
+      patch --batch --forward --fuzz=0 -d "$dir" -p1 <"$here/patches/rustix-1.1-wali-epoll.patch" ;;
   esac
   if [ -n "$vendor" ]; then
     "$here/patch-craft-platform.sh" --clear-checksum "$dir"

@@ -142,7 +142,7 @@ prepare_sources() {
       fi
     done
   done
-  "$here/patch-rustix.sh" --wali-epoll --vendor "$vendor"
+  "$here/patch-rustix.sh" --vendor "$vendor"
   for crate in "$vendor"/harfbuzz-subset-sys-*; do
     [[ -d "$crate" ]] || continue
     vendor_git_assets "$crate/upstream" harfbuzz-subset-sys src COPYING

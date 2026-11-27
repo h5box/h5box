@@ -191,18 +191,18 @@ git-src	vectorcraft	vectorcraft-6b3a6b8788ebcb420d69449199cbdf323888d27e.tar.gz	
 git-src	winprint	winprint-64e7afd4d1483512385012c340ecaaaf0f3beb7f.tar.gz	https://github.com/storytold/winprint.rs	64e7afd4d1483512385012c340ecaaaf0f3beb7f	582322da06e9827ee4b94c9d1f3d1f26c0e645208bf877c8f71efdac084014b7	LICENSE.md crates/gdi/LICENSE-APACHE crates/gdi/LICENSE-MIT
 git-src	harfbuzz-subset	harfbuzz-subset-f32ed1e548eaa8852bff47e49a90629a013a2faa.tar.gz	https://github.com/storytold/harfbuzz	f32ed1e548eaa8852bff47e49a90629a013a2faa	6308725848a030f1492da3b8985a7a1166784e2e8e8a20007af138c5f1df1f25	COPYING src/ms-use/COPYING rust/harfbuzz-subset-sys/README.md
 
-cargo	wgpu-rs-triangle	8cf1947	rust/wgpu-rs-triangle/Cargo.lock
-cargo	wgpu-rs-triangle-webgpu	8cf1947	rust/wgpu-rs-triangle/Cargo.lock
-cargo	wgpu-rs-triangle-both	8cf1947	rust/wgpu-rs-triangle/Cargo.lock
-cargo	wgpu-rs-compute	8cf1947	rust/wgpu-rs-compute/Cargo.lock
-cargo	egui-glow-demo	5a0deae	rust/egui-demo/Cargo.lock
-cargo	egui-wgpu-demo	5a0deae	rust/egui-demo/Cargo.lock
-cargo	egui-webgpu-demo	6ea9ca7	rust/egui-demo/Cargo.lock
-cargo	egui-webgpu-gl-demo	6ea9ca7	rust/egui-demo/Cargo.lock
+cargo	wgpu-rs-triangle	063ca2e	rust/wgpu-rs-triangle/Cargo.lock
+cargo	wgpu-rs-triangle-webgpu	063ca2e	rust/wgpu-rs-triangle/Cargo.lock
+cargo	wgpu-rs-triangle-both	063ca2e	rust/wgpu-rs-triangle/Cargo.lock
+cargo	wgpu-rs-compute	063ca2e	rust/wgpu-rs-compute/Cargo.lock
+cargo	egui-glow-demo	063ca2e	rust/egui-demo/Cargo.lock
+cargo	egui-wgpu-demo	063ca2e	rust/egui-demo/Cargo.lock
+cargo	egui-webgpu-demo	063ca2e	rust/egui-demo/Cargo.lock
+cargo	egui-webgpu-gl-demo	063ca2e	rust/egui-demo/Cargo.lock
 cargo	wl-copy	8ad6f03	rust/wl-clipboard/Cargo.lock
 cargo	wl-paste	8ad6f03	rust/wl-clipboard/Cargo.lock
-cargo	wordcraft	654d97d	upstream/wordcraft/wordcraft-77a530b1796b7d19cfac3242502bf294751606b9.tar.gz
-cargo	wordcraft-cli	654d97d	upstream/wordcraft/wordcraft-77a530b1796b7d19cfac3242502bf294751606b9.tar.gz
+cargo	wordcraft	9d7de04	upstream/wordcraft/wordcraft-77a530b1796b7d19cfac3242502bf294751606b9.tar.gz
+cargo	wordcraft-cli	063ca2e	upstream/wordcraft/wordcraft-77a530b1796b7d19cfac3242502bf294751606b9.tar.gz
 
 crate-licence	profiling	1.0.18	LICENSE-APACHE	https://raw.githubusercontent.com/aclysma/profiling/8271551172eb6fa4cba47369aedd93790c623df9/LICENSE-APACHE	10d30a673cd5e9349bdc02aeb48f14b3386d27d0da32df8f0a555d4aa16aa551
 crate-licence	profiling	1.0.18	LICENSE-MIT	https://raw.githubusercontent.com/aclysma/profiling/8271551172eb6fa4cba47369aedd93790c623df9/LICENSE-MIT	c8167fdeeed46d3f244d3f85c5bf998ce889343691c32be2c61a8bc4b5c08333

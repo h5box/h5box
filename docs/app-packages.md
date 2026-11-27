@@ -246,7 +246,7 @@ frame 策略原样）、`frame-relaxed`（它加 `'unsafe-inline'`、`frame-src 
   - `enablePortals({ csp })` 带 `worker-src 'none'`（或只放 `blob:`）：盒里的页面就注册不了 SW，换不掉 CSP；注销仍挡不住。
   - 不让盒里的页面在 frame 的源上跑：`web.links` 一律回 false，并且不放 Portal 预览。
 
-**以后的方向**（没做）：把盒里的页面与控制面（frame 的文档、存储、SW）分到不同的源；让 SW 认得出谁持有一个盒，不再问所有窗口。
+**以后的方向**（没做；项目所有者 11-27 定往后放，部署要求太高）：把盒里的页面与控制面（frame 的文档、存储、SW）分到不同的源；让 SW 认得出谁持有一个盒，不再问所有窗口。
 
 - **用 frame 时默认开、同源，是用户定的**（2026-11-24）：frame 的源算盒子里面，盒里的页面在那里能做的就是上面这些。
 - **不用 frame 时**：页面在嵌入页的源上。盒里的程序能改写包的文件（装好之后也能），所以“嵌入方装的”不成其为一种信任：门在打开的时候
@@ -342,6 +342,10 @@ type WebLink =                                 // web.links 被问的：分得�
 4. **装**：`.h5app` 的拆包与校验、`box.display.install()`、拖入、agent 放进目录。
 5. **盒的接口**：`window.h5box` 的 `files`、`run`（每个包都有，同盒里的程序；没有清单的核对，也没有装时的同意）。
 6. **内置程序**（文件管理、文本编辑、看图）做成应用包（desktop.md 的第 3 步）。
+   文件管理的候选（11-27 调研）：界面用 react-file-manager（备选 SVAR File Manager），文件操作经 `window.h5box.files`，不进 Wasm、
+   不碰 fork 与 Asyncify。为此 `files` 要多改名、删除、建目录、stat（大小、时间、类型），第 5 步定接口时一并定；现在只有读、写、列目录。
+   终端里的文件管理器（调研的备选是 nnn）项目所有者 11-27 定不做。
+   排除的：GTK、Qt 的（PCManFM、Thunar），mc（要 glib），lf（Go）。许可在采用前逐个对原文核对。
 
 ## 实现时定的（可以反悔）
 

@@ -7,11 +7,11 @@
 #   wgpu-rs-triangle-both.wasm    WebGPU first, GL when WebGPU gives no adapter
 #   wgpu-rs-compute.wasm          wgpu-rs-compute/, compute on h5box's WebGPU alone
 #
-# Runs inside the Rust toolchain image made on h5box-toolchain:g12 (h5box-toolchain-rust:g14), after build-wayland.sh,
+# Runs inside the Rust toolchain image made on h5box-toolchain:sc1 (h5box-toolchain-rust:sc1), after build-wayland.sh,
 # build-gles.sh and build-webgpu.sh with the same WAYLAND_SRC: it links their static libEGL, libGLESv2, libwebgpu,
 # libwayland-client, libwayland-egl and libxkbcommon. PROGRAMS (default: all four) names the ones to build.
 #
-#   H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain-rust:g14 tools/toolchain/run.sh sh -c 'tools/toolchain/build-wayland.sh out/wayland &&
+#   H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain-rust:sc1 tools/toolchain/run.sh sh -c 'tools/toolchain/build-wayland.sh out/wayland &&
 #     tools/toolchain/build-gles.sh out/gles && tools/toolchain/build-webgpu.sh out/webgpu &&
 #     tools/toolchain/rust/build-wgpu-rs.sh out/wgpu-rs'
 #   node tools/prepare-wasm.mjs out/wgpu-rs/wgpu-rs-triangle.wasm demo/apps/wgpu-rs-triangle.wasm -O

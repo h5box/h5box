@@ -100,7 +100,7 @@ Node 自己的测试：fs、net、http、stream、child-process、worker 等 18 
 
 ## 回归与各浏览器
 
-合并与推进 `main` 的依据是 Node 宿主、Chromium、Firefox 全绿；WebKit 跑一遍只作记录，能小修的就修，工程量大或会拖慢别的浏览器的延后、记为已知缺口（项目所有者 2026-11-18 定的）。回归是一条命令（[testing.md](testing.md)）：`npm run regress` 由改动算出要跑哪些测试（只改文档不跑；拿不准就全跑），`npm run regress:docker` 在工作站上把各道放进容器同时跑（8 个物理核的 16 个线程）。合入 `main` 的门槛（类型检查、单元、集成、Chromium、Firefox）一轮 6.3–7.5 分钟，发版前的整套（再加 WebKit 与不带 `demo/apps` 的 Chromium）8.9–11 分钟；v0.2.0 时一个容器接一个容器跑，分别约 31、43 分钟。
+合并与推进 `main` 的依据是 Node 宿主、Chromium、Firefox 全绿；WebKit 跑一遍只作记录，能小修的就修，工程量大或会拖慢别的浏览器的延后、记为已知缺口（项目所有者 2026-11-18 定的）。回归是一条命令（[testing.md](testing.md)）：`npm run regress` 由改动算出要跑哪些测试（只改文档不跑；拿不准就全跑；`src/nodejs` 只选开 JS 可执行文件的、单个测试程序只选写到它的、只改镜像制作器名单的只选写到改了的条目的；本地照工作站的做法按树编 `node.jsexe`、去掉宿主的堆参数，照同一份计划两边选的、跳过的一样），`npm run regress:docker` 在工作站上把各道放进容器同时跑（8 个物理核的 16 个线程）。合入 `main` 的门槛（类型检查、单元、集成、Chromium、Firefox）一轮 6.3–7.5 分钟，发版前的整套（再加 WebKit 与不带 `demo/apps` 的 Chromium）8.9–11 分钟；v0.2.0 时一个容器接一个容器跑，分别约 31、43 分钟。
 
 v0.4.0 发版用的一轮整套（2026-11-21；工作站，WSL 里的 Docker，`h5box-playwright:1.63-all`：Chromium 153、Firefox 155、WebKit 26.6，与前三版同一个镜像；提交 6aa95a0，之后到发版只改了文档与出附件脚本里的两个值；`demo/apps` 里的文件与随这一版发的程序包逐字节相同；整轮 1111 秒）。括号里是 v0.3.0 那轮（1eb313c）的条数：
 
@@ -277,9 +277,28 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
 - 下游报 BusyBox 的 `ls` 把中文名显示成 `???`（11-25）：BusyBox 的 Unicode 设定沿用 defconfig，`ls` 与交互 shell 把 U+02FF 以后的
   字符都显示成 `?`（GNU `ls`、bash 正常）。已改 `build-busybox.sh` 重编（875eca2），新的 `busybox.wasm` 在工作站
   `w10/apps-bbu.tgz`，随下一个带程序包的版本发出（[third-party-programs.md](third-party-programs.md)“下一个带程序包的版本要加的”）。
-- 接着做：盒里页面与控制面分源。应用包第 2–6 步（[app-packages.md](app-packages.md)“分步”）项目所有者 11-27 说晚点再说。
-- 盒里的 Node.js 起线程、起进程更便宜（新线程约 170 ms CPU，大头是运行时在线程里从头启动）：写成任务书
-  [tasks/node-thread-start.md](tasks/node-thread-start.md)，11-27 交给不连工作站的队友。
+- 测试与回归（项目所有者 11-27 定）：Node 与 Chromium 在云端容器跑，Firefox 与编程序在工作站；纯逻辑用例只在 Node 集成全跑、
+  浏览器只留引擎与宿主差异的步骤，跑数移出门槛，测试镜像不压缩且共用，压测减到够用。回归脚本那份做完（11-27）：本地照工作站
+  按树编 `node.jsexe`、取夹具、去掉宿主的堆参数，选得更准，在真工作站上照同一份计划对过（47ba498），回放与对照见
+  [testing.md](testing.md)“选择的规则”“和工作站一样”。测试本身那份交回了，审过要再改两处才合：镜像缓存按进镜像的东西算键、
+  字体缓存做不出来的镜像不进缓存，浏览器留的代表用例按名字挑（[tasks/test-diet.md](tasks/test-diet.md)）。
+  回归脚本那份留下的“只改显示时集成一道仍选 72 个文件”做完（11-27）：Node 宿主按需载入显示的那条边只对自己代码里开显示的
+  测试算，只改 `src/display/display.ts` 时选 9 个；运行时核对与回放见 [testing.md](testing.md)“选择的规则”。
+- 两份新任务书（11-27，各交一个云端会话）：盒里 Node.js 的绑定第一次用到才编译（[tasks/node-lazy-bindings.md](tasks/node-lazy-bindings.md)，
+  process-start.md 的“丁”）；文件管理器做成内置的应用包，连带第 5 步页面接口里的 `files`（[tasks/file-manager-app.md](tasks/file-manager-app.md)）。
+- frame 模式下键盘交接在负载下丢键（Firefox 的 webwin 4 次、Chromium 的 foot 1 次）：查清修掉（11-27，7002b50 合入，门槛全过）。
+  同源网页窗口的页面没键盘时根元素设 `inert`，嵌入方一侧给每次聚焦记纪元号、等 Firefox 的 `activeElement` 真成了 iframe 再还，
+  frame 一侧认出 Chromium 的两种乱序（[desktop.md](desktop.md) 网页窗口“键盘交接”，[testing.md](testing.md) 偶发清单）。
+- WordCraft 关掉缺字体提示后打不了字（11-27，Chromium、Firefox 都会）：craft-libs 在关对话框那一帧仍把它登记成模态层，下一帧
+  清掉正文的焦点；补丁 `wordcraft-craft-dialog-focus.patch` 在这一帧把层标为退出（[toolchain-rust.md](toolchain-rust.md)）。
+  重编的 `wordcraft.wasm` 在工作站 `w10/apps-sc1f.tgz`（= `apps-sc1.tgz` 只换它），回归默认用这个包，随下一个带程序包的版本发出。
+- 往后放：盒里的页面（端口预览、网页窗口、应用包）与控制面分源，项目所有者 11-27 定（要单独的源，盒与盒再隔开还要通配域名，
+  部署要求太高；够得着什么见 [app-packages.md](app-packages.md)“安全”）。应用包第 2–6 步（同一文档“分步”）项目所有者 11-27 说晚点再说。
+- 盒里的 Node.js 起线程、起进程更便宜（11-27）：原生库挪进 `node.jsexe` 的数据段（以前每个线程、进程都要解析 3 M 字符的
+  字面量）；Node 宿主上运行时的程序与内置模块从宿主进程留的 V8 代码编译（只在 `jsExecutables` 打开时有，至多 16 MiB，一个构建
+  约 1.4–2.7 MB），一个线程 88 → 46 ms、CPU 159 → 117 ms，`node -e 0` 83 → 46 ms（集成一道几乎不变，498 → 497 s）
+  （[process-start.md](process-start.md)“盒里 Node.js 的新线程与新进程”）。浏览器的 Worker 没有代码缓存可用；下一步是拆开程序、
+  绑定第一次用到才编译（两种宿主估计各省约 6 ms）。门槛 3f95f7a 全过，原生库的装载与那几个单元测试带真库跑过。
 - bash 在 `wait_for` 换 SIGINT 处理函数时的竞争（agent 中止命令时偶尔弄死 shell）已打补丁，重编的 `bash.wasm` 在工作站
   `w10/apps-bsig.tgz`，随下一个带程序包的版本发出（[third-party-programs.md](third-party-programs.md)“下一个带程序包的版本要加的”）。门槛偶发的两条：中止后多一个换行已修，
   BroadcastChannel 那条查到哪里见 [testing.md](testing.md) 的偶发清单。
@@ -287,8 +306,11 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
   CPU 97–98 → 42–46 ms（[process-start.md](process-start.md)“Node 宿主的新 Worker”）；宿主的 `--max-old-space-size` 盖过 JS 进程
   的内存上限时起 box 有警告（[limits.md](limits.md)）。BroadcastChannel 那条偶发：本机证实缺 CPU 就以同样的样子超时，改后要的
   CPU 从约半个核降到约 0.42 个核（[testing.md](testing.md) 的偶发清单）。门槛 ccb7e35 全过。
-- wali-musl 的 `syscall()` 不带 fork（项目所有者 11-26 同意，这边做）：Rust 程序因此整个过 Asyncify（大约大 22%、第一帧更晚）。
-  写成任务书 [tasks/wali-syscall.md](tasks/wali-syscall.md)（含 rustix 的 epoll 修正改成默认），11-27 交给连得上工作站的队友。
+- wali-musl 的 `syscall()` 不带 fork（11-27 做完，分支 `wali-syscall-nofork`）：镜像 `h5box-toolchain:sc1` 与 `h5box-toolchain-rust:sc1`
+  （[toolchain.md](toolchain.md)“现在的镜像”），rustix 的 epoll 修正改成默认。wgpu-rs、eframe 示例与 WordCraft 重编后不再过 Asyncify，
+  预处理后小 27–38%（WordCraft 94.9 → 58.7 MB，gzip 32.3 → 23.3 MB；预处理 12 分钟 → 19 秒；Chromium 里打开 20 页文档的第一帧 2.9 → 1.8–1.9 s）；WordCraft 桌面版起子进程的四处
+  在配方里关掉。新程序包 `w10/apps-sc1.tgz` 以 `apps-wcb.tgz` 为底只换这 10 个（[third-party-programs.md](third-party-programs.md)）。
+  rg、fd、wl-copy、wl-paste 直接 fork，照旧；C 的 `pgrep`、`xz` 按 11-17 定的不为此重编。合入后的门槛 5a75851 全过，回归默认用 `apps-sc1.tgz`。
 - 待用户定：
   - 发不发可挂载的 `.h5img`；字体只带简体中文够不够；默认的桌面图标只在没有 `~/Desktop` 时拷进去。
   - 同一个目录以两个可写挂载挂两处、在两处之间 `mv`：认出这种挂法还是拒绝。

@@ -1,0 +1,24 @@
+Keep a finished dialog's closing frame in the layer order. It no longer owns input.
+Otherwise egui keeps its modal layer into the next pass and can clear the focus
+WordCraft just returned to the document.
+
+diff --git a/src/runtime/overlay.rs b/src/runtime/overlay.rs
+--- a/src/runtime/overlay.rs
++++ b/src/runtime/overlay.rs
+@@ -739,6 +739,14 @@
+ pub fn end_stack_dialog(ctx: &Context, dialog: Id) {
+-    let shown: Vec<Id> =
+-        with_pass(ctx, |pass| pass.current.iter().chain(&pass.last).filter(|entry| entry.dialog == Some(dialog)).map(|entry| entry.id).collect());
++    let shown: Vec<Id> = with_pass(ctx, |pass| {
++        // The closing pass already drew these layers. Keep them in its paint order,
++        // and release their input block before recording next pass's modal layer.
++        for entry in &mut pass.current {
++            if entry.dialog == Some(dialog) {
++                entry.exiting = true;
++            }
++        }
++        pass.current.iter().chain(&pass.last).filter(|entry| entry.dialog == Some(dialog)).map(|entry| entry.id).collect()
++    });
+     for id in shown {
+         crate::runtime::memory::end_shown(ctx, id);
+         crate::runtime::memory::forget(ctx, crate::runtime::memory::open_slot(id));

@@ -329,7 +329,13 @@ libwayland-egl.so.1、libxkbcommon.so.0 这几个名字（每个程序只认它�
   23,572 等），Rust 的 core、std、alloc、hashbrown 与回溯（gimli、rustc-demangle 等）539,346，libc 等 C 229,695，wgpu 一侧 103,376（h5box-wgpu 59,359、
   libwebgpu 28,668、wgpu-types 15,349），程序自己 21,919。gles 那份多的是 naga 863,919、wgpu-core 476,980、wgpu-hal 161,192 与它们在 core、alloc
   里展开的泛型；两条都开的再多 wgpu 的 core 后端分派（wgpu 196,910）。计算示例的代码 586,628：没有 winit，Rust 369,598、wgpu 一侧 99,531。
-- **Asyncify 的代价**照旧（下文“限制”）：预处理后大 12%（只开 WebGPU）到 22%（gles、两条都开、计算 21%）。
+- 上表的程序过了 Asyncify：g12 的 wali-musl 里 `syscall()` 带 fork，预处理后大 12%（只开 WebGPU）到 22%（gles、两条都开、计算 21%）。
+  11-27 换 sc1 重编（063ca2e，`apps-sc1.tgz`），不再导入 fork，只加信号检查：预处理后 gles 4,473,808（gzip 1,489,206）、只开 WebGPU 2,043,656
+  （654,670）、两条都开 4,823,425（1,604,573）、计算 650,799（236,231），比链接产物还小（wasm-opt 重写了编码）。各道的对照见
+  [toolchain-rust.md](toolchain-rust.md)“wgpu 与 winit”第 3 项。同一棵树（063ca2e）在工作站空闲时单跑这一步两回，只换程序包
+  （`apps-wcb.tgz` 对 `apps-sc1.tgz`）：起动到第一帧 gles 222–227 → 97–100 ms、只开 WebGPU 62 → 44–47 ms、两条都开 68–70 → 45–49 ms
+  （C 的 wgpu-triangle 两回 81–84 ms）；每帧仍 16.61–16.69 ms、进程一侧 0，GPU Worker 一侧与命令数不变；计算示例那一轮 67.2 → 61.4 ms，
+  8 轮跨线程的中位 19.9 → 19.7 ms。
 
 - Firefox 155 的 Worker 里没有 WebGPU，只有 gles 后端画：工作站空闲时（f965b12，`apps-g14` 里那一份）每帧 16.69 ms、进程一侧 0–0.04 ms、
   GPU Worker 3.25–3.42 / 0.68–0.70 ms、第一帧 90–94 ms；af1c53d 的复跑里（Firefox 三片同时跑）3.10–3.13 / 0.66–0.68 ms、第一帧 72–73 ms。
@@ -355,14 +361,10 @@ libwayland-egl.so.1、libxkbcommon.so.0 这几个名字（每个程序只认它�
 ### 限制
 
 - eframe 的 GL 两版需要 GPU Worker 支持 WebGL 2（Node 没有 `/dev/gpu`，工作站的 WebKit Worker 没有 WebGL 2），WebGPU 两版的见下文“eframe 0.37 第 4 项”。
-- **WebGPU 那条画到页面上、读回只在工作站的 Chromium 153 上核对过**（82e8dfa 的门槛：页面与 frame 两种都对）。本机 Playwright 带的 Chromium 158
-  （无头、同样的开关、SwiftShader）上 WebGPU 的 canvas 不上页面、也不进截图，用过表面之后 `mapAsync` 失败（浏览器说 “A valid external Instance reference no longer
-  exists”），C 的 wgpu-triangle 一样（`99-display-webgpu.mjs` 在本机同样失败），没有表面的计算正常；程序如实退出 4（`read-back-failed`），不挂住。
-  没查是 Chromium 的回退还是无头配置的问题（上文“浏览器与测试用的开关”）。Firefox 155（工作站）的 Worker 里没有 `navigator.gpu`：只开 WebGPU 的
+- WebGPU 那条画到页面上、读回在工作站的 Chromium 153（82e8dfa 的门槛：页面与 frame 两种都对）与本机的 Chromium 158（11-27）上都对。本机
+  先前的失败（canvas 不上页面，`mapAsync` 失败，程序如实退出 4）是云端容器的启动脚本去掉了开关（下文“浏览器与测试用的开关”）。
+  Firefox 155（工作站）的 Worker 里没有 `navigator.gpu`：只开 WebGPU 的
   两个程序说 “no GPU here” 退出 3，两条都开的退回 GL 画对。WebKit 没跑（门槛里只作记录的一道，这次没选）。
-- **程序都过 Asyncify**：std 的锁（与 parking_lot）经 libc 的 `syscall()` 进内核，wali-musl 的 `syscall()` 把每个系统调用的导入都带进来，其中有
-  `SYS_fork`，prepare-wasm 就给整个程序做 Asyncify（[toolchain-rust.md](toolchain-rust.md)“wgpu 与 winit”）：预处理后大 12–22%，gles 那份本机每帧
-  进程一侧多约 1 ms、第一帧晚约 200 ms。让 wali-musl 的 `syscall()` 不带 fork 是 libc 的改动，项目所有者 11-26 同意做，还没做；换了镜像以后重编、重量。
 - **只有 WebGPU 的核心**：wgpu 的原生特性、上面列的 WebGPU 没有的功能都是校验错误；没有 Dawn、wgpu-native 的扩展。
 - 键盘：winit 的键表经静态链进的 libxkbcommon，盒里没有 Compose 文件（stderr 报一行 “couldn't find a Compose file”，同 [display.md](display.md)），
   没有死键组合。
@@ -380,9 +382,9 @@ GL 两版在 Chromium 和 Firefox 的页面与 frame 模式都核对了屏幕和
 
 WebGPU 两版（6ea9ca7；画图与读回在工作站 49fb317 的门槛里核对）：
 
-- 带开关的 Chromium 158（上文“浏览器与测试用的开关”）里，页面与 frame 上的按键、中文组字、剪贴板、缩放、关窗、静止时不呈现都通过，
-  stderr 是 `h5box-wgpu: backend webgpu`，没有校验错误（h5box-wgpu 把 uncaptured 错误报成 panic）。**画到页面与 `--frames 8` 的读回在 158 上
-  失败**：canvas 不上页面、`mapAsync` 失败，程序退出 4，同 C 的 wgpu-triangle 与 `wgpu-rs-triangle-webgpu`。工作站带开关的 Chromium 153 上
+- 带开关的 Chromium 158（下文“浏览器与测试用的开关”）里，页面与 frame 上的按键、中文组字、剪贴板、缩放、关窗、静止时不呈现都通过，
+  stderr 是 `h5box-wgpu: backend webgpu`，没有校验错误（h5box-wgpu 把 uncaptured 错误报成 panic）。画到页面与 `--frames 8` 的读回在 158 上
+  也对（11-27，开关留下时；容器的启动脚本去掉它们时 canvas 不上页面、`mapAsync` 失败、程序退出 4）。工作站带开关的 Chromium 153 上
   页面与 frame 的画图、读回与上面的操作都对（49fb317 的门槛）。
 - Worker 里没有 adapter 时（不带开关的 Chromium、Node）：`egui-webgpu-demo` 在建窗口之前打出 `egui-webgpu-demo: display or renderer unavailable
   (webgpu: the browser gave no WebGPU adapter (…))`，退出 3，不挂住；`egui-webgpu-gl-demo` 打出 `h5box-wgpu: backend gl (webgpu: …)` 后在 GL 上画，
@@ -400,7 +402,20 @@ WebGPU 两版（6ea9ca7；画图与读回在工作站 49fb317 的门槛里核对
 | `egui-webgpu-gl-demo` | 10,102,282 | 12,209,076 | 4,067,426 |
 | `wgpu-rs-triangle` | 5,432,803 | 6,620,067 | 2,100,385 |
 
-五个盒内程序都做了 Asyncify。这里比较 WASM 文件，不含运行时与另装的 Noto Sans SC。只走 WebGPU 的那版与 Glow 差不多大（多 1.8%）：glow、glutin 换成了
+上表是 g12 系镜像的构建，五个盒内程序都做了 Asyncify。11-27 换 sc1 重编（063ca2e，`apps-sc1.tgz`）后都不导入 fork，只加信号检查：
+
+| 程序 | 链接后（字节） | 预处理后（字节） | gzip -9（字节） |
+| --- | ---: | ---: | ---: |
+| `egui-glow-demo` | 6,734,519 | 5,992,028 | 2,068,293 |
+| `egui-wgpu-demo` | 9,639,633 | 8,455,798 | 2,891,015 |
+| `egui-webgpu-demo` | 6,868,211 | 6,081,417 | 2,095,764 |
+| `egui-webgpu-gl-demo` | 10,102,279 | 8,778,289 | 2,994,921 |
+| `wgpu-rs-triangle` | 5,446,535 | 4,473,808 | 1,489,206 |
+
+同口径（Chromium 153 带上文的 WebGPU 开关，640×480，各跑两遍并交换次序，11-27 工作站空闲时），`egui-glow-demo` 首帧 429–431 → 269–299 ms，
+帧间隔 16.61–16.69 ms、进程 CPU 0.00 两边一样，GPU Worker 0.62–0.70 与 0.49–0.70 ms/帧，每帧 36 条命令。
+
+这里比较 WASM 文件，不含运行时与另装的 Noto Sans SC。只走 WebGPU 的那版与 Glow 差不多大（多 1.8%）：glow、glutin 换成了
 egui-wgpu、wgpu 的前端与 h5box-wgpu；两条都开的比只开 wgpu 多 4.9%（gzip 4.0%）。WebGPU 两版是本机编的，glow、wgpu 两版本机编的与工作站的逐字节相同。
 网页版 `eframe_template` 的 WASM 约 7.4 MiB，gzip 约 3.0 MiB，完整网页演示约 11.5 MiB、gzip 约 4.4 MiB。两者的内容与盒内示例各有不同，
 数值只用于估计下载量。见 [gui.md](gui.md)。
@@ -421,7 +436,7 @@ GPU Worker 取执行命令的时间，不计自旋等待。CPU 的计时步长�
 
 WebGPU 两版没在工作站上量（回归的容器不传 `H5BOX_EGUI_BENCH`，要量得先让 `regress-docker` 能传）。下表是本机同一口径量的（6ea9ca7，`H5BOX_EGUI_BENCH=1`）：4 核的容器，Playwright 的 Chromium 158，五个程序都在
 步骤自己起的带开关的那个浏览器里，WebGL 与 WebGPU 都是 SwiftShader。本机的 WebGL 在 Worker 里同步等 GPU 进程（上文“数字”），GL 那几版的
-GPU Worker 一侧比工作站慢得多，只宜同表相比。158 上 WebGPU 的帧不上页面（见上），GPU Worker 照常执行与呈现。
+GPU Worker 一侧比工作站慢得多，只宜同表相比。量这几行时容器的启动脚本去掉了步骤的开关（下文“浏览器与测试用的开关”），WebGPU 的帧不上页面，GPU Worker 照常执行与呈现。
 
 | 浏览器 | 程序 | 首帧（ms） | 帧间隔（ms） | 进程 CPU（ms/帧） | GPU Worker（ms/帧） | 命令/帧 |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
@@ -458,9 +473,11 @@ Glow 作默认：体积相当、每帧更省。未量实体 GPU，也未试完�
   同一个文件先在运行用的 Chromium（不带开关）里跑 `wgpu-triangle`，核对它得到“浏览器没给 adapter”（下表第三行）、退出码 3。
 - **Firefox 155、WebKit 26.6**（工作站，没有 GPU 的 Linux）：Worker 里没有 `navigator.gpu`（[gui.md](gui.md) 2.3）。步骤核对程序得到的是
   `no-adapter 3 no GPU here (/dev/gpu: No such device)`（退出码 3），其余带原因跳过；WebKit 是只记录的一轮。
-- **Chromium 158**（2026-11-26 本机 Playwright 带的，无头，开关同上）：有 adapter、计算对，但 WebGPU 的 canvas 不上页面也不进
-  `screenshot()`（那块是 32,32,32 的底色），用过表面之后 `mapAsync` 失败（“A valid external Instance reference no longer exists”）；main 上的
-  wgpu-triangle 一样，`99-display-webgpu.mjs` 画图与数字三步失败。没查是浏览器的回退还是无头配置；回归的浏览器升到 158 之前要先查清。
+- **Chromium 158**（云端容器的 headless shell 默认起的，无头）：这个 shell 是一层启动脚本，默认去掉调用方的
+  `--use-angle=swiftshader`、`--use-gl=swiftshader`；那样有 adapter、计算对，但 WebGPU 的 canvas 不上页面也不进 `screenshot()`（32,32,32 的底色），
+  用过表面之后 `mapAsync` 失败（“A valid external Instance reference no longer exists”）。设 `CHROMIUM_KEEP_GL_SWITCHES=1` 开关就留下，
+  `99-display-webgpu`、`-webgpu-apps`、`-wgpu-rs`、`-egui` 都过（11-27）。`npm run regress` 让它起 Playwright 自己的 Chromium 153、
+  开关照给，同工作站（[testing.md](testing.md)“和工作站一样”）。
 - 真的 GPU 上的 Chromium、Firefox（Windows、macOS 上默认开）、Safari 26：没测，见“要人测的”。
 
 ## 数字
@@ -541,7 +558,7 @@ Chromium 153 无头加上面的开关（SwiftShader），`99-display-webgpu.mjs`
 - 一个进程的 WebGPU 与 GLES 共用一个 GPU Worker：进程先连 WebGPU、后用 GL 时，WebGL 2 没有探测，没有时到 `eglMakeCurrent` 才失败
   （`EGL_BAD_ALLOC`），而不是 `eglInitialize`。
 - 设备放掉（最后一个引用）时 Worker 只忘掉它，GPU 内存等回收或进程结束（`destroy()` 照常立即释放）。
-- 只在 SwiftShader 上的 Chromium 153 核对过画图（158 见上文“浏览器与测试用的开关”）。
+- 只在 SwiftShader 上的 Chromium 核对过画图（工作站 153、云端容器 158）。
 
 ## 要人测的
 

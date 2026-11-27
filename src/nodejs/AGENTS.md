@@ -9,7 +9,7 @@
   （`bindings/worker.ts`）。
 - 构建：`node tools/nodejs/build.mjs` → `demo/apps/node.jsexe`（不入库，固定 Node v26.13.1 源码包）
   和 `npm.tar.gz`（同一发布版的 npm，镜像用）。文件 = 程序 + `//h5box:data` 行 + Node 的 lib/
-  （数据，引擎不解析，`lib.ts` 建索引；公共内置模块的条目头带尾调用的位置）；两个产物都逐字节可复现。
+  （数据，引擎不解析，`lib.ts` 建索引；公共内置模块的条目头带尾调用的位置；有原生库时它是最后一条）；两个产物都逐字节可复现。
 - 调用栈：`stack.ts` 让 Firefox、WebKit 里的 `err.stack`、`Error.captureStackTrace`、`prepareStackTrace`
   与 V8 同形（V8 里什么都不装）；设计与取舍见 architecture.md“与 V8 相容的调用栈”。
 - 替身：`standins.cjs`（三张表，不打进产物）由 `tools/mkrootfs.mjs` 装进镜像的 `/usr/lib/h5box/`：
@@ -114,6 +114,7 @@ flowchart TB
 - ES 模块找不到的裸说明符回退到全局文件夹 `$PREFIX/lib/node`（与原生 Node 有意的不同，替身靠它）；
   项目里的同名包优先。worker 线程收不到 SIGCHLD，有子进程时每轮循环最多等 20 ms 查一次退出。
 - 只实现了一部分的绑定（crypto）用 `withStandIns`，模块能加载、用到才报错。
+- 程序与内置模块只经启动上下文的 `compile` 编译（Node 宿主上进宿主的代码缓存），用户代码不走它。
 - 原生插件按四层兜底，不另起一套：npm 自选 → 替身清单一行（被替的包同版本；@parcel/watcher-wasm 例外）→
   dlopen 认 Wasm → 说明。项目的文件一律不动。
 - vm 上下文的 `this`、`globalThis` 与 `with` 作用域都是全局代理（modules.ts），不要换回沙箱对象本身。

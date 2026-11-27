@@ -41,6 +41,7 @@
 // V8 (Chromium, a Node.js host) needs none of this: nothing is installed.
 
 import { anyMoved, originalColumn } from './edits.ts';
+import type { ScriptContext } from '../runtime/script.ts';
 import type { Host } from './host.ts';
 
 /** One frame of an engine's stack text. */
@@ -255,8 +256,6 @@ interface Layer {
 
 let layer: Layer | null = null;
 let compiled: unknown;
-/** The engine's own Function: the module_wrap binding replaces the global one (bindings/esm.ts). */
-const NativeFunction = Function;
 
 /** Whether the engine has V8's stack trace API (Error.prepareStackTrace is called with CallSites). */
 function isV8(): boolean {
@@ -309,10 +308,10 @@ export function startProgram(): void {
  * the frames of tail calls, a public builtin's are taken out of tail
  * position (`tailEdits`, from the build); where frames of code compiled from
  * a string have no file (JavaScriptCore), one the program loads comes from a
- * blob: URL, or from the string if that fails (a policy against blob:
- * scripts).
+ * blob: URL, or by `compile` if that fails (a policy against blob:
+ * scripts). Otherwise `compile` (the host's: ScriptContext.compile).
  */
-export function builtinWrapper(id: string, source: string, tailEdits: string | undefined): (module: object) => void {
+export function builtinWrapper(id: string, source: string, tailEdits: string | undefined, compile: ScriptContext['compile']): (module: object) => void {
   const l = layer;
   if (l?.tailCalls && tailEdits) source = withoutTailCalls(source, tailEdits);
   if (l?.scripts && l.importScript && l.program && !id.startsWith('internal/')) {
@@ -326,7 +325,7 @@ export function builtinWrapper(id: string, source: string, tailEdits: string | u
       compiled = undefined;
     }
   }
-  return new NativeFunction('module', source) as (module: object) => void;
+  return compile('module', source) as (module: object) => void;
 }
 
 /** What programColumnsInV8 asks of V8's call sites. */

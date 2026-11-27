@@ -4,7 +4,8 @@
 // source in a cache, the program package, node.jsexe by the digest of its inputs, the build, the plan), then runs
 // each lane of the plan on cores of its own (docker run --cpuset-cpus), the results into one directory, and sums
 // them up: the exit code is that of scripts/regress.ts summary (0 passed, 1 failed, 2 usage or environment, 130
-// interrupted). It runs on the machine with Docker, before any npm ci: it imports nothing of the tree's.
+// interrupted). It runs on the machine with Docker, before any npm ci: it imports only Node's own modules and the
+// scripts here that do so too.
 //
 //   npm run regress:docker -- full [options]                       everything; a tree without .git is fine
 //   npm run regress:docker -- affected --changed <file> [options]  the changed paths, one a line
@@ -12,7 +13,7 @@
 //
 // Options; each has an environment variable too (--cpus: H5BOX_REGRESS_CPUS, --node-image: H5BOX_REGRESS_NODE_IMAGE):
 //   --cpus <list>              the cores to use, e.g. 0-15 (default: those this process may run on)
-//   --cache <dir>              dependencies, fixtures, Node.js source, node.jsexe, last times (default ~/.cache/h5box-regress)
+//   --cache <dir>              dependencies, fixtures, Node.js source, node.jsexe, the lanes' times (default ~/.cache/h5box-regress)
 //   --apps <dir|.tgz>          the program package for demo/apps (default: the tree's demo/apps, when it has one)
 //   --out <dir>                the result files (default <tree>/.regress/docker)
 //   --user <uid:gid>           who runs in the containers (default: who runs this)
@@ -28,11 +29,11 @@
 //   --dry-run                  print the cores and the docker commands of the lanes; prepare and run nothing
 
 import { spawn, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
+import { NODE_BUILD, NODE_OUTPUTS, digest, filesUnder, nodeKey } from './regress-node.ts';
 
 /** A wrong command line or environment: exit code 2. */
 class Usage extends Error {}
@@ -233,37 +234,10 @@ export function dockerArgs(c: Container): string[] {
   ];
 }
 
-/** A short digest of named parts: a cache key. */
-export function digest(parts: [string, string | Buffer][]): string {
-  const h = createHash('sha256');
-  for (const [name, data] of parts) h.update(`${name}\0${Buffer.byteLength(data)}\0`).update(data);
-  return h.digest('hex').slice(0, 16);
-}
-
 /** What npm ci reads: the root's package.json and lockfile, and the package.json of each workspace and file: package. */
 export function depsInputs(lock: { packages: Record<string, unknown> }): string[] {
   const local = Object.keys(lock.packages).filter((k) => k && !k.split('/').includes('node_modules'));
   return ['package-lock.json', 'package.json', ...local.map((k) => `${k}/package.json`)].sort();
-}
-
-/**
- * What node.jsexe is made of in the tree: tools/nodejs/build.mjs bundles src/nodejs/main.ts, which reaches into
- * src/shared and src/runtime (all of src/, to be safe), and the npm packages; besides, the native library from
- * demo/apps and the image's Node.js (process.binding('constants')) go into the key.
- */
-export const NODE_INPUTS = ['src', 'tools/nodejs', 'package-lock.json'];
-
-/** The files under `paths` of `tree` (relative, sorted), with their contents: for digest(). */
-export function filesUnder(tree: string, paths: string[]): [string, Buffer][] {
-  const out: [string, Buffer][] = [];
-  const walk = (rel: string) => {
-    const st = fs.lstatSync(path.join(tree, rel), { throwIfNoEntry: false });
-    if (!st) return;
-    if (st.isDirectory()) for (const e of fs.readdirSync(path.join(tree, rel)).sort()) walk(path.posix.join(rel, e));
-    else if (st.isFile()) out.push([rel, fs.readFileSync(path.join(tree, rel))]);
-  };
-  for (const p of paths) walk(p);
-  return out.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
 }
 
 // --- the run ---
@@ -274,8 +248,6 @@ const given = (p: string) => path.resolve(typedIn, p);
 const laneFile = (lane: string, ext: string) => `${lane.replace(':', '.')}.${ext}`;
 const now = () => performance.now();
 const secs = (t0: number) => Math.round((now() - t0) / 1000);
-/** The program package's files that tools/nodejs/build.mjs makes: never taken from the package. */
-const NODE_OUTPUTS = ['node.jsexe', 'npm.tar.gz'];
 /** Marks a directory this command owns: it may empty it. */
 const MARK = '.regress-docker';
 
@@ -286,8 +258,8 @@ interface Run {
   cache: string;
   user: string;
   images: { node: string; browser: string; integration: string };
-  /** The node image's id: npm ci and node.jsexe depend on its Node.js. */
-  nodeImageId: string;
+  /** The Node.js of the containers, which npm ci and node.jsexe depend on: the node image's id, and with --node-dir the digest of its node, which comes first on PATH. */
+  nodeId: string;
   nodeDir?: string;
   prefix: string;
   log: fs.WriteStream;
@@ -384,7 +356,7 @@ function linkFiles(from: string, to: string, skip: string[]): void {
 async function dependencies(run: Run, cpus: number[]): Promise<string> {
   const lock = JSON.parse(fs.readFileSync(path.join(run.tree, 'package-lock.json'), 'utf8'));
   const inputs = depsInputs(lock);
-  const key = digest([...inputs.map((f): [string, Buffer] => [f, fs.readFileSync(path.join(run.tree, f))]), ['image', run.nodeImageId]]);
+  const key = digest([...inputs.map((f): [string, Buffer] => [f, fs.readFileSync(path.join(run.tree, f))]), ['image', run.nodeId]]);
   const dir = path.join(run.cache, 'deps', key);
   if (!fs.existsSync(path.join(dir, 'node_modules', '.cache'))) {
     const tmp = `${dir}.tmp`;
@@ -422,21 +394,18 @@ function appsSource(run: Run, apps: string | undefined): string | null {
   return dir;
 }
 
-/** demo/apps for the run: the package's programs with node.jsexe and npm.tar.gz built from the tree (once per digest). */
+/** demo/apps for the run: the package's programs with node.jsexe and npm.tar.gz built from the tree (once per key, scripts/regress-node.ts). */
 async function programs(run: Run, source: string, cpus: number[]): Promise<string> {
-  const native = path.join(source, 'node-native.wasmlib');
   const appsKey = digest(filesUnder(source, fs.readdirSync(source).filter((f) => !NODE_OUTPUTS.includes(f))));
-  const nodeKey = digest([...filesUnder(run.tree, NODE_INPUTS), ['native', fs.existsSync(native) ? fs.readFileSync(native) : ''], ['image', run.nodeImageId]]);
-  const dir = path.join(run.cache, 'programs', `${appsKey}-${nodeKey}`);
+  const key = nodeKey(run.tree, source, run.nodeId);
+  const dir = path.join(run.cache, 'programs', `${appsKey}-${key}`);
   if (!fs.existsSync(dir)) {
     const tmp = `${dir}.tmp`;
     fs.rmSync(tmp, { recursive: true, force: true });
     linkFiles(source, tmp, NODE_OUTPUTS);
-    // The compiled builtins are kept per Node.js release, not per build script: compiled anew with it.
-    const builtins = 'rm -f node_modules/.cache/h5box-nodejs/node-v*/.builtins*.json';
-    await step(run, `node.jsexe ${nodeKey}`, { mounts: [...run.mounts.filter(([, to]) => to !== `${WORK}/demo/apps`), [tmp, `${WORK}/demo/apps`]], cmd: ['sh', '-c', `${builtins} && node tools/nodejs/build.mjs`] }, cpus);
+    await step(run, `node.jsexe ${key}`, { mounts: [...run.mounts.filter(([, to]) => to !== `${WORK}/demo/apps`), [tmp, `${WORK}/demo/apps`]], cmd: NODE_BUILD }, cpus);
     settle(tmp, dir);
-  } else console.log(`prepare: node.jsexe ${nodeKey} from the cache`);
+  } else console.log(`prepare: node.jsexe ${key} from the cache`);
   touch(dir);
   prune(path.join(run.cache, 'programs'), 2);
   return dir;
@@ -541,7 +510,7 @@ async function main(): Promise<number> {
     cache,
     user: o.user as string,
     images,
-    nodeImageId: docker(['image', 'inspect', '-f', '{{.Id}}', images.node]).out,
+    nodeId: [docker(['image', 'inspect', '-f', '{{.Id}}', images.node]).out, ...(nodeDir ? [digest([['node', fs.readFileSync(path.join(nodeDir, 'bin/node'))]])] : [])].join(' '),
     nodeDir,
     prefix: `${prefix}-${process.pid}`,
     log: null as unknown as fs.WriteStream,
@@ -577,7 +546,7 @@ async function main(): Promise<number> {
     for (const d of [caches, times]) fs.mkdirSync(d, { recursive: true });
 
     const deps = await dependencies(run, cores);
-    run.mounts = [[root, WORK], [deps, `${WORK}/node_modules`, true], [caches, `${WORK}/node_modules/.cache`], [out, '/res'], [times, '/times', true]];
+    run.mounts = [[root, WORK], [deps, `${WORK}/node_modules`, true], [caches, `${WORK}/node_modules/.cache`], [out, '/res'], [times, '/times']];
     await step(run, 'fixtures', { image: images.integration, mounts: run.mounts, cmd: ['sh', '-c', 'git --version && node tools/nodejs/fetch-fixtures.mjs'] }, cores);
     const source = appsSource(run, o.apps ? given(o.apps) : undefined);
     if (source) {
@@ -614,11 +583,6 @@ async function main(): Promise<number> {
       }),
     );
     report.lanesSeconds = secs(t1);
-    // The times of this run order and shard the next.
-    for (const lane of lanes) {
-      const f = path.join(out, laneFile(lane, 'json'));
-      if (fs.existsSync(f)) fs.copyFileSync(f, path.join(times, path.basename(f)));
-    }
     const summary = await container(
       run,
       { name: `${run.prefix}-summary`, image: images.node, cpus: cores.slice(0, 1), user: run.user, nodeDir, mounts: run.mounts, cmd: ['node', 'scripts/regress.ts', 'summary', '/res'] },

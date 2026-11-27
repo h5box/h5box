@@ -529,10 +529,55 @@ WordCraft 0.18.1 从 `77a530b1796b7d19cfac3242502bf294751606b9` 构建，配方�
 三步 209 秒，得到 `CHECK-DONE`。
 校验了两份附件的摘要、许可文本、字体文件与别名、桌面条目、图标，以及 `654d97d` 的补丁。
 
-合入 main 时两边的程序合在工作站的 `w10/apps-wcb.tgz` 里（回归默认用它）：= `apps-wordcraft.tgz` 只换 `bash.wasm`（取自
+合入 main 时两边的程序合在工作站的 `w10/apps-wcb.tgz` 里：= `apps-wordcraft.tgz` 只换 `bash.wasm`（取自
 `apps-bsig.tgz`，sha256 `db4ee855dcdcd228d5b11edcb3c8ac7da5fcc0261493e1c8e2bfada872f27013`），140 个文件里别的逐字节相同；
 `apps-clip.tgz` 的 135 个文件都在，多出的是上表 5 个。桌面条目与图标没有 CR。整包 180,019,064 字节，sha256
 `c8b74b0ffe0a9f2a6d605a267a2d41fcb98b5bfaafd136e813f493e1ae416a26`。
+
+wali-musl 的 `syscall()` 不再带 fork 以后（[toolchain.md](toolchain.md)“现在的镜像”），只为锁链进 `syscall()` 的 Rust 程序重编，
+不再过 Asyncify：工作站的 `w10/apps-sc1.tgz` = `apps-wcb.tgz` 只换下表 10 个程序，140 个文件里别的 130 个逐字节相同，文件名、次序、
+属主与时间同底包。整包 161,980,468 字节（底包 180,019,064），sha256 `95719460b0ad532a9732faff9654d36ef9e6faed82c174248109248d7c530727`。
+10 个程序都用 `063ca2e` 在 `h5box-toolchain-rust:sc1` 上编（wgpu-rs 的四个用 `rust/build-wgpu-rs.sh`，eframe 的四个用 `rust/build-egui.sh`，
+WordCraft 两个用 `rust/build-craft.sh rust/craft/wordcraft.env`；前缀同前），`prepare-wasm.mjs` 预处理（wgpu-rs 与 eframe 加 `-O`，WordCraft 不加），
+都不导入 `wali.SYS_fork`、只加信号检查。各程序的 `crates.txt` 与之前的逐字节相同（WordCraft 的 `crates.tree` 只差构建目录），许可不变。
+
+| 程序 | 预处理后（字节） | 之前（字节） | sha256 |
+| --- | ---: | ---: | --- |
+| `wgpu-rs-triangle.wasm` | 4,473,808 | 6,640,574 | `996779a9ab481f1c22e96e7a5c1c370c92fabfa2ec1b7c8cf4d747bb0109c4f3` |
+| `wgpu-rs-triangle-webgpu.wasm` | 2,043,656 | 2,945,412 | `af4ddeee79633d5bc75196365fe1e96e510cfe11d2baa22ea3ce36654b2baf67` |
+| `wgpu-rs-triangle-both.wasm` | 4,823,425 | 7,250,403 | `fa9f552591a262429d76080abd0bd7444c9c13d8a4e1598a81432cde896511fa` |
+| `wgpu-rs-compute.wasm` | 650,799 | 972,856 | `843d3bda7a5fe7fd646f8574db04bee35f229cf9be642acedabf0df7c849e2f2` |
+| `egui-glow-demo.wasm` | 5,992,028 | 7,860,657 | `aed98d568a857b209e8d659da659317472af3cc94278ab2a93bc44a7920b5f46` |
+| `egui-wgpu-demo.wasm` | 8,455,798 | 11,638,048 | `6d74ad098f4d0d5ba2128e0f6b60d525be0fe144e4d648913ff5f93c7ef39626` |
+| `egui-webgpu-demo.wasm` | 6,081,417 | 8,004,220 | `8b7582ea607f39c84c288bec447218292edff1656c593e045ee429478c3820d3` |
+| `egui-webgpu-gl-demo.wasm` | 8,778,289 | 12,209,083 | `5240efe960df09265895db436b779f8920b29c43317c85cae96ca5a7123e4b98` |
+| `wordcraft.wasm` | 58,726,667 | 94,875,001 | `7a7fcef10a622e975fc7e5f0426e5a9d738efc3cf213d18a3a7da863017108b3` |
+| `wordcraft-cli.wasm` | 27,706,595 | 42,074,100 | `7e31b4cfcb35ae3dbde337581b874b7b306016d7e49cfd29d300ba109c257e55` |
+
+- WordCraft 桌面版另关掉四处在盒里用不上的起子进程（gsettings 读主题、`fc-match`、打印的 `lp`、`xdg-mime` 设默认程序），所以也不再导入 fork；
+  补丁是 craft-libs 的 `wordcraft-craft-window.patch`、`wordcraft-craft-print.patch`、`wordcraft-craft-ui-contract.patch` 与重生成的
+  `wordcraft-desktop-services.patch`。
+- 量过（工作站空闲，Chromium 153，细节见 webgpu.md 与 toolchain-rust.md）：WordCraft 打开 20 页文档的第一帧 2.87–2.91 → 1.80–1.91 s
+  （Firefox 155 2.28–2.32 → 1.57–1.68 s），打字时进程 CPU 每帧 59–67 → 38–40 ms；wgpu-rs 三角形第一帧 gles 222–227 → 97–100 ms、
+  WebGPU 62–70 → 44–49 ms；egui-glow 第一帧 429–431 → 269–299 ms。帧率跟页面的程序每帧不变。
+- 程序包里仍导入 fork 的 Rust 程序（rg、fd、wl-copy、wl-paste）直接用 `Command`，照旧过 Asyncify，不重编。只经 `syscall()` 带进 fork 的
+  C 程序是 `pgrep`、`xz`，按 11-17 的决定不为此重编（下次重编时随镜像带上）。
+- 已改好：`components.tsv` 这 10 行 `cargo` 改成 063ca2e，`THIRD-PARTY.md.in` 构建表的 wgpu-rs、egui、egui-webgpu、wordcraft 四行与 craft-libs 的补丁，
+  `README-src.md.in` 的镜像，`stage.sh` 的 `PATCHES_COMMIT` 改成 063ca2e（含全部补丁）。发版输入要多一份 `h5box-src/{toolchain,h5box}-063ca2e.tar.gz`，
+  原来的 8cf1947、5a0deae、6ea9ca7、654d97d 不再需要。
+
+缺字体提示关掉后打不了字的修复（[toolchain-rust.md](toolchain-rust.md)）：工作站的 `w10/apps-sc1f.tgz`（回归默认用它）= `apps-sc1.tgz` 只换 `wordcraft.wasm`，
+140 个文件里别的 139 个逐字节相同，文件名、次序、属主与时间同底包。整包 161,980,776 字节，sha256
+`d67f58395c920bf74d0ed79bc95266267e6c406832c24afe8e1800cd952dfd32`。WordCraft 用 `9d7de04` 在 `h5box-toolchain-rust:sc1` 上编
+（`rust/build-craft.sh rust/craft/wordcraft.env`，比 `063ca2e` 只多 craft-ui-contract 的第二条补丁 `wordcraft-craft-dialog-focus.patch`），
+`prepare-wasm.mjs` 不加 `-O`。`crates.txt` 不变，许可不变。CLI 预处理后与底包的逐字节相同，不换，构建行留在 `063ca2e`。
+
+| 程序 | 预处理后（字节） | 之前（字节） | sha256 |
+| --- | ---: | ---: | --- |
+| `wordcraft.wasm` | 58,726,761 | 58,726,667 | `656d72267e3e541f6b144a8f4ab564aa899add82b84dd3eaad288d466e7f3bef` |
+
+- 已改好：`components.tsv` 的 `cargo wordcraft` 一行与 `stage.sh` 的 `PATCHES_COMMIT` 改成 9d7de04，`THIRD-PARTY.md.in` craft-libs 的补丁列上新补丁。
+  发版输入要多一份 `h5box-src/{toolchain,h5box}-9d7de04.tar.gz`。
 
 ## 出附件：`tools/release/`
 

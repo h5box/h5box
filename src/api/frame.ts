@@ -298,7 +298,9 @@ export async function openFrame(options: FrameOptions, boot: FrameBoot): Promise
       persisting.delete(reply.id);
       if (reply.error !== undefined) p?.reject(new H5BoxError(String(reply.error), typeof reply.errno === 'number' ? reply.errno : undefined));
       else p?.resolve(reply.persisted === true);
-    } else if (reply?.type === 'keyboard' && (reply.is === 'away' || reply.is === 'taken')) keyboard?.said(reply.is);
+    } else if (reply?.type === 'keyboard' && (reply.is === 'away' || reply.is === 'taken')) {
+      keyboard?.said(reply.is, typeof reply.seq === 'number' ? reply.seq : undefined);
+    }
   };
   const start: FrameStart = { type: FRAME_HELLO, boot };
   iframe.contentWindow?.postMessage(start, url.origin, [kernel.port2, control.port2]);
@@ -341,7 +343,7 @@ export async function openFrame(options: FrameOptions, boot: FrameBoot): Promise
   };
   const watchKeys = (on: boolean): void => {
     keyboard?.stop();
-    keyboard = on ? watchKeyboard(iframe, (to) => control.port1.postMessage({ type: 'keyboard', to } satisfies FrameRequest)) : null;
+    keyboard = on ? watchKeyboard(iframe, (to, seq) => control.port1.postMessage({ type: 'keyboard', to, seq } satisfies FrameRequest)) : null;
   };
   return { link, portals, screens: frameScreens(iframe, watchKeys, (request) => {
     const id = nextId++;
@@ -430,10 +432,17 @@ function frameScreens(iframe: HTMLIFrameElement, watchKeys: (on: boolean) => voi
  * frame, the frame hears of that too (its document hears nothing of it itself in Chromium) and answers `taken` if the
  * screen did not take it since (a press there, the focus coming into it): a page of the box's took it by itself, and it
  * goes back to the element it came from. The frame's answer comes after its word of any press before (one port), and
- * not in the event in which the focus went (taken back there, the keys still went to the page: Chromium). A frame that
- * has not said it heard `away` (one older than this script) says nothing more either.
+ * not in the event in which the focus went (taken back there, the keys still went to the page: Chromium). In Firefox
+ * activeElement is still body during blur (becoming the iframe on a later task while document.hasFocus() stays true),
+ * and the frame's own `taken` notice can arrive before blur finishes updating activeElement: each page focus carries a
+ * monotonic `seq` so an early `taken` for the current epoch waits for activeElement to become the iframe and restores
+ * immediately without another round trip, while a stale `taken` from an earlier epoch is ignored. A frame that has not
+ * said it heard `away` (one older than this script) says nothing more either.
  */
-function watchKeyboard(iframe: HTMLIFrameElement, tell: (to: 'page' | 'frame') => void): { said(is: 'away' | 'taken'): void; stop(): void } {
+export function watchKeyboard(
+  iframe: HTMLIFrameElement,
+  tell: (to: 'page' | 'frame', seq: number) => void,
+): { said(is: 'away' | 'taken', seq?: number): void; stop(): void } {
   const doc = iframe.ownerDocument;
   const view = doc.defaultView!;
   /** The element with the focus, in shadow roots too. */
@@ -446,26 +455,83 @@ function watchKeyboard(iframe: HTMLIFrameElement, tell: (to: 'page' | 'frame') =
   let last: HTMLElement | null = now instanceof HTMLElement && now !== iframe && now !== doc.body ? now : null;
   /** The frame speaks this. */
   let armed = false;
+  let seq = 0;
+  /** `seq` for which the frame already reported `taken` before active() became the iframe (0: none). */
+  let takenSeq = 0;
+  let blurTimer: ReturnType<typeof setTimeout> | undefined;
+  const cancelBlur = (): void => {
+    if (blurTimer === undefined) return;
+    clearTimeout(blurTimer);
+    blurTimer = undefined;
+  };
+  const restore = (): void => {
+    cancelBlur();
+    takenSeq = 0;
+    if (last?.isConnected) {
+      view.focus?.();
+      last.focus({ preventScroll: true });
+    } else iframe.blur();
+  };
+  const intoFrame = (): void => {
+    cancelBlur();
+    if (takenSeq === seq && seq > 0) return restore();
+    if (armed) tell('frame', seq);
+  };
+  // In Firefox activeElement is still body during window.blur (becoming the iframe on a later task while
+  // document.hasFocus() stays true), and after a programmatic restore Firefox can move activeElement straight
+  // from `last` to the iframe without firing window.blur at all; focusing before activeElement becomes the iframe
+  // is overwritten by Firefox's pending focus update.
+  const waitForIframe = (forTaken = false): void => {
+    if (!doc.hasFocus()) return;
+    if (blurTimer !== undefined) {
+      if (!forTaken) return;
+      cancelBlur();
+    }
+    const waiting = (at: Element | null): boolean => at === doc.body || (forTaken && takenSeq === seq && at === last);
+    if (!waiting(active())) return;
+    const end = performance.now() + 500;
+    const check = (): void => {
+      blurTimer = undefined;
+      const at = active();
+      if (at === iframe) return intoFrame();
+      if (performance.now() < end && doc.hasFocus() && waiting(at)) blurTimer = setTimeout(check, 4);
+      else if (forTaken) takenSeq = 0;
+    };
+    blurTimer = setTimeout(check, 0);
+  };
   const onFocusIn = (ev: FocusEvent): void => {
     const at = ev.composedPath()[0];
     if (at === iframe) return;
+    cancelBlur();
+    takenSeq = 0;
     last = at instanceof HTMLElement ? at : null;
-    tell('page');
+    tell('page', ++seq);
   };
-  // Into the frame: this window loses the focus, the iframe the active element as it does.
-  const onBlur = (): void => void (armed && active() === iframe && tell('frame'));
+  // Into the frame: this window loses the focus, the iframe the active element as it does (or a task later in Firefox).
+  const onBlur = (): void => {
+    cancelBlur();
+    if (active() === iframe) return intoFrame();
+    const pending = takenSeq === seq && seq > 0;
+    if (armed || pending) waitForIframe(pending);
+  };
   doc.addEventListener('focusin', onFocusIn, true);
   view.addEventListener('blur', onBlur);
-  if (now !== iframe) tell('page');
+  if (now !== iframe) tell('page', ++seq);
   return {
-    said(is) {
-      if (is === 'away') armed = true;
-      else if (active() === iframe) {
-        if (last?.isConnected) last.focus({ preventScroll: true });
-        else iframe.blur();
+    said(is, replySeq) {
+      if (is === 'away') {
+        armed = true;
+        return;
+      }
+      if (replySeq !== undefined && replySeq !== seq) return;
+      if (active() === iframe) return restore();
+      if (replySeq !== undefined) {
+        takenSeq = replySeq;
+        waitForIframe(true);
       }
     },
     stop() {
+      cancelBlur();
       doc.removeEventListener('focusin', onFocusIn, true);
       view.removeEventListener('blur', onBlur);
     },

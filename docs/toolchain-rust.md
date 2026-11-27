@@ -29,6 +29,10 @@ docker build --build-arg BASE=h5box-toolchain:w12 -t h5box-toolchain-rust:w12 to
 `h5box-toolchain-rust:g14` 是以 `h5box-toolchain:g12`（sysroot 里有 webgpu.h）为底、用同一个 Dockerfile 打的（`--build-arg BASE=h5box-toolchain:g12`），
 给 wgpu 的程序（下文“wgpu 与 winit”）：它们链 `build-gles.sh`、`build-webgpu.sh` 编的库，这两个脚本要 g12。Dockerfile 没有改。
 
+现在用的是 `h5box-toolchain-rust:sc1`（id `sha256:885e8ae3146c…`，2.6 GB）：同一个 Dockerfile，`--build-arg BASE=h5box-toolchain:sc1`。
+sc1 与 g12 只差 `libc.a`，`syscall()` 不再带 fork（toolchain.md“现在的镜像”），Rust 程序因此不再为锁整个过 Asyncify（下文“Asyncify”）。
+Rust 一侧的输入（Dockerfile、std 补丁、`unwind.c`、`side-target.py`、`wali-rust-ld`）自 g14 没有改。
+
 `BASE` 是 C 工具链镜像的标签（默认 `h5box-toolchain:w12`），必须与编 C 程序的那个镜像一致：Rust 程序链接它的 `libc.a`，
 C 镜像换了 wali-musl 的补丁，Rust 镜像就要以新标签重建、程序重编（`__main_void.o` 等都在每个程序里，校验值随之改变）。
 在已有的 C 镜像上约 1 分钟（大头是下载 140 MB 的发布包；w12 在工作站上 42 秒），镜像多约 0.9 GB。工作站上 `w10` 的
@@ -195,7 +199,7 @@ box 里 rg 比 BusyBox grep 快三倍多，但多线程反而慢：每个文件�
 ## wgpu 与 winit
 
 ```sh
-H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain-rust:g14 tools/toolchain/run.sh sh -c 'tools/toolchain/build-wayland.sh out/wayland &&
+H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain-rust:sc1 tools/toolchain/run.sh sh -c 'tools/toolchain/build-wayland.sh out/wayland &&
   tools/toolchain/build-gles.sh out/gles && tools/toolchain/build-webgpu.sh out/webgpu &&
   tools/toolchain/rust/build-wgpu-rs.sh out/wgpu-rs'
 node tools/prepare-wasm.mjs out/wgpu-rs/wgpu-rs-triangle-webgpu.wasm demo/apps/wgpu-rs-triangle-webgpu.wasm -O   # 每个程序一行
@@ -231,11 +235,20 @@ wgpu-core、wgpu-hal 或 naga，脚本失败。三件事：
    `static-dl.c`；GL 的头文件与垫片只在有 EGL 的程序里），从这几个静态库定义、头文件也声明的符号里取，程序链接时加
    `--wrap=dlopen,dlsym,dlclose,dlerror` 与这几个库，表里的库名由表答，别的仍走 libc 的 `dlopen`。选这条的量与理由见 webgpu.md“EGL 等库”。
    libloading 要链 `-ldl`：wali-musl 的 `dlopen` 在 libc 里，脚本给一个空的 `libdl.a`（musl 也这样）。
-3. **Asyncify**：std 的 futex（`Mutex` 等）与 parking_lot 经 libc 的 `syscall()` 进内核，wali-musl 的 `syscall()` 按号分派到每个系统调用的导入，
-   其中有 `SYS_fork`，prepare-wasm 就给整个程序做 Asyncify（本机，8cf1947：wgpu-rs-triangle 5,446,587 → 6,640,574 字节，134 秒；
-   两条都开的 5,941,337 → 7,250,414，137 秒；只开 WebGPU 的 2,621,709 → 2,945,408，50 秒；wgpu-rs-compute 804,175 → 972,825，16 秒）。不只用了
-   `Command` 的程序（上文）：一个只有 std、4 个线程抢一把 `Mutex` 的程序也导入 `SYS_fork`（工作站上编的，`llvm-nm` 看得到 `syscall_vargs`）。
-   要省掉得让 `syscall()` 不带 fork。项目所有者 11-26 同意另做这项 libc 改动。本文的构建仍用原镜像。
+3. **Asyncify**：std 的 futex（`Mutex` 等）与 parking_lot 经 libc 的 `syscall()` 进内核。g12 的 wali-musl 里 `syscall()` 按号分派到
+   每个系统调用的导入，其中有 `SYS_fork`，prepare-wasm 就给整个程序做 Asyncify；一个只有 std、4 个线程抢一把 `Mutex` 的程序也这样。
+   sc1 的 `syscall()` 不分派 fork 一类的号（toolchain.md“现在的镜像”），这些程序不再导入 `SYS_fork`，只加信号检查。
+   11-27 在工作站上量（`-O` 预处理，gzip 用 `gzip -n -9`，单位字节）：
+
+   | 产物 | 改前预处理后（g14） | gzip | 耗时 | 改后预处理后（sc1） | gzip | 耗时 |
+   | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+   | wgpu-rs-triangle | 6,640,574 | 2,097,215 | 117 秒 | 4,473,808 | 1,489,206 | 1.9 秒 |
+   | wgpu-rs-triangle-both | 7,250,366 | 2,273,472 | 116 秒 | 4,823,425 | 1,604,573 | 2.1 秒 |
+   | wgpu-rs-triangle-webgpu | 2,945,345 | 911,444 | 42 秒 | 2,043,656 | 654,670 | 1.1 秒 |
+   | wgpu-rs-compute | 972,833 | 324,387 | 16 秒 | 650,799 | 236,231 | 0.7 秒 |
+
+   链接产物两边只差几十字节（改前 5,446,587、5,941,248、2,621,674、804,183）。eframe 示例与 WordCraft 的对照见下文各自一节。
+   仍用 `Command` 的程序（上文 rg、fd，下文 wl-copy、wl-paste）照旧导入 `SYS_fork`、过 Asyncify。
 4. **坑**：wali-musl 没有 `gettid()`（链得上，调用是陷阱：弱的未定义符号）；`cargo fetch --target` 在改条件之前取不全（见 1）。
 
 ## eframe 与 winit 0.30
@@ -250,7 +263,7 @@ eframe 0.37.0、egui-winit 0.37.0 与 egui-wgpu 0.37.0 仍依赖 winit 0.30.13�
 | winit 0.30 换成 rustix 1.1.6 | calloop 0.14.5、calloop-wayland-source 0.4.1、SCTK 0.20.0 加一处 poll 参数适配，原生与 WALI 的编译检查都通过。SCTK 0.21.1 有 12 个 API 错误 | 可作为后备，需要长期维护 winit 的依赖与调用补丁 |
 | 直接用 winit 0.31 接 egui | egui-wgpu 0.37.0 补平台条件后，GLES 标签原型通过 WALI 编译检查 | 应用要自己处理事件循环、输入与绘制，现有的 eframe 程序需改写 |
 
-在仓库根目录先用 `npm run build` 生成浏览器模块，再用 g14 构建。`build-egui.sh` 与三角形示例使用同一个 Wayland、GLES 与
+在仓库根目录先用 `npm run build` 生成浏览器模块，再用 sc1 构建。`build-egui.sh` 与三角形示例使用同一个 Wayland、GLES 与
 libwebgpu 前缀，每种渲染器编出一个程序：
 
 | 程序 | 特性 | 渲染 | 静态链的 C 库 |
@@ -261,7 +274,7 @@ libwebgpu 前缀，每种渲染器编出一个程序：
 | `egui-webgpu-gl-demo` | `webgpu wgpu` | 先 WebGPU，没有 adapter 时 eframe 自己建 GLES 后端 | libwebgpu 加 GLES 那几个 |
 
 ```sh
-H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain-rust:g14 tools/toolchain/run.sh sh -ec '
+H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain-rust:sc1 tools/toolchain/run.sh sh -ec '
   tools/toolchain/build-wayland.sh out/wayland
   tools/toolchain/build-gles.sh out/gles
   tools/toolchain/build-webgpu.sh out/webgpu
@@ -293,7 +306,7 @@ node tools/mkrootfs.mjs demo/rootfs.h5img --apps demo/apps \
 `h5box-wgpu: backend gl (webgpu: 原因)`。只走 WebGPU 的那版没有 adapter 时在建窗口之前打出
 `egui-webgpu-demo: display or renderer unavailable (webgpu: 原因)`、退出码 3。
 `crates.txt` 是四种构建的清单，`crates-<渲染器>.txt` 分列；`build-egui.sh` 查 `crates-webgpu.txt` 里没有 wgpu-core、wgpu-hal、naga。
-四个产物都要过预处理与 Asyncify。
+四个产物都要过预处理；在 sc1 上编，它们不导入 `wali.SYS_fork`，只加信号检查，不过 Asyncify（数字见 [webgpu.md](webgpu.md)“egui”的表）。
 
 依赖以 `egui-demo/Cargo.lock` 为准。`patch-wasm-linux.sh` 带显式 crate 列表，把 WALI 放进原生平台分支。
 winit 0.30 保留 rustix 的 `thread`，去掉 X11 用的 `system`。剪贴板用 smithay-clipboard，将文本经 Wayland 传给显示端。
@@ -320,10 +333,10 @@ device，经 `WgpuSetup::Existing` 交给 eframe；窗口的表面由 eframe 在
 
 `build-wl-clipboard.sh` 从钉定的上游归档构建 `wl-clipboard-rs-tools` 0.9.4 的 `wl-copy` 与 `wl-paste`。
 两个命令走纯 Rust 的 Wayland 后端，与 WordCraft 的剪贴板库同版。按 `rust/wl-clipboard/Cargo.lock` 取 crate。
-锁文件将 rustix、libc 更新到 1.1.6、0.2.191，和 egui 示例相同。两条命令都过 Asyncify。
+锁文件将 rustix、libc 更新到 1.1.6、0.2.191，和 egui 示例相同。两条命令直接用 fork，仍过 Asyncify。
 
 ```sh
-H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain-rust:g14 tools/toolchain/run.sh \
+H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain-rust:sc1 tools/toolchain/run.sh \
   tools/toolchain/rust/build-wl-clipboard.sh out/wl-clipboard
 for app in wl-copy wl-paste; do
   node tools/prepare-wasm.mjs "out/wl-clipboard/$app.wasm" "demo/apps/$app.wasm" -O
@@ -344,12 +357,12 @@ done
 的提交 `77a530b1796b7d19cfac3242502bf294751606b9`，同时编桌面版和 CLI。craft-libs、egui 与 winit 分叉
 由应用的 `Cargo.lock` 钉住。应用和资源用 `git archive` 展开，保留 LF。
 
-用 g14 的容器，先以同一 `WAYLAND_SRC` 运行 `build-wayland.sh` 和 `build-gles.sh`。容器另需宿主
+用 sc1 的容器，先以同一 `WAYLAND_SRC` 运行 `build-wayland.sh` 和 `build-gles.sh`。容器另需宿主
 `gcc` 和 `g++`。构建界面字体的 HarfBuzz 在宿主运行，由 `HOST_CC`、`HOST_CXX` 选编译器
 （默认 `/usr/bin/gcc`、`/usr/bin/g++`），目标的 C/C++ 仍用 WALI 工具链。
 
 ```sh
-# 在具备 Wayland/GLES 静态前缀和宿主编译器的 g14 容器内
+# 在具备 Wayland/GLES 静态前缀和宿主编译器的 sc1 容器内
 tools/toolchain/rust/build-craft.sh tools/toolchain/rust/craft/wordcraft.env out/wordcraft
 # 在盒外预处理链接产物
 mkdir -p out/wordcraft/prepared
@@ -375,8 +388,8 @@ egui 自己的 AccessKit 树。构建去掉平台读屏器、自动更新和 X11
 FreeType、Expat 和 fontconfig 与 foot 共用 `build-font-libs.sh` 的配方。静态表也提供
 `FcFreeTypeQuery`、`FcPatternGetFTFace`。翻译只取 `craft-i18n.rev` 对应的 `locales/zh-hans`，
 不取字典或断字表。配方从 craft-fonts 取 Noto Sans CJK SC，按翻译裁出界面用字，文档字体仍由
-fontconfig 查找。两个程序用 `opt-level=z`、fat LTO 和一个 codegen unit 链接，再过 Asyncify
-与信号检查。按 [镜像用法](images.md#放自己的文件) 选装，程序包见 [第三方清单](third-party-programs.md)。
+fontconfig 查找。两个程序用 `opt-level=z`、fat LTO 和一个 codegen unit 链接，在 sc1 上编，
+预处理只加信号检查，不过 Asyncify。按 [镜像用法](images.md#放自己的文件) 选装，程序包见 [第三方清单](third-party-programs.md)。
 
 启用显示后，可用 `box.display.launch('wordcraft.desktop', { files: ['/tmp/example.docx'] })` 从桌面条目打开文档。
 条目设好内置选择框。直接用 `box.exec` 启动时设置 `WORDCRAFT_FILE_DIALOG=builtin`，用 `LANG=zh_CN.UTF-8` 选择简体中文。
@@ -393,7 +406,19 @@ CLI 转换示例：`wordcraft-cli convert input.txt output.docx`，用 `wordcraf
 7.66 MB。按函数符号粗分，两个程序各约有 0.47 MB 的 fontconfig、FreeType 和 Expat 代码，桌面版的
 Glow 与 glutin 约 0.05 MB，zbus 与 zvariant 约 0.001 MB。内联代码归入调用方。构建图里没有 wgpu。
 桌面版内嵌的五份 egui 字体共 1,417,504 字节，另有下表的简中子集。CLI 没有嵌入这六份字面。
-两份预处理产物都因 `wali.SYS_fork` 过了 Asyncify。函数名段被去掉，代码段变成 80.16 与 34.35 MB。
+上表是 g14 的构建，两份预处理产物都因 `wali.SYS_fork` 过了 Asyncify，函数名段被去掉，代码段变成 80.16 与 34.35 MB。
+11-27 在 sc1 上重编（四处起子进程的地方关掉，见 [第三方清单](third-party-programs.md)），两个程序不再导入 fork：
+
+| 产物 | 链接体积 | 预处理后 | gzip -9 | 预处理耗时 / 峰值 RSS |
+| --- | ---: | ---: | ---: | --- |
+| wordcraft | 78,167,250 | 58,726,667 | 23,259,821 | 18.6 秒 / 1.15 GiB |
+| wordcraft-cli | 33,890,789 | 27,706,595 | 10,422,170 | 11.4 秒 / 0.63 GiB |
+
+预处理后的代码段是 44.02 与 19.98 MB。改前的 g14 构建同机重编，预处理与已发布的逐字节相同，用时 12 分 39 秒与 5 分 47 秒。
+打开 20 页文档的第一帧（`prototypes/wordcraft-size/first-frame.mjs`，工作站空闲，各两遍）：Chromium 153 2,869–2,908 → 1,798–1,911 ms，
+Firefox 155 2,284–2,322 → 1,567–1,677 ms。带 WebGPU 开关的 Chromium 153 里第一次交换缓冲 2,498–2,521 → 1,592–1,610 ms；之后点进正文、
+隔 300 ms 打 10 个字的 4 秒里，帧间隔 100.7–101.2 → 83.9–89.5 ms，进程 CPU 59–67 → 37.7–39.6 ms/帧，GPU Worker 1.7–1.8 → 2.1 ms/帧，
+每帧约 1,355 条命令。
 官方网页版 v0.18.1 实测为 60.99 MB，gzip 后为 22.43 MB。分段、crate 与实验构建见
 [WordCraft 体积测量](wordcraft-size.md)。
 
@@ -428,8 +453,21 @@ Chromium 153 和 Firefox 155 的页面与 frame 中打开该文档，截图有�
 状态栏为简体中文。上游缺字库提示和选择框的少数字段仍有英文。文档要用镜像里未装的 Aptos 时会显示缺字体提示。
 
 交付回归在 Chromium 与 Firefox 的页面和 frame 验证中文编辑、保存、读取剪贴板的 HTML 与纯文本，以及把嵌入方给的
-HTML 粘入后保存，CLI 转回 HTML 核对粗体。Chromium 页面另验 WordCraft 和 egui 双向传文字，以及内置选择框另存和重开。
-重开用例核对文档标题和文件内容。另一次重开后立即发送按键的探针未观察到文字变化，原因未定。
+HTML 粘入后保存，CLI 转回 HTML 核对粗体。Chromium 页面另验 WordCraft 和 egui 双向传文字。两种浏览器的页面都另用一份
+要 Aptos 的文档（盒里没有，会弹缺字体提示），验证关掉提示后的键入和内置选择框另存、关闭、重开。看到文档标题后直接用浏览器键入，不再点正文，保存后用 CLI 核对文字。
+
+旧探针在确认文件名后立刻发 `End` 和 `!`。`display.input()` 返回时选择框可能还没处理完 `Enter`，截图中查找的文件名
+已变成 `.docx!`。按退格再确认就能打开。用已有字体重开时，原窗口保有 Wayland 键盘，第一笔输入可保存。
+
+文档用到未安装的 Aptos 时会显示缺字体提示，以前关掉提示后不能键入，Chromium 和 Firefox 都会。原因：合成器照旧把键送给原窗口，
+但 WordCraft 的正文失了焦。对话框已经从栈上移除，craft-libs 却还在关闭的这一帧把它登记为模态层，下一帧 egui 便清掉正文刚拿回的
+焦点（点一下正文能恢复）。改法：构建配方里 craft-ui-contract 的第二条补丁 `wordcraft-craft-dialog-focus.patch`，在关闭帧把该
+对话框的层标为退出，保留这一帧的绘制顺序，并结束它对输入的占用。宿主的无窗口对照确认关闭子框后父框仍占用输入，关掉最后一个框后
+编辑框能接收文字。
+
+带补丁在 sc1 上重编后（`w10/apps-sc1f.tgz`，见 [third-party-programs.md](third-party-programs.md)），两家浏览器的
+`99-display-wordcraft.mjs` 都默认测这一步：打开要 Aptos 的文档，关掉提示，经内置选择框另存、重开后再关一次，然后不点正文直接
+键入，并用 CLI 核对保存的 DOCX。旧的 `apps-sc1.tgz` 在等待文档变为已编辑时失败，新包通过。
 
 | 浏览器 | 打开一页文档至观察到有效画面（页面 / frame，ms） | 空闲线性内存 | 线程 |
 | --- | --- | ---: | ---: |
@@ -507,8 +545,8 @@ EffectCraft、DeckCraft（仓库 slidecraft）、GridCraft（仓库 sheetcraft�
     `FIONREAD`、futex 超时和唤醒、`gettid`、临时文件。旧的 `rustix-check` 重编后链接产物逐字节相同。
   - **rustix 1.1 的 epoll**：egui 的两个 calloop 版本经 polling 读取 rustix 1.1 的事件，原本按 16 字节取数据。
     WALI 的布局是 12 字节，64 位数据位于第 4 字节。两个描述符同时就绪时，错读会打断 Wayland 事件和剪贴板的分发。
-    `build-egui.sh` 用 `patch-rustix.sh --wali-epoll` 补上布局。`rustix-epoll-check/` 在原生 Linux 和盒内
-    都读回了两个完整的 64 位值。不带参数时，保持旧构建配方。
+    `patch-rustix.sh` 补上布局，用它的程序（egui、wgpu-rs、WordCraft、wl-clipboard）都带。`rustix-epoll-check/`
+    在原生 Linux 和盒内都读回了两个完整的 64 位值。
 - **pcre2-sys**：见上面的 rg。
 - **jemalloc**（tikv-jemallocator）：rg、fd 只在 64 位 musl 上用它，这个目标不链。
 - **libc crate 的 `SIG_IGN`**：它给这个目标的 `SIG_IGN` 是 Linux 的 1，wali-musl 和 h5box 用 -2（1 可以是函数表下标）。

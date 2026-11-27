@@ -58,11 +58,10 @@ function launchedWordCraftGone(p) {
   }), ({ running, windows }) => !running && !windows.length, 'launched WordCraft closes', 30000);
 }
 
-async function createDocument(p, assert) {
-  // Choose a font the box has so the missing font notice cannot cover the document.
+async function createDocument(p, assert, font = DOCUMENT_FONT) {
   const result = await runCli(p, [
     'run',
-    '--cmd', 'format.font=' + JSON.stringify({ name: DOCUMENT_FONT }),
+    '--cmd', 'format.font=' + JSON.stringify({ name: font }),
     '--cmd', 'text.insert=' + JSON.stringify({ text: OPENING_LINE }),
     '--save', DOCUMENT_PATH,
   ]);
@@ -205,7 +204,31 @@ async function checkDocumentClipboard(p, w, assert, expected) {
   return rich;
 }
 
-async function checkBuiltInFileDialog(p, w, assert, expected) {
+async function screenPixel(p, x, y) {
+  const png = await p.screenshot({ clip: { x, y, width: 1, height: 1 } });
+  return p.evaluate(async (png) => (await window.pngPixels(png, [[0, 0]])).pixels[0], png.toString('base64'));
+}
+
+async function dismissMissingFontNotice(p, w) {
+  // At this viewport size the notice dims the right side of the white page outside its dialog.
+  const paper = async () => (await screenPixel(p, w.x + 950, w.y + 540))[0];
+  await waitFor(paper, (red) => red > 150 && red < 185, 'the Aptos notice dims the page', 10000);
+  await p.mouse.click(w.x + 777, w.y + 575);
+  await waitFor(paper, (red) => red > 245, 'the Aptos notice closes', 10000);
+}
+
+async function enterFileName(p, w, y, name) {
+  // At the fixed viewport size this is the right border of the File name field
+  // once the chooser has listed the fixture directory. The border turns blue on focus.
+  const border = () => screenPixel(p, w.x + 661, w.y + y);
+  await waitFor(border, ([r, g, b]) => r > 120 && r < 150 && r === g && g === b, 'the chooser draws the File name field', 10000, 100);
+  await p.mouse.click(w.x + 570, w.y + y);
+  await waitFor(border, ([r, g, b]) => b - r > 80 && b > g, 'the File name field gets focus', 10000, 100);
+  await ctrl(p, 'KeyA');
+  await input(p, [...keysFor(name), ...press('Enter')]);
+}
+
+async function checkBuiltInFileDialog(p, w, assert) {
   const mkdir = await p.evaluate((dir) => window.box.exec(['/bin/mkdir', dir]), SAVE_AS_DIR);
   assert.equal(mkdir.exitCode, 0, JSON.stringify(mkdir));
   const exists = (file) => p.evaluate((file) => window.box.exists(file), file);
@@ -213,25 +236,26 @@ async function checkBuiltInFileDialog(p, w, assert, expected) {
   const savedTitle = 'wordcraft-dialog - WordCraft';
 
   await input(p, press('F12'));
-  await p.waitForTimeout(500);
-  // From the focused Folder path, go past the file list to File name. Accepting a path
-  // in another folder lists that folder before saving, then remembers it for Open.
-  await input(p, [...press('Tab'), ...press('Tab')]);
-  await ctrl(p, 'KeyA');
-  await input(p, [...keysFor(SAVE_AS_PATH), ...press('Enter')]);
+  // Accepting a path in another folder lists that folder before saving, then remembers it for Open.
+  await enterFileName(p, w, 464, SAVE_AS_PATH);
   await waitFor(() => exists(SAVE_AS_PATH), Boolean, 'built-in Save As writes the DOCX in the chosen folder');
   await waitFor(title, (name) => name === savedTitle, 'WordCraft shows the new document name');
-  assert.equal(await documentText(p, SAVE_AS_PATH, assert), expected);
+  assert.equal(await documentText(p, SAVE_AS_PATH, assert), OPENING_LINE);
 
   await ctrl(p, 'KeyW');
   await waitFor(title, (name) => name === 'WordCraft', 'WordCraft closes the document');
   await ctrl(p, 'KeyO');
-  await p.waitForTimeout(500);
-  // The remembered folder is a child of /tmp, so the breadcrumb also takes a Tab.
-  await input(p, [...press('Tab'), ...press('Tab'), ...press('Tab')]);
-  await input(p, [...keysFor(SAVE_AS_NAME), ...press('Enter')]);
+  await enterFileName(p, w, 452, SAVE_AS_NAME);
+  // input() queues the keys. Typing before Open completes can still change the chooser's file name.
   await waitFor(title, (name) => name === savedTitle, 'built-in Open reopens the saved document');
-  assert.equal(await documentText(p, SAVE_AS_PATH, assert), expected);
+  // Closing the notice must give the document its keyboard focus back.
+  await dismissMissingFontNotice(p, w);
+
+  // Use the browser's keyboard without clicking the reopened document.
+  await p.keyboard.press('End');
+  await p.keyboard.press('z');
+  await dirtyDocument(p, w);
+  assert.equal(await save(p, SAVE_AS_PATH, assert), OPENING_LINE + 'z');
 }
 
 async function checkEguiInterop(p, assert, wordWindow, expected) {
@@ -269,7 +293,6 @@ async function checkEguiInterop(p, assert, wordWindow, expected) {
   await closeWindow(p, eguiWindow.id);
   const exit = await waitFor(() => p.evaluate(() => window.eguiRun.result), Boolean, 'egui closes');
   assert.equal(exit.exitCode, 0, JSON.stringify(exit));
-  return fromEgui;
 }
 
 export default async function ({ page, step, skip, assert, root, browserName }) {
@@ -332,16 +355,28 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         const edited = OPENING_LINE + 'x' + CHINESE_EDIT;
         assert.equal(await save(p, DOCUMENT_PATH, assert), edited);
         const pasted = await checkDocumentClipboard(p, w, assert, edited);
-        if (!frame && browserName === 'chromium') {
-          const fromEgui = await checkEguiInterop(p, assert, w, pasted);
-          await checkBuiltInFileDialog(p, w, assert, fromEgui);
-        }
+        if (!frame && browserName === 'chromium') await checkEguiInterop(p, assert, w, pasted);
         await closeWindow(p, w.id);
         if (launched) await launchedWordCraftGone(p);
         else {
           const result = await wordCraftResult(p);
           assert.equal(result.exitCode, 0, JSON.stringify(result));
         }
+      }));
+    }
+
+    if (browserName !== 'webkit') {
+      await step('WordCraft restores typing after closing the Aptos notice, also after reopening a DOCX', () => withPage(false, async (p) => {
+        // The box has no Aptos, so opening and reopening this document shows the missing-font notice.
+        await createDocument(p, assert, 'Aptos');
+        await startWordCraft(p, DOCUMENT_PATH, true);
+        const w = await paintedWindow(p);
+        await dismissMissingFontNotice(p, w);
+        await clickIn(p, w.x + 330, w.y + 295);
+        await p.waitForFunction(focusedIme, null, { timeout: 10000 });
+        await checkBuiltInFileDialog(p, w, assert);
+        await closeWindow(p, w.id);
+        await launchedWordCraftGone(p);
       }));
     }
   } finally {

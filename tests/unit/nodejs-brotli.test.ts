@@ -13,7 +13,8 @@ import * as zlib from 'node:zlib';
 import type { Runtime } from '../../src/nodejs/runtime.ts';
 import { createZlibBinding } from '../../src/nodejs/bindings/zlib.ts';
 import { native } from '../../src/nodejs/bindings/native.ts';
-import { NATIVE_LIB } from '../../tools/nodejs/build.mjs';
+import { loadLib } from '../../src/nodejs/lib.ts';
+import { NATIVE_LIB, nativeEntry } from '../../tools/nodejs/build.mjs';
 
 const C = zlib.constants;
 const deferred: (() => void)[] = [];
@@ -73,7 +74,7 @@ describe('Node.js runtime: Brotli streams', { skip: !existsSync(NATIVE_LIB) && '
   const packed = zlib.brotliCompressSync(plain, { params: { [C.BROTLI_PARAM_QUALITY]: 7 } });
 
   it('decodes native Node\'s output with the input split at every place, and a byte of output at a time', () => {
-    (globalThis as Record<string, unknown>).NODE_NATIVE_WASM = readFileSync(NATIVE_LIB).toString('base64');
+    loadLib(nativeEntry(readFileSync(NATIVE_LIB)));
     for (let at = 0; at <= packed.length; at++) {
       const s = open(false);
       const out = pump(s, [packed.subarray(0, at), packed.subarray(at)], C.BROTLI_OPERATION_FINISH);

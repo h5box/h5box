@@ -13,9 +13,9 @@
 //   npm run regress -- --shards <n>              pages a browser lane splits its step files over (default 1)
 //   npm run regress -- --pages <n>               at most n of those pages at once, each a new browser (default: all)
 //   npm run regress -- --parallel                the lanes at once instead of one after another
-//   npm run regress -- --out <dir>               result files (default .regress/); an earlier run's times shard
-//   npm run regress -- --times <dir>             the result files of an earlier run to order and shard by (default: --out)
-//   npm run regress -- --no-build                browser lanes use the build that is there
+//   npm run regress -- --out <dir>               result files (default .regress/)
+//   npm run regress -- --times <dir>             each lane's times, merged run after run, to order and shard by (default <out>/times)
+//   npm run regress -- --no-build                use what is there: dist/, demo/apps's node.jsexe, the fixtures
 //   npm run regress -- summary [<dir|file>...]   the table of result files and the verdict (exit code)
 //   npm run regress -- compare <a.json> <b.json> the tests or steps that ran in one result file and not the other
 //   npm run regress -- replay <from>..<to>...    the affected plan of each range of commits, with estimates
@@ -41,6 +41,7 @@ import {
   type Plan,
   type Tier,
 } from './regress-plan.ts';
+import { NODE_BUILD, NODE_OUTPUTS, digest, filesUnder, nodeKey } from './regress-node.ts';
 import { copyTree } from './tree.ts';
 
 const root = path.resolve(import.meta.dirname, '..');
@@ -79,23 +80,93 @@ function git(...args: string[]): string {
 }
 const lines = (text: string) => text.split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
 
-/** The paths changed since the merge base of HEAD and `since`, committed or not, untracked ones too. */
-function changedSince(since: string): string[] {
+/** A file's text at `rev`, when it has one there. */
+const textAt = (rev: string) => (file: string) => {
+  try {
+    return execFileSync('git', ['show', `${rev}:${file}`], { cwd: root, encoding: 'utf8', maxBuffer: 64 << 20, stdio: ['ignore', 'pipe', 'ignore'] });
+  } catch {
+    return undefined;
+  }
+};
+
+/** The paths changed since the merge base of HEAD and `since`, committed or not, untracked ones too; and that base. */
+function changedSince(since: string): { changed: string[]; base: string } {
   if (!fs.existsSync(path.join(root, '.git'))) throw new Error('not a git checkout: give the changed paths with --changed <file>');
   const base = git('merge-base', since, 'HEAD');
   // Untracked links to directories (demo/apps, node_modules linked from another checkout) are not changes.
   const untracked = lines(git('ls-files', '--others', '--exclude-standard')).filter((f) => !fs.statSync(f, { throwIfNoEntry: false })?.isDirectory());
-  return [...new Set([...lines(git('diff', '--name-only', '--no-renames', base)), ...untracked])].sort();
+  return { changed: [...new Set([...lines(git('diff', '--name-only', '--no-renames', base)), ...untracked])].sort(), base };
 }
 
-/** Times of an earlier run of a lane, by file or step unit. */
-function earlierTimes(out: string, lane: string): Map<string, number> | undefined {
+/**
+ * A lane's times (--times <dir>/<lane>.json), which order and shard its next run: each test file's or step unit's
+ * time when it last ran, and what a browser page takes besides its step units (boot, the steps every page runs).
+ */
+export interface Times {
+  files: { file: string; ms: number }[];
+  page?: number;
+}
+
+function readTimes(dir: string, lane: string): Times | undefined {
   try {
-    const r = JSON.parse(fs.readFileSync(path.join(out, laneFile(lane)), 'utf8')) as LaneResult;
-    return new Map(r.files.map((f) => [f.file, f.ms]));
+    return JSON.parse(fs.readFileSync(path.join(dir, laneFile(lane)), 'utf8')) as Times;
   } catch {
     return undefined;
   }
+}
+
+function earlierTimes(dir: string, lane: string): Map<string, number> | undefined {
+  const t = readTimes(dir, lane);
+  return t && new Map(t.files.map((f) => [f.file, f.ms]));
+}
+
+/** `earlier` with the times of the files `r` ran in place of theirs; those not in the tree (`exists`) go. */
+export function mergeTimes(earlier: Times | undefined, r: LaneResult, exists: (file: string) => boolean): Times {
+  const files = new Map((earlier?.files ?? []).map((f) => [f.file, f.ms]));
+  for (const f of r.files) files.set(f.file, f.ms);
+  // A page's own time shows in a lane of one page.
+  const page = r.lane.startsWith('e2e') && r.env.shards === 1 && r.files.length ? r.ms - r.files.reduce((t, f) => t + f.ms, 0) : earlier?.page;
+  return {
+    files: [...files].filter(([f]) => exists(f)).sort(([a], [b]) => a.localeCompare(b)).map(([file, ms]) => ({ file, ms })),
+    ...(page === undefined ? {} : { page }),
+  };
+}
+
+function keepTimes(dir: string, r: LaneResult): void {
+  if (!r.files.length) return;
+  const exists = (f: string) => (r.lane.startsWith('e2e') ? f === OWN_STEPS || fs.existsSync(path.join(root, STEPS_DIR, f)) : fs.existsSync(path.join(root, f)));
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, laneFile(r.lane)), `${JSON.stringify(mergeTimes(readTimes(dir, r.lane), r, exists), null, 1)}\n`);
+}
+
+/**
+ * The cloud containers' Chromium headless shell is a launcher in front of Playwright's: by default it starts another build
+ * (Chromium 158), drops switches a caller gives (--use-angle=swiftshader, which the WebGPU steps start a browser with, and
+ * --disable-dev-shm-usage) and adds others. These ask it for Playwright's own, as downloaded and as regress:docker's browser
+ * image has it (Chromium 153), with the switches as given; elsewhere nothing reads them.
+ */
+const PLAYWRIGHT_SHELL = {
+  CHROMIUM_HEADLESS_SHELL: 'playwright',
+  CHROMIUM_KEEP_GL_SWITCHES: '1',
+  CHROMIUM_NO_DEV_SHM: '1',
+  CHROMIUM_LAZY_SOURCE_POSITIONS: '1',
+  CHROMIUM_LATE_FRAME_SINK: '1',
+  CHROMIUM_KEEP_XSLT: '1',
+};
+
+/** V8's heap sizes, which a host may set in NODE_OPTIONS. */
+const HEAP = /^--max[-_](old[-_]space|semi[-_]space|heap)[-_]size(=|$)/;
+
+/** NODE_OPTIONS without the heap sizes, and those: the lanes' processes run with V8's own limits, as in regress:docker's containers. */
+export function withoutHeapSizes(options: string): { options: string; dropped: string[] } {
+  const kept: string[] = [];
+  const dropped: string[] = [];
+  const words = options.split(/\s+/).filter(Boolean);
+  for (let i = 0; i < words.length; i++) {
+    if (!HEAP.test(words[i])) kept.push(words[i]);
+    else dropped.push(words[i].includes('=') || i + 1 === words.length ? words[i] : `${words[i]} ${words[++i]}`);
+  }
+  return { options: kept.join(' '), dropped };
 }
 
 // --- printing a plan ---
@@ -267,14 +338,46 @@ async function treeWithoutApps(log: fs.WriteStream): Promise<string> {
   return tree;
 }
 
-function build(tree: string, log: fs.WriteStream): Promise<boolean> {
-  console.log(`build: node scripts/build.mjs (${tree === root ? 'this tree' : tree})`);
+/** Runs `cmd` in `cwd`, its output into `log`; whether it succeeded. */
+function logged(cmd: string[], cwd: string, log: fs.WriteStream): Promise<boolean> {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, ['scripts/build.mjs'], { cwd: tree, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(cmd[0], cmd.slice(1), { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
     child.stdout.on('data', (d) => log.write(d));
     child.stderr.on('data', (d) => log.write(d));
     child.on('close', (code) => resolve(code === 0));
   });
+}
+
+function build(tree: string, log: fs.WriteStream): Promise<boolean> {
+  console.log(`build: node scripts/build.mjs (${tree === root ? 'this tree' : tree})`);
+  return logged([process.execPath, 'scripts/build.mjs'], tree, log);
+}
+
+/** Where the last node.jsexe build of this tree says what it was built from and what it made. */
+const NODE_STAMP = path.join(root, 'node_modules/.cache/h5box-regress/node.json');
+
+/** node.jsexe and npm.tar.gz in demo/apps built from this tree, as regress:docker builds them in its cache (scripts/regress-node.ts). */
+async function nodePrograms(log: fs.WriteStream): Promise<boolean> {
+  const dir = path.join(root, 'demo/apps');
+  if (!apps(root)) {
+    console.log('build: no demo/apps, so no node.jsexe: the tests that need its programs skip');
+    return true;
+  }
+  const key = nodeKey(root, dir, process.version);
+  const made = () => digest(filesUnder(dir, NODE_OUTPUTS));
+  let last: { key?: string; made?: string } = {};
+  try {
+    last = JSON.parse(fs.readFileSync(NODE_STAMP, 'utf8'));
+  } catch {}
+  if (last.key === key && last.made === made()) {
+    console.log(`build: node.jsexe ${key} is built from this tree`);
+    return true;
+  }
+  console.log(`build: node.jsexe ${key} (tools/nodejs/build.mjs into demo/apps)`);
+  if (!(await logged(NODE_BUILD, root, log))) return false;
+  fs.mkdirSync(path.dirname(NODE_STAMP), { recursive: true });
+  fs.writeFileSync(NODE_STAMP, `${JSON.stringify({ key, made: made() })}\n`);
+  return true;
 }
 
 /** Runs `fn` on each of `items`, at most `n` at once; the results in the order of `items`. */
@@ -425,14 +528,9 @@ function estimate(times: Map<string, number> | undefined, files: string[] | null
   return { sum: ts.reduce((a, b) => a + b, 0), wall: Math.max(...queues) };
 }
 
-async function replay(ranges: string[], out: string, jobs: number, json: boolean): Promise<void> {
-  const times = Object.fromEntries(LANES.map((l) => [l, earlierTimes(out, l)])) as Record<Lane, Map<string, number> | undefined>;
-  // A page's start, boot and the steps every shard runs: what a browser lane takes besides its step units.
-  let pageCost = 0;
-  try {
-    const r = JSON.parse(fs.readFileSync(path.join(out, laneFile('e2e:chromium')), 'utf8')) as LaneResult;
-    pageCost = r.ms - r.files.reduce((t, f) => t + f.ms, 0);
-  } catch {}
+async function replay(ranges: string[], timesIn: string, jobs: number, json: boolean): Promise<void> {
+  const times = Object.fromEntries(LANES.map((l) => [l, earlierTimes(timesIn, l)])) as Record<Lane, Map<string, number> | undefined>;
+  const pageCost = readTimes(timesIn, 'e2e:chromium')?.page ?? 0;
   const rows = [];
   for (const range of ranges) {
     const [from, to] = range.split('..');
@@ -442,7 +540,7 @@ async function replay(ranges: string[], out: string, jobs: number, json: boolean
       fs.symlinkSync(fs.realpathSync(path.join(root, 'node_modules')), path.join(tree, 'node_modules'));
       const graph = await buildGraph(tree);
       const changed = lines(git('diff', '--name-only', '--no-renames', from, to));
-      const p = plan(graph, changed, 'affected');
+      const p = plan(graph, changed, 'affected', textAt(from));
       const lane = (l: Lane) => p.lanes.find((x) => x.lane === l);
       const count = (l: Lane) => {
         const x = lane(l);
@@ -507,7 +605,7 @@ async function main(): Promise<number> {
   const jobs = Number(o.jobs ?? DEFAULT_JOBS);
   const shards = Number(o.shards ?? 1);
   const pages = Number(o.pages ?? shards);
-  const timesFrom = o.times ? given(o.times) : out;
+  const timesIn = o.times ? given(o.times) : path.join(out, 'times');
   const [command, ...rest] = positionals;
   if (command === 'summary') {
     const from = rest.length ? rest.map(given) : [out];
@@ -521,7 +619,7 @@ async function main(): Promise<number> {
     return compare(given(rest[0]), given(rest[1])) ? 0 : 1;
   }
   if (command === 'replay') {
-    await replay(rest, timesFrom, jobs, !!o.json);
+    await replay(rest, timesIn, jobs, !!o.json);
     return 0;
   }
   if (command !== undefined && command !== 'affected' && command !== 'full') throw new Error(`unknown command ${command}: affected, full, summary, compare or replay`);
@@ -534,14 +632,16 @@ async function main(): Promise<number> {
     source = `from ${o['plan-file']}`;
   } else {
     let changed: string[];
+    let before: ((file: string) => string | undefined) | undefined;
     if (o.changed) [changed, source] = [lines(fs.readFileSync(given(o.changed), 'utf8')), `listed in ${o.changed}`];
     else if (tier === 'full') [changed, source] = [[], ''];
     else {
       const since = o.since ?? 'origin/main';
-      [changed, source] = [changedSince(since), `since ${since}`];
+      const c = changedSince(since);
+      [changed, source, before] = [c.changed, `since ${since}`, textAt(c.base)];
     }
     try {
-      p = plan(await buildGraph(root), changed, tier);
+      p = plan(await buildGraph(root), changed, tier, before);
     } catch (err) {
       const why = `the import graph failed: ${String(err).split('\n')[0]}`;
       console.error(`regress: ${why}`);
@@ -556,22 +656,36 @@ async function main(): Promise<number> {
     else printPlan(p, source);
     return 0;
   }
+  const heap = withoutHeapSizes(process.env.NODE_OPTIONS ?? '');
+  if (heap.dropped.length) {
+    process.env.NODE_OPTIONS = heap.options;
+    console.log(`note: the lanes run without ${heap.dropped.join(' ')} of NODE_OPTIONS, with V8's own heap limits, as in regress:docker's containers`);
+  }
+  for (const [k, v] of Object.entries(PLAYWRIGHT_SHELL)) process.env[k] ??= v;
   printPlan(p, source);
   fs.mkdirSync(out, { recursive: true });
   // With --plan-file each lane may run elsewhere into the same directory: the plan file is the caller's to put there.
   if (!o['plan-file']) fs.writeFileSync(path.join(out, 'plan.json'), `${JSON.stringify({ ...p, lanes }, null, 1)}\n`);
-  // An earlier run's times split the shards: read before this run's results replace them.
-  const times = new Map(lanes.map((l) => [l.lane, earlierTimes(timesFrom, l.lane)]));
+  // Earlier runs' times order the files and split the shards: read before this run's are merged in.
+  const times = new Map(lanes.map((l) => [l.lane, earlierTimes(timesIn, l.lane)]));
   for (const l of lanes) fs.rmSync(path.join(out, laneFile(l.lane)), { force: true });
   const logOf = (name: string) => fs.createWriteStream(path.join(out, `${name.replace(':', '.')}.log`));
-  // Every browser lane that runs in this tree needs its build (e2e-noapps builds a copy when this tree has demo/apps).
+  // The lanes that run tests in this tree run demo/apps's node.jsexe built from it; every browser lane that runs here
+  // needs its build (e2e-noapps builds a copy when this tree has demo/apps). In this order, as in regress:docker.
+  const tests = lanes.some((l) => l.lane !== 'typecheck' && !l.lane.startsWith('e2e-noapps'));
   const here = lanes.some((l) => l.lane.startsWith('e2e:') || (l.lane.startsWith('e2e-noapps') && !apps(root)));
-  if (here && !o['no-build']) {
-    const log = logOf('build');
-    const built = await build(root, log);
+  for (const [name, needed, make] of [
+    // The npm packages some tests run in a box, as regress:docker's preparing step fetches them (those there are kept).
+    ['fixtures', tests, (log: fs.WriteStream) => (console.log('fixtures: node tools/nodejs/fetch-fixtures.mjs'), logged([process.execPath, 'tools/nodejs/fetch-fixtures.mjs'], root, log))],
+    ['node', tests, nodePrograms],
+    ['build', here, (log: fs.WriteStream) => build(root, log)],
+  ] as const) {
+    if (!needed || o['no-build']) continue;
+    const log = logOf(name);
+    const built = await make(log);
     log.end();
     if (!built) {
-      console.error(`regress: the build failed (${path.join(out, 'build.log')})`);
+      console.error(`regress: ${name === 'fixtures' ? 'fetching the fixtures' : 'the build'} failed (${path.join(out, `${name}.log`)})`);
       return 1;
     }
   }
@@ -591,6 +705,7 @@ async function main(): Promise<number> {
       log.end();
     }
     fs.writeFileSync(path.join(out, laneFile(l.lane)), `${JSON.stringify(r, null, 1)}\n`);
+    keepTimes(timesIn, r);
     console.log(`[${l.lane}] ${r.ok ? 'passed' : 'FAILED'}: ${r.counts.passed} passed, ${r.counts.failed} failed, ${r.counts.skipped} skipped in ${seconds(r.ms)}`);
   };
   if (o.parallel) await Promise.all(lanes.map(runLane));

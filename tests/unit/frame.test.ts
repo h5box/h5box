@@ -7,7 +7,7 @@
 
 import assert from 'node:assert/strict';
 import { afterEach, describe, it, mock } from 'node:test';
-import { FRAME_CAPABILITIES, MISSES, SILENCE_MS, WATCH_MS, frameAttributes, openFrame, watchFrame, type FrameCapability } from '../../src/api/frame.ts';
+import { FRAME_CAPABILITIES, MISSES, SILENCE_MS, WATCH_MS, frameAttributes, openFrame, watchFrame, watchKeyboard, type FrameCapability } from '../../src/api/frame.ts';
 import { H5Box, type PortalInfo, type PortalOptions } from '../../src/api/h5box.ts';
 import { FRAME_HELLO, type FrameBoot, type FrameReply, type FrameRequest } from '../../src/frame/protocol.ts';
 import { CAPTURE_REQUEST, type CaptureRequest } from '../../src/portal/protocol.ts';
@@ -891,6 +891,196 @@ describe('watching a frame (watchFrame)', () => {
     assert.deepEqual(state.lost, []);
     look(1);
     assert.deepEqual(state.lost, ['its iframe was taken out of the document']);
+  });
+});
+
+describe('watching the keyboard in a frame (watchKeyboard)', () => {
+  class FakeEl {
+    isConnected = true;
+    readonly name: string;
+    readonly log: string[];
+    constructor(name: string, log: string[]) {
+      this.name = name;
+      this.log = log;
+    }
+    focus(opts?: { preventScroll?: boolean }): void {
+      this.log.push(`focus:${this.name}:${opts?.preventScroll === true}`);
+    }
+    blur(): void {
+      this.log.push(`blur:${this.name}`);
+    }
+  }
+  let restore = () => {};
+  afterEach(() => {
+    restore();
+    mock.timers.reset();
+    mock.restoreAll();
+  });
+  function setup() {
+    mock.timers.enable({ apis: ['setTimeout'] });
+    const saved = Object.getOwnPropertyDescriptor(globalThis, 'HTMLElement');
+    Object.defineProperty(globalThis, 'HTMLElement', { value: FakeEl, configurable: true, writable: true });
+    restore = () => {
+      if (saved) Object.defineProperty(globalThis, 'HTMLElement', saved);
+      else delete (globalThis as Record<string, unknown>).HTMLElement;
+    };
+    const log: string[] = [];
+    const body = new FakeEl('body', log);
+    const input = new FakeEl('input', log);
+    const iframe = new FakeEl('iframe', log);
+    const docListeners = new Map<string, Set<(ev: unknown) => void>>();
+    const viewListeners = new Map<string, Set<() => void>>();
+    const state = { active: input as FakeEl | null, hasFocus: true };
+    const view = {
+      focus: () => log.push('focus:window'),
+      addEventListener: (type: string, fn: () => void) => (viewListeners.get(type) ?? viewListeners.set(type, new Set()).get(type)!).add(fn),
+      removeEventListener: (type: string, fn: () => void) => viewListeners.get(type)?.delete(fn),
+    };
+    const doc = {
+      body,
+      defaultView: view,
+      get activeElement() {
+        return state.active;
+      },
+      hasFocus: () => state.hasFocus,
+      addEventListener: (type: string, fn: (ev: unknown) => void) => (docListeners.get(type) ?? docListeners.set(type, new Set()).get(type)!).add(fn),
+      removeEventListener: (type: string, fn: (ev: unknown) => void) => docListeners.get(type)?.delete(fn),
+    };
+    (iframe as unknown as { ownerDocument: unknown }).ownerDocument = doc;
+    const sent: [string, number][] = [];
+    const kb = watchKeyboard(iframe as unknown as HTMLIFrameElement, (to, seq) => sent.push([to, seq]));
+    const fireBlur = () => {
+      for (const fn of [...(viewListeners.get('blur') ?? [])]) fn();
+    };
+    const fireFocusIn = (target: FakeEl) => {
+      state.active = target;
+      for (const fn of [...(docListeners.get('focusin') ?? [])]) fn({ composedPath: () => [target] });
+    };
+    return { kb, state, body, input, iframe, log, sent, fireBlur, fireFocusIn };
+  }
+
+  it('asks the frame on sync blur (Chromium) and restores focus on taken', () => {
+    const { kb, state, iframe, log, sent, fireBlur } = setup();
+    assert.deepEqual(sent.splice(0), [['page', 1]]);
+    kb.said('away', 1);
+    state.active = iframe;
+    fireBlur();
+    assert.deepEqual(sent.splice(0), [['frame', 1]]);
+    kb.said('taken', 1);
+    assert.deepEqual(log, ['focus:window', 'focus:input:true']);
+    kb.stop();
+  });
+
+  it('waits for Firefox activeElement to change from body to iframe after blur before asking the frame', () => {
+    const { kb, state, body, iframe, log, sent, fireBlur } = setup();
+    sent.splice(0);
+    kb.said('away', 1);
+    // Firefox: during window.blur activeElement is body while document.hasFocus() stays true.
+    state.active = body;
+    fireBlur();
+    assert.deepEqual(sent, [], 'not asked while active is still body');
+    mock.timers.tick(0);
+    assert.deepEqual(sent, [], 'still waiting while body');
+    state.active = iframe;
+    mock.timers.tick(4);
+    assert.deepEqual(sent.splice(0), [['frame', 1]]);
+    kb.said('taken', 1);
+    assert.deepEqual(log, ['focus:window', 'focus:input:true']);
+    kb.stop();
+  });
+
+  it('early taken arriving before blur (or with no blur event at all in Firefox) restores as soon as active becomes iframe without another round trip', () => {
+    const { kb, state, body, input, iframe, log, sent, fireBlur, fireFocusIn } = setup();
+    sent.splice(0);
+    kb.said('away', 1);
+    // Case 1: taken arrives before blur while active is still input.
+    kb.said('taken', 1);
+    assert.deepEqual(log, [], 'does not call focus() before blur settles');
+    state.active = body;
+    fireBlur();
+    assert.deepEqual(log, [], 'does not call focus() while active is still body');
+    state.active = iframe;
+    mock.timers.tick(0);
+    assert.deepEqual(sent, [], 'restored directly without asking frame again');
+    assert.deepEqual(log.splice(0), ['focus:window', 'focus:input:true']);
+    // Case 2: blur fires first (active=body), then taken arrives while active is still body.
+    fireFocusIn(input);
+    assert.deepEqual(sent.splice(0), [['page', 2]]);
+    state.active = body;
+    fireBlur();
+    kb.said('taken', 2);
+    assert.deepEqual(log, []);
+    state.active = iframe;
+    mock.timers.tick(0);
+    assert.deepEqual(sent, []);
+    assert.deepEqual(log.splice(0), ['focus:window', 'focus:input:true']);
+    // Case 3: Firefox after a programmatic restore moves activeElement from input to iframe with no blur event.
+    fireFocusIn(input);
+    assert.deepEqual(sent.splice(0), [['page', 3]]);
+    kb.said('taken', 3);
+    assert.deepEqual(log, []);
+    mock.timers.tick(0);
+    assert.deepEqual(log, [], 'still waiting while active is input');
+    state.active = iframe;
+    mock.timers.tick(4);
+    assert.deepEqual(sent, []);
+    assert.deepEqual(log.splice(0), ['focus:window', 'focus:input:true']);
+    kb.stop();
+  });
+
+  it('expires an unmatched early taken so it cannot steal focus from a later user click into the frame', () => {
+    let now = 1000;
+    mock.method(performance, 'now', () => now);
+    const { kb, state, iframe, log, sent, fireBlur } = setup();
+    sent.splice(0);
+    kb.said('away', 1);
+    // Early taken arrives, but focus never actually leaves input.
+    kb.said('taken', 1);
+    now += 600;
+    mock.timers.tick(0);
+    // Later user clicks into iframe: must ask the frame, not restore from the expired taken.
+    state.active = iframe;
+    fireBlur();
+    assert.deepEqual(log, []);
+    assert.deepEqual(sent.splice(0), [['frame', 1]]);
+    kb.stop();
+  });
+
+  it('ignores a stale taken from an earlier focus epoch so it cannot steal focus from a later click into the frame', () => {
+    const { kb, state, input, iframe, log, sent, fireBlur, fireFocusIn } = setup();
+    sent.splice(0);
+    kb.said('away', 1);
+    // Focus returns to input (seq 2); a late duplicate taken for seq 1 arrives.
+    fireFocusIn(input);
+    assert.deepEqual(sent.splice(0), [['page', 2]]);
+    kb.said('taken', 1);
+    // User later clicks into the frame: must ask frame for seq 2, not restore input.
+    state.active = iframe;
+    fireBlur();
+    assert.deepEqual(log, []);
+    assert.deepEqual(sent.splice(0), [['frame', 2]]);
+    kb.stop();
+  });
+
+  it('does not poll or ask when blur leaves the window (!hasFocus), and stays compatible with older frames (no seq)', () => {
+    const { kb, state, body, iframe, log, sent, fireBlur } = setup();
+    sent.splice(0);
+    kb.said('away');
+    state.active = body;
+    state.hasFocus = false;
+    fireBlur();
+    state.active = iframe;
+    mock.timers.tick(100);
+    assert.deepEqual(sent, []);
+    // Older frame (no seq): taken restores when active is iframe and is ignored otherwise.
+    state.hasFocus = true;
+    state.active = body;
+    kb.said('taken');
+    assert.deepEqual(log, []);
+    state.active = iframe;
+    kb.said('taken');
+    assert.deepEqual(log, ['focus:window', 'focus:input:true']);
+    kb.stop();
   });
 });
 

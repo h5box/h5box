@@ -1,5 +1,6 @@
 // npm run regress:docker (scripts/regress-docker.ts): how it splits the cores over the lanes, the docker commands it
-// makes, the keys of its caches, and that it runs before npm ci (it imports only Node's own modules).
+// makes, the keys of its caches (node.jsexe's with npm run regress: scripts/regress-node.ts), and that it runs before
+// npm ci (it imports only Node's own modules).
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -7,17 +8,15 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
+import * as esbuild from 'esbuild';
 import {
   LANES,
   LAYOUT,
-  NODE_INPUTS,
   WORK,
   allocate,
   cpuList,
   depsInputs,
-  digest,
   dockerArgs,
-  filesUnder,
   laneContainer,
   pagesOf,
   pairUp,
@@ -27,6 +26,7 @@ import {
   slotsFor,
   type Lane,
 } from '../../scripts/regress-docker.ts';
+import { NODE_INPUTS, digest, filesUnder, isNodeInput } from '../../scripts/regress-node.ts';
 import { LANES as PLAN_LANES } from '../../scripts/regress-plan.ts';
 
 const root = path.join(import.meta.dirname, '../..');
@@ -204,13 +204,28 @@ describe('regress:docker: the caches', () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("node.jsexe's inputs: every file of the tree that tools/nodejs/build.mjs imports or bundles is one", async () => {
+    const inputs = async (entry: string, options: esbuild.BuildOptions) =>
+      Object.keys((await esbuild.build({ entryPoints: [entry], absWorkingDir: root, bundle: true, write: false, metafile: true, logLevel: 'silent', ...options })).metafile?.inputs ?? {});
+    const used = [
+      // The runtime as the build bundles it (packages in), and the build script with what it imports of the tree.
+      ...(await inputs('src/nodejs/main.ts', { format: 'iife' })),
+      ...(await inputs('tools/nodejs/build.mjs', { format: 'esm', platform: 'node', packages: 'external' })),
+    ].filter((f) => !f.startsWith('node_modules/'));
+    assert.ok(used.includes('src/runtime/mem.ts') && used.includes('src/nodejs/edits.ts'), used.join(' '));
+    assert.deepEqual([...new Set(used.filter((f) => !isNodeInput(f)))], []);
+    for (const i of NODE_INPUTS) assert.ok(fs.existsSync(path.join(root, i)), i);
+  });
 });
 
 describe('regress:docker: the command', () => {
-  it('imports only Node’s own modules: it runs before npm ci', () => {
-    const imports = [...fs.readFileSync(script, 'utf8').matchAll(/^import .* from '([^']+)';$/gm)].map((m) => m[1]);
-    assert.ok(imports.length > 0);
-    assert.deepEqual(imports.filter((i) => !i.startsWith('node:')), []);
+  it('imports only Node’s own modules, itself or through the scripts it imports: it runs before npm ci', () => {
+    const imports = (file: string): string[] =>
+      [...fs.readFileSync(file, 'utf8').matchAll(/^import .* from '([^']+)';$/gm)].flatMap((m) => (m[1].startsWith('./') ? imports(path.join(path.dirname(file), m[1])) : [m[1]]));
+    const all = imports(script);
+    assert.ok(all.length > 0);
+    assert.deepEqual(all.filter((i) => !i.startsWith('node:')), []);
   });
 
   it('wants to be told which plan', () => {

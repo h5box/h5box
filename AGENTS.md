@@ -10,7 +10,7 @@
 - 系统调用链：`shared/kcalls.ts` 编号 → `kernel/sys/*.ts` 实现 → `runtime/wali/syscalls.ts`（套接字 `sockets.ts`）
   按 WALI 布局适配。信号在系统调用边界和循环头取（`tools/prepare-wasm.mjs` 加检查，信号字在 `kernel/sigpoll.ts`）。
 - 进程启动（`docs/process-start.md`）：进程或线程干净结束后 Worker 回池子（`kernel/workerpool.ts`），`workerReuse` 默认开；
-  内存池空闲时只清写过的（`Mm.dirtyBytes`）；Node 宿主的新 Worker 经 load 钩子取宿主擦除好的 JS（`node/platform.ts`）。
+  内存池空闲时只清写过的；Node 宿主：新 Worker 经 load 钩子取擦好的 JS，node 用宿主留的 V8 代码（`runtime/codecache.node.ts`）。
 - 进程间不共享内存：描述符 `net/scm.ts`、命名信号量 `sys/psem.ts`、文件锁 `fs/locks.ts`；`MAP_SHARED` 是副本，冲突得 `ENODEV`。
 - agent 接口：`box.exec`（超时、AbortSignal 结束整棵进程树，输出截头尾）、`writeStdin`、`kill`、`terminate`；`src/agent/`
   （`h5box/agent`、`h5box/agent/mcp`）：shell 会话、后台进程、文件工具、三种适配、远程通道与 MCP，见 `src/agent/AGENTS.md`。
@@ -38,8 +38,8 @@
   核对读到的每个字节；`tools/mkrootfs.mjs` 打（`--programs`、`--wheels` 按清单带依赖，`--extra` 放文件，`docs/images.md`）。
 - 用户态：默认 BusyBox（`/bin/sh` 是 ash，自带 `/bin/toolbox <applet>`）；GNU 工具、rg、fd 等按需下载（登记表
   `tools/userland.mjs`）。第三方产物放 `demo/apps/`，测试的 `boot()` 装到 `/usr/bin`。
-- 工具链：C/C++ `tools/toolchain/`、Rust `tools/toolchain/rust/`，镜像在工作站的 Docker 里：`g12`（LLVM 23、
-  带 dlopen（一个进程 255 个库）、共享库与 C++ 异常；升级后重跑 `check-dl.py`），已发布的程序与回归的集成一道仍用 `w10`。测试程序是无 libc 的 C。
+- 工具链：C/C++ `tools/toolchain/`、Rust 在其 `rust/`，镜像在工作站 Docker 里：`sc1`（Rust 的 `-rust:sc1`；
+  LLVM 23、dlopen 255 个库、共享库与 C++ 异常；升级后重跑 `check-dl.py`），已发布的程序与集成一道仍用 `w10`。测试程序是无 libc 的 C。
 - 常用命令（`npm run`）：`build`、`serve`、`build:programs`、`build:rootfs`、`pack:dist`、`test:compat`。
 - 核心验证命令：`npm run regress`（按相对 `origin/main` 的改动挑；`-- --plan` 看计划、`-- full` 整套、`-- --lane <道>` 单跑）；
   有 Docker 的机器上 `npm run regress:docker`（各道一个容器同时跑；工作站入口见记忆的环境一条）；手册 `docs/testing.md`。
@@ -209,9 +209,10 @@ flowchart TB
 - 时钟：墙上时刻经 `BoxRealtime`、宿主时钟用 `hostNow()`（进程 Worker 载入映像前对到内核的）；时限用 `performance.now()`，跨线程的用墙上时刻。
 - V8 对别的线程增长共享内存是懒通知：回应前等别的线程看见（`growthSeen`），新线程实例化后 `memory.grow(0)`（改 `mm.ts` 时保住）；新进程的内存由内核线程建。
 - 浏览器里内核做完事空转 0.5 ms 再等门铃（`Platform.idleSpinMs`），改主循环要在三种浏览器各量 `git status` 与终端输出。
-- 合入 `main` 前 `npm run regress`（按改动）在 Node、Chromium、Firefox 全绿（本机只有 Chromium，其余在工作站）；发版前
-  `npm run regress -- full` 全绿，WebKit 只作记录；换浏览器镜像也跑 full，程序包只换个别程序则计划上加跑用它的文件。
+- 合入 `main` 前 `npm run regress`（按改动）全绿：Node、Chromium 在云端容器跑，Firefox 与编程序在工作站；发版前
+  `full` 全绿，WebKit 只作记录；换浏览器镜像也跑 full，程序包只换个别程序则计划上加跑用它的文件。
   失败不重试：先归类，testing.md 列的已知偶发才单独复跑那一道并记一次。测试读不经导入的文件：路径写字面量或加进 `RULES`。
+- 测试（11-27 定）：纯逻辑用例只在 Node 集成全跑，浏览器只留引擎与宿主差异的步骤；跑数不进门槛；测试镜像不压缩、共用一份；压测够用即可。
 - 许可证 Apache-2.0：浏览器产物只用宽松许可的依赖，copyleft 的只作为镜像里独立的、不入库的程序；新增第三方材料记进
   NOTICE；随 release 分发的程序附许可文本与清单，copyleft 组件的对应源码放同一个 release，链进去的自有源文件 `Apache-2.0 OR MIT`。
   不用 BrowserPod 的代码或资源，只依据公开资料；模型标识和个人信息不进提交、代码、文档。
@@ -219,8 +220,7 @@ flowchart TB
 - fetch 网络：头的取舍只改 `net/fetch-rules.ts` 的表；被拒回 403 加说明；注入的值与按主机的 `handler` 只在页面，按连接的
   真实主机选路；本次的 CA 只写易失文件；辅助进程端口登记 `internalPorts`、内存走 `rlimits`；请求记录只经 `onRecord`。
 - 工具链镜像以 Dockerfile 为准，合并后在工作站重建重编。wasm-ld 的 signature mismatch 当错误查，strip 保留 `target_features`。
-- 自带 C 程序只用 `tools/build-programs.mjs`。改 `userland/`、`tests/programs/` 后重跑并提交产物。
-- 程序包与盒内文本从 WSL 检出或 LF 的 `git archive` 构建。打包后用 `grep -Ic $'\r'` 核对文本。
+- 自带 C 程序只用 `tools/build-programs.mjs`，改后重跑并提交产物；程序包用 LF 的 `git archive` 构建，`grep -Ic $'\r'` 核对。
 - 浏览器测试：新步骤写成 `tests/e2e/steps/*.mjs`（默认导出 `async (ctx) => {}`），不直接改 run.mjs；不用 `page.route()`
   （放文件走 `host-files.mjs`）；测试程序不开 TCP 监听（演示页会预览每个端口），必须监听的结束时停服务器、确认 Portal 消失。
 - 外部存储（`fs/extfs.ts`）：改动经 `ExtFs.run` 按序交驱动；查找要异步时抛 `Restart`（整个调用重跑），抛前不得改任何东西；核对只用
@@ -245,10 +245,10 @@ flowchart TB
   会话并行；19:25 起后续任务由主会话主动推进、不必逐波确认，合入 main 或遇到要拍板的取舍时汇报；11-20 05:00 最多三批并行。
 - 11-21 用户决定：00:17 Python 的原生包预装进镜像、由嵌入方按清单挑（不发索引、不改 pip 配置）；08:43 lxml 写 GBK 不做，
   pip 能装的纯 Python 包不进程序包；19:25 下一个带程序包的版本起源码附件不放宽松许可组件的源码；11-24 19:08 范围：只略去只进宽松许可程序的那一类。
-- 11-22 04:40 用户决定（存储）：做持久卷（`docs/volumes.md`），不给逐文件挂载合批；存放处由嵌入方给；同卷第二个 box 拒绝（`EBUSY`），不给只读视图。
 - 11-22 07:11 用户决定（图形界面）：两条桥都做，重性能与体积，`gui.md` 七项取舍按建议。Rust 的 wgpu 已走 GLES。
-- 用户决定：11-26 07:25 改 wali-musl，`syscall()` 不带 fork（这边做，任务书 `tasks/wali-syscall.md`）；
-  11-27 07:45 应用包第 2–6 步晚点再说。
+- 用户决定：11-27 07:45 应用包第 2–6 步晚点再说；11-27 11:18 不再给 Codex 派活（慢，回报难读），11:20 队友 B 也不再派。
+- 11-27 19:28 用户决定：文件管理器做成内置应用包、先做（react-file-manager，连带第 5 步的 files），终端里的不做。
+- 11-27 19:15 用户决定：盒里页面（端口预览、网页窗口、应用包）与控制面分源往后放：要单独的源，部署要求太高。
 - 11-24 用户决定（桌面）：04:17 轻量桌面，先只做电脑浏览器；08:05 内置程序用网页窗口做；09:53 程序打成应用包，用 frame 时谁都能装、不用时默认只嵌入方能装；
   09:58 给网址的程序暂不做；18:28 应用包的权限等于盒里任何一个程序的权限，信任边界是盒子而不是包；18:48 frame 模式下网页窗口默认开，应用包用同源。
   11-25 00:36 网页窗口现有的输入行为与应用包的现状（`web.links` 的名字、没有索引页、包不连盒里的服务）都接受；再做一轮就先发 v0.5.0。
@@ -273,7 +273,7 @@ flowchart TB
   合计最多 16 个核、容器可同时跑（11-19 用户放宽；是 0-15 号线程，即 8 个物理核）；WSL 的文件缓存不还给 Windows，临时目录和大文件
   用完即删。一切在 `~/h5box-toolchain/` 和 Docker 里（名字以 `h5box-` 开头），不改动宿主。演示 `demo-w8/`（容器 `h5box-demo`，回环
   8080/8090/8091）；回归入口 `w11-regress/regress.sh <源码包> <sha256> [参数]`（缓存 `cache/`、结果 `results/`），
-  产物包 `w10/apps-wcb.tgz`（换包 `H5BOX_APPS=`）。DNS 是 fake-IP，网关带 `--allow-net`。几批共用时一次只跑一个吃 CPU 的：
+  产物包 `w10/apps-sc1f.tgz`（换包 `H5BOX_APPS=`）。DNS 是 fake-IP，网关带 `--allow-net`。几批共用时一次只跑一个吃 CPU 的：
   `regress.sh` 自己排队，别的起容器的命令包在 `w11-regress/with-lock.mjs` 里（`--list` 看队列）；队列里只放多核的编译与回归。
 - 踩坑：云端会话容器装不了 LLVM ≥ 21（真实工具链只在工作站）；4 核 15 GB，几批并行时本机只跑定向测试；会被平台重启（文件在、
   后台进程没了，被打断的子代理发消息即续上）。出网的 TLS 被代理重签：盒内连真实互联网用直连后端加 `allowPrivate`、信任 `/root/.ccr/ca-bundle.crt`。

@@ -2,7 +2,8 @@
 // (wake.ts: Screen Wake Lock while a program asks), drags onto the screen (page-drop.ts).
 
 import assert from 'node:assert/strict';
-import { describe, it } from 'node:test';
+import { afterEach, describe, it, mock } from 'node:test';
+import { ScreenKeyboard } from '../../src/display/page.ts';
 import { listenDrops } from '../../src/display/page-drop.ts';
 import type { FromPage } from '../../src/display/screen.ts';
 import { ScreenWake } from '../../src/display/wake.ts';
@@ -233,5 +234,147 @@ describe('display on a page: drags onto the screen (listenDrops)', () => {
     fire(dragEvent('drop', { types: ['Files'], files: [folder], entries: [dirEntry('dir', [], true)] }));
     await new Promise((r) => setTimeout(r, 10));
     assert.deepEqual(sent.splice(0), [{ type: 'drop', x: 20, y: 40, files: [], text: null, error: 'NotFoundError: gone' }]);
+  });
+});
+
+describe('display on a page: frame keyboard handoff (ScreenKeyboard)', () => {
+  afterEach(() => {
+    mock.timers.reset();
+    mock.restoreAll();
+  });
+
+  function setup(initialFocus = false) {
+    mock.timers.enable({ apis: ['setTimeout'] });
+    const state = { hasFocus: initialFocus, awayLog: [] as boolean[], retakes: 0 };
+    const sent: [string, number | undefined][] = [];
+    const kb = new ScreenKeyboard(
+      () => state.hasFocus,
+      (on) => state.awayLog.push(on),
+      () => {
+        state.retakes++;
+        kb.take(() => {
+          state.hasFocus = true;
+        });
+      },
+      (is, seq) => sent.push([is, seq]),
+    );
+    kb.init(!initialFocus);
+    state.awayLog.length = 0;
+    return { kb, state, sent };
+  }
+
+  it('ignores a delayed keyboardTo(page) that arrives after a user click into the screen (does not falsely reply taken)', () => {
+    const { kb, state, sent } = setup(true);
+    // Embedder took focus: blur reached frame first, MessagePort to('page', 1) is delayed.
+    state.hasFocus = false;
+    kb.blurred();
+    // User clicks into the screen: pointerdown jumps ahead of to('page', 1).
+    kb.take(() => {
+      state.hasFocus = true;
+    });
+    assert.equal(kb.away, false);
+    // Delayed to('page', 1) arrives while screen already has focus: replies away (so embedder arms) but stays not-away.
+    kb.to('page', 1);
+    assert.equal(kb.away, false);
+    assert.deepEqual(sent.splice(0), [['away', 1]]);
+    // Embedder's to('frame', 1) from the click arrives: must NOT reply taken.
+    kb.to('frame', 1);
+    assert.equal(kb.away, false);
+    assert.deepEqual(sent, []);
+    // Later embedder takes focus normally and a web window steals it: DOES reply taken with seq 2.
+    state.hasFocus = false;
+    kb.blurred();
+    kb.to('page', 2);
+    assert.equal(kb.away, true);
+    assert.deepEqual(sent.splice(0), [['away', 2]]);
+    kb.to('frame', 2);
+    assert.deepEqual(sent.splice(0), [['taken', 2]]);
+    kb.stop();
+  });
+
+  it('re-takes focus if pointerdown ran ahead of an already-queued blur IPC (stale hasFocus === true)', () => {
+    const { kb, state, sent } = setup(true);
+    // Embedder focused its textarea; frame has not processed blur or to('page', 1) yet.
+    // User clicks into screen: hasFocus is still stale true, so DOM focus() is a no-op.
+    kb.take(() => {});
+    // Queued blur and delayed to('page', 1) now drain before the 0 ms timer.
+    state.hasFocus = false;
+    kb.blurred();
+    kb.to('page', 1);
+    assert.deepEqual(sent.splice(0), [['away', 1]]);
+    // Next task: ScreenKeyboard sees !hasFocus() and re-takes focus cleanly.
+    mock.timers.tick(0);
+    assert.deepEqual([state.retakes, state.hasFocus, kb.away], [1, true, false]);
+    // Matching to('frame', 1) from the re-focus must NOT reply taken.
+    kb.to('frame', 1);
+    assert.deepEqual(sent, []);
+    kb.stop();
+  });
+
+  it('does not steal focus back when a real blur happens after a click in an already-focused frame', () => {
+    const { kb, state } = setup(true);
+    kb.take(() => {});
+    // Next tick: document still has focus, so no re-take.
+    mock.timers.tick(0);
+    assert.equal(state.retakes, 0);
+    // Later user clicks embedder: blur is real and must not trigger a re-take.
+    state.hasFocus = false;
+    kb.blurred();
+    mock.timers.tick(10);
+    assert.deepEqual([state.retakes, state.hasFocus], [0, false]);
+    kb.stop();
+  });
+
+  it('still catches webwin focus theft after clicking inside an already-focused frame and moving to embedder', () => {
+    const { kb, state, sent } = setup(true);
+    // Clicking inside an already-focused frame (e.g. foot -> webwin) does not expect a to('frame') from embedder.
+    kb.take(() => {});
+    mock.timers.tick(0);
+    // User clicks embedder while focus was in a webwin (so frame window does not fire a second blur, only to('page')).
+    state.hasFocus = false;
+    kb.to('page', 3);
+    assert.equal(kb.away, true);
+    assert.deepEqual(sent.splice(0), [['away', 3]]);
+    // Another webwin steals focus: must reply taken with seq 3.
+    kb.to('frame', 3);
+    assert.deepEqual(sent.splice(0), [['taken', 3]]);
+    assert.equal(kb.giveBack(), true);
+    assert.deepEqual(sent.splice(0), [['taken', 3]]);
+    kb.stop();
+  });
+
+  it('handles a shell button click (entered) ahead of a delayed to(page) without replying taken', () => {
+    const { kb, state, sent } = setup(true);
+    state.hasFocus = false;
+    kb.blurred();
+    // User clicks a shell button inside the frame before to('page', 1) arrives.
+    state.hasFocus = true;
+    kb.entered();
+    kb.to('page', 1);
+    assert.equal(kb.away, false);
+    assert.deepEqual(sent.splice(0), [['away', 1]]);
+    kb.to('frame', 1);
+    assert.deepEqual(sent, []);
+    kb.stop();
+  });
+
+  it('transitions to away=true on trailing window.blur when to(page) arrived ahead of blur', () => {
+    const { kb, state, sent } = setup(false);
+    // Initial click into frame from unfocused state (embedder never sent to('frame')).
+    kb.take(() => {
+      state.hasFocus = true;
+    });
+    assert.equal(kb.away, false);
+    // Later user moves to embedder: to('page', 4) beats window.blur while hasFocus is still stale true.
+    kb.to('page', 4);
+    assert.equal(kb.away, false);
+    assert.deepEqual(sent.splice(0), [['away', 4]]);
+    // Trailing window.blur drops focus: deferred 'page' now takes effect so webwin theft is caught.
+    state.hasFocus = false;
+    kb.blurred();
+    assert.equal(kb.away, true);
+    kb.to('frame', 4);
+    assert.deepEqual(sent.splice(0), [['taken', 4]]);
+    kb.stop();
   });
 });

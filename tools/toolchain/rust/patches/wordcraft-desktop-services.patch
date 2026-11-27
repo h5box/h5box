@@ -1,4 +1,4 @@
-Use the program package for updates. Keep the built-in chooser and avoid system speech, printing, and appearance services in the box.
+Use the program package for updates. Keep the built-in chooser and avoid system speech, printing, appearance and file-association services in the box.
 
 diff --git a/apps/wordcraft/Cargo.toml b/apps/wordcraft/Cargo.toml
 index 8cfa39e..6f4bd3b 100644
@@ -23,7 +23,7 @@ index 8cfa39e..6f4bd3b 100644
  [target.'cfg(target_os = "macos")'.dependencies]
  # Finder double-click, Open With, Dock drops and `open -a WordCraft letter.docx` arrive as a
 diff --git a/apps/wordcraft/src/main.rs b/apps/wordcraft/src/main.rs
-index 8ded4f1..806f428 100644
+index 8ded4f1..9adcb82 100644
 --- a/apps/wordcraft/src/main.rs
 +++ b/apps/wordcraft/src/main.rs
 @@ -12,7 +12,7 @@
@@ -43,7 +43,15 @@ index 8ded4f1..806f428 100644
          if !launch_profile::current().is_nightly() {
              self.app.start_pending_update();
          }
-@@ -226,7 +227,7 @@ fn services(spool: Spool, intake: FileIntake, nightly: bool) -> Services {
+@@ -220,13 +221,14 @@ type MakeDefault = Box<dyn Fn() -> Result<DefaultApp, DefaultAppError>>;
+ fn services(spool: Spool, intake: FileIntake, nightly: bool) -> Services {
+     // Nightly never claims the stable app's file associations: the button would rewrite the same
+     // OS registration the stable WordCraft owns.
++    // The box has no xdg-mime to register with.
+     #[cfg(any(unix, windows))]
+-    let make_default_app = (!cfg!(target_os = "macos") && !nightly)
++    let make_default_app = (!cfg!(any(target_os = "macos", all(target_arch = "wasm32", target_os = "linux"))) && !nightly)
+         .then(|| -> MakeDefault { Box::new(|| craft::platform::default_app::make_default(&default_apps::identity())) });
      #[cfg(not(any(unix, windows)))]
      let make_default_app: Option<MakeDefault> = None;
      Services {
@@ -52,7 +60,7 @@ index 8ded4f1..806f428 100644
          templates_dir: wordcraft_control_key::settings_dir().map(|d| d.join("Templates")),
          make_default_app,
          intake: Some(intake),
-@@ -346,20 +347,23 @@ fn initialize_nightly_process_identity() -> Result<(), process_identity::Identit
+@@ -346,20 +348,23 @@ fn initialize_nightly_process_identity() -> Result<(), process_identity::Identit
  /// session (a Launcher start has no terminal to read standard error from).
  fn report_launch_profile_error(error: &str) {
      complain(format_args!("launch profile: {error}"));
@@ -89,7 +97,7 @@ index 8ded4f1..806f428 100644
      }
  }
 
-@@ -428,19 +432,19 @@ fn main() -> eframe::Result {
+@@ -428,19 +433,19 @@ fn main() -> eframe::Result {
          std::process::exit(i32::from(result.is_err()));
      }
      // Linux: before anything reads another program's AppImage variables, or a thread starts (#5653).
@@ -113,7 +121,7 @@ index 8ded4f1..806f428 100644
      if let Some(e) = start_over_failed {
          log::error!("couldn't start again without another program's AppImage variables, so the self-update is off in this window: {e}");
      }
-@@ -663,9 +667,13 @@ fn main() -> eframe::Result {
+@@ -663,9 +668,13 @@ fn main() -> eframe::Result {
                      .build(),
              );
              let shell = ShellInfo::current().backend(if x11 { Backend::X11 } else { Backend::from_env() });
@@ -128,7 +136,7 @@ index 8ded4f1..806f428 100644
                  .clipboard(Clipboard::new(SystemClipboard::new().decoder(decode_png)))
                  .placement(placement);
              // PLAN: assumed `wordcraft_ui_egui::ui_fonts` re-exports sh.A10's `app::fonts::ui_fonts` (`mod app` is private; app-hub/shell-w11).
-@@ -689,6 +697,7 @@ fn main() -> eframe::Result {
+@@ -689,6 +698,7 @@ fn main() -> eframe::Result {
              if std::env::var("WORDCRAFT_FILE_DIALOG").is_ok_and(|v| v.trim().eq_ignore_ascii_case("builtin")) {
                  app = app.with_fallback_chooser(true);
              }
@@ -187,7 +195,7 @@ index 12f2e9c..39e7ce8 100644
  [target.'cfg(all(target_arch = "wasm32", not(target_os = "linux")))'.dependencies]
  # The browser clock (`SystemTime::now()`/`Instant::now()` panic on wasm32).
 diff --git a/crates/ui-egui/src/app/commands.rs b/crates/ui-egui/src/app/commands.rs
-index 2c7b336..191234b 100644
+index c39b4d4..c31e16b 100644
 --- a/crates/ui-egui/src/app/commands.rs
 +++ b/crates/ui-egui/src/app/commands.rs
 @@ -556,6 +556,9 @@ impl WordApp {

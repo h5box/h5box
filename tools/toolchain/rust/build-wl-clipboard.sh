@@ -1,8 +1,8 @@
 #!/bin/sh
 # Builds the upstream wl-copy and wl-paste with the Rust Wayland backend.
-# Run inside h5box-toolchain-rust:g14:
+# Run inside h5box-toolchain-rust:sc1:
 #
-#   H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain-rust:g14 tools/toolchain/run.sh \
+#   H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain-rust:sc1 tools/toolchain/run.sh \
 #     tools/toolchain/rust/build-wl-clipboard.sh [out-dir]
 #   for app in wl-copy wl-paste; do
 #     node tools/prepare-wasm.mjs "out/wl-clipboard/$app.wasm" "demo/apps/$app.wasm" -O
