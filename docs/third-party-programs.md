@@ -557,6 +557,9 @@ WordCraft 两个用 `rust/build-craft.sh rust/craft/wordcraft.env`；前缀同�
 - WordCraft 桌面版另关掉四处在盒里用不上的起子进程（gsettings 读主题、`fc-match`、打印的 `lp`、`xdg-mime` 设默认程序），所以也不再导入 fork；
   补丁是 craft-libs 的 `wordcraft-craft-window.patch`、`wordcraft-craft-print.patch`、`wordcraft-craft-ui-contract.patch` 与重生成的
   `wordcraft-desktop-services.patch`。
+- 量过（工作站空闲，Chromium 153，细节见 webgpu.md 与 toolchain-rust.md）：WordCraft 打开 20 页文档的第一帧 2.87–2.91 → 1.80–1.91 s
+  （Firefox 155 2.28–2.32 → 1.57–1.68 s），打字时进程 CPU 每帧 59–67 → 38–40 ms；wgpu-rs 三角形第一帧 gles 222–227 → 97–100 ms、
+  WebGPU 62–70 → 44–49 ms；egui-glow 第一帧 429–431 → 269–299 ms。帧率跟页面的程序每帧不变。
 - 程序包里仍导入 fork 的 Rust 程序（rg、fd、wl-copy、wl-paste）直接用 `Command`，照旧过 Asyncify，不重编。只经 `syscall()` 带进 fork 的
   C 程序是 `pgrep`、`xz`，按 11-17 的决定不为此重编（下次重编时随镜像带上）。
 - 已改好：`components.tsv` 这 10 行 `cargo` 改成 063ca2e，`THIRD-PARTY.md.in` 构建表的 wgpu-rs、egui、egui-webgpu、wordcraft 四行与 craft-libs 的补丁，

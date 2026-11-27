@@ -332,7 +332,10 @@ libwayland-egl.so.1、libxkbcommon.so.0 这几个名字（每个程序只认它�
 - 上表的程序过了 Asyncify：g12 的 wali-musl 里 `syscall()` 带 fork，预处理后大 12%（只开 WebGPU）到 22%（gles、两条都开、计算 21%）。
   11-27 换 sc1 重编（063ca2e，`apps-sc1.tgz`），不再导入 fork，只加信号检查：预处理后 gles 4,473,808（gzip 1,489,206）、只开 WebGPU 2,043,656
   （654,670）、两条都开 4,823,425（1,604,573）、计算 650,799（236,231），比链接产物还小（wasm-opt 重写了编码）。各道的对照见
-  [toolchain-rust.md](toolchain-rust.md)“wgpu 与 winit”第 3 项。
+  [toolchain-rust.md](toolchain-rust.md)“wgpu 与 winit”第 3 项。同一棵树（063ca2e）在工作站空闲时单跑这一步两回，只换程序包
+  （`apps-wcb.tgz` 对 `apps-sc1.tgz`）：起动到第一帧 gles 222–227 → 97–100 ms、只开 WebGPU 62 → 44–47 ms、两条都开 68–70 → 45–49 ms
+  （C 的 wgpu-triangle 两回 81–84 ms）；每帧仍 16.61–16.69 ms、进程一侧 0，GPU Worker 一侧与命令数不变；计算示例那一轮 67.2 → 61.4 ms，
+  8 轮跨线程的中位 19.9 → 19.7 ms。
 
 - Firefox 155 的 Worker 里没有 WebGPU，只有 gles 后端画：工作站空闲时（f965b12，`apps-g14` 里那一份）每帧 16.69 ms、进程一侧 0–0.04 ms、
   GPU Worker 3.25–3.42 / 0.68–0.70 ms、第一帧 90–94 ms；af1c53d 的复跑里（Firefox 三片同时跑）3.10–3.13 / 0.66–0.68 ms、第一帧 72–73 ms。
@@ -409,6 +412,9 @@ WebGPU 两版（6ea9ca7；画图与读回在工作站 49fb317 的门槛里核对
 | `egui-webgpu-demo` | 6,868,211 | 6,081,417 | 2,095,764 |
 | `egui-webgpu-gl-demo` | 10,102,279 | 8,778,289 | 2,994,921 |
 | `wgpu-rs-triangle` | 5,446,535 | 4,473,808 | 1,489,206 |
+
+同口径（Chromium 153 带上文的 WebGPU 开关，640×480，各跑两遍并交换次序，11-27 工作站空闲时），`egui-glow-demo` 首帧 429–431 → 269–299 ms，
+帧间隔 16.61–16.69 ms、进程 CPU 0.00 两边一样，GPU Worker 0.62–0.70 与 0.49–0.70 ms/帧，每帧 36 条命令。
 
 这里比较 WASM 文件，不含运行时与另装的 Noto Sans SC。只走 WebGPU 的那版与 Glow 差不多大（多 1.8%）：glow、glutin 换成了
 egui-wgpu、wgpu 的前端与 h5box-wgpu；两条都开的比只开 wgpu 多 4.9%（gzip 4.0%）。WebGPU 两版是本机编的，glow、wgpu 两版本机编的与工作站的逐字节相同。

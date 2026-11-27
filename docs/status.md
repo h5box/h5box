@@ -289,7 +289,7 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
   CPU 从约半个核降到约 0.42 个核（[testing.md](testing.md) 的偶发清单）。门槛 ccb7e35 全过。
 - wali-musl 的 `syscall()` 不带 fork（11-27 做完，分支 `wali-syscall-nofork`）：镜像 `h5box-toolchain:sc1` 与 `h5box-toolchain-rust:sc1`
   （[toolchain.md](toolchain.md)“现在的镜像”），rustix 的 epoll 修正改成默认。wgpu-rs、eframe 示例与 WordCraft 重编后不再过 Asyncify，
-  预处理后小 27–38%（WordCraft 94.9 → 58.7 MB，gzip 32.3 → 23.3 MB；预处理 12 分钟 → 19 秒）；WordCraft 桌面版起子进程的四处
+  预处理后小 27–38%（WordCraft 94.9 → 58.7 MB，gzip 32.3 → 23.3 MB；预处理 12 分钟 → 19 秒；Chromium 里打开 20 页文档的第一帧 2.9 → 1.8–1.9 s）；WordCraft 桌面版起子进程的四处
   在配方里关掉。新程序包 `w10/apps-sc1.tgz` 以 `apps-wcb.tgz` 为底只换这 10 个（[third-party-programs.md](third-party-programs.md)）。
   rg、fd、wl-copy、wl-paste 直接 fork，照旧；C 的 `pgrep`、`xz` 按 11-17 定的不为此重编。
 - 待用户定：
