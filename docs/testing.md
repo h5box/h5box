@@ -745,20 +745,6 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
 - 没查清（Firefox）：`75-bigfile` 的“256 MiB 写进 OPFS、读、`getFile()`、下载、再挂成 File”一步等 `download` 事件 30 s 超时 1 次
   （11-22，图形界面一期第 1 步合并之前的 e749015 一轮，那一批没碰这一步；代码相同的下一轮与合并后的一轮都过）。这一步在 Firefox 里
   整步 23–34 s（此前 8 轮都过），离 Playwright 默认的 30 s 本来就近；再出现时先量下载事件之前各段的用时，再定是放宽时限还是查浏览器。
-- 没查清（Firefox，负载下）：`99-display-webwin` 的 frame 模式“pages that focus themselves while the user types in the embedder's own input”
-  败 4 次，都是按键既没进嵌入方的输入框、也没进页面（frame 里的屏幕 Firefox 够不着，没查）。11-25（frame 通道最小权限那一批的门槛 303de82，
-  三片 Firefox 与两片 Chromium、集成同时在跑）败在最后一下（“idle”：页面自己聚焦、报回之后 100 ms 打 `xyz`，5 s 内没到），前面 41 个键都对；
-  同一代码只跑这一个步骤文件两轮、改之前的 2bd6e5c 两轮，四轮交替都过。11-26（wgpu 合入的门槛 82e8dfa，各道同时跑）是三个页面开着时打的
-  41 个键少了 1 个；改正测试的下一轮（af1c53d）这一步过。两批改的代码都不在这条路上（键盘的交接不调内核）。推断是负载下嵌入方拿回焦点晚，
-  按键落进了 frame。11-27（镜像缓存那一批合入的门槛 2da3268，各道同时跑）又是三个页面开着时打的 40 个键少了 1 个，
-  单独复跑 Firefox 一道通过；那一批也不碰键盘。
-  11-27 又 1 次（WordCraft 第二、三部分合入的门槛 a493740），样子重些：三个页面开着时打的 37 个键只有 23 个进了输入框，
-  焦点最后停在 iframe 上没回嵌入方；单独复跑通过。同一步、同一处（嵌入方拿回焦点）。
-- 没查清（Chromium，负载下）：`92-display-foot` 的 frame 模式 “closed with the frame's button, it ends and the shell gets SIGHUP” 败 1 次
-  （11-27，WordCraft 第二、三部分合入的门槛 a493740，各道同时跑）：用真键盘打进 foot 的那一行命令没执行，30 s 里 `/tmp/ready` 没出现；
-  foot 已经起来（只打了平常那几条警告），同一个 frame 里前面五步（打字跑命令、光标、拖角、滚轮、复制粘贴）都过，页面模式的同一步也过。
-  这一批的两半各自的门槛里这一步都过（新 bash 在 2da3268、92fab47，WordCraft 在 f13c667），两半都不碰键盘与 frame 的焦点。
-  推断与上面 webwin 那条同类：负载下键盘焦点进 frame 晚，键丢了。单独复跑 Chromium 一道通过。
 - 没查清（WebKit，只作记录）：`99-display-webwin` 页面模式的“what an agent starts while the user types in foot opens under it and gets no key”
   败 1 次（11-25，303de82 的记录轮，显示的 18 个步骤文件加 `56-frame-reach`、八片同时跑）：foot 收到的少了一个 `h`。
   同一代码只跑这一个步骤文件两轮、2bd6e5c 两轮都过。那一批的改动在页面模式下不起作用（没有嵌入方的端口）。
