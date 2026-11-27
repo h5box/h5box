@@ -10,6 +10,7 @@ import { errorAdopter, setPrepareStackTraceCallback } from '../stack.ts';
 import { dlopen } from './addons.ts';
 import { utf8Decode, utf8Encode } from './buffer.ts';
 import { SQLITE_VERSION, haveNative } from '../lib.ts';
+import { errmessage, errname } from '../uv.ts';
 
 // --- Proxy and Promise introspection (getProxyDetails, isProxy, getPromiseDetails) -----------
 
@@ -953,6 +954,11 @@ export function createCredentialsBinding(rt: Runtime): Binding {
   const { sys } = rt;
   const ids = (): Ids => sys.call(K.getids) as unknown as Ids;
   const env = (name: string): string | undefined => {
+    const live = rt.process.env as AnyObject | undefined;
+    if (live) {
+      const v = live[name];
+      return v === undefined ? undefined : String(v);
+    }
     for (const e of rt.ctx.env) if (e.startsWith(`${name}=`)) return e.slice(name.length + 1);
     return undefined;
   };
@@ -963,7 +969,11 @@ export function createCredentialsBinding(rt: Runtime): Binding {
   return {
     implementsPosixCredentials: true,
     safeGetenv: env,
-    getTempDir: () => env('TMPDIR') ?? env('TMP') ?? env('TEMP') ?? '/tmp',
+    getTempDir: () => {
+      let d = env('TMPDIR') || env('TMP') || env('TEMP') || '/tmp';
+      while (d.length > 1 && d.endsWith('/')) d = d.slice(0, -1);
+      return d;
+    },
     getuid: () => ids().uid,
     geteuid: () => ids().euid,
     getgid: () => ids().gid,
@@ -1008,6 +1018,13 @@ export function createOsBinding(rt: Runtime): Binding {
   const uname = (): AnyObject => sys.call(K.uname) as AnyObject;
   const sysinfo = (): AnyObject => sys.call(K.sysinfo) as AnyObject;
   const env = (name: string): string | undefined => (rt.process.env as AnyObject | undefined)?.[name];
+  const fillCtxError = (ctx: AnyObject | undefined, errno: number, syscall: string): void => {
+    if (!ctx) return;
+    ctx.errno = errno;
+    ctx.code = errname(errno);
+    ctx.message = errmessage(errno);
+    ctx.syscall = syscall;
+  };
   return {
     getHostname: () => uname().nodename,
     getOSInformation: () => {
@@ -1030,24 +1047,41 @@ export function createOsBinding(rt: Runtime): Binding {
     getLoadAvg: (out: Float64Array) => out.fill(0),
     getAvailableParallelism: () => rt.ctx.cpuCount,
     getUserInfo(options: unknown, ctx: AnyObject) {
+      const encoding = options !== null && typeof options === 'object' ? (options as AnyObject).encoding : undefined;
       const ids = sys.call(K.getids) as unknown as Ids;
       const pw = passwdEntry(rt, ids.uid);
       if (!pw) {
-        if (ctx) {
-          ctx.errno = -2;
-          ctx.code = 'ENOENT';
-          ctx.syscall = 'uv_os_get_passwd';
-        }
+        fillCtxError(ctx, -2, 'uv_os_get_passwd');
         return undefined;
       }
-      void options;
+      if (encoding === 'buffer') {
+        const { Buffer } = rt.require('buffer');
+        return {
+          uid: ids.uid,
+          gid: ids.gid,
+          username: Buffer.from(pw[0]),
+          homedir: Buffer.from(pw[5]),
+          shell: pw[6] ? Buffer.from(pw[6]) : null,
+        };
+      }
       return { uid: ids.uid, gid: ids.gid, username: pw[0], homedir: pw[5], shell: pw[6] || null };
     },
-    getPriority: (pid: number) => {
+    getPriority: (pid: number, ctx?: AnyObject) => {
       const r = sys.n(K.priority, 'get', 0, pid, 0);
-      return r < 0 ? r : 20 - r;
+      if (r < 0) {
+        fillCtxError(ctx, r, 'uv_os_getpriority');
+        return undefined;
+      }
+      return 20 - r;
     },
-    setPriority: (pid: number, prio: number) => sys.n(K.priority, 'set', 0, pid, prio),
+    setPriority: (pid: number, prio: number, ctx?: AnyObject) => {
+      const r = sys.n(K.priority, 'set', 0, pid, prio);
+      if (r < 0) {
+        fillCtxError(ctx, r, 'uv_os_setpriority');
+        return r;
+      }
+      return 0;
+    },
     isBigEndian: false,
   };
 }
@@ -1126,19 +1160,36 @@ export function createPerformanceBinding(rt: Runtime): Binding {
     NODE_PERFORMANCE_MILESTONE_LOOP_EXIT: 6,
     NODE_PERFORMANCE_MILESTONE_BOOTSTRAP_COMPLETE: 7,
   };
+  // Align milestone nanoseconds with process.hrtime() epoch (rt.ctx.bootTime) so eventLoopUtilization() matches.
+  const perfNowNs = (): number => (host.timeOrigin + host.now() - rt.ctx.bootTime) * 1e6;
   const milestones = new Float64Array(8).fill(-1);
-  const originNs = host.now() * 1e6;
+  const originNs = perfNowNs();
   milestones[0] = (host.timeOrigin + host.now()) * 1e3;
-  for (let i = 1; i <= 5; i++) milestones[i] = originNs;
+  milestones[1] = originNs;
+  milestones[3] = originNs;
+  milestones[4] = originNs + 1000;
+  milestones[2] = originNs + 2000;
+  const uvMetricsBuffer = new Float64Array(3);
+  const uvMetricsBigIntBuffer = new BigUint64Array(3);
+  rt.loop.onLoopStart = () => {
+    const floor = milestones[7] >= 0 ? milestones[7] : milestones[2];
+    milestones[5] = Math.max(perfNowNs(), floor);
+  };
+  rt.loop.onLoopExit = () => {
+    const floor = milestones[5] >= 0 ? milestones[5] : originNs;
+    milestones[6] = Math.max(perfNowNs(), floor + 1000);
+  };
   const binding: Binding = {
     constants,
     milestones,
     observerCounts: new Uint32Array(6),
-    now: () => host.now() - originNs / 1e6,
+    uvMetricsBuffer,
+    uvMetricsBigIntBuffer,
+    now: () => (perfNowNs() - originNs) / 1e6,
     markBootstrapComplete() {
-      milestones[7] = host.now() * 1e6;
+      milestones[7] = Math.max(perfNowNs(), milestones[2] + 1000);
     },
-    loopIdleTime: () => 0,
+    loopIdleTime: () => rt.loop.idleTimeMs,
     /** lib/'s callback for performance entries the bindings make (http2's): bindings call `entryCallback`. */
     setupObservers(callback: unknown) {
       binding.entryCallback = callback;
@@ -1147,9 +1198,13 @@ export function createPerformanceBinding(rt: Runtime): Binding {
     removeGarbageCollectionTracking() {},
     updateGarbageCollectionTracking() {},
     notify() {},
-    uvMetricsInfo: () => [0, 0, 0],
-    createELDHistogram() {
-      throw new Error('monitorEventLoopDelay() is not supported by this runtime');
+    uvMetricsInfo() {
+      uvMetricsBuffer[0] = rt.loop.loopCount;
+      uvMetricsBuffer[1] = rt.loop.events;
+      uvMetricsBuffer[2] = rt.loop.eventsWaiting;
+      uvMetricsBigIntBuffer[0] = BigInt(rt.loop.loopCount);
+      uvMetricsBigIntBuffer[1] = BigInt(rt.loop.events);
+      uvMetricsBigIntBuffer[2] = BigInt(rt.loop.eventsWaiting);
     },
   };
   return binding;
@@ -1184,9 +1239,14 @@ export function createMksnapshotBinding(): Binding {
 
 export function createV8Binding(rt: Runtime): Binding {
   const heap = new Float64Array(14);
+  let versionTag = 1;
   return {
-    cachedDataVersionTag: () => 0,
-    setFlagsFromString() {},
+    cachedDataVersionTag: () => versionTag,
+    setFlagsFromString(flags: string) {
+      if (!flags) return;
+      for (let i = 0; i < flags.length; i++) versionTag = ((versionTag * 31) ^ flags.charCodeAt(i)) >>> 0;
+      if (versionTag === 0) versionTag = 1;
+    },
     setHeapProfile() {},
     isStringOneByteRepresentation: (s: string) => !/[^\u0000-ÿ]/.test(s),
     heapStatisticsBuffer: heap,

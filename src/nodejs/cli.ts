@@ -298,12 +298,12 @@ const DISALLOWED_IN_NODE_OPTIONS = new Set([
 /** V8 options that take a value when passed without '='. */
 const V8_WITH_VALUE = new Set([
   '--max-old-space-size', '--max-semi-space-size', '--max-heap-size', '--stack-size',
-  '--inspect-port', '--debug-port', '--inspect-publish-uid', '--gc-interval',
+  '--inspect-port', '--debug-port', '--inspect-publish-uid', '--gc-interval', '--random-seed',
 ]);
 
 /** V8 / runtime-tuning options accepted and ignored. */
 const IGNORED =
-  /^--(max-old-space-size|max-semi-space-size|max-heap-size|huge-.*|stack-size|expose-gc|no-expose-gc|harmony.*|js-.*|no-opt|no-lazy|no-use-.*|no-concurrent-.*|jitless|minor-ms|gc-.*|stress-.*|predictable.*|verify-heap|always-.*|turbo-.*|trace-.*|track-heap-objects|interpreted-frames-native-stack|use-strict|inspect-port|inspect-publish-uid|debug-port|perf-.*|no-node-snapshot|v8-.*|allow-natives-syntax|allow-openssl-store|enable-sharedarraybuffer-per-context|single-threaded|experimental-.*)$/;
+  /^--(max-old-space-size|max-semi-space-size|max-heap-size|huge-.*|stack-size|expose-gc|no-expose-gc|harmony.*|js-.*|no-opt|no-lazy|no-use-.*|no-concurrent-.*|jitless|minor-ms|gc-.*|stress-.*|predictable.*|verify-heap|always-.*|turbo-.*|trace-.*|track-heap-objects|interpreted-frames-native-stack|use-strict|inspect-port|inspect-publish-uid|debug-port|perf-.*|no-node-snapshot|v8-.*|allow-natives-syntax|allow-openssl-store|enable-sharedarraybuffer-per-context|single-threaded|random-seed|experimental-.*)$/;
 
 /**
  * Node's inspector switches, with or without =[host:]port (there is nothing to listen on): set, they say where
@@ -541,7 +541,15 @@ export function parseCommandLine(argv: string[], env: string[], envLoader?: EnvL
           else if (name === b) (options[a] as string[]).push(value);
         }
       } else if (typeof options[name] === 'number') {
-        options[name] = Number(value);
+        if (name === '--bench-samples' || name === '--bench-warmup') {
+          if (!/^\d+$/.test(value)) throw new UsageError(`invalid value for ${name}: ${value}`, 9);
+          const n = Number(value);
+          if (name === '--bench-samples' && n === 0) throw new UsageError('--bench-samples must be greater than 0', 9);
+          if (n > 0xffffffff) throw new UsageError(`${name} is out of range: ${value}`, 9);
+          options[name] = n;
+        } else {
+          options[name] = Number(value);
+        }
       } else {
         options[name] = value;
       }
@@ -574,6 +582,28 @@ export function parseCommandLine(argv: string[], env: string[], envLoader?: EnvL
   if (benchOptionGiven && !options['--experimental-bench']) {
     throw new UsageError('--experimental-bench is required', 9);
   }
+  if (benchOptionGiven) {
+    const isolation = options['--bench-isolation'];
+    if (isolation !== 'process' && isolation !== 'none') {
+      throw new UsageError(`invalid value for --bench-isolation: ${isolation}`, 9);
+    }
+    for (const pat of options['--bench-name-pattern'] as string[]) {
+      try {
+        new RegExp(pat);
+      } catch {
+        throw new UsageError(`invalid regular expression for --bench-name-pattern: ${pat}`, 9);
+      }
+    }
+  }
+  if (options['--bench']) {
+    if (options['[has_eval_string]']) throw new UsageError('either --bench or --eval can be used, not both', 9);
+    if (options['--interactive']) throw new UsageError('either --bench or --interactive can be used, not both', 9);
+    if (options['--watch'] || (options['--watch-path'] as string[]).length > 0) {
+      throw new UsageError('either --bench or --watch can be used, not both', 9);
+    }
+    if (options['--check']) throw new UsageError('either --bench or --check can be used, not both', 9);
+    if (options['--test']) throw new UsageError('either --bench or --test can be used, not both', 9);
+  }
   const protoMode = options['--disable-proto'];
   if (protoMode && protoMode !== 'delete' && protoMode !== 'throw') {
     throw new UsageError('invalid mode passed to --disable-proto', 12);
@@ -592,6 +622,26 @@ export function parseCommandLine(argv: string[], env: string[], envLoader?: EnvL
   else main = 'stdin-or-repl';
   if (rest[0] === '-') rest.shift();
   return { options, execArgv, allFlags, extraEnv, argv: [argv[0] ?? 'node', ...rest], main };
+}
+
+/** Option metadata (types & aliases) exposed by internalBinding('options').getCLIOptionsInfo(). */
+export function getCLIOptionsInfo(): {
+  options: Map<string, { helpText: string; envVarSettings: number; type: number; defaultIsTrue: boolean }>;
+  aliases: Map<string, string[]>;
+} {
+  const defs = defaults();
+  const options = new Map<string, { helpText: string; envVarSettings: number; type: number; defaultIsTrue: boolean }>();
+  for (const [k, v] of Object.entries(defs)) {
+    if (!k.startsWith('--')) continue;
+    const type = typeof v === 'boolean' ? 2 : typeof v === 'number' ? 4 : Array.isArray(v) ? 7 : 5;
+    const envVarSettings = DISALLOWED_IN_NODE_OPTIONS.has(k) ? 1 : 0;
+    options.set(k, { helpText: '', envVarSettings, type, defaultIsTrue: v === true });
+  }
+  const aliases = new Map<string, string[]>();
+  for (const [alias, target] of Object.entries(ALIASES)) {
+    aliases.set(alias, [target]);
+  }
+  return { options, aliases };
 }
 
 export class UsageError extends Error {

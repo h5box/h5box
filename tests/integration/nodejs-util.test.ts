@@ -37,7 +37,7 @@ describe('Node.js util, types and introspection bindings', { skip }, () => {
       });
       const p = new Proxy({ a: 1 }, trap);
       assert.strictEqual(types.isProxy(p), true);
-      assert.strictEqual(types.isDate(new Proxy(new Date(), trap)), false);
+      assert.strictEqual(types.isDate(new Proxy(new Date(0), trap)), false);
       assert.strictEqual(types.isPromise(new Proxy(Promise.resolve(1), trap)), false);
       assert.strictEqual(types.isAsyncFunction(new Proxy(async () => {}, trap)), false);
       assert.strictEqual(types.isGeneratorFunction(new Proxy(function* () {}, trap)), false);

@@ -61,6 +61,14 @@ export interface LoopHooks {
   beforeExit(): void;
 }
 
+/** An enabled monitorEventLoopDelay() handle sampled by the loop (bindings/histogram.ts). */
+export interface EldMonitor {
+  readonly resolution: number;
+  readonly samplePerIteration: boolean;
+  lastMs: number;
+  record(ns: number): void;
+}
+
 export class Loop {
   private readonly sys: Sys;
   private readonly host: Host;
@@ -70,6 +78,15 @@ export class Loop {
 
   /** Loop time (uv_now): milliseconds, updated once per iteration. */
   now = 0;
+  /** Cumulative time spent waiting in poll() (milliseconds, for performance.nodeTiming.idleTime / ELU). */
+  idleTimeMs = 0;
+  /** Event loop metrics (uv_metrics_info). */
+  loopCount = 0;
+  events = 0;
+  eventsWaiting = 0;
+  onLoopStart: (() => void) | null = null;
+  onLoopExit: (() => void) | null = null;
+  readonly eldMonitors = new Set<EldMonitor>();
   /** Referenced active handles and requests. */
   private refs = 0;
   private readonly activeHandles = new Set<{ resourceName: string }>();
@@ -374,7 +391,9 @@ export class Loop {
       this.waiting = true;
       const wait = ++this.waits;
       void notified?.value.then(() => wait === this.waits && this.wake());
+      const t0 = this.host.now();
       r = await this.sys.waitEvents(this.epfd, MAX_EVENTS, timeout);
+      this.idleTimeMs += Math.max(0, this.host.now() - t0);
       this.waiting = false;
       this.waits++;
       // Releases the wait on the word if nothing notified it.
@@ -382,15 +401,33 @@ export class Loop {
     }
     this.updateTime();
     if (r === -E.INTR || this.sys.signalPending()) this.dispatchSignals();
-    for (const ev of Array.isArray(r) ? (r as { events: number; data: bigint }[]) : []) {
+    const ready = Array.isArray(r) ? (r as { events: number; data: bigint }[]) : [];
+    this.events += ready.length;
+    for (let i = 0; i < ready.length; i++) {
+      const ev = ready[i];
       const w = this.watches.get(Number(ev.data));
       if (w) this.invoke(() => w.cb(ev.events));
     }
-    for (const cb of this.poolDone.splice(0)) this.invoke(cb);
+    while (this.poolDone.length > 0) this.invoke(this.poolDone.shift()!);
     const messages = this.messages;
     if (messages?.pending()) this.invoke(() => messages.deliver());
     const children = this.childPoll;
     if (children) this.invoke(children);
+  }
+
+  private sampleEld(turnStartMs: number): void {
+    if (this.eldMonitors.size === 0) return;
+    const nowMs = this.host.now();
+    for (const m of this.eldMonitors) {
+      if (m.samplePerIteration) {
+        m.record(Math.max(1, Math.round((nowMs - turnStartMs) * 1e6)));
+        m.lastMs = nowMs;
+      } else if (nowMs - m.lastMs >= m.resolution) {
+        const delayMs = Math.max(0, nowMs - m.lastMs - m.resolution);
+        m.record(Math.max(1, Math.round(delayMs * 1e6)));
+        m.lastMs = nowMs;
+      }
+    }
   }
 
   /** The thread ends: its descriptors (those watched, its epoll's) go with it, as a worker's handles do in Node. */
@@ -401,31 +438,39 @@ export class Loop {
 
   /** Runs until nothing keeps the loop alive. */
   async run(): Promise<void> {
+    this.onLoopStart?.();
     this.ran = true;
     await this.drain();
-    for (;;) {
-      if (!this.alive()) {
-        this.invoke(() => this.hooks.beforeExit());
+    try {
+      for (;;) {
+        if (!this.alive()) {
+          this.invoke(() => this.hooks.beforeExit());
+          await this.drain();
+          if (!this.alive()) return;
+        }
+        const turnStartMs = this.host.now();
+        this.loopCount++;
+        this.updateTime();
+        this.runTimers();
         await this.drain();
-        if (!this.alive()) return;
+        while (this.pending.length > 0) this.invoke(this.pending.shift()!);
+        await this.drain();
+        await this.poll();
+        await this.drain();
+        // As RunAndClearNativeImmediates: those queued meanwhile run now too.
+        while (this.immediates.length > 0) this.invoke(this.immediates.shift()!);
+        if (this.immediateInfo[0] > 0 && this.processImmediate) {
+          // As CheckImmediate: after an immediate throws (reported), the rest of the queue still runs now.
+          do this.invoke(this.processImmediate);
+          while (this.immediateInfo[2] !== 0);
+        }
+        await this.drain();
+        while (this.closing.length > 0) this.invoke(this.closing.shift()!);
+        await this.drain();
+        this.sampleEld(turnStartMs);
       }
-      this.updateTime();
-      this.runTimers();
-      await this.drain();
-      for (const cb of this.pending.splice(0)) this.invoke(cb);
-      await this.drain();
-      await this.poll();
-      await this.drain();
-      // As RunAndClearNativeImmediates: those queued meanwhile run now too.
-      while (this.immediates.length > 0) this.invoke(this.immediates.shift()!);
-      if (this.immediateInfo[0] > 0 && this.processImmediate) {
-        // As CheckImmediate: after an immediate throws (reported), the rest of the queue still runs now.
-        do this.invoke(this.processImmediate);
-        while (this.immediateInfo[2] !== 0);
-      }
-      await this.drain();
-      for (const cb of this.closing.splice(0)) this.invoke(cb);
-      await this.drain();
+    } finally {
+      this.onLoopExit?.();
     }
   }
 }

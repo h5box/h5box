@@ -4,7 +4,7 @@
 // The modules of those start-up does not use are compiled then too (lazy.ts).
 
 import * as A from '../../shared/abi.ts';
-import { splitNodeOptions, type CommandLine } from '../cli.ts';
+import { getCLIOptionsInfo, splitNodeOptions, type CommandLine } from '../cli.ts';
 import type { AnyObject, Binding, Runtime } from '../runtime.ts';
 import { errmessage, errname, errorMap, uvConstants } from '../uv.ts';
 import { createAsyncContextFrameBinding } from '../asynccontext.ts';
@@ -112,7 +112,11 @@ export function createBindings(rt: Runtime, hooks: BuiltinsHooks): Bindings {
     buffer: createBufferBinding,
     cares_wrap: () => lazy<typeof Cares>('cares').createCaresBinding(rt),
     config: createConfigBinding,
-    constants: () => nullProto(NODE_CONSTANTS),
+    constants: () => {
+      const c = nullProto(NODE_CONSTANTS);
+      if (!('internal' in c)) c.internal = Object.create(null);
+      return c;
+    },
     credentials: () => createCredentialsBinding(rt),
     crypto: () => lazy<typeof Crypto>('crypto').createCryptoBinding(rt),
     encoding_binding: createEncodingBinding,
@@ -145,14 +149,20 @@ export function createBindings(rt: Runtime, hooks: BuiltinsHooks): Bindings {
     icu: () => createIcuBinding(rt),
     url: () => createUrlBinding(rt),
     util: () => createUtilBinding(rt),
-    uv: () => ({ errname, getErrorMap: errorMap, getErrorMessage: errmessage, ...uvConstants() }),
+    uv: () => {
+      const uv: Binding = { errname, getErrorMap: errorMap, getErrorMessage: errmessage };
+      for (const [k, value] of Object.entries(uvConstants())) {
+        Object.defineProperty(uv, k, { value, enumerable: true, writable: false, configurable: false });
+      }
+      return uv;
+    },
     v8: () => createV8Binding(rt),
     wasi: () => lazy<typeof Wasi>('wasi').createWasiBinding(rt),
     worker: () => createWorkerBinding(rt, messaging),
     zlib: () => lazy<typeof Zlib>('zlib').createZlibBinding(rt),
     options: () => ({
       getCLIOptionsValues: () => hooks.cli.options,
-      getCLIOptionsInfo: () => ({ options: new Map(), aliases: new Map() }),
+      getCLIOptionsInfo,
       getOptionsAsFlags: () => hooks.cli.allFlags,
       getEmbedderOptions: () => ({ shouldNotRegisterESMLoader: false, noGlobalSearchPaths: false, noBrowserGlobals: false, hasEmbedderPreload: false }),
       getEnvOptionsInputType: () => new Map(),
