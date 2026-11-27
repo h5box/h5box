@@ -14,7 +14,8 @@ import { PSA, SSL, mbedtls } from '../../src/nodejs/bindings/mbedtls.ts';
 import type { Lib } from '../../src/nodejs/bindings/native.ts';
 import { parseClientHello } from '../../src/nodejs/bindings/tls.ts';
 import { Certificate } from '../../src/nodejs/bindings/x509.ts';
-import { NATIVE_LIB } from '../../tools/nodejs/build.mjs';
+import { loadLib } from '../../src/nodejs/lib.ts';
+import { NATIVE_LIB, nativeEntry } from '../../tools/nodejs/build.mjs';
 import { BOX_CERT as CERT, BOX_KEY as KEY } from '../integration/tls-fixture.ts';
 
 /** What the bindings take from a node process: random numbers, the clock. */
@@ -140,7 +141,7 @@ describe('Node.js runtime: Mbed TLS in the native library', { skip: !existsSync(
   };
 
   it('signs with PSA and completes TLS 1.3 and 1.2 handshakes between two connections in memory', () => {
-    (globalThis as Record<string, unknown>).NODE_NATIVE_WASM = readFileSync(NATIVE_LIB).toString('base64');
+    loadLib(nativeEntry(readFileSync(NATIVE_LIB)));
     const lib = mbedtls(rt);
     const alg = PSA.ALG_ECDSA | 0x09;
     const id = lib.x.nt_key_generate(PSA.ECC_KEY_PAIR | PSA.ECC_FAMILY_SECP_R1, 256, alg, PSA.USAGE_SIGN_HASH, 0, 0);

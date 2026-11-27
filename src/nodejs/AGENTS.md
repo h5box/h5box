@@ -9,7 +9,7 @@
   （`bindings/worker.ts`）。
 - 构建：`node tools/nodejs/build.mjs` → `demo/apps/node.jsexe`（不入库，固定 Node v26.13.1 源码包）
   和 `npm.tar.gz`（同一发布版的 npm，镜像用）。文件 = 程序 + `//h5box:data` 行 + Node 的 lib/
-  （数据，引擎不解析，`lib.ts` 建索引；公共内置模块的条目头带尾调用的位置）；两个产物都逐字节可复现。
+  （数据，引擎不解析，`lib.ts` 建索引；公共内置模块的条目头带尾调用的位置；有原生库时它是最后一条）；两个产物都逐字节可复现。
 - 调用栈：`stack.ts` 让 Firefox、WebKit 里的 `err.stack`、`Error.captureStackTrace`、`prepareStackTrace`
   与 V8 同形（V8 里什么都不装）；设计与取舍见 architecture.md“与 V8 相容的调用栈”。
 - 替身：`standins.cjs`（三张表，不打进产物）由 `tools/mkrootfs.mjs` 装进镜像的 `/usr/lib/h5box/`：

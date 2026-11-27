@@ -20,6 +20,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as esbuild from 'esbuild';
 import { MAY_AWAIT, awaitEdits } from '../../src/nodejs/bindings/awaits.ts';
 import { applyEdits } from '../../src/nodejs/edits.ts';
+import { NATIVE_ENTRY } from '../../src/nodejs/lib.ts';
 
 /** The pinned release: the active LTS line when this was written. */
 export const NODE_VERSION = '26.13.1';
@@ -39,6 +40,12 @@ export const NATIVE_LIB = path.join(root, 'demo/apps/node-native.wasmlib');
 /** The runtime's header says so when it embeds the native library. */
 export const NATIVE_NOTE =
   "// It embeds its native library (tools/toolchain/build-node-native.sh): Mbed TLS (Apache-2.0), Brotli (MIT),\n// Zstandard (BSD), nghttp2 (MIT) and SQLite (public domain); the notices of zstd and nghttp2, from Node.js's\n// LICENSE, follow.";
+
+/** The data's entry of the native library (src/nodejs/lib.ts): its bytes, base64. */
+export function nativeEntry(bytes) {
+  const base64 = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64');
+  return `${NATIVE_ENTRY} ${base64.length}\n${base64}`;
+}
 
 /** The section of Node.js's LICENSE for `dep` (Node bundles the native library's zstd and nghttp2 too), as lines. */
 function depNotice(license, dep) {
@@ -253,12 +260,6 @@ export async function buildNode({ out = DEFAULT_OUT, tarball, minify = true } = 
       // Linux's values, like the box's: errno, signals, open flags (and zlib's, crypto's).
       NODE_CONSTANTS: JSON.stringify(process.binding('constants')),
       NODE_HTTP2_CONSTANTS: JSON.stringify((await import('node:http2')).constants),
-      // --- node tls (begin) ---
-      // The native library (Mbed TLS, Brotli, Zstandard, nghttp2, SQLite: tools/toolchain/build-node-native.sh),
-      // base64, when it was built; without it, crypto has hashes, HMAC, KDFs and random numbers, and there is no
-      // TLS, Brotli, Zstandard, HTTP/2 or node:sqlite (src/nodejs/bindings/native.ts).
-      NODE_NATIVE_WASM: JSON.stringify(nativeLib?.toString('base64') ?? null),
-      // --- node tls (end) ---
     },
   });
   const header = [
@@ -289,7 +290,13 @@ export async function buildNode({ out = DEFAULT_OUT, tarball, minify = true } = 
       return `${id} ${source.length}${tailCalls ? ` ${tailCalls}` : ''}\n${source}`;
     })
     .join('');
-  fs.writeFileSync(out, `${header}${body}//# sourceURL=h5box:node${DATA_MARKER}${lib}`, { mode: 0o755 });
+  // --- node tls (begin) ---
+  // The native library (Mbed TLS, Brotli, Zstandard, nghttp2, SQLite: tools/toolchain/build-node-native.sh), base64,
+  // when it was built: the data's last entry, which no thread parses (src/nodejs/lib.ts); without it, crypto has
+  // hashes, HMAC, KDFs and random numbers, and there is no TLS, Brotli, Zstandard, HTTP/2 or node:sqlite.
+  const data = nativeLib ? `${lib}${nativeEntry(nativeLib)}` : lib;
+  // --- node tls (end) ---
+  fs.writeFileSync(out, `${header}${body}//# sourceURL=h5box:node${DATA_MARKER}${data}`, { mode: 0o755 });
   return { out, bytes: fs.statSync(out).size, builtins: Object.keys(sources).length };
 }
 
