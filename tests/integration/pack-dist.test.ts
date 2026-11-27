@@ -62,7 +62,7 @@ describe('the dist package (scripts/pack-dist.mjs)', () => {
     }
     assert.ok(built.includes('frame.html'));
     // The built-in application packages, as an image takes them, with the page API's script they load.
-    for (const f of ['manifest.json', 'index.html', 'icon.svg', 'files.js', 'files.css']) assert.ok(built.includes(`apps/org.h5box.files/${f}`), f);
+    for (const f of ['manifest.json', 'index.html', 'icon.svg', 'files.js', 'files.css', 'LICENSES.txt']) assert.ok(built.includes(`apps/org.h5box.files/${f}`), f);
     assert.ok(built.includes('portal.app.js'));
     // The agent's desktop tools are a file of their own, which agent.js loads from next to it when they are first used.
     const agent = readFileSync(join(repo, 'dist/agent.js'), 'utf8');

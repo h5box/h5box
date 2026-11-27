@@ -132,6 +132,7 @@ npm run test:e2e
   的 @zumer/snapdom（MIT），`apps/org.h5box.files/` 的 react、react-dom、scheduler、@cubone/react-file-manager 与它的构建里带着的
   i18next、react-icons、react-collapsed、tiny-warning、@babel/runtime（都是 MIT；react-icons 里的图标各有许可，见 `NOTICE`）。这些
   在 `NOTICE` 里原本只有名字、许可与版权行，许可全文以前不随产物走；打包时某个包没有许可文件，或 `NOTICE` 没提到它，就报错停下。
+  内置应用包另有自己的 `apps/<id>/LICENSES.txt`（构建时从 metafile 写，随包进镜像，`scripts/licenses.mjs` 与此共用）。
 - `MANIFEST.json`：`{ name: "h5box-dist", version, commit, files: [{ path, bytes, sha256 }] }`，`commit` 是打包时的提交，跟踪的文件
   有改动时带 `-dirty`（并在 stderr 警告）。
 - `SHA256SUMS`：第一行是包本身，其后是包里每个文件（`h5box-dist-<版本>/…`），即 `sha256sum` 的格式。下载后

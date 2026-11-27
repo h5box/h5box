@@ -30,17 +30,9 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { gzipSync } from 'node:zlib';
 import { tar } from '../tools/tar.mjs';
+import { packagesIn, thirdPartyLicenses } from './licenses.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-
-/**
- * npm packages that a bundled package carries inside its own build, where the source maps cannot see them
- * (react-file-manager's build has its dependencies in it, the icons of react-icons among them).
- */
-const CARRIED = {
-  'just-bash': ['re2js', 'ieee754'],
-  '@cubone/react-file-manager': ['@babel/runtime', 'i18next', 'react-collapsed', 'react-icons', 'tiny-warning'],
-};
 
 /** The files under `dir`, as paths relative to it with /, in name order. */
 function filesUnder(dir, at = '') {
@@ -48,12 +40,6 @@ function filesUnder(dir, at = '') {
     .readdirSync(path.join(dir, at), { withFileTypes: true })
     .flatMap((e) => (e.isDirectory() ? filesUnder(dir, `${at}${e.name}/`) : [`${at}${e.name}`]))
     .sort();
-}
-
-/** Where package `name` is installed: node_modules/<name>, else in the node_modules of a package that carries it. */
-function packageDir(name) {
-  const carriers = Object.keys(CARRIED).filter((c) => CARRIED[c].includes(name));
-  return [path.join(root, 'node_modules', name), ...carriers.map((c) => path.join(root, 'node_modules', c, 'node_modules', name))].find((d) => fs.existsSync(d)) ?? path.join(root, 'node_modules', name);
 }
 
 const sha256 = (data) => createHash('sha256').update(data).digest('hex');
@@ -71,47 +57,8 @@ function commit() {
 
 /** The npm packages bundled in the files of `dist` (from their source maps): name -> the files they are in. */
 function bundledPackages(dist, files) {
-  const found = new Map();
-  const add = (name, file) => found.set(name, new Set([...(found.get(name) ?? []), file]));
-  for (const map of files.filter((f) => f.endsWith('.map'))) {
-    for (const source of JSON.parse(fs.readFileSync(path.join(dist, map), 'utf8')).sources) {
-      const at = source.lastIndexOf('node_modules/');
-      if (at < 0) continue;
-      const [scope, name] = source.slice(at + 'node_modules/'.length).split('/');
-      const pkg = scope.startsWith('@') ? `${scope}/${name}` : scope;
-      // What a package carries is in its code, not in its stylesheet.
-      for (const p of [pkg, ...(map.endsWith('.css.map') ? [] : (CARRIED[pkg] ?? []))]) add(p, map.slice(0, -'.map'.length));
-    }
-  }
-  return new Map([...found].sort(([a], [b]) => (a < b ? -1 : 1)));
-}
-
-/**
- * THIRD-PARTY-LICENSES.txt: for each bundled package, its version, its licence, the files it is in and its
- * licence file as installed. Fails on a package without one, or one that NOTICE does not name.
- */
-function thirdPartyLicenses(packages) {
-  const notice = fs.readFileSync(path.join(root, 'NOTICE'), 'utf8');
-  const parts = [
-    'The files of this package bundle the following npm packages (NOTICE says how each is used).',
-    'Each is under its own licence, whose text, as the package ships it, follows.',
-  ];
-  for (const [name, files] of packages) {
-    const dir = packageDir(name);
-    const meta = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
-    const file = fs.readdirSync(dir).sort().find((f) => /^(licen[cs]e|copying)/i.test(f));
-    if (!file) throw new Error(`${name} has no licence file in node_modules/${name}`);
-    if (!notice.includes(name)) throw new Error(`NOTICE does not name ${name}, which ${[...files].join(', ')} bundle(s): add it there`);
-    parts.push(
-      '',
-      '-'.repeat(78),
-      `${name} ${meta.version} (${meta.license}), in ${[...files].join(', ')}`,
-      '-'.repeat(78),
-      '',
-      fs.readFileSync(path.join(dir, file), 'utf8').trimEnd(),
-    );
-  }
-  return `${parts.join('\n')}\n`;
+  const maps = files.filter((f) => f.endsWith('.map'));
+  return packagesIn(maps.map((map) => [map.slice(0, -'.map'.length), JSON.parse(fs.readFileSync(path.join(dist, map), 'utf8')).sources]));
 }
 
 /** Writes the package and SHA256SUMS into `out`; returns their paths and the package's figures. */
@@ -135,7 +82,7 @@ export function packDist({ out = path.join(root, 'release'), build = true } = {}
   for (const f of fs.readdirSync(path.join(root, 'LICENSES')).sort()) {
     files.set(`LICENSES/${f}`, fs.readFileSync(path.join(root, 'LICENSES', f)));
   }
-  files.set('THIRD-PARTY-LICENSES.txt', Buffer.from(thirdPartyLicenses(bundledPackages(dist, built))));
+  files.set('THIRD-PARTY-LICENSES.txt', Buffer.from(thirdPartyLicenses(bundledPackages(dist, built), 'The files of this package bundle the following npm packages (NOTICE says how each is used).')));
   const listed = [...files.keys()].sort().map((p) => ({ path: p, bytes: files.get(p).length, sha256: sha256(files.get(p)) }));
   files.set('MANIFEST.json', Buffer.from(`${JSON.stringify({ name: 'h5box-dist', version, commit: id, files: listed }, null, 2)}\n`));
   const names = [...files.keys()].sort();

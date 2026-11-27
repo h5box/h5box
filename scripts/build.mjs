@@ -23,6 +23,7 @@ import { fileURLToPath } from 'node:url';
 import * as esbuild from 'esbuild';
 import { JUST_BASH_BROWSER, patchJustBash } from '../src/lite/just-bash-patch.ts';
 import { buildRootfs } from '../tools/mkrootfs.mjs';
+import { appLicenses, packagesIn } from './licenses.mjs';
 import { normalizeName, wheelName } from '../tools/wheels.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -132,7 +133,17 @@ const noEmbeddedFont = {
   },
 };
 
-/** Copies an application package's own files next to its bundle once it is built (not by a build that writes nothing: regress-plan's). */
+/** The npm packages an application package's build (its `metafile`) bundles: name -> its built files they are in. */
+export function appPackages(metafile) {
+  const outputs = Object.entries(metafile.outputs).filter(([out]) => !out.endsWith('.map'));
+  return packagesIn(outputs.map(([out, o]) => [path.basename(out), Object.keys(o.inputs)]));
+}
+
+/**
+ * Copies an application package's own files next to its bundle once it is built, and writes LICENSES.txt (the
+ * licences of what it bundles, scripts/licenses.mjs), which goes into images with it; not by a build that writes
+ * nothing (regress-plan's).
+ */
 const appFiles = (app) => ({
   name: 'app-files',
   setup(build) {
@@ -141,15 +152,17 @@ const appFiles = (app) => ({
       const out = path.join(root, APPS_OUT, app.id);
       fs.mkdirSync(out, { recursive: true });
       for (const f of app.copy) fs.copyFileSync(path.join(root, app.dir, f), path.join(out, f));
+      fs.writeFileSync(path.join(out, 'LICENSES.txt'), appLicenses(app.id, appPackages(result.metafile)));
     });
   },
 });
 
-const appBuilds = APPS.map((app) => ({
+export const appBuilds = APPS.map((app) => ({
   ...common,
   entryPoints: { [app.out]: path.join(app.dir, app.entry) },
   outdir: path.join(APPS_OUT, app.id),
   format: 'iife',
+  metafile: true,
   // No source maps in the image; pack-dist reads the bundled packages off them (dist/apps/<id>/*.map, not in the image).
   jsx: 'automatic',
   define: { 'process.env.NODE_ENV': '"production"' },

@@ -389,8 +389,10 @@ type WebLink =                                 // web.links 被问的：分得�
 ## 第 6 步：文件管理器
 
 - **是什么**：`apps/files/`（源码），id `org.h5box.files`，名字“文件管理器”/“Files”，图标 `icon.svg`（本项目画的）。`npm run build` 出
-  `dist/apps/org.h5box.files/`（`index.html`、`files.js`、`files.css`、`manifest.json`、`icon.svg`；不提交），`mkrootfs --package <目录>` 把它放进
-  `/usr/share/h5box/apps/<id>/`（不带 `.map`），演示镜像带它；`pack-dist` 的包里有它与它打进去的 npm 包的许可。
+  `dist/apps/org.h5box.files/`（`index.html`、`files.js`、`files.css`、`manifest.json`、`icon.svg`、`LICENSES.txt`；不提交），`mkrootfs --package <目录>` 把它放进
+  `/usr/share/h5box/apps/<id>/`（不带 `.map`），演示镜像带它；`pack-dist` 的包里也有它。`LICENSES.txt` 由构建按 metafile 写（`scripts/licenses.mjs`）：
+  h5box 的 Apache-2.0、打进去的每个 npm 包的许可原文、图标集的署名与“已修改”的说明、CC BY 4.0 全文，随包进镜像；漏记一个包，
+  单元测试 `tests/unit/app-licenses.test.ts` 失败（`NOTICE` 没提到它则构建失败）。
 - **界面**：react-file-manager 1.37.0（MIT）。它的上传本来是 XHR 发给一个地址，构建时换成写进盒（esbuild 的 `inject`，`apps/files/src/upload.ts`）；
   它的样式里的 Nunito Sans 字体去掉，用系统字体。
 - **能做的**：从家目录开始，路径栏与上一级、侧栏的目录树；新建文件夹、改名、删除（先确认）、复制、剪切与粘贴（跨目录；同一目录里复制得
