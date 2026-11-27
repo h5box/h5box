@@ -5,17 +5,25 @@
 // from a web window's iframe); a double click previews a text; a file dropped on it goes into the folder it shows.
 // The numbers: launch() to the page's first paint, and to the list shown. Playwright's Firefox cannot reach into a
 // cross-origin frame: in a frame there, the step checks what it can from outside (apps(), the window, the box's files).
+import { clickIn } from '../frame-focus.mjs';
 import { serveEmbedders } from '../embedders.mjs';
 
 const ID = 'org.h5box.files';
 const IMAGE = 'demo/rootfs.h5img';
 
-/** In the page: boot() with the demo's image, a fixed container. */
+/**
+ * In the page: boot() with the demo's image (which the build makes, with the built-in packages, whatever demo/apps
+ * has), from the origin the kernel is on: the frame's, in a frame (the page's is another, and serves no CORS), and a
+ * fixed container.
+ */
 async function setup(image) {
   const { boot } = await import('/dist/h5box.js');
   document.body.style.margin = '0';
   window.g = {
-    boot: (options = {}) => boot({ rootfs: new URL(`/${image}`, location.href).href, ...options }),
+    boot: (options = {}) => {
+      const frame = typeof options.frame === 'string' ? options.frame : options.frame?.url;
+      return boot({ rootfs: new URL(`/${image}`, frame ?? location.href).href, ...options });
+    },
     container(w, h) {
       let d = document.getElementById('screen');
       if (!d) {
@@ -35,8 +43,9 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
   const frameUrl = `http://localhost:${pages.port}/dist/frame.html`;
   const opened = [];
   const numbers = [];
-  const open = async () => {
-    const context = await browser.newContext({ viewport: { width: 1000, height: 700 }, locale: 'zh-CN' });
+  /** A page whose browser speaks `locale` (the file manager's language follows it), not whatever the machine's is. */
+  const open = async (locale) => {
+    const context = await browser.newContext({ viewport: { width: 1000, height: 700 }, locale });
     opened.push(context);
     const p = await context.newPage();
     p.on('pageerror', (e) => console.log(`    page error: ${e}`));
@@ -54,31 +63,42 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
     }
     throw new Error(`${what}: ${JSON.stringify(last)}`);
   };
-  /** The file manager's page: the frame whose address is the package's portal's. */
-  const appFrame = (p) => p.frames().find((f) => f.url().includes(`/app/${ID}/`));
+  /**
+   * The file manager's page: the frame whose window.h5box is the package's (its address is the package's portal's until
+   * the portal's routing takes the prefix out of it, portal/routing.ts, which it does in the page's mode).
+   */
+  const appFrame = async (p) => {
+    for (const f of p.frames()) {
+      if (await f.evaluate((id) => globalThis.h5box?.app?.id === id, ID).catch(() => false)) return f;
+    }
+    return null;
+  };
 
   try {
-    for (const frame of [false, true]) {
+    // Each mode in a language of its own: the desktop's and the browser's, set here.
+    for (const [frame, locale, lang, name] of [[false, 'zh-CN', 'zh', '文件管理器'], [true, 'en-US', 'en', 'Files']]) {
       const label = frame ? 'frame' : 'page';
       const reach = !(frame && browserName === 'firefox');
       await step(`the file manager (${label}): in the demo's image, listed, launched; window.h5box.files; preview; a drop uploads`, async () => {
-        const p = await open();
-        await p.evaluate(async (frameUrl) => {
+        const p = await open(locale);
+        await p.evaluate(async ([frameUrl, locale]) => {
           const container = window.g.container(1000, 700);
           const movable = typeof Element.prototype.moveBefore === 'function';
           window.box = await window.g.boot(frameUrl ? { frame: movable ? frameUrl : { url: frameUrl, parent: container } } : {});
           await window.box.display.enable();
           await window.box.enablePortals(frameUrl ? {} : { serviceWorkerUrl: '/dist/portal.sw.js' });
           const web = frameUrl ? {} : { web: { links: (l) => l.type === 'Package' } };
-          await window.box.display.attach(container, { desktop: { lang: 'zh-CN' }, ...web });
+          await window.box.display.attach(container, { desktop: { lang: locale }, ...web });
           await window.box.createDirectory('/root/fm', { recursive: true });
           await window.box.writeFile('/root/fm/hello.txt', '你好，盒子\n');
           await window.box.writeFile('/root/notes.md', '# notes\n');
-        }, frame ? frameUrl : null);
+        }, [frame ? frameUrl : null, locale]);
 
-        // In the image, listed with its name in the desktop's language and its icon.
-        const app = await p.evaluate((id) => window.box.display.apps().then((a) => a.find((x) => x.id === id)), ID);
-        assert.deepEqual([app?.type, app?.name, app?.icon], ['Package', '文件管理器', `/usr/share/h5box/apps/${ID}/icon.svg`]);
+        // In the image, listed with its name in the language asked for (its manifest's name@zh, else its name) and its icon.
+        const listedAs = (lang) => p.evaluate(([id, lang]) => window.box.display.apps({ lang }).then((a) => a.find((x) => x.id === id)), [ID, lang]);
+        const app = await listedAs(locale);
+        assert.deepEqual([app?.type, app?.name, app?.icon], ['Package', name, `/usr/share/h5box/apps/${ID}/icon.svg`]);
+        assert.equal((await listedAs(frame ? 'zh-CN' : 'en-US'))?.name, frame ? '文件管理器' : 'Files');
 
         const t0 = await p.evaluate(() => performance.timeOrigin + performance.now());
         const wid = await p.evaluate((id) => window.box.display.launch(id), ID);
@@ -92,7 +112,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         }
 
         // Its page: first paint, then the list of /root.
-        const f = await until(p, 'its page', async () => appFrame(p));
+        const f = await until(p, 'its page', async () => (await appFrame(p)) ?? `frames: ${p.frames().map((x) => x.url()).join(' ')}`);
         const shown = await until(p, 'the list of /root', () =>
           f.evaluate(() => {
             const names = [...document.querySelectorAll('.file-item-container')].map((e) => e.title);
@@ -101,7 +121,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
             return { names, now: performance.timeOrigin + performance.now(), fcp: fcp ? performance.timeOrigin + fcp.startTime : null, lang: document.documentElement.lang, title: document.title };
           }),
         );
-        assert.deepEqual([shown.lang, shown.title], ['zh', '文件管理器']);
+        assert.deepEqual([shown.lang, shown.title], [lang, name]);
         if (shown.fcp) numbers.push(`${label} (${browserName}): launch() to the file manager's first paint ${Math.round(shown.fcp - t0)} ms`);
         numbers.push(`${label} (${browserName}): launch() to the list of /root shown ${Math.round(shown.now - t0)} ms`);
 
@@ -159,20 +179,61 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         const names = () => f.evaluate(() => [...document.querySelectorAll('.file-item-container')].map((e) => e.title).sort());
         const listed = (what, test) => until(p, what, async () => test(await names()));
         const item = (name) => `.file-item-container[title="${name}"]`;
-        /** Selects `name` alone (a click), then presses `keys` with the keyboard in the file manager's page. */
+        /**
+         * Selects `name` alone (a click), then presses `keys` with the keyboard in the file manager's page. The click
+         * comes a double click's time after the one before: another item where the last click was (a copy listed
+         * there, say) would take the two as a double click, and open.
+         */
+        let clicked = 0;
         const onItem = async (name, keys) => {
+          const wait = clicked + 800 - performance.now();
+          if (wait > 0) await p.waitForTimeout(wait);
           await f.click(item(name));
+          clicked = performance.now();
           await f.press(item(name), keys);
         };
+
+        // A person's first press in the window goes to the screen (its iframe takes none while the keyboard is away on the
+        // embedder's page, display/webwin.ts): one with the mouse, in the window's empty lower corner, before the rest.
+        const win = (await p.evaluate(() => window.box.display.windows())).find((x) => x.id === wid);
+        await clickIn(p, win.x + win.width - 12, win.y + win.height - 12);
 
         // Into fm: a double click on hello.txt previews it.
         await f.dblclick(item('fm'));
         await listed('the folder fm', (n) => n.includes('hello.txt'));
         await f.dblclick(item('hello.txt'));
-        const preview = await until(p, 'the preview', () => f.evaluate(() => document.querySelector('.fm-preview pre')?.textContent ?? null));
-        assert.equal(preview, '你好，盒子\n');
+        // (until() takes a string for a failure's text: the text in an object.)
+        const preview = await until(p, 'the preview', () => f.evaluate(() => ((t) => (t == null ? null : { text: t }))(document.querySelector('.fm-preview pre')?.textContent)));
+        assert.equal(preview.text, '你好，盒子\n');
         await f.press('body', 'Escape');
         await until(p, 'the preview closed', () => f.evaluate(() => !document.querySelector('.fm-preview')));
+
+        // An SVG, the box's file and not to be trusted, is shown as a PNG drawn from it, its script never run.
+        await p.evaluate(() => window.box.writeFile('/root/fm/pic.svg', '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><script>top.svgRan = true</script><rect width="40" height="20" fill="red"/></svg>'));
+        await f.press('body', 'F5');
+        await listed('pic.svg', (n) => n.includes('pic.svg'));
+        await f.dblclick(item('pic.svg'));
+        const pic = await until(p, 'the picture', () =>
+          f.evaluate(async () => {
+            const img = document.querySelector('.fm-preview img');
+            if (!img?.complete || !img.naturalWidth) return null;
+            const blob = await (await fetch(img.src)).blob();
+            const head = [...new Uint8Array(await blob.slice(0, 4).arrayBuffer())];
+            return { type: blob.type, head, size: [img.naturalWidth, img.naturalHeight], ran: (() => {
+              try {
+                return window.svgRan === true || top.svgRan === true;
+              } catch {
+                return window.svgRan === true;
+              }
+            })() };
+          }),
+        );
+        assert.deepEqual(pic, { type: 'image/png', head: [0x89, 0x50, 0x4e, 0x47], size: [40, 20], ran: false });
+        await f.press('body', 'Escape');
+        await until(p, 'the picture closed', () => f.evaluate(() => !document.querySelector('.fm-preview')));
+        await p.evaluate(() => window.box.remove('/root/fm/pic.svg'));
+        await f.press('body', 'F5');
+        await listed('pic.svg gone', (n) => !n.includes('pic.svg'));
 
         // New folder (its shortcut, Alt+Shift+N), rename (F2): what the box's ls sees.
         await f.press('body', 'Alt+Shift+N');
@@ -224,8 +285,10 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         await listed('the uploads listed', (n) => n.includes('up.txt') && n.includes('up (2).txt'));
         assert.deepEqual(await ls('/root/fm/made'), ['big.bin', 'up (2).txt', 'up.txt']);
 
-        // Download (Control+D): the file's bytes, by its name; big.bin's 2.5 MiB through the chunks.
-        for (const [name, size] of [['up (2).txt', 7], ['big.bin', 2.5 * 1024 * 1024]]) {
+        // Download (Control+D): the file's bytes, by its name; big.bin's 2.5 MiB through the chunks. Not in a frame: its
+        // iframe's sandbox has no allow-downloads (api/frame.ts frameAttributes), so the browser drops the download.
+        if (frame) skip(`the file manager (${label}): download`, "the frame's sandbox has no allow-downloads: downloads from it are dropped");
+        for (const [name, size] of frame ? [] : [['up (2).txt', 7], ['big.bin', 2.5 * 1024 * 1024]]) {
           const [download] = await Promise.all([p.waitForEvent('download'), onItem(name, 'Control+D')]);
           assert.equal(download.suggestedFilename(), name);
           const chunks = [];
