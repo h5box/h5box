@@ -1,20 +1,22 @@
-// The file manager (apps/files/, docs/app-packages.md 第 6 步), the built-in application package of the demo's image, in
+// The file manager (apps/files/, docs/app-packages.md 第 6 步), the built-in application package of every image, in
 // an empty embedding page (../embedders.mjs), in the page and in a frame on another origin: listed by apps() with its
 // localized name, launched in a web window, it shows /root; window.h5box in its page (the box's files: a file of more
 // than one piece written and read back, its errors with their names); what the screen leaves alone (a call that is not
 // from a web window's iframe); a double click previews a text; a file dropped on it goes into the folder it shows.
 // The numbers: launch() to the page's first paint, and to the list shown. Playwright's Firefox cannot reach into a
 // cross-origin frame: in a frame there, the step checks what it can from outside (apps(), the window, the box's files).
+// Its image is its own (the shared test image cache): the bundled toolbox and the file manager as the build made it
+// (dist/apps), whatever demo/apps has.
+import path from 'node:path';
+import { linkCachedImage } from '../../integration/image-cache.ts';
 import { clickIn } from '../frame-focus.mjs';
 import { serveEmbedders } from '../embedders.mjs';
 
 const ID = 'org.h5box.files';
-const IMAGE = 'demo/rootfs.h5img';
 
 /**
- * In the page: boot() with the demo's image (which the build makes, with the built-in packages, whatever demo/apps
- * has), from the origin the kernel is on: the frame's, in a frame (the page's is another, and serves no CORS), and a
- * fixed container.
+ * In the page: boot() with `image`, from the origin the kernel is on: the frame's, in a frame (the page's is another,
+ * and serves no CORS), and a fixed container.
  */
 async function setup(image) {
   const { boot } = await import('/dist/h5box.js');
@@ -39,6 +41,7 @@ async function setup(image) {
 
 export default async function ({ page, step, skip, assert, root, browserName }) {
   const browser = page.context().browser();
+  const { image: IMAGE, cleanup: cleanupImage } = await linkCachedImage(root, 'files', { programs: [], packages: [path.join(root, 'dist/apps', ID)], fontCache: false });
   const pages = await serveEmbedders(root);
   const frameUrl = `http://localhost:${pages.port}/dist/frame.html`;
   const opened = [];
@@ -79,7 +82,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
     for (const [frame, locale, lang, name] of [[false, 'zh-CN', 'zh', '文件管理器'], [true, 'en-US', 'en', 'Files']]) {
       const label = frame ? 'frame' : 'page';
       const reach = !(frame && browserName === 'firefox');
-      await step(`the file manager (${label}): in the demo's image, listed, launched; window.h5box.files; preview; a drop uploads`, async () => {
+      await step(`the file manager (${label}): in its image, listed, launched; window.h5box.files; preview; a drop uploads`, async () => {
         const p = await open(locale);
         await p.evaluate(async ([frameUrl, locale]) => {
           const container = window.g.container(1000, 700);
@@ -180,7 +183,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         const listed = (what, test) => until(p, what, async () => test(await names()));
         const item = (name) => `.file-item-container[title="${name}"]`;
         /**
-         * Selects `name` alone (a click), then presses `keys` with the keyboard in the file manager's page. The click
+         * Selects `name` alone (a click, frame-focus.mjs), then presses `keys` with the keyboard in the file manager's page. The click
          * comes a double click's time after the one before: another item where the last click was (a copy listed
          * there, say) would take the two as a double click, and open.
          */
@@ -188,7 +191,9 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         const onItem = async (name, keys) => {
           const wait = clicked + 800 - performance.now();
           if (wait > 0) await p.waitForTimeout(wait);
-          await f.click(item(name));
+          // As clickIn: the key after it goes where the browser holds the focus, which follows the click later.
+          const box = await f.locator(item(name)).boundingBox();
+          await clickIn(p, box.x + box.width / 2, box.y + box.height / 2);
           clicked = performance.now();
           await f.press(item(name), keys);
         };
@@ -196,7 +201,16 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         // A person's first press in the window goes to the screen (its iframe takes none while the keyboard is away on the
         // embedder's page, display/webwin.ts): one with the mouse, in the window's empty lower corner, before the rest.
         const win = (await p.evaluate(() => window.box.display.windows())).find((x) => x.id === wid);
-        await clickIn(p, win.x + win.width - 12, win.y + win.height - 12);
+        const corner = () => clickIn(p, win.x + win.width - 12, win.y + win.height - 12);
+        await corner();
+        /**
+         * Presses `keys` in the file manager's page, after a click in the window's corner: the browser sends a key to
+         * the frame it holds focused, which a focus() in the page alone leaves behind (frame-focus.mjs).
+         */
+        const press = async (keys) => {
+          await corner();
+          await f.press('body', keys);
+        };
 
         // Into fm: a double click on hello.txt previews it.
         await f.dblclick(item('fm'));
@@ -210,7 +224,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
 
         // An SVG, the box's file and not to be trusted, is shown as a PNG drawn from it, its script never run.
         await p.evaluate(() => window.box.writeFile('/root/fm/pic.svg', '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><script>top.svgRan = true</script><rect width="40" height="20" fill="red"/></svg>'));
-        await f.press('body', 'F5');
+        await press('F5');
         await listed('pic.svg', (n) => n.includes('pic.svg'));
         await f.dblclick(item('pic.svg'));
         const pic = await until(p, 'the picture', () =>
@@ -232,15 +246,21 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         await f.press('body', 'Escape');
         await until(p, 'the picture closed', () => f.evaluate(() => !document.querySelector('.fm-preview')));
         await p.evaluate(() => window.box.remove('/root/fm/pic.svg'));
-        await f.press('body', 'F5');
+        await press('F5');
         await listed('pic.svg gone', (n) => !n.includes('pic.svg'));
 
         // New folder (its shortcut, Alt+Shift+N), rename (F2): what the box's ls sees.
-        await f.press('body', 'Alt+Shift+N');
+        await press('Alt+Shift+N');
         await f.fill('textarea.rename-file', 'made');
         await f.press('textarea.rename-file', 'Enter');
         await listed('the new folder', (n) => n.includes('made'));
-        await onItem('hello.txt', 'F2');
+        // F2 again if the selection went: the list read again after the new folder (run() in main.tsx) can come
+        // after the click and take the selection with it.
+        for (let tries = 1; ; tries++) {
+          await onItem('hello.txt', 'F2');
+          if (await f.waitForSelector('textarea.rename-file', { timeout: 3000 }).then(() => true, () => false)) break;
+          if (tries === 3) throw new Error('F2 on hello.txt: no name to edit, three times');
+        }
         await f.fill('textarea.rename-file', 'greeting.txt');
         await f.press('textarea.rename-file', 'Enter');
         await listed('the renamed file', (n) => n.includes('greeting.txt') && !n.includes('hello.txt'));
@@ -248,7 +268,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
 
         // Copy and paste in the same folder: a free name ("greeting (2).txt"), the same bytes. Then delete it, with the confirm.
         await onItem('greeting.txt', 'Control+C');
-        await f.press('body', 'Control+V');
+        await press('Control+V');
         await listed('the copy', (n) => n.includes('greeting (2).txt'));
         assert.equal(await cat('/root/fm/greeting (2).txt'), '你好，盒子\n');
         await onItem('greeting (2).txt', 'Delete');
@@ -260,13 +280,13 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         await onItem('big.bin', 'Control+X');
         await f.dblclick(item('made'));
         await listed('the folder made', (n) => n.length === 0);
-        await f.press('body', 'Control+V');
+        await press('Control+V');
         await listed('big.bin in made', (n) => n.includes('big.bin'));
         assert.deepEqual(await ls('/root/fm'), ['greeting.txt', 'made']);
         assert.deepEqual(await ls('/root/fm/made'), ['big.bin']);
 
         // Upload: the toolbar's dialog (Control+U) and its file input.
-        await f.press('body', 'Control+U');
+        await press('Control+U');
         await f.setInputFiles('input[type=file]', { name: 'up.txt', mimeType: 'text/plain', buffer: Buffer.from('uploaded') });
         await until(p, 'the uploaded file', () => p.evaluate(() => window.box.exists('/root/fm/made/up.txt')));
         assert.equal(await cat('/root/fm/made/up.txt'), 'uploaded');
@@ -306,5 +326,6 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
   } finally {
     for (const c of opened) await c.close().catch(() => {});
     await pages.close();
+    cleanupImage();
   }
 }
