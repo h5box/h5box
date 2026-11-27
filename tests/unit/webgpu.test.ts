@@ -482,6 +482,92 @@ describe('webgpu: commands carried out on WebGPU', () => {
     assert.equal(h.s.canvasKnown(SURFACE_KEY | 40), true);
     assert.equal(h.s.canvasKnown(SURFACE_KEY | 41), true, 'no such surface: nothing to wait for');
   });
+
+  it('captureNext: notifies capturing once copyTextureToBuffer is submitted, delivers RGBA on mapAsync, destroys buffer on rejection', async () => {
+    const g = fakeGpu();
+    let resolveMap!: () => void;
+    let rejectMap!: (e: Error) => void;
+    let mapPromise!: Promise<void>;
+    let destroyed = 0;
+    // 2x1 bgra8unorm padded to 256 bytes/row: pixel 0 = (B=30,G=20,R=10,A=0), pixel 1 = (B=60,G=50,R=40,A=128)
+    const mapped = new Uint8Array(256);
+    mapped.set([30, 20, 10, 0, 60, 50, 40, 128]);
+    const origCreateBuffer = g.device.createBuffer as (...a: unknown[]) => unknown;
+    (g.device as Record<string, unknown>).createBuffer = (desc: { usage?: number }) => {
+      if (desc?.usage === 9) {
+        mapPromise = new Promise<void>((res, rej) => ((resolveMap = res), (rejectMap = rej)));
+        return {
+          mapAsync: () => mapPromise,
+          getMappedRange: () => mapped.buffer,
+          destroy: () => void destroyed++,
+        };
+      }
+      return origCreateBuffer(desc);
+    };
+    const h = harness(g.gpu);
+    const capturing: number[] = [];
+    const captured: [number, number, number, Uint8Array | null][] = [];
+    const host = (h.s as unknown as { host: WebGpuHost }).host;
+    host.capturing = (id) => void capturing.push(id);
+    host.captured = (id, w, ht, rgba) => void captured.push([id, w, ht, rgba]);
+    h.instance();
+    h.call('instance.request_adapter', 1, [2], [undefined], 3);
+    h.run();
+    await tick();
+    h.call('adapter.request_device', 2, [4, 5, 6], [undefined], 7);
+    h.run();
+    await tick();
+    const context = { configure: () => {}, unconfigure: () => {}, getCurrentTexture: () => ({ toJSON: () => '<canvas>' }), getConfiguration: () => null };
+    const canvas = { width: 0, height: 0, getContext: (k: string) => (k === 'webgpu' ? context : null) };
+    h.call('instance.create_surface', 1, [40], [{ label: 'win' }]);
+    h.s.canvas((SURFACE_KEY | 40) >>> 0, canvas as unknown as OffscreenCanvas);
+    h.call('surface.configure', 40, [], [{ device: 4, format: 'bgra8unorm', usage: 0x10, width: 2, height: 1, alpha_mode: 'opaque', present_mode: 'fifo' }]);
+    h.w.put(op('surface.get_current_texture'), [40, 41]);
+    h.run();
+
+    // Capture arrives before present: nothing notified until present submits copyTextureToBuffer.
+    h.s.captureNext(11, (SURFACE_KEY | 40) >>> 0);
+    assert.deepEqual(capturing, []);
+    assert.deepEqual(captured, []);
+    h.w.put(op('surface.present'), [40]);
+    h.run();
+    assert.deepEqual(capturing, [11], 'notified before mapAsync resolves');
+    assert.deepEqual(captured, [], 'pixels not delivered while mapAsync is pending');
+    resolveMap();
+    await tick();
+    assert.equal(destroyed, 1);
+    assert.equal(captured.length, 1);
+    assert.deepEqual([captured[0][0], captured[0][1], captured[0][2], Array.from(captured[0][3]!)], [11, 2, 1, [10, 20, 30, 255, 40, 50, 60, 255]]);
+
+    // Rejection destroys the staging buffer and answers null.
+    h.s.captureNext(12, (SURFACE_KEY | 40) >>> 0);
+    h.w.put(op('surface.present'), [40]);
+    h.run();
+    assert.deepEqual(capturing, [11, 12]);
+    rejectMap(new Error('device lost'));
+    await tick();
+    assert.equal(destroyed, 2);
+    assert.deepEqual(captured[1], [12, 0, 0, null]);
+
+    // The session closes while readbacks are under way: their buffers go, and nothing more is answered (the kernel
+    // already gave its captures none). One mapped before, one failed after the close.
+    const maps: (() => void)[] = [];
+    h.s.captureNext(13, (SURFACE_KEY | 40) >>> 0);
+    h.w.put(op('surface.present'), [40]);
+    h.run();
+    maps.push(resolveMap);
+    h.s.captureNext(14, (SURFACE_KEY | 40) >>> 0);
+    h.w.put(op('surface.present'), [40]);
+    h.run();
+    const fail = rejectMap;
+    assert.deepEqual(capturing, [11, 12, 13, 14]);
+    h.s.close();
+    maps[0]();
+    fail(new Error('destroyed'));
+    await tick();
+    assert.equal(destroyed, 4);
+    assert.equal(captured.length, 2);
+  });
 });
 
 describe('webgpu: in the GPU worker\'s session', () => {
