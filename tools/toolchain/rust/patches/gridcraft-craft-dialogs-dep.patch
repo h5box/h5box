@@ -1,0 +1,91 @@
+Add craft-dialogs (with ui feature) from the pinned craft-libs revision for the built-in file chooser.
+
+diff --git a/Cargo.lock b/Cargo.lock
+index 88181d2..aef034f 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1067,6 +1067,20 @@ dependencies = [
+  "smallvec",
+ ]
+ 
++[[package]]
++name = "craft-browse"
++version = "0.1.0"
++source = "git+https://github.com/storytold/craft-libs?rev=8fa4db64a9bb943520259ea95331a303ba788f21#8fa4db64a9bb943520259ea95331a303ba788f21"
++dependencies = [
++ "craft-docpath",
++ "craft-host",
++ "craft-i18n",
++ "craft-platform",
++ "craft-settings",
++ "craft-theme",
++ "serde",
++]
++
+ [[package]]
+ name = "craft-cfb"
+ version = "0.1.0"
+@@ -1093,6 +1107,31 @@ dependencies = [
+  "thiserror 2.0.21",
+ ]
+ 
++[[package]]
++name = "craft-dialogs"
++version = "0.1.0"
++source = "git+https://github.com/storytold/craft-libs?rev=8fa4db64a9bb943520259ea95331a303ba788f21#8fa4db64a9bb943520259ea95331a303ba788f21"
++dependencies = [
++ "block2 0.6.2",
++ "craft-atomic",
++ "craft-behavior",
++ "craft-browse",
++ "craft-host",
++ "craft-i18n",
++ "craft-platform",
++ "craft-ui",
++ "egui",
++ "futures-lite",
++ "log",
++ "objc2 0.6.5",
++ "objc2-app-kit 0.3.2",
++ "objc2-foundation 0.3.2",
++ "raw-window-handle",
++ "rfd",
++ "serde_json",
++ "zbus",
++]
++
+ [[package]]
+ name = "craft-docpath"
+ version = "0.1.0"
+@@ -2845,6 +2884,7 @@ version = "0.19.1"
+ dependencies = [
+  "arboard",
+  "chrono",
++ "craft-dialogs",
+  "craft-print",
+  "craft-update",
+  "eframe",
+diff --git a/Cargo.toml b/Cargo.toml
+index 39f86f8..81a543d 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -103,6 +103,7 @@ craft-host = { version = "0.1.0", git = "https://github.com/storytold/craft-libs
+ craft-keymap = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "8fa4db64a9bb943520259ea95331a303ba788f21" }
+ craft-theme = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "8fa4db64a9bb943520259ea95331a303ba788f21" }
+ craft-print = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "8fa4db64a9bb943520259ea95331a303ba788f21", features = ["ui"] }
++craft-dialogs = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "8fa4db64a9bb943520259ea95331a303ba788f21", features = ["ui"] }
+ 
+ [workspace.lints.rust]
+ unsafe_code = "forbid"
+diff --git a/apps/gridcraft/Cargo.toml b/apps/gridcraft/Cargo.toml
+index 60f62ca..0b4250b 100644
+--- a/apps/gridcraft/Cargo.toml
++++ b/apps/gridcraft/Cargo.toml
+@@ -33,6 +33,7 @@ winit = { version = "0.30", default-features = false, features = ["x11", "waylan
+ # Same craft-libs revision as the workspace's craft-update and craft-window (see the root
+ # Cargo.toml).
+ craft-print = { workspace = true }
++craft-dialogs = { workspace = true }
+ craft-update = { workspace = true }
+ rfd = { workspace = true }
+ arboard = { workspace = true, features = ["image-data"] }
