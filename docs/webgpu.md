@@ -329,7 +329,10 @@ libwayland-egl.so.1、libxkbcommon.so.0 这几个名字（每个程序只认它�
   23,572 等），Rust 的 core、std、alloc、hashbrown 与回溯（gimli、rustc-demangle 等）539,346，libc 等 C 229,695，wgpu 一侧 103,376（h5box-wgpu 59,359、
   libwebgpu 28,668、wgpu-types 15,349），程序自己 21,919。gles 那份多的是 naga 863,919、wgpu-core 476,980、wgpu-hal 161,192 与它们在 core、alloc
   里展开的泛型；两条都开的再多 wgpu 的 core 后端分派（wgpu 196,910）。计算示例的代码 586,628：没有 winit，Rust 369,598、wgpu 一侧 99,531。
-- **Asyncify 的代价**照旧（下文“限制”）：预处理后大 12%（只开 WebGPU）到 22%（gles、两条都开、计算 21%）。
+- 上表的程序过了 Asyncify：g12 的 wali-musl 里 `syscall()` 带 fork，预处理后大 12%（只开 WebGPU）到 22%（gles、两条都开、计算 21%）。
+  11-27 换 sc1 重编（063ca2e，`apps-sc1.tgz`），不再导入 fork，只加信号检查：预处理后 gles 4,473,808（gzip 1,489,206）、只开 WebGPU 2,043,656
+  （654,670）、两条都开 4,823,425（1,604,573）、计算 650,799（236,231），比链接产物还小（wasm-opt 重写了编码）。各道的对照见
+  [toolchain-rust.md](toolchain-rust.md)“wgpu 与 winit”第 3 项。
 
 - Firefox 155 的 Worker 里没有 WebGPU，只有 gles 后端画：工作站空闲时（f965b12，`apps-g14` 里那一份）每帧 16.69 ms、进程一侧 0–0.04 ms、
   GPU Worker 3.25–3.42 / 0.68–0.70 ms、第一帧 90–94 ms；af1c53d 的复跑里（Firefox 三片同时跑）3.10–3.13 / 0.66–0.68 ms、第一帧 72–73 ms。
@@ -360,9 +363,6 @@ libwayland-egl.so.1、libxkbcommon.so.0 这几个名字（每个程序只认它�
   exists”），C 的 wgpu-triangle 一样（`99-display-webgpu.mjs` 在本机同样失败），没有表面的计算正常；程序如实退出 4（`read-back-failed`），不挂住。
   没查是 Chromium 的回退还是无头配置的问题（上文“浏览器与测试用的开关”）。Firefox 155（工作站）的 Worker 里没有 `navigator.gpu`：只开 WebGPU 的
   两个程序说 “no GPU here” 退出 3，两条都开的退回 GL 画对。WebKit 没跑（门槛里只作记录的一道，这次没选）。
-- **程序都过 Asyncify**：std 的锁（与 parking_lot）经 libc 的 `syscall()` 进内核，wali-musl 的 `syscall()` 把每个系统调用的导入都带进来，其中有
-  `SYS_fork`，prepare-wasm 就给整个程序做 Asyncify（[toolchain-rust.md](toolchain-rust.md)“wgpu 与 winit”）：预处理后大 12–22%，gles 那份本机每帧
-  进程一侧多约 1 ms、第一帧晚约 200 ms。让 wali-musl 的 `syscall()` 不带 fork 是 libc 的改动，项目所有者 11-26 同意做，还没做；换了镜像以后重编、重量。
 - **只有 WebGPU 的核心**：wgpu 的原生特性、上面列的 WebGPU 没有的功能都是校验错误；没有 Dawn、wgpu-native 的扩展。
 - 键盘：winit 的键表经静态链进的 libxkbcommon，盒里没有 Compose 文件（stderr 报一行 “couldn't find a Compose file”，同 [display.md](display.md)），
   没有死键组合。
@@ -400,7 +400,17 @@ WebGPU 两版（6ea9ca7；画图与读回在工作站 49fb317 的门槛里核对
 | `egui-webgpu-gl-demo` | 10,102,282 | 12,209,076 | 4,067,426 |
 | `wgpu-rs-triangle` | 5,432,803 | 6,620,067 | 2,100,385 |
 
-五个盒内程序都做了 Asyncify。这里比较 WASM 文件，不含运行时与另装的 Noto Sans SC。只走 WebGPU 的那版与 Glow 差不多大（多 1.8%）：glow、glutin 换成了
+上表是 g12 系镜像的构建，五个盒内程序都做了 Asyncify。11-27 换 sc1 重编（063ca2e，`apps-sc1.tgz`）后都不导入 fork，只加信号检查：
+
+| 程序 | 链接后（字节） | 预处理后（字节） | gzip -9（字节） |
+| --- | ---: | ---: | ---: |
+| `egui-glow-demo` | 6,734,519 | 5,992,028 | 2,068,293 |
+| `egui-wgpu-demo` | 9,639,633 | 8,455,798 | 2,891,015 |
+| `egui-webgpu-demo` | 6,868,211 | 6,081,417 | 2,095,764 |
+| `egui-webgpu-gl-demo` | 10,102,279 | 8,778,289 | 2,994,921 |
+| `wgpu-rs-triangle` | 5,446,535 | 4,473,808 | 1,489,206 |
+
+这里比较 WASM 文件，不含运行时与另装的 Noto Sans SC。只走 WebGPU 的那版与 Glow 差不多大（多 1.8%）：glow、glutin 换成了
 egui-wgpu、wgpu 的前端与 h5box-wgpu；两条都开的比只开 wgpu 多 4.9%（gzip 4.0%）。WebGPU 两版是本机编的，glow、wgpu 两版本机编的与工作站的逐字节相同。
 网页版 `eframe_template` 的 WASM 约 7.4 MiB，gzip 约 3.0 MiB，完整网页演示约 11.5 MiB、gzip 约 4.4 MiB。两者的内容与盒内示例各有不同，
 数值只用于估计下载量。见 [gui.md](gui.md)。

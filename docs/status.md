@@ -287,8 +287,11 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
   CPU 97–98 → 42–46 ms（[process-start.md](process-start.md)“Node 宿主的新 Worker”）；宿主的 `--max-old-space-size` 盖过 JS 进程
   的内存上限时起 box 有警告（[limits.md](limits.md)）。BroadcastChannel 那条偶发：本机证实缺 CPU 就以同样的样子超时，改后要的
   CPU 从约半个核降到约 0.42 个核（[testing.md](testing.md) 的偶发清单）。门槛 ccb7e35 全过。
-- wali-musl 的 `syscall()` 不带 fork（项目所有者 11-26 同意，这边做）：Rust 程序因此整个过 Asyncify（大约大 22%、第一帧更晚）。
-  写成任务书 [tasks/wali-syscall.md](tasks/wali-syscall.md)（含 rustix 的 epoll 修正改成默认），11-27 交给连得上工作站的队友。
+- wali-musl 的 `syscall()` 不带 fork（11-27 做完，分支 `wali-syscall-nofork`）：镜像 `h5box-toolchain:sc1` 与 `h5box-toolchain-rust:sc1`
+  （[toolchain.md](toolchain.md)“现在的镜像”），rustix 的 epoll 修正改成默认。wgpu-rs、eframe 示例与 WordCraft 重编后不再过 Asyncify，
+  预处理后小 27–38%（WordCraft 94.9 → 58.7 MB，gzip 32.3 → 23.3 MB；预处理 12 分钟 → 19 秒）；WordCraft 桌面版起子进程的四处
+  在配方里关掉。新程序包 `w10/apps-sc1.tgz` 以 `apps-wcb.tgz` 为底只换这 10 个（[third-party-programs.md](third-party-programs.md)）。
+  rg、fd、wl-copy、wl-paste 直接 fork，照旧；C 的 `pgrep`、`xz` 按 11-17 定的不为此重编。
 - 待用户定：
   - 发不发可挂载的 `.h5img`；字体只带简体中文够不够；默认的桌面图标只在没有 `~/Desktop` 时拷进去。
   - 同一个目录以两个可写挂载挂两处、在两处之间 `mv`：认出这种挂法还是拒绝。
