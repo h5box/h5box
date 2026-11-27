@@ -9,7 +9,7 @@
 
 import * as A from '../shared/abi.ts';
 import { FILE_CHUNK } from '../shared/app-api.ts';
-import { E, KError } from '../shared/errno.ts';
+import { E, KError, restarting } from '../shared/errno.ts';
 import type { KStat } from '../shared/kcalls.ts';
 import { storageWorkOf } from './fs/extfs.ts';
 import type { File } from './fs/file.ts';
@@ -74,6 +74,15 @@ function flag(o: Record<string, unknown>, name: string): boolean {
   const v = o[name];
   if (v !== undefined && typeof v !== 'boolean') throw new KError(E.INVAL, `${name}: not true or false`);
   return v === true;
+}
+
+/**
+ * One step of a call that makes several changes (copy): run again alone when it throws a Restart (shared/errno.ts),
+ * which a step throws before it changes anything. Left to the call's own restarting(), the whole call would run again
+ * from the start, over what its earlier steps made (EEXIST, and half a copy left).
+ */
+function step<T>(fn: () => T | Promise<T>): Promise<T> {
+  return Promise.resolve(restarting(fn));
 }
 
 /** The page's files of kernel `k`. */
@@ -285,29 +294,31 @@ export class PageFiles {
     await this.copyOne(from, to);
   }
 
+  /** Each step on its own (step()): what an earlier one made stays made when a later one is run again. */
   private async copyOne(from: string, to: string): Promise<void> {
     const vfs = this.vfs;
-    const st = this.lstat(from);
+    const st = await step(() => this.lstat(from));
     switch (typeOf(st.mode)) {
       case 'symlink': {
-        const target = vfs.readlink(this.ctx, vfs.root, from, null);
-        await storageWorkOf(() => vfs.symlink(this.ctx, this.cred, target, vfs.root, to, null));
+        const target = await step(() => vfs.readlink(this.ctx, vfs.root, from, null));
+        await step(() => storageWorkOf(() => vfs.symlink(this.ctx, this.cred, target, vfs.root, to, null)));
         return;
       }
       case 'directory': {
-        await storageWorkOf(() => vfs.mkdir(this.ctx, this.cred, vfs.root, to, st.mode & 0o7777, null));
-        for (const { name } of vfs.resolveInode(this.ctx, vfs.root, from, false, null).readdir(null)) {
+        await step(() => storageWorkOf(() => vfs.mkdir(this.ctx, this.cred, vfs.root, to, st.mode & 0o7777, null)));
+        const names = await step(() => vfs.resolveInode(this.ctx, vfs.root, from, false, null).readdir(null).map((e) => e.name));
+        for (const name of names) {
           if (name !== '.' && name !== '..') await this.copyOne(`${from}/${name}`, `${to}/${name}`);
         }
         return;
       }
       case 'file': {
-        const src = await this.open(from, A.O_RDONLY);
+        const src = await step(() => this.open(from, A.O_RDONLY));
         try {
-          const dst = await this.open(to, A.O_WRONLY | A.O_CREAT | A.O_EXCL, st.mode & 0o7777);
+          const dst = await step(() => this.open(to, A.O_WRONLY | A.O_CREAT | A.O_EXCL, st.mode & 0o7777));
           try {
             for (let at = 0; ; ) {
-              const data = await src.preadAsync(CHUNK, at);
+              const data = await step(() => src.preadAsync(CHUNK, at));
               if (data.byteLength === 0) break;
               for (let put = 0; put < data.byteLength; ) put += await dst.write(null, data.subarray(put));
               if (dst.audit) dst.audit.bytes += data.byteLength;
