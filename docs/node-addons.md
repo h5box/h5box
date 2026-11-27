@@ -86,9 +86,15 @@ npm 按 `process.platform`/`process.arch`（linux、wasm32）挑可选依赖：�
 - **整个替换**（FILES 的 `instead`）：`sass-embedded/dist/lib/index.js` 不运行，模块直接拿同版本 `sass` 的导出。sass-embedded 要启动 Dart Sass 的原生编译器并用嵌入协议说话，box 里 npm 装上的是它为未知平台准备的纯 JS 包，那个包依赖的正是 `sass`，不会说嵌入协议。
 - **只解释**（FILES 的 `explain`）：`node-gyp/bin/node-gyp.js` 不运行，打印“某包@版本 要用 node-gyp 编原生插件，box 里做不到：没有 C/C++ 编译器，插件是真实 CPU 的机器码而 box 只跑 WebAssembly”，加上替代表 `ALTERNATIVES` 里该包的替代，退出 1。npm 自带的、项目自己装的 node-gyp 都经过这个文件；安装脚本是 `node-gyp rebuild`、`node-gyp-build`、`prebuild-install || node-gyp rebuild`，或者只有 binding.gyp 而由 npm 补的默认脚本，都走到这里。可选依赖的失败照旧被 npm 吞掉。原先想用 `npm_config_node_gyp` 换掉 npm 的 node-gyp：npm 11/12 跑安装脚本时并不读它（arborist 不把配置传给 run-script，run-script 只看传入的 env），所以改在文件这一层。
 - **包住导出**（FILES 的 `wrap`）：文件照常运行，模块的导出交给替身包一层。better-sqlite3 的 `lib/binding.js` 用它（见“SQLite”）。
+- **ES 模块的替身**（FILES 的 `esm`）：pnpm 12 起发的是 Rust 原生可执行文件（没有 linux-wasm32 的），`bin/pnpm.mjs`、
+  `install.js` 都是 ES 模块；替身对带 `native-binary.mjs` 的 pnpm（12 起）换成同版本的官方 Wasm 构建 `@pnpm/wasm`（MIT，
+  12.9.1 起每版都发），`install.js` 不跑。Corepack 的缓存不在 node_modules 下，按“去掉键里包名后的路径是文件的结尾、那一层
+  package.json 的 name 是这个包”认（`standinFileKey`）。
+- **Yarn PnP 的 lightningcss**：`.pnp.cjs` 换掉了 `Module._resolveFilename`，不查 `/usr/lib/node`，只挂在 PACKAGES 上的平台包它找不到；
+  `lightningcss/node/index.js` 另加一条 FILES，抛错时换成 `lightningcss-wasm/wasm-node.cjs` 的导出（API 相同）。
 - **没有 Wasm 构建的 napi-rs 包**（`noWasm`）：@napi-rs/canvas、@ast-grep/napi 的 `-wasm32-wasi` 名下放一个只说原因的小包，与已有的 oxlint 一样。
 
-运行时这边只多两处钩子：FILES 里的文件编译时先调 `enter(名字, module)`（`bindings/modules.ts` 的 `withStandin`），它可以结束进程（explain）或直接给出导出（instead），否则照旧“先跑原文，抛错再换导出”，跑成了再经 `wrap()`（没有 wrap 的条目原样返回）。
+运行时这边只多三处钩子：ES 模块的 FILES 文件建 ModuleWrap 时先问 `esm(名字, 文件)` 要替换的源码（`bindings/esm.ts`）；FILES 里的文件编译时先调 `enter(名字, module)`（`bindings/modules.ts` 的 `withStandin`），它可以结束进程（explain）或直接给出导出（instead），否则照旧“先跑原文，抛错再换导出”，跑成了再经 `wrap()`（没有 wrap 的条目原样返回）。
 
 **装不上替身时**（离线、registry 不通、版本不存在）：一段话说清是哪个包、为什么要装、怎么预先装好，不再转贴 npm 的整段报错。例如：`lightningcss 1.33.0 publishes no build for linux-wasm32 (this box), so h5box installs lightningcss-wasm@1.33.0 in its place when it is first needed, and that failed: the npm registry (…) could not be reached (npm: ECONNREFUSED: …); npm's log: …`，接着给出联网时预先装好的命令 `npm install lightningcss-wasm@1.33.0 --prefix ~/.cache/h5box/standins/lightningcss-wasm@1.33.0`，以及不用替身的写法（package.json 里要加的 overrides 或依赖）。替身只认 `/usr/lib/h5box/standins.json` 列出的文件，镜像不带替身时什么也不做。
 
@@ -168,6 +174,10 @@ Firefox 与 WebKit：本容器只有 Chromium，Playwright 也只在 Chromium �
 - **SWC**：@swc/wasm 没有 `bundle`（spack，已弃用）、`analyze` 与名字缓存；`jsc.experimental.plugins`（Wasm 插件）要另给插件字节，适配层没做，用到时由 @swc/wasm 报错。Next 用的是它自己的 `@next/swc-wasm-nodejs`，不经 @swc/core。
 - **替身第一次要连 registry**（与已有的替身相同）：装好后 oxc-parser 的 Wasm 包约 1.8 MB，@swc/wasm 约 18 MB，@parcel/watcher-wasm 约 0.2 MB；之后在 `~/.cache`。sass-embedded 用的 sass 通常已由 npm 装在项目里。
 - **运行时错误**：替身只认得清单里的包（better-sqlite3 的 `getBinding` 已包住）。别的包在运行时才 `require` 一个不存在的 `.node`，报的仍是 Node 的 `Cannot find module …/x.node`；它有安装脚本时，npm 安装那一步已由 node-gyp 的替身说明过。替代写在本文与替身清单的 `ALTERNATIVES` 里。
+- **pnpm 12.0–12.9.0** 没有 Wasm 构建（`@pnpm/wasm` 自 12.9.1 才发），替身装不上时报 `H5BOX_STANDIN_UNAVAILABLE`；pnpm 10、11 是纯 JS，照常用。
+  `@pnpm/wasm` 自己拒绝自定义根证书：设了 `NODE_EXTRA_CA_CERTS`（TLS 被代理重签的环境）就连不上 registry，那时用 pnpm 11 或 npm、Yarn。
+- **Yarn PnP 下只挂在 PACKAGES 上的原生包**（oxc-parser、@parcel/watcher 等）找不到替身（见上文“Yarn PnP 的 lightningcss”）：
+  改 `nodeLinker: node-modules` 或 `pnpm`。FILES 与 EXECUTABLES 上的经文件或命令进来，PnP 下也走得到（esbuild、rollup、lightningcss 由 `nodejs-pm.test.ts` 测）。
 - **原生可执行文件**（turbo、biome、workerd、@sentry/cli、ripgrep、oxlint、Prisma 的 schema-engine）没有办法，除非上游发 Wasm 构建；biome 的 `@biomejs/wasm-nodejs` 只有 API，做一个命令行的替身工作量不小，未做。
 
 ## 已知的上游问题与绕法

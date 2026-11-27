@@ -53,12 +53,15 @@
    - 根因：`nearestPackage` 原仅跳过 `node_modules/package.json` 却继续向上查找，导致 Yarn 4 PnP `.yarn/cache/*.zip/node_modules/<pkg>/`（原始内核 syscall 无法读入 `.zip` 内 `package.json`）及无 `package.json` 的包在 `"type": "module"` 根项目下被误判为 ESM，触发 `ERR_REQUIRE_CYCLE_MODULE` 或空导出。Node `node_modules.cc` `TraverseParent` 遇 `node_modules` 立即终止遍历。
    - 救回：**Yarn 4 PnP** 下所有 `"type": "module"` 项目（含 **Vite 8**、`esbuild`、`rollup` 等 CJS 包加载）。
 
-3. **Node `fs.copyFile` 支持 `COPYFILE_FICLONE_FORCE` 返回 `ENOTSUP`**（`src/nodejs/bindings/fs.ts`，`运行时缺口`）
-   - 根因：`copyFile` 原忽略 `COPYFILE_FICLONE_FORCE`（4）直接全量拷贝，导致 pnpm 10/11 默认 `auto` 导入模式探针误判文件系统支持 CoW reflink，退化为整包字节复制（`nlink = 1`）。改为先校验源存在、`COPYFILE_EXCL`（`EEXIST`）与目标父目录存在（`ENOENT`），再返回 `UV_ENOTSUP`。
-   - 救回：**pnpm 10 / 11** 默认 `auto` 模式的硬链接存储去重（`nlink = 2`）。
+3. **Node `fs.copyFile` 对 `COPYFILE_FICLONE_FORCE` 报 `ENOTSUP`**（`src/nodejs/bindings/fs.ts`，`运行时缺口`）
+   - 根因：原先忽略这一位直接整份拷贝，pnpm 10/11 默认的 `auto` 导入以为能 reflink，退化成整包复制（`nlink = 1`）。
+   - 合入时以 main 上 fs 道的同一修复为准（它先核对源文件再报 `ENOTSUP`）；本道多出的“先报 `EEXIST`、目标父目录 `ENOENT`”没有保留
+     （没有负载依赖；原生 libuv 还会先建再删目标，已有的目标会被删掉，两边都没照做）。
+   - 救回：**pnpm 10 / 11** 默认 `auto` 模式的硬链接（`nlink = 2`）。
 
 4. **Node `child_process.spawn` 对无 shebang 文本脚本回退 `/bin/sh`**（`src/nodejs/bindings/process.ts`，`运行时缺口`）
    - 根因：pnpm 12 的占位可执行文件（`pnpm`/`pn`/`pnpx`/`pnx`）刻意不写 `#!`，依赖 POSIX shell 或 glibc `execvp(3)` 遇 `ENOEXEC` 回退 `/bin/sh`。原 `spawn()` 直接返回 `ENOEXEC`。改为对前 256 字节无控制字符/`0x7f` 的文本脚本重试 `/bin/sh`，ELF 等原生二进制仍返 `ENOEXEC`。
+   - 与原生的差别（审查时对照）：文本脚本、空文件、没有执行权限（`EACCES`）与原生一致；二进制与乱码文件原生也交给 `/bin/sh`，得退出码 127，盒里报 `ENOEXEC`（有意：盒里遇到的多是真实 CPU 的程序，报错更直白）。只改 Node 的绑定，内核的 exec 不变。
    - 救回：**pnpm 12** 占位脚本被 Node `child_process.spawn`/`spawnSync`（非 shell 模式）直接调用。
 
 5. **ESM 替身钩子 + 替身表补齐（共用文件 `src/nodejs/standins.cjs` 单独提交）**（`src/nodejs/bindings/modules.ts`、`src/nodejs/bindings/esm.ts`、`src/nodejs/standins.cjs`，`运行时缺口` + `缺替身`）
@@ -69,9 +72,13 @@
      - `FILES['pnpm/install.js']` 与 `FILES['pnpm/bin/pnpm.mjs']` 按 `native-binary.mjs` 识别 pnpm 12+，自动安装官方 MIT 许可的 `@pnpm/wasm@<version>` 并转入 `dist/pnpm.mjs`，pnpm 10/11 原样执行。
    - 救回：**pnpm 12（latest）**（npm 全局/本地安装、`pnpm`/`pnpx`、Corepack `packageManager: pnpm@12.x`）与 **Yarn 4 PnP** 冷缓存替身及 **Vite 8 构建**。
 
-6. **Node 宿主 `DirectBackend` 多地址同族轮转**（共用文件 `src/node/net.ts` 单独提交）
-   - 根因：`DirectBackend.destination()` 原固定返回 `allowed[0]`；Yarn 4 并发拉包（如 `yarn add express@5.1.0`）瞬间向 `registry.yarnpkg.com` 单个 Cloudflare 边缘 IPv4 发 25–32 个 TLS 握手，易触发 SYN 丢包并卡满 30 s 超时报 `ERR_SOCKET_CLOSED_BEFORE_CONNECTION`。改为在首选地址族的策略放行地址间轮转。
-   - 救回：**Yarn 4**（及高并发包管理器）在 `--net direct` 下拉取多依赖项目时的连接稳定性。
+6. **Node 宿主 `DirectBackend` 多地址同族轮转**（共用文件 `src/node/net.ts` 单独提交，**待定**）
+   - 自报的根因：Yarn 4 并发拉包时单个 Cloudflare 边缘 IP 丢 SYN，卡满 30 s；改成在首选地址族的放行地址间轮转。
+   - 审查：只在过了目的地策略的地址里选、连的就是查过的那个地址，不绕过策略；计数在每个后端实例上，跨主机、跨连接共用
+     （`networkBackend()` 一个 box 一个，嵌入方把同一个实例给几个内核时才跨盒）。复核用的云端容器上没复现 30 s：
+     那里的解析器每次给同样的首个地址，同一地址并发 32 个 TLS 握手全过，盒里 `yarn add` 三个包轮转与否都是 5–14 s；工作站
+     的 DNS 是 fake-IP（一个名字一个地址），轮转不起作用。原生 Node 不轮转，而是连不上时按地址依次换（`autoSelectFamily`）。由主会话定：保留、撤回，
+     或改成连接失败时换下一个放行的地址。
 
 ## C 侧问题、上游原生二进制与已知限制
 
@@ -85,6 +92,16 @@
 
 ## 离线回归夹具与测试
 
-- 夹具：`tests/fixtures/pm/`（`pnpm@11.29.0`、`yarn@1.22.22`、`@yarnpkg/cli-dist@4.19.0`、`corepack@0.36.0`、`create-vite@9.4.0`、`lightningcss@1.33.0`、`rollup@4.68.4`、`chalk@5.4.1`、`is-number@7.0.0`、`is-odd@3.0.1`、`picocolors@1.1.1`）与 `tests/fixtures/pm-wasm/`（`pnpm@12.23.0`、`@pnpm/wasm@12.23.0`），仅提交 `package.json` 与 `package-lock.json`，由 `node tools/nodejs/fetch-fixtures.mjs` 自动发现。
-- 集成测试：`tests/integration/nodejs-pm.test.ts`（经 `node-apps.ts` 盒内 `REGISTRY` 全离线运行，缺程序或夹具时跳过并写明原因），覆盖 4 项运行时原语、npm workspaces/`ci`/`create`、pnpm 11/12 替身与离线报错、Yarn 1/4 PnP + linkers + 冷缓存替身、Corepack 切换与 `pack`/`hydrate`。
-- 单元测试：`tests/unit/netpolicy.test.ts` 补充 `DirectBackend.destination()` 同族地址轮转测试。
+- 夹具：`tests/fixtures/pm/`（pnpm 11、Yarn 1 与 4、Corepack、create-vite、lightningcss、rollup 与几个小包）与 `tests/fixtures/pm-wasm/`
+  （pnpm 12 与 `@pnpm/wasm`），只有 `package.json` 与锁文件，`node tools/nodejs/fetch-fixtures.mjs` 取到 `node_modules/.cache/h5box-fixtures/<名>/`
+  （每个夹具一个目录，盒里的 registry 只发这一次测试点名的夹具）。
+- 集成测试 `tests/integration/nodejs-pm.test.ts`（9 例，本机约 85 s）：只留盒子修过或替身接手的：Hash 摘要、无 `#!` 脚本、
+  node_modules 边界三条原语；npm workspaces；pnpm 11 的硬链接；pnpm 12 经替身（npm 全局装、`spawnSync`、`pnpx`、经 Corepack）；
+  替身装不上时的报错；Yarn 4 PnP 的 `"type": "module"` 项目与冷缓存替身。修前就过的（npm ci/create、Yarn 1、Yarn 4 的
+  workspaces 与 linker 等）只记在矩阵里。
+- 单元测试：`tests/unit/netpolicy.test.ts` 补了轮转的一条（随上面第 6 条一起定）。
+
+## 合入前的性能对照
+
+与 957f920 交替跑 7 轮、取中位数（盒里，vite 夹具的项目，盒内 registry）：`npm install` 2314 → 2237 ms，`npx vite build` 2546 → 2555 ms，
+`node -e 0` 59 → 65 ms（另 6 轮各 25 次的中位数 60 → 60 ms，差在噪声里）。新加的 `standinFileKey` 在模块加载路径上，没量出差别。

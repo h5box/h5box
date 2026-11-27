@@ -307,6 +307,9 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
   Node 测试集的 fs 道做完（11-27，分支 `compat/node-fs`）：fs、path、readline、url 的 `.js` 277/39/15 → 302/14/15（过/败/跳过，96%），
   `.mjs`（运行器默认不跑）40/63/2 → 97/6/2；补了 cp 一族、文件型 Blob、readdir 递归、watchFile、活跃句柄、`/proc` 与已删目录里建东西报 `ENOENT`，
   合入时另修定时器在一轮里晚设会提前到点；剩下的是不打算支持的、宿主 V8 的与两处内核缺口（见已知限制），明细 [compat/node-fs.md](compat/node-fs.md)。
+  真实 npm 负载的 pm 道做完（11-27，分支 `compat/npm-pm`）：npm、pnpm 10/11/12、Yarn 1 与 4（含 PnP）、Corepack 的矩阵 23 项，
+  修前 11 过/2 部分/10 败 → 23 过；补了 Hash 摘要缓存、无 `#!` 脚本经 `/bin/sh`、包作用域停在 node_modules、pnpm 12 换 `@pnpm/wasm`
+  （ES 模块的替身）、PnP 下的 lightningcss；`npm install`、`vite build`、`node -e 0` 无变化；直连后端多地址轮转待定，明细 [compat/npm-pm.md](compat/npm-pm.md)。
 - frame 模式下键盘交接在负载下丢键（Firefox 的 webwin 4 次、Chromium 的 foot 1 次）：查清修掉（11-27，7002b50 合入，门槛全过）。
   同源网页窗口的页面没键盘时根元素设 `inert`，嵌入方一侧给每次聚焦记纪元号、等 Firefox 的 `activeElement` 真成了 iframe 再还，
   frame 一侧认出 Chromium 的两种乱序（[desktop.md](desktop.md) 网页窗口“键盘交接”，[testing.md](testing.md) 偶发清单）。
