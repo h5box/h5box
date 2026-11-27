@@ -1,0 +1,418 @@
+Strip rfd, craft-update, zbus theme polling, xdg-open and printing subprocesses on WALI while keeping arboard clipboard.
+
+diff --git a/apps/gridcraft/Cargo.toml b/apps/gridcraft/Cargo.toml
+index 53f1a06..145f1bb 100644
+--- a/apps/gridcraft/Cargo.toml
++++ b/apps/gridcraft/Cargo.toml
+@@ -39,15 +39,18 @@ winit = { version = "0.30", default-features = false, features = ["x11", "waylan
+ [target.'cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))'.dependencies]
+ # Same craft-libs revision as the workspace's craft-update and craft-window (see the root
+ # Cargo.toml).
+-craft-print = { workspace = true }
+ craft-dialogs = { workspace = true }
+-craft-update = { workspace = true }
+-rfd = { workspace = true }
+ arboard = { workspace = true, features = ["image-data"] }
+ gridcraft-mcp = { workspace = true }
+ # The control channel's token (OS random numbers); already in the tree.
+ getrandom = "0.4"
+ 
++# Printing, self-update and native rfd dialogs do not apply inside the box.
++[target.'cfg(not(target_family = "wasm"))'.dependencies]
++craft-print = { workspace = true }
++craft-update = { workspace = true }
++rfd = { workspace = true }
++
+ [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
+ arboard = { workspace = true, features = ["image-data", "wayland-data-control"] }
+ 
+diff --git a/apps/gridcraft/src/main.rs b/apps/gridcraft/src/main.rs
+index 877dad8..2ef3d8e 100644
+--- a/apps/gridcraft/src/main.rs
++++ b/apps/gridcraft/src/main.rs
+@@ -24,7 +24,9 @@ mod logging;
+ #[cfg(target_os = "macos")]
+ mod native_menu;
+ mod nightly_session;
++#[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+ mod opener;
++#[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+ mod print;
+ mod process_identity;
+ mod profile_root;
+@@ -54,10 +56,12 @@ struct App {
+ 
+ impl App {
+     fn finish_exit(&mut self) {
++        #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+         print::finish_pending_jobs();
+         save_prefs(&self.app);
+         // A ready update installs once the process has exited. The macOS exit below skips
+         // dropping the app, so the helper is started here. A nightly has no updater at all.
++        #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+         if gridcraft_ui_egui::channel::stable_services_allowed() {
+             self.app.start_pending_update();
+         }
+@@ -204,6 +208,7 @@ fn services() -> Services {
+             let image = read_clipboard(&image_clipboard, |clipboard| clipboard.get_image())?;
+             image::RgbaImage::from_raw(u32::try_from(image.width).ok()?, u32::try_from(image.height).ok()?, image.bytes.into_owned())
+         })),
++        #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+         pick_open: Some(Box::new(|| {
+             rfd::FileDialog::new()
+                 .add_filter("Spreadsheets", &["xlsx", "xlsm", "xls", "xlsb", "ods", "csv", "tsv", "txt", "slk", "json"])
+@@ -215,12 +220,14 @@ fn services() -> Services {
+                 .pick_file()
+                 .and_then(|p| p.to_str().map(str::to_string))
+         })),
++        #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+         pick_picture: Some(Box::new(|| {
+             rfd::FileDialog::new()
+                 .add_filter("Pictures (PNG, JPEG)", &["png", "jpg", "jpeg"])
+                 .pick_file()
+                 .and_then(|p| p.to_str().map(str::to_string))
+         })),
++        #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+         pick_save: Some(Box::new(|suggested: &str| {
+             let path = std::path::Path::new(suggested);
+             let stem = path.file_stem().and_then(std::ffi::OsStr::to_str).unwrap_or("Book1").to_string();
+@@ -235,14 +242,18 @@ fn services() -> Services {
+             }
+             dialog.save_file().and_then(|p| p.to_str().map(str::to_string))
+         })),
++        #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+         open_url: Some(Box::new(|url: &str| open_with_system(url))),
++        #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+         printers: Some(print::discover()),
++        #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+         print_native: Some(print::submit()),
+         ..Default::default()
+     }
+ }
+ 
+ /// Opens a URL or file with the system's default application.
++#[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+ fn open_with_system(target: &str) {
+     // Last line of defence behind `link.open` and the click prompt: the system only ever gets
+     // http, https and mailto addresses.
+@@ -283,6 +294,7 @@ fn initialize_nightly_process_identity() -> Result<(), process_identity::Identit
+ /// this only adds a box where one renders without the app's event loop. Never on macOS: rfd's alert
+ /// there needs the AppKit run loop this start has not reached, so a refused nightly launch hung in
+ /// an invisible modal instead of exiting (GridCraft Mac smoke, 2026-11-26).
++#[cfg(any(not(all(target_arch = "wasm32", target_os = "linux")), test))]
+ fn refusal_dialog(flavor: build_flavor::BuildFlavor, desktop_session: bool, macos: bool) -> bool {
+     build_flavor::needs_native_error(flavor, desktop_session) && !macos
+ }
+@@ -292,21 +304,24 @@ fn refusal_dialog(flavor: build_flavor::BuildFlavor, desktop_session: bool, maco
+ /// on a runner) never gets here: the version query is answered before this and before any profile work.
+ fn report_launch_profile_error(error: &str) {
+     eprintln!("GridCraft launch profile: {error}");
+-    let desktop_session = cfg!(windows)
+-        || cfg!(target_os = "macos")
+-        || (cfg!(target_os = "linux") && ["DISPLAY", "WAYLAND_DISPLAY"].into_iter().any(|key| std::env::var_os(key).is_some_and(|v| !v.is_empty())));
+-    if refusal_dialog(build_flavor::COMPILED, desktop_session, cfg!(target_os = "macos")) {
+-        if let Err(error) = initialize_nightly_process_identity() {
+-            eprintln!("GridCraft launch profile: {error}");
+-            return;
++    #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
++    {
++        let desktop_session = cfg!(windows)
++            || cfg!(target_os = "macos")
++            || (cfg!(target_os = "linux") && ["DISPLAY", "WAYLAND_DISPLAY"].into_iter().any(|key| std::env::var_os(key).is_some_and(|v| !v.is_empty())));
++        if refusal_dialog(build_flavor::COMPILED, desktop_session, cfg!(target_os = "macos")) {
++            if let Err(error) = initialize_nightly_process_identity() {
++                eprintln!("GridCraft launch profile: {error}");
++                return;
++            }
++            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
++            let _ = rfd::MessageDialog::new()
++                .set_title("GridCraft Nightly")
++                .set_description(error)
++                .set_level(rfd::MessageLevel::Error)
++                .set_buttons(rfd::MessageButtons::Ok)
++                .show();
+         }
+-        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+-        let _ = rfd::MessageDialog::new()
+-            .set_title("GridCraft Nightly")
+-            .set_description(error)
+-            .set_level(rfd::MessageLevel::Error)
+-            .set_buttons(rfd::MessageButtons::Ok)
+-            .show();
+     }
+ }
+ 
+@@ -445,6 +460,7 @@ fn main() -> eframe::Result<()> {
+     let nightly = gridcraft_ui_egui::channel::current() == gridcraft_ui_egui::channel::Channel::NightlyV1;
+     // The restart helper a self-update spawns: it finishes the swap and relaunches, then exits.
+     // A nightly has no updater, so it never runs this and never inherits a stable swap.
++    #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+     if !nightly
+         && let Some(done) = craft_update::self_update::finish(&gridcraft_ui_egui::UPDATE_APP, &std::env::args_os().skip(1).collect::<Vec<_>>())
+     {
+diff --git a/crates/ui-egui/Cargo.toml b/crates/ui-egui/Cargo.toml
+index de6922e..4d24aeb 100644
+--- a/crates/ui-egui/Cargo.toml
++++ b/crates/ui-egui/Cargo.toml
+@@ -36,7 +36,7 @@ web-time = { workspace = true }
+ # Linux only, where winit reports no system theme: the desktop portal's light/dark answer (see
+ # `desktop_theme.rs`). Already in the tree, with these features, through egui's own
+ # accessibility bus; pinned to one version so nothing is built twice.
+-[target.'cfg(target_os = "linux")'.dependencies]
++[target.'cfg(all(target_os = "linux", not(all(target_arch = "wasm32", target_os = "linux"))))'.dependencies]
+ zbus = "=5.19.0"
+ 
+ [dev-dependencies]
+@@ -45,10 +45,13 @@ epaint_default_fonts = { workspace = true }
+ gridcraft-xlsx = { workspace = true, features = ["test-support"] }
+ 
+ [target.'cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))'.dependencies]
+-craft-update = { workspace = true }
+ # The desktop's preferred language for the first-run interface language.
+ sys-locale = { workspace = true }
+ 
++# The program package controls updates in the box.
++[target.'cfg(not(target_family = "wasm"))'.dependencies]
++craft-update = { workspace = true }
++
+ [target.'cfg(all(target_arch = "wasm32", not(target_os = "linux")))'.dependencies]
+ # Read the browser's preferred language for the first-run web interface language.
+ web-sys = { version = "0.3", features = ["Window", "Navigator", "Performance"] }
+diff --git a/crates/ui-egui/src/app.rs b/crates/ui-egui/src/app.rs
+index 32a5382..aa5e764 100644
+--- a/crates/ui-egui/src/app.rs
++++ b/crates/ui-egui/src/app.rs
+@@ -3,7 +3,7 @@ use super::clock::monotonic_ms;
+ use super::clock::now_ms;
+ use super::services::{Chrome, Services};
+ use super::state::{NoticeKind, OpenWindow, SaveAnswer, SheetView};
+-#[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++#[cfg(not(target_family = "wasm"))]
+ use super::updates_ui;
+ use super::{
+     CellRef, HashMap, INTERFACE_SCALE_MAX, INTERFACE_SCALE_MIN, Json, Notice, Perf, RangeRef, Session, SheetApp, UiRequest, UiState, backstage,
+@@ -87,7 +87,7 @@ impl SheetApp {
+             parked: HashMap::new(),
+             native_windows: false,
+             arrange_windows: None,
+-            #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++            #[cfg(not(target_family = "wasm"))]
+             updates_rt: Default::default(),
+             framework_dialogs: Default::default(),
+             framework_host: crate::framework::host(),
+@@ -141,7 +141,7 @@ impl SheetApp {
+         // Printing feedback is polled once per frame, here, so hidden windows and logic-only
+         // frames still see worker completion. `ui` and the desktop app no longer poll it.
+         self.poll_printing(ctx);
+-        #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++        #[cfg(not(target_family = "wasm"))]
+         updates_ui::tick(self, ctx);
+         // Files read asynchronously (web file picker, dropped files).
+         self.poll_async_opens();
+@@ -266,7 +266,7 @@ impl SheetApp {
+         ribbon::window_frame(self, &ctx);
+         // The update flow and the framework dialogs run once per frame, in the root window.
+         if ctx.viewport_id() == egui::ViewportId::ROOT {
+-            #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++            #[cfg(not(target_family = "wasm"))]
+             updates_ui::show(self, &ctx);
+             self.run_framework_dialogs(ui);
+         }
+diff --git a/crates/ui-egui/src/app/prefs.rs b/crates/ui-egui/src/app/prefs.rs
+index 9e9d09b..bb2cbd1 100644
+--- a/crates/ui-egui/src/app/prefs.rs
++++ b/crates/ui-egui/src/app/prefs.rs
+@@ -1,4 +1,4 @@
+-#[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++#[cfg(not(target_family = "wasm"))]
+ use super::updates_ui;
+ use super::{SheetApp, desktop_theme};
+ 
+@@ -31,7 +31,7 @@ impl SheetApp {
+     /// web). A found release opens the update prompt; nothing is shown when GridCraft is current.
+     /// A nightly channel has no update feed of its own: the Launcher installs and replaces it.
+     pub fn start_update_check(&mut self) {
+-        #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++        #[cfg(not(target_family = "wasm"))]
+         if crate::channel::stable_services_allowed() {
+             updates_ui::start(self, false);
+         }
+@@ -45,8 +45,12 @@ impl SheetApp {
+             self.message = Some((crate::channel::name().into(), "GridCraft Nightly is updated by ArtCraft Launcher.".into()));
+             return;
+         }
+-        #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++        #[cfg(not(target_family = "wasm"))]
+         updates_ui::start(self, true);
++        #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++        {
++            self.message = Some(("GridCraft".into(), "GridCraft is updated through its program package.".into()));
++        }
+         #[cfg(all(target_arch = "wasm32", not(target_os = "linux")))]
+         {
+             self.message = Some(("GridCraft".into(), "The web version is always the latest release.".into()));
+@@ -57,7 +61,7 @@ impl SheetApp {
+     /// exited (a no-op on the web, and when no update is ready). Call it in `on_exit` when the
+     /// process ends there, since the app is then never dropped.
+     pub fn start_pending_update(&mut self) {
+-        #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++        #[cfg(not(target_family = "wasm"))]
+         updates_ui::start_pending_update(self);
+     }
+ }
+diff --git a/crates/ui-egui/src/desktop_theme.rs b/crates/ui-egui/src/desktop_theme.rs
+index c137f35..29da43c 100644
+--- a/crates/ui-egui/src/desktop_theme.rs
++++ b/crates/ui-egui/src/desktop_theme.rs
+@@ -4,18 +4,22 @@
+ //! desktop there — so "Use system setting" has to ask the desktop itself. The XDG Desktop Portal's
+ //! Settings interface answers on GNOME, KDE and XFCE alike, over X11 and Wayland alike.
+ 
+-use std::sync::mpsc::{Receiver, TryRecvError, channel};
++#[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
++use std::sync::mpsc::channel;
++use std::sync::mpsc::{Receiver, TryRecvError};
++#[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+ use std::time::Duration;
+ 
+ /// How often [`DesktopTheme::start`] re-reads the desktop's answer. The portal also publishes a
+ /// change signal, but subscribing needs a connection kept alive for the life of every window; one
+ /// round trip every few seconds is cheap and reacts soon enough after a theme switch.
++#[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+ const POLL: Duration = Duration::from_secs(4);
+ 
+ /// How long one read waits for the portal's reply. Without it a portal that never answers blocks
+ /// the watcher for good, and the theme stops following the desktop. Shorter than [`POLL`]: a read
+ /// that times out drops the connection, and the next poll asks again on a fresh one.
+-#[cfg(target_os = "linux")]
++#[cfg(all(target_os = "linux", not(all(target_arch = "wasm32", target_os = "linux"))))]
+ const REPLY: Duration = Duration::from_secs(2);
+ 
+ /// Whether the desktop asks applications to draw dark. `None` when it says nothing, and when
+@@ -36,6 +40,14 @@ pub struct DesktopTheme {
+ impl DesktopTheme {
+     /// Start watching. Nothing runs before this is called, and calling it once is enough. The
+     /// first answer is sent straight away, so the caller does not have to ask for it separately.
++    #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++    pub fn start() -> Self {
++        Self::default()
++    }
++
++    /// Start watching. Nothing runs before this is called, and calling it once is enough. The
++    /// first answer is sent straight away, so the caller does not have to ask for it separately.
++    #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+     pub fn start() -> Self {
+         let (tx, rx) = channel();
+         let started = std::thread::Builder::new().name("gridcraft-desktop-theme".into()).spawn(move || {
+@@ -76,18 +88,18 @@ impl DesktopTheme {
+ /// The session-bus connection the watcher keeps between reads, opened on first use. Off Linux
+ /// there is no bus to keep, and a unit struct rather than `()` keeps `let mut link = …` from
+ /// reading as a unit binding, which `cargo xtask ci` refuses on those platforms.
+-#[cfg(target_os = "linux")]
++#[cfg(all(target_os = "linux", not(all(target_arch = "wasm32", target_os = "linux"))))]
+ type Link = Option<zbus::blocking::Connection>;
+-#[cfg(not(target_os = "linux"))]
++#[cfg(any(not(target_os = "linux"), all(target_arch = "wasm32", target_os = "linux")))]
+ #[derive(Default)]
+ pub(crate) struct NoLink;
+-#[cfg(not(target_os = "linux"))]
++#[cfg(any(not(target_os = "linux"), all(target_arch = "wasm32", target_os = "linux")))]
+ type Link = NoLink;
+ 
+ /// Ask the portal once, over `link`'s connection (opened if absent, dropped if the bus went
+ /// away). D-Bus calls block, so this belongs off the UI thread: the watcher's thread is its
+ /// only repeated caller.
+-#[cfg(target_os = "linux")]
++#[cfg(all(target_os = "linux", not(all(target_arch = "wasm32", target_os = "linux"))))]
+ fn read(link: &mut Link) -> Option<bool> {
+     const PORTAL: &str = "org.freedesktop.portal.Desktop";
+     const SETTINGS: &str = "org.freedesktop.portal.Settings";
+@@ -115,7 +127,7 @@ fn read(link: &mut Link) -> Option<bool> {
+ 
+ /// The portal's `color-scheme` answer. `default` means the desktop states no preference, so
+ /// neither does the application.
+-#[cfg(target_os = "linux")]
++#[cfg(all(target_os = "linux", not(all(target_arch = "wasm32", target_os = "linux"))))]
+ fn parse(scheme: &str) -> Option<bool> {
+     match scheme {
+         "prefer-dark" => Some(true),
+@@ -125,7 +137,7 @@ fn parse(scheme: &str) -> Option<bool> {
+ }
+ 
+ /// macOS and Windows answer through winit, which the caller already has.
+-#[cfg(not(target_os = "linux"))]
++#[cfg(any(not(target_os = "linux"), all(target_arch = "wasm32", target_os = "linux")))]
+ fn read(_: &mut Link) -> Option<bool> {
+     None
+ }
+@@ -136,7 +148,7 @@ mod tests {
+ 
+     /// The portal answers with one of three strings; only the two preferences are a choice.
+     #[test]
+-    #[cfg(target_os = "linux")]
++    #[cfg(all(target_os = "linux", not(all(target_arch = "wasm32", target_os = "linux"))))]
+     fn the_portal_answer_reads_as_a_choice_or_as_none() {
+         assert_eq!(parse("prefer-dark"), Some(true));
+         assert_eq!(parse("prefer-light"), Some(false));
+@@ -146,7 +158,7 @@ mod tests {
+ 
+     /// Off Linux the caller already has winit's answer, so this adds nothing.
+     #[test]
+-    #[cfg(not(target_os = "linux"))]
++    #[cfg(any(not(target_os = "linux"), all(target_arch = "wasm32", target_os = "linux")))]
+     fn other_platforms_answer_through_winit() {
+         assert_eq!(prefers_dark(), None);
+     }
+diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
+index 21da29d..4bfd3f2 100644
+--- a/crates/ui-egui/src/lib.rs
++++ b/crates/ui-egui/src/lib.rs
+@@ -8,7 +8,7 @@
+ 
+ /// GridCraft as craft-update knows it, with its 128 px icon and accent colour: the update
+ /// prompt shows both, and an AppImage's menu entry gets the icon.
+-#[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++#[cfg(not(target_family = "wasm"))]
+ pub const UPDATE_APP: craft_update::app::App = craft_update::app::App {
+     icon_png: Some(include_bytes!("../../../assets/app-icon/hicolor/128x128/apps/ai.storyteller.gridcraft.png")),
+     accent: Some([0x1f, 0x9d, 0x55]),
+@@ -62,7 +62,7 @@ pub mod tabs;
+ pub mod text_box;
+ mod text_direction;
+ pub mod theme;
+-#[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++#[cfg(not(target_family = "wasm"))]
+ mod updates_ui;
+ #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
+ mod viewports;
+@@ -354,7 +354,7 @@ pub struct SheetApp {
+     /// View › Arrange All's layout and windows, waiting for the native windows to move.
+     pub arrange_windows: Option<(String, Vec<u64>)>,
+     /// The update check, the startup prompt and a running self-update (desktop only).
+-    #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++    #[cfg(not(target_family = "wasm"))]
+     updates_rt: updates_ui::Runtime,
+     /// The framework dialogs GridCraft keeps as values (the update dialogs), run once per frame
+     /// after GridCraft's own UI in the root window's pass.
+diff --git a/crates/ui-egui/src/ribbon/automate.rs b/crates/ui-egui/src/ribbon/automate.rs
+index f254665..343d76d 100644
+--- a/crates/ui-egui/src/ribbon/automate.rs
++++ b/crates/ui-egui/src/ribbon/automate.rs
+@@ -85,10 +85,13 @@ pub(super) fn automate(app: &mut SheetApp, ui: &mut Ui) {
+     if __k.clicked() {
+         app.open_dialog("journal", json!({}));
+     }
+-    let __k = big_button(ui, Icon::Script, "Check for\nUpdates…", "Look for a newer GridCraft release", false);
+-    control_keytip(app, ui, &__k, "checkForUpdates");
+-    if __k.clicked() {
+-        app.run_or_alert("app.checkForUpdates", json!({}));
++    #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
++    {
++        let __k = big_button(ui, Icon::Script, "Check for\nUpdates…", "Look for a newer GridCraft release", false);
++        control_keytip(app, ui, &__k, "checkForUpdates");
++        if __k.clicked() {
++            app.run_or_alert("app.checkForUpdates", json!({}));
++        }
+     }
+     let __k = big_button(ui, Icon::Script, "About\nGridCraft", "Version, contributors and the AI models that helped", false);
+     control_keytip(app, ui, &__k, "about");

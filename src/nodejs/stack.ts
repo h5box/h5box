@@ -336,10 +336,14 @@ interface V8CallSite {
   getScriptNameOrSourceURL?(): string | null | undefined;
 }
 
+const NativeProxy = Proxy;
+let v8Callback: PrepareCallback | null = null;
+
 /**
  * In V8, which formats a stack through Error.prepareStackTrace (lib/'s, which Node's bootstrap sets; elsewhere the
  * layer parses frames itself): the call sites in files the runtime rewrote give the program's own columns
- * (edits.ts) before lib/'s function sees them. A program's own Error.prepareStackTrace gets the engine's.
+ * (edits.ts) before lib/'s function sees them. Node's prepareStackTraceCallback (overrideStackTrace) runs here too;
+ * a program's own Error.prepareStackTrace replaces it and gets the engine's.
  */
 export function programColumnsInV8(): void {
   const lib = Error.prepareStackTrace;
@@ -347,29 +351,48 @@ export function programColumnsInV8(): void {
   const site = (s: V8CallSite): V8CallSite => {
     const line = s.getLineNumber();
     const column = s.getColumnNumber();
-    const original = originalColumn(s.getScriptNameOrSourceURL?.() || s.getFileName(), line, column);
-    if (original === column) return s;
-    const text = String(s).replace(new RegExp(`:${line}:${column}(\\)?)$`), `:${line}:${original}$1`);
-    return new Proxy(s, {
+    const rawFile = s.getFileName();
+    const sourceUrl = s.getScriptNameOrSourceURL?.();
+    const file = rawFile || sourceUrl || null;
+    const needFile = !rawFile && !!sourceUrl;
+    const original = anyMoved() ? originalColumn(file, line, column) : column;
+    const needCol = original !== column;
+    if (!needFile && !needCol) return s;
+    const text = needCol ? String(s).replace(new RegExp(`:${line}:${column}(\\)?)$`), `:${line}:${original}$1`) : null;
+    return new NativeProxy(s, {
       get(target, key) {
-        if (key === 'getColumnNumber') return () => original;
-        if (key === 'toString') return () => text;
+        if (key === 'getFileName' && needFile) return () => sourceUrl;
+        if (key === 'getColumnNumber' && needCol) return () => original;
+        if (key === 'toString' && text !== null) return () => text;
         const value = Reflect.get(target, key);
         return typeof value === 'function' ? value.bind(target) : value;
       },
     });
   };
+  let activeError: unknown = null;
   const prepare = {
     [lib.name](this: unknown, error: unknown, sites: V8CallSite[]) {
-      return Reflect.apply(lib, this, [error, anyMoved() && Array.isArray(sites) ? sites.map(site) : sites]);
+      if (error === activeError) return Reflect.apply(lib, this, [error, sites]);
+      const mapped = Array.isArray(sites) ? sites.map(site) : sites;
+      if (v8Callback) {
+        const prev = activeError;
+        activeError = error;
+        try {
+          return v8Callback(globalThis, error as object, mapped as unknown as CallSite[]);
+        } finally {
+          activeError = prev;
+        }
+      }
+      return Reflect.apply(lib, this, [error, mapped]);
     },
   }[lib.name];
   Object.defineProperty(Error, 'prepareStackTrace', { value: prepare, writable: true, enumerable: false, configurable: true });
 }
 
-/** The errors binding's setPrepareStackTraceCallback: V8 calls Node's callback itself; elsewhere this layer does. */
+/** The errors binding's setPrepareStackTraceCallback: V8 runs it through programColumnsInV8; elsewhere this layer does. */
 export function setPrepareStackTraceCallback(callback: PrepareCallback): void {
   if (layer) layer.callback = callback;
+  else v8Callback = callback;
 }
 
 /** Gives an error the engine threw a V8 stack (JavaScriptCore), where the runtime meets it first. */

@@ -6,6 +6,7 @@
 // event loop's next pending phase, as libuv reports thread-pool work.
 
 import * as A from '../../shared/abi.ts';
+import { decodeOsBytes, encodeOsBytes } from '../../shared/codec.ts';
 import type { KDirent, KStat } from '../../shared/kcalls.ts';
 import { K } from '../../shared/kcalls.ts';
 import type { AnyObject, Binding, Runtime } from '../runtime.ts';
@@ -97,7 +98,8 @@ export function createFsBinding(rt: Runtime): Binding {
 
   /** Bytes as a Buffer, which lib/ expects from the binding. */
   const toBuffer = (u: Uint8Array): Uint8Array => rt.require('buffer').Buffer.from(u.buffer, u.byteOffset, u.byteLength);
-  const pathString = (p: unknown): string => (typeof p === 'string' ? p : p instanceof Uint8Array ? utf8Decode(p) : String(p));
+  // Buffer paths keep bytes that are not UTF-8 (PEP 383 escapes, shared/codec.ts), as the kernel names them.
+  const pathString = (p: unknown): string => (typeof p === 'string' ? p : p instanceof Uint8Array ? decodeOsBytes(p) : String(p));
   /** A negative result becomes the UVException Node's C++ would throw. */
   const check = (r: unknown, syscall: string, path?: unknown, dest?: unknown): any => {
     if (typeof r === 'number' && r < 0) {
@@ -143,8 +145,11 @@ export function createFsBinding(rt: Runtime): Binding {
   const run = (req: unknown, fn: () => unknown): unknown => {
     if (req === undefined || req === null) return fn();
     if (req === kUsePromises) {
+      const token = {};
+      loop.addRequest(token, 'FSReqPromise');
       return new Promise((resolve, reject) =>
         loop.defer(() => {
+          loop.removeRequest(token);
           const out = outcome(fn);
           if (out.ok) resolve(out.value);
           else reject(out.error);
@@ -154,8 +159,10 @@ export function createFsBinding(rt: Runtime): Binding {
     const r = req as FSReqCallback;
     const hook = asyncInit(r, 'FSREQCALLBACK');
     if (r instanceof FSReqCallback) r.arm();
+    loop.addRequest(r, 'FSReqCallback');
     loop.defer(() =>
       asyncRun(hook, () => {
+        loop.removeRequest(r);
         if (r instanceof FSReqCallback && r.finish()) {
           r.oncomplete!(rt.uvException(ECANCELED, 'fs'));
           return;
@@ -180,18 +187,22 @@ export function createFsBinding(rt: Runtime): Binding {
     const type = typeof st === 'object' ? st.mode & A.S_IFMT : A.S_IFREG;
     const dup = type === A.S_IFREG || type === A.S_IFDIR ? -1 : sys.n(K.dup, fd);
     if (dup < 0) return run(req, fn);
-    const ready = (done: (out: Outcome) => void): void => {
+    const ready = (token: object, name: string, done: (out: Outcome) => void): void => {
       loop.ref();
+      loop.addRequest(token, name);
       loop.watch(dup, A.EPOLLIN, () => {
         loop.watch(dup, 0, () => {});
         sys.call(K.close, dup);
+        loop.removeRequest(token);
         loop.unref();
         done(outcome(fn));
       });
     };
-    if (req === kUsePromises) return new Promise((resolve, reject) => ready((out) => (out.ok ? resolve(out.value) : reject(out.error))));
+    if (req === kUsePromises) {
+      return new Promise((resolve, reject) => ready({}, 'FSReqPromise', (out) => (out.ok ? resolve(out.value) : reject(out.error))));
+    }
     const r = req as AnyObject;
-    ready((out) => (out.ok ? r.oncomplete(null, out.value) : r.oncomplete(out.error)));
+    ready(r, 'FSReqCallback', (out) => (out.ok ? r.oncomplete(null, out.value) : r.oncomplete(out.error)));
     return undefined;
   };
 
@@ -265,8 +276,15 @@ export function createFsBinding(rt: Runtime): Binding {
     }
     return out;
   };
+  // A name's bytes, as libuv gives them: as they are in a Buffer, decoded (U+FFFD for what is not UTF-8) in a string.
   const name = (s: string, encoding: unknown): string | Uint8Array =>
-    encoding === 'buffer' ? toBuffer(utf8Encode(s)) : encoding && encoding !== 'utf8' && encoding !== 'utf-8' ? decodeBytes(utf8Encode(s), encodingNumber(encoding)) : s;
+    encoding === 'buffer'
+      ? toBuffer(encodeOsBytes(s))
+      : encoding && encoding !== 'utf8' && encoding !== 'utf-8'
+        ? decodeBytes(encodeOsBytes(s), encodingNumber(encoding))
+        : s.isWellFormed()
+          ? s
+          : utf8Decode(encodeOsBytes(s));
   const readdir = (path: unknown, encoding: unknown, withTypes: boolean): unknown => {
     const entries = list(path);
     const names = entries.map((d) => name(d.name, encoding));
@@ -710,8 +728,10 @@ export function createFsBinding(rt: Runtime): Binding {
     }
     run(): void {
       const hook = asyncInit(this, 'FSREQCALLBACK');
+      loop.addRequest(this, 'FSReqCallback');
       loop.defer(() =>
         asyncRun(hook, () => {
+          loop.removeRequest(this);
           try {
             const statSyscall = this.opts.dereference ? 'stat' : 'lstat';
             const srcStat = stat(this.src, this.opts.dereference, statSyscall);
@@ -842,8 +862,10 @@ export function createFsBinding(rt: Runtime): Binding {
       run(path: unknown): unknown {
         const p = pathString(path);
         const hook = asyncInit(this, 'FSREQCALLBACK');
+        loop.addRequest(this, 'FSReqCallback');
         loop.defer(() =>
           asyncRun(hook, () => {
+            loop.removeRequest(this);
             let fd = -1;
             try {
               fd = open(p, this.flags, 0o666);
@@ -880,8 +902,10 @@ export function createFsBinding(rt: Runtime): Binding {
         const p = pathString(path);
         const [flags, mode, data] = this.args;
         const hook = asyncInit(this, 'FSREQCALLBACK');
+        loop.addRequest(this, 'FSReqCallback');
         loop.defer(() =>
           asyncRun(hook, () => {
+            loop.removeRequest(this);
             const out = outcome(() => writeFile(p, data, flags, mode));
             this.ondone!(out.ok ? null : out.error);
           }),

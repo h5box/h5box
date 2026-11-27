@@ -35,7 +35,18 @@ AGENTS.md、`src/nodejs/AGENTS.md`、architecture.md“Node.js（原型）”、
 | net | net、http、https、tls、http2、dgram、dns | 套接字、TLS、http2 的绑定；内核 `net/` |
 | proc | child-process、worker、cluster、process | spawn、worker、管道、信号；内核 `sys/process`、`sys/spawn` |
 | data | stream、zlib、crypto、buffer、string-decoder、blob | 流、zlib、crypto 的绑定 |
-| misc | events、util、timers、module、vm、sqlite、wasi 与上面没列的领域 | 其余绑定；`run-node-tests.mjs` 只归这一道改 |
+| misc（做完，11-28：[compat/node-misc.md](../compat/node-misc.md)） | events、util、timers、module、vm、sqlite、wasi 与上面没列的领域 | 其余绑定；`run-node-tests.mjs` 只归这一道改 |
+
+data 道接手时一并看（npm 负载 pm 道审查时对照原生 Node 查出、main 原有）：`crypto` 的 Hash 流结束（`_flush()` 已取过摘要）而 JS 侧
+还没 `digest()` 时 `copy()`，原生报 `ERR_OSSL_EVP_FINAL_ERROR`，盒里抛不带 `code` 的错；shake128/256 不带 `outputLength` 的 `copy()`，
+原生回到算法的默认长度，盒里沿用原 Hash 的长度。
+
+misc 道交出来的（明细见 [compat/node-misc.md](../compat/node-misc.md) 的剩余失败清单，标“跨道”的）：
+- net 道：`test-process-getactiveresources-track-active-handles.js`（`getActiveResourcesInfo()` 列不出 TCP 句柄，同领域另 5 条已过）；
+  `test-pipe-stream.js`（AF_UNIX 相对路径绑定得 `EADDRINUSE`，内核）；`test-double-tls-*`、`test-tcp-wrap-connect.js` 等 net/tls 的几条。
+- data 道：`test-webcrypto-*` 里属运行时的（密钥克隆与转移、隐藏槽、detached 参数、digest、导入导出 EC），缺算法与生成慢的两类要重编，
+  已记进 status.md 的重编汇总。
+- fs 道（已做完，留给以后）：`test-fastutf8stream-*` 10 条（`fs.FastUtf8Stream` 的绑定行为、同步写报 `EIO`）。
 
 ## 要做的（每道）
 

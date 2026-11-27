@@ -78,11 +78,28 @@ function expressionStart(src: string, node: AnyObject): number {
   return node.body.start;
 }
 
+/** True when a block/program already begins with our synthesized __h5box_* declarations (e.g. stringified fn). */
+function alreadyRewritten(container: AnyObject): boolean {
+  const list = container.body as AnyObject[] | undefined;
+  if (!Array.isArray(list)) return false;
+  for (let i = 0; i < list.length; i++) {
+    const s = list[i];
+    if (s.type === 'ExpressionStatement' && typeof s.directive === 'string') continue;
+    return (
+      s.type === 'VariableDeclaration' &&
+      Array.isArray(s.declarations) &&
+      s.declarations.some((d: AnyObject) => d.id?.type === 'Identifier' && typeof d.id.name === 'string' && d.id.name.startsWith('__h5box_'))
+    );
+  }
+  return false;
+}
+
 /**
  * The edits that rewrite the awaits in `ast` (acorn's Program of `src`, with acorn-walk's `walk`). For an ES
  * module, `topLevel` collects the locals its top-level awaits need, which the module's prologue declares.
  */
 export function awaitEdits(src: string, ast: AnyObject, walk: AnyObject, topLevel?: Set<string>): Edit[] {
+  if (alreadyRewritten(ast)) return [];
   const edits: Edit[] = [];
   // Where `await` is in the text: a function without one has nothing to rewrite (most of a big file's functions).
   const awaits = Array.from(src.matchAll(/\bawait\b/g), (m) => m.index);
@@ -110,6 +127,7 @@ export function awaitEdits(src: string, ast: AnyObject, walk: AnyObject, topLeve
   walk.recursive(ast, { scope: top, tries: [], labelStart: null } satisfies State, {
     Function(node: AnyObject, st: State, c: (n: AnyObject, s: State, type?: string) => void) {
       if (!awaitIn(node.start, node.end)) return;
+      if (node.body?.type === 'BlockStatement' && alreadyRewritten(node.body)) return;
       const scope: Scope | null = node.async ? { node, locals: new Set(), loops: 0 } : null;
       const inner: State = { scope, tries: [], labelStart: null };
       for (const p of node.params) c(p, inner, 'Pattern');

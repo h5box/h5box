@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { describe, it } from 'node:test';
+import { describe, it, type TestContext } from 'node:test';
 import { deflateRawSync } from 'node:zlib';
 import * as A from '../../src/shared/abi.ts';
 import { E, KError } from '../../src/shared/errno.ts';
@@ -7,6 +7,7 @@ import {
   BytesSource,
   HEAD_PROBE,
   HEADER_SIZE,
+  HttpSource,
   crc32,
   decodeHeader,
   encodeHeader,
@@ -484,5 +485,82 @@ describe('images pinned by SHA-256', () => {
     } finally {
       await server.close();
     }
+  });
+});
+
+describe('an image on a web server whose requests fail', () => {
+  const file = noise(9, 4096);
+  const URL_ = 'http://images.test/a.h5img';
+  type Answer = 'network' | number | { etag: string };
+  /** fetch() for the image: each request takes the next of `answers` ('network': it throws; a status; 206 with that ETag), 206 once they run out. */
+  const serve = (t: TestContext, answers: Answer[]) =>
+    t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+      const range = (init.headers as Record<string, string>).Range;
+      const answer = answers.shift() ?? { etag: '"v1"' };
+      if (answer === 'network') throw new TypeError('fetch failed');
+      if (typeof answer === 'number') return new Response('no', { status: answer });
+      const [, a, b] = /^bytes=(\d+)-(\d+)$/.exec(range)!.map(Number);
+      return new Response(file.slice(a, b + 1), {
+        status: 206,
+        headers: { 'Content-Range': `bytes ${a}-${b}/${file.length}`, ETag: answer.etag },
+      });
+    });
+
+  it('tries a request that failed on the network, with 5xx, 429 or 408 again, and reads the chunk', async (t) => {
+    const fetch = serve(t, ['network', 503, 429, { etag: '"v1"' }]);
+    const source = new HttpSource(URL_);
+    assert.deepEqual(await source.read(100, 50), file.slice(100, 150));
+    assert.equal(fetch.mock.callCount(), 4);
+    assert.equal(source.requests, 4);
+    serve(t, [408]);
+    assert.deepEqual(await source.read(200, 50), file.slice(200, 250));
+  });
+
+  it('fails the read (EIO) after three more tries, about 1.4 s', async (t) => {
+    const fetch = serve(t, [502, 'network', 500, 504]);
+    const source = new HttpSource(URL_);
+    const started = performance.now();
+    await assert.rejects(source.read(0, 10), (err: KError) => err.errno === E.IO && /cannot fetch .*: HTTP 504$/.test(err.message));
+    const ms = performance.now() - started;
+    assert.equal(fetch.mock.callCount(), 4);
+    assert.ok(ms >= 1350 && ms < 3000, `${ms} ms`);
+  });
+
+  it('fails at once, without trying again, when the image changed, is not there or the response is not the range', async (t) => {
+    const source = new HttpSource(URL_);
+    serve(t, [{ etag: '"v1"' }]);
+    await source.read(0, 10);
+    for (const answer of [{ etag: '"v2"' }, 404, 416, 200] as Answer[]) {
+      const fetch = serve(t, [answer, { etag: '"v1"' }]);
+      const started = performance.now();
+      await assert.rejects(source.read(10, 10), (err: KError) => err.errno === E.IO);
+      assert.equal(fetch.mock.callCount(), 1, JSON.stringify(answer));
+      assert.ok(performance.now() - started < 90);
+    }
+  });
+
+  it('stops trying once the box stops', async (t) => {
+    const fetch = serve(t, [503, 503, 503, 503]);
+    const stop = new AbortController();
+    const source = new HttpSource(URL_, stop.signal);
+    const started = performance.now();
+    const read = assert.rejects(source.read(0, 10), /EIO: .*HTTP 503; the box stopped$/);
+    setTimeout(() => stop.abort(), 150);
+    await read;
+    assert.ok(performance.now() - started < 1000);
+    assert.equal(fetch.mock.callCount(), 2);
+  });
+
+  it('keeps other reads going while one waits to try again', async (t) => {
+    serve(t, ['network', { etag: '"v1"' }]);
+    const source = new HttpSource(URL_);
+    let slowDone = false;
+    const slow = source.read(0, 10).then(() => (slowDone = true));
+    await new Promise((r) => setTimeout(r, 20));
+    // The first request of `slow` failed and it waits 100 ms to try again: this read is answered meanwhile.
+    const started = performance.now();
+    assert.deepEqual(await source.read(1000, 10), file.slice(1000, 1010));
+    assert.ok(performance.now() - started < 60 && !slowDone);
+    await slow;
   });
 });

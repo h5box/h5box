@@ -4,17 +4,279 @@
 
 import * as A from '../../shared/abi.ts';
 import { K } from '../../shared/kcalls.ts';
+import { setPrimordialThen } from '../asynccontext.ts';
+import { originalColumn } from '../edits.ts';
 import { CJS_WRAPPER, EXIT, NODE_VERSION_STRING, type AnyObject, type Binding, type Runtime } from '../runtime.ts';
 import { errorAdopter, setPrepareStackTraceCallback } from '../stack.ts';
 import { dlopen } from './addons.ts';
 import { utf8Decode, utf8Encode } from './buffer.ts';
 import { SQLITE_VERSION, haveNative } from '../lib.ts';
+import { errmessage, errname } from '../uv.ts';
+
+// --- Proxy and Promise introspection (getProxyDetails, isProxy, getPromiseDetails) -----------
+
+const NativeProxy = Proxy;
+const NativePromise = Promise;
+const nativeThen = Promise.prototype.then;
+const nativeResolve = Promise.resolve;
+const isProtoOf = Function.prototype.call.bind(Object.prototype.isPrototypeOf) as (proto: object, v: unknown) => boolean;
+const sabGrowable = Object.getOwnPropertyDescriptor(SharedArrayBuffer.prototype, 'growable')?.get;
+
+type PromiseRecord = [0] | [1, unknown] | [2, unknown];
+interface PromiseTracker {
+  record: PromiseRecord;
+  waiters: ((state: 1 | 2, val: unknown) => void)[] | null;
+}
+
+const proxyDetails = new WeakMap<object, [object | null, object | null]>();
+let resolveDescriptor: PropertyDescriptor | null = null;
+const promiseTrackers = new WeakMap<object, PromiseTracker>();
+let introspectionInstalled = false;
+
+const isTrackedProxy = (v: unknown): boolean =>
+  v !== null && (typeof v === 'object' || typeof v === 'function') && proxyDetails.has(v);
+
+const isNativePromise = (v: unknown): boolean =>
+  v !== null && typeof v === 'object' && !proxyDetails.has(v) && (promiseTrackers.has(v) || isProtoOf(NativePromise.prototype, v));
+
+function settleTracker(tracker: PromiseTracker, state: 1 | 2, val: unknown): void {
+  if (tracker.record[0] !== 0) return;
+  tracker.record = [state, val];
+  const ws = tracker.waiters;
+  if (ws) {
+    tracker.waiters = null;
+    for (let i = 0; i < ws.length; i++) ws[i](state, val);
+  }
+}
+
+function settleFromValue(
+  tracker: PromiseTracker,
+  v: unknown,
+  self: Promise<unknown> | undefined,
+  enqueueMicrotask: (cb: () => void) => void,
+): void {
+  if (self !== undefined && v === self) {
+    // Self-resolution rejects in the engine; onRejection records it if unhandled.
+    return;
+  }
+  if (v === null || (typeof v !== 'object' && typeof v !== 'function')) {
+    settleTracker(tracker, 1, v);
+    return;
+  }
+  const vt = promiseTrackers.get(v);
+  if (vt !== undefined) {
+    if (vt.record[0] !== 0) {
+      const st = vt.record[0];
+      const val = vt.record[1];
+      enqueueMicrotask(() => settleTracker(tracker, st, val));
+    } else {
+      (vt.waiters ??= []).push((st, val) => enqueueMicrotask(() => settleTracker(tracker, st, val)));
+    }
+  } else if (isNativePromise(v)) {
+    // Untracked native promise (e.g. from an async function): resolve(v) already handles v,
+    // so attaching nativeThen on v does not suppress unhandledRejection on p. A promise-like that only has
+    // Promise.prototype on its chain (p-cancelable) is no promise: the engine calls its own then, the state stays unknown.
+    try {
+      nativeThen.call(
+        v,
+        (val: unknown) => settleTracker(tracker, 1, val),
+        (err: unknown) => settleTracker(tracker, 2, err),
+      );
+    } catch {}
+  } else if (!proxyDetails.has(v) && !('then' in v)) {
+    settleTracker(tracker, 1, v);
+  }
+}
+
+function recordPromiseRejection(promise: Promise<unknown>, reason: unknown): void {
+  if (promise === null || typeof promise !== 'object') return;
+  const tracker = promiseTrackers.get(promise);
+  if (tracker) settleTracker(tracker, 2, reason);
+  else promiseTrackers.set(promise, { record: [2, reason], waiters: null });
+}
+
+/**
+ * Wraps globalThis.Proxy so util.types.isProxy() and getProxyDetails() work without V8's C++ hooks, and gives Node's
+ * primordials a Promise and a `then` that track states for getPromiseDetails() (lib/'s webstreams ask whether their
+ * promises are pending, util.inspect shows them). Called after the internal proxies (env, cli), before primordials;
+ * untrackUserPromises() once they have their copies: the program keeps the engine's Promise, then and resolve
+ * (`p.constructor === Promise`, and its promise reactions cost nothing more). Its promises read as pending, but for
+ * rejections the host reports unhandled. NativePromise.prototype.constructor stays NativePromise: V8's
+ * PromiseSpeciesProtector, and its async stack traces across `await`, stay intact.
+ */
+export function installIntrospection(enqueueMicrotask: (cb: () => void) => void): void {
+  if (introspectionInstalled) return;
+  introspectionInstalled = true;
+
+  const nativeRevocable = NativeProxy.revocable;
+  const revocable = function revocable<T extends object>(target: T, handler: ProxyHandler<T>) {
+    const r = nativeRevocable.call(NativeProxy, target, handler);
+    const entry: [object | null, object | null] = [target, handler];
+    proxyDetails.set(r.proxy, entry);
+    const revoke = () => {
+      entry[0] = null;
+      entry[1] = null;
+      r.revoke();
+    };
+    Object.defineProperty(revoke, 'name', { value: '', configurable: true });
+    return { proxy: r.proxy, revoke };
+  };
+  Object.defineProperty(revocable, 'name', { value: 'revocable', configurable: true });
+  // Install directly on NativeProxy before --frozen-intrinsics freezes it (avoids Proxy invariant errors).
+  Object.defineProperty(NativeProxy, 'revocable', {
+    value: revocable,
+    writable: true,
+    enumerable: false,
+    configurable: true,
+  });
+
+  const TrackedProxy = new NativeProxy(NativeProxy, {
+    construct(target, args) {
+      const p = Reflect.construct(target, args) as object;
+      proxyDetails.set(p, [args[0] as object, args[1] as object]);
+      return p;
+    },
+  });
+  Object.defineProperty(globalThis, 'Proxy', { value: TrackedProxy, writable: true, enumerable: false, configurable: true });
+
+  const TrackedPromise: PromiseConstructor = new NativeProxy(NativePromise, {
+    // Primordials copy the statics by descriptor (copyPropsRenamedBound): theirs is resolve below.
+    // Once frozen (--frozen-intrinsics), the target's own: a proxy may not report another for a fixed property.
+    getOwnPropertyDescriptor: (target, key) => {
+      const own = Reflect.getOwnPropertyDescriptor(target, key);
+      return key === 'resolve' && resolveDescriptor && own?.configurable ? resolveDescriptor : own;
+    },
+    get: (target, key, receiver) => (key === 'resolve' && resolveDescriptor ? resolveDescriptor.value : Reflect.get(target, key, receiver)),
+    construct(target, args, newTarget): object {
+      const executor = args[0];
+      const ctor = (newTarget === TrackedPromise ? target : newTarget) as new (...a: unknown[]) => object;
+      if (typeof executor !== 'function') return Reflect.construct(target, args, ctor) as object;
+      const tracker: PromiseTracker = { record: [0], waiters: null };
+      let settled = false;
+      let self: Promise<unknown> | undefined;
+      const p = Reflect.construct(
+        target,
+        [
+          (resolve: (v: unknown) => void, reject: (r: unknown) => void) => {
+            const wrapResolve = (v: unknown) => {
+              if (!settled) {
+                settled = true;
+                settleFromValue(tracker, v, self, enqueueMicrotask);
+              }
+              return resolve(v);
+            };
+            const wrapReject = (r: unknown) => {
+              if (!settled) {
+                settled = true;
+                settleTracker(tracker, 2, r);
+              }
+              return reject(r);
+            };
+            try {
+              (executor as (res: (v: unknown) => void, rej: (r: unknown) => void) => void)(wrapResolve, wrapReject);
+            } catch (err) {
+              if (!settled) {
+                settled = true;
+                settleTracker(tracker, 2, err);
+              }
+              throw err;
+            }
+          },
+        ],
+        ctor,
+      ) as Promise<unknown>;
+      self = p;
+      promiseTrackers.set(p, tracker);
+      return p;
+    },
+  });
+
+  // Preserve Promise.resolve(p) === p while NativePromise.prototype.constructor remains NativePromise.
+  const trackedResolve = function resolve(this: unknown, value: unknown) {
+    if (
+      (this === TrackedPromise || this === NativePromise) &&
+      isNativePromise(value) &&
+      (value as { constructor?: unknown }).constructor === NativePromise
+    ) {
+      return value;
+    }
+    return nativeResolve.call(this === NativePromise ? TrackedPromise : this, value);
+  };
+  Object.defineProperty(trackedResolve, 'name', { value: 'resolve', configurable: true });
+  resolveDescriptor = { value: trackedResolve, writable: true, enumerable: false, configurable: true };
+
+  // Track chained promises created via .then()/.catch()/.finally() underneath asynccontext.ts.
+  const callNativeThen = Function.prototype.call.bind(nativeThen) as (p: unknown, a?: unknown, b?: unknown) => Promise<unknown>;
+  const trackedThen = {
+    then(this: Promise<unknown>, onFulfilled?: unknown, onRejected?: unknown) {
+      if (!isNativePromise(this)) return callNativeThen(this, onFulfilled, onRejected);
+      const tracker: PromiseTracker = { record: [0], waiters: null };
+      let out: Promise<unknown> | undefined;
+      const ful =
+        typeof onFulfilled === 'function'
+          ? (v: unknown) => {
+              try {
+                const r = (onFulfilled as (x: unknown) => unknown)(v);
+                settleFromValue(tracker, r, out, enqueueMicrotask);
+                return r;
+              } catch (err) {
+                settleTracker(tracker, 2, err);
+                throw err;
+              }
+            }
+          : onFulfilled;
+      const rej =
+        typeof onRejected === 'function'
+          ? (e: unknown) => {
+              try {
+                const r = (onRejected as (x: unknown) => unknown)(e);
+                settleFromValue(tracker, r, out, enqueueMicrotask);
+                return r;
+              } catch (err) {
+                settleTracker(tracker, 2, err);
+                throw err;
+              }
+            }
+          : onRejected;
+      out = callNativeThen(this, ful, rej);
+      if (out !== null && typeof out === 'object') promiseTrackers.set(out, tracker);
+      if (typeof onFulfilled !== 'function' || typeof onRejected !== 'function') {
+        const src = promiseTrackers.get(this);
+        if (src !== undefined) {
+          const pass = (st: 1 | 2, val: unknown) => {
+            if ((st === 1 && typeof onFulfilled !== 'function') || (st === 2 && typeof onRejected !== 'function')) {
+              enqueueMicrotask(() => settleTracker(tracker, st, val));
+            }
+          };
+          if (src.record[0] !== 0) pass(src.record[0], src.record[1]);
+          else (src.waiters ??= []).push(pass);
+        }
+      }
+      return out;
+    },
+  }.then as typeof nativeThen;
+  Object.defineProperty(trackedThen, 'toString', { value: () => 'function then() { [native code] }' });
+  setPrimordialThen(trackedThen);
+
+  Object.defineProperty(globalThis, 'Promise', { value: TrackedPromise, writable: true, enumerable: false, configurable: true });
+}
+
+/** After primordials took their copies (installIntrospection): the program's Promise is the engine's again. */
+export function untrackUserPromises(): void {
+  Object.defineProperty(globalThis, 'Promise', { value: NativePromise, writable: true, enumerable: false, configurable: true });
+}
 
 // --- types: brand checks without V8's internals ----------------------------------------
 
-const toTag = (v: unknown): string => Object.prototype.toString.call(v);
+const toTag = (v: unknown): string => {
+  try {
+    return Object.prototype.toString.call(v);
+  } catch {
+    return '';
+  }
+};
 const brand = (method: (this: unknown) => unknown) => (v: unknown): boolean => {
-  if (v === null || (typeof v !== 'object' && typeof v !== 'function')) return false;
+  if (v === null || (typeof v !== 'object' && typeof v !== 'function') || isTrackedProxy(v)) return false;
   try {
     method.call(v);
     return true;
@@ -24,8 +286,34 @@ const brand = (method: (this: unknown) => unknown) => (v: unknown): boolean => {
 };
 const getter = (proto: object, name: string): ((this: unknown) => unknown) =>
   Object.getOwnPropertyDescriptor(proto, name)!.get as (this: unknown) => unknown;
-const GeneratorFunction = Object.getPrototypeOf(function* () {}) as object;
-const AsyncGeneratorFunction = Object.getPrototypeOf(async function* () {}) as object;
+const fnToString = Function.prototype.toString;
+function isAsyncFn(v: unknown): boolean {
+  if (typeof v !== 'function' || isTrackedProxy(v)) return false;
+  const s = fnToString.call(v);
+  if (!s.startsWith('async')) return false;
+  const ch = s[5];
+  if (ch === '*') return true;
+  const paren = ch === '(' ? s.slice(5) : ch && /\s/.test(ch) ? s.slice(6).trimStart() : '';
+  if (!paren) return false;
+  if (paren[0] === '(') {
+    let depth = 1;
+    let i = 1;
+    for (; i < paren.length && depth > 0; i++) {
+      const c = paren[i];
+      if (c === '(') depth++;
+      else if (c === ')') depth--;
+      else if (c === "'" || c === '"' || c === '`') {
+        for (i++; i < paren.length && paren[i] !== c; i++) if (paren[i] === '\\') i++;
+      }
+    }
+    return paren.slice(i).trimStart().startsWith('=>');
+  }
+  return true;
+}
+function isGenFn(v: unknown): boolean {
+  if (typeof v !== 'function' || isTrackedProxy(v)) return false;
+  return /^(?:async\s*)?(?:function\s*)?\*/.test(fnToString.call(v));
+}
 
 export function createTypesBinding(): Binding {
   const isArrayBuffer = brand(getter(ArrayBuffer.prototype, 'byteLength'));
@@ -36,13 +324,16 @@ export function createTypesBinding(): Binding {
   const isBigIntObject = brand(BigInt.prototype.valueOf);
   const isSymbolObject = brand(Symbol.prototype.valueOf);
   const errorIsError = (Error as unknown as { isError?: (v: unknown) => boolean }).isError;
-  const isNativeError = (v: unknown): boolean => (errorIsError ? errorIsError(v) : toTag(v) === '[object Error]');
+  const isNativeError = (v: unknown): boolean => {
+    if (isTrackedProxy(v)) return false;
+    return errorIsError ? errorIsError(v) : toTag(v) === '[object Error]';
+  };
   // util.inspect asks this before it reads an error's stack: where errors the engine throws need their
   // stack made V8's (stack.ts), that happens here.
   const adopt = errorAdopter();
   return {
     isExternal: () => false,
-    isProxy: () => false,
+    isProxy: isTrackedProxy,
     isDate: brand(Date.prototype.getTime),
     isRegExp: brand(getter(RegExp.prototype, 'source')),
     isMap: brand(Map.prototype.has as () => unknown),
@@ -67,17 +358,14 @@ export function createTypesBinding(): Binding {
           return yes;
         }
       : isNativeError,
-    isPromise: (v: unknown) => toTag(v) === '[object Promise]' && typeof (v as AnyObject).then === 'function',
-    isArgumentsObject: (v: unknown) => toTag(v) === '[object Arguments]',
-    isMapIterator: (v: unknown) => toTag(v) === '[object Map Iterator]',
-    isSetIterator: (v: unknown) => toTag(v) === '[object Set Iterator]',
-    isGeneratorObject: (v: unknown) => toTag(v) === '[object Generator]' || toTag(v) === '[object AsyncGenerator]',
-    isAsyncFunction: (v: unknown) =>
-      typeof v === 'function' && (toTag(v) === '[object AsyncFunction]' || toTag(v) === '[object AsyncGeneratorFunction]'),
-    isGeneratorFunction: (v: unknown) =>
-      typeof v === 'function' &&
-      (Object.getPrototypeOf(v) === GeneratorFunction || Object.getPrototypeOf(v) === AsyncGeneratorFunction),
-    isModuleNamespaceObject: (v: unknown) => toTag(v) === '[object Module]' && Object.getPrototypeOf(v) === null,
+    isPromise: isNativePromise,
+    isArgumentsObject: (v: unknown) => !isTrackedProxy(v) && toTag(v) === '[object Arguments]',
+    isMapIterator: (v: unknown) => !isTrackedProxy(v) && toTag(v) === '[object Map Iterator]',
+    isSetIterator: (v: unknown) => !isTrackedProxy(v) && toTag(v) === '[object Set Iterator]',
+    isGeneratorObject: (v: unknown) => !isTrackedProxy(v) && (toTag(v) === '[object Generator]' || toTag(v) === '[object AsyncGenerator]'),
+    isAsyncFunction: isAsyncFn,
+    isGeneratorFunction: isGenFn,
+    isModuleNamespaceObject: (v: unknown) => !isTrackedProxy(v) && toTag(v) === '[object Module]' && Object.getPrototypeOf(v) === null,
   };
 }
 
@@ -105,23 +393,71 @@ export function guessHandleType(rt: Runtime, fd: number): number {
   return HANDLE_UNKNOWN;
 }
 
-/** Parses a dotenv file (node_dotenv.cc, simplified: quotes, escapes in double quotes, comments). */
+/** Parses a dotenv file (node_dotenv.cc: multiline quotes, \n expansion in double quotes, comments, export). */
 export function parseEnv(content: string): Record<string, string> {
-  const out: Record<string, string> = {};
-  const re = /^\s*(?:export\s+)?([\w.-]+)\s*=\s*('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|`(?:[^`\\]|\\.)*`|[^#\r\n]*)/gm;
-  for (const m of content.matchAll(re)) {
-    let v = m[2].trim();
-    const q = v[0];
-    if ((q === '"' || q === "'" || q === '`') && v.endsWith(q)) {
-      v = v.slice(1, -1);
-      if (q === '"') v = v.replace(/\\n/g, '\n');
+  const out: Record<string, string> = Object.create(null);
+  let i = 0;
+  const n = content.length;
+  while (i < n) {
+    while (i < n && (content[i] === ' ' || content[i] === '\t' || content[i] === '\r' || content[i] === '\n')) i++;
+    if (i >= n) break;
+    let nl = content.indexOf('\n', i);
+    if (nl < 0) nl = n;
+    if (content[i] === '#') {
+      i = nl + 1;
+      continue;
     }
-    out[m[1]] = v;
+    const eq = content.indexOf('=', i);
+    if (eq < 0 || eq >= nl) {
+      i = nl + 1;
+      continue;
+    }
+    let key = content.slice(i, eq).trim();
+    if (/^export\s+/.test(key)) key = key.replace(/^export\s+/, '').trim();
+    if (!key) {
+      i = nl + 1;
+      continue;
+    }
+    let pos = eq + 1;
+    while (pos < nl && (content[pos] === ' ' || content[pos] === '\t')) pos++;
+    const lineEnd = nl > pos && content[nl - 1] === '\r' ? nl - 1 : nl;
+    if (pos >= lineEnd) {
+      out[key] = '';
+      i = nl + 1;
+      continue;
+    }
+    const q = content[pos];
+    if (q === '"' || q === "'" || q === '`') {
+      const end = content.indexOf(q, pos + 1);
+      if (end >= 0) {
+        let v = content.slice(pos + 1, end).replace(/\r\n/g, '\n');
+        if (q === '"') v = v.replace(/\\n/g, '\n');
+        out[key] = v;
+        const after = content.indexOf('\n', end + 1);
+        i = after < 0 ? n : after + 1;
+        continue;
+      }
+    }
+    let raw = content.slice(pos, lineEnd);
+    const hash = raw.indexOf('#');
+    if (hash >= 0) raw = raw.slice(0, hash);
+    out[key] = raw.trim();
+    i = nl + 1;
   }
   return out;
 }
 
 /** util.getCallSites(): the frames above its caller (lib/util.js), from V8's structured stack trace (or stack.ts's). */
+const callSiteScriptIds = new Map<string, string>();
+function scriptIdFor(scriptName: string): string {
+  let id = callSiteScriptIds.get(scriptName);
+  if (id === undefined) {
+    id = String(callSiteScriptIds.size + 1);
+    callSiteScriptIds.set(scriptName, id);
+  }
+  return id;
+}
+
 function getCallSites(frames: number): object[] {
   const { prepareStackTrace, stackTraceLimit } = Error;
   const holder: { stack?: NodeJS.CallSite[] } = {};
@@ -129,14 +465,46 @@ function getCallSites(frames: number): object[] {
     Error.prepareStackTrace = (_err, sites) => sites;
     Error.stackTraceLimit = frames + 1;
     Error.captureStackTrace(holder, getCallSites);
-    return holder.stack!.slice(1).map((site) => ({
-      functionName: site.getFunctionName() ?? '',
-      // Compiled code is named by its `//# sourceURL=`.
-      scriptName: site.getScriptNameOrSourceURL() ?? '',
-      lineNumber: site.getLineNumber() ?? 0,
-      columnNumber: site.getColumnNumber() ?? 0,
-      column: site.getColumnNumber() ?? 0,
-    }));
+    return holder.stack!.slice(1).map((site) => {
+      const scriptName = site.getScriptNameOrSourceURL() ?? '';
+      const lineNumber = site.getLineNumber() ?? 0;
+      const rawCol = site.getColumnNumber() ?? 0;
+      const columnNumber = lineNumber > 0 && rawCol > 0 && scriptName ? originalColumn(scriptName, lineNumber, rawCol) : rawCol;
+      return {
+        functionName: site.getFunctionName() ?? '',
+        // Compiled code is named by its `//# sourceURL=`.
+        scriptName,
+        scriptId: scriptIdFor(scriptName),
+        lineNumber,
+        columnNumber,
+        column: columnNumber,
+      };
+    });
+  } finally {
+    Error.prepareStackTrace = prepareStackTrace;
+    Error.stackTraceLimit = stackTraceLimit;
+  }
+}
+
+/** First caller frame outside Node/h5box internals: [line, column, file] for test_runner / bench_runner. */
+function getCallerLocation(): [number, number, string] | undefined {
+  const { prepareStackTrace, stackTraceLimit } = Error;
+  const holder: { stack?: NodeJS.CallSite[] } = {};
+  try {
+    Error.prepareStackTrace = (_err, sites) => sites;
+    Error.stackTraceLimit = 20;
+    Error.captureStackTrace(holder, getCallerLocation);
+    const sites = holder.stack;
+    if (!Array.isArray(sites)) return undefined;
+    for (const site of sites) {
+      const file = site.getScriptNameOrSourceURL() || site.getFileName() || '';
+      if (!file || file.startsWith('node:') || file.startsWith('h5box:')) continue;
+      const line = site.getLineNumber() ?? 0;
+      const rawCol = site.getColumnNumber() ?? 0;
+      const col = (line > 0 && rawCol > 0 ? originalColumn(file, line, rawCol) : rawCol) ?? rawCol;
+      return [line, col, file];
+    }
+    return undefined;
   } finally {
     Error.prepareStackTrace = prepareStackTrace;
     Error.stackTraceLimit = stackTraceLimit;
@@ -144,7 +512,7 @@ function getCallSites(frames: number): object[] {
 }
 
 export function createUtilBinding(rt: Runtime): Binding {
-  const shouldAbortOnUncaughtToggle = new Uint32Array(1);
+  const shouldAbortOnUncaughtToggle = new Uint32Array([1]);
   return {
     constants: {
       kPending: 0,
@@ -166,12 +534,20 @@ export function createUtilBinding(rt: Runtime): Binding {
     privateSymbols: rt.privateSymbols,
     shouldAbortOnUncaughtToggle,
     guessHandleType: (fd: number) => guessHandleType(rt, fd),
-    // V8 internals that JavaScript cannot see: the answers inspect() copes with.
-    getPromiseDetails: () => undefined,
-    getProxyDetails: () => undefined,
+    getPromiseDetails(v: unknown) {
+      if (!isNativePromise(v)) return undefined;
+      const t = promiseTrackers.get(v as object);
+      if (!t) return [0];
+      return t.record[0] === 0 ? [0] : [t.record[0], t.record[1]];
+    },
+    getProxyDetails(v: unknown, fullProxy = true) {
+      if (!isTrackedProxy(v)) return undefined;
+      const entry = proxyDetails.get(v as object)!;
+      return fullProxy ? [entry[0], entry[1]] : entry[0];
+    },
     previewEntries: (v: unknown, isIterator?: boolean) => (isIterator ? [[], false] : []),
     getExternalValue: () => 0n,
-    getCallerLocation: () => undefined,
+    getCallerLocation,
     // Whether the first frame outside Node's own code is in a node_modules directory (deprecations skip those).
     isInsideNodeModules(frameLimit = 10, defaultValue = false) {
       const limit = Error.stackTraceLimit;
@@ -215,10 +591,17 @@ export function createUtilBinding(rt: Runtime): Binding {
     },
     getOwnNonIndexProperties(obj: object, filter: number): (string | symbol)[] {
       const keys = Reflect.ownKeys(obj).filter((k) => typeof k !== 'string' || !/^(0|[1-9]\d*)$/.test(k) || Number(k) >= 2 ** 32 - 1);
+      if (!filter) return keys;
       return keys.filter((k) => {
         if (filter & 8 && typeof k === 'string') return false;
         if (filter & 16 && typeof k === 'symbol') return false;
-        if (filter & 2) return Object.getOwnPropertyDescriptor(obj, k)?.enumerable;
+        if (filter & 7) {
+          const d = Object.getOwnPropertyDescriptor(obj, k);
+          if (!d) return false;
+          if (filter & 1 && !d.writable) return false;
+          if (filter & 2 && !d.enumerable) return false;
+          if (filter & 4 && !d.configurable) return false;
+        }
         return true;
       });
     },
@@ -247,8 +630,14 @@ export function createUtilBinding(rt: Runtime): Binding {
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
     },
     parseEnv,
-    getSharedArrayBufferGrowable: (sab: SharedArrayBuffer) => (sab as unknown as { growable?: boolean }).growable ?? false,
-    constructSharedArrayBuffer: (length: number) => new SharedArrayBuffer(length),
+    getSharedArrayBufferGrowable:
+      sabGrowable ??
+      function (this: unknown, sab?: SharedArrayBuffer) {
+        const b = sab ?? (this as SharedArrayBuffer | null | undefined);
+        return (b as unknown as { growable?: boolean } | null | undefined)?.growable ?? false;
+      },
+    constructSharedArrayBuffer: (length: number, maxByteLength?: number) =>
+      maxByteLength === undefined ? new SharedArrayBuffer(length) : new SharedArrayBuffer(length, { maxByteLength }),
     arrayBufferViewHasBuffer: () => true,
     WeakReference: class WeakReference {
       private readonly ref: WeakRef<object>;
@@ -347,7 +736,7 @@ export const RESOURCE_NAME: Record<number, string> = {
   [PROVIDER.PROCESSWRAP]: 'ProcessWrap',
   [PROVIDER.SIGNALWRAP]: 'SignalWrap',
   [PROVIDER.STATWATCHER]: 'StatWatcher',
-  [PROVIDER.TCPWRAP]: 'TCPWrap',
+  [PROVIDER.TCPWRAP]: 'TCPSocketWrap',
   [PROVIDER.TCPSERVERWRAP]: 'TCPServerWrap',
   [PROVIDER.TTYWRAP]: 'TTYWrap',
   [PROVIDER.UDPWRAP]: 'UDPWrap',
@@ -429,6 +818,15 @@ export function createAsyncWrapBinding(rt: Runtime): Binding {
       return offset > 0;
     },
     executionAsyncResource: (index: number) => binding.execution_async_resources[index],
+    emitInit(type: string, resource: object): number {
+      const asyncId = ++asyncIdFields[constants.kAsyncIdCounter];
+      const def = asyncIdFields[constants.kDefaultTriggerAsyncId];
+      const triggerAsyncId = def > 0 ? def : asyncIdFields[constants.kExecutionAsyncId];
+      if (asyncHookFields[constants.kInit] > 0 && hooks) {
+        hooks.init(asyncId, type, triggerAsyncId, resource, false);
+      }
+      return asyncId;
+    },
   };
   return binding;
 }
@@ -487,6 +885,7 @@ export function createTaskQueueBinding(rt: Runtime): TickState {
       },
       setPromiseRejectCallback(fn: (type: number, promise: Promise<unknown>, reason: unknown) => void) {
         rt.host.onRejection((type, promise, reason) => {
+          if (type === 'unhandled') recordPromiseRejection(promise, reason);
           fn(type === 'unhandled' ? 0 : 1, promise, reason);
           rt.loop.wake();
         });
@@ -500,7 +899,7 @@ export function createTimersBinding(rt: Runtime): Binding {
   const loop = rt.loop;
   return {
     immediateInfo: loop.immediateInfo,
-    timeoutInfo: new Int32Array(1),
+    timeoutInfo: loop.timeoutInfo,
     // As Environment::GetNowUint64(): the loop's time brought up to date first, so a timer set late in a tick is not due early.
     getLibuvNow: () => {
       loop.updateTime();
@@ -611,7 +1010,7 @@ export function createProcessMethodsBinding(rt: Runtime, argv: string[], execArg
     _debugProcess() {},
     _debugEnd() {},
     _getActiveHandles: () => rt.loop.handles(),
-    _getActiveRequests: () => [],
+    _getActiveRequests: () => rt.loop.requests(),
     getActiveResourcesInfo: () => rt.loop.activeResources(),
     setEmitWarningSync() {},
     resetStdioForTesting() {},
@@ -671,6 +1070,11 @@ export function createCredentialsBinding(rt: Runtime): Binding {
   const { sys } = rt;
   const ids = (): Ids => sys.call(K.getids) as unknown as Ids;
   const env = (name: string): string | undefined => {
+    const live = rt.process.env as AnyObject | undefined;
+    if (live) {
+      const v = live[name];
+      return v === undefined ? undefined : String(v);
+    }
     for (const e of rt.ctx.env) if (e.startsWith(`${name}=`)) return e.slice(name.length + 1);
     return undefined;
   };
@@ -681,7 +1085,11 @@ export function createCredentialsBinding(rt: Runtime): Binding {
   return {
     implementsPosixCredentials: true,
     safeGetenv: env,
-    getTempDir: () => env('TMPDIR') ?? env('TMP') ?? env('TEMP') ?? '/tmp',
+    getTempDir: () => {
+      let d = env('TMPDIR') || env('TMP') || env('TEMP') || '/tmp';
+      while (d.length > 1 && d.endsWith('/')) d = d.slice(0, -1);
+      return d;
+    },
     getuid: () => ids().uid,
     geteuid: () => ids().euid,
     getgid: () => ids().gid,
@@ -726,6 +1134,13 @@ export function createOsBinding(rt: Runtime): Binding {
   const uname = (): AnyObject => sys.call(K.uname) as AnyObject;
   const sysinfo = (): AnyObject => sys.call(K.sysinfo) as AnyObject;
   const env = (name: string): string | undefined => (rt.process.env as AnyObject | undefined)?.[name];
+  const fillCtxError = (ctx: AnyObject | undefined, errno: number, syscall: string): void => {
+    if (!ctx) return;
+    ctx.errno = errno;
+    ctx.code = errname(errno);
+    ctx.message = errmessage(errno);
+    ctx.syscall = syscall;
+  };
   return {
     getHostname: () => uname().nodename,
     getOSInformation: () => {
@@ -748,24 +1163,41 @@ export function createOsBinding(rt: Runtime): Binding {
     getLoadAvg: (out: Float64Array) => out.fill(0),
     getAvailableParallelism: () => rt.ctx.cpuCount,
     getUserInfo(options: unknown, ctx: AnyObject) {
+      const encoding = options !== null && typeof options === 'object' ? (options as AnyObject).encoding : undefined;
       const ids = sys.call(K.getids) as unknown as Ids;
       const pw = passwdEntry(rt, ids.uid);
       if (!pw) {
-        if (ctx) {
-          ctx.errno = -2;
-          ctx.code = 'ENOENT';
-          ctx.syscall = 'uv_os_get_passwd';
-        }
+        fillCtxError(ctx, -2, 'uv_os_get_passwd');
         return undefined;
       }
-      void options;
+      if (encoding === 'buffer') {
+        const { Buffer } = rt.require('buffer');
+        return {
+          uid: ids.uid,
+          gid: ids.gid,
+          username: Buffer.from(pw[0]),
+          homedir: Buffer.from(pw[5]),
+          shell: pw[6] ? Buffer.from(pw[6]) : null,
+        };
+      }
       return { uid: ids.uid, gid: ids.gid, username: pw[0], homedir: pw[5], shell: pw[6] || null };
     },
-    getPriority: (pid: number) => {
+    getPriority: (pid: number, ctx?: AnyObject) => {
       const r = sys.n(K.priority, 'get', 0, pid, 0);
-      return r < 0 ? r : 20 - r;
+      if (r < 0) {
+        fillCtxError(ctx, r, 'uv_os_getpriority');
+        return undefined;
+      }
+      return 20 - r;
     },
-    setPriority: (pid: number, prio: number) => sys.n(K.priority, 'set', 0, pid, prio),
+    setPriority: (pid: number, prio: number, ctx?: AnyObject) => {
+      const r = sys.n(K.priority, 'set', 0, pid, prio);
+      if (r < 0) {
+        fillCtxError(ctx, r, 'uv_os_setpriority');
+        return r;
+      }
+      return 0;
+    },
     isBigEndian: false,
   };
 }
@@ -801,7 +1233,7 @@ export const PROCESS_CONFIG = JSON.stringify({
     node_module_version: 147,
     napi_build_version: '10',
     node_shared: false,
-    node_use_amaro: false,
+    node_use_amaro: true,
     node_use_openssl: false,
     node_use_quic: false,
     node_use_dtls: false,
@@ -812,11 +1244,15 @@ export const PROCESS_CONFIG = JSON.stringify({
   },
 });
 
+declare const AMARO_VERSION: string;
+const AMARO_VERSION_STRING = typeof AMARO_VERSION === 'string' ? AMARO_VERSION : '1.1.11';
+
 export function createVersions(): Record<string, string> {
   return {
     node: NODE_VERSION_STRING,
     h5box: '0.1.0',
     acorn: '8.15.0',
+    amaro: AMARO_VERSION_STRING,
     uv: '1.52.1',
     modules: '147',
     napi: '10',
@@ -844,19 +1280,36 @@ export function createPerformanceBinding(rt: Runtime): Binding {
     NODE_PERFORMANCE_MILESTONE_LOOP_EXIT: 6,
     NODE_PERFORMANCE_MILESTONE_BOOTSTRAP_COMPLETE: 7,
   };
+  // Align milestone nanoseconds with process.hrtime() epoch (rt.ctx.bootTime) so eventLoopUtilization() matches.
+  const perfNowNs = (): number => (host.timeOrigin + host.now() - rt.ctx.bootTime) * 1e6;
   const milestones = new Float64Array(8).fill(-1);
-  const originNs = host.now() * 1e6;
+  const originNs = perfNowNs();
   milestones[0] = (host.timeOrigin + host.now()) * 1e3;
-  for (let i = 1; i <= 5; i++) milestones[i] = originNs;
+  milestones[1] = originNs;
+  milestones[3] = originNs;
+  milestones[4] = originNs + 1000;
+  milestones[2] = originNs + 2000;
+  const uvMetricsBuffer = new Float64Array(3);
+  const uvMetricsBigIntBuffer = new BigUint64Array(3);
+  rt.loop.onLoopStart = () => {
+    const floor = milestones[7] >= 0 ? milestones[7] : milestones[2];
+    milestones[5] = Math.max(perfNowNs(), floor);
+  };
+  rt.loop.onLoopExit = () => {
+    const floor = milestones[5] >= 0 ? milestones[5] : originNs;
+    milestones[6] = Math.max(perfNowNs(), floor + 1000);
+  };
   const binding: Binding = {
     constants,
     milestones,
     observerCounts: new Uint32Array(6),
-    now: () => host.now() - originNs / 1e6,
+    uvMetricsBuffer,
+    uvMetricsBigIntBuffer,
+    now: () => (perfNowNs() - originNs) / 1e6,
     markBootstrapComplete() {
-      milestones[7] = host.now() * 1e6;
+      milestones[7] = Math.max(perfNowNs(), milestones[2] + 1000);
     },
-    loopIdleTime: () => 0,
+    loopIdleTime: () => rt.loop.idleTimeMs,
     /** lib/'s callback for performance entries the bindings make (http2's): bindings call `entryCallback`. */
     setupObservers(callback: unknown) {
       binding.entryCallback = callback;
@@ -865,9 +1318,13 @@ export function createPerformanceBinding(rt: Runtime): Binding {
     removeGarbageCollectionTracking() {},
     updateGarbageCollectionTracking() {},
     notify() {},
-    uvMetricsInfo: () => [0, 0, 0],
-    createELDHistogram() {
-      throw new Error('monitorEventLoopDelay() is not supported by this runtime');
+    uvMetricsInfo() {
+      uvMetricsBuffer[0] = rt.loop.loopCount;
+      uvMetricsBuffer[1] = rt.loop.events;
+      uvMetricsBuffer[2] = rt.loop.eventsWaiting;
+      uvMetricsBigIntBuffer[0] = BigInt(rt.loop.loopCount);
+      uvMetricsBigIntBuffer[1] = BigInt(rt.loop.events);
+      uvMetricsBigIntBuffer[2] = BigInt(rt.loop.eventsWaiting);
     },
   };
   return binding;
@@ -902,9 +1359,14 @@ export function createMksnapshotBinding(): Binding {
 
 export function createV8Binding(rt: Runtime): Binding {
   const heap = new Float64Array(14);
+  let versionTag = 1;
   return {
-    cachedDataVersionTag: () => 0,
-    setFlagsFromString() {},
+    cachedDataVersionTag: () => versionTag,
+    setFlagsFromString(flags: string) {
+      if (!flags) return;
+      for (let i = 0; i < flags.length; i++) versionTag = ((versionTag * 31) ^ flags.charCodeAt(i)) >>> 0;
+      if (versionTag === 0) versionTag = 1;
+    },
     setHeapProfile() {},
     isStringOneByteRepresentation: (s: string) => !/[^\u0000-ÿ]/.test(s),
     heapStatisticsBuffer: heap,

@@ -32,7 +32,7 @@ AGENTS.md、`src/nodejs/AGENTS.md`（替身、原生插件）、node-addons.md�
 
 | 道 | 项目（已验过的只复核） |
 | --- | --- |
-| pm | pnpm（workspace、硬链接与符号链接）、yarn 1 与 4（PnP）、corepack、npm workspaces、`npm ci`、`npm create`/`npm exec` 的机制 |
+| pm（做完，11-27：[compat/npm-pm.md](../compat/npm-pm.md)） | pnpm（workspace、硬链接与符号链接）、yarn 1 与 4（PnP）、corepack、npm workspaces、`npm ci`、`npm create`/`npm exec` 的机制 |
 | tools | Jest、webpack 5 与它的 dev server、Vitest 的 watch 与覆盖率、`tsc --build`/`--watch`、ESLint 的类型规则、Prettier 整仓 |
 | web | Astro、SvelteKit（`sv create`）、Nuxt、React Router 7（Remix 的后继）、`create-next-app` 的默认流程、create-vite 余下的模板 |
 | data | Prisma（client、migrate 的退路）、PGlite、Drizzle 与 drizzle-kit、better-sqlite3 剩下的失败、sharp 自带的测试 |

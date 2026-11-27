@@ -62,7 +62,10 @@
 
 ## 剩余失败清单（逐条）
 
-### 正式 `.js` 剩余 14 条
+### 正式 `.js` 剩余 13 条
+
+> 11-27 CPython fs 道合入时：内核按 PEP 383 保留非 UTF-8 的名字，fs 绑定的 Buffer 路径与 buffer/ucs2 名字按原字节，
+> `test-fs-readdir-ucs2.js` 由败转过；四个领域复跑 `.js` 303/13/15，无回退。
 
 | 测试 | 原因 | 分类 |
 | --- | --- | --- |
@@ -75,7 +78,6 @@
 | `parallel/test-fs-read-empty-buffer.js` | 宿主 Node 22（V8 12.4）不支持 `using` 声明语法（`Unexpected identifier 'filehandle'`） | 测试宿主 |
 | `parallel/test-fs-read-offset-null.js` | 宿主 Node 22（V8 12.4）不支持 `using` 声明语法（`Unexpected identifier 'filehandle'`） | 测试宿主 |
 | `parallel/test-fs-readdir-recursive-permission.js` | 依赖 `--permission --allow-fs-read=...` 权限模型拒绝访问（`permission` 绑定为常通桩） | 不支持且不打算 |
-| `parallel/test-fs-readdir-ucs2.js` | 文件名含非法 UTF-8 原始字节 `[0x3d, 0xd8, 0x04, 0xdc]`；内核 VFS 与通道路径为 JS 字符串，无法无损往返非 UTF-8 字节 | 内核缺口 |
 | `parallel/test-fs-readfile-one-roundtrip.js` | 断言 `/proc/self/maps` 长度 > 4096；盒内 JS/Wasm 进程无 ELF VMA 映射，`/proc/self/maps` 返回空串（其余分块/中止/`async_hooks` 用例均通过） | 内核缺口 |
 | `parallel/test-fs-rmSync-special-char-additional-error.js` | `chmod(dir, 0o555)` 后断言 `rmSync` 报 `EACCES` 且未跳过 root；盒内为 uid 0，按 Linux 语义成功删除导致 `finally` 内 `chmod` 报 `ENOENT` | 测试不适用 |
 | `parallel/test-fs-write-reuse-callback.js` | 依赖 `--expose-gc`（`globalThis.gc is not a function`） | 不支持且不打算 |
@@ -91,6 +93,12 @@
 | `parallel/test-fs-promises-watch-ignore-invalid.mjs` | 同上，加载 `../common/watch.js` 报缺命名导出 `skipIfNoWatch` | 运行时缺口（别道：`module`/`misc`） |
 | `parallel/test-fs-promises-watch-ignore-mixed.mjs` | 同上，加载 `../common/watch.js` 报缺命名导出 `skipIfNoWatch` | 运行时缺口（别道：`module`/`misc`） |
 | `parallel/test-fs-promises-watch-ignore-regexp.mjs` | 同上，加载 `../common/watch.js` 报缺命名导出 `skipIfNoWatch` | 运行时缺口（别道：`module`/`misc`） |
+
+### 测试集之外的差别
+
+- `copyFile` 带 `COPYFILE_FICLONE_FORCE`（npm 负载 pm 道审查时对照原生 Node）：libuv 先开源文件、再建目标（`EXCL` 时报 `EEXIST`、
+  目标父目录不存在报 `ENOENT`），FICLONE 失败才报 `ENOTSUP`，并删掉目标（已有的目标也会被截断后删掉）。盒里核对源文件后直接报
+  `ENOTSUP`：目标已存在或父目录不存在时报的错不同，已有的目标保留。没有负载依赖这两点，要不要照做待定。
 
 ## C 侧问题
 

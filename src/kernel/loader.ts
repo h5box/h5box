@@ -198,6 +198,11 @@ async function compileImage(bytes: Uint8Array): Promise<ExecImage> {
  * executing one fails with EACCES, as on a file system mounted noexec.
  */
 export const SCRIPT_MAGIC = '//h5box:jsexe 1\n';
+/**
+ * What follows the last such line stays in the file: the program reads it from there when it needs it (the
+ * Node.js runtime: builtins few processes use, such as amaro), so it is not copied to each process's worker.
+ */
+export const SCRIPT_TAIL_MARKER = '\n//h5box:tail\n';
 
 const SCRIPT_MAGIC_BYTES = new TextEncoder().encode(SCRIPT_MAGIC);
 
@@ -230,7 +235,9 @@ async function scriptImage(bytes: Uint8Array): Promise<ExecImage> {
     hasActiveData: false,
     exceptions: false,
   };
-  return { path: '', descriptor: NO_MODULE, info, initialPages: 0, maxPages: 0, script: utf8Decode(bytes) };
+  const text = utf8Decode(bytes);
+  const tail = text.lastIndexOf(SCRIPT_TAIL_MARKER);
+  return { path: '', descriptor: NO_MODULE, info, initialPages: 0, maxPages: 0, script: tail < 0 ? text : text.slice(0, tail) };
 }
 // --- nodejs (end) ---
 

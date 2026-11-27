@@ -12,6 +12,7 @@ import {
 } from '../../shared/abi.ts';
 import * as A from '../../shared/abi.ts';
 import { hostNow } from '../../shared/channel.ts';
+import { encodeOsBytes } from '../../shared/codec.ts';
 import { E, KError } from '../../shared/errno.ts';
 import type { KStat } from '../../shared/kcalls.ts';
 import { KERNEL_CMDLINE, VERSION_BANNER } from '../init.ts';
@@ -116,7 +117,7 @@ class ProcFile extends Inode {
 
   private bytes(task: Task | null): Uint8Array {
     const c = this.gen(task);
-    return typeof c === 'string' ? encoder.encode(c) : c;
+    return typeof c === 'string' ? encodeOsBytes(c) : c;
   }
 
   get size(): number {
@@ -383,7 +384,7 @@ export class ProcFs extends SuperBlock {
   private pidEntries(proc: Process): Map<string, () => Inode> {
     const k = this.k;
     const m = new Map<string, () => Inode>();
-    const zero = (strs: string[]): Uint8Array => encoder.encode(strs.map((s) => s + '\0').join(''));
+    const zero = (strs: string[]): Uint8Array => encodeOsBytes(strs.map((s) => s + '\0').join(''));
     m.set('cmdline', this.file(() => zero(proc.argv)));
     m.set('environ', this.file(() => zero(proc.env)));
     // Newline-separated environment, read by WALI's libc at startup.

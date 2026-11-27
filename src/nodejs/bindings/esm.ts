@@ -25,6 +25,7 @@ import { applyEdits, type Edit } from '../edits.ts';
 import { createAwaitCache } from './awaitcache.ts';
 import { awaitEdits, MAY_AWAIT } from './awaits.ts';
 import { pausable } from './inspector.ts';
+import { imageStandins, standinFileKey } from './modules.ts';
 
 const kUninstantiated = 0;
 const kInstantiating = 1;
@@ -70,17 +71,30 @@ function callerFile(fn: Function): string | undefined {
   }
 }
 
-export function createModuleWrapBinding(rt: Runtime): Binding {
+export function createModuleWrapBinding(
+  rt: Runtime,
+  evalInContext?: (context: AnyObject, code: string) => unknown,
+): Binding {
   let importDynamically: ((symbol: unknown, specifier: string, phase: number, attributes: AnyObject, referrer: string) => Promise<unknown>) | null = null;
+  let initImportMeta: ((symbol: unknown, meta: AnyObject, wrap: ModuleWrap) => void) | null = null;
   /** Makes a module's import.meta.resolve from its URL (lib/ registers it with the cascaded loader). */
   let importMetaResolve: ((url: string) => (specifier: string, parentURL?: string) => string) | null = null;
-  const acorn = (): AnyObject => rt.require('internal/deps/acorn/acorn/dist/acorn');
+  let acornMod: AnyObject | null = null;
+  const acorn = (): AnyObject => {
+    if (!acornMod) {
+      acornMod = rt.require('internal/deps/acorn/acorn/dist/acorn');
+      for (const C of [acornMod!.Parser, acornMod!.Node, acornMod!.Token, acornMod!.TokenType]) {
+        if (C?.prototype) Object.setPrototypeOf(C.prototype, null);
+      }
+    }
+    return acornMod!;
+  };
   /**
    * The image's npm, whose awaits are not rewritten: it runs no program code in its process, so no frame
    * (asynccontext.ts) can matter to it, and it starts faster (docs/node-async-context.md).
    */
   const npmDir = `${rt.execPath.replace(/\/[^/]*\/[^/]*$/, '')}/lib/node_modules/npm/`;
-  const awaitCache = createAwaitCache(rt.sys, rt.execPath, () => rt.require('os').tmpdir());
+  const awaitCache = createAwaitCache(rt.sys, rt.execPath, () => rt.binding('credentials').getTempDir());
   const walk = (): AnyObject => rt.require('internal/deps/acorn/acorn-walk/dist/walk');
   /** Host-defined options (symbols) by number, for the rewritten import() calls. */
   const options: unknown[] = [];
@@ -92,7 +106,7 @@ export function createModuleWrapBinding(rt: Runtime): Binding {
   Object.defineProperty(globalThis, IMPORT_HOOK, {
     value: (referrer: string, option: number, specifier: unknown, opts?: AnyObject) => {
       try {
-        return importDynamically!(options[option], String(specifier), kEvaluationPhase, opts?.with ?? {}, referrer);
+        return importDynamically!(options[option], String(specifier), kEvaluationPhase, opts?.with ?? Object.create(null), referrer);
       } catch (err) {
         return Promise.reject(err);
       }
@@ -122,7 +136,7 @@ export function createModuleWrapBinding(rt: Runtime): Binding {
     } catch {
       return applyEdits(src, [], '', file); // The engine reports the syntax error.
     }
-    const edits = imports ? importEdits(ast, referrer, symbol ?? rt.symbols.vm_dynamic_import_default_internal).filter((e) => e.text !== '__h5box_meta') : [];
+    const edits = imports ? importEdits(ast, referrer, symbol ?? rt.symbols.vm_dynamic_import_default_internal).filter((e) => e.text !== '__h5box_meta()') : [];
     if (!awaits) return applyEdits(src, edits, '', file);
     const rewritten = awaitEdits(src, ast, walk());
     if (!imports) awaitCache.set(src, rewritten);
@@ -167,9 +181,9 @@ export function createModuleWrapBinding(rt: Runtime): Binding {
   Object.defineProperty(globalThis, 'Function', { value: BoxFunction });
 
   const attributesOf = (node: AnyObject): Record<string, string> => {
-    const out: Record<string, string> = {};
+    const out: Record<string, string> = Object.create(null);
     for (const a of node.attributes ?? []) out[a.key.name ?? a.key.value] = a.value.value;
-    return out;
+    return Object.freeze(out);
   };
 
   /** Rewrites the dynamic import() calls in `ast` (and import.meta, for a module), and direct evals' code. */
@@ -178,7 +192,7 @@ export function createModuleWrapBinding(rt: Runtime): Binding {
     const where = `${JSON.stringify(referrer)}, ${optionIndex(symbol)}`;
     walk().full(ast, (n: AnyObject) => {
       if (n.type === 'ImportExpression') edits.push({ start: n.start, end: n.source.start, text: `${IMPORT_HOOK}(${where}, ` });
-      if (n.type === 'MetaProperty' && n.meta.name === 'import') edits.push({ start: n.start, end: n.end, text: '__h5box_meta' });
+      if (n.type === 'MetaProperty' && n.meta.name === 'import') edits.push({ start: n.start, end: n.end, text: '__h5box_meta()' });
       const code = n.type === 'CallExpression' && n.callee.type === 'Identifier' && n.callee.name === 'eval' ? n.arguments[0] : null;
       if (code && code.type !== 'SpreadElement') {
         edits.push({ start: code.start, end: code.start, text: `${EVAL_HOOK}(` }, { start: code.end, end: code.end, text: `, ${where})` });
@@ -188,7 +202,22 @@ export function createModuleWrapBinding(rt: Runtime): Binding {
   };
 
   function transform(src: string, url: string, symbol: unknown): ModuleShape {
-    const ast = acorn().parse(src, { ecmaVersion: 'latest', sourceType: 'module', allowHashBang: true, locations: false });
+    let ast: AnyObject;
+    try {
+      ast = acorn().parse(src, { ecmaVersion: 'latest', sourceType: 'module', allowHashBang: true, locations: false });
+    } catch (err) {
+      if (err instanceof SyntaxError) {
+        const ae = err as SyntaxError & { pos?: number; loc?: { line: number; column: number } };
+        if (ae.pos === src.length && ae.message.startsWith('Unexpected token')) {
+          ae.message = 'Unexpected end of input';
+        }
+        const line = ae.loc?.line ?? 1;
+        const col = ae.loc?.column ?? 0;
+        const srcLine = src.split(/\r?\n/)[line - 1] ?? '';
+        (ae as unknown as AnyObject)[rt.privateSymbols.arrow_message_private_symbol] = `${url}:${line}\n${srcLine}\n${' '.repeat(Math.max(0, col))}^\n`;
+      }
+      throw err;
+    }
     const requests: ModuleShape['requests'] = [];
     const requestIndex = (specifier: string, attributes: Record<string, string>): number => {
       let i = requests.findIndex((r) => r.specifier === specifier && JSON.stringify(r.attributes) === JSON.stringify(attributes));
@@ -299,9 +328,19 @@ export function createModuleWrapBinding(rt: Runtime): Binding {
     return { body, requests, imports, locals, indirect, stars, hasTopLevelAwait };
   }
 
+  interface ResolvedExport {
+    mod: ModuleWrap;
+    name: string;
+    get: () => unknown;
+  }
+
   class ModuleWrap {
     [key: string | symbol]: any;
     readonly url: string;
+    private readonly context: AnyObject | undefined;
+    private readonly hdo: unknown;
+    private readonly defaultMeta: boolean;
+    private meta: AnyObject | null = null;
     private status = kUninstantiated;
     private error: unknown = undefined;
     private readonly shape: ModuleShape | null;
@@ -312,28 +351,50 @@ export function createModuleWrapBinding(rt: Runtime): Binding {
     private readonly steps: (() => void) | null = null;
     private readonly values = new Map<string, () => unknown>();
     private deps: ModuleWrap[] = [];
+    private linked = false;
     private namespace: AnyObject | null = null;
     private evaluation: Promise<void> | null = null;
     readonly hasTopLevelAwait: boolean;
+    readonly cachedDataRejected = false;
     sourceMapURL: string | undefined;
     sourceURL: string | undefined;
 
-    constructor(url: string, _context: unknown, source: string | string[], stepsOrLine?: unknown, _col?: unknown, hostDefinedOption?: unknown) {
+    constructor(url: string, context: unknown, source: string | string[], stepsOrLine?: unknown, _col?: unknown, hostDefinedOption?: unknown) {
       this.url = url;
+      this.context = context !== undefined && context !== null ? (context as AnyObject) : undefined;
+      const isDefaultHdo =
+        hostDefinedOption === rt.symbols.source_text_module_default_hdo ||
+        hostDefinedOption === rt.symbols.embedder_module_hdo;
+      const hdo = typeof hostDefinedOption === 'symbol' ? hostDefinedOption : Symbol(url);
+      this.hdo = hdo;
+      this.defaultMeta = isDefaultHdo;
+      Object.defineProperty(this, rt.privateSymbols.host_defined_option_symbol, { value: hdo, configurable: true, writable: true, enumerable: false });
       if (Array.isArray(source)) {
         this.shape = null;
         this.syntheticNames = source;
         this.steps = stepsOrLine as () => void;
         this.hasTopLevelAwait = false;
+        this.linked = true;
         return;
       }
-      this.shape = transform(source, url, hostDefinedOption ?? rt.symbols.source_text_module_default_hdo);
+      if (url.startsWith('file:')) {
+        const filename = decodeURIComponent(new rt.host.URL(url).pathname);
+        const { files, shared } = imageStandins(rt.sys, rt.execPath);
+        const key = standinFileKey(rt.sys, filename, files);
+        if (key) {
+          const replacement = rt.require('module').createRequire(shared)(shared).esm?.(key, filename);
+          if (typeof replacement === 'string') source = replacement;
+        }
+      }
+      this.shape = transform(source, url, hdo);
       this.hasTopLevelAwait = this.shape.hasTopLevelAwait;
       this.sourceMapURL = /\/\/[#@] sourceMappingURL=(\S+)\s*$/.exec(source)?.[1];
       const kind = this.hasTopLevelAwait ? 'async function*' : 'function*';
-      const compile = (body: string) => (0, eval)(`(${kind} (__h5box_deps, __h5box_export, __h5box_meta) {${body}\n})`);
+      const compile = (body: string) => {
+        const expr = `(${kind} (__h5box_deps, __h5box_export, __h5box_meta) {${body}\n})`;
+        return (this.context && evalInContext ? evalInContext(this.context, expr) : (0, eval)(expr)) as (...args: unknown[]) => Generator | AsyncGenerator;
+      };
       this.run = compile(this.shape.body);
-      this[rt.privateSymbols.host_defined_option_symbol] = hostDefinedOption;
       // The main module may pause on its first line (inspector.ts): a debugger statement after the prologue's yield.
       if (rt.options['--inspect-brk']) {
         const { body } = this.shape;
@@ -345,68 +406,139 @@ export function createModuleWrapBinding(rt: Runtime): Binding {
       return this.shape ? this.shape.requests : [];
     }
 
-    link(modules: ModuleWrap[]): void {
-      this.deps = modules;
+    createCachedData(): Uint8Array {
+      return new Uint8Array(0);
     }
 
-    /** The names a module exports, star exports included (null for an ambiguous name). */
+    link(modules: ArrayLike<ModuleWrap>): void {
+      const list = Array.from(modules);
+      if (this.shape) {
+        const byKey = new Map<string, { index: number; mod: ModuleWrap }>();
+        for (let i = 0; i < this.shape.requests.length; i++) {
+          const req = this.shape.requests[i];
+          const key = `${req.specifier}\0${JSON.stringify(req.attributes)}`;
+          const prev = byKey.get(key);
+          if (prev && prev.mod !== list[i]) {
+            const Ctor = rt.require('internal/errors').codes.ERR_MODULE_LINK_MISMATCH;
+            const msg = `Module request 'ModuleCacheKey(${JSON.stringify(req.specifier)})' at index ${i} must be linked to the same module requested at index ${prev.index}`;
+            throw Ctor ? new Ctor(msg) : Object.assign(new Error(msg), { code: 'ERR_MODULE_LINK_MISMATCH' });
+          }
+          byKey.set(key, { index: i, mod: list[i] });
+        }
+      }
+      this.deps = list;
+      this.linked = true;
+    }
+
+    /** The names a module exports, star exports included. */
     private exportNames(seen = new Set<ModuleWrap>()): Set<string> {
       if (this.syntheticNames) return new Set(this.syntheticNames);
       const names = new Set<string>([...this.shape!.locals.keys(), ...this.shape!.indirect.keys()]);
       if (seen.has(this)) return names;
       seen.add(this);
-      for (const r of this.shape!.stars) for (const n of this.deps[r].exportNames(seen)) if (n !== 'default') names.add(n);
+      for (const r of this.shape!.stars) {
+        const dep = this.deps[r];
+        if (!dep) continue;
+        for (const n of dep.exportNames(seen)) if (n !== 'default') names.add(n);
+      }
       return names;
     }
 
-    /** Where export `name` of this module lives: a getter. */
-    resolveExport(name: string, seen = new Set<ModuleWrap>()): (() => unknown) | null {
+    /** Where export `name` of this module lives: its origin and getter, or 'ambiguous'. */
+    resolveExport(name: string, seen = new Set<ModuleWrap>()): ResolvedExport | 'ambiguous' | null {
       if (seen.has(this)) return null;
       seen.add(this);
-      if (this.syntheticNames) return this.syntheticNames.includes(name) ? () => this.values.get(name)?.() : null;
-      if (this.shape!.locals.has(name)) return () => this.values.get(name)?.();
+      if (this.syntheticNames) {
+        return this.syntheticNames.includes(name) ? { mod: this, name, get: () => this.values.get(name)?.() } : null;
+      }
+      if (this.shape!.locals.has(name)) return { mod: this, name, get: () => this.values.get(name)?.() };
       const ind = this.shape!.indirect.get(name);
       if (ind) {
         const dep = this.deps[ind[0]];
-        if (ind[1] === '*') return () => dep.getNamespace();
+        if (!dep) return null;
+        if (ind[1] === '*') return { mod: dep, name: '*', get: () => dep.getNamespace() };
         return dep.resolveExport(ind[1], seen);
       }
       if (name === 'default') return null;
+      let star: ResolvedExport | null = null;
       for (const r of this.shape!.stars) {
-        const found = this.deps[r].resolveExport(name, seen);
-        if (found) return found;
+        const dep = this.deps[r];
+        if (!dep) continue;
+        const found = dep.resolveExport(name, new Set(seen));
+        if (found === 'ambiguous') return 'ambiguous';
+        if (found) {
+          if (star && (star.mod !== found.mod || star.name !== found.name)) return 'ambiguous';
+          star = found;
+        }
       }
-      return null;
+      return star;
     }
 
     instantiate(): void {
-      if (this.status >= kInstantiating) return;
-      this.status = kInstantiating;
-      try {
-        for (const dep of this.deps) dep.instantiate();
-        if (this.shape) {
-          for (const imp of this.shape.imports) {
-            const dep = this.deps[imp.request];
-            if (!dep.resolveExport(imp.name)) {
-              throw new SyntaxError(`The requested module '${this.shape.requests[imp.request].specifier}' does not provide an export named '${imp.name}'`);
+      if (this.status >= kInstantiated) return;
+      const visited = new Set<ModuleWrap>();
+      const linkGraph = (m: ModuleWrap): void => {
+        if (m.status >= kInstantiating) return;
+        if (m.shape && (!m.linked || m.deps.length !== m.shape.requests.length)) {
+          const Ctor = rt.require('internal/errors').codes.ERR_VM_MODULE_LINK_FAILURE;
+          const msg = `module '${m.url}' is not linked`;
+          throw Ctor ? new Ctor(msg) : Object.assign(new Error(msg), { code: 'ERR_VM_MODULE_LINK_FAILURE' });
+        }
+        m.status = kInstantiating;
+        visited.add(m);
+        for (const dep of m.deps) linkGraph(dep);
+        if (m.shape) {
+          for (const imp of m.shape.imports) {
+            const dep = m.deps[imp.request];
+            const res = dep.resolveExport(imp.name);
+            if (res === 'ambiguous') {
+              throw new SyntaxError(`The requested module '${m.shape.requests[imp.request].specifier}' contains conflicting star exports for name '${imp.name}'`);
             }
+            if (!res) {
+              throw new SyntaxError(`The requested module '${m.shape.requests[imp.request].specifier}' does not provide an export named '${imp.name}'`);
+            }
+          }
+          for (const [exp, [reqIdx, impName]] of m.shape.indirect) {
+            if (impName === '*') continue;
+            const dep = m.deps[reqIdx];
+            const res = dep.resolveExport(impName);
+            if (res === 'ambiguous') {
+              throw new SyntaxError(`The requested module '${m.shape.requests[reqIdx].specifier}' contains conflicting star exports for name '${impName}'`);
+            }
+            if (!res) {
+              throw new SyntaxError(`The requested module '${m.shape.requests[reqIdx].specifier}' does not provide an export named '${impName}'`);
+            }
+            void exp;
           }
         }
         const ns: AnyObject = Object.create(null);
-        for (const name of [...this.exportNames()].sort()) {
-          const get = this.resolveExport(name);
-          if (get) Object.defineProperty(ns, name, { enumerable: true, get });
+        for (const name of [...m.exportNames()].sort()) {
+          const res = m.resolveExport(name);
+          if (res && res !== 'ambiguous') Object.defineProperty(ns, name, { enumerable: true, get: res.get });
         }
         Object.defineProperty(ns, Symbol.toStringTag, { value: 'Module' });
-        this.namespace = Object.preventExtensions(ns);
-        this.status = kInstantiated;
+        m.namespace = Object.preventExtensions(ns);
+      };
+      try {
+        linkGraph(this);
+        for (const m of visited) m.status = kInstantiated;
+        this.startGraph();
       } catch (err) {
-        this.status = kUninstantiated;
+        for (const m of visited) {
+          m.status = kUninstantiated;
+          m.namespace = null;
+          m.generator = null;
+          m.values.clear();
+        }
         throw err;
       }
     }
 
     get hasAsyncGraph(): boolean {
+      if (this.status < kInstantiated) {
+        const Ctor = rt.require('internal/errors').codes.ERR_MODULE_NOT_INSTANTIATED;
+        throw Ctor ? new Ctor() : Object.assign(new Error('Module is not instantiated'), { code: 'ERR_MODULE_NOT_INSTANTIATED' });
+      }
       const seen = new Set<ModuleWrap>();
       const visit = (m: ModuleWrap): boolean => {
         if (seen.has(m)) return false;
@@ -414,6 +546,26 @@ export function createModuleWrapBinding(rt: Runtime): Binding {
         return m.hasTopLevelAwait || m.deps.some(visit);
       };
       return visit(this);
+    }
+
+    private getMeta(): AnyObject {
+      if (this.meta) return this.meta;
+      const meta: AnyObject = Object.create(null);
+      if (this.defaultMeta) {
+        if (this.url.startsWith('file:')) {
+          const filename = decodeURIComponent(new rt.host.URL(this.url).pathname);
+          Object.assign(meta, { url: this.url, filename, dirname: filename.replace(/\/[^/]*$/, '') || '/' });
+        } else {
+          meta.url = this.url;
+        }
+        // As module_wrap.cc does: the loader that loads modules has registered the initializer.
+        if (!importMetaResolve) rt.require('internal/modules/esm/loader').getOrInitializeCascadedLoader();
+        if (importMetaResolve) meta.resolve = importMetaResolve(this.url);
+      } else {
+        initImportMeta?.(this.hdo, meta, this);
+      }
+      this.meta = meta;
+      return meta;
     }
 
     /**
@@ -425,22 +577,13 @@ export function createModuleWrapBinding(rt: Runtime): Binding {
       seen.add(this);
       for (const dep of this.deps) dep.startGraph(seen);
       if (!this.run || this.generator) return;
-      const meta: AnyObject = Object.create(null);
-      if (this.url.startsWith('file:')) {
-        const filename = decodeURIComponent(new rt.host.URL(this.url).pathname);
-        Object.assign(meta, { url: this.url, filename, dirname: filename.replace(/\/[^/]*$/, '') || '/' });
-      } else {
-        meta.url = this.url;
-      }
-      // As module_wrap.cc does: the loader that loads modules has registered the initializer.
-      if (!importMetaResolve) rt.require('internal/modules/esm/loader').getOrInitializeCascadedLoader();
-      if (importMetaResolve) meta.resolve = importMetaResolve(this.url);
-      this.generator = this.run(
+      const run = this.run;
+      this.generator = run(
         this.deps.map((d) => d.getNamespace()),
         (getters: Record<string, () => unknown>) => {
           for (const [name, get] of Object.entries(getters)) this.values.set(name, get);
         },
-        meta,
+        () => this.getMeta(),
       );
       void this.generator.next();
     }
@@ -498,10 +641,13 @@ export function createModuleWrapBinding(rt: Runtime): Binding {
     }
 
     evaluate(): Promise<void> {
+      if (this.status === kEvaluated) return Promise.resolve(undefined);
+      if (this.status === kErrored) return Promise.reject(this.error);
       try {
         this.getNamespace();
         this.startGraph();
-        return Promise.resolve(this.evaluateGraph());
+        const r = this.evaluateGraph();
+        return r ?? Promise.resolve(undefined);
       } catch (err) {
         return Promise.reject(err);
       }
@@ -532,6 +678,9 @@ export function createModuleWrapBinding(rt: Runtime): Binding {
     }
 
     setExport(name: string, value: unknown): void {
+      if (!this.syntheticNames || !this.syntheticNames.includes(name)) {
+        throw new ReferenceError(`The requested module '${this.url}' does not provide an export named '${name}'`);
+      }
       this.values.set(name, () => value);
     }
 
@@ -554,7 +703,9 @@ export function createModuleWrapBinding(rt: Runtime): Binding {
     setImportModuleDynamicallyCallback(fn: typeof importDynamically) {
       importDynamically = fn;
     },
-    setInitializeImportMetaObjectCallback() {},
+    setInitializeImportMetaObjectCallback(fn: typeof initImportMeta) {
+      initImportMeta = fn;
+    },
     setImportMetaResolveInitializer(fn: typeof importMetaResolve) {
       importMetaResolve = fn;
       // lib registers this right after it creates the loader: get it to give it the global folder.
@@ -575,7 +726,10 @@ export function createModuleWrapBinding(rt: Runtime): Binding {
       Object.defineProperty(facade, Symbol.toStringTag, { value: 'Module' });
       return Object.preventExtensions(facade);
     },
-    throwIfPromiseRejected() {},
+    throwIfPromiseRejected(promise: unknown) {
+      const details = rt.binding('util').getPromiseDetails(promise);
+      if (details?.[0] === 2) throw details[1];
+    },
     /** A script's or CommonJS module's source with its import() calls, direct evals and awaits rewritten (see above). */
     rewriteDynamicImport: rewriteScript,
   };
@@ -633,8 +787,9 @@ function liveImports(ast: AnyObject, imported: Map<string, string>, edits: Edit[
   /** The var declarations in a function body, which hoist out of blocks but not out of functions. */
   const vars = (node: unknown, out: Set<string>): void => {
     if (Array.isArray(node)) return node.forEach((n) => vars(n, out));
-    const n = node as AnyObject | null;
-    if (!n || typeof n.type !== 'string' || /Function/.test(n.type)) return;
+    if (typeof node !== 'object' || node === null) return;
+    const n = node as AnyObject;
+    if (typeof n.type !== 'string' || /Function/.test(n.type)) return;
     if (n.type === 'VariableDeclaration' && n.kind === 'var') for (const v of n.declarations) bind(v.id, out);
     for (const key of Object.keys(n)) if (key !== 'type') vars(n[key], out);
   };
@@ -667,8 +822,8 @@ function liveImports(ast: AnyObject, imported: Map<string, string>, edits: Edit[
   const children = (n: AnyObject): void => {
     for (const key of Object.keys(n)) {
       const v = n[key];
-      if (Array.isArray(v)) for (const c of v) c && typeof c.type === 'string' && walk(c);
-      else if (v && typeof v.type === 'string') walk(v);
+      if (Array.isArray(v)) for (const c of v) typeof c === 'object' && c !== null && typeof c.type === 'string' && walk(c);
+      else if (typeof v === 'object' && v !== null && typeof v.type === 'string') walk(v);
     }
   };
   const fn = (n: AnyObject): void => {

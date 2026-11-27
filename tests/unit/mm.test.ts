@@ -136,4 +136,13 @@ describe('address space manager', () => {
     const a = mm.mmap(0, 65536, 0, FLAGS, null, 0);
     assert.equal(mm.dirtyBytes, a + 65536);
   });
+
+  it('rejects unaligned msync addresses with EINVAL', () => {
+    const { mm } = makeMm();
+    const a = mm.mmap(0, PAGE_SIZE, 0, FLAGS, null, 0);
+    mm.msync(a, PAGE_SIZE);
+    mm.msync(a, 0);
+    assert.throws(() => mm.msync(a + 1, 16), /EINVAL/);
+    assert.throws(() => mm.msync(a + 1, 0), /EINVAL/);
+  });
 });

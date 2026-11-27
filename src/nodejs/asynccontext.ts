@@ -85,29 +85,43 @@ export function createAsyncContextFrameBinding(): AnyObject {
   return { getContinuationPreservedEmbedderData: currentFrame, setContinuationPreservedEmbedderData: setFrame };
 }
 
+/** The engine calls a reaction from its own job, with nothing of the program's after it: no frame to restore. */
+const bound = (fn: unknown, f: unknown): unknown =>
+  typeof fn !== 'function'
+    ? fn
+    : (value: unknown) => {
+        frame = f;
+        return (fn as (v: unknown) => unknown)(value);
+      };
+
+/** A `then` over `base` whose reactions, once frames are carried, run in the frame current when it was called. */
+function carryingOver(base: typeof nativeThen): typeof nativeThen {
+  const call = Function.prototype.call.bind(base) as (p: unknown, ...a: unknown[]) => Promise<unknown>;
+  const then = {
+    then(this: Promise<unknown>, onFulfilled?: unknown, onRejected?: unknown) {
+      return carrying ? call(this, bound(onFulfilled, frame), bound(onRejected, frame)) : call(this, onFulfilled, onRejected);
+    },
+  }.then as typeof nativeThen;
+  Object.defineProperty(then, 'toString', { value: () => 'function then() { [native code] }' });
+  return then;
+}
+
+/**
+ * The `then` Node's primordials take, carrying frames over `base` (bindings/core.ts: one that tracks the states of
+ * lib/'s promises). The program's Promise.prototype.then is not it (nativeThenUntilCarrying).
+ */
+export function setPrimordialThen(base: typeof nativeThen): void {
+  setThen(carryingOver(base));
+}
+
 /**
  * Installs the carrying of frames through promise reactions: Promise.prototype.then, and the hook that rewritten
  * awaits call. Before Node's primordials take their copy of `then`, so that lib/'s reactions carry frames too;
  * nativeThenUntilCarrying() once they have.
  */
 export function installAsyncContext(): void {
-  // The engine calls a reaction from its own job, with nothing of the program's after it: no frame to restore.
-  const bound = (fn: unknown, f: unknown): unknown =>
-    typeof fn !== 'function'
-      ? fn
-      : (value: unknown) => {
-          frame = f;
-          return (fn as (v: unknown) => unknown)(value);
-        };
-  const callThen = Function.prototype.call.bind(nativeThen) as (p: unknown, ...a: unknown[]) => Promise<unknown>;
-  const then = {
-    then(this: Promise<unknown>, onFulfilled?: unknown, onRejected?: unknown) {
-      return carrying ? callThen(this, bound(onFulfilled, frame), bound(onRejected, frame)) : callThen(this, onFulfilled, onRejected);
-    },
-  }.then as typeof nativeThen;
-  Object.defineProperty(then, 'toString', { value: () => 'function then() { [native code] }' });
-  carryingThen = then;
-  setThen(then);
+  carryingThen = carryingOver(nativeThen);
+  setThen(carryingThen);
   // A rewritten await: c() notes the frame (before it suspends), r(value, noted) sets it again and gives the
   // awaited value, s(noted) sets it (where a rejection resumed in a catch or finally block).
   const restore = (noted: unknown): void => {
@@ -122,7 +136,7 @@ export function installAsyncContext(): void {
   });
 }
 
-/** After Node's primordials took the `then` that carries frames: the engine's own, until a frame is set. */
+/** After Node's primordials took the `then` that carries frames: the program's is the engine's own, until a frame is set. */
 export function nativeThenUntilCarrying(): void {
-  if (!carrying) setThen(nativeThen);
+  setThen(carrying ? carryingThen! : nativeThen);
 }

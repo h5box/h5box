@@ -416,6 +416,19 @@ export function installFsSyscalls(k: Kernel): void {
       case A.FIONREAD:
         if (file.inode && file.inode.isRegular) return Math.max(0, file.inode.size - file.pos);
         break;
+      case A.FICLONE: {
+        const src = task.proc.fds.get(Number(arg));
+        if (file.inode?.isDir || src.inode?.isDir) throw new KError(E.ISDIR);
+        if (!src.readable || !file.writable || file.flags & A.O_APPEND) throw new KError(E.BADF);
+        if (!src.inode || !file.inode || src.inode.sb !== file.inode.sb) throw new KError(E.XDEV);
+        if (!src.inode.isRegular || !file.inode.isRegular) throw new KError(E.INVAL);
+        throw new KError(E.OPNOTSUPP);
+      }
+      case A.FICLONERANGE:
+      case A.FIDEDUPERANGE:
+        if (file.inode?.isDir) throw new KError(E.ISDIR);
+        if ((request >>> 0) === A.FICLONERANGE && (!file.writable || file.flags & A.O_APPEND)) throw new KError(E.BADF);
+        throw new KError(E.OPNOTSUPP);
       default:
         break;
     }

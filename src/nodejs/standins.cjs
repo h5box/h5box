@@ -220,7 +220,43 @@ const FILES = {
     file: 'dist/native.js',
     override: (version) => `"overrides": { "rollup": "npm:@rollup/wasm-node@${version}" }`,
   },
+  // Under Yarn PnP, .pnp.cjs replaces Module._resolveFilename and does not search /usr/lib/node, so the PACKAGES
+  // entry for lightningcss-linux-wasm32-* is skipped and lightningcss/node/index.js throws. wasm-node.cjs exports
+  // the same full API (transform, bundle, Features, browserslistToTargets, composeVisitors).
+  'lightningcss/node/index.js': {
+    ...lightningcss,
+    file: 'wasm-node.cjs',
+  },
+  // pnpm 12 ships native Rust executables (no linux-wasm32 build); @pnpm/wasm is the official WebAssembly build
+  // published for every pnpm >= 12.9.1. Both npm installs (placeholder sh scripts) and Corepack enter bin/pnpm.mjs
+  // (pnpx.mjs prepends "dlx" and imports it); pnpm 10/11 are pure JavaScript and have no native-binary.mjs.
+  'pnpm/install.js': {
+    for: 'pnpm',
+    install: (version) => `@pnpm/wasm@${version}`,
+    override: (version) => `"devDependencies": { "@pnpm/wasm": "${version}" }`,
+    esm: (file) => (isPnpmNative(file) ? '' : null),
+  },
+  'pnpm/bin/pnpm.mjs': {
+    for: 'pnpm',
+    install: (version) => `@pnpm/wasm@${version}`,
+    local: true,
+    override: (version) => `"devDependencies": { "@pnpm/wasm": "${version}" }`,
+    esm(file) {
+      if (!isPnpmNative(file)) return null;
+      const pkg = packageAt('pnpm', file);
+      if (!pkg) return null;
+      const dir = ensure(this.install(pkg.version), this, pkg.version, file);
+      const entry = require('node:url').pathToFileURL(path.join(dir, 'dist', 'pnpm.mjs')).href;
+      return `import ${JSON.stringify(entry)};\n`;
+    },
+  },
 };
+
+/** Whether `file` belongs to a native-binary pnpm release (pnpm 12+, which ships native-binary.mjs next to package.json). */
+function isPnpmNative(file) {
+  const pkg = packageAt('pnpm', file);
+  return pkg !== null && fs.existsSync(path.join(pkg.dir, 'native-binary.mjs'));
+}
 
 /**
  * better-sqlite3's addon (initialize(), Database, Statement and Backup) in a box, where its own failed to load with
@@ -997,9 +1033,12 @@ function ensure(spec, entry, version, from) {
   fs.mkdirSync(path.dirname(root), { recursive: true });
   const tmp = fs.mkdtempSync(path.join(path.dirname(root), '.install-'));
   // --global=false: an npm install -g that runs a stand-in (esbuild's install script) passes its settings on.
+  // Drop NODE_OPTIONS: Yarn PnP's --require/--import hooks (or a caller's flags) belong to the project, not npm.
+  const env = { ...process.env };
+  delete env.NODE_OPTIONS;
   const args = [cli, 'install', spec, '--prefix', tmp, '--global=false', '--no-save', '--no-package-lock', '--no-audit',
     '--no-fund', '--ignore-scripts', '--prefer-offline', '--loglevel=error'];
-  const r = require('node:child_process').spawnSync(process.execPath, args, { cwd: tmp, stdio: ['ignore', 'ignore', 'pipe'], encoding: 'utf8' });
+  const r = require('node:child_process').spawnSync(process.execPath, args, { cwd: tmp, env, stdio: ['ignore', 'ignore', 'pipe'], encoding: 'utf8' });
   if (r.status !== 0 || !fs.existsSync(path.join(tmp, 'node_modules', pkgName, 'package.json'))) {
     fs.rmSync(tmp, { recursive: true, force: true });
     const why = r.error ? `npm did not run: ${r.error.message}${fs.existsSync(cli) ? '' : ` (${cli})`}` : npmFailure(spec, r);
@@ -1158,4 +1197,10 @@ function run(name, command) {
   require(script);
 }
 
-module.exports = { PACKAGES, FILES, EXECUTABLES, ALTERNATIVES, advice, binding, enter, file, run, wrap };
+/** Replacement ES module source for file `name` (see FILES), or null to run the file as it is. */
+function esm(name, filename) {
+  const entry = entryFor(name);
+  return entry.esm ? entry.esm(filename) : null;
+}
+
+module.exports = { PACKAGES, FILES, EXECUTABLES, ALTERNATIVES, advice, binding, enter, esm, file, run, wrap };

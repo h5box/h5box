@@ -517,7 +517,7 @@ describe('webgpu: commands carried out on WebGPU', () => {
     h.call('adapter.request_device', 2, [4, 5, 6], [undefined], 7);
     h.run();
     await tick();
-    const context = { configure: () => {}, getCurrentTexture: () => ({ toJSON: () => '<canvas>' }), getConfiguration: () => null };
+    const context = { configure: () => {}, unconfigure: () => {}, getCurrentTexture: () => ({ toJSON: () => '<canvas>' }), getConfiguration: () => null };
     const canvas = { width: 0, height: 0, getContext: (k: string) => (k === 'webgpu' ? context : null) };
     h.call('instance.create_surface', 1, [40], [{ label: 'win' }]);
     h.s.canvas((SURFACE_KEY | 40) >>> 0, canvas as unknown as OffscreenCanvas);
@@ -548,6 +548,25 @@ describe('webgpu: commands carried out on WebGPU', () => {
     await tick();
     assert.equal(destroyed, 2);
     assert.deepEqual(captured[1], [12, 0, 0, null]);
+
+    // The session closes while readbacks are under way: their buffers go, and nothing more is answered (the kernel
+    // already gave its captures none). One mapped before, one failed after the close.
+    const maps: (() => void)[] = [];
+    h.s.captureNext(13, (SURFACE_KEY | 40) >>> 0);
+    h.w.put(op('surface.present'), [40]);
+    h.run();
+    maps.push(resolveMap);
+    h.s.captureNext(14, (SURFACE_KEY | 40) >>> 0);
+    h.w.put(op('surface.present'), [40]);
+    h.run();
+    const fail = rejectMap;
+    assert.deepEqual(capturing, [11, 12, 13, 14]);
+    h.s.close();
+    maps[0]();
+    fail(new Error('destroyed'));
+    await tick();
+    assert.equal(destroyed, 4);
+    assert.equal(captured.length, 2);
   });
 
   it('captureNext on a static surface reads the last presented texture at once (even mid-next-frame) and ping-pongs two textures', async () => {

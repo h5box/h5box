@@ -100,7 +100,8 @@ export function errname(code: number): string {
 }
 
 export function errmessage(code: number): string {
-  return MESSAGES[errname(code)] ?? 'unknown error';
+  const name = errname(code);
+  return MESSAGES[name] ?? name;
 }
 
 /** Every code: [name, message] (uv.getErrorMap()). */

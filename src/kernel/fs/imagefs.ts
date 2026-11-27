@@ -198,7 +198,7 @@ export async function mountImage(kernel: Kernel, image: ImageSource, options: Mo
   const started = performance.now();
   const open: OpenOptions = { sha256: options.sha256, warn: (message) => kernel.platform.log('warn', message) };
   let opened: OpenedImage;
-  if (typeof image === 'string') opened = await openImageUrl(image, { ...open, cache: options.cache });
+  if (typeof image === 'string') opened = await openImageUrl(image, { ...open, cache: options.cache, signal: kernel.stopped });
   else if (image instanceof Uint8Array) opened = await openImage(new BytesSource(image), open);
   else opened = await openImage(new BlobSource(image), open);
   const { root, reader, lower, lowerSha256, local, version, sha256 } = opened;
