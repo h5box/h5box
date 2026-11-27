@@ -12,6 +12,7 @@ import {
   CLOCK_CHECKED,
   CLOCK_TEST,
   CORE_BUNDLES,
+  LAZY_IMPORTS,
   LISTS,
   NODE_TESTS,
   OWN_STEPS,
@@ -205,6 +206,24 @@ const CASES: Case[] = [
     },
   },
   {
+    name: "a display file behind the Node host's on-demand import alone: the integration tests that enable the display, and the build's",
+    changed: ['src/display/display.ts'],
+    lanes: GATE,
+    files: {
+      integration: [
+        'tests/integration/agent-desktop.test.ts',
+        'tests/integration/desktop.test.ts',
+        'tests/integration/display-data-control.test.ts',
+        'tests/integration/display-drop.test.ts',
+        'tests/integration/display.test.ts',
+        'tests/integration/egui.test.ts',
+        'tests/integration/pack-dist.test.ts',
+        'tests/integration/wgpu-rs.test.ts',
+        'tests/integration/wordcraft.test.ts',
+      ],
+    },
+  },
+  {
     name: "the Node platform: the steps that run it, not those whose images mkrootfs makes with it (a kernel lists BusyBox's applets)",
     changed: ['src/node/platform.ts'],
     lanes: GATE,
@@ -345,6 +364,15 @@ describe('regress plan: the rules against the tree', () => {
     for (const f of files) {
       const p = plan(graph, [`${STEPS_DIR}/${f}`]);
       for (const l of BROWSERS) assert.ok(filesOf(p, l)?.includes(f), `${l}: ${f}`);
+    }
+  });
+
+  it('every on-demand import is one of the tree, and some test asks for it', () => {
+    for (const l of LAZY_IMPORTS) {
+      const spec = path.posix.relative(path.posix.dirname(l.from), l.to);
+      assert.ok(fs.readFileSync(path.join(root, l.from), 'utf8').includes(`import('${spec.startsWith('.') ? spec : `./${spec}`}')`), `${l.from}: import() of ${l.to}`);
+      assert.ok(graph.deps.get(l.from)?.has(l.to), `${l.from} → ${l.to}`);
+      assert.ok(Object.values(graph.tests).some((ts) => ts.some((f) => l.asks.test(graph.local(f)))), `no test asks for ${l.to}`);
     }
   });
 

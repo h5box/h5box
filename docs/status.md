@@ -282,8 +282,8 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
   按树编 `node.jsexe`、取夹具、去掉宿主的堆参数，选得更准，在真工作站上照同一份计划对过（47ba498），回放与对照见
   [testing.md](testing.md)“选择的规则”“和工作站一样”。测试本身那份交回了，审过要再改两处才合：镜像缓存按进镜像的东西算键、
   字体缓存做不出来的镜像不进缓存，浏览器留的代表用例按名字挑（[tasks/test-diet.md](tasks/test-diet.md)）。
-  回归脚本那份留下的：只改显示时集成一道仍选 72 个文件（选择器把 Node 宿主按需载入显示的动态导入算成每个测试的依赖），
-  写成任务书 [tasks/regress-lazy-display.md](tasks/regress-lazy-display.md)，11-27 交给队友 A。
+  回归脚本那份留下的“只改显示时集成一道仍选 72 个文件”做完（11-27）：Node 宿主按需载入显示的那条边只对自己代码里开显示的
+  测试算，只改 `src/display/display.ts` 时选 9 个；运行时核对与回放见 [testing.md](testing.md)“选择的规则”。
 - 两份新任务书（11-27，各交一个云端会话）：盒里 Node.js 的绑定第一次用到才编译（[tasks/node-lazy-bindings.md](tasks/node-lazy-bindings.md)，
   process-start.md 的“丁”）；文件管理器做成内置的应用包，连带第 5 步页面接口里的 `files`（[tasks/file-manager-app.md](tasks/file-manager-app.md)）。
 - frame 模式下键盘交接在负载下丢键（Firefox 的 webwin 4 次、Chromium 的 foot 1 次）：查清修掉（11-27，7002b50 合入，门槛全过）。

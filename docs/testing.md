@@ -87,6 +87,14 @@ Node 与 Chromium 的道在云端容器里跑，Firefox 在工作站（`regress:
 `join(import.meta.dirname, '../../tools/mkrootfs.mjs')`；`src/` 里只认相对路径，导入说明符交给 esbuild，`.md` 不认）；
 以及下面规则表给它的。`scripts/build.mjs` 依赖它打的每个包的输入，所以跑构建的测试（`pack-dist`）跟着包走。
 
+**按需的动态导入**（`scripts/regress-plan.ts` 的 `LAZY_IMPORTS`，一条一行：哪条边、认哪种写法）只对自己的代码问到它的测试与
+步骤算：自己的代码是测试文件与它导入的 `tests/` 下的辅助文件（同下面步骤的 `USES`）。现在一条：Node 宿主的
+`src/node/platform.ts` → `src/display/index.ts`，内核在一个盒第一次 `box.display.enable()` 时才载入，认 `display.enable(`。
+把开显示的写法藏在 `src/` 里的测试看不出来，只在全跑时跑。核对（11-27，临时让 `loadDisplay` 记下是哪个测试文件触发的、不入库）：
+集成一道全跑 1217 例里真载入显示的是 `display`、`desktop`、`display-drop`、`agent-desktop`、`egui`、`wgpu-rs` 六个文件，都在规则选中的里；
+规则另选的 `display-data-control`、`wordcraft` 在本机缺 wl-copy、wl-paste、`wordcraft.wasm` 而跳过，代码里同样开显示；单元一道全跑
+与回放里少选的三个步骤都没有载入。只改 `src/display/display.ts` 时集成一道选 9 个：开显示的 8 个与跑构建的 `pack-dist`。
+
 浏览器步骤另看页面加载的包（构建的 metafile 给出“源文件 → 进了哪些包”）：
 
 - 改动进了**核心包**（演示页的 `main.js`、`h5box.js`、`kernel.worker.js`、`process.worker.js`），或进了演示镜像
@@ -147,8 +155,16 @@ Node 与 Chromium 的道在云端容器里跑，Firefox 在工作站（`regress:
 | 119329d..7dc4402 | `NAMED_ONLY` 加 egui 四版；egui 的步骤与测试 | 3/71/76* | 2/4/3 | 同上（名单外镜像一字不变）；`regress-docker.test.ts` 只经 `regress-plan.ts` 写到 `mkrootfs.mjs` 的路径 |
 | 3f4caa1..82e8dfa | `NAMED_ONLY` 加 wgpu-rs 三版；`src/gpu/webgpu-api.ts` | 4/71/76* | 4/4/5 | 同上；`webgpu-api.ts` 只进 `gpu.webgpu.js`，只有 WebGPU 的步骤载入 |
 
-集成一道在第二行仍是 72：每个集成测试经 `helpers.ts` → `src/node/index.ts` → `platform.ts` 静态导入显示的代码，
-用不用显示是运行时的事，导入关系看不出（要少选得让 `platform.ts` 按需导入显示，那是产品代码的改动）。
+按需的显示另回放了 `main` 上改过 `src/display/` 的 11 次合并（单元/集成/步骤），不同的三次：
+
+| 合并 | 改了什么 | 改前 | 改后 | 少选的为什么与改动无关 |
+| --- | --- | --- | --- | --- |
+| 33e93d0..cd2466d | WordCraft 第一部分：数据控制、剪贴板（`src/display/clipboard.ts`、`display.ts`） | 8/72/26 | 4/9/23 | 少的单元 4 个（`frame`、`localdir`、`snapshot`、`volume`）、集成 63 个、步骤 3 个（`40-outbound`、`43-curl-h2`、`55-nodejs-tls`）只经 Node 宿主按需的那条边到显示，自己不开显示，运行时也没载入 |
+| 2bd6e5c..5835ac4 | `src/display/protocol.ts` 的许可说明挪走 | 8/70/23 | 4/6/20 | 同上（集成少 64 个） |
+| b10ef48..2228ca5 | `src/display/display.ts`：只在包的网页窗口开着时看着登记 | 8/70/23 | 4/6/20 | 同上 |
+
+其余八次相同：frame 焦点那批（1a2dac7..7002b50）与另四批改了每个集成测试都静态导入的 `src/api/display.ts`、`src/api/frame.ts`、
+`src/frame/protocol.ts` 或 `src/kernel/display.ts`，集成照旧全选；三批只改只进浏览器包的 `webwin.ts`、`page.ts`、`desktop.ts`，集成本来就只选跑构建的 `pack-dist`。
 
 ## 收尾的检查
 

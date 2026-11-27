@@ -222,6 +222,16 @@ export function listChange(file: string, before: string, after: string): string[
   return [...names].sort();
 }
 
+/**
+ * Dynamic imports that run when the code using them asks: what lies behind one is a dependency of a test or step unit
+ * only if its own code (local()) matches `asks`. Code that asks through src/ (a helper there that enables the display)
+ * is not seen: a test written so runs in full runs alone.
+ */
+export const LAZY_IMPORTS: { from: string; to: string; asks: RegExp }[] = [
+  // The Node host's display: the kernel loads it at a box's first display.enable() (src/kernel/display.ts).
+  { from: 'src/node/platform.ts', to: 'src/display/index.ts', asks: /\bdisplay\.enable\(/ },
+];
+
 /** A path the type check reads. */
 const TYPED = /\.(ts|mts|cts)$|^tsconfig\.json$|^package(-lock)?\.json$/;
 const CODE = /\.(ts|mts|cts|mjs|cjs|js)$/;
@@ -243,7 +253,7 @@ export interface Graph {
   tests: Record<NodeLane, string[]>;
   /** Step units: the step files' names, and OWN_STEPS. */
   steps: string[];
-  /** What a file reaches; a step file not what the image maker loads lazily (as `image`). */
+  /** What a file reaches: through a LAZY_IMPORTS one only if its own code asks; a step file not what the image maker loads lazily (as `image`). */
   closure(file: string): Set<string>;
   /** The own code of a test file or step unit: its file and what it reaches of tests/ besides other tests and steps. */
   local(test: string): string;
@@ -359,16 +369,25 @@ export async function buildGraph(root: string): Promise<Graph> {
   // kernel is made of is not in the image. A step makes images with it: neither is it what the step runs.
   const image = reach('tools/mkrootfs.mjs', (f, d) => lazy.has(`${f} ${d}`));
   const isStep = (f: string) => f === RUNNER || path.posix.dirname(f) === STEPS_DIR;
-  const memo = new Map<string, Set<string>>();
-  const closure = (file: string): Set<string> =>
-    memo.get(file) ?? (memo.set(file, reach(file, isStep(file) ? (f, d) => image.has(f) && lazy.has(`${f} ${d}`) : () => false)).get(file) as Set<string>);
+  const madeWith = (f: string, d: string) => image.has(f) && lazy.has(`${f} ${d}`);
+  const asks = new Map(LAZY_IMPORTS.map((l) => [`${l.from} ${l.to}`, l.asks]));
   const texts = new Map<string, string>();
-  const local = (test: string): string => {
-    const own = testFile('unit', test) || testFile('integration', test) ? test : stepSource(test);
-    const mine = (f: string) => f.startsWith('tests/') && !f.endsWith('.test.ts') && !isStep(f);
-    if (!texts.has(test)) texts.set(test, [...closure(own)].filter((f) => f === own || mine(f)).map((f) => fs.readFileSync(path.join(root, f), 'utf8')).join('\n'));
-    return texts.get(test) as string;
+  // A file's own code: it and what it reaches of tests/ besides other tests and steps (src/ reaches nothing of tests/).
+  const own = (file: string): string => {
+    if (!texts.has(file)) {
+      const mine = (f: string) => f === file || (f.startsWith('tests/') && !f.endsWith('.test.ts') && !isStep(f));
+      const seen = reach(file, (f, d) => asks.has(`${f} ${d}`) || (isStep(file) && madeWith(f, d)));
+      texts.set(file, [...seen].filter(mine).map((f) => fs.readFileSync(path.join(root, f), 'utf8')).join('\n'));
+    }
+    return texts.get(file) as string;
   };
+  const memo = new Map<string, Set<string>>();
+  const closure = (file: string): Set<string> => {
+    const skip = (f: string, d: string) => (isStep(file) && madeWith(f, d)) || asks.get(`${f} ${d}`)?.test(own(file)) === false;
+    if (!memo.has(file)) memo.set(file, reach(file, skip));
+    return memo.get(file) as Set<string>;
+  };
+  const local = (test: string): string => own(testFile('unit', test) || testFile('integration', test) ? test : stepSource(test));
   const steps = [...list.filter((f) => path.posix.dirname(f) === STEPS_DIR && f.endsWith('.mjs')).map((f) => path.posix.basename(f)), OWN_STEPS].sort();
   const uses = new Map(steps.map((s) => [s, new Set(Object.keys(USES).filter((k) => USES[k].source.test(local(s))))]));
   return {
