@@ -11,7 +11,7 @@
 
 import type { AppInfo } from '../display/apps.ts';
 import type { Capture, InputEvent, InputOptions, WindowChange, WindowInfo } from '../display/index.ts';
-import { KEY_CODES, keyFor } from '../display/keys.ts';
+import { KEY_CODES, keyFor, typedKeys } from '../display/keys.ts';
 import { fitWithin } from '../display/pixels.ts';
 import { isH5BoxError } from '../api/link.ts';
 import { DESKTOP_MAX_PIXELS, DESKTOP_MAX_SIDE, type DisplayOps, type Rect, type WaitUntil, type WindowMatch } from './display-ops.ts';
@@ -87,19 +87,6 @@ function combo(codes: string[], times = 1): InputEvent[] {
   const down = codes.map((key): InputEvent => ({ type: 'key', key, pressed: true }));
   const up = [...codes].reverse().map((key): InputEvent => ({ type: 'key', key, pressed: false }));
   return Array.from({ length: times }, () => [...down, ...up]).flat();
-}
-
-/** Key events typing `text` on the display's US keymap, or null when any character needs an input method. */
-function typeKeys(text: string): InputEvent[] | null {
-  const out: InputEvent[] = [];
-  for (const ch of text) {
-    const k = keyFor(ch);
-    if (!k) return null;
-    if (k.shift) out.push({ type: 'key', key: 'ShiftLeft', pressed: true });
-    out.push({ type: 'key', key: k.code, pressed: true }, { type: 'key', key: k.code, pressed: false });
-    if (k.shift) out.push({ type: 'key', key: 'ShiftLeft', pressed: false });
-  }
-  return out;
 }
 
 // --- the tools ------------------------------------------------------------------------------
@@ -405,7 +392,7 @@ export class Desktop {
         if (typeof a.text !== 'string' || a.text === '') throw new ToolError('type needs text');
         // Keyable ASCII goes on wl_keyboard, the same protocol as shortcuts (key), avoiding cross-protocol reordering
         // with zwp_text_input_v3; non-ASCII still uses text input.
-        const typed = typeKeys(a.text) ?? [{ type: 'text', text: a.text }];
+        const typed = typedKeys(a.text) ?? [{ type: 'text', text: a.text }];
         return one([[...(await at()), ...typed]], `typed ${[...a.text].length} character(s)`);
       }
       case 'wait': {

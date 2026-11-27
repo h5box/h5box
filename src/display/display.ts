@@ -32,7 +32,7 @@ import { Clipboard, type HostData, hostData, MAX_DATA, textData } from './clipbo
 import { DECIDE_MS, type DropData, dropData, Drags } from './dnd.ts';
 import type { DisplayHost, FileHandle, GpuLink } from './host.ts';
 import { keymapText, Modifiers } from './keymap.ts';
-import { BUTTON_CODES, KEY_CODES, keyFor } from './keys.ts';
+import { BUTTON_CODES, KEY_CODES, keyFor, typedKeys } from './keys.ts';
 import { packageFile, type PackageFile } from './packages.ts';
 import { encodePng } from './png.ts';
 import { convert, fitWithin } from './pixels.ts';
@@ -3354,17 +3354,11 @@ export class Display implements ClientHost {
         const { text } = e;
         if (typeof text !== 'string') throw new DisplayError(EINVAL, 'input: text is not a string');
         // Where no text input is enabled, typed with the keymap's keys: decided now, so that a batch is all or nothing.
-        const keyless = page || this.textInputs.enabled() ? undefined : [...text].find((ch) => !keyFor(ch));
+        const keyless = page || this.textInputs.enabled() || typedKeys(text) ? undefined : [...text].find((ch) => !keyFor(ch));
         if (keyless !== undefined) throw new DisplayError(EINVAL, `input: the program with the keyboard has no text input enabled (zwp_text_input_v3), and no key types ${JSON.stringify(keyless)}`);
         return () => {
           if (this.textInputs.commit(text) || page) return;
-          for (const ch of text) {
-            const k = keyFor(ch);
-            if (!k) continue;
-            const keys: InputEvent[] = [{ type: 'key', key: k.code, pressed: true }, { type: 'key', key: k.code, pressed: false }];
-            const shift: InputEvent[] = k.shift ? [{ type: 'key', key: 'ShiftLeft', pressed: true }] : [];
-            for (const key of [...shift, ...keys, ...shift.map((s) => ({ ...s, pressed: false }))]) this.check(key)();
-          }
+          for (const key of typedKeys(text) ?? []) this.check(key)();
         };
       }
       case 'preedit': {
