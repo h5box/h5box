@@ -255,6 +255,7 @@ Error [RuntimeError]: unreachable
 - **没在盒里复现。** 本机只有 4 核，凑不出门槛那种超订。建议在工作站上跑：
   1. 把门槛的集成一道照常 11 路跑，同时只循环 `nodejs-vite.test.ts` 与 `nodejs-frontend.test.ts` 里的构建用例（比如各 30 次），记 panic 的次数，作为基线；
   2. 换上 Vite 8.4.0 的夹具，同样跑，期望 0 次；
+     （11-27 在工作站做了这一步，5d25c88：大工程 6 个盒子各 5 次，与集成一道的 24 个文件 11 路同时跑，30 次全部成功、0 次 panic；第 1 步的旧夹具基线没跑。）
   3. 想单独看运行时的缓解，就用旧夹具、改 `sched_yield` 之后再跑一遍。
 - **浏览器里没验证。** 浏览器里同一套 `wasi.ts`，`sched_yield` 同样是空操作，机理一样；浏览器的 Worker 都是真线程，
   页面多开时同样超订。浏览器一侧有 Vite 构建的步骤是 `tests/e2e/steps/65-vite-react.mjs`、`66-tailwind.mjs`，可以在 Chromium、Firefox 里多开几页循环这两步，同样数 panic。
