@@ -27,6 +27,7 @@ import { Guard, checkToken, refuse } from '../src/node/guard.ts';
 import {
   SECRET_PATTERN,
   SHARE_ID_LENGTH,
+  TUNNEL_CREDIT,
   TUNNEL_DATA,
   Tunnel,
   TunnelError,
@@ -85,12 +86,23 @@ export interface Relay {
   readonly connections: number;
   /** Pages connected now. */
   readonly clients: number;
+  /** Bytes waiting now to go out to pages, all of them (at most MAX_BACKLOG and a DATA per stream each). */
+  readonly backlog: number;
   /** Stops listening and drops every connection. */
   close(): Promise<void>;
 }
 
 /** Bytes read from a public connection ahead of the tunnel before reading pauses. */
 const HIGH_WATER = 64 * 1024;
+/**
+ * Bytes waiting to go out to a page beyond which its streams stop reading their visitors (TunnelOptions.room), until
+ * it is below again (looked at every ROOM_POLL_MS): one stream's whole credit (TUNNEL_CREDIT x TUNNEL_DATA), so one
+ * stream still moves a full credit per round trip while a page keeps up. A page that does not read then holds the relay
+ * to this plus at most one DATA per stream that had read before (each checks before it reads), whatever credit it
+ * gives; its visitors' connections stop at TCP.
+ */
+export const MAX_BACKLOG = TUNNEL_CREDIT * TUNNEL_DATA;
+const ROOM_POLL_MS = 10;
 /** How long a refused connection may take to go away by itself. */
 const LINGER_MS = 5000;
 const EMPTY = new Uint8Array(0);
@@ -287,6 +299,22 @@ export async function startRelay(opts: RelayOptions): Promise<Relay> {
   };
 
   wss.on('connection', (ws: WebSocket, address: string) => {
+    // Streams waiting for the page to take what was sent (TunnelOptions.room); they go on as well once it is closed.
+    let waiting: (() => void)[] = [];
+    let poll: ReturnType<typeof setInterval> | null = null;
+    const full = (): boolean => ws.readyState === 1 && ws.bufferedAmount > MAX_BACKLOG;
+    const room = (): Promise<void> | null => {
+      if (!full()) return null;
+      poll ??= setInterval(() => {
+        if (full()) return;
+        clearInterval(poll as ReturnType<typeof setInterval>);
+        poll = null;
+        const go = waiting;
+        waiting = [];
+        for (const resolve of go) resolve();
+      }, ROOM_POLL_MS);
+      return new Promise((resolve) => waiting.push(resolve));
+    };
     const client: Client = {
       ws,
       address,
@@ -294,6 +322,7 @@ export async function startRelay(opts: RelayOptions): Promise<Relay> {
         send: (p) => {
           if (ws.readyState === 1) ws.send(p);
         },
+        room,
       }),
       shares: new Set(),
       alive: true,
@@ -455,6 +484,11 @@ export async function startRelay(opts: RelayOptions): Promise<Relay> {
     },
     get clients() {
       return guard.size;
+    },
+    get backlog() {
+      let n = 0;
+      for (const c of clients) n += c.ws.bufferedAmount;
+      return n;
     },
     close: async () => {
       clearInterval(heartbeat);

@@ -229,6 +229,30 @@ describe('tunnel', () => {
     p.receive(encodePacket(WISP_DATA, 99, new Uint8Array(1)));
   });
 
+  it('refuses credit beyond TUNNEL_CREDIT or given again before it is spent, and reads no endpoint while there is no room', async () => {
+    assert.throws(() => new Tunnel({ send: () => {} }).receive(encodeContinue(0, TUNNEL_CREDIT + 1)), /initial credit/);
+    let room: Promise<void> | null = new Promise<void>(() => {});
+    const sent: number[] = [];
+    const relay = new Tunnel({ send: (p) => void sent.push(decodePacket(p)?.type ?? -1), room: () => room });
+    relay.receive(encodeContinue(0, TUNNEL_CREDIT));
+    const v = new MemEnd();
+    v.feed('x'.repeat(10));
+    const id = relay.open('s', 80, v);
+    await sleep(20);
+    assert.equal(v.reads, 0);
+    assert.throws(() => relay.receive(encodeContinue(id, TUNNEL_CREDIT)), /unspent/);
+    assert.throws(() => relay.receive(encodeContinue(id, 0xffffffff)), /unspent/);
+    // With room, one DATA goes; the rest of the credit stays unspent.
+    room = null;
+    const open = new Tunnel({ send: (p) => void sent.push(decodePacket(p)?.type ?? -1) });
+    open.receive(encodeContinue(0, TUNNEL_CREDIT));
+    const w = new MemEnd();
+    w.feed('y');
+    const id2 = open.open('s', 80, w);
+    await until('a read', () => w.reads === 1);
+    assert.throws(() => open.receive(encodeContinue(id2, 1)), /unspent/);
+  });
+
   it('derives share ids from secrets: 160 bits, lower-case base32', async () => {
     const a = await shareId('a-secret-of-enough-length');
     assert.match(a, new RegExp(`^[a-z2-7]{${SHARE_ID_LENGTH}}$`));
