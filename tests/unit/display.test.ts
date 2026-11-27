@@ -4278,7 +4278,7 @@ describe('display: synced input (InputOptions.sync)', () => {
   });
 
   it('wakes sync immediately when the client disconnects or the user takes over, and bounds silence by timeout', async () => {
-    const { host, display } = start({ width: 200, height: 200 });
+    const { host, display, logs } = start({ width: 200, height: 200 });
     const p = attachPage(display);
     try {
       const c = await connect(host);
@@ -4306,9 +4306,20 @@ describe('display: synced input (InputOptions.sync)', () => {
       const silent = await connect(host, 8);
       const sIds = await silent.setup();
       await silent.window(host, sIds, 40, 30, solid(40, 30, BLUE));
+      silent.events();
       const t2 = performance.now();
       await display.input([{ type: 'key', key: 'KeyC', pressed: true }, { type: 'key', key: 'KeyC', pressed: false }], { sync: true });
       assert.ok(performance.now() - t2 >= 200, 'waited for silent client until timeout');
+      assert.equal(logs.filter((m) => /process 8\) did not answer a ping within 500 ms; the input goes on/.test(m)).length, 1, logs.join('\n'));
+
+      // A program that answers but does not draw again: waits as long, says nothing.
+      const s3 = display.input([{ type: 'key', key: 'KeyD', pressed: true }, { type: 'key', key: 'KeyD', pressed: false }], { sync: true });
+      await tick();
+      const ping = silent.events().findLast((e) => e.id === sIds.wm && e.name === 'ping');
+      assert.ok(ping);
+      silent.request(sIds.wm, 'pong', [ping.args[0]]);
+      await s3;
+      assert.equal(logs.filter((m) => m.includes('did not answer a ping')).length, 1, logs.join('\n'));
     } finally {
       p.close();
       display.detach();

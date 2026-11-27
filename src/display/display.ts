@@ -3120,7 +3120,7 @@ export class Display implements ClientHost {
     const agent = this.fromAgent(options);
     this.feed(events, false);
     if (agent) this.agentDid(events);
-    const target = options?.sync ? (this.keyboardOn?.client ?? this.pointerOn?.client ?? null) : null;
+    const target = options?.sync ? (this.keyboardOn ?? this.pointerOn) : null;
     const synced = target ? this.waitSynced(target) : null;
     return synced ? this.dropping.then(() => synced) : this.dropping;
   }
@@ -3130,7 +3130,8 @@ export class Display implements ClientHost {
    * UI frame), bounded by SYNC_MS; wakes early if the client goes or the user takes over. Flushing here writes the
    * input events and ping together in one socket send so they arrive in strict wire order.
    */
-  private waitSynced(client: Client): Promise<void> {
+  private waitSynced(target: Surface): Promise<void> {
+    const client = target.client;
     const wm = this.wmBases.get(client)?.values().next().value;
     if (!wm || client.dead) {
       client.flush();
@@ -3145,7 +3146,13 @@ export class Display implements ClientHost {
         if (this.syncWaiters.delete(waiter)) resolve();
       };
       const waiter = { client, serial, ponged: false, done };
-      const timer = setTimeout(done, SYNC_MS);
+      const timer = setTimeout(() => {
+        if (!waiter.ponged) {
+          const w = this.windowOf(target);
+          this.log_(`display: input sync: the program of ${w ? `window ${w.id} "${w.top.title}"` : 'a surface'} (process ${client.pid}) did not answer a ping within ${SYNC_MS} ms; the input goes on`);
+        }
+        done();
+      }, SYNC_MS);
       (timer as { unref?: () => void }).unref?.();
       this.syncWaiters.add(waiter);
     });
