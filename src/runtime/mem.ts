@@ -1,7 +1,7 @@
 // Access to a process's linear memory from the runtime (the JavaScript side of
 // a process worker).
 
-import { utf8Decode, utf8Encode } from '../shared/codec.ts';
+import { decodeOsBytes, encodeOsBytes } from '../shared/codec.ts';
 
 export class Mem {
   readonly memory: WebAssembly.Memory;
@@ -99,7 +99,7 @@ export class Mem {
       }
       return String.fromCharCode.apply(null, u8.subarray(ptr, end) as unknown as number[]);
     }
-    return utf8Decode(u8.subarray(ptr, end));
+    return decodeOsBytes(u8.subarray(ptr, end));
   }
 
   /** Reads a NULL-terminated array of string pointers (argv / envp). */
@@ -121,7 +121,7 @@ export class Mem {
    * does not fit.
    */
   writeCstr(ptr: number, s: string, max: number): number {
-    const bytes = utf8Encode(s);
+    const bytes = encodeOsBytes(s);
     if (bytes.byteLength + 1 > max) return -1;
     this.u8.set(bytes, ptr);
     this.u8[ptr + bytes.byteLength] = 0;

@@ -12,6 +12,7 @@
 // descriptor. A file made without MFD_ALLOW_SEALING starts sealed with F_SEAL_SEAL.
 
 import * as A from '../../shared/abi.ts';
+import { osBytesLength } from '../../shared/codec.ts';
 import { E, KError } from '../../shared/errno.ts';
 import type { KStat } from '../../shared/kcalls.ts';
 import { Mm } from '../mm.ts';
@@ -85,7 +86,7 @@ const filesystems = new WeakMap<FsHost, MemFs>();
 export function createMemfd(host: FsHost, name: string, flags: number, cred: Cred): File {
   // MFD_HUGETLB: there is no hugetlbfs here.
   if (flags & ~FLAGS || flags & A.MFD_HUGETLB || (flags & A.MFD_EXEC && flags & A.MFD_NOEXEC_SEAL)) throw new KError(E.INVAL);
-  if (new TextEncoder().encode(name).byteLength > NAME_MAX) throw new KError(E.INVAL);
+  if (osBytesLength(name) > NAME_MAX) throw new KError(E.INVAL);
   let fs = filesystems.get(host);
   if (!fs) {
     filesystems.set(host, (fs = new MemFs(host, 'tmpfs')));

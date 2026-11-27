@@ -26,6 +26,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { BytesSource, DEFAULT_CHUNK_SIZE, HEADER_SIZE, IMAGE_VERSION, encodeHeader, openImage } from '../src/kernel/fs/image.ts';
+import { decodeOsBytes } from '../src/shared/codec.ts';
+
+const SLASH = Buffer.from('/');
 
 const TYPE_BITS = {
   file: 0o100000,
@@ -52,9 +55,13 @@ export function entriesFromDirectory(hostDir, guestDir = '/', { mtime, keepOwner
     };
     if (st.isDirectory()) {
       entries.push({ ...base, type: 'dir' });
-      for (const name of fs.readdirSync(host).sort()) visit(path.join(host, name), guest === '/' ? `/${name}` : `${guest}/${name}`);
+      // Host paths as bytes: a name that is not UTF-8 goes into the image as itself (PEP 383 escapes, shared/codec.ts).
+      const names = fs.readdirSync(host, { encoding: 'buffer' }).map((raw) => ({ raw, name: decodeOsBytes(raw) }));
+      for (const { raw, name } of names.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
+        visit(Buffer.concat([host, SLASH, raw]), guest === '/' ? `/${name}` : `${guest}/${name}`);
+      }
     } else if (st.isSymbolicLink()) {
-      entries.push({ ...base, type: 'symlink', target: fs.readlinkSync(host) });
+      entries.push({ ...base, type: 'symlink', target: decodeOsBytes(fs.readlinkSync(host, { encoding: 'buffer' })) });
     } else if (st.isFile()) {
       const key = `${st.dev}:${st.ino}`;
       if (st.nlink > 1 && seen.has(key)) entries.push({ path: guest, type: 'link', target: seen.get(key) });
@@ -67,7 +74,7 @@ export function entriesFromDirectory(hostDir, guestDir = '/', { mtime, keepOwner
     }
     // Sockets only mean something while their server runs.
   };
-  visit(path.resolve(hostDir), normalize(guestDir));
+  visit(Buffer.from(path.resolve(hostDir)), normalize(guestDir));
   return entries;
 }
 

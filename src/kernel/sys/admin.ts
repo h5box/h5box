@@ -151,8 +151,8 @@ export function installAdminSyscalls(k: Kernel): void {
     sched.set(child, { policy: s.resetOnFork ? A.SCHED_OTHER : s.policy, resetOnFork: false, affinity: s.affinity });
   });
 
-  const targetTask = (task: Task, pid: number, modify: boolean): Task => {
-    if (pid < 0) throw new KError(E.INVAL);
+  const targetTask = (task: Task, pid: number, modify: boolean, negEsrch = false): Task => {
+    if (pid < 0) throw new KError(negEsrch ? E.SRCH : E.INVAL);
     const t = pid === 0 ? task : k.tasks.get(pid);
     if (!t) throw new KError(E.SRCH);
     if (modify) {
@@ -201,11 +201,11 @@ export function installAdminSyscalls(k: Kernel): void {
         return 0;
       }
       case 'getaffinity':
-        return stateOf(targetTask(task, pid, false)).affinity & online();
+        return stateOf(targetTask(task, pid, false, true)).affinity & online();
       case 'setaffinity': {
         const mask = BigInt.asUintN(64, a as bigint) & online();
         if (mask === 0n) throw new KError(E.INVAL);
-        stateOf(targetTask(task, pid, true)).affinity = mask;
+        stateOf(targetTask(task, pid, true, true)).affinity = mask;
         return 0;
       }
       case 'rr_interval':

@@ -223,6 +223,9 @@ export const MAP_STACK = 0x20000;
 export const MAP_FIXED_NOREPLACE = 0x100000;
 export const MREMAP_MAYMOVE = 1;
 export const MREMAP_FIXED = 2;
+export const MS_ASYNC = 1;
+export const MS_INVALIDATE = 2;
+export const MS_SYNC = 4;
 export const PAGE_SIZE = 4096;
 export const WASM_PAGE_SIZE = 65536;
 
@@ -253,6 +256,14 @@ export const TIOCSPTLCK = 0x40045431;
 export const TIOCGPTLCK = 0x80045439;
 export const TIOCGPTPEER = 0x5441;
 // --- end pty ---
+// File cloning / deduplication ioctls (linux/fs.h)
+export const FICLONE = 0x40049409;
+export const FICLONERANGE = 0x4020940d;
+export const FIDEDUPERANGE = 0xc0189436;
+export const SPLICE_F_MOVE = 1;
+export const SPLICE_F_NONBLOCK = 2;
+export const SPLICE_F_MORE = 4;
+export const SPLICE_F_GIFT = 8;
 
 // c_iflag
 export const IGNBRK = 0o1;

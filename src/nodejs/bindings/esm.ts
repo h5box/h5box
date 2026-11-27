@@ -25,6 +25,7 @@ import { applyEdits, type Edit } from '../edits.ts';
 import { createAwaitCache } from './awaitcache.ts';
 import { awaitEdits, MAY_AWAIT } from './awaits.ts';
 import { pausable } from './inspector.ts';
+import { imageStandins, standinFileKey } from './modules.ts';
 
 const kUninstantiated = 0;
 const kInstantiating = 1;
@@ -375,6 +376,15 @@ export function createModuleWrapBinding(
         this.hasTopLevelAwait = false;
         this.linked = true;
         return;
+      }
+      if (url.startsWith('file:')) {
+        const filename = decodeURIComponent(new rt.host.URL(url).pathname);
+        const { files, shared } = imageStandins(rt.sys, rt.execPath);
+        const key = standinFileKey(rt.sys, filename, files);
+        if (key) {
+          const replacement = rt.require('module').createRequire(shared)(shared).esm?.(key, filename);
+          if (typeof replacement === 'string') source = replacement;
+        }
       }
       this.shape = transform(source, url, hdo);
       this.hasTopLevelAwait = this.shape.hasTopLevelAwait;

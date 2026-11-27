@@ -3,7 +3,7 @@
 // example programs' desktop entries (tools/toolchain/desktop/<name>.desktop) with the generic icon (desktop/app.svg)
 // as <name>.svg; and for foot, whose desktop entry is its release's (build-foot.sh), the terminal icon
 // (desktop/foot.svg, and foot.png, its picture at 48x48) in place of the release's, which is CC BY-SA 4.0.
-// WordCraft uses its upstream SVG, copied next to its Wasm by build-craft.sh.
+// WordCraft and GridCraft use their upstream SVGs, copied next to their Wasm by build-craft.sh.
 // mkrootfs takes them into an image with their programs (desktopEntries, docs/desktop.md). Files there already are
 // replaced; the same inputs give the same bytes.
 //
@@ -19,12 +19,17 @@ if (!apps || !fs.existsSync(apps)) {
   process.exit(2);
 }
 const icon = fs.readFileSync(path.join(here, 'app.svg'));
+const UPSTREAM_ICONS = new Map([
+  ['wordcraft', 'WordCraft'],
+  ['gridcraft', 'GridCraft'],
+]);
 for (const f of fs.readdirSync(here).sort()) {
   const name = f.endsWith('.desktop') ? f.slice(0, -'.desktop'.length) : null;
   if (!name || !fs.existsSync(path.join(apps, `${name}.wasm`))) continue;
   const svg = path.join(apps, `${name}.svg`);
-  if (name === 'wordcraft') {
-    if (!fs.existsSync(svg)) throw new Error(`stage WordCraft's built icon at ${svg}`);
+  const upstream = UPSTREAM_ICONS.get(name);
+  if (upstream) {
+    if (!fs.existsSync(svg)) throw new Error(`stage ${upstream}'s built icon at ${svg}`);
   } else {
     fs.writeFileSync(svg, icon);
   }

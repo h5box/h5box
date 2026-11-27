@@ -51,6 +51,11 @@
 //         (mocha, chai, fs-extra); the suite itself, which the package does not
 //         publish, from the project's repository at the release's tag (git, the
 //         commit checked), in .upstream/better-sqlite3.
+//   pm, pm-wasm
+//         What the package-manager tests serve from a registry in the box
+//         (tests/integration/nodejs-pm.test.ts): pnpm 11, Yarn 1 and 4,
+//         Corepack and a few small packages; pnpm 12 with @pnpm/wasm, its
+//         stand-in.
 //
 // Usage: node tools/nodejs/fetch-fixtures.mjs [name...]   (needs the npm registry)
 

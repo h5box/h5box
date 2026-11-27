@@ -1,0 +1,868 @@
+Wire craft-dialogs FileService and FileChooser for Open, Save As, Export, Save a Copy and Insert Picture (always on WALI, GRIDCRAFT_FILE_DIALOG=builtin on native).
+
+diff --git a/apps/gridcraft/src/main.rs b/apps/gridcraft/src/main.rs
+index 2ef3d8e..0997351 100644
+--- a/apps/gridcraft/src/main.rs
++++ b/apps/gridcraft/src/main.rs
+@@ -44,6 +44,7 @@ use serde_json::json;
+ struct App {
+     app: SheetApp,
+     windows: DocWindows,
++    file_panels: Option<craft_dialogs::service::FilePanels>,
+     #[cfg(target_os = "macos")]
+     menu: Option<native_menu::NativeMenu>,
+     #[cfg(target_os = "macos")]
+@@ -112,6 +113,14 @@ impl eframe::App for App {
+     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+         gridcraft_ui_egui::framework::before_ui(ui.ctx(), &*frame);
+         self.windows.show(&mut self.app, ui);
++        if let Some(panels) = &mut self.file_panels {
++            let before_modal = self.app.framework_dialogs.shows_modal();
++            panels.pump_with(&mut self.app.framework_dialogs, Some(frame));
++            let answered = self.app.poll_file_picks();
++            if answered || self.app.framework_dialogs.shows_modal() != before_modal {
++                ui.ctx().request_repaint();
++            }
++        }
+     }
+     #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
+     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+@@ -190,7 +199,14 @@ fn read_clipboard<T>(
+     read(clipboard.as_mut()?).ok()
+ }
+ 
+-fn services() -> Services {
++fn use_builtin_file_chooser() -> bool {
++    cfg!(all(target_arch = "wasm32", target_os = "linux"))
++        || std::env::var("GRIDCRAFT_FILE_DIALOG").is_ok_and(|v| v.trim().eq_ignore_ascii_case("builtin"))
++}
++
++fn services(builtin_chooser: bool) -> Services {
++    #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++    let _ = builtin_chooser;
+     // Keep the owner alive: X11/Wayland serve clipboard data from this handle.
+     let clipboard: Rc<RefCell<Option<arboard::Clipboard>>> = Rc::default();
+     let (html_clipboard, text_clipboard, image_clipboard) = (clipboard.clone(), clipboard.clone(), clipboard.clone());
+@@ -209,39 +225,45 @@ fn services() -> Services {
+             image::RgbaImage::from_raw(u32::try_from(image.width).ok()?, u32::try_from(image.height).ok()?, image.bytes.into_owned())
+         })),
+         #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+-        pick_open: Some(Box::new(|| {
+-            rfd::FileDialog::new()
+-                .add_filter("Spreadsheets", &["xlsx", "xlsm", "xls", "xlsb", "ods", "csv", "tsv", "txt", "slk", "json"])
+-                .add_filter("Excel Workbook", &["xlsx", "xlsm"])
+-                .add_filter("Excel 97-2003 Workbook (import)", &["xls"])
+-                .add_filter("Excel Binary Workbook (data import)", &["xlsb"])
+-                .add_filter("OpenDocument Spreadsheet (data import)", &["ods"])
+-                .add_filter("CSV", &["csv"])
+-                .pick_file()
+-                .and_then(|p| p.to_str().map(str::to_string))
+-        })),
++        pick_open: (!builtin_chooser).then(|| -> Box<dyn Fn() -> Option<String>> {
++            Box::new(|| {
++                rfd::FileDialog::new()
++                    .add_filter("Spreadsheets", &["xlsx", "xlsm", "xls", "xlsb", "ods", "csv", "tsv", "txt", "slk", "json"])
++                    .add_filter("Excel Workbook", &["xlsx", "xlsm"])
++                    .add_filter("Excel 97-2003 Workbook (import)", &["xls"])
++                    .add_filter("Excel Binary Workbook (data import)", &["xlsb"])
++                    .add_filter("OpenDocument Spreadsheet (data import)", &["ods"])
++                    .add_filter("CSV", &["csv"])
++                    .pick_file()
++                    .and_then(|p| p.to_str().map(str::to_string))
++            })
++        }),
+         #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+-        pick_picture: Some(Box::new(|| {
+-            rfd::FileDialog::new()
+-                .add_filter("Pictures (PNG, JPEG)", &["png", "jpg", "jpeg"])
+-                .pick_file()
+-                .and_then(|p| p.to_str().map(str::to_string))
+-        })),
++        pick_picture: (!builtin_chooser).then(|| -> Box<dyn Fn() -> Option<String>> {
++            Box::new(|| {
++                rfd::FileDialog::new()
++                    .add_filter("Pictures (PNG, JPEG)", &["png", "jpg", "jpeg"])
++                    .pick_file()
++                    .and_then(|p| p.to_str().map(str::to_string))
++            })
++        }),
+         #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+-        pick_save: Some(Box::new(|suggested: &str| {
+-            let path = std::path::Path::new(suggested);
+-            let stem = path.file_stem().and_then(std::ffi::OsStr::to_str).unwrap_or("Book1").to_string();
+-            // The suggested name's type (an export asks for .pdf, .csv or .html) comes first.
+-            const TYPES: [(&str, &str); 4] =
+-                [("Excel Workbook (.xlsx)", "xlsx"), ("CSV UTF-8 (.csv)", "csv"), ("Web Page (.html)", "html"), ("PDF (.pdf)", "pdf")];
+-            let ext = path.extension().and_then(std::ffi::OsStr::to_str).map(str::to_ascii_lowercase).filter(|e| TYPES.iter().any(|(_, x)| x == e));
+-            let ext = ext.unwrap_or_else(|| "xlsx".to_string());
+-            let mut dialog = rfd::FileDialog::new().set_file_name(format!("{stem}.{ext}"));
+-            for (label, x) in TYPES.iter().filter(|(_, x)| *x == ext).chain(TYPES.iter().filter(|(_, x)| *x != ext)) {
+-                dialog = dialog.add_filter(*label, &[*x]);
+-            }
+-            dialog.save_file().and_then(|p| p.to_str().map(str::to_string))
+-        })),
++        pick_save: (!builtin_chooser).then(|| -> Box<dyn Fn(&str) -> Option<String>> {
++            Box::new(|suggested: &str| {
++                let path = std::path::Path::new(suggested);
++                let stem = path.file_stem().and_then(std::ffi::OsStr::to_str).unwrap_or("Book1").to_string();
++                // The suggested name's type (an export asks for .pdf, .csv or .html) comes first.
++                const TYPES: [(&str, &str); 4] =
++                    [("Excel Workbook (.xlsx)", "xlsx"), ("CSV UTF-8 (.csv)", "csv"), ("Web Page (.html)", "html"), ("PDF (.pdf)", "pdf")];
++                let ext = path.extension().and_then(std::ffi::OsStr::to_str).map(str::to_ascii_lowercase).filter(|e| TYPES.iter().any(|(_, x)| x == e));
++                let ext = ext.unwrap_or_else(|| "xlsx".to_string());
++                let mut dialog = rfd::FileDialog::new().set_file_name(format!("{stem}.{ext}"));
++                for (label, x) in TYPES.iter().filter(|(_, x)| *x == ext).chain(TYPES.iter().filter(|(_, x)| *x != ext)) {
++                    dialog = dialog.add_filter(*label, &[*x]);
++                }
++                dialog.save_file().and_then(|p| p.to_str().map(str::to_string))
++            })
++        }),
+         #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+         open_url: Some(Box::new(|url: &str| open_with_system(url))),
+         #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+@@ -507,7 +529,8 @@ fn main() -> eframe::Result<()> {
+     {
+         log::warn!("sample {s}: {e}");
+     }
+-    let mut app = SheetApp::new(session, services());
++    let builtin_chooser = use_builtin_file_chooser();
++    let mut app = SheetApp::new(session, services(builtin_chooser));
+     app.watch_desktop_theme();
+     // The updater is a stable-only service: a nightly is installed, replaced and updated by the
+     // Launcher, so it never checks for one, never prompts and never writes craft-update's state.
+@@ -620,10 +643,18 @@ fn main() -> eframe::Result<()> {
+                         Err(e) => log::error!("control channel on port {port}: {e}"),
+                     }
+                 }
++                let ctx = cc.egui_ctx.clone();
++                let file_panels = builtin_chooser.then(|| {
++                    let (files, panels) =
++                        craft_dialogs::service::FileService::new(craft_dialogs::Wake::new(move || ctx.request_repaint()));
++                    app.set_files(files);
++                    panels
++                });
+                 let windows = DocWindows::new(&mut app, window_builder.clone(), DocWindows::platform_quits_with_last_window());
+                 Ok(Box::new(App {
+                     app,
+                     windows,
++                    file_panels,
+                     #[cfg(target_os = "macos")]
+                     menu: None,
+                     #[cfg(target_os = "macos")]
+diff --git a/crates/ui-egui/src/app.rs b/crates/ui-egui/src/app.rs
+index aa5e764..a72c0f4 100644
+--- a/crates/ui-egui/src/app.rs
++++ b/crates/ui-egui/src/app.rs
+@@ -16,6 +16,8 @@ mod commands;
+ mod editing;
+ #[cfg(test)]
+ pub(crate) use editing::{DRAFT_CODE_HIDDEN, DRAFT_SHEET_GONE};
++mod file_chooser;
++pub(crate) use file_chooser::PendingFilePick;
+ mod files;
+ mod fonts;
+ mod input;
+@@ -91,6 +93,7 @@ impl SheetApp {
+             updates_rt: Default::default(),
+             framework_dialogs: Default::default(),
+             framework_host: crate::framework::host(),
++            pending_file_pick: None,
+         }
+     }
+ 
+@@ -143,8 +146,9 @@ impl SheetApp {
+         self.poll_printing(ctx);
+         #[cfg(not(target_family = "wasm"))]
+         updates_ui::tick(self, ctx);
+-        // Files read asynchronously (web file picker, dropped files).
++        // Files read asynchronously (web file picker, dropped files, built-in chooser).
+         self.poll_async_opens();
++        self.poll_file_picks();
+         self.autosave(ctx);
+         self.update_title(ctx);
+         self.request_hidden_paint(ctx);
+diff --git a/crates/ui-egui/src/app/commands.rs b/crates/ui-egui/src/app/commands.rs
+index 68694b0..3d2c28a 100644
+--- a/crates/ui-egui/src/app/commands.rs
++++ b/crates/ui-egui/src/app/commands.rs
+@@ -128,7 +128,7 @@ impl SheetApp {
+         }
+         // Menu-style Export as PDF with no file named: ask where to save, like Save As does.
+         // Programmatic callers use `run` and keep getting the PDF bytes back.
+-        if id == "file.exportPdf" && self.services.pick_save.is_some() && params.get("path").and_then(Json::as_str).is_none_or(str::is_empty) {
++        if id == "file.exportPdf" && self.has_save_picker() && params.get("path").and_then(Json::as_str).is_none_or(str::is_empty) {
+             return self.export_pdf_with_picker(params);
+         }
+         // Menu-style AutoSum on one cell proposes its formula in the editor with the range
+@@ -452,10 +452,12 @@ impl SheetApp {
+             "open" => {
+                 if let Some(start) = &self.services.open_async {
+                     start();
+-                } else if let Some(pick) = &self.services.pick_open
+-                    && let Some(path) = pick()
+-                {
+-                    self.open_path(&path);
++                } else if let Some(pick) = &self.services.pick_open {
++                    if let Some(path) = pick() {
++                        self.open_path(&path);
++                    }
++                } else if self.uses_builtin_file_chooser() {
++                    self.pick_open_builtin();
+                 }
+             }
+             "saveAs" => {
+@@ -465,6 +467,8 @@ impl SheetApp {
+                         let path = if std::path::Path::new(&path).extension().is_none() { format!("{path}.xlsx") } else { path };
+                         self.run_or_alert("file.save", json!({"path": path}));
+                     }
++                } else if self.uses_builtin_file_chooser() {
++                    self.pick_save_as_builtin(&suggested);
+                 } else if self.services.download.is_some()
+                     && let Ok(r) = self.run("file.saveBytes", json!({"format": "xlsx"}))
+                     && let Some(dl) = &self.services.download
+diff --git a/crates/ui-egui/src/app/file_chooser.rs b/crates/ui-egui/src/app/file_chooser.rs
+new file mode 100644
+index 0000000..0929ac8
+--- /dev/null
++++ b/crates/ui-egui/src/app/file_chooser.rs
+@@ -0,0 +1,325 @@
++//! Built-in file chooser over `craft-host`'s [`Files`](craft_host::Files) service (`craft-dialogs`).
++//!
++//! Used unconditionally on WALI (the box has no desktop portal or `rfd` backend) and on native
++//! builds when `GRIDCRAFT_FILE_DIALOG=builtin` is set. Every file action (Open, Save As, Export,
++//! Save a Copy, Insert Picture) queues a [`PickRequest`] with `fallback(true)` so `FilePanels`
++//! shows the in-app `FileChooser` on [`SheetApp::framework_dialogs`].
++
++use std::ffi::OsStr;
++use std::path::{Path, PathBuf};
++
++use craft_host::{PickId, PickRequest, Picked};
++
++use super::{Json, SheetApp, json};
++
++/// What to do when an outstanding built-in file pick answers.
++pub(crate) enum FilePickAction {
++    Open,
++    SaveAs,
++    Export { fmt: String, params: Json, close_backstage: bool },
++    SaveCopy { fmt: String },
++    Picture,
++}
++
++/// One queued built-in file chooser request waiting for its answer.
++pub(crate) struct PendingFilePick {
++    id: PickId,
++    action: FilePickAction,
++}
++
++const SAVE_TYPES: [(&str, &str); 4] = [
++    ("Excel Workbook (.xlsx)", "xlsx"),
++    ("CSV UTF-8 (.csv)", "csv"),
++    ("Web Page (.html)", "html"),
++    ("PDF (.pdf)", "pdf"),
++];
++
++fn save_filter_label(fmt: &str) -> &'static str {
++    SAVE_TYPES.iter().find(|(_, ext)| *ext == fmt).map_or("All Files", |(label, _)| *label)
++}
++
++fn stem_of(name: &str) -> String {
++    Path::new(name).file_stem().and_then(OsStr::to_str).unwrap_or("Book1").to_string()
++}
++
++impl SheetApp {
++    /// Whether this window uses the framework host's built-in file chooser instead of `rfd`.
++    pub(crate) fn uses_builtin_file_chooser(&self) -> bool {
++        self.framework_host.files().can_pick()
++    }
++
++    /// Whether any save file picker (native `rfd` or built-in `craft-dialogs`) is available.
++    pub(crate) fn has_save_picker(&self) -> bool {
++        self.services.pick_save.is_some() || self.uses_builtin_file_chooser()
++    }
++
++    /// Whether either a GridCraft dialog or a modal framework dialog (such as `FileChooser`) is open.
++    pub(crate) fn modal_dialog_open(&self) -> bool {
++        self.dialog.is_some() || self.framework_dialogs.shows_modal()
++    }
++
++    /// The parent folder of the active workbook's file, if saved on disk.
++    fn active_doc_folder(&self) -> Option<PathBuf> {
++        let path = self.session.active()?.path.as_deref()?;
++        Path::new(path).parent().filter(|p| !p.as_os_str().is_empty()).map(Path::to_path_buf)
++    }
++
++    fn queue_file_pick(&mut self, request: PickRequest, action: FilePickAction) {
++        if let Some(previous) = self.pending_file_pick.take() {
++            self.framework_host.files().forget(previous.id);
++        }
++        let id = self.framework_host.files().pick(request.fallback(true));
++        self.pending_file_pick = Some(PendingFilePick { id, action });
++    }
++
++    /// Opens the built-in chooser for File › Open.
++    pub(crate) fn pick_open_builtin(&mut self) {
++        let mut req = PickRequest::open("document")
++            .title(self.ui.language.tr("Open"))
++            .filter("Spreadsheets", &["xlsx", "xlsm", "xls", "xlsb", "ods", "csv", "tsv", "txt", "slk", "json"])
++            .filter("Excel Workbook", &["xlsx", "xlsm"])
++            .filter("Excel 97-2003 Workbook (import)", &["xls"])
++            .filter("Excel Binary Workbook (data import)", &["xlsb"])
++            .filter("OpenDocument Spreadsheet (data import)", &["ods"])
++            .filter("CSV", &["csv"]);
++        if let Some(dir) = self.active_doc_folder() {
++            req = req.default_directory(dir);
++        }
++        self.queue_file_pick(req, FilePickAction::Open);
++    }
++
++    /// Opens the built-in chooser for File › Save As.
++    pub(crate) fn pick_save_as_builtin(&mut self, suggested: &str) {
++        let path = Path::new(suggested);
++        let stem = stem_of(suggested);
++        let ext = path
++            .extension()
++            .and_then(OsStr::to_str)
++            .map(str::to_ascii_lowercase)
++            .filter(|e| SAVE_TYPES.iter().any(|(_, x)| x == e))
++            .unwrap_or_else(|| "xlsx".to_string());
++        let mut req = PickRequest::save("document")
++            .title(self.ui.language.tr("Save As"))
++            .file_name(format!("{stem}.{ext}"))
++            .suggested_extension(&ext)
++            .save_as(true);
++        for (label, x) in SAVE_TYPES.iter().filter(|(_, x)| *x == ext).chain(SAVE_TYPES.iter().filter(|(_, x)| *x != ext)) {
++            req = req.filter(*label, &[*x]);
++        }
++        if let Some(dir) = self.active_doc_folder() {
++            req = req.directory(dir);
++        }
++        self.queue_file_pick(req, FilePickAction::SaveAs);
++    }
++
++    /// Opens the built-in chooser to export the active workbook as `pdf`, `csv`, or `html`.
++    pub(crate) fn pick_export_builtin(&mut self, fmt: &str, params: Json, close_backstage: bool) {
++        let title = self.session.active().map(|d| d.display_title()).unwrap_or_else(|| "Book1".into());
++        let stem = stem_of(&title);
++        let mut req = PickRequest::save("export")
++            .title(self.ui.language.tr("Export"))
++            .file_name(format!("{stem}.{fmt}"))
++            .suggested_extension(fmt)
++            .filter(save_filter_label(fmt), &[fmt]);
++        if let Some(dir) = self.active_doc_folder() {
++            req = req.default_directory(dir);
++        }
++        self.queue_file_pick(req, FilePickAction::Export { fmt: fmt.to_string(), params, close_backstage });
++    }
++
++    /// Opens the built-in chooser for the title-bar Save a Copy dialog.
++    pub(crate) fn pick_save_copy_builtin(&mut self, fmt: &str, suggested: &str) {
++        let name = if suggested.is_empty() {
++            format!("Copy.{fmt}")
++        } else if suggested.ends_with(&format!(".{fmt}")) {
++            suggested.to_string()
++        } else {
++            format!("{suggested}.{fmt}")
++        };
++        let mut req = PickRequest::save("export")
++            .title(self.ui.language.tr("Save a Copy"))
++            .file_name(name)
++            .suggested_extension(fmt)
++            .filter(save_filter_label(fmt), &[fmt]);
++        if let Some(dir) = self.active_doc_folder() {
++            req = req.default_directory(dir);
++        }
++        self.queue_file_pick(req, FilePickAction::SaveCopy { fmt: fmt.to_string() });
++    }
++
++    /// Opens the built-in chooser for Insert › Picture › Browse….
++    pub(crate) fn pick_picture_builtin(&mut self) {
++        let mut req = PickRequest::open("picture")
++            .title(self.ui.language.tr("Insert Picture"))
++            .filter("Pictures (PNG, JPEG)", &["png", "jpg", "jpeg"]);
++        if let Some(dir) = self.active_doc_folder() {
++            req = req.default_directory(dir);
++        }
++        self.queue_file_pick(req, FilePickAction::Picture);
++    }
++
++    /// Applies any completed answer from the built-in file chooser. Returns `true` if a pick settled.
++    pub fn poll_file_picks(&mut self) -> bool {
++        let Some(id) = self.pending_file_pick.as_ref().map(|p| p.id) else {
++            return false;
++        };
++        let Some(picked) = self.framework_host.files().take_answer(id) else {
++            return false;
++        };
++        let Some(pending) = self.pending_file_pick.take() else {
++            return false;
++        };
++        self.finish_file_pick(pending.action, picked);
++        true
++    }
++
++    fn finish_file_pick(&mut self, action: FilePickAction, picked: Picked) {
++        let path = match picked {
++            Picked::Paths(paths) => paths.into_iter().next(),
++            Picked::Saved { path, .. } => Some(path),
++            Picked::Unavailable(why) | Picked::Failed(why) => {
++                self.alert(why);
++                return;
++            }
++            Picked::Cancelled | Picked::Downloaded(_) | Picked::Contents(_) => return,
++        };
++        let Some(path) = path.map(|p| p.to_string_lossy().into_owned()).filter(|p| !p.is_empty()) else {
++            return;
++        };
++        match action {
++            FilePickAction::Open => self.open_path(&path),
++            FilePickAction::SaveAs => {
++                let path = if Path::new(&path).extension().is_none() { format!("{path}.xlsx") } else { path };
++                match self.run("file.save", json!({"path": path})) {
++                    Ok(_) => self.backstage = None,
++                    Err(e) => self.alert(e),
++                }
++            }
++            FilePickAction::Export { fmt, mut params, close_backstage } => {
++                let id = match fmt.as_str() {
++                    "pdf" => "file.exportPdf",
++                    "csv" => "file.exportCsv",
++                    "html" => "file.exportHtml",
++                    _ => return,
++                };
++                let path = Path::new(&path).with_extension(&fmt).to_string_lossy().into_owned();
++                match &mut params {
++                    Json::Object(map) => {
++                        map.insert("path".into(), Json::String(path));
++                    }
++                    other => *other = json!({"path": path}),
++                }
++                match self.run(id, params) {
++                    Ok(_) => {
++                        if close_backstage {
++                            self.backstage = None;
++                        }
++                    }
++                    Err(e) => self.alert(e),
++                }
++            }
++            FilePickAction::SaveCopy { fmt } => {
++                let path = if Path::new(&path).extension().is_none() { format!("{path}.{fmt}") } else { path };
++                let id = match fmt.as_str() {
++                    "csv" => "file.exportCsv",
++                    "html" => "file.exportHtml",
++                    _ => "file.saveAs",
++                };
++                self.run_or_alert(id, json!({"path": path}));
++            }
++            FilePickAction::Picture => {
++                if let Some(d) = self.dialog.as_mut().filter(|d| d.name == "insertPicture") {
++                    d.values.remove("base64");
++                    let alt = Path::new(&path).file_name().and_then(OsStr::to_str).unwrap_or("");
++                    d.values.insert("alt".into(), json!(alt));
++                    d.values.insert("path".into(), json!(path));
++                }
++            }
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use std::path::PathBuf;
++    use std::sync::Arc;
++
++    use craft_host::{PickKind, Picked, ScriptedFiles};
++    use gridcraft_engine::Session;
++    use serde_json::json;
++
++    use crate::{Services, SheetApp, backstage};
++
++    fn test_app(files: Arc<ScriptedFiles>) -> SheetApp {
++        let mut session = Session::new();
++        session.new_workbook();
++        let mut app = SheetApp::new(session, Services::default());
++        app.set_files_arc(files);
++        app
++    }
++
++    #[test]
++    fn builtin_chooser_saves_opens_exports_and_picks_pictures() {
++        let dir = std::env::temp_dir().join(format!("gridcraft-chooser-test-{}", std::process::id()));
++        let _ = std::fs::remove_dir_all(&dir);
++        assert!(std::fs::create_dir_all(&dir).is_ok());
++        let saved = dir.join("budget.xlsx");
++        let csv = dir.join("budget.csv");
++        let pic = dir.join("logo.png");
++
++        let files = Arc::new(ScriptedFiles::answering([
++            Picked::Saved { path: saved.clone(), file_type: Some(0) },
++            Picked::Saved { path: csv.clone(), file_type: Some(0) },
++            Picked::Paths(vec![saved.clone()]),
++            Picked::Paths(vec![pic.clone()]),
++        ]));
++        let mut app = test_app(Arc::clone(&files));
++        assert!(app.uses_builtin_file_chooser());
++        assert!(app.has_save_picker());
++        assert!(app.run("cell.set", json!({"cell": "A1", "input": "42"})).is_ok());
++
++        app.open_backstage(backstage::Page::SaveAs);
++        app.open_dialog("saveAs", json!({}));
++        assert!(app.poll_file_picks());
++        assert!(saved.exists(), "Save As writes the chosen .xlsx file");
++        assert!(app.backstage.is_none(), "Backstage closes after Save As finishes");
++
++        app.open_backstage(backstage::Page::Export);
++        assert!(!backstage::export_as(&mut app, "csv"), "async export waits for the chooser answer");
++        assert!(app.poll_file_picks());
++        assert!(csv.exists(), "Export writes the chosen .csv file");
++        assert!(app.backstage.is_none(), "Backstage closes after Export finishes");
++
++        assert!(app.run("file.new", json!({})).is_ok());
++        app.open_dialog("open", json!({}));
++        assert!(app.poll_file_picks());
++        assert_eq!(app.session.active().and_then(|d| d.path.as_deref()), saved.to_str());
++
++        app.open_dialog("insertPicture", json!({}));
++        app.pick_picture_builtin();
++        assert!(app.poll_file_picks());
++        let dialog = app.dialog.as_ref();
++        assert_eq!(dialog.and_then(|d| d.values.get("path")).and_then(|v| v.as_str()), pic.to_str());
++        assert_eq!(dialog.and_then(|d| d.values.get("alt")).and_then(|v| v.as_str()), Some("logo.png"));
++
++        let reqs = files.requests();
++        assert_eq!(reqs.len(), 4);
++        assert!(reqs.iter().all(|r| r.fallback), "every built-in request forces the in-app chooser");
++        assert_eq!(reqs[0].kind, PickKind::Save);
++        assert_eq!(reqs[1].kind, PickKind::Save);
++        assert_eq!(reqs[2].kind, PickKind::Open);
++        assert_eq!(reqs[3].kind, PickKind::Open);
++
++        let _ = std::fs::remove_dir_all(&dir);
++    }
++
++    #[test]
++    fn cancelled_builtin_pick_leaves_backstage_open() {
++        let files = Arc::new(ScriptedFiles::answering([Picked::Cancelled, Picked::Paths(vec![PathBuf::new()])]));
++        let mut app = test_app(Arc::clone(&files));
++        app.open_backstage(backstage::Page::SaveAs);
++        app.open_dialog("saveAs", json!({}));
++        assert!(app.poll_file_picks());
++        assert!(app.backstage.is_some(), "cancelling Save As keeps Backstage open");
++    }
++}
+diff --git a/crates/ui-egui/src/app/keys.rs b/crates/ui-egui/src/app/keys.rs
+index 1facc5a..a2f1475 100644
+--- a/crates/ui-egui/src/app/keys.rs
++++ b/crates/ui-egui/src/app/keys.rs
+@@ -4,7 +4,7 @@ impl SheetApp {
+     pub(super) fn ribbon_keys(&mut self, ctx: &egui::Context) {
+         let before = self.keytips.prefix().map(str::to_string);
+         let enabled = self.editor.is_none()
+-            && self.dialog.is_none()
++            && !self.modal_dialog_open()
+             && self.message.is_none()
+             && self.name_box.is_none()
+             && !ctx.text_edit_focused()
+diff --git a/crates/ui-egui/src/app/print.rs b/crates/ui-egui/src/app/print.rs
+index 0cf6785..92f2e1b 100644
+--- a/crates/ui-egui/src/app/print.rs
++++ b/crates/ui-egui/src/app/print.rs
+@@ -22,7 +22,12 @@ impl SheetApp {
+         }
+         let title = self.session.active().map(|d| d.display_title()).unwrap_or_else(|| "Book1".into());
+         let stem = std::path::Path::new(&title).file_stem().and_then(std::ffi::OsStr::to_str).unwrap_or("Book1").to_string();
+-        let Some(pick) = &self.services.pick_save else { return };
++        let Some(pick) = &self.services.pick_save else {
++            if self.uses_builtin_file_chooser() {
++                self.pick_export_builtin("pdf", params, false);
++            }
++            return;
++        };
+         let Some(path) = pick(&format!("{stem}.pdf")) else { return };
+         // The picker may suggest a workbook extension; the export writes a PDF.
+         let path = std::path::Path::new(&path).with_extension("pdf").to_string_lossy().into_owned();
+diff --git a/crates/ui-egui/src/backstage.rs b/crates/ui-egui/src/backstage.rs
+index 9ba082a..048e0e9 100644
+--- a/crates/ui-egui/src/backstage.rs
++++ b/crates/ui-egui/src/backstage.rs
+@@ -258,7 +258,7 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
+         });
+     });
+     bs.text_edit_focused = ctx.text_edit_focused();
+-    if !typing && app.dialog.is_none() && app.message.is_none() && !egui::Popup::is_any_open(&ctx) && crate::framework::consume_escape(&ctx) {
++    if !typing && !app.modal_dialog_open() && app.message.is_none() && !egui::Popup::is_any_open(&ctx) && crate::framework::consume_escape(&ctx) {
+         out.close = true;
+     }
+     if let Some(page) = out.page {
+@@ -715,15 +715,15 @@ fn save_as(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &mut Outcom
+             .labelled_by(label.id);
+     });
+     ui.add_space(14.0);
+-    // Desktop: the system Save dialog. Web: the file downloads.
+-    let web = app.services.pick_save.is_none() && app.services.download.is_some();
++    // Desktop: the system Save dialog (or built-in chooser). Web: the file downloads.
++    let web = !app.has_save_picker() && app.services.download.is_some();
+     let label = if web { format!("{} (.{fmt})", lang.tr("Download")) } else { lang.tr("Browse…").to_string() };
+     if square_button(ui, Icon::OpenFolder, &label).clicked() && app.commit_edit(0, 0, false, false) {
+         if fmt == "xlsx" {
+             let before = app.session.active().map(|d| (d.path.clone(), d.is_dirty()));
+             app.open_dialog("saveAs", json!({}));
+             let after = app.session.active().map(|d| (d.path.clone(), d.is_dirty()));
+-            if after != before || app.services.pick_save.is_none() {
++            if after != before || !app.has_save_picker() {
+                 out.close = true;
+             }
+         } else if export_as(app, fmt) {
+@@ -779,6 +779,10 @@ pub fn export_as(app: &mut SheetApp, fmt: &str) -> bool {
+             }
+         };
+     }
++    if app.uses_builtin_file_chooser() {
++        app.pick_export_builtin(fmt, json!({}), true);
++        return false;
++    }
+     if app.services.download.is_none() {
+         app.message = Some(("GridCraft".into(), "Exporting needs a file picker, which this window doesn't have.".into()));
+         return false;
+diff --git a/crates/ui-egui/src/dialogs/show.rs b/crates/ui-egui/src/dialogs/show.rs
+index d2f1f0b..5484fcd 100644
+--- a/crates/ui-egui/src/dialogs/show.rs
++++ b/crates/ui-egui/src/dialogs/show.rs
+@@ -198,7 +198,11 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
+     };
+     let window = super::sort_dialog::window(window, &d.name, ctx, app.ui.language);
+     let (window, collapsed) = place_window(app, ctx, &mut d, window, window_id);
++    let framework_modal = app.framework_dialogs.shows_modal();
+     let shown = window.show(ctx, |ui| {
++            if framework_modal {
++                ui.disable();
++            }
+             if let Some(key) = &collapsed {
+                 let title = d.title.clone();
+                 ref_edit(app, ui, &mut d, key, RefLabel::Named(&title), (width - 40.0).min(380.0));
+@@ -285,18 +289,22 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
+                             d.values.insert("path".into(), json!(path));
+                         }
+                     }
+-                    if (app.services.pick_picture.is_some() || app.services.pick_picture_async.is_some()) && ui.button("Browse…").clicked() {
++                    if (app.services.pick_picture.is_some() || app.services.pick_picture_async.is_some() || app.uses_builtin_file_chooser())
++                        && ui.button("Browse…").clicked()
++                    {
+                         if let Some(start) = &app.services.pick_picture_async {
+                             let inbox = crate::Inbox::default();
+                             start(inbox.clone());
+                             d.picture_inbox = Some(inbox);
+-                        } else if let Some(pick) = &app.services.pick_picture
+-                            && let Some(path) = pick()
+-                        {
+-                            d.values.remove("base64");
+-                            let alt = std::path::Path::new(&path).file_name().and_then(std::ffi::OsStr::to_str).unwrap_or("");
+-                            d.values.insert("alt".into(), json!(alt));
+-                            d.values.insert("path".into(), json!(path));
++                        } else if let Some(pick) = &app.services.pick_picture {
++                            if let Some(path) = pick() {
++                                d.values.remove("base64");
++                                let alt = std::path::Path::new(&path).file_name().and_then(std::ffi::OsStr::to_str).unwrap_or("");
++                                d.values.insert("alt".into(), json!(alt));
++                                d.values.insert("path".into(), json!(path));
++                            }
++                        } else if app.uses_builtin_file_chooser() {
++                            app.pick_picture_builtin();
+                         }
+                     }
+                     ui.label("Description (optional):");
+@@ -307,7 +315,7 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
+                     if d.values.get("placement").and_then(Json::as_str) == Some("cell") {
+                         ui.label(egui::RichText::new("Fits inside the selected cell and moves with its content.").small());
+                     }
+-                    ok_cancel(ui, &mut confirm, &mut open);
++                    ok_cancel_enabled(ui, &mut confirm, &mut open, !framework_modal);
+                 }
+                 "pickList" => {
+                     let items: Vec<String> = app
+@@ -338,26 +346,31 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
+                     let mut path = d.values.get("path").and_then(Json::as_str).unwrap_or("").to_string();
+                     ui.text_edit_singleline(&mut path);
+                     d.values.insert("path".into(), json!(path.clone()));
+-                    ok_cancel(ui, &mut confirm, &mut open);
++                    ok_cancel_enabled(ui, &mut confirm, &mut open, !framework_modal);
+                     if confirm {
+                         // A bare name has no folder: written as typed it would land in the
+                         // process's working directory (`/` from the Finder, the install folder on
+                         // Windows), never where the user looks. The picker chooses the folder.
+-                        let pick = app.services.pick_save.as_ref();
+-                        let target = if path.is_empty() {
+-                            pick.and_then(|f| f(&format!("Copy.{fmt}")))
+-                        } else if let Some(f) = pick.filter(|_| std::path::Path::new(&path).is_relative()) {
+-                            f(&if path.ends_with(&format!(".{fmt}")) { path } else { format!("{path}.{fmt}") })
++                        let needs_picker = path.is_empty() || std::path::Path::new(&path).is_relative();
++                        if needs_picker && app.services.pick_save.is_none() && app.uses_builtin_file_chooser() {
++                            app.pick_save_copy_builtin(&fmt, &path);
+                         } else {
+-                            Some(path)
+-                        };
+-                        if let Some(t) = target {
+-                            let id = match fmt.as_str() {
+-                                "csv" => "file.exportCsv",
+-                                "html" => "file.exportHtml",
+-                                _ => "file.saveAs",
++                            let pick = app.services.pick_save.as_ref();
++                            let target = if path.is_empty() {
++                                pick.and_then(|f| f(&format!("Copy.{fmt}")))
++                            } else if let Some(f) = pick.filter(|_| std::path::Path::new(&path).is_relative()) {
++                                f(&if path.ends_with(&format!(".{fmt}")) { path } else { format!("{path}.{fmt}") })
++                            } else {
++                                Some(path)
+                             };
+-                            app.run_or_alert(id, json!({"path": t}));
++                            if let Some(t) = target {
++                                let id = match fmt.as_str() {
++                                    "csv" => "file.exportCsv",
++                                    "html" => "file.exportHtml",
++                                    _ => "file.saveAs",
++                                };
++                                app.run_or_alert(id, json!({"path": t}));
++                            }
+                         }
+                     }
+                 }
+@@ -423,7 +436,7 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
+             open_url(&u);
+         }
+     }
+-    if crate::framework::escape_pressed(ctx) || !win_open {
++    if (!framework_modal && crate::framework::escape_pressed(ctx)) || !win_open {
+         // In Solver Options, Escape (or closing the window) cancels the options only.
+         if in_solver_options(&d) {
+             cancel_solver_options(&mut d);
+diff --git a/crates/ui-egui/src/formula_bar.rs b/crates/ui-egui/src/formula_bar.rs
+index 00ebf6c..c57b8f7 100644
+--- a/crates/ui-egui/src/formula_bar.rs
++++ b/crates/ui-egui/src/formula_bar.rs
+@@ -529,7 +529,7 @@ pub fn editor_widget(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, font:
+     let chars_before = ed.text.chars().count();
+     // A dialog opened over the edit (Paste Name) takes the keyboard until it closes, and the
+     // editor takes it back afterwards.
+-    let dialog_open = app.dialog.is_some();
++    let dialog_open = app.modal_dialog_open();
+     if dialog_open && mine {
+         ed.request_focus = true;
+         ed.keep_selection = true;
+@@ -671,7 +671,7 @@ fn editor_shortcuts(
+ ) -> EditorKeyOutcome {
+     let mut outcome = EditorKeyOutcome { action: None, arrow: false, cancel: false, to_python: false };
+     // A message or dialog owns Enter and Escape until it closes.
+-    if !has_focus || !mine || app.message.is_some() || app.dialog.is_some() {
++    if !has_focus || !mine || app.message.is_some() || app.modal_dialog_open() {
+         return outcome;
+     }
+     // Ctrl+Alt+Shift+P turns the edit into Python code.
+@@ -857,7 +857,7 @@ fn python_editor(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, width: f32
+     let Some(mut ed) = app.editor.take() else { return EditorInfo::default() };
+     // A message box (the code was refused) or a dialog over the edit has the keyboard; the
+     // editor takes it back when it closes.
+-    let blocked = app.message.is_some() || app.dialog.is_some();
++    let blocked = app.message.is_some() || app.modal_dialog_open();
+     let mut caret = None;
+     if blocked {
+         ed.request_focus = true;
+diff --git a/crates/ui-egui/src/framework.rs b/crates/ui-egui/src/framework.rs
+index c5fe14a..9ac67af 100644
+--- a/crates/ui-egui/src/framework.rs
++++ b/crates/ui-egui/src/framework.rs
+@@ -72,6 +72,16 @@ pub(crate) fn host() -> Arc<Host> {
+     )
+ }
+ 
++/// Like [`host`], with a [`Files`](craft_host::Files) service installed for the built-in chooser.
++pub(crate) fn host_with_files(files: Arc<dyn craft_host::Files>) -> Arc<Host> {
++    Arc::new(
++        Host::builder(AppInfo { id: "gridcraft", name: "GridCraft", version: env!("CARGO_PKG_VERSION") })
++            .icon_png(include_bytes!("../../../assets/app-icon/hicolor/128x128/apps/ai.storyteller.gridcraft.png"))
++            .files(files)
++            .build(),
++    )
++}
++
+ /// GridCraft quits through its own Quit (the macOS app menu, the last window closing, an update's restart), which
+ /// asks about every unsaved workbook in its window, and Ctrl+Q is no quit key on Windows and Linux (Excel's Quick
+ /// Analysis), so the framework's `window.quit` is unbound. Overrides are keyed by command id, which the command set
+@@ -88,6 +98,16 @@ fn command_overrides() -> Arc<Overrides> {
+ }
+ 
+ impl SheetApp {
++    /// Installs a [`craft_host::Files`] service on the framework host so file dialogs use the
++    /// built-in chooser (`craft-dialogs`).
++    pub fn set_files(&mut self, files: impl craft_host::Files + 'static) {
++        self.set_files_arc(Arc::new(files));
++    }
++
++    pub(crate) fn set_files_arc(&mut self, files: Arc<dyn craft_host::Files>) {
++        self.framework_host = host_with_files(files);
++    }
++
+     /// The framework's part of `App::raw_input_hook`, once per frame before the first pass: takes what the runtime
+     /// gathered since the last frame and gives the coming passes the root values (theme mode, interface scale).
+     pub fn before_input(&mut self, ctx: &egui::Context) {
+diff --git a/crates/ui-egui/src/grid/keyboard.rs b/crates/ui-egui/src/grid/keyboard.rs
+index 393ae68..e6c5622 100644
+--- a/crates/ui-egui/src/grid/keyboard.rs
++++ b/crates/ui-egui/src/grid/keyboard.rs
+@@ -19,7 +19,7 @@ fn keyboard_elsewhere(app: &SheetApp, ctx: &egui::Context, resp: &egui::Response
+     // So do the fill menu (its Esc closes it, not the copy) and the right-drag that opens it (an
+     // arrow key would move the selection the menu fills from), and a macro's question.
+     editing
+-        || app.dialog.is_some()
++        || app.modal_dialog_open()
+         || other_focus
+         || app.message.is_some()
+         || app.grid.filter_menu.is_some()
+diff --git a/crates/ui-egui/src/grid/menus.rs b/crates/ui-egui/src/grid/menus.rs
+index d832c2d..e13c9ab 100644
+--- a/crates/ui-egui/src/grid/menus.rs
++++ b/crates/ui-egui/src/grid/menus.rs
+@@ -320,7 +320,7 @@ pub(super) fn fill_options_tag(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo,
+         app.grid.fill_tag = None;
+         return;
+     }
+-    if app.editor.is_some() || app.dialog.is_some() || app.grid.drag != Drag::None {
++    if app.editor.is_some() || app.modal_dialog_open() || app.grid.drag != Drag::None {
+         return;
+     }
+     let size = vec2(18.0, 18.0);
+@@ -463,7 +463,7 @@ pub(super) fn object_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
+ /// The warning button beside an active cell holding a number stored as text, as in Excel: its
+ /// menu names the problem and offers Convert to Number for the selection (#1994).
+ pub(super) fn error_check_tag(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, sh: &Sheet) {
+-    if app.editor.is_some() || app.dialog.is_some() || sh.show_formulas || app.grid.drag != Drag::None {
++    if app.editor.is_some() || app.modal_dialog_open() || sh.show_formulas || app.grid.drag != Drag::None {
+         return;
+     }
+     let Some(active) = app.session.active().map(|d| d.selection.active) else { return };
+diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
+index 4bfd3f2..02a1cee 100644
+--- a/crates/ui-egui/src/lib.rs
++++ b/crates/ui-egui/src/lib.rs
+@@ -361,6 +361,8 @@ pub struct SheetApp {
+     pub framework_dialogs: craft_ui::dialog::DialogHost,
+     /// Who GridCraft is to the framework's dialogs.
+     framework_host: std::sync::Arc<craft_host::Host>,
++    /// Active built-in file chooser request waiting on `framework_host.files()`.
++    pending_file_pick: Option<app::PendingFilePick>,
+ }
+ 
+ /// Strips the engine's error prefixes for message boxes.
+diff --git a/crates/ui-egui/src/quick_analysis.rs b/crates/ui-egui/src/quick_analysis.rs
+index 50cd7fc..8ba4c83 100644
+--- a/crates/ui-egui/src/quick_analysis.rs
++++ b/crates/ui-egui/src/quick_analysis.rs
+@@ -167,7 +167,7 @@ pub fn is_hidden(app: &SheetApp, geo: &Geo, sh: &Sheet) -> bool {
+     d.selection.ranges.len() > 1
+         || d.selection.current().is_single()
+         || app.editor.is_some()
+-        || app.dialog.is_some()
++        || app.modal_dialog_open()
+         || app.text_box_editor.is_some()
+         || app.grid.context_menu.is_some()
+         || geo.paper.is_some()

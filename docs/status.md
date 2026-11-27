@@ -229,12 +229,18 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
 - **信号在系统调用边界和循环头取。** 经 `prepare-wasm` 处理的程序在计算中也能进 handler、被 `^Z` 停住、收到定时器信号，延迟约 0.2–0.7 ms；代价通常是 0–5% 的速度（解释器的分派循环最坏约 10%）和 2–4% 的体积。没有循环的长代码段和单条很慢的指令要执行完才取信号；没重新处理的旧二进制仍只在系统调用处取。
 - **`fork`/`setjmp` 需要预处理。** 没经过 `prepare-wasm` 的二进制调用 `fork` 会得到 `ENOSYS`，`longjmp` 会终止进程；在信号 handler 里 `fork`/`setjmp` 不支持。`vfork` 等同 `fork`：父进程不等子进程 `exec` 或退出就继续运行，子进程改的内存父进程看不到，靠这两点的程序会出错。
 - **fetch 网络的限制**：只有 HTTP/1.1（客户端提供 h2 也协商成 HTTP/1.1）；请求体整体缓冲（至多 128 MiB），响应没有 `Content-Length`；看不到真实的重定向状态码（一律 302）和浏览器不暴露的响应头；没有 cookie；只能到允许跨域的服务器，git 本身（clone、fetch、push）要跨域代理或网关；别的 TCP 协议（ssh、数据库、SMTP）和 UDP 都要网关；每个 TLS 连接 fork 一次 tlsproxy（至多 32 个名字同时有）；fetch 网络开着时，对默认证书包就地的改动不持久化（长期的 CA 放 `/usr/local/share/ca-certificates/`）。
+- **直连后端**（Node 宿主的 `--net direct`）：连某个地址失败时不会换下一个放行的地址（原生 Node 的 `autoSelectFamily` 会），一个名字有多个地址而首个不通时就卡到 30 s 超时；待做，做的时候只能在放行的地址里换。
 - **经网关的出站网络**：UDP 要网关显式放行目的端口（`--allow-udp`，默认关、有限速），端口没人听这类 ICMP 错误报不出来；没有 ICMP、IPv6（`ping` 不可用）；没配网络后端时 `connect()` 到 box 之外返回 `ENETUNREACH`。域名在网关一侧解析，box 里看到的是 198.18.0.0/15 的替身地址，不存在的名字要到连接时才报错；MX、TXT 这类记录要给内核配上游解析器（`network.dns`，查询经 TCP 走网关）才查得到，A 记录仍是替身地址。经 Wisp 时没有半关闭（`shutdown(SHUT_WR)` 对端收不到），连接是否成功要到读写时才知道；下行流量只有 Chromium 能反压，其他浏览器里读得慢的连接会占用内存。外部主机不能主动连进 box。
 - **进程之间不共享内存。** 各进程的内存相互独立：`MAP_SHARED` 映射是各进程自己的副本（可写的文件映射在 `msync`、`munmap` 和退出时把变了的字节写回文件，继承下来的匿名共享映射在 `fork` 后各自独立），`shmat` 返回 `EOPNOTSUPP`，`shm_open` 和 `sem_init(pshared)` 返回 `ENOSYS`，`PTHREAD_PROCESS_SHARED` 返回 `ENOTSUP`；两个活着的进程对同一文件相冲突的共享映射（至少一方可写），后来的得到 `ENODEV`（SQLite 的 WAL 因此只在独占锁下用，见 [node-sqlite.md](node-sqlite.md)），`fork` 继承来的拒绝不了。命名信号量、文件锁和经套接字传描述符由内核实现，不受影响。
 - **尚未实现**：`splice`/`tee`、`SO_PEERCRED`、`AF_NETLINK`、`capget`、实时调度类、WASI 程序（加载时明确拒绝）。未实现的系统调用返回 `ENOSYS`。
 - **报告的内存是个设定值。** `free`、`/proc/meminfo`、`sysinfo` 报告的总量默认 2 GiB，可用启动选项 `memory` 改；它本身不限制什么，要真的限制用 `boot({ limits: { memoryBytes } })`（报告的总量取两者较小的）。
 - **资源上限的限制**：内存到顶时只让分配失败，不杀进程；默认只限进程数和任务数，跑不可信的负载要同时设 `memoryBytes`（Node 宿主下 fork 炸弹的内存没有别的兜底）；浏览器里量不到 JS 可执行文件（Node）的堆，只有 Node 宿主能给它设堆上限；文件字节只计内存文件系统里 box 自己写的。
 - **agent 工具的限制**：shell 会话的输出不是终端（vim、less、top 不能在 bash 工具里用），要 bash 或 BusyBox 的 shell；远程通道拥塞时输出事件会丢一部分（最终结果完整），断线时被打断的调用结局未知；开着 exec、shell 或 jobs 时，路径限制不构成边界；grep 的正则是 JavaScript 的，没有防回溯，构造的行或很长的行会让一次匹配算上数秒，时间上限要等这一行算完才生效（见 [agent.md](agent.md) 的已知限制）；超过形状上限的通配被拒绝，要模型拆开重试；广域网上没量过。
+- **静止的 GL 窗口截图为空**：截图（`box.display.screenshot`、`desktop_look`）只取 GL 窗口在 1 秒内的下一帧（`display.ts` 的
+  `CAPTURE_MS`），程序不重画时这个窗口在图里是白的。复现：GridCraft 打开工作簿静置 3 秒后截它的窗口，页面与 frame 都只得到 4.3 KB 的白图。
+  `99-display-gridcraft.mjs` 截图时同时把指针移过网格让它重画。
+- **同一次 `desktop_input` 里文字可能先于快捷键**：`type` 的文字不走按键，紧跟在 `ctrl+a` 后时会先到。复现：GridCraft 的选择框里
+  点“File name”框，一次发 `ctrl+a` 与 `type`，文字接在原文后面而不是替换。`99-display-gridcraft.mjs` 在两者之间加 300 ms 的 `wait`。
 - **BusyBox 里还不能用的**：`logread` 和 `syslogd -C`（要共享内存）、`ip` 系列（要 netlink）、`ifconfig`、`init`；需要设备的 `hwclock`、`lspci`、`fdisk`；需要 ICMP 的 `ping`。`wget` 访问 https 用的是 BusyBox 自带的 TLS，不校验证书（要校验用 curl）。另有 58 个选项没有编进去（硬件、控制台、网卡相关）。
 - **bash 的限制**：`time` 的 user 时间是近似值；`printf` 内建命令用 double 而不是 long double。
 - **Python 的限制**：`multiprocessing` 里要共享内存的 `Value`、`Array`、`shared_memory`、`Barrier` 不能用，其余（三种启动方式下的 `Pool`、`Queue`、锁、`Manager`）可用；经 C 代码的深递归（很深的嵌套 JSON、递归的 `__repr__`）在浏览器里几百层就以 `SIGSEGV` 结束进程而不是抛 `RecursionError`，纯 Python 递归不受影响；没有 `ctypes`。
@@ -252,7 +258,7 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
 - **Node.js 的其他限制**：浏览器里 JS 进程没有内存上限（Node 宿主下每个进程的堆默认限 2 GiB，超出按 `SIGKILL` 结束），内存用尽通常让整个标签页崩溃；用到 `http` 的 node 进程占一个 WebAssembly 内存（llhttp），用到 `crypto`、TLS、Brotli、Zstandard 或 HTTP/2 的再占一个，都算在进程数的额度里；Portal 的预览只说 HTTP/1.1，明文 HTTP/2 的服务器在预览里打不开；`dgram` 发往 box 外要网关放行端口；`vm` 的新上下文只是近似；worker 线程不能接收 socket 和 server。运行 TypeScript 文件：原生 Node v26 默认擦除类型、直接跑 `.ts`，盒里的不行——`import` 一个 `.ts` 报 `TypeError [ERR_UNKNOWN_FILE_EXTENSION]: Unknown file extension ".ts"`，`node x.ts` 当作 CommonJS 读、报语法错误，加 `--experimental-strip-types` 也一样；查到的原因：运行时没带 Node 用来擦类型的 amaro（`lib/internal/modules/typescript.js` 要的 `internal/deps/amaro`），`process.config` 的 `node_use_amaro` 是 false、`process.features.typescript` 是 false。
 - **前端工程的限制**：没有 wasm32 构建的原生依赖要靠替身（见上文），替身第一次用到时要连 registry（lightningcss-wasm 约 4 MB，TypeScript 6 约 5 MB，esbuild-wasm 约 4 MB，`@rollup/wasm-node` 约 1 MB）；TypeScript 7 的项目实际由 TypeScript 6.0 检查（选项和检查项对齐，报错文字可能不同）；history 模式的前端路由只在预览 iframe 里对应用透明：在顶层标签页里打开 Portal 地址时应用仍看到路径前缀 `/__portal__/<box>/<端口>/`（经中继分享的地址在根上，不受影响）；Portal 文档里同源的子 iframe、右键“在新标签页打开”的导航认不出来，会落到宿主的服务器；嵌入页面用脚本把正在显示预览的 iframe 导航到自己的同源地址，会被当成 Portal 内的导航；经中继分享 Vite 的开发服务器要让它接受中继的域名（演示页配了中继时已经替它设好 `__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS`，自己嵌入时要自己设或配 `server.allowedHosts`）。
 - **近似实现**：`epoll` 的边沿触发可能比 Linux 多报（不会漏报），`EPOLLEXCLUSIVE` 不做互斥唤醒；`inotify` 对多个硬链接的文件只向第一个链接所在的目录报事件，`IN_DELETE_SELF` 在 `unlink` 时就发出；pty 主端到从端方向没有流控，最多 256 个终端；`sched_yield`（WALI 与盒里 Node 的 `node:wasi`）是空操作，会让自旋后挂起的锁更早走到挂起（[rolldown-wasm-panic.md](rolldown-wasm-panic.md)），要不要改成真让出待评估：要量对频繁调用它的程序的影响，Windows 上定时器粒度粗。
-- **文件名按 UTF-8 存**：名字里不是 UTF-8 的字节解成 U+FFFD，只差在这些字节上的两个名字成了同一个文件（Node 的 `test-fs-readdir-ucs2`）；`/proc/self/maps` 是空的。
+- **不是 UTF-8 的文件名**：盒里按原字节保留（内核里是 PEP 383 的转义），镜像、快照、卷、Node 宿主的目录都原样进出；只收文本名字的外部存储（OPFS、目录句柄、非 Linux 宿主的目录）建这种名字得 `EINVAL`；页面的文件接口拿到的是带转义的 JS 字符串（显示成 U+FFFD，原样交回能用）。`/proc/self/maps` 是空的。
 - **挂载的近似**：bind 挂载的效果接近 rbind；只读 bind 只拦截创建文件和写方式打开；`nosuid`、`nodev`、`noexec` 只记录不生效。`signalfd` 读到的信号信息里没有发送者。
 - Portal：请求体仍整体缓冲；经 Service Worker 的 `fetch()`，Chromium 会把响应体整份读进内存（`box.fetch` 的流是有界的）；页面内的 WebSocket 垫片不覆盖页面创建的 Worker、非 HTML 入口，以及既不允许本源脚本又没有 nonce 的 CSP；公网分享（`box.share`）要求页面一直开着，只有 HTTP/1.1，单个连接的吞吐受每个往返 512 KiB 的限制（往返 50 ms 时约 10 MB/s），box 里看不到访客的地址。`frame` 模式下 Portal 的 URL 只在嵌入页面的 iframe 里有效（浏览器按顶层站点给存储和 Service Worker 分区），而且 Portal 页面是普通网页，不受 frame 的网络策略约束：嵌入方自动加载它，box 里的程序就能借它任意联网；`enablePortals({ csp })` 追加的 CSP 挡得住写得不小心的页面，挡不住存心绕过的（导航带走数据、WebRTC、注销 SW 等，见 [architecture.md](architecture.md) 的“嵌入方追加的 CSP”）。这条策略一个源只有一条：同一个源上的 box 都用最后一次 `enablePortals()` 给的（给了另一条或不给都算；被换掉的 box 在 `onLog` 收到 `warn`），要不同的策略就分到不同的源；它要不放行同源的 worker 脚本（`worker-src 'none'` 或只放 `blob:`）才守得住，否则预览页能重新注册 Service Worker 把它换掉（这样的策略 `enablePortals()` 会记 `warn`）；换策略时预览页正有请求在途的话，Chromium 里接下来第一次导航可能卡住，Firefox、WebKit 里那一刻的请求落空，重新载入即可。
 - **浏览器**：自动测试在 Playwright 自带的 Chromium、Firefox、WebKit（都是 Linux 构建）里跑，数字见上面的[回归与各浏览器](#回归与各浏览器)。Chromium、Firefox 全部通过。WebKit 只作记录：速度已与 Chromium 同级，npm 也能经 HTTPS 装包；多线程进程起第一个线程时内核预留内存、预留过的大内存回到池子里循环之后，rg、fd 连跑的卡死没有了（10 遍里 0 遍，之前 1/10），盒内 curl/git 一组也快了（各步合计 33.8 → 25.9 秒）。剩下的问题在 WebKit 自己：共享内存增长时恰好碰上正在建或拆的实例，页面会崩溃（最近一轮没有出现，那一处没修）；一页能同时持有的共享内存按上限算额度，一个页面里长时间起很多进程、或多个 box 并存时会内存吃紧（最近一轮没过的步骤多属这一类）；程序自己代码的调用栈帧没有文件位置；WebCodecs 的 AV1 编码会让页面崩溃、VP9 画面不对。Firefox 的 `frame` 模式能用但终端输出慢（约 4 倍），也不支持 `Document-Isolation-Policy`（用 frame 时嵌入页面仍要隔离）；机器负载高时 Firefox 的内容进程会偶发崩溃（进程频繁起止、关掉一个 box 的时候；Firefox 里的原因没查清），现在进程的 Worker 晚 100 毫秒结束、关 box 时内核先收尾，同样负载下 30 遍测试从崩 10 遍降到 0 遍。各 Worker 读到的时钟相差几十微秒，进程读到的时间与内核给文件盖的时间可能前后差这么多。真正的 Safari（macOS、iOS）和各家的移动版没有测，WebKit 的结论只对 Playwright 的构建成立。细节和数字在 [architecture.md](architecture.md) 的“浏览器差异”。 frame 模式的页面重新载入、跳到别的页面再回来，在官方发布的 Firefox 155、160 上不经 Playwright 另验过（Linux，无头），正常；Playwright 的 Firefox 会跟丢这种页面（[testing.md](testing.md)），那里的浏览器步骤改成关掉页面另开一页。
@@ -294,12 +300,11 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
   字符，Chromium 里每个 Node 进程或线程省约 40 ms（`node -e 0` 144 → 101 ms，依次起 10 个线程 1478 → 1071 ms），细节见
   [process-start.md](process-start.md)“丁的改前改后”；文件管理器做成内置的应用包，连带第 5 步页面接口里的 `files`，做完
   （11-27，分支 `file-manager-app`；app-packages.md“第 5 步怎样做的”“第 6 步：文件管理器”）。
-- GridCraft（同一家的表格程序）进盒子：探索做完（11-27，[gridcraft-explore.md](gridcraft-explore.md)；配方草稿
-  `tools/toolchain/rust/craft/gridcraft.env.draft`，没接进构建）。结论：能进，建议照 WordCraft 编原生桌面版加 CLI——依赖大半与
-  WordCraft 相同，已有补丁在它的源码上都打得上；要新写 4 条小补丁和一个内置的文件选择框，估 2–4 人日，桌面版预计 42–50 MB。
-  官方网页版做成应用包暂不合适（agent 还看不见、操作不了网页窗口，单文件 26 MB，不带中文字体，没有 CLI）。8 项要在工作站
-  实编才知道（报告 6.4）。项目所有者 11-27 定：做。第一段（配方、补丁、不靠工具链的验证）任务书
-  [tasks/gridcraft-port.md](tasks/gridcraft-port.md)，交不连工作站的云端会话；第二段由主会话派人在工作站实编，之后才进程序包。
+- GridCraft（同一家的表格程序）进盒子：做完（11-28，分支 `gridcraft-merge`；探索 [gridcraft-explore.md](gridcraft-explore.md)，构建与实测
+  [toolchain-rust.md](toolchain-rust.md#gridcraft)，程序包 [third-party-programs.md](third-party-programs.md)）。照 WordCraft 编原生桌面版加 CLI，
+  `build-craft.sh` 三处泛化（WordCraft 不变），6 条补丁，内置选择框用 craft-libs 的 `craft-dialogs`。sc1 上预处理后桌面版 25.1 MB（gzip 9.4 MB）、
+  CLI 10.1 MB，都不导入 fork、不过 Asyncify；首帧 Chromium 0.77–0.97 s、Firefox 0.76–0.96 s，空闲 0 CPU，线性内存 27–29 MiB。
+  进程序包 `w10/apps-sc1g.tgz`，回归默认改用它（门槛 1bf7458 全过之后），发版待定。
 - 方向（项目所有者 11-27 定）：先做兼容与稳定。三份任务书交 Gemini 的云端会话（可同时开多个；不连工作站，只改 TypeScript 一侧，
   查出要重编 C 的问题交回主会话）：Node 自带的测试集（[tasks/compat-node-tests.md](tasks/compat-node-tests.md)，五条道）、真实的 npm 负载
   （[tasks/compat-npm-workloads.md](tasks/compat-npm-workloads.md)，四条道）、CPython 自带的测试集
@@ -307,12 +312,27 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
   Node 测试集的 fs 道做完（11-27，分支 `compat/node-fs`）：fs、path、readline、url 的 `.js` 277/39/15 → 302/14/15（过/败/跳过，96%），
   `.mjs`（运行器默认不跑）40/63/2 → 97/6/2；补了 cp 一族、文件型 Blob、readdir 递归、watchFile、活跃句柄、`/proc` 与已删目录里建东西报 `ENOENT`，
   合入时另修定时器在一轮里晚设会提前到点；剩下的是不打算支持的、宿主 V8 的与两处内核缺口（见已知限制），明细 [compat/node-fs.md](compat/node-fs.md)。
+  CPython 测试集的 fs 道做完（11-27，分支 `compat/python-fs`）：10 个模块（2779 条）过/败/错 2131/10/31 → 2171/2/3（跳过 607 → 603，
+  全过的模块 4 → 7，`test_posix` 1 分 50 秒 → 8 秒）；修了 FICLONE 一族的错误码、AF_UNIX 路径、不是 UTF-8 的文件名（PEP 383）、
+  readv/writev 的 IOV_MAX、msync、xattr、sched 亲和性、`SEEK_DATA`/`SEEK_HOLE`，新增 `splice`（kcall 198）；合入时另修 `splice`
+  被打断或被拒时丢输入管道的数据、名字的其余出口（inotify、`/proc`、宿主目录、`installTree`、`mkimage`、盒里 Node 的 fs 绑定，
+  Node 测试集 fs 道 302 → 303 过）与 `removexattr` 的错误码。剩下的要重编（下一条）或缺 `_testcapi`，明细 [compat/python-fs.md](compat/python-fs.md)。
+  真实 npm 负载的 pm 道做完（11-27，分支 `compat/npm-pm`）：npm、pnpm 10/11/12、Yarn 1 与 4（含 PnP）、Corepack 的矩阵 23 项，
+  修前 11 过/2 部分/10 败 → 23 过；补了 Hash 摘要缓存、无 `#!` 脚本经 `/bin/sh`、包作用域停在 node_modules、pnpm 12 换 `@pnpm/wasm`
+  （ES 模块的替身）、PnP 下的 lightningcss；`npm install`、`vite build`、`node -e 0` 无变化；分支里的直连后端多地址轮转没有证据、已撤回，明细 [compat/npm-pm.md](compat/npm-pm.md)。
+- 要在工作站重编才能修的问题（汇总，11-27 起；各条的最小复现在 [compat/python-fs.md](compat/python-fs.md) 第六节）：
+  ① `platform.libc_ver()` 在 `wasm32-linux-muslwali` 上返回 `('', '')`，CPython 测试里为 musl 写的跳过因此失效（`test_os` 2 条、
+  `test_posix.test_makedev`）：`python-wali-platform.patch` 给 `Lib/platform.py` 补一条，版本须是点分数字（第六节 1）；
+  ② wali-musl 与 WALI 缺 `pidfd_open`、`preadv2`/`pwritev2` 的导入（`os.pidfd_open` 得 `ENOSYS`，`os.RWF_*` 不存在；第六节 3），
+  要工具链补导入、内核再实现。musl 的 `sched_*` 有意返回 `ENOSYS`、程序包不带 `_testcapi`：维持现状。
+  ③ 镜像默认时间（`SOURCE_DATE_EPOCH` 默认 0，Python 的 zipfile 打包镜像里的文件报 1980 年前）换成 1980 年之后的固定日期：要同时把
+  `foot-data`、`fonts-noto-sans-sc`、`fonts-office` 的 fontconfig 缓存按新日期重做，下次重做程序包时一起改（依据：[compat/python-fs.md](compat/python-fs.md) 第八节）。
 - frame 模式下键盘交接在负载下丢键（Firefox 的 webwin 4 次、Chromium 的 foot 1 次）：查清修掉（11-27，7002b50 合入，门槛全过）。
   同源网页窗口的页面没键盘时根元素设 `inert`，嵌入方一侧给每次聚焦记纪元号、等 Firefox 的 `activeElement` 真成了 iframe 再还，
   frame 一侧认出 Chromium 的两种乱序（[desktop.md](desktop.md) 网页窗口“键盘交接”，[testing.md](testing.md) 偶发清单）。
 - WordCraft 关掉缺字体提示后打不了字（11-27，Chromium、Firefox 都会）：craft-libs 在关对话框那一帧仍把它登记成模态层，下一帧
   清掉正文的焦点；补丁 `wordcraft-craft-dialog-focus.patch` 在这一帧把层标为退出（[toolchain-rust.md](toolchain-rust.md)）。
-  重编的 `wordcraft.wasm` 在工作站 `w10/apps-sc1f.tgz`（= `apps-sc1.tgz` 只换它），回归默认用这个包，随下一个带程序包的版本发出。
+  重编的 `wordcraft.wasm` 在工作站 `w10/apps-sc1f.tgz`（= `apps-sc1.tgz` 只换它），回归默认用过这个包（GridCraft 合入后换成 `apps-sc1g.tgz`），随下一个带程序包的版本发出。
 - 往后放：盒里的页面（端口预览、网页窗口、应用包）与控制面分源，项目所有者 11-27 定（要单独的源，盒与盒再隔开还要通配域名，
   部署要求太高；够得着什么见 [app-packages.md](app-packages.md)“安全”）。应用包第 2–6 步（同一文档“分步”）项目所有者 11-27 说晚点再说。
 - 盒里的 Node.js 起线程、起进程更便宜（11-27）：原生库挪进 `node.jsexe` 的数据段（以前每个线程、进程都要解析 3 M 字符的

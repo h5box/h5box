@@ -16,6 +16,7 @@ import {
   S_IFSOCK,
   TMPFS_MAGIC,
 } from '../../shared/abi.ts';
+import { osBytesLength } from '../../shared/codec.ts';
 import { E, KError } from '../../shared/errno.ts';
 import { fsnotify, fsnotifyCreate, fsnotifyDelete, fsnotifyLinkCount, fsnotifyMove } from '../inotify.ts';
 import type { Cred, Task } from '../task.ts';
@@ -813,7 +814,7 @@ export class MemSymlink extends Inode {
   }
 
   get size(): number {
-    return this.target.length;
+    return osBytesLength(this.target);
   }
 
   readlink(): string {

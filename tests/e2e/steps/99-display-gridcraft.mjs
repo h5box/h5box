@@ -1,0 +1,329 @@
+// The real GridCraft binaries use the same Wayland, GL, clipboard and agent desktop tool paths as other desktop programs.
+import { randomBytes } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { writeImage } from '../../../tools/mkimage.mjs';
+import { rootfsEntries } from '../../../tools/mkrootfs.mjs';
+import { CLIPBOARD_TOOLS } from '../../integration/display-data-control-cases.ts';
+import {
+  CHINESE_LABEL,
+  FORMULA_TEXT,
+  FORMULA_VALUE,
+  GRIDCRAFT,
+  GRIDCRAFT_CLI,
+  GRIDCRAFT_ENV,
+  NO_GRIDCRAFT_GPU,
+  WORKBOOK_PATH,
+} from '../../integration/gridcraft-cases.ts';
+import { serveEmbedders } from '../embedders.mjs';
+import { firefoxWithGl, hasWorkerGl, startEgui, waitFor } from './99-display-egui.mjs';
+
+const PLAIN_MIME = 'text/plain;charset=utf-8';
+const HTML_MIME = 'text/html';
+const SAVE_AS_DIR = '/tmp/gridcraft-chooser';
+const SAVE_AS_NAME = 'gridcraft-dialog.xlsx';
+const SAVE_AS_PATH = `${SAVE_AS_DIR}/${SAVE_AS_NAME}`;
+const WORKBOOK_NAME = path.posix.basename(WORKBOOK_PATH);
+
+function runCli(p, args) {
+  return p.evaluate(([args, env]) => window.box.exec(['/usr/bin/gridcraft-cli', ...args], { env, timeoutMs: 30000 }), [args, GRIDCRAFT_ENV]);
+}
+
+function tool(p, name, args) {
+  return p.evaluate(([n, a]) => window.agent.runTool(window.kit, n, a), [name, args]);
+}
+
+async function createWorkbook(p, assert) {
+  const result = await runCli(p, [
+    'run',
+    '--cmd', `cell.set=${JSON.stringify({ cell: 'A1', input: CHINESE_LABEL })}`,
+    '--cmd', 'cell.set={"cell":"B1","input":"12"}',
+    '--cmd', 'cell.set={"cell":"B2","input":"30"}',
+    '--cmd', `cell.set=${JSON.stringify({ cell: 'B3', input: FORMULA_TEXT })}`,
+    '--out', WORKBOOK_PATH,
+  ]);
+  assert.equal(result.exitCode, 0, JSON.stringify(result));
+}
+
+async function startGridCraft(p, file, launch = false) {
+  await p.evaluate(async ([file, env, launch]) => {
+    const run = (window.gridCraftRun = {});
+    if (launch) {
+      const apps = await window.box.display.apps({ lang: 'zh_CN' });
+      if (!apps.some((a) => a.id === 'gridcraft.desktop')) throw new Error('gridcraft.desktop is not registered');
+      run.pid = await window.box.display.launch('gridcraft.desktop', { files: file ? [file] : [], env: { LANG: env.LANG } });
+      return;
+    }
+    window.box.exec(['/usr/bin/gridcraft', ...(file ? [file] : [])], { env, timeoutMs: 180000 }).then(
+      (result) => { run.result = result; },
+      (error) => { run.error = String(error); },
+    );
+  }, [file, GRIDCRAFT_ENV, launch]);
+}
+
+function gridCraftResult(p) {
+  return waitFor(() => p.evaluate(() => {
+    const { result, error } = window.gridCraftRun;
+    if (error) throw new Error(error);
+    return result;
+  }), Boolean, 'GridCraft exits', 30000);
+}
+
+function launchedGridCraftGone(p) {
+  return waitFor(() => p.evaluate(async () => {
+    const { pid } = window.gridCraftRun;
+    const running = (await window.box.processes()).some((proc) => proc.pid === pid);
+    const windows = (await window.box.display.windows()).filter((w) => w.pid === pid);
+    return { running, windows: windows.map((w) => w.title) };
+  }), ({ running, windows }) => !running && !windows.length, 'launched GridCraft closes', 30000);
+}
+
+async function paintedWindow(p, expectedTitle) {
+  const windowInfo = await waitFor(() => p.evaluate(async (expectedTitle) => {
+    const { result, error, pid } = window.gridCraftRun;
+    if (result || error) throw new Error('GridCraft stopped before painting: ' + JSON.stringify(window.gridCraftRun));
+    const windows = await window.box.display.windows();
+    const w = windows.find((win) => (expectedTitle ? win.title === expectedTitle : Boolean(win.title)));
+    if (!w && pid && !(await window.box.processes()).some((proc) => proc.pid === pid)) throw new Error('gridcraft.desktop quit before painting');
+    if (!w) return { titles: windows.map((win) => win.title), colors: 0 };
+    // A screenshot takes a GL window's next frame (CAPTURE_MS), and GridCraft draws only when something changes: the
+    // pointer moving over the grid while the screenshot waits makes one (input wants a look at the screen first).
+    if (!window.gridCraftNudge) await window.agent.runTool(window.kit, 'desktop_look', { action: 'windows' });
+    window.gridCraftNudge = (window.gridCraftNudge ?? 0) + 1;
+    const taken = window.agent.runTool(window.kit, 'desktop_look', { action: 'screenshot', window: w.id });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await window.agent.runTool(window.kit, 'desktop_input', { actions: [{ type: 'move', x: 400 + (window.gridCraftNudge % 2) * 20, y: 400 }] });
+    const shot = await taken;
+    if (shot.isError || !shot.images?.length) return { window: w, colors: 0 };
+    const bitmap = await createImageBitmap(new Blob([shot.images[0].data], { type: shot.images[0].mimeType }));
+    const canvas = new OffscreenCanvas(100, 100);
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(bitmap, 0, 0, 100, 100);
+    bitmap.close();
+    const { data } = ctx.getImageData(0, 0, 100, 100);
+    const colors = new Set();
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i + 3] === 255) colors.add((data[i] << 16) | (data[i + 1] << 8) | data[i + 2]);
+    }
+    return { window: w, colors: colors.size };
+  }, expectedTitle), (picture) => picture.colors > 8, 'GridCraft paints the workbook', 60000, 150);
+  // Also take a full-screen screenshot through the agent tool so subsequent desktop_input coordinates are anchored.
+  await tool(p, 'desktop_look', { action: 'screenshot' });
+  return windowInfo.window;
+}
+
+const windowTitle = (p, id) => p.evaluate(async (id) => (await window.box.display.windows()).find((w) => w.id === id)?.title, id);
+
+async function readClipboard(p, mime) {
+  return p.evaluate(async (mime) => {
+    if (!mime) return window.box.display.readClipboard();
+    const bytes = await window.box.display.readClipboard(mime);
+    return bytes && new TextDecoder().decode(bytes);
+  }, mime);
+}
+
+async function wlPaste(p, mime, assert) {
+  const pasted = await p.evaluate((mime) => window.box.exec(['/usr/bin/wl-paste', '--no-newline', '--type', mime], { timeoutMs: 15000 }), mime);
+  assert.equal(pasted.exitCode, 0, JSON.stringify(pasted));
+  return pasted.stdout;
+}
+
+async function checkClipboard(p, w, assert) {
+  // Select A1 (initial focus on open) and copy via agent desktop_input.
+  const copy = await tool(p, 'desktop_input', { actions: [{ type: 'key', keys: 'ctrl+c' }] });
+  assert.equal(copy.isError, false, copy.content);
+  await waitFor(() => readClipboard(p), (text) => text?.includes(CHINESE_LABEL), 'GridCraft copies A1 to clipboard', 15000);
+  const copiedHtml = await readClipboard(p, HTML_MIME);
+  assert.ok(copiedHtml?.includes(CHINESE_LABEL), JSON.stringify(copiedHtml));
+  assert.equal(await wlPaste(p, PLAIN_MIME, assert), await readClipboard(p));
+
+  // Write clipboard from host and paste into B4 via agent desktop_input.
+  const pastedValue = '99';
+  const write = await tool(p, 'desktop_manage', { action: 'write_clipboard', text: pastedValue });
+  assert.equal(write.isError, false, write.content);
+  const paste = await tool(p, 'desktop_input', {
+    actions: [{ type: 'key', keys: 'Right' }, { type: 'key', keys: 'Down', repeat: 3 }, { type: 'key', keys: 'ctrl+v' }],
+  });
+  assert.equal(paste.isError, false, paste.content);
+  // The paste reads the Wayland offer after the key returns: save once the title says it is edited.
+  await waitFor(() => windowTitle(p, w.id), (title) => title === `${WORKBOOK_NAME} — Edited`, 'the paste edits the workbook', 15000);
+  const save = await tool(p, 'desktop_input', { actions: [{ type: 'key', keys: 'ctrl+s' }] });
+  assert.equal(save.isError, false, save.content);
+  await waitFor(() => windowTitle(p, w.id), (title) => title === WORKBOOK_NAME, 'Ctrl+S clears the Edited title marker', 15000);
+  const cat = await runCli(p, ['cat', WORKBOOK_PATH, '--range', 'B4:B4']);
+  assert.equal(cat.exitCode, 0, JSON.stringify(cat));
+  assert.ok(cat.stdout.includes(pastedValue), cat.stdout);
+}
+
+/** A column of the agent's screenshot of the screen: the pixels at screen x from y0 to y1 (its picture may be scaled). */
+async function screenColumn(p, x, y0, y1) {
+  return p.evaluate(async ([x, y0, y1]) => {
+    const shot = await window.agent.runTool(window.kit, 'desktop_look', { action: 'screenshot' });
+    const { data, mimeType, width } = shot.images[0];
+    const k = width / innerWidth; // the display is as wide as the page (startEgui)
+    const bitmap = await createImageBitmap(new Blob([data], { type: mimeType }));
+    const ctx = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(bitmap, 0, 0);
+    bitmap.close();
+    const column = [];
+    for (let y = y0; y < y1; y++) column.push(Array.from(ctx.getImageData(Math.round(x * k), Math.round(y * k), 1, 1).data));
+    return { k, column };
+  }, [x, y0, y1]);
+}
+
+/** The middle y of the first run of at least 15 pixels in `column` (from y0) that `is` takes. */
+function run(column, y0, is) {
+  for (let y = 0, start = -1; y <= column.length; y++) {
+    if (y < column.length && is(column[y])) start = start < 0 ? y : start;
+    else if (start >= 0 && y - start >= 15) return y0 + ((start + y) >> 1);
+    else start = -1;
+  }
+  return null;
+}
+
+async function enterBuiltInChooserPath(p, w, targetPath, assert) {
+  // The craft-dialogs panel is centred on the window, its height going with the folder's list: its File name field's
+  // right border is 59 px right of the centre, gray until it has the focus (the Folder path field has it first), then blue.
+  const at = await p.evaluate((id) => window.box.display.windows().then((ws) => ws.find((x) => x.id === id)), w.id);
+  const [cx, cy] = [at.x + Math.floor(at.width / 2), at.y + Math.floor(at.height / 2)];
+  const [y0, y1] = [cy - 200, cy + 200];
+  const gray = ([r, g, b]) => r > 170 && r < 200 && r === g && g === b;
+  const blue = ([r, g, b]) => b - r > 80 && b > g;
+  // The panel grows once it has listed the folder: click where two looks in a row agree, and look again if it moved.
+  let focused = false;
+  for (let attempt = 0; attempt < 3 && !focused; attempt++) {
+    let y = null;
+    const { k } = await waitFor(async () => {
+      const r = await screenColumn(p, cx + 59, y0, y1);
+      const now = run(r.column, y0, gray);
+      const stable = now !== null && now === y;
+      y = now;
+      return { ...r, stable };
+    }, ({ stable }) => stable, 'the chooser draws the File name field', 15000, 150);
+    const click = await tool(p, 'desktop_input', { actions: [{ type: 'click', x: Math.round((cx - 36) * k), y: Math.round(y * k) }] });
+    assert.equal(click.isError, false, click.content);
+    focused = await waitFor(() => screenColumn(p, cx + 59, y0, y1), ({ column }) => run(column, y0, blue) !== null, 'the File name field gets focus', 3000, 100)
+      .then(() => true, () => false);
+  }
+  assert.ok(focused, 'the File name field gets focus');
+  const submit = await tool(p, 'desktop_input', {
+    // The typed text can overtake a shortcut sent just before it (it is no key): select, wait, then type.
+    actions: [{ type: 'key', keys: 'ctrl+a' }, { type: 'wait', ms: 300 }, { type: 'type', text: targetPath }, { type: 'wait', ms: 300 }, { type: 'key', keys: 'Return' }],
+  });
+  assert.equal(submit.isError, false, submit.content);
+}
+
+async function checkBuiltInFileDialog(p, w, assert) {
+  const mkdir = await p.evaluate((dir) => window.box.exec(['/bin/mkdir', '-p', dir]), SAVE_AS_DIR);
+  assert.equal(mkdir.exitCode, 0, JSON.stringify(mkdir));
+  const exists = (file) => p.evaluate((file) => window.box.exists(file), file);
+  const title = () => windowTitle(p, w.id);
+
+  // Trigger Save As (Ctrl+Shift+S, handled globally regardless of grid focus) -> craft-dialogs built-in FilePanel.
+  const saveAs = await tool(p, 'desktop_input', { actions: [{ type: 'key', keys: 'ctrl+shift+s' }] });
+  assert.equal(saveAs.isError, false, saveAs.content);
+  await enterBuiltInChooserPath(p, w, SAVE_AS_PATH, assert);
+  await waitFor(() => exists(SAVE_AS_PATH), Boolean, 'built-in Save As writes the XLSX in the chosen folder', 15000);
+  await waitFor(title, (name) => name === SAVE_AS_NAME, 'GridCraft shows the saved workbook title', 15000);
+
+  const cat = await runCli(p, ['cat', SAVE_AS_PATH, '--range', 'A1:B3']);
+  assert.equal(cat.exitCode, 0, JSON.stringify(cat));
+  assert.ok(cat.stdout.includes(CHINESE_LABEL) && cat.stdout.includes(FORMULA_VALUE), cat.stdout);
+  const formulas = await runCli(p, ['cat', SAVE_AS_PATH, '--range', 'B3:B3', '--formulas']);
+  assert.equal(formulas.exitCode, 0, JSON.stringify(formulas));
+  assert.ok(formulas.stdout.includes(FORMULA_TEXT), formulas.stdout);
+
+  // Reopen the original workbook via Ctrl+O -> built-in FilePanel.
+  const open = await tool(p, 'desktop_input', { actions: [{ type: 'key', keys: 'ctrl+o' }] });
+  assert.equal(open.isError, false, open.content);
+  await enterBuiltInChooserPath(p, w, WORKBOOK_PATH, assert);
+  // Each workbook has a window of its own (GridCraft's DocWindows): Open adds one for it, which the step closes again.
+  const opened = await waitFor(() => p.evaluate((name) => window.box.display.windows().then((ws) => ws.find((x) => x.title === name)), WORKBOOK_NAME),
+    Boolean, 'built-in Open shows the original workbook in a window', 15000);
+  assert.notEqual(opened.id, w.id);
+  assert.equal(await title(), SAVE_AS_NAME);
+  const close = await tool(p, 'desktop_manage', { action: 'close', window: opened.id });
+  assert.equal(close.isError, false, close.content);
+  await waitFor(() => p.evaluate((id) => window.box.display.windows().then((ws) => ws.some((x) => x.id === id)), opened.id), (left) => !left,
+    'the opened workbook window closes', 15000);
+}
+
+export default async function ({ page, step, skip, assert, root, browserName }) {
+  const appsDir = path.join(root, 'demo/apps');
+  const have = (file) => fs.existsSync(path.join(appsDir, file));
+  if (!have('gridcraft.wasm') || !have('gridcraft-cli.wasm')) return skip('GridCraft', 'demo/apps needs gridcraft and gridcraft-cli');
+  const programs = [GRIDCRAFT, GRIDCRAFT_CLI, ...CLIPBOARD_TOOLS];
+  const missing = ['gridcraft.desktop', ...CLIPBOARD_TOOLS.map((app) => `${app}.wasm`)].filter((file) => !have(file));
+  assert.deepEqual(missing, [], 'the GridCraft program package includes its desktop entry and the clipboard clients');
+  const image = `demo/e2e-gridcraft-${randomBytes(4).toString('hex')}.h5img`;
+  const entries = await rootfsEntries({ appsDir, programs });
+  writeImage(path.join(root, image), { entries, level: 0 });
+  const pages = await serveEmbedders(root);
+  const frameUrl = `http://localhost:${pages.port}/dist/frame.html`;
+  let extraFirefox;
+  let browser = page.context().browser();
+  const withPage = async (frame, run) => {
+    const context = await browser.newContext({ viewport: { width: 1200, height: 900 }, deviceScaleFactor: 1 });
+    try {
+      const p = await context.newPage();
+      await p.goto(pages.pageAt());
+      await p.evaluate(startEgui, { image, frameUrl: frame ? frameUrl : null });
+      await p.evaluate(async () => {
+        window.agent = await import('/dist/agent.js');
+        window.kit = new window.agent.AgentToolkit(window.box, { desktop: true });
+      });
+      try {
+        await run(p);
+      } finally {
+        await p.evaluate(() => window.box.shutdown());
+      }
+    } finally {
+      await context.close();
+    }
+  };
+
+  try {
+    const gl = await hasWorkerGl(page);
+    if (!gl && browserName === 'firefox') {
+      extraFirefox = await firefoxWithGl();
+      browser = extraFirefox.browser;
+    } else if (!gl) {
+      assert.equal(browserName, 'webkit', 'Chromium and Firefox must paint GridCraft');
+      await step('GridCraft without worker WebGL 2 exits with an EGL error', () => withPage(false, async (p) => {
+        await startGridCraft(p);
+        const result = await gridCraftResult(p);
+        assert.equal(result.timedOut, false, JSON.stringify(result));
+        assert.equal(result.signal, null, JSON.stringify(result));
+        assert.ok(result.exitCode > 0, JSON.stringify(result));
+        assert.match(result.stdout + result.stderr, NO_GRIDCRAFT_GPU);
+      }));
+      return;
+    }
+
+    for (const frame of [false, true]) {
+      await step(`GridCraft launches in Chinese, copies, saves via built-in chooser and round-trips on ${frame ? 'a frame' : 'the page'}`, () =>
+        withPage(frame, async (p) => {
+          await createWorkbook(p, assert);
+          const launched = !frame;
+          await startGridCraft(p, WORKBOOK_PATH, launched);
+          const w = await paintedWindow(p, WORKBOOK_NAME);
+          await checkClipboard(p, w, assert);
+          if (!frame && browserName !== 'webkit') await checkBuiltInFileDialog(p, w, assert);
+          const close = await tool(p, 'desktop_manage', { action: 'close', window: w.id });
+          assert.equal(close.isError, false, close.content);
+          if (launched) await launchedGridCraftGone(p);
+          else {
+            const result = await gridCraftResult(p);
+            assert.equal(result.exitCode, 0, JSON.stringify(result));
+          }
+          // On exit GridCraft saves the interface language it ran in, taken from LANG (Language::system()).
+          const ui = await p.evaluate(async () => new TextDecoder().decode(await window.box.readFile('/root/.config/gridcraft/ui.json')));
+          assert.equal(JSON.parse(ui).language, 'zh', ui.slice(0, 300));
+        }));
+    }
+  } finally {
+    await extraFirefox?.close();
+    await pages.close();
+    fs.rmSync(path.join(root, image), { force: true });
+  }
+}

@@ -3,7 +3,7 @@
 // size_t are 32 bits wide.
 
 import * as A from '../../shared/abi.ts';
-import { utf8Encode } from '../../shared/codec.ts';
+import { decodeOsBytes, encodeOsBytes, utf8Encode } from '../../shared/codec.ts';
 import type { KDirent, KStat } from '../../shared/kcalls.ts';
 import type { Mem } from '../mem.ts';
 
@@ -104,7 +104,7 @@ export function writeStatx(mem: Mem, ptr: number, st: KStat): void {
 export function writeDirents(mem: Mem, ptr: number, entries: KDirent[]): number {
   let p = ptr;
   for (const e of entries) {
-    const name = utf8Encode(e.name);
+    const name = encodeOsBytes(e.name);
     const reclen = (19 + name.byteLength + 1 + 7) & ~7;
     mem.setU64(p, e.ino);
     mem.setI64(p + 8, e.off);
@@ -203,13 +203,14 @@ export function readSockaddr(mem: Mem, ptr: number, len: number): SockAddr | nul
   if (family === A.AF_UNIX) {
     let end = ptr + 2;
     const limit = ptr + len;
+    if (end >= limit) return { family, path: '' };
     if (mem.u8[end] === 0) {
       // Abstract socket name: keep the leading NUL as a marker.
       const bytes = mem.u8.slice(ptr + 3, limit);
       return { family, path: '\0' + String.fromCharCode(...bytes) };
     }
     while (end < limit && mem.u8[end] !== 0) end++;
-    return { family, path: String.fromCharCode(...mem.u8.subarray(ptr + 2, end)) };
+    return { family, path: decodeOsBytes(mem.u8.subarray(ptr + 2, end)) };
   }
   return { family };
 }
@@ -248,9 +249,19 @@ export function writeSockaddr(mem: Mem, ptr: number, lenPtr: number, sa: SockAdd
       len = 28;
     } else if (sa.family === A.AF_UNIX) {
       const path = sa.path ?? '';
-      for (let i = 0; i < path.length && i < 107; i++) buf[2 + i] = path.charCodeAt(i) & 0xff;
-      // A path is NUL-terminated; an abstract name (leading NUL) is not.
-      len = path.length === 0 ? 2 : path.startsWith('\0') ? 2 + path.length : 2 + path.length + 1;
+      if (path.length === 0) {
+        len = 2;
+      } else if (path.startsWith('\0')) {
+        const n = Math.min(path.length, 108);
+        for (let i = 0; i < n; i++) buf[2 + i] = path.charCodeAt(i) & 0xff;
+        len = 2 + n;
+      } else {
+        const bytes = encodeOsBytes(path);
+        const n = Math.min(bytes.byteLength, 107);
+        buf.set(bytes.subarray(0, n), 2);
+        buf[2 + n] = 0;
+        len = 2 + n + 1;
+      }
     }
   }
   mem.u8.set(buf.subarray(0, Math.min(len, cap)), ptr);

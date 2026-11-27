@@ -1,0 +1,117 @@
+Use eframe Glow over the box EGL/Wayland stack and keep wgpu, AccessKit, X11 and Adwaita CSD off WALI.
+
+diff --git a/apps/gridcraft/Cargo.toml b/apps/gridcraft/Cargo.toml
+index 594f7b1..53f1a06 100644
+--- a/apps/gridcraft/Cargo.toml
++++ b/apps/gridcraft/Cargo.toml
+@@ -14,7 +14,7 @@ workspace = true
+ gridcraft-engine = { workspace = true }
+ gridcraft-ui-egui = { workspace = true }
+ gridcraft-sandbox = { workspace = true }
+-eframe = { workspace = true, features = ["default_fonts", "wgpu", "accesskit", "wayland", "x11", "clipboard"] }
++eframe = { workspace = true, features = ["default_fonts", "wayland", "clipboard"] }
+ egui = { workspace = true }
+ serde_json = { workspace = true }
+ log = { workspace = true }
+@@ -25,7 +25,14 @@ chrono = { workspace = true }
+ # Icon + VERSIONINFO for gridcraft.exe; build.rs only uses it when the target is Windows.
+ winresource = "0.1"
+ 
+-[target.'cfg(target_os = "linux")'.dependencies]
++# The box supplies EGL over Wayland. It has no X server or AT-SPI service.
++[target.'cfg(all(target_arch = "wasm32", target_os = "linux"))'.dependencies]
++eframe = { workspace = true, features = ["glow"] }
++
++[target.'cfg(not(all(target_arch = "wasm32", target_os = "linux")))'.dependencies]
++eframe = { workspace = true, features = ["wgpu", "accesskit", "x11"] }
++
++[target.'cfg(all(target_os = "linux", not(all(target_arch = "wasm32", target_os = "linux"))))'.dependencies]
+ # Retain X11 fallback; draw Wayland client-side controls without bundled title fonts.
+ winit = { version = "0.30", default-features = false, features = ["x11", "wayland-csd-adwaita-notitle"] }
+ 
+diff --git a/apps/gridcraft/src/main.rs b/apps/gridcraft/src/main.rs
+index 049f6b9..877dad8 100644
+--- a/apps/gridcraft/src/main.rs
++++ b/apps/gridcraft/src/main.rs
+@@ -52,6 +52,32 @@ struct App {
+     nightly_notice_shown: bool,
+ }
+ 
++impl App {
++    fn finish_exit(&mut self) {
++        print::finish_pending_jobs();
++        save_prefs(&self.app);
++        // A ready update installs once the process has exited. The macOS exit below skips
++        // dropping the app, so the helper is started here. A nightly has no updater at all.
++        if gridcraft_ui_egui::channel::stable_services_allowed() {
++            self.app.start_pending_update();
++        }
++        // The Nightly session record is finished here: every way of quitting reaches `on_exit`,
++        // and on macOS AppKit's terminate ends the process right after it, so nothing after
++        // `eframe::run_native` can run there. `finish_once` makes the later call a no-op.
++        nightly_session::finish_once(&self.nightly, self.nightly_notice_shown);
++        // macOS (#117): end the process here, before eframe tears the window down. AccessKit's
++        // macOS adapter subclasses the window's content view and restores its class on teardown;
++        // AppKit's Touch Bar support observes that view (KVO), so in the next display cycle
++        // `-[_NSTouchBarFinderObservation invalidate]` throws "not registered" and the quit ends
++        // in a crash report. eframe calls `on_exit` on every way of quitting (Quit/⌘Q, the Dock,
++        // the close button, `app.quit`), and nothing after it is needed: the preferences are
++        // saved and the log file is unbuffered. eframe does the same when it doesn't
++        // run-and-return. `on_exit` only runs once the app exists, never on a failed start.
++        #[cfg(target_os = "macos")]
++        std::process::exit(0);
++    }
++}
++
+ impl eframe::App for App {
+     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+         #[cfg(target_os = "macos")]
+@@ -83,28 +109,13 @@ impl eframe::App for App {
+         gridcraft_ui_egui::framework::before_ui(ui.ctx(), &*frame);
+         self.windows.show(&mut self.app, ui);
+     }
++    #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
++        self.finish_exit();
++    }
++    #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+     fn on_exit(&mut self) {
+-        print::finish_pending_jobs();
+-        save_prefs(&self.app);
+-        // A ready update installs once the process has exited. The macOS exit below skips
+-        // dropping the app, so the helper is started here. A nightly has no updater at all.
+-        if gridcraft_ui_egui::channel::stable_services_allowed() {
+-            self.app.start_pending_update();
+-        }
+-        // The Nightly session record is finished here: every way of quitting reaches `on_exit`,
+-        // and on macOS AppKit's terminate ends the process right after it, so nothing after
+-        // `eframe::run_native` can run there. `finish_once` makes the later call a no-op.
+-        nightly_session::finish_once(&self.nightly, self.nightly_notice_shown);
+-        // macOS (#117): end the process here, before eframe tears the window down. AccessKit's
+-        // macOS adapter subclasses the window's content view and restores its class on teardown;
+-        // AppKit's Touch Bar support observes that view (KVO), so in the next display cycle
+-        // `-[_NSTouchBarFinderObservation invalidate]` throws "not registered" and the quit ends
+-        // in a crash report. eframe calls `on_exit` on every way of quitting (Quit/⌘Q, the Dock,
+-        // the close button, `app.quit`), and nothing after it is needed: the preferences are
+-        // saved and the log file is unbuffered. eframe does the same when it doesn't
+-        // run-and-return. `on_exit` only runs once the app exists, never on a failed start.
+-        #[cfg(target_os = "macos")]
+-        std::process::exit(0);
++        self.finish_exit();
+     }
+ }
+ 
+@@ -545,7 +556,12 @@ fn main() -> eframe::Result<()> {
+         viewport = viewport.with_icon(i);
+     }
+     let window_builder = viewport.clone();
+-    let options = eframe::NativeOptions { viewport, ..Default::default() };
++    let options = eframe::NativeOptions {
++        viewport,
++        #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++        renderer: eframe::Renderer::Glow,
++        ..Default::default()
++    };
+     #[cfg(target_os = "macos")]
+     let mut options = options;
+     // Intel Macs: Metal's compiler aborts on wgpu's indirect-validation shaders (see graphics.rs).

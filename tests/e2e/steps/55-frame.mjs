@@ -533,11 +533,28 @@ export default async function ({ page, step, assert, root, url, requested, brows
           [frameUrl, frameOrigin],
         );
         const frame = await (await q.$('#crash-root iframe')).contentFrame();
+        const pageCdp = await crashContext.newCDPSession(q);
+        let pageCrashed = false;
+        let onPageCrash = null;
+        pageCdp.on('Inspector.targetCrashed', () => {
+          pageCrashed = true;
+          onPageCrash?.(new Error("the embedding page's own renderer crashed"));
+        });
         const cdp = await crashContext.newCDPSession(frame);
         await q.evaluate(() => window.crashing());
         // The answer may never come from a renderer that crashed.
         await Promise.race([cdp.send('Page.crash').catch(() => {}), new Promise((resolve) => setTimeout(resolve, 2000))]);
-        const r = await q.evaluate(() => window.crashed);
+        // Playwright's Chromium FrameSession._onTargetCrashed() calls page._didCrash() for child OOPIF targets too;
+        // since Playwright 1.65.0 FrameManager.dispose() detaches every frame's execution context on _didCrash(), so
+        // q.evaluate() rejects with "Page crashed" even while q's renderer is alive (docs/architecture.md, 浏览器差异).
+        // Read window.crashed over q's own CDP session, and fail at once if q's own target crashes.
+        assert.equal(pageCrashed, false, "the embedding page's own renderer crashed");
+        const evalDone = pageCdp.send('Runtime.evaluate', { expression: 'window.crashed', awaitPromise: true, returnByValue: true });
+        evalDone.catch(() => {});
+        const { result, exceptionDetails } = await Promise.race([evalDone, new Promise((_, reject) => (onPageCrash = reject))]);
+        onPageCrash = null;
+        assert.equal(exceptionDetails, undefined, exceptionDetails?.exception?.description ?? exceptionDetails?.text);
+        const r = result.value;
         console.log(`  onFailure: ${r[0]}; the process's exit: ${r[1]}; a later call: ${r[2]}; ${r[3]}`);
         const m = /^EIO the box's frame stopped responding and was shut down \(neither its page nor the box's worker has answered for 10 s\); boot a new one after (\d+) ms$/.exec(r[0]);
         assert.ok(m && Number(m[1]) >= 9000 && Number(m[1]) < 13_000, r[0]);

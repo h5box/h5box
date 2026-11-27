@@ -6,6 +6,7 @@
 // event loop's next pending phase, as libuv reports thread-pool work.
 
 import * as A from '../../shared/abi.ts';
+import { decodeOsBytes, encodeOsBytes } from '../../shared/codec.ts';
 import type { KDirent, KStat } from '../../shared/kcalls.ts';
 import { K } from '../../shared/kcalls.ts';
 import type { AnyObject, Binding, Runtime } from '../runtime.ts';
@@ -97,7 +98,8 @@ export function createFsBinding(rt: Runtime): Binding {
 
   /** Bytes as a Buffer, which lib/ expects from the binding. */
   const toBuffer = (u: Uint8Array): Uint8Array => rt.require('buffer').Buffer.from(u.buffer, u.byteOffset, u.byteLength);
-  const pathString = (p: unknown): string => (typeof p === 'string' ? p : p instanceof Uint8Array ? utf8Decode(p) : String(p));
+  // Buffer paths keep bytes that are not UTF-8 (PEP 383 escapes, shared/codec.ts), as the kernel names them.
+  const pathString = (p: unknown): string => (typeof p === 'string' ? p : p instanceof Uint8Array ? decodeOsBytes(p) : String(p));
   /** A negative result becomes the UVException Node's C++ would throw. */
   const check = (r: unknown, syscall: string, path?: unknown, dest?: unknown): any => {
     if (typeof r === 'number' && r < 0) {
@@ -274,8 +276,15 @@ export function createFsBinding(rt: Runtime): Binding {
     }
     return out;
   };
+  // A name's bytes, as libuv gives them: as they are in a Buffer, decoded (U+FFFD for what is not UTF-8) in a string.
   const name = (s: string, encoding: unknown): string | Uint8Array =>
-    encoding === 'buffer' ? toBuffer(utf8Encode(s)) : encoding && encoding !== 'utf8' && encoding !== 'utf-8' ? decodeBytes(utf8Encode(s), encodingNumber(encoding)) : s;
+    encoding === 'buffer'
+      ? toBuffer(encodeOsBytes(s))
+      : encoding && encoding !== 'utf8' && encoding !== 'utf-8'
+        ? decodeBytes(encodeOsBytes(s), encodingNumber(encoding))
+        : s.isWellFormed()
+          ? s
+          : utf8Decode(encodeOsBytes(s));
   const readdir = (path: unknown, encoding: unknown, withTypes: boolean): unknown => {
     const entries = list(path);
     const names = entries.map((d) => name(d.name, encoding));

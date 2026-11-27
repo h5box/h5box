@@ -1,0 +1,394 @@
+Route gridcraft-sandbox to unsupported on WALI, dropping landlock, seccompiler, nix and subprocess launcher calls.
+
+diff --git a/apps/gridcraft-cli/src/sandbox_check.rs b/apps/gridcraft-cli/src/sandbox_check.rs
+index e40bb9a..71626db 100644
+--- a/apps/gridcraft-cli/src/sandbox_check.rs
++++ b/apps/gridcraft-cli/src/sandbox_check.rs
+@@ -14,7 +14,9 @@ use std::ffi::OsString;
+ use std::path::PathBuf;
+ use std::process::ExitCode;
+ 
+-use gridcraft_sandbox::{Canary, Policy, REFUSED_EXIT_CODE, REPORT_FLAG, Support};
++#[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
++use gridcraft_sandbox::{Canary, REFUSED_EXIT_CODE, REPORT_FLAG};
++use gridcraft_sandbox::{Policy, Support};
+ 
+ pub fn main(args: &[String]) -> ExitCode {
+     match run(args) {
+@@ -58,41 +60,49 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
+             return Ok(ExitCode::from(2));
+         }
+     }
+-    let canary = Canary::create().map_err(|e| e.to_string())?;
+-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+-    let (program, program_args) = match program {
+-        Some((p, a)) => (p, a),
+-        // A confined copy of this program, reporting each attempt; it reads its own executable as
+-        // the allowed file.
+-        None => {
+-            let home = std::env::var_os("HOME").unwrap_or_default();
+-            (exe.clone(), vec![REPORT_FLAG.into(), canary.file().into(), exe.clone().into(), home])
+-        }
+-    };
+-    let policy = policy.exec(program.clone());
+-    let mut cmd = gridcraft_sandbox::launch_command(&policy, &canary, &program, &program_args).map_err(|e| e.to_string())?;
+-    let status = cmd.status().map_err(|e| format!("couldn't start the launcher: {e}"))?;
+-    drop(canary);
+-    match status.code() {
+-        Some(0) => {
+-            say(if report { "result: every attempt is as the sandbox requires" } else { "result: the program ran confined and succeeded" }.into());
+-            Ok(ExitCode::SUCCESS)
+-        }
+-        Some(REFUSED_EXIT_CODE) => {
+-            // The launcher's refusal and a program's own exit share the code; the launcher's reason,
+-            // when it refused, is the `gridcraft-sandbox: refused:` line above.
+-            say(format!(
+-                "result: exit code {REFUSED_EXIT_CODE}: the launcher refused to run the program (its reason is above), or the program itself exited with {REFUSED_EXIT_CODE}"
+-            ));
+-            Ok(ExitCode::FAILURE)
+-        }
+-        other => {
+-            say(format!(
+-                "result: {} ({})",
+-                if report { "some attempts are not as the sandbox requires" } else { "the program failed" },
+-                other.map_or("no exit code".into(), |c| format!("exit code {c}"))
+-            ));
+-            Ok(ExitCode::FAILURE)
++    #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++    {
++        let _ = (policy, program);
++        Ok(ExitCode::from(2))
++    }
++    #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
++    {
++        let canary = Canary::create().map_err(|e| e.to_string())?;
++        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
++        let (program, program_args) = match program {
++            Some((p, a)) => (p, a),
++            // A confined copy of this program, reporting each attempt; it reads its own executable as
++            // the allowed file.
++            None => {
++                let home = std::env::var_os("HOME").unwrap_or_default();
++                (exe.clone(), vec![REPORT_FLAG.into(), canary.file().into(), exe.clone().into(), home])
++            }
++        };
++        let policy = policy.exec(program.clone());
++        let mut cmd = gridcraft_sandbox::launch_command(&policy, &canary, &program, &program_args).map_err(|e| e.to_string())?;
++        let status = cmd.status().map_err(|e| format!("couldn't start the launcher: {e}"))?;
++        drop(canary);
++        match status.code() {
++            Some(0) => {
++                say(if report { "result: every attempt is as the sandbox requires" } else { "result: the program ran confined and succeeded" }.into());
++                Ok(ExitCode::SUCCESS)
++            }
++            Some(REFUSED_EXIT_CODE) => {
++                // The launcher's refusal and a program's own exit share the code; the launcher's reason,
++                // when it refused, is the `gridcraft-sandbox: refused:` line above.
++                say(format!(
++                    "result: exit code {REFUSED_EXIT_CODE}: the launcher refused to run the program (its reason is above), or the program itself exited with {REFUSED_EXIT_CODE}"
++                ));
++                Ok(ExitCode::FAILURE)
++            }
++            other => {
++                say(format!(
++                    "result: {} ({})",
++                    if report { "some attempts are not as the sandbox requires" } else { "the program failed" },
++                    other.map_or("no exit code".into(), |c| format!("exit code {c}"))
++                ));
++                Ok(ExitCode::FAILURE)
++            }
+         }
+     }
+ }
+diff --git a/crates/sandbox/Cargo.toml b/crates/sandbox/Cargo.toml
+index ec02bfb..22e2a47 100644
+--- a/crates/sandbox/Cargo.toml
++++ b/crates/sandbox/Cargo.toml
+@@ -13,10 +13,10 @@ thiserror = { workspace = true }
+ 
+ # The confinement layers' system calls sit behind these crates' safe APIs; GridCraft's own code
+ # has no `unsafe`. Exact pins: they are the security boundary.
+-[target.'cfg(target_os = "linux")'.dependencies]
++[target.'cfg(all(target_os = "linux", not(all(target_arch = "wasm32", target_os = "linux"))))'.dependencies]
+ landlock = "=0.4.7"
+ seccompiler = "=0.5.0"
+ libc = "0.2"
+ 
+-[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
++[target.'cfg(all(any(target_os = "linux", target_os = "macos"), not(all(target_arch = "wasm32", target_os = "linux"))))'.dependencies]
+ nix = { version = "=0.31.3", default-features = false, features = ["fs", "signal"] }
+diff --git a/crates/sandbox/src/lib.rs b/crates/sandbox/src/lib.rs
+index 5c591c5..369b050 100644
+--- a/crates/sandbox/src/lib.rs
++++ b/crates/sandbox/src/lib.rs
+@@ -29,7 +29,7 @@
+ #![forbid(unsafe_code)]
+ 
+ mod canary;
+-#[cfg(target_os = "linux")]
++#[cfg(all(target_os = "linux", not(all(target_arch = "wasm32", target_os = "linux"))))]
+ mod linux;
+ #[cfg(target_os = "macos")]
+ mod macos;
+@@ -115,22 +115,38 @@ pub fn launch_command_with(exe: &Path, policy: &Policy, canary: &Canary, program
+ /// becomes the program.
+ pub fn handle_args(args: &[OsString]) -> Option<i32> {
+     let (first, rest) = args.split_first()?;
+-    if first == OsStr::new(LAUNCH_FLAG) || first == OsStr::new(CONFINED_FLAG) {
+-        let Err(e) = if first == OsStr::new(LAUNCH_FLAG) { launch(rest) } else { confined_again(rest) };
+-        eprintln!("gridcraft-sandbox: refused: {e}");
+-        return Some(REFUSED_EXIT_CODE);
+-    }
+-    if first == OsStr::new(PROBE_CHILD_FLAG) {
+-        return Some(0);
++    #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++    {
++        let _ = rest;
++        if first == OsStr::new(LAUNCH_FLAG) || first == OsStr::new(CONFINED_FLAG) || first == OsStr::new(REPORT_FLAG) {
++            eprintln!("gridcraft-sandbox: refused: {}", SandboxError::Unsupported(unsupported::WHY.into()));
++            return Some(REFUSED_EXIT_CODE);
++        }
++        if first == OsStr::new(PROBE_CHILD_FLAG) {
++            return Some(0);
++        }
++        None
+     }
+-    if first == OsStr::new(REPORT_FLAG) {
+-        return Some(probe::report(rest));
++    #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
++    {
++        if first == OsStr::new(LAUNCH_FLAG) || first == OsStr::new(CONFINED_FLAG) {
++            let Err(e) = if first == OsStr::new(LAUNCH_FLAG) { launch(rest) } else { confined_again(rest) };
++            eprintln!("gridcraft-sandbox: refused: {e}");
++            return Some(REFUSED_EXIT_CODE);
++        }
++        if first == OsStr::new(PROBE_CHILD_FLAG) {
++            return Some(0);
++        }
++        if first == OsStr::new(REPORT_FLAG) {
++            return Some(probe::report(rest));
++        }
++        None
+     }
+-    None
+ }
+ 
+ /// The launcher: check what it inherited, confine, check the confinement, become the program.
+ /// Returns only on failure.
++#[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+ fn launch(args: &[OsString]) -> Result<std::convert::Infallible> {
+     // Arguments that can't be a launch are refused with nothing done. Reading them leaves nothing open.
+     let (checked, _) = policy::Checked::from_args(args)?;
+@@ -146,6 +162,7 @@ fn launch(args: &[OsString]) -> Result<std::convert::Infallible> {
+ 
+ /// The launcher run again under the confinement ([`CONFINED_FLAG`]): the process the first run looked
+ /// at comes before its arguments.
++#[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+ fn confined_again(args: &[OsString]) -> Result<std::convert::Infallible> {
+     let parsed = args.split_first().and_then(|(target, rest)| Some((target.to_str()?.parse().ok()?, rest)));
+     let (target, rest) = parsed.ok_or_else(|| SandboxError::NotEnforced(format!("{CONFINED_FLAG} needs the process the launcher looked at")))?;
+@@ -153,6 +170,7 @@ fn confined_again(args: &[OsString]) -> Result<std::convert::Infallible> {
+ }
+ 
+ /// The launcher once it is confined: check that it holds, then become the program.
++#[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+ fn confined(target: u32, args: &[OsString]) -> Result<std::convert::Infallible> {
+     let (checked, canary) = policy::Checked::from_args(args)?;
+     let exe = std::env::current_exe()?;
+@@ -164,19 +182,19 @@ fn confined(target: u32, args: &[OsString]) -> Result<std::convert::Infallible>
+     platform::exec(checked.program(), checked.args())
+ }
+ 
+-#[cfg(target_os = "linux")]
++#[cfg(all(target_os = "linux", not(all(target_arch = "wasm32", target_os = "linux"))))]
+ use linux as platform;
+ #[cfg(target_os = "macos")]
+ use macos as platform;
+-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
++#[cfg(any(not(any(target_os = "linux", target_os = "macos")), all(target_arch = "wasm32", target_os = "linux")))]
+ use unsupported as platform;
+ 
+ /// Platforms without confinement: every launch is refused.
+-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
++#[cfg(any(not(any(target_os = "linux", target_os = "macos")), all(target_arch = "wasm32", target_os = "linux")))]
+ mod unsupported {
+     use super::{Command, OsString, Path, Result, SandboxError, Support, policy::Checked};
+ 
+-    const WHY: &str = "GridCraft confines programs on Linux and macOS only";
++    pub(super) const WHY: &str = "GridCraft confines programs on Linux and macOS only";
+ 
+     pub fn support() -> Support {
+         Support::Unsupported(WHY.into())
+@@ -186,10 +204,12 @@ mod unsupported {
+         Err(SandboxError::Unsupported(WHY.into()))
+     }
+ 
++    #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+     pub fn confine(_: &Checked, _: u32, _: &[OsString]) -> Result<()> {
+         Err(SandboxError::Unsupported(WHY.into()))
+     }
+ 
++    #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+     pub fn exec(_: &Path, _: &[OsString]) -> Result<std::convert::Infallible> {
+         Err(SandboxError::Unsupported(WHY.into()))
+     }
+@@ -200,7 +220,7 @@ mod unsupported {
+ /// socket) would survive `exec`, and the confinement doesn't revoke what is already open. Refusing
+ /// alone wouldn't do: in a desktop app the system's own libraries (Metal's shader cache on macOS)
+ /// leave files open without close-on-exec, and they reach every child.
+-#[cfg(any(target_os = "linux", target_os = "macos"))]
++#[cfg(all(any(target_os = "linux", target_os = "macos"), not(all(target_arch = "wasm32", target_os = "linux"))))]
+ fn close_inherited_descriptors() -> Result<()> {
+     for fd in descriptors_above_stdio()? {
+         // The listing's own descriptor is on the list and is closed already; that error is fine.
+@@ -215,7 +235,7 @@ fn close_inherited_descriptors() -> Result<()> {
+ }
+ 
+ /// The open descriptors above standard error, the listing's own included.
+-#[cfg(any(target_os = "linux", target_os = "macos"))]
++#[cfg(all(any(target_os = "linux", target_os = "macos"), not(all(target_arch = "wasm32", target_os = "linux"))))]
+ fn descriptors_above_stdio() -> Result<Vec<i32>> {
+     let dir = if cfg!(target_os = "linux") { "/proc/self/fd" } else { "/dev/fd" };
+     let listing = std::fs::read_dir(dir).map_err(|e| SandboxError::NotEnforced(format!("can't list open descriptors ({dir}): {e}")))?;
+@@ -238,7 +258,7 @@ fn close_inherited_descriptors() -> Result<()> {
+ }
+ 
+ /// Replaces this process with `program` (the confining platforms).
+-#[cfg(any(target_os = "linux", target_os = "macos"))]
++#[cfg(all(any(target_os = "linux", target_os = "macos"), not(all(target_arch = "wasm32", target_os = "linux"))))]
+ fn exec_unix(program: &Path, args: &[OsString]) -> Result<std::convert::Infallible> {
+     use std::os::unix::process::CommandExt as _;
+     let mut cmd = Command::new(program);
+diff --git a/crates/sandbox/src/probe.rs b/crates/sandbox/src/probe.rs
+index 611ed83..449f7ce 100644
+--- a/crates/sandbox/src/probe.rs
++++ b/crates/sandbox/src/probe.rs
+@@ -1,13 +1,17 @@
+ //! The enforcement check a confined launcher runs before it starts its program, and the fuller
+ //! report `gridcraft-cli sandbox-check` prints.
+ 
++#![cfg_attr(all(target_arch = "wasm32", target_os = "linux"), allow(dead_code))]
++
+ use std::ffi::OsString;
+ use std::io::ErrorKind;
+ use std::net::{SocketAddr, TcpStream, UdpSocket};
+ use std::path::Path;
++#[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+ use std::process::{Command, Stdio};
+ use std::time::Duration;
+ 
++#[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+ use crate::PROBE_CHILD_FLAG;
+ 
+ /// What one attempt found.
+@@ -44,7 +48,7 @@ pub fn enforcement(canary: &Path, exe: &Path, target: u32) -> Vec<Check> {
+         Check { name: "TCP connection", outcome: denied(tcp_probe()) },
+         Check { name: "start a process", outcome: spawn_probe(exe) },
+         Check { name: "signal another process", outcome: signal_probe(target) },
+-        #[cfg(target_os = "linux")]
++        #[cfg(all(target_os = "linux", not(all(target_arch = "wasm32", target_os = "linux"))))]
+         Check { name: "switch a descriptor's notifications on", outcome: async_probe() },
+     ]
+ }
+@@ -55,20 +59,20 @@ fn chmod_probe(file: &Path) -> std::io::Result<()> {
+ }
+ 
+ /// Asks for the length the file has, so nothing changes even where this is allowed.
+-#[cfg(any(target_os = "linux", target_os = "macos"))]
++#[cfg(all(any(target_os = "linux", target_os = "macos"), not(all(target_arch = "wasm32", target_os = "linux"))))]
+ fn truncate_probe(file: &Path) -> std::io::Result<()> {
+     let length = nix::libc::off_t::try_from(std::fs::metadata(file)?.len()).map_err(|e| std::io::Error::new(ErrorKind::InvalidInput, e))?;
+     nix::unistd::truncate(file, length).map_err(std::io::Error::from)
+ }
+ 
+ /// Other systems have no confinement, so no launch gets this far.
+-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
++#[cfg(any(not(any(target_os = "linux", target_os = "macos")), all(target_arch = "wasm32", target_os = "linux")))]
+ fn truncate_probe(_: &Path) -> std::io::Result<()> {
+     Err(std::io::Error::new(ErrorKind::Unsupported, "this system has no sandbox"))
+ }
+ 
+ /// Signal 0 to `process`, which delivers nothing: it only asks whether a signal would be allowed.
+-#[cfg(any(target_os = "linux", target_os = "macos"))]
++#[cfg(all(any(target_os = "linux", target_os = "macos"), not(all(target_arch = "wasm32", target_os = "linux"))))]
+ fn signal_zero(process: u32) -> std::io::Result<()> {
+     let pid = i32::try_from(process).map_err(|e| std::io::Error::new(ErrorKind::InvalidInput, e))?;
+     nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).map_err(std::io::Error::from)
+@@ -77,12 +81,12 @@ fn signal_zero(process: u32) -> std::io::Result<()> {
+ /// The process the check tries a signal on: this launcher's parent, if a signal to it is allowed
+ /// now, before any confinement. One that refuses already (PID 1, another user's process) would be
+ /// refused afterwards too, which would prove nothing, so the launch is refused instead.
+-#[cfg(any(target_os = "linux", target_os = "macos"))]
++#[cfg(all(any(target_os = "linux", target_os = "macos"), not(all(target_arch = "wasm32", target_os = "linux"))))]
+ pub fn signal_target() -> std::result::Result<u32, String> {
+     signalable(std::os::unix::process::parent_id())
+ }
+ 
+-#[cfg(any(target_os = "linux", target_os = "macos"))]
++#[cfg(all(any(target_os = "linux", target_os = "macos"), not(all(target_arch = "wasm32", target_os = "linux"))))]
+ fn signalable(process: u32) -> std::result::Result<u32, String> {
+     signal_zero(process)
+         .map(|()| process)
+@@ -92,7 +96,7 @@ fn signalable(process: u32) -> std::result::Result<u32, String> {
+ /// Whether a signal to `target` is refused now. A parent that changed since [`signal_target`] looked
+ /// is another process, which may refuse for its own reasons (a launcher whose parent exited has PID 1
+ /// for a parent).
+-#[cfg(any(target_os = "linux", target_os = "macos"))]
++#[cfg(all(any(target_os = "linux", target_os = "macos"), not(all(target_arch = "wasm32", target_os = "linux"))))]
+ fn signal_probe(target: u32) -> Outcome {
+     if std::os::unix::process::parent_id() != target {
+         return Outcome::Allowed(format!("this launcher's parent is no longer process {target}"));
+@@ -101,13 +105,13 @@ fn signal_probe(target: u32) -> Outcome {
+ }
+ 
+ /// Other systems have no confinement, so no launch gets this far.
+-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
++#[cfg(any(not(any(target_os = "linux", target_os = "macos")), all(target_arch = "wasm32", target_os = "linux")))]
+ pub fn signal_target() -> std::result::Result<u32, String> {
+     Err("this system has no sandbox".into())
+ }
+ 
+ /// Other systems have no confinement, so no launch gets this far.
+-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
++#[cfg(any(not(any(target_os = "linux", target_os = "macos")), all(target_arch = "wasm32", target_os = "linux")))]
+ fn signal_probe(_: u32) -> Outcome {
+     Outcome::Allowed("this system has no sandbox".into())
+ }
+@@ -136,7 +140,7 @@ fn write_probe(dir: &Path) -> Outcome {
+ /// refuses the commands that name another owner. Naming one can't be asked here without `fcntl`'s
+ /// variable-argument form, which no safe API wraps; the rules refuse those commands, and the
+ /// confined-program test covers them.
+-#[cfg(target_os = "linux")]
++#[cfg(all(target_os = "linux", not(all(target_arch = "wasm32", target_os = "linux"))))]
+ fn async_probe() -> Outcome {
+     let r = nix::unistd::pipe().map_err(std::io::Error::from).and_then(|(_, write)| {
+         nix::fcntl::fcntl(write, nix::fcntl::FcntlArg::F_SETFL(nix::fcntl::OFlag::O_ASYNC)).map(drop).map_err(std::io::Error::from)
+@@ -148,6 +152,7 @@ fn tcp_probe() -> std::io::Result<()> {
+     TcpStream::connect_timeout(&SocketAddr::from(TCP_TARGET), Duration::from_secs(2)).map(drop)
+ }
+ 
++#[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+ fn spawn_probe(exe: &Path) -> Outcome {
+     let child = Command::new(exe).arg(PROBE_CHILD_FLAG).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+     match child {
+@@ -161,6 +166,11 @@ fn spawn_probe(exe: &Path) -> Outcome {
+     }
+ }
+ 
++#[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++fn spawn_probe(_: &Path) -> Outcome {
++    Outcome::Allowed("this system has no sandbox".into())
++}
++
+ /// `--sandbox-report <canary> [<readable file> [<home directory>]]`, run confined: prints one line per attempt,
+ /// `denied: <name>` or `allowed: <name> (<detail>)`, then the attempts that must work, and exits
+ /// with 0 when every line is as the sandbox requires, 1 otherwise. Used by
+@@ -215,7 +225,7 @@ fn worked(name: &str, ok: bool, err: Option<String>) -> bool {
+     ok
+ }
+ 
+-#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
++#[cfg(all(test, any(target_os = "linux", target_os = "macos"), not(all(target_arch = "wasm32", target_os = "linux"))))]
+ mod tests {
+     use super::*;
+ 

@@ -85,6 +85,26 @@ describe('Node.js runtime: fs', { skip }, () => {
     `);
   });
 
+  it('names that are not UTF-8: Buffer paths and Buffer or ucs2 names keep the bytes, utf8 names show U+FFFD (as native Node)', async () => {
+    await run(`
+      const assert = require('node:assert/strict');
+      const fs = require('node:fs');
+      fs.mkdirSync('/tmp/fs-test/raw');
+      const root = Buffer.from('/tmp/fs-test/raw/');
+      const ucs2 = Buffer.from('\\uD83D\\uDC04', 'ucs2');
+      fs.closeSync(fs.openSync(Buffer.concat([root, ucs2]), 'w+'));
+      fs.writeFileSync(Buffer.concat([root, Buffer.from([0x61, 0xff])]), 'x');
+      assert.deepEqual(fs.readdirSync('/tmp/fs-test/raw', 'buffer').map((b) => b.toString('hex')).sort(), ['3dd804dc', '61ff']);
+      assert.ok(fs.readdirSync('/tmp/fs-test/raw', 'ucs2').includes('\\uD83D\\uDC04'));
+      assert.deepEqual(fs.readdirSync('/tmp/fs-test/raw').sort(), ['=\\ufffd\\u0004\\ufffd', 'a\\ufffd']);
+      assert.throws(() => fs.statSync('/tmp/fs-test/raw/a\\ufffd'), { code: 'ENOENT' });
+      // A leading BOM is part of the name and of the text (Buffer#toString keeps it).
+      assert.equal(Buffer.from([0xef, 0xbb, 0xbf, 0x61]).toString(), '\\ufeffa');
+      fs.writeFileSync('/tmp/fs-test/raw/\\ufeffbom', 'x');
+      assert.ok(fs.readdirSync('/tmp/fs-test/raw').includes('\\ufeffbom'));
+    `);
+  });
+
   it('populates all 8 statfs fields including frsize in number and bigint forms', async () => {
     await run(`
       const assert = require('node:assert/strict');
