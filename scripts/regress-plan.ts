@@ -238,6 +238,9 @@ export function listChange(file: string, before: string, after: string): string[
 export const LAZY_IMPORTS: { from: string; to: string; asks: RegExp }[] = [
   // The Node host's display: the kernel loads it at a box's first display.enable() (src/kernel/display.ts).
   { from: 'src/node/platform.ts', to: 'src/display/index.ts', asks: /\bdisplay\.enable\(/ },
+  // The agent's desktop tools: Toolkit.desktop() loads them at their first call (src/agent/toolkit.ts), from the desktop
+  // tools, Claude's computer tool and OpenAI's computer calls.
+  { from: 'src/agent/toolkit.ts', to: 'src/agent/desktop.ts', asks: /\.desktop\(\)|\bdesktop_(?:look|input|manage)\b|['"]computer['"]|\brunComputerCall\(/ },
 ];
 
 /** A path the type check reads. */

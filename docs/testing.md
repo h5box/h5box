@@ -93,12 +93,16 @@ Node 与 Chromium 的道在云端容器里跑，Firefox 在工作站（`regress:
 以及下面规则表给它的。`scripts/build.mjs` 依赖它打的每个包的输入，所以跑构建的测试（`pack-dist`）跟着包走。
 
 **按需的动态导入**（`scripts/regress-plan.ts` 的 `LAZY_IMPORTS`，一条一行：哪条边、认哪种写法）只对自己的代码问到它的测试与
-步骤算：自己的代码是测试文件与它导入的 `tests/` 下的辅助文件（同下面步骤的 `USES`）。现在一条：Node 宿主的
+步骤算：自己的代码是测试文件与它导入的 `tests/` 下的辅助文件（同下面步骤的 `USES`）。现在两条。一条是 Node 宿主的
 `src/node/platform.ts` → `src/display/index.ts`，内核在一个盒第一次 `box.display.enable()` 时才载入，认 `display.enable(`。
 把开显示的写法藏在 `src/` 里的测试看不出来，只在全跑时跑。核对（11-27，临时让 `loadDisplay` 记下是哪个测试文件触发的、不入库）：
 集成一道全跑 1217 例里真载入显示的是 `display`、`desktop`、`display-drop`、`agent-desktop`、`egui`、`wgpu-rs` 六个文件，都在规则选中的里；
 规则另选的 `display-data-control`、`wordcraft` 在本机缺 wl-copy、wl-paste、`wordcraft.wasm` 而跳过，代码里同样开显示；单元一道全跑
 与回放里少选的三个步骤都没有载入。只改 `src/display/display.ts` 时集成一道选 9 个：开显示的 8 个与跑构建的 `pack-dist`。
+另一条是 agent 工具包的 `src/agent/toolkit.ts` → `src/agent/desktop.ts`，`Toolkit.desktop()` 第一次被调时才载入桌面工具，
+认 `.desktop()`、`desktop_look`/`desktop_input`/`desktop_manage`、Claude 的 `'computer'`、`runComputerCall(`。核对（11-27，同样临时记下、
+不入库）：单元一道全跑真载入的只有 `agent-desktop`（它也静态导入 `desktop.ts`）；集成一道在没有 `demo/apps` 的容器里桌面测试跳过，
+没核到。只改 `src/agent/desktop.ts` 时单元一道从 10 个减到 4 个、集成一道从 10 个减到 2 个（`agent-desktop` 与 `pack-dist`），浏览器步骤不变。
 
 浏览器步骤另看页面加载的包（构建的 metafile 给出“源文件 → 进了哪些包”）：
 
