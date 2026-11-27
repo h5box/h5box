@@ -239,8 +239,9 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
 - **静止的 GL 窗口截图为空**：截图（`box.display.screenshot`、`desktop_look`）只取 GL 窗口在 1 秒内的下一帧（`display.ts` 的
   `CAPTURE_MS`），程序不重画时这个窗口在图里是白的。复现：GridCraft 打开工作簿静置 3 秒后截它的窗口，页面与 frame 都只得到 4.3 KB 的白图。
   `99-display-gridcraft.mjs` 截图时同时把指针移过网格让它重画。
-- **同一次 `desktop_input` 里文字可能先于快捷键**：`type` 的文字不走按键，紧跟在 `ctrl+a` 后时会先到。复现：GridCraft 的选择框里
-  点“File name”框，一次发 `ctrl+a` 与 `type`，文字接在原文后面而不是替换。`99-display-gridcraft.mjs` 在两者之间加 300 ms 的 `wait`。
+- **`desktop_input` 动作之间的等待有上限**：一次调用里前一个动作发完，等程序回 `xdg_wm_base.ping` 并出一帧再发下一个（工具包
+  可能在同一帧里先套用输入法的文字、后做快捷键，如 GridCraft 用的 craft-libs），至多 500 ms：动作后不重画的程序每个动作多等
+  500 ms；一帧超过 500 ms 的程序照样往下做，前后动作可能落进同一帧而乱序。见 [display.md](display.md) 的 `input()` 与 `sync`。
 - **BusyBox 里还不能用的**：`logread` 和 `syslogd -C`（要共享内存）、`ip` 系列（要 netlink）、`ifconfig`、`init`；需要设备的 `hwclock`、`lspci`、`fdisk`；需要 ICMP 的 `ping`。`wget` 访问 https 用的是 BusyBox 自带的 TLS，不校验证书（要校验用 curl）。另有 58 个选项没有编进去（硬件、控制台、网卡相关）。
 - **bash 的限制**：`time` 的 user 时间是近似值；`printf` 内建命令用 double 而不是 long double。
 - **Python 的限制**：`multiprocessing` 里要共享内存的 `Value`、`Array`、`shared_memory`、`Barrier` 不能用，其余（三种启动方式下的 `Pool`、`Queue`、锁、`Manager`）可用；经 C 代码的深递归（很深的嵌套 JSON、递归的 `__repr__`）在浏览器里几百层就以 `SIGSEGV` 结束进程而不是抛 `RecursionError`，纯 Python 递归不受影响；没有 `ctypes`。

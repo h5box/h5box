@@ -83,7 +83,7 @@ await box.display.attach(el, { web: { links: ({ app, port }) => port === 8123 } 
 | `screenshot({ window? }): Promise<Uint8Array>` | PNG（8 位 RGBA）：整个输出（底色 #202020，不透明），或一个窗口的几何范围（保留它自己的透明度）。窗口还没有内容时 `EBUSY`。网页窗口在整个输出里是一块占位色，单截它 `EOPNOTSUPP`（[desktop.md](desktop.md)“网页窗口”；`capture()` 同） |
 | `info(): Promise<DisplayInfo>` | 显示现在的样子：同 `enable()` 的回答，宽高与缩放是此刻的输出（接着页面时是页面的） |
 | `capture({ window?, region?, maxSide?, maxPixels? }): Promise<DisplayCapture>` | 同 `screenshot()` 的图，或输出上的一块（`region`：输出像素的 `{ x, y, width, height }`，裁到输出里；与 `window` 只能给一个），长边超过 `maxSide`、像素超过 `maxPixels` 时由合成器按方块平均缩小（不放大）；回答 `{ png, width, height, area, output, windows }`：图的大小、它画的是输出上哪一块（输出像素）、那一刻的输出与窗口清单（与画图在同一个任务里取）。坐标依它换算 |
-| `input(events, options?): Promise<void>` | 依次注入；有一条不认得就整批不做（`EINVAL`）。`drop` 在程序答复之后才放下（至多 1 秒），一次接一次；返回的 promise 在这一批（和之前）的 `drop` 做完时才成，同一批里它后面的别的事件不等它（见“拖入”）。`options`（`DisplayInputOptions`）：`source: 'agent'` 是 agent 的输入，可能被拒（`EBUSY`、`ECANCELED`，见“输入的来源与仲裁”）；`output: { width, height, scale }` 是这批坐标所依据的输出，不是现在的输出就 `ESTALE`、什么也不做；`sync: true` 在这一批之后发 `xdg_wm_base.ping`，等目标程序回 `pong` 并提交一次窗口表面（至多 500 毫秒；用户接管或程序断开时提前结束），用于保证下一批事件（例如跨 `wl_keyboard` 与 `zwp_text_input_v3` 或跨帧）不会抢在这批之前生效。不给选项的与以前一样 |
+| `input(events, options?): Promise<void>` | 依次注入；有一条不认得就整批不做（`EINVAL`）。`drop` 在程序答复之后才放下（至多 1 秒），一次接一次；返回的 promise 在这一批（和之前）的 `drop` 做完时才成，同一批里它后面的别的事件不等它（见“拖入”）。`options`（`DisplayInputOptions`）：`source: 'agent'` 是 agent 的输入，可能被拒（`EBUSY`、`ECANCELED`，见“输入的来源与仲裁”）；`output: { width, height, scale }` 是这批坐标所依据的输出，不是现在的输出就 `ESTALE`、什么也不做；`sync: true` 在这一批之后给有键盘的程序（没有时给指针下的）发 `xdg_wm_base.ping`，等它回 `pong` 之后再提交一次窗口表面才成（工具包可能在同一帧里不按到达的先后处理输入法的文字与按键，下一批要落进下一帧），至多 500 毫秒，到时照样成、不报错；用户接管、程序断开时当即成，没有这样的程序时不等。不给选项的与以前一样 |
 | `close(id, options?): Promise<void>` | 没有这个窗口时 `ENOENT`；`options` 同 `input()` 的 |
 | `update(id, change, options?): Promise<void>` | 像外壳那样改一个窗口（`WindowChange`，输出的像素）：`focused: true` 提到最上、给键盘（最小化的先显示）；`state`；`x`、`y` 立即移动（最大化、全屏时是还原后的位置）；`width`、`height` 经 configure 要程序换大小，程序按它提交后才换，同给的位置随之生效。见“窗口管理”。没有这个窗口 `ENOENT`，不认得的值 `EINVAL`；`options` 同 `input()` 的 |
 | `onWindows(listener): () => void` | 窗口有变化（来、去、移动、换大小、焦点、标题、状态）时，以 `windows()` 的样子调 `listener`，一个任务里的变化合成一次；返回的函数停止。订阅时不先调一次 |
@@ -897,7 +897,7 @@ iOS、Android 的软键盘（整词提交、退格、`inputmode`）。
 **接受但不起作用的请求**：`wl_surface` 的 `set_opaque_region`、`set_buffer_transform`（0–7 之外是 `invalid_transform`，之内照常
 显示不旋转）、`attach` 的偏移（光标表面的除外：它挪热点）；`wp_cursor_shape_manager_v1.get_tablet_tool_v2`；`xdg_toplevel` 的 `set_parent`、
 `show_window_menu`；`set_fullscreen` 指定的输出（只有一个）；`xdg_positioner` 的 `set_parent_size`、`set_parent_configure`；
-选区 offer 上的 `wl_data_offer.accept`；`xdg_wm_base.pong`（不发 `ping`）。
+选区 offer 上的 `wl_data_offer.accept`。`xdg_wm_base.ping` 只在 `input()` 带 `sync` 时发，`pong` 用来判断程序读到了这批输入。
 
 **不做的，客户用到时**：
 
