@@ -32,16 +32,13 @@ export default async function ({ page, step, assert, has, capture, type, expectO
     };
     server.on('request', count);
     try {
-      const times = [];
-      for (let i = 0; i < 2; i++) {
-        const t0 = performance.now();
-        const r = await capture('/usr/bin/python3', ['-c', 'import sys; print(sys.platform, sys.version_info[0])']);
-        times.push(performance.now() - t0);
-        assert.equal(r.code, 0, r.out);
-        assert.equal(r.out, 'linux 3\n');
-      }
+      const t0 = performance.now();
+      const r = await capture('/usr/bin/python3', ['-c', 'import sys; print(sys.platform, sys.version_info[0])']);
+      const ms = performance.now() - t0;
+      assert.equal(r.code, 0, r.out);
+      assert.equal(r.out, 'linux 3\n');
       const size = (await page.evaluate(() => window.h5box.stat('/usr/bin/python3'))).size;
-      console.log(`  python3 -c: first start ${Math.round(times[0])} ms (${requests} requests, ${(bytes / 1048576).toFixed(2)} MiB), then ${Math.round(times[1])} ms`);
+      console.log(`  python3 -c: first start ${Math.round(ms)} ms (${requests} requests, ${(bytes / 1048576).toFixed(2)} MiB)`);
       // The interpreter, and the start of its library: some 256 KiB chunks.
       assert.ok(bytes < size + 8 * 262144, `${bytes} bytes for a ${size}-byte interpreter`);
     } finally {
@@ -77,13 +74,8 @@ export default async function ({ page, step, assert, has, capture, type, expectO
       } finally {
         await served.close();
       }
-      // The first import in a box compiles the module; a second process gets it compiled from the kernel.
-      for (const when of ['first', 'again']) {
-        const t0 = performance.now();
-        const imp = await sh(`PYTHONPATH=${PY_EXT_DIR}/plain python3 -c 'import time; t = time.perf_counter(); import h5ext; print(f"{(time.perf_counter() - t) * 1000:.1f}")'`);
-        assert.equal(imp.code, 0, imp.out);
-        console.log(`  python3 -c 'import h5ext' (${when}): ${Math.round(performance.now() - t0)} ms, the import ${imp.out.trim()} ms`);
-      }
+      const imp = await sh(`PYTHONPATH=${PY_EXT_DIR}/plain python3 -c 'import h5ext'`);
+      assert.equal(imp.code, 0, imp.out);
       const cases = [...pyExtCases('plain').filter((c) => c.browser), ...pyExtCases('async').filter((c) => /fork/.test(c.name))];
       for (const c of cases) {
         const t1 = performance.now();

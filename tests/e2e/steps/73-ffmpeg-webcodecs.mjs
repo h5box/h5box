@@ -76,7 +76,6 @@ export default async function ({ page, step, assert, has, capture, url, browserN
     return;
   }
 
-  let source = 0;
   await step('ffmpeg webcodecs: a codec the browser lacks fails at open, clearly, and ffmpeg falls back', async () => {
     // HEVC encoding (Chromium and Firefox have none), else 10-bit VP9 (WebKit has none).
     const lacking = (await page.evaluate(() => VideoEncoder.isConfigSupported({ codec: 'hvc1.1.6.L93.B0', width: 1280, height: 720 })))
@@ -89,12 +88,9 @@ export default async function ({ page, step, assert, has, capture, url, browserN
     assert.equal(r.code, 0, r.out);
     console.log(`  ${lacking}: ${r.out === 'fell back\n' ? 'this browser has it: nothing to fail here' : '"cannot encode", fell back to libvpx'}`);
     if (r.out !== 'fell back\n') assert.match(r.out, /^exit \d+\ncannot encode\nfell back\n$/);
-    const [, ms] = await timed('ff -f lavfi -i "$SRC" -f null -');
-    source = ms;
-    console.log(`  the source alone (testsrc2, 60 frames of 720p): ${ms} ms, part of every encoding time below`);
   });
 
-  for (const [name, codec, string, swEnc, swDec] of VIDEO) {
+  for (const [name, codec, string, , swDec] of VIDEO) {
     const there = await page.evaluate(async (codec) => (await VideoEncoder.isConfigSupported({ codec, width: 1280, height: 720 })).supported, string);
     if (!there) {
       const r = await sh(`ff -f lavfi -i "$SRC" -frames:v 1 -c:v ${codec}_webcodecs -f null - 2>&1 || true`);
@@ -117,10 +113,6 @@ export default async function ({ page, step, assert, has, capture, url, browserN
       const e = fields(enc);
       // Frame by frame (-r): Matroska keeps milliseconds, and by timestamp a frame can meet its neighbour.
       const quality = Number((await sh(`psnr -r 30 -i w-${codec}.mkv -f lavfi -i "$SRC"`)).out);
-      let swEncMs = null;
-      if (hasCodec(encoders, swEnc)) [, swEncMs] = await timed(`ff -f lavfi -i "$SRC" -c:v ${swEnc} -b:v 4M -g 30 s-${codec}.mkv`);
-      const [, decMs] = await timed(`ff -c:v ${codec}_webcodecs -i w-${codec}.mkv -f null -`);
-      const [, swDecMs] = await timed(`ff -c:v ${swDec} -i w-${codec}.mkv -f null -`);
       // The browser's pictures against FFmpeg's, frame by frame with their timestamps.
       const [cmp] = await timed(String.raw`
         ff -c:v ${codec}_webcodecs -i w-${codec}.mkv -pix_fmt yuv420p -f framemd5 web.md5
@@ -130,12 +122,10 @@ export default async function ({ page, step, assert, has, capture, url, browserN
         cmp -s web.ts sw.ts && echo timestamps=same || echo timestamps=differ
         cmp -s web.md5 sw.md5 && echo pictures=same || echo "pictures=$(psnr -c:v ${codec}_webcodecs -i w-${codec}.mkv -c:v ${swDec} -i w-${codec}.mkv)"`);
       const d = fields(cmp);
-      const fps = (ms) => (ms ? `${((60 * 1000) / ms).toFixed(0)} fps` : '-');
       const keys = e.keys.split(',').filter(Boolean);
       console.log(
         `  ${name}: ${e.frames} frames, key ${keys.join(' ')}, ${Number(e.duration).toFixed(2)} s, ${e.kbps} kb/s, PSNR ${quality.toFixed(1)} dB;` +
-          ` encode ${encMs} ms (${fps(encMs - source)} beyond the source), ${swEnc ?? 'no software encoder'} ${swEncMs ?? '-'} ms (${fps(swEncMs && swEncMs - source)});` +
-          ` decode ${decMs} ms (${fps(decMs)}), ${swDec} ${swDecMs} ms (${fps(swDecMs)}); decoded to ${d.format}, pictures ${d.pictures === 'same' ? 'the same as FFmpeg\'s' : `${d.pictures} dB from FFmpeg's`}`,
+          ` encode ${encMs} ms; decoded to ${d.format}, pictures ${d.pictures === 'same' ? 'the same as FFmpeg\'s' : `${d.pictures} dB from FFmpeg's`}`,
       );
       assert.equal(e.frames, '60');
       // Packets 1 and 31 at least (-g 30); Firefox's AV1 encoder adds the one after each.

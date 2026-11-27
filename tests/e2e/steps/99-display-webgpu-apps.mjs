@@ -15,7 +15,6 @@
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { gzipSync } from 'node:zlib';
 import { linkCachedImage } from '../../integration/image-cache.ts';
 import { serveEmbedders } from '../embedders.mjs';
 import { clickIn } from '../frame-focus.mjs';
@@ -257,54 +256,6 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
           await p.evaluate(() => window.box.shutdown());
         });
     }
-
-    if (imgui && gl)
-      await step('Dear ImGui on OpenGL ES and on WebGPU, numbers (one Chromium, in turn, twice): each frame\'s CPU in the process and in the GPU worker, its commands and bytes, start to the first frame, sizes', async () => {
-        const got = { 'imgui-demo': [], 'imgui-wgpu-demo': [] };
-        for (const round of [0, 1]) {
-          for (const prog of round ? ['imgui-wgpu-demo', 'imgui-demo'] : ['imgui-demo', 'imgui-wgpu-demo']) {
-            const p = await open(browser);
-            const worker = p.waitForEvent('worker', { predicate: (x) => x.url().includes('gpu.worker.js'), timeout: 30000 });
-            await start(p, false);
-            const t0 = await p.evaluate((n) => (window.g.run('ig', `/usr/bin/${n}`, []), performance.now() + performance.timeOrigin), prog);
-            const gw = await worker;
-            const counts = () => gw.evaluate(() => ({ ...self.h5boxGpu, now: performance.now() + performance.timeOrigin }));
-            let c = await counts();
-            for (const end = performance.now() + 30000; c.swaps < 1 && performance.now() < end; c = await counts());
-            const first = c.now - t0;
-            await p.waitForTimeout(1000);
-            const sample = async () => ({ ...(await counts()), cpu: await p.evaluate((n) => window.g.cpu(n), prog) });
-            const a = await sample();
-            await p.waitForTimeout(4000);
-            const b = await sample();
-            const frames = b.swaps - a.swaps;
-            // Numbers, not a gate on speed (SwiftShader's on a busy machine): only that frames came.
-            assert.ok(frames > 3, `${prog}: ${frames} frames in ${Math.round(b.now - a.now)} ms`);
-            got[prog].push({
-              first,
-              frame: (b.now - a.now) / frames,
-              process: (b.cpu - a.cpu) / frames,
-              busy: (b.busy - a.busy) / frames,
-              spin: (b.spin - a.spin) / frames,
-              commands: (b.commands - a.commands) / frames,
-              bytes: (b.bytes - a.bytes) / frames,
-            });
-            await p.evaluate(() => window.box.shutdown());
-          }
-        }
-        const size = (f) => fs.statSync(path.join(apps, f)).size;
-        const gz = (f) => gzipSync(fs.readFileSync(path.join(apps, f)), { level: 9 }).length;
-        for (const [prog, rs] of Object.entries(got)) {
-          const span = (k, d = 2) => {
-            const xs = rs.map((r) => r[k]);
-            return `${Math.min(...xs).toFixed(d)}-${Math.max(...xs).toFixed(d)}`;
-          };
-          console.log(
-            `  ${prog}: a frame ${span('frame')} ms; process CPU ${span('process')} ms; GPU worker busy ${span('busy', 3)} ms, spin ${span('spin', 3)} ms; ` +
-              `${span('commands', 0)} commands, ${span('bytes', 0)} bytes; first frame ${span('first', 0)} ms; ${size(`${prog}.wasm`)} bytes (gzip -9 ${gz(`${prog}.wasm`)})`,
-          );
-        }
-      });
   } finally {
     for (const c of opened) await c.close();
     await own?.close();

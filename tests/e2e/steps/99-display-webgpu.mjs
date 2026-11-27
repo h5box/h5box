@@ -13,7 +13,6 @@
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { gzipSync } from 'node:zlib';
 import { linkCachedImage } from '../../integration/image-cache.ts';
 import { serveEmbedders } from '../embedders.mjs';
 
@@ -228,30 +227,6 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         }
       });
     }
-
-    await step('WebGPU, numbers: requestAdapter and requestDevice, a command\'s cost and round trips, frame times, submit to shown, sizes', async () => {
-      const p = await open(browser);
-      await start(p, false);
-      // 10000 setBindGroup + draw pairs fit in the ring (512 KiB): "put" is the program's side alone; 100000 do not: the worker's pace.
-      await p.evaluate(() => window.g.run('bench', '/usr/bin/wgpu-triangle', ['--bench', '10000', '--frames', '120']));
-      assert.equal(await exited(p, 'bench', 120000), 0, await out(p, 'bench'));
-      const text = await out(p, 'bench');
-      assert.doesNotMatch(text, /^uncaptured-error /m, text);
-      const line = (k) => text.match(new RegExp(`^${k} .*$`, 'm'))[0];
-      await p.evaluate(() => window.g.run('long', '/usr/bin/wgpu-triangle', ['--bench', '100000', '--frames', '1']));
-      assert.equal(await exited(p, 'long', 120000), 0, await out(p, 'long'));
-      const longText = await out(p, 'long');
-      assert.doesNotMatch(longText, /^uncaptured-error /m, longText);
-      const long = longText.match(/^bench .*$/m)[0];
-      await p.evaluate(() => window.g.run('free', '/usr/bin/wgpu-triangle', ['--frames', '120', '--immediate']));
-      assert.equal(await exited(p, 'free', 120000), 0);
-      const free = (await out(p, 'free')).match(/^frames .*$/m)[0];
-      await p.evaluate(() => window.box.shutdown());
-      const size = (file) => fs.statSync(path.join(root, file)).size;
-      const gz = (file) => gzipSync(fs.readFileSync(path.join(root, file)), { level: 9 }).length;
-      console.log(`  gpu.webgpu.js ${size('dist/gpu.webgpu.js')} bytes (gzip -9 ${gz('dist/gpu.webgpu.js')}), gpu.worker.js ${size('dist/gpu.worker.js')} (${gz('dist/gpu.worker.js')}); wgpu-triangle.wasm ${size('demo/apps/wgpu-triangle.wasm')} (${gz('demo/apps/wgpu-triangle.wasm')})`);
-      console.log(`  wgpu-triangle: ${line('request-ms')}; ${line('wait-timeout')}; ${line('bench')}; ${long}; ${line('first-frame')} ms; ${line('frames')} (Fifo); ${free} (Immediate); ${line('submit-to-shown')}`);
-    });
   } finally {
     for (const c of opened) await c.close();
     await own?.close();

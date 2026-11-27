@@ -886,10 +886,6 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await step('web windows: injected input on a web window', async () => {
       skip('web windows: injected input on a web window', '注入的输入进网页窗口要靠页面里的脚本（应用包那一步）：现在注入的指针落到它下面的窗口，它有键盘时注入的键没人收（docs/desktop.md）');
     });
-
-    await step('web windows: the numbers', async () => {
-      for (const n of numbers) console.log(`    ${n}`);
-    });
   } finally {
     for (const c of opened) await c.close().catch(() => {});
     await pages.close();

@@ -18,7 +18,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from '../../scripts/serve.mjs';
-import { GIT_CASES, GIT_LAYOUT, GIT_PERF_STEPS } from '../integration/git-cases.ts';
+import { GIT_CASES, GIT_LAYOUT } from '../integration/git-cases.ts';
 
 // Playwright is not a dependency of this package: use whichever installation
 // is available (a local devDependency or a global one on NODE_PATH).
@@ -665,21 +665,6 @@ try {
       await type('\necho "git-$(git log -1 --format=%s | tr \' \' -)"; exit\n');
       await expectOutput(/\ngit-edited-in-the-browser\n/, 20000);
     });
-
-    // Timings for docs and reports: H5BOX_GIT_PERF=1 npm run test:e2e
-    if (process.env.H5BOX_GIT_PERF) {
-      await step('Git performance: 1,000 files, 50 commits', async () => {
-        const times = [];
-        for (const [name, script, expected] of GIT_PERF_STEPS) {
-          const t0 = performance.now();
-          const r = await capture('/bin/sh', ['-c', env + script]);
-          assert.equal(r.code, 0, `${name}: ${r.out}`);
-          assert.equal(r.out, expected, name);
-          times.push(`${name} ${Math.round(performance.now() - t0)} ms`);
-        }
-        console.log(`git timings in Chromium: ${times.join(', ')}`);
-      });
-    }
   }
 
   if (await has('/bin/bash')) {

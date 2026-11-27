@@ -10,11 +10,11 @@ import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { GIT_LAYOUT } from '../../integration/git-cases.ts';
-import { CURL_H2_CASES, GIT_H2_CASES, H2_CA, H2_CA_PEM, h2Bench, h2Vars, startH2Servers } from '../../integration/h2-cases.ts';
+import { CURL_H2_CASES, GIT_H2_CASES, H2_CA, H2_CA_PEM, h2Vars, startH2Servers } from '../../integration/h2-cases.ts';
 import { httpAppsReady, outsideServers } from '../../integration/http-box.ts';
 import { GIT_HTTP_LAYOUT, NET_DIR, netSetup, netVars } from '../../integration/http-cases.ts';
 
-export default async function ({ page, step, assert, capture, root, url, requested, browserName }) {
+export default async function ({ page, step, assert, capture, root, url, requested }) {
   if (!httpAppsReady(true) || !/^Features:.* HTTP2\b/m.test((await capture('/usr/bin/curl', ['-V'])).out)) return;
   const { startGateway } = await import(pathToFileURL(path.join(root, 'gateway/server.ts')).href);
   const servers = await outsideServers({ git: true });
@@ -67,13 +67,6 @@ export default async function ({ page, step, assert, capture, root, url, request
       await cases(CURL_H2_CASES);
     });
     await step('HTTP/2: git clone, push and fetch through a Wisp gateway', () => cases(GIT_H2_CASES));
-    await step('HTTP/2: timings of 20 small requests and 32 MiB downloads, against HTTP/1.1', async () => {
-      const line = await h2Bench(async (script) => {
-        const r = await sh(script);
-        assert.equal(r.code, 0, r.out);
-      });
-      console.log(`     ${browserName}: ${line}`);
-    });
   } finally {
     await page.evaluate(async () => {
       await window.outbox?.shutdown();

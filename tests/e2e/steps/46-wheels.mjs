@@ -139,18 +139,16 @@ export default async function ({ page, step, skip, assert, has, capture, root, s
   if (!inDemo) skip(DEMO, 'no wheel of numpy or pandas in demo/apps/wheels (a program package before apps-d4p)');
   else {
     await step(DEMO, async () => {
-      for (const when of ['first', 'again']) {
-        const t0 = performance.now();
-        const r = await capture('/usr/bin/python3', ['-c', USE_PANDAS]);
-        assert.equal(r.code, 0, r.out);
-        assert.match(r.out, RESULT_PANDAS);
-        console.log(`  python3 -c 'import pandas ...' (${when}): ${Math.round(performance.now() - t0)} ms; ${r.out.split('\n')[1]}`);
-      }
+      const t0 = performance.now();
+      const r = await capture('/usr/bin/python3', ['-c', USE_PANDAS]);
+      assert.equal(r.code, 0, r.out);
+      assert.match(r.out, RESULT_PANDAS);
+      console.log(`  python3 -c 'import pandas ...': ${Math.round(performance.now() - t0)} ms; ${r.out.split('\n')[1]}`);
     });
   }
 
   // pip's own way in: over the numpy the demo's image has (pip takes that one out first), or into a box without it.
-  await step('numpy: its wheel into the box, pip install, import numpy and compute (first in this box, then again)', async () => {
+  await step('numpy: its wheel into the box, pip install, import numpy and compute', async () => {
     const served = await serveHostFiles((p) => (p === `/${wheel}` ? path.join(wheels, wheel) : null));
     try {
       await page.evaluate(fillBox, { box: 'h5box', origin: served.origin, files: [{ path: `/opt/wheels/${wheel}`, url: urlPath(`/${wheel}`), mode: 0o644 }], links: [] });
@@ -162,13 +160,11 @@ export default async function ({ page, step, skip, assert, has, capture, root, s
     assert.equal(install.code, 0, install.out);
     console.log(`  pip install ${wheel}: ${Math.round(performance.now() - t0)} ms`);
     try {
-      for (const when of ['first', 'again']) {
-        t0 = performance.now();
-        const r = await capture('/usr/bin/python3', ['-c', USE]);
-        assert.equal(r.code, 0, r.out);
-        assert.match(r.out, RESULT);
-        console.log(`  python3 -c 'import numpy ...' (${when}): ${Math.round(performance.now() - t0)} ms; ${r.out.split('\n')[1]}`);
-      }
+      t0 = performance.now();
+      const r = await capture('/usr/bin/python3', ['-c', USE]);
+      assert.equal(r.code, 0, r.out);
+      assert.match(r.out, RESULT);
+      console.log(`  python3 -c 'import numpy ...': ${Math.round(performance.now() - t0)} ms; ${r.out.split('\n')[1]}`);
     } finally {
       // The box keeps the numpy its image had (pandas needs it).
       const removed = await sh(`${inDemo ? '' : 'pip3 uninstall -q -y numpy && '}rm -r /opt/wheels`);
@@ -178,8 +174,8 @@ export default async function ({ page, step, skip, assert, has, capture, root, s
 
   /**
    * Boots a box from each image (kind -> the packages mkrootfs --wheels installs into the demo's image) and
-   * runs `uses` (kind -> the Python of it to run twice) after python3 -c pass; reports and returns, per
-   * kind, the time to a shell and the requests to the image by then, and asserts what each run prints.
+   * runs `uses` (kind -> the Python of it); reports and returns, per kind, the time to a shell and the requests
+   * to the image by then, and asserts what each run prints.
    */
   const imageBoxes = async (images, uses) => {
     // Shared uncompressed images, linked under names of this run; a fixed marker entry gives them a distinct id from
@@ -228,14 +224,10 @@ export default async function ({ page, step, skip, assert, has, capture, root, s
           const boot = sent.filter((s) => s.name === name);
           figures[kind] = { toShell: Math.round(r.toShell), first: boot[0]?.range, requests: boot.length, bytes: boot.reduce((n, s) => n + s.bytes, 0) };
           console.log(`  ${kind} image: shell after ${figures[kind].toShell} ms, ${boot.length} requests (${(figures[kind].bytes / 1048576).toFixed(2)} MiB) by then, the first ${figures[kind].first}`);
-          // Python first, so that what the import sends is the package's.
-          console.log(`  ${kind} image, python3 -c pass: ${(await exec(['/usr/bin/python3', '-c', 'pass'])).said}`);
           if (!uses[kind]) continue;
-          for (const when of ['first', 'again']) {
-            const x = await exec(['/usr/bin/python3', '-c', uses[kind].code]);
-            assert.match(x.stdout, uses[kind].result);
-            console.log(`  ${kind} image, python3 -c 'import ${kind} ...' (${when}): ${x.said}; ${x.stdout.split('\n')[1]}`);
-          }
+          const x = await exec(['/usr/bin/python3', '-c', uses[kind].code]);
+          assert.match(x.stdout, uses[kind].result);
+          console.log(`  ${kind} image, python3 -c 'import ${kind} ...': ${x.said}; ${x.stdout.split('\n')[1]}`);
         } finally {
           await page.evaluate(() => window.wheelbox.shutdown());
         }

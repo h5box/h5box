@@ -8,7 +8,6 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { gzipSync } from 'node:zlib';
 import { linkCachedImage } from '../../integration/image-cache.ts';
 import { serveEmbedders } from '../embedders.mjs';
 import { clickIn } from '../frame-focus.mjs';
@@ -146,7 +145,6 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
   const pages = await serveEmbedders(root);
   const frameUrl = 'http://localhost:' + pages.port + '/dist/frame.html';
   let extraFirefox;
-  let measurementBrowser;
   let webgpuChromium;
   const withPage = async (browser, frame, test) => {
     const context = await browser.newContext({ viewport: { width: 960, height: 700 }, deviceScaleFactor: 1 });
@@ -343,66 +341,19 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         await context.close();
       }
     })();
-    const measuring = process.env.H5BOX_EGUI_BENCH === '1';
-    if (!measuring) {
-      const onGl = [...PROGRAMS.map((program) => [program, null]), ...(webgpuBuilds.length === 2 && !glAdapter ? [[WEBGPU_GL, FELL_BACK]] : [])];
-      for (const frame of [false, true]) for (const [program, backend] of onGl) {
-        await interacts(browser, frame, program, backend);
-        await readsBack(browser, frame, program, backend);
-      }
-      // Chromium: one of the step's own with the WebGPU switches; elsewhere the browser with GL, if its workers have an adapter.
-      if (browserName === 'chromium') webgpuChromium = await chromium.launch({ args: WEBGPU_SWITCHES });
-      const onWebgpu = webgpuChromium ?? (glAdapter ? browser : null);
-      if (webgpuBuilds.length === 2 && onWebgpu) for (const frame of [false, true]) for (const program of webgpuBuilds) {
-        await interacts(onWebgpu, frame, program, ON_WEBGPU);
-        await readsBack(onWebgpu, frame, program, ON_WEBGPU);
-      }
+    const onGl = [...PROGRAMS.map((program) => [program, null]), ...(webgpuBuilds.length === 2 && !glAdapter ? [[WEBGPU_GL, FELL_BACK]] : [])];
+    for (const frame of [false, true]) for (const [program, backend] of onGl) {
+      await interacts(browser, frame, program, backend);
+      await readsBack(browser, frame, program, backend);
     }
-
-    // Time the renderers separately from the regression lanes so they do not compete for CPU.
-    if (measuring) await step('egui idle and continuous rendering measurements', async () => {
-      if (browserName === 'chromium') measurementBrowser = await chromium.launch({ args: WEBGPU_SWITCHES });
-      const measure = (program, continuous) => withPage(measurementBrowser ?? browser, false, async (p) => {
-        const worker = p.waitForEvent('worker', { predicate: (w) => w.url().includes('gpu.worker.js'), timeout: 30000 });
-        worker.catch(() => {});
-        const started = await run(p, program, ['--size', '640x480', ...(continuous && program !== TRIANGLE ? ['--continuous'] : [])]);
-        const gpu = await worker;
-        const counts = () => gpu.evaluate(() => ({ ...self.h5boxGpu, now: performance.timeOrigin + performance.now() }));
-        const first = await waitFor(counts, (value) => value.swaps > 0, 'first GPU swap', 30000, 5);
-        const w = await findWindow(p, program === TRIANGLE ? 'wgpu-rs-triangle' : program);
-        const sample = async () => {
-          const stat = await p.evaluate((pid) => window.box.readFile('/proc/' + pid + '/stat', 'utf-8'), w.pid);
-          const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
-          return { ...(await counts()), cpu: (Number(fields[11]) + Number(fields[12])) * 10 };
-        };
-        await p.waitForTimeout(1000);
-        const a = await sample();
-        await p.waitForTimeout(4000);
-        const b = await sample();
-        const elapsed = b.now - a.now;
-        const frames = b.swaps - a.swaps;
-        if (continuous) assert.ok(frames > 3, program + ' should keep drawing');
-        const file = fs.readFileSync(path.join(appsDir, program + '.wasm'));
-        console.log('  egui-numbers ' + JSON.stringify({
-          program, browser: browserName, continuous, frames, elapsed, first: first.now - started,
-          cpu: b.cpu - a.cpu, gpu: b.busy - a.busy, spin: b.spin - a.spin,
-          commands: b.commands - a.commands, bytes: b.bytes - a.bytes,
-          wasm: file.length, gzip: gzipSync(file, { level: 9 }).length,
-        }));
-        await close(p, w);
-      });
-      // The WebGPU builds take WebGPU in the Chromium with the switches; egui-webgpu-gl-demo falls back to GL in Firefox.
-      const webgpuNames = webgpuBuilds.length < 2 ? [] : measurementBrowser ? webgpuBuilds : glAdapter ? webgpuBuilds : [WEBGPU_GL];
-      const names = [...PROGRAMS, ...webgpuNames, ...(withApp(TRIANGLE) ? [TRIANGLE] : [])];
-      for (const order of [names, [...names].reverse()]) {
-        for (const program of order) {
-          if (program !== TRIANGLE) await measure(program, false);
-          await measure(program, true);
-        }
-      }
-    });
+    // Chromium: one of the step's own with the WebGPU switches; elsewhere the browser with GL, if its workers have an adapter.
+    if (browserName === 'chromium') webgpuChromium = await chromium.launch({ args: WEBGPU_SWITCHES });
+    const onWebgpu = webgpuChromium ?? (glAdapter ? browser : null);
+    if (webgpuBuilds.length === 2 && onWebgpu) for (const frame of [false, true]) for (const program of webgpuBuilds) {
+      await interacts(onWebgpu, frame, program, ON_WEBGPU);
+      await readsBack(onWebgpu, frame, program, ON_WEBGPU);
+    }
   } finally {
-    await measurementBrowser?.close();
     await webgpuChromium?.close();
     await extraFirefox?.close();
     await pages.close();

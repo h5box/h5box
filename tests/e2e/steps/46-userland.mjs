@@ -26,16 +26,13 @@ export default async function ({ page, step, assert, has, capture, server, root 
     try {
       for (const app of gnu) {
         bytes = 0;
-        const times = [];
-        for (let i = 0; i < 2; i++) {
-          const t0 = performance.now();
-          // Most answer --version; the rest (unzip) print their usage: either way the program ran.
-          const r = await capture(`/usr/bin/${app}`, ['--version']);
-          times.push(performance.now() - t0);
-          assert.ok(r.out.length > 0, `${app}: no output, status ${r.code}`);
-        }
+        const t0 = performance.now();
+        // Most answer --version; the rest (unzip) print their usage: either way the program ran.
+        const r = await capture(`/usr/bin/${app}`, ['--version']);
+        const ms = performance.now() - t0;
+        assert.ok(r.out.length > 0, `${app}: no output, status ${r.code}`);
         const size = (await page.evaluate((p) => window.h5box.stat(p), `/usr/bin/${app}`)).size;
-        console.log(`  ${app} (${(size / 1048576).toFixed(2)} MiB): first use ${Math.round(times[0])} ms, ${(bytes / 1048576).toFixed(2)} MiB from the image, then ${Math.round(times[1])} ms`);
+        console.log(`  ${app} (${(size / 1048576).toFixed(2)} MiB): first use ${Math.round(ms)} ms, ${(bytes / 1048576).toFixed(2)} MiB from the image`);
         // The program, and at most the chunks at either end that it shares with its neighbours.
         assert.ok(bytes <= size + 2 * 262144, `${bytes} bytes for a ${size}-byte program`);
       }

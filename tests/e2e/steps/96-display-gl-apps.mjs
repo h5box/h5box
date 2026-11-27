@@ -11,7 +11,6 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { gzipSync } from 'node:zlib';
 import { linkCachedImage } from '../../integration/image-cache.ts';
 import { serveEmbedders } from '../embedders.mjs';
 import { clickIn } from '../frame-focus.mjs';
@@ -232,72 +231,6 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         });
     }
 
-    await step('raylib and Dear ImGui, numbers: frame times and CPU, start to the first frame, key to frame, the snapshots ImGui needs, sizes', async () => {
-      const lines = [];
-      if (raylib) {
-        const p = await open();
-        await start(p, false);
-        await p.evaluate(() => window.g.run('rl', '/usr/bin/raylib-demo', ['--frames', '180']));
-        await until(p, 'rl', /^frames 180 /, 120000);
-        const text = await out(p, 'rl');
-        lines.push(`raylib-demo: ${text.match(/^first-frame .*$/m)[0]} ms; ${text.match(/^frames .*$/m)[0]}`);
-        await p.evaluate(() => window.g.run('rl2', '/usr/bin/raylib-demo', []));
-        const w = await windowOf(p, 'raylib-demo', 'rl2');
-        await clickIn(p, w.x + 300, w.y + 100, { delay: HOLD });
-        const lat = [];
-        for (let i = 0; i < 6; i++) {
-          const want = RL.backgrounds[(i + 1) % 2];
-          const t0 = performance.now();
-          await p.keyboard.down('Space');
-          for (const end = performance.now() + 5000; !near((await shown(p, [[w.x + 600, w.y + 60]]))[0], want) && performance.now() < end; );
-          lat.push(Math.round(performance.now() - t0));
-          await p.keyboard.up('Space');
-          // raylib sees the key up before the next press (an up and a down in one of its frames is no press).
-          await p.waitForTimeout(HOLD);
-        }
-        const inBox = [...(await out(p, 'rl2')).matchAll(/^key-to-frame ([\d.]+)$/gm)].map((m) => Number(m[1]));
-        lines.push(`raylib-demo key to frame: keydown to the page's picture ${median(lat)} ms (${Math.min(...lat)}-${Math.max(...lat)}, Playwright's screenshots in it); the program's part ${median(inBox)} ms`);
-        await p.evaluate(() => window.box.shutdown());
-      }
-      if (imgui) {
-        const p = await open();
-        const worker = gpuWorker(p);
-        await start(p, false);
-        const t0 = await p.evaluate(() => (window.g.run('ig', '/usr/bin/imgui-demo', []), performance.now()));
-        const gw = await worker;
-        const swaps = () => gw.evaluate(() => ({ ...self.h5boxGpu, now: performance.now() + performance.timeOrigin }));
-        let s = await swaps();
-        while (s.swaps < 1) s = await swaps();
-        const first = s.now - (await p.evaluate((t) => t + performance.timeOrigin, t0));
-        await p.waitForTimeout(1000);
-        const a = await swaps();
-        await p.waitForTimeout(3000);
-        const b = await swaps();
-        const frameMs = (b.now - a.now) / (b.swaps - a.swaps);
-        const perFrame = (b.snapshots - a.snapshots) / (b.swaps - a.swaps);
-        lines.push(`imgui-demo: start to the first frame ${Math.round(first)} ms; ${(b.swaps - a.swaps)} frames in ${Math.round(b.now - a.now)} ms (${frameMs.toFixed(2)} ms each), snapshots of state ${perFrame.toFixed(2)} a frame`);
-        const w = await windowOf(p, IG.title, 'ig');
-        const demoShown = async () => !near((await shown(p, [[w.x + IG.demo[0], w.y + IG.demo[1]]]))[0], IG.clear, 20);
-        const lat = [];
-        for (let i = 0; i < 3; i++) {
-          // Closed by a click; opened again by Space, timed (the demo's window takes the keyboard: the next round clicks again).
-          await clickIn(p, w.x + IG.checkbox[0], w.y + IG.checkbox[1], { delay: HOLD });
-          for (const end = performance.now() + 5000; (await demoShown()) && performance.now() < end; );
-          await keyboardBack(p);
-          const t1 = performance.now();
-          await p.keyboard.down('Space');
-          for (const end = performance.now() + 5000; !(await demoShown()) && performance.now() < end; );
-          lat.push(Math.round(performance.now() - t1));
-          await p.keyboard.up('Space');
-        }
-        lines.push(`imgui-demo key to frame: keydown to the page's picture ${median(lat)} ms (${Math.min(...lat)}-${Math.max(...lat)}, Playwright's screenshots in it)`);
-        await p.evaluate(() => window.box.shutdown());
-      }
-      const size = (f) => fs.statSync(path.join(apps, f)).size;
-      const gz = (f) => gzipSync(fs.readFileSync(path.join(apps, f)), { level: 9 }).length;
-      lines.push(['raylib-demo.wasm', 'imgui-demo.wasm'].filter(have).map((f) => `${f} ${size(f)} bytes (gzip -9 ${gz(f)})`).join(', '));
-      for (const l of lines) console.log(`  ${l}`);
-    });
   } finally {
     for (const c of opened) await c.close();
     await own?.close();
