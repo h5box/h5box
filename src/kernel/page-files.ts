@@ -237,7 +237,8 @@ export class PageFiles {
 
   /**
    * Copies `from` to `to`, which must not be there yet (EEXIST): a file with its permission bits, a symbolic link as one,
-   * a directory with all it holds only with `recursive` (EISDIR otherwise), not into itself (EINVAL). Other kinds of file
+   * a directory with all it holds only with `recursive` (EISDIR otherwise), not into itself, also through a symbolic link
+   * (EINVAL). Other kinds of file
    * are not copied (EOPNOTSUPP).
    */
   async copy(from: string, to: string, recursive: boolean): Promise<void> {
@@ -245,7 +246,10 @@ export class PageFiles {
     const type = typeOf(st.mode);
     if (type === 'directory') {
       if (!recursive) throw new KError(E.ISDIR, `${from} is a directory: copy it with recursive`);
-      if (`${normal(to)}/`.startsWith(`${normal(from)}/`)) throw new KError(E.INVAL, `${to} is inside ${from}`);
+      // Inside it also through a symbolic link: what the directory `to` goes in is reached through.
+      const dir = this.vfs.resolveInode(this.ctx, this.vfs.root, from, false, null);
+      const above = this.vfs.walk(this.ctx, this.vfs.root, to.slice(0, to.lastIndexOf('/')) || '/', true, null).path;
+      if (above.some((n) => n.inode === dir)) throw new KError(E.INVAL, `${to} is inside ${from}`);
     }
     try {
       this.lstat(to);

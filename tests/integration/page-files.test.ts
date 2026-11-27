@@ -119,6 +119,7 @@ describe("a package's page's files (kernel/page-files.ts, Node)", () => {
       ['remove', ['/root/t/none'], 'ENOENT'],
       ['copy', ['/root/t/src', '/root/t/src2'], 'EISDIR'],
       ['copy', ['/root/t/src', '/root/t/src/in', { recursive: true }], 'EINVAL'],
+      ['copy', ['/root/t/src', '/root/t/src-link/in', { recursive: true }], 'EINVAL'],
       ['copy', ['/root/t/src/one', '/root/t/big'], 'EEXIST'],
       ['copy', ['/dev/null', '/root/t/null'], 'EOPNOTSUPP'],
       ['copy', ['/root/t/none', '/root/t/x'], 'ENOENT'],
@@ -134,6 +135,7 @@ describe("a package's page's files (kernel/page-files.ts, Node)", () => {
       ['remove', ['/root/t/src', { recursive: 1 }], 'EINVAL'],
       ['run', ['ls'], 'EINVAL'],
     ];
+    await box.symlink('src', '/root/t/src-link');
     for (const [op, args, name] of cases) await assert.rejects(call(op, ...args), code(name), `${op} ${JSON.stringify(args).slice(0, 60)}: ${name}`);
   });
 
