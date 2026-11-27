@@ -18,6 +18,8 @@ import type { Process, Task } from './task.ts';
 export const DEV_GPU = makedev(10, 242);
 /** How long a worker may take to start (it is loaded, and makes a WebGL context to see it can). */
 const START_MS = 10_000;
+/** How long a capture's GPU readback (mapAsync / readPixels) may take once the surface's frame has arrived. */
+export const CAPTURE_READBACK_MS = 10_000;
 /** Rings a process may have (one a thread). */
 const MAX_RINGS = 256;
 /**
@@ -40,7 +42,7 @@ export class GpuSession {
   ready = false;
   unsupported = false;
   private closed = false;
-  private captures = new Map<number, (r: { width: number; height: number; rgba: Uint8Array } | null) => void>();
+  private captures = new Map<number, { done: (r: { width: number; height: number; rgba: Uint8Array } | null) => void; extend: () => void }>();
   private nextCapture = 1;
   private readonly log: (message: string) => void;
   /**
@@ -88,10 +90,11 @@ export class GpuSession {
 
   private heard(m: FromGpu): void {
     if (m.type === 'ring-error') this.log(`gpu: process ${this.proc.pid}'s ring at ${m.base} was given up: ${m.message}`);
+    else if (m.type === 'capturing') this.captures.get(m.id)?.extend();
     else if (m.type === 'captured') {
-      const done = this.captures.get(m.id);
+      const entry = this.captures.get(m.id);
       this.captures.delete(m.id);
-      done?.(m.rgba ? { width: m.width, height: m.height, rgba: m.rgba } : null);
+      entry?.done(m.rgba ? { width: m.width, height: m.height, rgba: m.rgba } : null);
     } else if (m.type === 'closed') {
       this.unhold?.();
       this.unhold = null;
@@ -123,18 +126,31 @@ export class GpuSession {
     this.post({ type: 'canvas', key, canvas }, canvas ? [canvas] : []);
   }
 
-  /** For the display: window surface `key`'s next frame, RGBA; null if it is gone or none comes within `ms`. */
-  capture(key: number, ms: number): Promise<{ width: number; height: number; rgba: Uint8Array } | null> {
+  /**
+   * For the display: window surface `key`'s next frame, RGBA; null if it is gone, no frame is presented within `ms`,
+   * or readback (mapAsync / readPixels) does not finish within `readbackMs` once the frame arrives.
+   */
+  capture(key: number, ms: number, readbackMs = CAPTURE_READBACK_MS): Promise<{ width: number; height: number; rgba: Uint8Array } | null> {
     if (this.closed) return Promise.resolve(null);
     const id = this.nextCapture++;
     return new Promise((resolve) => {
-      const timer = setTimeout(() => {
+      const expire = (): void => {
         this.captures.delete(id);
         resolve(null);
-      }, ms);
-      this.captures.set(id, (r) => {
-        clearTimeout(timer);
-        resolve(r);
+      };
+      let timer = setTimeout(expire, ms);
+      let extended = false;
+      this.captures.set(id, {
+        done: (r) => {
+          clearTimeout(timer);
+          resolve(r);
+        },
+        extend: () => {
+          if (extended) return;
+          extended = true;
+          clearTimeout(timer);
+          timer = setTimeout(expire, readbackMs);
+        },
       });
       this.post({ type: 'capture', id, key });
     });
@@ -145,7 +161,7 @@ export class GpuSession {
     if (this.closed) return;
     this.closed = true;
     for (const base of this.rings) loseRing(this.memory.buffer, base);
-    for (const done of this.captures.values()) done(null);
+    for (const entry of this.captures.values()) entry.done(null);
     this.captures.clear();
     this.canvases.clear();
     this.post({ type: 'close' });

@@ -1077,6 +1077,7 @@ function session() {
   const captured: [number, number, number, Uint8Array | null][] = [];
   const logs: string[] = [];
   let now = 0;
+  const capturing: number[] = [];
   const host: SessionHost = {
     canvas: (w, h) => {
       const c = fakeCanvas(gl, `own${own.length}`);
@@ -1084,6 +1085,7 @@ function session() {
       own.push(c);
       return c as unknown as OffscreenCanvas;
     },
+    capturing: (id) => void capturing.push(id),
     captured: (id, w, h, rgba) => void captured.push([id, w, h, rgba]),
     ringError: (_base, m) => void logs.push(m),
     log: (m) => void logs.push(m),
@@ -1092,7 +1094,7 @@ function session() {
   const { buffer, mem, w, r } = ring();
   const s = new GpuSession(host, mem);
   const rg = s.addRing(r)!;
-  return { s, w, rg, calls, own, captured, logs, buffer, advance: (ms: number) => (now += ms) };
+  return { s, w, rg, calls, own, capturing, captured, logs, buffer, advance: (ms: number) => (now += ms) };
 }
 
 describe('gpu: EGL in the worker', () => {
@@ -1220,7 +1222,7 @@ describe('gpu: EGL in the worker', () => {
   });
 
   it('a capture is the next frame swapped, read back top to bottom; a gone surface gives none', () => {
-    const { s, w, rg, captured } = session();
+    const { s, w, rg, capturing, captured } = session();
     w.put(OPS.h5CreateContext, [1, 2, 0, 0]);
     s.canvas(2, null);
     w.put(OPS.h5CreateSurface, [2, SURFACE_WINDOW, 2, 2]);
@@ -1228,9 +1230,11 @@ describe('gpu: EGL in the worker', () => {
     s.serve(rg);
     s.capture(7, 2);
     s.capture(8, 99);
+    assert.deepEqual(capturing, []);
     assert.deepEqual(captured, [[8, 0, 0, null]]);
     w.put(OPS.h5Swap, [2]);
     s.serve(rg);
+    assert.deepEqual(capturing, [7]);
     assert.deepEqual(captured.slice(1).map(([id, wd, h, px]) => [id, wd, h, px?.length]), [[7, 2, 2, 16]]);
   });
 
@@ -1463,6 +1467,54 @@ describe('gpu: the kernel\'s sessions (/dev/gpu)', () => {
       ctx.mock.timers.tick(10_000);
       await assert.rejects(started, (e: KError) => e.errno === E.NODEV && /did not start/.test(e.message));
       assert.ok(p.mm.held);
+    } finally {
+      t.close();
+    }
+  });
+
+  it('capture(): times out at ms when no frame arrives; once capturing arrives, waits up to readbackMs (extended once)', async (ctx) => {
+    const flushPort = () => new Promise<void>((r) => setImmediate(r));
+    const t = kernelGpu();
+    try {
+      const p = t.proc(61);
+      const s = await t.gpu.connect(p);
+      const worker = t.workers[0];
+      ctx.mock.timers.enable({ apis: ['setTimeout'] });
+
+      // 1. Idle surface (no capturing, no captured): times out at ms.
+      const idle = s.capture(1, 1000, 5000);
+      await flushPort();
+      const idleReq = worker.heard.at(-1) as Extract<ToGpu, { type: 'capture' }>;
+      assert.equal(idleReq.type, 'capture');
+      ctx.mock.timers.tick(1000);
+      assert.equal(await idle, null);
+
+      // 2. Active surface (capturing arrives before ms, readback finishes after ms): succeeds.
+      const slow = s.capture(1, 1000, 5000);
+      await flushPort();
+      const slowReq = worker.heard.at(-1) as Extract<ToGpu, { type: 'capture' }>;
+      ctx.mock.timers.tick(400);
+      worker.port.postMessage({ type: 'capturing', id: slowReq.id });
+      await flushPort();
+      // Past the original 1000 ms frame-wait deadline, still waiting for readback.
+      ctx.mock.timers.tick(2000);
+      const rgba = Uint8Array.of(115, 140, 153, 255);
+      worker.port.postMessage({ type: 'captured', id: slowReq.id, width: 1, height: 1, rgba }, [rgba.buffer]);
+      const got = await slow;
+      assert.ok(got);
+      assert.deepEqual([got.width, got.height, Array.from(got.rgba)], [1, 1, [115, 140, 153, 255]]);
+
+      // 3. Stalled readback: repeated capturing does not extend infinitely; expires after readbackMs.
+      const hung = s.capture(1, 1000, 5000);
+      await flushPort();
+      const hungReq = worker.heard.at(-1) as Extract<ToGpu, { type: 'capture' }>;
+      worker.port.postMessage({ type: 'capturing', id: hungReq.id });
+      await flushPort();
+      ctx.mock.timers.tick(3000);
+      worker.port.postMessage({ type: 'capturing', id: hungReq.id });
+      await flushPort();
+      ctx.mock.timers.tick(2000);
+      assert.equal(await hung, null);
     } finally {
       t.close();
     }
