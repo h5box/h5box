@@ -32,7 +32,7 @@ describe('the test image cache key', () => {
 });
 
 describe('the test image cache directory', () => {
-  /** Images of 100 bytes each, used at the given seconds (their mtime), and a file that is no image. */
+  /** Images of 100 bytes each, used at the given seconds (their access time), and a file that is no image. */
   const fill = (used: Record<string, number>) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'h5box-image-cache-'));
     for (const [name, t] of Object.entries(used)) {
@@ -56,7 +56,7 @@ describe('the test image cache directory', () => {
     }
   });
 
-  it('marks an image used when it is hit, so that it goes after the ones not used since', async () => {
+  it('marks an image used when it is hit (its access time, not its mtime), so that it goes after the ones not used since', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'h5box-image-cache-'));
     try {
       const first = await cachedRootfsImage({ label: 'small', cacheDir: dir });
@@ -64,7 +64,20 @@ describe('the test image cache directory', () => {
       fs.utimesSync(path.join(dir, name), 1000, 1000);
       assert.deepEqual(await cachedRootfsImage({ label: 'small', cacheDir: dir }), first);
       assert.deepEqual(left(dir), [name]);
-      assert.ok(fs.statSync(path.join(dir, name)).mtimeMs > Date.now() - 60_000);
+      const st = fs.statSync(path.join(dir, name));
+      assert.ok(st.atimeMs > Date.now() - 60_000); // wall clock: a file's time
+      assert.equal(st.mtimeMs, 1_000_000, 'its mtime, which the ETag of scripts/serve.mjs is made of, stays');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps the images used lately over the limit: other lanes and shards may be reading them', () => {
+    const now = Date.now() / 1000; // wall clock: files' times
+    const dir = fill({ 'a.h5img': 1000, 'b.h5img': now - 60, 'c.h5img': now - 30 });
+    try {
+      pruneCache(dir, path.join(dir, 'c.h5img'), 50, 3_600_000);
+      assert.deepEqual(left(dir), ['b.h5img', 'c.h5img', 'notes.txt']);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

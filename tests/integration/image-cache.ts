@@ -4,7 +4,7 @@
 // them) and the cache schema version. Stored under node_modules/.cache/h5box-test-images/ so
 // Node integration processes and browser lanes (including parallel containers under
 // regress:docker) reuse the same prebuilt images without hand-listing inputs or repeating zlib-9
-// compression and matplotlib font scans. A hit refreshes the file's time; after a write the least
+// compression and matplotlib font scans. A hit refreshes the file's access time; after a write the least
 // recently used images go until the directory is within H5BOX_TEST_IMAGE_CACHE_MB (default 1024).
 
 import { createHash, randomBytes } from 'node:crypto';
@@ -21,6 +21,8 @@ const CACHE_VERSION = 'v3';
 const BUILDERS = ['tools/mkimage.mjs', 'tools/mkrootfs.mjs'];
 /** The cache directory's size limit in bytes (H5BOX_TEST_IMAGE_CACHE_MB, default 1 GiB). */
 export const CACHE_MAX_BYTES = Number(process.env.H5BOX_TEST_IMAGE_CACHE_MB || 1024) * 1024 * 1024;
+/** Images used this recently stay over the limit: a run's other lanes and shards may be reading them (a full run's are near 1 GiB). */
+const IN_USE_MS = 2 * 60 * 60 * 1000;
 
 export interface CachedImageOptions {
   /** Short prefix for the cache file name (e.g. "rootfs", "foot", "gl"). */
@@ -92,28 +94,30 @@ export function entriesDigest(entries: ImageSpecEntry[], mtime: number, fontCach
   return h.digest('hex').slice(0, 16);
 }
 
-/** Marks a cached image as just used (its mtime), for pruneCache. */
+/**
+ * Marks a cached image as just used, for pruneCache: its access time only. Its mtime stays, for scripts/serve.mjs
+ * makes the ETag of it, and a page still reading the image would take a new one for a changed image.
+ */
 function touch(file: string): void {
   try {
-    const now = new Date();
-    fs.utimesSync(file, now, now);
+    fs.utimesSync(file, new Date(), fs.statSync(file).mtime); // wall clock: a file's access time
   } catch {}
 }
 
 /**
- * Deletes the least recently used images (oldest mtime first) of `cacheDir` until the images there take at most
- * `maxBytes`; `keep` (the one just written) stays whatever its size.
+ * Deletes the least recently used images (oldest access time first) of `cacheDir` until the images there take at most
+ * `maxBytes`; `keep` (the one just written) and the images used in the last `inUseMs` stay whatever their size.
  */
-export function pruneCache(cacheDir: string, keep: string, maxBytes = CACHE_MAX_BYTES): void {
-  const images = fs
-    .readdirSync(cacheDir)
-    .filter((name) => name.endsWith('.h5img'))
+export function pruneCache(cacheDir: string, keep: string, maxBytes = CACHE_MAX_BYTES, inUseMs = IN_USE_MS): void {
+  const recent = Date.now() - inUseMs; // wall clock: against files' access times
+  const names = fs.readdirSync(cacheDir).filter((name) => name.endsWith('.h5img'));
+  const images = names
     .map((name) => ({ file: path.join(cacheDir, name), st: fs.statSync(path.join(cacheDir, name), { throwIfNoEntry: false }) }))
     .filter((i) => i.st !== undefined)
-    .sort((a, b) => a.st!.mtimeMs - b.st!.mtimeMs);
+    .sort((a, b) => a.st!.atimeMs - b.st!.atimeMs);
   let total = images.reduce((n, i) => n + i.st!.size, 0);
   for (const { file, st } of images) {
-    if (total <= maxBytes) break;
+    if (total <= maxBytes || st!.atimeMs > recent) break;
     if (file === keep) continue;
     fs.rmSync(file, { force: true });
     total -= st!.size;
