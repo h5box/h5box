@@ -32,7 +32,7 @@ import { Clipboard, type HostData, hostData, MAX_DATA, textData } from './clipbo
 import { DECIDE_MS, type DropData, dropData, Drags } from './dnd.ts';
 import type { DisplayHost, FileHandle, GpuLink } from './host.ts';
 import { keymapText, Modifiers } from './keymap.ts';
-import { BUTTON_CODES, KEY_CODES, keyFor, typedKeys } from './keys.ts';
+import { BUTTON_CODES, KEY_CODES, keyFor } from './keys.ts';
 import { packageFile, type PackageFile } from './packages.ts';
 import { encodePng } from './png.ts';
 import { convert, fitWithin } from './pixels.ts';
@@ -158,9 +158,9 @@ export type InputEvent =
 /**
  * Whose call it is (input(), update(), close()): `source: 'agent'`, an agent's, which the user's input comes before
  * (arbiter.ts: EBUSY, ECANCELED); none, the embedder's own. `output`: the output the call's coordinates were worked out
- * for (as capture() gave it): ESTALE, and nothing done, if it is another now. `sync` (input() alone): wait for the
- * target client to answer xdg_wm_base.ping and commit a window surface after this batch (bounded by SYNC_MS), so a
- * later batch on another protocol (wl_keyboard vs zwp_text_input_v3) or next frame cannot overtake it.
+ * for (as capture() gave it): ESTALE, and nothing done, if it is another now. `sync` (input() alone): resolve once the
+ * target client has read this batch (xdg_wm_base.ping answered) and then committed a window surface (bounded by
+ * SYNC_MS): the batch has had a frame of its own, as a client may take one frame's input out of order.
  */
 export interface InputOptions {
   source?: 'agent';
@@ -3354,11 +3354,17 @@ export class Display implements ClientHost {
         const { text } = e;
         if (typeof text !== 'string') throw new DisplayError(EINVAL, 'input: text is not a string');
         // Where no text input is enabled, typed with the keymap's keys: decided now, so that a batch is all or nothing.
-        const keyless = page || this.textInputs.enabled() || typedKeys(text) ? undefined : [...text].find((ch) => !keyFor(ch));
+        const keyless = page || this.textInputs.enabled() ? undefined : [...text].find((ch) => !keyFor(ch));
         if (keyless !== undefined) throw new DisplayError(EINVAL, `input: the program with the keyboard has no text input enabled (zwp_text_input_v3), and no key types ${JSON.stringify(keyless)}`);
         return () => {
           if (this.textInputs.commit(text) || page) return;
-          for (const key of typedKeys(text) ?? []) this.check(key)();
+          for (const ch of text) {
+            const k = keyFor(ch);
+            if (!k) continue;
+            const keys: InputEvent[] = [{ type: 'key', key: k.code, pressed: true }, { type: 'key', key: k.code, pressed: false }];
+            const shift: InputEvent[] = k.shift ? [{ type: 'key', key: 'ShiftLeft', pressed: true }] : [];
+            for (const key of [...shift, ...keys, ...shift.map((s) => ({ ...s, pressed: false }))]) this.check(key)();
+          }
         };
       }
       case 'preedit': {

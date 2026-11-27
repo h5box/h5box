@@ -11,7 +11,7 @@
 
 import type { AppInfo } from '../display/apps.ts';
 import type { Capture, InputEvent, InputOptions, WindowChange, WindowInfo } from '../display/index.ts';
-import { KEY_CODES, keyFor, typedKeys } from '../display/keys.ts';
+import { KEY_CODES, keyFor } from '../display/keys.ts';
 import { fitWithin } from '../display/pixels.ts';
 import { isH5BoxError } from '../api/link.ts';
 import { DESKTOP_MAX_PIXELS, DESKTOP_MAX_SIDE, type DisplayOps, type Rect, type WaitUntil, type WindowMatch } from './display-ops.ts';
@@ -388,13 +388,9 @@ export class Desktop {
         if (!Number.isInteger(times) || times < 1 || times > 100) throw new ToolError('repeat must be a whole number from 1 to 100');
         return { batches: [[...(await at()), ...combo(keyCodes(a.keys), times)]], pauses: [], said: `pressed ${a.keys}${times > 1 ? ` ${times} times` : ''}` };
       }
-      case 'type': {
+      case 'type':
         if (typeof a.text !== 'string' || a.text === '') throw new ToolError('type needs text');
-        // Keyable ASCII goes on wl_keyboard, the same protocol as shortcuts (key), avoiding cross-protocol reordering
-        // with zwp_text_input_v3; non-ASCII still uses text input.
-        const typed = typedKeys(a.text) ?? [{ type: 'text', text: a.text }];
-        return one([[...(await at()), ...typed]], `typed ${[...a.text].length} character(s)`);
-      }
+        return one([[...(await at()), { type: 'text', text: a.text }]], `typed ${[...a.text].length} character(s)`);
       case 'wait': {
         const ms = a.ms ?? 500;
         if (!Number.isInteger(ms) || ms < 0 || ms > PAUSE_MAX_MS) throw new ToolError(`wait needs ms, a whole number from 0 to ${PAUSE_MAX_MS}`);
@@ -438,8 +434,8 @@ export class Desktop {
       }
       const bound: InputOptions = window === undefined && this.screen ? { source: 'agent', output: this.screen.output } : { source: 'agent' };
       const next = actions[i + 1];
-      // Wait for the client to process this action's frame before delivering the next one, so shortcuts, focus changes
-      // and IME commits in one call never land in the same frame and reorder across wl_keyboard vs zwp_text_input_v3.
+      // A program may gather a frame's input and take it out of order (craft-libs: the input method's text before the
+      // shortcuts): the next action waits until this one has had a frame of its own.
       const syncAfter = next !== undefined && next?.type !== 'wait' && a.type !== 'move' && a.type !== 'wait';
       for (let b = 0; b < Math.max(plan.batches.length, plan.pauses.length); b++) {
         if (signal?.aborted) {

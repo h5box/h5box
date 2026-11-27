@@ -301,9 +301,9 @@ describe('agent: the desktop tools', { skip: !ready && 'needs python3 and python
   });
 
   it('delivers a shortcut and the text after it in order in one desktop_input call, here and across a connection', async () => {
-    // Models a Wayland toolkit (like craft-libs TextField / craft-dialogs) that processes zwp_text_input_v3 commits
-    // before wl_keyboard edit shortcuts and wl_keyboard character keys within a single dispatch/frame: if Ctrl+A and
-    // text arrive in the same frame on separate channels, the text is appended instead of replacing the selection.
+    // Models a toolkit that gathers a frame's input and takes it out of order (craft-libs' text_adapter.rs: the input
+    // method's commits, then edit shortcuts, then typed keys): Ctrl+A and text in one frame append the text instead of
+    // replacing the selection, whatever order they came in on the socket.
     const ORDER_CLIENT_PY = `
 import os, select, socket, struct, sys
 sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
