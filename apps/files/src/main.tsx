@@ -168,6 +168,9 @@ function App({ files }: { files: PageFiles }) {
         .filter((f): f is File => f !== null);
       const dir = current.current;
       void run(async () => {
+        // The folder as it is now, not as last shown (an upload just made is read again only a moment later): a name
+        // taken there is not written over.
+        await tree.load(dir);
         const taken = tree.names(dir);
         const changed: string[] = [];
         for (const f of dropped) {
