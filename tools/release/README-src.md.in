@@ -25,7 +25,7 @@ h5box-apps-@VERSION@-source/
 | 程序 | 源码（upstream/ 下） | 构建时的 tools/toolchain |
 | --- | --- | --- |
 | `busybox.wasm` | busybox、wali-musl | `h5box/toolchain-875eca2.tar.gz` |
-| `bash.wasm` | bash、wali-musl | `h5box/toolchain-7651796.tar.gz` |
+| `bash.wasm` | bash、wali-musl | `h5box/toolchain-4ea7cdc.tar.gz` |
 | `git.wasm` | git、zlib、wali-musl | `h5box/toolchain-b5159b4.tar.gz` |
 | `git-remote-http.wasm` | git、curl、mbedtls、nghttp2、zlib、expat、wali-musl | `h5box/toolchain-b5159b4.tar.gz` |
 | `curl.wasm` | curl、mbedtls、nghttp2、zlib、wali-musl | `h5box/toolchain-b5159b4.tar.gz` |

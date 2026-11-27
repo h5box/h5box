@@ -111,7 +111,7 @@
 | compiler-rt builtins（wasi-sdk 34 发布的 wasm32 版） | wasi-sdk 34 | Apache-2.0 WITH LLVM-exception | <https://github.com/WebAssembly/wasi-sdk> | `upstream/llvm/llvm-project-23.1.0.src-compiler-rt.tar.gz`：LLVM 23.1.0 的发布包 <https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.0/llvm-project-23.1.0.src.tar.xz>（sha256 `ab1f0e3ec52448c33e8782eaf0422504b87c7b016b22514653ee0d8fcee479ff`，整包不附）里的 `compiler-rt/` 目录，原样抽出另行打包；预编的 builtins 来自 llvm-project 895aa2c，它的 `compiler-rt/` 与 23.1.0 的相同（见源码附件 README 的“工具链”） | — | `LICENSES/llvm/` |
 | WALI 的 wali_rt.c（h5box 的 tools/toolchain/wali_rt.c） | 与 WALI 0aed9c2 的相同 | MIT | <https://github.com/arjunr2/WALI> | h5box/toolchain-*.tar.gz | — | `LICENSES/wali/` |
 | Linux UAPI 头文件（只在编译时用） | 6.18.63 | GPL-2.0-only WITH Linux-syscall-note | <https://kernel.org/> | 不附：<https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.63.tar.xz><br>`81764a545072d160748beff4d9de2e7d95aa9f16e8261110288f067a2cc61d71`（编译时用的头文件由它生成；进程序的只是头文件定义的常量、结构体与宏，程序包里没有头文件本身；依据 `LICENSES/linux-uapi/Linux-syscall-note`，见源码附件 README 的“不附的源码”） | `linux-uapi-musl.patch`<br>`linux-uapi-wali.patch` | `LICENSES/linux-uapi/` |
-| GNU Bash（含自带的 readline） | 5.3 + 官方补丁 001–020（5.3.20） | GPL-3.0-or-later | <https://www.gnu.org/software/bash/> | `upstream/bash/bash-5.3.tar.gz`<br>`0d5cd86965f869a26cf64f4b71be7b96f90a3ba8b3d74e27e8e9d9d5550f31ba`<br>upstream/bash/bash-5.3-patches/bash53-001 … 020 | `bash-main-no-env-arg.patch` | `LICENSES/bash/` |
+| GNU Bash（含自带的 readline） | 5.3 + 官方补丁 001–020（5.3.20） | GPL-3.0-or-later | <https://www.gnu.org/software/bash/> | `upstream/bash/bash-5.3.tar.gz`<br>`0d5cd86965f869a26cf64f4b71be7b96f90a3ba8b3d74e27e8e9d9d5550f31ba`<br>upstream/bash/bash-5.3-patches/bash53-001 … 020 | `bash-main-no-env-arg.patch`<br>`bash-wait-for-sigint.patch` | `LICENSES/bash/` |
 | Git | 2.56.1 | GPL-2.0-only（其中 compat/regex、xdiff 等为 LGPL-2.1-or-later，reftable 为 BSD-3-Clause，sha1dc 为 MIT） | <https://git-scm.com/> | `upstream/git/git-2.56.1.tar.xz`<br>`f0b0bf89264b9bd2e1c640363e7529643989da76281600473c50745cd34a607f` | — | `LICENSES/git/` |
 | zlib | 1.4 | Zlib | <https://zlib.net/> | `upstream/zlib/zlib-1.4.tar.xz`<br>`4f11c512053d7bab8d9e9b89bde3575add3e4c50a383b42ef6cb837035fc5a7c` | — | `LICENSES/zlib/` |
 | h5box 自己的代码 | — | 见下文“h5box 自己的部分” | 本仓库 | h5box/ | — | `LICENSES/h5box/` |
@@ -212,7 +212,7 @@
 | 构建 | 仓库提交 | 工具链镜像与参数 | 依据 |
 | --- | --- | --- | --- |
 | busybox | 875eca2 | h5box-toolchain:g12 | `build-busybox.sh` 打开 Unicode 支持，可显示中文文件名。BusyBox 上游版本与许可沿用 0.5.0。 |
-| bash | 7651796（build-bash.sh 自 ab92ce9 未变） | 当时的镜像（Dockerfile 与补丁同 7651796，标签已不在） | 7651796 记“各程序用修过的 libc 重编”，所记大小（预处理后约 1.94 MB）与这一份（1,939,065 字节）相符；程序里没有 f1b2825 之前 libc 会打印的字串。demo-w6 起未变。 |
+| bash | 4ea7cdc | h5box-toolchain:g12 | `build-bash.sh` 未变（自 ab92ce9），在 GNU 的补丁 001–020 与 `bash-main-no-env-arg.patch` 之后多打 h5box 的 `bash-wait-for-sigint.patch`（`wait_for` 换 SIGINT 处理函数的两步之间挡住 SIGINT，agent 中止命令时不再偶尔弄死 shell）；预处理后 2,310,850 字节，在另一台机器上同一镜像编的逐字节相同。上游版本与许可沿用 0.5.0。 |
 | git | b5159b4 | h5box-toolchain:w7-ffmpeg，GIT_SRC=src-fresh | 最初在 7651796 时编出；b5159b4 在这个镜像上按原样重编两次，git.wasm、tlsproxy.wasm 与这一份逐字节相同（见该提交的说明）。 |
 | curl | b5159b4 | h5box-toolchain:w7-ffmpeg，GIT_SRC=src-fresh（目录名进了断言信息） | 构建机的 w8-curlh2 的产物，sha256 与包里的相同；连编两次逐字节相同。 |
 | cacert | b5159b4（build-curl.sh 钉的文件，自 40fee62 未变） | — | 原样复制，未改动。 |
