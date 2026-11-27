@@ -284,6 +284,9 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   private readonly taskList: Task[] = [];
   private nextPid = 2;
   private running = false;
+  private readonly stopping = new AbortController();
+  /** Aborts once the kernel stops (stop()). */
+  readonly stopped = this.stopping.signal;
   private trace: boolean;
   /** Process workers, started ahead of need and reused. */
   readonly workers: WorkerPool;
@@ -661,6 +664,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
 
   stop(): void {
     this.running = false;
+    this.stopping.abort();
     this.acct.stop();
     this.workers.stop();
     Atomics.add(this.doorbell, 0, 1);

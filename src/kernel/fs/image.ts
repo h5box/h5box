@@ -422,9 +422,31 @@ export class BlobSource implements ImageSource {
 }
 
 /**
+ * Waits before each new try of a request that failed in a way that may pass (the network, HTTP 5xx, 429, 408):
+ * three more tries, about 1.4 s in all; then the read fails (EIO).
+ */
+const RETRY_MS = [100, 300, 1000];
+
+/** Waits `ms`, less once `signal` aborts. */
+function pause(ms: number, signal: AbortSignal | undefined): Promise<void> {
+  return new Promise((resolve) => {
+    const done = (): void => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener('abort', done, { once: true });
+  });
+}
+
+/**
  * An image on a web server, read with Range requests. A server that ignores
  * Range answers the first request with the whole image, which is then read
  * from memory. Every response must come from the same version of the file.
+ * A request that fails in a way that may pass is made again (RETRY_MS), each
+ * read on its own: the others go on meanwhile. `signal`: the box stopped,
+ * no more tries.
  */
 export class HttpSource implements ImageSource {
   readonly url: string;
@@ -434,9 +456,11 @@ export class HttpSource implements ImageSource {
   requests = 0;
   bytes = 0;
   private whole: Uint8Array | null = null;
+  private readonly signal: AbortSignal | undefined;
 
-  constructor(url: string) {
+  constructor(url: string, signal?: AbortSignal) {
     this.url = url;
+    this.signal = signal;
   }
 
   read(offset: number, length: number): Promise<Uint8Array> {
@@ -452,26 +476,43 @@ export class HttpSource implements ImageSource {
     return this.fetchRange(offset, length, 'no-cache');
   }
 
+  /**
+   * A response and its body, tried again when the request failed (the network, the body cut off) or the server
+   * answered 5xx, 429 or 408. Any other answer is given as it is, to be judged once.
+   */
+  private async request(headers: Record<string, string>, cache: RequestCache): Promise<{ res: Response; body: Uint8Array }> {
+    for (let tried = 0; ; tried++) {
+      this.requests++;
+      let failure: string;
+      try {
+        const res = await fetch(this.url, { headers, cache });
+        if (res.status >= 500 || res.status === 429 || res.status === 408) {
+          failure = `HTTP ${res.status}`;
+          await res.body?.cancel().catch(() => {});
+        } else {
+          return { res, body: new Uint8Array(await res.arrayBuffer()) };
+        }
+      } catch (err) {
+        failure = String((err as Error)?.message ?? err);
+      }
+      if (tried === RETRY_MS.length || this.signal?.aborted) throw new KError(E.IO, `cannot fetch ${this.url}: ${failure}`);
+      await pause(RETRY_MS[tried], this.signal);
+      if (this.signal?.aborted) throw new KError(E.IO, `cannot fetch ${this.url}: ${failure}; the box stopped`);
+    }
+  }
+
   private async fetchRange(offset: number, length: number, cache: RequestCache): Promise<Uint8Array> {
     if (this.whole) return this.whole.subarray(offset, offset + length);
-    const headers = { Range: `bytes=${offset}-${offset + length - 1}` };
-    let res: Response;
-    this.requests++;
-    try {
-      res = await fetch(this.url, { headers, cache });
-    } catch (err) {
-      throw new KError(E.IO, `cannot fetch ${this.url}: ${(err as Error).message}`);
-    }
+    const { res, body } = await this.request({ Range: `bytes=${offset}-${offset + length - 1}` }, cache);
     const etag = res.headers.get('ETag');
     if (this.etag && etag && etag !== this.etag) throw new KError(E.IO, `${this.url} changed on the server; reload`);
     this.etag ??= etag;
     if (res.status === 200) {
-      const all = new Uint8Array(await res.arrayBuffer());
-      this.bytes += all.length;
-      if (this.size !== null && all.length !== this.size) throw new KError(E.IO, `${this.url} changed on the server; reload`);
-      this.size = all.length;
-      this.whole = all;
-      return all.subarray(offset, offset + length);
+      this.bytes += body.length;
+      if (this.size !== null && body.length !== this.size) throw new KError(E.IO, `${this.url} changed on the server; reload`);
+      this.size = body.length;
+      this.whole = body;
+      return body.subarray(offset, offset + length);
     }
     if (res.status !== 206) throw new KError(E.IO, `cannot fetch ${this.url}: HTTP ${res.status}`);
     const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(res.headers.get('Content-Range') ?? '');
@@ -479,7 +520,6 @@ export class HttpSource implements ImageSource {
     const total = Number(range[3]);
     if (this.size !== null && total !== this.size) throw new KError(E.IO, `${this.url} changed on the server; reload`);
     this.size = total;
-    const body = new Uint8Array(await res.arrayBuffer());
     this.bytes += body.length;
     if (body.length !== Number(range[2]) - offset + 1) throw new KError(E.IO, `${this.url}: short response`);
     return body;
@@ -750,6 +790,8 @@ export interface OpenOptions extends ReaderOptions {
    * refused (EINVAL), as is a value that is not a SHA-256.
    */
   sha256?: string | null;
+  /** Aborts once the box stops: a request of an image on a web server is not tried again then (HttpSource). */
+  signal?: AbortSignal;
 }
 
 /** The digest an image must have, if one is given (lowercase); EINVAL if what is given is not a SHA-256. */
@@ -842,7 +884,7 @@ export async function openImage(source: ImageSource, options: OpenOptions = {}):
 export async function openImageUrl(url: string, options: OpenOptions = {}): Promise<OpenedImage> {
   const sha = expectedDigest(options);
   const cache = options.cache ?? null;
-  const source = new HttpSource(url);
+  const source = new HttpSource(url, options.signal);
   const { head, prefix } = await readHead((offset, length) => source.revalidate(offset, length));
   const image = await decodeHead(source, head, { ...options, cache, cacheBase: url }, sha, url, prefix);
   if (cache) {
