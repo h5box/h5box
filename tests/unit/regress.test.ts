@@ -217,6 +217,7 @@ const CASES: Case[] = [
         'tests/integration/display-drop.test.ts',
         'tests/integration/display.test.ts',
         'tests/integration/egui.test.ts',
+        'tests/integration/gridcraft.test.ts',
         'tests/integration/pack-dist.test.ts',
         'tests/integration/wgpu-rs.test.ts',
         'tests/integration/wordcraft.test.ts',

@@ -70,6 +70,7 @@ export const ON_DEMAND = [
   // Desktop programs are only installed when named (mkrootfs's NAMED_ONLY).
   { app: 'foot' },
   { app: 'wordcraft' },
+  { app: 'gridcraft' },
   // Font configuration and layers can be shared by multiple programs or selected directly.
   { data: 'foot-data' },
   { data: 'fonts-noto-sans-sc' },
