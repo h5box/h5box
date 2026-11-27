@@ -292,8 +292,17 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
   字符，Chromium 里每个 Node 进程或线程省约 40 ms（`node -e 0` 144 → 101 ms，依次起 10 个线程 1478 → 1071 ms），细节见
   [process-start.md](process-start.md)“丁的改前改后”；文件管理器做成内置的应用包，连带第 5 步页面接口里的 `files`
   （[tasks/file-manager-app.md](tasks/file-manager-app.md)）。
-- GridCraft（同一家的表格程序）进盒子：项目所有者 11-27 让先探索（能不能、改多少、原生版与网页版应用包两条路怎么选），
-  任务书 [tasks/gridcraft-explore.md](tasks/gridcraft-explore.md)，交给 Gemini；盒里试编由主会话在工作站照配方草稿做。
+- GridCraft（同一家的表格程序）进盒子：探索做完（11-27，[gridcraft-explore.md](gridcraft-explore.md)；配方草稿
+  `tools/toolchain/rust/craft/gridcraft.env.draft`，没接进构建）。结论：能进，建议照 WordCraft 编原生桌面版加 CLI——依赖大半与
+  WordCraft 相同，已有补丁在它的源码上都打得上；要新写 4 条小补丁和一个内置的文件选择框，估 2–4 人日，桌面版预计 42–50 MB。
+  官方网页版做成应用包暂不合适（agent 还看不见、操作不了网页窗口，单文件 26 MB，不带中文字体，没有 CLI）。8 项要在工作站
+  实编才知道（报告 6.4）。项目所有者 11-27 定：做。第一段（配方、补丁、不靠工具链的验证）任务书
+  [tasks/gridcraft-port.md](tasks/gridcraft-port.md)，交不连工作站的云端会话；第二段在工作站实编，之后才进程序包。
+- 方向（项目所有者 11-27 定）：先做兼容与稳定。四份任务书交 Gemini 的云端会话（可同时开多个；不连工作站，只改 TypeScript 一侧，
+  查出要重编 C 的问题交回主会话）：Node 自带的测试集（[tasks/compat-node-tests.md](tasks/compat-node-tests.md)，五条道）、真实的 npm 负载
+  （[tasks/compat-npm-workloads.md](tasks/compat-npm-workloads.md)，四条道）、CPython 自带的测试集
+  （[tasks/compat-python-tests.md](tasks/compat-python-tests.md)，四条道）、盒内 C 编译器的探索
+  （[tasks/explore-inbox-cc.md](tasks/explore-inbox-cc.md)）。要工具链的活由能连工作站的云端会话做。
 - frame 模式下键盘交接在负载下丢键（Firefox 的 webwin 4 次、Chromium 的 foot 1 次）：查清修掉（11-27，7002b50 合入，门槛全过）。
   同源网页窗口的页面没键盘时根元素设 `inert`，嵌入方一侧给每次聚焦记纪元号、等 Firefox 的 `activeElement` 真成了 iframe 再还，
   frame 一侧认出 Chromium 的两种乱序（[desktop.md](desktop.md) 网页窗口“键盘交接”，[testing.md](testing.md) 偶发清单）。
@@ -349,6 +358,6 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
 | 媒体：WebCodecs、ffmpeg、大文件 | `/dev/webcodecs`、外部存储的挂载（本地文件、OPFS）、FFmpeg 的移植和它里面由 WebCodecs 支撑的编解码器都已完成 | 约 0.5 份 |
 | 动态装载（`dlopen`）与 Python 的第三方原生模块 | 进行中（[dynamic-loading.md](dynamic-loading.md)）：方案与原型已做（numpy 在原型里 import 并算对）；第 1 步工具链已合入（`w12` 镜像：libc 的 `dlopen`、`wali-cc -shared` 编共享库、检查脚本）；第 2 步运行时装载器、第 3 步带动态装载的 Python 已合入（v0.3.0 之后，`w13` 镜像）；第 4 步（编好的 wheel、按清单预装进镜像）已有 numpy、pandas（带 python-dateutil、six）、PyYAML、regex、MarkupSafe、Pillow、lxml；第 5 步 C++ 异常（`d6x` 镜像）已合入，带 kiwisolver、contourpy；第 6 步 Rust 扩展已合入，带 jiter、pydantic-core、rpds-py 与 pydantic 一族；第 7 步把一个进程能装的库放宽到 255 个（`d7l` 镜像）；matplotlib（第 5 步其二）已合入。没有 Fortran 编译器，scipy 不在计划里 | 七步已做，余下按包推进 |
 
-- 盒内不做 C、Rust 编译器：要把整个编译器搬进浏览器（clang 与 wasm-ld 编成 Wasm 估计 30–60 MB，是单独的项目）。程序在盒外编好放进 box（[toolchain.md](toolchain.md)、[toolchain-rust.md](toolchain-rust.md)）。
+- 盒内不做 C、Rust 编译器（11-27 项目所有者定：C 编译器可以考虑，先探索，[tasks/explore-inbox-cc.md](tasks/explore-inbox-cc.md)）：要把整个编译器搬进浏览器（clang 与 wasm-ld 编成 Wasm 估计 30–60 MB，是单独的项目）。程序在盒外编好放进 box（[toolchain.md](toolchain.md)、[toolchain-rust.md](toolchain-rust.md)）。
 - 依赖网关的（经网关的密钥注入、HTTP/3、更多 UDP）往后放：项目所有者定了优先考虑不部署网关的场景。
 - 中继（`relay/`）和网关（`gateway/`）都要自己部署在一台有公网地址的机器上；中继还需要一个专用域名和通配证书。跨域代理（`tools/cors-proxy.mjs`）可以放在 Workers、Deno、Bun 一类的无服务器平台上。

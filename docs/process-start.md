@@ -265,7 +265,7 @@ Worker 不回池子（[architecture.md](architecture.md)“启动与代码缓存
 
 - Node 宿主上一个线程省约 2.7 ms，进程约 2 ms，整段的数在波动之内。
 
-真 Chromium（`tests/e2e/procstart-bench.mjs`，本机无头 Chromium 153.0.8010.12；改前改后两份镜像交替跑 4 轮、每轮 5 次；
+真 Chromium（本机无头 Chromium 153.0.8010.12；一次性的脚本在演示页上启动盒子，经 `box.exec` 跑下列负载；改前改后两份镜像交替跑 4 轮、每轮 5 次；
 中位数（最小–最大），墙上 / CPU ms，CPU 是浏览器所有进程的）：
 
 | 负载 | 改前 | 改后 |
