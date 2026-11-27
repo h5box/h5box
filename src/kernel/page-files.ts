@@ -2,7 +2,8 @@
 // package's web window (display op `files`, display/webwin.ts), once the display said the window is a package's
 // (Display.packageOf()). The page has what a program of the box's root has, its changes are the kernel's own (pid 0 in
 // the audit record, docs/audit.md) and count towards the box's limits as any; a mount whose changes need a grant
-// (docs/local-dir.md) it reads but does not change (EROFS), as the display's own changes (display.ts needsGrant()).
+// (docs/local-dir.md) it reads but does not change (EROFS): it acts with pageCred(), which holds no grant, so the VFS
+// refuses there what it refuses a process without one, however the path leads there.
 // Nothing is held between calls: a large file is read and written in pieces of at most CHUNK bytes, each call opening
 // it again, so that a page that goes away leaves nothing open.
 
@@ -12,7 +13,9 @@ import { E, KError } from '../shared/errno.ts';
 import type { KStat } from '../shared/kcalls.ts';
 import { storageWorkOf } from './fs/extfs.ts';
 import type { File } from './fs/file.ts';
+import type { Vfs } from './fs/vfs.ts';
 import type { Kernel } from './kernel.ts';
+import { pageCred, type FsContext } from './task.ts';
 
 const CHUNK = FILE_CHUNK;
 /** The longest path taken (PATH_MAX). */
@@ -73,14 +76,16 @@ function flag(o: Record<string, unknown>, name: string): boolean {
   return v === true;
 }
 
-/** The page's files of kernel `k`; `needsGrant` says whether a change at a path needs a grant (display.ts). */
+/** The page's files of kernel `k`. */
 export class PageFiles {
-  private readonly k: Kernel;
-  private readonly needsGrant: (path: string) => boolean;
+  private readonly vfs: Vfs;
+  private readonly ctx: FsContext;
+  /** What every change here is made with (pageCred()). */
+  private readonly cred = pageCred();
 
-  constructor(k: Kernel, needsGrant: (path: string) => boolean) {
-    this.k = k;
-    this.needsGrant = needsGrant;
+  constructor(k: Kernel) {
+    this.vfs = k.vfs;
+    this.ctx = k.hostCtx;
   }
 
   /** Operation `op` with the page's arguments, checked here (they come from a page). */
@@ -117,21 +122,12 @@ export class PageFiles {
     }
   }
 
-  private get vfs() {
-    return this.k.vfs;
-  }
-
   private lstat(path: string, follow = false): KStat {
-    return this.vfs.stat(this.k.hostCtx, this.vfs.root, path, follow ? 0 : A.AT_SYMLINK_NOFOLLOW, null);
-  }
-
-  /** EROFS where a change at `path` needs a grant. */
-  private changes(path: string): void {
-    if (this.needsGrant(path)) throw new KError(E.ROFS, `${path} needs a grant to change`);
+    return this.vfs.stat(this.ctx, this.vfs.root, path, follow ? 0 : A.AT_SYMLINK_NOFOLLOW, null);
   }
 
   private open(path: string, flags: number, mode = 0o644): Promise<File> {
-    return this.vfs.open(this.k.hostCtx, this.k.hostCred, this.vfs.root, path, flags, mode, null).then((f) => f.ref());
+    return this.vfs.open(this.ctx, this.cred, this.vfs.root, path, flags, mode, null).then((f) => f.ref());
   }
 
   /** As close(2): a file on external storage is written back by then, and its error is this call's. */
@@ -143,7 +139,7 @@ export class PageFiles {
     const st = this.lstat(path, follow);
     const e: PageFileEntry = { name, type: typeOf(st.mode), size: st.size, mode: st.mode & 0o7777, mtimeMs: st.mtime };
     if (e.type === 'symlink') {
-      e.target = this.vfs.readlink(this.k.hostCtx, this.vfs.root, path, null);
+      e.target = this.vfs.readlink(this.ctx, this.vfs.root, path, null);
       try {
         const t = typeOf(this.lstat(path, true).mode);
         e.targetType = t === 'symlink' ? 'other' : t;
@@ -155,7 +151,7 @@ export class PageFiles {
   }
 
   list(path: string): PageFileEntry[] {
-    const inode = this.vfs.resolveInode(this.k.hostCtx, this.vfs.root, path, true, null);
+    const inode = this.vfs.resolveInode(this.ctx, this.vfs.root, path, true, null);
     if (!inode.isDir) throw new KError(E.NOTDIR, `${path} is not a directory`);
     const dir = path === '/' ? '' : path;
     const out: PageFileEntry[] = [];
@@ -182,7 +178,6 @@ export class PageFiles {
   }
 
   async write(path: string, data: Uint8Array, append: boolean): Promise<void> {
-    this.changes(path);
     const f = await this.open(path, A.O_WRONLY | A.O_CREAT | (append ? A.O_APPEND : A.O_TRUNC));
     try {
       for (let at = 0; at < data.byteLength; ) at += await f.write(null, data.subarray(at));
@@ -194,16 +189,13 @@ export class PageFiles {
 
   async mkdir(path: string, recursive: boolean): Promise<void> {
     const vfs = this.vfs;
-    const make = (p: string): Promise<void> | null => {
-      this.changes(p);
-      return storageWorkOf(() => vfs.mkdir(this.k.hostCtx, this.k.hostCred, vfs.root, p, 0o755, null));
-    };
+    const make = (p: string): Promise<void> | null => storageWorkOf(() => vfs.mkdir(this.ctx, this.cred, vfs.root, p, 0o755, null));
     if (!recursive) return void (await make(path));
     let cur = '';
     for (const name of normal(path).split('/').filter((n) => n !== '')) {
       cur += `/${name}`;
       try {
-        if (vfs.resolveInode(this.k.hostCtx, vfs.root, cur, true, null).isDir) continue;
+        if (vfs.resolveInode(this.ctx, vfs.root, cur, true, null).isDir) continue;
       } catch {
         await make(cur);
         continue;
@@ -213,15 +205,14 @@ export class PageFiles {
   }
 
   async rename(from: string, to: string): Promise<void> {
-    this.changes(from);
-    this.changes(to);
     const vfs = this.vfs;
-    await storageWorkOf(() => vfs.rename(this.k.hostCtx, this.k.hostCred, vfs.root, from, vfs.root, to, 0, null));
+    await storageWorkOf(() => vfs.rename(this.ctx, this.cred, vfs.root, from, vfs.root, to, 0, null));
   }
 
   /**
    * A directory only with `recursive` (EISDIR otherwise); symbolic links themselves, not what they point to. What it
-   * holds is listed first, and nothing removed where any of it needs a grant to change (EROFS: a mount below it).
+   * holds is listed first, and nothing removed where a directory of it refuses the page's changes (EROFS: a mount
+   * below it whose changes need a grant).
    */
   async remove(path: string, recursive: boolean): Promise<void> {
     if (typeOf(this.lstat(path).mode) === 'directory' && !recursive) throw new KError(E.ISDIR, `${path} is a directory: remove it with recursive`);
@@ -229,15 +220,17 @@ export class PageFiles {
     // Depth first, each directory after what it holds.
     const doomed: { path: string; dir: boolean }[] = [];
     const walk = (p: string): void => {
-      this.changes(p);
-      const dir = typeOf(this.lstat(p).mode) === 'directory';
-      if (dir) for (const { name } of vfs.resolveInode(this.k.hostCtx, vfs.root, p, false, null).readdir(null)) if (name !== '.' && name !== '..') walk(`${p}/${name}`);
-      doomed.push({ path: p, dir });
+      const inode = vfs.resolveInode(this.ctx, vfs.root, p, false, null);
+      if (inode.isDir) {
+        if (inode.sb.ungranted(null, this.cred)) throw new KError(E.ROFS, `${p} needs a grant to change`);
+        for (const { name } of inode.readdir(null)) if (name !== '.' && name !== '..') walk(`${p}/${name}`);
+      }
+      doomed.push({ path: p, dir: inode.isDir });
     };
     walk(path);
     const work: (Promise<void> | null)[] = [];
     for (const d of doomed) {
-      work.push(storageWorkOf(() => (d.dir ? vfs.rmdir(this.k.hostCtx, this.k.hostCred, vfs.root, d.path, null) : vfs.unlink(this.k.hostCtx, this.k.hostCred, vfs.root, d.path, null))));
+      work.push(storageWorkOf(() => (d.dir ? vfs.rmdir(this.ctx, this.cred, vfs.root, d.path, null) : vfs.unlink(this.ctx, this.cred, vfs.root, d.path, null))));
     }
     await Promise.all(work);
   }
@@ -248,7 +241,6 @@ export class PageFiles {
    * are not copied (EOPNOTSUPP).
    */
   async copy(from: string, to: string, recursive: boolean): Promise<void> {
-    this.changes(to);
     const st = this.lstat(from);
     const type = typeOf(st.mode);
     if (type === 'directory') {
@@ -269,13 +261,13 @@ export class PageFiles {
     const st = this.lstat(from);
     switch (typeOf(st.mode)) {
       case 'symlink': {
-        const target = vfs.readlink(this.k.hostCtx, vfs.root, from, null);
-        await storageWorkOf(() => vfs.symlink(this.k.hostCtx, this.k.hostCred, target, vfs.root, to, null));
+        const target = vfs.readlink(this.ctx, vfs.root, from, null);
+        await storageWorkOf(() => vfs.symlink(this.ctx, this.cred, target, vfs.root, to, null));
         return;
       }
       case 'directory': {
-        await storageWorkOf(() => vfs.mkdir(this.k.hostCtx, this.k.hostCred, vfs.root, to, st.mode & 0o7777, null));
-        for (const { name } of vfs.resolveInode(this.k.hostCtx, vfs.root, from, false, null).readdir(null)) {
+        await storageWorkOf(() => vfs.mkdir(this.ctx, this.cred, vfs.root, to, st.mode & 0o7777, null));
+        for (const { name } of vfs.resolveInode(this.ctx, vfs.root, from, false, null).readdir(null)) {
           if (name !== '.' && name !== '..') await this.copyOne(`${from}/${name}`, `${to}/${name}`);
         }
         return;

@@ -962,7 +962,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     proc.mm = memory && new Mm(memory.memory, image.initialPages * A.WASM_PAGE_SIZE, memory.maxPages * A.WASM_PAGE_SIZE);
     if (proc.mm) {
       proc.mm.limit = (bytes) => this.limits.grow(proc, bytes);
-      proc.mm.mayChange = (sb) => !sb.ungranted(proc);
+      proc.mm.mayChange = (sb) => !sb.ungranted(proc, proc.cred);
     }
     // With thread reserves (WebKit), a memory larger than the pool keeps when written all over is an earlier
     // image's (spawnThread): this image holds the rest as one too, and gives it back written only as far as it went.
@@ -1185,7 +1185,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     child.memory = memory;
     child.mm = parent.mm!.clone(memory, maxPages * A.WASM_PAGE_SIZE);
     child.mm.limit = (bytes) => this.limits.grow(child, bytes);
-    child.mm.mayChange = (sb) => !sb.ungranted(child);
+    child.mm.mayChange = (sb) => !sb.ungranted(child, child.cred);
 
     this.procs.set(child.pid, child);
     parent.children.add(child);

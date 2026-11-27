@@ -28,7 +28,8 @@ export interface DropStorage {
  * Whether a change at `path` needs a grant (a mount's writable: 'granted', docs/local-dir.md): the display holds none, and
  * the screen that asks for its changes (the desktop's default launchers, a drop) may be the box's own pages' doing (the
  * frame's document, kernel/frame-gate.ts), so there it changes nothing, as a program without one (EROFS). Where `path` is
- * not yet, the nearest directory above it decides.
+ * not yet, the nearest directory above it decides. Only for a drop's mount (mountFiles()), which the VFS does not make
+ * with a cred; the display's other changes are a page's (PageFiles, pageCred()), which the VFS refuses there itself.
  */
 function needsGrant(k: Kernel, path: string): boolean {
   for (let p = path; ; p = p.slice(0, p.lastIndexOf('/')) || '/') {
@@ -78,15 +79,12 @@ class KernelFiles implements BoxFiles {
     }
   }
 
+  /** As a page's changes (PageFiles): the screen that asks for them may be the box's own pages' doing (needsGrant()). */
   async copyDir(from: string, path: string): Promise<void> {
-    if (needsGrant(this.k, path)) throw new KError(E.ROFS, `${path} needs a grant to change`);
-    const vfs = this.k.vfs;
-    vfs.mkdir(this.k.hostCtx, this.k.hostCred, vfs.root, path, 0o755, null);
-    for (const e of vfs.resolveInode(this.k.hostCtx, vfs.root, from, true, null).readdir(null)) {
-      const name = e.name;
-      if (name === '.' || name === '..') continue;
-      if (e.inode.isSymlink) this.k.symlink(vfs.readlink(this.k.hostCtx, vfs.root, `${from}/${name}`, null), `${path}/${name}`);
-      else if (!e.inode.isDir) this.k.writeFile(`${path}/${name}`, await this.k.readFile(`${from}/${name}`), e.inode.mode & 0o777);
+    const files = new PageFiles(this.k);
+    await files.mkdir(path, false);
+    for (const { name, inode } of this.k.vfs.resolveInode(this.k.hostCtx, this.k.vfs.root, from, true, null).readdir(null)) {
+      if (name !== '.' && name !== '..' && !inode.isDir) await files.copy(`${from}/${name}`, `${path}/${name}`, false);
     }
   }
 
@@ -291,7 +289,6 @@ class GpuDisplayHost extends KernelDisplayHost {
 }
 
 const displays = new WeakMap<Kernel, Promise<Display>>();
-const pageFiles = new WeakMap<Kernel, PageFiles>();
 
 /** A failure of the display's (DisplayError, from its own bundle), with its errno, as the kernel's. */
 function kernelError(err: unknown): unknown {
@@ -382,9 +379,7 @@ export async function displayCall(
       case 'files': {
         // A package's web window's page (window.h5box.files): the display says whether window args[0] is one.
         d.packageOf(args[0] as number);
-        let files = pageFiles.get(k);
-        if (!files) pageFiles.set(k, (files = new PageFiles(k, (path) => needsGrant(k, path))));
-        return await files.call(args[1], args.slice(2));
+        return await new PageFiles(k).call(args[1], args.slice(2));
       }
       case 'readClipboard':
         return await d.readClipboard(args[0] as string | undefined);

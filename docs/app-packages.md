@@ -372,7 +372,9 @@ type WebLink =                                 // web.links 被问的：分得�
   `~/.local/share/h5box/apps` 里的入口页），不是的回 `EPERM` → 显示调用 `files` → 内核 `PageFiles`（`src/kernel/page-files.ts`）→ 回答经那个端口回来
   （整个 `Uint8Array` 转移，不复制）。不经 iframe 的消息（屏幕自己的文档、别的窗口）不答。
 - **权限**：同盒的 root：整个盒的文件。改动是内核自己的（审计里 pid 0，见 audit.md），算进盒的上限；要授予的挂载（local-dir.md）读得到、改不了
-  （`EROFS`，同显示自己的改动）。递归删除先走一遍整棵树，下面有改不了的挂载就一个都不删。
+  （`EROFS`）：页面的改动带的是不持有任何授予的身份（`task.ts` 的 `pageCred()`），由 VFS 在它查没有授予的进程的同一处拒绝，所以经符号链接
+  （包括指向挂载里还不存在的名字的）、或者中途被换成链接的目录，也进不去；指向挂载的链接本身在挂载外，改名、删除照常。跨挂载的 `rename` 是
+  `EXDEV`（同 Linux，先于 `EROFS`）。递归删除先走一遍整棵树，下面有改不了的挂载就一个都不删。
 - **大文件分块**：每块至多 1 MiB（`FILE_CHUNK`）。`read`、`blob` 一块一块要，`write` 一块一块送（第一块建或截断，其余追加），两边都不握着整个
   文件；`blob()` 把块放进 Blob（浏览器存，不占页面的内存）。内核每次调用重新打开文件，页面走了不留打开的东西。
 - **错误**：`H5BoxError`，`code` 是 errno 的名字（`ENOENT`、`EEXIST`、`ENOTEMPTY`、`EISDIR`、`ENOTDIR`、`EXDEV`、`EROFS`、`EINVAL`、`ENAMETOOLONG`…），
@@ -381,7 +383,7 @@ type WebLink =                                 // web.links 被问的：分得�
   被登记成 `Link` 的东西就多了一条经屏幕改整个盒的路，而且是以内核（pid 0、不受授予约束以外的限制）的身份。包是装进那两个目录的（装的人已经能
   写盒），所以给包不多出权限。两层都拦：垫片不定义，屏幕与显示都回 `EPERM`。
 - **测试**：单元 `tests/unit/app-api.test.ts`（消息的形状与校验、页面一侧分块、屏幕的检查：别的源、`Link`、不是 iframe 的消息）、
-  `tests/unit/display.test.ts` 的 `packageOf()`；集成 `tests/integration/page-files.test.ts`（八个操作、分块上限、错误码一张表、`EROFS`、审计 pid 0）；
+  `tests/unit/display.test.ts` 的 `packageOf()`；集成 `tests/integration/page-files.test.ts`（八个操作、分块上限、错误码一张表、`EROFS` 与经符号链接的各条路、审计 pid 0）；
   浏览器 `tests/e2e/steps/99-display-files.mjs`（页面与 frame 两种模式，2.5 MiB 的读写）。
 
 ## 第 6 步：文件管理器

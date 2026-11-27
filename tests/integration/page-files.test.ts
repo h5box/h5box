@@ -5,7 +5,7 @@
 // without a display or for a window that is no package's.
 
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
@@ -13,6 +13,7 @@ import { bootH5Box, mountImage, type H5Box, type Kernel } from '../../src/node/i
 import { displayCall } from '../../src/kernel/display.ts';
 import { PageFiles, type PageFileEntry } from '../../src/kernel/page-files.ts';
 import { FILE_CHUNK } from '../../src/shared/app-api.ts';
+import { fakeDirHandle } from './dir-handle.ts';
 import { rootfsImage } from './helpers.ts';
 
 const code = (name: string) => (err: unknown): boolean => {
@@ -32,20 +33,12 @@ describe("a package's page's files (kernel/page-files.ts, Node)", () => {
   before(async () => {
     ({ box, kernel } = bootH5Box({ audit: true }));
     await mountImage(kernel, await rootfsImage(false));
-    // As the display makes it (display.ts needsGrant()): a mount with grants needs one.
-    files = new PageFiles(kernel, (path) => {
-      for (let p = path; ; p = p.slice(0, p.lastIndexOf('/')) || '/') {
-        try {
-          return kernel.vfs.resolveInode(kernel.hostCtx, kernel.vfs.root, p, true, null).sb.grants !== null;
-        } catch {
-          if (p === '/') return false;
-        }
-      }
-    });
+    files = new PageFiles(kernel);
     host = mkdtempSync(join(tmpdir(), 'h5box-pagefiles-'));
     writeFileSync(join(host, 'kept.txt'), 'kept');
     await box.createDirectory('/root/t/mnt', { recursive: true });
-    await box.mount('/root/t/mnt/granted', { type: 'host', directory: host }, { writable: 'granted' });
+    // A directory of the user's disk: it can hold links (the overlay's, in the box's memory only).
+    await box.mount('/root/t/mnt/granted', { type: 'directory', handle: fakeDirHandle(host) }, { writable: 'granted', git: false });
   });
   after(async () => {
     await box.shutdown();
@@ -144,38 +137,102 @@ describe("a package's page's files (kernel/page-files.ts, Node)", () => {
     for (const [op, args, name] of cases) await assert.rejects(call(op, ...args), code(name), `${op} ${JSON.stringify(args).slice(0, 60)}: ${name}`);
   });
 
-  it("a mount whose changes need a grant: read, not changed (EROFS); nothing removed of a tree with one below it", async () => {
+  // A mount whose changes need a grant: the page reads it but changes nothing there (EROFS), whatever path leads there.
+  const stored = (): Record<string, string> => Object.fromEntries(readdirSync(host, { recursive: true, encoding: 'utf8' }).sort().map((n) => [n, readFileSync(join(host, n), 'utf8')]));
+  const refused = async (cases: [string, ...unknown[]][]): Promise<void> => {
+    for (const [op, ...args] of cases) await assert.rejects(call(op, ...args), code('EROFS'), `${op} ${String(args[0])} ${String(args[1] ?? '')}`);
+    assert.deepEqual(stored(), { 'kept.txt': 'kept' }, 'nothing reached the storage');
+  };
+
+  it('a mount whose changes need a grant: read; a dangling link outside it that leads into it is not written through (EROFS)', async () => {
     assert.equal(dec.decode((await call('read', '/root/t/mnt/granted/kept.txt')) as Uint8Array), 'kept');
     assert.ok(((await call('list', '/root/t/mnt/granted')) as PageFileEntry[]).some((e) => e.name === 'kept.txt'));
-    for (const [op, ...args] of [
+    await box.symlink('/root/t/mnt/granted/planted', '/root/t/dangling-in');
+    await box.symlink('granted/planted', '/root/t/mnt/dangling-rel');
+    await refused([
+      ['write', '/root/t/dangling-in', new Uint8Array(1)],
+      ['write', '/root/t/dangling-in', new Uint8Array(1), { append: true }],
+      ['write', '/root/t/mnt/dangling-rel', new Uint8Array(1)],
+    ]);
+    assert.equal(await box.exists('/root/t/mnt/granted/planted'), false);
+    await call('remove', '/root/t/dangling-in');
+    await call('remove', '/root/t/mnt/dangling-rel');
+  });
+
+  it('a link outside it that leads into it is renamed and removed itself, what it leads to left', async () => {
+    await box.symlink('/root/t/mnt/granted/kept.txt', '/root/t/to-kept');
+    await box.symlink('/root/t/mnt/granted', '/root/t/to-mnt');
+    await call('rename', '/root/t/to-kept', '/root/t/to-kept2');
+    await call('remove', '/root/t/to-kept2');
+    await call('rename', '/root/t/to-mnt', '/root/t/to-mnt2');
+    await call('remove', '/root/t/to-mnt2', { recursive: true });
+    assert.equal(await box.readFile('/root/t/mnt/granted/kept.txt', 'utf-8'), 'kept');
+    assert.deepEqual(stored(), { 'kept.txt': 'kept' });
+  });
+
+  it('in it: each change refused (EROFS), also of a link there that leads out; copying out of it is fine', async () => {
+    await call('write', '/root/t/outside.txt', enc.encode('out'));
+    await box.symlink('/root/t/outside.txt', '/root/t/mnt/granted/out-link');
+    await refused([
       ['write', '/root/t/mnt/granted/new.txt', new Uint8Array(1)],
+      ['write', '/root/t/mnt/granted/kept.txt', new Uint8Array(1)],
       ['write', '/root/t/mnt/granted/kept.txt', new Uint8Array(1), { append: true }],
       ['mkdir', '/root/t/mnt/granted/d'],
       ['mkdir', '/root/t/mnt/granted/d/e', { recursive: true }],
       ['remove', '/root/t/mnt/granted/kept.txt'],
-      ['rename', '/root/t/mnt/granted/kept.txt', '/root/t/out.txt'],
-      ['rename', '/root/t/big', '/root/t/mnt/granted/big'],
+      ['remove', '/root/t/mnt/granted/out-link'],
+      ['rename', '/root/t/mnt/granted/kept.txt', '/root/t/mnt/granted/renamed.txt'],
+      ['rename', '/root/t/mnt/granted/out-link', '/root/t/mnt/granted/renamed-link'],
       ['copy', '/root/t/big', '/root/t/mnt/granted/big'],
-      ['remove', '/root/t/mnt', { recursive: true }],
-    ] as [string, ...unknown[]][]) {
-      await assert.rejects(call(op, ...args), code('EROFS'), `${op} ${String(args[0])}`);
-    }
-    // Copying out of it is fine.
+      ['copy', '/root/t/src', '/root/t/mnt/granted/src', { recursive: true }],
+    ]);
+    assert.equal(kernel.vfs.readlink(kernel.hostCtx, kernel.vfs.root, '/root/t/mnt/granted/out-link', null), '/root/t/outside.txt');
+    assert.equal(await box.readFile('/root/t/outside.txt', 'utf-8'), 'out');
     await call('copy', '/root/t/mnt/granted/kept.txt', '/root/t/kept-copy');
     assert.equal(await box.readFile('/root/t/kept-copy', 'utf-8'), 'kept');
-    assert.deepEqual(readdirSync(host), ['kept.txt']);
+  });
+
+  it("where the directory a change goes to is a link that leads into it: refused (EROFS)", async () => {
+    await box.symlink('/root/t/mnt/granted', '/root/t/to-mnt');
+    await refused([
+      ['write', '/root/t/to-mnt/new.txt', new Uint8Array(1)],
+      ['write', '/root/t/to-mnt/kept.txt', new Uint8Array(1)],
+      ['mkdir', '/root/t/to-mnt/d'],
+      ['mkdir', '/root/t/to-mnt/d/e', { recursive: true }],
+      ['copy', '/root/t/big', '/root/t/to-mnt/big'],
+      ['copy', '/root/t/src', '/root/t/to-mnt/src', { recursive: true }],
+      ['rename', '/root/t/to-mnt/kept.txt', '/root/t/to-mnt/renamed.txt'],
+      ['remove', '/root/t/to-mnt/kept.txt'],
+    ]);
+    // Into it or out of it, rename is EXDEV (as Linux, which says so before EROFS); copy and remove then refuse as above.
+    for (const [from, to] of [['/root/t/big', '/root/t/to-mnt/big'], ['/root/t/to-mnt/kept.txt', '/root/t/out.txt']]) {
+      await assert.rejects(call('rename', from, to), code('EXDEV'), `rename ${from} ${to}`);
+    }
+    assert.deepEqual(stored(), { 'kept.txt': 'kept' });
+    await call('remove', '/root/t/to-mnt');
+  });
+
+  it('a tree with it below: nothing of it removed (EROFS)', async () => {
+    await call('mkdir', '/root/t/mnt/side/deep', { recursive: true });
+    await call('write', '/root/t/mnt/side/deep/f', enc.encode('f'));
+    await call('write', '/root/t/mnt/sibling', enc.encode('s'));
+    await refused([['remove', '/root/t/mnt', { recursive: true }]]);
+    assert.ok(await box.exists('/root/t/mnt/sibling'));
+    assert.ok(await box.exists('/root/t/mnt/side/deep/f'));
     assert.ok(await box.exists('/root/t/mnt/granted/kept.txt'));
   });
 
   it('its changes are in the audit record as the kernel’s own (pid 0)', async () => {
-    await call('write', '/root/t/audited', enc.encode('abc'));
-    await call('rename', '/root/t/audited', '/root/t/audited2');
-    await call('remove', '/root/t/audited2');
+    // A directory of its own: many changes in one directory within a second are summed up (audit.ts FOLD_MS).
+    await call('mkdir', '/root/audited');
+    await call('write', '/root/audited/a', enc.encode('abc'));
+    await call('rename', '/root/audited/a', '/root/audited/b');
+    await call('remove', '/root/audited/b');
     const events = (await box.audit.read({ limit: 100000 })).events as unknown as { type: string; op?: string; path?: string; pid?: number; bytes?: number }[];
-    const mine = events.filter((e) => e.type === 'file' && e.path?.startsWith('/root/t/audited'));
+    const mine = events.filter((e) => e.type === 'file' && e.path?.startsWith('/root/audited/'));
     assert.deepEqual(
       mine.map((e) => `${e.op} ${e.path} ${e.pid}`),
-      ['create /root/t/audited 0', 'rename /root/t/audited 0', 'unlink /root/t/audited2 0'],
+      ['create /root/audited/a 0', 'rename /root/audited/a 0', 'unlink /root/audited/b 0'],
     );
     assert.equal(mine[0].bytes, 3);
   });
