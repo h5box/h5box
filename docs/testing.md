@@ -44,8 +44,8 @@ npm run regress:docker -- full               # 有 Docker 的机器：备好树�
   `--parallel`：各道同时跑（默认一道接一道）。
 - `--out <dir>`：结果文件的目录，默认 `.regress/`（不入库）。`--times <dir>`：各道的用时（默认 `<out>/times/`，每道一个
   `<道>.json`），用来排集成文件的先后与分片；每轮跑完按文件并进去，没跑到的文件留着上次的，树里没了的文件去掉。
-- 跑测试的道先按树编 `demo/apps/node.jsexe`（下面“和工作站一样”），浏览器的道再 `node scripts/build.mjs` 一次；
-  `--no-build` 两样都用已有的（外层脚本先建好时）。
+- 跑测试的道先取夹具、按树编 `demo/apps/node.jsexe`（下面“和工作站一样”），浏览器的道再 `node scripts/build.mjs` 一次；
+  `--no-build` 三样都用已有的（外层脚本先建好时）。
 - `e2e-noapps:chromium` 在没有 `demo/apps` 的树里跑：这棵树有 `demo/apps` 时，它把树（git 看得见的文件，没有 `.git` 时按
   `.gitignore`）复制到临时目录、链上 `node_modules`、在那里构建再跑，跑完删掉。
 - 浏览器的道跑的是 `tests/e2e/run.mjs`：挑步骤用 `STEP_FILES=<步骤文件,...>`（`run.mjs` 表示写在 run.mjs 里的步骤），
@@ -62,6 +62,8 @@ Node 与 Chromium 的道在云端容器里跑，Firefox 在工作站（`regress:
   （`scripts/regress-node.ts`）算出它的输入（`NODE_INPUTS`：`tools/nodejs/build.mjs` 打进去的文件）、程序包的原生库、
   这个 Node.js 的版本的摘要，与 `node_modules/.cache/h5box-regress/node.json` 记的不同（或 `node.jsexe`、`npm.tar.gz`
   被换过）就照同一条命令重编进 `demo/apps`。程序包自带的 `node.jsexe` 不用：它不是这棵树的。
+- **取夹具**：跑测试的道之前照工作站的准备阶段跑 `node tools/nodejs/fetch-fixtures.mjs`（已有的跳过，取不到就停）：
+  不取的话，没取过夹具的机器上 Tailwind、Next.js 等几例与 `66-tailwind` 会跳过，与工作站不一样。
 - **去掉宿主的堆参数**：`NODE_OPTIONS` 里的 `--max-old-space-size`、`--max-semi-space-size`、`--max-heap-size` 不传给
   各道（容器里没有它们，V8 按自己的上限），开头打一行 `note:` 说去掉了哪些；`--use-openssl-ca` 之类照留。
 - 计划用同一份：本地 `npm run --silent regress -- --plan --json > plan.json`，工作站 `--plan-file plan.json`。工作站只给
@@ -74,6 +76,9 @@ Node 与 Chromium 的道在云端容器里跑，Firefox 在工作站（`regress:
 - 对照（11-27，改 `src/nodejs/bindings/fs.ts` 与 `tests/programs/bin/spin.wasm` 的一份计划，同一份程序包；`regress:docker`
   在本机的 Docker 里，镜像照工作站的拼）：单元 112、集成 370（跳过 1，fetchnet 的 pip，两边同一原因）、Chromium 127
   （跳过 33，`run.mjs` 计划外的步骤）两边跑的、跳过的相同，全过；两边编出的 `node.jsexe`、`npm.tar.gz` 逐字节相同。
+  合入后在真工作站上照同一份计划再对一次（47ba498，程序包 `apps-sc1f.tgz`）：工作站单元 113、集成 371（跳过 1，同上）、
+  Chromium 127（跳过 33），全过；云端容器单元一样，集成少 3 例、Chromium 少 `66-tailwind` 一步，都是没取过夹具跳过的
+  （`compare` 逐道对过，别的都一样）；取了夹具重跑那三例与那一步都过。于是本地也照工作站先取夹具（上面一条）。
 
 ## 选择的规则
 

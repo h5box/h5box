@@ -15,7 +15,7 @@
 //   npm run regress -- --parallel                the lanes at once instead of one after another
 //   npm run regress -- --out <dir>               result files (default .regress/)
 //   npm run regress -- --times <dir>             each lane's times, merged run after run, to order and shard by (default <out>/times)
-//   npm run regress -- --no-build                use the builds that are there: dist/ and demo/apps's node.jsexe
+//   npm run regress -- --no-build                use what is there: dist/, demo/apps's node.jsexe, the fixtures
 //   npm run regress -- summary [<dir|file>...]   the table of result files and the verdict (exit code)
 //   npm run regress -- compare <a.json> <b.json> the tests or steps that ran in one result file and not the other
 //   npm run regress -- replay <from>..<to>...    the affected plan of each range of commits, with estimates
@@ -675,6 +675,8 @@ async function main(): Promise<number> {
   const tests = lanes.some((l) => l.lane !== 'typecheck' && !l.lane.startsWith('e2e-noapps'));
   const here = lanes.some((l) => l.lane.startsWith('e2e:') || (l.lane.startsWith('e2e-noapps') && !apps(root)));
   for (const [name, needed, make] of [
+    // The npm packages some tests run in a box, as regress:docker's preparing step fetches them (those there are kept).
+    ['fixtures', tests, (log: fs.WriteStream) => (console.log('fixtures: node tools/nodejs/fetch-fixtures.mjs'), logged([process.execPath, 'tools/nodejs/fetch-fixtures.mjs'], root, log))],
     ['node', tests, nodePrograms],
     ['build', here, (log: fs.WriteStream) => build(root, log)],
   ] as const) {
@@ -683,7 +685,7 @@ async function main(): Promise<number> {
     const built = await make(log);
     log.end();
     if (!built) {
-      console.error(`regress: the build failed (${path.join(out, `${name}.log`)})`);
+      console.error(`regress: ${name === 'fixtures' ? 'fetching the fixtures' : 'the build'} failed (${path.join(out, `${name}.log`)})`);
       return 1;
     }
   }
