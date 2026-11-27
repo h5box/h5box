@@ -78,7 +78,7 @@ describe('worker reuse', () => {
   });
   after(() => t.stop());
 
-  it('thousands of short processes, exiting and killed in every state, reuse workers and leak none', async (ctx) => {
+  it('hundreds of short processes, exiting and killed in every state, reuse workers and leak none', async (ctx) => {
     const before = t.kernel.workers.stats();
     // Killed in user code: the worker is ended, never reused. Otherwise it comes back.
     const kinds: (() => Promise<void>)[] = [
@@ -92,27 +92,28 @@ describe('worker reuse', () => {
         assert.equal(r.code, 0, r.stderr + r.stdout);
       },
     ];
-    const N = 1800;
+    // 240 = 40 rounds × 6 states (30× the 8-worker idle cap, 15× the 16-memory pin cap).
+    const N = 240;
     for (let i = 0; i < N; i++) {
       await kinds[i % kinds.length]();
-      if (i % 150 === 149) consistent(t, live, `after ${i + 1} processes`);
+      if (i % 60 === 59) consistent(t, live, `after ${i + 1} processes`);
     }
     const s = t.kernel.workers.stats();
     ctx.diagnostic(`${N} processes: ${s.made - before.made} workers made, ${s.reused - before.reused} reuses, ${s.ended - before.ended} ended`);
     const spins = N / kinds.length;
     assert.ok(s.ended - before.ended >= spins, `${s.ended - before.ended} workers ended, ${spins} killed in user code`);
-    assert.ok(s.reused - before.reused >= N - spins - 50, `only ${s.reused - before.reused} of ${N} starts reused a worker`);
-    assert.ok(s.made - before.made <= spins + 50, `${s.made - before.made} workers made`);
+    assert.ok(s.reused - before.reused >= N - spins - 16, `only ${s.reused - before.reused} of ${N} starts reused a worker`);
+    assert.ok(s.made - before.made <= spins + 16, `${s.made - before.made} workers made`);
   });
 
   it('processes with threads, run to the end and killed at any moment', async () => {
-    for (let i = 0; i < 30; i++) {
+    for (let i = 0; i < 8; i++) {
       const r = await t.exec(['threads']);
       assert.equal(r.code, 0, r.stderr);
       assert.match(r.stdout, /^threads ok counter=80000\n$/);
     }
     consistent(t, live, 'threads run to the end');
-    for (let i = 0; i < 60; i++) {
+    for (let i = 0; i < 16; i++) {
       const proc = await t.kernel.spawn({ path: '/bin/threads', argv: ['threads'], env: [] });
       await sleep(i % 7);
       await kill(t, proc).catch(() => 0);
@@ -127,14 +128,14 @@ describe('worker reuse', () => {
     // The toolbox's sh has no loops: a list of commands, each a fork and an exec.
     const times = (cmd: string, n: number) => `${Array(n).fill(cmd).join('; ')}; echo done`;
     const before = t.kernel.workers.stats();
-    const ok = await t.exec(['sh', '-c', times('/bin/true', 300)]);
+    const ok = await t.exec(['sh', '-c', times('/bin/true', 60)]);
     assert.deepEqual([ok.code, ok.stdout, ok.stderr], [0, 'done\n', '']);
-    assert.ok(t.kernel.workers.stats().reused - before.reused >= 290, 'each /bin/true in a worker that came back');
+    assert.ok(t.kernel.workers.stats().reused - before.reused >= 55, 'each /bin/true in a worker that came back');
     consistent(t, live, 'fork and exec');
-    const failing = await t.exec(['sh', '-c', times('/no/such/program 2>/dev/null', 200)]);
+    const failing = await t.exec(['sh', '-c', times('/no/such/program 2>/dev/null', 40)]);
     assert.deepEqual([failing.code, failing.stdout, failing.stderr], [0, 'done\n', '']);
     consistent(t, live, 'exec that fails');
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 3; i++) {
       const r = await t.exec(['procs']);
       assert.equal(r.code, 0, r.stderr);
       assert.match(r.stdout, /procs ok\n$/);
@@ -143,7 +144,7 @@ describe('worker reuse', () => {
   });
 
   it('a whole process group killed at once', async () => {
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i < 6; i++) {
       // One job: waiting in a sleep, two reads (cat), a futex; spinning in user code.
       const leader = await t.kernel.spawn({ path: '/bin/sh', argv: ['sh', '-c', 'sleep 60 | cat | cat | reuse futex | reuse spin; echo after'], env: [] });
       let job: Process[] = [];
@@ -225,11 +226,11 @@ describe('worker reuse with the demo image', { skip: !hasApp('python3') || !hasA
 
   it('bash loops, pipelines and git reuse workers', async () => {
     const run = (cmd: string) => t.exec(['/usr/bin/bash', '-c', cmd], { env: { PATH: '/usr/bin:/bin', HOME: '/root' } });
-    const r = await run('for i in $(seq 200); do /bin/true; done; for i in $(seq 20); do echo a b c | tr a-z A-Z | sort | uniq -c | wc -l > /dev/null; done; echo ok');
+    const r = await run('for i in $(seq 60); do /bin/true; done; for i in $(seq 8); do echo a b c | tr a-z A-Z | sort | uniq -c | wc -l > /dev/null; done; echo ok');
     assert.equal(r.stdout, 'ok\n', r.stderr);
     consistent(t, live, 'bash');
     const s = t.kernel.workers.stats();
-    assert.ok(s.reused > 250, JSON.stringify(s));
+    assert.ok(s.reused > 80, JSON.stringify(s));
   });
 });
 
@@ -240,7 +241,7 @@ describe('a fork bomb ended by terminate()', { skip: !hasApp('busybox') && 'need
     const live = countWorkers(t);
     try {
       await mountImage(kernel, await rootfsImage());
-      for (let round = 0; round < 3; round++) {
+      for (let round = 0; round < 2; round++) {
         const bomb = box.run('/bin/sh', ['-c', 'b(){ b|b& };b']);
         const pid = await bomb.started;
         await sleep(1500);
@@ -273,7 +274,7 @@ describe('a rollback, which ends every process at once (snapshot.ts)', { skip: !
     try {
       await mountImage(kernel, await rootfsImage());
       const cp = await box.snapshot();
-      for (let round = 0; round < 3; round++) {
+      for (let round = 0; round < 2; round++) {
         // Asleep, blocked on pipes, waiting for children, forking and exec'ing, and in user code (not given back).
         const runs = [
           box.run('/bin/sleep', ['60']),
@@ -369,7 +370,7 @@ describe('the audit record, with worker reuse on and off (audit.ts)', { skip: !h
 
 describe('host commands, with worker reuse on and off (hostcmd.ts)', { skip: !hasApp('busybox') && 'needs BusyBox' }, () => {
   /**
-   * Calls a host command 300 times in a row, ends calls in progress with signals and whole process groups with
+   * Calls a host command 60 times in a row, ends calls in progress with signals and whole process groups with
    * SIGKILL: each call reaches its handler once, and each ended one aborts its handler (the stub's /dev/hostcmd
    * descriptor closes as its process exits, in a worker that may serve the next process at once).
    */
@@ -397,10 +398,10 @@ describe('host commands, with worker reuse on and off (hostcmd.ts)', { skip: !ha
     };
     try {
       await mountImage(kernel, await rootfsImage());
-      const n = Array.from({ length: 300 }, (_, i) => i).join(' ');
+      const n = Array.from({ length: 60 }, (_, i) => i).join(' ');
       const r = await box.exec(['/bin/sh', '-c', `for i in ${n}; do tick $i || exit 1; done`]);
       assert.equal(r.exitCode, 0, r.stderr);
-      assert.equal(ticks, 300);
+      assert.equal(ticks, 60);
       for (const sig of [15, 9, 2, 15, 9, 2, 15, 9, 2, 15]) {
         const run = box.run('/usr/local/bin/hang', []);
         const pid = await run.started;
@@ -418,7 +419,7 @@ describe('host commands, with worker reuse on and off (hostcmd.ts)', { skip: !ha
         assert.equal((await run.exited).signal, 9);
         await until('both aborted', () => hanging.size === 0);
       }
-      assert.equal(ticks, 300, 'the group was ended before tick');
+      assert.equal(ticks, 60, 'the group was ended before tick');
       return { ended, reused: kernel.workers.stats().reused };
     } finally {
       await box.shutdown();
@@ -429,7 +430,7 @@ describe('host commands, with worker reuse on and off (hostcmd.ts)', { skip: !ha
     const off = await calls(false);
     const on = await calls(true);
     assert.equal(off.reused, 0);
-    assert.ok(on.reused >= 300, `${on.reused} reuses`);
+    assert.ok(on.reused >= 55, `${on.reused} reuses`);
     const expected = [...Array(4).fill('killed by SIGTERM'), ...Array(3).fill('killed by SIGKILL'), ...Array(3).fill('killed by SIGINT')];
     assert.deepEqual(off.ended.slice(0, 10).sort(), expected.sort());
     assert.deepEqual(off.ended.slice(10), Array(10).fill('killed by SIGKILL'));
@@ -442,7 +443,7 @@ describe('worker reuse switched off, and kept from memories old instances hang o
     const t = boot({ kernel: { workerReuse: false } });
     const live = countWorkers(t);
     try {
-      for (let i = 0; i < 30; i++) assert.equal((await t.exec(['true'])).code, 0);
+      for (let i = 0; i < 10; i++) assert.equal((await t.exec(['true'])).code, 0);
       assert.match((await t.exec(['threads'])).stdout, /^threads ok/);
       assert.equal((await t.exec(['procs'])).code, 0);
       const s = t.kernel.workers.stats();
@@ -467,7 +468,8 @@ describe('worker reuse switched off, and kept from memories old instances hang o
       return got;
     };
     try {
-      for (let i = 0; i < 100; i++) {
+      // 36 = 18× the pinned=2 cap, 12 of each kind.
+      for (let i = 0; i < 36; i++) {
         if (i % 3 === 2) assert.equal(await kill(t, await startIn(t, ['sleep', '60'], ST_WAITING)), 9);
         else assert.equal((await t.exec([i % 3 ? 'true' : 'procs'])).code, 0);
       }

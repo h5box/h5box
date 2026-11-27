@@ -20,7 +20,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as esbuild from 'esbuild';
 import { MAY_AWAIT, awaitEdits } from '../../src/nodejs/bindings/awaits.ts';
 import { applyEdits } from '../../src/nodejs/edits.ts';
-import { NATIVE_ENTRY } from '../../src/nodejs/lib.ts';
+import { LAZY_MODULES, MAIN_MODULE, START_MODULES } from '../../src/nodejs/lazy.ts';
+import { MODULE_ENTRY, NATIVE_ENTRY } from '../../src/nodejs/lib.ts';
 
 /** The pinned release: the active LTS line when this was written. */
 export const NODE_VERSION = '26.13.1';
@@ -178,6 +179,85 @@ async function emnapiBuiltin(minify) {
   return `module.exports=(function(${parameters(EMNAPI_ID)}){${out.outputFiles[0].text}\n});//# sourceURL=node:${EMNAPI_ID}\n`;
 }
 
+/** The module that gives the program's modules to the lazy ones (src/nodejs/lazy.ts): H5BOX_MAIN_MODULES. */
+const MAIN_MODULES = 'h5box:main-modules';
+
+/**
+ * The runtime's program, and its modules that Node's start-up does not use (src/nodejs/lazy.ts): those, with
+ * what only they import, are bundled apart, as CommonJS modules (one per lazy module and one per part two or
+ * more of them share), which the program requires by name; what they import of the program's own modules,
+ * they get from H5BOX_MAIN_MODULES. Three passes: the program alone, to see what it holds; the lazy modules
+ * with those modules left to the program; the program again, giving them.
+ */
+async function bundleRuntime(options) {
+  const program = (given) =>
+    esbuild.build({
+      ...options,
+      entryPoints: ['src/nodejs/main.ts'],
+      format: 'iife',
+      metafile: true,
+      inject: [MAIN_MODULES],
+      plugins: [
+        {
+          name: 'main-modules',
+          setup(b) {
+            b.onResolve({ filter: new RegExp(`^${MAIN_MODULES}$`) }, () => ({ path: MAIN_MODULES, namespace: MAIN_MODULES }));
+            b.onLoad({ filter: /.*/, namespace: MAIN_MODULES }, () => ({
+              resolveDir: root,
+              loader: 'js',
+              contents: [
+                ...START_MODULES.map((specifier, i) => `import * as s${i} from ${JSON.stringify(specifier)};`),
+                `export const H5BOX_START_MODULES = [${START_MODULES.map((_, i) => `s${i}`).join(', ')}];`,
+                ...given.map((file, i) => `import * as m${i} from ${JSON.stringify(`./${file}`)};`),
+                `export const H5BOX_MAIN_MODULES = { ${given.map((file, i) => `${JSON.stringify(file)}: m${i}`).join(', ')} };`,
+              ].join('\n'),
+            }));
+          },
+        },
+      ],
+    });
+  const inputs = (result) => Object.keys(result.metafile.inputs).filter((file) => !file.startsWith(`${MAIN_MODULES}:`)).sort();
+  const alone = inputs(await program([]));
+  const held = new Set(alone);
+  for (const file of Object.values(LAZY_MODULES)) {
+    if (held.has(`src/nodejs/${file}`)) throw new Error(`the program imports src/nodejs/${file}, which LAZY_MODULES lists (src/nodejs/lazy.ts)`);
+  }
+  const given = new Set();
+  const lazy = await esbuild.build({
+    ...options,
+    entryPoints: Object.fromEntries(Object.entries(LAZY_MODULES).map(([name, file]) => [name, `src/nodejs/${file}`])),
+    format: 'esm',
+    splitting: true,
+    outdir: 'lazy',
+    chunkNames: '[hash]',
+    plugins: [
+      {
+        name: 'program-modules',
+        setup(b) {
+          b.onResolve({ filter: /.*/ }, async (args) => {
+            if (args.kind === 'entry-point' || args.pluginData === MAIN_MODULES) return undefined;
+            const found = await b.resolve(args.path, { kind: args.kind, importer: args.importer, resolveDir: args.resolveDir, pluginData: MAIN_MODULES });
+            const file = path.relative(root, found.path);
+            if (found.errors.length || !held.has(file)) return found;
+            given.add(file);
+            return { path: `${MAIN_MODULE}${file}`, external: true };
+          });
+        },
+      },
+    ],
+  });
+  const result = await program([...given].sort());
+  if (inputs(result).join('\n') !== alone.join('\n')) throw new Error('giving the lazy modules their imports changed what the program holds');
+  // Each as a CommonJS module: its imports are require() calls, which the program's requireModule answers.
+  const modules = await Promise.all(
+    lazy.outputFiles.map(async (file) => {
+      const out = await esbuild.transform(file.text, { format: 'cjs', target: options.target, minify: options.minify, legalComments: 'none', logLevel: 'error' });
+      return [path.basename(file.path, '.js'), out.code];
+    }),
+  );
+  return { program: result.outputFiles[0].text, modules: modules.sort(([a], [b]) => (a < b ? -1 : 1)) };
+}
+
 /** Whether an expression's value is a call's result, so that a `return` of it is a tail call. */
 function isTailCall(node) {
   switch (node?.type) {
@@ -245,12 +325,10 @@ export async function buildNode({ out = DEFAULT_OUT, tarball, minify = true } = 
   // The first part of the file is Node's own licence, between the first two """ lines.
   const nodeLicense = license.split('"""')[1].trim();
   const nativeLib = fs.existsSync(NATIVE_LIB) ? fs.readFileSync(NATIVE_LIB) : null;
-  const result = await esbuild.build({
+  const { program, modules } = await bundleRuntime({
     absWorkingDir: root,
-    entryPoints: ['src/nodejs/main.ts'],
     bundle: true,
     write: false,
-    format: 'iife',
     target: 'es2022',
     minify,
     legalComments: 'none',
@@ -273,7 +351,6 @@ export async function buildNode({ out = DEFAULT_OUT, tarball, minify = true } = 
     ...(nativeLib ? [NATIVE_NOTE, ...['zstd', 'nghttp2'].flatMap((dep) => depNotice(license, dep)).map((l) => `// ${l}`.trimEnd())] : []),
     '',
   ].join('\n');
-  const body = result.outputFiles[0].text;
   fs.mkdirSync(path.dirname(out), { recursive: true });
   // Node's lib/ follows the program as data, which the engine never parses (src/nodejs/lib.ts). Its awaits
   // resume in the async context frame of the code that awaited, as the program's do (src/nodejs/bindings/awaits.ts:
@@ -283,20 +360,21 @@ export async function buildNode({ out = DEFAULT_OUT, tarball, minify = true } = 
   const walk = await import(pathToFileURL(path.join(dir, 'deps/acorn/acorn-walk/dist/walk.mjs')).href);
   const withAwaitsRewritten = (source) =>
     MAY_AWAIT.test(source) ? applyEdits(source, awaitEdits(source, acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'script' }), walk)) : source;
-  const lib = Object.entries(sources)
-    .map(([id, original]) => {
+  const lib = [
+    ...modules.map(([name, source]) => `${MODULE_ENTRY}${name} ${source.length}\n${source}`),
+    ...Object.entries(sources).map(([id, original]) => {
       const source = withAwaitsRewritten(original);
       const tailCalls = id.startsWith('internal/') ? '' : tailCallEdits(source, acorn, walk);
       return `${id} ${source.length}${tailCalls ? ` ${tailCalls}` : ''}\n${source}`;
-    })
-    .join('');
+    }),
+  ].join('');
   // --- node tls (begin) ---
   // The native library (Mbed TLS, Brotli, Zstandard, nghttp2, SQLite: tools/toolchain/build-node-native.sh), base64,
   // when it was built: the data's last entry, which no thread parses (src/nodejs/lib.ts); without it, crypto has
   // hashes, HMAC, KDFs and random numbers, and there is no TLS, Brotli, Zstandard, HTTP/2 or node:sqlite.
   const data = nativeLib ? `${lib}${nativeEntry(nativeLib)}` : lib;
   // --- node tls (end) ---
-  fs.writeFileSync(out, `${header}${body}//# sourceURL=h5box:node${DATA_MARKER}${data}`, { mode: 0o755 });
+  fs.writeFileSync(out, `${header}${program}//# sourceURL=h5box:node${DATA_MARKER}${data}`, { mode: 0o755 });
   return { out, bytes: fs.statSync(out).size, builtins: Object.keys(sources).length };
 }
 

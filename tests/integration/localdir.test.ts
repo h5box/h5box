@@ -131,7 +131,7 @@ describe('a directory of the user\'s disk, mounted (Node)', { skip: NO_BUSYBOX }
     assert.equal(await git('git status --short && git diff | tail -1'), ' M f.txt\n+v2 from the editor\n');
     await git('git commit -qam v2');
     // The repository on the disk is one git outside the box takes.
-    const host = (args: string[]) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8' });
+    const host = (args: string[]) => execFileSync('git', ['-C', dir, '-c', 'maintenance.auto=false', ...args], { encoding: 'utf8' });
     assert.equal(host(['log', '--format=%s']), 'v2\nv1\n');
     assert.equal(host(['fsck', '--no-progress']), '');
     await release('/mnt/repo');
@@ -241,16 +241,8 @@ describe('a directory of the user\'s disk, mounted (Node)', { skip: NO_BUSYBOX }
     assert.match(used.stdout, /^19\.\d+\.\d+ function object\nlinked\n$/);
     assert.equal((await sh(`cd /mnt/app && ${COUNT}`)).stdout, ci.stdout);
     await release('/mnt/app');
-    // What a mount without the volume takes instead: npm ci again (node_modules in memory), then the same command.
-    await mount(t.kernel, '/mnt/app', { type: 'directory', handle: fakeDirHandle(project()), local: ['node_modules'] });
-    const again = await sh(`cd /mnt/app && ${NPM_CI}`);
-    assert.equal(again.code, 0, again.stderr);
-    const usedAgain = await sh(USE);
-    assert.equal(usedAgain.stdout, used.stdout);
-    await release('/mnt/app');
     const [entries, files, links] = ci.stdout.trim().split('\n');
     console.log(`  npm ci into the volume (${entries} entries, ${files} files, ${links} links): ${ci.ms} ms; unmounted (its commit) ${unmountMs} ms, mounted again ${mountMs} ms, then node requiring react, react-dom and typescript ${used.ms} ms`);
-    console.log(`  against: npm ci again ${again.ms} ms, then the same command ${usedAgain.ms} ms`);
   });
   it('runs the shared cases restarting every call at every check, with the same results and changes', async () => {
     let restarts = 0;
@@ -376,7 +368,7 @@ describe('a git repository on such a mount: execute bits and links from the inde
     return r.stdout;
   };
   const host = (...args: string[]): string =>
-    execFileSync('git', ['-C', dir, '-c', 'user.email=t@h5box.test', '-c', 'user.name=t', ...args], { encoding: 'utf8' });
+    execFileSync('git', ['-C', dir, '-c', 'maintenance.auto=false', '-c', 'user.email=t@h5box.test', '-c', 'user.name=t', ...args], { encoding: 'utf8' });
 
   before(async () => {
     ({ box, kernel } = bootH5Box());

@@ -355,7 +355,8 @@ done
 
 `tools/toolchain/rust/build-craft.sh` 接收应用配方和输出目录。`craft/wordcraft.env` 钉住 WordCraft 0.18.1
 的提交 `77a530b1796b7d19cfac3242502bf294751606b9`，同时编桌面版和 CLI。craft-libs、egui 与 winit 分叉
-由应用的 `Cargo.lock` 钉住。应用和资源用 `git archive` 展开，保留 LF。
+由应用的 `Cargo.lock` 钉住。应用和资源用 `git archive` 展开，保留 LF。同系列的表格程序 GridCraft 的进盒
+探索与配方草稿见 [gridcraft-explore.md](gridcraft-explore.md) 与 `tools/toolchain/rust/craft/gridcraft.env.draft`（尚未接进构建）。
 
 用 sc1 的容器，先以同一 `WAYLAND_SRC` 运行 `build-wayland.sh` 和 `build-gles.sh`。容器另需宿主
 `gcc` 和 `g++`。构建界面字体的 HarfBuzz 在宿主运行，由 `HOST_CC`、`HOST_CXX` 选编译器

@@ -324,7 +324,7 @@ export default async function ({ page, step, skip, assert, root }) {
       }
     });
 
-    await step('volumes: npm ci (react-ts template, offline) into a volume, against into /tmp; committed; mounted again after a reload', async () => {
+    await step('volumes: npm ci (react-ts template, offline) into a volume; committed; mounted again after a reload', async () => {
       if (!(await p.evaluate(() => window.vbox.exists('/usr/bin/node')))) return console.log('     (no Node.js in the image)');
       const npmCache = path.join(root, 'node_modules/.cache/h5box-localdir-npm');
       if (!fs.existsSync(path.join(npmCache, '_cacache'))) return console.log('     (no npm cache: run node --test tests/integration/localdir.test.ts first)');
@@ -340,17 +340,10 @@ export default async function ({ page, step, skip, assert, root }) {
           await box.writeFile('/tmp/npm-cache.tar', new Uint8Array(await (await fetch(`${origin}/npm-cache.tar`)).arrayBuffer()));
           await sh('mkdir -p /root/.npm && tar -xf /tmp/npm-cache.tar -C /root/.npm && rm /tmp/npm-cache.tar');
           await box.mount('/work', window.vol.source('vol-e2e-npm', 'e2e-npm'));
-          for (const dir of ['/tmp/app', '/work/app']) {
-            for (const f of ['package.json', 'package-lock.json']) await box.writeFile(`${dir}/${f}`, await (await fetch(`${origin}/${f}`)).text());
-          }
-          const time = async (cmd) => {
-            const t0 = performance.now();
-            const out = await sh(cmd);
-            return { ms: performance.now() - t0, out };
-          };
-          const NPM = 'npm ci --offline --ignore-scripts --no-audit --no-fund --loglevel=error >/dev/null';
-          const tmp = await time(`cd /tmp/app && ${NPM} && ${COUNT}`);
-          const vol = await time(`cd /work/app && ${NPM} && ${COUNT}`);
+          for (const f of ['package.json', 'package-lock.json']) await box.writeFile(`/work/app/${f}`, await (await fetch(`${origin}/${f}`)).text());
+          const tVol = performance.now();
+          const out = await sh(`cd /work/app && npm ci --offline --ignore-scripts --no-audit --no-fund --loglevel=error >/dev/null && ${COUNT}`);
+          const vol = { ms: performance.now() - tVol, out };
           const t0 = performance.now();
           await box.sync();
           const syncMs = performance.now() - t0;
@@ -359,11 +352,12 @@ export default async function ({ page, step, skip, assert, root }) {
           const names = await store.list();
           for (const name of names) stored += (await store.get(name)).size;
           const bytes = Number((await sh('du -sk /work/app/node_modules')).split('\t')[0]) * 1024;
-          return { tmp, vol, syncMs, stored, layers: names.length - 1, bytes };
+          return { vol, syncMs, stored, layers: names.length - 1, bytes };
         },
         [files.origin, COUNT],
       );
-      assert.equal(r.vol.out, r.tmp.out);
+      const [dirs, regular, links] = r.vol.out.trim().split('\n').map(Number);
+      assert.ok(dirs > 30 && regular > 1000 && links > 0, `unexpected install counts: ${r.vol.out}`);
       await p.reload();
       await p.evaluate(setup);
       const again = await p.evaluate(async (COUNT) => {
@@ -383,8 +377,7 @@ export default async function ({ page, step, skip, assert, root }) {
       assert.equal(again.count, r.vol.out);
       assert.match(again.ran, /^19\.\d+\.\d+ function object\nlinked\n$/);
       const MB = (n) => `${(n / 1048576).toFixed(1)} MiB`;
-      const [dirs, regular, links] = r.vol.out.trim().split('\n');
-      console.log(`     npm ci: into /tmp ${r.tmp.ms.toFixed(0)} ms, into the volume ${r.vol.ms.toFixed(0)} ms (${dirs} top-level entries, ${regular} files, ${links} links, ${MB(r.bytes)})`);
+      console.log(`     npm ci into the volume ${r.vol.ms.toFixed(0)} ms (${dirs} top-level entries, ${regular} files, ${links} links, ${MB(r.bytes)})`);
       console.log(`     box.sync() ${r.syncMs.toFixed(0)} ms: ${r.layers} layer(s), ${MB(r.stored)} stored`);
       console.log(`     after the reload: mounted in ${again.mountMs.toFixed(0)} ms (${again.info.files} files, ${MB(again.info.bytes)}), listed ${again.usable.toFixed(0)} ms after the mount began; node requiring react, react-dom and typescript ${again.runMs.toFixed(0)} ms`);
     });

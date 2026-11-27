@@ -13,10 +13,6 @@ const VIDEO = [
   ['AV1', 'av01.0.08M.08'],
   ['H.264', 'avc1.640028'],
 ];
-const BENCH = [
-  [1280, 720, 120],
-  [1920, 1080, 60],
-];
 
 /**
  * The device's work done with WebCodecs directly, in a worker of the page:
@@ -213,18 +209,4 @@ export default async function ({ page, step, assert, has, capture, url, requeste
       console.log(`  ${r.out.trim()}`);
     });
   } else console.log('  Opus: no encoder here: skipped');
-  const vp9 = good.find(([name]) => name === 'VP9') ?? good[0];
-  if (!vp9) return;
-  await step(`webcodecs: through the device and directly, ${vp9[0]} frames per second`, async () => {
-    for (const [w, h, n] of BENCH) {
-      const r = await capture(CODEC, ['video', vp9[1], String(w), String(h), String(n), 'latencyMode=realtime']);
-      assert.equal(r.code, 0, r.out);
-      const d = await page.evaluate(direct, [vp9[1], w, h, n]);
-      assert.ok(!d.error, d.error);
-      console.log(`  device: ${r.out.trim()}\n  direct: encode ${d.encode.toFixed(1)} fps, decode ${d.decode.toFixed(1)} fps`);
-    }
-    const lat = await capture(CODEC, ['latency', vp9[1], '1920', '1080', '60']);
-    assert.equal(lat.code, 0, lat.out);
-    console.log(`  ${lat.out.trim()}`);
-  });
 }

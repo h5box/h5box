@@ -13,8 +13,8 @@ export interface LocalDirCase {
   needs?: string;
 }
 
-/** Files in the big directory. */
-export const MANY = 1000;
+/** Files in the big directory (enough to span multiple directory reads and recursive rm without burning 1,000 shell forks per run). */
+export const MANY = 200;
 
 export const LOCALDIR_CASES: LocalDirCase[] = [
   {

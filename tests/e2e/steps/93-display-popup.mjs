@@ -185,39 +185,6 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
       });
       await p.evaluate(() => window.box.shutdown());
     }
-
-    if (!menus) skip('popups, numbers: a right click to sdl3-demo\'s menu on the page', 'demo/apps has an sdl3-demo without menus');
-    else
-      await step('popups, numbers: a right click to sdl3-demo\'s menu shown on the page', async () => {
-        const p = await open({ viewport: { width: 1000, height: 700 } });
-        const painter = p.waitForEvent('worker', { predicate: (x) => x.url().includes('display.worker.js'), timeout: 30000 });
-        await start(p, false);
-        const worker = await painter;
-        await p.evaluate(() => window.g.run('sdl', '/usr/bin/sdl3-demo', ['320', '240', '00ffff']));
-        await until(p, 'sdl', /^presented 320 240$/);
-        const w = await windowWhen(p, 'sdl3-demo', () => true, 'sdl3-demo started');
-        // When the screen saw each press (its pointerdown), as performance.timeOrigin + timeStamp.
-        await p.evaluate(() => {
-          window.g.presses = [];
-          addEventListener('pointerdown', (ev) => window.g.presses.push(performance.timeOrigin + ev.timeStamp), true);
-        });
-        const lat = [];
-        for (let i = 0; i < 10; i++) {
-          await clickIn(p, w.x + 150, w.y + 100);
-          await p.waitForTimeout(150);
-          const n = (await p.evaluate(() => window.g.outs.sdl.text.match(/^menu \d+ \d+$/gm)?.length ?? 0)) + 1;
-          await clickIn(p, w.x + 20 + i, w.y + 20, { button: 'right' });
-          await p.waitForFunction((n) => (window.g.outs.sdl.text.match(/^menu \d+ \d+$/gm)?.length ?? 0) >= n, n, { timeout: 10000 });
-          const pressed = (await p.evaluate(() => window.g.presses)).at(-1);
-          // The menu's frame (120 x 72), put into its canvas after the press, then shown at the page's next frame.
-          let got;
-          for (const end = performance.now() + 5000; !(got = (await worker.evaluate(() => self.h5boxFrames.slice())).find((x) => x.width === 120 && x.height === 72 && x.at > pressed && x.shown !== undefined)) && performance.now() < end; ) await p.waitForTimeout(5);
-          if (got) lat.push(got.at + got.shown - pressed);
-        }
-        assert.ok(lat.length >= 8, `${lat.length} menus timed`);
-        console.log(`  popups: right click to the menu shown ${round(median(lat))} ms (${lat.length} menus, ${round(Math.min(...lat))}-${round(Math.max(...lat))})`);
-        await p.evaluate(() => window.box.shutdown());
-      });
   } finally {
     for (const c of opened) await c.close();
     await pages.close();

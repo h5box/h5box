@@ -2,37 +2,33 @@
 // react-ts` makes it (the vite-react-ts fixture of
 // tools/nodejs/fetch-fixtures.mjs), in a box of its own: `npm run dev`, the
 // page in a portal, the counter clicked, the component edited with
-// box.writeFile and Fast Refresh updating it in place with its state kept;
-// then `npm run build` as the template has it (tsc -b, CSS minified), the
-// packages without a wasm32 build replaced by the image's stand-ins
-// (src/nodejs/standins.cjs), which install from a registry in the box.
-// Not there without /usr/bin/node or the stand-ins (no program package); without the fixtures its steps are
-// skipped, saying which (the summary of npm run regress lists them).
+// box.writeFile and Fast Refresh updating it in place with its state kept.
+// CLI `npm run build` with stand-ins runs in tests/integration/nodejs-frontend.test.ts.
+// Not there without /usr/bin/node or the stand-ins (no program package); without the fixture its step is
+// skipped, saying which (the summary of npm run regress lists it).
 import fs from 'node:fs';
 import path from 'node:path';
-import { REGISTRY, fixtureDir, packedFixture } from '../../../tools/nodejs/fetch-fixtures.mjs';
+import { fixtureDir } from '../../../tools/nodejs/fetch-fixtures.mjs';
 import { fillBox, serveHostFiles, urlPath } from '../host-files.mjs';
 
 const PORT = 5173;
 /** Fails saying which part hung, well before the runner gives up on the whole step (STEP_TIMEOUT). */
 const within = (ms, what, promise) =>
   Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error(`${what}: no result in ${ms} ms`)), ms))]);
-const ENV = { HOME: '/root', PATH: '/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin', TERM: 'dumb', npm_config_registry: 'http://localhost:4873/' };
+const ENV = { HOME: '/root', PATH: '/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin', TERM: 'dumb' };
 
 const DEV = 'Vite + React: npm run dev, the counter in a portal, Fast Refresh keeps its state after an edit';
-const BUILD = 'Vite + React: npm run build as the template has it (tsc -b, CSS minified through the stand-ins)';
 
 export default async function ({ page, step, skip, assert, has, requested }) {
   // Without the program package (Node.js and the stand-ins) the run has none of these steps.
   if (!(await has('/usr/bin/node')) || !(await has('/usr/lib/h5box/standins.cjs'))) return;
   const fixture = fixtureDir('vite-react-ts');
-  const standins = packedFixture('standins');
-  if (!fixture || !standins) {
-    for (const name of [DEV, BUILD]) skip(name, 'needs the vite-react-ts and standins fixtures (node tools/nodejs/fetch-fixtures.mjs vite-react-ts standins)');
+  if (!fixture) {
+    skip(DEV, 'needs the vite-react-ts fixture (node tools/nodejs/fetch-fixtures.mjs vite-react-ts)');
     return;
   }
   const seen = requested.length;
-  // What the page writes into the box: the app (modes travel too: node_modules/.bin) and the registry's packages.
+  // What the page writes into the box: the app (modes travel too: node_modules/.bin).
   const hostFiles = new Map();
   const files = [];
   const links = [];
@@ -42,34 +38,21 @@ export default async function ({ page, step, skip, assert, has, requested }) {
     if (e.isSymbolicLink()) links.push({ path: `/root/app/${rel}`, target: fs.readlinkSync(path.join(fixture, rel)) });
     else if (e.isFile()) files.push({ path: `/root/app/${rel}`, mode: fs.statSync(path.join(fixture, rel)).mode & 0o777 });
   }
-  for (const p of standins) {
-    for (const host of [p.tgz, p.json]) {
-      const ext = path.extname(host);
-      files.push({ path: `/srv/registry/${path.basename(p.tgz, '.tgz')}${ext}`, mode: 0o644 });
-      hostFiles.set(`/srv/registry/${path.basename(p.tgz, '.tgz')}${ext}`, host);
-    }
+  for (const f of files) {
+    hostFiles.set(f.path, path.join(fixture, f.path.slice('/root/app/'.length)));
+    f.url = urlPath(f.path);
   }
-  for (const f of files) if (!hostFiles.has(f.path)) hostFiles.set(f.path, path.join(fixture, f.path.slice('/root/app/'.length)));
-  for (const f of files) f.url = urlPath(f.path);
   const served = await serveHostFiles((p) => hostFiles.get(p) ?? null);
-  const sh = (script) =>
-    page.evaluate(async ({ script, env }) => {
-      let out = '';
-      const add = (d) => (out += new TextDecoder().decode(d));
-      const code = await window.reactbox.run('/bin/sh', ['-c', script], { cwd: '/root/app', env, onStdout: add, onStderr: add });
-      return { code, out };
-    }, { script, env: ENV });
 
   try {
     await step(DEV, async () => {
-      await within(60000, 'boot', page.evaluate(async (registry) => {
+      await within(60000, 'boot', page.evaluate(async () => {
         window.reactbox = await window.boot({ rootfs: new URL('rootfs.h5img', location.href).href, jsExecutables: true });
         await window.reactbox.enablePortals({ serviceWorkerUrl: new URL('portal.sw.js', location.href) });
         window.reactPortals = [];
         window.reactbox.onPortal(({ port }) => window.reactPortals.push(`open ${port}`));
         window.reactbox.onPortalClosed((port) => window.reactPortals.push(`closed ${port}`));
-        await window.reactbox.writeFile('/srv/registry.cjs', registry);
-      }, REGISTRY));
+      }));
       await within(120000, 'write the app', page.evaluate(fillBox, { box: 'reactbox', origin: served.origin, files, links }));
 
       const t0 = performance.now();
@@ -117,20 +100,6 @@ export default async function ({ page, step, skip, assert, has, requested }) {
       }));
       const portals = await page.evaluate(() => window.reactPortals);
       assert.ok(portals.includes(`open ${PORT}`) && portals.at(-1) === `closed ${PORT}`, portals.join(', '));
-    });
-
-    await step(BUILD, async () => {
-      const t0 = performance.now();
-      const r = await within(180000, 'npm run build', sh(`node /srv/registry.cjs /srv/registry 4873 </dev/null >/dev/null 2>&1 &
-        i=0; until [ -e /srv/registry/ready ]; do i=$((i + 1)); [ $i -lt 400 ] || exit 9; sleep 0.05; done
-        npm run build 2>&1; status=$?; kill %1; [ $status = 0 ] && echo "css lines: $(cat dist/assets/index-*.css | wc -l)"`));
-      assert.equal(r.code, 0, r.out);
-      assert.match(r.out, /installing typescript@~6\.0\.3 in its place/);
-      assert.match(r.out, /installing lightningcss-wasm@1\.33\.0 in its place/);
-      assert.match(r.out, /✓ built in/);
-      // Minified: the stylesheet is one line (the template's has about 200).
-      assert.match(r.out, /css lines: [01]\n$/);
-      console.log(`  npm run build (React, stand-ins installed): ${Math.round(performance.now() - t0)} ms`);
     });
   } finally {
     await served.close();

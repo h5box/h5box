@@ -434,7 +434,7 @@ GPU Worker 取执行命令的时间，不计自旋等待。CPU 的计时步长�
 | Firefox 155 | wgpu | 340–431 | 16.62–16.70 | 0.00–0.04 | 3.91–3.95 | 181–183 |
 | Firefox 155 | wgpu-rs-triangle | 216–231 | 16.69–16.70 | 0.00–0.04 | 3.46–3.58 | 119 |
 
-WebGPU 两版没在工作站上量（回归的容器不传 `H5BOX_EGUI_BENCH`，要量得先让 `regress-docker` 能传）。下表是本机同一口径量的（6ea9ca7，`H5BOX_EGUI_BENCH=1`）：4 核的容器，Playwright 的 Chromium 158，五个程序都在
+WebGPU 两版没在工作站上量（现在跑性能用独立脚本 `node tests/e2e/display-bench.mjs --only egui`，每个场景两次并交换次序）。下表是迁移前本机同一口径量的（6ea9ca7）：4 核的容器，Playwright 的 Chromium 158，五个程序都在
 步骤自己起的带开关的那个浏览器里，WebGL 与 WebGPU 都是 SwiftShader。本机的 WebGL 在 Worker 里同步等 GPU 进程（上文“数字”），GL 那几版的
 GPU Worker 一侧比工作站慢得多，只宜同表相比。量这几行时容器的启动脚本去掉了步骤的开关（下文“浏览器与测试用的开关”），WebGPU 的帧不上页面，GPU Worker 照常执行与呈现。
 

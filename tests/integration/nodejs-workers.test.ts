@@ -47,6 +47,19 @@ describe('Node.js runtime: worker_threads', { skip }, () => {
     return r.stdout;
   };
 
+  it('starts the process and a thread without the runtime\'s lazy modules (src/nodejs/lazy.ts), and loads them when used', async () => {
+    // The bindings whose modules are lazy (src/nodejs/bindings/index.ts): Node asks for none of them as it starts.
+    const lazy = ['cares_wrap', 'crypto', 'http2', 'http_parser', 'sqlite', 'tls_wrap', 'udp_wrap', 'wasi', 'zlib'];
+    const loaded = `const lazy = ${JSON.stringify(lazy)}; const loaded = () => lazy.filter((b) => process.moduleLoadList.includes(\`Internal Binding \${b}\`));`;
+    const out = await run(
+      'lazy.js',
+      `${loaded}\nconst { Worker } = require('worker_threads');\nconsole.log(JSON.stringify(loaded()));\n` +
+        `new Worker(${JSON.stringify(`${loaded} require('worker_threads').parentPort.postMessage(loaded());`)}, { eval: true }).on('message', (m) => {\n` +
+        `  console.log(JSON.stringify(m));\n  console.log(require('zlib').gunzipSync(require('zlib').gzipSync('ok')).toString(), JSON.stringify(loaded()));\n});`,
+    );
+    assert.equal(out, '[]\n[]\nok ["zlib"]\n');
+  });
+
   it('starts workers from a file and from code, with their data, argv, env and execArgv', async () => {
     const out = await run(
       'start.js',

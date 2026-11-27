@@ -1,12 +1,12 @@
-// Dynamic loading in the browser (docs/dynamic-loading.md): the cases of
-// tests/integration/dl-cases.ts that the page runs too. The program and its
-// libraries (tests/programs/bin/dl: dltest.wasm, *.so) are not in the root
-// filesystem image: they and the files the program must refuse (BAD_DIR) are
-// written into the box from here. With VERBOSE, each case's time and
-// dlopen()'s are printed (docs/architecture.md, 浏览器差异).
+// Dynamic loading in the browser (docs/dynamic-loading.md): the full suite
+// (basic, needed, fork, errors, 255 libs) runs under Node
+// (tests/integration/dl.test.ts). Here we keep the browser-engine cases marked
+// with `browser` in dl-cases.ts (multi-worker threads + TLS, Wasm exceptions
+// inside a .so), plus synchronous compilation of 4/16 MB modules and growing a
+// WebAssembly.Table to 2^20 slots in a Web Worker.
 import fs from 'node:fs';
 import path from 'node:path';
-import { DL_CASES, LIB_DIR, badFiles, checkCase, checkRefused } from '../../integration/dl-cases.ts';
+import { DL_CASES, LIB_DIR, checkCase } from '../../integration/dl-cases.ts';
 import { fillBox, serveHostFiles, urlPath } from '../host-files.mjs';
 
 const LIBS = path.join(import.meta.dirname, '../../programs/bin/dl');
@@ -15,41 +15,25 @@ const PROG = '/opt/tests/dltest';
 export default async function ({ page, step, assert, has, capture }) {
   const served = await serveHostFiles((p) => path.join(LIBS, path.basename(p)));
   try {
-    await step('dl: the program, its libraries and the files to refuse go into the box', async () => {
+    await step('dl: the program and its libraries go into the box', async () => {
       const libs = fs.readdirSync(LIBS).filter((n) => n.endsWith('.so'));
       const files = libs.map((n) => ({ path: `${LIB_DIR}/${n}`, url: urlPath(`/${n}`), mode: 0o644 }));
       files.push({ path: PROG, url: '/dltest.wasm', mode: 0o755 });
       await page.evaluate(fillBox, { box: 'h5box', origin: served.origin, files, links: [] });
-      const bad = badFiles(new Uint8Array(fs.readFileSync(path.join(LIBS, 'libbasic.so')))).filter((f) => f.bytes);
-      // writeFile makes the directories (BAD_DIR) as needed.
-      await page.evaluate(
-        async (list) => {
-          for (const f of list) await window.h5box.writeFile(f.path, new Uint8Array(f.bytes));
-        },
-        bad.map((f) => ({ path: f.path, bytes: [...f.bytes] })),
-      );
       assert.equal(await has(`${LIB_DIR}/libsqlite.so`), true);
     });
 
-    for (const c of DL_CASES) {
+    const dlCases = DL_CASES.filter((c) => c.browser);
+    assert.ok(dlCases.length > 0, 'no DL_CASES marked for browser');
+    for (const c of dlCases) {
       await step(c.name, async () => {
         const t0 = performance.now();
         const r = await capture(PROG, c.args);
         const problem = checkCase(c, r.code, r.out);
         assert.equal(problem, null, `${problem}\n${r.out}`);
-        const dlopen = /^bench: dlopen ([\d.]+) ms$/m.exec(r.out);
-        console.log(`  ${Math.round(performance.now() - t0)} ms${dlopen ? `, dlopen of libsqlite.so (1.1 MB) ${dlopen[1]} ms` : ''}`);
-        // 255 libraries: dlopen of some of them, a thread and a fork with them all.
-        for (const l of r.out.match(/^lots: (dlopen|a thread|fork).*$/gm) ?? []) console.log(`  ${l}`);
+        console.log(`  ${Math.round(performance.now() - t0)} ms`);
       });
     }
-
-    await step('dl: every broken file is refused with a message; the process goes on', async () => {
-      const files = badFiles(new Uint8Array(fs.readFileSync(path.join(LIBS, 'libbasic.so'))));
-      const r = await capture(PROG, ['errors', ...files.map((f) => (f.path === '$PROG' ? PROG : f.path))]);
-      assert.equal(r.code, 0, r.out);
-      assert.equal(checkRefused(files, PROG, r.out), null, r.out);
-    });
 
     // What dlopen() does in a process worker, at sizes past the test libraries (numpy's largest is 3.8 MB):
     // compile a module synchronously, grow a function table.

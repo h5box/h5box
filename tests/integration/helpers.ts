@@ -13,9 +13,8 @@ import {
   type NodeKernelOptions,
   type RunResult,
 } from '../../src/node/index.ts';
-import { buildImage } from '../../tools/mkimage.mjs';
 import { NATIVE_NOTE } from '../../tools/nodejs/build.mjs';
-import { fontCacheEntries, rootfsEntries } from '../../tools/mkrootfs.mjs';
+import { cachedRootfsImage } from './image-cache.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 export const PROGRAMS_DIR = join(here, '..', 'programs', 'bin');
@@ -117,13 +116,13 @@ const images = new Map<string, Promise<Uint8Array>>();
 /**
  * The demo's root filesystem image (tools/mkrootfs.mjs), with or without demo/apps, and with the Python
  * packages `wheels` names installed (demo/apps/wheels), matplotlib's font cache among them as mkrootfs makes
- * it; built once per test file.
+ * it; uncompressed (level 0) and shared across test processes by input digest.
  */
 export function rootfsImage(apps = true, wheels: string[] = []): Promise<Uint8Array> {
   const key = `${apps} ${wheels.join(',')}`;
   let image = images.get(key);
   if (!image) {
-    image = rootfsEntries({ appsDir: apps ? APPS_DIR : undefined, wheels }).then(async (entries) => buildImage({ entries: [...entries, ...(await fontCacheEntries(entries))] }).image);
+    image = cachedRootfsImage({ label: apps ? 'rootfs' : 'rootfs-noapps', appsDir: apps ? APPS_DIR : undefined, wheels, fontCache: true });
     images.set(key, image);
   }
   return image;

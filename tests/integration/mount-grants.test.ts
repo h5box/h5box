@@ -379,7 +379,9 @@ describe('a mount whose changes need a grant (Node)', { skip: NEEDS }, () => {
   it("lets the embedder change it through the API, and the kernel's git read the index without a change", async () => {
     const at = '/mnt/api';
     const s = storage('directory', { 'run.sh': '#!/bin/sh\necho ran\n' });
-    const git = (...args: string[]) => execFileSync('git', ['-C', s.dir, ...args], { encoding: 'utf8' });
+    // maintenance.auto=false: git commit would otherwise start `git maintenance run --auto` (in the background on newer Git),
+    // whose maintenance.lock can show up in or vanish from the directory compared below.
+    const git = (...args: string[]) => execFileSync('git', ['-C', s.dir, '-c', 'maintenance.auto=false', ...args], { encoding: 'utf8' });
     git('init', '-q');
     git('-c', 'user.email=t@h5box.test', '-c', 'user.name=t', '-c', 'core.filemode=true', 'add', 'run.sh');
     git('update-index', '--chmod=+x', 'run.sh');
