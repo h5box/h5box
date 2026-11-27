@@ -328,6 +328,20 @@ const PROVIDERS = [
   'WORKERHEAPSNAPSHOT', 'WRITEWRAP', 'ZLIB',
 ];
 export const PROVIDER = Object.fromEntries(PROVIDERS.map((name, i) => [name, i])) as Record<string, number>;
+/** Resource names returned by process.getActiveResourcesInfo() for HandleWrap providers (never derived from minified class names). */
+export const RESOURCE_NAME: Record<number, string> = {
+  [PROVIDER.FSEVENTWRAP]: 'FSEventWrap',
+  [PROVIDER.PIPEWRAP]: 'PipeWrap',
+  [PROVIDER.PIPESERVERWRAP]: 'PipeServerWrap',
+  [PROVIDER.PROCESSWRAP]: 'ProcessWrap',
+  [PROVIDER.SIGNALWRAP]: 'SignalWrap',
+  [PROVIDER.STATWATCHER]: 'StatWatcher',
+  [PROVIDER.TCPWRAP]: 'TCPWrap',
+  [PROVIDER.TCPSERVERWRAP]: 'TCPServerWrap',
+  [PROVIDER.TTYWRAP]: 'TTYWrap',
+  [PROVIDER.UDPWRAP]: 'UDPWrap',
+  [PROVIDER.MESSAGEPORT]: 'MessagePort',
+};
 
 export function createAsyncWrapBinding(rt: Runtime): Binding {
   const constants = {
@@ -581,9 +595,9 @@ export function createProcessMethodsBinding(rt: Runtime, argv: string[], execArg
     },
     _debugProcess() {},
     _debugEnd() {},
-    _getActiveHandles: () => [],
+    _getActiveHandles: () => rt.loop.handles(),
     _getActiveRequests: () => [],
-    getActiveResourcesInfo: () => [],
+    getActiveResourcesInfo: () => rt.loop.activeResources(),
     setEmitWarningSync() {},
     resetStdioForTesting() {},
     loadEnvFile(path?: string) {

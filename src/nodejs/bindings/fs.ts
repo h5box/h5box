@@ -272,20 +272,37 @@ export function createFsBinding(rt: Runtime): Binding {
     const names = entries.map((d) => name(d.name, encoding));
     return withTypes ? [names, entries.map((d) => DT_TO_UV[d.type] ?? UV_DIRENT.UNKNOWN)] : names;
   };
+  const joinSub = (base: string, rel: string): string =>
+    !rel ? base : base.endsWith('/') ? `${base}${rel}` : `${base}/${rel}`;
   const readdirRecursive = (path: unknown, encoding: unknown, withTypes: boolean): unknown => {
     const names: unknown[] = [];
     const types: number[] = [];
+    const counts: number[] = [];
+    const dirs: unknown[] = [];
     const base = pathString(path);
-    const walk = (rel: string): void => {
-      for (const d of list(rel ? `${base}/${rel}` : base)) {
-        const p = rel ? `${rel}/${d.name}` : d.name;
-        names.push(name(p, encoding));
-        types.push(DT_TO_UV[d.type] ?? UV_DIRENT.UNKNOWN);
-        if (d.type === A.DT_DIR) walk(p);
+    const queue: string[] = [''];
+    for (let qi = 0; qi < queue.length; qi++) {
+      const rel = queue[qi];
+      const entries = list(joinSub(base, rel));
+      if (withTypes) {
+        dirs.push(name(rel, encoding));
+        counts.push(entries.length);
       }
-    };
-    walk('');
-    return withTypes ? [names, types] : names;
+      for (const d of entries) {
+        const p = rel ? `${rel}/${d.name}` : d.name;
+        names.push(name(withTypes ? d.name : p, encoding));
+        if (withTypes) types.push(DT_TO_UV[d.type] ?? UV_DIRENT.UNKNOWN);
+        let isDir = d.type === A.DT_DIR;
+        if (!isDir && (d.type === A.DT_LNK || d.type === A.DT_UNKNOWN)) {
+          const st = sys.call(K.fstatat, A.AT_FDCWD, joinSub(base, p), 0);
+          if (typeof st === 'object' && st !== null && ((st as unknown as KStat).mode & A.S_IFMT) === A.S_IFDIR) {
+            isDir = true;
+          }
+        }
+        if (isDir) queue.push(p);
+      }
+    }
+    return withTypes ? [names, types, counts, dirs] : names;
   };
   const mkdirp = (path: string, mode: number): string | undefined => {
     const r = sys.n(K.mkdirat, A.AT_FDCWD, path, mode);
@@ -670,7 +687,7 @@ export function createFsBinding(rt: Runtime): Binding {
       sys.call(K.close, fd);
       return head instanceof Uint8Array && head[0] === 0 && head[1] === 0x61 && head[2] === 0x73 && head[3] === 0x6d ? 1 : 0;
     },
-    StatWatcher: createStatWatcher(rt, stat),
+    StatWatcher: createStatWatcher(rt),
   };
   // The C++ binding validates descriptors itself (GetValidatedFd): the same errors as validateInt32.
   for (const name of FD_FIRST) {
@@ -686,43 +703,80 @@ export function createFsBinding(rt: Runtime): Binding {
 /** Operations whose first argument is a file descriptor. */
 const FD_FIRST = ['close', 'read', 'readBuffers', 'writeBuffer', 'writeBuffers', 'writeString', 'fstat', 'ftruncate', 'fsync', 'fdatasync', 'fchmod', 'fchown', 'futimes'];
 
+/** Compares two stat arrays as libuv's statbuf_eq() does (ignoring atime fields 10 and 11). */
+function sameStat(a: Float64Array | BigInt64Array, b: Float64Array | BigInt64Array): boolean {
+  for (let i = 0; i < kFsStatsFieldsNumber; i++) {
+    if (i === 10 || i === 11) continue;
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
 /** fs.watchFile(): polls stat() on a timer, as libuv's uv_fs_poll does. */
-function createStatWatcher(rt: Runtime, stat: (path: unknown, follow: boolean, syscall: string) => KStat) {
+function createStatWatcher(rt: Runtime) {
   return class StatWatcher {
     onchange: ((status: number, stats: Float64Array | BigInt64Array) => void) | null = null;
     private timer: AnyObject | null = null;
     private readonly bigint: boolean;
     private refed = true;
+    private closed = false;
+    /** 0 before the first poll, 1 after a successful stat, negative errno after an error. */
+    private busyPolling = 0;
+    private prev: Float64Array | BigInt64Array;
     constructor(bigint: boolean) {
       this.bigint = bigint;
+      this.prev = this.zeros();
+    }
+    private zeros(): Float64Array | BigInt64Array {
+      return this.bigint ? new BigInt64Array(kFsStatsFieldsNumber) : new Float64Array(kFsStatsFieldsNumber);
+    }
+    private pair(cur: Float64Array | BigInt64Array, prev: Float64Array | BigInt64Array): Float64Array | BigInt64Array {
+      const both = this.bigint ? new BigInt64Array(2 * kFsStatsFieldsNumber) : new Float64Array(2 * kFsStatsFieldsNumber);
+      both.set(cur as never);
+      both.set(prev as never, kFsStatsFieldsNumber);
+      return both;
     }
     getAsyncId(): number {
       return -1;
     }
     start(path: string, interval: number): number {
-      const sample = (): Float64Array | BigInt64Array => {
-        try {
-          return statArray(stat(path, true, 'stat'), this.bigint);
-        } catch {
-          return this.bigint ? new BigInt64Array(kFsStatsFieldsNumber) : new Float64Array(kFsStatsFieldsNumber);
+      const { setTimeout } = rt.require('timers');
+      const poll = (): void => {
+        this.timer = null;
+        if (this.closed) return;
+        const r = rt.sys.call(K.fstatat, A.AT_FDCWD, path, 0);
+        if (typeof r === 'number' && r < 0) {
+          if (this.busyPolling !== r) {
+            this.busyPolling = r;
+            const z = this.zeros();
+            const prev = this.prev;
+            this.prev = z;
+            this.onchange?.(r, this.pair(z, prev));
+          }
+        } else {
+          const cur = statArray(r as unknown as KStat, this.bigint);
+          if (this.busyPolling === 0) {
+            this.busyPolling = 1;
+            this.prev = cur;
+          } else if (this.busyPolling < 0 || !sameStat(cur, this.prev)) {
+            this.busyPolling = 1;
+            const prev = this.prev;
+            this.prev = cur;
+            this.onchange?.(0, this.pair(cur, prev));
+          }
+        }
+        if (!this.closed) {
+          this.timer = setTimeout(poll, interval);
+          if (!this.refed) this.timer!.unref();
         }
       };
-      let prev = sample();
-      const { setInterval } = rt.require('timers');
-      this.timer = setInterval(() => {
-        const cur = sample();
-        if (cur.every((v, i) => v === prev[i])) return;
-        const both = this.bigint ? new BigInt64Array(2 * kFsStatsFieldsNumber) : new Float64Array(2 * kFsStatsFieldsNumber);
-        both.set(cur as never);
-        both.set(prev as never, kFsStatsFieldsNumber);
-        prev = cur;
-        this.onchange?.(0, both);
-      }, interval);
+      this.timer = setTimeout(poll, 0);
       if (!this.refed) this.timer!.unref();
       return 0;
     }
     close(): void {
-      if (this.timer) rt.require('timers').clearInterval(this.timer);
+      this.closed = true;
+      if (this.timer) rt.require('timers').clearTimeout(this.timer);
       this.timer = null;
     }
     ref(): void {

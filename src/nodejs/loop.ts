@@ -72,6 +72,7 @@ export class Loop {
   now = 0;
   /** Referenced active handles and requests. */
   private refs = 0;
+  private readonly activeHandles = new Set<{ resourceName: string }>();
   private readonly watches = new Map<number, Watch>();
   private readonly pending: (() => void)[] = [];
   private readonly closing: (() => void)[] = [];
@@ -136,6 +137,29 @@ export class Loop {
 
   unref(): void {
     this.refs--;
+  }
+
+  addHandle(handle: { resourceName: string }): void {
+    if (this.activeHandles.has(handle)) return;
+    this.activeHandles.add(handle);
+    this.ref();
+  }
+
+  removeHandle(handle: { resourceName: string }): void {
+    if (!this.activeHandles.delete(handle)) return;
+    this.unref();
+  }
+
+  handles(): object[] {
+    return [...this.activeHandles];
+  }
+
+  activeResources(): string[] {
+    const out: string[] = [];
+    for (const h of this.activeHandles) out.push(h.resourceName);
+    if (this.timerDue !== null && this.timerRef) out.push('Timeout');
+    if (this.immediateRef && this.immediateInfo[0] > 0) out.push('Immediate');
+    return out;
   }
 
   /** Keeps the loop alive until `promise` settles (host work, such as WebAssembly compilation). */

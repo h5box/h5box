@@ -141,4 +141,76 @@ describe('Node.js runtime: fs', { skip }, () => {
       assert.equal(r.stdout.trim(), 'EFBIG');
     }
   });
+
+  it('walks directories BFS in readdir recursive, follows directory symlinks, and populates Dirent parentPath', async () => {
+    await run(`
+      const assert = require('node:assert/strict');
+      const fs = require('node:fs');
+      const path = require('node:path');
+      const root = '/tmp/fs-test/tree';
+      fs.mkdirSync(path.join(root, 'a', 'b'), { recursive: true });
+      fs.mkdirSync(path.join(root, 'c'), { recursive: true });
+      fs.writeFileSync(path.join(root, 'top'), '0');
+      fs.writeFileSync(path.join(root, 'a', '1'), '1');
+      fs.writeFileSync(path.join(root, 'a', 'b', '2'), '2');
+      fs.symlinkSync(path.join(root, 'a'), path.join(root, 'c', 'link-a'));
+
+      const paths = fs.readdirSync(root, { recursive: true });
+      const dirents = fs.readdirSync(root, { recursive: true, withFileTypes: true });
+      assert.equal(dirents.length, paths.length);
+      assert.ok(paths.includes('c/link-a/b/2'));
+      const top = dirents.find((d) => d.name === 'top');
+      assert.equal(top.parentPath, root);
+      const deep = dirents.find((d) => d.name === '2' && d.parentPath === path.join(root, 'c', 'link-a', 'b'));
+      assert.ok(deep && deep.isFile());
+
+      const bufs = fs.readdirSync(root, { recursive: true, encoding: 'buffer', withFileTypes: true });
+      assert.ok(bufs.every((d) => Buffer.isBuffer(d.name)));
+      assert.ok(bufs.every((d) => d.parentPath === root || Buffer.isBuffer(d.parentPath)));
+    `);
+  });
+
+  it('emits initial ENOENT and creation transitions in fs.watchFile (number and bigint)', async () => {
+    await run(`
+      const assert = require('node:assert/strict');
+      const fs = require('node:fs');
+      for (const bigint of [false, true]) {
+        const target = '/tmp/fs-test/wf-' + bigint;
+        let step = 0;
+        const w = fs.watchFile(target, { interval: 0, bigint }, (curr, prev) => {
+          step++;
+          if (step === 1) {
+            assert.equal(curr.ino, bigint ? 0n : 0);
+            assert.equal(prev.ino, bigint ? 0n : 0);
+            fs.writeFileSync(target, 'created');
+          } else {
+            assert.ok(curr.ino > (bigint ? 0n : 0));
+            assert.equal(prev.ino, bigint ? 0n : 0);
+            fs.unwatchFile(target);
+          }
+        });
+        process.on('exit', () => assert.equal(step, 2, 'bigint=' + bigint));
+        void w;
+      }
+    `);
+  });
+
+  it('reports active FSEventWrap handles in process.getActiveResourcesInfo()', async () => {
+    await run(`
+      const assert = require('node:assert/strict');
+      const fs = require('node:fs');
+      const dir = '/tmp/fs-test/watch-res';
+      fs.mkdirSync(dir + '/sub', { recursive: true });
+      const count = () => process.getActiveResourcesInfo().filter((x) => x === 'FSEventWrap').length;
+      const before = count();
+      const w = fs.watch(dir, { recursive: true });
+      assert.equal(count() - before, 2);
+      w.unref();
+      assert.equal(count(), before);
+      w.ref();
+      assert.equal(count() - before, 2);
+      w.close();
+      assert.equal(count(), before);
+    `);
+  });
 });
