@@ -55,6 +55,14 @@ describe('syscall behaviour', () => {
     assert.deepEqual(entries, ['.:4', '..:4', 'b.txt:8', 'c.txt:8', 'link:10', 'sub:4']);
     assert.match(r.stdout, /^exe=\/bin\/fs$/m);
     assert.match(r.stdout, /^via \/dev\/stdout$/m);
+    // Creating inside /proc fails with ENOENT on Linux, not EPERM.
+    const ctx = t.kernel.vfs.rootContext();
+    const cred = { uid: 0, euid: 0, suid: 0, gid: 0, egid: 0, sgid: 0, groups: [] };
+    assert.throws(() => t.kernel.vfs.mkdir(ctx, cred, t.kernel.vfs.root, '/proc/cannot-create', 0o755, null), /ENOENT/);
+    await assert.rejects(
+      () => t.kernel.vfs.open(ctx, cred, t.kernel.vfs.root, '/proc/cannot-create', 0o100 | 0o1 /* O_CREAT | O_WRONLY */, 0o644, null),
+      /ENOENT/,
+    );
   });
 
   it('directories: reading while entries are removed and added (as on Linux)', async () => {
