@@ -3,13 +3,15 @@
 // literal dynamic imports included), on the repository files its code names in string literals
 // (path.join(root, 'gateway/server.ts'), new URL('./x', import.meta.url)), and on what RULES give it. A
 // browser step depends on that and on the bundles its page loads (the build's metafile): every step on
-// the core bundles, a step file on an edge bundle when its source uses it (USES). A changed path that
-// none of these covers and that is not documentation makes the plan run everything (`unknown`).
+// the core bundles, a step file on an edge bundle when its source uses it (USES). A change of the image maker's
+// lists alone (LISTS) runs what names their changed entries. A changed path that none of these covers and that
+// is not documentation makes the plan run everything (`unknown`).
 
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import * as esbuild from 'esbuild';
+import { isNodeInput } from './regress-node.ts';
 import { treeFiles } from './tree.ts';
 
 export type Tier = 'affected' | 'full';
@@ -46,20 +48,42 @@ export const USES: Record<string, { bundles: string[]; source: RegExp }> = {
   frame: { bundles: ['frame.js'], source: /\bframe\.(?:html|js)\b|[{,]\s*frame\s*[:,}]|[?&]frame=/ },
   portal: { bundles: ['portal.sw.js', 'portal.capture.js'], source: /portal/i },
   agent: { bundles: ['agent.js', 'agent.desktop.js'], source: /\bagent\.js\b/ },
-  display: { bundles: ['display.js', 'screen.js', 'display.worker.js', 'shell.js', 'desktop.js', 'webwin.js', 'gpu.worker.js', 'gpu.webgpu.js'], source: /\.display\.\w|\bdisplay\.js\b/ },
+  // The display: the kernel's side, the screen on a page, its painter and the default shell (unless shell: false).
+  display: { bundles: ['display.js', 'screen.js', 'display.worker.js', 'shell.js'], source: /\.display\.\w|\bdisplay\.js\b/ },
+  // What the screen loads when attach() asks for the desktop, and with the first web window.
+  desktop: { bundles: ['desktop.js'], source: /\bdesktop\s*:(?!\s*false\b)|[{,]\s*desktop\s*[,}]|\bdesktop\.js\b/ },
+  webwin: { bundles: ['webwin.js'], source: /web ?windows?\b|\bwebwin/i },
+  // A process's GPU worker, which a program that draws with OpenGL ES or WebGPU starts (each such program says so in its
+  // name or its step), and its WebGPU.
+  gpu: { bundles: ['gpu.worker.js'], source: /gpu|gles|opengl|\begl\b|webgl|es2gears|raylib|imgui|egui|sdl3-gl|wordcraft/i },
+  webgpu: { bundles: ['gpu.webgpu.js'], source: /webgpu|wgpu/i },
   audio: { bundles: ['audio.js', 'audio.worklet.js'], source: /\.audio\.\w|\baudio\.js\b|\/dev\/dsp\b/ },
 };
 
-/** Where a rule sends a path: lanes as a whole, the tests that read it through a module, or browser steps. */
+/**
+ * Where a rule sends a path: lanes as a whole, the tests that read it through a module, browser steps, or the tests and
+ * steps whose own code (local(): what runs the thing) matches a pattern of the path.
+ */
 export type Target =
   | { all: Lane[] }
   | { readers: string[] }
   | { steps: 'all' }
-  | { uses: keyof typeof USES };
+  | { uses: keyof typeof USES }
+  | { source: (path: string) => RegExp };
+
+/** What runs a JavaScript executable: a box that allows them (BootOptions.jsExecutables), the CLI's flag, the demo's ?node=1. */
+export const JS_EXECUTABLES = /jsExecutables\s*:(?!\s*false\b)|--js-executables\b|[?&]node=1\b/;
+/** A test program by itself: its C file, or what it is built into in bin/ (boot() installs it as /bin/<name>, the demo image as /opt/tests/<name>). */
+const TEST_PROGRAM = /^tests\/programs\/(?:bin\/)?([\w-]+)\.(?:c|wasm)$/;
+const escaped = (names: string[]) => names.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+/** A name where code says it: not part of a longer one. */
+export const named = (names: string[]): RegExp => new RegExp(`(?<![\\w-])(?:${escaped(names)})(?![\\w-])`);
+/** A program's name where code runs it (/bin/fs, 'fs', fs.wasm, a command line), not a module's (node:fs, import fs, fs.readFileSync) nor a key's (spin: …). */
+export const programNamed = (name: string): RegExp => new RegExp(`(?<![\\w:.-]|import\\s|as\\s)(?:${escaped([name])})(?![\\w/-]|\\.(?!(?:wasm|c)\\b)|\\s*:)`);
 
 export interface Rule {
   id: string;
-  match: RegExp;
+  match: { test(path: string): boolean };
   why: string;
   /** Empty: the path is known and runs nothing. */
   select: Target[];
@@ -77,9 +101,15 @@ export const RULES: Rule[] = [
   },
   { id: 'tsconfig', match: /^tsconfig\.json$/, why: 'the type check, and esbuild reads it for every bundle', select: [{ all: ['typecheck'] }, { steps: 'all' }] },
   {
+    id: 'test-program',
+    match: TEST_PROGRAM,
+    why: 'a C test program or its build: what runs it names it (the programs run only themselves and the toolbox), and wasm.test.ts reads every build',
+    select: [{ source: (p) => programNamed(TEST_PROGRAM.exec(p)?.[1] as string) }, { readers: ['tests/unit/wasm.test.ts'] }],
+  },
+  {
     id: 'test-programs',
-    match: /^tests\/programs\//,
-    why: 'the C test programs and their builds (bin/): boot() installs every one, the demo image has them in /opt/tests',
+    match: { test: (p) => p.startsWith('tests/programs/') && !TEST_PROGRAM.test(p) },
+    why: "the test programs' builds and libraries: boot() installs bin/, the demo image has it in /opt/tests",
     select: [{ readers: ['tests/integration/helpers.ts', 'tests/unit/wasm.test.ts', 'tools/mkrootfs.mjs'] }, { steps: 'all' }],
   },
   {
@@ -105,9 +135,9 @@ export const RULES: Rule[] = [
   { id: 'frame-page', match: /^src\/frame\/frame\.html$/, why: 'scripts/build.mjs copies it next to frame.js', select: [{ uses: 'frame' }] },
   {
     id: 'node-runtime',
-    match: /^src\/nodejs\/.+(?<!\.d)\.(ts|cjs)$/,
-    why: 'the Node.js runtime: npm run build:node makes demo/apps/node.jsexe of it, which boot() installs and the demo image has',
-    select: [{ readers: ['tests/integration/helpers.ts'] }, { steps: 'all' }],
+    match: { test: (p) => isNodeInput(p) && !/\.d\.(m|c)?ts$|\.md$/.test(p) },
+    why: 'what demo/apps/node.jsexe is made of (scripts/regress-node.ts NODE_INPUTS; npm run regress builds it): it runs where JavaScript executables do',
+    select: [{ source: () => JS_EXECUTABLES }],
   },
   {
     id: 'toolchain',
@@ -141,6 +171,57 @@ export const RULES: Rule[] = [
   { id: 'docs', match: /\.md$|^docs\/|^LICENSES\/|(^|\/)\.gitignore$/, why: 'documentation', select: [] },
 ];
 
+/** The image maker's lists (tools/mkrootfs.mjs, tools/userland.mjs): which programs and files an image has, with what, and why. */
+export const LISTS: Record<string, string[]> = {
+  'tools/mkrootfs.mjs': ['DOCUMENT_FONTS', 'NEEDS', 'NAMED_ONLY', 'WANTS', 'WHY'],
+  'tools/userland.mjs': ['ON_DEMAND'],
+};
+
+/**
+ * What a change of `file` from `before` to `after` changed of its LISTS alone: the names its changed lines there
+ * have in literals (a program's file also by the program's name) and the names of those lists; null when the change
+ * is not one of the lists' entries alone (code outside them, or a changed line that is more than literals).
+ */
+export function listChange(file: string, before: string, after: string): string[] | null {
+  const lists = LISTS[file];
+  if (!lists) return null;
+  const split = (text: string) => {
+    const lines = text.split('\n');
+    const rest: string[] = [];
+    const entries = new Map<string, string[]>();
+    for (let i = 0; i < lines.length; i++) {
+      const m = /^(?:export )?const (\w+) = /.exec(lines[i]);
+      if (!m || !lists.includes(m[1])) {
+        rest.push(lines[i]);
+        continue;
+      }
+      // To the line that closes it at the start, or this one when it ends here.
+      let j = i;
+      if (!/;\s*$/.test(lines[i])) while (j + 1 < lines.length && !/^[\]})]/.test(lines[j])) j++;
+      rest.push(`const ${m[1]}`);
+      entries.set(m[1], lines.slice(i, j + 1));
+      i = j;
+    }
+    return { rest: rest.join('\n'), entries };
+  };
+  const [a, b] = [split(before), split(after)];
+  if (a.rest !== b.rest) return null;
+  const names = new Set<string>();
+  for (const list of lists) {
+    const [was, now] = [a.entries.get(list) ?? [], b.entries.get(list) ?? []];
+    const changed = [...was.filter((l) => !now.includes(l)), ...now.filter((l) => !was.includes(l))];
+    for (const line of changed) {
+      const code = line.replace(/\s*\/\/.*$/, '');
+      const literals = [...code.matchAll(/'([^'\\]*)'|"([^"\\]*)"/g)].map((m) => m[1] ?? m[2]);
+      // Besides literals: keys, commas and brackets; anything else (a name, a call, a template) is code.
+      if (/[\w$`]/.test(code.replace(/'[^'\\]*'|"[^"\\]*"/g, '').replace(/^(?:export )?const \w+ = (?:new Set\()?|\b\w+\s*:/g, ''))) return null;
+      for (const l of literals) names.add(l).add(l.replace(/\.(wasm|jsexe|tar\.gz|crt)$/, ''));
+      names.add(list);
+    }
+  }
+  return [...names].sort();
+}
+
 /** A path the type check reads. */
 const TYPED = /\.(ts|mts|cts)$|^tsconfig\.json$|^package(-lock)?\.json$/;
 const CODE = /\.(ts|mts|cts|mjs|cjs|js)$/;
@@ -162,7 +243,10 @@ export interface Graph {
   tests: Record<NodeLane, string[]>;
   /** Step units: the step files' names, and OWN_STEPS. */
   steps: string[];
+  /** What a file reaches; a step file not what the image maker loads lazily (as `image`). */
   closure(file: string): Set<string>;
+  /** The own code of a test file or step unit: its file and what it reaches of tests/ besides other tests and steps. */
+  local(test: string): string;
 }
 
 /**
@@ -262,37 +346,43 @@ export async function buildGraph(root: string): Promise<Graph> {
   // The build depends on what it bundles.
   const build = deps.get('scripts/build.mjs');
   if (build) for (const inputs of bundles.values()) for (const i of inputs) build.add(i);
-  const reach = (file: string, eager: boolean): Set<string> => {
+  const reach = (file: string, skip: (from: string, to: string) => boolean): Set<string> => {
     const seen = new Set([file]);
     const todo = [file];
     while (todo.length) {
       const f = todo.pop() as string;
-      for (const d of deps.get(f) ?? []) if (!seen.has(d) && !(eager && lazy.has(`${f} ${d}`))) (seen.add(d), todo.push(d));
+      for (const d of deps.get(f) ?? []) if (!seen.has(d) && !skip(f, d)) (seen.add(d), todo.push(d));
     }
     return seen;
   };
+  // Its dynamic imports run a kernel to list BusyBox's applets and Python to make matplotlib's font cache: what that
+  // kernel is made of is not in the image. A step makes images with it: neither is it what the step runs.
+  const image = reach('tools/mkrootfs.mjs', (f, d) => lazy.has(`${f} ${d}`));
+  const isStep = (f: string) => f === RUNNER || path.posix.dirname(f) === STEPS_DIR;
   const memo = new Map<string, Set<string>>();
-  const closure = (file: string): Set<string> => memo.get(file) ?? (memo.set(file, reach(file, false)).get(file) as Set<string>);
+  const closure = (file: string): Set<string> =>
+    memo.get(file) ?? (memo.set(file, reach(file, isStep(file) ? (f, d) => image.has(f) && lazy.has(`${f} ${d}`) : () => false)).get(file) as Set<string>);
+  const texts = new Map<string, string>();
+  const local = (test: string): string => {
+    const own = testFile('unit', test) || testFile('integration', test) ? test : stepSource(test);
+    const mine = (f: string) => f.startsWith('tests/') && !f.endsWith('.test.ts') && !isStep(f);
+    if (!texts.has(test)) texts.set(test, [...closure(own)].filter((f) => f === own || mine(f)).map((f) => fs.readFileSync(path.join(root, f), 'utf8')).join('\n'));
+    return texts.get(test) as string;
+  };
   const steps = [...list.filter((f) => path.posix.dirname(f) === STEPS_DIR && f.endsWith('.mjs')).map((f) => path.posix.basename(f)), OWN_STEPS].sort();
-  const uses = new Map<string, Set<string>>();
-  for (const s of steps) {
-    const own = s === OWN_STEPS ? RUNNER : `${STEPS_DIR}/${s}`;
-    const local = [...closure(own)].filter((f) => f === own || (f.startsWith('tests/e2e/') && !f.startsWith(`${STEPS_DIR}/`)));
-    const text = local.map((f) => fs.readFileSync(path.join(root, f), 'utf8')).join('\n');
-    uses.set(s, new Set(Object.keys(USES).filter((k) => USES[k].source.test(text))));
-  }
+  const uses = new Map(steps.map((s) => [s, new Set(Object.keys(USES).filter((k) => USES[k].source.test(local(s))))]));
   return {
     root,
     files,
     deps,
     bundles,
     uses,
-    // Its dynamic import runs a kernel to list BusyBox's applets: what that kernel is made of is not in the image.
-    image: reach('tools/mkrootfs.mjs', true),
+    image,
     types,
     tests: { unit: list.filter((f) => testFile('unit', f)), integration: list.filter((f) => testFile('integration', f)) },
     steps,
     closure,
+    local,
   };
 }
 
@@ -332,8 +422,11 @@ export function planWithoutGraph(changed: string[], tier: Tier, why: string): Pl
   };
 }
 
-/** What `changed` (paths relative to the root; deleted ones too) runs in `tier`. */
-export function plan(graph: Graph, changed: string[], tier: Tier = 'affected'): Plan {
+/**
+ * What `changed` (paths relative to the root; deleted ones too) runs in `tier`. `before`: a changed file's text before
+ * the change, when it is known (git's): a change of LISTS alone runs only what names its entries.
+ */
+export function plan(graph: Graph, changed: string[], tier: Tier = 'affected', before?: (path: string) => string | undefined): Plan {
   const picked = new Map<Lane, Map<string, Set<string>>>();
   const add = (lane: Lane, file: string, why: string) => {
     const files = picked.get(lane) ?? new Map<string, Set<string>>();
@@ -343,6 +436,11 @@ export function plan(graph: Graph, changed: string[], tier: Tier = 'affected'): 
   const unknown: string[] = [];
   const quiet: { path: string; why: string }[] = [];
   const nodeLanes = Object.keys(NODE_TESTS) as NodeLane[];
+  /** A node test reaches `p`: it imports or names it, or its lane's preload does. */
+  const reaches = (lane: NodeLane, t: string, p: string) => {
+    const preload = NODE_TESTS[lane].preload;
+    return graph.closure(t).has(p) || (preload !== null && graph.closure(preload).has(p));
+  };
   const readersOf = (lane: NodeLane | 'steps', readers: string[]) =>
     (lane === 'steps' ? graph.steps : graph.tests[lane]).filter((t) => {
       const c = graph.closure(lane === 'steps' ? stepSource(t) : t);
@@ -359,15 +457,34 @@ export function plan(graph: Graph, changed: string[], tier: Tier = 'affected'): 
       add(lane, file, why);
     };
     const steps = (file: string, why: string) => BROWSER_GATE.forEach((lane) => pick(lane, file, why));
+    /** The tests and steps whose own code matches `re`; of the node tests, `reaching` those alone that reach it. */
+    const byCode = (re: RegExp, why: string, reaching?: string) => {
+      covered = true;
+      for (const lane of nodeLanes) {
+        for (const t of graph.tests[lane]) if ((reaching === undefined || reaches(lane, t, reaching)) && re.test(graph.local(t))) pick(lane, t, why);
+      }
+      for (const s of graph.steps) if (re.test(graph.local(s))) steps(s, why);
+    };
     // The type check alone does not cover a path, nor does the wall clock check.
     if (TYPED.test(p)) add('typecheck', ALL, p);
     if (CLOCK_CHECKED.test(p) && graph.tests.unit.includes(CLOCK_TEST)) add('unit', CLOCK_TEST, `${p}: code the wall clock check reads`);
+    // A change of the image maker's lists alone: what names an entry it changed, or a list it changed. A step runs
+    // the image, a node test only one it makes: through the image maker, which it reaches.
+    const was = LISTS[p] && graph.files.has(p) ? before?.(p) : undefined;
+    const entries = was === undefined ? null : listChange(p, was, fs.readFileSync(path.join(graph.root, p), 'utf8'));
+    if (entries?.length) {
+      byCode(named(entries), `${p}: its lists alone, and this names ${entries.filter((e) => LISTS[p].includes(e)).join(', ')} or one of the entries changed there`, p);
+      continue;
+    }
+    if (entries) {
+      quiet.push({ path: p, why: 'comments of its lists alone' });
+      continue;
+    }
     // Imports and named files.
     for (const lane of nodeLanes) {
-      const preload = NODE_TESTS[lane].preload;
       for (const t of graph.tests[lane]) {
         if (t === p) pick(lane, t, `${p}: changed`);
-        else if (graph.closure(t).has(p) || (preload && graph.closure(preload).has(p))) pick(lane, t, `${p}: imported or named`);
+        else if (reaches(lane, t, p)) pick(lane, t, `${p}: imported or named`);
       }
     }
     for (const s of graph.steps) {
@@ -402,6 +519,7 @@ export function plan(graph: Graph, changed: string[], tier: Tier = 'affected'): 
         const why = `${p}: rule ${rule.id}`;
         if ('all' in t) for (const lane of t.all) pick(lane, ALL, why);
         else if ('steps' in t) steps(ALL, why);
+        else if ('source' in t) byCode(t.source(p), why);
         else if ('uses' in t) {
           covered = true;
           for (const s of graph.steps) if (graph.uses.get(s)?.has(t.uses)) steps(s, why);

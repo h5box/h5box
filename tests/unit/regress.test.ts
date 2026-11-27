@@ -12,6 +12,7 @@ import {
   CLOCK_CHECKED,
   CLOCK_TEST,
   CORE_BUNDLES,
+  LISTS,
   NODE_TESTS,
   OWN_STEPS,
   PLANNER_TEST,
@@ -19,13 +20,14 @@ import {
   STEPS_DIR,
   USES,
   buildGraph,
+  listChange,
   plan,
   shard,
   type Graph,
   type Lane,
   type Plan,
 } from '../../scripts/regress-plan.ts';
-import { inPool, mergeRuns, type RunFile } from '../../scripts/regress.ts';
+import { inPool, mergeRuns, mergeTimes, withoutHeapSizes, type LaneResult, type RunFile } from '../../scripts/regress.ts';
 
 const root = path.join(import.meta.dirname, '../..');
 let graph: Graph;
@@ -147,10 +149,66 @@ const CASES: Case[] = [
     files: { integration: { includes: ['tests/integration/git.test.ts'], excludes: ['tests/integration/basic.test.ts'] }, 'e2e:chromium': { includes: [OWN_STEPS, '40-http.mjs'] } },
   },
   {
-    name: 'a test program: what boot() installs, and the demo image',
-    changed: ['tests/programs/bin/fs.wasm'],
+    name: 'a test program: what names it, and the test that reads every build',
+    changed: ['tests/programs/bin/spin.wasm'],
     lanes: ['unit', 'integration', ...BROWSERS],
-    files: { unit: { includes: ['tests/unit/wasm.test.ts'] }, integration: { includes: ['tests/integration/basic.test.ts'] }, 'e2e:chromium': null },
+    files: {
+      unit: { includes: ['tests/unit/wasm.test.ts'] },
+      integration: { includes: ['tests/integration/sigpoll.test.ts', 'tests/integration/limits.test.ts'], excludes: ['tests/integration/basic.test.ts'] },
+      // 99-display-egui.mjs says spin as a key alone (the GPU worker's spin time).
+      'e2e:chromium': { includes: ['50-signal-poll.mjs', '85-limits.mjs'], excludes: ['41-udp.mjs', '99-display-egui.mjs', OWN_STEPS] },
+    },
+  },
+  {
+    name: 'a test program named like a module (fs): not where code imports node:fs and calls fs.readFileSync',
+    changed: ['tests/programs/fs.c'],
+    lanes: ['unit', 'integration', ...BROWSERS],
+    files: {
+      integration: { includes: ['tests/integration/syscalls.test.ts', 'tests/integration/image.test.ts'], excludes: ['tests/integration/git.test.ts'] },
+      'e2e:chromium': { excludes: ['95-display-gl.mjs'] },
+    },
+  },
+  {
+    name: "the test programs' builds: what boot() installs, and the demo image",
+    changed: ['tests/programs/dl/build.sh'],
+    lanes: ['unit', 'integration', ...BROWSERS],
+    files: { integration: { includes: ['tests/integration/basic.test.ts'] }, 'e2e:chromium': null },
+  },
+  {
+    name: 'the Node.js runtime: what runs JavaScript executables',
+    changed: ['src/nodejs/bindings/fs.ts'],
+    lanes: GATE,
+    files: {
+      integration: { includes: ['tests/integration/nodejs.test.ts', 'tests/integration/stop-portal.test.ts'], excludes: ['tests/integration/basic.test.ts', 'tests/integration/wheels.test.ts'] },
+      unit: { includes: ['tests/unit/regress-docker.test.ts'], excludes: ['tests/unit/lite.test.ts'] },
+      'e2e:chromium': { includes: ['50-nodejs.mjs', '42-portal-capture.mjs', '55-frame.mjs'], excludes: ['41-udp.mjs', '89-display.mjs', OWN_STEPS] },
+    },
+  },
+  {
+    name: "node.jsexe's build: what runs JavaScript executables",
+    changed: ['tools/nodejs/build.mjs'],
+    lanes: ['unit', 'integration', ...BROWSERS],
+    files: { 'e2e:chromium': { includes: ['50-nodejs.mjs', '60-vite.mjs'], excludes: ['41-udp.mjs', '89-display.mjs'] } },
+  },
+  {
+    name: 'the display: the steps that attach it, whatever more they load',
+    changed: ['src/display/painter.ts'],
+    lanes: GATE,
+    files: { 'e2e:chromium': { includes: ['90-display-page.mjs', '95-display-gl.mjs', '99-display-desktop.mjs'], excludes: ['41-udp.mjs', '50-nodejs.mjs'] } },
+  },
+  {
+    name: 'the desktop, and WebGPU: only the steps that ask for them',
+    changed: ['src/display/desktop.ts', 'src/gpu/webgpu.ts'],
+    lanes: GATE,
+    files: {
+      'e2e:chromium': { includes: ['99-display-desktop.mjs', '98-agent-desktop.mjs', '99-display-webgpu.mjs', '99-display-wgpu-rs.mjs'], excludes: ['90-display-page.mjs', '95-display-gl.mjs', '92-display-foot.mjs'] },
+    },
+  },
+  {
+    name: "the Node platform: the steps that run it, not those whose images mkrootfs makes with it (a kernel lists BusyBox's applets)",
+    changed: ['src/node/platform.ts'],
+    lanes: GATE,
+    files: { integration: { includes: ['tests/integration/basic.test.ts'] }, 'e2e:chromium': { includes: ['40-outbound.mjs'], excludes: ['95-display-gl.mjs', '46-wheels.mjs'] } },
   },
   {
     name: 'a fixture: the tests that install fixtures',
@@ -217,6 +275,53 @@ describe('regress plan: what changed paths select', () => {
   it('the check at the end of run.mjs that caught 12-image-integrity runs with any selection', () => {
     const runner = fs.readFileSync(path.join(root, 'tests/e2e/run.mjs'), 'utf8');
     assert.match(runner, /'the process worker script is downloaded once per boot, not once per process',\n\s+async \(\) => \{[\s\S]*?\n\s+\},\n\s+\{ always: true \},/);
+  });
+});
+
+describe("regress plan: a change of the image maker's lists alone", () => {
+  const MKROOTFS = 'tools/mkrootfs.mjs';
+  const now = () => fs.readFileSync(path.join(root, MKROOTFS), 'utf8');
+  /** mkrootfs as it was before `edit` (old text, new text) made it what it is. */
+  const before = (edit: [string, string]) => (p: string) => (p === MKROOTFS ? now().replace(edit[1], edit[0]) : undefined);
+  const LINE = "'fonts-noto-sans-sc.tar.gz', 'fonts-office.tar.gz', 'wl-copy.wasm', 'wl-paste.wasm',";
+
+  it('entries added to NAMED_ONLY (as 33e93d0..cd2466d added wl-copy and wl-paste): what names them or the list', () => {
+    assert.ok(now().includes(LINE), 'the line is still there');
+    const p = plan(graph, [MKROOTFS], 'affected', before(["'fonts-noto-sans-sc.tar.gz', 'fonts-office.tar.gz',", LINE]));
+    assert.deepEqual(p.unknown, []);
+    assert.deepEqual(p.lanes.map((l) => l.lane), ['unit', 'integration', ...BROWSERS]);
+    const steps = filesOf(p, 'e2e:chromium') ?? [];
+    assert.ok(steps.includes('99-display-data-control.mjs') && !steps.includes('41-udp.mjs') && !steps.includes(OWN_STEPS), steps.join(' '));
+    for (const t of ['tests/integration/display-data-control.test.ts', 'tests/integration/rootfs.test.ts']) assert.ok(filesOf(p, 'integration')?.includes(t), t);
+    assert.ok(!filesOf(p, 'integration')?.includes('tests/integration/basic.test.ts'));
+  });
+
+  it('of the node tests, those alone that make the image (as 0280c9b..dbf0d36 put foot on demand)', () => {
+    const USERLAND = 'tools/userland.mjs';
+    const text = fs.readFileSync(path.join(root, USERLAND), 'utf8');
+    assert.ok(text.includes("  { app: 'foot' },\n"));
+    const p = plan(graph, [USERLAND], 'affected', (f) => (f === USERLAND ? text.replace("  { app: 'foot' },\n", '') : undefined));
+    const unit = filesOf(p, 'unit') ?? [];
+    // tests/unit/desktop.test.ts names foot, but makes no image.
+    assert.ok(unit.includes('tests/unit/userland.test.ts') && !unit.includes('tests/unit/desktop.test.ts'), unit.join(' '));
+    assert.ok(filesOf(p, 'integration')?.includes('tests/integration/desktop.test.ts'));
+    assert.ok(filesOf(p, 'e2e:chromium')?.includes('92-display-foot.mjs'));
+  });
+
+  it('without the text before (--changed), or with code changed besides: the image maker as any code', () => {
+    for (const p of [plan(graph, [MKROOTFS]), plan(graph, [MKROOTFS], 'affected', before(['export function appFiles(dirs, programs) {', 'export function appFiles(appsDir, programs) {']))]) {
+      assert.equal(filesOf(p, 'e2e:chromium'), null);
+    }
+  });
+
+  it('comments of a list alone run nothing; an entry that is code is code', () => {
+    const p = plan(graph, [MKROOTFS], 'affected', before([LINE, `${LINE} // the clipboard`]));
+    assert.deepEqual([p.lanes, p.quiet.length], [[], 1]);
+    const userland = fs.readFileSync(path.join(root, 'tools/userland.mjs'), 'utf8');
+    const entry = "  { app: 'coreutils', commands: COREUTILS },";
+    assert.ok(userland.includes(entry) && LISTS['tools/userland.mjs'].includes('ON_DEMAND'));
+    assert.equal(listChange('tools/userland.mjs', userland.replace(entry, "  { app: 'coreutils', commands: ['ls'] },"), userland), null);
+    assert.deepEqual(listChange('tools/userland.mjs', userland.replace("  { app: 'sed' },\n", ''), userland), ['ON_DEMAND', 'sed']);
   });
 });
 
@@ -298,6 +403,42 @@ describe('regress: the command itself', () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('regress: like the containers of regress:docker', () => {
+  it("the lanes run without the host's heap sizes in NODE_OPTIONS, the rest of it kept", () => {
+    assert.deepEqual(withoutHeapSizes('--use-openssl-ca --max-old-space-size=8192'), { options: '--use-openssl-ca', dropped: ['--max-old-space-size=8192'] });
+    assert.deepEqual(withoutHeapSizes('--max_semi_space_size 64 --enable-source-maps --max-heap-size=900'), {
+      options: '--enable-source-maps',
+      dropped: ['--max_semi_space_size 64', '--max-heap-size=900'],
+    });
+    assert.deepEqual(withoutHeapSizes(''), { options: '', dropped: [] });
+  });
+
+  it("a lane's times are merged file by file: a run of a few files keeps the others' times, and files that are gone go", () => {
+    const result = (lane: LaneResult['lane'], files: [string, number][], ms: number, shards?: number): LaneResult => ({
+      lane,
+      ok: true,
+      recordOnly: false,
+      ms,
+      counts: { passed: 0, failed: 0, skipped: 0, todo: 0, cancelled: 0, skippedGroups: 0 },
+      files: files.map(([file, t]) => ({ file, ms: t, passed: 1, failed: 0, skipped: 0 })),
+      failures: [],
+      skips: [],
+      cases: [],
+      notes: [],
+      env: { node: 'v', cpus: 1, apps: 1, shards },
+    });
+    const there = (f: string) => f !== 'tests/unit/gone.test.ts';
+    const full = mergeTimes(undefined, result('unit', [['tests/unit/a.test.ts', 100], ['tests/unit/b.test.ts', 200], ['tests/unit/gone.test.ts', 5]], 300), there);
+    assert.deepEqual(full, { files: [{ file: 'tests/unit/a.test.ts', ms: 100 }, { file: 'tests/unit/b.test.ts', ms: 200 }] });
+    const after = mergeTimes(full, result('unit', [['tests/unit/b.test.ts', 250], ['tests/unit/c.test.ts', 50]], 300), there);
+    assert.deepEqual(after.files, [{ file: 'tests/unit/a.test.ts', ms: 100 }, { file: 'tests/unit/b.test.ts', ms: 250 }, { file: 'tests/unit/c.test.ts', ms: 50 }]);
+    // A browser lane on one page: its time besides the step units is the page's; on several, the earlier one stays.
+    const page = mergeTimes(undefined, result('e2e:chromium', [[OWN_STEPS, 40], ['45-relay.mjs', 60]], 1100, 1), there);
+    assert.equal(page.page, 1000);
+    assert.equal(mergeTimes(page, result('e2e:chromium', [['45-relay.mjs', 70]], 3000, 4), there).page, 1000);
   });
 });
 

@@ -100,7 +100,7 @@ Node 自己的测试：fs、net、http、stream、child-process、worker 等 18 
 
 ## 回归与各浏览器
 
-合并与推进 `main` 的依据是 Node 宿主、Chromium、Firefox 全绿；WebKit 跑一遍只作记录，能小修的就修，工程量大或会拖慢别的浏览器的延后、记为已知缺口（项目所有者 2026-11-18 定的）。回归是一条命令（[testing.md](testing.md)）：`npm run regress` 由改动算出要跑哪些测试（只改文档不跑；拿不准就全跑），`npm run regress:docker` 在工作站上把各道放进容器同时跑（8 个物理核的 16 个线程）。合入 `main` 的门槛（类型检查、单元、集成、Chromium、Firefox）一轮 6.3–7.5 分钟，发版前的整套（再加 WebKit 与不带 `demo/apps` 的 Chromium）8.9–11 分钟；v0.2.0 时一个容器接一个容器跑，分别约 31、43 分钟。
+合并与推进 `main` 的依据是 Node 宿主、Chromium、Firefox 全绿；WebKit 跑一遍只作记录，能小修的就修，工程量大或会拖慢别的浏览器的延后、记为已知缺口（项目所有者 2026-11-18 定的）。回归是一条命令（[testing.md](testing.md)）：`npm run regress` 由改动算出要跑哪些测试（只改文档不跑；拿不准就全跑；`src/nodejs` 只选开 JS 可执行文件的、单个测试程序只选写到它的、只改镜像制作器名单的只选写到改了的条目的；本地照工作站的做法按树编 `node.jsexe`、去掉宿主的堆参数，照同一份计划两边选的、跳过的一样），`npm run regress:docker` 在工作站上把各道放进容器同时跑（8 个物理核的 16 个线程）。合入 `main` 的门槛（类型检查、单元、集成、Chromium、Firefox）一轮 6.3–7.5 分钟，发版前的整套（再加 WebKit 与不带 `demo/apps` 的 Chromium）8.9–11 分钟；v0.2.0 时一个容器接一个容器跑，分别约 31、43 分钟。
 
 v0.4.0 发版用的一轮整套（2026-11-21；工作站，WSL 里的 Docker，`h5box-playwright:1.63-all`：Chromium 153、Firefox 155、WebKit 26.6，与前三版同一个镜像；提交 6aa95a0，之后到发版只改了文档与出附件脚本里的两个值；`demo/apps` 里的文件与随这一版发的程序包逐字节相同；整轮 1111 秒）。括号里是 v0.3.0 那轮（1eb313c）的条数：
 
@@ -278,8 +278,9 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
   字符都显示成 `?`（GNU `ls`、bash 正常）。已改 `build-busybox.sh` 重编（875eca2），新的 `busybox.wasm` 在工作站
   `w10/apps-bbu.tgz`，随下一个带程序包的版本发出（[third-party-programs.md](third-party-programs.md)“下一个带程序包的版本要加的”）。
 - 测试与回归（项目所有者 11-27 定）：Node 与 Chromium 在云端容器跑，Firefox 与编程序在工作站；纯逻辑用例只在 Node 集成全跑、
-  浏览器只留引擎与宿主差异的步骤，跑数移出门槛，测试镜像不压缩且共用，压测减到够用。写成两份任务书：
-  [tasks/regress-harness.md](tasks/regress-harness.md)（回归脚本选得准、本地与工作站一致）、[tasks/test-diet.md](tasks/test-diet.md)（测试本身）。
+  浏览器只留引擎与宿主差异的步骤，跑数移出门槛，测试镜像不压缩且共用，压测减到够用。回归脚本那份做完（11-27）：本地照工作站
+  按树编 `node.jsexe`、去掉宿主的堆参数，选得更准，回放与对照见 [testing.md](testing.md)“选择的规则”“和工作站一样”；
+  测试本身那份还在做（[tasks/test-diet.md](tasks/test-diet.md)）。
 - frame 模式下键盘交接在负载下丢键（Firefox 的 webwin 4 次、Chromium 的 foot 1 次）：查清修掉（11-27，7002b50 合入，门槛全过）。
   同源网页窗口的页面没键盘时根元素设 `inert`，嵌入方一侧给每次聚焦记纪元号、等 Firefox 的 `activeElement` 真成了 iframe 再还，
   frame 一侧认出 Chromium 的两种乱序（[desktop.md](desktop.md) 网页窗口“键盘交接”，[testing.md](testing.md) 偶发清单）。
