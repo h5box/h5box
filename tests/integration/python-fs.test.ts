@@ -279,6 +279,27 @@ print("ok")
     assert.equal(out, 'ok\n');
   });
 
+  it('sched_getaffinity and sched_setaffinity return ESRCH for negative pid', async () => {
+    const out = await py(
+      t,
+      `
+import errno, os
+
+mask = os.sched_getaffinity(0)
+assert len(mask) >= 1
+for fn in (lambda: os.sched_getaffinity(-1), lambda: os.sched_setaffinity(-1, mask)):
+    try:
+        fn()
+    except OSError as e:
+        assert e.errno == errno.ESRCH, e
+    else:
+        raise AssertionError("expected ESRCH")
+print("ok")
+`,
+    );
+    assert.equal(out, 'ok\n');
+  });
+
   it('no process faulted or called an unimplemented system call', () => {
     assert.deepEqual(problems(t), []);
   });
