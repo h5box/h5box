@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { APP_CALL, appCall as screenCall, appFailure, FILE_CHUNK, FILE_OPS, type AppCall, type AppReply } from '../../src/shared/app-api.ts';
 import { appCall, H5BoxError, pageFiles } from '../../src/portal/app.ts';
+import { refuseFrameCall } from '../../src/portal/app-stub.ts';
 import { isPackage, takeAppCall } from '../../src/display/webwin.ts';
 import { KError, E } from '../../src/shared/errno.ts';
 
@@ -59,6 +60,19 @@ describe("the page's side (portal/app.ts)", () => {
     const p = parent(() => ({ ok: false, code: 'ENOENT', errno: 2, message: 'ENOENT: /nope' }));
     await assert.rejects(appCall(p.win, 'stat', ['/nope']), (err: unknown) => err instanceof H5BoxError && err.code === 'ENOENT' && err.errno === 2 && err.message === 'ENOENT: /nope');
     await assert.rejects(appCall(null, 'list', ['/']), { code: 'EOPNOTSUPP', errno: 95 });
+  });
+
+  it("a frame of a package's page calls that page, which answers EOPNOTSUPP (refuseFrameCall), and leaves alone what is no call", async () => {
+    const page = { postMessage: (data: unknown, _origin: string, ports: MessagePort[]) => refuseFrameCall({ data, ports } as unknown as MessageEvent) };
+    await assert.rejects(appCall(page as unknown as Window, 'list', ['/']), (err: unknown) => err instanceof H5BoxError && err.code === 'EOPNOTSUPP' && err.errno === 95);
+    const { port1, port2 } = new MessageChannel();
+    let answered = false;
+    port1.onmessage = () => (answered = true);
+    refuseFrameCall({ data: { type: 'other' }, ports: [port2] } as unknown as MessageEvent);
+    refuseFrameCall({ data: { type: APP_CALL, op: 'list', args: ['/'] }, ports: [] } as unknown as MessageEvent);
+    await new Promise((r) => setTimeout(r, 20));
+    port1.close();
+    assert.equal(answered, false);
   });
 
   /** window.h5box.files over a box of one file, `/f` (its bytes), noting each call. */
