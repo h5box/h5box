@@ -189,12 +189,23 @@ async function enterBuiltInChooserPath(p, w, targetPath, assert) {
   const [y0, y1] = [cy - 200, cy + 200];
   const gray = ([r, g, b]) => r > 170 && r < 200 && r === g && g === b;
   const blue = ([r, g, b]) => b - r > 80 && b > g;
-  const { k, column } = await waitFor(() => screenColumn(p, cx + 59, y0, y1), ({ column }) => run(column, y0, gray) !== null,
-    'the chooser draws the File name field', 15000, 100);
-  const y = run(column, y0, gray);
-  const click = await tool(p, 'desktop_input', { actions: [{ type: 'click', x: Math.round((cx - 36) * k), y: Math.round(y * k) }] });
-  assert.equal(click.isError, false, click.content);
-  await waitFor(() => screenColumn(p, cx + 59, y - 5, y + 5), ({ column }) => column.every(blue), 'the File name field gets focus', 15000, 100);
+  // The panel grows once it has listed the folder: click where two looks in a row agree, and look again if it moved.
+  let focused = false;
+  for (let attempt = 0; attempt < 3 && !focused; attempt++) {
+    let y = null;
+    const { k } = await waitFor(async () => {
+      const r = await screenColumn(p, cx + 59, y0, y1);
+      const now = run(r.column, y0, gray);
+      const stable = now !== null && now === y;
+      y = now;
+      return { ...r, stable };
+    }, ({ stable }) => stable, 'the chooser draws the File name field', 15000, 150);
+    const click = await tool(p, 'desktop_input', { actions: [{ type: 'click', x: Math.round((cx - 36) * k), y: Math.round(y * k) }] });
+    assert.equal(click.isError, false, click.content);
+    focused = await waitFor(() => screenColumn(p, cx + 59, y0, y1), ({ column }) => run(column, y0, blue) !== null, 'the File name field gets focus', 3000, 100)
+      .then(() => true, () => false);
+  }
+  assert.ok(focused, 'the File name field gets focus');
   const submit = await tool(p, 'desktop_input', {
     // The typed text can overtake a shortcut sent just before it (it is no key): select, wait, then type.
     actions: [{ type: 'key', keys: 'ctrl+a' }, { type: 'wait', ms: 300 }, { type: 'type', text: targetPath }, { type: 'wait', ms: 300 }, { type: 'key', keys: 'Return' }],
