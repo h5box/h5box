@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { cachedRootfsImage, keyInputs, pruneCache } from './image-cache.ts';
+import { CACHE_MAX_BYTES, cachedRootfsImage, keyInputs, pruneCache } from './image-cache.ts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
@@ -43,6 +43,10 @@ describe('the test image cache directory', () => {
     return dir;
   };
   const left = (dir: string) => fs.readdirSync(dir).sort();
+
+  it('holds 2 GiB of images unless H5BOX_TEST_IMAGE_CACHE_MB says otherwise: a full run uses about 0.9 GiB', { skip: process.env.H5BOX_TEST_IMAGE_CACHE_MB !== undefined && 'H5BOX_TEST_IMAGE_CACHE_MB is set' }, () => {
+    assert.equal(CACHE_MAX_BYTES, 2 * 1024 ** 3);
+  });
 
   it('drops the least recently used images until it is within the limit, other files left alone', () => {
     const dir = fill({ 'a.h5img': 4000, 'b.h5img': 1000, 'c.h5img': 3000, 'd.h5img': 2000 });

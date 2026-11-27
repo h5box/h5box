@@ -868,7 +868,7 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
   python3 经动态导入的内核跑出来的，这部分代码不进键：改了内核而字体缓存跟着变时，删掉缓存目录重来。给 `fontCacheEntries()` 传入 `onWarning`：
   一旦报 warning（字体缓存未生成），镜像仅本次使用，不写入共享缓存目录。目录有总量上限：命中时更新文件的访问时间（不动 mtime：
   `scripts/serve.mjs` 拿它做 ETag，改了正在读镜像的页面就报镜像变了），写入后按访问时间从旧到新删，直到镜像合计不超过
-  `H5BOX_TEST_IMAGE_CACHE_MB`（默认 1024）MiB；刚写的那份与 2 小时内用过的不删（一轮里别的道、别的片可能正读着，
+  `H5BOX_TEST_IMAGE_CACHE_MB`（默认 2048）MiB；刚写的那份与 2 小时内用过的不删（一轮里别的道、别的片可能正读着，
   工作站一轮全跑用到的镜像约 0.9 GiB 加 wheels 的几份，删了就是页面读到一半 EIO）。2 核云端容器实测缓存耗时：带 `demo/apps` 完整镜像（6200 条、
   166.5 MiB）`cachedRootfsImage` 命中约 2.1 s（其中 `rootfsEntries` 约 1.2 s，含 `busyboxApplets` 起一次内核约 240 ms，摘要约 0.6 s；
   `linkCachedImage` 命中约 1.74 s），相对不压缩冷构建约 6.0 s、旧版 zlib-9 约 15.6 s；按 `--programs` 打的小镜像（`busybox,bash`）冷构建

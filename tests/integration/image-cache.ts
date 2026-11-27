@@ -5,7 +5,7 @@
 // Node integration processes and browser lanes (including parallel containers under
 // regress:docker) reuse the same prebuilt images without hand-listing inputs or repeating zlib-9
 // compression and matplotlib font scans. A hit refreshes the file's access time; after a write the least
-// recently used images go until the directory is within H5BOX_TEST_IMAGE_CACHE_MB (default 1024).
+// recently used images go until the directory is within H5BOX_TEST_IMAGE_CACHE_MB (default 2048).
 
 import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
@@ -19,8 +19,8 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const CACHE_DIR = path.join(root, 'node_modules/.cache/h5box-test-images');
 const CACHE_VERSION = 'v3';
 const BUILDERS = ['tools/mkimage.mjs', 'tools/mkrootfs.mjs'];
-/** The cache directory's size limit in bytes (H5BOX_TEST_IMAGE_CACHE_MB, default 1 GiB). */
-export const CACHE_MAX_BYTES = Number(process.env.H5BOX_TEST_IMAGE_CACHE_MB || 1024) * 1024 * 1024;
+/** The cache directory's size limit in bytes (H5BOX_TEST_IMAGE_CACHE_MB, default 2 GiB). */
+export const CACHE_MAX_BYTES = Number(process.env.H5BOX_TEST_IMAGE_CACHE_MB || 2048) * 1024 * 1024;
 /** Images used this recently stay over the limit: a run's other lanes and shards may be reading them (a full run's are near 1 GiB). */
 const IN_USE_MS = 2 * 60 * 60 * 1000;
 

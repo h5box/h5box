@@ -282,7 +282,7 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
   按树编 `node.jsexe`、取夹具、去掉宿主的堆参数，选得更准，在真工作站上照同一份计划对过（47ba498），回放与对照见
   [testing.md](testing.md)“选择的规则”“和工作站一样”。测试本身那份做完（11-27）：测试镜像不压缩（`level: 0`），
   按解析后的条目与镜像制作器的导入图算键，在 `node_modules/.cache/h5box-test-images/` 共用（字体缓存报警告时不写，
-  目录默认上限 1 GiB）；纯跑数的步骤移到独立脚本 `tests/e2e/{display,net,misc}-bench.mjs`；纯逻辑用例集只在 Node
+  目录默认上限 2 GiB）；纯跑数的步骤移到独立脚本 `tests/e2e/{display,net,misc}-bench.mjs`；纯逻辑用例集只在 Node
   集成全跑，浏览器步骤按 `*-cases.ts` 的 `browser` 字段留引擎与宿主差异的代表；压测减到够用。2 核云端容器同参数
   改前改后：集成 2783 → 2354 s（−15.4%，用例条数不变），Chromium 1410 → 729 s（−48.3%，476 → 356 步），
   详情与 `compare` 见 [testing.md](testing.md)“测试减肥”。
