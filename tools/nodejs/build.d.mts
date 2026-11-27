@@ -5,6 +5,8 @@ export const DEFAULT_OUT: string;
 export const NATIVE_LIB: string;
 /** The line of the runtime's header that says it embeds the native library. */
 export const NATIVE_NOTE: string;
+/** The data's entry of the native library (src/nodejs/lib.ts): its bytes, base64. */
+export function nativeEntry(bytes: Uint8Array): string;
 /** The release's source tree with `part` ('lib', 'tests', 'npm', 'wasi') unpacked; downloads the tarball if needed. */
 export function sourceTree(tarball?: string, part?: 'lib' | 'tests' | 'npm' | 'wasi'): Promise<string>;
 /** Where a builtin's tail calls are (src/nodejs/stack.ts's withoutTailCalls takes them out), by Node's acorn and acorn-walk. */

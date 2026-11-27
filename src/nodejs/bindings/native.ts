@@ -24,10 +24,8 @@ import { K } from '../../shared/kcalls.ts';
 import { Mem } from '../../runtime/mem.ts';
 import { createWaliSyscalls, type WaliImpl } from '../../runtime/wali/syscalls.ts';
 import type { Runtime } from '../runtime.ts';
+import { libNative } from '../lib.ts';
 import { encodeString } from './buffer.ts';
-
-/** The library (base64) when the runtime was built with it; null otherwise. */
-declare const NODE_NATIVE_WASM: string | null;
 
 const ENOMEM = -12;
 const ENOTTY = -25;
@@ -257,7 +255,7 @@ export const SQLITE_VERSION = '3.54.1';
 
 /** Whether this runtime was built with the library. */
 export function haveNative(): boolean {
-  return typeof NODE_NATIVE_WASM === 'string';
+  return libNative !== null;
 }
 
 /** Tells the kernel the library's memory is about to be `bytes` (kernel/limits.ts); negative: refused. */
@@ -276,7 +274,7 @@ export function native(rt: Runtime): Lib {
       code: 'ERR_FEATURE_UNAVAILABLE_ON_PLATFORM',
     });
   }
-  const module = new WebAssembly.Module(encodeString(NODE_NATIVE_WASM as string, 2) as Uint8Array<ArrayBuffer>);
+  const module = new WebAssembly.Module(encodeString(libNative!, 2) as Uint8Array<ArrayBuffer>);
   let memory: WebAssembly.Memory | null = null;
   const imports: Record<string, Record<string, unknown>> = {
     env: {

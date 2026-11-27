@@ -5,8 +5,10 @@ import { startProcessWorker } from './worker-main.ts';
 
 declare const self: DedicatedWorkerGlobalScope;
 
-// Taken now: a JavaScript executable removes the worker's globals (src/nodejs/host.ts).
+// Taken now: a JavaScript executable removes the worker's globals (src/nodejs/host.ts), and the Node.js runtime
+// replaces Function (src/nodejs/bindings/esm.ts).
 const postMessage = self.postMessage.bind(self);
+const EngineFunction = Function;
 
 startProcessWorker(
   {
@@ -15,6 +17,7 @@ startProcessWorker(
       self.onmessage = (event: MessageEvent) => callback(event.data);
     },
     waitAsync: reliableWaitAsync,
+    compiler: { compile: (params, body) => new EngineFunction(params, body) as (...args: never[]) => unknown, started: () => {} },
   },
   self.navigator?.hardwareConcurrency || 1,
 );

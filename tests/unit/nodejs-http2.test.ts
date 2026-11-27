@@ -12,7 +12,8 @@ import * as http2 from 'node:http2';
 import { describe, it } from 'node:test';
 import type { Runtime } from '../../src/nodejs/runtime.ts';
 import { createHttp2Bindings } from '../../src/nodejs/bindings/http2.ts';
-import { NATIVE_LIB } from '../../tools/nodejs/build.mjs';
+import { loadLib } from '../../src/nodejs/lib.ts';
+import { NATIVE_LIB, nativeEntry } from '../../tools/nodejs/build.mjs';
 
 // What the build defines: the public constants of the build host's Node.
 (globalThis as Record<string, unknown>).NODE_HTTP2_CONSTANTS = JSON.parse(JSON.stringify(http2.constants));
@@ -70,7 +71,7 @@ describe('Node.js runtime: http2 binding', () => {
 
 describe('Node.js runtime: http2 binding with nghttp2', { skip: !existsSync(NATIVE_LIB) && 'needs demo/apps/node-native.wasmlib (tools/toolchain/build-node-native.sh)' }, () => {
   it('packs SETTINGS payloads as native Node does', () => {
-    (globalThis as Record<string, unknown>).NODE_NATIVE_WASM = readFileSync(NATIVE_LIB).toString('base64');
+    loadLib(nativeEntry(readFileSync(NATIVE_LIB)));
     const cases: (http2.Settings & { customSettings?: Record<number, number> })[] = [
       {},
       { headerTableSize: 100, enablePush: false, initialWindowSize: 1 << 20, maxFrameSize: 1 << 20, maxConcurrentStreams: 77, maxHeaderListSize: 8192, enableConnectProtocol: true },

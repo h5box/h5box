@@ -15,12 +15,27 @@ import { normalizePath } from '../../src/nodejs/bindings/wasi.ts';
 import { parseCommandLine } from '../../src/nodejs/cli.ts';
 import type { Runtime } from '../../src/nodejs/runtime.ts';
 import { errmessage, errname } from '../../src/nodejs/uv.ts';
+import { haveNative } from '../../src/nodejs/bindings/native.ts';
+import { NATIVE_ENTRY, libNative, libSources, loadLib } from '../../src/nodejs/lib.ts';
+import { nativeEntry } from '../../tools/nodejs/build.mjs';
 
 const UTF8 = 1;
 const BASE64 = 2;
 const UCS2 = 3;
 const HEX = 5;
 const BASE64URL = 7;
+
+describe('Node.js runtime: the data after the program', () => {
+  it('holds the builtins and, last, the native library, which is not a builtin', () => {
+    const bytes = Buffer.from(Array.from({ length: 70000 }, (_, i) => (i * 131) & 255));
+    assert.equal(haveNative(), false);
+    loadLib(`fs 23\nmodule.exports = 'fs';\n${nativeEntry(bytes)}`);
+    assert.equal(libSources.fs, "module.exports = 'fs';\n");
+    assert.equal(NATIVE_ENTRY in libSources, false);
+    assert.equal(haveNative(), true);
+    assert.deepEqual(Buffer.from(encodeString(libNative!, 2)), bytes);
+  });
+});
 
 describe('Node.js runtime: command line', () => {
   it('picks the main script and keeps options apart from the program', () => {

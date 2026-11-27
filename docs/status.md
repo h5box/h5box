@@ -278,8 +278,11 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
   字符都显示成 `?`（GNU `ls`、bash 正常）。已改 `build-busybox.sh` 重编（875eca2），新的 `busybox.wasm` 在工作站
   `w10/apps-bbu.tgz`，随下一个带程序包的版本发出（[third-party-programs.md](third-party-programs.md)“下一个带程序包的版本要加的”）。
 - 接着做：盒里页面与控制面分源。应用包第 2–6 步（[app-packages.md](app-packages.md)“分步”）项目所有者 11-27 说晚点再说。
-- 盒里的 Node.js 起线程、起进程更便宜（新线程约 170 ms CPU，大头是运行时在线程里从头启动）：写成任务书
-  [tasks/node-thread-start.md](tasks/node-thread-start.md)，11-27 交给不连工作站的队友。
+- 盒里的 Node.js 起线程、起进程更便宜（11-27）：原生库挪进 `node.jsexe` 的数据段（以前每个线程、进程都要解析 3 M 字符的
+  字面量）；Node 宿主上运行时的程序与内置模块从宿主进程留的 V8 代码编译（只在 `jsExecutables` 打开时有，至多 16 MiB，一个构建
+  约 1.4–2.7 MB），一个线程 88 → 46 ms、CPU 159 → 117 ms，`node -e 0` 83 → 46 ms（集成一道几乎不变，498 → 497 s）
+  （[process-start.md](process-start.md)“盒里 Node.js 的新线程与新进程”）。浏览器的 Worker 没有代码缓存可用；下一步是拆开程序、
+  绑定第一次用到才编译（两种宿主估计各省约 6 ms）。门槛待工作站跑（原生库的装载在那里第一次真测）。
 - bash 在 `wait_for` 换 SIGINT 处理函数时的竞争（agent 中止命令时偶尔弄死 shell）已打补丁，重编的 `bash.wasm` 在工作站
   `w10/apps-bsig.tgz`，随下一个带程序包的版本发出（[third-party-programs.md](third-party-programs.md)“下一个带程序包的版本要加的”）。门槛偶发的两条：中止后多一个换行已修，
   BroadcastChannel 那条查到哪里见 [testing.md](testing.md) 的偶发清单。

@@ -50,6 +50,10 @@ const forkLoop = (gap) => `python3 -c 'import os, time\nfor i in range(20):\n   
 const PIPE5 = 'cat README.md | tr a-z A-Z | sort | uniq -c | wc -l';
 const REPO = `${ROOT}/procstart-repo`;
 const THREADS20 = "const { Worker } = require('worker_threads'); for (let i = 0; i < 20; i++) new Worker('0', { eval: true });";
+const THREADS10 = "const { Worker } = require('worker_threads'); let n = 0; const next = () => { if (n++ < 10) new Worker('0', { eval: true }).on('exit', next); }; next();";
+const BROADCAST50 = "const { Worker, BroadcastChannel } = require('worker_threads'); const bc = new BroadcastChannel('bye'); let got = 0;" +
+  " bc.onmessage = () => { if (++got === 50) bc.close(); };" +
+  " for (let i = 0; i < 50; i++) new Worker(\"const bc = new (require('worker_threads').BroadcastChannel)('bye'); bc.postMessage(1); bc.close();\", { eval: true });";
 
 /** `cmd` runs in bash -c from the host; `host` instead starts processes from the host itself. */
 const WORKLOADS = [
@@ -63,6 +67,8 @@ const WORKLOADS = [
   { name: 'fork-idle', what: 'Python fork+waitpid 20 次，每次前睡 0.2 s（墙上时间不含睡眠）', cmd: forkLoop(0.2), sleepMs: 20 * 200 },
   { name: 'node-10', what: 'Node.js 程序 `node -e 0` 连着 10 次（每个要一个新 Worker）', cmd: 'for i in $(seq 10); do node -e 0; done' },
   { name: 'node-threads-20', what: '一个 Node.js 程序起 20 个线程（worker_threads）并等它们结束', cmd: `node -e ${JSON.stringify(THREADS20)}` },
+  { name: 'node-threads-10', what: '一个 Node.js 程序依次起 10 个线程，一个结束再起下一个', cmd: `node -e ${JSON.stringify(THREADS10)}` },
+  { name: 'node-broadcast-50', what: '50 个线程各发一条 BroadcastChannel 消息（testing.md 偶发清单的那一例）', cmd: `node -e ${JSON.stringify(BROADCAST50)}` },
 ];
 
 prepareFixture();
