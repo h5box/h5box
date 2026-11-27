@@ -402,9 +402,9 @@ type WebLink =                                 // web.links 被问的：分得�
   粘贴 Ctrl+V、删除 Delete、下载 Ctrl+D、上传 Ctrl+U、全选 Ctrl+A、刷新 F5。
 - **没做的**：文件夹的下载（要打包）、“用什么程序打开”（等 desktop.md 第 3 步的 `MimeType`）、在盒里跑命令（`run`）、文件变了自己刷新（看的是
   上一次读的，F5 或操作之后重读）、权限与属主的显示与修改、符号链接只显示（双击指向目录的照目录进）。
-- **数字**（`npm run build`，本机）：`files.js` 402 KB（gzip 122 KB），`files.css` 26 KB（gzip 5.1 KB），`portal.app.js` 3.2 KB（gzip 1.8 KB，只在
+- **数字**（`npm run build`，本机）：`files.js` 403 KB（gzip 123 KB），`files.css` 26 KB（gzip 5.1 KB），`LICENSES.txt` 47 KB，`portal.app.js` 3.2 KB（gzip 1.8 KB，只在
   包的页面第一次调用时载入）；演示镜像（`demo/rootfs.h5img`）从 248 KB 到 378 KB（解开多 419 KB）。打开到第一次画出：浏览器步骤量（`first-contentful-paint` 与列表出来，相对 `launch()`），
-  2026-11-27 在云端的副本里没量成（那里取不到 Chromium），等工作站上跑。
+  工作站 11-27（门槛 adfa2a9）：Chromium 页面模式 139 / 198 ms、frame 模式 156 / 177 ms，Firefox 页面模式 358 / 412 ms。
 
 ## 实现时定的（可以反悔）
 
