@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { describe, it } from 'node:test';
 import { DISPATCH, generate, generateDispatch, OUT as COMMANDS_H } from '../../tools/gen-gles.mjs';
-import { CONTEXT_ALPHA, DATA_INLINE, DATA_NONE, DATA_OFFSET, DATA_POINTER, GET_INTEGER, GLES, CONTROL, OPS, SNAPSHOT, STRING_EXTENSIONS, STRING_VERSION, SURFACE_PBUFFER, SURFACE_WINDOW } from '../../src/gpu/commands.ts';
+import { CONTEXT_ALPHA, CONTEXT_ANTIALIAS, DATA_INLINE, DATA_NONE, DATA_OFFSET, DATA_POINTER, GET_INTEGER, GLES, CONTROL, OPS, SNAPSHOT, STRING_EXTENSIONS, STRING_VERSION, SURFACE_PBUFFER, SURFACE_WINDOW } from '../../src/gpu/commands.ts';
 import { GL_CONTEXT_LOST, GL_INVALID_ENUM, GL_INVALID_OPERATION, GL_INVALID_VALUE, GL_NO_ERROR, GlesContext, type ProcessMemory } from '../../src/gpu/gles.ts';
 import { BELL, HEAD, loseRing, MAGIC, REPLY, RESULT, RingError, RingReader, RingWriter, STATE, STATE_LOST, TAIL } from '../../src/gpu/ring.ts';
 import { CANVAS_WAIT_MS, EGL_BAD_ACCESS, EGL_BAD_CONTEXT, EGL_BAD_SURFACE, GpuSession, WasmMemory, type SessionHost } from '../../src/gpu/session.ts';
@@ -1070,9 +1070,9 @@ function fakeCanvas(gl: WebGL2RenderingContext, name: string) {
   return c;
 }
 
-function session() {
+function session(given: Record<number, unknown> = {}) {
   // The program's colour write mask: a swap writes all of the canvas, then puts it back.
-  const { gl, calls } = fakeGl({ 0x0c23: [true, false, true, false] });
+  const { gl, calls } = fakeGl({ 0x0c23: [true, false, true, false], ...given });
   const own: ReturnType<typeof fakeCanvas>[] = [];
   const captured: [number, number, number, Uint8Array | null][] = [];
   const logs: string[] = [];
@@ -1135,6 +1135,7 @@ describe('gpu: EGL in the worker', () => {
     assert.deepEqual(made, [[0x8058, 64, 32], [0x88f0, 64, 32]]);
     const fb = calls.find(([n]) => n === 'bindFramebuffer')?.[1][1];
     assert.ok(fb, 'its framebuffer bound');
+    const color = calls.find(([n]) => n === 'framebufferRenderbuffer')?.[1][3];
     calls.length = 0;
     w.put(OPS.glBindFramebuffer, [0x8d40, 0]);
     w.put(OPS.glClear, [0x4000]);
@@ -1143,23 +1144,22 @@ describe('gpu: EGL in the worker', () => {
     assert.ok(!calls.some(([n]) => n === 'blitFramebuffer'), 'nothing on the canvas before the swap');
     w.put(OPS.h5Swap, [2]);
     s.serve(rg);
+    // One copy a frame, the canvas's: the colour buffer of the frame stays (screenshot() reads it), another takes its place.
     const blits = calls.filter(([n]) => n === 'blitFramebuffer');
-    assert.equal(blits.length, 2, 'blits back -> front, then front -> canvas');
+    assert.equal(blits.length, 1);
     assert.deepEqual(blits[0][1].slice(0, 8), [0, 0, 64, 32, 0, 0, 64, 32]);
-    assert.deepEqual(blits[1][1].slice(0, 8), [0, 0, 64, 32, 0, 0, 64, 32]);
     const from = calls.findIndex(([n]) => n === 'colorMask');
-    const front = calls[from + 2][1][1];
-    assert.ok(front && front !== fb, 'distinct single-sampled front FBO');
-    // Blit back -> front first, then Chromium's clear-before-blit into the shown canvas (docs/gui.md): all channels, then the mask back.
-    assert.deepEqual(calls.slice(from, from + 10).map(([n, x]) => [n, n === 'bindFramebuffer' ? x[1] : x]), [
+    const next = calls.find(([n]) => n === 'framebufferRenderbuffer')![1][3];
+    assert.ok(next && next !== color, 'another colour buffer for the next frame');
+    // Chromium keeps a blit into a shown canvas only after a clear of it (docs/gui.md): all channels, then the mask back.
+    assert.deepEqual(calls.slice(from, from + 9).map(([n, x]) => [n, n === 'bindFramebuffer' ? x[1] : x]), [
       ['colorMask', [true, true, true, true]],
       ['bindFramebuffer', fb],
-      ['bindFramebuffer', front],
-      ['blitFramebuffer', blits[0][1]],
-      ['bindFramebuffer', front],
       ['bindFramebuffer', null],
       ['clear', [0x4000]],
-      ['blitFramebuffer', blits[1][1]],
+      ['blitFramebuffer', blits[0][1]],
+      ['bindFramebuffer', fb],
+      ['framebufferRenderbuffer', [0x8ca9, 0x8ce0, 0x8d41, next]],
       ['bindFramebuffer', null],
       ['bindFramebuffer', null],
     ]);
@@ -1269,6 +1269,8 @@ describe('gpu: EGL in the worker', () => {
     s.canvas(2, null);
     w.put(OPS.h5CreateSurface, [2, SURFACE_WINDOW, 4, 3]);
     w.put(OPS.h5MakeCurrent, [1, 2, 2]);
+    s.serve(rg);
+    const shown = calls.find(([n]) => n === 'framebufferRenderbuffer')![1][3];
     w.put(OPS.h5Swap, [2]);
     s.serve(rg);
     assert.equal(s.swaps, 1);
@@ -1278,12 +1280,12 @@ describe('gpu: EGL in the worker', () => {
     s.serve(rg);
     calls.length = 0;
 
-    // Static capture answers immediately from the retained front framebuffer, not the canvas (null) or back buffer.
+    // Static capture answers immediately from the colour buffer of the frame shown, not the canvas or the one drawn into now.
     s.capture(21, 2, 4, 3);
     assert.deepEqual(capturing, [21]);
     assert.deepEqual(captured.map(([id, wd, h, px]) => [id, wd, h, px?.length]), [[21, 4, 3, 4 * 3 * 4]]);
-    const readBind = calls.find(([n, a]) => n === 'bindFramebuffer' && a[0] === 0x8ca8);
-    assert.ok(readBind && readBind[1][1] !== null, 'reads from the retained front FBO, not the cleared canvas');
+    assert.deepEqual(calls.filter(([n]) => n === 'framebufferRenderbuffer').map(([, a]) => a[3]), [shown]);
+    assert.equal(calls.filter(([n]) => n === 'deleteFramebuffer').length, 1, 'the framebuffer read through goes');
 
     // Size mismatch (committed wl_buffer already resized, ring still catching up): waits for matching swap.
     s.capture(22, 2, 8, 6);
@@ -1303,12 +1305,34 @@ describe('gpu: EGL in the worker', () => {
     assert.deepEqual(capturing, [21, 22, 23]);
     assert.deepEqual(captured.slice(1).map(([id, wd, h, px]) => [id, wd, h, px?.length]), [[22, 8, 6, 8 * 6 * 4], [23, 8, 6, 8 * 6 * 4]]);
 
-    // Destroying the surface frees its front FBO and color renderbuffer.
+    // Destroying the surface frees its front's colour buffer.
     calls.length = 0;
     w.put(OPS.h5DestroySurface, [2]);
     s.serve(rg);
-    assert.ok(calls.some(([n]) => n === 'deleteFramebuffer'));
-    assert.ok(calls.some(([n]) => n === 'deleteRenderbuffer'));
+    assert.equal(calls.filter(([n]) => n === 'deleteRenderbuffer').length, 1);
+  });
+
+  it('a capture of a multisampled surface resolves the frame shown into a buffer of its own, then frees it', () => {
+    // MAX_SAMPLES 4.
+    const { s, w, rg, calls, captured } = session({ 0x8d57: 4 });
+    w.put(OPS.h5CreateContext, [1, 2, CONTEXT_ANTIALIAS, 4]);
+    s.canvas(2, null);
+    w.put(OPS.h5CreateSurface, [2, SURFACE_WINDOW, 4, 3]);
+    w.put(OPS.h5MakeCurrent, [1, 2, 2]);
+    w.put(OPS.h5Swap, [2]);
+    s.serve(rg);
+    assert.equal(calls.filter(([n]) => n === 'renderbufferStorageMultisample').length, 2, 'the next frame\'s colour buffer is multisampled too');
+    calls.length = 0;
+    s.capture(5, 2, 4, 3);
+    assert.deepEqual(captured.map(([id, wd, h, px]) => [id, wd, h, px?.length]), [[5, 4, 3, 48]]);
+    assert.deepEqual(calls.filter(([n]) => ['blitFramebuffer', 'renderbufferStorage', 'readPixels', 'deleteFramebuffer', 'deleteRenderbuffer'].includes(n)).map(([n]) => n), [
+      'renderbufferStorage',
+      'blitFramebuffer',
+      'readPixels',
+      'deleteFramebuffer',
+      'deleteFramebuffer',
+      'deleteRenderbuffer',
+    ]);
   });
 
   it('a command of no op is the process\'s own doing: its ring is given up and its waits end', () => {

@@ -49,13 +49,16 @@ export interface ProcessMemory {
   bytes(ptr: number, len: number): Uint8Array | null;
 }
 
-/** Single-sampled colour framebuffer holding a window surface's last swapped frame for static screenshot() readback. */
+/**
+ * The colour buffer of a frame a window surface showed (present()): the default framebuffer's colour buffer of that frame,
+ * kept until the surface's next swap, when it becomes the default framebuffer's again.
+ */
 export interface FrontBuffer {
-  fb: WebGLFramebuffer;
   color: WebGLRenderbuffer;
   width: number;
   height: number;
   alpha: boolean;
+  samples: number;
 }
 
 /** GL's errors. */
@@ -728,7 +731,7 @@ export class GlesContext {
    * tasks would be shown half drawn, and its second half drawn over nothing (Emscripten's OFFSCREEN_FRAMEBUFFER is
    * there for the same reason). Name 0 binds it; glGet* name it 0.
    */
-  private back: { fb: WebGLFramebuffer; color: WebGLRenderbuffer; depth: WebGLRenderbuffer | null; width: number; height: number } | null = null;
+  private back: { fb: WebGLFramebuffer; color: WebGLRenderbuffer; depth: WebGLRenderbuffer | null; width: number; height: number; alpha: boolean; samples: number } | null = null;
 
   /** The default framebuffer now (null: the canvas's, a surfaceless context). */
   get defaultFramebuffer(): WebGLFramebuffer | null {
@@ -762,60 +765,88 @@ export class GlesContext {
       // What the process had bound as 0 is this one now; what it had bound of its own stays.
       gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, draw ?? fb);
       gl.bindFramebuffer(gl.READ_FRAMEBUFFER, read ?? fb);
-      this.back = { fb, color, depth, width, height };
+      this.back = { fb, color, depth, width, height, alpha: config.alpha, samples };
     } else {
       storage(b.color, config.alpha ? gl.RGBA8 : gl.RGB8);
       if (b.depth) storage(b.depth, depthFormat);
       b.width = width;
       b.height = height;
+      b.alpha = config.alpha;
+      b.samples = samples;
     }
     gl.bindRenderbuffer(gl.RENDERBUFFER, rb);
   }
 
   /**
-   * Single-sampled colour framebuffer holding a window surface's last swapped frame, so screenshot() can read a static
-   * window without waiting for another eglSwapBuffers (or reading a back buffer the app may already be redrawing).
+   * eglSwapBuffers: the default framebuffer onto the canvas (the process's state stays as it was). Its colour buffer then
+   * stays as it is, the frame shown (what is returned; screenshot() reads it), and `next` (that surface's previous one, or a
+   * new one) becomes the default framebuffer's: no copy more than the canvas's, and EGL_BUFFER_DESTROYED allows it.
    */
-  ensureFront(front: FrontBuffer | null, width: number, height: number, alpha: boolean): FrontBuffer {
-    if (front && front.width === width && front.height === height && front.alpha === alpha) return front;
-    const gl = this.gl;
-    const rb = gl.getParameter(gl.RENDERBUFFER_BINDING) as WebGLRenderbuffer | null;
-    const format = alpha ? gl.RGBA8 : gl.RGB8;
-    if (!front) {
-      const draw = gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING) as WebGLFramebuffer | null;
-      const read = gl.getParameter(gl.READ_FRAMEBUFFER_BINDING) as WebGLFramebuffer | null;
-      const fb = gl.createFramebuffer()!;
-      const color = gl.createRenderbuffer()!;
-      gl.bindRenderbuffer(gl.RENDERBUFFER, color);
-      gl.renderbufferStorage(gl.RENDERBUFFER, format, width, height);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
-      gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, color);
-      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, draw);
-      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, read);
-      front = { fb, color, width, height, alpha };
-    } else {
-      gl.bindRenderbuffer(gl.RENDERBUFFER, front.color);
-      gl.renderbufferStorage(gl.RENDERBUFFER, format, width, height);
-      front.width = width;
-      front.height = height;
-      front.alpha = alpha;
-    }
-    gl.bindRenderbuffer(gl.RENDERBUFFER, rb);
-    return front;
-  }
-
-  /** Frees a window surface's retained front framebuffer (on surface destroy or context switch). */
-  deleteFront(front: FrontBuffer): void {
-    const gl = this.gl;
-    if (gl.isContextLost?.()) return;
-    gl.deleteFramebuffer(front.fb);
-    gl.deleteRenderbuffer(front.color);
-  }
-
-  /** eglSwapBuffers: the default framebuffer onto `front` (if given) and the canvas (the process's state stays as it was). */
-  present(front?: WebGLFramebuffer | null): void {
+  present(next: FrontBuffer | null): FrontBuffer | null {
     const b = this.back;
-    if (!b) return;
+    const gl = this.gl;
+    if (!b || gl.isContextLost?.()) return null;
+    const color = next?.color ?? gl.createRenderbuffer()!;
+    if (!next || next.width !== b.width || next.height !== b.height || next.alpha !== b.alpha || next.samples !== b.samples) {
+      const rb = gl.getParameter(gl.RENDERBUFFER_BINDING) as WebGLRenderbuffer | null;
+      gl.bindRenderbuffer(gl.RENDERBUFFER, color);
+      const format = b.alpha ? gl.RGBA8 : gl.RGB8;
+      if (b.samples > 0) gl.renderbufferStorageMultisample(gl.RENDERBUFFER, b.samples, format, b.width, b.height);
+      else gl.renderbufferStorage(gl.RENDERBUFFER, format, b.width, b.height);
+      gl.bindRenderbuffer(gl.RENDERBUFFER, rb);
+    }
+    const shown: FrontBuffer = { color: b.color, width: b.width, height: b.height, alpha: b.alpha, samples: b.samples };
+    // Chromium 153 clears a canvas's drawing buffer, once shown, when it is next drawn into, but a blit does not count:
+    // from the third frame on, the blit was cleared away (the minimal prototype; docs/gui.md). A clear first does count.
+    this.blitting(b.fb, null, b.width, b.height, () => gl.clear(gl.COLOR_BUFFER_BIT), () => {
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, b.fb);
+      gl.framebufferRenderbuffer(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, color);
+    });
+    b.color = color;
+    return shown;
+  }
+
+  /** `read` with a single-sampled framebuffer of `front`'s frame bound to READ_FRAMEBUFFER (made for it, then deleted). */
+  readFront<T>(front: FrontBuffer, read: (fb: WebGLFramebuffer) => T): T {
+    const gl = this.gl;
+    const draw = gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING) as WebGLFramebuffer | null;
+    const fb = gl.createFramebuffer()!;
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, fb);
+    gl.framebufferRenderbuffer(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, front.color);
+    let resolved: { fb: WebGLFramebuffer; color: WebGLRenderbuffer } | null = null;
+    if (front.samples > 0) {
+      // A multisampled buffer is read once resolved into a single-sampled one.
+      const rb = gl.getParameter(gl.RENDERBUFFER_BINDING) as WebGLRenderbuffer | null;
+      resolved = { fb: gl.createFramebuffer()!, color: gl.createRenderbuffer()! };
+      gl.bindRenderbuffer(gl.RENDERBUFFER, resolved.color);
+      gl.renderbufferStorage(gl.RENDERBUFFER, front.alpha ? gl.RGBA8 : gl.RGB8, front.width, front.height);
+      gl.bindRenderbuffer(gl.RENDERBUFFER, rb);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, resolved.fb);
+      gl.framebufferRenderbuffer(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, resolved.color);
+      this.blitting(fb, resolved.fb, front.width, front.height);
+    }
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, draw);
+    try {
+      return read(resolved?.fb ?? fb);
+    } finally {
+      gl.deleteFramebuffer(fb);
+      if (resolved) {
+        gl.deleteFramebuffer(resolved.fb);
+        gl.deleteRenderbuffer(resolved.color);
+      }
+    }
+  }
+
+  /** Frees a window surface's front buffer (its surface or the surface's context gone). */
+  deleteFront(front: FrontBuffer): void {
+    if (!this.gl.isContextLost?.()) this.gl.deleteRenderbuffer(front.color);
+  }
+
+  /**
+   * `width` × `height` of colour from `from` to `to` (the canvas: null), whatever the process's scissor, rasterizer
+   * discard and colour mask (`first` before it, `after` after it); its framebuffer bindings and those stay as they were.
+   */
+  private blitting(from: WebGLFramebuffer, to: WebGLFramebuffer | null, width: number, height: number, first?: () => void, after?: () => void): void {
     const gl = this.gl;
     const draw = gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING) as WebGLFramebuffer | null;
     const read = gl.getParameter(gl.READ_FRAMEBUFFER_BINDING) as WebGLFramebuffer | null;
@@ -826,18 +857,11 @@ export class GlesContext {
     if (scissor) gl.disable(gl.SCISSOR_TEST);
     if (discard) gl.disable(gl.RASTERIZER_DISCARD);
     gl.colorMask(true, true, true, true);
-    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, b.fb);
-    if (front) {
-      // Blit back -> single-sampled front first (resolving MSAA once if samples > 0), then front -> canvas.
-      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, front);
-      gl.blitFramebuffer(0, 0, b.width, b.height, 0, 0, b.width, b.height, gl.COLOR_BUFFER_BIT, gl.NEAREST);
-      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, front);
-    }
-    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
-    // Chromium 153 clears a canvas's drawing buffer, once shown, when it is next drawn into, but a blit does not count:
-    // from the third frame on, the blit was cleared away (the minimal prototype; docs/gui.md). A clear first does count.
-    gl.clear(gl.COLOR_BUFFER_BIT);
-    gl.blitFramebuffer(0, 0, b.width, b.height, 0, 0, b.width, b.height, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, from);
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, to);
+    first?.();
+    gl.blitFramebuffer(0, 0, width, height, 0, 0, width, height, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+    after?.();
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, read);
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, draw);
     gl.colorMask(mask[0], mask[1], mask[2], mask[3]);
