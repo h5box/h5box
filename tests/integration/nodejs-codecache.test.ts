@@ -23,6 +23,10 @@ describe('Node.js runtime: the code the Node host keeps', { skip }, () => {
       const run = async (...argv: string[]) => {
         const r = await t.exec(['/usr/bin/node', ...argv], { cwd: '/tmp' });
         assert.equal(r.code, 0, r.stderr);
+        // The worker offered its code on its own port before it exited; the exit comes on another. Both waiting at
+        // once, this thread may hear of the exit first (libuv takes them in the order the ports were made): the
+        // rest of what waits is delivered before setImmediate's turn.
+        await new Promise((resolve) => setImmediate(resolve));
         return r.stdout.trim();
       };
       await run('-e', '0');
