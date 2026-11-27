@@ -149,7 +149,10 @@ export class GpuSession {
           if (extended) return;
           extended = true;
           clearTimeout(timer);
-          timer = setTimeout(expire, readbackMs);
+          timer = setTimeout(() => {
+            this.log(`gpu: process ${this.proc.pid}'s frame was not read back within ${readbackMs} ms: the capture gives none`);
+            expire();
+          }, readbackMs);
         },
       });
       this.post({ type: 'capture', id, key });

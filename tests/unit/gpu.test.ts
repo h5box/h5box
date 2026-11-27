@@ -1515,6 +1515,21 @@ describe('gpu: the kernel\'s sessions (/dev/gpu)', () => {
       await flushPort();
       ctx.mock.timers.tick(2000);
       assert.equal(await hung, null);
+      assert.deepEqual(t.logs, ["gpu: process 61's frame was not read back within 5000 ms: the capture gives none"], 'only the readback that ran out is told');
+
+      // 4. The process goes while a readback is under way: none at once, nothing left to fire.
+      const gone = s.capture(1, 1000, 5000);
+      await flushPort();
+      const goneReq = worker.heard.at(-1) as Extract<ToGpu, { type: 'capture' }>;
+      worker.port.postMessage({ type: 'capturing', id: goneReq.id });
+      await flushPort();
+      s.close();
+      assert.equal(await gone, null);
+      ctx.mock.timers.tick(5000);
+      assert.equal(t.logs.length, 1, 'its readback timer went with it');
+      worker.port.postMessage({ type: 'captured', id: goneReq.id, width: 1, height: 1, rgba: Uint8Array.of(1, 2, 3, 4) });
+      await flushPort();
+      assert.equal(await s.capture(1, 1000, 5000), null, 'a closed session captures nothing');
     } finally {
       t.close();
     }
