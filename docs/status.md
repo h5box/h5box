@@ -236,9 +236,6 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
 - **报告的内存是个设定值。** `free`、`/proc/meminfo`、`sysinfo` 报告的总量默认 2 GiB，可用启动选项 `memory` 改；它本身不限制什么，要真的限制用 `boot({ limits: { memoryBytes } })`（报告的总量取两者较小的）。
 - **资源上限的限制**：内存到顶时只让分配失败，不杀进程；默认只限进程数和任务数，跑不可信的负载要同时设 `memoryBytes`（Node 宿主下 fork 炸弹的内存没有别的兜底）；浏览器里量不到 JS 可执行文件（Node）的堆，只有 Node 宿主能给它设堆上限；文件字节只计内存文件系统里 box 自己写的。
 - **agent 工具的限制**：shell 会话的输出不是终端（vim、less、top 不能在 bash 工具里用），要 bash 或 BusyBox 的 shell；远程通道拥塞时输出事件会丢一部分（最终结果完整），断线时被打断的调用结局未知；开着 exec、shell 或 jobs 时，路径限制不构成边界；grep 的正则是 JavaScript 的，没有防回溯，构造的行或很长的行会让一次匹配算上数秒，时间上限要等这一行算完才生效（见 [agent.md](agent.md) 的已知限制）；超过形状上限的通配被拒绝，要模型拆开重试；广域网上没量过。
-- **静止的 GL 窗口截图为空**：截图（`box.display.screenshot`、`desktop_look`）只取 GL 窗口在 1 秒内的下一帧（`display.ts` 的
-  `CAPTURE_MS`），程序不重画时这个窗口在图里是白的。复现：GridCraft 打开工作簿静置 3 秒后截它的窗口，页面与 frame 都只得到 4.3 KB 的白图。
-  `99-display-gridcraft.mjs` 截图时同时把指针移过网格让它重画。
 - **`desktop_input` 动作之间的等待有上限**：一次调用里前一个动作发完，等程序回 `xdg_wm_base.ping` 并出一帧（经输入法提交了文字
   的出两帧）再发下一个，至多 500 ms：动作后不重画的程序每个动作多等 500 ms，输入法文字后只画一帧的程序（如 foot）等满 500 ms；一帧超过
   500 ms 的程序照样往下做，前后动作可能落进同一帧而乱序。见 [display.md](display.md) 的 `input()` 与 `sync`。

@@ -86,14 +86,8 @@ async function paintedWindow(p, expectedTitle) {
     const w = windows.find((win) => (expectedTitle ? win.title === expectedTitle : Boolean(win.title)));
     if (!w && pid && !(await window.box.processes()).some((proc) => proc.pid === pid)) throw new Error('gridcraft.desktop quit before painting');
     if (!w) return { titles: windows.map((win) => win.title), colors: 0 };
-    // A screenshot takes a GL window's next frame (CAPTURE_MS), and GridCraft draws only when something changes: the
-    // pointer moving over the grid while the screenshot waits makes one (input wants a look at the screen first).
-    if (!window.gridCraftNudge) await window.agent.runTool(window.kit, 'desktop_look', { action: 'windows' });
-    window.gridCraftNudge = (window.gridCraftNudge ?? 0) + 1;
-    const taken = window.agent.runTool(window.kit, 'desktop_look', { action: 'screenshot', window: w.id });
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    await window.agent.runTool(window.kit, 'desktop_input', { actions: [{ type: 'move', x: 400 + (window.gridCraftNudge % 2) * 20, y: 400 }] });
-    const shot = await taken;
+    // GridCraft draws only when something changes: the screenshot reads the last frame it showed (docs/display.md).
+    const shot = await window.agent.runTool(window.kit, 'desktop_look', { action: 'screenshot', window: w.id });
     if (shot.isError || !shot.images?.length) return { window: w, colors: 0 };
     const bitmap = await createImageBitmap(new Blob([shot.images[0].data], { type: shot.images[0].mimeType }));
     const canvas = new OffscreenCanvas(100, 100);

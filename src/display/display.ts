@@ -3586,9 +3586,9 @@ export class Display implements ClientHost {
   }
 
   /**
-   * The pictures of the surfaces among `surfaces` that GPU workers draw: their next frames, asked of their workers at
-   * once (a frame is on a canvas, not in memory). A surface whose program shows no frame within CAPTURE_MS (it
-   * draws only when something changes), or one of another size by then, is left out of the picture.
+   * The pictures of the surfaces among `surfaces` that GPU workers draw: their last presented frame of this buffer's
+   * size (or the next one if none was presented at this size yet), asked of their workers at once. A surface that never
+   * presents a frame of this size within CAPTURE_MS is left out of the picture.
    */
   private async captures(surfaces: Surface[]): Promise<Map<Surface, Pixels>> {
     const got = new Map<Surface, Pixels>();
@@ -3596,7 +3596,7 @@ export class Display implements ClientHost {
       surfaces.map(async (s) => {
         const b = s.buffer;
         if (!b?.gpu) return;
-        const r = await b.gpu.link.capture(b.gpu.key, CAPTURE_MS);
+        const r = await b.gpu.link.capture(b.gpu.key, CAPTURE_MS, { width: b.width, height: b.height });
         if (!r || r.width !== b.width || r.height !== b.height) {
           this.log_(`display: process ${s.client.pid} showed no frame of a surface it draws with EGL within ${CAPTURE_MS} ms: the picture leaves it out`);
           return;

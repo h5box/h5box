@@ -586,7 +586,7 @@ cargo 编译 5 分 29 秒，其中桌面版最后的 fat LTO 链接约 2 分 18 
 - 内置选择框：另存为与打开在 1200×900 的窗口里居中，“File name”框在窗口的 (468–659, 452)；字段名仍是英文（与 WordCraft 相同）。
 - 剪贴板：复制单元格给出纯文本与 HTML；外部写入后 Ctrl+V 要等 Wayland 的 offer 读完，标题出现“— Edited”后再保存。
 - 每个工作簿一个窗口（DocWindows）：Ctrl+N 与“打开”都新开一个 Wayland 窗口，第二个窗口能画、能关，进程不退。
-- 截图取 GL 窗口的下一帧（`CAPTURE_MS` 1 秒），GridCraft 静止时不出帧，窗口在截图里是空的；测试先把指针移到网格上让它重画。
+- GridCraft 静止时不出帧；截图读 GL 窗口最后交换的那一帧（[display.md](display.md)“OpenGL ES 的窗口”），静止时也截得到。
 - `xkbcommon` 报找不到 `zh_CN.UTF-8` 的 Compose 文件，只影响死键组合，与 WordCraft 相同。
 
 

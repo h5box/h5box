@@ -2542,13 +2542,17 @@ describe('display: keyboard', () => {
 /** A host whose processes have GPU workers of the test's: what each was told (canvases), and what it gives for a capture. */
 class GpuHost extends FakeHost {
   readonly told: { pid: number; key: number; canvas: unknown }[] = [];
+  readonly capturedSizes: ({ width: number; height: number } | undefined)[] = [];
   frame: ((key: number) => { width: number; height: number; rgba: Uint8Array } | null) | null = null;
   readonly workers = new Set<number>();
   gpu(pid: number): GpuLink | null {
     if (!this.workers.has(pid)) return null;
     return {
       canvas: (key, canvas) => void this.told.push({ pid, key, canvas }),
-      capture: async (key) => this.frame?.(key) ?? null,
+      capture: async (key, _ms, size) => {
+        this.capturedSizes.push(size);
+        return this.frame?.(key) ?? null;
+      },
     };
   }
 }
@@ -2653,6 +2657,7 @@ describe('display: surfaces GPU workers draw (h5box_gpu_v1)', () => {
     // The worker's frame: RGBA as GL has it, rows top to bottom.
     host.frame = () => ({ width: 2, height: 1, rgba: Uint8Array.of(255, 0, 0, 255, 0, 0, 255, 255) });
     const img = decodePng(await display.screenshot());
+    assert.deepEqual(host.capturedSizes, [{ width: 2, height: 1 }]);
     assert.deepEqual([pixel(img, 0, 0), pixel(img, 1, 0), pixel(img, 2, 0)], [[255, 0, 0, 255], [0, 0, 255, 255], [0x20, 0x20, 0x20, 255]]);
     host.frame = null;
     const none = decodePng(await display.screenshot());

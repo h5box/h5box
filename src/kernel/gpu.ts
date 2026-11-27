@@ -127,10 +127,11 @@ export class GpuSession {
   }
 
   /**
-   * For the display: window surface `key`'s next frame, RGBA; null if it is gone, no frame is presented within `ms`,
-   * or readback (mapAsync / readPixels) does not finish within `readbackMs` once the frame arrives.
+   * For the display: window surface `key`'s last presented frame (matching `size`, if given), or its next frame if none
+   * was presented yet, RGBA; null if it is gone, no frame arrives within `ms`, or readback (mapAsync / readPixels) does
+   * not finish within `readbackMs` once the frame is ready.
    */
-  capture(key: number, ms: number, readbackMs = CAPTURE_READBACK_MS): Promise<{ width: number; height: number; rgba: Uint8Array } | null> {
+  capture(key: number, ms: number, size?: { width: number; height: number }, readbackMs = CAPTURE_READBACK_MS): Promise<{ width: number; height: number; rgba: Uint8Array } | null> {
     if (this.closed) return Promise.resolve(null);
     const id = this.nextCapture++;
     return new Promise((resolve) => {
@@ -155,7 +156,7 @@ export class GpuSession {
           }, readbackMs);
         },
       });
-      this.post({ type: 'capture', id, key });
+      this.post({ type: 'capture', id, key, ...(size && { width: size.width, height: size.height }) });
     });
   }
 

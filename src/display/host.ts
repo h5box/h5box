@@ -92,6 +92,9 @@ export interface BoxFiles {
 export interface GpuLink {
   /** Window surface `key`'s canvas on the page, which goes to the worker (null: none, no page shows the display). */
   canvas(key: number, canvas: OffscreenCanvas | null): void;
-  /** Window surface `key`'s next frame: RGBA as its drawing buffer holds it (premultiplied), rows top to bottom; null if none comes within `ms`. */
-  capture(key: number, ms: number): Promise<{ width: number; height: number; rgba: Uint8Array } | null>;
+  /**
+   * Window surface `key`'s last presented frame (matching `size`, if given), or its next frame if none was presented at
+   * that size yet: RGBA as its drawing buffer holds it (premultiplied), rows top to bottom; null if none comes within `ms`.
+   */
+  capture(key: number, ms: number, size?: { width: number; height: number }): Promise<{ width: number; height: number; rgba: Uint8Array } | null>;
 }
