@@ -330,4 +330,47 @@ describe('agent: the desktop tools', () => {
       [true, CLAUDE_COMPUTER_HALT],
     ]);
   });
+
+  it('sends ASCII type as keyboard keys and syncs consecutive actions in one desktop_input call', async () => {
+    const { ops, sent } = fakeDisplay({ width: 1280, height: 800, scale: 1 });
+    const kit = new FakeKit(ops);
+    await runTool(kit, 'desktop_look', { action: 'windows' });
+
+    // Shortcut followed by ASCII type: ASCII goes as key events (same channel as shortcuts), and the shortcut syncs first.
+    const r1 = await runTool(kit, 'desktop_input', { actions: [{ type: 'key', keys: 'ctrl+a' }, { type: 'type', text: 'Hi!' }] });
+    assert.equal(r1.isError, false, r1.content);
+    assert.equal(sent.length, 2);
+    assert.equal(sent[0].options.sync, true, 'shortcut before type syncs');
+    assert.equal(sent[1].options.sync, undefined, 'last action does not sync');
+    assert.equal(sent[1].events.every((e) => e.type === 'key'), true, `ASCII type uses keys, not text: ${JSON.stringify(sent[1].events)}`);
+    assert.deepEqual(sent[1].events, [
+      { type: 'key', key: 'ShiftLeft', pressed: true },
+      { type: 'key', key: 'KeyH', pressed: true },
+      { type: 'key', key: 'KeyH', pressed: false },
+      { type: 'key', key: 'ShiftLeft', pressed: false },
+      { type: 'key', key: 'KeyI', pressed: true },
+      { type: 'key', key: 'KeyI', pressed: false },
+      { type: 'key', key: 'ShiftLeft', pressed: true },
+      { type: 'key', key: 'Digit1', pressed: true },
+      { type: 'key', key: 'Digit1', pressed: false },
+      { type: 'key', key: 'ShiftLeft', pressed: false },
+    ]);
+
+    // Shortcut followed by non-ASCII type: text goes via text input, and the preceding shortcut syncs so both stay ordered.
+    sent.length = 0;
+    const r2 = await runTool(kit, 'desktop_input', { actions: [{ type: 'key', keys: 'ctrl+a' }, { type: 'type', text: '报表.xlsx' }] });
+    assert.equal(r2.isError, false, r2.content);
+    assert.equal(sent.length, 2);
+    assert.equal(sent[0].options.sync, true, 'shortcut before non-ASCII type syncs');
+    assert.deepEqual(sent[1].events, [{ type: 'text', text: '报表.xlsx' }]);
+    assert.equal(sent[1].options.sync, undefined);
+
+    // No sync on move, before explicit wait, or on a single/last action.
+    sent.length = 0;
+    const r3 = await runTool(kit, 'desktop_input', {
+      actions: [{ type: 'move', x: 10, y: 10 }, { type: 'key', keys: 'a' }, { type: 'wait', ms: 0 }, { type: 'key', keys: 'b' }],
+    });
+    assert.equal(r3.isError, false, r3.content);
+    assert.deepEqual(sent.map((s) => s.options.sync ?? false), [false, false, false]);
+  });
 });

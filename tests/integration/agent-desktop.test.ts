@@ -299,4 +299,230 @@ describe('agent: the desktop tools', { skip: !ready && 'needs python3 and python
       }
     }
   });
+
+  it('delivers shortcut + type and type + shortcut + type strictly in order in one desktop_input call (local and remote)', async () => {
+    // Models a Wayland toolkit (like craft-libs TextField / craft-dialogs) that processes zwp_text_input_v3 commits
+    // before wl_keyboard edit shortcuts and wl_keyboard character keys within a single dispatch/frame: if Ctrl+A and
+    // text arrive in the same frame on separate channels, the text is appended instead of replacing the selection.
+    const ORDER_CLIENT_PY = `
+import os, select, socket, struct, sys
+sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+sock.connect(os.path.join(os.environ['XDG_RUNTIME_DIR'], os.environ['WAYLAND_DISPLAY']))
+u = lambda *a: struct.pack('<%dI' % len(a), *a)
+i = lambda *a: struct.pack('<%di' % len(a), *a)
+def s(t):
+    b = t.encode() + b'\\0'
+    return u(len(b)) + b + b'\\0' * (-len(b) % 4)
+nid = [1]
+def new():
+    nid[0] += 1
+    return nid[0]
+def send(obj, op, p=b'', fds=()):
+    m = u(obj, ((8 + len(p)) << 16) | op) + p
+    if fds:
+        sock.sendmsg([m], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, struct.pack('<%di' % len(fds), *fds))])
+    else:
+        sock.sendall(m)
+buf = bytearray()
+fds = []
+def read_more():
+    data, anc, _, _ = sock.recvmsg(65536, socket.CMSG_SPACE(64 * 4))
+    if not data:
+        sys.exit(0)
+    buf.extend(data)
+    for lvl, typ, c in anc:
+        if lvl == socket.SOL_SOCKET and typ == socket.SCM_RIGHTS:
+            fds.extend(struct.unpack('<%di' % (len(c) // 4), c[:len(c) - len(c) % 4]))
+def drain_events():
+    ev = []
+    while len(buf) >= 8:
+        obj, word = struct.unpack_from('<II', buf)
+        sz, op = word >> 16, word & 0xffff
+        if len(buf) < sz:
+            break
+        ev.append((obj, op, bytes(buf[8:sz])))
+        del buf[:sz]
+    return ev
+def str_at(p, at=0):
+    n = struct.unpack_from('<I', p, at)[0]
+    return p[at + 4:at + 4 + n - 1].decode()
+kind = {1: 'display'}
+globals_ = {}
+done = set()
+configures = []
+def handle_setup(obj, op, p):
+    k = kind.get(obj)
+    if k == 'registry' and op == 0:
+        name, n = struct.unpack_from('<II', p)
+        iface = p[8:8 + n - 1].decode()
+        globals_[iface] = (name, struct.unpack_from('<I', p, 8 + ((n + 3) & ~3))[0])
+    elif k == 'callback':
+        done.add(obj)
+    elif k == 'xdg_surface' and op == 0:
+        configures.append(struct.unpack_from('<I', p)[0])
+    elif k == 'keyboard' and op == 0:
+        os.close(fds.pop(0))
+    elif k == 'ti' and op == 0:
+        send(ti, 1)
+        send(ti, 7)
+        print('ready', flush=True)
+def roundtrip():
+    cb = new()
+    kind[cb] = 'callback'
+    send(1, 0, u(cb))
+    while cb not in done:
+        if not buf:
+            read_more()
+        for e in drain_events():
+            handle_setup(*e)
+reg = new()
+kind[reg] = 'registry'
+send(1, 1, u(reg))
+roundtrip()
+def bind(iface, ver, k):
+    o = new()
+    kind[o] = k
+    send(reg, 0, u(globals_[iface][0]) + s(iface) + u(ver) + u(o))
+    return o
+comp = bind('wl_compositor', 4, 'comp')
+shm = bind('wl_shm', 1, 'shm')
+wm = bind('xdg_wm_base', 1, 'wm')
+seat = bind('wl_seat', 5, 'seat')
+kb = new()
+kind[kb] = 'keyboard'
+send(seat, 1, u(kb))
+ti = new()
+kind[ti] = 'ti'
+send(bind('zwp_text_input_manager_v3', 1, 'tim'), 1, u(ti) + u(seat))
+surf, xs, top = new(), new(), new()
+kind[surf], kind[xs], kind[top] = 'surf', 'xdg_surface', 'top'
+send(comp, 0, u(surf))
+send(wm, 2, u(xs) + u(surf))
+send(xs, 1, u(top))
+send(top, 2, s('order-editor'))
+send(top, 3, s('org.test.order'))
+send(surf, 6)
+while not configures:
+    read_more()
+    for e in drain_events():
+        handle_setup(*e)
+send(xs, 4, u(configures.pop()))
+fd = os.memfd_create('buf', os.MFD_CLOEXEC)
+os.ftruncate(fd, 40 * 30 * 4)
+pool, b = new(), new()
+send(shm, 0, u(pool) + i(40 * 30 * 4), [fd])
+os.close(fd)
+send(pool, 0, u(b) + i(0) + i(40) + i(30) + i(160) + u(0))
+send(pool, 1)
+send(surf, 1, u(b) + i(0) + i(0))
+send(surf, 6)
+roundtrip()
+# Minimal evdev -> ASCII map for our test characters.
+KEYS = {
+    16:'q',17:'w',18:'e',19:'r',20:'t',21:'y',22:'u',23:'i',24:'o',25:'p',
+    30:'a',31:'s',32:'d',33:'f',34:'g',35:'h',36:'j',37:'k',38:'l',
+    44:'z',45:'x',46:'c',47:'v',48:'b',49:'n',50:'m',52:'.',57:' ',
+}
+text = 'old.xlsx'
+sel = (len(text), len(text))
+ctrl = False
+pending_commit = None
+def replace_sel(ins):
+    global text, sel
+    lo, hi = min(sel), max(sel)
+    text = text[:lo] + ins + text[hi:]
+    pos = lo + len(ins)
+    sel = (pos, pos)
+while True:
+    read_more()
+    # Read everything currently buffered on the socket as one frame/dispatch batch.
+    while select.select([sock], [], [], 0.005)[0]:
+        read_more()
+    evs = drain_events()
+    ime_commits = []
+    edit_cmds = []
+    typed_chars = []
+    dirty = False
+    for obj, op, p in evs:
+        k = kind.get(obj)
+        if k == 'top' and op == 1:
+            sys.exit(0)
+        elif k == 'wm' and op == 0:
+            send(obj, 3, p[:4])
+        elif k == 'keyboard' and op == 0:
+            os.close(fds.pop(0))
+        elif k == 'ti' and op == 0:
+            send(ti, 1)
+            send(ti, 7)
+            print('ready', flush=True)
+        elif k == 'ti' and op == 3:
+            pending_commit = str_at(p)
+        elif k == 'ti' and op == 5:
+            if pending_commit is not None:
+                ime_commits.append(pending_commit)
+                pending_commit = None
+        elif k == 'keyboard' and op == 3:
+            code, state = struct.unpack_from('<II', p, 8)
+            if code in (29, 97):
+                ctrl = (state == 1)
+            elif state == 1:
+                if ctrl and code == 30:
+                    edit_cmds.append('select_all')
+                elif not ctrl and code in KEYS:
+                    typed_chars.append(KEYS[code])
+    # Same pass order as craft-libs text_adapter.rs:
+    # 1. IME commits (zwp_text_input_v3) first,
+    # 2. edit commands (Ctrl+A -> SelectAll) second,
+    # 3. plain keyboard text (wl_keyboard) third.
+    for s_in in ime_commits:
+        replace_sel(s_in)
+        dirty = True
+    for cmd in edit_cmds:
+        if cmd == 'select_all':
+            sel = (0, len(text))
+            dirty = True
+    for ch in typed_chars:
+        replace_sel(ch)
+        dirty = True
+    if dirty:
+        print('buf=' + text, flush=True)
+        send(surf, 6)
+`;
+    await box.writeFile('/tmp/wl-order.py', ORDER_CLIENT_PY);
+    const started = await manage(kit, { action: 'run', command: 'python3 /tmp/wl-order.py' });
+    const winId = Number(/New: window (\d+) "order-editor"/.exec(started.content)?.[1]);
+    assert.ok(winId, started.content);
+    const orderJob = Number(/job (\d+)/.exec(started.content)![1]);
+    const seen = { text: '' };
+    await printed(kit, orderJob, /^ready$/m, seen);
+    const { hub, page, remote } = await serveWith(['shell', 'jobs', 'read', 'display']);
+    try {
+      // 1. Local: Ctrl+A followed immediately by ASCII type replaces old.xlsx (not old.xlsxnew.xlsx).
+      const r1 = await input(kit, { actions: [{ type: 'key', keys: 'ctrl+a' }, { type: 'type', text: 'new.xlsx' }] });
+      assert.equal(r1.isError, false, r1.content);
+      await printed(kit, orderJob, /^buf=new\.xlsx$/m, seen);
+
+      // 2. Local: Ctrl+A followed immediately by non-ASCII (IME) type replaces new.xlsx (not new.xlsx报表.xlsx).
+      const r2 = await input(kit, { actions: [{ type: 'key', keys: 'ctrl+a' }, { type: 'type', text: '报表.xlsx' }] });
+      assert.equal(r2.isError, false, r2.content);
+      await printed(kit, orderJob, /^buf=报表\.xlsx$/m, seen);
+
+      // 3. Remote: type + Ctrl+A + type in a single call replaces alpha with beta (not alphabeta).
+      const r3 = await input(remote, {
+        actions: [{ type: 'key', keys: 'ctrl+a' }, { type: 'type', text: 'alpha' }, { type: 'key', keys: 'ctrl+a' }, { type: 'type', text: 'beta' }],
+      });
+      assert.equal(r3.isError, false, r3.content);
+      await printed(kit, orderJob, /^buf=beta$/m, seen);
+
+      // 4. Remote: Ctrl+A followed immediately by non-ASCII type over remote channel.
+      const r4 = await input(remote, { actions: [{ type: 'key', keys: 'ctrl+a' }, { type: 'type', text: '中文.xlsx' }] });
+      assert.equal(r4.isError, false, r4.content);
+      await printed(kit, orderJob, /^buf=中文\.xlsx$/m, seen);
+    } finally {
+      await page.close();
+      hub.close();
+      await manage(kit, { action: 'close', window: winId });
+      await look(kit, { action: 'wait', until: 'closes', window: winId, timeout_ms: 20000 });
+    }
+  });
 });

@@ -4221,3 +4221,97 @@ describe("display: an agent's new windows while the user operates (docs/display.
     }
   });
 });
+
+describe('display: synced input (InputOptions.sync)', () => {
+  it('sends xdg_wm_base.ping with the batch and waits until pong is followed by a window surface commit', async () => {
+    const { host, display } = start({ width: 200, height: 200 });
+    const c = await connect(host);
+    const ids = await c.setup();
+    const kb = c.id('wl_keyboard');
+    c.request(ids.seat, 'get_keyboard', [kb]);
+    const w = await c.window(host, ids, 40, 30, solid(40, 30, RED));
+    // Also create a cursor surface to ensure cursor commits do not satisfy the frame sync.
+    const cursor = c.id('wl_surface');
+    c.request(ids.compositor, 'create_surface', [cursor]);
+    const ptr = c.id('wl_pointer');
+    c.request(ids.seat, 'get_pointer', [ptr]);
+    c.events();
+
+    let resolved = false;
+    const synced = display.input(
+      [{ type: 'key', key: 'ControlLeft', pressed: true }, { type: 'key', key: 'KeyA', pressed: true }, { type: 'key', key: 'KeyA', pressed: false }, { type: 'key', key: 'ControlLeft', pressed: false }],
+      { source: 'agent', sync: true },
+    ).then(() => {
+      resolved = true;
+    });
+    await tick();
+    const sent = c.events();
+    const ping = sent.find((e) => e.id === ids.wm && e.name === 'ping');
+    assert.ok(ping, `expected xdg_wm_base.ping in batch: ${JSON.stringify(sent.map((e) => `${e.iface}.${e.name}`))}`);
+    const lastKey = sent.findLastIndex((e) => e.id === kb && (e.name === 'key' || e.name === 'modifiers'));
+    const pingAt = sent.indexOf(ping);
+    assert.ok(pingAt > lastKey, 'ping is sent after the input events');
+    assert.equal(resolved, false, 'waits before pong');
+
+    // A stale window commit arriving BEFORE pong must not resolve sync.
+    c.request(w.surface, 'commit');
+    await tick();
+    assert.equal(resolved, false, 'commit before pong does not resolve');
+
+    // Pong alone (e.g., winit waiting for a frame callback before running RedrawRequested) must not resolve sync yet.
+    c.request(ids.wm, 'pong', [ping.args[0]]);
+    await tick();
+    assert.equal(resolved, false, 'pong alone does not resolve before the window commits');
+
+    // A non-window surface commit after pong does not resolve sync.
+    c.request(cursor, 'commit');
+    await tick();
+    assert.equal(resolved, false, 'non-window commit does not resolve');
+
+    // Window surface commit after pong resolves sync immediately.
+    c.request(w.surface, 'commit');
+    await synced;
+    assert.equal(resolved, true);
+
+    // Invalid sync option is rejected.
+    assert.throws(() => display.input([], { sync: 'yes' as never }), { errno: 22 });
+  });
+
+  it('wakes sync immediately when the client disconnects or the user takes over, and bounds silence by timeout', async () => {
+    const { host, display } = start({ width: 200, height: 200 });
+    const p = attachPage(display);
+    try {
+      const c = await connect(host);
+      const ids = await c.setup();
+      await c.window(host, ids, 40, 30, solid(40, 30, RED));
+      c.events();
+
+      // User input wakes pending sync immediately without waiting for timeout.
+      const t0 = performance.now();
+      const s1 = display.input([{ type: 'key', key: 'KeyA', pressed: true }, { type: 'key', key: 'KeyA', pressed: false }], { source: 'agent', sync: true });
+      await tick();
+      p.fromPage({ type: 'input', events: [{ type: 'pointer', x: 5, y: 5 }] });
+      await s1;
+      assert.ok(performance.now() - t0 < 200, 'user takeover wakes sync promptly');
+
+      // Client disconnect wakes pending sync immediately (use non-agent call so quiet time does not block).
+      const t1 = performance.now();
+      const s2 = display.input([{ type: 'key', key: 'KeyB', pressed: true }, { type: 'key', key: 'KeyB', pressed: false }], { sync: true });
+      await tick();
+      c.conn.close();
+      await s2;
+      assert.ok(performance.now() - t1 < 200, 'client disconnect wakes sync promptly');
+
+      // Silent client that never answers ping resolves cleanly after timeout without hanging.
+      const silent = await connect(host, 8);
+      const sIds = await silent.setup();
+      await silent.window(host, sIds, 40, 30, solid(40, 30, BLUE));
+      const t2 = performance.now();
+      await display.input([{ type: 'key', key: 'KeyC', pressed: true }, { type: 'key', key: 'KeyC', pressed: false }], { sync: true });
+      assert.ok(performance.now() - t2 >= 200, 'waited for silent client until timeout');
+    } finally {
+      p.close();
+      display.detach();
+    }
+  });
+});

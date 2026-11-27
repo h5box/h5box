@@ -493,7 +493,7 @@ async def run_in_box(run_id: str, command: str) -> str:
 | `notes` | — | （无）：环境说明，不受路径限制 |
 | `display.info`、`display.windows`、`display.operator` | display（默认不允许） | （无）：`box.display.info()`、`windows()`、`operator()` 的结果 |
 | `display.capture` | display | `window`、`region`、`maxSide`、`maxBytes`、`maxPixels`（正整数）：页面截图、按上限缩小（字节超了在页面里转 JPEG），图的字节走 DATA 帧（同 `files.read` 的图），结果 `{ image: { mimeType, width, height, bytes }, area, output, windows }`；服务器一侧从字节核对类型与大小。页面不给图时回 `tool` 类错误 |
-| `display.input` | display | `events`（`box.display.input()` 的事件），`output`（可无）：一律当 agent 的输入（`source: 'agent'`，服务器说什么都一样），用户优先；被拒是 `box` 类错误 `EBUSY`、`ECANCELED`、`ESTALE` |
+| `display.input` | display | `events`（`box.display.input()` 的事件），`output`（可无），`sync`（可选布尔，同 `DisplayInputOptions.sync`）：一律当 agent 的输入（`source: 'agent'`，服务器说什么都一样），用户优先；被拒是 `box` 类错误 `EBUSY`、`ECANCELED`、`ESTALE` |
 | `display.update`、`display.close` | display | `window`，`change`（`update`），`output`（可无）：同上，当 agent 的窗口操作 |
 | `display.readClipboard`、`display.writeClipboard` | display | （无）；`text`：剪贴板的文本 |
 | `display.wait` | display | `until`（`appears`、`closes`、`changes`），`match`（`{ id, title, appId, except }`），`timeoutMs`（至多 60000）：可取消，取消时以当时的窗口回答 |

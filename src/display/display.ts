@@ -158,11 +158,14 @@ export type InputEvent =
 /**
  * Whose call it is (input(), update(), close()): `source: 'agent'`, an agent's, which the user's input comes before
  * (arbiter.ts: EBUSY, ECANCELED); none, the embedder's own. `output`: the output the call's coordinates were worked out
- * for (as capture() gave it): ESTALE, and nothing done, if it is another now.
+ * for (as capture() gave it): ESTALE, and nothing done, if it is another now. `sync` (input() alone): wait for the
+ * target client to answer xdg_wm_base.ping and commit a window surface after this batch (bounded by SYNC_MS), so a
+ * later batch on another protocol (wl_keyboard vs zwp_text_input_v3) or next frame cannot overtake it.
  */
 export interface InputOptions {
   source?: 'agent';
   output?: { width: number; height: number; scale: number };
+  sync?: boolean;
 }
 
 /** A picture capture() took, with what was on the output then. */
@@ -301,6 +304,8 @@ interface GpuSurface {
 
 /** How long screenshot() waits for a GPU worker's next frame of a surface before leaving the surface out. */
 const CAPTURE_MS = 1000;
+/** How long input(..., { sync: true }) waits for a client's pong and window commit before going on. */
+const SYNC_MS = 500;
 
 /** Pixels to draw: rows of `stride` bytes, B G R A (A unused for XRGB8888), premultiplied. */
 interface Pixels {
@@ -786,6 +791,10 @@ export class Display implements ClientHost {
   private operatorWatcher: ((operator: Operator) => void) | null = null;
   private operatorTold = '';
   private operatorTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Each client's live xdg_wm_base resources, for ping/pong round trips (waitSynced). */
+  private readonly wmBases = new Map<Client, Set<Resource>>();
+  /** Pending input(..., { sync: true }) waits: resolved on matching pong + subsequent window commit, user takeover, disconnect or SYNC_MS. */
+  private readonly syncWaiters = new Set<{ client: Client; serial: number; ponged: boolean; done(): void }>();
 
   constructor(host: DisplayHost, options: DisplayOptions = {}, log: (message: string) => void = () => {}) {
     this.host = host;
@@ -855,6 +864,8 @@ export class Display implements ClientHost {
   gone(client: Client): void {
     this.clients.delete(client);
     this.seats.delete(client);
+    this.wmBases.delete(client);
+    for (const w of [...this.syncWaiters]) if (w.client === client) w.done();
   }
 
   log(message: string): void {
@@ -932,13 +943,22 @@ export class Display implements ClientHost {
         res.impl.release = () => res.destroy();
         this.postOutput(res);
         break;
-      case 'xdg_wm_base':
+      case 'xdg_wm_base': {
+        let set = this.wmBases.get(res.client);
+        if (!set) this.wmBases.set(res.client, (set = new Set()));
+        set.add(res);
+        res.onDestroy = () => {
+          set.delete(res);
+          if (!set.size) this.wmBases.delete(res.client);
+        };
         res.impl = {
           destroy: () => res.destroy(),
           create_positioner: (p: Resource) => this.newPositioner(p),
           get_xdg_surface: (x: Resource, s: Resource) => this.newXdgSurface(res, x, this.surfaces.get(s)!),
+          pong: (serial: number) => this.onPong(res.client, serial),
         };
         break;
+      }
       case 'wl_data_device_manager':
         this.clipboard.bind(res);
         break;
@@ -1536,6 +1556,7 @@ export class Display implements ClientHost {
       this.frames.push(...st.frames);
       this.scheduleFrames();
     }
+    if (w || before) this.onClientCommit(s.client);
   }
 
   /**
@@ -3091,22 +3112,60 @@ export class Display implements ClientHost {
   }
 
   /**
-   * Feeds input, in order, as a page's would come; resolves once the drops among it (and before it) are done. An
+   * Feeds input, in order, as a page's would come; resolves once the drops among it (and before it) are done, and with
+   * `sync`, once the target client has answered xdg_wm_base.ping and committed a window surface (or SYNC_MS passed). An
    * agent's (InputOptions) may be refused, whole: EBUSY, ECANCELED (arbiter.ts), ESTALE (another output).
    */
   input(events: InputEvent[], options?: InputOptions): Promise<void> {
     const agent = this.fromAgent(options);
     this.feed(events, false);
     if (agent) this.agentDid(events);
-    return this.dropping;
+    const target = options?.sync ? (this.keyboardOn?.client ?? this.pointerOn?.client ?? null) : null;
+    const synced = target ? this.waitSynced(target) : null;
+    return synced ? this.dropping.then(() => synced) : this.dropping;
+  }
+
+  /**
+   * Waits for `client` to read the events just queued (xdg_wm_base.ping -> pong) and then commit a window surface (one
+   * UI frame), bounded by SYNC_MS; wakes early if the client goes or the user takes over. Flushing here writes the
+   * input events and ping together in one socket send so they arrive in strict wire order.
+   */
+  private waitSynced(client: Client): Promise<void> {
+    const wm = this.wmBases.get(client)?.values().next().value;
+    if (!wm || client.dead) {
+      client.flush();
+      return Promise.resolve();
+    }
+    const serial = ++this.serial;
+    wm.post('ping', serial);
+    client.flush();
+    return new Promise((resolve) => {
+      const done = (): void => {
+        clearTimeout(timer);
+        if (this.syncWaiters.delete(waiter)) resolve();
+      };
+      const waiter = { client, serial, ponged: false, done };
+      const timer = setTimeout(done, SYNC_MS);
+      (timer as { unref?: () => void }).unref?.();
+      this.syncWaiters.add(waiter);
+    });
+  }
+
+  private onPong(client: Client, serial: number): void {
+    for (const w of this.syncWaiters) if (w.client === client && w.serial === serial) w.ponged = true;
+  }
+
+  private onClientCommit(client: Client): void {
+    for (const w of [...this.syncWaiters]) if (w.client === client && w.ponged) w.done();
   }
 
   /** Whether a call is an agent's (and taken now): EINVAL for options that are none, the arbiter's refusal, ESTALE. */
   private fromAgent(options: InputOptions | undefined): boolean {
     if (options === undefined) return false;
     if (typeof options !== 'object' || options === null) throw new DisplayError(EINVAL, 'the options are not an object');
-    const { source, output } = options;
+    const { source, output, sync } = options;
     if (source !== undefined && source !== 'agent') throw new DisplayError(EINVAL, `source: not 'agent': ${String(source)}`);
+    if (sync !== undefined && typeof sync !== 'boolean') throw new DisplayError(EINVAL, 'sync must be a boolean');
     if (source) {
       this.agentSeen = true;
       const refused = this.arbiter.refusal();
@@ -3132,6 +3191,7 @@ export class Display implements ClientHost {
   private fromUser(events: InputEvent[]): void {
     const before = this.arbiter.user(events);
     if (before.length) this.feed(before, true);
+    for (const w of [...this.syncWaiters]) w.done();
     this.tellOperator();
   }
 

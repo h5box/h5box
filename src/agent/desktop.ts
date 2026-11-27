@@ -89,6 +89,19 @@ function combo(codes: string[], times = 1): InputEvent[] {
   return Array.from({ length: times }, () => [...down, ...up]).flat();
 }
 
+/** Key events typing `text` on the display's US keymap, or null when any character needs an input method. */
+function typeKeys(text: string): InputEvent[] | null {
+  const out: InputEvent[] = [];
+  for (const ch of text) {
+    const k = keyFor(ch);
+    if (!k) return null;
+    if (k.shift) out.push({ type: 'key', key: 'ShiftLeft', pressed: true });
+    out.push({ type: 'key', key: k.code, pressed: true }, { type: 'key', key: k.code, pressed: false });
+    if (k.shift) out.push({ type: 'key', key: 'ShiftLeft', pressed: false });
+  }
+  return out;
+}
+
 // --- the tools ------------------------------------------------------------------------------
 
 /** The screen as the model last saw it (a screenshot, or the list): the output then, and image pixels per output pixel. */
@@ -388,9 +401,13 @@ export class Desktop {
         if (!Number.isInteger(times) || times < 1 || times > 100) throw new ToolError('repeat must be a whole number from 1 to 100');
         return { batches: [[...(await at()), ...combo(keyCodes(a.keys), times)]], pauses: [], said: `pressed ${a.keys}${times > 1 ? ` ${times} times` : ''}` };
       }
-      case 'type':
+      case 'type': {
         if (typeof a.text !== 'string' || a.text === '') throw new ToolError('type needs text');
-        return one([[...(await at()), { type: 'text', text: a.text }]], `typed ${[...a.text].length} character(s)`);
+        // Keyable ASCII goes on wl_keyboard, the same protocol as shortcuts (key), avoiding cross-protocol reordering
+        // with zwp_text_input_v3; non-ASCII still uses text input.
+        const typed = typeKeys(a.text) ?? [{ type: 'text', text: a.text }];
+        return one([[...(await at()), ...typed]], `typed ${[...a.text].length} character(s)`);
+      }
       case 'wait': {
         const ms = a.ms ?? 500;
         if (!Number.isInteger(ms) || ms < 0 || ms > PAUSE_MAX_MS) throw new ToolError(`wait needs ms, a whole number from 0 to ${PAUSE_MAX_MS}`);
@@ -433,6 +450,10 @@ export class Desktop {
         break;
       }
       const bound: InputOptions = window === undefined && this.screen ? { source: 'agent', output: this.screen.output } : { source: 'agent' };
+      const next = actions[i + 1];
+      // Wait for the client to process this action's frame before delivering the next one, so shortcuts, focus changes
+      // and IME commits in one call never land in the same frame and reorder across wl_keyboard vs zwp_text_input_v3.
+      const syncAfter = next !== undefined && next?.type !== 'wait' && a.type !== 'move' && a.type !== 'wait';
       for (let b = 0; b < Math.max(plan.batches.length, plan.pauses.length); b++) {
         if (signal?.aborted) {
           failure = `Cancelled before action ${i + 1}.`;
@@ -440,8 +461,9 @@ export class Desktop {
         }
         const events = plan.batches[b];
         if (events?.length) {
+          const batchOptions = syncAfter && b === plan.batches.length - 1 ? { ...bound, sync: true } : bound;
           try {
-            await this.display.input(events, bound);
+            await this.display.input(events, batchOptions);
           } catch (err) {
             failure = this.refused(err, i, actions.length, b > 0 ? a.type : null);
             error = true;
