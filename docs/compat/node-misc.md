@@ -5,6 +5,68 @@
 > 范围合计 **2,307** 个测试：7 个具名领域（`events`、`util`、`timers`、`module`、`vm`、`sqlite`、`wasi`，共 291 个）与其余 4 条道未覆盖的全部 `test/parallel` 领域（共 2,016 个）。
 > 基线说明：初始全量基线采自开分支时的 `main`（`b0de0d0`）；合入最新 `main`（`957f920`）后 `getLibuvNow` 修复使 `timers` 基线由 `52/7` 变为 `53/6`（下表同时标明原基线与合入后净救回数）。
 
+## 合入审查（11-28）
+
+合并了 main（a5211bd：npm 包管理器一道、CPython 测试集 fs 道、BOM 修复、GridCraft）之后复测与审查。下文“前后通过率”起是本道交来时的自报，
+没改；与复测的出入、审查时改了什么记在这一节。
+
+**复测**（合并后的树、审查时的修正之后，本机 4 核，默认参数）：
+
+| 范围 | 自报 | 复测 | 出入 |
+| --- | --- | --- | --- |
+| timers、module、util、bench、domain、webstreams、performance、os、vfs、require、events、sqlite、wasi | 与右同 | 56/3、31/3/3、25/10/1、26/2、42/8、14/0、12/2、7/1、120/2/1、22/1/1、9/0、14/9、26/0 | 无 |
+| vm | 55/46 | 53/48 | −2：`test-vm-module-evaluate-synthethic-module{,-rejection}.js` 断言程序自建 promise 的状态（见下“Promise”） |
+| whatwg | 59/7/6 | 59/7/6 | `webstreams-coverage` 转败（同上），`whatwg-readablestream` 转过 |
+| cli | 9/10 | 8/11 | −1：`test-cli-print-promise.mjs`（同上） |
+| runner | 68/16 | 67/17 或 68/16 | `test-runner-complex-dependencies.mjs` 时过时败 |
+| repl | 77/29/2 | 77/29/2 | 无 |
+| fs、path、readline、url 的 `.js`（main 303/13/15） | “0 回退” | 合并后 301/15/15；修正后 303/13/15 | 合并来的树回退 2 条，见下“事件循环” |
+| fs、readline 的 `.mjs` | — | 102/1/2 | `test-fs-promises-watch-ignore-*.mjs` 5 条确实转过 |
+
+**审查时修的**（都带回归测试，修前败、修后过）：
+
+1. 事件循环（80c10ae）：为避开数组迭代器把 pending、closing、线程池完成三个队列改成边取边跑，本阶段里新排进的回调也在同一阶段跑掉
+   （libuv 留到下一轮）：readline 包着的流销毁后 `'close'` 早于 `once()` 挂上、node 直接退出，读流一例超时。改回先取快照再按下标跑。
+2. Promise（a7177cf、525593c）：用 Proxy 换掉全局 `Promise`、包了 `then` 与 `resolve`，程序里 `Promise.resolve(1).constructor !== Promise`；
+   原型链上挂 `Promise.prototype` 的仿 promise（p-cancelable）被 resolve 时对它调原生 `then` 抛错，Yarn 4 的解析一步失败（`nodejs-pm.test.ts`
+   的 PnP 一例，main 上过）；每个 promise 反应多一层：盒里 `new Promise().then` 10 万次 16 → 120 ms，`Promise.resolve().then` 加 `all` 50 → 540 ms。
+   改成只给 Node 的 lib/ 追踪（primordials 拷贝时挂上，拷完全局换回引擎的；webstreams 要问自己的 promise 是否待定），程序的 Promise、`then`、
+   `resolve` 是引擎的。代价：程序自建的 promise 在 `util.inspect` 里一律 `<pending>`（宿主报过的未处理拒绝除外），上表少过的 4 条即此。
+3. vm（19b911e）：查语法时把脚本包进 `void (function(){ … })` 交给 eval，`}); 代码; (function(){` 会在 `new vm.Script()` 时当场执行。
+   改用引擎的 `Function` 构造器只解析。vm 的上下文只回退到 ECMAScript 的全局（`LANGUAGE_GLOBALS`），没有把宿主的对象交出去；
+   新加的全局 `__h5box_vm_hoist` 不可枚举，与 `__h5box_ac` 同类。
+4. amaro（74c3aca）：放在数据段时内核把整个运行时发给每个 node 进程与线程的 Worker，各存一份。改成放在文件尾段，第一次擦类型时
+   经 `/proc/self/exe` 读（`lib.ts` 的 `libSource`，内核 loader 的 `SCRIPT_TAIL_MARKER`）。数字见下表。
+5. block_list、webstorage 两个绑定进 `LAZY_MODULES`（启动用不到，程序少约 11 KB）。
+
+**amaro 每进程的代价**（工作站，Chromium 153，`bench.mjs` 照 `tests/e2e/nodejs-bench.mjs` 的量法：演示页，各变体交替、每轮新开浏览器；
+空闲的 node 进程与线程在 GC 之后的堆，经 CDP；墙上 ms 取各轮中位数）：
+
+| | main（a5211bd） | 合并后原样（amaro 在数据段） | 修正后 |
+| --- | --: | --: | --: |
+| 每个 node 进程、线程的堆（MiB） | 11.06–11.59 | 14.76–15.37（+3.7） | 11.18–11.77（+0.15） |
+| `node -e 0` | 49 | 54.5 | 51 |
+| `node -e 0` 连跑 10 次 | 492 | 553 | 510 |
+| 依次起 10 个线程 | 540 | 587 | 556 |
+| 跑一个 `.ts` 小脚本 | 不支持 | 104 | 100 |
+
+`node.jsexe` 12,009,503 B（main 8,156,622 B，+3.67 MiB），gzip −9 后 3,827,200 B（+1.33 MiB）；尾段 3,795,396 B 只在第一次擦类型时读。
+许可：amaro 1.1.11 为 MIT（`deps/amaro/LICENSE.md`：“Copyright (c) Marco Ippolito and Amaro contributors”），其中 swc 的
+`@swc/wasm-typescript` 1.15.43 为 Apache-2.0（`deps/amaro/dist/LICENSE`：“Copyright 2024 SWC contributors. Licensed under the Apache License,
+Version 2.0”，没有 NOTICE 文件）；两段都取自 Node 的 LICENSE 写进 `node.jsexe` 文件头，发版的第三方清单跟着记。
+
+**热路径**（Node 宿主，盒里的 vite 夹具与盒内 registry；与 main 交替 6 轮、每轮 3 次，取 18 次的中位数（最小–最大），ms；4 核云端容器）：
+
+| | main | 合并后原样 | 修正后 |
+| --- | --: | --: | --: |
+| `node -e 0` | 73 (57–97) | 81（另一组 15 次，同组 main 79） | 79 (57–102) |
+| 盒里 promise 微基准（`await`、`new Promise().then`、`Promise.all`，脚本自计） | 29 | 89 | 30 |
+| `npm install`（删掉锁文件与 node_modules 后） | 2057 (1898–2330) | 2258（另一组，同组 main 2198） | 2051 (1850–2224) |
+| `npx vite build` | 2379 (2231–2701) | 2575（另一组，同组 main 2508） | 2372 (2180–2679) |
+
+`node -e 0` 在 Node 宿主上各组之间差到 ±8 ms（单个变体的极差 40 ms），以 Chromium 的为准（上表）。`shared/codec.ts` 的下标循环在内核通道的编码上
+不慢（30 万次对象编码 125 → 122 ms）；fs 绑定每个异步请求多一次登记（`getActiveResourcesInfo` 用），`npm install` 量不出差别。
+
 ## 前后通过率
 
 ### 具名 7 领域（291 个测试，含 `.mjs`）
