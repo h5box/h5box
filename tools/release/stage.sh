@@ -32,6 +32,7 @@ APPS=$(cd "$(dirname "$RELEASE_APPS")" && pwd)/$(basename "$RELEASE_APPS")
 P=${RELEASE_PREV_VERSION:-0.5.0}
 OLD_BIN=$PREV/h5box-apps-$P
 OLD_SRC=$PREV/h5box-apps-$P-source
+OLD_ARC=$(cd "$PREV/.." && pwd)/archive
 W=$R/work
 BIN=$R/stage/h5box-apps-$V
 SRC=$R/stage/h5box-apps-$V-source
@@ -94,6 +95,17 @@ printf '%s\n' ./README.md ./SHA256SUMS ./rust/crates/crates.tsv ./rust/git-crate
     mkdir -p "$SRC/${p%/*}"
     ln "$(readlink -f "$OLD_SRC/$p")" "$SRC/$p"
   done
+# What the previous release left out of its source attachment (its archive/, next to its stage/) is the previous
+# source too: linked in the same way, so that the omit lines below move it to this release's archive/ again. The
+# packages of part lines stay out: archive/ below gets them from dl/.
+if [ -f "$OLD_ARC/SHA256SUMS" ]; then
+  rows part | awk -F '\t' '{ print "upstream/" $1 "/" $2 }' > part.list
+  cut -c67- "$OLD_ARC/SHA256SUMS" | grep -v -x -F -f part.list | while read -r p; do
+    [ ! -e "$SRC/$p" ] || { echo "$p is both in $P's source attachment and in its archive/" >&2; exit 1; }
+    mkdir -p "$SRC/${p%/*}"
+    ln "$(readlink -f "$OLD_ARC/$p")" "$SRC/$p"
+  done
+fi
 cp -al "$OLD_BIN/LICENSES" "$BIN/LICENSES"
 rm -f "$BIN/LICENSES/rust-crates/crates.tsv" "$BIN/LICENSES/rust-crates/git-crates.tsv"
 
