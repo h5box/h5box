@@ -160,6 +160,44 @@ print("ok")
     assert.equal(out, 'ok\n');
   });
 
+  it('readv/writev/preadv/pwritev reject IOV_MAX and 32-bit ssize_t overflow with EINVAL', async () => {
+    const out = await py(
+      t,
+      `
+import errno, os, tempfile
+
+with tempfile.TemporaryFile() as f:
+    fd = f.fileno()
+    buf_big = [bytearray(1 << 16)] * (1 << 15)
+    bytes_big = [b"x" * (1 << 16)] * (1 << 15)
+    for call in (
+        lambda: os.readv(fd, buf_big),
+        lambda: os.writev(fd, bytes_big),
+        lambda: os.preadv(fd, buf_big, 0),
+        lambda: os.pwritev(fd, bytes_big, 0),
+        lambda: os.readv(fd, [bytearray(1)] * 1025),
+        lambda: os.writev(fd, [b"a"] * 1025),
+    ):
+        try:
+            call()
+        except OSError as e:
+            assert e.errno == errno.EINVAL, e
+        else:
+            raise AssertionError("expected EINVAL")
+    assert buf_big[0] == b"\\x00" * (1 << 16)
+    for bad in (lambda: os.readv(9999, []), lambda: os.writev(9999, []), lambda: os.preadv(9999, [], 0), lambda: os.pwritev(9999, [], 0)):
+        try:
+            bad()
+        except OSError as e:
+            assert e.errno == errno.EBADF, e
+        else:
+            raise AssertionError("expected EBADF")
+print("ok")
+`,
+    );
+    assert.equal(out, 'ok\n');
+  });
+
   it('no process faulted or called an unimplemented system call', () => {
     assert.deepEqual(problems(t), []);
   });

@@ -166,6 +166,9 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
     return done;
   };
 
+  const IOV_MAX = 1024;
+  const SSIZE_MAX = 0x7fffffff;
+
   const iovecs = (iov: number, cnt: number): { base: number; len: number }[] => {
     const out: { base: number; len: number }[] = [];
     for (let i = 0; i < cnt; i++) {
@@ -176,11 +179,36 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
     return out;
   };
 
-  const readv = (fd: number, iov: number, cnt: number): number => {
-    const vecs = iovecs(iov, cnt);
+  /** Reads and validates an iovec array for readv/writev/preadv/pwritev; null on EINVAL. */
+  const readIovecs = (iov: number, cnt: number): { vecs: { base: number; len: number }[]; total: number } | null => {
+    if (cnt < 0 || cnt > IOV_MAX) return null;
+    const vecs: { base: number; len: number }[] = [];
     let total = 0;
-    for (const v of vecs) total += v.len;
-    if (total === 0) return 0;
+    for (let i = 0; i < cnt; i++) {
+      const p = (iov >>> 0) + i * S.SIZEOF_IOVEC;
+      const len = mem.u32(p + 4);
+      total += len;
+      if (total > SSIZE_MAX) return null;
+      if (len > 0) vecs.push({ base: mem.u32(p), len });
+    }
+    return { vecs, total };
+  };
+
+  /** Validates fd open mode when a vectored read/write has zero total bytes. */
+  const checkFdAccess = (fd: number, forWrite: boolean): number => {
+    const fl = n(K.fcntl, fd, A.F_GETFL, 0);
+    if (fl < 0) return fl;
+    if (fl & A.O_PATH) return -E.BADF;
+    const acc = fl & A.O_ACCMODE;
+    if (forWrite ? acc === A.O_RDONLY : acc === A.O_WRONLY) return -E.BADF;
+    return 0;
+  };
+
+  const readv = (fd: number, iov: number, cnt: number): number => {
+    const parsed = readIovecs(iov, cnt);
+    if (!parsed) return -E.INVAL;
+    const { vecs, total } = parsed;
+    if (total === 0) return checkFdAccess(fd, false);
     const r = call(K.read, fd, Math.min(total, MAX_IO_BYTES));
     if (typeof r === 'number') return r;
     const data = r as Uint8Array;
@@ -195,10 +223,10 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
   };
 
   const writev = (fd: number, iov: number, cnt: number): number => {
-    const vecs = iovecs(iov, cnt);
-    let total = 0;
-    for (const v of vecs) total += v.len;
-    if (total === 0) return 0;
+    const parsed = readIovecs(iov, cnt);
+    if (!parsed) return -E.INVAL;
+    const { vecs, total } = parsed;
+    if (total === 0) return checkFdAccess(fd, true);
     if (vecs.length === 1) return write(fd, vecs[0].base, vecs[0].len);
     if (total <= IOV_GATHER_LIMIT) {
       // Gather so the write is a single, atomic kernel call.
@@ -648,8 +676,11 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
     SYS_readv: readv,
     SYS_writev: writev,
     SYS_preadv: (fd, iov, cnt, offset) => {
+      const parsed = readIovecs(iov, cnt);
+      if (!parsed) return -E.INVAL;
+      if (parsed.total === 0) return checkFdAccess(fd, false);
       let done = 0;
-      for (const v of iovecs(iov, cnt)) {
+      for (const v of parsed.vecs) {
         const r = pread(fd, v.base, v.len, offset + done);
         if (r < 0) return done > 0 ? done : r;
         done += r;
@@ -658,8 +689,11 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
       return done;
     },
     SYS_pwritev: (fd, iov, cnt, offset) => {
+      const parsed = readIovecs(iov, cnt);
+      if (!parsed) return -E.INVAL;
+      if (parsed.total === 0) return checkFdAccess(fd, true);
       let done = 0;
-      for (const v of iovecs(iov, cnt)) {
+      for (const v of parsed.vecs) {
         const r = pwrite(fd, v.base, v.len, offset + done);
         if (r < 0) return done > 0 ? done : r;
         done += r;
