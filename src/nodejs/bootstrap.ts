@@ -44,11 +44,11 @@ const PRIVATE_SYMBOLS = [
 type Compiled = (...args: unknown[]) => unknown;
 
 /** Compiles a builtin (its source sets module.exports to the wrapper; see tools/nodejs/build.mjs). */
-function compileBuiltin(id: string): Compiled {
+function compileBuiltin(compile: ScriptContext['compile'], id: string): Compiled {
   const source = libSources[id];
   if (source === undefined) throw new Error(`No such built-in module: ${id}`);
   const module: { exports?: Compiled } = {};
-  builtinWrapper(id, source, libTailCalls[id])(module);
+  builtinWrapper(id, source, libTailCalls[id], compile)(module);
   return module.exports!;
 }
 
@@ -201,7 +201,7 @@ function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void 
   const bindings = createBindings(rt, {
     builtinIds: Object.keys(libSources),
     compileFunction: (id: string) =>
-      id === 'wasi' ? quietForWasmBindings(compileBuiltin(id), !!thread, () => processObject.argv) : compileBuiltin(id),
+      id === 'wasi' ? quietForWasmBindings(compileBuiltin(ctx.compile, id), !!thread, () => processObject.argv) : compileBuiltin(ctx.compile, id),
     setInternalLoaders: (ib: (name: string) => AnyObject, require: (id: string) => any) => {
       internalBinding = ib;
       requireBuiltin = require;
@@ -261,11 +261,11 @@ function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void 
   const primordials: AnyObject = Object.create(null);
   const exportsObject: AnyObject = { primordials };
   for (const id of ['internal/per_context/primordials', 'internal/per_context/domexception', 'internal/per_context/messageport']) {
-    compileBuiltin(id)(exportsObject, primordials, rt.privateSymbols, rt.symbols);
+    compileBuiltin(ctx.compile, id)(exportsObject, primordials, rt.privateSymbols, rt.symbols);
   }
   nativeThenUntilCarrying();
   bindings.setPerContextExports(exportsObject);
-  compileBuiltin('internal/bootstrap/realm')(processObject, getInternalBinding, getInternalBinding, primordials);
+  compileBuiltin(ctx.compile, 'internal/bootstrap/realm')(processObject, getInternalBinding, getInternalBinding, primordials);
   for (const id of [
     'internal/bootstrap/node',
     'internal/bootstrap/web/exposed-wildcard',
@@ -274,7 +274,7 @@ function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void 
       ? ['internal/bootstrap/switches/is_not_main_thread', 'internal/bootstrap/switches/does_not_own_process_state']
       : ['internal/bootstrap/switches/is_main_thread', 'internal/bootstrap/switches/does_own_process_state']),
   ]) {
-    compileBuiltin(id)(processObject, requireBuiltin, internalBinding, primordials);
+    compileBuiltin(ctx.compile, id)(processObject, requireBuiltin, internalBinding, primordials);
   }
   // A JavaScript program cannot replace itself in its worker: without process.execve, callers that look for it
   // (TypeScript 7's tsc) spawn instead, and its experimental-feature warning is not printed for nothing.
@@ -301,7 +301,8 @@ function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void 
     sys.call(K.write, 2, utf8Encode(`Debugger: a box has no inspector to listen on; debug with the browser's developer tools, where the program's files are listed by their paths${brk}.\n`));
   }
   startProgram();
-  rt.call(() => compileBuiltin(main)(processObject, requireBuiltin, internalBinding, primordials));
+  rt.call(() => compileBuiltin(ctx.compile, main)(processObject, requireBuiltin, internalBinding, primordials));
+  ctx.started();
   markLoopStart(rt);
   void loop.run().then(
     () => exit(rt, EXIT.kNoFailure),

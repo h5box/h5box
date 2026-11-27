@@ -30,6 +30,23 @@ export interface ScriptContext {
   waitAsync: WaitAsync;
   /** What follows the program in its file after a DATA_MARKER line, never parsed (the Node.js runtime keeps Node's lib/ there). */
   data: string;
+  /**
+   * Compiles a function of the executable itself as `new Function(params, body)` would: its program (runScript)
+   * and the scripts its data holds (the Node.js runtime: Node's builtins), never code it runs for a box program.
+   */
+  compile: ScriptCompiler['compile'];
+  /** The executable has started (the Node.js runtime: its main script has run): the host may keep that code. */
+  started: ScriptCompiler['started'];
+}
+
+/**
+ * How a host compiles the runtime's own code: in the browser the engine's Function, whose code no other worker
+ * gets (Chromium caches no worker script's code); in the Node host from V8's code the first processes leave in
+ * the host process (codecache.node.ts).
+ */
+export interface ScriptCompiler {
+  compile(params: string, body: string): (...args: never[]) => unknown;
+  started(): void;
 }
 
 /** Ends a JavaScript executable's program: the rest of the file is data. */
@@ -39,6 +56,6 @@ export const DATA_MARKER = '\n//h5box:data\n';
 export function runScript(source: string, ctx: ScriptContext): void {
   const end = source.indexOf(DATA_MARKER);
   ctx.data = end < 0 ? '' : source.slice(end + DATA_MARKER.length);
-  const main = new Function('$h5box', end < 0 ? source : source.slice(0, end)) as (ctx: ScriptContext) => void;
+  const main = ctx.compile('$h5box', end < 0 ? source : source.slice(0, end)) as (ctx: ScriptContext) => void;
   main(ctx);
 }

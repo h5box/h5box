@@ -13,7 +13,7 @@ import { unwound } from '../shared/unwind.ts';
 import type { WaitAsync } from '../shared/wait-async.ts';
 import { ProcessRuntime } from './process.ts';
 // --- nodejs (begin) ---
-import { runScript, type ScriptContext } from './script.ts';
+import { runScript, type ScriptCompiler, type ScriptContext } from './script.ts';
 // --- nodejs (end) ---
 
 export interface WorkerPort {
@@ -21,6 +21,10 @@ export interface WorkerPort {
   onMessage(callback: (message: KernelToWorker | RelayMessage) => void): void;
   /** Makes Atomics.waitAsync for a JavaScript executable, given whether the host's own works: for hosts where it may not. */
   waitAsync?(native: boolean): WaitAsync;
+  // --- nodejs (begin) ---
+  /** Compiles a JavaScript executable's own code (ScriptContext.compile). */
+  compiler: ScriptCompiler;
+  // --- nodejs (end) ---
 }
 
 export function startProcessWorker(port: WorkerPort, cpuCount: number): void {
@@ -74,6 +78,8 @@ export function startProcessWorker(port: WorkerPort, cpuCount: number): void {
         onmessage: null,
         waitAsync: port.waitAsync?.(msg.nativeWaitAsync === true) ?? ((view, index, value) => Atomics.waitAsync(view, index, value)),
         data: '',
+        compile: port.compiler.compile,
+        started: port.compiler.started,
       };
       runScript(source, script);
     } catch (err) {

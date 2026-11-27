@@ -6,7 +6,8 @@ import { stripTypeScriptTypes } from 'node:module';
 import { availableParallelism } from 'node:os';
 import { Worker } from 'node:worker_threads';
 import { deflateRaw } from 'node:zlib';
-import type { LimitingPlatform, TransferringWorker, WorkerLimits } from '../kernel/platform.ts';
+import type { LimitingPlatform, StartMessage, TransferringWorker, WorkerLimits } from '../kernel/platform.ts';
+import { codeCacheHost, isCodeCacheOffer } from '../runtime/codecache.node.ts';
 import { hostDirDriver } from './hostdir.ts';
 
 export interface NodePlatformOptions {
@@ -104,10 +105,24 @@ export function hostHeapFlag(execArgv: readonly string[], nodeOptions = ''): str
   );
 }
 
+/**
+ * V8's code of the Node.js runtime's scripts, for all the process workers of this host process: what workers that
+ * ran a JavaScript executable offer (src/runtime/codecache.node.ts). Such executables run only where the kernel
+ * allows them (KernelOptions.jsExecutables), with this process's rights: the code is no more trusted than they are.
+ */
+const codeCache = codeCacheHost();
+
+/** The bytes of V8 code this host process keeps for the Node.js runtime (at most CODE_CACHE_MAX_BYTES). */
+export function codeCacheBytes(): number {
+  return codeCache.bytes();
+}
+
 class NodeWorker implements TransferringWorker {
   onmessage: ((data: unknown) => void) | null = null;
   onerror: ((error: unknown) => void) | null = null;
   private readonly worker: Worker;
+  /** Whether the kernel has started a JavaScript executable here: only then does it take the runtime's code. */
+  private script = false;
 
   constructor(limits: WorkerLimits) {
     this.worker = new Worker(WORKER_BOOT, {
@@ -120,12 +135,19 @@ class NodeWorker implements TransferringWorker {
       execArgv: process.execArgv.filter((arg) => !arg.startsWith('--input-type')),
       resourceLimits: limits,
     });
-    this.worker.on('message', (data) => this.onmessage?.(data));
+    this.worker.on('message', (data) => {
+      if (!isCodeCacheOffer(data)) this.onmessage?.(data);
+      else if (this.script) codeCache.offer(data.entries);
+    });
     // A worker over its heap limit reports ERR_WORKER_OUT_OF_MEMORY (WORKER_OUT_OF_MEMORY) here.
     this.worker.on('error', (err) => this.onerror?.(err));
   }
 
   postMessage(message: unknown, transfer: Transferable[] = []): void {
+    if (!this.script && (message as Partial<StartMessage>).script !== undefined) {
+      this.script = true;
+      this.worker.postMessage(codeCache.store());
+    }
     this.worker.postMessage(message, transfer as never);
   }
 

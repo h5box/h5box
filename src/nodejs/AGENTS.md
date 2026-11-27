@@ -114,6 +114,7 @@ flowchart TB
 - ES 模块找不到的裸说明符回退到全局文件夹 `$PREFIX/lib/node`（与原生 Node 有意的不同，替身靠它）；
   项目里的同名包优先。worker 线程收不到 SIGCHLD，有子进程时每轮循环最多等 20 ms 查一次退出。
 - 只实现了一部分的绑定（crypto）用 `withStandIns`，模块能加载、用到才报错。
+- 程序与内置模块只经启动上下文的 `compile` 编译（Node 宿主上进宿主的代码缓存），用户代码不走它。
 - 原生插件按四层兜底，不另起一套：npm 自选 → 替身清单一行（被替的包同版本；@parcel/watcher-wasm 例外）→
   dlopen 认 Wasm → 说明。项目的文件一律不动。
 - vm 上下文的 `this`、`globalThis` 与 `with` 作用域都是全局代理（modules.ts），不要换回沙箱对象本身。
