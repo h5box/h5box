@@ -131,7 +131,7 @@ describe('a directory of the user\'s disk, mounted (Node)', { skip: NO_BUSYBOX }
     assert.equal(await git('git status --short && git diff | tail -1'), ' M f.txt\n+v2 from the editor\n');
     await git('git commit -qam v2');
     // The repository on the disk is one git outside the box takes.
-    const host = (args: string[]) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8' });
+    const host = (args: string[]) => execFileSync('git', ['-C', dir, '-c', 'maintenance.auto=false', ...args], { encoding: 'utf8' });
     assert.equal(host(['log', '--format=%s']), 'v2\nv1\n');
     assert.equal(host(['fsck', '--no-progress']), '');
     await release('/mnt/repo');
@@ -368,7 +368,7 @@ describe('a git repository on such a mount: execute bits and links from the inde
     return r.stdout;
   };
   const host = (...args: string[]): string =>
-    execFileSync('git', ['-C', dir, '-c', 'user.email=t@h5box.test', '-c', 'user.name=t', ...args], { encoding: 'utf8' });
+    execFileSync('git', ['-C', dir, '-c', 'maintenance.auto=false', '-c', 'user.email=t@h5box.test', '-c', 'user.name=t', ...args], { encoding: 'utf8' });
 
   before(async () => {
     ({ box, kernel } = bootH5Box());
