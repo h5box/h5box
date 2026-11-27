@@ -31,8 +31,8 @@ import { Client, type ClientHost, type Resource } from './client.ts';
 import { Clipboard, type HostData, hostData, MAX_DATA, textData } from './clipboard.ts';
 import { DECIDE_MS, type DropData, dropData, Drags } from './dnd.ts';
 import type { DisplayHost, FileHandle, GpuLink } from './host.ts';
-import { keymapText, Modifiers } from './keymap.ts';
-import { BUTTON_CODES, KEY_CODES, keyFor, typedKeys } from './keys.ts';
+import { keymapText, MOD, Modifiers } from './keymap.ts';
+import { BUTTON_CODES, KEY_CODES, keyFor, typedKeys, VISIBLE_ASCII } from './keys.ts';
 import { packageFile, type PackageFile } from './packages.ts';
 import { encodePng } from './png.ts';
 import { convert, fitWithin } from './pixels.ts';
@@ -161,7 +161,8 @@ export type InputEvent =
  * for (as capture() gave it): ESTALE, and nothing done, if it is another now. `sync` (input() alone): resolve once the
  * target client has read this batch (xdg_wm_base.ping answered) and then committed a window surface (bounded by
  * SYNC_MS), twice when the batch committed text through a text input: the batch has had a frame of its own, as a
- * client may take one frame's input out of order, and a frame more after an input method's text.
+ * client may take one frame's input out of order; after an input method's commit craft-libs drops Return, Escape,
+ * Backspace, Delete and Space in its next pass (ime.rs GUARD_FRAMES), so the next batch waits a frame more.
  */
 export interface InputOptions {
   source?: 'agent';
@@ -798,6 +799,8 @@ export class Display implements ClientHost {
   private readonly syncWaiters = new Set<{ client: Client; serial: number; ponged: boolean; frames: number; done(): void }>();
   /** Whether the input being fed committed text through a text input (input(): its sync waits a frame more). */
   private textCommitted = false;
+  /** Whether the input being fed is an agent's (input() with source 'agent'): its printable ASCII is typed as keys. */
+  private agentFeeding = false;
 
   constructor(host: DisplayHost, options: DisplayOptions = {}, log: (message: string) => void = () => {}) {
     this.host = host;
@@ -3122,7 +3125,12 @@ export class Display implements ClientHost {
   input(events: InputEvent[], options?: InputOptions): Promise<void> {
     const agent = this.fromAgent(options);
     this.textCommitted = false;
-    this.feed(events, false);
+    this.agentFeeding = agent;
+    try {
+      this.feed(events, false);
+    } finally {
+      this.agentFeeding = false;
+    }
     if (agent) this.agentDid(events);
     const target = options?.sync ? (this.keyboardOn ?? this.pointerOn) : null;
     const synced = target ? this.waitSynced(target, this.textCommitted ? 2 : 1) : null;
@@ -3131,9 +3139,7 @@ export class Display implements ClientHost {
 
   /**
    * Waits for the target's client to read the events just queued (xdg_wm_base.ping -> pong) and then commit a window
-   * surface `frames` times (two after text committed through a text input: toolkits drop the keys that end a
-   * composition in the frame after a commit), bounded by SYNC_MS; wakes early if the client goes or the user takes
-   * over. Flushing here writes the input events and ping together in one socket send so they arrive in wire order.
+   * surface `frames` times (InputOptions), bounded by SYNC_MS; wakes early if the client goes or the user takes over. Flushing here writes the input events and ping together in one socket send so they arrive in wire order.
    */
   private waitSynced(target: Surface, frames: number): Promise<void> {
     const client = target.client;
@@ -3368,7 +3374,14 @@ export class Display implements ClientHost {
         // Where no text input is enabled, typed with the keymap's keys: decided now, so that a batch is all or nothing.
         const keyless = page || this.textInputs.enabled() || typedKeys(text) ? undefined : [...text].find((ch) => !keyFor(ch));
         if (keyless !== undefined) throw new DisplayError(EINVAL, `input: the program with the keyboard has no text input enabled (zwp_text_input_v3), and no key types ${JSON.stringify(keyless)}`);
+        const agent = this.agentFeeding;
         return () => {
+          // An agent's printable ASCII into a program: keys, as a keyboard types it, Shift as the Caps Lock asks; no
+          // input method's commit, and so no key dropped after it (InputOptions) and no frame more to wait for.
+          if (agent && this.keyboardOn && VISIBLE_ASCII.test(text)) {
+            for (const key of typedKeys(text, (this.mods.locked & MOD.lock) !== 0) ?? []) this.check(key)();
+            return;
+          }
           if (this.textInputs.commit(text)) {
             this.textCommitted = true;
             return;

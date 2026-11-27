@@ -2963,6 +2963,26 @@ describe('display: text input (zwp_text_input_v3)', () => {
     return { c, ids, w, tis, ti: tis[0], seen, enable };
   }
 
+  it("types an agent's printable ASCII as keys, with Shift as the Caps Lock asks; other text and the embedder's go to the input method", async () => {
+    const { host, display } = start({ width: 200, height: 200 });
+    // No program with the keyboard (a web window's, or none): as the embedder's, keys to nobody, "中" no key types.
+    display.input([{ type: 'text', text: 'ab' }], { source: 'agent' });
+    assert.throws(() => display.input([{ type: 'text', text: '中' }], { source: 'agent' }), { errno: 22, message: /no key types "中"/ });
+    const a = await typing(host);
+    await a.enable();
+    await a.seen();
+    // KeyA 30, KeyB 48, ShiftLeft 42, Tab 15, CapsLock 58.
+    display.input([{ type: 'text', text: 'aB' }], { source: 'agent' });
+    assert.deepEqual(await a.seen(), ['key(30,1)', 'key(30,0)', 'key(42,1)', 'key(48,1)', 'key(48,0)', 'key(42,0)']);
+    display.input([{ type: 'text', text: 'a\tb' }], { source: 'agent' });
+    display.input([{ type: 'text', text: 'ab' }]);
+    assert.deepEqual((await a.seen()).filter((e) => e.startsWith('commit_string')), ['commit_string(a\tb)', 'commit_string(ab)']);
+    display.input([{ type: 'key', key: 'CapsLock', pressed: true }, { type: 'key', key: 'CapsLock', pressed: false }]);
+    await a.seen();
+    display.input([{ type: 'text', text: 'aB' }], { source: 'agent' });
+    assert.deepEqual(await a.seen(), ['key(42,1)', 'key(30,1)', 'key(30,0)', 'key(42,0)', 'key(48,1)', 'key(48,0)']);
+  });
+
   it("syncs input that committed text through a text input on a second window commit, within the same bound", async () => {
     const { host, display } = start({ width: 200, height: 200 });
     const a = await typing(host);
