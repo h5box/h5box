@@ -58,6 +58,23 @@ describe('Node.js stack traces in V8 (the Node.js host)', { skip }, () => {
       else for (const pattern of expected) assert.match(out, pattern);
     });
   }
+
+  it('runs Node prepareStackTraceCallback (overrideStackTrace) and maps compiled CallSite.getFileName', async () => {
+    t.kernel.writeFile(
+      '/root/mock-mod.cjs',
+      `const assert = require('node:assert');
+const { mock } = require('node:test');
+const m = mock.module('node:os', { namedExports: { tmpdir: () => '/mocked-tmp' } });
+assert.strictEqual(require('node:os').tmpdir(), '/mocked-tmp');
+m.restore();
+console.log('ok');
+`,
+      0o644,
+    );
+    const r = await t.exec(['/usr/bin/node', '--experimental-test-module-mocks', '/root/mock-mod.cjs'], { cwd: '/root' });
+    assert.equal(r.code, 0, r.stderr || r.stdout);
+    assert.equal(r.stdout, 'ok\n');
+  });
 });
 
 // --- the layer's pure functions, on recorded stacks -----------------------------------------

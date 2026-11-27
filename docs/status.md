@@ -97,7 +97,7 @@
 
 **node:sqlite 与 better-sqlite3**（[node-sqlite.md](node-sqlite.md)）：SQLite 3.54.1 编进原生库，绑定照 Node 的 `node_sqlite.cc` 移植（`DatabaseSync`、`StatementSync`、Session、`backup()`、自定义函数与窗口聚合等）；Node 自己的 23 个 sqlite 测试文件 14 个整份通过。内核实现了 Linux 的 fcntl 记录锁、OFD 锁与 `flock`，box 里的 Node、Python、`sqlite3` 程序可以同时读写一个库（三方各 150 个事务无丢失）。better-sqlite3 由替身落到 `node:sqlite` 上（它自己的测试 361 项过 303），Drizzle 与 Kysely 的输出与原生相同。box 里进程不共享内存，三个 SQLite 的默认 VFS 没有共享内存：WAL 只在独占锁模式下可用，要 WAL 时保持回滚日志，数据不丢。
 
-Node 自己的测试：fs、net、http、stream、child-process、worker 等 18 个领域通过约 80%，另测 wasi 100%、dns 100%、http2 92%、dgram 85%、https 84%、zlib 73%、tls 52%、crypto 40%（多为没实现的算法和 OpenSSL 的错误文本）。CPU 密集代码与原生 Node 同速，TLS 的大块传输约 45 MB/s（原生的十分之一，握手约 12 ms）；运行时（`node.jsexe`，连同原生库约 8 MB，gzip 约 2.4 MB，其中 SQLite 约 0.6 MB；`node:sqlite` 合入时 f3b1579 量的，之后没有重量）只在第一次运行 node 时下载，`node -e 0` 约 0.07 秒；带 `demo/apps` 全部产物的演示镜像 50.6 MiB（53,011,741 字节，5ad3112 的构建），启动时的下载量不变。还没有：JS 流上的 TLS 与 HTTP/2；机器码的原生插件（`.node`）跑不了，只能用 Wasm 版；调试只有浏览器的开发者工具，没有 `node --inspect` 的协议端点。它不入库也不默认启用：先 `npm run build:node`（要 TLS、Brotli、Zstandard、HTTP/2 和 SQLite 还得先用工具链编出原生库，见 [toolchain.md](toolchain.md)），启动时再给 `jsExecutables: true`（演示页加 `?node=1`）。设计、证据和缺口清单在 [architecture.md](architecture.md) 的“Node.js（原型）”。
+Node 自己的测试：fs、net、http、stream、child-process、worker 等 18 个领域通过约 80%，另测 wasi 100%、dns 100%、http2 92%、dgram 85%、https 84%、zlib 73%、tls 52%、crypto 40%（多为没实现的算法和 OpenSSL 的错误文本）。CPU 密集代码与原生 Node 同速，TLS 的大块传输约 45 MB/s（原生的十分之一，握手约 12 ms）；运行时（`node.jsexe`，连同原生库约 12 MB，gzip 约 3.8 MB，其中 SQLite 约 0.6 MB，擦 TypeScript 类型的 amaro 3.7 MB 在尾段、进程用到才读）只在第一次运行 node 时下载，`node -e 0` 约 0.07 秒；带 `demo/apps` 全部产物的演示镜像 50.6 MiB（53,011,741 字节，5ad3112 的构建），启动时的下载量不变。还没有：JS 流上的 TLS 与 HTTP/2；机器码的原生插件（`.node`）跑不了，只能用 Wasm 版；调试只有浏览器的开发者工具，没有 `node --inspect` 的协议端点。它不入库也不默认启用：先 `npm run build:node`（要 TLS、Brotli、Zstandard、HTTP/2 和 SQLite 还得先用工具链编出原生库，见 [toolchain.md](toolchain.md)），启动时再给 `jsExecutables: true`（演示页加 `?node=1`）。设计、证据和缺口清单在 [architecture.md](architecture.md) 的“Node.js（原型）”。
 
 ## 回归与各浏览器
 
@@ -255,7 +255,7 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
   - Rust 写的扩展里 panic 时整个进程以 `SIGABRT` 结束（原生是能接住的 `PanicException`）；pydantic 一族的测试集里走不到。orjson（许可含 MPL-2.0）、cryptography（要 cffi 与 libffi）没有。
 - **C++ 异常的限制**（[dynamic-loading.md](dynamic-loading.md) 的第 5 步）：没人接的异常先跑完一路上的析构函数再 `terminate`（Linux 不跑）；catch 块里、异常带着跑的析构函数里 `fork` 得 `ENOSYS`、`setjmp` 被拒；带异常的共享库不能 `--side-asyncify`；一个库的 catch 块里调另一个库做 `throw;` 找不到当前异常（没测）；不带异常编的代码跨库的 `typeid` 仍按地址比。整套做法依赖引擎“陷阱的错误对象 `catch_all` 接不住”的行为，规范里没找到依据，单元测试与浏览器步骤每次先查引擎。
 - **Node.js 不在沙箱内。** WebAssembly 程序只能调用内核；JavaScript 可执行文件（Node 运行时就是一个）却在 Worker 里以它所在的源的权限运行，box 里任何程序都能写一个再执行，从而读写这个源的存储、绕过出站网络策略直接联网。所以默认关闭，执行它得到 `EACCES`；用 `jsExecutables: true` 开启前，要么信任 box 里的内容，要么用 `boot({ frame })` 把 box 放进专用的源（[architecture.md](architecture.md) 的“隔离的源”）。
-- **Node.js 的其他限制**：浏览器里 JS 进程没有内存上限（Node 宿主下每个进程的堆默认限 2 GiB，超出按 `SIGKILL` 结束），内存用尽通常让整个标签页崩溃；用到 `http` 的 node 进程占一个 WebAssembly 内存（llhttp），用到 `crypto`、TLS、Brotli、Zstandard 或 HTTP/2 的再占一个，都算在进程数的额度里；Portal 的预览只说 HTTP/1.1，明文 HTTP/2 的服务器在预览里打不开；`dgram` 发往 box 外要网关放行端口；`vm` 的新上下文只是近似；worker 线程不能接收 socket 和 server。运行 TypeScript 文件：原生 Node v26 默认擦除类型、直接跑 `.ts`，盒里的不行——`import` 一个 `.ts` 报 `TypeError [ERR_UNKNOWN_FILE_EXTENSION]: Unknown file extension ".ts"`，`node x.ts` 当作 CommonJS 读、报语法错误，加 `--experimental-strip-types` 也一样；查到的原因：运行时没带 Node 用来擦类型的 amaro（`lib/internal/modules/typescript.js` 要的 `internal/deps/amaro`），`process.config` 的 `node_use_amaro` 是 false、`process.features.typescript` 是 false。
+- **Node.js 的其他限制**：浏览器里 JS 进程没有内存上限（Node 宿主下每个进程的堆默认限 2 GiB，超出按 `SIGKILL` 结束），内存用尽通常让整个标签页崩溃；用到 `http` 的 node 进程占一个 WebAssembly 内存（llhttp），用到 `crypto`、TLS、Brotli、Zstandard 或 HTTP/2 的再占一个，都算在进程数的额度里；Portal 的预览只说 HTTP/1.1，明文 HTTP/2 的服务器在预览里打不开；`dgram` 发往 box 外要网关放行端口；`vm` 的新上下文只是近似；worker 线程不能接收 socket 和 server。运行 TypeScript 文件：与原生 Node v26 一样默认擦除类型、直接跑 `.ts`/`.mts`/`.cts`（Node 自带的 amaro 与 swc 的 Wasm），只擦类型，`enum`、`namespace` 这类要变换的语法同原生一样报错（`--experimental-transform-types` 才变换）；amaro 3.7 MB 放在 `node.jsexe` 的尾段，进程第一次擦类型时才从文件读进来（Chromium 里一个 `.ts` 小脚本约 105 ms，`node -e 0` 约 52 ms）。程序自己的 promise 在 `util.inspect` 里一律显示 `<pending>`（宿主报过的未处理拒绝除外）：取不到引擎里的状态，Node 的 lib/ 自己的 promise 另有追踪（webstreams 要问）。`--use-openssl-ca` 不起作用：原生库是 Mbed TLS，没有 OpenSSL 的系统证书库，根证书总是镜像里的那一包。全局的 `Proxy` 是包了一层的（`util.types.isProxy`、打印代理对象不触发陷阱靠它）：新建一个代理多一次 WeakMap 写入，30 万个约 20 → 240 ms，`Function.prototype.toString.call(Proxy)` 得 `function () { [native code] }`（原生带名字 `Proxy`）。`--abort-on-uncaught-exception` 以 SIGABRT 结束（等待状态 6），原生 Node 在 x64 上是 SIGTRAP（shell 里 133），报错的格式也不同。擦类型时运行时经 `/proc/self/exe` 读自己的文件：进程启动后 `/usr/bin/node` 被删掉或换掉，第一次擦类型报 `cannot open the runtime's file`（Linux 上删掉的程序仍能经它读到）。
 - **前端工程的限制**：没有 wasm32 构建的原生依赖要靠替身（见上文），替身第一次用到时要连 registry（lightningcss-wasm 约 4 MB，TypeScript 6 约 5 MB，esbuild-wasm 约 4 MB，`@rollup/wasm-node` 约 1 MB）；TypeScript 7 的项目实际由 TypeScript 6.0 检查（选项和检查项对齐，报错文字可能不同）；history 模式的前端路由只在预览 iframe 里对应用透明：在顶层标签页里打开 Portal 地址时应用仍看到路径前缀 `/__portal__/<box>/<端口>/`（经中继分享的地址在根上，不受影响）；Portal 文档里同源的子 iframe、右键“在新标签页打开”的导航认不出来，会落到宿主的服务器；嵌入页面用脚本把正在显示预览的 iframe 导航到自己的同源地址，会被当成 Portal 内的导航；经中继分享 Vite 的开发服务器要让它接受中继的域名（演示页配了中继时已经替它设好 `__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS`，自己嵌入时要自己设或配 `server.allowedHosts`）。
 - **近似实现**：`epoll` 的边沿触发可能比 Linux 多报（不会漏报），`EPOLLEXCLUSIVE` 不做互斥唤醒；`inotify` 对多个硬链接的文件只向第一个链接所在的目录报事件，`IN_DELETE_SELF` 在 `unlink` 时就发出；pty 主端到从端方向没有流控，最多 256 个终端；`sched_yield`（WALI 与盒里 Node 的 `node:wasi`）是空操作，会让自旋后挂起的锁更早走到挂起（[rolldown-wasm-panic.md](rolldown-wasm-panic.md)），要不要改成真让出待评估：要量对频繁调用它的程序的影响，Windows 上定时器粒度粗。
 - **不是 UTF-8 的文件名**：盒里按原字节保留（内核里是 PEP 383 的转义），镜像、快照、卷、Node 宿主的目录都原样进出；只收文本名字的外部存储（OPFS、目录句柄、非 Linux 宿主的目录）建这种名字得 `EINVAL`；页面的文件接口拿到的是带转义的 JS 字符串（显示成 U+FFFD，原样交回能用）。`/proc/self/maps` 是空的。
@@ -320,6 +320,12 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
   真实 npm 负载的 pm 道做完（11-27，分支 `compat/npm-pm`）：npm、pnpm 10/11/12、Yarn 1 与 4（含 PnP）、Corepack 的矩阵 23 项，
   修前 11 过/2 部分/10 败 → 23 过；补了 Hash 摘要缓存、无 `#!` 脚本经 `/bin/sh`、包作用域停在 node_modules、pnpm 12 换 `@pnpm/wasm`
   （ES 模块的替身）、PnP 下的 lightningcss；`npm install`、`vite build`、`node -e 0` 无变化；分支里的直连后端多地址轮转没有证据、已撤回，明细 [compat/npm-pm.md](compat/npm-pm.md)。
+  Node 测试集的 misc 道做完（11-28，分支 `compat/node-misc`）：其余 7 个具名领域与 4 道之外的全部领域（2307 个，含 `.mjs`）过/败/跳过
+  1087/821/399 → 1249/665/393（自报；合并后复测 18 个领域与自报只差 3 条，都是程序自建 promise 的状态，见下）；补了 vm 模块与脚本、
+  多行 CJS 命名导出、dotenv 与命令行、`--disable-proto`、`--frozen-intrinsics`、事件循环计量与直方图、block_list、webstorage、
+  `getActiveResourcesInfo()`，盒里的 node 能直接跑 `.ts`（amaro，放在 `node.jsexe` 尾段、用到才读）。合入时修了循环的阶段回调提前跑
+  （fs 道两条回退）、全局 Promise 被换成 Proxy（同一性、Yarn 4、promise 反应慢 7–10 倍；改为只追踪 lib/ 的）、`vm.Script` 编译时执行代码、
+  amaro 随每个进程复制（每个进程、线程的堆 +3.7 MiB → +0.15 MiB），明细 [compat/node-misc.md](compat/node-misc.md)。
 - 要在工作站重编才能修的问题（汇总，11-27 起；各条的最小复现在 [compat/python-fs.md](compat/python-fs.md) 第六节）：
   ① `platform.libc_ver()` 在 `wasm32-linux-muslwali` 上返回 `('', '')`，CPython 测试里为 musl 写的跳过因此失效（`test_os` 2 条、
   `test_posix.test_makedev`）：`python-wali-platform.patch` 给 `Lib/platform.py` 补一条，版本须是点分数字（第六节 1）；
@@ -327,6 +333,10 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
   要工具链补导入、内核再实现。musl 的 `sched_*` 有意返回 `ENOSYS`、程序包不带 `_testcapi`：维持现状。
   ③ 镜像默认时间（`SOURCE_DATE_EPOCH` 默认 0，Python 的 zipfile 打包镜像里的文件报 1980 年前）换成 1980 年之后的固定日期：要同时把
   `foot-data`、`fonts-noto-sans-sc`、`fonts-office` 的 fontconfig 缓存按新日期重做，下次重做程序包时一起改（依据：[compat/python-fs.md](compat/python-fs.md) 第八节）。
+  ④ 盒里 Node 的 WebCrypto 缺 Ed448、X448、KMAC、Argon2、ML-DSA、ML-KEM、AES-OCB、TurboSHAKE、KangarooTwelve，AES-KW 短输入报错（Node 测试集 10 条）：
+  原生库的 Mbed TLS 没有或没导出，要在 `build-node-native.sh` 里接入或另换实现（部分也可在 data 道用纯 JS 补）；
+  ⑤ 原生库里批量生成 2048–4096 位 RSA、ECDSA 密钥慢，Node 测试集 4 条超过 30 秒（`test-webcrypto-export-import-rsa.js` 等）：要看 Mbed TLS 的大数在 Wasm 里的编法。
+  ④⑤ 的最小复现在 [compat/node-misc.md](compat/node-misc.md)“C 侧问题清单”。
 - frame 模式下键盘交接在负载下丢键（Firefox 的 webwin 4 次、Chromium 的 foot 1 次）：查清修掉（11-27，7002b50 合入，门槛全过）。
   同源网页窗口的页面没键盘时根元素设 `inert`，嵌入方一侧给每次聚焦记纪元号、等 Firefox 的 `activeElement` 真成了 iframe 再还，
   frame 一侧认出 Chromium 的两种乱序（[desktop.md](desktop.md) 网页窗口“键盘交接”，[testing.md](testing.md) 偶发清单）。

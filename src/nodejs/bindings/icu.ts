@@ -28,14 +28,18 @@ function isFullWidth(code: number): boolean {
   );
 }
 
-// As node_i18n.cc's GetColumnWidth: control, format and combining characters and emoji modifiers take no column.
-const ZERO_WIDTH = /^[\p{Cc}\p{Cf}\p{Me}\p{Mn}\p{Emoji_Modifier}]$/u;
+// As node_i18n.cc's GetColumnWidth: control, format and combining characters take no column.
+const ZERO_WIDTH = /^[\p{Cc}\p{Cf}\p{Me}\p{Mn}]$/u;
+const EMOJI_MODIFIER = /^\p{Emoji_Modifier}$/u;
 const EMOJI_PRESENTATION = /^\p{Emoji_Presentation}$/u;
 
 /** The columns a code point takes on a terminal. */
-function columns(char: string): number {
+function columns(char: string, expandEmojiSequence: boolean): number {
   const code = char.codePointAt(0)!;
   if (code !== 0xad && ZERO_WIDTH.test(char)) return 0;
+  // Hangul Jamo medial vowels and trailing consonants combine with the leading Jamo.
+  if ((code >= 0x1160 && code <= 0x11ff) || (code >= 0xd7b0 && code <= 0xd7ff)) return 0;
+  if (!expandEmojiSequence && EMOJI_MODIFIER.test(char)) return 0;
   return isFullWidth(code) || EMOJI_PRESENTATION.test(char) ? 2 : 1;
 }
 
@@ -62,6 +66,8 @@ function transcodeEncoding(name: string): 'ascii' | 'latin1' | 'utf16le' | 'utf8
 
 /** Bytes as a plain Uint8Array: the host's TextDecoder takes no view of shared memory. */
 function plainBytes(input: ArrayBuffer | ArrayBufferView): Uint8Array {
+  const buf = ArrayBuffer.isView(input) ? input.buffer : input;
+  if ((buf as { detached?: boolean }).detached) return new Uint8Array(0);
   const view = ArrayBuffer.isView(input) ? new Uint8Array(input.buffer, input.byteOffset, input.byteLength) : new Uint8Array(input);
   return view.buffer instanceof ArrayBuffer ? view : view.slice();
 }
@@ -102,7 +108,7 @@ export function createIcuBinding(rt: Runtime): Binding {
       if (!from || !to) return U_ILLEGAL_ARGUMENT_ERROR;
       const { Buffer } = rt.require('buffer');
       let text: string;
-      if (from === 'ascii') text = Array.from(source, (b) => (b < 0x80 ? String.fromCharCode(b) : '�')).join('');
+      if (from === 'ascii') text = Array.from(source, (b) => (b < 0x80 ? String.fromCharCode(b) : '\uFFFD')).join('');
       else text = Buffer.from(source.buffer, source.byteOffset, source.byteLength).toString(from);
       if (to === 'ascii' || to === 'latin1') {
         const max = to === 'ascii' ? 0x7f : 0xff;
@@ -110,9 +116,9 @@ export function createIcuBinding(rt: Runtime): Binding {
       }
       return Buffer.from(text, to);
     },
-    getStringWidth(str: string, _ambiguousAsFullWidth = false, _expandEmojiSequence = true): number {
+    getStringWidth(str: string, _ambiguousAsFullWidth = false, expandEmojiSequence = true): number {
       let width = 0;
-      for (const char of str) width += columns(char);
+      for (const char of str) width += columns(char, expandEmojiSequence);
       return width;
     },
   };

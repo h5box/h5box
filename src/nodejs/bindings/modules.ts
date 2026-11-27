@@ -18,6 +18,9 @@ import { createModuleWrapBinding } from './esm.ts';
 import { pausable } from './inspector.ts';
 
 const indirectEval = eval;
+/** The engine's Function constructor: parses a body on its own, without running it (checkScriptSyntax). */
+const NativeFunction = Function;
+const NativeProxy = Proxy;
 /** Runs `code` with `scope`'s properties as the innermost variables (the emulated vm context). */
 const evalInScope = new Function('scope', 'code', 'with (scope) { return eval(code); }') as (scope: object, code: string) => unknown;
 
@@ -37,6 +40,10 @@ export function readBytes(sys: Sys, path: string): Uint8Array | number {
   const chunks: Uint8Array[] = [];
   for (;;) {
     const d = sys.call(K.read, fd, 1 << 20);
+    if (typeof d === 'number' && d < 0) {
+      sys.call(K.close, fd);
+      return d;
+    }
     if (!(d instanceof Uint8Array) || d.length === 0) break;
     chunks.push(d);
   }
@@ -78,6 +85,80 @@ export function imageStandins(sys: Sys, execPath: string): ImageStandins {
   return standins;
 }
 
+/** Collects binding identifier names from an acorn destructuring pattern. */
+function collectBindingNames(p: AnyObject, out: Set<string>): void {
+  if (!p) return;
+  switch (p.type) {
+    case 'Identifier':
+      out.add(p.name);
+      break;
+    case 'ObjectPattern':
+      for (let i = 0; i < p.properties.length; i++) {
+        const prop = p.properties[i];
+        collectBindingNames(prop.type === 'RestElement' ? prop.argument : prop.value, out);
+      }
+      break;
+    case 'ArrayPattern':
+      for (let i = 0; i < p.elements.length; i++) {
+        const e = p.elements[i];
+        if (e) collectBindingNames(e, out);
+      }
+      break;
+    case 'RestElement':
+      collectBindingNames(p.argument, out);
+      break;
+    case 'AssignmentPattern':
+      collectBindingNames(p.left, out);
+      break;
+  }
+}
+
+/** Walks top-level statements (entering blocks/loops/try, not functions) to collect `var` names. */
+function collectVarNames(node: AnyObject | null | undefined, out: Set<string>): void {
+  if (!node || typeof node !== 'object') return;
+  switch (node.type) {
+    case 'VariableDeclaration':
+      if (node.kind === 'var') {
+        for (let i = 0; i < node.declarations.length; i++) collectBindingNames(node.declarations[i].id, out);
+      }
+      break;
+    case 'Program':
+    case 'BlockStatement':
+      for (let i = 0; i < node.body.length; i++) collectVarNames(node.body[i], out);
+      break;
+    case 'IfStatement':
+      collectVarNames(node.consequent, out);
+      collectVarNames(node.alternate, out);
+      break;
+    case 'ForStatement':
+      collectVarNames(node.init, out);
+      collectVarNames(node.body, out);
+      break;
+    case 'ForInStatement':
+    case 'ForOfStatement':
+      collectVarNames(node.left, out);
+      collectVarNames(node.body, out);
+      break;
+    case 'WhileStatement':
+    case 'DoWhileStatement':
+    case 'WithStatement':
+    case 'LabeledStatement':
+      collectVarNames(node.body, out);
+      break;
+    case 'SwitchStatement':
+      for (let i = 0; i < node.cases.length; i++) {
+        const cons = node.cases[i].consequent;
+        for (let j = 0; j < cons.length; j++) collectVarNames(cons[j], out);
+      }
+      break;
+    case 'TryStatement':
+      collectVarNames(node.block, out);
+      collectVarNames(node.handler?.body, out);
+      collectVarNames(node.finalizer, out);
+      break;
+  }
+}
+
 /**
  * The FILES stand-in key (e.g. "rollup/dist/native.js") for `filename`, or null.
  * Checks below the last `/node_modules/` first (npm, pnpm, Yarn PnP zip paths); otherwise matches a package
@@ -115,6 +196,67 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
   const imports = (code: string, referrer: string, symbol?: unknown, file?: string): string =>
     rt.binding('module_wrap').rewriteDynamicImport(code, referrer, symbol, file);
 
+  /** Attaches Node's arrow_message_private_symbol (file:line + source line + caret) to a SyntaxError. */
+  const attachArrowMessage = (err: unknown, raw: string, filename: string, allowReturn: boolean): void => {
+    if (!err || typeof err !== 'object' || !(err instanceof SyntaxError)) return;
+    const sym = rt.privateSymbols.arrow_message_private_symbol;
+    if ((err as AnyObject)[sym]) return;
+    let line = 1;
+    let column = 0;
+    try {
+      const acorn = rt.require('internal/deps/acorn/acorn/dist/acorn');
+      acorn.parse(raw, { ecmaVersion: 'latest', sourceType: 'script', allowHashBang: true, allowReturnOutsideFunction: allowReturn, locations: true });
+    } catch (ae: any) {
+      if (ae?.loc) {
+        line = ae.loc.line;
+        column = ae.loc.column;
+      }
+    }
+    const srcLine = raw.split(/\r?\n/)[line - 1] ?? '';
+    (err as AnyObject)[sym] = `${filename}:${line}\n${srcLine}\n${' '.repeat(Math.max(0, column))}^\n`;
+  };
+
+  /**
+   * The global of a context, `this` and `globalThis` in its scripts: as V8's global proxy, the context's
+   * properties, and the language's globals where it has none (this realm's: Node's internal/util takes RegExp
+   * from a new context's `this`). Writes go to the context object (jsdom defines its window's properties
+   * through it). Other names a context does not have still resolve to this realm's globals.
+   */
+  const globalProxies = new WeakMap<AnyObject, AnyObject>();
+  const proxyHidden = new WeakMap<AnyObject, Set<string>>();
+  const globalProxy = (context: AnyObject): AnyObject => {
+    let proxy = globalProxies.get(context);
+    if (!proxy) {
+      const hidden = new Set<string>();
+      const fallback = (k: string | symbol) => typeof k === 'string' && !(k in context) && LANGUAGE_GLOBALS.has(k);
+      proxy = new NativeProxy(context, {
+        get: (t, k) => (fallback(k) ? (k === 'globalThis' ? proxy : (globalThis as AnyObject)[k as string]) : Reflect.get(t, k)),
+        has: (t, k) => {
+          if (typeof k === 'string' && hidden.has(k)) return false;
+          return fallback(k) || Reflect.has(t, k);
+        },
+      });
+      globalProxies.set(context, proxy);
+      proxyHidden.set(context, hidden);
+      proxyHidden.set(proxy, hidden);
+    }
+    return proxy;
+  };
+  const evalInContext = (context: AnyObject, code: string): unknown => {
+    const global = globalProxy(context);
+    return evalInScope.call(global, global, code);
+  };
+  Object.defineProperty(globalThis, '__h5box_vm_hoist', {
+    value: (context: AnyObject, names: string[], on: boolean) => {
+      const hidden = proxyHidden.get(context);
+      if (!hidden) return;
+      if (on) {
+        for (let i = 0; i < names.length; i++) hidden.add(names[i]);
+      } else hidden.clear();
+    },
+    configurable: true,
+  });
+
   /**
    * A file the image has a stand-in for (a native binding's loader that throws on a platform it does not know)
    * runs as it is, in a function of its own; if it throws, its module gets the stand-in's exports instead. The
@@ -151,27 +293,66 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
     }
   };
 
+  /** Validates script syntax without executing or hoisting sloppy-mode bindings onto globalThis. */
+  const checkScriptSyntax = (code: string, filename: string): void => {
+    const clean = stripHashbang(code);
+    try {
+      // A body on its own: text that closes the function early is a SyntaxError here, not code run at compile time.
+      NativeFunction(`${clean}\n//# sourceURL=${filename}`);
+      const acorn = rt.require('internal/deps/acorn/acorn/dist/acorn');
+      acorn.parse(clean, { ecmaVersion: 'latest', sourceType: 'script', allowHashBang: true });
+    } catch (err) {
+      attachArrowMessage(err, code, filename, false);
+      throw err;
+    }
+  };
+
+  /** Prepares script source for running in a `with`-emulated vm context: hoists top-level `var` and `function`. */
+  const prepareContextScript = (code: string, sandbox: AnyObject): string => {
+    let ast: AnyObject;
+    try {
+      const acorn = rt.require('internal/deps/acorn/acorn/dist/acorn');
+      ast = acorn.parse(code, { ecmaVersion: 'latest', sourceType: 'script', allowHashBang: true });
+    } catch {
+      return code;
+    }
+    const vars = new Set<string>();
+    const fns: string[] = [];
+    let afterDirectives = 0;
+    let inDirectives = true;
+    const body = ast.body as AnyObject[];
+    for (let i = 0; i < body.length; i++) {
+      const stmt = body[i];
+      if (inDirectives && stmt.type === 'ExpressionStatement' && typeof stmt.directive === 'string') {
+        afterDirectives = stmt.end;
+      } else {
+        inDirectives = false;
+      }
+      if (stmt.type === 'FunctionDeclaration' && stmt.id?.name) {
+        fns.push(stmt.id.name);
+      } else {
+        collectVarNames(stmt, vars);
+      }
+    }
+    vars.forEach((name) => {
+      if (!Object.prototype.hasOwnProperty.call(sandbox, name)) {
+        try {
+          Object.defineProperty(sandbox, name, { value: undefined, writable: true, enumerable: true, configurable: false });
+        } catch {}
+      }
+    });
+    if (fns.length === 0) return code;
+    const list = JSON.stringify(fns);
+    const assigns = fns.map((n) => `this[${JSON.stringify(n)}]=${n}`).join(',');
+    const insert = `void(__h5box_vm_hoist(this,${list},true),${assigns},__h5box_vm_hoist(this,${list},false));`;
+    return `${code.slice(0, afterDirectives)}${insert}${code.slice(afterDirectives)}`;
+  };
+
   const contextify = (): Binding => {
     const contextSymbol = rt.privateSymbols.contextify_context_private_symbol;
     const hostDefinedOption = rt.privateSymbols.host_defined_option_symbol;
-    /**
-     * The global of a context, `this` and `globalThis` in its scripts: as V8's global proxy, the context's
-     * properties, and the language's globals where it has none (this realm's: Node's internal/util takes RegExp
-     * from a new context's `this`). Writes go to the context object (jsdom defines its window's properties
-     * through it). Other names a context does not have still resolve to this realm's globals.
-     */
-    const globalProxies = new WeakMap<AnyObject, AnyObject>();
-    const globalProxy = (context: AnyObject): AnyObject => {
-      let proxy = globalProxies.get(context);
-      if (!proxy) {
-        const fallback = (k: string | symbol) => typeof k === 'string' && !(k in context) && LANGUAGE_GLOBALS.has(k);
-        proxy = new Proxy(context, {
-          get: (t, k) => (fallback(k) ? (k === 'globalThis' ? proxy : (globalThis as AnyObject)[k as string]) : Reflect.get(t, k)),
-          has: (t, k) => fallback(k) || Reflect.has(t, k),
-        });
-        globalProxies.set(context, proxy);
-      }
-      return proxy;
+    const setHdo = (target: AnyObject, value: unknown): void => {
+      Object.defineProperty(target, hostDefinedOption, { value, configurable: true, writable: true, enumerable: false });
     };
     class ContextifyScript {
       [key: string | symbol]: any;
@@ -184,15 +365,16 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
         this.filename = filename;
         this.sourceMapURL = sourceMapURL(code);
         // What dynamic import() in the script is resolved against (hostDefinedOptionId).
-        this[hostDefinedOption] = rest[5];
+        setHdo(this, rest[5]);
+        checkScriptSyntax(code, filename);
       }
       runInContext(sandbox: AnyObject | null): unknown {
         const named = this.filename !== 'evalmachine.<anonymous>' ? this.filename : undefined;
-        const code = imports(this.code, this.filename, this[hostDefinedOption], named);
+        const code = imports(stripHashbang(this.code), this.filename, this[hostDefinedOption], named);
         if (sandbox === null || sandbox === undefined) return compile(code, this.filename);
+        const prepared = prepareContextScript(code, sandbox);
         // Names resolve through the global proxy too: `globalThis.x = …` lands on the context (Next.js's manifests).
-        const global = globalProxy(sandbox);
-        return evalInScope.call(global, global, `${code}\n//# sourceURL=${this.filename}`);
+        return evalInContext(sandbox, `${prepared}\n//# sourceURL=${this.filename}`);
       }
       createCachedData(): Uint8Array {
         return new Uint8Array(0);
@@ -216,6 +398,10 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
           if (shouldDetectModule && err instanceof SyntaxError && isModuleSyntax(content)) {
             return { cachedDataRejected: false, sourceMapURL: undefined, sourceURL: undefined, function: undefined, canParseAsESM: true };
           }
+          attachArrowMessage(err, content, filename, true);
+          try {
+            rt.require('internal/util').decorateErrorStack(err);
+          } catch {}
           throw err;
         }
         // The main module may pause on its first line (bindings/inspector.ts): a debugger statement in front of it.
@@ -224,16 +410,25 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
       },
       compileFunction(code: string, filename: string, _line: number, _col: number, _cached: unknown, _produce: boolean, parsingContext: unknown, extensions: AnyObject[] | undefined, params: string[] | undefined, hostDefinedOptionId?: symbol) {
         const names = params ?? [];
-        code = imports(code, filename, hostDefinedOptionId);
+        const rewritten = imports(code, filename, hostDefinedOptionId);
+        const expr = `(function (${names.join(', ')}) {\n${rewritten}\n})\n//# sourceURL=${filename}`;
         let fn: unknown;
-        if (extensions && extensions.length) {
-          const scope = extensions[extensions.length - 1];
-          fn = evalInScope(scope, `(function (${names.join(', ')}) {\n${code}\n})\n//# sourceURL=${filename}`);
-        } else {
-          fn = compile(`(function (${names.join(', ')}) {\n${code}\n})`, filename);
+        try {
+          const scopes: AnyObject[] = [];
+          if (parsingContext && typeof parsingContext === 'object') scopes.push(globalProxy(parsingContext as AnyObject));
+          if (extensions && extensions.length) scopes.push(...extensions);
+          if (scopes.length > 0) {
+            const chain = scopes.map((_, idx) => `with(__s[${idx}])`).join(' ');
+            const runner = new Function('__s', '__c', `${chain} { return eval(__c); }`) as (s: AnyObject[], c: string) => unknown;
+            fn = runner(scopes, expr);
+          } else {
+            fn = compile(`(function (${names.join(', ')}) {\n${rewritten}\n})`, filename);
+          }
+        } catch (err) {
+          attachArrowMessage(err, code, filename, true);
+          throw err;
         }
-        void parsingContext;
-        (fn as AnyObject)[hostDefinedOption] = hostDefinedOptionId;
+        setHdo(fn as AnyObject, hostDefinedOptionId);
         return { function: fn, sourceMapURL: sourceMapURL(code), cachedDataRejected: false };
       },
       containsModuleSyntax: (code: string) => isModuleSyntax(code),
@@ -246,7 +441,7 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
           globalProxies.set(context, context);
         }
         Object.defineProperty(context, contextSymbol, { value: context, configurable: true });
-        context[hostDefinedOption] = rest[5];
+        setHdo(context, rest[5]);
         return context;
       },
       isContext: (o: AnyObject) => Object.prototype.hasOwnProperty.call(o, contextSymbol),
@@ -258,30 +453,41 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
     };
   };
 
+  /** Parses package.json text into node_modules.cc's 6-tuple: [name, main, type, imports, exports, path]. */
+  const parsePackage = (text: string, path: string, base?: string, specifier?: string): unknown[] => {
+    let json: unknown;
+    try {
+      json = JSON.parse(text);
+    } catch (err) {
+      const { ERR_INVALID_PACKAGE_CONFIG } = rt.require('internal/errors').codes;
+      throw new ERR_INVALID_PACKAGE_CONFIG(path, base && specifier ? `"${specifier}" from ${base}` : undefined, (err as Error).message);
+    }
+    if (typeof json !== 'object' || json === null || Array.isArray(json)) {
+      const { ERR_INVALID_PACKAGE_CONFIG } = rt.require('internal/errors').codes;
+      throw new ERR_INVALID_PACKAGE_CONFIG(path, base && specifier ? `"${specifier}" from ${base}` : undefined, 'Invalid package config.');
+    }
+    const obj = json as AnyObject;
+    const own = (k: string): unknown => (Object.prototype.hasOwnProperty.call(obj, k) ? obj[k] : undefined);
+    const field = (v: unknown): string | null => (v === undefined ? null : typeof v === 'string' ? v : JSON.stringify(v));
+    const name = own('name');
+    const main = own('main');
+    const type = own('type');
+    return [
+      typeof name === 'string' ? name : undefined,
+      typeof main === 'string' ? main : undefined,
+      type === 'module' || type === 'commonjs' ? type : 'none',
+      field(own('imports')),
+      field(own('exports')),
+      path,
+    ];
+  };
+
   /** package.json as node_modules.cc serializes it: [name, main, type, imports, exports, path]. */
   const packageCache = new Map<string, unknown[] | undefined>();
   const readPackage = (path: string, base?: string, specifier?: string): unknown[] | undefined => {
     if (packageCache.has(path)) return packageCache.get(path);
     const text = readText(rt.sys, path);
-    let out: unknown[] | undefined;
-    if (text !== null) {
-      let json: AnyObject;
-      try {
-        json = JSON.parse(text);
-      } catch (err) {
-        const { ERR_INVALID_PACKAGE_CONFIG } = rt.require('internal/errors').codes;
-        throw new ERR_INVALID_PACKAGE_CONFIG(path, base && specifier ? `"${specifier}" from ${base}` : undefined, (err as Error).message);
-      }
-      const field = (v: unknown): string | null => (v === undefined ? null : typeof v === 'string' ? v : JSON.stringify(v));
-      out = [
-        typeof json.name === 'string' ? json.name : undefined,
-        typeof json.main === 'string' ? json.main : undefined,
-        json.type === 'module' || json.type === 'commonjs' ? json.type : 'none',
-        field(json.imports),
-        field(json.exports),
-        path,
-      ];
-    }
+    const out = text !== null ? parsePackage(text, path, base, specifier) : undefined;
     packageCache.set(path, out);
     return out;
   };
@@ -301,6 +507,8 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
 
   const modules = (): Binding => ({
     readPackageJSON: (path: string, _isESM: boolean, base?: string, specifier?: string) => readPackage(path, base, specifier),
+    parsePackageJSON: (content: string | Uint8Array, path: string, _isESM?: boolean, base?: string, specifier?: string) =>
+      parsePackage(typeof content === 'string' ? content : utf8Decode(content), path, base, specifier),
     getNearestParentPackageJSON: (checkPath: string) => nearestPackage(checkPath),
     getNearestParentPackageJSONType: (checkPath: string) => (nearestPackage(checkPath)?.[2] as string) ?? 'none',
     getPackageScopeConfig(resolved: string) {
@@ -318,7 +526,50 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
     moduleFormats: ['commonjs', 'module', 'commonjs-typescript', 'module-typescript', 'json', 'wasm', 'builtin', 'addon'],
   });
 
-  return { contextify, modules, module_wrap: () => createModuleWrapBinding(rt), cjs_lexer: () => ({ parse: cjsExports }) };
+  return {
+    contextify,
+    modules,
+    module_wrap: () => createModuleWrapBinding(rt, evalInContext),
+    cjs_lexer: () => ({ parse: cjsExports }),
+  };
+}
+
+/** Splits the top-level comma-separated entries of an object literal starting at `openBrace`, skipping nested blocks, strings, and comments. */
+function objectLiteralEntries(source: string, openBrace: number): string[] {
+  const entries: string[] = [];
+  let depth = 1;
+  let start = openBrace + 1;
+  let i = openBrace + 1;
+  while (i < source.length && depth > 0) {
+    const ch = source[i];
+    if (ch === '/' && source[i + 1] === '/') {
+      const nl = source.indexOf('\n', i + 2);
+      i = nl < 0 ? source.length : nl + 1;
+    } else if (ch === '/' && source[i + 1] === '*') {
+      const end = source.indexOf('*/', i + 2);
+      i = end < 0 ? source.length : end + 2;
+    } else if (ch === "'" || ch === '"' || ch === '`') {
+      i++;
+      while (i < source.length && source[i] !== ch) {
+        if (source[i] === '\\') i++;
+        i++;
+      }
+      i++;
+    } else if (ch === '{' || ch === '(' || ch === '[') {
+      depth++;
+      i++;
+    } else if (ch === '}' || ch === ')' || ch === ']') {
+      depth--;
+      if (depth === 0) entries.push(source.slice(start, i));
+      i++;
+    } else if (ch === ',' && depth === 1) {
+      entries.push(source.slice(start, i));
+      start = ++i;
+    } else {
+      i++;
+    }
+  }
+  return entries;
 }
 
 /**
@@ -333,13 +584,19 @@ export function cjsExports(source: string): [Set<string>, string[]] {
   for (const m of source.matchAll(new RegExp(`(?:module\\.)?exports\\.${id}\\s*=[^=]`, 'g'))) names.add(m[1]);
   for (const m of source.matchAll(new RegExp(`(?:module\\.)?exports\\[${str}\\]\\s*=[^=]`, 'g'))) names.add(m[1] ?? m[2]);
   for (const m of source.matchAll(new RegExp(`Object\\.defineProperty\\(\\s*(?:module\\.)?exports\\s*,\\s*${str}`, 'g'))) names.add(m[1] ?? m[2]);
-  const literal = /module\.exports\s*=\s*\{([^{}]*)\}/.exec(source);
-  if (literal) {
-    for (const part of literal[1].split(',')) {
-      const key = /^\s*(?:\.\.\.\s*require\(\s*(?:'([^']+)'|"([^"]+)")\s*\)|([A-Za-z_$][\w$]*)|'([^']+)'|"([^"]+)")/.exec(part);
-      if (!key) continue;
-      if (key[1] || key[2]) reexports.push(key[1] ?? key[2]);
-      else names.add(key[3] ?? key[4] ?? key[5]);
+  for (const m of source.matchAll(/module\.exports\s*=\s*\{/g)) {
+    const brace = m.index! + m[0].length - 1;
+    for (const raw of objectLiteralEntries(source, brace)) {
+      // Strip leading comments and whitespace from the property entry.
+      const part = raw.replace(/^(?:\s|\/\/[^\n]*\n|\/\*[\s\S]*?\*\/)+/, '');
+      if (!part) continue;
+      const spread = /^\.\.\.\s*require\(\s*(?:'([^']+)'|"([^"]+)")\s*\)/.exec(part);
+      if (spread) {
+        reexports.push(spread[1] ?? spread[2]);
+        continue;
+      }
+      const key = /^(?:(?:get|set|async)\s+)?(?:([A-Za-z_$][\w$]*)|'([^']+)'|"([^"]+)")(?=\s*(?:[:,(]|$|\/\/|\/\*))/.exec(part);
+      if (key) names.add(key[1] ?? key[2] ?? key[3]);
     }
   }
   for (const m of source.matchAll(new RegExp(`(?:module\\.exports\\s*=|__exportStar\\(|__export\\()\\s*require\\(\\s*${str}\\s*\\)`, 'g'))) reexports.push(m[1] ?? m[2]);

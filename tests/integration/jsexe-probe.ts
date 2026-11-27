@@ -28,6 +28,10 @@ const drain = (fd: number): string => {
 
 async function main(): Promise<void> {
   const mode = $h5box.argv[1];
+  if (mode === 'data') {
+    say(JSON.stringify($h5box.data));
+    sys.call(K.exit_group, 0);
+  }
   if (mode === 'args') {
     const ids = sys.call(K.getids) as { pid: number };
     say(`${JSON.stringify($h5box.argv)} ${ids.pid === $h5box.pid}`);

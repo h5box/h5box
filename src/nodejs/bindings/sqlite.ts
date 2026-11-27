@@ -27,6 +27,8 @@ import { encodeString, utf8Decode, utf8Encode } from './buffer.ts';
 import type { DiagnosticsChannels, NativeChannel } from './diagnostics.ts';
 import { type Lib, native, setCallbacks } from './native.ts';
 
+const NativeProxy = Proxy;
+
 // sqlite3.h
 const OK = 0;
 const ERROR = 1;
@@ -1218,7 +1220,7 @@ export function createSqliteBinding(rt: Runtime, channels: DiagnosticsChannels):
       if (!db.conn) throw badState(NOT_OPEN);
       return sq.sqlite3_limit(db.conn, i, -1);
     };
-    return new Proxy(
+    return new NativeProxy(
       {},
       {
         get: (t, p, r) => (id(p) < 0 ? Reflect.get(t, p, r) : entry(() => current(id(p)))),

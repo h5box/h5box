@@ -17,6 +17,11 @@ export interface Edit {
   text: string;
 }
 
+const mapGet = Function.prototype.call.bind(Map.prototype.get) as <K, V>(m: Map<K, V>, k: K) => V | undefined;
+const mapSet = Function.prototype.call.bind(Map.prototype.set) as <K, V>(m: Map<K, V>, k: K, v: V) => Map<K, V>;
+const mapDelete = Function.prototype.call.bind(Map.prototype.delete) as <K, V>(m: Map<K, V>, k: K) => boolean;
+const mapSize = Function.prototype.call.bind(Object.getOwnPropertyDescriptor(Map.prototype, 'size')!.get!) as (m: Map<unknown, unknown>) => number;
+
 /**
  * Per file (its sourceURL), per line (from 1): [generated column, original column, copied] triples (columns from
  * 0) where a stretch starts, in order: copied (1) moves along with the source, put in (0) stands for one column.
@@ -30,11 +35,11 @@ const moved = new Map<string, Map<number, number[]>>();
  */
 export function applyEdits(src: string, edits: Edit[], prefix = '', file?: string): string {
   if (edits.length === 0 && !prefix) {
-    if (file !== undefined) moved.delete(file);
+    if (file !== undefined) mapDelete(moved, file);
     return src;
   }
   // Stable: at one place, insertions keep their order, before a replacement there.
-  edits.sort((a, b) => a.start - b.start || Number(a.end > a.start) - Number(b.end > b.start));
+  edits.sort((a, b) => a.start - b.start || Number(a.end > a.start) - Number(b.end > a.start));
   const lines = new Map<number, number[]>();
   let out = prefix;
   let col = prefix.length;
@@ -51,9 +56,9 @@ export function applyEdits(src: string, edits: Edit[], prefix = '', file?: strin
     return to - lineStart;
   };
   const note = (origCol: number, copied: number): void => {
-    const triples = lines.get(line);
+    const triples = mapGet(lines, line);
     if (triples) triples.push(col, origCol, copied);
-    else if (!copied || col !== origCol) lines.set(line, [col, origCol, copied]);
+    else if (!copied || col !== origCol) mapSet(lines, line, [col, origCol, copied]);
   };
   const append = (text: string): void => {
     const nl = text.lastIndexOf('\n');
@@ -76,8 +81,8 @@ export function applyEdits(src: string, edits: Edit[], prefix = '', file?: strin
   }
   copy(src.length);
   if (file !== undefined) {
-    if (lines.size) moved.set(file, lines);
-    else moved.delete(file);
+    if (mapSize(lines)) mapSet(moved, file, lines);
+    else mapDelete(moved, file);
   }
   return out;
 }
@@ -85,22 +90,23 @@ export function applyEdits(src: string, edits: Edit[], prefix = '', file?: strin
 /** Notes that `file` was compiled with `length` more characters in front of its first line (a wrapper). */
 export function shiftFirstLine(file: string, length: number): void {
   if (length === 0) return;
-  const lines = moved.get(file) ?? new Map<number, number[]>();
-  const triples = lines.get(1);
+  const lines = mapGet(moved, file) ?? new Map<number, number[]>();
+  const triples = mapGet(lines, 1);
   if (triples) for (let i = 0; i < triples.length; i += 3) triples[i] += length;
-  else lines.set(1, [length, 0, 1]);
-  moved.set(file, lines);
+  else mapSet(lines, 1, [length, 0, 1]);
+  mapSet(moved, file, lines);
 }
 
 /** Whether any file's columns moved (stack traces then look each frame up). */
 export function anyMoved(): boolean {
-  return moved.size > 0;
+  return mapSize(moved) > 0;
 }
 
 /** The program's own column (from 1) of what is at `column` (from 1) of `line` in compiled `file`. */
 export function originalColumn(file: string | null | undefined, line: number | null, column: number | null): number | null {
   if (!file || line === null || column === null) return column;
-  const triples = moved.get(file)?.get(line);
+  const lines = mapGet(moved, file);
+  const triples = lines ? mapGet(lines, line) : undefined;
   if (!triples) return column;
   const c = column - 1;
   let i = triples.length - 3;

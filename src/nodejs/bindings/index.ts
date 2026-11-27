@@ -3,13 +3,13 @@
 // destructures it still loads; using what is missing fails at that point.
 // The modules of those start-up does not use are compiled then too (lazy.ts).
 
-import * as A from '../../shared/abi.ts';
-import { splitNodeOptions, type CommandLine } from '../cli.ts';
+import { getCLIOptionsInfo, splitNodeOptions, type CommandLine } from '../cli.ts';
 import type { AnyObject, Binding, Runtime } from '../runtime.ts';
 import { errmessage, errname, errorMap, uvConstants } from '../uv.ts';
 import { createAsyncContextFrameBinding } from '../asynccontext.ts';
 import { lazy } from '../lazy.ts';
 import { createBlobBinding } from './blob.ts';
+import type * as BlockList from './blocklist.ts';
 import { createBufferBinding, createEncodingBinding, createStringDecoderBinding } from './buffer.ts';
 import type * as Cares from './cares.ts';
 import type * as Crypto from './crypto.ts';
@@ -56,6 +56,7 @@ import { createIpcSerdesBinding, createSerdesBinding } from './serdes.ts';
 import type * as Sqlite from './sqlite.ts';
 import { createUrlBinding } from './url.ts';
 import type * as Wasi from './wasi.ts';
+import type * as WebStorage from './webstorage.ts';
 import { createWorkerBinding } from './worker.ts';
 import type * as Zlib from './zlib.ts';
 
@@ -112,7 +113,11 @@ export function createBindings(rt: Runtime, hooks: BuiltinsHooks): Bindings {
     buffer: createBufferBinding,
     cares_wrap: () => lazy<typeof Cares>('cares').createCaresBinding(rt),
     config: createConfigBinding,
-    constants: () => nullProto(NODE_CONSTANTS),
+    constants: () => {
+      const c = nullProto(NODE_CONSTANTS);
+      if (!('internal' in c)) c.internal = Object.create(null);
+      return c;
+    },
     credentials: () => createCredentialsBinding(rt),
     crypto: () => lazy<typeof Crypto>('crypto').createCryptoBinding(rt),
     encoding_binding: createEncodingBinding,
@@ -145,15 +150,21 @@ export function createBindings(rt: Runtime, hooks: BuiltinsHooks): Bindings {
     icu: () => createIcuBinding(rt),
     url: () => createUrlBinding(rt),
     util: () => createUtilBinding(rt),
-    uv: () => ({ errname, getErrorMap: errorMap, getErrorMessage: errmessage, ...uvConstants() }),
+    uv: () => {
+      const uv: Binding = { errname, getErrorMap: errorMap, getErrorMessage: errmessage };
+      for (const [k, value] of Object.entries(uvConstants())) {
+        Object.defineProperty(uv, k, { value, enumerable: true, writable: false, configurable: false });
+      }
+      return uv;
+    },
     v8: () => createV8Binding(rt),
     wasi: () => lazy<typeof Wasi>('wasi').createWasiBinding(rt),
     worker: () => createWorkerBinding(rt, messaging),
     zlib: () => lazy<typeof Zlib>('zlib').createZlibBinding(rt),
     options: () => ({
       getCLIOptionsValues: () => hooks.cli.options,
-      getCLIOptionsInfo: () => ({ options: new Map(), aliases: new Map() }),
-      getOptionsAsFlags: () => hooks.cli.execArgv,
+      getCLIOptionsInfo,
+      getOptionsAsFlags: () => hooks.cli.allFlags,
       getEmbedderOptions: () => ({ shouldNotRegisterESMLoader: false, noGlobalSearchPaths: false, noBrowserGlobals: false, hasEmbedderPreload: false }),
       getEnvOptionsInputType: () => new Map(),
       getNamespaceOptionsInputType: () => new Map(),
@@ -200,7 +211,8 @@ export function createBindings(rt: Runtime, hooks: BuiltinsHooks): Bindings {
         }
       },
     }),
-    block_list: () => ({ AF_INET: A.AF_INET, AF_INET6: A.AF_INET6, BlockList: class BlockList {}, SocketAddress: class SocketAddress {} }),
+    block_list: () => lazy<typeof BlockList>('blocklist').createBlockListBinding(),
+    webstorage: () => lazy<typeof WebStorage>('webstorage').createWebStorageBinding(rt),
     ...createModuleBindings(rt),
   };
 

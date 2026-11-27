@@ -14,6 +14,7 @@ import { libModules } from './lib.ts';
  * starts (tests/integration/nodejs-workers.test.ts); the build fails where the program imports one itself.
  */
 export const LAZY_MODULES = {
+  blocklist: 'bindings/blocklist.ts',
   cares: 'bindings/cares.ts',
   crypto: 'bindings/crypto.ts',
   http2: 'bindings/http2.ts',
@@ -22,6 +23,7 @@ export const LAZY_MODULES = {
   tls: 'bindings/tls.ts',
   udp: 'bindings/udp.ts',
   wasi: 'bindings/wasi.ts',
+  webstorage: 'bindings/webstorage.ts',
   zlib: 'bindings/zlib.ts',
 } as const;
 
