@@ -120,7 +120,7 @@ npm run test:e2e
 
 `npm run build` 写出 `dist/`：`h5box.js`（`boot()` 与公共 API）、`agent.js`（`h5box/agent`）、`lite.js`（精简 box 的页面一侧，
 回退时才加载）、`kernel.worker.js`、`process.worker.js`、`lite.worker.js`、`portal.sw.js`、`portal.capture.js`（Portal 的文档截图时才载入，
-见 Portal 的“截图”）、`display.js`（显示，`box.display.enable()` 时内核 Worker 才载入，见 [display.md](display.md)）、`audio.js` 与 `audio.worklet.js`（声音，程序第一次放声时页面或 frame 的文档才载入，见 [audio.md](audio.md)）、`screen.js`、`shell.js`、`desktop.js`、`webwin.js`、`display.worker.js`、`gpu.worker.js`、`gpu.webgpu.js`（显示在页面一侧的部分与 GPU，用到时才载入，见 [display.md](display.md)）、`agent.desktop.js`（`h5box/agent` 的桌面工具，第一次用到时载入）、`frame.html` 与 `frame.js`（frame 模式的专用源上要放的就是这一目录），各带 `.map`。嵌入方把整个目录放在同一个路径下即可（Worker 与 SW 按 `h5box.js` 的地址找）。
+见 Portal 的“截图”）、`portal.app.js`（包的页面第一次调用 `window.h5box` 时才载入，见 [app-packages.md](app-packages.md)）、`apps/<id>/`（内置的应用包，现在是文件管理器）、`display.js`（显示，`box.display.enable()` 时内核 Worker 才载入，见 [display.md](display.md)）、`audio.js` 与 `audio.worklet.js`（声音，程序第一次放声时页面或 frame 的文档才载入，见 [audio.md](audio.md)）、`screen.js`、`shell.js`、`desktop.js`、`webwin.js`、`display.worker.js`、`gpu.worker.js`、`gpu.webgpu.js`（显示在页面一侧的部分与 GPU，用到时才载入，见 [display.md](display.md)）、`agent.desktop.js`（`h5box/agent` 的桌面工具，第一次用到时载入）、`frame.html` 与 `frame.js`（frame 模式的专用源上要放的就是这一目录），各带 `.map`。嵌入方把整个目录放在同一个路径下即可（Worker 与 SW 按 `h5box.js` 的地址找）。
 
 **发布件**（`npm run pack:dist`，`scripts/pack-dist.mjs`）：先清掉 `dist/` 重新构建，再把它打成 `release/h5box-dist-<版本>.tar.gz`
 （版本取 `package.json`），旁边写 `SHA256SUMS`；不改 CI、不发 release。
@@ -129,7 +129,8 @@ npm run test:e2e
 - `THIRD-PARTY-LICENSES.txt`：从各 `.map` 的 `sources` 认出打进去的 npm 包（另加 just-bash 自己的构建里带着的 re2js、ieee754，
   源码映射看不到它们），逐个写版本、许可、在哪些文件里，附上它安装时带的许可文件全文。现在是 `agent.js` 的 picomatch、ignore，
   `kernel.worker.js` 的 picomatch，`lite.worker.js` 的 just-bash（Apache-2.0）、re2js、ieee754、sprintf-js、diff、turndown，`portal.capture.js`
-  的 @zumer/snapdom（MIT）。这些
+  的 @zumer/snapdom（MIT），`apps/org.h5box.files/` 的 react、react-dom、scheduler、@cubone/react-file-manager 与它的构建里带着的
+  i18next、react-icons、react-collapsed、tiny-warning、@babel/runtime（都是 MIT；react-icons 里的图标各有许可，见 `NOTICE`）。这些
   在 `NOTICE` 里原本只有名字、许可与版权行，许可全文以前不随产物走；打包时某个包没有许可文件，或 `NOTICE` 没提到它，就报错停下。
 - `MANIFEST.json`：`{ name: "h5box-dist", version, commit, files: [{ path, bytes, sha256 }] }`，`commit` 是打包时的提交，跟踪的文件
   有改动时带 `-dirty`（并在 stderr 警告）。

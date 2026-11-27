@@ -104,7 +104,7 @@ Node 与 Chromium 的道在云端容器里跑，Firefox 在工作站（`regress:
 - 只进了**边缘包**：用到它的步骤文件。用没用到从步骤文件自己的代码（它与它导入的 `tests/` 下的辅助文件、用例，
   不含别的步骤与测试文件）看（`scripts/regress-plan.ts` 的 `USES`）：
   - `lite.js`、`lite.worker.js` 看 `fallback: 'lite'` 或包名；`frame.js`（及 `frame.html`）看 `frame:`、`frame.html`、`?frame=`；
-    `portal.sw.js`、`portal.capture.js` 看 `portal`；`agent.js` 看包名；`audio.js` 看 `.audio.`、`/dev/dsp`。
+    `portal.sw.js`、`portal.capture.js`、`portal.app.js` 看 `portal`；`files.js`、`files.css`（文件管理器）看 `org.h5box.files`；`agent.js` 看包名；`audio.js` 看 `.audio.`、`/dev/dsp`。
   - 显示拆成五样，各看触发它加载的写法：`display.js`、`screen.js`、`display.worker.js`、`shell.js` 看 `.display.`；
     `desktop.js` 看 `desktop:`（不是 `false`）；`webwin.js` 看 web window；`gpu.worker.js` 看 GPU、GL ES、WebGL 与
     画 GL 的程序名（`es2gears`、`raylib`、`imgui`、`egui`、`sdl3-gl`、`wordcraft`）；`gpu.webgpu.js` 看 `webgpu`、`wgpu`。
