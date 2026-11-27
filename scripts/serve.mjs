@@ -134,8 +134,23 @@ export function createServer(rootDir, { isolated = true, documentIsolation = tru
       res.statusCode = range ? 206 : 200;
       if (range) res.setHeader('Content-Range', `bytes ${first}-${last}/${st.size}`);
       res.setHeader('Content-Length', last - first + 1);
-      if (req.method === 'HEAD' || st.size === 0) res.end();
-      else fs.createReadStream(file, { start: first, end: last }).pipe(res);
+      if (req.method === 'HEAD' || st.size === 0) {
+        res.end();
+        return;
+      }
+      // The file can go, or fail, after the stat: that request fails, not the server.
+      const body = fs.createReadStream(file, { start: first, end: last });
+      body.on('error', (err) => {
+        if (res.headersSent) {
+          res.destroy(err);
+          return;
+        }
+        for (const name of ['ETag', 'Accept-Ranges', 'Content-Range', 'Content-Length']) res.removeHeader(name);
+        if (err.code === 'ENOENT') fail(404, 'not found');
+        else fail(500, 'cannot read');
+      });
+      res.on('close', () => body.destroy());
+      body.pipe(res);
     });
   });
 }
