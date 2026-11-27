@@ -435,11 +435,17 @@ export class Loop {
       const w = this.watches.get(Number(ev.data));
       if (w) this.invoke(() => w.cb(ev.events));
     }
-    while (this.poolDone.length > 0) this.invoke(this.poolDone.shift()!);
+    this.runAll(this.poolDone);
     const messages = this.messages;
     if (messages?.pending()) this.invoke(() => messages.deliver());
     const children = this.childPoll;
     if (children) this.invoke(children);
+  }
+
+  /** Runs the callbacks queued so far (those they queue wait for the next turn, as in libuv); no array iterator. */
+  private runAll(queue: (() => void)[]): void {
+    const cbs = queue.splice(0);
+    for (let i = 0; i < cbs.length; i++) this.invoke(cbs[i]);
   }
 
   private sampleEld(turnStartMs: number): void {
@@ -480,7 +486,7 @@ export class Loop {
         this.updateTime();
         this.runTimers();
         await this.drain();
-        while (this.pending.length > 0) this.invoke(this.pending.shift()!);
+        this.runAll(this.pending);
         await this.drain();
         await this.poll();
         await this.drain();
@@ -492,7 +498,7 @@ export class Loop {
           while (this.immediateInfo[2] !== 0);
         }
         await this.drain();
-        while (this.closing.length > 0) this.invoke(this.closing.shift()!);
+        this.runAll(this.closing);
         await this.drain();
         this.sampleEld(turnStartMs);
       }

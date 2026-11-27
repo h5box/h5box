@@ -1,4 +1,5 @@
-// Node.js timers binding (src/nodejs/bindings/core.ts, createTimersBinding): when a timer set late in a tick is due.
+// Node.js timers binding (src/nodejs/bindings/core.ts, createTimersBinding): when a timer set late in a tick is due;
+// the loop's phases (src/nodejs/loop.ts): callbacks queued while a phase runs wait for the next turn, as in libuv.
 // Skips itself without demo/apps/node.jsexe.
 
 import assert from 'node:assert/strict';
@@ -28,5 +29,26 @@ describe('Node.js runtime: timers', { skip }, () => {
     assert.equal(r.code, 0, r.stderr);
     const waited = Number(r.stdout.trim());
     assert.ok(waited >= 100, `the 100 ms timer ran after ${waited} ms`);
+  });
+  it('a pending or closing callback queued during its phase runs on the next turn (readline over a destroyed stream)', async () => {
+    // test-readline-async-iterators-destroy.js: run in the same phase, 'close' came before once() listened, and node exited.
+    const script = [
+      "const fs = require('fs'); const { once } = require('events'); const readline = require('readline');",
+      "fs.writeFileSync('/tmp/lines.txt', 'a\\nb\\nc\\n');",
+      '(async () => {',
+      '  for (let i = 0; i < 3; i++) {',
+      "    const r = fs.createReadStream('/tmp/lines.txt');",
+      '    const rli = readline.createInterface({ input: r, crlfDelay: Infinity });',
+      '    for await (const k of rli) { for await (const l of rli) break; break; }',
+      '    rli.close(); r.destroy();',
+      "    await once(r, 'close');",
+      '  }',
+      "  console.log('closed');",
+      '})();',
+    ].join('\n');
+    t.kernel.writeFile('/tmp/loop-close.js', script, 0o644);
+    const r = await t.exec(['/usr/bin/node', '/tmp/loop-close.js']);
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(r.stdout.trim(), 'closed');
   });
 });
