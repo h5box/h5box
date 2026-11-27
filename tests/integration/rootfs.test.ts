@@ -341,7 +341,7 @@ describe('an image of some programs (docs/images.md)', () => {
     assert.match(bare.warnings.join('\n'), /fonts-office\.tar\.gz/);
   });
 
-  it('GridCraft desktop wants CJK and office fonts without foot-data; CLI is standalone (NAMED_ONLY)', async () => {
+  it('GridCraft desktop wants CJK and office fonts (the office layer brings foot-data, NEEDS); CLI is standalone (NAMED_ONLY)', async () => {
     const d = dir({
       'bash.wasm': 'b',
       'foot.wasm': 'f',
@@ -364,6 +364,7 @@ describe('an image of some programs (docs/images.md)', () => {
     const desktop = await build(d, ['bash', 'gridcraft']);
     assert.ok(desktop.paths.has('/usr/bin/gridcraft'));
     assert.ok(!desktop.paths.has('/usr/bin/foot'));
+    assert.ok(desktop.paths.has('/etc/fonts/fonts.conf'));
     assert.ok(desktop.paths.has('/usr/share/fonts/noto-sans-sc/NotoSansSC-Regular.otf'));
     assert.ok(desktop.paths.has('/usr/share/fonts/office/carlito/OFL.txt'));
     assert.ok(desktop.paths.has('/usr/share/applications/gridcraft.desktop'));

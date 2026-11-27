@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
 import { it } from 'node:test';
 import { bootH5Box } from '../../src/node/index.ts';
-import { rootfsEntries } from '../../tools/mkrootfs.mjs';
-import { buildImage } from '../../tools/mkimage.mjs';
 import { APPS_DIR, hasApp } from './helpers.ts';
+import { cachedRootfsImage } from './image-cache.ts';
 import {
   CHINESE_LABEL,
   FORMULA_TEXT,
@@ -24,8 +23,7 @@ it(
   async () => {
     const { box } = bootH5Box();
     try {
-      const entries = await rootfsEntries({ appsDir: APPS_DIR, programs: [GRIDCRAFT_CLI] });
-      await box.mountImage(buildImage({ entries, level: 0 }).image);
+      await box.mountImage(await cachedRootfsImage({ label: GRIDCRAFT_CLI, appsDir: APPS_DIR, programs: [GRIDCRAFT_CLI], fontCache: false }));
       const cli = (...args: string[]) => box.exec(['/usr/bin/gridcraft-cli', ...args], { env: GRIDCRAFT_ENV, timeoutMs: 30000 });
 
       const sample = await cli('run', '--sample', 'sales', '--out', SAMPLE_XLSX);
@@ -83,8 +81,7 @@ it(
   async () => {
     const { box } = bootH5Box();
     try {
-      const entries = await rootfsEntries({ appsDir: APPS_DIR, programs: [GRIDCRAFT] });
-      await box.mountImage(buildImage({ entries, level: 0 }).image);
+      await box.mountImage(await cachedRootfsImage({ label: GRIDCRAFT, appsDir: APPS_DIR, programs: [GRIDCRAFT], fontCache: false }));
       await box.display.enable();
       const result = await box.exec(['/usr/bin/gridcraft'], { env: GRIDCRAFT_ENV, timeoutMs: 30000 });
       const output = result.stdout + result.stderr;
