@@ -1,20 +1,23 @@
 // Shared uncompressed (level 0) test rootfs image cache, keyed by a SHA-256 digest of the
-// resolved image entries (from rootfsEntries + extraEntries), tools/mkimage.mjs,
-// tools/mkrootfs.mjs and the cache schema version. Stored under
-// node_modules/.cache/h5box-test-images/ so Node integration processes and browser lanes
-// (including parallel containers under regress:docker) reuse the same prebuilt images
-// without hand-listing inputs or repeating zlib-9 compression and matplotlib font scans.
+// resolved image entries (from rootfsEntries + extraEntries), the text of every repository file
+// tools/mkimage.mjs and tools/mkrootfs.mjs import statically (keyInputs: the image format among
+// them) and the cache schema version. Stored under node_modules/.cache/h5box-test-images/ so
+// Node integration processes and browser lanes (including parallel containers under
+// regress:docker) reuse the same prebuilt images without hand-listing inputs or repeating zlib-9
+// compression and matplotlib font scans.
 
 import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import * as esbuild from 'esbuild';
 import { buildImage, writeImage, type ImageSpecEntry } from '../../tools/mkimage.mjs';
 import { fontCacheEntries, rootfsEntries } from '../../tools/mkrootfs.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const CACHE_DIR = path.join(root, 'node_modules/.cache/h5box-test-images');
-const CACHE_VERSION = 'v2';
+const CACHE_VERSION = 'v3';
+const BUILDERS = ['tools/mkimage.mjs', 'tools/mkrootfs.mjs'];
 const STALE_MS = 24 * 60 * 60 * 1000;
 
 export interface CachedImageOptions {
@@ -37,11 +40,36 @@ type ResolvedImage = { cached: true; file: string } | { cached: false; bytes: Ui
 
 const inFlight = new Map<string, Promise<ResolvedImage>>();
 
-/** Digests the resolved image entries, image-builder sources, mtime, fontCache flag and cache version. */
-export function entriesDigest(entries: ImageSpecEntry[], mtime: number, fontCache: boolean): string {
+let inputs: Promise<string[]> | undefined;
+
+/**
+ * The repository files the image builders import statically (them included), repository-relative and sorted,
+ * from esbuild's import graph: dynamic imports (mkrootfs runs a kernel through one) stay out, packages too.
+ */
+export function keyInputs(): Promise<string[]> {
+  inputs ??= esbuild
+    .build({
+      entryPoints: BUILDERS,
+      absWorkingDir: root,
+      bundle: true,
+      write: false,
+      metafile: true,
+      outdir: 'out',
+      platform: 'node',
+      format: 'esm',
+      packages: 'external',
+      logLevel: 'silent',
+      plugins: [{ name: 'static-only', setup: (b) => b.onResolve({ filter: /.*/ }, (a) => (a.kind === 'dynamic-import' ? { path: a.path, external: true } : undefined)) }],
+    })
+    .then((r) => Object.keys(r.metafile.inputs).sort());
+  return inputs;
+}
+
+/** Digests the resolved image entries, the files of keyInputs, mtime, fontCache flag and cache version. */
+export function entriesDigest(entries: ImageSpecEntry[], mtime: number, fontCache: boolean, code: string[]): string {
   const h = createHash('sha256');
   h.update(`version:${CACHE_VERSION}\0level:0\0mtime:${mtime}\0fontCache:${fontCache}\0`);
-  for (const rel of ['tools/mkimage.mjs', 'tools/mkrootfs.mjs']) {
+  for (const rel of code) {
     const data = fs.readFileSync(path.join(root, rel));
     h.update(`code:${rel}\0${data.byteLength}\0`).update(data).update('\0');
   }
@@ -96,7 +124,7 @@ async function resolveImage(opts: CachedImageOptions): Promise<ResolvedImage> {
   });
   if (opts.extraEntries?.length) entries.push(...opts.extraEntries);
 
-  const key = `${opts.label}-${entriesDigest(entries, mtime, wantFontCache)}`;
+  const key = `${opts.label}-${entriesDigest(entries, mtime, wantFontCache, await keyInputs())}`;
   const cacheFile = path.join(cacheDir, `${key}.h5img`);
   if (fs.existsSync(cacheFile)) return { cached: true, file: cacheFile };
 

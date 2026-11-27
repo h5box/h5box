@@ -862,8 +862,10 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
 
 - **镜像不压缩并共用**（`tests/integration/image-cache.ts`）：集成与浏览器步骤的测试镜像一律用 `level: 0`，缓存在
   `node_modules/.cache/h5box-test-images/`（专门测压缩与格式的测试不动）。缓存键不手列输入：先调 `rootfsEntries()` 加 `extraEntries`，
-  把每个条目的路径、类型、权限、属主、时间、链接目标与字节内容连同 `tools/mkimage.mjs`、`tools/mkrootfs.mjs` 文本、版本号（`v2`）与
-  `fontCache` 开关算 SHA-256；命中直接读或软链，未命中才跑 `fontCacheEntries()` 并原子落盘。给 `fontCacheEntries()` 传入 `onWarning`：
+  把每个条目的路径、类型、权限、属主、时间、链接目标与字节内容，连同两个镜像制作器经静态 import 用到的本仓库文件的文本（`keyInputs()`：
+  esbuild 的导入图，不跟动态导入，含决定镜像格式的 `src/kernel/fs/image.ts`；`image-cache.test.ts` 另按源码文本求一遍核对）、
+  版本号与 `fontCache` 开关算 SHA-256；命中直接读或软链，未命中才跑 `fontCacheEntries()` 并原子落盘。字体缓存的内容是盒里的
+  python3 经动态导入的内核跑出来的，这部分代码不进键：改了内核而字体缓存跟着变时，删掉缓存目录重来。给 `fontCacheEntries()` 传入 `onWarning`：
   一旦报 warning（字体缓存未生成），镜像仅本次使用，不写入共享缓存目录。2 核云端容器实测缓存耗时：带 `demo/apps` 完整镜像（6200 条、
   166.5 MiB）`cachedRootfsImage` 命中约 2.1 s（其中 `rootfsEntries` 约 1.2 s，含 `busyboxApplets` 起一次内核约 240 ms，摘要约 0.6 s；
   `linkCachedImage` 命中约 1.74 s），相对不压缩冷构建约 6.0 s、旧版 zlib-9 约 15.6 s；按 `--programs` 打的小镜像（`busybox,bash`）冷构建
