@@ -52,11 +52,18 @@ describe('the dist package (scripts/pack-dist.mjs)', () => {
 
     // What it holds: every file of the build, the licences and the manifest.
     const dir = join(a, top);
-    const built = readdirSync(join(repo, 'dist')).sort();
+    const under = (d: string, at = ''): string[] =>
+      readdirSync(join(d, at), { withFileTypes: true })
+        .flatMap((e) => (e.isDirectory() ? under(d, `${at}${e.name}/`) : [`${at}${e.name}`]))
+        .sort();
+    const built = under(join(repo, 'dist'));
     for (const f of ['h5box.js', 'agent.js', 'agent.desktop.js', 'lite.js', 'kernel.worker.js', 'process.worker.js', 'lite.worker.js', 'frame.js', 'portal.sw.js', 'portal.capture.js']) {
       assert.ok(built.includes(f) && built.includes(`${f}.map`), f);
     }
     assert.ok(built.includes('frame.html'));
+    // The built-in application packages, as an image takes them, with the page API's script they load.
+    for (const f of ['manifest.json', 'index.html', 'icon.svg', 'files.js', 'files.css']) assert.ok(built.includes(`apps/org.h5box.files/${f}`), f);
+    assert.ok(built.includes('portal.app.js'));
     // The agent's desktop tools are a file of their own, which agent.js loads from next to it when they are first used.
     const agent = readFileSync(join(repo, 'dist/agent.js'), 'utf8');
     assert.ok(agent.includes('import("./agent.desktop.js")') && !agent.includes('took over the desktop'), 'agent.js leaves the desktop tools to agent.desktop.js');
@@ -80,7 +87,7 @@ describe('the dist package (scripts/pack-dist.mjs)', () => {
       if (built.includes(f.path)) assert.ok(readFileSync(join(repo, 'dist', f.path)).equals(data), f.path);
     }
     const licences = readFileSync(join(dir, 'THIRD-PARTY-LICENSES.txt'), 'utf8');
-    for (const [name, file] of [['just-bash', 'lite.worker.js'], ['re2js', 'lite.worker.js'], ['ieee754', 'lite.worker.js'], ['picomatch', 'agent.js, kernel.worker.js'], ['ignore', 'agent.js'], ['@zumer/snapdom', 'portal.capture.js']]) {
+    for (const [name, file] of [['just-bash', 'lite.worker.js'], ['re2js', 'lite.worker.js'], ['ieee754', 'lite.worker.js'], ['picomatch', 'agent.js, kernel.worker.js'], ['ignore', 'agent.js'], ['@zumer/snapdom', 'portal.capture.js'], ['react', 'apps/org.h5box.files/files.js'], ['@cubone/react-file-manager', 'apps/org.h5box.files/files.css, apps/org.h5box.files/files.js'], ['react-icons', 'apps/org.h5box.files/files.js'], ['i18next', 'apps/org.h5box.files/files.js']]) {
       assert.match(licences, new RegExp(`\\n${name} \\S+ \\([^)]+\\), in ${file}\\n`), name);
     }
 

@@ -20,6 +20,7 @@ import {
   type CaptureReply,
   type CaptureScript,
 } from './protocol.ts';
+import { loadScript } from './load-script.ts';
 
 /** How long a document keeps a mark it was given, and how many it keeps at most (the oldest go first). */
 const MARK_MS = 60_000;
@@ -105,38 +106,7 @@ export function installCapture(script: string, nonce: string): void {
 let loading: Promise<CaptureScript> | null = null;
 
 function drawer(src: string, nonce: string): Promise<CaptureScript> {
-  loading ??= new Promise<CaptureScript>((resolve, reject) => {
-    const element = document.createElement('script');
-    let refused = '';
-    // A policy that keeps it out says so before the load fails.
-    const violation = (ev: SecurityPolicyViolationEvent): void => {
-      if (ev.blockedURI && src.startsWith(ev.blockedURI)) refused = ev.originalPolicy ? `"${ev.effectiveDirective}" of the policy "${ev.originalPolicy}"` : `"${ev.effectiveDirective}"`;
-    };
-    const done = (): void => {
-      removeEventListener('securitypolicyviolation', violation);
-      element.remove();
-    };
-    addEventListener('securitypolicyviolation', violation);
-    element.onload = () => {
-      done();
-      const loaded = (globalThis as Record<symbol, CaptureScript | undefined>)[Symbol.for(CAPTURE_GLOBAL)];
-      if (loaded?.version === CAPTURE_VERSION) resolve(loaded);
-      else reject(new Error(`EOPNOTSUPP: ${src} is not of the version of portal.sw.js (${loaded?.version ?? 'none'}, not ${CAPTURE_VERSION})`));
-    };
-    element.onerror = () => {
-      done();
-      reject(
-        new Error(
-          refused
-            ? `EACCES: the document's Content-Security-Policy keeps out ${src}: its ${refused} must allow it ('self')`
-            : `EOPNOTSUPP: ${src} did not load: it belongs next to portal.sw.js, from the same version of h5box`,
-        ),
-      );
-    };
-    element.src = src;
-    if (nonce) element.nonce = nonce;
-    (document.head ?? document.documentElement).append(element);
-  });
+  loading ??= loadScript<CaptureScript>(src, nonce, CAPTURE_GLOBAL, CAPTURE_VERSION);
   // Loaded again next time, once it failed.
   loading.catch(() => (loading = null));
   return loading;

@@ -6,8 +6,9 @@
 //                                 dist/ (h5box.js, agent.js, agent.desktop.js, lite.js, kernel.worker.js,
 //                                 process.worker.js, lite.worker.js, frame.html, frame.js, portal.sw.js,
 //                                 portal.capture.js, display.js, screen.js, shell.js, desktop.js, webwin.js,
-//                                 display.worker.js, gpu.worker.js, gpu.webgpu.js, audio.js, audio.worklet.js and
-//                                 their source maps), LICENSE, NOTICE, LICENSES/ (the licence texts
+//                                 display.worker.js, gpu.worker.js, gpu.webgpu.js, audio.js, audio.worklet.js,
+//                                 portal.app.js and their source maps; apps/<id>/, the built-in application
+//                                 packages, as an image takes them), LICENSE, NOTICE, LICENSES/ (the licence texts
 //                                 NOTICE points to, whole), THIRD-PARTY-LICENSES.txt (the licences of
 //                                 the npm packages bundled in them, read off the source maps) and
 //                                 MANIFEST.json (version, commit, each file's size and sha256)
@@ -32,8 +33,28 @@ import { tar } from '../tools/tar.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-/** npm packages that a bundled package carries inside its own build, where the source maps cannot see them. */
-const CARRIED = { 'just-bash': ['re2js', 'ieee754'] };
+/**
+ * npm packages that a bundled package carries inside its own build, where the source maps cannot see them
+ * (react-file-manager's build has its dependencies in it, the icons of react-icons among them).
+ */
+const CARRIED = {
+  'just-bash': ['re2js', 'ieee754'],
+  '@cubone/react-file-manager': ['@babel/runtime', 'i18next', 'react-collapsed', 'react-icons', 'tiny-warning'],
+};
+
+/** The files under `dir`, as paths relative to it with /, in name order. */
+function filesUnder(dir, at = '') {
+  return fs
+    .readdirSync(path.join(dir, at), { withFileTypes: true })
+    .flatMap((e) => (e.isDirectory() ? filesUnder(dir, `${at}${e.name}/`) : [`${at}${e.name}`]))
+    .sort();
+}
+
+/** Where package `name` is installed: node_modules/<name>, else in the node_modules of a package that carries it. */
+function packageDir(name) {
+  const carriers = Object.keys(CARRIED).filter((c) => CARRIED[c].includes(name));
+  return [path.join(root, 'node_modules', name), ...carriers.map((c) => path.join(root, 'node_modules', c, 'node_modules', name))].find((d) => fs.existsSync(d)) ?? path.join(root, 'node_modules', name);
+}
 
 const sha256 = (data) => createHash('sha256').update(data).digest('hex');
 const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
@@ -58,7 +79,8 @@ function bundledPackages(dist, files) {
       if (at < 0) continue;
       const [scope, name] = source.slice(at + 'node_modules/'.length).split('/');
       const pkg = scope.startsWith('@') ? `${scope}/${name}` : scope;
-      for (const p of [pkg, ...(CARRIED[pkg] ?? [])]) add(p, map.slice(0, -'.map'.length));
+      // What a package carries is in its code, not in its stylesheet.
+      for (const p of [pkg, ...(map.endsWith('.css.map') ? [] : (CARRIED[pkg] ?? []))]) add(p, map.slice(0, -'.map'.length));
     }
   }
   return new Map([...found].sort(([a], [b]) => (a < b ? -1 : 1)));
@@ -75,7 +97,7 @@ function thirdPartyLicenses(packages) {
     'Each is under its own licence, whose text, as the package ships it, follows.',
   ];
   for (const [name, files] of packages) {
-    const dir = path.join(root, 'node_modules', name);
+    const dir = packageDir(name);
     const meta = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
     const file = fs.readdirSync(dir).sort().find((f) => /^(licen[cs]e|copying)/i.test(f));
     if (!file) throw new Error(`${name} has no licence file in node_modules/${name}`);
@@ -107,7 +129,7 @@ export function packDist({ out = path.join(root, 'release'), build = true } = {}
   const mtime = process.env.SOURCE_DATE_EPOCH !== undefined ? Number(process.env.SOURCE_DATE_EPOCH) : time;
   const top = `h5box-dist-${version}`;
 
-  const built = fs.readdirSync(dist).sort();
+  const built = filesUnder(dist);
   const files = new Map(built.map((f) => [f, fs.readFileSync(path.join(dist, f))]));
   for (const f of ['LICENSE', 'NOTICE']) files.set(f, fs.readFileSync(path.join(root, f)));
   for (const f of fs.readdirSync(path.join(root, 'LICENSES')).sort()) {

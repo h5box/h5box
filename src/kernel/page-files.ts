@@ -1,0 +1,307 @@
+// An application package's page's files (window.h5box.files, docs/app-packages.md 第 5 步): what the screen asks for a
+// package's web window (display op `files`, display/webwin.ts), once the display said the window is a package's
+// (Display.packageOf()). The page has what a program of the box's root has, its changes are the kernel's own (pid 0 in
+// the audit record, docs/audit.md) and count towards the box's limits as any; a mount whose changes need a grant
+// (docs/local-dir.md) it reads but does not change (EROFS), as the display's own changes (display.ts needsGrant()).
+// Nothing is held between calls: a large file is read and written in pieces of at most CHUNK bytes, each call opening
+// it again, so that a page that goes away leaves nothing open.
+
+import * as A from '../shared/abi.ts';
+import { FILE_CHUNK } from '../shared/app-api.ts';
+import { E, KError } from '../shared/errno.ts';
+import type { KStat } from '../shared/kcalls.ts';
+import { storageWorkOf } from './fs/extfs.ts';
+import type { File } from './fs/file.ts';
+import type { Kernel } from './kernel.ts';
+
+const CHUNK = FILE_CHUNK;
+/** The longest path taken (PATH_MAX). */
+const PATH_MAX = 4096;
+/** The most entries list() gives. */
+const LIST_MAX = 10_000;
+
+/** A file as the page sees it (list(), stat()). */
+export interface PageFileEntry {
+  name: string;
+  type: 'file' | 'directory' | 'symlink' | 'other';
+  size: number;
+  /** Permission bits. */
+  mode: number;
+  mtimeMs: number;
+  /** A symbolic link's: what it points to, and what that is ('missing': nothing). */
+  target?: string;
+  targetType?: 'file' | 'directory' | 'other' | 'missing';
+}
+
+function typeOf(mode: number): PageFileEntry['type'] {
+  const t = mode & A.S_IFMT;
+  return t === A.S_IFREG ? 'file' : t === A.S_IFDIR ? 'directory' : t === A.S_IFLNK ? 'symlink' : 'other';
+}
+
+/** `path` if it is one the page may name: absolute, without NUL, not too long (EINVAL, ENAMETOOLONG otherwise). */
+function pathArg(what: string, path: unknown): string {
+  if (typeof path !== 'string' || !path.startsWith('/') || path.includes('\0')) throw new KError(E.INVAL, `${what}: not an absolute path`);
+  if (path.length > PATH_MAX) throw new KError(E.NAMETOOLONG, `${what}: longer than ${PATH_MAX}`);
+  return path;
+}
+
+/** `path` with "." and ".." taken out and no trailing slash (symbolic links are not followed). */
+function normal(path: string): string {
+  const names: string[] = [];
+  for (const name of path.split('/')) {
+    if (name === '..') names.pop();
+    else if (name !== '' && name !== '.') names.push(name);
+  }
+  return `/${names.join('/')}`;
+}
+
+function count(what: string, n: unknown, max: number): number {
+  if (n === undefined) return 0;
+  if (typeof n !== 'number' || !Number.isSafeInteger(n) || n < 0 || n > max) throw new KError(E.INVAL, `${what}: not a whole number from 0 to ${max}`);
+  return n;
+}
+
+function options(o: unknown): Record<string, unknown> {
+  if (o === undefined || o === null) return {};
+  if (typeof o !== 'object' || Array.isArray(o)) throw new KError(E.INVAL, 'options: not an object');
+  return o as Record<string, unknown>;
+}
+
+function flag(o: Record<string, unknown>, name: string): boolean {
+  const v = o[name];
+  if (v !== undefined && typeof v !== 'boolean') throw new KError(E.INVAL, `${name}: not true or false`);
+  return v === true;
+}
+
+/** The page's files of kernel `k`; `needsGrant` says whether a change at a path needs a grant (display.ts). */
+export class PageFiles {
+  private readonly k: Kernel;
+  private readonly needsGrant: (path: string) => boolean;
+
+  constructor(k: Kernel, needsGrant: (path: string) => boolean) {
+    this.k = k;
+    this.needsGrant = needsGrant;
+  }
+
+  /** Operation `op` with the page's arguments, checked here (they come from a page). */
+  async call(op: unknown, args: unknown[]): Promise<unknown> {
+    switch (op) {
+      case 'read': {
+        const o = options(args[1]);
+        return await this.read(pathArg('path', args[0]), count('offset', o.offset, Number.MAX_SAFE_INTEGER), o.length === undefined ? CHUNK : count('length', o.length, CHUNK));
+      }
+      case 'write': {
+        const data = args[1];
+        if (!(data instanceof Uint8Array) || data.byteLength > CHUNK) throw new KError(E.INVAL, `data: not a Uint8Array of at most ${CHUNK} bytes`);
+        await this.write(pathArg('path', args[0]), data, flag(options(args[2]), 'append'));
+        return undefined;
+      }
+      case 'list':
+        return this.list(pathArg('path', args[0]));
+      case 'stat':
+        return this.entry(pathArg('path', args[0]), true);
+      case 'mkdir':
+        await this.mkdir(pathArg('path', args[0]), flag(options(args[1]), 'recursive'));
+        return undefined;
+      case 'rename':
+        await this.rename(pathArg('from', args[0]), pathArg('to', args[1]));
+        return undefined;
+      case 'remove':
+        await this.remove(pathArg('path', args[0]), flag(options(args[1]), 'recursive'));
+        return undefined;
+      case 'copy':
+        await this.copy(pathArg('from', args[0]), pathArg('to', args[1]), flag(options(args[2]), 'recursive'));
+        return undefined;
+      default:
+        throw new KError(E.INVAL, `no files call ${String(op)}`);
+    }
+  }
+
+  private get vfs() {
+    return this.k.vfs;
+  }
+
+  private lstat(path: string, follow = false): KStat {
+    return this.vfs.stat(this.k.hostCtx, this.vfs.root, path, follow ? 0 : A.AT_SYMLINK_NOFOLLOW, null);
+  }
+
+  /** EROFS where a change at `path` needs a grant. */
+  private changes(path: string): void {
+    if (this.needsGrant(path)) throw new KError(E.ROFS, `${path} needs a grant to change`);
+  }
+
+  private open(path: string, flags: number, mode = 0o644): Promise<File> {
+    return this.vfs.open(this.k.hostCtx, this.k.hostCred, this.vfs.root, path, flags, mode, null).then((f) => f.ref());
+  }
+
+  /** As close(2): a file on external storage is written back by then, and its error is this call's. */
+  private async close(f: File): Promise<void> {
+    await storageWorkOf(() => f.unref());
+  }
+
+  entry(path: string, follow: boolean, name = path.slice(path.lastIndexOf('/') + 1)): PageFileEntry {
+    const st = this.lstat(path, follow);
+    const e: PageFileEntry = { name, type: typeOf(st.mode), size: st.size, mode: st.mode & 0o7777, mtimeMs: st.mtime };
+    if (e.type === 'symlink') {
+      e.target = this.vfs.readlink(this.k.hostCtx, this.vfs.root, path, null);
+      try {
+        const t = typeOf(this.lstat(path, true).mode);
+        e.targetType = t === 'symlink' ? 'other' : t;
+      } catch {
+        e.targetType = 'missing';
+      }
+    }
+    return e;
+  }
+
+  list(path: string): PageFileEntry[] {
+    const inode = this.vfs.resolveInode(this.k.hostCtx, this.vfs.root, path, true, null);
+    if (!inode.isDir) throw new KError(E.NOTDIR, `${path} is not a directory`);
+    const dir = path === '/' ? '' : path;
+    const out: PageFileEntry[] = [];
+    for (const { name } of inode.readdir(null)) {
+      if (name === '.' || name === '..') continue;
+      if (out.length >= LIST_MAX) break;
+      try {
+        out.push(this.entry(`${dir}/${name}`, false, name));
+      } catch {
+        // Gone meanwhile.
+      }
+    }
+    return out;
+  }
+
+  async read(path: string, offset: number, length: number): Promise<Uint8Array> {
+    if (typeOf(this.lstat(path, true).mode) === 'directory') throw new KError(E.ISDIR, `${path} is a directory`);
+    const f = await this.open(path, A.O_RDONLY);
+    try {
+      return (await f.preadAsync(length, offset)).slice();
+    } finally {
+      f.unref();
+    }
+  }
+
+  async write(path: string, data: Uint8Array, append: boolean): Promise<void> {
+    this.changes(path);
+    const f = await this.open(path, A.O_WRONLY | A.O_CREAT | (append ? A.O_APPEND : A.O_TRUNC));
+    try {
+      for (let at = 0; at < data.byteLength; ) at += await f.write(null, data.subarray(at));
+      if (f.audit) f.audit.bytes += data.byteLength;
+    } finally {
+      await this.close(f);
+    }
+  }
+
+  async mkdir(path: string, recursive: boolean): Promise<void> {
+    const vfs = this.vfs;
+    const make = (p: string): Promise<void> | null => {
+      this.changes(p);
+      return storageWorkOf(() => vfs.mkdir(this.k.hostCtx, this.k.hostCred, vfs.root, p, 0o755, null));
+    };
+    if (!recursive) return void (await make(path));
+    let cur = '';
+    for (const name of normal(path).split('/').filter((n) => n !== '')) {
+      cur += `/${name}`;
+      try {
+        if (vfs.resolveInode(this.k.hostCtx, vfs.root, cur, true, null).isDir) continue;
+      } catch {
+        await make(cur);
+        continue;
+      }
+      throw new KError(E.NOTDIR, `${cur} is not a directory`);
+    }
+  }
+
+  async rename(from: string, to: string): Promise<void> {
+    this.changes(from);
+    this.changes(to);
+    const vfs = this.vfs;
+    await storageWorkOf(() => vfs.rename(this.k.hostCtx, this.k.hostCred, vfs.root, from, vfs.root, to, 0, null));
+  }
+
+  /**
+   * A directory only with `recursive` (EISDIR otherwise); symbolic links themselves, not what they point to. What it
+   * holds is listed first, and nothing removed where any of it needs a grant to change (EROFS: a mount below it).
+   */
+  async remove(path: string, recursive: boolean): Promise<void> {
+    if (typeOf(this.lstat(path).mode) === 'directory' && !recursive) throw new KError(E.ISDIR, `${path} is a directory: remove it with recursive`);
+    const vfs = this.vfs;
+    // Depth first, each directory after what it holds.
+    const doomed: { path: string; dir: boolean }[] = [];
+    const walk = (p: string): void => {
+      this.changes(p);
+      const dir = typeOf(this.lstat(p).mode) === 'directory';
+      if (dir) for (const { name } of vfs.resolveInode(this.k.hostCtx, vfs.root, p, false, null).readdir(null)) if (name !== '.' && name !== '..') walk(`${p}/${name}`);
+      doomed.push({ path: p, dir });
+    };
+    walk(path);
+    const work: (Promise<void> | null)[] = [];
+    for (const d of doomed) {
+      work.push(storageWorkOf(() => (d.dir ? vfs.rmdir(this.k.hostCtx, this.k.hostCred, vfs.root, d.path, null) : vfs.unlink(this.k.hostCtx, this.k.hostCred, vfs.root, d.path, null))));
+    }
+    await Promise.all(work);
+  }
+
+  /**
+   * Copies `from` to `to`, which must not be there yet (EEXIST): a file with its permission bits, a symbolic link as one,
+   * a directory with all it holds only with `recursive` (EISDIR otherwise), not into itself (EINVAL). Other kinds of file
+   * are not copied (EOPNOTSUPP).
+   */
+  async copy(from: string, to: string, recursive: boolean): Promise<void> {
+    this.changes(to);
+    const st = this.lstat(from);
+    const type = typeOf(st.mode);
+    if (type === 'directory') {
+      if (!recursive) throw new KError(E.ISDIR, `${from} is a directory: copy it with recursive`);
+      if (`${normal(to)}/`.startsWith(`${normal(from)}/`)) throw new KError(E.INVAL, `${to} is inside ${from}`);
+    }
+    try {
+      this.lstat(to);
+      throw new KError(E.EXIST, `${to} is there already`);
+    } catch (err) {
+      if (!(err instanceof KError) || err.errno !== E.NOENT) throw err;
+    }
+    await this.copyOne(from, to);
+  }
+
+  private async copyOne(from: string, to: string): Promise<void> {
+    const vfs = this.vfs;
+    const st = this.lstat(from);
+    switch (typeOf(st.mode)) {
+      case 'symlink': {
+        const target = vfs.readlink(this.k.hostCtx, vfs.root, from, null);
+        await storageWorkOf(() => vfs.symlink(this.k.hostCtx, this.k.hostCred, target, vfs.root, to, null));
+        return;
+      }
+      case 'directory': {
+        await storageWorkOf(() => vfs.mkdir(this.k.hostCtx, this.k.hostCred, vfs.root, to, st.mode & 0o7777, null));
+        for (const { name } of vfs.resolveInode(this.k.hostCtx, vfs.root, from, false, null).readdir(null)) {
+          if (name !== '.' && name !== '..') await this.copyOne(`${from}/${name}`, `${to}/${name}`);
+        }
+        return;
+      }
+      case 'file': {
+        const src = await this.open(from, A.O_RDONLY);
+        try {
+          const dst = await this.open(to, A.O_WRONLY | A.O_CREAT | A.O_EXCL, st.mode & 0o7777);
+          try {
+            for (let at = 0; ; ) {
+              const data = await src.preadAsync(CHUNK, at);
+              if (data.byteLength === 0) break;
+              for (let put = 0; put < data.byteLength; ) put += await dst.write(null, data.subarray(put));
+              if (dst.audit) dst.audit.bytes += data.byteLength;
+              at += data.byteLength;
+            }
+          } finally {
+            await this.close(dst);
+          }
+        } finally {
+          src.unref();
+        }
+        return;
+      }
+      default:
+        throw new KError(E.OPNOTSUPP, `${from} is not a file, directory or symbolic link`);
+    }
+  }
+}

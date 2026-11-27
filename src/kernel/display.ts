@@ -14,6 +14,7 @@ import { InotifyGroup } from './inotify.ts';
 import type { Kernel } from './kernel.ts';
 import { Mm } from './mm.ts';
 import { HostUnixListener } from './net/unix-host.ts';
+import { PageFiles } from './page-files.ts';
 import { PIPE_BUF, Pipe, PipeEnd } from './pipe.ts';
 import { sleepOn } from './wait.ts';
 
@@ -290,6 +291,7 @@ class GpuDisplayHost extends KernelDisplayHost {
 }
 
 const displays = new WeakMap<Kernel, Promise<Display>>();
+const pageFiles = new WeakMap<Kernel, PageFiles>();
 
 /** A failure of the display's (DisplayError, from its own bundle), with its errno, as the kernel's. */
 function kernelError(err: unknown): unknown {
@@ -377,6 +379,13 @@ export async function displayCall(
         return undefined;
       case 'appFile':
         return await d.appFile(args[0] as string, args[1] as string, args[2] as string);
+      case 'files': {
+        // A package's web window's page (window.h5box.files): the display says whether window args[0] is one.
+        d.packageOf(args[0] as number);
+        let files = pageFiles.get(k);
+        if (!files) pageFiles.set(k, (files = new PageFiles(k, (path) => needsGrant(k, path))));
+        return await files.call(args[1], args.slice(2));
+      }
       case 'readClipboard':
         return await d.readClipboard(args[0] as string | undefined);
       case 'writeClipboard':
