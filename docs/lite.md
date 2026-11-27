@@ -387,11 +387,11 @@ const box = await boot({ fallback: 'lite', commands });   // baseUrl 默认就�
 
 ## 速度
 
-工作站实测（Playwright 1.63：Chromium 153、Firefox 155、WebKit 26.6；提交 5cb8b92，3 遍取中位数）：
+工作站实测（Playwright 1.63：Chromium 153、Firefox 155、WebKit 26.6；除第一行外是提交 5cb8b92，3 遍取中位数）：
 
 | 项目 | Chromium | Firefox | WebKit |
 | --- | --: | --: | --: |
-| `boot()` 到拿到 box | 70 ms | 73 ms | 31 ms |
+| `boot()` 到拿到 box（含取 `lite.js`、`lite.worker.js`；7088a6d，11-28，冷启动 10 遍中位数） | 92 ms | 94 ms | 没量 |
 | 空转 `while true; do :; done` 到命令上限 | 185 ms | 3632 ms | 267 ms |
 | 5000 次循环（每轮一次 `[ ]` 加一次算术赋值） | 76 ms | 1651 ms | 117 ms |
 | 连续 200 次 `box.exec('echo hi')` 合计 | 117 ms | 154 ms | 127 ms |
@@ -400,6 +400,7 @@ const box = await boot({ fallback: 'lite', commands });   // baseUrl 默认就�
 | `wc -l`（同一文件） | 36 ms | 63 ms | 30 ms |
 | `sed -n '$p'`（同一文件） | 37 ms | 129 ms | 72 ms |
 
+- 从页面开始加载 `h5box.js` 算，冷启动到拿到 box 103 ms（Chromium）、125 ms（Firefox），第一条 `exec` 完成 115、129 ms；第二次访问一样（[status.md](status.md)“嵌入方启动成本”）。
 - 一次 `exec` 的固定开销三家接近，约 0.6–0.8 ms。
 - 处理大文本的单条命令，Firefox 慢 1–3.5 倍。
 - 逐条执行 shell 语句（循环）差得最多，且随次数线性增长：Firefox 每轮约 0.32 ms，是 Chromium（约 0.009 ms）的二十多倍、WebKit（约 0.016 ms）的十几倍。
@@ -409,22 +410,16 @@ const box = await boot({ fallback: 'lite', commands });   // baseUrl 默认就�
 
 ## 体积
 
-正常启动下载的东西几乎不变。精简 box 的两个产物只在回退时下载。数字是压缩后的产物（gzip 9 级），本分支构建：
+精简 box 的两个产物只在回退时下载，隔离的页面带 `fallback` 时一个 `lite*.js` 也不请求（浏览器测试断言）。7088a6d 的构建（11-28；原始字节，gzip -9 与 brotli 11 是离线算的）：
 
-| 产物 | 以前 | 现在 | gzip（以前 → 现在） |
-| --- | --- | --- | --- |
-| `h5box.js` | 57,037 B | 57,600 B（+563） | 21,052 → 21,248 |
-| `agent.js` | 122,189 B | 122,891 B（+702） | 42,926 → 43,158 |
-| `frame.js` | 9,566 B | 9,961 B（+395） | 4,411 → 4,540 |
-| `kernel.worker.js`、`process.worker.js` | 不变 | 不变 | 不变 |
-| `lite.js`（页面一侧，回退时 `import()`） | — | 13,496 B | 5,509（br 4,916） |
-| `lite.worker.js`（Worker，回退时下载） | — | 1,290,477 B | 364,286（br 291,960） |
+| 产物 | 原始 | gzip -9 | brotli |
+| --- | --: | --: | --: |
+| `lite.js`（页面一侧，回退时 `import()`） | 24,746 B | 9,698 B | 8,711 B |
+| `lite.worker.js`（Worker，回退时下载） | 1,313,057 B | 371,571 B | 298,018 B |
 
-- 两个 lite 产物的原始字节数是 2b6d549 的构建（工作站核对；5cb8b92 时是 12,863 B 与 1,290,251 B）；gzip 与 br 两列是更早的分支构建量的，没有随之重量。2b6d549 上 gzip -6 是 5,525 B 与 365,119 B（status.md 的口径）。
+- 回退时连同 `h5box.js`（99,694 B）共 3 个请求、1,437,497 B（brotli 338,712 B）；第一条命令不再取东西。
 - `lite.worker.js` 的绝大部分是 just-bash 浏览器版本身：它已经打成一个压缩过的文件（1.26 MB），摇树不起作用，只导出 `InMemoryFs` 也有 909 KB。所以页面一侧不引用它，全放在 Worker 里。
-- 浏览器测试断言：隔离的页面带 `fallback` 时，一个 `lite*.js` 也不请求。
-- 挂载目录（`dirfs.ts`、页面一侧的 `handleAccess`/`serveAccess`）加了这些（不带 source map 的构建，对 62b0aa1）：`lite.js` 13,463 → 20,703 B（gzip -9 5,539 → 8,242），`lite.worker.js` 1,290,437 → 1,303,187 B（gzip -9 364,274 → 368,167）；`h5box.js` +51 B。
-- 精简 box 没有显示：`box.display` 换成一个只会拒绝的桩（`src/lite/display.ts`：每个调用照没有内核的 `box.display` 拒绝，`EOPNOTSUPP`，同样的错误类型与消息；三个订阅回停止的函数），`lite.js` 29,017 → 24,746 B（gzip -9 10,764 → 9,615；974f65f，后一个数在 7e89502 上又量过一遍）。
+- 精简 box 没有显示：`box.display` 换成一个只会拒绝的桩（`src/lite/display.ts`：每个调用照没有内核的 `box.display` 拒绝，`EOPNOTSUPP`，同样的错误类型与消息；三个订阅回停止的函数），`lite.js` 因此少了约 4 KB。
 
 ## 依赖与许可
 
