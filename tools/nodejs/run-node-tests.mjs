@@ -4,8 +4,9 @@
 // pass rates per area. This is evidence for how far the runtime is, not a suite that must
 // pass: see docs/architecture.md, "Node.js（原型）".
 //
-// Usage: node tools/nodejs/run-node-tests.mjs [--areas fs,path,...] [--jobs 2]
-//          [--timeout 30] [--memory 1024] [--filter <regexp>] [--json <out.json>] [--verbose]
+// Usage: node tools/nodejs/run-node-tests.mjs [--areas fs,path,...] [--all] [--exclude a,b,...]
+//          [--no-mjs] [--jobs 2] [--timeout 30] [--memory 1024] [--filter <regexp>]
+//          [--json <out.json>] [--verbose]
 //
 // Needs demo/apps/node.jsexe (node tools/nodejs/build.mjs); the tests come
 // from the same source tarball.
@@ -20,8 +21,13 @@ const AREAS = [
   'fs', 'path', 'events', 'stream', 'buffer', 'util', 'url', 'timers', 'net', 'http', 'child-process', 'module',
   'worker', 'zlib', 'readline', 'dns', 'vm', 'cluster', 'wasi', 'sqlite',
 ];
-/** Areas whose .mjs tests run too (the others were measured with their .js tests only). */
-const MJS_AREAS = new Set(['sqlite']);
+/** Multi-word area prefixes recognized when grouping tests under --all (longest first). */
+const MULTI_WORD_AREAS = [
+  'async-local-storage', 'diagnostics-channel', 'child-process', 'compile-cache', 'string-decoder',
+  'async-hooks', 'event-emitter', 'node-output', 'shadow-realm', 'trace-events',
+  'async-wrap', 'parse-args', 'perf-hooks', 'source-map', 'watch-mode',
+  'heap-prof', 'js-stream', 'next-tick', 'web-locks',
+];
 /** Areas whose tests are a directory of their own (all of test/<area>) rather than test/parallel/test-<area>-*. */
 const DIRECTORY_AREAS = new Set(['wasi']);
 const BOX_ROOT = '/node';
@@ -31,7 +37,10 @@ const opt = (name, fallback) => {
   const i = args.indexOf(name);
   return i >= 0 ? args[i + 1] : fallback;
 };
-const areas = opt('--areas', AREAS.join(',')).split(',');
+const runAll = args.includes('--all');
+const includeMjs = !args.includes('--no-mjs');
+const areas = runAll ? [] : opt('--areas', AREAS.join(',')).split(',').filter(Boolean);
+const exclude = opt('--exclude', '').split(',').filter(Boolean);
 const jobs = Number(opt('--jobs', '2'));
 /** Heap limit of each node process (and worker thread) in MiB: a test that runs away is killed, not this machine. */
 const memoryLimitMb = Number(opt('--memory', '1024'));
@@ -59,19 +68,38 @@ if (!hasNode()) {
 }
 const tree = await sourceTree(opt('--tarball'), 'tests');
 
-/** The area a test of test/parallel belongs to (test-<area>-*.js or test-<area>.js), or null. */
-function areaOf(file) {
-  return areas.find((a) => !DIRECTORY_AREAS.has(a) && (file === `test-${a}.js` || file === `test-${a}.mjs` || file.startsWith(`test-${a}-`))) ?? null;
+const isTestFile = (f) => /^test-.*\.js$/.test(f) || (includeMjs && /^test-.*\.mjs$/.test(f));
+
+/** Longest-prefix match of a test/parallel filename against a list of area names. */
+function matchArea(file, list) {
+  const sorted = [...list].filter((a) => !DIRECTORY_AREAS.has(a)).sort((a, b) => b.length - a.length);
+  return sorted.find((a) => file === `test-${a}.js` || file === `test-${a}.mjs` || file.startsWith(`test-${a}-`)) ?? null;
 }
+
+/** Infers an area name for a test/parallel filename when running with --all. */
+function inferArea(file) {
+  const multi = matchArea(file, MULTI_WORD_AREAS);
+  if (multi) return multi;
+  return file.replace(/^test-/, '').replace(/\.m?js$/, '').split('-')[0];
+}
+
+/** The area a test of test/parallel belongs to, or null when not selected. */
+function areaOf(file) {
+  if (exclude.length > 0 && matchArea(file, exclude)) return null;
+  if (runAll) return inferArea(file);
+  return matchArea(file, areas);
+}
+
+const dirAreas = (runAll ? [...DIRECTORY_AREAS] : areas.filter((a) => DIRECTORY_AREAS.has(a))).filter((a) => !exclude.includes(a));
 
 /** Tests as paths under test/: test/parallel's of the chosen areas, then every test of the chosen directory areas. */
 const selected = [
   ...fs
     .readdirSync(path.join(tree, 'test/parallel'))
-    .filter((f) => (f.endsWith('.js') && areaOf(f)) || (f.endsWith('.mjs') && MJS_AREAS.has(areaOf(f))))
+    .filter((f) => isTestFile(f) && areaOf(f))
     .map((f) => `parallel/${f}`),
-  ...areas.filter((a) => DIRECTORY_AREAS.has(a)).flatMap((a) =>
-    fs.readdirSync(path.join(tree, 'test', a)).filter((f) => /^test-.*\.js$/.test(f)).map((f) => `${a}/${f}`)),
+  ...dirAreas.flatMap((a) =>
+    fs.readdirSync(path.join(tree, 'test', a)).filter(isTestFile).map((f) => `${a}/${f}`)),
 ].filter((f) => !filter || filter.test(f));
 const tests = selected.filter((f) => !TOO_BIG.has(path.basename(f))).sort();
 /** The area of a test (a path under test/). */
@@ -89,8 +117,9 @@ async function testBox() {
   const kernel = { workerPool: jobs, jsExecutables: true, memoryLimitMb };
   const t = hasApp('busybox') ? await bootRootfs({ kernel }) : boot({ kernel });
   // test-sqlite.js loads test/sqlite's helpers.
-  const extra = areas.includes('sqlite') ? ['test/sqlite'] : [];
-  for (const dir of ['test/common', 'test/fixtures', 'test/parallel', ...extra, ...areas.filter((a) => DIRECTORY_AREAS.has(a)).map((a) => `test/${a}`)]) {
+  const extra = tests.some((f) => f.startsWith('parallel/test-sqlite')) ? ['test/sqlite'] : [];
+  const usedDirAreas = [...DIRECTORY_AREAS].filter((a) => tests.some((f) => f.startsWith(`${a}/`)));
+  for (const dir of ['test/common', 'test/fixtures', 'test/parallel', ...extra, ...usedDirAreas.map((a) => `test/${a}`)]) {
     installTree(t.kernel, path.join(tree, dir), `${BOX_ROOT}/${dir}`);
   }
   for (let i = 0; i < jobs; i++) t.kernel.mkdirp(`/tmp/node-test-${i}`);
@@ -124,7 +153,7 @@ async function worker(slot) {
     const reason = status === 'fail' ? failureReason(r, Date.now() - t0) : '';
     results.push({ file, area: testArea(file), status, reason, ms: Date.now() - t0 });
     if (verbose || status === 'fail') console.log(`${status.padEnd(4)} ${file} ${reason}${verbose ? ` (${Date.now() - t0} ms, rss ${(process.memoryUsage().rss / 2 ** 20).toFixed(0)} MiB)` : ''}`);
-    if (process.env.SHOW_STDERR && status === 'fail') console.log(r.stderr);
+    if (process.env.SHOW_STDERR && status === 'fail') console.log(r.stderr.trim() ? r.stderr : r.stdout);
   }
 }
 
@@ -150,8 +179,14 @@ async function runTest(kernel, opts) {
 function failureReason(r, ms) {
   if (r.signal === 9 && ms >= timeoutMs) return 'timeout';
   const err = r.stderr.split('\n');
+  const matchErr = /^\s*(?:\w*(?:Error|Exception)\b.*:|Error \[|AssertionError|not supported by this runtime|.*is not a function|Cannot read prop)/;
+  const isNoise = (l) => /^\s*(?:\(node:\d+\) |(?:\(Use `node ))/.test(l);
+  const out = r.stdout.split('\n');
   const line =
-    err.find((l) => /^\w*(Error|Exception)\b.*:|^Error \[|AssertionError|not supported by this runtime|is not a function|Cannot read prop/.test(l)) ??
+    err.find((l) => !isNoise(l) && matchErr.test(l)) ??
+    err.find((l) => l.trim() !== '' && !isNoise(l)) ??
+    out.find((l) => /^\s*(?:not ok \d+|error:)/.test(l)) ??
+    out.find((l) => !/^\s*[✔ℹ▶]/.test(l) && matchErr.test(l)) ??
     err.find((l) => l.trim() !== '') ??
     `exit ${r.code ?? `signal ${r.signal}`}`;
   return line.trim().slice(0, 160);
@@ -173,18 +208,20 @@ for (const r of results) {
     s.reasons.set(key, (s.reasons.get(key) ?? 0) + 1);
   }
 }
+const reportAreas = runAll ? Object.keys(summary).sort((a, b) => (summary[b].pass + summary[b].fail + summary[b].skip) - (summary[a].pass + summary[a].fail + summary[a].skip) || a.localeCompare(b)) : areas;
 console.log(`\nNode.js v${NODE_VERSION} tests in a box: ${results.length} tests (and ${selected.length - tests.length} too big to try) in ${((Date.now() - started) / 1000).toFixed(0)} s`);
-console.log('area           pass  fail  skip  pass rate (of run, excluding skips)');
+console.log('area                  pass  fail  skip  pass rate (of run, excluding skips)');
 let total = { pass: 0, fail: 0, skip: 0 };
-for (const area of areas) {
+for (const area of reportAreas) {
   const s = summary[area];
   if (!s) continue;
   total = { pass: total.pass + s.pass, fail: total.fail + s.fail, skip: total.skip + s.skip };
   const rate = s.pass + s.fail ? ((100 * s.pass) / (s.pass + s.fail)).toFixed(0) : '-';
-  console.log(`${area.padEnd(14)} ${String(s.pass).padStart(4)}  ${String(s.fail).padStart(4)}  ${String(s.skip).padStart(4)}  ${rate}%`);
+  console.log(`${area.padEnd(21)} ${String(s.pass).padStart(4)}  ${String(s.fail).padStart(4)}  ${String(s.skip).padStart(4)}  ${rate}%`);
 }
-console.log(`${'total'.padEnd(14)} ${String(total.pass).padStart(4)}  ${String(total.fail).padStart(4)}  ${String(total.skip).padStart(4)}  ${((100 * total.pass) / (total.pass + total.fail)).toFixed(0)}%`);
-for (const area of areas) {
+const totalRate = total.pass + total.fail ? ((100 * total.pass) / (total.pass + total.fail)).toFixed(0) : '-';
+console.log(`${'total'.padEnd(21)} ${String(total.pass).padStart(4)}  ${String(total.fail).padStart(4)}  ${String(total.skip).padStart(4)}  ${totalRate}%`);
+for (const area of reportAreas) {
   const s = summary[area];
   if (!s || s.reasons.size === 0) continue;
   const top = [...s.reasons].sort((a, b) => b[1] - a[1]).slice(0, 6);
