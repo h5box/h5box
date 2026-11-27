@@ -581,7 +581,7 @@ WordCraft 两个用 `rust/build-craft.sh rust/craft/wordcraft.env`；前缀同�
 
 ### GridCraft
 
-GridCraft 0.19.1（`296a4bf9a64a738c255877b546548a8594264092`，最新 tag 仍是 `v0.19.1`）用 `d12bbdf` 在 `h5box-toolchain-rust:sc1` 上编
+GridCraft 0.19.1（`296a4bf9a64a738c255877b546548a8594264092`，最新 tag 仍是 `v0.19.1`）用 `bfbf718` 在 `h5box-toolchain-rust:sc1` 上编（实编时它的号是 `d12bbdf`，改作者栏后换号，树相同）
 （`rust/build-craft.sh rust/craft/gridcraft.env`，`CRAFT_FONTCONFIG=0`，没有外部翻译），`prepare-wasm.mjs` 不加 `-O`；两个程序都不导入
 `wali.SYS_fork`、只加信号检查（[toolchain-rust.md](toolchain-rust.md#gridcraft)）。配方在 WordCraft 的 6 条 craft-libs 补丁之外，另有一条取依赖前的
 补丁（从已钉的 `craft-libs@8fa4db64` 接入 `craft-dialogs`，锁文件只多 `craft-browse`、`craft-dialogs`，许可是 craft-libs 根清单的
@@ -599,11 +599,11 @@ sha256 `7bda21b872aa95a1e449284f9e5b0e1c1cb6d47416b0792f92046c57456bc059`。条�
 | `gridcraft.svg` | 1,652 | `a4c55f2f52893b319862b610c006af83da9f097a4112b5a982b8ba95f43d2850` |
 
 - 已改好：`components.tsv` 加 GridCraft、craft-libs `8fa4db64`、storytold/egui `b9770908` 三个 Git 归档（另起组件名，许可不与 WordCraft 的两个提交混放），
-  `cargo gridcraft`、`cargo gridcraft-cli` 两行（`d12bbdf`），RaTeX 五个不带许可文件的 crate 的 `crate-licence`（仓库 `08cae053` 的 `LICENSE`），
+  `cargo gridcraft`、`cargo gridcraft-cli` 两行（`bfbf718`），RaTeX 五个不带许可文件的 crate 的 `crate-licence`（仓库 `08cae053` 的 `LICENSE`），
   `omit crates gridcraft-cli`（照 WordCraft CLI）；`THIRD-PARTY.md.in` 的文件、组件与构建记录，`README-src.md.in`、`README-bin.md.in`，`stage.sh` 的
-  `GRIDCRAFT_COMMIT` 与 `PATCHES_COMMIT=d12bbdf`（含两边全部补丁），`check.sh` 照 WordCraft 核图标、条目与补丁。
+  `GRIDCRAFT_COMMIT` 与 `PATCHES_COMMIT=bfbf718`（含两边全部补丁），`check.sh` 照 WordCraft 核图标、条目与补丁。
 - 发版输入要多：`dl/` 的三个 Git 归档（工作站 `w48-gridcraft/release-inputs/dl/`，`git archive --prefix=<名>-<提交>/ <提交> | gzip -n -6`）与
-  `dl/ratex-*-0.1.14/LICENSE`，`wheels/gridcraft.crates.txt`（382 行）、`wheels/gridcraft-cli.crates.txt`（144 行），`h5box-src/{toolchain,h5box}-d12bbdf.tar.gz`。
+  `dl/ratex-*-0.1.14/LICENSE`，`wheels/gridcraft.crates.txt`（382 行）、`wheels/gridcraft-cli.crates.txt`（144 行），`h5box-src/{toolchain,h5box}-bfbf718.tar.gz`。
   没有跑整套出附件；WordCraft 那份 `dl/wordcraft-*.tar.gz` 与同法重做的不逐字节相同（解开后的 tar 在 21.8 MB 处开始不同，原因没查），
   三个新归档以同法重做为准。
 
