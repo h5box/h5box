@@ -141,6 +141,11 @@ describe('Node.js runtime: URL components and module metadata', () => {
       [...cjsExports('module.exports = { a, /* comment */ get b() { if (1) { return 2; } }, c() { return {}; }, "d": 4 };')[0]],
       ['a', 'b', 'c', 'd'],
     );
+    // Earlier string literal `module.exports = {};` must not shadow a later multi-line export object (test/common/watch.js).
+    assert.deepEqual(
+      [...cjsExports("writeFileSync(p, 'module.exports = {};');\nmodule.exports = {\n  skipIfNoWatch,\n  testRunnerWatch,\n};\n")[0]],
+      ['skipIfNoWatch', 'testRunnerWatch'],
+    );
     // `export *` as Rollup (Vue) and Babel write it.
     const star = cjsExports(
       "var runtimeDom = require('@vue/runtime-dom');\nvar $x = _interopRequireWildcard(require(\"./x\"));\nvar unused = require('u');\n" +

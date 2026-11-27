@@ -5,7 +5,7 @@
 // pass: see docs/architecture.md, "Node.js（原型）".
 //
 // Usage: node tools/nodejs/run-node-tests.mjs [--areas fs,path,...] [--all] [--exclude a,b,...]
-//          [--no-mjs] [--jobs 2] [--timeout 30] [--memory 1024] [--filter <regexp>]
+//          [--mjs | --no-mjs] [--jobs 2] [--timeout 30] [--memory 1024] [--filter <regexp>]
 //          [--json <out.json>] [--verbose]
 //
 // Needs demo/apps/node.jsexe (node tools/nodejs/build.mjs); the tests come
@@ -21,6 +21,8 @@ const AREAS = [
   'fs', 'path', 'events', 'stream', 'buffer', 'util', 'url', 'timers', 'net', 'http', 'child-process', 'module',
   'worker', 'zlib', 'readline', 'dns', 'vm', 'cluster', 'wasi', 'sqlite',
 ];
+/** Areas whose .mjs tests run by default under --areas (pass --mjs or --all for every area, --no-mjs to skip all). */
+const MJS_AREAS = new Set(['sqlite', 'fs', 'readline']);
 /** Multi-word area prefixes recognized when grouping tests under --all (longest first). */
 const MULTI_WORD_AREAS = [
   'async-local-storage', 'diagnostics-channel', 'child-process', 'compile-cache', 'string-decoder',
@@ -38,7 +40,8 @@ const opt = (name, fallback) => {
   return i >= 0 ? args[i + 1] : fallback;
 };
 const runAll = args.includes('--all');
-const includeMjs = !args.includes('--no-mjs');
+const noMjs = args.includes('--no-mjs');
+const allMjs = !noMjs && (runAll || args.includes('--mjs'));
 const areas = runAll ? [] : opt('--areas', AREAS.join(',')).split(',').filter(Boolean);
 const exclude = opt('--exclude', '').split(',').filter(Boolean);
 const jobs = Number(opt('--jobs', '2'));
@@ -68,7 +71,7 @@ if (!hasNode()) {
 }
 const tree = await sourceTree(opt('--tarball'), 'tests');
 
-const isTestFile = (f) => /^test-.*\.js$/.test(f) || (includeMjs && /^test-.*\.mjs$/.test(f));
+const wantsMjs = (area) => !noMjs && (allMjs || MJS_AREAS.has(area));
 
 /** Longest-prefix match of a test/parallel filename against a list of area names. */
 function matchArea(file, list) {
@@ -96,10 +99,19 @@ const dirAreas = (runAll ? [...DIRECTORY_AREAS] : areas.filter((a) => DIRECTORY_
 const selected = [
   ...fs
     .readdirSync(path.join(tree, 'test/parallel'))
-    .filter((f) => isTestFile(f) && areaOf(f))
+    .filter((f) => {
+      if (!/^test-.*\.m?js$/.test(f)) return false;
+      const area = areaOf(f);
+      if (!area) return false;
+      return f.endsWith('.js') || wantsMjs(area);
+    })
     .map((f) => `parallel/${f}`),
   ...dirAreas.flatMap((a) =>
-    fs.readdirSync(path.join(tree, 'test', a)).filter(isTestFile).map((f) => `${a}/${f}`)),
+    fs
+      .readdirSync(path.join(tree, 'test', a))
+      .filter((f) => /^test-.*\.js$/.test(f) || (wantsMjs(a) && /^test-.*\.mjs$/.test(f)))
+      .map((f) => `${a}/${f}`),
+  ),
 ].filter((f) => !filter || filter.test(f));
 const tests = selected.filter((f) => !TOO_BIG.has(path.basename(f))).sort();
 /** The area of a test (a path under test/). */
