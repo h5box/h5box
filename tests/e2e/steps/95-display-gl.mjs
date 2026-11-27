@@ -221,8 +221,22 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         await until(p, 'tri', /^configure 400 300$/);
         const big = await windowOf(p, 'gles2-demo', (x) => x.width === 400 && x.height === 300);
         await seen(p, [[big.x + 396, big.y + 296]], where === 'frame' && browserName === 'firefox' ? BACKGROUNDS[0] : BACKGROUNDS[1], 'the background at the new size');
-        // Closed: the program exits, and its GPU worker goes.
         const gw = await worker;
+        if (gw) {
+          // Stopped (SIGSTOP), it swaps no more: screenshot() has the last frame it showed at once, without waiting for another.
+          await p.evaluate((pid) => window.box.kill(pid, 19), big.pid);
+          const swaps = () => gw.evaluate(() => self.h5boxGpu.swaps);
+          let before = -1;
+          for (let n = await swaps(); n !== before; n = await swaps()) {
+            before = n;
+            await p.waitForTimeout(100);
+          }
+          const still = await picture(p, [[big.x + 4, big.y + 4], [big.x + 200, big.y + 150]]);
+          assert.ok(near(still[0], BACKGROUNDS[1]) && !near(still[1], BACKGROUNDS[1]) && still[1][3] === 255, `screenshot() of the stopped window: ${JSON.stringify(still)}`);
+          assert.equal(await swaps(), before, 'no frame swapped for the screenshot');
+          await p.evaluate((pid) => window.box.kill(pid, 18), big.pid);
+        }
+        // Closed: the program exits, and its GPU worker goes.
         const gone = gw && new Promise((resolve) => gw.once('close', resolve));
         await p.evaluate((id) => window.box.display.close(id), w.id);
         await until(p, 'tri', /^close$/);

@@ -1073,12 +1073,20 @@ box.run('/usr/bin/lvgl-demo', []);                 // 800×480 的窗口；lvgl-
   交给那个进程的 GPU Worker（`GpuLink.canvas`），Worker 把上下文建在它上面、每帧直接画进去；canvas 照布局摆，与 `wl_shm` 的表面一样。
   内核留着转出去的 canvas，到这个进程 exec 或退出：Firefox 155 在转手的 Worker 放掉（回收）它之后不再显示 Worker 画的帧（二期第 2 步）。
   没接到页面（或取下来了）时告诉 Worker “没有 canvas”，它画进自己的。
-- **截图**：`screenshot()` 请 Worker 在这个表面下一次交换时读回那一帧（`readPixels`，RGBA，翻成从上到下），合成器照常把它合进输出。
-  两段时限（`src/kernel/gpu.ts` 的 `GpuSession.capture()`）：等下一帧是 1 s（`display.ts` 的 `CAPTURE_MS`），1 s 内没有交换的窗口
-  不画进去，内核日志里说一句（所以一直不重画的 GL 窗口不在截图里）；等到了帧，Worker 发 `capturing`（读回之前），内核改等读回
-  至多 10 s（`CAPTURE_READBACK_MS`，同一次截图只延一次；超时也略去这个窗口，日志说 `was not read back within`）。WebGPU 的
-  `mapAsync` 要先排空队列里的帧，软件渲染下常过 1 s，所以读回不算在 1 s 里。几个这样的窗口同时等，一次截图最长约 11 s；
-  进程退出或 exec（会话关闭）时在等的截图当即没有。不发 `capturing` 的 Worker 照旧只有 1 s。
+- **截图**：GPU Worker 给每个交换过的窗口表面在显存里留住最后呈现的那一帧，静止或按需重画的窗口（空闲的 egui、被暂停的程序）
+  也能当即截到，不等下一次交换，也不读程序可能正在重画的后缓冲。
+  - **GLES**：交换时照旧把默认帧缓冲 blit 到 canvas，之后这一帧的颜色缓冲留给这个表面（`front`），它上一帧的那块挂回默认帧缓冲给
+    下一帧画（`GlesContext.present`）：每帧仍只拷一次；交换后的内容本无定义（EGL 只有 `EGL_BUFFER_DESTROYED`），下一帧开头是再前一帧的。
+    每个交换过的窗口多一块颜色缓冲（1280×800 约 3.9 MiB，带 MSAA 时是多重采样的大小；软件渲染时在内存里）；`front` 改大小后作废、等
+    新帧，表面或上下文销毁时释放。`screenshot()` 时 `front` 有效且与已提交的缓冲一样大，就临时建帧缓冲挂上它（多重采样的先解析）当即
+    `readPixels`（RGBA，翻成从上到下；不透明的上下文 alpha 记 255）。不选“截图时促使重画”（Wayland 没有 expose，同尺寸的 configure 常被
+    忽略，挡不住暂停的程序）与 `preserveDrawingBuffer: true`（`transferToImageBitmap` 那条路照样清空，几个表面共用上下文时互相覆盖），
+    也不每帧读回或多拷一份（软件渲染下 1280×800 每帧多约 15 ms）。
+  - **时限**（`src/kernel/gpu.ts` 的 `GpuSession.capture()`）：没交换过或刚改大小还没出新帧时，请 Worker 在下一次交换时读回那一帧：
+    等下一帧是 1 s（`display.ts` 的 `CAPTURE_MS`），1 s 内没有这样一帧的窗口不画进去，内核日志里说一句；等到了帧（或命中留住的那帧），
+    Worker 发 `capturing`（读回之前），内核改等读回至多 10 s（`CAPTURE_READBACK_MS`，同一次截图只延一次；超时也略去这个窗口，
+    日志说 `was not read back within`）。WebGPU 的 `mapAsync` 要先排空队列里的帧，软件渲染下常过 1 s，所以读回不算在 1 s 里。
+    几个这样的窗口同时等，一次截图最长约 11 s；进程退出或 exec（会话关闭）时在等的截图当即没有。不发 `capturing` 的 Worker 照旧只有 1 s。
 - **错误**：一个表面只能 `get_surface` 一次（`surface_exists`），进程没有 GPU Worker 是 `no_gpu`，缓冲的边要在 1–8192 之间（`invalid_size`）。
   这个全局只在宿主有 GPU Worker 时通告（`DisplayHost.gpu`，浏览器里的内核）：Node 下没有，EGL 在那里本来也起不来。
 - **真实程序**（二期第 2 步，程序包里，镜像点名才进）：`raylib-demo`（raylib 6.2 的 GLFW 平台、GLFW 的 Wayland 后端，640×360，方向键
@@ -1087,8 +1095,9 @@ box.run('/usr/bin/lvgl-demo', []);                 // 800×480 的窗口；lvgl-
   状态，同一帧里按下又松开它看不到；ImGui 点过之后要先按方向键，空格才作用到导航到的那一项（它们自己的做法）。
 - **WebGPU 的窗口**（三期第 1 步，[webgpu.md](webgpu.md)“表面”）：h5box 的 libwebgpu 为 `WGPUSurfaceSourceWaylandSurface` 走同一个
   `h5box_gpu_v1`：`get_surface` 的 key 带最高位（与 EGL 的表面号分开），每次 `wgpuSurfacePresent` 照样 attach、damage、commit，Fifo 等前一帧的
-  帧回调。合成器、页面与内核这一侧没有改：canvas 照样经内核交给那个进程的 GPU Worker，它在上面取 `webgpu` 上下文；截图请它在下一次 present
-  时读回那一帧（两段时限同上）。
+  帧回调。合成器、页面与内核这一侧没有改：canvas 照样经内核交给那个进程的 GPU Worker，它在上面取 `webgpu` 上下文；表面在两张离屏纹理之间轮换
+  （`texture` 画下一帧、`presented` 留着上一帧，每帧零额外 GPU 拷贝；单帧静止只占一张、多帧至多两张，1280×800 多约 3.9 MiB 显存）。截图在已有匹配尺寸的
+  `presented` 时立即 `copyTextureToBuffer` + `mapAsync` 读回，未呈现过或重配尺寸后才等下一次 present（两段时限同上）。
 
 ## 内核里的部分
 
@@ -1558,8 +1567,7 @@ foot 打了补丁、页面不再合并组字更新之后（`apps-g10b.tgz`，与
 - 可写共享映射的 memfd 在内核里的两份（文件内容与写回比较用的副本）：wl_shm 的池子只有客户一个映射者，可以不留比较副本、
   文件内容按需才分配；量过之后再做。
 - 行过滤（Up/Sub）能把渐变类的 PNG 压小，代价是每像素一次减法；截图慢了再说。
-- OpenGL ES 的窗口：一直不重画的 GL 窗口不在截图里，可以改成等不到交换时读 Worker 里那块默认帧缓冲（程序可能已在画下一帧，要权衡）；
-  GL 的子表面与弹出（EGL 的表面现在只当顶层窗口测过）。快照之外的状态查询在 Worker 里仍是一次 `getParameter`（Chromium、Firefox 有的
+- OpenGL ES 的窗口：GL 的子表面与弹出（EGL 的表面现在只当顶层窗口测过）。快照之外的状态查询在 Worker 里仍是一次 `getParameter`（Chromium、Firefox 有的
   要 100 µs 上下）：要更快得由 Worker 自己记状态，那就要照 WebGL 的规则校验每个设置的参数，用到再做。
 - 指针锁、全屏与键盘锁以后可加的：`confine_pointer`（指针锁加页面自己画的光标，见上）；`set_cursor_position_hint`（放开时把系统光标
   挪到程序画的光标处：浏览器不让页面挪光标，做不了）；frame 里的键盘锁（Chromium 只在顶层；嵌入方要的话在自己的页面上全屏、锁键盘）。

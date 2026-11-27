@@ -30,8 +30,11 @@ export type ToGpu =
    * or none (no page shows the display: the worker draws into one of its own).
    */
   | { type: 'canvas'; key: number; canvas: OffscreenCanvas | null }
-  /** The picture of window surface `key`, of the next frame the process swaps (Captured), for box.display.screenshot(). */
-  | { type: 'capture'; id: number; key: number }
+  /**
+   * The picture of window surface `key`: its last presented frame if already presented (and matching `width` × `height`
+   * when given), else the next frame swapped/presented (Captured), for box.display.screenshot().
+   */
+  | { type: 'capture'; id: number; key: number; width?: number; height?: number }
   /** The process exec'd or exited: let go of everything; Closed once the memory is no more touched. */
   | { type: 'close' };
 

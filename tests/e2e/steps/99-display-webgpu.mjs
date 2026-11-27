@@ -190,7 +190,22 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         await seen(p, [corner, middle], [BACKGROUND, TRIANGLE], 'the window on the page');
         const pic = await p.evaluate(async ([pts]) => window.g.pixels(await window.box.display.screenshot(), pts), [[corner, middle]]);
         assert.ok(near(pic[0], BACKGROUND) && near(pic[1], TRIANGLE), `screenshot(): ${JSON.stringify(pic)}`);
-        const gone = goes(p, await gpuWorker(p), 'exit');
+        const gw = await gpuWorker(p);
+        if (where === 'page') {
+          // Stopped (SIGSTOP), it presents no more: screenshot() has the last frame it showed at once, without waiting for another.
+          await p.evaluate((pid) => window.box.kill(pid, 19), w.pid);
+          const swaps = () => gw.evaluate(() => self.h5boxGpu.swaps);
+          let before = -1;
+          for (let n = await swaps(); n !== before; n = await swaps()) {
+            before = n;
+            await p.waitForTimeout(100);
+          }
+          const still = await p.evaluate(async ([pts]) => window.g.pixels(await window.box.display.screenshot(), pts), [[corner, middle]]);
+          assert.ok(near(still[0], BACKGROUND) && near(still[1], TRIANGLE), `screenshot() of the stopped window: ${JSON.stringify(still)}`);
+          assert.equal(await swaps(), before, 'no frame presented for the screenshot');
+          await p.evaluate((pid) => window.box.kill(pid, 18), w.pid);
+        }
+        const gone = goes(p, gw, 'exit');
         await p.evaluate((id) => window.box.display.close(id), w.id);
         await until(p, 'tri', /^close$/);
         assert.equal(await exited(p, 'tri'), 0);

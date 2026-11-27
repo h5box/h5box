@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { describe, it } from 'node:test';
 import { DISPATCH, generate, generateDispatch, OUT as COMMANDS_H } from '../../tools/gen-gles.mjs';
-import { CONTEXT_ALPHA, DATA_INLINE, DATA_NONE, DATA_OFFSET, DATA_POINTER, GET_INTEGER, GLES, CONTROL, OPS, SNAPSHOT, STRING_EXTENSIONS, STRING_VERSION, SURFACE_PBUFFER, SURFACE_WINDOW } from '../../src/gpu/commands.ts';
+import { CONTEXT_ALPHA, CONTEXT_ANTIALIAS, DATA_INLINE, DATA_NONE, DATA_OFFSET, DATA_POINTER, GET_INTEGER, GLES, CONTROL, OPS, SNAPSHOT, STRING_EXTENSIONS, STRING_VERSION, SURFACE_PBUFFER, SURFACE_WINDOW } from '../../src/gpu/commands.ts';
 import { GL_CONTEXT_LOST, GL_INVALID_ENUM, GL_INVALID_OPERATION, GL_INVALID_VALUE, GL_NO_ERROR, GlesContext, type ProcessMemory } from '../../src/gpu/gles.ts';
 import { BELL, HEAD, loseRing, MAGIC, REPLY, RESULT, RingError, RingReader, RingWriter, STATE, STATE_LOST, TAIL } from '../../src/gpu/ring.ts';
 import { CANVAS_WAIT_MS, EGL_BAD_ACCESS, EGL_BAD_CONTEXT, EGL_BAD_SURFACE, GpuSession, WasmMemory, type SessionHost } from '../../src/gpu/session.ts';
@@ -1070,9 +1070,9 @@ function fakeCanvas(gl: WebGL2RenderingContext, name: string) {
   return c;
 }
 
-function session() {
+function session(given: Record<number, unknown> = {}) {
   // The program's colour write mask: a swap writes all of the canvas, then puts it back.
-  const { gl, calls } = fakeGl({ 0x0c23: [true, false, true, false] });
+  const { gl, calls } = fakeGl({ 0x0c23: [true, false, true, false], ...given });
   const own: ReturnType<typeof fakeCanvas>[] = [];
   const captured: [number, number, number, Uint8Array | null][] = [];
   const logs: string[] = [];
@@ -1135,6 +1135,7 @@ describe('gpu: EGL in the worker', () => {
     assert.deepEqual(made, [[0x8058, 64, 32], [0x88f0, 64, 32]]);
     const fb = calls.find(([n]) => n === 'bindFramebuffer')?.[1][1];
     assert.ok(fb, 'its framebuffer bound');
+    const color = calls.find(([n]) => n === 'framebufferRenderbuffer')?.[1][3];
     calls.length = 0;
     w.put(OPS.glBindFramebuffer, [0x8d40, 0]);
     w.put(OPS.glClear, [0x4000]);
@@ -1143,16 +1144,22 @@ describe('gpu: EGL in the worker', () => {
     assert.ok(!calls.some(([n]) => n === 'blitFramebuffer'), 'nothing on the canvas before the swap');
     w.put(OPS.h5Swap, [2]);
     s.serve(rg);
-    const blit = calls.find(([n]) => n === 'blitFramebuffer')!;
-    assert.deepEqual(blit[1].slice(0, 8), [0, 0, 64, 32, 0, 0, 64, 32]);
-    // Chromium keeps a blit into a shown canvas only after a clear of it (docs/gui.md): all channels, then the mask back.
+    // One copy a frame, the canvas's: the colour buffer of the frame stays (screenshot() reads it), another takes its place.
+    const blits = calls.filter(([n]) => n === 'blitFramebuffer');
+    assert.equal(blits.length, 1);
+    assert.deepEqual(blits[0][1].slice(0, 8), [0, 0, 64, 32, 0, 0, 64, 32]);
     const from = calls.findIndex(([n]) => n === 'colorMask');
-    assert.deepEqual(calls.slice(from, from + 7).map(([n, x]) => [n, n === 'bindFramebuffer' ? x[1] : x]), [
+    const next = calls.find(([n]) => n === 'framebufferRenderbuffer')![1][3];
+    assert.ok(next && next !== color, 'another colour buffer for the next frame');
+    // Chromium keeps a blit into a shown canvas only after a clear of it (docs/gui.md): all channels, then the mask back.
+    assert.deepEqual(calls.slice(from, from + 9).map(([n, x]) => [n, n === 'bindFramebuffer' ? x[1] : x]), [
       ['colorMask', [true, true, true, true]],
       ['bindFramebuffer', fb],
       ['bindFramebuffer', null],
       ['clear', [0x4000]],
-      ['blitFramebuffer', blit[1]],
+      ['blitFramebuffer', blits[0][1]],
+      ['bindFramebuffer', fb],
+      ['framebufferRenderbuffer', [0x8ca9, 0x8ce0, 0x8d41, next]],
       ['bindFramebuffer', null],
       ['bindFramebuffer', null],
     ]);
@@ -1236,6 +1243,130 @@ describe('gpu: EGL in the worker', () => {
     s.serve(rg);
     assert.deepEqual(capturing, [7]);
     assert.deepEqual(captured.slice(1).map(([id, wd, h, px]) => [id, wd, h, px?.length]), [[7, 2, 2, 16]]);
+  });
+
+  it('captures that wait for the same swap each get their own pixels (the worker transfers each one\'s buffer)', () => {
+    const t = session();
+    const host = (t.s as unknown as { host: SessionHost }).host;
+    const got: [number, number][] = [];
+    // As worker.ts sends them: the buffer is transferred, so a second message of the same one would find it detached.
+    host.captured = (id, _w, _h, rgba) => void got.push([id, structuredClone(rgba, { transfer: rgba ? [rgba.buffer] : [] })!.length]);
+    t.w.put(OPS.h5CreateContext, [1, 2, 0, 0]);
+    t.s.canvas(2, null);
+    t.w.put(OPS.h5CreateSurface, [2, SURFACE_WINDOW, 2, 2]);
+    t.w.put(OPS.h5MakeCurrent, [1, 2, 2]);
+    t.s.serve(t.rg);
+    t.s.capture(7, 2);
+    t.s.capture(8, 2, 2, 2);
+    t.w.put(OPS.h5Swap, [2]);
+    t.s.serve(t.rg);
+    assert.deepEqual(got, [[7, 16], [8, 16]]);
+  });
+
+  it('a capture of a static surface returns its last swapped frame at once (even mid-next-frame); resize or size mismatch waits for a new swap', () => {
+    const { s, w, rg, calls, capturing, captured } = session();
+    w.put(OPS.h5CreateContext, [1, 2, CONTEXT_ALPHA, 0]);
+    s.canvas(2, null);
+    w.put(OPS.h5CreateSurface, [2, SURFACE_WINDOW, 4, 3]);
+    w.put(OPS.h5MakeCurrent, [1, 2, 2]);
+    s.serve(rg);
+    const shown = calls.find(([n]) => n === 'framebufferRenderbuffer')![1][3];
+    w.put(OPS.h5Swap, [2]);
+    s.serve(rg);
+    assert.equal(s.swaps, 1);
+
+    // Next frame starts drawing into the back buffer (glClear), then sits idle without swapping.
+    w.put(OPS.glClear, [0x4000]);
+    s.serve(rg);
+    calls.length = 0;
+
+    // Static capture answers immediately from the colour buffer of the frame shown, not the canvas or the one drawn into now.
+    s.capture(21, 2, 4, 3);
+    assert.deepEqual(capturing, [21]);
+    assert.deepEqual(captured.map(([id, wd, h, px]) => [id, wd, h, px?.length]), [[21, 4, 3, 4 * 3 * 4]]);
+    assert.deepEqual(calls.filter(([n]) => n === 'framebufferRenderbuffer').map(([, a]) => a[3]), [shown]);
+    assert.equal(calls.filter(([n]) => n === 'deleteFramebuffer').length, 1, 'the framebuffer read through goes');
+
+    // Size mismatch (committed wl_buffer already resized, ring still catching up): waits for matching swap.
+    s.capture(22, 2, 8, 6);
+    assert.deepEqual(capturing, [21]);
+    assert.equal(captured.length, 1);
+    // An older-size swap does not fulfill the 8x6 capture.
+    w.put(OPS.h5Swap, [2]);
+    s.serve(rg);
+    assert.equal(captured.length, 1);
+    // Resize invalidates the retained front; capture without explicit size also waits for the next swap.
+    w.put(OPS.h5ResizeSurface, [2, 8, 6]);
+    s.serve(rg);
+    s.capture(23, 2);
+    assert.equal(captured.length, 1);
+    w.put(OPS.h5Swap, [2]);
+    s.serve(rg);
+    assert.deepEqual(capturing, [21, 22, 23]);
+    assert.deepEqual(captured.slice(1).map(([id, wd, h, px]) => [id, wd, h, px?.length]), [[22, 8, 6, 8 * 6 * 4], [23, 8, 6, 8 * 6 * 4]]);
+
+    // Destroying the surface frees its front's colour buffer.
+    calls.length = 0;
+    w.put(OPS.h5DestroySurface, [2]);
+    s.serve(rg);
+    assert.equal(calls.filter(([n]) => n === 'deleteRenderbuffer').length, 1);
+  });
+
+  it('windows sharing a context each keep the colour buffer of their own last frame', () => {
+    const { s, w, rg, calls, captured } = session();
+    w.put(OPS.h5CreateContext, [1, 2, 0, 0]);
+    for (const id of [2, 3]) {
+      s.canvas(id, null);
+      w.put(OPS.h5CreateSurface, [id, SURFACE_WINDOW, 4, 3]);
+    }
+    const attached = () => calls.filter(([n]) => n === 'framebufferRenderbuffer').map(([, a]) => a[3]);
+    const read = (id: number) => {
+      calls.length = 0;
+      s.capture(id, id, 4, 3);
+      return attached()[0];
+    };
+    // 2, 3, 2: each swap leaves its frame's buffer with its window and draws on in the one that window had before.
+    for (const id of [2, 3, 2]) {
+      w.put(OPS.h5MakeCurrent, [1, id, id]);
+      w.put(OPS.h5Swap, [id]);
+      s.serve(rg);
+    }
+    const [a, b] = [read(2), read(3)];
+    assert.ok(a && b && a !== b);
+    w.put(OPS.h5MakeCurrent, [1, 3, 3]);
+    w.put(OPS.h5Swap, [3]);
+    s.serve(rg);
+    assert.equal(read(2), a, 'window 2 still has its frame');
+    assert.notEqual(read(3), b, 'window 3 has its new one');
+    assert.equal(captured.length, 4);
+    calls.length = 0;
+    w.put(OPS.h5DestroySurface, [2]);
+    w.put(OPS.h5DestroySurface, [3]);
+    s.serve(rg);
+    assert.equal(calls.filter(([n]) => n === 'deleteRenderbuffer').length, 2);
+  });
+
+  it('a capture of a multisampled surface resolves the frame shown into a buffer of its own, then frees it', () => {
+    // MAX_SAMPLES 4.
+    const { s, w, rg, calls, captured } = session({ 0x8d57: 4 });
+    w.put(OPS.h5CreateContext, [1, 2, CONTEXT_ANTIALIAS, 4]);
+    s.canvas(2, null);
+    w.put(OPS.h5CreateSurface, [2, SURFACE_WINDOW, 4, 3]);
+    w.put(OPS.h5MakeCurrent, [1, 2, 2]);
+    w.put(OPS.h5Swap, [2]);
+    s.serve(rg);
+    assert.equal(calls.filter(([n]) => n === 'renderbufferStorageMultisample').length, 2, 'the next frame\'s colour buffer is multisampled too');
+    calls.length = 0;
+    s.capture(5, 2, 4, 3);
+    assert.deepEqual(captured.map(([id, wd, h, px]) => [id, wd, h, px?.length]), [[5, 4, 3, 48]]);
+    assert.deepEqual(calls.filter(([n]) => ['blitFramebuffer', 'renderbufferStorage', 'readPixels', 'deleteFramebuffer', 'deleteRenderbuffer'].includes(n)).map(([n]) => n), [
+      'renderbufferStorage',
+      'blitFramebuffer',
+      'readPixels',
+      'deleteFramebuffer',
+      'deleteFramebuffer',
+      'deleteRenderbuffer',
+    ]);
   });
 
   it('a command of no op is the process\'s own doing: its ring is given up and its waits end', () => {
@@ -1482,15 +1613,16 @@ describe('gpu: the kernel\'s sessions (/dev/gpu)', () => {
       ctx.mock.timers.enable({ apis: ['setTimeout'] });
 
       // 1. Idle surface (no capturing, no captured): times out at ms.
-      const idle = s.capture(1, 1000, 5000);
+      const idle = s.capture(1, 1000, { width: 320, height: 240 }, 5000);
       await flushPort();
       const idleReq = worker.heard.at(-1) as Extract<ToGpu, { type: 'capture' }>;
       assert.equal(idleReq.type, 'capture');
+      assert.deepEqual([idleReq.width, idleReq.height], [320, 240]);
       ctx.mock.timers.tick(1000);
       assert.equal(await idle, null);
 
       // 2. Active surface (capturing arrives before ms, readback finishes after ms): succeeds.
-      const slow = s.capture(1, 1000, 5000);
+      const slow = s.capture(1, 1000, undefined, 5000);
       await flushPort();
       const slowReq = worker.heard.at(-1) as Extract<ToGpu, { type: 'capture' }>;
       ctx.mock.timers.tick(400);
@@ -1505,7 +1637,7 @@ describe('gpu: the kernel\'s sessions (/dev/gpu)', () => {
       assert.deepEqual([got.width, got.height, Array.from(got.rgba)], [1, 1, [115, 140, 153, 255]]);
 
       // 3. Stalled readback: repeated capturing does not extend infinitely; expires after readbackMs.
-      const hung = s.capture(1, 1000, 5000);
+      const hung = s.capture(1, 1000, undefined, 5000);
       await flushPort();
       const hungReq = worker.heard.at(-1) as Extract<ToGpu, { type: 'capture' }>;
       worker.port.postMessage({ type: 'capturing', id: hungReq.id });
@@ -1518,7 +1650,7 @@ describe('gpu: the kernel\'s sessions (/dev/gpu)', () => {
       assert.deepEqual(t.logs, ["gpu: process 61's frame was not read back within 5000 ms: the capture gives none"], 'only the readback that ran out is told');
 
       // 4. The process goes while a readback is under way: none at once, nothing left to fire.
-      const gone = s.capture(1, 1000, 5000);
+      const gone = s.capture(1, 1000, undefined, 5000);
       await flushPort();
       const goneReq = worker.heard.at(-1) as Extract<ToGpu, { type: 'capture' }>;
       worker.port.postMessage({ type: 'capturing', id: goneReq.id });
@@ -1529,7 +1661,7 @@ describe('gpu: the kernel\'s sessions (/dev/gpu)', () => {
       assert.equal(t.logs.length, 1, 'its readback timer went with it');
       worker.port.postMessage({ type: 'captured', id: goneReq.id, width: 1, height: 1, rgba: Uint8Array.of(1, 2, 3, 4) });
       await flushPort();
-      assert.equal(await s.capture(1, 1000, 5000), null, 'a closed session captures nothing');
+      assert.equal(await s.capture(1, 1000, undefined, 5000), null, 'a closed session captures nothing');
     } finally {
       t.close();
     }

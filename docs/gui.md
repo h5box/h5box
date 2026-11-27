@@ -207,8 +207,8 @@
 - **上下文直接建在页面转来的 canvas 上**，不是 Worker 自己的 canvas 加 `transferToImageBitmap`：原型里每帧 CPU 一侧直接画 0.021 ms
   （Firefox 0.045 ms），送 ImageBitmap 2.0 ms（Firefox 1.9 ms）。送 ImageBitmap 只留给“上下文先跟别的表面当前过”这种少见的情形。
 - **小数据进环的门槛是 32 KiB**（2.2 原写“≤ 64 KiB，待定”）；更大的按指针，Worker 直接读进程内存，调用等它读完。
-- **截图里的 GL 窗口是它下一次交换的那一帧**：`box.display.screenshot()` 请 Worker 在下一次交换时读回（`readPixels`），1 s 内没交换的
-  窗口不画进去（内核日志里说一句）；等到帧之后的读回另有 10 s（[display.md](display.md)“OpenGL ES 的窗口”）。所以一直不重画的 GL 窗口不在截图里。
+- **截图里的 GL 窗口是它最后交换的那一帧**：Worker 留着那一帧的颜色缓冲，`box.display.screenshot()` 当即读回（`readPixels`）；没交换过或
+  刚改大小时才等下一次交换，1 s 内没有的窗口不画进去（内核日志里说一句）；读回另有 10 s（[display.md](display.md)“OpenGL ES 的窗口”）。
 - **EGL 的原生类型取 Wayland 的指针**：WALI 的 `long` 是 64 位、指针 32 位，Khronos 头文件在 Unix 上默认的 `EGLNativeWindowType`
   （`unsigned long`）与 `struct wl_egl_window *` 大小不同；先包含 `wayland-egl.h` 的文件与没包含的看到的类型就不一样（es2gears 的
   eglut 两个文件对同一个结构的布局不同，跑起来是 “function signature mismatch”）。`egl.pc` 给 `-DWL_EGL_PLATFORM`，库自己用
@@ -616,7 +616,7 @@ present 不直接呈现 `getCurrentTexture()` 的那张：帧画进 GPU Worker �
 
 三期第 1 步之后（[webgpu.md](webgpu.md)）：命令环、门铃与 `ring.c` 两个库共用（GLES 的 op 在 1024 以下，webgpu.h 的从 `0x1000` 起）；GPU Worker
 同一个，WebGPU 的部分（`gpu.webgpu.js`）在进程第一次用时才载入，`/dev/gpu` 连接时说明要哪种 API；表面都经 `h5box_gpu_v1`（WebGPU 的表面号带
-最高位），显示与内核没有改；Fifo 等的是同一个帧回调；截图同样请 GPU Worker 读回下一帧。第 2 步：环仍是每线程一个，webgpu.h 的命令在
+最高位），显示与内核没有改；Fifo 等的是同一个帧回调；截图同样读 GPU Worker 留着的最后一帧。第 2 步：环仍是每线程一个，webgpu.h 的命令在
 `ring.c` 里跨线程按程序排的先后（换线程时等 Worker 读完上一个线程的环，[webgpu.md](webgpu.md)“几个线程”），GLES 的不参与（上下文属于线程，
 EGL 管）；线程结束时关环、同一地址的新环照读，两个 API 都受益。
 

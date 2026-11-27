@@ -241,8 +241,8 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         withPage(on, frame, async (p) => {
           // Establish the embedder's selection before the application gets the seat.
           await p.evaluate(() => window.box.display.writeClipboard('pasted 中文'));
-          // The compositor captures a GPU window at its next present.
-          await run(p, program, ['--continuous']);
+          // It draws only when something changes: screenshot() reads the last frame it showed.
+          await run(p, program, []);
           const layout = /^layout button (\d+) (\d+) text (\d+) (\d+) cjk (\d+) (\d+) (\d+) (\d+)$/m;
           const [bx, by, tx, ty, ...cjk] = (await until(p, layout)).match(layout).slice(1).map(Number);
           await until(p, /^cjk-font true$/m);
@@ -318,6 +318,12 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
             const before = await swaps();
             await p.waitForTimeout(2000);
             assert.equal(await swaps() - before, 0, program + ' presents while idle');
+            if (program === WEBGPU) {
+              // Idle, its last frame is still in screenshot() (GL's: 95-display-gl.mjs and GridCraft), and it presents none for it.
+              const idle = await imagePixels(p, w);
+              assert.ok(carriesMarks(idle), program + ' idle in screenshot(): ' + JSON.stringify(idle.pixels));
+              assert.equal(await swaps() - before, 0, program + ' presents for a screenshot');
+            }
             await close(p, w);
           }
           await run(p, program, ['--frames', '8']);
