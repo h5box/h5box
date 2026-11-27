@@ -44,7 +44,8 @@ describe('Node.js runtime: command line', () => {
     assert.deepEqual(run.execArgv, ['--no-warnings', '-r', 'x']);
     assert.equal(run.options['--warnings'], false);
     assert.deepEqual(run.options['--require'], ['x']);
-    assert.equal(run.options['--some-flag-nobody-set'], false);
+    assert.equal(run.options['--frozen-intrinsics'], false);
+    assert.equal(run.options['--some-flag-nobody-set'], undefined);
   });
 
   it('handles -e, -p, --version, - and NODE_OPTIONS', () => {
@@ -136,6 +137,15 @@ describe('Node.js runtime: URL components and module metadata', () => {
     assert.deepEqual([...names].sort(), ['a', 'b', 'c-d', 'e']);
     assert.deepEqual(reexports, ['./star']);
     assert.deepEqual([...cjsExports('module.exports = { x, y: 1, ...require("z") };')[0]], ['x', 'y']);
+    assert.deepEqual(
+      [...cjsExports('module.exports = { a, /* comment */ get b() { if (1) { return 2; } }, c() { return {}; }, "d": 4 };')[0]],
+      ['a', 'b', 'c', 'd'],
+    );
+    // Earlier string literal `module.exports = {};` must not shadow a later multi-line export object (test/common/watch.js).
+    assert.deepEqual(
+      [...cjsExports("writeFileSync(p, 'module.exports = {};');\nmodule.exports = {\n  skipIfNoWatch,\n  testRunnerWatch,\n};\n")[0]],
+      ['skipIfNoWatch', 'testRunnerWatch'],
+    );
     // `export *` as Rollup (Vue) and Babel write it.
     const star = cjsExports(
       "var runtimeDom = require('@vue/runtime-dom');\nvar $x = _interopRequireWildcard(require(\"./x\"));\nvar unused = require('u');\n" +
@@ -147,7 +157,10 @@ describe('Node.js runtime: URL components and module metadata', () => {
   });
 
   it('reads dotenv files and names libuv errors', () => {
-    assert.deepEqual(parseEnv('# c\nA=1\nexport B="two\\nlines"\nC = \'3\' # x\n'), { A: '1', B: 'two\nlines', C: '3' });
+    assert.deepEqual(
+      parseEnv('# c\nA=1\nexport B="two\\nlines"\nC = \'3\' # x\n'),
+      Object.assign(Object.create(null), { A: '1', B: 'two\nlines', C: '3' }),
+    );
     assert.equal(errname(-2), 'ENOENT');
     assert.equal(errname(-4095), 'EOF');
     assert.equal(errmessage(-98), 'address already in use');

@@ -34,7 +34,7 @@
 | `python3.wasm`<br>`python3-lib.tar.gz` | CPython 解释器与标准库（含 pip；能 import 编成共享库的扩展，见“说明”） | CPython, OpenSSL, SQLite, zlib, bzip2 的 libbz2, XZ Utils 的 liblzma, Zstandard 的 libzstd, wali-musl, compiler-rt builtins, WALI 的 wali_rt.c, h5box 自己的代码 | PSF-2.0（自带的 expat、libmpdec、HACL* 等见 Doc/license.rst；pip 及其内置库见 python/pip/） | python |
 | `sqlite3.wasm` | sqlite3 命令行 | SQLite, linenoise, wali-musl, compiler-rt builtins, WALI 的 wali_rt.c, h5box 自己的代码 | blessing（公有领域） | sqlite3 |
 | `node-native.wasmlib` | Node.js 运行时的原生库 | h5box 自己的代码, Mbed TLS, Brotli, Zstandard, nghttp2, SQLite, wali-musl, compiler-rt builtins, WALI 的 wali_rt.c | 见下文“h5box 自己的部分” | native |
-| `node.jsexe` | Node.js 运行时（实验性，JS 可执行文件；内嵌 node-native.wasmlib） | h5box 自己的代码, Node.js 的 lib/ 与 deps 里的 acorn、minimatch、undici, emnapi | 见下文“h5box 自己的部分” | node |
+| `node.jsexe` | Node.js 运行时（实验性，JS 可执行文件；内嵌 node-native.wasmlib） | h5box 自己的代码, Node.js 的 lib/ 与 deps 里的 acorn、amaro（内含 swc 的 Wasm）、minimatch、undici, emnapi | 见下文“h5box 自己的部分” | node |
 | `npm.tar.gz` | npm | npm | Artistic-2.0（它带的包各自的许可在包里） | node |
 | `ffmpeg.wasm` | FFmpeg（以 ffprobe 的名字启动即 ffprobe） | FFmpeg, OpenH264, libvpx, Opus, libogg, libvorbis, LAME, libwebp, dav1d, zlib, LLVM 的 libc++、libc++abi, wali-musl, compiler-rt builtins, WALI 的 wali_rt.c, h5box 自己的代码 | LGPL-2.1-or-later | ffmpeg |
 | `coreutils.wasm` | GNU coreutils（101 个命令） | GNU coreutils, wali-musl, compiler-rt builtins, WALI 的 wali_rt.c | GPL-3.0-or-later | userland |
@@ -126,7 +126,7 @@
 | bzip2 的 libbz2 | 1.0.8 | bzip2-1.0.6 | <https://sourceware.org/bzip2/> | `upstream/bzip2/bzip2-1.0.8.tar.gz`<br>`ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269` | — | `LICENSES/bzip2/` |
 | Brotli | 1.2.1 | MIT | <https://github.com/google/brotli> | `upstream/brotli/brotli-1.2.1.tar.gz`<br>`98d35d11a78dc453aebb7d10c3748f3f73ff78c8267c0dc697b8631f67bf7e8f` | — | `LICENSES/brotli/` |
 | Zstandard | 1.5.7 | BSD-3-Clause OR GPL-2.0-only（按 BSD-3-Clause 用） | <https://facebook.github.io/zstd/> | `upstream/zstd/zstd-1.5.7.tar.gz`<br>`eb33e51f49a15e023950cd7825ca74a4a2b43db8354825ac24fc1b7ee09e6fa3` | — | `LICENSES/zstd/` |
-| Node.js 的 lib/ 与 deps 里的 acorn、minimatch、undici | 26.13.1 | MIT（minimatch 为 BlueOak-1.0.0；见 Node 的 LICENSE） | <https://nodejs.org/> | `upstream/nodejs/node-v26.13.1.tar.gz`<br>`60c6cdf11c3e9d5932fccd0eafae77f1152661584e129047684cb8646f228d3e` | — | `LICENSES/nodejs/` |
+| Node.js 的 lib/ 与 deps 里的 acorn、amaro、minimatch、undici | 26.13.1 | MIT（minimatch 为 BlueOak-1.0.0；amaro 里的 swc（`@swc/wasm-typescript` 1.15.43）为 Apache-2.0，Copyright 2024 SWC contributors；见 Node 的 LICENSE） | <https://nodejs.org/> | `upstream/nodejs/node-v26.13.1.tar.gz`<br>`60c6cdf11c3e9d5932fccd0eafae77f1152661584e129047684cb8646f228d3e` | — | `LICENSES/nodejs/` |
 | emnapi（@emnapi/core、runtime、wasi-threads）、@noble/hashes、@noble/curves、pako | 1.11.3 / 1.2.3、1.8.0、1.9.7、2.2.0 | MIT（pako 为 MIT AND Zlib） | <https://www.npmjs.com/> | h5box/h5box-@NODE_COMMIT@.tar.gz 的 package-lock.json（从 npm 安装） | — | `LICENSES/npm-packages/` |
 | npm | 11.20.0（Node.js 26.13.1 自带） | Artistic-2.0（它带的包各自的许可在包里） | <https://github.com/npm/cli> | upstream/nodejs/node-v26.13.1.tar.gz 的 deps/npm | — | `LICENSES/npm/` |
 | FFmpeg（默认的 LGPL 构建） | 9.0.2 | LGPL-2.1-or-later | <https://ffmpeg.org/> | `upstream/ffmpeg/ffmpeg-9.0.2.tar.xz`<br>`8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e` | `ffmpeg-configure-pthread-cancel.patch`<br>`ffmpeg-webcodecs.patch`（比 0.1.0 的多了 Vorbis 末尾样本的修复；3582087 到 de5af0a 没变，与 `patches/` 里的相同） | `LICENSES/ffmpeg/` |

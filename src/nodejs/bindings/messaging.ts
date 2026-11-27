@@ -21,6 +21,7 @@
 // threads, which a BroadcastChannel message goes to, through the kernel.
 
 import type { AnyObject, Binding, Runtime } from '../runtime.ts';
+import { PROVIDER } from './core.ts';
 import {
   ValueDeserializer,
   ValueSerializer,
@@ -311,10 +312,13 @@ class PortState {
   readonly arrived = new Map<number, HostMessage>();
   started = false;
   refed = true;
+  /** close() was called; finish() runs in loop.closed so hasRef() stays true until close fires. */
+  closing = false;
   /** Closed, or gone to another thread: it does nothing any more. */
   done = false;
   /** Gone to another thread (or to another object here). */
   detached = false;
+  asyncId = -1;
 
   constructor(rx: Ring, tx: Ring | null) {
     this.rx = rx;
@@ -406,7 +410,7 @@ export class Messaging {
       },
       start(this: object): void {
         const st = state(this);
-        if (!st.done) st.started = true;
+        if (!st.done && !st.closing) st.started = true;
       },
       close(this: object): void {
         ms.close(state(this), true);
@@ -426,6 +430,12 @@ export class Messaging {
         const st = state(this);
         return st.done ? undefined : st.refed;
       },
+      getAsyncId(this: object): number {
+        return state(this).asyncId;
+      },
+      getProviderType(): number {
+        return PROVIDER.MESSAGEPORT;
+      },
     });
     for (const name of Object.keys(MessagePort.prototype)) {
       Object.defineProperty(MessagePort.prototype, name, { enumerable: false });
@@ -440,6 +450,7 @@ export class Messaging {
       this.live.add(st);
       rt.loop.ref();
       port[rt.symbols.oninit]?.();
+      st.asyncId = (rt.binding('async_wrap') as { emitInit(t: string, r: object): number }).emitInit('MESSAGEPORT', port);
       return port;
     };
   }
@@ -503,7 +514,7 @@ export class Messaging {
       const st = this.states.get(entry);
       if (st) {
         if (st === source) throw this.cloneError('Transfer list contains source port');
-        if (st.done) throw this.cloneError('MessagePort in transfer list is already detached');
+        if (st.done || st.closing) throw this.cloneError('MessagePort in transfer list is already detached');
         if (out.ports.includes(st)) throw this.cloneError('Transfer list contains duplicate MessagePort');
         out.ports.push(st);
         return;
@@ -516,7 +527,8 @@ export class Messaging {
       out.transferables.add(entry);
     };
     list.forEach(add);
-    for (const t of [...out.transferables]) {
+    // Live Set iteration visits nested transferables added by add() (e.g. TransformStream -> streams -> MessagePorts).
+    for (const t of out.transferables) {
       const nested = (t as AnyObject)[symbols.messaging_transfer_list_symbol];
       if (typeof nested === 'function') for (const n of nested.call(t)) add(n);
     }
@@ -543,7 +555,7 @@ export class Messaging {
       return;
     }
     const { data, out } = this.serialize(value, transfer, false);
-    const closed = st.done || (st.tx !== null && Atomics.load(st.tx.words, H_CLOSED) !== 0);
+    const closed = st.done || st.closing || (st.tx !== null && Atomics.load(st.tx.words, H_CLOSED) !== 0);
     if (closed) return;
     if (st.broadcast !== null) {
       const msg: Broadcast = { type: 'broadcast', name: st.broadcast, data, sabs: out.sabs };
@@ -663,16 +675,19 @@ export class Messaging {
 
   /** Whether the loop has something to deliver. */
   pending(): boolean {
-    for (const st of this.live) if ((st.started && this.available(st)) || this.closing(st)) return true;
+    for (const st of this.live) if (!st.closing && ((st.started && this.available(st)) || this.closing(st))) return true;
     return false;
   }
 
   /** Delivers what has come (in the loop's poll phase): at most 1000 messages a port, as Node. */
   deliver(): void {
-    for (const st of [...this.live]) {
+    const snapshot: PortState[] = [];
+    this.live.forEach((st) => snapshot.push(st));
+    for (let i = 0; i < snapshot.length; i++) {
+      const st = snapshot[i];
       // What a port has when it closes still comes, as in Node; a port sent away gets no more.
-      for (let n = 0; n < 1000 && st.started && !st.detached && this.available(st); n++) this.emitNext(st);
-      if (!st.done && this.closing(st)) this.close(st, false);
+      for (let n = 0; n < 1000 && st.started && !st.detached && !st.closing && this.available(st); n++) this.emitNext(st);
+      if (!st.done && !st.closing && this.closing(st)) this.close(st, false);
     }
   }
 
@@ -684,7 +699,7 @@ export class Messaging {
 
   receive(port: unknown): unknown {
     const st = this.state(port);
-    const m = st.done ? null : this.next(st);
+    const m = st.done || st.closing ? null : this.next(st);
     if (!m) return this.rt.symbols.no_message_symbol;
     if ('error' in m) throw m.error;
     return m.value;
@@ -692,7 +707,7 @@ export class Messaging {
 
   drain(port: unknown): void {
     const st = this.state(port);
-    while (!st.done && this.available(st)) this.emitNext(st);
+    while (!st.done && !st.closing && this.available(st)) this.emitNext(st);
   }
 
   stop(port: unknown): void {
@@ -703,23 +718,30 @@ export class Messaging {
 
   /** Ends a port here: it does nothing any more (closed, or gone to another thread). */
   private finish(st: PortState): void {
+    if (st.done) return;
     st.done = true;
     this.live.delete(st);
     if (st.refed) this.rt.loop.unref();
+    if (st.asyncId > 0) {
+      const aw = this.rt.binding('async_wrap');
+      if (aw.async_hook_fields[aw.constants.kDestroy] > 0) aw.queueDestroyAsyncId(st.asyncId);
+    }
   }
 
   private close(st: PortState, initiator: boolean): void {
-    if (st.done) return;
+    if (st.done || st.closing) return;
+    st.closing = true;
     if (initiator && st.tx) {
       Atomics.store(st.rx.words, H_CLOSED, 1);
       Atomics.store(st.tx.words, H_CLOSED, 1);
       this.table.wake(Atomics.load(st.tx.words, H_OWNER));
     }
-    this.finish(st);
+    this.live.delete(st);
     st.host?.close();
     const loop = this.rt.loop;
     loop.ref();
     loop.closed(() => {
+      this.finish(st);
       loop.unref();
       this.rt.call(() => st.port[this.rt.symbols.handle_onclose]?.());
     });
