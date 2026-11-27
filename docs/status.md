@@ -290,7 +290,8 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
 - WordCraft 关掉缺字体提示后打不了字（11-27，Chromium、Firefox 都会）：craft-libs 在关对话框那一帧仍把它登记成模态层，下一帧
   清掉正文的焦点；补丁 `wordcraft-craft-dialog-focus.patch` 在这一帧把层标为退出（[toolchain-rust.md](toolchain-rust.md)）。
   重编的 `wordcraft.wasm` 在工作站 `w10/apps-sc1f.tgz`（= `apps-sc1.tgz` 只换它），回归默认用这个包，随下一个带程序包的版本发出。
-- 接着做：盒里页面与控制面分源。应用包第 2–6 步（[app-packages.md](app-packages.md)“分步”）项目所有者 11-27 说晚点再说。
+- 往后放：盒里的页面（端口预览、网页窗口、应用包）与控制面分源，项目所有者 11-27 定（要单独的源，盒与盒再隔开还要通配域名，
+  部署要求太高；够得着什么见 [app-packages.md](app-packages.md)“安全”）。应用包第 2–6 步（同一文档“分步”）项目所有者 11-27 说晚点再说。
 - 盒里的 Node.js 起线程、起进程更便宜（11-27）：原生库挪进 `node.jsexe` 的数据段（以前每个线程、进程都要解析 3 M 字符的
   字面量）；Node 宿主上运行时的程序与内置模块从宿主进程留的 V8 代码编译（只在 `jsExecutables` 打开时有，至多 16 MiB，一个构建
   约 1.4–2.7 MB），一个线程 88 → 46 ms、CPU 159 → 117 ms，`node -e 0` 83 → 46 ms（集成一道几乎不变，498 → 497 s）
