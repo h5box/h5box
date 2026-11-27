@@ -292,7 +292,8 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
   `tools/toolchain/rust/craft/gridcraft.env.draft`，没接进构建）。结论：能进，建议照 WordCraft 编原生桌面版加 CLI——依赖大半与
   WordCraft 相同，已有补丁在它的源码上都打得上；要新写 4 条小补丁和一个内置的文件选择框，估 2–4 人日，桌面版预计 42–50 MB。
   官方网页版做成应用包暂不合适（agent 还看不见、操作不了网页窗口，单文件 26 MB，不带中文字体，没有 CLI）。8 项要在工作站
-  实编才知道（报告 6.4）。做不做待项目所有者定。
+  实编才知道（报告 6.4）。项目所有者 11-27 定：做。第一段（配方、补丁、不靠工具链的验证）任务书
+  [tasks/gridcraft-port.md](tasks/gridcraft-port.md)，交不连工作站的云端会话；第二段在工作站实编，之后才进程序包。
 - 方向（项目所有者 11-27 定）：先做兼容与稳定。四份任务书交 Gemini 的云端会话（可同时开多个；不连工作站，只改 TypeScript 一侧，
   查出要重编 C 的问题交回主会话）：Node 自带的测试集（[tasks/compat-node-tests.md](tasks/compat-node-tests.md)，五条道）、真实的 npm 负载
   （[tasks/compat-npm-workloads.md](tasks/compat-npm-workloads.md)，四条道）、CPython 自带的测试集
