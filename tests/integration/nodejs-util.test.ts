@@ -167,6 +167,11 @@ console.log('ok');
       '-e',
       `const assert = require('node:assert');
 const util = require('node:util');
+const sites = util.getCallSites(1);
+assert.strictEqual(sites.length, 1);
+assert.strictEqual(sites[0].scriptName, '[eval]');
+assert.strictEqual(typeof sites[0].scriptId, 'string');
+assert.ok(sites[0].scriptId.length > 0);
 const fn = util.callbackify(() => Promise.reject(new Error('fail')));
 fn((err) => { assert.strictEqual(err.message, 'fail'); assert.match(new Error().stack, /at process\\.processTicksAndRejections/); console.log('ok'); });`,
     ]);

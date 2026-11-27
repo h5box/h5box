@@ -353,6 +353,16 @@ export function parseEnv(content: string): Record<string, string> {
 }
 
 /** util.getCallSites(): the frames above its caller (lib/util.js), from V8's structured stack trace (or stack.ts's). */
+const callSiteScriptIds = new Map<string, string>();
+function scriptIdFor(scriptName: string): string {
+  let id = callSiteScriptIds.get(scriptName);
+  if (id === undefined) {
+    id = String(callSiteScriptIds.size + 1);
+    callSiteScriptIds.set(scriptName, id);
+  }
+  return id;
+}
+
 function getCallSites(frames: number): object[] {
   const { prepareStackTrace, stackTraceLimit } = Error;
   const holder: { stack?: NodeJS.CallSite[] } = {};
@@ -369,6 +379,7 @@ function getCallSites(frames: number): object[] {
         functionName: site.getFunctionName() ?? '',
         // Compiled code is named by its `//# sourceURL=`.
         scriptName,
+        scriptId: scriptIdFor(scriptName),
         lineNumber,
         columnNumber,
         column: columnNumber,
