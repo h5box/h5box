@@ -69,7 +69,7 @@ File System API 没有符号链接、硬链接、权限位、属主，不能设�
 | 宿主上的符号链接 | API 看不到：不列出，按名字打开得 `ENOENT`，也不会在它的名字上建文件；git 仓库里跟踪着的由覆盖层从索引补上（目标照索引） | — | Chromium 实测（指向目录里、目录外、目录、不存在的都一样）与源码（`LocalFileUtil` 对链接一律答“不存在”），所以 box 出不了所选目录 |
 | 宿主上的 FIFO | 一个空的普通文件 | — | Chromium 实测 |
 | 大小写 | 挂载时用已有的名字判断：从顶层起（最多看 200 项）找一个含字母的名字，换大小写再查；一个都没有（空目录）就等到第一个含字母的名字出现（box 建的或用户放进来的）再用它判断。从不为此建文件。Windows、macOS（默认的卷）上：查找不区分大小写、保留大小写，只改大小写的改名经一个临时名两步完成 | vfat、exfat：查找不区分大小写、保留大小写 | `git init` 由此判定 `core.ignorecase=true`。比较用 `normalize('NFC').toLowerCase()`（macOS 上同一名字的 NFC/NFD 两种写法也算一个） |
-| 名字 | 含 `\`：`EINVAL`；超过 255 字节：`ENAMETOOLONG`；Chromium 拒绝的名字（`desktop.ini`、`*.lnk` 等）：`EINVAL`，磁盘上这些名字也不列出 | 含 `\ : * ? " < > \|` 的名字 `EINVAL` | |
+| 名字 | 含 `\`：`EINVAL`；不是 UTF-8（盒里程序给的原始字节）：`EINVAL`，不换成别的名字；超过 255 字节：`ENAMETOOLONG`；Chromium 拒绝的名字（`desktop.ini`、`*.lnk` 等）：`EINVAL`，磁盘上这些名字也不列出 | 含 `\ : * ? " < > \|` 的名字 `EINVAL` | |
 | `rename` | 文件：`move()`；目录：Chromium 不能移目录，逐个建目录、移文件、删旧目录 | 原子 | 不是原子的：页面在目录改名中途关掉，磁盘上可能留下一半 |
 | `RENAME_EXCHANGE`、`RENAME_WHITEOUT` | `EINVAL` | 同左 | |
 | `statfs` | `f_type` 0x65735546（FUSE），容量与剩余 0 | 分区的真实数字 | API 不告诉磁盘有多大 |

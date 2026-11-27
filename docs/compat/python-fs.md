@@ -257,3 +257,21 @@ node bin/h5box.mjs --rootfs demo/rootfs.h5img \
    - **判断**：属时钟模型已知精度边界与 2 核并发调度开销，不是 `timerfd` 逻辑错误，不调整 `BoxRealtime` 对齐阈值。
 2. **`test_os.TimerfdTests.test_timerfd_ns_interval`**：
    - 基线 `-j2` 中偶发失败一次（`AssertionError: 4 != 1`），原因是当时同批并行的 `test_posix` 正在触发 `writev` 2 GiB 溢出循环阻塞单线程内核近 2 分钟，导致 `timerfd` 读出累计 4 次到期。修复 `readv`/`writev` 溢出后，后续整道 `-j2` 与单跑 `-j1` 均稳定通过。
+
+---
+
+## 八、合入时的审查、复测与修复（11-27）
+
+- **复测**（合入 main 后的树，同一命令 `-j2 --timeout 300`）：2779 条 过/败/错/跳过 2171/2/3/603，与上表一致；多过的 1 条是
+  第七节的 `TimerfdTests` 负载敏感项这次通过。`test_mmap`、`test_pathlib`、`test_stat` 全过，`test_posix` 8 秒跑完（2 个错误同上）。
+- **对照真实 Linux 6.18**（同一段 Python 在原生 tmpfs 与盒里各跑一遍）：FICLONE、xattr、sched 亲和性、msync、readv/writev 的
+  IOV_MAX 与零长度向量都一致。`SEEK_HOLE` 在盒里总是文件尾（memfs 不记空洞，手册允许的最简实现）；`/proc` 的文件报 `EINVAL`。
+  readv/writev 的总长超过 `SSIZE_MAX` 时盒里报 `EINVAL`，Linux 截到 `MAX_RW_COUNT` 做短读写（只在单个进程内存里凑出 2 GiB 以上的向量时可见）。
+- **合入时修的**：`splice` 先取走输入管道的数据再写，被信号打断、输出读端已关、超过 `RLIMIT_FSIZE` 时这些字节就丢了（Linux 留在管道里），
+  `len` 为 0 与未知 flags 的处理也与 Linux 不同；`removexattr` 一族报 `ENODATA`（原 `EOPNOTSUPP`）；PEP 383 的名字在 inotify、`/proc`
+  （环境变量因此在新进程里被改）、符号链接的 `st_size`、Node 宿主目录、`installTree`、`tools/mkimage.mjs` 与盒里 Node 的 fs 绑定这些出口
+  上原来仍按 UTF-8 编码；只收文本名字的外部存储（OPFS、目录句柄）现在对这种名字报 `EINVAL`。各有回归测试。
+- **第六节 5 的镜像时间，评估后不改**：标准库与 wheel 的 `.pyc` 都是 unchecked-hash，盒里把 `/usr/lib/python3.14` 全部 `touch` 成
+  2000-01-01 后 `python3 -c pass` 不重编、不写 `.pyc`，`test_write_python_package` 的打包随之通过；但程序包里的字体数据包
+  （`foot-data`、`fonts-noto-sans-sc`、`fonts-office`）带的 fontconfig 缓存是按目录日期 0 做的（`tools/toolchain/font-caches.mjs`），
+  镜像换成别的时间 fontconfig 会重读字体、另写缓存。要改，得同时把这些缓存按新日期在工作站重做，交项目所有者定。
