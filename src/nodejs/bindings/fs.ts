@@ -10,6 +10,7 @@ import type { KDirent, KStat } from '../../shared/kcalls.ts';
 import { K } from '../../shared/kcalls.ts';
 import type { AnyObject, Binding, Runtime } from '../runtime.ts';
 import type { Sys } from '../sys.ts';
+import { UV_ENOTSUP } from '../uv.ts';
 import { bytes, decodeBytes, encodeString, encodingNumber, utf8Decode, utf8Encode } from './buffer.ts';
 import { PROVIDER, concat } from './core.ts';
 import { NATIVE_TRANSFER, type NativeTransfer } from './messaging.ts';
@@ -27,6 +28,7 @@ const DT_TO_UV: Record<number, number> = {
   [A.DT_BLK]: UV_DIRENT.BLOCK,
 };
 const COPYFILE_EXCL = 1;
+const COPYFILE_FICLONE_FORCE = 4;
 const READ_CHUNK = 512 * 1024;
 
 type Outcome = { ok: true; value: unknown } | { ok: false; error: unknown };
@@ -257,9 +259,19 @@ export function createFsBinding(rt: Runtime): Binding {
   };
   const copyFile = (src: unknown, dest: unknown, mode: number): void => {
     const st = stat(src, true, 'copyfile');
+    const destPath = pathString(dest);
+    if (mode & COPYFILE_FICLONE_FORCE) {
+      // The box's filesystems have no copy-on-write reflinks: report ENOTSUP (as libuv on Linux does),
+      // so callers like pnpm's auto import method fall back to hardlinks instead of full byte copies.
+      const existing = sys.call(K.fstatat, A.AT_FDCWD, destPath, A.AT_SYMLINK_NOFOLLOW);
+      if (mode & COPYFILE_EXCL && typeof existing !== 'number') check(-17 /* EEXIST */, 'copyfile', src, dest);
+      const parent = destPath.includes('/') ? destPath.replace(/\/+[^/]*\/*$/, '') || '/' : '.';
+      check(sys.call(K.fstatat, A.AT_FDCWD, parent, 0), 'copyfile', src, dest);
+      check(UV_ENOTSUP, 'copyfile', src, dest);
+    }
     const data = readFile(src, A.O_RDONLY);
     const flags = A.O_WRONLY | A.O_CREAT | A.O_TRUNC | (mode & COPYFILE_EXCL ? A.O_EXCL : 0);
-    const fd = check(sys.n(K.openat, A.AT_FDCWD, pathString(dest), flags | A.O_CLOEXEC, st.mode & 0o7777), 'copyfile', src, dest);
+    const fd = check(sys.n(K.openat, A.AT_FDCWD, destPath, flags | A.O_CLOEXEC, st.mode & 0o7777), 'copyfile', src, dest);
     try {
       writeFrom(fd, data, null);
       sys.call(K.fchmod, fd, st.mode & 0o7777);
