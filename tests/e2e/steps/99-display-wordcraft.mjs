@@ -207,15 +207,28 @@ async function checkDocumentClipboard(p, w, assert, expected) {
   return rich;
 }
 
+async function screenPixel(p, x, y) {
+  const png = await p.screenshot({ clip: { x, y, width: 1, height: 1 } });
+  return p.evaluate(async (png) => (await window.pngPixels(png, [[0, 0]])).pixels[0], png.toString('base64'));
+}
+
 async function dismissMissingFontNotice(p, w) {
   // At this viewport size the notice dims the right side of the white page outside its dialog.
-  const paper = async () => {
-    const png = await p.screenshot({ clip: { x: w.x + 950, y: w.y + 540, width: 1, height: 1 } });
-    return p.evaluate(async (png) => (await window.pngPixels(png, [[0, 0]])).pixels[0][0], png.toString('base64'));
-  };
+  const paper = async () => (await screenPixel(p, w.x + 950, w.y + 540))[0];
   await waitFor(paper, (red) => red > 150 && red < 185, 'the Aptos notice dims the page', 10000);
   await p.mouse.click(w.x + 777, w.y + 575);
   await waitFor(paper, (red) => red > 245, 'the Aptos notice closes', 10000);
+}
+
+async function enterFileName(p, w, y, name) {
+  // At the fixed viewport size this is the right border of the File name field
+  // once the chooser has listed the fixture directory. The border turns blue on focus.
+  const border = () => screenPixel(p, w.x + 661, w.y + y);
+  await waitFor(border, ([r, g, b]) => r > 120 && r < 150 && r === g && g === b, 'the chooser draws the File name field', 10000, 100);
+  await p.mouse.click(w.x + 570, w.y + y);
+  await waitFor(border, ([r, g, b]) => b - r > 80 && b > g, 'the File name field gets focus', 10000, 100);
+  await ctrl(p, 'KeyA');
+  await input(p, [...keysFor(name), ...press('Enter')]);
 }
 
 async function checkBuiltInFileDialog(p, w, assert) {
@@ -226,12 +239,8 @@ async function checkBuiltInFileDialog(p, w, assert) {
   const savedTitle = 'wordcraft-dialog - WordCraft';
 
   await input(p, press('F12'));
-  await p.waitForTimeout(500);
-  // From the focused Folder path, go past the file list to File name. Accepting a path
-  // in another folder lists that folder before saving, then remembers it for Open.
-  await input(p, [...press('Tab'), ...press('Tab')]);
-  await ctrl(p, 'KeyA');
-  await input(p, [...keysFor(SAVE_AS_PATH), ...press('Enter')]);
+  // Accepting a path in another folder lists that folder before saving, then remembers it for Open.
+  await enterFileName(p, w, 464, SAVE_AS_PATH);
   await waitFor(() => exists(SAVE_AS_PATH), Boolean, 'built-in Save As writes the DOCX in the chosen folder');
   await waitFor(title, (name) => name === savedTitle, 'WordCraft shows the new document name');
   assert.equal(await documentText(p, SAVE_AS_PATH, assert), OPENING_LINE);
@@ -239,10 +248,7 @@ async function checkBuiltInFileDialog(p, w, assert) {
   await ctrl(p, 'KeyW');
   await waitFor(title, (name) => name === 'WordCraft', 'WordCraft closes the document');
   await ctrl(p, 'KeyO');
-  await p.waitForTimeout(500);
-  // The remembered folder is a child of /tmp, so the breadcrumb also takes a Tab.
-  await input(p, [...press('Tab'), ...press('Tab'), ...press('Tab')]);
-  await input(p, [...keysFor(SAVE_AS_NAME), ...press('Enter')]);
+  await enterFileName(p, w, 452, SAVE_AS_NAME);
   // input() queues the keys. Typing before Open completes can still change the chooser's file name.
   await waitFor(title, (name) => name === savedTitle, 'built-in Open reopens the saved document');
   if (REOPEN_APTOS) await dismissMissingFontNotice(p, w);
