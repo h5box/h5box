@@ -5,10 +5,12 @@
 //                        and screen.js + display.worker.js + shell.js + desktop.js + webwin.js, which show the display on a page,
 //                        and gpu.worker.js, a process's OpenGL ES on WebGL, with gpu.webgpu.js, its webgpu.h on WebGPU),
 //                        portal.sw.js with portal.capture.js (what a portal document loads to
-//                        draw itself, box.capturePortal()), and frame.html + frame.js (a box on
-//                        an origin of its own: everything that origin serves is in this directory)
+//                        draw itself, box.capturePortal()) and portal.app.js (window.h5box of a package's
+//                        page), frame.html + frame.js (a box on an origin of its own: everything that
+//                        origin serves is in this directory), and apps/<id>/, the built-in application
+//                        packages (APPS: the file manager), which every image has
 //   demo/dist/           the demo app bundle (with its own copies of the above)
-//   demo/rootfs.h5img    the demo's root filesystem image: demo/apps' programs, with numpy and pandas
+//   demo/rootfs.h5img    the demo's root filesystem image: demo/apps' programs and the built-in packages, with numpy and pandas
 //                        installed when the program package has their wheels (DEMO_WHEELS)
 //
 // Flags: --watch (rebuild on change)  --serve (also start the dev server)
@@ -21,6 +23,7 @@ import { fileURLToPath } from 'node:url';
 import * as esbuild from 'esbuild';
 import { JUST_BASH_BROWSER, patchJustBash } from '../src/lite/just-bash-patch.ts';
 import { buildRootfs } from '../tools/mkrootfs.mjs';
+import { appLicenses, packagesIn } from './licenses.mjs';
 import { normalizeName, wheelName } from '../tools/wheels.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -80,6 +83,8 @@ function targets(outdir, entry) {
         'portal.sw': 'src/portal/sw.ts',
         // Next to portal.sw.js, which portal documents load it from when asked for a picture (not in every document).
         'portal.capture': 'src/portal/capture-draw.ts',
+        // And window.h5box's calls, which a package's page loads the first time it uses them (portal/app-stub.ts).
+        'portal.app': 'src/portal/app.ts',
         frame: 'src/frame/frame.ts',
         // The display's painter (src/display/painter.ts), which screen.js starts.
         'display.worker': 'src/display/painter.ts',
@@ -107,6 +112,64 @@ function targets(outdir, entry) {
   ];
 }
 
+/**
+ * The built-in application packages (apps/<dir>, docs/app-packages.md): each built into dist/apps/<id>/ (its manifest,
+ * entry page and icon copied, its script and stylesheet bundled), which every image the build makes has at
+ * /usr/share/h5box/apps/<id>/ (tools/mkrootfs.mjs `packages`). The file manager (apps/files): react-file-manager, with
+ * its uploads written into the box (apps/files/src/upload.ts in place of XMLHttpRequest) and without the font its
+ * stylesheet embeds (the page's own font).
+ */
+export const APPS = [{ id: 'org.h5box.files', dir: 'apps/files', entry: 'src/main.tsx', out: 'files', copy: ['manifest.json', 'index.html', 'icon.svg'] }];
+export const APPS_OUT = 'dist/apps';
+
+/** react-file-manager's stylesheet without its @font-face (Nunito Sans, some 150 KB of base64). */
+const noEmbeddedFont = {
+  name: 'no-embedded-font',
+  setup(build) {
+    build.onLoad({ filter: /react-file-manager[\\/]dist[\\/]style\.css$/ }, async (args) => ({
+      contents: (await fs.promises.readFile(args.path, 'utf8')).replace(/@font-face\s*\{[^}]*\}/g, ''),
+      loader: 'css',
+    }));
+  },
+};
+
+/** The npm packages an application package's build (its `metafile`) bundles: name -> its built files they are in. */
+export function appPackages(metafile) {
+  const outputs = Object.entries(metafile.outputs).filter(([out]) => !out.endsWith('.map'));
+  return packagesIn(outputs.map(([out, o]) => [path.basename(out), Object.keys(o.inputs)]));
+}
+
+/**
+ * Copies an application package's own files next to its bundle once it is built, and writes LICENSES.txt (the
+ * licences of what it bundles, scripts/licenses.mjs), which goes into images with it; not by a build that writes
+ * nothing (regress-plan's).
+ */
+const appFiles = (app) => ({
+  name: 'app-files',
+  setup(build) {
+    build.onEnd((result) => {
+      if (build.initialOptions.write === false || result.errors.length) return;
+      const out = path.join(root, APPS_OUT, app.id);
+      fs.mkdirSync(out, { recursive: true });
+      for (const f of app.copy) fs.copyFileSync(path.join(root, app.dir, f), path.join(out, f));
+      fs.writeFileSync(path.join(out, 'LICENSES.txt'), appLicenses(app.id, appPackages(result.metafile)));
+    });
+  },
+});
+
+export const appBuilds = APPS.map((app) => ({
+  ...common,
+  entryPoints: { [app.out]: path.join(app.dir, app.entry) },
+  outdir: path.join(APPS_OUT, app.id),
+  format: 'iife',
+  metafile: true,
+  // No source maps in the image; pack-dist reads the bundled packages off them (dist/apps/<id>/*.map, not in the image).
+  jsx: 'automatic',
+  define: { 'process.env.NODE_ENV': '"production"' },
+  inject: [path.join(app.dir, 'src/upload.ts')],
+  plugins: [noEmbeddedFont, appFiles(app)],
+}));
+
 /** The bundles, as esbuild options; npm run regress reads what goes into each (scripts/regress-plan.ts). */
 export const builds = [
   // agent.js: the tools for AI agents (src/agent), a module of their own over the public API; agent.desktop.js its desktop tools.
@@ -114,7 +177,8 @@ export const builds = [
   ...targets('demo/dist', { main: 'demo/main.ts', agent: 'src/agent/index.ts', 'agent.desktop': 'src/agent/desktop.ts' }),
   // The portal service worker of the demo's own page, with the script its documents draw themselves with. Its URL
   // determines its scope, so the demo serves it from the site root.
-  { ...common, entryPoints: { 'portal.sw': 'src/portal/sw.ts', 'portal.capture': 'src/portal/capture-draw.ts' }, outdir: 'demo', format: 'iife', sourcemap: false },
+  { ...common, entryPoints: { 'portal.sw': 'src/portal/sw.ts', 'portal.capture': 'src/portal/capture-draw.ts', 'portal.app': 'src/portal/app.ts' }, outdir: 'demo', format: 'iife', sourcemap: false },
+  ...appBuilds,
 ];
 
 /** The Python packages the demo's image has installed, with what they need (mkrootfs --wheels). */
@@ -142,6 +206,7 @@ async function copyAssets() {
   const m = await buildRootfs(path.join(root, 'demo/rootfs.h5img'), {
     appsDir,
     wheels,
+    packages: APPS.map((app) => path.join(root, APPS_OUT, app.id)),
     onWarning: (w) => console.warn(`demo rootfs: warning: ${w}`),
   });
   const packages = wheels.length ? `, with ${wheels.join(' and ')} installed` : '';
@@ -149,15 +214,24 @@ async function copyAssets() {
 }
 
 if (import.meta.main) {
-  await copyAssets();
+  // The built-in packages first, once: the demo's image has them (with --watch, the build watch() starts with).
   if (watch) {
-    for (const b of builds) {
+    const built = appBuilds.map((b) => new Promise((resolve) => b.plugins.push({ name: 'built', setup: (x) => x.onEnd(() => resolve()) })));
+    for (const b of appBuilds) await (await esbuild.context(b)).watch();
+    await Promise.all(built);
+  } else {
+    await Promise.all(appBuilds.map((b) => esbuild.build(b)));
+  }
+  await copyAssets();
+  const rest = builds.filter((b) => !appBuilds.includes(b));
+  if (watch) {
+    for (const b of rest) {
       const ctx = await esbuild.context(b);
       await ctx.watch();
     }
     console.log('watching for changes...');
   } else {
-    await Promise.all(builds.map((b) => esbuild.build(b)));
+    await Promise.all(rest.map((b) => esbuild.build(b)));
   }
   if (args.has('--serve')) {
     spawn(process.execPath, [path.join(root, 'scripts/serve.mjs')], { stdio: 'inherit' });

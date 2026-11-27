@@ -120,7 +120,7 @@ npm run test:e2e
 
 `npm run build` 写出 `dist/`：`h5box.js`（`boot()` 与公共 API）、`agent.js`（`h5box/agent`）、`lite.js`（精简 box 的页面一侧，
 回退时才加载）、`kernel.worker.js`、`process.worker.js`、`lite.worker.js`、`portal.sw.js`、`portal.capture.js`（Portal 的文档截图时才载入，
-见 Portal 的“截图”）、`display.js`（显示，`box.display.enable()` 时内核 Worker 才载入，见 [display.md](display.md)）、`audio.js` 与 `audio.worklet.js`（声音，程序第一次放声时页面或 frame 的文档才载入，见 [audio.md](audio.md)）、`screen.js`、`shell.js`、`desktop.js`、`webwin.js`、`display.worker.js`、`gpu.worker.js`、`gpu.webgpu.js`（显示在页面一侧的部分与 GPU，用到时才载入，见 [display.md](display.md)）、`agent.desktop.js`（`h5box/agent` 的桌面工具，第一次用到时载入）、`frame.html` 与 `frame.js`（frame 模式的专用源上要放的就是这一目录），各带 `.map`。嵌入方把整个目录放在同一个路径下即可（Worker 与 SW 按 `h5box.js` 的地址找）。
+见 Portal 的“截图”）、`portal.app.js`（包的页面第一次调用 `window.h5box` 时才载入，见 [app-packages.md](app-packages.md)）、`apps/<id>/`（内置的应用包，现在是文件管理器）、`display.js`（显示，`box.display.enable()` 时内核 Worker 才载入，见 [display.md](display.md)）、`audio.js` 与 `audio.worklet.js`（声音，程序第一次放声时页面或 frame 的文档才载入，见 [audio.md](audio.md)）、`screen.js`、`shell.js`、`desktop.js`、`webwin.js`、`display.worker.js`、`gpu.worker.js`、`gpu.webgpu.js`（显示在页面一侧的部分与 GPU，用到时才载入，见 [display.md](display.md)）、`agent.desktop.js`（`h5box/agent` 的桌面工具，第一次用到时载入）、`frame.html` 与 `frame.js`（frame 模式的专用源上要放的就是这一目录），各带 `.map`。嵌入方把整个目录放在同一个路径下即可（Worker 与 SW 按 `h5box.js` 的地址找）。
 
 **发布件**（`npm run pack:dist`，`scripts/pack-dist.mjs`）：先清掉 `dist/` 重新构建，再把它打成 `release/h5box-dist-<版本>.tar.gz`
 （版本取 `package.json`），旁边写 `SHA256SUMS`；不改 CI、不发 release。
@@ -129,8 +129,10 @@ npm run test:e2e
 - `THIRD-PARTY-LICENSES.txt`：从各 `.map` 的 `sources` 认出打进去的 npm 包（另加 just-bash 自己的构建里带着的 re2js、ieee754，
   源码映射看不到它们），逐个写版本、许可、在哪些文件里，附上它安装时带的许可文件全文。现在是 `agent.js` 的 picomatch、ignore，
   `kernel.worker.js` 的 picomatch，`lite.worker.js` 的 just-bash（Apache-2.0）、re2js、ieee754、sprintf-js、diff、turndown，`portal.capture.js`
-  的 @zumer/snapdom（MIT）。这些
+  的 @zumer/snapdom（MIT），`apps/org.h5box.files/` 的 react、react-dom、scheduler、@cubone/react-file-manager 与它的构建里带着的
+  i18next、react-icons、react-collapsed、tiny-warning、@babel/runtime（都是 MIT；react-icons 里的图标各有许可，见 `NOTICE`）。这些
   在 `NOTICE` 里原本只有名字、许可与版权行，许可全文以前不随产物走；打包时某个包没有许可文件，或 `NOTICE` 没提到它，就报错停下。
+  内置应用包另有自己的 `apps/<id>/LICENSES.txt`（构建时从 metafile 写，随包进镜像，`scripts/licenses.mjs` 与此共用）。
 - `MANIFEST.json`：`{ name: "h5box-dist", version, commit, files: [{ path, bytes, sha256 }] }`，`commit` 是打包时的提交，跟踪的文件
   有改动时带 `-dirty`（并在 stderr 警告）。
 - `SHA256SUMS`：第一行是包本身，其后是包里每个文件（`h5box-dist-<版本>/…`），即 `sha256sum` 的格式。下载后
@@ -518,7 +520,7 @@ WebAssembly 程序只能调用内核给它的导入。有两样东西不受这�
 └─────────────────────┘              └──────────────────────────────────────────┘
 ```
 
-- **握手**：`boot()` 建一个 `<iframe allow="cross-origin-isolated" sandbox="allow-scripts allow-same-origin" hidden>`。`frame.js` 一运行就向父窗口发 hello（并开始下载 `kernel.worker.js` 和 `process.worker.js`）；嵌入方核对 `event.source` 是这个 iframe、`event.origin` 是 frame 的源，再以 frame 的源为 targetOrigin 发 `FrameStart`：启动参数和两个 MessagePort。`frame.js` 运行后先自查共享内存（见下面的“没有共享内存时”），没有就什么也不下载，收到 `FrameStart` 当即经内核端口回答，`boot()` 以 `EOPNOTSUPP` 拒绝。嵌入页面自己的 CSP 不放行 frame（`frame-src`，没有它时 `child-src`、`default-src`）：等待期间收到这个页面的 `securitypolicyviolation`（只算强制执行的策略，report-only 的不算；被拦的地址是 frame 的 URL 或它的源，各浏览器报的不同；事件是 composed 的，iframe 在 shadow root 里也收得到）就当即以 `EACCES` 拒绝，消息里是拦下它的那条指令连同取值（`EACCES: this page's Content-Security-Policy refuses the frame <URL>: its "frame-src 'self'" must allow <frame 的源>`），不必等 load。iframe 加载完 5 秒还没有 hello（错误页、被别的策略拦下、不是 `frame.html`）则 `boot()` 以 `ETIMEDOUT` 失败并说明需要的头；iframe 加进页面 20 秒既没有 `load` 也没有 hello（Firefox、WebKit 里被策略拦下的加载不触发 `load`，地址不通；浏览器没报上面的事件时）也以 `ETIMEDOUT` 失败，说明可能是哪些策略。iframe 都随之移除。
+- **握手**：`boot()` 建一个 `<iframe allow="cross-origin-isolated" sandbox="allow-scripts allow-same-origin allow-downloads" hidden>`。`frame.js` 一运行就向父窗口发 hello（并开始下载 `kernel.worker.js` 和 `process.worker.js`）；嵌入方核对 `event.source` 是这个 iframe、`event.origin` 是 frame 的源，再以 frame 的源为 targetOrigin 发 `FrameStart`：启动参数和两个 MessagePort。`frame.js` 运行后先自查共享内存（见下面的“没有共享内存时”），没有就什么也不下载，收到 `FrameStart` 当即经内核端口回答，`boot()` 以 `EOPNOTSUPP` 拒绝。嵌入页面自己的 CSP 不放行 frame（`frame-src`，没有它时 `child-src`、`default-src`）：等待期间收到这个页面的 `securitypolicyviolation`（只算强制执行的策略，report-only 的不算；被拦的地址是 frame 的 URL 或它的源，各浏览器报的不同；事件是 composed 的，iframe 在 shadow root 里也收得到）就当即以 `EACCES` 拒绝，消息里是拦下它的那条指令连同取值（`EACCES: this page's Content-Security-Policy refuses the frame <URL>: its "frame-src 'self'" must allow <frame 的源>`），不必等 load。iframe 加载完 5 秒还没有 hello（错误页、被别的策略拦下、不是 `frame.html`）则 `boot()` 以 `ETIMEDOUT` 失败并说明需要的头；iframe 加进页面 20 秒既没有 `load` 也没有 hello（Firefox、WebKit 里被策略拦下的加载不触发 `load`，地址不通；浏览器没报上面的事件时）也以 `ETIMEDOUT` 失败，说明可能是哪些策略。iframe 都随之移除。
 - **内核端口**原样转交给内核 Worker（`BootMessage.port`）：调用、结果和事件直接在嵌入页面和内核 Worker 之间走，frame 的主线程不在数据通路上。`H5Box` 一行不改，只是 link 换成这个端口上的 `WorkerLink`。内核 Worker 在两个端口上都接受调用（frame 自己回答 SW、显示屏幕时也要调用），事件只发给嵌入方，启动结果两边都告诉。frame 那一条只接受 frame 一侧自己调的（`FRAME_CALLS`：Portal 的流与只读的文件，`display` 的屏幕操作与包的文件；流与文件只认它自己开的），别的 `EACCES`（`kernel/frame-gate.ts`；frame 一侧经由它推出的类型 `FrameKernel` 调，多调一个方法编不过）；`boot` 只认第一条。
 - **控制端口**上的请求：`portals`（为某个 box id 注册 SW 并回答它，可带它的 CSP）、`ping`（见下面的“frame 没了”；内核端口上也有 `ping`，由 box 的 Worker 回答）、`display`（[display.md](display.md)“页面上的屏幕”）、`persist`（`box.persistStorage()`：frame 的文档调 `navigator.storage.persist()`，见下面的“存储的持久授权”）和 `keyboard`（键盘去了嵌入方页面上的元素、或从那里进了 frame：[desktop.md](desktop.md)“网页窗口”）；frame 的回复只有成功与否和错误文本、`pong`，另有内核 Worker 报错时的 `failed`（同 Worker 的 `error` 事件）与 `keyboard`（`away` 是听到了；`taken` 是盒里的页面自己拿走了键盘，嵌入方把它还回去）。嵌入方不信任 frame 发来的任何东西：box 的页面与 frame 同源，能篡改 frame 页面，所以 Portal URL 由嵌入方按 frame 的 URL 自己算，`pong` 只当“还活着”。Firefox、WebKit 里盒里的页面碰得到 frame 的文档（实测）：经它调内核只剩 frame 自己的那些调用（上一条），但仍能冒充屏幕、给嵌入方发假的 `failed`、`keyboard`；能做到什么、仍剩下什么、给嵌入方的建议见 [app-packages.md](app-packages.md)“安全”。
 - **frame 没了**（`src/api/frame.ts` 的 `watchFrame`）：iframe 被摘出文档、被导航走或重新加载，frame 的渲染进程崩溃（box 里的 JS 程序吃光内存时会这样）或被浏览器结束（“浏览器差异”缺口 18）。判定之后 box 被关掉、内存里的状态全丢，所以宁可晚几秒发现，也不误杀一个还能用的 box。嵌入方从握手起（启动期间也算）每秒看一眼（`WATCH_MS`）：
@@ -578,7 +580,7 @@ object-src 'none'; base-uri 'none'; form-action 'none'
 
 - `frame.html`：`Cross-Origin-Embedder-Policy: require-corp`、`Cross-Origin-Resource-Policy: cross-origin`（嵌入页面的 COEP 要求跨源嵌入的文档声明允许）、`Document-Isolation-Policy: isolate-and-require-corp`。DIP 的取值与 COEP 对应：`require-corp` 对 `isolate-and-require-corp`，`credentialless` 对 `isolate-and-credentialless`（两个都实测隔离）。只带 DIP 不带 COEP 的 frame 在不隔离的页面里也隔离，但隔离的页面（COEP）不加载它（实测无回音），所以 COEP 照发。建议再加 `Content-Security-Policy: frame-ancestors <嵌入方的源>`，限定谁能嵌入（只能用头，meta 不支持）。COOP 对 iframe 无效。
 - 嵌入页面：隔离（COOP + COEP）时两条路都通；不隔离时只有支持 DIP 的浏览器里通，别的浏览器里 `boot()` 当即以 `EOPNOTSUPP` 拒绝（嵌入方可以据此降级）。有 CSP 的话 `frame-src` 要放行 frame 的源（不放行时 `boot()` 当即以 `EACCES` 拒绝）；Permissions-Policy 禁 `cross-origin-isolated` 只挡得住第二条路。
-- iframe（`boot()` 自己建）：`allow="cross-origin-isolated"`：第二条路要它，这个权限默认只给同源的 frame，必须委派；第一条路不看它。`sandbox="allow-scripts allow-same-origin"`：frame 要它的源（存储、SW）和脚本，别的都不给（弹窗、导航顶层页面、表单、下载）。对跨源的 frame，这两个标志合用并不能让它摘掉沙箱。
+- iframe（`boot()` 自己建）：`allow="cross-origin-isolated"`：第二条路要它，这个权限默认只给同源的 frame，必须委派；第一条路不看它。`sandbox="allow-scripts allow-same-origin allow-downloads"`：frame 要它的源（存储、SW）和脚本，另放行下载，别的都不给（弹窗、导航顶层页面、表单）。放行下载意味着盒里的页面（应用包如文件管理器、网页窗口里的页面）能发起下载，由浏览器自己的下载提示把关：这是项目所有者 11-27 定的取舍（不做开关）。对跨源的 frame，这两个标志合用并不能让它摘掉沙箱。
 - **嵌入方按需开放的浏览器能力**：`boot({ frame: { url, allow: [...] } })`（`FrameOptions.allow`，类型 `FrameCapability[]`）。不给时 iframe 的两个属性与上一条逐字相同；给了时按下表加，次序固定（与给的次序无关，重复的只加一次）；不认识的名字（含 `undefined`、空位、不是数组）在建 iframe 之前以 `EINVAL` 拒绝，不默默忽略。映射是纯函数 `frameAttributes()`（`src/api/frame.ts`）。
 
   | 能力 | 加在哪里 | 开了之后谁用 |

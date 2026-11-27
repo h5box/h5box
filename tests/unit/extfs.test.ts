@@ -272,7 +272,7 @@ describe('external storage', () => {
     t.vfs.chmod(inode, t.cred, 0o600, null);
     assert.equal(t.stat('/mnt/new/b.txt').mode & 0o7777, 0o755);
     const mtime = inode.mtime;
-    t.vfs.utimes(inode, 0, 0, 0, 0, null);
+    t.vfs.utimes(inode, t.cred, 0, 0, 0, 0, null);
     assert.equal(inode.mtime, mtime);
     await idle(t.fs);
     assert.deepEqual(t.errors, []);

@@ -220,10 +220,10 @@ export class Vfs {
     return this.table[0];
   }
 
-  /** Whether changes under a resolved path are refused to `task`: a read-only filesystem or mount, or a grant it has not got. */
-  readOnlyAt(at: Path, task: Task | null): boolean {
+  /** Whether changes under a resolved path are refused to `task` acting with `cred`: a read-only filesystem or mount, or a grant it has not got. */
+  readOnlyAt(at: Path, cred: Cred, task: Task | null): boolean {
     const sb = at[at.length - 1].inode.sb;
-    return sb.readOnly || sb.ungranted(task && task.proc) || (this.mountOf(at).flags & MS_RDONLY) !== 0;
+    return sb.readOnly || sb.ungranted(task && task.proc, cred) || (this.mountOf(at).flags & MS_RDONLY) !== 0;
   }
 
   /** Follows mounts stacked on `inode` to the node that is visible there. */
@@ -367,7 +367,7 @@ export class Vfs {
 
   private checkWritableDir(dir: Path, cred: Cred, task: Task | null): Inode {
     const d = dir[dir.length - 1].inode;
-    if (this.readOnlyAt(dir, task)) throw new KError(E.ROFS);
+    if (this.readOnlyAt(dir, cred, task)) throw new KError(E.ROFS);
     this.mayAccess(d, cred, W_OK | X_OK);
     return d;
   }
@@ -480,7 +480,7 @@ export class Vfs {
       if (acc !== O_RDONLY) mask |= W_OK;
       this.mayAccess(inode, cred, mask);
     }
-    if (acc !== O_RDONLY && inode.isRegular && this.readOnlyAt(path, task)) throw new KError(E.ROFS);
+    if (acc !== O_RDONLY && inode.isRegular && this.readOnlyAt(path, cred, task)) throw new KError(E.ROFS);
 
     let truncated = false;
     if (inode.isRegular) {
@@ -658,7 +658,7 @@ export class Vfs {
 
   chmod(inode: Inode, cred: Cred, mode: number, task: Task | null): void {
     if (cred.euid !== 0 && cred.euid !== inode.uid) throw new KError(E.PERM);
-    if (inode.sb.readOnly || inode.sb.ungranted(task && task.proc)) throw new KError(E.ROFS);
+    if (inode.sb.readOnly || inode.sb.ungranted(task && task.proc, cred)) throw new KError(E.ROFS);
     if (inode.sb.fixedAttrs) return inode.sb.fixedChmod?.(inode, mode);
     inode.mode = (inode.mode & S_IFMT) | (mode & 0o7777);
     inode.ctime = inode.sb.clock.now();
@@ -673,7 +673,7 @@ export class Vfs {
       if (changingUid || cred.euid !== inode.uid || !allowedGid) throw new KError(E.PERM);
     }
     // (A read-only filesystem has always let chown and utimensat pass: it keeps no owners or times to change.)
-    if (inode.sb.ungranted(task && task.proc)) throw new KError(E.ROFS);
+    if (inode.sb.ungranted(task && task.proc, cred)) throw new KError(E.ROFS);
     if (inode.sb.fixedAttrs) return;
     if (uid !== -1) inode.uid = uid >>> 0;
     if (gid !== -1) inode.gid = gid >>> 0;
@@ -683,8 +683,8 @@ export class Vfs {
   }
 
   /** `atime`/`mtime` are ms since the epoch, or UTIME_NOW / UTIME_OMIT markers. */
-  utimes(inode: Inode, atime: number | null, mtime: number | null, atimeFlag: number, mtimeFlag: number, task: Task | null): void {
-    if (inode.sb.ungranted(task && task.proc)) throw new KError(E.ROFS);
+  utimes(inode: Inode, cred: Cred, atime: number | null, mtime: number | null, atimeFlag: number, mtimeFlag: number, task: Task | null): void {
+    if (inode.sb.ungranted(task && task.proc, cred)) throw new KError(E.ROFS);
     if (inode.sb.fixedAttrs) return;
     const now = inode.sb.clock.now();
     if (atimeFlag === UTIME_NOW || atime === null) inode.atime = now;
@@ -711,7 +711,7 @@ export class Vfs {
   access(inode: Inode, cred: Cred, mode: number, useEffective: boolean, task: Task | null): void {
     if (mode === 0) return;
     const c: Cred = useEffective ? cred : { ...cred, euid: cred.uid, egid: cred.gid };
-    const refused = inode.sb.readOnly || inode.sb.ungranted(task && task.proc);
+    const refused = inode.sb.readOnly || inode.sb.ungranted(task && task.proc, cred);
     if (mode & W_OK && refused && (inode.isRegular || inode.isDir)) throw new KError(E.ROFS);
     this.mayAccess(inode, c, mode & 7);
   }

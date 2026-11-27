@@ -62,6 +62,8 @@ import {
   type Portal,
 } from './protocol.ts';
 import { installCapture } from './capture.ts';
+import { installAppApi } from './app-stub.ts';
+import { APP_SCRIPT } from '../shared/app-api.ts';
 import { installRouting } from './routing.ts';
 import { installWebSocketShim } from './shim.ts';
 
@@ -188,6 +190,8 @@ export function startServiceWorker(sw: ServiceWorkerGlobalScope): void {
   const shimSrc = script.pathname + script.search;
   /** The script that documents load to draw themselves (capture.ts): never routed to a box either. */
   const captureScript = new URL(CAPTURE_SCRIPT, script).pathname;
+  /** And the one with window.h5box's calls (app-stub.ts). */
+  const appScript = new URL(APP_SCRIPT, script).pathname;
   /**
    * The policy of the portals from now on: that of the worker waiting to take this one's place, if one is (the latest
    * registration, one policy per origin), else this one's. Only the registration says either: a page of the box can
@@ -461,7 +465,7 @@ export function startServiceWorker(sw: ServiceWorkerGlobalScope): void {
 
   sw.addEventListener('fetch', (event) => {
     const url = new URL(event.request.url);
-    if (url.origin !== sw.location.origin || url.pathname === script.pathname || url.pathname === captureScript) return;
+    if (url.origin !== sw.location.origin || url.pathname === script.pathname || url.pathname === captureScript || url.pathname === appScript) return;
 
     const target = parse(url.pathname, url.search);
     if (target) return route(event, target);
@@ -491,5 +495,7 @@ if (typeof ServiceWorkerGlobalScope === 'function' && globalThis instanceof Serv
     // Its drawing script, next to this one (with its query, a version say), with this one's nonce (a policy that lets
     // this one in by it).
     installCapture(new URL(CAPTURE_SCRIPT + new URL(shim.src).search, shim.src).href, shim.nonce);
+    // A package's page has window.h5box (its calls in portal.app.js, next to this one); a Link's page has none.
+    if (home.app !== undefined) installAppApi(new URL(APP_SCRIPT + new URL(shim.src).search, shim.src).href, shim.nonce, home.app);
   }
 }

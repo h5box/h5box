@@ -11,7 +11,7 @@
 ## 总表
 
 “覆盖”写 BCD 的桌面起始版本（C Chrome、F Firefox、S Safari），“—”是不支持。“frame”指 `boot({ frame })` 的 iframe，默认只有
-`sandbox="allow-scripts allow-same-origin"`、`allow="cross-origin-isolated"`（`src/api/frame.ts`）；嵌入方用 `FrameOptions.allow` 加
+`sandbox="allow-scripts allow-same-origin allow-downloads"`（下载 11-27 起）、`allow="cross-origin-isolated"`（`src/api/frame.ts`）；嵌入方用 `FrameOptions.allow` 加
 `pointer-lock`（进 sandbox）、`fullscreen`、`screen-wake-lock`、`autoplay`、`clipboard-write`（进 allow），2026-11-23 起。
 
 | 项 | 结论 | 一句理由 | 覆盖 | 权限、frame 要的 | 改哪里 | 量级 |

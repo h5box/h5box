@@ -60,15 +60,18 @@ export abstract class SuperBlock {
   }
 
   /**
-   * Whether a change here by `proc` needs a grant it has not got: what it does is refused as on a read-only
-   * filesystem (EROFS). A process holds the grant of its command's group, a shell also the one of the command
-   * it runs (childGroup: its redirections and builtins). null is the kernel, or the embedder through the API,
-   * which need none. The one test of a grant: every check of a change asks it (Vfs.readOnlyAt and the
-   * attributes, Limits.fitWrite and fileSizeTo for open files, Mm for shared mappings).
+   * Whether a change here by `proc` acting with `cred` needs a grant it has not got: what it does is refused as on
+   * a read-only filesystem (EROFS). A process holds the grant of its command's group, a shell also the one of the
+   * command it runs (childGroup: its redirections and builtins). null is the kernel, or the embedder through the
+   * API, which need none, unless `cred` is grantless (a box page's: pageCred()). The one test of a grant: every
+   * check of a change asks it (Vfs.readOnlyAt and the attributes, Limits.fitWrite and fileSizeTo for open files,
+   * Mm for shared mappings).
    */
-  ungranted(proc: Process | null): boolean {
+  ungranted(proc: Process | null, cred: Cred): boolean {
     const g = this.grants;
-    if (g === null || proc === null) return false;
+    if (g === null) return false;
+    if (cred.grantless) return true;
+    if (proc === null) return false;
     return !(proc.group !== null && g.has(proc.group)) && !(proc.childGroup !== null && g.has(proc.childGroup));
   }
 
