@@ -1245,6 +1245,24 @@ describe('gpu: EGL in the worker', () => {
     assert.deepEqual(captured.slice(1).map(([id, wd, h, px]) => [id, wd, h, px?.length]), [[7, 2, 2, 16]]);
   });
 
+  it('captures that wait for the same swap each get their own pixels (the worker transfers each one\'s buffer)', () => {
+    const t = session();
+    const host = (t.s as unknown as { host: SessionHost }).host;
+    const got: [number, number][] = [];
+    // As worker.ts sends them: the buffer is transferred, so a second message of the same one would find it detached.
+    host.captured = (id, _w, _h, rgba) => void got.push([id, structuredClone(rgba, { transfer: rgba ? [rgba.buffer] : [] })!.length]);
+    t.w.put(OPS.h5CreateContext, [1, 2, 0, 0]);
+    t.s.canvas(2, null);
+    t.w.put(OPS.h5CreateSurface, [2, SURFACE_WINDOW, 2, 2]);
+    t.w.put(OPS.h5MakeCurrent, [1, 2, 2]);
+    t.s.serve(t.rg);
+    t.s.capture(7, 2);
+    t.s.capture(8, 2, 2, 2);
+    t.w.put(OPS.h5Swap, [2]);
+    t.s.serve(t.rg);
+    assert.deepEqual(got, [[7, 16], [8, 16]]);
+  });
+
   it('a capture of a static surface returns its last swapped frame at once (even mid-next-frame); resize or size mismatch waits for a new swap', () => {
     const { s, w, rg, calls, capturing, captured } = session();
     w.put(OPS.h5CreateContext, [1, 2, CONTEXT_ALPHA, 0]);
