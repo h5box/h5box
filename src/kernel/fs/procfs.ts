@@ -196,6 +196,23 @@ class ProcDir extends Inode {
   open(): File {
     throw new KError(E.ISDIR);
   }
+
+  // Linux's procfs lookup refuses creating entries inside /proc with ENOENT rather than EPERM.
+  create(): Inode {
+    throw new KError(E.NOENT);
+  }
+  mkdir(): Inode {
+    throw new KError(E.NOENT);
+  }
+  mknod(): Inode {
+    throw new KError(E.NOENT);
+  }
+  symlink(): Inode {
+    throw new KError(E.NOENT);
+  }
+  link(): void {
+    throw new KError(E.NOENT);
+  }
 }
 
 const STATE_NAMES: Record<string, string> = { R: 'R (running)', S: 'S (sleeping)', T: 'T (stopped)', Z: 'Z (zombie)' };

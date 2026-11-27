@@ -28,7 +28,9 @@ const DT_TO_UV: Record<number, number> = {
   [A.DT_BLK]: UV_DIRENT.BLOCK,
 };
 const COPYFILE_EXCL = 1;
+const COPYFILE_FICLONE = 2;
 const COPYFILE_FICLONE_FORCE = 4;
+const ECANCELED = -125;
 const READ_CHUNK = 512 * 1024;
 
 type Outcome = { ok: true; value: unknown } | { ok: false; error: unknown };
@@ -110,15 +112,60 @@ export function createFsBinding(rt: Runtime): Binding {
       return { ok: false, error };
     }
   };
-  /** Runs `fn` now; returns, calls back or resolves according to `req`. */
+  type HookInfo = { ah: AnyObject; id: number; trigger: number; resource: unknown };
+  const asyncWrap = rt.binding('async_wrap');
+  const kTotals = asyncWrap?.constants?.kTotals ?? 5;
+  const asyncInit = (resource: unknown, type: string): HookInfo | null => {
+    if (!asyncWrap || asyncWrap.async_hook_fields[kTotals] === 0) return null;
+    const ah = rt.require('internal/async_hooks');
+    const id = ah.newAsyncId();
+    const trigger = ah.getDefaultTriggerAsyncId();
+    ah.emitInit(id, type, trigger, resource);
+    return { ah, id, trigger, resource };
+  };
+  const asyncRun = (hook: HookInfo | null, fn: () => void): void => {
+    if (!hook) return fn();
+    hook.ah.emitBefore(hook.id, hook.trigger, hook.resource);
+    try {
+      fn();
+    } finally {
+      hook.ah.emitAfter(hook.id);
+      hook.ah.emitDestroy(hook.id);
+    }
+  };
+  const validMode = (mode: unknown, max: number): number => {
+    if (mode === undefined || mode === null) return 0;
+    rt.require('internal/validators').validateInteger(mode, 'mode', 0, max);
+    return mode as number;
+  };
+
+  /** Runs `fn` now for sync calls, or in the next pending phase for callbacks and promises. */
   const run = (req: unknown, fn: () => unknown): unknown => {
     if (req === undefined || req === null) return fn();
-    const out = outcome(fn);
     if (req === kUsePromises) {
-      return new Promise((resolve, reject) => loop.defer(() => (out.ok ? resolve(out.value) : reject(out.error))));
+      return new Promise((resolve, reject) =>
+        loop.defer(() => {
+          const out = outcome(fn);
+          if (out.ok) resolve(out.value);
+          else reject(out.error);
+        }),
+      );
     }
-    const r = req as AnyObject;
-    loop.defer(() => (out.ok ? r.oncomplete(null, out.value) : r.oncomplete(out.error)));
+    const r = req as FSReqCallback;
+    const hook = asyncInit(r, 'FSREQCALLBACK');
+    if (r instanceof FSReqCallback) r.arm();
+    loop.defer(() =>
+      asyncRun(hook, () => {
+        if (r instanceof FSReqCallback && r.finish()) {
+          r.oncomplete!(rt.uvException(ECANCELED, 'fs'));
+          return;
+        }
+        const out = outcome(fn);
+        if (!out.ok) r.oncomplete!(out.error);
+        else if (out.value === undefined) r.oncomplete!(null);
+        else r.oncomplete!(null, out.value);
+      }),
+    );
     return undefined;
   };
 
@@ -191,17 +238,25 @@ export function createFsBinding(rt: Runtime): Binding {
   const writeFile = (path: unknown, data: Uint8Array, flags: number, mode: number): void => {
     const fd = typeof path === 'number' ? path : open(path, flags, mode);
     try {
-      writeFrom(fd, data, null);
+      // An empty write skips write(2) (matching Node's fast path, e.g. writeFileSync(-0, ''));
+      // non-empty writes loop until all bytes are written so RLIMIT_FSIZE short writes hit EFBIG.
+      let done = 0;
+      while (done < data.length) {
+        const chunk = data.subarray(done, done + READ_CHUNK);
+        const r = check(sys.n(K.write, fd, chunk), 'write');
+        if (r === 0) break;
+        done += r;
+      }
     } finally {
       if (typeof path !== 'number') sys.call(K.close, fd);
     }
   };
-  const list = (path: unknown): KDirent[] => {
-    const fd = open(path, A.O_RDONLY | A.O_DIRECTORY, 0);
+  const list = (path: unknown, syscall = 'scandir'): KDirent[] => {
+    const fd = check(sys.n(K.openat, A.AT_FDCWD, pathString(path), A.O_RDONLY | A.O_DIRECTORY | A.O_CLOEXEC, 0), syscall, path);
     const out: KDirent[] = [];
     try {
       for (;;) {
-        const batch = check(sys.call(K.getdents, fd, 65536), 'scandir', path) as KDirent[];
+        const batch = check(sys.call(K.getdents, fd, 65536), syscall, path) as KDirent[];
         if (batch.length === 0) break;
         for (const d of batch) if (d.name !== '.' && d.name !== '..') out.push(d);
       }
@@ -217,35 +272,61 @@ export function createFsBinding(rt: Runtime): Binding {
     const names = entries.map((d) => name(d.name, encoding));
     return withTypes ? [names, entries.map((d) => DT_TO_UV[d.type] ?? UV_DIRENT.UNKNOWN)] : names;
   };
+  const joinSub = (base: string, rel: string): string =>
+    !rel ? base : base.endsWith('/') ? `${base}${rel}` : `${base}/${rel}`;
   const readdirRecursive = (path: unknown, encoding: unknown, withTypes: boolean): unknown => {
     const names: unknown[] = [];
     const types: number[] = [];
+    const counts: number[] = [];
+    const dirs: unknown[] = [];
     const base = pathString(path);
-    const walk = (rel: string): void => {
-      for (const d of list(rel ? `${base}/${rel}` : base)) {
-        const p = rel ? `${rel}/${d.name}` : d.name;
-        names.push(name(p, encoding));
-        types.push(DT_TO_UV[d.type] ?? UV_DIRENT.UNKNOWN);
-        if (d.type === A.DT_DIR) walk(p);
+    const queue: string[] = [''];
+    for (let qi = 0; qi < queue.length; qi++) {
+      const rel = queue[qi];
+      const entries = list(joinSub(base, rel));
+      if (withTypes) {
+        dirs.push(name(rel, encoding));
+        counts.push(entries.length);
       }
-    };
-    walk('');
-    return withTypes ? [names, types] : names;
+      for (const d of entries) {
+        const p = rel ? `${rel}/${d.name}` : d.name;
+        names.push(name(withTypes ? d.name : p, encoding));
+        if (withTypes) types.push(DT_TO_UV[d.type] ?? UV_DIRENT.UNKNOWN);
+        let isDir = d.type === A.DT_DIR;
+        if (!isDir && (d.type === A.DT_LNK || d.type === A.DT_UNKNOWN)) {
+          const st = sys.call(K.fstatat, A.AT_FDCWD, joinSub(base, p), 0);
+          if (typeof st === 'object' && st !== null && ((st as unknown as KStat).mode & A.S_IFMT) === A.S_IFDIR) {
+            isDir = true;
+          }
+        }
+        if (isDir) queue.push(p);
+      }
+    }
+    return withTypes ? [names, types, counts, dirs] : names;
   };
   const mkdirp = (path: string, mode: number): string | undefined => {
     const r = sys.n(K.mkdirat, A.AT_FDCWD, path, mode);
     if (r >= 0) return path;
     if (r === -17 /* EEXIST */) {
       const st = stat(path, true, 'mkdir');
-      if ((st.mode & A.S_IFMT) !== A.S_IFDIR) check(-20 /* ENOTDIR */, 'mkdir', path);
+      if ((st.mode & A.S_IFMT) !== A.S_IFDIR) check(-17 /* EEXIST */, 'mkdir', path);
       return undefined;
     }
     if (r !== -2 /* ENOENT */) check(r, 'mkdir', path);
     const parent = path.replace(/\/+[^/]*\/*$/, '') || '/';
     if (parent === path) check(r, 'mkdir', path);
     const first = mkdirp(parent, mode);
-    // The parent exists now; the path itself may name it (`a/..`).
-    return mkdirp(path, mode) ?? first;
+    // Try once more now that the parent exists (without recursing again if e.g. procfs still returns ENOENT).
+    const r2 = sys.n(K.mkdirat, A.AT_FDCWD, path, mode);
+    if (r2 >= 0) return first ?? path;
+    if (r2 === -17 /* EEXIST */) {
+      // The path itself may name the parent we just created (`a/..`).
+      const st = stat(path, true, 'mkdir');
+      if ((st.mode & A.S_IFMT) !== A.S_IFDIR) check(-17 /* EEXIST */, 'mkdir', path);
+      return first;
+    }
+    check(r2, 'mkdir', path);
+    return undefined;
   };
   const rm = (path: string, recursive: boolean): void => {
     const st = stat(path, false, 'rm');
@@ -258,22 +339,31 @@ export function createFsBinding(rt: Runtime): Binding {
     }
   };
   const copyFile = (src: unknown, dest: unknown, mode: number): void => {
-    const st = stat(src, true, 'copyfile');
-    const destPath = pathString(dest);
-    if (mode & COPYFILE_FICLONE_FORCE) {
-      // The box's filesystems have no copy-on-write reflinks: report ENOTSUP (as libuv on Linux does),
-      // so callers like pnpm's auto import method fall back to hardlinks instead of full byte copies.
-      const existing = sys.call(K.fstatat, A.AT_FDCWD, destPath, A.AT_SYMLINK_NOFOLLOW);
-      if (mode & COPYFILE_EXCL && typeof existing !== 'number') check(-17 /* EEXIST */, 'copyfile', src, dest);
-      const parent = destPath.includes('/') ? destPath.replace(/\/+[^/]*\/*$/, '') || '/' : '.';
-      check(sys.call(K.fstatat, A.AT_FDCWD, parent, 0), 'copyfile', src, dest);
-      check(UV_ENOTSUP, 'copyfile', src, dest);
-    }
-    const data = readFile(src, A.O_RDONLY);
-    const flags = A.O_WRONLY | A.O_CREAT | A.O_TRUNC | (mode & COPYFILE_EXCL ? A.O_EXCL : 0);
-    const fd = check(sys.n(K.openat, A.AT_FDCWD, destPath, flags | A.O_CLOEXEC, st.mode & 0o7777), 'copyfile', src, dest);
+    const st = check(sys.call(K.fstatat, A.AT_FDCWD, pathString(src), 0), 'copyfile', src, dest) as KStat;
+    if (mode & COPYFILE_FICLONE_FORCE) check(UV_ENOTSUP, 'copyfile', src, dest);
+    const sfd = check(sys.n(K.openat, A.AT_FDCWD, pathString(src), A.O_RDONLY | A.O_CLOEXEC, 0), 'copyfile', src, dest);
+    let data: Uint8Array;
     try {
-      writeFrom(fd, data, null);
+      const chunks: Uint8Array[] = [];
+      for (;;) {
+        const d = check(sys.call(K.read, sfd, READ_CHUNK), 'copyfile', src, dest) as Uint8Array;
+        if (d.length === 0) break;
+        chunks.push(d);
+      }
+      data = concat(chunks);
+    } finally {
+      sys.call(K.close, sfd);
+    }
+    const flags = A.O_WRONLY | A.O_CREAT | A.O_TRUNC | (mode & COPYFILE_EXCL ? A.O_EXCL : 0);
+    const fd = check(sys.n(K.openat, A.AT_FDCWD, pathString(dest), flags | A.O_CLOEXEC, st.mode & 0o7777), 'copyfile', src, dest);
+    try {
+      let done = 0;
+      while (done < data.length) {
+        const chunk = data.subarray(done, done + READ_CHUNK);
+        const r = check(sys.n(K.write, fd, chunk), 'copyfile', src, dest);
+        if (r === 0) break;
+        done += r;
+      }
       sys.call(K.fchmod, fd, st.mode & 0o7777);
     } finally {
       sys.call(K.close, fd);
@@ -284,12 +374,378 @@ export function createFsBinding(rt: Runtime): Binding {
     check(sys.n(K.utimensat, A.AT_FDCWD, pathString(path), [atime * 1000, 0, mtime * 1000, 0], flags), syscall, path);
   };
 
+  // --- fs.cp / fs.cpSync bindings ------------------------------------------------------------
+
+  const SPECIAL_FILE = Symbol('specialFile');
+  const cpError = (codeName: string, info: AnyObject): Error => new (rt.require('internal/errors').codes[codeName])(info);
+  const cpErrno = (): Record<string, number> => rt.binding('constants').os.errno;
+  const areIdentical = (a: KStat, b: KStat): boolean => Boolean(b.ino && b.dev && b.ino === a.ino && b.dev === a.dev);
+  const statOrNull = (p: string, follow: boolean, syscall: string): KStat | null => {
+    const r = sys.call(K.fstatat, A.AT_FDCWD, p, follow ? 0 : A.AT_SYMLINK_NOFOLLOW);
+    if (r === -2 /* ENOENT */) return null;
+    return check(r, syscall, p) as KStat;
+  };
+  const isSrcSubdir = (src: string, dest: string): boolean => {
+    const { resolve } = rt.require('path');
+    const srcArr = (resolve(src) as string).split('/').filter(Boolean);
+    const destArr = (resolve(dest) as string).split('/').filter(Boolean);
+    return srcArr.every((part, i) => destArr[i] === part);
+  };
+  const checkParentPaths = (src: string, srcStat: KStat, dest: string): void => {
+    const { dirname, parse, resolve } = rt.require('path');
+    const srcParent = resolve(dirname(src));
+    let cur = dest;
+    for (;;) {
+      const destParent = resolve(dirname(cur));
+      if (destParent === srcParent || destParent === parse(destParent).root) return;
+      const destStat = statOrNull(destParent, true, 'stat');
+      if (!destStat) return;
+      if (areIdentical(srcStat, destStat)) {
+        throw cpError('ERR_FS_CP_EINVAL', {
+          message: `cannot copy ${src} to a subdirectory of self ${cur}`,
+          path: cur,
+          syscall: 'cp',
+          errno: cpErrno().EINVAL,
+          code: 'EINVAL',
+        });
+      }
+      cur = destParent;
+    }
+  };
+  const cpCheckPaths = (src: unknown, dest: unknown, dereference: boolean, recursive: boolean): void => {
+    const srcStr = pathString(src);
+    const destStr = pathString(dest);
+    const statSyscall = dereference ? 'stat' : 'lstat';
+    const srcStat = stat(srcStr, dereference, statSyscall);
+    const destStat = statOrNull(destStr, dereference, statSyscall);
+    const srcType = srcStat.mode & A.S_IFMT;
+    const srcIsDir = srcType === A.S_IFDIR;
+    const destIsDir = destStat !== null && (destStat.mode & A.S_IFMT) === A.S_IFDIR;
+    const en = cpErrno();
+    if (destStat) {
+      if (areIdentical(srcStat, destStat)) {
+        throw cpError('ERR_FS_CP_EINVAL', {
+          message: 'src and dest cannot be the same',
+          path: destStr,
+          syscall: 'cp',
+          errno: en.EINVAL,
+          code: 'EINVAL',
+        });
+      }
+      if (srcIsDir && !destIsDir) {
+        throw cpError('ERR_FS_CP_DIR_TO_NON_DIR', {
+          message: `cannot overwrite non-directory ${destStr} with directory ${srcStr}`,
+          path: destStr,
+          syscall: 'cp',
+          errno: en.EISDIR,
+          code: 'EISDIR',
+        });
+      }
+      if (!srcIsDir && destIsDir) {
+        throw cpError('ERR_FS_CP_NON_DIR_TO_DIR', {
+          message: `cannot overwrite directory ${destStr} with non-directory ${srcStr}`,
+          path: destStr,
+          syscall: 'cp',
+          errno: en.ENOTDIR,
+          code: 'ENOTDIR',
+        });
+      }
+    }
+    if (srcIsDir && isSrcSubdir(srcStr, destStr)) {
+      throw cpError('ERR_FS_CP_EINVAL', {
+        message: `cannot copy ${srcStr} to a subdirectory of self ${destStr}`,
+        path: destStr,
+        syscall: 'cp',
+        errno: en.EINVAL,
+        code: 'EINVAL',
+      });
+    }
+    checkParentPaths(srcStr, srcStat, destStr);
+    if (srcIsDir && !recursive) {
+      throw cpError('ERR_FS_EISDIR', {
+        message: `${srcStr} is a directory (not copied)`,
+        path: srcStr,
+        syscall: 'cp',
+        errno: en.EISDIR,
+        code: 'EISDIR',
+      });
+    }
+    if (srcType === A.S_IFSOCK) {
+      throw cpError('ERR_FS_CP_SOCKET', {
+        message: `cannot copy a socket file: ${destStr}`,
+        path: destStr,
+        syscall: 'cp',
+        errno: en.EINVAL,
+        code: 'EINVAL',
+      });
+    }
+    if (srcType === A.S_IFIFO) {
+      throw cpError('ERR_FS_CP_FIFO_PIPE', {
+        message: `cannot copy a FIFO pipe: ${destStr}`,
+        path: destStr,
+        syscall: 'cp',
+        errno: en.EINVAL,
+        code: 'EINVAL',
+      });
+    }
+    if (srcType !== A.S_IFREG && srcType !== A.S_IFDIR && srcType !== A.S_IFLNK && srcType !== A.S_IFCHR && srcType !== A.S_IFBLK) {
+      throw cpError('ERR_FS_CP_UNKNOWN', {
+        message: `cannot copy an unknown file type: ${destStr}`,
+        path: destStr,
+        syscall: 'cp',
+        errno: en.EINVAL,
+        code: 'EINVAL',
+      });
+    }
+    const { dirname } = rt.require('path');
+    const destParent = dirname(destStr) as string;
+    if (!statOrNull(destParent, true, 'stat')) mkdirp(destParent, 0o777);
+  };
+  const cpFinishFile = (srcStr: string, srcMode: number, destStr: string, preserveTimestamps: boolean): void => {
+    const modeBits = srcMode & 0o7777;
+    if (preserveTimestamps) {
+      if ((modeBits & 0o200) === 0) check(sys.n(K.fchmodat, A.AT_FDCWD, destStr, modeBits | 0o200, 0), 'chmod', destStr);
+      const updated = stat(srcStr, true, 'stat');
+      check(sys.n(K.utimensat, A.AT_FDCWD, destStr, [updated.atime, 0, updated.mtime, 0], 0), 'utime', destStr);
+    }
+    check(sys.n(K.fchmodat, A.AT_FDCWD, destStr, modeBits, 0), 'chmod', destStr);
+  };
+  const cpOverrideFile = (src: unknown, dest: unknown, mode: unknown, preserveTimestamps: boolean): void => {
+    const srcStr = pathString(src);
+    const destStr = pathString(dest);
+    const m = validMode(mode, COPYFILE_EXCL | COPYFILE_FICLONE | COPYFILE_FICLONE_FORCE);
+    if (m & COPYFILE_FICLONE_FORCE) check(UV_ENOTSUP, 'copyfile', srcStr, destStr);
+    const srcStat = stat(srcStr, true, 'stat');
+    check(sys.n(K.unlinkat, A.AT_FDCWD, destStr, 0), 'unlink', destStr);
+    copyFile(srcStr, destStr, m);
+    cpFinishFile(srcStr, srcStat.mode, destStr, preserveTimestamps);
+  };
+  const cpLink = (destStat: KStat | null, srcStr: string, destStr: string, verbatimSymlinks: boolean): void => {
+    const { dirname, isAbsolute, resolve } = rt.require('path');
+    let target = check(sys.call(K.readlinkat, A.AT_FDCWD, srcStr), 'readlink', srcStr) as string;
+    if (!verbatimSymlinks && !isAbsolute(target)) target = resolve(dirname(srcStr), target);
+    if (!destStat) {
+      check(sys.n(K.symlinkat, target, A.AT_FDCWD, destStr), 'symlink', target, destStr);
+      return;
+    }
+    const rDest = sys.call(K.readlinkat, A.AT_FDCWD, destStr);
+    if (rDest === -22 /* EINVAL */) {
+      // Dest is not a symlink; symlinkat throws EEXIST as Node's onLink does.
+      check(sys.n(K.symlinkat, target, A.AT_FDCWD, destStr), 'symlink', target, destStr);
+      return;
+    }
+    let resolvedDest = check(rDest, 'readlink', destStr) as string;
+    if (!isAbsolute(resolvedDest)) resolvedDest = resolve(dirname(destStr), resolvedDest);
+    const srcTarget = statOrNull(srcStr, true, 'stat');
+    const srcIsDir = srcTarget !== null && (srcTarget.mode & A.S_IFMT) === A.S_IFDIR;
+    const en = cpErrno();
+    if (srcIsDir && isSrcSubdir(target, resolvedDest)) {
+      throw cpError('ERR_FS_CP_EINVAL', {
+        message: `cannot copy ${target} to a subdirectory of self ${resolvedDest}`,
+        path: destStr,
+        syscall: 'cp',
+        errno: en.EINVAL,
+        code: 'EINVAL',
+      });
+    }
+    const destTarget = statOrNull(destStr, true, 'stat');
+    const destTargetIsDir = destTarget !== null && (destTarget.mode & A.S_IFMT) === A.S_IFDIR;
+    if ((srcIsDir || destTargetIsDir) && isSrcSubdir(resolvedDest, target)) {
+      throw cpError('ERR_FS_CP_SYMLINK_TO_SUBDIRECTORY', {
+        message: `cannot overwrite ${resolvedDest} with ${target}`,
+        path: destStr,
+        syscall: 'cp',
+        errno: en.EINVAL,
+        code: 'EINVAL',
+      });
+    }
+    check(sys.n(K.unlinkat, A.AT_FDCWD, destStr, 0), 'unlink', destStr);
+    check(sys.n(K.symlinkat, target, A.AT_FDCWD, destStr), 'symlink', target, destStr);
+  };
+  interface CpDirOpts {
+    force: boolean;
+    dereference: boolean;
+    errorOnExist: boolean;
+    verbatimSymlinks: boolean;
+    preserveTimestamps: boolean;
+    mode: number;
+    rejectSpecial: boolean;
+  }
+  const cpDirLevel = (srcDir: string, destDir: string, createDir: boolean, srcDirMode: number | undefined, opts: CpDirOpts): void => {
+    if (createDir) check(sys.n(K.mkdirat, A.AT_FDCWD, destDir, 0o700), 'mkdir', destDir);
+    const statSyscall = opts.dereference ? 'stat' : 'lstat';
+    const en = cpErrno();
+    for (const d of list(srcDir)) {
+      const srcItem = joinSub(srcDir, d.name);
+      const destItem = joinSub(destDir, d.name);
+      const sStat = stat(srcItem, opts.dereference, statSyscall);
+      const dStat = statOrNull(destItem, opts.dereference, statSyscall);
+      const sType = sStat.mode & A.S_IFMT;
+      const sIsDir = sType === A.S_IFDIR;
+      const dIsDir = dStat !== null && (dStat.mode & A.S_IFMT) === A.S_IFDIR;
+      const isDerefLink = opts.dereference && d.type === A.DT_LNK;
+      if (dStat) {
+        if (areIdentical(sStat, dStat)) {
+          throw cpError('ERR_FS_CP_EINVAL', {
+            message: 'src and dest cannot be the same',
+            path: destItem,
+            syscall: 'cp',
+            errno: en.EINVAL,
+            code: 'EINVAL',
+          });
+        }
+        if (sIsDir && !dIsDir) {
+          if (isDerefLink) check(sys.n(K.mkdirat, A.AT_FDCWD, destItem, 0o700), 'mkdir', destItem);
+          throw cpError('ERR_FS_CP_DIR_TO_NON_DIR', {
+            message: `cannot overwrite non-directory ${destItem} with directory ${srcItem}`,
+            path: destItem,
+            syscall: 'cp',
+            errno: en.EISDIR,
+            code: 'EISDIR',
+          });
+        }
+        if (!sIsDir && dIsDir && !isDerefLink) {
+          throw cpError('ERR_FS_CP_NON_DIR_TO_DIR', {
+            message: `cannot overwrite directory ${destItem} with non-directory ${srcItem}`,
+            path: destItem,
+            syscall: 'cp',
+            errno: en.ENOTDIR,
+            code: 'ENOTDIR',
+          });
+        }
+      }
+      if (sIsDir) {
+        if (dStat) {
+          if (opts.errorOnExist && !opts.force) {
+            throw cpError('ERR_FS_CP_EEXIST', {
+              message: `${destItem} already exists`,
+              path: destItem,
+              syscall: 'cp',
+              errno: en.EEXIST,
+              code: 'EEXIST',
+            });
+          }
+          cpDirLevel(srcItem, destItem, false, undefined, opts);
+        } else {
+          cpDirLevel(srcItem, destItem, true, sStat.mode, opts);
+        }
+      } else if (sType === A.S_IFREG || sType === A.S_IFCHR || sType === A.S_IFBLK) {
+        if (!dStat) {
+          copyFile(srcItem, destItem, opts.mode);
+          cpFinishFile(srcItem, sStat.mode, destItem, opts.preserveTimestamps);
+        } else if (opts.force) {
+          if (dIsDir) {
+            rm(destItem, true);
+            copyFile(srcItem, destItem, opts.mode);
+            cpFinishFile(srcItem, sStat.mode, destItem, opts.preserveTimestamps);
+          } else {
+            cpOverrideFile(srcItem, destItem, opts.mode, opts.preserveTimestamps);
+          }
+        } else if (opts.errorOnExist) {
+          throw cpError('ERR_FS_CP_EEXIST', {
+            message: `${destItem} already exists`,
+            path: destItem,
+            syscall: 'cp',
+            errno: en.EEXIST,
+            code: 'EEXIST',
+          });
+        }
+      } else if (sType === A.S_IFLNK) {
+        cpLink(dStat, srcItem, destItem, opts.verbatimSymlinks);
+      } else if (opts.rejectSpecial) {
+        const kind = sType === A.S_IFSOCK ? 'socket' : sType === A.S_IFIFO ? 'fifo' : 'unknown';
+        throw { [SPECIAL_FILE]: [kind, destItem] };
+      }
+    }
+    if (opts.preserveTimestamps) {
+      const updated = stat(srcDir, true, 'stat');
+      check(sys.n(K.utimensat, A.AT_FDCWD, destDir, [updated.atime, 0, updated.mtime, 0], 0), 'utime', destDir);
+    }
+    if (srcDirMode !== undefined) {
+      check(sys.n(K.fchmodat, A.AT_FDCWD, destDir, srcDirMode & 0o7777, 0), 'chmod', destDir);
+    }
+  };
+  const cpSyncCopyDir = (
+    src: unknown,
+    dest: unknown,
+    force: boolean,
+    dereference: boolean,
+    errorOnExist: boolean,
+    verbatimSymlinks: boolean,
+    preserveTimestamps: boolean,
+  ): void => {
+    const srcStr = pathString(src);
+    const destStr = pathString(dest);
+    const statSyscall = dereference ? 'stat' : 'lstat';
+    const srcStat = stat(srcStr, dereference, statSyscall);
+    const destStat = statOrNull(destStr, dereference, statSyscall);
+    cpDirLevel(srcStr, destStr, !destStat, destStat ? undefined : srcStat.mode, {
+      force,
+      dereference,
+      errorOnExist,
+      verbatimSymlinks,
+      preserveTimestamps,
+      mode: 0,
+      rejectSpecial: false,
+    });
+  };
+  class CpDirJob {
+    ondone: ((err: unknown, specialFile?: string, specialFilePath?: string) => void) | null = null;
+    private readonly src: string;
+    private readonly dest: string;
+    private readonly opts: CpDirOpts;
+    constructor(
+      src: unknown,
+      dest: unknown,
+      force: boolean,
+      dereference: boolean,
+      errorOnExist: boolean,
+      verbatimSymlinks: boolean,
+      preserveTimestamps: boolean,
+      mode: number,
+    ) {
+      this.src = pathString(src);
+      this.dest = pathString(dest);
+      this.opts = { force, dereference, errorOnExist, verbatimSymlinks, preserveTimestamps, mode: mode ?? 0, rejectSpecial: true };
+    }
+    run(): void {
+      const hook = asyncInit(this, 'FSREQCALLBACK');
+      loop.defer(() =>
+        asyncRun(hook, () => {
+          try {
+            const statSyscall = this.opts.dereference ? 'stat' : 'lstat';
+            const srcStat = stat(this.src, this.opts.dereference, statSyscall);
+            cpDirLevel(this.src, this.dest, true, srcStat.mode, this.opts);
+            this.ondone!(null);
+          } catch (err) {
+            const special = (err as Record<symbol, [string, string]> | null)?.[SPECIAL_FILE];
+            if (special) this.ondone!(null, special[0], special[1]);
+            else this.ondone!(err);
+          }
+        }),
+      );
+    }
+  }
+
   class FSReqCallback {
     oncomplete: ((err: unknown, value?: unknown) => void) | null = null;
     context: unknown;
     readonly bigint: boolean;
+    private pending = false;
+    private cancelled = false;
     constructor(bigint = false) {
       this.bigint = bigint;
+    }
+    arm(): void {
+      this.pending = true;
+      this.cancelled = false;
+    }
+    finish(): boolean {
+      this.pending = false;
+      return this.cancelled;
+    }
+    cancel(): void {
+      if (this.pending) this.cancelled = true;
     }
   }
 
@@ -336,14 +792,16 @@ export function createFsBinding(rt: Runtime): Binding {
     kUsePromises,
     statValues: new Float64Array(kFsStatsFieldsNumber * 2),
     bigintStatValues: new BigInt64Array(kFsStatsFieldsNumber * 2),
-    statFsValues: new Float64Array(7),
-    bigintStatFsValues: new BigInt64Array(7),
+    statFsValues: new Float64Array(8),
+    bigintStatFsValues: new BigInt64Array(8),
     FSReqCallback,
     FileHandle,
-    access: (path: unknown, mode: number, req?: unknown) =>
-      run(req, () => {
-        check(sys.n(K.faccessat, A.AT_FDCWD, pathString(path), mode, 0), 'access', path);
-      }),
+    access: (path: unknown, mode: unknown, req?: unknown) => {
+      const m = validMode(mode, A.R_OK | A.W_OK | A.X_OK);
+      return run(req, () => {
+        check(sys.n(K.faccessat, A.AT_FDCWD, pathString(path), m, 0), 'access', path);
+      });
+    },
     existsSync: (path: unknown) => sys.n(K.faccessat, A.AT_FDCWD, pathString(path), A.F_OK, 0) >= 0,
     open: (path: unknown, flags: number, mode: number, req?: unknown) => run(req, () => open(path, flags, mode)),
     openFileHandle: (path: unknown, flags: number, mode: number, req?: unknown) =>
@@ -373,15 +831,42 @@ export function createFsBinding(rt: Runtime): Binding {
     readFileUtf8: (path: unknown, flags: number) => utf8Decode(readFile(path, flags)),
     writeFileUtf8: (path: unknown, data: string, flags: number, mode: number) => writeFile(path, utf8Encode(data), flags, mode),
     ReadFileJob: class ReadFileJob {
-      ondone: ((err: unknown, buffer?: Uint8Array, fd?: number, size?: number) => void) | null = null;
+      ondone: ((err: unknown, buffer?: Uint8Array, fd?: number, size?: number, closeErr?: unknown) => void) | null = null;
       context: unknown;
       private readonly flags: number;
-      constructor(_path: unknown, flags: number) {
+      private readonly chunkSize: number;
+      constructor(_path: unknown, flags: number, chunkSize = READ_CHUNK) {
         this.flags = flags;
+        this.chunkSize = chunkSize;
       }
       run(path: unknown): unknown {
-        const out = outcome(() => toBuffer(readFile(path, this.flags)));
-        loop.defer(() => (out.ok ? this.ondone!.call(this, null, out.value as Uint8Array, -1, (out.value as Uint8Array).length) : this.ondone!.call(this, out.error)));
+        const p = pathString(path);
+        const hook = asyncInit(this, 'FSREQCALLBACK');
+        loop.defer(() =>
+          asyncRun(hook, () => {
+            let fd = -1;
+            try {
+              fd = open(p, this.flags, 0o666);
+              const st = check(sys.call(K.fstat, fd), 'fstat') as KStat;
+              const type = st.mode & A.S_IFMT;
+              // Larger regular files (and non-regular streams like pipes/TTYs) hand back the open fd for chunked reading.
+              if ((type === A.S_IFREG && st.size > this.chunkSize) || type === A.S_IFIFO || type === A.S_IFCHR || type === A.S_IFSOCK) {
+                const handoff = fd;
+                fd = -1;
+                this.ondone!.call(this, null, undefined, handoff, type === A.S_IFREG ? st.size : 0);
+                return;
+              }
+              const data = toBuffer(readAll(fd));
+              const closeR = sys.n(K.close, fd);
+              fd = -1;
+              const closeErr = closeR < 0 ? rt.uvException(closeR, 'close') : undefined;
+              this.ondone!.call(this, null, data, -1, data.length, closeErr);
+            } catch (err) {
+              if (fd >= 0) sys.call(K.close, fd);
+              this.ondone!.call(this, err);
+            }
+          }),
+        );
         return undefined;
       }
     },
@@ -389,12 +874,18 @@ export function createFsBinding(rt: Runtime): Binding {
       ondone: ((err: unknown) => void) | null = null;
       private readonly args: [number, number, Uint8Array];
       constructor(_path: unknown, flags: number, mode: number, data: ArrayBufferView | string) {
-        this.args = [flags, mode, typeof data === 'string' ? utf8Encode(data) : bytes(data)];
+        this.args = [flags, mode, typeof data === 'string' ? utf8Encode(data) : bytes(data).slice()];
       }
       run(path: unknown): unknown {
+        const p = pathString(path);
         const [flags, mode, data] = this.args;
-        const out = outcome(() => writeFile(path, data, flags, mode));
-        loop.defer(() => this.ondone!(out.ok ? null : out.error));
+        const hook = asyncInit(this, 'FSREQCALLBACK');
+        loop.defer(() =>
+          asyncRun(hook, () => {
+            const out = outcome(() => writeFile(p, data, flags, mode));
+            this.ondone!(out.ok ? null : out.error);
+          }),
+        );
         return undefined;
       }
     },
@@ -419,7 +910,7 @@ export function createFsBinding(rt: Runtime): Binding {
     statfs: (path: unknown, bigint: boolean, req?: unknown) =>
       run(req, () => {
         const s = check(sys.call(K.statfs, pathString(path)), 'statfs', path) as AnyObject;
-        const v = [s.type, s.bsize, s.blocks, s.bfree, s.bavail, s.files, s.ffree].map((x) => Number(x ?? 0));
+        const v = [s.type, s.bsize, s.frsize ?? s.bsize, s.blocks, s.bfree, s.bavail, s.files, s.ffree].map((x) => Number(x ?? 0));
         return isBig(req, bigint) ? BigInt64Array.from(v.map(BigInt)) : Float64Array.from(v);
       }),
     internalModuleStat: (...args: unknown[]) => {
@@ -478,12 +969,14 @@ export function createFsBinding(rt: Runtime): Binding {
     readlink: (path: unknown, encoding: unknown, req?: unknown) =>
       run(req, () => name(check(sys.call(K.readlinkat, A.AT_FDCWD, pathString(path)), 'readlink', path) as string, encoding)),
     realpath: (path: unknown, encoding: unknown, req?: unknown) => run(req, () => name(realpath(path), encoding)),
-    copyFile: (src: unknown, dest: unknown, mode: number, req?: unknown) => run(req, () => copyFile(src, dest, mode)),
-    cpSyncCheckPaths() {},
-    cpSyncOverrideFile: (src: unknown, dest: unknown, mode: number) => copyFile(src, dest, mode),
-    cpSyncCopyDir() {
-      throw new Error('fs.cpSync() of directories is not supported by this runtime');
+    copyFile: (src: unknown, dest: unknown, mode: unknown, req?: unknown) => {
+      const m = validMode(mode, COPYFILE_EXCL | COPYFILE_FICLONE | COPYFILE_FICLONE_FORCE);
+      return run(req, () => copyFile(src, dest, m));
     },
+    cpSyncCheckPaths: cpCheckPaths,
+    cpSyncOverrideFile: cpOverrideFile,
+    cpSyncCopyDir,
+    CpDirJob,
     ftruncate: (fd: number, len: number, req?: unknown) =>
       run(req, () => {
         check(sys.n(K.ftruncate, fd, Number(len)), 'ftruncate');
@@ -546,7 +1039,7 @@ export function createFsBinding(rt: Runtime): Binding {
       sys.call(K.close, fd);
       return head instanceof Uint8Array && head[0] === 0 && head[1] === 0x61 && head[2] === 0x73 && head[3] === 0x6d ? 1 : 0;
     },
-    StatWatcher: createStatWatcher(rt, stat),
+    StatWatcher: createStatWatcher(rt),
   };
   // The C++ binding validates descriptors itself (GetValidatedFd): the same errors as validateInt32.
   for (const name of FD_FIRST) {
@@ -562,43 +1055,80 @@ export function createFsBinding(rt: Runtime): Binding {
 /** Operations whose first argument is a file descriptor. */
 const FD_FIRST = ['close', 'read', 'readBuffers', 'writeBuffer', 'writeBuffers', 'writeString', 'fstat', 'ftruncate', 'fsync', 'fdatasync', 'fchmod', 'fchown', 'futimes'];
 
+/** Compares two stat arrays as libuv's statbuf_eq() does (ignoring atime fields 10 and 11). */
+function sameStat(a: Float64Array | BigInt64Array, b: Float64Array | BigInt64Array): boolean {
+  for (let i = 0; i < kFsStatsFieldsNumber; i++) {
+    if (i === 10 || i === 11) continue;
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
 /** fs.watchFile(): polls stat() on a timer, as libuv's uv_fs_poll does. */
-function createStatWatcher(rt: Runtime, stat: (path: unknown, follow: boolean, syscall: string) => KStat) {
+function createStatWatcher(rt: Runtime) {
   return class StatWatcher {
     onchange: ((status: number, stats: Float64Array | BigInt64Array) => void) | null = null;
     private timer: AnyObject | null = null;
     private readonly bigint: boolean;
     private refed = true;
+    private closed = false;
+    /** 0 before the first poll, 1 after a successful stat, negative errno after an error. */
+    private busyPolling = 0;
+    private prev: Float64Array | BigInt64Array;
     constructor(bigint: boolean) {
       this.bigint = bigint;
+      this.prev = this.zeros();
+    }
+    private zeros(): Float64Array | BigInt64Array {
+      return this.bigint ? new BigInt64Array(kFsStatsFieldsNumber) : new Float64Array(kFsStatsFieldsNumber);
+    }
+    private pair(cur: Float64Array | BigInt64Array, prev: Float64Array | BigInt64Array): Float64Array | BigInt64Array {
+      const both = this.bigint ? new BigInt64Array(2 * kFsStatsFieldsNumber) : new Float64Array(2 * kFsStatsFieldsNumber);
+      both.set(cur as never);
+      both.set(prev as never, kFsStatsFieldsNumber);
+      return both;
     }
     getAsyncId(): number {
       return -1;
     }
     start(path: string, interval: number): number {
-      const sample = (): Float64Array | BigInt64Array => {
-        try {
-          return statArray(stat(path, true, 'stat'), this.bigint);
-        } catch {
-          return this.bigint ? new BigInt64Array(kFsStatsFieldsNumber) : new Float64Array(kFsStatsFieldsNumber);
+      const { setTimeout } = rt.require('timers');
+      const poll = (): void => {
+        this.timer = null;
+        if (this.closed) return;
+        const r = rt.sys.call(K.fstatat, A.AT_FDCWD, path, 0);
+        if (typeof r === 'number' && r < 0) {
+          if (this.busyPolling !== r) {
+            this.busyPolling = r;
+            const z = this.zeros();
+            const prev = this.prev;
+            this.prev = z;
+            this.onchange?.(r, this.pair(z, prev));
+          }
+        } else {
+          const cur = statArray(r as unknown as KStat, this.bigint);
+          if (this.busyPolling === 0) {
+            this.busyPolling = 1;
+            this.prev = cur;
+          } else if (this.busyPolling < 0 || !sameStat(cur, this.prev)) {
+            this.busyPolling = 1;
+            const prev = this.prev;
+            this.prev = cur;
+            this.onchange?.(0, this.pair(cur, prev));
+          }
+        }
+        if (!this.closed) {
+          this.timer = setTimeout(poll, interval);
+          if (!this.refed) this.timer!.unref();
         }
       };
-      let prev = sample();
-      const { setInterval } = rt.require('timers');
-      this.timer = setInterval(() => {
-        const cur = sample();
-        if (cur.every((v, i) => v === prev[i])) return;
-        const both = this.bigint ? new BigInt64Array(2 * kFsStatsFieldsNumber) : new Float64Array(2 * kFsStatsFieldsNumber);
-        both.set(cur as never);
-        both.set(prev as never, kFsStatsFieldsNumber);
-        prev = cur;
-        this.onchange?.(0, both);
-      }, interval);
+      this.timer = setTimeout(poll, 0);
       if (!this.refed) this.timer!.unref();
       return 0;
     }
     close(): void {
-      if (this.timer) rt.require('timers').clearInterval(this.timer);
+      this.closed = true;
+      if (this.timer) rt.require('timers').clearTimeout(this.timer);
       this.timer = null;
     }
     ref(): void {
