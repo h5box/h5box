@@ -9,7 +9,7 @@ import { errmessage, errname, errorMap, uvConstants } from '../uv.ts';
 import { createAsyncContextFrameBinding } from '../asynccontext.ts';
 import { lazy } from '../lazy.ts';
 import { createBlobBinding } from './blob.ts';
-import { createBlockListBinding } from './blocklist.ts';
+import type * as BlockList from './blocklist.ts';
 import { createBufferBinding, createEncodingBinding, createStringDecoderBinding } from './buffer.ts';
 import type * as Cares from './cares.ts';
 import type * as Crypto from './crypto.ts';
@@ -56,7 +56,7 @@ import { createIpcSerdesBinding, createSerdesBinding } from './serdes.ts';
 import type * as Sqlite from './sqlite.ts';
 import { createUrlBinding } from './url.ts';
 import type * as Wasi from './wasi.ts';
-import { createWebStorageBinding } from './webstorage.ts';
+import type * as WebStorage from './webstorage.ts';
 import { createWorkerBinding } from './worker.ts';
 import type * as Zlib from './zlib.ts';
 
@@ -211,8 +211,8 @@ export function createBindings(rt: Runtime, hooks: BuiltinsHooks): Bindings {
         }
       },
     }),
-    block_list: createBlockListBinding,
-    webstorage: () => createWebStorageBinding(rt),
+    block_list: () => lazy<typeof BlockList>('blocklist').createBlockListBinding(),
+    webstorage: () => lazy<typeof WebStorage>('webstorage').createWebStorageBinding(rt),
     ...createModuleBindings(rt),
   };
 
