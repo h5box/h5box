@@ -236,6 +236,11 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
 - **报告的内存是个设定值。** `free`、`/proc/meminfo`、`sysinfo` 报告的总量默认 2 GiB，可用启动选项 `memory` 改；它本身不限制什么，要真的限制用 `boot({ limits: { memoryBytes } })`（报告的总量取两者较小的）。
 - **资源上限的限制**：内存到顶时只让分配失败，不杀进程；默认只限进程数和任务数，跑不可信的负载要同时设 `memoryBytes`（Node 宿主下 fork 炸弹的内存没有别的兜底）；浏览器里量不到 JS 可执行文件（Node）的堆，只有 Node 宿主能给它设堆上限；文件字节只计内存文件系统里 box 自己写的。
 - **agent 工具的限制**：shell 会话的输出不是终端（vim、less、top 不能在 bash 工具里用），要 bash 或 BusyBox 的 shell；远程通道拥塞时输出事件会丢一部分（最终结果完整），断线时被打断的调用结局未知；开着 exec、shell 或 jobs 时，路径限制不构成边界；grep 的正则是 JavaScript 的，没有防回溯，构造的行或很长的行会让一次匹配算上数秒，时间上限要等这一行算完才生效（见 [agent.md](agent.md) 的已知限制）；超过形状上限的通配被拒绝，要模型拆开重试；广域网上没量过。
+- **静止的 GL 窗口截图为空**：截图（`box.display.screenshot`、`desktop_look`）只取 GL 窗口在 1 秒内的下一帧（`display.ts` 的
+  `CAPTURE_MS`），程序不重画时这个窗口在图里是白的。复现：GridCraft 打开工作簿静置 3 秒后截它的窗口，页面与 frame 都只得到 4.3 KB 的白图。
+  `99-display-gridcraft.mjs` 截图时同时把指针移过网格让它重画。
+- **同一次 `desktop_input` 里文字可能先于快捷键**：`type` 的文字不走按键，紧跟在 `ctrl+a` 后时会先到。复现：GridCraft 的选择框里
+  点“File name”框，一次发 `ctrl+a` 与 `type`，文字接在原文后面而不是替换。`99-display-gridcraft.mjs` 在两者之间加 300 ms 的 `wait`。
 - **BusyBox 里还不能用的**：`logread` 和 `syslogd -C`（要共享内存）、`ip` 系列（要 netlink）、`ifconfig`、`init`；需要设备的 `hwclock`、`lspci`、`fdisk`；需要 ICMP 的 `ping`。`wget` 访问 https 用的是 BusyBox 自带的 TLS，不校验证书（要校验用 curl）。另有 58 个选项没有编进去（硬件、控制台、网卡相关）。
 - **bash 的限制**：`time` 的 user 时间是近似值；`printf` 内建命令用 double 而不是 long double。
 - **Python 的限制**：`multiprocessing` 里要共享内存的 `Value`、`Array`、`shared_memory`、`Barrier` 不能用，其余（三种启动方式下的 `Pool`、`Queue`、锁、`Manager`）可用；经 C 代码的深递归（很深的嵌套 JSON、递归的 `__repr__`）在浏览器里几百层就以 `SIGSEGV` 结束进程而不是抛 `RecursionError`，纯 Python 递归不受影响；没有 `ctypes`。

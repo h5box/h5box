@@ -604,7 +604,7 @@ sha256 `7bda21b872aa95a1e449284f9e5b0e1c1cb6d47416b0792f92046c57456bc059`。条�
   `GRIDCRAFT_COMMIT` 与 `PATCHES_COMMIT=bfbf718`（含两边全部补丁），`check.sh` 照 WordCraft 核图标、条目与补丁。
 - 发版输入要多：`dl/` 的三个 Git 归档（工作站 `w48-gridcraft/release-inputs/dl/`，`git archive --prefix=<名>-<提交>/ <提交> | gzip -n -6`）与
   `dl/ratex-*-0.1.14/LICENSE`，`wheels/gridcraft.crates.txt`（382 行）、`wheels/gridcraft-cli.crates.txt`（144 行），`h5box-src/{toolchain,h5box}-bfbf718.tar.gz`。
-  没有跑整套出附件；WordCraft 那份 `dl/wordcraft-*.tar.gz` 与同法重做的不逐字节相同（解开后的 tar 在 21.8 MB 处开始不同，原因没查），
+  没有跑整套出附件；WordCraft 那份 `dl/wordcraft-*.tar.gz` 与同法重做的不逐字节相同（解开后的 tar 在 21.8 MB 处开始不同，原因待查），
   三个新归档以同法重做为准。
 
 根 `Cargo.toml` 声明 `license = "MIT OR Apache-2.0"`，图标与仓库同许可，不带 `docs/brand/` 商标文件。以下许可均引自上游 `296a4bf9a64a738c255877b546548a8594264092` 原文：
