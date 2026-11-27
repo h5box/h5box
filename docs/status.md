@@ -277,6 +277,8 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
 - 下游报 BusyBox 的 `ls` 把中文名显示成 `???`（11-25）：BusyBox 的 Unicode 设定沿用 defconfig，`ls` 与交互 shell 把 U+02FF 以后的
   字符都显示成 `?`（GNU `ls`、bash 正常）。已改 `build-busybox.sh` 重编（875eca2），新的 `busybox.wasm` 在工作站
   `w10/apps-bbu.tgz`，随下一个带程序包的版本发出（[third-party-programs.md](third-party-programs.md)“下一个带程序包的版本要加的”）。
+- frame 模式下键盘交接在负载下丢键（Firefox 的 webwin 4 次、Chromium 的 foot 1 次）：写成任务书
+  [tasks/frame-focus-flakes.md](tasks/frame-focus-flakes.md)，11-27 交给一台 2 核云主机上的帮手。
 - 接着做：盒里页面与控制面分源。应用包第 2–6 步（[app-packages.md](app-packages.md)“分步”）项目所有者 11-27 说晚点再说。
 - 盒里的 Node.js 起线程、起进程更便宜（11-27）：原生库挪进 `node.jsexe` 的数据段（以前每个线程、进程都要解析 3 M 字符的
   字面量）；Node 宿主上运行时的程序与内置模块从宿主进程留的 V8 代码编译（只在 `jsExecutables` 打开时有，至多 16 MiB，一个构建
