@@ -334,7 +334,7 @@ commit 不上传。
   给 `frame: { url, parent }`，`parent` 是容器或它里面的元素）才能 `attach`，否则 `EOPNOTSUPP`，消息里说怎么办。
 - canvas 只在 frame 的文档里建（Firefox 不让 OffscreenCanvas、ImageBitmap 跨源进出隔离的文档，gui.md），画面不出 frame。
 - 外壳也在 frame 的文档里（`shell.js` 从 frame 的源上取，`script-src 'self'`），frame 的 iframe 铺满容器，面板在它底部。
-- 安全：iframe 的 `sandbox`（`allow-scripts allow-same-origin`：不能弹窗、导航顶层、提交表单，默认没有指针锁）与 `allow`（默认只有
+- 安全：iframe 的 `sandbox`（`allow-scripts allow-same-origin allow-downloads`：不能弹窗、导航顶层、提交表单，默认没有指针锁；下载放行）与 `allow`（默认只有
   `cross-origin-isolated`，没有全屏、剪贴板等权限）不变（剪贴板、拖入不靠权限，见“剪贴板”“拖入”）；指针锁与全屏由嵌入方用 `FrameOptions.allow` 打开（见“指针锁、全屏与键盘锁”），常亮用 `screen-wake-lock`（见“常亮”）；可见之后多出来的只是人在它上面点、按键，这些事件只进 frame 的文档，嵌入页读不到，
   frame 也读不到嵌入页的。嵌入页的 CSP 照旧要在 `frame-src` 里放行 frame 的源；frame 自己的 CSP（`framePolicy`）：`screen.js`
   走 `script-src 'self'`，画师走 `worker-src blob:`；只为客户画的光标多放行了 `data:` 的图（`img-src 'self' data:`，见“子表面与光标”）。点击劫持：能盖住 frame 的画面、诱人点击或打字的是嵌入它的页面，也就是 box 的主人

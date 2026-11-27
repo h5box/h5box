@@ -17,7 +17,6 @@ const WORDS = {
     uploading: (name: string, done: number, total: number) => `Uploading ${name}: ${done} of ${total}`,
     dropped: (n: number) => `${n} uploaded.`,
     dismiss: 'Dismiss',
-    downloadInFrame: (name: string) => `If ${name} does not download: this box runs in an isolated frame, whose sandbox lets no downloads through.`,
   },
   zh: {
     title: '文件管理器',
@@ -30,7 +29,6 @@ const WORDS = {
     uploading: (name: string, done: number, total: number) => `正在上传 ${name}：${done} / ${total}`,
     dropped: (n: number) => `已上传 ${n} 个。`,
     dismiss: '知道了',
-    downloadInFrame: (name: string) => `如果 ${name} 没有下载下来：这个盒运行在隔离的 frame 里，它的 sandbox 不放行下载。`,
   },
 };
 

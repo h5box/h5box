@@ -28,14 +28,7 @@ function failure(err: unknown): string {
   return e?.code && !message.startsWith(e.code) ? `${e.code}: ${message}` : message;
 }
 
-/**
- * Whether the screen the window is on is itself in a frame (the package's page's parent is not the top window): as in
- * boot({ frame }), whose iframe's sandbox has no allow-downloads, so the browser drops a download without a word.
- * Whether it does cannot be seen from here; a download then says that it may not come.
- */
-const framedScreen = window.parent !== window.top;
-
-async function download(files: PageFiles, item: Item, tell: (message: string) => void): Promise<void> {
+async function download(files: PageFiles, item: Item): Promise<void> {
   const blob = await files.blob(item.path);
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -45,7 +38,6 @@ async function download(files: PageFiles, item: Item, tell: (message: string) =>
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
-  if (framedScreen) tell(t.downloadInFrame(item.name));
 }
 
 /** The PNG of a picture drawn from `blob` (an SVG): its own address only while it is drawn; null where it cannot be. */
@@ -73,7 +65,7 @@ async function rasterize(blob: Blob): Promise<Blob | null> {
 
 type Shown = { item: Item; kind: 'image'; url: string } | { item: Item; kind: 'text'; text: string; cut: boolean } | { item: Item; kind: 'loading' };
 
-function Preview({ shown, close, save }: { shown: Shown; close: () => void; save: (item: Item) => void }) {
+function Preview({ shown, close, files }: { shown: Shown; close: () => void; files: PageFiles }) {
   useEffect(() => {
     const key = (ev: KeyboardEvent) => ev.key === 'Escape' && close();
     addEventListener('keydown', key);
@@ -84,7 +76,7 @@ function Preview({ shown, close, save }: { shown: Shown; close: () => void; save
       <div role="dialog" aria-label={shown.item.name}>
         <header>
           <strong title={shown.item.path}>{shown.item.name}</strong>
-          <button onClick={() => save(shown.item)}>{t.download}</button>
+          <button onClick={() => void download(files, shown.item)}>{t.download}</button>
           <button onClick={close}>{t.close}</button>
         </header>
         <div className="fm-body">
@@ -201,7 +193,7 @@ function App({ files }: { files: PageFiles }) {
       let kind = previewKind(item.name);
       try {
         if (kind === 'sniff') kind = looksLikeText(await files.read(item.path, { length: 4096 })) ? 'text' : 'download';
-        if (kind === 'download') return await download(files, item, setInfo);
+        if (kind === 'download') return await download(files, item);
         setShown({ item, kind: 'loading' });
         const type = kind === 'image' ? imageType(item.name) : '';
         const blob = kind === 'image' ? await files.blob(item.path, { type }) : null;
@@ -284,7 +276,7 @@ function App({ files }: { files: PageFiles }) {
             onDownload={(list: Item[]) =>
               void run(async () => {
                 if (list.some((i) => i.isDirectory)) setError(t.noFolderDownload);
-                for (const i of list) if (!i.isDirectory) await download(files, i, setInfo);
+                for (const i of list) if (!i.isDirectory) await download(files, i);
               })
             }
             onFileOpen={(item: Item) => void (item.isDirectory || open(item))}
@@ -292,7 +284,7 @@ function App({ files }: { files: PageFiles }) {
           />
         )}
       </div>
-      {shown && <Preview shown={shown} close={closePreview} save={(item) => void download(files, item, setInfo).catch((err) => setError(failure(err)))} />}
+      {shown && <Preview shown={shown} close={closePreview} files={files} />}
     </div>
   );
 }
