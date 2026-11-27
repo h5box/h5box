@@ -19,7 +19,7 @@ import {
   S_IFCHR,
   modeToDtype,
 } from '../../shared/abi.ts';
-import type { KValue } from '../../shared/codec.ts';
+import { osBytesLength, type KValue } from '../../shared/codec.ts';
 import { E, KError } from '../../shared/errno.ts';
 import type { KDirent, KStat } from '../../shared/kcalls.ts';
 import type { OpenWrite } from '../audit.ts';
@@ -238,18 +238,6 @@ export function direntRecordSize(nameBytes: number): number {
   return (19 + nameBytes + 1 + 7) & ~7;
 }
 
-function utf8Length(s: string): number {
-  let n = 0;
-  for (let i = 0; i < s.length; i++) {
-    const c = s.charCodeAt(i);
-    if (c < 0x80) n += 1;
-    else if (c < 0x800) n += 2;
-    else if (c >= 0xd800 && c < 0xdc00) { n += 4; i++; }
-    else n += 3;
-  }
-  return n;
-}
-
 /**
  * An open directory. Reading it walks the names the directory had when the
  * stream was at its start (opened, or sought back to 0), so that a position
@@ -313,7 +301,7 @@ export class DirFile extends File {
         }
         ent = { ino: inode.ino, off, type: modeToDtype(inode.mode), name };
       }
-      const size = direntRecordSize(utf8Length(ent.name));
+      const size = direntRecordSize(osBytesLength(ent.name));
       if (used + size > maxBytes) {
         if (out.length === 0) throw new KError(E.INVAL);
         break;

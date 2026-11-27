@@ -7,7 +7,7 @@
 import * as A from '../../shared/abi.ts';
 import { MAX_IO_BYTES, hostNow, type SyscallClient } from '../../shared/channel.ts';
 import type { KValue } from '../../shared/codec.ts';
-import { utf8Encode } from '../../shared/codec.ts';
+import { encodeOsBytes, utf8Encode } from '../../shared/codec.ts';
 import { E } from '../../shared/errno.ts';
 import { K, unpackStat, type KDirent, type KFlock, type KStat } from '../../shared/kcalls.ts';
 import type { Mem } from '../mem.ts';
@@ -621,10 +621,10 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
     __deinit: () => 0,
     __proc_exit: (code) => host.exit(code),
     __cl_get_argc: () => host.argv.length,
-    __cl_get_argv_len: (i) => (i >>> 0 < host.argv.length ? utf8Encode(host.argv[i]).byteLength : 0),
+    __cl_get_argv_len: (i) => (i >>> 0 < host.argv.length ? encodeOsBytes(host.argv[i]).byteLength : 0),
     __cl_copy_argv: (buf, i) => {
       if (i >>> 0 >= host.argv.length) return -1;
-      const bytes = utf8Encode(host.argv[i]);
+      const bytes = encodeOsBytes(host.argv[i]);
       mem.u8.set(bytes, buf >>> 0);
       mem.u8[(buf >>> 0) + bytes.byteLength] = 0;
       return 0;
@@ -694,7 +694,7 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
     SYS_readlinkat: (dirfd, path, buf, size) => {
       const r = call(K.readlinkat, dirfd, str(path));
       if (typeof r === 'number') return r;
-      const bytes = utf8Encode(r as string);
+      const bytes = encodeOsBytes(r as string);
       const len = Math.min(bytes.byteLength, size >>> 0);
       mem.u8.set(bytes.subarray(0, len), buf >>> 0);
       return len;

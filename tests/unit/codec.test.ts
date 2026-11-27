@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { Channel, SyscallServer } from '../../src/shared/channel.ts';
-import { CodecOverflow, Decoder, Encoder, type KValue } from '../../src/shared/codec.ts';
+import { CodecOverflow, Decoder, Encoder, decodeOsBytes, encodeOsBytes, osBytesLength, type KValue } from '../../src/shared/codec.ts';
 import { packStat, unpackStat, type KStat } from '../../src/shared/kcalls.ts';
 
 function roundTrip(value: KValue, shared = true): KValue {
@@ -24,6 +24,27 @@ describe('syscall message codec', () => {
     const s = '路径/файл/αβγ/😀 — mixed with ascii';
     assert.equal(roundTrip(s), s);
     assert.equal(roundTrip('x'.repeat(300)), 'x'.repeat(300));
+  });
+
+  it('round-trips arbitrary non-UTF-8 OS byte sequences with PEP 383 surrogateescape', () => {
+    const samples = [
+      new Uint8Array([0x61, 0xff, 0x62]),
+      new Uint8Array([0x80, 0xfe, 0xff]),
+      new Uint8Array([0xc0, 0x80]), // overlong NUL
+      new Uint8Array([0xed, 0xa0, 0x80]), // UTF-8 encoded surrogate
+      new Uint8Array([0xef, 0xbf, 0xbd, 0xff]), // real U+FFFD next to raw 0xff
+      new Uint8Array([0xf0, 0x90, 0x82, 0x80, 0x80]), // U+10080 (\ud800\udc80) followed by raw 0x80
+      new Uint8Array([0xe4, 0xb8, 0xad, 0xe4, 0xb8]), // valid CJK + truncated sequence
+    ];
+    for (const raw of samples) {
+      const s = decodeOsBytes(raw);
+      assert.equal(osBytesLength(s), raw.byteLength);
+      assert.deepEqual(encodeOsBytes(s), raw);
+      assert.equal(roundTrip(s), s);
+    }
+    // Distinct invalid bytes stay distinct and do not collide with U+FFFD.
+    assert.notEqual(decodeOsBytes(new Uint8Array([0xfe])), decodeOsBytes(new Uint8Array([0xff])));
+    assert.notEqual(decodeOsBytes(new Uint8Array([0xff])), '\ufffd');
   });
 
   it('round-trips nested structures and byte arrays', () => {

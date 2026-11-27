@@ -3,7 +3,7 @@
 // size_t are 32 bits wide.
 
 import * as A from '../../shared/abi.ts';
-import { utf8Decode, utf8Encode } from '../../shared/codec.ts';
+import { decodeOsBytes, encodeOsBytes, utf8Encode } from '../../shared/codec.ts';
 import type { KDirent, KStat } from '../../shared/kcalls.ts';
 import type { Mem } from '../mem.ts';
 
@@ -104,7 +104,7 @@ export function writeStatx(mem: Mem, ptr: number, st: KStat): void {
 export function writeDirents(mem: Mem, ptr: number, entries: KDirent[]): number {
   let p = ptr;
   for (const e of entries) {
-    const name = utf8Encode(e.name);
+    const name = encodeOsBytes(e.name);
     const reclen = (19 + name.byteLength + 1 + 7) & ~7;
     mem.setU64(p, e.ino);
     mem.setI64(p + 8, e.off);
@@ -210,7 +210,7 @@ export function readSockaddr(mem: Mem, ptr: number, len: number): SockAddr | nul
       return { family, path: '\0' + String.fromCharCode(...bytes) };
     }
     while (end < limit && mem.u8[end] !== 0) end++;
-    return { family, path: utf8Decode(mem.u8.subarray(ptr + 2, end)) };
+    return { family, path: decodeOsBytes(mem.u8.subarray(ptr + 2, end)) };
   }
   return { family };
 }
@@ -256,7 +256,7 @@ export function writeSockaddr(mem: Mem, ptr: number, lenPtr: number, sa: SockAdd
         for (let i = 0; i < n; i++) buf[2 + i] = path.charCodeAt(i) & 0xff;
         len = 2 + n;
       } else {
-        const bytes = utf8Encode(path);
+        const bytes = encodeOsBytes(path);
         const n = Math.min(bytes.byteLength, 107);
         buf.set(bytes.subarray(0, n), 2);
         buf[2 + n] = 0;

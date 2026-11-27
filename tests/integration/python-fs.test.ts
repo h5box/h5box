@@ -124,6 +124,42 @@ print("ok")
     assert.equal(out, 'ok\n');
   });
 
+  it('preserves arbitrary non-UTF-8 bytes in filenames, symlinks and getcwd (PEP 383)', async () => {
+    const out = await py(
+      t,
+      `
+import os, tempfile
+
+with tempfile.TemporaryDirectory() as base:
+    d = os.path.join(os.fsencode(base), b"dir-\\xff")
+    os.mkdir(d)
+    f1 = os.path.join(d, b"a-\\xff")
+    f2 = os.path.join(d, b"a-\\xfe")
+    f3 = os.path.join(d, "a-\\ufffd".encode("utf-8"))
+    for p, content in ((f1, b"1"), (f2, b"2"), (f3, b"3")):
+        with open(p, "wb") as f:
+            f.write(content)
+    os.symlink(b"target-\\x80\\xff", os.path.join(d, b"link-\\xfe"))
+
+    names = set(os.listdir(d))
+    assert names == {b"a-\\xff", b"a-\\xfe", "a-\\ufffd".encode("utf-8"), b"link-\\xfe"}, names
+    assert open(f1, "rb").read() == b"1"
+    assert open(f2, "rb").read() == b"2"
+    assert open(f3, "rb").read() == b"3"
+    assert os.readlink(os.path.join(d, b"link-\\xfe")) == b"target-\\x80\\xff"
+
+    old = os.getcwd()
+    try:
+        os.chdir(d)
+        assert os.getcwdb() == d
+    finally:
+        os.chdir(old)
+print("ok")
+`,
+    );
+    assert.equal(out, 'ok\n');
+  });
+
   it('no process faulted or called an unimplemented system call', () => {
     assert.deepEqual(problems(t), []);
   });
