@@ -279,8 +279,9 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
   `w10/apps-bbu.tgz`，随下一个带程序包的版本发出（[third-party-programs.md](third-party-programs.md)“下一个带程序包的版本要加的”）。
 - 测试与回归（项目所有者 11-27 定）：Node 与 Chromium 在云端容器跑，Firefox 与编程序在工作站；纯逻辑用例只在 Node 集成全跑、
   浏览器只留引擎与宿主差异的步骤，跑数移出门槛，测试镜像不压缩且共用，压测减到够用。回归脚本那份做完（11-27）：本地照工作站
-  按树编 `node.jsexe`、去掉宿主的堆参数，选得更准，回放与对照见 [testing.md](testing.md)“选择的规则”“和工作站一样”；
-  测试本身那份还在做（[tasks/test-diet.md](tasks/test-diet.md)）。
+  按树编 `node.jsexe`、取夹具、去掉宿主的堆参数，选得更准，在真工作站上照同一份计划对过（47ba498），回放与对照见
+  [testing.md](testing.md)“选择的规则”“和工作站一样”。测试本身那份交回了，审过要再改两处才合：镜像缓存按进镜像的东西算键、
+  字体缓存做不出来的镜像不进缓存，浏览器留的代表用例按名字挑（[tasks/test-diet.md](tasks/test-diet.md)）。
 - frame 模式下键盘交接在负载下丢键（Firefox 的 webwin 4 次、Chromium 的 foot 1 次）：查清修掉（11-27，7002b50 合入，门槛全过）。
   同源网页窗口的页面没键盘时根元素设 `inert`，嵌入方一侧给每次聚焦记纪元号、等 Firefox 的 `activeElement` 真成了 iframe 再还，
   frame 一侧认出 Chromium 的两种乱序（[desktop.md](desktop.md) 网页窗口“键盘交接”，[testing.md](testing.md) 偶发清单）。
