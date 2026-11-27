@@ -566,7 +566,7 @@ WordCraft 两个用 `rust/build-craft.sh rust/craft/wordcraft.env`；前缀同�
   `README-src.md.in` 的镜像，`stage.sh` 的 `PATCHES_COMMIT` 改成 063ca2e（含全部补丁）。发版输入要多一份 `h5box-src/{toolchain,h5box}-063ca2e.tar.gz`，
   原来的 8cf1947、5a0deae、6ea9ca7、654d97d 不再需要。
 
-缺字体提示关掉后打不了字的修复（[toolchain-rust.md](toolchain-rust.md)）：工作站的 `w10/apps-sc1f.tgz`（回归默认用它）= `apps-sc1.tgz` 只换 `wordcraft.wasm`，
+缺字体提示关掉后打不了字的修复（[toolchain-rust.md](toolchain-rust.md)）：工作站的 `w10/apps-sc1f.tgz`（GridCraft 合入前回归默认用它）= `apps-sc1.tgz` 只换 `wordcraft.wasm`，
 140 个文件里别的 139 个逐字节相同，文件名、次序、属主与时间同底包。整包 161,980,776 字节，sha256
 `d67f58395c920bf74d0ed79bc95266267e6c406832c24afe8e1800cd952dfd32`。WordCraft 用 `9d7de04` 在 `h5box-toolchain-rust:sc1` 上编
 （`rust/build-craft.sh rust/craft/wordcraft.env`，比 `063ca2e` 只多 craft-ui-contract 的第二条补丁 `wordcraft-craft-dialog-focus.patch`），
@@ -589,7 +589,8 @@ GridCraft 0.19.1（`296a4bf9a64a738c255877b546548a8594264092`，最新 tag 仍�
 WALI 目标的普通依赖 383 个，都是宽松许可（`self_cell` 按 Apache-2.0；`option-ext` 由 `dirs-sys-0.5-no-option-ext.patch` 去掉）。
 
 工作站的 `w10/apps-sc1g.tgz` = `apps-sc1f.tgz` 加下表 4 个文件，底包 140 个文件逐字节相同，次序、属主与时间同底包。整包 175,044,668 字节，
-sha256 `7bda21b872aa95a1e449284f9e5b0e1c1cb6d47416b0792f92046c57456bc059`。条目与图标没有 CR。
+sha256 `7bda21b872aa95a1e449284f9e5b0e1c1cb6d47416b0792f92046c57456bc059`。条目与图标没有 CR。门槛 1bf7458 全过后回归默认改用它
+（工作站 `w11-regress/regress.sh` 的默认值，改前的脚本留在 `regress.sh.bak-apps-sc1f`）。
 
 | 增加的文件 | 字节 | sha256 |
 | --- | ---: | --- |

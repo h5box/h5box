@@ -304,7 +304,7 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
   [toolchain-rust.md](toolchain-rust.md#gridcraft)，程序包 [third-party-programs.md](third-party-programs.md)）。照 WordCraft 编原生桌面版加 CLI，
   `build-craft.sh` 三处泛化（WordCraft 不变），6 条补丁，内置选择框用 craft-libs 的 `craft-dialogs`。sc1 上预处理后桌面版 25.1 MB（gzip 9.4 MB）、
   CLI 10.1 MB，都不导入 fork、不过 Asyncify；首帧 Chromium 0.77–0.97 s、Firefox 0.76–0.96 s，空闲 0 CPU，线性内存 27–29 MiB。
-  进程序包 `w10/apps-sc1g.tgz`（回归默认仍是 `apps-sc1f.tgz`，换默认与发版待定）。
+  进程序包 `w10/apps-sc1g.tgz`，回归默认改用它（门槛 1bf7458 全过之后），发版待定。
 - 方向（项目所有者 11-27 定）：先做兼容与稳定。三份任务书交 Gemini 的云端会话（可同时开多个；不连工作站，只改 TypeScript 一侧，
   查出要重编 C 的问题交回主会话）：Node 自带的测试集（[tasks/compat-node-tests.md](tasks/compat-node-tests.md)，五条道）、真实的 npm 负载
   （[tasks/compat-npm-workloads.md](tasks/compat-npm-workloads.md)，四条道）、CPython 自带的测试集
@@ -332,7 +332,7 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
   frame 一侧认出 Chromium 的两种乱序（[desktop.md](desktop.md) 网页窗口“键盘交接”，[testing.md](testing.md) 偶发清单）。
 - WordCraft 关掉缺字体提示后打不了字（11-27，Chromium、Firefox 都会）：craft-libs 在关对话框那一帧仍把它登记成模态层，下一帧
   清掉正文的焦点；补丁 `wordcraft-craft-dialog-focus.patch` 在这一帧把层标为退出（[toolchain-rust.md](toolchain-rust.md)）。
-  重编的 `wordcraft.wasm` 在工作站 `w10/apps-sc1f.tgz`（= `apps-sc1.tgz` 只换它），回归默认用这个包，随下一个带程序包的版本发出。
+  重编的 `wordcraft.wasm` 在工作站 `w10/apps-sc1f.tgz`（= `apps-sc1.tgz` 只换它），回归默认用过这个包（GridCraft 合入后换成 `apps-sc1g.tgz`），随下一个带程序包的版本发出。
 - 往后放：盒里的页面（端口预览、网页窗口、应用包）与控制面分源，项目所有者 11-27 定（要单独的源，盒与盒再隔开还要通配域名，
   部署要求太高；够得着什么见 [app-packages.md](app-packages.md)“安全”）。应用包第 2–6 步（同一文档“分步”）项目所有者 11-27 说晚点再说。
 - 盒里的 Node.js 起线程、起进程更便宜（11-27）：原生库挪进 `node.jsexe` 的数据段（以前每个线程、进程都要解析 3 M 字符的
