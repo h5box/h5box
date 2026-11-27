@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build the eframe 0.37 demo once per renderer. Run in h5box-toolchain-rust:g14 after build-wayland.sh,
+# Build the eframe 0.37 demo once per renderer. Run in h5box-toolchain-rust:sc1 after build-wayland.sh,
 # build-gles.sh and build-webgpu.sh with the same WAYLAND_SRC. The demo reads Noto Sans SC from the CJK font
 # layer in the box.
 #
@@ -45,10 +45,10 @@ crates='eframe egui egui-winit egui-wgpu egui_glow glutin glutin-winit glow wgpu
   cd "$build_dir/egui-demo"
   cargo fetch --locked
   "$here/patch-wasm-linux.sh" $crates
-  "$here/patch-rustix.sh" --wali-epoll
+  "$here/patch-rustix.sh"
   cd "$webgpu_dir/egui-demo"
   "$here/patch-wasm-linux.sh" --webgpu-only $crates
-  "$here/patch-rustix.sh" --wali-epoll
+  "$here/patch-rustix.sh"
 ) >>"$notes" 2>&1 || { tail -25 "$notes" >&2; exit 1; }
 
 gl_libs='-lEGL -lGLESv2 -lwayland-client -lwayland-egl -lxkbcommon'

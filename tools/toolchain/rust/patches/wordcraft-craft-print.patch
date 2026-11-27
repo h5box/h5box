@@ -1,0 +1,47 @@
+h5box: no child processes for services the box doesn't have, so WordCraft links neither fork() nor posix_spawn().
+
+--- a/src/spool.rs
++++ b/src/spool.rs
+@@ -202,20 +202,21 @@
+ 
+ impl SpoolBackend for SystemBackend {
+     fn printers(&self) -> Option<Vec<crate::Printer>> {
+-        #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
++        #[cfg(not(target_arch = "wasm32"))]
+         {
+             // No driver is asked: a networked printer in power save can hold a capability query
+             // for a long time, and the list must not wait on it.
+             Some(crate::printer_queues())
+         }
+-        #[cfg(all(target_arch = "wasm32", not(target_os = "linux")))]
++        // h5box: the box has no spooler.
++        #[cfg(target_arch = "wasm32")]
+         {
+             None
+         }
+     }
+ 
+     fn chooses_printer(&self) -> bool {
+-        cfg!(not(all(target_arch = "wasm32", not(target_os = "linux"))))
++        cfg!(not(target_arch = "wasm32"))
+     }
+ 
+     fn prepare(&self, pdf: Vec<u8>, job: Job) -> Pending {
+@@ -242,7 +243,16 @@
+                 waits_after_cancel: false,
+             }
+         }
+-        #[cfg(not(any(windows, all(target_arch = "wasm32", not(target_os = "linux")))))]
++        #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++        {
++            let _ = (pdf, job);
++            Pending {
++                cancel: Box::new(|| false),
++                run: Box::new(|| Err(crate::Error::Spool("the box has no spooler".into()))),
++                waits_after_cancel: false,
++            }
++        }
++        #[cfg(not(any(windows, target_arch = "wasm32")))]
+         {
+             let cancel = crate::Cancel::new();
+             let token = cancel.clone();

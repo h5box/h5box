@@ -38,8 +38,8 @@
   核对读到的每个字节；`tools/mkrootfs.mjs` 打（`--programs`、`--wheels` 按清单带依赖，`--extra` 放文件，`docs/images.md`）。
 - 用户态：默认 BusyBox（`/bin/sh` 是 ash，自带 `/bin/toolbox <applet>`）；GNU 工具、rg、fd 等按需下载（登记表
   `tools/userland.mjs`）。第三方产物放 `demo/apps/`，测试的 `boot()` 装到 `/usr/bin`。
-- 工具链：C/C++ `tools/toolchain/`、Rust `tools/toolchain/rust/`，镜像在工作站的 Docker 里：`g12`（LLVM 23、
-  带 dlopen（一个进程 255 个库）、共享库与 C++ 异常；升级后重跑 `check-dl.py`），已发布的程序与回归的集成一道仍用 `w10`。测试程序是无 libc 的 C。
+- 工具链：C/C++ `tools/toolchain/`、Rust 在其 `rust/`，镜像在工作站 Docker 里：`sc1`（Rust 的 `-rust:sc1`；
+  LLVM 23、dlopen 255 个库、共享库与 C++ 异常；升级后重跑 `check-dl.py`），已发布的程序与集成一道仍用 `w10`。测试程序是无 libc 的 C。
 - 常用命令（`npm run`）：`build`、`serve`、`build:programs`、`build:rootfs`、`pack:dist`、`test:compat`。
 - 核心验证命令：`npm run regress`（按相对 `origin/main` 的改动挑；`-- --plan` 看计划、`-- full` 整套、`-- --lane <道>` 单跑）；
   有 Docker 的机器上 `npm run regress:docker`（各道一个容器同时跑；工作站入口见记忆的环境一条）；手册 `docs/testing.md`。
@@ -247,7 +247,7 @@ flowchart TB
   pip 能装的纯 Python 包不进程序包；19:25 下一个带程序包的版本起源码附件不放宽松许可组件的源码；11-24 19:08 范围：只略去只进宽松许可程序的那一类。
 - 11-22 04:40 用户决定（存储）：做持久卷（`docs/volumes.md`），不给逐文件挂载合批；存放处由嵌入方给；同卷第二个 box 拒绝（`EBUSY`），不给只读视图。
 - 11-22 07:11 用户决定（图形界面）：两条桥都做，重性能与体积，`gui.md` 七项取舍按建议。Rust 的 wgpu 已走 GLES。
-- 用户决定：11-26 07:25 改 wali-musl，`syscall()` 不带 fork（这边做，任务书 `tasks/wali-syscall.md`）；
+- 用户决定：11-26 07:25 改 wali-musl，`syscall()` 不带 fork（11-27 做完：镜像 sc1，见 `docs/toolchain.md`）；
   11-27 07:45 应用包第 2–6 步晚点再说。
 - 11-24 用户决定（桌面）：04:17 轻量桌面，先只做电脑浏览器；08:05 内置程序用网页窗口做；09:53 程序打成应用包，用 frame 时谁都能装、不用时默认只嵌入方能装；
   09:58 给网址的程序暂不做；18:28 应用包的权限等于盒里任何一个程序的权限，信任边界是盒子而不是包；18:48 frame 模式下网页窗口默认开，应用包用同源。

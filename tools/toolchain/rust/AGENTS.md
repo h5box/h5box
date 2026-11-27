@@ -44,4 +44,4 @@ flowchart TB
 
 ## 项目记忆
 - 11-26 09:24 eframe 0.37 保留 winit 0.30。rustix 0.38 与 1.1 补丁能同时应用。
-- 11-26 09:24 epoll 的 WALI 事件是 12 字节。egui 的 polling 路径打开 `--wali-epoll`。
+- 11-26 09:24 epoll 的 WALI 事件是 12 字节。`patch-rustix.sh` 总打 rustix 1.1 的 epoll 补丁。

@@ -53,7 +53,16 @@ clang 这时怎样编没有试，要异常就给 `-fwasm-exceptions`。带异常
 相同，sysroot 里只有 `bits/alltypes.h` 的 C++ 分支不同；`wali-cc` 新加的 `-fno-builtin-lrint…`（见“坑”）只改变调用这几个
 函数的程序，它们以前链接出的是会陷入的桩。所以已有程序不必重编。
 
-### 现在的镜像：`h5box-toolchain:g12`
+### 现在的镜像：`h5box-toolchain:sc1`
+
+工作站上的标签是 `h5box-toolchain:sc1`（id `sha256:fa4b3ad585fd…`，1.7 GB）。同一个 Dockerfile，只换了 wali-musl 的补丁：
+`patches/wali-musl-syscall-var.patch` 并了原来的 `-sched`、`-silent` 两个，再让 `syscall()` 不带 fork（下文“坑”）。核对过：
+`/opt` 下的 2,976 个普通文件与 g12 只有 `libc.a` 不同；`llvm-nm` 看，g12 的 `syscall.o`、`__syscall_cp.o` 引用 `__syscall_SYS_fork`，
+sc1 的不再引用，`_Fork.o`、`posix_spawn.o`、`vfork.o` 照旧。Rust 镜像 `h5box-toolchain-rust:sc1` 以它为底（toolchain-rust.md）。
+已发布的 C 程序不为此重编（11-17 定的，libc 的修复随下次重编带上）：程序包里只经 `syscall()` 带进 fork 的 C 程序是 `pgrep`、`xz`，
+下次重编就不再过 Asyncify。
+
+### `h5box-toolchain:g12`
 
 工作站上的标签是 `h5box-toolchain:g12`（id `sha256:58818d244449…`，1.7 GB）。它在 g5（下一节）上只加了最后一层：webgpu-headers 的 `webgpu.h`
 （提交 `a1dc7740…e123e909`，sha256 `0314dc40…45e9b4ed`）放进 sysroot 的 `include/webgpu/`，它的 `LICENSE`（BSD-3-Clause，sha256 `17420d36…4c152d22`）
@@ -1346,7 +1355,12 @@ libEGL、libGLESv2 与 Wayland 的库，用它的 wayland-scanner；imgui 链它
 - **`syscall()` 只认表里的号**。wali-musl 的 `syscall(n, ...)` 按号查表转成 `wali.SYS_*`；表里没有的号返回 ENOSYS
   （例如 `sched_getscheduler`，BusyBox `chrt` 因此失败）。原来还会往 stdout 打印 `Invalid syscall var call -- NR n`，
   探测系统调用的程序（CPython 用 `syscall(SYS_pidfd_open)` 决定 asyncio 怎么等子进程）的输出里就多一行；
-  `patches/wali-musl-syscall-var-silent.patch` 去掉了它。
+  `patches/wali-musl-syscall-var.patch` 去掉了它。
+- **`syscall()` 原来带着 fork**。表里本有 `SYS_fork`，链进 `syscall()` 的程序就都导入 `wali.SYS_fork`，prepare-wasm
+  给整个程序做 Asyncify。Rust 的 std 与 parking_lot 的锁经 `syscall()` 进内核，所以每个 Rust 程序都这样。镜像 sc1 起
+  `patches/wali-musl-syscall-var.patch` 去掉了这一项：`syscall(SYS_fork)` 同 `SYS_vfork` 一样回 ENOSYS，
+  要 fork 用 `fork()`。盒里的程序没有经 `syscall()` 来 fork 的（查过 C 源码）。`fork()`、`posix_spawn()`、`vfork()`
+  照旧，用到它们的程序照旧过 Asyncify。
 - **`SSIZE_MAX` 不是 `ssize_t` 的最大值**。musl 把它定义成 `LONG_MAX`，而 WALI 上 `ssize_t` 是 32 位、`long` 是 64 位。
   CPython 的 `PY_SSIZE_T_MAX` 取它，算出的整数最大位数存进 `Py_ssize_t` 后成了负数，启动即失败；
   `patches/wali-musl-ssize-max.patch` 改为指针宽度（`__INTPTR_MAX__`）。改后要重建镜像。
@@ -1389,7 +1403,7 @@ libEGL、libGLESv2 与 Wayland 的库，用它的 wayland-scanner；imgui 链它
   父进程这样关掉已交给子进程的连接，子进程的连接也断了（tlsproxy 最初就这样握手失败）；fork 服务器在父进程里用
   `mbedtls_net_close()`，同 Mbed TLS 的 `ssl_fork_server.c`。
 - **可变参数 `syscall()` 的分发表不全**。BusyBox 的 `chrt` 经 `syscall()` 调用 `sched_*`，wali-musl 的表里没有
-  这几项。`patches/wali-musl-syscall-var-sched.patch` 补上了；`prctl` 的可变参数读法仍有同类问题。
+  这几项。`patches/wali-musl-syscall-var.patch` 补上了；`prctl` 的可变参数读法仍有同类问题。
 - **`lrint()`、`lround()` 链接成会陷入的桩**。LLVM 把它们（及 `f`、`l` 结尾的变体）当作内建函数，经它自己的库调用表
   去调，表里按 wasm32 平常的 32 位 `long` 给签名；WALI 的 `long` 是 64 位，wasm-ld 见到两个签名，只报警告
   （`function signature mismatch: lrintf`），链接出调用即陷入的桩，`-O0` 也一样。FFmpeg 的音频滤镜、编码器到处用它们。
