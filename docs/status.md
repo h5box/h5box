@@ -197,7 +197,7 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
 
 | 项目 | 数值 |
 | --- | --- |
-| 启动到 shell 就绪 | 约 60–110 ms |
+| 启动到 shell 提示符（从开始加载 `h5box.js` 算，工作站 Chromium 153，冷 / 热，11-28） | 129 / 115 ms（下面“嵌入方启动成本”） |
 | 一次系统调用往返 | 约 3 µs |
 | tmpfs 文件读写 | 约 400 MiB/s |
 | 进程间管道 | 约 280 MiB/s |
@@ -206,22 +206,22 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
 | 页面连着起 `/bin/true`（50 次 123 ms） | 每个约 2.5 ms（复用之前约 10 ms） |
 | 信号送达正在计算的线程 | 约 0.2–0.7 ms |
 
-下载体积（提交 6aa95a0 的构建，即 v0.4.0 的代码；`npm run build` 的产物已 minify，括号里是 gzip -6 之后的大小；“启动到 shell 就绪”是脚本的原始大小加镜像的读取量，镜像本身按块压缩）：
+下载体积（提交 7088a6d 的构建，11-28；`npm run build` 的产物已 minify；原始字节，括号里是离线算的 gzip -9 / brotli 11；镜像的 Range 按实际传输的字节，块本身已压缩，不再算压缩）：
 
 | 内容 | 体积 |
 | --- | --- |
-| 运行时的三个脚本（`h5box.js` 80.5 KiB、`kernel.worker.js` 417.5 KiB、`process.worker.js` 88.3 KiB） | 586.4 KiB（204.5 KiB） |
-| 启动到 shell 就绪（只有自带 toolbox）：再加整个镜像 233.7 KiB（239,351 字节，一个请求取完） | 约 820 KiB |
-| 启动到 shell 就绪（BusyBox 默认系统）：再加镜像的三个 Range 请求 979.4 KiB（演示镜像，Chromium 冷缓存），主要是 shell 本身 | 约 1.53 MiB |
-| `frame` 模式另加的页面与脚本（`frame.html`、`frame.js`） | 13.9 KiB（6.1 KiB） |
-| Portal 的 Service Worker（`portal.sw.js`） | 22.2 KiB（9.6 KiB） |
-| 预览页截图的脚本（`portal.capture.js`，只在截图时由被截的页面载入） | 298.3 KiB（102.1 KiB） |
-| agent 层（`dist/agent.js`，嵌入方用到才加载） | 138.6 KiB（49.2 KiB） |
-| 精简 box（只在回退时下载：`lite.js` 22.2 KiB、`lite.worker.js` 1.25 MiB） | 1.27 MiB（372.3 KiB） |
+| 运行时的三个脚本（`h5box.js` 99,694 B、`kernel.worker.js` 482,669 B、`process.worker.js` 96,036 B） | 678,399 B（236,272 / 203,558 B） |
+| 只有自带 toolbox 的镜像（整个镜像一个请求取完；6aa95a0 时量的，这次没量） | 233.7 KiB |
+| BusyBox 默认系统（演示镜像）：启动读头和索引 262,144 B，第一次起 shell 再读 754,690 B，两个 Range 请求 | 1,016,834 B |
+| `frame` 模式另加的页面与脚本（`frame.html`、`frame.js`） | 17,918 B（7,782 / 6,875 B） |
+| Portal 的 Service Worker（`portal.sw.js`） | 23,713 B（10,274 / 9,166 B） |
+| 预览页截图的脚本（`portal.capture.js`，只在截图时由被截的页面载入） | 305,444 B（104,524 / 88,020 B） |
+| agent 层（`dist/agent.js`，嵌入方用到才加载） | 159,119 B（56,238 / 50,042 B） |
+| 精简 box（只在回退时下载：`lite.js` 24,746 B、`lite.worker.js` 1,313,057 B） | 1,337,803 B（381,269 / 306,729 B） |
 
-比 v0.3.0 的表（1eb313c：三个脚本 544.5 KiB（189.8 KiB），两种启动约 801 KiB、1.44 MiB）：`h5box.js` 79.0 → 80.5 KiB，`kernel.worker.js` 407.0 → 417.5 KiB，`process.worker.js` 58.6 → 88.3 KiB（动态装载的装载器与 C++ 异常的展开在进程的运行时里），`agent.js` 138.1 → 138.6 KiB，`lite.js` 21.3 → 22.2 KiB，别的不到 1 KiB。只有 toolbox 的镜像从 593.5 KiB 变成 233.7 KiB：只供测试的 `musl-dl` 不再进镜像，启动仍是一个请求，取到的就是整个镜像。带 `demo/apps` 全部程序、预装 numpy 与 pandas 的演示镜像 72,694,115 字节（69.3 MiB，9,502 个条目；v0.3.0 是 51.0 MiB、6,127 个），Chromium 冷缓存启动到 shell 的提示符读其中 979.4 KiB（3 个 Range 请求，照 `tests/e2e/image-bench.mjs` 的做法量的）；比 v0.3.0 多的 49.5 KiB 几乎都是索引（条目多了，142,681 字节），预装的包不用就不取。
+比 6aa95a0（v0.4.0）：三个脚本 586.4 → 662.5 KiB，`agent.js` 138.6 → 155.4 KiB。演示镜像（`demo/apps` 全部程序，程序包 apps-sc1g，预装 numpy 与 pandas）75,081,872 字节、9,526 个条目，预装的包不用就不取。发布件 `h5box-dist-0.5.0.tar.gz` 3,864,514 B，解开 14,194,269 B（其中 source map 10,719,103 B），启动必需的只是上面三个脚本。
 
-根文件系统是一个 `.h5img` 镜像：启动只取头和索引（第一个请求 256 KiB，索引之后紧接着就是 shell 的开头），文件在第一次打开时按 256 KiB 的压缩块下载并缓存（版本 3：每块按索引里的 SHA-256 核对，缓存里对不上的丢掉重取；嵌入方给了摘要时头和索引也核对）；刷新后头和索引仍向服务器要：Chromium 只发一个验证请求（304），Firefox（工作站的 Firefox 155 实测）与 WebKit（推断）重新下载这 256 KiB；块不再下载。一万个文件的镜像挂载约 50–75 ms。
+根文件系统是一个 `.h5img` 镜像：启动只取头和索引（第一个请求 256 KiB，索引之后紧接着就是 shell 的开头），文件在第一次打开时按 256 KiB 的压缩块下载并缓存（版本 3：每块按索引里的 SHA-256 核对，缓存里对不上的丢掉重取；嵌入方给了摘要时头和索引也核对）；刷新后头和索引仍向服务器要：Chromium 只发一个验证请求（304），Firefox（工作站的 Firefox 155 实测）与 WebKit（推断）重新下载这 256 KiB；块不再下载。演示镜像（9,526 个条目）挂载在内核里用 31 ms（Chromium）、38 ms（Firefox；工作站，冷启动 10 遍中位数，11-28）。
 
 已知限制：
 
@@ -271,6 +271,22 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
 - **外部存储的限制**：页面的文件、OPFS、宿主目录挂载时读整棵目录树，挂载期间外部对目录的改动 box 看不到（本地目录不同：按需读、过期后核对，外面的改动看得到，见 [local-dir.md](local-dir.md)；用户磁盘上的目录只有 Chromium 能挂，`local` 子目录不给 `localVolume` 时卸载或刷新后要重装；存储上被它遮住的同名目录，其上级目录在 box 里删不掉（`ENOTEMPTY`）、逐项移动的存储上移不走（`EXDEV`），被遮住的目录原样保留）；不存权限、属主和时间（`chmod`、`chown`、`utimensat` 成功但不改，同 vfat），没有符号链接和硬链接；`rename` 不是原子的；页面选中的文件只读；同一个 OPFS 目录同时只能挂进一个 box；WebKit 的 OPFS 配额约 1000 MB（frame 模式在跨源 iframe 里，只有约十分之一），每个文件至少占约 1 MiB、大文件最多按两倍计，删掉的文件不退还用量；Firefox、Chromium 在 OPFS 上建大量小文件慢（每个几到几十毫秒）。
 - **精简 box 的限制**（[lite.md](lite.md)）：不是 Linux、不跑程序，只有模拟的 bash 和它自带的命令，没有 git、Python、Node、网络和后台进程；命令超时或被中止时拿不到已有的输出；输出不流式（管道、`onStdout`、宿主命令都是结束后一次给）；空转的循环里中止要等 shell 的计数上限或截止时间；函数与别名不跨调用；文件在内存里（页面给的目录可以挂进来，但不能嵌套挂载，文件一律 `0755`、没有链接，读一个文件至多 64 MiB）；`seq` 至多给 10 万个数；一个 box 一个 Worker，排在长命令后面的命令过了自己的截止就按超时结束；所有在途命令都过了各自的截止约 10 秒（按单调时钟，到点后再等一轮确认）仍不回答才判为卡死，整个 box 以 `EIO` 失效、要重新启动；Firefox 里逐条执行 shell 语句偏慢（测试用的 Firefox 循环每轮约 0.32 ms，其中约三分之二是调试代理抓异步调用栈的代价，关掉后约 0.1 ms；Chromium 约 0.009 ms），处理大文本的单条命令只慢 1–3.5 倍。
 - **FFmpeg 的限制**：没有 AV1 的软件编码（留给浏览器的编码器，经 `/dev/webcodecs`）；不直接读 https 地址（`curl -sL … | ffmpeg -i -` 可用，`http://` 直接可用）；程序 26.9 MB（gzip 9.2 MB），第一次运行时下载；没有汇编优化，所以比原生慢（视频解码单线程约 2.2–2.8 倍，VP9 编码约 3.6–4.5 倍，音频 1.7–3.4 倍）；程序的内存随用随长（小任务 28–50 MiB），只有 WebKit 里内核在多线程进程（ffmpeg、git 等）起第一个线程时让它的内存在已映射的部分之后留出 256 MiB（躲开 WebKit 在多线程进程内存增长时的卡死与崩溃；不计入用量，进程结束后随内存回到池子）；浏览器的编码器旋钮少（没有 B 帧、lookahead 之类），各家还有自己的毛病（WebKit 的 VP8、VP9 不按码率，AV1 会让页面崩溃；Firefox 解码给 RGB、没写颜色的流颜色不对）；线程数默认取浏览器报告的核数，限核的容器里 Firefox、WebKit 报的是宿主的核数，软件 VP8 编码会因线程过多而慢一个量级（用 `-threads` 指定）。
+
+### 嵌入方启动成本
+
+工作站（Playwright 1.63：Chromium 153、Firefox 155；7088a6d，11-28），本机回环、`scripts/serve.mjs`（`no-cache` 加 ETag）。从页面开始加载 `h5box.js` 计时；A 是 `boot()` 完成，B 是第一条 `box.exec('echo hi')`，C 是终端出现 shell 提示符。冷是新的浏览器上下文，热是第二次访问；各 10 遍，中位数。体积是原始 / brotli（离线算的）。
+
+| 入口 | 取的东西（A；B、C 再加 shell 的 754,690 B） | A 冷 / 热（Chromium，Firefox；ms） | B 冷 / 热 | C 冷 / 热 |
+| --- | --- | --- | --- | --- |
+| 完整 `boot()` | 4 个请求 940,543 / 465,702 B；B、C 5 个 1,695,233 / 1,220,392 B | 74 / 72，141 / 127 | 124 / 112，189 / 168 | 129 / 115，182 / 174 |
+| `frame` | 6 个请求 958,461 / 472,577 B；B、C 7 个 | 103 / 103，179 / 175 | 149 / 141，226 / 214 | 162 / 148，234 / 221 |
+| 精简 | 3 个请求 1,437,497 / 338,712 B，B 不再取 | 103 / 102，125 / 125 | 115 / 115，129 / 129 | 没有终端 |
+
+- A 的分解（完整，冷）：脚本加载求值 11 ms、Worker 起来与内核初始化 27 ms、取镜像头并挂载 36 ms（Chromium）；Firefox 34、63、43 ms。
+- 第二次访问：脚本全是 304、镜像的块在 Cache API 里不再请求；Firefox 每次重下镜像头那 262,144 B（不缓存 Range 的响应）。
+- 慢机器：DevTools 的 CPU 降速（CDP `Emulation.setCPUThrottlingRate`）只降页面主线程，对 Worker 报“只支持页面”，内核与进程都在 Worker 里，所以不用它。整个容器限到 1/4 个逻辑核时（偏悲观的上界）A 780、C 1144 ms，frame 1030、1489 ms，精简 580 ms。
+- 增量（B 之后，Chromium / Firefox，冷）：第一次 `node -e 0` 多 143 / 162 ms、取 2,707,135 B；第一次 `python3 -c 0` 多 355 / 353 ms、取 6,673,659 B；第二次各约 40–70 ms。
+- 估算网络：时间约为字节 × 8 ÷ 带宽加串行往返数 × RTT（完整 A 3 个，B、C 4 个）；按 brotli 与 RTT 50 ms，完整入口到 C 在 10 Mbps 约 1.2 s、50 Mbps 约 0.4 s。
 
 ## 接着做与待定（2026-11-26）
 
@@ -366,6 +382,9 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
   预处理后小 27–38%（WordCraft 94.9 → 58.7 MB，gzip 32.3 → 23.3 MB；预处理 12 分钟 → 19 秒；Chromium 里打开 20 页文档的第一帧 2.9 → 1.8–1.9 s）；WordCraft 桌面版起子进程的四处
   在配方里关掉。新程序包 `w10/apps-sc1.tgz` 以 `apps-wcb.tgz` 为底只换这 10 个（[third-party-programs.md](third-party-programs.md)）。
   rg、fd、wl-copy、wl-paste 直接 fork，照旧；C 的 `pgrep`、`xz` 按 11-17 定的不为此重编。合入后的门槛 5a75851 全过，回归默认用 `apps-sc1.tgz`。
+- 启动成本（11-28 实测，上面“嵌入方启动成本”）里产品侧能省的：`boot()` 一开始就预取 `kernel.worker.js` 与镜像头，
+  把“h5box.js → 两个 Worker 脚本 → 镜像头”的串行链缩短一到两个往返；Firefox 每次访问都重下镜像头的 256 KiB，可把它也放进 Cache API、只做验证。
+  部署一侧的建议（脚本发 brotli、带版本的路径加长缓存）写在 README 的“在页面里使用”。
 - 待用户定：
   - 发不发可挂载的 `.h5img`；字体只带简体中文够不够；默认的桌面图标只在没有 `~/Desktop` 时拷进去。
   - 同一个目录以两个可写挂载挂两处、在两处之间 `mv`：认出这种挂法还是拒绝。
