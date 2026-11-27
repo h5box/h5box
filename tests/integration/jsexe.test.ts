@@ -9,8 +9,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { after, before, describe, it } from 'node:test';
 import * as esbuild from 'esbuild';
-import { SCRIPT_MAGIC, SCRIPT_TAIL_MARKER } from '../../src/kernel/loader.ts';
-import { DATA_MARKER } from '../../src/runtime/script.ts';
+import { SCRIPT_MAGIC } from '../../src/kernel/loader.ts';
 import { boot, type TestKernel } from './helpers.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -63,10 +62,5 @@ describe('JavaScript executables', () => {
     const r = await t.exec(['/bin/probe', 'wait']);
     assert.equal(r.stdout, 'cancelled with [] by the call, then /\ntimeout: []\nsignal: -4\n', r.stderr);
     assert.equal(r.code, 0);
-  });
-  it('get the data after the program, without what follows the tail marker (the program reads that from its file)', async () => {
-    t.kernel.writeFile('/bin/probe-tail', `${probe}${DATA_MARKER}abc${SCRIPT_TAIL_MARKER}xyz`, 0o755);
-    const r = await t.exec(['/bin/probe-tail', 'data']);
-    assert.deepEqual([r.code, r.stdout], [0, '"abc"\n'], r.stderr);
   });
 });

@@ -21,7 +21,8 @@
 //   /usr/lib/python3.*/site-packages   with `wheels`: those Python packages (<apps>/wheels/*.whl) and what
 //                                      they need of them, as pip installs them (tools/wheels.mjs)
 //   /usr/bin/node, npm, npx           with the Node.js runtime (node.jsexe; npm from npm.tar.gz)
-//   /usr/lib/node, /usr/lib/h5box     with it: stand-ins for native packages (src/nodejs/standins.cjs)
+//   /usr/lib/node, /usr/lib/h5box     with it: stand-ins for native packages (src/nodejs/standins.cjs); with
+//                                     node-amaro.js next to node.jsexe, it in /usr/lib/h5box (only .ts files want it)
 //   /etc/profile, /etc/shells         login files: PATH and a root@h5box:~# prompt
 //   /usr/share/h5box/apps/<id>        with `packages`: the built-in application packages (dist/apps/<id>, which
 //                                     npm run build makes: the file manager), the demo's image has them
@@ -47,6 +48,7 @@ import { parseArgs } from 'node:util';
 import { buildImage, entriesFromDirectory, splitDirSpec, writeImage } from './mkimage.mjs';
 import { agentNotes, ON_DEMAND, onDemandEntries, shimEntries } from './userland.mjs';
 import { installEntries, normalizeName, wheelName } from './wheels.mjs';
+import { AMARO_FILE } from '../src/nodejs/lib.ts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -413,6 +415,9 @@ export async function rootfsEntries({ appsDir, programs: only, wheels = [], pack
   // npm of the same Node.js release as that script packs it (npm.tar.gz: one directory, npm/).
   if (nodeRuntime) {
     addHostFile('/usr/bin/node', nodeRuntime, 0o755);
+    // TypeScript's type stripping (src/nodejs/lib.ts LIB_FILES), in the runtime's data directory: off require()'s paths.
+    const amaro = path.join(path.dirname(nodeRuntime), AMARO_FILE);
+    if (fs.existsSync(amaro)) addHostFile(`/usr/lib/h5box/${AMARO_FILE}`, amaro, 0o644);
     const npm = files.get('npm.tar.gz');
     if (npm) {
       entries.push(...unpackEntries(npm, '/usr/lib/node_modules'));
@@ -644,7 +649,8 @@ its SHA-256, which boot({ rootfsSha256 }) pins it by.
 
   --apps <dir>          the programs to put in it: every file of <dir> (<name>.wasm, node.jsexe,
                         <name>.tar.gz, ca-certificates.crt) except the named-only programs and data
-                        in docs/images.md; without it, only the bundled toolbox
+                        in docs/images.md (node-amaro.js goes with node.jsexe); without it, only the
+                        bundled toolbox
   --programs <names>    only these of them (a name is a file name without its extension, e.g.
                         busybox,node,npm), with the files they need (npm: node; python3: its library;
                         git: its HTTP transport; HTTPS clients: ca-certificates; foot and WordCraft: fonts)

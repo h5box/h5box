@@ -69,6 +69,11 @@ export interface ImageStandins {
 
 let standins: ImageStandins | undefined;
 
+/** The runtime's data directory, $PREFIX/lib/h5box (/usr/bin/node: /usr/lib/h5box): not on require()'s paths. */
+export function runtimeDataDir(execPath: string): string {
+  return `${execPath.replace(/\/[^/]*\/[^/]*$/, '')}/lib/h5box`;
+}
+
 /**
  * The image's stand-ins for native npm packages without a wasm32 build
  * (src/nodejs/standins.cjs), as tools/mkrootfs.mjs lists them for the runtime
@@ -76,7 +81,7 @@ let standins: ImageStandins | undefined;
  */
 export function imageStandins(sys: Sys, execPath: string): ImageStandins {
   if (standins) return standins;
-  const dir = `${execPath.replace(/\/[^/]*\/[^/]*$/, '')}/lib/h5box`;
+  const dir = runtimeDataDir(execPath);
   let index: AnyObject = {};
   try {
     index = JSON.parse(readText(sys, `${dir}/standins.json`) ?? '{}');
