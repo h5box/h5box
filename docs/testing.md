@@ -695,7 +695,7 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
   （`apps-g14` 起）时整步跳过，没有另三个（`apps-wgrs` 之前的包）时只跑 gles 的那几步。集成 `wgpu-rs.test.ts`：Node 里四个程序都得到没有 adapter、
   原因各说一次、退出码 3，不挂住。云端容器里这些开关要留下才画得上页面（上面“和工作站一样”）。
 - 浏览器步骤 `99-display-egui` 在 Chromium 与带 Xvfb 的 Firefox 上测 GL 的两种渲染器，核对页面和 frame 的帧、按钮、文本、缩放、关窗和读回像素，
-  `--frames 8` 之前在页面上核对静止时 2 秒内 0 次呈现。Playwright 的 Firefox 无法操作跨源 frame 的文档。那一路用 `box.display.input()` 给 Wayland
+  `--frames 8` 之前在页面上核对静止时 2 秒内 0 次呈现（`egui-webgpu-demo` 这时再截一次窗口，看得到画面、不因截图呈现）。Playwright 的 Firefox 无法操作跨源 frame 的文档。那一路用 `box.display.input()` 给 Wayland
   发键鼠及组字，其余场景通过浏览器事件输入。走 WebGPU 的两版（没有时整段跳过）：Chromium 里步骤自己起带开关（同 `99-display-webgpu`）的浏览器，
   两版在页面与 frame 上同样核对，stderr 是 `h5box-wgpu: backend webgpu`；运行用的浏览器 Worker 里没有 adapter 时，`egui-webgpu-demo` 说明原因、
   退出 3，`egui-webgpu-gl-demo` 说 `backend gl (webgpu: …)` 后在 GL 上照 GL 两版核对。没有 Worker WebGL 2 时核对 GL 三版的退出码和报错。

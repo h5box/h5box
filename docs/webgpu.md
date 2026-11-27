@@ -139,7 +139,8 @@ WebGPU”的一层（emdawnwebgpu）。B：按 `webgpu.yml` 自己生成序列�
   绑定 `h5box_gpu_v1`，`get_surface(wl_surface, key)`；key 带最高位（`SURFACE_KEY`），与 EGL 的表面号分开，显示与内核不用改。显示给这个
   表面换一块 canvas 交给该进程的 GPU Worker，与 EGL 一样（一块 canvas 只取一种上下文：这一块取 `webgpu`）。
 - **帧画进 Worker 自己的纹理，present 时拷进 canvas 并留作上一帧**：`getCurrentTexture` 从离屏纹理里取（用途加 `COPY_SRC`），`present` 时在同一个任务里
-  `copyTextureToTexture` 到 canvas 的当前纹理、提交，并把这张纹理保留为 `presented`（下一次 `getCurrentTexture` 复用再上一张或按需建第二张，多帧表面在两张纹理间轮换，每帧零额外 GPU 拷贝），然后让出这个任务好让浏览器出帧。原因（最小原型，Chromium 153 无头加开关）：canvas 的
+  `copyTextureToTexture` 到 canvas 的当前纹理、提交，并把这张纹理保留为 `presented`（下一次 `getCurrentTexture` 复用再上一张或按需建第二张，多帧表面在两张纹理间轮换，每帧零额外 GPU 拷贝；
+  程序拿到的纹理开头是再前一帧的内容或全零，与 canvas 每帧清空、原生交换链内容无定义一样不可依赖），然后让出这个任务好让浏览器出帧。原因（最小原型，Chromium 153 无头加开关）：canvas 的
   当前纹理在一个任务里提交过、任务结束（帧送去显示）之后再提交，报 “Destroyed texture used in a submit”；Worker 会在一帧中间结束任务
   （等门铃、8 ms 一轮），所以不能把 canvas 的纹理直接给程序。代价是每帧一次整帧的 GPU 拷贝（GLES 一侧同样每帧 blit）以及多帧表面多占一张同尺寸显存纹理。sRGB 的格式
   （`bgra8unorm-srgb`）也就能用：canvas 配成不带 srgb 的那种，两者能拷。
