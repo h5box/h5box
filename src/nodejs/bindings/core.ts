@@ -174,10 +174,21 @@ export function createUtilBinding(rt: Runtime): Binding {
     getCallerLocation: () => undefined,
     // Whether the first frame outside Node's own code is in a node_modules directory (deprecations skip those).
     isInsideNodeModules(frameLimit = 10, defaultValue = false) {
-      const frames = String(new Error().stack).split('\n').slice(1, frameLimit + 1);
-      for (const frame of frames) {
+      const limit = Error.stackTraceLimit;
+      const need = frameLimit + 4;
+      let stack: string;
+      try {
+        if (typeof limit === 'number' && limit < need) Error.stackTraceLimit = need;
+        stack = String(new Error().stack);
+      } finally {
+        Error.stackTraceLimit = limit;
+      }
+      let seen = 0;
+      for (const frame of stack.split('\n').slice(1)) {
         const file = /\(?([^()\s]+):\d+:\d+\)?$/.exec(frame)?.[1];
-        if (!file || file.startsWith('node:') || file.startsWith('h5box:')) continue;
+        if (file?.startsWith('h5box:')) continue;
+        if (++seen > frameLimit) break;
+        if (!file || file.startsWith('node:')) continue;
         return /[\\/]node_modules[\\/]/.test(file);
       }
       return defaultValue;
