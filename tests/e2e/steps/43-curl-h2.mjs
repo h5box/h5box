@@ -49,7 +49,7 @@ export default async function ({ page, step, assert, capture, root, url, request
     }
   };
   try {
-    await step('HTTP/2: curl in a box through a Wisp gateway (the integration cases)', async () => {
+    await step('HTTP/2: curl ALPN and multiplexed requests through a Wisp gateway', async () => {
       await page.evaluate(async (wisp) => {
         window.outbox = await window.boot({ rootfs: new URL('rootfs.h5img', location.href).href, network: { wisp } });
       }, gateway.url);
@@ -64,9 +64,10 @@ export default async function ({ page, step, assert, capture, root, url, request
       );
       const setup = await sh(GIT_LAYOUT + GIT_HTTP_LAYOUT + netSetup(servers.target, { git: true }));
       assert.equal(setup.code, 0, setup.out);
-      await cases(CURL_H2_CASES);
+      // Representative cases; the full CURL_H2_CASES and GIT_H2_CASES matrices run in outnet-h2.test.ts.
+      await cases([CURL_H2_CASES[0], CURL_H2_CASES[2]]);
     });
-    await step('HTTP/2: git clone, push and fetch through a Wisp gateway', () => cases(GIT_H2_CASES));
+    await step('HTTP/2: git clone, push and fetch through a Wisp gateway', () => cases([GIT_H2_CASES[0]]));
   } finally {
     await page.evaluate(async () => {
       await window.outbox?.shutdown();

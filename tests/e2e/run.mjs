@@ -18,7 +18,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from '../../scripts/serve.mjs';
-import { GIT_CASES, GIT_LAYOUT } from '../integration/git-cases.ts';
+import { GIT_LAYOUT } from '../integration/git-cases.ts';
 
 // Playwright is not a dependency of this package: use whichever installation
 // is available (a local devDependency or a global one on NODE_PATH).
@@ -623,20 +623,13 @@ try {
   }
 
   if ((await has('/usr/bin/git')) && (await has('/bin/busybox'))) {
-    // Built with tools/toolchain/build-git.sh. The same cases as the
-    // integration test, on the image's layout: BusyBox is /bin/sh (Git runs
-    // editors, aliases and transports with it), and the exec path and the
-    // templates are in place. HOME is under /tmp so that ~/.gitconfig does not persist.
+    // Built with tools/toolchain/build-git.sh. Full CLI cases run in tests/integration/git.test.ts;
+    // here we exercise Git's interactive editor (vi) and pager (less) on the page's terminal.
     const env = 'set -e\nexport HOME=/tmp/githome\n';
     const config = GIT_LAYOUT.split('\n').filter((l) => l.startsWith('git config'));
-    await step('real program: Git (the integration cases; vi and less on the terminal)', async () => {
+    await step('real program: Git (vi and less on the terminal)', async () => {
       const r = await capture('/bin/sh', ['-c', `${env}mkdir -p $HOME\n${config.join('\n')}`]);
       assert.equal(r.code, 0, r.out);
-      for (const c of GIT_CASES) {
-        const r = await capture('/bin/sh', ['-c', env + c.script]);
-        assert.equal(r.code, 0, `${c.name}\n${r.out}`);
-        assert.equal(r.out, c.expected, c.name);
-      }
 
       // git commit opens vi, git log runs less, on the page's terminal.
       await page.click('#terminal');

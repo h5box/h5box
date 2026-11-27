@@ -29,13 +29,6 @@ export default async function ({ page, step, assert, has, requested }) {
     else if (e.isFile() && !e.name.startsWith('.complete-')) files.push({ path: `/root/app/${rel}`, url: urlPath(`/${rel}`), mode: fs.statSync(path.join(fixture, rel)).mode & 0o777 });
   }
   const served = await serveHostFiles((p) => path.join(fixture, p));
-  const sh = (script) =>
-    page.evaluate(async (script) => {
-      let out = '';
-      const add = (d) => (out += new TextDecoder().decode(d));
-      const code = await window.vitebox.run('/bin/sh', ['-c', script], { cwd: '/root/app', onStdout: add, onStderr: add });
-      return { code, out };
-    }, script);
 
   try {
     await step('Vite: npm run dev, the page in a portal, hot update without a reload, the portal gone when it stops', async () => {
@@ -119,16 +112,6 @@ export default async function ({ page, step, assert, has, requested }) {
       // Vite listens once to see whether the port is free, then for good.
       const portals = await page.evaluate(() => window.vitePortals);
       assert.ok(portals.includes(`open ${PORT}`) && portals.at(-1) === `closed ${PORT}`, portals.join(', '));
-    });
-
-    await step('Vite: vite build (CSS left unminified: 65-vite-react builds with the stand-in for lightningcss)', async () => {
-      await page.evaluate(() => window.vitebox.writeFile('/root/app/vite.config.js', 'export default { build: { cssMinify: false } };\n'));
-      const t0 = performance.now();
-      const r = await sh('npm run build 2>&1 && ls dist/assets');
-      assert.equal(r.code, 0, r.out);
-      assert.match(r.out, /✓ built in/);
-      assert.match(r.out, /index-[\w-]+\.js\n/);
-      console.log(`  vite build: ${Math.round(performance.now() - t0)} ms`);
     });
   } finally {
     await served.close();

@@ -3,12 +3,9 @@
 // the root filesystem image sends for it), takes the place of BusyBox's applet
 // of the same name, and runs the cases of tests/integration/userland-cases.ts.
 // Without BusyBox, or without any of the programs, the step is skipped.
-import fs from 'node:fs';
-import path from 'node:path';
 import { ON_DEMAND, onDemandCommands } from '../../../tools/userland.mjs';
-import { USERLAND_CASES, USERLAND_ENV, USERLAND_SETUP } from '../../integration/userland-cases.ts';
 
-export default async function ({ page, step, assert, has, capture, server, root }) {
+export default async function ({ page, step, assert, has, capture, server }) {
   const present = [];
   for (const { app } of ON_DEMAND) if (app && (await has(`/usr/bin/${app}`))) present.push(app);
   if (!(await has('/bin/busybox')) || !present.length) return;
@@ -41,6 +38,7 @@ export default async function ({ page, step, assert, has, capture, server, root 
     }
   });
 
+  // Full USERLAND_CASES run in tests/integration/userland.test.ts.
   await step('userland: PATH finds the GNU programs, also through BusyBox\'s names; busybox <applet> stays', async () => {
     const commands = onDemandCommands(new Set(present));
     const r = await sh(
@@ -53,13 +51,4 @@ export default async function ({ page, step, assert, has, capture, server, root 
     assert.match(r.out, /busybox-grep\n$/);
     assert.doesNotMatch(r.out, / is \//);
   });
-
-  const data = (name) => fs.existsSync(path.join(root, 'demo/apps', `${name}.tar.gz`));
-  for (const c of USERLAND_CASES.filter((c) => present.includes(c.app) && (!c.data || data(c.data)))) {
-    await step(`userland: ${c.app}: ${c.name}`, async () => {
-      assert.equal((await sh(USERLAND_SETUP)).code, 0);
-      const r = await sh(USERLAND_ENV + c.script);
-      assert.equal(r.out, c.expected);
-    });
-  }
 }

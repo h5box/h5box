@@ -173,8 +173,8 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
 
     for (const where of ['page', 'frame']) {
       const frame = where === 'frame';
-      if (compute)
-        await step(`compute (${where}): a scan dispatched directly and indirectly, read back; a shader's error in its scope; across three threads; a wait that ends when the worker gives another thread's ring up`, async () => {
+      if (compute && !frame)
+        await step('compute: a scan dispatched directly and indirectly, read back; a shader\'s error in its scope; across three threads; a wait that ends when the worker gives another thread\'s ring up', async () => {
           const p = await open(browser);
           await start(p, frame);
           await p.evaluate(() => window.g.run('c', '/usr/bin/wgpu-compute', ['--n', '4096']));

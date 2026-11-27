@@ -11,8 +11,7 @@
 // gone.
 import fs from 'node:fs';
 import path from 'node:path';
-import { NET_DIR, NET_TEARDOWN, netSetup, netTarget, netVars } from '../../integration/http-cases.ts';
-import { PY_CASES, PY_HTTP_CASES, PY_REPL_BUSY_LOOP, PY_REPL_STEPS, PY_VARS } from '../../integration/python-cases.ts';
+import { PY_CASES, PY_REPL_BUSY_LOOP, PY_REPL_STEPS, PY_VARS } from '../../integration/python-cases.ts';
 import { PY_EXT_DIR, pyExtCases } from '../../integration/python-ext-cases.ts';
 import { fillBox, serveHostFiles, urlPath } from '../host-files.mjs';
 
@@ -46,11 +45,9 @@ export default async function ({ page, step, assert, has, capture, type, expectO
     }
   });
 
-  // The cases whose machinery differs in a browser (processes, threads and the
-  // kernel's waits in workers, signals, sockets), and the numerics of another
-  // engine; files, SQLite, tracebacks and venv run the same code as under Node.
-  const cases = PY_CASES.filter((c) => /^(the interpreter|the standard library|subprocess|threads|asyncio|signals|sockets)/.test(c.name));
-  await step('python: the integration cases (standard library, subprocess, threads, asyncio, signals, sockets)', async () => {
+  // Representative browser worker/signal cases (docs/testing.md: WebKit threads); the full PY_CASES & PY_HTTP_CASES matrices run in python.test.ts.
+  const cases = PY_CASES.filter((c) => /^(threads|signals)/.test(c.name));
+  await step('python: threads and signals in browser workers', async () => {
     for (const c of cases) {
       const t0 = performance.now();
       const r = await sh(PY_VARS + c.script);
@@ -60,10 +57,9 @@ export default async function ({ page, step, assert, has, capture, type, expectO
     }
   });
 
-  // C extension modules (docs/dynamic-loading.md, 第 7 条): the modules of tests/programs/bin/py go into the box
-  // from here; an interpreter that cannot load them (an older demo/apps) skips this.
+  // C extension modules (docs/dynamic-loading.md, 第 7 条): trampoline + Asyncify fork representative checks; full suite runs in python-ext.test.ts.
   if (fs.readFileSync(path.join(root, 'demo/apps/python3.wasm')).includes('call_side')) {
-    await step('python: C extension modules: the call trampoline, threads, fork (and fork in a callback with Asyncify)', async () => {
+    await step('python: C extension modules: the call trampoline and fork in a callback with Asyncify', async () => {
       const bin = path.join(root, 'tests/programs/bin/py');
       const served = await serveHostFiles((p) => path.join(bin, p));
       try {
@@ -74,10 +70,8 @@ export default async function ({ page, step, assert, has, capture, type, expectO
       } finally {
         await served.close();
       }
-      const imp = await sh(`PYTHONPATH=${PY_EXT_DIR}/plain python3 -c 'import h5ext'`);
-      assert.equal(imp.code, 0, imp.out);
-      const cases = [...pyExtCases('plain').filter((c) => c.browser), ...pyExtCases('async').filter((c) => /fork/.test(c.name))];
-      for (const c of cases) {
+      const extCases = [pyExtCases('plain')[0], ...pyExtCases('async').filter((c) => /fork/.test(c.name))];
+      for (const c of extCases) {
         const t1 = performance.now();
         const r = await sh(c.script);
         assert.equal(r.code, 0, `${c.name}\n${r.out}`);
@@ -140,35 +134,5 @@ export default async function ({ page, step, assert, has, capture, type, expectO
       await sh('kill "$(cat /tmp/py/server.pid)"');
     }
     await page.waitForSelector(`#portals a[data-port="${PORT}"]`, { state: 'detached', timeout: 10000 });
-  });
-
-  const bundle = path.join(root, 'demo/apps/ca-certificates.crt');
-  const servers = ['/usr/bin/curl', '/usr/bin/tlsproxy'];
-  if (!fs.existsSync(bundle) || !(await has(servers[0])) || !(await has(servers[1]))) return;
-  await step('python: urllib, http.client, ssl and asyncio against the HTTP and HTTPS servers in the box', async () => {
-    const target = netTarget(process.env, (file) => fs.readFileSync(file, 'utf8'));
-    const write = (file, text) => page.evaluate(([f, t]) => window.h5box.writeFile(f, t), [file, text]);
-    if (!(await has('/etc/ssl/certs/ca-certificates.crt'))) {
-      await write('/etc/ssl/certs/ca-certificates.crt', fs.readFileSync(bundle, 'utf8'));
-    }
-    await write(`${NET_DIR}/http-fixture.sh`, fs.readFileSync(path.join(root, 'tests/integration/http-fixture.sh'), 'utf8'));
-    if (target.ca !== null) await write(`${NET_DIR}/ca.crt`, target.ca);
-    const vars = `set -e\n${netVars(target)}`;
-    try {
-      const setup = await sh(vars + netSetup(target, { git: false }));
-      assert.equal(setup.code, 0, setup.out);
-      for (const c of PY_HTTP_CASES) {
-        const r = await sh(`${PY_VARS}${vars}export HTTP HTTPS WRONG_NAME CA OTHER_CA\n${c.script}`);
-        assert.equal(r.code, 0, `${c.name}\n${r.out}`);
-        assert.equal(r.out, c.expected, c.name);
-      }
-    } finally {
-      await sh(NET_TEARDOWN);
-    }
-    if (target.local) {
-      for (const port of [18080, 18443]) {
-        await page.waitForSelector(`#portals a[data-port="${port}"]`, { state: 'detached', timeout: 10000 });
-      }
-    }
   });
 }
