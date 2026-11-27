@@ -842,15 +842,15 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
     },
     SYS_removexattr: (path) => {
       const r = call(K.fstatat_fixed, A.AT_FDCWD, str(path), 0);
-      return typeof r === 'number' ? r : -E.OPNOTSUPP;
+      return typeof r === 'number' ? r : -E.NODATA;
     },
     SYS_lremovexattr: (path) => {
       const r = call(K.fstatat_fixed, A.AT_FDCWD, str(path), A.AT_SYMLINK_NOFOLLOW);
-      return typeof r === 'number' ? r : -E.OPNOTSUPP;
+      return typeof r === 'number' ? r : -E.NODATA;
     },
     SYS_fremovexattr: (fd) => {
       const fl = n(K.fcntl, fd, A.F_GETFL, 0);
-      return fl < 0 ? fl : fl & A.O_PATH ? -E.BADF : -E.OPNOTSUPP;
+      return fl < 0 ? fl : fl & A.O_PATH ? -E.BADF : -E.NODATA;
     },
 
     // --- polling -------------------------------------------------------------------

@@ -264,8 +264,9 @@ with tempfile.NamedTemporaryFile() as f:
     for fn, want in (
         (lambda: os.getxattr(f.name, "user.a"), errno.ENODATA),
         (lambda: os.setxattr(f.name, "user.a", b"1"), errno.EOPNOTSUPP),
-        (lambda: os.removexattr(f.name, "user.a"), errno.EOPNOTSUPP),
-        (lambda: os.removexattr(f.fileno(), "user.a"), errno.EOPNOTSUPP),
+        (lambda: os.removexattr(f.name, "user.a"), errno.ENODATA),
+        (lambda: os.removexattr(f.fileno(), "user.a"), errno.ENODATA),
+        (lambda: os.removexattr(f.name, "user.a", follow_symlinks=False), errno.ENODATA),
     ):
         try:
             fn()
