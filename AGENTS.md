@@ -209,9 +209,10 @@ flowchart TB
 - 时钟：墙上时刻经 `BoxRealtime`、宿主时钟用 `hostNow()`（进程 Worker 载入映像前对到内核的）；时限用 `performance.now()`，跨线程的用墙上时刻。
 - V8 对别的线程增长共享内存是懒通知：回应前等别的线程看见（`growthSeen`），新线程实例化后 `memory.grow(0)`（改 `mm.ts` 时保住）；新进程的内存由内核线程建。
 - 浏览器里内核做完事空转 0.5 ms 再等门铃（`Platform.idleSpinMs`），改主循环要在三种浏览器各量 `git status` 与终端输出。
-- 合入 `main` 前 `npm run regress`（按改动）在 Node、Chromium、Firefox 全绿（本机只有 Chromium，其余在工作站）；发版前
-  `npm run regress -- full` 全绿，WebKit 只作记录；换浏览器镜像也跑 full，程序包只换个别程序则计划上加跑用它的文件。
+- 合入 `main` 前 `npm run regress`（按改动）全绿：Node、Chromium 在云端容器跑，Firefox 与编程序在工作站；发版前
+  `full` 全绿，WebKit 只作记录；换浏览器镜像也跑 full，程序包只换个别程序则计划上加跑用它的文件。
   失败不重试：先归类，testing.md 列的已知偶发才单独复跑那一道并记一次。测试读不经导入的文件：路径写字面量或加进 `RULES`。
+- 测试（11-27 定）：纯逻辑用例只在 Node 集成全跑，浏览器只留引擎与宿主差异的步骤；跑数不进门槛；测试镜像不压缩、共用一份；压测够用即可。
 - 许可证 Apache-2.0：浏览器产物只用宽松许可的依赖，copyleft 的只作为镜像里独立的、不入库的程序；新增第三方材料记进
   NOTICE；随 release 分发的程序附许可文本与清单，copyleft 组件的对应源码放同一个 release，链进去的自有源文件 `Apache-2.0 OR MIT`。
   不用 BrowserPod 的代码或资源，只依据公开资料；模型标识和个人信息不进提交、代码、文档。
@@ -219,8 +220,7 @@ flowchart TB
 - fetch 网络：头的取舍只改 `net/fetch-rules.ts` 的表；被拒回 403 加说明；注入的值与按主机的 `handler` 只在页面，按连接的
   真实主机选路；本次的 CA 只写易失文件；辅助进程端口登记 `internalPorts`、内存走 `rlimits`；请求记录只经 `onRecord`。
 - 工具链镜像以 Dockerfile 为准，合并后在工作站重建重编。wasm-ld 的 signature mismatch 当错误查，strip 保留 `target_features`。
-- 自带 C 程序只用 `tools/build-programs.mjs`。改 `userland/`、`tests/programs/` 后重跑并提交产物。
-- 程序包与盒内文本从 WSL 检出或 LF 的 `git archive` 构建。打包后用 `grep -Ic $'\r'` 核对文本。
+- 自带 C 程序只用 `tools/build-programs.mjs`，改后重跑并提交产物；程序包用 LF 的 `git archive` 构建，`grep -Ic $'\r'` 核对。
 - 浏览器测试：新步骤写成 `tests/e2e/steps/*.mjs`（默认导出 `async (ctx) => {}`），不直接改 run.mjs；不用 `page.route()`
   （放文件走 `host-files.mjs`）；测试程序不开 TCP 监听（演示页会预览每个端口），必须监听的结束时停服务器、确认 Portal 消失。
 - 外部存储（`fs/extfs.ts`）：改动经 `ExtFs.run` 按序交驱动；查找要异步时抛 `Restart`（整个调用重跑），抛前不得改任何东西；核对只用

@@ -277,6 +277,9 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
 - 下游报 BusyBox 的 `ls` 把中文名显示成 `???`（11-25）：BusyBox 的 Unicode 设定沿用 defconfig，`ls` 与交互 shell 把 U+02FF 以后的
   字符都显示成 `?`（GNU `ls`、bash 正常）。已改 `build-busybox.sh` 重编（875eca2），新的 `busybox.wasm` 在工作站
   `w10/apps-bbu.tgz`，随下一个带程序包的版本发出（[third-party-programs.md](third-party-programs.md)“下一个带程序包的版本要加的”）。
+- 测试与回归（项目所有者 11-27 定）：Node 与 Chromium 在云端容器跑，Firefox 与编程序在工作站；纯逻辑用例只在 Node 集成全跑、
+  浏览器只留引擎与宿主差异的步骤，跑数移出门槛，测试镜像不压缩且共用，压测减到够用。写成两份任务书：
+  [tasks/regress-harness.md](tasks/regress-harness.md)（回归脚本选得准、本地与工作站一致）、[tasks/test-diet.md](tasks/test-diet.md)（测试本身）。
 - frame 模式下键盘交接在负载下丢键（Firefox 的 webwin 4 次、Chromium 的 foot 1 次）：写成任务书
   [tasks/frame-focus-flakes.md](tasks/frame-focus-flakes.md)，11-27 交给一台 2 核云主机上的帮手。
 - 接着做：盒里页面与控制面分源。应用包第 2–6 步（[app-packages.md](app-packages.md)“分步”）项目所有者 11-27 说晚点再说。
