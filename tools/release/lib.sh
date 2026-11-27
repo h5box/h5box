@@ -154,16 +154,35 @@ lock() {
     END { out() }'
 }
 
-# rustlocks <toolchain archives> <sources.tsv> <source root>: program and its Cargo.lock or enclosing archive.
+# rustlocks <toolchain archives> <sources.tsv> <source root>: program and its Cargo.lock or enclosing archive (a
+# cargo line with a patch: that lockfile patched, in $TMPD).
 rustlocks() {
   awk -F '\t' '$4 == "rust" && $7 != "-" && !seen[$1]++ { print $1 "\t" $7 "\t" $5 }' "$2" | while IFS="$(printf '\t')" read -r recipe component url; do
     printf '%s\t%s\n' "$recipe" "$3/upstream/$component/${url##*/}"
   done
-  rows cargo | while IFS="$(printf '\t')" read -r name commit path; do
-    case $path in upstream/*) printf '%s\t%s/%s\n' "$name" "$3" "$path" ;;
-      *) printf '%s\t%s/%s\n' "$name" "$(tc "$1" "$commit")" "$path" ;;
-    esac
+  rows cargo | while IFS="$(printf '\t')" read -r name commit path patch; do
+    case $path in upstream/*) f=$3/$path ;; *) f=$(tc "$1" "$commit")/$path ;; esac
+    if [ -n "$patch" ] && [ "$patch" != - ]; then
+      # check.sh: a source archive that an omit line moved is in archive/.
+      [ -e "$f" ] || [ -z "${A:-}" ] || f=$A/${f#"$3/"}
+      mkdir -p "$TMPD/lock-$name"
+      patchlock "$f" "$(tc "$1" "$commit")/$patch" "$TMPD/lock-$name/Cargo.lock"
+      f=$TMPD/lock-$name/Cargo.lock
+    fi
+    printf '%s\t%s\n' "$name" "$f"
   done
+}
+
+# patchlock <sdist or Cargo.lock> <patch> <out>: its Cargo.lock with the patch's hunks for Cargo.lock applied (a
+# recipe's patch that adds dependencies before cargo fetches them changes the lockfile the build links by).
+patchlock() {
+  rm -rf "$TMPD/patchlock" && mkdir "$TMPD/patchlock"
+  case $1 in */Cargo.lock) cp "$1" "$TMPD/patchlock/Cargo.lock" ;; *) tar -xOf "$1" "$(top "$1")/Cargo.lock" > "$TMPD/patchlock/Cargo.lock" ;; esac
+  awk '/^diff --git / { on = ($3 == "a/Cargo.lock") } on' "$2" > "$TMPD/patchlock/lock.patch"
+  [ -s "$TMPD/patchlock/lock.patch" ] || { echo "$2 does not change Cargo.lock" >&2; return 1; }
+  patch --batch --forward --fuzz=0 --quiet -d "$TMPD/patchlock" -p1 < "$TMPD/patchlock/lock.patch"
+  mv "$TMPD/patchlock/Cargo.lock" "$3"
+  rm -rf "$TMPD/patchlock"
 }
 
 # rustdeps <crates.txt> <parsed lock>: name, version, licence, source, checksum of each crate in the build.

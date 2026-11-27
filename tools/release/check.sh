@@ -31,7 +31,7 @@ BIN=h5box-apps-$V
 SRC=h5box-apps-$V-source
 tab=$(printf '\t')
 PREV=$(cd "${RELEASE_PREV:?the previous release's stage/}" && pwd)
-P=${RELEASE_PREV_VERSION:-0.4.0}
+P=${RELEASE_PREV_VERSION:-0.5.0}
 cd "$R"
 sha256sum -c SHA256SUMS
 rm -rf "$T" && mkdir "$T"
@@ -263,10 +263,11 @@ sed -n 's|^rust/crates/\(.*\)\.crate$|\1|p' "$TMPD/omitted" | while read -r nv; 
   [ "$(spdx "$l")" = 1 ] || fail "rust/crates/$nv.crate is omitted, but its licence is $l"
 done
 # Nothing goes missing: each file of the previous release's source attachment (but patches/ and what stage.sh makes
-# anew or drops by name, work/skip.list) and each source this release adds (up lines, the wheels' sources, the crates)
+# anew or drops by name, work/skip.list) and of its archive/, and each source this release adds (up lines, the wheels' sources, the crates)
 # is in the source attachment or in archive/.
 {
   (cd "$PREV/h5box-apps-$P-source" && find . \( -type f -o -type l \) ! -path './patches/*') | grep -v -x -F -f "$R/work/skip.list" | sed 's|^\./||'
+  [ ! -f "$PREV/../archive/SHA256SUMS" ] || cut -c67- "$PREV/../archive/SHA256SUMS"
   { program_srcs; rows part; } | awk -F '\t' '{ print "upstream/" $1 "/" $2 }'
   awk -F '\t' '$7 != "-" { n = split($5, u, "/"); print "upstream/" $7 "/" u[n] }' "$TMPD/sources.tsv"
   cat "$TMPD/added"
