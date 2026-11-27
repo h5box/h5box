@@ -75,10 +75,10 @@ h5box-apps-@VERSION@-source/
 | `gles2-demo.wasm`、`es2gears.wasm`、`sdl3-gl-demo.wasm`、`raylib-demo.wasm`、`imgui-demo.wasm`、`imgui-wgpu-demo.wasm`、`wgpu-triangle.wasm`、`wgpu-compute.wasm` | khronos、mesa-demos、sdl3、raylib、imgui、webgpu-headers、wayland、wayland-protocols、libxkbcommon、llvm、wali-musl（各自用到哪些见 THIRD-PARTY.md） | `h5box/toolchain-1f2a3dd.tar.gz` |
 | `gles3-check.wasm` | khronos、wayland、wayland-protocols、wali-musl | `h5box/toolchain-66c0061.tar.gz` |
 | `wgpu-windows.wasm` | webgpu-headers、wayland、wayland-protocols、wali-musl | `h5box/toolchain-b2ce038.tar.gz` |
-| `wgpu-rs-triangle.wasm`、`wgpu-rs-triangle-webgpu.wasm`、`wgpu-rs-triangle-both.wasm`、`wgpu-rs-compute.wasm` | rust、webgpu-headers、khronos、wayland、libxkbcommon、wali-musl、以及 `rust/crates/`（`rust/<程序>.crates.txt`） | `h5box/toolchain-8cf1947.tar.gz` |
+| `wgpu-rs-triangle.wasm`、`wgpu-rs-triangle-webgpu.wasm`、`wgpu-rs-triangle-both.wasm`、`wgpu-rs-compute.wasm` | rust、webgpu-headers、khronos、wayland、libxkbcommon、wali-musl、以及 `rust/crates/`（`rust/<程序>.crates.txt`） | `h5box/toolchain-063ca2e.tar.gz` |
 | `foot.desktop` | foot | `h5box/toolchain-68d1d92.tar.gz` |
-| `egui-glow-demo.wasm`、`egui-wgpu-demo.wasm` 与对应桌面文件 | rust、khronos、wayland、libxkbcommon、wali-musl 与 `rust/egui-*-demo.crates.txt` 列出的原始 crate | `h5box/toolchain-5a0deae.tar.gz` |
-| `egui-webgpu-demo.wasm`、`egui-webgpu-gl-demo.wasm` 与对应桌面文件 | rust、webgpu-headers、khronos（`-gl` 那版）、wayland、libxkbcommon、wali-musl 与 `rust/egui-webgpu*-demo.crates.txt` 列出的原始 crate | `h5box/toolchain-6ea9ca7.tar.gz` |
+| `egui-glow-demo.wasm`、`egui-wgpu-demo.wasm` 与对应桌面文件 | rust、khronos、wayland、libxkbcommon、wali-musl 与 `rust/egui-*-demo.crates.txt` 列出的原始 crate | `h5box/toolchain-063ca2e.tar.gz` |
+| `egui-webgpu-demo.wasm`、`egui-webgpu-gl-demo.wasm` 与对应桌面文件 | rust、webgpu-headers、khronos（`-gl` 那版）、wayland、libxkbcommon、wali-musl 与 `rust/egui-webgpu*-demo.crates.txt` 列出的原始 crate | `h5box/toolchain-063ca2e.tar.gz` |
 | `wl-copy.wasm`、`wl-paste.wasm` | wl-clipboard-rs（上游地址与摘要见 THIRD-PARTY.md）、rust、wali-musl 与 `rust/wl-*.crates.txt` 列出的原始 crate | `h5box/toolchain-8ad6f03.tar.gz` |
 | `wordcraft.wasm`、`wordcraft-cli.wasm`、`wordcraft.desktop`、`wordcraft.svg` | wordcraft、craft-libs、craft-i18n、craft-fonts、storytold-egui、storytold-winit、vectorcraft、winprint、harfbuzz-subset。依赖与许可详见 `rust/wordcraft*.crates.txt` 和 `rust/git-crates.tsv` | `h5box/toolchain-@WORDCRAFT_COMMIT@.tar.gz`、`h5box/h5box-@WORDCRAFT_COMMIT@.tar.gz` |
 | `gridcraft.wasm`、`gridcraft-cli.wasm`、`gridcraft.desktop`、`gridcraft.svg` | gridcraft、craft-libs、storytold-egui、storytold-winit、vectorcraft、winprint。依赖与许可详见 `rust/gridcraft*.crates.txt` 和 `rust/git-crates.tsv` | `h5box/toolchain-@GRIDCRAFT_COMMIT@.tar.gz`、`h5box/h5box-@GRIDCRAFT_COMMIT@.tar.gz` |
