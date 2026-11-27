@@ -4,7 +4,8 @@
 // them) and the cache schema version. Stored under node_modules/.cache/h5box-test-images/ so
 // Node integration processes and browser lanes (including parallel containers under
 // regress:docker) reuse the same prebuilt images without hand-listing inputs or repeating zlib-9
-// compression and matplotlib font scans.
+// compression and matplotlib font scans. A hit refreshes the file's time; after a write the least
+// recently used images go until the directory is within H5BOX_TEST_IMAGE_CACHE_MB (default 1024).
 
 import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
@@ -18,7 +19,8 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const CACHE_DIR = path.join(root, 'node_modules/.cache/h5box-test-images');
 const CACHE_VERSION = 'v3';
 const BUILDERS = ['tools/mkimage.mjs', 'tools/mkrootfs.mjs'];
-const STALE_MS = 24 * 60 * 60 * 1000;
+/** The cache directory's size limit in bytes (H5BOX_TEST_IMAGE_CACHE_MB, default 1 GiB). */
+export const CACHE_MAX_BYTES = Number(process.env.H5BOX_TEST_IMAGE_CACHE_MB || 1024) * 1024 * 1024;
 
 export interface CachedImageOptions {
   /** Short prefix for the cache file name (e.g. "rootfs", "foot", "gl"). */
@@ -90,19 +92,32 @@ export function entriesDigest(entries: ImageSpecEntry[], mtime: number, fontCach
   return h.digest('hex').slice(0, 16);
 }
 
-/** Removes stale cache files for `label` older than 24 h relative to `freshFile`. */
-function pruneOld(cacheDir: string, label: string, freshFile: string): void {
+/** Marks a cached image as just used (its mtime), for pruneCache. */
+function touch(file: string): void {
   try {
-    const freshMtime = fs.statSync(freshFile).mtimeMs;
-    const prefix = `${label}-`;
-    for (const name of fs.readdirSync(cacheDir)) {
-      if (!name.startsWith(prefix) || !name.endsWith('.h5img')) continue;
-      const full = path.join(cacheDir, name);
-      if (full === freshFile) continue;
-      const st = fs.statSync(full, { throwIfNoEntry: false });
-      if (st && freshMtime - st.mtimeMs > STALE_MS) fs.rmSync(full, { force: true });
-    }
+    const now = new Date();
+    fs.utimesSync(file, now, now);
   } catch {}
+}
+
+/**
+ * Deletes the least recently used images (oldest mtime first) of `cacheDir` until the images there take at most
+ * `maxBytes`; `keep` (the one just written) stays whatever its size.
+ */
+export function pruneCache(cacheDir: string, keep: string, maxBytes = CACHE_MAX_BYTES): void {
+  const images = fs
+    .readdirSync(cacheDir)
+    .filter((name) => name.endsWith('.h5img'))
+    .map((name) => ({ file: path.join(cacheDir, name), st: fs.statSync(path.join(cacheDir, name), { throwIfNoEntry: false }) }))
+    .filter((i) => i.st !== undefined)
+    .sort((a, b) => a.st!.mtimeMs - b.st!.mtimeMs);
+  let total = images.reduce((n, i) => n + i.st!.size, 0);
+  for (const { file, st } of images) {
+    if (total <= maxBytes) break;
+    if (file === keep) continue;
+    fs.rmSync(file, { force: true });
+    total -= st!.size;
+  }
 }
 
 /**
@@ -126,7 +141,10 @@ async function resolveImage(opts: CachedImageOptions): Promise<ResolvedImage> {
 
   const key = `${opts.label}-${entriesDigest(entries, mtime, wantFontCache, await keyInputs())}`;
   const cacheFile = path.join(cacheDir, `${key}.h5img`);
-  if (fs.existsSync(cacheFile)) return { cached: true, file: cacheFile };
+  if (fs.existsSync(cacheFile)) {
+    touch(cacheFile);
+    return { cached: true, file: cacheFile };
+  }
 
   const flightKey = `${cacheDir}\0${key}`;
   let pending = inFlight.get(flightKey);
@@ -151,7 +169,7 @@ async function resolveImage(opts: CachedImageOptions): Promise<ResolvedImage> {
       try {
         writeImage(tmp, { entries, mtime, level: 0 });
         fs.renameSync(tmp, cacheFile);
-        pruneOld(cacheDir, opts.label, cacheFile);
+        pruneCache(cacheDir, cacheFile);
       } finally {
         fs.rmSync(tmp, { force: true });
       }

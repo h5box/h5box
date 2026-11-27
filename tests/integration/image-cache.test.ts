@@ -1,11 +1,12 @@
-// The shared test image cache (image-cache.ts): what its key reads.
+// The shared test image cache (image-cache.ts): what its key reads, and how big it may grow.
 
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { keyInputs } from './image-cache.ts';
+import { cachedRootfsImage, keyInputs, pruneCache } from './image-cache.ts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
@@ -27,5 +28,55 @@ describe('the test image cache key', () => {
     assert.ok(graph.has('src/kernel/fs/image.ts'));
     assert.deepEqual(inputs, [...graph].sort());
     assert.ok(!inputs.includes('src/node/index.ts'), 'mkrootfs imports the kernel only dynamically');
+  });
+});
+
+describe('the test image cache directory', () => {
+  /** Images of 100 bytes each, used at the given seconds (their mtime), and a file that is no image. */
+  const fill = (used: Record<string, number>) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'h5box-image-cache-'));
+    for (const [name, t] of Object.entries(used)) {
+      fs.writeFileSync(path.join(dir, name), Buffer.alloc(100));
+      fs.utimesSync(path.join(dir, name), t, t);
+    }
+    fs.writeFileSync(path.join(dir, 'notes.txt'), Buffer.alloc(1000));
+    return dir;
+  };
+  const left = (dir: string) => fs.readdirSync(dir).sort();
+
+  it('drops the least recently used images until it is within the limit, other files left alone', () => {
+    const dir = fill({ 'a.h5img': 4000, 'b.h5img': 1000, 'c.h5img': 3000, 'd.h5img': 2000 });
+    try {
+      pruneCache(dir, path.join(dir, 'a.h5img'), 250);
+      assert.deepEqual(left(dir), ['a.h5img', 'c.h5img', 'notes.txt']);
+      pruneCache(dir, path.join(dir, 'a.h5img'), 1000);
+      assert.deepEqual(left(dir), ['a.h5img', 'c.h5img', 'notes.txt']);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('marks an image used when it is hit, so that it goes after the ones not used since', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'h5box-image-cache-'));
+    try {
+      const first = await cachedRootfsImage({ label: 'small', cacheDir: dir });
+      const [name] = left(dir);
+      fs.utimesSync(path.join(dir, name), 1000, 1000);
+      assert.deepEqual(await cachedRootfsImage({ label: 'small', cacheDir: dir }), first);
+      assert.deepEqual(left(dir), [name]);
+      assert.ok(fs.statSync(path.join(dir, name)).mtimeMs > Date.now() - 60_000);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps the image just written, even the least recently used or over the limit alone', () => {
+    const dir = fill({ 'a.h5img': 1000, 'b.h5img': 2000 });
+    try {
+      pruneCache(dir, path.join(dir, 'a.h5img'), 50);
+      assert.deepEqual(left(dir), ['a.h5img', 'notes.txt']);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
