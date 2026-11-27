@@ -341,6 +341,53 @@ describe('an image of some programs (docs/images.md)', () => {
     assert.match(bare.warnings.join('\n'), /fonts-office\.tar\.gz/);
   });
 
+  it('GridCraft desktop wants CJK and office fonts without foot-data; CLI is standalone (NAMED_ONLY)', async () => {
+    const d = dir({
+      'bash.wasm': 'b',
+      'foot.wasm': 'f',
+      'foot-data.tar.gz': { 'etc/fonts/fonts.conf': 'base' },
+      'fonts-noto-sans-sc.tar.gz': { 'usr/share/fonts/noto-sans-sc/NotoSansSC-Regular.otf': 'sc' },
+      'fonts-office.tar.gz': {
+        'etc/fonts/conf.d/65-office-fonts.conf': 'aliases',
+        'usr/share/fonts/office/carlito/OFL.txt': 'licence',
+      },
+      'gridcraft.wasm': 'g',
+      'gridcraft-cli.wasm': 'gc',
+      'gridcraft.desktop': '[Desktop Entry]\nType=Application\nName=GridCraft\nExec=gridcraft %F\n',
+      'gridcraft.svg': '<svg/>',
+    });
+    const defaults = await build(d);
+    assert.ok(!defaults.paths.has('/usr/bin/gridcraft'));
+    assert.ok(!defaults.paths.has('/usr/bin/gridcraft-cli'));
+    assert.ok(!defaults.paths.has('/usr/share/applications/gridcraft.desktop'));
+
+    const desktop = await build(d, ['bash', 'gridcraft']);
+    assert.ok(desktop.paths.has('/usr/bin/gridcraft'));
+    assert.ok(!desktop.paths.has('/usr/bin/foot'));
+    assert.ok(desktop.paths.has('/usr/share/fonts/noto-sans-sc/NotoSansSC-Regular.otf'));
+    assert.ok(desktop.paths.has('/usr/share/fonts/office/carlito/OFL.txt'));
+    assert.ok(desktop.paths.has('/usr/share/applications/gridcraft.desktop'));
+    assert.ok(desktop.paths.has('/etc/skel/Desktop/gridcraft.desktop'));
+    assert.ok(desktop.paths.has('/usr/share/icons/hicolor/scalable/apps/gridcraft.svg'));
+    assert.deepEqual(desktop.warnings, []);
+
+    const cli = await build(d, ['bash', 'gridcraft-cli']);
+    assert.ok(cli.paths.has('/usr/bin/gridcraft-cli'));
+    assert.ok(!cli.paths.has('/usr/bin/gridcraft'));
+    assert.ok(!cli.paths.has('/usr/bin/foot'));
+    assert.ok(!cli.paths.has('/etc/fonts/fonts.conf'));
+    assert.ok(!cli.paths.has('/usr/share/fonts/noto-sans-sc/NotoSansSC-Regular.otf'));
+    assert.ok(!cli.paths.has('/usr/share/fonts/office/carlito/OFL.txt'));
+    assert.deepEqual(cli.warnings, []);
+
+    const bare = await build(dir({ 'bash.wasm': 'b', 'gridcraft.wasm': 'g' }), ['bash', 'gridcraft']);
+    assert.ok(bare.paths.has('/usr/bin/gridcraft'));
+    const warn = bare.warnings.join('\n');
+    assert.match(warn, /fonts-noto-sans-sc\.tar\.gz/);
+    assert.match(warn, /fonts-office\.tar\.gz/);
+    assert.doesNotMatch(warn, /foot-data\.tar\.gz/);
+  });
+
   it('display demos and clipboard commands: only when named (NAMED_ONLY)', async () => {
     const programs = [
       'lvgl-demo', 'gles2-demo', 'gles3-check', 'es2gears', 'sdl3-gl-demo', 'raylib-demo', 'imgui-demo', 'wgpu-triangle',

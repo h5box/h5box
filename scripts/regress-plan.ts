@@ -55,7 +55,7 @@ export const USES: Record<string, { bundles: string[]; source: RegExp }> = {
   webwin: { bundles: ['webwin.js'], source: /web ?windows?\b|\bwebwin/i },
   // A process's GPU worker, which a program that draws with OpenGL ES or WebGPU starts (each such program says so in its
   // name or its step), and its WebGPU.
-  gpu: { bundles: ['gpu.worker.js'], source: /gpu|gles|opengl|\begl\b|webgl|es2gears|raylib|imgui|egui|sdl3-gl|wordcraft/i },
+  gpu: { bundles: ['gpu.worker.js'], source: /gpu|gles|opengl|\begl\b|webgl|es2gears|raylib|imgui|egui|sdl3-gl|wordcraft|gridcraft/i },
   webgpu: { bundles: ['gpu.webgpu.js'], source: /webgpu|wgpu/i },
   audio: { bundles: ['audio.js', 'audio.worklet.js'], source: /\.audio\.\w|\baudio\.js\b|\/dev\/dsp\b/ },
 };

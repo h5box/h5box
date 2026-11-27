@@ -78,6 +78,7 @@ export const NAMED_ONLY = new Set([
   'egui-glow-demo.wasm', 'egui-wgpu-demo.wasm', 'egui-webgpu-demo.wasm', 'egui-webgpu-gl-demo.wasm',
   'fonts-noto-sans-sc.tar.gz', 'fonts-office.tar.gz', 'wl-copy.wasm', 'wl-paste.wasm',
   'wordcraft.wasm', 'wordcraft-cli.wasm',
+  'gridcraft.wasm', 'gridcraft-cli.wasm',
 ]);
 
 /** Files without which a part of a program does not work: the image has the program all the same. */
@@ -88,6 +89,7 @@ export const WANTS = {
   'node.jsexe': [CA],
   'wordcraft.wasm': DOCUMENT_FONTS,
   'wordcraft-cli.wasm': DOCUMENT_FONTS,
+  'gridcraft.wasm': ['fonts-noto-sans-sc.tar.gz', 'fonts-office.tar.gz'],
   ...Object.fromEntries(ON_DEMAND.filter((l) => l.app && l.data).map((l) => [`${l.app}.wasm`, [`${l.data}.tar.gz`]])),
 };
 
