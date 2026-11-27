@@ -71,7 +71,7 @@ for f in node.jsexe node-amaro.js; do
   cp -p "$IN/node/$f" "$BIN/apps/$f"
 done
 cmp -s "$IN/node/npm.tar.gz" "$BIN/apps/npm.tar.gz" || { echo "node/npm.tar.gz differs from the package's" >&2; exit 1; }
-echo "apps/node.jsexe, node-amaro.js: built from $NODE_COMMIT's tree (the regression's), not $P's; npm.tar.gz the same as $P's"
+echo "apps/node.jsexe, node-amaro.js: built from $NODE_COMMIT's tree (the regression's), not $P's; npm.tar.gz the same as the package's"
 (cd "$BIN/apps" && find . -type f | sed 's|^\./||' | LC_ALL=C sort | xargs -d '\n' sha256sum) > apps.sha256
 nfiles=$(wc -l < apps.sha256)
 
