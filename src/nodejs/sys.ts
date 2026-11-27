@@ -101,8 +101,7 @@ export class Sys {
    */
   onInterrupt: (() => void) | null = null;
 
-  /** A synchronous call. Results are plain values (byte arrays are copies); errors are negative errnos. */
-  call(nr: number, ...args: KValue[]): KValue {
+  private callArgs(nr: number, args: KValue[]): KValue {
     const p = this.pending;
     if (p && !p.done) {
       this.cancelWait();
@@ -115,6 +114,11 @@ export class Sys {
       if (r !== -E.INTR || !this.onInterrupt) return r;
       this.onInterrupt();
     }
+  }
+
+  /** A synchronous call. Results are plain values (byte arrays are copies); errors are negative errnos. */
+  call(nr: number, ...args: KValue[]): KValue {
+    return this.callArgs(nr, args);
   }
 
   /**
@@ -132,7 +136,7 @@ export class Sys {
 
   /** A call whose only successful result is a number. */
   n(nr: number, ...args: KValue[]): number {
-    return this.call(nr, ...args) as number;
+    return this.callArgs(nr, args) as number;
   }
 
   /**
@@ -174,7 +178,11 @@ function copy(v: KValue): KValue {
     return v;
   }
   if (v !== null && typeof v === 'object') {
-    for (const k of Object.keys(v)) v[k] = copy(v[k]);
+    const keys = Object.keys(v);
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      v[k] = copy(v[k]);
+    }
   }
   return v;
 }

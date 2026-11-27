@@ -295,6 +295,12 @@ function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void 
       configurable: true,
     });
   }
+  Object.defineProperty(globalThis, Symbol.toStringTag, {
+    value: 'global',
+    writable: true,
+    enumerable: false,
+    configurable: true,
+  });
 
   // Node waits for WebAssembly compiled off the main thread (the platform's
   // tasks): so does the loop, while the host compiles. compileStreaming and

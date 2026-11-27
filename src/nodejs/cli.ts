@@ -118,7 +118,7 @@ function defaults(): Record<string, unknown> {
     '--experimental-wasm-modules': false,
     '--experimental-web-worker': false,
     '--experimental-websocket': true,
-    '--experimental-webstorage': false,
+    '--experimental-webstorage': haveNative(),
     '--expose-internals': false,
     '--extra-info-on-fatal-exception': true,
     '--force-async-hooks-checks': true,
@@ -245,6 +245,7 @@ function defaults(): Record<string, unknown> {
     '--watch-kill-signal': 'SIGTERM',
     '--watch-path': [],
     '--watch-preserve-output': false,
+    '--webstorage': haveNative(),
     '--zero-fill-buffers': false,
     // Internal presence markers queried via getOptionValue('[...]').
     '[has_bench_samples]': false,
@@ -277,6 +278,7 @@ const LINKED_ALIASES: [string, string][] = [
   ['--experimental-strip-types', '--strip-types'],
   ['--experimental-async-context-frame', '--async-context-frame'],
   ['--experimental-permission', '--permission'],
+  ['--experimental-webstorage', '--webstorage'],
   ['--enable-network-family-autoselection', '--network-family-autoselection'],
 ];
 

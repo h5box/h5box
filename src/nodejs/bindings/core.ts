@@ -711,6 +711,15 @@ export function createAsyncWrapBinding(rt: Runtime): Binding {
       return offset > 0;
     },
     executionAsyncResource: (index: number) => binding.execution_async_resources[index],
+    emitInit(type: string, resource: object): number {
+      const asyncId = ++asyncIdFields[constants.kAsyncIdCounter];
+      const def = asyncIdFields[constants.kDefaultTriggerAsyncId];
+      const triggerAsyncId = def > 0 ? def : asyncIdFields[constants.kExecutionAsyncId];
+      if (asyncHookFields[constants.kInit] > 0 && hooks) {
+        hooks.init(asyncId, type, triggerAsyncId, resource, false);
+      }
+      return asyncId;
+    },
   };
   return binding;
 }

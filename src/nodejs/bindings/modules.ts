@@ -91,10 +91,16 @@ function collectBindingNames(p: AnyObject, out: Set<string>): void {
       out.add(p.name);
       break;
     case 'ObjectPattern':
-      for (const prop of p.properties) collectBindingNames(prop.type === 'RestElement' ? prop.argument : prop.value, out);
+      for (let i = 0; i < p.properties.length; i++) {
+        const prop = p.properties[i];
+        collectBindingNames(prop.type === 'RestElement' ? prop.argument : prop.value, out);
+      }
       break;
     case 'ArrayPattern':
-      for (const e of p.elements) if (e) collectBindingNames(e, out);
+      for (let i = 0; i < p.elements.length; i++) {
+        const e = p.elements[i];
+        if (e) collectBindingNames(e, out);
+      }
       break;
     case 'RestElement':
       collectBindingNames(p.argument, out);
@@ -110,11 +116,13 @@ function collectVarNames(node: AnyObject | null | undefined, out: Set<string>): 
   if (!node || typeof node !== 'object') return;
   switch (node.type) {
     case 'VariableDeclaration':
-      if (node.kind === 'var') for (const d of node.declarations) collectBindingNames(d.id, out);
+      if (node.kind === 'var') {
+        for (let i = 0; i < node.declarations.length; i++) collectBindingNames(node.declarations[i].id, out);
+      }
       break;
     case 'Program':
     case 'BlockStatement':
-      for (const s of node.body) collectVarNames(s, out);
+      for (let i = 0; i < node.body.length; i++) collectVarNames(node.body[i], out);
       break;
     case 'IfStatement':
       collectVarNames(node.consequent, out);
@@ -136,7 +144,10 @@ function collectVarNames(node: AnyObject | null | undefined, out: Set<string>): 
       collectVarNames(node.body, out);
       break;
     case 'SwitchStatement':
-      for (const c of node.cases) for (const s of c.consequent) collectVarNames(s, out);
+      for (let i = 0; i < node.cases.length; i++) {
+        const cons = node.cases[i].consequent;
+        for (let j = 0; j < cons.length; j++) collectVarNames(cons[j], out);
+      }
       break;
     case 'TryStatement':
       collectVarNames(node.block, out);
@@ -209,8 +220,9 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
     value: (context: AnyObject, names: string[], on: boolean) => {
       const hidden = proxyHidden.get(context);
       if (!hidden) return;
-      if (on) for (const n of names) hidden.add(n);
-      else hidden.clear();
+      if (on) {
+        for (let i = 0; i < names.length; i++) hidden.add(names[i]);
+      } else hidden.clear();
     },
     configurable: true,
   });
@@ -277,7 +289,9 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
     const fns: string[] = [];
     let afterDirectives = 0;
     let inDirectives = true;
-    for (const stmt of ast.body as AnyObject[]) {
+    const body = ast.body as AnyObject[];
+    for (let i = 0; i < body.length; i++) {
+      const stmt = body[i];
       if (inDirectives && stmt.type === 'ExpressionStatement' && typeof stmt.directive === 'string') {
         afterDirectives = stmt.end;
       } else {
@@ -289,13 +303,13 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
         collectVarNames(stmt, vars);
       }
     }
-    for (const name of vars) {
+    vars.forEach((name) => {
       if (!Object.prototype.hasOwnProperty.call(sandbox, name)) {
         try {
           Object.defineProperty(sandbox, name, { value: undefined, writable: true, enumerable: true, configurable: false });
         } catch {}
       }
-    }
+    });
     if (fns.length === 0) return code;
     const list = JSON.stringify(fns);
     const assigns = fns.map((n) => `this[${JSON.stringify(n)}]=${n}`).join(',');

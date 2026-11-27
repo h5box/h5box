@@ -3,13 +3,13 @@
 // destructures it still loads; using what is missing fails at that point.
 // The modules of those start-up does not use are compiled then too (lazy.ts).
 
-import * as A from '../../shared/abi.ts';
 import { getCLIOptionsInfo, splitNodeOptions, type CommandLine } from '../cli.ts';
 import type { AnyObject, Binding, Runtime } from '../runtime.ts';
 import { errmessage, errname, errorMap, uvConstants } from '../uv.ts';
 import { createAsyncContextFrameBinding } from '../asynccontext.ts';
 import { lazy } from '../lazy.ts';
 import { createBlobBinding } from './blob.ts';
+import { createBlockListBinding } from './blocklist.ts';
 import { createBufferBinding, createEncodingBinding, createStringDecoderBinding } from './buffer.ts';
 import type * as Cares from './cares.ts';
 import type * as Crypto from './crypto.ts';
@@ -56,6 +56,7 @@ import { createIpcSerdesBinding, createSerdesBinding } from './serdes.ts';
 import type * as Sqlite from './sqlite.ts';
 import { createUrlBinding } from './url.ts';
 import type * as Wasi from './wasi.ts';
+import { createWebStorageBinding } from './webstorage.ts';
 import { createWorkerBinding } from './worker.ts';
 import type * as Zlib from './zlib.ts';
 
@@ -210,7 +211,8 @@ export function createBindings(rt: Runtime, hooks: BuiltinsHooks): Bindings {
         }
       },
     }),
-    block_list: () => ({ AF_INET: A.AF_INET, AF_INET6: A.AF_INET6, BlockList: class BlockList {}, SocketAddress: class SocketAddress {} }),
+    block_list: createBlockListBinding,
+    webstorage: () => createWebStorageBinding(rt),
     ...createModuleBindings(rt),
   };
 

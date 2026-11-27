@@ -333,7 +333,14 @@ export class Loop {
     if (this.sys.signalPending()) this.takeSignals();
     while (this.takenSignals.length > 0) {
       const signo = this.takenSignals.shift()!;
-      for (const cb of [...(this.signals.get(signo) ?? [])]) this.invoke(() => (this.signalFrames.get(cb) ?? cb)(signo));
+      const listeners = this.signals.get(signo);
+      if (!listeners || listeners.size === 0) continue;
+      const copy: ((s: number) => void)[] = [];
+      listeners.forEach((cb) => copy.push(cb));
+      for (let i = 0; i < copy.length; i++) {
+        const cb = copy[i];
+        this.invoke(() => (this.signalFrames.get(cb) ?? cb)(signo));
+      }
     }
   }
 
