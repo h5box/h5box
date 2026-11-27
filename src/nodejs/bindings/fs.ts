@@ -374,6 +374,359 @@ export function createFsBinding(rt: Runtime): Binding {
     check(sys.n(K.utimensat, A.AT_FDCWD, pathString(path), [atime * 1000, 0, mtime * 1000, 0], flags), syscall, path);
   };
 
+  // --- fs.cp / fs.cpSync bindings ------------------------------------------------------------
+
+  const SPECIAL_FILE = Symbol('specialFile');
+  const cpError = (codeName: string, info: AnyObject): Error => new (rt.require('internal/errors').codes[codeName])(info);
+  const cpErrno = (): Record<string, number> => rt.binding('constants').os.errno;
+  const areIdentical = (a: KStat, b: KStat): boolean => Boolean(b.ino && b.dev && b.ino === a.ino && b.dev === a.dev);
+  const statOrNull = (p: string, follow: boolean, syscall: string): KStat | null => {
+    const r = sys.call(K.fstatat, A.AT_FDCWD, p, follow ? 0 : A.AT_SYMLINK_NOFOLLOW);
+    if (r === -2 /* ENOENT */) return null;
+    return check(r, syscall, p) as KStat;
+  };
+  const isSrcSubdir = (src: string, dest: string): boolean => {
+    const { resolve } = rt.require('path');
+    const srcArr = (resolve(src) as string).split('/').filter(Boolean);
+    const destArr = (resolve(dest) as string).split('/').filter(Boolean);
+    return srcArr.every((part, i) => destArr[i] === part);
+  };
+  const checkParentPaths = (src: string, srcStat: KStat, dest: string): void => {
+    const { dirname, parse, resolve } = rt.require('path');
+    const srcParent = resolve(dirname(src));
+    let cur = dest;
+    for (;;) {
+      const destParent = resolve(dirname(cur));
+      if (destParent === srcParent || destParent === parse(destParent).root) return;
+      const destStat = statOrNull(destParent, true, 'stat');
+      if (!destStat) return;
+      if (areIdentical(srcStat, destStat)) {
+        throw cpError('ERR_FS_CP_EINVAL', {
+          message: `cannot copy ${src} to a subdirectory of self ${cur}`,
+          path: cur,
+          syscall: 'cp',
+          errno: cpErrno().EINVAL,
+          code: 'EINVAL',
+        });
+      }
+      cur = destParent;
+    }
+  };
+  const cpCheckPaths = (src: unknown, dest: unknown, dereference: boolean, recursive: boolean): void => {
+    const srcStr = pathString(src);
+    const destStr = pathString(dest);
+    const statSyscall = dereference ? 'stat' : 'lstat';
+    const srcStat = stat(srcStr, dereference, statSyscall);
+    const destStat = statOrNull(destStr, dereference, statSyscall);
+    const srcType = srcStat.mode & A.S_IFMT;
+    const srcIsDir = srcType === A.S_IFDIR;
+    const destIsDir = destStat !== null && (destStat.mode & A.S_IFMT) === A.S_IFDIR;
+    const en = cpErrno();
+    if (destStat) {
+      if (areIdentical(srcStat, destStat)) {
+        throw cpError('ERR_FS_CP_EINVAL', {
+          message: 'src and dest cannot be the same',
+          path: destStr,
+          syscall: 'cp',
+          errno: en.EINVAL,
+          code: 'EINVAL',
+        });
+      }
+      if (srcIsDir && !destIsDir) {
+        throw cpError('ERR_FS_CP_DIR_TO_NON_DIR', {
+          message: `cannot overwrite non-directory ${destStr} with directory ${srcStr}`,
+          path: destStr,
+          syscall: 'cp',
+          errno: en.EISDIR,
+          code: 'EISDIR',
+        });
+      }
+      if (!srcIsDir && destIsDir) {
+        throw cpError('ERR_FS_CP_NON_DIR_TO_DIR', {
+          message: `cannot overwrite directory ${destStr} with non-directory ${srcStr}`,
+          path: destStr,
+          syscall: 'cp',
+          errno: en.ENOTDIR,
+          code: 'ENOTDIR',
+        });
+      }
+    }
+    if (srcIsDir && isSrcSubdir(srcStr, destStr)) {
+      throw cpError('ERR_FS_CP_EINVAL', {
+        message: `cannot copy ${srcStr} to a subdirectory of self ${destStr}`,
+        path: destStr,
+        syscall: 'cp',
+        errno: en.EINVAL,
+        code: 'EINVAL',
+      });
+    }
+    checkParentPaths(srcStr, srcStat, destStr);
+    if (srcIsDir && !recursive) {
+      throw cpError('ERR_FS_EISDIR', {
+        message: `${srcStr} is a directory (not copied)`,
+        path: srcStr,
+        syscall: 'cp',
+        errno: en.EISDIR,
+        code: 'EISDIR',
+      });
+    }
+    if (srcType === A.S_IFSOCK) {
+      throw cpError('ERR_FS_CP_SOCKET', {
+        message: `cannot copy a socket file: ${destStr}`,
+        path: destStr,
+        syscall: 'cp',
+        errno: en.EINVAL,
+        code: 'EINVAL',
+      });
+    }
+    if (srcType === A.S_IFIFO) {
+      throw cpError('ERR_FS_CP_FIFO_PIPE', {
+        message: `cannot copy a FIFO pipe: ${destStr}`,
+        path: destStr,
+        syscall: 'cp',
+        errno: en.EINVAL,
+        code: 'EINVAL',
+      });
+    }
+    if (srcType !== A.S_IFREG && srcType !== A.S_IFDIR && srcType !== A.S_IFLNK && srcType !== A.S_IFCHR && srcType !== A.S_IFBLK) {
+      throw cpError('ERR_FS_CP_UNKNOWN', {
+        message: `cannot copy an unknown file type: ${destStr}`,
+        path: destStr,
+        syscall: 'cp',
+        errno: en.EINVAL,
+        code: 'EINVAL',
+      });
+    }
+    const { dirname } = rt.require('path');
+    const destParent = dirname(destStr) as string;
+    if (!statOrNull(destParent, true, 'stat')) mkdirp(destParent, 0o777);
+  };
+  const cpFinishFile = (srcStr: string, srcMode: number, destStr: string, preserveTimestamps: boolean): void => {
+    const modeBits = srcMode & 0o7777;
+    if (preserveTimestamps) {
+      if ((modeBits & 0o200) === 0) check(sys.n(K.fchmodat, A.AT_FDCWD, destStr, modeBits | 0o200, 0), 'chmod', destStr);
+      const updated = stat(srcStr, true, 'stat');
+      check(sys.n(K.utimensat, A.AT_FDCWD, destStr, [updated.atime, 0, updated.mtime, 0], 0), 'utime', destStr);
+    }
+    check(sys.n(K.fchmodat, A.AT_FDCWD, destStr, modeBits, 0), 'chmod', destStr);
+  };
+  const cpOverrideFile = (src: unknown, dest: unknown, mode: unknown, preserveTimestamps: boolean): void => {
+    const srcStr = pathString(src);
+    const destStr = pathString(dest);
+    const m = validMode(mode, COPYFILE_EXCL | COPYFILE_FICLONE | COPYFILE_FICLONE_FORCE);
+    if (m & COPYFILE_FICLONE_FORCE) check(UV_ENOTSUP, 'copyfile', srcStr, destStr);
+    const srcStat = stat(srcStr, true, 'stat');
+    check(sys.n(K.unlinkat, A.AT_FDCWD, destStr, 0), 'unlink', destStr);
+    copyFile(srcStr, destStr, m);
+    cpFinishFile(srcStr, srcStat.mode, destStr, preserveTimestamps);
+  };
+  const cpLink = (destStat: KStat | null, srcStr: string, destStr: string, verbatimSymlinks: boolean): void => {
+    const { dirname, isAbsolute, resolve } = rt.require('path');
+    let target = check(sys.call(K.readlinkat, A.AT_FDCWD, srcStr), 'readlink', srcStr) as string;
+    if (!verbatimSymlinks && !isAbsolute(target)) target = resolve(dirname(srcStr), target);
+    if (!destStat) {
+      check(sys.n(K.symlinkat, target, A.AT_FDCWD, destStr), 'symlink', target, destStr);
+      return;
+    }
+    const rDest = sys.call(K.readlinkat, A.AT_FDCWD, destStr);
+    if (rDest === -22 /* EINVAL */) {
+      // Dest is not a symlink; symlinkat throws EEXIST as Node's onLink does.
+      check(sys.n(K.symlinkat, target, A.AT_FDCWD, destStr), 'symlink', target, destStr);
+      return;
+    }
+    let resolvedDest = check(rDest, 'readlink', destStr) as string;
+    if (!isAbsolute(resolvedDest)) resolvedDest = resolve(dirname(destStr), resolvedDest);
+    const srcTarget = statOrNull(srcStr, true, 'stat');
+    const srcIsDir = srcTarget !== null && (srcTarget.mode & A.S_IFMT) === A.S_IFDIR;
+    const en = cpErrno();
+    if (srcIsDir && isSrcSubdir(target, resolvedDest)) {
+      throw cpError('ERR_FS_CP_EINVAL', {
+        message: `cannot copy ${target} to a subdirectory of self ${resolvedDest}`,
+        path: destStr,
+        syscall: 'cp',
+        errno: en.EINVAL,
+        code: 'EINVAL',
+      });
+    }
+    const destTarget = statOrNull(destStr, true, 'stat');
+    const destTargetIsDir = destTarget !== null && (destTarget.mode & A.S_IFMT) === A.S_IFDIR;
+    if ((srcIsDir || destTargetIsDir) && isSrcSubdir(resolvedDest, target)) {
+      throw cpError('ERR_FS_CP_SYMLINK_TO_SUBDIRECTORY', {
+        message: `cannot overwrite ${resolvedDest} with ${target}`,
+        path: destStr,
+        syscall: 'cp',
+        errno: en.EINVAL,
+        code: 'EINVAL',
+      });
+    }
+    check(sys.n(K.unlinkat, A.AT_FDCWD, destStr, 0), 'unlink', destStr);
+    check(sys.n(K.symlinkat, target, A.AT_FDCWD, destStr), 'symlink', target, destStr);
+  };
+  interface CpDirOpts {
+    force: boolean;
+    dereference: boolean;
+    errorOnExist: boolean;
+    verbatimSymlinks: boolean;
+    preserveTimestamps: boolean;
+    mode: number;
+    rejectSpecial: boolean;
+  }
+  const cpDirLevel = (srcDir: string, destDir: string, createDir: boolean, srcDirMode: number | undefined, opts: CpDirOpts): void => {
+    if (createDir) check(sys.n(K.mkdirat, A.AT_FDCWD, destDir, 0o700), 'mkdir', destDir);
+    const statSyscall = opts.dereference ? 'stat' : 'lstat';
+    const en = cpErrno();
+    for (const d of list(srcDir)) {
+      const srcItem = joinSub(srcDir, d.name);
+      const destItem = joinSub(destDir, d.name);
+      const sStat = stat(srcItem, opts.dereference, statSyscall);
+      const dStat = statOrNull(destItem, opts.dereference, statSyscall);
+      const sType = sStat.mode & A.S_IFMT;
+      const sIsDir = sType === A.S_IFDIR;
+      const dIsDir = dStat !== null && (dStat.mode & A.S_IFMT) === A.S_IFDIR;
+      const isDerefLink = opts.dereference && d.type === A.DT_LNK;
+      if (dStat) {
+        if (areIdentical(sStat, dStat)) {
+          throw cpError('ERR_FS_CP_EINVAL', {
+            message: 'src and dest cannot be the same',
+            path: destItem,
+            syscall: 'cp',
+            errno: en.EINVAL,
+            code: 'EINVAL',
+          });
+        }
+        if (sIsDir && !dIsDir) {
+          if (isDerefLink) check(sys.n(K.mkdirat, A.AT_FDCWD, destItem, 0o700), 'mkdir', destItem);
+          throw cpError('ERR_FS_CP_DIR_TO_NON_DIR', {
+            message: `cannot overwrite non-directory ${destItem} with directory ${srcItem}`,
+            path: destItem,
+            syscall: 'cp',
+            errno: en.EISDIR,
+            code: 'EISDIR',
+          });
+        }
+        if (!sIsDir && dIsDir && !isDerefLink) {
+          throw cpError('ERR_FS_CP_NON_DIR_TO_DIR', {
+            message: `cannot overwrite directory ${destItem} with non-directory ${srcItem}`,
+            path: destItem,
+            syscall: 'cp',
+            errno: en.ENOTDIR,
+            code: 'ENOTDIR',
+          });
+        }
+      }
+      if (sIsDir) {
+        if (dStat) {
+          if (opts.errorOnExist && !opts.force) {
+            throw cpError('ERR_FS_CP_EEXIST', {
+              message: `${destItem} already exists`,
+              path: destItem,
+              syscall: 'cp',
+              errno: en.EEXIST,
+              code: 'EEXIST',
+            });
+          }
+          cpDirLevel(srcItem, destItem, false, undefined, opts);
+        } else {
+          cpDirLevel(srcItem, destItem, true, sStat.mode, opts);
+        }
+      } else if (sType === A.S_IFREG || sType === A.S_IFCHR || sType === A.S_IFBLK) {
+        if (!dStat) {
+          copyFile(srcItem, destItem, opts.mode);
+          cpFinishFile(srcItem, sStat.mode, destItem, opts.preserveTimestamps);
+        } else if (opts.force) {
+          if (dIsDir) {
+            rm(destItem, true);
+            copyFile(srcItem, destItem, opts.mode);
+            cpFinishFile(srcItem, sStat.mode, destItem, opts.preserveTimestamps);
+          } else {
+            cpOverrideFile(srcItem, destItem, opts.mode, opts.preserveTimestamps);
+          }
+        } else if (opts.errorOnExist) {
+          throw cpError('ERR_FS_CP_EEXIST', {
+            message: `${destItem} already exists`,
+            path: destItem,
+            syscall: 'cp',
+            errno: en.EEXIST,
+            code: 'EEXIST',
+          });
+        }
+      } else if (sType === A.S_IFLNK) {
+        cpLink(dStat, srcItem, destItem, opts.verbatimSymlinks);
+      } else if (opts.rejectSpecial) {
+        const kind = sType === A.S_IFSOCK ? 'socket' : sType === A.S_IFIFO ? 'fifo' : 'unknown';
+        throw { [SPECIAL_FILE]: [kind, destItem] };
+      }
+    }
+    if (opts.preserveTimestamps) {
+      const updated = stat(srcDir, true, 'stat');
+      check(sys.n(K.utimensat, A.AT_FDCWD, destDir, [updated.atime, 0, updated.mtime, 0], 0), 'utime', destDir);
+    }
+    if (srcDirMode !== undefined) {
+      check(sys.n(K.fchmodat, A.AT_FDCWD, destDir, srcDirMode & 0o7777, 0), 'chmod', destDir);
+    }
+  };
+  const cpSyncCopyDir = (
+    src: unknown,
+    dest: unknown,
+    force: boolean,
+    dereference: boolean,
+    errorOnExist: boolean,
+    verbatimSymlinks: boolean,
+    preserveTimestamps: boolean,
+  ): void => {
+    const srcStr = pathString(src);
+    const destStr = pathString(dest);
+    const statSyscall = dereference ? 'stat' : 'lstat';
+    const srcStat = stat(srcStr, dereference, statSyscall);
+    const destStat = statOrNull(destStr, dereference, statSyscall);
+    cpDirLevel(srcStr, destStr, !destStat, destStat ? undefined : srcStat.mode, {
+      force,
+      dereference,
+      errorOnExist,
+      verbatimSymlinks,
+      preserveTimestamps,
+      mode: 0,
+      rejectSpecial: false,
+    });
+  };
+  class CpDirJob {
+    ondone: ((err: unknown, specialFile?: string, specialFilePath?: string) => void) | null = null;
+    private readonly src: string;
+    private readonly dest: string;
+    private readonly opts: CpDirOpts;
+    constructor(
+      src: unknown,
+      dest: unknown,
+      force: boolean,
+      dereference: boolean,
+      errorOnExist: boolean,
+      verbatimSymlinks: boolean,
+      preserveTimestamps: boolean,
+      mode: number,
+    ) {
+      this.src = pathString(src);
+      this.dest = pathString(dest);
+      this.opts = { force, dereference, errorOnExist, verbatimSymlinks, preserveTimestamps, mode: mode ?? 0, rejectSpecial: true };
+    }
+    run(): void {
+      const hook = asyncInit(this, 'FSREQCALLBACK');
+      loop.defer(() =>
+        asyncRun(hook, () => {
+          try {
+            const statSyscall = this.opts.dereference ? 'stat' : 'lstat';
+            const srcStat = stat(this.src, this.opts.dereference, statSyscall);
+            cpDirLevel(this.src, this.dest, true, srcStat.mode, this.opts);
+            this.ondone!(null);
+          } catch (err) {
+            const special = (err as Record<symbol, [string, string]> | null)?.[SPECIAL_FILE];
+            if (special) this.ondone!(null, special[0], special[1]);
+            else this.ondone!(err);
+          }
+        }),
+      );
+    }
+  }
+
   class FSReqCallback {
     oncomplete: ((err: unknown, value?: unknown) => void) | null = null;
     context: unknown;
@@ -620,11 +973,10 @@ export function createFsBinding(rt: Runtime): Binding {
       const m = validMode(mode, COPYFILE_EXCL | COPYFILE_FICLONE | COPYFILE_FICLONE_FORCE);
       return run(req, () => copyFile(src, dest, m));
     },
-    cpSyncCheckPaths() {},
-    cpSyncOverrideFile: (src: unknown, dest: unknown, mode: number) => copyFile(src, dest, mode),
-    cpSyncCopyDir() {
-      throw new Error('fs.cpSync() of directories is not supported by this runtime');
-    },
+    cpSyncCheckPaths: cpCheckPaths,
+    cpSyncOverrideFile: cpOverrideFile,
+    cpSyncCopyDir,
+    CpDirJob,
     ftruncate: (fd: number, len: number, req?: unknown) =>
       run(req, () => {
         check(sys.n(K.ftruncate, fd, Number(len)), 'ftruncate');

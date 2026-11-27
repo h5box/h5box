@@ -252,4 +252,81 @@ describe('Node.js runtime: fs', { skip }, () => {
       })();
     `);
   });
+
+  it('supports fs.cpSync and fs.cp across nested trees, symlinks, timestamps, validation, and special files', async () => {
+    await run(`
+      const assert = require('node:assert/strict');
+      const fs = require('node:fs');
+      const net = require('node:net');
+      const path = require('node:path');
+
+      const root = '/tmp/fs-test/cp';
+      const src = path.join(root, 'src');
+      fs.mkdirSync(path.join(src, 'sub'), { recursive: true });
+      fs.writeFileSync(path.join(src, 'sub', 'a.txt'), 'alpha');
+      fs.symlinkSync('a.txt', path.join(src, 'sub', 'link'));
+      const past = new Date('2020-01-01T00:00:00Z');
+      fs.utimesSync(path.join(src, 'sub', 'a.txt'), past, past);
+      fs.utimesSync(path.join(src, 'sub'), past, past);
+      fs.utimesSync(src, past, past);
+
+      // Recursive cpSync with preserveTimestamps (files and directories)
+      const dst = path.join(root, 'dst');
+      fs.cpSync(src, dst, { recursive: true, preserveTimestamps: true });
+      assert.equal(fs.readFileSync(path.join(dst, 'sub', 'a.txt'), 'utf8'), 'alpha');
+      assert.ok(fs.lstatSync(path.join(dst, 'sub', 'link')).isSymbolicLink());
+      assert.equal(fs.statSync(path.join(dst, 'sub')).mtime.getTime(), past.getTime());
+      assert.equal(fs.statSync(dst).mtime.getTime(), past.getTime());
+
+      // Validation errors
+      assert.throws(() => fs.cpSync(src, path.join(root, 'no-rec')), { code: 'ERR_FS_EISDIR' });
+      assert.throws(() => fs.cpSync(src, src, { recursive: true }), { code: 'ERR_FS_CP_EINVAL' });
+      assert.throws(() => fs.cpSync(src, path.join(src, 'nested'), { recursive: true }), { code: 'ERR_FS_CP_EINVAL' });
+      assert.throws(() => fs.cpSync(src, path.join(dst, 'sub', 'a.txt'), { recursive: true }), { code: 'ERR_FS_CP_DIR_TO_NON_DIR' });
+      assert.throws(() => fs.cpSync(path.join(src, 'sub', 'a.txt'), dst), { code: 'ERR_FS_CP_NON_DIR_TO_DIR' });
+      assert.throws(() => fs.cpSync(src, dst, { recursive: true, force: false, errorOnExist: true }), { code: 'ERR_FS_CP_EEXIST' });
+
+      // File over symlink-to-dir with dereference: false replaces symlink
+      const f = path.join(root, 'plain');
+      const d = path.join(root, 'dir');
+      const l = path.join(root, 'sym');
+      fs.writeFileSync(f, 'content');
+      fs.mkdirSync(d);
+      fs.symlinkSync(d, l);
+      fs.cpSync(f, l, { dereference: false });
+      assert.ok(fs.lstatSync(l).isFile());
+      assert.equal(fs.readFileSync(l, 'utf8'), 'content');
+
+      // Nested symlink dereference and symlink cycle -> ELOOP
+      const ddst = path.join(root, 'deref');
+      fs.cpSync(src, ddst, { recursive: true, dereference: true });
+      assert.ok(fs.lstatSync(path.join(ddst, 'sub', 'link')).isFile());
+      const loopDir = path.join(root, 'loop');
+      fs.mkdirSync(loopDir);
+      fs.symlinkSync(loopDir, path.join(loopDir, 'self'));
+      assert.throws(() => fs.cpSync(loopDir, path.join(root, 'loop-out'), { recursive: true, dereference: true }), { code: 'ELOOP' });
+
+      // Async CpDirJob: copies tree and rejects sockets (while cpSync skips them)
+      (async () => {
+        const adst = path.join(root, 'async-dst');
+        await fs.promises.cp(src, adst, { recursive: true, preserveTimestamps: true });
+        assert.equal(fs.readFileSync(path.join(adst, 'sub', 'a.txt'), 'utf8'), 'alpha');
+        assert.equal(fs.statSync(adst).mtime.getTime(), past.getTime());
+
+        const ssrc = path.join(root, 'sock-src');
+        fs.mkdirSync(ssrc);
+        fs.writeFileSync(path.join(ssrc, 'ok.txt'), 'ok');
+        const srv = net.createServer();
+        await new Promise((res) => srv.listen(path.join(ssrc, 's.sock'), res));
+        try {
+          await assert.rejects(fs.promises.cp(ssrc, path.join(root, 'sock-a'), { recursive: true }), { code: 'ERR_FS_CP_SOCKET' });
+          const syncOut = path.join(root, 'sock-s');
+          fs.cpSync(ssrc, syncOut, { recursive: true });
+          assert.equal(fs.readFileSync(path.join(syncOut, 'ok.txt'), 'utf8'), 'ok');
+        } finally {
+          srv.close();
+        }
+      })();
+    `);
+  });
 });
