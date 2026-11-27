@@ -1,4 +1,4 @@
-// The shared test image cache (image-cache.ts): what its key reads, and how big it may grow.
+// The shared test image cache (image-cache.ts): what its key reads, how big it may grow, and what stays out of it.
 
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -75,6 +75,28 @@ describe('the test image cache directory', () => {
     try {
       pruneCache(dir, path.join(dir, 'a.h5img'), 50);
       assert.deepEqual(left(dir), ['a.h5img', 'notes.txt']);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('an image whose font cache could not be made', () => {
+  it('is used this once and never written into the cache', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'h5box-image-cache-'));
+    try {
+      // matplotlib's font manager without a python3 to run it: fontCacheEntries warns and adds nothing.
+      const extraEntries = [{ path: '/usr/lib/python3.13/site-packages/matplotlib/font_manager.py', data: '' }];
+      const warnings: string[] = [];
+      const image = await cachedRootfsImage({ label: 'fontless', cacheDir: dir, extraEntries, onWarning: (w) => warnings.push(w) });
+      assert.equal(warnings.length, 1);
+      assert.match(warnings[0], /^matplotlib: no font cache in the image/);
+      assert.ok(image.byteLength > 0);
+      assert.deepEqual(fs.readdirSync(dir), []);
+      // The same image without asking for the font cache is cached.
+      await cachedRootfsImage({ label: 'fontless', cacheDir: dir, extraEntries, fontCache: false, onWarning: (w) => warnings.push(w) });
+      assert.equal(warnings.length, 1);
+      assert.equal(fs.readdirSync(dir).filter((f) => f.endsWith('.h5img')).length, 1);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
