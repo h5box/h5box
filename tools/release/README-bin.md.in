@@ -25,7 +25,7 @@ npm run build
 
 ## 源码
 
-对应源码在同一个 release 的 `h5box-apps-@VERSION@-source.tar`：各组件的上游源码包（原样）、h5box 的补丁、构建时的 `tools/toolchain/` 与重编的方法。GPL、LGPL 等许可给你的权利照常有效。
+对应源码附件是 `h5box-apps-@VERSION@-source.tar`：各组件的上游源码包（原样）、h5box 的补丁、构建时的 `tools/toolchain/` 与重编的方法。这一版是内部版本，源码附件没有随 release 上传，保存在出附件的机器上；公开发布时放在同一个 release。GPL、LGPL 等许可给你的权利照常有效。
 
 ## 反馈
 
