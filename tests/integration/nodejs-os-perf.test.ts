@@ -155,4 +155,47 @@ describe('Node.js os, performance/histogram, bench, uv, icu and v8 bindings', { 
     assert.equal(r.code, 0, r.stderr);
     assert.equal(r.stdout, 'ok\n');
   });
+
+  it('lists each active Timeout, Immediate, and pending FSReqCallback in process.getActiveResourcesInfo()', async () => {
+    t.kernel.writeFile('/work/ar.txt', 'hello', 0o644);
+    const r = await t.exec(
+      [
+        '/usr/bin/node',
+        '-e',
+        `const assert = require('node:assert');
+         const fs = require('node:fs');
+         const timers = [];
+         for (let i = 0; i < 5; i++) timers.push(setTimeout(() => {}, 1000));
+         const unrefed = setTimeout(() => {}, 1000);
+         unrefed.unref();
+         const imms = [];
+         for (let i = 0; i < 3; i++) imms.push(setImmediate(() => {}));
+         let opened = 0;
+         for (let i = 0; i < 4; i++) {
+           fs.open('/work/ar.txt', 'r', (err, fd) => {
+             assert.ifError(err);
+             fs.closeSync(fd);
+             opened++;
+           });
+         }
+         const info = process.getActiveResourcesInfo();
+         assert.strictEqual(info.filter((x) => x === 'Timeout').length, 5);
+         assert.strictEqual(info.filter((x) => x === 'Immediate').length, 3);
+         assert.strictEqual(info.filter((x) => x === 'FSReqCallback').length, 4);
+         assert.strictEqual(process._getActiveRequests().length, 4);
+         for (const tm of timers) clearTimeout(tm);
+         for (const im of imms) clearImmediate(im);
+         assert.strictEqual(process.getActiveResourcesInfo().filter((x) => x === 'Timeout').length, 0);
+         assert.strictEqual(process.getActiveResourcesInfo().filter((x) => x === 'Immediate').length, 0);
+         setImmediate(() => {
+           assert.strictEqual(opened, 4);
+           assert.strictEqual(process.getActiveResourcesInfo().filter((x) => x === 'FSReqCallback').length, 0);
+           console.log('ok');
+         });`,
+      ],
+      { cwd: '/work' },
+    );
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(r.stdout, 'ok\n');
+  });
 });

@@ -90,6 +90,7 @@ export class Loop {
   /** Referenced active handles and requests. */
   private refs = 0;
   private readonly activeHandles = new Set<{ resourceName: string }>();
+  private readonly activeRequests = new Map<object, string>();
   private readonly watches = new Map<number, Watch>();
   private readonly pending: (() => void)[] = [];
   private readonly closing: (() => void)[] = [];
@@ -124,6 +125,8 @@ export class Loop {
   processImmediate: (() => void) | null = null;
   /** Node's immediateInfo (timers binding): [kCount, kRefCount, kHasOutstanding]. */
   readonly immediateInfo = new Uint32Array(3);
+  /** Node's timeoutInfo (timers binding): [refCount] of active referenced Timeout objects. */
+  readonly timeoutInfo = new Int32Array(1);
 
   constructor(sys: Sys, host: Host) {
     this.sys = sys;
@@ -167,15 +170,32 @@ export class Loop {
     this.unref();
   }
 
+  addRequest(req: object, resourceName: string): void {
+    this.activeRequests.set(req, resourceName);
+  }
+
+  removeRequest(req: object): void {
+    this.activeRequests.delete(req);
+  }
+
   handles(): object[] {
-    return [...this.activeHandles];
+    const out: object[] = [];
+    this.activeHandles.forEach((h) => out.push(h));
+    return out;
+  }
+
+  requests(): object[] {
+    const out: object[] = [];
+    this.activeRequests.forEach((_name, req) => out.push(req));
+    return out;
   }
 
   activeResources(): string[] {
     const out: string[] = [];
-    for (const h of this.activeHandles) out.push(h.resourceName);
-    if (this.timerDue !== null && this.timerRef) out.push('Timeout');
-    if (this.immediateRef && this.immediateInfo[0] > 0) out.push('Immediate');
+    this.activeHandles.forEach((h) => out.push(h.resourceName));
+    this.activeRequests.forEach((name) => out.push(name));
+    for (let i = 0; i < this.timeoutInfo[0]; i++) out.push('Timeout');
+    for (let i = 0; i < this.immediateInfo[1]; i++) out.push('Immediate');
     return out;
   }
 

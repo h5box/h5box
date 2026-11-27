@@ -630,7 +630,7 @@ export const RESOURCE_NAME: Record<number, string> = {
   [PROVIDER.PROCESSWRAP]: 'ProcessWrap',
   [PROVIDER.SIGNALWRAP]: 'SignalWrap',
   [PROVIDER.STATWATCHER]: 'StatWatcher',
-  [PROVIDER.TCPWRAP]: 'TCPWrap',
+  [PROVIDER.TCPWRAP]: 'TCPSocketWrap',
   [PROVIDER.TCPSERVERWRAP]: 'TCPServerWrap',
   [PROVIDER.TTYWRAP]: 'TTYWrap',
   [PROVIDER.UDPWRAP]: 'UDPWrap',
@@ -793,7 +793,7 @@ export function createTimersBinding(rt: Runtime): Binding {
   const loop = rt.loop;
   return {
     immediateInfo: loop.immediateInfo,
-    timeoutInfo: new Int32Array(1),
+    timeoutInfo: loop.timeoutInfo,
     // As Environment::GetNowUint64(): the loop's time brought up to date first, so a timer set late in a tick is not due early.
     getLibuvNow: () => {
       loop.updateTime();
@@ -904,7 +904,7 @@ export function createProcessMethodsBinding(rt: Runtime, argv: string[], execArg
     _debugProcess() {},
     _debugEnd() {},
     _getActiveHandles: () => rt.loop.handles(),
-    _getActiveRequests: () => [],
+    _getActiveRequests: () => rt.loop.requests(),
     getActiveResourcesInfo: () => rt.loop.activeResources(),
     setEmitWarningSync() {},
     resetStdioForTesting() {},
