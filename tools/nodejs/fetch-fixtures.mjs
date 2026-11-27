@@ -13,7 +13,9 @@
 //         WebAssembly binding (napi-rs, WASI, threads).
 //   vite-react-ts, vite-vue-ts, vite-svelte-ts
 //         The projects of create-vite 9.3.4's react-ts (plus `npm install -D
-//         vitest`), vue-ts and svelte-ts templates.
+//         vitest`), vue-ts and svelte-ts templates; their vite raised from the
+//         templates' ^8.3.6 to ^8.4.0, whose rolldown binding (1.3.4) no longer
+//         panics when a lock parks (docs/rolldown-wasm-panic.md).
 //   vite7-react-ts
 //         create-vite 7.1.3's react-ts template: Vite 7, which runs esbuild
 //         and Rollup 4 (native builds only, no wasm32 one).

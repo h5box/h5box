@@ -186,6 +186,7 @@ Error [RuntimeError]: unreachable
   的有 `dashmap` 的三个慢路径（`$1314`、`$3455`、`$3797`），它们的调用者里有 `oxc_resolver` 11.24.3 的缓存（`cache_impl.rs:67`）、
   `rolldown_common` 的 `file_emitter.rs`、`rolldown_utils` 的 `make_unique_name.rs`、插件驱动、`vite:resolve` 插件等。
   也就是说，解析和产出文件时的共享表都是 `DashMap`，都可能碰上。
+- 1.2.19 的绑定里 `parking_lot_core` 0.9.12 与 0.10.0 同时存在（`thread_parker/wasm.rs` 与 `unix.rs` 两处路径都在），会 panic 的是 0.9.12 那份。
 - 1.3.0–1.3.3 的绑定仍含 0.9.12 和那个字符串；1.3.4 只含 `parking_lot_core` 0.10.0 / `parking_lot` 0.13.0，`dashmap` 还是 6.2.1，
   但 panic 的字符串出现 0 次。
 
