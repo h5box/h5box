@@ -84,8 +84,7 @@ h5box/
 ├── userland/         自带用户态：toolbox.c（shell + 37 个命令，另有宿主命令的桩 hostcmd）、wali.h、产物 bin/
 ├── examples/、bin/   agent-remote（服务器示例、多用户 MCP 边车 sidecar.ts）；h5box.mjs（在本机终端里进入 box）
 ├── tests/
-│   ├── unit/         纯逻辑单元测试
-│   ├── integration/  在 Node 里启动真实内核，跑 C 测试程序、shell 和第三方程序
+│   ├── unit/         纯逻辑单元测试；integration/ 在 Node 里启动真实内核，跑 C 测试程序、shell 和第三方程序
 │   ├── e2e/          Playwright 驱动演示页（三种浏览器）；steps/ 每组一个文件
 │   ├── compat/       agent 常用命令清单、与真实 Linux 的比对与基线、系统调用画像；fixtures/ 是夹具的来源
 │   └── programs/     C 测试程序及产物 bin/（进镜像；子目录 dl/、py/、cxx/ 的夹具不进）；native/ 在真实 Linux 上编
@@ -95,7 +94,7 @@ h5box/
 │   │   └── rust/     Rust 工具链、std 与 rustix 补丁、rg、fd、ArtCraft、wgpu、eframe、h5box-wgpu（接 libwebgpu）
 │   └── nodejs/       Node.js 运行时的构建（含打包 npm）、夹具获取、Node 自带测试的运行器
 ├── scripts/          build.mjs（esbuild 打包）、serve.mjs（静态服务器：COOP/COEP，frame 页面另发 DIP）
-├── apps/             内置的应用包（app-packages.md）：files/ 文件管理器（react-file-manager）；构建出 dist/apps/<id>/，产物禁入库
+├── apps/             内置应用包（app-packages.md）：files/ 文件管理器；构建出 dist/apps/<id>/，产物禁入库
 ├── demo/             演示页：xterm 终端、进程面板、Files 栏、Portal 预览与分享、活动面板（审计）；apps/ 放第三方产物，禁入库
 ├── gateway/          Wisp 网关（子项目，有 AGENTS.md）：出站网络的服务器端。禁：wisp-js（LGPL）出这里
 ├── relay/            公网 Portal 中继（子项目，有 AGENTS.md）
