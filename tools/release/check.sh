@@ -31,7 +31,7 @@ BIN=h5box-apps-$V
 SRC=h5box-apps-$V-source
 tab=$(printf '\t')
 PREV=$(cd "${RELEASE_PREV:?the previous release's stage/}" && pwd)
-P=${RELEASE_PREV_VERSION:-0.4.0}
+P=${RELEASE_PREV_VERSION:-0.5.0}
 cd "$R"
 sha256sum -c SHA256SUMS
 rm -rf "$T" && mkdir "$T"

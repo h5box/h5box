@@ -14,8 +14,9 @@
 # files and the wheels' rows filled in. It writes work/apps.sha256 and work/source.sha256; check.sh checks the
 # attachments. Light: links, small copies, sha256sum.
 #
-# As it is, it stages the release after 0.4.0 on 0.4.0: ffmpeg.wasm rebuilt, the programs of the graphical
-# interface with their data, the desktop entries and icons, node.jsexe the regression's.
+# As it is, it stages the release after 0.5.0 on 0.5.0 (its stage/, and the archive/ next to it): busybox.wasm and
+# bash.wasm rebuilt, the Rust programs rebuilt on sc1, the wgpu, eframe, clipboard, WordCraft and GridCraft programs
+# added, node.jsexe and node-amaro.js the regression's.
 set -eu
 [ $# -eq 1 ] || { echo "usage: stage.sh <version>" >&2; exit 2; }
 V=$1
@@ -28,7 +29,7 @@ R=$(cd "$RELEASE_OUT" && pwd)
 PREV=$(cd "$RELEASE_PREV" && pwd)
 IN=$(cd "$RELEASE_INPUTS" && pwd)
 APPS=$(cd "$(dirname "$RELEASE_APPS")" && pwd)/$(basename "$RELEASE_APPS")
-P=${RELEASE_PREV_VERSION:-0.4.0}
+P=${RELEASE_PREV_VERSION:-0.5.0}
 OLD_BIN=$PREV/h5box-apps-$P
 OLD_SRC=$PREV/h5box-apps-$P-source
 W=$R/work
@@ -42,8 +43,8 @@ NODE_SHA256=ad478dea26edda1d6d6d9bf290379f4715d3fe642ff4c9d04e04194ad98c2ca6
 # patches/ of the source attachment: this commit's tools/toolchain/patches, rust/patches and wheels/*.patch.
 PATCHES_COMMIT=bfbf718
 # What the previous release's source attachment has that nothing in this package was built from any more: the
-# toolchain of its ffmpeg.wasm. (Its h5box-6aa95a0.tar.gz stays when NODE_COMMIT moves on: python3.wasm's prepare-wasm.)
-DROPPED='./h5box/toolchain-3582087.tar.gz'
+# tree of its node.jsexe. (h5box-6aa95a0.tar.gz stays when NODE_COMMIT moves on: python3.wasm's prepare-wasm.)
+DROPPED='./h5box/h5box-070b214.tar.gz'
 tab=$(printf '\t')
 mkdir -p "$W"
 cd "$W"
