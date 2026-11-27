@@ -39,6 +39,8 @@
    经 `/proc/self/exe` 读（`lib.ts` 的 `libSource`，内核 loader 的 `SCRIPT_TAIL_MARKER`）。数字见下表。
 5. block_list、webstorage 两个绑定进 `LAZY_MODULES`（启动用不到，程序少约 11 KB）。
 
+仍有的差别（status.md 的已知限制里各有一句）：程序自建的 promise 在 `util.inspect` 里显示 `<pending>`；全局 `Proxy` 包了一层，新建代理慢约 10 倍（30 万个 20 → 240 ms，几乎全在 WeakMap 的写入：只写 WeakMap 不包也要约 200 ms），`Function.prototype.toString.call(Proxy)` 不带名字；`--abort-on-uncaught-exception` 以 SIGABRT 结束（原生 x64 是 SIGTRAP）；首次运行 node 仍整份读 `node.jsexe`（尾段也下载，约多 1.3 MiB 压缩后的块）。
+
 **amaro 每进程的代价**（工作站，Chromium 153，`bench.mjs` 照 `tests/e2e/nodejs-bench.mjs` 的量法：演示页，各变体交替、每轮新开浏览器；
 空闲的 node 进程与线程在 GC 之后的堆，经 CDP；墙上 ms 取各轮中位数）：
 
