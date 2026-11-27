@@ -399,6 +399,80 @@ print("ok")
     assert.equal(out, 'ok\n');
   });
 
+  it('splice leaves an input pipe as it was when the call is interrupted or refused', async () => {
+    // Expectations from Linux 6.18 (the same snippet run natively on tmpfs).
+    const out = await py(
+      t,
+      `
+import errno, os, resource, signal, tempfile
+
+def code(fn):
+    try:
+        return fn()
+    except OSError as e:
+        return errno.errorcode[e.errno]
+
+def drain(fd):
+    os.set_blocking(fd, False)
+    try:
+        return os.read(fd, 1 << 20)
+    except BlockingIOError:
+        return b""
+    finally:
+        os.set_blocking(fd, True)
+
+class Alarm(Exception):
+    pass
+
+def on_alarm(*_):
+    raise Alarm()
+
+signal.signal(signal.SIGALRM, on_alarm)
+signal.signal(signal.SIGPIPE, signal.SIG_IGN)
+signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+r, w = os.pipe()
+r2, w2 = os.pipe()
+assert code(lambda: os.splice(9998, 9999, 0)) == 0
+assert code(lambda: os.splice(r, w2, 1, flags=0x100)) == "EINVAL"
+
+# Output pipe full: a blocked splice that a signal interrupts takes nothing.
+os.set_blocking(w2, False)
+try:
+    while True:
+        os.write(w2, b"x" * 4096)
+except BlockingIOError:
+    pass
+os.set_blocking(w2, True)
+os.write(w, b"keep")
+signal.setitimer(signal.ITIMER_REAL, 0.2)
+try:
+    os.splice(r, w2, 10)
+except Alarm:
+    pass
+else:
+    raise AssertionError("expected the alarm")
+assert drain(r) == b"keep"
+
+# No reader on the output pipe: EPIPE, and the input keeps its bytes.
+os.close(r2)
+os.write(w, b"left")
+assert code(lambda: os.splice(r, w2, 10)) == "EPIPE"
+assert drain(r) == b"left"
+
+# RLIMIT_FSIZE: only what fits is taken; the next call is EFBIG.
+with tempfile.TemporaryFile() as f:
+    os.write(w, b"y" * 10000)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (4096, resource.RLIM_INFINITY))
+    assert code(lambda: os.splice(r, f.fileno(), 10000)) == 4096
+    assert code(lambda: os.splice(r, f.fileno(), 10000)) == "EFBIG"
+    resource.setrlimit(resource.RLIMIT_FSIZE, (resource.RLIM_INFINITY, resource.RLIM_INFINITY))
+    assert len(drain(r)) == 5904
+print("ok")
+`,
+    );
+    assert.equal(out, 'ok\n');
+  });
+
   it('no process faulted or called an unimplemented system call', () => {
     assert.deepEqual(problems(t), []);
   });
