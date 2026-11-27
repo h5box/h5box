@@ -873,6 +873,10 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
   `to('page')` 前面（frame 随后误答 `taken`，嵌入方拿回焦点），或抢在排着队的 `blur` 前面（`focus()` 当成没事，`blur` 随后清掉焦点）。改法见
   [desktop.md](desktop.md) 网页窗口“键盘交接”（7002b50 合入）。2 核云主机加 `stress-ng --cpu 2` 循环：Firefox 的聚焦循环改前 10 遍败 8、改后
   30 遍全过，整个步骤文件 5 遍全过；Chromium 的两种乱序用探针压出（改前必败），改后 10/10、4/4，`92-display-foot` 5 遍全过。
+- 没查清（Chromium）：`99-display-webwin` frame 模式的“pages that focus themselves while the user types in the embedder's own
+  input …”败 1 次（11-28，门槛 b620d79，各道同时跑）：`after the screen had the keyboard: no key in the page (it got "jklmnop")`
+  ——屏幕拿过键盘再还给嵌入方的输入框之后，用户打的 7 个键进了自己拿焦点的页面（Chromium 的 frame 至多容 1 个）。那一批只在这条
+  路上多了对空集合的一次遍历，与它无关；单独复跑这个文件 19/0。再出现时先看键盘交接的纪元号与 `taken` 的先后。
 - 没查清（WebKit，只作记录）：`99-display-webwin` 页面模式的“what an agent starts while the user types in foot opens under it and gets no key”
   败 1 次（11-25，303de82 的记录轮，显示的 18 个步骤文件加 `56-frame-reach`、八片同时跑）：foot 收到的少了一个 `h`。
   同一代码只跑这一个步骤文件两轮、2bd6e5c 两轮都过。那一批的改动在页面模式下不起作用（没有嵌入方的端口）。
