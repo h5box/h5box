@@ -286,6 +286,8 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
   测试算，只改 `src/display/display.ts` 时选 9 个；运行时核对与回放见 [testing.md](testing.md)“选择的规则”。
 - 两份新任务书（11-27，各交一个云端会话）：盒里 Node.js 的绑定第一次用到才编译（[tasks/node-lazy-bindings.md](tasks/node-lazy-bindings.md)，
   process-start.md 的“丁”）；文件管理器做成内置的应用包，连带第 5 步页面接口里的 `files`（[tasks/file-manager-app.md](tasks/file-manager-app.md)）。
+- GridCraft（同一家的表格程序）进盒子：项目所有者 11-27 让先探索（能不能、改多少、原生版与网页版应用包两条路怎么选），
+  任务书 [tasks/gridcraft-explore.md](tasks/gridcraft-explore.md)，交给 Gemini；盒里试编由主会话在工作站照配方草稿做。
 - frame 模式下键盘交接在负载下丢键（Firefox 的 webwin 4 次、Chromium 的 foot 1 次）：查清修掉（11-27，7002b50 合入，门槛全过）。
   同源网页窗口的页面没键盘时根元素设 `inert`，嵌入方一侧给每次聚焦记纪元号、等 Firefox 的 `activeElement` 真成了 iframe 再还，
   frame 一侧认出 Chromium 的两种乱序（[desktop.md](desktop.md) 网页窗口“键盘交接”，[testing.md](testing.md) 偶发清单）。
