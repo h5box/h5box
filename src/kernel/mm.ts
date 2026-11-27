@@ -387,6 +387,8 @@ export class Mm {
   }
 
   msync(addr: number, len: number): void {
+    if (addr % PAGE_SIZE !== 0) throw new KError(E.INVAL);
+    if (len === 0) return;
     let refused = false;
     for (const m of this.shared) if (!this.writeBack(m, addr, addr + len)) refused = true;
     if (refused) throw new KError(E.ROFS);

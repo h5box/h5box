@@ -37,6 +37,10 @@ AGENTS.md、`src/nodejs/AGENTS.md`、architecture.md“Node.js（原型）”、
 | data | stream、zlib、crypto、buffer、string-decoder、blob | 流、zlib、crypto 的绑定 |
 | misc | events、util、timers、module、vm、sqlite、wasi 与上面没列的领域 | 其余绑定；`run-node-tests.mjs` 只归这一道改 |
 
+data 道接手时一并看（npm 负载 pm 道审查时对照原生 Node 查出、main 原有）：`crypto` 的 Hash 流结束（`_flush()` 已取过摘要）而 JS 侧
+还没 `digest()` 时 `copy()`，原生报 `ERR_OSSL_EVP_FINAL_ERROR`，盒里抛不带 `code` 的错；shake128/256 不带 `outputLength` 的 `copy()`，
+原生回到算法的默认长度，盒里沿用原 Hash 的长度。
+
 ## 要做的（每道）
 
 1. **基线**：最新 main、默认参数（2 路、30 秒、1 GiB）跑本道全部领域，JSON 放盒外，不入库。

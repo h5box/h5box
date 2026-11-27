@@ -53,6 +53,7 @@ import {
   S_IFMT,
   S_IFREG,
 } from '../../shared/abi.ts';
+import { osBytesLength } from '../../shared/codec.ts';
 import { RECHECK_MS, type DirHandleLike } from '../../shared/dir-access.ts';
 import { dirOverlap, DirGroup, joinGroups, pathOverlap, type DirOverlap } from '../../shared/dir-overlap.ts';
 import { E, KError, Restart, runningCall } from '../../shared/errno.ts';
@@ -145,6 +146,8 @@ export interface ExtDriver {
   readonly foldsCase?: boolean | null;
   /** Whether the storage folds case, told by the entry at `path` (null if its name cannot tell). */
   caseOf?(path: string[]): Promise<boolean | null>;
+  /** Names may be any bytes: names that are not UTF-8 reach it as PEP 383 escapes (shared/codec.ts); else they are EINVAL. */
+  readonly rawNames?: boolean;
   /** The mode files show (0755 unless the driver says). */
   readonly fileMode?: number;
   /**
@@ -253,7 +256,6 @@ const FILE_MODE = 0o755;
 /** Who makes the directories of a volume that keeps directories in memory (LocalDirs.kept): root, as the storage's own are. */
 const ROOT = rootCred();
 const EMPTY = new Uint8Array(0);
-const encoder = new TextEncoder();
 /** How soon after the storage says something changed the box looks (for inotify), and again while it is busy. */
 const LOOK_MS = 50;
 /** Where the time for those checks comes from (ms): a test keeps a clock of its own, so that how busy the machine is changes nothing. */
@@ -1298,7 +1300,9 @@ type Entry = ExtDir | ExtFile | MemDir | ExtLink;
 function checkName(dir: ExtDir, name: string): void {
   // vfat refuses it too; OPFS in Chromium does (and it separates paths on Windows).
   if (name.includes('\\')) throw new KError(E.INVAL, 'names on external storage cannot contain "\\"');
-  if (encoder.encode(name).byteLength > 255) throw new KError(E.NAMETOOLONG);
+  // Not UTF-8 (shared/codec.ts): storage of text would keep another name. EINVAL, as Linux's strict-encoding filesystems.
+  if (!dir.sb.driver.rawNames && !name.isWellFormed()) throw new KError(E.INVAL, 'names on this storage must be UTF-8');
+  if (osBytesLength(name) > 255) throw new KError(E.NAMETOOLONG);
   if (!dir.parent && name === TRASH) throw new KError(E.INVAL, `${TRASH} is reserved`);
 }
 
@@ -1925,7 +1929,7 @@ export class ExtLink extends Inode {
   }
 
   get size(): number {
-    return encoder.encode(this.target).byteLength;
+    return osBytesLength(this.target);
   }
 
   override get ino(): number {

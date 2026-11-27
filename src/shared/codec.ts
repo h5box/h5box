@@ -30,7 +30,9 @@ const T_OBJECT = 9;
 const T_BIGINT = 10;
 
 const textEncoder = new TextEncoder();
-const textDecoder = new TextDecoder('utf-8');
+// ignoreBOM: a leading EF BB BF is part of the name, argument or text, not a mark to drop.
+const textDecoder = new TextDecoder('utf-8', { ignoreBOM: true });
+const fatalTextDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 export class CodecOverflow extends Error {
   constructor() {
@@ -145,7 +147,7 @@ export class Encoder {
     }
     if (i < n) {
       // Non-ASCII tail: TextEncoder cannot write into shared memory directly.
-      const tail = textEncoder.encode(i === 0 ? s : s.slice(i));
+      const tail = encodeOsBytes(i === 0 ? s : s.slice(i));
       this.pos = p;
       this.need(tail.byteLength);
       u8.set(tail, p);
@@ -251,7 +253,7 @@ export class Decoder {
       return String.fromCharCode.apply(null, u8.subarray(start, end) as unknown as number[]);
     }
     // TextDecoder refuses SharedArrayBuffer-backed views: copy first.
-    return textDecoder.decode(u8.slice(start, end));
+    return decodeOsBytes(u8.slice(start, end));
   }
 }
 
@@ -263,4 +265,106 @@ export function utf8Decode(bytes: Uint8Array): string {
 
 export function utf8Encode(s: string): Uint8Array {
   return textEncoder.encode(s);
+}
+
+/**
+ * Decodes OS byte strings (paths, filenames, argv/env) as UTF-8 with PEP 383
+ * surrogateescape: invalid UTF-8 bytes 0x80..0xff become lone surrogates
+ * U+DC80..U+DCFF so arbitrary Linux filenames round-trip without colliding.
+ */
+export function decodeOsBytes(bytes: Uint8Array): string {
+  const src = bytes.buffer instanceof ArrayBuffer ? bytes : bytes.slice();
+  try {
+    return fatalTextDecoder.decode(src);
+  } catch {
+    let out = '';
+    const n = src.byteLength;
+    for (let i = 0; i < n; ) {
+      const b0 = src[i];
+      if (b0 < 0x80) {
+        out += String.fromCharCode(b0);
+        i++;
+      } else if (b0 >= 0xc2 && b0 <= 0xdf && i + 1 < n && (src[i + 1] & 0xc0) === 0x80) {
+        out += String.fromCharCode(((b0 & 0x1f) << 6) | (src[i + 1] & 0x3f));
+        i += 2;
+      } else if (
+        b0 >= 0xe0 &&
+        b0 <= 0xef &&
+        i + 2 < n &&
+        (src[i + 1] & 0xc0) === 0x80 &&
+        (src[i + 2] & 0xc0) === 0x80 &&
+        !(b0 === 0xe0 && src[i + 1] < 0xa0) &&
+        !(b0 === 0xed && src[i + 1] >= 0xa0)
+      ) {
+        out += String.fromCharCode(((b0 & 0x0f) << 12) | ((src[i + 1] & 0x3f) << 6) | (src[i + 2] & 0x3f));
+        i += 3;
+      } else if (
+        b0 >= 0xf0 &&
+        b0 <= 0xf4 &&
+        i + 3 < n &&
+        (src[i + 1] & 0xc0) === 0x80 &&
+        (src[i + 2] & 0xc0) === 0x80 &&
+        (src[i + 3] & 0xc0) === 0x80 &&
+        !(b0 === 0xf0 && src[i + 1] < 0x90) &&
+        !(b0 === 0xf4 && src[i + 1] >= 0x90)
+      ) {
+        const cp = ((b0 & 0x07) << 18) | ((src[i + 1] & 0x3f) << 12) | ((src[i + 2] & 0x3f) << 6) | (src[i + 3] & 0x3f);
+        out += String.fromCodePoint(cp);
+        i += 4;
+      } else {
+        out += String.fromCharCode(0xdc00 | b0);
+        i++;
+      }
+    }
+    return out;
+  }
+}
+
+/** Byte length of `encodeOsBytes(s)`. */
+export function osBytesLength(s: string): number {
+  let n = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 0x80) n += 1;
+    else if (c < 0x800) n += 2;
+    else if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length && (s.charCodeAt(i + 1) & 0xfc00) === 0xdc00) {
+      n += 4;
+      i++;
+    } else if (c >= 0xdc80 && c <= 0xdcff) n += 1;
+    else n += 3;
+  }
+  return n;
+}
+
+/** Encodes a string from `decodeOsBytes()` back to exact OS bytes. */
+export function encodeOsBytes(s: string): Uint8Array {
+  if (s.isWellFormed()) return textEncoder.encode(s);
+  const out = new Uint8Array(osBytesLength(s));
+  let p = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 0x80) {
+      out[p++] = c;
+    } else if (c < 0x800) {
+      out[p++] = 0xc0 | (c >> 6);
+      out[p++] = 0x80 | (c & 0x3f);
+    } else if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length && (s.charCodeAt(i + 1) & 0xfc00) === 0xdc00) {
+      const cp = 0x10000 + ((c - 0xd800) << 10) + (s.charCodeAt(++i) - 0xdc00);
+      out[p++] = 0xf0 | (cp >> 18);
+      out[p++] = 0x80 | ((cp >> 12) & 0x3f);
+      out[p++] = 0x80 | ((cp >> 6) & 0x3f);
+      out[p++] = 0x80 | (cp & 0x3f);
+    } else if (c >= 0xdc80 && c <= 0xdcff) {
+      out[p++] = c - 0xdc00;
+    } else if (c >= 0xd800 && c <= 0xdfff) {
+      out[p++] = 0xef;
+      out[p++] = 0xbf;
+      out[p++] = 0xbd;
+    } else {
+      out[p++] = 0xe0 | (c >> 12);
+      out[p++] = 0x80 | ((c >> 6) & 0x3f);
+      out[p++] = 0x80 | (c & 0x3f);
+    }
+  }
+  return out;
 }

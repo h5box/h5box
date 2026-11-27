@@ -70,7 +70,51 @@ describe('the test image cache directory', () => {
       assert.deepEqual(left(dir), [name]);
       const st = fs.statSync(path.join(dir, name));
       assert.ok(st.atimeMs > Date.now() - 60_000); // wall clock: a file's time
-      assert.equal(st.mtimeMs, 1_000_000, 'its mtime, which the ETag of scripts/serve.mjs is made of, stays');
+      assert.equal(Math.floor(st.mtimeMs), 1_000_000, 'its mtime to the millisecond, which the ETag of scripts/serve.mjs is made of, stays');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('never puts its image over one another process put there while it made it: a page may be reading that one', async (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'h5box-image-cache-'));
+    try {
+      // Another lane or shard missed on the same key at the same time and published first, while this one wrote its file.
+      const write = fs.writeFileSync;
+      let theirs: fs.Stats | undefined;
+      t.mock.method(fs, 'writeFileSync', (file: fs.PathOrFileDescriptor, data: string | NodeJS.ArrayBufferView, ...rest: []) => {
+        write(file, data, ...rest);
+        const tmp = typeof file === 'string' ? /^(.*)\.tmp\.[^/]+$/.exec(file) : null;
+        if (tmp && !theirs) {
+          write(`${tmp[1]}.h5img`, data);
+          fs.utimesSync(`${tmp[1]}.h5img`, 1000, 1000);
+          theirs = fs.statSync(`${tmp[1]}.h5img`);
+        }
+      });
+      const image = await cachedRootfsImage({ label: 'small', cacheDir: dir });
+      t.mock.restoreAll();
+      assert.ok(theirs, 'the other process published');
+      const [name, ...more] = left(dir);
+      assert.deepEqual(more, [], 'one image, no file left behind');
+      const st = fs.statSync(path.join(dir, name));
+      assert.equal(st.ino, theirs.ino, 'the image there stays the one a page may be reading');
+      assert.equal(st.mtimeMs, theirs.mtimeMs, 'and its mtime, the ETag of scripts/serve.mjs, with it');
+      assert.deepEqual(new Uint8Array(fs.readFileSync(path.join(dir, name))), image);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps the millisecond of an image's mtime when it is hit, whatever the fraction under it: the ETag is made of it", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'h5box-image-cache-'));
+    try {
+      await cachedRootfsImage({ label: 'small', cacheDir: dir });
+      const [name] = left(dir);
+      // A file's own mtime has nanoseconds; this one, passed back through a Date, came out a millisecond earlier.
+      fs.utimesSync(path.join(dir, name), 1000, 1795796386.7573);
+      const before = Math.floor(fs.statSync(path.join(dir, name)).mtimeMs);
+      await cachedRootfsImage({ label: 'small', cacheDir: dir });
+      assert.equal(Math.floor(fs.statSync(path.join(dir, name)).mtimeMs), before);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

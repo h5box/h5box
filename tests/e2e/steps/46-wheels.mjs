@@ -173,7 +173,12 @@ export default async function ({ page, step, skip, assert, has, capture, root, s
     const sent = [];
     const count = (req, res) => {
       const name = Object.values(names).find((n) => req.url.split('?')[0].endsWith(`/${n}`));
-      if (name) res.on('finish', () => sent.push({ name, range: req.headers.range ?? null, bytes: Number(res.getHeader('content-length') ?? 0) }));
+      if (name) {
+        const answer = () => ({ status: res.statusCode, etag: res.getHeader('etag') });
+        res.on('finish', () => sent.push({ name, range: req.headers.range ?? null, bytes: Number(res.getHeader('content-length') ?? 0), ...answer() }));
+        // A request the server never finished (the connection went first) is one the box's read fails on too.
+        res.on('close', () => res.writableFinished || sent.push({ name, range: req.headers.range ?? null, bytes: 0, ...answer(), closed: true }));
+      }
     };
     server.on('request', count);
     try {
@@ -185,8 +190,10 @@ export default async function ({ page, step, skip, assert, has, capture, root, s
           const x = await window.wheelbox.exec(argv);
           return { ms: performance.now() - t1, stdout: x.stdout, stderr: x.stderr, exitCode: x.exitCode };
         }, argv);
-        assert.equal(x.exitCode, 0, x.stdout + x.stderr);
         const got = sent.slice(before);
+        // The box's EIO says nothing of the cause: what the server answered for the images, statuses and ETags, does.
+        const answers = [...new Set(sent.map((s) => `${s.name} ${s.status}${s.closed ? ' (closed)' : ''} ${s.etag}`))];
+        assert.equal(x.exitCode, 0, `${x.stdout}${x.stderr}\nthe images' answers: ${answers.join('; ')}`);
         return { ...x, said: `${Math.round(x.ms)} ms, ${got.length} requests (${(got.reduce((n, s) => n + s.bytes, 0) / 1048576).toFixed(2)} MiB)` };
       };
       for (const [kind, name] of Object.entries(names)) {

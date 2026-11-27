@@ -16,8 +16,9 @@ const BASE64URL = 7;
 
 // The host's codecs, taken when the bundle loads: Node's lib replaces the globals with its own, built on these.
 const HostTextDecoder = TextDecoder;
-const utf8 = new HostTextDecoder('utf-8');
-const utf8Fatal = new HostTextDecoder('utf-8', { fatal: true });
+// Node's toString('utf8') keeps a leading BOM.
+const utf8 = new HostTextDecoder('utf-8', { ignoreBOM: true });
+const utf8Fatal = new HostTextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const encoder = new TextEncoder();
 const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 const B64URL = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';

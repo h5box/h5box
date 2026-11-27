@@ -180,9 +180,10 @@ describe('unzip: names in other charsets', { skip: !ready && 'needs BusyBox and 
 
   it('takes a Unicode Path extra field over the default; a name neither UTF-8 nor GB18030 stays as it was', async () => {
     assert.deepEqual(listed(await sh('unzip -l upath.zip')), ['统一.txt']);
-    // Its bytes go to the file system as they are; the box shows the byte that is not UTF-8 as U+FFFD.
+    // Its bytes (0x82 ".txt") stay as they are in the file system (sorting before 0xe7 "统一.txt", as on Linux);
+    // run()'s UTF-8 stdout decoder displays the raw non-UTF-8 byte as U+FFFD.
     const out = await sh('mkdir -p x/n && unzip -q upath.zip -d x/n && unzip -q neither.zip -d x/n && ls x/n && cat x/n/统一.txt');
-    assert.equal(out, '统一.txt\n�.txt\nupath\n');
+    assert.equal(out, '\uFFFD.txt\n统一.txt\nupath\n');
   });
 
   it('checks for "../" and absolute paths in the name it converted', async () => {

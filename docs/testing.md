@@ -462,7 +462,10 @@ relay；新线程把别的线程的广播当成起动消息；`docs/architecture
 | 48ffa5e（合入测试减肥：test-diet 的 4984668，测试镜像不压缩并按条目与镜像制作器的导入图缓存、浏览器按 `browser` 字段留代表用例、跑数出门槛、压测减量；其后缓存目录的上限与清理、mount-grants 与 localdir 宿主 git 关掉自动维护；合了 main 的 3a25575。按 `affected` 的计划：各道全部、不带程序包 46 个步骤文件；类型检查在云端容器，其余在工作站；合入的树只比它多缓存默认上限改成 2 GiB 与文档） | 2.2：1/0 | 30：1011/0（跳过 1） | 573：1229/0（跳过 2） | 458：388/0（跳过 1，Chromium 153.0.8010.12） | 305：259/1（跳过 19，Firefox 155.0）；单独复跑 154：351/0（跳过 25） | 没跑 | 98：80/0（跳过 18） | 工作站 682；复跑 185 | Firefox：内容进程崩在 `12-worker-reuse` 一步（`Target crashed`，已知偶发，见下），那一分片余下的没跑；单独复跑这一道全过。前一轮 2472b7e 败 4 项都由缓存清理引起（命中改了 mtime 使 `serve.mjs` 的 ETag 变了、超限删了正被读的 wheels 镜像、墙上时间未注明、一行以 `fs` 结尾被当成测试程序名），48ffa5e 修正 |
 | adfa2a9（文件管理器分支合 main 的 bdd1aed 之后：页面改动由 VFS 按不持有授予拒绝、`files.write` 的 `exclusive`、内置包带 `LICENSES.txt`、frame 默认放行下载、测试镜像缓存的 `packages`、Portal 路由不把 blob: 下载当导航；按 `affected` 的计划：各道全部、不带程序包 1 个步骤文件；类型检查在云端容器，其余在工作站） | 2.4：1/0 | 30：1036/0（跳过 1） | 618：1243/0（跳过 2） | 512：390/0（跳过 2，Chromium 153.0.8010.12） | 394：354/0（跳过 26，Firefox 155.0） | 没跑 | 14：6/0（跳过 26） | 工作站 723 | 无。前一轮 a1369d2 的 Firefox 败 1：页面模式 `99-display-files` 等不到下载，单独复跑同样；诊断复跑查明 Portal 路由的 `own()` 把 blob: 地址当成本服务器的（Firefox 155 下载链接的 navigate 事件没有 `downloadRequest`），iframe 被导航到那个 blob，5bc7c8e 修正 |
 | 5d25c88（合入盒内 C 编译器的探索：`wasm_web_api` 补齐流式编译，原型不接进构建；Rolldown 绑定 panic 的查因报告，vite 的 5 份夹具升到 Vite 8.4.0（绑定 1.3.4），离线 `npm ci` 用的缓存跟着夹具的 lockfile 走；合了 main 的 e0b9088（文件管理器）。按 `affected` 的计划：单元 3 个文件、集成 24 个，Chromium 与 Firefox 各 15 个步骤文件，不带程序包 2 个；类型检查在云端容器，其余在工作站） | 2.3：1/0 | 5.4：68/0 | 183：323/0（跳过 1） | 110：81/0（跳过 33，Chromium 153.0.8010.12） | 85：79/0（跳过 33，Firefox 155.0） | 没跑 | 6.7：10/0（跳过 29） | 工作站 224 | 前一轮 d66cbeb 败 7 项（集成 3、两个浏览器各 2），都由夹具升级引起：离线 `npm ci` 的缓存只在没有时才填，工作站留着的旧缓存里没有 vite 8.4.0（`ENOTCACHED`），5d25c88 修正。另在工作站压测盒里的 vite 构建（报告的大工程 1500 个模块，6 个盒子各 5 次，与集成一道的 24 个文件 11 路同时跑）：30 次全部成功，panic 0 次 |
-| bb54403（合入 Node 测试集 fs 道：`compat/node-fs` 的 10 个提交（procfs 与已删目录里建东西报 `ENOENT`，fs 绑定补全：cp 一族、文件型 Blob、readdir 递归、watchFile、活跃句柄、FSReqCallback 延迟执行），审查时加的定时器 `getLibuvNow` 与 Blob 变更检测两处修复，合了 main 的 f254ab4；按 `affected` 的计划：单元 17 个文件、集成 79 个，Chromium 与 Firefox 全部步骤；不带程序包的一道计划里没有（只给 `--lane` 时 regress:docker 报 `Cannot read properties of undefined (reading 'i')`），另在 70790a5 上照 e2e:chromium 的条目手加一条单跑；类型检查在云端容器，其余在工作站） | 2：1/0 | 12：283/1 | 614：1257/0（跳过 2） | 507：390/1（跳过 1，Chromium 153.0.8010.12） | 389：355/0（跳过 25，Firefox 155.0） | 没跑 | 189：151/0（跳过 21，70790a5） | 工作站 706 | 单元：新加的 `nodejs-timers.test.ts` 读 `Date.now` 的行没注明（`wall-clock.test.ts`），9c45ea6 补上。Chromium：`46-wheels` 读镜像里的 `matplotlib/axes/_base.py` 得 `EIO` 1 次（这一批不碰镜像与浏览器一侧；2472b7e 那轮 Firefox 也有同一步与另一步的镜像 `EIO`），9c45ea6 上按计划单跑这一步与上面两个文件：单元 2/0、集成 1/0、Chromium 6/0（跳过 33），记一次、没查清 |
+| bb54403（合入 Node 测试集 fs 道：`compat/node-fs` 的 10 个提交（procfs 与已删目录里建东西报 `ENOENT`，fs 绑定补全：cp 一族、文件型 Blob、readdir 递归、watchFile、活跃句柄、FSReqCallback 延迟执行），审查时加的定时器 `getLibuvNow` 与 Blob 变更检测两处修复，合了 main 的 f254ab4；按 `affected` 的计划：单元 17 个文件、集成 79 个，Chromium 与 Firefox 全部步骤；不带程序包的一道计划里没有（只给 `--lane` 时 regress:docker 报 `Cannot read properties of undefined (reading 'i')`），另在 70790a5 上照 e2e:chromium 的条目手加一条单跑；类型检查在云端容器，其余在工作站） | 2：1/0 | 12：283/1 | 614：1257/0（跳过 2） | 507：390/1（跳过 1，Chromium 153.0.8010.12） | 389：355/0（跳过 25，Firefox 155.0） | 没跑 | 189：151/0（跳过 21，70790a5） | 工作站 706 | 单元：新加的 `nodejs-timers.test.ts` 读 `Date.now` 的行没注明（`wall-clock.test.ts`），9c45ea6 补上。Chromium：`46-wheels` 读镜像里的 `matplotlib/axes/_base.py` 得 `EIO` 1 次（这一批不碰镜像与浏览器一侧；2472b7e 那轮 Firefox 也有同一步与另一步的镜像 `EIO`），9c45ea6 上按计划单跑这一步与上面两个文件：单元 2/0、集成 1/0、Chromium 6/0（跳过 33）；查清是测试镜像缓存的两处竞争，已修（见下文偶发清单“测试设施的竞争”） |
+| 009fec0（合入 npm 负载的 pm 道：`compat/npm-pm` 的 8 个提交（Hash 摘要缓存、无 `#!` 脚本经 `/bin/sh`、包作用域停在 node_modules、ES 模块替身与 pnpm 12 的 `@pnpm/wasm`、PnP 下的 lightningcss、直连后端多地址轮转（待定）），合了 main 的 957f920（copyFile 以 main 的为准），审查时精简 `nodejs-pm.test.ts`（208 → 85 s，门槛里 133 s）；按 `affected` 的计划：单元 12 个文件、集成 80 个，Chromium 与 Firefox 全部步骤，计划里没有不带程序包的一道；类型检查在云端容器，其余在工作站） | 本机：过 | 15：233/0 | 669：1266/0（跳过 2） | 538：390/0（跳过 2，Chromium 153.0.8010.12） | 421：355/0（跳过 25，Firefox 155.0） | 没跑 | 没跑 | 工作站 776 | 无。直连后端多地址轮转在门槛之后撤回（ce1ae68，两个文件回到与 main 相同；工作站一个名字一个地址，这轮本也走不到轮转） |
+| 2331ec0（合入 Playwright ≥ 1.65 误判跨进程 iframe 崩溃的绕法：4cebc4d 合了 main 的 4c0506d，2331ec0 给 `55-frame` 崩溃一步补上页面异常的原文、文档措辞与证据对齐；按 `affected` 的计划：单元 2 个文件，Chromium、Firefox、不带程序包各 `55-frame`；类型检查在云端容器，其余在工作站。云端容器（Playwright 1.63.0、Chromium 153）另单跑 `55-frame` 15/0（跳过 26）与 `browser-quirks.mjs` 新加的一条（照旧误发 `crash`、`page.evaluate()` 得 2）；把崩溃对象换成嵌入页面自己时这一步当即失败） | 云端：1/0 | 4.9：52/0 | 不在计划里 | 56：15/0（跳过 33，Chromium 153.0.8010.12） | 40：15/0（跳过 33，Firefox 155.0；崩溃一步只在 Chromium） | 没跑 | 55：15/0（跳过 26） | 工作站 139 | 无 |
+| dbf5b77（合入 CPython 测试集 fs 道：`compat/python-fs` 的 10 个提交（FICLONE 一族、AF_UNIX 路径、PEP 383 文件名、readv/writev 的 IOV_MAX、msync、xattr、sched 亲和性、`SEEK_DATA`/`SEEK_HOLE`、`splice`），审查时加的 `splice` 不丢输入管道、名字的其余出口（inotify、`/proc`、宿主目录、`installTree`、`mkimage`、盒里 Node 的 fs 绑定）与 `removexattr` 三处修复，合了 main 的 0631a8d（含 npm 负载的 pm 道）；按 `affected` 的计划：单元 43 个文件、集成 81 个文件、Chromium 与 Firefox 全部；计划里没有不带程序包的一道） | 本机：过 | 19：716/0 | 658：1281/0（跳过 2） | 549：391/0（跳过 1，Chromium 153.0.8010.12） | 433：355/0（跳过 25，Firefox 155.0） | 没跑 | 不在计划里 | 工作站 756 | 无 |
 
 Firefox 里本地目录的 1000 个文件（`76-localdir`，11-22，修在回归的容器上）：持久卷第 1 步的门槛（7cd4087，按改动）里这一步超过
 300 s 的时限，下一步因为它留下的循环还在写而多出一个目录；合入之前的树（07cdd6a）用同一份计划、同样的分核再跑，败在同一处，
@@ -525,6 +528,18 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
   `/dev/webcodecs` 协议检查靠假编解码器每帧 5 ms 让 FLUSH 之后的 send 碰上排空（改成排空要等程序再收一次才结束，`holdflush`）、
   `workers.test.ts` 的 fork 炸弹在 1.5 秒后断言忙着的 Worker 多于 16 个（一批的门槛里见过 15 个；改成之后等到条件成立）、
   Python 的 `http.server` 用例在后台任务自己打开 `server.log` 之前就 `grep` 它（stderr 多一行 No such file，集成整套 1 次；先建好文件）。
+- 测试设施的竞争，已修（11-28）：浏览器步骤读测试镜像里的文件偶发 `EIO`（bb54403 的 Chromium、2472b7e 的 Firefox，都在 `46-wheels`）。
+  盒里读块时 `HttpSource` 见镜像的 ETag 变了就报“changed on the server”，读文件的程序只得到 `EIO`；`serve.mjs` 的 ETag 是大小加
+  毫秒的 mtime。`image-cache.ts` 有两处让同一份镜像的 ETag 中途变：(1) 两个进程同时未命中同一个键（一轮里 Chromium 与 Firefox 的
+  `46-wheels` 都在开头一两分钟、各自的进程里），后写完的 `rename` 盖掉先写的，字节相同、inode 与 mtime 不同，先写的那道的页面
+  读到一半就 `EIO`；(2) 命中时 `touch` 把 mtime 经 `Date` 写回，utimes 收的是双精度的秒，新写的文件约一半往回落 1 ms。证据：
+  bb54403 那轮的 `wheels-wheels` 镜像 23:49:26 由那一轮新写（键变了），两道的这一步按各分片步骤用时累计都落在开轮后约 60–95 s；
+  工作站缓存里那份 birth 晚于 mtime、mtime 截到毫秒（被 touch 写回过，没落），另有两份 mtime 是 `.xxx999000`（比 birth 的毫秒早，
+  即落过 1 ms）。服务器没有请求日志，当时得到的是哪一种答复没有直接证据；relatime 与淘汰不是原因（命中显式写 atime，2 小时内用过的
+  不删），2472b7e 时还有超限删在读的镜像（48ffa5e 已修）。复现：两个进程在空目录里同时 `cachedRootfsImage` 同一个小镜像，比各自拿到的
+  inode/mtime 与最后的文件：修之前本机 30 轮 19 轮被换掉，修之后 0 轮；`serve.mjs` 加 `HttpSource` 读一块后把同样字节 rename 过去，
+  下一块即 `EIO`。修法：未命中写完用 `link` 发布，已有的不覆盖；`touch` 写回 mtime 所在毫秒的中点。`image-cache.test.ts` 两条
+  （模拟另一进程先发布、一个会落 1 ms 的 mtime），修之前都败。`46-wheels` 失败时另报出两份镜像各次答复的状态码与 ETag。
 - 产品的问题，已修：WebKit 里 fork 炸弹一步的控制台多出 `kernel bug in fork`（1 次，d8351cf 那一轮）。页面的共享内存用尽时
   内核给子进程要系统调用通道（1 MiB）失败，没按 `ENOMEM` 处理，子进程却已登记：父进程得到 `EIO`，等这个子进程等不完。通道改在
   登记之前要，要不到即 `ENOMEM`；带堆上限的线程被拒绝时漏下的 Worker 与描述符一并修掉（`limits.test.ts`、`nodejs-workers.test.ts`）。
@@ -764,6 +779,11 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
     0.1–1.1 s 内重新启动、能用。跳到同站别的页面再回来（不进 bfcache，回来是重新载入）、`shutdown()`（约 0.3 s）后在同一页重新
     `boot()`、先 `shutdown()` 再重新载入也都正常；换上 Playwright 的偏好（`playwright.cfg`）也一样。
   - 所以不改产品代码；`76-localdir` 在 Firefox 的 frame 模式下照旧关掉页面另开一页（`55-frame` 的重载本来就是另开一页）。
+- 查清（Playwright ≥ 1.65 的 Chromium，不是 Chromium 159、也不是 h5box）：`55-frame.mjs` 里“故意崩掉 frame 进程”一步在云端容器的 Chromium 159.0.8154.6 上报 `page.evaluate: Page crashed`（11-27，测试减肥前后都出现）。实测证明不是 Chromium 159 的回退，而是 Playwright 1.65.0 暴露了它自己 `CRPage` 的已有缺陷（[architecture.md](architecture.md)“浏览器差异”）：
+  - **现场与隔离条件**：`cdp.send('Page.crash')` 崩掉跨进程 iframe（OOPIF）的渲染进程后，Chromium 只销毁了 iframe 的渲染进程（渲染进程 2 → 1）并在 iframe 目标上发 `Inspector.targetCrashed`；嵌入页面 `q` 自身的渲染进程照常活着（它的心跳日志继续输出，经它自己的 CDP 会话 `Runtime.evaluate('1+1')` 得 2、自身未收 `Inspector.targetCrashed`）。脱离 h5box，用一个空跨源 OOPIF（去掉 `sandbox`、`allow`、COOP/COEP、SharedArrayBuffer、Service Worker、WebGL/WebGPU，甚至不调 `Page.crash` 改用 `SIGKILL` 直接杀掉 OOPIF 的渲染进程 PID）都同样复现；最小复现见 `tests/e2e/browser-quirks.mjs` 的 `Playwright marks the page crashed when an out-of-process iframe crashes`。
+  - **版本二分与脱离 Playwright 验证**：脱离 Playwright、直接通过原生 WebSocket CDP 驱动 Chromium 159.0.8154.6（headless shell 与完整版两种）运行同一套 h5box frame 崩溃检测，嵌入页面均存活，10.7–10.9 s 后 `onFailure` 与 `sleeper.exited` 按预期报 `EIO`、`shutdown()` 正常结束。同一脚本做 Playwright × Chromium 矩阵：Playwright 1.63.0 与 1.64.1 配 Chromium 159.0.8154.6（shell 与完整版）及 Chrome 158.0.8127.36 均触发误报的 `page.on('crash')` 但 `page.evaluate()` 仍返回 `2`；Playwright 1.65.0 与 1.65.1 配同样的 Chromium 159 与 Chrome 158 则均报 `page.evaluate: Page crashed`。
+  - **上游根因（未上报）**：`playwright-core` 的 `CRPage` `FrameSession._onTargetCrashed()` 没有判断 `this._isMainFrame()` 就调 `this._page._didCrash()`（1.63.0–1.66.0-alpha-2026-11-27 皆如此；它的 WebKit 驱动对子 frame 目标只 `dispose` 而不调 `_didCrash()`）。Playwright 1.63–1.64 的 `FrameManager.dispose(error)` 没拆掉主 frame 的执行上下文所以 `q.evaluate()` 侥幸通过；1.65.0 改为对每个 frame 调 `frame._onDetached(error)` 销毁其执行上下文，导致此后对嵌入页面的 `page.evaluate()` 立即以 `Page crashed` 拒绝。
+  - **处理**：产品代码不动。`55-frame.mjs` 该步在崩溃前另开嵌入页面自己的 CDP 会话（`newCDPSession(q)`），崩溃后改经它 `Runtime.evaluate` 读 `window.crashed`，同时监听该会话自身的 `Inspector.targetCrashed` 保证嵌入页面真崩时立刻失败。
 - 没查清（Chromium）：`77-volumes` 的页面 `Target crashed` 1 次（11-22，图形界面一期第 3 步之二合并之前的 ad02a05 一轮，2 分片；
   那一批没碰卷），同一页余下的 6 步跟着失败。这一片之前跑过 `55-frame` 里故意让 frame 的进程崩掉的一步，宿主内核日志里这一轮只有
   那一次崩溃（int3）。没能复现：单跑 `77-volumes` 2 遍、与 `55-frame` 同一页在两棵树上各 1 遍、整道 3 遍都过，合并后的门槛
@@ -871,9 +891,9 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
   `node_modules/.cache/h5box-test-images/`（专门测压缩与格式的测试不动）。缓存键不手列输入：先调 `rootfsEntries()` 加 `extraEntries`，
   把每个条目的路径、类型、权限、属主、时间、链接目标与字节内容，连同两个镜像制作器经静态 import 用到的本仓库文件的文本（`keyInputs()`：
   esbuild 的导入图，不跟动态导入，含决定镜像格式的 `src/kernel/fs/image.ts`；`image-cache.test.ts` 另按源码文本求一遍核对）、
-  版本号与 `fontCache` 开关算 SHA-256；命中直接读或软链，未命中才跑 `fontCacheEntries()` 并原子落盘。字体缓存的内容是盒里的
+  版本号与 `fontCache` 开关算 SHA-256；命中直接读或软链，未命中才跑 `fontCacheEntries()` 并原子落盘（`link`，别的进程先放好的不覆盖：盖掉会让正读它的页面 `EIO`）。字体缓存的内容是盒里的
   python3 经动态导入的内核跑出来的，这部分代码不进键：改了内核而字体缓存跟着变时，删掉缓存目录重来。给 `fontCacheEntries()` 传入 `onWarning`：
-  一旦报 warning（字体缓存未生成），镜像仅本次使用，不写入共享缓存目录。目录有总量上限：命中时更新文件的访问时间（不动 mtime：
+  一旦报 warning（字体缓存未生成），镜像仅本次使用，不写入共享缓存目录。目录有总量上限：命中时更新文件的访问时间（mtime 写回所在毫秒的中点，毫秒不变：
   `scripts/serve.mjs` 拿它做 ETag，改了正在读镜像的页面就报镜像变了），写入后按访问时间从旧到新删，直到镜像合计不超过
   `H5BOX_TEST_IMAGE_CACHE_MB`（默认 2048）MiB；刚写的那份与 2 小时内用过的不删（一轮里别的道、别的片可能正读着，
   工作站一轮全跑用到的镜像约 0.9 GiB 加 wheels 的几份，删了就是页面读到一半 EIO）。2 核云端容器实测缓存耗时：带 `demo/apps` 完整镜像（6200 条、
