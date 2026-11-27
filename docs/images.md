@@ -88,11 +88,15 @@ Portal 预览页）写得到，改了它们，以后起的 box 就会跑被改�
 | `curl.wasm`、`python3.wasm`、`node.jsexe` | `ca-certificates.crt` |
 | `file.wasm`、`tput.wasm` | `file-magic.tar.gz`、`terminfo.tar.gz`（登记表里的 `data`） |
 | `wordcraft.wasm`、`wordcraft-cli.wasm` | `foot-data.tar.gz`、`fonts-noto-sans-sc.tar.gz`、`fonts-office.tar.gz` |
+| `gridcraft.wasm` | `fonts-noto-sans-sc.tar.gz`、`fonts-office.tar.gz`（经上表再带 `foot-data.tar.gz`） |
 
 不自动带上的，要用就自己写上：
 
 - `wl-copy`、`wl-paste` 用于盒内剪贴板，只有 `--programs` 点名才安装。用前要启用显示，参见 [剪贴板](display.md#剪贴板)。
 - `wordcraft`、`wordcraft-cli` 按名字安装，并带上上表的字体数据。可用 `box.display.launch('wordcraft.desktop')` 启动桌面版。
+- `gridcraft`、`gridcraft-cli` 同样按名字安装；桌面版直接读字体文件、不用 fontconfig，CLI 不要字体。办公字体层仍“需要”
+  `foot-data`：层里的 `conf.d` 与缓存只有在它的 `fonts.conf` 下才有用；把这条依赖挪到 WordCraft 上会让缺 `foot-data` 的
+  程序目录里 WordCraft 的镜像多出这层（原先连同警告略去），所以不挪，GridCraft 的镜像因此多 410 KB 的 `foot-data`。
 - `busybox` 或 `bash`：没有它们 `/bin/sh` 是 toolbox 的小 shell，agent 的 shell 会话起不来（`ShellSession` 要 bash 或 BusyBox），
   npm 的脚本也只能跑最简单的。
 - `tlsproxy`：fetch 网络（`boot({ network: { fetch } })`）上的 HTTPS 由它终结（[fetch-network.md](fetch-network.md)）；

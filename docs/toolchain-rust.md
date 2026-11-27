@@ -552,14 +552,43 @@ done
 - **无空闲重绘循环**：静止时不闪烁光标，不需要 `wordcraft-idle.patch`。
 - **桌面条目与标题栏**：`tools/toolchain/desktop/gridcraft.desktop` 默认设置 `GRIDCRAFT_FILE_DIALOG=builtin` 与 `GRIDCRAFT_SYSTEM_TITLEBAR=1`，配合 h5box 服务端画框避免双标题栏控制按钮；图标复用上游 `ai.storyteller.gridcraft.svg`。
 
-第一段（不连工作站）验证结果：
+不连工作站的验证：`CRAFT_ACTION=prepare` 按真实顺序把全部补丁以 `--fuzz=0` 打上；用假的 `git`、`cargo` 等对照，`wordcraft.env`
+展开的 55 条命令与 `prepare.log` 前后一致；钉住的 nightly 对 `wasm32-wali-linux-musl` 离线 `cargo check` 通过；打了补丁的原生
+Linux 版在无头 sway 下验证了简体中文、内置选择框的打开与另存、导出 CSV 与 PDF、双向剪贴板和公式（截图
+[gridcraft-native-chooser-zh.png](gridcraft-native-chooser-zh.png)、[gridcraft-native-sway-zh.png](gridcraft-native-sway-zh.png)）。
 
-- `CRAFT_ACTION=prepare` 按真实顺序对全部取依赖前、工作区与 vendor 补丁以 `--fuzz=0` 落盘通过（WALI 目标普通依赖 384 个 crate）；以 mock 脚本对照验证修改前后 `wordcraft.env` 展开的 55 条命令与 `prepare.log` 逐字节一致。
-- 用钉住的 nightly（`rustc 1.102.0-nightly 5df8c02af` + `rust-std-*.patch`）对 `wasm32-wali-linux-musl` 执行离线 `--locked` `cargo check -p gridcraft -p gridcraft-cli -Zbuild-std=std,panic_abort --release` 零错误通过。
-- 全量排查补丁后的工作区与 384 个 vendor crate 的子进程调用（`Command::new` / `fork` / `posix_spawn`）：`gridcraft` 与 `gridcraft-cli` 在 WALI 上无任何可达调用点（`craft-platform` 与 `zbus` 中未调用库函数留待第二段在 `sc1` 经 fat LTO 后核对最终 Wasm import 表确认不含 `wali.SYS_fork`）。
-- 打补丁的原生 Linux 版编译通过（`gridcraft-sandbox` 19 项、`file_chooser` 2 项、`desktop_theme`/`theme::tests` 23 项单元测试全过），在无头 `sway` + 软件渲染（`llvmpipe`，不带 `--control`）下实测通过：`LANG=zh_CN.UTF-8` 简体中文界面、经内置 `FileChooser` 打开 `.xlsx`、Wayland `data-control` 双向剪贴板（纯文本 + HTML）、公式栏输入 `=SUM(B1:B3)` 求值 `80`、经内置 `FileChooser` 另存 `.xlsx` 并导出 `.csv` 与 `%PDF-1.7`，随后由 `gridcraft-cli cat --formulas` 与 `check --json` 核对 1/1 公式匹配、14 类往返 0 差异（见 [gridcraft-native-chooser-zh.png](gridcraft-native-chooser-zh.png)、[gridcraft-native-sway-zh.png](gridcraft-native-sway-zh.png)）。
+11-28 在工作站用 sc1（rustc `5df8c02af`）实编，8 个任务、8 个核：取源码、vendor 到两个程序链完共 7 分 10 秒，峰值 RSS 6.8 GiB；
+cargo 编译 5 分 29 秒，其中桌面版最后的 fat LTO 链接约 2 分 18 秒、CLI 约 1 分钟（按产物与最后一个依赖库的时间差）。WALI 目标的
+普通依赖 383 个，构建图里没有 wgpu、ring、rustls、fontconfig、FreeType。两个程序都不导入 `wali.SYS_fork`（与 WordCraft 一样导入
+`SYS_execve`，不触发 Asyncify），`prepare-wasm.mjs` 只加信号检查。
 
-第二段（工作站 `sc1` 实编、import 表、交付体积、盒内 `gridcraft.test.ts` 与 `99-display-gridcraft.mjs` 浏览器实测）完成后补入实测数字。
+| 产物 | 链接体积 | 预处理后 | gzip -9 | 预处理耗时 / 峰值 RSS | 导入 |
+| --- | ---: | ---: | ---: | --- | ---: |
+| gridcraft | 32,728,832 | 25,088,914 | 9,394,894 | 8.5 秒 / 0.62 GiB | 167 |
+| gridcraft-cli | 12,991,054 | 10,121,063 | 3,666,871 | 3.9 秒 / 0.40 GiB | 150 |
+
+比探索时按 WordCraft 估的（桌面 42–50 MB、CLI 18–25 MB）小一半：没有 C 字体库与内嵌字体，也没有 WordCraft 的排版、DOCX、
+拼写与 craft-proof。打开一个三行的工作簿到观察到有效画面（`box.exec` 前计时，约 30 ms 查一次窗口截图），每种各两次：
+
+| 浏览器 | 首帧（页面 / frame，ms） | 首帧后空闲 4 秒的进程 CPU | 线性内存 / 线程 |
+| --- | --- | ---: | ---: |
+| Chromium 153 | 765–790 / 896–970 | 0 ms | 27 MiB / 1 |
+| Firefox 155 | 848–959 / 760–810 | 0 ms | 29 MiB / 1 |
+
+首帧里菜单与单元格的简体中文都画出来了（8.3 MB 的 Noto Sans SC 在启动时同步读，仍远快于 WordCraft 的 2.0–2.4 s）。静止时不换帧。
+盒内程序包 `w10/apps-sc1g.tgz` 与两浏览器的测试见 [第三方清单](third-party-programs.md)。
+
+盒里的行为（`99-display-gridcraft.mjs` 测选择框、剪贴板与“打开”另开的窗口，标题栏看截图）：
+
+- 桌面条目带 `GRIDCRAFT_SYSTEM_TITLEBAR=1`：合成器画框与标题，GridCraft 只画自己的工具行，没有第二套窗口按钮；不设时它自绘
+  标题行与最小化、最大化、关闭，合成器不画框。与 WordCraft 一样用系统标题栏（桌面模式截图
+  [gridcraft-box-desktop-zh.png](gridcraft-box-desktop-zh.png)）。
+- 内置选择框：另存为与打开在 1200×900 的窗口里居中，“File name”框在窗口的 (468–659, 452)；字段名仍是英文（与 WordCraft 相同）。
+- 剪贴板：复制单元格给出纯文本与 HTML；外部写入后 Ctrl+V 要等 Wayland 的 offer 读完，标题出现“— Edited”后再保存。
+- 每个工作簿一个窗口（DocWindows）：Ctrl+N 与“打开”都新开一个 Wayland 窗口，第二个窗口能画、能关，进程不退。
+- 截图取 GL 窗口的下一帧（`CAPTURE_MS` 1 秒），GridCraft 静止时不出帧，窗口在截图里是空的；测试先把指针移到网格上让它重画。
+- `xkbcommon` 报找不到 `zh_CN.UTF-8` 的 Compose 文件，只影响死键组合，与 WordCraft 相同。
+
 
 ## 第三方 crate
 

@@ -294,14 +294,11 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
   字符，Chromium 里每个 Node 进程或线程省约 40 ms（`node -e 0` 144 → 101 ms，依次起 10 个线程 1478 → 1071 ms），细节见
   [process-start.md](process-start.md)“丁的改前改后”；文件管理器做成内置的应用包，连带第 5 步页面接口里的 `files`，做完
   （11-27，分支 `file-manager-app`；app-packages.md“第 5 步怎样做的”“第 6 步：文件管理器”）。
-- GridCraft（同一家的表格程序）进盒子：**进行中**（第一段完成，待工作站第二段实编）。探索结论见 [gridcraft-explore.md](gridcraft-explore.md)，
-  第一段交付细节见 [toolchain-rust.md](toolchain-rust.md#gridcraft) 与任务书 [tasks/gridcraft-port.md](tasks/gridcraft-port.md)。
-  已完成：`craft/gridcraft.env` 定稿（钉 `296a4bf9`）、`build-craft.sh` 三处泛化（`CRAFT_PREFETCH_PATCHES`、可选 `craft-i18n.rev`、
-  `CRAFT_FONTCONFIG=0`，WordCraft 展开逐字节不变）、6 条补丁（从已钉住 `craft-libs@8fa4db64` 复用 `craft-dialogs[ui]` 仅增 2 个同许可 crate，
-  加渲染器、沙箱、桌面服务、字体路径与内置选择框）、全部补丁 `--fuzz=0` 落盘、`wasm32-wali-linux-musl` 离线 `cargo check` 通过、
-  全量无可达子进程核查、无头 `sway` 下简体中文与内置选择框（打开/另存/导出 CSV 与 PDF）+ 剪贴板 + `gridcraft-cli` 往返实测
-  （截图 [gridcraft-native-chooser-zh.png](gridcraft-native-chooser-zh.png)、[gridcraft-native-sway-zh.png](gridcraft-native-sway-zh.png)），
-  以及镜像登记、`.desktop`、Node 集成与浏览器步骤（缺 `.wasm` 时跳过）。下一步：工作站 `sc1` 实编、核 import 表与体积、跑实测并入程序包。
+- GridCraft（同一家的表格程序）进盒子：做完（11-28，分支 `gridcraft-merge`；探索 [gridcraft-explore.md](gridcraft-explore.md)，构建与实测
+  [toolchain-rust.md](toolchain-rust.md#gridcraft)，程序包 [third-party-programs.md](third-party-programs.md)）。照 WordCraft 编原生桌面版加 CLI，
+  `build-craft.sh` 三处泛化（WordCraft 不变），6 条补丁，内置选择框用 craft-libs 的 `craft-dialogs`。sc1 上预处理后桌面版 25.1 MB（gzip 9.4 MB）、
+  CLI 10.1 MB，都不导入 fork、不过 Asyncify；首帧 Chromium 0.77–0.97 s、Firefox 0.76–0.96 s，空闲 0 CPU，线性内存 27–29 MiB。
+  进程序包 `w10/apps-sc1g.tgz`（回归默认仍是 `apps-sc1f.tgz`，换默认与发版待定）。
 - 方向（项目所有者 11-27 定）：先做兼容与稳定。三份任务书交 Gemini 的云端会话（可同时开多个；不连工作站，只改 TypeScript 一侧，
   查出要重编 C 的问题交回主会话）：Node 自带的测试集（[tasks/compat-node-tests.md](tasks/compat-node-tests.md)，五条道）、真实的 npm 负载
   （[tasks/compat-npm-workloads.md](tasks/compat-npm-workloads.md)，四条道）、CPython 自带的测试集

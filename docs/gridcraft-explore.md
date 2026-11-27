@@ -1,6 +1,6 @@
 # GridCraft（表格）进盒子探索
 
-> 2026-11-27 探索报告（保留原探索正文）；第一段移植已完成，定稿配方见 [`tools/toolchain/rust/craft/gridcraft.env`](../tools/toolchain/rust/craft/gridcraft.env)，第一段验证与补丁清单见 [toolchain-rust.md](toolchain-rust.md#gridcraft)。下文原评估中在第一段定案或修正的结论已同步标注。
+> 2026-11-27 探索报告（保留原探索正文）；移植已做完：配方 [`tools/toolchain/rust/craft/gridcraft.env`](../tools/toolchain/rust/craft/gridcraft.env)，补丁、实编与实测见 [toolchain-rust.md](toolchain-rust.md#gridcraft)。下文在移植中定案或改了的结论已标注，6.4 的 8 项结果见 6.5。
 
 ## 结论摘要
 
@@ -9,7 +9,7 @@
 | **能不能进盒** | **能，可行性高。** 依赖树比 WordCraft 更干净（无 `fontconfig` / FreeType / Expat / `harfbuzz-subset` / `fontique` / `cap-primitives` / `craft-proof` / `craft-font-store`），与 WordCraft 共享 681 个外部 crate 名称；全部 6 条 WordCraft 的 `craft-libs` vendor 补丁（含 `wordcraft-craft-dialogs.patch`）和基础 WALI 补丁在 GridCraft `296a4bf9` 的 vendored 源码上均已 `--fuzz=0` 实装通过，且离线 `wasm32-wali-linux-musl` `cargo check` 零错误通过。 |
 | **要改多少** | **第一段已定稿**：`build-craft.sh` 做了 **3 处**小泛化（可选 `craft-i18n.rev`、可选 `CRAFT_FONTCONFIG=0`、以及支持取依赖前补丁的 `CRAFT_PREFETCH_PATCHES`，WordCraft 行为逐字节不变）；新写 **1 条取依赖前补丁 + 5 条工作区补丁**（接入 `craft-dialogs[ui]`、渲染器改 Glow + 退出钩子、停用 Landlock/seccomp 沙箱、去 `rfd`/`craft-update`/`zbus`/`xdg-open`/打印子进程、对齐盒内字体路径并去 `fc-match`、接入 `craft-dialogs` 内置文件选择框）。 |
 | **两条路选哪条** | **选定路线一：原生 WALI/Wayland 桌面版 + `gridcraft-cli`。** 路线二（官方网页版 `.h5app` 应用包）当前受制于 `app-packages.md` 第 2、3、5 步未做（agent 既截不到画面也操作不了、更读写不了盒内文件），且官方网页版不带中文字体、无 CLI、且单个 `.wasm` 已超应用包推荐的 16 MiB 单文件上限；路线一与 WordCraft 共用整套 Wayland/GLES/sc1 工具链，落地即可被 agent 桌面工具看见、操作，并带 `gridcraft-cli` 供测试与脚本核对 `.xlsx`。 |
-| **主要风险与最新进展** | ① **内置文件选择框已解决**（第一段选定复用 `craft-libs@8fa4db64` 里的 `craft-dialogs[ui]`，仅多 `craft-browse`、`craft-dialogs` 两个同许可 crate 且 0 个新 crates.io 依赖，原生无头 `sway` 实测打开/另存/导出 CSV 与 PDF 全通过）；② **多窗口 immediate viewport** 在 h5box Wayland/EGL 下的行为未验证（单工作簿只用 ROOT 窗口）；③ **工作站实编未知项**（Glow 着色器在 `egui b9770908` + WebGL2 下的实测、`craft-platform`/`zbus` 未调用函数经 fat LTO 后是否彻底裁净确保零 `wali.SYS_fork`、`sc1` 链接体积与浏览器首帧耗时）。 |
+| **主要风险与最新进展** | **都已在工作站实编确认（11-28，见 6.5）**：sc1 上两个程序都不导入 `wali.SYS_fork`、不过 Asyncify；预处理后桌面版 25.1 MB、CLI 10.1 MB（比 6.3 的估计小一半）；Glow 在两种浏览器的 WebGL 2 上画得对，首帧 0.76–0.97 s；多窗口与内置选择框在盒里可用。 |
 
 ---
 
@@ -384,3 +384,17 @@ at your option.
   6. **标题栏装饰模式**：验证 `GRIDCRAFT_SYSTEM_TITLEBAR=1`（h5box 服务端画框）与默认 CSD 自绘标题栏哪种在桌面模式下拖动/最大化/截图体验更好。
   7. **中文字体首帧与后台 `font-scan` 线程**：GridCraft 在主线程启动时按 `font_fallback.rs` 同步加载 `/usr/share/fonts/noto-sans-sc/NotoSansSC-Regular.otf`（8.3 MB OTF），需在浏览器实测首帧加载耗时、内存占用与简体中文菜单/单元格渲染是否无方框；同时观察空闲时帧率与 CPU 是否真正为 0（无意外重绘循环）。
   8. **真实交付体积与浏览器首帧**：核对 `gridcraft.wasm` / `gridcraft-cli.wasm` 实测大小及 Chromium / Firefox（页面与 frame 模式）首帧耗时与线性内存。
+
+### 6.5 工作站实编的结果（11-28）
+
+在 `h5box-toolchain-rust:sc1` 上照配方实编，程序包 `w10/apps-sc1g.tgz`，Chromium 153 与 Firefox 155 里跑 `99-display-gridcraft.mjs` 与探针：
+
+1. **egui `b9770908` + Glow**：只开 `glow` + `wayland` 编过；两种浏览器的页面与 frame 里画面正确（菜单、功能区、网格与中文都对），没有着色器错误。
+2. **复用的 craft-libs 补丁**：6 条都以 `--fuzz=0` 打上（偏移同第一段）；选择框的焦点与关闭正常，导入表里没有新的子进程调用。
+3. **零 fork**：两份导入表都没有 `wali.SYS_fork`（与 WordCraft 一样有 `SYS_execve`），`prepare-wasm.mjs` 只加信号检查；fat LTO 链接
+   桌面版约 2 分 18 秒、CLI 约 1 分钟，整次构建峰值 RSS 6.8 GiB。
+4. **剪贴板**：复制单元格得纯文本与 HTML，`wl-paste` 读到同样内容；嵌入方写入的文字 Ctrl+V 进单元格、保存后 CLI 读到。图片粘入没测。
+5. **多窗口**：Ctrl+N 与“打开”都新开一个 Wayland 窗口（每个工作簿一个），第二个窗口能画、能关，进程不退；不用限制为单窗口。
+6. **标题栏**：`GRIDCRAFT_SYSTEM_TITLEBAR=1` 时合成器画框，GridCraft 不再画窗口按钮，只一套；桌面条目照此设置，与 WordCraft 一致。
+7. **中文字体与首帧**：启动时同步读 8.3 MB 的 Noto Sans SC，首帧仍只要 0.76–0.97 s，菜单与单元格的中文无方框；首帧后空闲 4 秒进程 CPU 为 0、不换帧。
+8. **交付体积与首帧**：桌面版 25,088,914 字节（gzip 9,394,894），CLI 10,121,063（gzip 3,666,871）；线性内存 27–29 MiB，1 个线程。

@@ -47,3 +47,4 @@ flowchart TB
 - 11-26 09:24 eframe 0.37 保留 winit 0.30。rustix 0.38 与 1.1 补丁能同时应用。
 - 11-26 09:24 epoll 的 WALI 事件是 12 字节。`patch-rustix.sh` 总打 rustix 1.1 的 epoll 补丁。
 - 11-27 14:10 GridCraft（`craft/gridcraft.env`）复用 6 条 WordCraft vendor 补丁并设 `CRAFT_FONTCONFIG=0`。
+- 11-28 01:15 GridCraft 在 sc1 实编，两个程序不导入 fork；它的锁文件只由取依赖前补丁改，Git 依赖另钉 craft-libs、egui 的提交。

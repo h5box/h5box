@@ -579,9 +579,33 @@ WordCraft 两个用 `rust/build-craft.sh rust/craft/wordcraft.env`；前缀同�
 - 已改好：`components.tsv` 的 `cargo wordcraft` 一行与 `stage.sh` 的 `PATCHES_COMMIT` 改成 9d7de04，`THIRD-PARTY.md.in` craft-libs 的补丁列上新补丁。
   发版输入要多一份 `h5box-src/{toolchain,h5box}-9d7de04.tar.gz`。
 
-### GridCraft（阶段一已完成，待工作站实编入包）
+### GridCraft
 
-GridCraft 0.19.1（固定提交 `296a4bf9a64a738c255877b546548a8594264092`，仓库 `https://github.com/storytold/gridcraft.git`；最新 tag 仍为 `v0.19.1`）的配方在 `tools/toolchain/rust/craft/gridcraft.env`，桌面条目在 `tools/toolchain/desktop/gridcraft.desktop`，共用 `build-craft.sh`（`CRAFT_FONTCONFIG=0`、无外部 `craft-i18n.rev`）和 WordCraft 的 6 条 `craft-libs` vendor 补丁，另带 1 条取依赖前补丁（从已钉住的 `craft-libs@8fa4db64` 引入 `craft-dialogs[ui]`，仅多 `craft-browse` 与 `craft-dialogs` 两个 crate，均为 `MIT OR Apache-2.0`，0 个新增 crates.io 依赖）及 5 条工作区补丁。WALI 目标依赖树共 384 个包（`dirs-sys-0.5-no-option-ext.patch` 剔除了 `option-ext` MPL-2.0，其余均为宽松许可或按 `Apache-2.0` 采用的 `self_cell`）。`components.tsv`、`THIRD-PARTY.md.in`、`README-src.md.in` 与实编产物哈希留待第二段工作站实编后补齐。
+GridCraft 0.19.1（`296a4bf9a64a738c255877b546548a8594264092`，最新 tag 仍是 `v0.19.1`）用 `d12bbdf` 在 `h5box-toolchain-rust:sc1` 上编
+（`rust/build-craft.sh rust/craft/gridcraft.env`，`CRAFT_FONTCONFIG=0`，没有外部翻译），`prepare-wasm.mjs` 不加 `-O`；两个程序都不导入
+`wali.SYS_fork`、只加信号检查（[toolchain-rust.md](toolchain-rust.md#gridcraft)）。配方在 WordCraft 的 6 条 craft-libs 补丁之外，另有一条取依赖前的
+补丁（从已钉的 `craft-libs@8fa4db64` 接入 `craft-dialogs`，锁文件只多 `craft-browse`、`craft-dialogs`，许可是 craft-libs 根清单的
+`license = "MIT OR Apache-2.0"`，`LICENSE-MIT` 首行“Copyright (c) 2026 ArtCraft Team and the craft-libs contributors”）和 5 条工作区补丁。
+WALI 目标的普通依赖 383 个，都是宽松许可（`self_cell` 按 Apache-2.0；`option-ext` 由 `dirs-sys-0.5-no-option-ext.patch` 去掉）。
+
+工作站的 `w10/apps-sc1g.tgz` = `apps-sc1f.tgz` 加下表 4 个文件，底包 140 个文件逐字节相同，次序、属主与时间同底包。整包 175,044,668 字节，
+sha256 `7bda21b872aa95a1e449284f9e5b0e1c1cb6d47416b0792f92046c57456bc059`。条目与图标没有 CR。
+
+| 增加的文件 | 字节 | sha256 |
+| --- | ---: | --- |
+| `gridcraft.wasm` | 25,088,914 | `e5fc5223249b70debba51ebadf9359ee8c2e512a9c7c6e2eb1904d57bb0bf8c9` |
+| `gridcraft-cli.wasm` | 10,121,063 | `57ead1337fb1f7d78e1540f193064e68e859982b0748b921e3b0d66f335c9bc8` |
+| `gridcraft.desktop` | 713 | `09751d30be64e9307b4375b060fdc9d690873ab89c8228c892ea5b25d9919460` |
+| `gridcraft.svg` | 1,652 | `a4c55f2f52893b319862b610c006af83da9f097a4112b5a982b8ba95f43d2850` |
+
+- 已改好：`components.tsv` 加 GridCraft、craft-libs `8fa4db64`、storytold/egui `b9770908` 三个 Git 归档（另起组件名，许可不与 WordCraft 的两个提交混放），
+  `cargo gridcraft`、`cargo gridcraft-cli` 两行（`d12bbdf`），RaTeX 五个不带许可文件的 crate 的 `crate-licence`（仓库 `08cae053` 的 `LICENSE`），
+  `omit crates gridcraft-cli`（照 WordCraft CLI）；`THIRD-PARTY.md.in` 的文件、组件与构建记录，`README-src.md.in`、`README-bin.md.in`，`stage.sh` 的
+  `GRIDCRAFT_COMMIT` 与 `PATCHES_COMMIT=d12bbdf`（含两边全部补丁），`check.sh` 照 WordCraft 核图标、条目与补丁。
+- 发版输入要多：`dl/` 的三个 Git 归档（工作站 `w48-gridcraft/release-inputs/dl/`，`git archive --prefix=<名>-<提交>/ <提交> | gzip -n -6`）与
+  `dl/ratex-*-0.1.14/LICENSE`，`wheels/gridcraft.crates.txt`（382 行）、`wheels/gridcraft-cli.crates.txt`（144 行），`h5box-src/{toolchain,h5box}-d12bbdf.tar.gz`。
+  没有跑整套出附件；WordCraft 那份 `dl/wordcraft-*.tar.gz` 与同法重做的不逐字节相同（解开后的 tar 在 21.8 MB 处开始不同，原因没查），
+  三个新归档以同法重做为准。
 
 根 `Cargo.toml` 声明 `license = "MIT OR Apache-2.0"`，图标与仓库同许可，不带 `docs/brand/` 商标文件。以下许可均引自上游 `296a4bf9a64a738c255877b546548a8594264092` 原文：
 
