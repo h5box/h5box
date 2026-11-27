@@ -260,13 +260,13 @@ flowchart TB
   Worker 在 frame 的源上，卡死即 `EIO`、不悄悄换新的）；用 Service Worker 补隔离响应头不做；“同线程内核”先不做（等 Wasm 栈切换）。
 - 11-18 用户决定（发布）：17:20 不发 npm，先发 GitHub release v0.1.0；17:35 带预编译的第三方程序包（附许可文本与清单，对应源码与
   构建脚本同放一个 release，旧程序不重编）；17:45 链进第三方程序的自有源文件 `Apache-2.0 OR MIT`；18:05 带上 WALI 预编译的 vim。
-- 已发布：11-19 v0.2.0（`main` b4f5652：给下游的 17 件、镜像格式版本 3；只带 dist 发布件）；11-20 v0.3.0（6f3c907：
-  Portal 的 CSP、写要授予的挂载、读图片、截图；重发程序包）；11-21 v0.4.0（0b24a77：动态装载与 23 个 wheel；附件的 `stage/` 在
-  `w48-main/rel040/out-e`）；11-25 v0.5.0（ab224a2：图形界面与桌面、frame 通道最小权限；附件在 `w48-main/rel050/out-1`）。
-  演示仍是 v0.3.0（`w48-main/demo030/`，回滚副本 `w11-regress/demo-w8-src-f678d45`）。
-  发版附件：`tools/release/release.sh <版本> [日期]`（四个 `RELEASE_*` 变量给位置）出程序包与源码两个附件，wheel 与源码、
-  许可的对应在 `components.tsv`，`node.jsexe` 取发版回归生成的那份；11-25 01:52 用户定源码附件先不传、留在用户电脑（内部版本）；
-  release 的 `SHA256SUMS` = `pack:dist` 的加传上的附件各一行；经用户 Windows 主机登录的 `gh` 建草稿、核对再发（每次单独授权，删临时文件）。
+- 已发布：11-19 v0.2.0（b4f5652，只带 dist）；11-20 v0.3.0（6f3c907）；11-21 v0.4.0（0b24a77，附件
+  `w48-main/rel040/out-e`）；11-25 v0.5.0（ab224a2，附件 `w48-main/rel050/out-1`）；11-28 07:43 v0.6.0
+  （099a60e：dist、程序包、SHA256SUMS；源码附件与 `archive/` 在工作站 `w48-rel060/out-1`）。演示仍是 v0.3.0
+  （`w48-main/demo030/`，回滚副本 `w11-regress/demo-w8-src-f678d45`）。发版附件：`tools/release/release.sh`
+  （`<版本> [日期]`，四个 `RELEASE_*` 给位置）出程序包与源码两个附件，wheel 与源码、许可的对应在 `components.tsv`，`node.jsexe` 取发版
+  回归的；11-25 01:52 用户定源码附件不传、留在工作站（内部版本）；release 的 `SHA256SUMS` = `pack:dist` 的加程序包一行；
+  用户 Windows 主机的 `gh` 建草稿（`--target <全哈希>`，公开时打轻量标签；容器推标签 403）、核对再发（每次单独授权，删临时文件）。
 - 踩坑：单元测试里 MessageChannel 不关，test runner 不退出；BusyBox ash 前台跑 applet 不起新进程，按进程个数写的断言要分 shell。
 - 11-22 14:39 踩坑（显示）：WebKit 的 Worker 无 WebGL，26.6 没有 moveBefore；Firefox 不让画布跨源进出隔离文档，偶尔读不出带共享内存的消息。
 - 环境（11-16 04:45 授权，已延到 11-26）：工作站是用户 Windows 主机里的 WSL（Docker，24 核与内存共用）：主会话加子代理
