@@ -35,7 +35,23 @@ const WORDS = {
 export type Words = (typeof WORDS)['en'];
 export const words = (lang: 'zh' | 'en'): Words => WORDS[lang];
 
-const IMAGE = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'ico', 'avif']);
+/** The images previewed, by extension, with the type their bytes are shown as. */
+const IMAGE = new Map([
+  ['png', 'image/png'], ['jpg', 'image/jpeg'], ['jpeg', 'image/jpeg'], ['gif', 'image/gif'], ['webp', 'image/webp'],
+  ['svg', 'image/svg+xml'], ['bmp', 'image/bmp'], ['ico', 'image/x-icon'], ['avif', 'image/avif'],
+]);
+
+/** The type an image named `name` is shown as (previewKind() 'image'): never none, which a browser would sniff. */
+export function imageType(name: string): string {
+  return IMAGE.get(name.slice(name.lastIndexOf('.') + 1).toLowerCase()) ?? 'application/octet-stream';
+}
+
+/**
+ * Whether an image of `type` is shown as a picture drawn from it (rasterize() in main.tsx) rather than as itself: an
+ * SVG is a document, with scripts, and the box's files are not to be trusted (the package's page is of the screen's
+ * origin), so its own address is never shown, nor kept.
+ */
+export const drawnFirst = (type: string): boolean => type === 'image/svg+xml';
 const TEXT = new Set([
   'txt', 'md', 'markdown', 'json', 'js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx', 'css', 'html', 'htm', 'xml', 'yaml', 'yml', 'toml', 'ini', 'conf',
   'cfg', 'log', 'csv', 'tsv', 'sh', 'bash', 'py', 'rs', 'c', 'h', 'cc', 'cpp', 'hpp', 'go', 'java', 'rb', 'php', 'sql', 'desktop',

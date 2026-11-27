@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { freeName, join, operations, parentOf, Tree, within } from '../../apps/files/src/box.ts';
-import { language, looksLikeText, previewKind, words } from '../../apps/files/src/strings.ts';
+import { drawnFirst, imageType, language, looksLikeText, previewKind, words } from '../../apps/files/src/strings.ts';
 import { BoxUpload, UPLOAD_URL, uploads, writeInPieces } from '../../apps/files/src/upload.ts';
 import type { FileEntry, PageFiles } from '../../src/portal/app.ts';
 import { FILE_CHUNK } from '../../src/shared/app-api.ts';
@@ -259,6 +259,9 @@ describe("the file manager: what opens, in which language (apps/files/src/string
 
   it('a double click previews an image or a text, looks into a file without an extension, downloads anything else', () => {
     assert.deepEqual(['a.PNG', 'b.svg', 'c.md', 'Notes.Txt', 'x.desktop', 'Makefile', '.bashrc', 'z.tar.gz', 'v.mp4', 'w.wasm'].map(previewKind), ['image', 'image', 'text', 'text', 'text', 'sniff', 'sniff', 'download', 'download', 'download']);
+    // An image is shown as the type of its name, never none (a browser would sniff it); an SVG drawn as a picture first.
+    assert.deepEqual(['a.PNG', 'b.svg', 'c.jpeg', 'd.ico'].map(imageType), ['image/png', 'image/svg+xml', 'image/jpeg', 'image/x-icon']);
+    assert.deepEqual(['image/svg+xml', 'image/png'].map(drawnFirst), [true, false]);
     assert.equal(looksLikeText(new TextEncoder().encode('héllo\n')), true);
     // A character cut at the end of what was read is still text.
     assert.equal(looksLikeText(new TextEncoder().encode('日本').subarray(0, 4)), true);

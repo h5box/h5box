@@ -9,7 +9,7 @@ import { createRoot } from 'react-dom/client';
 import type { PageFiles } from '../../../src/portal/app.ts';
 import { freeName, join, operations, Tree, type Item } from './box.ts';
 import './files.css';
-import { language, looksLikeText, previewKind, words } from './strings.ts';
+import { drawnFirst, imageType, language, looksLikeText, previewKind, words } from './strings.ts';
 import { UPLOAD_URL, uploads, writeInPieces } from './upload.ts';
 
 const HOME = '/root';
@@ -38,6 +38,29 @@ async function download(files: PageFiles, item: Item): Promise<void> {
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
+/** The PNG of a picture drawn from `blob` (an SVG): its own address only while it is drawn; null where it cannot be. */
+async function rasterize(blob: Blob): Promise<Blob | null> {
+  const url = URL.createObjectURL(blob);
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    // One without a size of its own: as a browser lays it out in an <img>.
+    const [w, h] = img.naturalWidth > 0 && img.naturalHeight > 0 ? [img.naturalWidth, img.naturalHeight] : [300, 150];
+    const scale = Math.min(1, 4096 / Math.max(w, h));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(w * scale));
+    canvas.height = Math.max(1, Math.round(h * scale));
+    canvas.getContext('2d')!.drawImage(img, 0, 0, canvas.width, canvas.height);
+    // A tainted canvas (an SVG with foreignObject, in some browsers) throws: none.
+    return await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
+  } catch {
+    return null;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
 }
 
 type Shown = { item: Item; kind: 'image'; url: string } | { item: Item; kind: 'text'; text: string; cut: boolean } | { item: Item; kind: 'loading' };
@@ -173,9 +196,12 @@ function App({ files }: { files: PageFiles }) {
         if (kind === 'sniff') kind = looksLikeText(await files.read(item.path, { length: 4096 })) ? 'text' : 'download';
         if (kind === 'download') return await download(files, item);
         setShown({ item, kind: 'loading' });
-        if (kind === 'image') {
-          const blob = await files.blob(item.path, { type: item.name.toLowerCase().endsWith('.svg') ? 'image/svg+xml' : '' });
-          setShown({ item, kind: 'image', url: URL.createObjectURL(blob) });
+        const type = kind === 'image' ? imageType(item.name) : '';
+        const blob = kind === 'image' ? await files.blob(item.path, { type }) : null;
+        // An SVG as a picture drawn from it; one that cannot be drawn as its text.
+        const picture = blob && drawnFirst(type) ? await rasterize(blob) : blob;
+        if (picture) {
+          setShown({ item, kind: 'image', url: URL.createObjectURL(picture) });
         } else {
           const bytes = await files.read(item.path, { length: TEXT_MAX + 1 });
           const cut = bytes.byteLength > TEXT_MAX;
