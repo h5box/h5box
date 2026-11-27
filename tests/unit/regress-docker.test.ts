@@ -28,6 +28,7 @@ import {
 } from '../../scripts/regress-docker.ts';
 import { NODE_INPUTS, digest, filesUnder, isNodeInput } from '../../scripts/regress-node.ts';
 import { LANES as PLAN_LANES } from '../../scripts/regress-plan.ts';
+import { LAZY_MODULES } from '../../src/nodejs/lazy.ts';
 
 const root = path.join(import.meta.dirname, '../..');
 const script = path.join(root, 'scripts/regress-docker.ts');
@@ -206,12 +207,13 @@ describe('regress:docker: the caches', () => {
   });
 
   it("node.jsexe's inputs: every file of the tree that tools/nodejs/build.mjs imports or bundles is one", async () => {
-    const inputs = async (entry: string, options: esbuild.BuildOptions) =>
-      Object.keys((await esbuild.build({ entryPoints: [entry], absWorkingDir: root, bundle: true, write: false, metafile: true, logLevel: 'silent', ...options })).metafile?.inputs ?? {});
+    const inputs = async (entries: string[], options: esbuild.BuildOptions) =>
+      Object.keys((await esbuild.build({ entryPoints: entries, absWorkingDir: root, outdir: 'out', bundle: true, write: false, metafile: true, logLevel: 'silent', ...options })).metafile?.inputs ?? {});
     const used = [
-      // The runtime as the build bundles it (packages in), and the build script with what it imports of the tree.
-      ...(await inputs('src/nodejs/main.ts', { format: 'iife' })),
-      ...(await inputs('tools/nodejs/build.mjs', { format: 'esm', platform: 'node', packages: 'external' })),
+      // The runtime as the build bundles it (packages in): the program, and the modules it compiles when they are first
+      // used (LAZY_MODULES); and the build script with what it imports of the tree.
+      ...(await inputs(['src/nodejs/main.ts', ...Object.values(LAZY_MODULES).map((file) => `src/nodejs/${file}`)], { format: 'iife' })),
+      ...(await inputs(['tools/nodejs/build.mjs'], { format: 'esm', platform: 'node', packages: 'external' })),
     ].filter((f) => !f.startsWith('node_modules/'));
     assert.ok(used.includes('src/runtime/mem.ts') && used.includes('src/nodejs/edits.ts'), used.join(' '));
     assert.deepEqual([...new Set(used.filter((f) => !isNodeInput(f)))], []);
