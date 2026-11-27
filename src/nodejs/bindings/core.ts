@@ -501,7 +501,11 @@ export function createTimersBinding(rt: Runtime): Binding {
   return {
     immediateInfo: loop.immediateInfo,
     timeoutInfo: new Int32Array(1),
-    getLibuvNow: () => loop.now,
+    // As Environment::GetNowUint64(): the loop's time brought up to date first, so a timer set late in a tick is not due early.
+    getLibuvNow: () => {
+      loop.updateTime();
+      return loop.now;
+    },
     setupTimers(processImmediate: () => void, processTimers: (now: number) => number) {
       loop.processImmediate = processImmediate;
       loop.processTimers = processTimers;
