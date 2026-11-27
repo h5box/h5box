@@ -23,6 +23,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { LOCALDIR_CASES } from '../../integration/localdir-cases.ts';
+import { npmCacheDir } from '../../../tools/nodejs/fetch-fixtures.mjs';
 import { serveHostFiles } from '../host-files.mjs';
 import { installMemoryDir } from '../memory-dir.mjs';
 
@@ -156,7 +157,7 @@ async function overlap() {
 export default async function ({ page, step, assert, root, url, browserName, requested }) {
   const browserType = page.context().browser().browserType();
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'h5box-localdir-e2e-'));
-  const npmCache = path.join(root, 'node_modules/.cache/h5box-localdir-npm');
+  const npmCache = npmCacheDir();
   const fixture = path.join(root, 'tests/fixtures/vite-react-ts');
   const served = new Map();
   const files = await serveHostFiles((p) => served.get(p) ?? null);
@@ -336,7 +337,7 @@ export default async function ({ page, step, assert, root, url, browserName, req
 
     await step('localdir: node_modules kept in a volume (localVolume): npm ci, the page reloaded, mounted again, all there; with a frame and without', async () => {
       if (!(await has('/usr/bin/node'))) return console.log('     (no Node.js in the image)');
-      if (!fs.existsSync(path.join(npmCache, '_cacache'))) return console.log('     (no npm cache: run node --test tests/integration/localdir.test.ts first)');
+      if (!npmCache) return console.log('     (no npm cache for the fixture\'s lockfile: run node tools/nodejs/fetch-fixtures.mjs vite-react-ts)');
       const tar = path.join(work, 'npm-cache.tar');
       if (!fs.existsSync(tar)) execFileSync('tar', ['-cf', tar, '-C', npmCache, '_cacache']);
       served.set('/npm-cache.tar', tar);

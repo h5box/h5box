@@ -55,6 +55,7 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -142,6 +143,33 @@ export function fetchFixture(name) {
 }
 
 /**
+ * npm's own cache (`npm --cache`) holding every package the `vite-react-ts` fixture's lockfile names, as npm downloads
+ * them in a box: tests run `npm ci --offline` from it in a box (localdir.test.ts, the steps 76-localdir and
+ * 77-volumes). Filled with the fixtures, and filled again from scratch when the lockfile changes.
+ */
+export const NPM_CACHE_DIR = path.join(root, 'node_modules/.cache/h5box-localdir-npm');
+const NPM_CACHE_FIXTURE = 'vite-react-ts';
+const npmCacheStamp = () => path.join(NPM_CACHE_DIR, `.complete-${NPM_CACHE_FIXTURE}-${digest(NPM_CACHE_FIXTURE)}`);
+
+/** NPM_CACHE_DIR when it holds the fixture's lockfile as it is now, else null. */
+export const npmCacheDir = () => (fs.existsSync(npmCacheStamp()) ? NPM_CACHE_DIR : null);
+
+/** Fills NPM_CACHE_DIR unless it is there already (needs the npm registry); returns it. */
+export function fetchNpmCache() {
+  if (npmCacheDir()) return NPM_CACHE_DIR;
+  fs.rmSync(NPM_CACHE_DIR, { recursive: true, force: true });
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'h5box-npm-cache-'));
+  try {
+    for (const file of ['package.json', 'package-lock.json']) fs.copyFileSync(path.join(sources, NPM_CACHE_FIXTURE, file), path.join(work, file));
+    execFileSync('npm', ['ci', '--cache', NPM_CACHE_DIR, '--cpu=wasm32', '--os=linux', '--ignore-scripts', '--no-audit', '--no-fund'], { cwd: work, stdio: ['ignore', 'ignore', 'inherit'] });
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+  fs.writeFileSync(npmCacheStamp(), '');
+  return NPM_CACHE_DIR;
+}
+
+/**
  * Every package fixture `name` installed (its dependencies and theirs, each
  * name and version once), as npm tarballs for REGISTRY: [{ name, version, tgz,
  * json }] with host paths of the tarball and of its package.json. Packed
@@ -216,5 +244,9 @@ if (import.meta.main) {
     const t0 = Date.now();
     const dir = fetchFixture(name);
     console.log(`${name}: ${path.relative(root, dir)} (${Date.now() - t0} ms)`);
+  }
+  if (names.length === 0 || names.includes(NPM_CACHE_FIXTURE)) {
+    const t0 = Date.now();
+    console.log(`npm cache of ${NPM_CACHE_FIXTURE}: ${path.relative(root, fetchNpmCache())} (${Date.now() - t0} ms)`);
   }
 }
