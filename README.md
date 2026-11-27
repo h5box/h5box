@@ -32,12 +32,12 @@ node bin/h5box.mjs
 
 ## 附带的程序包
 
-不装时，box 里只有自带的工具箱：一个简易 shell 加三十多个命令（在 shell 里输入 `help` 列出）。预编译的程序包 `h5box-apps-0.5.0.tar.gz` 是 [v0.5.0 的 GitHub release](https://github.com/h5box/h5box/releases/tag/v0.5.0) 的附件（没有重编程序的 release 不重复附带：v0.2.0 用的是 v0.1.0 的那一个），装上后有 BusyBox、bash、GNU 用户态（coreutils、grep、sed、find、awk、tar、make 等）、git、curl、Python 3.14 与 pip、sqlite3、FFmpeg、ripgrep、fd、jq、vim、lua 和 OpenSSH 客户端，图形界面的程序（终端 foot，SDL3、LVGL、raylib、Dear ImGui 的示例，OpenGL ES 与 WebGPU 的示例）与中文字体层，以及给盒里的 Python 编好的 23 个第三方包（numpy、pandas、matplotlib、Pillow、lxml、pydantic 等，在 `wheels/` 里；打镜像时用 `mkrootfs --wheels` 按清单装，见 [`docs/images.md`](docs/images.md)）。各程序的许可见附件里的 `THIRD-PARTY.md` 与 [`docs/third-party-programs.md`](docs/third-party-programs.md)；对应源码附件 `h5box-apps-0.5.0-source.tar` 目前不随 release 发布（仍是内部版本）。
+不装时，box 里只有自带的工具箱：一个简易 shell 加三十多个命令（在 shell 里输入 `help` 列出）。预编译的程序包 `h5box-apps-0.6.0.tar.gz` 是 [v0.6.0 的 GitHub release](https://github.com/h5box/h5box/releases/tag/v0.6.0) 的附件（没有重编程序的 release 不重复附带：v0.2.0 用的是 v0.1.0 的那一个），装上后有 BusyBox、bash、GNU 用户态（coreutils、grep、sed、find、awk、tar、make 等）、git、curl、Python 3.14 与 pip、sqlite3、FFmpeg、ripgrep、fd、jq、vim、lua 和 OpenSSH 客户端，图形界面的程序（终端 foot，文字处理 WordCraft 与电子表格 GridCraft（各有桌面版与命令行版），SDL3、LVGL、raylib、Dear ImGui、eframe 的示例，OpenGL ES 与 WebGPU 的示例，剪贴板命令 `wl-copy`、`wl-paste`）与中文、办公字体层，以及给盒里的 Python 编好的 23 个第三方包（numpy、pandas、matplotlib、Pillow、lxml、pydantic 等，在 `wheels/` 里；打镜像时用 `mkrootfs --wheels` 按清单装，见 [`docs/images.md`](docs/images.md)）。各程序的许可见附件里的 `THIRD-PARTY.md` 与 [`docs/third-party-programs.md`](docs/third-party-programs.md)；对应源码附件 `h5box-apps-0.6.0-source.tar` 目前不随 release 发布（仍是内部版本）。
 
 把附件放在仓库根目录，解进 `demo/apps/`（原有的文件保留，同名的替换），再重新构建：
 
 ```bash
-tar -xzf h5box-apps-0.5.0.tar.gz -C demo --strip-components=1 h5box-apps-0.5.0/apps
+tar -xzf h5box-apps-0.6.0.tar.gz -C demo --strip-components=1 h5box-apps-0.6.0/apps
 ```
 
 ```bash

@@ -2,7 +2,7 @@
 
 程序包随 v0.5.0 的 release 附带（2026-11-24 发布，UTC）：相对 v0.4.0 换了 `ffmpeg.wasm`（加 OSS 输出）与 `node.jsexe`（发版回归在 070b214 的树上生成的那份），加了图形界面的 17 个程序与数据包、21 个桌面文件（见“v0.5.0 相对 v0.4.0 的改动”），别的逐字节相同。v0.4.0 的相对 v0.3.0 换了 `python3.wasm`、`python3-lib.tar.gz`、`tzdata.tar.gz`、`zip.wasm`、`unzip.wasm`（重编）与 `node.jsexe`（发版回归在 6aa95a0 的树上生成的那份），加了 `wheels/` 的 23 个 wheel，别的文件逐字节相同（v0.3.0 的相对 v0.1.0 换了 `unzip.wasm`、`ffmpeg.wasm` 与 `node.jsexe`；0.2.0 沿用 0.1.0 的，没有重编）。
 
-v0.5.0 的 GitHub release 只带程序包；它的对应源码附件 `h5box-apps-0.5.0-source.tar` 目前不随 release 发布，留在出附件的机器上（所有者 2026-11-25 定，仍是内部版本）。v0.4.0 的 GitHub release 带两个附件：`h5box-apps-<版本>.tar.gz`（`demo/apps/` 的预编译程序，装法见 [README](../README.md)）与 `h5box-apps-<版本>-source.tar`（对应源码；v0.1.0、v0.3.0 的附件仍在各自的 release 里）。下表由 0.4.0 附件里的 `THIRD-PARTY.md` 生成；完整的组件表（上游地址、源码包与 sha256、补丁、许可文件）和构建记录以附件为准。这些程序不入库，也不在浏览器 bundle 里（见 [NOTICE](../NOTICE)）。
+v0.5.0 的 GitHub release 只带程序包；它的对应源码附件 `h5box-apps-0.5.0-source.tar` 目前不随 release 发布，留在出附件的机器上（所有者 2026-11-25 定，仍是内部版本）。v0.6.0 照此：GitHub release 只带程序包，对应源码附件 `h5box-apps-0.6.0-source.tar` 不随 release 上传，留在出附件的机器上。v0.4.0 的 GitHub release 带两个附件：`h5box-apps-<版本>.tar.gz`（`demo/apps/` 的预编译程序，装法见 [README](../README.md)）与 `h5box-apps-<版本>-source.tar`（对应源码；v0.1.0、v0.3.0 的附件仍在各自的 release 里）。下表由 0.4.0 附件里的 `THIRD-PARTY.md` 生成；完整的组件表（上游地址、源码包与 sha256、补丁、许可文件）和构建记录以附件为准。这些程序不入库，也不在浏览器 bundle 里（见 [NOTICE](../NOTICE)）。
 
 | 文件 | 组件与版本 | 许可 | 构建时的提交 |
 | --- | --- | --- | --- |
