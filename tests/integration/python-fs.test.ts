@@ -300,6 +300,40 @@ print("ok")
     assert.equal(out, 'ok\n');
   });
 
+  it('lseek supports SEEK_DATA and SEEK_HOLE with ENXIO past EOF or negative offset', async () => {
+    const out = await py(
+      t,
+      `
+import errno, os, tempfile
+
+with tempfile.TemporaryFile() as f:
+    fd = f.fileno()
+    for whence in (os.SEEK_DATA, os.SEEK_HOLE):
+        try:
+            os.lseek(fd, 0, whence)
+        except OSError as e:
+            assert e.errno == errno.ENXIO, e
+        else:
+            raise AssertionError("expected ENXIO on empty file")
+    f.write(b"hello")
+    f.flush()
+    for i in range(5):
+        assert os.lseek(fd, i, os.SEEK_DATA) == i
+        assert os.lseek(fd, i, os.SEEK_HOLE) == 5
+    for off in (-1, 5, 10):
+        for whence in (os.SEEK_DATA, os.SEEK_HOLE):
+            try:
+                os.lseek(fd, off, whence)
+            except OSError as e:
+                assert e.errno == errno.ENXIO, e
+            else:
+                raise AssertionError(f"expected ENXIO for off={off} whence={whence}")
+print("ok")
+`,
+    );
+    assert.equal(out, 'ok\n');
+  });
+
   it('no process faulted or called an unimplemented system call', () => {
     assert.deepEqual(problems(t), []);
   });

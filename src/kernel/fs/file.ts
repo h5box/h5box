@@ -14,7 +14,9 @@ import {
   POLLIN,
   POLLOUT,
   SEEK_CUR,
+  SEEK_DATA,
   SEEK_END,
+  SEEK_HOLE,
   SEEK_SET,
   S_IFCHR,
   modeToDtype,
@@ -214,6 +216,11 @@ export class RegularFile extends File {
   }
 
   seek(offset: number, whence: number): number {
+    if (whence === SEEK_DATA || whence === SEEK_HOLE) {
+      if (offset < 0 || offset >= this.inode.size) throw new KError(E.NXIO);
+      this.pos = whence === SEEK_DATA ? offset : this.inode.size;
+      return this.pos;
+    }
     let base: number;
     switch (whence) {
       case SEEK_SET: base = 0; break;
