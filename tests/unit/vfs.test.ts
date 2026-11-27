@@ -139,4 +139,17 @@ describe('virtual filesystem', () => {
     assert.equal(new TextDecoder().decode(await open.read(null, 100)), 'shared', 'an open file outlives its name');
     open.unref();
   });
+
+  it('refuses creating or moving entries into an unlinked directory', async () => {
+    const { vfs, ctx, root, mkdir, write } = setup();
+    mkdir('/gone');
+    await write('/src', 'data');
+    const gone = vfs.walk(ctx, vfs.root, '/gone', true, null).path;
+    vfs.rmdir(ctx, root, vfs.root, '/gone', null);
+    assert.throws(() => vfs.mkdir(ctx, root, gone, 'sub', 0o755, null), /ENOENT/);
+    await assert.rejects(() => vfs.open(ctx, root, gone, 'f', A.O_WRONLY | A.O_CREAT, 0o644, null), /ENOENT/);
+    assert.throws(() => vfs.symlink(ctx, root, 'x', gone, 'l', null), /ENOENT/);
+    assert.throws(() => vfs.link(ctx, root, vfs.root, '/src', gone, 'h', false, null), /ENOENT/);
+    assert.throws(() => vfs.rename(ctx, root, vfs.root, '/src', gone, 'm', 0, null), /ENOENT/);
+  });
 });
