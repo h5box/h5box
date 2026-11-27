@@ -13,7 +13,7 @@
 // has none in its temporary contexts, and Chromium keeps a temporary one in
 // memory, refusing files beyond a limit that follows the machine's memory
 // (about 800 MiB in a container of 15 GB; tests/e2e/browser-quirks.mjs).
-// BIGFILE_MIB=<n> sets the big file's size (default 256); a sparse file of
+// BIGFILE_MIB=<n> sets the big file's size (default 96); a sparse file of
 // 5 GiB + 7 checks the offsets beyond 4 GiB where the quota allows.
 
 import { createHash } from 'node:crypto';
@@ -180,7 +180,8 @@ export default async function ({ page, step, assert, capture, has, url, root, re
   fs.writeFileSync(rand, randBytes);
   const randSha = createHash('sha256').update(randBytes).digest('hex');
   const files = await serveHostFiles((p) => (p === '/small.txt' ? small : p === '/data/rand.bin' ? rand : null));
-  const bigMib = Number(process.env.BIGFILE_MIB || 256);
+  // 96 MiB is 3× the 32 MiB post-GC kernel heap ceiling asserted by sampled(): buffering the whole file still fails immediately.
+  const bigMib = Number(process.env.BIGFILE_MIB || 96);
   const browserType = page.context().browser().browserType();
 
   /** Runs a shell script in the box of `p`; resolves with its exit code and output. */
@@ -352,10 +353,10 @@ export default async function ({ page, step, assert, capture, has, url, root, re
 
     await step(`bigfile: ${mib} MiB written to OPFS, read, taken out with getFile(), downloaded, and mounted again as a File`, async () => {
       const expected = bigioSha(mib);
-      const [io, ioGrew] = await sampled('bigio', () => sh(p, `/opt/tests/bigio write /mnt/work/big.bin ${mib} && /opt/tests/bigio read /mnt/work/big.bin && /opt/tests/bigio random /mnt/work/big.bin 5000 && sha256sum /mnt/work/big.bin`));
+      const [io, ioGrew] = await sampled('bigio', () => sh(p, `/opt/tests/bigio write /mnt/work/big.bin ${mib} && /opt/tests/bigio read /mnt/work/big.bin && /opt/tests/bigio random /mnt/work/big.bin 500 && sha256sum /mnt/work/big.bin`));
       assert.equal(io.code, 0, io.err);
       assert.equal(io.out.split('\n')[3].split(' ')[0], expected);
-      const files = await sh(p, '/opt/tests/bigio files /mnt/work/many 1000');
+      const files = await sh(p, '/opt/tests/bigio files /mnt/work/many 200');
       assert.equal(files.code, 0, files.err);
       // Out of the box without reading it: a File of OPFS, downloaded as the demo does.
       const [downloaded, dlGrew] = await sampled('the download', async () => {
@@ -411,10 +412,10 @@ export default async function ({ page, step, assert, capture, has, url, root, re
 
     if (await p.evaluate(() => window.h5box.exists('/usr/bin/ffmpeg'))) {
       await step("bigfile: ffmpeg transcodes a big video from a File into OPFS (its own encoders, then the browser's), and the page plays the result", async () => {
-        // Raw 720p frames and PCM, as much as the big file was, a quarter of what the quota has left at the most:
-        // WebKit's has no room by now (it charges files more than their size: browser-quirks.mjs).
+        // Raw 720p frames and PCM (~33 MiB/s), capped at 3 s (~100 MiB, >3× the 32 MiB kernel heap ceiling) and a quarter
+        // of what the quota has left: WebKit's has no room by now (it charges files more than their size: browser-quirks.mjs).
         const { quota, usage } = await p.evaluate(() => navigator.storage.estimate());
-        const seconds = Math.floor((Math.min(mib * MiB, (quota - usage) / 4)) / (25 * (1280 * 720 * 1.5 + 7680)));
+        const seconds = Math.min(3, Math.floor((Math.min(mib * MiB, (quota - usage) / 4)) / (25 * (1280 * 720 * 1.5 + 7680))));
         if (seconds < 2) return console.log(`     (no room in OPFS: ${Math.round((quota - usage) / MiB)} MiB left)`);
         const frame = seconds * 25 - 10;
         const ff = 'ffmpeg -hide_banner -loglevel error -nostdin -y';

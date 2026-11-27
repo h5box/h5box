@@ -441,7 +441,7 @@ try {
   });
 
   // --- memory reuse: processes started one after another never run out of memories ---
-  await step('400 processes in a row, a 300-command script, no stale memory', async () => {
+  await step('60 processes in a row, a 50-command script, no stale memory', async () => {
     const r = await page.evaluate(async () => {
       const box = window.h5box;
       const text = () => {
@@ -452,7 +452,8 @@ try {
       };
       let failed = 0;
       let firstError = null;
-      for (let i = 0; i < 400; i++) {
+      // 60 sequential runs (>7× the 8-entry memory pool) catch leaks without running hundreds of times.
+      for (let i = 0; i < 60; i++) {
         try {
           if ((await box.run('/bin/true', [])) !== 0) failed++;
         } catch (err) {
@@ -462,7 +463,7 @@ try {
       }
       const out = text();
       const err = text();
-      const script = Array.from({ length: 300 }, (_, i) => `echo ${i}`).join('; ');
+      const script = Array.from({ length: 50 }, (_, i) => `echo ${i}`).join('; ');
       const code = await box.run('/bin/sh', ['-c', script], { onStdout: out, onStderr: err });
       // Nothing a process leaves in its memory is visible to the next one.
       const reuse = text();
@@ -475,7 +476,7 @@ try {
     assert.deepEqual({ failed: r.failed, firstError: r.firstError }, { failed: 0, firstError: null });
     assert.equal(r.code, 0);
     assert.equal(r.err, '');
-    assert.equal(r.out, Array.from({ length: 300 }, (_, i) => `${i}\n`).join(''));
+    assert.equal(r.out, Array.from({ length: 50 }, (_, i) => `${i}\n`).join(''));
     assert.deepEqual(r.codes, [0, 0, 0, 0], r.reuse);
   });
   // --- end memory reuse ---

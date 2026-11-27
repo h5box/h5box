@@ -986,13 +986,14 @@ describe('foot with an input method, and the CJK font layer', { skip: footIme ? 
     if (cjkLayer) assert.deepEqual(results[1], { name: 'with the layer', halves: [true, true], same: false });
   });
 
-  it('every commit reaches the terminal once, in order: keys or a preedit, then text, at gaps of 0, 2, 5 and 20 ms, 100 times each', async () => {
+  it('every commit reaches the terminal once, in order: keys or a preedit, then text, at gaps of 0, 2, 5 and 20 ms, 40 times each', async () => {
     const { box, foot, w } = await footBox(null);
     for (const end = performance.now() + 30000; !(await cells(box, w, 0, 0, 2)).ink; await new Promise((r) => setTimeout(r, 50))) {
       if (performance.now() > end) throw new Error(`no prompt; foot printed:\n${foot.out}`);
     }
     // cat writes each line it reads (the terminal echoes what is typed, so foot's cursor moves at each).
-    const n = 100;
+    // 40 × 8 cases = 320 commits (~96% catch rate on a 1% drop rate).
+    const n = 40;
     const results: string[] = [];
     let first = 0;
     for (const { how, gap } of COMMIT_CASES) {

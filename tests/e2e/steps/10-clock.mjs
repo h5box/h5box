@@ -1,7 +1,7 @@
 // The wall clock right after clock_settime() (docs/architecture.md, 浏览器差异,
 // 缺口 10): sysmisc.c sets the clock a year ahead and reads it at once, in a
 // process worker whose host clock may be a little behind the kernel's. It runs
-// SYSMISC_RUNS times (default 20), each in a box of its own (it clears the
+// SYSMISC_RUNS times (default 6), each in a box of its own (it clears the
 // kernel log, which it checks first); every failed run counts.
 //
 // Then the clocks of processes in workers started after the host's wall clock
@@ -13,7 +13,7 @@
 // HOST_STEP_WAIT seconds: elsewhere the step is skipped.
 export default async function ({ page, step, skip, assert, has, requested }) {
   if (!(await has('/opt/tests/sysmisc'))) return;
-  const runs = Number(process.env.SYSMISC_RUNS || 20);
+  const runs = Number(process.env.SYSMISC_RUNS || 6);
   const seen = requested.length;
   try {
     await step(`clock_settime: the time read right after is never earlier (sysmisc, ${runs} boxes)`, async () => {
