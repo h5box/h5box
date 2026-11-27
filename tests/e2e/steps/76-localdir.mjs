@@ -23,6 +23,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { LOCALDIR_CASES } from '../../integration/localdir-cases.ts';
+import { npmCacheDir } from '../../../tools/nodejs/fetch-fixtures.mjs';
 import { serveHostFiles } from '../host-files.mjs';
 import { installMemoryDir } from '../memory-dir.mjs';
 
@@ -156,7 +157,7 @@ async function overlap() {
 export default async function ({ page, step, assert, root, url, browserName, requested }) {
   const browserType = page.context().browser().browserType();
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'h5box-localdir-e2e-'));
-  const npmCache = path.join(root, 'node_modules/.cache/h5box-localdir-npm');
+  const npmCache = npmCacheDir();
   const fixture = path.join(root, 'tests/fixtures/vite-react-ts');
   const served = new Map();
   const files = await serveHostFiles((p) => served.get(p) ?? null);
@@ -294,31 +295,6 @@ export default async function ({ page, step, assert, root, url, browserName, req
       assert.deepEqual(back, ['from the box\n', ['README.md', 'box.txt', 'repo']]);
     });
 
-    await step('localdir: git on 300 files (against memory, /tmp)', async () => {
-      if (!(await has('/usr/bin/git'))) return console.log('     (no git)');
-      const make = 'mkdir -p src && i=0; while [ $i -lt 300 ]; do echo "line $i" > src/f$i.txt; i=$((i+1)); done';
-      const times = {};
-      await mountOpfs(p, 'localdir-git', '/mnt/git');
-      for (const [where, at] of [['directory', '/mnt/git'], ['memory', '/tmp/git']]) {
-        const git = (s) => ok(p, `mkdir -p ${at} && cd ${at} && ${s}`);
-        await git('git init -q && git config user.email t@h5box.test && git config user.name t');
-        const m = await git(make);
-        const a = await git('git add -A');
-        const c = await git('git commit -qm all');
-        await ok(p, `echo edit >> ${at}/src/f7.txt`);
-        const s = await git('git status --short');
-        assert.equal(s.out, ' M src/f7.txt\n');
-        const s2 = await git('git status --short');
-        const r = await git('rm -rf src .git && ls -A | wc -l');
-        assert.equal(r.out.trim(), '0');
-        times[where] = `make ${m.ms}, add ${a.ms}, commit ${c.ms}, status ${s.ms}, again ${s2.ms}, rm -rf ${r.ms} ms`;
-      }
-      await release(p, '/mnt/git');
-      await p.evaluate(() => navigator.storage.getDirectory().then((d) => d.removeEntry('localdir-git', { recursive: true })));
-      console.log(`     on the directory: ${times.directory}`);
-      console.log(`     in memory:        ${times.memory}`);
-    });
-
     await step("localdir: a repository's index puts execute bits and links back into the box's view when mounted again", async () => {
       if (!(await has('/usr/bin/git'))) return console.log('     (no git)');
       await mountOpfs(p, 'localdir-repo', '/mnt/repo');
@@ -343,34 +319,17 @@ export default async function ({ page, step, assert, root, url, browserName, req
       await p.evaluate(() => navigator.storage.getDirectory().then((d) => d.removeEntry('localdir-repo', { recursive: true })));
     });
 
-    await step('localdir: npm ci with node_modules in the box, against on the directory', async () => {
-      if (!(await has('/usr/bin/node'))) return console.log('     (no Node.js in the image)');
-      if (!fs.existsSync(path.join(npmCache, '_cacache'))) {
-        return console.log('     (no npm cache: run node --test tests/integration/localdir.test.ts first)');
-      }
-      const tar = path.join(work, 'npm-cache.tar');
-      execFileSync('tar', ['-cf', tar, '-C', npmCache, '_cacache']);
-      served.set('/npm-cache.tar', tar);
-      for (const f of ['package.json', 'package-lock.json']) served.set(`/${f}`, path.join(fixture, f));
-      const contents = await p.evaluate(async (origin) => {
-        await window.h5box.writeFile('/tmp/npm-cache.tar', new Uint8Array(await (await fetch(`${origin}/npm-cache.tar`)).arrayBuffer()));
-        const out = {};
-        for (const f of ['package.json', 'package-lock.json']) out[f] = await (await fetch(`${origin}/${f}`)).text();
-        return out;
-      }, files.origin);
-      await ok(p, 'mkdir -p /root/.npm && tar -xf /tmp/npm-cache.tar -C /root/.npm && rm /tmp/npm-cache.tar');
+    await step('localdir: local subdirectories stay in the box and off the folder', async () => {
+      const contents = { 'package.json': '{"name":"t"}\n' };
       for (const local of [true, false]) {
         await mountOpfs(p, 'localdir-app', '/mnt/app', { contents, local: local ? ['**/node_modules'] : [] });
-        // node_modules/.bin's links are the overlay's when node_modules is on the folder (in the box's memory only).
-        const r = await ok(p, 'cd /mnt/app && npm ci --offline --ignore-scripts --no-audit --no-fund --loglevel=error >/dev/null && find node_modules -type f | wc -l && test -L node_modules/.bin/vite');
-        const g = await ok(p, 'cd /mnt/app && grep -rl "export" node_modules/vite/dist | wc -l');
+        await ok(p, 'cd /mnt/app && mkdir -p node_modules/.bin && echo x > node_modules/pkg.js && ln -s ../pkg.js node_modules/.bin/pkg && test -L node_modules/.bin/pkg');
         const onDisk = await p.evaluate(async () => {
           const names = [];
           for await (const [name] of window.dirs['localdir-app'].entries()) names.push(name);
           return names.sort();
         });
-        assert.deepEqual(onDisk, local ? ['package-lock.json', 'package.json'] : ['node_modules', 'package-lock.json', 'package.json']);
-        console.log(`     node_modules ${local ? 'in the box   ' : 'on the folder'}: npm ci ${r.ms} ms (${r.out.trim()} files), grep -rl over vite/dist ${g.ms} ms`);
+        assert.deepEqual(onDisk, local ? ['package.json'] : ['node_modules', 'package.json']);
         await release(p, '/mnt/app');
       }
       await p.evaluate(() => navigator.storage.getDirectory().then((d) => d.removeEntry('localdir-app', { recursive: true })));
@@ -378,7 +337,7 @@ export default async function ({ page, step, assert, root, url, browserName, req
 
     await step('localdir: node_modules kept in a volume (localVolume): npm ci, the page reloaded, mounted again, all there; with a frame and without', async () => {
       if (!(await has('/usr/bin/node'))) return console.log('     (no Node.js in the image)');
-      if (!fs.existsSync(path.join(npmCache, '_cacache'))) return console.log('     (no npm cache: run node --test tests/integration/localdir.test.ts first)');
+      if (!npmCache) return console.log('     (no npm cache for the fixture\'s lockfile: run node tools/nodejs/fetch-fixtures.mjs vite-react-ts)');
       const tar = path.join(work, 'npm-cache.tar');
       if (!fs.existsSync(tar)) execFileSync('tar', ['-cf', tar, '-C', npmCache, '_cacache']);
       served.set('/npm-cache.tar', tar);

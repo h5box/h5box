@@ -62,6 +62,12 @@ import type * as Zlib from './zlib.ts';
 /** Node's constants binding as the build host (Linux, like the box) reports it: tools/nodejs/build.mjs. */
 declare const NODE_CONSTANTS: AnyObject;
 
+function nullProto<T extends object>(o: T): T {
+  if (Object.getPrototypeOf(o) !== null) Object.setPrototypeOf(o, null);
+  for (const v of Object.values(o)) if (v && typeof v === 'object') nullProto(v);
+  return o;
+}
+
 export interface BuiltinsHooks {
   builtinIds: string[];
   compileFunction(id: string): unknown;
@@ -106,7 +112,7 @@ export function createBindings(rt: Runtime, hooks: BuiltinsHooks): Bindings {
     buffer: createBufferBinding,
     cares_wrap: () => lazy<typeof Cares>('cares').createCaresBinding(rt),
     config: createConfigBinding,
-    constants: () => NODE_CONSTANTS,
+    constants: () => nullProto(NODE_CONSTANTS),
     credentials: () => createCredentialsBinding(rt),
     crypto: () => lazy<typeof Crypto>('crypto').createCryptoBinding(rt),
     encoding_binding: createEncodingBinding,
@@ -176,11 +182,11 @@ export function createBindings(rt: Runtime, hooks: BuiltinsHooks): Bindings {
     heap_utils: () => ({}),
     serdes: () => createSerdesBinding(rt),
     ipc_serdes: () => createIpcSerdesBinding(rt),
-    wasm_web_api: () => ({ setImplementation() {} }),
+    wasm_web_api: () => createWasmWebApiBinding(),
     profiler: () => ({ setCoverageDirectory() {}, setSourceMapCacheGetter() {}, takeCoverage() {}, stopCoverage() {} }),
     diagnostics_channel: () => channels.binding,
     sqlite: () => lazy<typeof Sqlite>('sqlite').createSqliteBinding(rt, channels),
-    blob: createBlobBinding,
+    blob: () => createBlobBinding(rt),
     udp_wrap: () => lazy<typeof Udp>('udp').createUdpBinding(streams),
     http2: () => http2().http2,
     stream_pipe: () => http2().streamPipe,
@@ -214,4 +220,89 @@ export function createBindings(rt: Runtime, hooks: BuiltinsHooks): Bindings {
     perContext = exports;
   };
   return bindings;
+}
+
+interface WasmStreamState {
+  setURL(url: string): void;
+  push(chunk: unknown): void;
+  finish(): void;
+  abort(err: unknown): void;
+}
+
+/**
+ * Mirrors src/node_wasm_web_api.cc: wires WebAssembly.compileStreaming and
+ * WebAssembly.instantiateStreaming to lib/internal/wasm_web_api.js so they
+ * validate and stream the box's undici Response instead of calling the host's
+ * streaming methods (which reject foreign Response instances).
+ */
+function createWasmWebApiBinding(): Binding {
+  const wasm = WebAssembly as unknown as AnyObject;
+  const compile = wasm.compile as (bytes: BufferSource) => Promise<WebAssembly.Module>;
+  const instantiate = wasm.instantiate as (bytes: BufferSource, imports?: WebAssembly.Imports) => Promise<WebAssembly.WebAssemblyInstantiatedSource>;
+  return {
+    setImplementation(impl: (state: WasmStreamState, source: unknown) => void) {
+      const stream = <T>(source: unknown, run: (bytes: Uint8Array<ArrayBuffer>) => Promise<T>): Promise<T> =>
+        new Promise<T>((resolve, reject) => {
+          const chunks: Uint8Array<ArrayBuffer>[] = [];
+          let total = 0;
+          let done = false;
+          const state: WasmStreamState = {
+            setURL() {},
+            push(chunk: unknown) {
+              if (done) return;
+              let copy: Uint8Array<ArrayBuffer>;
+              if (ArrayBuffer.isView(chunk)) {
+                copy = new Uint8Array(chunk.byteLength);
+                copy.set(new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength));
+              } else if (chunk instanceof ArrayBuffer) {
+                copy = new Uint8Array(chunk.byteLength);
+                copy.set(new Uint8Array(chunk));
+              } else {
+                throw Object.assign(new TypeError('chunk must be an ArrayBufferView or an ArrayBuffer'), { code: 'ERR_INVALID_ARG_TYPE' });
+              }
+              chunks.push(copy);
+              total += copy.byteLength;
+            },
+            finish() {
+              if (done) return;
+              done = true;
+              let bytes: Uint8Array<ArrayBuffer>;
+              if (chunks.length === 1) {
+                bytes = chunks[0];
+              } else {
+                bytes = new Uint8Array(total);
+                let off = 0;
+                for (const c of chunks) {
+                  bytes.set(c, off);
+                  off += c.byteLength;
+                }
+              }
+              chunks.length = 0;
+              Promise.resolve(run(bytes)).then(resolve, reject);
+            },
+            abort(err: unknown) {
+              if (done) return;
+              done = true;
+              chunks.length = 0;
+              reject(err);
+            },
+          };
+          impl(state, source);
+        });
+      const compileStreaming = (source: unknown) => stream(source, (bytes) => compile.call(wasm, bytes));
+      // V8 checks the imports before it asks for the source, which is then left unread.
+      const instantiateStreaming = (source: unknown, imports?: WebAssembly.Imports) =>
+        imports !== undefined && (imports === null || (typeof imports !== 'object' && typeof imports !== 'function'))
+          ? Promise.reject(new TypeError('WebAssembly.instantiateStreaming(): Argument 1 must be an object'))
+          : stream(source, (bytes) => (imports === undefined ? instantiate.call(wasm, bytes) : instantiate.call(wasm, bytes, imports)));
+      for (const [name, fn] of [
+        ['compileStreaming', compileStreaming],
+        ['instantiateStreaming', instantiateStreaming],
+      ] as const) {
+        Object.defineProperty(fn, 'name', { value: name, configurable: true });
+        Object.defineProperty(fn, 'length', { value: 1, configurable: true });
+        wasm[name] = fn;
+      }
+    },
+  };
 }

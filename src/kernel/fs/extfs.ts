@@ -287,6 +287,13 @@ export function takeStorageWork(): Promise<void> | null {
   return work;
 }
 
+/** Runs a change to a tree and returns the storage work it started, if any (takeStorageWork). */
+export function storageWorkOf(change: () => void): Promise<void> | null {
+  takeStorageWork();
+  change();
+  return takeStorageWork();
+}
+
 /** An error of the storage as the kernel reports it. */
 export function storageError(err: unknown): KError {
   if (err instanceof KError) return err;

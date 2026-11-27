@@ -249,9 +249,12 @@ function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void 
   }
 
   // Node waits for WebAssembly compiled off the main thread (the platform's
-  // tasks): so does the loop, while the host compiles.
+  // tasks): so does the loop, while the host compiles. compileStreaming and
+  // instantiateStreaming are wired through internalBinding('wasm_web_api') onto
+  // these wrapped compile and instantiate, because the host's own streaming
+  // methods reject the box's undici Response.
   const wasm = WebAssembly as unknown as AnyObject;
-  for (const name of ['compile', 'instantiate', 'compileStreaming', 'instantiateStreaming']) {
+  for (const name of ['compile', 'instantiate']) {
     const original = wasm[name];
     if (typeof original !== 'function') continue;
     const held = { [name]: (...args: unknown[]) => loop.hold(original.apply(wasm, args)) }[name];

@@ -185,6 +185,7 @@ export class DisplayError extends Error {
     this.errno = errno;
   }
 }
+const EPERM = 1;
 const ENOENT = 2;
 const EAGAIN = 11;
 const EACCES = 13;
@@ -2974,6 +2975,17 @@ export class Display implements ClientHost {
     w.minimized = false;
     w.state = state;
     this.refresh();
+  }
+
+  /**
+   * The application package whose web window `id` is (its id), for its page's files (window.h5box.files, kernel/page-files.ts):
+   * EPERM for a Link's window (its page is the box's server's, which has no such calls), ENOENT for no web window.
+   */
+  packageOf(id: number): string {
+    const w = typeof id === 'number' ? this.stack.find((x) => x.id === id) : undefined;
+    if (!w || !isWeb(w)) throw new DisplayError(ENOENT, `no web window ${String(id)}`);
+    if (!w.address.startsWith('file:')) throw new DisplayError(EPERM, `window ${id} shows a Link's page, not a package's`);
+    return w.web.app;
   }
 
   /** What the Portal gives for `method` on `path` of package `id` (packages.ts packageFile()), by what is registered now. */

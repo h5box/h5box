@@ -523,7 +523,7 @@ export class Limits implements FsQuota {
     const inode = file.inode;
     if (!inode || !inode.isRegular || data.byteLength === 0) return data;
     // Open for writing under a grant that is gone, or by another command: as on a read-only mount.
-    if (inode.sb.ungranted(task.proc)) throw new KError(E.ROFS);
+    if (inode.sb.ungranted(task.proc, task.proc.cred)) throw new KError(E.ROFS);
     const at = file.flags & A.O_APPEND ? inode.size : pos < 0 ? file.pos : pos;
     const n = this.fileSize(task, at, data.byteLength);
     if (file.audit) file.audit.bytes += n;
@@ -532,7 +532,7 @@ export class Limits implements FsQuota {
 
   /** truncate(), ftruncate(), fallocate() of `inode` to `size`: EROFS without a grant it needs (fitWrite), SIGXFSZ and EFBIG past RLIMIT_FSIZE. */
   fileSizeTo(task: Task, inode: Inode, size: number): void {
-    if (inode.sb.ungranted(task.proc)) throw new KError(E.ROFS);
+    if (inode.sb.ungranted(task.proc, task.proc.cred)) throw new KError(E.ROFS);
     const limit = this.rlimit(task.proc, A.RLIMIT_FSIZE).cur;
     if (limit !== INF && BigInt(size) > limit) throw this.fileTooLarge(task);
   }

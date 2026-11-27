@@ -18,6 +18,7 @@ import { bootH5Box, hostDirVolumeStore, installTree, mount, mountImage, run, unm
 import { injectRestarts } from '../../src/kernel/fs/extfs.ts';
 import { fakeDirHandle, installFakeObserver } from './dir-handle.ts';
 import { LOCALDIR_CASES } from './localdir-cases.ts';
+import { fetchNpmCache } from '../../tools/nodejs/fetch-fixtures.mjs';
 import { APPS_DIR, bootRootfs, hasApp, hasNode, rootfsImage, type TestKernel } from './helpers.ts';
 
 const ENV = { HOME: '/root', PATH: '/usr/local/bin:/usr/bin:/bin', TERM: 'dumb' };
@@ -131,7 +132,7 @@ describe('a directory of the user\'s disk, mounted (Node)', { skip: NO_BUSYBOX }
     assert.equal(await git('git status --short && git diff | tail -1'), ' M f.txt\n+v2 from the editor\n');
     await git('git commit -qam v2');
     // The repository on the disk is one git outside the box takes.
-    const host = (args: string[]) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8' });
+    const host = (args: string[]) => execFileSync('git', ['-C', dir, '-c', 'maintenance.auto=false', ...args], { encoding: 'utf8' });
     assert.equal(host(['log', '--format=%s']), 'v2\nv1\n');
     assert.equal(host(['fsck', '--no-progress']), '');
     await release('/mnt/repo');
@@ -166,8 +167,7 @@ describe('a directory of the user\'s disk, mounted (Node)', { skip: NO_BUSYBOX }
   });
 
   // npm ci of a real project (the `vite-react-ts` fixture's lockfile: create-vite's react-ts template) from a cache
-  // npm on this machine fills: once with node_modules in the box's memory, once on the disk.
-  const cacheDir = join(root, 'node_modules/.cache/h5box-localdir-npm');
+  // npm on this machine fills (fetchNpmCache): once with node_modules in the box's memory, once on the disk.
   const npmMissing = !hasNode()
     ? 'needs demo/apps/node.jsexe'
     : !existsSync(join(APPS_DIR, 'npm.tar.gz'))
@@ -179,12 +179,7 @@ describe('a directory of the user\'s disk, mounted (Node)', { skip: NO_BUSYBOX }
   let npmCached = false;
   const npmCache = (): void => {
     if (npmCached) return;
-    if (!existsSync(join(cacheDir, '_cacache'))) {
-      const work = temp();
-      for (const f of ['package.json', 'package-lock.json']) cpSync(join(fixture, f), join(work, f));
-      execFileSync('npm', ['ci', '--cache', cacheDir, '--cpu=wasm32', '--os=linux', '--ignore-scripts', '--no-audit', '--no-fund'], { cwd: work, stdio: 'ignore' });
-    }
-    installTree(t.kernel, join(cacheDir, '_cacache'), '/root/.npm/_cacache');
+    installTree(t.kernel, join(fetchNpmCache(), '_cacache'), '/root/.npm/_cacache');
     npmCached = true;
   };
   /** A project directory of the fixture's (package.json, its lockfile, a source file). */
@@ -241,16 +236,8 @@ describe('a directory of the user\'s disk, mounted (Node)', { skip: NO_BUSYBOX }
     assert.match(used.stdout, /^19\.\d+\.\d+ function object\nlinked\n$/);
     assert.equal((await sh(`cd /mnt/app && ${COUNT}`)).stdout, ci.stdout);
     await release('/mnt/app');
-    // What a mount without the volume takes instead: npm ci again (node_modules in memory), then the same command.
-    await mount(t.kernel, '/mnt/app', { type: 'directory', handle: fakeDirHandle(project()), local: ['node_modules'] });
-    const again = await sh(`cd /mnt/app && ${NPM_CI}`);
-    assert.equal(again.code, 0, again.stderr);
-    const usedAgain = await sh(USE);
-    assert.equal(usedAgain.stdout, used.stdout);
-    await release('/mnt/app');
     const [entries, files, links] = ci.stdout.trim().split('\n');
     console.log(`  npm ci into the volume (${entries} entries, ${files} files, ${links} links): ${ci.ms} ms; unmounted (its commit) ${unmountMs} ms, mounted again ${mountMs} ms, then node requiring react, react-dom and typescript ${used.ms} ms`);
-    console.log(`  against: npm ci again ${again.ms} ms, then the same command ${usedAgain.ms} ms`);
   });
   it('runs the shared cases restarting every call at every check, with the same results and changes', async () => {
     let restarts = 0;
@@ -376,7 +363,7 @@ describe('a git repository on such a mount: execute bits and links from the inde
     return r.stdout;
   };
   const host = (...args: string[]): string =>
-    execFileSync('git', ['-C', dir, '-c', 'user.email=t@h5box.test', '-c', 'user.name=t', ...args], { encoding: 'utf8' });
+    execFileSync('git', ['-C', dir, '-c', 'maintenance.auto=false', '-c', 'user.email=t@h5box.test', '-c', 'user.name=t', ...args], { encoding: 'utf8' });
 
   before(async () => {
     ({ box, kernel } = bootH5Box());
@@ -777,15 +764,15 @@ describe('one directory mounted at more than one place: a file is one file which
       '    print(e.errno == 18)',
     ].join('\n');
     assert.equal(await sh(`python3 -c "${py}"`), 'True False\nSameFileError\nTrue\n[exit 0]');
-    // Node's own cpSync refuses the file itself; this runtime's compares no paths (cpSyncCheckPaths), but reads the
-    // file whole before it writes it, which leaves it as it was.
+    // Node's cpSync refuses copying a file onto itself (same dev+ino across the two mounts), leaving it intact.
     const js = [
       "const fs = require('fs');",
-      "fs.cpSync('/mnt/x/n.txt', '/mnt/y/n.txt');",
+      "let code = '';",
+      "try { fs.cpSync('/mnt/x/n.txt', '/mnt/y/n.txt'); } catch (e) { code = e.code; }",
       "fs.renameSync('/mnt/x/m.txt', '/mnt/y/m.txt');",
-      "console.log(fs.readFileSync('/mnt/y/n.txt', 'utf8').trim(), fs.readFileSync('/mnt/x/m.txt', 'utf8').trim());",
+      "console.log(code, fs.readFileSync('/mnt/y/n.txt', 'utf8').trim(), fs.readFileSync('/mnt/x/m.txt', 'utf8').trim());",
     ].join(' ');
-    assert.equal(await sh(`node -e "${js}"`), 'n m\n[exit 0]');
+    assert.equal(await sh(`node -e "${js}"`), 'ERR_FS_CP_EINVAL n m\n[exit 0]');
     assert.deepEqual(tree(d), { 'm.txt': 'm\n', 'n.txt': 'n\n', 'p.txt': 'p\n', 'q.txt': 'q\n' });
     for (const path of ['/mnt/x', '/mnt/y']) await box.unmount(path);
   });

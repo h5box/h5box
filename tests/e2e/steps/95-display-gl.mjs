@@ -12,11 +12,10 @@
 // the rest is skipped, with the reason. Playwright's Firefox delivers no keys into a cross-origin iframe, and its
 // headless build has no WebGL without an X display: the step gives it one (Xvfb) where it can, else skips, saying so.
 import { spawn } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { gzipSync } from 'node:zlib';
+import { linkCachedImage } from '../../integration/image-cache.ts';
 import { serveEmbedders } from '../embedders.mjs';
 import { clickIn } from '../frame-focus.mjs';
 
@@ -106,11 +105,8 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
   }
   const gears = fs.existsSync(path.join(apps, 'es2gears.wasm'));
   const es3 = fs.existsSync(path.join(apps, 'gles3-check.wasm'));
-  const IMAGE = `demo/e2e-gl-${randomBytes(4).toString('hex')}.h5img`;
-  const { rootfsEntries } = await import('../../../tools/mkrootfs.mjs');
-  const { writeImage } = await import('../../../tools/mkimage.mjs');
   const programs = ['busybox', 'gles2-demo', 'sdl3-gl-demo', ...(gears ? ['es2gears'] : []), ...(es3 ? ['gles3-check'] : [])];
-  writeImage(path.join(root, IMAGE), { entries: await rootfsEntries({ appsDir: apps, programs }) });
+  const { image: IMAGE, cleanup: cleanupImage } = await linkCachedImage(root, 'gl', { appsDir: apps, programs });
   const pages = await serveEmbedders(root);
   const frameUrl = `http://localhost:${pages.port}/dist/frame.html`;
   let browser = page.context().browser();
@@ -345,62 +341,10 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         await p.evaluate(() => window.box.shutdown());
       });
     }
-
-    await step('GL, numbers: a command\'s cost and a round trip, frame times, key to frame, SDL3 GL and software, sizes', async () => {
-      const p = await open();
-      const worker = gpuWorker(p);
-      await start(p, false);
-      // 20000 commands fit in the ring (512 KiB): "put" is the program's side alone; 200000 do not: the worker's pace.
-      await p.evaluate(() => window.g.run('fits', '/usr/bin/gles2-demo', ['--bench', '20000', '--frames', '1', '--interval', '0']));
-      await until(p, 'fits', /^frames 1 /, 60000);
-      const fits = (await out(p, 'fits')).match(/^bench .*$/m)[0];
-      await p.evaluate(() => window.g.run('bench', '/usr/bin/gles2-demo', ['--bench', '200000', '--frames', '120', '--interval', '0']));
-      await until(p, 'bench', /^frames 120 /, 120000);
-      const bench = (await out(p, 'bench')).match(/^bench .*$/m)[0];
-      const free = (await out(p, 'bench')).match(/^frames .*$/m)[0];
-      const first = (await out(p, 'bench')).match(/^first-frame .*$/m)[0];
-      await p.evaluate(() => window.g.run('paced', '/usr/bin/gles2-demo', ['--frames', '120']));
-      await until(p, 'paced', /^frames 120 /, 60000);
-      const paced = (await out(p, 'paced')).match(/^frames .*$/m)[0];
-      // Key to frame: from the key's keydown on the page to the frame that shows it in the program (key-to-frame is the program's part).
-      await p.evaluate(() => window.g.run('keys', '/usr/bin/gles2-demo', []));
-      const w = await windowOf(p, 'gles2-demo');
-      await clickIn(p, w.x + 10, w.y + 10);
-      const lat = [];
-      const inBox = [];
-      for (let i = 0; i < 10; i++) {
-        const want = BACKGROUNDS[(i + 1) % 3];
-        const t0 = performance.now();
-        await p.keyboard.press('KeyA');
-        let got;
-        for (const end = performance.now() + 5000; !near((got = await shown(p, [[w.x + 4, w.y + 4]]))[0], want) && performance.now() < end; );
-        lat.push(Math.round(performance.now() - t0));
-        await p.waitForTimeout(100);
-      }
-      for (const m of (await out(p, 'keys')).matchAll(/^key-to-frame ([\d.]+)$/gm)) inBox.push(Number(m[1]));
-      const gw = await worker;
-      await p.evaluate(() => window.box.shutdown());
-      const sdl = {};
-      for (const renderer of ['opengles2', 'software']) {
-        const q = await open();
-        await start(q, false);
-        await q.evaluate((r) => window.g.run(r, '/usr/bin/sdl3-gl-demo', ['--renderer', r, '--frames', '180']), renderer);
-        await until(q, renderer, /^frames 180 /, 120000);
-        sdl[renderer] = (await out(q, renderer)).match(/^frames .*$/m)[0];
-        await q.evaluate(() => window.box.shutdown());
-      }
-      const size = (file) => fs.statSync(path.join(root, file)).size;
-      const gz = (file) => gzipSync(fs.readFileSync(path.join(root, file)), { level: 9 }).length;
-      assert.ok(gw && lat.length === 10);
-      console.log(`  gpu.worker.js ${size('dist/gpu.worker.js')} bytes (gzip -9 ${gz('dist/gpu.worker.js')}); gles2-demo.wasm ${size('demo/apps/gles2-demo.wasm')} (${gz('demo/apps/gles2-demo.wasm')}), sdl3-gl-demo.wasm ${size('demo/apps/sdl3-gl-demo.wasm')} (${gz('demo/apps/sdl3-gl-demo.wasm')})${gears ? `, es2gears.wasm ${size('demo/apps/es2gears.wasm')} (${gz('demo/apps/es2gears.wasm')})` : ''}`);
-      console.log(`  gles2-demo: ${fits}; ${bench}; ${first} ms; ${free} (swap interval 0); ${paced} (interval 1, the page's frames)`);
-      console.log(`  key to frame: keydown to the page's picture showing it ${median(lat)} ms (${Math.min(...lat)}-${Math.max(...lat)}, Playwright's screenshots in it); the program's part ${round(median(inBox))} ms`);
-      console.log(`  sdl3-gl-demo (200 sprites, VSync): opengles2 ${sdl.opengles2}; software ${sdl.software}`);
-    });
   } finally {
     for (const c of opened) await c.close();
     await own?.close();
     await pages.close();
-    fs.rmSync(path.join(root, IMAGE), { force: true });
+    cleanupImage();
   }
 }

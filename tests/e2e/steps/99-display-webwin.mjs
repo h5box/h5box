@@ -9,9 +9,9 @@
 // Playwright's Firefox can neither evaluate in nor send input into a cross-origin frame: there the page's messages to
 // the top page, the page's pixels and box.display's calls stand in, and the rest is skipped with the reason.
 // Clicks before keys: clickIn(). Time limits by performance.now().
-import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { linkCachedImage } from '../../integration/image-cache.ts';
 import { serveEmbedders } from '../embedders.mjs';
 import { clickIn } from '../frame-focus.mjs';
 
@@ -77,11 +77,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     skip('web windows', `demo/apps has no ${missing.join(', ')}`);
     return;
   }
-  const IMAGE = `demo/e2e-webwin-${randomBytes(4).toString('hex')}.h5img`;
-  const { rootfsEntries } = await import('../../../tools/mkrootfs.mjs');
-  const { writeImage } = await import('../../../tools/mkimage.mjs');
-  const entries = await rootfsEntries({ appsDir: apps, programs: PROGRAMS });
-  writeImage(path.join(root, IMAGE), { entries });
+  const { image: IMAGE, cleanup: cleanupImage } = await linkCachedImage(root, 'foot', { appsDir: apps, programs: PROGRAMS });
   const html = fs.readFileSync(path.join(root, CONTENT), 'utf8');
   const browser = page.context().browser();
   const pages = await serveEmbedders(root);
@@ -890,13 +886,9 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await step('web windows: injected input on a web window', async () => {
       skip('web windows: injected input on a web window', '注入的输入进网页窗口要靠页面里的脚本（应用包那一步）：现在注入的指针落到它下面的窗口，它有键盘时注入的键没人收（docs/desktop.md）');
     });
-
-    await step('web windows: the numbers', async () => {
-      for (const n of numbers) console.log(`    ${n}`);
-    });
   } finally {
     for (const c of opened) await c.close().catch(() => {});
     await pages.close();
-    fs.rmSync(path.join(root, IMAGE), { force: true });
+    cleanupImage();
   }
 }

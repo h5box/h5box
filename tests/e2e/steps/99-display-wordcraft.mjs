@@ -1,11 +1,9 @@
 // The real WordCraft binaries use the same Wayland, GL and input paths as other desktop programs.
-import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { writeImage } from '../../../tools/mkimage.mjs';
-import { rootfsEntries } from '../../../tools/mkrootfs.mjs';
 import { CLIPBOARD_TOOLS } from '../../integration/display-data-control-cases.ts';
 import { keysFor } from '../../integration/display-cases.ts';
+import { linkCachedImage } from '../../integration/image-cache.ts';
 import {
   DOCUMENT_PATH, NO_WORDCRAFT_GPU, WORDCRAFT, WORDCRAFT_CLI, WORDCRAFT_ENV,
 } from '../../integration/wordcraft-cases.ts';
@@ -304,10 +302,8 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
   const programs = [WORDCRAFT, WORDCRAFT_CLI, EGUI, ...CLIPBOARD_TOOLS];
   const missing = ['wordcraft.desktop', ...[EGUI, ...CLIPBOARD_TOOLS].map((app) => app + '.wasm')].filter((file) => !have(file));
   assert.deepEqual(missing, [], 'the WordCraft program package includes its desktop entry and the clipboard clients');
-  const image = 'demo/e2e-wordcraft-' + randomBytes(4).toString('hex') + '.h5img';
-  // Build just the image this step needs. A fresh context and box for each embedder keep settings and selections apart.
-  const entries = await rootfsEntries({ appsDir, programs });
-  writeImage(path.join(root, image), { entries, level: 0 });
+  // Reuse the cached uncompressed image; a fresh context and box for each embedder keep settings and selections apart.
+  const { image, cleanup: cleanupImage } = await linkCachedImage(root, 'wordcraft', { appsDir, programs });
   const pages = await serveEmbedders(root);
   const frameUrl = 'http://localhost:' + pages.port + '/dist/frame.html';
   let extraFirefox;
@@ -386,6 +382,6 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
   } finally {
     await extraFirefox?.close();
     await pages.close();
-    fs.rmSync(path.join(root, image), { force: true });
+    cleanupImage();
   }
 }

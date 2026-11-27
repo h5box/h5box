@@ -265,7 +265,7 @@ async function change(k: Kernel, steps: number): Promise<void> {
         vfs.rename(ctx, cred, root, pick([...files, ...links]), root, to, 0, null);
       } else if (op === 8) vfs.chmod(vfs.resolveInode(ctx, root, pick([...files, ...dirs]), true, null), cred, 0o600 + Math.floor(random() * 0o177), null);
       else if (op === 9 && files.length) vfs.chown(vfs.resolveInode(ctx, root, pick(files), true, null), cred, 1000, 1000 + (i % 3), null);
-      else if (op === 10) vfs.utimes(vfs.resolveInode(ctx, root, pick([...files, ...dirs]), true, null), 1e12, 1.2e12 + i, 0, 0, null);
+      else if (op === 10) vfs.utimes(vfs.resolveInode(ctx, root, pick([...files, ...dirs]), true, null), cred, 1e12, 1.2e12 + i, 0, 0, null);
       else if (op === 11 && files.length) vfs.link(ctx, cred, root, pick(files), root, into(fresh()), true, null);
       else if (op === 12) k.symlink(pick(['a', '../x', '/usr/lib']), into(fresh()));
       else if (op === 13 && inner.length) {
@@ -483,7 +483,7 @@ describe('volumes', () => {
     const inode = () => k.vfs.resolveInode(k.hostCtx, k.vfs.root, '/vol/x', false, null);
     const changes: [string, () => void][] = [
       ['chmod', () => k.chmodPath('/vol/x', 0o600)],
-      ['utimensat', () => k.vfs.utimes(inode(), 1e12, 1e12 + 5000, 0, 0, null)],
+      ['utimensat', () => k.vfs.utimes(inode(), k.hostCred, 1e12, 1e12 + 5000, 0, 0, null)],
       ['chown', () => k.vfs.chown(inode(), k.hostCred, 1000, 1000, null)],
     ];
     for (const [what, change] of changes) {

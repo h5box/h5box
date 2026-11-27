@@ -13,10 +13,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { bootH5Box, hostDirVolumeStore, type AppInfo, type H5Box, type WindowInfo } from '../../src/node/index.ts';
-import { buildImage } from '../../tools/mkimage.mjs';
-import { rootfsEntries } from '../../tools/mkrootfs.mjs';
 import { WAYLAND_CLIENT_PY } from './display-cases.ts';
 import { APPS_DIR, hasApp, rootfsImage } from './helpers.ts';
+import { cachedRootfsImage } from './image-cache.ts';
 
 const entry = (keys: Record<string, string>): string => `[Desktop Entry]\n${Object.entries({ Type: 'Application', ...keys }).map(([k, v]) => `${k}=${v}`).join('\n')}\n`;
 const code = (c: string) => (err: unknown): boolean => (err as { code?: string }).code === c;
@@ -224,12 +223,17 @@ describe('the desktop of a home on a volume', { skip: !hasApp('busybox') && 'nee
   const boxes: H5Box[] = [];
   let image: Uint8Array;
   before(async () => {
-    const entries = await rootfsEntries({ appsDir: APPS_DIR, programs: ['busybox'] });
-    entries.push({ path: '/usr/share/applications/one.desktop', data: entry({ Name: 'One', Exec: 'true' }), mode: 0o644 });
-    entries.push({ path: '/usr/share/applications/two.desktop', data: entry({ Name: 'Two', Exec: 'true' }), mode: 0o644 });
-    entries.push({ path: '/etc/skel/Desktop/one.desktop', type: 'symlink', target: '/usr/share/applications/one.desktop' });
-    entries.push({ path: '/etc/skel/Desktop/two.desktop', type: 'symlink', target: '/usr/share/applications/two.desktop' });
-    image = buildImage({ entries, level: 0 }).image;
+    image = await cachedRootfsImage({
+      label: 'desktop-vol',
+      appsDir: APPS_DIR,
+      programs: ['busybox'],
+      extraEntries: [
+        { path: '/usr/share/applications/one.desktop', data: entry({ Name: 'One', Exec: 'true' }), mode: 0o644 },
+        { path: '/usr/share/applications/two.desktop', data: entry({ Name: 'Two', Exec: 'true' }), mode: 0o644 },
+        { path: '/etc/skel/Desktop/one.desktop', type: 'symlink', target: '/usr/share/applications/one.desktop' },
+        { path: '/etc/skel/Desktop/two.desktop', type: 'symlink', target: '/usr/share/applications/two.desktop' },
+      ],
+    });
   });
   after(async () => {
     await Promise.all(boxes.map((b) => b.shutdown().catch(() => {})));
@@ -299,7 +303,7 @@ describe("foot's own entry and icons", { skip: !FOOT && 'needs foot with its des
   const logs: string[] = [];
   before(async () => {
     ({ box } = bootH5Box({ log: (level, message) => logs.push(`[${level}] ${message}`) }));
-    await box.mountImage(buildImage({ entries: await rootfsEntries({ appsDir: APPS_DIR, programs: ['busybox', 'bash', 'foot'] }), level: 0 }).image);
+    await box.mountImage(await cachedRootfsImage({ label: 'foot', appsDir: APPS_DIR, programs: ['busybox', 'bash', 'foot'] }));
     await box.writeFile('/usr/share/applications/hello.desktop', entry({ Name: 'Hello', Exec: 'sh -c "echo hello-from-terminal > /tmp/hello; exec sleep 600"', Terminal: 'true' }));
     await box.display.enable();
   });

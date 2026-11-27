@@ -20,10 +20,20 @@ export interface Cred {
   egid: number;
   sgid: number;
   groups: number[];
+  /** Holds no grant, whatever process acts with it: a box page's (pageCred()). SuperBlock.ungranted. */
+  readonly grantless?: true;
 }
 
 export function rootCred(): Cred {
   return { uid: 0, euid: 0, suid: 0, gid: 0, egid: 0, sgid: 0, groups: [0] };
+}
+
+/**
+ * Root's, for changes a box page asks the kernel for (the box's own pages may be its programs' doing: kernel/frame-gate.ts):
+ * a mount whose changes need a grant refuses them, as it refuses a process without one (EROFS).
+ */
+export function pageCred(): Cred {
+  return { ...rootCred(), grantless: true };
 }
 
 /** Per-process filesystem context (root, cwd, umask). */

@@ -3,10 +3,27 @@
 // url_aggregator layout), which lib/internal/url.js slices.
 
 import type { Binding, Runtime } from '../runtime.ts';
+import { utf8Encode } from './buffer.ts';
 
 const OMITTED = 0xffffffff;
 const SCHEME_TYPES: Record<string, number> = { 'http:': 0, 'https:': 2, 'ws:': 3, 'ftp:': 4, 'wss:': 5, 'file:': 6 };
 const ACTIONS = ['protocol', 'host', 'hostname', 'port', 'username', 'password', 'pathname', 'search', 'hash', 'href'] as const;
+const PATH_SAFE = new Uint8Array(128);
+for (const c of "!$&'()*+,-./0123456789:;=@ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz") {
+  PATH_SAFE[c.charCodeAt(0)] = 1;
+}
+const HEX = '0123456789ABCDEF';
+
+function encodeFilePath(path: string, windows: boolean): string {
+  const bytes = utf8Encode(windows ? path.replace(/\\/g, '/') : path);
+  let out = '';
+  for (let i = 0; i < bytes.length; i++) {
+    const b = bytes[i];
+    if (b < 128 && PATH_SAFE[b]) out += String.fromCharCode(b);
+    else out += `%${HEX[b >> 4]}${HEX[b & 15]}`;
+  }
+  return out.startsWith('/') ? out : `/${out}`;
+}
 
 export function createUrlBinding(rt: Runtime): Binding {
   const HostURL = rt.host.URL;
@@ -96,10 +113,21 @@ export function createUrlBinding(rt: Runtime): Binding {
       if (ascii === undefined) return '';
       return rt.require('punycode').toUnicode(ascii);
     },
-    pathToFileURL(path: string, _windows: boolean, hostname?: string): string {
-      const u = new HostURL('file://');
-      if (hostname) u.hostname = hostname;
-      u.pathname = path.replace(/%/g, '%25').replace(/\\/g, '%5C').replace(/\n/g, '%0A').replace(/\r/g, '%0D').replace(/\t/g, '%09');
+    pathToFileURL(path: string, windows: boolean, hostname?: string): string {
+      let host = '';
+      if (hostname !== undefined && hostname !== '') {
+        let h = hostname.replace(/[\t\r\n]/g, '');
+        const term = h.search(/[#?/\\]/);
+        if (term >= 0) h = h.slice(0, term);
+        if (h.length > 0) {
+          if (h.includes('@') || (h.includes(':') && !(h.startsWith('[') && h.endsWith(']')))) throw invalid(path);
+          const probe = tryParse(`http://${h}/`);
+          if (!probe || !probe.hostname || probe.username || probe.password || probe.port) throw invalid(path);
+          host = probe.hostname;
+        }
+      }
+      const u = tryParse(`file://${host}${encodeFilePath(path, windows)}`);
+      if (!u) throw invalid(path);
       return describe(u);
     },
     getOrigin: (href: string) => new HostURL(href).origin,

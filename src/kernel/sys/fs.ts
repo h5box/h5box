@@ -221,8 +221,8 @@ export function installFsSyscalls(k: Kernel): void {
     } else inode = inodeAt(task, dirfd, path, flags);
     const cred = task.proc.cred;
     if (cred.euid !== 0 && cred.euid !== inode.uid) vfs.mayAccess(inode, cred, A.W_OK);
-    if (!times) vfs.utimes(inode, null, null, 0, 0, task);
-    else vfs.utimes(inode, times[0], times[2], times[1], times[3], task);
+    if (!times) vfs.utimes(inode, cred, null, null, 0, 0, task);
+    else vfs.utimes(inode, cred, times[0], times[2], times[1], times[3], task);
     return 0;
   };
 

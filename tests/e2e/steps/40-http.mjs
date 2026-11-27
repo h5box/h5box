@@ -34,7 +34,7 @@ export default async function ({ page, step, assert, has, capture, root }) {
   const sh = (script) => capture('/usr/bin/busybox', ['sh', '-c', env + script]);
   const write = (file, text) => page.evaluate(([f, t]) => window.h5box.writeFile(f, t), [file, text]);
 
-  await step(`real program: curl${git ? ' and git' : ''} over HTTP and HTTPS (the integration cases)`, async () => {
+  await step(`real program: curl${git ? ' and git' : ''} over HTTPS (CA bundle, TLS 1.2/1.3, portals detach)`, async () => {
     if (!(await has('/etc/ssl/certs/ca-certificates.crt'))) {
       await write('/etc/ssl/certs/ca-certificates.crt', fs.readFileSync(bundle, 'utf8'));
     }
@@ -48,7 +48,12 @@ export default async function ({ page, step, assert, has, capture, root }) {
         ${git ? GIT_LAYOUT + GIT_HTTP_LAYOUT : ''}
         ${netSetup(target, { git })}`);
       assert.equal(setup.code, 0, setup.out);
-      for (const c of [...CURL_CASES, ...(git ? GIT_HTTP_CASES : [])]) {
+      // Representative in-box HTTPS cases marked with `browser` in http-cases.ts; full matrices run in curl.test.ts and git-http.test.ts.
+      const curlCases = CURL_CASES.filter((c) => c.browser);
+      const gitCases = git ? GIT_HTTP_CASES.filter((c) => c.browser) : [];
+      assert.ok(curlCases.length > 0, 'no CURL_CASES marked for browser');
+      if (git) assert.ok(gitCases.length > 0, 'no GIT_HTTP_CASES marked for browser');
+      for (const c of [...curlCases, ...gitCases]) {
         const r = await sh(c.script);
         assert.equal(r.code, 0, `${c.name}\n${r.out}`);
         assert.equal(r.out, c.expected, c.name);

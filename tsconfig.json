@@ -13,7 +13,8 @@
     "skipLibCheck": true,
     "noFallthroughCasesInSwitch": true,
     "noImplicitOverride": false,
-    "isolatedModules": true
+    "isolatedModules": true,
+    "jsx": "react-jsx"
   },
-  "include": ["src", "tests", "demo", "scripts", "bin", "gateway", "relay", "examples"]
+  "include": ["src", "apps", "tests", "demo", "scripts", "bin", "gateway", "relay", "examples"]
 }

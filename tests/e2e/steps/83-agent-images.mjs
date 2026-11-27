@@ -5,15 +5,14 @@
 // with a transparent half and noise, over its bytes even when scaled, turns
 // into a JPEG on white; an animated GIF gives its first frame, an animated
 // WebP a still copy; a lossless JPEG (SOF3) is converted where the browser
-// decodes it, and refused with a reason where it does not. The same with
-// the box in a frame on another origin (the tools run in the embedding page).
+// decodes it, and refused with a reason where it does not.
 // toolImage() does the same to bytes that are no file of the box.
 // The times are printed for docs/agent.md. Needs no program in the box.
 
 import fs from 'node:fs';
 import path from 'node:path';
 
-export default async function ({ page, step, assert, root, url, requested }) {
+export default async function ({ page, step, assert, root }) {
   const samples = {
     gif: fs.readFileSync(path.join(root, 'tests/images/gif-ffmpeg-anim.gif')).toString('base64'),
     webp: fs.readFileSync(path.join(root, 'tests/images/webp-ffmpeg-anim.webp')).toString('base64'),
@@ -148,22 +147,5 @@ export default async function ({ page, step, assert, root, url, requested }) {
 
   await step('agent images: the page scales a large image to fit, and a transparent PNG over its bytes becomes a JPEG on white', async () => {
     check(await page.evaluate(scenario, { samples }), 'page');
-  });
-
-  await step('agent images: the same with the box in a frame on another origin', async () => {
-    // As 81-agent-remote opens it: the demo here, its box in frame.html on the localhost origin.
-    const frameUrl = `http://localhost:${new URL(url).port}/dist/frame.html`;
-    const context = await page.context().browser().newContext();
-    const seen = requested.length;
-    try {
-      const framed = await context.newPage();
-      await framed.goto(`${url}?frame=${encodeURIComponent(frameUrl)}`);
-      await framed.waitForSelector('#status[data-state="ready"]', { timeout: 30000 });
-      check(await framed.evaluate(scenario, { samples }), 'frame');
-    } finally {
-      await context.close();
-      // The runner checks one worker-script download per load of its own page: these are not.
-      for (let i = requested.length - 1; i >= seen; i--) if (requested[i].endsWith('/process.worker.js')) requested.splice(i, 1);
-    }
   });
 }

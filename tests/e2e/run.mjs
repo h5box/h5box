@@ -18,7 +18,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from '../../scripts/serve.mjs';
-import { GIT_CASES, GIT_LAYOUT, GIT_PERF_STEPS } from '../integration/git-cases.ts';
+import { GIT_LAYOUT } from '../integration/git-cases.ts';
 
 // Playwright is not a dependency of this package: use whichever installation
 // is available (a local devDependency or a global one on NODE_PATH).
@@ -441,7 +441,7 @@ try {
   });
 
   // --- memory reuse: processes started one after another never run out of memories ---
-  await step('400 processes in a row, a 300-command script, no stale memory', async () => {
+  await step('60 processes in a row, a 50-command script, no stale memory', async () => {
     const r = await page.evaluate(async () => {
       const box = window.h5box;
       const text = () => {
@@ -452,7 +452,8 @@ try {
       };
       let failed = 0;
       let firstError = null;
-      for (let i = 0; i < 400; i++) {
+      // 60 sequential runs (>7× the 8-entry memory pool) catch leaks without running hundreds of times.
+      for (let i = 0; i < 60; i++) {
         try {
           if ((await box.run('/bin/true', [])) !== 0) failed++;
         } catch (err) {
@@ -462,7 +463,7 @@ try {
       }
       const out = text();
       const err = text();
-      const script = Array.from({ length: 300 }, (_, i) => `echo ${i}`).join('; ');
+      const script = Array.from({ length: 50 }, (_, i) => `echo ${i}`).join('; ');
       const code = await box.run('/bin/sh', ['-c', script], { onStdout: out, onStderr: err });
       // Nothing a process leaves in its memory is visible to the next one.
       const reuse = text();
@@ -475,7 +476,7 @@ try {
     assert.deepEqual({ failed: r.failed, firstError: r.firstError }, { failed: 0, firstError: null });
     assert.equal(r.code, 0);
     assert.equal(r.err, '');
-    assert.equal(r.out, Array.from({ length: 300 }, (_, i) => `${i}\n`).join(''));
+    assert.equal(r.out, Array.from({ length: 50 }, (_, i) => `${i}\n`).join(''));
     assert.deepEqual(r.codes, [0, 0, 0, 0], r.reuse);
   });
   // --- end memory reuse ---
@@ -623,20 +624,13 @@ try {
   }
 
   if ((await has('/usr/bin/git')) && (await has('/bin/busybox'))) {
-    // Built with tools/toolchain/build-git.sh. The same cases as the
-    // integration test, on the image's layout: BusyBox is /bin/sh (Git runs
-    // editors, aliases and transports with it), and the exec path and the
-    // templates are in place. HOME is under /tmp so that ~/.gitconfig does not persist.
+    // Built with tools/toolchain/build-git.sh. Full CLI cases run in tests/integration/git.test.ts;
+    // here we exercise Git's interactive editor (vi) and pager (less) on the page's terminal.
     const env = 'set -e\nexport HOME=/tmp/githome\n';
     const config = GIT_LAYOUT.split('\n').filter((l) => l.startsWith('git config'));
-    await step('real program: Git (the integration cases; vi and less on the terminal)', async () => {
+    await step('real program: Git (vi and less on the terminal)', async () => {
       const r = await capture('/bin/sh', ['-c', `${env}mkdir -p $HOME\n${config.join('\n')}`]);
       assert.equal(r.code, 0, r.out);
-      for (const c of GIT_CASES) {
-        const r = await capture('/bin/sh', ['-c', env + c.script]);
-        assert.equal(r.code, 0, `${c.name}\n${r.out}`);
-        assert.equal(r.out, c.expected, c.name);
-      }
 
       // git commit opens vi, git log runs less, on the page's terminal.
       await page.click('#terminal');
@@ -665,21 +659,6 @@ try {
       await type('\necho "git-$(git log -1 --format=%s | tr \' \' -)"; exit\n');
       await expectOutput(/\ngit-edited-in-the-browser\n/, 20000);
     });
-
-    // Timings for docs and reports: H5BOX_GIT_PERF=1 npm run test:e2e
-    if (process.env.H5BOX_GIT_PERF) {
-      await step('Git performance: 1,000 files, 50 commits', async () => {
-        const times = [];
-        for (const [name, script, expected] of GIT_PERF_STEPS) {
-          const t0 = performance.now();
-          const r = await capture('/bin/sh', ['-c', env + script]);
-          assert.equal(r.code, 0, `${name}: ${r.out}`);
-          assert.equal(r.out, expected, name);
-          times.push(`${name} ${Math.round(performance.now() - t0)} ms`);
-        }
-        console.log(`git timings in Chromium: ${times.join(', ')}`);
-      });
-    }
   }
 
   if (await has('/bin/bash')) {

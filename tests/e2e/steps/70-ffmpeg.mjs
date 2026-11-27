@@ -1,13 +1,12 @@
 // FFmpeg in the browser: ffmpeg.wasm (tools/toolchain/build-ffmpeg.sh) from
 // demo/apps, /usr/bin/ffprobe a link to it; without it the step is skipped
 // (all but the first, which runs the committed test program musl-sjlj).
-// It reports the first start (time, and what the root filesystem image sends
-// for it), runs the cases of tests/integration/ffmpeg-cases.ts (all but the
-// HTTP one, whose server would listen on a TCP port that the demo previews),
-// and has the page itself decode what ffmpeg made: a PNG frame with
-// createImageBitmap, and a VP9 WebM with a <video> element where the browser
-// plays VP9 (tested, not assumed from the engine).
-import { FF_CASES, FF_VARS } from '../../integration/ffmpeg-cases.ts';
+// Full CLI codec/filter cases run in tests/integration/ffmpeg.test.ts; here we
+// keep musl-sjlj (Wasm exceptions in the browser engine), the first-start Range
+// download check, and having the page itself decode what ffmpeg made: a PNG
+// frame with createImageBitmap, and a VP9 WebM with a <video> element where
+// the browser plays VP9 (tested, not assumed from the engine).
+import { FF_VARS } from '../../integration/ffmpeg-cases.ts';
 
 export default async function ({ page, step, assert, has, capture, server }) {
   // libvpx's setjmp/longjmp as WebAssembly exceptions (tests/programs/musl/sjlj.c): the engine's part of it.
@@ -34,31 +33,18 @@ export default async function ({ page, step, assert, has, capture, server }) {
     };
     server.on('request', count);
     try {
-      const times = [];
-      for (let i = 0; i < 2; i++) {
-        const t0 = performance.now();
-        const r = await capture('/usr/bin/ffprobe', ['-hide_banner', '-version']);
-        times.push(performance.now() - t0);
-        assert.equal(r.code, 0, r.out);
-        assert.match(r.out, /^ffprobe version \d/);
-      }
+      const t0 = performance.now();
+      const r = await capture('/usr/bin/ffprobe', ['-hide_banner', '-version']);
+      const ms = performance.now() - t0;
+      assert.equal(r.code, 0, r.out);
+      assert.match(r.out, /^ffprobe version \d/);
       const size = (await page.evaluate(() => window.h5box.stat('/usr/bin/ffmpeg'))).size;
-      console.log(`  ffprobe -version: first start ${Math.round(times[0])} ms (${requests} requests, ${(bytes / 1048576).toFixed(2)} MiB), then ${Math.round(times[1])} ms`);
+      console.log(`  ffprobe -version: first start ${Math.round(ms)} ms (${requests} requests, ${(bytes / 1048576).toFixed(2)} MiB)`);
       assert.ok(bytes < size + 4 * 262144, `${bytes} bytes for a ${size}-byte program`);
     } finally {
       server.off('request', count);
     }
   });
-
-  for (const c of FF_CASES.filter((c) => !c.name.startsWith('http://'))) {
-    await step(`ffmpeg: ${c.name}`, async () => {
-      const t0 = performance.now();
-      const r = await sh(FF_VARS + c.script);
-      assert.equal(r.code, 0, r.out);
-      assert.equal(r.out, c.expected);
-      if (process.env.VERBOSE) console.log(`  ${Math.round(performance.now() - t0)} ms`);
-    });
-  }
 
   await step('ffmpeg: the page decodes what ffmpeg made (a PNG frame; a VP9 WebM where the browser plays VP9)', async () => {
     const r = await sh(`${FF_VARS}

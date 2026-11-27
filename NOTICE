@@ -284,6 +284,36 @@ box.capturePortal() (src/portal/capture-draw.ts) is bundled as
 dist/portal.capture.js with SnapDOM (@zumer/snapdom 3.7.1, MIT licence,
 Copyright (c) 2025 ZumerLab), installed from npm.
 
+The script that application package pages load for window.h5box
+(src/portal/app.ts) is bundled as dist/portal.app.js, with no third-party
+code. The file manager, a built-in application package (apps/files/,
+docs/app-packages.md), is bundled as dist/apps/org.h5box.files/files.js and
+files.css, which tools/mkrootfs.mjs --package puts into images at
+/usr/share/h5box/apps/org.h5box.files/ (the demo's image has it), with these
+npm packages:
+- react, react-dom and scheduler (MIT licence, Copyright (c) Facebook, Inc.
+  and its affiliates);
+- @cubone/react-file-manager 1.37.0 (react-file-manager; MIT licence,
+  Copyright (c) 2024 Saifullah Zubair), whose build carries i18next (MIT
+  licence, Copyright (c) 2025 i18next), react-collapsed (MIT licence,
+  Copyright (c) 2019-2024, Rogin Farrer), tiny-warning (MIT licence,
+  Copyright (c) 2019 Alexander Reardon), @babel/runtime (MIT licence,
+  Copyright (c) 2014-present Sebastian McKenzie and other contributors) and
+  react-icons (MIT licence, Copyright 2018 kamijin_fanta), with the icons
+  react-file-manager uses as react-icons carries them (their SVG paths as
+  data, otherwise unchanged): from Font Awesome Free 5 and 6 (by Fonticons,
+  Inc., https://fontawesome.com; CC BY 4.0) and from IcoMoon Free (by
+  Keyamoon, https://github.com/Keyamoon/IcoMoon-Free; CC BY 4.0 or GPL, used
+  under CC BY 4.0), licensed under the Creative Commons Attribution 4.0
+  International Public License, whose text is in LICENSES/CC-BY-4.0.txt
+  (https://creativecommons.org/licenses/by/4.0/legalcode), which disclaims
+  warranties (its Section 5); from Google's Material Design icons (Apache
+  License 2.0, see LICENSE); and from Bootstrap Icons, BoxIcons, Feather,
+  Ionicons, Tabler Icons, Phosphor Icons and Ant Design Icons (MIT licence).
+react-file-manager's stylesheet embeds the Nunito Sans font (SIL Open Font
+License 1.1); the build takes the font out (scripts/build.mjs), and the file
+manager draws its text in the page's system font.
+
 The display (src/display/, docs/display.md), bundled as dist/display.js,
 speaks a subset of the Wayland protocol. Its table of interfaces
 (src/display/protocol.ts) was written by hand from wayland.xml of Wayland

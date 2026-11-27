@@ -278,6 +278,7 @@ export class MemDir extends Inode {
   }
 
   private add(name: string, inode: Inode): void {
+    if (this.nlink === 0) throw new KError(E.NOENT);
     if (this.entries.has(name)) throw new KError(E.EXIST);
     this.entries.set(name, inode);
     this.touchModified();
@@ -289,8 +290,9 @@ export class MemDir extends Inode {
     return this.entries.get(name) ?? null;
   }
 
-  /** A node made here as `name` (where nodes grow): EEXIST, then ENOSPC past the box's limit of nodes. */
+  /** A node made here as `name` (where nodes grow): ENOENT if unlinked, EEXIST, then ENOSPC past the box's limit of nodes. */
   private made<T extends Inode>(name: string, node: T): T {
+    if (this.nlink === 0) throw new KError(E.NOENT);
     if (this.entries.has(name)) throw new KError(E.EXIST);
     this.sb.chargeNode(node);
     this.add(name, node);
@@ -365,6 +367,7 @@ export class MemDir extends Inode {
   rename(oldName: string, newDirInode: Inode, newName: string, flags: number): void {
     if (!(newDirInode instanceof MemDir) || newDirInode.sb !== this.sb) throw new KError(E.XDEV);
     const newDir = newDirInode;
+    if (this.nlink === 0 || newDir.nlink === 0) throw new KError(E.NOENT);
     const inode = this.entries.get(oldName);
     if (!inode) throw new KError(E.NOENT);
     const existing = newDir.entries.get(newName);

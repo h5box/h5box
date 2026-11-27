@@ -36,8 +36,8 @@ export interface FrameOptions {
    */
   parent?: Element | ShadowRoot;
   /**
-   * What the frame may ask the browser for besides its scripts, its origin and cross-origin isolation: none by
-   * default (docs/architecture.md, 隔离的源). 'pointer-lock' (the iframe's sandbox gets allow-pointer-lock): the
+   * What the frame may ask the browser for besides its scripts, its origin, downloads (the browser's own download
+   * prompt guards them) and cross-origin isolation: none by default (docs/architecture.md, 隔离的源). 'pointer-lock' (the iframe's sandbox gets allow-pointer-lock): the
    * display locks the pointer for a program that asks (games, 3D views); 'fullscreen': the display goes fullscreen
    * for a program that asks in a user's gesture; 'screen-wake-lock': the display keeps the screen on while a program
    * asks (an idle inhibitor); 'autoplay' (sound without a click in the frame); 'clipboard-write': the fallback of a copy
@@ -59,7 +59,8 @@ export function frameAttributes(capabilities: readonly FrameCapability[] = []): 
   if (bad >= 0) throw new H5BoxError(`EINVAL: frame.allow: unknown capability ${String(JSON.stringify(capabilities[bad]))}: one of ${FRAME_CAPABILITIES.join(', ')}`, E.INVAL);
   const given = FRAME_CAPABILITIES.filter((c) => capabilities.includes(c));
   return {
-    sandbox: given[0] === 'pointer-lock' ? 'allow-scripts allow-same-origin allow-pointer-lock' : 'allow-scripts allow-same-origin',
+    // Downloads: a page in the box (a package's, the file manager) starts them; the browser's prompt is what guards them.
+    sandbox: `allow-scripts allow-same-origin allow-downloads${given[0] === 'pointer-lock' ? ' allow-pointer-lock' : ''}`,
     allow: ['cross-origin-isolated', ...given.filter((c) => c !== 'pointer-lock')].join('; '),
   };
 }

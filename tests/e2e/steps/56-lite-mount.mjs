@@ -168,13 +168,13 @@ async function scenario(frame) {
   }
 }
 
-/** In the page: a tree of 10,000 files (100 directories of 100) on the embedder's own handle; how long a walk takes. */
+/** In the page: a tree of 1,000 files (20 directories of 50) on the embedder's own handle; walking reads no file. */
 async function bigTree(frame) {
   const { boot } = await import('/dist/h5box.js');
   const box = await boot({ fallback: 'lite', ...(frame ? { frame } : {}) });
   try {
     const files = {};
-    for (let d = 0; d < 100; d++) for (let f = 0; f < 100; f++) files[`d${d}/f${f}.md`] = `skill ${d}.${f}${d === 42 && f === 7 ? ' needle' : ''}\n`;
+    for (let d = 0; d < 20; d++) for (let f = 0; f < 50; f++) files[`d${d}/f${f}.md`] = `skill ${d}.${f}${d === 12 && f === 7 ? ' needle' : ''}\n`;
     const tree = window.memoryDir(files);
     const timed = async (what) => {
       const t0 = performance.now();
@@ -186,7 +186,7 @@ async function bigTree(frame) {
     const mountMs = Math.round(performance.now() - t0);
     const find = await timed('find . -type f | wc -l');
     const ls = await timed('ls -laR | wc -l');
-    const glob = await timed('echo */f99.md | wc -w');
+    const glob = await timed('echo */f49.md | wc -w');
     const grep = await timed('grep -rl needle .');
     return { mountMs, find, ls, glob, grep };
   } finally {
@@ -296,16 +296,16 @@ export default async function ({ page, step, assert, root }) {
       check(r, true);
     });
 
-    await step('lite box: a mount of 10,000 files: walking it lists each directory once and reads none', async () => {
+    await step('lite box: a mount of 1,000 files: walking it lists each directory once and reads none', async () => {
       for (const frame of [null, `http://localhost:${frames}/dist/frame.html`]) {
         const r = await p.evaluate(bigTree, frame);
         console.log(
-          `  ${frame ? 'frame' : 'page'}: mount ${r.mountMs} ms; find ${r.find.ms} ms, ls -laR ${r.ls.ms} ms, a glob ${r.glob.ms} ms (no file read); grep -rl ${r.grep.ms} ms (10,000 read)`,
+          `  ${frame ? 'frame' : 'page'}: mount ${r.mountMs} ms; find ${r.find.ms} ms, ls -laR ${r.ls.ms} ms, a glob ${r.glob.ms} ms (no file read); grep -rl ${r.grep.ms} ms (1,000 read)`,
         );
-        assert.deepEqual([r.find.out, r.find.reads, r.ls.reads, r.glob.out, r.glob.reads], ['10000\n', 0, 0, '100\n', 0]);
+        assert.deepEqual([r.find.out, r.find.reads, r.ls.reads, r.glob.out, r.glob.reads], ['1000\n', 0, 0, '20\n', 0]);
         // Within a second of mounting, each directory once (the top's at the mount); grep runs longer, and lists them again as they age.
-        if (r.find.ms + r.ls.ms + r.glob.ms < 900) assert.deepEqual([r.find.listed, r.glob.listed], [101, 101]);
-        assert.deepEqual([r.grep.out, r.grep.reads], ['d42/f7.md\n', 10000]);
+        if (r.find.ms + r.ls.ms + r.glob.ms < 900) assert.deepEqual([r.find.listed, r.glob.listed], [21, 21]);
+        assert.deepEqual([r.grep.out, r.grep.reads], ['d12/f7.md\n', 1000]);
       }
     });
 

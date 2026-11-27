@@ -3,7 +3,8 @@
 用真正的 libc（musl）把 C 程序编译成 h5box 能跑的 WALI 二进制。工具链全部在 Docker 镜像里，
 宿主只需要 Docker；预处理（Asyncify 和循环头的信号检查）和运行在有 Node 的 h5box 仓库里做。
 Rust 程序的工具链建在这个镜像之上，见 [toolchain-rust.md](toolchain-rust.md)；GNU 用户态等按需下载的程序怎样交付、
-与 Debian 有哪些不同，见 [userland.md](userland.md)。
+与 Debian 有哪些不同，见 [userland.md](userland.md)。盒子里面编 C（npm 的 `@yowasp/clang` 跑在盒里的 node 上，
+探索过、没接进构建）的结论、数字与要工作站导出的 sysroot 清单见 [inbox-cc.md](inbox-cc.md)。
 
 ## 组成
 

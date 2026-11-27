@@ -11,6 +11,8 @@ export interface NodeCase {
   /** A CommonJS script for `node`, run in /tmp/sq. */
   script: string;
   expected: string;
+  /** Why the browser runs this representative case (with docs/testing.md record where applicable). */
+  browser?: string;
 }
 
 const lines = (...l: string[]): string => [...l, ''].join('\n');
@@ -93,6 +95,7 @@ require('node:sqlite').backup(db, '/tmp/sq/copy.db').then((pages) => {
   },
   {
     name: 'worker threads of one process lock each other out, as threads of native Node do',
+    browser: 'Node worker_threads SQLite locking across browser Web Workers (docs/testing.md: Firefox 55-node-workers Atomics/worker contention)',
     script: String.raw`
 const { Worker, isMainThread, parentPort } = require('node:worker_threads');
 const { DatabaseSync } = require('node:sqlite');
