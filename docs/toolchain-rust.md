@@ -355,8 +355,8 @@ done
 
 `tools/toolchain/rust/build-craft.sh` 接收应用配方和输出目录。`craft/wordcraft.env` 钉住 WordCraft 0.18.1
 的提交 `77a530b1796b7d19cfac3242502bf294751606b9`，同时编桌面版和 CLI。craft-libs、egui 与 winit 分叉
-由应用的 `Cargo.lock` 钉住。应用和资源用 `git archive` 展开，保留 LF。同系列的表格程序 GridCraft 的进盒
-探索与配方草稿见 [gridcraft-explore.md](gridcraft-explore.md) 与 `tools/toolchain/rust/craft/gridcraft.env.draft`（尚未接进构建）。
+由应用的 `Cargo.lock` 钉住。应用和资源用 `git archive` 展开，保留 LF。同系列的表格程序 GridCraft 见下文
+[GridCraft](#gridcraft)（配方 `tools/toolchain/rust/craft/gridcraft.env`，探索报告见 [gridcraft-explore.md](gridcraft-explore.md)）。
 
 用 sc1 的容器，先以同一 `WAYLAND_SRC` 运行 `build-wayland.sh` 和 `build-gles.sh`。容器另需宿主
 `gcc` 和 `g++`。构建界面字体的 HarfBuzz 在宿主运行，由 `HOST_CC`、`HOST_CXX` 选编译器
@@ -511,9 +511,55 @@ HTML 粘入后保存，CLI 转回 HTML 核对粗体。Chromium 页面另验 Word
 的配方与补丁选择。
 
 ArtCraft 家在 storytold 名下公开的别的应用：PhotoCraft、LightCraft、FilmCraft、DesignCraft、VectorCraft、PdfCraft、
-EffectCraft、DeckCraft（仓库 slidecraft）、GridCraft（仓库 sheetcraft）、CADCraft、TextureCraft 与 ArtCraft Launcher。
+EffectCraft、DeckCraft（仓库 slidecraft）、GridCraft（仓库 sheetcraft，已重定向至 gridcraft）、CADCraft、TextureCraft 与 ArtCraft Launcher。
 除 Craft Anything 还在 eframe 0.36 外都是 eframe 0.37，用 storytold/winit 的同一个提交 `a517b384`；egui 分叉和 craft-libs
 各钉各的提交。EffectCraft、LightCraft、TextureCraft 直接用 wgpu，CADCraft 用 egui-wgpu，要走 h5box-wgpu（[webgpu.md](webgpu.md)）。
+
+### GridCraft
+
+`craft/gridcraft.env` 钉住 GridCraft 0.19.1 的提交 `296a4bf9a64a738c255877b546548a8594264092`（同步编 `gridcraft`
+与 `gridcraft-cli`），以 `opt-level=z`、`lto=fat`、`codegen-units=1` 控体积。应用自身的 `Cargo.lock` 钉住
+`storytold/craft-libs@8fa4db64`、`storytold/egui@b9770908` 与 `storytold/winit@a517b384`。工作站实编命令与 WordCraft 同形：
+
+```sh
+tools/toolchain/rust/build-craft.sh tools/toolchain/rust/craft/gridcraft.env out/gridcraft
+mkdir -p out/gridcraft/prepared
+for app in gridcraft gridcraft-cli; do
+  node tools/prepare-wasm.mjs "out/gridcraft/$app.wasm" "out/gridcraft/prepared/$app.wasm"
+done
+```
+
+为不破坏 `wordcraft.env` 的前提下支持 GridCraft，`build-craft.sh` 做了三处泛化：
+
+1. **`CRAFT_PREFETCH_PATCHES`**：在 `cargo fetch --locked` 与 `cargo vendor` 之前对工作区应用补丁（`wordcraft.env` 默认为空）。
+2. **可选 `craft-i18n.rev`**：源码里没有 `craft-i18n.rev` 时不拉外部翻译仓库，并 `unset CRAFT_I18N_DIR CRAFT_I18N_REQUIRED`，来源清单也省略这一行。
+3. **`CRAFT_FONTCONFIG`（默认 1）**：为 0 时跳过 `build-font-libs.sh`，`static_dl` / `static_dl_link` 只保留 EGL、GLESv2、Wayland 与 xkbcommon（不链 fontconfig/FreeType/Expat），并按 `libEGL.a` 是否存在及是否残留 `libfontconfig.a` 判定静态前缀是否重建。
+
+补丁清单（全部仅针对 `all(target_arch = "wasm32", target_os = "linux")` 生效，除接入 `craft-dialogs` 的取依赖前补丁外不动锁文件）：
+
+- **`gridcraft-craft-dialogs-dep.patch`**（取依赖前）：从已钉住的 `craft-libs@8fa4db64` 接入 `craft-dialogs[ui]`，锁文件仅新增 `craft-browse` 与 `craft-dialogs` 两个同仓库 crate（均为 `MIT OR Apache-2.0`，0 个新增 crates.io 依赖）。
+- **`gridcraft-renderer.patch`**：WALI 上 `eframe` 改为 `glow` + `wayland`（去 `wgpu`、`accesskit`、`x11`），`winit` 去 `x11` 与 `wayland-csd-adwaita-notitle`（一并剥离 `sctk-adwaita`）；补 Glow 版 `on_exit`。
+- **`gridcraft-sandbox-wali.patch`**：WALI 上从 `crates/sandbox` 剥离 `landlock`、`seccompiler`、`libc`、`nix`，将沙箱实现切至 `unsupported` 分支并停用 `launch`/`probe`/`sandbox-check` 子进程。
+- **`gridcraft-desktop-services.patch`**：WALI 上从 `apps/gridcraft` 与 `crates/ui-egui` 剥离 `craft-print`、`craft-update`、`rfd`、`zbus`（连带去掉 `ureq`/`rustls`/`ring`），关闭 `xdg-open`、打印子进程、`rfd::MessageDialog`、自更新与 4 秒 D-Bus 主题轮询线程；保留 `arboard`（`wayland-data-control`）剪贴板。
+- **`gridcraft-fonts-h5box.patch`**：WALI 上跳过 `fontconfig_arabic()`（去 `fc-match` 子进程），在 `cjk_han_simplified()` 补 `/usr/share/fonts/noto-sans-sc/NotoSansSC-Regular.otf`，在 `font_setup.rs::candidates()` 补 `/usr/share/fonts/office`（`carlito/`、`caladea/`、`liberation-*/`）。
+- **`gridcraft-file-chooser.patch`**：新增 `crates/ui-egui/src/app/file_chooser.rs` 并把 `craft-dialogs` 的 `FileService` / `FilePanels` 接到打开、另存为、导出（CSV/HTML/PDF）、保存副本与插入图片；WALI 上始终启用，原生版可通过 `GRIDCRAFT_FILE_DIALOG=builtin` 选用，同时为模态框补齐快捷键与焦点保护。
+- **复用的 6 条 WordCraft vendor 补丁**：`wordcraft-craft-dialogs.patch`（`src/service.rs` 偏移 +113）、`wordcraft-craft-ui-shell.patch`、`wordcraft-craft-print.patch`、`wordcraft-craft-ui-contract.patch`、`wordcraft-craft-dialog-focus.patch`（`src/runtime/overlay.rs` 偏移 +76）、`wordcraft-craft-window.patch`，加上共用基础补丁（`patch-craft-platform.sh`、`patch-rustix.sh --vendor`、`dirs-sys-0.5-no-option-ext.patch`、`libc-0.2-wali-cmsg.patch`）。
+
+与 WordCraft 的主要差别：
+
+- **无 C 字体栈、无内嵌简中字面**：GridCraft 用纯 Rust 的 `skrifa` 直接扫描 `/usr/share/fonts`，`CRAFT_FONTCONFIG=0`；盒内通过镜像 `WANTS` 点名携带 `fonts-noto-sans-sc.tar.gz` 与 `fonts-office.tar.gz`（`gridcraft-cli` 不需要字体层）。
+- **内置翻译与语言切换**：19 种语言（含简体中文 `zh.rs`）已编进 `crates/ui-egui`，启动时读 `LANG` / `LC_ALL`；注意不要设 `GRIDCRAFT_NO_PREFS=1`，该开关会跳过 `Language::system()` 导致退回英文。
+- **无空闲重绘循环**：静止时不闪烁光标，不需要 `wordcraft-idle.patch`。
+- **桌面条目与标题栏**：`tools/toolchain/desktop/gridcraft.desktop` 默认设置 `GRIDCRAFT_FILE_DIALOG=builtin` 与 `GRIDCRAFT_SYSTEM_TITLEBAR=1`，配合 h5box 服务端画框避免双标题栏控制按钮；图标复用上游 `ai.storyteller.gridcraft.svg`。
+
+第一段（不连工作站）验证结果：
+
+- `CRAFT_ACTION=prepare` 按真实顺序对全部取依赖前、工作区与 vendor 补丁以 `--fuzz=0` 落盘通过（WALI 目标普通依赖 384 个 crate）；以 mock 脚本对照验证修改前后 `wordcraft.env` 展开的 55 条命令与 `prepare.log` 逐字节一致。
+- 用钉住的 nightly（`rustc 1.102.0-nightly 5df8c02af` + `rust-std-*.patch`）对 `wasm32-wali-linux-musl` 执行离线 `--locked` `cargo check -p gridcraft -p gridcraft-cli -Zbuild-std=std,panic_abort --release` 零错误通过。
+- 全量排查补丁后的工作区与 384 个 vendor crate 的子进程调用（`Command::new` / `fork` / `posix_spawn`）：`gridcraft` 与 `gridcraft-cli` 在 WALI 上无任何可达调用点（`craft-platform` 与 `zbus` 中未调用库函数留待第二段在 `sc1` 经 fat LTO 后核对最终 Wasm import 表确认不含 `wali.SYS_fork`）。
+- 打补丁的原生 Linux 版编译通过（`gridcraft-sandbox` 19 项、`file_chooser` 2 项、`desktop_theme`/`theme::tests` 23 项单元测试全过），在无头 `sway` + 软件渲染（`llvmpipe`，不带 `--control`）下实测通过：`LANG=zh_CN.UTF-8` 简体中文界面、经内置 `FileChooser` 打开 `.xlsx`、Wayland `data-control` 双向剪贴板（纯文本 + HTML）、公式栏输入 `=SUM(B1:B3)` 求值 `80`、经内置 `FileChooser` 另存 `.xlsx` 并导出 `.csv` 与 `%PDF-1.7`，随后由 `gridcraft-cli cat --formulas` 与 `check --json` 核对 1/1 公式匹配、14 类往返 0 差异（见 [gridcraft-native-chooser-zh.png](gridcraft-native-chooser-zh.png)、[gridcraft-native-sway-zh.png](gridcraft-native-sway-zh.png)）。
+
+第二段（工作站 `sc1` 实编、import 表、交付体积、盒内 `gridcraft.test.ts` 与 `99-display-gridcraft.mjs` 浏览器实测）完成后补入实测数字。
 
 ## 第三方 crate
 

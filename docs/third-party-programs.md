@@ -579,6 +579,78 @@ WordCraft 两个用 `rust/build-craft.sh rust/craft/wordcraft.env`；前缀同�
 - 已改好：`components.tsv` 的 `cargo wordcraft` 一行与 `stage.sh` 的 `PATCHES_COMMIT` 改成 9d7de04，`THIRD-PARTY.md.in` craft-libs 的补丁列上新补丁。
   发版输入要多一份 `h5box-src/{toolchain,h5box}-9d7de04.tar.gz`。
 
+### GridCraft（阶段一已完成，待工作站实编入包）
+
+GridCraft 0.19.1（固定提交 `296a4bf9a64a738c255877b546548a8594264092`，仓库 `https://github.com/storytold/gridcraft.git`；最新 tag 仍为 `v0.19.1`）的配方在 `tools/toolchain/rust/craft/gridcraft.env`，桌面条目在 `tools/toolchain/desktop/gridcraft.desktop`，共用 `build-craft.sh`（`CRAFT_FONTCONFIG=0`、无外部 `craft-i18n.rev`）和 WordCraft 的 6 条 `craft-libs` vendor 补丁，另带 1 条取依赖前补丁（从已钉住的 `craft-libs@8fa4db64` 引入 `craft-dialogs[ui]`，仅多 `craft-browse` 与 `craft-dialogs` 两个 crate，均为 `MIT OR Apache-2.0`，0 个新增 crates.io 依赖）及 5 条工作区补丁。WALI 目标依赖树共 384 个包（`dirs-sys-0.5-no-option-ext.patch` 剔除了 `option-ext` MPL-2.0，其余均为宽松许可或按 `Apache-2.0` 采用的 `self_cell`）。`components.tsv`、`THIRD-PARTY.md.in`、`README-src.md.in` 与实编产物哈希留待第二段工作站实编后补齐。
+
+根 `Cargo.toml` 声明 `license = "MIT OR Apache-2.0"`，图标与仓库同许可，不带 `docs/brand/` 商标文件。以下许可均引自上游 `296a4bf9a64a738c255877b546548a8594264092` 原文：
+
+- `LICENSE-MIT` 原文：
+
+```text
+MIT License
+
+Copyright (c) 2026 ArtCraft Team and the GridCraft contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+- `NOTICE` 顶部声明原文（下文另附 `epaint_default_fonts` 字体：`emoji-icon-font` MIT、`Hack` MIT + Bitstream Vera、`NotoEmoji` OFL-1.1、`Ubuntu-Light` UFL-1.0，以及 `crates/core/src/region.rs` 的 CLDR `Unicode-3.0`；WALI 构型去掉了 `wayland-csd-adwaita-notitle`，不带 `sctk-adwaita`）：
+
+```text
+GridCraft
+Copyright (c) 2026 ArtCraft Team and the GridCraft contributors.
+Licensed under the MIT License or the Apache License, Version 2.0, at your option
+(LICENSE-MIT, LICENSE-APACHE).
+
+The ArtCraft name, wordmark and logos in docs/brand/ are trademarks of the ArtCraft Team. They are
+not open source and are not covered by the license above; their terms are in
+docs/brand/LICENSE-brand.txt.
+
+Third-party material
+
+This product bundles third-party material under its own licenses, listed below. The per-file
+list (author, source, license) is in ATTRIBUTION.md.
+
+GridCraft's original assets and the UI's bundled egui font inputs are listed in ATTRIBUTION.md.
+Builds made with craft-fonts (CRAFT_FONTS_DIR) also embed the fonts listed there under the SIL Open
+Font License 1.1.
+```
+
+- `assets/app-icon/LICENSE.txt` 原文（对应 `assets/app-icon/hicolor/scalable/apps/ai.storyteller.gridcraft.svg`）：
+
+```text
+GridCraft app icon (gridcraft.svg and every file derived from it in this directory:
+gridcraft-1024.png, gridcraft-macos-512.png, gridcraft.icns, gridcraft.ico, hicolor/).
+
+PLACEHOLDER artwork: original work written for this project by GridCraft contributors (simple
+hand-written SVG geometry). No third-party material. Licensed like the rest of GridCraft, under
+either of
+
+  * Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0)
+  * MIT license (https://opensource.org/licenses/MIT)
+
+at your option.
+
+Regenerate the derived files with packaging/icons.sh.
+```
+
 ## 出附件：`tools/release/`
 
 程序包以及要在盒内使用的桌面条目、图标、fontconfig 配置和脚本，都从 WSL 检出或提交归档生成。

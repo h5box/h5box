@@ -3,7 +3,7 @@
 ## 项目导航
 - 在盒外构建 WALI Rust 程序与回归夹具。入口是各 `build-*.sh` 脚本。
 - 图形示例在 `h5box-toolchain-rust:g14` 构建，需要已装好的 Wayland、GLES 与 libwebgpu 静态库。
-- ArtCraft 应用用 `build-craft.sh`，参数给 `craft/` 下的配方。宿主 HarfBuzz 构建用 g++。
+- ArtCraft 应用用 `build-craft.sh` 接 `craft/*.env`（WordCraft、GridCraft）；宿主 HarfBuzz 用 g++。
 
 ## 项目目录树
 ```text
@@ -16,9 +16,9 @@ rust/
 ├── rustix-epoll-check/  rustix 1.1 的 epoll 回归夹具
 ├── wgpu-rs-triangle/    wgpu 30 的三角形：按特性编 gles、webgpu、两条都开三种
 ├── wgpu-rs-compute/     wgpu 计算示例，只走 WebGPU
-├── wl-clipboard/       wl-copy、wl-paste 的上游锁文件，配方 build-wl-clipboard.sh
-├── craft/              ArtCraft 应用的版本和构建参数
-└── patches/            Rust 标准库、第三方 crate 及 WordCraft 的补丁
+├── wl-clipboard/        wl-copy、wl-paste 的上游锁文件，配方 build-wl-clipboard.sh
+├── craft/               ArtCraft 应用配方（wordcraft.env、gridcraft.env）
+└── patches/             Rust 标准库、第三方 crate 及 WordCraft / GridCraft 补丁
 ```
 
 ## 项目架构图
@@ -39,9 +39,11 @@ flowchart TB
 ## 项目约束
 - 构建脚本只修改工作目录里的 crate 副本。保留 registry 源包和许可。
 - ArtCraft 工作区和附加资源用 git archive 展开。Git 与 registry 依赖一同 vendor，修改后清空校验表的 files。
+- `build-craft.sh` 的扩展参数（`CRAFT_FONTCONFIG`、`CRAFT_PREFETCH_PATCHES`等）须保持 WordCraft 行为不变。
 - wgpu 与 egui 的构建共用 `static-dl.sh` 的 `static_dl`、`static_dl_link`。新参数须保持原脚本的默认产物一致。
 - 只走 WebGPU 的程序不得链进 wgpu-core、wgpu-hal、naga（`build-wgpu-rs.sh`、`build-egui.sh` 查 crate 清单）。
 
 ## 项目记忆
 - 11-26 09:24 eframe 0.37 保留 winit 0.30。rustix 0.38 与 1.1 补丁能同时应用。
 - 11-26 09:24 epoll 的 WALI 事件是 12 字节。`patch-rustix.sh` 总打 rustix 1.1 的 epoll 补丁。
+- 11-27 14:10 GridCraft（`craft/gridcraft.env`）复用 6 条 WordCraft vendor 补丁并设 `CRAFT_FONTCONFIG=0`。
