@@ -48,7 +48,7 @@ type Compiled = (...args: unknown[]) => unknown;
 function compileBuiltin(compile: ScriptContext['compile'], id: string): Compiled {
   const source = libSources[id];
   if (source === undefined) throw new Error(`No such built-in module: ${id}`);
-  const module: { exports?: Compiled } = {};
+  const module: { exports?: Compiled } = Object.create(null);
   builtinWrapper(id, source, libTailCalls[id], compile)(module);
   return module.exports!;
 }
@@ -393,8 +393,9 @@ function report(rt: Runtime, error: unknown): void {
     const { fatalExceptionStackEnhancers } = rt.require('internal/errors');
     if (error !== null && typeof error === 'object') {
       fatalExceptionStackEnhancers.beforeInspector(error);
-      const arrow = (error as AnyObject)[rt.privateSymbols.arrow_message_private_symbol];
-      text = `${arrow ? `${arrow}\n` : sourceArrow(rt, error)}${fatalExceptionStackEnhancers.afterInspector(error)}`;
+      const decorated = Boolean((error as AnyObject)[rt.privateSymbols.decorated_private_symbol]);
+      const arrow = decorated ? '' : (error as AnyObject)[rt.privateSymbols.arrow_message_private_symbol];
+      text = `${arrow ? `${arrow}\n` : decorated ? '' : sourceArrow(rt, error)}${fatalExceptionStackEnhancers.afterInspector(error)}`;
     } else {
       text = `Uncaught ${rt.require('internal/util/inspect').inspect(error)}`;
     }

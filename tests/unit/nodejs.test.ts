@@ -136,6 +136,10 @@ describe('Node.js runtime: URL components and module metadata', () => {
     assert.deepEqual([...names].sort(), ['a', 'b', 'c-d', 'e']);
     assert.deepEqual(reexports, ['./star']);
     assert.deepEqual([...cjsExports('module.exports = { x, y: 1, ...require("z") };')[0]], ['x', 'y']);
+    assert.deepEqual(
+      [...cjsExports('module.exports = { a, /* comment */ get b() { if (1) { return 2; } }, c() { return {}; }, "d": 4 };')[0]],
+      ['a', 'b', 'c', 'd'],
+    );
     // `export *` as Rollup (Vue) and Babel write it.
     const star = cjsExports(
       "var runtimeDom = require('@vue/runtime-dom');\nvar $x = _interopRequireWildcard(require(\"./x\"));\nvar unused = require('u');\n" +
