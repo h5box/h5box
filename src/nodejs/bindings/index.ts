@@ -176,7 +176,7 @@ export function createBindings(rt: Runtime, hooks: BuiltinsHooks): Bindings {
     heap_utils: () => ({}),
     serdes: () => createSerdesBinding(rt),
     ipc_serdes: () => createIpcSerdesBinding(rt),
-    wasm_web_api: () => createWasmWebApiBinding(rt),
+    wasm_web_api: () => createWasmWebApiBinding(),
     profiler: () => ({ setCoverageDirectory() {}, setSourceMapCacheGetter() {}, takeCoverage() {}, stopCoverage() {} }),
     diagnostics_channel: () => channels.binding,
     sqlite: () => lazy<typeof Sqlite>('sqlite').createSqliteBinding(rt, channels),
@@ -229,7 +229,7 @@ interface WasmStreamState {
  * validate and stream the box's undici Response instead of calling the host's
  * streaming methods (which reject foreign Response instances).
  */
-function createWasmWebApiBinding(rt: Runtime): Binding {
+function createWasmWebApiBinding(): Binding {
   const wasm = WebAssembly as unknown as AnyObject;
   const compile = wasm.compile as (bytes: BufferSource) => Promise<WebAssembly.Module>;
   const instantiate = wasm.instantiate as (bytes: BufferSource, imports?: WebAssembly.Imports) => Promise<WebAssembly.WebAssemblyInstantiatedSource>;
@@ -252,8 +252,7 @@ function createWasmWebApiBinding(rt: Runtime): Binding {
                 copy = new Uint8Array(chunk.byteLength);
                 copy.set(new Uint8Array(chunk));
               } else {
-                const { ERR_INVALID_ARG_TYPE } = rt.require('internal/errors').codes;
-                throw new ERR_INVALID_ARG_TYPE('chunk', ['ArrayBufferView', 'ArrayBuffer'], chunk);
+                throw Object.assign(new TypeError('chunk must be an ArrayBufferView or an ArrayBuffer'), { code: 'ERR_INVALID_ARG_TYPE' });
               }
               chunks.push(copy);
               total += copy.byteLength;
@@ -285,8 +284,11 @@ function createWasmWebApiBinding(rt: Runtime): Binding {
           impl(state, source);
         });
       const compileStreaming = (source: unknown) => stream(source, (bytes) => compile.call(wasm, bytes));
+      // V8 checks the imports before it asks for the source, which is then left unread.
       const instantiateStreaming = (source: unknown, imports?: WebAssembly.Imports) =>
-        stream(source, (bytes) => (imports === undefined ? instantiate.call(wasm, bytes) : instantiate.call(wasm, bytes, imports)));
+        imports !== undefined && (imports === null || (typeof imports !== 'object' && typeof imports !== 'function'))
+          ? Promise.reject(new TypeError('WebAssembly.instantiateStreaming(): Argument 1 must be an object'))
+          : stream(source, (bytes) => (imports === undefined ? instantiate.call(wasm, bytes) : instantiate.call(wasm, bytes, imports)));
       for (const [name, fn] of [
         ['compileStreaming', compileStreaming],
         ['instantiateStreaming', instantiateStreaming],

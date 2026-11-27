@@ -425,6 +425,7 @@ describe('Node.js runtime', { skip }, () => {
         });
         const inst = await WebAssembly.instantiateStreaming(Promise.resolve(new Response(multi, { headers })), { e: { x: () => 41 } });
         const catchCode = async (p) => { try { await p; return 'ok'; } catch (e) { return e.code || e.name; } };
+        const unread = new Response(wasm, { headers });
         const used = new Response(wasm, { headers });
         await used.arrayBuffer();
         // Unresolved source must not keep the event loop alive.
@@ -439,6 +440,9 @@ describe('Node.js runtime', { skip }, () => {
           notOk: await catchCode(WebAssembly.compileStreaming(new Response(wasm, { status: 404, headers }))),
           used: await catchCode(WebAssembly.compileStreaming(used)),
           empty: await catchCode(WebAssembly.compileStreaming(new Response(null, { headers }))),
+          badChunk: await WebAssembly.compileStreaming(new Response(new ReadableStream({ start(c) { c.enqueue('x'); c.close(); } }), { headers }))
+            .catch((e) => [e.code, e.message]),
+          badImports: await WebAssembly.instantiateStreaming(unread, 5).catch((e) => [e.name, e.message, unread.bodyUsed]),
         }));
       `,
     });
@@ -452,6 +456,8 @@ describe('Node.js runtime', { skip }, () => {
       notOk: 'ERR_WEBASSEMBLY_RESPONSE',
       used: 'ERR_WEBASSEMBLY_RESPONSE',
       empty: 'CompileError',
+      badChunk: ['ERR_INVALID_ARG_TYPE', 'chunk must be an ArrayBufferView or an ArrayBuffer'],
+      badImports: ['TypeError', 'WebAssembly.instantiateStreaming(): Argument 1 must be an object', false],
     });
   });
 });
