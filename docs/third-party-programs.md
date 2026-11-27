@@ -566,7 +566,7 @@ WordCraft 两个用 `rust/build-craft.sh rust/craft/wordcraft.env`；前缀同�
   `README-src.md.in` 的镜像，`stage.sh` 的 `PATCHES_COMMIT` 改成 063ca2e（含全部补丁）。发版输入要多一份 `h5box-src/{toolchain,h5box}-063ca2e.tar.gz`，
   原来的 8cf1947、5a0deae、6ea9ca7、654d97d 不再需要。
 
-缺字体提示关掉后打不了字的修复（[toolchain-rust.md](toolchain-rust.md)）：工作站的 `w10/apps-sc1f.tgz`（回归默认用它）= `apps-sc1.tgz` 只换 `wordcraft.wasm`，
+缺字体提示关掉后打不了字的修复（[toolchain-rust.md](toolchain-rust.md)）：工作站的 `w10/apps-sc1f.tgz`（GridCraft 合入前回归默认用它）= `apps-sc1.tgz` 只换 `wordcraft.wasm`，
 140 个文件里别的 139 个逐字节相同，文件名、次序、属主与时间同底包。整包 161,980,776 字节，sha256
 `d67f58395c920bf74d0ed79bc95266267e6c406832c24afe8e1800cd952dfd32`。WordCraft 用 `9d7de04` 在 `h5box-toolchain-rust:sc1` 上编
 （`rust/build-craft.sh rust/craft/wordcraft.env`，比 `063ca2e` 只多 craft-ui-contract 的第二条补丁 `wordcraft-craft-dialog-focus.patch`），
@@ -578,6 +578,103 @@ WordCraft 两个用 `rust/build-craft.sh rust/craft/wordcraft.env`；前缀同�
 
 - 已改好：`components.tsv` 的 `cargo wordcraft` 一行与 `stage.sh` 的 `PATCHES_COMMIT` 改成 9d7de04，`THIRD-PARTY.md.in` craft-libs 的补丁列上新补丁。
   发版输入要多一份 `h5box-src/{toolchain,h5box}-9d7de04.tar.gz`。
+
+### GridCraft
+
+GridCraft 0.19.1（`296a4bf9a64a738c255877b546548a8594264092`，最新 tag 仍是 `v0.19.1`）用 `bfbf718` 在 `h5box-toolchain-rust:sc1` 上编（实编时它的号是 `d12bbdf`，改作者栏后换号，树相同）
+（`rust/build-craft.sh rust/craft/gridcraft.env`，`CRAFT_FONTCONFIG=0`，没有外部翻译），`prepare-wasm.mjs` 不加 `-O`；两个程序都不导入
+`wali.SYS_fork`、只加信号检查（[toolchain-rust.md](toolchain-rust.md#gridcraft)）。配方在 WordCraft 的 6 条 craft-libs 补丁之外，另有一条取依赖前的
+补丁（从已钉的 `craft-libs@8fa4db64` 接入 `craft-dialogs`，锁文件只多 `craft-browse`、`craft-dialogs`，许可是 craft-libs 根清单的
+`license = "MIT OR Apache-2.0"`，`LICENSE-MIT` 首行“Copyright (c) 2026 ArtCraft Team and the craft-libs contributors”）和 5 条工作区补丁。
+WALI 目标的普通依赖 383 个，都是宽松许可（`self_cell` 按 Apache-2.0；`option-ext` 由 `dirs-sys-0.5-no-option-ext.patch` 去掉）。
+
+工作站的 `w10/apps-sc1g.tgz` = `apps-sc1f.tgz` 加下表 4 个文件，底包 140 个文件逐字节相同，次序、属主与时间同底包。整包 175,044,668 字节，
+sha256 `7bda21b872aa95a1e449284f9e5b0e1c1cb6d47416b0792f92046c57456bc059`。条目与图标没有 CR。门槛 1bf7458 全过后回归默认改用它
+（工作站 `w11-regress/regress.sh` 的默认值，改前的脚本留在 `regress.sh.bak-apps-sc1f`）。
+
+| 增加的文件 | 字节 | sha256 |
+| --- | ---: | --- |
+| `gridcraft.wasm` | 25,088,914 | `e5fc5223249b70debba51ebadf9359ee8c2e512a9c7c6e2eb1904d57bb0bf8c9` |
+| `gridcraft-cli.wasm` | 10,121,063 | `57ead1337fb1f7d78e1540f193064e68e859982b0748b921e3b0d66f335c9bc8` |
+| `gridcraft.desktop` | 713 | `09751d30be64e9307b4375b060fdc9d690873ab89c8228c892ea5b25d9919460` |
+| `gridcraft.svg` | 1,652 | `a4c55f2f52893b319862b610c006af83da9f097a4112b5a982b8ba95f43d2850` |
+
+- 已改好：`components.tsv` 加 GridCraft、craft-libs `8fa4db64`、storytold/egui `b9770908` 三个 Git 归档（另起组件名，许可不与 WordCraft 的两个提交混放），
+  `cargo gridcraft`、`cargo gridcraft-cli` 两行（`bfbf718`），RaTeX 五个不带许可文件的 crate 的 `crate-licence`（仓库 `08cae053` 的 `LICENSE`），
+  `omit crates gridcraft-cli`（照 WordCraft CLI）；`THIRD-PARTY.md.in` 的文件、组件与构建记录，`README-src.md.in`、`README-bin.md.in`，`stage.sh` 的
+  `GRIDCRAFT_COMMIT` 与 `PATCHES_COMMIT=bfbf718`（含两边全部补丁），`check.sh` 照 WordCraft 核图标、条目与补丁。
+- 发版输入要多：`dl/` 的三个 Git 归档（工作站 `w48-gridcraft/release-inputs/dl/`，`git archive --prefix=<名>-<提交>/ <提交> | gzip -n -6`）与
+  `dl/ratex-*-0.1.14/LICENSE`，`wheels/gridcraft.crates.txt`（382 行）、`wheels/gridcraft-cli.crates.txt`（144 行），`h5box-src/{toolchain,h5box}-bfbf718.tar.gz`。
+  没有跑整套出附件；WordCraft 那份 `dl/wordcraft-*.tar.gz` 与同法重做的不逐字节相同（解开后的 tar 在 21.8 MB 处开始不同，原因待查），
+  三个新归档以同法重做为准。
+
+根 `Cargo.toml` 声明 `license = "MIT OR Apache-2.0"`，图标与仓库同许可，不带 `docs/brand/` 商标文件。以下许可均引自上游 `296a4bf9a64a738c255877b546548a8594264092` 原文：
+
+- `LICENSE-MIT` 原文：
+
+```text
+MIT License
+
+Copyright (c) 2026 ArtCraft Team and the GridCraft contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+- `NOTICE` 顶部声明原文（下文另附 `epaint_default_fonts` 字体：`emoji-icon-font` MIT、`Hack` MIT + Bitstream Vera、`NotoEmoji` OFL-1.1、`Ubuntu-Light` UFL-1.0，以及 `crates/core/src/region.rs` 的 CLDR `Unicode-3.0`；WALI 构型去掉了 `wayland-csd-adwaita-notitle`，不带 `sctk-adwaita`）：
+
+```text
+GridCraft
+Copyright (c) 2026 ArtCraft Team and the GridCraft contributors.
+Licensed under the MIT License or the Apache License, Version 2.0, at your option
+(LICENSE-MIT, LICENSE-APACHE).
+
+The ArtCraft name, wordmark and logos in docs/brand/ are trademarks of the ArtCraft Team. They are
+not open source and are not covered by the license above; their terms are in
+docs/brand/LICENSE-brand.txt.
+
+Third-party material
+
+This product bundles third-party material under its own licenses, listed below. The per-file
+list (author, source, license) is in ATTRIBUTION.md.
+
+GridCraft's original assets and the UI's bundled egui font inputs are listed in ATTRIBUTION.md.
+Builds made with craft-fonts (CRAFT_FONTS_DIR) also embed the fonts listed there under the SIL Open
+Font License 1.1.
+```
+
+- `assets/app-icon/LICENSE.txt` 原文（对应 `assets/app-icon/hicolor/scalable/apps/ai.storyteller.gridcraft.svg`）：
+
+```text
+GridCraft app icon (gridcraft.svg and every file derived from it in this directory:
+gridcraft-1024.png, gridcraft-macos-512.png, gridcraft.icns, gridcraft.ico, hicolor/).
+
+PLACEHOLDER artwork: original work written for this project by GridCraft contributors (simple
+hand-written SVG geometry). No third-party material. Licensed like the rest of GridCraft, under
+either of
+
+  * Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0)
+  * MIT license (https://opensource.org/licenses/MIT)
+
+at your option.
+
+Regenerate the derived files with packaging/icons.sh.
+```
 
 ## 出附件：`tools/release/`
 

@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+[Desktop Entry]
+Type=Application
+Name=GridCraft
+GenericName=Spreadsheet
+GenericName[zh_CN]=电子表格
+Comment=Calculate, analyse and chart data in workbooks
+Comment[zh_CN]=计算、分析并绘制电子表格数据
+Exec=env GRIDCRAFT_FILE_DIALOG=builtin GRIDCRAFT_SYSTEM_TITLEBAR=1 gridcraft %F
+TryExec=gridcraft
+Icon=gridcraft
+Terminal=false
+StartupWMClass=ai.storyteller.gridcraft
+Categories=Office;Spreadsheet;
+MimeType=application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;application/vnd.ms-excel.sheet.macroEnabled.12;application/vnd.ms-excel.sheet.binary.macroEnabled.12;application/vnd.oasis.opendocument.spreadsheet;text/csv;text/tab-separated-values;

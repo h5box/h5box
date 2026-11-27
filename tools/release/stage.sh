@@ -39,7 +39,7 @@ H=$IN/h5box-src
 NODE_COMMIT=070b214
 NODE_SHA256=ad478dea26edda1d6d6d9bf290379f4715d3fe642ff4c9d04e04194ad98c2ca6
 # patches/ of the source attachment: this commit's tools/toolchain/patches, rust/patches and wheels/*.patch.
-PATCHES_COMMIT=9d7de04
+PATCHES_COMMIT=bfbf718
 # What the previous release's source attachment has that nothing in this package was built from any more: the
 # toolchain of its ffmpeg.wasm. (Its h5box-6aa95a0.tar.gz stays when NODE_COMMIT moves on: python3.wasm's prepare-wasm.)
 DROPPED='./h5box/toolchain-3582087.tar.gz'
@@ -50,6 +50,7 @@ rm -rf "$R/stage" tmp && mkdir -p "$BIN/apps" "$SRC" tmp/apps
 TMPD=$W/tmp
 . "$here/lib.sh"
 WORDCRAFT_COMMIT=$(rows cargo | awk -F '\t' '$1 == "wordcraft" {print $2}')
+GRIDCRAFT_COMMIT=$(rows cargo | awk -F '\t' '$1 == "gridcraft" {print $2}')
 
 # --- binary: apps/ ---------------------------------------------------------------------------------
 tar -xzf "$APPS" -C tmp/apps
@@ -142,11 +143,11 @@ rows part | while IFS="$tab" read -r comp file h dir u f; do
     [ -e "$to" ] || { mkdir -p "$(dirname "$to")" && licence "$IN/dl/$file" "$m" > "$to"; }
   done
 done
-# The toolchains of the commits that built what is new, and the trees of node.jsexe and WordCraft.
+# The toolchains of the commits that built what is new, and the trees of node.jsexe, WordCraft and GridCraft.
 for c in $(commits) "$PATCHES_COMMIT"; do
   [ -e "$SRC/h5box/toolchain-$c.tar.gz" ] || ln "$H/toolchain-$c.tar.gz" "$SRC/h5box/"
 done
-for c in "$NODE_COMMIT" "$WORDCRAFT_COMMIT"; do
+for c in "$NODE_COMMIT" "$WORDCRAFT_COMMIT" "$GRIDCRAFT_COMMIT"; do
   [ -e "$SRC/h5box/h5box-$c.tar.gz" ] || ln "$H/h5box-$c.tar.gz" "$SRC/h5box/"
 done
 mkdir "$SRC/patches"
@@ -284,7 +285,7 @@ done < new.tsv > WHEEL_COMPONENTS.md
 rust=$({ awk -F '\t' '$4 == "rust" { print $1 }' wheels.tsv; rows cargo | cut -f1; } | awk '{ printf "%s%s", sep, $1; sep = "、" }')
 [ -z "$rust" ] || printf '| %s 链接的 crate | 见 rust/crates/crates.tsv | 宽松许可（各 crate 一行，见 LICENSES/rust-crates/crates.tsv） | <https://crates.io/> | rust/crates/*.crate（各自链接的见 `rust/<名字>.crates.txt`）；只进宽松许可程序的不附：<https://static.crates.io/crates/>，名字、版本与 sha256 见 `rust/crates/crates.tsv` | — | `LICENSES/rust-crates/` |\n' "$rust" >> WHEEL_COMPONENTS.md
 for d in THIRD-PARTY README-bin README-src; do
-  sed -e "s/@VERSION@/$V/g" -e "s/@NFILES@/$nfiles/g" -e "s/@NWHEELS@/$nwheels/g" -e "s/@NODE_COMMIT@/$NODE_COMMIT/g" -e "s/@PATCHES_COMMIT@/$PATCHES_COMMIT/g" -e "s/@WORDCRAFT_COMMIT@/$WORDCRAFT_COMMIT/g" "$here/$d.md.in" |
+  sed -e "s/@VERSION@/$V/g" -e "s/@NFILES@/$nfiles/g" -e "s/@NWHEELS@/$nwheels/g" -e "s/@NODE_COMMIT@/$NODE_COMMIT/g" -e "s/@PATCHES_COMMIT@/$PATCHES_COMMIT/g" -e "s/@WORDCRAFT_COMMIT@/$WORDCRAFT_COMMIT/g" -e "s/@GRIDCRAFT_COMMIT@/$GRIDCRAFT_COMMIT/g" "$here/$d.md.in" |
     awk '/^@[A-Z_]+@$/ { f = substr($0, 2, length($0) - 2) ".md"; while ((getline l < f) > 0) print l; close(f); next } { print }' > "$d.md"
   ! grep -n '@[A-Z_]*@' "$d.md" || { echo "$d.md: placeholder left" >&2; exit 1; }
 done

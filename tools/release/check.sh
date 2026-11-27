@@ -166,6 +166,17 @@ tar -xOf "$B/apps/fonts-office.tar.gz" etc/fonts/conf.d/65-office-fonts.conf |
 for p in "$wordcraft_tc"/rust/patches/*; do
   case ${p##*/} in *.patch) cmp -s "$p" "$S/patches/${p##*/}" || fail "patches/${p##*/} is not $wordcraft_commit's" ;; esac
 done
+# GridCraft's the same way: its upstream icon, its desktop entry and its patches.
+gridcraft_source=$(rows git-src | awk -F '\t' '$1 == "gridcraft" {print "upstream/" $1 "/" $2}')
+licence "$(at "$gridcraft_source")" assets/app-icon/hicolor/scalable/apps/ai.storyteller.gridcraft.svg |
+  cmp -s - "$B/apps/gridcraft.svg" || fail "apps/gridcraft.svg differs from the pinned upstream icon"
+gridcraft_commit=$(rows cargo | awk -F '\t' '$1 == "gridcraft" {print $2}')
+gridcraft_tc=$(tc "$S/h5box" "$gridcraft_commit")
+cmp -s "$gridcraft_tc/desktop/gridcraft.desktop" "$B/apps/gridcraft.desktop" ||
+  fail "apps/gridcraft.desktop is not $gridcraft_commit's"
+for p in "$gridcraft_tc"/rust/patches/gridcraft-*.patch; do
+  cmp -s "$p" "$S/patches/${p##*/}" || fail "patches/${p##*/} is not $gridcraft_commit's"
+done
 
 # --- the crates of the Rust code -----------------------------------------------------------------------------
 rustlocks "$S/h5box" "$TMPD/sources.tsv" "$S" > "$TMPD/rustlocks"

@@ -45,6 +45,7 @@ export class WasmMemory implements ProcessMemory {
 /** What the session needs of its worker: canvases of its own, and what goes to the kernel. */
 export interface SessionHost {
   canvas(width: number, height: number): OffscreenCanvas;
+  capturing?(id: number): void;
   captured(id: number, width: number, height: number, rgba: Uint8Array | null): void;
   ringError(base: number, message: string): void;
   log(message: string): void;
@@ -389,8 +390,10 @@ export class GpuSession {
     this.swaps++;
     ctx.gles.present();
     if (s.captures.length) {
+      const ids = s.captures.splice(0);
+      for (const cid of ids) this.host.capturing?.(cid);
       const pixels = this.read(ctx.gles, ctx.canvas!.width, ctx.canvas!.height);
-      for (const cid of s.captures.splice(0)) this.host.captured(cid, ctx.canvas!.width, ctx.canvas!.height, pixels);
+      for (const cid of ids) this.host.captured(cid, ctx.canvas!.width, ctx.canvas!.height, pixels);
     }
     if (s.bitmap) s.bitmap.transferFromImageBitmap(ctx.canvas!.transferToImageBitmap());
     // Firefox 155 shows a worker's WebGL frame drawn outside requestAnimationFrame only once it is flushed (the

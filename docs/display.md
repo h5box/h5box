@@ -1073,8 +1073,12 @@ box.run('/usr/bin/lvgl-demo', []);                 // 800×480 的窗口；lvgl-
   交给那个进程的 GPU Worker（`GpuLink.canvas`），Worker 把上下文建在它上面、每帧直接画进去；canvas 照布局摆，与 `wl_shm` 的表面一样。
   内核留着转出去的 canvas，到这个进程 exec 或退出：Firefox 155 在转手的 Worker 放掉（回收）它之后不再显示 Worker 画的帧（二期第 2 步）。
   没接到页面（或取下来了）时告诉 Worker “没有 canvas”，它画进自己的。
-- **截图**：`screenshot()` 请 Worker 在这个表面下一次交换时读回那一帧（`readPixels`，RGBA，翻成从上到下），合成器照常把它合进输出；
-  1 s 内没有交换的窗口不画进去，内核日志里说一句（所以一直不重画的 GL 窗口不在截图里）。
+- **截图**：`screenshot()` 请 Worker 在这个表面下一次交换时读回那一帧（`readPixels`，RGBA，翻成从上到下），合成器照常把它合进输出。
+  两段时限（`src/kernel/gpu.ts` 的 `GpuSession.capture()`）：等下一帧是 1 s（`display.ts` 的 `CAPTURE_MS`），1 s 内没有交换的窗口
+  不画进去，内核日志里说一句（所以一直不重画的 GL 窗口不在截图里）；等到了帧，Worker 发 `capturing`（读回之前），内核改等读回
+  至多 10 s（`CAPTURE_READBACK_MS`，同一次截图只延一次；超时也略去这个窗口，日志说 `was not read back within`）。WebGPU 的
+  `mapAsync` 要先排空队列里的帧，软件渲染下常过 1 s，所以读回不算在 1 s 里。几个这样的窗口同时等，一次截图最长约 11 s；
+  进程退出或 exec（会话关闭）时在等的截图当即没有。不发 `capturing` 的 Worker 照旧只有 1 s。
 - **错误**：一个表面只能 `get_surface` 一次（`surface_exists`），进程没有 GPU Worker 是 `no_gpu`，缓冲的边要在 1–8192 之间（`invalid_size`）。
   这个全局只在宿主有 GPU Worker 时通告（`DisplayHost.gpu`，浏览器里的内核）：Node 下没有，EGL 在那里本来也起不来。
 - **真实程序**（二期第 2 步，程序包里，镜像点名才进）：`raylib-demo`（raylib 6.2 的 GLFW 平台、GLFW 的 Wayland 后端，640×360，方向键
@@ -1084,7 +1088,7 @@ box.run('/usr/bin/lvgl-demo', []);                 // 800×480 的窗口；lvgl-
 - **WebGPU 的窗口**（三期第 1 步，[webgpu.md](webgpu.md)“表面”）：h5box 的 libwebgpu 为 `WGPUSurfaceSourceWaylandSurface` 走同一个
   `h5box_gpu_v1`：`get_surface` 的 key 带最高位（与 EGL 的表面号分开），每次 `wgpuSurfacePresent` 照样 attach、damage、commit，Fifo 等前一帧的
   帧回调。合成器、页面与内核这一侧没有改：canvas 照样经内核交给那个进程的 GPU Worker，它在上面取 `webgpu` 上下文；截图请它在下一次 present
-  时读回那一帧。
+  时读回那一帧（两段时限同上）。
 
 ## 内核里的部分
 

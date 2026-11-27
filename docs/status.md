@@ -236,6 +236,11 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
 - **报告的内存是个设定值。** `free`、`/proc/meminfo`、`sysinfo` 报告的总量默认 2 GiB，可用启动选项 `memory` 改；它本身不限制什么，要真的限制用 `boot({ limits: { memoryBytes } })`（报告的总量取两者较小的）。
 - **资源上限的限制**：内存到顶时只让分配失败，不杀进程；默认只限进程数和任务数，跑不可信的负载要同时设 `memoryBytes`（Node 宿主下 fork 炸弹的内存没有别的兜底）；浏览器里量不到 JS 可执行文件（Node）的堆，只有 Node 宿主能给它设堆上限；文件字节只计内存文件系统里 box 自己写的。
 - **agent 工具的限制**：shell 会话的输出不是终端（vim、less、top 不能在 bash 工具里用），要 bash 或 BusyBox 的 shell；远程通道拥塞时输出事件会丢一部分（最终结果完整），断线时被打断的调用结局未知；开着 exec、shell 或 jobs 时，路径限制不构成边界；grep 的正则是 JavaScript 的，没有防回溯，构造的行或很长的行会让一次匹配算上数秒，时间上限要等这一行算完才生效（见 [agent.md](agent.md) 的已知限制）；超过形状上限的通配被拒绝，要模型拆开重试；广域网上没量过。
+- **静止的 GL 窗口截图为空**：截图（`box.display.screenshot`、`desktop_look`）只取 GL 窗口在 1 秒内的下一帧（`display.ts` 的
+  `CAPTURE_MS`），程序不重画时这个窗口在图里是白的。复现：GridCraft 打开工作簿静置 3 秒后截它的窗口，页面与 frame 都只得到 4.3 KB 的白图。
+  `99-display-gridcraft.mjs` 截图时同时把指针移过网格让它重画。
+- **同一次 `desktop_input` 里文字可能先于快捷键**：`type` 的文字不走按键，紧跟在 `ctrl+a` 后时会先到。复现：GridCraft 的选择框里
+  点“File name”框，一次发 `ctrl+a` 与 `type`，文字接在原文后面而不是替换。`99-display-gridcraft.mjs` 在两者之间加 300 ms 的 `wait`。
 - **BusyBox 里还不能用的**：`logread` 和 `syslogd -C`（要共享内存）、`ip` 系列（要 netlink）、`ifconfig`、`init`；需要设备的 `hwclock`、`lspci`、`fdisk`；需要 ICMP 的 `ping`。`wget` 访问 https 用的是 BusyBox 自带的 TLS，不校验证书（要校验用 curl）。另有 58 个选项没有编进去（硬件、控制台、网卡相关）。
 - **bash 的限制**：`time` 的 user 时间是近似值；`printf` 内建命令用 double 而不是 long double。
 - **Python 的限制**：`multiprocessing` 里要共享内存的 `Value`、`Array`、`shared_memory`、`Barrier` 不能用，其余（三种启动方式下的 `Pool`、`Queue`、锁、`Manager`）可用；经 C 代码的深递归（很深的嵌套 JSON、递归的 `__repr__`）在浏览器里几百层就以 `SIGSEGV` 结束进程而不是抛 `RecursionError`，纯 Python 递归不受影响；没有 `ctypes`。
@@ -295,12 +300,11 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
   字符，Chromium 里每个 Node 进程或线程省约 40 ms（`node -e 0` 144 → 101 ms，依次起 10 个线程 1478 → 1071 ms），细节见
   [process-start.md](process-start.md)“丁的改前改后”；文件管理器做成内置的应用包，连带第 5 步页面接口里的 `files`，做完
   （11-27，分支 `file-manager-app`；app-packages.md“第 5 步怎样做的”“第 6 步：文件管理器”）。
-- GridCraft（同一家的表格程序）进盒子：探索做完（11-27，[gridcraft-explore.md](gridcraft-explore.md)；配方草稿
-  `tools/toolchain/rust/craft/gridcraft.env.draft`，没接进构建）。结论：能进，建议照 WordCraft 编原生桌面版加 CLI——依赖大半与
-  WordCraft 相同，已有补丁在它的源码上都打得上；要新写 4 条小补丁和一个内置的文件选择框，估 2–4 人日，桌面版预计 42–50 MB。
-  官方网页版做成应用包暂不合适（agent 还看不见、操作不了网页窗口，单文件 26 MB，不带中文字体，没有 CLI）。8 项要在工作站
-  实编才知道（报告 6.4）。项目所有者 11-27 定：做。第一段（配方、补丁、不靠工具链的验证）任务书
-  [tasks/gridcraft-port.md](tasks/gridcraft-port.md)，交不连工作站的云端会话；第二段由主会话派人在工作站实编，之后才进程序包。
+- GridCraft（同一家的表格程序）进盒子：做完（11-28，分支 `gridcraft-merge`；探索 [gridcraft-explore.md](gridcraft-explore.md)，构建与实测
+  [toolchain-rust.md](toolchain-rust.md#gridcraft)，程序包 [third-party-programs.md](third-party-programs.md)）。照 WordCraft 编原生桌面版加 CLI，
+  `build-craft.sh` 三处泛化（WordCraft 不变），6 条补丁，内置选择框用 craft-libs 的 `craft-dialogs`。sc1 上预处理后桌面版 25.1 MB（gzip 9.4 MB）、
+  CLI 10.1 MB，都不导入 fork、不过 Asyncify；首帧 Chromium 0.77–0.97 s、Firefox 0.76–0.96 s，空闲 0 CPU，线性内存 27–29 MiB。
+  进程序包 `w10/apps-sc1g.tgz`，回归默认改用它（门槛 1bf7458 全过之后），发版待定。
 - 方向（项目所有者 11-27 定）：先做兼容与稳定。三份任务书交 Gemini 的云端会话（可同时开多个；不连工作站，只改 TypeScript 一侧，
   查出要重编 C 的问题交回主会话）：Node 自带的测试集（[tasks/compat-node-tests.md](tasks/compat-node-tests.md)，五条道）、真实的 npm 负载
   （[tasks/compat-npm-workloads.md](tasks/compat-npm-workloads.md)，四条道）、CPython 自带的测试集
@@ -328,7 +332,7 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
   frame 一侧认出 Chromium 的两种乱序（[desktop.md](desktop.md) 网页窗口“键盘交接”，[testing.md](testing.md) 偶发清单）。
 - WordCraft 关掉缺字体提示后打不了字（11-27，Chromium、Firefox 都会）：craft-libs 在关对话框那一帧仍把它登记成模态层，下一帧
   清掉正文的焦点；补丁 `wordcraft-craft-dialog-focus.patch` 在这一帧把层标为退出（[toolchain-rust.md](toolchain-rust.md)）。
-  重编的 `wordcraft.wasm` 在工作站 `w10/apps-sc1f.tgz`（= `apps-sc1.tgz` 只换它），回归默认用这个包，随下一个带程序包的版本发出。
+  重编的 `wordcraft.wasm` 在工作站 `w10/apps-sc1f.tgz`（= `apps-sc1.tgz` 只换它），回归默认用过这个包（GridCraft 合入后换成 `apps-sc1g.tgz`），随下一个带程序包的版本发出。
 - 往后放：盒里的页面（端口预览、网页窗口、应用包）与控制面分源，项目所有者 11-27 定（要单独的源，盒与盒再隔开还要通配域名，
   部署要求太高；够得着什么见 [app-packages.md](app-packages.md)“安全”）。应用包第 2–6 步（同一文档“分步”）项目所有者 11-27 说晚点再说。
 - 盒里的 Node.js 起线程、起进程更便宜（11-27）：原生库挪进 `node.jsexe` 的数据段（以前每个线程、进程都要解析 3 M 字符的

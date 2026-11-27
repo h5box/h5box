@@ -25,6 +25,8 @@ export interface WebGpuHost {
   gpu: GPU | undefined;
   /** A canvas of the worker's own, for a surface no page shows. */
   canvas(width: number, height: number): OffscreenCanvas;
+  /** Capture `id` has its frame (present arrived) and is now reading pixels back (mapAsync). */
+  capturing?(id: number): void;
   captured(id: number, width: number, height: number, rgba: Uint8Array | null): void;
   log(message: string): void;
   now(): number;
@@ -855,9 +857,14 @@ export class WebGpuSession {
     const encoder = c.device.createCommandEncoder();
     encoder.copyTextureToBuffer({ texture: s.texture! }, { buffer, bytesPerRow: row }, [c.width, c.height]);
     c.device.queue.submit([encoder.finish()]);
+    for (const id of ids) this.host.capturing?.(id);
     const [w, h] = [c.width, c.height];
     buffer.mapAsync(MAP_READ).then(
       () => {
+        if (this.closed) {
+          buffer.destroy();
+          return;
+        }
         const src = new Uint8Array(buffer.getMappedRange());
         const out = new Uint8Array(w * h * 4);
         for (let y = 0; y < h; y++) out.set(src.subarray(y * row, y * row + w * 4), y * w * 4);
@@ -866,7 +873,10 @@ export class WebGpuSession {
         if (c.alphaMode !== 'premultiplied') for (let p = 3; p < out.length; p += 4) out[p] = 255;
         ids.forEach((id, i) => this.host.captured(id, w, h, i === ids.length - 1 ? out : out.slice()));
       },
-      () => ids.forEach((id) => this.host.captured(id, 0, 0, null)),
+      () => {
+        buffer.destroy();
+        if (!this.closed) ids.forEach((id) => this.host.captured(id, 0, 0, null));
+      },
     );
   }
 
