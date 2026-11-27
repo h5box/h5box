@@ -8,7 +8,7 @@ import { CJS_WRAPPER, EXIT, NODE_VERSION_STRING, type AnyObject, type Binding, t
 import { errorAdopter, setPrepareStackTraceCallback } from '../stack.ts';
 import { dlopen } from './addons.ts';
 import { utf8Decode, utf8Encode } from './buffer.ts';
-import { SQLITE_VERSION, haveNative } from './native.ts';
+import { SQLITE_VERSION, haveNative } from '../lib.ts';
 
 // --- types: brand checks without V8's internals ----------------------------------------
 

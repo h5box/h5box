@@ -16,6 +16,7 @@ import { markLoopStart, recordExit, type ThreadStart } from './bindings/worker.t
 import { parseCommandLine, type CommandLine } from './cli.ts';
 import type { Host } from './host.ts';
 import { libSources, libTailCalls, loadLib } from './lib.ts';
+import { compileModulesWith } from './lazy.ts';
 import { Loop } from './loop.ts';
 import { EXIT, NODE_VERSION_STRING, type AnyObject, type Runtime } from './runtime.ts';
 import { adoptError, builtinWrapper, framesHaveFiles, installStackTraces, programColumnsInV8, startProgram } from './stack.ts';
@@ -122,6 +123,7 @@ function workerCommandLine(thread: ThreadStart): CommandLine {
 
 export function start(ctx: ScriptContext, host: Host): void {
   loadLib(ctx.data);
+  compileModulesWith(ctx.compile);
   installStackTraces(host);
   // Before Node's primordials copy Promise.prototype.then: lib/'s reactions carry the frame too.
   installAsyncContext();

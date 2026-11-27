@@ -3,7 +3,7 @@
 // result feeds the options binding (getOptionValue) and picks the main
 // script (internal/main/*), as node.cc's StartExecution does.
 
-import { haveNative } from './bindings/native.ts';
+import { haveNative } from './lib.ts';
 
 export interface CommandLine {
   /** Option values by flag name ('--eval', ...), as the options binding returns them. */

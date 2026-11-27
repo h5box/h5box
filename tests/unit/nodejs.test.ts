@@ -15,8 +15,7 @@ import { normalizePath } from '../../src/nodejs/bindings/wasi.ts';
 import { parseCommandLine } from '../../src/nodejs/cli.ts';
 import type { Runtime } from '../../src/nodejs/runtime.ts';
 import { errmessage, errname } from '../../src/nodejs/uv.ts';
-import { haveNative } from '../../src/nodejs/bindings/native.ts';
-import { NATIVE_ENTRY, libNative, libSources, loadLib } from '../../src/nodejs/lib.ts';
+import { NATIVE_ENTRY, haveNative, libNative, libSources, loadLib } from '../../src/nodejs/lib.ts';
 import { nativeEntry } from '../../tools/nodejs/build.mjs';
 
 const UTF8 = 1;
