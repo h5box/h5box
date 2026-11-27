@@ -113,8 +113,9 @@ export class Loop {
     this.start = host.now();
     this.epfd = sys.n(K.epoll_create, A.EPOLL_CLOEXEC);
     if (this.epfd < 0) throw new Error(`epoll_create: ${this.epfd}`);
-    // Writes to a closed pipe or socket fail with EPIPE instead (node.cc ignores SIGPIPE at startup).
+    // Writes to a closed pipe/socket fail with EPIPE and writes past RLIMIT_FSIZE with EFBIG (node.cc ignores SIGPIPE and SIGXFSZ).
     sys.call(K.sigaction, A.SIG.PIPE, { handler: A.SIG_IGN, flags: 0, mask: 0n, restorer: 0 });
+    sys.call(K.sigaction, A.SIG.XFSZ, { handler: A.SIG_IGN, flags: 0, mask: 0n, restorer: 0 });
     this.updateTime();
   }
 
@@ -269,7 +270,7 @@ export class Loop {
     const set = this.signals.get(signo);
     if (!set || !set.delete(cb) || set.size > 0) return;
     this.signals.delete(signo);
-    const handler = signo === A.SIG.PIPE ? A.SIG_IGN : A.SIG_DFL;
+    const handler = signo === A.SIG.PIPE || signo === A.SIG.XFSZ ? A.SIG_IGN : A.SIG_DFL;
     this.sys.call(K.sigaction, signo, { handler, flags: 0, mask: 0n, restorer: 0 });
   }
 

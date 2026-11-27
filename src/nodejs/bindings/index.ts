@@ -62,6 +62,12 @@ import type * as Zlib from './zlib.ts';
 /** Node's constants binding as the build host (Linux, like the box) reports it: tools/nodejs/build.mjs. */
 declare const NODE_CONSTANTS: AnyObject;
 
+function nullProto<T extends object>(o: T): T {
+  if (Object.getPrototypeOf(o) !== null) Object.setPrototypeOf(o, null);
+  for (const v of Object.values(o)) if (v && typeof v === 'object') nullProto(v);
+  return o;
+}
+
 export interface BuiltinsHooks {
   builtinIds: string[];
   compileFunction(id: string): unknown;
@@ -106,7 +112,7 @@ export function createBindings(rt: Runtime, hooks: BuiltinsHooks): Bindings {
     buffer: createBufferBinding,
     cares_wrap: () => lazy<typeof Cares>('cares').createCaresBinding(rt),
     config: createConfigBinding,
-    constants: () => NODE_CONSTANTS,
+    constants: () => nullProto(NODE_CONSTANTS),
     credentials: () => createCredentialsBinding(rt),
     crypto: () => lazy<typeof Crypto>('crypto').createCryptoBinding(rt),
     encoding_binding: createEncodingBinding,
