@@ -599,11 +599,13 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
   临时目录，或用原生 Node 跑 `vite build`），box 里的构建还没开始；真正的报错没留下：用例等原生构建通过才把 `vite.config.js`
   写进 box，收尾却总去删它，`box.remove` 的 `ENOENT` 盖住了原来的错误。与那一批的改动（截图）无关。收尾已改（要删的文件在 `try`
   之前写好，原生构建的断言带上退出状态、信号与启动错误，096546a），下一轮同样配置的整套里这条过了；再出现时能看到原因。
-- 没查清（上游的程序，集成）：`nodejs-vite.test.ts` 的“builds the project as native Node does with the same binding”在整套里
+- 原因查明、夹具升级后消除（上游的程序，集成；[rolldown-wasm-panic.md](rolldown-wasm-panic.md)：绑定 1.2.19 带的 `parking_lot_core` 0.9.12
+  在 wasm 上一停靠就 panic，盒里空操作的 `sched_yield` 让它更容易撞上；夹具升到 Vite 8.4.0、绑定 1.3.4 后没有这条路）：
+  `nodejs-vite.test.ts` 的“builds the project as native Node does with the same binding”在整套里
   败 1 次（11-21，matplotlib 一批合入前的分支一轮，3e1f936；那一批没改 `src/`）：盒里 `vite build` 时 Rolldown 的 wasm 绑定 panic，
   `parking_lot_core-0.9.12/src/thread_parker/wasm.rs:26: Parking not supported on this platform`，随后 `unreachable`。那个文件是
   parking_lot 给没有线程停靠的 wasm 目标的实现：锁一有争用、要停靠线程时就 panic，所以要两个线程恰好抢同一把锁才出现。绑定是
-  npm 上发布的 `@rolldown/binding-wasm32-wasi`，不是这里编的；没在原生 Node 上用同一个绑定复现过。下一轮同样的用例过了。
+  npm 上发布的 `@rolldown/binding-wasm32-wasi`，不是这里编的。下一轮同样的用例过了。
   第 2 次（11-22，图形界面一期第 3 步之一的门槛，c7c6efb）：同一个 panic 出在 `nodejs-frontend.test.ts` 的 react-ts 模板 `npm run build`，
   单独复跑集成一道通过。
 - 多半查清（宿主一侧，集成，缺 CPU）：`nodejs-workers.test.ts` 的“delivers what threads post just before they end (BroadcastChannel)”单跑

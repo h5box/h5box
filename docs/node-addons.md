@@ -203,3 +203,10 @@ Firefox 与 WebKit：本容器只有 Chromium，Playwright 也只在 Chromium �
 - **核对**（原生 Node 即可）：在装了它的项目里 `node -e "import(require('url').pathToFileURL('@next/swc-wasm-nodejs').toString()).catch((e) => console.log(e.code))"` 打印 `ERR_MODULE_NOT_FOUND`，而 `import('@next/swc-wasm-nodejs/wasm.js')` 能加载。
 - **上游的修法**：`importPath` 为空时直接 ``import(`${pkg}/wasm.js`)``（或 `require.resolve` 之后再转 URL）。
 - **我们的绕法**：有网时让 Next 自己下载（缓存在 `~/.cache/next-swc`）；离线时把项目里的包拷到 `node_modules/next/wasm/@next/`（见上文“Next.js”）。
+
+### Vite 8.0–8.3 配的 Rolldown Wasm 绑定构建时偶发崩溃
+
+- **现象**：`vite build` 偶尔以 `parking_lot_core-0.9.12/src/thread_parker/wasm.rs:26:9: Parking not supported on this platform`、随后 `RuntimeError: unreachable` 退出；CPU 超订时才露。
+- **原因**：`@rolldown/binding-wasm32-wasi` 1.3.3 及以前编进了 `parking_lot_core` 0.9.12，它在 wasm 上一要停靠线程就 panic；`dashmap` 的分片锁有争用、自旋 10 次后去停靠。盒里 `sched_yield` 是空操作，自旋更快用完，所以比原生容易撞上；原生 Node 把 `sched_yield` 换成空操作并超订 CPU 即可复现。查因与数字见 [rolldown-wasm-panic.md](rolldown-wasm-panic.md)。
+- **上游的修法**：绑定 1.3.4（Vite 8.4.0 依赖的 `rolldown ~1.3.2` 解析到它）改用 `parking_lot_core` 0.10.0，wasi 目标走 pthread 的停靠器，已修。
+- **我们的绕法**：升到 Vite 8.4 以上即可；测试夹具已升到 8.4.0。

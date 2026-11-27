@@ -4,6 +4,8 @@
 
 ## 结论摘要
 
+项目所有者 11-27 定：最小可用版先不做，以后再说（第六节要拍板的事项都留到以后要做时再定）。
+
 | 问题 | 结论 | 关键证据 |
 | --- | --- | --- |
 | **能不能跑** | **能**（需补齐盒内 Node 的 `wasm_web_api` 绑定，已单独立项修复） | 修复前因 `WebAssembly.compileStreaming` 拒绝盒内 undici `Response` 报 `ERR_INVALID_ARG_TYPE`；修复后未改动的 `@yowasp/clang@22.0.0-git20695-13` 在盒内 Node 直接跑通，热编译速度与宿主原生几乎一致（174 ms vs 179 ms），峰值 RSS 825–958 MiB（相对空盒+node 基线 303 MiB 增量约 +522–655 MiB） |
@@ -17,7 +19,7 @@
 
 | 组件 | 查核位置与原文 | 备注 |
 | --- | --- | --- |
-| `@yowasp/clang@22.0.0-git20695-13` | 仓库 `YoWASP/clang` `README.md` 与 `LICENSE.txt`：**Apache-2.0**（基于 LLVM） | **上游打包瑕疵**：npm `package.json` 的 `license` 字段写 `"ISC"`，且 `files` 列表未包含 `LICENSE.txt`。实际分发必须附 `Apache-2.0` 与 LLVM 许可原文 |
+| `@yowasp/clang@22.0.0-git20695-13` | 仓库 `YoWASP/clang` 的 `LICENSE.txt` 与 npm 包说明 `npmjs/README.md` 的 License 一节：**Apache-2.0**（基于 LLVM） | **上游打包瑕疵**：npm `package.json` 的 `license` 字段写 `"ISC"`，且 `files` 列表未包含 `LICENSE.txt`。实际分发必须附 `Apache-2.0` 与 LLVM 许可原文 |
 | LLVM / Clang / LLD | `llvm/llvm-project` `LICENSE.TXT`：**Apache-2.0 WITH LLVM-exception** | 含其 `LICENSE.TXT` 载明的第三方宽松条款 |
 | `@yowasp/runtime@11.0.67` | `YoWASP/runtime-js` `LICENSE.txt`：**ISC** | 已由 esbuild 打包进 `gen/bundle.js` |
 | `nanotar` | npm 元数据：**MIT** | 已打包进 `gen/bundle.js` |
@@ -296,6 +298,8 @@ docker run --rm -v "$PWD/out/sysroot-export:/out" h5box-toolchain:sc1 sh -euxc '
 ---
 
 ## 六、需要项目所有者拍板的事项
+
+> 11-27 定最小可用版先不做：下列各项留到以后要做时再定。
 
 1. **LLVM 版本一致性（22.1.6 vs 23.1.4）**：先接受用现成 `@yowasp/clang`（22.1.6，+assertions，带 28 MiB 无用 WASI 资源）对接工作站 23.1.4 sysroot 做 MVP，还是直接立项在工作站自编精简版 LLVM 23.1.4 Wasm（顺带去掉 `+assertions`、非必要工具与 WASI sysroot，并彻底对齐版本）？
 2. **体积与内存预算**：按需下载 ~30 MiB（解开 ~120 MiB）、盒内峰值内存 ~825–960 MiB（仅在打开 `--js-executables` 且调用编译器时占用）是否可接受？
