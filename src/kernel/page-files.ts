@@ -167,8 +167,25 @@ export class PageFiles {
     return out;
   }
 
+  /**
+   * Throws unless `path` (its symbolic links followed) is a regular file, or, with `absent`, nothing: a directory EISDIR,
+   * anything else EINVAL (a FIFO or a device would keep the call waiting, or never end). Nothing is awaited between
+   * this and the open after it.
+   */
+  private regular(path: string, absent = false): void {
+    let type: PageFileEntry['type'];
+    try {
+      type = typeOf(this.lstat(path, true).mode);
+    } catch (err) {
+      if (absent && err instanceof KError && err.errno === E.NOENT) return;
+      throw err;
+    }
+    if (type === 'directory') throw new KError(E.ISDIR, `${path} is a directory`);
+    if (type !== 'file') throw new KError(E.INVAL, `${path} is not a regular file`);
+  }
+
   async read(path: string, offset: number, length: number): Promise<Uint8Array> {
-    if (typeOf(this.lstat(path, true).mode) === 'directory') throw new KError(E.ISDIR, `${path} is a directory`);
+    this.regular(path);
     const f = await this.open(path, A.O_RDONLY);
     try {
       return (await f.preadAsync(length, offset)).slice();
@@ -178,6 +195,7 @@ export class PageFiles {
   }
 
   async write(path: string, data: Uint8Array, append: boolean): Promise<void> {
+    this.regular(path, true);
     const f = await this.open(path, A.O_WRONLY | A.O_CREAT | (append ? A.O_APPEND : A.O_TRUNC));
     try {
       for (let at = 0; at < data.byteLength; ) at += await f.write(null, data.subarray(at));

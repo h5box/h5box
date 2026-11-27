@@ -122,6 +122,12 @@ describe("a package's page's files (kernel/page-files.ts, Node)", () => {
       ['copy', ['/root/t/src', '/root/t/src-link/in', { recursive: true }], 'EINVAL'],
       ['copy', ['/root/t/src/one', '/root/t/big'], 'EEXIST'],
       ['copy', ['/dev/null', '/root/t/null'], 'EOPNOTSUPP'],
+      // Regular files only (their links followed): a FIFO or a device would keep the call waiting, or never end.
+      ['read', ['/root/t/fifo'], 'EINVAL'],
+      ['write', ['/root/t/fifo', new Uint8Array(1)], 'EINVAL'],
+      ['read', ['/root/t/fifo-link'], 'EINVAL'],
+      ['read', ['/dev/zero'], 'EINVAL'],
+      ['write', ['/dev/null', new Uint8Array(1)], 'EINVAL'],
       ['copy', ['/root/t/none', '/root/t/x'], 'ENOENT'],
       // The page's arguments, checked here.
       ['read', ['relative'], 'EINVAL'],
@@ -136,6 +142,8 @@ describe("a package's page's files (kernel/page-files.ts, Node)", () => {
       ['run', ['ls'], 'EINVAL'],
     ];
     await box.symlink('src', '/root/t/src-link');
+    kernel.vfs.mknod(kernel.hostCtx, kernel.hostCred, kernel.vfs.root, '/root/t/fifo', 0o010644, 0, null);
+    await box.symlink('fifo', '/root/t/fifo-link');
     for (const [op, args, name] of cases) await assert.rejects(call(op, ...args), code(name), `${op} ${JSON.stringify(args).slice(0, 60)}: ${name}`);
   });
 

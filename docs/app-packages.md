@@ -378,7 +378,7 @@ type WebLink =                                 // web.links 被问的：分得�
 - **大文件分块**：每块至多 1 MiB（`FILE_CHUNK`）。`read`、`blob` 一块一块要，`write` 一块一块送（第一块建或截断，其余追加），两边都不握着整个
   文件；`blob()` 把块放进 Blob（浏览器存，不占页面的内存）。内核每次调用重新打开文件，页面走了不留打开的东西。
 - **错误**：`H5BoxError`，`code` 是 errno 的名字（`ENOENT`、`EEXIST`、`ENOTEMPTY`、`EISDIR`、`ENOTDIR`、`EXDEV`、`EROFS`、`EINVAL`、`ENAMETOOLONG`…），
-  `errno` 是数，`message` 同内核的（`ENOENT: …`）。参数不对 `EINVAL`；路径要绝对、没有 NUL、至多 4096 个字符；不在屏幕里（页面直接打开）`EOPNOTSUPP`；包页面里的子框架也有 `window.h5box`，它调的是包的页面，由垫片答 `EOPNOTSUPP`（`refuseFrameCall()`）。
+  `errno` 是数，`message` 同内核的（`ENOENT: …`）。参数不对 `EINVAL`；`read`、`write` 只对普通文件（跟随符号链接之后；`write` 也可以是还没有的），目录 `EISDIR`，FIFO、设备等别的 `EINVAL`（否则调用会一直等着）；路径要绝对、没有 NUL、至多 4096 个字符；不在屏幕里（页面直接打开）`EOPNOTSUPP`；包页面里的子框架也有 `window.h5box`，它调的是包的页面，由垫片答 `EOPNOTSUPP`（`refuseFrameCall()`）。
 - **`Link` 的页面不给**：`Link` 的页面是盒里的服务给的，服务本来就在盒里、要文件自己读；给了它 `window.h5box`，盒里任何一个能起 HTTP 服务、
   被登记成 `Link` 的东西就多了一条经屏幕改整个盒的路，而且是以内核（pid 0、不受授予约束以外的限制）的身份。包是装进那两个目录的（装的人已经能
   写盒），所以给包不多出权限。两层都拦：垫片不定义，屏幕与显示都回 `EPERM`。
