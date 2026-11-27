@@ -606,8 +606,10 @@ sha256 `7bda21b872aa95a1e449284f9e5b0e1c1cb6d47416b0792f92046c57456bc059`。条�
   `GRIDCRAFT_COMMIT` 与 `PATCHES_COMMIT=bfbf718`（含两边全部补丁），`check.sh` 照 WordCraft 核图标、条目与补丁。
 - 发版输入要多：`dl/` 的三个 Git 归档（工作站 `w48-gridcraft/release-inputs/dl/`，`git archive --prefix=<名>-<提交>/ <提交> | gzip -n -6`）与
   `dl/ratex-*-0.1.14/LICENSE`，`wheels/gridcraft.crates.txt`（382 行）、`wheels/gridcraft-cli.crates.txt`（144 行），`h5box-src/{toolchain,h5box}-bfbf718.tar.gz`。
-  没有跑整套出附件；WordCraft 那份 `dl/wordcraft-*.tar.gz` 与同法重做的不逐字节相同（解开后的 tar 在 21.8 MB 处开始不同，原因待查），
-  三个新归档以同法重做为准。
+  WordCraft 那份 `dl/wordcraft-*.tar.gz` 与同法重做的不逐字节相同（解开后的 tar 在 21.8 MB 处开始不同，原因待查），
+  三个新归档以同法重做为准。2026-11-28 在工作站（git 2.43.0）按 `git-src` 行逐个重做：12 个里 8 个与钉的 sha256 相同（GridCraft 的三个、
+  craft-libs b436ae99、storytold-egui f5025284、storytold-winit、winprint、harfbuzz-subset），wordcraft、craft-i18n、craft-fonts、vectorcraft
+  四个不同，`gzip -n -9`、git 自带的 gzip、`tar.umask=0022`、`core.autocrlf=true`、完整克隆都对不上：发版要用 WordCraft 发版输入里原来那四份。
 
 根 `Cargo.toml` 声明 `license = "MIT OR Apache-2.0"`，图标与仓库同许可，不带 `docs/brand/` 商标文件。以下许可均引自上游 `296a4bf9a64a738c255877b546548a8594264092` 原文：
 
@@ -711,9 +713,17 @@ RELEASE_OUT=<出附件的目录> RELEASE_PREV=<上一个带程序包的 release 
   （名字、提交、`Cargo.lock` 的路径；`wheels/<名字>.crates.txt` 是构建输出的链接清单），包里没有许可文件的 crate 要有 `crate-licence` 行（从它仓库里
   `.cargo_vcs_info.json` 所记的那个提交取的许可文件与 sha256，放在 `dl/<crate>-<版本>/`；没点名的照旧让 `stage.sh` 失败）；`THIRD-PARTY.md.in` 加“文件”“组件”“构建记录”的行
   （`check.sh` 也核对“组件”里写的每个 `upstream/` 路径与 sha256 在源码附件里）。
-- 现在的内容是 v0.5.0 的：在 v0.4.0 的 `stage/` 上（`RELEASE_PREV_VERSION` 默认 0.4.0）换 `ffmpeg.wasm`（de5af0a）与 `node.jsexe`，
-  加图形界面的 17 个程序与数据包、21 个桌面文件（程序包 `w10/apps-dk1b.tgz`）；`node.jsexe` 取 070b214 的发版回归生成的那份。
-  v0.4.0 的两个附件由 0b24a77 的这几个脚本出，v0.3.0 的由 ebf2525 的（拿 v0.1.0 的 `stage/` 重跑与 release 上的逐字节相同）。
+- 现在的内容是 v0.5.0 之后那一版的：在 v0.5.0 的 `stage/` 与它旁边的 `archive/` 上（`RELEASE_PREV_VERSION` 默认 0.5.0；上一版
+  omit 行略去的源码在它的 `archive/`，`stage.sh` 同样硬链接进来再按 omit 行移进这一版的 `archive/`），程序包 `w10/apps-sc1g.tgz`；
+  `NODE_COMMIT`、`NODE_SHA256` 仍是 0.5.0 的，发版当天改。v0.5.0 的两个附件由 ab224a2 的这几个脚本出（在 v0.4.0 的 `stage/` 上，
+  程序包 `apps-dk1b.tgz`），v0.4.0 的由 0b24a77 的，v0.3.0 的由 ebf2525 的（拿 v0.1.0 的 `stage/` 重跑与 release 上的逐字节相同）。
+- 预演（工作站 `w48-rel-dry-1/`，2026-11-28，版本号 0.6.0 只作标记；`RELEASE_PREV` 是 v0.5.0 的 `stage/`，程序包 `apps-sc1g.tgz`，`node/` 取
+  9a55f01 那轮回归缓存的三个文件）：按 v0.5.0 时的脚本，`stage.sh` 先停在上一版 `archive/` 里的源码（numpy 等）、再停在 GridCraft 的
+  `Cargo.lock`（取依赖前的补丁加的 craft-browse、craft-dialogs），`check.sh` 查出源码附件 `README.md` 仍指 8cf1947、5a0deae、6ea9ca7 的工具链，
+  另有 bash 4ea7cdc 重编与 `node-amaro.js` 没写进文档：都已改。改后三步 67、24、124 s；程序包附件 179,844,985 字节、`apps/` 146 个文件
+  （= `apps-sc1g.tgz` 的 144 个逐字节相同，加回归构建的 `node.jsexe`、`node-amaro.js`），源码附件 1,244,733,440 字节，`archive/` 165 个文件。
+  输入里缺 7 份 crate 清单（`wgpu-rs-triangle-webgpu`、`-both`、`wgpu-rs-compute`、`wl-copy`、`wl-paste`、`wordcraft`、`wordcraft-cli`，在 WordCraft
+  与 wgpu、剪贴板那几批的构建输出里）与上面四个原来的 Git 归档：预演去掉了这 7 行 `cargo`，`check.sh` 余下 16 条 FAIL 都出在这两件上。
 - 试做（工作站，2026-11-24，按当时 `tools/release` 的脚本与文档；`RELEASE_PREV` 是 v0.4.0 的 `stage/`，程序包 `apps-dk1b.tgz`，`node.jsexe` 仍取
   v0.4.0 用的那份，版本号只作标记）：三步都过（59 s），只出了一遍。程序包附件 114,578,993 字节，889 个文件（`apps/` 115 个）：680 个是 v0.4.0 那份的
   硬链接，209 个是新的（`apps/` 40 个、`LICENSES/` 166 个、三个文档）；源码附件 1,102,172,160 字节，515 个文件：389 个硬链接，126 个新的（`upstream/`
@@ -787,7 +797,7 @@ RELEASE_OUT=<出附件的目录> RELEASE_PREV=<上一个带程序包的 release 
 - 发版当天要人工做的：
   1. 发版的树跑完整套回归（`npm run regress -- full`，程序包就是 `RELEASE_APPS` 那份）之后，把它生成的 `node.jsexe`、`node-amaro.js`、`npm.tar.gz`（`regress:docker`
      缓存的 `programs/<键>/`）放进 `node/`；`stage.sh` 的 `NODE_COMMIT` 改成那棵树的提交、`NODE_SHA256` 改成那份 `node.jsexe` 的 sha256，
-     `h5box-src/` 放那棵树的 `h5box-<提交>.tar.gz`；`tools/toolchain` 在 8f3a273 之后又改过的话，`PATCHES_COMMIT` 改成最后编进程序包的那个提交。
+     `h5box-src/` 放那棵树的 `h5box-<提交>.tar.gz`；`tools/toolchain` 在 `PATCHES_COMMIT`（现在 bfbf718）之后又改过补丁的话，改成最后编进程序包的那个提交。
   2. `RELEASE_APPS` 换成发版回归所用的程序包；它与试做的那份比多了、换了 wheel 或程序时，照上一条改 `components.tsv`、三个文档与输入。
   3. 定日期：`release.sh` 的第二个参数给发版当天（UTC），它是两个附件里每个成员的时间；同样的输入与日期再出一遍，两个附件逐字节相同。
   4. `check.sh` 打出 `CHECK-DONE`（它要 `RELEASE_PREV`：上一版源码附件的每个文件不在这一版里就要在 `archive/`）；release 的 `SHA256SUMS`
