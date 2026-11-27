@@ -18,6 +18,7 @@ import { createModuleWrapBinding } from './esm.ts';
 import { pausable } from './inspector.ts';
 
 const indirectEval = eval;
+const NativeProxy = Proxy;
 /** Runs `code` with `scope`'s properties as the innermost variables (the emulated vm context). */
 const evalInScope = new Function('scope', 'code', 'with (scope) { return eval(code); }') as (scope: object, code: string) => unknown;
 
@@ -187,7 +188,7 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
     if (!proxy) {
       const hidden = new Set<string>();
       const fallback = (k: string | symbol) => typeof k === 'string' && !(k in context) && LANGUAGE_GLOBALS.has(k);
-      proxy = new Proxy(context, {
+      proxy = new NativeProxy(context, {
         get: (t, k) => (fallback(k) ? (k === 'globalThis' ? proxy : (globalThis as AnyObject)[k as string]) : Reflect.get(t, k)),
         has: (t, k) => {
           if (typeof k === 'string' && hidden.has(k)) return false;

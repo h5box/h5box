@@ -5,9 +5,11 @@
 
 import type { Binding } from '../runtime.ts';
 
+const NativeProxy = Proxy;
+
 export function withStandIns(binding: string, implemented: Binding): Binding {
   const standIns = new Map<string, unknown>();
-  return new Proxy(implemented, {
+  return new NativeProxy(implemented, {
     get(target, key) {
       if (key in target || typeof key === 'symbol') return target[key as string];
       let s = standIns.get(key);

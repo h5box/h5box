@@ -8,7 +8,7 @@ import { AT_FDCWD, TCGETS } from '../shared/abi.ts';
 import { hostSkew } from '../shared/channel.ts';
 import { K } from '../shared/kcalls.ts';
 import { utf8Decode, utf8Encode } from './bindings/buffer.ts';
-import { createVersions, sourceLineAt } from './bindings/core.ts';
+import { createVersions, installIntrospection, sourceLineAt } from './bindings/core.ts';
 import { createBindings } from './bindings/index.ts';
 import { loadingWasmAddon } from './bindings/addons.ts';
 import { imageStandins } from './bindings/modules.ts';
@@ -21,6 +21,8 @@ import { Loop } from './loop.ts';
 import { EXIT, NODE_VERSION_STRING, type AnyObject, type Runtime } from './runtime.ts';
 import { adoptError, builtinWrapper, framesHaveFiles, installStackTraces, programColumnsInV8, startProgram } from './stack.ts';
 import { Sys } from './sys.ts';
+
+const NativeProxy = Proxy;
 
 const PER_ISOLATE_SYMBOLS = [
   'fs_use_promises_symbol', 'async_id_symbol', 'handle_onclose', 'no_message_symbol',
@@ -218,7 +220,7 @@ function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void 
 
   const hooks = {
     call: rt.call,
-    ticks: () => bindings.tickCallback?.(),
+    ticks: () => bindings.tickCallback?.call(processObject),
     ticksPending: () => bindings.ticksPending(),
     beforeExit: () => {
       const p = processObject;
@@ -241,8 +243,10 @@ function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void 
   // Engines older than lib/ expects (Node 22's V8, which runs the tests) lack
   // Float16Array, which primordials copy: a stand-in, never used for real.
   if (typeof (globalThis as AnyObject).Float16Array !== 'function') {
+    class Float16Array extends Uint16Array {}
+    Object.defineProperty(Float16Array, 'name', { value: 'Float16Array', configurable: true });
     Object.defineProperty(globalThis, 'Float16Array', {
-      value: class Float16Array extends Uint16Array {},
+      value: Float16Array,
       writable: true,
       configurable: true,
     });
@@ -261,6 +265,9 @@ function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void 
     Object.defineProperty(held, 'length', { value: original.length });
     wasm[name] = held;
   }
+
+  // Track user Proxies and Promises before primordials copy them.
+  installIntrospection(host.queueMicrotask);
 
   // Per-context scripts, then the realm and the bootstrap (node_realm.cc, node.cc).
   const primordials: AnyObject = Object.create(null);
@@ -305,6 +312,8 @@ function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void 
     const brk = cli.options['--inspect-brk'] ? '; --inspect-brk stops on the first line of the main module there' : '';
     sys.call(K.write, 2, utf8Encode(`Debugger: a box has no inspector to listen on; debug with the browser's developer tools, where the program's files are listed by their paths${brk}.\n`));
   }
+  // Clear RegExp legacy static properties polluted during bootstrap.
+  /(?:)/.exec('');
   startProgram();
   rt.call(() => compileBuiltin(ctx.compile, main)(processObject, requireBuiltin, internalBinding, primordials));
   ctx.started();
@@ -325,7 +334,7 @@ function createEnv(env: string[]): AnyObject {
     const i = e.indexOf('=');
     if (i > 0) store[e.slice(0, i)] = e.slice(i + 1);
   }
-  return new Proxy(store, {
+  return new NativeProxy(store, {
     set(target, key, value) {
       if (typeof key === 'symbol') throw new TypeError('Cannot convert a Symbol value to a string');
       target[key] = String(value);
