@@ -109,18 +109,4 @@ describe('direct backend policy', () => {
     assert.equal(await code(b.connect('127.0.0.1', 80, sink, 1024)), 'EPERM');
     assert.equal(await code(b.connect('127.0.0.1', 0, sink, 1024)), 'EPERM');
   });
-
-  it('rotates across allowed addresses of the preferred address family', async () => {
-    const multi = async () => [
-      { address: '10.0.0.1', family: 4 },
-      { address: '93.184.215.14', family: 4 },
-      { address: '93.184.215.15', family: 4 },
-      { address: '2606:4700:4700::1111', family: 6 },
-    ];
-    const b = new DirectBackend({ lookup: multi });
-    assert.deepEqual(
-      [await b.destination('cdn.test', 443), await b.destination('cdn.test', 443), await b.destination('cdn.test', 443)],
-      ['93.184.215.14', '93.184.215.15', '93.184.215.14'],
-    );
-  });
 });

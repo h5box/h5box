@@ -44,7 +44,6 @@ export class DirectBackend implements NetBackend {
   private readonly policy: DestinationPolicy;
   private readonly connectTimeoutMs: number;
   private readonly lookupFn: LookupFn;
-  private nextAddress = 0;
 
   constructor(opts: DirectOptions = {}) {
     this.policy = { allowPrivate: !!opts.allowPrivate, allowNets: opts.allowNets ?? null, ports: opts.ports ?? null };
@@ -70,17 +69,14 @@ export class DirectBackend implements NetBackend {
     return { allowed, refused: all.length - allowed.length };
   }
 
-  /** The address to reach `host` at on `port`: rotating across allowed addresses of the preferred family. Rejects with a NetError. */
+  /** The address to reach `host` at on `port`: the first the policy allows. Rejects with a NetError. */
   async destination(host: string, port: number): Promise<string> {
     if (!(port >= 1 && port <= 65535) || (this.policy.ports && !this.policy.ports.has(port))) {
       throw new NetError('EPERM', `port ${port} is not allowed`);
     }
     const { allowed, refused } = await this.addresses(host);
     if (!allowed[0]) throw refused ? new NetError('EPERM', `${host} is not an allowed destination`) : new NetError('EHOSTUNREACH', host);
-    // Spread bursts across a multi-homed host's same-family records (e.g. CDN edges) without mixing IPv6 into IPv4-first.
-    const family = isIP(allowed[0]);
-    const sameFamily = allowed.filter((a) => isIP(a) === family);
-    return sameFamily[this.nextAddress++ % sameFamily.length];
+    return allowed[0];
   }
 
   async connect(host: string, port: number, sink: NetSink, window: number): Promise<NetConnection> {
