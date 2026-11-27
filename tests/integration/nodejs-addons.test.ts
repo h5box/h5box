@@ -130,7 +130,7 @@ describe('Tailwind CSS 4 with Vite in a box', {
   const { sh, boxTree } = appTools(() => ({ box, kernel }));
 
   it('installs it as its docs say (npm picks oxide\'s and rolldown\'s wasm32-wasi builds) and builds what native Node builds', async () => {
-    const install = await sh('npm install tailwindcss@4.3.5 @tailwindcss/vite@4.3.5 vite@8.3.8 --no-audit --no-fund && ls node_modules/@tailwindcss node_modules/@rolldown');
+    const install = await sh('npm install tailwindcss@4.3.5 @tailwindcss/vite@4.3.5 vite@8.4.0 --no-audit --no-fund && ls node_modules/@tailwindcss node_modules/@rolldown');
     assert.equal(install.code, 0, install.out);
     assert.match(install.out, /^oxide-wasm32-wasi$/m);
     assert.match(install.out, /^binding-wasm32-wasi$/m);

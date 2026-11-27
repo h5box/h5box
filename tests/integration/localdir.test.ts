@@ -18,6 +18,7 @@ import { bootH5Box, hostDirVolumeStore, installTree, mount, mountImage, run, unm
 import { injectRestarts } from '../../src/kernel/fs/extfs.ts';
 import { fakeDirHandle, installFakeObserver } from './dir-handle.ts';
 import { LOCALDIR_CASES } from './localdir-cases.ts';
+import { fetchNpmCache } from '../../tools/nodejs/fetch-fixtures.mjs';
 import { APPS_DIR, bootRootfs, hasApp, hasNode, rootfsImage, type TestKernel } from './helpers.ts';
 
 const ENV = { HOME: '/root', PATH: '/usr/local/bin:/usr/bin:/bin', TERM: 'dumb' };
@@ -166,8 +167,7 @@ describe('a directory of the user\'s disk, mounted (Node)', { skip: NO_BUSYBOX }
   });
 
   // npm ci of a real project (the `vite-react-ts` fixture's lockfile: create-vite's react-ts template) from a cache
-  // npm on this machine fills: once with node_modules in the box's memory, once on the disk.
-  const cacheDir = join(root, 'node_modules/.cache/h5box-localdir-npm');
+  // npm on this machine fills (fetchNpmCache): once with node_modules in the box's memory, once on the disk.
   const npmMissing = !hasNode()
     ? 'needs demo/apps/node.jsexe'
     : !existsSync(join(APPS_DIR, 'npm.tar.gz'))
@@ -179,12 +179,7 @@ describe('a directory of the user\'s disk, mounted (Node)', { skip: NO_BUSYBOX }
   let npmCached = false;
   const npmCache = (): void => {
     if (npmCached) return;
-    if (!existsSync(join(cacheDir, '_cacache'))) {
-      const work = temp();
-      for (const f of ['package.json', 'package-lock.json']) cpSync(join(fixture, f), join(work, f));
-      execFileSync('npm', ['ci', '--cache', cacheDir, '--cpu=wasm32', '--os=linux', '--ignore-scripts', '--no-audit', '--no-fund'], { cwd: work, stdio: 'ignore' });
-    }
-    installTree(t.kernel, join(cacheDir, '_cacache'), '/root/.npm/_cacache');
+    installTree(t.kernel, join(fetchNpmCache(), '_cacache'), '/root/.npm/_cacache');
     npmCached = true;
   };
   /** A project directory of the fixture's (package.json, its lockfile, a source file). */

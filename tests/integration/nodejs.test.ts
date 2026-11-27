@@ -400,6 +400,66 @@ describe('Node.js runtime', { skip }, () => {
       pid: true,
     });
   });
+
+  it('streams WebAssembly.compileStreaming and instantiateStreaming from box Response objects', async () => {
+    const r = await node(['/tmp/wasm-streaming.mjs'], {
+      '/tmp/wasm-streaming.mjs': `
+        // Minimal module: (import "e" "x" (func $x (result i32))) (func (export "f") (result i32) call $x i32.const 1 i32.add)
+        const wasm = new Uint8Array([
+          0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+          0x01, 0x05, 0x01, 0x60, 0x00, 0x01, 0x7f,
+          0x02, 0x07, 0x01, 0x01, 0x65, 0x01, 0x78, 0x00, 0x00,
+          0x03, 0x02, 0x01, 0x00,
+          0x07, 0x05, 0x01, 0x01, 0x66, 0x00, 0x01,
+          0x0a, 0x09, 0x01, 0x07, 0x00, 0x10, 0x00, 0x41, 0x01, 0x6a, 0x0b,
+        ]);
+        const headers = { 'Content-Type': 'application/wasm' };
+        const mod = await WebAssembly.compileStreaming(new Response(wasm, { headers }));
+        const multi = new ReadableStream({
+          start(c) {
+            c.enqueue(wasm.subarray(0, 12));
+            c.enqueue(wasm.subarray(12, 27));
+            c.enqueue(wasm.subarray(27));
+            c.close();
+          },
+        });
+        const inst = await WebAssembly.instantiateStreaming(Promise.resolve(new Response(multi, { headers })), { e: { x: () => 41 } });
+        const catchCode = async (p) => { try { await p; return 'ok'; } catch (e) { return e.code || e.name; } };
+        const unread = new Response(wasm, { headers });
+        const used = new Response(wasm, { headers });
+        await used.arrayBuffer();
+        // Unresolved source must not keep the event loop alive.
+        WebAssembly.compileStreaming(new Promise(() => {}));
+        console.log(JSON.stringify({
+          names: [WebAssembly.compileStreaming.name, WebAssembly.compileStreaming.length, WebAssembly.instantiateStreaming.name, WebAssembly.instantiateStreaming.length],
+          mod: mod instanceof WebAssembly.Module,
+          instMod: inst.module instanceof WebAssembly.Module,
+          val: inst.instance.exports.f(),
+          notResp: await catchCode(WebAssembly.compileStreaming(123)),
+          badMime: await catchCode(WebAssembly.compileStreaming(new Response(wasm, { headers: { 'Content-Type': 'text/plain' } }))),
+          notOk: await catchCode(WebAssembly.compileStreaming(new Response(wasm, { status: 404, headers }))),
+          used: await catchCode(WebAssembly.compileStreaming(used)),
+          empty: await catchCode(WebAssembly.compileStreaming(new Response(null, { headers }))),
+          badChunk: await WebAssembly.compileStreaming(new Response(new ReadableStream({ start(c) { c.enqueue('x'); c.close(); } }), { headers }))
+            .catch((e) => [e.code, e.message]),
+          badImports: await WebAssembly.instantiateStreaming(unread, 5).catch((e) => [e.name, e.message, unread.bodyUsed]),
+        }));
+      `,
+    });
+    assert.deepEqual(JSON.parse(r.stdout), {
+      names: ['compileStreaming', 1, 'instantiateStreaming', 1],
+      mod: true,
+      instMod: true,
+      val: 42,
+      notResp: 'ERR_INVALID_ARG_TYPE',
+      badMime: 'ERR_WEBASSEMBLY_RESPONSE',
+      notOk: 'ERR_WEBASSEMBLY_RESPONSE',
+      used: 'ERR_WEBASSEMBLY_RESPONSE',
+      empty: 'CompileError',
+      badChunk: ['ERR_INVALID_ARG_TYPE', 'chunk must be an ArrayBufferView or an ArrayBuffer'],
+      badImports: ['TypeError', 'WebAssembly.instantiateStreaming(): Argument 1 must be an object', false],
+    });
+  });
 });
 
 describe('Node.js runtime in the default system', { skip: skip || (!hasApp('busybox') && 'needs BusyBox') }, () => {
