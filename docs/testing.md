@@ -473,6 +473,7 @@ relay；新线程把别的线程的广播当成起动消息；`docs/architecture
 | a46ae94（exehead 分支：amaro 单独成 `node-amaro.js`、内核不再认尾段；按 `affected` 的计划：单元 15 个文件、集成 88 个，Chromium 与 Firefox 全部步骤，计划里没有不带程序包的一道；程序包 `apps-sc1g.tgz`） | 本机：过 | 14：247/0 | 675：1318/0（跳过 2） | 569：393/0（跳过 1，Chromium 153.0.8010.12） | 450：357/0（跳过 25，Firefox 155.0） | 没跑 | 不在计划里 | 工作站 787 | 无 |
 | 64b7a06（合入静止 GL 与 WebGPU 窗口截图：分支的 a2492cd 经两次合 main（34d9e51、7088a6d、5b4ad33），审查时 GL 改成颜色缓冲轮换（原做法每帧多一次整帧拷贝，软件渲染下 1280×800 每帧多约 8~15 ms）、补同一次交换几路截图与共用上下文的单元测试、静止截图的浏览器检查并进已有步骤不再等 3 秒、GridCraft 不再拨指针；按 `affected` 的计划：单元 12 个文件、集成 88 个，Chromium 与 Firefox 全部步骤，不带程序包 4 个步骤文件；程序包 `apps-sc1g.tgz`） | 本机：过 | 14：385/0（跳过 1） | 667：1318/0（跳过 2） | 562：392/0（跳过 2，Chromium 153.0.8010.12） | 430：356/0（跳过 26，Firefox 155.0） | 没跑 | 1.8：3/0（跳过 30） | 工作站 760 | 无；撤掉产品修复的一轮（只跑这 4 个步骤文件）GL 与 WebGPU 页面一步、egui-webgpu-demo 静止一步、Firefox 的 GridCraft frame 一例败 |
 | 9a55f01（多重采样的颜色缓冲轮换在真 WebGL 2 上执行一次：`95-display-gl` 加一步，页面里直接驱动 `GlesContext`（samples 4），只加测试与文档；按 `affected` 的计划：单元 2 个文件，Chromium、Firefox、不带程序包各 `95-display-gl`；程序包 `apps-sc1g.tgz`） | 本机：过 | 5.1：52/0 | 不在计划里 | 21：12/0（跳过 33，Chromium 153.0.8010.12） | 37：12/0（跳过 33，Firefox 155.0） | 没跑 | 1.3：3/0（跳过 27） | 工作站 59 | 无；新的一步 Chromium 199 ms、Firefox 392 ms |
+| d467059（合入 desktop_input 按序：分支的 21a6229 的 `sync`（动作之间等程序回 `pong` 并提交一次窗口表面，至多 500 ms，远程透传），审查改成：agent 的可见 ASCII 由合成器逐键按（照顾 CapsLock，`desktop.ts` 与 main 相同），经输入法提交了文字的一批等两次提交（craft-libs 在输入法提交后的下一遍吞回车等键），等不到 `pong` 记日志，按序用例并进共用的 Python 客户端；合了 main 到 7d6df35；撤掉 `sync`、第二次提交、逐键按时各自的用例败。单核诊断（页面模式）：强制走输入法只等一次提交时，同一串名字里有的必败、有的必过（两种浏览器与各轮一致，中文的“汇总.xlsx”也败），等两次全过；GridCraft 第二次提交比第一次晚 Chromium 120–133 ms、Firefox 68–87 ms；foot 输入法文字后只画一帧，`[键入中文, Return]` 802 对 306 ms；按 `affected` 的计划：单元 14 个文件、集成 18 个文件、Chromium 与 Firefox 各 32 个步骤文件、不带程序包 1 个；程序包 `apps-sc1g.tgz`） | 本机：过 | 11：376/0（跳过 1） | 64：238/0 | 240：171/0（跳过 34，Chromium 153.0.8010.12） | 149：137/0（跳过 58，Firefox 155.0） | 没跑 | 1.4：3/0（跳过 27） | 工作站 281 | 无。更早一轮 b620d79 Chromium `99-display-webwin` 败 1 次、单独复跑过，记在下面的偶发清单 |
 
 Firefox 里本地目录的 1000 个文件（`76-localdir`，11-22，修在回归的容器上）：持久卷第 1 步的门槛（7cd4087，按改动）里这一步超过
 300 s 的时限，下一步因为它留下的循环还在写而多出一个目录；合入之前的树（07cdd6a）用同一份计划、同样的分核再跑，败在同一处，
@@ -880,6 +881,10 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
   `to('page')` 前面（frame 随后误答 `taken`，嵌入方拿回焦点），或抢在排着队的 `blur` 前面（`focus()` 当成没事，`blur` 随后清掉焦点）。改法见
   [desktop.md](desktop.md) 网页窗口“键盘交接”（7002b50 合入）。2 核云主机加 `stress-ng --cpu 2` 循环：Firefox 的聚焦循环改前 10 遍败 8、改后
   30 遍全过，整个步骤文件 5 遍全过；Chromium 的两种乱序用探针压出（改前必败），改后 10/10、4/4，`92-display-foot` 5 遍全过。
+- 没查清（Chromium）：`99-display-webwin` frame 模式的“pages that focus themselves while the user types in the embedder's own
+  input …”败 1 次（11-28，门槛 b620d79，各道同时跑）：`after the screen had the keyboard: no key in the page (it got "jklmnop")`
+  ——屏幕拿过键盘再还给嵌入方的输入框之后，用户打的 7 个键进了自己拿焦点的页面（Chromium 的 frame 至多容 1 个）。那一批只在这条
+  路上多了对空集合的一次遍历，与它无关；单独复跑这个文件 19/0。再出现时先看键盘交接的纪元号与 `taken` 的先后。
 - 没查清（WebKit，只作记录）：`99-display-webwin` 页面模式的“what an agent starts while the user types in foot opens under it and gets no key”
   败 1 次（11-25，303de82 的记录轮，显示的 18 个步骤文件加 `56-frame-reach`、八片同时跑）：foot 收到的少了一个 `h`。
   同一代码只跑这一个步骤文件两轮、2bd6e5c 两轮都过。那一批的改动在页面模式下不起作用（没有嵌入方的端口）。

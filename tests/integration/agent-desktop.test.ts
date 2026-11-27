@@ -299,4 +299,55 @@ describe('agent: the desktop tools', { skip: !ready && 'needs python3 and python
       }
     }
   });
+
+  it('gives each action of one desktop_input call a frame of its own (two after an input method\'s text): a shortcut then text, a click then Chinese, Return after text, here and across a connection', async () => {
+    // The client's --order field takes a frame's input out of order, as craft-libs' text_adapter.rs does (the input
+    // method's commits before edit shortcuts): Ctrl+A and text in one frame append the text instead of replacing it.
+    const started = await manage(kit, { action: 'run', command: 'python3 /tmp/wl.py order-editor org.test.order 40 30 ffffff --text-input --order' });
+    const winId = Number(/New: window (\d+) "order-editor"/.exec(started.content)?.[1]);
+    assert.ok(winId, started.content);
+    const orderJob = Number(/job (\d+)/.exec(started.content)![1]);
+    const seen = { text: '' };
+    await printed(kit, orderJob, /^ti enter$/m, seen);
+    const { hub, page, remote } = await serveWith(['shell', 'jobs', 'read', 'display']);
+    let otherId = 0;
+    try {
+      // Local: Ctrl+A followed immediately by non-ASCII (IME) type replaces old.xlsx (not old.xlsx报表.xlsx).
+      const r2 = await input(kit, { actions: [{ type: 'key', keys: 'ctrl+a' }, { type: 'type', text: '报表.xlsx' }] });
+      assert.equal(r2.isError, false, r2.content);
+      await printed(kit, orderJob, /^buf=报表\.xlsx$/m, seen);
+
+      // Remote: Ctrl+A, type, Ctrl+A, type in a single call ends with beta alone (not alphabeta).
+      const r3 = await input(remote, {
+        actions: [{ type: 'key', keys: 'ctrl+a' }, { type: 'type', text: 'alpha' }, { type: 'key', keys: 'ctrl+a' }, { type: 'type', text: 'beta' }],
+      });
+      assert.equal(r3.isError, false, r3.content);
+      await printed(kit, orderJob, /^buf=beta$/m, seen);
+
+      // A click that gives it the keyboard, then Chinese: it enables its input method only once it has had that frame.
+      assert.equal((await manage(kit, { action: 'move', window: winId, x: 600, y: 400 })).isError, false);
+      const other = await manage(kit, { action: 'run', command: 'python3 /tmp/wl.py other org.test.other 40 30 ffffff' });
+      otherId = Number(/New: window (\d+) "other"/.exec(other.content)?.[1]);
+      assert.ok(otherId, other.content);
+      await look(kit, { action: 'screenshot' });
+      const r4 = await input(kit, { actions: [{ type: 'click', x: 610, y: 410 }, { type: 'type', text: '中文' }] });
+      assert.equal(r4.isError, false, r4.content);
+      await printed(kit, orderJob, /^buf=beta中文$/m, seen);
+
+      // Return after the input method's text: it waits a frame more, past the one where the field drops Return.
+      const r5 = await input(kit, { actions: [{ type: 'key', keys: 'ctrl+a' }, { type: 'type', text: '报表.xlsx' }, { type: 'key', keys: 'Return' }] });
+      assert.equal(r5.isError, false, r5.content);
+      await printed(kit, orderJob, /^submit=报表\.xlsx$/m, seen);
+      // Return after visible ASCII: typed as keys, there is no commit for it to be taken as confirming.
+      const r6 = await input(kit, { actions: [{ type: 'key', keys: 'ctrl+a' }, { type: 'type', text: 'plain.txt' }, { type: 'key', keys: 'Return' }] });
+      assert.equal(r6.isError, false, r6.content);
+      assert.doesNotMatch(await printed(kit, orderJob, /^submit=plain\.txt$/m, seen), /^commit "plain\.txt"$/m);
+    } finally {
+      await page.close();
+      hub.close();
+      if (otherId) await manage(kit, { action: 'close', window: otherId });
+      await manage(kit, { action: 'close', window: winId });
+      await look(kit, { action: 'wait', until: 'closes', window: winId, timeout_ms: 20000 });
+    }
+  });
 });

@@ -864,7 +864,7 @@ export class RemoteDisplay implements DisplayOps {
     return { area: r.area, output: r.output, windows: r.windows, image: received('the screenshot', await bytes!, options) };
   }
   input(events: InputEvent[], options: InputOptions): Promise<void> {
-    return this.kit.call('display.input', { events, ...(options.output ? { output: options.output } : {}) });
+    return this.kit.call('display.input', { events, ...(options.output ? { output: options.output } : {}), ...(options.sync ? { sync: true } : {}) });
   }
   update(id: number, change: WindowChange, options: InputOptions): Promise<void> {
     return this.kit.call('display.update', { window: id, change, ...(options.output ? { output: options.output } : {}) });

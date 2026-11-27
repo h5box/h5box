@@ -36,3 +36,23 @@ export function keyFor(ch: string): { code: string; shift: boolean } | null {
   if (Object.hasOwn(PLAIN, ch)) return { code: PLAIN[ch], shift: false };
   return Object.hasOwn(SHIFTED, ch) ? { code: SHIFTED[ch], shift: true } : null;
 }
+
+/** Text an agent's input types key by key, as a keyboard does: printable ASCII alone (no control characters). */
+export const VISIBLE_ASCII = /^[\x20-\x7e]+$/;
+
+/**
+ * Key events typing `text` on the US keymap (Shift around a shifted character; with `capsLock`, around a letter that
+ * is not one), or null when a character has no key.
+ */
+export function typedKeys(text: string, capsLock = false): { type: 'key'; key: string; pressed: boolean }[] | null {
+  const out: { type: 'key'; key: string; pressed: boolean }[] = [];
+  for (const ch of text) {
+    const k = keyFor(ch);
+    if (!k) return null;
+    const shift = k.shift !== (capsLock && /^[a-z]$/i.test(ch));
+    if (shift) out.push({ type: 'key', key: 'ShiftLeft', pressed: true });
+    out.push({ type: 'key', key: k.code, pressed: true }, { type: 'key', key: k.code, pressed: false });
+    if (shift) out.push({ type: 'key', key: 'ShiftLeft', pressed: false });
+  }
+  return out;
+}

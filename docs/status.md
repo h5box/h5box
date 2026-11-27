@@ -236,8 +236,9 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
 - **报告的内存是个设定值。** `free`、`/proc/meminfo`、`sysinfo` 报告的总量默认 2 GiB，可用启动选项 `memory` 改；它本身不限制什么，要真的限制用 `boot({ limits: { memoryBytes } })`（报告的总量取两者较小的）。
 - **资源上限的限制**：内存到顶时只让分配失败，不杀进程；默认只限进程数和任务数，跑不可信的负载要同时设 `memoryBytes`（Node 宿主下 fork 炸弹的内存没有别的兜底）；浏览器里量不到 JS 可执行文件（Node）的堆，只有 Node 宿主能给它设堆上限；文件字节只计内存文件系统里 box 自己写的。
 - **agent 工具的限制**：shell 会话的输出不是终端（vim、less、top 不能在 bash 工具里用），要 bash 或 BusyBox 的 shell；远程通道拥塞时输出事件会丢一部分（最终结果完整），断线时被打断的调用结局未知；开着 exec、shell 或 jobs 时，路径限制不构成边界；grep 的正则是 JavaScript 的，没有防回溯，构造的行或很长的行会让一次匹配算上数秒，时间上限要等这一行算完才生效（见 [agent.md](agent.md) 的已知限制）；超过形状上限的通配被拒绝，要模型拆开重试；广域网上没量过。
-- **同一次 `desktop_input` 里文字可能先于快捷键**：`type` 的文字不走按键，紧跟在 `ctrl+a` 后时会先到。复现：GridCraft 的选择框里
-  点“File name”框，一次发 `ctrl+a` 与 `type`，文字接在原文后面而不是替换。`99-display-gridcraft.mjs` 在两者之间加 300 ms 的 `wait`。
+- **`desktop_input` 动作之间的等待有上限**：一次调用里前一个动作发完，等程序回 `xdg_wm_base.ping` 并出一帧（经输入法提交了文字
+  的出两帧）再发下一个，至多 500 ms：动作后不重画的程序每个动作多等 500 ms，输入法文字后只画一帧的程序（如 foot）等满 500 ms；一帧超过
+  500 ms 的程序照样往下做，前后动作可能落进同一帧而乱序。见 [display.md](display.md) 的 `input()` 与 `sync`。
 - **BusyBox 里还不能用的**：`logread` 和 `syslogd -C`（要共享内存）、`ip` 系列（要 netlink）、`ifconfig`、`init`；需要设备的 `hwclock`、`lspci`、`fdisk`；需要 ICMP 的 `ping`。`wget` 访问 https 用的是 BusyBox 自带的 TLS，不校验证书（要校验用 curl）。另有 58 个选项没有编进去（硬件、控制台、网卡相关）。
 - **bash 的限制**：`time` 的 user 时间是近似值；`printf` 内建命令用 double 而不是 long double。
 - **Python 的限制**：`multiprocessing` 里要共享内存的 `Value`、`Array`、`shared_memory`、`Barrier` 不能用，其余（三种启动方式下的 `Pool`、`Queue`、锁、`Manager`）可用；经 C 代码的深递归（很深的嵌套 JSON、递归的 `__repr__`）在浏览器里几百层就以 `SIGSEGV` 结束进程而不是抛 `RecursionError`，纯 Python 递归不受影响；没有 `ctypes`。
@@ -318,6 +319,8 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
   `build-craft.sh` 三处泛化（WordCraft 不变），6 条补丁，内置选择框用 craft-libs 的 `craft-dialogs`。sc1 上预处理后桌面版 25.1 MB（gzip 9.4 MB）、
   CLI 10.1 MB，都不导入 fork、不过 Asyncify；首帧 Chromium 0.77–0.97 s、Firefox 0.76–0.96 s，空闲 0 CPU，线性内存 27–29 MiB。
   进程序包 `w10/apps-sc1g.tgz`，回归默认改用它（门槛 1bf7458 全过之后），发版待定。
+- 以后统一考虑 `desktop_input` 的 `type` 的语义（11-28 定，现在不做）：`\t`、`\n` 这类控制字符算什么；用临时键表打任意
+  文字，顺带去掉“只收键盘的程序打不了中文”的限制。
 - 方向（项目所有者 11-27 定）：先做兼容与稳定。三份任务书交 Gemini 的云端会话（可同时开多个；不连工作站，只改 TypeScript 一侧，
   查出要重编 C 的问题交回主会话）：Node 自带的测试集（[tasks/compat-node-tests.md](tasks/compat-node-tests.md)，五条道）、真实的 npm 负载
   （[tasks/compat-npm-workloads.md](tasks/compat-npm-workloads.md)，四条道）、CPython 自带的测试集

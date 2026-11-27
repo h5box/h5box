@@ -2968,6 +2968,55 @@ describe('display: text input (zwp_text_input_v3)', () => {
     return { c, ids, w, tis, ti: tis[0], seen, enable };
   }
 
+  it("types an agent's printable ASCII as keys, with Shift as the Caps Lock asks; other text and the embedder's go to the input method", async () => {
+    const { host, display } = start({ width: 200, height: 200 });
+    // No program with the keyboard (a web window's, or none): as the embedder's, keys to nobody, "中" no key types.
+    display.input([{ type: 'text', text: 'ab' }], { source: 'agent' });
+    assert.throws(() => display.input([{ type: 'text', text: '中' }], { source: 'agent' }), { errno: 22, message: /no key types "中"/ });
+    const a = await typing(host);
+    await a.enable();
+    await a.seen();
+    // KeyA 30, KeyB 48, ShiftLeft 42, Tab 15, CapsLock 58.
+    display.input([{ type: 'text', text: 'aB' }], { source: 'agent' });
+    assert.deepEqual(await a.seen(), ['key(30,1)', 'key(30,0)', 'key(42,1)', 'key(48,1)', 'key(48,0)', 'key(42,0)']);
+    display.input([{ type: 'text', text: 'a\tb' }], { source: 'agent' });
+    display.input([{ type: 'text', text: 'ab' }]);
+    assert.deepEqual((await a.seen()).filter((e) => e.startsWith('commit_string')), ['commit_string(a\tb)', 'commit_string(ab)']);
+    display.input([{ type: 'key', key: 'CapsLock', pressed: true }, { type: 'key', key: 'CapsLock', pressed: false }]);
+    await a.seen();
+    display.input([{ type: 'text', text: 'aB' }], { source: 'agent' });
+    assert.deepEqual(await a.seen(), ['key(42,1)', 'key(30,1)', 'key(30,0)', 'key(42,0)', 'key(48,1)', 'key(48,0)']);
+  });
+
+  it("syncs input that committed text through a text input on a second window commit, within the same bound", async () => {
+    const { host, display } = start({ width: 200, height: 200 });
+    const a = await typing(host);
+    await a.enable();
+    await a.seen();
+    const answer = async () => {
+      await tick();
+      const ping = a.c.events().findLast((e) => e.id === a.ids.wm && e.name === 'ping');
+      assert.ok(ping);
+      a.c.request(a.ids.wm, 'pong', [ping.args[0]]);
+      a.c.request(a.w.surface, 'commit');
+      await tick();
+    };
+    let resolved = false;
+    const synced = display.input([{ type: 'text', text: '中' }], { sync: true }).then(() => (resolved = true));
+    await answer();
+    assert.equal(resolved, false, 'one commit after an input method\'s text is not enough');
+    a.c.request(a.w.surface, 'commit');
+    await synced;
+    // A client that draws once only: waited for no longer than the bound.
+    const t = performance.now();
+    const once = display.input([{ type: 'text', text: '文' }], { sync: true });
+    const alive = setTimeout(() => {}, 5000); // the bound's timer is unref'd
+    await answer();
+    await once;
+    clearTimeout(alive);
+    assert.ok(performance.now() - t >= 400, 'waited for a second commit until the bound');
+  });
+
   it('follows the keyboard: enter and leave; preedit and commit to the one enabled, with done serials that count its commits', async () => {
     const { host, display } = start({ width: 200, height: 200 });
     const a = await typing(host);
@@ -4223,6 +4272,111 @@ describe("display: an agent's new windows while the user operates (docs/display.
       assert.equal(s.stack().at(-1)![1], true);
     } finally {
       s.close();
+    }
+  });
+});
+
+describe('display: synced input (InputOptions.sync)', () => {
+  it('sends xdg_wm_base.ping with the batch and waits until pong is followed by a window surface commit', async () => {
+    const { host, display } = start({ width: 200, height: 200 });
+    const c = await connect(host);
+    const ids = await c.setup();
+    const kb = c.id('wl_keyboard');
+    c.request(ids.seat, 'get_keyboard', [kb]);
+    const w = await c.window(host, ids, 40, 30, solid(40, 30, RED));
+    // Also create a cursor surface to ensure cursor commits do not satisfy the frame sync.
+    const cursor = c.id('wl_surface');
+    c.request(ids.compositor, 'create_surface', [cursor]);
+    const ptr = c.id('wl_pointer');
+    c.request(ids.seat, 'get_pointer', [ptr]);
+    c.events();
+
+    let resolved = false;
+    const synced = display.input(
+      [{ type: 'key', key: 'ControlLeft', pressed: true }, { type: 'key', key: 'KeyA', pressed: true }, { type: 'key', key: 'KeyA', pressed: false }, { type: 'key', key: 'ControlLeft', pressed: false }],
+      { source: 'agent', sync: true },
+    ).then(() => {
+      resolved = true;
+    });
+    await tick();
+    const sent = c.events();
+    const ping = sent.find((e) => e.id === ids.wm && e.name === 'ping');
+    assert.ok(ping, `expected xdg_wm_base.ping in batch: ${JSON.stringify(sent.map((e) => `${e.iface}.${e.name}`))}`);
+    const lastKey = sent.findLastIndex((e) => e.id === kb && (e.name === 'key' || e.name === 'modifiers'));
+    const pingAt = sent.indexOf(ping);
+    assert.ok(pingAt > lastKey, 'ping is sent after the input events');
+    assert.equal(resolved, false, 'waits before pong');
+
+    // A stale window commit arriving BEFORE pong must not resolve sync.
+    c.request(w.surface, 'commit');
+    await tick();
+    assert.equal(resolved, false, 'commit before pong does not resolve');
+
+    // Pong alone (e.g., winit waiting for a frame callback before running RedrawRequested) must not resolve sync yet.
+    c.request(ids.wm, 'pong', [ping.args[0]]);
+    await tick();
+    assert.equal(resolved, false, 'pong alone does not resolve before the window commits');
+
+    // A non-window surface commit after pong does not resolve sync.
+    c.request(cursor, 'commit');
+    await tick();
+    assert.equal(resolved, false, 'non-window commit does not resolve');
+
+    // Window surface commit after pong resolves sync immediately.
+    c.request(w.surface, 'commit');
+    await synced;
+    assert.equal(resolved, true);
+
+    // Invalid sync option is rejected.
+    assert.throws(() => display.input([], { sync: 'yes' as never }), { errno: 22 });
+  });
+
+  it('wakes sync immediately when the client disconnects or the user takes over, and bounds silence by timeout', async () => {
+    const { host, display, logs } = start({ width: 200, height: 200 });
+    const p = attachPage(display);
+    try {
+      const c = await connect(host);
+      const ids = await c.setup();
+      await c.window(host, ids, 40, 30, solid(40, 30, RED));
+      c.events();
+
+      // User input wakes pending sync immediately without waiting for timeout.
+      const t0 = performance.now();
+      const s1 = display.input([{ type: 'key', key: 'KeyA', pressed: true }, { type: 'key', key: 'KeyA', pressed: false }], { source: 'agent', sync: true });
+      await tick();
+      p.fromPage({ type: 'input', events: [{ type: 'pointer', x: 5, y: 5 }] });
+      await s1;
+      assert.ok(performance.now() - t0 < 200, 'user takeover wakes sync promptly');
+
+      // Client disconnect wakes pending sync immediately (use non-agent call so quiet time does not block).
+      const t1 = performance.now();
+      const s2 = display.input([{ type: 'key', key: 'KeyB', pressed: true }, { type: 'key', key: 'KeyB', pressed: false }], { sync: true });
+      await tick();
+      c.conn.close();
+      await s2;
+      assert.ok(performance.now() - t1 < 200, 'client disconnect wakes sync promptly');
+
+      // Silent client that never answers ping resolves cleanly after timeout without hanging.
+      const silent = await connect(host, 8);
+      const sIds = await silent.setup();
+      await silent.window(host, sIds, 40, 30, solid(40, 30, BLUE));
+      silent.events();
+      const t2 = performance.now();
+      await display.input([{ type: 'key', key: 'KeyC', pressed: true }, { type: 'key', key: 'KeyC', pressed: false }], { sync: true });
+      assert.ok(performance.now() - t2 >= 200, 'waited for silent client until timeout');
+      assert.equal(logs.filter((m) => /process 8\) did not answer a ping within 500 ms; the input goes on/.test(m)).length, 1, logs.join('\n'));
+
+      // A program that answers but does not draw again: waits as long, says nothing.
+      const s3 = display.input([{ type: 'key', key: 'KeyD', pressed: true }, { type: 'key', key: 'KeyD', pressed: false }], { sync: true });
+      await tick();
+      const ping = silent.events().findLast((e) => e.id === sIds.wm && e.name === 'ping');
+      assert.ok(ping);
+      silent.request(sIds.wm, 'pong', [ping.args[0]]);
+      await s3;
+      assert.equal(logs.filter((m) => m.includes('did not answer a ping')).length, 1, logs.join('\n'));
+    } finally {
+      p.close();
+      display.detach();
     }
   });
 });

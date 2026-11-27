@@ -330,4 +330,23 @@ describe('agent: the desktop tools', () => {
       [true, CLAUDE_COMPUTER_HALT],
     ]);
   });
+
+  it('syncs each action but the last with the next one in one desktop_input call', async () => {
+    const { ops, sent } = fakeDisplay({ width: 1280, height: 800, scale: 1 });
+    const kit = new FakeKit(ops);
+    await runTool(kit, 'desktop_look', { action: 'windows' });
+
+    const r1 = await runTool(kit, 'desktop_input', { actions: [{ type: 'key', keys: 'ctrl+a' }, { type: 'type', text: '报表.xlsx' }] });
+    assert.equal(r1.isError, false, r1.content);
+    assert.deepEqual(sent.map((s) => s.options.sync ?? false), [true, false]);
+    assert.deepEqual(sent[1].events, [{ type: 'text', text: '报表.xlsx' }]);
+
+    // No sync on move, before explicit wait, or on a single/last action.
+    sent.length = 0;
+    const r3 = await runTool(kit, 'desktop_input', {
+      actions: [{ type: 'move', x: 10, y: 10 }, { type: 'key', keys: 'a' }, { type: 'wait', ms: 0 }, { type: 'key', keys: 'b' }],
+    });
+    assert.equal(r3.isError, false, r3.content);
+    assert.deepEqual(sent.map((s) => s.options.sync ?? false), [false, false, false]);
+  });
 });

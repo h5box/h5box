@@ -530,11 +530,12 @@ function displayOf(c: Ctx): DisplayOps {
 
 /** The server's call is an agent's, whatever it says; with the output its coordinates were worked out for, if it gives one. */
 function agentOptions(a: Args): InputOptions {
+  const sync = a.sync === true ? { sync: true } : {};
   const output = a.output;
-  if (output === undefined || output === null) return { source: 'agent' };
+  if (output === undefined || output === null) return { source: 'agent', ...sync };
   if (typeof output !== 'object' || Array.isArray(output)) throw new RemoteError('invalid', 'output must be { width, height, scale }');
   const { width, height, scale } = output as Record<string, unknown>;
-  return { source: 'agent', output: { width: width as number, height: height as number, scale: scale as number } };
+  return { source: 'agent', output: { width: width as number, height: height as number, scale: scale as number }, ...sync };
 }
 
 /** Longest a display.wait waits. */

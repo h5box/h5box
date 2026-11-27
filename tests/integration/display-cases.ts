@@ -41,10 +41,14 @@ import { keyFor } from '../../src/display/keys.ts';
  * reads each selection it is offered with MIME as that ("paste-data MIME SIZE SHA256"; the bytes in /tmp/paste-data). --copy-file MIME PATH: once it
  * has the keyboard, sets the selection to a source of MIME alone that writes the file's bytes ("sent MIME"). --inhibit:
  * once mapped, an idle inhibitor on its surface (zwp_idle_inhibit_manager_v1: "inhibit on"); each press of I destroys
- * it or makes a new one ("inhibit off", "inhibit on").
+ * it or makes a new one ("inhibit off", "inhibit on"). --order (with --text-input): a text field holding "old.xlsx" that, as
+ * craft-libs does, takes each read's input as one frame and out of order: the input method's commits, then Ctrl+A
+ * (select all), then typed keys (lower-case letters, digits, . / - and space), then Return ("submit=TEXT"), which it
+ * drops in the frame after a commit (the key that confirmed it); after a commit it draws once more at the next frame
+ * callback. After a frame that changed it, "buf=TEXT"; a commit of the surface after each frame that did anything.
  */
 export const WAYLAND_CLIENT_PY = String.raw`
-import json, mmap, os, socket, struct, sys, time
+import json, mmap, os, select, socket, struct, sys, time
 import hashlib, urllib.parse
 
 title, app_id, W, H, rgb = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), sys.argv[5]
@@ -92,6 +96,35 @@ def next_event():
         fds.extend(got)
 
 kind = {1: 'display'}
+order = '--order' in opts
+field = {'text': 'old.xlsx', 'sel': (8, 8), 'ctrl': False, 'typed': None, 'commits': [], 'all': False, 'keys': '',
+         'enter': False, 'guard': 0, 'redraw': False}
+CHARS = dict(zip(range(16, 26), 'qwertyuiop')) | dict(zip(range(30, 39), 'asdfghjkl')) | dict(zip(range(44, 51), 'zxcvbnm'))
+CHARS |= dict(zip(range(2, 12), '1234567890')) | {12: '-', 52: '.', 53: '/', 57: ' '}
+def field_put(text):
+    lo, hi = min(field['sel']), max(field['sel'])
+    field['text'] = field['text'][:lo] + text + field['text'][hi:]
+    field['sel'] = (lo + len(text), lo + len(text))
+def field_frame():
+    guarded, field['guard'] = field['guard'] > 0, max(0, field['guard'] - 1)
+    for text in field['commits']:
+        field_put(text)
+        field['guard'] = 1
+    if field['all']:
+        field['sel'] = (0, len(field['text']))
+    if field['keys']:
+        field_put(field['keys'])
+    if field['enter'] and not guarded:
+        out('submit=' + field['text'])
+    if field['commits'] or field['all'] or field['keys']:
+        out('buf=' + field['text'])
+    if field['commits']:
+        cb = new()
+        kind[cb] = 'redraw'
+        send(surface, 3, u(cb))
+    if field['commits'] or field['all'] or field['keys'] or field['enter'] or field['redraw']:
+        send(surface, 6)
+    field.update(commits=[], all=False, keys='', enter=False, redraw=False)
 STATES = {1: 'maximized', 2: 'fullscreen', 3: 'resizing', 4: 'activated'}
 asked = [None]
 TEXT = 'text/plain;charset=utf-8'
@@ -286,6 +319,8 @@ def handle(obj, op, p):
         globals_[iface] = (name, struct.unpack_from('<I', p, 8 + ((n + 3) & ~3))[0])
     elif k == 'callback':
         done.add(obj)
+    elif k == 'redraw':
+        field['redraw'] = True
     elif k == 'wm_base' and op == 0:
         send(obj, 3, p[:4])
     elif k == 'xdg_surface' and op == 0:
@@ -355,6 +390,15 @@ def handle(obj, op, p):
             out('keyboard leave')
         elif op == 3:
             out('key', *struct.unpack_from('<II', p, 8))
+            code, state = struct.unpack_from('<II', p, 8)
+            if order and code in (29, 97):
+                field['ctrl'] = state == 1
+            elif order and state == 1 and field['ctrl'] and code == 30:
+                field['all'] = True
+            elif order and state == 1 and code == 28:
+                field['enter'] = True
+            elif order and state == 1 and code in CHARS:
+                field['keys'] += CHARS[code]
             if copy_key and struct.unpack_from('<I', p, 12)[0] == 1:
                 set_selection(struct.unpack_from('<I', p)[0], copy_key)
                 out('copy')
@@ -382,9 +426,13 @@ def handle(obj, op, p):
             text = string_at(p, 0)
             out('commit', json.dumps(text, ensure_ascii=False))
             ti_at[1] += 10 * len(text)
+            field['typed'] = text
         elif op == 5:
             serial = struct.unpack_from('<I', p)[0]
             out('done', serial)
+            if field['typed'] is not None:
+                field['commits'].append(field['typed'])
+                field['typed'] = None
             if serial == ti_at[2] and ti_at[1] != ti_at[0]:
                 ti_commit()
 
@@ -535,6 +583,9 @@ if frames:
 while True:
     obj, op, p = next_event()
     handle(obj, op, p)
+    # A frame ends where the input read so far does: no whole message left, nothing more within 5 ms.
+    if order and (len(buf) < 8 or len(buf) < struct.unpack_from('<I', buf, 4)[0] >> 16) and not select.select([sock], [], [], 0.005)[0]:
+        field_frame()
     if kind.get(obj) == 'xdg_surface' and op == 0:
         send(xdg_surface, 4, u(configures.pop()))
         if '--resize' in opts and asked[0] and asked[0] != size_now:

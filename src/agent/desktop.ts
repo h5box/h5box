@@ -433,6 +433,10 @@ export class Desktop {
         break;
       }
       const bound: InputOptions = window === undefined && this.screen ? { source: 'agent', output: this.screen.output } : { source: 'agent' };
+      const next = actions[i + 1];
+      // A program may gather a frame's input and take it out of order (craft-libs: the input method's text before the
+      // shortcuts): the next action waits until this one has had a frame of its own.
+      const syncAfter = next !== undefined && next?.type !== 'wait' && a.type !== 'move' && a.type !== 'wait';
       for (let b = 0; b < Math.max(plan.batches.length, plan.pauses.length); b++) {
         if (signal?.aborted) {
           failure = `Cancelled before action ${i + 1}.`;
@@ -440,8 +444,9 @@ export class Desktop {
         }
         const events = plan.batches[b];
         if (events?.length) {
+          const batchOptions = syncAfter && b === plan.batches.length - 1 ? { ...bound, sync: true } : bound;
           try {
-            await this.display.input(events, bound);
+            await this.display.input(events, batchOptions);
           } catch (err) {
             failure = this.refused(err, i, actions.length, b > 0 ? a.type : null);
             error = true;
