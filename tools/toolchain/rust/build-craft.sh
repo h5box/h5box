@@ -19,12 +19,14 @@ wayland_src=$(realpath -m "${WAYLAND_SRC:-src}")
 CRAFT_PACKAGES=()
 CRAFT_BINS=()
 CRAFT_CARGO_ARGS=()
+CRAFT_PREFETCH_PATCHES=()
 CRAFT_WORKSPACE_PATCHES=()
 CRAFT_VENDOR_PATCHES=()
 CRAFT_CFG_CRATES=('craft-*' eframe egui egui-winit egui_extras egui_glow egui-wgpu
                   glow glutin glutin-winit winit fontique arboard rfd sys-locale)
 CRAFT_SKIP_BROWSER_CFG=()
 CRAFT_FONT_FILES=()
+CRAFT_FONTCONFIG=1
 CRAFT_I18N_REPO=https://github.com/storytold/craft-i18n
 CRAFT_FONTS_REPO=https://github.com/storytold/craft-fonts
 CRAFT_LOCALES=(zh-hans)
@@ -94,17 +96,22 @@ prepare_sources() {
   rm -rf "$work" "$CRAFT_I18N_DIR" "$CRAFT_FONTS_DIR"
   stage_git "$CRAFT_REPO" "$CRAFT_REV" "$work"
   cd "$work"
-  local i18n_rev locale entry crate name path
-  i18n_rev=$(tr -d '[:space:]' <craft-i18n.rev)
-  local locales=()
-  for locale in "${CRAFT_LOCALES[@]}"; do locales+=("locales/$locale"); done
-  stage_git "$CRAFT_I18N_REPO" "$i18n_rev" "$CRAFT_I18N_DIR" "${locales[@]}" LICENSE-APACHE LICENSE-MIT
+  local i18n_rev='' locale entry crate name path
+  if [[ -f craft-i18n.rev ]]; then
+    i18n_rev=$(tr -d '[:space:]' <craft-i18n.rev)
+    local locales=()
+    for locale in "${CRAFT_LOCALES[@]}"; do locales+=("locales/$locale"); done
+    stage_git "$CRAFT_I18N_REPO" "$i18n_rev" "$CRAFT_I18N_DIR" "${locales[@]}" LICENSE-APACHE LICENSE-MIT
+  else
+    unset CRAFT_I18N_DIR CRAFT_I18N_REQUIRED
+  fi
   if (( ${#CRAFT_FONT_FILES[@]} )); then
     stage_git "$CRAFT_FONTS_REPO" "${CRAFT_FONTS_REV:?set CRAFT_FONTS_REV in $config}" "$CRAFT_FONTS_DIR" "${CRAFT_FONT_FILES[@]}"
     if declare -F craft_stage_fonts >/dev/null; then
       craft_stage_fonts
     fi
   fi
+  for path in "${CRAFT_PREFETCH_PATCHES[@]}"; do apply_craft_patch "$work" "$path"; done
 
   # Cargo normalizes both registry and Git manifests, including inherited workspace fields.
   cargo fetch --locked
@@ -170,7 +177,8 @@ prepare_sources() {
     apply_craft_patch "$crate" "${entry#*=}"
     "$here/patch-craft-platform.sh" --clear-checksum "$crate"
   done
-  printf '%s %s\n' "$CRAFT_REPO" "$CRAFT_REV" "$CRAFT_I18N_REPO" "$i18n_rev"
+  printf '%s %s\n' "$CRAFT_REPO" "$CRAFT_REV"
+  if [[ -n "$i18n_rev" ]]; then printf '%s %s\n' "$CRAFT_I18N_REPO" "$i18n_rev"; fi
   if (( ${#CRAFT_FONT_FILES[@]} )); then printf '%s %s\n' "$CRAFT_FONTS_REPO" "$CRAFT_FONTS_REV"; fi
 }
 
@@ -184,6 +192,7 @@ if [[ ${CRAFT_REUSE_SOURCES:-0} != 1 ]]; then
   # Cargo treats vendored sources as immutable, so restaging patches invalidates its cache.
   rm -rf "$CARGO_TARGET_DIR"
 fi
+if [[ ! -f "$work/craft-i18n.rev" ]]; then unset CRAFT_I18N_DIR CRAFT_I18N_REQUIRED; fi
 if (( ! ${#CRAFT_FONT_FILES[@]} )); then unset CRAFT_FONTS_DIR; fi
 action=${CRAFT_ACTION:-build}
 [[ "$action" == prepare || "$action" == check || "$action" == build ]] || { echo "unexpected CRAFT_ACTION=$action" >&2; exit 2; }
@@ -207,14 +216,24 @@ for bin in "${CRAFT_BINS[@]}"; do bins+=(--bin "$bin"); done
   { echo "run build-wayland.sh and build-gles.sh with WAYLAND_SRC=$wayland_src first" >&2; exit 1; }
 command -v "$HOST_CC" >/dev/null && command -v "$HOST_CXX" >/dev/null ||
   { echo "install host gcc and g++ in the build container or set HOST_CC and HOST_CXX" >&2; exit 1; }
-if [[ ! -f "$root/usr/lib/libfontconfig.a" ]]; then
+if [[ $CRAFT_FONTCONFIG == 1 ]]; then
+  if [[ ! -f "$root/usr/lib/libfontconfig.a" ]]; then
+    rm -rf "$root" "$build_dir/font-libs"
+    cp -a "$wayland_src/wayland-root" "$root"
+    JOBS="$jobs" "$here/../build-font-libs.sh" "$wayland_src" "$build_dir/font-libs" "$root" "$out/font-libs.log"
+  fi
+elif [[ ! -f "$root/usr/lib/libEGL.a" || -f "$root/usr/lib/libfontconfig.a" ]]; then
   rm -rf "$root" "$build_dir/font-libs"
   cp -a "$wayland_src/wayland-root" "$root"
-  JOBS="$jobs" "$here/../build-font-libs.sh" "$wayland_src" "$build_dir/font-libs" "$root" "$out/font-libs.log"
 fi
 . "$here/static-dl.sh"
-static_dl "$build_dir" egl wayland_client wayland_egl xkbcommon fontconfig
-static_dl_link "$build_dir" -lEGL -lGLESv2 -lwayland-client -lwayland-egl -lxkbcommon -lfontconfig -lfreetype -lexpat
+if [[ $CRAFT_FONTCONFIG == 1 ]]; then
+  static_dl "$build_dir" egl wayland_client wayland_egl xkbcommon fontconfig
+  static_dl_link "$build_dir" -lEGL -lGLESv2 -lwayland-client -lwayland-egl -lxkbcommon -lfontconfig -lfreetype -lexpat
+else
+  static_dl "$build_dir" egl wayland_client wayland_egl xkbcommon
+  static_dl_link "$build_dir" -lEGL -lGLESv2 -lwayland-client -lwayland-egl -lxkbcommon
+fi
 
 (
   cd "$work"
