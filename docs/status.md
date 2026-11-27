@@ -280,8 +280,12 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
 - 测试与回归（项目所有者 11-27 定）：Node 与 Chromium 在云端容器跑，Firefox 与编程序在工作站；纯逻辑用例只在 Node 集成全跑、
   浏览器只留引擎与宿主差异的步骤，跑数移出门槛，测试镜像不压缩且共用，压测减到够用。写成两份任务书：
   [tasks/regress-harness.md](tasks/regress-harness.md)（回归脚本选得准、本地与工作站一致）、[tasks/test-diet.md](tasks/test-diet.md)（测试本身）。
-- frame 模式下键盘交接在负载下丢键（Firefox 的 webwin 4 次、Chromium 的 foot 1 次）：写成任务书
-  [tasks/frame-focus-flakes.md](tasks/frame-focus-flakes.md)，11-27 交给一台 2 核云主机上的帮手。
+- frame 模式下键盘交接在负载下丢键（Firefox 的 webwin 4 次、Chromium 的 foot 1 次）：查清修掉（11-27，7002b50 合入，门槛全过）。
+  同源网页窗口的页面没键盘时根元素设 `inert`，嵌入方一侧给每次聚焦记纪元号、等 Firefox 的 `activeElement` 真成了 iframe 再还，
+  frame 一侧认出 Chromium 的两种乱序（[desktop.md](desktop.md) 网页窗口“键盘交接”，[testing.md](testing.md) 偶发清单）。
+- WordCraft 关掉缺字体提示后打不了字（11-27，Chromium、Firefox 都会）：craft-libs 在关对话框那一帧仍把它登记成模态层，下一帧
+  清掉正文的焦点；补丁 `wordcraft-craft-dialog-focus.patch` 在这一帧把层标为退出（[toolchain-rust.md](toolchain-rust.md)）。
+  重编的 `wordcraft.wasm` 在工作站 `w10/apps-sc1f.tgz`（= `apps-sc1.tgz` 只换它），回归默认用这个包，随下一个带程序包的版本发出。
 - 接着做：盒里页面与控制面分源。应用包第 2–6 步（[app-packages.md](app-packages.md)“分步”）项目所有者 11-27 说晚点再说。
 - 盒里的 Node.js 起线程、起进程更便宜（11-27）：原生库挪进 `node.jsexe` 的数据段（以前每个线程、进程都要解析 3 M 字符的
   字面量）；Node 宿主上运行时的程序与内置模块从宿主进程留的 V8 代码编译（只在 `jsExecutables` 打开时有，至多 16 MiB，一个构建

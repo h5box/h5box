@@ -373,6 +373,8 @@ relay；新线程把别的线程的广播当成起动消息；`docs/architecture
 | 35be12d（wali-musl 的 `syscall()` 不带 fork：镜像 sc1，wgpu-rs、eframe 示例与 WordCraft 在 sc1 上重编、不再过 Asyncify，WordCraft 起子进程的四处关掉；程序包换成 `apps-sc1.tgz`（= `apps-wcb.tgz` 只换 10 个程序）；计划：单元 1 个文件、集成、Chromium 与 Firefox 全部） | 1 | 4.6：35/0 | 808：1221/0（跳过 2） | 986：507/0（跳过 1） | 824：467/0（跳过 25） | 没跑 | 没跑 | 1092 | 一轮全过 |
 | 3f95f7a（合入盒里 Node.js 起线程提速：原生库挪进 `node.jsexe` 的数据段，Node 宿主上运行时与内置模块用宿主留的 V8 代码；程序包 `apps-wcb.tgz`；按 `affected` 的计划经 `--plan-file`：单元 15 个文件、集成 74 个文件、Chromium 与 Firefox 全部步骤。第一次按 11-27 的分工跑：类型检查、单元、集成、Chromium 在 4 核的云端容器，Firefox 在工作站） | 1 | 15：228/0 | 1200：1219/0（跳过 2） | 872：505/0（跳过 3） | 304：467/0（跳过 25，工作站 8 片） | 没跑 | 不在计划里 | 容器 1200 + 872 先后跑；工作站 348 | 全过。容器第一遍不算：本地回归不编 `node.jsexe`，Node 运行时几十组测试被跳过，容器的 `NODE_OPTIONS` 带 `--max-old-space-size`，新加的堆参数警告进了内核日志，13 例查日志的显示测试因此败；手工编出 `node.jsexe`、去掉这个参数重跑全过（两处交给 regress-harness.md 修）。原生库的 6 个单元文件带真库另跑 43/0 |
 | 5a75851（合入 wali-musl 的 `syscall()` 不带 fork：把工作站上 wali-syscall-nofork 分支的 cb41d2c 合到 main 的 775a652 上；程序包换成 `apps-sc1.tgz`（= `apps-wcb.tgz` 只换 wgpu-rs、eframe 示例、WordCraft 共 10 个程序，逐个核对过）；按改动计划什么都不选（只改了工具链、发版模板与文档），手工加跑用到这 10 个程序的：集成 `wgpu-rs`、`egui`、`wordcraft`、`rootfs` 4 个文件，两家浏览器各 `99-display-wgpu-rs`、`99-display-egui`、`99-display-wordcraft` 3 个步骤文件。集成与 Chromium 在云端容器，Firefox 在工作站） | 没跑 | 没跑 | 31：36/0 | 77：33/0（其余步骤不在计划里） | 32：22/0（同左） | 没跑 | 没跑 | 容器 108；工作站 54 | 全过。分支在合入之前已在自己的树 35be12d 上跑过整套（上上一行）。手写的计划起先少了每个文件的 `why`，两边一开跑就退出，补上后重跑 |
+| 7002b50（合入 frame 模式键盘交接在负载下丢键的修复：帮手分支的 b4b0747；同源网页窗口的页面没键盘时根元素设 `inert`，嵌入方一侧的纪元号，Chromium 的两种乱序；程序包 `apps-sc1.tgz`；按 `affected` 的计划：单元 14 个文件、集成 74 个文件、Chromium 与 Firefox 全部步骤。类型检查、单元、集成、Chromium 在云端容器，Firefox 在工作站） | 1.9：1/0 | 24：287/0 | 1254：1218/1（跳过 2） | 851：505/0（跳过 3） | 321：466/0（跳过 26，工作站 8 片） | 没跑 | 不在计划里 | 容器 851 + 1254 先后跑；工作站 338 | 集成败 1：`nodejs-codecache.test.ts` 读早了（测试自己的竞争，偶发清单），修在 78b84df，下一行跑过。原来偶发的两步都过：Firefox frame 模式 38 个键全进输入框。工作站的第一次带了它不认的 `--shards`，没跑就退出 |
+| 78b84df（合入 WordCraft 缺字体提示关掉后打不了字的修复：wordcraft-reopen-input-sc1 的 9a9458d（合并提交 f0cc2bd），craft-libs 关对话框那一帧把层标为退出；程序包换成 `apps-sc1f.tgz`（= `apps-sc1.tgz` 只换 `wordcraft.wasm`，逐个核对过）；加上代码缓存测试的修复。按改动的计划：类型检查、单元 2 个文件，两家浏览器与不带程序包的 `99-display-wordcraft`；手工加跑用到 WordCraft 的集成 `rootfs`、`wordcraft`，连同修好的 `nodejs-codecache` 共 3 个文件。Firefox 在工作站跑的是 f0cc2bd，只少那个测试修复，浏览器不用它） | 2.1：1/0 | 7.4：37/0 | 35：29/0 | 30：6/0（跳过 33） | 16：6/0（跳过 33，工作站） | 没跑 | 2.6：3/0（跳过 27） | 容器 97；工作站 33 | 全过 |
 
 Firefox 里本地目录的 1000 个文件（`76-localdir`，11-22，修在回归的容器上）：持久卷第 1 步的门槛（7cd4087，按改动）里这一步超过
 300 s 的时限，下一步因为它留下的循环还在写而多出一个目录；合入之前的树（07cdd6a）用同一份计划、同样的分核再跑，败在同一处，
@@ -748,6 +750,18 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
 - 没查清（Firefox）：`75-bigfile` 的“256 MiB 写进 OPFS、读、`getFile()`、下载、再挂成 File”一步等 `download` 事件 30 s 超时 1 次
   （11-22，图形界面一期第 1 步合并之前的 e749015 一轮，那一批没碰这一步；代码相同的下一轮与合并后的一轮都过）。这一步在 Firefox 里
   整步 23–34 s（此前 8 轮都过），离 Playwright 默认的 30 s 本来就近；再出现时先量下载事件之前各段的用时，再定是放宽时限还是查浏览器。
+- 查清（测试自己的竞争，已修，11-27）：集成 `nodejs-codecache.test.ts` 的 “holds the runtime's scripts once node has run …” 跑完
+  `node -e 0` 读宿主留的代码只有 8 字节 1 次（门槛 7002b50 的集成一道，3 路同时跑）。工作线程在运行时起好后经自己的端口交出代码，
+  进程退出经另一个端口回来；两个同时排着时 libuv 按端口建立的先后处理，测试先听到退出就读了。改成每次跑完等一次 `setImmediate`
+  （78b84df），同一轮里排着的消息先交到：本机 4 个核占满时循环跑，改前 20 遍败 2，改后 40 遍全过。
+- 查清并修掉（产品，11-27）：frame 模式下键盘交接在负载下丢键。Firefox `99-display-webwin` 的“pages that focus themselves while the user
+  types in the embedder's own input …”败 4 次（三次少 1 个键，一次 37 个只进 23 个、焦点停在 iframe 上），Chromium `92-display-foot` 的
+  “closed with the frame's button …”打进 foot 的一行没执行 1 次，都在各道同时跑时。Firefox 的三处：页面跨进程的 `focus()` 让 frame 的脚本停
+  30–54 ms，事后拿回的空当里按键落进页面；嵌入方窗口 `blur` 时 `activeElement` 还是 body、几个任务后才成 iframe，漏问 frame；还过一次之后
+  Firefox 下次不发窗口 `blur` 就换成 iframe，frame 先到的 `taken` 被丢掉，焦点卡在 iframe。Chromium 的两处：点进 foot 的按下抢在嵌入方迟到的
+  `to('page')` 前面（frame 随后误答 `taken`，嵌入方拿回焦点），或抢在排着队的 `blur` 前面（`focus()` 当成没事，`blur` 随后清掉焦点）。改法见
+  [desktop.md](desktop.md) 网页窗口“键盘交接”（7002b50 合入）。2 核云主机加 `stress-ng --cpu 2` 循环：Firefox 的聚焦循环改前 10 遍败 8、改后
+  30 遍全过，整个步骤文件 5 遍全过；Chromium 的两种乱序用探针压出（改前必败），改后 10/10、4/4，`92-display-foot` 5 遍全过。
 - 没查清（WebKit，只作记录）：`99-display-webwin` 页面模式的“what an agent starts while the user types in foot opens under it and gets no key”
   败 1 次（11-25，303de82 的记录轮，显示的 18 个步骤文件加 `56-frame-reach`、八片同时跑）：foot 收到的少了一个 `h`。
   同一代码只跑这一个步骤文件两轮、2bd6e5c 两轮都过。那一批的改动在页面模式下不起作用（没有嵌入方的端口）。

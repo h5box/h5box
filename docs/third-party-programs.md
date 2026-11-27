@@ -535,7 +535,7 @@ WordCraft 0.18.1 从 `77a530b1796b7d19cfac3242502bf294751606b9` 构建，配方�
 `c8b74b0ffe0a9f2a6d605a267a2d41fcb98b5bfaafd136e813f493e1ae416a26`。
 
 wali-musl 的 `syscall()` 不再带 fork 以后（[toolchain.md](toolchain.md)“现在的镜像”），只为锁链进 `syscall()` 的 Rust 程序重编，
-不再过 Asyncify：工作站的 `w10/apps-sc1.tgz`（回归默认用它）= `apps-wcb.tgz` 只换下表 10 个程序，140 个文件里别的 130 个逐字节相同，文件名、次序、
+不再过 Asyncify：工作站的 `w10/apps-sc1.tgz` = `apps-wcb.tgz` 只换下表 10 个程序，140 个文件里别的 130 个逐字节相同，文件名、次序、
 属主与时间同底包。整包 161,980,468 字节（底包 180,019,064），sha256 `95719460b0ad532a9732faff9654d36ef9e6faed82c174248109248d7c530727`。
 10 个程序都用 `063ca2e` 在 `h5box-toolchain-rust:sc1` 上编（wgpu-rs 的四个用 `rust/build-wgpu-rs.sh`，eframe 的四个用 `rust/build-egui.sh`，
 WordCraft 两个用 `rust/build-craft.sh rust/craft/wordcraft.env`；前缀同前），`prepare-wasm.mjs` 预处理（wgpu-rs 与 eframe 加 `-O`，WordCraft 不加），
@@ -566,7 +566,7 @@ WordCraft 两个用 `rust/build-craft.sh rust/craft/wordcraft.env`；前缀同�
   `README-src.md.in` 的镜像，`stage.sh` 的 `PATCHES_COMMIT` 改成 063ca2e（含全部补丁）。发版输入要多一份 `h5box-src/{toolchain,h5box}-063ca2e.tar.gz`，
   原来的 8cf1947、5a0deae、6ea9ca7、654d97d 不再需要。
 
-缺字体提示关掉后打不了字的修复（[toolchain-rust.md](toolchain-rust.md)）：工作站的 `w10/apps-sc1f.tgz` = `apps-sc1.tgz` 只换 `wordcraft.wasm`，
+缺字体提示关掉后打不了字的修复（[toolchain-rust.md](toolchain-rust.md)）：工作站的 `w10/apps-sc1f.tgz`（回归默认用它）= `apps-sc1.tgz` 只换 `wordcraft.wasm`，
 140 个文件里别的 139 个逐字节相同，文件名、次序、属主与时间同底包。整包 161,980,776 字节，sha256
 `d67f58395c920bf74d0ed79bc95266267e6c406832c24afe8e1800cd952dfd32`。WordCraft 用 `9d7de04` 在 `h5box-toolchain-rust:sc1` 上编
 （`rust/build-craft.sh rust/craft/wordcraft.env`，比 `063ca2e` 只多 craft-ui-contract 的第二条补丁 `wordcraft-craft-dialog-focus.patch`），
