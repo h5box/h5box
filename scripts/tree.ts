@@ -6,13 +6,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import ignore, { type Ignore } from 'ignore';
 
-/** The files of a tree: git's tracked and untracked-but-not-ignored ones in a checkout, else a walk that honours .gitignore. */
+/**
+ * The files of a tree: git's tracked and untracked-but-not-ignored ones in a checkout, else (no .git, or no git to run:
+ * regress:docker's node image has none) a walk that honours .gitignore.
+ */
 export function treeFiles(root: string): string[] {
-  if (fs.existsSync(path.join(root, '.git'))) {
-    const out = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', '-z'], { cwd: root, encoding: 'utf8', maxBuffer: 64 << 20 });
-    // Not a link to a directory (demo/apps, node_modules), not a file deleted since.
-    return out.split('\0').filter((f) => f && fs.statSync(path.join(root, f), { throwIfNoEntry: false })?.isFile()).sort();
-  }
+  const out = fs.existsSync(path.join(root, '.git')) ? gitFiles(root) : undefined;
+  // Not a link to a directory (demo/apps, node_modules), not a file deleted since.
+  if (out !== undefined) return out.split('\0').filter((f) => f && fs.statSync(path.join(root, f), { throwIfNoEntry: false })?.isFile()).sort();
   const files: string[] = [];
   const walk = (dir: string, rules: { base: string; ig: Ignore }[]) => {
     const own = path.join(root, dir, '.gitignore');
@@ -28,6 +29,15 @@ export function treeFiles(root: string): string[] {
   };
   walk('', []);
   return files.sort();
+}
+
+function gitFiles(root: string): string | undefined {
+  try {
+    return execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', '-z'], { cwd: root, encoding: 'utf8', maxBuffer: 64 << 20 });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw err;
+  }
 }
 
 /** Copies the files of the tree at `root` (no build output, no demo/apps) to `dest`, with its node_modules linked. */

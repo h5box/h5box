@@ -13,7 +13,8 @@
 
 - 基准是 `origin/main`（main 只在门槛通过后才推进）：`affected` 比的是工作树（含未提交、未跟踪的文件）与它的合并基点。
 - WebKit 只作记录：它的失败列在汇总里，不算整体失败（`docs/status.md`“回归与各浏览器”）。
-- 选择器只看得见仓库：`demo/apps`（程序包、`node.jsexe`）、`node_modules` 的缓存与夹具、浏览器镜像换了，它不知道。浏览器镜像、
+- 选择器只看得见仓库：`demo/apps` 的程序包、`node_modules` 的缓存与夹具、浏览器镜像换了，它不知道（`node.jsexe` 不在此列：
+  回归按树自己编，见“和工作站一样”）。浏览器镜像、
   `node_modules` 换了跑 `full`；程序包只换了个别程序，就在 `affected` 的计划上加跑用到它的文件（集成里驱动它的测试文件，Chromium 与
   Firefox 各一个用程序包的步骤文件），照 `--plan-file` 跑，不跑 `full`（整套占工作站约一小时）。
 
@@ -41,15 +42,38 @@ npm run regress:docker -- full               # 有 Docker 的机器：备好树�
 - `--shards <n>`：浏览器一道把步骤文件分给 n 个页面同时跑。`--pages <m>`：其中最多 m 片同时跑（默认与片数相同），每片
   都是一个新浏览器：WebKit 一页能持有的共享内存按上限计额度（`docs/architecture.md` 缺口 3），要分很多片、同时只跑几片。
   `--parallel`：各道同时跑（默认一道接一道）。
-- `--out <dir>`：结果文件的目录，默认 `.regress/`（不入库）；上一轮的结果默认也从这里读，用来排集成文件的先后与分片；
-  `--times <dir>` 改从别处读（每轮一个新结果目录时）。
-- 浏览器的道先 `node scripts/build.mjs` 一次；`--no-build` 用已有的构建（外层脚本先建好时）。
+- `--out <dir>`：结果文件的目录，默认 `.regress/`（不入库）。`--times <dir>`：各道的用时（默认 `<out>/times/`，每道一个
+  `<道>.json`），用来排集成文件的先后与分片；每轮跑完按文件并进去，没跑到的文件留着上次的，树里没了的文件去掉。
+- 跑测试的道先按树编 `demo/apps/node.jsexe`（下面“和工作站一样”），浏览器的道再 `node scripts/build.mjs` 一次；
+  `--no-build` 两样都用已有的（外层脚本先建好时）。
 - `e2e-noapps:chromium` 在没有 `demo/apps` 的树里跑：这棵树有 `demo/apps` 时，它把树（git 看得见的文件，没有 `.git` 时按
   `.gitignore`）复制到临时目录、链上 `node_modules`、在那里构建再跑，跑完删掉。
 - 浏览器的道跑的是 `tests/e2e/run.mjs`：挑步骤用 `STEP_FILES=<步骤文件,...>`（`run.mjs` 表示写在 run.mjs 里的步骤），
   结果用 `RESULTS=<文件>`；手动的 `STEPS=<正则>` 照旧可用。
 - 退出码：0 通过（或没有要跑的）；1 有道失败、缺结果或构建失败；2 用法或环境的错（不是 git 检出又没给 `--changed`、
   `summary` 的目录里既没有结果文件也没有 `plan.json`）。外层脚本只认退出码，不要从输出里猜。
+
+### 和工作站一样
+
+Node 与 Chromium 的道在云端容器里跑，Firefox 在工作站（`regress:docker`，最后一节）。本地跑出的要与工作站照同一份计划跑的
+相同（选中的测试一样、跳过的一样），所以本地也：
+
+- **按树编 `node.jsexe`**：跑测试的道之前，`demo/apps` 里有程序包时，用与 `regress:docker` 同一段代码
+  （`scripts/regress-node.ts`）算出它的输入（`NODE_INPUTS`：`tools/nodejs/build.mjs` 打进去的文件）、程序包的原生库、
+  这个 Node.js 的版本的摘要，与 `node_modules/.cache/h5box-regress/node.json` 记的不同（或 `node.jsexe`、`npm.tar.gz`
+  被换过）就照同一条命令重编进 `demo/apps`。程序包自带的 `node.jsexe` 不用：它不是这棵树的。
+- **去掉宿主的堆参数**：`NODE_OPTIONS` 里的 `--max-old-space-size`、`--max-semi-space-size`、`--max-heap-size` 不传给
+  各道（容器里没有它们，V8 按自己的上限），开头打一行 `note:` 说去掉了哪些；`--use-openssl-ca` 之类照留。
+- 计划用同一份：本地 `npm run --silent regress -- --plan --json > plan.json`，工作站 `--plan-file plan.json`。工作站只给
+  `--changed` 时看不到改动前的文本，镜像制作器的名单改动就按代码算（下面“选择的规则”），选得比本地多。
+- **同一个浏览器**：云端容器的 Chromium headless shell 是一层启动脚本，默认起另一个编出来的 Chromium 158，去掉调用方的
+  `--use-angle=swiftshader`（WebGPU 的几步带它起浏览器，去掉了画不上页面）与 `--disable-dev-shm-usage`，再加几个开关。
+  `npm run regress` 给各道设 `CHROMIUM_HEADLESS_SHELL=playwright` 与撤掉各项改写的变量（没设过时），起的就是 Playwright 1.63.0
+  自己下的 Chromium 153.0.8010.12、开关照给，同工作站的镜像；剩下脚本总加的 ANGLE 两项加固与三个字体开关。
+- 脚本管不到的要另外对齐：程序包（`demo/apps` 与工作站的 `--apps` 是同一份才跳过得一样）。
+- 对照（11-27，改 `src/nodejs/bindings/fs.ts` 与 `tests/programs/bin/spin.wasm` 的一份计划，同一份程序包；`regress:docker`
+  在本机的 Docker 里，镜像照工作站的拼）：单元 112、集成 370（跳过 1，fetchnet 的 pip，两边同一原因）、Chromium 127
+  （跳过 33，`run.mjs` 计划外的步骤）两边跑的、跳过的相同，全过；两边编出的 `node.jsexe`、`npm.tar.gz` 逐字节相同。
 
 ## 选择的规则
 
@@ -62,10 +86,23 @@ npm run regress:docker -- full               # 有 Docker 的机器：备好树�
 
 - 改动进了**核心包**（演示页的 `main.js`、`h5box.js`、`kernel.worker.js`、`process.worker.js`），或进了演示镜像
   （`tools/mkrootfs.mjs` 依赖的文件：`mkimage`、按需程序登记表等），或是 `run.mjs`、`serve.mjs`、`build.mjs`、
-  `demo/index.html`：**全部步骤**。
-- 只进了**边缘包**：用到它的步骤文件。用没用到从步骤文件（连同它导入的 `tests/e2e/` 下的辅助文件）的源码看：
-  `lite.js`、`lite.worker.js` 看 `fallback: 'lite'` 或包名，`frame.js`（及 `frame.html`）看 `frame:`、`frame.html`、`?frame=`，
-  `portal.sw.js` 看 `portal`，`agent.js` 看包名（`scripts/regress-plan.ts` 的 `USES`）。写在 `run.mjs` 里的步骤也这样看。
+  `demo/index.html`：**全部步骤**。步骤用 `mkrootfs` 造镜像时，`mkrootfs` 动态导入的 `src/node`（跑一个内核列 BusyBox 的
+  小程序、跑 Python 做字体缓存）不算步骤的依赖：它不进镜像，步骤也不跑它。
+- 只进了**边缘包**：用到它的步骤文件。用没用到从步骤文件自己的代码（它与它导入的 `tests/` 下的辅助文件、用例，
+  不含别的步骤与测试文件）看（`scripts/regress-plan.ts` 的 `USES`）：
+  - `lite.js`、`lite.worker.js` 看 `fallback: 'lite'` 或包名；`frame.js`（及 `frame.html`）看 `frame:`、`frame.html`、`?frame=`；
+    `portal.sw.js`、`portal.capture.js` 看 `portal`；`agent.js` 看包名；`audio.js` 看 `.audio.`、`/dev/dsp`。
+  - 显示拆成五样，各看触发它加载的写法：`display.js`、`screen.js`、`display.worker.js`、`shell.js` 看 `.display.`；
+    `desktop.js` 看 `desktop:`（不是 `false`）；`webwin.js` 看 web window；`gpu.worker.js` 看 GPU、GL ES、WebGL 与
+    画 GL 的程序名（`es2gears`、`raylib`、`imgui`、`egui`、`sdl3-gl`、`wordcraft`）；`gpu.webgpu.js` 看 `webgpu`、`wgpu`。
+    在 Chromium 里逐个步骤文件记下页面与 worker 实际请求的包（11-27，本机程序包缺 foot、Python、GL 示例，那些步骤
+    跳过、只核对了跑了的），`USES` 认出的不比实际少；`44-fetch-net` 启动演示页时注册了 `portal.sw.js`，但不用门户，不算。
+  - 写在 `run.mjs` 里的步骤也这样看。
+- **镜像制作器的名单改动**：`tools/mkrootfs.mjs` 的 `NAMED_ONLY`、`NEEDS`、`WANTS`、`WHY`、`DOCUMENT_FONTS` 与
+  `tools/userland.mjs` 的 `ON_DEMAND`（`LISTS`）。看得到改动前的文本时（`npm run regress`、`--since`、`replay`），名单外的
+  代码一字未改、改了的名单行里只有字面量，就只跑自己代码里写到改了的条目（程序名，或文件名）或名单名的测试与步骤
+  （Node 的测试还要导入或写到名单所在的文件：只有经它造镜像的才看得到名单；集成测试都经 `helpers.ts` 到它）；
+  只改了名单里的注释不跑。`--changed` 没有改动前的文本，照代码算（进了演示镜像：全部步骤）。
 - 服务器端子项目（`gateway/`、`relay/`）和步骤文件自己：按上面的导入与名字，只跑用到它的步骤文件。
 
 规则表（`scripts/regress-plan.ts` 的 `RULES`，理由写在每条里）：
@@ -74,13 +111,14 @@ npm run regress:docker -- full               # 有 Docker 的机器：备好树�
 | --- | --- | --- |
 | dependencies | `package.json`、`package-lock.json`、子项目与空包的 `package.json` | 门槛的全部（类型检查、单元、集成、Chromium、Firefox） |
 | tsconfig | `tsconfig.json` | 类型检查与全部步骤（esbuild 打包时读它） |
-| test-programs | `tests/programs/` | 导入 `helpers.ts`、`mkrootfs.mjs`（装这些程序）的测试，`wasm.test.ts`，全部步骤（镜像的 `/opt/tests`） |
+| test-program | `tests/programs/` 下单个程序的 `<名>.c`、`bin/<名>.wasm` | 自己代码里按程序写到 `<名>` 的测试与步骤（`/bin/<名>`、`'<名>'`、`<名>.wasm`、命令行；不算 `node:fs`、`import fs` 这类模块名），`wasm.test.ts`（它读全部构建）：这些程序只执行自己和 toolbox |
+| test-programs | `tests/programs/` 的其余（构建脚本、`dl/` 等子目录） | 导入 `helpers.ts`、`mkrootfs.mjs`（装这些程序）的测试，`wasm.test.ts`，全部步骤（镜像的 `/opt/tests`） |
 | userland | `userland/` | 导入 `helpers.ts`、`mkrootfs.mjs` 的测试，全部步骤（每个镜像都有 toolbox） |
 | fixtures | `tests/fixtures/` | 导入 `fetch-fixtures.mjs` 的测试与步骤（夹具按 lockfile 取），`localdir.test.ts` |
-| node-runtime | `src/nodejs/` 的源文件 | 导入 `helpers.ts` 的测试与全部步骤：它们用 `demo/apps/node.jsexe`，那是 `npm run build:node` 由这些源文件打的 |
+| node-runtime | `node.jsexe` 的输入（`scripts/regress-node.ts` 的 `NODE_INPUTS`：`src/nodejs/`、`src/shared/`、`src/runtime/wali/`、`src/runtime/mem.ts`、`tools/nodejs/build.mjs`、lockfile、`tsconfig.json`；`regress-docker.test.ts` 拿打包的 metafile 核对） | 自己代码里允许 JS 可执行文件的测试与步骤（`jsExecutables:` 不是 `false`、`--js-executables`、`?node=1`）：没有它，盒里跑不了 `node.jsexe` |
 | demo-page、browsers、harness | `demo/index.html`；`tests/e2e/Dockerfile`；`run.mjs`、`serve.mjs`、`build.mjs` | 全部步骤 |
 | frame-page | `src/frame/frame.html` | 用 frame 的步骤文件（构建把它复制到 `frame.js` 旁边） |
-| toolchain | `tools/toolchain/`、`build-programs`、`prepare-wasm`、`fetch-wali-apps`、`tools/nodejs/build.mjs` 等 | 不跑：它们造的东西或在仓库里（改了另有规则）或在仓库外；它们写出的文件名也不算测试的输入 |
+| toolchain | `tools/toolchain/`、`build-programs`、`prepare-wasm`、`fetch-wali-apps`、`tools/nodejs/build.mjs` 等 | 不跑：它们造的东西或在仓库里（改了另有规则）或在仓库外；它们写出的文件名也不算测试的输入（`tools/nodejs/build.mjs` 另按 node-runtime 选） |
 | compat、by-hand | `tests/compat/`；量具、手工检查、命令行、跨域代理、示例 | 不跑（手动跑；`.ts` 的有类型检查） |
 | release | `tools/release/` | 不跑（发版时在构建机上手动跑，出程序包的附件） |
 | declarations | `*.d.ts`、`*.d.mts` | 只有类型检查 |
@@ -93,6 +131,19 @@ npm run regress:docker -- full               # 有 Docker 的机器：备好树�
 **拿不准就全跑**：一个改动的路径既不在任何测试的依赖里、也没有规则管它、又不是文档，计划就跑门槛的全部
 （类型检查、单元、集成、Chromium、Firefox 各自全套），并在计划里写出是哪个路径；导入关系建不起来（有导入解析不了）时也一样。
 删掉的文件只按规则看（它的导入方随它一起改了，否则导入关系建不起来）。
+
+回放（11-27，`npm run regress -- replay`）：`main` 上 d11e4de 之前的 30 次合并，规则改前改后（单元/集成/步骤，`*` 是全部步骤）
+不同的只有下面四次。其余 26 次相同：21 次不跑测试；3 次照旧全部步骤（`run.mjs`、核心包、镜像制作器的代码与 toolbox）；2 次只跑改了的步骤。
+
+| 合并 | 改了什么 | 改前 | 改后 | 少选的为什么与改动无关 |
+| --- | --- | --- | --- | --- |
+| f293628..ccb7e35 | `src/node/platform.ts` | 8/73/19 | 8/73/3 | 16 步只经 `mkrootfs` 动态导入的 `src/node` 到它，步骤不跑；留下的 3 步经 `http-box.ts` 起 Node 宿主 |
+| 33e93d0..cd2466d | `NAMED_ONLY` 加 wl-copy、wl-paste；`src/display` 的剪贴板 | 8/72/77* | 8/72/26 | 镜像只多两个按名装的程序，没写到它们的步骤用不上；剪贴板进 `display.js`，只有用显示的步骤载入 |
+| 119329d..7dc4402 | `NAMED_ONLY` 加 egui 四版；egui 的步骤与测试 | 3/71/76* | 2/4/3 | 同上（名单外镜像一字不变）；`regress-docker.test.ts` 只经 `regress-plan.ts` 写到 `mkrootfs.mjs` 的路径 |
+| 3f4caa1..82e8dfa | `NAMED_ONLY` 加 wgpu-rs 三版；`src/gpu/webgpu-api.ts` | 4/71/76* | 4/4/5 | 同上；`webgpu-api.ts` 只进 `gpu.webgpu.js`，只有 WebGPU 的步骤载入 |
+
+集成一道在第二行仍是 72：每个集成测试经 `helpers.ts` → `src/node/index.ts` → `platform.ts` 静态导入显示的代码，
+用不用显示是运行时的事，导入关系看不出（要少选得让 `platform.ts` 按需导入显示，那是产品代码的改动）。
 
 ## 收尾的检查
 
@@ -142,6 +193,10 @@ npm run regress:docker -- full               # 有 Docker 的机器：备好树�
   `path.join(root, 'gateway/server.ts')`）；页面一侧用了边缘包就在源码里照常写（`fallback: 'lite'`、`frame`、`agent.js`），
   `USES` 的模式认得出。新的包要在 `CORE_BUNDLES` 或 `USES` 里登记，`regress.test.ts` 会提醒。缺了夹具之类的前提跑不了的步骤，
   用 `ctx.skip(步骤名, 原因)` 登记（结果文件的 `reason`，汇总里列出），不要不声不响地 `return`。
+- 跑的东西在自己的代码里写出来（测试或步骤文件，或它导入的 `tests/` 下的辅助文件、用例）：用 JS 可执行文件写
+  `jsExecutables: true`（变量也行，只要不是 `false`）、`--js-executables` 或 `?node=1`；用测试程序写它的名字（`/bin/spin`、
+  `['spin']`、`spin.wasm`），用镜像里的程序写它的名字；画 GL、WebGPU 的程序名里或步骤里要有 GL、GPU、WebGPU 字样。
+  藏在 `src/` 或别的目录里的写法认不出，那样的测试只在全跑时跑。
 - 新目录、新种类的文件：`regress.test.ts` 的一致性测试要求树里每个文件都落在导入、名字、规则或文档之一，否则失败并列出来。
 
 ## 宿主时钟被拨
@@ -318,7 +373,7 @@ relay；新线程把别的线程的广播当成起动消息；`docs/architecture
 | 1ff5ea2（再加动态装载第 4 步其三与第 5、6 步：Pillow 与 lxml、C++ 异常、Rust 写的扩展，三批合在一起；程序包换成 `apps-d6.tgz`，full；合入的树只比它多文档与 wheel 配方里一处不进产物的修正） | 1 | 32：668/0 | 683：1090/0 | 366：338/0 | 608：336/0 | 553：333/1 | 222：155/0 | 756 | WebKit：600 个进程。三批各自合入前的几轮见 [dynamic-loading.md](dynamic-loading.md) 各步的“测试” |
 | 1491cc7（再加一个进程 255 个库：libc 的登记表 256 格、运行时读格数、重放时表一次长够、内核留 256 份；程序包换成 `apps-d7l.tgz`，full；合入的树只比它多文档） | 1 | 31：668/0 | 696：1093/0 | 389：339/0 | 638：337/0 | 567：334/1 | 223：156/0 | 767 | WebKit：600 个进程 |
 | 545f3f4（再加 matplotlib 的 wheel 与它要的四个纯 Python 包、纯 Python 的 wheel 带 `.pyc`、`mkrootfs --wheels` 连依赖一起装、演示镜像预装 numpy 与 pandas、v0.4.0 的附件脚本；程序包换成 `apps-d7.tgz`，full；合入的就是这棵树） | 1 | 32：668/0 | 747：1105/0 | 415：341/0 | 695：339/0 | 577：336/1 | 224：156/0 | 833 | WebKit：600 个进程 |
-| 976782b（再加 matplotlib 的字体缓存随镜像带上：`fontCacheEntries`；full） | 1 | 50：668/0 | 861：1108/0 | 398：341/0 | 648：339/0 | 543：335/2 | 212：156/0 | 968 | WebKit：600 个进程；`45-python` 的线程一步（并行没快起来，负载下，没查清，只作记录）。集成慢在排法（见下“回归脚本自己的”） |
+| 976782b（再加 matplotlib 的字体缓存随镜像带上：`fontCacheEntries`；full） | 1 | 50：668/0 | 861：1108/0 | 398：341/0 | 648：339/0 | 543：335/2 | 212：156/0 | 968 | WebKit：600 个进程；`45-python` 的线程一步（并行没快起来，负载下，没查清，只作记录）。集成慢在排法：那时各道的用时整份替换，上一轮按改动只跑了几个文件，最长的 `wheels.test.ts` 排到了最后（已改成按文件并进，见“命令”的 `--times`） |
 | 44fabc4（再把版本号改成 0.4.0；full） | 1 | 35：668/0 | 933：1108/0 | 566：341/0 | 1060：339/0 | 738：336/1 | 266：155/1 | 1131 | 不带程序包的 `event` 一步：产品的问题（timerfd 的绝对时间按宿主时钟算），没有复跑，修在下一行的树；WebKit：600 个进程。这一轮机器负载高 |
 | 6aa95a0（再修 timerfd 的绝对时间，加一条集成测试；full；v0.4.0 发版用的一轮，之后只改文档与出附件脚本里的两个值） | 1 | 35：668/0 | 926：1109/0 | 571：341/0 | 1047：339/0 | 732：336/1 | 225：156/0 | 1111 | WebKit：600 个进程。这一轮机器负载也高（各道比平时慢约四成） |
 | 3ba800a（v0.4.0 之后：持久卷第 1 步（内核里的卷）、回归的浏览器容器把 `/tmp` 放进内存、图形界面的调研文档；按改动，等于门槛的全部；合入的树只比它多文档） | 1 | 11：403/0 | 740：1109/0 | 575：341/0 | 573：339/0 | — | — | 811 | 无。加内存盘之前的两轮见下面“Firefox 里本地目录的 1000 个文件” |
@@ -371,7 +426,7 @@ relay；新线程把别的线程的广播当成起动消息；`docs/architecture
 | a493740（合入 WordCraft 第二、三部分：dbf0d36 把 WordCraft 分支的 231971e 合到 main 的 0280c9b 上，a493740 把源码附件的补丁目录改成 dbf0d36；程序包换成 `apps-wcb.tgz`（= `apps-wordcraft.tgz` 只换 `bash.wasm`）；按 `affected` 的计划经 `--plan-file`：单元 4 个文件、集成 73 个文件、Chromium 与 Firefox 全部步骤、不带程序包的一道 1 个步骤文件） | 1 | 4.2：60/0 | 796：1221/0（跳过 2） | 第一轮 898：506/1（跳过 1）；单独复跑 567：507/0（跳过 1） | 第一轮 716：466/1（跳过 24）；单独复跑 468：467/0（跳过 25） | 没跑 | 1.4：3/0（跳过 27） | 1010；复跑 635 | 第一轮 Firefox 碰上 `99-display-webwin` 的已知偶发；Chromium 败在 `92-display-foot` 的 frame 模式最后一步，新记一条（下文）。两道一起单独复跑全过，`99-display-wordcraft` 两家都过。WordCraft 分支上 f13c667 的一轮见上上一行 |
 | ccb7e35（合入 Node 宿主进程 Worker 提速：宿主擦除一次类型、新 Worker 经 load 钩子取现成的 JS，宿主的堆参数盖过上限时警告；程序包 `apps-wcb.tgz`；按 `affected` 的计划经 `--plan-file`：单元 8 个文件、集成 73 个文件、Chromium 与 Firefox 各 19 个步骤文件） | 1 | 12：179/0 | 593：1221/0（跳过 2） | 385：138/0（跳过 34） | 230：104/0（跳过 50） | 没跑 | 没跑 | 685 | 一轮全过。集成一道 593 s，前两轮同样 73 个文件左右是 796、851 s |
 | 35be12d（wali-musl 的 `syscall()` 不带 fork：镜像 sc1，wgpu-rs、eframe 示例与 WordCraft 在 sc1 上重编、不再过 Asyncify，WordCraft 起子进程的四处关掉；程序包换成 `apps-sc1.tgz`（= `apps-wcb.tgz` 只换 10 个程序）；计划：单元 1 个文件、集成、Chromium 与 Firefox 全部） | 1 | 4.6：35/0 | 808：1221/0（跳过 2） | 986：507/0（跳过 1） | 824：467/0（跳过 25） | 没跑 | 没跑 | 1092 | 一轮全过 |
-| 3f95f7a（合入盒里 Node.js 起线程提速：原生库挪进 `node.jsexe` 的数据段，Node 宿主上运行时与内置模块用宿主留的 V8 代码；程序包 `apps-wcb.tgz`；按 `affected` 的计划经 `--plan-file`：单元 15 个文件、集成 74 个文件、Chromium 与 Firefox 全部步骤。第一次按 11-27 的分工跑：类型检查、单元、集成、Chromium 在 4 核的云端容器，Firefox 在工作站） | 1 | 15：228/0 | 1200：1219/0（跳过 2） | 872：505/0（跳过 3） | 304：467/0（跳过 25，工作站 8 片） | 没跑 | 不在计划里 | 容器 1200 + 872 先后跑；工作站 348 | 全过。容器第一遍不算：本地回归不编 `node.jsexe`，Node 运行时几十组测试被跳过，容器的 `NODE_OPTIONS` 带 `--max-old-space-size`，新加的堆参数警告进了内核日志，13 例查日志的显示测试因此败；手工编出 `node.jsexe`、去掉这个参数重跑全过（两处交给 regress-harness.md 修）。原生库的 6 个单元文件带真库另跑 43/0 |
+| 3f95f7a（合入盒里 Node.js 起线程提速：原生库挪进 `node.jsexe` 的数据段，Node 宿主上运行时与内置模块用宿主留的 V8 代码；程序包 `apps-wcb.tgz`；按 `affected` 的计划经 `--plan-file`：单元 15 个文件、集成 74 个文件、Chromium 与 Firefox 全部步骤。第一次按 11-27 的分工跑：类型检查、单元、集成、Chromium 在 4 核的云端容器，Firefox 在工作站） | 1 | 15：228/0 | 1200：1219/0（跳过 2） | 872：505/0（跳过 3） | 304：467/0（跳过 25，工作站 8 片） | 没跑 | 不在计划里 | 容器 1200 + 872 先后跑；工作站 348 | 全过。容器第一遍不算：本地回归不编 `node.jsexe`，Node 运行时几十组测试被跳过，容器的 `NODE_OPTIONS` 带 `--max-old-space-size`，新加的堆参数警告进了内核日志，13 例查日志的显示测试因此败；手工编出 `node.jsexe`、去掉这个参数重跑全过（这两处现在回归自己做，见“和工作站一样”）。原生库的 6 个单元文件带真库另跑 43/0 |
 | 5a75851（合入 wali-musl 的 `syscall()` 不带 fork：把工作站上 wali-syscall-nofork 分支的 cb41d2c 合到 main 的 775a652 上；程序包换成 `apps-sc1.tgz`（= `apps-wcb.tgz` 只换 wgpu-rs、eframe 示例、WordCraft 共 10 个程序，逐个核对过）；按改动计划什么都不选（只改了工具链、发版模板与文档），手工加跑用到这 10 个程序的：集成 `wgpu-rs`、`egui`、`wordcraft`、`rootfs` 4 个文件，两家浏览器各 `99-display-wgpu-rs`、`99-display-egui`、`99-display-wordcraft` 3 个步骤文件。集成与 Chromium 在云端容器，Firefox 在工作站） | 没跑 | 没跑 | 31：36/0 | 77：33/0（其余步骤不在计划里） | 32：22/0（同左） | 没跑 | 没跑 | 容器 108；工作站 54 | 全过。分支在合入之前已在自己的树 35be12d 上跑过整套（上上一行）。手写的计划起先少了每个文件的 `why`，两边一开跑就退出，补上后重跑 |
 | 7002b50（合入 frame 模式键盘交接在负载下丢键的修复：帮手分支的 b4b0747；同源网页窗口的页面没键盘时根元素设 `inert`，嵌入方一侧的纪元号，Chromium 的两种乱序；程序包 `apps-sc1.tgz`；按 `affected` 的计划：单元 14 个文件、集成 74 个文件、Chromium 与 Firefox 全部步骤。类型检查、单元、集成、Chromium 在云端容器，Firefox 在工作站） | 1.9：1/0 | 24：287/0 | 1254：1218/1（跳过 2） | 851：505/0（跳过 3） | 321：466/0（跳过 26，工作站 8 片） | 没跑 | 不在计划里 | 容器 851 + 1254 先后跑；工作站 338 | 集成败 1：`nodejs-codecache.test.ts` 读早了（测试自己的竞争，偶发清单），修在 78b84df，下一行跑过。原来偶发的两步都过：Firefox frame 模式 38 个键全进输入框。工作站的第一次带了它不认的 `--shards`，没跑就退出 |
 | 78b84df（合入 WordCraft 缺字体提示关掉后打不了字的修复：wordcraft-reopen-input-sc1 的 9a9458d（合并提交 f0cc2bd），craft-libs 关对话框那一帧把层标为退出；程序包换成 `apps-sc1f.tgz`（= `apps-sc1.tgz` 只换 `wordcraft.wasm`，逐个核对过）；加上代码缓存测试的修复。按改动的计划：类型检查、单元 2 个文件，两家浏览器与不带程序包的 `99-display-wordcraft`；手工加跑用到 WordCraft 的集成 `rootfs`、`wordcraft`，连同修好的 `nodejs-codecache` 共 3 个文件。Firefox 在工作站跑的是 f0cc2bd，只少那个测试修复，浏览器不用它） | 2.1：1/0 | 7.4：37/0 | 35：29/0 | 30：6/0（跳过 33） | 16：6/0（跳过 33，工作站） | 没跑 | 2.6：3/0（跳过 27） | 容器 97；工作站 33 | 全过 |
@@ -529,8 +584,9 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
   10 遍 9.7–10.5 → 6.8–8.4 s；配额半个核 5 遍 19.8–21.6 s（4 遍过 20 s）→ 16.8–17.9 s（都没过）；0.4 个核 5 遍 25.5–27.5 →
   20.0–22.1 s（都过 20 s）；旁边跑集成一道 `full` 11 路时循环 60 遍都过，中位 3.9 → 3.4 s、最慢 9.2 → 5.9 s。所以要的 CPU
   从平均约半个核降到约 0.42 个核：会少败，更挤的机器上仍会。再败时看 18 s 的线程清单（几十个线程、多在跑 JS 是慢；只剩主
-  线程在 `wait_events` 是挂住）与 `/tmp/last-words.js.state`（丢了消息是“49 条、50 个已结束、都是 0”）。本机跑这一文件要去掉
-  `NODE_OPTIONS` 里的 `--max-old-space-size`，否则堆上限那一例必败（[limits.md](limits.md)；起 box 时有警告）。
+  线程在 `wait_events` 是挂住）与 `/tmp/last-words.js.state`（丢了消息是“49 条、50 个已结束、都是 0”）。不经 `npm run regress`
+  （它自己去掉，见“和工作站一样”）在本机跑这一文件，要去掉 `NODE_OPTIONS` 里的 `--max-old-space-size`，否则堆上限那一例必败
+  （[limits.md](limits.md)；起 box 时有警告）。
 - 查清（测试自己的竞争，已修）：`55-node-workers` 的同步调用在 Firefox 里败过 2 次（11-22）。步骤只等一次 `Atomics.wait`：worker
   在 `store(flag, 1)` 与 `notify` 之间被耽搁时，主线程看到 flag 就取走回话（`not-equal`），下一次调用的等待随即被上一次迟到的 notify
   叫醒（`ok`，flag 仍是 0），回话还没发，`receiveMessageOnPort` 得 `undefined`。原生 Node 照样（store 与 notify 之间加 200 µs 即可复现）；
@@ -583,15 +639,13 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
   （直接与间接 dispatch、错误作用域、编译信息、`clear_texture` 报成校验错误、8 轮跨线程、`destroy()` 得 `Destroyed`），再与 `wgpu-triangle`
   轮流量每帧的数（只记不按速度卡）。WebKit 的 Worker 没有 WebGL 与 WebGPU：四个程序都退出 3。程序包里没有 `wgpu-rs-triangle.wasm`
   （`apps-g14` 起）时整步跳过，没有另三个（`apps-wgrs` 之前的包）时只跑 gles 的那几步。集成 `wgpu-rs.test.ts`：Node 里四个程序都得到没有 adapter、
-  原因各说一次、退出码 3，不挂住。本机 Playwright 的 Chromium 158 上 `-webgpu` 画不上页面（`99-display-webgpu` 的 C 程序同样，webgpu.md
-  “浏览器与测试用的开关”），这两步只在工作站的 Chromium 153 上过。
+  原因各说一次、退出码 3，不挂住。云端容器里这些开关要留下才画得上页面（上面“和工作站一样”）。
 - 浏览器步骤 `99-display-egui` 在 Chromium 与带 Xvfb 的 Firefox 上测 GL 的两种渲染器，核对页面和 frame 的帧、按钮、文本、缩放、关窗和读回像素，
   `--frames 8` 之前在页面上核对静止时 2 秒内 0 次呈现。Playwright 的 Firefox 无法操作跨源 frame 的文档。那一路用 `box.display.input()` 给 Wayland
   发键鼠及组字，其余场景通过浏览器事件输入。走 WebGPU 的两版（没有时整段跳过）：Chromium 里步骤自己起带开关（同 `99-display-webgpu`）的浏览器，
   两版在页面与 frame 上同样核对，stderr 是 `h5box-wgpu: backend webgpu`；运行用的浏览器 Worker 里没有 adapter 时，`egui-webgpu-demo` 说明原因、
   退出 3，`egui-webgpu-gl-demo` 说 `backend gl (webgpu: …)` 后在 GL 上照 GL 两版核对。没有 Worker WebGL 2 时核对 GL 三版的退出码和报错。
-  集成 `egui.test.ts` 在 Node 核对四版各自的失败（EGL、libwebgpu 各报一次，只走 WebGPU 的退出 3）。本机 Chromium 158 上 WebGPU 两版画不上页面、
-  读回失败（webgpu.md“浏览器与测试用的开关”），这几步只在工作站的 Chromium 153 上过。
+  集成 `egui.test.ts` 在 Node 核对四版各自的失败（EGL、libwebgpu 各报一次，只走 WebGPU 的退出 3）。开关同上，要留下。
   两份 rustix ABI 夹具另在原生 Linux 和盒内各自运行，核对输出。
   GL 的两个示例从 `apps-egui.tgz` 起在程序包里，WebGPU 的两个从 `apps-egwg.tgz` 起。`H5BOX_EGUI_BENCH=1` 时只量性能，每个场景两次并交换次序。数字不设回归阈值。
 - 剪贴板控制协议的门槛用带 `wl-copy`、`wl-paste` 的程序包。`affected` 的计划须包含
@@ -623,9 +677,6 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
   再按 0/120。`90`–`97` 的点击都改用 `tests/e2e/frame-focus.mjs` 的 `clickIn()`（40e88d8）；人按键总在点击之后几十毫秒，产品不改。
 - 没查清（集成）：`display.test.ts` 的 SDL3 一条在 Ctrl+C 之后等 1 s 剪贴板仍为空 1 次（11-23，worker_threads 那一批合入前的门槛
   735d1ae，4 路同时跑）；那一批只改了 `src/nodejs/`，这个文件不开 JS 可执行文件。再出现时把那一处的等待放宽并打印用时。
-- 回归脚本自己的（没修）：`regress:docker` 每轮把各道的用时抄进缓存的 `times/`，按改动跑的一轮只跑了几个文件，抄进去的就只有这几个的
-  用时；下一轮整套拿不到别的文件的用时，集成一道按字母序排，最长的 `wheels.test.ts` 排到最后（11-21 的 976782b 一轮集成 861 s，
-  各文件用时之和反而比上一轮少）。再跑一轮整套就恢复。比较集成一道的用时前先看上一轮是不是整套。
 - 没查清（Chromium）：`45-python` 的 “C extension modules” 一步超时 1 次（超过 300 s；11-23，声音一批合入前在它自己的树上的一轮，本机复跑 1.66 s 过，
   之后三轮整道都过）。
 - 没查清（WebKit，只作记录）：`43-curl-h2` 的 “git clone, push and fetch through a Wisp gateway” 与 “timings of 20 small requests and 32 MiB
@@ -793,20 +844,21 @@ npm run regress:docker -- full --dry-run --cpus 0-15                          # 
 
 准备（每一步按需）：
 
-- 依赖：按 `package-lock.json`、根与各工作区（`file:` 包）的 `package.json`、Node 镜像的摘要，`npm ci` 一次放进缓存，只读挂到
+- 依赖：按 `package-lock.json`、根与各工作区（`file:` 包）的 `package.json`、容器里的 Node（Node 镜像的摘要，给了 `--node-dir`
+  再加它的 `bin/node` 的摘要），`npm ci` 一次放进缓存，只读挂到
   各容器的 `node_modules`；树里的 `node_modules` 只是挂载点（是链接时报错）。缓存留最近用过的两份。
 - `node_modules/.cache`（夹具、Node 源码包、npm 缓存）：缓存里一个目录挂进去；先在集成镜像里跑 `tools/nodejs/fetch-fixtures.mjs`
   （缺的才取，要 npm registry；顺带核对这个镜像有 git：`localdir.test.ts`、`pack-dist.test.ts` 在宿主一侧用它）。
 - 程序包：`--apps` 给目录或 `.tgz`（`.tgz` 解一次）；不给就用树里的 `demo/apps`，都没有时要它的用例跳过。它的程序加上按
-  输入摘要打的 `node.jsexe`、`npm.tar.gz`（输入：`src/`、`tools/nodejs/`、`package-lock.json`、程序包里的 `node-native.wasmlib`、
-  Node 镜像；没变就用缓存里的）拼成 `demo/apps`，只读挂进各容器，树里的不动。
+  摘要打的 `node.jsexe`、`npm.tar.gz`（与 `npm run regress` 同一段代码，`scripts/regress-node.ts`：`NODE_INPUTS`、程序包里的
+  `node-native.wasmlib`、容器里的 Node；没变就用缓存里的）拼成 `demo/apps`，只读挂进各容器，树里的不动。
 - 构建一次（`scripts/build.mjs`），算计划（`full`、`affected --changed` 或 `--plan-file`），写进 `<out>/plan.json`。
 
 然后按 `LAYOUT` 的份额把 `--cpus` 分成几组、互不重叠（同组的道一个接一个；能配成对时按物理核分，同一个核的两个线程
 在同一组，见 `thread_siblings_list`），每道一个容器 `--cpuset-cpus`，
 `--plan-file /res/plan.json --lane <道> --no-build --out /res --times /times` 加 `laneOptions` 按核数给的 `--jobs`、`--shards`、
 `--pages`；浏览器的 `/dev/shm` 按同时开的页面数给，它的 `/tmp`（Playwright 把浏览器的数据目录建在这里）放在内存里（`--tmpfs`）：
-Firefox 每存一个文件都刷盘，数据目录在磁盘上时写文件的步骤用时由宿主机的磁盘决定（下面“Firefox 里本地目录的 1000 个文件”）。这一轮的结果文件留在缓存里，给下一轮排集成文件的先后、分片。
+Firefox 每存一个文件都刷盘，数据目录在磁盘上时写文件的步骤用时由宿主机的磁盘决定（下面“Firefox 里本地目录的 1000 个文件”）。各道把用时按文件并进缓存的 `times/`（挂成 `/times`），给下一轮排集成文件的先后、分片。
 
 - 只停自己起的容器（起时记下的名字 `h5box-regress-<pid>-<道>`）；收到 INT、TERM、HUP 时先停它们再退出；某道超过 `--timeout`
   （默认 3600 s）按名字停，没写出结果的道在汇总里算失败。
@@ -819,7 +871,7 @@ Firefox 每存一个文件都刷盘，数据目录在磁盘上时写文件的步
 | 参数 | 默认 | 说明 |
 | --- | --- | --- |
 | `--cpus` | 本进程能用的核 | 留给别的程序的核不要列进来 |
-| `--cache` | `~/.cache/h5box-regress` | 依赖、`node_modules/.cache`、程序包、`node.jsexe`、上一轮用时、锁 |
+| `--cache` | `~/.cache/h5box-regress` | 依赖、`node_modules/.cache`、程序包、`node.jsexe`、各道用时、锁 |
 | `--apps` | 树里的 `demo/apps` | 程序包目录或 `.tgz` |
 | `--user` | 运行者的 uid:gid | 容器里的用户 |
 | `--node-image`、`--browser-image`、`--integration-image` | `h5box-node:22`、`h5box-playwright:1.63-all`、同 node | 后两个对着 `tests/e2e/Dockerfile`；集成的镜像要有 git |
