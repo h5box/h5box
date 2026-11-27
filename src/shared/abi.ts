@@ -253,6 +253,10 @@ export const TIOCSPTLCK = 0x40045431;
 export const TIOCGPTLCK = 0x80045439;
 export const TIOCGPTPEER = 0x5441;
 // --- end pty ---
+// File cloning / deduplication ioctls (linux/fs.h)
+export const FICLONE = 0x40049409;
+export const FICLONERANGE = 0x4020940d;
+export const FIDEDUPERANGE = 0xc0189436;
 
 // c_iflag
 export const IGNBRK = 0o1;

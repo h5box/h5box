@@ -1,0 +1,88 @@
+// Regression tests for kernel and WALI gaps found while running CPython's
+// filesystem test modules (test_os, test_posix, test_shutil, test_pathlib,
+// test_tempfile, test_glob, test_stat, test_mmap, test_fcntl, test_zipfile).
+
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { after, before, describe, it } from 'node:test';
+import { run } from '../../src/node/index.ts';
+import { APPS_DIR, bootRootfs, hasApp, type TestKernel } from './helpers.ts';
+
+const ENV = { HOME: '/root', PATH: '/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin', TERM: 'xterm-256color' };
+const ready = hasApp('python3') && hasApp('busybox') && existsSync(join(APPS_DIR, 'python3-lib.tar.gz'));
+
+/** Runs a Python snippet in the box; fails on non-zero exit or stderr. */
+async function py(t: TestKernel, code: string, timeoutMs = 60000): Promise<string> {
+  const r = await run(t.kernel, { path: '/usr/bin/python3', argv: ['python3', '-c', code], env: ENV, cwd: '/tmp', timeoutMs });
+  assert.equal(r.code, 0, `exit ${r.code}, signal ${r.signal}\n--- stdout\n${r.stdout}\n--- stderr\n${r.stderr}`);
+  assert.equal(r.stderr, '', `unexpected stderr\n--- stdout\n${r.stdout}`);
+  return r.stdout;
+}
+
+const problems = (t: TestKernel): string[] => t.logs.filter((l) => /fatal:|unimplemented import /.test(l));
+
+describe('python fs compatibility', { skip: !ready }, () => {
+  let t: TestKernel;
+  before(async () => {
+    t = await bootRootfs();
+  });
+  after(() => t?.stop());
+
+  it('ioctl(FICLONE) returns Linux errnos so pathlib.Path.copy() works', async () => {
+    const out = await py(
+      t,
+      `
+import errno, fcntl, os, pathlib, tempfile
+
+with tempfile.TemporaryDirectory() as d:
+    p = pathlib.Path(d)
+    src = p / "src.txt"
+    dst = p / "dst.txt"
+    src.write_bytes(b"hello pathlib")
+    dst.write_bytes(b"")
+
+    def expect(dest_fd, src_fd, want):
+        try:
+            fcntl.ioctl(dest_fd, fcntl.FICLONE, src_fd)
+        except OSError as e:
+            assert e.errno == want, f"got {e.errno}, want {want}"
+        else:
+            raise AssertionError(f"expected errno {want}")
+
+    fd_ro = os.open(src, os.O_RDONLY)
+    fd_wo = os.open(src, os.O_WRONLY)
+    fd_rw = os.open(dst, os.O_RDWR)
+    fd_app = os.open(dst, os.O_RDWR | os.O_APPEND)
+    fd_dir = os.open(d, os.O_RDONLY)
+    pr, pw = os.pipe()
+    try:
+        expect(fd_rw, fd_ro, errno.EOPNOTSUPP)
+        expect(fd_rw, 9999, errno.EBADF)
+        expect(fd_ro, fd_ro, errno.EBADF)
+        expect(fd_rw, fd_wo, errno.EBADF)
+        expect(fd_app, fd_ro, errno.EBADF)
+        expect(fd_dir, fd_ro, errno.EISDIR)
+        expect(fd_rw, fd_dir, errno.EISDIR)
+        expect(pw, fd_ro, errno.EXDEV)
+        expect(fd_rw, pr, errno.EXDEV)
+    finally:
+        for fd in (fd_ro, fd_wo, fd_rw, fd_app, fd_dir, pr, pw):
+            os.close(fd)
+
+    copied = src.copy(p / "copied.txt")
+    assert copied.read_bytes() == b"hello pathlib"
+    sub = p / "sub"
+    sub.mkdir()
+    into = src.copy_into(sub)
+    assert into == sub / "src.txt" and into.read_bytes() == b"hello pathlib"
+print("ok")
+`,
+    );
+    assert.equal(out, 'ok\n');
+  });
+
+  it('no process faulted or called an unimplemented system call', () => {
+    assert.deepEqual(problems(t), []);
+  });
+});
