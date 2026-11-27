@@ -253,6 +253,10 @@ describe('Node.js runtime: fs', { skip }, () => {
         const mb = fs.openAsBlobSync(mut);
         fs.writeFileSync(mut, 'after!!');
         await assert.rejects(mb.text(), { name: 'NotReadableError' });
+        // Only a change of size or mtime makes it unreadable, as in node: chmod (ctime) does not.
+        const cb = fs.openAsBlobSync(mut);
+        fs.chmodSync(mut, 0o600);
+        assert.equal(await cb.text(), 'after!!');
 
         const dirBlob = fs.openAsBlobSync('/tmp/fs-test');
         await assert.rejects(dirBlob.text(), { name: 'NotReadableError' });

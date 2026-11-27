@@ -1,7 +1,7 @@
 // The blob binding (node_blob.cc): a Blob's bytes held in memory or backed by
 // a file (fs.openAsBlob / fs.openAsBlobSync). Memory parts are never written
-// and slices share them; file parts record the path, range, and initial stat
-// metadata and verify on read that the file has not changed.
+// and slices share them; file parts record the path, range, size and mtime,
+// and a read fails when either changed (as node's FdEntry: a chmod does not count).
 // Object URLs (URL.createObjectURL) map an id to a blob. A memory blob is
 // cloned (structuredClone, postMessage) with its parts.
 
@@ -23,8 +23,6 @@ interface FilePart {
   readonly end: number;
   readonly size: number;
   readonly mtime: number;
-  readonly ctime: number;
-  readonly ino: number;
 }
 
 type BlobPart = Uint8Array | FilePart;
@@ -77,7 +75,7 @@ export function createBlobBinding(rt: Runtime): Binding {
               cb(STATUS_CONTINUE, p.slice().buffer);
               return;
             }
-            // File-backed part: verify metadata has not changed, then read up to FILE_CHUNK bytes.
+            // File-backed part: its size and mtime as when it was made, then read up to FILE_CHUNK bytes.
             const st = sys.call(K.fstatat, A.AT_FDCWD, p.path, 0);
             if (typeof st === 'number') {
               next = parts.length;
@@ -85,7 +83,7 @@ export function createBlobBinding(rt: Runtime): Binding {
               return;
             }
             const ks = st as unknown as KStat;
-            if (ks.size !== p.size || ks.mtime !== p.mtime || ks.ctime !== p.ctime || ks.ino !== p.ino) {
+            if (ks.size !== p.size || ks.mtime !== p.mtime) {
               next = parts.length;
               cb(-1);
               return;
@@ -173,7 +171,7 @@ export function createBlobBinding(rt: Runtime): Binding {
         const cwd = sys.call(K.getcwd);
         if (typeof cwd === 'string') abs = cwd.endsWith('/') ? `${cwd}${abs}` : `${cwd}/${abs}`;
       }
-      const part: FilePart = { path: abs, start: 0, end: st.size, size: st.size, mtime: st.mtime, ctime: st.ctime, ino: st.ino };
+      const part: FilePart = { path: abs, start: 0, end: st.size, size: st.size, mtime: st.mtime };
       return [new BlobHandle([part]), st.size];
     },
   };
