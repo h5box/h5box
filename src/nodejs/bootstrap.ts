@@ -4,7 +4,7 @@
 
 import type { ScriptContext } from '../runtime/script.ts';
 import { installAsyncContext, nativeThenUntilCarrying } from './asynccontext.ts';
-import { AT_FDCWD, O_CLOEXEC, O_RDONLY, SIG, TCGETS } from '../shared/abi.ts';
+import { AT_FDCWD, O_CLOEXEC, O_RDONLY, SEEK_END, SIG, TCGETS } from '../shared/abi.ts';
 import { hostSkew } from '../shared/channel.ts';
 import { K } from '../shared/kcalls.ts';
 import { utf8Decode, utf8Encode } from './bindings/buffer.ts';
@@ -15,7 +15,7 @@ import { imageStandins } from './bindings/modules.ts';
 import { markLoopStart, recordExit, type ThreadStart } from './bindings/worker.ts';
 import { parseCommandLine, UsageError, type CommandLine, type EnvLoader } from './cli.ts';
 import type { Host } from './host.ts';
-import { libSources, libTailCalls, loadLib } from './lib.ts';
+import { libIds, libSource, libTailCalls, loadLib, setTailReader } from './lib.ts';
 import { compileModulesWith } from './lazy.ts';
 import { Loop } from './loop.ts';
 import { EXIT, NODE_VERSION_STRING, type AnyObject, type Runtime } from './runtime.ts';
@@ -48,7 +48,7 @@ type Compiled = (...args: unknown[]) => unknown;
 
 /** Compiles a builtin (its source sets module.exports to the wrapper; see tools/nodejs/build.mjs). */
 function compileBuiltin(compile: ScriptContext['compile'], id: string): Compiled {
-  const source = libSources[id];
+  const source = libSource(id);
   if (source === undefined) throw new Error(`No such built-in module: ${id}`);
   const module: { exports?: Compiled } = Object.create(null);
   builtinWrapper(id, source, libTailCalls[id], compile)(module);
@@ -125,6 +125,25 @@ function workerCommandLine(thread: ThreadStart): CommandLine {
   return { ...cli, argv: [thread.argv0], execArgv: thread.execArgv, main: 'internal/main/worker_thread' };
 }
 
+/** The end of this process's executable from `fromEnd` bytes before it (lib.ts: the builtins kept in its tail). */
+function readExecutableTail(sys: Sys, fromEnd: number): string {
+  const fd = sys.n(K.openat, AT_FDCWD, '/proc/self/exe', O_RDONLY | O_CLOEXEC, 0);
+  if (fd < 0) throw new Error(`cannot open the runtime's file (errno ${-fd})`);
+  try {
+    const size = sys.n(K.lseek, fd, 0, SEEK_END);
+    const buf = new Uint8Array(fromEnd);
+    for (let got = 0; got < fromEnd; ) {
+      const d = sys.call(K.pread, fd, fromEnd - got, size - fromEnd + got);
+      if (!(d instanceof Uint8Array) || d.length === 0) throw new Error("the runtime's file is shorter than it was");
+      buf.set(d, got);
+      got += d.length;
+    }
+    return utf8Decode(buf);
+  } finally {
+    sys.call(K.close, fd);
+  }
+}
+
 /** Reads a text file synchronously through the kernel for --env-file; returns null when absent. */
 function readEnvFile(sys: Sys, path: string): string | null {
   const fd = sys.n(K.openat, AT_FDCWD, path, O_RDONLY | O_CLOEXEC, 0);
@@ -169,6 +188,7 @@ export function start(ctx: ScriptContext, host: Host): void {
 
 function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void {
   const sys = new Sys(ctx.channel, ctx.doorbell, ctx.waitAsync, () => host.timeOrigin + host.now());
+  setTailReader((fromEnd) => readExecutableTail(sys, fromEnd));
   // This worker's host clock against the kernel's: every clock of the runtime counts from host.timeOrigin.
   host.timeOrigin += hostSkew(() => host.timeOrigin + host.now(), () => sys.call(K.host_time) as number).by;
   const loop = new Loop(sys, host);
@@ -246,7 +266,7 @@ function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void 
   };
 
   const bindings = createBindings(rt, {
-    builtinIds: Object.keys(libSources),
+    builtinIds: libIds(),
     compileFunction: (id: string) =>
       id === 'wasi' ? quietForWasmBindings(compileBuiltin(ctx.compile, id), !!thread, () => processObject.argv) : compileBuiltin(ctx.compile, id),
     setInternalLoaders: (ib: (name: string) => AnyObject, require: (id: string) => any) => {
