@@ -82,6 +82,48 @@ print("ok")
     assert.equal(out, 'ok\n');
   });
 
+  it('AF_UNIX socket paths encode and decode UTF-8 properly', async () => {
+    const out = await py(
+      t,
+      `
+import os, pathlib, socket, stat, tempfile
+
+with tempfile.TemporaryDirectory(suffix="æ_中文") as d:
+    p = pathlib.Path(d) / "sock_æ.sock"
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        s.bind(str(p))
+        s.listen(1)
+        assert stat.S_ISSOCK(os.lstat(p).st_mode)
+        assert p.is_socket()
+        assert s.getsockname() == str(p)
+        c.connect(str(p))
+        conn, _ = s.accept()
+        try:
+            assert c.getpeername() == str(p)
+            c.sendall(b"hi")
+            assert conn.recv(8) == b"hi"
+        finally:
+            conn.close()
+    finally:
+        c.close()
+        s.close()
+
+    # Abstract socket names keep raw bytes untouched.
+    a = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    try:
+        name = b"\\x00h5box-abs-\\xff\\xfe"
+        a.bind(name)
+        assert a.getsockname() == name
+    finally:
+        a.close()
+print("ok")
+`,
+    );
+    assert.equal(out, 'ok\n');
+  });
+
   it('no process faulted or called an unimplemented system call', () => {
     assert.deepEqual(problems(t), []);
   });
