@@ -8,9 +8,7 @@
 // that runs another command in the box; then what a call costs, against
 // /bin/true started the same way.
 
-const N = 50;
-
-export default async function ({ page, url, step, assert, has, requested, type, expectOutput }) {
+export default async function ({ page, url, step, assert, requested, type, expectOutput }) {
   await step('host commands: the demo\'s notify, typed at the terminal, shows in the page\'s status bar', async () => {
     const before = await page.textContent('#status');
     try {
@@ -26,11 +24,10 @@ export default async function ({ page, url, step, assert, has, requested, type, 
 
   const seen = requested.length;
   const frameUrl = `http://localhost:${new URL(url).port}/dist/frame.html`;
-  const busybox = await has('/bin/busybox');
   try {
     for (const where of ['page', 'frame']) {
       await step(`host commands (${where}): arguments, pipes, stdin, a throw, run-time registration, 8 MiB both ways, abort, re-entry`, async () => {
-        const r = await page.evaluate(run, { frameUrl: where === 'frame' ? frameUrl : null, n: N, busybox });
+        const r = await page.evaluate(run, { frameUrl: where === 'frame' ? frameUrl : null });
         assert.equal(r.greet.stdout, 'HELLO BOX\n', JSON.stringify(r.greet));
         assert.equal(r.up, 'ABC\n');
         assert.deepEqual(r.fail, { stderr: 'fail: nope\n', exitCode: 1 });
@@ -40,10 +37,8 @@ export default async function ({ page, url, step, assert, has, requested, type, 
         assert.equal(r.timedOut, true);
         assert.match(r.end, /^hang ended before its handler did: killed by SIG(TERM|KILL)$/);
         assert.match(r.nest, /^hello inner\n/);
-        assert.deepEqual(r.commands, [{ name: 'greet', description: 'Greets someone.' }, 'up', 'big', 'count', 'hang', 'fail', 't', 'nest', 'later']);
-        const ms = (a) => `${a.avg.toFixed(1)} / p95 ${a.p95.toFixed(1)} ms`;
-        console.log(`  ${where}: a call from the page ${ms(r.cost.call)}, /bin/true ${ms(r.cost.truecall)}; 8 MiB out (to wc) ${r.bigOutMs} ms, through two calls ${r.bigInMs} ms`);
-        if (r.cost.loop) console.log(`  ${where}: in a shell loop ${r.cost.loop.call.toFixed(2)} ms a call, /bin/true ${r.cost.loop.truecall.toFixed(2)} ms`);
+        assert.deepEqual(r.commands, [{ name: 'greet', description: 'Greets someone.' }, 'up', 'big', 'count', 'hang', 'fail', 'nest', 'later']);
+        console.log(`  ${where}: 8 MiB out (to wc) ${r.bigOutMs} ms, through two calls ${r.bigInMs} ms`);
       });
     }
   } finally {
@@ -53,7 +48,7 @@ export default async function ({ page, url, step, assert, has, requested, type, 
 }
 
 /** In the page: boots a box with host commands (in a frame for `frameUrl`) and runs the checks. */
-async function run({ frameUrl, n, busybox }) {
+async function run({ frameUrl }) {
   let end = null;
   const enc = new TextEncoder();
   const commands = {
@@ -80,7 +75,6 @@ async function run({ frameUrl, n, busybox }) {
     fail: () => {
       throw new Error('nope');
     },
-    t: () => 0,
     nest: async (ctx) => (await ctx.box.exec(['greet', 'inner'])).stdout,
   };
   const options = frameUrl ? { frame: frameUrl, rootfs: `${new URL(frameUrl).origin}/rootfs.h5img`, commands } : { rootfs: 'rootfs.h5img', commands };
@@ -104,28 +98,6 @@ async function run({ frameUrl, n, busybox }) {
     out.end = end;
     out.nest = (await box.exec('nest')).stdout;
     out.commands = box.commands().map((c) => (c.description ? c : c.name));
-
-    const times = async (argv) => {
-      const all = [];
-      for (let i = 0; i < n; i++) {
-        const s = performance.now();
-        const r = await box.exec(argv);
-        if (r.exitCode !== 0) throw new Error(`${argv}: ${r.exitCode} ${r.stderr}`);
-        all.push(performance.now() - s);
-      }
-      all.sort((a, b) => a - b);
-      return { avg: all.reduce((a, b) => a + b, 0) / all.length, p95: all[Math.floor(all.length * 0.95)] };
-    };
-    out.cost = { call: await times(['/usr/local/bin/t']), truecall: await times(['/bin/true']) };
-    if (busybox) {
-      const loop = async (cmd) => {
-        const s = performance.now();
-        const r = await box.exec(`i=0; while [ $i -lt ${n} ]; do ${cmd}; i=$((i+1)); done`);
-        if (r.exitCode !== 0) throw new Error(`${cmd}: ${r.stderr}`);
-        return (performance.now() - s) / n;
-      };
-      out.cost.loop = { call: await loop('t'), truecall: await loop('/bin/true') };
-    }
   } finally {
     await box.shutdown();
   }

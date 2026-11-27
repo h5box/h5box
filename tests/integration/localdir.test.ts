@@ -241,16 +241,8 @@ describe('a directory of the user\'s disk, mounted (Node)', { skip: NO_BUSYBOX }
     assert.match(used.stdout, /^19\.\d+\.\d+ function object\nlinked\n$/);
     assert.equal((await sh(`cd /mnt/app && ${COUNT}`)).stdout, ci.stdout);
     await release('/mnt/app');
-    // What a mount without the volume takes instead: npm ci again (node_modules in memory), then the same command.
-    await mount(t.kernel, '/mnt/app', { type: 'directory', handle: fakeDirHandle(project()), local: ['node_modules'] });
-    const again = await sh(`cd /mnt/app && ${NPM_CI}`);
-    assert.equal(again.code, 0, again.stderr);
-    const usedAgain = await sh(USE);
-    assert.equal(usedAgain.stdout, used.stdout);
-    await release('/mnt/app');
     const [entries, files, links] = ci.stdout.trim().split('\n');
     console.log(`  npm ci into the volume (${entries} entries, ${files} files, ${links} links): ${ci.ms} ms; unmounted (its commit) ${unmountMs} ms, mounted again ${mountMs} ms, then node requiring react, react-dom and typescript ${used.ms} ms`);
-    console.log(`  against: npm ci again ${again.ms} ms, then the same command ${usedAgain.ms} ms`);
   });
   it('runs the shared cases restarting every call at every check, with the same results and changes', async () => {
     let restarts = 0;

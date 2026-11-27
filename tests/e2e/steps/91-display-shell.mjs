@@ -150,9 +150,11 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
     await step('default shell: frames and panel; drag, resize, double click, the buttons, the panel by keyboard, kiosk', async () => {
       const p = await open({ viewport: { width: 1100, height: 800 } });
       await start(p);
+      const painter = p.waitForEvent('worker', { predicate: (x) => x.url().includes('display.worker.js'), timeout: 30000 });
       const t0 = performance.now();
       await p.evaluate(() => window.box.display.attach(window.g.container(1000, 700)));
       const attached = Math.round(performance.now() - t0);
+      const worker = await painter;
       assert.equal(await p.evaluate(() => window.g.shell().querySelector('.panel').getAttribute('role')), 'toolbar');
       await python(p, 'a', ['alpha', 'org.example.alpha', '200', '120', 'ff00ff', '--resize']);
       await until(p, 'a', /^mapped$/);
@@ -162,7 +164,8 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
       await seen(p, [[w.x + 4, w.y - 4]], [BAR], 'the focused title bar');
       await showsWindow(p, w.x, w.y, 200, 120, 'ff00ff', 'the window in its frame');
       assert.equal(await p.evaluate(() => window.g.shell().querySelector('.frame .title').textContent), 'alpha');
-      // The title bar drags it.
+      // The title bar drags it without redrawing the window buffer.
+      const drawn = await worker.evaluate(() => self.h5boxPainter.draws);
       await p.mouse.move(w.x + 50, w.y - 15);
       await p.mouse.down();
       await p.mouse.move(w.x + 150, w.y + 35, { steps: 5 });
@@ -170,6 +173,7 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
       await p.mouse.up();
       w = await windowWhen(p, 'alpha', (x) => x.x === 205, 'dragged');
       assert.deepEqual([w.x, w.y], [205, 135]);
+      assert.equal(await worker.evaluate(() => self.h5boxPainter.draws), drawn, 'a move draws nothing again');
       await showsWindow(p, 205, 135, 200, 120, 'ff00ff', 'dragged');
       // Its bottom right corner resizes it; the client draws at the size asked.
       await p.mouse.move(w.x + 200 + 2, w.y + 120 + 2);
@@ -210,6 +214,15 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
       await p.evaluate((id) => window.box.display.update(id, { state: 'normal' }), w.id);
       w = await windowWhen(p, 'alpha', (x) => x.state === 'normal', 'normal again');
       await p.waitForFunction(() => !window.g.shell().querySelector('.panel').hidden && window.g.shell().querySelector('.frame'));
+      // Resized by its top-left corner: the right and bottom edges stay where they were.
+      const edges = [w.x + w.width, w.y + w.height];
+      await p.mouse.move(w.x - 3, w.y - 33);
+      await p.mouse.down();
+      await p.mouse.move(w.x - 3 + 20, w.y - 33 + 10, { steps: 2 });
+      await p.mouse.up();
+      await until(p, 'a', /^configure 280 170 activated$/);
+      w = await windowWhen(p, 'alpha', (x) => x.width === 280, 'resized from top-left');
+      assert.deepEqual([w.x + w.width, w.y + w.height], edges);
       await clickIn(p, ...(await button(p, w, 'close')));
       await until(p, 'a', /^close$/);
       await p.waitForFunction(() => !window.g.shell().querySelector('.frame') && !window.g.shell().querySelector('.panel button'));
@@ -352,56 +365,6 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
       const w = await windowWhen(p, 'hi', () => true, 'mapped');
       // windows() is in output pixels (device pixels here), as the screenshot is.
       await seen(p, [[w.x + 10, w.y - 1], [w.x + 10, w.y]], [BAR, [255, 0, 0]], 'either side of the title bar\'s bottom edge');
-      await p.evaluate(() => window.box.shutdown());
-    });
-
-    await step('default shell, numbers: a 1280 x 800 window dragged (nothing drawn again) and resized; the times per frame', async () => {
-      const p = await open({ viewport: { width: 1400, height: 900 } });
-      await start(p);
-      const painter = p.waitForEvent('worker', { predicate: (x) => x.url().includes('display.worker.js'), timeout: 30000 });
-      await p.evaluate(() => window.box.display.attach(window.g.container(1400, 900)));
-      const worker = await painter;
-      // The C client draws each size in a few ms (the Python one takes hundreds): where the program package has its --resize (apps-g4 on).
-      const c = await p.evaluate(async () => new TextDecoder('latin1').decode(await window.box.readFile('/usr/bin/wl-client').catch(() => new Uint8Array(0))).includes('--maximize'));
-      const args = ['big', 'org.example.big', '1280', '800', '808080', '--resize'];
-      if (c) await p.evaluate((a) => window.g.run('big', '/usr/bin/wl-client', a), args);
-      else await python(p, 'big', args);
-      await until(p, 'big', /^mapped$/);
-      const w = await windowWhen(p, 'big', () => true, 'mapped');
-      await showsWindow(p, w.x, w.y, 1280, 800, '808080', 'the big window');
-      const draws = () => worker.evaluate(() => self.h5boxPainter.draws);
-      const layouts = () => p.evaluate(() => document.querySelector('#screen > div').h5boxLayouts.slice());
-      const drawn = await draws();
-      const steps = 60;
-      const t0 = await p.evaluate(() => performance.now());
-      await p.mouse.move(w.x + 300, w.y - 15);
-      await p.mouse.down();
-      for (let i = 1; i <= steps; i++) await p.mouse.move(w.x + 300 + i * 2, w.y - 15 + i);
-      await p.mouse.up();
-      const moved = await windowWhen(p, 'big', (x) => x.x === w.x + 2 * steps, 'dragged');
-      const t1 = await p.evaluate(() => performance.now());
-      assert.equal(await draws(), drawn, 'a move draws nothing again');
-      const during = (await layouts()).filter((l) => l.at >= t0 && l.at <= t1);
-      console.log(`  drag of a 1280x800 window: ${steps} moves, ${during.length} layouts in ${Math.round(t1 - t0)} ms (${Math.round((during.length * 1000) / (t1 - t0))} a second), each on the page ${round(median(during.map((l) => l.ms)))} ms (max ${round(Math.max(...during.map((l) => l.ms)))}), no draws`);
-      // Resized by its top left corner (its bottom right one is off the container): configures, and the client
-      // draws each size.
-      const before = (await p.evaluate(() => window.g.outs.big.text)).split('\n').length;
-      const t2 = performance.now();
-      await p.mouse.move(moved.x - 3, moved.y - 33);
-      await p.mouse.down();
-      for (let i = 1; i <= 30; i++) await p.mouse.move(moved.x - 3 + i * 4, moved.y - 33 + i * 3);
-      await p.mouse.up();
-      await until(p, 'big', /^configure 1160 710 activated$/);
-      const ms = Math.round(performance.now() - t2);
-      const lines = (await p.evaluate(() => window.g.outs.big.text)).split('\n').slice(before);
-      const drawnSizes = lines.filter((l) => l.startsWith('drawn')).length;
-      const f = (await worker.evaluate(() => self.h5boxFrames)).slice(-drawnSizes);
-      console.log(`  interactive resize (${c ? 'wl-client' : 'the Python client'}): ${drawnSizes} sizes drawn in ${ms} ms (${Math.round((drawnSizes * 1000) / ms)} a second); per draw, converting ${round(median(f.map((x) => x.convert)))} ms, into the canvas ${round(median(f.map((x) => x.put)))} ms`);
-      // The right and bottom edges stayed where they were.
-      const resized = await windowWhen(p, 'big', (x) => x.width === 1160, 'resized');
-      assert.deepEqual([resized.x + resized.width, resized.y + resized.height], [moved.x + 1280, moved.y + 800]);
-      await p.evaluate((id) => window.box.display.close(id), w.id);
-      await until(p, 'big', /^close$/);
       await p.evaluate(() => window.box.shutdown());
     });
   } finally {

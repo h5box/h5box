@@ -38,6 +38,8 @@ export interface RustCase {
   name: string;
   script: string;
   expected: string;
+  /** Why the browser runs this representative case (with docs/testing.md record where applicable). */
+  browser?: string;
 }
 
 const lines = (...l: string[]): string => [...l, ''].join('\n');
@@ -109,6 +111,7 @@ export const RUST_CASES: RustCase[] = [
   },
   {
     name: 'rg: parallel walk over 3,000 files (threads, then -j1)',
+    browser: 'Rust std parallel threads and shared memory growth in browser workers (docs/testing.md: WebKit rg/fd memory & 77-rust crash)',
     script: lines(
       "rg -c needle many | awk -F: '{ n++; s += $2 } END { print n, s }'",
       "rg -j1 -c needle many | awk -F: '{ n++; s += $2 } END { print n, s }'",

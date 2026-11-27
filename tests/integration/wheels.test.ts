@@ -124,8 +124,8 @@ describe('wheels: an image with the packages installed (mkrootfs --wheels)', { s
   before(async () => {
     mkdirSync(extra[0].from);
     writeFileSync(join(extra[0].from, 'BoxExtra.ttf'), forgeFont('Box Extra'));
-    // As mkrootfs --wheels ... --extra ... writes it.
-    built = await buildRootfs(join(tmp, 'wheels.h5img'), { appsDir: APPS_DIR, wheels: projects, extra });
+    // As mkrootfs --wheels ... --extra ... writes it, uncompressed for tests.
+    built = await buildRootfs(join(tmp, 'wheels.h5img'), { appsDir: APPS_DIR, wheels: projects, extra, level: 0 });
     t = await bootImage(new Uint8Array(readFileSync(join(tmp, 'wheels.h5img'))));
     for (const f of recipeFiles()) {
       t.kernel.mkdirp(f.path.slice(0, f.path.lastIndexOf('/')));

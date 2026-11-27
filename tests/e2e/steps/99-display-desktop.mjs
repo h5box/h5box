@@ -8,9 +8,9 @@
 // desktop in the frame's document (Playwright's Firefox delivers no input into a cross-origin iframe: there the
 // embedder's launch() stands in for the double click). Then the numbers: attach() to the desktop drawn, double click to
 // foot's window. With H5BOX_DESKTOP_SHOTS=<dir>, the page's screenshots go there (the desktop, the launcher open, foot; the launcher open at devicePixelRatio 2).
-import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { linkCachedImage } from '../../integration/image-cache.ts';
 import { serveEmbedders } from '../embedders.mjs';
 import { clickIn } from '../frame-focus.mjs';
 
@@ -89,15 +89,16 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
     skip('the desktop', `demo/apps has no ${missing.join(', ')} (the program package apps-dk1 on)`);
     return;
   }
-  const IMAGE = `demo/e2e-desktop-${randomBytes(4).toString('hex')}.h5img`;
-  const { rootfsEntries } = await import('../../../tools/mkrootfs.mjs');
-  const { writeImage } = await import('../../../tools/mkimage.mjs');
-  const entries = await rootfsEntries({ appsDir: apps, programs: PROGRAMS });
-  entries.push({ path: '/usr/share/applications/quits.desktop', data: '[Desktop Entry]\nType=Application\nName=Quits\nName[zh_CN]=马上退出\nExec=sh -c "echo bad things >&2; exit 3"\n', mode: 0o644 });
   // A name that is markup (not in the default launcher: NoDisplay): the desktop shows it as text.
   const MARKUP = '<b>bold</b><img src=x onerror=alert(1)>';
-  entries.push({ path: '/usr/share/applications/markup.desktop', data: `[Desktop Entry]\nType=Application\nName=${MARKUP}\nExec=sh -c "echo '<i>err</i>' >&2; exit 4"\nNoDisplay=true\n`, mode: 0o644 });
-  writeImage(path.join(root, IMAGE), { entries });
+  const { image: IMAGE, cleanup: cleanupImage } = await linkCachedImage(root, 'desktop', {
+    appsDir: apps,
+    programs: PROGRAMS,
+    extraEntries: [
+      { path: '/usr/share/applications/quits.desktop', data: '[Desktop Entry]\nType=Application\nName=Quits\nName[zh_CN]=马上退出\nExec=sh -c "echo bad things >&2; exit 3"\n', mode: 0o644 },
+      { path: '/usr/share/applications/markup.desktop', data: `[Desktop Entry]\nType=Application\nName=${MARKUP}\nExec=sh -c "echo '<i>err</i>' >&2; exit 4"\nNoDisplay=true\n`, mode: 0o644 },
+    ],
+  });
   const shots = process.env.H5BOX_DESKTOP_SHOTS;
   const browser = page.context().browser();
   const pages = await serveEmbedders(root);
@@ -338,12 +339,9 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
       await p.evaluate(() => window.box.shutdown());
     });
 
-    await step('desktop: the numbers', async () => {
-      for (const n of numbers) console.log(`    ${n}`);
-    });
   } finally {
     for (const c of opened) await c.close().catch(() => {});
     await pages.close();
-    fs.rmSync(path.join(root, IMAGE), { force: true });
+    cleanupImage();
   }
 }

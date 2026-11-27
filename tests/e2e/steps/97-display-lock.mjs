@@ -16,10 +16,10 @@
 // Linux has no window focus: its pointer lock fails (WrongDocumentError) and those steps are skipped there; its
 // Firefox sends no input into a cross-origin iframe: the frame's input is not tried there. Chromium answers
 // persist() false (headless), Firefox asks the user (no answer comes): a pending answer is allowed there alone.
-import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { WAYLAND_CLIENT_PY } from '../../integration/display-cases.ts';
+import { linkCachedImage } from '../../integration/image-cache.ts';
 import { serveEmbedders } from '../embedders.mjs';
 import { clickIn } from '../frame-focus.mjs';
 
@@ -124,7 +124,7 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
   const have = (f) => fs.existsSync(path.join(apps, f));
   // apps-g9's raylib-demo has --lock (its usage line is in the program).
   const raylib = have('busybox.wasm') && have('raylib-demo.wasm') && fs.readFileSync(path.join(apps, 'raylib-demo.wasm')).includes('[--lock]');
-  const IMAGE = `demo/e2e-lock-${randomBytes(4).toString('hex')}.h5img`;
+  let cleanupImage = () => {};
   const opened = [];
   const open = async (image = 'demo/rootfs.h5img') => {
     for (const c of opened.splice(0)) await c.close();
@@ -442,9 +442,9 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
     if (!raylib) skip('raylib-demo: DisableCursor() and ToggleFullscreen()', "demo/apps has no raylib-demo.wasm with --lock (the program package apps-g9's)");
     else if (!lockWorks) skip('raylib-demo: DisableCursor() and ToggleFullscreen()', "Playwright's WebKit: no pointer lock (see above), and its workers have no WebGL 2");
     else {
-      const { rootfsEntries } = await import('../../../tools/mkrootfs.mjs');
-      const { writeImage } = await import('../../../tools/mkimage.mjs');
-      writeImage(path.join(root, IMAGE), { entries: await rootfsEntries({ appsDir: apps, programs: ['busybox', 'raylib-demo'] }) });
+      const linked = await linkCachedImage(root, 'lock-raylib', { appsDir: apps, programs: ['busybox', 'raylib-demo'] });
+      const IMAGE = linked.image;
+      cleanupImage = linked.cleanup;
       const p = await open(IMAGE);
       const webgl = await p.evaluate(() => typeof OffscreenCanvas === 'function' && new Promise((resolve) => {
         const w = new Worker(URL.createObjectURL(new Blob(["postMessage(!!new OffscreenCanvas(1, 1).getContext('webgl2'))"], { type: 'text/javascript' })));
@@ -498,6 +498,6 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
   } finally {
     for (const c of opened) await c.close();
     await pages.close();
-    fs.rmSync(path.join(root, IMAGE), { force: true });
+    cleanupImage();
   }
 }

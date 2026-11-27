@@ -117,6 +117,10 @@ export interface NetCase {
   name: string;
   script: string;
   expected: string;
+  /** Why the browser runs this representative case (with docs/testing.md record where applicable). */
+  browser?: string;
+  /** Why 40-outbound.mjs runs this representative case over a Wisp gateway. */
+  browserOutbound?: string;
 }
 
 const lines = (...l: string[]): string => [...l, ''].join('\n');
@@ -225,6 +229,7 @@ export const CURL_CASES: NetCase[] = [
   },
   {
     name: 'HTTPS with certificate verification: GET, headers, POST, redirect, download and upload',
+    browserOutbound: 'Wisp WebSocket outbound TLS and 16 MiB download/upload through browser workers (docs/testing.md: WebKit 40-http 16 MiB / recvfrom)',
     script: `
       curl -sS --cacert "$CA" "$HTTPS/hello.txt"
       curl -sS --cacert "$CA" -o /dev/null -w '%{http_code} %{ssl_verify_result} %{scheme}\\n' "$HTTPS/hello.txt"
@@ -250,6 +255,7 @@ export const CURL_CASES: NetCase[] = [
   },
   {
     name: 'HTTPS verification fails with the wrong CA and the wrong name; the CA bundle; TLS 1.2 and 1.3',
+    browser: 'In-box tlsproxy TLS 1.2/1.3 and CA verification in browser workers (docs/testing.md: WebKit 40-http)',
     script: `
       curl -sS --cacert "$OTHER_CA" "$HTTPS/hello.txt" 2>$T/err || echo "wrong-ca=$?"
       grep -o 'not correctly signed by the trusted CA' $T/err
@@ -341,6 +347,7 @@ export const GIT_HTTP_CASES: NetCase[] = [
   },
   {
     name: 'clone, push and fetch over https:// with certificate verification',
+    browserOutbound: 'git-remote-http HTTPS clone/push/fetch through browser Wisp WebSocket gateway',
     script: `
       cd "$T" && rm -rf ss sd sx
       git -c http.sslCAInfo="$CA" clone -q "$HTTPS/cgi-bin/git/repo.git" ss
@@ -372,6 +379,7 @@ export const GIT_HTTP_CASES: NetCase[] = [
   },
   {
     name: 'https:// with the CA bundle at /etc/ssl/certs/ca-certificates.crt',
+    browser: 'git-remote-http HTTPS with image CA bundle in browser workers',
     script: `
       cd "$T" && rm -rf sb
       bundle=/etc/ssl/certs/ca-certificates.crt

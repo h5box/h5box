@@ -616,7 +616,8 @@ export async function buildRootfs(outFile, options = {}) {
   const onWarning = (w) => (warnings.push(w), options.onWarning?.(w));
   const entries = await rootfsEntries({ ...options, onWarning });
   entries.push(...(await fontCacheEntries(entries, { onWarning })));
-  return { ...writeImage(outFile, { entries, mtime }), warnings };
+  const imageOpts = options.level === undefined ? { entries, mtime } : { entries, mtime, level: options.level };
+  return { ...writeImage(outFile, imageOpts), warnings };
 }
 
 const USAGE = `usage: node tools/mkrootfs.mjs <out.h5img> [--apps <dir>] [--programs <name,...>] [--extra <dir>:<path>]...

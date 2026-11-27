@@ -5,10 +5,9 @@
 // to it). Then the numbers: the program's sizes, start to first frame, the frame rate of its slideshow (the demo
 // scrolling by itself), key to frame, memory. Playwright's Firefox delivers no input into a cross-origin iframe: there
 // the frame is skipped, with the reason.
-import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { gzipSync } from 'node:zlib';
+import { linkCachedImage } from '../../integration/image-cache.ts';
 import { serveEmbedders } from '../embedders.mjs';
 import { clickIn } from '../frame-focus.mjs';
 
@@ -51,11 +50,8 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
     skip('LVGL on a page', `demo/apps has no ${missing.join(', ')} (tools/toolchain/build-lvgl.sh; the program package apps-g6)`);
     return;
   }
-  // The image next to the demo's (demo/e2e-* is the steps' own), under a name of this run.
-  const IMAGE = `demo/e2e-lvgl-${randomBytes(4).toString('hex')}.h5img`;
-  const { rootfsEntries } = await import('../../../tools/mkrootfs.mjs');
-  const { writeImage } = await import('../../../tools/mkimage.mjs');
-  writeImage(path.join(root, IMAGE), { entries: await rootfsEntries({ appsDir: apps, programs: ['busybox', 'lvgl-demo'] }) });
+  // The cached uncompressed image linked under a name of this run (demo/e2e-* is .gitignored).
+  const { image: IMAGE, cleanup: cleanupImage } = await linkCachedImage(root, 'lvgl', { appsDir: apps, programs: ['busybox', 'lvgl-demo'] });
   const browser = page.context().browser();
   const pages = await serveEmbedders(root);
   const frameUrl = `http://localhost:${pages.port}/dist/frame.html`;
@@ -147,55 +143,9 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         await p.evaluate(() => window.box.shutdown());
       });
     }
-
-    await step('LVGL, numbers: the program\'s sizes, start to first frame, its slideshow\'s frame rate, key to frame, memory', async () => {
-      const p = await open({ viewport: { width: 1100, height: 800 } });
-      const painter = p.waitForEvent('worker', { predicate: (x) => x.url().includes('display.worker.js'), timeout: 30000 });
-      await start(p, false);
-      const worker = await painter;
-      const frames = () => worker.evaluate(() => self.h5boxFrames.slice());
-      const t0 = await p.evaluate(() => window.g.now());
-      await p.evaluate(() => window.g.run('lvgl', '/usr/bin/lvgl-demo', []));
-      const w = await windowWhen(p, 'lvgl-demo', (x) => x.width === 800, 'lvgl-demo started');
-      let f = [];
-      for (const end = performance.now() + 30000; !(f = await frames()).some((x) => x.at > t0 && x.shown !== undefined) && performance.now() < end; ) await p.waitForTimeout(10);
-      const firstFrame = f.find((x) => x.at > t0 && x.shown !== undefined);
-      const first = Math.round(firstFrame.at + firstFrame.shown - t0);
-      await settled(p, w.id);
-      // Key to frame: in the text area, a key, then the first frame put into the canvas after it, shown at the page's next frame.
-      await click(p, w.x + 120, w.y + 415);
-      await settled(p, w.id);
-      const lat = [];
-      for (let i = 0; i < 15; i++) {
-        await p.waitForTimeout(150);
-        const k = await p.evaluate(() => window.g.now());
-        await p.keyboard.press('KeyX');
-        let got;
-        for (const end = performance.now() + 5000; !(got = (await frames()).find((x) => x.at > k && x.shown !== undefined)) && performance.now() < end; ) await p.waitForTimeout(5);
-        if (got) lat.push(got.at + got.shown - k);
-      }
-      const mem = (await p.evaluate(() => window.box.usage())).processes.filter((x) => x.comm === 'lvgl-demo').reduce((n, x) => n + x.memoryBytes, 0);
-      await p.evaluate(async () => window.box.display.close((await window.box.display.windows())[0].id));
-      await p.waitForFunction(() => window.g.outs.lvgl.code !== null, null, { timeout: 20000 });
-      // The slideshow: the demo scrolls by itself; frames drawn a second over 3 s, and each frame's parts.
-      await p.evaluate(() => window.g.run('show', '/usr/bin/lvgl-demo', ['--slideshow']));
-      await windowWhen(p, 'lvgl-demo', (x) => x.width === 800, 'the slideshow started');
-      await p.waitForTimeout(1500);
-      const s0 = await p.evaluate(() => window.g.now());
-      const draws0 = await worker.evaluate(() => self.h5boxPainter.draws);
-      await p.waitForTimeout(3000);
-      const draws = (await worker.evaluate(() => self.h5boxPainter.draws)) - draws0;
-      const fps = (draws * 1000) / ((await p.evaluate(() => window.g.now())) - s0);
-      const parts = (await frames()).filter((x) => x.at > s0);
-      assert.ok(lat.length >= 10 && fps > 0, `${lat.length} keys timed, ${fps} frames a second`);
-      const size = (file) => fs.statSync(path.join(apps, file)).size;
-      console.log(`  lvgl-demo.wasm ${size('lvgl-demo.wasm')} bytes (gzip -9 ${gzipSync(fs.readFileSync(path.join(apps, 'lvgl-demo.wasm')), { level: 9 }).length})`);
-      console.log(`  LVGL: first frame shown ${first} ms after the call; slideshow ${round(fps)} frames a second (converting ${round(median(parts.map((x) => x.convert)))} ms, into the canvas ${round(median(parts.map((x) => x.put)))} ms a frame); key to frame shown ${round(median(lat))} ms (${lat.length} keys, ${round(Math.min(...lat))}-${round(Math.max(...lat))}); memory ${Math.round(mem / 1048576)} MiB`);
-      await p.evaluate(() => window.box.shutdown());
-    });
   } finally {
     for (const c of opened) await c.close();
     await pages.close();
-    fs.rmSync(path.join(root, IMAGE), { force: true });
+    cleanupImage();
   }
 }

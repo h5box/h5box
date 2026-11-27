@@ -16,11 +16,10 @@
 // process and in the GPU worker, the commands and bytes, the size; in Chromium, in the step's own Chromium, in turn
 // with wgpu-triangle (the same triangle in C on libwebgpu).
 import { spawn } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { gzipSync } from 'node:zlib';
+import { linkCachedImage } from '../../integration/image-cache.ts';
 import { serveEmbedders } from '../embedders.mjs';
 
 /** In the page: boot() with the step's image, a fixed container, programs whose output is kept. */
@@ -107,11 +106,11 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
   const has = (name) => fs.existsSync(path.join(apps, `${name}.wasm`));
   const custom = [WEBGPU, BOTH, COMPUTE].filter(has);
   if (custom.length < 3) skip('wgpu (Rust) on h5box\'s WebGPU', `demo/apps has no ${[WEBGPU, BOTH, COMPUTE].filter((n) => !has(n)).join(', ')} (build-wgpu-rs.sh, the program package that brings them)`);
-  const IMAGE = `demo/e2e-wgpu-rs-${randomBytes(4).toString('hex')}.h5img`;
-  const { rootfsEntries } = await import('../../../tools/mkrootfs.mjs');
-  const { writeImage } = await import('../../../tools/mkimage.mjs');
   const reference = has('wgpu-triangle');
-  writeImage(path.join(root, IMAGE), { entries: await rootfsEntries({ appsDir: apps, programs: ['busybox', GLES, ...custom, ...(reference ? ['wgpu-triangle'] : [])] }) });
+  const { image: IMAGE, cleanup: cleanupImage } = await linkCachedImage(root, 'wgpu-rs', {
+    appsDir: apps,
+    programs: ['busybox', GLES, ...custom, ...(reference ? ['wgpu-triangle'] : [])],
+  });
   const pages = await serveEmbedders(root);
   const frameUrl = `http://localhost:${pages.port}/dist/frame.html`;
   const run = page.context().browser();
@@ -313,50 +312,11 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         await p.evaluate(() => window.box.shutdown());
       });
     }
-
-    await step(`wgpu, numbers${own ? ` (${[...(custom.length === 3 ? [WEBGPU, BOTH] : []), ...(reference ? ['wgpu-triangle'] : [])].join(', ')} too, in turn, with the WebGPU switches)` : ''}: start to the first frame, each frame's CPU in the process and in the GPU worker, the size`, async () => {
-      const progs = [GLES, ...(own && custom.length === 3 ? [WEBGPU, BOTH] : []), ...(own && reference ? ['wgpu-triangle'] : [])];
-      const got = Object.fromEntries(progs.map((n) => [n, []]));
-      for (const round of [0, 1]) {
-        for (const prog of round ? [...progs].reverse() : progs) {
-          const p = await open(own ?? gl);
-          await start(p);
-          await p.evaluate((n) => window.g.run('tri', `/usr/bin/${n}`, ['--size', '640x480']), prog);
-          await until(p, 'tri', /^first-frame /);
-          const gw = await gpuWorker(p);
-          const counts = () => gw.evaluate(() => ({ ...self.h5boxGpu, now: performance.now() + performance.timeOrigin }));
-          await p.waitForTimeout(1000);
-          const sample = async () => ({ ...(await counts()), cpu: await p.evaluate((n) => window.g.cpu(n), prog) });
-          const a = await sample();
-          await p.waitForTimeout(4000);
-          const b = await sample();
-          const frames = b.swaps - a.swaps;
-          assert.ok(frames > 3 && a.cpu !== null, `${prog}, round ${round}: ${frames} frames in ${Math.round(b.now - a.now)} ms, CPU ${a.cpu}`);
-          const first = Number((await out(p, 'tri')).match(/^first-frame ([\d.]+)$/m)[1]);
-          got[prog].push({ first, frame: (b.now - a.now) / frames, process: (b.cpu - a.cpu) / frames, busy: (b.busy - a.busy) / frames, spin: (b.spin - a.spin) / frames, commands: (b.commands - a.commands) / frames, bytes: (b.bytes - a.bytes) / frames });
-          await p.evaluate(() => window.box.shutdown());
-        }
-      }
-      const kind = { [GLES]: 'wgpu, gles', [WEBGPU]: 'wgpu, h5box-wgpu', [BOTH]: 'wgpu, both: WebGPU', 'wgpu-triangle': 'C, webgpu.h' };
-      for (const [prog, rs] of Object.entries(got)) {
-        const span = (k, d = 2) => `${Math.min(...rs.map((r) => r[k])).toFixed(d)}-${Math.max(...rs.map((r) => r[k])).toFixed(d)}`;
-        const file = path.join(apps, `${prog}.wasm`);
-        console.log(
-          `  ${prog} (${kind[prog]}; ${browserName}${own ? ' with the WebGPU switches' : ''}): a frame ${span('frame')} ms; process CPU ${span('process')} ms; ` +
-            `GPU worker busy ${span('busy', 3)} ms, spin ${span('spin', 3)} ms; ${span('commands', 0)} commands, ${span('bytes', 0)} bytes; first frame ${span('first', 0)} ms; ` +
-            `${fs.statSync(file).size} bytes (gzip -9 ${gzipSync(fs.readFileSync(file), { level: 9 }).length})`,
-        );
-      }
-      if (own && custom.length === 3) {
-        const file = path.join(apps, `${COMPUTE}.wasm`);
-        console.log(`  ${COMPUTE}: ${fs.statSync(file).size} bytes (gzip -9 ${gzipSync(fs.readFileSync(file), { level: 9 }).length})`);
-      }
-    });
   } finally {
     for (const c of opened) await c.close();
     await own?.close();
     await display?.close();
     await pages.close();
-    fs.rmSync(path.join(root, IMAGE), { force: true });
+    cleanupImage();
   }
 }
