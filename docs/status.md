@@ -287,7 +287,7 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
   字面量）；Node 宿主上运行时的程序与内置模块从宿主进程留的 V8 代码编译（只在 `jsExecutables` 打开时有，至多 16 MiB，一个构建
   约 1.4–2.7 MB），一个线程 88 → 46 ms、CPU 159 → 117 ms，`node -e 0` 83 → 46 ms（集成一道几乎不变，498 → 497 s）
   （[process-start.md](process-start.md)“盒里 Node.js 的新线程与新进程”）。浏览器的 Worker 没有代码缓存可用；下一步是拆开程序、
-  绑定第一次用到才编译（两种宿主估计各省约 6 ms）。门槛待工作站跑（原生库的装载在那里第一次真测）。
+  绑定第一次用到才编译（两种宿主估计各省约 6 ms）。门槛 3f95f7a 全过，原生库的装载与那几个单元测试带真库跑过。
 - bash 在 `wait_for` 换 SIGINT 处理函数时的竞争（agent 中止命令时偶尔弄死 shell）已打补丁，重编的 `bash.wasm` 在工作站
   `w10/apps-bsig.tgz`，随下一个带程序包的版本发出（[third-party-programs.md](third-party-programs.md)“下一个带程序包的版本要加的”）。门槛偶发的两条：中止后多一个换行已修，
   BroadcastChannel 那条查到哪里见 [testing.md](testing.md) 的偶发清单。
