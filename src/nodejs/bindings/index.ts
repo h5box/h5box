@@ -186,7 +186,7 @@ export function createBindings(rt: Runtime, hooks: BuiltinsHooks): Bindings {
     profiler: () => ({ setCoverageDirectory() {}, setSourceMapCacheGetter() {}, takeCoverage() {}, stopCoverage() {} }),
     diagnostics_channel: () => channels.binding,
     sqlite: () => lazy<typeof Sqlite>('sqlite').createSqliteBinding(rt, channels),
-    blob: createBlobBinding,
+    blob: () => createBlobBinding(rt),
     udp_wrap: () => lazy<typeof Udp>('udp').createUdpBinding(streams),
     http2: () => http2().http2,
     stream_pipe: () => http2().streamPipe,

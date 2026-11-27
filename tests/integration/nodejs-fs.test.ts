@@ -213,4 +213,43 @@ describe('Node.js runtime: fs', { skip }, () => {
       assert.equal(count(), before);
     `);
   });
+
+  it('backs fs.openAsBlob and fs.openAsBlobSync with files, supports slice/stream, and rejects mutations', async () => {
+    await run(`
+      const assert = require('node:assert/strict');
+      const fs = require('node:fs');
+      const { pathToFileURL } = require('node:url');
+      const file = '/tmp/fs-test/blob-src.txt';
+      fs.writeFileSync(file, 'hello world blob');
+
+      assert.throws(() => fs.openAsBlobSync('/tmp/fs-test/no-such-blob'), {
+        code: 'ENOENT',
+        syscall: 'stat',
+        path: '/tmp/fs-test/no-such-blob',
+      });
+
+      (async () => {
+        for (const p of [file, Buffer.from(file), pathToFileURL(file)]) {
+          const b = fs.openAsBlobSync(p, { type: 'text/plain' });
+          assert.equal(b.size, 16);
+          assert.equal(b.type, 'text/plain');
+          assert.equal(await b.text(), 'hello world blob');
+          assert.equal(await b.slice(6, 11).text(), 'world');
+        }
+        const ab = await fs.openAsBlob(file);
+        const chunks = [];
+        for await (const c of ab.stream()) chunks.push(Buffer.from(c));
+        assert.equal(Buffer.concat(chunks).toString(), 'hello world blob');
+
+        const mut = '/tmp/fs-test/blob-mut.txt';
+        fs.writeFileSync(mut, 'before');
+        const mb = fs.openAsBlobSync(mut);
+        fs.writeFileSync(mut, 'after!!');
+        await assert.rejects(mb.text(), { name: 'NotReadableError' });
+
+        const dirBlob = fs.openAsBlobSync('/tmp/fs-test');
+        await assert.rejects(dirBlob.text(), { name: 'NotReadableError' });
+      })();
+    `);
+  });
 });
