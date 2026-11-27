@@ -22,7 +22,6 @@ const HTML_MIME = 'text/html';
 const SAVE_AS_DIR = '/tmp/wordcraft-chooser';
 const SAVE_AS_NAME = 'wordcraft-dialog.docx';
 const SAVE_AS_PATH = SAVE_AS_DIR + '/' + SAVE_AS_NAME;
-const REOPEN_APTOS = process.env.WORDCRAFT_REOPEN_APTOS === '1';
 
 function runCli(p, args) {
   return p.evaluate(([args, env]) => window.box.exec(['/usr/bin/wordcraft-cli', ...args], { env, timeoutMs: 30000 }), [args, WORDCRAFT_ENV]);
@@ -251,7 +250,8 @@ async function checkBuiltInFileDialog(p, w, assert) {
   await enterFileName(p, w, 452, SAVE_AS_NAME);
   // input() queues the keys. Typing before Open completes can still change the chooser's file name.
   await waitFor(title, (name) => name === savedTitle, 'built-in Open reopens the saved document');
-  if (REOPEN_APTOS) await dismissMissingFontNotice(p, w);
+  // Closing the notice must give the document its keyboard focus back.
+  await dismissMissingFontNotice(p, w);
 
   // Use the browser's keyboard without clicking the reopened document.
   await p.keyboard.press('End');
@@ -370,13 +370,12 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
     }
 
     if (browserName !== 'webkit') {
-      const edit = REOPEN_APTOS ? 'WordCraft restores typing after closing the Aptos notice' : 'WordCraft accepts typing after reopening a DOCX';
-      await step(edit, () => withPage(false, async (p) => {
-        // Rich paste can introduce Aptos; use a document made with a font the box has.
-        await createDocument(p, assert, REOPEN_APTOS ? 'Aptos' : DOCUMENT_FONT);
+      await step('WordCraft restores typing after closing the Aptos notice, also after reopening a DOCX', () => withPage(false, async (p) => {
+        // The box has no Aptos, so opening and reopening this document shows the missing-font notice.
+        await createDocument(p, assert, 'Aptos');
         await startWordCraft(p, DOCUMENT_PATH, true);
         const w = await paintedWindow(p);
-        if (REOPEN_APTOS) await dismissMissingFontNotice(p, w);
+        await dismissMissingFontNotice(p, w);
         await clickIn(p, w.x + 330, w.y + 295);
         await p.waitForFunction(focusedIme, null, { timeout: 10000 });
         await checkBuiltInFileDialog(p, w, assert);
