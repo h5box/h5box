@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
 import { it } from 'node:test';
 import { bootH5Box } from '../../src/node/index.ts';
-import { rootfsEntries } from '../../tools/mkrootfs.mjs';
-import { buildImage } from '../../tools/mkimage.mjs';
 import { APPS_DIR, hasApp } from './helpers.ts';
+import { cachedRootfsImage } from './image-cache.ts';
 import {
   DOCUMENT_PATH, NO_WORDCRAFT_GPU, SOURCE_PATH, SOURCE_TEXT, WORDCRAFT, WORDCRAFT_CLI, WORDCRAFT_ENV,
 } from './wordcraft-cases.ts';
@@ -11,8 +10,7 @@ import {
 it('wordcraft-cli converts UTF-8 text to DOCX and reads back both lines', { skip: !hasApp(WORDCRAFT_CLI) && 'demo/apps has no wordcraft-cli.wasm' }, async () => {
   const { box } = bootH5Box();
   try {
-    const entries = await rootfsEntries({ appsDir: APPS_DIR, programs: [WORDCRAFT_CLI] });
-    await box.mountImage(buildImage({ entries, level: 0 }).image);
+    await box.mountImage(await cachedRootfsImage({ label: WORDCRAFT_CLI, appsDir: APPS_DIR, programs: [WORDCRAFT_CLI], fontCache: false }));
     await box.writeFile(SOURCE_PATH, SOURCE_TEXT + '\n');
     const cli = (...args: string[]) => box.exec(['/usr/bin/wordcraft-cli', ...args], { env: WORDCRAFT_ENV, timeoutMs: 30000 });
     const converted = await cli('convert', SOURCE_PATH, DOCUMENT_PATH);
@@ -29,8 +27,7 @@ it('wordcraft-cli converts UTF-8 text to DOCX and reads back both lines', { skip
 it('wordcraft reports the missing GPU and exits under Node', { skip: !hasApp(WORDCRAFT) && 'demo/apps has no wordcraft.wasm' }, async () => {
   const { box } = bootH5Box();
   try {
-    const entries = await rootfsEntries({ appsDir: APPS_DIR, programs: [WORDCRAFT] });
-    await box.mountImage(buildImage({ entries, level: 0 }).image);
+    await box.mountImage(await cachedRootfsImage({ label: WORDCRAFT, appsDir: APPS_DIR, programs: [WORDCRAFT], fontCache: false }));
     await box.display.enable();
     const result = await box.exec(['/usr/bin/wordcraft'], { env: WORDCRAFT_ENV, timeoutMs: 30000 });
     const output = result.stdout + result.stderr;

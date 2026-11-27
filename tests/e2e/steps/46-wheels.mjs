@@ -5,11 +5,9 @@
 // reports the times of the import (the first in a box, then again), the memory of the process, how many libraries it
 // loads, and what the image sends for booting and for the import. Skipped without python3 that loads extension
 // modules, or without the wheels.
-import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { buildImage } from '../../../tools/mkimage.mjs';
-import { fontCacheEntries, rootfsEntries } from '../../../tools/mkrootfs.mjs';
+import { linkCachedImage } from '../../integration/image-cache.ts';
 import { fillBox, serveHostFiles, urlPath } from '../host-files.mjs';
 
 /** Python that imports numpy, uses it, and says how long the import took, the process's memory and the libraries in it. */
@@ -184,17 +182,19 @@ export default async function ({ page, step, skip, assert, has, capture, root, s
    * kind, the time to a shell and the requests to the image by then, and asserts what each run prints.
    */
   const imageBoxes = async (images, uses) => {
-    // The images next to the page's, under names of this run (another browser may share the tree). A file of
-    // this run in each: an image the same as the page's would get its chunks from the page's cache.
-    const run = randomBytes(4).toString('hex');
-    const names = Object.fromEntries(Object.keys(images).map((kind) => [kind, `e2e-wheels-${kind}-${run}.h5img`]));
+    // Shared uncompressed images, linked under names of this run; a fixed marker entry gives them a distinct id from
+    // demo/rootfs.h5img so the page's Cache API never serves chunks of demo/rootfs.h5img for them.
     const appsDir = path.join(root, 'demo/apps');
-    for (const [kind, name] of Object.entries(names)) {
-      const entries = await rootfsEntries({ appsDir, wheels: images[kind] });
-      entries.push({ path: '/etc/e2e-run', data: `${run}\n`, mode: 0o644 });
-      // Last, as mkrootfs: matplotlib's font cache.
-      entries.push(...(await fontCacheEntries(entries)));
-      fs.writeFileSync(path.join(root, 'demo', name), buildImage({ entries }).image);
+    const linked = {};
+    const names = {};
+    for (const kind of Object.keys(images)) {
+      const l = await linkCachedImage(root, `wheels-${kind}`, {
+        appsDir,
+        wheels: images[kind],
+        extraEntries: [{ path: '/etc/e2e-wheels', data: '1\n', mode: 0o644 }],
+      });
+      linked[kind] = l;
+      names[kind] = l.name;
     }
     const seen = requested.length;
     const sent = [];
@@ -243,7 +243,7 @@ export default async function ({ page, step, skip, assert, has, capture, root, s
       return figures;
     } finally {
       server.off('request', count);
-      for (const name of Object.values(names)) fs.rmSync(path.join(root, 'demo', name), { force: true });
+      for (const l of Object.values(linked)) l.cleanup();
       // The boxes of this step loaded the process worker's script: not the page's (run.mjs counts those).
       for (let i = requested.length - 1; i >= seen; i--) if (requested[i].endsWith('/process.worker.js')) requested.splice(i, 1);
     }

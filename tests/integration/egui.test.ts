@@ -4,9 +4,8 @@
 import assert from 'node:assert/strict';
 import { it } from 'node:test';
 import { bootH5Box } from '../../src/node/index.ts';
-import { rootfsEntries } from '../../tools/mkrootfs.mjs';
-import { buildImage } from '../../tools/mkimage.mjs';
 import { APPS_DIR, hasApp } from './helpers.ts';
+import { cachedRootfsImage } from './image-cache.ts';
 
 const EGL = /^libEGL: no GPU here \(\/dev\/gpu: No such file or directory\)/gm;
 const LIBWEBGPU = /^libwebgpu: no GPU here \(\/dev\/gpu: No such file or directory\)/gm;
@@ -23,8 +22,7 @@ for (const { program, egl, webgpu } of CASES) {
   it(`${program} exits when Node has no GPU`, { skip: hasApp(program) ? false : `demo/apps has no ${program}.wasm` }, async () => {
     const { box } = bootH5Box();
     try {
-      const entries = await rootfsEntries({ appsDir: APPS_DIR, programs: ['busybox', program] });
-      await box.mountImage(buildImage({ entries, level: 0 }).image);
+      await box.mountImage(await cachedRootfsImage({ label: program, appsDir: APPS_DIR, programs: ['busybox', program], fontCache: false }));
       await box.display.enable();
       const result = await box.exec([`/usr/bin/${program}`, '--frames', '3'], { timeoutMs: 20000 });
       const out = result.stdout + result.stderr;

@@ -15,10 +15,10 @@
 // composition's end and its last input (Chromium's, Firefox's), and Safari's Enter after compositionend (keyCode 229)
 // are events made in the page (CompositionEvent, InputEvent, KeyboardEvent; untrusted): they check the page's
 // handling, not the browsers'. Real input methods (pinyin, Japanese, Korean) are for people to test (docs/display.md).
-import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { keysFor, WAYLAND_CLIENT_PY } from '../../integration/display-cases.ts';
+import { linkCachedImage } from '../../integration/image-cache.ts';
 import { serveEmbedders } from '../embedders.mjs';
 import { clickIn } from '../frame-focus.mjs';
 
@@ -336,10 +336,10 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
     if (!footIme) skip('foot with an input method', 'demo/apps has no foot.wasm built with IME (the program package apps-g10), or not its data, busybox and bash');
     else
       await step(`foot with an input method${cjk ? ' and the CJK font layer' : ''}: the textarea at its cursor; composing shows at the cursor; Chinese committed into bash${cjk ? ', drawn as characters' : ''}`, async () => {
-        const image = `demo/e2e-ime-${randomBytes(4).toString('hex')}.h5img`;
-        const { rootfsEntries } = await import('../../../tools/mkrootfs.mjs');
-        const { writeImage } = await import('../../../tools/mkimage.mjs');
-        writeImage(path.join(root, image), { entries: await rootfsEntries({ appsDir: apps, programs: ['busybox', 'bash', 'foot', ...(cjk ? ['fonts-noto-sans-sc'] : [])] }) });
+        const { image, cleanup: cleanupImage } = await linkCachedImage(root, cjk ? 'foot-cjk' : 'foot', {
+          appsDir: apps,
+          programs: ['busybox', 'bash', 'foot', ...(cjk ? ['fonts-noto-sans-sc'] : [])],
+        });
         try {
           const p = await open(image);
           const doc = await start(p, null, image);
@@ -415,7 +415,7 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
           await p.evaluate((id) => window.box.display.close(id), w.id);
           await p.evaluate(() => window.box.shutdown());
         } finally {
-          fs.rmSync(path.join(root, image), { force: true });
+          cleanupImage();
         }
       });
   } finally {

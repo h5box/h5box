@@ -16,11 +16,11 @@
 // process and in the GPU worker, the commands and bytes, the size; in Chromium, in the step's own Chromium, in turn
 // with wgpu-triangle (the same triangle in C on libwebgpu).
 import { spawn } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
+import { linkCachedImage } from '../../integration/image-cache.ts';
 import { serveEmbedders } from '../embedders.mjs';
 
 /** In the page: boot() with the step's image, a fixed container, programs whose output is kept. */
@@ -107,11 +107,11 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
   const has = (name) => fs.existsSync(path.join(apps, `${name}.wasm`));
   const custom = [WEBGPU, BOTH, COMPUTE].filter(has);
   if (custom.length < 3) skip('wgpu (Rust) on h5box\'s WebGPU', `demo/apps has no ${[WEBGPU, BOTH, COMPUTE].filter((n) => !has(n)).join(', ')} (build-wgpu-rs.sh, the program package that brings them)`);
-  const IMAGE = `demo/e2e-wgpu-rs-${randomBytes(4).toString('hex')}.h5img`;
-  const { rootfsEntries } = await import('../../../tools/mkrootfs.mjs');
-  const { writeImage } = await import('../../../tools/mkimage.mjs');
   const reference = has('wgpu-triangle');
-  writeImage(path.join(root, IMAGE), { entries: await rootfsEntries({ appsDir: apps, programs: ['busybox', GLES, ...custom, ...(reference ? ['wgpu-triangle'] : [])] }) });
+  const { image: IMAGE, cleanup: cleanupImage } = await linkCachedImage(root, 'wgpu-rs', {
+    appsDir: apps,
+    programs: ['busybox', GLES, ...custom, ...(reference ? ['wgpu-triangle'] : [])],
+  });
   const pages = await serveEmbedders(root);
   const frameUrl = `http://localhost:${pages.port}/dist/frame.html`;
   const run = page.context().browser();
@@ -357,6 +357,6 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
     await own?.close();
     await display?.close();
     await pages.close();
-    fs.rmSync(path.join(root, IMAGE), { force: true });
+    cleanupImage();
   }
 }

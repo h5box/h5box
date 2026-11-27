@@ -24,12 +24,11 @@ describe('wgpu (Rust) without a GPU (Node: no GPU worker)', () => {
     const what = [webgpu && 'WebGPU', egl && 'the gles backend'].filter(Boolean).join(', then ');
     const skip = hasApp(program) ? false : `needs ${program} in demo/apps (tools/toolchain/rust/build-wgpu-rs.sh; docs/third-party-programs.md)`;
     it(`${program}: ${what} gives no adapter, and says why (no /dev/gpu); the program exits 3, nothing hangs`, { skip }, async () => {
-      const { buildImage } = await import('../../tools/mkimage.mjs');
-      const { rootfsEntries } = await import('../../tools/mkrootfs.mjs');
+      const { cachedRootfsImage } = await import('./image-cache.ts');
       const logs: string[] = [];
       const { box } = bootH5Box({ log: (level, message) => logs.push(`[${level}] ${message}`) });
       try {
-        await box.mountImage(buildImage({ entries: await rootfsEntries({ appsDir: APPS_DIR, programs: ['busybox', program] }), level: 0 }).image);
+        await box.mountImage(await cachedRootfsImage({ label: program, appsDir: APPS_DIR, programs: ['busybox', program], fontCache: false }));
         await box.display.enable();
         let out = '';
         const t0 = performance.now();

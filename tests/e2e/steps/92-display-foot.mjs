@@ -8,11 +8,11 @@
 // page shows foot's pixels as box.display.screenshot() has them (nothing scaled). Then the numbers: start to first
 // frame, cat of 1 MB, key to frame, memory beside sdl3-demo. Playwright's Firefox delivers no input into a
 // cross-origin iframe and has no devicePixelRatio but 1: those parts are skipped there, with the reason.
-import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { keysFor, WAYLAND_CLIENT_PY } from '../../integration/display-cases.ts';
+import { linkCachedImage } from '../../integration/image-cache.ts';
 import { serveEmbedders } from '../embedders.mjs';
 import { clickIn } from '../frame-focus.mjs';
 
@@ -67,12 +67,8 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
     skip('foot on a page', `demo/apps has no ${missing.join(', ')} (tools/toolchain/build-foot.sh, foot-data.mjs)`);
     return;
   }
-  // The image next to the demo's (demo/e2e-* is the steps' own, .gitignore), under a name of this run: another
-  // browser may share the tree, and remove its own when done.
-  const IMAGE = `demo/e2e-foot-${randomBytes(4).toString('hex')}.h5img`;
-  const { rootfsEntries } = await import('../../../tools/mkrootfs.mjs');
-  const { writeImage } = await import('../../../tools/mkimage.mjs');
-  writeImage(path.join(root, IMAGE), { entries: await rootfsEntries({ appsDir: apps, programs: PROGRAMS }) });
+  // The cached uncompressed image linked under a name of this run (demo/e2e-* is .gitignored).
+  const { image: IMAGE, cleanup: cleanupImage } = await linkCachedImage(root, 'foot-e2e', { appsDir: apps, programs: PROGRAMS });
   const browser = page.context().browser();
   const pages = await serveEmbedders(root);
   const frameUrl = `http://localhost:${pages.port}/dist/frame.html`;
@@ -418,6 +414,6 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
   } finally {
     for (const c of opened) await c.close();
     await pages.close();
-    fs.rmSync(path.join(root, IMAGE), { force: true });
+    cleanupImage();
   }
 }

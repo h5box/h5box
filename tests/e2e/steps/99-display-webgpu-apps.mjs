@@ -12,11 +12,11 @@
 // As 99-display-webgpu.mjs: headless Chromium has an adapter only with switches, which only the step's own Chromium
 // gets; in the run's browser the programs must get requestAdapter's failure (checked), and the rest is skipped there.
 // Playwright's Firefox delivers no input into a cross-origin iframe (none here has an adapter anyway).
-import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
+import { linkCachedImage } from '../../integration/image-cache.ts';
 import { serveEmbedders } from '../embedders.mjs';
 import { clickIn } from '../frame-focus.mjs';
 
@@ -85,11 +85,8 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
     return;
   }
   const gl = have('imgui-demo.wasm');
-  const IMAGE = `demo/e2e-webgpu-apps-${randomBytes(4).toString('hex')}.h5img`;
-  const { rootfsEntries } = await import('../../../tools/mkrootfs.mjs');
-  const { writeImage } = await import('../../../tools/mkimage.mjs');
   const programs = ['busybox', ...(compute ? ['wgpu-compute'] : []), ...(windows ? ['wgpu-windows'] : []), ...(imgui ? ['imgui-wgpu-demo'] : []), ...(imgui && gl ? ['imgui-demo'] : [])];
-  writeImage(path.join(root, IMAGE), { entries: await rootfsEntries({ appsDir: apps, programs }) });
+  const { image: IMAGE, cleanup: cleanupImage } = await linkCachedImage(root, 'webgpu-apps', { appsDir: apps, programs });
   const pages = await serveEmbedders(root);
   const frameUrl = `http://localhost:${pages.port}/dist/frame.html`;
   const run = page.context().browser();
@@ -312,6 +309,6 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
     for (const c of opened) await c.close();
     await own?.close();
     await pages.close();
-    fs.rmSync(path.join(root, IMAGE), { force: true });
+    cleanupImage();
   }
 }

@@ -8,11 +8,11 @@
 // Where workers have no WebGL (Playwright's WebKit) the step says so and stops: GL there is 95-display-gl's business.
 // Playwright's Firefox delivers no input into a cross-origin iframe: those checks are skipped there, saying so.
 import { spawn } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
+import { linkCachedImage } from '../../integration/image-cache.ts';
 import { serveEmbedders } from '../embedders.mjs';
 import { clickIn } from '../frame-focus.mjs';
 
@@ -100,11 +100,8 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
     skip('raylib and Dear ImGui on OpenGL ES', 'demo/apps has neither raylib-demo.wasm nor imgui-demo.wasm (tools/toolchain/build-raylib.sh, build-imgui.sh; the program package apps-g8)');
     return;
   }
-  const IMAGE = `demo/e2e-gl-apps-${randomBytes(4).toString('hex')}.h5img`;
-  const { rootfsEntries } = await import('../../../tools/mkrootfs.mjs');
-  const { writeImage } = await import('../../../tools/mkimage.mjs');
   const programs = ['busybox', ...(raylib ? ['raylib-demo'] : []), ...(imgui ? ['imgui-demo'] : [])];
-  writeImage(path.join(root, IMAGE), { entries: await rootfsEntries({ appsDir: apps, programs }) });
+  const { image: IMAGE, cleanup: cleanupImage } = await linkCachedImage(root, 'gl-apps', { appsDir: apps, programs });
   const pages = await serveEmbedders(root);
   const frameUrl = `http://localhost:${pages.port}/dist/frame.html`;
   let browser = page.context().browser();
@@ -305,6 +302,6 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
     for (const c of opened) await c.close();
     await own?.close();
     await pages.close();
-    fs.rmSync(path.join(root, IMAGE), { force: true });
+    cleanupImage();
   }
 }

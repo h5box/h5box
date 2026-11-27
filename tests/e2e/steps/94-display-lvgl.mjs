@@ -5,10 +5,10 @@
 // to it). Then the numbers: the program's sizes, start to first frame, the frame rate of its slideshow (the demo
 // scrolling by itself), key to frame, memory. Playwright's Firefox delivers no input into a cross-origin iframe: there
 // the frame is skipped, with the reason.
-import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
+import { linkCachedImage } from '../../integration/image-cache.ts';
 import { serveEmbedders } from '../embedders.mjs';
 import { clickIn } from '../frame-focus.mjs';
 
@@ -51,11 +51,8 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
     skip('LVGL on a page', `demo/apps has no ${missing.join(', ')} (tools/toolchain/build-lvgl.sh; the program package apps-g6)`);
     return;
   }
-  // The image next to the demo's (demo/e2e-* is the steps' own), under a name of this run.
-  const IMAGE = `demo/e2e-lvgl-${randomBytes(4).toString('hex')}.h5img`;
-  const { rootfsEntries } = await import('../../../tools/mkrootfs.mjs');
-  const { writeImage } = await import('../../../tools/mkimage.mjs');
-  writeImage(path.join(root, IMAGE), { entries: await rootfsEntries({ appsDir: apps, programs: ['busybox', 'lvgl-demo'] }) });
+  // The cached uncompressed image linked under a name of this run (demo/e2e-* is .gitignored).
+  const { image: IMAGE, cleanup: cleanupImage } = await linkCachedImage(root, 'lvgl', { appsDir: apps, programs: ['busybox', 'lvgl-demo'] });
   const browser = page.context().browser();
   const pages = await serveEmbedders(root);
   const frameUrl = `http://localhost:${pages.port}/dist/frame.html`;
@@ -196,6 +193,6 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
   } finally {
     for (const c of opened) await c.close();
     await pages.close();
-    fs.rmSync(path.join(root, IMAGE), { force: true });
+    cleanupImage();
   }
 }

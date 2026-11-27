@@ -13,8 +13,8 @@
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { randomBytes } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
+import { linkCachedImage } from '../../integration/image-cache.ts';
 import { serveEmbedders } from '../embedders.mjs';
 
 /** Chromium's switches for a WebGPU adapter without a GPU: the test's own browser only, never the product's. */
@@ -68,10 +68,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
     skip('WebGPU on a page', `demo/apps has no ${missing.join(', ')} (tools/toolchain/build-webgpu.sh; the program package apps-g12e)`);
     return;
   }
-  const IMAGE = `demo/e2e-webgpu-${randomBytes(4).toString('hex')}.h5img`;
-  const { rootfsEntries } = await import('../../../tools/mkrootfs.mjs');
-  const { writeImage } = await import('../../../tools/mkimage.mjs');
-  writeImage(path.join(root, IMAGE), { entries: await rootfsEntries({ appsDir: apps, programs: ['busybox', 'wgpu-triangle'] }) });
+  const { image: IMAGE, cleanup: cleanupImage } = await linkCachedImage(root, 'wgpu-triangle', { appsDir: apps, programs: ['busybox', 'wgpu-triangle'] });
   const pages = await serveEmbedders(root);
   const frameUrl = `http://localhost:${pages.port}/dist/frame.html`;
   const run = page.context().browser();
@@ -259,6 +256,6 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
     for (const c of opened) await c.close();
     await own?.close();
     await pages.close();
-    fs.rmSync(path.join(root, IMAGE), { force: true });
+    cleanupImage();
   }
 }

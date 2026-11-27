@@ -12,11 +12,11 @@
 // the rest is skipped, with the reason. Playwright's Firefox delivers no keys into a cross-origin iframe, and its
 // headless build has no WebGL without an X display: the step gives it one (Xvfb) where it can, else skips, saying so.
 import { spawn } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
+import { linkCachedImage } from '../../integration/image-cache.ts';
 import { serveEmbedders } from '../embedders.mjs';
 import { clickIn } from '../frame-focus.mjs';
 
@@ -106,11 +106,8 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
   }
   const gears = fs.existsSync(path.join(apps, 'es2gears.wasm'));
   const es3 = fs.existsSync(path.join(apps, 'gles3-check.wasm'));
-  const IMAGE = `demo/e2e-gl-${randomBytes(4).toString('hex')}.h5img`;
-  const { rootfsEntries } = await import('../../../tools/mkrootfs.mjs');
-  const { writeImage } = await import('../../../tools/mkimage.mjs');
   const programs = ['busybox', 'gles2-demo', 'sdl3-gl-demo', ...(gears ? ['es2gears'] : []), ...(es3 ? ['gles3-check'] : [])];
-  writeImage(path.join(root, IMAGE), { entries: await rootfsEntries({ appsDir: apps, programs }) });
+  const { image: IMAGE, cleanup: cleanupImage } = await linkCachedImage(root, 'gl', { appsDir: apps, programs });
   const pages = await serveEmbedders(root);
   const frameUrl = `http://localhost:${pages.port}/dist/frame.html`;
   let browser = page.context().browser();
@@ -401,6 +398,6 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
     for (const c of opened) await c.close();
     await own?.close();
     await pages.close();
-    fs.rmSync(path.join(root, IMAGE), { force: true });
+    cleanupImage();
   }
 }

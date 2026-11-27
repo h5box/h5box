@@ -5,13 +5,11 @@
 // the step's own that has them. Where workers have no adapter (the run's browsers), egui-webgpu-demo says why and exits
 // 3, and egui-webgpu-gl-demo draws on GL.
 import { spawn } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
-import { writeImage } from '../../../tools/mkimage.mjs';
-import { rootfsEntries } from '../../../tools/mkrootfs.mjs';
+import { linkCachedImage } from '../../integration/image-cache.ts';
 import { serveEmbedders } from '../embedders.mjs';
 import { clickIn } from '../frame-focus.mjs';
 
@@ -140,13 +138,11 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
   const appsDir = path.join(root, 'demo/apps');
   const withApp = (name) => fs.existsSync(path.join(appsDir, name + '.wasm'));
   if (!PROGRAMS.some(withApp)) return skip('egui', 'demo/apps has neither eframe renderer');
-  const image = 'demo/e2e-egui-' + randomBytes(4).toString('hex') + '.h5img';
   const webgpuBuilds = [WEBGPU, WEBGPU_GL].filter(withApp);
   if (webgpuBuilds.length < 2) skip('egui on h5box\'s WebGPU', `demo/apps has no ${[WEBGPU, WEBGPU_GL].filter((n) => !withApp(n)).join(', ')} (build-egui.sh, the program package that brings them)`);
   const programs = ['busybox', ...PROGRAMS, ...webgpuBuilds, 'fonts-noto-sans-sc', ...(withApp(TRIANGLE) ? [TRIANGLE] : [])];
   assert.ok(PROGRAMS.every(withApp) && fs.existsSync(path.join(appsDir, 'fonts-noto-sans-sc.tar.gz')), 'the egui package has both renderers and the CJK font');
-  const entries = await rootfsEntries({ appsDir, programs });
-  writeImage(path.join(root, image), { entries, level: 0 });
+  const { image, cleanup: cleanupImage } = await linkCachedImage(root, 'egui', { appsDir, programs });
   const pages = await serveEmbedders(root);
   const frameUrl = 'http://localhost:' + pages.port + '/dist/frame.html';
   let extraFirefox;
@@ -410,6 +406,6 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
     await webgpuChromium?.close();
     await extraFirefox?.close();
     await pages.close();
-    fs.rmSync(path.join(root, image), { force: true });
+    cleanupImage();
   }
 }
