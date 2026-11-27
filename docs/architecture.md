@@ -54,6 +54,8 @@
 
 - 第一次读取 256 KiB（一个块，`HEAD_PROBE`）：头和（通常）整个索引；索引更大时再读一次剩余部分。这次读到的数据区开头留着（演示镜像里紧接索引的是 shell 的开头），后面读块时不再请求这部分。
 - 读文件时算出覆盖的块；内存里有的直接用，正在取的等同一个 Promise，其余的先查持久缓存，再把相邻的缺块合成一个 Range 请求。解压用 `DecompressionStream('deflate-raw')`。
+  请求在网络层失败（含正文中途断开）或得 5xx、429、408 时隔约 100 ms、300 ms、1 s 再试（共 3 次，box 停了即止），仍不成才 `EIO`；
+  ETag 变了、404、416、长度或 `Content-Range` 不对立刻 `EIO`。各次读互不等待：退避只让等同几块的读等着。
 - 解压后的块放在按字节计的 LRU 里（默认 16 MiB）。
 - 持久缓存是 Cache API（缓存名 `h5box-images`，经 `Platform.openCache` 注入，Node 下没有）：压缩块存在 `<镜像源>/.h5box-image/<id>/<块号>`；头和索引不放这里：每次向服务器要（`cache: 'no-cache'`），304 时由浏览器的 HTTP 缓存给（Chromium；Firefox、WebKit 推断不缓存 Range 响应，每次重新下载）。`…/head?<镜像 URL>` 只记这个 URL 的块是哪个镜像的（`X-Image-Id`，空正文），镜像换了版本时据此在后台删掉旧 id 的块。这个缓存在 box 所在的源上，那里的 JS 都写得到：块与索引里的 SHA-256 对不上就丢掉、从源重取；HTTP 缓存它们写不进，所以换不掉镜像，见 [snapshots.md](snapshots.md)“格式与完整性”。
 
