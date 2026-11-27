@@ -454,24 +454,20 @@ Chromium 153 和 Firefox 155 的页面与 frame 中打开该文档，截图有�
 
 交付回归在 Chromium 与 Firefox 的页面和 frame 验证中文编辑、保存、读取剪贴板的 HTML 与纯文本，以及把嵌入方给的
 HTML 粘入后保存，CLI 转回 HTML 核对粗体。Chromium 页面另验 WordCraft 和 egui 双向传文字。两种浏览器的页面都另用一份
-采用盒内已有字体的文档，验证内置选择框另存、关闭和重开。看到文档标题后直接用浏览器键入，不再点正文，保存后用 CLI 核对文字。
+要 Aptos 的文档（盒里没有，会弹缺字体提示），验证关掉提示后的键入和内置选择框另存、关闭、重开。看到文档标题后直接用浏览器键入，不再点正文，保存后用 CLI 核对文字。
 
 旧探针在确认文件名后立刻发 `End` 和 `!`。`display.input()` 返回时选择框可能还没处理完 `Enter`，截图中查找的文件名
 已变成 `.docx!`。按退格再确认就能打开。用已有字体重开时，原窗口保有 Wayland 键盘，第一笔输入可保存。
 
-文档用到未安装的 Aptos 时，重开会显示缺字体提示。用 `w10/apps-wcb.tgz` 在 Chromium 和 Firefox 复现了关闭提示后仍不能
-键入的情况。此时合成器继续把键送给原窗口，WordCraft 的正文失焦，点击正文可恢复。对话框已经从栈上移除，但 craft-libs
-还在关闭的这一帧把它登记为模态层。下一帧 egui 清掉正文刚拿回的焦点。构建配方里的 `wordcraft-craft-dialog-focus.patch`
-在关闭帧把该层标为退出，保留绘制顺序并结束它对输入的占用。宿主的无窗口对照确认关闭子框后父框仍占用输入，关掉最后一个框后
-编辑框能接收文字。下次 WordCraft 重编时复验盒内输入，源码附件随新程序包使用包含该补丁的构建提交。
+文档用到未安装的 Aptos 时会显示缺字体提示，以前关掉提示后不能键入，Chromium 和 Firefox 都会。原因：合成器照旧把键送给原窗口，
+但 WordCraft 的正文失了焦。对话框已经从栈上移除，craft-libs 却还在关闭的这一帧把它登记为模态层，下一帧 egui 便清掉正文刚拿回的
+焦点（点一下正文能恢复）。改法：构建配方里 craft-ui-contract 的第二条补丁 `wordcraft-craft-dialog-focus.patch`，在关闭帧把该
+对话框的层标为退出，保留这一帧的绘制顺序，并结束它对输入的占用。宿主的无窗口对照确认关闭子框后父框仍占用输入，关掉最后一个框后
+编辑框能接收文字。
 
-把 `apps-wcb.tgz` 解在 `demo/apps/` 后运行下列命令复现。步骤观察重开后的缺字体提示、点击关闭，随后直接键入 `z` 并
-用 CLI 核对保存的 DOCX。旧包会在等待文档变为已编辑时失败。重编后用同一命令核对，`BROWSER=firefox` 可换浏览器。
-
-```sh
-npm run build
-WORDCRAFT_REOPEN_APTOS=1 BROWSER=chromium STEP_FILES=99-display-wordcraft.mjs node tests/e2e/run.mjs
-```
+带补丁在 sc1 上重编后（`w10/apps-sc1f.tgz`，见 [third-party-programs.md](third-party-programs.md)），两家浏览器的
+`99-display-wordcraft.mjs` 都默认测这一步：打开要 Aptos 的文档，关掉提示，经内置选择框另存、重开后再关一次，然后不点正文直接
+键入，并用 CLI 核对保存的 DOCX。旧的 `apps-sc1.tgz` 在等待文档变为已编辑时失败，新包通过。
 
 | 浏览器 | 打开一页文档至观察到有效画面（页面 / frame，ms） | 空闲线性内存 | 线程 |
 | --- | --- | ---: | ---: |

@@ -39,7 +39,7 @@ H=$IN/h5box-src
 NODE_COMMIT=070b214
 NODE_SHA256=ad478dea26edda1d6d6d9bf290379f4715d3fe642ff4c9d04e04194ad98c2ca6
 # patches/ of the source attachment: this commit's tools/toolchain/patches, rust/patches and wheels/*.patch.
-PATCHES_COMMIT=063ca2e
+PATCHES_COMMIT=9d7de04
 # What the previous release's source attachment has that nothing in this package was built from any more: the
 # toolchain of its ffmpeg.wasm. (Its h5box-6aa95a0.tar.gz stays when NODE_COMMIT moves on: python3.wasm's prepare-wasm.)
 DROPPED='./h5box/toolchain-3582087.tar.gz'

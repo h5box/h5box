@@ -566,6 +566,19 @@ WordCraft 两个用 `rust/build-craft.sh rust/craft/wordcraft.env`；前缀同�
   `README-src.md.in` 的镜像，`stage.sh` 的 `PATCHES_COMMIT` 改成 063ca2e（含全部补丁）。发版输入要多一份 `h5box-src/{toolchain,h5box}-063ca2e.tar.gz`，
   原来的 8cf1947、5a0deae、6ea9ca7、654d97d 不再需要。
 
+缺字体提示关掉后打不了字的修复（[toolchain-rust.md](toolchain-rust.md)）：工作站的 `w10/apps-sc1f.tgz` = `apps-sc1.tgz` 只换 `wordcraft.wasm`，
+140 个文件里别的 139 个逐字节相同，文件名、次序、属主与时间同底包。整包 161,980,776 字节，sha256
+`d67f58395c920bf74d0ed79bc95266267e6c406832c24afe8e1800cd952dfd32`。WordCraft 用 `9d7de04` 在 `h5box-toolchain-rust:sc1` 上编
+（`rust/build-craft.sh rust/craft/wordcraft.env`，比 `063ca2e` 只多 craft-ui-contract 的第二条补丁 `wordcraft-craft-dialog-focus.patch`），
+`prepare-wasm.mjs` 不加 `-O`。`crates.txt` 不变，许可不变。CLI 预处理后与底包的逐字节相同，不换，构建行留在 `063ca2e`。
+
+| 程序 | 预处理后（字节） | 之前（字节） | sha256 |
+| --- | ---: | ---: | --- |
+| `wordcraft.wasm` | 58,726,761 | 58,726,667 | `656d72267e3e541f6b144a8f4ab564aa899add82b84dd3eaad288d466e7f3bef` |
+
+- 已改好：`components.tsv` 的 `cargo wordcraft` 一行与 `stage.sh` 的 `PATCHES_COMMIT` 改成 9d7de04，`THIRD-PARTY.md.in` craft-libs 的补丁列上新补丁。
+  发版输入要多一份 `h5box-src/{toolchain,h5box}-9d7de04.tar.gz`。
+
 ## 出附件：`tools/release/`
 
 程序包以及要在盒内使用的桌面条目、图标、fontconfig 配置和脚本，都从 WSL 检出或提交归档生成。
