@@ -18,6 +18,8 @@ import { createModuleWrapBinding } from './esm.ts';
 import { pausable } from './inspector.ts';
 
 const indirectEval = eval;
+/** The engine's Function constructor: parses a body on its own, without running it (checkScriptSyntax). */
+const NativeFunction = Function;
 const NativeProxy = Proxy;
 /** Runs `code` with `scope`'s properties as the innermost variables (the emulated vm context). */
 const evalInScope = new Function('scope', 'code', 'with (scope) { return eval(code); }') as (scope: object, code: string) => unknown;
@@ -295,7 +297,8 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
   const checkScriptSyntax = (code: string, filename: string): void => {
     const clean = stripHashbang(code);
     try {
-      indirectEval(`void (function(){\n${clean}\n})\n//# sourceURL=${filename}`);
+      // A body on its own: text that closes the function early is a SyntaxError here, not code run at compile time.
+      NativeFunction(`${clean}\n//# sourceURL=${filename}`);
       const acorn = rt.require('internal/deps/acorn/acorn/dist/acorn');
       acorn.parse(clean, { ecmaVersion: 'latest', sourceType: 'script', allowHashBang: true });
     } catch (err) {

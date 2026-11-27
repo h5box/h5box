@@ -140,4 +140,16 @@ describe('Node.js vm, module and VFS bindings', { skip }, () => {
     `;
     assert.equal(await run(['--experimental-vfs', '-e', vfsCode]), 'ok\n');
   });
+  it('compiles a script without running any of it, even text that would close a wrapper early', async () => {
+    const code = `
+      const assert = require('node:assert');
+      const vm = require('node:vm');
+      globalThis.ran = 0;
+      assert.throws(() => new vm.Script('}); globalThis.ran++; (function(){'), SyntaxError);
+      assert.throws(() => new vm.Script('return 1'), SyntaxError);
+      assert.strictEqual(globalThis.ran, 0);
+      console.log('ok');
+    `;
+    assert.equal(await run(['-e', code]), 'ok\n');
+  });
 });
