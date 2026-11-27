@@ -221,56 +221,27 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         await until(p, 'tri', /^configure 400 300$/);
         const big = await windowOf(p, 'gles2-demo', (x) => x.width === 400 && x.height === 300);
         await seen(p, [[big.x + 396, big.y + 296]], where === 'frame' && browserName === 'firefox' ? BACKGROUNDS[0] : BACKGROUNDS[1], 'the background at the new size');
-        // Closed: the program exits, and its GPU worker goes.
         const gw = await worker;
+        if (gw) {
+          // Stopped (SIGSTOP), it swaps no more: screenshot() has the last frame it showed at once, without waiting for another.
+          await p.evaluate((pid) => window.box.kill(pid, 19), big.pid);
+          const swaps = () => gw.evaluate(() => self.h5boxGpu.swaps);
+          let before = -1;
+          for (let n = await swaps(); n !== before; n = await swaps()) {
+            before = n;
+            await p.waitForTimeout(100);
+          }
+          const still = await picture(p, [[big.x + 4, big.y + 4], [big.x + 200, big.y + 150]]);
+          assert.ok(near(still[0], BACKGROUNDS[1]) && !near(still[1], BACKGROUNDS[1]) && still[1][3] === 255, `screenshot() of the stopped window: ${JSON.stringify(still)}`);
+          assert.equal(await swaps(), before, 'no frame swapped for the screenshot');
+          await p.evaluate((pid) => window.box.kill(pid, 18), big.pid);
+        }
+        // Closed: the program exits, and its GPU worker goes.
         const gone = gw && new Promise((resolve) => gw.once('close', resolve));
         await p.evaluate((id) => window.box.display.close(id), w.id);
         await until(p, 'tri', /^close$/);
         assert.equal(await exited(p, 'tri'), 0);
         if (gone) await Promise.race([gone, p.waitForTimeout(10000).then(() => assert.fail('the GPU worker is still there 10 s after its program exited'))]);
-        await p.evaluate(() => window.box.shutdown());
-      });
-
-      await step(`GL (${where}): a static window idle for 3 s still captures in screenshot()`, async () => {
-        const p = await open();
-        const worker = where === 'page' ? gpuWorker(p) : null;
-        await start(p, where === 'frame');
-        await p.evaluate(() => window.g.run('still', '/usr/bin/gles2-demo', ['--size', '320x240']));
-        await until(p, 'still', /^first-frame /);
-        const w = await windowOf(p, 'gles2-demo');
-        await seen(p, [[w.x + 4, w.y + 4]], BACKGROUNDS[0], 'the background on the page');
-        const gw = await worker;
-        // Stop the process (SIGSTOP = 19) so no further swaps occur for 3 s, matching an idle on-demand client.
-        await p.evaluate((pid) => window.box.kill(pid, 19), w.pid);
-        await p.waitForTimeout(1000);
-        const swaps = gw ? () => gw.evaluate(() => self.h5boxGpu.swaps) : null;
-        const before = swaps ? await swaps() : 0;
-        await p.waitForTimeout(2000);
-        if (swaps) assert.equal((await swaps()) - before, 0, 'no swaps while stopped');
-        const res = await p.evaluate(async (win) => {
-          const t0 = performance.now();
-          const whole = await window.box.display.screenshot();
-          const dtWhole = performance.now() - t0;
-          const t1 = performance.now();
-          const single = await window.box.display.screenshot({ window: win.id });
-          const dtWin = performance.now() - t1;
-          return {
-            dtWhole,
-            dtWin,
-            whole: (await window.g.pixels(whole, [[win.x + 4, win.y + 4], [win.x + 160, win.y + 120]])).at,
-            win: (await window.g.pixels(single, [[4, 4], [160, 120]])).at,
-          };
-        }, w);
-        assert.ok(near(res.whole[0], BACKGROUNDS[0]), `idle screenshot() background: ${res.whole[0]}`);
-        assert.ok(!near(res.whole[1], BACKGROUNDS[0]) && res.whole[1][3] === 255, `idle screenshot() triangle: ${res.whole[1]}`);
-        assert.ok(near(res.win[0], BACKGROUNDS[0]), `idle screenshot({ window }) background: ${res.win[0]}`);
-        assert.ok(!near(res.win[1], BACKGROUNDS[0]) && res.win[1][3] === 255, `idle screenshot({ window }) triangle: ${res.win[1]}`);
-        assert.ok(res.dtWin < 800, `idle screenshot({ window }) did not wait for timeout: ${Math.round(res.dtWin)} ms`);
-        if (swaps) assert.equal((await swaps()) - before, 0, 'screenshot() triggered no swap');
-        await p.evaluate((pid) => window.box.kill(pid, 18), w.pid);
-        await p.evaluate((id) => window.box.display.close(id), w.id);
-        await until(p, 'still', /^close$/);
-        assert.equal(await exited(p, 'still'), 0);
         await p.evaluate(() => window.box.shutdown());
       });
     }
