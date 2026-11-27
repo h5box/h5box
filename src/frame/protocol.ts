@@ -66,9 +66,10 @@ export type FrameRequest =
   /**
    * While the display is shown: the keyboard went to an element of the embedder's page (`page`: web windows' pages may
    * not take it then, docs/desktop.md 网页窗口), or from there into the frame (`frame`: the frame answers `taken` if the
-   * screen did not take it since, a page of the box's did). A frame.js older than h5box.js does nothing with either.
+   * screen did not take it since, a page of the box's did). `seq` marks each focus epoch on the embedder's page so early
+   * or late `taken` notices match only the epoch they came from. A frame.js older than h5box.js does nothing with either.
    */
-  | { type: 'keyboard'; to: 'page' | 'frame' };
+  | { type: 'keyboard'; to: 'page' | 'frame'; seq?: number };
 
 export type FrameReply =
   /**
@@ -89,9 +90,10 @@ export type FrameReply =
   | { type: 'persisted'; id: number; persisted?: boolean; error?: string; errno?: number }
   /**
    * The keyboard and the embedder's page: `away`, the frame heard it went there (it speaks this); `taken`, a page of the
-   * box's took it by itself: back to the element it came from. A h5box.js older than frame.js does nothing with these.
+   * box's took it by itself: back to the element it came from (`seq`: the embedder's focus epoch it applies to). A
+   * h5box.js older than frame.js does nothing with these.
    */
-  | { type: 'keyboard'; is: 'away' | 'taken' };
+  | { type: 'keyboard'; is: 'away' | 'taken'; seq?: number };
 
 /**
  * A URL as a CSP source expression: http(s) and ws(s) only, without query

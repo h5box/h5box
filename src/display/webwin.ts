@@ -32,6 +32,8 @@ export interface WebHost {
   focusScreen(): void;
   /** The keyboard is away on the embedder's page; give it back there (from a page of the box's that took it). */
   away(): boolean;
+  /** The screen is in a frame: giveBack() posts to the embedder rather than calling focus() in this event. */
+  readonly inFrame?: boolean;
   giveBack(): void;
   /** A button is down on the screen (it holds the pointer). */
   pressing(): boolean;
@@ -45,6 +47,8 @@ export interface WebWindows {
   over(ev: Event): boolean;
   /** The windows changed (the screen's layout, its web windows' elements placed): before the shell's layout. */
   layout(windows: ScreenWindow[]): void;
+  /** Updates whether web windows' pages may take focus (when away or window focus changed), without moving focus. */
+  sync(): void;
   /** The keyboard where the last layout has it, now that the screen's buttons are up. */
   keyboard(): void;
   remove(): void;
@@ -65,6 +69,8 @@ interface Shown {
   frame: HTMLIFrameElement;
   loading: boolean;
   focused: boolean;
+  /** The document whose documentElement we marked inert while unfocused or away (null: none). */
+  inertDoc: Document | null;
 }
 
 /** Makes the web windows of a screen (`h`). */
@@ -77,6 +83,33 @@ export function createWebWindows(h: WebHost): WebWindows {
   /** When each opened and its page loaded (performance.timeOrigin + performance.now()), for measurements: h5boxWebWindows on the screen's shadow host. */
   const times: Record<number, { opened: number; loaded?: number }> = ((h.shadow.host as { h5boxWebWindows?: Record<number, { opened: number; loaded?: number }> }).h5boxWebWindows ??= {});
   const now = (): number => performance.timeOrigin + performance.now();
+
+  /**
+   * Keeps a same-origin page's documentElement inert while its window does not have the keyboard (unfocused or keyboard
+   * away on the embedder's page): focus() and autofocus inside it then become no-ops at the source (no cross-process
+   * focus bounce in Firefox) while the page stays visible; if the page is cross-origin or clears inert itself, the
+   * focus/blur reclaim paths still take the keyboard back.
+   */
+  const syncOne = (s: Shown): void => {
+    const want = !s.focused || h.away();
+    try {
+      const d = s.frame.contentDocument;
+      const root = d?.documentElement;
+      if (!d || !root) return;
+      if (want) {
+        if (!root.inert) root.inert = true;
+        s.inertDoc = d;
+      } else if (s.inertDoc === d) {
+        root.inert = false;
+        s.inertDoc = null;
+      }
+    } catch {
+      // Not reachable.
+    }
+  };
+  const sync = (): void => {
+    for (const s of shown.values()) syncOne(s);
+  };
 
   const loaded = (id: number, s: Shown): void => {
     s.frame.style.display = '';
@@ -92,7 +125,7 @@ export function createWebWindows(h: WebHost): WebWindows {
     const el = doc.createElement('div');
     el.className = 'web';
     const f = doc.createElement('iframe');
-    const s: Shown = { el, frame: f, loading: true, focused: false };
+    const s: Shown = { el, frame: f, loading: true, focused: false, inertDoc: null };
     times[w.id] = { opened: now() };
     // The pointer over a web window is on none of the clients' windows; a press or a move there is not the screen's input.
     el.addEventListener('pointerenter', (ev) => ev.buttons || h.leave());
@@ -120,12 +153,18 @@ export function createWebWindows(h: WebHost): WebWindows {
       // Firefox tells the screen's document nothing when the page takes the keyboard itself, nor do Firefox and WebKit move
       // the active element here when it takes it from the embedder's page; the page's own window hears of it, where it is
       // reachable (this origin's; another's, Chromium's frame with DIP, tells the screen: focusout). And WebKit lets a page
-      // not shown take it as it loads: has it already?
+      // not shown take it as it loads: check before syncOne() makes it inert (which clears hasFocus()).
+      let stole = false;
       try {
+        stole = f.contentDocument?.hasFocus() === true;
         f.contentWindow?.addEventListener('focus', () => reclaim(s), true);
-        if (f.contentDocument?.hasFocus()) reclaim(s);
       } catch {
         // Not reachable.
+      }
+      syncOne(s);
+      if (stole && (!s.focused || h.away())) {
+        if (h.inFrame && h.away()) h.giveBack();
+        else queueMicrotask(() => (h.away() ? h.giveBack() : h.focusScreen()));
       }
       loaded(w.id, s);
     });
@@ -164,21 +203,43 @@ export function createWebWindows(h: WebHost): WebWindows {
   // page sees it itself (api/frame.ts). The iframe is the active element once the focus moved: at once in the page's
   // document, a task later in a frame's (Chromium). Taken back in the page's focus event itself, the keys still went to
   // the page (Chromium): later, as here.
-  const back = (page?: Shown): void => {
+  const pending = new Set<Shown>();
+  const back = (page?: Shown): boolean => {
     const s = page ?? [...shown.values()].find((x) => x.frame === h.shadow.activeElement);
-    if (!s || (s.focused && !h.away())) return;
+    if (!s || (s.focused && !h.away())) return false;
     // The page that said it took it (its window's focus): unless it has let it go again since.
     try {
-      if (page && !page.frame.contentDocument?.hasFocus()) return;
+      if (page && !page.frame.contentDocument?.hasFocus()) return false;
     } catch {
-      return;
+      return false;
     }
     if (h.away()) h.giveBack();
     else h.focusScreen();
+    return true;
   };
   const reclaim = (page?: Shown): void => {
-    queueMicrotask(() => back(page));
-    setTimeout(() => back(page));
+    if (page) {
+      // One focus() fires capture focus on document, window and element in turn: handle the burst once.
+      if (pending.has(page)) return;
+      // In a frame, giveBack() only posts to the embedder (already out of this focus event): send it at once
+      // rather than waiting for microtasks, which Firefox holds up for 30-50 ms until focus() returns.
+      if (h.inFrame && h.away()) {
+        if (back(page)) {
+          pending.add(page);
+          queueMicrotask(() => pending.delete(page));
+        }
+        return;
+      }
+      pending.add(page);
+      queueMicrotask(() => {
+        pending.delete(page);
+        back(page);
+      });
+      setTimeout(() => back(page));
+      return;
+    }
+    queueMicrotask(() => back());
+    setTimeout(() => back());
   };
   const onFocusOut = (): void => reclaim();
   const view = doc.defaultView;
@@ -197,7 +258,10 @@ export function createWebWindows(h: WebHost): WebWindows {
     const active = h.shadow.activeElement;
     const inWeb = [...shown.values()].some((s) => s.el.contains(active));
     const target = focused?.web && shown.get(focused.id);
-    if (target && (h.focused() || (inWeb && !target.el.contains(active)))) target.frame.focus({ preventScroll: true });
+    if (target && (h.focused() || (inWeb && !target.el.contains(active)))) {
+      syncOne(target);
+      target.frame.focus({ preventScroll: true });
+    }
     // (No window has it, the one that had it minimized: out of its iframe too, which Firefox leaves the keyboard in hidden.)
     else if (!target && inWeb) h.focusScreen();
   };
@@ -220,6 +284,7 @@ export function createWebWindows(h: WebHost): WebWindows {
         const whole = Number.isInteger(h.scale());
         Object.assign(s.el.style, { left: `${whole ? 0 : w.x}px`, top: `${whole ? 0 : w.y}px`, width: `${w.width}px`, height: `${w.height}px` });
         s.focused = w.info.focused;
+        syncOne(s);
         if (s.focused && !h.away()) s.frame.style.display = '';
         s.el.classList.toggle('off', !s.focused);
         if (s.loading) w.loading = true;
@@ -232,6 +297,7 @@ export function createWebWindows(h: WebHost): WebWindows {
       }
       keyboard();
     },
+    sync,
     keyboard,
     remove() {
       h.shadow.removeEventListener('pointerdown', onPress as EventListener, true);
