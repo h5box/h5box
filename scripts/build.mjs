@@ -201,17 +201,24 @@ async function copyAssets() {
 }
 
 if (import.meta.main) {
-  // The built-in packages first: the demo's image has them.
-  await Promise.all(appBuilds.map((b) => esbuild.build(b)));
-  await copyAssets();
+  // The built-in packages first, once: the demo's image has them (with --watch, the build watch() starts with).
   if (watch) {
-    for (const b of builds) {
+    const built = appBuilds.map((b) => new Promise((resolve) => b.plugins.push({ name: 'built', setup: (x) => x.onEnd(() => resolve()) })));
+    for (const b of appBuilds) await (await esbuild.context(b)).watch();
+    await Promise.all(built);
+  } else {
+    await Promise.all(appBuilds.map((b) => esbuild.build(b)));
+  }
+  await copyAssets();
+  const rest = builds.filter((b) => !appBuilds.includes(b));
+  if (watch) {
+    for (const b of rest) {
       const ctx = await esbuild.context(b);
       await ctx.watch();
     }
     console.log('watching for changes...');
   } else {
-    await Promise.all(builds.map((b) => esbuild.build(b)));
+    await Promise.all(rest.map((b) => esbuild.build(b)));
   }
   if (args.has('--serve')) {
     spawn(process.execPath, [path.join(root, 'scripts/serve.mjs')], { stdio: 'inherit' });
