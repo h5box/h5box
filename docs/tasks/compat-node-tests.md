@@ -31,7 +31,7 @@ AGENTS.md、`src/nodejs/AGENTS.md`、architecture.md“Node.js（原型）”、
 
 | 道 | 领域（`--areas`） | 主要改的地方 |
 | --- | --- | --- |
-| fs | fs、path、readline、url | fs 的绑定；内核 `fs/`、`sys/fs` |
+| fs（做完，11-27：[compat/node-fs.md](../compat/node-fs.md)） | fs、path、readline、url | fs 的绑定；内核 `fs/`、`sys/fs` |
 | net | net、http、https、tls、http2、dgram、dns | 套接字、TLS、http2 的绑定；内核 `net/` |
 | proc | child-process、worker、cluster、process | spawn、worker、管道、信号；内核 `sys/process`、`sys/spawn` |
 | data | stream、zlib、crypto、buffer、string-decoder、blob | 流、zlib、crypto 的绑定 |

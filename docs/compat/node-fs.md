@@ -58,6 +58,8 @@
 6. **`fs.cpSync` 与 `fs.cp` 绑定**（`src/nodejs/bindings/fs.ts`）：实现 `cpSyncCheckPaths`、`cpSyncOverrideFile`、`cpSyncCopyDir` 与异步 `CpDirJob`；救回 `test-fs-cp-sync-dereference.js`（+1 `.js`）与 55 个 `.mjs`（`test-fs-cp-*` 实跑 88/88 通过、1 跳过）。
 7. **`url.pathToFileURL` 与 `isInsideNodeModules`**（`src/nodejs/bindings/url.ts`、`core.ts`）：补齐 Windows UNC 主机名校验/终结符/忽略字符与 WHATWG 路径百分号编码；`isInsideNodeModules` 临时抬升 `stackTraceLimit` 且不把 `h5box:` 绑定帧计入 `frameLimit`；救回 `test-url-pathtofileurl.js` 与 `test-url-parse-deprecation.js`（+2 `.js`，`url` 达 100%）。
 
+8. **合入时**（主会话审查）：定时器绑定的 `getLibuvNow` 先更新循环时间（照 `Environment::GetNowUint64()`；原来一轮里晚设的定时器按旧时间提前到点，慢一些的机器上 `test-readline-interface.js`、`test-readline-promises-interface.js` 因 crlfDelay 败）；文件型 Blob 的变更检测只比大小与 mtime（与 node 的 FdEntry 一致，chmod 不算）。
+
 ## 剩余失败清单（逐条）
 
 ### 正式 `.js` 剩余 14 条
