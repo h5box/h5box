@@ -1076,8 +1076,9 @@ box.run('/usr/bin/lvgl-demo', []);                 // 800×480 的窗口；lvgl-
 - **截图**：GPU Worker 给每个交换过的窗口表面在显存里留住最后呈现的那一帧，静止或按需重画的窗口（空闲的 egui、被暂停的程序）
   也能当即截到，不等下一次交换，也不读程序可能正在重画的后缓冲。
   - **GLES**：交换时照旧把默认帧缓冲 blit 到 canvas，之后这一帧的颜色缓冲留给这个表面（`front`），它上一帧的那块挂回默认帧缓冲给
-    下一帧画（`GlesContext.present`）：每帧仍只拷一次；交换后的内容本无定义（EGL 只有 `EGL_BUFFER_DESTROYED`），下一帧开头是再前一帧的。
-    每个交换过的窗口多一块颜色缓冲（1280×800 约 3.9 MiB，带 MSAA 时是多重采样的大小；软件渲染时在内存里）；`front` 改大小后作废、等
+    下一帧画（`GlesContext.present`）：每帧仍只拷一次；交换后的内容不保留（EGL 只有 `EGL_BUFFER_DESTROYED`，也不宣称
+    `EGL_EXT_buffer_age` 一类靠旧内容的扩展），下一帧开头是再前一帧的。每个交换过的窗口多一块颜色缓冲（1280×800 约 3.9 MiB；带 MSAA
+    时按采样数占，4 倍约 15.6 MiB；软件渲染时在内存里）；`front` 改大小后作废、等
     新帧，表面或上下文销毁时释放。`screenshot()` 时 `front` 有效且与已提交的缓冲一样大，就临时建帧缓冲挂上它（多重采样的先解析）当即
     `readPixels`（RGBA，翻成从上到下；不透明的上下文 alpha 记 255）。不选“截图时促使重画”（Wayland 没有 expose，同尺寸的 configure 常被
     忽略，挡不住暂停的程序）与 `preserveDrawingBuffer: true`（`transferToImageBitmap` 那条路照样清空，几个表面共用上下文时互相覆盖），

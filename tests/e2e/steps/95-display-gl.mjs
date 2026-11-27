@@ -188,6 +188,64 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
       return;
     }
 
+    await step('GL with 4x multisampling on the real WebGL 2: a swap leaves the frame shown in its colour buffer, the next frame draws in another, read back resolved', async () => {
+      // No program of the package asks for samples: GlesContext (the GPU worker's) driven straight on the page.
+      const { outputFiles } = await (await import('esbuild')).build({ entryPoints: [path.join(root, 'src/gpu/gles.ts')], bundle: true, write: false, format: 'esm', target: 'es2022' });
+      const p = await open();
+      const got = await p.evaluate(async (code) => {
+        const { GlesContext } = await import(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })));
+        const gl = new OffscreenCanvas(64, 32).getContext('webgl2', { alpha: false, depth: false, stencil: false, antialias: false });
+        const logs = [];
+        const gles = new GlesContext(gl, (m) => logs.push(m));
+        gles.size(64, 32, { alpha: false, depth: false, stencil: false, samples: 4 });
+        const errors = [];
+        const check = (what) => {
+          for (let e = gl.getError(); e; e = gl.getError()) errors.push(`${what}: 0x${e.toString(16)}`);
+        };
+        // A frame: all `rgb`, its bottom-left quarter (GL's rows go up) `corner`.
+        const draw = (rgb, corner) => {
+          gl.bindFramebuffer(gl.FRAMEBUFFER, gles.defaultFramebuffer);
+          gl.clearColor(...rgb.map((v) => v / 255), 1);
+          gl.clear(gl.COLOR_BUFFER_BIT);
+          gl.enable(gl.SCISSOR_TEST);
+          gl.scissor(0, 0, 32, 16);
+          gl.clearColor(...corner.map((v) => v / 255), 1);
+          gl.clear(gl.COLOR_BUFFER_BIT);
+          gl.disable(gl.SCISSOR_TEST);
+          check('draw');
+        };
+        const read = (front) =>
+          gles.readFront(front, (fb) => {
+            gl.bindFramebuffer(gl.READ_FRAMEBUFFER, fb);
+            const px = new Uint8Array(64 * 32 * 4);
+            gl.readPixels(0, 0, 64, 32, gl.RGBA, gl.UNSIGNED_BYTE, px);
+            const at = (x, y) => Array.from(px.subarray((y * 64 + x) * 4, (y * 64 + x) * 4 + 4));
+            return [at(0, 0), at(63, 31)];
+          });
+        draw([255, 0, 0], [0, 0, 255]);
+        const f1 = gles.present(null);
+        draw([0, 255, 0], [255, 255, 0]);
+        const f2 = gles.present(f1);
+        draw([0, 0, 255], [255, 0, 255]);
+        const f3 = gles.present(f2);
+        check('present');
+        // The canvas has the last frame.
+        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+        const canvas = new Uint8Array(4);
+        gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, canvas);
+        // The next frame is drawn (in f2's buffer, given back by the last swap): the frame shown stays in f3's.
+        draw([9, 9, 9], [9, 9, 9]);
+        const shown = read(f3);
+        check('readFront');
+        return { samples: [f1.samples, f2.samples, f3.samples], same: f3.color === f1.color, distinct: f2.color !== f3.color, canvas: Array.from(canvas), shown, errors, logs };
+      }, outputFiles[0].text);
+      assert.deepEqual(got.errors, [], JSON.stringify(got));
+      assert.deepEqual(got.samples, [4, 4, 4]);
+      assert.ok(got.same && got.distinct, 'two colour buffers take turns');
+      assert.deepEqual(got.canvas, [255, 0, 255, 255]);
+      assert.deepEqual(got.shown, [[255, 0, 255, 255], [0, 0, 255, 255]]);
+    });
+
     for (const where of ['page', 'frame']) {
       await step(`GL (${where}): the triangle's frames on the page and in screenshot(), a key, a resize, the GPU worker gone at exit`, async () => {
         const p = await open();
