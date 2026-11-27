@@ -11,7 +11,7 @@
 
 import type { AppInfo } from '../display/apps.ts';
 import type { Capture, InputEvent, InputOptions, WindowChange, WindowInfo } from '../display/index.ts';
-import { KEY_CODES, keyFor } from '../display/keys.ts';
+import { KEY_CODES, keyFor, typedKeys } from '../display/keys.ts';
 import { fitWithin } from '../display/pixels.ts';
 import { isH5BoxError } from '../api/link.ts';
 import { DESKTOP_MAX_PIXELS, DESKTOP_MAX_SIDE, type DisplayOps, type Rect, type WaitUntil, type WindowMatch } from './display-ops.ts';
@@ -88,6 +88,9 @@ function combo(codes: string[], times = 1): InputEvent[] {
   const up = [...codes].reverse().map((key): InputEvent => ({ type: 'key', key, pressed: false }));
   return Array.from({ length: times }, () => [...down, ...up]).flat();
 }
+
+/** Text `type` presses key by key: printable ASCII alone (no control characters). */
+const VISIBLE_ASCII = /^[\x20-\x7e]+$/;
 
 // --- the tools ------------------------------------------------------------------------------
 
@@ -388,9 +391,13 @@ export class Desktop {
         if (!Number.isInteger(times) || times < 1 || times > 100) throw new ToolError('repeat must be a whole number from 1 to 100');
         return { batches: [[...(await at()), ...combo(keyCodes(a.keys), times)]], pauses: [], said: `pressed ${a.keys}${times > 1 ? ` ${times} times` : ''}` };
       }
-      case 'type':
+      case 'type': {
         if (typeof a.text !== 'string' || a.text === '') throw new ToolError('type needs text');
-        return one([[...(await at()), { type: 'text', text: a.text }]], `typed ${[...a.text].length} character(s)`);
+        // Visible ASCII as keys, as a keyboard types it: an input method's commit makes toolkits drop the Return or
+        // Escape that comes in the frame after it, taking it for the key that confirmed the composition.
+        const typed: InputEvent[] = (VISIBLE_ASCII.test(a.text) && typedKeys(a.text)) || [{ type: 'text', text: a.text }];
+        return one([[...(await at()), ...typed]], `typed ${[...a.text].length} character(s)`);
+      }
       case 'wait': {
         const ms = a.ms ?? 500;
         if (!Number.isInteger(ms) || ms < 0 || ms > PAUSE_MAX_MS) throw new ToolError(`wait needs ms, a whole number from 0 to ${PAUSE_MAX_MS}`);

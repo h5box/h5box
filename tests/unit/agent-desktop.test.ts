@@ -341,6 +341,15 @@ describe('agent: the desktop tools', () => {
     assert.deepEqual(sent.map((s) => s.options.sync ?? false), [true, false]);
     assert.deepEqual(sent[1].events, [{ type: 'text', text: '报表.xlsx' }]);
 
+    // Visible ASCII is typed key by key; any other character (a control one too) sends the text as it is.
+    sent.length = 0;
+    await runTool(kit, 'desktop_input', { actions: [{ type: 'type', text: 'Hi' }] });
+    await runTool(kit, 'desktop_input', { actions: [{ type: 'type', text: 'a\tb' }] });
+    assert.deepEqual(sent.map((s) => s.events), [
+      [{ type: 'key', key: 'ShiftLeft', pressed: true }, { type: 'key', key: 'KeyH', pressed: true }, { type: 'key', key: 'KeyH', pressed: false }, { type: 'key', key: 'ShiftLeft', pressed: false }, { type: 'key', key: 'KeyI', pressed: true }, { type: 'key', key: 'KeyI', pressed: false }],
+      [{ type: 'text', text: 'a\tb' }],
+    ]);
+
     // No sync on move, before explicit wait, or on a single/last action.
     sent.length = 0;
     const r3 = await runTool(kit, 'desktop_input', {

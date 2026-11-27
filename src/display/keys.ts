@@ -36,3 +36,16 @@ export function keyFor(ch: string): { code: string; shift: boolean } | null {
   if (Object.hasOwn(PLAIN, ch)) return { code: PLAIN[ch], shift: false };
   return Object.hasOwn(SHIFTED, ch) ? { code: SHIFTED[ch], shift: true } : null;
 }
+
+/** Key events typing `text` on the US keymap (Shift around a shifted character), or null when a character has no key. */
+export function typedKeys(text: string): { type: 'key'; key: string; pressed: boolean }[] | null {
+  const out: { type: 'key'; key: string; pressed: boolean }[] = [];
+  for (const ch of text) {
+    const k = keyFor(ch);
+    if (!k) return null;
+    if (k.shift) out.push({ type: 'key', key: 'ShiftLeft', pressed: true });
+    out.push({ type: 'key', key: k.code, pressed: true }, { type: 'key', key: k.code, pressed: false });
+    if (k.shift) out.push({ type: 'key', key: 'ShiftLeft', pressed: false });
+  }
+  return out;
+}
