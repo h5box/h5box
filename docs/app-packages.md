@@ -272,7 +272,8 @@ interface H5BoxPage {                          // 冻结的；只在包的页面
   files: {
     read(path: string, o?: { offset?: number; length?: number }): Promise<Uint8Array>;
     blob(path: string, o?: { type?: string }): Promise<Blob>;           // 整个文件，分块读，块放在 Blob 里
-    write(path: string, data: string | Uint8Array | ArrayBuffer | Blob, o?: { append?: boolean }): Promise<void>;  // 建或截断；分块写
+    write(path: string, data: string | Uint8Array | ArrayBuffer | Blob, o?: { append?: boolean; exclusive?: boolean }): Promise<void>;  // 建或截断；分块写
+    //   exclusive：只新建（O_EXCL，首块），那里已有任何东西（含悬空链接）EEXIST；与 append 同给 EINVAL
     list(dir: string): Promise<FileEntry[]>;   // 不跟符号链接，不含 . 与 ..，至多 10 000 项
     stat(path: string): Promise<FileEntry>;    // 跟符号链接
     mkdir(path: string, o?: { recursive?: boolean }): Promise<void>;
@@ -378,7 +379,7 @@ type WebLink =                                 // web.links 被问的：分得�
 - **大文件分块**：每块至多 1 MiB（`FILE_CHUNK`）。`read`、`blob` 一块一块要，`write` 一块一块送（第一块建或截断，其余追加），两边都不握着整个
   文件；`blob()` 把块放进 Blob（浏览器存，不占页面的内存）。内核每次调用重新打开文件，页面走了不留打开的东西。
 - **错误**：`H5BoxError`，`code` 是 errno 的名字（`ENOENT`、`EEXIST`、`ENOTEMPTY`、`EISDIR`、`ENOTDIR`、`EXDEV`、`EROFS`、`EINVAL`、`ENAMETOOLONG`…），
-  `errno` 是数，`message` 同内核的（`ENOENT: …`）。参数不对 `EINVAL`；`read`、`write` 只对普通文件（跟随符号链接之后；`write` 也可以是还没有的），目录 `EISDIR`，FIFO、设备等别的 `EINVAL`（否则调用会一直等着）；路径要绝对、没有 NUL、至多 4096 个字符；不在屏幕里（页面直接打开）`EOPNOTSUPP`；包页面里的子框架也有 `window.h5box`，它调的是包的页面，由垫片答 `EOPNOTSUPP`（`refuseFrameCall()`）。
+  `errno` 是数，`message` 同内核的（`ENOENT: …`）。参数不对 `EINVAL`；`read`、`write` 只对普通文件（跟随符号链接之后；`write` 也可以是还没有的），目录 `EISDIR`，FIFO、设备等别的 `EINVAL`（否则调用会一直等着）；`write` 带 `exclusive` 而那里已有东西 `EEXIST`，`exclusive` 与 `append` 同给 `EINVAL`；路径要绝对、没有 NUL、至多 4096 个字符；不在屏幕里（页面直接打开）`EOPNOTSUPP`；包页面里的子框架也有 `window.h5box`，它调的是包的页面，由垫片答 `EOPNOTSUPP`（`refuseFrameCall()`）。
 - **`Link` 的页面不给**：`Link` 的页面是盒里的服务给的，服务本来就在盒里、要文件自己读；给了它 `window.h5box`，盒里任何一个能起 HTTP 服务、
   被登记成 `Link` 的东西就多了一条经屏幕改整个盒的路，而且是以内核（pid 0、不受授予约束以外的限制）的身份。包是装进那两个目录的（装的人已经能
   写盒），所以给包不多出权限。两层都拦：垫片不定义，屏幕与显示都回 `EPERM`。
@@ -396,7 +397,7 @@ type WebLink =                                 // web.links 被问的：分得�
 - **界面**：react-file-manager 1.37.0（MIT）。它的上传本来是 XHR 发给一个地址，构建时换成写进盒（esbuild 的 `inject`，`apps/files/src/upload.ts`）；
   它的样式里的 Nunito Sans 字体去掉，用系统字体。
 - **能做的**：从家目录开始，路径栏与上一级、侧栏的目录树；新建文件夹、改名、删除（先确认）、复制、剪切与粘贴（跨目录；同一目录里复制得
-  “a (2).txt”；跨文件系统的移动复制再删）；上传（对话框选文件、拖文件到窗口上，大文件分块，进度、取消）；下载（分块读成 Blob）；
+  “a (2).txt”；跨文件系统的移动复制再删）；上传（对话框选文件、拖文件到窗口上，大文件分块，进度、取消；首块以 `exclusive` 新建，撞名时换空闲的名字重试，从不覆盖已有文件，取消只删自己建的）；下载（分块读成 Blob）；
   双击：图片、文本预览，别的下载；多选、排序、列表与网格；界面的语言随浏览器（中文、英文）；键盘：新建 Alt+Shift+N、改名 F2、复制 Ctrl+C、剪切 Ctrl+X、
   粘贴 Ctrl+V、删除 Delete、下载 Ctrl+D、上传 Ctrl+U、全选 Ctrl+A、刷新 F5。
 - **没做的**：文件夹的下载（要打包）、“用什么程序打开”（等 desktop.md 第 3 步的 `MimeType`）、在盒里跑命令（`run`）、文件变了自己刷新（看的是

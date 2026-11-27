@@ -87,9 +87,9 @@ describe("the page's side (portal/app.ts)", () => {
         return file.slice(offset, offset + length);
       }
       if (op === 'write') {
-        const [, data, { append }] = args as [string, Uint8Array, { append: boolean }];
+        const [, data, { append, exclusive }] = args as [string, Uint8Array, { append: boolean; exclusive?: boolean }];
         assert.ok(data instanceof Uint8Array && data.byteLength <= FILE_CHUNK, 'a piece at most');
-        calls.push(`write ${data.byteLength}${append ? ' append' : ''}`);
+        calls.push(`write ${data.byteLength}${append ? ' append' : ''}${exclusive ? ' exclusive' : ''}`);
         const next = new Uint8Array((append ? file.byteLength : 0) + data.byteLength);
         if (append) next.set(file);
         next.set(data, append ? file.byteLength : 0);
@@ -148,6 +148,10 @@ describe("the page's side (portal/app.ts)", () => {
     await f.files.write('/f', new Blob([]));
     assert.deepEqual(f.calls, ['write 0', 'write 0']);
     await assert.rejects(f.files.write('/f', 42 as never), { code: 'EINVAL', errno: 22 });
+    // exclusive: the first piece only (it makes the file), the rest append to it.
+    f.calls.length = 0;
+    await f.files.write('/f', new Blob([data]), { exclusive: true });
+    assert.deepEqual(f.calls, [`write ${FILE_CHUNK} exclusive`, 'write 7 append']);
   });
 
   it('the other calls go as they are, the options made plain', async () => {

@@ -26,8 +26,11 @@ export interface PageFiles {
   read(path: string, options?: { offset?: number; length?: number }): Promise<Uint8Array>;
   /** The file as a Blob (to download it, or show it), read in pieces. */
   blob(path: string, options?: { type?: string }): Promise<Blob>;
-  /** Creates or truncates the file (`append`: adds to its end) with `data` (a string as UTF-8), sent in pieces. */
-  write(path: string, data: string | Uint8Array | ArrayBuffer | Blob, options?: { append?: boolean }): Promise<void>;
+  /**
+   * Creates or truncates the file with `data` (a string as UTF-8), sent in pieces; `append`: adds to its end;
+   * `exclusive`: creates it only, EEXIST where anything is there (not with `append`: EINVAL).
+   */
+  write(path: string, data: string | Uint8Array | ArrayBuffer | Blob, options?: { append?: boolean; exclusive?: boolean }): Promise<void>;
   /** What directory `path` holds (not . and ..), symbolic links as themselves. */
   list(path: string): Promise<FileEntry[]>;
   /** What `path` is, following a symbolic link. */
@@ -111,10 +114,11 @@ export function pageFiles(call: (op: FileOp, args: unknown[]) => Promise<unknown
       return new Blob(parts, { type: options.type ?? '' });
     },
     async write(path, data, options = {}) {
-      let append = options.append === true;
+      // The first piece as asked (exclusive: makes the file), the rest after it.
+      let how: { append?: boolean; exclusive?: boolean } = { append: options.append === true, ...(options.exclusive === true && { exclusive: true }) };
       const send = async (piece: Uint8Array): Promise<void> => {
-        await call('write', [path, piece, { append }]);
-        append = true;
+        await call('write', [path, piece, how]);
+        how = { append: true };
       };
       if (data instanceof Blob) {
         if (data.size === 0) return send(new Uint8Array(0));

@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { freeName, join, operations, parentOf, Tree, within } from '../../apps/files/src/box.ts';
 import { drawnFirst, imageType, language, looksLikeText, previewKind, words } from '../../apps/files/src/strings.ts';
-import { BoxUpload, UPLOAD_URL, uploads, writeInPieces } from '../../apps/files/src/upload.ts';
+import { BoxUpload, UPLOAD_URL, uploads, writeInPieces, writeNew } from '../../apps/files/src/upload.ts';
 import type { FileEntry, PageFiles } from '../../src/portal/app.ts';
 import { FILE_CHUNK } from '../../src/shared/app-api.ts';
 
@@ -52,11 +52,12 @@ class Box implements PageFiles {
   async blob(path: string) {
     return new Blob([(await this.read(path)) as Uint8Array<ArrayBuffer>]);
   }
-  async write(path: string, data: string | Uint8Array | ArrayBuffer | Blob, o: { append?: boolean } = {}) {
+  async write(path: string, data: string | Uint8Array | ArrayBuffer | Blob, o: { append?: boolean; exclusive?: boolean } = {}) {
     const bytes = data instanceof Blob ? new Uint8Array(await data.arrayBuffer()) : typeof data === 'string' ? new TextEncoder().encode(data) : new Uint8Array(data as ArrayBuffer);
     assert.ok(bytes.byteLength <= FILE_CHUNK, 'a piece at most');
-    this.calls.push(`write ${path} ${bytes.byteLength}${o.append ? ' append' : ''}`);
+    this.calls.push(`write ${path} ${bytes.byteLength}${o.append ? ' append' : ''}${o.exclusive ? ' new' : ''}`);
     if (this.nodes.get(this.parent(path)) !== 'dir') throw fail('ENOENT', 2, this.parent(path));
+    if (o.exclusive && this.nodes.has(path)) throw fail('EEXIST', 17, path);
     const old = o.append ? this.nodes.get(path) : undefined;
     const next = new Uint8Array((old instanceof Uint8Array ? old.byteLength : 0) + bytes.byteLength);
     if (old instanceof Uint8Array) next.set(old);
@@ -209,7 +210,7 @@ describe('the file manager: uploads (apps/files/src/upload.ts)', () => {
     await u.done;
     assert.deepEqual(u.events, [`progress ${FILE_CHUNK}/${size}`, `progress ${size}/${size}`, 'load 200']);
     assert.equal((box.nodes.get('/root/big.bin') as Uint8Array).byteLength, size);
-    assert.deepEqual(box.calls, [`write /root/big.bin ${FILE_CHUNK}`, 'write /root/big.bin 10 append']);
+    assert.deepEqual(box.calls, [`write /root/big.bin ${FILE_CHUNK} new`, 'write /root/big.bin 10 append']);
     assert.deepEqual(written, ['/root/big.bin']);
     // An empty file: made.
     await upload(new BoxUpload(), new File([], 'empty'), '/root').done;
@@ -224,7 +225,24 @@ describe('the file manager: uploads (apps/files/src/upload.ts)', () => {
     assert.ok(!box.nodes.has('/root/x'));
   });
 
-  it('a cancelled upload leaves no part of its file', async () => {
+  it('never writes over a file: one there by its name (put there after the folder was read) gets a free name', async () => {
+    const box = new Box();
+    box.put('/root/a.txt', 'mine');
+    box.put('/root/a (2).txt', 'mine too');
+    uploads.files = box;
+    const written: string[] = [];
+    uploads.done = (p) => written.push(p);
+    const xhr = new BoxUpload();
+    const u = upload(xhr, new File(['new'], 'a.txt'), '/root');
+    await u.done;
+    assert.deepEqual([box.text('/root/a.txt'), box.text('/root/a (2).txt'), box.text('/root/a (3).txt')], ['mine', 'mine too', 'new']);
+    assert.deepEqual([xhr.response, written], [{ path: '/root/a (3).txt' }, ['/root/a (3).txt']]);
+    // writeNew() as a drop calls it, with what the folder had when last read (nothing): the same.
+    assert.equal(await writeNew(box, '/root', 'a.txt', new Blob(['newer']), () => {}, () => false), '/root/a (4).txt');
+    assert.equal(box.text('/root/a.txt'), 'mine');
+  });
+
+  it('a cancelled upload leaves no part of its file, and only of its own', async () => {
     const box = new Box();
     box.put('/root', 'dir');
     uploads.files = box;
@@ -235,6 +253,23 @@ describe('the file manager: uploads (apps/files/src/upload.ts)', () => {
     assert.equal(await gone, '/root/big.bin');
     assert.ok(!box.nodes.has('/root/big.bin'));
     assert.ok(!u.events.includes('load 200'));
+    // Cancelled while a file of its name was there: that file stays.
+    box.put('/root/kept.bin', 'kept');
+    const again = new BoxUpload();
+    upload(again, new File([new Uint8Array(FILE_CHUNK * 3)], 'kept.bin'), '/root');
+    const gone2 = new Promise<string>((resolve) => (uploads.done = resolve));
+    again.abort();
+    await gone2;
+    assert.equal(box.text('/root/kept.bin'), 'kept');
+    assert.ok(![...box.nodes.keys()].some((p) => p.startsWith('/root/kept (')));
+  });
+
+  it('writeNew() stopped before its first piece removes nothing (a file by that name is not its own)', async () => {
+    const box = new Box();
+    box.put('/root/f', 'theirs');
+    assert.equal(await writeNew(box, '/root', 'f', new Blob([new Uint8Array(FILE_CHUNK * 2)]), () => {}, () => true), null);
+    assert.equal(box.text('/root/f'), 'theirs');
+    assert.ok(!box.calls.some((c) => c.startsWith('remove')));
   });
 
   it('writeInPieces() stops between pieces once told', async () => {

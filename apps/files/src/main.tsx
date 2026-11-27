@@ -7,10 +7,10 @@ import '@cubone/react-file-manager/style.css';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { PageFiles } from '../../../src/portal/app.ts';
-import { freeName, join, operations, Tree, type Item } from './box.ts';
+import { join, operations, Tree, type Item } from './box.ts';
 import './files.css';
 import { drawnFirst, imageType, language, looksLikeText, previewKind, words } from './strings.ts';
-import { UPLOAD_URL, uploads, writeInPieces } from './upload.ts';
+import { UPLOAD_URL, uploads, writeNew } from './upload.ts';
 
 const HOME = '/root';
 /** The most of a text the preview shows. */
@@ -168,17 +168,13 @@ function App({ files }: { files: PageFiles }) {
         .filter((f): f is File => f !== null);
       const dir = current.current;
       void run(async () => {
-        // The folder as it is now, not as last shown (an upload just made is read again only a moment later): a name
-        // taken there is not written over.
-        await tree.load(dir);
+        // Each a new file, never over one (writeNew): by a free name where the folder has its name.
         const taken = tree.names(dir);
         const changed: string[] = [];
         for (const f of dropped) {
-          const name = freeName(f.name, taken, false);
-          taken.add(name);
-          const path = join(dir, name);
+          const path = (await writeNew(files, dir, f.name, f, (bytes) => setInfo(t.uploading(f.name, bytes, f.size)), () => false, taken))!;
+          taken.add(path.slice(path.lastIndexOf('/') + 1));
           changed.push(path);
-          await writeInPieces(files, path, f, (bytes) => setInfo(t.uploading(name, bytes, f.size)), () => false);
         }
         setInfo(t.dropped(dropped.length));
         return changed;

@@ -68,6 +68,21 @@ describe("a package's page's files (kernel/page-files.ts, Node)", () => {
     assert.ok(((await call('list', '/')) as PageFileEntry[]).some((e) => e.name === 'root' && e.type === 'directory'));
   });
 
+  it('write with exclusive makes a new file only: EEXIST where anything is there (a dangling link too); not with append', async () => {
+    await call('write', '/root/t/new-only', enc.encode('first'), { exclusive: true });
+    assert.equal(await box.readFile('/root/t/new-only', 'utf-8'), 'first');
+    await call('write', '/root/t/new-only', enc.encode(' more'), { append: true });
+    await box.symlink('/root/t/nowhere-yet', '/root/t/new-dangling');
+    for (const at of ['/root/t/new-only', '/root/t/new-dangling', '/root/t/a']) {
+      await assert.rejects(call('write', at, enc.encode('x'), { exclusive: true }), code('EEXIST'), at);
+    }
+    assert.equal(await box.readFile('/root/t/new-only', 'utf-8'), 'first more');
+    assert.equal(await box.exists('/root/t/nowhere-yet'), false);
+    await assert.rejects(call('write', '/root/t/other', enc.encode('x'), { append: true, exclusive: true }), code('EINVAL'));
+    await assert.rejects(call('write', '/root/t/other', enc.encode('x'), { exclusive: 'yes' }), code('EINVAL'));
+    assert.equal(await box.exists('/root/t/other'), false);
+  });
+
   it('large files go in pieces of at most FILE_CHUNK bytes; a larger one is refused', async () => {
     const piece = new Uint8Array(FILE_CHUNK).map((_, i) => i % 253);
     await call('write', '/root/t/big', piece);

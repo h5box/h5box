@@ -98,7 +98,10 @@ export class PageFiles {
       case 'write': {
         const data = args[1];
         if (!(data instanceof Uint8Array) || data.byteLength > CHUNK) throw new KError(E.INVAL, `data: not a Uint8Array of at most ${CHUNK} bytes`);
-        await this.write(pathArg('path', args[0]), data, flag(options(args[2]), 'append'));
+        const o = options(args[2]);
+        const [append, exclusive] = [flag(o, 'append'), flag(o, 'exclusive')];
+        if (append && exclusive) throw new KError(E.INVAL, 'append and exclusive: one or the other');
+        await this.write(pathArg('path', args[0]), data, append ? 'append' : exclusive ? 'new' : 'replace');
         return undefined;
       }
       case 'list':
@@ -194,9 +197,13 @@ export class PageFiles {
     }
   }
 
-  async write(path: string, data: Uint8Array, append: boolean): Promise<void> {
-    this.regular(path, true);
-    const f = await this.open(path, A.O_WRONLY | A.O_CREAT | (append ? A.O_APPEND : A.O_TRUNC));
+  /**
+   * Writes `data` to `path`: in place of what the file had ('replace'), at its end ('append'), or into a new file only
+   * ('new': EEXIST where anything is there, a symbolic link too, as O_EXCL).
+   */
+  async write(path: string, data: Uint8Array, how: 'replace' | 'append' | 'new'): Promise<void> {
+    if (how !== 'new') this.regular(path, true);
+    const f = await this.open(path, A.O_WRONLY | A.O_CREAT | (how === 'append' ? A.O_APPEND : how === 'new' ? A.O_EXCL : A.O_TRUNC));
     try {
       for (let at = 0; at < data.byteLength; ) at += await f.write(null, data.subarray(at));
       if (f.audit) f.audit.bytes += data.byteLength;
