@@ -198,6 +198,31 @@ print("ok")
     assert.equal(out, 'ok\n');
   });
 
+  it('msync rejects unaligned offsets with EINVAL', async () => {
+    const out = await py(
+      t,
+      `
+import errno, mmap
+
+mm = mmap.mmap(-1, mmap.PAGESIZE * 2)
+try:
+    mm.write(b"python")
+    assert mm.flush() is None
+    assert mm.flush(mmap.PAGESIZE, 16) is None
+    try:
+        mm.flush(1, 6)
+    except OSError as e:
+        assert e.errno == errno.EINVAL, e
+    else:
+        raise AssertionError("expected EINVAL")
+finally:
+    mm.close()
+print("ok")
+`,
+    );
+    assert.equal(out, 'ok\n');
+  });
+
   it('no process faulted or called an unimplemented system call', () => {
     assert.deepEqual(problems(t), []);
   });

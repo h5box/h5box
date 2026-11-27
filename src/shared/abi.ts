@@ -223,6 +223,9 @@ export const MAP_STACK = 0x20000;
 export const MAP_FIXED_NOREPLACE = 0x100000;
 export const MREMAP_MAYMOVE = 1;
 export const MREMAP_FIXED = 2;
+export const MS_ASYNC = 1;
+export const MS_INVALIDATE = 2;
+export const MS_SYNC = 4;
 export const PAGE_SIZE = 4096;
 export const WASM_PAGE_SIZE = 65536;
 

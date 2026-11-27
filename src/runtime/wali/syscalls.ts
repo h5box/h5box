@@ -857,7 +857,7 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
       mem.refresh();
       return r;
     },
-    SYS_msync: (addr, len) => n(K.msync, addr >>> 0, len >>> 0),
+    SYS_msync: (addr, len, flags) => n(K.msync, addr >>> 0, len >>> 0, flags),
     // The break never moves: libc falls back to mmap for all allocations.
     SYS_brk: () => 0,
     SYS_mprotect: () => 0,
