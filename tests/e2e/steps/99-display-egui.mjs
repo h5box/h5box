@@ -304,22 +304,29 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
           if (backend) assert.match(r.stderr, backend);
         }),
       );
-    // On the page, before: nothing presented while nothing changes (as the GL renderers, docs/webgpu.md).
+    // On the page and in a frame: nothing presented while nothing changes (as the GL renderers, docs/webgpu.md),
+    // and box.display.screenshot() after 3 s idle still captures the last presented frame (both window and whole screen).
     const readsBack = (on, frame, program, backend) =>
-      step(program + ' on ' + (frame ? 'a frame' : 'the page') + (frame ? '' : ' stays idle,') + ' presents and reads back eight frames', async () =>
+      step(program + ' on ' + (frame ? 'a frame' : 'the page') + ' stays idle (3 s) and still captures in screenshot(), presents and reads back eight frames', async () =>
         withPage(on, frame, async (p) => {
-          if (!frame) {
-            await run(p, program, []);
-            const w = await findWindow(p, program);
-            await waitFor(() => pagePixels(p, w), carriesMarks, program + ' pixels');
-            const gpu = await gpuWorker(p);
-            await p.waitForTimeout(1000);
-            const swaps = () => gpu.evaluate(() => self.h5boxGpu.swaps);
-            const before = await swaps();
-            await p.waitForTimeout(2000);
-            assert.equal(await swaps() - before, 0, program + ' presents while idle');
-            await close(p, w);
-          }
+          await run(p, program, []);
+          const w = await findWindow(p, program);
+          await waitFor(() => pagePixels(p, w), carriesMarks, program + ' pixels');
+          const gpu = frame ? null : await gpuWorker(p);
+          await p.waitForTimeout(1000);
+          const swaps = gpu ? () => gpu.evaluate(() => self.h5boxGpu.swaps) : null;
+          const before = swaps ? await swaps() : 0;
+          await p.waitForTimeout(2000);
+          if (swaps) assert.equal(await swaps() - before, 0, program + ' presents while idle');
+          const idleWin = await imagePixels(p, w);
+          assert.ok(carriesMarks(idleWin), program + ' idle window screenshot(): ' + JSON.stringify(idleWin));
+          const idleWhole = await p.evaluate(
+            async (points) => window.pngPixels(await window.box.display.screenshot(), points),
+            MARKS.map(([x, y]) => [w.x + x, w.y + y]),
+          );
+          assert.ok(carriesMarks(idleWhole), program + ' idle screen screenshot(): ' + JSON.stringify(idleWhole));
+          if (swaps) assert.equal(await swaps() - before, 0, program + ' screenshot() triggered a swap');
+          await close(p, w);
           await run(p, program, ['--frames', '8']);
           const r = await result(p);
           assert.equal(r.exitCode, 0, JSON.stringify(r));

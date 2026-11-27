@@ -549,6 +549,96 @@ describe('webgpu: commands carried out on WebGPU', () => {
     assert.equal(destroyed, 2);
     assert.deepEqual(captured[1], [12, 0, 0, null]);
   });
+
+  it('captureNext on a static surface reads the last presented texture at once (even mid-next-frame) and ping-pongs two textures', async () => {
+    const g = fakeGpu();
+    let texSeq = 0;
+    const destroyedTex: number[] = [];
+    const copiedFrom: number[] = [];
+    let resolveMap!: () => void;
+    const mapped = new Uint8Array(256);
+    mapped.set([30, 20, 10, 0, 60, 50, 40, 128]);
+    (g.device as Record<string, unknown>).createTexture = () => {
+      const n = ++texSeq;
+      return { n, destroy: () => void destroyedTex.push(n), createView: () => ({ viewOf: n }) };
+    };
+    const origEncoder = g.device.createCommandEncoder as () => Record<string, unknown>;
+    (g.device as Record<string, unknown>).createCommandEncoder = () => {
+      const enc = origEncoder();
+      enc.copyTextureToBuffer = (src: { texture: { n: number } }) => void copiedFrom.push(src.texture.n);
+      return enc;
+    };
+    const origCreateBuffer = g.device.createBuffer as (...a: unknown[]) => unknown;
+    (g.device as Record<string, unknown>).createBuffer = (desc: { usage?: number }) => {
+      if (desc?.usage === 9) {
+        return {
+          mapAsync: () => new Promise<void>((res) => (resolveMap = res)),
+          getMappedRange: () => mapped.buffer,
+          destroy: () => {},
+        };
+      }
+      return origCreateBuffer(desc);
+    };
+    const h = harness(g.gpu);
+    const capturing: number[] = [];
+    const captured: [number, number, number, Uint8Array | null][] = [];
+    const host = (h.s as unknown as { host: WebGpuHost }).host;
+    host.capturing = (id) => void capturing.push(id);
+    host.captured = (id, w, ht, rgba) => void captured.push([id, w, ht, rgba]);
+    h.instance();
+    h.call('instance.request_adapter', 1, [2], [undefined], 3);
+    h.run();
+    await tick();
+    h.call('adapter.request_device', 2, [4, 5, 6], [undefined], 7);
+    h.run();
+    await tick();
+    const context = { configure: () => {}, unconfigure: () => {}, getCurrentTexture: () => ({ toJSON: () => '<canvas>' }), getConfiguration: () => null };
+    const canvas = { width: 0, height: 0, getContext: (k: string) => (k === 'webgpu' ? context : null) };
+    h.call('instance.create_surface', 1, [40], [{ label: 'win' }]);
+    h.s.canvas((SURFACE_KEY | 40) >>> 0, canvas as unknown as OffscreenCanvas);
+    h.call('surface.configure', 40, [], [{ device: 4, format: 'bgra8unorm', usage: 0x10, width: 2, height: 1, alpha_mode: 'opaque', present_mode: 'fifo' }]);
+
+    // Frame 1: allocates texture 1, presents it.
+    h.w.put(op('surface.get_current_texture'), [40, 41]);
+    h.w.put(op('surface.present'), [40]);
+    h.run();
+    assert.equal(texSeq, 1, 'a single-frame surface allocates only one texture');
+
+    // Frame 2 starts (get_current_texture allocates texture 2), then sits mid-frame without presenting.
+    h.w.put(op('surface.get_current_texture'), [40, 42]);
+    h.run();
+    assert.equal(texSeq, 2);
+
+    // Static capture reads immediately from texture 1 (the last presented frame), NOT texture 2 (in-progress).
+    h.s.captureNext(21, (SURFACE_KEY | 40) >>> 0, 2, 1);
+    assert.deepEqual(capturing, [21]);
+    assert.deepEqual(copiedFrom, [1]);
+    resolveMap();
+    await tick();
+    assert.deepEqual([captured[0][0], captured[0][1], captured[0][2], Array.from(captured[0][3]!)], [21, 2, 1, [10, 20, 30, 255, 40, 50, 60, 255]]);
+
+    // Finish frame 2, then frame 3 reuses texture 1 (spare) without creating a 3rd texture.
+    h.w.put(op('surface.present'), [40]);
+    h.w.put(op('surface.get_current_texture'), [40, 43]);
+    h.w.put(op('surface.present'), [40]);
+    h.run();
+    assert.equal(texSeq, 2, 'subsequent frames ping-pong two textures without extra allocations');
+
+    // Size mismatch waits until surface is reconfigured and presented at the expected size.
+    h.s.captureNext(22, (SURFACE_KEY | 40) >>> 0, 4, 2);
+    assert.deepEqual(capturing, [21], 'size mismatch does not answer with stale frame');
+    h.call('surface.configure', 40, [], [{ device: 4, format: 'bgra8unorm', usage: 0x10, width: 4, height: 2, alpha_mode: 'opaque', present_mode: 'fifo' }]);
+    h.run();
+    assert.deepEqual(destroyedTex.sort(), [1, 2], 'reconfigure destroys both previous textures');
+    h.w.put(op('surface.get_current_texture'), [40, 44]);
+    h.w.put(op('surface.present'), [40]);
+    h.run();
+    assert.deepEqual(capturing, [21, 22]);
+    resolveMap();
+    await tick();
+    assert.equal(captured.length, 2);
+    assert.deepEqual([captured[1][0], captured[1][1], captured[1][2]], [22, 4, 2]);
+  });
 });
 
 describe('webgpu: in the GPU worker\'s session', () => {

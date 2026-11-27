@@ -25,7 +25,7 @@ WGPUSurface surface = wgpuInstanceCreateSurface(instance, &(WGPUSurfaceDescripto
 ```
 
 - 页面上：程序在 `box.display` 的窗口里画（[display.md](display.md)“OpenGL ES 的窗口”，WebGPU 的表面同样经 `h5box_gpu_v1`）；截图
-  `box.display.screenshot()` 有它下一次 present 的那一帧。frame 模式一样（GPU Worker 在 frame 的文档里）。
+  `box.display.screenshot()` 读回它最后一次 present 的那一帧（静止窗口也能截到；未呈现过或重配尺寸后才等下一次 present）。frame 模式一样（GPU Worker 在 frame 的文档里）。
 - 示例 `wgpu-compute`（`tools/toolchain/webgpu/wgpu-compute.c`，同样只在镜像点名时进）：计算管线，不建窗口、不链 Wayland，见下文“几个线程”
   与“计算”；`wgpu-windows`：一个进程两个窗口，见“一个进程几个窗口”；`imgui-wgpu-demo`：Dear ImGui 自己的示例，见“现成的程序”。
 - 示例 `wgpu-triangle`（`tools/toolchain/webgpu/wgpu-triangle.c`，程序包里，镜像点名才进）：蓝底上一个橙色三角形，顶点缓冲、绑定组里的
@@ -138,10 +138,10 @@ WebGPU”的一层（emdawnwebgpu）。B：按 `webgpu.yml` 自己生成序列�
 - `wgpuInstanceCreateSurface` 只认 `WGPUSurfaceSourceWaylandSurface`（别的 `NULL`，stderr 说一句）。库在程序的连接上另开一个事件队列、
   绑定 `h5box_gpu_v1`，`get_surface(wl_surface, key)`；key 带最高位（`SURFACE_KEY`），与 EGL 的表面号分开，显示与内核不用改。显示给这个
   表面换一块 canvas 交给该进程的 GPU Worker，与 EGL 一样（一块 canvas 只取一种上下文：这一块取 `webgpu`）。
-- **帧画进 Worker 自己的纹理，present 时拷进 canvas**：`getCurrentTexture` 给的是按配置建的纹理（用途加 `COPY_SRC`），`present` 时在同一个任务里
-  `copyTextureToTexture` 到 canvas 的当前纹理、提交，然后让出这个任务好让浏览器出帧。原因（最小原型，Chromium 153 无头加开关）：canvas 的
+- **帧画进 Worker 自己的纹理，present 时拷进 canvas 并留作上一帧**：`getCurrentTexture` 从离屏纹理里取（用途加 `COPY_SRC`），`present` 时在同一个任务里
+  `copyTextureToTexture` 到 canvas 的当前纹理、提交，并把这张纹理保留为 `presented`（下一次 `getCurrentTexture` 复用再上一张或按需建第二张，多帧表面在两张纹理间轮换，每帧零额外 GPU 拷贝），然后让出这个任务好让浏览器出帧。原因（最小原型，Chromium 153 无头加开关）：canvas 的
   当前纹理在一个任务里提交过、任务结束（帧送去显示）之后再提交，报 “Destroyed texture used in a submit”；Worker 会在一帧中间结束任务
-  （等门铃、8 ms 一轮），所以不能把 canvas 的纹理直接给程序。代价是每帧一次整帧的 GPU 拷贝（GLES 一侧同样每帧 blit）。sRGB 的格式
+  （等门铃、8 ms 一轮），所以不能把 canvas 的纹理直接给程序。代价是每帧一次整帧的 GPU 拷贝（GLES 一侧同样每帧 blit）以及多帧表面多占一张同尺寸显存纹理。sRGB 的格式
   （`bgra8unorm-srgb`）也就能用：canvas 配成不带 srgb 的那种，两者能拷。
 - `wgpuSurfaceGetCapabilities`：格式 [浏览器偏好的（`getPreferredCanvasFormat`，requestAdapter 时带回）、它的 srgb、另一种、它的 srgb、
   `rgba16float`]，present 模式 [Fifo、Immediate]，alpha [Opaque、Premultiplied]，用途 RenderAttachment、CopySrc、CopyDst、TextureBinding、
@@ -149,12 +149,12 @@ WebGPU”的一层（emdawnwebgpu）。B：按 `webgpu.yml` 自己生成序列�
 - `wgpuSurfacePresent`：Fifo（与 FifoRelaxed、未定）先等上一帧的帧回调（页面的下一帧，同 EGL 的交换间隔 1），再发 present，然后 attach 一块
   “代表 canvas”的 `wl_buffer`、damage、commit；Immediate、Mailbox 不等。第一帧之前显示还没给 canvas 时，present 等它（至多 5 s，之后画进
   Worker 自己的 canvas，日志里说一句）。
-- 截图：`screenshot()` 请 Worker 在下一次 present 时把那一帧拷进缓冲、`mapAsync` 读回（RGBA，bgra 换通道）。
+- 截图：`screenshot()` 在表面已有匹配尺寸的 `presented` 时立即把那一帧拷进缓冲、`mapAsync` 读回（RGBA，bgra 换通道），静止窗口不需等新帧；尚未 present 或重配尺寸后才等下一次 present。
 
 ### 一个进程几个窗口
 
 - 每个 `wl_surface` 一个 `WGPUSurface`，各自 configure、getCurrentTexture、present；Fifo 的 present 等的是**这个表面**上一帧的帧回调
-  （`surface.c` 每个表面一个事件队列与节流），GPU Worker 里每个表面一块 canvas、一张自己的纹理，截图里各是自己下一次 present 的那一帧。
+  （`surface.c` 每个表面一个事件队列与节流），GPU Worker 里每个表面一块 canvas 与自己轮换的离屏纹理，截图里各是自己最后一次 present 的那一帧。
 - 示例 `wgpu-windows`（`tools/toolchain/webgpu/wgpu-windows.c`，只在镜像点名时进）：两个 320×240 的窗口、一个设备，每个窗口一个线程画
   （各自的环，先后按上文“几个线程”排），主线程管窗口的事件。每个线程只等自己表面的帧回调，按做法一个窗口的帧慢下来不拖另一个（没专门测
   一个窗口不出帧的情形）；一个线程

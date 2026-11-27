@@ -195,7 +195,7 @@ function fromKernel(m: ToGpu): void {
       session?.canvas(m.key, m.canvas);
       return resume();
     case 'capture':
-      if (session) session.capture(m.id, m.key);
+      if (session) session.capture(m.id, m.key, m.width, m.height);
       else send({ type: 'captured', id: m.id, width: 0, height: 0, rgba: null });
       return;
     case 'close':

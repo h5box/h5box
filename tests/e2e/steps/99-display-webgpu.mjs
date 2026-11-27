@@ -204,6 +204,43 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         assert.match(n, /^device-lost destroyed$/m);
         await p.evaluate(() => window.box.shutdown());
       });
+
+      await step(`WebGPU (${where}): a static window idle for 3 s still captures in screenshot()`, async () => {
+        const p = await open(browser);
+        await start(p, where === 'frame');
+        await p.evaluate(() => window.g.run('still', '/usr/bin/wgpu-triangle', ['--size', '320x240']));
+        await until(p, 'still', /^first-frame /);
+        const w = await windowOf(p, 'wgpu-triangle');
+        const corner = [w.x + 6, w.y + 6];
+        const middle = [w.x + 160, w.y + 125];
+        await seen(p, [corner, middle], [BACKGROUND, TRIANGLE], 'the window on the page');
+        const gw = await gpuWorker(p);
+        // Stop the process (SIGSTOP = 19) so no further presents occur for 3 s, matching an idle on-demand client.
+        await p.evaluate((pid) => window.box.kill(pid, 19), w.pid);
+        await p.waitForTimeout(1000);
+        const swaps = () => gw.evaluate(() => self.h5boxGpu.swaps);
+        const before = await swaps();
+        await p.waitForTimeout(2000);
+        assert.equal((await swaps()) - before, 0, 'no presents while stopped');
+        const res = await p.evaluate(async ([win, c, m]) => {
+          const whole = await window.box.display.screenshot();
+          const single = await window.box.display.screenshot({ window: win.id });
+          return {
+            whole: await window.g.pixels(whole, [c, m]),
+            win: await window.g.pixels(single, [[6, 6], [160, 125]]),
+          };
+        }, [w, corner, middle]);
+        assert.ok(near(res.whole[0], BACKGROUND) && near(res.whole[1], TRIANGLE), `idle screenshot(): ${JSON.stringify(res.whole)}`);
+        assert.ok(near(res.win[0], BACKGROUND) && near(res.win[1], TRIANGLE), `idle screenshot({ window }): ${JSON.stringify(res.win)}`);
+        assert.equal((await swaps()) - before, 0, 'screenshot() triggered no present');
+        const gone = goes(p, gw, 'exit');
+        await p.evaluate((pid) => window.box.kill(pid, 18), w.pid);
+        await p.evaluate((id) => window.box.display.close(id), w.id);
+        await until(p, 'still', /^close$/);
+        assert.equal(await exited(p, 'still'), 0);
+        await gone;
+        await p.evaluate(() => window.box.shutdown());
+      });
     }
 
     for (const where of ['page', 'frame']) {

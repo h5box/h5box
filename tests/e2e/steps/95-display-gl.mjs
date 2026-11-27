@@ -230,6 +230,49 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         if (gone) await Promise.race([gone, p.waitForTimeout(10000).then(() => assert.fail('the GPU worker is still there 10 s after its program exited'))]);
         await p.evaluate(() => window.box.shutdown());
       });
+
+      await step(`GL (${where}): a static window idle for 3 s still captures in screenshot()`, async () => {
+        const p = await open();
+        const worker = where === 'page' ? gpuWorker(p) : null;
+        await start(p, where === 'frame');
+        await p.evaluate(() => window.g.run('still', '/usr/bin/gles2-demo', ['--size', '320x240']));
+        await until(p, 'still', /^first-frame /);
+        const w = await windowOf(p, 'gles2-demo');
+        await seen(p, [[w.x + 4, w.y + 4]], BACKGROUNDS[0], 'the background on the page');
+        const gw = await worker;
+        // Stop the process (SIGSTOP = 19) so no further swaps occur for 3 s, matching an idle on-demand client.
+        await p.evaluate((pid) => window.box.kill(pid, 19), w.pid);
+        await p.waitForTimeout(1000);
+        const swaps = gw ? () => gw.evaluate(() => self.h5boxGpu.swaps) : null;
+        const before = swaps ? await swaps() : 0;
+        await p.waitForTimeout(2000);
+        if (swaps) assert.equal((await swaps()) - before, 0, 'no swaps while stopped');
+        const res = await p.evaluate(async (win) => {
+          const t0 = performance.now();
+          const whole = await window.box.display.screenshot();
+          const dtWhole = performance.now() - t0;
+          const t1 = performance.now();
+          const single = await window.box.display.screenshot({ window: win.id });
+          const dtWin = performance.now() - t1;
+          return {
+            dtWhole,
+            dtWin,
+            whole: (await window.g.pixels(whole, [[win.x + 4, win.y + 4], [win.x + 160, win.y + 120]])).at,
+            win: (await window.g.pixels(single, [[4, 4], [160, 120]])).at,
+          };
+        }, w);
+        assert.ok(near(res.whole[0], BACKGROUNDS[0]), `idle screenshot() background: ${res.whole[0]}`);
+        assert.ok(!near(res.whole[1], BACKGROUNDS[0]) && res.whole[1][3] === 255, `idle screenshot() triangle: ${res.whole[1]}`);
+        assert.ok(near(res.win[0], BACKGROUNDS[0]), `idle screenshot({ window }) background: ${res.win[0]}`);
+        assert.ok(!near(res.win[1], BACKGROUNDS[0]) && res.win[1][3] === 255, `idle screenshot({ window }) triangle: ${res.win[1]}`);
+        assert.ok(res.dtWin < 800, `idle screenshot({ window }) did not wait for timeout: ${Math.round(res.dtWin)} ms`);
+        if (swaps) assert.equal((await swaps()) - before, 0, 'screenshot() triggered no swap');
+        await p.evaluate((pid) => window.box.kill(pid, 18), w.pid);
+        await p.evaluate((id) => window.box.display.close(id), w.id);
+        await until(p, 'still', /^close$/);
+        assert.equal(await exited(p, 'still'), 0);
+        await p.evaluate(() => window.box.shutdown());
+      });
     }
 
     await step('GL on a surface of wl_compositor version 3 (as GLFW binds it: no damage_buffer): its frames on the page', async () => {

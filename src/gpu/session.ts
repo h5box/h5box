@@ -8,7 +8,7 @@
 // (webgpu.ts, gpu.webgpu.js), which the worker loads the first time one comes (SessionHost.webgpu).
 
 import { CONTEXT_ALPHA, CONTEXT_ANTIALIAS, CONTEXT_DEPTH, CONTEXT_PRESERVE, CONTEXT_STENCIL, COMMANDS, DATA_POINTER, OPS, SURFACE_PBUFFER, SURFACE_WINDOW } from './commands.ts';
-import { GL_INVALID_OPERATION, GlesContext, isGl, type ProcessMemory } from './gles.ts';
+import { GL_INVALID_OPERATION, GlesContext, isGl, type FrontBuffer, type ProcessMemory } from './gles.ts';
 import { isRingError, RingError, type Command, type RingReader } from './ring.ts';
 import type { WebGpuSession } from './webgpu.ts';
 import { isWebGpu, SURFACE_KEY } from './webgpu-ops.ts';
@@ -65,6 +65,12 @@ interface Context {
   ring: Ring | null;
 }
 
+interface CaptureReq {
+  id: number;
+  width?: number;
+  height?: number;
+}
+
 interface Surface {
   id: number;
   kind: number;
@@ -74,8 +80,10 @@ interface Surface {
   page: OffscreenCanvas | null | undefined;
   /** Its frames as bitmaps on the page's canvas, when its context draws on another. */
   bitmap: ImageBitmapRenderingContext | null;
-  /** Captures waiting for its next frame. */
-  captures: number[];
+  /** Last swapped frame (single-sampled FBO in `ctx`), read immediately on static screenshot(); invalidated on resize. */
+  front: { ctx: Context; buf: FrontBuffer; valid: boolean } | null;
+  /** Captures waiting for a swapped frame (of their expected size, when given). */
+  captures: CaptureReq[];
 }
 
 /**
@@ -202,26 +210,48 @@ export class GpuSession {
     });
   }
 
-  /** The surface's next frame, for box.display.screenshot(). */
-  capture(id: number, surface: number): void {
+  /**
+   * The surface's last swapped frame (matching `width` × `height`, if given), or its next frame if none was swapped at
+   * that size yet, for box.display.screenshot().
+   */
+  capture(id: number, surface: number, width?: number, height?: number): void {
     if (surface & SURFACE_KEY) {
-      if (this.wgpu) this.wgpu.captureNext(id, surface);
+      if (this.wgpu) this.wgpu.captureNext(id, surface, width, height);
       else this.host.captured(id, 0, 0, null);
       return;
     }
     const s = this.surfaces.get(surface);
-    if (!s) this.host.captured(id, 0, 0, null);
-    else s.captures.push(id);
+    if (!s) {
+      this.host.captured(id, 0, 0, null);
+      return;
+    }
+    const f = s.front;
+    if (f && f.valid && f.ctx.gles && !f.ctx.gles.gl.isContextLost?.() && (!width || (f.buf.width === width && f.buf.height === height))) {
+      this.host.capturing?.(id);
+      const pixels = this.read(f.ctx.gles, f.buf.width, f.buf.height, f.buf.fb, !f.buf.alpha);
+      this.host.captured(id, f.buf.width, f.buf.height, pixels);
+      return;
+    }
+    s.captures.push({ id, width, height });
   }
 
   /** Lets go of everything: contexts lost, rings no more read. */
   close(): void {
     this.wgpu?.close();
     for (const c of this.contexts.values()) c.gles?.destroy();
-    for (const s of this.surfaces.values()) for (const id of s.captures) this.host.captured(id, 0, 0, null);
+    for (const s of this.surfaces.values()) {
+      s.front = null;
+      for (const req of s.captures) this.host.captured(req.id, 0, 0, null);
+    }
     this.contexts.clear();
     this.surfaces.clear();
     this.rings.clear();
+  }
+
+  private dropFront(s: Surface): void {
+    if (!s.front) return;
+    s.front.ctx.gles?.deleteFront(s.front.buf);
+    s.front = null;
   }
 
   /** h5MakeCurrent of a context first made current with a window the display has said nothing of yet: wait. */
@@ -274,6 +304,7 @@ export class GpuSession {
       case OPS.h5DestroyContext: {
         const ctx = this.contexts.get(w(0));
         if (!ctx) return;
+        for (const s of this.surfaces.values()) if (s.front?.ctx === ctx) s.front = null;
         ctx.gles?.destroy();
         this.contexts.delete(ctx.id);
         if (ctx.ring) ctx.ring.context = null;
@@ -283,13 +314,14 @@ export class GpuSession {
         const id = w(0);
         const page = this.early.get(id);
         this.early.delete(id);
-        this.surfaces.set(id, { id, kind: w(1), width: Math.max(1, w(2)), height: Math.max(1, w(3)), page: w(1) === SURFACE_WINDOW ? page : null, bitmap: null, captures: [] });
+        this.surfaces.set(id, { id, kind: w(1), width: Math.max(1, w(2)), height: Math.max(1, w(3)), page: w(1) === SURFACE_WINDOW ? page : null, bitmap: null, front: null, captures: [] });
         return;
       }
       case OPS.h5DestroySurface: {
         const s = this.surfaces.get(w(0));
         if (!s) return;
-        for (const id of s.captures) this.host.captured(id, 0, 0, null);
+        this.dropFront(s);
+        for (const req of s.captures) this.host.captured(req.id, 0, 0, null);
         this.surfaces.delete(s.id);
         for (const x of this.rings.values()) if (x.draw === s) x.draw = null;
         return;
@@ -297,8 +329,13 @@ export class GpuSession {
       case OPS.h5ResizeSurface: {
         const s = this.surfaces.get(w(0));
         if (!s) return;
-        s.width = Math.max(1, w(1));
-        s.height = Math.max(1, w(2));
+        const width = Math.max(1, w(1));
+        const height = Math.max(1, w(2));
+        if (s.width !== width || s.height !== height) {
+          s.width = width;
+          s.height = height;
+          if (s.front) s.front.valid = false;
+        }
         if (ring.draw === s && ring.context) this.fit(ring.context, s);
         return;
       }
@@ -382,18 +419,32 @@ export class GpuSession {
     return 0;
   }
 
-  /** h5Swap: the frame of window `id` is done: to the page (straight, or as a bitmap), and to captures waiting for it. */
+  /** h5Swap: the frame of window `id` is done: retained in its front FBO, put on the page (straight, or as a bitmap), and given to captures waiting for it. */
   private swap(ring: Ring, id: number): void {
     const s = this.surfaces.get(id);
     const ctx = ring.context;
     if (!s || !ctx?.gles || ring.draw !== s || s.kind === SURFACE_PBUFFER) return;
     this.swaps++;
-    ctx.gles.present();
+    const width = ctx.canvas!.width;
+    const height = ctx.canvas!.height;
+    const alpha = !!(ctx.bits & CONTEXT_ALPHA);
+    if (s.front && s.front.ctx !== ctx) this.dropFront(s);
+    const buf = ctx.gles.ensureFront(s.front?.buf ?? null, width, height, alpha);
+    s.front = { ctx, buf, valid: true };
+    ctx.gles.present(buf.fb);
     if (s.captures.length) {
-      const ids = s.captures.splice(0);
-      for (const cid of ids) this.host.capturing?.(cid);
-      const pixels = this.read(ctx.gles, ctx.canvas!.width, ctx.canvas!.height);
-      for (const cid of ids) this.host.captured(cid, ctx.canvas!.width, ctx.canvas!.height, pixels);
+      const ready: number[] = [];
+      const keep: CaptureReq[] = [];
+      for (const req of s.captures) {
+        if (!req.width || (req.width === width && req.height === height)) ready.push(req.id);
+        else keep.push(req);
+      }
+      s.captures = keep;
+      if (ready.length) {
+        for (const cid of ready) this.host.capturing?.(cid);
+        const pixels = this.read(ctx.gles, width, height, buf.fb, !alpha);
+        ready.forEach((cid, i) => this.host.captured(cid, width, height, i === ready.length - 1 ? pixels : pixels.slice()));
+      }
     }
     if (s.bitmap) s.bitmap.transferFromImageBitmap(ctx.canvas!.transferToImageBitmap());
     // Firefox 155 shows a worker's WebGL frame drawn outside requestAnimationFrame only once it is flushed (the
@@ -401,13 +452,13 @@ export class GpuSession {
     else if (s.page && s.page === ctx.canvas) ctx.gles.gl.flush();
   }
 
-  /** The drawing buffer, RGBA, rows top to bottom (GL's are bottom to top). */
-  private read(gles: GlesContext, width: number, height: number): Uint8Array {
+  /** Framebuffer `fb` (default canvas when null), RGBA, rows top to bottom (GL's are bottom to top). */
+  private read(gles: GlesContext, width: number, height: number, fb: WebGLFramebuffer | null = null, opaque = false): Uint8Array {
     const gl = gles.gl;
     const out = new Uint8Array(width * height * 4);
     // The process's state, as it was afterwards: what it reads from, and how pixels pack.
     const state: [number, unknown][] = [gl.READ_FRAMEBUFFER_BINDING, gl.PIXEL_PACK_BUFFER_BINDING, gl.PACK_ALIGNMENT, gl.PACK_ROW_LENGTH, gl.PACK_SKIP_ROWS, gl.PACK_SKIP_PIXELS].map((p) => [p, gl.getParameter(p)]);
-    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, fb);
     gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
     for (const [p, v] of [[gl.PACK_ALIGNMENT, 4], [gl.PACK_ROW_LENGTH, 0], [gl.PACK_SKIP_ROWS, 0], [gl.PACK_SKIP_PIXELS, 0]]) gl.pixelStorei(p, v);
     gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, out);
@@ -424,6 +475,7 @@ export class GpuSession {
       out.copyWithin(a, b, b + row);
       out.set(tmp, b);
     }
+    if (opaque) for (let p = 3; p < out.length; p += 4) out[p] = 255;
     return out;
   }
 }

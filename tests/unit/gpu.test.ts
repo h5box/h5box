@@ -1143,16 +1143,23 @@ describe('gpu: EGL in the worker', () => {
     assert.ok(!calls.some(([n]) => n === 'blitFramebuffer'), 'nothing on the canvas before the swap');
     w.put(OPS.h5Swap, [2]);
     s.serve(rg);
-    const blit = calls.find(([n]) => n === 'blitFramebuffer')!;
-    assert.deepEqual(blit[1].slice(0, 8), [0, 0, 64, 32, 0, 0, 64, 32]);
-    // Chromium keeps a blit into a shown canvas only after a clear of it (docs/gui.md): all channels, then the mask back.
+    const blits = calls.filter(([n]) => n === 'blitFramebuffer');
+    assert.equal(blits.length, 2, 'blits back -> front, then front -> canvas');
+    assert.deepEqual(blits[0][1].slice(0, 8), [0, 0, 64, 32, 0, 0, 64, 32]);
+    assert.deepEqual(blits[1][1].slice(0, 8), [0, 0, 64, 32, 0, 0, 64, 32]);
     const from = calls.findIndex(([n]) => n === 'colorMask');
-    assert.deepEqual(calls.slice(from, from + 7).map(([n, x]) => [n, n === 'bindFramebuffer' ? x[1] : x]), [
+    const front = calls[from + 2][1][1];
+    assert.ok(front && front !== fb, 'distinct single-sampled front FBO');
+    // Blit back -> front first, then Chromium's clear-before-blit into the shown canvas (docs/gui.md): all channels, then the mask back.
+    assert.deepEqual(calls.slice(from, from + 10).map(([n, x]) => [n, n === 'bindFramebuffer' ? x[1] : x]), [
       ['colorMask', [true, true, true, true]],
       ['bindFramebuffer', fb],
+      ['bindFramebuffer', front],
+      ['blitFramebuffer', blits[0][1]],
+      ['bindFramebuffer', front],
       ['bindFramebuffer', null],
       ['clear', [0x4000]],
-      ['blitFramebuffer', blit[1]],
+      ['blitFramebuffer', blits[1][1]],
       ['bindFramebuffer', null],
       ['bindFramebuffer', null],
     ]);
@@ -1236,6 +1243,54 @@ describe('gpu: EGL in the worker', () => {
     s.serve(rg);
     assert.deepEqual(capturing, [7]);
     assert.deepEqual(captured.slice(1).map(([id, wd, h, px]) => [id, wd, h, px?.length]), [[7, 2, 2, 16]]);
+  });
+
+  it('a capture of a static surface returns its last swapped frame at once (even mid-next-frame); resize or size mismatch waits for a new swap', () => {
+    const { s, w, rg, calls, capturing, captured } = session();
+    w.put(OPS.h5CreateContext, [1, 2, CONTEXT_ALPHA, 0]);
+    s.canvas(2, null);
+    w.put(OPS.h5CreateSurface, [2, SURFACE_WINDOW, 4, 3]);
+    w.put(OPS.h5MakeCurrent, [1, 2, 2]);
+    w.put(OPS.h5Swap, [2]);
+    s.serve(rg);
+    assert.equal(s.swaps, 1);
+
+    // Next frame starts drawing into the back buffer (glClear), then sits idle without swapping.
+    w.put(OPS.glClear, [0x4000]);
+    s.serve(rg);
+    calls.length = 0;
+
+    // Static capture answers immediately from the retained front framebuffer, not the canvas (null) or back buffer.
+    s.capture(21, 2, 4, 3);
+    assert.deepEqual(capturing, [21]);
+    assert.deepEqual(captured.map(([id, wd, h, px]) => [id, wd, h, px?.length]), [[21, 4, 3, 4 * 3 * 4]]);
+    const readBind = calls.find(([n, a]) => n === 'bindFramebuffer' && a[0] === 0x8ca8);
+    assert.ok(readBind && readBind[1][1] !== null, 'reads from the retained front FBO, not the cleared canvas');
+
+    // Size mismatch (committed wl_buffer already resized, ring still catching up): waits for matching swap.
+    s.capture(22, 2, 8, 6);
+    assert.deepEqual(capturing, [21]);
+    assert.equal(captured.length, 1);
+    // An older-size swap does not fulfill the 8x6 capture.
+    w.put(OPS.h5Swap, [2]);
+    s.serve(rg);
+    assert.equal(captured.length, 1);
+    // Resize invalidates the retained front; capture without explicit size also waits for the next swap.
+    w.put(OPS.h5ResizeSurface, [2, 8, 6]);
+    s.serve(rg);
+    s.capture(23, 2);
+    assert.equal(captured.length, 1);
+    w.put(OPS.h5Swap, [2]);
+    s.serve(rg);
+    assert.deepEqual(capturing, [21, 22, 23]);
+    assert.deepEqual(captured.slice(1).map(([id, wd, h, px]) => [id, wd, h, px?.length]), [[22, 8, 6, 8 * 6 * 4], [23, 8, 6, 8 * 6 * 4]]);
+
+    // Destroying the surface frees its front FBO and color renderbuffer.
+    calls.length = 0;
+    w.put(OPS.h5DestroySurface, [2]);
+    s.serve(rg);
+    assert.ok(calls.some(([n]) => n === 'deleteFramebuffer'));
+    assert.ok(calls.some(([n]) => n === 'deleteRenderbuffer'));
   });
 
   it('a command of no op is the process\'s own doing: its ring is given up and its waits end', () => {
@@ -1482,15 +1537,16 @@ describe('gpu: the kernel\'s sessions (/dev/gpu)', () => {
       ctx.mock.timers.enable({ apis: ['setTimeout'] });
 
       // 1. Idle surface (no capturing, no captured): times out at ms.
-      const idle = s.capture(1, 1000, 5000);
+      const idle = s.capture(1, 1000, { width: 320, height: 240 }, 5000);
       await flushPort();
       const idleReq = worker.heard.at(-1) as Extract<ToGpu, { type: 'capture' }>;
       assert.equal(idleReq.type, 'capture');
+      assert.deepEqual([idleReq.width, idleReq.height], [320, 240]);
       ctx.mock.timers.tick(1000);
       assert.equal(await idle, null);
 
       // 2. Active surface (capturing arrives before ms, readback finishes after ms): succeeds.
-      const slow = s.capture(1, 1000, 5000);
+      const slow = s.capture(1, 1000, undefined, 5000);
       await flushPort();
       const slowReq = worker.heard.at(-1) as Extract<ToGpu, { type: 'capture' }>;
       ctx.mock.timers.tick(400);
@@ -1505,7 +1561,7 @@ describe('gpu: the kernel\'s sessions (/dev/gpu)', () => {
       assert.deepEqual([got.width, got.height, Array.from(got.rgba)], [1, 1, [115, 140, 153, 255]]);
 
       // 3. Stalled readback: repeated capturing does not extend infinitely; expires after readbackMs.
-      const hung = s.capture(1, 1000, 5000);
+      const hung = s.capture(1, 1000, undefined, 5000);
       await flushPort();
       const hungReq = worker.heard.at(-1) as Extract<ToGpu, { type: 'capture' }>;
       worker.port.postMessage({ type: 'capturing', id: hungReq.id });

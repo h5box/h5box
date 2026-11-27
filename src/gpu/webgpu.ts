@@ -190,6 +190,12 @@ function given(args: unknown[]): unknown[] {
   return n === args.length ? args : args.slice(0, n);
 }
 
+interface CaptureReq {
+  id: number;
+  width?: number;
+  height?: number;
+}
+
 /** A surface (wgpuInstanceCreateSurface on a wl_surface) as the worker has it. */
 interface Surface {
   id: number;
@@ -197,11 +203,16 @@ interface Surface {
   page: OffscreenCanvas | null | undefined;
   canvas: OffscreenCanvas | null;
   context: GPUCanvasContext | null;
-  /** The configuration (wgpuSurfaceConfigure), and the texture frames are drawn into. */
+  /** The configuration (wgpuSurfaceConfigure). */
   config: { device: GPUDevice; format: GPUTextureFormat; usage: number; width: number; height: number; viewFormats: GPUTextureFormat[]; alphaMode: string } | null;
+  /** Texture acquired for the frame currently being drawn (null between present and the next getCurrentTexture). */
   texture: GPUTexture | null;
-  /** Captures waiting for its next frame (box.display.screenshot()). */
-  captures: number[];
+  /** Last presented frame's texture (retained untouched until replaced by a later present; read immediately on static screenshot()). */
+  presented: GPUTexture | null;
+  /** Recycled previous `presented` texture, reused as the next frame's `texture` so multi-frame surfaces allocate at most two textures. */
+  spare: GPUTexture | null;
+  /** Captures waiting for a presented frame (of their expected size, when given). */
+  captures: CaptureReq[];
   /** When a present first waited for the canvas. */
   since: number;
 }
@@ -505,8 +516,8 @@ export class WebGpuSession {
     const s = this.surfaces.get(id);
     if (s) {
       s.context?.unconfigure();
-      s.texture?.destroy();
-      for (const cid of s.captures) this.host.captured(cid, 0, 0, null);
+      this.dropTextures(s);
+      for (const req of s.captures) this.host.captured(req.id, 0, 0, null);
       this.surfaces.delete(id);
     }
     // Its id goes; it stays a device until it is destroyed or the session ends (close()).
@@ -746,7 +757,7 @@ export class WebGpuSession {
   }
 
   createSurface(_instance: unknown, [id]: number[]): void {
-    const s: Surface = { id, page: undefined, canvas: null, context: null, config: null, texture: null, captures: [], since: 0 };
+    const s: Surface = { id, page: undefined, canvas: null, context: null, config: null, texture: null, presented: null, spare: null, captures: [], since: 0 };
     const key = (id | SURFACE_KEY) >>> 0;
     if (this.early.has(key)) {
       s.page = this.early.get(key);
@@ -756,19 +767,26 @@ export class WebGpuSession {
     this.objects.set(id, s);
   }
 
+  private dropTextures(s: Surface): void {
+    s.texture?.destroy();
+    s.presented?.destroy();
+    s.spare?.destroy();
+    s.texture = null;
+    s.presented = null;
+    s.spare = null;
+  }
+
   configure(surface: unknown, _made: number[], _future: number, [config]: unknown[]): void {
     const s = surface as Surface;
     const c = config as Surface['config'] & { presentMode?: string };
     s.config = { device: c!.device, format: c!.format, usage: c!.usage ?? TEXTURE_RENDER_ATTACHMENT, width: Math.max(1, c!.width), height: Math.max(1, c!.height), viewFormats: c!.viewFormats ?? [], alphaMode: c!.alphaMode ?? 'auto' };
-    s.texture?.destroy();
-    s.texture = null;
+    this.dropTextures(s);
   }
 
   unconfigure(surface: unknown): void {
     const s = surface as Surface;
     s.config = null;
-    s.texture?.destroy();
-    s.texture = null;
+    this.dropTextures(s);
     s.context?.unconfigure();
   }
 
@@ -787,27 +805,36 @@ export class WebGpuSession {
     s.canvas = null;
   }
 
-  /** The texture a frame of `s` is drawn into: the worker's own, the configured size, format and usage. */
+  /**
+   * The texture a frame of `s` is drawn into: reuses `spare` (the previous presented texture) when available so
+   * multi-frame surfaces ping-pong two textures without per-frame allocation, while keeping `presented` untouched.
+   */
   private frameTexture(s: Surface): GPUTexture | null {
     const c = s.config;
     if (!c) return null;
     if (!s.texture) {
-      s.texture = c.device.createTexture({
-        label: `surface ${s.id}`,
-        size: [c.width, c.height],
-        format: c.format,
-        usage: c.usage | TEXTURE_COPY_SRC,
-        viewFormats: c.viewFormats,
-      });
+      if (s.spare) {
+        s.texture = s.spare;
+        s.spare = null;
+      } else {
+        s.texture = c.device.createTexture({
+          label: `surface ${s.id}`,
+          size: [c.width, c.height],
+          format: c.format,
+          usage: c.usage | TEXTURE_COPY_SRC,
+          viewFormats: c.viewFormats,
+        });
+      }
     }
     return s.texture;
   }
 
-  /** wgpuSurfacePresent: the frame's texture copied into the window's canvas, and to captures waiting for it. */
+  /** wgpuSurfacePresent: the frame's texture copied into the window's canvas, retained as `presented`, and given to captures waiting for it. */
   private present(id: number): boolean {
     const s = this.surfaces.get(id);
     const c = s?.config;
-    if (!s || !c || !s.texture) return false;
+    const src = s?.texture ?? s?.presented;
+    if (!s || !c || !src) return false;
     try {
       if (!s.context) {
         s.canvas = s.page ?? this.host.canvas(c.width, c.height);
@@ -826,9 +853,24 @@ export class WebGpuSession {
         s.context.configure({ device: c.device, format, usage: TEXTURE_RENDER_ATTACHMENT | TEXTURE_COPY_DST, alphaMode });
       }
       const encoder = c.device.createCommandEncoder({ label: `present ${s.id}` });
-      encoder.copyTextureToTexture({ texture: s.texture }, { texture: s.context.getCurrentTexture() }, [c.width, c.height]);
+      encoder.copyTextureToTexture({ texture: src }, { texture: s.context.getCurrentTexture() }, [c.width, c.height]);
       c.device.queue.submit([encoder.finish()]);
-      if (s.captures.length) this.capture(s, s.captures.splice(0));
+      if (s.texture) {
+        const prev = s.presented;
+        s.presented = s.texture;
+        s.texture = null;
+        s.spare = prev;
+      }
+      if (s.captures.length) {
+        const ready: number[] = [];
+        const keep: CaptureReq[] = [];
+        for (const req of s.captures) {
+          if (!req.width || (req.width === c.width && req.height === c.height)) ready.push(req.id);
+          else keep.push(req);
+        }
+        s.captures = keep;
+        if (ready.length) this.capture(s, ready);
+      }
       this.presents++;
       return true;
     } catch (err) {
@@ -837,26 +879,43 @@ export class WebGpuSession {
     }
   }
 
-  /** The next frame of surface `key`, for box.display.screenshot(). */
-  captureNext(id: number, key: number): void {
+  /**
+   * The last presented frame of surface `key` (matching `width` × `height`, if given), or its next frame if none was
+   * presented at that size yet, for box.display.screenshot().
+   */
+  captureNext(id: number, key: number, width?: number, height?: number): void {
     const s = this.surfaces.get(key & ~SURFACE_KEY);
-    if (!s) this.host.captured(id, 0, 0, null);
-    else s.captures.push(id);
+    if (!s) {
+      this.host.captured(id, 0, 0, null);
+      return;
+    }
+    if (s.presented && s.config && (!width || (s.config.width === width && s.config.height === height))) {
+      this.capture(s, [id]);
+      return;
+    }
+    s.captures.push({ id, width, height });
   }
 
-  /** The frame in `s`'s texture read back, RGBA rows top to bottom, for captures `ids`. */
+  /** The last presented frame in `s.presented` read back, RGBA rows top to bottom, for captures `ids`. */
   private capture(s: Surface, ids: number[]): void {
     const c = s.config!;
+    const texture = s.presented!;
     const bgra = c.format.startsWith('bgra8');
     if (!bgra && !c.format.startsWith('rgba8')) {
       for (const id of ids) this.host.captured(id, 0, 0, null);
       return;
     }
     const row = Math.ceil((c.width * 4) / 256) * 256;
-    const buffer = c.device.createBuffer({ size: row * c.height, usage: BUFFER_COPY_DST | BUFFER_MAP_READ });
-    const encoder = c.device.createCommandEncoder();
-    encoder.copyTextureToBuffer({ texture: s.texture! }, { buffer, bytesPerRow: row }, [c.width, c.height]);
-    c.device.queue.submit([encoder.finish()]);
+    let buffer: GPUBuffer;
+    try {
+      buffer = c.device.createBuffer({ size: row * c.height, usage: BUFFER_COPY_DST | BUFFER_MAP_READ });
+      const encoder = c.device.createCommandEncoder();
+      encoder.copyTextureToBuffer({ texture }, { buffer, bytesPerRow: row }, [c.width, c.height]);
+      c.device.queue.submit([encoder.finish()]);
+    } catch {
+      for (const id of ids) this.host.captured(id, 0, 0, null);
+      return;
+    }
     for (const id of ids) this.host.capturing?.(id);
     const [w, h] = [c.width, c.height];
     buffer.mapAsync(MAP_READ).then(
@@ -962,7 +1021,7 @@ export class WebGpuSession {
     if (this.retry) clearTimeout(this.retry);
     for (const s of this.surfaces.values()) {
       s.context?.unconfigure();
-      for (const id of s.captures) this.host.captured(id, 0, 0, null);
+      for (const req of s.captures) this.host.captured(req.id, 0, 0, null);
     }
     for (const d of this.deviceIds.keys()) d.destroy();
     this.surfaces.clear();
