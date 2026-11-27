@@ -1,5 +1,5 @@
 //! Exercise rustix 1.1 with two ready descriptors in a single epoll wait.
-//! Run on native x86-64 Linux and on WALI with patch-rustix.sh --wali-epoll.
+//! Run on native x86-64 Linux and on WALI with patch-rustix.sh.
 
 use rustix::buffer::spare_capacity;
 use rustix::event::epoll;

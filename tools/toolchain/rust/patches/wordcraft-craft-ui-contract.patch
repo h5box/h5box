@@ -1,0 +1,15 @@
+h5box: no child processes for services the box doesn't have, so WordCraft links neither fork() nor posix_spawn().
+
+--- a/src/fonts/on_demand/files.rs
++++ b/src/fonts/on_demand/files.rs
+@@ -506,6 +506,10 @@
+     /// The font `fc-match :lang=<region>` names, if it is a font file with every character of
+     /// the region's sample.
+     fn fc_match(region: Cjk) -> Option<PathBuf> {
++        // h5box: the box has no fontconfig tools.
++        if cfg!(all(target_arch = "wasm32", target_os = "linux")) {
++            return None;
++        }
+         let (language, sample) = match region {
+             Cjk::Japanese => ("ja", "レイヤー図"),
+             Cjk::Simplified => ("zh-cn", "图层"),

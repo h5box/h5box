@@ -1,0 +1,83 @@
+syscall(n, ...) hands n to the WALI import of that system call, through a
+switch (__syscall_vargs; __syscall_var is the same for six long arguments).
+Three changes to it:
+
+- It had no case for the sched_* calls (sched_setparam, sched_getparam,
+  sched_setscheduler, sched_getscheduler), which BusyBox's chrt makes
+  through syscall(): they failed with ENOSYS.
+- A number that wali-musl has no WALI import for printed
+  "Invalid syscall var call -- NR <n>" on stdout before failing with ENOSYS.
+  Programs probe for system calls that way (CPython calls
+  syscall(SYS_pidfd_open) to choose how asyncio waits for children), and the
+  line ended up in their output. Fail with ENOSYS quietly, as Linux does.
+- It had a case for fork, so every program that links syscall() imported
+  wali.SYS_fork, and h5box's prepare-wasm put the whole program through
+  Asyncify (Rust's std takes its futex locks, parking_lot its own, through
+  syscall()). syscall(SYS_fork) now fails with ENOSYS, as syscall(SYS_vfork)
+  did; fork(), vfork() and posix_spawn() are unchanged.
+
+diff --git a/arch/wasm32/syscall_var.h b/arch/wasm32/syscall_var.h
+--- a/arch/wasm32/syscall_var.h
++++ b/arch/wasm32/syscall_var.h
+@@ -57,7 +57,9 @@ static long __syscall_vargs(long n, va_list ap) {
+ 		CASE_SYSCALL (socketpair, va_arg(ap, int),va_arg(ap, int),va_arg(ap, int),va_arg(ap, int*));
+ 		CASE_SYSCALL (setsockopt, va_arg(ap, int),va_arg(ap, int),va_arg(ap, int),va_arg(ap, void*),va_arg(ap, unsigned int));
+ 		CASE_SYSCALL (getsockopt, va_arg(ap, int),va_arg(ap, int),va_arg(ap, int),va_arg(ap, void*),va_arg(ap, void*));
+-		CASE_SYSCALL (fork, );
++		/* h5box: no case for fork, so syscall(SYS_fork) fails with ENOSYS, as
++		 * SYS_vfork always did: with it every program that links syscall()
++		 * imported fork and went through Asyncify. */
+ 		CASE_SYSCALL (execve, va_arg(ap, void*),va_arg(ap, void*),va_arg(ap, void*));
+ 		CASE_SYSCALL (exit, va_arg(ap, int));
+ 		CASE_SYSCALL (wait4, va_arg(ap, int),va_arg(ap, int*),va_arg(ap, int),va_arg(ap, void*));
+@@ -116,6 +118,10 @@ static long __syscall_vargs(long n, va_list ap) {
+ 		CASE_SYSCALL (tkill, va_arg(ap, int),va_arg(ap, int));
+ 		CASE_SYSCALL (futex, va_arg(ap, int*),va_arg(ap, int),va_arg(ap, int),va_arg(ap, void*),va_arg(ap, int*),va_arg(ap, int));
+ 		CASE_SYSCALL (sched_getaffinity, va_arg(ap, int),va_arg(ap, unsigned int),va_arg(ap, void*));
++		CASE_SYSCALL (sched_setparam, va_arg(ap, int),va_arg(ap, void*));
++		CASE_SYSCALL (sched_getparam, va_arg(ap, int),va_arg(ap, void*));
++		CASE_SYSCALL (sched_setscheduler, va_arg(ap, int),va_arg(ap, int),va_arg(ap, void*));
++		CASE_SYSCALL (sched_getscheduler, va_arg(ap, int));
+ 		CASE_SYSCALL (getdents64, va_arg(ap, int),va_arg(ap, void*),va_arg(ap, int));
+ 		CASE_SYSCALL (set_tid_address, va_arg(ap, int*));
+ 		CASE_SYSCALL (fadvise, va_arg(ap, int),va_arg(ap, long long),va_arg(ap, long long),va_arg(ap, int));
+@@ -150,7 +156,8 @@ static long __syscall_vargs(long n, va_list ap) {
+ 		CASE_SYSCALL (statx, va_arg(ap, int),va_arg(ap, void*),va_arg(ap, int),va_arg(ap, unsigned int),va_arg(ap, void*));
+ 		CASE_SYSCALL (faccessat2, va_arg(ap, int),va_arg(ap, void*),va_arg(ap, int),va_arg(ap, int));
+     default: {
+-      printf("Invalid syscall var call -- NR %d\n",  n);
++      /* h5box: as on Linux, an unknown number fails with ENOSYS;
++       * this printed a line on stdout first. */
+       return -ENOSYS;
+     }
+   }
+@@ -208,7 +215,7 @@ static long __syscall_var(long n, long a1, long a2, long a3, long a4, long a5, l
+ 		CASE_SYSCALL (socketpair, (int)a1,(int)a2,(int)a3,(int*)a4);
+ 		CASE_SYSCALL (setsockopt, (int)a1,(int)a2,(int)a3,(void*)a4,(unsigned int)a5);
+ 		CASE_SYSCALL (getsockopt, (int)a1,(int)a2,(int)a3,(void*)a4,(void*)a5);
+-		CASE_SYSCALL (fork, );
++		/* h5box: no case for fork (see __syscall_vargs). */
+ 		CASE_SYSCALL (execve, (char*)a1,(void*)a2,(void*)a3);
+ 		CASE_SYSCALL (exit, (int)a1);
+ 		CASE_SYSCALL (wait4, (int)a1,(int*)a2,(int)a3,(void*)a4);
+@@ -267,6 +274,10 @@ static long __syscall_var(long n, long a1, long a2, long a3, long a4, long a5, l
+ 		CASE_SYSCALL (tkill, (int)a1,(int)a2);
+ 		CASE_SYSCALL (futex, (int*)a1,(int)a2,(int)a3,(void*)a4,(int*)a5,(int)a6);
+ 		CASE_SYSCALL (sched_getaffinity, (int)a1,(unsigned int)a2,(void*)a3);
++		CASE_SYSCALL (sched_setparam, (int)a1,(void*)a2);
++		CASE_SYSCALL (sched_getparam, (int)a1,(void*)a2);
++		CASE_SYSCALL (sched_setscheduler, (int)a1,(int)a2,(void*)a3);
++		CASE_SYSCALL (sched_getscheduler, (int)a1);
+ 		CASE_SYSCALL (getdents64, (int)a1,(void*)a2,(int)a3);
+ 		CASE_SYSCALL (set_tid_address, (int*)a1);
+ 		CASE_SYSCALL (fadvise, (int)a1,(long long)a2,(long long)a3,(int)a4);
+@@ -301,7 +312,8 @@ static long __syscall_var(long n, long a1, long a2, long a3, long a4, long a5, l
+ 		CASE_SYSCALL (statx, (int)a1,(char*)a2,(int)a3,(unsigned int)a4,(void*)a5);
+ 		CASE_SYSCALL (faccessat2, (int)a1,(char*)a2,(int)a3,(int)a4);
+     default: {
+-      printf("Invalid syscall var call -- NR %d\n",  n);
++      /* h5box: as on Linux, an unknown number fails with ENOSYS;
++       * this printed a line on stdout first. */
+       return -ENOSYS;
+     }
+   }
