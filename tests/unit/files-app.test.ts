@@ -139,6 +139,13 @@ describe('the file manager: its side of the box (apps/files/src/box.ts)', () => 
     assert.deepEqual(await ops.createFolder('/root', 'new'), { name: 'new', isDirectory: true, path: '/root/new' });
     assert.deepEqual(await ops.rename('/root/a.txt', 'b.txt'), ['/root/a.txt', '/root/b.txt']);
     assert.equal(box.text('/root/b.txt'), 'A');
+    // A name that would name another place (pasted: react-file-manager refuses a "/" typed): EINVAL, nothing done.
+    box.calls.length = 0;
+    for (const name of ['d/x', '..', '.', '']) {
+      await assert.rejects(ops.rename('/root/b.txt', name), { code: 'EINVAL' }, name);
+      await assert.rejects(ops.createFolder('/root', name), { code: 'EINVAL' }, name);
+    }
+    assert.deepEqual(box.calls, []);
     // To its own name: nothing to do.
     box.calls.length = 0;
     await ops.rename('/root/b.txt', 'b.txt');

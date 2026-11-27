@@ -23,6 +23,15 @@ export function join(dir: string, name: string): string {
   return `${dir}/${name}`;
 }
 
+/**
+ * `name` if it names one entry (react-file-manager refuses a "/" typed, not one pasted): EINVAL for "", ".", ".." or a
+ * name with "/" (it would name another place).
+ */
+function entryName(name: string): string {
+  if (name === '' || name === '.' || name === '..' || name.includes('/')) throw Object.assign(new Error(`EINVAL: not a name: ${name}`), { code: 'EINVAL' });
+  return name;
+}
+
 /** The box's path of a react-file-manager folder ("" is "/"). */
 export const boxPath = (dir: string): string => dir || '/';
 
@@ -107,13 +116,13 @@ export class Tree {
 export function operations(files: PageFiles, tree: Tree) {
   return {
     async createFolder(dir: string, name: string): Promise<Item> {
-      const path = join(dir, name);
+      const path = join(dir, entryName(name));
       await files.mkdir(path);
       return { name, isDirectory: true, path };
     },
 
     async rename(from: string, name: string): Promise<string[]> {
-      const to = join(parentOf(from), name);
+      const to = join(parentOf(from), entryName(name));
       if (to !== from) await files.rename(from, to);
       return [from, to];
     },
