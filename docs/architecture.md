@@ -54,6 +54,8 @@
 
 - 第一次读取 256 KiB（一个块，`HEAD_PROBE`）：头和（通常）整个索引；索引更大时再读一次剩余部分。这次读到的数据区开头留着（演示镜像里紧接索引的是 shell 的开头），后面读块时不再请求这部分。
 - 读文件时算出覆盖的块；内存里有的直接用，正在取的等同一个 Promise，其余的先查持久缓存，再把相邻的缺块合成一个 Range 请求。解压用 `DecompressionStream('deflate-raw')`。
+  请求在网络层失败（含正文中途断开）或得 5xx、429、408 时隔约 100 ms、300 ms、1 s 再试（共 3 次，box 停了即止），仍不成才 `EIO`；
+  ETag 变了、404、416、长度或 `Content-Range` 不对立刻 `EIO`。各次读互不等待：退避只让等同几块的读等着。
 - 解压后的块放在按字节计的 LRU 里（默认 16 MiB）。
 - 持久缓存是 Cache API（缓存名 `h5box-images`，经 `Platform.openCache` 注入，Node 下没有）：压缩块存在 `<镜像源>/.h5box-image/<id>/<块号>`；头和索引不放这里：每次向服务器要（`cache: 'no-cache'`），304 时由浏览器的 HTTP 缓存给（Chromium；Firefox、WebKit 推断不缓存 Range 响应，每次重新下载）。`…/head?<镜像 URL>` 只记这个 URL 的块是哪个镜像的（`X-Image-Id`，空正文），镜像换了版本时据此在后台删掉旧 id 的块。这个缓存在 box 所在的源上，那里的 JS 都写得到：块与索引里的 SHA-256 对不上就丢掉、从源重取；HTTP 缓存它们写不进，所以换不掉镜像，见 [snapshots.md](snapshots.md)“格式与完整性”。
 
@@ -1201,6 +1203,7 @@ Node 里（同为 V8）同步编 1.1 MB 的 SQLite 只要 1.6–3 ms，函数到
 | 不支持 `Document-Isolation-Policy`：嵌入页面不隔离时 frame 也不隔离 | Firefox（实测）、WebKit（按文档） | 那里嵌入页面仍要 COOP + COEP；否则 `boot({ frame })` 当即以 `EOPNOTSUPP` 拒绝（Firefox 13 ms，见“隔离的源”）。`56-frame-isolation.mjs` 在这两家接受启动成功或这个错误 |
 | 不隔离的文档里也建得出共享的 `WebAssembly.Memory` | Chromium | 判断有没有共享内存时三项都查，Chromium 里起作用的是 `crossOriginIsolated`（`api/isolation.ts`） |
 | 默认的 headless shell 不做站点隔离：跨站的 frame 与嵌入页面同在一个渲染进程，带 DIP 的 frame 才进自己的进程 | Playwright 的 Chromium | 只影响数字：`55-frame` 里 frame 的调用与回显中位数 0.05 → 0.11–0.16 ms（跨进程的 MessagePort）；完整的 Chromium 本来就分进程 |
+| 跨进程 iframe（OOPIF）的渲染进程崩溃时（`Page.crash` 或直接 `SIGKILL` 杀掉它的进程），Chromium 只在 iframe 目标上发 `Inspector.targetCrashed`，嵌入页面本身的渲染进程照常存活；但 Playwright 的 `CRPage` `FrameSession._onTargetCrashed()` 不区分主 frame 与子 frame、一律调 `page._didCrash()`（1.63、1.64 上已误发 `page.on('crash')`，只是 `page.evaluate()` 照常），1.65.0 起 `FrameManager.dispose()` 在 `_didCrash()` 时对每个 frame 调 `_onDetached(error)` 拆掉所有执行上下文，此后对仍活着的嵌入页面调 `page.evaluate()` 一律报 `Page crashed`。与沙箱、COOP/COEP、SharedArrayBuffer、Service Worker、WebGL/WebGPU 无关，一个空跨进程 iframe 就复现（`browser-quirks.mjs`）；脱离 Playwright 直连 Chromium 159（headless shell 与完整版）以及 Playwright 1.63.0、1.64.1 配 Chromium 159 / Chrome 158 都不报此错（[testing.md](testing.md) 的“查清”一条） | Playwright ≥ 1.65 的 Chromium（实测 1.65.0、1.65.1；1.66.0-alpha-2026-11-27 源码同此；Chromium 158、159 同现） | 产品代码不改（真实浏览器里嵌入页面不受影响）。`55-frame.mjs` 故意崩掉 frame 进程的那一步在崩溃前另开嵌入页面自己的 CDP 会话（`newCDPSession(q)`），崩溃后经它 `Runtime.evaluate` 读 `window.crashed`，并监听该会话自身的 `Inspector.targetCrashed`（嵌入页面真崩时立即失败） |
 | Playwright 的浏览器上下文里，重载之后 Cache API 是空的，之后的 `put` 也存不住（持久上下文正常） | Playwright 的 WebKit | h5box 不用改（缓存不在时照常按块下载）；“重载走缓存”一步在 WebKit 另开 `launchPersistentContext` 验证 |
 | `page.route()` 收不到被 Service Worker 接管的页面发出的请求，页面拿到的是服务器的 404 | Playwright 的 WebKit | 往 box 里放夹具文件的步骤（Vite 的两个）不用路由，从测试自己起的服务器取（`tests/e2e/host-files.mjs`，每次 16 个：一次挂起几千个请求，Chromium 报 `ERR_INSUFFICIENT_RESOURCES`） |
 | 机器负载高时，经 Service Worker 加载的同源 iframe 在 Playwright 里一直是 about:blank（`frames()`、`frameLocator` 都进不去），而文档其实已经加载完（从页面里看 `contentDocument`，地址、内容都对；Service Worker 一侧的日志也是完整的一次响应） | Playwright 的 Firefox | Portal 预览一步从页面里检查 iframe 的文档，不经 Playwright 的 frame。同一类的另一种表现：预览里的文档在第一个脚本里换掉地址（前端路由）之后，Playwright 有时只收到新地址的提交，认为原来那次导航一直没完成，`frame.title()` 返回 `Loading <URL>`、`frame.evaluate` 不返回；真实站点检查里 Express 的预览每次如此（服务器只收到一次请求，页面里看文档是完整的），`demo-smoke.mjs` 在页面模式下因此也问页面自己的 iframe |

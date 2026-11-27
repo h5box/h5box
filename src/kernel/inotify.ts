@@ -14,6 +14,7 @@
 // The inotify file itself and its syscalls are in sys/inotify.ts.
 
 import * as A from '../shared/abi.ts';
+import { encodeOsBytes } from '../shared/codec.ts';
 import { E, KError } from '../shared/errno.ts';
 import type { Inode } from './fs/inode.ts';
 import { WaitQueue } from './wait.ts';
@@ -45,12 +46,11 @@ interface QueuedEvent {
   nameBytes: Uint8Array;
 }
 
-const encoder = new TextEncoder();
 const NO_NAME = new Uint8Array(0);
 
 function paddedName(name: string): Uint8Array {
   if (name === '') return NO_NAME;
-  const bytes = encoder.encode(name);
+  const bytes = encodeOsBytes(name);
   const out = new Uint8Array(Math.ceil((bytes.byteLength + 1) / EVENT_HEADER) * EVENT_HEADER);
   out.set(bytes);
   return out;

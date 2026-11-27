@@ -143,11 +143,30 @@ function environment(rt: Runtime): string[] {
   return Object.entries(rt.process.env as Record<string, string>).map(([k, v]) => `${k}=${v}`);
 }
 
+const ENOEXEC = -8;
+
+/** Whether `path` (resolved against `cwd` when relative) looks like a text script rather than a native binary. */
+function isTextScript(rt: Runtime, path: string, cwd: string | undefined): boolean {
+  const file = !path.startsWith('/') && cwd ? `${cwd}/${path}` : path;
+  const fd = rt.sys.n(K.openat, A.AT_FDCWD, file, A.O_RDONLY | A.O_CLOEXEC, 0);
+  if (fd < 0) return false;
+  const head = rt.sys.call(K.read, fd, 256);
+  rt.sys.call(K.close, fd);
+  if (!(head instanceof Uint8Array)) return false;
+  for (let i = 0; i < head.length; i++) {
+    const b = head[i];
+    if (b === 0x7f || (b < 32 && b !== 9 && b !== 10 && b !== 12 && b !== 13)) return false;
+  }
+  return true;
+}
+
 function spawn(rt: Runtime, a: SpawnArgs): number {
   const envPairs = (a.envPairs ?? environment(rt)).map(String);
-  return rt.sys.n(K.spawn, {
-    path: findInPath(rt, String(a.file), envPairs),
-    argv: a.args.map(String),
+  const path = findInPath(rt, String(a.file), envPairs);
+  const argv = a.args.map(String);
+  const req = {
+    path,
+    argv,
     env: envPairs,
     // Empty: the caller's, as in node's process_wrap.cc.
     cwd: a.cwd || null,
@@ -156,7 +175,14 @@ function spawn(rt: Runtime, a: SpawnArgs): number {
     setsid: a.detached,
     uid: a.uid ?? -1,
     gid: a.gid ?? -1,
-  });
+  };
+  const r = rt.sys.n(K.spawn, req);
+  // As glibc execvp(3) (which libuv uses on Linux): retry a shebang-less text script with /bin/sh,
+  // while leaving native machine-code binaries as ENOEXEC.
+  if (r === ENOEXEC && isTextScript(rt, path, a.cwd)) {
+    return rt.sys.n(K.spawn, { ...req, path: '/bin/sh', argv: ['/bin/sh', path, ...argv.slice(1)] });
+  }
+  return r;
 }
 
 export function createProcessWrapBinding(ctx: StreamContext): Binding {

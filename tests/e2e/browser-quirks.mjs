@@ -36,6 +36,16 @@ setTimeout(() => parent.postMessage({ raf: location.hash.slice(1), frames: n }, 
 </script>`;
 const server = http.createServer((req, res) => {
   const u = new URL(req.url, 'http://x');
+  if (u.pathname === '/oopif-inner') {
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    res.setHeader('Document-Isolation-Policy', 'isolate-and-require-corp');
+    res.setHeader('Content-Type', 'text/html');
+    return res.end('<!doctype html><title>inner</title>');
+  }
+  if (u.pathname === '/oopif-outer') {
+    res.setHeader('Content-Type', 'text/html');
+    return res.end(`<!doctype html><title>outer</title><iframe src="http://localhost:${server.address().port}/oopif-inner"></iframe>`);
+  }
   for (const [k, v] of Object.entries(isolated)) res.setHeader(k, v);
   if (u.pathname.startsWith('/fo/')) {
     foreignRequests.push(u.pathname);
@@ -552,6 +562,31 @@ const checks = {
     const reloaded = await page.reload({ timeout: 8000 }).then(() => 'reloaded', () => 'reload timed out');
     const again = withIframeLoads.length > loads ? 'the browser loaded it again' : 'the browser did not load it again';
     return [reloaded !== 'reloaded', `iframe URL ${JSON.stringify(frameUrl)}, ${reloaded}; ${again}`];
+  },
+  // Playwright's Chromium: FrameSession._onTargetCrashed() calls page._didCrash() for child out-of-process
+  // iframe targets too, without checking _isMainFrame(). The parent page's renderer stays alive (its own CDP
+  // session still evaluates 1 + 1 and never sees Inspector.targetCrashed), yet Playwright emits page 'crash'
+  // (1.63+) and since 1.65.0 FrameManager.dispose() detaches every frame's execution context so page.evaluate()
+  // throws "Page crashed". Reproduces with an empty cross-origin OOPIF (no COOP/COEP, sandbox, SAB, SW or GPU);
+  // 55-frame.mjs reads window.crashed through the parent page's own CDP session (docs/architecture.md, 浏览器差异).
+  async 'Playwright marks the page crashed when an out-of-process iframe crashes'(page) {
+    if (page.context().browser().browserType().name() !== 'chromium') return [null, 'Chromium CDP only'];
+    let pageCrashEvent = false;
+    page.on('crash', () => (pageCrashEvent = true));
+    await page.goto(`${origin}/oopif-outer`);
+    const frame = await (await page.$('iframe')).contentFrame();
+    const pageCdp = await page.context().newCDPSession(page);
+    let pageTargetCrashed = false;
+    pageCdp.on('Inspector.targetCrashed', () => (pageTargetCrashed = true));
+    const frameCdp = await page.context().newCDPSession(frame);
+    let frameTargetCrashed = false;
+    frameCdp.on('Inspector.targetCrashed', () => (frameTargetCrashed = true));
+    await Promise.race([frameCdp.send('Page.crash').catch(() => {}), new Promise((resolve) => setTimeout(resolve, 1000))]);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const cdpEval = await pageCdp.send('Runtime.evaluate', { expression: '1 + 1', returnByValue: true }).then((r) => r.result.value, (e) => String(e).split('\n')[0]);
+    const pwEval = await page.evaluate(() => 1 + 1).catch((e) => String(e).split('\n')[0]);
+    const shows = !pageTargetCrashed && cdpEval === 2 && (pageCrashEvent || pwEval !== 2);
+    return [shows, `targetCrashed(page=${pageTargetCrashed}, frame=${frameTargetCrashed}), page 'crash'=${pageCrashEvent}, cdpEval=${cdpEval}, page.evaluate=${pwEval}`];
   },
   // --- external storage (begin) ---
   // The origin private file system (src/kernel/opfs.web.ts, docs/architecture.md 外部存储). Checks that

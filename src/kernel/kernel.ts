@@ -83,7 +83,7 @@ import { installSpawnSyscalls, type SpawnRequest } from './sys/spawn.ts';
 // --- kernel gaps (begin) ---
 import { DEFAULT_MEMORY } from './meminfo.ts';
 import { installPsemSyscalls } from './sys/psem.ts';
-import { installCopyFileRangeSyscall } from './sys/sendfile.ts';
+import { installCopyFileRangeSyscall, installSpliceSyscall } from './sys/sendfile.ts';
 // --- kernel gaps (end) ---
 // --- webcodecs (begin) ---
 import { installWebCodecs } from './webcodecs.ts';
@@ -284,6 +284,9 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   private readonly taskList: Task[] = [];
   private nextPid = 2;
   private running = false;
+  private readonly stopping = new AbortController();
+  /** Aborts once the kernel stops (stop()). */
+  readonly stopped = this.stopping.signal;
   private trace: boolean;
   /** Process workers, started ahead of need and reused. */
   readonly workers: WorkerPool;
@@ -396,6 +399,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     this.memory = opts.memory ?? DEFAULT_MEMORY;
     installPsemSyscalls(this);
     installCopyFileRangeSyscall(this);
+    installSpliceSyscall(this);
     // --- kernel gaps (end) ---
     // --- webcodecs (begin) ---
     installWebCodecs(this);
@@ -661,6 +665,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
 
   stop(): void {
     this.running = false;
+    this.stopping.abort();
     this.acct.stop();
     this.workers.stop();
     Atomics.add(this.doorbell, 0, 1);

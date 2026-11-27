@@ -191,6 +191,8 @@ export const K = {
   fstatat_fixed: 196,
   // The kernel's host clock (hostNow, read afresh): a process worker whose own may differ sets it to this (shared/channel.ts).
   host_time: 197,
+  // splice(2) between a pipe and another descriptor (sys/sendfile.ts).
+  splice: 198,
   // --- nodejs (begin) ---
   // For processes that cannot fork or block their worker (JavaScript
   // programs, src/nodejs): start a child, and wait for events in a way the
