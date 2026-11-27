@@ -316,6 +316,9 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
             const result = await gridCraftResult(p);
             assert.equal(result.exitCode, 0, JSON.stringify(result));
           }
+          // On exit GridCraft saves the interface language it ran in, taken from LANG (Language::system()).
+          const ui = await p.evaluate(async () => new TextDecoder().decode(await window.box.readFile('/root/.config/gridcraft/ui.json')));
+          assert.equal(JSON.parse(ui).language, 'zh', ui.slice(0, 300));
         }));
     }
   } finally {
