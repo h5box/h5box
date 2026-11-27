@@ -1312,6 +1312,40 @@ describe('gpu: EGL in the worker', () => {
     assert.equal(calls.filter(([n]) => n === 'deleteRenderbuffer').length, 1);
   });
 
+  it('windows sharing a context each keep the colour buffer of their own last frame', () => {
+    const { s, w, rg, calls, captured } = session();
+    w.put(OPS.h5CreateContext, [1, 2, 0, 0]);
+    for (const id of [2, 3]) {
+      s.canvas(id, null);
+      w.put(OPS.h5CreateSurface, [id, SURFACE_WINDOW, 4, 3]);
+    }
+    const attached = () => calls.filter(([n]) => n === 'framebufferRenderbuffer').map(([, a]) => a[3]);
+    const read = (id: number) => {
+      calls.length = 0;
+      s.capture(id, id, 4, 3);
+      return attached()[0];
+    };
+    // 2, 3, 2: each swap leaves its frame's buffer with its window and draws on in the one that window had before.
+    for (const id of [2, 3, 2]) {
+      w.put(OPS.h5MakeCurrent, [1, id, id]);
+      w.put(OPS.h5Swap, [id]);
+      s.serve(rg);
+    }
+    const [a, b] = [read(2), read(3)];
+    assert.ok(a && b && a !== b);
+    w.put(OPS.h5MakeCurrent, [1, 3, 3]);
+    w.put(OPS.h5Swap, [3]);
+    s.serve(rg);
+    assert.equal(read(2), a, 'window 2 still has its frame');
+    assert.notEqual(read(3), b, 'window 3 has its new one');
+    assert.equal(captured.length, 4);
+    calls.length = 0;
+    w.put(OPS.h5DestroySurface, [2]);
+    w.put(OPS.h5DestroySurface, [3]);
+    s.serve(rg);
+    assert.equal(calls.filter(([n]) => n === 'deleteRenderbuffer').length, 2);
+  });
+
   it('a capture of a multisampled surface resolves the frame shown into a buffer of its own, then frees it', () => {
     // MAX_SAMPLES 4.
     const { s, w, rg, calls, captured } = session({ 0x8d57: 4 });
