@@ -176,7 +176,7 @@ export function createBindings(rt: Runtime, hooks: BuiltinsHooks): Bindings {
     heap_utils: () => ({}),
     serdes: () => createSerdesBinding(rt),
     ipc_serdes: () => createIpcSerdesBinding(rt),
-    wasm_web_api: () => ({ setImplementation() {} }),
+    wasm_web_api: () => createWasmWebApiBinding(rt),
     profiler: () => ({ setCoverageDirectory() {}, setSourceMapCacheGetter() {}, takeCoverage() {}, stopCoverage() {} }),
     diagnostics_channel: () => channels.binding,
     sqlite: () => lazy<typeof Sqlite>('sqlite').createSqliteBinding(rt, channels),
@@ -214,4 +214,87 @@ export function createBindings(rt: Runtime, hooks: BuiltinsHooks): Bindings {
     perContext = exports;
   };
   return bindings;
+}
+
+interface WasmStreamState {
+  setURL(url: string): void;
+  push(chunk: unknown): void;
+  finish(): void;
+  abort(err: unknown): void;
+}
+
+/**
+ * Mirrors src/node_wasm_web_api.cc: wires WebAssembly.compileStreaming and
+ * WebAssembly.instantiateStreaming to lib/internal/wasm_web_api.js so they
+ * validate and stream the box's undici Response instead of calling the host's
+ * streaming methods (which reject foreign Response instances).
+ */
+function createWasmWebApiBinding(rt: Runtime): Binding {
+  const wasm = WebAssembly as unknown as AnyObject;
+  const compile = wasm.compile as (bytes: BufferSource) => Promise<WebAssembly.Module>;
+  const instantiate = wasm.instantiate as (bytes: BufferSource, imports?: WebAssembly.Imports) => Promise<WebAssembly.WebAssemblyInstantiatedSource>;
+  return {
+    setImplementation(impl: (state: WasmStreamState, source: unknown) => void) {
+      const stream = <T>(source: unknown, run: (bytes: Uint8Array<ArrayBuffer>) => Promise<T>): Promise<T> =>
+        new Promise<T>((resolve, reject) => {
+          const chunks: Uint8Array<ArrayBuffer>[] = [];
+          let total = 0;
+          let done = false;
+          const state: WasmStreamState = {
+            setURL() {},
+            push(chunk: unknown) {
+              if (done) return;
+              let copy: Uint8Array<ArrayBuffer>;
+              if (ArrayBuffer.isView(chunk)) {
+                copy = new Uint8Array(chunk.byteLength);
+                copy.set(new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength));
+              } else if (chunk instanceof ArrayBuffer) {
+                copy = new Uint8Array(chunk.byteLength);
+                copy.set(new Uint8Array(chunk));
+              } else {
+                const { ERR_INVALID_ARG_TYPE } = rt.require('internal/errors').codes;
+                throw new ERR_INVALID_ARG_TYPE('chunk', ['ArrayBufferView', 'ArrayBuffer'], chunk);
+              }
+              chunks.push(copy);
+              total += copy.byteLength;
+            },
+            finish() {
+              if (done) return;
+              done = true;
+              let bytes: Uint8Array<ArrayBuffer>;
+              if (chunks.length === 1) {
+                bytes = chunks[0];
+              } else {
+                bytes = new Uint8Array(total);
+                let off = 0;
+                for (const c of chunks) {
+                  bytes.set(c, off);
+                  off += c.byteLength;
+                }
+              }
+              chunks.length = 0;
+              Promise.resolve(run(bytes)).then(resolve, reject);
+            },
+            abort(err: unknown) {
+              if (done) return;
+              done = true;
+              chunks.length = 0;
+              reject(err);
+            },
+          };
+          impl(state, source);
+        });
+      const compileStreaming = (source: unknown) => stream(source, (bytes) => compile.call(wasm, bytes));
+      const instantiateStreaming = (source: unknown, imports?: WebAssembly.Imports) =>
+        stream(source, (bytes) => (imports === undefined ? instantiate.call(wasm, bytes) : instantiate.call(wasm, bytes, imports)));
+      for (const [name, fn] of [
+        ['compileStreaming', compileStreaming],
+        ['instantiateStreaming', instantiateStreaming],
+      ] as const) {
+        Object.defineProperty(fn, 'name', { value: name, configurable: true });
+        Object.defineProperty(fn, 'length', { value: 1, configurable: true });
+        wasm[name] = fn;
+      }
+    },
+  };
 }
