@@ -13,7 +13,7 @@ import { K } from '../../shared/kcalls.ts';
 import type { AnyObject, Binding, Runtime } from '../runtime.ts';
 import { UV_EOF } from '../uv.ts';
 import { encodeString, encodingNumber } from './buffer.ts';
-import { PROVIDER, concat } from './core.ts';
+import { PROVIDER, RESOURCE_NAME, concat } from './core.ts';
 
 const READ_SIZE = 64 * 1024;
 /** Largest write per call: well within the syscall channel (MAX_IO_BYTES). */
@@ -39,32 +39,43 @@ export class HandleWrap {
   protected readonly rt: Runtime;
   private refed = true;
   private active = false;
+  private counted = false;
   closed = false;
   readonly provider: number;
+  readonly resourceName: string;
   [key: string | symbol]: any;
 
   constructor(rt: Runtime, provider: number) {
     this.rt = rt;
     this.provider = provider;
+    this.resourceName = RESOURCE_NAME[provider] ?? 'HandleWrap';
+  }
+
+  private syncRef(): void {
+    const want = this.active && this.refed && !this.closed;
+    if (want === this.counted) return;
+    this.counted = want;
+    if (want) this.rt.loop.addHandle(this);
+    else this.rt.loop.removeHandle(this);
   }
 
   /** Marks the handle as doing something (or not) for the loop's reference count. */
   protected setActive(on: boolean): void {
     if (on === this.active) return;
     this.active = on;
-    if (this.refed) on ? this.rt.loop.ref() : this.rt.loop.unref();
+    this.syncRef();
   }
 
   ref(): void {
     if (this.refed) return;
     this.refed = true;
-    if (this.active) this.rt.loop.ref();
+    this.syncRef();
   }
 
   unref(): void {
     if (!this.refed) return;
     this.refed = false;
-    if (this.active) this.rt.loop.unref();
+    this.syncRef();
   }
 
   hasRef(): boolean {

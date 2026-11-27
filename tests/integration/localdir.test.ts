@@ -764,15 +764,15 @@ describe('one directory mounted at more than one place: a file is one file which
       '    print(e.errno == 18)',
     ].join('\n');
     assert.equal(await sh(`python3 -c "${py}"`), 'True False\nSameFileError\nTrue\n[exit 0]');
-    // Node's own cpSync refuses the file itself; this runtime's compares no paths (cpSyncCheckPaths), but reads the
-    // file whole before it writes it, which leaves it as it was.
+    // Node's cpSync refuses copying a file onto itself (same dev+ino across the two mounts), leaving it intact.
     const js = [
       "const fs = require('fs');",
-      "fs.cpSync('/mnt/x/n.txt', '/mnt/y/n.txt');",
+      "let code = '';",
+      "try { fs.cpSync('/mnt/x/n.txt', '/mnt/y/n.txt'); } catch (e) { code = e.code; }",
       "fs.renameSync('/mnt/x/m.txt', '/mnt/y/m.txt');",
-      "console.log(fs.readFileSync('/mnt/y/n.txt', 'utf8').trim(), fs.readFileSync('/mnt/x/m.txt', 'utf8').trim());",
+      "console.log(code, fs.readFileSync('/mnt/y/n.txt', 'utf8').trim(), fs.readFileSync('/mnt/x/m.txt', 'utf8').trim());",
     ].join(' ');
-    assert.equal(await sh(`node -e "${js}"`), 'n m\n[exit 0]');
+    assert.equal(await sh(`node -e "${js}"`), 'ERR_FS_CP_EINVAL n m\n[exit 0]');
     assert.deepEqual(tree(d), { 'm.txt': 'm\n', 'n.txt': 'n\n', 'p.txt': 'p\n', 'q.txt': 'q\n' });
     for (const path of ['/mnt/x', '/mnt/y']) await box.unmount(path);
   });

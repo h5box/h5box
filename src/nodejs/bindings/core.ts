@@ -174,10 +174,21 @@ export function createUtilBinding(rt: Runtime): Binding {
     getCallerLocation: () => undefined,
     // Whether the first frame outside Node's own code is in a node_modules directory (deprecations skip those).
     isInsideNodeModules(frameLimit = 10, defaultValue = false) {
-      const frames = String(new Error().stack).split('\n').slice(1, frameLimit + 1);
-      for (const frame of frames) {
+      const limit = Error.stackTraceLimit;
+      const need = frameLimit + 4;
+      let stack: string;
+      try {
+        if (typeof limit === 'number' && limit < need) Error.stackTraceLimit = need;
+        stack = String(new Error().stack);
+      } finally {
+        Error.stackTraceLimit = limit;
+      }
+      let seen = 0;
+      for (const frame of stack.split('\n').slice(1)) {
         const file = /\(?([^()\s]+):\d+:\d+\)?$/.exec(frame)?.[1];
-        if (!file || file.startsWith('node:') || file.startsWith('h5box:')) continue;
+        if (file?.startsWith('h5box:')) continue;
+        if (++seen > frameLimit) break;
+        if (!file || file.startsWith('node:')) continue;
         return /[\\/]node_modules[\\/]/.test(file);
       }
       return defaultValue;
@@ -328,6 +339,20 @@ const PROVIDERS = [
   'WORKERHEAPSNAPSHOT', 'WRITEWRAP', 'ZLIB',
 ];
 export const PROVIDER = Object.fromEntries(PROVIDERS.map((name, i) => [name, i])) as Record<string, number>;
+/** Resource names returned by process.getActiveResourcesInfo() for HandleWrap providers (never derived from minified class names). */
+export const RESOURCE_NAME: Record<number, string> = {
+  [PROVIDER.FSEVENTWRAP]: 'FSEventWrap',
+  [PROVIDER.PIPEWRAP]: 'PipeWrap',
+  [PROVIDER.PIPESERVERWRAP]: 'PipeServerWrap',
+  [PROVIDER.PROCESSWRAP]: 'ProcessWrap',
+  [PROVIDER.SIGNALWRAP]: 'SignalWrap',
+  [PROVIDER.STATWATCHER]: 'StatWatcher',
+  [PROVIDER.TCPWRAP]: 'TCPWrap',
+  [PROVIDER.TCPSERVERWRAP]: 'TCPServerWrap',
+  [PROVIDER.TTYWRAP]: 'TTYWrap',
+  [PROVIDER.UDPWRAP]: 'UDPWrap',
+  [PROVIDER.MESSAGEPORT]: 'MessagePort',
+};
 
 export function createAsyncWrapBinding(rt: Runtime): Binding {
   const constants = {
@@ -476,7 +501,11 @@ export function createTimersBinding(rt: Runtime): Binding {
   return {
     immediateInfo: loop.immediateInfo,
     timeoutInfo: new Int32Array(1),
-    getLibuvNow: () => loop.now,
+    // As Environment::GetNowUint64(): the loop's time brought up to date first, so a timer set late in a tick is not due early.
+    getLibuvNow: () => {
+      loop.updateTime();
+      return loop.now;
+    },
     setupTimers(processImmediate: () => void, processTimers: (now: number) => number) {
       loop.processImmediate = processImmediate;
       loop.processTimers = processTimers;
@@ -581,9 +610,9 @@ export function createProcessMethodsBinding(rt: Runtime, argv: string[], execArg
     },
     _debugProcess() {},
     _debugEnd() {},
-    _getActiveHandles: () => [],
+    _getActiveHandles: () => rt.loop.handles(),
     _getActiveRequests: () => [],
-    getActiveResourcesInfo: () => [],
+    getActiveResourcesInfo: () => rt.loop.activeResources(),
     setEmitWarningSync() {},
     resetStdioForTesting() {},
     loadEnvFile(path?: string) {
