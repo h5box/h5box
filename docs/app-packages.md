@@ -263,19 +263,35 @@ frame 策略原样）、`frame-relaxed`（它加 `'unsafe-inline'`、`frame-src 
 ## 接口（只定形状）
 
 **页面一侧**：`window.h5box`，在按需载入的那份脚本里（页面第一次用到，或屏幕要截图、合成输入时载入），只经 `postMessage` 与屏幕说话；屏幕认
-消息只认那个 iframe 的 `contentWindow`。
+消息只认那个 iframe 的 `contentWindow`。`files` 是第 5 步做了的（2026-11-27，“第 5 步怎样做的”），`run` 与 `app.name` 还没做：
 
 ```ts
-interface H5BoxPage {
-  readonly app: { id: string; name: string };
-  // 盒：每个包都有，权限同盒里的程序（整个盒的文件；命令不带嵌入方的授予，照常记审计、算上限）
-  files: { read(path: string): Promise<Uint8Array>; write(path: string, data: Uint8Array | string): Promise<void>; list(dir: string): Promise<string[]> };
-  run(command: string, options?: { cwd?: string }): Promise<{ code: number; stdout: string; stderr: string }>;
+interface H5BoxPage {                          // 冻结的；只在包的页面里有
+  readonly app: { id: string };                // 清单的 id
+  // 盒：每个包都有，权限同盒的 root（整个盒的文件；要授予的挂载只读，照常记审计、算上限）。路径都是绝对的
+  files: {
+    read(path: string, o?: { offset?: number; length?: number }): Promise<Uint8Array>;
+    blob(path: string, o?: { type?: string }): Promise<Blob>;           // 整个文件，分块读，块放在 Blob 里
+    write(path: string, data: string | Uint8Array | ArrayBuffer | Blob, o?: { append?: boolean; exclusive?: boolean }): Promise<void>;  // 建或截断；分块写
+    //   exclusive：只新建（O_EXCL，首块），那里已有任何东西（含悬空链接）EEXIST；与 append 同给 EINVAL
+    list(dir: string): Promise<FileEntry[]>;   // 不跟符号链接，不含 . 与 ..，至多 10 000 项
+    stat(path: string): Promise<FileEntry>;    // 跟符号链接
+    mkdir(path: string, o?: { recursive?: boolean }): Promise<void>;
+    rename(from: string, to: string): Promise<void>;                     // 也跨目录；跨文件系统 EXDEV
+    remove(path: string, o?: { recursive?: boolean }): Promise<void>;    // 目录要 recursive（否则 EISDIR）
+    copy(from: string, to: string, o?: { recursive?: boolean }): Promise<void>;  // 在盒里复制；to 已有 EEXIST，目录要 recursive，进自己 EINVAL
+  };
+  // run(command: string, options?: { cwd?: string }): Promise<{ code: number; stdout: string; stderr: string }>;   以后
 }
+interface FileEntry {
+  name: string; type: 'file' | 'directory' | 'symlink' | 'other'; size: number; mode: number; mtimeMs: number;
+  target?: string; targetType?: 'file' | 'directory' | 'other' | 'missing';   // 符号链接的
+}
+// 失败是 H5BoxError（name 'H5BoxError'、code 'ENOENT' 之类、errno 数字），同嵌入方的 H5BoxError
 // 屏幕一侧（h5box 内部，不公开）：页面说的标题、用户的输入（trusted 的按下、键、滚轮）、截图的结果；屏幕说的合成输入、截图请求
 ```
 
-`Link` 的页面给不给 `window.h5box`：第 5 步定（同源、同一个垫片，给了也不多出权限）。
+`Link` 的页面不给 `window.h5box`（第 5 步定的，理由见“第 5 步怎样做的”）。
 
 **嵌入方**：`box.display.install(blob | Uint8Array, { replace? }): Promise<AppInfo>`（拆包、校验、放进 `~/.local/share/h5box/apps/<id>/`，回登记出的程序；
 不是信任的凭据；第 4 步）。开不开仍是 `attach(el, { web: { links } })` 那一个函数：包来问时带条目与地址，没有端口。第 1 步做了的：
@@ -340,12 +356,55 @@ type WebLink =                                 // web.links 被问的：分得�
 2. **agent 看得见**：网页窗口（`Link` 与 `Package`）的内容画进 `screenshot()`/`capture()`（复用 `capturePortal()` 的重画）；标题随页面。
 3. **agent 操作得了、用户的输入算数**：注入的输入落在网页窗口上时转给页面里按需载入的脚本合成；页面里 trusted 的输入报给仲裁。
 4. **装**：`.h5app` 的拆包与校验、`box.display.install()`、拖入、agent 放进目录。
-5. **盒的接口**：`window.h5box` 的 `files`、`run`（每个包都有，同盒里的程序；没有清单的核对，也没有装时的同意）。
+5. **盒的接口**：`window.h5box` 的 `files`、`run`（每个包都有，同盒里的程序；没有清单的核对，也没有装时的同意）。`files` 已做（2026-11-27，
+   “第 5 步怎样做的”），`run` 没做。
 6. **内置程序**（文件管理、文本编辑、看图）做成应用包（desktop.md 的第 3 步）。
-   文件管理的候选（11-27 调研）：界面用 react-file-manager（备选 SVAR File Manager），文件操作经 `window.h5box.files`，不进 Wasm、
-   不碰 fork 与 Asyncify。为此 `files` 要多改名、删除、建目录、stat（大小、时间、类型），第 5 步定接口时一并定；现在只有读、写、列目录。
+   文件管理已做（2026-11-27，“第 6 步：文件管理器”）：界面用 react-file-manager（11-27 调研，备选 SVAR File Manager），文件操作经
+   `window.h5box.files`，不进 Wasm、不碰 fork 与 Asyncify。文本编辑、看图没做。
    终端里的文件管理器（调研的备选是 nnn）项目所有者 11-27 定不做。
    排除的：GTK、Qt 的（PCManFM、Thunar），mc（要 glib），lf（Go）。许可在采用前逐个对原文核对。
+
+## 第 5 步怎样做的：`window.h5box.files`
+
+- **哪里有**：垫片（`portal.sw.js`）在包的门户的每个文档里定义 `window.h5box`（`src/portal/app-stub.ts`，冻结、不可改写、不可枚举）；第一次调用时
+  载入 `portal.app.js`（`src/portal/app.ts`，与垫片同一个 nonce，同 `portal.capture.js` 的载入）。`Link` 的页面没有：垫片不定义它，屏幕也不答。
+- **一次调用的路**：页面 → `postMessage` 给父窗口（屏幕），消息带自己的 `MessagePort` → 屏幕（`webwin.ts` 的 `takeAppCall()`）只认某个网页窗口
+  的 iframe 的 `contentWindow` 发来的、源对得上的，再问显示这个窗口是不是包的（`Display.packageOf()`：窗口开的是 `/usr/share/h5box/apps` 或
+  `~/.local/share/h5box/apps` 里的入口页），不是的回 `EPERM` → 显示调用 `files` → 内核 `PageFiles`（`src/kernel/page-files.ts`）→ 回答经那个端口回来
+  （整个 `Uint8Array` 转移，不复制）。不经 iframe 的消息（屏幕自己的文档、别的窗口）不答。
+- **权限**：同盒的 root：整个盒的文件。改动是内核自己的（审计里 pid 0，见 audit.md），算进盒的上限；要授予的挂载（local-dir.md）读得到、改不了
+  （`EROFS`）：页面的改动带的是不持有任何授予的身份（`task.ts` 的 `pageCred()`），由 VFS 在它查没有授予的进程的同一处拒绝，所以经符号链接
+  （包括指向挂载里还不存在的名字的）、或者中途被换成链接的目录，也进不去；指向挂载的链接本身在挂载外，改名、删除照常。跨挂载的 `rename` 是
+  `EXDEV`（同 Linux，先于 `EROFS`）。递归删除先走一遍整棵树，下面有改不了的挂载就一个都不删。
+- **大文件分块**：每块至多 1 MiB（`FILE_CHUNK`）。`read`、`blob` 一块一块要，`write` 一块一块送（第一块建或截断，其余追加），两边都不握着整个
+  文件；`blob()` 把块放进 Blob（浏览器存，不占页面的内存）。内核每次调用重新打开文件，页面走了不留打开的东西。
+- **错误**：`H5BoxError`，`code` 是 errno 的名字（`ENOENT`、`EEXIST`、`ENOTEMPTY`、`EISDIR`、`ENOTDIR`、`EXDEV`、`EROFS`、`EINVAL`、`ENAMETOOLONG`…），
+  `errno` 是数，`message` 同内核的（`ENOENT: …`）。参数不对 `EINVAL`；`read`、`write` 只对普通文件（跟随符号链接之后；`write` 也可以是还没有的），目录 `EISDIR`，FIFO、设备等别的 `EINVAL`（否则调用会一直等着）；`write` 带 `exclusive` 而那里已有东西 `EEXIST`，`exclusive` 与 `append` 同给 `EINVAL`；路径要绝对、没有 NUL、至多 4096 个字符；不在屏幕里（页面直接打开）`EOPNOTSUPP`；包页面里的子框架也有 `window.h5box`，它调的是包的页面，由垫片答 `EOPNOTSUPP`（`refuseFrameCall()`）。
+- **`Link` 的页面不给**：`Link` 的页面是盒里的服务给的，服务本来就在盒里、要文件自己读；给了它 `window.h5box`，盒里任何一个能起 HTTP 服务、
+  被登记成 `Link` 的东西就多了一条经屏幕改整个盒的路，而且是以内核（pid 0、不受授予约束以外的限制）的身份。包是装进那两个目录的（装的人已经能
+  写盒），所以给包不多出权限。两层都拦：垫片不定义，屏幕与显示都回 `EPERM`。
+- **测试**：单元 `tests/unit/app-api.test.ts`（消息的形状与校验、页面一侧分块、屏幕的检查：别的源、`Link`、不是 iframe 的消息）、
+  `tests/unit/display.test.ts` 的 `packageOf()`；集成 `tests/integration/page-files.test.ts`（八个操作、分块上限、错误码一张表、`EROFS` 与经符号链接的各条路、审计 pid 0）；
+  浏览器 `tests/e2e/steps/99-display-files.mjs`（页面与 frame 两种模式，2.5 MiB 的读写）。
+
+## 第 6 步：文件管理器
+
+- **是什么**：`apps/files/`（源码），id `org.h5box.files`，名字“文件管理器”/“Files”，图标 `icon.svg`（本项目画的）。`npm run build` 出
+  `dist/apps/org.h5box.files/`（`index.html`、`files.js`、`files.css`、`manifest.json`、`icon.svg`、`LICENSES.txt`；不提交），`mkrootfs --package <目录>` 把它放进
+  `/usr/share/h5box/apps/<id>/`（不带 `.map`），演示镜像带它；`pack-dist` 的包里也有它。`LICENSES.txt` 由构建按 metafile 写（`scripts/licenses.mjs`）：
+  h5box 的 Apache-2.0、打进去的每个 npm 包的许可原文、图标集的署名与“已修改”的说明、CC BY 4.0 全文，随包进镜像；漏记一个包，
+  单元测试 `tests/unit/app-licenses.test.ts` 失败（`NOTICE` 没提到它则构建失败）。
+- **界面**：react-file-manager 1.37.0（MIT）。它的上传本来是 XHR 发给一个地址，构建时换成写进盒（esbuild 的 `inject`，`apps/files/src/upload.ts`）；
+  它的样式里的 Nunito Sans 字体去掉，用系统字体。
+- **能做的**：从家目录开始，路径栏与上一级、侧栏的目录树；新建文件夹、改名、删除（先确认）、复制、剪切与粘贴（跨目录；同一目录里复制得
+  “a (2).txt”；跨文件系统的移动复制再删）；上传（对话框选文件、拖文件到窗口上，大文件分块，进度、取消；首块以 `exclusive` 新建，撞名时换空闲的名字重试，从不覆盖已有文件，取消只删自己建的）；下载（分块读成 Blob；页面与 frame 两种模式都能下载：frame 的 sandbox 带 `allow-downloads`）；
+  双击：图片、文本预览，别的下载；多选、排序、列表与网格；界面的语言随浏览器（中文、英文）；键盘：新建 Alt+Shift+N、改名 F2、复制 Ctrl+C、剪切 Ctrl+X、
+  粘贴 Ctrl+V、删除 Delete、下载 Ctrl+D、上传 Ctrl+U、全选 Ctrl+A、刷新 F5。
+- **没做的**：文件夹的下载（要打包）、“用什么程序打开”（等 desktop.md 第 3 步的 `MimeType`）、在盒里跑命令（`run`）、文件变了自己刷新（看的是
+  上一次读的，F5 或操作之后重读）、权限与属主的显示与修改、符号链接只显示（双击指向目录的照目录进）。
+- **数字**（`npm run build`，本机）：`files.js` 403 KB（gzip 123 KB），`files.css` 26 KB（gzip 5.1 KB），`LICENSES.txt` 47 KB，`portal.app.js` 3.2 KB（gzip 1.8 KB，只在
+  包的页面第一次调用时载入）；演示镜像（`demo/rootfs.h5img`）从 248 KB 到 378 KB（解开多 419 KB）。打开到第一次画出：浏览器步骤量（`first-contentful-paint` 与列表出来，相对 `launch()`），
+  工作站 11-27（门槛 adfa2a9）：Chromium 页面模式 139 / 198 ms、frame 模式 156 / 177 ms，Firefox 页面模式 358 / 412 ms。
 
 ## 实现时定的（可以反悔）
 

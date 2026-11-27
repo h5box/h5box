@@ -10,7 +10,7 @@ import { keyedOverlap, type DirOverlap, type KeyedOverlap } from '../shared/dir-
 import { E, KError } from '../shared/errno.ts';
 import { kcallName, type KStat } from '../shared/kcalls.ts';
 import { blobDriver, type BlobFile } from './fs/blobs.ts';
-import { ExtFile, ExtFs, placeOverlap, takeStorageWork, type ExtDriver, type LocalDirs, type OverlayEntry } from './fs/extfs.ts';
+import { ExtFile, ExtFs, placeOverlap, storageWorkOf, type ExtDriver, type LocalDirs, type OverlayEntry } from './fs/extfs.ts';
 import { localDirDriver } from './fs/localdir.ts';
 import type { File } from './fs/file.ts';
 import { baseImageSources, mountImage, savedLocalDirs, type ImageInfo, type ImageSource, type MountedImage } from './fs/imagefs.ts';
@@ -148,13 +148,6 @@ export interface MountInfo {
  * an older page sends).
  */
 export type MountOptions = boolean | { readOnly?: boolean; writable?: 'always' | 'granted' };
-
-/** Runs a change to a tree and returns the storage work it started (fs/extfs.ts), if any. */
-function storageWorkOf(change: () => void): Promise<void> | null {
-  takeStorageWork();
-  change();
-  return takeStorageWork();
-}
 
 /** mkdir -p, waiting for the levels on external storage. */
 /** `path` from the root, as the mount table spells it ("." and ".." taken out; symbolic links are not followed). */

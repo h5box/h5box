@@ -189,8 +189,11 @@ export interface CallMessage {
  */
 export const FRAME_CALLS = ['httpOpen', 'httpHead', 'streamRead', 'streamWrite', 'streamShutdown', 'streamClose', 'connectPort', 'open', 'read', 'close', 'display'] as const satisfies readonly (keyof KernelService)[];
 export type FrameCall = (typeof FRAME_CALLS)[number];
-/** Of display(): the screen's operations and an application package's files. */
-export const FRAME_DISPLAY_OPS = ['attach', 'detach', 'update', 'close', 'apps', 'icon', 'launch', 'appFile'] as const;
+/**
+ * Of display(): the screen's operations (with `files`, which it makes for a package's page in a web window,
+ * kernel/page-files.ts) and an application package's files the Portal serves (`appFile`).
+ */
+export const FRAME_DISPLAY_OPS = ['attach', 'detach', 'update', 'close', 'apps', 'icon', 'launch', 'files', 'appFile'] as const;
 export type FrameDisplayOp = (typeof FRAME_DISPLAY_OPS)[number];
 /** The screen's (display/page.ts). */
 export type ScreenOp = Exclude<FrameDisplayOp, 'appFile'>;

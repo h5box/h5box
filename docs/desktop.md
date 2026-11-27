@@ -148,6 +148,8 @@ interface LaunchOptions { files?: string[]; uris?: string[]; env?: Record<string
 - **示例程序**（LVGL、raylib、Dear ImGui、SDL3、es2gears、三个 WebGPU 的与 Rust 的 wgpu）：`tools/toolchain/desktop/` 各一个最小的条目（中英两种
   名字），图标都是同一个通用的 SVG（`app.svg`，本项目的许可）；`node tools/toolchain/desktop.mjs <程序目录>` 给目录里有的程序放上。`sdl3-demo` 的
   `StartupWMClass` 是它的 app_id `org.h5box.sdl3-demo`。
+- **内置的应用包**：源码在 `apps/<名>/`，`npm run build` 出 `dist/apps/<id>/`，`mkrootfs --package` 放进 `/usr/share/h5box/apps/<id>/`
+  （[images.md](images.md)）；登记、开法同别的包（[app-packages.md](app-packages.md)）。现在有文件管理器（`org.h5box.files`）。
 - **运行时**：往盒里的 `~/.local/share/applications`（只给这个家目录）或 `/usr/share/applications` 写 `.desktop`，往 `~/Desktop` 放启动器；图标放
   `~/.local/share/icons/hicolor/…`。在听的人（桌面）约 100 ms 后就看到。
 
@@ -510,7 +512,8 @@ WebKit 26.6 的记录轮（工作站，八个步骤文件同时跑）：`attach(
    网页窗口这一层已做（见“网页窗口”）：内容是盒自己的服务经 Portal 给的页面，登记是 `Link` 条目。应用包要做的：从盒里的文件直接给内容（Portal
    的 SW 现在只有按端口的路由）；页面里带的标准脚本（经它截图、合成事件操作、把用户在窗口里的操作报给仲裁：现在 iframe 里的事件到不了屏幕
    shadow root 上的捕获）；每个包隔离到自己的不透明源行不行（SW 给不给沙箱 iframe 供内容）。
-3. **内置程序，做成应用包**（文件管理、文本编辑、看图）：`~/Desktop` 里的普通文件与文件夹上桌面（这一步只认 `.desktop`）、双击按 `MimeType` 选程序打开、拖动排列与记住位置。
+3. **内置程序，做成应用包**（文件管理、文本编辑、看图；文件管理器已做，2026-11-27，app-packages.md“第 6 步”，id `org.h5box.files`，在
+   `/usr/share/h5box/apps/` 里，演示镜像带它）：`~/Desktop` 里的普通文件与文件夹上桌面（这一步只认 `.desktop`）、双击按 `MimeType` 选程序打开、拖动排列与记住位置。
 4. **第一批盒里的图形程序**：编辑器、看图、浏览文件等真正的程序（GTK、Qt 不在盒里）带它们自己的条目。
 5. **给 agent 的工具**（已做，与网页窗口并行）：桌面工具（窗口、截图、键鼠、窗口操作、列程序、按 id 启动）、输入的来源与仲裁、页面上“agent 在操作”的
    提示（见“agent 怎样用桌面”）。

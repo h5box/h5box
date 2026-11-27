@@ -109,7 +109,7 @@ Node 与 Chromium 的道在云端容器里跑，Firefox 在工作站（`regress:
 - 只进了**边缘包**：用到它的步骤文件。用没用到从步骤文件自己的代码（它与它导入的 `tests/` 下的辅助文件、用例，
   不含别的步骤与测试文件）看（`scripts/regress-plan.ts` 的 `USES`）：
   - `lite.js`、`lite.worker.js` 看 `fallback: 'lite'` 或包名；`frame.js`（及 `frame.html`）看 `frame:`、`frame.html`、`?frame=`；
-    `portal.sw.js`、`portal.capture.js` 看 `portal`；`agent.js` 看包名；`audio.js` 看 `.audio.`、`/dev/dsp`。
+    `portal.sw.js`、`portal.capture.js`、`portal.app.js` 看 `portal`；`files.js`、`files.css`（文件管理器）看 `org.h5box.files`；`agent.js` 看包名；`audio.js` 看 `.audio.`、`/dev/dsp`。
   - 显示拆成五样，各看触发它加载的写法：`display.js`、`screen.js`、`display.worker.js`、`shell.js` 看 `.display.`；
     `desktop.js` 看 `desktop:`（不是 `false`）；`webwin.js` 看 web window；`gpu.worker.js` 看 GPU、GL ES、WebGL 与
     画 GL 的程序名（`es2gears`、`raylib`、`imgui`、`egui`、`sdl3-gl`、`wordcraft`）；`gpu.webgpu.js` 看 `webgpu`、`wgpu`。
@@ -460,6 +460,7 @@ relay；新线程把别的线程的广播当成起动消息；`docs/architecture
 | 954da49（合入只改显示时集成一道只选开了显示的测试：队友分支的 94aa027、d422309，`LAZY_IMPORTS` 一条；按改动：类型检查、单元 3 个文件） | 2.3：1/0 | 8.6：68/0 | 不在计划里 | 不在计划里 | 不在计划里 | 没跑 | 不在计划里 | 容器约 30 | 全过。本机（程序包 `apps-sc1f.tgz`）照只改 `src/display/display.ts` 算的计划，集成一道正好是 9 个文件；运行时核对与回放见“选择的规则” |
 | 23ce943（合入盒里 Node.js 的 9 个绑定模块第一次用到才编译：`src/nodejs/lazy.ts` 的 `LAZY_MODULES`，构建把它们放进数据段；其后的 f76a855 只改一个单元测试（`node.jsexe` 的输入清单也核对按需编译的模块）；按 `affected` 的计划：单元 9 个文件、集成 72 个文件、Chromium 18 个步骤文件。类型检查、单元、集成、Chromium 在云端容器，Firefox 在工作站） | 3.2：1/0（f76a855） | 10：113/0（f76a855） | 1240：1217/0（跳过 2） | 294：96/0（跳过 33） | 94/0（跳过 33，工作站，Firefox 155.0） | 没跑 | 不在计划里 | 容器 1240 + 294 先后跑 | 全过。23ce943 上单元败 1：`regress-docker.test.ts` 核对 `node.jsexe` 的输入清单时只打了 `main.ts`，没算按需编译的模块用到的文件，f76a855 修正后类型检查、单元在 f76a855 上重跑全过 |
 | 48ffa5e（合入测试减肥：test-diet 的 4984668，测试镜像不压缩并按条目与镜像制作器的导入图缓存、浏览器按 `browser` 字段留代表用例、跑数出门槛、压测减量；其后缓存目录的上限与清理、mount-grants 与 localdir 宿主 git 关掉自动维护；合了 main 的 3a25575。按 `affected` 的计划：各道全部、不带程序包 46 个步骤文件；类型检查在云端容器，其余在工作站；合入的树只比它多缓存默认上限改成 2 GiB 与文档） | 2.2：1/0 | 30：1011/0（跳过 1） | 573：1229/0（跳过 2） | 458：388/0（跳过 1，Chromium 153.0.8010.12） | 305：259/1（跳过 19，Firefox 155.0）；单独复跑 154：351/0（跳过 25） | 没跑 | 98：80/0（跳过 18） | 工作站 682；复跑 185 | Firefox：内容进程崩在 `12-worker-reuse` 一步（`Target crashed`，已知偶发，见下），那一分片余下的没跑；单独复跑这一道全过。前一轮 2472b7e 败 4 项都由缓存清理引起（命中改了 mtime 使 `serve.mjs` 的 ETag 变了、超限删了正被读的 wheels 镜像、墙上时间未注明、一行以 `fs` 结尾被当成测试程序名），48ffa5e 修正 |
+| adfa2a9（文件管理器分支合 main 的 bdd1aed 之后：页面改动由 VFS 按不持有授予拒绝、`files.write` 的 `exclusive`、内置包带 `LICENSES.txt`、frame 默认放行下载、测试镜像缓存的 `packages`、Portal 路由不把 blob: 下载当导航；按 `affected` 的计划：各道全部、不带程序包 1 个步骤文件；类型检查在云端容器，其余在工作站） | 2.4：1/0 | 30：1036/0（跳过 1） | 618：1243/0（跳过 2） | 512：390/0（跳过 2，Chromium 153.0.8010.12） | 394：354/0（跳过 26，Firefox 155.0） | 没跑 | 14：6/0（跳过 26） | 工作站 723 | 无。前一轮 a1369d2 的 Firefox 败 1：页面模式 `99-display-files` 等不到下载，单独复跑同样；诊断复跑查明 Portal 路由的 `own()` 把 blob: 地址当成本服务器的（Firefox 155 下载链接的 navigate 事件没有 `downloadRequest`），iframe 被导航到那个 blob，5bc7c8e 修正 |
 
 Firefox 里本地目录的 1000 个文件（`76-localdir`，11-22，修在回归的容器上）：持久卷第 1 步的门槛（7cd4087，按改动）里这一步超过
 300 s 的时限，下一步因为它留下的循环还在写而多出一个目录；合入之前的树（07cdd6a）用同一份计划、同样的分核再跑，败在同一处，

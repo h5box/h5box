@@ -84,8 +84,7 @@ h5box/
 ├── userland/         自带用户态：toolbox.c（shell + 37 个命令，另有宿主命令的桩 hostcmd）、wali.h、产物 bin/
 ├── examples/、bin/   agent-remote（服务器示例、多用户 MCP 边车 sidecar.ts）；h5box.mjs（在本机终端里进入 box）
 ├── tests/
-│   ├── unit/         纯逻辑单元测试
-│   ├── integration/  在 Node 里启动真实内核，跑 C 测试程序、shell 和第三方程序
+│   ├── unit/         纯逻辑单元测试；integration/ 在 Node 里启动真实内核，跑 C 测试程序、shell 和第三方程序
 │   ├── e2e/          Playwright 驱动演示页（三种浏览器）；steps/ 每组一个文件
 │   ├── compat/       agent 常用命令清单、与真实 Linux 的比对与基线、系统调用画像；fixtures/ 是夹具的来源
 │   └── programs/     C 测试程序及产物 bin/（进镜像；子目录 dl/、py/、cxx/ 的夹具不进）；native/ 在真实 Linux 上编
@@ -95,6 +94,7 @@ h5box/
 │   │   └── rust/     Rust 工具链、std 与 rustix 补丁、rg、fd、ArtCraft、wgpu、eframe、h5box-wgpu（接 libwebgpu）
 │   └── nodejs/       Node.js 运行时的构建（含打包 npm）、夹具获取、Node 自带测试的运行器
 ├── scripts/          build.mjs（esbuild 打包）、serve.mjs（静态服务器：COOP/COEP，frame 页面另发 DIP）
+├── apps/             内置应用包（app-packages.md）：files/ 文件管理器；构建出 dist/apps/<id>/，产物禁入库
 ├── demo/             演示页：xterm 终端、进程面板、Files 栏、Portal 预览与分享、活动面板（审计）；apps/ 放第三方产物，禁入库
 ├── gateway/          Wisp 网关（子项目，有 AGENTS.md）：出站网络的服务器端。禁：wisp-js（LGPL）出这里
 ├── relay/            公网 Portal 中继（子项目，有 AGENTS.md）
@@ -248,7 +248,7 @@ flowchart TB
 - 11-22 07:11 用户决定（图形界面）：两条桥都做，重性能与体积，`gui.md` 七项取舍按建议。Rust 的 wgpu 已走 GLES。
 - 11-27 用户决定：07:45 应用包第 2–6 步晚点再说；20:55 先做兼容与稳定，盒内 C 编译器先探索；只给 Gemini 派活，工作站的活用子代理或另开会话。
 - 11-27 用户决定：19:28 文件管理器做成内置应用包（react-file-manager，带 files 接口），终端里的不做；21:17 GridCraft 做（原生版加 CLI）。
-- 11-27 19:15 用户决定：盒里页面（端口预览、网页窗口、应用包）与控制面分源往后放：要单独的源，部署要求太高。
+- 11-27 19:15 用户决定：盒里页面（端口预览、网页窗口、应用包）与控制面分源往后放：要单独的源，部署要求太高；21:47 frame 默认放行下载（不做开关）。
 - 11-24 用户决定（桌面）：04:17 轻量桌面，先只做电脑浏览器；08:05 内置程序用网页窗口做；09:53 程序打成应用包，用 frame 时谁都能装、不用时默认只嵌入方能装；
   09:58 给网址的程序暂不做；18:28 应用包的权限等于盒里任何一个程序的权限，信任边界是盒子而不是包；18:48 frame 模式下网页窗口默认开，应用包用同源。
   11-25 00:36 网页窗口现有的输入行为与应用包的现状（`web.links` 的名字、没有索引页、包不连盒里的服务）都接受；再做一轮就先发 v0.5.0。

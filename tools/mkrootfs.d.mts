@@ -15,6 +15,11 @@ export interface RootfsOptions {
    */
   wheels?: string[];
   /**
+   * Built application packages (directories such as dist/apps/<id>, which npm run build makes): each at
+   * /usr/share/h5box/apps/<id> in the image, without its source maps. Throws on one without manifest.json.
+   */
+  packages?: string[];
+  /**
    * The embedder's own files (docs/images.md, "放自己的文件"): each host directory `from` at `to` (absolute) in
    * the image, after the system and in this order. A later file replaces what is at its path, directories merge
    * (one the system has keeps its mode, as with cp -r); owned by root, with the image's time. Throws on a `from`
