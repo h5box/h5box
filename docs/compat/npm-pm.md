@@ -33,10 +33,10 @@
 | 16 | Yarn 1 `1.22.22` | `yarn create vite app --template vanilla --no-interactive` + `yarn install` + `yarn build`（Vite 8） | 通过 | 通过 | 71.2 s | 12.3 s | 5.8× | 注：Yarn 1 的 `yarn create` 语法不接受 `@version`，不带版本号正常 |
 | 17 | Yarn 1 `1.22.22` | `yarn set version stable`（升级至 `.yarn/releases/yarn-4.19.0.cjs`） && `yarn --version` | 通过 | 通过 | 11.9 s | 2.4 s | 5.0× | 若宿主环境对 GitHub 有私有代理 MITM，需 `--net-allow-private` + `NODE_EXTRA_CA_CERTS` |
 | 18 | Yarn 4 `4.19.0`（`@yarnpkg/cli-dist`） | `npm install -g @yarnpkg/cli-dist@4.19.0` && `yarn --version` | 通过 | 通过 | 4.7 s | 1.5 s | 3.1× | — |
-| 19 | Yarn 4 `4.19.0`（PnP） | `yarn init -2` + `"type": "module"` 项目装 `is-number`/`chalk`/`express@5.1.0`（`.pnp.cjs`/`.pnp.loader.mjs`/`.zip`）+ `--immutable` + CJS/ESM/`createRequire`/`require(esm)`/`import.meta.resolve`/`worker_threads` | 失败 | 通过 | 25.9 s | 7.9 s | 3.3× | **运行时缺口 + 宿主网络**（已修）：① `modules.ts` `nearestPackage` 未在 `/node_modules` 停下，导致 `.zip/node_modules/<pkg>` 误继承根项目 `"type": "module"`；② `DirectBackend` 单边缘 IP 并发打 `registry.yarnpkg.com` 触发 30 s SYN 超时，改为同族多地址轮转后稳定 2–4 s |
+| 19 | Yarn 4 `4.19.0`（PnP） | `yarn init -2` + `"type": "module"` 项目装 `is-number`/`chalk`/`express@5.1.0`（`.pnp.cjs`/`.pnp.loader.mjs`/`.zip`）+ `--immutable` + CJS/ESM/`createRequire`/`require(esm)`/`import.meta.resolve`/`worker_threads` | 失败 | 通过 | 25.9 s | 7.9 s | 3.3× | **运行时缺口**（已修）：`modules.ts` `nearestPackage` 未在 `/node_modules` 停下，导致 `.zip/node_modules/<pkg>` 误继承根项目 `"type": "module"`。另报的并发拉包 30 s 超时复核时没复现，为它加的直连后端轮转已撤回（见下文第 6 条） |
 | 20 | Yarn 4 `4.19.0`（PnP） | workspaces（`workspace:*`）：`yarn install`、`workspaces foreach -A run`、`workspace @ws/b run` | 通过 | 通过 | 9.5 s | 2.1 s | 4.4× | — |
 | 21 | Yarn 4 `4.19.0`（PnP） | `"type": "module"` 项目冷缓存替身（`esbuild`、`rollup`、`lightningcss`）+ **Vite 8 `yarn build`** | 失败 | 通过 | 43.5 s | 14.8 s | 2.9× | **运行时缺口 + 缺替身**（已修）：① 同 #19 `nearestPackage` 边界；② `standins.cjs` `ensure()` 继承了 Yarn PnP 的 `NODE_OPTIONS` 导致内嵌 npm 慢 15×/超时，改为清除 `NODE_OPTIONS`；③ PnP 替换 `Module._resolveFilename` 不查 `/usr/lib/node`，在 `FILES` 补 `lightningcss/node/index.js` 回落 |
-| 22 | Yarn 4 `4.19.0`（dlx / create / linkers） | `yarn dlx cowsay@1.6.0`、`yarn create vite@9.4.0`、`nodeLinker: node-modules`、`nodeLinker: pnpm` | 失败（偶发） | 通过 | 14.3 s | 3.6 s | 3.9× | 修复前 `yarn dlx cowsay` 受同 #19 并发连接单 IP 限速影响偶发 30 s 超时；修复后稳定通过 |
+| 22 | Yarn 4 `4.19.0`（dlx / create / linkers） | `yarn dlx cowsay@1.6.0`、`yarn create vite@9.4.0`、`nodeLinker: node-modules`、`nodeLinker: pnpm` | 失败（偶发） | 通过 | 14.3 s | 3.6 s | 3.9× | 自报修复前 `yarn dlx cowsay` 偶发 30 s 连接超时（归因于单 IP 并发，为此加的轮转已撤回，见第 6 条）；复核时没复现，记作偶发、无对应修复 |
 | 23 | Corepack `0.36.0` | `enable`/`disable`、`packageManager` 自动切换（`yarn@1.22.22`、`yarn@4.19.0`、`pnpm@10.34.9`、`pnpm@11.29.0`、`pnpm@12.23.0` + `pnpx`）、`use`、`pack`、`hydrate` + `COREPACK_ENABLE_NETWORK=0` 离线运行 | 失败 | 通过 | 53.1 s | 14.1 s | 3.8× | **运行时缺口 + 缺替身**（已修）：① `crypto.ts` `Hash` 在流 `_flush()` 后二次 `digest()` 抛 `Hash#digest() has already been called`，缓存首次摘要对齐 Node `Hash::HashDigest`；② `pnpm@12.23.0` 经 Corepack 缓存路径（无 `/node_modules/`）命中新 ESM 替身转交 `@pnpm/wasm` |
 | — | pnpm `12.0.0–12.9.0`（边界） | `npm install -g pnpm@12.0.0` && `pnpm --version` | 失败 | 失败（明确报错） | — | — | — | **上游只发原生二进制**：上游自 `12.9.1` 才发布 `@pnpm/wasm`，之前 12.x 版本无 Wasm 构建，替身以 `H5BOX_STANDIN_UNAVAILABLE`（404）明确提示 |
 | — | `@pnpm/wasm` `12.23.0`（边界） | 设 `NODE_EXTRA_CA_CERTS=<path>` 时运行 `pnpm install` / `pnpm dlx` | 失败 | 失败（上游限制） | — | — | — | **上游限制**：`@pnpm/wasm`（面向 WebContainers 编译的 Rust/Wasm）主动拒绝自定义 TLS 根证书（`Custom TLS trust roots is unavailable in WebContainers`）；不设 `NODE_EXTRA_CA_CERTS` 时通过 |
@@ -72,13 +72,11 @@
      - `FILES['pnpm/install.js']` 与 `FILES['pnpm/bin/pnpm.mjs']` 按 `native-binary.mjs` 识别 pnpm 12+，自动安装官方 MIT 许可的 `@pnpm/wasm@<version>` 并转入 `dist/pnpm.mjs`，pnpm 10/11 原样执行。
    - 救回：**pnpm 12（latest）**（npm 全局/本地安装、`pnpm`/`pnpx`、Corepack `packageManager: pnpm@12.x`）与 **Yarn 4 PnP** 冷缓存替身及 **Vite 8 构建**。
 
-6. **Node 宿主 `DirectBackend` 多地址同族轮转**（共用文件 `src/node/net.ts` 单独提交，**待定**）
-   - 自报的根因：Yarn 4 并发拉包时单个 Cloudflare 边缘 IP 丢 SYN，卡满 30 s；改成在首选地址族的放行地址间轮转。
-   - 审查：只在过了目的地策略的地址里选、连的就是查过的那个地址，不绕过策略；计数在每个后端实例上，跨主机、跨连接共用
-     （`networkBackend()` 一个 box 一个，嵌入方把同一个实例给几个内核时才跨盒）。复核用的云端容器上没复现 30 s：
-     那里的解析器每次给同样的首个地址，同一地址并发 32 个 TLS 握手全过，盒里 `yarn add` 三个包轮转与否都是 5–14 s；工作站
-     的 DNS 是 fake-IP（一个名字一个地址），轮转不起作用。原生 Node 不轮转，而是连不上时按地址依次换（`autoSelectFamily`）。由主会话定：保留、撤回，
-     或改成连接失败时换下一个放行的地址。
+6. **Node 宿主 `DirectBackend` 多地址同族轮转：已撤回**（原为共用文件 `src/node/net.ts` 的单独提交）
+   - 自报的根因：Yarn 4 并发拉包时单个 Cloudflare 边缘 IP 丢 SYN，卡满 30 s；当时改成在首选地址族的放行地址间轮转。
+   - 撤回的理由：没有证据表明有收益（复核的云端容器上同一地址并发 32 个 TLS 握手全过，盒里 `yarn add` 轮转与否都是 5–14 s；
+     工作站的 DNS 一个名字一个地址，走不到轮转）；轮转让失效的地址仍占 1/N 的连接、每次卡满 30 s；原生 Node 不轮转，而是连不上时
+     换下一个地址（`autoSelectFamily`）。后者记为待做（status.md 的已知限制）。
 
 ## C 侧问题、上游原生二进制与已知限制
 
@@ -99,7 +97,6 @@
   node_modules 边界三条原语；npm workspaces；pnpm 11 的硬链接；pnpm 12 经替身（npm 全局装、`spawnSync`、`pnpx`、经 Corepack）；
   替身装不上时的报错；Yarn 4 PnP 的 `"type": "module"` 项目与冷缓存替身。修前就过的（npm ci/create、Yarn 1、Yarn 4 的
   workspaces 与 linker 等）只记在矩阵里。
-- 单元测试：`tests/unit/netpolicy.test.ts` 补了轮转的一条（随上面第 6 条一起定）。
 
 ## 合入前的性能对照
 

@@ -229,6 +229,7 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
 - **信号在系统调用边界和循环头取。** 经 `prepare-wasm` 处理的程序在计算中也能进 handler、被 `^Z` 停住、收到定时器信号，延迟约 0.2–0.7 ms；代价通常是 0–5% 的速度（解释器的分派循环最坏约 10%）和 2–4% 的体积。没有循环的长代码段和单条很慢的指令要执行完才取信号；没重新处理的旧二进制仍只在系统调用处取。
 - **`fork`/`setjmp` 需要预处理。** 没经过 `prepare-wasm` 的二进制调用 `fork` 会得到 `ENOSYS`，`longjmp` 会终止进程；在信号 handler 里 `fork`/`setjmp` 不支持。`vfork` 等同 `fork`：父进程不等子进程 `exec` 或退出就继续运行，子进程改的内存父进程看不到，靠这两点的程序会出错。
 - **fetch 网络的限制**：只有 HTTP/1.1（客户端提供 h2 也协商成 HTTP/1.1）；请求体整体缓冲（至多 128 MiB），响应没有 `Content-Length`；看不到真实的重定向状态码（一律 302）和浏览器不暴露的响应头；没有 cookie；只能到允许跨域的服务器，git 本身（clone、fetch、push）要跨域代理或网关；别的 TCP 协议（ssh、数据库、SMTP）和 UDP 都要网关；每个 TLS 连接 fork 一次 tlsproxy（至多 32 个名字同时有）；fetch 网络开着时，对默认证书包就地的改动不持久化（长期的 CA 放 `/usr/local/share/ca-certificates/`）。
+- **直连后端**（Node 宿主的 `--net direct`）：连某个地址失败时不会换下一个放行的地址（原生 Node 的 `autoSelectFamily` 会），一个名字有多个地址而首个不通时就卡到 30 s 超时；待做，做的时候只能在放行的地址里换。
 - **经网关的出站网络**：UDP 要网关显式放行目的端口（`--allow-udp`，默认关、有限速），端口没人听这类 ICMP 错误报不出来；没有 ICMP、IPv6（`ping` 不可用）；没配网络后端时 `connect()` 到 box 之外返回 `ENETUNREACH`。域名在网关一侧解析，box 里看到的是 198.18.0.0/15 的替身地址，不存在的名字要到连接时才报错；MX、TXT 这类记录要给内核配上游解析器（`network.dns`，查询经 TCP 走网关）才查得到，A 记录仍是替身地址。经 Wisp 时没有半关闭（`shutdown(SHUT_WR)` 对端收不到），连接是否成功要到读写时才知道；下行流量只有 Chromium 能反压，其他浏览器里读得慢的连接会占用内存。外部主机不能主动连进 box。
 - **进程之间不共享内存。** 各进程的内存相互独立：`MAP_SHARED` 映射是各进程自己的副本（可写的文件映射在 `msync`、`munmap` 和退出时把变了的字节写回文件，继承下来的匿名共享映射在 `fork` 后各自独立），`shmat` 返回 `EOPNOTSUPP`，`shm_open` 和 `sem_init(pshared)` 返回 `ENOSYS`，`PTHREAD_PROCESS_SHARED` 返回 `ENOTSUP`；两个活着的进程对同一文件相冲突的共享映射（至少一方可写），后来的得到 `ENODEV`（SQLite 的 WAL 因此只在独占锁下用，见 [node-sqlite.md](node-sqlite.md)），`fork` 继承来的拒绝不了。命名信号量、文件锁和经套接字传描述符由内核实现，不受影响。
 - **尚未实现**：`splice`/`tee`、`SO_PEERCRED`、`AF_NETLINK`、`capget`、实时调度类、WASI 程序（加载时明确拒绝）。未实现的系统调用返回 `ENOSYS`。
@@ -309,7 +310,7 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
   合入时另修定时器在一轮里晚设会提前到点；剩下的是不打算支持的、宿主 V8 的与两处内核缺口（见已知限制），明细 [compat/node-fs.md](compat/node-fs.md)。
   真实 npm 负载的 pm 道做完（11-27，分支 `compat/npm-pm`）：npm、pnpm 10/11/12、Yarn 1 与 4（含 PnP）、Corepack 的矩阵 23 项，
   修前 11 过/2 部分/10 败 → 23 过；补了 Hash 摘要缓存、无 `#!` 脚本经 `/bin/sh`、包作用域停在 node_modules、pnpm 12 换 `@pnpm/wasm`
-  （ES 模块的替身）、PnP 下的 lightningcss；`npm install`、`vite build`、`node -e 0` 无变化；直连后端多地址轮转待定，明细 [compat/npm-pm.md](compat/npm-pm.md)。
+  （ES 模块的替身）、PnP 下的 lightningcss；`npm install`、`vite build`、`node -e 0` 无变化；分支里的直连后端多地址轮转没有证据、已撤回，明细 [compat/npm-pm.md](compat/npm-pm.md)。
 - frame 模式下键盘交接在负载下丢键（Firefox 的 webwin 4 次、Chromium 的 foot 1 次）：查清修掉（11-27，7002b50 合入，门槛全过）。
   同源网页窗口的页面没键盘时根元素设 `inert`，嵌入方一侧给每次聚焦记纪元号、等 Firefox 的 `activeElement` 真成了 iframe 再还，
   frame 一侧认出 Chromium 的两种乱序（[desktop.md](desktop.md) 网页窗口“键盘交接”，[testing.md](testing.md) 偶发清单）。
