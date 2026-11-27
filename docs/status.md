@@ -284,8 +284,10 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
   字体缓存做不出来的镜像不进缓存，浏览器留的代表用例按名字挑（[tasks/test-diet.md](tasks/test-diet.md)）。
   回归脚本那份留下的“只改显示时集成一道仍选 72 个文件”做完（11-27）：Node 宿主按需载入显示的那条边只对自己代码里开显示的
   测试算，只改 `src/display/display.ts` 时选 9 个；运行时核对与回放见 [testing.md](testing.md)“选择的规则”。
-- 两份新任务书（11-27，各交一个云端会话）：盒里 Node.js 的绑定第一次用到才编译（[tasks/node-lazy-bindings.md](tasks/node-lazy-bindings.md)，
-  process-start.md 的“丁”）；文件管理器做成内置的应用包，连带第 5 步页面接口里的 `files`（[tasks/file-manager-app.md](tasks/file-manager-app.md)）。
+- 两份新任务书（11-27，各交一个云端会话）：盒里 Node.js 的绑定第一次用到才编译，做完（23ce943 合入）：程序 529 K → 198 K
+  字符，Chromium 里每个 Node 进程或线程省约 40 ms（`node -e 0` 144 → 101 ms，依次起 10 个线程 1478 → 1071 ms），细节见
+  [process-start.md](process-start.md)“丁的改前改后”；文件管理器做成内置的应用包，连带第 5 步页面接口里的 `files`
+  （[tasks/file-manager-app.md](tasks/file-manager-app.md)）。
 - GridCraft（同一家的表格程序）进盒子：项目所有者 11-27 让先探索（能不能、改多少、原生版与网页版应用包两条路怎么选），
   任务书 [tasks/gridcraft-explore.md](tasks/gridcraft-explore.md)，交给 Gemini；盒里试编由主会话在工作站照配方草稿做。
 - frame 模式下键盘交接在负载下丢键（Firefox 的 webwin 4 次、Chromium 的 foot 1 次）：查清修掉（11-27，7002b50 合入，门槛全过）。
