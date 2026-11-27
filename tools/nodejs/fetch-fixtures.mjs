@@ -9,7 +9,7 @@
 //
 // Fixtures:
 //   vite  The project `npm create vite@latest app -- --template vanilla` makes
-//         (create-vite 9.3.4's template-vanilla), with Vite 8.3.8: rolldown's
+//         (create-vite 9.3.4's template-vanilla), with Vite 8.4.0: rolldown's
 //         WebAssembly binding (napi-rs, WASI, threads).
 //   vite-react-ts, vite-vue-ts, vite-svelte-ts
 //         The projects of create-vite 9.3.4's react-ts (plus `npm install -D
