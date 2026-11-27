@@ -280,7 +280,7 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
 - 测试与回归（项目所有者 11-27 定）：Node 与 Chromium 在云端容器跑，Firefox 与编程序在工作站；纯逻辑用例只在 Node 集成全跑、
   浏览器只留引擎与宿主差异的步骤，跑数移出门槛，测试镜像不压缩且共用，压测减到够用。回归脚本那份做完（11-27）：本地照工作站
   按树编 `node.jsexe`、取夹具、去掉宿主的堆参数，选得更准，在真工作站上照同一份计划对过（47ba498），回放与对照见
-  [testing.md](testing.md)“选择的规则”“和工作站一样”。测试本身那份做完（11-27）：测试镜像不压缩（`level: 0`），
+  [testing.md](testing.md)“选择的规则”“和工作站一样”。测试本身那份做完（11-27，48ffa5e 合入）：测试镜像不压缩（`level: 0`），
   按解析后的条目与镜像制作器的导入图算键，在 `node_modules/.cache/h5box-test-images/` 共用（字体缓存报警告时不写，
   目录默认上限 2 GiB）；纯跑数的步骤移到独立脚本 `tests/e2e/{display,net,misc}-bench.mjs`；纯逻辑用例集只在 Node
   集成全跑，浏览器步骤按 `*-cases.ts` 的 `browser` 字段留引擎与宿主差异的代表；压测减到够用。2 核云端容器同参数
