@@ -321,6 +321,8 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
   `test_posix.test_makedev`）：`python-wali-platform.patch` 给 `Lib/platform.py` 补一条，版本须是点分数字（第六节 1）；
   ② wali-musl 与 WALI 缺 `pidfd_open`、`preadv2`/`pwritev2` 的导入（`os.pidfd_open` 得 `ENOSYS`，`os.RWF_*` 不存在；第六节 3），
   要工具链补导入、内核再实现。musl 的 `sched_*` 有意返回 `ENOSYS`、程序包不带 `_testcapi`：维持现状。
+  ③ 镜像默认时间（`SOURCE_DATE_EPOCH` 默认 0，Python 的 zipfile 打包镜像里的文件报 1980 年前）换成 1980 年之后的固定日期：要同时把
+  `foot-data`、`fonts-noto-sans-sc`、`fonts-office` 的 fontconfig 缓存按新日期重做，下次重做程序包时一起改（依据：[compat/python-fs.md](compat/python-fs.md) 第八节）。
 - frame 模式下键盘交接在负载下丢键（Firefox 的 webwin 4 次、Chromium 的 foot 1 次）：查清修掉（11-27，7002b50 合入，门槛全过）。
   同源网页窗口的页面没键盘时根元素设 `inert`，嵌入方一侧给每次聚焦记纪元号、等 Firefox 的 `activeElement` 真成了 iframe 再还，
   frame 一侧认出 Chromium 的两种乱序（[desktop.md](desktop.md) 网页窗口“键盘交接”，[testing.md](testing.md) 偶发清单）。
