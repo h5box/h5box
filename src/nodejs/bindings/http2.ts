@@ -28,7 +28,8 @@ import type { AnyObject, Binding } from '../runtime.ts';
 import { UV_EOF } from '../uv.ts';
 import { bytes, encodeString, encodingNumber } from './buffer.ts';
 import { PROVIDER, concat } from './core.ts';
-import { type Lib, haveNative, native, setCallbacks } from './native.ts';
+import { haveNative } from '../lib.ts';
+import { type Lib, native, setCallbacks } from './native.ts';
 import { WriteWrap, type StreamContext } from './stream.ts';
 
 /** http2's public constants as the build host's Node reports them (tools/nodejs/build.mjs). */

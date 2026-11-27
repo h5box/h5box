@@ -1,16 +1,18 @@
 // internalBinding(): every binding Node's lib/ asks for, created on first use.
 // A binding this runtime lacks yields an empty object, so a module that only
 // destructures it still loads; using what is missing fails at that point.
+// The modules of those start-up does not use are compiled then too (lazy.ts).
 
 import * as A from '../../shared/abi.ts';
 import { splitNodeOptions, type CommandLine } from '../cli.ts';
 import type { AnyObject, Binding, Runtime } from '../runtime.ts';
 import { errmessage, errname, errorMap, uvConstants } from '../uv.ts';
 import { createAsyncContextFrameBinding } from '../asynccontext.ts';
+import { lazy } from '../lazy.ts';
 import { createBlobBinding } from './blob.ts';
 import { createBufferBinding, createEncodingBinding, createStringDecoderBinding } from './buffer.ts';
-import { createCaresBinding } from './cares.ts';
-import { createCryptoBinding } from './crypto.ts';
+import type * as Cares from './cares.ts';
+import type * as Crypto from './crypto.ts';
 import { createDiagnosticsChannels } from './diagnostics.ts';
 import {
   PROCESS_CONFIG,
@@ -32,17 +34,17 @@ import {
 } from './core.ts';
 import { createFsBinding, createFsDirBinding, createFsEventBinding } from './fs.ts';
 import { createHistogramBinding } from './histogram.ts';
-import { createHttp2Bindings } from './http2.ts';
-import { createHttpParserBinding } from './http_parser.ts';
+import type * as Http2 from './http2.ts';
+import type * as HttpParser from './http_parser.ts';
 import { createIcuBinding } from './icu.ts';
 import { createInspectorBinding } from './inspector.ts';
 import { Messaging, WakeTable } from './messaging.ts';
 import { createModuleBindings } from './modules.ts';
 import { createProcessWrapBinding, createSignalWrapBinding, createSpawnSyncBinding } from './process.ts';
 // --- node tls (begin) ---
-import { createTlsWrapBinding } from './tls.ts';
+import type * as Tls from './tls.ts';
 // --- node tls (end) ---
-import { createUdpBinding } from './udp.ts';
+import type * as Udp from './udp.ts';
 import {
   createPipeBinding,
   createStreamWrapBinding,
@@ -51,11 +53,11 @@ import {
   type StreamContext,
 } from './stream.ts';
 import { createIpcSerdesBinding, createSerdesBinding } from './serdes.ts';
-import { createSqliteBinding } from './sqlite.ts';
+import type * as Sqlite from './sqlite.ts';
 import { createUrlBinding } from './url.ts';
-import { createWasiBinding } from './wasi.ts';
+import type * as Wasi from './wasi.ts';
 import { createWorkerBinding } from './worker.ts';
-import { createZlibBinding } from './zlib.ts';
+import type * as Zlib from './zlib.ts';
 
 /** Node's constants binding as the build host (Linux, like the box) reports it: tools/nodejs/build.mjs. */
 declare const NODE_CONSTANTS: AnyObject;
@@ -81,8 +83,8 @@ export function createBindings(rt: Runtime, hooks: BuiltinsHooks): Bindings {
   let perContext: AnyObject = {};
   let ticks: TickState | null = null;
   const streams: StreamContext = { rt, state: new Int32Array(5) };
-  let h2: ReturnType<typeof createHttp2Bindings> | null = null;
-  const http2 = (): ReturnType<typeof createHttp2Bindings> => (h2 ??= createHttp2Bindings(streams));
+  let h2: ReturnType<typeof Http2.createHttp2Bindings> | null = null;
+  const http2 = (): ReturnType<typeof Http2.createHttp2Bindings> => (h2 ??= lazy<typeof Http2>('http2').createHttp2Bindings(streams));
   let ms: Messaging | null = null;
   const messaging = (): Messaging =>
     (ms ??= new Messaging(rt, () => perContext, new WakeTable(rt.thread?.wake, rt.ctx.tid), rt.thread?.slot ?? 0));
@@ -102,17 +104,17 @@ export function createBindings(rt: Runtime, hooks: BuiltinsHooks): Bindings {
     async_context_frame: createAsyncContextFrameBinding,
     async_wrap: () => createAsyncWrapBinding(rt),
     buffer: createBufferBinding,
-    cares_wrap: () => createCaresBinding(rt),
+    cares_wrap: () => lazy<typeof Cares>('cares').createCaresBinding(rt),
     config: createConfigBinding,
     constants: () => NODE_CONSTANTS,
     credentials: () => createCredentialsBinding(rt),
-    crypto: () => createCryptoBinding(rt),
+    crypto: () => lazy<typeof Crypto>('crypto').createCryptoBinding(rt),
     encoding_binding: createEncodingBinding,
     errors: () => createErrorsBinding(rt),
     fs: () => createFsBinding(rt),
     fs_dir: () => createFsDirBinding(rt),
     fs_event_wrap: () => createFsEventBinding(rt),
-    http_parser: () => createHttpParserBinding(rt),
+    http_parser: () => lazy<typeof HttpParser>('http_parser').createHttpParserBinding(rt),
     inspector: createInspectorBinding,
     mksnapshot: createMksnapshotBinding,
     os: () => createOsBinding(rt),
@@ -139,9 +141,9 @@ export function createBindings(rt: Runtime, hooks: BuiltinsHooks): Bindings {
     util: () => createUtilBinding(rt),
     uv: () => ({ errname, getErrorMap: errorMap, getErrorMessage: errmessage, ...uvConstants() }),
     v8: () => createV8Binding(rt),
-    wasi: () => createWasiBinding(rt),
+    wasi: () => lazy<typeof Wasi>('wasi').createWasiBinding(rt),
     worker: () => createWorkerBinding(rt, messaging),
-    zlib: () => createZlibBinding(rt),
+    zlib: () => lazy<typeof Zlib>('zlib').createZlibBinding(rt),
     options: () => ({
       getCLIOptionsValues: () => hooks.cli.options,
       getCLIOptionsInfo: () => ({ options: new Map(), aliases: new Map() }),
@@ -177,13 +179,13 @@ export function createBindings(rt: Runtime, hooks: BuiltinsHooks): Bindings {
     wasm_web_api: () => ({ setImplementation() {} }),
     profiler: () => ({ setCoverageDirectory() {}, setSourceMapCacheGetter() {}, takeCoverage() {}, stopCoverage() {} }),
     diagnostics_channel: () => channels.binding,
-    sqlite: () => createSqliteBinding(rt, channels),
+    sqlite: () => lazy<typeof Sqlite>('sqlite').createSqliteBinding(rt, channels),
     blob: createBlobBinding,
-    udp_wrap: () => createUdpBinding(streams),
+    udp_wrap: () => lazy<typeof Udp>('udp').createUdpBinding(streams),
     http2: () => http2().http2,
     stream_pipe: () => http2().streamPipe,
     // --- node tls (begin) ---
-    tls_wrap: () => createTlsWrapBinding(streams),
+    tls_wrap: () => lazy<typeof Tls>('tls').createTlsWrapBinding(streams),
     // --- node tls (end) ---
     js_stream: () => ({
       JSStream: class JSStream {

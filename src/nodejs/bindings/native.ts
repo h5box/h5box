@@ -24,7 +24,7 @@ import { K } from '../../shared/kcalls.ts';
 import { Mem } from '../../runtime/mem.ts';
 import { createWaliSyscalls, type WaliImpl } from '../../runtime/wali/syscalls.ts';
 import type { Runtime } from '../runtime.ts';
-import { libNative } from '../lib.ts';
+import { haveNative, libNative } from '../lib.ts';
 import { encodeString } from './buffer.ts';
 
 const ENOMEM = -12;
@@ -248,14 +248,6 @@ const callbacks: Record<string, Fn> = {};
 /** Registers callbacks the library makes into a binding (it may be instantiated before the binding loads). */
 export function setCallbacks(fns: Record<string, Fn>): void {
   Object.assign(callbacks, fns);
-}
-
-/** The SQLite release in the library (build-node-native.sh): process.versions.sqlite. */
-export const SQLITE_VERSION = '3.54.1';
-
-/** Whether this runtime was built with the library. */
-export function haveNative(): boolean {
-  return libNative !== null;
 }
 
 /** Tells the kernel the library's memory is about to be `bytes` (kernel/limits.ts); negative: refused. */

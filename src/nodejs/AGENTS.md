@@ -10,6 +10,9 @@
 - 构建：`node tools/nodejs/build.mjs` → `demo/apps/node.jsexe`（不入库，固定 Node v26.13.1 源码包）
   和 `npm.tar.gz`（同一发布版的 npm，镜像用）。文件 = 程序 + `//h5box:data` 行 + Node 的 lib/
   （数据，引擎不解析，`lib.ts` 建索引；公共内置模块的条目头带尾调用的位置；有原生库时它是最后一条）；两个产物都逐字节可复现。
+  启动用不到的绑定模块（`lazy.ts` 的 `LAZY_MODULES` 表）不进程序：build.mjs 把它们连同只有它们用的代码打成 CommonJS
+  模块放在数据段最前（`h5box:module/<名>`），绑定第一次被要时经同一个 `compile` 编译；它们用到的程序自己的模块由
+  构建交给它们（`H5BOX_MAIN_MODULES`）。程序自己引用了表里的模块，构建就报错。
 - 调用栈：`stack.ts` 让 Firefox、WebKit 里的 `err.stack`、`Error.captureStackTrace`、`prepareStackTrace`
   与 V8 同形（V8 里什么都不装）；设计与取舍见 architecture.md“与 V8 相容的调用栈”。
 - 替身：`standins.cjs`（三张表，不打进产物）由 `tools/mkrootfs.mjs` 装进镜像的 `/usr/lib/h5box/`：
@@ -46,6 +49,8 @@ src/nodejs/
 ├── main.ts / bootstrap.ts  启动：取宿主原语、建 process 对象、跑 Node 的 bootstrap 与主脚本
 ├── host.ts                 取下宿主的 Web 原语后删掉非 ECMAScript 全局
 ├── lib.ts                  Node lib/ 的源码：文件尾部的数据段切片，按需编译
+├── lazy.ts                 启动用不到的绑定模块（LAZY_MODULES）：第一次用到时编译
+│                           禁：在程序里直接 import 表里的模块（要经 lazy()），也别手写个别的例外
 │                           禁：手改 lib/（build.mjs 只做机械变换：esbuild 降级、await 改写），缺的在绑定里补
 ├── stack.ts                非 V8 引擎里与 V8 相容的调用栈：解析引擎的栈、CallSite、内置模块的编译
 ├── asynccontext.ts         AsyncLocalStorage 的帧：绑定、带帧的 then、改写后 await 的钩子
