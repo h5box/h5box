@@ -284,6 +284,8 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
   字体缓存做不出来的镜像不进缓存，浏览器留的代表用例按名字挑（[tasks/test-diet.md](tasks/test-diet.md)）。
   回归脚本那份留下的：只改显示时集成一道仍选 72 个文件（选择器把 Node 宿主按需载入显示的动态导入算成每个测试的依赖），
   写成任务书 [tasks/regress-lazy-display.md](tasks/regress-lazy-display.md)，11-27 交给队友 A。
+- 两份新任务书（11-27，各交一个云端会话）：盒里 Node.js 的绑定第一次用到才编译（[tasks/node-lazy-bindings.md](tasks/node-lazy-bindings.md)，
+  process-start.md 的“丁”）；文件管理器做成内置的应用包，连带第 5 步页面接口里的 `files`（[tasks/file-manager-app.md](tasks/file-manager-app.md)）。
 - frame 模式下键盘交接在负载下丢键（Firefox 的 webwin 4 次、Chromium 的 foot 1 次）：查清修掉（11-27，7002b50 合入，门槛全过）。
   同源网页窗口的页面没键盘时根元素设 `inert`，嵌入方一侧给每次聚焦记纪元号、等 Firefox 的 `activeElement` 真成了 iframe 再还，
   frame 一侧认出 Chromium 的两种乱序（[desktop.md](desktop.md) 网页窗口“键盘交接”，[testing.md](testing.md) 偶发清单）。
