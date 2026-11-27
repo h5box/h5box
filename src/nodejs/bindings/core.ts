@@ -4,6 +4,7 @@
 
 import * as A from '../../shared/abi.ts';
 import { K } from '../../shared/kcalls.ts';
+import { setBasePromiseThen } from '../asynccontext.ts';
 import { originalColumn } from '../edits.ts';
 import { CJS_WRAPPER, EXIT, NODE_VERSION_STRING, type AnyObject, type Binding, type Runtime } from '../runtime.ts';
 import { errorAdopter, setPrepareStackTraceCallback } from '../stack.ts';
@@ -17,6 +18,7 @@ import { errmessage, errname } from '../uv.ts';
 const NativeProxy = Proxy;
 const NativePromise = Promise;
 const nativeThen = Promise.prototype.then;
+const nativeResolve = Promise.resolve;
 const isProtoOf = Function.prototype.call.bind(Object.prototype.isPrototypeOf) as (proto: object, v: unknown) => boolean;
 const sabGrowable = Object.getOwnPropertyDescriptor(SharedArrayBuffer.prototype, 'growable')?.get;
 
@@ -46,6 +48,42 @@ function settleTracker(tracker: PromiseTracker, state: 1 | 2, val: unknown): voi
   }
 }
 
+function settleFromValue(
+  tracker: PromiseTracker,
+  v: unknown,
+  self: Promise<unknown> | undefined,
+  enqueueMicrotask: (cb: () => void) => void,
+): void {
+  if (self !== undefined && v === self) {
+    // Self-resolution rejects in the engine; onRejection records it if unhandled.
+    return;
+  }
+  if (v === null || (typeof v !== 'object' && typeof v !== 'function')) {
+    settleTracker(tracker, 1, v);
+    return;
+  }
+  const vt = promiseTrackers.get(v);
+  if (vt !== undefined) {
+    if (vt.record[0] !== 0) {
+      const st = vt.record[0];
+      const val = vt.record[1];
+      enqueueMicrotask(() => settleTracker(tracker, st, val));
+    } else {
+      (vt.waiters ??= []).push((st, val) => enqueueMicrotask(() => settleTracker(tracker, st, val)));
+    }
+  } else if (isNativePromise(v)) {
+    // Untracked native promise (e.g. from an async function): resolve(v) already handles v,
+    // so attaching nativeThen on v does not suppress unhandledRejection on p.
+    nativeThen.call(
+      v,
+      (val: unknown) => settleTracker(tracker, 1, val),
+      (err: unknown) => settleTracker(tracker, 2, err),
+    );
+  } else if (!proxyDetails.has(v) && !('then' in v)) {
+    settleTracker(tracker, 1, v);
+  }
+}
+
 function recordPromiseRejection(promise: Promise<unknown>, reason: unknown): void {
   if (promise === null || typeof promise !== 'object') return;
   const tracker = promiseTrackers.get(promise);
@@ -57,6 +95,8 @@ function recordPromiseRejection(promise: Promise<unknown>, reason: unknown): voi
  * Wraps globalThis.Proxy and globalThis.Promise so util.types.isProxy(), getProxyDetails() and
  * getPromiseDetails() work without V8 C++ hooks. Called after internal proxies (env, cli) and
  * before primordials so lib/'s SafePromise / PromiseResolve / PromiseReject are tracked too.
+ * NativePromise.prototype.constructor is intentionally left untouched so V8's PromiseSpeciesProtector
+ * stays intact and zero-cost async stack traces across `await` continue to work.
  */
 export function installIntrospection(enqueueMicrotask: (cb: () => void) => void): void {
   if (introspectionInstalled) return;
@@ -108,32 +148,7 @@ export function installIntrospection(enqueueMicrotask: (cb: () => void) => void)
             const wrapResolve = (v: unknown) => {
               if (!settled) {
                 settled = true;
-                if (self !== undefined && v === self) {
-                  // Self-resolution rejects in the engine; onRejection records it if unhandled.
-                } else if (v === null || (typeof v !== 'object' && typeof v !== 'function')) {
-                  settleTracker(tracker, 1, v);
-                } else {
-                  const vt = promiseTrackers.get(v);
-                  if (vt !== undefined) {
-                    if (vt.record[0] !== 0) {
-                      const st = vt.record[0];
-                      const val = vt.record[1];
-                      enqueueMicrotask(() => settleTracker(tracker, st, val));
-                    } else {
-                      (vt.waiters ??= []).push((st, val) => enqueueMicrotask(() => settleTracker(tracker, st, val)));
-                    }
-                  } else if (isNativePromise(v)) {
-                    // Untracked native promise (e.g. from an async function): resolve(v) already handles v,
-                    // so attaching nativeThen on v does not suppress unhandledRejection on p.
-                    nativeThen.call(
-                      v,
-                      (val: unknown) => settleTracker(tracker, 1, val),
-                      (err: unknown) => settleTracker(tracker, 2, err),
-                    );
-                  } else if (!proxyDetails.has(v) && !('then' in v)) {
-                    settleTracker(tracker, 1, v);
-                  }
-                }
+                settleFromValue(tracker, v, self, enqueueMicrotask);
               }
               return resolve(v);
             };
@@ -162,12 +177,79 @@ export function installIntrospection(enqueueMicrotask: (cb: () => void) => void)
       return p;
     },
   });
-  Object.defineProperty(NativePromise.prototype, 'constructor', {
-    value: TrackedPromise,
+
+  // Preserve Promise.resolve(p) === p while NativePromise.prototype.constructor remains NativePromise.
+  const trackedResolve = function resolve(this: unknown, value: unknown) {
+    if (
+      (this === TrackedPromise || this === NativePromise) &&
+      isNativePromise(value) &&
+      (value as { constructor?: unknown }).constructor === NativePromise
+    ) {
+      return value;
+    }
+    return nativeResolve.call(this === NativePromise ? TrackedPromise : this, value);
+  };
+  Object.defineProperty(trackedResolve, 'name', { value: 'resolve', configurable: true });
+  Object.defineProperty(NativePromise, 'resolve', {
+    value: trackedResolve,
     writable: true,
     enumerable: false,
     configurable: true,
   });
+
+  // Track chained promises created via .then()/.catch()/.finally() underneath asynccontext.ts.
+  const callNativeThen = Function.prototype.call.bind(nativeThen) as (p: unknown, a?: unknown, b?: unknown) => Promise<unknown>;
+  const trackedThen = {
+    then(this: Promise<unknown>, onFulfilled?: unknown, onRejected?: unknown) {
+      if (!isNativePromise(this)) return callNativeThen(this, onFulfilled, onRejected);
+      const tracker: PromiseTracker = { record: [0], waiters: null };
+      let out: Promise<unknown> | undefined;
+      const ful =
+        typeof onFulfilled === 'function'
+          ? (v: unknown) => {
+              try {
+                const r = (onFulfilled as (x: unknown) => unknown)(v);
+                settleFromValue(tracker, r, out, enqueueMicrotask);
+                return r;
+              } catch (err) {
+                settleTracker(tracker, 2, err);
+                throw err;
+              }
+            }
+          : onFulfilled;
+      const rej =
+        typeof onRejected === 'function'
+          ? (e: unknown) => {
+              try {
+                const r = (onRejected as (x: unknown) => unknown)(e);
+                settleFromValue(tracker, r, out, enqueueMicrotask);
+                return r;
+              } catch (err) {
+                settleTracker(tracker, 2, err);
+                throw err;
+              }
+            }
+          : onRejected;
+      out = callNativeThen(this, ful, rej);
+      if (out !== null && typeof out === 'object') promiseTrackers.set(out, tracker);
+      if (typeof onFulfilled !== 'function' || typeof onRejected !== 'function') {
+        const src = promiseTrackers.get(this);
+        if (src !== undefined) {
+          const pass = (st: 1 | 2, val: unknown) => {
+            if ((st === 1 && typeof onFulfilled !== 'function') || (st === 2 && typeof onRejected !== 'function')) {
+              enqueueMicrotask(() => settleTracker(tracker, st, val));
+            }
+          };
+          if (src.record[0] !== 0) pass(src.record[0], src.record[1]);
+          else (src.waiters ??= []).push(pass);
+        }
+      }
+      return out;
+    },
+  }.then as typeof nativeThen;
+  Object.defineProperty(trackedThen, 'toString', { value: () => 'function then() { [native code] }' });
+  setBasePromiseThen(trackedThen);
+
   Object.defineProperty(globalThis, 'Promise', { value: TrackedPromise, writable: true, enumerable: false, configurable: true });
 }
 
