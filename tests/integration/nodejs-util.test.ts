@@ -53,6 +53,23 @@ describe('Node.js util, types and introspection bindings', { skip }, () => {
     assert.equal(await run(['-e', code]), 'ok\n');
   });
 
+  it('gives the wrapped global Proxy the shape of the engine\'s (Function.prototype.toString aside)', async () => {
+    // The same probe here (the engine's Proxy) and in the box (core.ts installIntrospection's wrapper).
+    const probe = `
+      const thrown = (f) => { try { f(); return 'no error'; } catch (e) { return e.constructor.name + ': ' + e.message; } };
+      const r = Proxy.revocable({ a: 1 }, {});
+      const before = r.proxy.a;
+      r.revoke();
+      return {
+        name: Proxy.name, length: Proxy.length, prototype: 'prototype' in Proxy, own: Object.getOwnPropertyNames(Proxy).sort(),
+        call: thrown(() => Proxy({}, {})), target: thrown(() => new Proxy(1, {})),
+        revocable: [Proxy.revocable.name, Proxy.revocable.length, Object.keys(r), before, thrown(() => r.proxy.a)],
+        extend: thrown(() => class extends Proxy {}),
+      };`;
+    const engine = JSON.stringify(new Function(probe)());
+    assert.equal(await run(['-e', `console.log(JSON.stringify((() => {${probe}})()))`]), engine + '\n');
+  });
+
   it("leaves the program's promises native and tracks lib/'s (webstreams ask theirs whether they are pending)", async () => {
     const code = `
       const assert = require('node:assert');

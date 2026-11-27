@@ -35,6 +35,7 @@ h5box-apps-@VERSION@-source/
 | `sqlite3.wasm` | sqlite、linenoise、wali-musl | `h5box/toolchain-1578a8d.tar.gz` |
 | `node-native.wasmlib` | mbedtls、brotli、zstd、nghttp2、sqlite、wali-musl | `h5box/toolchain-1578a8d.tar.gz` |
 | `node.jsexe` | nodejs、以及 `h5box/h5box-@NODE_COMMIT@.tar.gz` | —（`npm run build:node`） |
+| `node-amaro.js` | nodejs（deps/amaro） | —（`npm run build:node`） |
 | `npm.tar.gz` | nodejs（deps/npm） | —（`npm run build:node`） |
 | `ffmpeg.wasm` | ffmpeg、openh264、libvpx、opus、libogg、libvorbis、lame、libwebp、dav1d、zlib、llvm、wali-musl | `h5box/toolchain-de5af0a.tar.gz` |
 | `coreutils.wasm` | coreutils、wali-musl | `h5box/toolchain-ff4f2ae.tar.gz` |

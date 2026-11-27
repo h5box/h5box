@@ -36,10 +36,11 @@
    改用引擎的 `Function` 构造器只解析。vm 的上下文只回退到 ECMAScript 的全局（`LANGUAGE_GLOBALS`），没有把宿主的对象交出去；
    新加的全局 `__h5box_vm_hoist` 不可枚举，与 `__h5box_ac` 同类。
 4. amaro（74c3aca）：放在数据段时内核把整个运行时发给每个 node 进程与线程的 Worker，各存一份。改成放在文件尾段，第一次擦类型时
-   经 `/proc/self/exe` 读（`lib.ts` 的 `libSource`，内核 loader 的 `SCRIPT_TAIL_MARKER`）。数字见下表。
+   经 `/proc/self/exe` 读（`lib.ts` 的 `libSource`，内核 loader 的 `SCRIPT_TAIL_MARKER`）。数字见下表。合入后改为单独的文件
+   `node-amaro.js`（镜像的 `/usr/lib/h5box/`，`lib.ts` 的 `LIB_FILES`）：尾段仍随 `node.jsexe` 整份下载，见下一段；内核不再认尾段。
 5. block_list、webstorage 两个绑定进 `LAZY_MODULES`（启动用不到，程序少约 11 KB）。
 
-仍有的差别（status.md 的已知限制里各有一句）：程序自建的 promise 在 `util.inspect` 里显示 `<pending>`；全局 `Proxy` 包了一层，新建代理慢约 10 倍（30 万个 20 → 240 ms，几乎全在 WeakMap 的写入：只写 WeakMap 不包也要约 200 ms），`Function.prototype.toString.call(Proxy)` 不带名字；`--abort-on-uncaught-exception` 以 SIGABRT 结束（原生 x64 是 SIGTRAP）；首次运行 node 仍整份读 `node.jsexe`（尾段也下载，约多 1.3 MiB 压缩后的块）。
+仍有的差别（status.md 的已知限制里各有一句）：程序自建的 promise 在 `util.inspect` 里显示 `<pending>`；全局 `Proxy` 包了一层，新建代理慢约 10 倍（30 万个 20 → 240 ms，几乎全在 WeakMap 的写入：只写 WeakMap 不包也要约 200 ms），`Function.prototype.toString.call(Proxy)` 不带名字；`--abort-on-uncaught-exception` 以 SIGABRT 结束（原生 x64 是 SIGTRAP）；尾段时首次运行 node 下载整个 `node.jsexe` 连同尾段：镜像里的文件第一次用时整份读进内存（`memfs.ts` 的 `load()`），内核只读程序部分也省不下（试过）。实测（Node 宿主，记 HTTP 区间请求的服务器，busybox + node 的镜像）第一次 `node -e 0` 取 2,482,365 字节（63a3f40）→ 3,883,857（34d9e51，多 1,401,492）；amaro 单独成文件后 2,533,126（比 63a3f40 多 50,761：misc 道别的代码让 `node.jsexe` 大 44 KB，它的最后一块与 amaro 的开头同块；`standins.*` 排到 amaro 之后、多一块 9,526），第一次跑 `.ts` 再取 1,351,044。
 
 **amaro 每进程的代价**（工作站，Chromium 153，`bench.mjs` 照 `tests/e2e/nodejs-bench.mjs` 的量法：演示页，各变体交替、每轮新开浏览器；
 空闲的 node 进程与线程在 GC 之后的堆，经 CDP；墙上 ms 取各轮中位数）：
@@ -52,7 +53,7 @@
 | 依次起 10 个线程 | 540 | 587 | 556 |
 | 跑一个 `.ts` 小脚本 | 不支持 | 104 | 100 |
 
-`node.jsexe` 12,009,503 B（main 8,156,622 B，+3.67 MiB），gzip −9 后 3,827,200 B（+1.33 MiB）；尾段 3,795,396 B 只在第一次擦类型时读。
+`node.jsexe` 12,009,503 B（main 8,156,622 B，+3.67 MiB），gzip −9 后 3,827,200 B（+1.33 MiB）；尾段 3,795,396 B 只在第一次擦类型时读（现为单独的 `node-amaro.js`，3.8 MB）。
 许可：amaro 1.1.11 为 MIT（`deps/amaro/LICENSE.md`：“Copyright (c) Marco Ippolito and Amaro contributors”），其中 swc 的
 `@swc/wasm-typescript` 1.15.43 为 Apache-2.0（`deps/amaro/dist/LICENSE`：“Copyright 2024 SWC contributors. Licensed under the Apache License,
 Version 2.0”，没有 NOTICE 文件）；两段都取自 Node 的 LICENSE 写进 `node.jsexe` 文件头，发版的第三方清单跟着记。

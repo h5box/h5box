@@ -33,7 +33,7 @@
   CSP 限定；frame 页带 DIP（Chromium 137 起嵌入页不必隔离）；起不来 `ETIMEDOUT`，被嵌入页 CSP 拦下 `EACCES`，frame 没了 `EIO`。
 - 精简 box（`docs/lite.md`、`src/lite/`）：没有共享内存时 `boot({ fallback: 'lite' })` 给 `LiteBox`（看 `mode`）：
   just-bash 加内存文件，在专用 Worker 里（跨源时从 blob: 起）；能挂页面给的目录（`lite/dirfs.ts`）、认 `#!`；要内核的接口报 `EOPNOTSUPP`。
-- Node.js（`src/nodejs/`）：`npm run build:node` 生成 `node.jsexe`、`npm.tar.gz`；默认关（`jsExecutables`）。
+- Node.js（`src/nodejs/`）：`npm run build:node` 生成 `node.jsexe` 等 3 个文件；默认关（`jsExecutables`）。
 - 镜像（`fs/image.ts`，`.h5img` 版本 3：每块带 SHA-256）：`boot({ rootfs, rootfsSha256 })` 按嵌入方给的摘要
   核对读到的每个字节；`tools/mkrootfs.mjs` 打（`--programs`、`--wheels` 按清单带依赖，`--extra` 放文件，`docs/images.md`）。
 - 用户态：默认 BusyBox（`/bin/sh` 是 ash，自带 `/bin/toolbox <applet>`）；GNU 工具、rg、fd 等按需下载（登记表

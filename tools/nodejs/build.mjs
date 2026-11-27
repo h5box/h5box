@@ -21,7 +21,7 @@ import * as esbuild from 'esbuild';
 import { MAY_AWAIT, awaitEdits } from '../../src/nodejs/bindings/awaits.ts';
 import { applyEdits } from '../../src/nodejs/edits.ts';
 import { LAZY_MODULES, MAIN_MODULE, START_MODULES } from '../../src/nodejs/lazy.ts';
-import { MODULE_ENTRY, NATIVE_ENTRY, TAIL_ENTRY } from '../../src/nodejs/lib.ts';
+import { LIB_FILES, MODULE_ENTRY, NATIVE_ENTRY } from '../../src/nodejs/lib.ts';
 
 /** The pinned release: the active LTS line when this was written. */
 export const NODE_VERSION = '26.13.1';
@@ -32,10 +32,6 @@ const TARBALL_URL = `https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSI
 const SCRIPT_MAGIC = '//h5box:jsexe 1\n';
 /** Where its program ends and its data starts (DATA_MARKER in src/runtime/script.ts). */
 const DATA_MARKER = '\n//h5box:data\n';
-/** What follows it is not sent to each process (SCRIPT_TAIL_MARKER in src/kernel/loader.ts): read when wanted. */
-const TAIL_MARKER = '\n//h5box:tail\n';
-/** Builtins few processes use, kept in the tail: amaro (3.7 MB, TypeScript's type stripping) only for .ts files. */
-const IN_TAIL = new Set(['internal/deps/amaro/dist/index']);
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const cacheDir = path.join(root, 'node_modules/.cache/h5box-nodejs');
@@ -353,10 +349,8 @@ export async function buildNode({ out = DEFAULT_OUT, tarball, minify = true } = 
     SCRIPT_MAGIC.trimEnd(),
     `// h5box Node.js runtime (experimental), built from Node.js v${NODE_VERSION}.`,
     "// It contains emnapi (MIT licence, Copyright (c) 2021-present Toyobayashi), Node-API for addons built for WebAssembly,",
-    "// and Node.js's lib/ and some of its deps/ (acorn, amaro, minimatch, undici), under these terms:",
+    "// and Node.js's lib/ and some of its deps/ (acorn, minimatch, undici), under these terms:",
     ...nodeLicense.split('\n').map((l) => `// ${l}`.trimEnd()),
-    ...depNotice(license, 'amaro').map((l) => `// ${l}`.trimEnd()),
-    ...depNotice(license, 'swc', 'deps/amaro/dist').map((l) => `// ${l}`.trimEnd()),
     // src/nodejs/bindings/wasi.ts follows uvwasi, which Node.js bundles for node:wasi.
     '// Its WASI binding follows uvwasi (MIT licence, Copyright (c) 2019 Colin Ihrig and Contributors).',
     ...(nativeLib ? [NATIVE_NOTE, ...['zstd', 'nghttp2'].flatMap((dep) => depNotice(license, dep)).map((l) => `// ${l}`.trimEnd())] : []),
@@ -372,23 +366,13 @@ export async function buildNode({ out = DEFAULT_OUT, tarball, minify = true } = 
   const withAwaitsRewritten = (source) =>
     MAY_AWAIT.test(source) ? applyEdits(source, awaitEdits(source, acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'script' }), walk)) : source;
   const entry = ([id, original]) => {
-    // amaro is one generated bundle without awaits of the program's; acorn would take seconds over it.
-    const source = IN_TAIL.has(id) ? original : withAwaitsRewritten(original);
+    const source = withAwaitsRewritten(original);
     const tailCalls = id.startsWith('internal/') ? '' : tailCallEdits(source, acorn, walk);
     return `${id} ${source.length}${tailCalls ? ` ${tailCalls}` : ''}\n${source}`;
   };
-  const tail = Object.entries(sources).filter(([id]) => IN_TAIL.has(id)).map(entry);
-  // Where each entry of the tail starts, in bytes from the end of the file (src/nodejs/lib.ts).
-  const fromEnd = [];
-  for (let i = tail.length - 1, bytes = 0; i >= 0; i--) {
-    bytes += Buffer.byteLength(tail[i]);
-    fromEnd.unshift(`${tail[i].slice(0, tail[i].indexOf(' '))} ${bytes}`);
-  }
-  const index = fromEnd.join('\n');
   const lib = [
     ...modules.map(([name, source]) => `${MODULE_ENTRY}${name} ${source.length}\n${source}`),
-    ...Object.entries(sources).filter(([id]) => !IN_TAIL.has(id)).map(entry),
-    ...(tail.length ? [`${TAIL_ENTRY} ${index.length}\n${index}`] : []),
+    ...Object.entries(sources).filter(([id]) => !(id in LIB_FILES)).map(entry),
   ].join('');
   // --- node tls (begin) ---
   // The native library (Mbed TLS, Brotli, Zstandard, nghttp2, SQLite: tools/toolchain/build-node-native.sh), base64,
@@ -396,8 +380,21 @@ export async function buildNode({ out = DEFAULT_OUT, tarball, minify = true } = 
   // hashes, HMAC, KDFs and random numbers, and there is no TLS, Brotli, Zstandard, HTTP/2 or node:sqlite.
   const data = nativeLib ? `${lib}${nativeEntry(nativeLib)}` : lib;
   // --- node tls (end) ---
-  const rest = tail.length ? `${TAIL_MARKER}${tail.join('')}` : '';
-  fs.writeFileSync(out, `${header}${program}//# sourceURL=h5box:node${DATA_MARKER}${data}${rest}`, { mode: 0o755 });
+  fs.writeFileSync(out, `${header}${program}//# sourceURL=h5box:node${DATA_MARKER}${data}`, { mode: 0o755 });
+  // Builtins few processes use, each in a file of its own next to the runtime (src/nodejs/lib.ts LIB_FILES), as is
+  // (amaro: one generated bundle without awaits of the program's), with its terms: TypeScript's type stripping.
+  const notices = {
+    'internal/deps/amaro/dist/index': [
+      `amaro ${amaroVersion} (TypeScript's type stripping), with swc's @swc/wasm-typescript in it. amaro:`,
+      ...depNotice(license, 'amaro'),
+      'swc:',
+      ...depNotice(license, 'swc', 'deps/amaro/dist'),
+    ],
+  };
+  for (const [id, file] of Object.entries(LIB_FILES)) {
+    const head = [`h5box Node.js runtime: its builtin ${id}, from Node.js v${NODE_VERSION}; read when wanted.`, ...notices[id]];
+    fs.writeFileSync(path.join(path.dirname(out), file), `${head.map((l) => `// ${l}`.trimEnd()).join('\n')}\n${sources[id]}`);
+  }
   return { out, bytes: fs.statSync(out).size, builtins: Object.keys(sources).length };
 }
 

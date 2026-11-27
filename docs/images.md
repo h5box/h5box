@@ -69,6 +69,8 @@ Portal 预览页）写得到，改了它们，以后起的 box 就会跑被改�
 **名字就是程序目录里文件名去掉扩展名**：`node`（`node.jsexe`）、`npm`（`npm.tar.gz`）、`python3`（`python3.wasm`）、
 `python3-lib`、`git`、`git-remote-http`、`busybox`、`bash`、`curl`、`ca-certificates`（`.crt`）、`tlsproxy`、`tzdata`、
 `file-magic`……认的扩展名是 `.wasm`、`.jsexe`、`.tar.gz`、`.crt`（`node-native.wasmlib` 只是构建 `node.jsexe` 的输入，不算）。
+`node.jsexe` 旁边的 `node-amaro.js`（`npm run build:node` 一起生成）随 node 进镜像，放 `/usr/lib/h5box/`（不在 require 的路径上）：
+可选，只有直接跑 `.ts` 才要（擦类型的 amaro，3.7 MB），没有它跑 `.ts` 报 `ERR_NO_TYPESCRIPT`，别的照常；不跑 `.ts` 的 box 不下载它。
 写了目录里没有的名字报错，并按字母序列出目录里有的。不用 `tools/userland.mjs` 登记表的条目做名字：登记表只管按需的 GNU
 工具，git、Python、Node.js 都不在里面；文件名对谁都一样，`ls` 一下就知道有哪些。
 
@@ -158,7 +160,7 @@ node tools/mkrootfs.mjs box.h5img --apps h5box-apps-0.1.0 --programs node,npm
 # sha256 aec4cde1…（64 个十六进制数字，随目录里的文件而定）
 ```
 
-- 带上了 `node.jsexe`、`npm.tar.gz` 和 `ca-certificates.crt`（node 想要）。内容 22.8 MiB，镜像 5.8 MiB（6,054,382 字节，
+- 带上了 `node.jsexe`（目录里有 `node-amaro.js` 就连它）、`npm.tar.gz` 和 `ca-certificates.crt`（node 想要）。内容 22.8 MiB，镜像 5.8 MiB（6,054,382 字节，
   版本 3 的块表比 v0.1.0 打的多约 3 KiB），打一次约 2 秒；box 按块按需下载，用不到的不下。
 - box 里的命令：`/usr/bin` 下 `node`、`npm`、`npx`，以及给模型的提示桩（`sudo`、`apt`、`apt-get`、`apt-cache`、`aptitude`、
   `yum`、`dnf`、`apk`、`pacman`、`zypper`、`brew`、`snap`、`docker`、`docker-compose`、`podman`、`systemctl`、`service`）；
