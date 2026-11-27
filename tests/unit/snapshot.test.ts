@@ -319,6 +319,24 @@ describe('snapshots', () => {
     }
   });
 
+  it('keeps names that are not UTF-8 (PEP 383 escapes) apart, in place and in an exported layer', async () => {
+    const k = await booted();
+    const snaps = new Snapshots(k);
+    // Bytes 0xff and 0xfe, and a real U+FFFD: three names, as on Linux.
+    for (const name of ['raw\udcff', 'raw\udcfe', 'raw\ufffd']) k.writeFile(`/root/${name}`, name);
+    k.symlink('to\udc80', '/root/link\udc81');
+    const info = snaps.take();
+    const tree = await listing(k, false);
+    assert.equal(tree.filter((l) => l.startsWith('/root/raw')).length, 3);
+    k.writeFile('/root/raw\udcff', 'changed');
+    await snaps.restore(info.id);
+    assert.deepEqual(await listing(k, false), tree);
+    const out = await snaps.export(info.id, { compress: false });
+    const k2 = await booted();
+    await mountImage(k2, out.blob);
+    assert.deepEqual(await listing(k2, false), tree);
+  });
+
   it('writes a box booted from a snapshot as one layer over the image (what came from the first layer included)', async () => {
     seed = 4242;
     const k = await booted();

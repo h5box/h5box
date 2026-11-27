@@ -5,6 +5,8 @@ import * as A from '../../shared/abi.ts';
 import { E, KError } from '../../shared/errno.ts';
 import { K } from '../../shared/kcalls.ts';
 import type { Kernel } from '../kernel.ts';
+import { PipeEnd } from '../pipe.ts';
+import { sleepOn } from '../wait.ts';
 
 /** MAX_RW_COUNT: the most one call transfers. */
 const MAX_RW_COUNT = 0x7ffff000;
@@ -95,5 +97,93 @@ export function installCopyFileRangeSyscall(k: Kernel): void {
     if (offIn === null) input.pos = inPos;
     if (offOut === null) output.pos = outPos;
     return { n: done, offIn: inPos, offOut: outPos };
+  };
+}
+
+export function installSpliceSyscall(k: Kernel): void {
+  // Moves bytes between a pipe and another descriptor (file or another pipe).
+  // A null offset on a non-pipe uses and advances its position; a non-null
+  // offset on a pipe is ESPIPE. Returns { n, offIn, offOut }. Like Linux, it
+  // waits for data in an input pipe and room in an output pipe before taking
+  // anything, so an interrupted or refused call leaves the input pipe as it was.
+  k.handlers[K.splice] = async (
+    task,
+    inFd: number,
+    offIn: number | null,
+    outFd: number,
+    offOut: number | null,
+    count: number,
+    flags: number,
+  ) => {
+    const want = Math.min(count >>> 0, MAX_RW_COUNT, CHUNK);
+    if (want === 0) return { n: 0, offIn, offOut };
+    if (flags & ~(A.SPLICE_F_MOVE | A.SPLICE_F_NONBLOCK | A.SPLICE_F_MORE | A.SPLICE_F_GIFT)) throw new KError(E.INVAL);
+    const fds = task.proc.fds;
+    const input = fds.get(inFd);
+    const output = fds.get(outFd);
+    if (!input.readable || !output.writable) throw new KError(E.BADF);
+    const inPipe = input instanceof PipeEnd ? input.pipe : null;
+    const outPipe = output instanceof PipeEnd ? output.pipe : null;
+    if (!inPipe && !outPipe) throw new KError(E.INVAL);
+    if ((inPipe && offIn !== null) || (outPipe && offOut !== null)) throw new KError(E.SPIPE);
+    if (inPipe && inPipe === outPipe) throw new KError(E.INVAL);
+    if (output.flags & A.O_APPEND) throw new KError(E.INVAL);
+    if (input.inode?.isDir || output.inode?.isDir) throw new KError(E.INVAL);
+    if ((offIn !== null && offIn < 0) || (offOut !== null && offOut < 0)) throw new KError(E.INVAL);
+    let inPos = offIn ?? input.pos;
+    let outPos = offOut ?? output.pos;
+    const none = { n: 0, offIn: inPos, offOut: outPos };
+
+    const nonblock = (flags & A.SPLICE_F_NONBLOCK) !== 0;
+    for (;;) {
+      if (inPipe && inPipe.available === 0) {
+        if (inPipe.writers === 0) return none;
+        if (nonblock || input.nonblock) throw new KError(E.AGAIN);
+        await sleepOn(task, inPipe.readWait);
+        continue;
+      }
+      if (outPipe) {
+        if (outPipe.readers === 0) {
+          k.sendSignalToTask(task, A.SIG.PIPE);
+          throw new KError(E.PIPE);
+        }
+        if (outPipe.space === 0) {
+          if (nonblock || output.nonblock) throw new KError(E.AGAIN);
+          await sleepOn(task, outPipe.writeWait);
+          continue;
+        }
+      }
+      break;
+    }
+
+    let n: number;
+    if (inPipe && outPipe) {
+      // No await between taking and putting: nothing else can fill the room seen above.
+      n = outPipe.put(inPipe.take(Math.min(want, outPipe.space)));
+      inPipe.writeWait.wake();
+      outPipe.readWait.wake();
+    } else if (inPipe) {
+      // Take only what the output accepts (RLIMIT_FSIZE), before the write can wait.
+      const seek = offOut !== null || output.inode?.isRegular;
+      const data = k.limits.fitWrite(task, output, seek ? outPos : -1, inPipe.peek(want));
+      inPipe.take(data.byteLength);
+      inPipe.writeWait.wake();
+      n = seek ? await output.pwriteAsync(data, outPos) : await output.write(task, data);
+    } else {
+      const room = Math.min(want, outPipe!.space);
+      const data = offIn !== null || input.inode?.isRegular ? await input.preadAsync(room, inPos) : await input.read(task, room);
+      if (data.byteLength === 0) return none;
+      n = await output.write(task, data);
+    }
+
+    if (!inPipe) {
+      inPos += n;
+      if (offIn === null && input.inode?.isRegular) input.pos = inPos;
+    }
+    if (!outPipe) {
+      outPos += n;
+      if (offOut === null && output.inode?.isRegular) output.pos = outPos;
+    }
+    return { n, offIn: inPos, offOut: outPos };
   };
 }

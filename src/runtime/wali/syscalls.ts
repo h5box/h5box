@@ -7,7 +7,7 @@
 import * as A from '../../shared/abi.ts';
 import { MAX_IO_BYTES, hostNow, type SyscallClient } from '../../shared/channel.ts';
 import type { KValue } from '../../shared/codec.ts';
-import { utf8Encode } from '../../shared/codec.ts';
+import { encodeOsBytes, utf8Encode } from '../../shared/codec.ts';
 import { E } from '../../shared/errno.ts';
 import { K, unpackStat, type KDirent, type KFlock, type KStat } from '../../shared/kcalls.ts';
 import type { Mem } from '../mem.ts';
@@ -166,6 +166,9 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
     return done;
   };
 
+  const IOV_MAX = 1024;
+  const SSIZE_MAX = 0x7fffffff;
+
   const iovecs = (iov: number, cnt: number): { base: number; len: number }[] => {
     const out: { base: number; len: number }[] = [];
     for (let i = 0; i < cnt; i++) {
@@ -176,11 +179,36 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
     return out;
   };
 
-  const readv = (fd: number, iov: number, cnt: number): number => {
-    const vecs = iovecs(iov, cnt);
+  /** Reads and validates an iovec array for readv/writev/preadv/pwritev; null on EINVAL. */
+  const readIovecs = (iov: number, cnt: number): { vecs: { base: number; len: number }[]; total: number } | null => {
+    if (cnt < 0 || cnt > IOV_MAX) return null;
+    const vecs: { base: number; len: number }[] = [];
     let total = 0;
-    for (const v of vecs) total += v.len;
-    if (total === 0) return 0;
+    for (let i = 0; i < cnt; i++) {
+      const p = (iov >>> 0) + i * S.SIZEOF_IOVEC;
+      const len = mem.u32(p + 4);
+      total += len;
+      if (total > SSIZE_MAX) return null;
+      if (len > 0) vecs.push({ base: mem.u32(p), len });
+    }
+    return { vecs, total };
+  };
+
+  /** Validates fd open mode when a vectored read/write has zero total bytes. */
+  const checkFdAccess = (fd: number, forWrite: boolean): number => {
+    const fl = n(K.fcntl, fd, A.F_GETFL, 0);
+    if (fl < 0) return fl;
+    if (fl & A.O_PATH) return -E.BADF;
+    const acc = fl & A.O_ACCMODE;
+    if (forWrite ? acc === A.O_RDONLY : acc === A.O_WRONLY) return -E.BADF;
+    return 0;
+  };
+
+  const readv = (fd: number, iov: number, cnt: number): number => {
+    const parsed = readIovecs(iov, cnt);
+    if (!parsed) return -E.INVAL;
+    const { vecs, total } = parsed;
+    if (total === 0) return checkFdAccess(fd, false);
     const r = call(K.read, fd, Math.min(total, MAX_IO_BYTES));
     if (typeof r === 'number') return r;
     const data = r as Uint8Array;
@@ -195,10 +223,10 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
   };
 
   const writev = (fd: number, iov: number, cnt: number): number => {
-    const vecs = iovecs(iov, cnt);
-    let total = 0;
-    for (const v of vecs) total += v.len;
-    if (total === 0) return 0;
+    const parsed = readIovecs(iov, cnt);
+    if (!parsed) return -E.INVAL;
+    const { vecs, total } = parsed;
+    if (total === 0) return checkFdAccess(fd, true);
     if (vecs.length === 1) return write(fd, vecs[0].base, vecs[0].len);
     if (total <= IOV_GATHER_LIMIT) {
       // Gather so the write is a single, atomic kernel call.
@@ -621,10 +649,10 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
     __deinit: () => 0,
     __proc_exit: (code) => host.exit(code),
     __cl_get_argc: () => host.argv.length,
-    __cl_get_argv_len: (i) => (i >>> 0 < host.argv.length ? utf8Encode(host.argv[i]).byteLength : 0),
+    __cl_get_argv_len: (i) => (i >>> 0 < host.argv.length ? encodeOsBytes(host.argv[i]).byteLength : 0),
     __cl_copy_argv: (buf, i) => {
       if (i >>> 0 >= host.argv.length) return -1;
-      const bytes = utf8Encode(host.argv[i]);
+      const bytes = encodeOsBytes(host.argv[i]);
       mem.u8.set(bytes, buf >>> 0);
       mem.u8[(buf >>> 0) + bytes.byteLength] = 0;
       return 0;
@@ -648,8 +676,11 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
     SYS_readv: readv,
     SYS_writev: writev,
     SYS_preadv: (fd, iov, cnt, offset) => {
+      const parsed = readIovecs(iov, cnt);
+      if (!parsed) return -E.INVAL;
+      if (parsed.total === 0) return checkFdAccess(fd, false);
       let done = 0;
-      for (const v of iovecs(iov, cnt)) {
+      for (const v of parsed.vecs) {
         const r = pread(fd, v.base, v.len, offset + done);
         if (r < 0) return done > 0 ? done : r;
         done += r;
@@ -658,8 +689,11 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
       return done;
     },
     SYS_pwritev: (fd, iov, cnt, offset) => {
+      const parsed = readIovecs(iov, cnt);
+      if (!parsed) return -E.INVAL;
+      if (parsed.total === 0) return checkFdAccess(fd, true);
       let done = 0;
-      for (const v of iovecs(iov, cnt)) {
+      for (const v of parsed.vecs) {
         const r = pwrite(fd, v.base, v.len, offset + done);
         if (r < 0) return done > 0 ? done : r;
         done += r;
@@ -694,7 +728,7 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
     SYS_readlinkat: (dirfd, path, buf, size) => {
       const r = call(K.readlinkat, dirfd, str(path));
       if (typeof r === 'number') return r;
-      const bytes = utf8Encode(r as string);
+      const bytes = encodeOsBytes(r as string);
       const len = Math.min(bytes.byteLength, size >>> 0);
       mem.u8.set(bytes.subarray(0, len), buf >>> 0);
       return len;
@@ -770,16 +804,54 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
       mem.setI32((fds >>> 0) + 4, pair[1]);
       return 0;
     },
-    SYS_getxattr: () => -E.NODATA,
-    SYS_lgetxattr: () => -E.NODATA,
-    SYS_fgetxattr: () => -E.NODATA,
-    SYS_listxattr: () => 0,
-    SYS_llistxattr: () => 0,
-    SYS_flistxattr: () => 0,
-    SYS_setxattr: () => -E.OPNOTSUPP,
-    SYS_lsetxattr: () => -E.OPNOTSUPP,
-    SYS_fsetxattr: () => -E.OPNOTSUPP,
-    SYS_removexattr: () => -E.OPNOTSUPP,
+    SYS_getxattr: (path) => {
+      const r = call(K.fstatat_fixed, A.AT_FDCWD, str(path), 0);
+      return typeof r === 'number' ? r : -E.NODATA;
+    },
+    SYS_lgetxattr: (path) => {
+      const r = call(K.fstatat_fixed, A.AT_FDCWD, str(path), A.AT_SYMLINK_NOFOLLOW);
+      return typeof r === 'number' ? r : -E.NODATA;
+    },
+    SYS_fgetxattr: (fd) => {
+      const fl = n(K.fcntl, fd, A.F_GETFL, 0);
+      return fl < 0 ? fl : fl & A.O_PATH ? -E.BADF : -E.NODATA;
+    },
+    SYS_listxattr: (path) => {
+      const r = call(K.fstatat_fixed, A.AT_FDCWD, str(path), 0);
+      return typeof r === 'number' ? r : 0;
+    },
+    SYS_llistxattr: (path) => {
+      const r = call(K.fstatat_fixed, A.AT_FDCWD, str(path), A.AT_SYMLINK_NOFOLLOW);
+      return typeof r === 'number' ? r : 0;
+    },
+    SYS_flistxattr: (fd) => {
+      const fl = n(K.fcntl, fd, A.F_GETFL, 0);
+      return fl < 0 ? fl : fl & A.O_PATH ? -E.BADF : 0;
+    },
+    SYS_setxattr: (path) => {
+      const r = call(K.fstatat_fixed, A.AT_FDCWD, str(path), 0);
+      return typeof r === 'number' ? r : -E.OPNOTSUPP;
+    },
+    SYS_lsetxattr: (path) => {
+      const r = call(K.fstatat_fixed, A.AT_FDCWD, str(path), A.AT_SYMLINK_NOFOLLOW);
+      return typeof r === 'number' ? r : -E.OPNOTSUPP;
+    },
+    SYS_fsetxattr: (fd) => {
+      const fl = n(K.fcntl, fd, A.F_GETFL, 0);
+      return fl < 0 ? fl : fl & A.O_PATH ? -E.BADF : -E.OPNOTSUPP;
+    },
+    SYS_removexattr: (path) => {
+      const r = call(K.fstatat_fixed, A.AT_FDCWD, str(path), 0);
+      return typeof r === 'number' ? r : -E.NODATA;
+    },
+    SYS_lremovexattr: (path) => {
+      const r = call(K.fstatat_fixed, A.AT_FDCWD, str(path), A.AT_SYMLINK_NOFOLLOW);
+      return typeof r === 'number' ? r : -E.NODATA;
+    },
+    SYS_fremovexattr: (fd) => {
+      const fl = n(K.fcntl, fd, A.F_GETFL, 0);
+      return fl < 0 ? fl : fl & A.O_PATH ? -E.BADF : -E.NODATA;
+    },
 
     // --- polling -------------------------------------------------------------------
     SYS_poll: (fds, nfds, timeout) => poll(fds, nfds, timeout, null),
@@ -823,7 +895,7 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
       mem.refresh();
       return r;
     },
-    SYS_msync: (addr, len) => n(K.msync, addr >>> 0, len >>> 0),
+    SYS_msync: (addr, len, flags) => n(K.msync, addr >>> 0, len >>> 0, flags),
     // The break never moves: libc falls back to mmap for all allocations.
     SYS_brk: () => 0,
     SYS_mprotect: () => 0,
@@ -1199,6 +1271,18 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
     return res.n;
   };
 
+  // splice(fd_in, loff_t *off_in, fd_out, loff_t *off_out, len, flags)
+  impl.SYS_splice = (fdIn, offIn, fdOut, offOut, len, flags) => {
+    const pin = offIn >>> 0;
+    const pout = offOut >>> 0;
+    const r = call(K.splice, fdIn, pin ? mem.i64n(pin) : null, fdOut, pout ? mem.i64n(pout) : null, len >>> 0, flags >>> 0);
+    if (typeof r === 'number') return r;
+    const res = r as { n: number; offIn: number; offOut: number };
+    if (pin) mem.setI64(pin, res.offIn);
+    if (pout) mem.setI64(pout, res.offOut);
+    return res.n;
+  };
+
   // Named semaphores, which the kernel keeps (src/kernel/sys/psem.ts), for
   // the patched wali-musl (tools/toolchain/patches/wali-musl-process-shared.patch).
   // A sem_t's first int holds the value sem_open() started it with.
@@ -1266,4 +1350,5 @@ RESTARTABLE.add('SYS_waitid');
 // --- python (end) ---
 // --- kernel gaps (begin) ---
 RESTARTABLE.add('SYS_h5box_sem_wait');
+RESTARTABLE.add('SYS_splice');
 // --- kernel gaps (end) ---

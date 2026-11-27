@@ -52,7 +52,9 @@ export function installMiscSyscalls(k: Kernel): void {
     return mm.mremap(oldAddr >>> 0, oldLen >>> 0, newLen >>> 0, flags);
   };
 
-  h[K.msync] = (task, addr: number, len: number) => {
+  h[K.msync] = (task, addr: number, len: number, flags = 0) => {
+    if (flags & ~(A.MS_ASYNC | A.MS_INVALIDATE | A.MS_SYNC)) throw new KError(E.INVAL);
+    if (flags & A.MS_ASYNC && flags & A.MS_SYNC) throw new KError(E.INVAL);
     const mm = task.proc.mm;
     if (mm) mm.msync(addr >>> 0, len >>> 0);
     return 0;

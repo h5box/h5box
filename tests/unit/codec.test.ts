@@ -1,8 +1,15 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { Channel, SyscallServer } from '../../src/shared/channel.ts';
-import { CodecOverflow, Decoder, Encoder, type KValue } from '../../src/shared/codec.ts';
+import { CodecOverflow, Decoder, Encoder, decodeOsBytes, encodeOsBytes, osBytesLength, type KValue } from '../../src/shared/codec.ts';
 import { packStat, unpackStat, type KStat } from '../../src/shared/kcalls.ts';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import * as A from '../../src/shared/abi.ts';
+import { BytesSource, openImage } from '../../src/kernel/fs/image.ts';
+import { InotifyGroup } from '../../src/kernel/inotify.ts';
+import { buildImage, entriesFromDirectory } from '../../tools/mkimage.mjs';
 
 function roundTrip(value: KValue, shared = true): KValue {
   const buf = new Uint8Array(shared ? new SharedArrayBuffer(4096) : new ArrayBuffer(4096));
@@ -24,6 +31,27 @@ describe('syscall message codec', () => {
     const s = '路径/файл/αβγ/😀 — mixed with ascii';
     assert.equal(roundTrip(s), s);
     assert.equal(roundTrip('x'.repeat(300)), 'x'.repeat(300));
+  });
+
+  it('round-trips arbitrary non-UTF-8 OS byte sequences with PEP 383 surrogateescape', () => {
+    const samples = [
+      new Uint8Array([0x61, 0xff, 0x62]),
+      new Uint8Array([0x80, 0xfe, 0xff]),
+      new Uint8Array([0xc0, 0x80]), // overlong NUL
+      new Uint8Array([0xed, 0xa0, 0x80]), // UTF-8 encoded surrogate
+      new Uint8Array([0xef, 0xbf, 0xbd, 0xff]), // real U+FFFD next to raw 0xff
+      new Uint8Array([0xf0, 0x90, 0x82, 0x80, 0x80]), // U+10080 (\ud800\udc80) followed by raw 0x80
+      new Uint8Array([0xe4, 0xb8, 0xad, 0xe4, 0xb8]), // valid CJK + truncated sequence
+    ];
+    for (const raw of samples) {
+      const s = decodeOsBytes(raw);
+      assert.equal(osBytesLength(s), raw.byteLength);
+      assert.deepEqual(encodeOsBytes(s), raw);
+      assert.equal(roundTrip(s), s);
+    }
+    // Distinct invalid bytes stay distinct and do not collide with U+FFFD.
+    assert.notEqual(decodeOsBytes(new Uint8Array([0xfe])), decodeOsBytes(new Uint8Array([0xff])));
+    assert.notEqual(decodeOsBytes(new Uint8Array([0xff])), '\ufffd');
   });
 
   it('round-trips nested structures and byte arrays', () => {
@@ -63,5 +91,34 @@ describe('fixed-order stat results (fstat_fixed, fstatat_fixed)', () => {
     const buf = new Uint8Array(new SharedArrayBuffer(4096));
     new Encoder(buf).value(packStat(st));
     assert.deepEqual(unpackStat(new Decoder(buf).value() as number[], {} as KStat), st);
+  });
+});
+
+describe('names that are not UTF-8 leave the kernel as their bytes', () => {
+  it('in inotify events', () => {
+    const g = new InotifyGroup();
+    g.enqueue(1, A.IN_CREATE, 0, 'a\udcff');
+    const ev = g.read(64);
+    assert.equal(new DataView(ev.buffer).getUint32(12, true), 16);
+    assert.deepEqual([...ev.subarray(16, 19)], [0x61, 0xff, 0]);
+  });
+
+  it('in an image made from a host directory (tools/mkimage.mjs), symlink targets too', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'h5box-raw-'));
+    try {
+      const at = (...bytes: number[]): Buffer => Buffer.concat([Buffer.from(`${dir}/`), Buffer.from(bytes)]);
+      fs.writeFileSync(at(0x61, 0xff), 'ff');
+      fs.writeFileSync(at(0x61, 0xfe), 'fe');
+      fs.writeFileSync(at(0x61, 0xef, 0xbf, 0xbd), 'fffd');
+      fs.symlinkSync(Buffer.from([0x74, 0x80]), at(0x6c));
+      const entries = entriesFromDirectory(dir, '/x', { mtime: 0 });
+      assert.deepEqual(entries.map((e) => e.path).sort(), ['/x', '/x/a\udcfe', '/x/a\udcff', '/x/a\ufffd', '/x/l']);
+      const { root } = await openImage(new BytesSource(buildImage({ entries, mtime: 0 }).image));
+      const x = root.c!.find((e) => e.n === 'x')!;
+      assert.deepEqual(x.c!.map((e) => e.n).sort(), ['a\udcfe', 'a\udcff', 'a\ufffd', 'l']);
+      assert.equal(x.c!.find((e) => e.n === 'l')!.l, 't\udc80');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
