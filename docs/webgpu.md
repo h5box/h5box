@@ -149,7 +149,8 @@ WebGPU”的一层（emdawnwebgpu）。B：按 `webgpu.yml` 自己生成序列�
 - `wgpuSurfacePresent`：Fifo（与 FifoRelaxed、未定）先等上一帧的帧回调（页面的下一帧，同 EGL 的交换间隔 1），再发 present，然后 attach 一块
   “代表 canvas”的 `wl_buffer`、damage、commit；Immediate、Mailbox 不等。第一帧之前显示还没给 canvas 时，present 等它（至多 5 s，之后画进
   Worker 自己的 canvas，日志里说一句）。
-- 截图：`screenshot()` 请 Worker 在下一次 present 时把那一帧拷进缓冲、`mapAsync` 读回（RGBA，bgra 换通道）。
+- 截图：`screenshot()` 请 Worker 在下一次 present 时把那一帧拷进缓冲、`mapAsync` 读回（RGBA，bgra 换通道）；提交拷贝后先告诉
+  内核 `capturing`，读回另有 10 s（[display.md](display.md)“OpenGL ES 的窗口”的截图一条）；读回失败或会话关了，暂存缓冲当即销毁。
 
 ### 一个进程几个窗口
 

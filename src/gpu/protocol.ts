@@ -42,6 +42,8 @@ export type FromGpu =
   | { type: 'unsupported'; reason: string }
   /** The ring at `base` was given up: it held a command that made no sense (the process's own doing). */
   | { type: 'ring-error'; base: number; message: string }
+  /** Capture `id` has its frame (present/swap arrived) and is now reading pixels back from the GPU. */
+  | { type: 'capturing'; id: number }
   /** Capture `id`: RGBA (straight alpha), rows top to bottom; null if the surface is gone. */
   | { type: 'captured'; id: number; width: number; height: number; rgba: Uint8Array | null }
   | { type: 'closed' };

@@ -134,6 +134,7 @@ function webgpu(): WebGpuSession {
     {
       gpu: gpu(),
       canvas: (w, h) => new OffscreenCanvas(w, h),
+      capturing: (id) => send({ type: 'capturing', id }),
       captured: (id, width, height, rgba) => {
         counts.captures++;
         send({ type: 'captured', id, width, height, rgba }, rgba ? [rgba.buffer] : []);
@@ -158,6 +159,7 @@ function start(wasm: WebAssembly.Memory, native: boolean, api: number): void {
   session = new GpuSession(
     {
       canvas: (w, h) => new OffscreenCanvas(w, h),
+      capturing: (id) => send({ type: 'capturing', id }),
       captured: (id, width, height, rgba) => {
         counts.captures++;
         send({ type: 'captured', id, width, height, rgba }, rgba ? [rgba.buffer] : []);
