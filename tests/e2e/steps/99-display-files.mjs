@@ -286,8 +286,14 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         assert.deepEqual(await ls('/root/fm/made'), ['big.bin', 'up (2).txt', 'up.txt']);
 
         // Download (Control+D): the file's bytes, by its name; big.bin's 2.5 MiB through the chunks. Not in a frame: its
-        // iframe's sandbox has no allow-downloads (api/frame.ts frameAttributes), so the browser drops the download.
-        if (frame) skip(`the file manager (${label}): download`, "the frame's sandbox has no allow-downloads: downloads from it are dropped");
+        // iframe's sandbox has no allow-downloads (api/frame.ts frameAttributes), so the browser drops the download; the
+        // file manager says it may not come.
+        const hint = () => f.evaluate(() => document.querySelector('.fm-banner.info span')?.textContent ?? '');
+        if (frame) {
+          await onItem('up (2).txt', 'Control+D');
+          await until(p, 'the hint that the download may not come', async () => (await hint()).startsWith('If up (2).txt does not download'));
+          skip(`the file manager (${label}): download`, "the frame's sandbox has no allow-downloads: downloads from it are dropped");
+        }
         for (const [name, size] of frame ? [] : [['up (2).txt', 7], ['big.bin', 2.5 * 1024 * 1024]]) {
           const [download] = await Promise.all([p.waitForEvent('download'), onItem(name, 'Control+D')]);
           assert.equal(download.suggestedFilename(), name);
@@ -295,6 +301,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
           for await (const c of await download.createReadStream()) chunks.push(c);
           assert.equal(Buffer.concat(chunks).length, size, name);
         }
+        if (!frame) assert.ok(!(await hint()).includes('does not download'), 'no such hint on a page of its own');
 
         await p.evaluate((wid) => window.box.display.close(wid), wid);
         await p.evaluate(() => window.box.shutdown());

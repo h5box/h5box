@@ -400,6 +400,9 @@ type WebLink =                                 // web.links 被问的：分得�
   “a (2).txt”；跨文件系统的移动复制再删）；上传（对话框选文件、拖文件到窗口上，大文件分块，进度、取消；首块以 `exclusive` 新建，撞名时换空闲的名字重试，从不覆盖已有文件，取消只删自己建的）；下载（分块读成 Blob）；
   双击：图片、文本预览，别的下载；多选、排序、列表与网格；界面的语言随浏览器（中文、英文）；键盘：新建 Alt+Shift+N、改名 F2、复制 Ctrl+C、剪切 Ctrl+X、
   粘贴 Ctrl+V、删除 Delete、下载 Ctrl+D、上传 Ctrl+U、全选 Ctrl+A、刷新 F5。
+- **frame 模式下默认不能下载**：`boot({ frame })` 的 iframe 的 sandbox 不带 `allow-downloads`（`api/frame.ts` 的 `frameAttributes`），浏览器
+  一声不响地丢掉下载。页面看不出被丢没丢，只看得出屏幕本身在框架里（`parent !== top`）：这时每次下载后提示“如果没有下载下来：盒运行在隔离的 frame 里，
+  它的 sandbox 不放行下载”。要不要给 frame 开 `allow-downloads` 待项目所有者定；浏览器步骤在 frame 模式验这条提示、跳过下载本身。
 - **没做的**：文件夹的下载（要打包）、“用什么程序打开”（等 desktop.md 第 3 步的 `MimeType`）、在盒里跑命令（`run`）、文件变了自己刷新（看的是
   上一次读的，F5 或操作之后重读）、权限与属主的显示与修改、符号链接只显示（双击指向目录的照目录进）。
 - **数字**（`npm run build`，本机）：`files.js` 402 KB（gzip 122 KB），`files.css` 26 KB（gzip 5.1 KB），`portal.app.js` 3.2 KB（gzip 1.8 KB，只在
