@@ -54,9 +54,9 @@ function readText(sys: Sys, path: string): string | null {
 export interface ImageStandins {
   /** NAME=value: the variables every process gets unless its environment has them. */
   env: string[];
-  /** Files in node_modules, by path below it ("rollup/dist/native.js"), that get the stand-in's exports when they throw. */
+  /** Files in packages, by path below the package's parent ("rollup/dist/native.js"), that have stand-ins. */
   files: Set<string>;
-  /** The stand-ins' code, whose file() gives those exports. */
+  /** The stand-ins' code, whose file() / esm() gives those exports or replacement source. */
   shared: string;
 }
 
@@ -78,6 +78,34 @@ export function imageStandins(sys: Sys, execPath: string): ImageStandins {
   return standins;
 }
 
+/**
+ * The FILES stand-in key (e.g. "rollup/dist/native.js") for `filename`, or null.
+ * Checks below the last `/node_modules/` first (npm, pnpm, Yarn PnP zip paths); otherwise matches a package
+ * unpacked outside node_modules (such as Corepack's cache `<dir>/<pkg>/<version>/<subpath>`) when the file's
+ * package root has a package.json with the matching name.
+ */
+export function standinFileKey(sys: Sys, filename: string, files: Set<string>): string | null {
+  if (files.size === 0) return null;
+  const at = filename.lastIndexOf('/node_modules/');
+  if (at >= 0) {
+    const key = filename.slice(at + '/node_modules/'.length);
+    return files.has(key) ? key : null;
+  }
+  for (const key of files) {
+    const slash = key.startsWith('@') ? key.indexOf('/', key.indexOf('/') + 1) : key.indexOf('/');
+    if (slash < 0) continue;
+    const sub = key.slice(slash);
+    if (!filename.endsWith(sub)) continue;
+    const root = filename.slice(0, -sub.length);
+    const text = readText(sys, `${root}/package.json`);
+    if (text === null) continue;
+    try {
+      if (JSON.parse(text).name === key.slice(0, slash)) return key;
+    } catch {}
+  }
+  return null;
+}
+
 export function createModuleBindings(rt: Runtime): Record<string, () => Binding> {
   const compile = (code: string, filename: string): unknown => indirectEval(`${code}\n//# sourceURL=${filename}`);
   /**
@@ -95,11 +123,10 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
    * A file that loads gets the stand-in's wrap() of its exports (better-sqlite3's binding.js), mostly its own.
    */
   const standinParts = (filename: string): [string, string] => {
-    const at = filename.lastIndexOf('/node_modules/');
-    if (at < 0) return ['', ''];
     const { files, shared } = imageStandins(rt.sys, rt.execPath);
-    const name = JSON.stringify(filename.slice(at + '/node_modules/'.length));
-    if (!files.has(JSON.parse(name))) return ['', ''];
+    const key = standinFileKey(rt.sys, filename, files);
+    if (!key) return ['', ''];
+    const name = JSON.stringify(key);
     const standin = `require(${JSON.stringify(shared)})`;
     return [
       `if (!${standin}.enter(${name}, module)) { try { (function () {`,
@@ -261,10 +288,11 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
   const nearestPackage = (checkPath: string): unknown[] | undefined => {
     let dir = checkPath.replace(/\/[^/]*$/, '');
     for (;;) {
-      if (!dir.endsWith('/node_modules')) {
-        const found = readPackage(`${dir}/package.json`);
-        if (found) return found;
-      }
+      // Package scope traversal stops at a node_modules boundary (Node's node_modules.cc TraverseParent):
+      // a package inside node_modules (including inside a Yarn PnP zip) must not inherit the app's package.json.
+      if (dir === 'node_modules' || dir.endsWith('/node_modules')) return undefined;
+      const found = readPackage(`${dir}/package.json`);
+      if (found) return found;
       if (dir === '' || dir === '/') return undefined;
       dir = dir.replace(/\/[^/]*$/, '');
     }

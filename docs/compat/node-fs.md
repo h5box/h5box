@@ -92,6 +92,12 @@
 | `parallel/test-fs-promises-watch-ignore-mixed.mjs` | 同上，加载 `../common/watch.js` 报缺命名导出 `skipIfNoWatch` | 运行时缺口（别道：`module`/`misc`） |
 | `parallel/test-fs-promises-watch-ignore-regexp.mjs` | 同上，加载 `../common/watch.js` 报缺命名导出 `skipIfNoWatch` | 运行时缺口（别道：`module`/`misc`） |
 
+### 测试集之外的差别
+
+- `copyFile` 带 `COPYFILE_FICLONE_FORCE`（npm 负载 pm 道审查时对照原生 Node）：libuv 先开源文件、再建目标（`EXCL` 时报 `EEXIST`、
+  目标父目录不存在报 `ENOENT`），FICLONE 失败才报 `ENOTSUP`，并删掉目标（已有的目标也会被截断后删掉）。盒里核对源文件后直接报
+  `ENOTSUP`：目标已存在或父目录不存在时报的错不同，已有的目标保留。没有负载依赖这两点，要不要照做待定。
+
 ## C 侧问题
 
 无（本道全部测试未发现需重编 C 程序、原生库或 BusyBox 才能修复的问题）。

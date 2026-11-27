@@ -282,6 +282,7 @@ export function createCryptoBinding(rt: Runtime): Binding {
   class Hash {
     private readonly h: Hasher;
     private readonly xofLen: number | undefined;
+    private finalized: Uint8Array | null = null;
     constructor(algorithm: string | Hash, xofLen?: number) {
       if (algorithm instanceof Hash) {
         this.h = algorithm.h.clone();
@@ -300,12 +301,20 @@ export function createCryptoBinding(rt: Runtime): Binding {
       this.xofLen = xofLen;
     }
     update(data: unknown, encoding?: string): boolean {
+      if (this.finalized) return false;
       this.h.update(bytesOf(data, encoding));
       return true;
     }
     digest(encoding?: string): string | Uint8Array {
-      const d = this.h.digest();
-      return output(this.xofLen !== undefined ? d.subarray(0, this.xofLen) : d, encoding);
+      // Hash._flush() and Hash.digest() can both call the handle's digest() (Node's Hash::HashDigest caches it).
+      if (!this.finalized) {
+        if (this.xofLen === 0) this.finalized = new Uint8Array(0);
+        else {
+          const d = this.h.digest();
+          this.finalized = this.xofLen !== undefined ? d.subarray(0, this.xofLen) : d;
+        }
+      }
+      return output(this.finalized, encoding);
     }
   }
 
@@ -327,11 +336,15 @@ export function createCryptoBinding(rt: Runtime): Binding {
       this.h = hmac.create(f as never, secretBytes(key)) as unknown as Hasher;
     }
     update(data: unknown, encoding?: string): boolean {
-      this.h!.update(bytesOf(data, encoding));
+      if (!this.h) return false;
+      this.h.update(bytesOf(data, encoding));
       return true;
     }
     digest(encoding?: string): string | Uint8Array {
-      return output(this.h!.digest(), encoding);
+      if (!this.h) return output(new Uint8Array(0), encoding);
+      const d = this.h.digest();
+      this.h = null;
+      return output(d, encoding);
     }
   }
 
