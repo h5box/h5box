@@ -553,7 +553,7 @@ export default async function ({ page, step, assert, root, url, requested, brows
         evalDone.catch(() => {});
         const { result, exceptionDetails } = await Promise.race([evalDone, new Promise((_, reject) => (onPageCrash = reject))]);
         onPageCrash = null;
-        assert.equal(exceptionDetails, undefined, exceptionDetails?.text);
+        assert.equal(exceptionDetails, undefined, exceptionDetails?.exception?.description ?? exceptionDetails?.text);
         const r = result.value;
         console.log(`  onFailure: ${r[0]}; the process's exit: ${r[1]}; a later call: ${r[2]}; ${r[3]}`);
         const m = /^EIO the box's frame stopped responding and was shut down \(neither its page nor the box's worker has answered for 10 s\); boot a new one after (\d+) ms$/.exec(r[0]);
