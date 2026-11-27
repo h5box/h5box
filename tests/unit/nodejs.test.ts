@@ -44,7 +44,8 @@ describe('Node.js runtime: command line', () => {
     assert.deepEqual(run.execArgv, ['--no-warnings', '-r', 'x']);
     assert.equal(run.options['--warnings'], false);
     assert.deepEqual(run.options['--require'], ['x']);
-    assert.equal(run.options['--some-flag-nobody-set'], false);
+    assert.equal(run.options['--frozen-intrinsics'], false);
+    assert.equal(run.options['--some-flag-nobody-set'], undefined);
   });
 
   it('handles -e, -p, --version, - and NODE_OPTIONS', () => {
@@ -151,7 +152,10 @@ describe('Node.js runtime: URL components and module metadata', () => {
   });
 
   it('reads dotenv files and names libuv errors', () => {
-    assert.deepEqual(parseEnv('# c\nA=1\nexport B="two\\nlines"\nC = \'3\' # x\n'), { A: '1', B: 'two\nlines', C: '3' });
+    assert.deepEqual(
+      parseEnv('# c\nA=1\nexport B="two\\nlines"\nC = \'3\' # x\n'),
+      Object.assign(Object.create(null), { A: '1', B: 'two\nlines', C: '3' }),
+    );
     assert.equal(errname(-2), 'ENOENT');
     assert.equal(errname(-4095), 'EOF');
     assert.equal(errmessage(-98), 'address already in use');

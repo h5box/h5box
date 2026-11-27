@@ -4,7 +4,7 @@
 
 import type { ScriptContext } from '../runtime/script.ts';
 import { installAsyncContext, nativeThenUntilCarrying } from './asynccontext.ts';
-import { AT_FDCWD, TCGETS } from '../shared/abi.ts';
+import { AT_FDCWD, O_CLOEXEC, O_RDONLY, SIG, TCGETS } from '../shared/abi.ts';
 import { hostSkew } from '../shared/channel.ts';
 import { K } from '../shared/kcalls.ts';
 import { utf8Decode, utf8Encode } from './bindings/buffer.ts';
@@ -13,7 +13,7 @@ import { createBindings } from './bindings/index.ts';
 import { loadingWasmAddon } from './bindings/addons.ts';
 import { imageStandins } from './bindings/modules.ts';
 import { markLoopStart, recordExit, type ThreadStart } from './bindings/worker.ts';
-import { parseCommandLine, type CommandLine } from './cli.ts';
+import { parseCommandLine, UsageError, type CommandLine, type EnvLoader } from './cli.ts';
 import type { Host } from './host.ts';
 import { libSources, libTailCalls, loadLib } from './lib.ts';
 import { compileModulesWith } from './lazy.ts';
@@ -119,8 +119,35 @@ function execPath(sys: Sys): string {
 /** A worker thread's command line: its execArgv, without the code its parent may have been given. */
 function workerCommandLine(thread: ThreadStart): CommandLine {
   const cli = parseCommandLine([thread.argv0, ...thread.execArgv], thread.env);
-  for (const name of ['--eval', '--print', '[has_eval_string]']) delete cli.options[name];
+  cli.options['--eval'] = '';
+  cli.options['--print'] = false;
+  cli.options['[has_eval_string]'] = false;
   return { ...cli, argv: [thread.argv0], execArgv: thread.execArgv, main: 'internal/main/worker_thread' };
+}
+
+/** Reads a text file synchronously through the kernel for --env-file; returns null when absent. */
+function readEnvFile(sys: Sys, path: string): string | null {
+  const fd = sys.n(K.openat, AT_FDCWD, path, O_RDONLY | O_CLOEXEC, 0);
+  if (fd < 0) return null;
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const d = sys.call(K.read, fd, 65536);
+      if (!(d instanceof Uint8Array) || d.length === 0) break;
+      chunks.push(d);
+      total += d.length;
+    }
+  } finally {
+    sys.call(K.close, fd);
+  }
+  const buf = new Uint8Array(total);
+  let off = 0;
+  for (const c of chunks) {
+    buf.set(c, off);
+    off += c.length;
+  }
+  return utf8Decode(buf);
 }
 
 export function start(ctx: ScriptContext, host: Host): void {
@@ -146,8 +173,24 @@ function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void 
   host.timeOrigin += hostSkew(() => host.timeOrigin + host.now(), () => sys.call(K.host_time) as number).by;
   const loop = new Loop(sys, host);
   sys.onInterrupt = () => loop.takeSignals();
-  const cli = thread ? workerCommandLine(thread) : parseCommandLine(ctx.argv, ctx.env);
   const exe = execPath(sys);
+  const envLoader: EnvLoader = {
+    readFile: (path) => readEnvFile(sys, path),
+    warn: (message) => {
+      sys.call(K.write, 2, utf8Encode(message));
+    },
+  };
+  let cli: CommandLine;
+  try {
+    cli = thread ? workerCommandLine(thread) : parseCommandLine(ctx.argv, ctx.env, envLoader);
+  } catch (err) {
+    if (err instanceof UsageError) {
+      sys.call(K.write, 2, utf8Encode(`${exe}: ${err.message}\n`));
+      sys.call(K.exit_group, err.exitCode);
+      return;
+    }
+    throw err;
+  }
 
   // The process object before the bootstrap (node_process_object.cc).
   function process(): void {}
@@ -229,14 +272,15 @@ function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void 
   };
   loop.hooks = hooks;
 
+  const extraEnv = Object.entries(cli.extraEnv).map(([k, v]) => `${k}=${v}`);
   Object.assign(processObject, {
     version: `v${NODE_VERSION_STRING}`,
     versions: createVersions(),
     arch: 'wasm32',
     platform: 'linux',
     release: { name: 'node', lts: 'Lithium' },
-    // The image's defaults first (esbuild's ESBUILD_BINARY_PATH naming its stand-in): the process's own win.
-    env: createEnv(thread ? thread.env : [...imageStandins(sys, exe).env, ...ctx.env]),
+    // Image defaults first, then --env-file, then the process's own env (which always wins).
+    env: createEnv(thread ? thread.env : [...imageStandins(sys, exe).env, ...extraEnv, ...ctx.env]),
   });
   processObject[rt.privateSymbols.exit_info_private_symbol] = new Int32Array(3);
 
@@ -293,6 +337,40 @@ function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void 
   delete processObject.execve;
   // lib/ set Error.prepareStackTrace in the realm's bootstrap: in V8, rewritten files' columns are mapped before it.
   programColumnsInV8();
+
+  const stackLimit = cli.options['--stack-trace-limit'];
+  if (typeof stackLimit === 'number' && !Number.isNaN(stackLimit) && stackLimit !== 10) {
+    Error.stackTraceLimit = stackLimit;
+  }
+  const protoMode = cli.options['--disable-proto'];
+  if (protoMode === 'delete') {
+    delete (Object.prototype as AnyObject).__proto__;
+  } else if (protoMode === 'throw') {
+    const deny = () => {
+      throw Object.assign(
+        new Error('Accessing Object.prototype.__proto__ has been disallowed with --disable-proto=throw'),
+        { code: 'ERR_PROTO_ACCESS' },
+      );
+    };
+    Object.defineProperty(Object.prototype, '__proto__', {
+      get: deny,
+      set: deny,
+      configurable: true,
+      enumerable: false,
+    });
+  }
+  if (cli.options['--disallow-code-generation-from-strings']) {
+    const blockedEval = () => {
+      throw new EvalError('Code generation from strings disallowed for this context');
+    };
+    Object.defineProperty(blockedEval, 'name', { value: 'eval', configurable: true });
+    Object.defineProperty(globalThis, 'eval', {
+      value: blockedEval,
+      writable: true,
+      enumerable: false,
+      configurable: true,
+    });
+  }
 
   // The main script, as node.cc's StartExecution picks it. The loop's time
   // starts now: the bootstrap is slower here than from Node's snapshot.
@@ -370,12 +448,25 @@ function exit(rt: Runtime, fallback: number): void {
   rt.exit(code);
 }
 
+function abortProcess(rt: Runtime): void {
+  rt.sys.call(K.kill, rt.ctx.pid, SIG.ABRT);
+  rt.sys.call(K.exit_group, EXIT.kAbort);
+}
+
 /** node::errors::TriggerUncaughtException. */
 function fatalException(rt: Runtime, error: unknown, fromPromise: boolean): void {
   const p = rt.process;
   let handled = false;
   // Its handlers ('uncaughtException' listeners) read the stack as V8 would format it.
   adoptError(error);
+  const shouldAbort = (): boolean =>
+    Boolean(rt.options['--abort-on-uncaught-exception']) &&
+    (rt.binding('util').shouldAbortOnUncaughtToggle as Uint32Array)[0] === 1;
+  if (shouldAbort()) {
+    report(rt, error);
+    abortProcess(rt);
+    return;
+  }
   if (typeof p._fatalException !== 'function') {
     // Someone replaced it (node_errors.cc: kInvalidFatalExceptionMonkeyPatching).
     report(rt, error);
@@ -386,10 +477,19 @@ function fatalException(rt: Runtime, error: unknown, fromPromise: boolean): void
     handled = p._fatalException(error, fromPromise);
   } catch (err) {
     report(rt, err);
+    if (shouldAbort()) {
+      abortProcess(rt);
+      return;
+    }
     rt.exit(EXIT.kExceptionInFatalExceptionHandler);
+    return;
   }
   if (handled) return;
   report(rt, error);
+  if (shouldAbort()) {
+    abortProcess(rt);
+    return;
+  }
   const code = p.exitCode && p.exitCode !== EXIT.kNoFailure ? p.exitCode : EXIT.kGenericUserError;
   rt.exit(code);
 }

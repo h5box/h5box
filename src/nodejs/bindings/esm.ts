@@ -201,7 +201,22 @@ export function createModuleWrapBinding(
   };
 
   function transform(src: string, url: string, symbol: unknown): ModuleShape {
-    const ast = acorn().parse(src, { ecmaVersion: 'latest', sourceType: 'module', allowHashBang: true, locations: false });
+    let ast: AnyObject;
+    try {
+      ast = acorn().parse(src, { ecmaVersion: 'latest', sourceType: 'module', allowHashBang: true, locations: false });
+    } catch (err) {
+      if (err instanceof SyntaxError) {
+        const ae = err as SyntaxError & { pos?: number; loc?: { line: number; column: number } };
+        if (ae.pos === src.length && ae.message.startsWith('Unexpected token')) {
+          ae.message = 'Unexpected end of input';
+        }
+        const line = ae.loc?.line ?? 1;
+        const col = ae.loc?.column ?? 0;
+        const srcLine = src.split(/\r?\n/)[line - 1] ?? '';
+        (ae as unknown as AnyObject)[rt.privateSymbols.arrow_message_private_symbol] = `${url}:${line}\n${srcLine}\n${' '.repeat(Math.max(0, col))}^\n`;
+      }
+      throw err;
+    }
     const requests: ModuleShape['requests'] = [];
     const requestIndex = (specifier: string, attributes: Record<string, string>): number => {
       let i = requests.findIndex((r) => r.specifier === specifier && JSON.stringify(r.attributes) === JSON.stringify(attributes));

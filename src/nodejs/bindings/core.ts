@@ -296,18 +296,56 @@ export function guessHandleType(rt: Runtime, fd: number): number {
   return HANDLE_UNKNOWN;
 }
 
-/** Parses a dotenv file (node_dotenv.cc, simplified: quotes, escapes in double quotes, comments). */
+/** Parses a dotenv file (node_dotenv.cc: multiline quotes, \n expansion in double quotes, comments, export). */
 export function parseEnv(content: string): Record<string, string> {
-  const out: Record<string, string> = {};
-  const re = /^\s*(?:export\s+)?([\w.-]+)\s*=\s*('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|`(?:[^`\\]|\\.)*`|[^#\r\n]*)/gm;
-  for (const m of content.matchAll(re)) {
-    let v = m[2].trim();
-    const q = v[0];
-    if ((q === '"' || q === "'" || q === '`') && v.endsWith(q)) {
-      v = v.slice(1, -1);
-      if (q === '"') v = v.replace(/\\n/g, '\n');
+  const out: Record<string, string> = Object.create(null);
+  let i = 0;
+  const n = content.length;
+  while (i < n) {
+    while (i < n && (content[i] === ' ' || content[i] === '\t' || content[i] === '\r' || content[i] === '\n')) i++;
+    if (i >= n) break;
+    let nl = content.indexOf('\n', i);
+    if (nl < 0) nl = n;
+    if (content[i] === '#') {
+      i = nl + 1;
+      continue;
     }
-    out[m[1]] = v;
+    const eq = content.indexOf('=', i);
+    if (eq < 0 || eq >= nl) {
+      i = nl + 1;
+      continue;
+    }
+    let key = content.slice(i, eq).trim();
+    if (/^export\s+/.test(key)) key = key.replace(/^export\s+/, '').trim();
+    if (!key) {
+      i = nl + 1;
+      continue;
+    }
+    let pos = eq + 1;
+    while (pos < nl && (content[pos] === ' ' || content[pos] === '\t')) pos++;
+    const lineEnd = nl > pos && content[nl - 1] === '\r' ? nl - 1 : nl;
+    if (pos >= lineEnd) {
+      out[key] = '';
+      i = nl + 1;
+      continue;
+    }
+    const q = content[pos];
+    if (q === '"' || q === "'" || q === '`') {
+      const end = content.indexOf(q, pos + 1);
+      if (end >= 0) {
+        let v = content.slice(pos + 1, end).replace(/\r\n/g, '\n');
+        if (q === '"') v = v.replace(/\\n/g, '\n');
+        out[key] = v;
+        const after = content.indexOf('\n', end + 1);
+        i = after < 0 ? n : after + 1;
+        continue;
+      }
+    }
+    let raw = content.slice(pos, lineEnd);
+    const hash = raw.indexOf('#');
+    if (hash >= 0) raw = raw.slice(0, hash);
+    out[key] = raw.trim();
+    i = nl + 1;
   }
   return out;
 }
@@ -366,7 +404,7 @@ function getCallerLocation(): [number, number, string] | undefined {
 }
 
 export function createUtilBinding(rt: Runtime): Binding {
-  const shouldAbortOnUncaughtToggle = new Uint32Array(1);
+  const shouldAbortOnUncaughtToggle = new Uint32Array([1]);
   return {
     constants: {
       kPending: 0,

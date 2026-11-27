@@ -153,7 +153,7 @@ export function createBindings(rt: Runtime, hooks: BuiltinsHooks): Bindings {
     options: () => ({
       getCLIOptionsValues: () => hooks.cli.options,
       getCLIOptionsInfo: () => ({ options: new Map(), aliases: new Map() }),
-      getOptionsAsFlags: () => hooks.cli.execArgv,
+      getOptionsAsFlags: () => hooks.cli.allFlags,
       getEmbedderOptions: () => ({ shouldNotRegisterESMLoader: false, noGlobalSearchPaths: false, noBrowserGlobals: false, hasEmbedderPreload: false }),
       getEnvOptionsInputType: () => new Map(),
       getNamespaceOptionsInputType: () => new Map(),
