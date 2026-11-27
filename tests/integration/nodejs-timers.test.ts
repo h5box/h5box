@@ -16,11 +16,12 @@ describe('Node.js runtime: timers', { skip }, () => {
 
   it('a timer set after a long synchronous stretch waits its full delay (getLibuvNow brings the loop time up to date)', async () => {
     // As readline's crlfDelay test does: work first, then a timer; the loop's time from the start of the tick is stale.
+    // The script in the box measures with Date.now() as readline does (its crlfDelay compares wall-clock times).
     const script = [
-      'const busy = Date.now();',
-      'while (Date.now() - busy < 80);',
-      'const set = Date.now();',
-      'setTimeout(() => console.log(Date.now() - set), 100);',
+      'const busy = Date.now();', // wall clock: the box's script, as readline measures
+      'while (Date.now() - busy < 80);', // wall clock: the box's script, as readline measures
+      'const set = Date.now();', // wall clock: the box's script, as readline measures
+      'setTimeout(() => console.log(Date.now() - set), 100);', // wall clock: the box's script, as readline measures
     ].join('\n');
     t.kernel.writeFile('/tmp/timer-late.js', script, 0o644);
     const r = await t.exec(['/usr/bin/node', '/tmp/timer-late.js']);
