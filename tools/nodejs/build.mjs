@@ -48,15 +48,16 @@ export function nativeEntry(bytes) {
   return `${NATIVE_ENTRY} ${base64.length}\n${base64}`;
 }
 
-/** The section of Node.js's LICENSE for `dep` (Node bundles the native library's zstd and nghttp2 too), as lines. */
-function depNotice(license, dep) {
-  const m = new RegExp(`\\n- ${dep}, located at deps/${dep}, is licensed as follows:\\n\\s*"""\\n([\\s\\S]*?)\\n\\s*"""`).exec(license);
+/** The section of Node.js's LICENSE for `dep` (Node bundles zstd, nghttp2, amaro and swc too), as lines. */
+function depNotice(license, dep, loc = `deps/${dep}`) {
+  const escaped = loc.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const m = new RegExp(`\\n- ${dep}, located at ${escaped}, is licensed as follows:\\n\\s*"""\\n([\\s\\S]*?)\\n\\s*"""`).exec(license);
   return m ? m[1].split('\n').map((l) => l.replace(/^ {4}/, '')) : [];
 }
 
 /** Parts of the source tree: what the runtime is built from, and Node's tests (tools/nodejs/run-node-tests.mjs). */
 const SOURCE_PARTS = {
-  lib: ['lib', 'LICENSE', 'deps/acorn', 'deps/minimatch/index.js', 'deps/undici/undici.js'],
+  lib: ['lib', 'LICENSE', 'deps/acorn', 'deps/minimatch/index.js', 'deps/undici/undici.js', 'deps/amaro/dist/index.js', 'src/amaro_version.h'],
   tests: ['test/common', 'test/fixtures', 'test/parallel', 'test/wasi', 'test/sqlite'],
   // --- node tls (begin) ---
   // npm, for tests/integration/nodejs-tls.test.ts (npm install over HTTPS).
@@ -69,6 +70,7 @@ const SOURCE_PARTS = {
 const DEPS = {
   'internal/deps/acorn/acorn/dist/acorn': 'deps/acorn/acorn/dist/acorn.js',
   'internal/deps/acorn/acorn-walk/dist/walk': 'deps/acorn/acorn-walk/dist/walk.js',
+  'internal/deps/amaro/dist/index': 'deps/amaro/dist/index.js',
   'internal/deps/minimatch/index': 'deps/minimatch/index.js',
   'internal/deps/undici/undici': 'deps/undici/undici.js',
 };
@@ -322,6 +324,8 @@ export async function buildNode({ out = DEFAULT_OUT, tarball, minify = true } = 
   fs.writeFileSync(compiled, JSON.stringify(sources));
   sources[EMNAPI_ID] = await emnapiBuiltin(minify);
   const license = fs.readFileSync(path.join(dir, 'LICENSE'), 'utf8');
+  const amaroHeader = fs.readFileSync(path.join(dir, 'src/amaro_version.h'), 'utf8');
+  const amaroVersion = /#define\s+AMARO_VERSION\s+"([^"]+)"/.exec(amaroHeader)?.[1] ?? '1.1.11';
   // The first part of the file is Node's own licence, between the first two """ lines.
   const nodeLicense = license.split('"""')[1].trim();
   const nativeLib = fs.existsSync(NATIVE_LIB) ? fs.readFileSync(NATIVE_LIB) : null;
@@ -335,6 +339,7 @@ export async function buildNode({ out = DEFAULT_OUT, tarball, minify = true } = 
     logLevel: 'error',
     define: {
       NODE_VERSION: JSON.stringify(NODE_VERSION),
+      AMARO_VERSION: JSON.stringify(amaroVersion),
       // Linux's values, like the box's: errno, signals, open flags (and zlib's, crypto's).
       NODE_CONSTANTS: JSON.stringify(process.binding('constants')),
       NODE_HTTP2_CONSTANTS: JSON.stringify((await import('node:http2')).constants),
@@ -344,8 +349,10 @@ export async function buildNode({ out = DEFAULT_OUT, tarball, minify = true } = 
     SCRIPT_MAGIC.trimEnd(),
     `// h5box Node.js runtime (experimental), built from Node.js v${NODE_VERSION}.`,
     "// It contains emnapi (MIT licence, Copyright (c) 2021-present Toyobayashi), Node-API for addons built for WebAssembly,",
-    "// and Node.js's lib/ and some of its deps/ (acorn, minimatch, undici), under these terms:",
+    "// and Node.js's lib/ and some of its deps/ (acorn, amaro, minimatch, undici), under these terms:",
     ...nodeLicense.split('\n').map((l) => `// ${l}`.trimEnd()),
+    ...depNotice(license, 'amaro').map((l) => `// ${l}`.trimEnd()),
+    ...depNotice(license, 'swc', 'deps/amaro/dist').map((l) => `// ${l}`.trimEnd()),
     // src/nodejs/bindings/wasi.ts follows uvwasi, which Node.js bundles for node:wasi.
     '// Its WASI binding follows uvwasi (MIT licence, Copyright (c) 2019 Colin Ihrig and Contributors).',
     ...(nativeLib ? [NATIVE_NOTE, ...['zstd', 'nghttp2'].flatMap((dep) => depNotice(license, dep)).map((l) => `// ${l}`.trimEnd())] : []),
@@ -363,7 +370,8 @@ export async function buildNode({ out = DEFAULT_OUT, tarball, minify = true } = 
   const lib = [
     ...modules.map(([name, source]) => `${MODULE_ENTRY}${name} ${source.length}\n${source}`),
     ...Object.entries(sources).map(([id, original]) => {
-      const source = withAwaitsRewritten(original);
+      // amaro's dist/index.js is a 3.8 MB synchronous Wasm bundle; skip acorn parsing.
+      const source = id === 'internal/deps/amaro/dist/index' ? original : withAwaitsRewritten(original);
       const tailCalls = id.startsWith('internal/') ? '' : tailCallEdits(source, acorn, walk);
       return `${id} ${source.length}${tailCalls ? ` ${tailCalls}` : ''}\n${source}`;
     }),

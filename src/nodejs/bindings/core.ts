@@ -1127,7 +1127,7 @@ export const PROCESS_CONFIG = JSON.stringify({
     node_module_version: 147,
     napi_build_version: '10',
     node_shared: false,
-    node_use_amaro: false,
+    node_use_amaro: true,
     node_use_openssl: false,
     node_use_quic: false,
     node_use_dtls: false,
@@ -1138,11 +1138,15 @@ export const PROCESS_CONFIG = JSON.stringify({
   },
 });
 
+declare const AMARO_VERSION: string;
+const AMARO_VERSION_STRING = typeof AMARO_VERSION === 'string' ? AMARO_VERSION : '1.1.11';
+
 export function createVersions(): Record<string, string> {
   return {
     node: NODE_VERSION_STRING,
     h5box: '0.1.0',
     acorn: '8.15.0',
+    amaro: AMARO_VERSION_STRING,
     uv: '1.52.1',
     modules: '147',
     napi: '10',
