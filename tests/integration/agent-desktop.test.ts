@@ -300,7 +300,7 @@ describe('agent: the desktop tools', { skip: !ready && 'needs python3 and python
     }
   });
 
-  it('gives each action of one desktop_input call a frame of its own: a shortcut then text, a click then Chinese, here and across a connection', async () => {
+  it('gives each action of one desktop_input call a frame of its own (two after an input method\'s text): a shortcut then text, a click then Chinese, Return after text, here and across a connection', async () => {
     // The client's --order field takes a frame's input out of order, as craft-libs' text_adapter.rs does (the input
     // method's commits before edit shortcuts): Ctrl+A and text in one frame append the text instead of replacing it.
     const started = await manage(kit, { action: 'run', command: 'python3 /tmp/wl.py order-editor org.test.order 40 30 ffffff --text-input --order' });
@@ -333,6 +333,15 @@ describe('agent: the desktop tools', { skip: !ready && 'needs python3 and python
       const r4 = await input(kit, { actions: [{ type: 'click', x: 610, y: 410 }, { type: 'type', text: '中文' }] });
       assert.equal(r4.isError, false, r4.content);
       await printed(kit, orderJob, /^buf=beta中文$/m, seen);
+
+      // Return after the input method's text: it waits a frame more, past the one where the field drops Return.
+      const r5 = await input(kit, { actions: [{ type: 'key', keys: 'ctrl+a' }, { type: 'type', text: '报表.xlsx' }, { type: 'key', keys: 'Return' }] });
+      assert.equal(r5.isError, false, r5.content);
+      await printed(kit, orderJob, /^submit=报表\.xlsx$/m, seen);
+      // Return after visible ASCII: typed as keys, there is no commit for it to be taken as confirming.
+      const r6 = await input(kit, { actions: [{ type: 'key', keys: 'ctrl+a' }, { type: 'type', text: 'plain.txt' }, { type: 'key', keys: 'Return' }] });
+      assert.equal(r6.isError, false, r6.content);
+      assert.doesNotMatch(await printed(kit, orderJob, /^submit=plain\.txt$/m, seen), /^commit "plain\.txt"$/m);
     } finally {
       await page.close();
       hub.close();

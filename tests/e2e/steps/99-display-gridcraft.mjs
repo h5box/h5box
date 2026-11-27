@@ -206,11 +206,7 @@ async function enterBuiltInChooserPath(p, w, targetPath, assert) {
       .then(() => true, () => false);
   }
   assert.ok(focused, 'the File name field gets focus');
-  const submit = await tool(p, 'desktop_input', {
-    // craft-libs ignores Enter in the frame after an input method's commit (ime.rs GUARD_FRAMES, for the key that
-    // confirmed it); desktop_input waits one frame between actions, so Return waits once more.
-    actions: [{ type: 'key', keys: 'ctrl+a' }, { type: 'type', text: targetPath }, { type: 'wait', ms: 300 }, { type: 'key', keys: 'Return' }],
-  });
+  const submit = await tool(p, 'desktop_input', { actions: [{ type: 'key', keys: 'ctrl+a' }, { type: 'type', text: targetPath }, { type: 'key', keys: 'Return' }] });
   assert.equal(submit.isError, false, submit.content);
 }
 

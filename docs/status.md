@@ -239,11 +239,10 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
 - **静止的 GL 窗口截图为空**：截图（`box.display.screenshot`、`desktop_look`）只取 GL 窗口在 1 秒内的下一帧（`display.ts` 的
   `CAPTURE_MS`），程序不重画时这个窗口在图里是白的。复现：GridCraft 打开工作簿静置 3 秒后截它的窗口，页面与 frame 都只得到 4.3 KB 的白图。
   `99-display-gridcraft.mjs` 截图时同时把指针移过网格让它重画。
-- **`desktop_input` 动作之间的等待有上限**：一次调用里前一个动作发完，等程序回 `xdg_wm_base.ping` 并出一帧再发下一个（工具包
-  可能在同一帧里先套用输入法的文字、后做快捷键，如 GridCraft 用的 craft-libs），至多 500 ms：动作后不重画的程序每个动作多等
-  500 ms；一帧超过 500 ms 的程序照样往下做，前后动作可能落进同一帧而乱序。见 [display.md](display.md) 的 `input()` 与 `sync`。
-  另：craft-libs（GridCraft、WordCraft）在输入法提交之后的一帧里不认回车、Esc、退格、空格（`ime.rs` 的 `GUARD_FRAMES`），
-  `type` 之后紧跟 `Return` 会丢，`99-display-gridcraft.mjs` 在两者之间加 300 ms 的 `wait`。
+- **`desktop_input` 动作之间的等待有上限**：一次调用里前一个动作发完，等程序回 `xdg_wm_base.ping` 并出一帧（经输入法提交了文字
+  的出两帧）再发下一个，至多 500 ms：动作后不重画的程序每个动作多等 500 ms，输入法文字后只画一帧的程序等满 500 ms；一帧超过
+  500 ms 的程序照样往下做，前后动作可能落进同一帧而乱序。见 [display.md](display.md) 的 `input()` 与 `sync`。
+- **`type` 逐键按时不看 CapsLock**：可见 ASCII 逐键按，用户锁了 CapsLock 时大小写会反（按键在 agent 一侧生成，看不到合成器的锁定状态）。
 - **BusyBox 里还不能用的**：`logread` 和 `syslogd -C`（要共享内存）、`ip` 系列（要 netlink）、`ifconfig`、`init`；需要设备的 `hwclock`、`lspci`、`fdisk`；需要 ICMP 的 `ping`。`wget` 访问 https 用的是 BusyBox 自带的 TLS，不校验证书（要校验用 curl）。另有 58 个选项没有编进去（硬件、控制台、网卡相关）。
 - **bash 的限制**：`time` 的 user 时间是近似值；`printf` 内建命令用 double 而不是 long double。
 - **Python 的限制**：`multiprocessing` 里要共享内存的 `Value`、`Array`、`shared_memory`、`Barrier` 不能用，其余（三种启动方式下的 `Pool`、`Queue`、锁、`Manager`）可用；经 C 代码的深递归（很深的嵌套 JSON、递归的 `__repr__`）在浏览器里几百层就以 `SIGSEGV` 结束进程而不是抛 `RecursionError`，纯 Python 递归不受影响；没有 `ctypes`。
@@ -308,8 +307,8 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
   `build-craft.sh` 三处泛化（WordCraft 不变），6 条补丁，内置选择框用 craft-libs 的 `craft-dialogs`。sc1 上预处理后桌面版 25.1 MB（gzip 9.4 MB）、
   CLI 10.1 MB，都不导入 fork、不过 Asyncify；首帧 Chromium 0.77–0.97 s、Firefox 0.76–0.96 s，空闲 0 CPU，线性内存 27–29 MiB。
   进程序包 `w10/apps-sc1g.tgz`，回归默认改用它（门槛 1bf7458 全过之后），发版待定。
-- 以后统一考虑 `desktop_input` 的 `type` 的语义（11-28 定，现在不做）：键表上有键的字是否一律按键、`\t`、`\n` 这类控制
-  字符算什么；用临时键表打任意文字，顺带去掉“只收键盘的程序打不了中文”的限制。
+- 以后统一考虑 `desktop_input` 的 `type` 的语义（11-28 定，现在不做）：`\t`、`\n` 这类控制字符算什么；用临时键表打任意
+  文字，顺带去掉“只收键盘的程序打不了中文”的限制。
 - 方向（项目所有者 11-27 定）：先做兼容与稳定。三份任务书交 Gemini 的云端会话（可同时开多个；不连工作站，只改 TypeScript 一侧，
   查出要重编 C 的问题交回主会话）：Node 自带的测试集（[tasks/compat-node-tests.md](tasks/compat-node-tests.md)，五条道）、真实的 npm 负载
   （[tasks/compat-npm-workloads.md](tasks/compat-npm-workloads.md)，四条道）、CPython 自带的测试集

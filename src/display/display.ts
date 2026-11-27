@@ -160,7 +160,8 @@ export type InputEvent =
  * (arbiter.ts: EBUSY, ECANCELED); none, the embedder's own. `output`: the output the call's coordinates were worked out
  * for (as capture() gave it): ESTALE, and nothing done, if it is another now. `sync` (input() alone): resolve once the
  * target client has read this batch (xdg_wm_base.ping answered) and then committed a window surface (bounded by
- * SYNC_MS): the batch has had a frame of its own, as a client may take one frame's input out of order.
+ * SYNC_MS), twice when the batch committed text through a text input: the batch has had a frame of its own, as a
+ * client may take one frame's input out of order, and a frame more after an input method's text.
  */
 export interface InputOptions {
   source?: 'agent';
@@ -794,7 +795,9 @@ export class Display implements ClientHost {
   /** Each client's live xdg_wm_base resources, for ping/pong round trips (waitSynced). */
   private readonly wmBases = new Map<Client, Set<Resource>>();
   /** Pending input(..., { sync: true }) waits: resolved on matching pong + subsequent window commit, user takeover, disconnect or SYNC_MS. */
-  private readonly syncWaiters = new Set<{ client: Client; serial: number; ponged: boolean; done(): void }>();
+  private readonly syncWaiters = new Set<{ client: Client; serial: number; ponged: boolean; frames: number; done(): void }>();
+  /** Whether the input being fed committed text through a text input (input(): its sync waits a frame more). */
+  private textCommitted = false;
 
   constructor(host: DisplayHost, options: DisplayOptions = {}, log: (message: string) => void = () => {}) {
     this.host = host;
@@ -3118,19 +3121,21 @@ export class Display implements ClientHost {
    */
   input(events: InputEvent[], options?: InputOptions): Promise<void> {
     const agent = this.fromAgent(options);
+    this.textCommitted = false;
     this.feed(events, false);
     if (agent) this.agentDid(events);
     const target = options?.sync ? (this.keyboardOn ?? this.pointerOn) : null;
-    const synced = target ? this.waitSynced(target) : null;
+    const synced = target ? this.waitSynced(target, this.textCommitted ? 2 : 1) : null;
     return synced ? this.dropping.then(() => synced) : this.dropping;
   }
 
   /**
-   * Waits for `client` to read the events just queued (xdg_wm_base.ping -> pong) and then commit a window surface (one
-   * UI frame), bounded by SYNC_MS; wakes early if the client goes or the user takes over. Flushing here writes the
-   * input events and ping together in one socket send so they arrive in strict wire order.
+   * Waits for the target's client to read the events just queued (xdg_wm_base.ping -> pong) and then commit a window
+   * surface `frames` times (two after text committed through a text input: toolkits drop the keys that end a
+   * composition in the frame after a commit), bounded by SYNC_MS; wakes early if the client goes or the user takes
+   * over. Flushing here writes the input events and ping together in one socket send so they arrive in wire order.
    */
-  private waitSynced(target: Surface): Promise<void> {
+  private waitSynced(target: Surface, frames: number): Promise<void> {
     const client = target.client;
     const wm = this.wmBases.get(client)?.values().next().value;
     if (!wm || client.dead) {
@@ -3145,7 +3150,7 @@ export class Display implements ClientHost {
         clearTimeout(timer);
         if (this.syncWaiters.delete(waiter)) resolve();
       };
-      const waiter = { client, serial, ponged: false, done };
+      const waiter = { client, serial, ponged: false, frames, done };
       const timer = setTimeout(() => {
         if (!waiter.ponged) {
           const w = this.windowOf(target);
@@ -3163,7 +3168,7 @@ export class Display implements ClientHost {
   }
 
   private onClientCommit(client: Client): void {
-    for (const w of [...this.syncWaiters]) if (w.client === client && w.ponged) w.done();
+    for (const w of [...this.syncWaiters]) if (w.client === client && w.ponged && --w.frames === 0) w.done();
   }
 
   /** Whether a call is an agent's (and taken now): EINVAL for options that are none, the arbiter's refusal, ESTALE. */
@@ -3364,7 +3369,11 @@ export class Display implements ClientHost {
         const keyless = page || this.textInputs.enabled() || typedKeys(text) ? undefined : [...text].find((ch) => !keyFor(ch));
         if (keyless !== undefined) throw new DisplayError(EINVAL, `input: the program with the keyboard has no text input enabled (zwp_text_input_v3), and no key types ${JSON.stringify(keyless)}`);
         return () => {
-          if (this.textInputs.commit(text) || page) return;
+          if (this.textInputs.commit(text)) {
+            this.textCommitted = true;
+            return;
+          }
+          if (page) return;
           for (const key of typedKeys(text) ?? []) this.check(key)();
         };
       }

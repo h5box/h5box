@@ -2963,6 +2963,35 @@ describe('display: text input (zwp_text_input_v3)', () => {
     return { c, ids, w, tis, ti: tis[0], seen, enable };
   }
 
+  it("syncs input that committed text through a text input on a second window commit, within the same bound", async () => {
+    const { host, display } = start({ width: 200, height: 200 });
+    const a = await typing(host);
+    await a.enable();
+    await a.seen();
+    const answer = async () => {
+      await tick();
+      const ping = a.c.events().findLast((e) => e.id === a.ids.wm && e.name === 'ping');
+      assert.ok(ping);
+      a.c.request(a.ids.wm, 'pong', [ping.args[0]]);
+      a.c.request(a.w.surface, 'commit');
+      await tick();
+    };
+    let resolved = false;
+    const synced = display.input([{ type: 'text', text: '中' }], { sync: true }).then(() => (resolved = true));
+    await answer();
+    assert.equal(resolved, false, 'one commit after an input method\'s text is not enough');
+    a.c.request(a.w.surface, 'commit');
+    await synced;
+    // A client that draws once only: waited for no longer than the bound.
+    const t = performance.now();
+    const once = display.input([{ type: 'text', text: '文' }], { sync: true });
+    const alive = setTimeout(() => {}, 5000); // the bound's timer is unref'd
+    await answer();
+    await once;
+    clearTimeout(alive);
+    assert.ok(performance.now() - t >= 400, 'waited for a second commit until the bound');
+  });
+
   it('follows the keyboard: enter and leave; preedit and commit to the one enabled, with done serials that count its commits', async () => {
     const { host, display } = start({ width: 200, height: 200 });
     const a = await typing(host);
