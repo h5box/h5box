@@ -4,7 +4,7 @@
 
 import * as A from '../../shared/abi.ts';
 import { K } from '../../shared/kcalls.ts';
-import { setBasePromiseThen } from '../asynccontext.ts';
+import { setPrimordialThen } from '../asynccontext.ts';
 import { originalColumn } from '../edits.ts';
 import { CJS_WRAPPER, EXIT, NODE_VERSION_STRING, type AnyObject, type Binding, type Runtime } from '../runtime.ts';
 import { errorAdopter, setPrepareStackTraceCallback } from '../stack.ts';
@@ -29,6 +29,7 @@ interface PromiseTracker {
 }
 
 const proxyDetails = new WeakMap<object, [object | null, object | null]>();
+let resolveDescriptor: PropertyDescriptor | null = null;
 const promiseTrackers = new WeakMap<object, PromiseTracker>();
 let introspectionInstalled = false;
 
@@ -73,12 +74,15 @@ function settleFromValue(
     }
   } else if (isNativePromise(v)) {
     // Untracked native promise (e.g. from an async function): resolve(v) already handles v,
-    // so attaching nativeThen on v does not suppress unhandledRejection on p.
-    nativeThen.call(
-      v,
-      (val: unknown) => settleTracker(tracker, 1, val),
-      (err: unknown) => settleTracker(tracker, 2, err),
-    );
+    // so attaching nativeThen on v does not suppress unhandledRejection on p. A promise-like that only has
+    // Promise.prototype on its chain (p-cancelable) is no promise: the engine calls its own then, the state stays unknown.
+    try {
+      nativeThen.call(
+        v,
+        (val: unknown) => settleTracker(tracker, 1, val),
+        (err: unknown) => settleTracker(tracker, 2, err),
+      );
+    } catch {}
   } else if (!proxyDetails.has(v) && !('then' in v)) {
     settleTracker(tracker, 1, v);
   }
@@ -92,11 +96,13 @@ function recordPromiseRejection(promise: Promise<unknown>, reason: unknown): voi
 }
 
 /**
- * Wraps globalThis.Proxy and globalThis.Promise so util.types.isProxy(), getProxyDetails() and
- * getPromiseDetails() work without V8 C++ hooks. Called after internal proxies (env, cli) and
- * before primordials so lib/'s SafePromise / PromiseResolve / PromiseReject are tracked too.
- * NativePromise.prototype.constructor is intentionally left untouched so V8's PromiseSpeciesProtector
- * stays intact and zero-cost async stack traces across `await` continue to work.
+ * Wraps globalThis.Proxy so util.types.isProxy() and getProxyDetails() work without V8's C++ hooks, and gives Node's
+ * primordials a Promise and a `then` that track states for getPromiseDetails() (lib/'s webstreams ask whether their
+ * promises are pending, util.inspect shows them). Called after the internal proxies (env, cli), before primordials;
+ * untrackUserPromises() once they have their copies: the program keeps the engine's Promise, then and resolve
+ * (`p.constructor === Promise`, and its promise reactions cost nothing more). Its promises read as pending, but for
+ * rejections the host reports unhandled. NativePromise.prototype.constructor stays NativePromise: V8's
+ * PromiseSpeciesProtector, and its async stack traces across `await`, stay intact.
  */
 export function installIntrospection(enqueueMicrotask: (cb: () => void) => void): void {
   if (introspectionInstalled) return;
@@ -134,6 +140,13 @@ export function installIntrospection(enqueueMicrotask: (cb: () => void) => void)
   Object.defineProperty(globalThis, 'Proxy', { value: TrackedProxy, writable: true, enumerable: false, configurable: true });
 
   const TrackedPromise: PromiseConstructor = new NativeProxy(NativePromise, {
+    // Primordials copy the statics by descriptor (copyPropsRenamedBound): theirs is resolve below.
+    // Once frozen (--frozen-intrinsics), the target's own: a proxy may not report another for a fixed property.
+    getOwnPropertyDescriptor: (target, key) => {
+      const own = Reflect.getOwnPropertyDescriptor(target, key);
+      return key === 'resolve' && resolveDescriptor && own?.configurable ? resolveDescriptor : own;
+    },
+    get: (target, key, receiver) => (key === 'resolve' && resolveDescriptor ? resolveDescriptor.value : Reflect.get(target, key, receiver)),
     construct(target, args, newTarget): object {
       const executor = args[0];
       const ctor = (newTarget === TrackedPromise ? target : newTarget) as new (...a: unknown[]) => object;
@@ -190,12 +203,7 @@ export function installIntrospection(enqueueMicrotask: (cb: () => void) => void)
     return nativeResolve.call(this === NativePromise ? TrackedPromise : this, value);
   };
   Object.defineProperty(trackedResolve, 'name', { value: 'resolve', configurable: true });
-  Object.defineProperty(NativePromise, 'resolve', {
-    value: trackedResolve,
-    writable: true,
-    enumerable: false,
-    configurable: true,
-  });
+  resolveDescriptor = { value: trackedResolve, writable: true, enumerable: false, configurable: true };
 
   // Track chained promises created via .then()/.catch()/.finally() underneath asynccontext.ts.
   const callNativeThen = Function.prototype.call.bind(nativeThen) as (p: unknown, a?: unknown, b?: unknown) => Promise<unknown>;
@@ -248,9 +256,14 @@ export function installIntrospection(enqueueMicrotask: (cb: () => void) => void)
     },
   }.then as typeof nativeThen;
   Object.defineProperty(trackedThen, 'toString', { value: () => 'function then() { [native code] }' });
-  setBasePromiseThen(trackedThen);
+  setPrimordialThen(trackedThen);
 
   Object.defineProperty(globalThis, 'Promise', { value: TrackedPromise, writable: true, enumerable: false, configurable: true });
+}
+
+/** After primordials took their copies (installIntrospection): the program's Promise is the engine's again. */
+export function untrackUserPromises(): void {
+  Object.defineProperty(globalThis, 'Promise', { value: NativePromise, writable: true, enumerable: false, configurable: true });
 }
 
 // --- types: brand checks without V8's internals ----------------------------------------

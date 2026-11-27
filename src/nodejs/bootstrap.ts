@@ -8,7 +8,7 @@ import { AT_FDCWD, O_CLOEXEC, O_RDONLY, SIG, TCGETS } from '../shared/abi.ts';
 import { hostSkew } from '../shared/channel.ts';
 import { K } from '../shared/kcalls.ts';
 import { utf8Decode, utf8Encode } from './bindings/buffer.ts';
-import { createVersions, installIntrospection, sourceLineAt } from './bindings/core.ts';
+import { createVersions, installIntrospection, sourceLineAt, untrackUserPromises } from './bindings/core.ts';
 import { createBindings } from './bindings/index.ts';
 import { loadingWasmAddon } from './bindings/addons.ts';
 import { imageStandins } from './bindings/modules.ts';
@@ -316,7 +316,7 @@ function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void 
     wasm[name] = held;
   }
 
-  // Track user Proxies and Promises before primordials copy them.
+  // Track user Proxies, and lib/'s promises: before primordials copy Proxy, Promise and its then.
   installIntrospection(host.queueMicrotask);
 
   // Per-context scripts, then the realm and the bootstrap (node_realm.cc, node.cc).
@@ -326,6 +326,7 @@ function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void 
     compileBuiltin(ctx.compile, id)(exportsObject, primordials, rt.privateSymbols, rt.symbols);
   }
   nativeThenUntilCarrying();
+  untrackUserPromises();
   bindings.setPerContextExports(exportsObject);
   compileBuiltin(ctx.compile, 'internal/bootstrap/realm')(processObject, getInternalBinding, getInternalBinding, primordials);
   for (const id of [

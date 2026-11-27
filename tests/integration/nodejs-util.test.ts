@@ -1,4 +1,4 @@
-// util, types, Promise/Proxy introspection and startup invariants of the
+// util, types, Proxy introspection, native promises and startup invariants of the
 // Node.js runtime (src/nodejs/bindings/core.ts, src/nodejs/bootstrap.ts).
 
 import assert from 'node:assert/strict';
@@ -53,44 +53,48 @@ describe('Node.js util, types and introspection bindings', { skip }, () => {
     assert.equal(await run(['-e', code]), 'ok\n');
   });
 
-  it('tracks Promise states for util.inspect and webstreams without suppressing unhandledRejection', async () => {
+  it("leaves the program's promises native and tracks lib/'s (webstreams ask theirs whether they are pending)", async () => {
     const code = `
       const assert = require('node:assert');
       const util = require('node:util');
 
-      const pPending = new Promise(() => {});
-      const pFulfilled = Promise.resolve(42);
+      // Promise is the engine's: async functions' and new Promise()'s have it as their constructor.
+      assert.strictEqual(Promise.resolve(1).constructor, Promise);
+      assert.strictEqual((async () => {})().constructor, Promise);
+      assert.strictEqual(Promise.prototype.constructor, Promise);
+
+      // A promise-like whose prototype chain has Promise.prototype (p-cancelable, which Yarn 4 uses) resolves.
+      class Cancelable { constructor() { this.p = Promise.resolve(7); } then(a, b) { return this.p.then(a, b); } }
+      Object.setPrototypeOf(Cancelable.prototype, Promise.prototype);
+
       const pRejected = Promise.reject(new Error('boom'));
       let sawUnhandled = false;
       process.on('unhandledRejection', (err, p) => {
         if (p === pRejected && err.message === 'boom') sawUnhandled = true;
       });
+      // Without V8's internals the state of the program's promises is not known: inspect says pending, not throw.
+      assert.strictEqual(util.inspect(new Promise(() => {})), 'Promise { <pending> }');
+      assert.strictEqual(util.inspect(Promise.resolve(42)), 'Promise { <pending> }');
 
-      assert.strictEqual(util.inspect(pPending), 'Promise { <pending> }');
-      assert.strictEqual(util.inspect(pFulfilled), 'Promise { 42 }');
-      assert.match(util.inspect(pRejected), /^Promise \\{\\n  <rejected> Error: boom/);
-
-      const { promise, resolve } = Promise.withResolvers();
-      assert.strictEqual(util.inspect(promise), 'Promise { <pending> }');
-      resolve('done');
-      assert.strictEqual(util.inspect(promise), "Promise { 'done' }");
-
-      const chained = pFulfilled.then((v) => v + 1);
-      assert.strictEqual(util.inspect(chained), 'Promise { <pending> }');
-
-      // WebStreams rely on getPromiseDetails() for closed/ready promise states.
       const chunks = [];
       const ws = new WritableStream({ write(c) { chunks.push(c); } });
       const writer = ws.getWriter();
-
       (async () => {
-        await chained;
-        assert.strictEqual(util.inspect(chained), 'Promise { 43 }');
+        assert.strictEqual(await new Promise((r) => r(new Cancelable())), 7);
         await writer.write('hello');
         await writer.close();
         assert.deepStrictEqual(chunks, ['hello']);
+        // lib/'s promises are tracked: a writer's ready promise, settled, then rejected when the stream errors.
+        const aborted = new WritableStream({ write() {} }).getWriter();
+        await aborted.write('x');
+        assert.strictEqual(util.inspect(aborted.ready), 'Promise { undefined }');
+        await aborted.abort(new Error('stop'));
+        assert.match(util.inspect(aborted.ready), /<rejected> Error: stop/);
+        aborted.ready.catch(() => {});
         setImmediate(() => {
           assert.strictEqual(sawUnhandled, true);
+          // The host reported it unhandled: that much is known.
+          assert.match(util.inspect(pRejected), /^Promise \\{\\n  <rejected> Error: boom/);
           console.log('ok');
         });
       })();

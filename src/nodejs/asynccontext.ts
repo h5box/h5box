@@ -34,9 +34,8 @@ export const AWAIT_HOOK = '__h5box_ac';
 let frame: unknown;
 /** Whether a frame other than none was ever set: from then on, reactions and callbacks carry frames. */
 let carrying = false;
-/** The engine's Promise.prototype.then, an optional base wrapper (e.g. promise tracking), and the frame-carrying one. */
+/** The engine's Promise.prototype.then, and the one that carries frames (installAsyncContext). */
 const nativeThen = Promise.prototype.then;
-let baseThen: typeof nativeThen = nativeThen;
 let carryingThen: typeof nativeThen | null = null;
 const setThen = (then: typeof nativeThen): void => {
   Object.defineProperty(Promise.prototype, 'then', { value: then, writable: true, enumerable: false, configurable: true });
@@ -52,7 +51,7 @@ export function setFrame(f: unknown): void {
   frame = f;
   if (f === undefined || carrying) return;
   carrying = true;
-  if (carryingThen && Promise.prototype.then === baseThen) setThen(carryingThen);
+  if (carryingThen && Promise.prototype.then === nativeThen) setThen(carryingThen);
 }
 
 /** fn() run in frame `f`, as MakeCallback runs an AsyncWrap's callback in the frame it noted. */
@@ -86,14 +85,33 @@ export function createAsyncContextFrameBinding(): AnyObject {
   return { getContinuationPreservedEmbedderData: currentFrame, setContinuationPreservedEmbedderData: setFrame };
 }
 
+/** The engine calls a reaction from its own job, with nothing of the program's after it: no frame to restore. */
+const bound = (fn: unknown, f: unknown): unknown =>
+  typeof fn !== 'function'
+    ? fn
+    : (value: unknown) => {
+        frame = f;
+        return (fn as (v: unknown) => unknown)(value);
+      };
+
+/** A `then` over `base` whose reactions, once frames are carried, run in the frame current when it was called. */
+function carryingOver(base: typeof nativeThen): typeof nativeThen {
+  const call = Function.prototype.call.bind(base) as (p: unknown, ...a: unknown[]) => Promise<unknown>;
+  const then = {
+    then(this: Promise<unknown>, onFulfilled?: unknown, onRejected?: unknown) {
+      return carrying ? call(this, bound(onFulfilled, frame), bound(onRejected, frame)) : call(this, onFulfilled, onRejected);
+    },
+  }.then as typeof nativeThen;
+  Object.defineProperty(then, 'toString', { value: () => 'function then() { [native code] }' });
+  return then;
+}
+
 /**
- * Installs a base Promise.prototype.then wrapper (used by promise state introspection) underneath async-context
- * frame carrying, preserving NativePromise.prototype.constructor and V8's zero-cost async stack traces.
+ * The `then` Node's primordials take, carrying frames over `base` (bindings/core.ts: one that tracks the states of
+ * lib/'s promises). The program's Promise.prototype.then is not it (nativeThenUntilCarrying).
  */
-export function setBasePromiseThen(fn: typeof nativeThen): void {
-  const prev = baseThen;
-  baseThen = fn;
-  if (!carrying && Promise.prototype.then === prev) setThen(baseThen);
+export function setPrimordialThen(base: typeof nativeThen): void {
+  setThen(carryingOver(base));
 }
 
 /**
@@ -102,24 +120,8 @@ export function setBasePromiseThen(fn: typeof nativeThen): void {
  * nativeThenUntilCarrying() once they have.
  */
 export function installAsyncContext(): void {
-  // The engine calls a reaction from its own job, with nothing of the program's after it: no frame to restore.
-  const bound = (fn: unknown, f: unknown): unknown =>
-    typeof fn !== 'function'
-      ? fn
-      : (value: unknown) => {
-          frame = f;
-          return (fn as (v: unknown) => unknown)(value);
-        };
-  const callBase = (p: unknown, a?: unknown, b?: unknown): Promise<unknown> =>
-    Function.prototype.call.call(baseThen, p, a, b) as Promise<unknown>;
-  const then = {
-    then(this: Promise<unknown>, onFulfilled?: unknown, onRejected?: unknown) {
-      return carrying ? callBase(this, bound(onFulfilled, frame), bound(onRejected, frame)) : callBase(this, onFulfilled, onRejected);
-    },
-  }.then as typeof nativeThen;
-  Object.defineProperty(then, 'toString', { value: () => 'function then() { [native code] }' });
-  carryingThen = then;
-  setThen(then);
+  carryingThen = carryingOver(nativeThen);
+  setThen(carryingThen);
   // A rewritten await: c() notes the frame (before it suspends), r(value, noted) sets it again and gives the
   // awaited value, s(noted) sets it (where a rejection resumed in a catch or finally block).
   const restore = (noted: unknown): void => {
@@ -134,7 +136,7 @@ export function installAsyncContext(): void {
   });
 }
 
-/** After Node's primordials took the `then` that carries frames: the base `then`, until a frame is set. */
+/** After Node's primordials took the `then` that carries frames: the program's is the engine's own, until a frame is set. */
 export function nativeThenUntilCarrying(): void {
-  if (!carrying) setThen(baseThen);
+  setThen(carrying ? carryingThen! : nativeThen);
 }
