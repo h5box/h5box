@@ -86,11 +86,16 @@ async function paintedWindow(p, expectedTitle) {
     const w = windows.find((win) => (expectedTitle ? win.title === expectedTitle : Boolean(win.title)));
     if (!w && pid && !(await window.box.processes()).some((proc) => proc.pid === pid)) throw new Error('gridcraft.desktop quit before painting');
     if (!w) return { titles: windows.map((win) => win.title), colors: 0 };
-    const shot = await window.agent.runTool(window.kit, 'desktop_look', { action: 'screenshot', window: w.id });
+    // A screenshot takes a GL window's next frame (CAPTURE_MS), and GridCraft draws only when something changes: the
+    // pointer moving over the grid while the screenshot waits makes one (input wants a look at the screen first).
+    if (!window.gridCraftNudge) await window.agent.runTool(window.kit, 'desktop_look', { action: 'windows' });
+    window.gridCraftNudge = (window.gridCraftNudge ?? 0) + 1;
+    const taken = window.agent.runTool(window.kit, 'desktop_look', { action: 'screenshot', window: w.id });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await window.agent.runTool(window.kit, 'desktop_input', { actions: [{ type: 'move', x: 400 + (window.gridCraftNudge % 2) * 20, y: 400 }] });
+    const shot = await taken;
     if (shot.isError || !shot.images?.length) return { window: w, colors: 0 };
-    const b64 = shot.images[0].data;
-    const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-    const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
+    const bitmap = await createImageBitmap(new Blob([shot.images[0].data], { type: shot.images[0].mimeType }));
     const canvas = new OffscreenCanvas(100, 100);
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
     ctx.drawImage(bitmap, 0, 0, 100, 100);
@@ -137,34 +142,64 @@ async function checkClipboard(p, w, assert) {
   const write = await tool(p, 'desktop_manage', { action: 'write_clipboard', text: pastedValue });
   assert.equal(write.isError, false, write.content);
   const paste = await tool(p, 'desktop_input', {
-    actions: [
-      { type: 'key', keys: 'Right' },
-      { type: 'key', keys: 'Down', repeat: 3 },
-      { type: 'key', keys: 'ctrl+v' },
-      { type: 'key', keys: 'ctrl+s' },
-    ],
+    actions: [{ type: 'key', keys: 'Right' }, { type: 'key', keys: 'Down', repeat: 3 }, { type: 'key', keys: 'ctrl+v' }],
   });
   assert.equal(paste.isError, false, paste.content);
+  // The paste reads the Wayland offer after the key returns: save once the title says it is edited.
+  await waitFor(() => windowTitle(p, w.id), (title) => title === `${WORKBOOK_NAME} — Edited`, 'the paste edits the workbook', 15000);
+  const save = await tool(p, 'desktop_input', { actions: [{ type: 'key', keys: 'ctrl+s' }] });
+  assert.equal(save.isError, false, save.content);
   await waitFor(() => windowTitle(p, w.id), (title) => title === WORKBOOK_NAME, 'Ctrl+S clears the Edited title marker', 15000);
   const cat = await runCli(p, ['cat', WORKBOOK_PATH, '--range', 'B4:B4']);
   assert.equal(cat.exitCode, 0, JSON.stringify(cat));
   assert.ok(cat.stdout.includes(pastedValue), cat.stdout);
 }
 
-async function enterBuiltInChooserPath(p, w, yOffset, targetPath, assert) {
-  // Click the File name field of the centered craft-dialogs FilePanel, replace it and press Enter.
-  // Exact pixel offsets on a 1200x900 viewport are verified on workstation in Phase 2.
-  const shot = await tool(p, 'desktop_look', { action: 'screenshot' });
-  assert.equal(shot.isError, false, shot.content);
-  const clickAndSubmit = await tool(p, 'desktop_input', {
-    actions: [
-      { type: 'click', x: w.x + 570, y: w.y + yOffset },
-      { type: 'key', keys: 'ctrl+a' },
-      { type: 'type', text: targetPath },
-      { type: 'key', keys: 'Return' },
-    ],
+/** A column of the agent's screenshot of the screen: the pixels at screen x from y0 to y1 (its picture may be scaled). */
+async function screenColumn(p, x, y0, y1) {
+  return p.evaluate(async ([x, y0, y1]) => {
+    const shot = await window.agent.runTool(window.kit, 'desktop_look', { action: 'screenshot' });
+    const { data, mimeType, width } = shot.images[0];
+    const k = width / innerWidth; // the display is as wide as the page (startEgui)
+    const bitmap = await createImageBitmap(new Blob([data], { type: mimeType }));
+    const ctx = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(bitmap, 0, 0);
+    bitmap.close();
+    const column = [];
+    for (let y = y0; y < y1; y++) column.push(Array.from(ctx.getImageData(Math.round(x * k), Math.round(y * k), 1, 1).data));
+    return { k, column };
+  }, [x, y0, y1]);
+}
+
+/** The middle y of the first run of at least 15 pixels in `column` (from y0) that `is` takes. */
+function run(column, y0, is) {
+  for (let y = 0, start = -1; y <= column.length; y++) {
+    if (y < column.length && is(column[y])) start = start < 0 ? y : start;
+    else if (start >= 0 && y - start >= 15) return y0 + ((start + y) >> 1);
+    else start = -1;
+  }
+  return null;
+}
+
+async function enterBuiltInChooserPath(p, w, targetPath, assert) {
+  // The craft-dialogs panel is centred on the window, its height going with the folder's list: its File name field's
+  // right border is 59 px right of the centre, gray until it has the focus (the Folder path field has it first), then blue.
+  const at = await p.evaluate((id) => window.box.display.windows().then((ws) => ws.find((x) => x.id === id)), w.id);
+  const [cx, cy] = [at.x + Math.floor(at.width / 2), at.y + Math.floor(at.height / 2)];
+  const [y0, y1] = [cy - 200, cy + 200];
+  const gray = ([r, g, b]) => r > 170 && r < 200 && r === g && g === b;
+  const blue = ([r, g, b]) => b - r > 80 && b > g;
+  const { k, column } = await waitFor(() => screenColumn(p, cx + 59, y0, y1), ({ column }) => run(column, y0, gray) !== null,
+    'the chooser draws the File name field', 15000, 100);
+  const y = run(column, y0, gray);
+  const click = await tool(p, 'desktop_input', { actions: [{ type: 'click', x: Math.round((cx - 36) * k), y: Math.round(y * k) }] });
+  assert.equal(click.isError, false, click.content);
+  await waitFor(() => screenColumn(p, cx + 59, y - 5, y + 5), ({ column }) => column.every(blue), 'the File name field gets focus', 15000, 100);
+  const submit = await tool(p, 'desktop_input', {
+    // The typed text can overtake a shortcut sent just before it (it is no key): select, wait, then type.
+    actions: [{ type: 'key', keys: 'ctrl+a' }, { type: 'wait', ms: 300 }, { type: 'type', text: targetPath }, { type: 'wait', ms: 300 }, { type: 'key', keys: 'Return' }],
   });
-  assert.equal(clickAndSubmit.isError, false, clickAndSubmit.content);
+  assert.equal(submit.isError, false, submit.content);
 }
 
 async function checkBuiltInFileDialog(p, w, assert) {
@@ -176,7 +211,7 @@ async function checkBuiltInFileDialog(p, w, assert) {
   // Trigger Save As (Ctrl+Shift+S, handled globally regardless of grid focus) -> craft-dialogs built-in FilePanel.
   const saveAs = await tool(p, 'desktop_input', { actions: [{ type: 'key', keys: 'ctrl+shift+s' }] });
   assert.equal(saveAs.isError, false, saveAs.content);
-  await enterBuiltInChooserPath(p, w, 464, SAVE_AS_PATH, assert);
+  await enterBuiltInChooserPath(p, w, SAVE_AS_PATH, assert);
   await waitFor(() => exists(SAVE_AS_PATH), Boolean, 'built-in Save As writes the XLSX in the chosen folder', 15000);
   await waitFor(title, (name) => name === SAVE_AS_NAME, 'GridCraft shows the saved workbook title', 15000);
 
@@ -190,8 +225,16 @@ async function checkBuiltInFileDialog(p, w, assert) {
   // Reopen the original workbook via Ctrl+O -> built-in FilePanel.
   const open = await tool(p, 'desktop_input', { actions: [{ type: 'key', keys: 'ctrl+o' }] });
   assert.equal(open.isError, false, open.content);
-  await enterBuiltInChooserPath(p, w, 452, WORKBOOK_PATH, assert);
-  await waitFor(title, (name) => name === WORKBOOK_NAME, 'built-in Open switches back to the original workbook', 15000);
+  await enterBuiltInChooserPath(p, w, WORKBOOK_PATH, assert);
+  // Each workbook has a window of its own (GridCraft's DocWindows): Open adds one for it, which the step closes again.
+  const opened = await waitFor(() => p.evaluate((name) => window.box.display.windows().then((ws) => ws.find((x) => x.title === name)), WORKBOOK_NAME),
+    Boolean, 'built-in Open shows the original workbook in a window', 15000);
+  assert.notEqual(opened.id, w.id);
+  assert.equal(await title(), SAVE_AS_NAME);
+  const close = await tool(p, 'desktop_manage', { action: 'close', window: opened.id });
+  assert.equal(close.isError, false, close.content);
+  await waitFor(() => p.evaluate((id) => window.box.display.windows().then((ws) => ws.some((x) => x.id === id)), opened.id), (left) => !left,
+    'the opened workbook window closes', 15000);
 }
 
 export default async function ({ page, step, skip, assert, root, browserName }) {
