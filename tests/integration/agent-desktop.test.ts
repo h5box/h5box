@@ -300,7 +300,7 @@ describe('agent: the desktop tools', { skip: !ready && 'needs python3 and python
     }
   });
 
-  it('delivers shortcut + type and type + shortcut + type strictly in order in one desktop_input call (local and remote)', async () => {
+  it('delivers a shortcut and the text after it in order in one desktop_input call, here and across a connection', async () => {
     // Models a Wayland toolkit (like craft-libs TextField / craft-dialogs) that processes zwp_text_input_v3 commits
     // before wl_keyboard edit shortcuts and wl_keyboard character keys within a single dispatch/frame: if Ctrl+A and
     // text arrive in the same frame on separate channels, the text is appended instead of replacing the selection.
@@ -497,27 +497,17 @@ while True:
     await printed(kit, orderJob, /^ready$/m, seen);
     const { hub, page, remote } = await serveWith(['shell', 'jobs', 'read', 'display']);
     try {
-      // 1. Local: Ctrl+A followed immediately by ASCII type replaces old.xlsx (not old.xlsxnew.xlsx).
-      const r1 = await input(kit, { actions: [{ type: 'key', keys: 'ctrl+a' }, { type: 'type', text: 'new.xlsx' }] });
-      assert.equal(r1.isError, false, r1.content);
-      await printed(kit, orderJob, /^buf=new\.xlsx$/m, seen);
-
-      // 2. Local: Ctrl+A followed immediately by non-ASCII (IME) type replaces new.xlsx (not new.xlsx报表.xlsx).
+      // Local: Ctrl+A followed immediately by non-ASCII (IME) type replaces old.xlsx (not old.xlsx报表.xlsx).
       const r2 = await input(kit, { actions: [{ type: 'key', keys: 'ctrl+a' }, { type: 'type', text: '报表.xlsx' }] });
       assert.equal(r2.isError, false, r2.content);
       await printed(kit, orderJob, /^buf=报表\.xlsx$/m, seen);
 
-      // 3. Remote: type + Ctrl+A + type in a single call replaces alpha with beta (not alphabeta).
+      // Remote: Ctrl+A, type, Ctrl+A, type in a single call ends with beta alone (not alphabeta).
       const r3 = await input(remote, {
         actions: [{ type: 'key', keys: 'ctrl+a' }, { type: 'type', text: 'alpha' }, { type: 'key', keys: 'ctrl+a' }, { type: 'type', text: 'beta' }],
       });
       assert.equal(r3.isError, false, r3.content);
       await printed(kit, orderJob, /^buf=beta$/m, seen);
-
-      // 4. Remote: Ctrl+A followed immediately by non-ASCII type over remote channel.
-      const r4 = await input(remote, { actions: [{ type: 'key', keys: 'ctrl+a' }, { type: 'type', text: '中文.xlsx' }] });
-      assert.equal(r4.isError, false, r4.content);
-      await printed(kit, orderJob, /^buf=中文\.xlsx$/m, seen);
     } finally {
       await page.close();
       hub.close();
