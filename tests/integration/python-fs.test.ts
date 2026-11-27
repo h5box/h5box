@@ -334,6 +334,71 @@ print("ok")
     assert.equal(out, 'ok\n');
   });
 
+  it('splice moves bytes between pipes and files with Linux error semantics', async () => {
+    const out = await py(
+      t,
+      `
+import errno, os, tempfile
+
+with tempfile.TemporaryFile() as f1, tempfile.TemporaryFile() as f2:
+    f1.write(b"0123456789")
+    f1.flush()
+    f1.seek(0)
+    r, w = os.pipe()
+    r2, w2 = os.pipe()
+    try:
+        # file -> pipe (advances file position)
+        assert os.splice(f1.fileno(), w, 4) == 4
+        assert os.lseek(f1.fileno(), 0, os.SEEK_CUR) == 4
+        assert os.read(r, 10) == b"0123"
+
+        # file -> pipe with explicit offset_src (leaves file position alone)
+        assert os.splice(f1.fileno(), w, 5, offset_src=3) == 5
+        assert os.lseek(f1.fileno(), 0, os.SEEK_CUR) == 4
+        # pipe -> pipe
+        assert os.splice(r, w2, 5) == 5
+        assert os.read(r2, 10) == b"34567"
+
+        # pipe -> file with offset_dst
+        os.write(w, b"abcdef")
+        assert os.splice(r, f2.fileno(), 4, offset_dst=2) == 4
+        f2.seek(0)
+        assert f2.read() == b"\\x00\\x00abcd"
+        assert os.read(r, 10) == b"ef"
+
+        # SPLICE_F_NONBLOCK on empty pipe -> EAGAIN
+        try:
+            os.splice(r, f2.fileno(), 4, flags=os.SPLICE_F_NONBLOCK)
+        except OSError as e:
+            assert e.errno == errno.EAGAIN, e
+        else:
+            raise AssertionError("expected EAGAIN")
+
+        # Error checks
+        for fn, want in (
+            (lambda: os.splice(f1.fileno(), f2.fileno(), 4), errno.EINVAL),
+            (lambda: os.splice(r, w, 4), errno.EINVAL),
+            (lambda: os.splice(r, f2.fileno(), 4, offset_src=0), errno.ESPIPE),
+            (lambda: os.splice(f1.fileno(), w, 4, offset_dst=0), errno.ESPIPE),
+            (lambda: os.splice(f1.fileno(), w, 4, offset_src=-1), errno.EINVAL),
+            (lambda: os.splice(9999, w, 4), errno.EBADF),
+        ):
+            try:
+                fn()
+            except OSError as e:
+                assert e.errno == want, (e.errno, want)
+            else:
+                raise AssertionError(f"expected {want}")
+        assert os.splice(f1.fileno(), w, 0) == 0
+    finally:
+        for fd in (r, w, r2, w2):
+            os.close(fd)
+print("ok")
+`,
+    );
+    assert.equal(out, 'ok\n');
+  });
+
   it('no process faulted or called an unimplemented system call', () => {
     assert.deepEqual(problems(t), []);
   });

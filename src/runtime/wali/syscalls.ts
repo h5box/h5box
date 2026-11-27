@@ -1271,6 +1271,18 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
     return res.n;
   };
 
+  // splice(fd_in, loff_t *off_in, fd_out, loff_t *off_out, len, flags)
+  impl.SYS_splice = (fdIn, offIn, fdOut, offOut, len, flags) => {
+    const pin = offIn >>> 0;
+    const pout = offOut >>> 0;
+    const r = call(K.splice, fdIn, pin ? mem.i64n(pin) : null, fdOut, pout ? mem.i64n(pout) : null, len >>> 0, flags >>> 0);
+    if (typeof r === 'number') return r;
+    const res = r as { n: number; offIn: number; offOut: number };
+    if (pin) mem.setI64(pin, res.offIn);
+    if (pout) mem.setI64(pout, res.offOut);
+    return res.n;
+  };
+
   // Named semaphores, which the kernel keeps (src/kernel/sys/psem.ts), for
   // the patched wali-musl (tools/toolchain/patches/wali-musl-process-shared.patch).
   // A sem_t's first int holds the value sem_open() started it with.
@@ -1338,4 +1350,5 @@ RESTARTABLE.add('SYS_waitid');
 // --- python (end) ---
 // --- kernel gaps (begin) ---
 RESTARTABLE.add('SYS_h5box_sem_wait');
+RESTARTABLE.add('SYS_splice');
 // --- kernel gaps (end) ---

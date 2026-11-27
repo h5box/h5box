@@ -260,6 +260,10 @@ export const TIOCGPTPEER = 0x5441;
 export const FICLONE = 0x40049409;
 export const FICLONERANGE = 0x4020940d;
 export const FIDEDUPERANGE = 0xc0189436;
+export const SPLICE_F_MOVE = 1;
+export const SPLICE_F_NONBLOCK = 2;
+export const SPLICE_F_MORE = 4;
+export const SPLICE_F_GIFT = 8;
 
 // c_iflag
 export const IGNBRK = 0o1;

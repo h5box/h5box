@@ -83,7 +83,7 @@ import { installSpawnSyscalls, type SpawnRequest } from './sys/spawn.ts';
 // --- kernel gaps (begin) ---
 import { DEFAULT_MEMORY } from './meminfo.ts';
 import { installPsemSyscalls } from './sys/psem.ts';
-import { installCopyFileRangeSyscall } from './sys/sendfile.ts';
+import { installCopyFileRangeSyscall, installSpliceSyscall } from './sys/sendfile.ts';
 // --- kernel gaps (end) ---
 // --- webcodecs (begin) ---
 import { installWebCodecs } from './webcodecs.ts';
@@ -396,6 +396,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     this.memory = opts.memory ?? DEFAULT_MEMORY;
     installPsemSyscalls(this);
     installCopyFileRangeSyscall(this);
+    installSpliceSyscall(this);
     // --- kernel gaps (end) ---
     // --- webcodecs (begin) ---
     installWebCodecs(this);
