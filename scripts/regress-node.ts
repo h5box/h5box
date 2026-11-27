@@ -1,7 +1,7 @@
-// node.jsexe and npm.tar.gz for a regression run (docs/testing.md): tools/nodejs/build.mjs makes them from the
-// tree, anew whenever what they are made of changes. npm run regress builds them into the tree's demo/apps and
-// regress:docker into its cache, by the same key and the same command. It imports only Node's own modules:
-// regress:docker runs before any npm ci.
+// node.jsexe, node-amaro.js and npm.tar.gz for a regression run (docs/testing.md): tools/nodejs/build.mjs makes
+// them from the tree, anew whenever what they are made of changes. npm run regress builds them into the tree's
+// demo/apps and regress:docker into its cache, by the same key and the same command. It imports only Node's own
+// modules: regress:docker runs before any npm ci.
 
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -16,7 +16,7 @@ export const NODE_INPUTS = ['package-lock.json', 'src/nodejs', 'src/runtime/mem.
 /** A changed path is one of NODE_INPUTS, or under one. */
 export const isNodeInput = (p: string): boolean => NODE_INPUTS.some((i) => p === i || p.startsWith(`${i}/`));
 /** The program package's files the build makes: never taken from a package. */
-export const NODE_OUTPUTS = ['node.jsexe', 'npm.tar.gz'];
+export const NODE_OUTPUTS = ['node.jsexe', 'node-amaro.js', 'npm.tar.gz'];
 /** The runtime's native library in the program package, which the build embeds (tools/nodejs/build.mjs NATIVE_LIB). */
 const NATIVE = 'node-native.wasmlib';
 /** The build, in the tree, with demo/apps where it writes: the compiled builtins are kept per Node.js release, not per build script, so they are compiled anew with it. */

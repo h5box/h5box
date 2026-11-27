@@ -11,6 +11,7 @@ import { dirname, join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { MemDir, MemSymlink } from '../../src/kernel/fs/memfs.ts';
 import { bootH5Box, run, type Kernel } from '../../src/node/index.ts';
+import { AMARO_FILE } from '../../src/nodejs/lib.ts';
 import { buildImage, entriesFromDirectory, writeImage } from '../../tools/mkimage.mjs';
 import { buildRootfs, busyboxApplets, fontCacheEntries, rootfsEntries } from '../../tools/mkrootfs.mjs';
 import { EXT_SUFFIX } from '../../tools/wheels.mjs';
@@ -474,10 +475,10 @@ describe('an image of some programs (docs/images.md)', () => {
       createHash('sha256').update(buildImage({ entries: await rootfsEntries(options) }).image).digest('hex');
     const once = await sha({ appsDir: APPS_DIR, programs: picked });
     assert.equal(await sha({ appsDir: APPS_DIR, programs: picked }), once);
-    // A directory of just those files (links to them), with the certificate authorities node brings along.
+    // A directory of just those files (links to them), with the certificate authorities node brings along, and its amaro.
     const copy = join(tmp, 'copy');
     mkdirSync(copy);
-    for (const f of ['busybox.wasm', ...(node ? ['node.jsexe', 'npm.tar.gz', 'ca-certificates.crt'] : [])]) {
+    for (const f of ['busybox.wasm', ...(node ? ['node.jsexe', AMARO_FILE, 'npm.tar.gz', 'ca-certificates.crt'] : [])]) {
       if (existsSync(join(APPS_DIR, f))) symlinkSync(join(APPS_DIR, f), join(copy, f));
     }
     assert.equal(await sha({ appsDir: copy }), once);

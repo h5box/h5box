@@ -13,7 +13,7 @@
 #                   names it. Read only: what is unchanged is a hard link to its file, so it must be on the same
 #                   file system as RELEASE_OUT
 #   RELEASE_APPS    the program package (.tgz) the release's regression ran with
-#   RELEASE_INPUTS  node/ (node.jsexe and npm.tar.gz as the release's regression built and ran them),
+#   RELEASE_INPUTS  node/ (node.jsexe, node-amaro.js and npm.tar.gz as the release's regression built and ran them),
 #                   h5box-src/ (git archive of the commits that stage.sh and components.tsv name:
 #                   toolchain-<commit>.tar.gz of tools/toolchain with the prefix toolchain-<commit>/,
 #                   h5box-<commit>.tar.gz of the whole tree), dl/ (the upstream files that the previous release's
