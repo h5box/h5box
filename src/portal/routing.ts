@@ -35,8 +35,12 @@ import { PORTAL_PREFIX } from './protocol.ts';
 export function installRouting(name: string): void {
   if (!('navigation' in window)) return;
   const prefix = PORTAL_PREFIX + name;
-  /** A URL on the document's own server that does not say so (no prefix). */
-  const own = (url: URL): boolean => url.origin === location.origin && !url.pathname.startsWith(PORTAL_PREFIX);
+  /**
+   * A URL on the document's own server that does not say so (no prefix). Not a blob: (or data:) URL, whose origin is
+   * the document's too: Firefox's navigate event of a download link has no downloadRequest, and a blob download was
+   * taken for a navigation of the frame and opened in it.
+   */
+  const own = (url: URL): boolean => url.protocol === location.protocol && url.origin === location.origin && !url.pathname.startsWith(PORTAL_PREFIX);
   const withPrefix = (href: string): string => {
     const url = new URL(href, location.href);
     if (own(url)) url.pathname = prefix + url.pathname;
