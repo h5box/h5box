@@ -804,16 +804,54 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
       mem.setI32((fds >>> 0) + 4, pair[1]);
       return 0;
     },
-    SYS_getxattr: () => -E.NODATA,
-    SYS_lgetxattr: () => -E.NODATA,
-    SYS_fgetxattr: () => -E.NODATA,
-    SYS_listxattr: () => 0,
-    SYS_llistxattr: () => 0,
-    SYS_flistxattr: () => 0,
-    SYS_setxattr: () => -E.OPNOTSUPP,
-    SYS_lsetxattr: () => -E.OPNOTSUPP,
-    SYS_fsetxattr: () => -E.OPNOTSUPP,
-    SYS_removexattr: () => -E.OPNOTSUPP,
+    SYS_getxattr: (path) => {
+      const r = call(K.fstatat_fixed, A.AT_FDCWD, str(path), 0);
+      return typeof r === 'number' ? r : -E.NODATA;
+    },
+    SYS_lgetxattr: (path) => {
+      const r = call(K.fstatat_fixed, A.AT_FDCWD, str(path), A.AT_SYMLINK_NOFOLLOW);
+      return typeof r === 'number' ? r : -E.NODATA;
+    },
+    SYS_fgetxattr: (fd) => {
+      const fl = n(K.fcntl, fd, A.F_GETFL, 0);
+      return fl < 0 ? fl : fl & A.O_PATH ? -E.BADF : -E.NODATA;
+    },
+    SYS_listxattr: (path) => {
+      const r = call(K.fstatat_fixed, A.AT_FDCWD, str(path), 0);
+      return typeof r === 'number' ? r : 0;
+    },
+    SYS_llistxattr: (path) => {
+      const r = call(K.fstatat_fixed, A.AT_FDCWD, str(path), A.AT_SYMLINK_NOFOLLOW);
+      return typeof r === 'number' ? r : 0;
+    },
+    SYS_flistxattr: (fd) => {
+      const fl = n(K.fcntl, fd, A.F_GETFL, 0);
+      return fl < 0 ? fl : fl & A.O_PATH ? -E.BADF : 0;
+    },
+    SYS_setxattr: (path) => {
+      const r = call(K.fstatat_fixed, A.AT_FDCWD, str(path), 0);
+      return typeof r === 'number' ? r : -E.OPNOTSUPP;
+    },
+    SYS_lsetxattr: (path) => {
+      const r = call(K.fstatat_fixed, A.AT_FDCWD, str(path), A.AT_SYMLINK_NOFOLLOW);
+      return typeof r === 'number' ? r : -E.OPNOTSUPP;
+    },
+    SYS_fsetxattr: (fd) => {
+      const fl = n(K.fcntl, fd, A.F_GETFL, 0);
+      return fl < 0 ? fl : fl & A.O_PATH ? -E.BADF : -E.OPNOTSUPP;
+    },
+    SYS_removexattr: (path) => {
+      const r = call(K.fstatat_fixed, A.AT_FDCWD, str(path), 0);
+      return typeof r === 'number' ? r : -E.OPNOTSUPP;
+    },
+    SYS_lremovexattr: (path) => {
+      const r = call(K.fstatat_fixed, A.AT_FDCWD, str(path), A.AT_SYMLINK_NOFOLLOW);
+      return typeof r === 'number' ? r : -E.OPNOTSUPP;
+    },
+    SYS_fremovexattr: (fd) => {
+      const fl = n(K.fcntl, fd, A.F_GETFL, 0);
+      return fl < 0 ? fl : fl & A.O_PATH ? -E.BADF : -E.OPNOTSUPP;
+    },
 
     // --- polling -------------------------------------------------------------------
     SYS_poll: (fds, nfds, timeout) => poll(fds, nfds, timeout, null),

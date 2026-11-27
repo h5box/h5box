@@ -223,6 +223,62 @@ print("ok")
     assert.equal(out, 'ok\n');
   });
 
+  it('xattr syscalls validate paths and file descriptors before reporting empty/unsupported', async () => {
+    const out = await py(
+      t,
+      `
+import errno, os, tempfile
+
+missing = "/tmp/no-such-xattr-target-xyz"
+for fn in (
+    lambda: os.listxattr(missing),
+    lambda: os.listxattr(missing, follow_symlinks=False),
+    lambda: os.getxattr(missing, "user.a"),
+    lambda: os.setxattr(missing, "user.a", b"1"),
+    lambda: os.removexattr(missing, "user.a"),
+    lambda: os.removexattr(missing, "user.a", follow_symlinks=False),
+):
+    try:
+        fn()
+    except OSError as e:
+        assert e.errno == errno.ENOENT and e.filename == missing, (e.errno, e.filename)
+    else:
+        raise AssertionError("expected ENOENT")
+
+for fn in (
+    lambda: os.listxattr(9999),
+    lambda: os.getxattr(9999, "user.a"),
+    lambda: os.setxattr(9999, "user.a", b"1"),
+    lambda: os.removexattr(9999, "user.a"),
+):
+    try:
+        fn()
+    except OSError as e:
+        assert e.errno == errno.EBADF, e
+    else:
+        raise AssertionError("expected EBADF")
+
+with tempfile.NamedTemporaryFile() as f:
+    assert os.listxattr(f.name) == []
+    assert os.listxattr(f.fileno()) == []
+    for fn, want in (
+        (lambda: os.getxattr(f.name, "user.a"), errno.ENODATA),
+        (lambda: os.setxattr(f.name, "user.a", b"1"), errno.EOPNOTSUPP),
+        (lambda: os.removexattr(f.name, "user.a"), errno.EOPNOTSUPP),
+        (lambda: os.removexattr(f.fileno(), "user.a"), errno.EOPNOTSUPP),
+    ):
+        try:
+            fn()
+        except OSError as e:
+            assert e.errno == want, (e.errno, want)
+        else:
+            raise AssertionError(f"expected {want}")
+print("ok")
+`,
+    );
+    assert.equal(out, 'ok\n');
+  });
+
   it('no process faulted or called an unimplemented system call', () => {
     assert.deepEqual(problems(t), []);
   });
