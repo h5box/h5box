@@ -845,11 +845,6 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
 - 没查清（WebKit，只作记录）：`99-display-webwin` 页面模式的“what an agent starts while the user types in foot opens under it and gets no key”
   败 1 次（11-25，303de82 的记录轮，显示的 18 个步骤文件加 `56-frame-reach`、八片同时跑）：foot 收到的少了一个 `h`。
   同一代码只跑这一个步骤文件两轮、2bd6e5c 两轮都过。那一批的改动在页面模式下不起作用（没有嵌入方的端口）。
-- 查清（宿主环境与测试的竞争，没修，11-27）：集成 `mount-grants.test.ts` 的 “lets the embedder change it through the API, and the kernel's git
-  read the index without a change” 在 `--jobs 2` 并发下败（`assert.deepEqual(contents(s.dir), disk)` 少 `.git/objects/maintenance.lock`）。
-  在未改动的 `47ba498` 上（2 核云端容器，宿主 `git 2.56.1`）以 2 路并发跑 5 轮共 10 遍复现 8 遍（8/10），全部同因：用例第 386 行在宿主执行
-  `git commit -qm one` 未关 `maintenance.auto`，Git 后台派生 `git maintenance run --auto --detach` 短暂持有 `maintenance.lock`；负载下紧跟的
-  `contents(s.dir)` 扫进该锁文件，随后 `box.mount()` 期间后台维护结束将其删去，导致前后目录快照不一致。
 
 门槛的某一道失败时不自动重试，先对照上面的归类：是“产品的问题”“没查清”“测试自己的时限”里列着的已知偶发，就单独复跑那一道
 （`--lane <道>`），通过才算过，并在这一批的合入记录里记一次；不在里面的按新问题处理（定位、归类，修掉或补进这张清单）。
