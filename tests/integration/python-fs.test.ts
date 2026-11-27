@@ -3,10 +3,12 @@
 // test_tempfile, test_glob, test_stat, test_mmap, test_fcntl, test_zipfile).
 
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import { run } from '../../src/node/index.ts';
+import { installTree, mount, run, unmount } from '../../src/node/index.ts';
+import { fakeDirHandle } from './dir-handle.ts';
 import { APPS_DIR, bootRootfs, hasApp, type TestKernel } from './helpers.ts';
 
 const ENV = { HOME: '/root', PATH: '/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin', TERM: 'xterm-256color' };
@@ -158,6 +160,53 @@ print("ok")
 `,
     );
     assert.equal(out, 'ok\n');
+  });
+
+  it('names that are not UTF-8 leave the kernel as their bytes: environ, cmdline, symlink sizes, host directories', async () => {
+    const out = await py(
+      t,
+      `
+import os, subprocess, sys
+child = "import os; print(os.environb[b'H5'].hex(), open('/proc/self/environ','rb').read().count(b'H5=\\\\xff\\\\xfe'), open('/proc/self/cmdline','rb').read().split(b'\\\\0')[3].hex())"
+r = subprocess.run([sys.executable, "-c", child, b"\\xfd"], env={b"H5": b"\\xff\\xfe"}, capture_output=True)
+print(r.stdout.decode().strip(), r.stderr.decode())
+os.symlink(b"\\xe4\\xb8\\xad\\xff", b"/tmp/raw-link")
+print(os.lstat(b"/tmp/raw-link").st_size, os.readlink(b"/tmp/raw-link").hex())
+`,
+    );
+    assert.equal(out, 'fffe 1 fd \n4 e4b8adff\n');
+
+    const dir = mkdtempSync(join(tmpdir(), 'h5box-raw-'));
+    const raw = (...bytes: number[]): Buffer => Buffer.concat([Buffer.from(`${dir}/`), Buffer.from(bytes)]);
+    try {
+      writeFileSync(raw(0x61, 0xff), 'ff');
+      writeFileSync(raw(0x61, 0xfe), 'fe');
+      const list = (at: string): Promise<string> => py(t, `import os; print(sorted(n.hex() for n in os.listdir(b"${at}")))`);
+      installTree(t.kernel, dir, '/tmp/raw-copy');
+      assert.equal(await list('/tmp/raw-copy'), "['61fe', '61ff']\n");
+      // A host directory under Node takes the bytes as they are.
+      await mount(t.kernel, '/mnt/raw', { type: 'host', directory: dir });
+      try {
+        assert.equal(await list('/mnt/raw'), "['61fe', '61ff']\n");
+        await py(t, 'open(b"/mnt/raw/b\\xfd", "w").close(); open(b"/mnt/raw/a\\xff").read()');
+        assert.ok(readdirSync(dir, { encoding: 'buffer' }).some((n) => n.equals(Buffer.from([0x62, 0xfd]))));
+      } finally {
+        await unmount(t.kernel, '/mnt/raw');
+      }
+      // A directory handle (the browser's) takes text only: such a name is EINVAL, not another name.
+      await mount(t.kernel, '/mnt/text', { type: 'directory', handle: fakeDirHandle(dir) });
+      try {
+        assert.equal(
+          await py(t, 'import errno\ntry:\n    open(b"/mnt/text/c\\xfc", "w")\nexcept OSError as e:\n    print(errno.errorcode[e.errno])'),
+          'EINVAL\n',
+        );
+      } finally {
+        await unmount(t.kernel, '/mnt/text');
+      }
+      assert.ok(!readdirSync(dir).some((n) => n.startsWith('c')));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('readv/writev/preadv/pwritev reject IOV_MAX and 32-bit ssize_t overflow with EINVAL', async () => {

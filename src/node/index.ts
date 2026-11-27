@@ -1,8 +1,8 @@
 // Node.js embedding of the kernel: used by tests and the CLI.
 
-import { readFileSync, readdirSync, statSync, lstatSync, readlinkSync } from 'node:fs';
-import { join } from 'node:path';
+import { readFileSync, readdirSync, lstatSync, readlinkSync } from 'node:fs';
 import { LocalLink } from '../api/link.ts';
+import { decodeOsBytes } from '../shared/codec.ts';
 import { H5Box } from '../api/h5box.ts';
 import type { HostCommands } from '../api/hostcmd.ts';
 import { mountImage as mountImageBytes, type ImageInfo, type MountedImage } from '../kernel/fs/imagefs.ts';
@@ -197,13 +197,19 @@ export function installFile(kernel: Kernel, hostPath: string, path: string, mode
 
 /** Recursively copies a host directory into the kernel's filesystem. */
 export function installTree(kernel: Kernel, hostDir: string, path: string): void {
-  kernel.mkdirp(path);
-  for (const name of readdirSync(hostDir)) {
-    const src = join(hostDir, name);
-    const dst = path === '/' ? `/${name}` : `${path}/${name}`;
-    const st = lstatSync(src);
-    if (st.isSymbolicLink()) kernel.symlink(readlinkSync(src), dst);
-    else if (st.isDirectory()) installTree(kernel, src, dst);
-    else if (st.isFile()) kernel.writeFile(dst, new Uint8Array(readFileSync(src)), statSync(src).mode & 0o777);
-  }
+  // Host paths as bytes: a name that is not UTF-8 comes in as itself (shared/codec.ts).
+  const copy = (src: Buffer, dst: string): void => {
+    kernel.mkdirp(dst);
+    for (const raw of readdirSync(src, { encoding: 'buffer' })) {
+      const from = Buffer.concat([src, SLASH, raw]);
+      const name = decodeOsBytes(raw);
+      const to = dst === '/' ? `/${name}` : `${dst}/${name}`;
+      const st = lstatSync(from);
+      if (st.isSymbolicLink()) kernel.symlink(decodeOsBytes(readlinkSync(from, { encoding: 'buffer' })), to);
+      else if (st.isDirectory()) copy(from, to);
+      else if (st.isFile()) kernel.writeFile(to, new Uint8Array(readFileSync(from)), st.mode & 0o777);
+    }
+  };
+  copy(Buffer.from(hostDir), path);
 }
+const SLASH = Buffer.from('/');

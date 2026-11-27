@@ -24,6 +24,7 @@ import {
   writeSync,
 } from 'node:fs';
 import { join } from 'node:path';
+import { decodeOsBytes, encodeOsBytes } from '../shared/codec.ts';
 import { E, KError } from '../shared/errno.ts';
 import type { ExtDriver, ExtEntry, ExtHandle } from '../kernel/fs/extfs.ts';
 
@@ -73,21 +74,27 @@ function handle(fd: number): ExtHandle {
 export function hostDirDriver(root: string, readOnly = false): ExtDriver {
   const st = lstatSync(root, { throwIfNoEntry: false });
   if (!st?.isDirectory()) throw new KError(E.NOTDIR, `not a directory: ${root}`);
-  const at = (path: string[]): string => join(root, ...path);
+  // Paths go as bytes: a name that is not UTF-8 stays itself (rawNames: Linux keeps names as bytes).
+  const at = (path: string[]): Buffer => {
+    const bytes = encodeOsBytes(join(root, ...path));
+    return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  };
   return {
     fstype: 'hostfs',
     readOnly,
     movesDirectories: true,
+    rawNames: process.platform === 'linux',
     // Another mount of it (or of a directory in it, or around it) is told by the real path (shared/dir-overlap.ts).
     place: { path: realpathSync(root) },
     list: (path) =>
       call(() => {
         const out: ExtEntry[] = [];
-        for (const d of readdirSync(at(path), { withFileTypes: true })) {
-          if (d.isDirectory()) out.push({ name: d.name, dir: true, size: 0, mtime: 0 });
+        for (const d of readdirSync(at(path), { withFileTypes: true, encoding: 'buffer' })) {
+          const name = decodeOsBytes(d.name);
+          if (d.isDirectory()) out.push({ name, dir: true, size: 0, mtime: 0 });
           else if (d.isFile()) {
-            const s = lstatSync(at([...path, d.name]));
-            out.push({ name: d.name, dir: false, size: s.size, mtime: s.mtimeMs });
+            const s = lstatSync(at([...path, name]));
+            out.push({ name, dir: false, size: s.size, mtime: s.mtimeMs });
           }
         }
         return out;

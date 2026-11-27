@@ -337,15 +337,7 @@ export function osBytesLength(s: string): number {
 
 /** Encodes a string from `decodeOsBytes()` back to exact OS bytes. */
 export function encodeOsBytes(s: string): Uint8Array {
-  let hasSurrogateEscape = false;
-  for (let i = 0; i < s.length; i++) {
-    const c = s.charCodeAt(i);
-    if (c >= 0xdc80 && c <= 0xdcff && (i === 0 || (s.charCodeAt(i - 1) & 0xfc00) !== 0xd800)) {
-      hasSurrogateEscape = true;
-      break;
-    }
-  }
-  if (!hasSurrogateEscape) return textEncoder.encode(s);
+  if (s.isWellFormed()) return textEncoder.encode(s);
   const out = new Uint8Array(osBytesLength(s));
   let p = 0;
   for (let i = 0; i < s.length; i++) {
