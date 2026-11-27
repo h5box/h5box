@@ -98,6 +98,10 @@ describe('Node.js runtime: fs', { skip }, () => {
       assert.ok(fs.readdirSync('/tmp/fs-test/raw', 'ucs2').includes('\\uD83D\\uDC04'));
       assert.deepEqual(fs.readdirSync('/tmp/fs-test/raw').sort(), ['=\\ufffd\\u0004\\ufffd', 'a\\ufffd']);
       assert.throws(() => fs.statSync('/tmp/fs-test/raw/a\\ufffd'), { code: 'ENOENT' });
+      // A leading BOM is part of the name and of the text (Buffer#toString keeps it).
+      assert.equal(Buffer.from([0xef, 0xbb, 0xbf, 0x61]).toString(), '\\ufeffa');
+      fs.writeFileSync('/tmp/fs-test/raw/\\ufeffbom', 'x');
+      assert.ok(fs.readdirSync('/tmp/fs-test/raw').includes('\\ufeffbom'));
     `);
   });
 
