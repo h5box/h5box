@@ -1,10 +1,8 @@
 // ripgrep and fd in the browser: programs of the registry (tools/userland.mjs,
 // built with tools/toolchain/rust), in the root filesystem image like the GNU
-// programs; 46-userland.mjs measures their first use. Without them (or
-// BusyBox) the step is skipped. It runs the cases of
-// tests/integration/rust-cases.ts: a tree of 3,000 files walked by several
-// threads (each a Web Worker), rg -P (PCRE2), a reader that stops early (std
-// ignores SIGPIPE), fd running commands for what it finds.
+// programs. Full CLI cases run under Node (tests/integration/rust.test.ts);
+// here we keep the registry check and the parallel walk over 3,000 files
+// across browser Web Workers (which caught WebKit worker memory limits).
 import { ON_DEMAND } from '../../../tools/userland.mjs';
 import { RUST_CASES, RUST_TREE } from '../../integration/rust-cases.ts';
 
@@ -26,7 +24,9 @@ export default async function ({ step, assert, has, capture }) {
     assert.equal(r.out, '/usr/bin/rg\n/usr/bin/fd\nrg, fd\n');
   });
 
-  for (const c of RUST_CASES) {
+  const rustCases = RUST_CASES.filter((c) => c.browser);
+  assert.ok(rustCases.length > 0, 'no RUST_CASES marked for browser');
+  for (const c of rustCases) {
     await step(c.name, async () => {
       const t0 = performance.now();
       const r = await sh(c.script);

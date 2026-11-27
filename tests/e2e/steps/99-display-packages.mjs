@@ -261,10 +261,6 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         await p.evaluate(() => window.box.shutdown());
       });
     }
-
-    await step('application packages: the numbers', async () => {
-      for (const n of numbers) console.log(`    ${n}`);
-    });
   } finally {
     for (const c of opened) await c.close().catch(() => {});
     await pages.close();

@@ -10,6 +10,8 @@ export interface BigfileCase {
   expected: string;
   /** Needs a program besides BusyBox. */
   needs?: 'git' | 'sqlite3' | 'ffmpeg';
+  /** Why the browser runs this representative case (with docs/testing.md record where applicable). */
+  browser?: string;
 }
 
 export const BIGFILE_CASES: BigfileCase[] = [
@@ -30,6 +32,7 @@ ls; cd .. && rm -r rt && ls rt 2>/dev/null; echo done`,
   },
   {
     name: 'files from the page: read, copied, checked, archived; never written',
+    browser: 'Browser File/Blob handoff read-only mount (docs/testing.md: Chromium BlobRegistry / shared/handoff.ts)',
     script: `cat $B/small.txt
 [ "$(sha256sum < $B/data/rand.bin | cut -d' ' -f1)" = "$RAND_SHA" ] && echo sha ok
 cp $B/data/rand.bin $W/rand.copy && [ "$(sha256sum < $W/rand.copy | cut -d' ' -f1)" = "$RAND_SHA" ] && echo copy ok
@@ -42,6 +45,7 @@ rm $B/small.txt 2>/dev/null || echo still there`,
   },
   {
     name: 'offsets beyond 4 GiB: seek, write, stat and read back at the end of a sparse file',
+    browser: 'OPFS sparse file seek/write beyond 4 GiB (64-bit offsets in browser FileSystemSyncAccessHandle)',
     script: `cd $W && rm -f sparse
 dd if=/dev/zero of=sparse bs=1 count=0 seek=$((BIG - 3)) 2>/dev/null
 printf end >> sparse

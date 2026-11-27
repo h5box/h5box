@@ -69,16 +69,8 @@ export default async function ({ page, step, assert, has, requested }) {
       window.limbox = await window.boot({ rootfs: new URL('rootfs.h5img', location.href).href, limits });
     }, LIMITS);
 
-    await step('limits: the rlimits of limits.c behave as on Linux', async () => {
-      const r = await timed(`
-        let out = '';
-        const code = await box.run('/opt/tests/limits', [], { onStdout: (d) => (out += new TextDecoder().decode(d)), onStderr: (d) => (out += new TextDecoder().decode(d)) });
-        return { code, out };`);
-      assert.equal(r.result.code, 0, r.result.out);
-      assert.deepEqual(r.result.out.trim().split('\n').map((l) => l.replace(/ \(.*\)$/, '')), ['basics ok', 'nofile ok', 'as ok', 'fsize ok', 'rusage ok', 'nproc ok', 'inherit ok', 'cpu ok']);
-      console.log(`  ${r.result.out.trim().split('\n').filter((l) => l.includes('(')).join('; ')}`);
-      report('limits.c', r);
-    });
+    // Pure kernel rlimit checks (limits.c) run in tests/integration/limits.test.ts;
+    // keep the runaway-program & main-thread/kernel responsiveness checks here.
 
     // Before the step that maps memory up to the box's limit: in WebKit the page is short of memory for a while after
     // it (the kernel's DecompressionStream then fails with "Out of memory" loading python3 from the image).

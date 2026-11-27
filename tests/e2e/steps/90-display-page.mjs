@@ -165,12 +165,15 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
       await until(p, 'sdl', /^text A$/);
       await p.evaluate((id) => window.box.display.close(id), sdl.id);
       await until(p, 'sdl', /^quit$/);
-      // Off the page: nothing of it left there, the output enable()'s again.
+      // Off the page: nothing of it left there, the output enable()'s again; re-attaching shows the existing window.
       await p.evaluate(() => window.box.display.detach());
       assert.equal(await p.evaluate(() => document.getElementById('screen').childElementCount), 0);
       pic = await picture(p, 30, 20);
       assert.deepEqual(pic.size, [1280, 800]);
       assert.deepEqual(pic.at[0], [255, 0, 0, 255]);
+      await p.evaluate(() => window.box.display.attach(window.g.container(640, 400), { shell: false }));
+      await showsWindow(p, 0, 0, 120, 80, 'ffff00', 'the redrawn window after re-attach');
+      await p.evaluate(() => window.box.display.detach());
       const wl = (await p.evaluate(() => window.box.display.windows()))[0];
       await p.evaluate((id) => window.box.display.close(id), wl.id);
       await until(p, 'wl', /^close$/);
@@ -229,38 +232,6 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
       await seen(p, [[99, 30], [100, 30], [30, 59], [30, 60]], [[255, 0, 0], [0, 255, 0], [255, 0, 0], [0, 0, 255]], 'either side of the middle');
       await p.evaluate(async () => window.box.display.close((await window.box.display.windows())[0].id));
       await until(p, 'hi', /^close$/);
-      await p.evaluate(() => window.box.shutdown());
-    });
-
-    await step('display on a page: a 1280 x 800 window redrawn every frame, the time of each part, the first frame after attach()', async () => {
-      const p = await open({ viewport: { width: 1280, height: 800 } });
-      const firstPainter = nextPainter(p);
-      await p.evaluate(async (client) => {
-        window.box = await window.g.boot();
-        await window.box.writeFile('/tmp/wl.py', client);
-        await window.box.display.enable();
-        await window.box.display.attach(window.g.container(1280, 800), { shell: false });
-      }, WAYLAND_CLIENT_PY);
-      await p.evaluate(() => window.g.run('fast', '/usr/bin/python3', ['/tmp/wl.py', 'fast', 'org.example.fast', '1280', '800', '808080', '--frames', '120', '--redraw']));
-      await until(p, 'fast', /^frames 120 \d+$/, 120000);
-      const ms = Number((await out(p, 'fast')).match(/^frames 120 (\d+)$/m)[1]);
-      const f = (await frames(await firstPainter, 60)).filter((x) => x.width === 1280).slice(-60);
-      const part = (k) => {
-        const xs = f.map((x) => x[k]).filter((x) => x !== undefined);
-        return `${round(median(xs))} ms (max ${round(Math.max(...xs))})`;
-      };
-      console.log(`  120 frames of 1280x800 in ${ms} ms (${Math.round(120000 / ms)} a second); per frame, commit to the painter ${part('wait')}, converting ${part('convert')}, into the canvas ${part('put')}, to the page's next frame ${part('shown')}`);
-      // The first frame after attach(): the window is there already.
-      await p.evaluate(() => window.box.display.detach());
-      const painter = nextPainter(p);
-      const t0 = performance.now();
-      await p.evaluate(() => window.box.display.attach(window.g.container(1280, 800), { shell: false }));
-      const attached = Math.round(performance.now() - t0);
-      const [first] = await frames(await painter, 1);
-      console.log(`  attach() ${attached} ms, its first frame drawn ${Math.round(performance.now() - t0)} ms after the call (converting ${round(first.convert)} ms, into the canvas ${round(first.put)} ms)`);
-      await showsWindow(p, 0, 0, 1280, 800, '808080', 'the redrawn window');
-      await p.evaluate(async () => window.box.display.close((await window.box.display.windows())[0].id));
-      await until(p, 'fast', /^close$/);
       await p.evaluate(() => window.box.shutdown());
     });
   } finally {

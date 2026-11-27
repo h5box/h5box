@@ -24,6 +24,8 @@ export interface RootfsOptions {
   /** What falls short (a file left out for lack of another, a program without a part: HTTPS, its data), and each
    * file of `extra` that replaces one of the system's. */
   onWarning?: (message: string) => void;
+  /** Chunk compression level passed to writeImage (default 9; 0 stores chunks uncompressed, for test images). */
+  level?: number;
 }
 
 /** Files that cannot work without others (left out without them), and files without which a part does not work. */

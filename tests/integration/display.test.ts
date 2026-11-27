@@ -18,6 +18,7 @@ import { after, before, describe, it } from 'node:test';
 import { bootH5Box, type DisplayInput, type H5Box, type Kernel, type WindowInfo } from '../../src/node/index.ts';
 import { decodePng, keysFor, quadrant, WAYLAND_CLIENT_PY } from './display-cases.ts';
 import { APPS_DIR, hasApp, rootfsImage } from './helpers.ts';
+import { cachedRootfsImage } from './image-cache.ts';
 
 const ready = hasApp('python3') && existsSync(join(APPS_DIR, 'python3-lib.tar.gz'));
 const decoder = new TextDecoder();
@@ -758,10 +759,8 @@ describe('foot, the terminal', { skip: footReady ? false : 'needs foot.wasm and 
   };
 
   before(async () => {
-    const { buildImage } = await import('../../tools/mkimage.mjs');
-    const { rootfsEntries } = await import('../../tools/mkrootfs.mjs');
     ({ box } = bootH5Box({ log: (level, message) => logs.push(`[${level}] ${message}`) }));
-    await box.mountImage(buildImage({ entries: await rootfsEntries({ appsDir: APPS_DIR, programs: ['busybox', 'bash', 'foot'] }), level: 0 }).image);
+    await box.mountImage(await cachedRootfsImage({ label: 'foot', appsDir: APPS_DIR, programs: ['busybox', 'bash', 'foot'] }));
     await box.display.enable();
   });
   after(() => box?.shutdown());
@@ -901,12 +900,10 @@ describe('foot with an input method, and the CJK font layer', { skip: footIme ? 
   });
   /** A box of foot's image (the layer mounted on it with `layer`), foot running bash, its window, and how long and how much. */
   const footBox = async (layer: Uint8Array | null) => {
-    const { buildImage } = await import('../../tools/mkimage.mjs');
-    const { rootfsEntries } = await import('../../tools/mkrootfs.mjs');
     const logs: string[] = [];
     const { box } = bootH5Box({ log: (level, message) => logs.push(`[${level}] ${message}`) });
     boxes.push(box);
-    await box.mountImage(buildImage({ entries: await rootfsEntries({ appsDir: APPS_DIR, programs: ['busybox', 'bash', 'foot'] }), level: 0 }).image);
+    await box.mountImage(await cachedRootfsImage({ label: 'foot', appsDir: APPS_DIR, programs: ['busybox', 'bash', 'foot'] }));
     const mounted = layer && (await box.mountImage(layer));
     await box.display.enable();
     const caches = (await box.readDirectory('/var/cache/fontconfig')).map((e) => e.name).sort();
@@ -938,7 +935,7 @@ describe('foot with an input method, and the CJK font layer', { skip: footIme ? 
       const dir = mkdtempSync(join(tmpdir(), 'h5box-cjk-'));
       try {
         execFileSync('tar', ['-xzf', join(APPS_DIR, 'fonts-noto-sans-sc.tar.gz'), '-C', dir]);
-        layer = buildImage({ entries: entriesFromDirectory(dir, '/', { mtime: 0 }).filter((e) => e.path !== '/'), mtime: 0 }).image;
+        layer = buildImage({ entries: entriesFromDirectory(dir, '/', { mtime: 0 }).filter((e) => e.path !== '/'), mtime: 0, level: 0 }).image;
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }
@@ -989,13 +986,14 @@ describe('foot with an input method, and the CJK font layer', { skip: footIme ? 
     if (cjkLayer) assert.deepEqual(results[1], { name: 'with the layer', halves: [true, true], same: false });
   });
 
-  it('every commit reaches the terminal once, in order: keys or a preedit, then text, at gaps of 0, 2, 5 and 20 ms, 100 times each', async () => {
+  it('every commit reaches the terminal once, in order: keys or a preedit, then text, at gaps of 0, 2, 5 and 20 ms, 40 times each', async () => {
     const { box, foot, w } = await footBox(null);
     for (const end = performance.now() + 30000; !(await cells(box, w, 0, 0, 2)).ink; await new Promise((r) => setTimeout(r, 50))) {
       if (performance.now() > end) throw new Error(`no prompt; foot printed:\n${foot.out}`);
     }
     // cat writes each line it reads (the terminal echoes what is typed, so foot's cursor moves at each).
-    const n = 100;
+    // 40 × 8 cases = 320 commits (~96% catch rate on a 1% drop rate).
+    const n = 40;
     const results: string[] = [];
     let first = 0;
     for (const { how, gap } of COMMIT_CASES) {
@@ -1024,12 +1022,10 @@ describe('foot with an input method, and the CJK font layer', { skip: footIme ? 
 
 describe('LVGL\'s widgets demo (tools/toolchain/build-lvgl.sh)', { skip: hasApp('lvgl-demo') ? false : 'needs lvgl-demo.wasm in demo/apps (tools/toolchain/build-lvgl.sh; the program package apps-g6)' }, () => {
   it('starts with its window drawn; a click on a tab shows it, a click on a text area and keys type into it; closed, it exits', async () => {
-    const { buildImage } = await import('../../tools/mkimage.mjs');
-    const { rootfsEntries } = await import('../../tools/mkrootfs.mjs');
     const logs: string[] = [];
     const { box } = bootH5Box({ log: (level, message) => logs.push(`[${level}] ${message}`) });
     try {
-      await box.mountImage(buildImage({ entries: await rootfsEntries({ appsDir: APPS_DIR, programs: ['busybox', 'lvgl-demo'] }), level: 0 }).image);
+      await box.mountImage(await cachedRootfsImage({ label: 'lvgl', appsDir: APPS_DIR, programs: ['busybox', 'lvgl-demo'] }));
       await box.display.enable();
       const t0 = performance.now();
       const lvgl = await program(box, '/usr/bin/lvgl-demo', []);
@@ -1078,12 +1074,10 @@ describe('LVGL\'s widgets demo (tools/toolchain/build-lvgl.sh)', { skip: hasApp(
 
 describe('OpenGL ES without a GPU (Node: no WebGL, no GPU worker)', { skip: hasApp('gles2-demo') && hasApp('sdl3-gl-demo') ? false : 'needs gles2-demo and sdl3-gl-demo in demo/apps (tools/toolchain/build-gles.sh; the program package apps-g7)' }, () => {
   it('eglInitialize fails (EGL_NOT_INITIALIZED, no /dev/gpu), saying why once; SDL3 has no GL renderer and draws with its software one', async () => {
-    const { buildImage } = await import('../../tools/mkimage.mjs');
-    const { rootfsEntries } = await import('../../tools/mkrootfs.mjs');
     const logs: string[] = [];
     const { box } = bootH5Box({ log: (level, message) => logs.push(`[${level}] ${message}`) });
     try {
-      await box.mountImage(buildImage({ entries: await rootfsEntries({ appsDir: APPS_DIR, programs: ['busybox', 'gles2-demo', 'sdl3-gl-demo'] }), level: 0 }).image);
+      await box.mountImage(await cachedRootfsImage({ label: 'gl-node', appsDir: APPS_DIR, programs: ['busybox', 'gles2-demo', 'sdl3-gl-demo'] }));
       const ls = await program(box, '/bin/busybox', ['ls', '/dev/gpu']);
       assert.notEqual(await ls.exit, 0, 'no /dev/gpu');
       // Surfaceless (a pbuffer): no display needed.
@@ -1112,12 +1106,10 @@ describe('OpenGL ES without a GPU (Node: no WebGL, no GPU worker)', { skip: hasA
 
 describe('WebGPU without a GPU (Node: no WebGPU, no GPU worker)', { skip: hasApp('wgpu-triangle') ? false : 'needs wgpu-triangle in demo/apps (tools/toolchain/build-webgpu.sh; the program package apps-g12e)' }, () => {
   it('requestAdapter\'s callback says unavailable, and why (no /dev/gpu), once; the program exits, nothing hangs', async () => {
-    const { buildImage } = await import('../../tools/mkimage.mjs');
-    const { rootfsEntries } = await import('../../tools/mkrootfs.mjs');
     const logs: string[] = [];
     const { box } = bootH5Box({ log: (level, message) => logs.push(`[${level}] ${message}`) });
     try {
-      await box.mountImage(buildImage({ entries: await rootfsEntries({ appsDir: APPS_DIR, programs: ['busybox', 'wgpu-triangle'] }), level: 0 }).image);
+      await box.mountImage(await cachedRootfsImage({ label: 'wgpu-triangle', appsDir: APPS_DIR, programs: ['busybox', 'wgpu-triangle'] }));
       await box.display.enable();
       const t0 = performance.now();
       const p = await program(box, '/usr/bin/wgpu-triangle', ['--frames', '3']);
@@ -1135,12 +1127,10 @@ describe('WebGPU without a GPU (Node: no WebGPU, no GPU worker)', { skip: hasApp
 
 describe('foot at a fractional scale (wp_fractional_scale_v1, wp_viewporter)', { skip: footReady ? false : 'needs foot.wasm and foot-data.tar.gz in demo/apps, with busybox and bash' }, () => {
   it('draws at 1.5 itself: buffers of the units times 1.5, its viewport the units; the picture is its buffer, one for one', async () => {
-    const { buildImage } = await import('../../tools/mkimage.mjs');
-    const { rootfsEntries } = await import('../../tools/mkrootfs.mjs');
     const logs: string[] = [];
     const { box } = bootH5Box({ log: (level, message) => logs.push(`[${level}] ${message}`) });
     try {
-      await box.mountImage(buildImage({ entries: await rootfsEntries({ appsDir: APPS_DIR, programs: ['busybox', 'bash', 'foot'] }), level: 0 }).image);
+      await box.mountImage(await cachedRootfsImage({ label: 'foot', appsDir: APPS_DIR, programs: ['busybox', 'bash', 'foot'] }));
       assert.equal((await box.display.enable({ scale: 1.5 })).scale, 1.5);
       // libwayland's own trace of what foot asks (WAYLAND_DEBUG): its buffers and its viewport's destination.
       const foot = await program(box, '/usr/bin/foot', ['bash', '--norc', '--noprofile'], { HOME: '/root', PS1: '$ ', WAYLAND_DEBUG: '1' });

@@ -16,16 +16,19 @@ export interface DlCase {
   /** Lines the output must have, besides no "FAIL" and exit status 0 (unless `status`). */
   expect: RegExp[];
   status?: number;
+  /** Why the browser runs this representative case (with docs/testing.md record where applicable). */
+  browser?: string;
 }
 
 const lib = (n: string): string => `${LIB_DIR}/${n}`;
 
-/** The representative group the browsers run too: load and call, threads, fork, files refused, a larger library. */
+/** Full dlopen suite for Node; entries with `browser` also run in 78-dl.mjs. */
 export const DL_CASES: DlCase[] = [
   { name: 'dl: loads a library: symbols, data, relocations, GOT, weak symbols, TLS, dlclose', args: ['basic', LIB_DIR], expect: [/^basic: 0 failure\(s\)$/m] },
   { name: 'dl: a library that needs another one ($ORIGIN), RTLD_GLOBAL', args: ['needed', LIB_DIR], expect: [/^needed: 0 failure\(s\)$/m] },
   {
     name: 'dl: threads that were blocked, spinning, created later; TLS of each',
+    browser: 'dlopen across blocked, spinning and new browser Web Workers with per-thread TLS',
     args: ['threads', LIB_DIR],
     expect: [/^ok thread S \(was spinning\)/m, /^ok thread created later/m, /^threads: 0 failure\(s\)$/m],
   },
@@ -37,6 +40,7 @@ export const DL_CASES: DlCase[] = [
   },
   {
     name: 'dl: setjmp/longjmp inside a library (WebAssembly exceptions), also out of a function called through its table',
+    browser: 'WebAssembly exceptions (setjmp/longjmp) inside a dynamically loaded .so across V8, SpiderMonkey and JSC',
     args: ['sjdepth', lib('libsj-eh.so')],
     expect: [/^ok longjmp inside the library out of a function called through its table: 5$/m, /^fork: ok$/m],
   },

@@ -1,10 +1,8 @@
 // A box with the real wl-clipboard tools and, for the focused client, the glow eframe demo.
-import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { writeImage } from '../../../tools/mkimage.mjs';
-import { rootfsEntries } from '../../../tools/mkrootfs.mjs';
 import { CLIPBOARD_CASES, CLIPBOARD_TOOLS, checkClipboardCase } from '../../integration/display-data-control-cases.ts';
+import { linkCachedImage } from '../../integration/image-cache.ts';
 import { serveEmbedders } from '../embedders.mjs';
 import { firefoxWithGl, hasWorkerGl, startEgui, waitFor } from './99-display-egui.mjs';
 
@@ -16,10 +14,8 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
   const missing = CLIPBOARD_TOOLS.filter((name) => !hasApp(name));
   if (missing.length) return skip('data control', 'demo/apps needs ' + missing.join(' and '));
   const withEgui = hasApp(EGUI);
-  const image = 'demo/e2e-data-control-' + randomBytes(4).toString('hex') + '.h5img';
   const programs = withEgui ? [...CLIPBOARD_TOOLS, EGUI] : CLIPBOARD_TOOLS;
-  const entries = await rootfsEntries({ appsDir, programs });
-  writeImage(path.join(root, image), { entries, level: 0 });
+  const { image, cleanup: cleanupImage } = await linkCachedImage(root, 'data-control', { appsDir, programs });
   const pages = await serveEmbedders(root);
   const browser = page.context().browser();
   const withPage = async (browser, run) => {
@@ -56,7 +52,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
     });
   } finally {
     await pages.close();
-    fs.rmSync(path.join(root, image), { force: true });
+    cleanupImage();
   }
 }
 

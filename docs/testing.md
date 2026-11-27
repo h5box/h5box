@@ -52,6 +52,11 @@ npm run regress:docker -- full               # 有 Docker 的机器：备好树�
   结果用 `RESULTS=<文件>`；手动的 `STEPS=<正则>` 照旧可用。
 - 退出码：0 通过（或没有要跑的）；1 有道失败、缺结果或构建失败；2 用法或环境的错（不是 git 检出又没给 `--changed`、
   `summary` 的目录里既没有结果文件也没有 `plan.json`）。外层脚本只认退出码，不要从输出里猜。
+- 独立跑数脚本（门槛与 `full` 都不跑，要量数字时手动执行，可用 `--only <正则>` 挑项与 `BROWSER=chromium|firefox|webkit` 选浏览器）：
+  `node tests/e2e/display-bench.mjs`（显示、外壳、foot、弹窗、LVGL、GL、WebGPU、wgpu-rs、egui 帧率与体积）、
+  `node tests/e2e/net-bench.mjs`（HTTP/2 20 请求与 32 MiB 下载、WebCodecs VP9 帧率/延迟、FFmpeg 软硬编解码对比）、
+  `node tests/e2e/misc-bench.mjs`（frame 开销、宿主命令 50 次循环、localdir 300 文件 git 与 npm ci 对比、Git 1000 文件 50 提交），
+  以及原有的 `*-bench.mjs`（`image`、`integrity`、`agent`、`snapshot`、`volume`、`procstart`、`nodejs`、`node-http2`、`ffmpeg`）。
 
 ### 和工作站一样
 
@@ -454,6 +459,7 @@ relay；新线程把别的线程的广播当成起动消息；`docs/architecture
 | fda378d（合入回归脚本选得准、本地与工作站一致：队友分支的 436156a（合并提交 47ba498），加上本地也先取夹具（fda378d）；按改动：类型检查、单元 3 个文件、集成 `pack-dist`；云端容器带着宿主的 `--max-old-space-size=8192` 跑，回归自己去掉。另照一份对照计划（改 `fs.ts` 与 `spin.wasm`：单元 6、集成 28、Chromium 22 个文件）在云端容器与真工作站各跑一次，见“和工作站一样”） | 4.8：1/0 | 9.1：66/0 | 25：1/0 | 不在计划里 | 不在计划里 | 没跑 | 不在计划里 | 容器约 40 | 全过。对照：工作站单元 113、集成 371、Chromium 127 全过；容器少的 4 项是没取过夹具跳过的，取了之后都过，别的逐道一样。fda378d 自己的类型检查 1/0、单元 66/0 |
 | 954da49（合入只改显示时集成一道只选开了显示的测试：队友分支的 94aa027、d422309，`LAZY_IMPORTS` 一条；按改动：类型检查、单元 3 个文件） | 2.3：1/0 | 8.6：68/0 | 不在计划里 | 不在计划里 | 不在计划里 | 没跑 | 不在计划里 | 容器约 30 | 全过。本机（程序包 `apps-sc1f.tgz`）照只改 `src/display/display.ts` 算的计划，集成一道正好是 9 个文件；运行时核对与回放见“选择的规则” |
 | 23ce943（合入盒里 Node.js 的 9 个绑定模块第一次用到才编译：`src/nodejs/lazy.ts` 的 `LAZY_MODULES`，构建把它们放进数据段；其后的 f76a855 只改一个单元测试（`node.jsexe` 的输入清单也核对按需编译的模块）；按 `affected` 的计划：单元 9 个文件、集成 72 个文件、Chromium 18 个步骤文件。类型检查、单元、集成、Chromium 在云端容器，Firefox 在工作站） | 3.2：1/0（f76a855） | 10：113/0（f76a855） | 1240：1217/0（跳过 2） | 294：96/0（跳过 33） | 94/0（跳过 33，工作站，Firefox 155.0） | 没跑 | 不在计划里 | 容器 1240 + 294 先后跑 | 全过。23ce943 上单元败 1：`regress-docker.test.ts` 核对 `node.jsexe` 的输入清单时只打了 `main.ts`，没算按需编译的模块用到的文件，f76a855 修正后类型检查、单元在 f76a855 上重跑全过 |
+| 48ffa5e（合入测试减肥：test-diet 的 4984668，测试镜像不压缩并按条目与镜像制作器的导入图缓存、浏览器按 `browser` 字段留代表用例、跑数出门槛、压测减量；其后缓存目录的上限与清理、mount-grants 与 localdir 宿主 git 关掉自动维护；合了 main 的 3a25575。按 `affected` 的计划：各道全部、不带程序包 46 个步骤文件；类型检查在云端容器，其余在工作站；合入的树只比它多缓存默认上限改成 2 GiB 与文档） | 2.2：1/0 | 30：1011/0（跳过 1） | 573：1229/0（跳过 2） | 458：388/0（跳过 1，Chromium 153.0.8010.12） | 305：259/1（跳过 19，Firefox 155.0）；单独复跑 154：351/0（跳过 25） | 没跑 | 98：80/0（跳过 18） | 工作站 682；复跑 185 | Firefox：内容进程崩在 `12-worker-reuse` 一步（`Target crashed`，已知偶发，见下），那一分片余下的没跑；单独复跑这一道全过。前一轮 2472b7e 败 4 项都由缓存清理引起（命中改了 mtime 使 `serve.mjs` 的 ETag 变了、超限删了正被读的 wheels 镜像、墙上时间未注明、一行以 `fs` 结尾被当成测试程序名），48ffa5e 修正 |
 
 Firefox 里本地目录的 1000 个文件（`76-localdir`，11-22，修在回归的容器上）：持久卷第 1 步的门槛（7cd4087，按改动）里这一步超过
 300 s 的时限，下一步因为它留下的循环还在写而多出一个目录；合入之前的树（07cdd6a）用同一份计划、同样的分核再跑，败在同一处，
@@ -559,6 +565,7 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
   11-23 又 1 次，在别的步骤上：指针锁那一批合入前的 ad1410d 一轮（过 393、败 2），`56-lite` 的 “an isolated page with fallback” 一步 `Target crashed`，
   同一分片的前一步“page stays smooth”页面定时器晚了 113 ms（上限 100 ms；此前 154 次都不超过 79 ms）。这两步走不到那一批改的代码
   （`lite.worker.js` 与两个核心 Worker 逐字节没变）；内核日志最近的两条仍是那一处签名，但 WSL 上它的时间戳对不上真实时间，没法确认就是这一次。
+  11-27 又 1 次：测试减肥那一批的 48ffa5e（工作站，过 259、败 1，又是 `12-worker-reuse`），单独复跑这一道 351 步全过。
   没有单独复跑：改掉另一处测试竞争之后的下一轮（87678bd）Firefox 整道 395 步全过。
   同日再 1 次：foot 那一批合入前的分支一轮（10cb3bc，过 256、败 4，另 3 条是那一批自己的、已修），下一轮（915372e）整道 369 步全过。
   11-26 又 1 次：wgpu 合入的门槛改正测试之后那一轮（af1c53d，过 359、败 1），单独复跑这一道 458 步全过。
@@ -638,9 +645,9 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
   （同一任务里的更新与结束是各次 preedit 加恰好一次提交）。Firefox 不往跨源 frame 里送输入、WebKit 锁不了指针，这两项带原因跳过。
   foot 一步要程序包里的 foot 带输入法（`apps-g10` 起），字形的核对还要字体层 `fonts-noto-sans-sc.tar.gz`；集成测试里 foot 输入法与字体层一组、
   `wl-client --text-input` 一条同样：旧程序包下都带原因跳过，所以换程序包之后要看这几条是“过”而不是“跳过”。
-- 集成测试里 foot 输入法一组的“every commit reaches the terminal…”：先按键或先 `preedit`，隔 0、2、5、20 ms 再 `text`，一次接一次各 100 次，
+- 集成测试里 foot 输入法一组的“every commit reaches the terminal…”：先按键或先 `preedit`，隔 0、2、5、20 ms 再 `text`，一次接一次各 40 次（原各 100 次），
   `cat` 收到的字须一个不少、不重、不乱序。它要打过补丁的 foot（`apps-g10b` 起）：在带输入法、没打补丁的 foot（`apps-g10`、`apps-g10-au1`）上
-  是失败而不是跳过（800 次丢 6–12 个；同 `ffmpeg -f oss` 那条的道理）。“each commit comes once…”（Python 客户、wl-client、sdl3-demo）新旧程序包都过；
+  是失败而不是跳过（原 800 次丢 6–12 个，现 320 次约 96% 检出率；同 `ffmpeg -f oss` 那条的道理）。“each commit comes once…”（Python 客户、wl-client、sdl3-demo）新旧程序包都过；
   这一条靠同一个 describe 里前面的用例打开显示，单独用 `--test-name-pattern` 挑它会以 `ENODEV` 失败。
   `99-display-ime` 的 foot 一步也要打过补丁的 foot：页面不再合并同一任务里的更新与结束，没打补丁的 foot 上这一步可能丢字而失败（偶发，不是跳过）。
 - 浏览器步骤 `99-display-drop`：页面里造的拖动（带造的 `DataTransfer` 的 `DragEvent`）三家都跑，Chromium 另跑浏览器自己的拖动（CDP 的
@@ -653,15 +660,15 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
   截图取像素核对颜色与位置、读回、错误作用域、设备丢失、带超时的等待、环作废时等待报错、杀掉与关机后 GPU Worker 10 s 内收掉，页面与 frame
   两种；运行用的浏览器与别的步骤不加开关。要程序包里的 `wgpu-triangle.wasm`（`apps-g12e` 起），旧程序包下带原因跳过。页面模式里
   `--lose-ring` 之后紧接着杀进程，理论上可能要等上一个 GPU Worker 关掉（没出现过）。
-- 浏览器步骤 `99-display-webgpu-apps`：`wgpu-compute`（计算管线、几个线程）、`wgpu-windows`（一个进程两个窗口）、`imgui-wgpu-demo`
-  （与 GL 版的 `imgui-demo` 在同一次启动的带开关 Chromium 里比每帧的数，只记不按速度卡）；开关与“没有 adapter”的核对同 `99-display-webgpu`；
-  程序包里没有这些程序（`apps-g13b` 起）时带原因跳过；在 Chromium 上约 43 s。
+- 浏览器步骤 `99-display-webgpu-apps`：`wgpu-compute`（计算管线、几个线程，无窗口只跑 page）、`wgpu-windows`（一个进程两个窗口）、`imgui-wgpu-demo`；
+  与 GL 版 `imgui-demo` 比每帧数字的跑数移至 `node tests/e2e/display-bench.mjs --only webgpu-apps`；开关与“没有 adapter”的核对同 `99-display-webgpu`；
+  程序包里没有这些程序（`apps-g13b` 起）时带原因跳过。
 - 浏览器步骤 `99-display-wgpu-rs`：Rust 的 wgpu 画三角形（[webgpu.md](webgpu.md)“Rust：wgpu”），核对页面上与 `screenshot()` 的像素、最后一帧的读回、
   GPU Worker 随退出而去。gles 后端（`wgpu-rs-triangle`）在运行用的浏览器里画（Firefox 的无头模式下 Worker 没有 WebGL，步骤在自己起的 Xvfb 上另起
   一个 Firefox，同 `95-display-gl`）；那里没有 WebGPU adapter：`-webgpu` 与 `wgpu-rs-compute` 退出 3，`-both` 退回 GL 画对（stderr 说退了）。
   Chromium 再由步骤自己起带开关的浏览器（开关同 `99-display-webgpu`）：`-webgpu` 在页面与 frame 里画、`-both` 走 WebGPU 读回对，计算示例
-  （直接与间接 dispatch、错误作用域、编译信息、`clear_texture` 报成校验错误、8 轮跨线程、`destroy()` 得 `Destroyed`），再与 `wgpu-triangle`
-  轮流量每帧的数（只记不按速度卡）。WebKit 的 Worker 没有 WebGL 与 WebGPU：四个程序都退出 3。程序包里没有 `wgpu-rs-triangle.wasm`
+  （直接与间接 dispatch、错误作用域、编译信息、`clear_texture` 报成校验错误、8 轮跨线程、`destroy()` 得 `Destroyed`）；与 `wgpu-triangle`
+  轮流量每帧数字的跑数移至 `node tests/e2e/display-bench.mjs --only wgpu-rs`。WebKit 的 Worker 没有 WebGL 与 WebGPU：四个程序都退出 3。程序包里没有 `wgpu-rs-triangle.wasm`
   （`apps-g14` 起）时整步跳过，没有另三个（`apps-wgrs` 之前的包）时只跑 gles 的那几步。集成 `wgpu-rs.test.ts`：Node 里四个程序都得到没有 adapter、
   原因各说一次、退出码 3，不挂住。云端容器里这些开关要留下才画得上页面（上面“和工作站一样”）。
 - 浏览器步骤 `99-display-egui` 在 Chromium 与带 Xvfb 的 Firefox 上测 GL 的两种渲染器，核对页面和 frame 的帧、按钮、文本、缩放、关窗和读回像素，
@@ -671,7 +678,7 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
   退出 3，`egui-webgpu-gl-demo` 说 `backend gl (webgpu: …)` 后在 GL 上照 GL 两版核对。没有 Worker WebGL 2 时核对 GL 三版的退出码和报错。
   集成 `egui.test.ts` 在 Node 核对四版各自的失败（EGL、libwebgpu 各报一次，只走 WebGPU 的退出 3）。开关同上，要留下。
   两份 rustix ABI 夹具另在原生 Linux 和盒内各自运行，核对输出。
-  GL 的两个示例从 `apps-egui.tgz` 起在程序包里，WebGPU 的两个从 `apps-egwg.tgz` 起。`H5BOX_EGUI_BENCH=1` 时只量性能，每个场景两次并交换次序。数字不设回归阈值。
+  GL 的两个示例从 `apps-egui.tgz` 起在程序包里，WebGPU 的两个从 `apps-egwg.tgz` 起。量性能用独立脚本 `node tests/e2e/display-bench.mjs --only egui`，每个场景两次并交换次序，数字不设回归阈值。
 - 剪贴板控制协议的门槛用带 `wl-copy`、`wl-paste` 的程序包。`affected` 的计划须包含
   `display-data-control.test.ts` 与 Chromium、Firefox 的 `99-display-data-control.mjs`，没有选到时经 `--plan-file` 加上。
   两个浏览器还要有 `egui-glow-demo`，验证普通 Wayland 客户端和两个命令互通。WebKit 只作记录。
@@ -850,6 +857,46 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
 对最近十来批合入的回放（`replay`）：多数批次改到内核或镜像，`affected` 也几乎是集成与浏览器的全套（集成文件都经
 `helpers.ts` 导入整个内核）；只改文档的批次什么都不跑，只动步骤文件的只跑那一个文件加 `always` 步骤。所以平时的快主要靠
 各道并行、浏览器分片和 WebKit 与不带程序包的一遍挪到发版前。
+
+## 测试减肥
+
+11-27 按项目所有者定的四条改完测试本身，结论如下：
+
+- **镜像不压缩并共用**（`tests/integration/image-cache.ts`）：集成与浏览器步骤的测试镜像一律用 `level: 0`，缓存在
+  `node_modules/.cache/h5box-test-images/`（专门测压缩与格式的测试不动）。缓存键不手列输入：先调 `rootfsEntries()` 加 `extraEntries`，
+  把每个条目的路径、类型、权限、属主、时间、链接目标与字节内容，连同两个镜像制作器经静态 import 用到的本仓库文件的文本（`keyInputs()`：
+  esbuild 的导入图，不跟动态导入，含决定镜像格式的 `src/kernel/fs/image.ts`；`image-cache.test.ts` 另按源码文本求一遍核对）、
+  版本号与 `fontCache` 开关算 SHA-256；命中直接读或软链，未命中才跑 `fontCacheEntries()` 并原子落盘。字体缓存的内容是盒里的
+  python3 经动态导入的内核跑出来的，这部分代码不进键：改了内核而字体缓存跟着变时，删掉缓存目录重来。给 `fontCacheEntries()` 传入 `onWarning`：
+  一旦报 warning（字体缓存未生成），镜像仅本次使用，不写入共享缓存目录。目录有总量上限：命中时更新文件的访问时间（不动 mtime：
+  `scripts/serve.mjs` 拿它做 ETag，改了正在读镜像的页面就报镜像变了），写入后按访问时间从旧到新删，直到镜像合计不超过
+  `H5BOX_TEST_IMAGE_CACHE_MB`（默认 2048）MiB；刚写的那份与 2 小时内用过的不删（一轮里别的道、别的片可能正读着，
+  工作站一轮全跑用到的镜像约 0.9 GiB 加 wheels 的几份，删了就是页面读到一半 EIO）。2 核云端容器实测缓存耗时：带 `demo/apps` 完整镜像（6200 条、
+  166.5 MiB）`cachedRootfsImage` 命中约 2.1 s（其中 `rootfsEntries` 约 1.2 s，含 `busyboxApplets` 起一次内核约 240 ms，摘要约 0.6 s；
+  `linkCachedImage` 命中约 1.74 s），相对不压缩冷构建约 6.0 s、旧版 zlib-9 约 15.6 s；按 `--programs` 打的小镜像（`busybox,bash`）冷构建
+  约 334 ms、命中约 232 ms。
+- **跑数出门槛**：只为打印计时或 `gzip -9` 体积的步骤全部移出 `tests/e2e/steps/` 与 `run.mjs`，归入手动运行的独立脚本
+  `tests/e2e/display-bench.mjs`、`net-bench.mjs`、`misc-bench.mjs`（见上文“命令”；同一步里的功能断言留在门槛内），`full` 也不跑。
+- **浏览器去重**：纯逻辑用例集（curl、git、HTTP/2、Python、C 扩展、userland、wheels、Node TLS/HTTP2/SQLite、Vite、Tailwind、FFmpeg、
+  bigfile、Rust、dlopen、C++ 异常）在 Node 集成里全跑；浏览器步骤按上文偶发清单里记过浏览器/Firefox/WebKit/frame 独有问题的条目与引擎/宿主差异留代表项，
+  纯 CLI 的 `66-tailwind.mjs` 移除（由 `nodejs-frontend.test.ts` 覆盖），纯命令行/无窗口步骤（`83-agent-images`、`99-display-webgpu-apps` 的
+  `wgpu-compute`）只留 page 遍，涉及显示、输入、存储与隔离的步骤留 page 与 frame 双遍。共享 `*-cases.ts` 里被浏览器留下的条目统一以 `browser`
+  （`http-cases.ts` 出网另用 `browserOutbound`）字段写明理由与记录，步骤按该字段筛选并断言非空，不按下标挑。
+- **压测减量**：次数与规模减到足以捕获泄漏与池子轮转，大文件仍高于“不进内存”上限（32 MiB 内核堆上限的 3 倍）：`workers.test.ts`（约 1800 →
+  约 240 进程）、`display.test.ts` foot 输入法（`100 × 8` → `40 × 8`）、`localdir-cases.ts`（1000 → 200 文件）、`run.mjs`（400 进程/300 命令 →
+  60 进程/50 命令）、`10-clock.mjs`（20 → 6 盒）、`12-worker-reuse.mjs`（600 → 120 进程，15× 8-worker 池上限）、`56-lite-mount.mjs`（10000 →
+  1000 文件）、`75-bigfile.mjs`（256 → 96 MiB，5000 → 500 随机读，1000 → 200 文件，ffmpeg 限 3 s ≈ 100 MiB）。
+
+2 核云端容器同参数对照（改前：`origin/main` `0f5efd8`，其中集成与 Chromium 相对 `47ba498` 代码零改动；改后：`test-diet`；v0.5.0 程序包，
+冷缓存，`--jobs 2`、`--shards 2 --pages 2`）：
+
+| 道 | 改前 | 改后 | 省下 | `compare` 对照 |
+| --- | ---: | ---: | ---: | --- |
+| `typecheck` | 5.6 s | 4.7 s | −0.9 s | 1 vs 1 |
+| `unit` | 164.4 s | 164.0 s | −0.4 s | 1011 vs 1011（`the same tests ran`） |
+| `integration`（`--jobs 2`） | 2782.6 s | 2354.3 s | **−428.3 s（−15.4%）** | 1210 vs 1210（无删减，仅 3 条减量压测改名） |
+| `e2e:chromium`（`--shards 2 --pages 2`） | 1410.4 s | 728.7 s | **−681.7 s（−48.3%）** | 476 → 356 步（净减 120 步：去重与跑数出门槛） |
+| 合计（串行四道） | 4363.0 s | 3251.7 s | **−1111.3 s（−25.5%）** | 无新增失败 |
 
 ## 在有 Docker 的机器上：`npm run regress:docker`
 
