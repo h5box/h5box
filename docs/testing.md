@@ -461,6 +461,7 @@ relay；新线程把别的线程的广播当成起动消息；`docs/architecture
 | 23ce943（合入盒里 Node.js 的 9 个绑定模块第一次用到才编译：`src/nodejs/lazy.ts` 的 `LAZY_MODULES`，构建把它们放进数据段；其后的 f76a855 只改一个单元测试（`node.jsexe` 的输入清单也核对按需编译的模块）；按 `affected` 的计划：单元 9 个文件、集成 72 个文件、Chromium 18 个步骤文件。类型检查、单元、集成、Chromium 在云端容器，Firefox 在工作站） | 3.2：1/0（f76a855） | 10：113/0（f76a855） | 1240：1217/0（跳过 2） | 294：96/0（跳过 33） | 94/0（跳过 33，工作站，Firefox 155.0） | 没跑 | 不在计划里 | 容器 1240 + 294 先后跑 | 全过。23ce943 上单元败 1：`regress-docker.test.ts` 核对 `node.jsexe` 的输入清单时只打了 `main.ts`，没算按需编译的模块用到的文件，f76a855 修正后类型检查、单元在 f76a855 上重跑全过 |
 | 48ffa5e（合入测试减肥：test-diet 的 4984668，测试镜像不压缩并按条目与镜像制作器的导入图缓存、浏览器按 `browser` 字段留代表用例、跑数出门槛、压测减量；其后缓存目录的上限与清理、mount-grants 与 localdir 宿主 git 关掉自动维护；合了 main 的 3a25575。按 `affected` 的计划：各道全部、不带程序包 46 个步骤文件；类型检查在云端容器，其余在工作站；合入的树只比它多缓存默认上限改成 2 GiB 与文档） | 2.2：1/0 | 30：1011/0（跳过 1） | 573：1229/0（跳过 2） | 458：388/0（跳过 1，Chromium 153.0.8010.12） | 305：259/1（跳过 19，Firefox 155.0）；单独复跑 154：351/0（跳过 25） | 没跑 | 98：80/0（跳过 18） | 工作站 682；复跑 185 | Firefox：内容进程崩在 `12-worker-reuse` 一步（`Target crashed`，已知偶发，见下），那一分片余下的没跑；单独复跑这一道全过。前一轮 2472b7e 败 4 项都由缓存清理引起（命中改了 mtime 使 `serve.mjs` 的 ETag 变了、超限删了正被读的 wheels 镜像、墙上时间未注明、一行以 `fs` 结尾被当成测试程序名），48ffa5e 修正 |
 | adfa2a9（文件管理器分支合 main 的 bdd1aed 之后：页面改动由 VFS 按不持有授予拒绝、`files.write` 的 `exclusive`、内置包带 `LICENSES.txt`、frame 默认放行下载、测试镜像缓存的 `packages`、Portal 路由不把 blob: 下载当导航；按 `affected` 的计划：各道全部、不带程序包 1 个步骤文件；类型检查在云端容器，其余在工作站） | 2.4：1/0 | 30：1036/0（跳过 1） | 618：1243/0（跳过 2） | 512：390/0（跳过 2，Chromium 153.0.8010.12） | 394：354/0（跳过 26，Firefox 155.0） | 没跑 | 14：6/0（跳过 26） | 工作站 723 | 无。前一轮 a1369d2 的 Firefox 败 1：页面模式 `99-display-files` 等不到下载，单独复跑同样；诊断复跑查明 Portal 路由的 `own()` 把 blob: 地址当成本服务器的（Firefox 155 下载链接的 navigate 事件没有 `downloadRequest`），iframe 被导航到那个 blob，5bc7c8e 修正 |
+| 5d25c88（合入盒内 C 编译器的探索：`wasm_web_api` 补齐流式编译，原型不接进构建；Rolldown 绑定 panic 的查因报告，vite 的 5 份夹具升到 Vite 8.4.0（绑定 1.3.4），离线 `npm ci` 用的缓存跟着夹具的 lockfile 走；合了 main 的 e0b9088（文件管理器）。按 `affected` 的计划：单元 3 个文件、集成 24 个，Chromium 与 Firefox 各 15 个步骤文件，不带程序包 2 个；类型检查在云端容器，其余在工作站） | 2.3：1/0 | 5.4：68/0 | 183：323/0（跳过 1） | 110：81/0（跳过 33，Chromium 153.0.8010.12） | 85：79/0（跳过 33，Firefox 155.0） | 没跑 | 6.7：10/0（跳过 29） | 工作站 224 | 前一轮 d66cbeb 败 7 项（集成 3、两个浏览器各 2），都由夹具升级引起：离线 `npm ci` 的缓存只在没有时才填，工作站留着的旧缓存里没有 vite 8.4.0（`ENOTCACHED`），5d25c88 修正。另在工作站压测盒里的 vite 构建（报告的大工程 1500 个模块，6 个盒子各 5 次，与集成一道的 24 个文件 11 路同时跑）：30 次全部成功，panic 0 次 |
 
 Firefox 里本地目录的 1000 个文件（`76-localdir`，11-22，修在回归的容器上）：持久卷第 1 步的门槛（7cd4087，按改动）里这一步超过
 300 s 的时限，下一步因为它留下的循环还在写而多出一个目录；合入之前的树（07cdd6a）用同一份计划、同样的分核再跑，败在同一处，
@@ -599,11 +600,13 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
   临时目录，或用原生 Node 跑 `vite build`），box 里的构建还没开始；真正的报错没留下：用例等原生构建通过才把 `vite.config.js`
   写进 box，收尾却总去删它，`box.remove` 的 `ENOENT` 盖住了原来的错误。与那一批的改动（截图）无关。收尾已改（要删的文件在 `try`
   之前写好，原生构建的断言带上退出状态、信号与启动错误，096546a），下一轮同样配置的整套里这条过了；再出现时能看到原因。
-- 没查清（上游的程序，集成）：`nodejs-vite.test.ts` 的“builds the project as native Node does with the same binding”在整套里
+- 原因查明、夹具升级后消除（上游的程序，集成；[rolldown-wasm-panic.md](rolldown-wasm-panic.md)：绑定 1.2.19 带的 `parking_lot_core` 0.9.12
+  在 wasm 上一停靠就 panic，盒里空操作的 `sched_yield` 让它更容易撞上；夹具升到 Vite 8.4.0、绑定 1.3.4 后没有这条路）：
+  `nodejs-vite.test.ts` 的“builds the project as native Node does with the same binding”在整套里
   败 1 次（11-21，matplotlib 一批合入前的分支一轮，3e1f936；那一批没改 `src/`）：盒里 `vite build` 时 Rolldown 的 wasm 绑定 panic，
   `parking_lot_core-0.9.12/src/thread_parker/wasm.rs:26: Parking not supported on this platform`，随后 `unreachable`。那个文件是
   parking_lot 给没有线程停靠的 wasm 目标的实现：锁一有争用、要停靠线程时就 panic，所以要两个线程恰好抢同一把锁才出现。绑定是
-  npm 上发布的 `@rolldown/binding-wasm32-wasi`，不是这里编的；没在原生 Node 上用同一个绑定复现过。下一轮同样的用例过了。
+  npm 上发布的 `@rolldown/binding-wasm32-wasi`，不是这里编的。下一轮同样的用例过了。
   第 2 次（11-22，图形界面一期第 3 步之一的门槛，c7c6efb）：同一个 panic 出在 `nodejs-frontend.test.ts` 的 react-ts 模板 `npm run build`，
   单独复跑集成一道通过。
 - 多半查清（宿主一侧，集成，缺 CPU）：`nodejs-workers.test.ts` 的“delivers what threads post just before they end (BroadcastChannel)”单跑

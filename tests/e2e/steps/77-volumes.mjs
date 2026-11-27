@@ -15,6 +15,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { serveEmbedders } from '../embedders.mjs';
+import { npmCacheDir } from '../../../tools/nodejs/fetch-fixtures.mjs';
 import { serveHostFiles } from '../host-files.mjs';
 
 /** In the page: what the steps use (boot() with the demo's image, h5box's IndexedDB store, a shell that must succeed). */
@@ -326,8 +327,8 @@ export default async function ({ page, step, skip, assert, root }) {
 
     await step('volumes: npm ci (react-ts template, offline) into a volume; committed; mounted again after a reload', async () => {
       if (!(await p.evaluate(() => window.vbox.exists('/usr/bin/node')))) return console.log('     (no Node.js in the image)');
-      const npmCache = path.join(root, 'node_modules/.cache/h5box-localdir-npm');
-      if (!fs.existsSync(path.join(npmCache, '_cacache'))) return console.log('     (no npm cache: run node --test tests/integration/localdir.test.ts first)');
+      const npmCache = npmCacheDir();
+      if (!npmCache) return console.log('     (no npm cache for the fixture\'s lockfile: run node tools/nodejs/fetch-fixtures.mjs vite-react-ts)');
       const tar = path.join(work, 'npm-cache.tar');
       execFileSync('tar', ['-cf', tar, '-C', npmCache, '_cacache']);
       served.set('/npm-cache.tar', tar);

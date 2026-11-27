@@ -19,6 +19,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from '../../scripts/serve.mjs';
 import { GIT_PERF_STEPS } from '../integration/git-cases.ts';
+import { npmCacheDir } from '../../tools/nodejs/fetch-fixtures.mjs';
 import { serveHostFiles } from './host-files.mjs';
 
 const playwright = createRequire(import.meta.url)('playwright');
@@ -164,9 +165,9 @@ async function runAll() {
           await (await navigator.storage.getDirectory()).removeEntry('bench-git', { recursive: true });
         });
       }
-      const npmCache = path.join(root, 'node_modules/.cache/h5box-localdir-npm');
+      const npmCache = npmCacheDir();
       const fixture = path.join(root, 'tests/fixtures/vite-react-ts');
-      if ((await has('/usr/bin/node')) && fs.existsSync(path.join(npmCache, '_cacache'))) {
+      if ((await has('/usr/bin/node')) && npmCache) {
         const work = fs.mkdtempSync(path.join(os.tmpdir(), 'h5box-localdir-bench-'));
         const served = new Map();
         const files = await serveHostFiles((p) => served.get(p) ?? null);
