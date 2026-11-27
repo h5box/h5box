@@ -1,6 +1,6 @@
 {
   "name": "h5box",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "A Linux-compatible kernel in a browser tab: run unmodified Linux programs compiled to WebAssembly, with processes, a POSIX filesystem, terminals and networking.",
   "type": "module",
   "license": "Apache-2.0",
