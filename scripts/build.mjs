@@ -132,12 +132,15 @@ const noEmbeddedFont = {
   },
 };
 
-/** Copies an application package's own files next to its bundle once it is built. */
+/** Copies an application package's own files next to its bundle once it is built (not by a build that writes nothing: regress-plan's). */
 const appFiles = (app) => ({
   name: 'app-files',
   setup(build) {
-    build.onEnd(() => {
-      for (const f of app.copy) fs.copyFileSync(path.join(root, app.dir, f), path.join(root, APPS_OUT, app.id, f));
+    build.onEnd((result) => {
+      if (build.initialOptions.write === false || result.errors.length) return;
+      const out = path.join(root, APPS_OUT, app.id);
+      fs.mkdirSync(out, { recursive: true });
+      for (const f of app.copy) fs.copyFileSync(path.join(root, app.dir, f), path.join(out, f));
     });
   },
 });
