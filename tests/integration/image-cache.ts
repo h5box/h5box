@@ -4,7 +4,7 @@
 // them) and the cache schema version. Stored under node_modules/.cache/h5box-test-images/ so
 // Node integration processes and browser lanes (including parallel containers under
 // regress:docker) reuse the same prebuilt images without hand-listing inputs or repeating zlib-9
-// compression and matplotlib font scans. A hit refreshes the file's access time; after a write the least
+// compression and matplotlib font scans. An image once there is never replaced. A hit refreshes the file's access time; after a write the least
 // recently used images go until the directory is within H5BOX_TEST_IMAGE_CACHE_MB (default 2048).
 
 import { createHash, randomBytes } from 'node:crypto';
@@ -97,12 +97,14 @@ export function entriesDigest(entries: ImageSpecEntry[], mtime: number, fontCach
 }
 
 /**
- * Marks a cached image as just used, for pruneCache: its access time only. Its mtime stays, for scripts/serve.mjs
- * makes the ETag of it, and a page still reading the image would take a new one for a changed image.
+ * Marks a cached image as just used, for pruneCache: its access time only. Its mtime stays to the millisecond, for
+ * scripts/serve.mjs makes the ETag of that, and a page still reading the image would take a new one for a changed image.
+ * Set again as the middle of that millisecond: seconds in a double, as utimes takes them, lose the nanoseconds a written
+ * file has, and its own mtime (or a Date of it) passed back can come out a millisecond earlier.
  */
 function touch(file: string): void {
   try {
-    fs.utimesSync(file, new Date(), fs.statSync(file).mtime); // wall clock: a file's access time
+    fs.utimesSync(file, new Date(), (Math.floor(fs.statSync(file).mtimeMs) + 0.5) / 1000); // wall clock: a file's access time
   } catch {}
 }
 
@@ -123,6 +125,19 @@ export function pruneCache(cacheDir: string, keep: string, maxBytes = CACHE_MAX_
     if (file === keep) continue;
     fs.rmSync(file, { force: true });
     total -= st!.size;
+  }
+}
+
+/**
+ * Puts the image written to `tmp` at `file`, unless another process (a lane, a shard that missed on the same key at the
+ * same time) has put one there first: never over it, for a page may be reading that one, and scripts/serve.mjs makes
+ * the ETag of its mtime (a new file of the same bytes is a changed image to the page: EIO).
+ */
+function publish(tmp: string, file: string): void {
+  try {
+    fs.linkSync(tmp, file);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
   }
 }
 
@@ -175,7 +190,7 @@ async function resolveImage(opts: CachedImageOptions): Promise<ResolvedImage> {
       const tmp = path.join(cacheDir, `${key}.tmp.${process.pid}.${randomBytes(4).toString('hex')}`);
       try {
         writeImage(tmp, { entries, mtime, level: 0 });
-        fs.renameSync(tmp, cacheFile);
+        publish(tmp, cacheFile);
         pruneCache(cacheDir, cacheFile);
       } finally {
         fs.rmSync(tmp, { force: true });
