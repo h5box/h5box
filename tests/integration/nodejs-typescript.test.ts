@@ -1,9 +1,13 @@
-// TypeScript type-stripping via lazily loaded amaro builtin
-// (tools/nodejs/build.mjs, src/nodejs/bindings/core.ts, src/nodejs/cli.ts).
+// TypeScript type-stripping via lazily loaded amaro builtin, in a file of its own
+// (tools/nodejs/build.mjs, src/nodejs/lib.ts LIB_FILES, src/nodejs/bindings/core.ts, src/nodejs/cli.ts).
 
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
+import type { MemFile } from '../../src/kernel/fs/memfs.ts';
+import { AMARO_FILE } from '../../src/nodejs/lib.ts';
 import { bootRootfs, hasNode, type TestKernel } from './helpers.ts';
+
+const AMARO = `/usr/lib/h5box/${AMARO_FILE}`;
 
 const skip = hasNode() ? false : 'needs demo/apps/node.jsexe (node tools/nodejs/build.mjs)';
 
@@ -14,6 +18,17 @@ describe('Node.js TypeScript type-stripping (amaro)', { skip }, () => {
     t.kernel.mkdirp('/work');
   });
   after(() => t.stop());
+
+  it("reads amaro's file from the image only to strip types: not to run JavaScript", async () => {
+    const { kernel } = t;
+    const loaded = () => (kernel.vfs.resolveInode(kernel.hostCtx, kernel.vfs.root, AMARO, false, null) as MemFile).isLoaded;
+    assert.equal(loaded(), false, 'nothing has read it yet');
+    const js = await t.exec(['/usr/bin/node', '-e', 'require("node:module"); console.log(1)']);
+    assert.deepEqual([js.code, js.stdout, loaded()], [0, '1\n', false], js.stderr);
+    t.kernel.writeFile('/work/first.ts', 'const n: number = 2;\nconsole.log(n);\n', 0o644);
+    const ts = await t.exec(['/usr/bin/node', '/work/first.ts']);
+    assert.deepEqual([ts.code, ts.stdout, loaded()], [0, '2\n', true], ts.stderr);
+  });
 
   it('runs .ts, .mts and .cts files directly with default type-stripping', async () => {
     t.kernel.writeFile(
@@ -100,5 +115,21 @@ describe('Node.js TypeScript type-stripping (amaro)', { skip }, () => {
     );
     assert.equal(r.code, 0, r.stderr);
     assert.equal(r.stdout, 'ok\n');
+  });
+
+  it("without amaro's file: .ts fails as on a Node.js built without TypeScript support, JavaScript runs", async () => {
+    await t.exec(['/bin/sh', '-c', `mv ${AMARO} ${AMARO}.away`]);
+    try {
+      t.kernel.writeFile('/work/plain.js', 'console.log(3);\n', 0o644);
+      const js = await t.exec(['/usr/bin/node', '/work/plain.js']);
+      assert.deepEqual([js.code, js.stdout], [0, '3\n'], js.stderr);
+      t.kernel.writeFile('/work/away.ts', 'const n: number = 4;\nconsole.log(n);\n', 0o644);
+      const ts = await t.exec(['/usr/bin/node', '/work/away.ts']);
+      assert.equal(ts.code, 1);
+      assert.match(ts.stderr, /Error \[ERR_NO_TYPESCRIPT\]: Node\.js is not compiled with TypeScript support/);
+      assert.ok(ts.stderr.includes(`[cause]: Error: cannot read ${AMARO}`), ts.stderr);
+    } finally {
+      await t.exec(['/bin/sh', '-c', `mv ${AMARO}.away ${AMARO}`]);
+    }
   });
 });

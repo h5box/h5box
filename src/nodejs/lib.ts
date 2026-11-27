@@ -28,34 +28,37 @@ export function haveNative(): boolean {
 export const SQLITE_VERSION = '3.54.1';
 
 /**
- * The entry that lists the builtins kept in the file's tail (after the kernel's SCRIPT_TAIL_MARKER, which no
- * process is sent): lines of "<id> <bytes from that builtin's entry to the end of the file>".
+ * Builtins kept out of the runtime's file, each in a file of its own in the runtime's data directory
+ * ($PREFIX/lib/h5box, off require()'s paths; tools/nodejs/build.mjs writes them next to node.jsexe, tools/mkrootfs.mjs
+ * installs them): read the first time they are wanted, so that a process that never wants one, and a box that never
+ * runs one, does not read or download it. amaro (3.7 MB, TypeScript's type stripping) is wanted for .ts files only.
  */
-export const TAIL_ENTRY = 'h5box:tail';
-/** Builtins in the file's tail, by id: where their entry starts, in bytes from the end of the file. */
-export const libTail: Record<string, number> = Object.create(null);
-let readTail: ((fromEnd: number) => string) | null = null;
+export const AMARO_FILE = 'node-amaro.js';
+export const LIB_FILES: Record<string, string> = { 'internal/deps/amaro/dist/index': AMARO_FILE };
+let libFiles: { dir: string; read: (path: string) => string | null } | null = null;
 
-/** How to read the file from `fromEnd` bytes before its end to the end (bootstrap.ts: /proc/self/exe). */
-export function setTailReader(read: (fromEnd: number) => string): void {
-  readTail = read;
+/** Where LIB_FILES are and how to read one (null: it is not there); bootstrap.ts. */
+export function setLibFiles(dir: string, read: (path: string) => string | null): void {
+  libFiles = { dir, read };
 }
 
-/** Every builtin's id, those in the tail too. */
+/** Every builtin's id, those in files of their own too. */
 export function libIds(): string[] {
-  return [...Object.keys(libSources), ...Object.keys(libTail)];
+  return [...Object.keys(libSources), ...Object.keys(LIB_FILES)];
 }
 
-/** A builtin's source: the data's slice, or for one in the tail what is read from the file the first time. */
+/**
+ * A builtin's source: the data's slice, or for one in a file of its own what that file has. Without the file, amaro's
+ * source throws what Node built without TypeScript support throws (ERR_NO_TYPESCRIPT), the file it misses as the cause.
+ */
 export function libSource(id: string): string | undefined {
   const source = libSources[id];
-  if (source !== undefined || !(id in libTail) || !readTail) return source;
-  const text = readTail(libTail[id]);
-  const nl = text.indexOf('\n');
-  const [found, length] = text.slice(0, nl).split(' ');
-  // Another file is there now (the runtime was replaced since this process started).
-  if (found !== id) throw new Error(`the runtime's file no longer has ${id}`);
-  return (libSources[id] = text.slice(nl + 1, nl + 1 + Number(length)));
+  if (source !== undefined || !(id in LIB_FILES) || !libFiles) return source;
+  const path = `${libFiles.dir}/${LIB_FILES[id]}`;
+  const text = libFiles.read(path);
+  if (text !== null) return (libSources[id] = text);
+  const cause = JSON.stringify(`cannot read ${path}`);
+  return `module.exports=(function(exports,require){const e=new(require('internal/errors').codes.ERR_NO_TYPESCRIPT)();Object.defineProperty(e,'cause',{value:new Error(${cause}),writable:true,configurable:true});throw e});`;
 }
 
 export function loadLib(data: string): void {
@@ -65,12 +68,6 @@ export function loadLib(data: string): void {
     const start = nl + 1;
     const end = start + Number(length);
     if (id === NATIVE_ENTRY) libNative = data.slice(start, end);
-    else if (id === TAIL_ENTRY) {
-      for (const line of data.slice(start, end).split('\n')) {
-        const space = line.indexOf(' ');
-        if (space > 0) libTail[line.slice(0, space)] = Number(line.slice(space + 1));
-      }
-    }
     else if (id.startsWith(MODULE_ENTRY)) libModules[id.slice(MODULE_ENTRY.length)] = data.slice(start, end);
     else libSources[id] = data.slice(start, end);
     if (tailCalls) libTailCalls[id] = tailCalls;

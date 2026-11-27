@@ -16,7 +16,8 @@ v0.5.0 的 GitHub release 只带程序包；它的对应源码附件 `h5box-apps
 | `python3.wasm`、`python3-lib.tar.gz` | CPython 3.14.10；链 OpenSSL、SQLite、zlib、bzip2 的 libbz2、XZ Utils 的 liblzma、Zstandard 的 libzstd | PSF-2.0 | 25fccdd |
 | `sqlite3.wasm` | SQLite 3.54.1；链 linenoise | blessing | 1578a8d |
 | `node-native.wasmlib` | h5box 的原生库；链 Mbed TLS、Brotli、Zstandard、nghttp2、SQLite | Apache-2.0 | 1578a8d |
-| `node.jsexe` | h5box 的 Node.js 运行时；含 Node.js 26.13.1 的 lib/ 与 acorn、amaro 1.1.11（MIT，内含 swc 的 `@swc/wasm-typescript` 1.15.43，Apache-2.0；下一个发版的 `node.jsexe` 起）、minimatch、undici，emnapi、@noble、pako | Apache-2.0（所含部分 MIT 等） | 6aa95a0 |
+| `node.jsexe` | h5box 的 Node.js 运行时；含 Node.js 26.13.1 的 lib/ 与 acorn、minimatch、undici，emnapi、@noble、pako | Apache-2.0（所含部分 MIT 等） | 6aa95a0 |
+| `node-amaro.js` | Node.js 运行时擦 TypeScript 类型的内置模块（下一个发版起，可选，只有直接跑 `.ts` 才要）：Node.js 26.13.1 的 amaro 1.1.11（MIT），内含 swc 的 `@swc/wasm-typescript` 1.15.43（Apache-2.0）；两者的许可原文在文件头 | MIT、Apache-2.0 | — |
 | `npm.tar.gz` | npm 11.20.0 | Artistic-2.0 | 6aa95a0 |
 | `ffmpeg.wasm` | FFmpeg 9.0.2；链 OpenH264、libvpx、Opus、libogg、libvorbis、LAME、libwebp、dav1d、zlib、LLVM 的 libc++、libc++abi | LGPL-2.1-or-later | 3582087（见下） |
 | `coreutils.wasm` | GNU coreutils 9.12 | GPL-3.0-or-later | ff4f2ae |
@@ -696,7 +697,7 @@ RELEASE_OUT=<出附件的目录> RELEASE_PREV=<上一个带程序包的 release 
   重编的程序的脚本与 wheel 的配方钉的源码包在 `upstream/` 里、sha256 对，配方打的补丁与 `patches/` 里的相同，纯 Python 的 wheel 是发布的那份
   或它加 `.pyc`，Rust 扩展链接的每个 crate 在 `rust/crates/` 里、sha256 是 `Cargo.lock` 的、两份 `crates.tsv` 有行、许可文件在；有问题逐条打印
   `FAIL` 并失败）。不上传；要 GNU tar、gzip、xz、sha256sum、unzip。
-- `RELEASE_INPUTS`：`node/`（这一版回归生成并用过的 `node.jsexe`、`npm.tar.gz`，在 `regress:docker` 的缓存里）、`h5box-src/`（`components.tsv`
+- `RELEASE_INPUTS`：`node/`（这一版回归生成并用过的 `node.jsexe`、`node-amaro.js`、`npm.tar.gz`，在 `regress:docker` 的缓存里）、`h5box-src/`（`components.tsv`
   与 `stage.sh` 提到的每个提交的 `git archive --format=tar.gz --prefix=toolchain-<提交>/ <提交> tools/toolchain`，与 `node.jsexe` 那棵树的
   `git archive --format=tar.gz --prefix=h5box-<提交>/ <提交>`）、`dl/`（上一个源码附件里没有的上游文件，用原来的文件名：源码包、配方钉的 wheel、
   crate；按钉的 sha256 下载即可）、`wheels/`（Rust 扩展的 `<包>.crates.txt`，`build.sh` 写在 wheel 旁边的）。
@@ -784,7 +785,7 @@ RELEASE_OUT=<出附件的目录> RELEASE_PREV=<上一个带程序包的 release 
     改坏的副本上看它失败过（`omit upstream zlib`；存档里换掉一个 wheel；删掉存档里一个文件；`omit crates std` 与 `wgpu-rs-triangle`，
     MPL-2.0 的 `fortanix-sgx-abi` 被拦下；`part` 打包的时间改掉一秒；许可说明换成不存在的文件；程序包里放一个 `include/linux/types.h`）。
 - 发版当天要人工做的：
-  1. 发版的树跑完整套回归（`npm run regress -- full`，程序包就是 `RELEASE_APPS` 那份）之后，把它生成的 `node.jsexe`、`npm.tar.gz`（`regress:docker`
+  1. 发版的树跑完整套回归（`npm run regress -- full`，程序包就是 `RELEASE_APPS` 那份）之后，把它生成的 `node.jsexe`、`node-amaro.js`、`npm.tar.gz`（`regress:docker`
      缓存的 `programs/<键>/`）放进 `node/`；`stage.sh` 的 `NODE_COMMIT` 改成那棵树的提交、`NODE_SHA256` 改成那份 `node.jsexe` 的 sha256，
      `h5box-src/` 放那棵树的 `h5box-<提交>.tar.gz`；`tools/toolchain` 在 8f3a273 之后又改过的话，`PATCHES_COMMIT` 改成最后编进程序包的那个提交。
   2. `RELEASE_APPS` 换成发版回归所用的程序包；它与试做的那份比多了、换了 wheel 或程序时，照上一条改 `components.tsv`、三个文档与输入。

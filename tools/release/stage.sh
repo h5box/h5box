@@ -2,7 +2,8 @@
 # stage.sh <version>: lays out the two attachments of h5box <version> under $RELEASE_OUT/stage, from the previous
 # release's ($RELEASE_PREV, read only), the program package $RELEASE_APPS and the inputs $RELEASE_INPUTS
 # (release.sh says what each variable is):
-#   h5box-apps-<v>/         apps/ (the package's, node.jsexe the regression's), LICENSES/, THIRD-PARTY.md, README.md
+#   h5box-apps-<v>/         apps/ (the package's, node.jsexe and node-amaro.js the regression's), LICENSES/,
+#                           THIRD-PARTY.md, README.md
 #   h5box-apps-<v>-source/  upstream/<component>/, h5box/, patches/, rust/, README.md
 # What the previous release has unchanged is a hard link (to the file its stage/ links to), never a copy, and
 # nothing here writes to it, nor to a path that is such a link: permissions are left to tar (finalize.sh). Added:
@@ -58,14 +59,17 @@ tar -xzf "$APPS" -C tmp/apps
   mkdir -p "$(dirname "$BIN/apps/$f")"
   if cmp -s "tmp/apps/$f" "$OLD_BIN/apps/$f"; then ln "$OLD_BIN/apps/$f" "$BIN/apps/$f"; else mv "tmp/apps/$f" "$BIN/apps/$f"; echo "apps/$f: from ${APPS##*/}, not in $P's"; fi
 done
-# node.jsexe and npm.tar.gz are not taken from the package: the regression builds them from the tree (tools/nodejs/
-# build.mjs). node/ has the two that the regression of NODE_COMMIT's tree built and ran (scripts/regress-docker.ts
-# keeps them in its cache); NODE_SHA256 is that node.jsexe's.
+# node.jsexe, node-amaro.js and npm.tar.gz are not taken from the package: the regression builds them from the tree
+# (tools/nodejs/build.mjs). node/ has those that the regression of NODE_COMMIT's tree built and ran
+# (scripts/regress-docker.ts keeps them in its cache); NODE_SHA256 is that node.jsexe's.
 [ "$(sha256sum < "$IN/node/node.jsexe" | cut -c1-64)" = "$NODE_SHA256" ] || { echo "node/node.jsexe is not $NODE_SHA256" >&2; exit 1; }
-rm -f "$BIN/apps/node.jsexe"
-cp -p "$IN/node/node.jsexe" "$BIN/apps/node.jsexe"
+[ -f "$IN/node/node-amaro.js" ] || { echo "node/ has no node-amaro.js" >&2; exit 1; }
+for f in node.jsexe node-amaro.js; do
+  rm -f "$BIN/apps/$f"
+  cp -p "$IN/node/$f" "$BIN/apps/$f"
+done
 cmp -s "$IN/node/npm.tar.gz" "$BIN/apps/npm.tar.gz" || { echo "node/npm.tar.gz differs from the package's" >&2; exit 1; }
-echo "apps/node.jsexe: built from $NODE_COMMIT's tree (the regression's), not $P's; npm.tar.gz the same as $P's"
+echo "apps/node.jsexe, node-amaro.js: built from $NODE_COMMIT's tree (the regression's), not $P's; npm.tar.gz the same as $P's"
 (cd "$BIN/apps" && find . -type f | sed 's|^\./||' | LC_ALL=C sort | xargs -d '\n' sha256sum) > apps.sha256
 nfiles=$(wc -l < apps.sha256)
 

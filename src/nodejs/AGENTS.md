@@ -10,8 +10,8 @@
 - 构建：`node tools/nodejs/build.mjs` → `demo/apps/node.jsexe`（不入库，固定 Node v26.13.1 源码包）
   和 `npm.tar.gz`（同一发布版的 npm，镜像用）。文件 = 程序 + `//h5box:data` 行 + Node 的 lib/
   （数据，引擎不解析，`lib.ts` 建索引；公共内置模块的条目头带尾调用的位置；有原生库时它是最后一条）；两个产物都逐字节可复现。
-  大而少有进程用的内置模块（`build.mjs` 的 `IN_TAIL`，现在只有 amaro）放在 `//h5box:tail` 行后的尾段：内核不把它发给
-  每个进程与线程（各存一份），第一次要时经 `/proc/self/exe` 读（`lib.ts` 的 `libSource`）。
+  大而少有进程用的内置模块（`lib.ts` 的 `LIB_FILES`，现在只有 amaro）各成一个文件（`node-amaro.js`，头部带自己的许可），
+  镜像放 `$PREFIX/lib/h5box/`（不在 require 的路径上），第一次要时才读（`libSource`）；没有它跑 `.ts` 报 `ERR_NO_TYPESCRIPT`。
   启动用不到的绑定模块（`lazy.ts` 的 `LAZY_MODULES` 表）不进程序：build.mjs 把它们连同只有它们用的代码打成 CommonJS
   模块放在数据段最前（`h5box:module/<名>`），绑定第一次被要时经同一个 `compile` 编译；它们用到的程序自己的模块由
   构建交给它们（`H5BOX_MAIN_MODULES`）。程序自己引用了表里的模块，构建就报错。

@@ -34,7 +34,8 @@
 | `python3.wasm`<br>`python3-lib.tar.gz` | CPython 解释器与标准库（含 pip；能 import 编成共享库的扩展，见“说明”） | CPython, OpenSSL, SQLite, zlib, bzip2 的 libbz2, XZ Utils 的 liblzma, Zstandard 的 libzstd, wali-musl, compiler-rt builtins, WALI 的 wali_rt.c, h5box 自己的代码 | PSF-2.0（自带的 expat、libmpdec、HACL* 等见 Doc/license.rst；pip 及其内置库见 python/pip/） | python |
 | `sqlite3.wasm` | sqlite3 命令行 | SQLite, linenoise, wali-musl, compiler-rt builtins, WALI 的 wali_rt.c, h5box 自己的代码 | blessing（公有领域） | sqlite3 |
 | `node-native.wasmlib` | Node.js 运行时的原生库 | h5box 自己的代码, Mbed TLS, Brotli, Zstandard, nghttp2, SQLite, wali-musl, compiler-rt builtins, WALI 的 wali_rt.c | 见下文“h5box 自己的部分” | native |
-| `node.jsexe` | Node.js 运行时（实验性，JS 可执行文件；内嵌 node-native.wasmlib） | h5box 自己的代码, Node.js 的 lib/ 与 deps 里的 acorn、amaro（内含 swc 的 Wasm）、minimatch、undici, emnapi | 见下文“h5box 自己的部分” | node |
+| `node.jsexe` | Node.js 运行时（实验性，JS 可执行文件；内嵌 node-native.wasmlib） | h5box 自己的代码, Node.js 的 lib/ 与 deps 里的 acorn、minimatch、undici, emnapi | 见下文“h5box 自己的部分” | node |
+| `node-amaro.js` | Node.js 运行时擦 TypeScript 类型的内置模块（可选，只有直接跑 `.ts` 才要；镜像里放 `/usr/lib/h5box/`） | Node.js 的 deps 里的 amaro（内含 swc 的 Wasm） | MIT（amaro）与 Apache-2.0（swc），许可原文在文件头 | node |
 | `npm.tar.gz` | npm | npm | Artistic-2.0（它带的包各自的许可在包里） | node |
 | `ffmpeg.wasm` | FFmpeg（以 ffprobe 的名字启动即 ffprobe） | FFmpeg, OpenH264, libvpx, Opus, libogg, libvorbis, LAME, libwebp, dav1d, zlib, LLVM 的 libc++、libc++abi, wali-musl, compiler-rt builtins, WALI 的 wali_rt.c, h5box 自己的代码 | LGPL-2.1-or-later | ffmpeg |
 | `coreutils.wasm` | GNU coreutils（101 个命令） | GNU coreutils, wali-musl, compiler-rt builtins, WALI 的 wali_rt.c | GPL-3.0-or-later | userland |

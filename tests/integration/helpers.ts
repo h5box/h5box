@@ -13,6 +13,7 @@ import {
   type NodeKernelOptions,
   type RunResult,
 } from '../../src/node/index.ts';
+import { AMARO_FILE } from '../../src/nodejs/lib.ts';
 import { NATIVE_NOTE } from '../../tools/nodejs/build.mjs';
 import { cachedRootfsImage } from './image-cache.ts';
 
@@ -106,7 +107,15 @@ export function boot(opts: BootOptions = {}): TestKernel {
     }
   }
   // --- nodejs (begin) ---
-  if (hasNode()) installFile(kernel, NODE_RUNTIME, '/usr/bin/node');
+  if (hasNode()) {
+    installFile(kernel, NODE_RUNTIME, '/usr/bin/node');
+    // As tools/mkrootfs.mjs does: TypeScript's type stripping, which only .ts files want.
+    const amaro = join(APPS_DIR, AMARO_FILE);
+    if (existsSync(amaro)) {
+      kernel.mkdirp('/usr/lib/h5box');
+      installFile(kernel, amaro, `/usr/lib/h5box/${AMARO_FILE}`, 0o644);
+    }
+  }
   // --- nodejs (end) ---
   return testKernel(kernel, logs);
 }
