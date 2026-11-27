@@ -305,16 +305,10 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         await listed('the uploads listed', (n) => n.includes('up.txt') && n.includes('up (2).txt'));
         assert.deepEqual(await ls('/root/fm/made'), ['big.bin', 'up (2).txt', 'up.txt']);
 
-        // Download: the file's bytes, by its name; big.bin's 2.5 MiB through the chunks. In a frame too: its iframe's
-        // sandbox has allow-downloads (api/frame.ts frameAttributes). The first with its shortcut, Control+D, but in
-        // Firefox, which keeps that key for itself (a bookmark: the page saw no keydown, workstation 11-27); the other
-        // with the toolbar's button, as a person's click.
-        const byButton = async (name) => {
-          await onItem(name, 'Shift');
-          await f.click('button.item-action.file-action:has-text("Download"), button.item-action.file-action:has-text("下载")');
-        };
-        for (const [name, size, how] of [['up (2).txt', 7, browserName === 'firefox' ? 'button' : 'key'], ['big.bin', 2.5 * 1024 * 1024, 'button']]) {
-          const [download] = await Promise.all([p.waitForEvent('download'), how === 'key' ? onItem(name, 'Control+D') : byButton(name)]);
+        // Download (Control+D): the file's bytes, by its name; big.bin's 2.5 MiB through the chunks. In a frame too: its
+        // iframe's sandbox has allow-downloads (api/frame.ts frameAttributes).
+        for (const [name, size] of [['up (2).txt', 7], ['big.bin', 2.5 * 1024 * 1024]]) {
+          const [download] = await Promise.all([p.waitForEvent('download'), onItem(name, 'Control+D')]);
           assert.equal(download.suggestedFilename(), name);
           const chunks = [];
           for await (const c of await download.createReadStream()) chunks.push(c);
