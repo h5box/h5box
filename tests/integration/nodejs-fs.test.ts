@@ -131,6 +131,13 @@ describe('Node.js runtime: fs', { skip }, () => {
         assert.equal(got.length, big.length);
         assert.equal(got.compare(big), 0);
       });
+      const resizable = new ArrayBuffer(1024, { maxByteLength: 4096 });
+      const view = new Uint8Array(resizable).fill(0x62);
+      const wp = fs.promises.writeFile('/tmp/fs-test/snap.bin', view);
+      resizable.resize(0);
+      wp.then(() => {
+        assert.equal(fs.readFileSync('/tmp/fs-test/snap.bin', 'utf8'), 'b'.repeat(1024));
+      });
     `);
     if (hasApp('busybox')) {
       const r = await t.exec(

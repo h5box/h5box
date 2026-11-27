@@ -874,7 +874,7 @@ export function createFsBinding(rt: Runtime): Binding {
       ondone: ((err: unknown) => void) | null = null;
       private readonly args: [number, number, Uint8Array];
       constructor(_path: unknown, flags: number, mode: number, data: ArrayBufferView | string) {
-        this.args = [flags, mode, typeof data === 'string' ? utf8Encode(data) : bytes(data)];
+        this.args = [flags, mode, typeof data === 'string' ? utf8Encode(data) : bytes(data).slice()];
       }
       run(path: unknown): unknown {
         const p = pathString(path);
