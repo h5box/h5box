@@ -344,7 +344,7 @@ type WebLink =                                 // web.links 被问的：分得�
 6. **内置程序**（文件管理、文本编辑、看图）做成应用包（desktop.md 的第 3 步）。
    文件管理的候选（11-27 调研）：界面用 react-file-manager（备选 SVAR File Manager），文件操作经 `window.h5box.files`，不进 Wasm、
    不碰 fork 与 Asyncify。为此 `files` 要多改名、删除、建目录、stat（大小、时间、类型），第 5 步定接口时一并定；现在只有读、写、列目录。
-   终端里的文件管理可移植 nnn（一个 C 文件，要 ncurses 与线程；复制、移动、删除起 `cp`/`mv`/`rm` 子进程，得过 Asyncify 或改成自己做）。
+   终端里的文件管理器（调研的备选是 nnn）项目所有者 11-27 定不做。
    排除的：GTK、Qt 的（PCManFM、Thunar），mc（要 glib），lf（Go）。许可在采用前逐个对原文核对。
 
 ## 实现时定的（可以反悔）
