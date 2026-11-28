@@ -732,15 +732,17 @@ export class ExtFs extends SuperBlock {
    * Puts `data` in `file` in place of all it had, whole or not at all (ExtDriver.replace; EOPNOTSUPP where the storage
    * cannot). From this call on the file's reads and writes wait (parking), so nothing comes between what the caller
    * looked at as it called and the change; its handle is closed around it (what it holds written back first) and opened
-   * again after. The file stays the box's same inode; the other mounts of the directory hear of it.
+   * again after. The file stays the box's same inode; the other mounts of the directory hear of it. Resolves once the
+   * storage has it, with the file's number of changes as this change left it (before the reads and writes that waited).
    */
-  replace(file: ExtFile, data: Uint8Array): Promise<void> {
+  replace(file: ExtFile, data: Uint8Array): Promise<number> {
     const replace = this.driver.replace;
     if (!replace || this.readOnly) return Promise.reject(new KError(this.readOnly ? E.ROFS : E.OPNOTSUPP, `${file.name}: this storage (${this.driver.fstype}) cannot replace a file whole`));
     if (file.parking) return Promise.reject(new KError(E.AGAIN, `${file.name} is being moved or replaced`));
     const path = file.path();
     let done!: () => void;
     file.parking = new Promise<void>((resolve) => (done = resolve));
+    let changes = 0;
     return this.change(async () => {
       const h = file.handle;
       file.handle = null;
@@ -751,6 +753,7 @@ export class ExtFs extends SuperBlock {
         file.boxWrote = true;
         file.mtime = file.ctime = this.clock.now();
         fsnotify(file, IN_MODIFY);
+        changes = file.modCount;
       } finally {
         if (h) {
           try {
@@ -762,7 +765,7 @@ export class ExtFs extends SuperBlock {
         file.parking = null;
         done();
       }
-    }, [path]);
+    }, [path]).then(() => changes);
   }
 
   // --- storage that others change (shared) ------------------------------------------------

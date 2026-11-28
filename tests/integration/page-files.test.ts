@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { bootH5Box, mount, mountImage, type H5Box, type Kernel } from '../../src/node/index.ts';
 import { displayCall } from '../../src/kernel/display.ts';
-import { injectRestarts } from '../../src/kernel/fs/extfs.ts';
+import { checkClock, injectRestarts, storageWorkOf } from '../../src/kernel/fs/extfs.ts';
 import { PageFiles, type PageFileEntry, type PageStamp } from '../../src/kernel/page-files.ts';
 import { restarting } from '../../src/shared/errno.ts';
 import { rootCred } from '../../src/kernel/task.ts';
@@ -574,14 +574,17 @@ describe("a page's files (kernel/page-files.ts, Node)", () => {
     }
   });
 
-  it("save on a directory's handle: written whole through the swap file; a failure as it closes leaves the file as it was, in the box too", async () => {
+  it("save on a directory's handle: written whole through the swap file; a failure as it closes, or as it writes, leaves the file as it was, in the box too, and no swap file", async () => {
     const dir = mkdtempSync(join(tmpdir(), 'h5box-pagefiles-save-'));
     writeFileSync(join(dir, 'a.txt'), 'as it was');
     let full = false;
+    // The how manyth ask for writing is refused (0: none): the swap file's write, after createWritable() made it.
+    let refuse = 0;
     const handle = fakeDirHandle(dir, {
       closing: () => {
         if (full) throw new DOMException('quota (test)', 'QuotaExceededError');
       },
+      permission: (mode) => (mode === 'readwrite' && refuse > 0 && --refuse === 0 ? 'denied' : 'granted'),
     });
     await box.mount('/root/t/handle', { type: 'directory', handle }, { writable: 'always', git: false });
     try {
@@ -592,10 +595,108 @@ describe("a page's files (kernel/page-files.ts, Node)", () => {
       await assert.rejects(call('save', '/root/t/handle/a.txt', enc.encode('this does not fit'), { expect: after }), code('ENOSPC'));
       assert.equal(readFileSync(join(dir, 'a.txt'), 'utf-8'), 'saved');
       assert.equal(dec.decode(((await call('load', '/root/t/handle/a.txt')) as Loaded).data), 'saved');
+      // Writing the swap file fails: the save drops it (what a failure as it closes leaves is the browser's to drop).
+      full = false;
+      refuse = 2;
+      await assert.rejects(call('save', '/root/t/handle/a.txt', enc.encode('not this either'), { expect: after }));
+      assert.equal(refuse, 0, 'the write was refused');
+      assert.deepEqual([readFileSync(join(dir, 'a.txt'), 'utf-8'), readdirSync(dir)], ['saved', ['a.txt']]);
     } finally {
       await box.unmount('/root/t/handle');
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it("save gives what the file is as its change left it: a write that comes after is not in it, and a save with that stamp asks (ESTALE)", async () => {
+    await box.writeFile('/root/t/after.txt', 'mine');
+    const { stamp } = (await call('load', '/root/t/after.txt')) as Loaded;
+    // Another's write as the save closes the file (as one on a directory's handle waits for the storage then).
+    const close = Reflect.get(files, 'close') as (f: unknown) => Promise<void>;
+    Reflect.set(files, 'close', async (f: unknown) => {
+      await close.call(files, f);
+      Reflect.set(files, 'close', close);
+      await box.writeFile('/root/t/after.txt', 'theirs');
+    });
+    let given: PageStamp;
+    try {
+      given = (await call('save', '/root/t/after.txt', enc.encode('mine, saved'), { expect: stamp })) as PageStamp;
+    } finally {
+      Reflect.set(files, 'close', close);
+    }
+    assert.notDeepEqual(given, ((await call('load', '/root/t/after.txt')) as Loaded).stamp);
+    await assert.rejects(call('save', '/root/t/after.txt', enc.encode('mine again'), { expect: given }), code('ESTALE'));
+    assert.equal(await box.readFile('/root/t/after.txt', 'utf-8'), 'theirs');
+  });
+
+  it('save is not done twice where the storage is to be asked again after its change (a Restart): neither ESTALE nor EEXIST for its own change', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'h5box-pagefiles-again-'));
+    writeFileSync(join(dir, 'a.txt'), 'as it was');
+    // The storage's writing back takes longer than the box waits before it asks the storage again.
+    let now = 0;
+    const clock = checkClock.now;
+    checkClock.now = () => now;
+    const handle = fakeDirHandle(dir, { closing: () => void (now += 10_000) });
+    await box.mount('/root/t/again', { type: 'directory', handle }, { writable: 'always', git: false });
+    const again = (op: string, ...args: unknown[]) => Promise.resolve(restarting(() => files.call(op, args)));
+    try {
+      const { stamp } = (await again('load', '/root/t/again/a.txt')) as Loaded;
+      const after = (await again('save', '/root/t/again/a.txt', enc.encode('saved'), { expect: stamp })) as PageStamp;
+      assert.equal(readFileSync(join(dir, 'a.txt'), 'utf-8'), 'saved');
+      rmSync(join(dir, 'a.txt'));
+      now += 10_000;
+      await assert.rejects(again('save', '/root/t/again/a.txt', enc.encode('x'), { expect: after }), code('ENOENT'));
+      await again('save', '/root/t/again/a.txt', enc.encode('back'), { create: true });
+      assert.equal(readFileSync(join(dir, 'a.txt'), 'utf-8'), 'back');
+    } finally {
+      checkClock.now = clock;
+      await box.unmount('/root/t/again');
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("save on a directory's handle while the box has the file open, writes of it held: those first, then the save, with the storage once save resolves", async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'h5box-pagefiles-open-'));
+    writeFileSync(join(dir, 'a.txt'), 'as it was');
+    await box.mount('/root/t/open', { type: 'directory', handle: fakeDirHandle(dir) }, { writable: 'always', git: false });
+    const { vfs, hostCtx } = kernel;
+    const f = (await vfs.open(hostCtx, rootCred(), vfs.root, '/root/t/open/a.txt', 2, 0, null)).ref();
+    try {
+      await f.pwriteAsync(enc.encode('HELD'), 0);
+      assert.equal(readFileSync(join(dir, 'a.txt'), 'utf-8'), 'as it was', 'held in the box');
+      const { stamp } = (await call('load', '/root/t/open/a.txt')) as Loaded;
+      await call('save', '/root/t/open/a.txt', enc.encode('saved'), { expect: stamp });
+      assert.equal(readFileSync(join(dir, 'a.txt'), 'utf-8'), 'saved');
+      assert.equal(dec.decode(await f.preadAsync(100, 0)), 'saved');
+    } finally {
+      await storageWorkOf(() => f.unref());
+      assert.equal(readFileSync(join(dir, 'a.txt'), 'utf-8'), 'saved', 'not written over as it closes');
+      await box.unmount('/root/t/open');
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('save with expect: a file of another device is another file (ESTALE), nothing changed', async () => {
+    await box.writeFile('/root/t/dev.txt', 'one');
+    const { stamp } = (await call('load', '/root/t/dev.txt')) as Loaded;
+    await assert.rejects(call('save', '/root/t/dev.txt', enc.encode('x'), { expect: { ...stamp, dev: stamp.dev + 1 } }), code('ESTALE'));
+    assert.equal(await box.readFile('/root/t/dev.txt', 'utf-8'), 'one');
+  });
+
+  it('save made anew (create) with the permission bits and owner it is given, as load gave those of the file there; not more than 0777', async () => {
+    await box.writeFile('/root/t/own.sh', 'one');
+    await box.chmod('/root/t/own.sh', 0o750);
+    const { vfs, hostCtx } = kernel;
+    const inode = vfs.resolveInode(hostCtx, vfs.root, '/root/t/own.sh', true, null);
+    inode.uid = 7;
+    inode.gid = 8;
+    const got = (await call('load', '/root/t/own.sh')) as Loaded & { owner: { mode: number; uid: number; gid: number } };
+    assert.deepEqual(got.owner, { mode: 0o750, uid: 7, gid: 8 });
+    await box.remove('/root/t/own.sh');
+    await assert.rejects(call('save', '/root/t/own.sh', enc.encode('x'), { create: true, mode: 0o4750, uid: 7, gid: 8 }), code('EINVAL'));
+    await assert.rejects(call('save', '/root/t/own.sh', enc.encode('x'), { overwrite: true, ...got.owner }), code('EINVAL'));
+    const made = (await call('save', '/root/t/own.sh', enc.encode('two'), { create: true, ...got.owner })) as PageStamp;
+    const st = vfs.resolveInode(hostCtx, vfs.root, '/root/t/own.sh', true, null).stat();
+    assert.deepEqual([(st.mode & 0o7777).toString(8), st.uid, st.gid, made.ino, made.size], ['750', 7, 8, st.ino, 3]);
   });
 
   it('save with no room: ENOSPC, the file as it was (not cut short)', async () => {

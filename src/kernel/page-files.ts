@@ -76,21 +76,38 @@ function options(o: unknown): Record<string, unknown> {
 }
 
 /**
- * What a file was when a copy of it was made (copy() in pieces gives it): its type, size, inode number, and how many
- * times its content had changed (Inode.modCount; not its time, which a storage may give anew without any change).
+ * What a file was when a copy of it was made (copy() in pieces gives it): its type, size, device and inode number, and
+ * how many times its content had changed (Inode.modCount; not its time, which a storage may give anew without any change).
  */
 export interface PageStamp {
   type: PageFileEntry['type'];
   size: number;
+  dev: number;
   ino: number;
   changes: number;
 }
 
+const sameStamp = (a: PageStamp, b: PageStamp): boolean => a.type === b.type && a.size === b.size && a.dev === b.dev && a.ino === b.ino && a.changes === b.changes;
+
 function stampArg(v: unknown): PageStamp {
   const o = options(v);
   const types: unknown[] = ['file', 'directory', 'symlink', 'other'];
-  if (!types.includes(o.type) || ![o.size, o.ino, o.changes].every((n) => typeof n === 'number')) throw new KError(E.INVAL, 'expect: not a type, size, ino and changes');
-  return { type: o.type as PageStamp['type'], size: o.size as number, ino: o.ino as number, changes: o.changes as number };
+  if (!types.includes(o.type) || ![o.size, o.dev, o.ino, o.changes].every((n) => typeof n === 'number')) throw new KError(E.INVAL, 'expect: not a type, size, dev, ino and changes');
+  return { type: o.type as PageStamp['type'], size: o.size as number, dev: o.dev as number, ino: o.ino as number, changes: o.changes as number };
+}
+
+/** Whose a file save() makes anew is, and its permission bits (those of the one that was there, load() gives them). */
+export interface PageOwner {
+  mode: number;
+  uid: number;
+  gid: number;
+}
+
+function ownerArg(o: Record<string, unknown>): PageOwner | undefined {
+  if (o.mode === undefined && o.uid === undefined && o.gid === undefined) return undefined;
+  const ids = [o.uid, o.gid].map((n) => (typeof n === 'number' && Number.isInteger(n) && n >= 0 && n <= 0xfffffffe ? n : -1));
+  if (typeof o.mode !== 'number' || !Number.isInteger(o.mode) || o.mode < 0 || o.mode > 0o777 || ids.includes(-1)) throw new KError(E.INVAL, 'mode, uid and gid: permission bits (0 to 0777) and two ids, all three');
+  return { mode: o.mode, uid: ids[0], gid: ids[1] };
 }
 
 /** Which thing a path names (its own, not what a link of it points to): what a rename with `expect` takes only if it is still there. */
@@ -160,7 +177,9 @@ export class PageFiles {
         const o = options(args[2]);
         const how = [o.expect !== undefined, flag(o, 'create'), flag(o, 'overwrite')];
         if (how.filter(Boolean).length !== 1) throw new KError(E.INVAL, 'expect, create or overwrite: one of them');
-        return await this.save(pathArg('path', args[0]), data, how[1] ? 'new' : how[2] ? 'any' : stampArg(o.expect));
+        const owner = ownerArg(o);
+        if (owner && !how[1]) throw new KError(E.INVAL, 'mode, uid and gid: with create only');
+        return await this.save(pathArg('path', args[0]), data, how[1] ? 'new' : how[2] ? 'any' : stampArg(o.expect), owner);
       }
       case 'list': {
         const o = options(args[1]);
@@ -206,13 +225,21 @@ export class PageFiles {
     const r = this.vfs.walk(this.ctx, this.vfs.root, path, false, null);
     const inode = r.file?.inode ?? r.path[r.path.length - 1].inode;
     const st = r.file ? r.file.stat() : inode.stat();
-    return { type: typeOf(st.mode), size: st.size, ino: st.ino, changes: inode.modCount };
+    return { type: typeOf(st.mode), size: st.size, dev: st.dev, ino: st.ino, changes: inode.modCount };
   }
 
   /** What an open file is now: see PageStamp. */
   private stampOf(f: File): PageStamp {
     const st = f.stat();
-    return { type: typeOf(st.mode), size: st.size, ino: st.ino, changes: f.inode!.modCount };
+    return { type: typeOf(st.mode), size: st.size, dev: st.dev, ino: st.ino, changes: f.inode!.modCount };
+  }
+
+  /**
+   * What `inode` is as this step left it, the storage not asked again (a Restart now would run a call that changed
+   * something again): what save() gives, taken in the step that changes the file, before anything else can.
+   */
+  private stampNow(inode: Inode): PageStamp {
+    return { type: typeOf(inode.mode), size: inode.size, dev: inode.sb.dev, ino: inode.ino, changes: inode.modCount };
   }
 
   /** Where `path` leads, every symbolic link on the way followed (the last name's too). */
@@ -346,7 +373,7 @@ export class PageFiles {
    * still): EFBIG where it has more than `max` bytes. Read again where it changed while it was read (external storage
    * answers later), EAGAIN if it kept changing.
    */
-  async load(path: string, max: number): Promise<{ data: Uint8Array; stamp: PageStamp }> {
+  async load(path: string, max: number): Promise<{ data: Uint8Array; stamp: PageStamp; owner: PageOwner }> {
     this.regular(path);
     const f = await this.open(path, A.O_RDONLY);
     try {
@@ -355,7 +382,8 @@ export class PageFiles {
         if (stamp.size > max) throw new KError(E.FBIG, `${path} has more than ${max} bytes`);
         const data = (await f.preadAsync(max + 1, 0)).slice();
         const now = this.stampOf(f);
-        if (now.size === data.byteLength && now.changes === stamp.changes) return { data, stamp: now };
+        const st = f.stat();
+        if (now.size === data.byteLength && now.changes === stamp.changes) return { data, stamp: now, owner: { mode: st.mode & 0o777, uid: st.uid, gid: st.gid } };
       }
       throw new KError(E.AGAIN, `${path} kept changing while it was read`);
     } finally {
@@ -368,43 +396,48 @@ export class PageFiles {
    * whose writes need a grant) leaves the file as it was, never cut short. The file stays the one it was (its inode,
    * permission bits, owner and other links; a symbolic link is followed and stays as it is). `expect`: only if the
    * file is still as it says (ESTALE otherwise, looked at in the step that changes it); 'any': whatever file is there;
-   * 'new': `path` is made, where nothing is there (EEXIST otherwise, a symbolic link too). What the file is then (PageStamp).
+   * 'new': `path` is made, where nothing is there (EEXIST otherwise, a symbolic link too), with `owner`'s permission bits
+   * and owner where given (0644 and the page's otherwise). What the file is then (PageStamp), taken in the step that
+   * changed it: a change that comes after is not in it, and the storage is not asked again (a Restart then would run
+   * the call again, over its own change). Saved is with the storage when this resolves.
    * In the box's memory the contents are replaced in one step (MemFile.setContents: no room is ENOSPC before anything
    * changes); on external storage, as the storage can (ExtFs.replace: a writer's swap file, or a file beside it renamed
    * over it), the file's reads and writes held from the step that checks; other storage cannot promise it: EOPNOTSUPP.
    */
-  async save(path: string, data: Uint8Array, expect: PageStamp | 'new' | 'any'): Promise<PageStamp> {
-    const put = async (f: File): Promise<void> => {
-      for (let at = 0; at < data.byteLength; ) at += await f.write(null, data.subarray(at));
-      if (f.audit) f.audit.bytes += data.byteLength;
-    };
+  async save(path: string, data: Uint8Array, expect: PageStamp | 'new' | 'any', owner?: PageOwner): Promise<PageStamp> {
+    let stamp: PageStamp | null = null;
     if (expect === 'new') {
-      await this.made(path, 0o644, put);
-    } else {
-      this.regular(path);
-      const f = await this.open(path, A.O_WRONLY);
-      try {
-        // A file of external storage whose handle is closed around a change (ExtFile.parking): looked at once it is back.
-        for (let p = f.inode instanceof ExtFile ? f.inode.parking : null; p; p = (f.inode as ExtFile).parking) await p;
-        const now = this.stampOf(f);
-        if (expect !== 'any' && (now.type !== expect.type || now.size !== expect.size || now.ino !== expect.ino || now.changes !== expect.changes)) throw new KError(E.STALE, `${path} is not as it was when it was read`);
-        const inode = f.inode;
-        if (inode instanceof MemFile) {
-          inode.setContents(data.slice());
-          if (f.audit) f.audit.bytes += data.byteLength;
-        } else if (inode instanceof ExtFile) {
-          await inode.sb.replace(inode, data);
-          if (f.audit) f.audit.bytes += data.byteLength;
-        } else throw new KError(E.OPNOTSUPP, `${path} is on storage that cannot replace a file whole: saving it could leave it cut short`);
-      } finally {
-        await this.close(f);
-      }
+      await this.made(path, owner?.mode ?? 0o644, async (f) => {
+        const inode = f.inode!;
+        if (owner) {
+          this.vfs.chmod(inode, this.cred, owner.mode, null);
+          this.vfs.chown(inode, this.cred, owner.uid, owner.gid, null);
+        }
+        for (let at = 0; at < data.byteLength; ) at += await f.write(null, data.subarray(at));
+        if (f.audit) f.audit.bytes += data.byteLength;
+        stamp = this.stampNow(inode);
+      });
+      return stamp!;
     }
-    const f = await this.open(path, A.O_RDONLY);
+    this.regular(path);
+    const f = await this.open(path, A.O_WRONLY);
     try {
-      return this.stampOf(f);
+      // A file of external storage whose handle is closed around a change (ExtFile.parking): looked at once it is back.
+      for (let p = f.inode instanceof ExtFile ? f.inode.parking : null; p; p = (f.inode as ExtFile).parking) await p;
+      const now = this.stampOf(f);
+      if (expect !== 'any' && !sameStamp(now, expect)) throw new KError(E.STALE, `${path} is not as it was when it was read`);
+      const inode = f.inode;
+      if (inode instanceof MemFile) {
+        inode.setContents(data.slice());
+        stamp = this.stampNow(inode);
+      } else if (inode instanceof ExtFile) {
+        // As the replacing left it, before the file's waiting reads and writes go on.
+        stamp = { type: 'file', size: data.byteLength, dev: inode.sb.dev, ino: inode.ino, changes: await inode.sb.replace(inode, data) };
+      } else throw new KError(E.OPNOTSUPP, `${path} is on storage that cannot replace a file whole: saving it could leave it cut short`);
+      if (f.audit) f.audit.bytes += data.byteLength;
+      return stamp;
     } finally {
-      f.unref();
+      await this.close(f);
     }
   }
 
@@ -571,7 +604,7 @@ export class PageFiles {
     const vfs = this.vfs;
     const now = this.stamp(path);
     const type = now.type;
-    if (type !== was.type || (type !== 'directory' && (now.size !== was.size || now.ino !== was.ino || now.changes !== was.changes))) throw new KError(E.STALE, `${path} is not as it was copied`);
+    if (type !== was.type || (type !== 'directory' && !sameStamp(now, was))) throw new KError(E.STALE, `${path} is not as it was copied`);
     await storageWorkOf(() => (type === 'directory' ? vfs.rmdir(this.ctx, this.cred, vfs.root, path, null) : vfs.unlink(this.ctx, this.cred, vfs.root, path, null)));
   }
 
