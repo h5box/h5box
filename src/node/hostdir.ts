@@ -4,8 +4,11 @@
 // symbolic links (which could lead out of the directory), devices, FIFOs and
 // sockets of the host are left out.
 
+import { randomBytes } from 'node:crypto';
 import {
   closeSync,
+  fchmodSync,
+  fchownSync,
   fstatSync,
   fsyncSync,
   ftruncateSync,
@@ -43,6 +46,15 @@ function call<R>(fn: () => R): Promise<R> {
   } catch (err) {
     return Promise.reject(hostError(err));
   }
+}
+
+/** For tests: the next replace() fails as its new file is written (ENOSPC), or as it is renamed over the old (EIO). */
+export const injectReplaceFailure: { at: 'write' | 'rename' | null } = { at: null };
+
+function fail(at: 'write' | 'rename'): void {
+  if (injectReplaceFailure.at !== at) return;
+  injectReplaceFailure.at = null;
+  throw new KError(at === 'write' ? E.NOSPC : E.IO, `${at} failed (test)`);
 }
 
 function handle(fd: number): ExtHandle {
@@ -108,6 +120,36 @@ export function hostDirDriver(root: string, readOnly = false): ExtDriver {
         if (recursive) rmSync(p, { recursive: true, force: true });
         else if (lstatSync(p).isDirectory()) rmdirSync(p);
         else unlinkSync(p);
+      }),
+    // A file made beside it (a name of its own: a dot, the name, a random tail), with its permission bits and owner,
+    // written, made durable and renamed over it (rename(2) replaces it in one step); what fails takes the new file away.
+    replace: (path, data) =>
+      call(() => {
+        const target = at(path);
+        const was = lstatSync(target);
+        if (!was.isFile()) throw new KError(E.INVAL, `${path.join('/')} is not a regular file`);
+        const temp = at([...path.slice(0, -1), `.${path[path.length - 1]}.h5box-${randomBytes(6).toString('hex')}`]);
+        const fd = openSync(temp, 'wx', was.mode & 0o7777);
+        try {
+          try {
+            fchmodSync(fd, was.mode & 0o7777);
+            try {
+              fchownSync(fd, was.uid, was.gid);
+            } catch (err) {
+              // Not allowed (not root): the owner is whoever writes; the same one, unless the file was another's.
+              if ((err as { code?: string }).code !== 'EPERM') throw err;
+            }
+            for (let done = 0; done < data.byteLength; fail('write')) done += writeSync(fd, data, done, data.byteLength - done, done);
+            fsyncSync(fd);
+          } finally {
+            closeSync(fd);
+          }
+          fail('rename');
+          renameSync(temp, target);
+        } catch (err) {
+          rmSync(temp, { force: true });
+          throw err;
+        }
       }),
     move: (from, to) =>
       call(() => {

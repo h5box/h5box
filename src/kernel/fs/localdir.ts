@@ -350,7 +350,6 @@ export async function localDirDriver(access: DirAccess, readOnly: boolean): Prom
     readOnly,
     movesDirectories: false,
     shared: true,
-    replacesWhole: true,
     foldsCase,
     caseOf: (path) => access.foldsCase(path),
     fileMode: FILE_MODE,
@@ -359,6 +358,17 @@ export async function localDirDriver(access: DirAccess, readOnly: boolean): Prom
     stat: (path) => access.stat(path),
     watch: (changed) => access.watch(changed),
     open: async (path) => new WriteBack(mount, path, await access.file(path)),
+    // The writer's swap file takes the file's place as it closes, or is dropped.
+    async replace(path, data) {
+      const w = await access.writer(path, false);
+      try {
+        await w.write(0, data);
+        await w.close();
+      } catch (err) {
+        await w.abort().catch(() => {});
+        throw fsError(err);
+      }
+    },
     create: (path) => access.create(path, false),
     mkdir: (path) => access.create(path, true),
     remove: (path, recursive) => access.remove(path, recursive),

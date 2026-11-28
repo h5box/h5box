@@ -370,9 +370,8 @@ export class PageFiles {
    * file is still as it says (ESTALE otherwise, looked at in the step that changes it); 'any': whatever file is there;
    * 'new': `path` is made, where nothing is there (EEXIST otherwise, a symbolic link too). What the file is then (PageStamp).
    * In the box's memory the contents are replaced in one step (MemFile.setContents: no room is ENOSPC before anything
-   * changes); on storage that takes a file written whole at its last close or not at all (ExtDriver.replacesWhole:
-   * a directory's handle, whose writer is a swap file) the file is truncated and written while open, in that step;
-   * other storage cannot promise it: EOPNOTSUPP, nothing done.
+   * changes); on external storage, as the storage can (ExtFs.replace: a writer's swap file, or a file beside it renamed
+   * over it), the file's reads and writes held from the step that checks; other storage cannot promise it: EOPNOTSUPP.
    */
   async save(path: string, data: Uint8Array, expect: PageStamp | 'new' | 'any'): Promise<PageStamp> {
     const put = async (f: File): Promise<void> => {
@@ -385,15 +384,17 @@ export class PageFiles {
       this.regular(path);
       const f = await this.open(path, A.O_WRONLY);
       try {
+        // A file of external storage whose handle is closed around a change (ExtFile.parking): looked at once it is back.
+        for (let p = f.inode instanceof ExtFile ? f.inode.parking : null; p; p = (f.inode as ExtFile).parking) await p;
         const now = this.stampOf(f);
         if (expect !== 'any' && (now.type !== expect.type || now.size !== expect.size || now.ino !== expect.ino || now.changes !== expect.changes)) throw new KError(E.STALE, `${path} is not as it was when it was read`);
         const inode = f.inode;
         if (inode instanceof MemFile) {
           inode.setContents(data.slice());
           if (f.audit) f.audit.bytes += data.byteLength;
-        } else if (inode instanceof ExtFile && inode.sb.driver.replacesWhole) {
-          f.truncate(0);
-          await put(f);
+        } else if (inode instanceof ExtFile) {
+          await inode.sb.replace(inode, data);
+          if (f.audit) f.audit.bytes += data.byteLength;
         } else throw new KError(E.OPNOTSUPP, `${path} is on storage that cannot replace a file whole: saving it could leave it cut short`);
       } finally {
         await this.close(f);

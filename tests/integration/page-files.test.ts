@@ -6,7 +6,7 @@
 // (pid 0); and the display's call `files` without a display.
 
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, chownSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
@@ -16,6 +16,7 @@ import { injectRestarts } from '../../src/kernel/fs/extfs.ts';
 import { PageFiles, type PageFileEntry, type PageStamp } from '../../src/kernel/page-files.ts';
 import { restarting } from '../../src/shared/errno.ts';
 import { rootCred } from '../../src/kernel/task.ts';
+import { injectReplaceFailure } from '../../src/node/hostdir.ts';
 import { CHUNK as FILE_CHUNK } from '../../src/display/files/client.ts';
 import { fakeDirHandle } from './dir-handle.ts';
 import { rootfsImage } from './helpers.ts';
@@ -521,18 +522,53 @@ describe("a page's files (kernel/page-files.ts, Node)", () => {
     await assert.rejects(call('save', '/root/t/gone.txt', enc.encode('x'), { overwrite: true }), code('ENOENT'));
   });
 
-  it('save where it cannot be done leaves the file as it was: a mount that needs a grant (EROFS), storage that cannot replace a file whole (EOPNOTSUPP)', async () => {
+  it('save where it cannot be done leaves the file as it was: a mount that needs a grant (EROFS)', async () => {
     const kept = ((await call('load', '/root/t/mnt/granted/kept.txt')) as Loaded).stamp;
     await assert.rejects(call('save', '/root/t/mnt/granted/kept.txt', enc.encode('x'), { expect: kept }), code('EROFS'));
     assert.equal(readFileSync(join(host, 'kept.txt'), 'utf-8'), 'kept');
+  });
+
+  it("save on a directory of the host: a file beside it, renamed over it, with its permission bits and owner; a failure (writing it, renaming it) leaves the file as it was and no file beside it; the next save takes the stamp it gave", async () => {
     const dir = mkdtempSync(join(tmpdir(), 'h5box-pagefiles-host-'));
     writeFileSync(join(dir, 'a.txt'), 'as it was');
+    chmodSync(join(dir, 'a.txt'), 0o640);
+    chownSync(join(dir, 'a.txt'), 7, 8);
+    const left = () => readdirSync(dir).filter((n) => n !== 'a.txt');
     await mount(kernel, '/root/t/hostdir', { type: 'host', directory: dir });
     try {
-      const { stamp } = (await call('load', '/root/t/hostdir/a.txt')) as Loaded;
-      await assert.rejects(call('save', '/root/t/hostdir/a.txt', enc.encode('x'), { expect: stamp }), code('EOPNOTSUPP'));
-      assert.equal(readFileSync(join(dir, 'a.txt'), 'utf-8'), 'as it was');
+      await box.symlink('/root/t/hostdir/a.txt', '/root/t/to-host');
+      let { stamp } = (await call('load', '/root/t/to-host')) as Loaded;
+      const hostIno = statSync(join(dir, 'a.txt')).ino;
+      stamp = (await call('save', '/root/t/to-host', enc.encode('saved once'), { expect: stamp })) as PageStamp;
+      assert.equal(readFileSync(join(dir, 'a.txt'), 'utf-8'), 'saved once');
+      const st = statSync(join(dir, 'a.txt'));
+      assert.deepEqual([st.mode & 0o777, st.uid, st.gid, st.ino !== hostIno, left()], [0o640, 7, 8, true, []]);
+      // The box's file is the same one, its stamp the one save gave: the next save goes, unasked.
+      assert.deepEqual(((await call('load', '/root/t/hostdir/a.txt')) as Loaded).stamp, stamp);
+      stamp = (await call('save', '/root/t/hostdir/a.txt', enc.encode('saved twice'), { expect: stamp })) as PageStamp;
+      for (const at of ['write', 'rename'] as const) {
+        injectReplaceFailure.at = at;
+        await assert.rejects(call('save', '/root/t/hostdir/a.txt', enc.encode('not to be seen'), { expect: stamp }), code(at === 'write' ? 'ENOSPC' : 'EIO'));
+        assert.deepEqual([readFileSync(join(dir, 'a.txt'), 'utf-8'), left()], ['saved twice', []], at);
+        assert.equal(dec.decode(((await call('load', '/root/t/hostdir/a.txt')) as Loaded).data), 'saved twice');
+      }
+      // Changed in the box since: ESTALE, nothing written, nothing beside it.
+      await box.writeFile('/root/t/hostdir/a.txt', 'theirs');
+      await assert.rejects(call('save', '/root/t/hostdir/a.txt', enc.encode('mine'), { expect: stamp }), code('ESTALE'));
+      assert.deepEqual([readFileSync(join(dir, 'a.txt'), 'utf-8'), left()], ['theirs', []]);
+      // Open in the box meanwhile (its handle closed around the change, opened again): what it reads after is what was saved.
+      const { vfs, hostCtx } = kernel;
+      const f = (await vfs.open(hostCtx, rootCred(), vfs.root, '/root/t/hostdir/a.txt', 0, 0, null)).ref();
+      try {
+        assert.equal(dec.decode(await f.preadAsync(100, 0)), 'theirs');
+        stamp = ((await call('load', '/root/t/hostdir/a.txt')) as Loaded).stamp;
+        await call('save', '/root/t/hostdir/a.txt', enc.encode('while open'), { expect: stamp });
+        assert.equal(dec.decode(await f.preadAsync(100, 0)), 'while open');
+      } finally {
+        f.unref();
+      }
     } finally {
+      injectReplaceFailure.at = null;
       await box.unmount('/root/t/hostdir');
       rmSync(dir, { recursive: true, force: true });
     }
