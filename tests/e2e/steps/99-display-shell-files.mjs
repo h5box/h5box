@@ -1058,7 +1058,8 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
       await shows(p, frame, `${n} failed`, (x) => x.tasks.length === n && x.tasks.every((t) => t.failed));
     }
     s = await state(p, frame);
-    assert.deepEqual([s.tasks.map((t) => t.hidden), s.tray], [[true, true, false, false, false, false], null]);
+    // The taskbar's button counts them from the start (found in review: 0 while the cards were in sight).
+    assert.deepEqual([s.tasks.map((t) => t.hidden), s.tray?.label, s.tray?.open], [[true, true, false, false, false, false], 'File operations that failed: 6', false]);
     if (clock) {
       await clock.fastForward(8100);
       s = await shows(p, frame, 'kept: out of sight, behind the button', (x) => x.tray && x.tasks.every((t) => t.hidden));

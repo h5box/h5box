@@ -453,6 +453,7 @@ export function createFileShell(h: FileShellHost): FileShell {
     bar: HTMLProgressElement;
     shown: boolean;
     kept: boolean;
+    failed: boolean;
   }
   const cards = new Map<Task, Card>();
   let expanded = false;
@@ -461,18 +462,22 @@ export function createFileShell(h: FileShellHost): FileShell {
   tray.append(el('b', '', '!'), trayCount);
   tray.hidden = true;
   tray.addEventListener('mousedown', (ev) => ev.preventDefault());
-  /** Which cards are in sight: the newest CARDS of those shown, the kept ones among them only while the tray is open. */
+  /**
+   * Which cards are in sight: the newest CARDS of those shown, the kept ones among them only while the tray is open.
+   * The tray counts every failure there is, in sight or kept, from when it fails (not only once it is kept).
+   */
   const stack = (): void => {
-    let [room, kept] = [CARDS, 0];
+    let [room, kept, failed] = [CARDS, 0, 0];
     for (const c of [...cards.values()].reverse()) {
       if (c.kept) kept++;
+      if (c.failed) failed++;
       c.el.hidden = !(c.shown && (expanded || !c.kept) && room-- > 0);
     }
     expanded &&= kept > 0;
-    tray.hidden = !kept;
+    tray.hidden = !failed;
     tray.setAttribute('aria-expanded', String(expanded));
-    trayCount.textContent = String(kept);
-    tray.title = fill(words.failures, { n: kept });
+    trayCount.textContent = String(failed);
+    tray.title = fill(words.failures, { n: failed });
     tray.setAttribute('aria-label', tray.title);
   };
   tray.addEventListener('click', () => {
@@ -492,7 +497,7 @@ export function createFileShell(h: FileShellHost): FileShell {
       x.setAttribute('aria-label', words.cancel);
       x.title = words.cancel;
       x.addEventListener('click', () => (t.state === 'running' ? t.stop() : ops.dismiss(t)));
-      const made: Card = (c = { el: card, title: el('strong'), note: el('small'), bar: el('progress'), shown: false, kept: false });
+      const made: Card = (c = { el: card, title: el('strong'), note: el('small'), bar: el('progress'), shown: false, kept: false, failed: false });
       card.append(made.title, made.note, made.bar, x);
       cards.set(t, made);
       setTimeout(() => {
@@ -528,7 +533,7 @@ export function createFileShell(h: FileShellHost): FileShell {
       c.el.setAttribute('role', 'alert');
       // In sight for a while, then kept behind the tray's button (the oldest of too many kept go).
       const failed = c;
-      failed.shown = true;
+      failed.shown = failed.failed = true;
       setTimeout(() => {
         if (cards.get(t) !== failed) return;
         failed.kept = true;
