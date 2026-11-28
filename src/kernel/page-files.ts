@@ -15,6 +15,7 @@ import { E, KError, Restart, restarting } from '../shared/errno.ts';
 import type { KStat } from '../shared/kcalls.ts';
 import { storageWorkOf } from './fs/extfs.ts';
 import { pathToString, type File, type Path } from './fs/file.ts';
+import type { Inode } from './fs/inode.ts';
 import type { Vfs } from './fs/vfs.ts';
 import type { Kernel } from './kernel.ts';
 import { pageCred, type FsContext } from './task.ts';
@@ -239,14 +240,56 @@ export class PageFiles {
    * ('new': EEXIST where anything is there, a symbolic link too, as O_EXCL).
    */
   async write(path: string, data: Uint8Array, how: 'replace' | 'append' | 'new'): Promise<void> {
-    if (how !== 'new') this.regular(path, true);
-    const f = await this.open(path, A.O_WRONLY | A.O_CREAT | (how === 'append' ? A.O_APPEND : how === 'new' ? A.O_EXCL : A.O_TRUNC));
-    try {
+    const put = async (f: File): Promise<void> => {
       for (let at = 0; at < data.byteLength; ) at += await f.write(null, data.subarray(at));
       if (f.audit) f.audit.bytes += data.byteLength;
+    };
+    if (how === 'new') return this.made(path, 0o644, put);
+    this.regular(path, true);
+    const f = await this.open(path, A.O_WRONLY | A.O_CREAT | (how === 'append' ? A.O_APPEND : A.O_TRUNC));
+    try {
+      await put(f);
     } finally {
       await this.close(f);
     }
+  }
+
+  /**
+   * Makes new file `path` (EEXIST where anything is there, as O_EXCL) and has `fill` write it. Where that or writing it
+   * back fails, the file this call made goes before the failure is told: only here is it known to be this call's, and
+   * left, it would be taken for someone else's (a name taken) by a try again, or for a whole copy by whoever sees it.
+   */
+  private async made(path: string, mode: number, fill: (f: File) => Promise<void>): Promise<void> {
+    const f = await this.open(path, A.O_WRONLY | A.O_CREAT | A.O_EXCL, mode);
+    const own = f.inode;
+    try {
+      await fill(f);
+    } catch (err) {
+      await this.close(f).catch(() => {});
+      await this.unmake(path, own);
+      throw err;
+    }
+    try {
+      await this.close(f);
+    } catch (err) {
+      await this.unmake(path, own);
+      throw err;
+    }
+  }
+
+  /** Removes `path` if it is still `own` (a file made by this call), else leaves it. */
+  private async unmake(path: string, own: Inode | null): Promise<void> {
+    const vfs = this.vfs;
+    await step(() => {
+      let there: Inode;
+      try {
+        there = vfs.resolveInode(this.ctx, vfs.root, path, false, null);
+      } catch (err) {
+        if (err instanceof Restart) throw err;
+        return null;
+      }
+      return there === own ? storageWorkOf(() => vfs.unlink(this.ctx, this.cred, vfs.root, path, null)) : null;
+    }).catch(() => {});
   }
 
   async mkdir(path: string, recursive: boolean): Promise<void> {
@@ -346,18 +389,24 @@ export class PageFiles {
       if (this.lstat(to, true).size !== offset) throw new KError(E.INVAL, `${to} is not the first ${offset} bytes of a copy`);
     }
     const src = await this.open(from, A.O_RDONLY);
+    const fill = async (dst: File): Promise<void> => {
+      for (let at = offset; at < offset + length; ) {
+        const data = await step(() => src.preadAsync(Math.min(CHUNK, offset + length - at), at));
+        if (data.byteLength === 0) break;
+        for (let put = 0; put < data.byteLength; ) put += await dst.write(null, data.subarray(put));
+        if (dst.audit) dst.audit.bytes += data.byteLength;
+        at += data.byteLength;
+      }
+    };
     try {
-      const dst = await this.open(to, A.O_WRONLY | (offset ? A.O_APPEND : A.O_CREAT | A.O_EXCL), st.mode & 0o7777);
-      try {
-        for (let at = offset; at < offset + length; ) {
-          const data = await step(() => src.preadAsync(Math.min(CHUNK, offset + length - at), at));
-          if (data.byteLength === 0) break;
-          for (let put = 0; put < data.byteLength; ) put += await dst.write(null, data.subarray(put));
-          if (dst.audit) dst.audit.bytes += data.byteLength;
-          at += data.byteLength;
+      if (!offset) await this.made(to, st.mode & 0o7777, fill);
+      else {
+        const dst = await this.open(to, A.O_WRONLY | A.O_APPEND);
+        try {
+          await fill(dst);
+        } finally {
+          await this.close(dst);
         }
-      } finally {
-        await this.close(dst);
       }
     } finally {
       src.unref();

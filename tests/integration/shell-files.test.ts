@@ -537,6 +537,31 @@ describe("the desktop's files (display calls files, places, watchFiles, openFile
     }
   });
 
+  // Found in review (11-28): a copy whose first piece failed (the box's storage full) left the file it had made, cut
+  // short, under the name it was given; again, a "name (2)" of none; an upload the same, empty.
+  it('a copy or an upload that fails in its first piece leaves nothing where it was going, and tries the same name again', async () => {
+    const small = bootH5Box({ limits: { fsBytes: 3 << 20 } });
+    const disk = mkdtempSync(join(tmpdir(), 'h5box-shellfiles-full-'));
+    try {
+      writeFileSync(join(disk, 'big.bin'), Buffer.alloc(6 << 20, 7));
+      await small.box.createDirectory('/mnt', { recursive: true });
+      await small.box.mount('/mnt/src', { type: 'directory', handle: fakeDirHandle(disk) }, { writable: 'always', git: false });
+      await small.box.createDirectory('/root/full', { recursive: true });
+      const pf = new PageFiles(small.kernel);
+      const sf = boxFiles((_files, op, ...args) => Promise.resolve(restarting(() => pf.call(op, args))));
+      const ops = new Ops(sf, () => {});
+      for (let i = 0; i < 2; i++) {
+        const t = await ended(ops.transfer([{ path: '/mnt/src/big.bin', tree: false }], '/root/full', 'copy'));
+        assert.deepEqual([t.state, t.code, t.made, await sf.list('/root/full')], ['failed', 'ENOSPC', [], []], `copy ${i}`);
+      }
+      const t = await ended(ops.upload([{ name: 'up.bin', file: async () => new Blob([new Uint8Array(6 << 20)]) }], '/root/full'));
+      assert.deepEqual([t.state, t.code, await sf.list('/root/full')], ['failed', 'ENOSPC', []], 'upload');
+    } finally {
+      await small.box.shutdown();
+      rmSync(disk, { recursive: true, force: true });
+    }
+  });
+
   it('a directory of 5000 entries on a mount lists whole, with a Restart at every check; one of more than 10 000 is cut at 10 000', async () => {
     await attach();
     const disk = mkdtempSync(join(tmpdir(), 'h5box-shellfiles-many-'));
