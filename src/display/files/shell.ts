@@ -210,6 +210,7 @@ export const FILES_STYLE = `
 .taskbar button.f-tray:hover, .taskbar button.f-tray[aria-expanded="true"] { background: rgb(255 255 255 / 14%); }
 .f-tray b { width: 16px; height: 16px; border-radius: 50%; background: #e5484d; color: #fff; font: 700 11px/16px var(--f-font); text-align: center; }
 .f-task.failed strong { color: #ff8589; }
+.f-task.failed strong, .f-task.toast strong { white-space: normal; overflow-wrap: anywhere; }
 .f-task.failed progress, .f-task.over progress { display: none; }
 .f-task .x { position: absolute; right: 8px; top: 8px; width: 24px; height: 24px; }
 .f-task .x:hover { background: rgb(255 255 255 / 12%); }

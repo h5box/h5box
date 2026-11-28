@@ -130,6 +130,8 @@ function look() {
     ghost: root.querySelector('.f-ghost')?.textContent ?? null,
     tasks: [...root.querySelectorAll('.f-task:not(.toast)')].map((t) => ({ text: t.textContent, hidden: t.hidden, failed: t.classList.contains('failed'), close: middle(t.querySelector('.x')) })),
     toast: root.querySelector('.toast:not([hidden])')?.textContent ?? null,
+    // Whether a word of the toast or of a card is cut short where it shows (an ellipsis, or text beyond its box).
+    clipped: [...root.querySelectorAll('.f-task:not([hidden]) :is(strong, small)')].filter((e) => e.scrollWidth > e.clientWidth + 1 || e.scrollHeight > e.clientHeight + 1).map((e) => e.textContent),
     toastAt: root.querySelector('.toast:not([hidden])') ? middle(root.querySelector('.toast:not([hidden])')) : null,
     panel: [...root.querySelectorAll('.panel .tasks button')].map((b) => ({ text: b.textContent, pressed: b.getAttribute('aria-pressed'), ...middle(b) })),
     pin: root.querySelector('.panel .pin') ? { label: root.querySelector('.panel .pin').getAttribute('aria-label'), ...middle(root.querySelector('.panel .pin')) } : null,
@@ -1050,6 +1052,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await press(p, 'Control+v');
     s = await shows(p, frame, 'the card of what failed', (x) => x.tasks.some((t) => t.failed && !t.hidden));
     assert.match(s.tasks[0].text, /^Could not copy to usb.*read-only.*EROFS/);
+    assert.deepEqual(s.clipped, [], 'the card all in sight');
     assert.deepEqual(rowsOf(s), ['pics', 'readme.txt'], 'nothing came');
     // More of them: the newest four are in sight. After a while they are kept behind the taskbar's button, which shows
     // them again (found in review: they stayed, and filled the corner).
@@ -1087,7 +1090,8 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await until(p, 'the desktop has the keyboard', async () => (await focusOf(p)).every(([, f]) => !f));
     await press(p, 'Control+v');
     s = await shows(p, frame, 'copied to the desktop, and said to be left where it was', (x) => icon(x, 'readme (2).txt')?.selected && x.toast && !row(x, 'readme.txt').cut);
-    assert.match(s.toast, /^“readme\.txt” is in a read-only location and cannot be moved away/);
+    // All of it in sight (found in review: cut short before "and is still where it was").
+    assert.deepEqual([s.toast, s.clipped], ['“readme.txt” is in a read-only location and cannot be moved away: it was copied here, and is still where it was.', []]);
     assert.deepEqual([rowsOf(s), s.tasks.filter((t) => t.failed), cmd(s, 'Paste').disabled], [['pics', 'readme.txt'], [], true], 'still there, nothing failed, pasted once');
     await click(p, s.toastAt);
     s = await shows(p, frame, 'the word put away', (x) => !x.toast);
