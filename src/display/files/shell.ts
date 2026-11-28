@@ -301,7 +301,8 @@ export function createFileShell(h: FileShellHost): FileShell {
   };
 
   /** What a failure's code means to the user, in the desktop's words. */
-  const why = (code: string | undefined): string => (code === 'EROFS' || code === 'EACCES' || code === 'EPERM' ? words.readOnly : code === 'EEXIST' ? words.exists : code === 'EINVAL' ? words.badName : '');
+  const why = (code: string | undefined): string =>
+    code === 'EROFS' || code === 'EACCES' || code === 'EPERM' ? words.readOnly : code === 'EEXIST' ? words.exists : code === 'EINVAL' ? words.badName : code === 'ENOSPC' ? words.noSpace : '';
   const fail = (err: unknown): void => {
     const message = String((err as Error)?.message ?? err);
     // An undo refused: what is there is another thing by now.
@@ -746,13 +747,14 @@ export function createFileShell(h: FileShellHost): FileShell {
 
   /**
    * A file no application opens that may be a text: in the notepad where it is one (what its name says is text and is
-   * none, or whose name does not say and whose bytes are none, is downloaded); one too large for it previewed, its start.
+   * none is said so; one whose name does not say and whose bytes are none is downloaded); one too large previewed, its start.
    */
   const edit = async (item: Item): Promise<void> => {
     const kind = previewOf(item.name);
     if (kind === 'download') return download([item]);
     if ((await files.stat(item.path)).size > NOTEPAD_MAX) return void windows().then((m) => m.preview(shell, layer, item), fail);
-    if (textOf(await files.read(item.path, 0, NOTEPAD_MAX), h.lang, kind === 'sniff') === null) return download([item]);
+    // Named a text and none: said so (the menu said Notepad), not downloaded unasked; one whose name does not say is downloaded.
+    if (textOf(await files.read(item.path, 0, NOTEPAD_MAX), h.lang, kind === 'sniff') === null) return kind === 'sniff' ? download([item]) : h.say(fill(words.notTextFile, { name: item.name }));
     h.notepad(item.path);
   };
 

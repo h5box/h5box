@@ -50,9 +50,10 @@ export interface Files {
   blob(path: string, type?: string, progress?: (bytes: number) => boolean): Promise<Blob | null>;
   /**
    * All of a file (EFBIG past `max` bytes, CHUNK at most), and what it was as it was read: what save() is to find it
-   * still; and its permission bits and owner, what it is made with again where it is gone.
+   * still; its permission bits and owner, what it is made with again where it is gone; whether its place is read-only
+   * (not one that needs a grant first).
    */
-  load(path: string, max: number): Promise<{ data: Uint8Array; stamp: Stamp; owner: PageOwner }>;
+  load(path: string, max: number): Promise<{ data: Uint8Array; stamp: Stamp; owner: PageOwner; readOnly: boolean }>;
   /**
    * `data` in place of all a file had, or nothing changed (kernel/page-files.ts save()): only if it is still as `expect`
    * says (ESTALE otherwise); 'new': made where nothing is (EEXIST otherwise), with `owner`'s bits and owner where given;

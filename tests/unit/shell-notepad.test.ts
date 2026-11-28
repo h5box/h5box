@@ -37,19 +37,25 @@ describe("the desktop's notepad (notepad.ts)", () => {
 
   it('line endings: all CRLF saved CRLF, all LF saved LF; mixed (or a CR alone) said so, saved as the most of them', () => {
     assert.deepEqual(endingsOf('a\r\nb\nc\rd\r\n'), { crlf: 2, lf: 1, cr: 1 });
-    assert.deepEqual(endingOf(endingsOf('a\r\nb\r\n')), { eol: '\r\n', mixed: false });
-    assert.deepEqual(endingOf(endingsOf('a\nb\n')), { eol: '\n', mixed: false });
-    assert.deepEqual(endingOf(endingsOf('no ending')), { eol: '\n', mixed: false });
-    assert.deepEqual(endingOf(endingsOf('a\r\nb\r\nc\n')), { eol: '\r\n', mixed: true });
-    assert.deepEqual(endingOf(endingsOf('a\r\nb\nc\n')), { eol: '\n', mixed: true });
-    assert.deepEqual(endingOf(endingsOf('a\rb\r')), { eol: '\n', mixed: true });
+    assert.deepEqual(endingOf(endingsOf('a\r\nb\r\n')), { eol: '\r\n', mixed: false, onlyCr: false });
+    assert.deepEqual(endingOf(endingsOf('a\nb\n')), { eol: '\n', mixed: false, onlyCr: false });
+    assert.deepEqual(endingOf(endingsOf('no ending')), { eol: '\n', mixed: false, onlyCr: false });
+    assert.deepEqual(endingOf(endingsOf('a\r\nb\r\nc\n')), { eol: '\r\n', mixed: true, onlyCr: false });
+    assert.deepEqual(endingOf(endingsOf('a\r\nb\nc\n')), { eol: '\n', mixed: true, onlyCr: false });
+    // CR alone, all of them: the old endings, said so (not "mixed"); saved as LF all the same.
+    assert.deepEqual(endingOf(endingsOf('a\rb\r')), { eol: '\n', mixed: true, onlyCr: true });
+    assert.deepEqual(endingOf(endingsOf('a\rb\n')), { eol: '\n', mixed: true, onlyCr: false });
     assert.deepEqual(encode('a\nb\n', '\r\n', 'utf-8', false), bytes('a\r\nb\r\n'));
   });
 
-  it('has every word in both languages', () => {
+  it('has every word in both languages: each Chinese one in Chinese, not left in English', () => {
     for (const words of [notepadWords, notepadWindowWords]) {
-      assert.deepEqual(Object.keys(words('zh-CN')).sort(), Object.keys(words('en')).sort());
-      for (const lang of ['zh', 'en']) for (const v of Object.values(words(lang))) assert.ok(v.length > 0);
+      const [zh, en] = [words('zh-CN'), words('en')];
+      assert.deepEqual(Object.keys(zh).sort(), Object.keys(en).sort());
+      for (const [key, v] of Object.entries(en)) {
+        assert.ok(v.length > 0, key);
+        assert.match(zh[key as keyof typeof zh], /[\u4e00-\u9fff]/, `zh ${key}`);
+      }
     }
     assert.deepEqual([notepadWords('zh-TW').title, notepadWords('fr').title], ['{name} - 记事本', '{name} - Notepad']);
   });

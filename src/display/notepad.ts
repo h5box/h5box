@@ -12,6 +12,8 @@ import type { PageOwner } from '../kernel/page-files.ts';
 import { fill, notepadWindowWords, notepadWords } from './files/words.ts';
 import type { FromPage, ScreenWindow } from './screen.ts';
 
+type Loaded = Awaited<ReturnType<FileShell['files']['load']>>;
+
 /** The most bytes a save puts in the file (kernel/page-files.ts SAVE_MAX). */
 export const SAVE_MAX = 8 << 20;
 
@@ -67,10 +69,11 @@ export function endingsOf(text: string): { crlf: number; lf: number; cr: number 
 
 /**
  * What a text is saved with: CRLF where it has more of those than of the others, else LF; `mixed` where it has more
- * than one kind, or a CR alone (the textarea makes every ending LF: the file changes there as it is saved).
+ * than one kind, or a CR alone (the textarea makes every ending LF: the file changes there as it is saved, even
+ * unchanged here); `onlyCr`: every ending a CR alone (the old endings).
  */
-export function endingOf(n: { crlf: number; lf: number; cr: number }): { eol: '\r\n' | '\n'; mixed: boolean } {
-  return { eol: n.crlf > n.lf + n.cr ? '\r\n' : '\n', mixed: n.cr > 0 || (n.crlf > 0 && n.lf > 0) };
+export function endingOf(n: { crlf: number; lf: number; cr: number }): { eol: '\r\n' | '\n'; mixed: boolean; onlyCr: boolean } {
+  return { eol: n.crlf > n.lf + n.cr ? '\r\n' : '\n', mixed: n.cr > 0 || (n.crlf > 0 && n.lf > 0), onlyCr: n.cr > 0 && n.crlf + n.lf === 0 };
 }
 
 /** `text` (its lines ended by LF, as a textarea has them) as the bytes of a file: lines ended by `eol`, in `encoding`, with its mark where `bom`. */
@@ -233,7 +236,7 @@ export function createNotepad(h: NotepadHost): Notepad {
     });
   };
   /** The file as read (`got`): in the textarea, the caret kept where it can be. */
-  const take = (got: { data: Uint8Array; stamp: Stamp; owner: PageOwner }): void => {
+  const take = (got: Loaded): void => {
     const d = decode(got.data, shell.lang);
     const ends = endingOf(endingsOf(d.text));
     const [from, to] = [ta.selectionStart, ta.selectionEnd];
@@ -244,15 +247,16 @@ export function createNotepad(h: NotepadHost): Notepad {
     ta.value = d.text;
     saved = ta.value;
     ta.setSelectionRange(Math.min(from, saved.length), Math.min(to, saved.length));
-    ta.readOnly = !d.editable;
-    saveButton.disabled = !d.editable;
+    // A place that is read-only (not one that needs a grant first: that may come) is said at once, not at the save.
+    ta.readOnly = !d.editable || got.readOnly;
+    saveButton.disabled = ta.readOnly;
     const coded = ENCODING_NAMES[d.encoding];
     encoding.textContent = d.bom ? fill(words.bom, { encoding: coded }) : coded;
     const crlf = eol === '\r\n' ? 'CRLF' : 'LF';
-    ending.textContent = ends.mixed ? fill(words.mixed, { eol: crlf }) : crlf;
+    ending.textContent = ends.onlyCr ? words.oldCr : ends.mixed ? fill(words.mixed, { eol: crlf }) : crlf;
     changed();
     place();
-    say(d.why ? words[d.why] : '');
+    say(d.why ? words[d.why] : got.readOnly ? words.readOnlyPlace : '');
   };
   const read = async (): Promise<void> => take(await shell.files.load(path, NOTEPAD_MAX));
 
@@ -312,7 +316,7 @@ export function createNotepad(h: NotepadHost): Notepad {
   // The file changed in the box (its directory's word, ToPage files): read again where nothing here is unsaved; else only said.
   const check = async (): Promise<void> => {
     if (saving || asking || !stamp) return;
-    let got: { data: Uint8Array; stamp: Stamp; owner: PageOwner };
+    let got: Loaded;
     try {
       got = await shell.files.load(path, NOTEPAD_MAX);
     } catch (err) {

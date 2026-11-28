@@ -584,7 +584,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     // 0. Before there is any file window, from the desktop: what the desktop shows of a file comes with the windows'
     // module, its styles too (found in review: the picture lay over a frame of 400 by 40). A picture larger than the
     // screen is decoded no larger than it is shown; one too large to decode is only said to be; a file named as a text
-    // that is none is downloaded.
+    // that is none is said so, neither opened nor downloaded unasked.
     const icon = (x, name) => x.desk.find((i) => i.name === name);
     let s = await shows(p, frame, 'the files on the desktop', (x) => ['wide.png', 'huge.png', 'elf.txt', 'link.png'].every((n) => icon(x, n)));
     assert.ok(!s.scripts.includes('desktop.files.js'), `no file window yet: ${s.scripts}`);
@@ -605,7 +605,13 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     assert.deepEqual([s.preview.said, s.preview.canvas], ['This picture is too large to show here: it can be downloaded.', null]);
     await press(p, 'Escape');
     s = await shows(p, frame, 'closed', (x) => !x.preview);
-    assert.deepEqual(await downloaded(p, () => dbl(p, icon(s, 'elf.txt'))), ['elf.txt', '\x7fELF\x00\x01\x02'], 'no text, whatever its name: downloaded');
+    let downloads = 0;
+    const counting = () => downloads++;
+    p.on('download', counting);
+    await dbl(p, icon(s, 'elf.txt'));
+    s = await shows(p, frame, 'no text, whatever its name: said', (x) => x.toast === '“elf.txt” is not a text file: it was not opened.');
+    p.off('download', counting);
+    assert.equal(downloads, 0, 'not downloaded');
 
     const fid = await call(p, 'openFiles', '/root/docs');
     await call(p, 'update', fid, { x: 240, y: 50, width: 830, height: 600 });

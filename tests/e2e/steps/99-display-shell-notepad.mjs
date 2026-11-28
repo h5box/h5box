@@ -70,6 +70,7 @@ function look() {
     preview: ((d) => d && { name: d.querySelector('strong').textContent, text: d.querySelector('pre')?.textContent.length ?? null, note: d.querySelector('.note').textContent })(root.querySelector('.fw-pre .f-dialog')),
     menu: [...root.querySelectorAll('.f-menu:not(.start)')].map((m) => [...m.querySelectorAll('button')].map((b) => ({ text: b.querySelector('span').textContent, ...middle(b) }))),
     buttons: [...root.querySelectorAll('.panel .tasks button')].map((b) => b.textContent),
+    toast: ((t) => (t && !t.hidden ? t.textContent : null))(root.querySelector('.toast')),
     violations: window.violations ?? null,
     scripts: performance.getEntriesByType('resource').map((e) => e.name.split('/').pop()).filter((n) => /^desktop(\.\w+)?\.js$/.test(n)),
   };
@@ -125,24 +126,33 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
   const bytes = (text) => [...new TextEncoder().encode(text)];
   const icon = (s, name) => s.desk.find((i) => i.name === name);
   const answer = (s, text) => s.answers.find((a) => a.text === text);
-  /** boot() (with `limits`), enable(), attach() with the desktop; the files on the desktop. */
-  const start = async (p, frame, limits, opfs = null) => {
+  /**
+   * boot() (with `limits`), enable(), attach() with the desktop; the files on the desktop. `opfs`: the desktop on that
+   * directory of the origin private file system, the kernel's own mount; `handle`: on a handle of that directory, a
+   * directory's handle mounted writable, or `readOnly` (its files there already).
+   */
+  const start = async (p, frame, limits, opfs = null, handle = null) => {
     const movable = await p.evaluate(() => typeof Element.prototype.moveBefore === 'function');
     await p.evaluate(
-      async ([url, movable, w, h, limits, opfs]) => {
+      async ([url, movable, w, h, limits, opfs, handle]) => {
         const container = window.g.container(w, h);
         const frame = url && (movable ? url : { url, parent: container });
         const box = (window.box = await window.g.boot({ ...(frame && { frame }), ...(limits && { limits }) }));
         await box.display.enable();
         await box.createDirectory('/root/Desktop', { recursive: true });
-        // The desktop on a directory of the origin private file system the kernel mounts itself.
         if (opfs) await box.mount('/root/Desktop', { type: 'opfs', directory: opfs });
-        await box.writeFile('/root/Desktop/note.txt', 'one\r\ntwo\r\n');
-        await box.writeFile('/root/Desktop/old.txt', new Uint8Array([0x63, 0x61, 0x66, 0xe9, 0x0a]));
-        await box.writeFile('/root/Desktop/big.log', 'x\n'.repeat(800 << 10));
+        if (handle) {
+          const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle(handle.dir);
+          await box.mount('/root/Desktop', { type: 'directory', handle: dir }, { ...(handle.readOnly ? { readOnly: true } : { writable: 'always' }), git: false });
+        } else {
+          await box.writeFile('/root/Desktop/note.txt', 'one\r\ntwo\r\n');
+          await box.writeFile('/root/Desktop/old.txt', new Uint8Array([0x63, 0x61, 0x66, 0xe9, 0x0a]));
+          await box.writeFile('/root/Desktop/nul.txt', new Uint8Array([0x61, 0, 0x62]));
+          await box.writeFile('/root/Desktop/big.log', 'x\n'.repeat(800 << 10));
+        }
         await box.display.attach(container, { desktop: { lang: 'en' } });
       },
-      [frame ? frameUrl : null, movable, W, H, limits ?? null, opfs],
+      [frame ? frameUrl : null, movable, W, H, limits ?? null, opfs, handle],
     );
     const s = screenOf(p, frame);
     if (s) await s.evaluate(() => {
@@ -296,6 +306,16 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await until(p, 'saved and closed', async () => !(await notepads(p)).length);
     assert.deepEqual(await read(p, FILE), bytes('Salpha beta\nBeta gamma\n'));
 
+    // Named a text, and none (a NUL): the menu said Notepad; said so, not opened, not downloaded.
+    s = await state(p, frame);
+    let downloads = 0;
+    p.on('download', () => downloads++);
+    await click(p, icon(s, 'nul.txt'), { button: 'right' });
+    s = await shows(p, frame, 'the menu of nul.txt', (x) => x.menu.length === 1);
+    assert.equal(s.menu[0][0].text, 'Open in Notepad');
+    await click(p, s.menu[0][0]);
+    s = await shows(p, frame, 'not a text, said', (x) => x.toast?.includes('“nul.txt” is not a text file: it was not opened.'));
+    assert.deepEqual([s.notepads.length, downloads], [0, 0]);
     // Not UTF-8: only shown, and why. Too large: its start, previewed, and why.
     s = await state(p, frame);
     await dbl(p, icon(s, 'old.txt'));
@@ -312,7 +332,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     assert.deepEqual(s.violations, [], "nothing the document's policy stopped");
   };
 
-  /** In the page: no room to save; and how long keys and a find take in a text of 1 MiB. */
+  /** In the page: no room to save, said in words; its folder gone; and how long keys and a find take in a text of 1 MiB. */
   const room = async (p) => {
     await start(p, false, { fsBytes: 4 << 20 });
     const FILE = '/root/Desktop/note.txt';
@@ -327,7 +347,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     });
     await press(p, 'Control+s');
     s = await shows(p, false, 'not saved, said', (x) => x.notepads[0].bad && x.notepads[0].note.startsWith('Could not save'));
-    assert.match(s.notepads[0].note, /ENOSPC/);
+    assert.equal(s.notepads[0].note, 'Could not save: There is not enough space.');
     assert.deepEqual(await read(p, FILE), bytes('one\r\ntwo\r\n'), 'the file as it was');
     await p.evaluate(() => {
       const ta = document.querySelector('#screen > div').shadowRoot.querySelector('.np textarea');
@@ -335,8 +355,20 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
       ta.dispatchEvent(new Event('input'));
     });
     await until(p, 'unmarked', async () => !(await notepads(p))[0].title.startsWith('●'));
+    // Gone with its folder: asked to save it back there; that fails, and why (not asked again).
+    await press(p, 'Control+End');
+    await p.keyboard.type('G');
+    await p.evaluate(() => window.box.remove('/root/Desktop', { recursive: true }));
+    await shows(p, false, 'gone, said', (x) => x.notepads[0].note === '“note.txt” is no longer where it was.');
+    await press(p, 'Control+s');
+    s = await shows(p, false, 'asked to make it again', (x) => x.dialog);
+    await press(p, 'Enter');
+    s = await shows(p, false, 'its folder gone, said', (x) => !x.dialog && x.notepads[0].bad && x.notepads[0].note === 'Could not save: the folder it was in is gone');
     await call(p, 'close', (await notepads(p))[0].id);
+    s = await shows(p, false, 'asked as it closes', (x) => x.dialog);
+    await click(p, answer(s, "Don't save"));
     await until(p, 'closed', async () => !(await notepads(p)).length);
+    await p.evaluate(() => window.box.createDirectory('/root/Desktop'));
 
     // 1 MiB of lines of 63 characters: keys typed, a find to its end and round.
     const line = `${'lorem ipsum dolor sit amet '.repeat(2)}0123456789\n`;
@@ -391,6 +423,52 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await p.evaluate((d) => navigator.storage.getDirectory().then((r) => r.removeEntry(d, { recursive: true })).catch(() => {}), dir);
   };
 
+  /**
+   * On a directory's handle (of the origin private file system, in the page): saved without a question, the mark gone,
+   * again unasked; changed in the box then: read again. Mounted read-only: shown read-only at once, and why.
+   */
+  const handles = async (p) => {
+    const dir = `notepad-handle-${Math.random().toString(36).slice(2)}`;
+    // A directory of the page's origin private file system with f.txt in it (each context has its own).
+    const seed = (page, text) =>
+      page.evaluate(async ([d, text]) => {
+        const f = await (await (await navigator.storage.getDirectory()).getDirectoryHandle(d, { create: true })).getFileHandle('f.txt', { create: true });
+        const w = await f.createWritable();
+        await w.write(text);
+        await w.close();
+      }, [dir, text]);
+    await seed(p, 'one\n');
+    await start(p, false, null, null, { dir });
+    const FILE = '/root/Desktop/f.txt';
+    const disk = () => p.evaluate(async (d) => (await (await (await (await navigator.storage.getDirectory()).getDirectoryHandle(d)).getFileHandle('f.txt')).getFile()).text(), dir);
+    let s = await shows(p, false, 'the file on the desktop', (x) => icon(x, 'f.txt'));
+    await dbl(p, icon(s, 'f.txt'));
+    s = await shows(p, false, 'the notepad, read', (x) => x.notepads[0]?.text === 'one\n' && x.active === 'textarea.np-text');
+    assert.equal(s.notepads[0].readOnly, false);
+    await press(p, 'Control+End');
+    await p.keyboard.type('A');
+    await until(p, 'marked', async () => (await notepads(p))[0].title.startsWith('●'));
+    await press(p, 'Control+s');
+    s = await shows(p, false, 'saved, unasked', (x) => x.dialog || (x.notepads[0].note === 'Saved' && !x.notepads[0].bad));
+    assert.deepEqual([s.dialog, await disk()], [null, 'one\nA']);
+    await until(p, 'the mark gone', async () => (await notepads(p))[0].title === 'f.txt - Notepad');
+    await p.keyboard.type('B');
+    await press(p, 'Control+s');
+    s = await shows(p, false, 'saved again, unasked', (x) => x.dialog || (x.notepads[0].note === 'Saved' && x.notepads[0].text === 'one\nAB'));
+    assert.deepEqual([s.dialog, await disk()], [null, 'one\nAB']);
+    await write(p, FILE, 'three\n');
+    s = await shows(p, false, 'changed in the box: read again', (x) => x.notepads[0].text === 'three\n' && x.notepads[0].note === 'Changed elsewhere: reloaded');
+    // Mounted read-only (another page, its own directory): read-only from the start, said why; its Save not to be pressed.
+    p = await open();
+    await seed(p, 'three\n');
+    await start(p, false, null, null, { dir, readOnly: true });
+    s = await shows(p, false, 'the file on the desktop', (x) => icon(x, 'f.txt'));
+    await dbl(p, icon(s, 'f.txt'));
+    s = await shows(p, false, 'read-only, said', (x) => x.notepads[0]?.text === 'three\n' && x.notepads[0].note === 'This location is read-only: view only');
+    assert.deepEqual([s.notepads[0].readOnly, s.notepads[0].buttons[0].disabled], [true, true]);
+    await p.evaluate((d) => navigator.storage.getDirectory().then((r) => r.removeEntry(d, { recursive: true })).catch(() => {}), dir);
+  };
+
   try {
     for (const frame of [false, true]) {
       const label = frame ? 'frame' : 'page';
@@ -399,6 +477,10 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
         await edit(p, frame, label);
       });
     }
+    await step("notepad (page): on a directory's handle saves unasked, again unasked, reads again what the box changes; mounted read-only: read-only at once", async () => {
+      const p = await open();
+      await handles(p);
+    });
     await step('notepad (page): saves on OPFS, and again without being asked', async () => {
       const p = await open();
       await opfs(p);

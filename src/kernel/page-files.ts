@@ -370,10 +370,10 @@ export class PageFiles {
 
   /**
    * All of file `path` (its links followed), with what it was as it was read (PageStamp, what save() is to find it
-   * still): EFBIG where it has more than `max` bytes. Read again where it changed while it was read (external storage
+   * still), its permission bits and owner, and whether its place is read-only: EFBIG where it has more than `max` bytes. Read again where it changed while it was read (external storage
    * answers later), EAGAIN if it kept changing.
    */
-  async load(path: string, max: number): Promise<{ data: Uint8Array; stamp: PageStamp; owner: PageOwner }> {
+  async load(path: string, max: number): Promise<{ data: Uint8Array; stamp: PageStamp; owner: PageOwner; readOnly: boolean }> {
     this.regular(path);
     const f = await this.open(path, A.O_RDONLY);
     try {
@@ -383,7 +383,11 @@ export class PageFiles {
         const data = (await f.preadAsync(max + 1, 0)).slice();
         const now = this.stampOf(f);
         const st = f.stat();
-        if (now.size === data.byteLength && now.changes === stamp.changes) return { data, stamp: now, owner: { mode: st.mode & 0o777, uid: st.uid, gid: st.gid } };
+        if (now.size === data.byteLength && now.changes === stamp.changes) {
+          // Read-only for good (the storage, the mount): not one whose changes need a grant, which may come.
+          const readOnly = f.inode!.sb.readOnly || (this.vfs.mountOf(this.resolved(path)).flags & A.MS_RDONLY) !== 0;
+          return { data, stamp: now, owner: { mode: st.mode & 0o777, uid: st.uid, gid: st.gid }, readOnly };
+        }
       }
       throw new KError(E.AGAIN, `${path} kept changing while it was read`);
     } finally {
