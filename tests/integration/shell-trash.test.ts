@@ -12,6 +12,7 @@ import { boxFiles, nameOf } from '../../src/display/files/client.ts';
 import { Dirs, type Item } from '../../src/display/files/model.ts';
 import { Ops } from '../../src/display/files/ops.ts';
 import { Trash } from '../../src/display/files/trash.ts';
+import { readBin } from '../../src/display/files/trashinfo.ts';
 import { fileWords } from '../../src/display/files/words.ts';
 import { displayCall } from '../../src/kernel/display.ts';
 import { dropStorage } from '../../src/kernel/service.ts';
@@ -26,6 +27,8 @@ describe("the desktop's Recycle Bin (files/trash.ts), Node", () => {
   let box: H5Box;
   let kernel: Kernel;
   let host: string;
+  let page: MessageChannel;
+  let painter: MessageChannel;
   const call = (op: string, ...args: unknown[]): Promise<unknown> => Promise.resolve(restarting(() => displayCall(kernel, op, args, () => {}, dropStorage(kernel))));
   const files = boxFiles((op, ...args) => call(op, ...args));
 
@@ -39,16 +42,16 @@ describe("the desktop's Recycle Bin (files/trash.ts), Node", () => {
     await box.createDirectory('/mnt', { recursive: true });
     await box.mount('/mnt/open', { type: 'directory', handle: fakeDirHandle(join(host, 'open')) }, { writable: 'always', git: false });
     await box.display.enable();
-    const page = new MessageChannel();
-    const painter = new MessageChannel();
+    page = new MessageChannel();
+    painter = new MessageChannel();
     page.port1.onmessage = () => {};
     painter.port1.onmessage = () => {};
-    page.port1.unref?.();
-    painter.port1.unref?.();
     await call('attach', { page: page.port2, painter: painter.port2, width: 800, height: 600, scale: 1, visible: true, shell: { title: 30, border: 5, panel: 40 }, clipboard: false, desktop: true, lang: 'en' });
   });
   after(async () => {
     await call('detach');
+    page.port1.close();
+    painter.port1.close();
     await box.shutdown();
     rmSync(host, { recursive: true, force: true });
   });
@@ -82,7 +85,7 @@ describe("the desktop's Recycle Bin (files/trash.ts), Node", () => {
     assert.equal(await sh(`ls ${T}/files`), 'a b.txt\ndir');
     assert.match(await sh(`cat '${T}/info/a b.txt.trashinfo'`), /^\[Trash Info\]\nPath=\/root\/a%20b\.txt\nDeletionDate=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d$/);
     // What the trash shows, and back where it was.
-    const listed = await trash.items();
+    const listed = await readBin(files, trash.putting, new Map());
     assert.deepEqual(listed.map((i) => [i.name, i.trashed!.origin, i.dir]), [['a b.txt', '/root/a b.txt', false], ['dir', '/root/dir', true]]);
     await ops.undo();
     await Promise.all(ops.tasks.map((t) => t.over));

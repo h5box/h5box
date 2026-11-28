@@ -11,7 +11,8 @@ import { CHUNK, LIST_MAX, codeOf, dirOf, isDir, join, nameOf, within, type FileE
 import { Dirs, itemsOf, sorted, sourceOf, type Item, type Listing } from '../../src/display/files/model.ts';
 import { appFor, badName, clipPaths, extOf, freeName, jpegSize, pictureSize, previewOf, sizeText, textOf, timeText, typeOf } from '../../src/display/files/open.ts';
 import { Clip, Ops, type Incoming, type Source, type Task } from '../../src/display/files/ops.ts';
-import { Trash, binName, infoText, parseInfo } from '../../src/display/files/trash.ts';
+import { Trash } from '../../src/display/files/trash.ts';
+import { binName, infoText, parseInfo, readBin } from '../../src/display/files/trashinfo.ts';
 import { fileWords, fill } from '../../src/display/files/words.ts';
 
 const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
@@ -656,11 +657,11 @@ describe("the desktop's files: the operations (files/ops.ts)", () => {
 describe("the desktop's files: what each of its two scripts holds (scripts/build.mjs)", () => {
   // The file windows' script (dist/desktop.files.js) has none of the file layer: the desktop, which made it, hands it
   // over (FileWindowHost.shell). Bundled here as the build bundles it, and what went in read off the bundler's account.
-  it('desktop.files.js is the window and its words, with a few small functions of the file layer: not the layer, its view, its engine or its tables', async () => {
+  it('desktop.files.js is the window and its words, with a few small functions of the file layer and the reading of the trash: not the layer, its view, its engine or its tables', async () => {
     const { build } = await import('esbuild');
     const r = await build({ entryPoints: ['src/display/files/window.ts'], absWorkingDir: new URL('../..', import.meta.url).pathname, bundle: true, minify: true, format: 'esm', target: 'es2022', write: false, metafile: true, outfile: 'desktop.files.js', logLevel: 'silent' });
     const inputs = Object.entries(Object.values(r.metafile.outputs)[0].inputs);
-    assert.deepEqual(inputs.filter(([, v]) => v.bytesInOutput > 0).map(([file]) => file).sort(), ['client', 'open', 'window', 'words'].map((n) => `src/display/files/${n}.ts`).concat('src/display/home.ts'));
+    assert.deepEqual(inputs.filter(([, v]) => v.bytesInOutput > 0).map(([file]) => file).sort(), ['client', 'open', 'trashinfo', 'window', 'words'].map((n) => `src/display/files/${n}.ts`).concat('src/display/home.ts'));
     // Of the modules it shares with the desktop's script, little: no table of types, none of the layer's own words.
     const bytes = Object.fromEntries(inputs.map(([file, v]) => [file.slice(file.lastIndexOf('/') + 1), v.bytesInOutput]));
     assert.ok(bytes['client.ts'] < 300 && bytes['open.ts'] < 2500 && bytes['home.ts'] < 300, JSON.stringify(bytes));
@@ -773,20 +774,35 @@ describe("the desktop's files: the Recycle Bin and undo (files/trash.ts, files/o
 
   it('lists the trash by the names they had, where they were, when; clears info files of nothing; shows what has no info, its origin not known', async () => {
     const s = setup({ [`${T}/files`]: null, [`${T}/info`]: null, [`${T}/files/a (2).txt`]: 'A', [`${T}/info/a (2).txt.trashinfo`]: infoText('/root/docs/a.txt', new Date(2026, 0, 2, 3, 4, 5)), [`${T}/files/lost`]: 'L', [`${T}/info/gone.trashinfo`]: infoText('/root/gone', new Date()) });
-    const items = await s.trash.items();
+    const items = await readBin(s.files, s.trash.putting, new Map());
     assert.deepEqual(items.map((i) => [i.path, i.name, i.trashed]), [[`${T}/files/a (2).txt`, 'a.txt', { origin: '/root/docs/a.txt', date: new Date(2026, 0, 2, 3, 4, 5).getTime() }], [`${T}/files/lost`, 'lost', { origin: null, date: null }]]);
     assert.equal(s.nodes.has(`${T}/info/gone.trashinfo`), false, 'an info of nothing is cleared');
+    // A thing put in by someone else between the two listings: its info is no info of nothing.
+    const list = s.files.list;
+    let first = true;
+    s.files.list = async (dir, after) => {
+      const got = await list(dir, after);
+      if (first) {
+        first = false;
+        s.nodes.set(`${T}/info/other.trashinfo`, new TextEncoder().encode(infoText('/root/other', new Date())));
+        s.nodes.set(`${T}/files/other`, new Uint8Array());
+      }
+      return got;
+    };
+    await readBin(s.files, s.trash.putting, new Map());
+    s.files.list = list;
+    assert.equal(s.nodes.has(`${T}/info/other.trashinfo`), true);
     // An info whose thing is still going in (the page's own put) is not one of nothing.
     let let_go!: () => void;
     const rename = s.files.rename;
     s.files.rename = async (from, to) => (await new Promise<void>((r) => (let_go = r)), rename(from, to));
     await s.trash.remove([s.item('/root/docs/b.txt')]);
     await until(() => s.nodes.has(`${T}/info/b.txt.trashinfo`));
-    await s.trash.items();
+    await readBin(s.files, s.trash.putting, new Map());
     assert.equal(s.nodes.has(`${T}/info/b.txt.trashinfo`), true);
     let_go();
     await s.settled();
-    assert.deepEqual((await s.trash.items()).map((i) => i.trashed!.origin), ['/root/docs/a.txt', '/root/docs/b.txt', null]);
+    assert.deepEqual((await readBin(s.files, s.trash.putting, new Map())).map((i) => i.trashed!.origin), ['/root/docs/a.txt', '/root/docs/b.txt', null, '/root/other']);
   });
 
   it('restores where it was, the directory made again; a name taken there becomes a free one, said; its info goes after it; for good: the thing, then its info', async () => {

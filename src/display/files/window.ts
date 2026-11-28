@@ -11,6 +11,7 @@ import { dirOf, join } from './client.ts';
 import type { Item, Listing } from './model.ts';
 import { extOf, jpegSize, pictureSize, sizeText, textOf, timeText } from './open.ts';
 import type { FileShell, MenuItem } from './shell.ts';
+import { readBin, type InfoCache } from './trashinfo.ts';
 import type { View, ViewAct, ViewLayout } from './view.ts';
 import { fill, windowWords } from './words.ts';
 
@@ -526,6 +527,33 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
     state();
   };
 
+  /**
+   * Reads what is in the trash (readBin()) each time its directory changes, from now on (one reading at a time; an Error:
+   * it could not be read). Returns what ends it.
+   */
+  const watchBin = (): (() => void) => {
+    let [over, reading, again] = [false, false, false];
+    const read = async (): Promise<void> => {
+      if (reading) return void (again = true);
+      reading = true;
+      const got = await readBin(shell.files, shell.trash.putting, said).catch((err: Error) => err);
+      reading = false;
+      if (over) return;
+      binned = got;
+      render();
+      if (again) {
+        again = false;
+        void read();
+      }
+    };
+    const off = shell.dirs.watch(BIN, (l) => l.state !== 'loading' && void read());
+    return () => {
+      over = true;
+      off();
+    };
+  };
+  const said: InfoCache = new Map();
+
   /** Shows directory `to` from now on (the way back is the caller's). */
   const show = (to: string): void => {
     stop?.();
@@ -548,10 +576,7 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
     marks();
     binned = null;
     stop = bin
-      ? shell.trash.watch((items) => {
-          binned = items;
-          render();
-        })
+      ? watchBin()
       : shell.dirs.watch(to, (l) => {
           if (path !== to) return;
           listing = l;

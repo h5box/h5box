@@ -7,60 +7,18 @@
 // info file goes after it. What is not on the trash's file system is removed for good, asked first, and said why.
 
 import { BIN, TRASH } from '../home.ts';
-import { codeOf, dirOf, isDir, join, nameOf, within, type FileEntry, type Files } from './client.ts';
-import type { Dirs, Item, SystemIcon, Trashed } from './model.ts';
+import { codeOf, dirOf, join, nameOf, within, type Files } from './client.ts';
+import { TRASH_EMPTY, TRASH_FULL } from './icons.ts';
+import type { Dirs, Item, SystemIcon } from './model.ts';
 import { freeName } from './open.ts';
 import type { Ops, Source, Task } from './ops.ts';
 import type { MenuItem } from './shell.ts';
+import { INFO, SUFFIX, binName, infoText } from './trashinfo.ts';
 import { fill, type FileWords } from './words.ts';
-import { TRASH_EMPTY, TRASH_FULL } from './icons.ts';
 
-/** Where each thing in the trash (BIN) says where it was. */
-const INFO = `${TRASH}/info`;
-const SUFFIX = '.trashinfo';
 /** How many names are tried for one thing (as Ops.fresh). */
 const TRIES = 100;
-/** The most bytes of a name in the trash: its info file's name (with SUFFIX) is one name too (NAME_MAX 255). */
-const NAME_BYTES = 240;
-
 const enc = new TextEncoder();
-const two = (n: number): string => String(n).padStart(2, '0');
-
-/** An info file: where `path` was (each name percent-encoded, as a URL's), and `when` it went, in local time. */
-export function infoText(path: string, when: Date): string {
-  const at = `${when.getFullYear()}-${two(when.getMonth() + 1)}-${two(when.getDate())}T${two(when.getHours())}:${two(when.getMinutes())}:${two(when.getSeconds())}`;
-  return `[Trash Info]\nPath=${path.split('/').map(encodeURIComponent).join('/')}\nDeletionDate=${at}\n`;
-}
-
-/** What an info file says: where it was (an absolute path, else not known) and when it went (local time). */
-export function parseInfo(text: string): Trashed {
-  const out: Trashed = { origin: null, date: null };
-  let group = false;
-  for (const line of text.split('\n')) {
-    const l = line.trim();
-    if (l.startsWith('[')) group = l === '[Trash Info]';
-    else if (group && l.startsWith('Path=') && out.origin === null) {
-      try {
-        const p = decodeURIComponent(l.slice(5));
-        if (p.startsWith('/') && !p.includes('\0')) out.origin = p;
-      } catch {}
-    } else if (group && l.startsWith('DeletionDate=') && out.date === null) {
-      const m = /^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)/.exec(l.slice(13));
-      if (m) out.date = new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]).getTime();
-    }
-  }
-  return out;
-}
-
-/** `name`, cut to so many bytes that its info file's name is one (by whole characters; the extension kept where it can be). */
-export function binName(name: string): string {
-  if (enc.encode(name).byteLength <= NAME_BYTES) return name;
-  const dot = name.lastIndexOf('.');
-  const ext = dot > 0 && name.length - dot <= 16 ? name.slice(dot) : '';
-  const chars = Array.from(name.slice(0, name.length - ext.length));
-  while (enc.encode(chars.join('') + ext).byteLength > NAME_BYTES) chars.pop();
-  return chars.join('') + ext;
-}
 
 /** What the trash is given by the file layer. */
 export interface TrashHost {
@@ -82,10 +40,8 @@ type Doomed = Pick<Item, 'path' | 'name' | 'entry' | 'trashed'>;
 
 export class Trash {
   private readonly h: TrashHost;
-  /** The names of things in the trash whose info is written and that are not in yet: their info is no info of nothing. */
-  private readonly putting = new Set<string>();
-  /** What each info file said, by its name: read again where its size or its time changed. */
-  private readonly read = new Map<string, { key: string; said: Trashed }>();
+  /** The names of things in the trash whose info is written and that are not in yet: their info is no info of nothing (readBin()). */
+  readonly putting = new Set<string>();
   private full = false;
   private offWatch: (() => void) | null = null;
   /** The desktop's icon of the trash (and the one at the side of a file window). */
@@ -299,79 +255,5 @@ export class Trash {
     const w = this.h.words;
     if (!n || !(await this.h.confirm(fill(w.trash.emptyAsk, { n: l?.truncated ? `${n}+` : n }), w.deleteNote, w.remove))) return null;
     return this.purge(await this.names(BIN));
-  }
-
-  /**
-   * What is in the trash, as items: the name each had (its own, where its info does not say), where it was and when it
-   * went. Info files of nothing (a put or a removal cut short) are removed: the info directory is listed before the
-   * files are, so that one written meanwhile is not taken for such (and the page's own puts under way are known).
-   */
-  async items(): Promise<Item[]> {
-    const { files } = this.h;
-    const infos = new Map<string, FileEntry>();
-    for (let after: string | undefined; ; ) {
-      const page = await files.list(INFO, after).catch((err) => (codeOf(err) === 'ENOENT' ? [] : Promise.reject(err)));
-      for (const e of page) if (e.name.endsWith(SUFFIX)) infos.set(e.name.slice(0, -SUFFIX.length), e);
-      if (page.length < files.page) break;
-      after = page[page.length - 1].name;
-    }
-    const all: FileEntry[] = [];
-    for (let after: string | undefined; ; ) {
-      const page = await files.list(BIN, after).catch((err) => (codeOf(err) === 'ENOENT' ? [] : Promise.reject(err)));
-      all.push(...page);
-      if (page.length < files.page) break;
-      after = page[page.length - 1].name;
-    }
-    const there = new Set(all.map((e) => e.name));
-    for (const [name] of infos) {
-      if (there.has(name) || this.putting.has(name)) continue;
-      infos.delete(name);
-      this.read.delete(name);
-      await files.remove(join(INFO, name + SUFFIX)).catch(() => {});
-    }
-    const out: Item[] = [];
-    for (const e of all.slice(0, files.page)) {
-      const info = infos.get(e.name);
-      let said: Trashed = { origin: null, date: null };
-      if (info) {
-        const key = `${info.size} ${info.mtimeMs}`;
-        const known = this.read.get(e.name);
-        if (known?.key === key) said = known.said;
-        else {
-          said = parseInfo(new TextDecoder().decode(await files.read(join(INFO, info.name), 0, 64 << 10).catch(() => new Uint8Array())));
-          this.read.set(e.name, { key, said });
-        }
-      }
-      out.push({ path: join(BIN, e.name), name: said.origin ? nameOf(said.origin) : e.name, dir: isDir(e), entry: e, trashed: said });
-    }
-    return out;
-  }
-
-  /**
-   * Hears what is in the trash (items()) each time it changes, from now on (null: being read; an Error: it could not
-   * be); one reading at a time. Returns what ends it.
-   */
-  watch(heard: (items: Item[] | Error | null) => void): () => void {
-    let over = false;
-    let reading = false;
-    let again = false;
-    const read = async (): Promise<void> => {
-      if (reading) return void (again = true);
-      reading = true;
-      const got = await this.items().catch((err: Error) => err);
-      reading = false;
-      if (over) return;
-      heard(got);
-      if (again) {
-        again = false;
-        void read();
-      }
-    };
-    heard(null);
-    const off = this.h.dirs.watch(BIN, (l) => l.state !== 'loading' && void read());
-    return () => {
-      over = true;
-      off();
-    };
   }
 }
