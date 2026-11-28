@@ -110,22 +110,22 @@ const EN: FileWords = {
   moveTo: 'Move to {dir}',
   copyTo: 'Copy to {dir}',
   deleteOne: 'Are you sure you want to permanently delete “{name}”?',
-  deleteMany: 'Are you sure you want to permanently delete these {n} items?',
+  deleteMany: 'Are you sure you want to permanently delete {n?this item|these {n} items}?',
   deleteNote: 'This cannot be undone.',
   cancel: 'Cancel',
-  copying: 'Copying {n} items to {dir}',
-  moving: 'Moving {n} items to {dir}',
-  deleting: 'Deleting {n} items',
-  uploading: 'Uploading {n} items to {dir}',
-  downloading: 'Downloading {n} items',
+  copying: 'Copying {n} {n?item|items} to {dir}',
+  moving: 'Moving {n} {n?item|items} to {dir}',
+  deleting: 'Deleting {n} {n?item|items}',
+  uploading: 'Uploading {n} {n?item|items} to {dir}',
+  downloading: 'Downloading {n} {n?item|items}',
   counting: 'Preparing…',
   progress: '{n} / {total}: {name}',
   done: 'Done',
   stopped: 'Cancelled',
   partly: '{n} done, {left} not done.',
-  unfinished: '“{name}” is whole where it was; {dir} holds an unfinished copy of it ({n} items copied).',
+  unfinished: '“{name}” is whole where it was; {dir} holds an unfinished copy of it ({n} {n?item|items} copied).',
   keptOne: '“{name}” is in a read-only location and cannot be moved away: it was copied here, and is still where it was.',
-  keptMany: '{n} items are in a read-only location and cannot be moved away: they were copied here, and are still where they were.',
+  keptMany: '{n} {n?item is|items are} in a read-only location and cannot be moved away: {n?it was|they were} copied here, and {n?is|are} still where {n?it was|they were}.',
   could: { copy: 'Could not copy to {dir}', move: 'Could not move to {dir}', delete: 'Could not delete', trash: 'Could not move to the Recycle Bin', upload: 'Could not upload to {dir}', download: 'Could not download', restore: 'Could not restore' },
   readOnly: 'This location is read-only, or writing to it needs a grant first: nothing can be changed here.',
   exists: 'There is already an item with that name.',
@@ -146,12 +146,12 @@ const EN: FileWords = {
     name: 'Recycle Bin',
     empty: 'Empty Recycle Bin',
     restore: 'Restore',
-    restoring: 'Restoring {n} items',
+    restoring: 'Restoring {n} {n?item|items}',
     putting: 'Moving to the Recycle Bin: {n}',
     erase: 'Delete permanently',
     restoredAs: 'Where “{name}” was, its name is taken: it was restored as “{to}”.',
-    restoredMany: '{n} items had one of the same name where they were: they were restored with a number in their names.',
-    emptyAsk: 'Are you sure you want to permanently delete the {n} items in the Recycle Bin?',
+    restoredMany: '{n} {n?item|items} had one of the same name where {n?it was|they were}: {n?it was|they were} restored with a number in {n?its name|their names}.',
+    emptyAsk: 'Are you sure you want to permanently delete the {n} {n?item|items} in the Recycle Bin?',
     emptyAskOne: 'Are you sure you want to permanently delete the item in the Recycle Bin?',
     notHere: 'This location does not go through the Recycle Bin: deleting is for good.',
     holds: 'It holds the Recycle Bin: deleting is for good.',
@@ -159,7 +159,7 @@ const EN: FileWords = {
     insideOne: 'It is in the Recycle Bin: deleting is for good.',
     none: 'The Recycle Bin cannot be made ({code}): deleting is for good.',
     otherDisk: 'Not on the file system of the Recycle Bin: nothing was deleted.',
-    unknownLeft: '{n} items have no known original location and were not restored.',
+    unknownLeft: '{n} {n?item has|items have} no known original location and {n?was|were} not restored.',
     emptyFailed: 'Could not empty the Recycle Bin: not all of its items could be listed ({error}); nothing was deleted.',
   },
 };
@@ -227,11 +227,11 @@ const WINDOW_EN: WindowWords = {
   size: 'Size',
   ascending: 'Ascending',
   descending: 'Descending',
-  items: '{n} items',
+  items: '{n} {n?item|items}',
   selected: '{n} selected',
   noMatch: 'No items match your search.',
   loading: 'Loading…',
-  truncated: 'Only the first {n} items are shown.',
+  truncated: 'Only the first {n} {n?item is|items are} shown.',
   firstPart: 'The first {n} KB of it.',
   cannotShow: 'This picture cannot be shown.',
   tooLarge: 'This picture is too large to show here: it can be downloaded.',
@@ -248,8 +248,11 @@ const zh = (lang: string): boolean => /^zh\b/i.test(lang);
 export const fileWords = (lang: string): FileWords => (zh(lang) ? ZH : EN);
 export const windowWords = (lang: string): WindowWords => (zh(lang) ? WINDOW_ZH : WINDOW_EN);
 
-/** `text` with its {keys} filled in from `values`. */
-export const fill = (text: string, values: Record<string, string | number>): string => text.replace(/\{(\w+)\}/g, (m, k: string) => (k in values ? String(values[k]) : m));
+/** `text` with its {keys} filled in from `values`; `{n?one|other}`: the first where n is 1, else the second (which may hold `{n}`). */
+export const fill = (text: string, values: Record<string, string | number>): string =>
+  text
+    .replace(/\{(\w+)\?([^|{}]*)\|((?:[^{}]|\{\w+\})*)\}/g, (m, k: string, one: string, other: string) => (k in values ? (values[k] === 1 ? one : other) : m))
+    .replace(/\{(\w+)\}/g, (m, k: string) => (k in values ? String(values[k]) : m));
 
 /**
  * A deletion or a move refused where something is mounted in what it takes (kernel/page-files.ts unmounted(): "EBUSY:

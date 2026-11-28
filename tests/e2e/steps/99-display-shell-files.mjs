@@ -1280,6 +1280,20 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await press(p, 'Control+z');
     s = await shows(p, frame, 'back, the icon empty', (x) => row(x, 'a.txt') && icon(x).icon === empty);
     assert.equal(await read(p, '/root/docs/a.txt'), 'A');
+    // An undo of what is no longer that thing (renamed, then replaced by another of the name): said in the desktop's words
+    // alone, not with the kernel's own after them (found in review: "…cannot be undone.ESTALE: …").
+    await click(p, row(s, 'b.txt'));
+    await press(p, 'F2');
+    await shows(p, frame, 'renaming', (x) => x.windows[0].rename === 'b.txt');
+    await p.keyboard.type('e');
+    await press(p, 'Enter');
+    s = await shows(p, frame, 'renamed', (x) => row(x, 'e.txt'));
+    await p.evaluate(() => window.box.exec('rm /root/docs/e.txt && echo -n B > /root/docs/e.txt'));
+    await press(p, 'Control+z');
+    s = await shows(p, frame, 'said why not', (x) => x.toast);
+    assert.equal(s.toast, 'What is there is no longer that item: it cannot be undone.');
+    await p.evaluate(() => window.box.exec('mv /root/docs/e.txt /root/docs/b.txt'));
+    s = await shows(p, frame, 'b.txt again', (x) => row(x, 'b.txt'));
 
     // 2. Several by the command (no Shift: unasked), one dragged onto the desktop's icon.
     await click(p, row(s, 'a.txt'));

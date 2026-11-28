@@ -303,7 +303,8 @@ export function createFileShell(h: FileShellHost): FileShell {
     // An undo refused: what is there is another thing by now.
     const code = codeOf(err);
     const known = code === 'ESTALE' ? words.notSame : why(code);
-    h.say(known || message, known ? message : '');
+    // In the desktop's words where it has them, and then those alone (found in review: the kernel's own after them).
+    h.say(known || message);
   };
 
   /** A window of the desktop's own did not open: too many open (EAGAIN) said in the desktop's words; else as any failure. */

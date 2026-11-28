@@ -128,7 +128,7 @@ export const WINDOW_STYLE = `
 `;
 
 /** The shell's own small pictures, stroked (16 × 16), as the frames' buttons are (shell.ts). */
-const GLYPHS = {
+export const GLYPHS = {
   back: 'M7 3.5 2.5 8 7 12.5M2.5 8h11',
   forward: 'M9 3.5 13.5 8 9 12.5M13.5 8h-11',
   up: 'M3.5 7 8 2.5 12.5 7M8 2.5v11',
@@ -140,7 +140,8 @@ const GLYPHS = {
   rename: 'M2.5 5.5h7v5h-7zM11.5 2.5v11M10 2.5h3M10 13.5h3',
   remove: 'M3 4.5h10M6.5 4.5v-2h3v2M4.5 4.5l.6 9h5.8l.6-9M6.8 7v4M9.2 7v4',
   restore: 'M3 6.5h6.5a3.5 3.5 0 0 1 0 7H6M5.5 4 3 6.5 5.5 9',
-  empty: 'M3 4.5h10M6.5 4.5v-2h3v2M4.5 4.5l.6 9h5.8l.6-9M6.4 7.6l3.2 3.8M9.6 7.6l-3.2 3.8',
+  // A broom (sweeps the bin out): not the bin of Delete, which is all a narrow window shows of either.
+  empty: 'M13.5 2.5 9 7M10 8 8 6 3 9.5 2.5 13.5 6.5 13zM4.6 11.4 7.2 8.8',
   sort: 'M4.5 3v10M2.5 11l2 2 2-2M11.5 13V3M9.5 5l2-2 2 2',
   icons: 'M2.5 2.5H7V7H2.5zM9 2.5h4.5V7H9zM2.5 9H7v4.5H2.5zM9 9h4.5v4.5H9z',
   details: 'M2.5 4h11M2.5 8h11M2.5 12h11',

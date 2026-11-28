@@ -13,7 +13,7 @@ import { appFor, badName, clipPaths, extOf, freeName, jpegSize, pictureSize, pre
 import { Clip, Ops, type Incoming, type Source, type Task } from '../../src/display/files/ops.ts';
 import { Trash } from '../../src/display/files/trash.ts';
 import { binName, infoText, parseInfo, readBin } from '../../src/display/files/trashinfo.ts';
-import { fileWords, fill, mountedText } from '../../src/display/files/words.ts';
+import { fileWords, fill, mountedText, windowWords } from '../../src/display/files/words.ts';
 
 const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
 const app = (id: string, over: Partial<AppInfo> = {}): AppInfo => ({ id, type: 'Application', name: id.replace('.desktop', ''), categories: [], mimeTypes: [], file: `/usr/share/applications/${id}`, ...over });
@@ -700,6 +700,15 @@ describe("the desktop's files: what each of its two scripts holds (scripts/build
   });
 });
 
+describe("the desktop's files: the file window's pictures (files/window.ts)", () => {
+  it('draws "Empty Recycle Bin" unlike "Delete": no stroke of one is in the other (found in review: one bin for both, once a narrow window shows pictures alone)', async () => {
+    const { GLYPHS } = await import('../../src/display/files/window.ts');
+    const strokes = (d: string): string[] => d.split(/(?=M)/).map((x) => x.trim());
+    const remove = new Set(strokes(GLYPHS.remove));
+    assert.deepEqual(strokes(GLYPHS.empty).filter((x) => remove.has(x)), []);
+  });
+});
+
 describe("the desktop's files: its words (files/words.ts)", () => {
   it('Chinese for a zh language, else English; each has every word the other has; the blanks are filled in', () => {
     const zh = fileWords('zh-CN');
@@ -712,6 +721,20 @@ describe("the desktop's files: its words (files/words.ts)", () => {
     assert.equal(fill(zh.progress, { n: 2, total: 10, name: 'a.txt' }), '2 / 10：a.txt');
     assert.equal(fill('{a} {b} {a}', { a: '$&', b: 0 }), '$& 0 $&');
     assert.equal(fill('{missing}', {}), '{missing}');
+  });
+
+  it('says one in the singular in English: no "1 items" anywhere (found in review: a restore, the status line)', () => {
+    const texts = (o: object): string[] => Object.values(o).flatMap((v) => (typeof v === 'object' ? texts(v) : [v as string]));
+    const all = [...texts(fileWords('en')), ...texts(windowWords('en'))].filter((t) => t.includes('{n'));
+    for (const t of all) {
+      const one = fill(t, { n: 1, total: 2, left: 1, name: 'a', dir: 'b', what: 'c', names: 'd' });
+      assert.doesNotMatch(one, /\b1 (items|have|were|are)\b/, t);
+    }
+    assert.equal(fill(windowWords('en').items, { n: 1 }), '1 item');
+    assert.equal(fill(windowWords('en').items, { n: 2 }), '2 items');
+    assert.equal(fill(fileWords('en').trash.unknownLeft, { n: 1 }), '1 item has no known original location and was not restored.');
+    assert.equal(fill(fileWords('en').trash.unknownLeft, { n: 3 }), '3 items have no known original location and were not restored.');
+    assert.equal(fill(windowWords('zh').items, { n: 1 }), '1 个项目');
   });
 
   it('says a deletion or a move refused for a mount in what it takes, and what to do; other failures are not that', () => {
