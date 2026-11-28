@@ -5,9 +5,10 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { createServer, type AddressInfo, type Server } from 'node:net';
+import type { Duplex } from 'node:stream';
 import { after, before, describe, it } from 'node:test';
 import { WebSocket } from 'ws';
-import { startGateway, type Gateway } from '../../gateway/server.ts';
+import { MAX_MESSAGE, startGateway, type Gateway } from '../../gateway/server.ts';
 import { NetSet, PortSet } from '../../src/node/netpolicy.ts';
 import {
   WISP_CLOSE,
@@ -139,6 +140,30 @@ describe('gateway with private destinations allowed', () => {
     c.ws.send(encodePacket(WISP_DATA, 1, new TextEncoder().encode('one')));
     c.ws.send(encodePacket(WISP_DATA, 2, new TextEncoder().encode('two')));
     await c.until(() => c.data(1) === 'one' && c.data(2) === 'two');
+    c.ws.close();
+  });
+
+  it('closes a WebSocket that breaks the protocol (1002) or sends more than one Wisp packet can be (1009), and goes on', async () => {
+    const bad = new Client(gw.url);
+    await bad.ready();
+    // A frame with a reserved opcode (3), masked, empty.
+    (bad.ws as unknown as { _socket: Duplex })._socket.write(Buffer.from([0x83, 0x80, 1, 2, 3, 4]));
+    await bad.until(() => bad.closeCode !== -1);
+    assert.equal(bad.closeCode, 1002);
+    const big = new Client(gw.url);
+    await big.ready();
+    big.connect(1, '127.0.0.1', echo.port);
+    big.ws.send(encodePacket(WISP_DATA, 1, new Uint8Array(MAX_MESSAGE - 4)));
+    await big.until(() => big.closeCode !== -1);
+    assert.equal(big.closeCode, 1009);
+    // The gateway is still there, and the largest packet passes.
+    const c = new Client(gw.url);
+    await c.ready();
+    c.connect(1, '127.0.0.1', echo.port);
+    c.ws.send(encodePacket(WISP_DATA, 1, new Uint8Array(MAX_MESSAGE - 5).fill(7)));
+    const echoed = () => c.packets.filter((p) => p.type === WISP_DATA && p.stream === 1).reduce((n, p) => n + p.payload.byteLength, 0);
+    await c.until(() => echoed() === MAX_MESSAGE - 5);
+    assert.equal(c.closeCode, -1);
     c.ws.close();
   });
 

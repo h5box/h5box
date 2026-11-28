@@ -9,9 +9,9 @@ import { connect as tcpConnect, type Socket } from 'node:net';
 import { after, before, describe, it } from 'node:test';
 import { connect as tlsConnect } from 'node:tls';
 import { WebSocket, type ClientOptions } from 'ws';
-import { startRelay, type Relay, type RelayOptions } from '../../relay/server.ts';
-import { TUNNEL_CREDIT, Tunnel, type ControlMessage, type Endpoint } from '../../src/portal/tunnel.ts';
-import { WISP_DATA, WISP_INFO, decodePacket, encodePacket } from '../../src/shared/wisp.ts';
+import { MAX_BACKLOG, startRelay, type Relay, type RelayOptions } from '../../relay/server.ts';
+import { TUNNEL_CREDIT, TUNNEL_DATA, Tunnel, type ControlMessage, type Endpoint } from '../../src/portal/tunnel.ts';
+import { WISP_DATA, WISP_INFO, decodePacket, encodeContinue, encodePacket } from '../../src/shared/wisp.ts';
 
 const TOKEN = 'relay-token';
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
@@ -426,6 +426,68 @@ describe('relay: slow readers and broken connections', () => {
     await until('the stream to go', () => page.tunnel.size === 0, 3000);
     assert.equal(end?.closed, 0x03);
     release();
+  });
+
+  it('drops a page that gives more credit than a stream may have', async () => {
+    const bad = new Page(url);
+    const s = await bad.shared(secret(11), 80);
+    // The relay's first stream on this connection is 1; a huge credit, then the page would read no more.
+    bad.onStream = () => void bad.ws.send(encodeContinue(1, 0xffffffff));
+    const v = new Visitor(relay.port, `POST / HTTP/1.1\r\nHost: ${s.host}\r\n\r\n`);
+    v.socket.write(Buffer.alloc(1024 * 1024));
+    await until('the page to be dropped', () => bad.closeCode === 1002);
+    await until('the visitor to be cut', () => v.closed);
+  });
+
+  it('holds what a page that does not read is sent to a bound, however many visitors upload', async () => {
+    const slow = new Page(url);
+    const s = await slow.shared(secret(12), 80);
+    // The box takes nothing (so the page never gives credit again), and the page reads nothing from its WebSocket.
+    slow.onStream = (end) => void (end.gate = new Promise<void>(() => {}));
+    slow.ws.pause();
+    let most = 0;
+    const watch = setInterval(() => (most = Math.max(most, relay.backlog)), 1);
+    const chunk = Buffer.alloc(64 * 1024, 0x63);
+    let written = 0;
+    const streams = 64;
+    const visitors = Array.from({ length: streams }, () => {
+      const v = new Visitor(relay.port, `POST / HTTP/1.1\r\nHost: ${s.host}\r\n\r\n`);
+      let mine = 0;
+      const pump = (): void => {
+        while (mine < 1024 * 1024 && v.socket.write(chunk)) (mine += chunk.length), (written += chunk.length);
+      };
+      v.socket.on('drain', pump);
+      pump();
+      return v;
+    });
+    await until('the streams', () => slow.tunnel.size === streams || relay.connections === streams);
+    await steady('the visitors to stop writing', () => written, 50, 1000, 30000);
+    clearInterval(watch);
+    // One credit's worth, and a DATA (with its headers) per stream that had read before the backlog was full. The
+    // socket buffers of the page's connection take more; how much is the system's, not the relay's.
+    assert.ok(most <= MAX_BACKLOG + streams * (TUNNEL_DATA + 64), `${most} bytes waited`);
+    for (const v of visitors) v.socket.destroy();
+    slow.ws.terminate();
+  });
+
+  it('carries large bodies both ways at full speed for a page keeping to the protocol', async () => {
+    const size = 32 * 1024 * 1024;
+    let got = 0;
+    page.onStream = (end) => {
+      end.write = async (data) => {
+        got += data.byteLength;
+        if (got === size) end.send(OK('done'), true);
+      };
+    };
+    const up = new Visitor(relay.port, `POST / HTTP/1.1\r\nHost: ${host}\r\n\r\n`);
+    up.socket.end(Buffer.alloc(size - (`POST / HTTP/1.1\r\nHost: ${host}\r\n\r\n`).length, 0x64));
+    assert.match(await up.response(), /done$/);
+    page.onStream = (end) => {
+      end.send(`HTTP/1.1 200 OK\r\nContent-Length: ${size}\r\n\r\n`);
+      end.send('e'.repeat(size), true);
+    };
+    const down = Visitor.get(relay.port, host);
+    await until('the download', () => down.bytes >= size, 30000);
   });
 
   it('answers 502 when the box refuses, or the page goes away before answering; cuts a response under way', async () => {

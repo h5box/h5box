@@ -94,6 +94,16 @@ export interface Gateway {
   close(): Promise<void>;
 }
 
+/**
+ * The largest WebSocket message a client may send: one Wisp packet (type and stream id, 5 bytes, then the payload).
+ * The largest payload is a UDP datagram (DATA on a UDP stream carries one whole): at most 65,535 - 8 bytes (the UDP
+ * length field less its header), so 5 + 65,535 holds any; a CONNECT is 3 bytes and a host name, a CONTINUE 4, a CLOSE 1;
+ * the kernel's TCP DATA are at most 32 KiB (src/kernel/net/wisp.ts MAX_DATA). A larger message closes its WebSocket
+ * with 1009 (ws's maxPayload): the credit counts packets, not bytes, so without this a client could make the gateway
+ * hold up to 128 packets of any size per stream.
+ */
+export const MAX_MESSAGE = 5 + 0xffff;
+
 /** The settings of the running gateway: the library's options are process-wide. */
 let running: string | null = null;
 
@@ -507,9 +517,12 @@ export async function startGateway(opts: GatewayOptions): Promise<Gateway> {
 
   // The library's routeRequest() would make its own connections (and log the path, which holds
   // the token): the WebSocket is accepted here, as it does, and served by a GatewayConnection.
-  const wss = new WebSocketServer({ noServer: true });
+  const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_MESSAGE });
   const serve = async (ws: WebSocket, req: IncomingMessage): Promise<void> => {
     ws.binaryType = 'arraybuffer';
+    // A frame breaking the WebSocket protocol, or over MAX_MESSAGE: ws closes this WebSocket (1002, 1009) and reports
+    // it here; unheard, the error would end the process, and every client's connections with it.
+    ws.on('error', () => {});
     const conn = new GatewayConnection(
       ws,
       req.url ?? '/',

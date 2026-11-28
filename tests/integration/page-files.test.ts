@@ -5,13 +5,15 @@
 // without a display or for a window that is no package's.
 
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { bootH5Box, mountImage, type H5Box, type Kernel } from '../../src/node/index.ts';
 import { displayCall } from '../../src/kernel/display.ts';
+import { injectRestarts } from '../../src/kernel/fs/extfs.ts';
 import { PageFiles, type PageFileEntry } from '../../src/kernel/page-files.ts';
+import { restarting } from '../../src/shared/errno.ts';
 import { FILE_CHUNK } from '../../src/shared/app-api.ts';
 import { fakeDirHandle } from './dir-handle.ts';
 import { rootfsImage } from './helpers.ts';
@@ -260,6 +262,55 @@ describe("a package's page's files (kernel/page-files.ts, Node)", () => {
       ['create /root/audited/a 0', 'rename /root/audited/a 0', 'unlink /root/audited/b 0'],
     );
     assert.equal(mine[0].bytes, 3);
+  });
+
+  // A lookup in a directory of the user's disk that must ask the disk again (not read yet, or last checked RECHECK_MS
+  // ago) throws a Restart, and the call runs again (restarting(), as the kernel's service runs each call): a call of
+  // many steps must not do a step twice, nor fail on what its own earlier steps did. injectRestarts makes every check
+  // of every call throw once first; the same work must then leave the same files.
+  it('a Restart in the middle of a call does nothing twice (a directory not read yet; every check, injected): write, append, exclusive, mkdir, copy both ways, rename, remove', async () => {
+    const run = async (inject: boolean): Promise<string[]> => {
+      const dir = mkdtempSync(join(tmpdir(), 'h5box-pagefiles-restart-'));
+      writeFileSync(join(dir, 'on-disk'), 'disk');
+      // On the disk before the mount, so not read yet when the copy comes to them (a Restart even without injecting).
+      mkdirSync(join(dir, 'pre', 'x', 'y'), { recursive: true });
+      for (const f of ['pre/p', 'pre/x/q', 'pre/x/y/r']) writeFileSync(join(dir, f), f);
+      const at = `/root/t/restart-${inject}`;
+      await box.mount(at, { type: 'directory', handle: fakeDirHandle(dir) }, { writable: 'always', git: false });
+      const go = (op: string, ...args: unknown[]) => restarting(() => files.call(op, args));
+      const before = injectRestarts.count;
+      injectRestarts.on = inject;
+      try {
+        await go('mkdir', `${at}/a/b/c`, { recursive: true });
+        await go('write', `${at}/a/new`, enc.encode('one'), { exclusive: true });
+        await go('write', `${at}/a/new`, enc.encode(' two'), { append: true });
+        await go('write', `${at}/a/b/plain`, enc.encode('plain'));
+        await go('copy', '/root/t/restart-src', `${at}/in`, { recursive: true });
+        await go('copy', `${at}/pre`, `/root/t/pre-out-${inject}`, { recursive: true });
+        await go('copy', `${at}/a`, `/root/t/out-${inject}`, { recursive: true });
+        await go('copy', `${at}/a`, `${at}/a2`, { recursive: true });
+        await go('rename', `${at}/a2/new`, `${at}/renamed`);
+        await go('remove', `${at}/a2`, { recursive: true });
+      } finally {
+        injectRestarts.on = false;
+      }
+      if (inject) assert.ok(injectRestarts.count > before, 'no restarts made');
+      const disk = (d: string, p = ''): string[] =>
+        readdirSync(join(d, p), { withFileTypes: true }).flatMap((e) =>
+          e.isDirectory() ? [`${p}${e.name}/`, ...disk(d, `${p}${e.name}/`)] : [`${p}${e.name} ${readFileSync(join(d, p, e.name), 'utf8')}`],
+        );
+      const out = (await box.readFile(`/root/t/out-${inject}/new`, 'utf-8')) + (await box.readFile(`/root/t/out-${inject}/b/plain`, 'utf-8')) + (await box.readFile(`/root/t/pre-out-${inject}/x/y/r`, 'utf-8'));
+      await box.unmount(at);
+      const got = [...disk(dir).sort(), out];
+      rmSync(dir, { recursive: true, force: true });
+      return got;
+    };
+    await call('mkdir', '/root/t/restart-src/sub', { recursive: true });
+    for (let i = 0; i < 5; i++) await call('write', `/root/t/restart-src/sub/f${i}`, enc.encode(`f${i}`));
+    await call('write', '/root/t/restart-src/top', enc.encode('top'));
+    const plain = await run(false);
+    assert.deepEqual(await run(true), plain);
+    assert.ok(plain.includes('a/new one two') && plain.includes('in/sub/f4 f4') && plain.includes('renamed one two'), plain.join('\n'));
   });
 
   it("the display's call files: ENODEV without a display", async () => {

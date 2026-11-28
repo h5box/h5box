@@ -75,6 +75,12 @@ export interface TunnelOptions {
    * to refuse it. Without it, CONNECT is a protocol error.
    */
   accept?(host: string, port: number): Promise<Endpoint | number>;
+  /**
+   * Null while the WebSocket can take more; otherwise resolves once it can. Each stream asks before it reads its
+   * endpoint for a DATA packet, so that a side that does not read stops the endpoints' reads (their connections then
+   * stop at TCP) rather than filling this side's send buffer.
+   */
+  room?(): Promise<void> | null;
 }
 
 /** The other side broke the protocol: close the WebSocket. */
@@ -137,6 +143,7 @@ export class Tunnel {
     if (p.stream === 0) {
       const credit = p.type === WISP_CONTINUE ? decodeContinue(p.payload) : null;
       if (credit === null || this.peerCredit >= 0) throw new TunnelError(`unexpected packet ${p.type} on stream 0`);
+      if (credit > TUNNEL_CREDIT) throw new TunnelError(`an initial credit of ${credit}, beyond ${TUNNEL_CREDIT}`);
       this.peerCredit = credit;
       return;
     }
@@ -149,6 +156,8 @@ export class Tunnel {
       const credit = decodeContinue(p.payload);
       if (credit === null) throw new TunnelError('a malformed CONTINUE');
       if (s) {
+        // Credit is given again only once all of it is spent, and never more than a receiver may hold.
+        if (credit > TUNNEL_CREDIT || s.credit > 0) throw new TunnelError(`a CONTINUE of ${credit} with ${s.credit} unspent`);
         s.credit = credit;
         wake(s);
       }
@@ -277,6 +286,11 @@ export class Tunnel {
       for (;;) {
         while (s.credit <= 0 && !s.gone) await new Promise<void>((resolve) => (s.wake = resolve));
         if (s.gone) return;
+        const room = this.opts.room?.();
+        if (room) {
+          await room;
+          if (s.gone) return;
+        }
         const chunk = await endpoint.read(TUNNEL_DATA);
         if (s.gone) return;
         this.opts.send(encodePacket(WISP_DATA, s.id, chunk));
