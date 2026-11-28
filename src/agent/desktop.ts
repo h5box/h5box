@@ -218,8 +218,8 @@ export class Desktop {
    */
   private describe(w: WindowInfo, v: ScreenView): string {
     const kind = 'kind' in w ? w.kind : undefined;
-    const what = kind === 'web' ? 'web window' : kind === 'files' ? 'file manager window' : 'window';
-    const shows = kind === 'files' ? ` (the desktop's built-in file manager, showing ${JSON.stringify(w.path ?? '')}; a blank block in screenshots)` : '';
+    const what = kind === 'web' ? 'web window' : kind === 'files' ? 'File Explorer window' : 'window';
+    const shows = kind === 'files' ? ` (the desktop's built-in File Explorer, showing ${JSON.stringify(w.path ?? '')}; a blank block in screenshots)` : '';
     return `${what} ${w.id} ${JSON.stringify(w.title)}${w.appId ? ` (${PLAIN_ID.test(w.appId) ? w.appId : JSON.stringify(w.appId)})` : ''}${shows}: ${this.place(w, v)}${w.focused ? ', has the keyboard' : ''}`;
   }
 
