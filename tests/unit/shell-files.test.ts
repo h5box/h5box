@@ -726,8 +726,8 @@ describe("the desktop's files: its words (files/words.ts)", () => {
 describe("the desktop's files: the Recycle Bin and undo (files/trash.ts, files/ops.ts)", () => {
   const T = '/root/.local/share/Trash';
   /** Files under /root (one file system: the trash's) and /mnt (another), the trash in memory; what the user is asked, answered `yes`. */
-  const setup = (tree: Parameters<typeof memFiles>[0] = {}, yes = true) => {
-    const m = memFiles({ '/root': null, '/root/docs': null, '/root/docs/a.txt': 'A', '/root/docs/b.txt': 'B', '/root/docs/sub': null, '/root/docs/sub/c.txt': 'C', '/mnt': null, '/mnt/far.txt': 'F', ...tree });
+  const setup = (tree: Parameters<typeof memFiles>[0] = {}, yes = true, page = LIST_MAX) => {
+    const m = memFiles({ '/root': null, '/root/docs': null, '/root/docs/a.txt': 'A', '/root/docs/b.txt': 'B', '/root/docs/sub': null, '/root/docs/sub/c.txt': 'C', '/mnt': null, '/mnt/far.txt': 'F', ...tree }, page);
     const ops = new Ops(m.files, () => {});
     const dirs = new Dirs(m.files, () => {});
     const asked: string[] = [];
@@ -789,7 +789,7 @@ describe("the desktop's files: the Recycle Bin and undo (files/trash.ts, files/o
     assert.deepEqual(s.asked, [
       `Are you sure you want to permanently delete “far.txt”? | ${words.trash.notHere}${words.deleteNote}`,
       `Are you sure you want to permanently delete “.local”? | ${words.trash.holds}${words.deleteNote}`,
-      `Are you sure you want to permanently delete “x”? | ${words.trash.inside}${words.deleteNote}`,
+      `Are you sure you want to permanently delete “x”? | ${words.trash.insideOne}${words.deleteNote}`,
       `Are you sure you want to permanently delete “a.txt”? | ${words.deleteNote}`,
     ]);
     assert.deepEqual([s.nodes.has('/mnt/far.txt'), s.nodes.has('/root/.local'), s.nodes.has(`${T}/files/x`), s.nodes.has(`${T}/info/x.trashinfo`), s.nodes.has('/root/docs/a.txt')], [false, false, false, false, false], 'gone for good');
@@ -868,6 +868,12 @@ describe("the desktop's files: the Recycle Bin and undo (files/trash.ts, files/o
     assert.ok(t);
     await t.over;
     assert.deepEqual([s.asked, s.all()], [[`Are you sure you want to permanently delete the 2 items in the Recycle Bin? | ${fileWords('en').deleteNote}`], ['/mnt/', '/mnt/far.txt F', '/root/', `${T}/files/`, `${T}/info/`, '/root/docs/', '/root/docs/a.txt A', '/root/docs/b.txt B', '/root/docs/sub/', '/root/docs/sub/c.txt C']]);
+    // One: “the item”; more than a listing gives: all of them listed, their number said as it is.
+    const one = setup({ [`${T}/files`]: null, [`${T}/info`]: null, [`${T}/files/a`]: 'A' }, false);
+    await one.trash.empty();
+    const many = setup({ [`${T}/files`]: null, [`${T}/info`]: null, ...Object.fromEntries(Array.from({ length: 5 }, (_, i) => [`${T}/files/f${i}`, 'F'])) }, false, 2);
+    await many.trash.empty();
+    assert.deepEqual([one.asked, many.asked], [[`${fileWords('en').trash.emptyAskOne} | ${fileWords('en').deleteNote}`], [`Are you sure you want to permanently delete the 5 items in the Recycle Bin? | ${fileWords('en').deleteNote}`]]);
     const no = setup({ [`${T}/files`]: null, [`${T}/files/a`]: 'A' }, false);
     assert.equal(await no.trash.empty(), null);
     assert.equal(no.nodes.has(`${T}/files/a`), true);

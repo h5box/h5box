@@ -44,7 +44,7 @@ const ZH = {
   unfinished: '“{name}”原样留在原处；{dir} 里是没做完的一份（已复制 {n} 项）。',
   keptOne: '“{name}”在只读的位置，移不走：已复制过来，原处的还在。',
   keptMany: '有 {n} 项在只读的位置，移不走：已复制过来，原处的还在。',
-  could: { copy: '没能复制到 {dir}', move: '没能移动到 {dir}', delete: '没能删除', upload: '没能上传到 {dir}', download: '没能下载', restore: '没能还原' },
+  could: { copy: '没能复制到 {dir}', move: '没能移动到 {dir}', delete: '没能删除', trash: '没能移到回收站', upload: '没能上传到 {dir}', download: '没能下载', restore: '没能还原' },
   readOnly: '这个位置是只读的，或者要先授予写入：这里改不了。',
   exists: '已有同名的项。',
   badName: '文件名不能为空，也不能含“/”。',
@@ -65,12 +65,16 @@ const ZH = {
     empty: '清空回收站',
     restore: '还原',
     restoring: '正在还原 {n} 个项目',
+    putting: '正在将 {n} 个项目移到回收站',
+    erase: '永久删除',
     restoredAs: '“{name}”的原处已有同名的项：还原成了“{to}”。',
     restoredMany: '有 {n} 项的原处已有同名的项：还原成了带编号的名字。',
     emptyAsk: '确实要永久删除回收站里的 {n} 个项目吗？',
+    emptyAskOne: '确实要永久删除回收站里的这 1 个项目吗？',
     notHere: '这个位置不经回收站，删除就是永久删除。',
     holds: '它含着回收站，删除就是永久删除。',
     inside: '回收站里的项，删除就是永久删除。',
+    insideOne: '它在回收站里，删除就是永久删除。',
     none: '回收站建不出来（{code}），删除就是永久删除。',
     otherDisk: '不在回收站所在的文件系统上，什么也没有删除。',
     unknownLeft: '有 {n} 项的原位置未知，没有还原。',
@@ -120,7 +124,7 @@ const EN: FileWords = {
   unfinished: '“{name}” is whole where it was; {dir} holds an unfinished copy of it ({n} items copied).',
   keptOne: '“{name}” is in a read-only location and cannot be moved away: it was copied here, and is still where it was.',
   keptMany: '{n} items are in a read-only location and cannot be moved away: they were copied here, and are still where they were.',
-  could: { copy: 'Could not copy to {dir}', move: 'Could not move to {dir}', delete: 'Could not delete', upload: 'Could not upload to {dir}', download: 'Could not download', restore: 'Could not restore' },
+  could: { copy: 'Could not copy to {dir}', move: 'Could not move to {dir}', delete: 'Could not delete', trash: 'Could not move to the Recycle Bin', upload: 'Could not upload to {dir}', download: 'Could not download', restore: 'Could not restore' },
   readOnly: 'This location is read-only, or writing to it needs a grant first: nothing can be changed here.',
   exists: 'There is already an item with that name.',
   badName: 'A file name cannot be empty or contain “/”.',
@@ -141,12 +145,16 @@ const EN: FileWords = {
     empty: 'Empty Recycle Bin',
     restore: 'Restore',
     restoring: 'Restoring {n} items',
+    putting: 'Moving to the Recycle Bin: {n}',
+    erase: 'Delete permanently',
     restoredAs: 'Where “{name}” was, its name is taken: it was restored as “{to}”.',
     restoredMany: '{n} items had one of the same name where they were: they were restored with a number in their names.',
     emptyAsk: 'Are you sure you want to permanently delete the {n} items in the Recycle Bin?',
+    emptyAskOne: 'Are you sure you want to permanently delete the item in the Recycle Bin?',
     notHere: 'This location does not go through the Recycle Bin: deleting is for good.',
     holds: 'It holds the Recycle Bin: deleting is for good.',
     inside: 'These are in the Recycle Bin: deleting is for good.',
+    insideOne: 'It is in the Recycle Bin: deleting is for good.',
     none: 'The Recycle Bin cannot be made ({code}): deleting is for good.',
     otherDisk: 'Not on the file system of the Recycle Bin: nothing was deleted.',
     unknownLeft: '{n} items have no known original location and were not restored.',
@@ -247,8 +255,9 @@ export const fill = (text: string, values: Record<string, string | number>): str
  */
 export function mountedText(w: FileWords, error: string | undefined, kind: string): string {
   const m = /^EBUSY: ([^]*) holds a mount at ([^]*)$/.exec(error ?? '');
-  if (!m || (kind !== 'delete' && kind !== 'move') || !(m[2] === m[1] || m[2].startsWith(`${m[1]}/`))) return '';
+  if (!m || (kind !== 'delete' && kind !== 'trash' && kind !== 'move') || !(m[2] === m[1] || m[2].startsWith(`${m[1]}/`))) return '';
+  const what = w.mounted[kind === 'move' ? 'move' : 'delete'];
   const [path, at] = [m[1], m[2]];
   const name = path.slice(path.lastIndexOf('/') + 1);
-  return path === at ? fill(w.mounted.self, { name, what: w.mounted[kind] }) : fill(w.mounted.inside, { name, at: at.slice(path.length + 1), what: w.mounted[kind] });
+  return path === at ? fill(w.mounted.self, { name, what }) : fill(w.mounted.inside, { name, at: at.slice(path.length + 1), what });
 }

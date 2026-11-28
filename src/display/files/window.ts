@@ -140,6 +140,7 @@ const GLYPHS = {
   rename: 'M2.5 5.5h7v5h-7zM11.5 2.5v11M10 2.5h3M10 13.5h3',
   remove: 'M3 4.5h10M6.5 4.5v-2h3v2M4.5 4.5l.6 9h5.8l.6-9M6.8 7v4M9.2 7v4',
   restore: 'M3 6.5h6.5a3.5 3.5 0 0 1 0 7H6M5.5 4 3 6.5 5.5 9',
+  empty: 'M3 4.5h10M6.5 4.5v-2h3v2M4.5 4.5l.6 9h5.8l.6-9M6.4 7.6l3.2 3.8M9.6 7.6l-3.2 3.8',
   sort: 'M4.5 3v10M2.5 11l2 2 2-2M11.5 13V3M9.5 5l2-2 2 2',
   icons: 'M2.5 2.5H7V7H2.5zM9 2.5h4.5V7H9zM2.5 9H7v4.5H2.5zM9 9h4.5v4.5H9z',
   details: 'M2.5 4h11M2.5 8h11M2.5 12h11',
@@ -342,7 +343,7 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
   const chosen = (): Item[] => view.selection().filter((i) => i.trashed);
   const restore = button('restore', words.trash.restore, () => shell.trash.restoreItems(chosen()), true);
   const erase = button('remove', words.remove, act('erase'));
-  const empty = button(null, words.trash.empty, () => void shell.trash.empty(), true);
+  const empty = button('empty', words.trash.empty, () => void shell.trash.empty(), true);
   const cmd = el('div', 'fw-cmd');
   cmd.setAttribute('role', 'toolbar');
   /** The commands of a directory, or of the trash. */

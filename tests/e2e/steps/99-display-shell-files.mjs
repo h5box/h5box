@@ -79,7 +79,7 @@ function look() {
     ...middle(b),
   });
   const active = root.activeElement;
-  const button = (b) => ({ label: b.getAttribute('aria-label') ?? b.textContent, disabled: b.disabled, pressed: b.getAttribute('aria-pressed'), ...middle(b) });
+  const button = (b) => ({ label: b.getAttribute('aria-label') ?? b.textContent, disabled: b.disabled, pressed: b.getAttribute('aria-pressed'), glyph: !!b.querySelector('svg'), ...middle(b) });
   return {
     desk: [...root.querySelectorAll('.desk .icon')].map(item),
     deskSaid: ((d) => `${d.getAttribute('role')} ${d.getAttribute('aria-multiselectable')} ${d.getAttribute('aria-label')}`)(root.querySelector('.desk')),
@@ -133,7 +133,7 @@ function look() {
     // Whether a word of the toast or of a card is cut short where it shows (an ellipsis, or text beyond its box).
     clipped: [...root.querySelectorAll('.f-task:not([hidden]) :is(strong, small)')].filter((e) => e.scrollWidth > e.clientWidth + 1 || e.scrollHeight > e.clientHeight + 1).map((e) => e.textContent),
     toastAt: root.querySelector('.toast:not([hidden])') ? middle(root.querySelector('.toast:not([hidden])')) : null,
-    panel: [...root.querySelectorAll('.panel .tasks button')].map((b) => ({ text: b.textContent, pressed: b.getAttribute('aria-pressed'), ...middle(b) })),
+    panel: [...root.querySelectorAll('.panel .tasks button')].map((b) => ({ text: b.textContent, pressed: b.getAttribute('aria-pressed'), icon: (b.querySelector('img')?.src ?? '').split('').reduce((h, c) => (h * 31 + c.charCodeAt(0)) | 0, 7), ...middle(b) })),
     pin: root.querySelector('.panel .pin') ? { label: root.querySelector('.panel .pin').getAttribute('aria-label'), ...middle(root.querySelector('.panel .pin')) } : null,
     tray: (() => {
       const t = root.querySelector('.panel .f-tray');
@@ -1292,6 +1292,11 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await p.mouse.move(from.grip.x + 20, from.grip.y + 10, { steps: 3 });
     await p.mouse.move(icon(s).x, icon(s).y, { steps: 5 });
     s = await shows(p, frame, 'over the icon: it takes it', (x) => icon(x).drop && /Move to Recycle Bin/.test(x.ghost ?? ''));
+    // With Shift it is for good (asked first when let go): said so over the icon.
+    await p.keyboard.down('Shift');
+    await shows(p, frame, 'with Shift: for good', (x) => icon(x).drop && /Delete permanently/.test(x.ghost ?? ''));
+    await p.keyboard.up('Shift');
+    s = await shows(p, frame, 'without Shift again', (x) => /Move to Recycle Bin/.test(x.ghost ?? ''));
     await p.mouse.up();
     s = await shows(p, frame, 'dropped: in the trash, unasked', (x) => !row(x, 'c.md') && !x.dialog);
     assert.equal(await read(p, `${T}/files/c.md`), '# C');
@@ -1324,6 +1329,9 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     assert.deepEqual(s.windows[b].rows.map((r) => [r.name, r.cells[0], r.cells[2], r.cells[3]]).sort(), [['a.txt', '/root/docs', 'Text document', '1 B'], ['c.md', '/root/docs', 'Text document', '3 B'], ['sub', '/root/docs', 'File folder', '']]);
     assert.ok(s.windows[b].rows.every((r) => /\d/.test(r.cells[1])), 'a date deleted');
     assert.equal(s.windows[b].side.find((x) => x.on)?.name, 'Recycle Bin');
+    // Each command has its picture (a narrow window shows only those); its taskbar button has the bin's.
+    assert.deepEqual(s.windows[b].buttons.filter((x) => !x.glyph).map((x) => x.label), []);
+    assert.equal(s.panel.find((x) => x.text === 'Recycle Bin')?.icon, icon(s).icon);
     // Nothing in it opens, is renamed, or is made there.
     await click(p, row(s, 'sub', bw()));
     await press(p, 'Enter');
@@ -1353,14 +1361,14 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await click(p, row(s, 'sub', bw()));
     await press(p, 'Delete');
     s = await shows(p, frame, 'asked', (x) => x.dialog);
-    assert.match(s.dialog, /permanently delete .sub.\?These are in the Recycle Bin: deleting is for good\./);
+    assert.match(s.dialog, /permanently delete .sub.\?It is in the Recycle Bin: deleting is for good\./);
     await press(p, 'Escape');
     await click(p, icon(s), { button: 'right' });
     s = await shows(p, frame, "the icon's menu", (x) => x.menu.length === 1);
     assert.deepEqual(s.menu[0].map((m) => [m.text, m.disabled]), [['Open', false], ['Empty Recycle Bin', false]]);
     await click(p, entryOf(s, 'Empty Recycle Bin'));
     s = await shows(p, frame, 'asked how many', (x) => x.dialog);
-    assert.match(s.dialog, /permanently delete the 1 items in the Recycle Bin/);
+    assert.match(s.dialog, /permanently delete the item in the Recycle Bin\?/);
     await press(p, 'Enter');
     s = await shows(p, frame, 'empty', (x) => x.windows[b].note === 'The Recycle Bin is empty.' && icon(x).icon === empty);
     assert.deepEqual([await dirNames(p, `${T}/files`), await dirNames(p, `${T}/info`)], [[], []]);

@@ -46,7 +46,7 @@ interface Step {
 
 export interface Task {
   readonly id: number;
-  readonly kind: 'copy' | 'move' | 'delete' | 'upload' | 'download' | 'restore';
+  readonly kind: 'copy' | 'move' | 'delete' | 'trash' | 'upload' | 'download' | 'restore';
   /** The first thing it takes, by name, and how many it takes in all (what was chosen, not what those hold). */
   readonly name: string;
   readonly count: number;

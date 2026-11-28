@@ -161,6 +161,7 @@ export class Trash {
     // Some for good: asked first, and on no, none of it goes (not even what would have gone into the trash).
     if (rest.length) {
       const text = rest.length === 1 ? fill(w.deleteOne, { name: rest[0].name }) : fill(w.deleteMany, { n: rest.length });
+      if (why === w.trash.inside && rest.length === 1) why = w.trash.insideOne;
       if (!(await this.h.confirm(text, why ? `${why}${w.deleteNote}` : w.deleteNote, w.remove))) return;
     }
     if (bin.length) this.put(bin.map((i) => ({ path: i.path, tree: i.entry!.type === 'directory' })));
@@ -179,7 +180,7 @@ export class Trash {
   put(sources: Source[]): Task {
     const done: InBin[] = [];
     const { ops, files } = this.h;
-    const t = ops.run('delete', nameOf(sources[0].path), sources.length, undefined, new Set([...sources.map((s) => dirOf(s.path)), BIN]), async (t, check) => {
+    const t = ops.run('trash', nameOf(sources[0].path), sources.length, undefined, new Set([...sources.map((s) => dirOf(s.path)), BIN]), async (t, check) => {
       t.undoable = true;
       t.total = sources.length;
       const taken = new Set([...(await this.names(BIN)), ...(await this.names(INFO, SUFFIX))]);
@@ -295,7 +296,7 @@ export class Trash {
       this.h.say(fill(w.trash.emptyFailed, { error: String((err as Error)?.message ?? err) }));
       return null;
     }
-    if (!names.length || !(await this.h.confirm(fill(w.trash.emptyAsk, { n: names.length }), w.deleteNote, w.remove))) return null;
+    if (!names.length || !(await this.h.confirm(names.length === 1 ? w.trash.emptyAskOne : fill(w.trash.emptyAsk, { n: names.length }), w.deleteNote, w.remove))) return null;
     return this.purge(names);
   }
 

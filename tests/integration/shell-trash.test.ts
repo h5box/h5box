@@ -100,7 +100,7 @@ describe("the desktop's Recycle Bin (files/trash.ts), Node", () => {
     await Promise.all(ops.tasks.map((t) => t.over));
     const move = ops.transfer([{ path: '/root/work', tree: true }], '/mnt/open', 'move');
     await move.over;
-    assert.deepEqual(ops.tasks.map((t) => [t.kind, t.state, t.error]), [['delete', 'failed', 'EBUSY: /root/work holds a mount at /root/work/data'], ['move', 'failed', 'EBUSY: /root/work holds a mount at /root/work/data']]);
+    assert.deepEqual(ops.tasks.map((t) => [t.kind, t.state, t.error]), [['trash', 'failed', 'EBUSY: /root/work holds a mount at /root/work/data'], ['move', 'failed', 'EBUSY: /root/work holds a mount at /root/work/data']]);
     assert.deepEqual([asked, readdirSync(join(host, 'open')), await box.exists(`${T}/files/work`), existsSync(join(host, 'data', 'precious.txt')), await box.exists('/root/work/data/precious.txt')], [[], ['far.txt'], false, true, true]);
     assert.deepEqual((await files.list(`${T}/info`).catch(() => [])).map((e) => e.name), [], 'its info gone with it');
   });
@@ -126,7 +126,7 @@ describe("the desktop's Recycle Bin (files/trash.ts), Node", () => {
     const items = async (dir: string, names: string[]): Promise<Item[]> => (await files.list(dir)).filter((e) => names.includes(e.name)).map((e) => ({ path: `${dir === '/' ? '' : dir}/${e.name}`, name: e.name, dir: e.type === 'directory', entry: e }));
     await trash.remove(await items('/root', ['a b.txt', 'dir']));
     await Promise.all(ops.tasks.map((t) => t.over));
-    assert.deepEqual([asked, ops.tasks.map((t) => [t.kind, t.state, t.error])], [[], [['delete', 'done', undefined]]]);
+    assert.deepEqual([asked, ops.tasks.map((t) => [t.kind, t.state, t.error])], [[], [['trash', 'done', undefined]]]);
     // The directories the user's alone; an info file the box's own tools read.
     const sh = async (cmd: string): Promise<string> => {
       const r = await box.exec(cmd);

@@ -13,7 +13,7 @@ import { FOLDER, NO_ICON } from './files/icons.ts';
 import type { Item, Listing } from './files/model.ts';
 import { createFileShell, FILES_STYLE } from './files/shell.ts';
 import type { FileWindow } from './files/window.ts';
-import { DESKTOP as DESKTOP_DIR, HOME } from './home.ts';
+import { BIN, DESKTOP as DESKTOP_DIR, HOME } from './home.ts';
 import type { DisplayCall } from './page.ts';
 import { framePart, type FromPage, type ScreenWindow, type ToPage } from './screen.ts';
 import type { Shell } from './shell.ts';
@@ -330,11 +330,12 @@ export function createDesktop(h: DesktopHost): Desktop {
     const app = w.info.app ? byId.get(w.info.app) : undefined;
     const title = w.info.title || w.info.appId || `window ${w.id}`;
     const name = app?.name ?? title;
-    const key = JSON.stringify([app?.id, name, w.info.kind]);
+    // A file window is the file explorer's: its picture; on the Recycle Bin, the bin's (empty, or not).
+    const files = w.files && (w.files.path === BIN ? fs.trash.icon.icon : FOLDER);
+    const key = JSON.stringify([app?.id, name, w.info.kind, files]);
     if (b.dataset.key !== key) {
       b.dataset.key = key;
-      // A file window is the file explorer's: its picture.
-      b.replaceChildren(w.files ? picture(FOLDER, TASK_ICON) : img(app?.id, TASK_ICON), span(name));
+      b.replaceChildren(files ? picture(files, TASK_ICON) : img(app?.id, TASK_ICON), span(name));
     }
     b.title = title === name ? name : `${name} — ${title}`;
     // A web window whose content is loading shows as starting, as a program does until its window comes.

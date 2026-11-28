@@ -522,7 +522,7 @@ export function createFileShell(h: FileShellHost): FileShell {
       stack();
     }
     const dir = t.dest === undefined ? '' : name(t.dest);
-    const titles = { copy: words.copying, move: words.moving, delete: words.deleting, upload: words.uploading, download: words.downloading, restore: words.trash.restoring };
+    const titles = { copy: words.copying, move: words.moving, delete: words.deleting, trash: words.trash.putting, upload: words.uploading, download: words.downloading, restore: words.trash.restoring };
     c.title.textContent = fill(titles[t.kind], { n: t.count, dir });
     if (t.state === 'running') {
       c.note.textContent = t.total ? fill(words.progress, { n: Math.min(t.total, t.done + 1), total: t.total, name: t.current }) : words.counting;
@@ -614,7 +614,8 @@ export function createFileShell(h: FileShellHost): FileShell {
         else if (how === 'copy' || !sources.every((s) => dirOf(s.path) === d.dir)) target = { dir: d.dir, how };
       }
       dropOver(target ? d!.zone : null);
-      tip.textContent = target ? fill(target.how === 'move' ? words.moveTo : words.copyTo, { dir: name(target.dir) }) : '';
+      // Onto the trash with Shift: for good (asked first), as said.
+      tip.textContent = !target ? '' : target.dir === BIN && shift ? words.trash.erase : fill(target.how === 'move' ? words.moveTo : words.copyTo, { dir: name(target.dir) });
     };
     const end = (): void => {
       ghost.remove();
