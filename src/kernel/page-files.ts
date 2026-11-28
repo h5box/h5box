@@ -14,7 +14,7 @@ import { FILE_CHUNK } from '../shared/app-api.ts';
 import { E, errnoName, KError, Restart, restarting } from '../shared/errno.ts';
 import type { KStat } from '../shared/kcalls.ts';
 import { storageWorkOf } from './fs/extfs.ts';
-import { pathToString, type File, type Path } from './fs/file.ts';
+import type { File, Path } from './fs/file.ts';
 import type { Inode } from './fs/inode.ts';
 import type { Vfs } from './fs/vfs.ts';
 import type { Kernel } from './kernel.ts';
@@ -137,8 +137,8 @@ export class PageFiles {
         await this.copy(from, to, recursive);
         return undefined;
       }
-      case 'real':
-        return pathToString(this.resolved(pathArg('path', args[0])));
+      case 'within':
+        return this.within(pathArg('path', args[0]), pathArg('dir', args[1]));
       case 'writable':
         return !this.vfs.readOnlyAt(this.resolved(pathArg('path', args[0])), this.cred, null);
       default:
@@ -149,6 +149,19 @@ export class PageFiles {
   /** Where `path` leads, every symbolic link on the way followed (the last name's too). */
   private resolved(path: string): Path {
     return this.vfs.walk(this.ctx, this.vfs.root, path, true, null).path;
+  }
+
+  /**
+   * How far below directory `dir` the directory `path` is (0: it is `dir`; -1: it is not below it), the links of both
+   * followed. By what each directory on the way up from `path` is (its device and inode number), not by its name: the
+   * mounts of one directory (fs/extfs.ts, a group) reach the same directories by other paths, and give them one number.
+   */
+  within(path: string, dir: string): number {
+    const id = (i: Inode): string => `${i.sb.dev} ${i.ino}`;
+    const want = id(this.vfs.resolveInode(this.ctx, this.vfs.root, dir, true, null));
+    const up = this.resolved(path);
+    for (let i = up.length - 1; i >= 0; i--) if (id(up[i].inode) === want) return up.length - 1 - i;
+    return -1;
   }
 
   private lstat(path: string, follow = false): KStat {
@@ -351,7 +364,7 @@ export class PageFiles {
   /**
    * Copies `from` to `to`, which must not be there yet (EEXIST): a file with its permission bits, a symbolic link as one,
    * a directory with all it holds only with `recursive` (EISDIR otherwise), not into itself, also through a symbolic link
-   * (EINVAL). Other kinds of file
+   * or another mount of it (EINVAL). Other kinds of file
    * are not copied (EOPNOTSUPP).
    */
   async copy(from: string, to: string, recursive: boolean): Promise<void> {
@@ -359,10 +372,8 @@ export class PageFiles {
     const type = typeOf(st.mode);
     if (type === 'directory') {
       if (!recursive) throw new KError(E.ISDIR, `${from} is a directory: copy it with recursive`);
-      // Inside it also through a symbolic link: what the directory `to` goes in is reached through.
-      const dir = this.vfs.resolveInode(this.ctx, this.vfs.root, from, false, null);
-      const above = this.vfs.walk(this.ctx, this.vfs.root, to.slice(0, to.lastIndexOf('/')) || '/', true, null).path;
-      if (above.some((n) => n.inode === dir)) throw new KError(E.INVAL, `${to} is inside ${from}`);
+      // Inside it also through a symbolic link or another mount of it.
+      if (this.within(to.slice(0, to.lastIndexOf('/')) || '/', from) >= 0) throw new KError(E.INVAL, `${to} is inside ${from}`);
     }
     try {
       this.lstat(to);

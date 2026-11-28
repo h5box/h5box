@@ -73,9 +73,11 @@ function memFiles(tree: Record<string, string | null | { link: string }> = {}, p
       return [...nodes.keys()].filter((p) => p !== '/' && dirOf(p) === dir && (after === undefined || nameOf(p) > after)).sort().slice(0, page).map(entry);
     },
     stat: async (path) => ({ ...entry(real(path)), name: nameOf(path) }),
-    async real(path) {
-      need(real(path));
-      return real(path);
+    async within(path, dir) {
+      const [p, d] = [real(path), real(dir)];
+      need(p);
+      need(d);
+      return within(p, d) ? (p === d ? 0 : p.slice(d.length).split('/').filter(Boolean).length) : -1;
     },
     writable: async (path) => !readOnly.has(top(real(path))),
     async read(path, offset, length) {

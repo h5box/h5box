@@ -211,21 +211,22 @@ describe("a package's page's files (kernel/page-files.ts, Node)", () => {
     await call('remove', '/root/t/p', { recursive: true });
   });
 
-  it('real: where a path leads, its links followed; writable: whether what is in a directory can be changed', async () => {
+  it('within: how far below a directory another is, links followed; writable: whether what is in a directory can be changed', async () => {
     await call('mkdir', '/root/t/r/tree/sub', { recursive: true });
     await box.symlink('tree', '/root/t/r/treelink');
     await box.symlink('/root/t/r/treelink/sub', '/root/t/r/deep');
-    assert.equal(await call('real', '/root/t/r/treelink/sub'), '/root/t/r/tree/sub');
-    assert.equal(await call('real', '/root/t/r/deep/../sub/.'), '/root/t/r/tree/sub');
-    assert.equal(await call('real', '/'), '/');
-    await assert.rejects(call('real', '/root/t/r/none'), code('ENOENT'));
-    await assert.rejects(call('real', 'relative'), code('EINVAL'));
+    assert.equal(await call('within', '/root/t/r/treelink/sub', '/root/t/r/tree'), 1);
+    assert.equal(await call('within', '/root/t/r/deep/../sub/.', '/root/t/r/treelink/sub'), 0);
+    assert.equal(await call('within', '/root/t/r/tree', '/root/t/r/deep'), -1);
+    assert.equal(await call('within', '/root/t/r/deep', '/'), 5);
+    await assert.rejects(call('within', '/root/t/r/none', '/root'), code('ENOENT'));
+    await assert.rejects(call('within', '/root', 'relative'), code('EINVAL'));
     assert.equal(await call('writable', '/root/t/r/deep'), true);
     // A mount whose changes need a grant, which the page has not: nothing in it can be changed, however the path leads there.
     assert.equal(await call('writable', '/root/t/mnt/granted'), false);
     await box.symlink('/root/t/mnt/granted', '/root/t/r/into');
     assert.equal(await call('writable', '/root/t/r/into'), false);
-    assert.equal(await call('real', '/root/t/r/into'), '/root/t/mnt/granted');
+    assert.equal(await call('within', '/root/t/r/into', '/root/t/mnt/granted'), 0);
     await call('remove', '/root/t/r', { recursive: true });
   });
 

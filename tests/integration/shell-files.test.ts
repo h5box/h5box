@@ -580,6 +580,38 @@ describe("the desktop's files (display calls files, places, watchFiles, openFile
     await box.exec('rm -rf /root/deep /root/deep-copy');
   });
 
+  // Found in review (11-28): a directory mounted twice (or it and a directory in it), its folder moved into its own
+  // subdirectory by the other mount's path: copied into itself, then removed where it was, with the copy in it: all lost.
+  it('a directory goes neither into itself nor into what it holds by the path of another mount of it', async () => {
+    const disk = mkdtempSync(join(tmpdir(), 'h5box-shellfiles-twice-'));
+    const walk = (d: string, p = ''): string[] => readdirSync(join(d, p), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? [`${p}${e.name}/`, ...walk(d, `${p}${e.name}/`)] : [`${p}${e.name} ${readFileSync(join(d, p, e.name), 'utf8')}`])).sort();
+    const mounts = ['/mnt/twice-a', '/mnt/twice-b', '/mnt/twice-proj'];
+    try {
+      mkdirSync(join(disk, 'proj', 'sub'), { recursive: true });
+      writeFileSync(join(disk, 'proj', 'a.txt'), 'a');
+      writeFileSync(join(disk, 'proj', 'sub', 'b.txt'), 'b');
+      const whole = walk(disk);
+      await box.mount(mounts[0], { type: 'directory', handle: fakeDirHandle(disk) }, { writable: 'always', git: false });
+      await box.mount(mounts[1], { type: 'directory', handle: fakeDirHandle(disk) }, { writable: 'always', git: false });
+      await box.mount(mounts[2], { type: 'directory', handle: fakeDirHandle(join(disk, 'proj')) }, { writable: 'always', git: false });
+      const files = direct();
+      const ops = new Ops(files, () => {});
+      for (const dest of ['/mnt/twice-b/proj', '/mnt/twice-b/proj/sub', '/mnt/twice-proj', '/mnt/twice-proj/sub']) {
+        for (const how of ['move', 'copy'] as const) {
+          const t = await ended(ops.transfer([{ path: '/mnt/twice-a/proj', tree: true }], dest, how));
+          assert.deepEqual([t.state, t.code, t.made], ['failed', 'EINVAL', []], `${how} into ${dest}`);
+          assert.deepEqual(walk(disk), whole, `${how} into ${dest}: nothing made, nothing gone`);
+        }
+      }
+      // Its file moved to the directory it is in by the other mount's path: nothing to do.
+      const t = await ended(ops.transfer([{ path: '/mnt/twice-a/proj/a.txt', tree: false }], '/mnt/twice-proj', 'move'));
+      assert.deepEqual([t.state, t.made, walk(disk)], ['done', [], whole]);
+    } finally {
+      for (const m of mounts) await box.unmount(m).catch(() => {});
+      rmSync(disk, { recursive: true, force: true });
+    }
+  });
+
   it('a directory of 5000 entries on a mount lists whole, with a Restart at every check; one of more than 10 000 is cut at 10 000', async () => {
     await attach();
     const disk = mkdtempSync(join(tmpdir(), 'h5box-shellfiles-many-'));

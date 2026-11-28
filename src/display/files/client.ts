@@ -34,8 +34,8 @@ export interface Files {
   list(path: string, after?: string): Promise<FileEntry[]>;
   /** What `path` is, a symbolic link followed. */
   stat(path: string): Promise<FileEntry>;
-  /** Where `path` leads: itself, with every symbolic link on the way followed. */
-  real(path: string): Promise<string>;
+  /** How far below directory `dir` the directory `path` is (0: it is `dir`, -1: not below it): by what they are, whatever the paths to them. */
+  within(path: string, dir: string): Promise<number>;
   /** Whether what is in directory `path` can be changed (not on a read-only file system, nor a mount that needs a grant). */
   writable(path: string): Promise<boolean>;
   /** At most `length` bytes (CHUNK at most) from `offset`. */
@@ -65,7 +65,7 @@ export function boxFiles(call: DisplayCall, page = LIST_MAX): Files {
     page,
     list: (path, after) => files('list', path, { after, limit: page }),
     stat: (path) => files('stat', path),
-    real: (path) => files('real', path),
+    within: (path, dir) => files('within', path, dir),
     writable: (path) => files('writable', path),
     read: (path, offset, length) => files('read', path, { offset, length }),
     async blob(path, type = '', progress) {

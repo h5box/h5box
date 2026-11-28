@@ -249,12 +249,11 @@ export class Ops {
   transfer(sources: Source[], dest: string, how: 'copy' | 'move', gone?: (path: string) => void): Task {
     const touched = new Set([dest]);
     return this.run(how, nameOf(sources[0]?.path ?? ''), sources.length, dest, touched, async (t, check) => {
-      // Where things really are, whatever symbolic links their paths go through: a directory goes neither into itself
-      // nor into what it holds, and what is moved to the directory it is in stays as it is.
-      const there = await this.files.real(dest);
-      const reals = new Map<string, string>();
-      const real = async (dir: string): Promise<string> => reals.get(dir) ?? (reals.set(dir, await this.files.real(dir)), reals.get(dir)!);
-      for (const s of sources) if (s.tree && within(there, join(await real(dirOf(s.path)), nameOf(s.path)))) throw failure('EINVAL', `${dest} is inside ${s.path}`);
+      // By what the directories are, whatever links or mounts their paths go through: a directory goes neither into
+      // itself nor into what it holds, and what is moved to the directory it is in stays as it is.
+      const below = new Map<string, number>();
+      const depth = async (dir: string): Promise<number> => below.get(dir) ?? (below.set(dir, await this.files.within(dest, dir)), below.get(dir)!);
+      for (const s of sources) if (s.tree && (await depth(s.path)) >= 0) throw failure('EINVAL', `${dest} is inside ${s.path}`);
       const taken = await this.names(dest);
       const removable = new Map<string, boolean>();
       // What a move cannot rename is copied (planned first, so that the count is there before the first file).
@@ -265,7 +264,7 @@ export class Ops {
         if (how === 'move') {
           touched.add(from);
           try {
-            if ((await real(from)) !== there) t.made.push(await this.fresh(dest, nameOf(s.path), s.tree, taken, (to) => this.files.rename(s.path, to)));
+            if ((await depth(from)) !== 0) t.made.push(await this.fresh(dest, nameOf(s.path), s.tree, taken, (to) => this.files.rename(s.path, to)));
             t.finished++;
             gone?.(s.path);
             continue;
