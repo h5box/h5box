@@ -302,6 +302,14 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
       await window.box.display.apps();
       await window.box.symlink('/usr/share/applications/lang.desktop', '/root/Desktop/lang.desktop');
     });
+    // While a desktop watches them, apps() and launch() see new entries only once the registry has read again (it
+    // settles first): launching before that is ENOENT.
+    const ids = ['lang.desktop', '/root/Desktop/lang.desktop'];
+    for (const end = performance.now() + 30000; ; await p.waitForTimeout(30)) {
+      const have = await p.evaluate(async (ids) => (await window.box.display.apps()).filter((a) => ids.includes(a.id)).length, ids);
+      if (have === ids.length) break;
+      if (performance.now() > end) throw new Error(`${label}: the registry has no ${ids.join(', ')} after 30 s`);
+    }
     const readLang = async (what) => {
       for (const end = performance.now() + 30000; performance.now() < end; await p.waitForTimeout(30)) {
         const text = await p.evaluate(() => window.box.readFile('/tmp/lang', 'utf-8').catch(() => null));
