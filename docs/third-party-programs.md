@@ -1,13 +1,13 @@
 # release 附带的程序包：组件清单
 
-程序包随 v0.5.0 的 release 附带（2026-11-24 发布，UTC）：相对 v0.4.0 换了 `ffmpeg.wasm`（加 OSS 输出）与 `node.jsexe`（发版回归在 070b214 的树上生成的那份），加了图形界面的 17 个程序与数据包、21 个桌面文件（见“v0.5.0 相对 v0.4.0 的改动”），别的逐字节相同。v0.4.0 的相对 v0.3.0 换了 `python3.wasm`、`python3-lib.tar.gz`、`tzdata.tar.gz`、`zip.wasm`、`unzip.wasm`（重编）与 `node.jsexe`（发版回归在 6aa95a0 的树上生成的那份），加了 `wheels/` 的 23 个 wheel，别的文件逐字节相同（v0.3.0 的相对 v0.1.0 换了 `unzip.wasm`、`ffmpeg.wasm` 与 `node.jsexe`；0.2.0 沿用 0.1.0 的，没有重编）。
+程序包随 v0.6.0 的 release 附带（2026-11-28 07:43 发布，东八）：相对 v0.5.0 换了 `busybox.wasm`（显示中文）、`bash.wasm`（多打 `bash-wait-for-sigint.patch`）、`wgpu-rs-triangle.wasm`（sc1 上重编）与 `node.jsexe`（发版回归在 b349dd4 的树上生成的那份），加了 31 个文件：WordCraft、GridCraft（各两个程序、桌面条目与图标）、办公字体层 `fonts-office.tar.gz`、eframe 的四个示例（带桌面条目与图标）、wgpu 的三个新示例（其中两个带桌面条目与图标）、`wl-copy`、`wl-paste` 与 `node-amaro.js`，共 146 个文件（见“v0.6.0 相对 v0.5.0 的改动”），别的逐字节相同。v0.5.0 的相对 v0.4.0 换了 `ffmpeg.wasm`（加 OSS 输出）与 `node.jsexe`（发版回归在 070b214 的树上生成的那份），加了图形界面的 17 个程序与数据包、21 个桌面文件（见“v0.5.0 相对 v0.4.0 的改动”）。v0.4.0 的相对 v0.3.0 换了 `python3.wasm`、`python3-lib.tar.gz`、`tzdata.tar.gz`、`zip.wasm`、`unzip.wasm`（重编）与 `node.jsexe`（发版回归在 6aa95a0 的树上生成的那份），加了 `wheels/` 的 23 个 wheel，别的文件逐字节相同（v0.3.0 的相对 v0.1.0 换了 `unzip.wasm`、`ffmpeg.wasm` 与 `node.jsexe`；0.2.0 沿用 0.1.0 的，没有重编）。
 
-v0.5.0 的 GitHub release 只带程序包；它的对应源码附件 `h5box-apps-0.5.0-source.tar` 目前不随 release 发布，留在出附件的机器上（所有者 2026-11-25 定，仍是内部版本）。v0.4.0 的 GitHub release 带两个附件：`h5box-apps-<版本>.tar.gz`（`demo/apps/` 的预编译程序，装法见 [README](../README.md)）与 `h5box-apps-<版本>-source.tar`（对应源码；v0.1.0、v0.3.0 的附件仍在各自的 release 里）。下表由 0.4.0 附件里的 `THIRD-PARTY.md` 生成；完整的组件表（上游地址、源码包与 sha256、补丁、许可文件）和构建记录以附件为准。这些程序不入库，也不在浏览器 bundle 里（见 [NOTICE](../NOTICE)）。
+v0.5.0 的 GitHub release 只带程序包；它的对应源码附件 `h5box-apps-0.5.0-source.tar` 目前不随 release 发布，留在出附件的机器上（所有者 2026-11-25 定，仍是内部版本）。v0.6.0 照此：GitHub release 带 dist 发布件与程序包，对应源码附件 `h5box-apps-0.6.0-source.tar` 没有上传，留在工作站 `w48-rel060/out-1`。v0.4.0 的 GitHub release 带两个附件：`h5box-apps-<版本>.tar.gz`（`demo/apps/` 的预编译程序，装法见 [README](../README.md)）与 `h5box-apps-<版本>-source.tar`（对应源码；v0.1.0、v0.3.0 的附件仍在各自的 release 里）。下表由 0.6.0 附件里的 `THIRD-PARTY.md` 生成（图形界面的程序见后面各节）；完整的组件表（上游地址、源码包与 sha256、补丁、许可文件）和构建记录以附件为准。这些程序不入库，也不在浏览器 bundle 里（见 [NOTICE](../NOTICE)）。
 
 | 文件 | 组件与版本 | 许可 | 构建时的提交 |
 | --- | --- | --- | --- |
-| `busybox.wasm` | BusyBox 1.36.1 | GPL-2.0-only | 58df833 |
-| `bash.wasm` | GNU Bash 5.3 + 官方补丁 001–020 | GPL-3.0-or-later | 7651796 |
+| `busybox.wasm` | BusyBox 1.36.1（打开 Unicode） | GPL-2.0-only | 875eca2 |
+| `bash.wasm` | GNU Bash 5.3 + 官方补丁 001–020、h5box 的 `bash-wait-for-sigint.patch` | GPL-3.0-or-later | 4ea7cdc |
 | `git.wasm` | Git 2.56.1；链 zlib | GPL-2.0-only | b5159b4 |
 | `git-remote-http.wasm` | Git 2.56.1；链 curl / libcurl、Mbed TLS、nghttp2、zlib、Expat | GPL-2.0-only | b5159b4 |
 | `curl.wasm` | curl / libcurl 8.23.0；链 Mbed TLS、nghttp2、zlib | curl | b5159b4 |
@@ -16,9 +16,9 @@ v0.5.0 的 GitHub release 只带程序包；它的对应源码附件 `h5box-apps
 | `python3.wasm`、`python3-lib.tar.gz` | CPython 3.14.10；链 OpenSSL、SQLite、zlib、bzip2 的 libbz2、XZ Utils 的 liblzma、Zstandard 的 libzstd | PSF-2.0 | 25fccdd |
 | `sqlite3.wasm` | SQLite 3.54.1；链 linenoise | blessing | 1578a8d |
 | `node-native.wasmlib` | h5box 的原生库；链 Mbed TLS、Brotli、Zstandard、nghttp2、SQLite | Apache-2.0 | 1578a8d |
-| `node.jsexe` | h5box 的 Node.js 运行时；含 Node.js 26.13.1 的 lib/ 与 acorn、minimatch、undici，emnapi、@noble、pako | Apache-2.0（所含部分 MIT 等） | 6aa95a0 |
-| `node-amaro.js` | Node.js 运行时擦 TypeScript 类型的内置模块（下一个发版起，可选，只有直接跑 `.ts` 才要）：Node.js 26.13.1 的 amaro 1.1.11（MIT），内含 swc 的 `@swc/wasm-typescript` 1.15.43（Apache-2.0）；两者的许可原文在文件头 | MIT、Apache-2.0 | — |
-| `npm.tar.gz` | npm 11.20.0 | Artistic-2.0 | 6aa95a0 |
+| `node.jsexe` | h5box 的 Node.js 运行时；含 Node.js 26.13.1 的 lib/ 与 acorn、minimatch、undici，emnapi、@noble、pako | Apache-2.0（所含部分 MIT 等） | b349dd4 |
+| `node-amaro.js` | Node.js 运行时擦 TypeScript 类型的内置模块（0.6.0 起，可选，只有直接跑 `.ts` 才要）：Node.js 26.13.1 的 amaro 1.1.11（MIT），内含 swc 的 `@swc/wasm-typescript` 1.15.43（Apache-2.0）；两者的许可原文在文件头 | MIT、Apache-2.0 | b349dd4 |
+| `npm.tar.gz` | npm 11.20.0 | Artistic-2.0 | b349dd4 |
 | `ffmpeg.wasm` | FFmpeg 9.0.2；链 OpenH264、libvpx、Opus、libogg、libvorbis、LAME、libwebp、dav1d、zlib、LLVM 的 libc++、libc++abi | LGPL-2.1-or-later | 3582087（见下） |
 | `coreutils.wasm` | GNU coreutils 9.12 | GPL-3.0-or-later | ff4f2ae |
 | `grep.wasm` | GNU grep 3.12；链 PCRE2 | GPL-3.0-or-later | ff4f2ae |
@@ -414,7 +414,9 @@ sha256 `b43a248e07908f23ddfb72e669b2656e96c36fd8cb34e7c8db444b339c874710`）：=
   `LICENSES/` 的目录：`THIRD-PARTY.md.in` 已加这 21 个文件的行（`foot.desktop` 归 foot；`foot.svg`、`foot.png` 与示例的 18 个归 h5box）。
 - NOTICE 已写明（接在 foot 那一段后）：`foot.desktop` 是 MIT、原样；旁边的图标是 h5box 自己画的，foot 自己的图标不在程序包里。
 
-## 下一个带程序包的版本要加的（未发布）
+## v0.6.0 相对 v0.5.0 的改动
+
+v0.6.0（2026-11-28 发布，东八）的程序包是它的发版回归所用的那份（`w10/apps-sc1g.tgz`）加回归构建的 `node.jsexe`、`node-amaro.js`；下面各节按做的先后写，当时说的工作站上的包都已随 v0.6.0 发出。
 
 wgpu 的自定义后端（[webgpu.md](webgpu.md)“Rust：wgpu”）的程序，在工作站的程序包
 `w10/apps-wgrs.tgz` 里（= `apps-egui.tgz` 加下表的新文件、换 `wgpu-rs-triangle.wasm`）：在工作站上用 82e8dfa（程序的
@@ -713,9 +715,9 @@ RELEASE_OUT=<出附件的目录> RELEASE_PREV=<上一个带程序包的 release 
   （名字、提交、`Cargo.lock` 的路径；`wheels/<名字>.crates.txt` 是构建输出的链接清单），包里没有许可文件的 crate 要有 `crate-licence` 行（从它仓库里
   `.cargo_vcs_info.json` 所记的那个提交取的许可文件与 sha256，放在 `dl/<crate>-<版本>/`；没点名的照旧让 `stage.sh` 失败）；`THIRD-PARTY.md.in` 加“文件”“组件”“构建记录”的行
   （`check.sh` 也核对“组件”里写的每个 `upstream/` 路径与 sha256 在源码附件里）。
-- 现在的内容是 v0.5.0 之后那一版的：在 v0.5.0 的 `stage/` 与它旁边的 `archive/` 上（`RELEASE_PREV_VERSION` 默认 0.5.0；上一版
+- 现在的内容是 v0.6.0 的：在 v0.5.0 的 `stage/` 与它旁边的 `archive/` 上（`RELEASE_PREV_VERSION` 默认 0.5.0；上一版
   omit 行略去的源码在它的 `archive/`，`stage.sh` 同样硬链接进来再按 omit 行移进这一版的 `archive/`），程序包 `w10/apps-sc1g.tgz`；
-  `NODE_COMMIT`、`NODE_SHA256` 仍是 0.5.0 的，发版当天改。v0.5.0 的两个附件由 ab224a2 的这几个脚本出（在 v0.4.0 的 `stage/` 上，
+  `node.jsexe` 取 b349dd4 的发版回归生成的那份；附件在工作站 `w48-rel060/out-1`（日期 2026-11-27，出两遍逐字节相同）。v0.5.0 的两个附件由 ab224a2 的这几个脚本出（在 v0.4.0 的 `stage/` 上，
   程序包 `apps-dk1b.tgz`），v0.4.0 的由 0b24a77 的，v0.3.0 的由 ebf2525 的（拿 v0.1.0 的 `stage/` 重跑与 release 上的逐字节相同）。
 - 预演（工作站 `w48-rel-dry-1/`，2026-11-28，版本号 0.6.0 只作标记；`RELEASE_PREV` 是 v0.5.0 的 `stage/`，程序包 `apps-sc1g.tgz`，`node/` 取
   9a55f01 那轮回归缓存的三个文件）：按 v0.5.0 时的脚本，`stage.sh` 先停在上一版 `archive/` 里的源码（numpy 等）、再停在 GridCraft 的
@@ -803,4 +805,5 @@ RELEASE_OUT=<出附件的目录> RELEASE_PREV=<上一个带程序包的 release 
   4. `check.sh` 打出 `CHECK-DONE`（它要 `RELEASE_PREV`：上一版源码附件的每个文件不在这一版里就要在 `archive/`）；release 的 `SHA256SUMS`
      是 `pack:dist` 的那份后接传上去的附件各一行。目前仍是内部版本：源码附件照常出、核对，但不传 release，留在出附件的机器上
      （所有者 2026-11-25 定），它的 sha256 记在同一目录。`$RELEASE_OUT/archive/`（不附的源码与它的 `SHA256SUMS`）留在出附件的机器上，不上传。
+     `README-bin.md.in` 把“这一版是内部版本，源码附件没有随 release 上传”写死在模板里：公开发布（源码附件随 release 上传）之前要把这句改回去。
   5. 发布之后：本页上面的表按新附件的 `THIRD-PARTY.md` 更新，“相对上一版的改动”一节改写成已发布的说明。

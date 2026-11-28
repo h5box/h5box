@@ -582,7 +582,7 @@ object-src 'none'; base-uri 'none'; form-action 'none'
 
 - `frame.html`：`Cross-Origin-Embedder-Policy: require-corp`、`Cross-Origin-Resource-Policy: cross-origin`（嵌入页面的 COEP 要求跨源嵌入的文档声明允许）、`Document-Isolation-Policy: isolate-and-require-corp`。DIP 的取值与 COEP 对应：`require-corp` 对 `isolate-and-require-corp`，`credentialless` 对 `isolate-and-credentialless`（两个都实测隔离）。只带 DIP 不带 COEP 的 frame 在不隔离的页面里也隔离，但隔离的页面（COEP）不加载它（实测无回音），所以 COEP 照发。建议再加 `Content-Security-Policy: frame-ancestors <嵌入方的源>`，限定谁能嵌入（只能用头，meta 不支持）。COOP 对 iframe 无效。
 - 嵌入页面：隔离（COOP + COEP）时两条路都通；不隔离时只有支持 DIP 的浏览器里通，别的浏览器里 `boot()` 当即以 `EOPNOTSUPP` 拒绝（嵌入方可以据此降级）。有 CSP 的话 `frame-src` 要放行 frame 的源（不放行时 `boot()` 当即以 `EACCES` 拒绝）；Permissions-Policy 禁 `cross-origin-isolated` 只挡得住第二条路。
-- iframe（`boot()` 自己建）：`allow="cross-origin-isolated"`：第二条路要它，这个权限默认只给同源的 frame，必须委派；第一条路不看它。`sandbox="allow-scripts allow-same-origin allow-downloads"`：frame 要它的源（存储、SW）和脚本，另放行下载，别的都不给（弹窗、导航顶层页面、表单）。放行下载意味着盒里的页面（应用包如文件管理器、网页窗口里的页面）能发起下载，由浏览器自己的下载提示把关：这是项目所有者 11-27 定的取舍（不做开关）。对跨源的 frame，这两个标志合用并不能让它摘掉沙箱。
+- iframe（`boot()` 自己建）：`allow="cross-origin-isolated"`：第二条路要它，这个权限默认只给同源的 frame，必须委派；第一条路不看它。`sandbox="allow-scripts allow-same-origin allow-downloads"`：frame 要它的源（存储、SW）和脚本，另放行下载，别的都不给（弹窗、导航顶层页面、表单）。放行下载意味着盒里的页面（应用包如文件管理器、网页窗口里的页面）能发起下载，不经用户手势也能下（Chromium 153 里实测，见 [status.md](status.md) 的已知限制）：这是项目所有者 11-27 定的取舍（不做开关）。对跨源的 frame，这两个标志合用并不能让它摘掉沙箱。
 - **嵌入方按需开放的浏览器能力**：`boot({ frame: { url, allow: [...] } })`（`FrameOptions.allow`，类型 `FrameCapability[]`）。不给时 iframe 的两个属性与上一条逐字相同；给了时按下表加，次序固定（与给的次序无关，重复的只加一次）；不认识的名字（含 `undefined`、空位、不是数组）在建 iframe 之前以 `EINVAL` 拒绝，不默默忽略。映射是纯函数 `frameAttributes()`（`src/api/frame.ts`）。
 
   | 能力 | 加在哪里 | 开了之后谁用 |
