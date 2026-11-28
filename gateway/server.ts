@@ -114,6 +114,14 @@ export interface Gateway {
  */
 export const MAX_MESSAGE = 5 + 0xffff;
 
+/**
+ * Bytes a WebSocket may have waiting to go out to its client before its streams stop reading their destinations (until
+ * half is out): the library's 32 MiB let a client that reads nothing make the gateway hold 32 MiB per WebSocket, 8 GiB
+ * with the default limits. 2 MiB keeps a stream at 40 MB/s over a 50 ms round trip (the buffer, not the network, is
+ * then the bound), and the gateway at 512 MiB at most with the default limits.
+ */
+export const SEND_BUFFER = 2 * 1024 * 1024;
+
 /** The settings of the running gateway: the library's options are process-wide. */
 let running: string | null = null;
 
@@ -420,6 +428,7 @@ class GatewayConnection extends wisp.ServerConnection {
 
   constructor(ws: WebSocket, path: string, options: wisp.ConnectionOptions, udp: UdpPolicy, hosts: HostPolicy, client: string) {
     super(ws, path, options);
+    this.ws.send_buffer_size = SEND_BUFFER;
     this.udp = udp;
     this.hosts = hosts;
     this.client = client;

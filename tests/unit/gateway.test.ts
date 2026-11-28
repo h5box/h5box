@@ -8,7 +8,7 @@ import { connect as tcpConnect, createServer, type AddressInfo, type Server, typ
 import type { Duplex } from 'node:stream';
 import { after, before, describe, it } from 'node:test';
 import { WebSocket } from 'ws';
-import { MAX_MESSAGE, startGateway, type Gateway } from '../../gateway/server.ts';
+import { MAX_MESSAGE, SEND_BUFFER, startGateway, type Gateway } from '../../gateway/server.ts';
 import { NetSet, PortSet } from '../../src/node/netpolicy.ts';
 import {
   WISP_CLOSE,
@@ -308,6 +308,44 @@ describe('gateway: connections that have not asked for a WebSocket yet', () => {
     const ok = new Client(gw.url, undefined, '127.0.0.4');
     await ok.ready();
     ok.ws.close();
+  });
+});
+
+describe('gateway: a client that does not read', () => {
+  it('holds at most about SEND_BUFFER per WebSocket for it, however fast its streams send', async () => {
+    const chunk = Buffer.alloc(1024 * 1024);
+    const fast = createServer((s) => {
+      s.on('error', () => {});
+      const pump = (): void => {
+        while (!s.destroyed && s.write(chunk));
+      };
+      s.on('drain', pump);
+      pump();
+    });
+    await new Promise<void>((r) => fast.listen(0, '127.0.0.1', r));
+    const gw = await startGateway({ port: 0, token: 'tok', allowPrivate: true });
+    const clients: Client[] = [];
+    try {
+      const before = process.memoryUsage().arrayBuffers;
+      for (let i = 0; i < 4; i++) {
+        const c = new Client(gw.url);
+        await c.ready();
+        c.connect(1, '127.0.0.1', (fast.address() as AddressInfo).port);
+        c.ws.pause();
+        clients.push(c);
+      }
+      // Until what the gateway holds stops growing.
+      let last = -1;
+      for (let held = 0; held !== last; await new Promise((r) => setTimeout(r, 500))) [last, held] = [held, process.memoryUsage().arrayBuffers - before];
+      const held = process.memoryUsage().arrayBuffers - before;
+      // Without the bound, the library's 32 MiB each (140 MiB measured); with it, SEND_BUFFER and what goes past the
+      // check (the destination's reads, garbage not yet collected): 25 MiB measured.
+      assert.ok(held < 16 * SEND_BUFFER, `${(held / 2 ** 20).toFixed(1)} MiB held`);
+    } finally {
+      for (const c of clients) c.ws.terminate();
+      await gw.close();
+      fast.close();
+    }
   });
 });
 
