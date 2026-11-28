@@ -12,14 +12,16 @@ import { entriesOf } from '../page-drop.ts';
 import type { DisplayCall } from '../page.ts';
 import { boxFiles, codeOf, dirOf, nameOf, within, type Files } from './client.ts';
 import { DESKTOP as DESKTOP_ICON, DRIVE, FOLDER, HOME as HOME_ICON, KIND_ICONS, MORE, ROOT } from './icons.ts';
-import { Dirs, itemsOf, sorted, type Item, type Listing } from './model.ts';
+import { Dirs, itemsOf, sorted, sourceOf, type Item, type Listing } from './model.ts';
 import { appFor, clipPaths, previewOf, typeOf } from './open.ts';
 import { Ops, type Clip, type Incoming, type Source, type Task } from './ops.ts';
+import { BIN } from '../home.ts';
+import { Trash } from './trash.ts';
 import { createView, type View, type ViewHost } from './view.ts';
 import { fileWords, fill, type FileWords } from './words.ts';
 
 /** An entry of a menu (null: a line between two groups); `items`: it opens another menu beside it; `picture`: shown before its word (an application's). */
-export type MenuItem = { label: string; hint?: string; title?: string; picture?: HTMLElement; strong?: boolean; disabled?: boolean; checked?: boolean; run?: () => void; items?: MenuItem[] } | null;
+export type MenuItem = { label: string; hint?: string; title?: string; picture?: HTMLElement; strong?: boolean; disabled?: boolean; checked?: boolean; run?: (ev: MouseEvent) => void; items?: MenuItem[] } | null;
 /** How a menu opens: `cls`, a class of its own (the launcher's look); `on`: the entry the keyboard starts on (none by default: a key moves there); `closed` hears when it goes. */
 export interface MenuOptions {
   cls?: string;
@@ -59,14 +61,17 @@ export interface FileShell {
   readonly dirs: Dirs;
   readonly ops: Ops;
   readonly clip: Clip;
+  readonly trash: Trash;
   readonly home: string;
   readonly desktop: string;
   /** The views there are (the desktop's, each file window's). */
   readonly views: Set<View>;
   /** The applications changed (the desktop read them again). */
   appsChanged(): void;
-  /** The places: the home directory, the desktop, what the embedder mounted; `onPlaces` hears when they change. */
+  /** The places: the home directory, the desktop, what the embedder mounted; `onPlaces` hears when they change, and when the system icons do. */
   places(): readonly FilePlace[];
+  /** The system icons, as items (the desktop's first). */
+  system(): Item[];
   onPlaces(listener: () => void): () => void;
   /** The display's word (ToPage places): read them again. */
   placesChanged(): void;
@@ -226,6 +231,7 @@ export function createFileShell(h: FileShellHost): FileShell {
   const dirs = new Dirs(files, (list) => void h.call('watchFiles', list).catch(() => {}));
   const ops = new Ops(files, (list) => dirs.changed(list));
   const clip = ops.clip;
+  const trash = new Trash({ files, ops, dirs, words, confirm: (...a) => confirm(...a), say: (text) => h.say(text), open: () => shell.openWindow(BIN), changed: () => tellPlaces() });
   const views = new Set<View>();
   /** Names in order: as the language sorts them, numbers in them by value. */
   const collator = new Intl.Collator(h.lang, { numeric: true, sensitivity: 'base' });
@@ -255,21 +261,26 @@ export function createFileShell(h: FileShellHost): FileShell {
     { path: h.desktop, name: '', kind: 'desktop', readOnly: false, granted: false },
   ];
   const placeHeard = new Set<() => void>();
+  const tellPlaces = (): void => {
+    for (const l of [...placeHeard]) l();
+  };
   let asked = 0;
   const placesChanged = (): void => {
+    // The first word: the desktop's files may be asked for from now on (the trash's icon is watched).
+    trash.start();
     const n = ++asked;
     (h.call('places') as Promise<FilePlace[]>).then(
       (list) => {
         if (n !== asked) return;
         places = list;
-        for (const l of [...placeHeard]) l();
+        tellPlaces();
       },
       () => {},
     );
   };
   const name = (path: string): string => {
     const p = places.find((x) => x.path === path);
-    return p?.kind === 'home' ? words.home : p?.kind === 'desktop' ? words.desktop : path === '/' ? words.root : p?.name || nameOf(path);
+    return path === BIN ? words.trash.name : p?.kind === 'home' ? words.home : p?.kind === 'desktop' ? words.desktop : path === '/' ? words.root : p?.name || nameOf(path);
   };
 
   const picture = (item: Item, css: number): HTMLImageElement => {
@@ -279,7 +290,7 @@ export function createFileShell(h: FileShellHost): FileShell {
     i.width = i.height = css;
     i.draggable = false;
     const kind = item.place?.kind;
-    i.src = item.more !== undefined ? MORE : kind === 'mount' ? DRIVE : kind === 'home' ? HOME_ICON : kind === 'desktop' ? DESKTOP_ICON : item.path === '/' ? ROOT : item.dir ? FOLDER : KIND_ICONS[typeOf(item.name).kind];
+    i.src = item.system ? item.system.icon : item.more !== undefined ? MORE : kind === 'mount' ? DRIVE : kind === 'home' ? HOME_ICON : kind === 'desktop' ? DESKTOP_ICON : item.path === '/' ? ROOT : item.dir ? FOLDER : KIND_ICONS[typeOf(item.name).kind];
     return i;
   };
 
@@ -349,7 +360,7 @@ export function createFileShell(h: FileShellHost): FileShell {
           // A click that is a key's (Enter, the space bar) has no place.
           if (item.items) return into(ev.detail === 0);
           close(true);
-          item.run?.();
+          item.run?.(ev);
         });
         b.addEventListener('pointerenter', () => {
           if (item.items) into(false);
@@ -509,7 +520,7 @@ export function createFileShell(h: FileShellHost): FileShell {
       stack();
     }
     const dir = t.dest === undefined ? '' : name(t.dest);
-    const titles = { copy: words.copying, move: words.moving, delete: words.deleting, upload: words.uploading, download: words.downloading };
+    const titles = { copy: words.copying, move: words.moving, delete: words.deleting, upload: words.uploading, download: words.downloading, restore: words.trash.restoring };
     c.title.textContent = fill(titles[t.kind], { n: t.count, dir });
     if (t.state === 'running') {
       c.note.textContent = t.total ? fill(words.progress, { n: Math.min(t.total, t.done + 1), total: t.total, name: t.current }) : words.counting;
@@ -570,7 +581,7 @@ export function createFileShell(h: FileShellHost): FileShell {
   };
   const devs = new Map<string, number>();
   const drag = (ev: PointerEvent, from: HTMLElement, items: Item[]): void => {
-    const sources: Source[] = items.map((i) => ({ path: i.path, tree: i.entry!.type === 'directory' }));
+    const sources: Source[] = items.map(sourceOf);
     const dev = items[0].entry!.dev;
     const ghost = el('div', 'f-ghost');
     const tip = el('span');
@@ -590,7 +601,8 @@ export function createFileShell(h: FileShellHost): FileShell {
         // On one file system a move, onto another a copy; Ctrl copies, Shift moves. Which it is where the directory's file
         // system is not known yet is not guessed (a move said, and a copy made, or the other way round): it is asked.
         const there = dirs.devOf(d.dir) ?? devs.get(d.dir);
-        const how = ctrl ? 'copy' : shift || there === dev ? 'move' : there === undefined ? null : 'copy';
+        // Into the trash, whatever the file system: deleted (Shift: for good, asked first).
+        const how = d.dir === BIN ? 'move' : ctrl ? 'copy' : shift || there === dev ? 'move' : there === undefined ? null : 'copy';
         if (how === null) asking = files.stat(d.dir).then((e) => (devs.set(d.dir, e.dev), ghost.isConnected && update()), () => {});
         // Moved to where it is: nothing to do.
         else if (how === 'copy' || !sources.every((s) => dirOf(s.path) === d.dir)) target = { dir: d.dir, how };
@@ -619,6 +631,7 @@ export function createFileShell(h: FileShellHost): FileShell {
       const t = target;
       end();
       if (!t) return;
+      if (t.dir === BIN) return void trash.remove(items, shift).catch(fail);
       const task = ops.transfer(sources, t.dir, t.how);
       void task.over.then(() => {
         for (const v of views) if (v.host.dir() === t.dir && task.made.length) v.select(task.made);
@@ -722,11 +735,13 @@ export function createFileShell(h: FileShellHost): FileShell {
     dirs,
     ops,
     clip,
+    trash,
     home: h.home,
     desktop: h.desktop,
     views,
     appsChanged,
     places: () => places,
+    system: () => [trash.icon].map((s): Item => ({ path: s.path, name: s.name, dir: s.drop, system: s })),
     onPlaces(listener) {
       placeHeard.add(listener);
       return () => void placeHeard.delete(listener);
@@ -745,7 +760,8 @@ export function createFileShell(h: FileShellHost): FileShell {
     open(items, enter) {
       let went = false;
       for (const item of items) {
-        if (item.more !== undefined) shell.openWindow(dirOf(item.path));
+        if (item.system) item.system.open();
+        else if (item.more !== undefined) shell.openWindow(dirOf(item.path));
         else if (item.dir) {
           if (enter && !went) enter(item.path);
           else shell.openWindow(item.path);
@@ -767,7 +783,8 @@ export function createFileShell(h: FileShellHost): FileShell {
     presses: () => presses,
     why,
     drag,
-    dropZone: (ev) => destOf(ev.composedPath()[0])?.zone ?? null,
+    // Nothing from the system goes into the trash.
+    dropZone: (ev) => ((d) => (d && d.dir !== BIN ? d.zone : null))(destOf(ev.composedPath()[0])),
     dropOver,
     dropInto,
     download,
@@ -778,6 +795,7 @@ export function createFileShell(h: FileShellHost): FileShell {
     remove() {
       closeMenu();
       offOps();
+      trash.stop();
       h.root.removeEventListener('pointerdown', pressed, true);
       for (const v of [...views]) v.remove();
       void h.call('watchFiles', []).catch(() => {});

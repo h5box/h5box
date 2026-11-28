@@ -271,7 +271,7 @@ export function createDesktop(h: DesktopHost): Desktop {
     desktop: DESKTOP_DIR,
   });
 
-  // --- the desktop: what ~/Desktop has (launchers as their applications) after the embedder's mounts, down the columns from the top left ---
+  // --- the desktop: the system icons, the embedder's mounts, then what ~/Desktop has (launchers as their applications), down the columns from the top left ---
   const desk = doc.createElement('div');
   desk.className = 'desk';
   h.screen.prepend(desk);
@@ -292,7 +292,7 @@ export function createDesktop(h: DesktopHost): Desktop {
     // The launchers the registry has read and the listing has not (yet): as themselves.
     const rest = apps.filter((a) => a.desktop && !have.has(a.id)).map((a): Item => ({ path: a.id, name: a.name, dir: false, app: a }));
     const mounts = fs.places().filter((p) => p.kind === 'mount').map((p): Item => ({ path: p.path, name: p.name, dir: true, place: p }));
-    deskView.show(fs.sort([...mounts, ...listed, ...rest]));
+    deskView.show(fs.sort([...fs.system(), ...mounts, ...listed, ...rest]));
   };
   /** Ends the watch of ~/Desktop, which starts once the display is attached (attached()): its files are a desktop's to ask for. */
   let offDesk = (): void => {};

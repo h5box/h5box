@@ -136,9 +136,11 @@ export class PageFiles {
       }
       case 'stat':
         return this.entry(pathArg('path', args[0]), true);
-      case 'mkdir':
-        await this.mkdir(pathArg('path', args[0]), flag(options(args[1]), 'recursive'));
+      case 'mkdir': {
+        const o = options(args[1]);
+        await this.mkdir(pathArg('path', args[0]), flag(o, 'recursive'), o.mode === undefined ? 0o755 : count('mode', o.mode, 0o7777));
         return undefined;
+      }
       case 'rename':
         await this.rename(pathArg('from', args[0]), pathArg('to', args[1]), flag(options(args[2]), 'exclusive'));
         return undefined;
@@ -334,10 +336,11 @@ export class PageFiles {
     }).catch(() => {});
   }
 
-  async mkdir(path: string, recursive: boolean): Promise<void> {
+  /** `mode`: the last directory's permission bits (those `recursive` makes on the way have 0755). */
+  async mkdir(path: string, recursive: boolean, mode = 0o755): Promise<void> {
     const vfs = this.vfs;
-    const make = (p: string): Promise<void> | null => storageWorkOf(() => vfs.mkdir(this.ctx, this.cred, vfs.root, p, 0o755, null));
-    if (!recursive) return void (await make(path));
+    const make = (p: string, bits = 0o755): Promise<void> | null => storageWorkOf(() => vfs.mkdir(this.ctx, this.cred, vfs.root, p, bits, null));
+    if (!recursive) return void (await make(path, mode));
     // Each part as the VFS resolves it, links followed, as without `recursive` (not "." and ".." taken out first).
     let cur = '';
     for (const name of path.split('/').filter((n) => n !== '')) {
@@ -346,7 +349,7 @@ export class PageFiles {
       try {
         if (vfs.resolveInode(this.ctx, vfs.root, cur, true, null).isDir) continue;
       } catch {
-        await make(cur);
+        await make(cur, cur === path ? mode : 0o755);
         continue;
       }
       throw new KError(E.NOTDIR, `${cur} is not a directory`);

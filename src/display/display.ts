@@ -26,7 +26,7 @@
 // activated; a press anywhere but on its client's surfaces dismisses the grabbing popups, and goes to no one.
 
 import { type AppIcon, type AppInfo, Apps, type AppsOptions, DESKTOP, HOME, type IconOptions, type LaunchOptions } from './apps.ts';
-import { plainPath } from './home.ts';
+import { BIN, plainPath } from './home.ts';
 import { Arbiter, type Operator } from './arbiter.ts';
 import { Client, type ClientHost, type Resource } from './client.ts';
 import { Clipboard, type HostData, hostData, MAX_DATA, textData } from './clipboard.ts';
@@ -3042,15 +3042,17 @@ export class Display implements ClientHost {
   /**
    * A file window of the desktop's (docs/desktop.md 文件窗口) showing directory `path` of the box (the home directory by
    * default): its id. The page's shell draws it (ScreenWindow.files) and says where the user goes in it (FromPage
-   * files). EOPNOTSUPP unless the display is on a page with a desktop; EINVAL for a path that is none; ENOENT, ENOTDIR.
+   * files). EOPNOTSUPP unless the display is on a page with a desktop; EINVAL for a path that is none; ENOENT (not for the
+   * trash's BIN, which shows as the Recycle Bin, empty), ENOTDIR.
    */
   openFiles(path?: unknown): number {
     if (!this.screen?.desktop) throw new DisplayError(EOPNOTSUPP, "file windows are the desktop's: the display is on no page with one (box.display.attach(el, { desktop: true }))");
     if (path !== undefined && path !== null && !filesPath(path)) throw new DisplayError(EINVAL, `openFiles: not an absolute path in the box: ${String(path).slice(0, 80)}`);
     const dir = plainPath(path ?? HOME);
     const st = this.host.boxFiles?.stat(dir);
-    if (!st) throw new DisplayError(ENOENT, `openFiles: no ${dir}`);
-    if (!st.dir) throw new DisplayError(ENOTDIR, `openFiles: ${dir} is not a directory`);
+    // The Recycle Bin is there before its directory is (made when something is first deleted).
+    if (!st && dir !== BIN) throw new DisplayError(ENOENT, `openFiles: no ${dir}`);
+    if (st && !st.dir) throw new DisplayError(ENOTDIR, `openFiles: ${dir} is not a directory`);
     return this.openPage({ files: { path: dir }, address: '', title: dir.slice(dir.lastIndexOf('/') + 1) || '/' }, 'openFiles', FILES_WIDTH, FILES_HEIGHT, false);
   }
 

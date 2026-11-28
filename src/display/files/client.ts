@@ -46,8 +46,8 @@ export interface Files {
   blob(path: string, type?: string, progress?: (bytes: number) => boolean): Promise<Blob | null>;
   /** One piece (CHUNK at most): `how` 'new' makes the file (EEXIST where anything is there), 'append' adds to it. */
   write(path: string, data: Uint8Array, how: 'new' | 'append'): Promise<void>;
-  /** EEXIST where anything is there. */
-  mkdir(path: string): Promise<void>;
+  /** EEXIST where anything is there; `parents`: those not there made on the way (0755), and none where it is a directory. `mode`: its permission bits (0755). */
+  mkdir(path: string, how?: { parents?: boolean; mode?: number }): Promise<void>;
   /** Nothing is replaced: EEXIST where `to` is there. */
   rename(from: string, to: string): Promise<void>;
   /**
@@ -84,7 +84,7 @@ export function boxFiles(call: DisplayCall, page = LIST_MAX): Files {
       }
     },
     write: (path, data, how) => files('write', path, data, how === 'new' ? { exclusive: true } : { append: true }),
-    mkdir: (path) => files('mkdir', path),
+    mkdir: (path, how) => files('mkdir', path, how && { recursive: how.parents, mode: how.mode }),
     rename: (from, to) => files('rename', from, to, { exclusive: true }),
     remove: (path, expect) => files('remove', path, expect ? { expect } : { recursive: true }),
     copy: (from, to, offset, length) => files('copy', from, to, { offset, length }),
