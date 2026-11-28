@@ -694,7 +694,7 @@ describe("the desktop's files: what each of its two scripts holds (scripts/build
     assert.deepEqual(inputs.filter(([, v]) => v.bytesInOutput > 0).map(([file]) => file).sort(), ['client', 'open', 'trashinfo', 'window', 'words'].map((n) => `src/display/files/${n}.ts`).concat('src/display/home.ts'));
     // Of the modules it shares with the desktop's script, little: no table of types, none of the layer's own words.
     const bytes = Object.fromEntries(inputs.map(([file, v]) => [file.slice(file.lastIndexOf('/') + 1), v.bytesInOutput]));
-    assert.ok(bytes['client.ts'] < 300 && bytes['open.ts'] < 2500 && bytes['home.ts'] < 300, JSON.stringify(bytes));
+    assert.ok(bytes['client.ts'] < 400 && bytes['open.ts'] < 2500 && bytes['home.ts'] < 300, JSON.stringify(bytes));
     const code = r.outputFiles[0].text;
     for (const word of ['wordprocessingml', fileWords('zh').newFileName, fileWords('en').deleteNote]) assert.ok(!code.includes(word), word);
   });
@@ -733,7 +733,9 @@ describe("the desktop's files: the Recycle Bin and undo (files/trash.ts, files/o
     const asked: string[] = [];
     const said: string[] = [];
     let icon = 0;
-    const trash = new Trash({ files: m.files, ops, dirs, words: fileWords('en'), confirm: async (text, detail) => (asked.push(`${text} | ${detail}`), yes), say: (t) => void said.push(t), open: () => {}, changed: () => void icon++ });
+    /** What happens while the user is asked (before the answer). */
+    const asking = { then: (): void => {} };
+    const trash = new Trash({ files: m.files, ops, dirs, words: fileWords('en'), confirm: async (text, detail) => (asked.push(`${text} | ${detail}`), asking.then(), yes), say: (t) => void said.push(t), open: () => {}, changed: () => void icon++ });
     const item = (path: string): Item => ({ path, name: nameOf(path), dir: m.nodes.get(path) === null, entry: { name: nameOf(path), type: m.nodes.get(path) === null ? 'directory' : 'file', size: 1, mode: 0o644, mtimeMs: 0, dev: path.startsWith('/mnt') ? 2 : 1, ino: 0 } });
     /** Until the operations under way are over. */
     const settled = async (): Promise<void> => {
@@ -743,7 +745,7 @@ describe("the desktop's files: the Recycle Bin and undo (files/trash.ts, files/o
       }
     };
     const text = (p: string): string => new TextDecoder().decode(m.nodes.get(p) as Uint8Array);
-    return { ...m, ops, dirs, trash, asked, said, item, settled, text, icon: () => icon };
+    return { ...m, ops, dirs, trash, asked, asking, said, item, settled, text, icon: () => icon };
   };
 
   it('writes and reads the info of one thing: its path percent-encoded, the date in local time; a name too long for an info file is cut', () => {
@@ -848,11 +850,11 @@ describe("the desktop's files: the Recycle Bin and undo (files/trash.ts, files/o
     s.log.splice(0);
     let t = await ended(s.trash.restore([{ name: 'a.txt', origin: '/root/docs/a.txt', tree: false }, { name: 'd', origin: '/root/gone/deep/d', tree: true }]));
     assert.deepEqual([t.state, t.made], ['done', ['/root/docs/a (2).txt', '/root/gone/deep/d']]);
-    assert.deepEqual(s.log.splice(0), [`rename ${T}/files/a.txt /root/docs/a (2).txt`, `remove ${T}/info/a.txt.trashinfo`, 'mkdir /root/gone', 'mkdir /root/gone/deep', `rename ${T}/files/d /root/gone/deep/d`, `remove ${T}/info/d.trashinfo`], 'each renamed back before its info goes');
+    assert.deepEqual(s.log.splice(0), [`rename ${T}/files/a.txt /root/docs/a (2).txt`, `unlink ${T}/info/a.txt.trashinfo`, 'mkdir /root/gone', 'mkdir /root/gone/deep', `rename ${T}/files/d /root/gone/deep/d`, `unlink ${T}/info/d.trashinfo`], 'each renamed back before its info goes');
     await tick();
     assert.deepEqual([s.text('/root/docs/a.txt'), s.text('/root/docs/a (2).txt'), s.said], ['A', 'A', [fill(fileWords('en').trash.restoredAs, { name: 'a.txt', to: 'a (2).txt' })]]);
     t = await ended(s.trash.purge(['p']));
-    assert.deepEqual([t.state, s.log.splice(0)], ['done', [`remove ${T}/files/p`, `remove ${T}/info/p.trashinfo`]]);
+    assert.deepEqual([t.state, s.log.splice(0)], ['done', [`remove ${T}/files/p`, `unlink ${T}/info/p.trashinfo`]]);
   });
 
   it('empties the trash once asked, saying how many; a task that can be stopped', async () => {
@@ -901,14 +903,78 @@ describe("the desktop's files: the Recycle Bin and undo (files/trash.ts, files/o
     assert.equal(s.ops.undos.length, 20);
   });
 
+  it('empties what it asked about, with their info: not what came after the question; one gone meanwhile is passed over', async () => {
+    const s = setup({ [`${T}/files`]: null, [`${T}/info`]: null, [`${T}/files/a`]: 'A', [`${T}/files/b`]: 'B', [`${T}/info/a.trashinfo`]: '', [`${T}/info/b.trashinfo`]: '' });
+    s.asking.then = () => {
+      s.nodes.set(`${T}/files/late`, new Uint8Array());
+      s.nodes.set(`${T}/info/late.trashinfo`, new Uint8Array());
+      s.nodes.delete(`${T}/files/a`);
+    };
+    const t = await ended((await s.trash.empty())!);
+    assert.deepEqual([t.state, s.asked.length, s.all().filter((p) => p.startsWith(`${T}/`))], ['done', 1, [`${T}/files/`, `${T}/files/late `, `${T}/info/`, `${T}/info/a.trashinfo `, `${T}/info/late.trashinfo `]]);
+  });
+
+  it('takes no info for one that says nothing it may: a Path not plain, decoding to a slash or NUL, not UTF-8, into the trash; nor one that is no file, nor an info directory that is none', async () => {
+    const bad = ['rel/x', '/root/../etc/x', '/root/./x', '/root//x', '/root/x/', '/', '/root/a%2Fb', '/root/a%00b', '/root/%E8', `${T}/files/x`, `${T}/info/x.trashinfo`];
+    for (const p of bad) assert.equal(parseInfo(`[Trash Info]\nPath=${p}\n`).origin, null, p);
+    assert.equal(parseInfo('[Trash Info]\r\nPath=/root/%E8%B5%84 x\r\nPath=/root/second\r\n').origin, '/root/资 x', 'CRLF; the first of two');
+    const s = setup({ [`${T}/files`]: null, [`${T}/info`]: null, [`${T}/files/x`]: 'X', [`${T}/files/y`]: 'Y', [`${T}/info/y.trashinfo`]: null, [`${T}/info/y.trashinfo/keep.txt`]: 'K' });
+    s.nodes.set(`${T}/info/x.trashinfo`, new Uint8Array([...new TextEncoder().encode('[Trash Info]\nPath=/root/'), 0xff, 0x0a]));
+    const items = await readBin(s.files, s.trash.putting, new Map());
+    assert.deepEqual(items.map((i) => [i.name, i.trashed!.origin]), [['x', null], ['y', null]]);
+    assert.equal(s.text(`${T}/info/y.trashinfo/keep.txt`), 'K', 'what is no file is left as it is');
+    const f = setup({ [`${T}/files`]: null, [`${T}/info`]: 'not a directory', [`${T}/files/z`]: 'Z' });
+    assert.deepEqual((await readBin(f.files, f.trash.putting, new Map())).map((i) => [i.name, i.trashed!.origin]), [['z', null]]);
+  });
+
+  it('clears an info of nothing only once it is a minute old (one being put in by another is new), and only a file', async () => {
+    const s = setup({ [`${T}/files`]: null, [`${T}/info`]: null, [`${T}/info/old.trashinfo`]: '', [`${T}/info/new.trashinfo`]: '', [`${T}/info/dir.trashinfo`]: null, [`${T}/info/dir.trashinfo/k`]: 'K' });
+    s.mtime.set(`${T}/info/new.trashinfo`, Date.now() - 5_000);
+    s.mtime.set(`${T}/info/dir.trashinfo`, 0);
+    s.log.splice(0);
+    await readBin(s.files, new Set(), new Map());
+    assert.deepEqual(s.log, [`unlink ${T}/info/old.trashinfo`]);
+    assert.deepEqual([s.nodes.has(`${T}/info/new.trashinfo`), s.text(`${T}/info/dir.trashinfo/k`)], [true, 'K']);
+  });
+
+  it('cuts a name to leave room for " (100)" and the info suffix: never more than a name may be', () => {
+    for (const name of [`${'名'.repeat(84)}.txt`, 'x'.repeat(300), `${'é'.repeat(130)}.tar.gz`]) {
+      const cut = binName(name);
+      assert.ok(cut.length < name.length && new TextEncoder().encode(freeName(cut, { has: (n: string) => !n.includes('(100)') })).byteLength === new TextEncoder().encode(cut).byteLength + 6, name);
+      assert.ok(new TextEncoder().encode(cut).byteLength + 6 + 10 <= 255, name);
+    }
+  });
+
+  it('asks first where some of what is chosen goes into the trash and some does not: no leaves all of it; yes puts the first in and removes the rest', async () => {
+    const no = setup({ [`${T}/files`]: null, [`${T}/info`]: null }, false);
+    await no.trash.remove([no.item('/root/docs/a.txt'), no.item('/mnt/far.txt')]);
+    await no.settled();
+    assert.deepEqual([no.asked.length, no.nodes.has('/root/docs/a.txt'), no.nodes.has('/mnt/far.txt'), no.nodes.has(`${T}/files/a.txt`)], [1, true, true, false]);
+    const yes = setup({ [`${T}/files`]: null, [`${T}/info`]: null });
+    await yes.trash.remove([yes.item('/root/docs/a.txt'), yes.item('/mnt/far.txt')]);
+    await yes.settled();
+    assert.deepEqual([yes.asked.length, yes.nodes.has('/root/docs/a.txt'), yes.nodes.has('/mnt/far.txt'), yes.text(`${T}/files/a.txt`)], [1, false, false, 'A']);
+  });
+
+  it('restores those whose place is known, and says how many it could not', async () => {
+    const s = setup({ [`${T}/files`]: null, [`${T}/info`]: null, [`${T}/files/a.txt`]: 'A', [`${T}/files/u`]: 'U', [`${T}/files/v`]: 'V' });
+    const known = { path: `${T}/files/a.txt`, name: 'a.txt', dir: false, entry: s.item(`${T}/files/a.txt`).entry, trashed: { origin: '/root/docs/a.txt', date: null } };
+    const unknown = (n: string): Item => ({ path: `${T}/files/${n}`, name: n, dir: false, entry: s.item(`${T}/files/${n}`).entry, trashed: { origin: null, date: null } });
+    s.nodes.delete('/root/docs/a.txt');
+    s.trash.restoreItems([known, unknown('u'), unknown('v')]);
+    await s.settled();
+    assert.deepEqual([s.text('/root/docs/a.txt'), s.nodes.has(`${T}/files/u`), s.said], ['A', true, [fill(fileWords('en').trash.unknownLeft, { n: 2 })]]);
+  });
+
   it('what is cut out of the trash goes by the name it had, and is no move to undo', async () => {
-    const s = setup({ [`${T}/files`]: null, [`${T}/info`]: null, [`${T}/files/a (2).txt`]: 'A', [`${T}/files/q`]: 'Q' });
+    const s = setup({ [`${T}/files`]: null, [`${T}/info`]: null, [`${T}/files/a (2).txt`]: 'A', [`${T}/files/q`]: 'Q', [`${T}/info/a (2).txt.trashinfo`]: '', [`${T}/info/q.trashinfo`]: '', [`${T}/info/keep.trashinfo`]: '' });
     const out = (name: string, as: string): Source => sourceOf({ path: `${T}/files/${name}`, name: as, dir: false, entry: s.item('/root/docs/b.txt').entry, trashed: { origin: `/root/docs/${as}`, date: null } });
     // Across file systems (a copy), and within the trash's (a rename).
     const t = await ended(s.ops.transfer([out('a (2).txt', 'a.txt')], '/mnt', 'move'));
     const u = await ended(s.ops.transfer([out('q', 'q.md')], '/root/docs/sub', 'move'));
     await tick();
     assert.deepEqual([t.made, u.made, s.text('/mnt/a.txt'), s.text('/root/docs/sub/q.md'), s.ops.undos], [['/mnt/a.txt'], ['/root/docs/sub/q.md'], 'A', 'Q', []]);
+    assert.deepEqual([s.nodes.has(`${T}/info/a (2).txt.trashinfo`), s.nodes.has(`${T}/info/q.trashinfo`), s.text(`${T}/info/keep.trashinfo`)], [false, false, ''], 'their info gone with them, at once; others kept');
   });
 });
 

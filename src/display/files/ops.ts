@@ -7,7 +7,8 @@
 // replaces nothing: EEXIST), not a listing's, which may be cut short or out of date.
 
 import { CHUNK, codeOf, dirOf, join, nameOf, within, type FileEntry, type Files, type Stamp } from './client.ts';
-import { TRASH } from '../home.ts';
+import { BIN, TRASH } from '../home.ts';
+import { INFO, SUFFIX } from './trashinfo.ts';
 import { badName, freeName } from './open.ts';
 
 /**
@@ -330,6 +331,10 @@ export class Ops {
   transfer(sources: Source[], dest: string, how: 'copy' | 'move', gone?: (path: string) => void, exact = false): Task {
     const most = exact ? 1 : TRIES;
     const touched = new Set([dest]);
+    // What a move takes out of the trash takes its info with it, at once: left, it would say where another thing of that name was.
+    const out = async (path: string): Promise<void> => {
+      if (how === 'move' && dirOf(path) === BIN) await this.files.unlink(join(INFO, nameOf(path) + SUFFIX)).catch(() => {});
+    };
     const task = this.run(how, sources[0]?.as ?? nameOf(sources[0]?.path ?? ''), sources.length, dest, touched, async (t, check) => {
       // By what the directories are, whatever links or mounts their paths go through: a directory goes neither into
       // itself nor into what it holds, and what is moved to the directory it is in stays as it is.
@@ -350,6 +355,7 @@ export class Ops {
               const to = await this.fresh(dest, s.as ?? nameOf(s.path), s.tree, taken, (to) => this.files.rename(s.path, to), most);
               t.made.push(to);
               t.moved.push({ from: s.path, to, tree: s.tree });
+              await out(s.path);
             }
             t.finished++;
             gone?.(s.path);
@@ -374,6 +380,7 @@ export class Ops {
           if (how === 'move' && !t.kept.includes(from)) {
             await this.clear(steps, stamps, first, last);
             t.moved.push({ from, to: t.made[t.made.length - 1], tree: steps[first].dir });
+            await out(from);
           }
           gone?.(from);
         },

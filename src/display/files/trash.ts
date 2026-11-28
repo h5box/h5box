@@ -144,10 +144,13 @@ export class Trash {
         }
       }
     }
+    // Some for good: asked first, and on no, none of it goes (not even what would have gone into the trash).
+    if (rest.length) {
+      const text = rest.length === 1 ? fill(w.deleteOne, { name: rest[0].name }) : fill(w.deleteMany, { n: rest.length });
+      if (!(await this.h.confirm(text, why ? `${why}${w.deleteNote}` : w.deleteNote, w.remove))) return;
+    }
     if (bin.length) this.put(bin.map((i) => ({ path: i.path, tree: i.entry!.type === 'directory' })));
     if (!rest.length) return;
-    const text = rest.length === 1 ? fill(w.deleteOne, { name: rest[0].name }) : fill(w.deleteMany, { n: rest.length });
-    if (!(await this.h.confirm(text, why ? `${why}${w.deleteNote}` : w.deleteNote, w.remove))) return;
     const own = rest.filter((i) => within(i.path, BIN) && dirOf(i.path) === BIN);
     if (own.length) this.purge(own.map((i) => nameOf(i.path)));
     const others = rest.filter((i) => !own.includes(i));
@@ -183,7 +186,7 @@ export class Trash {
           try {
             await files.rename(s.path, join(BIN, name), { whole: true });
           } catch (err) {
-            await files.remove(join(INFO, name + SUFFIX)).catch(() => {});
+            await files.unlink(join(INFO, name + SUFFIX)).catch(() => {});
             if (codeOf(err) === 'EEXIST' && tries < TRIES) continue;
             throw codeOf(err) === 'EXDEV' ? new Error(`EXDEV: ${this.h.words.trash.otherDisk} ${s.path}`) : err;
           } finally {
@@ -221,7 +224,7 @@ export class Trash {
         const to = await ops.fresh(dir, nameOf(x.origin), x.tree, new Set(), (to) => files.rename(join(BIN, x.name), to), exact ? 1 : TRIES);
         t.made.push(to);
         if (to !== x.origin) renamed.push({ name: nameOf(x.origin), to: nameOf(to) });
-        await files.remove(join(INFO, x.name + SUFFIX)).catch(() => {});
+        await files.unlink(join(INFO, x.name + SUFFIX)).catch(() => {});
         t.done++;
         t.finished++;
       }
@@ -232,7 +235,7 @@ export class Trash {
     return t;
   }
 
-  /** Removes things of the trash for good, by their names there: each, then its info. */
+  /** Removes things of the trash for good, by their names there: each, then its info; one that is no longer there is passed over (its info too). */
   purge(names: string[]): Task {
     return this.h.ops.run('delete', names[0] ?? '', names.length, undefined, new Set([BIN]), async (t, check) => {
       t.total = names.length;
@@ -240,20 +243,32 @@ export class Trash {
         check();
         t.current = name;
         this.h.ops.tell(t);
-        await this.h.files.remove(join(BIN, name));
-        await this.h.files.remove(join(INFO, name + SUFFIX)).catch(() => {});
+        const gone = await this.h.files.remove(join(BIN, name)).then(
+          () => true,
+          (err) => (codeOf(err) === 'ENOENT' ? false : Promise.reject(err)),
+        );
+        if (gone) await this.h.files.unlink(join(INFO, name + SUFFIX)).catch(() => {});
         t.done++;
         t.finished++;
       }
     });
   }
 
-  /** Empties the trash, asked first (how many it holds); what is not done can be stopped. Null: not asked, or said no. */
+  /**
+   * Empties the trash, asked first (how many it holds): what it held when asked, and no more (what comes in after that
+   * stays); what is not done can be stopped. Null: not asked, or said no.
+   */
   async empty(): Promise<Task | null> {
-    const l = this.h.dirs.get(BIN);
-    const n = l?.state === 'ready' ? l.entries.length : (await this.names(BIN)).length;
+    const names = await this.names(BIN);
     const w = this.h.words;
-    if (!n || !(await this.h.confirm(fill(w.trash.emptyAsk, { n: l?.truncated ? `${n}+` : n }), w.deleteNote, w.remove))) return null;
-    return this.purge(await this.names(BIN));
+    if (!names.length || !(await this.h.confirm(fill(w.trash.emptyAsk, { n: names.length }), w.deleteNote, w.remove))) return null;
+    return this.purge(names);
+  }
+
+  /** Restores those of `items` (of the trash) whose place is known; of the others, says how many could not be. */
+  restoreItems(items: Item[]): void {
+    const known = items.filter((i) => i.trashed?.origin);
+    if (known.length) this.restore(known.map((i) => ({ name: nameOf(i.path), origin: i.trashed!.origin!, tree: i.entry?.type === 'directory' })));
+    if (known.length < items.length) this.h.say(fill(this.h.words.trash.unknownLeft, { n: items.length - known.length }));
   }
 }

@@ -340,10 +340,7 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
   const download = button('download', words.download, act('download'));
   // The trash's: restore, delete (for good), empty it, cut (out of it), sort, view.
   const chosen = (): Item[] => view.selection().filter((i) => i.trashed);
-  const restore = button('restore', words.trash.restore, () => {
-    const list = chosen();
-    if (list.length && list.every((i) => i.trashed!.origin)) shell.trash.restore(list.map((i) => ({ name: i.path.slice(BIN.length + 1), origin: i.trashed!.origin!, tree: i.entry?.type === 'directory' })));
-  }, true);
+  const restore = button('restore', words.trash.restore, () => shell.trash.restoreItems(chosen()), true);
   const erase = button('remove', words.remove, act('erase'));
   const empty = button(null, words.trash.empty, () => void shell.trash.empty(), true);
   const cmd = el('div', 'fw-cmd');
@@ -467,7 +464,7 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
     const sel = view.selection();
     const files = sel.filter((i) => i.entry);
     for (const b of [cut, copy, remove, erase]) b.disabled = !files.length;
-    restore.disabled = !sel.length || !sel.every((i) => i.trashed?.origin);
+    restore.disabled = !sel.some((i) => i.trashed?.origin);
     empty.disabled = !view.items().length && !query;
     rename.disabled = sel.length !== 1 || !sel[0].entry || !!sel[0].app;
     download.disabled = !files.some((i) => !i.dir);

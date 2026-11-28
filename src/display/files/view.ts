@@ -411,7 +411,7 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
     if (one?.system) return one.system.menu();
     if (picked.some((i) => i.trashed)) {
       return [
-        { label: words.trash.restore, strong: true, disabled: !picked.every((i) => i.trashed?.origin), run: () => shell.trash.restore(picked.map((i) => ({ name: i.path.slice(BIN.length + 1), origin: i.trashed!.origin!, tree: i.entry?.type === 'directory' }))) },
+        { label: words.trash.restore, strong: true, disabled: !picked.some((i) => i.trashed?.origin), run: () => shell.trash.restoreItems(picked.filter((i) => i.trashed)) },
         null,
         { label: words.cut, hint: 'Ctrl+X', run: () => act('cut') },
         null,
