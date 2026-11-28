@@ -398,16 +398,42 @@ export class PageFiles {
 
   /**
    * Throws EBUSY where something is mounted on `path` itself (not following it, where it is a link), or, `below`, on
-   * anything in the tree it holds: "<path> holds a mount at <where>".
+   * anything in the tree it holds: "<path> holds a mount at <where>". Not by reading the tree (on a directory mount, each
+   * directory not read yet is a Restart, and a wide tree runs out of them): by the mount table, each mount's point
+   * looked up by its path, and below `path` where that way goes through it. A point its path no longer leads to (a
+   * directory above it renamed meanwhile) cannot be placed so: then the tree is read after all.
    */
   private unmounted(path: string, below: boolean): void {
     const vfs = this.vfs;
     const { dir, name } = vfs.walkParent(this.ctx, vfs.root, path, null);
     const top = name === '' || name === '.' || name === '..' ? null : dir[dir.length - 1].inode.lookup(name, null);
     if (!top) return;
+    const busy = (at: string): never => {
+      throw new KError(E.BUSY, `${path} holds a mount at ${at}`);
+    };
+    if (vfs.isMountPoint(top)) busy(path);
+    if (!below || !top.isDir) return;
+    let lost = false;
+    for (const m of vfs.listMounts()) {
+      if (!m.over) continue;
+      let way: Path;
+      let last: string;
+      try {
+        const p = vfs.walkParent(this.ctx, vfs.root, m.path, null);
+        if (p.dir[p.dir.length - 1].inode.lookup(p.name, null) !== m.over) throw new KError(E.NOENT);
+        [way, last] = [p.dir, p.name];
+      } catch (err) {
+        if (err instanceof Restart) throw err;
+        lost = true;
+        continue;
+      }
+      const k = way.findIndex((n) => n.inode === top);
+      if (k >= 0) busy([path, ...way.slice(k + 1).map((n) => n.name), last].join('/'));
+    }
+    if (!lost) return;
     const find = (inode: Inode, at: string): string | null => {
       if (vfs.isMountPoint(inode)) return at;
-      if (!below || !inode.isDir) return null;
+      if (!inode.isDir) return null;
       for (const { name } of inode.readdir(null)) {
         if (name === '.' || name === '..') continue;
         const child = inode.lookup(name, null);
@@ -417,7 +443,7 @@ export class PageFiles {
       return null;
     };
     const at = find(top, path);
-    if (at !== null) throw new KError(E.BUSY, `${path} holds a mount at ${at}`);
+    if (at !== null) busy(at);
   }
 
   /**

@@ -84,6 +84,11 @@ describe("the desktop's Recycle Bin (files/trash.ts), Node", () => {
     await files.rename('/root/work/w.txt', '/root/w.txt', { expect: idOf(e) });
     await files.rename('/root/w.txt', '/root/work/w.txt');
     await kept();
+    // Moved by a program of the box: the mount table's path to it is the old one, and the tree is read instead.
+    assert.equal((await box.exec('mv /root/work /root/moved')).exitCode, 0);
+    await assert.rejects(files.remove('/root/moved'), (err: Error) => err.message === 'EBUSY: /root/moved holds a mount at /root/moved/data');
+    assert.equal((await box.exec('mv /root/moved /root/work')).exitCode, 0);
+    await kept();
   });
 
   it("a folder with a mount in it goes neither into the trash nor, moved, to another file system: the task fails saying where, nothing asked, copied or removed", async () => {
@@ -98,6 +103,18 @@ describe("the desktop's Recycle Bin (files/trash.ts), Node", () => {
     assert.deepEqual(ops.tasks.map((t) => [t.kind, t.state, t.error]), [['delete', 'failed', 'EBUSY: /root/work holds a mount at /root/work/data'], ['move', 'failed', 'EBUSY: /root/work holds a mount at /root/work/data']]);
     assert.deepEqual([asked, readdirSync(join(host, 'open')), await box.exists(`${T}/files/work`), existsSync(join(host, 'data', 'precious.txt')), await box.exists('/root/work/data/precious.txt')], [[], ['far.txt'], false, true, true]);
     assert.deepEqual((await files.list(`${T}/info`).catch(() => [])).map((e) => e.name), [], 'its info gone with it');
+  });
+
+  it('looks for mounts without reading the tree: a folder of 200 folders on a directory mount not read yet goes into the trash and is removed', async () => {
+    const wide = join(host, 'open', 'wide');
+    for (let i = 0; i < 200; i++) {
+      mkdirSync(join(wide, `d${i}`), { recursive: true });
+      writeFileSync(join(wide, `d${i}`, 'f'), 'x');
+    }
+    await box.invalidate('/mnt/open', { recursive: true });
+    await files.rename('/mnt/open/wide', '/mnt/open/wide2', { whole: true });
+    await files.remove('/mnt/open/wide2');
+    assert.equal(existsSync(join(host, 'open', 'wide2')), false);
   });
 
   it("what is on the trash's file system goes in as the specification says (the box's tools read it); a mount's is asked for, and goes for good", async () => {
