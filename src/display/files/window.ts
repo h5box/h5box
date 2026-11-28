@@ -420,7 +420,8 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
       open: (items) => shell.open(items, go),
       changed: () => state(),
       key,
-      cells: (item) => [item.entry ? time.format(item.entry.mtimeMs) : '', typeText(item), item.entry && !item.dir ? sizeText(item.entry.size) : ''],
+      // An entry the box could say nothing of: why, in place of a time and a size it has none of.
+      cells: (item) => (item.entry?.error ? ['', item.entry.error, ''] : [item.entry ? time.format(item.entry.mtimeMs) : '', typeText(item), item.entry && !item.dir ? sizeText(item.entry.size) : '']),
       menu: () => [
         { label: own.view, items: viewMenu() },
         { label: own.sort, items: sortMenu() },

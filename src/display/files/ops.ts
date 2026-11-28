@@ -197,7 +197,12 @@ export class Ops {
     // All it holds, however many: a listing gives so many (Files.page), the next those after its last name.
     for (let after: string | undefined; ; ) {
       const page = await this.files.list(from, after);
-      for (const e of page) await this.plan(join(from, e.name), e.type === 'directory', at, out, check);
+      for (const e of page) {
+        // Gone since the directory was read: nothing to take. Anything else the box cannot say is not left behind unsaid.
+        if (e.error === 'ENOENT') continue;
+        if (e.error) throw failure(e.error, `${join(from, e.name)} cannot be read`);
+        await this.plan(join(from, e.name), e.type === 'directory', at, out, check);
+      }
       if (page.length < this.files.page) return;
       after = page[page.length - 1].name;
     }

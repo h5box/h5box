@@ -11,7 +11,7 @@
 
 import * as A from '../shared/abi.ts';
 import { FILE_CHUNK } from '../shared/app-api.ts';
-import { E, KError, Restart, restarting } from '../shared/errno.ts';
+import { E, errnoName, KError, Restart, restarting } from '../shared/errno.ts';
 import type { KStat } from '../shared/kcalls.ts';
 import { storageWorkOf } from './fs/extfs.ts';
 import { pathToString, type File, type Path } from './fs/file.ts';
@@ -41,6 +41,8 @@ export interface PageFileEntry {
   /** A symbolic link's: what it points to, and what that is ('missing': nothing). */
   target?: string;
   targetType?: 'file' | 'directory' | 'other' | 'missing';
+  /** Why nothing could be said of it (the errno's name: 'ENAMETOOLONG'); its other fields say nothing then. */
+  error?: string;
 }
 
 function typeOf(mode: number): PageFileEntry['type'] {
@@ -180,8 +182,11 @@ export class PageFiles {
   /**
    * The entries of directory `path` by name (as code units order them): at most `limit`, those after the name `after`
    * where one is given. One call gives LIST_MAX at most: what has as many may have more, which the next call gives
-   * after the last name of this one (a name that comes meanwhile is in one call or in none, never in two). Not
-   * `byName`: in the order the directory gives them (which nothing can be asked to go on from).
+   * after the last name of this one (a name that comes meanwhile is in one call or in none, never in two). An entry
+   * that cannot be looked at is there with its `error`: left out, it would cut the call short of `limit`, which says
+   * the directory has no more, and whoever copies the directory would not know it left it behind. Not `byName`: in the
+   * order the directory gives them (which nothing can be asked to go on from), such an entry left out (as it always was
+   * for a package's page).
    */
   list(path: string, after?: string, limit = LIST_MAX, byName = true): PageFileEntry[] {
     const inode = this.vfs.resolveInode(this.ctx, this.vfs.root, path, true, null);
@@ -201,7 +206,7 @@ export class PageFiles {
         out.push(this.entry(`${dir}/${name}`, false, name));
       } catch (err) {
         if (err instanceof Restart) asked.push(err.ready);
-        // Anything else: gone meanwhile.
+        else if (byName) out.push({ name, type: 'other', size: 0, mode: 0, mtimeMs: 0, dev: -1, error: err instanceof KError ? errnoName(err.errno) : 'EIO' });
       }
     }
     if (asked.length) throw new Restart(Promise.allSettled(asked).then(() => {}));

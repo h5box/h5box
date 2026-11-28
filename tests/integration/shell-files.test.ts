@@ -562,6 +562,24 @@ describe("the desktop's files (display calls files, places, watchFiles, openFile
     }
   });
 
+  // Found in review (11-28): an entry the box could not say anything of (its path 4096 or longer) was left out of the
+  // listing, and a copy of its directory said it was done without it.
+  it('an entry that cannot be read is in the listing, said so, and fails a copy by its name', async () => {
+    const seg = 'd'.repeat(250);
+    const deep = `/root/deep/${Array.from({ length: 16 }, () => seg).join('/')}`;
+    const long = 'L'.repeat(254);
+    const r = await box.exec(`mkdir -p ${deep} && cd ${deep} && echo s > short && echo l > ${long}`);
+    assert.equal(r.exitCode, 0);
+    const files = direct();
+    const list = await files.list(deep);
+    assert.deepEqual(list.map((e) => [e.name.slice(0, 5), e.error]), [['LLLLL', 'ENAMETOOLONG'], ['short', undefined]]);
+    await box.createDirectory('/root/deep-copy');
+    const t = await ended(new Ops(files, () => {}).transfer([{ path: deep, tree: true }], '/root/deep-copy', 'copy'));
+    assert.deepEqual([t.state, t.code], ['failed', 'ENAMETOOLONG']);
+    assert.ok(t.error?.includes(long), t.error);
+    await box.exec('rm -rf /root/deep /root/deep-copy');
+  });
+
   it('a directory of 5000 entries on a mount lists whole, with a Restart at every check; one of more than 10 000 is cut at 10 000', async () => {
     await attach();
     const disk = mkdtempSync(join(tmpdir(), 'h5box-shellfiles-many-'));
