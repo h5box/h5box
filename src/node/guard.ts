@@ -5,7 +5,7 @@
 //   any other path is refused before the WebSocket opens;
 // - browser origins: a request with an Origin header must name a listed one
 //   ("*": any); clients that send none (not browsers) need only the token;
-// - WebSockets open at once, in all and per client address.
+// - WebSockets open at once, in all and per client address (clientKey(): an IPv6 address counts by its /64).
 //
 // Also the command-line options both servers share.
 
@@ -18,7 +18,7 @@ export interface GuardOptions {
   token: string | null;
   /** Browser origins allowed ("*": any). Default: none. */
   origins?: string[];
-  /** WebSockets open at once, in all and per client address. */
+  /** WebSockets open at once, in all and per client (clientKey()). */
   maxConnections: number;
   maxPerClient: number;
   /** Receives a line for each refusal. */
@@ -47,6 +47,24 @@ export function refuse(socket: Duplex, status: number, reason: string, body = ''
 }
 
 const digest = (s: string): Buffer => createHash('sha256').update(s).digest();
+
+/**
+ * What a client is counted by, for the limits per client: an IPv4 address (also written IPv4-mapped, ::ffff:a.b.c.d),
+ * or the /64 an IPv6 address is in: a site is given a whole /64 (RFC 6177) and picks any address of it, so counting
+ * single addresses would let one client have as many as it likes.
+ */
+export function clientKey(address: string | undefined): string {
+  if (!address) return '?';
+  const plain = address.replace(/%.*$/, '').toLowerCase();
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(plain);
+  if (mapped) return mapped[1];
+  if (!plain.includes(':')) return plain;
+  const [head, tail] = plain.split('::') as [string, string | undefined];
+  const left = head ? head.split(':') : [];
+  const right = tail ? tail.split(':') : [];
+  const groups = tail === undefined ? left : [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right];
+  return `${groups.slice(0, 4).map((g) => parseInt(g || '0', 16).toString(16)).join(':')}::/64`;
+}
 
 /** Admits WebSocket upgrade requests: token path, origin, limits. */
 export class Guard {
@@ -77,9 +95,10 @@ export class Guard {
    * an admitted socket counts against the limits until it closes.
    */
   admit(req: UpgradeRequest, socket: Duplex): boolean {
-    const client = req.socket.remoteAddress ?? '?';
+    const address = req.socket.remoteAddress ?? '?';
+    const client = clientKey(req.socket.remoteAddress);
     const no = (status: number, reason: string): false => {
-      this.log(`refused ${client}: ${reason}`);
+      this.log(`refused ${address}: ${reason}`);
       refuse(socket, status, reason);
       return false;
     };
