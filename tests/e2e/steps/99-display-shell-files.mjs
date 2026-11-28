@@ -557,6 +557,9 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
       head.set([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0x23, 0x28, 0, 0, 0x23, 0x28, 8, 2, 0, 0, 0]);
       await box.writeFile('/root/Desktop/huge.png', head);
       await box.writeFile('/root/Desktop/elf.txt', new Uint8Array([0x7f, 0x45, 0x4c, 0x46, 0, 1, 2]));
+      // A link to a file of more than 64 MiB (found in review: the listing's size is the link's own, a few bytes).
+      await box.writeFile('/tmp/big.raw', new Uint8Array(65 << 20));
+      await box.symlink('/tmp/big.raw', '/root/Desktop/link.png');
     });
     if (!reachable(p, frame)) return skip(`file windows (${label}): the commands of a file window`, UNREACHABLE);
     await p.evaluate(async () => {
@@ -579,7 +582,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     // screen is decoded no larger than it is shown; one too large to decode is only said to be; a file named as a text
     // that is none is downloaded.
     const icon = (x, name) => x.desk.find((i) => i.name === name);
-    let s = await shows(p, frame, 'the files on the desktop', (x) => ['wide.png', 'huge.png', 'elf.txt'].every((n) => icon(x, n)));
+    let s = await shows(p, frame, 'the files on the desktop', (x) => ['wide.png', 'huge.png', 'elf.txt', 'link.png'].every((n) => icon(x, n)));
     assert.ok(!s.scripts.includes('desktop.files.js'), `no file window yet: ${s.scripts}`);
     await dbl(p, icon(s, 'wide.png'));
     s = await shows(p, frame, 'the picture, from the desktop', (x) => x.preview?.canvas);
@@ -591,6 +594,11 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await dbl(p, icon(s, 'huge.png'));
     s = await shows(p, frame, 'too large a picture is said to be', (x) => x.preview?.said);
     assert.deepEqual([s.preview.said, s.preview.note, s.preview.canvas, s.preview.fits], ['This picture is too large to show here: it can be downloaded.', '9000 × 9000', null, true]);
+    await press(p, 'Escape');
+    s = await shows(p, frame, 'closed', (x) => !x.preview);
+    await dbl(p, icon(s, 'link.png'));
+    s = await shows(p, frame, 'too large a file behind a link is said to be', (x) => x.preview?.said);
+    assert.deepEqual([s.preview.said, s.preview.canvas], ['This picture is too large to show here: it can be downloaded.', null]);
     await press(p, 'Escape');
     s = await shows(p, frame, 'closed', (x) => !x.preview);
     assert.deepEqual(await downloaded(p, () => dbl(p, icon(s, 'elf.txt'))), ['elf.txt', '\x7fELF\x00\x01\x02'], 'no text, whatever its name: downloaded');
@@ -819,8 +827,8 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await shows(p, frame, 'the address to type', (x) => x.windows[0].address === '/root/docs' && /^input\./.test(x.active ?? ''));
     await p.keyboard.type('/root/Desktop/');
     await press(p, 'Enter');
-    s = await shows(p, frame, 'there', (x) => x.windows[0].crumbs.at(-1).text === 'Desktop' && x.windows[0].rows.length === 6 && x.windows[0].address === null);
-    assert.deepEqual([rowsOf(s), s.windows[0].side.find((b) => b.on).name, off(s).Back, off(s).Forward], [['folder', 'elf.txt', 'huge.png', 'note.txt', 'Term', 'wide.png'], 'Desktop', false, true]);
+    s = await shows(p, frame, 'there', (x) => x.windows[0].crumbs.at(-1).text === 'Desktop' && x.windows[0].rows.length === 7 && x.windows[0].address === null);
+    assert.deepEqual([rowsOf(s), s.windows[0].side.find((b) => b.on).name, off(s).Back, off(s).Forward], [['folder', 'elf.txt', 'huge.png', 'link.png', 'note.txt', 'Term', 'wide.png'], 'Desktop', false, true]);
     await until(p, 'the display has its directory', async () => (await windows(p)).find((x) => x.id === fid).path === '/root/Desktop');
     await press(p, 'Alt+d');
     await shows(p, frame, 'the address to type', (x) => x.windows[0].address === '/root/Desktop');
@@ -877,9 +885,11 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await click(p, { x: 150, y: 400 });
     await click(p, row(s, 'c.md'));
     // Read after the press: a preview is put on the screen as the press is taken (the windows' module is here by now),
-    // so one that opened would be there; and a double press now opens it, as the same press would have.
+    // so one that opened would be there; and a double press now opens it, as the same press would have (after a press on
+    // another file, which keeps the last press on c.md from making a double press with the first of these).
     s = await state(p, frame);
     assert.deepEqual([s.preview, row(s, 'c.md').selected], [null, true], 'chosen, not opened');
+    await click(p, row(s, 'b.txt'));
     await dbl(p, row(s, 'c.md'));
     s = await shows(p, frame, 'a double press opens it', (x) => x.preview?.text === '# C');
     await press(p, 'Escape');

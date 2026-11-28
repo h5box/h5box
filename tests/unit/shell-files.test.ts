@@ -9,7 +9,7 @@ import { describe, it } from 'node:test';
 import type { AppInfo } from '../../src/display/apps.ts';
 import { CHUNK, LIST_MAX, codeOf, dirOf, isDir, join, nameOf, within, type FileEntry, type Files } from '../../src/display/files/client.ts';
 import { Dirs, itemsOf, sorted, type Item, type Listing } from '../../src/display/files/model.ts';
-import { appFor, badName, extOf, freeName, pictureSize, previewOf, sizeText, textOf, typeOf } from '../../src/display/files/open.ts';
+import { appFor, badName, extOf, freeName, jpegSize, pictureSize, previewOf, sizeText, textOf, typeOf } from '../../src/display/files/open.ts';
 import { Clip, Ops, type Incoming, type Task } from '../../src/display/files/ops.ts';
 import { fileWords, fill } from '../../src/display/files/words.ts';
 
@@ -244,6 +244,18 @@ describe("the desktop's files: what a file is and what opens it (files/open.ts)"
     assert.deepEqual(pictureSize(bytes([0, 0, 0, 24], 'ftypavif', new Array<number>(8).fill(0), [0, 0, 0, 20], 'ispe', [0, 0, 0, 0], be32(160), be32(90), [0, 0, 0, 20], 'ispe', [0, 0, 0, 0], be32(8000), be32(6000))), [8000, 6000]);
     assert.equal(pictureSize(bytes('not a picture at all')), null);
     assert.equal(pictureSize(new Uint8Array([0x89, 0x50, 0x4e, 0x47])), null);
+  });
+
+  it("finds a JPEG's frame further on than the start read: a segment at a time, as far as it goes", async () => {
+    // Four metadata segments of 60 000 bytes (a colour profile, say) before the frame: past the first 256 KiB.
+    const app = (n: number): number[] => [0xff, 0xe2, 60002 >> 8, 60002 & 255, ...new Array<number>(60000).fill(n)];
+    const file = new Uint8Array([0xff, 0xd8, ...app(1), ...app(2), ...app(3), ...app(4), ...app(5), 0xff, 0xc0, 0, 17, 8, 0x23, 0x28, 0x1f, 0x40, 3]);
+    const reads: number[] = [];
+    const read = async (at: number, length: number): Promise<Uint8Array> => (reads.push(at), file.subarray(at, at + length));
+    assert.equal(pictureSize(file.subarray(0, 256 << 10)), null);
+    assert.deepEqual(await jpegSize(read), [8000, 9000]);
+    assert.equal(reads.length, 6, 'one small read for each segment');
+    assert.equal(await jpegSize(async (at, length) => file.subarray(0, 300000).subarray(at, at + length)), null, 'none where the file ends first');
   });
 
   it('makes a free name of one that is taken: before the extension of a file, at the end of a directory', () => {

@@ -9,7 +9,7 @@ import { plainPath } from '../home.ts';
 import type { ScreenWindow } from '../screen.ts';
 import { dirOf, join } from './client.ts';
 import type { Item, Listing } from './model.ts';
-import { extOf, pictureSize, sizeText, textOf } from './open.ts';
+import { extOf, jpegSize, pictureSize, sizeText, textOf } from './open.ts';
 import type { FileShell, MenuItem } from './shell.ts';
 import type { View, ViewAct, ViewLayout } from './view.ts';
 import { fill, windowWords } from './words.ts';
@@ -635,9 +635,11 @@ export function preview(shell: FileShell, layer: HTMLElement, item: Item): void 
     const { mime } = shell.typeOf(item.name);
     const room = layer.getBoundingClientRect();
     const fit = (w: number, h: number): number => Math.min(1, (room.width - 96) / w, (room.height - 150) / h);
+    // The file's own size, a link followed (a listing says a link's own).
+    const fileSize = (await shell.files.stat(item.path)).size;
     if (mime === 'image/svg+xml') {
       // Not drawn from a Blob everywhere (createImageBitmap takes none in Firefox): as an image of its own text, which runs no script.
-      const blob = (item.entry?.size ?? 0) > SVG_MAX ? null : await shell.files.blob(item.path, mime);
+      const blob = fileSize > SVG_MAX ? null : await shell.files.blob(item.path, mime);
       if (!blob || !open) return void (open && say(own.tooLarge));
       const bytes = new Uint8Array(await blob.arrayBuffer());
       let s = '';
@@ -654,9 +656,10 @@ export function preview(shell: FileShell, layer: HTMLElement, item: Item): void 
       return body.replaceChildren(img);
     }
     // How large it is, by what its file says at its start: one too large to decode is not read at all.
-    const size = pictureSize(await shell.files.read(item.path, 0, TEXT_MAX));
+    const head = await shell.files.read(item.path, 0, TEXT_MAX);
+    const size = pictureSize(head) ?? (mime === 'image/jpeg' ? await jpegSize((at, n) => (at + n <= head.length ? Promise.resolve(head.subarray(at, at + n)) : shell.files.read(item.path, at, n))) : null);
     if (size) note.textContent = `${size[0]} × ${size[1]}`;
-    if ((item.entry?.size ?? 0) > PICTURE_MAX || (size && size[0] * size[1] > PIXELS_MAX)) return say(own.tooLarge);
+    if (fileSize > PICTURE_MAX || (size && size[0] * size[1] > PIXELS_MAX)) return say(own.tooLarge);
     const blob = await shell.files.blob(item.path, mime ?? '');
     if (!blob || !open) return;
     // Decoded no larger than it is shown: a large picture is sampled down as it is decoded (by its width alone: the

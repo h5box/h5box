@@ -95,6 +95,33 @@ export function textOf(bytes: Uint8Array, lang: string, strict: boolean, cut = f
 }
 
 /**
+ * Of a JPEG segment at the start of `b`: its frame's width and height where it is the frame's header (SOF0 to SOF15,
+ * but for the three of those numbers that are other things), else how far on the next segment is; null where `b` has
+ * no segment.
+ */
+function jpegSegment(b: Uint8Array): [number, number] | number | null {
+  if (b.length < 9 || b[0] !== 0xff) return null;
+  const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  const m = b[1];
+  return m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc ? [v.getUint16(7), v.getUint16(5)] : 2 + v.getUint16(2);
+}
+
+/**
+ * A JPEG's width and height, its segments read one at a time (a few bytes of each, by `read`): where what comes before
+ * the frame (metadata, a colour profile, a thumbnail) is longer than the start of the file read at once. Null where
+ * there is no frame header within JPEG_SEGMENTS of them.
+ */
+export async function jpegSize(read: (at: number, length: number) => Promise<Uint8Array>): Promise<[number, number] | null> {
+  for (let at = 2, n = 0; n < JPEG_SEGMENTS; n++) {
+    const seg = jpegSegment(await read(at, 9));
+    if (typeof seg !== 'number') return seg;
+    at += seg;
+  }
+  return null;
+}
+const JPEG_SEGMENTS = 4096;
+
+/**
  * The width and height a picture's file says it has, read off its start (`b`): PNG, GIF, BMP, WebP, JPEG, AVIF. Null
  * where it does not say there (another kind of picture, or more of the file is needed).
  */
@@ -112,12 +139,11 @@ export function pictureSize(b: Uint8Array): [number, number] | null {
     return tag(12, 'VP8 ') ? [v.getUint16(26, true) & 0x3fff, v.getUint16(28, true) & 0x3fff] : null;
   }
   if (b[0] === 0xff && b[1] === 0xd8) {
-    // JPEG: the frame's header among its segments (SOF0 to SOF15, but for the three of those numbers that are other things).
-    for (let at = 2; at + 9 <= b.length && b[at] === 0xff; at += 2 + v.getUint16(at + 2)) {
-      const m = b[at + 1];
-      if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) return [v.getUint16(at + 7), v.getUint16(at + 5)];
+    for (let at = 2; ; ) {
+      const seg = jpegSegment(b.subarray(at));
+      if (typeof seg !== 'number') return seg;
+      at += seg;
     }
-    return null;
   }
   if (tag(4, 'ftyp')) {
     // AVIF: the largest of its items' sizes (the picture's, not a thumbnail's).
