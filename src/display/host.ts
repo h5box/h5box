@@ -86,6 +86,29 @@ export interface BoxFiles {
    * when the nearest directory above it that is gets a name), and when the box's mounts change; returns what stops it.
    */
   watch(dirs: string[], changed: () => void): () => void;
+  /**
+   * Calls `changed` when a name in directory `path` comes, goes, is written or has its attributes changed; returns what
+   * stops it. Nothing where `path` is no directory. A host without it: the shell's views are told of no change.
+   */
+  watchDir?(path: string, changed: () => void): () => void;
+  /** The external storage the embedder mounted (not the drops' mounts): where, and whether the shell may change it. */
+  places?(): FilePlace[];
+  /** Calls `changed` when the box's mounts change; returns what stops it. */
+  watchMounts?(changed: () => void): () => void;
+}
+
+/**
+ * A place the shell's file views offer (docs/desktop.md 文件窗口): the home directory, the desktop, or external storage
+ * the embedder mounted (`name`: its mount point's last name; '' for the first two, which the shell names in its
+ * language). `readOnly`: nothing changes there; `granted`: its changes need a grant, which the shell does not hold
+ * (EROFS, docs/local-dir.md).
+ */
+export interface FilePlace {
+  path: string;
+  name: string;
+  kind: 'home' | 'desktop' | 'mount';
+  readOnly: boolean;
+  granted: boolean;
 }
 
 /** A process's GPU worker, as the display talks to it about the windows the process draws with EGL. */

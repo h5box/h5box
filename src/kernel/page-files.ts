@@ -31,6 +31,8 @@ export interface PageFileEntry {
   /** Permission bits. */
   mode: number;
   mtimeMs: number;
+  /** The file system it is on (st_dev): two of one number are renamed into one another, others copied (EXDEV). */
+  dev: number;
   /** A symbolic link's: what it points to, and what that is ('missing': nothing). */
   target?: string;
   targetType?: 'file' | 'directory' | 'other' | 'missing';
@@ -139,7 +141,7 @@ export class PageFiles {
 
   entry(path: string, follow: boolean, name = path.slice(path.lastIndexOf('/') + 1)): PageFileEntry {
     const st = this.lstat(path, follow);
-    const e: PageFileEntry = { name, type: typeOf(st.mode), size: st.size, mode: st.mode & 0o7777, mtimeMs: st.mtime };
+    const e: PageFileEntry = { name, type: typeOf(st.mode), size: st.size, mode: st.mode & 0o7777, mtimeMs: st.mtime, dev: st.dev };
     if (e.type === 'symlink') {
       e.target = this.vfs.readlink(this.ctx, this.vfs.root, path, null);
       try {

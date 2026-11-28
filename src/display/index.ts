@@ -3,5 +3,5 @@
 
 export { Display, DisplayError, type Capture, type DisplayInfo, type DisplayOptions, type InputEvent, type InputOptions, type WebAsk, type WindowChange, type WindowInfo, type WindowState } from './display.ts';
 export type { Operator } from './arbiter.ts';
-export type { BoxFiles, ClientConnection, DisplayHost, FileHandle, GpuLink } from './host.ts';
+export type { BoxFiles, ClientConnection, DisplayHost, FileHandle, FilePlace, GpuLink } from './host.ts';
 export type { ScreenInit } from './screen.ts';

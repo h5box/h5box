@@ -298,6 +298,16 @@ export class BoxDisplay {
   }
 
   /**
+   * Opens a file window of the desktop's (docs/desktop.md 文件窗口) on directory `path` of the box (the home directory by
+   * default): a window of the shell's own, in the stack with the programs' (windows() has it with kind 'files' and its
+   * `path`; update() and close() take it). Resolves with its id. EOPNOTSUPP unless the display is attached with a
+   * desktop (attach(el, { desktop })); ENOENT, ENOTDIR; EAGAIN past 16 web and file windows.
+   */
+  openFiles(path?: string): Promise<number> {
+    return this.call('openFiles', ...(path === undefined ? [] : [path]));
+  }
+
+  /**
    * Says that process `pid` is one an agent started (`source: 'agent'`; launch() with it says so itself): while the user
    * operates, the new windows of it and of what it starts (not of what is typed on a terminal) take neither the keyboard
    * nor the top of the stack (docs/display.md 输入的来源与仲裁). Nothing for a process that is no more.

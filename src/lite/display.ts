@@ -27,6 +27,7 @@ export function liteDisplay(): LiteDisplay {
     apps: no('apps'),
     icon: no('icon'),
     launch: no('launch'),
+    openFiles: no('openFiles'),
     started: no('started'),
     attach: no('attach'),
     detach: no('detach'),

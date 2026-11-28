@@ -4,9 +4,10 @@
 // the clients keep them (their shared mappings, mm.ts), memfd files of its own (fs/memfd.ts), and pipes, through
 // which it reads the clipboard of a client and gives a client the host's (pipe.ts).
 
-import type { BoxFiles, ClientConnection, Display, DisplayHost, FileHandle, GpuLink, Operator, ScreenInit, WebAsk, WindowInfo } from '../display/index.ts';
+import type { BoxFiles, ClientConnection, Display, DisplayHost, FileHandle, FilePlace, GpuLink, Operator, ScreenInit, WebAsk, WindowInfo } from '../display/index.ts';
 import * as A from '../shared/abi.ts';
 import { E, KError } from '../shared/errno.ts';
+import { ExtFs } from './fs/extfs.ts';
 import type { File } from './fs/file.ts';
 import { addSeals, createMemfd } from './fs/memfd.ts';
 import type { Gpu } from './gpu.ts';
@@ -45,6 +46,9 @@ function needsGrant(k: Kernel, path: string): boolean {
     }
   }
 }
+
+/** Where the display mounts dropped files (display/dnd.ts DROP_DIR, which is not loaded here): no places of the embedder's. */
+const DROP_DIR = '/run/user/0/drop';
 
 /** The box's files as root has them, for the display's applications (display/apps.ts); any failure is "none". */
 class KernelFiles implements BoxFiles {
@@ -125,6 +129,64 @@ class KernelFiles implements BoxFiles {
       stopped = true;
       group.close();
       if (vfs.mountsChanged !== mounts) vfs.mountsChanged = mounts;
+    };
+  }
+
+  /** The directory's names, their files written, their attributes; where it is not there, the nearest directory above it that is (it may be made). */
+  watchDir(path: string, changed: () => void): () => void {
+    const vfs = this.k.vfs;
+    const group = new InotifyGroup();
+    const names = A.IN_CREATE | A.IN_DELETE | A.IN_MOVED_FROM | A.IN_MOVED_TO | A.IN_DELETE_SELF | A.IN_MOVE_SELF;
+    for (let p = path; p; p = p.slice(0, p.lastIndexOf('/'))) {
+      try {
+        const inode = vfs.resolveInode(this.k.hostCtx, vfs.root, p, true, null);
+        if (inode.isDir) group.addWatch(inode, p === path ? names | A.IN_CLOSE_WRITE | A.IN_MODIFY | A.IN_ATTRIB : names);
+        break;
+      } catch {
+        // Not there: the one above.
+      }
+    }
+    let stopped = false;
+    group.readWait.add({
+      wake: () => {
+        if (stopped) return;
+        if (group.pending) group.read(group.pendingBytes);
+        changed();
+      },
+    });
+    return () => {
+      stopped = true;
+      group.close();
+    };
+  }
+
+  /**
+   * What the embedder mounted of external storage (and volumes): each at its mount point, by the point's last name. Not
+   * the drops' mounts (the display's own, DROP_DIR), nor what is mounted on / itself.
+   */
+  places(): FilePlace[] {
+    const out: FilePlace[] = [];
+    for (const m of this.k.vfs.listMounts()) {
+      if (m.path === '/' || m.path.startsWith(`${DROP_DIR}/`) || !(m.sb instanceof ExtFs || m.fstype === 'volume') || out.some((p) => p.path === m.path)) continue;
+      const sb = m.sb;
+      out.push({ path: m.path, name: m.path.slice(m.path.lastIndexOf('/') + 1), kind: 'mount', readOnly: sb.readOnly, granted: !sb.readOnly && sb.grants !== null });
+    }
+    return out;
+  }
+
+  watchMounts(changed: () => void): () => void {
+    const vfs = this.k.vfs;
+    const before = vfs.mountsChanged;
+    let stopped = false;
+    const mine = (): void => {
+      before?.();
+      if (!stopped) changed();
+    };
+    vfs.mountsChanged = mine;
+    return () => {
+      stopped = true;
+      // Another watch chained after this one keeps calling it (it tells nothing any more).
+      if (vfs.mountsChanged === mine) vfs.mountsChanged = before;
     };
   }
 }
@@ -382,11 +444,22 @@ export async function displayCall(
         return undefined;
       case 'appFile':
         return await d.appFile(args[0] as string, args[1] as string, args[2] as string);
-      case 'files': {
+      case 'packageFiles': {
         // A package's web window's page (window.h5box.files): the display says whether window args[0] is one.
         d.packageOf(args[0] as number);
         return await new PageFiles(k).call(args[1], args.slice(2));
       }
+      case 'files':
+        // The desktop's own views (the file windows, the desktop): the display says whether a desktop is shown.
+        d.shellFiles();
+        return await new PageFiles(k).call(args[0], args.slice(1));
+      case 'openFiles':
+        return d.openFiles(args[0]);
+      case 'places':
+        return d.places();
+      case 'watchFiles':
+        d.watchFiles(args[0]);
+        return undefined;
       case 'readClipboard':
         return await d.readClipboard(args[0] as string | undefined);
       case 'writeClipboard':
