@@ -35,7 +35,7 @@ import {
   type ControlMessage,
   type Endpoint,
 } from '../src/portal/tunnel.ts';
-import { WISP_REFUSED } from '../src/shared/wisp.ts';
+import { WISP_REFUSED, WISP_VOLUNTARY } from '../src/shared/wisp.ts';
 
 export interface RelayOptions {
   /** Address to listen on. Default 127.0.0.1 (put a TLS proxy in front, or give `tls`). */
@@ -285,6 +285,8 @@ export async function startRelay(opts: RelayOptions): Promise<Relay> {
       if (shares.get(id)?.client !== client) return;
       shares.delete(id);
       client.shares.delete(id);
+      // Its connections go with it here too, whatever the page does about them.
+      client.tunnel.abort(id, WISP_VOLUNTARY);
       return log(`share ${short(id)} closed`);
     }
     if (msg.type !== 'share') return;
@@ -302,6 +304,7 @@ export async function startRelay(opts: RelayOptions): Promise<Relay> {
     if (held && held.client !== client) {
       // Only the page with the secret can make this id: it reconnected, or opened another tab.
       held.client.shares.delete(id);
+      held.client.tunnel.abort(id, WISP_VOLUNTARY);
       send(held.client, { type: 'unshared', id, reason: 'claimed by another connection' });
       log(`share ${short(id)} claimed by ${client.address}`);
     } else if (!held) {

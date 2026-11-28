@@ -292,6 +292,22 @@ describe('relay: routing', () => {
     assert.equal(first.streams.length, 0);
   });
 
+  it("ends a share's connections itself when the page unshares it or another claims it", async () => {
+    const first = page();
+    const s = await first.shared(secret(8), 80);
+    const v = Visitor.get(relay.port, s.host);
+    await until('the stream', () => first.tunnel.size === 1);
+    // The test's page does not end its streams itself on unshare (share.ts does): the relay does.
+    first.ws.send(JSON.stringify({ type: 'unshare', id: s.id }));
+    await until('the visitor to be cut', () => v.closed);
+    await first.shared(secret(8), 80);
+    const w = Visitor.get(relay.port, s.host);
+    await until('another stream', () => first.tunnel.size === 1);
+    const second = page();
+    await second.shared(secret(8), 80);
+    await until('the visitor of the first page to be cut', () => w.closed);
+  });
+
   it('drops a page that breaks the protocol', async () => {
     const bad = [page(), page(), page(), page()];
     await Promise.all(bad.map((p) => p.opened()));
