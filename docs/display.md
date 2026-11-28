@@ -70,6 +70,7 @@ await box.display.attach(el, { agent: { quietMs: 2000, idleMs: 5000, notice: 'AI
 await box.display.detach();                                   // 取下来，回到无头
 
 await box.display.apps({ lang: 'zh-CN' });           // 盒里的程序（.desktop 的登记）；icon()、launch()、onApps() 见 desktop.md
+await box.display.openFiles('/root/docs');           // 桌面模式下开一个文件窗口（不给路径是家目录），回窗口的 id；见 desktop.md“文件窗口”
 await box.display.attach(el, { web: { links: ({ app, port }) => port === 8123 } }); // 不用 frame 时哪些盒里的页面开在网页窗口里（默认不开）
 ```
 
@@ -80,7 +81,7 @@ await box.display.attach(el, { web: { links: ({ app, port }) => port === 8123 } 
 | --- | --- |
 | `enable({ width?, height?, scale?, frameRate? }): Promise<DisplayInfo>` | 输出 1280×800 像素、缩放 1、帧回调每秒 10 次（0 < x ≤ 240）是默认；边长 1–8192；缩放是 1–4 之间的 120 分之几（1.25、1.5、1.1 可以，1.3333 是 `EINVAL`），见“分数缩放”。再调一次：选项相同（或不给）返回同一份，不同则 `EBUSY` |
 | `windows(): Promise<WindowInfo[]>` | 已映射的顶层窗口，自下而上：编号、标题、`app_id`、窗口几何（`set_window_geometry`，没有就是整个表面）在输出上的位置与大小、是否有键盘焦点、建它的进程号；`state`（`normal`、`maximized`、`fullscreen`、`minimized`）、`decorated`（框由外壳画）、`resizable`（最小与最大尺寸不同）；`inhibitsIdle: true`：它的程序要求别熄屏（见“常亮”），没有时不带这个字段；`app`：它属于哪个登记的程序（`launch()` 起的按进程号，别的按 app_id；登记读过之后才有，对不上不带，见 [desktop.md](desktop.md)） |
-| `screenshot({ window? }): Promise<Uint8Array>` | PNG（8 位 RGBA）：整个输出（底色 #202020，不透明），或一个窗口的几何范围（保留它自己的透明度）。窗口还没有内容时 `EBUSY`。网页窗口在整个输出里是一块占位色，单截它 `EOPNOTSUPP`（[desktop.md](desktop.md)“网页窗口”；`capture()` 同） |
+| `screenshot({ window? }): Promise<Uint8Array>` | PNG（8 位 RGBA）：整个输出（底色 #202020，不透明），或一个窗口的几何范围（保留它自己的透明度）。窗口还没有内容时 `EBUSY`。网页窗口与文件窗口在整个输出里是一块占位色，单截它 `EOPNOTSUPP`（[desktop.md](desktop.md)“网页窗口”“文件窗口”；`capture()` 同） |
 | `info(): Promise<DisplayInfo>` | 显示现在的样子：同 `enable()` 的回答，宽高与缩放是此刻的输出（接着页面时是页面的） |
 | `capture({ window?, region?, maxSide?, maxPixels? }): Promise<DisplayCapture>` | 同 `screenshot()` 的图，或输出上的一块（`region`：输出像素的 `{ x, y, width, height }`，裁到输出里；与 `window` 只能给一个），长边超过 `maxSide`、像素超过 `maxPixels` 时由合成器按方块平均缩小（不放大）；回答 `{ png, width, height, area, output, windows }`：图的大小、它画的是输出上哪一块（输出像素）、那一刻的输出与窗口清单（与画图在同一个任务里取）。坐标依它换算 |
 | `input(events, options?): Promise<void>` | 依次注入；有一条不认得就整批不做（`EINVAL`）。`drop` 在程序答复之后才放下（至多 1 秒），一次接一次；返回的 promise 在这一批（和之前）的 `drop` 做完时才成，同一批里它后面的别的事件不等它（见“拖入”）。`options`（`DisplayInputOptions`）：`source: 'agent'` 是 agent 的输入，可能被拒（`EBUSY`、`ECANCELED`，见“输入的来源与仲裁”）；`output: { width, height, scale }` 是这批坐标所依据的输出，不是现在的输出就 `ESTALE`、什么也不做；`sync: true` 在这一批之后给有键盘的程序（没有时给指针下的）发 `xdg_wm_base.ping`，等它回 `pong` 之后再提交一次窗口表面才成（工具包可能在同一帧里不按到达的先后处理输入法的文字与按键，下一批要落进下一帧）；这一批经输入法提交了文字（`text` 事件、程序启用了输入法）时等两次提交（craft-libs 在输入法提交后的下一遍里吞掉回车、Esc、退格、Delete、空格，`ime.rs` 的 `GUARD_FRAMES`）。`source: 'agent'` 的 `text` 在键盘落在一个程序上、整段是可见 ASCII 时按键表逐键按（照锁定的 CapsLock 加减 Shift），不经输入法；嵌入方自己的 `text` 与用户的输入不变，至多 500 毫秒，到时照样成、不报错；用户接管、程序断开时当即成，没有这样的程序时不等。不给选项的与以前一样 |
@@ -93,6 +94,7 @@ await box.display.attach(el, { web: { links: ({ app, port }) => port === 8123 } 
 | `writeClipboard(data): Promise<void>` | `data` 成为盒里的剪贴板，有键盘的程序当即得到它（别的程序在拿到键盘时）：文本（以五种文本类型提供），或 `{ 类型: 字节 }`（`Uint8Array`、`Blob`（程序要时才读）或文本按 UTF-8，1–64 个类型，只提供这些）；别的 `EINVAL` |
 | `attach(container, { scale?, shell?, clipboard?, drop?, desktop?, agent?, web? }): Promise<DisplayInfo>` | 显示接到页面上，铺满 `container`（一个元素，要有大小），输出跟它走；`scale` 同 `enable()` 的，不给就按 `devicePixelRatio` 取到 120 分之几（限在 1–4）并跟着变；`shell: false` 不要默认外壳；`clipboard: false` 不与系统剪贴板来往（见“剪贴板”）；`drop: false` 拖到屏幕上的东西不进盒（见“拖入”）；`desktop: true` 或选项：外壳的桌面模式（默认关，见 [desktop.md](desktop.md)；与 `shell: false` 一起、选项不对是 `EINVAL`）；`agent: { quietMs?, idleMs?, notice? }`：用户输入后 agent 等多久、agent 停下多久算不在操作（整毫秒，0–60000，别的值用默认），提示的文字或 `false`（见“输入的来源与仲裁”“操作提示”；都是纯数据，frame 模式照样传）；`web: { links? }`：盒里 `Link` 条目的页面开不开在网页窗口里（函数，收到 `{ url, app, port }`，回 `true` 才开；不给时 frame 模式开、不用 frame 时不开；留在嵌入方的页面里，不进 frame；不是函数 `EINVAL`，见 [desktop.md](desktop.md)“网页窗口”）。回答接上时的输出。已接着 `EBUSY`，不是元素 `EINVAL` |
 | `apps({ lang? })`、`icon(名字或 id, { size? })`、`launch(id, { files?, uris?, env?, source? })`、`onApps(listener, { lang? })` | 盒里的程序（freedesktop 的 `.desktop` 与图标）：列出、取图标、启动（回进程号；指向盒自己的服务的 `Link` 开网页窗口，回窗口的 id；`source: 'agent'` 见下一行）、听变化，见 [desktop.md](desktop.md) |
+| `openFiles(path?): Promise<number>` | 开一个文件窗口（外壳自己的文件管理，`kind: 'files'`），显示目录 `path`（盒里的绝对路径，不给是家目录），回窗口的 id。只在接着带桌面的页面时有（`attach(el, { desktop })`）：无头、Node、不带桌面 `EOPNOTSUPP`；路径不是绝对路径或过 4096 个字符 `EINVAL`，没有 `ENOENT`，不是目录 `ENOTDIR`；页面自己的窗口过 16 个 `EAGAIN`。见 [desktop.md](desktop.md)“文件窗口” |
 | `started(pid, { source: 'agent' }): Promise<void>` | 进程 `pid` 是 agent 起的：用户正在操作时，它与它起的进程（终端上的除外）的新窗口不拿键盘、不盖住用户在用的窗口（见“输入的来源与仲裁”的“agent 起的新窗口”）。`launch()` 带 `source: 'agent'` 时自己说。已经没有的进程什么也不做；`source` 不是 `'agent'`、`pid` 不是正整数 `EINVAL` |
 | `detach(): Promise<void>` | 取下来：页面上的东西全拿走，输出回到 `enable()` 给的；没接着时什么也不做 |
 
@@ -161,10 +163,13 @@ await box.display.attach(el, { web: { links: ({ app, port }) => port === 8123 } 
   输出）的窗口挪回来。无头没有框（`decorated` 仍报客户的意思）。
 - **通知**：`onWindows()` 由内核的事件（`ServiceEvent` 的 `windows`）送来，只在有人订阅时发；合成器在一个任务结束时比较 `windows()`
   的 JSON，变了才发。frame 模式下事件照常到嵌入页。
-- **网页窗口**（桌面第 2 步，[desktop.md](desktop.md)“网页窗口”）：同一个栈（`stack`）里也有没有客户的窗口，`kind: 'web'`：叠放、激活、
-  `update()`、`close()`、最小化最大化全屏照上面的做，只是当即生效；它有键盘时没有客户有（`setFocus(null)`，原来的客户收到 `leave`）。截图里是占位。
-  输入路径（`feed`、`check`、`under`、`setFocus` 等）没改，它们经 `windows` 只看客户的窗口；网页窗口框上的按下由页面先告诉合成器
-  （`FromPage` 的 `press`，也算用户的输入），之后的拖动、缩放、双击最大化走同一套。
+- **页面自己的窗口**（[desktop.md](desktop.md)“网页窗口”“文件窗口”）：同一个栈（`stack`）里也有没有客户的窗口，内容由页面放进合成器给的窗口
+  元素里：`kind: 'web'`（一个 iframe）与 `kind: 'files'`（外壳的文件视图，带 `path`：它显示的目录），一共至多 16 个。叠放、激活、`update()`、
+  `close()`、最小化最大化全屏照上面的做，只是当即生效；它有键盘时没有客户有（`setFocus(null)`，原来的客户收到 `leave`）。截图里是占位。
+  输入路径（`feed`、`check`、`under`、`setFocus` 等）没改，它们经 `windows` 只看客户的窗口；这种窗口框上的按下由页面先告诉合成器
+  （`FromPage` 的 `press`，也算用户的输入），之后的拖动、缩放、双击最大化走同一套。文件窗口与桌面本身还会拿键盘：页面说 `keyboard`（给哪个
+  文件窗口，或 null：给桌面，没有窗口有键盘），合成器抬起那个窗口、让原来的客户 `leave`，把新的布局告诉页面；文件窗口换了目录页面说 `files`
+  （`path` 与标题随之变）。
 
 ## 子表面与光标
 
@@ -530,6 +535,21 @@ agent 在操作时（`operator().who` 是 `'agent'`），屏幕上有它指针�
 别的页面或程序里选中的字）拖到屏幕上，落到指针下的窗口：合成器照 Wayland 的拖放告诉那个程序（`wl_data_device` 的 `enter`、`motion`、
 `leave`、`drop`，`wl_data_offer` 的类型与第 3 版的 action 协商），SDL3 不改就收得到（GTK、Qt 照协议也该如此，推断：没在盒里试）。盒里程序之间的拖放、从盒里拖出到系统
 不做（见“以后”）。
+
+**落在哪里归谁**（接着页面时；桌面模式多了外壳自己的东西，见 [desktop.md](desktop.md)“文件窗口”的“从系统拖入”）：
+
+| 指针下是 | 文件、文件夹 | 文字 | `dropEffect` |
+| --- | --- | --- | --- |
+| 程序的窗口（它的表面） | 合成器照 Wayland 的拖放交给那个程序，文件经只读的 Blob 挂载进盒（本节下面的） | 同左，五种文本类型 | 程序接受是 copy，不然 none |
+| 文件窗口的列表：空白处 | 外壳写进它显示的目录 | 不收 | copy / none |
+| 文件窗口里的文件夹、侧栏的位置、地址栏上的目录 | 外壳写进那个目录 | 不收 | copy / none |
+| 桌面空白处 | 外壳写进 `~/Desktop` | 不收 | copy / none |
+| 桌面上的文件夹、位置图标（嵌入方挂的存储） | 外壳写进它 | 不收 | copy / none |
+| 文件窗口的各栏、窗口的框、屏幕的空处（没有桌面时） | 不收 | 不收 | none |
+| 任务栏、菜单、提示 | 不收（浏览器也不打开它） | 不收 | none |
+
+外壳收的不经合成器（合成器先前听到过这次拖动的话收到 `dragleave`），直接经页面的文件接口写：是可读写的普通文件，撞名换“名 (2)”、带进度、可取消；
+目的地只读或要授予时失败并说原因（`EROFS`）。`drop: false` 时这张表里的都不收。无头的 `input()` 的 `drop` 只有第一行（没有外壳）。
 
 **合成器**（`src/display/dnd.ts`；无头与页面同一份）：
 
