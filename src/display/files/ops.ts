@@ -1,8 +1,9 @@
 // What the desktop's views do to the box's files (docs/desktop.md 文件窗口), for the desktop and the file windows alike:
 // the clipboard they share (cut in one, pasted in another), and the operations, each a task with its progress, which can
-// be stopped between two files and says why it failed. A copy or a move walks the tree here, a call for each file
-// (the kernel runs each of a call's steps again alone where the storage asks, kernel/page-files.ts), so that what is
-// done stays done. Nothing is ever written over: a name taken becomes "name (2)".
+// be stopped between two files, or two pieces of a large one, and says why it failed. A copy or a move walks the tree
+// here, a call for each file and each piece of a large one (the kernel runs each of a call's steps again alone where
+// the storage asks, kernel/page-files.ts), so that what is done stays done. Nothing is ever written over: a name taken
+// becomes "name (2)".
 
 import { CHUNK, codeOf, dirOf, join, nameOf, within, type FileEntry, type Files } from './client.ts';
 import { badName, freeName } from './open.ts';
@@ -74,6 +75,8 @@ export class Clip {
 const STOPPED = Symbol('stopped');
 /** How many names a new file tries where the one it was given is taken meanwhile. */
 const TRIES = 20;
+/** The most bytes of a file one call copies: a larger file goes in as many pieces, its progress told and a stop heeded between two. */
+export const PIECE = 8 << 20;
 
 const failure = (code: string, message: string): Error => new Error(`${code}: ${message}`);
 
@@ -83,11 +86,14 @@ export class Ops {
   /** Directories an operation changed: the views that show them read them again. */
   private readonly changed: (dirs: string[]) => void;
   private readonly heard = new Set<(t: Task) => void>();
+  private readonly piece: number;
   private next = 1;
 
-  constructor(files: Files, changed: (dirs: string[]) => void) {
+  /** `piece`: the bytes of a file one call copies (PIECE; a test's is smaller). */
+  constructor(files: Files, changed: (dirs: string[]) => void, piece = PIECE) {
     this.files = files;
     this.changed = changed;
+    this.piece = piece;
   }
 
   /** Hears each task as it starts, goes on and ends. */
@@ -185,14 +191,36 @@ export class Ops {
       for (const step of steps) {
         check();
         t.current = nameOf(step.from);
+        t.part = 0;
         this.tell(t);
         if (step.dir) await this.files.mkdir(step.to);
-        else await this.files.copy(step.from, step.to);
+        else await this.copyFile(step.from, step.to, t, check);
         if (dirOf(step.to) === dest) t.made.push(step.to);
         t.done++;
       }
+      t.part = 0;
       if (how === 'move') for (const c of copies) await this.files.remove(c.source.path);
     });
+  }
+
+  /**
+   * Copies file `from` (or a symbolic link, as one) to `to`, which is made new (EEXIST where anything is there), a piece
+   * at a time: the task says how far it is, and is stopped between two. Stopped or failed after the first, what was
+   * made of it goes: half a file is no file.
+   */
+  private async copyFile(from: string, to: string, t: Task, check: () => void): Promise<void> {
+    let size = await this.files.copy(from, to, 0, this.piece);
+    try {
+      for (let at = this.piece; at < size; at += this.piece) {
+        t.part = at / size;
+        this.tell(t);
+        check();
+        size = await this.files.copy(from, to, at, this.piece);
+      }
+    } catch (err) {
+      await this.files.remove(to).catch(() => {});
+      throw err;
+    }
   }
 
   /** Removes `paths`, directories with all they hold. */

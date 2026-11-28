@@ -8,9 +8,6 @@ import type { FilePlace } from '../host.ts';
 import { codeOf, isDir, join, type FileEntry, type Files } from './client.ts';
 import { extOf } from './open.ts';
 
-/** The most entries a listing has (kernel/page-files.ts LIST_MAX): one of as many may have more. */
-export const LIST_MAX = 10_000;
-
 /** A directory as last read. */
 export interface Listing {
   path: string;
@@ -20,7 +17,7 @@ export interface Listing {
   state: 'loading' | 'ready' | 'error';
   code?: string;
   error?: string;
-  /** The directory has more than the LIST_MAX entries here. */
+  /** The directory has more than the entries here (the most one call lists: Files.page). */
   truncated: boolean;
   /** The file system it is on (FileEntry.dev of the directory itself); -1 while not known. */
   dev: number;
@@ -148,7 +145,7 @@ export class Dirs {
     let next: Listing;
     try {
       const [entries, self] = await Promise.all([this.files.list(path), this.files.stat(path)]);
-      next = { path, entries, state: 'ready', truncated: entries.length >= LIST_MAX, dev: self.dev };
+      next = { path, entries, state: 'ready', truncated: entries.length >= this.files.page, dev: self.dev };
     } catch (err) {
       next = { path, entries: [], state: 'error', code: codeOf(err), error: String((err as Error)?.message ?? err), truncated: false, dev: -1 };
     }

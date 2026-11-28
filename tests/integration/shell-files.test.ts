@@ -273,6 +273,26 @@ describe("the desktop's files (display calls files, places, watchFiles, openFile
         const saved: [string, number][] = [];
         t = await ended(ops.download([{ path: `${mnt}/big.bin`, size: big.byteLength }, { path: `${mnt}/album/a.txt`, size: 1 }], (blob, name) => saved.push([name, blob.size])));
         assert.deepEqual([t.state, saved], ['done', [['big.bin', big.byteLength], ['a.txt', 1]]]);
+        // A large file a piece at a time (the pieces are small here), in the box and to and from the mount: the same bytes,
+        // the permission bits in the box; stopped between two pieces, the copy so far goes.
+        const pieces = new Ops(direct(), () => {}, 64 << 10);
+        const large = new Uint8Array(300_000).map((_, i) => i % 253);
+        await box.writeFile(`${src}/large.bin`, large);
+        await box.chmod(`${src}/large.bin`, 0o700);
+        const parts = new Set<number>();
+        pieces.on((task) => parts.add(task.part));
+        t = await ended(pieces.transfer([{ path: `${src}/large.bin`, tree: false }], `${src}/out`, 'copy'));
+        assert.deepEqual([t.state, t.error, (await files.stat(`${src}/out/large.bin`)).mode], ['done', undefined, 0o700]);
+        assert.ok(parts.size >= 5, `the progress of each piece: ${[...parts]}`);
+        t = await ended(pieces.transfer([{ path: `${src}/out/large.bin`, tree: false }], mnt, 'move'));
+        assert.deepEqual([t.state, t.error, Buffer.compare(readFileSync(join(disk, 'large.bin')), large)], ['done', undefined, 0]);
+        await assert.rejects(files.stat(`${src}/out/large.bin`), code('ENOENT'));
+        const stopper = new Ops(direct(), () => {}, 64 << 10);
+        stopper.on((task) => task.part > 0.3 && task.stop());
+        t = await ended(stopper.transfer([{ path: `${mnt}/large.bin`, tree: false }], src, 'copy'));
+        assert.deepEqual([t.state, (await files.list(src)).filter((e) => e.name.startsWith('large')).map((e) => e.name)], ['stopped', ['large.bin']], 'the copy so far is gone, its free name too');
+        t = await ended(ops.remove([`${src}/large.bin`, `${mnt}/large.bin`]));
+        assert.deepEqual([t.state, t.error], ['done', undefined]);
         // New things by free names; a rename never over a name.
         assert.equal(await ops.mkdir(mnt, 'New folder'), `${mnt}/New folder`);
         assert.equal(await ops.mkdir(mnt, 'New folder'), `${mnt}/New folder (2)`);

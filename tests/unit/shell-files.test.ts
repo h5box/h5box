@@ -7,8 +7,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { AppInfo } from '../../src/display/apps.ts';
-import { CHUNK, codeOf, dirOf, isDir, join, nameOf, within, type FileEntry, type Files } from '../../src/display/files/client.ts';
-import { Dirs, LIST_MAX, itemsOf, sorted, type Item, type Listing } from '../../src/display/files/model.ts';
+import { CHUNK, LIST_MAX, codeOf, dirOf, isDir, join, nameOf, within, type FileEntry, type Files } from '../../src/display/files/client.ts';
+import { Dirs, itemsOf, sorted, type Item, type Listing } from '../../src/display/files/model.ts';
 import { appFor, badName, extOf, freeName, looksLikeText, previewOf, sizeText, typeOf } from '../../src/display/files/open.ts';
 import { Clip, Ops, type Incoming, type Task } from '../../src/display/files/ops.ts';
 import { fileWords, fill } from '../../src/display/files/words.ts';
@@ -18,16 +18,18 @@ const app = (id: string, over: Partial<AppInfo> = {}): AppInfo => ({ id, type: '
 const failure = (code: string, text = 'no'): Error => new Error(`${code}: ${text}`);
 
 /**
- * Files in memory: paths to bytes, a directory's null, a symbolic link's target; `dev` of a path's top directory (two
- * tops are two file systems: a rename from one to the other is EXDEV); `log` of the changes made; `fail`: what the next
- * call of an operation throws.
+ * Files in memory: paths to bytes, a directory's null, a symbolic link's target (absolute, or from its directory); `dev`
+ * of a path's top directory (two tops are two file systems: a rename from one to the other is EXDEV); a top in
+ * `readOnly` refuses every change (EROFS); `log` of the changes made; `fail`: what the next call of an operation
+ * throws; `page`: the entries one list() gives.
  */
-function memFiles(tree: Record<string, string | null> = {}) {
+function memFiles(tree: Record<string, string | null | { link: string }> = {}, page = LIST_MAX) {
   const nodes = new Map<string, Uint8Array | null | { link: string }>([['/', null]]);
   const enc = new TextEncoder();
-  for (const [p, v] of Object.entries(tree)) nodes.set(p, v === null ? null : enc.encode(v));
+  for (const [p, v] of Object.entries(tree)) nodes.set(p, typeof v === 'string' ? enc.encode(v) : v);
   const log: string[] = [];
   const fail = new Map<string, Error>();
+  const readOnly = new Set<string>();
   const top = (p: string): string => p.split('/')[1] ?? '';
   const devs = new Map<string, number>();
   const dev = (p: string): number => devs.get(top(p)) ?? (devs.set(top(p), devs.size + 1), devs.size);
@@ -38,34 +40,58 @@ function memFiles(tree: Record<string, string | null> = {}) {
       throw err;
     }
   };
+  /** `path` with every symbolic link on its way followed. */
+  const real = (path: string): string => {
+    let cur = '';
+    for (const name of path.split('/').filter(Boolean)) {
+      const n = nodes.get(`${cur}/${name}`);
+      cur = n && !(n instanceof Uint8Array) ? real(n.link.startsWith('/') ? n.link : `${cur}/${n.link}`) : `${cur}/${name}`;
+    }
+    return cur || '/';
+  };
+  /** `path` as its directory really is (the links on the way there followed, its own name kept). */
+  const at = (path: string): string => (path === '/' ? path : join(real(dirOf(path)), nameOf(path)));
   const need = (p: string): Uint8Array | null | { link: string } => {
     if (!nodes.has(p)) throw failure('ENOENT', p);
     return nodes.get(p)!;
   };
+  /** A change at `p`: refused on a top that is read-only. */
+  const change = (p: string): void => {
+    if (readOnly.has(top(p))) throw failure('EROFS', p);
+  };
   const entry = (p: string): FileEntry => {
     const n = need(p);
     const type = n === null ? 'directory' : n instanceof Uint8Array ? 'file' : 'symlink';
-    return { name: nameOf(p), type, size: n instanceof Uint8Array ? n.byteLength : 0, mode: 0o644, mtimeMs: 1000, dev: dev(p), ...(type === 'symlink' && { target: (n as { link: string }).link, targetType: 'file' as const }) };
+    return { name: nameOf(p), type, size: n instanceof Uint8Array ? n.byteLength : 0, mode: 0o644, mtimeMs: 1000, dev: dev(p), ...(type === 'symlink' && { target: (n as { link: string }).link, targetType: nodes.get(real(p)) === null ? ('directory' as const) : ('file' as const) }) };
   };
   const files: Files = {
-    async list(path) {
+    page,
+    async list(path, after) {
       hit('list');
-      if (need(path) !== null) throw failure('ENOTDIR', path);
-      return [...nodes.keys()].filter((p) => p !== '/' && dirOf(p) === path).map(entry);
+      const dir = real(path);
+      if (need(dir) !== null) throw failure('ENOTDIR', path);
+      return [...nodes.keys()].filter((p) => p !== '/' && dirOf(p) === dir && (after === undefined || nameOf(p) > after)).sort().slice(0, page).map(entry);
     },
-    stat: async (path) => entry(path),
+    stat: async (path) => ({ ...entry(real(path)), name: nameOf(path) }),
+    async real(path) {
+      need(real(path));
+      return real(path);
+    },
+    writable: async (path) => !readOnly.has(top(real(path))),
     async read(path, offset, length) {
-      const n = need(path);
+      const n = need(real(path));
       if (!(n instanceof Uint8Array)) throw failure('EISDIR', path);
       return n.slice(offset, offset + length);
     },
     async blob(path, type, progress) {
-      const n = need(path) as Uint8Array;
+      const n = need(real(path)) as Uint8Array;
       for (let at = 0; at < n.byteLength; at += CHUNK) if (progress && !progress(Math.min(n.byteLength, at + CHUNK))) return null;
       return new Blob([n as Uint8Array<ArrayBuffer>], { type });
     },
     async write(path, data, how) {
       hit('write');
+      path = at(path);
+      change(path);
       if (how === 'new' && nodes.has(path)) throw failure('EEXIST', path);
       const had = nodes.get(path);
       const next = new Uint8Array((had instanceof Uint8Array && how === 'append' ? had.byteLength : 0) + data.byteLength);
@@ -76,6 +102,8 @@ function memFiles(tree: Record<string, string | null> = {}) {
     },
     async mkdir(path) {
       hit('mkdir');
+      path = at(path);
+      change(path);
       if (nodes.has(path)) throw failure('EEXIST', path);
       if (need(dirOf(path)) !== null) throw failure('ENOTDIR', path);
       nodes.set(path, null);
@@ -83,8 +111,13 @@ function memFiles(tree: Record<string, string | null> = {}) {
     },
     async rename(from, to) {
       hit('rename');
+      [from, to] = [at(from), at(to)];
       need(from);
       if (dev(from) !== dev(to)) throw failure('EXDEV', `${from} ${to}`);
+      change(from);
+      change(to);
+      if (nodes.get(from) === null && within(to, from)) throw failure('EINVAL', `${to} is inside ${from}`);
+      if (nodes.has(to)) throw failure('EEXIST', to);
       for (const p of [...nodes.keys()]) {
         if (!within(p, from)) continue;
         nodes.set(to + p.slice(from.length), nodes.get(p)!);
@@ -94,23 +127,38 @@ function memFiles(tree: Record<string, string | null> = {}) {
     },
     async remove(path) {
       hit('remove');
+      path = at(path);
       need(path);
+      change(path);
       for (const p of [...nodes.keys()]) if (within(p, path)) nodes.delete(p);
       log.push(`remove ${path}`);
     },
-    async copy(from, to) {
+    async copy(from, to, offset, length) {
       hit('copy');
+      [from, to] = [at(from), at(to)];
       const n = need(from);
       if (n === null) throw failure('EISDIR', from);
-      if (nodes.has(to)) throw failure('EEXIST', to);
-      nodes.set(to, n);
-      log.push(`copy ${from} ${to}`);
+      change(to);
+      if (offset === 0) {
+        if (nodes.has(to)) throw failure('EEXIST', to);
+        nodes.set(to, n instanceof Uint8Array ? n.slice(0, length) : n);
+        log.push(`copy ${from} ${to}`);
+        return n instanceof Uint8Array ? n.byteLength : 0;
+      }
+      const had = nodes.get(to);
+      if (!(n instanceof Uint8Array) || !(had instanceof Uint8Array) || had.byteLength !== offset) throw failure('EINVAL', to);
+      const next = new Uint8Array(Math.min(n.byteLength, offset + length));
+      next.set(had);
+      next.set(n.subarray(offset, offset + length), offset);
+      nodes.set(to, next);
+      log.push(`piece ${to} ${offset}`);
+      return n.byteLength;
     },
   };
   const dec = new TextDecoder();
   /** The files there are, with their text (a directory: its path with a slash). */
   const all = (): string[] => [...nodes].filter(([p]) => p !== '/').map(([p, n]) => (n === null ? `${p}/` : n instanceof Uint8Array ? `${p} ${n.byteLength > 40 ? `${n.byteLength} bytes` : dec.decode(n)}` : `${p} -> ${n.link}`)).sort();
-  return { files, nodes, log, fail, all };
+  return { files, nodes, log, fail, readOnly, all };
 }
 
 const ended = async (t: Task): Promise<Task> => {
@@ -283,10 +331,10 @@ describe("the desktop's files: the listings the views share (files/model.ts)", (
 });
 
 describe("the desktop's files: the operations (files/ops.ts)", () => {
-  const setup = (tree: Record<string, string | null>) => {
-    const m = memFiles(tree);
+  const setup = (tree: Parameters<typeof memFiles>[0], page?: number, piece?: number) => {
+    const m = memFiles(tree, page);
     const changed: string[][] = [];
-    const ops = new Ops(m.files, (dirs) => changed.push([...dirs].sort()));
+    const ops = new Ops(m.files, (dirs) => changed.push([...dirs].sort()), piece);
     const told: string[] = [];
     ops.on((t) => told.push(`${t.kind} ${t.state} ${t.done}/${t.total} ${t.current}`));
     return { ...m, ops, changed, told };
@@ -297,9 +345,9 @@ describe("the desktop's files: the operations (files/ops.ts)", () => {
     const s = setup(TREE);
     const t = await ended(s.ops.transfer([{ path: '/a/sub', tree: true }, { path: '/a/solo.txt', tree: false }], '/b', 'copy'));
     assert.deepEqual([t.state, t.done, t.total, t.made, t.count, t.name, t.dest], ['done', 4, 4, ['/b/sub', '/b/solo (2).txt'], 2, 'sub', '/b']);
-    assert.deepEqual(s.log, ['mkdir /b/sub', 'copy /a/sub/two.txt /b/sub/two.txt', 'mkdir /b/sub/empty', 'copy /a/solo.txt /b/solo (2).txt']);
+    assert.deepEqual(s.log, ['mkdir /b/sub', 'mkdir /b/sub/empty', 'copy /a/sub/two.txt /b/sub/two.txt', 'copy /a/solo.txt /b/solo (2).txt']);
     assert.deepEqual(s.changed, [['/b']]);
-    assert.deepEqual(s.told, ['copy running 0/0 ', 'copy running 0/4 ', 'copy running 0/4 sub', 'copy running 1/4 two.txt', 'copy running 2/4 empty', 'copy running 3/4 solo.txt', 'copy done 4/4 solo.txt']);
+    assert.deepEqual(s.told, ['copy running 0/0 ', 'copy running 0/4 ', 'copy running 0/4 sub', 'copy running 1/4 empty', 'copy running 2/4 two.txt', 'copy running 3/4 solo.txt', 'copy done 4/4 solo.txt']);
     assert.equal(new TextDecoder().decode(s.nodes.get('/b/solo.txt') as Uint8Array), 'other', 'what was there is as it was');
     // Beside itself: by a free name, each time another.
     await ended(s.ops.transfer([{ path: '/a/solo.txt', tree: false }], '/a', 'copy'));
@@ -320,7 +368,7 @@ describe("the desktop's files: the operations (files/ops.ts)", () => {
     // Across (EXDEV): copied whole, then removed; the name taken there becomes a free one.
     t = await ended(s.ops.transfer([{ path: '/a/t', tree: true }, { path: '/a/solo.txt', tree: false }], '/b', 'move'));
     assert.deepEqual([t.state, t.made, t.done, t.total], ['done', ['/b/t', '/b/solo (2).txt'], 6, 6]);
-    assert.deepEqual(s.log.splice(0), ['mkdir /b/t', 'mkdir /b/t/sub', 'copy /a/t/sub/two.txt /b/t/sub/two.txt', 'mkdir /b/t/sub/empty', 'copy /a/t/one.txt /b/t/one.txt', 'copy /a/solo.txt /b/solo (2).txt', 'remove /a/t', 'remove /a/solo.txt']);
+    assert.deepEqual(s.log.splice(0), ['mkdir /b/t', 'copy /a/t/one.txt /b/t/one.txt', 'mkdir /b/t/sub', 'mkdir /b/t/sub/empty', 'copy /a/t/sub/two.txt /b/t/sub/two.txt', 'copy /a/solo.txt /b/solo (2).txt', 'remove /a/t', 'remove /a/solo.txt']);
     assert.deepEqual(s.all(), ['/a/', '/b/', '/b/solo (2).txt s', '/b/solo.txt other', '/b/t/', '/b/t/one.txt 1', '/b/t/sub/', '/b/t/sub/empty/', '/b/t/sub/two.txt 2']);
   });
 
@@ -333,13 +381,13 @@ describe("the desktop's files: the operations (files/ops.ts)", () => {
     // The second file refused: the first stays, the rest is not begun, the task says the errno.
     let n = 0;
     const copy = s.files.copy;
-    s.files.copy = async (from, to) => {
+    s.files.copy = async (...a) => {
       if (++n === 2) throw failure('EROFS', 'needs a grant');
-      return copy(from, to);
+      return copy(...a);
     };
     t = await ended(s.ops.transfer([{ path: '/a', tree: true }], '/b', 'copy'));
-    assert.deepEqual([t.state, t.code, t.error, t.done], ['failed', 'EROFS', 'EROFS: needs a grant', 3]);
-    assert.ok(s.nodes.has('/b/a/one.txt') && s.nodes.has('/b/a/sub') && !s.nodes.has('/b/a/sub/two.txt') && !s.nodes.has('/b/a/solo.txt'));
+    assert.deepEqual([t.state, t.code, t.error, t.done], ['failed', 'EROFS', 'EROFS: needs a grant', 2]);
+    assert.ok(s.nodes.has('/b/a/one.txt') && !s.nodes.has('/b/a/solo.txt') && !s.nodes.has('/b/a/sub'));
     assert.deepEqual(s.ops.tasks.map((x) => x.state), ['failed', 'failed', 'failed'], 'they stay until dismissed');
     s.ops.dismiss(t);
     assert.equal(s.ops.tasks.length, 2);
@@ -349,12 +397,41 @@ describe("the desktop's files: the operations (files/ops.ts)", () => {
     stop.ops.on((x) => x.done === 2 && x.stop());
     t = await ended(stop.ops.transfer([{ path: '/a', tree: true }], '/b', 'copy'));
     assert.equal(t.state, 'stopped');
-    assert.deepEqual(stop.log, ['mkdir /b/a', 'copy /a/one.txt /b/a/one.txt', 'mkdir /b/a/sub']);
+    assert.deepEqual(stop.log, ['mkdir /b/a', 'copy /a/one.txt /b/a/one.txt', 'copy /a/solo.txt /b/a/solo.txt']);
     // A task that is running is not dismissed.
     const slow = stop.ops.remove(['/b/a']);
     stop.ops.dismiss(slow);
     assert.ok(stop.ops.tasks.includes(slow));
     await slow.over;
+  });
+
+  it('copies a large file a piece at a time: the task says how far it is; stopped or failed between two, what was made of it goes', async () => {
+    const big = 'x'.repeat(25);
+    const tree = { '/a': null, '/a/big.bin': big, '/a/small.txt': 'abc', '/a/exact.bin': 'y'.repeat(20), '/a/link': { link: 'big.bin' }, '/b': null };
+    const s = setup(tree, undefined, 10);
+    const parts: number[] = [];
+    s.ops.on((t) => t.current === 'big.bin' && t.state === 'running' && parts.push(t.part));
+    let t = await ended(s.ops.transfer(['big.bin', 'small.txt', 'exact.bin', 'link'].map((n) => ({ path: `/a/${n}`, tree: false })), '/b', 'copy'));
+    assert.deepEqual([t.state, t.error, t.done, t.total, t.part], ['done', undefined, 4, 4, 0]);
+    assert.deepEqual(s.log.splice(0), ['copy /a/big.bin /b/big.bin', 'piece /b/big.bin 10', 'piece /b/big.bin 20', 'copy /a/small.txt /b/small.txt', 'copy /a/exact.bin /b/exact.bin', 'piece /b/exact.bin 10', 'copy /a/link /b/link']);
+    assert.deepEqual(s.all().filter((p) => p.startsWith('/b/') && p !== '/b/'), ['/b/big.bin xxxxxxxxxxxxxxxxxxxxxxxxx', '/b/exact.bin yyyyyyyyyyyyyyyyyyyy', '/b/link -> big.bin', '/b/small.txt abc']);
+    assert.deepEqual(parts, [0, 0.4, 0.8]);
+    // Stopped after the second piece: the copy so far is removed, the source is as it was.
+    const stop = setup(tree, undefined, 10);
+    stop.ops.on((x) => x.part > 0.5 && x.stop());
+    t = await ended(stop.ops.transfer([{ path: '/a/big.bin', tree: false }], '/b', 'copy'));
+    assert.deepEqual([t.state, stop.log], ['stopped', ['copy /a/big.bin /b/big.bin', 'piece /b/big.bin 10', 'remove /b/big.bin']]);
+    assert.ok(stop.nodes.has('/a/big.bin') && !stop.nodes.has('/b/big.bin'));
+    // A piece refused (the storage is full): the same. A name that is taken is not removed for it: the first piece makes the file, or nothing.
+    const full = setup({ ...tree, '/b/big.bin': 'kept' }, undefined, 10);
+    const copy = full.files.copy;
+    full.files.copy = async (from, to, offset, length) => {
+      if (offset === 20) throw failure('ENOSPC', 'no space left');
+      return copy(from, to, offset, length);
+    };
+    t = await ended(full.ops.transfer([{ path: '/a/big.bin', tree: false }], '/b', 'copy'));
+    assert.deepEqual([t.state, t.code, full.log], ['failed', 'ENOSPC', ['copy /a/big.bin /b/big (2).bin', 'piece /b/big (2).bin 10', 'remove /b/big (2).bin']]);
+    assert.deepEqual(full.all().filter((p) => p.startsWith('/b/') && p !== '/b/'), ['/b/big.bin kept']);
   });
 
   it('removes each with all it holds; a failure leaves the rest', async () => {

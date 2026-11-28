@@ -10,6 +10,8 @@ export type FileEntry = PageFileEntry;
 
 /** The most bytes one read or write call moves (kernel/page-files.ts CHUNK). */
 export const CHUNK = 1 << 20;
+/** The most entries one list() gives (kernel/page-files.ts LIST_MAX). */
+export const LIST_MAX = 10_000;
 
 /** A failure of a call: its errno's name ('ENOENT'), as the kernel's message starts with it. */
 export const codeOf = (err: unknown): string => /^E[A-Z0-9]+/.exec(String((err as Error)?.message ?? err))?.[0] ?? 'EIO';
@@ -26,29 +28,45 @@ export const isDir = (e: Pick<FileEntry, 'type' | 'targetType'>): boolean => e.t
 
 /** The box's files: paths are absolute; failures are Errors whose message starts with the errno's name. */
 export interface Files {
-  list(path: string): Promise<FileEntry[]>;
+  /** The most entries one list() gives: a listing of as many may have more. */
+  readonly page: number;
+  /** A directory's entries by name (as code units order them): the first `page` of them, or of those after the name `after`. */
+  list(path: string, after?: string): Promise<FileEntry[]>;
   /** What `path` is, a symbolic link followed. */
   stat(path: string): Promise<FileEntry>;
+  /** Where `path` leads: itself, with every symbolic link on the way followed. */
+  real(path: string): Promise<string>;
+  /** Whether what is in directory `path` can be changed (not on a read-only file system, nor a mount that needs a grant). */
+  writable(path: string): Promise<boolean>;
   /** At most `length` bytes (CHUNK at most) from `offset`. */
   read(path: string, offset: number, length: number): Promise<Uint8Array>;
   /** The whole file, read in pieces; `progress` hears the bytes read so far, and stops it by answering false. */
   blob(path: string, type?: string, progress?: (bytes: number) => boolean): Promise<Blob | null>;
   /** One piece (CHUNK at most): `how` 'new' makes the file (EEXIST where anything is there), 'append' adds to it. */
   write(path: string, data: Uint8Array, how: 'new' | 'append'): Promise<void>;
+  /** EEXIST where anything is there. */
   mkdir(path: string): Promise<void>;
+  /** Nothing is replaced: EEXIST where `to` is there. */
   rename(from: string, to: string): Promise<void>;
   /** A directory with all it holds. */
   remove(path: string): Promise<void>;
-  /** A file or a symbolic link; `to` must not be there (EEXIST). */
-  copy(from: string, to: string): Promise<void>;
+  /**
+   * A piece of a file: its bytes from `offset`, at most `length`, into `to`, which the piece at 0 makes (EEXIST where
+   * anything is there; a symbolic link whole, as one) and the others add to. The size of `from`: the copy is whole once
+   * offset + length reaches it.
+   */
+  copy(from: string, to: string, offset: number, length: number): Promise<number>;
 }
 
-/** The files through `call` (the display's `files`). */
-export function boxFiles(call: DisplayCall): Files {
+/** The files through `call` (the display's `files`), listed `page` entries a call. */
+export function boxFiles(call: DisplayCall, page = LIST_MAX): Files {
   const files = <T>(op: string, ...args: unknown[]): Promise<T> => call('files', op, ...args) as Promise<T>;
   return {
-    list: (path) => files('list', path),
+    page,
+    list: (path, after) => files('list', path, { after, limit: page }),
     stat: (path) => files('stat', path),
+    real: (path) => files('real', path),
+    writable: (path) => files('writable', path),
     read: (path, offset, length) => files('read', path, { offset, length }),
     async blob(path, type = '', progress) {
       const parts: Blob[] = [];
@@ -62,8 +80,8 @@ export function boxFiles(call: DisplayCall): Files {
     },
     write: (path, data, how) => files('write', path, data, how === 'new' ? { exclusive: true } : { append: true }),
     mkdir: (path) => files('mkdir', path),
-    rename: (from, to) => files('rename', from, to),
+    rename: (from, to) => files('rename', from, to, { exclusive: true }),
     remove: (path) => files('remove', path, { recursive: true }),
-    copy: (from, to) => files('copy', from, to),
+    copy: (from, to, offset, length) => files('copy', from, to, { offset, length }),
   };
 }
