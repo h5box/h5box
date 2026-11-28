@@ -161,6 +161,7 @@ flowchart TB
 - `docs/toolchain-rust.md`：Rust/WALI、rustix、wgpu 与 eframe 构建、ArtCraft 配方与 WordCraft 实测。
 - `docs/agent.md`：给外部 agent 的执行沙箱：`box.exec` 与进程控制、`h5box/agent` 的会话、文件与桌面工具、各家适配。
 - `docs/agent-remote.md`：agent 在服务器、box 在浏览器：部署、断线语义、MCP 与边车、协议（可照着实现另一端）、安全边界。
+- `docs/craft-mcp-explore.md`：两个办公程序自带 MCP 的探索（盒里通、耗时、互相覆盖、三个方案），原型在 `prototypes/craft-mcp/`。
 - `docs/fetch-network.md`：免网关的 fetch 网络：分流、TLS 终结、证书与信任、头的规则、失败时、密钥注入与白名单。
 - `docs/local-dir.md`：本地目录挂载：用法、语义映射、覆盖层、写入与缓存、句柄报的错、自己写的句柄、同一个目录挂两处。
 - `docs/images.md`：打镜像：`--programs` 与依赖的两张表、放自己的文件（`--extra` 或手拼，签名是对嵌入方的承诺）、摘要、CJK 字体层。
