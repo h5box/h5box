@@ -6,13 +6,21 @@
 // becomes "name (2)". Whether a name is taken is the box's to say, as the thing is made (a file made new, a rename that
 // replaces nothing: EEXIST), not a listing's, which may be cut short or out of date.
 
-import { CHUNK, codeOf, dirOf, join, nameOf, within, type FileEntry, type Files, type Stamp } from './client.ts';
+import { CHUNK, codeOf, dirOf, idOf, join, nameOf, within, type FileEntry, type Files, type Id, type Stamp } from './client.ts';
+import { BIN, TRASH } from '../home.ts';
+import { INFO, SUFFIX } from './trashinfo.ts';
 import { badName, freeName } from './open.ts';
 
-/** A file or directory an operation takes: `tree`, a directory itself (not a link to one), taken with all it holds. */
+/**
+ * A file or directory an operation takes: `tree`, a directory itself (not a link to one), taken with all it holds; `as`:
+ * the name it goes by where it goes (its own by default: one in the trash goes out by the name it had).
+ */
 export interface Source {
   path: string;
   tree: boolean;
+  as?: string;
+  /** Only if it is still that thing (an undo: what is there may be another by now), ESTALE otherwise. */
+  expect?: Id;
 }
 
 /** Something from outside the box (a dropped or chosen file, a folder with what it holds), read only as it goes in. */
@@ -38,7 +46,7 @@ interface Step {
 
 export interface Task {
   readonly id: number;
-  readonly kind: 'copy' | 'move' | 'delete' | 'upload' | 'download';
+  readonly kind: 'copy' | 'move' | 'delete' | 'trash' | 'upload' | 'download' | 'restore';
   /** The first thing it takes, by name, and how many it takes in all (what was chosen, not what those hold). */
   readonly name: string;
   readonly count: number;
@@ -59,6 +67,14 @@ export interface Task {
   readonly made: string[];
   /** What a move copied and left where it was, by path: nothing can be removed there (a read-only file system, a mount that needs a grant). */
   readonly kept: string[];
+  /** What a move took away from where it was (not what it `kept`): from where, to where. */
+  readonly moved: Moved[];
+  /** An undo's (Ops.undo): it puts back. */
+  undo: boolean;
+  /** One that becomes a step to undo once it is over (a move, a put into the trash). */
+  undoable: boolean;
+  /** What it did not do of those it was to (an undo, a restore: the others were done), by name, and why (the errno's name). */
+  readonly left: { name: string; code: string }[];
   /**
    * Where it failed or was stopped in the middle of a directory: what it was taking (`from`, still whole where it was),
    * and the directory it made of it (`path`), which holds the `items` copied so far. It is left there (not removed: a
@@ -96,6 +112,29 @@ export class Clip {
   }
 }
 
+/**
+ * A thing the user did that can be undone (Ctrl+Z): `undo` does the opposite, replacing nothing (where what it would put
+ * back is taken, it fails and says so). `kind` and `count` name it in the menu.
+ */
+export interface Undoable {
+  kind: 'trash' | 'rename' | 'move';
+  count: number;
+  undo(): Promise<void>;
+  /** A put into the trash's: the names there of what it put in (Ops.forget()). */
+  bin?: string[];
+}
+
+/** The most things the desktop's views can undo, the last first. */
+export const UNDO_MAX = 20;
+
+/** What a move took away: from where, to where, and which thing it is there (what its undo takes back only if it is still there). */
+export interface Moved {
+  from: string;
+  to: string;
+  tree: boolean;
+  id?: Id;
+}
+
 /** Thrown to end a task that was stopped. */
 const STOPPED = Symbol('stopped');
 /** How many names are tried for one thing where each is taken (those a listing did not say: it is cut short, or they came meanwhile). */
@@ -108,6 +147,12 @@ const failure = (code: string, message: string): Error => new Error(`${code}: ${
 export class Ops {
   readonly tasks: Task[] = [];
   readonly clip = new Clip();
+  /** What can be undone, the last at the end: the desktop's and every file window's, as the clipboard is. */
+  readonly undos: Undoable[] = [];
+  /** The undos asked for, one after another (undo()). */
+  private undoing: Promise<void> = Promise.resolve();
+  /** What becomes a step once it is over, and is no task (a rename under way). */
+  private readonly coming = new Set<Promise<unknown>>();
   private readonly files: Files;
   /** Directories an operation changed: the views that show them read them again. */
   private readonly changed: (dirs: string[]) => void;
@@ -136,15 +181,50 @@ export class Ops {
     this.tell(t);
   }
 
-  private tell(t: Task): void {
+  /** Tells those that hear the tasks how `t` goes. */
+  tell(t: Task): void {
     for (const l of [...this.heard]) l(t);
   }
 
+  /** Something the user did, which can be undone from now on (the oldest of too many is forgotten). */
+  did(u: Undoable): void {
+    if (this.undos.push(u) > UNDO_MAX) this.undos.shift();
+  }
+
+  /**
+   * Undoes the last thing done (none: nothing); what cannot be undone is forgotten, and its failure thrown. One after
+   * another: as many as are asked for, each once the one before it is over; and once what becomes a step (a move, a put
+   * into the trash, a rename) is over, so that it is that one which is undone, not the one before it. A copy, an upload
+   * or a download is no step: not waited for.
+   */
+  undo(): Promise<void> {
+    const step = this.undoing.then(async () => {
+      for (;;) {
+        const coming = [...this.coming, ...this.tasks.filter((t) => t.state === 'running' && t.undoable).map((t) => t.over)];
+        if (!coming.length) break;
+        await Promise.all(coming.map((p) => p.catch(() => {})));
+      }
+      await this.undos.pop()?.undo();
+    });
+    this.undoing = step.catch(() => {});
+    return step;
+  }
+
+  /** The steps that put into the trash only what is no longer there (`gone`, by the names there): nothing to undo. */
+  forget(gone: ReadonlySet<string>): void {
+    for (let i = this.undos.length - 1; i >= 0; i--) if (this.undos[i].bin?.every((n) => gone.has(n))) this.undos.splice(i, 1);
+  }
+
+  /** Which thing `path` names now (a link itself); null where that cannot be said. */
+  async id(path: string): Promise<Id | undefined> {
+    return this.files.stat(path, true).then(idOf, () => undefined);
+  }
+
   /** Runs `work` as a task; the directories in `touched` are read again when it ends. */
-  private run(kind: Task['kind'], name: string, count: number, dest: string | undefined, touched: Set<string>, work: (t: Task, check: () => void) => Promise<void>): Task {
+  run(kind: Task['kind'], name: string, count: number, dest: string | undefined, touched: Set<string>, work: (t: Task, check: () => void) => Promise<void>): Task {
     let stopped = false;
     let done!: () => void;
-    const t: Task = { id: this.next++, kind, name, count, dest, done: 0, total: 0, current: '', part: 0, state: 'running', finished: 0, made: [], kept: [], stop: () => void (stopped = true), over: new Promise<void>((r) => (done = r)) };
+    const t: Task = { id: this.next++, kind, name, count, dest, done: 0, total: 0, current: '', part: 0, state: 'running', finished: 0, made: [], kept: [], moved: [], undo: false, undoable: false, left: [], stop: () => void (stopped = true), over: new Promise<void>((r) => (done = r)) };
     const check = (): void => {
       if (stopped) throw STOPPED;
     };
@@ -176,18 +256,18 @@ export class Ops {
   /**
    * Makes something in `dir` by a name that is free there: `name`, or where that is taken "name (2)", "name (3)", …
    * (before a file's extension; `tree`: a directory's whole name). `make` makes it at the path it is given, or throws
-   * EEXIST: the name is taken, and the next is tried. `taken`: the names known to be taken (it learns those found so).
-   * The path it was made at.
+   * EEXIST: the name is taken, and the next is tried, `most` names in all (1: that name or none). `taken`: the names known to be taken (it
+   * learns those found so). The path it was made at.
    */
-  private async fresh(dir: string, name: string, tree: boolean, taken: Set<string>, make: (path: string) => Promise<void>): Promise<string> {
+  async fresh(dir: string, name: string, tree: boolean, taken: Set<string>, make: (path: string) => Promise<void>, most = TRIES): Promise<string> {
     for (let tries = 1; ; tries++) {
-      const free = freeName(name, taken, tree);
+      const free = most === 1 ? name : freeName(name, taken, tree);
       taken.add(free);
       try {
         await make(join(dir, free));
         return join(dir, free);
       } catch (err) {
-        if (codeOf(err) === 'EEXIST' && tries < TRIES) continue;
+        if (codeOf(err) === 'EEXIST' && tries < most) continue;
         // Not made, and not for its name: the name is as free as it was.
         if (codeOf(err) !== 'EEXIST') taken.delete(free);
         throw err;
@@ -195,10 +275,14 @@ export class Ops {
     }
   }
 
-  /** The tree at `from` as steps: itself (in what step `up` makes), then all it holds, directories before what is in them. */
-  private async plan(from: string, tree: boolean, up: number, out: Step[], check: () => void): Promise<void> {
+  /**
+   * The tree at `from` as steps: itself (in what step `up` makes, named `as`), then all it holds, directories before what
+   * is in them. `whole` (a move's top): EBUSY where something is mounted in it, found before anything is copied (what is
+   * mounted is someone's elsewhere, and the move would remove it from there).
+   */
+  private async plan(from: string, tree: boolean, up: number, out: Step[], check: () => void, as = nameOf(from), whole?: string): Promise<void> {
     check();
-    const at = out.push({ up, name: nameOf(from), dir: tree, from }) - 1;
+    const at = out.push({ up, name: as, dir: tree, from }) - 1;
     if (!tree) return;
     // All it holds, however many: a listing gives so many (Files.page), the next those after its last name.
     for (let after: string | undefined; ; ) {
@@ -207,7 +291,8 @@ export class Ops {
         // Gone since the directory was read: nothing to take. Anything else the box cannot say is not left behind unsaid.
         if (e.error === 'ENOENT') continue;
         if (e.error) throw failure(e.error, `${join(from, e.name)} cannot be read`);
-        await this.plan(join(from, e.name), e.type === 'directory', at, out, check);
+        if (whole !== undefined && e.mount) throw failure('EBUSY', `${whole} holds a mount at ${join(from, e.name)}`);
+        await this.plan(join(from, e.name), e.type === 'directory', at, out, check, undefined, whole);
       }
       if (page.length < this.files.page) return;
       after = page[page.length - 1].name;
@@ -219,8 +304,9 @@ export class Ops {
    * far as known), the others in the directories their steps made. `file` makes a step's file at a path (EEXIST where
    * the name is taken), and says what it copied (Stamp). `whole` hears of each step of `dest` itself once all that came
    * with it is made (a directory with all it holds): the steps from `first` to `last`, with what `file` said of each.
+   * `most`: the names tried for each of `dest` itself (fresh()).
    */
-  private async carry(t: Task, check: () => void, dest: string, taken: Set<string>, steps: Step[], file: (step: Step, to: string) => Promise<Stamp | void>, whole?: (first: number, last: number, stamps: (Stamp | void)[]) => Promise<void>): Promise<void> {
+  private async carry(t: Task, check: () => void, dest: string, taken: Set<string>, steps: Step[], file: (step: Step, to: string) => Promise<Stamp | void>, whole?: (first: number, last: number, stamps: (Stamp | void)[]) => Promise<void>, most = TRIES): Promise<void> {
     t.total = steps.length;
     this.tell(t);
     const made: string[] = [];
@@ -238,7 +324,7 @@ export class Ops {
         };
         if (step.up < 0) {
           first = i;
-          t.made.push((made[i] = await this.fresh(dest, step.name, step.dir, taken, make)));
+          t.made.push((made[i] = await this.fresh(dest, step.name, step.dir, taken, make, most)));
         } else await make((made[i] = join(made[step.up], step.name)));
       } catch (err) {
         if (step.up >= 0) t.unfinished = { from: steps[first].from ?? steps[first].name, path: made[first], items: i - first - 1 };
@@ -284,16 +370,29 @@ export class Ops {
    * and then the removal of what was copied: of each source once all of it is copied, and of none that is not (a
    * failure or a stop leaves it whole where it was); only what was copied, as it was (clear()). Where nothing can be removed (a read-only file system, a mount that
    * needs a grant), that is found out before anything is copied: the source is copied and left (Task.kept). A directory
-   * does not go into itself (EINVAL). `gone` hears of each source the task is done with, by path.
+   * does not go into itself (EINVAL). `gone` hears of each source the task is done with, by path. `exact`: each by its
+   * name alone (EEXIST where that is taken: an undo, which puts back, replaces nothing and takes no other name). A move
+   * that is not `exact` can be undone (Ops.undo), but out of the trash (what goes back there has no record of it).
    */
-  transfer(sources: Source[], dest: string, how: 'copy' | 'move', gone?: (path: string) => void): Task {
+  transfer(sources: Source[], dest: string, how: 'copy' | 'move', gone?: (path: string) => void, exact = false): Task {
+    const most = exact ? 1 : TRIES;
     const touched = new Set([dest]);
-    return this.run(how, nameOf(sources[0]?.path ?? ''), sources.length, dest, touched, async (t, check) => {
+    // What a move takes out of the trash takes its info with it, at once: left, it would say where another thing of that name was.
+    const out = async (path: string): Promise<void> => {
+      if (how === 'move' && dirOf(path) === BIN) await this.files.unlink(join(INFO, nameOf(path) + SUFFIX)).catch(() => {});
+    };
+    const over = new Set<string>();
+    const finished = (path: string): void => {
+      over.add(path);
+      gone?.(path);
+    };
+    const work = async (t: Task, check: () => void): Promise<void> => {
       // By what the directories are, whatever links or mounts their paths go through: a directory goes neither into
       // itself nor into what it holds, and what is moved to the directory it is in stays as it is.
       const below = new Map<string, number>();
       const depth = async (dir: string): Promise<number> => below.get(dir) ?? (below.set(dir, await this.files.within(dest, dir)), below.get(dir)!);
-      for (const s of sources) if (s.tree && (await depth(s.path)) >= 0) throw failure('EINVAL', `${dest} is inside ${s.path}`);
+      // (One no longer there goes nowhere: an undo says so of it, and puts back the others.)
+      for (const s of sources) if (s.tree && (await depth(s.path).catch((err) => (exact && codeOf(err) === 'ENOENT' ? -1 : Promise.reject(err)))) >= 0) throw failure('EINVAL', `${dest} is inside ${s.path}`);
       const taken = await this.names(dest);
       const removable = new Map<string, boolean>();
       // What a move cannot rename is copied (planned first, so that the count is there before the first file).
@@ -304,24 +403,76 @@ export class Ops {
         if (how === 'move') {
           touched.add(from);
           try {
-            if ((await depth(from)) !== 0) t.made.push(await this.fresh(dest, nameOf(s.path), s.tree, taken, (to) => this.files.rename(s.path, to)));
+            if ((await depth(from)) !== 0) {
+              const to = await this.fresh(dest, s.as ?? nameOf(s.path), s.tree, taken, (to) => this.files.rename(s.path, to, s.expect && { expect: s.expect }), most);
+              t.made.push(to);
+              t.moved.push({ from: s.path, to, tree: s.tree, id: await this.id(to) });
+              await out(s.path);
+            }
             t.finished++;
-            gone?.(s.path);
+            finished(s.path);
             continue;
           } catch (err) {
-            if (codeOf(err) !== 'EXDEV') throw err;
+            if (codeOf(err) !== 'EXDEV') {
+              // An undo puts back what it can: the others it says, each with why.
+              if (!exact || err === STOPPED) throw err;
+              t.left.push({ name: s.as ?? nameOf(s.path), code: codeOf(err) });
+              continue;
+            }
           }
           if (!removable.has(from)) removable.set(from, await this.files.writable(from));
           if (!removable.get(from)) t.kept.push(s.path);
         }
-        await this.plan(s.path, s.tree, -1, steps, check);
+        await this.plan(s.path, s.tree, -1, steps, check, s.as, how === 'move' ? s.path : undefined);
       }
-      await this.carry(t, check, dest, taken, steps, (step, to) => this.copyFile(step.from!, to, t, check), async (first, last, stamps) => {
-        const from = steps[first].from!;
-        if (how === 'move' && !t.kept.includes(from)) await this.clear(steps, stamps, first, last);
-        gone?.(from);
-      });
+      await this.carry(
+        t,
+        check,
+        dest,
+        taken,
+        steps,
+        (step, to) => this.copyFile(step.from!, to, t, check),
+        async (first, last, stamps) => {
+          const from = steps[first].from!;
+          if (how === 'move' && !t.kept.includes(from)) {
+            await this.clear(steps, stamps, first, last);
+            const to = t.made[t.made.length - 1];
+            t.moved.push({ from, to, tree: steps[first].dir, id: await this.id(to) });
+            await out(from);
+          }
+          finished(from);
+        },
+        most,
+      );
+      if (t.left.length) throw failure(t.left[0].code, `not put back: ${t.left.map((l) => l.name).join(', ')}`);
+    };
+    const task = this.run(how, sources[0]?.as ?? nameOf(sources[0]?.path ?? ''), sources.length, dest, touched, async (t, check) => {
+      try {
+        await work(t, check);
+      } catch (err) {
+        // An undo that ended early: what it did not put back, by the name it was to have.
+        const said = new Set(t.left.map((l) => l.name));
+        if (exact) t.left.push(...sources.map((s) => s.as ?? nameOf(s.path)).filter((n, i) => !over.has(sources[i].path) && !said.has(n)).map((name) => ({ name, code: err === STOPPED ? 'ECANCELED' : codeOf(err) })));
+        throw err;
+      }
     });
+    task.undo = exact;
+    task.undoable = how === 'move' && !exact;
+    if (how === 'move' && !exact) {
+      void task.over.then(() => {
+        const moved = task.moved.filter((m) => !within(m.from, TRASH));
+        if (moved.length) this.did({ kind: 'move', count: moved.length, undo: () => this.moveBack(moved) });
+      });
+    }
+    return task;
+  }
+
+  /** Puts back what a move took (Task.moved), each where it was by its name there, replacing nothing, and only if it is still that thing. */
+  private async moveBack(moved: Moved[]): Promise<void> {
+    for (const dir of new Set(moved.map((m) => dirOf(m.from)))) {
+      const back = moved.filter((m) => dirOf(m.from) === dir).map((m): Source => ({ path: m.to, tree: m.tree, as: nameOf(m.from), expect: m.id }));
+      await this.transfer(back, dir, 'move', undefined, true).over;
+    }
   }
 
   /**
@@ -469,13 +620,29 @@ export class Ops {
   }
 
   /** Gives `path` the name `name` in its directory: the new path. EEXIST where the directory has that name (nothing is replaced: the box says so as it renames). */
-  async rename(path: string, name: string): Promise<string> {
+  rename(path: string, name: string): Promise<string> {
+    const done = this.renamed(path, name);
+    this.coming.add(done);
+    void done.catch(() => {}).then(() => this.coming.delete(done));
+    return done;
+  }
+
+  private async renamed(path: string, name: string): Promise<string> {
     const dir = dirOf(path);
     const to = join(dir, name);
     if (to === path) return path;
     if (badName(name)) throw failure('EINVAL', `not a file name: ${JSON.stringify(name.slice(0, 80))}`);
     await this.files.rename(path, to);
     this.changed([dir]);
+    const id = await this.id(to);
+    this.did({
+      kind: 'rename',
+      count: 1,
+      undo: async () => {
+        await this.files.rename(to, path, id && { expect: id });
+        this.changed([dir]);
+      },
+    });
     return to;
   }
 }

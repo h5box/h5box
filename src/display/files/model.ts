@@ -6,6 +6,8 @@
 import type { AppInfo } from '../apps.ts';
 import type { FilePlace } from '../host.ts';
 import { codeOf, isDir, join, type FileEntry, type Files } from './client.ts';
+import type { Source } from './ops.ts';
+import type { MenuItem } from './shell.ts';
 
 /** A directory as last read. */
 export interface Listing {
@@ -38,7 +40,35 @@ export interface Item {
   place?: FilePlace;
   /** The tile that stands for the `more` items the desktop has no room for. */
   more?: number;
+  /** A system icon's (the desktop's first, and at the side of a file window). */
+  system?: SystemIcon;
+  /** One in the trash (its `name` is the one it had): where it was and when it went. */
+  trashed?: Trashed;
 }
+
+/**
+ * What the desktop shows before the places, the folders and the files (the Recycle Bin): drawn by `icon`, opened by
+ * `open`, with a menu of its own; neither renamed, nor removed, nor dragged away. `path` names its item; `drop`: what
+ * is dropped on it goes to that directory (Item.dir).
+ */
+export interface SystemIcon {
+  id: string;
+  name: string;
+  path: string;
+  drop: boolean;
+  icon: string;
+  open(): void;
+  menu(): MenuItem[];
+}
+
+/** Where a thing in the trash was (null: not known), and when it went there (ms; null: not known). */
+export interface Trashed {
+  origin: string | null;
+  date: number | null;
+}
+
+/** What an operation takes of an item of the box's files (one in the trash goes by the name it had). */
+export const sourceOf = (i: Item): Source => ({ path: i.path, tree: i.entry?.type === 'directory', ...(i.trashed && { as: i.name }) });
 
 /**
  * The items of a listing: each entry, a desktop entry registered as an application (`apps`, by its file) as that
@@ -56,12 +86,12 @@ export function itemsOf(l: Listing, apps: ReadonlyMap<string, AppInfo>, hidden =
 }
 
 /**
- * `items` in order: places first (as given), then directories, then the rest, each group by what `by` says of each
+ * `items` in order: system icons and places first (as given), then directories, then the rest, each group by what `by` says of each
  * item (numbers, or words as `collator` orders them), from the largest with `desc`; by name (numbers in it by value)
  * without `by`, and from A on where `by` does not tell two apart.
  */
 export function sorted(items: Item[], collator: Intl.Collator, desc = false, by?: (item: Item) => number | string): Item[] {
-  const group = (i: Item): number => (i.more !== undefined ? 3 : i.place ? 0 : i.dir ? 1 : 2);
+  const group = (i: Item): number => (i.more !== undefined ? 3 : i.system || i.place ? 0 : i.dir ? 1 : 2);
   const sign = desc ? -1 : 1;
   return items
     .map((item, at) => ({ item, at, g: group(item), v: by ? by(item) : '' }))

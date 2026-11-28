@@ -37,6 +37,10 @@ export interface PageFileEntry {
   mtimeMs: number;
   /** The file system it is on (st_dev): two of one number are renamed into one another, others copied (EXDEV). */
   dev: number;
+  /** Its inode number: with `dev` and `type`, which thing it is (PageId). */
+  ino: number;
+  /** A listing's: something is mounted on it (a move that would copy it takes it whole or not at all: EBUSY). */
+  mount?: true;
   /** A symbolic link's: what it points to, and what that is ('missing': nothing). */
   target?: string;
   targetType?: 'file' | 'directory' | 'other' | 'missing';
@@ -84,6 +88,20 @@ function stampArg(v: unknown): PageStamp {
   const types: unknown[] = ['file', 'directory', 'symlink', 'other'];
   if (!types.includes(o.type) || ![o.size, o.ino, o.changes].every((n) => typeof n === 'number')) throw new KError(E.INVAL, 'expect: not a type, size, ino and changes');
   return { type: o.type as PageStamp['type'], size: o.size as number, ino: o.ino as number, changes: o.changes as number };
+}
+
+/** Which thing a path names (its own, not what a link of it points to): what a rename with `expect` takes only if it is still there. */
+export interface PageId {
+  type: PageFileEntry['type'];
+  dev: number;
+  ino: number;
+}
+
+function idArg(v: unknown): PageId {
+  const o = options(v);
+  const types: unknown[] = ['file', 'directory', 'symlink', 'other'];
+  if (!types.includes(o.type) || ![o.dev, o.ino].every((n) => typeof n === 'number')) throw new KError(E.INVAL, 'expect: not a type, dev and ino');
+  return { type: o.type as PageId['type'], dev: o.dev as number, ino: o.ino as number };
 }
 
 function flag(o: Record<string, unknown>, name: string): boolean {
@@ -135,13 +153,17 @@ export class PageFiles {
         return this.list(pathArg('path', args[0]), o.after, o.limit === undefined ? LIST_MAX : count('limit', o.limit, LIST_MAX));
       }
       case 'stat':
-        return this.entry(pathArg('path', args[0]), true);
-      case 'mkdir':
-        await this.mkdir(pathArg('path', args[0]), flag(options(args[1]), 'recursive'));
+        return this.entry(pathArg('path', args[0]), !flag(options(args[1]), 'link'));
+      case 'mkdir': {
+        const o = options(args[1]);
+        await this.mkdir(pathArg('path', args[0]), flag(o, 'recursive'), o.mode === undefined ? 0o755 : count('mode', o.mode, 0o7777));
         return undefined;
-      case 'rename':
-        await this.rename(pathArg('from', args[0]), pathArg('to', args[1]), flag(options(args[2]), 'exclusive'));
+      }
+      case 'rename': {
+        const o = options(args[2]);
+        await this.rename(pathArg('from', args[0]), pathArg('to', args[1]), flag(o, 'exclusive'), { whole: flag(o, 'whole'), expect: o.expect === undefined ? undefined : idArg(o.expect) });
         return undefined;
+      }
       case 'remove': {
         const o = options(args[1]);
         if (o.expect !== undefined) await this.removeAs(pathArg('path', args[0]), stampArg(o.expect));
@@ -205,7 +227,7 @@ export class PageFiles {
 
   entry(path: string, follow: boolean, name = path.slice(path.lastIndexOf('/') + 1)): PageFileEntry {
     const st = this.lstat(path, follow);
-    const e: PageFileEntry = { name, type: typeOf(st.mode), size: st.size, mode: st.mode & 0o7777, mtimeMs: st.mtime, dev: st.dev };
+    const e: PageFileEntry = { name, type: typeOf(st.mode), size: st.size, mode: st.mode & 0o7777, mtimeMs: st.mtime, dev: st.dev, ino: st.ino };
     if (e.type === 'symlink') {
       e.target = this.vfs.readlink(this.ctx, this.vfs.root, path, null);
       try {
@@ -240,10 +262,12 @@ export class PageFiles {
     for (const name of names) {
       if (out.length + asked.length >= limit) break;
       try {
-        out.push(this.entry(`${dir}/${name}`, false, name));
+        const e = this.entry(`${dir}/${name}`, false, name);
+        if (this.vfs.isMountPoint(inode.lookup(name, null)!)) e.mount = true;
+        out.push(e);
       } catch (err) {
         if (err instanceof Restart) asked.push(err.ready);
-        else out.push({ name, type: 'other', size: 0, mode: 0, mtimeMs: 0, dev: -1, error: err instanceof KError ? errnoName(err.errno) : 'EIO' });
+        else out.push({ name, type: 'other', size: 0, mode: 0, mtimeMs: 0, dev: -1, ino: 0, error: err instanceof KError ? errnoName(err.errno) : 'EIO' });
       }
     }
     if (asked.length) throw new Restart(Promise.allSettled(asked).then(() => {}));
@@ -334,10 +358,11 @@ export class PageFiles {
     }).catch(() => {});
   }
 
-  async mkdir(path: string, recursive: boolean): Promise<void> {
+  /** `mode`: the last directory's permission bits (those `recursive` makes on the way have 0755). */
+  async mkdir(path: string, recursive: boolean, mode = 0o755): Promise<void> {
     const vfs = this.vfs;
-    const make = (p: string): Promise<void> | null => storageWorkOf(() => vfs.mkdir(this.ctx, this.cred, vfs.root, p, 0o755, null));
-    if (!recursive) return void (await make(path));
+    const make = (p: string, bits = 0o755): Promise<void> | null => storageWorkOf(() => vfs.mkdir(this.ctx, this.cred, vfs.root, p, bits, null));
+    if (!recursive) return void (await make(path, mode));
     // Each part as the VFS resolves it, links followed, as without `recursive` (not "." and ".." taken out first).
     let cur = '';
     for (const name of path.split('/').filter((n) => n !== '')) {
@@ -346,26 +371,90 @@ export class PageFiles {
       try {
         if (vfs.resolveInode(this.ctx, vfs.root, cur, true, null).isDir) continue;
       } catch {
-        await make(cur);
+        await make(cur, cur === path ? mode : 0o755);
         continue;
       }
       throw new KError(E.NOTDIR, `${cur} is not a directory`);
     }
   }
 
-  /** As rename(2): what `to` names is replaced, unless `exclusive` (EEXIST where anything is there, as RENAME_NOREPLACE). */
-  async rename(from: string, to: string, exclusive = false): Promise<void> {
+  /**
+   * As rename(2): what `to` names is replaced, unless `exclusive` (EEXIST where anything is there, as RENAME_NOREPLACE).
+   * `whole`: not where something is mounted in what `from` holds (EBUSY, naming where: a mount follows the directory it
+   * is on, and would go with it). `expect`: only if `from` is still that thing (ESTALE otherwise). Both are looked at in
+   * the step that renames.
+   */
+  async rename(from: string, to: string, exclusive = false, how: { whole?: boolean; expect?: PageId } = {}): Promise<void> {
     const vfs = this.vfs;
-    await storageWorkOf(() => vfs.rename(this.ctx, this.cred, vfs.root, from, vfs.root, to, exclusive ? A.RENAME_NOREPLACE : 0, null));
+    await storageWorkOf(() => {
+      if (how.expect) {
+        const st = this.lstat(from);
+        if (typeOf(st.mode) !== how.expect.type || st.dev !== how.expect.dev || st.ino !== how.expect.ino) throw new KError(E.STALE, `${from} is not the one it was`);
+      }
+      this.unmounted(from, how.whole === true);
+      vfs.rename(this.ctx, this.cred, vfs.root, from, vfs.root, to, exclusive ? A.RENAME_NOREPLACE : 0, null);
+    });
+  }
+
+  /**
+   * Throws EBUSY where something is mounted on `path` itself (not following it, where it is a link), or, `below`, on
+   * anything in the tree it holds: "<path> holds a mount at <where>". Not by reading the tree (on a directory mount, each
+   * directory not read yet is a Restart, and a wide tree runs out of them): by the mount table, each mount's point
+   * looked up by its path, and below `path` where that way goes through it. A point its path no longer leads to (a
+   * directory above it renamed meanwhile) cannot be placed so: then the tree is read after all.
+   */
+  private unmounted(path: string, below: boolean): void {
+    const vfs = this.vfs;
+    const { dir, name } = vfs.walkParent(this.ctx, vfs.root, path, null);
+    const top = name === '' || name === '.' || name === '..' ? null : dir[dir.length - 1].inode.lookup(name, null);
+    if (!top) return;
+    const busy = (at: string): never => {
+      throw new KError(E.BUSY, `${path} holds a mount at ${at}`);
+    };
+    if (vfs.isMountPoint(top)) busy(path);
+    if (!below || !top.isDir) return;
+    let lost = false;
+    for (const m of vfs.listMounts()) {
+      if (!m.over) continue;
+      let way: Path;
+      let last: string;
+      try {
+        const p = vfs.walkParent(this.ctx, vfs.root, m.path, null);
+        if (p.dir[p.dir.length - 1].inode.lookup(p.name, null) !== m.over) throw new KError(E.NOENT);
+        [way, last] = [p.dir, p.name];
+      } catch (err) {
+        if (err instanceof Restart) throw err;
+        lost = true;
+        continue;
+      }
+      const k = way.findIndex((n) => n.inode === top);
+      if (k >= 0) busy([path, ...way.slice(k + 1).map((n) => n.name), last].join('/'));
+    }
+    if (!lost) return;
+    const find = (inode: Inode, at: string): string | null => {
+      if (vfs.isMountPoint(inode)) return at;
+      if (!inode.isDir) return null;
+      for (const { name } of inode.readdir(null)) {
+        if (name === '.' || name === '..') continue;
+        const child = inode.lookup(name, null);
+        const found = child && find(child, `${at}/${name}`);
+        if (found) return found;
+      }
+      return null;
+    };
+    const at = find(top, path);
+    if (at !== null) busy(at);
   }
 
   /**
    * A directory only with `recursive` (EISDIR otherwise); symbolic links themselves, not what they point to. What it
-   * holds is listed first, and nothing removed where a directory of it refuses the page's changes (EROFS: a mount
-   * below it whose changes need a grant).
+   * holds is listed first, and nothing removed where something is mounted on it or anywhere in it (EBUSY, unmounted()),
+   * nor where a directory of it refuses the page's changes (EROFS: it is in a mount whose changes need a grant).
    */
   async remove(path: string, recursive: boolean): Promise<void> {
     if (typeOf(this.lstat(path).mode) === 'directory' && !recursive) throw new KError(E.ISDIR, `${path} is a directory: remove it with recursive`);
+    // Nothing where something is mounted on it or in it: what is mounted is someone's elsewhere, and its mount point stays.
+    this.unmounted(path, true);
     const vfs = this.vfs;
     // Depth first, each directory after what it holds.
     const doomed: { path: string; dir: boolean }[] = [];

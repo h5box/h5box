@@ -5,6 +5,10 @@
 export const HOME = '/root';
 /** The desktop: the launchers and files the desktop shows. */
 export const DESKTOP = `${HOME}/Desktop`;
+/** The home directory's trash (the freedesktop.org Trash specification 1.0): what is deleted, in `files`, and of each, where it was and when, in `info`. */
+export const TRASH = `${HOME}/.local/share/Trash`;
+/** The trash's things: a file window there shows the Recycle Bin. */
+export const BIN = `${TRASH}/files`;
 
 /**
  * An absolute path as its names say: without ".", "..", doubled or trailing slashes ("/root/../etc/" is "/etc"). What a

@@ -346,11 +346,12 @@ describe("a page's files (kernel/page-files.ts, Node)", () => {
     await call('remove', '/root/t/to-mnt');
   });
 
-  it('a tree with it below: nothing of it removed (EROFS)', async () => {
+  it('a tree with it below: nothing of it removed (EBUSY: something is mounted in it, whatever its grant)', async () => {
     await call('mkdir', '/root/t/mnt/side/deep', { recursive: true });
     await call('write', '/root/t/mnt/side/deep/f', enc.encode('f'));
     await call('write', '/root/t/mnt/sibling', enc.encode('s'));
-    await refused([['remove', '/root/t/mnt', { recursive: true }]]);
+    await assert.rejects(call('remove', '/root/t/mnt', { recursive: true }), (err: Error) => err.message === 'EBUSY: /root/t/mnt holds a mount at /root/t/mnt/granted');
+    assert.deepEqual(stored(), { 'kept.txt': 'kept' }, 'nothing reached the storage');
     assert.ok(await box.exists('/root/t/mnt/sibling'));
     assert.ok(await box.exists('/root/t/mnt/side/deep/f'));
     assert.ok(await box.exists('/root/t/mnt/granted/kept.txt'));

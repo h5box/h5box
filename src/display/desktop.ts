@@ -14,7 +14,7 @@ import type { Item, Listing } from './files/model.ts';
 import { createFileShell, FILES_STYLE } from './files/shell.ts';
 import type { FileWindow } from './files/window.ts';
 import { taskWords } from './files/words.ts';
-import { DESKTOP as DESKTOP_DIR, HOME } from './home.ts';
+import { BIN, DESKTOP as DESKTOP_DIR, HOME } from './home.ts';
 import type { DisplayCall } from './page.ts';
 import { framePart, type FromPage, type ScreenWindow, type ToPage } from './screen.ts';
 import type { Shell } from './shell.ts';
@@ -290,7 +290,7 @@ export function createDesktop(h: DesktopHost): Desktop {
     desktop: DESKTOP_DIR,
   });
 
-  // --- the desktop: what ~/Desktop has (launchers as their applications) after the embedder's mounts, down the columns from the top left ---
+  // --- the desktop: the system icons, the embedder's mounts, then what ~/Desktop has (launchers as their applications), down the columns from the top left ---
   const desk = doc.createElement('div');
   desk.className = 'desk';
   h.screen.prepend(desk);
@@ -311,7 +311,7 @@ export function createDesktop(h: DesktopHost): Desktop {
     // The launchers the registry has read and the listing has not (yet): as themselves.
     const rest = apps.filter((a) => a.desktop && !have.has(a.id)).map((a): Item => ({ path: a.id, name: a.name, dir: false, app: a }));
     const mounts = fs.places().filter((p) => p.kind === 'mount').map((p): Item => ({ path: p.path, name: p.name, dir: true, place: p }));
-    deskView.show(fs.sort([...mounts, ...listed, ...rest]));
+    deskView.show(fs.sort([...fs.system(), ...mounts, ...listed, ...rest]));
   };
   /** Ends the watch of ~/Desktop, which starts once the display is attached (attached()): its files are a desktop's to ask for. */
   let offDesk = (): void => {};
@@ -349,11 +349,13 @@ export function createDesktop(h: DesktopHost): Desktop {
     const app = w.info.app ? byId.get(w.info.app) : undefined;
     const title = w.info.title || w.info.appId || `window ${w.id}`;
     const name = app?.name ?? title;
-    const key = JSON.stringify([app?.id, name, w.info.kind]);
+    // A file window is the file explorer's: its picture; on the Recycle Bin, the bin's (empty, or not).
+    const files = w.files && (w.files.path === BIN ? fs.trash.icon.icon : FOLDER);
+    const key = JSON.stringify([app?.id, name, w.info.kind, files]);
     if (b.dataset.key !== key) {
       b.dataset.key = key;
-      // A file window is the file explorer's: its picture; the task manager its own.
-      b.replaceChildren(w.files ? picture(FOLDER, TASK_ICON) : w.tasks ? picture(TASKS_ICON, TASK_ICON) : img(app?.id, TASK_ICON), span(name));
+      // The task manager's own picture; a file window's is above.
+      b.replaceChildren(files ? picture(files, TASK_ICON) : w.tasks ? picture(TASKS_ICON, TASK_ICON) : img(app?.id, TASK_ICON), span(name));
     }
     b.title = title === name ? name : `${name} — ${title}`;
     // A web window whose content is loading shows as starting, as a program does until its window comes.

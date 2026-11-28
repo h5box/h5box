@@ -50,3 +50,12 @@ export const HOME = svg('<path d="M24 6.5 5.5 22H10v16a3 3 0 0 0 3 3h22a3 3 0 0 
 export const DESKTOP = svg('<rect x="5" y="8" width="38" height="25" rx="3.5" fill="#3d8bef"/><rect x="8" y="11" width="32" height="19" rx="1.5" fill="#bfe0ff"/><path d="M20 33h8l1.5 6h-11z" fill="#8d99ae"/><rect x="14" y="38.5" width="20" height="3" rx="1.5" fill="#6b778c"/>');
 /** What stands for the items the desktop has no room for. */
 export const MORE = svg('<rect x="6" y="10" width="36" height="28" rx="6" fill="#ffffff" fill-opacity=".22"/><circle cx="15" cy="24" r="3" fill="#fff"/><circle cx="24" cy="24" r="3" fill="#fff"/><circle cx="33" cy="24" r="3" fill="#fff"/>');
+
+/** The Recycle Bin: a bin with its lid on, empty; open, with papers in it, full. */
+const bin = (lid: string, inside = ''): string =>
+  svg(
+    `${inside}<path d="M11 17h26l-2.4 23.2A4 4 0 0 1 30.6 44H17.4a4 4 0 0 1-4-3.8z" fill="#c3cbd8"/><path d="M19 22v16M24 22v16M29 22v16" stroke="#8d99ae" stroke-width="2.2" stroke-linecap="round"/>` +
+      `<g${lid}><rect x="19" y="6" width="10" height="4" rx="1.5" fill="#6b778c"/><rect x="8" y="9" width="32" height="6" rx="2.5" fill="#97a4b8"/></g>`,
+  );
+export const TRASH_EMPTY = bin('');
+export const TRASH_FULL = bin(' transform="rotate(-16 9 15) translate(0 -2)"', '<rect x="21" y="8" width="11" height="12" rx="1.2" transform="rotate(14 26 14)" fill="#8cc4ff"/><path d="M13 18l4-7 5 4 4-6 5 5 4-3 1 7z" fill="#f4f6fa"/>');

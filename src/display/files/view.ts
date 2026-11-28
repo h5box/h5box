@@ -5,15 +5,16 @@
 // over them, Ctrl+A), opening, renaming in place, the clipboard, removing, dragging out and taking drops. The desktop's
 // is filled column by column and does not scroll: what has no room is behind one last tile.
 
-import type { Item } from './model.ts';
+import { sourceOf, type Item } from './model.ts';
 import type { Source } from './ops.ts';
 import type { FileShell, MenuItem } from './shell.ts';
+import { BIN } from '../home.ts';
 import { fill } from './words.ts';
 
 export type ViewLayout = 'icons' | 'details';
 
 /** What the view does when asked (a key, a menu, a file window's buttons): the same thing whoever asks. */
-export type ViewAct = 'open' | 'cut' | 'copy' | 'paste' | 'rename' | 'remove' | 'download' | 'upload' | 'newFolder' | 'newFile' | 'selectAll' | 'refresh';
+export type ViewAct = 'open' | 'cut' | 'copy' | 'paste' | 'rename' | 'remove' | 'erase' | 'undo' | 'download' | 'upload' | 'newFolder' | 'newFile' | 'selectAll' | 'refresh';
 
 export interface ViewHost {
   /** The desktop's: icons column by column, no scrolling, a tile for what has no room. */
@@ -143,7 +144,7 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
   };
 
   /** What an item's element shows: drawn again only when this changes (its cells in the details; its picture's kind). */
-  const signature = (i: Item): string => [layout, i.name, i.dir, i.app?.id, i.app?.icon, i.app?.comment, i.place?.kind, i.more, ...(details() ? (host.cells?.(i) ?? []) : [])].join('\n');
+  const signature = (i: Item): string => [layout, i.name, i.dir, i.app?.id, i.app?.icon, i.app?.comment, i.place?.kind, i.more, i.system?.icon, ...(details() ? (host.cells?.(i) ?? []) : [])].join('\n');
 
   const fillIn = (b: HTMLButtonElement, item: Item): void => {
     const name = doc.createElement('span');
@@ -151,8 +152,8 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
     const cells = details() && host.cells ? host.cells(item) : [];
     b.replaceChildren(shell.picture(item, geo.icon), name, ...cells.map((text) => Object.assign(doc.createElement('i'), { textContent: text })));
     b.title = item.app?.comment ?? item.name;
-    // A directory takes what is dropped on it.
-    if (item.dir) b.dataset.drop = item.path;
+    // A directory takes what is dropped on it (not one in the trash).
+    if (item.dir && !item.trashed) b.dataset.drop = item.path;
     else delete b.dataset.drop;
   };
 
@@ -278,7 +279,12 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
 
   const selection = (): Item[] => list.filter((i) => chosen.has(i.path));
   /** What an operation takes of the selection: files and directories of the box (launchers as their files), not places, not the last tile. */
-  const sources = (): Source[] => selection().filter((i) => i.entry).map((i) => ({ path: i.path, tree: i.entry!.type === 'directory' }));
+  const sources = (): Source[] => selection().filter((i) => i.entry).map(sourceOf);
+  /** Opens what is chosen (not what is in the trash, which is restored first). */
+  const opens = (items: Item[]): void => {
+    const list = items.filter((i) => !i.trashed);
+    if (list.length) host.open(list);
+  };
 
   // --- renaming in place ---
   let renaming: { path: string; end(commit: boolean): void } | null = null;
@@ -286,7 +292,7 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
     const item = list[at.get(path) ?? -1];
     if (!item) return void (renameWhenShown = path);
     // A launcher shows its application's name, a place its own: neither is the name of a file here.
-    if (!item.entry || item.app || renaming) return;
+    if (!item.entry || item.app || item.trashed || renaming) return;
     choose([path], path);
     reveal(at.get(path)!);
     draw();
@@ -344,14 +350,17 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
     const dir = host.dir();
     const picked = selection();
     const from = sources();
+    // Nothing is made in the trash, nor copied out of it (cut, it is moved out).
+    if (dir === BIN && (what === 'copy' || what === 'paste' || what === 'newFolder' || what === 'newFile' || what === 'upload')) return;
     switch (what) {
       case 'open':
-        if (picked.length) host.open(picked.slice(0, 8));
-        return;
+        return opens(picked.slice(0, 8));
       case 'cut':
       case 'copy':
         if (from.length) shell.clip.set(from, what === 'cut');
         return;
+      case 'undo':
+        return void shell.ops.undo().catch(shell.fail);
       case 'paste': {
         const task = shell.ops.paste(dir);
         return void task?.over.then(() => task.made.length && select(task.made));
@@ -359,11 +368,9 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
       case 'rename':
         if (picked.length === 1) rename(picked[0].path);
         return;
-      case 'remove': {
-        if (!from.length) return;
-        const text = from.length === 1 ? fill(words.deleteOne, { name: picked.find((i) => i.path === from[0].path)!.name }) : fill(words.deleteMany, { n: from.length });
-        return void shell.confirm(text, words.deleteNote, words.remove).then((yes) => yes && shell.ops.remove(from.map((s) => s.path)));
-      }
+      case 'remove':
+      case 'erase':
+        return void shell.trash.remove(picked, what === 'erase').catch(shell.fail);
       case 'download':
         return shell.download(picked);
       case 'upload':
@@ -381,11 +388,14 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
 
   /** The menu on what is chosen, or on the view itself. */
   const menu = (on: Item | null): MenuItem[] => {
+    const remove = (ev: MouseEvent): void => act(ev.shiftKey ? 'erase' : 'remove');
     if (!on) {
+      const last = shell.ops.undos[shell.ops.undos.length - 1];
+      const undo: MenuItem = { label: last ? fill(words.undo, { what: words.undoKinds[last.kind] }) : words.undoNothing, hint: 'Ctrl+Z', disabled: !last, run: () => act('undo') };
+      const own = [undo, null, ...(host.menu?.() ?? []), { label: words.refresh, hint: 'F5', run: () => act('refresh') }, null];
+      if (host.dir() === BIN) return [...own, { label: words.trash.empty, disabled: !list.length, run: () => void shell.trash.empty() }];
       return [
-        ...(host.menu?.() ?? []),
-        { label: words.refresh, hint: 'F5', run: () => act('refresh') },
-        null,
+        ...own,
         { label: words.paste, hint: 'Ctrl+V', disabled: !shell.clip.sources.length, run: () => act('paste') },
         null,
         { label: words.newFolder, hint: 'Ctrl+Shift+N', run: () => act('newFolder') },
@@ -398,6 +408,16 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
     const picked = selection();
     const files = picked.filter((i) => i.entry);
     const one = picked.length === 1 ? picked[0] : null;
+    if (one?.system) return one.system.menu();
+    if (picked.some((i) => i.trashed)) {
+      return [
+        { label: words.trash.restore, strong: true, disabled: !picked.some((i) => i.trashed?.origin), run: () => shell.trash.restoreItems(picked.filter((i) => i.trashed)) },
+        null,
+        { label: words.cut, hint: 'Ctrl+X', run: () => act('cut') },
+        null,
+        { label: words.remove, hint: 'Delete', run: () => act('erase') },
+      ];
+    }
     const app = one && !one.dir && !one.app ? shell.appFor(one.name) : undefined;
     return [
       { label: app ? fill(words.openWith, { name: app.name }) : words.open, strong: true, run: () => act('open') },
@@ -407,7 +427,7 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
       { label: words.copy, hint: 'Ctrl+C', disabled: !files.length, run: () => act('copy') },
       null,
       { label: words.rename, hint: 'F2', disabled: !one?.entry || !!one.app, run: () => act('rename') },
-      { label: words.remove, hint: 'Delete', disabled: !files.length, run: () => act('remove') },
+      { label: words.remove, hint: 'Delete', disabled: !files.length, run: remove },
       null,
       { label: words.download, disabled: !files.some((i) => !i.dir), run: () => act('download') },
     ];
@@ -481,7 +501,7 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
       focusAt(item.path);
       if (twice && press.plain) {
         press = null;
-        return host.open([item]);
+        return opens([item]);
       }
     } else {
       if (press.plain) choose([], null);
@@ -577,13 +597,13 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
       }
     } else if (ev.key === 'Enter') act('open');
     else if (ev.key === 'F2') act('rename');
-    else if (ev.key === 'Delete') act('remove');
+    else if (ev.key === 'Delete') act(ev.shiftKey ? 'erase' : 'remove');
     else if (ev.key === 'F5') act('refresh');
     else if (ev.key === 'Escape' && (chosen.size || shell.clip.cut)) {
       if (shell.clip.cut) shell.clip.set([], false);
       choose([], cursor);
-    } else if (ctrl && !ev.altKey && 'acxvn'.includes(ev.key.toLowerCase()) && (ev.key.toLowerCase() !== 'n' || ev.shiftKey)) {
-      act(({ a: 'selectAll', c: 'copy', x: 'cut', v: 'paste', n: 'newFolder' } as const)[ev.key.toLowerCase() as 'a']);
+    } else if (ctrl && !ev.altKey && 'acxvnz'.includes(ev.key.toLowerCase()) && (ev.key.toLowerCase() !== 'n' || ev.shiftKey)) {
+      act(({ a: 'selectAll', c: 'copy', x: 'cut', v: 'paste', n: 'newFolder', z: 'undo' } as const)[ev.key.toLowerCase() as 'a']);
     } else if (ev.key === ' ' && ctrl && cursor !== null) {
       if (!chosen.delete(cursor)) chosen.add(cursor);
       tell();

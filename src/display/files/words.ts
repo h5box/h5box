@@ -45,14 +45,42 @@ const ZH = {
   unfinished: '“{name}”原样留在原处；{dir} 里是没做完的一份（已复制 {n} 项）。',
   keptOne: '“{name}”在只读的位置，移不走：已复制过来，原处的还在。',
   keptMany: '有 {n} 项在只读的位置，移不走：已复制过来，原处的还在。',
-  could: { copy: '没能复制到 {dir}', move: '没能移动到 {dir}', delete: '没能删除', upload: '没能上传到 {dir}', download: '没能下载' },
+  could: { copy: '没能复制到 {dir}', move: '没能移动到 {dir}', delete: '没能删除', trash: '没能移到回收站', upload: '没能上传到 {dir}', download: '没能下载', restore: '没能还原' },
   readOnly: '这个位置是只读的，或者要先授予写入：这里改不了。',
   exists: '已有同名的项。',
   badName: '文件名不能为空，也不能含“/”。',
   intoItself: '目标文件夹是源文件夹的子文件夹。',
+  mounted: { inside: '“{name}”里面有挂进来的位置（{at}），{what}；先卸下它。', self: '“{name}”是挂进来的位置，{what}；先卸下它。', delete: '删不了', move: '移不走' },
   noFolderDownload: '文件夹不能下载：请下载里面的文件。',
   tasks: '文件操作',
   failures: '没做成的文件操作：{n}',
+  undo: '撤销 {what}',
+  undoNothing: '撤销',
+  undoKinds: { trash: '删除', rename: '重命名', move: '移动' },
+  notSame: '原处的已经不是那一项：撤销不了。',
+  notBack: '没做成的（{n} 项）：{names}。',
+  leftOne: '“{name}”（{why}）',
+  reasons: { ENOENT: '已经不在了', EEXIST: '原处已有同名的项', ESTALE: '原处的已经不是那一项', EBUSY: '里面有挂进来的位置', ECANCELED: '取消了' },
+  trash: {
+    name: '回收站',
+    empty: '清空回收站',
+    restore: '还原',
+    restoring: '正在还原 {n} 个项目',
+    putting: '正在将 {n} 个项目移到回收站',
+    erase: '永久删除',
+    restoredAs: '“{name}”的原处已有同名的项：还原成了“{to}”。',
+    restoredMany: '有 {n} 项的原处已有同名的项：还原成了带编号的名字。',
+    emptyAsk: '确实要永久删除回收站里的 {n} 个项目吗？',
+    emptyAskOne: '确实要永久删除回收站里的这 1 个项目吗？',
+    notHere: '这个位置不经回收站，删除就是永久删除。',
+    holds: '它含着回收站，删除就是永久删除。',
+    inside: '回收站里的项，删除就是永久删除。',
+    insideOne: '它在回收站里，删除就是永久删除。',
+    none: '回收站建不出来（{code}），删除就是永久删除。',
+    otherDisk: '不在回收站所在的文件系统上，什么也没有删除。',
+    unknownLeft: '有 {n} 项的原位置未知，没有还原。',
+    emptyFailed: '没能清空回收站：列不全它里面的项（{error}），什么也没有删。',
+  },
 };
 
 export type FileWords = typeof ZH;
@@ -98,14 +126,42 @@ const EN: FileWords = {
   unfinished: '“{name}” is whole where it was; {dir} holds an unfinished copy of it ({n} items copied).',
   keptOne: '“{name}” is in a read-only location and cannot be moved away: it was copied here, and is still where it was.',
   keptMany: '{n} items are in a read-only location and cannot be moved away: they were copied here, and are still where they were.',
-  could: { copy: 'Could not copy to {dir}', move: 'Could not move to {dir}', delete: 'Could not delete', upload: 'Could not upload to {dir}', download: 'Could not download' },
+  could: { copy: 'Could not copy to {dir}', move: 'Could not move to {dir}', delete: 'Could not delete', trash: 'Could not move to the Recycle Bin', upload: 'Could not upload to {dir}', download: 'Could not download', restore: 'Could not restore' },
   readOnly: 'This location is read-only, or writing to it needs a grant first: nothing can be changed here.',
   exists: 'There is already an item with that name.',
   badName: 'A file name cannot be empty or contain “/”.',
   intoItself: 'The destination folder is a subfolder of the source folder.',
+  mounted: { inside: '“{name}” has a mounted location in it ({at}): {what}; unmount it first.', self: '“{name}” is a mounted location: {what}; unmount it first.', delete: 'it cannot be deleted', move: 'it cannot be moved' },
   noFolderDownload: 'Folders cannot be downloaded: download the files in them.',
   tasks: 'File operations',
   failures: 'File operations that failed: {n}',
+  undo: 'Undo {what}',
+  undoNothing: 'Undo',
+  undoKinds: { trash: 'Delete', rename: 'Rename', move: 'Move' },
+  notSame: 'What is there is no longer that item: it cannot be undone.',
+  notBack: 'Not done ({n}): {names}.',
+  leftOne: '“{name}” ({why})',
+  reasons: { ENOENT: 'no longer there', EEXIST: 'one of that name is there', ESTALE: 'what is there is no longer that item', EBUSY: 'something is mounted in it', ECANCELED: 'cancelled' },
+  trash: {
+    name: 'Recycle Bin',
+    empty: 'Empty Recycle Bin',
+    restore: 'Restore',
+    restoring: 'Restoring {n} items',
+    putting: 'Moving to the Recycle Bin: {n}',
+    erase: 'Delete permanently',
+    restoredAs: 'Where “{name}” was, its name is taken: it was restored as “{to}”.',
+    restoredMany: '{n} items had one of the same name where they were: they were restored with a number in their names.',
+    emptyAsk: 'Are you sure you want to permanently delete the {n} items in the Recycle Bin?',
+    emptyAskOne: 'Are you sure you want to permanently delete the item in the Recycle Bin?',
+    notHere: 'This location does not go through the Recycle Bin: deleting is for good.',
+    holds: 'It holds the Recycle Bin: deleting is for good.',
+    inside: 'These are in the Recycle Bin: deleting is for good.',
+    insideOne: 'It is in the Recycle Bin: deleting is for good.',
+    none: 'The Recycle Bin cannot be made ({code}): deleting is for good.',
+    otherDisk: 'Not on the file system of the Recycle Bin: nothing was deleted.',
+    unknownLeft: '{n} items have no known original location and were not restored.',
+    emptyFailed: 'Could not empty the Recycle Bin: not all of its items could be listed ({error}); nothing was deleted.',
+  },
 };
 
 const WINDOW_ZH = {
@@ -141,6 +197,10 @@ const WINDOW_ZH = {
   kinds: { folder: '文件夹', file: '文件', text: '文本文档', code: '源代码', image: '图片', audio: '音频', video: '视频', archive: '压缩文件', pdf: 'PDF 文档', doc: '文字文档', sheet: '电子表格', slides: '演示文稿', app: '快捷方式' } as Record<FileKind, string>,
   ext: '{ext} 文件',
   link: '链接',
+  origin: '原位置',
+  deleted: '删除日期',
+  unknown: '未知',
+  binEmpty: '回收站是空的。',
 };
 
 export type WindowWords = typeof WINDOW_ZH;
@@ -178,6 +238,10 @@ const WINDOW_EN: WindowWords = {
   kinds: { folder: 'File folder', file: 'File', text: 'Text document', code: 'Source code', image: 'Picture', audio: 'Audio', video: 'Video', archive: 'Archive', pdf: 'PDF document', doc: 'Document', sheet: 'Spreadsheet', slides: 'Presentation', app: 'Shortcut' },
   ext: '{ext} file',
   link: 'Link',
+  origin: 'Original location',
+  deleted: 'Date deleted',
+  unknown: 'Unknown',
+  binEmpty: 'The Recycle Bin is empty.',
 };
 
 const zh = (lang: string): boolean => /^zh\b/i.test(lang);
@@ -186,6 +250,19 @@ export const windowWords = (lang: string): WindowWords => (zh(lang) ? WINDOW_ZH 
 
 /** `text` with its {keys} filled in from `values`. */
 export const fill = (text: string, values: Record<string, string | number>): string => text.replace(/\{(\w+)\}/g, (m, k: string) => (k in values ? String(values[k]) : m));
+
+/**
+ * A deletion or a move refused where something is mounted in what it takes (kernel/page-files.ts unmounted(): "EBUSY:
+ * <path> holds a mount at <where>"): what it is, and what to do; '' for any other failure.
+ */
+export function mountedText(w: FileWords, error: string | undefined, kind: string): string {
+  const m = /^EBUSY: ([^]*) holds a mount at ([^]*)$/.exec(error ?? '');
+  if (!m || (kind !== 'delete' && kind !== 'trash' && kind !== 'move') || !(m[2] === m[1] || m[2].startsWith(`${m[1]}/`))) return '';
+  const what = w.mounted[kind === 'move' ? 'move' : 'delete'];
+  const [path, at] = [m[1], m[2]];
+  const name = path.slice(path.lastIndexOf('/') + 1);
+  return path === at ? fill(w.mounted.self, { name, what }) : fill(w.mounted.inside, { name, at: at.slice(path.length + 1), what });
+}
 
 // The task manager's (docs/desktop.md 任务管理器): its name, which the desktop's entries say, in desktop.js; the rest
 // (with a limit that took effect: by box.onLimit's kind, of the box's limits, which have no CPU time), in desktop.tasks.js.
