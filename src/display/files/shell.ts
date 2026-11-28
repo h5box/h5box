@@ -7,15 +7,15 @@
 // a constructed sheet and CSSOM alone (a frame's policy allows no others).
 
 import type { AppInfo } from '../apps.ts';
-import type { FilePlace } from '../host.ts';
+import type { FilePlace, PlaceSpace } from '../host.ts';
 import { entriesOf } from '../page-drop.ts';
 import type { DisplayCall } from '../page.ts';
 import { boxFiles, codeOf, dirOf, nameOf, within, type Files } from './client.ts';
-import { DESKTOP as DESKTOP_ICON, DRIVE, FOLDER, HOME as HOME_ICON, KIND_ICONS, MORE, ROOT } from './icons.ts';
-import { Dirs, itemsOf, sorted, sourceOf, type Item, type Listing } from './model.ts';
+import { COMPUTER as COMPUTER_ICON, DESKTOP as DESKTOP_ICON, DRIVE, FOLDER, HOME as HOME_ICON, KIND_ICONS, MORE, ROOT } from './icons.ts';
+import { Dirs, itemsOf, sorted, sourceOf, type Item, type Listing, type SystemIcon } from './model.ts';
 import { appFor, clipPaths, NOTEPAD_MAX, previewOf, textOf, typeOf } from './open.ts';
 import { Ops, type Clip, type Incoming, type Source, type Task } from './ops.ts';
-import { BIN } from '../home.ts';
+import { BIN, COMPUTER } from '../home.ts';
 import { Trash } from './trash.ts';
 import { createView, type View, type ViewHost } from './view.ts';
 import { fileWords, fill, mountedText, type FileWords } from './words.ts';
@@ -53,7 +53,12 @@ export interface FileShellHost {
   own(el: HTMLElement): void;
   home: string;
   desktop: string;
+  /** What each kind of storage is said to be (This PC, properties), where the embedder gave its own words (windowWords' otherwise). */
+  storage: Partial<Record<Storage, string>>;
 }
+
+/** What a place's file system is stored on (PlaceSpace.storage). */
+export type Storage = NonNullable<PlaceSpace['storage']>;
 
 export interface FileShell {
   readonly root: ShadowRoot;
@@ -66,6 +71,7 @@ export interface FileShell {
   readonly trash: Trash;
   readonly home: string;
   readonly desktop: string;
+  readonly storage: Partial<Record<Storage, string>>;
   /** The views there are (the desktop's, each file window's). */
   readonly views: Set<View>;
   /** The applications changed (the desktop read them again). */
@@ -77,6 +83,10 @@ export interface FileShell {
   onPlaces(listener: () => void): () => void;
   /** The display's word (ToPage places): read them again. */
   placesChanged(): void;
+  /** Reads the places again, for the room on each (onPlaces hears only of what else changed): them as they are then. */
+  room(): Promise<readonly FilePlace[]>;
+  /** The properties of `items`, over everything (one such at a time). */
+  properties(items: Item[]): void;
   /** The name a directory is shown by: a place's, else its last name. */
   name(path: string): string;
   /** The application that opens a file named `name`, if one is registered for its type. */
@@ -238,6 +248,10 @@ export function createFileShell(h: FileShellHost): FileShell {
   const ops = new Ops(files, (list) => dirs.changed(list));
   const clip = ops.clip;
   const trash = new Trash({ files, ops, dirs, words, confirm: (...a) => confirm(...a), say: (text) => h.say(text), open: () => shell.openWindow(BIN), changed: () => tellPlaces() });
+  /** This PC (docs/desktop.md 此电脑): what opens the overview of the box's storage; nothing is dropped on it. */
+  const computer: SystemIcon = { id: 'computer', name: words.computer, path: COMPUTER, drop: false, icon: COMPUTER_ICON, open: () => shell.openWindow(COMPUTER), menu: () => [{ label: words.open, strong: true, run: () => shell.openWindow(COMPUTER) }] };
+  /** The system icons as items, the desktop's first: This PC, then the Recycle Bin. */
+  const system = [computer, trash.icon].map((s): Item => ({ path: s.path, name: s.name, dir: s.drop, system: s }));
   const views = new Set<View>();
   /** Names in order: as the language sorts them, numbers in them by value. */
   const collator = new Intl.Collator(h.lang, { numeric: true, sensitivity: 'base' });
@@ -271,22 +285,25 @@ export function createFileShell(h: FileShellHost): FileShell {
     for (const l of [...placeHeard]) l();
   };
   let asked = 0;
+  /** The places read again: told where they changed but for their room (which This PC reads again while it shows). */
+  const room = async (): Promise<readonly FilePlace[]> => {
+    const n = ++asked;
+    const list = (await h.call('places')) as FilePlace[];
+    if (n !== asked) return places;
+    const bare = (l: FilePlace[]): string => JSON.stringify(l.map(({ total, free, ...p }) => p));
+    const same = bare(list) === bare(places);
+    places = list;
+    if (!same) tellPlaces();
+    return places;
+  };
   const placesChanged = (): void => {
     // The first word: the desktop's files may be asked for from now on (the trash's icon is watched).
     trash.start();
-    const n = ++asked;
-    (h.call('places') as Promise<FilePlace[]>).then(
-      (list) => {
-        if (n !== asked) return;
-        places = list;
-        tellPlaces();
-      },
-      () => {},
-    );
+    room().catch(() => {});
   };
   const name = (path: string): string => {
     const p = places.find((x) => x.path === path);
-    return path === BIN ? words.trash.name : p?.kind === 'home' ? words.home : p?.kind === 'desktop' ? words.desktop : path === '/' ? words.root : p?.name || nameOf(path);
+    return path === COMPUTER ? words.computer : path === BIN ? words.trash.name : p?.kind === 'home' ? words.home : p?.kind === 'desktop' ? words.desktop : path === '/' ? words.root : p?.name || nameOf(path);
   };
 
   const picture = (item: Item, css: number): HTMLImageElement => {
@@ -308,6 +325,7 @@ export function createFileShell(h: FileShellHost): FileShell {
     // An undo refused: what is there is another thing by now.
     const code = codeOf(err);
     const known = code === 'ESTALE' ? words.notSame : why(code);
+    // In the desktop's words where it has them, the kernel's own below them (its path tells which of several it was).
     h.say(known || message, known ? message : '');
   };
 
@@ -769,10 +787,13 @@ export function createFileShell(h: FileShellHost): FileShell {
     trash,
     home: h.home,
     desktop: h.desktop,
+    storage: h.storage,
     views,
     appsChanged,
     places: () => places,
-    system: () => [trash.icon].map((s): Item => ({ path: s.path, name: s.name, dir: s.drop, system: s })),
+    system: () => system,
+    room,
+    properties: (items) => void windows().then((m) => m.properties(shell, layer, items), fail),
     onPlaces(listener) {
       placeHeard.add(listener);
       return () => void placeHeard.delete(listener);

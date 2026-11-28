@@ -13,7 +13,7 @@ import { appFor, badName, clipPaths, extOf, freeName, jpegSize, pictureSize, pre
 import { Clip, Ops, type Incoming, type Source, type Task } from '../../src/display/files/ops.ts';
 import { Trash } from '../../src/display/files/trash.ts';
 import { binName, infoText, parseInfo, readBin } from '../../src/display/files/trashinfo.ts';
-import { fileWords, fill, mountedText } from '../../src/display/files/words.ts';
+import { fileWords, fill, mountedText, windowWords } from '../../src/display/files/words.ts';
 
 const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
 const app = (id: string, over: Partial<AppInfo> = {}): AppInfo => ({ id, type: 'Application', name: id.replace('.desktop', ''), categories: [], mimeTypes: [], file: `/usr/share/applications/${id}`, ...over });
@@ -338,7 +338,7 @@ describe("the desktop's files: the listings the views share (files/model.ts)", (
     assert.deepEqual(itemsOf(listing('/', [entry('etc', { type: 'directory' })]), new Map()).map((i) => i.path), ['/etc']);
   });
 
-  it('orders them: places first as given, then directories, then the rest; by name with numbers by value, by size, time or type, either way', () => {
+  it('orders them: places first (as given, but by another column or the other way round: by it too, This PC\'s), then directories, then the rest; by name with numbers by value, by size, time or type, either way', () => {
     const collator = new Intl.Collator('en', { numeric: true, sensitivity: 'base' });
     const item = (name: string, over: Partial<Item> = {}, e: Partial<FileEntry> = {}): Item => ({ path: `/d/${name}`, name, dir: false, entry: entry(name, e), ...over });
     const items = [
@@ -355,11 +355,11 @@ describe("the desktop's files: the listings the views share (files/model.ts)", (
     const names = (key: keyof typeof by, desc = false): string[] => sorted(items, collator, desc, by[key]).map((i) => i.name);
     assert.deepEqual(names('name'), ['usb', 'a', 'alpha', 'zeta', 'a.md', 'B2.txt', 'b10.txt']);
     assert.deepEqual(names('name', true), ['usb', 'a', 'zeta', 'alpha', 'b10.txt', 'B2.txt', 'a.md']);
-    assert.deepEqual(names('size'), ['usb', 'a', 'alpha', 'zeta', 'b10.txt', 'a.md', 'B2.txt']);
+    assert.deepEqual(names('size'), ['a', 'usb', 'alpha', 'zeta', 'b10.txt', 'a.md', 'B2.txt']);
     // Directories have no size to go by: by name from A on, whichever way the sizes go.
-    assert.deepEqual(names('size', true), ['usb', 'a', 'alpha', 'zeta', 'B2.txt', 'a.md', 'b10.txt']);
-    assert.deepEqual(names('time'), ['usb', 'a', 'zeta', 'alpha', 'B2.txt', 'a.md', 'b10.txt']);
-    assert.deepEqual(names('type'), ['usb', 'a', 'alpha', 'zeta', 'a.md', 'B2.txt', 'b10.txt']);
+    assert.deepEqual(names('size', true), ['a', 'usb', 'alpha', 'zeta', 'B2.txt', 'a.md', 'b10.txt']);
+    assert.deepEqual(names('time'), ['a', 'usb', 'zeta', 'alpha', 'B2.txt', 'a.md', 'b10.txt']);
+    assert.deepEqual(names('type'), ['a', 'usb', 'alpha', 'zeta', 'a.md', 'B2.txt', 'b10.txt']);
     assert.deepEqual(items.map((i) => i.name)[0], 'b10.txt', 'what was given is as it was');
   });
 
@@ -693,12 +693,105 @@ describe("the desktop's files: what each of its two scripts holds (scripts/build
     const { build } = await import('esbuild');
     const r = await build({ entryPoints: ['src/display/files/window.ts'], absWorkingDir: new URL('../..', import.meta.url).pathname, bundle: true, minify: true, format: 'esm', target: 'es2022', write: false, metafile: true, outfile: 'desktop.files.js', logLevel: 'silent' });
     const inputs = Object.entries(Object.values(r.metafile.outputs)[0].inputs);
-    assert.deepEqual(inputs.filter(([, v]) => v.bytesInOutput > 0).map(([file]) => file).sort(), ['client', 'open', 'trashinfo', 'window', 'words'].map((n) => `src/display/files/${n}.ts`).concat('src/display/home.ts'));
+    assert.deepEqual(inputs.filter(([, v]) => v.bytesInOutput > 0).map(([file]) => file).sort(), ['client', 'open', 'props', 'trashinfo', 'window', 'words'].map((n) => `src/display/files/${n}.ts`).concat('src/display/home.ts'));
     // Of the modules it shares with the desktop's script, little: no table of types, none of the layer's own words.
     const bytes = Object.fromEntries(inputs.map(([file, v]) => [file.slice(file.lastIndexOf('/') + 1), v.bytesInOutput]));
     assert.ok(bytes['client.ts'] < 400 && bytes['open.ts'] < 2500 && bytes['home.ts'] < 300, JSON.stringify(bytes));
     const code = r.outputFiles[0].text;
     for (const word of ['wordprocessingml', fileWords('zh').newFileName, fileWords('en').deleteNote]) assert.ok(!code.includes(word), word);
+  });
+});
+
+describe("the desktop's files: This PC and properties (files/props.ts)", () => {
+  it('counts what a folder holds a page at a time, as it goes: not into what is mounted, nor through a link; what cannot be read counted; stopped when asked', async () => {
+    const { measure } = await import('../../src/display/files/props.ts');
+    const m = memFiles({ '/w': null, '/w/a': 'aaa', '/w/sub': null, '/w/sub/b': 'bb', '/w/sub/c': 'c', '/w/data': null, '/w/data/big': 'x'.repeat(100), '/w/to': { link: '/w/data' }, '/w/gone': null }, 2);
+    m.mounts.add('/w/data');
+    const told: number[] = [];
+    const listGone = m.files.list;
+    m.files.list = (path, after) => (path === '/w/gone' ? Promise.reject(failure('EACCES')) : listGone(path, after));
+    const t = await measure(m.files, [{ path: '/w', entry: await m.files.stat('/w') }], (x) => told.push(x.files), () => false);
+    // a, b, c and the link (its own size) are files; sub, data (mounted: not gone into) and gone are folders, one of them unread.
+    assert.deepEqual(t, { files: 4, dirs: 3, bytes: 6, unreadable: 1 });
+    assert.ok(told.length >= 4, `told as it went: ${told}`);
+    // Several, a file among them; stopped at once: nothing listed.
+    let lists = 0;
+    m.files.list = (path, after) => (lists++, listGone(path, after));
+    assert.deepEqual(await measure(m.files, [{ path: '/w/a', entry: await m.files.stat('/w/a') }, { path: '/w/sub', entry: await m.files.stat('/w/sub') }], () => {}, () => false), { files: 3, dirs: 0, bytes: 6, unreadable: 0 });
+    lists = 0;
+    assert.deepEqual(await measure(m.files, [{ path: '/w', entry: await m.files.stat('/w') }], () => {}, () => true), { files: 0, dirs: 0, bytes: 0, unreadable: 0 });
+    assert.equal(lists, 0, 'nothing read once it is closed');
+    // An entry gone between the listing and its look (ENOENT): neither counted nor said to be unreadable.
+    m.files.list = async (path, after) => (path === '/w/sub' ? [...(await listGone(path, after)), { ...(await m.files.stat('/w/a')), name: 'went', error: 'ENOENT' }] : listGone(path, after));
+    assert.deepEqual(await measure(m.files, [{ path: '/w/sub', entry: await m.files.stat('/w/sub') }], () => {}, () => false), { files: 2, dirs: 0, bytes: 3, unreadable: 0 });
+  });
+
+  it('writes permissions as ls does and in octal; a place\'s room where its storage says it, none where it does not', async () => {
+    const { modeText, roomOf } = await import('../../src/display/files/props.ts');
+    assert.deepEqual([modeText(0o755), modeText(0o644), modeText(0o4750), modeText(0o1777), modeText(0o2640)], ['rwxr-xr-x (0755)', 'rw-r--r-- (0644)', 'rwsr-x--- (4750)', 'rwxrwxrwt (1777)', 'rw-r-S--- (2640)']);
+    const own = windowWords('en');
+    const place = { path: '/mnt/v', name: 'v', kind: 'mount' as const, readOnly: false, granted: false };
+    assert.deepEqual(roomOf(own, { ...place, total: 8 << 20, free: 2 << 20 }), { text: '2 MB free of 8 MB', used: 0.75 });
+    assert.equal(roomOf(own, place), null);
+    assert.equal(roomOf(own, { ...place, total: 0, free: 0 }), null);
+    // In memory with no limit: what it holds, no bar; files given read-only: their size, no bar; read-only: no bar either.
+    assert.deepEqual(roomOf(own, { ...place, storage: 'memory', used: 3 << 20 }), { text: '3 MB used' });
+    assert.deepEqual(roomOf(own, { ...place, storage: 'files', readOnly: true, total: 5, free: 0 }), { text: 'Size 5 B' });
+    assert.deepEqual(roomOf(own, { ...place, storage: 'opfs', readOnly: true, total: 8 << 20, free: 2 << 20 }), { text: '6 MB used' });
+    // The browser's storage: the whole site's quota, said to be.
+    assert.deepEqual(roomOf(own, { ...place, storage: 'opfs', total: 8 << 20, free: 2 << 20 }), { text: '2 MB free of 8 MB (shared by the whole site)', used: 0.75 });
+    // The marks first (a line cut short keeps them); the embedder's words for the storage where it gave them.
+    const { storageText } = await import('../../src/display/files/props.ts');
+    const shell = { storage: { memory: 'Kept in a snapshot' } } as unknown as Parameters<typeof storageText>[0];
+    assert.equal(storageText(shell, own, { ...place, storage: 'local', granted: true }), 'Needs a grant to write · Local folder: on your computer');
+    assert.equal(storageText(shell, own, { ...place, storage: 'memory', readOnly: true }), 'Read-only · Kept in a snapshot');
+  });
+
+  it('reads the room again every 5 s at most while This PC is in sight, and keeps no timer while it is not', async (t) => {
+    const { Every, ROOM_MS } = await import('../../src/display/files/props.ts');
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+    let runs = 0;
+    const every = new Every(ROOM_MS, async () => void runs++, () => Date.now()); // wall clock: the test's mocked one, which its timers move
+    const settle = async (): Promise<void> => {
+      for (let i = 0; i < 5; i++) await Promise.resolve();
+    };
+    every.set(true);
+    t.mock.timers.tick(0);
+    await settle();
+    assert.equal(runs, 1, 'at once when shown');
+    t.mock.timers.tick(ROOM_MS - 1);
+    await settle();
+    assert.equal(runs, 1);
+    t.mock.timers.tick(1);
+    await settle();
+    assert.equal(runs, 2, 'again after 5 s');
+    // Out of sight: no timer at all; back within 5 s of the last: not before those 5 s are up.
+    every.set(false);
+    t.mock.timers.tick(ROOM_MS * 3);
+    await settle();
+    assert.equal(runs, 2, 'none while out of sight');
+    every.set(true);
+    t.mock.timers.tick(0);
+    await settle();
+    assert.equal(runs, 3, 'back in sight long after: at once');
+    every.set(false);
+    every.set(true);
+    t.mock.timers.tick(ROOM_MS - 1);
+    await settle();
+    assert.equal(runs, 3, 'back in sight soon after: not before 5 s');
+    t.mock.timers.tick(1);
+    await settle();
+    assert.equal(runs, 4);
+    every.set(false);
+  });
+});
+
+describe("the desktop's files: the file window's pictures (files/window.ts)", () => {
+  it('draws "Empty Recycle Bin" unlike "Delete": no stroke of one is in the other (found in review: one bin for both, once a narrow window shows pictures alone)', async () => {
+    const { GLYPHS } = await import('../../src/display/files/window.ts');
+    const strokes = (d: string): string[] => d.split(/(?=M)/).map((x) => x.trim());
+    const remove = new Set(strokes(GLYPHS.remove));
+    assert.deepEqual(strokes(GLYPHS.empty).filter((x) => remove.has(x)), []);
   });
 });
 
@@ -714,6 +807,20 @@ describe("the desktop's files: its words (files/words.ts)", () => {
     assert.equal(fill(zh.progress, { n: 2, total: 10, name: 'a.txt' }), '2 / 10：a.txt');
     assert.equal(fill('{a} {b} {a}', { a: '$&', b: 0 }), '$& 0 $&');
     assert.equal(fill('{missing}', {}), '{missing}');
+  });
+
+  it('says one in the singular in English: no "1 items" anywhere (found in review: a restore, the status line)', () => {
+    const texts = (o: object): string[] => Object.values(o).flatMap((v) => (typeof v === 'object' ? texts(v) : [v as string]));
+    const all = [...texts(fileWords('en')), ...texts(windowWords('en'))].filter((t) => t.includes('{n'));
+    for (const t of all) {
+      const one = fill(t, { n: 1, total: 2, left: 1, name: 'a', dir: 'b', what: 'c', names: 'd' });
+      assert.doesNotMatch(one, /\b1 (items|have|were|are)\b/, t);
+    }
+    assert.equal(fill(windowWords('en').items, { n: 1 }), '1 item');
+    assert.equal(fill(windowWords('en').items, { n: 2 }), '2 items');
+    assert.equal(fill(fileWords('en').trash.unknownLeft, { n: 1 }), '1 item has no known original location and was not restored.');
+    assert.equal(fill(fileWords('en').trash.unknownLeft, { n: 3 }), '3 items have no known original location and were not restored.');
+    assert.equal(fill(windowWords('zh').items, { n: 1 }), '1 个项目');
   });
 
   it('says a deletion or a move refused for a mount in what it takes, and what to do; other failures are not that', () => {

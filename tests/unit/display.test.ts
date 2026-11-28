@@ -4485,7 +4485,11 @@ describe('display: file windows (docs/desktop.md 文件窗口)', () => {
         assert.deepEqual([display.windowList().at(-1)!.path, display.windowList().at(-1)!.title], [kept, title], given);
         display.close(odd);
       }
-      for (const bad of ['docs', '', 7, '/a\0b', `/${'x'.repeat(4096)}`]) assert.throws(() => display.openFiles(bad), errno(22, /not an absolute path/), String(bad).slice(0, 20));
+      // This PC (docs/desktop.md 此电脑): the page's overview of the box's storage, no directory: its path ''.
+      const pc = display.openFiles('');
+      assert.deepEqual([display.windowList().at(-1)!.path, display.windowList().at(-1)!.title], ['', 'This PC']);
+      display.close(pc);
+      for (const bad of ['docs', ' ', 7, '/a\0b', `/${'x'.repeat(4096)}`]) assert.throws(() => display.openFiles(bad), errno(22, /not an absolute path/), String(bad).slice(0, 20));
       assert.throws(() => display.openFiles('/nowhere'), errno(2));
       assert.throws(() => display.openFiles('/root/a.txt'), errno(20, /not a directory/));
       // The output's picture: a placeholder where it is (what it shows is the page's); none of it alone.
@@ -4554,6 +4558,8 @@ describe('display: file windows (docs/desktop.md 文件窗口)', () => {
       p.fromPage({ type: 'files', window: id, path: '/root', title: 'x'.repeat(1000) });
       await until(() => w().path === '/root', 'the next path');
       assert.equal(w().title.length, 256);
+      p.fromPage({ type: 'files', window: id, path: '', title: '此电脑' });
+      await until(() => w().path === '', 'This PC, which is no directory');
       p.fromPage({ type: 'files', window: id, path: '/root/docs/../docs/./', title: 'docs' });
       await until(() => w().path === '/root/docs', "kept as the path's names say");
       p.fromPage({ type: 'files', window: id, path: '/root', title: 'x'.repeat(1000) });
@@ -4615,10 +4621,11 @@ describe('display: file windows (docs/desktop.md 文件窗口)', () => {
     const p = desktop(display);
     const told = () => p.toPage.filter((m): m is Extract<ToPage, { type: 'files' }> => m.type === 'files').map((m) => m.dirs);
     try {
-      // The home directory, the desktop, what the embedder mounted.
-      assert.deepEqual(display.places(), [
+      // The home directory, the desktop, the root, what the embedder mounted.
+      assert.deepEqual(await display.places(), [
         { path: '/root', name: '', kind: 'home', readOnly: false, granted: false },
         { path: '/root/Desktop', name: '', kind: 'desktop', readOnly: false, granted: false },
+        { path: '/', name: '', kind: 'root', readOnly: false, granted: false },
         { path: '/mnt/data', name: 'data', kind: 'mount', readOnly: false, granted: true },
       ]);
       display.watchFiles(['/root/Desktop', '/root/docs', '/root/docs', 'not a path', 7]);

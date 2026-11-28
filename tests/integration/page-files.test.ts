@@ -532,7 +532,10 @@ describe("a page's files (kernel/page-files.ts, Node)", () => {
     const dir = mkdtempSync(join(tmpdir(), 'h5box-pagefiles-host-'));
     writeFileSync(join(dir, 'a.txt'), 'as it was');
     chmodSync(join(dir, 'a.txt'), 0o640);
-    chownSync(join(dir, 'a.txt'), 7, 8);
+    // Only root can give a file to someone else: as root it is 7:8, anyone else keeps it their own; either way a save keeps the owner.
+    if (process.getuid?.() === 0) chownSync(join(dir, 'a.txt'), 7, 8);
+    const owner = ((st) => [st.uid, st.gid])(statSync(join(dir, 'a.txt')));
+    if (process.getuid?.() === 0) assert.deepEqual(owner, [7, 8]);
     const left = () => readdirSync(dir).filter((n) => n !== 'a.txt');
     await mount(kernel, '/root/t/hostdir', { type: 'host', directory: dir });
     try {
@@ -542,7 +545,7 @@ describe("a page's files (kernel/page-files.ts, Node)", () => {
       stamp = (await call('save', '/root/t/to-host', enc.encode('saved once'), { expect: stamp })) as PageStamp;
       assert.equal(readFileSync(join(dir, 'a.txt'), 'utf-8'), 'saved once');
       const st = statSync(join(dir, 'a.txt'));
-      assert.deepEqual([st.mode & 0o777, st.uid, st.gid, st.ino !== hostIno, left()], [0o640, 7, 8, true, []]);
+      assert.deepEqual([st.mode & 0o777, st.uid, st.gid, st.ino !== hostIno, left()], [0o640, ...owner, true, []]);
       // The box's file is the same one, its stamp the one save gave: the next save goes, unasked.
       assert.deepEqual(((await call('load', '/root/t/hostdir/a.txt')) as Loaded).stamp, stamp);
       stamp = (await call('save', '/root/t/hostdir/a.txt', enc.encode('saved twice'), { expect: stamp })) as PageStamp;

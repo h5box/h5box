@@ -93,22 +93,38 @@ export interface BoxFiles {
   watchDir?(path: string, changed: () => void): () => void;
   /** The external storage the embedder mounted (not the drops' mounts): where, and whether the shell may change it. */
   places?(): FilePlace[];
+  /** What the file system `path` is on is stored on, and its room as the storage says now (none where it cannot say). */
+  space?(path: string): Promise<PlaceSpace>;
   /** Calls `changed` when the box's mounts change; returns what stops it. */
   watchMounts?(changed: () => void): () => void;
 }
 
 /**
- * A place the shell's file views offer (docs/desktop.md 文件窗口): the home directory, the desktop, or external storage
- * the embedder mounted (`name`: its mount point's last name; '' for the first two, which the shell names in its
- * language). `readOnly`: nothing changes there; `granted`: its changes need a grant, which the shell does not hold
- * (EROFS, docs/local-dir.md).
+ * A place the shell's file views offer (docs/desktop.md 文件窗口): the home directory, the desktop, the box's own file
+ * system from its root, or external storage the embedder mounted (`name`: its mount point's last name; '' for the
+ * others, which the shell names in its language). `readOnly`: nothing changes there; `granted`: its changes need a
+ * grant, which the shell does not hold (EROFS, docs/local-dir.md). And the room of its file system (PlaceSpace).
  */
-export interface FilePlace {
+export interface FilePlace extends PlaceSpace {
   path: string;
   name: string;
-  kind: 'home' | 'desktop' | 'mount';
+  kind: 'home' | 'desktop' | 'root' | 'mount';
   readOnly: boolean;
   granted: boolean;
+}
+
+/**
+ * What a file system is stored on (docs/desktop.md 此电脑): the box's memory (gone with the page), a volume (kept),
+ * the browser's storage of the origin (OPFS, kept), a folder of the user's computer, files given read-only (Blobs); none
+ * for any other. `total`, `free`: its bytes in all and free, where the storage says (not for a folder of the user's
+ * computer, which says nothing of its disk; in memory only where a limit is set: tmpfs size=, a volume's size, the
+ * box's limits.fsBytes). `used`: the bytes it holds, where it says (in memory: always).
+ */
+export interface PlaceSpace {
+  storage?: 'memory' | 'volume' | 'opfs' | 'local' | 'files';
+  total?: number;
+  free?: number;
+  used?: number;
 }
 
 /** A process's GPU worker, as the display talks to it about the windows the process draws with EGL. */

@@ -295,7 +295,8 @@ export class BoxDisplay {
    * Opens a file window of the desktop's (docs/desktop.md 文件窗口) on directory `path` of the box (the home directory by
    * default): a window of the shell's own, in the stack with the programs' (windows() has it with kind 'files' and its
    * `path`; update() and close() take it). Resolves with its id. EOPNOTSUPP unless the display is attached with a
-   * desktop (attach(el, { desktop })); ENOENT, ENOTDIR; EAGAIN past 16 web and file windows.
+   * desktop (attach(el, { desktop })); ENOENT, ENOTDIR; EAGAIN past 16 web and file windows. `''`: This PC, the
+   * overview of the box's storage (its `path` is '' while it shows that).
    */
   openFiles(path?: string): Promise<number> {
     return this.call('openFiles', ...(path === undefined ? [] : [path]));

@@ -38,6 +38,16 @@ export interface DesktopStrings {
   maximize: string;
   restore: string;
   close: string;
+  /**
+   * What This PC and the properties say each kind of storage is (docs/desktop.md 此电脑) in place of what is true by
+   * default (the box's memory: gone when the page reloads; a volume, the browser's storage (OPFS): kept; a folder of
+   * the user's computer; files given read-only): an embedder that keeps the whole box otherwise (a snapshot) says so.
+   */
+  storageMemory?: string;
+  storageVolume?: string;
+  storageOpfs?: string;
+  storageLocal?: string;
+  storageFiles?: string;
 }
 
 /** box.display.attach(el, { desktop }): the desktop's options (structured-cloned into a frame: data only). */
@@ -294,6 +304,7 @@ export function createDesktop(h: DesktopHost): Desktop {
     own: (el) => h.own(el),
     home: HOME,
     desktop: DESKTOP_DIR,
+    storage: { memory: words.storageMemory, volume: words.storageVolume, opfs: words.storageOpfs, local: words.storageLocal, files: words.storageFiles },
   });
 
   // --- the desktop: the system icons, the embedder's mounts, then what ~/Desktop has (launchers as their applications), down the columns from the top left ---
@@ -316,7 +327,7 @@ export function createDesktop(h: DesktopHost): Desktop {
     const have = new Set(listed.map((i) => i.path));
     // The launchers the registry has read and the listing has not (yet): as themselves.
     const rest = apps.filter((a) => a.desktop && !have.has(a.id)).map((a): Item => ({ path: a.id, name: a.name, dir: false, app: a }));
-    const mounts = fs.places().filter((p) => p.kind === 'mount').map((p): Item => ({ path: p.path, name: p.name, dir: true, place: p }));
+    const mounts = fs.places().filter((p) => p.kind === 'mount' && p.path !== HOME).map((p): Item => ({ path: p.path, name: p.name, dir: true, place: p }));
     deskView.show(fs.sort([...fs.system(), ...mounts, ...listed, ...rest]));
   };
   /** Ends the watch of ~/Desktop, which starts once the display is attached (attached()): its files are a desktop's to ask for. */
@@ -355,8 +366,8 @@ export function createDesktop(h: DesktopHost): Desktop {
     const app = w.info.app ? byId.get(w.info.app) : undefined;
     const title = w.info.title || w.info.appId || `window ${w.id}`;
     const name = app?.name ?? title;
-    // A file window is the file explorer's: its picture; on the Recycle Bin, the bin's (empty, or not).
-    const files = w.files && (w.files.path === BIN ? fs.trash.icon.icon : FOLDER);
+    // A file window is the file explorer's: its picture; on the Recycle Bin, the bin's (empty, or not); on This PC, its own.
+    const files = w.files && (fs.system().find((i) => i.path === w.files!.path)?.system?.icon ?? FOLDER);
     const key = JSON.stringify([app?.id, name, w.info.kind, files]);
     if (b.dataset.key !== key) {
       b.dataset.key = key;
@@ -442,7 +453,8 @@ export function createDesktop(h: DesktopHost): Desktop {
   fs.notices.append(toast);
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
   const say = (text: string, detail = ''): void => {
-    toast.replaceChildren(...[['strong', text], ['small', detail]].filter(([, t]) => t).map(([tag, t]) => Object.assign(doc.createElement(tag), { textContent: t })));
+    // The detail on a line of its own, apart in what is read too (a line break between, not the two words run together).
+    toast.replaceChildren(...[['strong', text], ['small', detail]].filter(([, t]) => t).flatMap(([tag, t], i) => [...(i ? ['\n'] : []), Object.assign(doc.createElement(tag), { textContent: t })]));
     toast.hidden = false;
     if (toastTimer !== null) clearTimeout(toastTimer);
     toastTimer = setTimeout(() => (toast.hidden = true), TOAST_MS);

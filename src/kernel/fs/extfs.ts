@@ -338,7 +338,8 @@ export class ExtFs extends SuperBlock {
   /** What is queued for the storage (run()); the mounts of one directory share it (join()). */
   private queue: { tail: Promise<unknown> } = { tail: Promise.resolve() };
   private space = { total: 0, free: 0, at: -Infinity };
-  private refreshing = false;
+  /** The storage being asked for its room now: what statfs() and room() wait on (one question at a time). */
+  private refreshing: Promise<void> | null = null;
   /** Files that are open, or have a handle still to close. */
   private readonly active = new Set<ExtFile>();
   private released = false;
@@ -1173,17 +1174,19 @@ export class ExtFs extends SuperBlock {
     return { type: FUSE_SUPER_MAGIC, bsize: 4096, blocks, bfree: free, bavail: free, files: 0, ffree: 0, namelen: 255 };
   }
 
-  private async refreshSpace(): Promise<void> {
-    if (this.refreshing) return;
-    this.refreshing = true;
-    try {
-      const u = await this.driver.usage();
-      this.space = { total: u.total, free: Math.max(0, Math.min(u.free, u.total)), at: checkClock.now() };
-    } catch {
-      // statfs() keeps what it had.
-    } finally {
-      this.refreshing = false;
-    }
+  /** The bytes the storage holds in all and has free, as it says now (0 in all: it does not say). */
+  async room(): Promise<{ total: number; free: number }> {
+    await this.refreshSpace();
+    return { total: this.space.total, free: this.space.free };
+  }
+
+  private refreshSpace(): Promise<void> {
+    // statfs() keeps what it had where the storage cannot say.
+    return (this.refreshing ??= Promise.resolve()
+      .then(() => this.driver.usage())
+      .then((u) => void (this.space = { total: u.total, free: Math.max(0, Math.min(u.free, u.total)), at: checkClock.now() }))
+      .catch(() => {})
+      .finally(() => void (this.refreshing = null)));
   }
 
   /** The last mount of this filesystem is gone: let go of the storage once nothing is open, and of the directories kept in memory. */

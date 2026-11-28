@@ -8,13 +8,13 @@
 import { sourceOf, type Item } from './model.ts';
 import type { Source } from './ops.ts';
 import type { FileShell, MenuItem } from './shell.ts';
-import { BIN } from '../home.ts';
+import { BIN, COMPUTER } from '../home.ts';
 import { fill, notepadWords } from './words.ts';
 
 export type ViewLayout = 'icons' | 'details';
 
 /** What the view does when asked (a key, a menu, a file window's buttons): the same thing whoever asks. */
-export type ViewAct = 'open' | 'cut' | 'copy' | 'paste' | 'rename' | 'remove' | 'erase' | 'undo' | 'download' | 'upload' | 'newFolder' | 'newFile' | 'selectAll' | 'refresh';
+export type ViewAct = 'open' | 'cut' | 'copy' | 'paste' | 'rename' | 'remove' | 'erase' | 'undo' | 'download' | 'upload' | 'newFolder' | 'newFile' | 'selectAll' | 'refresh' | 'properties';
 
 export interface ViewHost {
   /** The desktop's: icons column by column, no scrolling, a tile for what has no room. */
@@ -35,6 +35,25 @@ export interface ViewHost {
   busy?(item: Item): boolean;
   /** More of the menu on the view itself (not on an item): before the view's own entries. */
   menu?(): MenuItem[];
+  /** Lays `items` out itself in a view `width` wide, and draws each (This PC's tiles in groups): null, the usual grid. */
+  plan?(items: Item[], width: number, layout: ViewLayout): Plan | null;
+}
+
+/** Items laid out by their host (ViewHost.plan): all of them in the document, where it puts them. */
+export interface Plan {
+  /** A cell's size, its picture's, and how many are in a row (where the arrow keys go). */
+  cw: number;
+  ch: number;
+  icon: number;
+  cols: number;
+  /** Where each item is, in the order given, and how tall all of it is. */
+  at: { x: number; y: number }[];
+  height: number;
+  /** Words among them (a group's title): not options, not read aloud (each item is still one of the list's options). */
+  marks: { text: string; x: number; y: number }[];
+  /** What, changed, draws an item's element again; what it holds after its picture (its name first, a span), and what a pointer on it says. */
+  sig(item: Item): string;
+  fill(item: Item): { parts: Node[]; title: string };
 }
 
 export interface View {
@@ -106,6 +125,8 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
   const drawn = new Map<string, { el: HTMLButtonElement; sig: string }>();
   const itemOf = new WeakMap<Element, Item>();
   let geo = { cols: 1, rows: 1, cw: 0, ch: 0, padX: 0, padY: 0, gap: 0, icon: 48 };
+  /** The host's layout of the items (ViewHost.plan), where it has one. */
+  let plan: Plan | null = null;
 
   const details = (): boolean => layout === 'details';
 
@@ -134,26 +155,30 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
       const cols = Math.max(1, Math.floor((w - 2 * pad + gap) / (cw + gap)));
       geo = { cols, rows: Math.ceil(list.length / cols), cw, ch, padX: pad, padY: pad, gap, icon: 48 };
     }
+    plan = desk ? null : (host.plan?.(list, w, layout) ?? null);
+    if (plan) geo = { ...geo, cols: plan.cols, rows: Math.ceil(list.length / plan.cols), cw: plan.cw, ch: plan.ch, icon: plan.icon };
     at = new Map(list.map((item, i) => [item.path, i]));
   };
 
   /** Where item `i` goes, in the items' box. */
   const place = (i: number): { x: number; y: number } => {
+    if (plan) return plan.at[i];
     const [col, row] = desk ? [Math.floor(i / geo.rows), i % geo.rows] : [i % geo.cols, Math.floor(i / geo.cols)];
     return { x: geo.padX + col * (geo.cw + geo.gap), y: geo.padY + row * (geo.ch + geo.gap) };
   };
 
   /** What an item's element shows: drawn again only when this changes (its cells in the details; its picture's kind). */
-  const signature = (i: Item): string => [layout, i.name, i.dir, i.app?.id, i.app?.icon, i.app?.comment, i.place?.kind, i.more, i.system?.icon, ...(details() ? (host.cells?.(i) ?? []) : [])].join('\n');
+  const signature = (i: Item): string => [layout, i.name, i.dir, i.app?.id, i.app?.icon, i.app?.comment, i.place?.kind, i.more, i.system?.icon, ...(plan ? [plan.sig(i)] : details() ? (host.cells?.(i) ?? []) : [])].join('\n');
 
   const fillIn = (b: HTMLButtonElement, item: Item): void => {
     const name = doc.createElement('span');
     name.textContent = item.name;
     const cells = details() && host.cells ? host.cells(item) : [];
-    b.replaceChildren(shell.picture(item, geo.icon), name, ...cells.map((text) => Object.assign(doc.createElement('i'), { textContent: text })));
-    b.title = item.app?.comment ?? item.name;
+    const own = plan?.fill(item);
+    b.replaceChildren(shell.picture(item, geo.icon), ...(own ? own.parts : [name, ...cells.map((text) => Object.assign(doc.createElement('i'), { textContent: text }))]));
+    b.title = own?.title ?? item.app?.comment ?? item.name;
     // A directory takes what is dropped on it (not one in the trash).
-    if (item.dir && !item.trashed) b.dataset.drop = item.path;
+    if (item.dir && !item.trashed) b.dataset.drop = item.place?.path ?? item.path;
     else delete b.dataset.drop;
   };
 
@@ -184,13 +209,13 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
     drawing = 0;
     arrange();
     const step = geo.ch + geo.gap;
-    box.style.height = desk ? '' : `${geo.padY * 2 + Math.max(0, geo.rows * step - geo.gap)}px`;
+    box.style.height = desk ? '' : `${plan ? plan.height : geo.padY * 2 + Math.max(0, geo.rows * step - geo.gap)}px`;
     el.style.setProperty('--cw', `${geo.cw}px`);
     el.style.setProperty('--ch', `${geo.ch}px`);
     el.style.setProperty('--is', `${geo.icon}px`);
     const want = new Map<string, number>();
     let [first, last] = [0, list.length - 1];
-    if (!desk) {
+    if (!desk && !plan) {
       first = Math.max(0, (Math.floor((el.scrollTop - geo.padY) / step) - OVERSCAN) * geo.cols);
       last = Math.min(list.length - 1, (Math.floor((el.scrollTop + el.clientHeight - geo.padY) / step) + OVERSCAN + 1) * geo.cols - 1);
     }
@@ -233,6 +258,14 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
     const fixed = Math.max(0, els.indexOf(shell.root.activeElement as HTMLButtonElement));
     for (let i = fixed - 1; i >= 0; i--) if (els[i].nextElementSibling !== els[i + 1]) box.insertBefore(els[i], els[i + 1]);
     for (let i = fixed + 1; i < els.length; i++) if (els[i].previousElementSibling !== els[i - 1]) els[i - 1].after(els[i]);
+    // The host's words among them (ViewHost.plan): on the page, not options.
+    for (const t of box.querySelectorAll('.fv-group')) t.remove();
+    for (const m of plan?.marks ?? []) {
+      const t = Object.assign(doc.createElement('h6'), { className: 'fv-group', textContent: m.text });
+      t.setAttribute('aria-hidden', 'true');
+      t.style.transform = `translate(${m.x}px, ${m.y}px)`;
+      box.append(t);
+    }
     mark();
   };
   const later = (): void => void (drawing ||= requestAnimationFrame(draw));
@@ -350,8 +383,8 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
     const dir = host.dir();
     const picked = selection();
     const from = sources();
-    // Nothing is made in the trash, nor copied out of it (cut, it is moved out).
-    if (dir === BIN && (what === 'copy' || what === 'paste' || what === 'newFolder' || what === 'newFile' || what === 'upload')) return;
+    // Nothing is made in the trash, nor copied out of it (cut, it is moved out); nor in This PC, which is no directory.
+    if ((dir === BIN || dir === COMPUTER) && (what === 'copy' || what === 'paste' || what === 'newFolder' || what === 'newFile' || what === 'upload')) return;
     switch (what) {
       case 'open':
         return opens(picked.slice(0, 8));
@@ -383,6 +416,9 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
         return choose(list.filter((i) => i.more === undefined).map((i) => i.path), cursor);
       case 'refresh':
         return shell.dirs.changed([dir]);
+      case 'properties':
+        if (picked.length) shell.properties(picked);
+        return;
     }
   };
 
@@ -394,6 +430,7 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
       const undo: MenuItem = { label: last ? fill(words.undo, { what: words.undoKinds[last.kind] }) : words.undoNothing, hint: 'Ctrl+Z', disabled: !last, run: () => act('undo') };
       const own = [undo, null, ...(host.menu?.() ?? []), { label: words.refresh, hint: 'F5', run: () => act('refresh') }, null];
       if (host.dir() === BIN) return [...own, { label: words.trash.empty, disabled: !list.length, run: () => void shell.trash.empty() }];
+      if (host.dir() === COMPUTER) return own.slice(0, -1);
       return [
         ...own,
         { label: words.paste, hint: 'Ctrl+V', disabled: !shell.clip.sources.length, run: () => act('paste') },
@@ -408,7 +445,8 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
     const picked = selection();
     const files = picked.filter((i) => i.entry);
     const one = picked.length === 1 ? picked[0] : null;
-    if (one?.system) return one.system.menu();
+    const properties: MenuItem = { label: words.properties, hint: 'Alt+Enter', run: () => act('properties') };
+    if (one?.system) return [...one.system.menu(), null, properties];
     if (picked.some((i) => i.trashed)) {
       return [
         { label: words.trash.restore, strong: true, disabled: !picked.some((i) => i.trashed?.origin), run: () => shell.trash.restoreItems(picked.filter((i) => i.trashed)) },
@@ -416,8 +454,12 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
         { label: words.cut, hint: 'Ctrl+X', run: () => act('cut') },
         null,
         { label: words.remove, hint: 'Delete', run: () => act('erase') },
+        null,
+        properties,
       ];
     }
+    // Places (This PC's, the desktop's): they open, nothing is done to them.
+    if (one?.place) return [{ label: words.open, strong: true, run: () => act('open') }, { label: words.openInWindow, run: () => shell.openWindow(one.place!.path) }, null, properties];
     const app = one && !one.dir && !one.app ? shell.appFor(one.name) : undefined;
     return [
       { label: app ? fill(words.openWith, { name: app.name }) : one && !one.dir && !one.app && shell.previewOf(one.name) === 'text' ? notepadWords(shell.lang).openInNotepad : words.open, strong: true, run: () => act('open') },
@@ -430,6 +472,8 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
       { label: words.remove, hint: 'Delete', disabled: !files.length, run: remove },
       null,
       { label: words.download, disabled: !files.some((i) => !i.dir), run: () => act('download') },
+      null,
+      properties,
     ];
   };
 
@@ -450,6 +494,8 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
   const under = (x0: number, y0: number, x1: number, y1: number): string[] => {
     const out: string[] = [];
     const [l, t, r, b] = [Math.min(x0, x1), Math.min(y0, y1), Math.max(x0, x1), Math.max(y0, y1)];
+    // Placed by the host: each that the band reaches a little inside of.
+    if (plan) return list.filter((_, i) => ((p) => p.x + 8 <= r && p.x + geo.cw - 8 >= l && p.y + 8 <= b && p.y + geo.ch - 8 >= t)(plan!.at[i])).map((i) => i.path);
     const stepX = geo.cw + geo.gap;
     const stepY = geo.ch + geo.gap;
     // A little inside each cell: the band has to reach the picture or the name.
@@ -595,7 +641,8 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
         } else choose([item.path], item.path);
         focusAt(item.path);
       }
-    } else if (ev.key === 'Enter') act('open');
+    } else if (ev.key === 'Enter' && ev.altKey) act('properties');
+    else if (ev.key === 'Enter') act('open');
     else if (ev.key === 'F2') act('rename');
     else if (ev.key === 'Delete') act(ev.shiftKey ? 'erase' : 'remove');
     else if (ev.key === 'F5') act('refresh');
@@ -657,7 +704,9 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
       if (renaming && !at.has(renaming.path)) renaming.end(false);
       noteEl.textContent = note;
       noteEl.hidden = items.length > 0 || !note;
-      el.dataset.drop = host.dir();
+      // This PC is no directory: nothing is dropped on it (but on its places).
+      if (host.dir() !== COMPUTER) el.dataset.drop = host.dir();
+      else delete el.dataset.drop;
       el.setAttribute('aria-label', host.label?.() ?? shell.name(host.dir()));
       draw();
       if (wanted?.every((p) => at.has(p))) select(wanted);

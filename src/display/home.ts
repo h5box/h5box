@@ -9,6 +9,8 @@ export const DESKTOP = `${HOME}/Desktop`;
 export const TRASH = `${HOME}/.local/share/Trash`;
 /** The trash's things: a file window there shows the Recycle Bin. */
 export const BIN = `${TRASH}/files`;
+/** This PC (docs/desktop.md 此电脑): what a file window shows of the box's storage, no directory: its path ''. */
+export const COMPUTER = '';
 
 /**
  * An absolute path as its names say: without ".", "..", doubled or trailing slashes ("/root/../etc/" is "/etc"). What a
