@@ -68,6 +68,8 @@ function look() {
     name: b.querySelector('span')?.textContent ?? '',
     cells: [...b.querySelectorAll('i')].map((i) => i.textContent),
     selected: b.classList.contains('selected'),
+    // As what reads the page aloud is told: its role, and whether it is chosen.
+    said: `${b.getAttribute('role')} ${b.getAttribute('aria-selected')}`,
     cut: b.classList.contains('cut'),
     drop: b.classList.contains('drop'),
     current: b.getAttribute('aria-current') === 'true',
@@ -80,6 +82,7 @@ function look() {
   const button = (b) => ({ label: b.getAttribute('aria-label') ?? b.textContent, disabled: b.disabled, pressed: b.getAttribute('aria-pressed'), ...middle(b) });
   return {
     desk: [...root.querySelectorAll('.desk .icon')].map(item),
+    deskSaid: ((d) => `${d.getAttribute('role')} ${d.getAttribute('aria-multiselectable')} ${d.getAttribute('aria-label')}`)(root.querySelector('.desk')),
     deskRect: (({ left, top, width, height }) => [left, top, width, height])(root.querySelector('.desk').getBoundingClientRect()),
     windows: [...root.querySelectorAll('.fwin')].map((w) => {
       const r = w.getBoundingClientRect();
@@ -91,6 +94,7 @@ function look() {
         scroll: [fv.scrollTop, fv.scrollHeight, fv.clientHeight],
         focused: w.classList.contains('focused'),
         layout: fv.classList.contains('details') ? 'details' : 'icons',
+        said: `${fv.getAttribute('role')} ${fv.getAttribute('aria-multiselectable')} ${fv.getAttribute('aria-label')}`,
         rows: [...w.querySelectorAll('.fv .icon')].map(item),
         crumbs: [...w.querySelectorAll('.fw-addr button')].map((b) => ({ text: b.textContent, ...middle(b) })),
         address: w.querySelector('.fw-addr input')?.value ?? null,
@@ -291,6 +295,8 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await until(p, 'the file window has the keyboard', async () => JSON.stringify(await focusOf(p)) === JSON.stringify([['program', false], ['files', true]]));
     s = await shows(p, frame, 'the row chosen', (x) => row(x, 'a.txt').selected && x.windows[0].focused);
     assert.match(s.active, /^button\.icon/);
+    // What reads the page aloud is told a list of options, the chosen one chosen (found in review: buttons without a role).
+    assert.deepEqual([s.windows[0].said, row(s, 'a.txt').said, row(s, 'b.txt').said, s.deskSaid, s.desk[0].said], ['listbox true docs', 'option true', 'option false', 'listbox true Desktop', 'option false']);
     await until(p, 'the program heard the keyboard leave', async () => (await told(p)).slice(lines).includes('leave'));
     const after = (await told(p)).length;
     await press(p, 'ArrowDown');
@@ -460,7 +466,8 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
       // 1. On the window's empty part: into the directory it shows; the name that is there becomes "a (2).txt".
       const [vx, vy, vw, vh] = s.windows[0].view;
       const effect = await drop(vx + vw / 2, vy + vh - 40, ['album', 'a.txt', 'new.txt']);
-      if (effect) assert.deepEqual(effect, [true, 'copy'], 'a copy, said at the dragover');
+      // (WebKit lets a page set the effect only of a drag of the browser's own: one made in the page keeps "none".)
+      if (effect) assert.deepEqual(effect, [true, browserName === 'webkit' ? 'none' : 'copy'], 'taken, as a copy, said at the dragover');
       const want = real ? ['a (2).txt', 'a.txt', 'album', 'b.txt', 'c.md', 'new.txt', 'sub'] : ['a (2).txt', 'a.txt', 'b.txt', 'c.md', 'new.txt', 'sub'];
       await until(p, 'the dropped files in the directory', async () => JSON.stringify(await names('/root/docs')) === JSON.stringify(want), 20000);
       assert.deepEqual([await read(p, '/root/docs/a.txt'), await read(p, '/root/docs/a (2).txt'), await read(p, '/root/docs/new.txt')], ['A', 'dropped', 'new']);

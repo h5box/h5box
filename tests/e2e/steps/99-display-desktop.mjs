@@ -258,7 +258,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
       await p.keyboard.press('Escape');
       for (let i = 0; i < 12 && !/^button\.icon/.test((await state(p, frame)).focus ?? ''); i++) await p.keyboard.press('Shift+Tab');
       s = await state(p, frame);
-      assert.match(s.focus, /^button\.icon( selected)?::终端$/);
+      assert.match(s.focus, /^button\.icon( selected)?:option:终端$/);
       await p.keyboard.press('ArrowDown');
       s = await until(p, frame, (x) => x.icons[1].label === 'true' && /SDL3 演示$/.test(x.focus), 'the next icon selected');
       assert.deepEqual(s.icons.map((i) => i.tab), [-1, 0]);

@@ -287,14 +287,13 @@ export function createDesktop(h: DesktopHost): Desktop {
   // --- the desktop: what ~/Desktop has (launchers as their applications) after the embedder's mounts, down the columns from the top left ---
   const desk = doc.createElement('div');
   desk.className = 'desk';
-  desk.setAttribute('role', 'group');
-  desk.setAttribute('aria-label', words.desktop);
   h.screen.prepend(desk);
   let listing: Listing | null = null;
   const deskView = fs.createView(
     {
       desktop: true,
       dir: () => DESKTOP_DIR,
+      label: () => words.desktop,
       open: (items) => fs.open(items),
       busy: (item) => item.app !== undefined && busy.has(item.app.id),
     },

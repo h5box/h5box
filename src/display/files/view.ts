@@ -20,6 +20,8 @@ export interface ViewHost {
   desktop?: true;
   /** The directory what is pasted, made or dropped here goes into. */
   dir(): string;
+  /** Its name for what reads the page aloud (by default the directory's). */
+  label?(): string;
   /** Opens `items` (a double press, Enter). */
   open(items: Item[]): void;
   /** What is chosen, or shown, changed. */
@@ -75,8 +77,13 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
   const desk = host.desktop === true;
   el.classList.add('fv');
   el.tabIndex = -1;
+  // What reads the page aloud: a list of options, several of which can be chosen (its name is the directory's: show()).
+  el.setAttribute('role', 'listbox');
+  el.setAttribute('aria-multiselectable', 'true');
   const box = doc.createElement('div');
   box.className = 'fv-items';
+  box.setAttribute('role', 'presentation');
+  if (host.label) el.setAttribute('aria-label', host.label());
   const noteEl = doc.createElement('div');
   noteEl.className = 'fv-note';
   noteEl.hidden = true;
@@ -156,6 +163,7 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
       const b = d.el;
       const item = itemOf.get(b)!;
       b.classList.toggle('selected', chosen.has(path));
+      b.setAttribute('aria-selected', String(chosen.has(path)));
       b.classList.toggle('cut', shell.clip.has(path));
       const busy = host.busy?.(item) === true;
       b.classList.toggle('starting', busy);
@@ -205,6 +213,7 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
         const b = doc.createElement('button');
         b.type = 'button';
         b.className = 'icon';
+        b.setAttribute('role', 'option');
         drawn.set(path, (d = { el: b, sig: '' }));
         box.append(b);
       }
@@ -629,6 +638,7 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
       noteEl.textContent = note;
       noteEl.hidden = items.length > 0 || !note;
       el.dataset.drop = host.dir();
+      el.setAttribute('aria-label', host.label?.() ?? shell.name(host.dir()));
       draw();
       if (wanted?.every((p) => at.has(p))) select(wanted);
       if (renameWhenShown !== null && at.has(renameWhenShown)) {
