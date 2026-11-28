@@ -110,6 +110,8 @@ export class PageFiles {
         return undefined;
       }
       case 'list': {
+        // Without options, as a package's page asks (window.h5box.files.list): the first LIST_MAX as the directory gives them.
+        if (args[1] === undefined) return this.list(pathArg('path', args[0]), undefined, LIST_MAX, false);
         const o = options(args[1]);
         if (o.after !== undefined && typeof o.after !== 'string') throw new KError(E.INVAL, 'after: not a name');
         return this.list(pathArg('path', args[0]), o.after, o.limit === undefined ? LIST_MAX : count('limit', o.limit, LIST_MAX));
@@ -177,15 +179,16 @@ export class PageFiles {
   /**
    * The entries of directory `path` by name (as code units order them): at most `limit`, those after the name `after`
    * where one is given. One call gives LIST_MAX at most: what has as many may have more, which the next call gives
-   * after the last name of this one (a name that comes meanwhile is in one call or in none, never in two).
+   * after the last name of this one (a name that comes meanwhile is in one call or in none, never in two). Not
+   * `byName`: in the order the directory gives them (which nothing can be asked to go on from).
    */
-  list(path: string, after?: string, limit = LIST_MAX): PageFileEntry[] {
+  list(path: string, after?: string, limit = LIST_MAX, byName = true): PageFileEntry[] {
     const inode = this.vfs.resolveInode(this.ctx, this.vfs.root, path, true, null);
     if (!inode.isDir) throw new KError(E.NOTDIR, `${path} is not a directory`);
     const dir = path === '/' ? '' : path;
     const names: string[] = [];
     for (const { name } of inode.readdir(null)) if (name !== '.' && name !== '..' && (after === undefined || name > after)) names.push(name);
-    names.sort();
+    if (byName) names.sort();
     const out: PageFileEntry[] = [];
     // Entries the storage is to be asked about first (external storage: a Restart each, shared/errno.ts): asked
     // together, and the directory listed again once all have answered (left out instead, they would be missing from

@@ -141,7 +141,9 @@ describe("a package's page's files (kernel/page-files.ts, Node)", () => {
     await call('mkdir', '/root/t/many/dir');
     const all = [...made, 'dir'].sort();
     const names = async (o?: unknown): Promise<string[]> => ((await call('list', '/root/t/many', o)) as PageFileEntry[]).map((e) => e.name);
-    assert.deepEqual(await names(), all, 'in the order of their code units');
+    assert.deepEqual(await names({}), all, 'in the order of their code units');
+    // Asked without options (as a package's page asks): as the directory gives them, as before there was an order.
+    assert.deepEqual(await names(), [...made, 'dir']);
     assert.deepEqual(await names({ limit: 3 }), all.slice(0, 3));
     assert.deepEqual(await names({ after: all[2], limit: 4 }), all.slice(3, 7));
     assert.deepEqual(await names({ after: 'a1' }), all.filter((n) => n > 'a1'), 'a name that is not there: those after where it would be');
