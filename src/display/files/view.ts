@@ -9,7 +9,7 @@ import { sourceOf, type Item } from './model.ts';
 import type { Source } from './ops.ts';
 import type { FileShell, MenuItem } from './shell.ts';
 import { BIN } from '../home.ts';
-import { fill } from './words.ts';
+import { fill, notepadWords } from './words.ts';
 
 export type ViewLayout = 'icons' | 'details';
 
@@ -420,7 +420,7 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
     }
     const app = one && !one.dir && !one.app ? shell.appFor(one.name) : undefined;
     return [
-      { label: app ? fill(words.openWith, { name: app.name }) : words.open, strong: true, run: () => act('open') },
+      { label: app ? fill(words.openWith, { name: app.name }) : one && !one.dir && !one.app && shell.previewOf(one.name) === 'text' ? notepadWords(shell.lang).openInNotepad : words.open, strong: true, run: () => act('open') },
       ...(one?.dir ? [{ label: words.openInWindow, run: () => shell.openWindow(one.path) }] : []),
       null,
       { label: words.cut, hint: 'Ctrl+X', disabled: !files.length, run: () => act('cut') },

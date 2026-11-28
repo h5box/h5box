@@ -514,6 +514,11 @@ describe("a page's files (kernel/page-files.ts, Node)", () => {
     assert.equal(await box.exists('/root/t/nowhere'), false);
     await assert.rejects(call('save', '/root/t/s.txt', enc.encode('x')), code('EINVAL'));
     await assert.rejects(call('save', '/root/t/s.txt', enc.encode('x'), { create: true, expect: now }), code('EINVAL'));
+    // Overwrite: whatever file is there now, in place all the same.
+    await box.writeFile('/root/t/s.txt', 'theirs');
+    await call('save', '/root/t/s.txt', enc.encode('mine after all'), { overwrite: true });
+    assert.equal(await box.readFile('/root/t/s.txt', 'utf-8'), 'mine after all');
+    await assert.rejects(call('save', '/root/t/gone.txt', enc.encode('x'), { overwrite: true }), code('ENOENT'));
   });
 
   it('save where it cannot be done leaves the file as it was: a mount that needs a grant (EROFS), storage that cannot replace a file whole (EOPNOTSUPP)', async () => {

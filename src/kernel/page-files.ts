@@ -158,8 +158,9 @@ export class PageFiles {
         const data = args[1];
         if (!(data instanceof Uint8Array) || data.byteLength > SAVE_MAX) throw new KError(E.INVAL, `data: not a Uint8Array of at most ${SAVE_MAX} bytes`);
         const o = options(args[2]);
-        if ((o.expect === undefined) === !flag(o, 'create')) throw new KError(E.INVAL, 'expect or create: one or the other');
-        return await this.save(pathArg('path', args[0]), data, o.expect === undefined ? null : stampArg(o.expect));
+        const how = [o.expect !== undefined, flag(o, 'create'), flag(o, 'overwrite')];
+        if (how.filter(Boolean).length !== 1) throw new KError(E.INVAL, 'expect, create or overwrite: one of them');
+        return await this.save(pathArg('path', args[0]), data, how[1] ? 'new' : how[2] ? 'any' : stampArg(o.expect));
       }
       case 'list': {
         const o = options(args[1]);
@@ -366,26 +367,26 @@ export class PageFiles {
    * Puts `data` in file `path` in place of all it had, or nothing at all: what fails (no room, a read-only place, one
    * whose writes need a grant) leaves the file as it was, never cut short. The file stays the one it was (its inode,
    * permission bits, owner and other links; a symbolic link is followed and stays as it is). `expect`: only if the
-   * file is still as it says (ESTALE otherwise, looked at in the step that changes it); null: `path` is made, where
-   * nothing is there (EEXIST otherwise, a symbolic link too). What the file is then (PageStamp).
+   * file is still as it says (ESTALE otherwise, looked at in the step that changes it); 'any': whatever file is there;
+   * 'new': `path` is made, where nothing is there (EEXIST otherwise, a symbolic link too). What the file is then (PageStamp).
    * In the box's memory the contents are replaced in one step (MemFile.setContents: no room is ENOSPC before anything
    * changes); on storage that takes a file written whole at its last close or not at all (ExtDriver.replacesWhole:
    * a directory's handle, whose writer is a swap file) the file is truncated and written while open, in that step;
    * other storage cannot promise it: EOPNOTSUPP, nothing done.
    */
-  async save(path: string, data: Uint8Array, expect: PageStamp | null): Promise<PageStamp> {
+  async save(path: string, data: Uint8Array, expect: PageStamp | 'new' | 'any'): Promise<PageStamp> {
     const put = async (f: File): Promise<void> => {
       for (let at = 0; at < data.byteLength; ) at += await f.write(null, data.subarray(at));
       if (f.audit) f.audit.bytes += data.byteLength;
     };
-    if (!expect) {
+    if (expect === 'new') {
       await this.made(path, 0o644, put);
     } else {
       this.regular(path);
       const f = await this.open(path, A.O_WRONLY);
       try {
         const now = this.stampOf(f);
-        if (now.type !== expect.type || now.size !== expect.size || now.ino !== expect.ino || now.changes !== expect.changes) throw new KError(E.STALE, `${path} is not as it was when it was read`);
+        if (expect !== 'any' && (now.type !== expect.type || now.size !== expect.size || now.ino !== expect.ino || now.changes !== expect.changes)) throw new KError(E.STALE, `${path} is not as it was when it was read`);
         const inode = f.inode;
         if (inode instanceof MemFile) {
           inode.setContents(data.slice());

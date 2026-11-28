@@ -487,6 +487,8 @@ export async function displayCall(
         return d.places();
       case 'openTasks':
         return d.openTasks(args[0]);
+      case 'openNotepad':
+        return d.openNotepad(args[0], args[1]);
       case 'tasks':
         // The desktop's task manager: the box's processes and what they use, as box.processes() and box.usage() give them.
         d.shellTasks();

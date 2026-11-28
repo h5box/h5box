@@ -1,0 +1,465 @@
+// The desktop's notepad (dist/desktop.notepad.js, docs/desktop.md 记事本): a window the desktop draws itself, loaded
+// with the first, on one text file of the box. The file is read whole (NOTEPAD_MAX at most) with what it was then (its
+// stamp), edited in a textarea, and saved whole in its own encoding and line endings through the display's call
+// `files` (save: in place, or nothing changed; only while the file is still as it was read, the kernel checking that in
+// the step that changes it). The question when it is not, or when the window closes with changes not saved, is the
+// file layer's; so are the words (words.ts).
+
+import { codeOf, dirOf, nameOf, type Stamp } from './files/client.ts';
+import { NOTEPAD_MAX } from './files/open.ts';
+import type { FileShell } from './files/shell.ts';
+import { fill, notepadWindowWords, notepadWords } from './files/words.ts';
+import type { FromPage, ScreenWindow } from './screen.ts';
+
+/** The most bytes a save puts in the file (kernel/page-files.ts SAVE_MAX). */
+export const SAVE_MAX = 8 << 20;
+
+/** How a file's bytes are its text: an encoding it is saved in again, or one it is only shown in (editable false). */
+export interface Decoded {
+  text: string;
+  encoding: 'utf-8' | 'utf-16le' | 'utf-16be' | 'gb18030' | 'windows-1252';
+  /** It starts with a byte order mark (saved with it again). */
+  bom: boolean;
+  editable: boolean;
+  /** Why it is not: not UTF-8 (nor UTF-16 with its mark), so read as the language's older encoding; or it is no text. */
+  why?: 'legacy' | 'notText';
+}
+
+/**
+ * The text of a file's `bytes`: UTF-16 by its byte order mark, or UTF-8 (with its mark or without), editable; what has
+ * a NUL is no text, and what is neither is read as the encoding texts in language `lang` mostly had before (GB18030,
+ * Windows-1252): both only shown, as saving would not give the same bytes back.
+ */
+export function decode(bytes: Uint8Array, lang: string): Decoded {
+  const utf16 = bytes[0] === 0xff && bytes[1] === 0xfe ? 'utf-16le' : bytes[0] === 0xfe && bytes[1] === 0xff ? 'utf-16be' : null;
+  if (utf16) {
+    try {
+      return { text: new TextDecoder(utf16, { fatal: true }).decode(bytes), encoding: utf16, bom: true, editable: true };
+    } catch {
+      return { text: new TextDecoder(utf16).decode(bytes), encoding: utf16, bom: true, editable: false, why: 'notText' };
+    }
+  }
+  if (bytes.includes(0)) return { text: new TextDecoder().decode(bytes), encoding: 'utf-8', bom: false, editable: false, why: 'notText' };
+  const bom = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
+  try {
+    return { text: new TextDecoder('utf-8', { fatal: true }).decode(bytes), encoding: 'utf-8', bom, editable: true };
+  } catch {
+    const encoding = /^zh\b/i.test(lang) ? 'gb18030' : 'windows-1252';
+    return { text: new TextDecoder(encoding).decode(bytes), encoding, bom: false, editable: false, why: 'legacy' };
+  }
+}
+
+/** A text's line endings: CRLF, LF and CR alone, how many of each. */
+export function endingsOf(text: string): { crlf: number; lf: number; cr: number } {
+  const n = { crlf: 0, lf: 0, cr: 0 };
+  for (let i = text.indexOf('\r') < 0 ? text.indexOf('\n') : 0; i >= 0 && i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (c === 13) {
+      if (text.charCodeAt(i + 1) === 10) {
+        n.crlf++;
+        i++;
+      } else n.cr++;
+    } else if (c === 10) n.lf++;
+  }
+  return n;
+}
+
+/**
+ * What a text is saved with: CRLF where it has more of those than of the others, else LF; `mixed` where it has more
+ * than one kind, or a CR alone (the textarea makes every ending LF: the file changes there as it is saved).
+ */
+export function endingOf(n: { crlf: number; lf: number; cr: number }): { eol: '\r\n' | '\n'; mixed: boolean } {
+  return { eol: n.crlf > n.lf + n.cr ? '\r\n' : '\n', mixed: n.cr > 0 || (n.crlf > 0 && n.lf > 0) };
+}
+
+/** `text` (its lines ended by LF, as a textarea has them) as the bytes of a file: lines ended by `eol`, in `encoding`, with its mark where `bom`. */
+export function encode(text: string, eol: '\r\n' | '\n', encoding: Decoded['encoding'], bom: boolean): Uint8Array {
+  const t = eol === '\n' ? text : text.replace(/\n/g, '\r\n');
+  if (encoding === 'utf-16le' || encoding === 'utf-16be') {
+    const out = new Uint8Array(2 + 2 * t.length);
+    const v = new DataView(out.buffer);
+    const le = encoding === 'utf-16le';
+    v.setUint16(0, 0xfeff, le);
+    for (let i = 0; i < t.length; i++) v.setUint16(2 + 2 * i, t.charCodeAt(i), le);
+    return out;
+  }
+  if (encoding !== 'utf-8') throw new Error(`${encoding} is not saved`);
+  const body = new TextEncoder().encode(t);
+  if (!bom) return body;
+  const out = new Uint8Array(3 + body.byteLength);
+  out.set([0xef, 0xbb, 0xbf]);
+  out.set(body, 3);
+  return out;
+}
+
+const ENCODING_NAMES: Record<Decoded['encoding'], string> = { 'utf-8': 'UTF-8', 'utf-16le': 'UTF-16 LE', 'utf-16be': 'UTF-16 BE', gb18030: 'GB18030', 'windows-1252': 'Windows-1252' };
+const same = (a: Stamp, b: Stamp): boolean => a.type === b.type && a.size === b.size && a.ino === b.ino && a.changes === b.changes;
+
+export const NOTEPAD_STYLE = `
+.np { position: absolute; display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto; overflow: hidden; background: var(--f-bg); color: var(--f-fg); font: 13px/1.3 var(--f-font); }
+.np-bar, .np-find { display: flex; gap: 6px; align-items: center; padding: 5px 8px; background: var(--f-pane); border-bottom: 1px solid var(--f-line); }
+.np-bar .f-btn, .np-find .f-btn { min-width: 0; height: 26px; padding: 0 10px; }
+.np-bar .f-btn[aria-pressed="true"] { background: var(--f-sel); }
+.np .f-btn[disabled] { opacity: 0.4; pointer-events: none; }
+.np-find[hidden] { display: none; }
+.np-find input { flex: 0 1 240px; min-width: 60px; height: 26px; padding: 0 8px; border-radius: 5px; border: 1px solid var(--f-line); background: var(--f-bg); color: inherit; font: inherit; outline: none; }
+.np-find input:focus { border-color: var(--f-accent); }
+.np-found { color: var(--f-dim); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.np-text { min-height: 0; margin: 0; padding: 6px 10px; border: 0; resize: none; outline: none; background: var(--f-bg); color: var(--f-fg); font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; tab-size: 4; white-space: pre-wrap; overflow-wrap: anywhere; scrollbar-width: thin; scrollbar-color: rgb(255 255 255 / 25%) transparent; }
+.np.nowrap .np-text { white-space: pre; overflow-wrap: normal; overflow-x: auto; }
+.np-status { display: flex; gap: 16px; padding: 4px 10px; background: var(--f-pane); border-top: 1px solid var(--f-line); color: var(--f-dim); font-size: 12px; white-space: nowrap; overflow: hidden; }
+.np-note { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--f-fg); }
+.np-note.bad { color: #ff8b8e; }
+`;
+
+/** What the desktop gives the notepad. */
+export interface NotepadHost {
+  /** The file layer: its files, its questions, its language, and the screen's ways with the desktop's own elements. */
+  shell: FileShell;
+  /** The element the screen made for the window (page.ts): its content goes in it. */
+  box: HTMLElement;
+  window: ScreenWindow;
+  whole: boolean;
+  /** Tells the display (FromPage notepad: its title; close: it goes). */
+  send(m: FromPage): void;
+  /** A press in it: it is raised and has the keyboard. */
+  activate(): void;
+}
+
+export interface Notepad {
+  readonly el: HTMLElement;
+  layout(w: ScreenWindow, whole: boolean): void;
+  focus(): void;
+  /** It was asked to close with changes not saved (ToPage closing): it asks its user, and goes as they say. */
+  closing(): void;
+  remove(): void;
+}
+
+export function createNotepad(h: NotepadHost): Notepad {
+  const { shell } = h;
+  const words = { ...notepadWords(shell.lang), ...notepadWindowWords(shell.lang) };
+  const path = h.window.notepad!.path;
+  const name = nameOf(path);
+  const id = h.window.id;
+  const doc = h.box.ownerDocument;
+  const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = ''): HTMLElementTagNameMap[K] => {
+    const e = doc.createElement(tag);
+    if (cls) e.className = cls;
+    if (text) e.textContent = text;
+    return e;
+  };
+  const button = (label: string, run: () => void, key = ''): HTMLButtonElement => {
+    const b = el('button', 'f-btn', label);
+    b.type = 'button';
+    if (key) b.title = `${label} (${key})`;
+    b.addEventListener('click', run);
+    return b;
+  };
+
+  const root = el('div', 'np');
+  const bar = el('div', 'np-bar');
+  bar.setAttribute('role', 'toolbar');
+  bar.setAttribute('aria-label', words.notepad);
+  const saveButton = button(words.save, () => void save(), 'Ctrl+S');
+  const wrapButton = button(words.wrap, () => wrap(root.classList.contains('nowrap')));
+  wrapButton.setAttribute('aria-pressed', 'true');
+  const findButton = button(words.find, () => openFind(), 'Ctrl+F');
+  bar.append(saveButton, wrapButton, findButton);
+  const findBar = el('div', 'np-find');
+  findBar.setAttribute('role', 'search');
+  findBar.hidden = true;
+  const findInput = el('input');
+  findInput.type = 'text';
+  findInput.spellcheck = false;
+  findInput.placeholder = words.findText;
+  findInput.setAttribute('aria-label', words.findText);
+  const found = el('span', 'np-found');
+  found.setAttribute('role', 'status');
+  findBar.append(findInput, button(words.previous, () => find(-1), 'Shift+Enter'), button(words.next, () => find(1), 'Enter'), button(words.closeFind, () => closeFind(), 'Esc'), found);
+  const ta = el('textarea', 'np-text');
+  ta.spellcheck = false;
+  ta.readOnly = true;
+  ta.setAttribute('autocomplete', 'off');
+  ta.setAttribute('autocapitalize', 'off');
+  ta.setAttribute('aria-label', name);
+  const note = el('span', 'np-note', words.loading);
+  note.setAttribute('role', 'status');
+  const where = el('span');
+  const ending = el('span');
+  const encoding = el('span');
+  const status = el('div', 'np-status');
+  status.append(note, where, ending, encoding);
+  root.append(bar, findBar, ta, status);
+
+  /** What the file was as last read or saved: its stamp, how its bytes are its text, its endings; the text then (as the textarea has it). */
+  let stamp: Stamp | null = null;
+  let decoded: Decoded | null = null;
+  let eol: '\r\n' | '\n' = '\n';
+  let saved = '';
+  let dirty = false;
+  /** A save under way, a question asked: the file is not read again meanwhile, nor saved twice. */
+  let saving = false;
+  let asking = false;
+  let gone = false;
+
+  const say = (text: string, bad = false): void => {
+    note.textContent = text;
+    note.classList.toggle('bad', bad);
+  };
+  const why = (err: unknown): string => {
+    const code = codeOf(err);
+    return code === 'EOPNOTSUPP' ? words.whole : shell.why(code) || String((err as Error)?.message ?? err);
+  };
+  /** Whether it has changes not saved: the title says so (a dot first), and closing it asks first. */
+  const changed = (): void => {
+    const now = !ta.readOnly && ta.value !== saved;
+    if (now === dirty) return;
+    dirty = now;
+    h.send({ type: 'notepad', window: id, title: `${dirty ? '● ' : ''}${fill(words.title, { name })}`, dirty });
+  };
+  /** Line and column of the caret. */
+  let placing = 0;
+  const place = (): void => {
+    if (placing) return;
+    placing = requestAnimationFrame(() => {
+      placing = 0;
+      const at = ta.selectionStart;
+      const text = ta.value;
+      let line = 1;
+      for (let i = text.indexOf('\n'); i >= 0 && i < at; i = text.indexOf('\n', i + 1)) line++;
+      where.textContent = fill(words.position, { line, column: at - text.lastIndexOf('\n', at - 1) });
+    });
+  };
+  /** The file as read (`got`): in the textarea, the caret kept where it can be. */
+  const take = (got: { data: Uint8Array; stamp: Stamp }): void => {
+    const d = decode(got.data, shell.lang);
+    const ends = endingOf(endingsOf(d.text));
+    const [from, to] = [ta.selectionStart, ta.selectionEnd];
+    stamp = got.stamp;
+    decoded = d;
+    eol = ends.eol;
+    gone = false;
+    ta.value = d.text;
+    saved = ta.value;
+    ta.setSelectionRange(Math.min(from, saved.length), Math.min(to, saved.length));
+    ta.readOnly = !d.editable;
+    saveButton.disabled = !d.editable;
+    const coded = ENCODING_NAMES[d.encoding];
+    encoding.textContent = d.bom ? fill(words.bom, { encoding: coded }) : coded;
+    const crlf = eol === '\r\n' ? 'CRLF' : 'LF';
+    ending.textContent = ends.mixed ? fill(words.mixed, { eol: crlf }) : crlf;
+    changed();
+    place();
+    say(d.why ? words[d.why] : '');
+  };
+  const read = async (): Promise<void> => take(await shell.files.load(path, NOTEPAD_MAX));
+
+  /**
+   * Saves it: whole, in place, only while the file is as it was read; else asks (overwrite, reload, cancel), or, where
+   * it is gone, whether to make it again there. Whether it was saved.
+   */
+  const save = async (): Promise<boolean> => {
+    if (saving || asking || ta.readOnly || !decoded) return false;
+    const text = ta.value;
+    const data = encode(text, eol, decoded.encoding, decoded.bom);
+    if (data.byteLength > SAVE_MAX) {
+      say(fill(words.failed, { why: fill(words.tooLarge, { n: SAVE_MAX >> 20 }) }), true);
+      return false;
+    }
+    saving = true;
+    say(words.saving);
+    let expect: Stamp | 'new' | 'any' = gone ? 'new' : stamp!;
+    try {
+      for (;;) {
+        try {
+          stamp = await shell.files.save(path, data, expect);
+          break;
+        } catch (err) {
+          const code = codeOf(err);
+          const question: 'stale' | 'gone' | null = code === 'ESTALE' || (code === 'EEXIST' && expect === 'new') ? 'stale' : code === 'ENOENT' ? 'gone' : null;
+          if (!question) {
+            say(fill(words.failed, { why: why(err) }), true);
+            return false;
+          }
+          asking = true;
+          const answer = await (question === 'stale'
+            ? shell.ask(fill(words.stale, { name }), words.staleDetail, [words.overwrite, words.reload])
+            : shell.ask(fill(words.gone, { name }), words.goneDetail, [words.saveBack])).finally(() => (asking = false));
+          if (answer < 0) {
+            say(question === 'gone' ? fill(words.gone, { name }) : words.changed, true);
+            return false;
+          }
+          if (question === 'stale' && answer === 1) {
+            saving = false;
+            await read().catch((e) => say(fill(words.unread, { name, why: why(e) }), true));
+            return false;
+          }
+          expect = question === 'gone' ? 'new' : 'any';
+        }
+      }
+      saved = text;
+      gone = false;
+      changed();
+      say(words.saved);
+      return true;
+    } finally {
+      saving = false;
+    }
+  };
+
+  // The file changed in the box (its directory's word, ToPage files): read again where nothing here is unsaved; else only said.
+  const check = async (): Promise<void> => {
+    if (saving || asking || !stamp) return;
+    let got: { data: Uint8Array; stamp: Stamp };
+    try {
+      got = await shell.files.load(path, NOTEPAD_MAX);
+    } catch (err) {
+      if (codeOf(err) === 'ENOENT') {
+        gone = true;
+        say(fill(words.gone, { name }), true);
+      } else say(words.changed, true);
+      return;
+    }
+    if (saving || asking || same(got.stamp, stamp)) return;
+    if (dirty) return say(words.changed, true);
+    take(got);
+    say(words.reloaded);
+  };
+  const unwatch = shell.dirs.watch(dirOf(path), () => void check());
+
+  const wrap = (on: boolean): void => {
+    root.classList.toggle('nowrap', !on);
+    wrapButton.setAttribute('aria-pressed', String(on));
+  };
+  const openFind = (): void => {
+    findBar.hidden = false;
+    // What is selected (on one line) is what is looked for.
+    const picked = ta.value.slice(ta.selectionStart, ta.selectionEnd);
+    if (picked && !picked.includes('\n')) findInput.value = picked;
+    shell.focus(findInput);
+    findInput.select();
+  };
+  const closeFind = (): void => {
+    findBar.hidden = true;
+    found.textContent = '';
+    shell.focus(ta);
+  };
+  /** The next (`dir` 1) or the one before (-1) of what the box asks for, from the selection on, round the end: selected and scrolled to. */
+  const find = (dir: 1 | -1): void => {
+    const q = findInput.value;
+    if (!q) return;
+    const re = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu');
+    const text = ta.value;
+    let hit: RegExpExecArray | null = null;
+    if (dir > 0) {
+      re.lastIndex = ta.selectionEnd;
+      hit = re.exec(text);
+      if (!hit) {
+        re.lastIndex = 0;
+        hit = re.exec(text);
+      }
+    } else {
+      // The last before the selection; none: the last of all.
+      const before = ta.selectionStart;
+      let last: RegExpExecArray | null = null;
+      for (let m = re.exec(text); m; m = re.exec(text)) {
+        if (m.index < before) hit = m;
+        last = m;
+      }
+      hit ??= last;
+    }
+    if (!hit) {
+      found.textContent = fill(words.notFound, { text: q });
+      return;
+    }
+    found.textContent = '';
+    // Scrolled to as the textarea does for its caret, the keyboard back where it was.
+    const back = shell.root.activeElement as HTMLElement | null;
+    ta.focus({ preventScroll: true });
+    ta.setSelectionRange(hit.index, hit.index + hit[0].length);
+    ta.blur();
+    ta.focus({ preventScroll: true });
+    if (back && back !== ta) back.focus({ preventScroll: true });
+    place();
+  };
+
+  /** A Tab types a tab; after Escape, it goes on to the next thing that takes the keyboard (as Shift+Tab always does). */
+  let tabOut = false;
+  ta.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape') tabOut = true;
+    else if (ev.key === 'Tab' && !ev.shiftKey && !ev.ctrlKey && !ev.altKey && !ev.metaKey && !tabOut && !ta.readOnly) {
+      ev.preventDefault();
+      // As typed: the browser's undo has it.
+      if (!doc.execCommand('insertText', false, '\t')) {
+        ta.setRangeText('\t', ta.selectionStart, ta.selectionEnd, 'end');
+        ta.dispatchEvent(new Event('input'));
+      }
+    } else if (ev.key !== 'Shift') tabOut = false;
+  });
+  ta.addEventListener('input', () => {
+    changed();
+    place();
+  });
+  for (const type of ['keyup', 'pointerup', 'select', 'focus'] as const) ta.addEventListener(type, place);
+  findInput.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') find(ev.shiftKey ? -1 : 1);
+    else if (ev.key === 'Escape') closeFind();
+    else return;
+    ev.preventDefault();
+    ev.stopPropagation();
+  });
+  root.addEventListener('keydown', (ev) => {
+    const key = ev.key.toLowerCase();
+    if (!(ev.ctrlKey || ev.metaKey) || ev.altKey || (key !== 's' && key !== 'f')) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    if (key === 's') void save();
+    else openFind();
+  });
+  // A press anywhere in it: the window's, raised with the keyboard; on nothing that takes it, the text has it.
+  root.addEventListener(
+    'pointerdown',
+    (ev) => {
+      h.activate();
+      if (!(ev.target as Element).closest('button, input, textarea')) {
+        ev.preventDefault();
+        shell.focus(ta);
+      }
+    },
+    true,
+  );
+  shell.own(root);
+
+  const layout = (w: ScreenWindow, whole: boolean): void => {
+    Object.assign(root.style, { left: `${whole ? 0 : w.x}px`, top: `${whole ? 0 : w.y}px`, width: `${w.width}px`, height: `${w.height}px` });
+    root.classList.toggle('focused', w.info.focused);
+  };
+  h.box.append(root);
+  layout(h.window, h.whole);
+  read().catch((err) => {
+    saveButton.disabled = true;
+    say(fill(words.unread, { name, why: why(err) }), true);
+  });
+
+  return {
+    el: root,
+    layout,
+    focus: () => shell.focus(findBar.contains(shell.root.activeElement) ? findInput : ta),
+    closing() {
+      if (asking) return;
+      if (!dirty) return h.send({ type: 'close', window: id });
+      asking = true;
+      void shell
+        .ask(fill(words.closing, { name }), words.closingDetail, [words.save, words.dontSave])
+        .finally(() => (asking = false))
+        .then(async (answer) => {
+          if (answer === 1 || (answer === 0 && (await save()))) h.send({ type: 'close', window: id });
+        });
+    },
+    remove() {
+      unwatch();
+      if (placing) cancelAnimationFrame(placing);
+      root.remove();
+    },
+  };
+}

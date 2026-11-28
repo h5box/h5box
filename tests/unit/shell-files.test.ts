@@ -80,6 +80,8 @@ function memFiles(tree: Record<string, string | null | { link: string }> = {}, p
   };
   const files: Files = {
     page,
+    load: () => Promise.reject(failure('EOPNOTSUPP', 'load')),
+    save: () => Promise.reject(failure('EOPNOTSUPP', 'save')),
     async list(path, after) {
       hit('list');
       const dir = real(path);
