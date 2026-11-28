@@ -50,6 +50,7 @@ const ZH = {
   intoItself: '目标文件夹是源文件夹的子文件夹。',
   noFolderDownload: '文件夹不能下载：请下载里面的文件。',
   tasks: '文件操作',
+  failures: '没做成的文件操作：{n}',
 };
 
 export type FileWords = typeof ZH;
@@ -100,6 +101,7 @@ const EN: FileWords = {
   intoItself: 'The destination folder is a subfolder of the source folder.',
   noFolderDownload: 'Folders cannot be downloaded: download the files in them.',
   tasks: 'File operations',
+  failures: 'File operations that failed: {n}',
 };
 
 const WINDOW_ZH = {

@@ -129,6 +129,10 @@ function look() {
     toastAt: root.querySelector('.toast:not([hidden])') ? middle(root.querySelector('.toast:not([hidden])')) : null,
     panel: [...root.querySelectorAll('.panel .tasks button')].map((b) => ({ text: b.textContent, pressed: b.getAttribute('aria-pressed'), ...middle(b) })),
     pin: root.querySelector('.panel .pin') ? { label: root.querySelector('.panel .pin').getAttribute('aria-label'), ...middle(root.querySelector('.panel .pin')) } : null,
+    tray: (() => {
+      const t = root.querySelector('.panel .f-tray');
+      return t && !t.hidden ? { label: t.getAttribute('aria-label'), open: t.getAttribute('aria-expanded') === 'true', ...middle(t) } : null;
+    })(),
     launcher: root.querySelector('.launcher') ? middle(root.querySelector('.launcher')) : null,
     launcherMenu: [...root.querySelectorAll('.menu:not([hidden]) [role="menuitem"]')].map((b) => ({ text: b.textContent, ...middle(b) })),
     frames: [...root.querySelectorAll('.frame')].map((f) => ({ window: Number(f.dataset.window), rect: (({ left, top, width, height }) => [left, top, width, height])(f.getBoundingClientRect()), ...Object.fromEntries([...f.querySelectorAll('button')].map((b) => [b.className, middle(b)])) })),
@@ -163,9 +167,13 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
       for (const c of opened.splice(0)) await c.close().catch(() => {});
     }
   };
-  const open = async () => {
+  /** `timers`: the page's timers are the test's to run on (Playwright's clock, where it has one), for what takes seconds to happen. */
+  let clock = null;
+  const open = async (timers = false) => {
     const context = await browser.newContext({ viewport: { width: W, height: H + 40 }, locale: 'en-US', acceptDownloads: true });
     opened.push(context);
+    clock = timers && context.clock ? context.clock : null;
+    await clock?.install();
     const p = await context.newPage();
     p.on('pageerror', (e) => console.log(`    page error: ${e}`));
     // The browser's file dialogs are the test's from the start: Playwright turns that on when the first listener comes,
@@ -1014,8 +1022,45 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     s = await shows(p, frame, 'the card of what failed', (x) => x.tasks.some((t) => t.failed && !t.hidden));
     assert.match(s.tasks[0].text, /^Could not copy to usb.*read-only.*EROFS/);
     assert.deepEqual(rowsOf(s), ['pics', 'readme.txt'], 'nothing came');
-    await click(p, s.tasks[0].close);
-    s = await shows(p, frame, 'put away by its button', (x) => x.tasks.length === 0);
+    // More of them: the newest four are in sight. After a while they are kept behind the taskbar's button, which shows
+    // them again (found in review: they stayed, and filled the corner).
+    for (let n = 2; n <= 6; n++) {
+      await press(p, 'Control+v');
+      await shows(p, frame, `${n} failed`, (x) => x.tasks.length === n && x.tasks.every((t) => t.failed));
+    }
+    s = await state(p, frame);
+    assert.deepEqual([s.tasks.map((t) => t.hidden), s.tray], [[true, true, false, false, false, false], null]);
+    if (clock) {
+      await clock.fastForward(8100);
+      s = await shows(p, frame, 'kept: out of sight, behind the button', (x) => x.tray && x.tasks.every((t) => t.hidden));
+      assert.deepEqual([s.tray.label, s.tray.open], ['File operations that failed: 6', false]);
+      await click(p, s.tray);
+      s = await shows(p, frame, 'shown again, the newest four', (x) => x.tray.open && x.tasks.filter((t) => !t.hidden).length === 4);
+      await click(p, s.tasks.at(-1).close);
+      s = await shows(p, frame, 'one put away by its button', (x) => x.tasks.length === 5 && x.tray.label.endsWith(': 5'));
+      await click(p, s.tray);
+      s = await shows(p, frame, 'out of sight again', (x) => !x.tray.open && x.tasks.every((t) => t.hidden));
+      await click(p, s.tray);
+      s = await shows(p, frame, 'and back', (x) => x.tray.open);
+    }
+    for (let n = s.tasks.length; n > 0; n--) {
+      await click(p, s.tasks.findLast((t) => !t.hidden).close);
+      s = await shows(p, frame, `${n - 1} left`, (x) => x.tasks.length === n - 1);
+    }
+    assert.equal(s.tray, null, 'none kept: no button');
+    // Cut where nothing can be removed, pasted on the desktop (found in review: copied, then failed, the clipboard emptied
+    // as it began): a copy, said to be one; what was cut is cut until it is done.
+    await click(p, row(s, 'readme.txt'));
+    await press(p, 'Control+x');
+    s = await shows(p, frame, 'cut: faded', (x) => row(x, 'readme.txt').cut);
+    await click(p, DESK);
+    await until(p, 'the desktop has the keyboard', async () => (await focusOf(p)).every(([, f]) => !f));
+    await press(p, 'Control+v');
+    s = await shows(p, frame, 'copied to the desktop, and said to be left where it was', (x) => icon(x, 'readme (2).txt')?.selected && x.toast && !row(x, 'readme.txt').cut);
+    assert.match(s.toast, /^“readme\.txt” is in a read-only location and cannot be moved away/);
+    assert.deepEqual([rowsOf(s), s.tasks.filter((t) => t.failed), cmd(s, 'Paste').disabled], [['pics', 'readme.txt'], [], true], 'still there, nothing failed, pasted once');
+    await click(p, s.toastAt);
+    s = await shows(p, frame, 'the word put away', (x) => !x.toast);
 
     // 7. Both show the files as they are now: what a program in the box makes, writes and removes comes and goes by itself.
     await click(p, s.windows[0].side.find((b) => b.name === 'Desktop'));
@@ -1172,7 +1217,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
         await p.evaluate(() => window.box.shutdown());
       });
       await step(`file windows (${label}): the desktop and a file window are one (items, keys, one clipboard, drags between them, both live), the taskbar's file explorer`, async () => {
-        const p = await open();
+        const p = await open(true);
         await unity(p, frame, label);
         await p.evaluate(() => window.box.shutdown());
       });

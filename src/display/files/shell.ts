@@ -105,14 +105,20 @@ export interface FileShell {
   upload(dir: string): void;
   /** Where the desktop's words go (its toast): with the operations' cards, one above the other. */
   readonly notices: HTMLElement;
+  /** The button that shows again the operations that failed (for the taskbar): there while there are any. */
+  readonly tray: HTMLElement;
   /** The module of the file windows (dist/desktop.files.js), loaded when first asked for. */
   windows(): Promise<typeof import('./window.ts')>;
   remove(): void;
 }
 
-/** How long an operation runs before the panel shows it, and how long one that is done stays there. */
+/** How long an operation runs before the panel shows it, how long one that is done stays there, and one that failed. */
 const TASK_SHOW_MS = 400;
 const TASK_DONE_MS = 1600;
+const TASK_FAILED_MS = 8000;
+/** The most cards the panel shows at once (the newest), and the most failures kept to look at again. */
+const CARDS = 4;
+const KEPT = 20;
 
 export const FILES_STYLE = `
 :host { --f-accent: var(--h5box-accent, #6aa8ff); --f-bg: #1f2126; --f-pane: #25282e; --f-bar: #2d3037; --f-fg: #f1f3f6; --f-dim: #a9b0bc;
@@ -184,6 +190,10 @@ export const FILES_STYLE = `
 .f-task progress::-webkit-progress-value { background: var(--f-accent); border-radius: 2px; }
 .f-task progress::-moz-progress-bar { background: var(--f-accent); border-radius: 2px; }
 .f-task.failed { border-color: #e5484d; }
+.taskbar button.f-tray { flex: none; min-width: 0; display: inline-flex; align-items: center; gap: 5px; padding: 0 8px; background: transparent; font-size: 12px; }
+.taskbar button.f-tray[hidden] { display: none; }
+.taskbar button.f-tray:hover, .taskbar button.f-tray[aria-expanded="true"] { background: rgb(255 255 255 / 14%); }
+.f-tray b { width: 16px; height: 16px; border-radius: 50%; background: #e5484d; color: #fff; font: 700 11px/16px var(--f-font); text-align: center; }
 .f-task.failed strong { color: #ff8589; }
 .f-task.failed progress, .f-task.over progress { display: none; }
 .f-task .x { position: absolute; right: 8px; top: 8px; width: 24px; height: 24px; }
@@ -410,13 +420,49 @@ export function createFileShell(h: FileShellHost): FileShell {
   // A press on a card or a word there leaves the keyboard where it is.
   panel.addEventListener('mousedown', (ev) => ev.preventDefault());
   layer.append(panel);
-  const cards = new Map<Task, { el: HTMLElement; title: HTMLElement; note: HTMLElement; bar: HTMLProgressElement }>();
+  /**
+   * A card for each operation: `shown` once it has run a while (what is done at once shows nothing) or failed; `kept`, a
+   * failure whose time on the screen is over: out of sight until the tray's button shows the kept ones again.
+   */
+  interface Card {
+    el: HTMLElement;
+    title: HTMLElement;
+    note: HTMLElement;
+    bar: HTMLProgressElement;
+    shown: boolean;
+    kept: boolean;
+  }
+  const cards = new Map<Task, Card>();
+  let expanded = false;
+  const tray = button('f-tray');
+  const trayCount = el('span');
+  tray.append(el('b', '', '!'), trayCount);
+  tray.hidden = true;
+  tray.addEventListener('mousedown', (ev) => ev.preventDefault());
+  /** Which cards are in sight: the newest CARDS of those shown, the kept ones among them only while the tray is open. */
+  const stack = (): void => {
+    let [room, kept] = [CARDS, 0];
+    for (const c of [...cards.values()].reverse()) {
+      if (c.kept) kept++;
+      c.el.hidden = !(c.shown && (expanded || !c.kept) && room-- > 0);
+    }
+    expanded &&= kept > 0;
+    tray.hidden = !kept;
+    tray.setAttribute('aria-expanded', String(expanded));
+    trayCount.textContent = String(kept);
+    tray.title = fill(words.failures, { n: kept });
+    tray.setAttribute('aria-label', tray.title);
+  };
+  tray.addEventListener('click', () => {
+    expanded = !expanded;
+    stack();
+  });
   const offOps = ops.on((t) => {
     let c = cards.get(t);
     if (!ops.tasks.includes(t)) {
       c?.el.remove();
       cards.delete(t);
-      return;
+      return stack();
     }
     if (!c) {
       const card = el('div', 'f-task');
@@ -424,15 +470,15 @@ export function createFileShell(h: FileShellHost): FileShell {
       x.setAttribute('aria-label', words.cancel);
       x.title = words.cancel;
       x.addEventListener('click', () => (t.state === 'running' ? t.stop() : ops.dismiss(t)));
-      c = { el: card, title: el('strong'), note: el('small'), bar: el('progress') };
-      card.append(c.title, c.note, c.bar, x);
-      cards.set(t, c);
-      // Shown once it has run a while: what is done at once shows nothing.
-      card.hidden = true;
+      const made: Card = (c = { el: card, title: el('strong'), note: el('small'), bar: el('progress'), shown: false, kept: false });
+      card.append(made.title, made.note, made.bar, x);
+      cards.set(t, made);
       setTimeout(() => {
-        card.hidden = false;
+        made.shown = true;
+        stack();
       }, TASK_SHOW_MS);
       panel.append(card);
+      stack();
     }
     const dir = t.dest === undefined ? '' : name(t.dest);
     const titles = { copy: words.copying, move: words.moving, delete: words.deleting, upload: words.uploading, download: words.downloading };
@@ -450,16 +496,25 @@ export function createFileShell(h: FileShellHost): FileShell {
     // Of several, how many it was done with when it ended early: the rest are as they were.
     const partly = t.count > 1 && t.state !== 'done' ? fill(words.partly, { n: t.finished, left: t.count - t.finished }) : '';
     if (t.state === 'failed') {
-      c.el.hidden = false;
       c.title.textContent = fill(words.could[t.kind], { dir });
       // In the desktop's words where it has them, with the errno; the kernel's own where they say more than that. What
       // a copy or a move is refused as not valid: a directory into itself, or into what it holds.
       const known = t.code === 'EINVAL' && (t.kind === 'copy' || t.kind === 'move') ? words.intoItself : why(t.code);
       c.note.textContent = [partly, known ? `${known} (${t.error !== t.code && t.error ? t.error : t.code})` : (t.error ?? '')].filter(Boolean).join(' ');
       c.el.setAttribute('role', 'alert');
+      // In sight for a while, then kept behind the tray's button (the oldest of too many kept go).
+      const failed = c;
+      failed.shown = true;
+      setTimeout(() => {
+        if (cards.get(t) !== failed) return;
+        failed.kept = true;
+        for (const old of [...cards].filter(([, k]) => k.kept).slice(0, -KEPT)) ops.dismiss(old[0]);
+        stack();
+      }, TASK_FAILED_MS);
+      stack();
     } else {
       c.note.textContent = [t.state === 'done' ? words.done : words.stopped, partly].filter(Boolean).join(' ');
-      setTimeout(() => ops.dismiss(t), c.el.hidden ? 0 : TASK_DONE_MS);
+      setTimeout(() => ops.dismiss(t), c.shown ? TASK_DONE_MS : 0);
     }
     // What a move could not take away from where it was: said, however short the task was.
     if (t.kept.length) h.say(t.kept.length === 1 ? fill(words.keptOne, { name: nameOf(t.kept[0]) }) : fill(words.keptMany, { n: t.kept.length }));
@@ -673,6 +728,7 @@ export function createFileShell(h: FileShellHost): FileShell {
     download,
     upload,
     notices: panel,
+    tray,
     windows,
     remove() {
       closeMenu();

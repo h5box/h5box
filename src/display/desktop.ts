@@ -339,7 +339,7 @@ export function createDesktop(h: DesktopHost): Desktop {
   pending.className = 'pending';
   const clock = doc.createElement('time');
   clock.className = 'clock';
-  panel.append(pending, clock);
+  panel.append(pending, fs.tray, clock);
   shell.decorate = (b, w) => {
     const app = w.info.app ? byId.get(w.info.app) : undefined;
     const title = w.info.title || w.info.appId || `window ${w.id}`;
@@ -686,7 +686,7 @@ export function createDesktop(h: DesktopHost): Desktop {
       for (const w of wins.values()) w.remove();
       wins.clear();
       fs.remove();
-      for (const el of [desk, menu, toast, launcher, pin, pending, clock]) el.remove();
+      for (const el of [desk, menu, toast, launcher, pin, pending, fs.tray, clock]) el.remove();
     },
   };
 }
