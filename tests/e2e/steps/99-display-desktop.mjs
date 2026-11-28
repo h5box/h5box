@@ -68,8 +68,9 @@ function look() {
     toast: root.querySelector('.toast:not([hidden])')?.textContent ?? null,
     focus: active ? `${active.tagName.toLowerCase()}.${active.className}:${active.getAttribute('role') ?? ''}:${active.textContent}` : null,
     frameLabels: [...root.querySelectorAll('.frame button')].map((b) => b.getAttribute('aria-label')),
-    // What markup.desktop's name would make, were it taken as markup.
-    markup: root.querySelectorAll('b, img[src="x"]').length,
+    // What markup.desktop's name would make, were it taken as markup: its <b>bold</b> and its <img src=x>, wherever
+    // they would be (the shell draws <b> of its own: the tray's mark, a menu's strong entry).
+    markup: [...root.querySelectorAll('b, img')].filter((e) => e.textContent === 'bold' || e.getAttribute('src') === 'x').length,
     timings: host.h5boxDesktop ?? null,
     scripts: performance.getEntriesByType('resource').map((e) => e.name.split('/').pop()).filter((n) => /^(desktop|shell|screen)\.js$/.test(n)),
   };
