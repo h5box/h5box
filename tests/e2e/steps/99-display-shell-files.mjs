@@ -60,29 +60,60 @@ function look() {
     const r = e.getBoundingClientRect();
     return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
   };
-  const item = (b) => ({ name: b.querySelector('span')?.textContent ?? '', selected: b.classList.contains('selected'), cut: b.classList.contains('cut'), current: b.getAttribute('aria-current') === 'true', ...middle(b) });
+  const item = (b) => ({
+    name: b.querySelector('span')?.textContent ?? '',
+    cells: [...b.querySelectorAll('i')].map((i) => i.textContent),
+    selected: b.classList.contains('selected'),
+    cut: b.classList.contains('cut'),
+    drop: b.classList.contains('drop'),
+    current: b.getAttribute('aria-current') === 'true',
+    icon: b.querySelector('img')?.src.slice(0, 40) ?? null,
+    ...middle(b),
+  });
   const active = root.activeElement;
+  const button = (b) => ({ label: b.getAttribute('aria-label') ?? b.textContent, disabled: b.disabled, pressed: b.getAttribute('aria-pressed'), ...middle(b) });
   return {
     desk: [...root.querySelectorAll('.desk .icon')].map(item),
     windows: [...root.querySelectorAll('.fwin')].map((w) => {
       const r = w.getBoundingClientRect();
-      const view = w.querySelector('.fv').getBoundingClientRect();
+      const fv = w.querySelector('.fv');
+      const view = fv.getBoundingClientRect();
       return {
         rect: [r.left, r.top, r.width, r.height],
         view: [view.left, view.top, view.width, view.height],
+        scroll: [fv.scrollTop, fv.scrollHeight, fv.clientHeight],
         focused: w.classList.contains('focused'),
+        layout: fv.classList.contains('details') ? 'details' : 'icons',
         rows: [...w.querySelectorAll('.fv .icon')].map(item),
-        crumbs: [...w.querySelectorAll('.fw-addr button')].map((b) => b.textContent),
+        crumbs: [...w.querySelectorAll('.fw-addr button')].map((b) => ({ text: b.textContent, ...middle(b) })),
+        address: w.querySelector('.fw-addr input')?.value ?? null,
+        addr: middle(w.querySelector('.fw-addr')),
+        search: middle(w.querySelector('.fw-search')),
+        buttons: [...w.querySelectorAll('.fw-nav .fw-b, .fw-cmd .fw-b, .fw-status .fw-b')].map(button),
+        heads: [...w.querySelectorAll('.fw-head button')].map((b) => ({ text: b.textContent, sort: b.getAttribute('aria-sort'), ...middle(b) })),
+        side: [...w.querySelectorAll('.fw-side button')].map((b) => ({ name: b.textContent, on: b.classList.contains('on'), drop: b.classList.contains('drop'), ...middle(b) })),
         status: w.querySelector('.fw-status').textContent,
         note: w.querySelector('.fv-note:not([hidden])')?.textContent ?? null,
+        rename: w.querySelector('.fv-rename')?.value ?? null,
       };
     }),
     active: active ? `${active.localName}.${active.className}` : null,
-    dialog: root.querySelector('.f-dialog')?.textContent ?? null,
-    menu: [...root.querySelectorAll('.f-menu button')].map((b) => b.textContent),
-    tasks: [...root.querySelectorAll('.f-task:not([hidden])')].map((t) => t.textContent),
+    rename: root.querySelector('.desk .fv-rename')?.value ?? null,
+    dialog: root.querySelector('.f-dialog:not(.fw-pre .f-dialog)')?.textContent ?? null,
+    preview: (() => {
+      const d = root.querySelector('.fw-pre .f-dialog');
+      if (!d) return null;
+      const c = d.querySelector('canvas');
+      return { name: d.querySelector('strong').textContent, text: d.querySelector('pre')?.textContent ?? null, canvas: c ? [c.width, c.height] : null, image: d.querySelector('img')?.src.slice(0, 30) ?? null, note: d.querySelector('.note').textContent, body: d.querySelector('.body').textContent };
+    })(),
+    menu: [...root.querySelectorAll('.f-menu')].map((m) => [...m.querySelectorAll('button')].map((b) => ({ text: b.querySelector('span').textContent, hint: b.querySelector('small')?.textContent ?? null, disabled: b.disabled, checked: b.classList.contains('checked'), ...middle(b) }))),
+    ghost: root.querySelector('.f-ghost')?.textContent ?? null,
+    tasks: [...root.querySelectorAll('.f-task')].map((t) => ({ text: t.textContent, hidden: t.hidden, failed: t.classList.contains('failed') })),
     toast: root.querySelector('.toast:not([hidden])')?.textContent ?? null,
     panel: [...root.querySelectorAll('.panel .tasks button')].map((b) => ({ text: b.textContent, pressed: b.getAttribute('aria-pressed'), ...middle(b) })),
+    pin: root.querySelector('.panel .pin') ? { label: root.querySelector('.panel .pin').getAttribute('aria-label'), ...middle(root.querySelector('.panel .pin')) } : null,
+    launcher: root.querySelector('.launcher') ? middle(root.querySelector('.launcher')) : null,
+    launcherMenu: [...root.querySelectorAll('.menu:not([hidden]) [role="menuitem"]')].map((b) => ({ text: b.textContent, ...middle(b) })),
     frames: [...root.querySelectorAll('.frame')].map((f) => ({ window: Number(f.dataset.window), rect: (({ left, top, width, height }) => [left, top, width, height])(f.getBoundingClientRect()), ...Object.fromEntries([...f.querySelectorAll('button')].map((b) => [b.className, middle(b)])) })),
     violations: window.violations ?? null,
     scripts: performance.getEntriesByType('resource').map((e) => e.name.split('/').pop()).filter((n) => /^(desktop|desktop\.files|webwin)\.js$/.test(n)),
@@ -203,7 +234,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     }
     let s = await shows(p, frame, 'the file window drawn', (x) => x.windows[0]?.rows.length === 4);
     assert.deepEqual(s.windows[0].rows.map((r) => r.name), ['sub', 'a.txt', 'b.txt', 'c.md'], 'directories first, then by name');
-    assert.deepEqual([s.windows[0].crumbs, s.windows[0].focused, s.windows[0].rect], [['File system', 'Home', 'docs'], true, [580, 90, 480, 420]]);
+    assert.deepEqual([s.windows[0].crumbs.map((c) => c.text), s.windows[0].focused, s.windows[0].rect], [['File system', 'Home', 'docs'], true, [580, 90, 480, 420]]);
     assert.ok(s.scripts.includes('desktop.files.js'), `desktop.files.js with the first file window: ${s.scripts}`);
     assert.deepEqual(s.panel.map((b) => [b.text, b.pressed]), [['Term', 'false'], ['docs', 'true']]);
 
@@ -305,11 +336,11 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     s = await shows(p, frame, 'a key in its view', (x) => row(x, 'sub').selected && x.windows[0].rows.filter((r) => r.selected).length === 1);
     // Enter goes into the directory; Backspace goes back; the display knows where it is.
     await press(p, 'Enter');
-    s = await shows(p, frame, 'into the directory, the keyboard still in the view', (x) => x.windows[0].crumbs.at(-1) === 'sub' && x.windows[0].note === 'This folder is empty.' && /^div\.fv/.test(x.active ?? ''));
+    s = await shows(p, frame, 'into the directory, the keyboard still in the view', (x) => x.windows[0].crumbs.at(-1).text === 'sub' && x.windows[0].note === 'This folder is empty.' && /^div\.fv/.test(x.active ?? ''));
     await until(p, 'the display has its directory', async () => (await windows(p)).find((x) => x.id === fid).path === '/root/docs/sub');
     assert.equal((await windows(p)).find((x) => x.id === fid).title, 'sub');
     await press(p, 'Backspace');
-    await shows(p, frame, 'back', (x) => x.windows[0].crumbs.at(-1) === 'docs' && x.windows[0].rows.length === 4);
+    await shows(p, frame, 'back', (x) => x.windows[0].crumbs.at(-1).text === 'docs' && x.windows[0].rows.length === 4);
     assert.deepEqual((await state(p, frame)).violations, [], "nothing the document's policy stopped");
     // Closed by its frame's button: gone from the stack; the program has the keyboard.
     await settled();

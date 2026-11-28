@@ -1,0 +1,451 @@
+// The desktop's file layer without a page or a kernel (docs/desktop.md 文件窗口): what a file is by its name and what
+// opens it (files/open.ts); the listings the views share, their order, and what is watched (files/model.ts); the
+// operations over files of the test's own, in memory (files/ops.ts): names never taken twice, a move as a rename or,
+// across file systems, a copy and a removal, uploads in pieces, a task stopped between two files, what a failure leaves;
+// the clipboard; the words in both languages (files/words.ts).
+
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import type { AppInfo } from '../../src/display/apps.ts';
+import { CHUNK, codeOf, dirOf, isDir, join, nameOf, within, type FileEntry, type Files } from '../../src/display/files/client.ts';
+import { Dirs, LIST_MAX, itemsOf, sorted, type Item, type Listing } from '../../src/display/files/model.ts';
+import { appFor, badName, extOf, freeName, looksLikeText, previewOf, sizeText, typeOf } from '../../src/display/files/open.ts';
+import { Clip, Ops, type Incoming, type Task } from '../../src/display/files/ops.ts';
+import { fileWords, fill } from '../../src/display/files/words.ts';
+
+const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
+const app = (id: string, over: Partial<AppInfo> = {}): AppInfo => ({ id, type: 'Application', name: id.replace('.desktop', ''), categories: [], mimeTypes: [], file: `/usr/share/applications/${id}`, ...over });
+const failure = (code: string, text = 'no'): Error => new Error(`${code}: ${text}`);
+
+/**
+ * Files in memory: paths to bytes, a directory's null, a symbolic link's target; `dev` of a path's top directory (two
+ * tops are two file systems: a rename from one to the other is EXDEV); `log` of the changes made; `fail`: what the next
+ * call of an operation throws.
+ */
+function memFiles(tree: Record<string, string | null> = {}) {
+  const nodes = new Map<string, Uint8Array | null | { link: string }>([['/', null]]);
+  const enc = new TextEncoder();
+  for (const [p, v] of Object.entries(tree)) nodes.set(p, v === null ? null : enc.encode(v));
+  const log: string[] = [];
+  const fail = new Map<string, Error>();
+  const top = (p: string): string => p.split('/')[1] ?? '';
+  const devs = new Map<string, number>();
+  const dev = (p: string): number => devs.get(top(p)) ?? (devs.set(top(p), devs.size + 1), devs.size);
+  const hit = (op: string): void => {
+    const err = fail.get(op);
+    if (err) {
+      fail.delete(op);
+      throw err;
+    }
+  };
+  const need = (p: string): Uint8Array | null | { link: string } => {
+    if (!nodes.has(p)) throw failure('ENOENT', p);
+    return nodes.get(p)!;
+  };
+  const entry = (p: string): FileEntry => {
+    const n = need(p);
+    const type = n === null ? 'directory' : n instanceof Uint8Array ? 'file' : 'symlink';
+    return { name: nameOf(p), type, size: n instanceof Uint8Array ? n.byteLength : 0, mode: 0o644, mtimeMs: 1000, dev: dev(p), ...(type === 'symlink' && { target: (n as { link: string }).link, targetType: 'file' as const }) };
+  };
+  const files: Files = {
+    async list(path) {
+      hit('list');
+      if (need(path) !== null) throw failure('ENOTDIR', path);
+      return [...nodes.keys()].filter((p) => p !== '/' && dirOf(p) === path).map(entry);
+    },
+    stat: async (path) => entry(path),
+    async read(path, offset, length) {
+      const n = need(path);
+      if (!(n instanceof Uint8Array)) throw failure('EISDIR', path);
+      return n.slice(offset, offset + length);
+    },
+    async blob(path, type, progress) {
+      const n = need(path) as Uint8Array;
+      for (let at = 0; at < n.byteLength; at += CHUNK) if (progress && !progress(Math.min(n.byteLength, at + CHUNK))) return null;
+      return new Blob([n as Uint8Array<ArrayBuffer>], { type });
+    },
+    async write(path, data, how) {
+      hit('write');
+      if (how === 'new' && nodes.has(path)) throw failure('EEXIST', path);
+      const had = nodes.get(path);
+      const next = new Uint8Array((had instanceof Uint8Array && how === 'append' ? had.byteLength : 0) + data.byteLength);
+      if (had instanceof Uint8Array && how === 'append') next.set(had);
+      next.set(data, next.byteLength - data.byteLength);
+      nodes.set(path, next);
+      log.push(`write ${path} ${how} ${data.byteLength}`);
+    },
+    async mkdir(path) {
+      hit('mkdir');
+      if (nodes.has(path)) throw failure('EEXIST', path);
+      if (need(dirOf(path)) !== null) throw failure('ENOTDIR', path);
+      nodes.set(path, null);
+      log.push(`mkdir ${path}`);
+    },
+    async rename(from, to) {
+      hit('rename');
+      need(from);
+      if (dev(from) !== dev(to)) throw failure('EXDEV', `${from} ${to}`);
+      for (const p of [...nodes.keys()]) {
+        if (!within(p, from)) continue;
+        nodes.set(to + p.slice(from.length), nodes.get(p)!);
+        nodes.delete(p);
+      }
+      log.push(`rename ${from} ${to}`);
+    },
+    async remove(path) {
+      hit('remove');
+      need(path);
+      for (const p of [...nodes.keys()]) if (within(p, path)) nodes.delete(p);
+      log.push(`remove ${path}`);
+    },
+    async copy(from, to) {
+      hit('copy');
+      const n = need(from);
+      if (n === null) throw failure('EISDIR', from);
+      if (nodes.has(to)) throw failure('EEXIST', to);
+      nodes.set(to, n);
+      log.push(`copy ${from} ${to}`);
+    },
+  };
+  const dec = new TextDecoder();
+  /** The files there are, with their text (a directory: its path with a slash). */
+  const all = (): string[] => [...nodes].filter(([p]) => p !== '/').map(([p, n]) => (n === null ? `${p}/` : n instanceof Uint8Array ? `${p} ${n.byteLength > 40 ? `${n.byteLength} bytes` : dec.decode(n)}` : `${p} -> ${n.link}`)).sort();
+  return { files, nodes, log, fail, all };
+}
+
+const ended = async (t: Task): Promise<Task> => {
+  await t.over;
+  return t;
+};
+
+describe("the desktop's files: what a file is and what opens it (files/open.ts)", () => {
+  it('knows a file by its extension, whatever its case: its kind and type; a name without one is not known', () => {
+    assert.deepEqual(typeOf('Report.DOCX'), { kind: 'doc', mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' });
+    assert.deepEqual(typeOf('a.b.xlsx'), { kind: 'sheet', mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+    assert.deepEqual([typeOf('p.png').kind, typeOf('n.md').kind, typeOf('x.rs').kind, typeOf('a.tar').kind, typeOf('s.mp3').kind, typeOf('v.webm').kind, typeOf('d.pdf').kind, typeOf('k.pptx').kind], ['image', 'text', 'code', 'archive', 'audio', 'video', 'pdf', 'slides']);
+    assert.deepEqual([typeOf('Makefile'), typeOf('.bashrc'), typeOf('x.unknown')], [{ kind: 'file', mime: null }, { kind: 'file', mime: null }, { kind: 'file', mime: null }]);
+    assert.deepEqual([extOf('a.TXT'), extOf('.profile'), extOf('noext'), extOf('a.')], ['txt', '', '', '']);
+  });
+
+  it('picks the first program registered for the type, one out of the menus too; no link, no package, no launcher on the desktop', () => {
+    const docx = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+    const apps = [
+      app('link.desktop', { type: 'Link', mimeTypes: [docx] }),
+      app('org.example.pkg', { type: 'Package', mimeTypes: [docx] }),
+      app('/root/Desktop/words.desktop', { desktop: true, mimeTypes: [docx] }),
+      app('words.desktop', { noDisplay: true, mimeTypes: ['text/plain', docx] }),
+      app('other.desktop', { mimeTypes: [docx] }),
+      app('sheets.desktop', { mimeTypes: ['text/csv'] }),
+    ];
+    assert.equal(appFor(apps, 'a.docx')?.id, 'words.desktop');
+    assert.equal(appFor(apps, 'notes.txt')?.id, 'words.desktop');
+    assert.equal(appFor(apps, 'data.CSV')?.id, 'sheets.desktop');
+    assert.equal(appFor(apps, 'p.png'), undefined);
+    assert.equal(appFor(apps, 'noext'), undefined);
+  });
+
+  it('previews pictures and texts itself, looks at what has no extension, downloads the rest', () => {
+    assert.deepEqual(['a.png', 'a.SVG', 'a.txt', 'a.rs', 'a.csv', 'README', 'a.zip', 'a.docx', 'a.mp4'].map(previewOf), ['image', 'image', 'text', 'text', 'text', 'sniff', 'download', 'download', 'download']);
+    assert.equal(looksLikeText(new TextEncoder().encode('héllo\n')), true);
+    assert.equal(looksLikeText(new Uint8Array([104, 0, 105])), false);
+    assert.equal(looksLikeText(new Uint8Array([0xff, 0xfe, 0x41])), false);
+    // A sequence cut at the end of what was read is no reason.
+    assert.equal(looksLikeText(new TextEncoder().encode('中').subarray(0, 2)), true);
+  });
+
+  it('makes a free name of one that is taken: before the extension of a file, at the end of a directory', () => {
+    const taken = new Set(['a.txt', 'a (2).txt', 'dir', 'x.tar.gz', '.env']);
+    assert.equal(freeName('b.txt', taken), 'b.txt');
+    assert.equal(freeName('a.txt', taken), 'a (3).txt');
+    assert.equal(freeName('dir', taken, true), 'dir (2)');
+    assert.equal(freeName('x.tar.gz', taken), 'x.tar (2).gz');
+    assert.equal(freeName('.env', taken), '.env (2)');
+    assert.equal(freeName('v1.0', new Set(['v1.0']), true), 'v1.0 (2)');
+  });
+
+  it('refuses what is no name of one entry; says a size as people read it', () => {
+    assert.deepEqual(['', '.', '..', 'a/b', 'a\0b', 'x'.repeat(256), '中'.repeat(86), 'ok.txt', '中'.repeat(85)].map(badName), ['empty', 'dots', 'dots', 'slash', 'slash', 'long', 'long', null, null]);
+    assert.deepEqual([0, 1023, 1024, 1536, 10 * 1024, 1024 * 1024, 3.25 * 1024 ** 3].map(sizeText), ['0 B', '1023 B', '1 KB', '1.5 KB', '10 KB', '1 MB', '3.3 GB']);
+  });
+});
+
+describe("the desktop's files: the listings the views share (files/model.ts)", () => {
+  const entry = (name: string, over: Partial<FileEntry> = {}): FileEntry => ({ name, type: 'file', size: 1, mode: 0o644, mtimeMs: 0, dev: 1, ...over });
+  const listing = (path: string, entries: FileEntry[]): Listing => ({ path, entries, state: 'ready', truncated: false, dev: 1 });
+
+  it('makes items of a listing: a registered desktop entry is its application, by its name; names with a dot first are hidden unless asked for', () => {
+    const term = app('term.desktop', { name: '终端', file: '/root/Desktop/term.desktop' });
+    const l = listing('/root/Desktop', [entry('term.desktop'), entry('stray.desktop'), entry('.hidden'), entry('docs', { type: 'directory' }), entry('link', { type: 'symlink', target: 'docs', targetType: 'directory' })]);
+    const items = itemsOf(l, new Map([[term.file, term]]));
+    assert.deepEqual(items.map((i) => [i.path, i.name, i.dir, i.app?.id]), [
+      ['/root/Desktop/term.desktop', '终端', false, 'term.desktop'],
+      ['/root/Desktop/stray.desktop', 'stray.desktop', false, undefined],
+      ['/root/Desktop/docs', 'docs', true, undefined],
+      ['/root/Desktop/link', 'link', true, undefined],
+    ]);
+    assert.equal(itemsOf(l, new Map(), true).length, 5);
+    assert.deepEqual(itemsOf(listing('/', [entry('etc', { type: 'directory' })]), new Map()).map((i) => i.path), ['/etc']);
+  });
+
+  it('orders them: places first as given, then directories, then the rest; by name with numbers by value, by size, time or type, either way', () => {
+    const collator = new Intl.Collator('en', { numeric: true, sensitivity: 'base' });
+    const item = (name: string, over: Partial<Item> = {}, e: Partial<FileEntry> = {}): Item => ({ path: `/d/${name}`, name, dir: false, entry: entry(name, e), ...over });
+    const items = [
+      item('b10.txt', {}, { size: 5, mtimeMs: 30 }),
+      item('B2.txt', {}, { size: 50, mtimeMs: 10 }),
+      item('zeta', { dir: true }, { type: 'directory', mtimeMs: 5 }),
+      item('a.md', {}, { size: 7, mtimeMs: 20 }),
+      { path: '/mnt/usb', name: 'usb', dir: true, place: { path: '/mnt/usb', name: 'usb', kind: 'mount' as const, readOnly: false, granted: false } },
+      item('alpha', { dir: true }, { type: 'directory', mtimeMs: 50 }),
+      { path: '/mnt/a', name: 'a', dir: true, place: { path: '/mnt/a', name: 'a', kind: 'mount' as const, readOnly: false, granted: false } },
+    ];
+    const names = (key: 'name' | 'size' | 'time' | 'type', desc = false): string[] => sorted(items, { key, desc }, collator).map((i) => i.name);
+    assert.deepEqual(names('name'), ['usb', 'a', 'alpha', 'zeta', 'a.md', 'B2.txt', 'b10.txt']);
+    assert.deepEqual(names('name', true), ['usb', 'a', 'zeta', 'alpha', 'b10.txt', 'B2.txt', 'a.md']);
+    assert.deepEqual(names('size'), ['usb', 'a', 'alpha', 'zeta', 'b10.txt', 'a.md', 'B2.txt']);
+    assert.deepEqual(names('size', true), ['usb', 'a', 'zeta', 'alpha', 'B2.txt', 'a.md', 'b10.txt']);
+    assert.deepEqual(names('time'), ['usb', 'a', 'zeta', 'alpha', 'B2.txt', 'a.md', 'b10.txt']);
+    assert.deepEqual(names('type'), ['usb', 'a', 'alpha', 'zeta', 'a.md', 'B2.txt', 'b10.txt']);
+    assert.deepEqual(items.map((i) => i.name)[0], 'b10.txt', 'what was given is as it was');
+  });
+
+  it('reads a directory once for all the views that show it, again when it changed, one reading at a time; tells the display what is shown', async () => {
+    const { files, nodes } = memFiles({ '/a': null, '/a/x.txt': 'x', '/b': null });
+    let lists = 0;
+    const list = files.list;
+    let gate: Promise<void> | null = null;
+    files.list = async (p) => {
+      lists++;
+      await gate;
+      return list(p);
+    };
+    const watched: string[][] = [];
+    const dirs = new Dirs(files, (d) => watched.push(d));
+    const seen: [string, string, number][] = [];
+    const view = (tag: string) => (l: Listing): void => void seen.push([tag, l.state, l.entries.length]);
+    const off1 = dirs.watch('/a', view('one'));
+    const off2 = dirs.watch('/a', view('two'));
+    assert.deepEqual(seen.splice(0), [['one', 'loading', 0], ['two', 'loading', 0]], 'what is there at once');
+    await tick();
+    assert.deepEqual([lists, seen.splice(0), watched.splice(0)], [1, [['one', 'ready', 1], ['two', 'ready', 1]], [['/a']]]);
+    assert.deepEqual([dirs.get('/a')?.dev, dirs.devOf('/a'), dirs.devOf('/a/x.txt'), dirs.devOf('/elsewhere')], [1, 1, 1, undefined]);
+    // A third view later: what was read, at once.
+    const off3 = dirs.watch('/a', view('three'));
+    assert.deepEqual(seen.splice(0), [['three', 'ready', 1]]);
+    // Changed several times while it is read: one more reading, not one for each.
+    let open!: () => void;
+    gate = new Promise((r) => (open = r));
+    nodes.set('/a/y.txt', new Uint8Array(1));
+    dirs.changed(['/a', '/a', '/nowhere']);
+    dirs.changed(['/a']);
+    void dirs.refresh('/a');
+    open();
+    gate = null;
+    await tick();
+    await tick();
+    assert.equal(lists, 3);
+    assert.deepEqual(seen.at(-1), ['three', 'ready', 2]);
+    // What can no longer be read says why; the views that leave end its watch.
+    nodes.delete('/a/x.txt');
+    nodes.delete('/a/y.txt');
+    nodes.delete('/a');
+    dirs.changed(['/a']);
+    await tick();
+    assert.deepEqual([dirs.get('/a')?.state, dirs.get('/a')?.code], ['error', 'ENOENT']);
+    dirs.watch('/b', () => {});
+    off1();
+    off2();
+    await tick();
+    assert.deepEqual(watched.splice(0), [['/a', '/b']]);
+    off3();
+    off3();
+    await tick();
+    assert.deepEqual([watched.splice(0), dirs.get('/a')], [[['/b']], undefined]);
+  });
+
+  it(`says a listing of ${LIST_MAX} may have more`, async () => {
+    const { files } = memFiles({ '/big': null });
+    files.list = async () => Array.from({ length: LIST_MAX }, (_, i) => ({ name: `f${i}`, type: 'file' as const, size: 0, mode: 0, mtimeMs: 0, dev: 1 }));
+    const dirs = new Dirs(files, () => {});
+    let last: Listing | null = null;
+    dirs.watch('/big', (l) => (last = l));
+    await tick();
+    assert.deepEqual([last!.truncated, last!.entries.length], [true, LIST_MAX]);
+  });
+
+  it('paths', () => {
+    assert.deepEqual([dirOf('/a/b'), dirOf('/a'), nameOf('/a/b.txt'), join('/', 'a'), join('/a', 'b')], ['/a', '/', 'b.txt', '/a', '/a/b']);
+    assert.deepEqual([within('/a/b', '/a'), within('/a', '/a'), within('/ab', '/a'), within('/x', '/')], [true, true, false, true]);
+    assert.deepEqual([isDir({ type: 'directory' }), isDir({ type: 'symlink', targetType: 'directory' }), isDir({ type: 'symlink', targetType: 'file' }), isDir({ type: 'file' })], [true, true, false, false]);
+    assert.deepEqual([codeOf(new Error('EROFS: read-only')), codeOf(new Error('EROFS')), codeOf(new Error('weird')), codeOf('ENOENT: x')], ['EROFS', 'EROFS', 'EIO', 'ENOENT']);
+  });
+});
+
+describe("the desktop's files: the operations (files/ops.ts)", () => {
+  const setup = (tree: Record<string, string | null>) => {
+    const m = memFiles(tree);
+    const changed: string[][] = [];
+    const ops = new Ops(m.files, (dirs) => changed.push([...dirs].sort()));
+    const told: string[] = [];
+    ops.on((t) => told.push(`${t.kind} ${t.state} ${t.done}/${t.total} ${t.current}`));
+    return { ...m, ops, changed, told };
+  };
+  const TREE = { '/a': null, '/a/one.txt': '1', '/a/sub': null, '/a/sub/two.txt': '2', '/a/sub/empty': null, '/a/solo.txt': 's', '/b': null, '/b/solo.txt': 'other' };
+
+  it('copies a tree a call for each file, directories first; a name that is taken becomes a free one; nothing is written over', async () => {
+    const s = setup(TREE);
+    const t = await ended(s.ops.transfer([{ path: '/a/sub', tree: true }, { path: '/a/solo.txt', tree: false }], '/b', 'copy'));
+    assert.deepEqual([t.state, t.done, t.total, t.made, t.count, t.name, t.dest], ['done', 4, 4, ['/b/sub', '/b/solo (2).txt'], 2, 'sub', '/b']);
+    assert.deepEqual(s.log, ['mkdir /b/sub', 'copy /a/sub/two.txt /b/sub/two.txt', 'mkdir /b/sub/empty', 'copy /a/solo.txt /b/solo (2).txt']);
+    assert.deepEqual(s.changed, [['/b']]);
+    assert.deepEqual(s.told, ['copy running 0/0 ', 'copy running 0/4 ', 'copy running 0/4 sub', 'copy running 1/4 two.txt', 'copy running 2/4 empty', 'copy running 3/4 solo.txt', 'copy done 4/4 solo.txt']);
+    assert.equal(new TextDecoder().decode(s.nodes.get('/b/solo.txt') as Uint8Array), 'other', 'what was there is as it was');
+    // Beside itself: by a free name, each time another.
+    await ended(s.ops.transfer([{ path: '/a/solo.txt', tree: false }], '/a', 'copy'));
+    const again = await ended(s.ops.transfer([{ path: '/a/solo.txt', tree: false }, { path: '/a/sub', tree: true }], '/a', 'copy'));
+    assert.deepEqual(again.made, ['/a/solo (3).txt', '/a/sub (2)']);
+    assert.ok(s.nodes.has('/a/solo (2).txt') && s.nodes.has('/a/sub (2)/two.txt'));
+  });
+
+  it('moves by a rename within one file system; across two, by a copy and then the removal; to where it is, nothing', async () => {
+    const s = setup({ ...TREE, '/a/t': null });
+    // Within /a: one rename each, however much they hold.
+    let t = await ended(s.ops.transfer([{ path: '/a/sub', tree: true }, { path: '/a/one.txt', tree: false }], '/a/t', 'move'));
+    assert.deepEqual([t.state, t.made, t.total, s.log.splice(0)], ['done', ['/a/t/sub', '/a/t/one.txt'], 0, ['rename /a/sub /a/t/sub', 'rename /a/one.txt /a/t/one.txt']]);
+    assert.deepEqual(s.changed.splice(0), [['/a', '/a/t']]);
+    // To the directory it is in: nothing to do.
+    t = await ended(s.ops.transfer([{ path: '/a/solo.txt', tree: false }], '/a', 'move'));
+    assert.deepEqual([t.state, t.made, s.log.splice(0)], ['done', [], []]);
+    // Across (EXDEV): copied whole, then removed; the name taken there becomes a free one.
+    t = await ended(s.ops.transfer([{ path: '/a/t', tree: true }, { path: '/a/solo.txt', tree: false }], '/b', 'move'));
+    assert.deepEqual([t.state, t.made, t.done, t.total], ['done', ['/b/t', '/b/solo (2).txt'], 6, 6]);
+    assert.deepEqual(s.log.splice(0), ['mkdir /b/t', 'mkdir /b/t/sub', 'copy /a/t/sub/two.txt /b/t/sub/two.txt', 'mkdir /b/t/sub/empty', 'copy /a/t/one.txt /b/t/one.txt', 'copy /a/solo.txt /b/solo (2).txt', 'remove /a/t', 'remove /a/solo.txt']);
+    assert.deepEqual(s.all(), ['/a/', '/b/', '/b/solo (2).txt s', '/b/solo.txt other', '/b/t/', '/b/t/one.txt 1', '/b/t/sub/', '/b/t/sub/empty/', '/b/t/sub/two.txt 2']);
+  });
+
+  it('does not put a directory into itself; what fails says why and leaves what was done; one stopped stops before the next file', async () => {
+    const s = setup(TREE);
+    let t = await ended(s.ops.transfer([{ path: '/a', tree: true }], '/a/sub', 'copy'));
+    assert.deepEqual([t.state, t.code, s.log], ['failed', 'EINVAL', []]);
+    t = await ended(s.ops.transfer([{ path: '/a', tree: true }], '/a', 'move'));
+    assert.deepEqual([t.state, t.code], ['failed', 'EINVAL']);
+    // The second file refused: the first stays, the rest is not begun, the task says the errno.
+    let n = 0;
+    const copy = s.files.copy;
+    s.files.copy = async (from, to) => {
+      if (++n === 2) throw failure('EROFS', 'needs a grant');
+      return copy(from, to);
+    };
+    t = await ended(s.ops.transfer([{ path: '/a', tree: true }], '/b', 'copy'));
+    assert.deepEqual([t.state, t.code, t.error, t.done], ['failed', 'EROFS', 'EROFS: needs a grant', 3]);
+    assert.ok(s.nodes.has('/b/a/one.txt') && s.nodes.has('/b/a/sub') && !s.nodes.has('/b/a/sub/two.txt') && !s.nodes.has('/b/a/solo.txt'));
+    assert.deepEqual(s.ops.tasks.map((x) => x.state), ['failed', 'failed', 'failed'], 'they stay until dismissed');
+    s.ops.dismiss(t);
+    assert.equal(s.ops.tasks.length, 2);
+    // Stopped once two are done.
+    s.files.copy = copy;
+    const stop = setup(TREE);
+    stop.ops.on((x) => x.done === 2 && x.stop());
+    t = await ended(stop.ops.transfer([{ path: '/a', tree: true }], '/b', 'copy'));
+    assert.equal(t.state, 'stopped');
+    assert.deepEqual(stop.log, ['mkdir /b/a', 'copy /a/one.txt /b/a/one.txt', 'mkdir /b/a/sub']);
+    // A task that is running is not dismissed.
+    const slow = stop.ops.remove(['/b/a']);
+    stop.ops.dismiss(slow);
+    assert.ok(stop.ops.tasks.includes(slow));
+    await slow.over;
+  });
+
+  it('removes each with all it holds; a failure leaves the rest', async () => {
+    const s = setup(TREE);
+    let t = await ended(s.ops.remove(['/a/sub', '/a/one.txt']));
+    assert.deepEqual([t.state, t.done, t.total, s.log.splice(0), s.changed.splice(0)], ['done', 2, 2, ['remove /a/sub', 'remove /a/one.txt'], [['/a']]]);
+    s.fail.set('remove', failure('EROFS'));
+    t = await ended(s.ops.remove(['/a/solo.txt', '/b/solo.txt']));
+    assert.deepEqual([t.state, t.code, t.done, s.nodes.has('/a/solo.txt'), s.nodes.has('/b/solo.txt')], ['failed', 'EROFS', 0, true, true]);
+  });
+
+  it('uploads files and folders: each a new file, in pieces; a name taken becomes a free one, also when it is taken meanwhile; stopped in a file, what was written of it goes', async () => {
+    const s = setup({ '/d': null, '/d/a.txt': 'old', '/d/album': null });
+    const big = new Uint8Array(2 * CHUNK + 3).fill(9);
+    const incoming: Incoming[] = [
+      { name: 'album', children: async () => [{ name: 'x.txt', file: async () => new Blob(['x']) }, { name: 'in', children: async () => [{ name: 'empty', children: async () => [] }] }] },
+      { name: 'a.txt', file: async () => new Blob(['new']) },
+      { name: 'big.bin', file: async () => new Blob([big]) },
+      { name: 'none.txt', file: async () => new Blob([]) },
+    ];
+    let t = await ended(s.ops.upload(incoming, '/d'));
+    assert.deepEqual([t.state, t.error, t.done, t.total, t.made], ['done', undefined, 7, 7, ['/d/album (2)', '/d/a (2).txt', '/d/big.bin', '/d/none.txt']]);
+    assert.deepEqual(s.log.splice(0), [
+      'mkdir /d/album (2)', 'write /d/album (2)/x.txt new 1', 'mkdir /d/album (2)/in', 'mkdir /d/album (2)/in/empty', 'write /d/a (2).txt new 3',
+      `write /d/big.bin new ${CHUNK}`, `write /d/big.bin append ${CHUNK}`, 'write /d/big.bin append 3', 'write /d/none.txt new 0',
+    ]);
+    assert.equal(new TextDecoder().decode(s.nodes.get('/d/a.txt') as Uint8Array), 'old');
+    assert.equal((s.nodes.get('/d/big.bin') as Uint8Array).byteLength, big.byteLength);
+    // The name was free when the directory was read, and is taken when the file is made: read again, another name.
+    const names = s.files.list;
+    let first = true;
+    s.files.list = async (p) => (first ? ((first = false), (await names(p)).filter((e) => e.name !== 'late.txt')) : names(p));
+    s.nodes.set('/d/late.txt', new Uint8Array(1));
+    t = await ended(s.ops.upload([{ name: 'late.txt', file: async () => new Blob(['L']) }], '/d'));
+    assert.deepEqual([t.state, t.made], ['done', ['/d/late (2).txt']]);
+    // A name that is none: nothing is made of the drop.
+    s.log.length = 0;
+    t = await ended(s.ops.upload([{ name: 'ok.txt', file: async () => new Blob(['k']) }, { name: 'bad/name', file: async () => new Blob(['b']) }], '/d'));
+    assert.deepEqual([t.state, t.code, s.log], ['failed', 'EINVAL', []]);
+    // Stopped after the first piece of a large file: the file is removed again.
+    const stop = setup({ '/d': null });
+    stop.ops.on((x) => x.part > 0 && x.part < 1 && x.stop());
+    t = await ended(stop.ops.upload([{ name: 'big.bin', file: async () => new Blob([big]) }], '/d'));
+    assert.deepEqual([t.state, stop.all()], ['stopped', ['/d/']]);
+    assert.deepEqual(stop.log, [`write /d/big.bin new ${CHUNK}`, 'remove /d/big.bin']);
+  });
+
+  it('downloads files one after another, as Blobs with their names; makes new folders and files by free names; renames never over a name', async () => {
+    const s = setup({ '/d': null, '/d/a.txt': 'aaa', '/d/b.txt': 'b', '/d/New folder': null });
+    const saved: string[] = [];
+    const t = await ended(s.ops.download([{ path: '/d/a.txt', size: 3 }, { path: '/d/b.txt', size: 1 }], (blob, name) => saved.push(`${name} ${blob.size} ${blob.type}`)));
+    assert.deepEqual([t.state, saved], ['done', ['a.txt 3 application/octet-stream', 'b.txt 1 application/octet-stream']]);
+    assert.equal(await s.ops.mkdir('/d', 'New folder'), '/d/New folder (2)');
+    assert.equal(await s.ops.create('/d', 'New.txt'), '/d/New.txt');
+    assert.equal(await s.ops.create('/d', 'New.txt'), '/d/New (2).txt');
+    assert.equal(await s.ops.rename('/d/a.txt', 'c.txt'), '/d/c.txt');
+    assert.equal(await s.ops.rename('/d/c.txt', 'c.txt'), '/d/c.txt');
+    await assert.rejects(s.ops.rename('/d/c.txt', 'b.txt'), /^Error: EEXIST/);
+    await assert.rejects(s.ops.rename('/d/c.txt', ''), /^Error: EINVAL/);
+    await assert.rejects(s.ops.rename('/d/c.txt', 'x/y'), /^Error: EINVAL/);
+    assert.ok(s.nodes.has('/d/c.txt') && s.nodes.has('/d/b.txt'));
+    s.fail.set('mkdir', failure('EROFS'));
+    await assert.rejects(s.ops.mkdir('/d', 'x'), /^Error: EROFS/);
+  });
+
+  it('the clipboard: what was copied or cut, for every view; only what is cut shows as such', () => {
+    const clip = new Clip();
+    let told = 0;
+    const off = clip.on(() => told++);
+    clip.set([{ path: '/a', tree: true }], false);
+    assert.deepEqual([clip.has('/a'), clip.cut, clip.sources.length, told], [false, false, 1, 1]);
+    clip.set([{ path: '/a', tree: true }, { path: '/b.txt', tree: false }], true);
+    assert.deepEqual([clip.has('/a'), clip.has('/b.txt'), clip.has('/c'), told], [true, true, false, 2]);
+    clip.set([], true);
+    assert.deepEqual([clip.cut, clip.has('/a'), told], [false, false, 3]);
+    off();
+    clip.set([{ path: '/a', tree: true }], true);
+    assert.equal(told, 3);
+  });
+});
+
+describe("the desktop's files: its words (files/words.ts)", () => {
+  it('Chinese for a zh language, else English; each has every word the other has; the blanks are filled in', () => {
+    const zh = fileWords('zh-CN');
+    const en = fileWords('fr');
+    assert.deepEqual([zh.explorer, en.explorer, fileWords('zh').explorer, fileWords('en-US').explorer], ['文件资源管理器', 'File Explorer', '文件资源管理器', 'File Explorer']);
+    const keys = (o: object): string[] => Object.entries(o).flatMap(([k, v]) => (typeof v === 'object' ? keys(v).map((x) => `${k}.${x}`) : [k])).sort();
+    assert.deepEqual(keys(zh), keys(en));
+    for (const w of [zh, en]) for (const v of Object.values(w)) if (typeof v === 'string') assert.ok(v.length > 0);
+    assert.equal(fill(en.moveTo, { dir: 'Desktop' }), 'Move to Desktop');
+    assert.equal(fill(zh.progress, { n: 2, total: 10, name: 'a.txt' }), '2 / 10：a.txt');
+    assert.equal(fill('{a} {b} {a}', { a: '$&', b: 0 }), '$& 0 $&');
+    assert.equal(fill('{missing}', {}), '{missing}');
+  });
+});

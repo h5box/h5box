@@ -579,7 +579,9 @@ export function preview(shell: FileShell, layer: HTMLElement, item: Item): void 
   });
   shade.addEventListener('contextmenu', (ev) => ev.target instanceof HTMLPreElement || ev.preventDefault());
   layer.append(shade);
-  shut.focus({ preventScroll: true });
+  // The keyboard on the preview itself (Escape closes it), no button of it marked.
+  dialog.tabIndex = -1;
+  dialog.focus({ preventScroll: true });
 
   const text = async (): Promise<void> => {
     const bytes = await shell.files.read(item.path, 0, TEXT_MAX);

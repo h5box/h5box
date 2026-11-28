@@ -235,6 +235,55 @@ describe('display on a page: drags onto the screen (listenDrops)', () => {
     await new Promise((r) => setTimeout(r, 10));
     assert.deepEqual(sent.splice(0), [{ type: 'drop', x: 20, y: 40, files: [], text: null, error: 'NotFoundError: gone' }]);
   });
+
+  it("over the desktop's own views the drag is not the display's: files go to the element that takes them (a copy, said at the dragover), nothing else is taken; the display hears it leave, and again when it comes back", () => {
+    const root = new EventTarget() as unknown as HTMLElement;
+    const sent: FromPage[] = [];
+    // What the desktop says of an event: by where it is (x): 100 on, its own; 200 on, a directory of it takes files.
+    const zone = { name: 'zone' } as unknown as HTMLElement;
+    const log: string[] = [];
+    const shell = {
+      dropAt: (ev: Event) => ((ev as unknown as { clientX: number }).clientX >= 100 ? { zone: (ev as unknown as { clientX: number }).clientX >= 200 ? zone : null } : null),
+      dropOver: (z: HTMLElement | null) => log.push(`over ${z ? 'zone' : 'none'}`),
+      dropInto: (z: HTMLElement, data: DataTransfer) => log.push(`into ${z === zone ? 'zone' : '?'} ${data.files.length}`),
+    };
+    const drops = listenDrops(root, new EventTarget(), (ev) => ({ x: ev.clientX, y: ev.clientY }), (m) => sent.push(m), shell);
+    const fire = (type: string, data: Parameters<typeof dragEvent>[1], x: number) => {
+      const ev = dragEvent(type, data, x, 5);
+      root.dispatchEvent(ev);
+      return [ev.defaultPrevented, (ev as unknown as { dataTransfer: DataTransfer }).dataTransfer.dropEffect];
+    };
+    const FILES = { types: ['Files'], files: [new File(['x'], 'x.txt')] };
+    // Over a program's window: the display's, as ever.
+    drops.effect = 'copy';
+    assert.deepEqual(fire('dragenter', FILES, 10), [true, 'none']);
+    assert.deepEqual(sent.splice(0), [{ type: 'drag', x: 10, y: 5, files: true }]);
+    // Onto the desktop's own, where nothing takes it: not the display's any more, nor the browser's.
+    assert.deepEqual(fire('dragover', FILES, 150), [true, 'none']);
+    assert.deepEqual(sent.splice(0), [{ type: 'dragleave' }]);
+    // Onto a directory of it: a copy, at once.
+    assert.deepEqual(fire('dragover', FILES, 250), [true, 'copy']);
+    assert.deepEqual(fire('dragover', FILES, 260), [true, 'copy']);
+    assert.deepEqual(sent.splice(0), [], 'the display hears nothing of it there');
+    // Text is not taken there.
+    assert.deepEqual(fire('dragover', { types: ['text/plain'], text: 't' }, 250), [true, 'none']);
+    // Back over a program's window: the display's again.
+    assert.deepEqual(fire('dragover', FILES, 20), [true, 'none']);
+    assert.deepEqual(sent.splice(0), [{ type: 'drag', x: 20, y: 5, files: true }]);
+    assert.deepEqual(log.splice(0), ['over none', 'over none', 'over zone', 'over zone', 'over none', 'over none']);
+    // Dropped on the directory: the desktop's, with the event's data; the display is told it left, not of a drop.
+    assert.deepEqual(fire('drop', FILES, 250)[0], true);
+    assert.deepEqual([log.splice(0), sent.splice(0)], [['over none', 'into zone 1'], [{ type: 'dragleave' }]]);
+    // Dropped on the desktop's own where nothing takes it, or text on a directory: nothing, and not the browser's.
+    assert.deepEqual(fire('drop', FILES, 150)[0], true);
+    assert.deepEqual(fire('drop', { types: ['text/plain'], text: 't' }, 250)[0], true);
+    assert.deepEqual([log.splice(0), sent.splice(0)], [['over none', 'over none'], []]);
+    // Left while over the desktop's own: no mark stays.
+    fire('dragenter', FILES, 250);
+    root.dispatchEvent(dragEvent('dragleave', FILES, 250, 5));
+    assert.deepEqual([log.splice(0), sent.splice(0)], [['over zone', 'over none'], []]);
+    drops.off();
+  });
 });
 
 describe('display on a page: frame keyboard handoff (ScreenKeyboard)', () => {

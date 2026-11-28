@@ -145,7 +145,7 @@ export const FILES_STYLE = `
 .f-layer { position: absolute; inset: 0; z-index: 3; pointer-events: none; font: 13px/1.35 var(--f-font); color: var(--f-fg); }
 .f-layer > * { pointer-events: auto; }
 .f-menu { position: absolute; min-width: 200px; max-width: 320px; box-sizing: border-box; padding: 4px; border-radius: 8px; background: #2b2d33; border: 1px solid rgb(255 255 255 / 10%);
-  box-shadow: 0 8px 28px rgb(0 0 0 / 50%); outline: none; }
+  box-shadow: 0 8px 28px rgb(0 0 0 / 50%); outline: none; animation: f-pop 0.1s ease-out; }
 .f-menu button { display: flex; width: 100%; box-sizing: border-box; align-items: center; gap: 8px; height: 30px; padding: 0 10px 0 28px; border-radius: 4px; justify-content: start; position: relative; }
 .f-menu button:hover, .f-menu button:focus-visible, .f-menu button.open { background: rgb(255 255 255 / 9%); outline: none; }
 .f-menu button[disabled] { opacity: 0.4; pointer-events: none; }
@@ -161,7 +161,8 @@ export const FILES_STYLE = `
 .f-ghost span { padding: 4px 9px; border-radius: 5px; background: #2b2d33; border: 1px solid rgb(255 255 255 / 12%); box-shadow: 0 4px 14px rgb(0 0 0 / 40%); white-space: nowrap; }
 .f-ghost span:empty, .f-ghost b:empty { display: none; }
 .f-shade { position: absolute; inset: 0; display: grid; place-items: center; background: rgb(0 0 0 / 35%); }
-.f-dialog { width: min(400px, calc(100% - 32px)); box-sizing: border-box; border-radius: 8px; background: #2b2d33; border: 1px solid rgb(255 255 255 / 10%); box-shadow: 0 16px 48px rgb(0 0 0 / 55%); overflow: hidden; }
+.f-dialog { width: min(400px, calc(100% - 32px)); box-sizing: border-box; border-radius: 8px; background: #2b2d33; border: 1px solid rgb(255 255 255 / 10%); box-shadow: 0 16px 48px rgb(0 0 0 / 55%); overflow: hidden;
+  outline: none; animation: f-pop 0.12s ease-out; }
 .f-dialog p { margin: 0; padding: 20px 22px 4px; font-size: 14px; overflow-wrap: anywhere; }
 .f-dialog small { display: block; padding: 2px 22px 20px; color: var(--f-dim); font-size: 12.5px; }
 .f-dialog footer { display: flex; justify-content: end; gap: 8px; padding: 14px 22px; background: #23252a; border-top: 1px solid var(--f-line); }
@@ -170,7 +171,8 @@ export const FILES_STYLE = `
 .f-btn.primary { background: var(--f-accent); border-color: transparent; color: #0b1220; font-weight: 600; }
 .f-btn.primary:hover { filter: brightness(1.08); }
 .f-tasks { position: absolute; right: 10px; bottom: calc(var(--tb, 0px) + 10px); width: min(340px, calc(100% - 20px)); display: flex; flex-direction: column; gap: 8px; }
-.f-task { position: relative; padding: 12px 38px 12px 14px; border-radius: 8px; background: #2b2d33; border: 1px solid rgb(255 255 255 / 10%); box-shadow: 0 8px 24px rgb(0 0 0 / 45%); }
+.f-task { position: relative; padding: 12px 38px 12px 14px; border-radius: 8px; background: #2b2d33; border: 1px solid rgb(255 255 255 / 10%); box-shadow: 0 8px 24px rgb(0 0 0 / 45%); animation: f-pop 0.12s ease-out; }
+.f-task[hidden] { display: none; }
 .f-task strong { display: block; font-weight: 600; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .f-task small { display: block; margin-top: 3px; color: var(--f-dim); font-size: 12px; overflow-wrap: anywhere; }
 .f-task progress { all: unset; display: block; height: 4px; margin-top: 9px; border-radius: 2px; background: rgb(255 255 255 / 12%); overflow: hidden; }
@@ -435,8 +437,10 @@ export function createFileShell(h: FileShellHost): FileShell {
     c.el.classList.toggle('failed', t.state === 'failed');
     if (t.state === 'failed') {
       c.el.hidden = false;
-      c.title.textContent = `${words.failed}: ${c.title.textContent}`;
-      c.note.textContent = [why(t.code), t.error].filter(Boolean).join(' ');
+      c.title.textContent = fill(words.could[t.kind], { dir });
+      // In the desktop's words where it has them, with the errno; the kernel's own where they say more than that.
+      const known = why(t.code);
+      c.note.textContent = known ? `${known} (${t.error !== t.code && t.error ? t.error : t.code})` : (t.error ?? '');
       c.el.setAttribute('role', 'alert');
     } else {
       c.note.textContent = t.state === 'done' ? words.done : words.stopped;

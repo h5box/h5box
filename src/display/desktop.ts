@@ -134,16 +134,21 @@ const PACKAGED_FILES = 'org.h5box.files';
 const CLAIM_MS = 1000;
 
 const STYLE = `
-.screen { background: var(--h5box-desktop-background, linear-gradient(160deg, #2c4a74 0%, #1c2c47 55%, #131c2d 100%)); }
+.screen { background: var(--h5box-desktop-background, radial-gradient(85% 70% at 16% 10%, #3f7fdc 0%, transparent 62%), radial-gradient(70% 62% at 90% 92%, #5b41c4 0%, transparent 58%),
+  radial-gradient(55% 48% at 74% 20%, #1898c6 0%, transparent 56%), linear-gradient(160deg, #1c2e5c 0%, #121b3a 60%, #0b1026 100%)); }
 .starting img { animation: h5box-busy 1s ease-in-out infinite alternate; }
 @keyframes h5box-busy { to { opacity: 0.45; } }
-@media (prefers-reduced-motion: reduce) { .starting img, .spin { animation: none; } }
-.panel.taskbar { background: var(--h5box-taskbar-background, rgb(16 20 28 / 94%)); color: var(--h5box-taskbar-color, #e8e8e8); padding: 3px 6px; gap: 4px;
-  font-family: var(--h5box-font, system-ui, -apple-system, "Segoe UI", sans-serif); }
+@keyframes f-pop { from { opacity: 0; transform: translateY(5px); } }
+@media (prefers-reduced-motion: reduce) { .starting img, .spin, .menu, .f-menu, .f-dialog, .f-task { animation: none; } }
+.panel.taskbar { background: var(--h5box-taskbar-background, rgb(18 22 32 / 82%)); color: var(--h5box-taskbar-color, #e8e8e8); padding: 3px 6px; gap: 4px; border-top-color: rgb(255 255 255 / 9%);
+  -webkit-backdrop-filter: blur(22px) saturate(1.5); backdrop-filter: blur(22px) saturate(1.5); font-family: var(--h5box-font, system-ui, -apple-system, "Segoe UI", sans-serif); }
 .taskbar .tasks { display: flex; flex: 1; min-width: 0; gap: 4px; height: 100%; }
-.taskbar .tasks button, .taskbar .launching { display: flex; align-items: center; gap: 6px; color: inherit; background: rgb(255 255 255 / 7%); }
-.taskbar .tasks button:hover { background: rgb(255 255 255 / 14%); }
-.taskbar .tasks button[aria-pressed="true"] { background: color-mix(in srgb, var(--h5box-accent, #6aa8ff) 32%, transparent); color: #fff; }
+.taskbar .tasks button, .taskbar .launching { position: relative; display: flex; align-items: center; gap: 6px; color: inherit; background: rgb(255 255 255 / 5%); }
+.taskbar .tasks button:hover { background: rgb(255 255 255 / 12%); }
+.taskbar .tasks button[aria-pressed="true"] { background: rgb(255 255 255 / 15%); color: #fff; }
+.taskbar .tasks button::after { content: ''; position: absolute; left: 50%; bottom: 0; width: 6px; height: 3px; margin-left: -3px; border-radius: 2px; background: rgb(255 255 255 / 38%); transition: width 0.12s, margin 0.12s; }
+.taskbar .tasks button[aria-pressed="true"]::after { width: 18px; margin-left: -9px; background: var(--h5box-accent, #6aa8ff); }
+.taskbar .tasks button.minimized::after { opacity: 0.6; }
 .taskbar .tasks img, .taskbar .launching img { width: ${TASK_ICON}px; height: ${TASK_ICON}px; flex: none; }
 .taskbar .tasks span, .taskbar .launching span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .taskbar .launching { flex: 0 1 200px; min-width: 40px; height: 100%; padding: 0 10px; box-sizing: border-box; border-radius: 4px; opacity: 0.8; font-style: italic; }
@@ -152,10 +157,11 @@ const STYLE = `
 .taskbar button.pin img { width: 22px; height: 22px; }
 .taskbar button.launcher svg { width: 20px; height: 20px; fill: currentColor; stroke: none; }
 .taskbar .pending { display: flex; flex: 0 1 auto; min-width: 0; gap: 4px; height: 100%; }
-.taskbar .clock { flex: none; padding: 0 8px; font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.menu { position: absolute; left: 4px; bottom: calc(var(--tb) + 4px); z-index: 2; min-width: 220px; max-width: min(360px, calc(100% - 8px)); max-height: calc(100% - var(--tb) - 8px);
-  overflow: auto; box-sizing: border-box; padding: 4px; border-radius: 8px; background: var(--h5box-taskbar-background, rgb(22 26 34 / 97%)); color: var(--h5box-taskbar-color, #e8e8e8);
-  box-shadow: 0 0 0 1px rgb(0 0 0 / 60%), 0 8px 28px rgb(0 0 0 / 50%); font: 13px/1.3 var(--h5box-font, system-ui, -apple-system, "Segoe UI", sans-serif); }
+.taskbar .clock { flex: none; display: flex; flex-direction: column; align-items: end; justify-content: center; padding: 0 8px; font-size: 12px; line-height: 1.3; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.menu { position: absolute; left: 6px; bottom: calc(var(--tb) + 6px); z-index: 2; min-width: 240px; max-width: min(360px, calc(100% - 12px)); max-height: calc(100% - var(--tb) - 12px);
+  overflow: auto; box-sizing: border-box; padding: 6px; border-radius: 10px; background: var(--h5box-taskbar-background, rgb(26 30 40 / 90%)); color: var(--h5box-taskbar-color, #e8e8e8);
+  -webkit-backdrop-filter: blur(24px) saturate(1.5); backdrop-filter: blur(24px) saturate(1.5); border: 1px solid rgb(255 255 255 / 10%);
+  box-shadow: 0 12px 36px rgb(0 0 0 / 50%); font: 13px/1.3 var(--h5box-font, system-ui, -apple-system, "Segoe UI", sans-serif); animation: f-pop 0.12s ease-out; }
 .menu[hidden], .toast[hidden] { display: none; }
 .menu button { display: flex; width: 100%; align-items: center; gap: 10px; padding: 6px 10px; box-sizing: border-box; border-radius: 5px; justify-content: start; }
 .menu button:hover, .menu button:focus-visible { background: color-mix(in srgb, var(--h5box-accent, #6aa8ff) 30%, transparent); outline: none; }
@@ -366,6 +372,7 @@ export function createDesktop(h: DesktopHost): Desktop {
 
   // The clock, by the language; no timer while the page is hidden.
   const time = new Intl.DateTimeFormat(lang, { hour: 'numeric', minute: '2-digit' });
+  const day = new Intl.DateTimeFormat(lang, { dateStyle: 'short' });
   const date = new Intl.DateTimeFormat(lang, { dateStyle: 'full', timeStyle: 'short' });
   let tick: ReturnType<typeof setTimeout> | null = null;
   const showTime = (): void => {
@@ -373,7 +380,7 @@ export function createDesktop(h: DesktopHost): Desktop {
     tick = null;
     if (doc.hidden) return;
     const now = new Date(); // wall clock: the time the taskbar shows
-    clock.textContent = time.format(now);
+    clock.replaceChildren(span(time.format(now)), span(day.format(now)));
     clock.dateTime = now.toISOString();
     clock.title = date.format(now);
     tick = setTimeout(showTime, 60_000 - (now.getTime() % 60_000) + 50);
