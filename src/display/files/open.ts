@@ -180,6 +180,9 @@ export function badName(name: string): 'empty' | 'slash' | 'dots' | 'long' | nul
   return new TextEncoder().encode(name).byteLength > 255 ? 'long' : null;
 }
 
+/** When a file was changed, by `format`; nothing for a time of 0, which says only that its storage keeps none (an image's files, a mount of Blobs). */
+export const timeText = (format: Intl.DateTimeFormat, ms: number): string => (ms ? format.format(ms) : '');
+
 /** A size as people read it: bytes, then KB, MB, GB by 1024, one decimal below 10. */
 export function sizeText(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;

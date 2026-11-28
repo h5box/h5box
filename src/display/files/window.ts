@@ -9,7 +9,7 @@ import { plainPath } from '../home.ts';
 import type { ScreenWindow } from '../screen.ts';
 import { dirOf, join } from './client.ts';
 import type { Item, Listing } from './model.ts';
-import { extOf, jpegSize, pictureSize, sizeText, textOf } from './open.ts';
+import { extOf, jpegSize, pictureSize, sizeText, textOf, timeText } from './open.ts';
 import type { FileShell, MenuItem } from './shell.ts';
 import type { View, ViewAct, ViewLayout } from './view.ts';
 import { fill, windowWords } from './words.ts';
@@ -421,7 +421,7 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
       changed: () => state(),
       key,
       // An entry the box could say nothing of: why, in place of a time and a size it has none of.
-      cells: (item) => (item.entry?.error ? ['', item.entry.error, ''] : [item.entry ? time.format(item.entry.mtimeMs) : '', typeText(item), item.entry && !item.dir ? sizeText(item.entry.size) : '']),
+      cells: (item) => (item.entry?.error ? ['', item.entry.error, ''] : [item.entry ? timeText(time, item.entry.mtimeMs) : '', typeText(item), item.entry && !item.dir ? sizeText(item.entry.size) : '']),
       menu: () => [
         { label: own.view, items: viewMenu() },
         { label: own.sort, items: sortMenu() },

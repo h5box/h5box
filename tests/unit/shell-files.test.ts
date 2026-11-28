@@ -9,7 +9,7 @@ import { describe, it } from 'node:test';
 import type { AppInfo } from '../../src/display/apps.ts';
 import { CHUNK, LIST_MAX, codeOf, dirOf, isDir, join, nameOf, within, type FileEntry, type Files } from '../../src/display/files/client.ts';
 import { Dirs, itemsOf, sorted, type Item, type Listing } from '../../src/display/files/model.ts';
-import { appFor, badName, extOf, freeName, jpegSize, pictureSize, previewOf, sizeText, textOf, typeOf } from '../../src/display/files/open.ts';
+import { appFor, badName, extOf, freeName, jpegSize, pictureSize, previewOf, sizeText, textOf, timeText, typeOf } from '../../src/display/files/open.ts';
 import { Clip, Ops, type Incoming, type Task } from '../../src/display/files/ops.ts';
 import { fileWords, fill } from '../../src/display/files/words.ts';
 
@@ -271,6 +271,9 @@ describe("the desktop's files: what a file is and what opens it (files/open.ts)"
   it('refuses what is no name of one entry; says a size as people read it', () => {
     assert.deepEqual(['', '.', '..', 'a/b', 'a\0b', 'x'.repeat(256), '中'.repeat(86), 'ok.txt', '中'.repeat(85)].map(badName), ['empty', 'dots', 'dots', 'slash', 'slash', 'long', 'long', null, null]);
     assert.deepEqual([0, 1023, 1024, 1536, 10 * 1024, 1024 * 1024, 3.25 * 1024 ** 3].map(sizeText), ['0 B', '1023 B', '1 KB', '1.5 KB', '10 KB', '1 MB', '3.3 GB']);
+    // A time of 0 (the image's own files, a mount of Blobs) is none: no 1970 in the column.
+    const time = new Intl.DateTimeFormat('en-US', { dateStyle: 'short', timeZone: 'UTC' });
+    assert.deepEqual([0, Date.UTC(2026, 10, 28)].map((ms) => timeText(time, ms)), ['', '11/28/26']);
   });
 });
 
