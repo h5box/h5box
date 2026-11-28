@@ -10,11 +10,12 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import { bootH5Box, mountImage, type H5Box, type Kernel } from '../../src/node/index.ts';
+import { bootH5Box, mount, mountImage, type H5Box, type Kernel } from '../../src/node/index.ts';
 import { displayCall } from '../../src/kernel/display.ts';
 import { injectRestarts } from '../../src/kernel/fs/extfs.ts';
-import { PageFiles, type PageFileEntry } from '../../src/kernel/page-files.ts';
+import { PageFiles, type PageFileEntry, type PageStamp } from '../../src/kernel/page-files.ts';
 import { restarting } from '../../src/shared/errno.ts';
+import { rootCred } from '../../src/kernel/task.ts';
 import { CHUNK as FILE_CHUNK } from '../../src/display/files/client.ts';
 import { fakeDirHandle } from './dir-handle.ts';
 import { rootfsImage } from './helpers.ts';
@@ -452,6 +453,121 @@ describe("a page's files (kernel/page-files.ts, Node)", () => {
     } finally {
       await box.unmount('/root/t/listed');
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // The desktop's notepad (docs/desktop.md 记事本): a file read whole with what it was, and saved in place or not at all.
+  type Loaded = { data: Uint8Array; stamp: PageStamp };
+  it('load: the whole file and its stamp, links followed; EFBIG past max; save replaces it whole and gives the stamp after', async () => {
+    await box.writeFile('/root/t/n.txt', 'one');
+    await box.symlink('/root/t/n.txt', '/root/t/n-link');
+    const a = (await call('load', '/root/t/n-link')) as Loaded;
+    assert.equal(dec.decode(a.data), 'one');
+    assert.equal(a.stamp.type, 'file');
+    await assert.rejects(call('load', '/root/t/n.txt', { max: 2 }), code('EFBIG'));
+    await assert.rejects(call('load', '/root/t'), code('EISDIR'));
+    const { vfs, hostCtx } = kernel;
+    const inode = vfs.resolveInode(hostCtx, vfs.root, '/root/t/n.txt', true, null);
+    const kernelStat = async (p: string) => {
+      const st = vfs.resolveInode(hostCtx, vfs.root, p, true, null).stat();
+      return `${st.ino} ${(st.mode & 0o7777).toString(8)} ${st.uid} ${st.nlink}`;
+    };
+    await box.chmod('/root/t/n.txt', 0o600);
+    inode.uid = inode.gid = 7;
+    vfs.link(hostCtx, rootCred(), vfs.root, '/root/t/n.txt', vfs.root, '/root/t/n-hard', false, null);
+    const before = await kernelStat('/root/t/n.txt');
+    // Through the link: the file it leads to changes, the link stays a link.
+    const after = (await call('save', '/root/t/n-link', enc.encode('two, longer'), { expect: a.stamp })) as PageStamp;
+    assert.equal(await box.readFile('/root/t/n.txt', 'utf-8'), 'two, longer');
+    assert.equal(await box.readFile('/root/t/n-hard', 'utf-8'), 'two, longer');
+    assert.equal((await call('stat', '/root/t/n-link', { link: true }) as PageFileEntry).type, 'symlink');
+    assert.equal(await kernelStat('/root/t/n.txt'), before);
+    assert.match(before, / 600 7 2$/);
+    assert.equal(after.size, 11);
+    assert.deepEqual(((await call('load', '/root/t/n.txt')) as Loaded).stamp, after);
+    // Again with the stamp it gave: the next save goes.
+    await call('save', '/root/t/n.txt', enc.encode('three'), { expect: after });
+    assert.equal(await box.readFile('/root/t/n.txt', 'utf-8'), 'three');
+  });
+
+  it('save with expect: ESTALE, nothing changed, where the file changed, was replaced or is gone; create makes it where nothing is', async () => {
+    await box.writeFile('/root/t/s.txt', 'mine');
+    const { stamp } = (await call('load', '/root/t/s.txt')) as Loaded;
+    // Changed to as many bytes: the number of changes tells.
+    await box.writeFile('/root/t/s.txt', 'MINE');
+    await assert.rejects(call('save', '/root/t/s.txt', enc.encode('x'), { expect: stamp }), code('ESTALE'));
+    assert.equal(await box.readFile('/root/t/s.txt', 'utf-8'), 'MINE');
+    // Replaced by another file (an editor's rename over it).
+    const now = ((await call('load', '/root/t/s.txt')) as Loaded).stamp;
+    await box.writeFile('/root/t/s2.txt', 'MINE');
+    await box.rename('/root/t/s2.txt', '/root/t/s.txt');
+    await assert.rejects(call('save', '/root/t/s.txt', enc.encode('x'), { expect: now }), code('ESTALE'));
+    assert.equal(await box.readFile('/root/t/s.txt', 'utf-8'), 'MINE');
+    await box.remove('/root/t/s.txt');
+    await assert.rejects(call('save', '/root/t/s.txt', enc.encode('x'), { expect: now }), code('ENOENT'));
+    // Back where it was: made new, nothing replaced.
+    await call('save', '/root/t/s.txt', enc.encode('back'), { create: true });
+    assert.equal(await box.readFile('/root/t/s.txt', 'utf-8'), 'back');
+    await assert.rejects(call('save', '/root/t/s.txt', enc.encode('x'), { create: true }), code('EEXIST'));
+    await box.symlink('/root/t/nowhere', '/root/t/s-dangling');
+    await assert.rejects(call('save', '/root/t/s-dangling', enc.encode('x'), { create: true }), code('EEXIST'));
+    assert.equal(await box.exists('/root/t/nowhere'), false);
+    await assert.rejects(call('save', '/root/t/s.txt', enc.encode('x')), code('EINVAL'));
+    await assert.rejects(call('save', '/root/t/s.txt', enc.encode('x'), { create: true, expect: now }), code('EINVAL'));
+  });
+
+  it('save where it cannot be done leaves the file as it was: a mount that needs a grant (EROFS), storage that cannot replace a file whole (EOPNOTSUPP)', async () => {
+    const kept = ((await call('load', '/root/t/mnt/granted/kept.txt')) as Loaded).stamp;
+    await assert.rejects(call('save', '/root/t/mnt/granted/kept.txt', enc.encode('x'), { expect: kept }), code('EROFS'));
+    assert.equal(readFileSync(join(host, 'kept.txt'), 'utf-8'), 'kept');
+    const dir = mkdtempSync(join(tmpdir(), 'h5box-pagefiles-host-'));
+    writeFileSync(join(dir, 'a.txt'), 'as it was');
+    await mount(kernel, '/root/t/hostdir', { type: 'host', directory: dir });
+    try {
+      const { stamp } = (await call('load', '/root/t/hostdir/a.txt')) as Loaded;
+      await assert.rejects(call('save', '/root/t/hostdir/a.txt', enc.encode('x'), { expect: stamp }), code('EOPNOTSUPP'));
+      assert.equal(readFileSync(join(dir, 'a.txt'), 'utf-8'), 'as it was');
+    } finally {
+      await box.unmount('/root/t/hostdir');
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("save on a directory's handle: written whole through the swap file; a failure as it closes leaves the file as it was, in the box too", async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'h5box-pagefiles-save-'));
+    writeFileSync(join(dir, 'a.txt'), 'as it was');
+    let full = false;
+    const handle = fakeDirHandle(dir, {
+      closing: () => {
+        if (full) throw new DOMException('quota (test)', 'QuotaExceededError');
+      },
+    });
+    await box.mount('/root/t/handle', { type: 'directory', handle }, { writable: 'always', git: false });
+    try {
+      const { stamp } = (await call('load', '/root/t/handle/a.txt')) as Loaded;
+      const after = (await call('save', '/root/t/handle/a.txt', enc.encode('saved'), { expect: stamp })) as PageStamp;
+      assert.equal(readFileSync(join(dir, 'a.txt'), 'utf-8'), 'saved');
+      full = true;
+      await assert.rejects(call('save', '/root/t/handle/a.txt', enc.encode('this does not fit'), { expect: after }), code('ENOSPC'));
+      assert.equal(readFileSync(join(dir, 'a.txt'), 'utf-8'), 'saved');
+      assert.equal(dec.decode(((await call('load', '/root/t/handle/a.txt')) as Loaded).data), 'saved');
+    } finally {
+      await box.unmount('/root/t/handle');
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('save with no room: ENOSPC, the file as it was (not cut short)', async () => {
+    const { box: small, kernel: k } = bootH5Box({ limits: { fsBytes: 1 << 20 } });
+    try {
+      await mountImage(k, await rootfsImage(false));
+      const pf = new PageFiles(k);
+      await small.writeFile('/tmp/full.txt', 'as it was');
+      const { stamp } = (await pf.call('load', ['/tmp/full.txt'])) as Loaded;
+      await assert.rejects(pf.call('save', ['/tmp/full.txt', new Uint8Array(2 << 20), { expect: stamp }]), code('ENOSPC'));
+      assert.equal(await small.readFile('/tmp/full.txt', 'utf-8'), 'as it was');
+    } finally {
+      await small.shutdown();
     }
   });
 

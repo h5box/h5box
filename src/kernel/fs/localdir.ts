@@ -350,6 +350,7 @@ export async function localDirDriver(access: DirAccess, readOnly: boolean): Prom
     readOnly,
     movesDirectories: false,
     shared: true,
+    replacesWhole: true,
     foldsCase,
     caseOf: (path) => access.foldsCase(path),
     fileMode: FILE_MODE,

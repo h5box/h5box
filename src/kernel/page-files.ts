@@ -11,9 +11,10 @@
 import * as A from '../shared/abi.ts';
 import { E, errnoName, KError, Restart, restarting } from '../shared/errno.ts';
 import type { KStat } from '../shared/kcalls.ts';
-import { storageWorkOf } from './fs/extfs.ts';
+import { ExtFile, storageWorkOf } from './fs/extfs.ts';
 import type { File, Path } from './fs/file.ts';
 import type { Inode } from './fs/inode.ts';
+import { MemFile } from './fs/memfs.ts';
 import type { Vfs } from './fs/vfs.ts';
 import type { Kernel } from './kernel.ts';
 import { pageCred, type FsContext } from './task.ts';
@@ -26,6 +27,8 @@ const PATH_MAX = 4096;
 const LIST_MAX = 10_000;
 /** The most bytes one piece of a copy in pieces has. */
 const PIECE_MAX = 64 << 20;
+/** The most bytes save() puts in a file at once (a text the desktop's notepad holds, docs/desktop.md 记事本). */
+const SAVE_MAX = 8 << 20;
 
 /** A file as the page sees it (list(), stat()). */
 export interface PageFileEntry {
@@ -147,6 +150,17 @@ export class PageFiles {
         await this.write(pathArg('path', args[0]), data, append ? 'append' : exclusive ? 'new' : 'replace');
         return undefined;
       }
+      case 'load': {
+        const o = options(args[1]);
+        return await this.load(pathArg('path', args[0]), o.max === undefined ? CHUNK : count('max', o.max, CHUNK));
+      }
+      case 'save': {
+        const data = args[1];
+        if (!(data instanceof Uint8Array) || data.byteLength > SAVE_MAX) throw new KError(E.INVAL, `data: not a Uint8Array of at most ${SAVE_MAX} bytes`);
+        const o = options(args[2]);
+        if ((o.expect === undefined) === !flag(o, 'create')) throw new KError(E.INVAL, 'expect or create: one or the other');
+        return await this.save(pathArg('path', args[0]), data, o.expect === undefined ? null : stampArg(o.expect));
+      }
       case 'list': {
         const o = options(args[1]);
         if (o.after !== undefined && typeof o.after !== 'string') throw new KError(E.INVAL, 'after: not a name');
@@ -192,6 +206,12 @@ export class PageFiles {
     const inode = r.file?.inode ?? r.path[r.path.length - 1].inode;
     const st = r.file ? r.file.stat() : inode.stat();
     return { type: typeOf(st.mode), size: st.size, ino: st.ino, changes: inode.modCount };
+  }
+
+  /** What an open file is now: see PageStamp. */
+  private stampOf(f: File): PageStamp {
+    const st = f.stat();
+    return { type: typeOf(st.mode), size: st.size, ino: st.ino, changes: f.inode!.modCount };
   }
 
   /** Where `path` leads, every symbolic link on the way followed (the last name's too). */
@@ -317,6 +337,72 @@ export class PageFiles {
       await put(f);
     } finally {
       await this.close(f);
+    }
+  }
+
+  /**
+   * All of file `path` (its links followed), with what it was as it was read (PageStamp, what save() is to find it
+   * still): EFBIG where it has more than `max` bytes. Read again where it changed while it was read (external storage
+   * answers later), EAGAIN if it kept changing.
+   */
+  async load(path: string, max: number): Promise<{ data: Uint8Array; stamp: PageStamp }> {
+    this.regular(path);
+    const f = await this.open(path, A.O_RDONLY);
+    try {
+      for (let tries = 0; tries < 3; tries++) {
+        const stamp = this.stampOf(f);
+        if (stamp.size > max) throw new KError(E.FBIG, `${path} has more than ${max} bytes`);
+        const data = (await f.preadAsync(max + 1, 0)).slice();
+        const now = this.stampOf(f);
+        if (now.size === data.byteLength && now.changes === stamp.changes) return { data, stamp: now };
+      }
+      throw new KError(E.AGAIN, `${path} kept changing while it was read`);
+    } finally {
+      f.unref();
+    }
+  }
+
+  /**
+   * Puts `data` in file `path` in place of all it had, or nothing at all: what fails (no room, a read-only place, one
+   * whose writes need a grant) leaves the file as it was, never cut short. The file stays the one it was (its inode,
+   * permission bits, owner and other links; a symbolic link is followed and stays as it is). `expect`: only if the
+   * file is still as it says (ESTALE otherwise, looked at in the step that changes it); null: `path` is made, where
+   * nothing is there (EEXIST otherwise, a symbolic link too). What the file is then (PageStamp).
+   * In the box's memory the contents are replaced in one step (MemFile.setContents: no room is ENOSPC before anything
+   * changes); on storage that takes a file written whole at its last close or not at all (ExtDriver.replacesWhole:
+   * a directory's handle, whose writer is a swap file) the file is truncated and written while open, in that step;
+   * other storage cannot promise it: EOPNOTSUPP, nothing done.
+   */
+  async save(path: string, data: Uint8Array, expect: PageStamp | null): Promise<PageStamp> {
+    const put = async (f: File): Promise<void> => {
+      for (let at = 0; at < data.byteLength; ) at += await f.write(null, data.subarray(at));
+      if (f.audit) f.audit.bytes += data.byteLength;
+    };
+    if (!expect) {
+      await this.made(path, 0o644, put);
+    } else {
+      this.regular(path);
+      const f = await this.open(path, A.O_WRONLY);
+      try {
+        const now = this.stampOf(f);
+        if (now.type !== expect.type || now.size !== expect.size || now.ino !== expect.ino || now.changes !== expect.changes) throw new KError(E.STALE, `${path} is not as it was when it was read`);
+        const inode = f.inode;
+        if (inode instanceof MemFile) {
+          inode.setContents(data.slice());
+          if (f.audit) f.audit.bytes += data.byteLength;
+        } else if (inode instanceof ExtFile && inode.sb.driver.replacesWhole) {
+          f.truncate(0);
+          await put(f);
+        } else throw new KError(E.OPNOTSUPP, `${path} is on storage that cannot replace a file whole: saving it could leave it cut short`);
+      } finally {
+        await this.close(f);
+      }
+    }
+    const f = await this.open(path, A.O_RDONLY);
+    try {
+      return this.stampOf(f);
+    } finally {
+      f.unref();
     }
   }
 

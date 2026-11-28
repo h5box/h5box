@@ -146,6 +146,11 @@ export interface ExtDriver {
   readonly foldsCase?: boolean | null;
   /** Whether the storage folds case, told by the entry at `path` (null if its name cannot tell). */
   caseOf?(path: string[]): Promise<boolean | null>;
+  /**
+   * A file truncated and written while open reaches the storage whole at its last close, or not at all (what fails
+   * leaves it as it was): a directory's handle, whose writer is a swap file that takes the file's place as it closes.
+   */
+  readonly replacesWhole?: boolean;
   /** Names may be any bytes: names that are not UTF-8 reach it as PEP 383 escapes (shared/codec.ts); else they are EINVAL. */
   readonly rawNames?: boolean;
   /** The mode files show (0755 unless the driver says). */
