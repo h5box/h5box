@@ -241,7 +241,9 @@ export default async function ({ page, step, assert, has, root, browserName }) {
       await move(300);
       // The launcher's button takes its press (the screen does not see it): still the user's, the notice goes at once.
       await p.locator('.launcher').click();
-      assert.equal(await p.locator('.menu').isVisible(), true, 'the launcher opened its menu');
+      // Its menu by what it is to a screen reader (a menu named as the launcher is), not by a class of its look.
+      const named = await p.locator('.launcher').getAttribute('aria-label');
+      assert.equal(await p.getByRole('menu', { name: named, exact: true }).isVisible(), true, 'the launcher opened its menu');
       await untilHeard(p, (o) => o.who === 'user', "a press on the launcher is the user's");
       assert.equal((await p.evaluate(notice)).shown, false, 'the notice goes when the user presses the launcher');
       const pressed = await tool(p, 'desktop_input', { actions: [{ type: 'key', keys: 'a' }] });
