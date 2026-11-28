@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 [Desktop Entry]
 Type=Application
-Name=WordCraft
+Name=Documents
+Name[zh_CN]=文档
 GenericName=Word Processor
 GenericName[zh_CN]=文字处理
 Comment=Open, edit and save documents

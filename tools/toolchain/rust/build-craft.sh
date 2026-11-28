@@ -20,6 +20,8 @@ CRAFT_PACKAGES=()
 CRAFT_BINS=()
 CRAFT_CARGO_ARGS=()
 CRAFT_PREFETCH_PATCHES=()
+CRAFT_I18N_PATCHES=()
+CRAFT_STAGE_FILES=()
 CRAFT_WORKSPACE_PATCHES=()
 CRAFT_VENDOR_PATCHES=()
 CRAFT_CFG_CRATES=('craft-*' eframe egui egui-winit egui_extras egui_glow egui-wgpu
@@ -102,6 +104,7 @@ prepare_sources() {
     local locales=()
     for locale in "${CRAFT_LOCALES[@]}"; do locales+=("locales/$locale"); done
     stage_git "$CRAFT_I18N_REPO" "$i18n_rev" "$CRAFT_I18N_DIR" "${locales[@]}" LICENSE-APACHE LICENSE-MIT
+    for path in "${CRAFT_I18N_PATCHES[@]}"; do apply_craft_patch "$CRAFT_I18N_DIR" "$path"; done
   else
     unset CRAFT_I18N_DIR CRAFT_I18N_REQUIRED
   fi
@@ -172,6 +175,10 @@ prepare_sources() {
     "$here/patch-craft-platform.sh" --clear-checksum "$crate"
   done
   for path in "${CRAFT_WORKSPACE_PATCHES[@]}"; do apply_craft_patch "$work" "$path"; done
+  for entry in "${CRAFT_STAGE_FILES[@]}"; do
+    cp "$(dirname "$config")/${entry%%=*}" "$work/${entry#*=}"
+    printf 'staged %s -> %s\n' "${entry%%=*}" "${entry#*=}"
+  done
   for entry in "${CRAFT_VENDOR_PATCHES[@]}"; do
     crate="$vendor/${entry%%=*}"
     apply_craft_patch "$crate" "${entry#*=}"
@@ -252,8 +259,5 @@ if [[ "$action" == build ]]; then
   for bin in "${CRAFT_BINS[@]}"; do
     cp "$CARGO_TARGET_DIR/$target/release/$bin.wasm" "$out/$bin.wasm"
   done
-  if [[ -n ${CRAFT_DESKTOP_ICON:-} ]]; then
-    cp "$work/$CRAFT_DESKTOP_ICON" "$out/$app.svg"
-  fi
   (cd "$out" && sha256sum ./*.wasm >wasm.sha256)
 fi

@@ -778,7 +778,7 @@ index c5fe14a..9ac67af 100644
 +/// Like [`host`], with a [`Files`](craft_host::Files) service installed for the built-in chooser.
 +pub(crate) fn host_with_files(files: Arc<dyn craft_host::Files>) -> Arc<Host> {
 +    Arc::new(
-+        Host::builder(AppInfo { id: "gridcraft", name: "GridCraft", version: env!("CARGO_PKG_VERSION") })
++        Host::builder(AppInfo { id: "gridcraft", name: "Spreadsheets", version: env!("CARGO_PKG_VERSION") })
 +            .icon_png(include_bytes!("../../../assets/app-icon/hicolor/128x128/apps/ai.storyteller.gridcraft.png"))
 +            .files(files)
 +            .build(),

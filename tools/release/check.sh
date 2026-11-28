@@ -20,7 +20,9 @@
 #     only with a licence of permissive identifiers (lib.sh: spdx); every source file of the previous release
 #     ($RELEASE_PREV) and of this one's inputs is in one of the two; and no file that THIRD-PARTY.md's 文件 says an
 #     omitted component goes into has a copyleft licence or component, as far as the two tables tell.
-# It prints FAIL and what for each problem it finds, and fails when there is one. Needs unzip besides tar.
+#   - wordcraft.wasm and gridcraft.wasm embed h5box's window icons and no upstream app icon (check-upstream-icons.py);
+#   - the desktop entries and icons in apps/ (foot's, WordCraft's, GridCraft's among them) are desktop.mjs's.
+# It prints FAIL and what for each problem it finds, and fails when there is one. Needs unzip, python3 and node besides tar.
 set -eu
 [ $# -eq 1 ] || { echo "usage: check.sh <version>" >&2; exit 2; }
 V=$1
@@ -142,10 +144,7 @@ rows git-src | while IFS="$tab" read -r comp file url rev sha members; do
   section 组件 | grep -F "\`LICENSES/$comp/\`" | grep -F "<$url>" | grep -F "$rev" | grep -F "$sha" >/dev/null ||
     fail "组件 $comp: no row with the pinned Git source and archive hash"
 done
-# The desktop icon and the notices embedded in the office font layer come from the pinned snapshots.
-wordcraft_source=$(rows git-src | awk -F '\t' '$1 == "wordcraft" {print "upstream/" $1 "/" $2}')
-licence "$(at "$wordcraft_source")" assets/app-icon/hicolor/scalable/apps/ai.storyteller.wordcraft.svg |
-  cmp -s - "$B/apps/wordcraft.svg" || fail "apps/wordcraft.svg differs from the pinned upstream icon"
+# The notices embedded in the office font layer come from the pinned craft-fonts snapshot.
 for face in carlito caladea liberation-sans liberation-serif liberation-mono; do
   tar -xOf "$B/apps/fonts-office.tar.gz" "usr/share/fonts/office/$face/OFL.txt" |
     cmp -s - "$B/LICENSES/craft-fonts/fonts/$face/OFL.txt" || fail "fonts-office.tar.gz: $face/OFL.txt differs from craft-fonts"
@@ -161,21 +160,42 @@ wordcraft_commit=$(rows cargo | awk -F '\t' '$1 == "wordcraft" {print $2}')
 wordcraft_tc=$(tc "$S/h5box" "$wordcraft_commit")
 cmp -s "$wordcraft_tc/desktop/wordcraft.desktop" "$B/apps/wordcraft.desktop" ||
   fail "apps/wordcraft.desktop is not $wordcraft_commit's"
+cmp -s "$wordcraft_tc/desktop/wordcraft.svg" "$B/apps/wordcraft.svg" ||
+  fail "apps/wordcraft.svg is not $wordcraft_commit's"
 tar -xOf "$B/apps/fonts-office.tar.gz" etc/fonts/conf.d/65-office-fonts.conf |
   cmp -s - "$wordcraft_tc/fonts/65-office-fonts.conf" || fail "fonts-office.tar.gz: aliases are not $wordcraft_commit's"
 for p in "$wordcraft_tc"/rust/patches/*; do
   case ${p##*/} in *.patch) cmp -s "$p" "$S/patches/${p##*/}" || fail "patches/${p##*/} is not $wordcraft_commit's" ;; esac
 done
-# GridCraft's the same way: its upstream icon, its desktop entry and its patches.
-gridcraft_source=$(rows git-src | awk -F '\t' '$1 == "gridcraft" {print "upstream/" $1 "/" $2}')
-licence "$(at "$gridcraft_source")" assets/app-icon/hicolor/scalable/apps/ai.storyteller.gridcraft.svg |
-  cmp -s - "$B/apps/gridcraft.svg" || fail "apps/gridcraft.svg differs from the pinned upstream icon"
+# GridCraft's the same way: its desktop entry, h5box SVG icon and patches.
 gridcraft_commit=$(rows cargo | awk -F '\t' '$1 == "gridcraft" {print $2}')
 gridcraft_tc=$(tc "$S/h5box" "$gridcraft_commit")
 cmp -s "$gridcraft_tc/desktop/gridcraft.desktop" "$B/apps/gridcraft.desktop" ||
   fail "apps/gridcraft.desktop is not $gridcraft_commit's"
+cmp -s "$gridcraft_tc/desktop/gridcraft.svg" "$B/apps/gridcraft.svg" ||
+  fail "apps/gridcraft.svg is not $gridcraft_commit's"
 for p in "$gridcraft_tc"/rust/patches/gridcraft-*.patch; do
   cmp -s "$p" "$S/patches/${p##*/}" || fail "patches/${p##*/} is not $gridcraft_commit's"
+done
+# components.tsv names no licence of the upstream app icons: both programs embed h5box's window icon, none of those.
+for app in wordcraft gridcraft; do
+  a=$(at "$(rows git-src | awk -F '\t' -v c="$app" '$1 == c {print "upstream/" $1 "/" $2}')")
+  mkdir -p "$TMPD/$app-icons"
+  tar -xf "$a" -C "$TMPD/$app-icons" --strip-components=3 "$(top "$a")/assets/app-icon"
+  if [ "$app" = wordcraft ]; then t=$wordcraft_tc; else t=$gridcraft_tc; fi
+  python3 "$here/check-upstream-icons.py" "$B/apps/$app.wasm" "$TMPD/$app-icons" --expect "$t/desktop/$app-256.png" >/dev/null ||
+    fail "apps/$app.wasm: holds an upstream app icon or not $app-256.png (check-upstream-icons.py)"
+done
+# The desktop entries and icons are what tools/toolchain/desktop.mjs puts next to the programs apps/ has, byte for byte.
+mkdir "$TMPD/desktop"
+for w in "$B"/apps/*.wasm; do : > "$TMPD/desktop/${w##*/}"; done
+node "$here/../toolchain/desktop.mjs" "$TMPD/desktop" > /dev/null
+for f in foot.desktop foot.svg foot.png wordcraft.desktop wordcraft.svg gridcraft.desktop gridcraft.svg; do
+  [ -f "$TMPD/desktop/$f" ] || fail "desktop.mjs puts no $f (is its program in apps/?)"
+done
+for f in "$TMPD"/desktop/*; do
+  case $f in *.wasm) continue ;; esac
+  cmp -s "$f" "$B/apps/${f##*/}" || fail "apps/${f##*/} is not what tools/toolchain/desktop.mjs puts there"
 done
 
 # --- the crates of the Rust code -----------------------------------------------------------------------------

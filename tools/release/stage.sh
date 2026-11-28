@@ -42,7 +42,7 @@ H=$IN/h5box-src
 NODE_COMMIT=b349dd4
 NODE_SHA256=3bdf817d2e67d7fa55f029175f251916b5683fb5afd5885e584cb9c1631bba6e
 # patches/ of the source attachment: this commit's tools/toolchain/patches, rust/patches and wheels/*.patch.
-PATCHES_COMMIT=bfbf718
+PATCHES_COMMIT=c65221e
 # What the previous release's source attachment has that nothing in this package was built from any more: the
 # tree of its node.jsexe. (h5box-6aa95a0.tar.gz stays when NODE_COMMIT moves on: python3.wasm's prepare-wasm.)
 DROPPED='./h5box/h5box-070b214.tar.gz'

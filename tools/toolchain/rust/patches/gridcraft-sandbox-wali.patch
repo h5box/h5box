@@ -215,7 +215,7 @@ index 5c591c5..369b050 100644
      use super::{Command, OsString, Path, Result, SandboxError, Support, policy::Checked};
  
 -    const WHY: &str = "GridCraft confines programs on Linux and macOS only";
-+    pub(super) const WHY: &str = "GridCraft confines programs on Linux and macOS only";
++    pub(super) const WHY: &str = "Spreadsheets confines programs on Linux and macOS only";
  
      pub fn support() -> Support {
          Support::Unsupported(WHY.into())
