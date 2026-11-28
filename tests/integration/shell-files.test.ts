@@ -485,6 +485,34 @@ describe("the desktop's files (display calls files, places, watchFiles, openFile
     }
   });
 
+  // Found in review (11-28): /root/treelink leads to /root/tree, and /root/tree copied to /root/treelink/sub went into
+  // its own subdirectory: "not into itself" compared the paths as written.
+  it('a directory goes neither into itself nor into what it holds, whatever symbolic links lead there; moved to where it is by another path, it stays', async () => {
+    await attach();
+    try {
+      await box.exec('mkdir -p /root/self/tree/sub/deeper /root/self/other && echo f > /root/self/tree/f && ln -s tree /root/self/treelink && ln -s /root/self/treelink/sub /root/self/other/abs && ln -s ../tree/sub/deeper /root/self/other/rel');
+      const before = await tree('/root/self');
+      const ops = new Ops(files, () => {});
+      for (const dest of ['/root/self/treelink', '/root/self/treelink/sub', '/root/self/other/abs', '/root/self/other/rel', '/root/self/other/abs/deeper/../..']) {
+        for (const how of ['copy', 'move'] as const) {
+          const t = await ended(ops.transfer([{ path: '/root/self/tree', tree: true }], dest, how));
+          assert.deepEqual([t.state, t.code, t.made], ['failed', 'EINVAL', []], `${how} into ${dest}`);
+        }
+      }
+      assert.deepEqual(await tree('/root/self'), before, 'nothing was made');
+      // Its file, moved to the directory it is in by the link: nothing to do; copied there: beside itself.
+      let t = await ended(ops.transfer([{ path: '/root/self/tree/f', tree: false }], '/root/self/treelink', 'move'));
+      assert.deepEqual([t.state, t.made, await tree('/root/self')], ['done', [], before]);
+      t = await ended(ops.transfer([{ path: '/root/self/tree/f', tree: false }], '/root/self/treelink', 'copy'));
+      assert.deepEqual([t.state, t.made], ['done', ['/root/self/treelink/f (2)']]);
+      // A directory beside the link's target is no part of it: it goes in.
+      t = await ended(ops.transfer([{ path: '/root/self/other', tree: true }], '/root/self/treelink/sub', 'copy'));
+      assert.deepEqual([t.state, t.error, (await tree('/root/self/tree/sub')).sort()], ['done', undefined, ['deeper/', 'other/', 'other/abs -> /root/self/treelink/sub', 'other/rel -> ../tree/sub/deeper']]);
+    } finally {
+      await detach();
+    }
+  });
+
   it('a directory of 5000 entries on a mount lists whole, with a Restart at every check; one of more than 10 000 is cut at 10 000', async () => {
     await attach();
     const disk = mkdtempSync(join(tmpdir(), 'h5box-shellfiles-many-'));

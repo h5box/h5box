@@ -378,6 +378,20 @@ describe("the desktop's files: the operations (files/ops.ts)", () => {
     assert.deepEqual([t.state, t.code, s.log], ['failed', 'EINVAL', []]);
     t = await ended(s.ops.transfer([{ path: '/a', tree: true }], '/a', 'move'));
     assert.deepEqual([t.state, t.code], ['failed', 'EINVAL']);
+    // Nor through a symbolic link that leads into it (the paths do not say so: where they really are does), copied or moved.
+    const l = setup({ ...TREE, '/a/into': { link: 'sub' }, '/c': null, '/c/link': { link: '/a' }, '/c/deep': { link: 'link/sub/empty' } });
+    for (const dest of ['/a/into', '/a/into/empty', '/c/link', '/c/link/sub', '/c/deep']) {
+      for (const how of ['copy', 'move'] as const) {
+        t = await ended(l.ops.transfer([{ path: '/a/solo.txt', tree: false }, { path: '/a', tree: true }], dest, how));
+        assert.deepEqual([t.state, t.code, l.log], ['failed', 'EINVAL', []], `${how} into ${dest}`);
+      }
+    }
+    // What is in a directory, moved to that directory by another path: nothing to do (no "solo (2).txt" of itself).
+    t = await ended(l.ops.transfer([{ path: '/a/solo.txt', tree: false }, { path: '/a/sub', tree: true }], '/c/link', 'move'));
+    assert.deepEqual([t.state, t.made, t.finished, l.log], ['done', [], 2, []]);
+    // A link to a directory is a link: it goes where it likes, as one.
+    t = await ended(l.ops.transfer([{ path: '/a/into', tree: false }], '/a/sub', 'copy'));
+    assert.deepEqual([t.state, t.made, l.log.splice(0)], ['done', ['/a/sub/into'], ['copy /a/into /a/sub/into']]);
     // The second file refused: the first stays, the rest is not begun, the task says the errno.
     let n = 0;
     const copy = s.files.copy;
