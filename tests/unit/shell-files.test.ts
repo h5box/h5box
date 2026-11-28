@@ -679,6 +679,22 @@ describe("the desktop's files: the operations (files/ops.ts)", () => {
   });
 });
 
+describe("the desktop's files: what each of its two scripts holds (scripts/build.mjs)", () => {
+  // The file windows' script (dist/desktop.files.js) has none of the file layer: the desktop, which made it, hands it
+  // over (FileWindowHost.shell). Bundled here as the build bundles it, and what went in read off the bundler's account.
+  it('desktop.files.js is the window and its words, with a few small functions of the file layer: not the layer, its view, its engine or its tables', async () => {
+    const { build } = await import('esbuild');
+    const r = await build({ entryPoints: ['src/display/files/window.ts'], absWorkingDir: new URL('../..', import.meta.url).pathname, bundle: true, minify: true, format: 'esm', target: 'es2022', write: false, metafile: true, outfile: 'desktop.files.js', logLevel: 'silent' });
+    const inputs = Object.entries(Object.values(r.metafile.outputs)[0].inputs);
+    assert.deepEqual(inputs.filter(([, v]) => v.bytesInOutput > 0).map(([file]) => file).sort(), ['client', 'open', 'window', 'words'].map((n) => `src/display/files/${n}.ts`).concat('src/display/home.ts'));
+    // Of the modules it shares with the desktop's script, little: no table of types, none of the layer's own words.
+    const bytes = Object.fromEntries(inputs.map(([file, v]) => [file.slice(file.lastIndexOf('/') + 1), v.bytesInOutput]));
+    assert.ok(bytes['client.ts'] < 300 && bytes['open.ts'] < 2500 && bytes['home.ts'] < 300, JSON.stringify(bytes));
+    const code = r.outputFiles[0].text;
+    for (const word of ['wordprocessingml', fileWords('zh').newFileName, fileWords('en').deleteNote]) assert.ok(!code.includes(word), word);
+  });
+});
+
 describe("the desktop's files: its words (files/words.ts)", () => {
   it('Chinese for a zh language, else English; each has every word the other has; the blanks are filled in', () => {
     const zh = fileWords('zh-CN');

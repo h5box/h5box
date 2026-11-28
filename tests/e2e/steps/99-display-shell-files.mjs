@@ -606,6 +606,11 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     assert.deepEqual(s.windows[0].side.map((b) => [b.name, b.on]), [['Home', true], ['Desktop', false], ['File system', false]]);
     const off = (x) => Object.fromEntries(x.windows[0].buttons.map((b) => [b.label, b.disabled]));
     assert.deepEqual(off(s), { Back: true, Forward: true, Up: false, Refresh: false, New: false, Cut: true, Copy: true, Paste: true, Rename: true, Delete: true, Sort: false, View: false, 'Upload files': false, Download: true, Details: false, Icons: false }, 'with nothing chosen');
+    // Backspace in a window just opened, which has nowhere to go back to: up; again: back to where it was.
+    await press(p, 'Backspace');
+    await shows(p, frame, 'up, with nowhere to go back to', (x) => x.windows[0].crumbs.at(-1).text === 'Home' && row(x, 'docs'));
+    await press(p, 'Backspace');
+    s = await shows(p, frame, 'back by the same key', (x) => x.windows[0].crumbs.at(-1).text === 'docs' && row(x, 'c.md') && !cmd(x, 'Forward').disabled);
 
     // 1. A new folder by the bar's menu: made by a free name, which is then typed over; by Ctrl+Shift+N, Escape keeps the name it got.
     await click(p, cmd(s, 'New'));

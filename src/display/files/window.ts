@@ -402,9 +402,12 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
   const key = (ev: KeyboardEvent): boolean => {
     const ctrl = ev.ctrlKey || ev.metaKey;
     const k = ev.key.toLowerCase();
-    if ((ev.altKey && ev.key === 'ArrowLeft') || (ev.key === 'Backspace' && !ctrl)) step(-1);
+    const above = (): unknown => path !== '/' && go(dirOf(path));
+    if (ev.altKey && ev.key === 'ArrowLeft') step(-1);
+    // Backspace goes back; where the window has nowhere to go back to, up (no dead key in a window just opened).
+    else if (ev.key === 'Backspace' && !ctrl) here > 0 ? step(-1) : above();
     else if (ev.altKey && ev.key === 'ArrowRight') step(1);
-    else if (ev.altKey && ev.key === 'ArrowUp') path !== '/' && go(dirOf(path));
+    else if (ev.altKey && ev.key === 'ArrowUp') above();
     else if ((ctrl && k === 'l') || (ev.altKey && k === 'd') || ev.key === 'F4') typeAddress();
     else if (ctrl && (k === 'f' || k === 'e')) shell.focus(search);
     else if (ctrl && k === 'h') (hidden = !hidden), render();
