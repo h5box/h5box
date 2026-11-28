@@ -108,7 +108,7 @@ export interface WindowInfo {
   kind?: 'web' | 'files' | 'tasks';
   /** A web window's address in the box (its Link's URL: a page of the box's own server). */
   url?: string;
-  /** A file window's directory in the box, as it is now (the user goes from one to another in it). */
+  /** A file window's directory in the box, as it is now (the user goes from one to another in it); '' while it shows This PC (docs/desktop.md 此电脑), no directory. */
   path?: string;
 }
 
@@ -3107,13 +3107,15 @@ export class Display implements ClientHost {
 
   /**
    * The places a file window's side bar and the desktop show (docs/desktop.md 文件窗口): the home directory, the desktop,
-   * the box's own file system from its root, and the external storage the embedder mounted (BoxFiles.places()); each
-   * with what it is stored on and its room (BoxFiles.space()).
+   * the box's own file system from its root, and the external storage the embedder mounted (BoxFiles.places(); the home
+   * directory too where it is one: then twice, as the folder and as the mount); each with what it is stored on and its
+   * room (BoxFiles.space()).
    */
   places(): Promise<FilePlace[]> {
     const files = this.shellFiles();
     const own = (path: string, kind: FilePlace['kind']): FilePlace => ({ path, name: '', kind, readOnly: false, granted: false });
-    const list = [own(HOME, 'home'), own(DESKTOP, 'desktop'), own('/', 'root'), ...(files.places?.() ?? []).filter((p) => p.path !== HOME && p.path !== DESKTOP && p.path !== '/')];
+    // The home directory mounted (a volume): a place of its own too, besides the folder (docs/desktop.md 此电脑).
+    const list = [own(HOME, 'home'), own(DESKTOP, 'desktop'), own('/', 'root'), ...(files.places?.() ?? []).filter((p) => p.path !== DESKTOP && p.path !== '/')];
     return Promise.all(list.map(async (p) => ({ ...p, ...(await files.space?.(p.path).catch(() => undefined)) })));
   }
 

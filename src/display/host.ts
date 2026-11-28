@@ -117,12 +117,14 @@ export interface FilePlace extends PlaceSpace {
  * What a file system is stored on (docs/desktop.md 此电脑): the box's memory (gone with the page), a volume (kept),
  * the browser's storage of the origin (OPFS, kept), a folder of the user's computer, files given read-only (Blobs); none
  * for any other. `total`, `free`: its bytes in all and free, where the storage says (not for a folder of the user's
- * computer, which says nothing of its disk).
+ * computer, which says nothing of its disk; in memory only where a limit is set: tmpfs size=, a volume's size, the
+ * box's limits.fsBytes). `used`: the bytes it holds, where it says (in memory: always).
  */
 export interface PlaceSpace {
   storage?: 'memory' | 'volume' | 'opfs' | 'local' | 'files';
   total?: number;
   free?: number;
+  used?: number;
 }
 
 /** A process's GPU worker, as the display talks to it about the windows the process draws with EGL. */

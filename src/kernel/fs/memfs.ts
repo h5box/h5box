@@ -60,6 +60,9 @@ export interface FileContent {
   source: unknown;
 }
 
+/** A memory filesystem's size when none is set (tmpfs without size=): no limit of the box's, only what statfs() names. */
+export const MEMFS_CAPACITY = 4 * 1024 * 1024 * 1024;
+
 export class MemFs extends SuperBlock {
   readonly fstype: string;
   readonly root: MemDir;
@@ -81,7 +84,7 @@ export class MemFs extends SuperBlock {
    */
   retained = 0;
   /** The filesystem's size (tmpfs size=): writing past it fails with ENOSPC. */
-  capacityBytes = 4 * 1024 * 1024 * 1024;
+  capacityBytes = MEMFS_CAPACITY;
   /**
    * Contents an image holds are charged too (MemFile.settle): a volume's
    * files are its own wherever their contents are kept (volume.ts); the
@@ -231,6 +234,11 @@ export class MemFs extends SuperBlock {
 
   /** `file`'s contents were loaded, or it was opened: a volume keeps those used last longest. */
   used(_file: MemFile): void {}
+
+  /** Whether statfs()'s total is a limit set on it (tmpfs size=, the box's limits.fsBytes), not MEMFS_CAPACITY alone. */
+  sized(): boolean {
+    return this.capacityBytes !== MEMFS_CAPACITY || (this.host.quota?.fsLimit ?? Infinity) !== Infinity;
+  }
 
   statfs(): StatFs {
     const q = this.host.quota;

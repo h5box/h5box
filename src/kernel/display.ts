@@ -209,10 +209,18 @@ class KernelFiles implements BoxFiles {
   async space(path: string): Promise<PlaceSpace> {
     const vfs = this.k.vfs;
     const m = vfs.mountOf(vfs.walk(this.k.hostCtx, vfs.root, path, true, null).path);
-    const storage = STORAGE[m.fstype] ?? (m.sb instanceof MemFs ? 'memory' : undefined);
-    // External storage as its driver says (to the byte: a few files given read-only are less than a block); the rest as statfs() does.
-    const room = m.sb instanceof ExtFs ? await m.sb.room() : ((s) => ({ total: s.blocks * s.bsize, free: s.bavail * s.bsize }))(m.statfs());
-    return { ...(storage && { storage }), ...(room.total > 0 && room) };
+    const sb = m.sb;
+    const storage = STORAGE[m.fstype] ?? (sb instanceof MemFs ? 'memory' : undefined);
+    const of = { ...(storage && { storage }) };
+    // External storage as its driver says (to the byte: a few files given read-only are less than a block).
+    if (sb instanceof ExtFs) {
+      const { total, free } = await sb.room();
+      return total > 0 ? { ...of, total, free, used: total - free } : of;
+    }
+    // In memory: what its files hold; a total only where a limit is set (not the nominal size statfs() names otherwise).
+    if (!(sb instanceof MemFs)) return of;
+    const s = sb.statfs();
+    return { ...of, used: sb.usedBytes, ...(sb.sized() && { total: s.blocks * s.bsize, free: s.bavail * s.bsize }) };
   }
 
   watchMounts(changed: () => void): () => void {

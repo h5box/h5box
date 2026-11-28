@@ -579,3 +579,21 @@ describe('external storage read whole when mounted: two mounts of one directory'
     assert.deepEqual([t.ls('/mnt/b/docs'), t.ls('/mnt/a/docs'), t.a.names(['docs']), t.errors], [all, all, all, []]);
   });
 });
+
+describe('external storage: its room (statfs, the desktop\'s This PC)', () => {
+  it('room(): a question to the storage already under way is waited for, not answered with what it had before', async () => {
+    const d = new StrictDriver();
+    const t = await setup(d);
+    let answer!: () => void;
+    const asked = new Promise<void>((r) => (answer = r));
+    d.usage = async () => {
+      await asked;
+      return { total: 5000, free: 4000 };
+    };
+    const first = t.fs.room();
+    const second = t.fs.room();
+    answer();
+    assert.deepEqual(await second, { total: 5000, free: 4000 });
+    assert.deepEqual(await first, { total: 5000, free: 4000 });
+  });
+});

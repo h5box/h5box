@@ -94,7 +94,7 @@ await box.display.attach(el, { web: { links: ({ app, port }) => port === 8123 } 
 | `writeClipboard(data): Promise<void>` | `data` 成为盒里的剪贴板，有键盘的程序当即得到它（别的程序在拿到键盘时）：文本（以五种文本类型提供），或 `{ 类型: 字节 }`（`Uint8Array`、`Blob`（程序要时才读）或文本按 UTF-8，1–64 个类型，只提供这些）；别的 `EINVAL` |
 | `attach(container, { scale?, shell?, clipboard?, drop?, desktop?, agent?, web? }): Promise<DisplayInfo>` | 显示接到页面上，铺满 `container`（一个元素，要有大小），输出跟它走；`scale` 同 `enable()` 的，不给就按 `devicePixelRatio` 取到 120 分之几（限在 1–4）并跟着变；`shell: false` 不要默认外壳；`clipboard: false` 不与系统剪贴板来往（见“剪贴板”）；`drop: false` 拖到屏幕上的东西不进盒（见“拖入”）；`desktop: true` 或选项：外壳的桌面模式（默认关，见 [desktop.md](desktop.md)；与 `shell: false` 一起、选项不对是 `EINVAL`）；`agent: { quietMs?, idleMs?, notice? }`：用户输入后 agent 等多久、agent 停下多久算不在操作（整毫秒，0–60000，别的值用默认），提示的文字或 `false`（见“输入的来源与仲裁”“操作提示”；都是纯数据，frame 模式照样传）；`web: { links? }`：盒里 `Link` 条目的页面开不开在网页窗口里（函数，收到 `{ url, app, port }`，回 `true` 才开；不给时 frame 模式开、不用 frame 时不开；留在嵌入方的页面里，不进 frame；不是函数 `EINVAL`，见 [desktop.md](desktop.md)“网页窗口”）。回答接上时的输出。已接着 `EBUSY`，不是元素 `EINVAL` |
 | `apps({ lang? })`、`icon(名字或 id, { size? })`、`launch(id, { files?, uris?, env?, source? })`、`onApps(listener, { lang? })` | 盒里的程序（freedesktop 的 `.desktop` 与图标）：列出、取图标、启动（回进程号；指向盒自己的服务的 `Link` 开网页窗口，回窗口的 id；`source: 'agent'` 见下一行）、听变化，见 [desktop.md](desktop.md) |
-| `openFiles(path?): Promise<number>` | 开一个文件窗口（外壳自己的文件资源管理器，`kind: 'files'`），显示目录 `path`（盒里的绝对路径，不给是家目录；按名字规范化，`/root/../etc` 是 `/etc`，`windows()` 里的 `path` 总是规范的），回窗口的 id。只在接着带桌面的页面时有（`attach(el, { desktop })`）：无头、Node、不带桌面 `EOPNOTSUPP`；路径不是绝对路径或过 4096 个字符 `EINVAL`，没有 `ENOENT`，不是目录 `ENOTDIR`；页面自己的窗口过 16 个 `EAGAIN`。见 [desktop.md](desktop.md)“文件窗口” |
+| `openFiles(path?): Promise<number>` | 开一个文件窗口（外壳自己的文件资源管理器，`kind: 'files'`），显示目录 `path`（盒里的绝对路径，不给是家目录；按名字规范化，`/root/../etc` 是 `/etc`，`windows()` 里的 `path` 总是规范的；`''` 是“此电脑”，存储的总览，不是目录，它的 `path` 就是 `''`），回窗口的 id。只在接着带桌面的页面时有（`attach(el, { desktop })`）：无头、Node、不带桌面 `EOPNOTSUPP`；路径不是绝对路径或过 4096 个字符 `EINVAL`，没有 `ENOENT`，不是目录 `ENOTDIR`；页面自己的窗口过 16 个 `EAGAIN`。见 [desktop.md](desktop.md)“文件窗口” |
 | `started(pid, { source: 'agent' }): Promise<void>` | 进程 `pid` 是 agent 起的：用户正在操作时，它与它起的进程（终端上的除外）的新窗口不拿键盘、不盖住用户在用的窗口（见“输入的来源与仲裁”的“agent 起的新窗口”）。`launch()` 带 `source: 'agent'` 时自己说。已经没有的进程什么也不做；`source` 不是 `'agent'`、`pid` 不是正整数 `EINVAL` |
 | `detach(): Promise<void>` | 取下来：页面上的东西全拿走，输出回到 `enable()` 给的；没接着时什么也不做 |
 
@@ -164,7 +164,7 @@ await box.display.attach(el, { web: { links: ({ app, port }) => port === 8123 } 
 - **通知**：`onWindows()` 由内核的事件（`ServiceEvent` 的 `windows`）送来，只在有人订阅时发；合成器在一个任务结束时比较 `windows()`
   的 JSON，变了才发。frame 模式下事件照常到嵌入页。
 - **页面自己的窗口**（[desktop.md](desktop.md)“网页窗口”“文件窗口”）：同一个栈（`stack`）里也有没有客户的窗口，内容由页面放进合成器给的窗口
-  元素里：`kind: 'web'`（一个 iframe）、`kind: 'files'`（外壳的文件视图，带 `path`：它显示的目录）与 `kind: 'tasks'`（外壳的任务管理器，
+  元素里：`kind: 'web'`（一个 iframe）、`kind: 'files'`（外壳的文件视图，带 `path`：它显示的目录，在“此电脑”时是 `''`）与 `kind: 'tasks'`（外壳的任务管理器，
   只有一个），一共至多 16 个。叠放、激活、`update()`、
   `close()`、最小化最大化全屏照上面的做，只是当即生效；它有键盘时没有客户有（`setFocus(null)`，原来的客户收到 `leave`）。截图里是占位。
   输入路径（`feed`、`check`、`under`、`setFocus` 等）没改，它们经 `windows` 只看客户的窗口；这种窗口框上的按下由页面先告诉合成器

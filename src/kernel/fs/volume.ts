@@ -45,7 +45,7 @@ import { mountBusy } from '../sys/mount.ts';
 import { BlobSource, encodeImage, openImage, type ContentPiece, type ImageEntry, type ImageReader, type OpenedImage } from './image.ts';
 import { byName, checkExtents, contentPiece, entryExtents, imageExtents, imageLoader, layEntries, nodeEntry, plainEntry, type Extent } from './imagefs.ts';
 import type { Inode, StatFs } from './inode.ts';
-import { MemDir, MemFile, MemFs, MemNode, MemSymlink, type FileContent, type FsHost } from './memfs.ts';
+import { MEMFS_CAPACITY, MemDir, MemFile, MemFs, MemNode, MemSymlink, type FileContent, type FsHost } from './memfs.ts';
 import type { Mount } from './vfs.ts';
 
 export interface VolumeOptions {
@@ -299,6 +299,11 @@ class VolumeFs extends MemFs {
   releaseNode(node: Inode): void {
     super.releaseNode(node);
     if (node.nlink === 0) this.loaded.delete(node as MemFile);
+  }
+
+  /** Its size is its own (the box's quota counts only what is in memory): set when it was mounted with one. */
+  sized(): boolean {
+    return this.capacityBytes !== MEMFS_CAPACITY;
   }
 
   /** Its own size and what its files hold, wherever they are: the box's quota counts only what is in memory. */
