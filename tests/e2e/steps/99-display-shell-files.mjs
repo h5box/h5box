@@ -273,7 +273,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
       await call(p, 'close', term);
       return;
     }
-    let s = await shows(p, frame, 'the file window drawn', (x) => x.windows[0]?.rows.length === 4);
+    let s = await shows(p, frame, 'the file window drawn', (x) => x.windows[0]?.rows.length === 4 && x.windows[0].rect[0] === 580 && x.windows[0].rect[2] === 480);
     assert.deepEqual(s.windows[0].rows.map((r) => r.name), ['sub', 'a.txt', 'b.txt', 'c.md'], 'directories first, then by name');
     assert.deepEqual([s.windows[0].crumbs.map((c) => c.text), s.windows[0].focused, s.windows[0].rect], [['File system', 'Home', 'docs'], true, [580, 90, 480, 420]]);
     assert.ok(s.scripts.includes('desktop.files.js'), `desktop.files.js with the first file window: ${s.scripts}`);
@@ -426,7 +426,8 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     if (!reach) return skip(`file windows (${label}): drops from the system`, "Playwright's Firefox cannot reach into a cross-origin iframe (no evaluation, no input)");
     const fid = await call(p, 'openFiles', '/root/docs');
     await call(p, 'update', fid, { x: 420, y: 90, width: 640, height: 480 });
-    let s = await shows(p, frame, 'the file window drawn', (x) => x.windows[0]?.rows.length === 4 && x.desk.length === 3);
+    // (Drawn where it was put: what is pressed and dropped on below goes by where its parts are.)
+    let s = await shows(p, frame, 'the file window drawn', (x) => x.windows[0]?.rows.length === 4 && x.desk.length === 3 && x.windows[0].rect[0] === 420 && x.windows[0].rect[2] === 640);
     const real = browserName === 'chromium';
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'h5box-shell-drop-'));
     fs.mkdirSync(path.join(dir, 'album', 'deep', 'empty'), { recursive: true });
@@ -903,7 +904,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await call(p, 'update', fid, { x: 420, y: 60, width: 660, height: 520 });
     const DESK = { x: 250, y: 540 };
     const icon = (x, name) => x.desk.find((i) => i.name === name);
-    let s = await shows(p, frame, 'the desktop and a window on its directory', (x) => x.windows[0]?.rows.length === 3 && x.desk.length === 4 && x.windows[0].side.length === 4);
+    let s = await shows(p, frame, 'the desktop and a window on its directory, where it was put', (x) => x.windows[0]?.rows.length === 3 && x.desk.length === 4 && x.windows[0].side.length === 4 && x.windows[0].rect[0] === 420 && x.windows[0].rect[2] === 660);
 
     // 1. The same items: what ~/Desktop has, the launcher as its application, each by the same picture; the mount is a place of both.
     assert.deepEqual(s.desk.map((i) => i.name), ['usb', 'folder', 'note.txt', 'Term'], 'the storage the embedder mounted, then what ~/Desktop has');
