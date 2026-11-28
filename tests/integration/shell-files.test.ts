@@ -120,6 +120,9 @@ describe("the desktop's files (display calls files, places, watchFiles, openFile
     await attach();
     try {
       toPage.length = 0;
+      // (The applications' own watch is there by now: the desktop reads them as it is attached.)
+      await box.display.apps();
+      await new Promise((r) => setTimeout(r, 100));
       await call('watchFiles', ['/root/Desktop', '/root/later']);
       const next = async (dir: string, what: string): Promise<void> => {
         const n = told().length;
@@ -153,7 +156,10 @@ describe("the desktop's files (display calls files, places, watchFiles, openFile
       await new Promise((r) => setTimeout(r, 300));
       void box.exec('echo y > /root/later/again.txt');
       await next('/root/later', 'a file in the directory made again');
-      // The mounts.
+      // The mounts: also once the applications were read again meanwhile (a launcher put on the desktop), whose watch
+      // hears of the mounts too (the two once took turns at the one place the VFS tells: the later reading dropped this).
+      await box.writeFile('/root/Desktop/extra.desktop', '[Desktop Entry]\nType=Application\nName=Extra\nExec=/bin/true\n');
+      await until(async () => (await box.display.apps()).some((a) => a.id === '/root/Desktop/extra.desktop'), 'the applications read again');
       toPage.length = 0;
       await box.mount('/mnt/blobs', { type: 'files', files: [{ path: 'b.txt', blob: new Blob(['b']) }] });
       await until(() => toPage.some((m) => m.type === 'places'), 'told of a mount');

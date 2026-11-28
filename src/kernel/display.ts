@@ -50,6 +50,23 @@ function needsGrant(k: Kernel, path: string): boolean {
 /** Where the display mounts dropped files (display/dnd.ts DROP_DIR, which is not loaded here): no places of the embedder's. */
 const DROP_DIR = '/run/user/0/drop';
 
+/** Who hears when a kernel's mount table changes (the VFS tells one function, which tells them all). */
+const mountWatchers = new WeakMap<Kernel, Set<() => void>>();
+
+/** Calls `changed` when `k`'s mount table changes; returns what stops it. */
+function onMounts(k: Kernel, changed: () => void): () => void {
+  let watchers = mountWatchers.get(k);
+  if (!watchers) {
+    const all = (watchers = new Set<() => void>());
+    mountWatchers.set(k, all);
+    k.vfs.mountsChanged = () => {
+      for (const told of [...all]) told();
+    };
+  }
+  watchers.add(changed);
+  return () => void watchers.delete(changed);
+}
+
 /** The box's files as root has them, for the display's applications (display/apps.ts); any failure is "none". */
 class KernelFiles implements BoxFiles {
   private readonly k: Kernel;
@@ -120,15 +137,11 @@ class KernelFiles implements BoxFiles {
       changed();
     };
     group.readWait.add({ wake: tell });
-    const mounts = vfs.mountsChanged;
-    vfs.mountsChanged = () => {
-      mounts?.();
-      tell();
-    };
+    const offMounts = onMounts(this.k, tell);
     return () => {
       stopped = true;
       group.close();
-      if (vfs.mountsChanged !== mounts) vfs.mountsChanged = mounts;
+      offMounts();
     };
   }
 
@@ -175,19 +188,7 @@ class KernelFiles implements BoxFiles {
   }
 
   watchMounts(changed: () => void): () => void {
-    const vfs = this.k.vfs;
-    const before = vfs.mountsChanged;
-    let stopped = false;
-    const mine = (): void => {
-      before?.();
-      if (!stopped) changed();
-    };
-    vfs.mountsChanged = mine;
-    return () => {
-      stopped = true;
-      // Another watch chained after this one keeps calling it (it tells nothing any more).
-      if (vfs.mountsChanged === mine) vfs.mountsChanged = before;
-    };
+    return onMounts(this.k, changed);
   }
 }
 
