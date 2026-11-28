@@ -9,7 +9,7 @@
 
 import * as A from '../shared/abi.ts';
 import { FILE_CHUNK } from '../shared/app-api.ts';
-import { E, KError, restarting } from '../shared/errno.ts';
+import { E, KError, Restart, restarting } from '../shared/errno.ts';
 import type { KStat } from '../shared/kcalls.ts';
 import { storageWorkOf } from './fs/extfs.ts';
 import type { File } from './fs/file.ts';
@@ -157,15 +157,21 @@ export class PageFiles {
     if (!inode.isDir) throw new KError(E.NOTDIR, `${path} is not a directory`);
     const dir = path === '/' ? '' : path;
     const out: PageFileEntry[] = [];
+    // Entries the storage is to be asked about first (external storage: a Restart each, shared/errno.ts): asked
+    // together, and the directory listed again once all have answered (left out instead, they would be missing from
+    // the listing; thrown one at a time, a directory of many such would be listed once for each).
+    const asked: Promise<unknown>[] = [];
     for (const { name } of inode.readdir(null)) {
       if (name === '.' || name === '..') continue;
-      if (out.length >= LIST_MAX) break;
+      if (out.length + asked.length >= LIST_MAX) break;
       try {
         out.push(this.entry(`${dir}/${name}`, false, name));
-      } catch {
-        // Gone meanwhile.
+      } catch (err) {
+        if (err instanceof Restart) asked.push(err.ready);
+        // Anything else: gone meanwhile.
       }
     }
+    if (asked.length) throw new Restart(Promise.allSettled(asked).then(() => {}));
     return out;
   }
 

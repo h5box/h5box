@@ -323,6 +323,35 @@ describe("a package's page's files (kernel/page-files.ts, Node)", () => {
     assert.ok(plain.includes('a/new one two') && plain.includes('in/sub/f4 f4') && plain.includes('renamed one two'), plain.join('\n'));
   });
 
+  // An entry of a directory of the user's disk whose attributes the storage is to be asked for first throws a Restart
+  // when it is looked at (a file changed outside the box: fs/extfs.ts fresh()). list() looks at each entry: one that
+  // throws so must make the listing run again, not be left out of it (as a name that went meanwhile is).
+  it('list: an entry the storage is to be asked about first is waited for, not left out (a Restart for each entry, injected)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'h5box-pagefiles-list-'));
+    for (let i = 0; i < 200; i++) writeFileSync(join(dir, `f${String(i).padStart(3, '0')}`), String(i));
+    mkdirSync(join(dir, 'sub'));
+    await box.mount('/root/t/listed', { type: 'directory', handle: fakeDirHandle(dir) }, { writable: 'always', git: false });
+    const names = async (inject: boolean): Promise<string[]> => {
+      const before = injectRestarts.count;
+      injectRestarts.on = inject;
+      try {
+        const entries = (await restarting(() => files.call('list', ['/root/t/listed']))) as PageFileEntry[];
+        if (inject) assert.ok(injectRestarts.count - before > 200, `a Restart for each entry: ${injectRestarts.count - before}`);
+        return entries.map((e) => `${e.name} ${e.type}`).sort();
+      } finally {
+        injectRestarts.on = false;
+      }
+    };
+    try {
+      const plain = await names(false);
+      assert.equal(plain.length, 201);
+      assert.deepEqual(await names(true), plain);
+    } finally {
+      await box.unmount('/root/t/listed');
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("the display's call files: ENODEV without a display", async () => {
     const storage = { mount: async () => {}, unmount: async () => {} };
     await assert.rejects(displayCall(kernel, 'files', [1, 'list', '/'], () => {}, storage as never), (err: { errno?: number }) => err.errno === 19);
