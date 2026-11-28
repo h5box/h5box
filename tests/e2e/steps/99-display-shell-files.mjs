@@ -1295,14 +1295,19 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await p.mouse.up();
     s = await shows(p, frame, 'dropped: in the trash, unasked', (x) => !row(x, 'c.md') && !x.dialog);
     assert.equal(await read(p, `${T}/files/c.md`), '# C');
-    // A file from the system dropped on it: not taken (nothing goes into the trash but by a delete).
-    await screenOf(p, frame).evaluate(([x, y]) => {
+    // A file from the system dropped on it: not taken (nothing goes into the trash but by a delete). Whether a place takes
+    // a drop is decided as each event is handled (page-drop.ts, shell dropZone): over it, it is not lit; dropped, nothing
+    // goes anywhere (what the trash shows below is still three).
+    const sysDrag = (types) => screenOf(p, frame).evaluate(([x, y, types]) => {
       const root = (document.querySelector('#screen > div') ?? document.body.lastElementChild).shadowRoot;
       const dt = new DataTransfer();
       dt.items.add(new File(['x'], 'sys.txt'));
-      for (const type of ['dragenter', 'dragover', 'drop']) root.elementFromPoint(x, y).dispatchEvent(new DragEvent(type, { dataTransfer: dt, bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y }));
-    }, [icon(s).x, icon(s).y]);
-    await p.waitForTimeout(300);
+      for (const type of types) root.elementFromPoint(x, y).dispatchEvent(new DragEvent(type, { dataTransfer: dt, bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y }));
+    }, [icon(s).x, icon(s).y, types]);
+    await sysDrag(['dragenter', 'dragover']);
+    s = await state(p, frame);
+    assert.equal(icon(s).drop, false, 'not lit');
+    await sysDrag(['drop']);
     assert.deepEqual([await exists(p, `${T}/files/sys.txt`), await exists(p, '/root/Desktop/sys.txt')], [false, false]);
 
     // 3. Its window: by the icon; its columns, its commands, its address; the newest gone first.
@@ -1324,8 +1329,9 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await press(p, 'Enter');
     await press(p, 'F2');
     await press(p, 'Control+Shift+N');
-    await p.waitForTimeout(300);
-    s = await state(p, frame);
+    // Keys are handled in order, and those three end where they begin: once Ctrl+A that comes after them is seen, they are done.
+    await press(p, 'Control+a');
+    s = await shows(p, frame, 'the keys before Ctrl+A handled', (x) => x.windows[b].rows.every((r) => r.selected));
     assert.deepEqual([s.windows[b].crumbs.length, s.windows[b].rename, s.windows[b].rows.length, (await windows(p)).length], [1, null, 3, 2]);
 
     // 4. Restored where it was: a name taken there becomes "name (2)", and said.
