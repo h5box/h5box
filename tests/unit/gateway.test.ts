@@ -132,6 +132,13 @@ describe('gateway with private destinations allowed', () => {
     ok.ws.close();
   });
 
+  it('speaks Wisp v1 also to a client that asks for a subprotocol (no v2 handshake)', async () => {
+    const ws = new WebSocket(gw.url, ['wisp-v2']);
+    const [first] = (await once(ws, 'message')) as [Buffer];
+    assert.deepEqual([first[0], first.readUInt32LE(1)], [WISP_CONTINUE, 0]);
+    ws.close();
+  });
+
   it('relays a stream, by address and by name', async () => {
     const c = new Client(gw.url);
     await c.ready();

@@ -555,8 +555,9 @@ export async function startGateway(opts: GatewayOptions): Promise<Gateway> {
         TCPSocket,
         // No keep-alive pings: an idle WebSocket is closed (below) rather than kept open.
         ping_interval: 2000000,
-        // v2 only when the client asks for it, as the library decides.
-        wisp_version: req.headers['sec-websocket-protocol'] && o.wisp_version === 2 ? 2 : 1,
+        // Wisp v1 always: the kernel's client speaks it alone (src/kernel/net/wisp.ts), and v2's handshake and
+        // extensions would be code open to anyone with the token and run by no client of ours.
+        wisp_version: 1,
       },
       udp,
       { hosts: opts.allowHosts ?? null, log },
