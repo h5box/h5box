@@ -391,7 +391,7 @@ FreeType、Expat 和 fontconfig 与 foot 共用 `build-font-libs.sh` 的配方�
 经 `CRAFT_I18N_PATCHES` 打上 `wordcraft-i18n-brand.patch`，不取字典或断字表。配方从 craft-fonts 取
 Noto Sans CJK SC，按翻译裁出界面用字，文档字体仍由 fontconfig 查找。工作区末尾另打不分平台的
 `wordcraft-brand.patch`，把界面可见名称与窗口标题改为简中“文档”/其余语言 `Documents`、去掉标题栏/侧栏/功能区/按键提示/偏好设置里的所有
-Discord 入口及“关于”里的官网与源码外链，并重写“关于”首屏（保留上游版本与版权行、说明基于开源项目 WordCraft）加程序内“许可”页（纯文本上游源码地址与
+Discord 入口及“关于”里的官网与源码外链（示例文档的社区链接、`wordcraft-cli` 的 MCP 说明里的社区一句也去掉，`websiteUrl` 改为上游源码地址），并重写“关于”首屏（保留上游版本与版权行、说明基于开源项目 WordCraft）加程序内“许可”页（纯文本上游源码地址与
 `NOTICE`/`LICENSE-MIT`/`LICENSE-APACHE` 原文）。窗口内嵌的 256 px 与 128 px PNG 图标在构建前由
 `CRAFT_STAGE_FILES` 覆盖为本项目的 `tools/toolchain/desktop/wordcraft-256.png`，桌面条目（`Name=Documents`、`Name[zh_CN]=文档`）与
 `wordcraft.svg` 均来自 `tools/toolchain/desktop/`（Apache-2.0）。两个程序用 `opt-level=z`、fat LTO 和一个 codegen unit 链接，
@@ -539,7 +539,7 @@ done
 1. **`CRAFT_PREFETCH_PATCHES`**：在 `cargo fetch --locked` 与 `cargo vendor` 之前对工作区应用补丁（`wordcraft.env` 默认为空）。
 2. **可选 `craft-i18n.rev` 与 `CRAFT_I18N_PATCHES`**：源码里没有 `craft-i18n.rev` 时不拉外部翻译仓库，并 `unset CRAFT_I18N_DIR CRAFT_I18N_REQUIRED`，来源清单也省略这一行；有外部翻译时可在展开后对其打 `CRAFT_I18N_PATCHES`。
 3. **`CRAFT_FONTCONFIG`（默认 1）**：为 0 时跳过 `build-font-libs.sh`，`static_dl` / `static_dl_link` 只保留 EGL、GLESv2、Wayland 与 xkbcommon（不链 fontconfig/FreeType/Expat），并按 `libEGL.a` 是否存在及是否残留 `libfontconfig.a` 判定静态前缀是否重建。
-4. **`CRAFT_STAGE_FILES`**：在工作区补丁后把仓库里的自绘窗口图标 PNG（`wordcraft-256.png`、`gridcraft-256.png`）覆盖到上游嵌入路径（256 px 与 128 px），确保产物不含上游图标字节；发版时 `tools/release/check.sh` 用同目录的 `check-upstream-icons.py` 对两个 wasm 核对。
+4. **`CRAFT_STAGE_FILES`**：在工作区补丁后把仓库里的自绘窗口图标 PNG（`wordcraft-256.png`、`gridcraft-256.png`）覆盖到上游嵌入路径（256 px 与 128 px），确保产物不含上游图标字节；发版时 `tools/release/check.sh` 用同目录的 `check-upstream-icons.py` 对两个 wasm 核对。两张 PNG 由同名 SVG 渲染：`cargo install resvg --version 0.45.1 --locked` 后 `resvg -w 256 -h 256 tools/toolchain/desktop/<名>.svg tools/toolchain/desktop/<名>-256.png`，同一版本重渲逐字节相同。
 
 补丁清单（前 6 条仅针对 `all(target_arch = "wasm32", target_os = "linux")` 生效，末尾两条不分平台，除接入 `craft-dialogs` 的取依赖前补丁外不动锁文件）：
 
