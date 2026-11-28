@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 [Desktop Entry]
 Type=Application
-Name=GridCraft
+Name=Spreadsheets
+Name[zh_CN]=表格
 GenericName=Spreadsheet
 GenericName[zh_CN]=电子表格
 Comment=Calculate, analyse and chart data in workbooks

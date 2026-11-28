@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
+  <!-- h5box's document editor icon, installed for WordCraft (docs/desktop.md). SPDX-License-Identifier: Apache-2.0 -->
+  <path d="M12 4h17l11 11v25a4 4 0 0 1-4 4H12a4 4 0 0 1-4-4V8a4 4 0 0 1 4-4z" fill="#2563b8" stroke="#1a4685" stroke-width="1.5" stroke-linejoin="round"/>
+  <path d="M29 4v8a3 3 0 0 0 3 3h8z" fill="#9bc3f7" stroke="#1a4685" stroke-width="1.5" stroke-linejoin="round"/>
+  <rect x="13" y="19" width="14" height="3.2" rx="1.6" fill="#a8cef9"/>
+  <rect x="13" y="25" width="22" height="2.8" rx="1.4" fill="#eef4ff"/>
+  <rect x="13" y="30.5" width="22" height="2.8" rx="1.4" fill="#eef4ff"/>
+  <rect x="13" y="36" width="15" height="2.8" rx="1.4" fill="#eef4ff"/>
+</svg>

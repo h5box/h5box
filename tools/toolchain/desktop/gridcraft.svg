@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
+  <!-- h5box's spreadsheet editor icon, installed for GridCraft (docs/desktop.md). SPDX-License-Identifier: Apache-2.0 -->
+  <path d="M12 4h17l11 11v25a4 4 0 0 1-4 4H12a4 4 0 0 1-4-4V8a4 4 0 0 1 4-4z" fill="#1f7a4c" stroke="#155736" stroke-width="1.5" stroke-linejoin="round"/>
+  <path d="M29 4v8a3 3 0 0 0 3 3h8z" fill="#8fd9b0" stroke="#155736" stroke-width="1.5" stroke-linejoin="round"/>
+  <rect x="13" y="19" width="9.5" height="4.4" rx="1.2" fill="#9be0b9"/>
+  <rect x="25.5" y="19" width="9.5" height="4.4" rx="1.2" fill="#9be0b9"/>
+  <rect x="13" y="26.2" width="9.5" height="4.4" rx="1.2" fill="#eefaf3"/>
+  <rect x="25.5" y="26.2" width="9.5" height="4.4" rx="1.2" fill="#eefaf3"/>
+  <rect x="13" y="33.4" width="9.5" height="4.4" rx="1.2" fill="#eefaf3"/>
+  <rect x="25.5" y="33.4" width="9.5" height="4.4" rx="1.2" fill="#eefaf3"/>
+</svg>
