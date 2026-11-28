@@ -827,6 +827,9 @@ const id = await box.display.openFiles('/root/docs');            // 嵌入方开
   里的分支）；`desktop.files.js` 24 715 / 9 553 → 28 198 / 10 988（+3 483 / +1 435：回收站窗口的列与命令、读回收站），离它的 11 KB 只剩几十字节；
   `display.js` +57 / +29（`openFiles` 认回收站）、`kernel.worker.js` +78 / +4（`mkdir` 的 `mode`），别的不变。读回收站只在窗口里用，放在
   `desktop.files.js`（放在 `desktop.js` 里要多约 0.6 KB gzip）。
+- 11-29 评审的修复（之前 12c7dd8）：`desktop.js` 78 700 / 28 395 → 81 623 / 29 425（+2 923 / +1 030：挂载、撤销认项与进行中、没搬回去、
+  原位置未知的两种语言的文案，撤销记项与核对，清空与孤儿 info 的改动）；`desktop.files.js` → 28 293 / 11 051（+95 / +63：`Path` 的校验），
+  过了 11 000 字节、仍在 11 KiB 之内；`kernel.worker.js` 487 239 / 166 177 → 488 298 / 166 585（+1 059 / +408：删除与改名前查挂载、`expect`）。
 - `attach()` 到桌面画出来（两个启动器的镜像，本机 Chromium 158，4 核，同一个脚本两棵树各 8 轮，中位数与范围）：页面 48 ms（35–70）→ 56 ms（47–63），
   frame 50 ms（45–62）→ 54 ms（47–61）。多的几毫秒里有多读的一个目录（`~/Desktop`）与位置，和大了的脚本；两头的范围是重叠的。
 - 不用桌面的人一个字节也不多下载（`desktop.js`、`desktop.files.js` 都是要桌面时才取）；用显示而不用桌面的多 `display.js`、`screen.js` 的那几百字节。
