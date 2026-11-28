@@ -800,6 +800,11 @@ describe("the desktop's files: the Recycle Bin and undo (files/trash.ts, files/o
     await n.settled();
     assert.deepEqual(n.asked, [`Are you sure you want to permanently delete these 2 items? | ${fill(words.trash.none, { code: 'EROFS' })}${words.deleteNote}`]);
     assert.deepEqual([n.nodes.has('/root/docs/a.txt'), n.nodes.has('/mnt/far.txt'), n.nodes.has(T)], [true, true, false]);
+    // Its info is a file: no trash either, asked and said why (not a task that fails, saying ENOTDIR alone).
+    const f = setup({ [`${T}/files`]: null, [`${T}/info`]: 'a file' });
+    await f.trash.remove([f.item('/root/docs/a.txt')]);
+    await f.settled();
+    assert.deepEqual([f.asked, f.nodes.has('/root/docs/a.txt'), f.ops.tasks.map((t) => t.state)], [[`Are you sure you want to permanently delete “a.txt”? | ${fill(words.trash.none, { code: 'ENOTDIR' })}${words.deleteNote}`], false, ['done']]);
   });
 
   it('a rename into the trash that fails (another file system after all) fails the task, the thing where it was and its info gone: never deleted for good instead', async () => {

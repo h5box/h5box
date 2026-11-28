@@ -106,8 +106,11 @@ export class Trash {
         await this.h.files.mkdir(d, { parents: d === TRASH, mode: 0o700 });
       } catch (err) {
         if (codeOf(err) !== 'EEXIST') throw err;
+        // There already: as a directory (followed, a link to one too) that can be changed, or it is no trash to use.
+        if ((await this.h.files.stat(d)).type !== 'directory') throw new Error(`ENOTDIR: ${d} is not a directory`);
       }
     }
+    for (const d of [BIN, INFO]) if (!(await this.h.files.writable(d))) throw new Error(`EROFS: ${d} cannot be changed`);
   }
 
   /**
