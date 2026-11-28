@@ -221,7 +221,7 @@ export class Desktop {
     const what = kind === 'web' ? 'web window' : kind === 'files' ? 'File Explorer window' : kind === 'tasks' ? 'Task Manager window' : 'window';
     const shows =
       kind === 'files'
-        ? ` (the desktop's built-in File Explorer, showing ${JSON.stringify(w.path ?? '')}; a blank block in screenshots)`
+        ? ` (the desktop's built-in File Explorer, showing ${w.path ? JSON.stringify(w.path) : "This PC, an overview of the box's storage"}; a blank block in screenshots)`
         : kind === 'tasks'
           ? " (the desktop's built-in Task Manager, for the user: it lists the box's processes; a blank block in screenshots)"
           : '';

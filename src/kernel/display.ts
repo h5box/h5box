@@ -4,10 +4,11 @@
 // the clients keep them (their shared mappings, mm.ts), memfd files of its own (fs/memfd.ts), and pipes, through
 // which it reads the clipboard of a client and gives a client the host's (pipe.ts).
 
-import type { BoxFiles, ClientConnection, Display, DisplayHost, FileHandle, FilePlace, GpuLink, Operator, ScreenInit, WebAsk, WindowInfo } from '../display/index.ts';
+import type { BoxFiles, ClientConnection, Display, DisplayHost, FileHandle, FilePlace, GpuLink, Operator, PlaceSpace, ScreenInit, WebAsk, WindowInfo } from '../display/index.ts';
 import * as A from '../shared/abi.ts';
 import { E, KError } from '../shared/errno.ts';
 import { ExtFs } from './fs/extfs.ts';
+import { MemFs } from './fs/memfs.ts';
 import type { File } from './fs/file.ts';
 import type { Inode } from './fs/inode.ts';
 import { addSeals, createMemfd } from './fs/memfd.ts';
@@ -205,10 +206,22 @@ class KernelFiles implements BoxFiles {
     return out;
   }
 
+  async space(path: string): Promise<PlaceSpace> {
+    const vfs = this.k.vfs;
+    const m = vfs.mountOf(vfs.walk(this.k.hostCtx, vfs.root, path, true, null).path);
+    const storage = STORAGE[m.fstype] ?? (m.sb instanceof MemFs ? 'memory' : undefined);
+    // External storage as its driver says (to the byte: a few files given read-only are less than a block); the rest as statfs() does.
+    const room = m.sb instanceof ExtFs ? await m.sb.room() : ((s) => ({ total: s.blocks * s.bsize, free: s.bavail * s.bsize }))(m.statfs());
+    return { ...(storage && { storage }), ...(room.total > 0 && room) };
+  }
+
   watchMounts(changed: () => void): () => void {
     return onMounts(this.k, changed);
   }
 }
+
+/** What a mount's file system is stored on, by its type (BoxFiles.space()); a memory file system of another type: in memory. */
+const STORAGE: Record<string, PlaceSpace['storage']> = { volume: 'volume', opfs: 'opfs', localdir: 'local', hostfs: 'local', blobfs: 'files' };
 
 export class KernelDisplayHost implements DisplayHost {
   private readonly k: Kernel;

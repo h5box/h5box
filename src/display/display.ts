@@ -26,7 +26,7 @@
 // activated; a press anywhere but on its client's surfaces dismisses the grabbing popups, and goes to no one.
 
 import { type AppIcon, type AppInfo, Apps, type AppsOptions, DESKTOP, HOME, type IconOptions, type LaunchOptions } from './apps.ts';
-import { BIN, plainPath } from './home.ts';
+import { BIN, COMPUTER, plainPath } from './home.ts';
 import { Arbiter, type Operator } from './arbiter.ts';
 import { Client, type ClientHost, type Resource } from './client.ts';
 import { Clipboard, type HostData, hostData, MAX_DATA, textData } from './clipboard.ts';
@@ -2715,10 +2715,10 @@ export class Display implements ClientHost {
           if (this.focus || this.pageFocus) this.focusOn(null);
         } else if (screen.desktop && w && isPage(w) && !w.web && !w.minimized && this.pageFocus !== w) this.activate(w);
       } else if (m.type === 'files') {
-        // A file window went to another directory: its path and title, as windows() and its frame have them.
+        // A file window went to another directory (or to This PC): its path and title, as windows() and its frame have them.
         const w = this.stack.find((x) => x.id === m.window);
-        if (w && isPage(w) && w.files && filesPath(m.path) && typeof m.title === 'string') {
-          w.files = { path: plainPath(m.path) };
+        if (w && isPage(w) && w.files && (filesPath(m.path) || m.path === COMPUTER) && typeof m.title === 'string') {
+          w.files = { path: m.path && plainPath(m.path) };
           w.title = m.title.slice(0, MAX_TITLE);
           this.refresh();
         }
@@ -3054,10 +3054,12 @@ export class Display implements ClientHost {
    * A file window of the desktop's (docs/desktop.md 文件窗口) showing directory `path` of the box (the home directory by
    * default): its id. The page's shell draws it (ScreenWindow.files) and says where the user goes in it (FromPage
    * files). EOPNOTSUPP unless the display is on a page with a desktop; EINVAL for a path that is none; ENOENT (not for the
-   * trash's BIN, which shows as the Recycle Bin, empty), ENOTDIR.
+   * trash's BIN, which shows as the Recycle Bin, empty), ENOTDIR. '' (COMPUTER): This PC, the page's overview of the box's storage.
    */
   openFiles(path?: unknown): number {
     if (!this.screen?.desktop) throw new DisplayError(EOPNOTSUPP, "file windows are the desktop's: the display is on no page with one (box.display.attach(el, { desktop: true }))");
+    // This PC: no directory, titled as such until the page says how it calls it.
+    if (path === COMPUTER) return this.openPage({ files: { path }, address: '', title: 'This PC' }, 'openFiles', FILES_WIDTH, FILES_HEIGHT, false);
     if (path !== undefined && path !== null && !filesPath(path)) throw new DisplayError(EINVAL, `openFiles: not an absolute path in the box: ${String(path).slice(0, 80)}`);
     const dir = plainPath(path ?? HOME);
     const st = this.host.boxFiles?.stat(dir);
@@ -3105,11 +3107,14 @@ export class Display implements ClientHost {
 
   /**
    * The places a file window's side bar and the desktop show (docs/desktop.md 文件窗口): the home directory, the desktop,
-   * and the external storage the embedder mounted (BoxFiles.places()).
+   * the box's own file system from its root, and the external storage the embedder mounted (BoxFiles.places()); each
+   * with what it is stored on and its room (BoxFiles.space()).
    */
-  places(): FilePlace[] {
+  places(): Promise<FilePlace[]> {
     const files = this.shellFiles();
-    return [{ path: HOME, name: '', kind: 'home', readOnly: false, granted: false }, { path: DESKTOP, name: '', kind: 'desktop', readOnly: false, granted: false }, ...(files.places?.() ?? []).filter((p) => p.path !== HOME && p.path !== DESKTOP)];
+    const own = (path: string, kind: FilePlace['kind']): FilePlace => ({ path, name: '', kind, readOnly: false, granted: false });
+    const list = [own(HOME, 'home'), own(DESKTOP, 'desktop'), own('/', 'root'), ...(files.places?.() ?? []).filter((p) => p.path !== HOME && p.path !== DESKTOP && p.path !== '/')];
+    return Promise.all(list.map(async (p) => ({ ...p, ...(await files.space?.(p.path).catch(() => undefined)) })));
   }
 
   /**

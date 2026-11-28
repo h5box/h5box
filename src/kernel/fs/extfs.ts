@@ -1126,6 +1126,12 @@ export class ExtFs extends SuperBlock {
     return { type: FUSE_SUPER_MAGIC, bsize: 4096, blocks, bfree: free, bavail: free, files: 0, ffree: 0, namelen: 255 };
   }
 
+  /** The bytes the storage holds in all and has free, as it says now (0 in all: it does not say). */
+  async room(): Promise<{ total: number; free: number }> {
+    await this.refreshSpace();
+    return { total: this.space.total, free: this.space.free };
+  }
+
   private async refreshSpace(): Promise<void> {
     if (this.refreshing) return;
     this.refreshing = true;

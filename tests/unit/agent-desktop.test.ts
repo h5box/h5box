@@ -228,6 +228,10 @@ describe('agent: the desktop tools', () => {
     const list = await runTool(new FakeKit(ops), 'desktop_look', { action: 'windows' });
     assert.match(list.content, /\n- File Explorer window 8 "Desktop" \(the desktop's built-in File Explorer, showing "\/root\/Desk\\"top"; a blank block in screenshots\): at \d+, \d+, \d+x\d+, has the keyboard$/);
     assert.equal(list.content.split('\n').filter((l) => l.startsWith('- ')).length, state.windows.length);
+    // On This PC (path ''): said so, not an empty path.
+    state.windows.push(Object.assign(win(9, { title: 'This PC', appId: '', pid: 0, focused: false }), { kind: 'files' as const, path: '' }));
+    const pc = await runTool(new FakeKit(ops), 'desktop_look', { action: 'windows' });
+    assert.match(pc.content, /\n- File Explorer window 9 "This PC" \(the desktop's built-in File Explorer, showing This PC, an overview of the box's storage; a blank block in screenshots\)/);
     assert.match(DESKTOP_TOOLS.find((t) => t.name === 'desktop_look')!.description, /built-in File Explorer .*blank block in screenshots.*use the file tools/);
   });
 

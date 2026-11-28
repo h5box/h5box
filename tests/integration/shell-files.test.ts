@@ -20,7 +20,7 @@ import { displayCall } from '../../src/kernel/display.ts';
 import { injectRestarts } from '../../src/kernel/fs/extfs.ts';
 import { PageFiles } from '../../src/kernel/page-files.ts';
 import { dropStorage } from '../../src/kernel/service.ts';
-import { bootH5Box, mountImage, type H5Box, type Kernel } from '../../src/node/index.ts';
+import { bootH5Box, hostDirVolumeStore, mountImage, type H5Box, type Kernel } from '../../src/node/index.ts';
 import { restarting } from '../../src/shared/errno.ts';
 import { fakeDirHandle } from './dir-handle.ts';
 import { rootfsImage } from './helpers.ts';
@@ -99,13 +99,17 @@ describe("the desktop's files (display calls files, places, watchFiles, openFile
     await attach();
     try {
       const places = (await call('places')) as FilePlace[];
-      assert.deepEqual(places, [
-        { path: '/root', name: '', kind: 'home', readOnly: false, granted: false },
-        { path: '/root/Desktop', name: '', kind: 'desktop', readOnly: false, granted: false },
-        { path: '/mnt/granted', name: 'granted', kind: 'mount', readOnly: false, granted: true },
-        { path: '/mnt/open', name: 'open', kind: 'mount', readOnly: false, granted: false },
-        { path: '/mnt/ro', name: 'ro', kind: 'mount', readOnly: true, granted: false },
-      ]);
+      assert.deepEqual(
+        places.map(({ storage, total, free, ...p }) => p),
+        [
+          { path: '/root', name: '', kind: 'home', readOnly: false, granted: false },
+          { path: '/root/Desktop', name: '', kind: 'desktop', readOnly: false, granted: false },
+          { path: '/', name: '', kind: 'root', readOnly: false, granted: false },
+          { path: '/mnt/granted', name: 'granted', kind: 'mount', readOnly: false, granted: true },
+          { path: '/mnt/open', name: 'open', kind: 'mount', readOnly: false, granted: false },
+          { path: '/mnt/ro', name: 'ro', kind: 'mount', readOnly: true, granted: false },
+        ],
+      );
       await box.writeFile('/root/Desktop/a.txt', 'a');
       const [home, mount, ro] = await Promise.all([files.stat('/root'), files.stat('/mnt/open'), files.list('/mnt/ro')]);
       const desk = await files.list('/root/Desktop');
@@ -114,6 +118,40 @@ describe("the desktop's files (display calls files, places, watchFiles, openFile
       assert.deepEqual(ro.map((e: FileEntry) => e.name), ['kept.txt']);
     } finally {
       await detach();
+    }
+  });
+
+  it('places say what each is stored on (memory, a volume, a local folder, files given read-only) and how much room it has, where the storage can say', async () => {
+    await box.mount('/mnt/vol', { type: 'volume', store: hostDirVolumeStore(join(host, 'vol')), key: 'v', size: 8 << 20 });
+    await box.writeFile('/mnt/vol/one', new Uint8Array(1 << 20));
+    await box.mount('/mnt/given', { type: 'files', files: [{ path: 'b.txt', blob: new Blob(['bbbb']) }] });
+    await attach();
+    try {
+      const places = (await call('places')) as FilePlace[];
+      const of = (path: string) => places.find((p) => p.path === path)!;
+      // The box's own file system, from its root, is a place too (its capacity: the kernel's, or the box's limit).
+      assert.deepEqual(places.map((p) => [p.path, p.kind, p.storage]), [
+        ['/root', 'home', 'memory'],
+        ['/root/Desktop', 'desktop', 'memory'],
+        ['/', 'root', 'memory'],
+        ['/mnt/granted', 'mount', 'local'],
+        ['/mnt/open', 'mount', 'local'],
+        ['/mnt/ro', 'mount', 'local'],
+        ['/mnt/vol', 'mount', 'volume'],
+        ['/mnt/given', 'mount', 'files'],
+      ]);
+      const root = of('/');
+      assert.ok(root.total! > 0 && root.free! > 0 && root.free! <= root.total!, JSON.stringify(root));
+      assert.deepEqual([of('/root').total, of('/root').free], [root.total, root.free], 'the home directory is on the root here');
+      // A volume: its size and what is left of it; files given: theirs, nothing free; a folder of the user's computer: not said (no numbers).
+      assert.equal(of('/mnt/vol').total, 8 << 20);
+      assert.ok(of('/mnt/vol').free! <= (8 << 20) - (1 << 20), JSON.stringify(of('/mnt/vol')));
+      assert.deepEqual([of('/mnt/given').total, of('/mnt/given').free, of('/mnt/given').readOnly], [4, 0, true]);
+      assert.deepEqual(['total' in of('/mnt/open'), 'free' in of('/mnt/open')], [false, false]);
+    } finally {
+      await detach();
+      await box.unmount('/mnt/given');
+      await box.unmount('/mnt/vol');
     }
   });
 
