@@ -375,15 +375,14 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
 
   /** The menu on what is chosen, or on the view itself. */
   const menu = (on: Item | null): MenuItem[] => {
-    const hint = (key: string): string => key;
     if (!on) {
       return [
         ...(host.menu?.() ?? []),
-        { label: words.refresh, hint: hint('F5'), run: () => act('refresh') },
+        { label: words.refresh, hint: 'F5', run: () => act('refresh') },
         null,
-        { label: words.paste, hint: hint('Ctrl+V'), disabled: !shell.clip.sources.length, run: () => act('paste') },
+        { label: words.paste, hint: 'Ctrl+V', disabled: !shell.clip.sources.length, run: () => act('paste') },
         null,
-        { label: words.newFolder, hint: hint('Ctrl+Shift+N'), run: () => act('newFolder') },
+        { label: words.newFolder, hint: 'Ctrl+Shift+N', run: () => act('newFolder') },
         { label: words.newFile, run: () => act('newFile') },
         { label: words.upload, run: () => act('upload') },
         null,
@@ -398,11 +397,11 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
       { label: app ? fill(words.openWith, { name: app.name }) : words.open, strong: true, run: () => act('open') },
       ...(one?.dir ? [{ label: words.openInWindow, run: () => shell.openWindow(one.path) }] : []),
       null,
-      { label: words.cut, hint: hint('Ctrl+X'), disabled: !files.length, run: () => act('cut') },
-      { label: words.copy, hint: hint('Ctrl+C'), disabled: !files.length, run: () => act('copy') },
+      { label: words.cut, hint: 'Ctrl+X', disabled: !files.length, run: () => act('cut') },
+      { label: words.copy, hint: 'Ctrl+C', disabled: !files.length, run: () => act('copy') },
       null,
-      { label: words.rename, hint: hint('F2'), disabled: !one?.entry || !!one.app, run: () => act('rename') },
-      { label: words.remove, hint: hint('Delete'), disabled: !files.length, run: () => act('remove') },
+      { label: words.rename, hint: 'F2', disabled: !one?.entry || !!one.app, run: () => act('rename') },
+      { label: words.remove, hint: 'Delete', disabled: !files.length, run: () => act('remove') },
       null,
       { label: words.download, disabled: !files.some((i) => !i.dir), run: () => act('download') },
     ];
@@ -538,6 +537,8 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
   let typed = '';
   let typedAt = 0;
   const onKey = (ev: KeyboardEvent): void => {
+    // A key between two presses: they are no double press.
+    last = null;
     if (ev.target instanceof HTMLInputElement || ev.isComposing) return;
     const ctrl = ev.ctrlKey || ev.metaKey;
     const n = list.length;

@@ -318,6 +318,32 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     assert.ok(await exists(p, '/root/Desktop/note.txt'));
     assert.deepEqual((await told(p)).slice(marks).filter((l) => l.startsWith('key')), [], 'no key of these in the program');
 
+    // A press on the desktop and one in the file window before the display has answered the first (both within one task
+    // of the page's): the last one counts, the display has the keyboard in the file window.
+    s = await state(p, frame);
+    await clickIn(p, row(s, 'c.md').x, row(s, 'c.md').y);
+    await until(p, 'the file window has the keyboard', async () => (await windows(p)).find((x) => x.id === fid).focused);
+    s = await shows(p, frame, 'no preview: a press long after another is no double press', (x) => !x.preview && row(x, 'c.md').selected);
+    await screenOf(p, frame).evaluate(() => {
+      window.addEventListener('pointermove', (e) => (window.mouseId = e.pointerId), { capture: true, once: true });
+    });
+    await p.mouse.move(row(s, 'c.md').x + 3, row(s, 'c.md').y + 2);
+    await screenOf(p, frame).evaluate(
+      (points) => {
+        const root = (document.querySelector('#screen > div') ?? document.body.lastElementChild).shadowRoot;
+        for (const [x, y] of points) {
+          const at = root.elementFromPoint(x, y);
+          for (const type of ['pointerdown', 'pointerup']) at.dispatchEvent(new PointerEvent(type, { bubbles: true, composed: true, cancelable: true, clientX: x, clientY: y, pointerId: window.mouseId, isPrimary: true, button: 0, buttons: type === 'pointerdown' ? 1 : 0 }));
+        }
+      },
+      [[note.x, note.y], [row(s, 'b.txt').x, row(s, 'b.txt').y]],
+    );
+    s = await shows(p, frame, 'the row of the last press chosen', (x) => row(x, 'b.txt').selected && x.desk.find((i) => i.name === 'note.txt').selected);
+    await until(p, 'the last press counts: the file window has the keyboard', async () => (await windows(p)).find((x) => x.id === fid).focused, 5000);
+    // (Another icon: a second press on the same one so soon would open it.)
+    await clickIn(p, s.desk.find((i) => i.name === 'folder').x, s.desk.find((i) => i.name === 'folder').y);
+    await until(p, 'no window has the keyboard', async () => (await focusOf(p)).every(([, f]) => !f));
+
     // 5. The file window as a window: its title bar drags it (and raises it, with the keyboard), a double press maximizes,
     // its buttons restore and minimize it, its taskbar button brings it back, with the keyboard in its view.
     const settled = () => screenOf(p, frame).evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
@@ -575,6 +601,20 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     s = await shows(p, frame, 'what is cut is faded', (x) => row(x, 'alpha (3).txt').cut);
     await press(p, 'Escape');
     s = await shows(p, frame, 'Escape takes the cut back', (x) => !row(x, 'alpha (3).txt').cut && cmd(x, 'Paste').disabled);
+
+    // A folder pasted into itself: refused, and the card says what was wrong.
+    await click(p, row(s, 'proj'));
+    await press(p, 'Control+c');
+    await press(p, 'Enter');
+    s = await shows(p, frame, 'in the folder', (x) => x.windows[0].crumbs.at(-1).text === 'proj' && x.windows[0].note === 'This folder is empty.');
+    await press(p, 'Control+v');
+    s = await shows(p, frame, 'the card of what failed', (x) => x.tasks.some((t) => t.failed && !t.hidden));
+    assert.match(s.tasks[0].text, /^Could not copy to proj.*subfolder of the source folder.*EINVAL/);
+    await click(p, s.tasks[0].close);
+    await shows(p, frame, 'put away', (x) => x.tasks.length === 0);
+    assert.deepEqual(await dirNames(p, '/root/docs/proj'), []);
+    await press(p, 'Backspace');
+    s = await shows(p, frame, 'back', (x) => x.windows[0].crumbs.at(-1).text === 'docs' && row(x, 'alpha (3).txt'));
 
     // 4. Delete asks first, of one and of several; Enter says yes.
     await click(p, row(s, 'alpha (2).txt'));
@@ -974,10 +1014,18 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     assert.deepEqual([s.desk.length, s.desk.at(-1).name], [room, `${all - (room - 1)} more`]);
     assert.ok(s.desk[0].x === s.desk[1].x && s.desk[0].y < s.desk[1].y && s.desk.at(-1).x > s.desk[0].x, 'column by column');
     assert.ok(s.desk.every((i) => i.x > 0 && i.x < dw && i.y > 0 && i.y < dh), 'every icon within the desktop');
+    // The most rows the page has at any one time in a file window, from now on.
+    await screenOf(p, frame).evaluate(() => {
+      const root = (document.querySelector('#screen > div') ?? document.body.lastElementChild).shadowRoot;
+      window.mostRows = 0;
+      new MutationObserver(() => (window.mostRows = Math.max(window.mostRows, root.querySelectorAll('.fwin .fv .icon').length))).observe(root, { subtree: true, childList: true });
+    });
+    const mostRows = () => screenOf(p, frame).evaluate(() => window.mostRows);
     await dbl(p, s.desk.at(-1));
     const more = await until(p, 'a window on ~/Desktop by the last tile', async () => (await windows(p)).find((x) => x.kind === 'files' && x.path === '/root/Desktop'));
     s = await shows(p, frame, 'all of them there', (x) => x.windows[0]?.status === `${all} items`);
-    assert.ok(s.windows[0].rows.length < 40, `only the rows in sight are in the page: ${s.windows[0].rows.length}`);
+    // Its listing was there already (the desktop's own): drawn for the window's size from the first.
+    assert.ok((await mostRows()) < 40, `only the rows in sight are ever in the page: ${await mostRows()}`);
     await call(p, 'close', more.id);
     await shows(p, frame, 'closed', (x) => x.windows.length === 0);
 
@@ -1011,10 +1059,16 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await p.mouse.wheel(0, 90000);
     s = await shows(p, frame, 'scrolled by the wheel, the rows there drawn', (x) => x.windows[0].scroll[0] > 80000 && x.windows[0].rows.some((r) => r.y > x.windows[0].view[1] + 100 && r.y < x.windows[0].view[1] + x.windows[0].view[3]));
     assert.ok(s.windows[0].rows.length < 40, `rows in the page after the wheel: ${s.windows[0].rows.length}`);
+    // Another window on it gets the listing there is: the rows in sight, no more, from the first.
+    const again = await call(p, 'openFiles', '/opt/big');
+    await shows(p, frame, 'a second window on it', (x) => x.windows.length === 2 && x.windows[1].rows.length > 0);
+    assert.ok((await mostRows()) < 80, `the rows of two windows at most: ${await mostRows()}`);
+    await call(p, 'close', again);
+    s = await shows(p, frame, 'closed', (x) => x.windows.length === 1);
     // As icons: the same, by rows of several.
     await click(p, cmd(s, 'Icons'));
     s = await shows(p, frame, 'as icons', (x) => x.windows[0].layout === 'icons' && x.windows[0].rows.length > 0);
-    assert.ok(s.windows[0].rows.length < 120, `icons in the page: ${s.windows[0].rows.length}`);
+    assert.ok(s.windows[0].rows.length < 120 && (await mostRows()) < 160, `icons in the page: ${s.windows[0].rows.length}, at most ${await mostRows()}`);
     assert.deepEqual((await state(p, frame)).violations, [], "nothing the document's policy stopped");
   };
 

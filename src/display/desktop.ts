@@ -10,7 +10,7 @@
 
 import type { AppIcon, AppInfo } from './apps.ts';
 import { FOLDER, NO_ICON } from './files/icons.ts';
-import { itemsOf, sorted, type Item, type Listing } from './files/model.ts';
+import type { Item, Listing } from './files/model.ts';
 import { createFileShell, FILES_STYLE } from './files/shell.ts';
 import type { FileWindow } from './files/window.ts';
 import { DESKTOP as DESKTOP_DIR, HOME } from './home.ts';
@@ -301,12 +301,12 @@ export function createDesktop(h: DesktopHost): Desktop {
     desk,
   );
   const drawDesk = (): void => {
-    const listed = listing?.state === 'ready' ? itemsOf(listing, fs.launchers()) : [];
+    const listed = listing?.state === 'ready' ? fs.items(listing) : [];
     const have = new Set(listed.map((i) => i.path));
     // The launchers the registry has read and the listing has not (yet): as themselves.
     const rest = apps.filter((a) => a.desktop && !have.has(a.id)).map((a): Item => ({ path: a.id, name: a.name, dir: false, app: a }));
     const mounts = fs.places().filter((p) => p.kind === 'mount').map((p): Item => ({ path: p.path, name: p.name, dir: true, place: p }));
-    deskView.show(sorted([...mounts, ...listed, ...rest], { key: 'name', desc: false }, fs.collator));
+    deskView.show(fs.sort([...mounts, ...listed, ...rest], { key: 'name', desc: false }));
   };
   /** Ends the watch of ~/Desktop, which starts once the display is attached (attached()): its files are a desktop's to ask for. */
   let offDesk = (): void => {};
@@ -540,7 +540,9 @@ export function createDesktop(h: DesktopHost): Desktop {
   let lastFocus: number | null = null;
   let moved = false;
   const claim = (id: number | null): void => {
-    if ((windows.find((w) => w.info.focused)?.id ?? null) === id) return;
+    // Against the word on its way, if there is one: the layout is older than that.
+    const sent = claimed && performance.now() < claimed.until ? claimed.id : undefined;
+    if ((sent !== undefined ? sent : (windows.find((w) => w.info.focused)?.id ?? null)) === id) return;
     claimed = { id, until: performance.now() + CLAIM_MS };
     if (id === null) h.send({ type: 'nofocus' });
     else void h.call('update', id, { focused: true }).catch(() => {});
@@ -573,7 +575,7 @@ export function createDesktop(h: DesktopHost): Desktop {
           continue;
         }
         const id = w.id;
-        fw = module.createFileWindow({ shell: fs, box, path: w.files.path, went: (path, title) => h.send({ type: 'files', window: id, path, title }), activate: () => claim(id) });
+        fw = module.createFileWindow({ shell: fs, box, path: w.files.path, window: w, whole, went: (path, title) => h.send({ type: 'files', window: id, path, title }), activate: () => claim(id) });
         fw.el.addEventListener('focusin', () => claim(id));
         wins.set(id, fw);
       }
@@ -592,13 +594,12 @@ export function createDesktop(h: DesktopHost): Desktop {
    * is down on the screen (again once they are up), nor while the keyboard is away on the embedder's page (then not at all).
    */
   const keyboard = (): void => {
-    if (!moved) return;
     const focused = windows.find((w) => w.info.focused);
     if (claimed) {
       if ((focused?.id ?? null) !== claimed.id && performance.now() < claimed.until) return;
       claimed = null;
     }
-    if (h.pressing()) return;
+    if (!moved || h.pressing()) return;
     const fw = focused?.files ? wins.get(focused.id) : undefined;
     if (focused?.files && !fw && !h.away()) return;
     moved = false;

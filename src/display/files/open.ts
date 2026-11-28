@@ -42,7 +42,7 @@ const TYPES: [FileKind, Record<string, string>][] = [
   ['slides', { pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', ppt: 'application/vnd.ms-powerpoint', odp: 'application/vnd.oasis.opendocument.presentation' }],
 ];
 
-const BY_EXT = new Map<string, { kind: FileKind; mime: string }>(TYPES.flatMap(([kind, exts]) => Object.entries(exts).map(([ext, mime]) => [ext, { kind, mime }])));
+const BY_EXT = /* @__PURE__ */ new Map<string, { kind: FileKind; mime: string }>(/* @__PURE__ */ TYPES.flatMap(([kind, exts]) => Object.entries(exts).map(([ext, mime]) => [ext, { kind, mime }])));
 
 /** A name's extension, lower case, without the dot: '' for none (a leading dot is none: ".bashrc"). */
 export function extOf(name: string): string {

@@ -12,7 +12,7 @@ import { entriesOf } from '../page-drop.ts';
 import type { DisplayCall } from '../page.ts';
 import { boxFiles, codeOf, dirOf, nameOf, within, type Files } from './client.ts';
 import { DESKTOP as DESKTOP_ICON, DRIVE, FOLDER, HOME as HOME_ICON, KIND_ICONS, MORE, COMPUTER } from './icons.ts';
-import { Dirs, type Item } from './model.ts';
+import { Dirs, itemsOf, sorted, type Item, type Listing, type Sort } from './model.ts';
 import { appFor, previewOf, typeOf } from './open.ts';
 import { Clip, Ops, type Incoming, type Source, type Task } from './ops.ts';
 import { createView, type View, type ViewHost } from './view.ts';
@@ -48,7 +48,6 @@ export interface FileShell {
   readonly root: ShadowRoot;
   readonly words: FileWords;
   readonly lang: string;
-  readonly collator: Intl.Collator;
   readonly files: Files;
   readonly dirs: Dirs;
   readonly ops: Ops;
@@ -57,9 +56,6 @@ export interface FileShell {
   readonly desktop: string;
   /** The views there are (the desktop's, each file window's). */
   readonly views: Set<View>;
-  /** The applications, and those that are launchers or registered entries, by their entries' files. */
-  apps(): readonly AppInfo[];
-  launchers(): ReadonlyMap<string, AppInfo>;
   /** The applications changed (the desktop read them again). */
   appsChanged(): void;
   /** The places: the home directory, the desktop, what the embedder mounted; `onPlaces` hears when they change. */
@@ -71,6 +67,12 @@ export interface FileShell {
   name(path: string): string;
   /** The application that opens a file named `name`, if one is registered for its type. */
   appFor(name: string): AppInfo | undefined;
+  /** What a file is by its name, and how the desktop itself shows one no application opens (open.ts: its table is here once). */
+  typeOf: typeof typeOf;
+  previewOf: typeof previewOf;
+  /** The items of a listing (launchers as their applications; with those whose names start with a dot: `hidden`), and items in order. */
+  items(l: Listing, hidden?: boolean): Item[];
+  sort(items: Item[], by: Sort): Item[];
   createView(host: ViewHost, el: HTMLElement): View;
   picture(item: Item, css: number): HTMLImageElement;
   focus(el: HTMLElement): void;
@@ -199,6 +201,8 @@ export function createFileShell(h: FileShellHost): FileShell {
   const ops = new Ops(files, (list) => dirs.changed(list));
   const clip = new Clip();
   const views = new Set<View>();
+  /** Names in order: as the language sorts them, numbers in them by value. */
+  const collator = new Intl.Collator(h.lang, { numeric: true, sensitivity: 'base' });
   const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = ''): HTMLElementTagNameMap[K] => {
     const e = doc.createElement(tag);
     if (cls) e.className = cls;
@@ -442,8 +446,9 @@ export function createFileShell(h: FileShellHost): FileShell {
     if (t.state === 'failed') {
       c.el.hidden = false;
       c.title.textContent = fill(words.could[t.kind], { dir });
-      // In the desktop's words where it has them, with the errno; the kernel's own where they say more than that.
-      const known = why(t.code);
+      // In the desktop's words where it has them, with the errno; the kernel's own where they say more than that. What
+      // a copy or a move is refused as not valid: a directory into itself, or into what it holds.
+      const known = t.code === 'EINVAL' && (t.kind === 'copy' || t.kind === 'move') ? words.intoItself : why(t.code);
       c.note.textContent = known ? `${known} (${t.error !== t.code && t.error ? t.error : t.code})` : (t.error ?? '');
       c.el.setAttribute('role', 'alert');
     } else {
@@ -594,7 +599,6 @@ export function createFileShell(h: FileShellHost): FileShell {
     root: h.root,
     words,
     lang: h.lang,
-    collator: new Intl.Collator(h.lang, { numeric: true, sensitivity: 'base' }),
     files,
     dirs,
     ops,
@@ -602,8 +606,6 @@ export function createFileShell(h: FileShellHost): FileShell {
     home: h.home,
     desktop: h.desktop,
     views,
-    apps: h.apps,
-    launchers: () => byFile,
     appsChanged,
     places: () => places,
     onPlaces(listener) {
@@ -613,6 +615,10 @@ export function createFileShell(h: FileShellHost): FileShell {
     placesChanged,
     name,
     appFor: (file) => appFor(h.apps(), file),
+    typeOf,
+    previewOf,
+    items: (l, hidden) => itemsOf(l, byFile, hidden),
+    sort: (items, by) => sorted(items, by, collator),
     createView: (host, at) => createView(shell, host, at),
     picture,
     focus: h.focus,

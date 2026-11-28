@@ -7,11 +7,11 @@
 
 import type { ScreenWindow } from '../screen.ts';
 import { dirOf, join } from './client.ts';
-import { itemsOf, sorted, type Item, type Listing, type Sort, type SortKey } from './model.ts';
-import { extOf, looksLikeText, previewOf, sizeText, typeOf } from './open.ts';
+import type { Item, Listing, Sort, SortKey } from './model.ts';
+import { extOf, looksLikeText, sizeText } from './open.ts';
 import type { FileShell, MenuItem } from './shell.ts';
 import type { View, ViewAct, ViewLayout } from './view.ts';
-import { fill } from './words.ts';
+import { fill, windowWords } from './words.ts';
 
 /** What the desktop gives a file window. */
 export interface FileWindowHost {
@@ -20,6 +20,9 @@ export interface FileWindowHost {
   box: HTMLElement;
   /** The directory it opens on. */
   path: string;
+  /** Its place and size as it opens (it has them before it shows a thing: a listing that is there already is drawn for that size). */
+  window: ScreenWindow;
+  whole: boolean;
   /** It shows `path` now, titled `title`: the display hears (FromPage files). */
   went(path: string, title: string): void;
   /** A press in it: it is raised and has the keyboard. */
@@ -145,6 +148,7 @@ function glyph(doc: Document, name: keyof typeof GLYPHS): SVGSVGElement {
 export function createFileWindow(h: FileWindowHost): FileWindow {
   const { shell } = h;
   const words = shell.words;
+  const own = windowWords(shell.lang);
   const doc = h.box.ownerDocument;
   const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = ''): HTMLElementTagNameMap[K] => {
     const e = doc.createElement(tag);
@@ -178,13 +182,13 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
   const time = new Intl.DateTimeFormat(shell.lang, { dateStyle: 'short', timeStyle: 'short' });
 
   // --- back, forward, up, the address, the search ---
-  const back = button('back', words.back, () => step(-1));
-  const forward = button('forward', words.forward, () => step(1));
-  const up = button('up', words.up, () => path !== '/' && go(dirOf(path)));
+  const back = button('back', own.back, () => step(-1));
+  const forward = button('forward', own.forward, () => step(1));
+  const up = button('up', own.up, () => path !== '/' && go(dirOf(path)));
   const refresh = button('refresh', words.refresh, () => view.act('refresh'));
   const addr = el('div', 'fw-addr');
   addr.setAttribute('role', 'navigation');
-  addr.setAttribute('aria-label', words.address);
+  addr.setAttribute('aria-label', own.address);
   const find = el('div', 'fw-find');
   const search = el('input', 'fw-search');
   search.type = 'search';
@@ -222,7 +226,7 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
     const input = el('input');
     input.value = path;
     input.spellcheck = false;
-    input.setAttribute('aria-label', words.address);
+    input.setAttribute('aria-label', own.address);
     let over = false;
     const end = (to: string | null): void => {
       if (over) return;
@@ -279,10 +283,10 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
     render();
   };
   const sortMenu = (): MenuItem[] => [
-    ...(['name', 'time', 'type', 'size'] as const).map((key): MenuItem => ({ label: words[key], checked: sort.key === key, run: () => sort.key !== key && sortBy(key) })),
+    ...(['name', 'time', 'type', 'size'] as const).map((key): MenuItem => ({ label: own[key], checked: sort.key === key, run: () => sort.key !== key && sortBy(key) })),
     null,
-    { label: words.ascending, checked: !sort.desc, run: () => sort.desc && sortBy(sort.key) },
-    { label: words.descending, checked: sort.desc, run: () => !sort.desc && sortBy(sort.key) },
+    { label: own.ascending, checked: !sort.desc, run: () => sort.desc && sortBy(sort.key) },
+    { label: own.descending, checked: sort.desc, run: () => !sort.desc && sortBy(sort.key) },
   ];
   const setLayout = (to: ViewLayout): void => {
     view.layout(to);
@@ -290,20 +294,20 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
     for (const [b, l] of [[asDetails, 'details'], [asIcons, 'icons']] as const) b.setAttribute('aria-pressed', String(l === to));
   };
   const viewMenu = (): MenuItem[] => [
-    { label: words.details, checked: view.layout() === 'details', run: () => setLayout('details') },
-    { label: words.icons, checked: view.layout() === 'icons', run: () => setLayout('icons') },
+    { label: own.details, checked: view.layout() === 'details', run: () => setLayout('details') },
+    { label: own.icons, checked: view.layout() === 'icons', run: () => setLayout('icons') },
     null,
-    { label: words.hidden, hint: 'Ctrl+H', checked: hidden, run: () => ((hidden = !hidden), render()) },
+    { label: own.hidden, hint: 'Ctrl+H', checked: hidden, run: () => ((hidden = !hidden), render()) },
   ];
-  const create = button('create', words.create, (b) => open(b, [{ label: words.newFolder, hint: 'Ctrl+Shift+N', run: act('newFolder') }, { label: words.newFile, run: act('newFile') }]), true);
+  const create = button('create', own.create, (b) => open(b, [{ label: words.newFolder, hint: 'Ctrl+Shift+N', run: act('newFolder') }, { label: words.newFile, run: act('newFile') }]), true);
   create.append(glyph(doc, 'down'));
   const cut = button('cut', words.cut, act('cut'));
   const copy = button('copy', words.copy, act('copy'));
   const paste = button('paste', words.paste, act('paste'));
   const rename = button('rename', words.rename, act('rename'));
   const remove = button('remove', words.remove, act('remove'));
-  const sorting = button('sort', words.sort, (b) => open(b, sortMenu()), true);
-  const viewing = button('icons', words.view, (b) => open(b, viewMenu()), true);
+  const sorting = button('sort', own.sort, (b) => open(b, sortMenu()), true);
+  const viewing = button('icons', own.view, (b) => open(b, viewMenu()), true);
   const upload = button('upload', words.upload.replace(/…$/, ''), act('upload'));
   const download = button('download', words.download, act('download'));
   const cmd = el('div', 'fw-cmd');
@@ -327,7 +331,7 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
     const mounts = all.filter((p) => p.kind === 'mount');
     side.replaceChildren(
       ...all.filter((p) => p.kind !== 'mount').map((p) => entry({ path: p.path, name: shell.name(p.path), dir: true, place: p })),
-      el('h6', '', words.computer),
+      el('h6', '', own.computer),
       entry({ path: '/', name: words.root, dir: true }),
       ...mounts.map((p) => entry({ path: p.path, name: p.name, dir: true, place: p })),
     );
@@ -347,7 +351,7 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
   // --- the view, under the columns' names ---
   const head = el('div', 'fw-head');
   const heads = (['name', 'time', 'type', 'size'] as const).map((key) => {
-    const b = el('button', '', words[key]);
+    const b = el('button', '', own[key]);
     b.type = 'button';
     b.tabIndex = -1;
     b.addEventListener('mousedown', (ev) => ev.preventDefault());
@@ -363,18 +367,18 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
 
   const count = el('span');
   const picked = el('span');
-  const asDetails = button('details', words.details, () => setLayout('details'));
-  const asIcons = button('icons', words.icons, () => setLayout('icons'));
+  const asDetails = button('details', own.details, () => setLayout('details'));
+  const asIcons = button('icons', own.icons, () => setLayout('icons'));
   const status = el('div', 'fw-status');
   status.append(count, picked, el('span', 'gap'), asDetails, asIcons);
 
   const typeText = (item: Item): string => {
-    if (item.dir) return words.kinds.folder;
-    if (item.app) return words.kinds.app;
-    if (item.entry?.type === 'symlink') return words.link;
-    const { kind } = typeOf(item.name);
+    if (item.dir) return own.kinds.folder;
+    if (item.app) return own.kinds.app;
+    if (item.entry?.type === 'symlink') return own.link;
+    const { kind } = shell.typeOf(item.name);
     const ext = extOf(item.name);
-    return kind === 'file' && ext ? fill(words.ext, { ext: ext.toUpperCase() }) : words.kinds[kind];
+    return kind === 'file' && ext ? fill(own.ext, { ext: ext.toUpperCase() }) : own.kinds[kind];
   };
   /** A key that is the window's: where it goes, its address, its search, what it shows. */
   const key = (ev: KeyboardEvent): boolean => {
@@ -397,8 +401,8 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
       key,
       cells: (item) => [item.entry ? time.format(item.entry.mtimeMs) : '', typeText(item), item.entry && !item.dir ? sizeText(item.entry.size) : ''],
       menu: () => [
-        { label: words.view, items: viewMenu() },
-        { label: words.sort, items: sortMenu() },
+        { label: own.view, items: viewMenu() },
+        { label: own.sort, items: sortMenu() },
         null,
       ],
     },
@@ -417,9 +421,9 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
     forward.disabled = here >= history.length - 1;
     up.disabled = path === '/';
     const n = view.items().length;
-    count.textContent = [fill(words.items, { n }), listing?.truncated ? fill(words.truncated, { n: listing.entries.length }) : ''].filter(Boolean).join('  ');
+    count.textContent = [fill(own.items, { n }), listing?.truncated ? fill(own.truncated, { n: listing.entries.length }) : ''].filter(Boolean).join('  ');
     const bytes = files.reduce((sum, i) => sum + (i.dir ? 0 : i.entry!.size), 0);
-    picked.textContent = sel.length ? `${fill(words.selected, { n: sel.length })}${files.some((i) => !i.dir) ? `  ${sizeText(bytes)}` : ''}` : '';
+    picked.textContent = sel.length ? `${fill(own.selected, { n: sel.length })}${files.some((i) => !i.dir) ? `  ${sizeText(bytes)}` : ''}` : '';
     heads.forEach((b, i) => {
       const on = sort.key === (['name', 'time', 'type', 'size'] as const)[i];
       b.querySelector('svg')?.remove();
@@ -437,10 +441,10 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
       const gone = path;
       return queueMicrotask(() => path === gone && go(dirOf(gone), true));
     }
-    let items = itemsOf(l, shell.launchers(), hidden);
+    let items = shell.items(l, hidden);
     if (query) items = items.filter((i) => i.name.toLowerCase().includes(query));
-    const note = l.state === 'loading' ? words.loading : l.state === 'error' ? [shell.why(l.code), l.error].filter(Boolean).join(' ') : query ? words.noMatch : words.empty;
-    view.show(sorted(items, sort, shell.collator), note);
+    const note = l.state === 'loading' ? own.loading : l.state === 'error' ? [shell.why(l.code), l.error].filter(Boolean).join(' ') : query ? own.noMatch : own.empty;
+    view.show(shell.sort(items, sort), note);
     // The columns' names end where the rows do (a scroll bar takes its width of them).
     head.style.paddingInlineEnd = `${14 + viewEl.offsetWidth - viewEl.clientWidth}px`;
     state();
@@ -454,7 +458,7 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
     search.value = query = '';
     listing = null;
     viewEl.scrollTop = 0;
-    search.placeholder = fill(words.search, { name: shell.name(path) });
+    search.placeholder = fill(own.search, { name: shell.name(path) });
     h.went(path, shell.name(path));
     crumbs();
     marks();
@@ -510,7 +514,12 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
     root.classList.toggle('slim', root.clientWidth < 430);
   });
   sized.observe(root);
+  const layout = (w: ScreenWindow, whole: boolean): void => {
+    Object.assign(root.style, { left: `${whole ? 0 : w.x}px`, top: `${whole ? 0 : w.y}px`, width: `${w.width}px`, height: `${w.height}px` });
+    root.classList.toggle('focused', w.info.focused);
+  };
   h.box.append(root);
+  layout(h.window, h.whole);
   places();
   setLayout('details');
   path = '';
@@ -520,10 +529,7 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
     el: root,
     view,
     path: () => path,
-    layout(w, whole) {
-      Object.assign(root.style, { left: `${whole ? 0 : w.x}px`, top: `${whole ? 0 : w.y}px`, width: `${w.width}px`, height: `${w.height}px` });
-      root.classList.toggle('focused', w.info.focused);
-    },
+    layout,
     focus: () => view.focus(),
     remove() {
       stop?.();
@@ -545,13 +551,14 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
 export function preview(shell: FileShell, layer: HTMLElement, item: Item): void {
   const doc = layer.ownerDocument;
   const words = shell.words;
+  const own = windowWords(shell.lang);
   const before = shell.root.activeElement as HTMLElement | null;
   const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = ''): HTMLElementTagNameMap[K] => Object.assign(doc.createElement(tag), cls && { className: cls }, text && { textContent: text });
   const shade = el('div', 'f-shade fw-pre');
   const dialog = el('div', 'f-dialog');
   dialog.setAttribute('role', 'dialog');
   dialog.setAttribute('aria-label', item.name);
-  const body = el('div', 'body', words.loading);
+  const body = el('div', 'body', own.loading);
   const note = el('div', 'note');
   const head = el('header');
   const tool = (name: keyof typeof GLYPHS, label: string, run: () => void): HTMLButtonElement => {
@@ -570,7 +577,7 @@ export function preview(shell: FileShell, layer: HTMLElement, item: Item): void 
     shade.remove();
     if (before?.isConnected) shell.focus(before);
   };
-  const shut = tool('close', words.close, close);
+  const shut = tool('close', own.close, close);
   head.append(el('strong', '', item.name), tool('download', words.download, () => shell.download([item])), shut);
   dialog.append(head, body, note);
   shade.append(dialog);
@@ -589,10 +596,10 @@ export function preview(shell: FileShell, layer: HTMLElement, item: Item): void 
     const bytes = await shell.files.read(item.path, 0, TEXT_MAX);
     const more = bytes.byteLength >= TEXT_MAX && (item.entry?.size ?? 0) > TEXT_MAX;
     body.replaceChildren(el('pre', '', new TextDecoder().decode(bytes) || ' '));
-    note.textContent = more ? fill(words.firstPart, { n: TEXT_MAX >> 10 }) : '';
+    note.textContent = more ? fill(own.firstPart, { n: TEXT_MAX >> 10 }) : '';
   };
   const picture = async (): Promise<void> => {
-    const { mime } = typeOf(item.name);
+    const { mime } = shell.typeOf(item.name);
     const blob = await shell.files.blob(item.path, mime ?? '');
     if (!blob || !open) return;
     const room = layer.getBoundingClientRect();
@@ -629,14 +636,14 @@ export function preview(shell: FileShell, layer: HTMLElement, item: Item): void 
     body.replaceChildren(canvas);
   };
   const show = async (): Promise<void> => {
-    let kind = previewOf(item.name);
+    let kind = shell.previewOf(item.name);
     if (kind === 'sniff') kind = looksLikeText(await shell.files.read(item.path, 0, 4096)) ? 'text' : 'download';
     if (kind === 'download') {
       close();
       return shell.download([item]);
     }
     if (kind === 'text') return text();
-    return picture().catch(() => void body.replaceChildren(words.cannotShow));
+    return picture().catch(() => void body.replaceChildren(own.cannotShow));
   };
   show().catch((err) => {
     close();
