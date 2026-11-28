@@ -625,10 +625,14 @@ export function createDesktop(h: DesktopHost): Desktop {
       (err: Error) => (fs.openFailed(err), false),
     );
   }
-  /** The task manager's script, with its styles on the screen: once (again if it could not be loaded). */
+  /**
+   * The task manager's script, with its styles on the screen: once (again if it could not be loaded: by another address
+   * then, as the browser keeps a failed import of one as failed).
+   */
   let tasksModule: Promise<typeof import('./tasks.ts')> | null = null;
+  let tasksTries = 0;
   function loadTasks(): Promise<typeof import('./tasks.ts')> {
-    return (tasksModule ??= (import(/* @vite-ignore */ new URL('desktop.tasks.js', import.meta.url).href) as Promise<typeof import('./tasks.ts')>).then(
+    return (tasksModule ??= (import(/* @vite-ignore */ new URL(`desktop.tasks.js${tasksTries ? `?${tasksTries}` : ''}`, import.meta.url).href) as Promise<typeof import('./tasks.ts')>).then(
       (m) => {
         const sheet = new CSSStyleSheet();
         sheet.replaceSync(m.TASKS_STYLE);
@@ -637,6 +641,7 @@ export function createDesktop(h: DesktopHost): Desktop {
       },
       (err) => {
         tasksModule = null;
+        tasksTries++;
         throw err;
       },
     ));
@@ -656,7 +661,12 @@ export function createDesktop(h: DesktopHost): Desktop {
     notices.set(kind, setTimeout(() => notices.delete(kind), LIMIT_NOTICE_MS));
     loadTasks().then(
       (m) => showLimit(m.limitText(lang, kind)),
-      (err) => console.error(`[h5box] a limit was reached (${kind}); its notice could not be shown: its script did not load: ${(err as Error)?.message ?? err}`),
+      (err) => {
+        // Not shown: the next time the limit takes effect is tried again.
+        clearTimeout(notices.get(kind));
+        notices.delete(kind);
+        console.error(`[h5box] a limit was reached (${kind}); its notice could not be shown: its script did not load: ${(err as Error)?.message ?? err}`);
+      },
     );
   };
   const showLimit = (text: { title: string; note: string }): void => {

@@ -278,17 +278,22 @@ export function createTaskWindow(h: TaskWindowHost): TaskWindow {
     l.el.setAttribute('aria-selected', String(r.pid === chosen?.pid));
     return l.el;
   };
-  /** Where the chosen row is in sight (its top from the top of what shows), if it is. */
-  const sighted = (): number | null => {
-    const l = chosen && lines.get(chosen.pid)?.el;
-    if (!l?.isConnected) return null;
-    const top = l.offsetTop - body.scrollTop;
-    return top >= 0 && top + l.offsetHeight <= body.clientHeight ? top : null;
+  /**
+   * The row that holds the view in place as rows come and go above it: the chosen one where it is in sight, else the first
+   * in sight; its pid, and its top from the top of what shows.
+   */
+  const anchor = (): { pid: number; top: number } | null => {
+    const at = (pid: number): { pid: number; top: number } | null => {
+      const l = lines.get(pid)?.el;
+      const top = l?.isConnected ? l.offsetTop - body.scrollTop : -1;
+      return l && top >= 0 && top + l.offsetHeight <= body.clientHeight ? { pid, top } : null;
+    };
+    return (chosen && at(chosen.pid)) || shown.map((r) => at(r.pid)).find((a) => a !== null) || null;
   };
 
   const draw = (): void => {
     for (const [i, cell] of headers.entries()) cell.setAttribute('aria-sort', COLUMNS[i] === sort.key ? (sort.desc ? 'descending' : 'ascending') : 'none');
-    const kept = sighted();
+    const kept = anchor();
     shown = ordered(rows, sort.key, sort.desc, collator);
     chosen = shown.find((r) => r.pid === chosen?.pid) ?? null;
     for (const g of groups) {
@@ -306,8 +311,9 @@ export function createTaskWindow(h: TaskWindowHost): TaskWindow {
       l.el.remove();
       lines.delete(pid);
     }
-    // The chosen row in sight before stays where it was (rows above it may have come or gone).
-    if (kept !== null && chosen) body.scrollTop = lines.get(chosen.pid)!.el.offsetTop - kept;
+    // The row that held the view stays where it was (rows above it may have come or gone).
+    const held = kept && lines.get(kept.pid);
+    if (kept && held) body.scrollTop = held.el.offsetTop - kept.top;
     if (chosen) grid.setAttribute('aria-activedescendant', uid + chosen.pid);
     else grid.removeAttribute('aria-activedescendant');
     endButton.disabled = !chosen || ending.has(chosen.pid);
@@ -358,6 +364,8 @@ export function createTaskWindow(h: TaskWindowHost): TaskWindow {
   let again = false;
   let last = -Infinity;
   let gone = false;
+  /** The display is being taken off the page: a SIGTERM answered from now on gets no SIGKILL to come (detaching() sent it). */
+  let detached = false;
   const read = (): void => {
     timer = null;
     reading = true;
@@ -423,7 +431,7 @@ export function createTaskWindow(h: TaskWindowHost): TaskWindow {
     draw();
     (h.call('kill', r.pid, SIGTERM) as Promise<void>).then(
       () => {
-        if (!ending.has(r.pid)) return;
+        if (!ending.has(r.pid) || detached) return;
         killers.set(
           r.pid,
           setTimeout(() => {
@@ -497,8 +505,10 @@ export function createTaskWindow(h: TaskWindowHost): TaskWindow {
     layout,
     focus: () => shell.focus(grid),
     detaching() {
-      for (const [pid, t] of killers) {
-        clearTimeout(t);
+      // Every one being ended: those whose SIGKILL is to come, and those whose SIGTERM is not answered yet (its timer to come after).
+      detached = true;
+      for (const pid of ending) {
+        clearTimeout(killers.get(pid));
         kill(pid);
       }
     },

@@ -369,6 +369,22 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     s = await shows(p, false, 'ten above it gone', (x) => rows(x, 'Background').findIndex((y) => y.pid === chosen) === 4);
     r = all(s).find((x) => x.pid === chosen);
     assert.ok(r.selected && r.top >= s.tm.body.top - 0.5 && r.bottom <= s.tm.body.bottom + 0.5, `still in sight: ${JSON.stringify([r, s.tm.body])}`);
+    // None chosen (the chosen one gone): the first row in sight holds the view, as rows above it go.
+    await p.evaluate((q) => window.box.kill(q, 9), chosen);
+    await clock.fastForward(2100);
+    s = await shows(p, false, 'none chosen', (x) => !all(x).some((y) => y.pid === chosen) && !all(x).some((y) => y.selected));
+    const first = (x) => all(x).find((y) => y.top >= x.tm.body.top - 0.5);
+    const top = await p.evaluate(() => {
+      const body = document.querySelector('#screen > div').shadowRoot.querySelector('.tm-body');
+      const lines = [...body.querySelectorAll('[role="rowgroup"]:last-child .tm-row')];
+      body.scrollTop = lines[4].offsetTop;
+      return { pid: Number(lines[4].children[1].textContent), above: lines.slice(0, 4).map((l) => Number(l.children[1].textContent)) };
+    });
+    s = await shows(p, false, 'scrolled', (x) => first(x)?.pid === top.pid);
+    await p.evaluate((pids) => Promise.all(pids.map((q) => window.box.kill(q, 9))), top.above);
+    await clock.fastForward(2100);
+    s = await shows(p, false, 'four above it gone', (x) => !top.above.some((q) => all(x).some((y) => y.pid === q)));
+    assert.equal(first(s)?.pid, top.pid, `the first in sight still first: ${JSON.stringify(all(s).map((y) => [y.pid, y.top]))} ${JSON.stringify(s.tm.body)}`);
     await p.evaluate((pids) => Promise.all(pids.map((q) => window.box.kill(q, 9).catch(() => {}))), many);
 
     // Narrow: the PID column goes, the memory's shows whole.
@@ -441,8 +457,8 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
       return (await state(p, false)).notices.length === 1;
     });
 
-    // Detached while a SIGKILL is still to come: it goes first.
-    const [d] = await sleepers(1);
+    // Detached while a SIGKILL is still to come, or while a SIGTERM is not answered yet (its SIGKILL not yet to come): it goes first.
+    const [d, e] = await sleepers(2);
     await p.evaluate(async () => {
       for (const w of await window.box.display.windows()) if (w.kind === 'files') await window.box.display.close(w.id);
     });
@@ -453,15 +469,57 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await p.keyboard.press('Delete');
     await shows(p, false, 'Ending…', (x) => all(x).find((r) => r.pid === d)?.note === 'Ending…');
     await until(p, 'its SIGTERM held back', async () => (await calls(`kill ${d} 15`)).length === 1);
-    st = await p.evaluate(async (d) => {
+    s = await state(p, false);
+    await click(p, all(s).find((r) => r.pid === e));
+    await p.evaluate((e) => (window.hold = `kill ${e} 15`), e);
+    await p.keyboard.press('Delete');
+    await until(p, 'its SIGTERM not answered', async () => p.evaluate(() => !!window.held));
+    st = await p.evaluate(async (pids) => {
       const gone = new Promise((r) => {
-        const check = () => window.box.processes().then((ps) => (ps.some((q) => q.pid === d && q.state !== 'zombie') ? setTimeout(check, 20) : r('gone')));
+        const check = () => window.box.processes().then((ps) => (ps.some((q) => pids.includes(q.pid) && q.state !== 'zombie') ? setTimeout(check, 20) : r('gone')));
         check();
       });
       await window.box.display.detach();
+      // The answer to the SIGTERM comes after the detach.
+      window.held();
       return Promise.race([gone, new Promise((r) => setTimeout(r, 10_000, 'still there'))]);
-    }, d);
-    assert.equal(st, 'gone', 'killed as the display went');
+    }, [d, e]);
+    assert.equal(st, 'gone', 'both killed as the display went');
+  };
+
+  /** The task manager's script out of reach (Chromium: CDP blocks it) when a limit is met: no notice, and the next time it is met (in reach again), one. */
+  const blocked = async (p) => {
+    await start(p, false, { processes: 12 });
+    const failed = [];
+    p.on('console', (m) => m.type() === 'error' && /its notice could not be shown/.test(m.text()) && failed.push(m.text()));
+    await p.evaluate(() => {
+      window.limits = 0;
+      window.box.onLimit(() => window.limits++);
+    });
+    const cdp = await p.context().newCDPSession(p);
+    await cdp.send('Network.enable');
+    await cdp.send('Network.setBlockedURLs', { urls: ['*desktop.tasks.js'] });
+    const fillers = [];
+    const fill = async () => {
+      const before = await p.evaluate(() => window.limits);
+      await until(p, 'the limit met', async () => {
+        fillers.push(...(await p.evaluate(async () => {
+          const ps = Array.from({ length: 12 }, () => window.box.run('/bin/sleep', ['1000']));
+          return (await Promise.allSettled(ps.map((q) => q.started))).flatMap((x) => (x.status === 'fulfilled' ? [x.value] : []));
+        })));
+        return (await p.evaluate(() => window.limits)) > before;
+      });
+    };
+    const empty = () => p.evaluate((pids) => Promise.all(pids.map((q) => window.box.kill(q, 9).catch(() => {}))), fillers.splice(0));
+    await fill();
+    await until(p, 'the script not loaded', async () => failed.length > 0);
+    assert.deepEqual((await state(p, false)).notices, [], 'no notice without its script');
+    await empty();
+    await cdp.send('Network.setBlockedURLs', { urls: [] });
+    await fill();
+    const s = await shows(p, false, 'the notice, the script in reach again', (x) => x.notices.length === 1);
+    assert.equal(s.notices[0].text, 'The process limit was reached');
+    await empty();
   };
 
   try {
@@ -475,6 +533,11 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await step('task manager (page): reads only while seen, rows kept in place and in sight; SIGKILL 3 s after a SIGTERM that did not end it, and at detach; one SIGTERM a press; a process gone; narrow; too many windows; a limit is a notice, one a minute', async () => {
       const p = await open(true);
       await timing(p);
+    });
+    await step("task manager (page): a limit's notice whose script could not be loaded is tried again the next time", async () => {
+      if (browserName !== 'chromium') return skip("task manager (page): a limit's notice without its script", 'only Chromium lets the test block a script (CDP) without page.route()');
+      const p = await open();
+      await blocked(p);
     });
   } finally {
     for (const c of opened) await c.close().catch(() => {});
