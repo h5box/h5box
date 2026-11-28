@@ -3,7 +3,8 @@
 // be stopped between two files, or two pieces of a large one, and says why it failed. A copy or a move walks the tree
 // here, a call for each file and each piece of a large one (the kernel runs each of a call's steps again alone where
 // the storage asks, kernel/page-files.ts), so that what is done stays done. Nothing is ever written over: a name taken
-// becomes "name (2)".
+// becomes "name (2)". Whether a name is taken is the box's to say, as the thing is made (a file made new, a rename that
+// replaces nothing: EEXIST), not a listing's, which may be cut short or out of date.
 
 import { CHUNK, codeOf, dirOf, join, nameOf, within, type FileEntry, type Files } from './client.ts';
 import { badName, freeName } from './open.ts';
@@ -21,6 +22,18 @@ export interface Incoming {
   file?: () => Promise<Blob>;
   /** A folder's own files and folders. */
   children?: () => Promise<Incoming[]>;
+}
+
+/**
+ * One thing a copy or an upload makes: a directory, or a file (a copy's from `from`, an upload's of `file`'s bytes),
+ * named `name` in the directory step `up` made (-1: in the destination itself, where its name may be taken).
+ */
+interface Step {
+  up: number;
+  name: string;
+  dir: boolean;
+  from?: string;
+  file?: () => Promise<Blob>;
 }
 
 export interface Task {
@@ -73,8 +86,8 @@ export class Clip {
 
 /** Thrown to end a task that was stopped. */
 const STOPPED = Symbol('stopped');
-/** How many names a new file tries where the one it was given is taken meanwhile. */
-const TRIES = 20;
+/** How many names are tried for one thing where each is taken (those a listing did not say: it is cut short, or they came meanwhile). */
+const TRIES = 100;
 /** The most bytes of a file one call copies: a larger file goes in as many pieces, its progress told and a stop heeded between two. */
 export const PIECE = 8 << 20;
 
@@ -142,23 +155,67 @@ export class Ops {
     return t;
   }
 
-  /** The names directory `dir` has now. */
+  /** The names directory `dir` has, as far as one listing says: which to try first, no more (fresh()). */
   private async names(dir: string): Promise<Set<string>> {
     return new Set((await this.files.list(dir)).map((e) => e.name));
   }
 
-  /** The tree at `from` as it goes to `to`: itself, then all it holds, directories before what is in them. */
-  private async plan(from: string, to: string, tree: boolean, out: { from: string; to: string; dir: boolean }[], check: () => void): Promise<void> {
+  /**
+   * Makes something in `dir` by a name that is free there: `name`, or where that is taken "name (2)", "name (3)", …
+   * (before a file's extension; `tree`: a directory's whole name). `make` makes it at the path it is given, or throws
+   * EEXIST: the name is taken, and the next is tried. `taken`: the names known to be taken (it learns those found so).
+   * The path it was made at.
+   */
+  private async fresh(dir: string, name: string, tree: boolean, taken: Set<string>, make: (path: string) => Promise<void>): Promise<string> {
+    for (let tries = 1; ; tries++) {
+      const free = freeName(name, taken, tree);
+      taken.add(free);
+      try {
+        await make(join(dir, free));
+        return join(dir, free);
+      } catch (err) {
+        if (codeOf(err) === 'EEXIST' && tries < TRIES) continue;
+        // Not made, and not for its name: the name is as free as it was.
+        if (codeOf(err) !== 'EEXIST') taken.delete(free);
+        throw err;
+      }
+    }
+  }
+
+  /** The tree at `from` as steps: itself (in what step `up` makes), then all it holds, directories before what is in them. */
+  private async plan(from: string, tree: boolean, up: number, out: Step[], check: () => void): Promise<void> {
     check();
-    out.push({ from, to, dir: tree });
+    const at = out.push({ up, name: nameOf(from), dir: tree, from }) - 1;
     if (!tree) return;
-    for (const e of await this.files.list(from)) await this.plan(join(from, e.name), join(to, e.name), e.type === 'directory', out, check);
+    for (const e of await this.files.list(from)) await this.plan(join(from, e.name), e.type === 'directory', at, out, check);
+  }
+
+  /**
+   * Makes what `steps` say, in order, in directory `dest`: those of `dest` itself by free names (`taken`: its names as
+   * far as known), the others in the directories their steps made. `file` makes a step's file at a path (EEXIST where
+   * the name is taken).
+   */
+  private async carry(t: Task, check: () => void, dest: string, taken: Set<string>, steps: Step[], file: (step: Step, to: string) => Promise<void>): Promise<void> {
+    t.total = steps.length;
+    this.tell(t);
+    const made: string[] = [];
+    for (const [i, step] of steps.entries()) {
+      check();
+      t.current = step.name;
+      t.part = 0;
+      this.tell(t);
+      const make = (to: string): Promise<void> => (step.dir ? this.files.mkdir(to) : file(step, to));
+      if (step.up < 0) t.made.push((made[i] = await this.fresh(dest, step.name, step.dir, taken, make)));
+      else await make((made[i] = join(made[step.up], step.name)));
+      t.done++;
+    }
+    t.part = 0;
   }
 
   /**
    * Copies or moves `sources` into directory `dest`, each under its name, or a free one where that is taken (a copy
-   * beside itself: "a (2).txt"). A move within one file system is a rename; across two, a copy and then the removal of
-   * what was copied. A directory does not go into itself (EINVAL).
+   * beside itself: "a (2).txt"). A move within one file system is a rename, which replaces nothing; across two, a copy
+   * and then the removal of what was copied. A directory does not go into itself (EINVAL).
    */
   transfer(sources: Source[], dest: string, how: 'copy' | 'move'): Task {
     const touched = new Set([dest]);
@@ -166,40 +223,25 @@ export class Ops {
       for (const s of sources) if (s.tree && within(dest, s.path)) throw failure('EINVAL', `${dest} is inside ${s.path}`);
       const taken = await this.names(dest);
       // What a move cannot rename is copied (planned first, so that the count is there before the first file).
-      const copies: { source: Source; to: string }[] = [];
+      const copied: Source[] = [];
+      const steps: Step[] = [];
       for (const s of sources) {
         check();
         if (how === 'move' && dirOf(s.path) === dest) continue;
-        const to = join(dest, freeName(nameOf(s.path), taken, s.tree));
-        taken.add(nameOf(to));
         if (how === 'move') {
           touched.add(dirOf(s.path));
           try {
-            await this.files.rename(s.path, to);
-            t.made.push(to);
+            t.made.push(await this.fresh(dest, nameOf(s.path), s.tree, taken, (to) => this.files.rename(s.path, to)));
             continue;
           } catch (err) {
             if (codeOf(err) !== 'EXDEV') throw err;
           }
         }
-        copies.push({ source: s, to });
+        copied.push(s);
+        await this.plan(s.path, s.tree, -1, steps, check);
       }
-      const steps: { from: string; to: string; dir: boolean }[] = [];
-      for (const c of copies) await this.plan(c.source.path, c.to, c.source.tree, steps, check);
-      t.total = steps.length;
-      this.tell(t);
-      for (const step of steps) {
-        check();
-        t.current = nameOf(step.from);
-        t.part = 0;
-        this.tell(t);
-        if (step.dir) await this.files.mkdir(step.to);
-        else await this.copyFile(step.from, step.to, t, check);
-        if (dirOf(step.to) === dest) t.made.push(step.to);
-        t.done++;
-      }
-      t.part = 0;
-      if (how === 'move') for (const c of copies) await this.files.remove(c.source.path);
+      await this.carry(t, check, dest, taken, steps, (step, to) => this.copyFile(step.from!, to, t, check));
+      if (how === 'move') for (const s of copied) await this.files.remove(s.path);
     });
   }
 
@@ -240,68 +282,40 @@ export class Ops {
 
   /**
    * Puts `incoming` (files and folders from outside the box) into directory `dest`: each a new file or folder, never over
-   * one there (a free name where its own is taken); a folder with all it holds. Stopped in the middle of a file, what
-   * was written of that file goes.
+   * one there (a free name where its own is taken); a folder with all it holds. Stopped or failed in the middle of a
+   * file, what was written of that file goes.
    */
   upload(incoming: Incoming[], dest: string): Task {
     return this.run('upload', incoming[0]?.name ?? '', incoming.length, dest, new Set([dest]), async (t, check) => {
       const taken = await this.names(dest);
-      const steps: { to: string; top: boolean; file?: () => Promise<Blob> }[] = [];
-      const walk = async (list: Incoming[], dir: string, top: boolean): Promise<void> => {
+      const steps: Step[] = [];
+      const walk = async (list: Incoming[], up: number): Promise<void> => {
         for (const i of list) {
           check();
-          const bad = badName(i.name);
-          if (bad) throw failure('EINVAL', `not a file name: ${JSON.stringify(i.name.slice(0, 80))}`);
-          const name = top ? freeName(i.name, taken, !i.file) : i.name;
-          if (top) taken.add(name);
-          const to = join(dir, name);
-          steps.push({ to, top, file: i.file });
-          if (!i.file) await walk((await i.children?.()) ?? [], to, false);
+          if (badName(i.name)) throw failure('EINVAL', `not a file name: ${JSON.stringify(i.name.slice(0, 80))}`);
+          const at = steps.push({ up, name: i.name, dir: !i.file, file: i.file }) - 1;
+          if (!i.file) await walk((await i.children?.()) ?? [], at);
         }
       };
-      await walk(incoming, dest, true);
-      t.total = steps.length;
-      this.tell(t);
-      for (const step of steps) {
-        check();
-        t.current = nameOf(step.to);
-        t.part = 0;
-        this.tell(t);
-        let to = step.to;
-        if (!step.file) await this.files.mkdir(to);
-        else to = await this.writeNew(to, await step.file(), step.top ? taken : null, t, check);
-        if (step.top) t.made.push(to);
-        t.done++;
-      }
-      t.part = 0;
+      await walk(incoming, -1);
+      await this.carry(t, check, dest, taken, steps, async (step, to) => this.writeNew(to, await step.file!(), t, check));
     });
   }
 
-  /**
-   * Writes `blob` as new file `path`, a piece at a time: where the name is taken meanwhile (EEXIST) and `taken` is given,
-   * as another free name of its directory, read again. Its path. Stopped: what it made of it is removed.
-   */
-  private async writeNew(path: string, blob: Blob, taken: Set<string> | null, t: Task, check: () => void): Promise<string> {
-    for (let tries = 1; ; tries++) {
-      let made = false;
-      try {
-        for (let at = 0; at === 0 || at < blob.size; at += CHUNK) {
-          check();
-          await this.files.write(path, new Uint8Array(await blob.slice(at, at + CHUNK).arrayBuffer()), at === 0 ? 'new' : 'append');
-          made = true;
-          t.part = blob.size ? Math.min(1, (at + CHUNK) / blob.size) : 1;
-          if (blob.size > CHUNK) this.tell(t);
-        }
-        return path;
-      } catch (err) {
-        if (err === STOPPED && made) await this.files.remove(path).catch(() => {});
-        if (err === STOPPED || made || !taken || codeOf(err) !== 'EEXIST' || tries >= TRIES) throw err;
-        const dir = dirOf(path);
-        for (const n of await this.names(dir)) taken.add(n);
-        const name = freeName(nameOf(path), taken);
-        taken.add(name);
-        path = join(dir, name);
+  /** Writes `blob` as new file `path` (EEXIST where anything is there), a piece at a time. Stopped or failed after the first, what was written goes. */
+  private async writeNew(path: string, blob: Blob, t: Task, check: () => void): Promise<void> {
+    let made = false;
+    try {
+      for (let at = 0; at === 0 || at < blob.size; at += CHUNK) {
+        check();
+        await this.files.write(path, new Uint8Array(await blob.slice(at, at + CHUNK).arrayBuffer()), at === 0 ? 'new' : 'append');
+        made = true;
+        t.part = blob.size ? Math.min(1, (at + CHUNK) / blob.size) : 1;
+        if (blob.size > CHUNK) this.tell(t);
       }
+    } catch (err) {
+      if (made) await this.files.remove(path).catch(() => {});
+      throw err;
     }
   }
 
@@ -337,39 +351,24 @@ export class Ops {
 
   /** A new directory in `dir` named `name`, or by a free name made of it: its path. */
   async mkdir(dir: string, name: string): Promise<string> {
-    for (let tries = 1; ; tries++) {
-      const path = join(dir, freeName(name, await this.names(dir), true));
-      try {
-        await this.files.mkdir(path);
-        this.changed([dir]);
-        return path;
-      } catch (err) {
-        if (codeOf(err) !== 'EEXIST' || tries >= TRIES) throw err;
-      }
-    }
+    const path = await this.fresh(dir, name, true, await this.names(dir), (to) => this.files.mkdir(to));
+    this.changed([dir]);
+    return path;
   }
 
   /** A new empty file in `dir` named `name`, or by a free name made of it: its path. */
   async create(dir: string, name: string): Promise<string> {
-    for (let tries = 1; ; tries++) {
-      const path = join(dir, freeName(name, await this.names(dir)));
-      try {
-        await this.files.write(path, new Uint8Array(0), 'new');
-        this.changed([dir]);
-        return path;
-      } catch (err) {
-        if (codeOf(err) !== 'EEXIST' || tries >= TRIES) throw err;
-      }
-    }
+    const path = await this.fresh(dir, name, false, await this.names(dir), (to) => this.files.write(to, new Uint8Array(0), 'new'));
+    this.changed([dir]);
+    return path;
   }
 
-  /** Gives `path` the name `name` in its directory: the new path. EEXIST where the directory has that name (nothing is replaced). */
+  /** Gives `path` the name `name` in its directory: the new path. EEXIST where the directory has that name (nothing is replaced: the box says so as it renames). */
   async rename(path: string, name: string): Promise<string> {
     const dir = dirOf(path);
     const to = join(dir, name);
     if (to === path) return path;
     if (badName(name)) throw failure('EINVAL', `not a file name: ${JSON.stringify(name.slice(0, 80))}`);
-    if ((await this.names(dir)).has(name)) throw failure('EEXIST', `${to} is there already`);
     await this.files.rename(path, to);
     this.changed([dir]);
     return to;

@@ -363,6 +363,46 @@ describe("the desktop's files (display calls files, places, watchFiles, openFile
     }
   });
 
+  /** The files as the display's call gives them, `page` entries a listing: a directory of more is one a listing does not say all of. */
+  const paged = (page: number): ReturnType<typeof boxFiles> => boxFiles((op, ...args) => call(op, ...args), page);
+
+  // Found in review (11-28), in a directory of more entries than one listing gives (10 000; 4 here): a file moved in
+  // under a name the listing did not show replaced the one there, a rename onto such a name removed a file, and a copy
+  // of one failed whole (EEXIST).
+  it('a directory of more than one listing gives: what is moved, copied or dropped in gets a free name, a rename onto a name there is refused; nothing is written over', async () => {
+    await attach();
+    try {
+      const names = Array.from({ length: 10 }, (_, i) => `f${i}`);
+      await box.createDirectory('/root/over/in', { recursive: true });
+      await box.createDirectory('/root/over/from');
+      for (const n of names) await box.writeFile(`/root/over/in/${n}`, `old ${n}`);
+      for (const n of ['f7', 'f8', 'f9']) await box.writeFile(`/root/over/from/${n}`, `new ${n}`);
+      await box.writeFile('/mnt/open/f9', 'from the mount');
+      const few = paged(4);
+      assert.deepEqual((await few.list('/root/over/in')).map((e) => e.name), ['f0', 'f1', 'f2', 'f3']);
+      const ops = new Ops(few, () => {});
+      // Moved in, within one file system (a rename) and from another (a copy and the removal); copied in; dropped in.
+      let t = await ended(ops.transfer([{ path: '/root/over/from/f8', tree: false }], '/root/over/in', 'move'));
+      assert.deepEqual([t.state, t.error, t.made], ['done', undefined, ['/root/over/in/f8 (2)']]);
+      t = await ended(ops.transfer([{ path: '/mnt/open/f9', tree: false }], '/root/over/in', 'move'));
+      assert.deepEqual([t.state, t.error, t.made], ['done', undefined, ['/root/over/in/f9 (2)']]);
+      t = await ended(ops.transfer([{ path: '/root/over/from/f9', tree: false }], '/root/over/in', 'copy'));
+      assert.deepEqual([t.state, t.error, t.made], ['done', undefined, ['/root/over/in/f9 (3)']]);
+      t = await ended(ops.upload([{ name: 'f7', file: async () => new Blob(['dropped']) }], '/root/over/in'));
+      assert.deepEqual([t.state, t.error, t.made], ['done', undefined, ['/root/over/in/f7 (2)']]);
+      assert.deepEqual([await ops.mkdir('/root/over/in', 'f6'), await ops.create('/root/over/in', 'f5')], ['/root/over/in/f6 (2)', '/root/over/in/f5 (2)']);
+      // Renamed onto a name there: refused, and both files are as they were.
+      await assert.rejects(ops.rename('/root/over/in/f0', 'f9'), code('EEXIST'));
+      assert.deepEqual(await tree('/root/over/in'), [
+        ...names.slice(0, 5).map((n) => `${n} old ${n}`), 'f5 old f5', 'f5 (2) ', 'f6 old f6', 'f6 (2)/', 'f7 old f7', 'f7 (2) dropped', 'f8 old f8', 'f8 (2) new f8', 'f9 old f9', 'f9 (2) from the mount', 'f9 (3) new f9',
+      ]);
+      assert.deepEqual((await files.list('/root/over/from')).map((e) => e.name), ['f7', 'f9'], 'what was moved is gone from where it was, what was copied is not');
+      await assert.rejects(files.stat('/mnt/open/f9'), code('ENOENT'));
+    } finally {
+      await detach();
+    }
+  });
+
   it('a directory of 5000 entries on a mount lists whole, with a Restart at every check; one of more than 10 000 is cut at 10 000', async () => {
     await attach();
     const disk = mkdtempSync(join(tmpdir(), 'h5box-shellfiles-many-'));

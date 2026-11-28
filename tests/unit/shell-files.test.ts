@@ -405,6 +405,40 @@ describe("the desktop's files: the operations (files/ops.ts)", () => {
     await slow.over;
   });
 
+  it('in a directory of more than one listing gives, a name is taken when the box says so: a move, a copy, an upload and new things get free names, a rename is refused; nothing is written over', async () => {
+    // Three entries a listing: z.txt, "z (2).txt" and zdir are beyond what one says of /d.
+    const tree = {
+      '/d': null, '/d/a': '1', '/d/b': '2', '/d/c': '3', '/d/z.txt': 'kept', '/d/z (2).txt': 'kept 2', '/d/zdir': null, '/d/zdir/in': 'in',
+      '/d/src': null, '/d/src/z.txt': 'moved', '/d/src/zdir': null, '/d/src/zdir/own': 'own',
+      '/e': null, '/e/z.txt': 'copied', '/e/zdir': null, '/e/zdir/sub': null, '/e/zdir/sub/deep': 'deep',
+    };
+    const s = setup(tree, 3);
+    assert.deepEqual((await s.files.list('/d')).map((e) => e.name), ['a', 'b', 'c']);
+    // Within one file system: renames, which replace nothing.
+    let t = await ended(s.ops.transfer([{ path: '/d/src/z.txt', tree: false }, { path: '/d/src/zdir', tree: true }], '/d', 'move'));
+    assert.deepEqual([t.state, t.error, t.made], ['done', undefined, ['/d/z (3).txt', '/d/zdir (2)']]);
+    // From another: copies, each made new; a directory's own files follow it to its free name. A move the same, then the removal.
+    t = await ended(s.ops.transfer([{ path: '/e/z.txt', tree: false }, { path: '/e/zdir', tree: true }], '/d', 'copy'));
+    assert.deepEqual([t.state, t.error, t.made], ['done', undefined, ['/d/z (4).txt', '/d/zdir (3)']]);
+    t = await ended(s.ops.transfer([{ path: '/e/z.txt', tree: false }], '/d', 'move'));
+    assert.deepEqual([t.state, t.error, t.made, s.nodes.has('/e/z.txt')], ['done', undefined, ['/d/z (5).txt'], false]);
+    // From outside the box, and new things.
+    t = await ended(s.ops.upload([{ name: 'z.txt', file: async () => new Blob(['up']) }, { name: 'zdir', children: async () => [{ name: 'child', file: async () => new Blob(['c']) }] }], '/d'));
+    assert.deepEqual([t.state, t.error, t.made], ['done', undefined, ['/d/z (6).txt', '/d/zdir (4)']]);
+    assert.deepEqual([await s.ops.mkdir('/d', 'zdir'), await s.ops.create('/d', 'z.txt')], ['/d/zdir (5)', '/d/z (7).txt']);
+    // A rename onto a name that is taken: refused, both as they were.
+    await assert.rejects(s.ops.rename('/d/a', 'z.txt'), /^Error: EEXIST/);
+    await assert.rejects(s.ops.rename('/d/zdir', 'z.txt'), /^Error: EEXIST/);
+    assert.deepEqual(s.all().filter((p) => p.startsWith('/d/') && p !== '/d/'), [
+      '/d/a 1', '/d/b 2', '/d/c 3', '/d/src/', '/d/z (2).txt kept 2', '/d/z (3).txt moved', '/d/z (4).txt copied', '/d/z (5).txt copied', '/d/z (6).txt up', '/d/z (7).txt ', '/d/z.txt kept',
+      '/d/zdir (2)/', '/d/zdir (2)/own own', '/d/zdir (3)/', '/d/zdir (3)/sub/', '/d/zdir (3)/sub/deep deep', '/d/zdir (4)/', '/d/zdir (4)/child c', '/d/zdir (5)/', '/d/zdir/', '/d/zdir/in in',
+    ]);
+    // A name whose every number is taken, as far as it tries: EEXIST, nothing made.
+    const full = setup({ '/d': null, '/e': null, '/e/n': 'x', ...Object.fromEntries(['n', ...Array.from({ length: 120 }, (_, i) => `n (${i + 2})`)].map((n) => [`/d/${n}`, 'taken'])) }, 3);
+    t = await ended(full.ops.transfer([{ path: '/e/n', tree: false }], '/d', 'copy'));
+    assert.deepEqual([t.state, t.code, t.made, full.log], ['failed', 'EEXIST', [], []]);
+  });
+
   it('copies a large file a piece at a time: the task says how far it is; stopped or failed between two, what was made of it goes', async () => {
     const big = 'x'.repeat(25);
     const tree = { '/a': null, '/a/big.bin': big, '/a/small.txt': 'abc', '/a/exact.bin': 'y'.repeat(20), '/a/link': { link: 'big.bin' }, '/b': null };
