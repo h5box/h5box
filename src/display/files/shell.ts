@@ -517,12 +517,14 @@ export function createFileShell(h: FileShellHost): FileShell {
     c.el.classList.toggle('failed', t.state === 'failed');
     // Of several, how many it was done with when it ended early: the rest are as they were.
     const partly = t.count > 1 && t.state !== 'done' ? fill(words.partly, { n: t.finished, left: t.count - t.finished }) : '';
+    // A directory it was in the middle of: whole where it was, and where the part of it that was copied is.
+    const unfinished = t.unfinished ? fill(words.unfinished, { name: nameOf(t.unfinished.from), dir: t.unfinished.path, n: t.unfinished.items }) : '';
     if (t.state === 'failed') {
       c.title.textContent = fill(words.could[t.kind], { dir });
       // In the desktop's words where it has them, with the errno; the kernel's own where they say more than that. What
       // a copy or a move is refused as not valid: a directory into itself, or into what it holds.
       const known = t.code === 'EINVAL' && (t.kind === 'copy' || t.kind === 'move') ? words.intoItself : why(t.code);
-      c.note.textContent = [partly, known ? `${known} (${t.error !== t.code && t.error ? t.error : t.code})` : (t.error ?? '')].filter(Boolean).join(' ');
+      c.note.textContent = [partly, unfinished, known ? `${known} (${t.error !== t.code && t.error ? t.error : t.code})` : (t.error ?? '')].filter(Boolean).join(' ');
       c.el.setAttribute('role', 'alert');
       // In sight for a while, then kept behind the tray's button (the oldest of too many kept go).
       const failed = c;
@@ -535,7 +537,7 @@ export function createFileShell(h: FileShellHost): FileShell {
       }, TASK_FAILED_MS);
       stack();
     } else {
-      c.note.textContent = [t.state === 'done' ? words.done : words.stopped, partly].filter(Boolean).join(' ');
+      c.note.textContent = [t.state === 'done' ? words.done : words.stopped, partly, unfinished].filter(Boolean).join(' ');
       setTimeout(() => ops.dismiss(t), c.shown ? TASK_DONE_MS : 0);
     }
     // What a move could not take away from where it was: said, however short the task was.

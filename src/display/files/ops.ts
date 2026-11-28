@@ -59,6 +59,12 @@ export interface Task {
   readonly made: string[];
   /** What a move copied and left where it was, by path: nothing can be removed there (a read-only file system, a mount that needs a grant). */
   readonly kept: string[];
+  /**
+   * Where it failed or was stopped in the middle of a directory: what it was taking (`from`, still whole where it was),
+   * and the directory it made of it (`path`), which holds the `items` copied so far. It is left there (not removed: a
+   * removal that goes wrong would be worse than a copy to throw away), and said.
+   */
+  unfinished?: { from: string; path: string; items: number };
   /** Stops it before the next file (what is done stays). */
   stop(): void;
   /** Resolves once it is over, however it went. */
@@ -221,18 +227,23 @@ export class Ops {
     const stamps: (Stamp | void)[] = [];
     let first = 0;
     for (const [i, step] of steps.entries()) {
-      check();
-      t.current = step.name;
-      t.part = 0;
-      this.tell(t);
-      const make = async (to: string): Promise<void> => {
-        if (step.dir) await this.files.mkdir(to);
-        else stamps[i] = await file(step, to);
-      };
-      if (step.up < 0) {
-        first = i;
-        t.made.push((made[i] = await this.fresh(dest, step.name, step.dir, taken, make)));
-      } else await make((made[i] = join(made[step.up], step.name)));
+      try {
+        check();
+        t.current = step.name;
+        t.part = 0;
+        this.tell(t);
+        const make = async (to: string): Promise<void> => {
+          if (step.dir) await this.files.mkdir(to);
+          else stamps[i] = await file(step, to);
+        };
+        if (step.up < 0) {
+          first = i;
+          t.made.push((made[i] = await this.fresh(dest, step.name, step.dir, taken, make)));
+        } else await make((made[i] = join(made[step.up], step.name)));
+      } catch (err) {
+        if (step.up >= 0) t.unfinished = { from: steps[first].from ?? steps[first].name, path: made[first], items: i - first - 1 };
+        throw err;
+      }
       t.done++;
       t.part = 0;
       if ((steps[i + 1]?.up ?? -1) < 0) {

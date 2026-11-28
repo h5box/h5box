@@ -11,8 +11,9 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import { boxFiles, type FileEntry } from '../../src/display/files/client.ts';
+import { boxFiles, nameOf, type FileEntry } from '../../src/display/files/client.ts';
 import { Ops, type Incoming, type Task } from '../../src/display/files/ops.ts';
+import { fileWords, fill as fillWords } from '../../src/display/files/words.ts';
 import type { FilePlace } from '../../src/display/host.ts';
 import type { ToPage } from '../../src/display/screen.ts';
 import { displayCall } from '../../src/kernel/display.ts';
@@ -465,6 +466,10 @@ describe("the desktop's files (display calls files, places, watchFiles, openFile
       assert.deepEqual([t.state, t.code], ['failed', 'EINVAL']);
       assert.deepEqual((await tree('/root/stays')).sort(), [...whole, 'f5\\x refused'].sort());
       assert.ok(readdirSync(join(disk, 'stays')).length < 11, 'what was copied before it stays, and is not all');
+      // Said: the source is whole, and where the unfinished copy is, with how much of it there is (left, not removed).
+      assert.deepEqual(t.unfinished, { from: '/root/stays', path: '/mnt/open/stays', items: walk(join(disk, 'stays')).length });
+      const said = (lang: string): string => fillWords(fileWords(lang).unfinished, { name: nameOf(t.unfinished!.from), dir: t.unfinished!.path, n: t.unfinished!.items });
+      assert.deepEqual([said('zh'), said('en')], ['“stays”原样留在原处；/mnt/open/stays 里是没做完的一份（已复制 6 项）。', '“stays” is whole where it was; /mnt/open/stays holds an unfinished copy of it (6 items copied).']);
     } finally {
       await detach();
     }
