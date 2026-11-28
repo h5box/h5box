@@ -1146,7 +1146,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await call(p, 'close', second.id);
     await click(p, s.launcher);
     s = await shows(p, frame, "the launcher's menu", (x) => x.launcherMenu.length > 0);
-    assert.deepEqual(s.launcherMenu.map((m) => m.text), ['File Explorer', 'Sheets', 'Term'], 'the file explorer, then the applications in the menus');
+    assert.deepEqual(s.launcherMenu.map((m) => m.text), ['File Explorer', 'Task Manager', 'Sheets', 'Term'], 'the file explorer and the task manager, then the applications in the menus');
     await click(p, s.launcherMenu[0]);
     const third = await until(p, "another by the launcher's entry", async () => (await windows(p)).find((x) => x.kind === 'files' && x.id !== fid && x.id !== second.id));
     await call(p, 'close', third.id);

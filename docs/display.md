@@ -164,12 +164,13 @@ await box.display.attach(el, { web: { links: ({ app, port }) => port === 8123 } 
 - **通知**：`onWindows()` 由内核的事件（`ServiceEvent` 的 `windows`）送来，只在有人订阅时发；合成器在一个任务结束时比较 `windows()`
   的 JSON，变了才发。frame 模式下事件照常到嵌入页。
 - **页面自己的窗口**（[desktop.md](desktop.md)“网页窗口”“文件窗口”）：同一个栈（`stack`）里也有没有客户的窗口，内容由页面放进合成器给的窗口
-  元素里：`kind: 'web'`（一个 iframe）与 `kind: 'files'`（外壳的文件视图，带 `path`：它显示的目录），一共至多 16 个。叠放、激活、`update()`、
+  元素里：`kind: 'web'`（一个 iframe）、`kind: 'files'`（外壳的文件视图，带 `path`：它显示的目录）与 `kind: 'tasks'`（外壳的任务管理器，
+  只有一个），一共至多 16 个。叠放、激活、`update()`、
   `close()`、最小化最大化全屏照上面的做，只是当即生效；它有键盘时没有客户有（`setFocus(null)`，原来的客户收到 `leave`）。截图里是占位。
   输入路径（`feed`、`check`、`under`、`setFocus` 等）没改，它们经 `windows` 只看客户的窗口；这种窗口框上的按下由页面先告诉合成器
   （`FromPage` 的 `press`，也算用户的输入），之后的拖动、缩放、双击最大化走同一套。文件窗口与桌面本身还会拿键盘：页面说 `keyboard`（给哪个
   文件窗口，或 null：给桌面，没有窗口有键盘），合成器抬起那个窗口、让原来的客户 `leave`，把新的布局告诉页面；文件窗口换了目录页面说 `files`
-  （`path` 与标题随之变）。
+  （`path` 与标题随之变）。任务管理器拿键盘同文件窗口；盒子的上限起作用时显示经这个端口告诉桌面（`limit`）。
 
 ## 子表面与光标
 

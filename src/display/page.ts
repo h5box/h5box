@@ -432,7 +432,7 @@ class PageScreen implements Screen {
       else if (ev.data.type === 'fullscreen') this.want('fullscreen', ev.data.on);
       else if (ev.data.type === 'field') this.field(ev.data.field);
       else if (ev.data.type === 'drag' && this.drops) this.drops.effect = ev.data.effect;
-      else if (ev.data.type === 'apps' || ev.data.type === 'launches' || ev.data.type === 'failed' || ev.data.type === 'files' || ev.data.type === 'places') this.desktop?.message(ev.data);
+      else if (ev.data.type === 'apps' || ev.data.type === 'launches' || ev.data.type === 'failed' || ev.data.type === 'files' || ev.data.type === 'places' || ev.data.type === 'limit') this.desktop?.message(ev.data);
       else if (ev.data.type === 'operator') this.operator(ev.data.operator);
     };
     this.output = this.measure();
@@ -1169,6 +1169,8 @@ class PageScreen implements Screen {
   async detach(): Promise<void> {
     if (this.gone) return;
     this.releaseAll();
+    // Ahead of the detach, on the same way: the desktop's may not be sent once it is done (a process still to be killed).
+    this.desktop?.detaching();
     try {
       await this.call('detach');
     } finally {

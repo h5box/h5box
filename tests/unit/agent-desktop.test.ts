@@ -231,6 +231,13 @@ describe('agent: the desktop tools', () => {
     assert.match(DESKTOP_TOOLS.find((t) => t.name === 'desktop_look')!.description, /built-in File Explorer .*blank block in screenshots.*use the file tools/);
   });
 
+  it("lists the desktop's task manager as the built-in Task Manager, which is the user's (its picture is a blank block)", async () => {
+    const { ops, state } = fakeDisplay();
+    state.windows.push(Object.assign(win(9, { title: 'Task Manager', appId: '', pid: 0, focused: false }), { kind: 'tasks' as const }));
+    const list = await runTool(new FakeKit(ops), 'desktop_look', { action: 'windows' });
+    assert.match(list.content, /\n- Task Manager window 9 "Task Manager" \(the desktop's built-in Task Manager, for the user: it lists the box's processes; a blank block in screenshots\): at \d+, \d+, \d+x\d+$/);
+  });
+
   it('knows keys by the names models write them', () => {
     assert.deepEqual(keyCodes('ctrl+shift+t'), ['ControlLeft', 'ShiftLeft', 'KeyT']);
     assert.deepEqual(keyCodes('Return'), ['Enter']);

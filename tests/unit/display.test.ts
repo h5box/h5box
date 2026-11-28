@@ -4525,7 +4525,7 @@ describe('display: file windows (docs/desktop.md 文件窗口)', () => {
     try {
       for (let i = 0; i < 8; i++) display.openFiles();
       for (let i = 0; i < 8; i++) await display.launch('notes.desktop');
-      assert.throws(() => display.openFiles(), errno(11, /16 web windows and file windows are open already/));
+      assert.throws(() => display.openFiles(), errno(11, /16 windows of the page's own .* are open already/));
       await assert.rejects(display.launch('notes.desktop'), errno(11));
       display.close(display.windowList().find((w) => w.kind === 'web')!.id);
       display.openFiles();
@@ -4655,5 +4655,65 @@ describe('display: file windows (docs/desktop.md 文件窗口)', () => {
       p.close();
       display.detach();
     }
+  });
+
+  describe('the task manager (docs/desktop.md 任务管理器)', () => {
+    it("opens only on a page with a desktop; one at most: again, the one there is raised with the keyboard; kind 'tasks'; a placeholder in pictures; gone with the page", async () => {
+      const { display, c, keyboard } = await setup();
+      assert.throws(() => display.openTasks(), errno(95, /no page with one/));
+      const p = desktop(display);
+      try {
+        assert.equal(display.openTasks('任务管理器'), 2);
+        const at = () => display.windowList().find((x) => x.id === 2)!;
+        assert.deepEqual(at(), { id: 2, title: '任务管理器', appId: '', x: 37, y: 67, width: 400, height: 234, focused: true, pid: 0, state: 'normal', decorated: true, resizable: true, kind: 'tasks' });
+        await until(() => layoutOf(p).length === 2, 'the layout with it');
+        const w = layoutOf(p)[1];
+        assert.deepEqual([w.tasks, w.files, w.web, w.surfaces], [true, undefined, undefined, []]);
+        // Again (from the launcher, the taskbar's menu): the same one, shown, on top, with the keyboard.
+        display.update(2, { state: 'minimized' });
+        display.update(1, { focused: true });
+        await tick();
+        c.events();
+        assert.equal(display.openTasks('任务管理器'), 2);
+        assert.deepEqual([at().state, at().focused, display.windowList().at(-1)!.id, display.windowList().filter((x) => x.kind === 'tasks').length], ['normal', true, 2, 1]);
+        await tick();
+        assert.deepEqual(names(c, keyboard), ['leave']);
+        // The keyboard given to it by the page (a press in it), as to a file window.
+        display.update(1, { focused: true });
+        await until(() => !at().focused, 'the client has the keyboard');
+        p.fromPage({ type: 'keyboard', window: 2 });
+        await until(() => at().focused, 'the page gave it the keyboard');
+        // Pictures: a placeholder; none of it alone.
+        assert.deepEqual(pixel(decodePng(await display.screenshot()), 300, 250), PLACEHOLDER);
+        await assert.rejects(display.screenshot({ window: 2 }), errno(95, /^window 2 is the task manager: its content is not in pictures$/));
+        p.close();
+        display.detach();
+        assert.deepEqual(display.windowList().map((x) => x.kind ?? 'wayland'), ['wayland']);
+      } finally {
+        p.close();
+        display.detach();
+      }
+    });
+
+    it("is one of the 16 of the page's own windows; the calls of its own are a desktop's; a limit of the box's is told to a desktop", async () => {
+      const { display } = await setup();
+      assert.throws(() => display.shellTasks(), errno(1, /no page with one/));
+      display.limit('memory');
+      const p = desktop(display);
+      try {
+        display.shellTasks();
+        for (let i = 0; i < 16; i++) display.openFiles();
+        assert.throws(() => display.openTasks(), errno(11, /16 windows of the page's own/));
+        display.close(display.windowList().find((w) => w.kind === 'files')!.id);
+        display.openTasks();
+        assert.throws(() => display.openFiles(), errno(11));
+        display.limit('memory');
+        await until(() => p.toPage.some((m) => m.type === 'limit'), 'the limit told');
+        assert.deepEqual(p.toPage.filter((m) => m.type === 'limit'), [{ type: 'limit', kind: 'memory' }]);
+      } finally {
+        p.close();
+        display.detach();
+      }
+    });
   });
 });
