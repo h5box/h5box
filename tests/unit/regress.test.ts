@@ -221,6 +221,7 @@ const CASES: Case[] = [
         'tests/integration/pack-dist.test.ts',
         'tests/integration/shell-files.test.ts',
         'tests/integration/shell-tasks.test.ts',
+        'tests/integration/shell-trash.test.ts',
         'tests/integration/wgpu-rs.test.ts',
         'tests/integration/wordcraft.test.ts',
       ],
