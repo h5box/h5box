@@ -124,7 +124,7 @@ npm run test:e2e
 
 `npm run build` 写出 `dist/`：`h5box.js`（`boot()` 与公共 API）、`agent.js`（`h5box/agent`）、`lite.js`（精简 box 的页面一侧，
 回退时才加载）、`kernel.worker.js`、`process.worker.js`、`lite.worker.js`、`portal.sw.js`、`portal.capture.js`（Portal 的文档截图时才载入，
-见 Portal 的“截图”）、`portal.app.js`（包的页面第一次调用 `window.h5box` 时才载入，见 [app-packages.md](app-packages.md)）、`apps/<id>/`（内置的应用包，现在是文件管理器）、`display.js`（显示，`box.display.enable()` 时内核 Worker 才载入，见 [display.md](display.md)）、`audio.js` 与 `audio.worklet.js`（声音，程序第一次放声时页面或 frame 的文档才载入，见 [audio.md](audio.md)）、`screen.js`、`shell.js`、`desktop.js`、`webwin.js`、`display.worker.js`、`gpu.worker.js`、`gpu.webgpu.js`（显示在页面一侧的部分与 GPU，用到时才载入，见 [display.md](display.md)）、`agent.desktop.js`（`h5box/agent` 的桌面工具，第一次用到时载入）、`frame.html` 与 `frame.js`（frame 模式的专用源上要放的就是这一目录），各带 `.map`。嵌入方把整个目录放在同一个路径下即可（Worker 与 SW 按 `h5box.js` 的地址找）。
+见 Portal 的“截图”）、`display.js`（显示，`box.display.enable()` 时内核 Worker 才载入，见 [display.md](display.md)）、`audio.js` 与 `audio.worklet.js`（声音，程序第一次放声时页面或 frame 的文档才载入，见 [audio.md](audio.md)）、`screen.js`、`shell.js`、`desktop.js`、`webwin.js`、`display.worker.js`、`gpu.worker.js`、`gpu.webgpu.js`（显示在页面一侧的部分与 GPU，用到时才载入，见 [display.md](display.md)）、`agent.desktop.js`（`h5box/agent` 的桌面工具，第一次用到时载入）、`frame.html` 与 `frame.js`（frame 模式的专用源上要放的就是这一目录），各带 `.map`。嵌入方把整个目录放在同一个路径下即可（Worker 与 SW 按 `h5box.js` 的地址找）。
 
 **发布件**（`npm run pack:dist`，`scripts/pack-dist.mjs`）：先清掉 `dist/` 重新构建，再把它打成 `release/h5box-dist-<版本>.tar.gz`
 （版本取 `package.json`），旁边写 `SHA256SUMS`；不改 CI、不发 release。
@@ -133,10 +133,8 @@ npm run test:e2e
 - `THIRD-PARTY-LICENSES.txt`：从各 `.map` 的 `sources` 认出打进去的 npm 包（另加 just-bash 自己的构建里带着的 re2js、ieee754，
   源码映射看不到它们），逐个写版本、许可、在哪些文件里，附上它安装时带的许可文件全文。现在是 `agent.js` 的 picomatch、ignore，
   `kernel.worker.js` 的 picomatch，`lite.worker.js` 的 just-bash（Apache-2.0）、re2js、ieee754、sprintf-js、diff、turndown，`portal.capture.js`
-  的 @zumer/snapdom（MIT），`apps/org.h5box.files/` 的 react、react-dom、scheduler、@cubone/react-file-manager 与它的构建里带着的
-  i18next、react-icons、react-collapsed、tiny-warning、@babel/runtime（都是 MIT；react-icons 里的图标各有许可，见 `NOTICE`）。这些
-  在 `NOTICE` 里原本只有名字、许可与版权行，许可全文以前不随产物走；打包时某个包没有许可文件，或 `NOTICE` 没提到它，就报错停下。
-  内置应用包另有自己的 `apps/<id>/LICENSES.txt`（构建时从 metafile 写，随包进镜像，`scripts/licenses.mjs` 与此共用）。
+  的 @zumer/snapdom（MIT）。这些在 `NOTICE` 里原本只有名字、许可与版权行，许可全文以前不随产物走；打包时某个包没有许可文件，或 `NOTICE`
+  没提到它，就报错停下（`scripts/licenses.mjs`）。
 - `MANIFEST.json`：`{ name: "h5box-dist", version, commit, files: [{ path, bytes, sha256 }] }`，`commit` 是打包时的提交，跟踪的文件
   有改动时带 `-dirty`（并在 stderr 警告）。
 - `SHA256SUMS`：第一行是包本身，其后是包里每个文件（`h5box-dist-<版本>/…`），即 `sha256sum` 的格式。下载后
@@ -170,16 +168,12 @@ npm run test:e2e
 
 **Service Worker 协议**（`src/portal/protocol.ts`、`sw.ts`）。SW 不再把请求广播给所有页面，而是先问“谁拥有 box X”（每个窗口一个 MessageChannel，拥有者回 `owner`，10 秒无人认领回 502；列出之后已经不在的窗口跳过，WebKit 往它发消息抛 `NotFoundError`），再在该通道上发 `fetch`。拥有者把响应体作为可转移的 `ReadableStream` 交回（不能转移流的浏览器退回整体字节），SW 再经一个 `highWaterMark: 0` 的中转流交给浏览器，背压和取消因此一路传到内核；`event.waitUntil` 让 SW 活到正文结束，请求的 `signal` 中止时 SW 发 `cancel`。
 
-**应用包的文件**（[app-packages.md](app-packages.md)“第 1 步怎样做的”）。一个 Portal 是盒的一个端口或一个包（`protocol.ts` 的 `Portal`，名字
-`<box>/<端口>` 或 `<box>/app/<id>`）：地址、垫片的属性、SW 记住的客户表（与它在 Cache 里的那份）、前端路由的前缀都按这一种形状，所以包的文档去了
-前缀之后，它的相对地址、绝对路径仍回到这个包。包的地址（`/__portal__/<box>/app/<id>/<路径>`）的 `fetch` 带 `app` 不带 `port`，拥有者不连端口，
-向显示要文件（`box.display` 的内部调用 `appFile`，按登记的结果找包、解析路径、定 `Content-Type`），回的仍是 `FetchReply`：头与整份正文（至多
-1 MiB），或文件在盒里的路径，由拥有者经内核的文件句柄（`open`、`read`、`close`）流出。之后加头、插垫片、转流同端口的响应。路由上没有门：同源的
-页面取得到，同端口的地址。包的页面里连自己的源、不带端口前缀的 WebSocket 当即失败（包没有服务器）。
+**Portal 的名字**（`protocol.ts` 的 `Portal`、`portalAt`、`portalName`）：`<box>/<端口>`，地址、垫片的属性、SW 记住的客户表（与它在 Cache 里的
+那份）、前端路由的前缀都按它。应用包的 `<box>/app/<id>` 删掉之后不再认：Cache 里记着这种名字的旧客户读回时丢掉，`/__portal__/<box>/app/…` 是站点自己的。
 
 **WebSocket**（`src/portal/websocket.ts`）。`BoxWebSocket` 在任意字节流上实现 RFC 6455 客户端和浏览器的 `WebSocket` 接口：握手（Sec-WebSocket-Key/Accept，SHA-1 用 `crypto.subtle`，子协议协商，拒绝未请求的扩展）、带掩码的帧、文本（严格 UTF-8）与二进制（`binaryType` blob/arraybuffer）、分片重组（中间可夹控制帧）、自动回 pong、关闭握手（关闭码与原因校验，服务器 5 秒不回应按 1006 处理）、`bufferedAmount`。不支持扩展（无压缩）。`box.webSocket(port, path, protocols, { headers })` 把它接在 `box.connect` 上。
 
-**WebSocket shim**（`src/portal/shim.ts`）。SW 看不到 WebSocket，所以它给经 Portal 导航得到的 HTML 文档（`mode: navigate` 且 `text/html`）在开头插入 `<script src="<SW 脚本自身>" data-h5box-portal="<box>/<端口>">`（包的文档是 `<box>/app/<id>`）：放在 BOM、空白、注释和 doctype 之后，不改变文档模式；同一个脚本在页面里运行时不注册 SW，而是替换 `window.WebSocket`，并让前端路由在根上（见下文“前端路由”）。同源 URL（即 Portal 文档自己的服务器，含 `/__portal__/<box>/<端口>/…` 形式和相对路径）改走 box：shim 把一个 MessagePort 发给 SW，SW 找到拥有者后把端口转交，拥有者打开 `box.connect` 并把 `readable`/`writable` 转移给文档，之后 SW 不再参与；握手带 `Origin` 和 `document.cookie`。其他 URL 交给浏览器原生的 WebSocket，`instanceof WebSocket` 对两者都成立。文档在用连接期间持有一个 Web Lock（名字随请求交给拥有者，拥有者也去申请它）：WebSocket 关闭或文档消失（iframe 被移除、导航离开）时浏览器释放锁，拥有者随即关闭连接。MessagePort 的关闭和 `pagehide` 都不可靠（实测 Chromium 里被移除的 iframe 的连接不会因此关闭），所以用锁。CSP 头里有 nonce 时插入的脚本带上同一个 nonce。
+**WebSocket shim**（`src/portal/shim.ts`）。SW 看不到 WebSocket，所以它给经 Portal 导航得到的 HTML 文档（`mode: navigate` 且 `text/html`）在开头插入 `<script src="<SW 脚本自身>" data-h5box-portal="<box>/<端口>">`：放在 BOM、空白、注释和 doctype 之后，不改变文档模式；同一个脚本在页面里运行时不注册 SW，而是替换 `window.WebSocket`，并让前端路由在根上（见下文“前端路由”）。同源 URL（即 Portal 文档自己的服务器，含 `/__portal__/<box>/<端口>/…` 形式和相对路径）改走 box：shim 把一个 MessagePort 发给 SW，SW 找到拥有者后把端口转交，拥有者打开 `box.connect` 并把 `readable`/`writable` 转移给文档，之后 SW 不再参与；握手带 `Origin` 和 `document.cookie`。其他 URL 交给浏览器原生的 WebSocket，`instanceof WebSocket` 对两者都成立。文档在用连接期间持有一个 Web Lock（名字随请求交给拥有者，拥有者也去申请它）：WebSocket 关闭或文档消失（iframe 被移除、导航离开）时浏览器释放锁，拥有者随即关闭连接。MessagePort 的关闭和 `pagehide` 都不可靠（实测 Chromium 里被移除的 iframe 的连接不会因此关闭），所以用锁。CSP 头里有 nonce 时插入的脚本带上同一个 nonce。
 
 shim 不覆盖的情况：文档创建的 Worker（里面仍是原生 WebSocket）；不是 HTML 的入口（SVG、PDF、经 `fetch` 取回再写入的 HTML、`srcdoc`、`about:blank` 和 `document.write` 出来的文档）；CSP 既不允许本源脚本也没有 nonce 的页面；在 shim 运行前保存了 `WebSocket` 引用的代码不存在（shim 是文档的第一个脚本）。HttpOnly cookie 和服务器经 Portal 设置的 cookie 不会出现在握手里（SW 构造的响应不能设置 cookie，这是 Portal 原有的限制）。
 
@@ -227,7 +221,7 @@ await box.enablePortals({
 **信任模型**：这条 CSP 是给写得不小心或被诱导（比如模型被提示注入）的预览页加的一道限制，挡住它常见的出网方式；它不是边界，存心绕过的页面绕得过去。核对过的事实与绕法（“实测”是浏览器步骤 `40-portal-csp`，三家都跑，停 SW 的一步只在 Chromium；其余是按规范与文档的判断）：
 
 - 预览页与 box 的 frame 同源（Portal 的 URL 在 frame 的源上），同一个嵌入页面下同一分区；不用 frame 时与嵌入页面同源。
-- 同源的窗口互相能脚本访问，访问到的窗口用它自己的策略：实测 frame 模式下预览页能访问同一 box 的别的预览页，访问不了 frame 页面（`frame.html` 带 DIP，在自己的 agent cluster 里，抛 `SecurityError`）；Firefox、WebKit 不支持 DIP，预览页能操纵 frame 页面（实测，`56-frame-reach.mjs`；经它调内核只剩 frame 自己的调用，见 [app-packages.md](app-packages.md)“安全”），借它的 `fetch` 就能去 frame 的策略放行的地方（网关、`connect`、fetch 网络的主机，即 box 本来能去的地方），也能借它重新注册 SW（frame 的 `worker-src` 放行 `portal.sw.js`）、换掉或去掉这条策略。不用 frame 时预览页能操纵嵌入页面本身（实测）。
+- 同源的窗口互相能脚本访问，访问到的窗口用它自己的策略：实测 frame 模式下预览页能访问同一 box 的别的预览页，访问不了 frame 页面（`frame.html` 带 DIP，在自己的 agent cluster 里，抛 `SecurityError`）；Firefox、WebKit 不支持 DIP，预览页能操纵 frame 页面（实测，`56-frame-reach.mjs`；经它调内核只剩 frame 自己的调用，见 [desktop.md](desktop.md)“网页窗口/安全”），借它的 `fetch` 就能去 frame 的策略放行的地方（网关、`connect`、fetch 网络的主机，即 box 本来能去的地方），也能借它重新注册 SW（frame 的 `worker-src` 放行 `portal.sw.js`）、换掉或去掉这条策略。不用 frame 时预览页能操纵嵌入页面本身（实测）。
 - 能读写这个源的 IndexedDB、Cache、localStorage，能 `navigator.serviceWorker.getRegistration()` 再 `unregister()`：这些不归 CSP 管。注销后新的导航都到 frame 的源的服务器，Portal 停摆（拒绝服务）。
 - 能注册 SW 的只有拥有者一侧：不用 frame 时是嵌入页面，用 frame 时是 frame 页面（它只认 `parent` 的 `FrameStart`，只按嵌入方的 `portals` 请求注册）；预览页被它自己的 `worker-src` 拦着（上表，三家实测）。SW 脚本的请求不经 SW，只能来自这个源的服务器（推荐的部署里那只有 h5box 的文件），所以预览页即使放行了也注册不了自己写的 SW，只能换 `portal.sw.js` 的 `?csp=`。“一个源一条策略、后注册的生效”因此只让拥有者一侧换策略；例外就是上一条说的：Firefox、WebKit 里预览页借 frame 页面，不用 frame 时借嵌入页面。
 - **我们这边堵上的**：冒充拥有者（预览页替一个自编的 box id 抢答 SW 的 `OwnerQuery`，再把自己导航到那个 box 的地址，拿到自己准备的同源文档；以前这个文档不带策略，能起 Worker、能向别的主机发请求，只靠自我导航，`frame-src 'none'`、`sandbox` 都挡不住）：策略由 SW 按注册加，谁答都带（实测：那个文档向别的主机的 `fetch` 被拦、Worker 起不来、注册 SW 被拦）；抢答真 box 的 id 也一样（同一个出口，没有单独测）。不带前缀、按 referrer 路由的导航带（实测）。SW 重启后（策略在注册里，实测）。注入别的头（校验）。服务器的头削弱或吞掉这条（排在最前、没有逗号与双引号；服务器的策略只能再收紧）。`frame.js` 旧于 `h5box.js`（回报不是 SW 说的即拒绝）。换策略的空档（正在服务的 SW 加等着接手的那个的，实测）。
@@ -528,7 +522,7 @@ WebAssembly 程序只能调用内核给它的导入。有两样东西不受这�
 
 - **握手**：`boot()` 建一个 `<iframe allow="cross-origin-isolated" sandbox="allow-scripts allow-same-origin allow-downloads" hidden>`。`frame.js` 一运行就向父窗口发 hello（并开始下载 `kernel.worker.js` 和 `process.worker.js`）；嵌入方核对 `event.source` 是这个 iframe、`event.origin` 是 frame 的源，再以 frame 的源为 targetOrigin 发 `FrameStart`：启动参数和两个 MessagePort。`frame.js` 运行后先自查共享内存（见下面的“没有共享内存时”），没有就什么也不下载，收到 `FrameStart` 当即经内核端口回答，`boot()` 以 `EOPNOTSUPP` 拒绝。嵌入页面自己的 CSP 不放行 frame（`frame-src`，没有它时 `child-src`、`default-src`）：等待期间收到这个页面的 `securitypolicyviolation`（只算强制执行的策略，report-only 的不算；被拦的地址是 frame 的 URL 或它的源，各浏览器报的不同；事件是 composed 的，iframe 在 shadow root 里也收得到）就当即以 `EACCES` 拒绝，消息里是拦下它的那条指令连同取值（`EACCES: this page's Content-Security-Policy refuses the frame <URL>: its "frame-src 'self'" must allow <frame 的源>`），不必等 load。iframe 加载完 5 秒还没有 hello（错误页、被别的策略拦下、不是 `frame.html`）则 `boot()` 以 `ETIMEDOUT` 失败并说明需要的头；iframe 加进页面 20 秒既没有 `load` 也没有 hello（Firefox、WebKit 里被策略拦下的加载不触发 `load`，地址不通；浏览器没报上面的事件时）也以 `ETIMEDOUT` 失败，说明可能是哪些策略。iframe 都随之移除。
 - **内核端口**原样转交给内核 Worker（`BootMessage.port`）：调用、结果和事件直接在嵌入页面和内核 Worker 之间走，frame 的主线程不在数据通路上。`H5Box` 一行不改，只是 link 换成这个端口上的 `WorkerLink`。内核 Worker 在两个端口上都接受调用（frame 自己回答 SW、显示屏幕时也要调用），事件只发给嵌入方，启动结果两边都告诉。frame 那一条只接受 frame 一侧自己调的（`FRAME_CALLS`：Portal 的流与只读的文件，`display` 的屏幕操作与包的文件；流与文件只认它自己开的），别的 `EACCES`（`kernel/frame-gate.ts`；frame 一侧经由它推出的类型 `FrameKernel` 调，多调一个方法编不过）；`boot` 只认第一条。
-- **控制端口**上的请求：`portals`（为某个 box id 注册 SW 并回答它，可带它的 CSP）、`ping`（见下面的“frame 没了”；内核端口上也有 `ping`，由 box 的 Worker 回答）、`display`（[display.md](display.md)“页面上的屏幕”）、`persist`（`box.persistStorage()`：frame 的文档调 `navigator.storage.persist()`，见下面的“存储的持久授权”）和 `keyboard`（键盘去了嵌入方页面上的元素、或从那里进了 frame：[desktop.md](desktop.md)“网页窗口”）；frame 的回复只有成功与否和错误文本、`pong`，另有内核 Worker 报错时的 `failed`（同 Worker 的 `error` 事件）与 `keyboard`（`away` 是听到了；`taken` 是盒里的页面自己拿走了键盘，嵌入方把它还回去）。嵌入方不信任 frame 发来的任何东西：box 的页面与 frame 同源，能篡改 frame 页面，所以 Portal URL 由嵌入方按 frame 的 URL 自己算，`pong` 只当“还活着”。Firefox、WebKit 里盒里的页面碰得到 frame 的文档（实测）：经它调内核只剩 frame 自己的那些调用（上一条），但仍能冒充屏幕、给嵌入方发假的 `failed`、`keyboard`；能做到什么、仍剩下什么、给嵌入方的建议见 [app-packages.md](app-packages.md)“安全”。
+- **控制端口**上的请求：`portals`（为某个 box id 注册 SW 并回答它，可带它的 CSP）、`ping`（见下面的“frame 没了”；内核端口上也有 `ping`，由 box 的 Worker 回答）、`display`（[display.md](display.md)“页面上的屏幕”）、`persist`（`box.persistStorage()`：frame 的文档调 `navigator.storage.persist()`，见下面的“存储的持久授权”）和 `keyboard`（键盘去了嵌入方页面上的元素、或从那里进了 frame：[desktop.md](desktop.md)“网页窗口”）；frame 的回复只有成功与否和错误文本、`pong`，另有内核 Worker 报错时的 `failed`（同 Worker 的 `error` 事件）与 `keyboard`（`away` 是听到了；`taken` 是盒里的页面自己拿走了键盘，嵌入方把它还回去）。嵌入方不信任 frame 发来的任何东西：box 的页面与 frame 同源，能篡改 frame 页面，所以 Portal URL 由嵌入方按 frame 的 URL 自己算，`pong` 只当“还活着”。Firefox、WebKit 里盒里的页面碰得到 frame 的文档（实测）：经它调内核只剩 frame 自己的那些调用（上一条），但仍能冒充屏幕、给嵌入方发假的 `failed`、`keyboard`；能做到什么、仍剩下什么、给嵌入方的建议见 [desktop.md](desktop.md)“网页窗口/安全”。
 - **frame 没了**（`src/api/frame.ts` 的 `watchFrame`）：iframe 被摘出文档、被导航走或重新加载，frame 的渲染进程崩溃（box 里的 JS 程序吃光内存时会这样）或被浏览器结束（“浏览器差异”缺口 18）。判定之后 box 被关掉、内存里的状态全丢，所以宁可晚几秒发现，也不误杀一个还能用的 box。嵌入方从握手起（启动期间也算）每秒看一眼（`WATCH_MS`）：
   - iframe 不在文档里（`isConnected`）当即判定；此后发出的调用不出门、当即失败，不必等下一眼。
   - 同源的页面又发 hello（重新加载、iframe 在 DOM 里被挪动）当即判定。
@@ -572,7 +566,7 @@ object-src 'none'; base-uri 'none'; form-action 'none'
 - **嵌入方怎样放行**：`network.wisp` 自动加入（完整 URL，路径以 `/` 结尾按前缀匹配，令牌在路径里）；`boot({ frame: { url, connect: [...] } })` 再加：路径以 `/` 结尾放行它下面的一切，否则只放行这一个资源；只收 http(s) 和 ws(s)，`;`、`,`、`'` 百分号编码，没有查询和片段。注意 CSP 的协议匹配：`ws:` 的源也匹配同一主机的 `wss:`、`http:`、`https:`。
 - `'self'` 是 frame 的源本身：静态文件、Portal、镜像。所以 frame 的源上不能有别的东西。镜像由 frame 里的内核按 Range 读，放在 frame 的源上（推荐），或者列进 `connect` 并让服务器允许 CORS（`Range`、`If-None-Match` 要预检，`Content-Range` 要 `Access-Control-Expose-Headers`）；`installFiles()` 的 URL 同理。
 - **不覆盖**：
-  - **box 的程序经 Portal 交付的页面**。它是普通网页，不在这个策略下：能任意联网（文档的图片、脚本、导航、表单、WebRTC 本来就拦不住），与 frame 同源（同一分区），能读写这个源的存储、操纵 frame 页面（Firefox、WebKit，实测；Chromium 里 frame 页面带 DIP，实测访问不了；够得着什么见 [app-packages.md](app-packages.md)“安全”）。用户打开它是这样，嵌入方自动打开它也是这样：演示页把每个 Portal 预览在 iframe 里，所以 box 里的程序只要监听一个端口、给出一个页面，就能越过网络限制。要网络限制对 box 的程序也成立，嵌入方不要自动加载 Portal 页面；`enablePortals({ csp })` 能给这些页面加一条策略（见“Portal”的“嵌入方追加的 CSP”），挡得住写得不小心的页面，挡不住存心绕过的。它够不着嵌入方：跨源，DOM、存储、cookie 都隔开（浏览器测试验证）。
+  - **box 的程序经 Portal 交付的页面**。它是普通网页，不在这个策略下：能任意联网（文档的图片、脚本、导航、表单、WebRTC 本来就拦不住），与 frame 同源（同一分区），能读写这个源的存储、操纵 frame 页面（Firefox、WebKit，实测；Chromium 里 frame 页面带 DIP，实测访问不了；够得着什么见 [desktop.md](desktop.md)“网页窗口/安全”）。用户打开它是这样，嵌入方自动打开它也是这样：演示页把每个 Portal 预览在 iframe 里，所以 box 里的程序只要监听一个端口、给出一个页面，就能越过网络限制。要网络限制对 box 的程序也成立，嵌入方不要自动加载 Portal 页面；`enablePortals({ csp })` 能给这些页面加一条策略（见“Portal”的“嵌入方追加的 CSP”），挡得住写得不小心的页面，挡不住存心绕过的。它够不着嵌入方：跨源，DOM、存储、cookie 都隔开（浏览器测试验证）。
   - **网关**：box 的程序（JavaScript 的也一样）能直接连网关，用它的令牌，这与内核的网络等价；目的地由网关的策略把关。策略文本里有网关的 URL（含令牌），程序看得到。连网关的是 frame 里的内核，网关的 `--origin` 要写 frame 的源；连中继的是嵌入页面，中继的写嵌入方的源。
   - 中继的 WebSocket 在嵌入页面里，不受这个策略约束；访客只到达分享的端口。
   - 资源耗尽和侧信道：box 能让 frame 的进程忙死、耗尽内存或崩溃（JS 进程没有内存上限）；Spectre 类攻击由跨源隔离和站点隔离（frame 在另一个渲染进程里）缓解，不由 h5box 保证。
@@ -586,7 +580,7 @@ object-src 'none'; base-uri 'none'; form-action 'none'
 
 - `frame.html`：`Cross-Origin-Embedder-Policy: require-corp`、`Cross-Origin-Resource-Policy: cross-origin`（嵌入页面的 COEP 要求跨源嵌入的文档声明允许）、`Document-Isolation-Policy: isolate-and-require-corp`。DIP 的取值与 COEP 对应：`require-corp` 对 `isolate-and-require-corp`，`credentialless` 对 `isolate-and-credentialless`（两个都实测隔离）。只带 DIP 不带 COEP 的 frame 在不隔离的页面里也隔离，但隔离的页面（COEP）不加载它（实测无回音），所以 COEP 照发。建议再加 `Content-Security-Policy: frame-ancestors <嵌入方的源>`，限定谁能嵌入（只能用头，meta 不支持）。COOP 对 iframe 无效。
 - 嵌入页面：隔离（COOP + COEP）时两条路都通；不隔离时只有支持 DIP 的浏览器里通，别的浏览器里 `boot()` 当即以 `EOPNOTSUPP` 拒绝（嵌入方可以据此降级）。有 CSP 的话 `frame-src` 要放行 frame 的源（不放行时 `boot()` 当即以 `EACCES` 拒绝）；Permissions-Policy 禁 `cross-origin-isolated` 只挡得住第二条路。
-- iframe（`boot()` 自己建）：`allow="cross-origin-isolated"`：第二条路要它，这个权限默认只给同源的 frame，必须委派；第一条路不看它。`sandbox="allow-scripts allow-same-origin allow-downloads"`：frame 要它的源（存储、SW）和脚本，另放行下载，别的都不给（弹窗、导航顶层页面、表单）。放行下载意味着盒里的页面（应用包如文件管理器、网页窗口里的页面）能发起下载，不经用户手势也能下（Chromium 153 里实测，见 [status.md](status.md) 的已知限制）：这是项目所有者 11-27 定的取舍（不做开关）。对跨源的 frame，这两个标志合用并不能让它摘掉沙箱。
+- iframe（`boot()` 自己建）：`allow="cross-origin-isolated"`：第二条路要它，这个权限默认只给同源的 frame，必须委派；第一条路不看它。`sandbox="allow-scripts allow-same-origin allow-downloads"`：frame 要它的源（存储、SW）和脚本，另放行下载，别的都不给（弹窗、导航顶层页面、表单）。放行下载意味着盒里的页面（网页窗口里的页面）与外壳的文件窗口能发起下载，不经用户手势也能下（Chromium 153 里实测，见 [status.md](status.md) 的已知限制）：这是项目所有者 11-27 定的取舍（不做开关）。对跨源的 frame，这两个标志合用并不能让它摘掉沙箱。
 - **嵌入方按需开放的浏览器能力**：`boot({ frame: { url, allow: [...] } })`（`FrameOptions.allow`，类型 `FrameCapability[]`）。不给时 iframe 的两个属性与上一条逐字相同；给了时按下表加，次序固定（与给的次序无关，重复的只加一次）；不认识的名字（含 `undefined`、空位、不是数组）在建 iframe 之前以 `EINVAL` 拒绝，不默默忽略。映射是纯函数 `frameAttributes()`（`src/api/frame.ts`）。
 
   | 能力 | 加在哪里 | 开了之后谁用 |

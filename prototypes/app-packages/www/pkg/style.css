@@ -1,4 +1,0 @@
-body { color: rgb(1, 2, 3); font: 16px sans-serif; margin: 8px; background: #fff; }
-#scroller { height: 60px; overflow: auto; border: 1px solid #888; }
-#tall { height: 400px; }
-#drag { width: 80px; background: #ddd; }

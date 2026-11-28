@@ -444,7 +444,7 @@ kit.offersDesktop;                                       // true：options.deskt
 | | `screenshot`（`window` 可选） | 整个屏幕或一个窗口的图，随图给窗口清单（截图里没有窗口框） |
 | | `wait`（`until`：`appears`、`closes`、`changes`；`window`、`title`（包含，不分大小写）、`app_id`；`timeout_ms` 默认 10000、至多 60000） | 等窗口出现、关掉、变化，用 `onWindows()`，不反复截图 |
 | | `read_clipboard` | 剪贴板的文本 |
-| | `apps` | 能起的程序（`box.display.apps()` 里 `type` 是 `Application` 或 `Package`、不是 `noDisplay`、不是 `~/Desktop` 的启动器的）：id、名字、通用名、说明（盒里来的字一律加引号）、要不要终端；包那一行写明它开在网页窗口里 |
+| | `apps` | 能起的程序（`box.display.apps()` 里 `type` 是 `Application`、不是 `noDisplay`、不是 `~/Desktop` 的启动器的）：id、名字、通用名、说明（盒里来的字一律加引号）、要不要终端 |
 | `desktop_input` | `actions`：`move`、`click`、`double_click`、`triple_click`、`mouse_down`、`mouse_up`、`drag`（`x, y` 到 `to_x, to_y`）、`scroll`（`dx`、`dy` 格数）、`key`（`keys`：`"ctrl+s"`、`"Return"`；`repeat`）、`type`（`text`，任何文字：键盘在一个程序上、整段是可见 ASCII（0x20–0x7E）时由合成器逐键按（照顾 CapsLock），与键盘打字一样；含别的字符（中文、`\t`、`\n` 等）时程序启用了输入法就经输入法提交，否则只能 ASCII）、`wait`（`ms`）；`button`；`keys` 在 click、drag、scroll 上是按着的修饰键。`window`：坐标是那个窗口截图的像素；`screenshot: true`：做完再给一张图 | 依次做，一个动作是一批或几批（拖动：按下、四步、松开，间隔 15 ms）；非 `move`/`wait` 且后面还跟着非 `wait` 动作时带 `sync: true`：等程序应答并提交一帧（至多 500 ms）再发下一个，免得前后动作落进同一帧、被程序不按先后处理；经输入法提交了文字的等两次提交（GridCraft、WordCraft 用的 craft-libs 在输入法提交后的下一遍里吞掉回车、Esc、退格、Delete、空格）；动作后不重画的程序每个动作多等这 500 ms |
 | `desktop_manage` | `launch`（`app`：`apps` 列的 id）、`run`（`command`）、`activate`、`close`、`maximize`、`minimize`、`restore`、`fullscreen`、`move`（`x, y`）、`resize`（`width, height`）、`write_clipboard`（`text`） | 起图形程序、窗口操作、写剪贴板 |
 
@@ -452,7 +452,7 @@ kit.offersDesktop;                                       // true：options.deskt
 
 **网页窗口**（盒自己的服务给的页面的窗口，`Type=Link` 的条目开它，见 [desktop.md](desktop.md)“网页窗口”）：清单里叫 `web window`，没有
 app_id、进程号是 0；截图里是一块占位，内容不在图里，单截它时回答显示的原话；注入的键鼠进不去（落到它下面的窗口或空处）。工具的说明里写了这一句。
-`apps` 只列 `Application` 与应用包（`Package`），不列 `Link`。
+`apps` 只列 `Application`，不列 `Link`。
 
 **文件窗口**（桌面内置的文件资源管理器，用户开的，[desktop.md](desktop.md)“文件窗口”）：清单里叫 `File Explorer window`，写明它是内置的文件资源管理器、显示着哪个
 目录（盒里来的字加引号）、截图里是空白块；同网页窗口，内容不在图里、注入的键鼠进不去，能 `activate`、最小化、移动、关掉。agent 开不了它，

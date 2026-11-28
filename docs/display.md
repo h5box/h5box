@@ -1151,8 +1151,6 @@ box.run('/usr/bin/lvgl-demo', []);                 // 800×480 的窗口；lvgl-
 文档）动态 `import()` 与 `h5box.js` 放在一起的 `screen.js`（ESM，frame 模式下从 frame 的源上取），它再起 `display.worker.js`（页面模式从
 URL 起，嵌入页的 CSP 要像对 `kernel.worker.js` 一样放行；frame 模式下载后从 blob: 起）。
 
-- **应用包的文件**（`appFile`，[app-packages.md](app-packages.md)）：`displayCall` 多转这一个调用；显示按登记找包、解析路径、读至多 1 MiB
-  的文件（`BoxFiles.read`），更大的回路径，由页面经 `KernelService` 的 `open`/`read`/`close` 流出。没有新的 kcall。
 
 ## 上限与安全
 

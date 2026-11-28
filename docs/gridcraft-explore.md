@@ -8,7 +8,7 @@
 | --- | --- |
 | **能不能进盒** | **能，可行性高。** 依赖树比 WordCraft 更干净（无 `fontconfig` / FreeType / Expat / `harfbuzz-subset` / `fontique` / `cap-primitives` / `craft-proof` / `craft-font-store`），与 WordCraft 共享 681 个外部 crate 名称；全部 6 条 WordCraft 的 `craft-libs` vendor 补丁（含 `wordcraft-craft-dialogs.patch`）和基础 WALI 补丁在 GridCraft `296a4bf9` 的 vendored 源码上均已 `--fuzz=0` 实装通过，且离线 `wasm32-wali-linux-musl` `cargo check` 零错误通过。 |
 | **要改多少** | **第一段已定稿**：`build-craft.sh` 做了 **3 处**小泛化（可选 `craft-i18n.rev`、可选 `CRAFT_FONTCONFIG=0`、以及支持取依赖前补丁的 `CRAFT_PREFETCH_PATCHES`，WordCraft 行为逐字节不变）；新写 **1 条取依赖前补丁 + 5 条工作区补丁**（接入 `craft-dialogs[ui]`、渲染器改 Glow + 退出钩子、停用 Landlock/seccomp 沙箱、去 `rfd`/`craft-update`/`zbus`/`xdg-open`/打印子进程、对齐盒内字体路径并去 `fc-match`、接入 `craft-dialogs` 内置文件选择框）。 |
-| **两条路选哪条** | **选定路线一：原生 WALI/Wayland 桌面版 + `gridcraft-cli`。** 路线二（官方网页版 `.h5app` 应用包）当前受制于 `app-packages.md` 第 2、3、5 步未做（agent 既截不到画面也操作不了、更读写不了盒内文件），且官方网页版不带中文字体、无 CLI、且单个 `.wasm` 已超应用包推荐的 16 MiB 单文件上限；路线一与 WordCraft 共用整套 Wayland/GLES/sc1 工具链，落地即可被 agent 桌面工具看见、操作，并带 `gridcraft-cli` 供测试与脚本核对 `.xlsx`。 |
+| **两条路选哪条** | **选定路线一：原生 WALI/Wayland 桌面版 + `gridcraft-cli`。** **路线二已不可行**：应用包这一层（含 `app-packages.md`）已随文件管理改由外壳自己做而删掉。原记：路线二（官方网页版 `.h5app` 应用包）当前受制于 `app-packages.md` 第 2、3、5 步未做（agent 既截不到画面也操作不了、更读写不了盒内文件），且官方网页版不带中文字体、无 CLI、且单个 `.wasm` 已超应用包推荐的 16 MiB 单文件上限；路线一与 WordCraft 共用整套 Wayland/GLES/sc1 工具链，落地即可被 agent 桌面工具看见、操作，并带 `gridcraft-cli` 供测试与脚本核对 `.xlsx`。 |
 | **主要风险与最新进展** | **都已在工作站实编确认（11-28，见 6.5）**：sc1 上两个程序都不导入 `wali.SYS_fork`、不过 Asyncify；预处理后桌面版 25.1 MB、CLI 10.1 MB（比 6.3 的估计小一半）；Glow 在两种浏览器的 WebGL 2 上画得对，首帧 0.76–0.97 s；多窗口与内置选择框在盒里可用。 |
 
 ---
@@ -295,7 +295,7 @@ at your option.
 
 ## 5. 两条路对比与建议
 
-将 GridCraft 引入 h5box 有两条路线：
+将 GridCraft 引入 h5box 有两条路线（路线二已不可行：应用包这一层已删，下面是当时的比较，所引的 `app-packages.md` 已不在）：
 
 - **路线一（原生 WALI/Wayland 版 + CLI）**：照 WordCraft 用 `h5box-toolchain-rust:sc1` 编出 `gridcraft.wasm`（eframe Glow + Wayland）与 `gridcraft-cli.wasm`，经现有 Wayland 合成器 + GPU Worker + `.desktop` 进盒。
 - **路线二（官方网页版做成 `.h5app` 应用包）**：将上游 `gridcraft-web`（`wasm32-unknown-unknown`，单线程 WebGPU/WebGL2）打成应用包，按 `docs/app-packages.md` 在网页窗口里开。
