@@ -2626,7 +2626,7 @@ export class Display implements ClientHost {
 
   private fromPage(screen: Screen, m: FromPage): void {
     try {
-      if (m.type === 'input' || m.type === 'press' || m.type === 'drag' || m.type === 'drop' || m.type === 'paste' || m.type === 'nofocus') this.fromUser(m.type === 'input' ? m.events : []);
+      if (m.type === 'input' || m.type === 'press' || m.type === 'drag' || m.type === 'drop' || m.type === 'paste' || m.type === 'keyboard') this.fromUser(m.type === 'input' ? m.events : []);
       if (m.type === 'input') this.feed(m.events, true);
       else if (m.type === 'leave') {
         if (this.buttonsDown.size || this.moving) return;
@@ -2697,9 +2697,13 @@ export class Display implements ClientHost {
       } else if (m.type === 'press') {
         const w = this.stack.find((x) => x.id === m.window);
         if (w && isPage(w) && Number.isInteger(m.part) && Number.isFinite(m.x) && Number.isFinite(m.y)) this.pagePress(w, m.part, m.x / this.scale, m.y / this.scale);
-      } else if (m.type === 'nofocus') {
-        // The user gave the keyboard to the desktop itself: no window has it (the client that had it hears it leave).
-        if (screen.desktop && (this.focus || this.pageFocus)) this.focusOn(null);
+      } else if (m.type === 'keyboard') {
+        // The user gave the keyboard to the desktop itself: no window has it (the client that had it hears it leave);
+        // or to a file window: raised, with the keyboard, as by a press on its frame.
+        const w = m.window === null ? null : this.stack.find((x) => x.id === m.window);
+        if (screen.desktop && m.window === null) {
+          if (this.focus || this.pageFocus) this.focusOn(null);
+        } else if (screen.desktop && w && isPage(w) && w.files && !w.minimized && this.pageFocus !== w) this.activate(w);
       } else if (m.type === 'files') {
         // A file window went to another directory: its path and title, as windows() and its frame have them.
         const w = this.stack.find((x) => x.id === m.window);

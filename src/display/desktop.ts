@@ -544,8 +544,7 @@ export function createDesktop(h: DesktopHost): Desktop {
     const sent = claimed && performance.now() < claimed.until ? claimed.id : undefined;
     if ((sent !== undefined ? sent : (windows.find((w) => w.info.focused)?.id ?? null)) === id) return;
     claimed = { id, until: performance.now() + CLAIM_MS };
-    if (id === null) h.send({ type: 'nofocus' });
-    else void h.call('update', id, { focused: true }).catch(() => {});
+    h.send({ type: 'keyboard', window: id });
   };
   // The keyboard comes into the desktop's view (a press, Tab): no window has it from then on.
   desk.addEventListener('focusin', () => claim(null));

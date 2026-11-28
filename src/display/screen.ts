@@ -210,8 +210,12 @@ export type FromPage =
    * to no client under it.
    */
   | { type: 'press'; window: number; part: number; x: number; y: number }
-  /** The user gave the keyboard to the desktop itself (a press on it, its icons): no window has it from now on. */
-  | { type: 'nofocus' }
+  /**
+   * The user gave the keyboard to something of the desktop's own (a press in it, Tab into it): file window `window`,
+   * which is raised as by a press on it; or the desktop itself (null): no window has it from now on. One message for
+   * both, on this one port: the display hears them in the order the user did them.
+   */
+  | { type: 'keyboard'; window: number | null }
   /** File window `window` shows directory `path` now, titled `title` (the user went there): WindowInfo.path and title. */
   | { type: 'files'; window: number; path: string; title: string };
 

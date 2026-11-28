@@ -1080,6 +1080,23 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await p.mouse.wheel(0, 90000);
     s = await shows(p, frame, 'scrolled by the wheel, the rows there drawn', (x) => x.windows[0].scroll[0] > 80000 && x.windows[0].rows.some((r) => r.y > x.windows[0].view[1] + 100 && r.y < x.windows[0].view[1] + x.windows[0].view[3]));
     assert.ok(s.windows[0].rows.length < 40, `rows in the page after the wheel: ${s.windows[0].rows.length}`);
+    // Scrolled through from end to end, a step a frame: how long the frames are (printed, not judged: the machine's load is in it).
+    const sweep = await screenOf(p, frame).evaluate(async () => {
+      const fv = (document.querySelector('#screen > div') ?? document.body.lastElementChild).shadowRoot.querySelector('.fwin .fv');
+      const frames = [];
+      const next = () => new Promise((r) => requestAnimationFrame(r));
+      fv.scrollTop = 0;
+      let t = await next();
+      for (let i = 1; i <= 120; i++) {
+        fv.scrollTop = ((fv.scrollHeight - fv.clientHeight) * i) / 120;
+        const now = await next();
+        frames.push(now - t);
+        t = now;
+      }
+      frames.sort((a, b) => a - b);
+      return { median: frames[60], worst: frames.at(-1), rows: fv.querySelectorAll('.icon').length };
+    });
+    console.log(`    ${label}: 10 000 rows scrolled through in 120 frames: median ${sweep.median.toFixed(1)} ms a frame, the longest ${sweep.worst.toFixed(1)} ms, ${sweep.rows} rows in the page at the end`);
     // Another window on it gets the listing there is: the rows in sight, no more, from the first.
     const again = await call(p, 'openFiles', '/opt/big');
     await shows(p, frame, 'a second window on it', (x) => x.windows.length === 2 && x.windows[1].rows.length > 0);

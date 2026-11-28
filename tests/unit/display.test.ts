@@ -4597,7 +4597,7 @@ describe('display: file windows (docs/desktop.md 文件窗口)', () => {
       display.update(1, { focused: true });
       await tick();
       c.events();
-      p.fromPage({ type: 'nofocus' });
+      p.fromPage({ type: 'keyboard', window: null });
       await until(() => display.windowList().every((x) => !x.focused), 'no window with the keyboard');
       await tick();
       assert.deepEqual(names(c, keyboard), ['leave']);
@@ -4606,9 +4606,22 @@ describe('display: file windows (docs/desktop.md 文件窗口)', () => {
       // and a press in it later is one the display has to hear of).
       display.update(id, { focused: true });
       await until(() => layoutOf(p).find((x) => x.id === id)?.info.focused === true, 'the file window with the keyboard, on the page');
-      p.fromPage({ type: 'nofocus' });
+      p.fromPage({ type: 'keyboard', window: null });
       await until(() => layoutOf(p).every((x) => !x.info.focused), 'none with the keyboard, on the page');
       assert.ok(display.windowList().every((x) => !x.focused));
+      // The keyboard into a file window by the page's word (a press in its view): raised, with the keyboard. To the
+      // desktop and at once to the window, in that order on the one port: the window has it. A client's window, one
+      // that is not there, a number that is none: nothing.
+      display.update(1, { focused: true });
+      await until(() => display.windowList().at(-1)!.id === 1, "the client's window on top");
+      p.fromPage({ type: 'keyboard', window: null });
+      p.fromPage({ type: 'keyboard', window: id });
+      await until(() => w().focused && display.windowList().at(-1)!.id === id, 'the file window raised, with the keyboard');
+      await until(() => layoutOf(p).find((x) => x.id === id)?.info.focused === true, 'and so on the page');
+      for (const bad of [1, 99, 'x', undefined]) p.fromPage({ type: 'keyboard', window: bad } as never);
+      await tick();
+      assert.deepEqual(display.windowList().map((x) => [x.id, x.focused]), [[1, false], [id, true]]);
+      assert.equal(display.operator().who, 'user');
     } finally {
       p.close();
       display.detach();
