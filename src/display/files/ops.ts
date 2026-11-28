@@ -69,8 +69,8 @@ export interface Task {
 export class Clip {
   sources: Source[] = [];
   cut = false;
-  /** What was cut is being pasted (Ops.paste): it is the clipboard's until it has gone, and is not pasted twice. */
-  pasting = false;
+  /** What was cut and is being pasted (Ops.paste): it is the clipboard's until it has gone, and is not pasted twice. */
+  pasting: Source[] | null = null;
   private readonly heard = new Set<() => void>();
 
   set(sources: Source[], cut: boolean): void {
@@ -287,14 +287,14 @@ export class Ops {
   paste(dest: string): Task | null {
     const { clip } = this;
     const sources = clip.sources;
-    if (!sources.length || clip.pasting) return null;
+    if (!sources.length || clip.pasting === sources) return null;
     if (!clip.cut) return this.transfer(sources, dest, 'copy');
     const left = new Set(sources.map((s) => s.path));
-    clip.pasting = true;
+    clip.pasting = sources;
     const t = this.transfer(sources, dest, 'move', (path) => left.delete(path));
     void t.over.then(() => {
-      clip.pasting = false;
-      // Another cut or copy made meanwhile is the clipboard's now.
+      if (clip.pasting === sources) clip.pasting = null;
+      // Another cut or copy made meanwhile is the clipboard's now (and can be pasted while this one still goes).
       if (clip.sources === sources) clip.set(sources.filter((s) => left.has(s.path)), true);
     });
     return t;

@@ -487,12 +487,12 @@ describe("the desktop's files: the operations (files/ops.ts)", () => {
     // Cut where nothing can be removed, pasted elsewhere: copied, nothing removed, no failure; and the clipboard is empty after, not before.
     cut('/ro/a.txt', '/ro/dir', '/w/x.txt');
     let t = s.ops.paste('/to')!;
-    assert.deepEqual([clip.pasting, clip.has('/ro/a.txt'), s.ops.paste('/to')], [true, true, null], 'still cut while it goes, and not pasted twice');
+    assert.deepEqual([clip.pasting === clip.sources, clip.has('/ro/a.txt'), s.ops.paste('/to')], [true, true, null], 'still cut while it goes, and not pasted twice');
     await t.over;
     assert.deepEqual([t.state, t.error, t.kind, t.finished, t.kept, t.made], ['done', undefined, 'move', 3, ['/ro/a.txt', '/ro/dir'], ['/to/a.txt', '/to/dir', '/to/x.txt']]);
     assert.deepEqual(s.log.filter((l) => l.startsWith('remove')), ['remove /w/x.txt'], 'only what can go goes');
     assert.deepEqual(s.all().filter((p) => p.startsWith('/ro/') || p.startsWith('/to/')), ['/ro/', '/ro/a.txt a', '/ro/dir/', '/ro/dir/in in', '/to/', '/to/a.txt a', '/to/dir/', '/to/dir/in in', '/to/x.txt x']);
-    assert.deepEqual([clip.sources, clip.cut, clip.pasting], [[], false, false]);
+    assert.deepEqual([clip.sources, clip.cut, clip.pasting], [[], false, null]);
     assert.equal(s.ops.paste('/to'), null, 'nothing to paste');
     // A move that fails in the middle: what it was done with is off the clipboard, what it did not come to is still cut.
     const copy = s.files.copy;
@@ -513,8 +513,10 @@ describe("the desktop's files: the operations (files/ops.ts)", () => {
     cut('/w/z.txt');
     t = s.ops.paste('/to')!;
     clip.set([{ path: '/to/a.txt', tree: false }], false);
-    await t.over;
-    assert.deepEqual([clip.sources, clip.cut, clip.pasting], [[{ path: '/to/a.txt', tree: false }], false, false]);
+    const other = s.ops.paste('/w');
+    assert.ok(other, 'what was copied meanwhile is pasted at once, the move still going');
+    await Promise.all([t.over, other.over]);
+    assert.deepEqual([clip.sources, clip.cut, clip.pasting, other.made, t.made], [[{ path: '/to/a.txt', tree: false }], false, null, ['/w/a.txt'], ['/to/z (2).txt']]);
     // Within one file system that is read-only, a move is refused whole (the rename): nothing is copied.
     const ro = setup({ '/ro': null, '/ro/a.txt': 'a', '/ro/sub': null });
     ro.readOnly.add('ro');
