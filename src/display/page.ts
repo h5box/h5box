@@ -413,7 +413,7 @@ class PageScreen implements Screen {
     };
     this.output = this.measure();
     const { quietMs, idleMs } = this.agent ?? {};
-    const init: ScreenInit = { page: this.page.port2, painter: painter.port2, ...this.output, visible: !document.hidden, shell: this.metrics, clipboard: this.clipboard, ...(this.desktop && { desktop: true }), agent: { quietMs, idleMs } };
+    const init: ScreenInit = { page: this.page.port2, painter: painter.port2, ...this.output, visible: !document.hidden, shell: this.metrics, clipboard: this.clipboard, ...(this.desktop && { desktop: true, lang: this.desktop.lang() }), agent: { quietMs, idleMs } };
     this.info = (await this.call('attach', init)) as DisplayInfo;
     this.listen();
   }

@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict';
 import { describe, it, mock } from 'node:test';
 import { Apps, DESKTOP, LAUNCH_MS, MAX_ENTRIES, MAX_ENTRY, MAX_ICON, SKEL, type AppsEvents, type LaunchFailure } from '../../src/display/apps.ts';
-import { expandExec, list, locales, localized, parseEntry, splitExec, unescape } from '../../src/display/desktop-entry.ts';
+import { expandExec, list, locales, localized, parseEntry, posixLocale, splitExec, unescape } from '../../src/display/desktop-entry.ts';
 import type { BoxFiles } from '../../src/display/host.ts';
 
 const enc = new TextEncoder();
@@ -41,12 +41,43 @@ describe('desktop entries', () => {
     assert.deepEqual(locales('en'), ['en']);
     assert.deepEqual(locales(''), []);
     assert.deepEqual(locales('C'), []);
+    assert.deepEqual(locales('POSIX'), []);
     const k = parseEntry('[Desktop Entry]\nName=Files\nName[zh]=文件\nName[zh_TW]=檔案\nName[sr@latin]=Datoteke\n');
     assert.equal(localized(k, 'Name', locales('zh-TW')), '檔案');
     assert.equal(localized(k, 'Name', locales('zh-CN')), '文件');
     assert.equal(localized(k, 'Name', locales('sr-RS@latin')), 'Datoteke');
     assert.equal(localized(k, 'Name', locales('de')), 'Files');
     assert.equal(localized(k, 'Comment', locales('de')), undefined);
+  });
+
+  it('maps BCP 47 and POSIX language tags to POSIX UTF-8 locales', () => {
+    const cases: [string | undefined, string][] = [
+      ['zh-CN', 'zh_CN.UTF-8'],
+      ['zh', 'zh_CN.UTF-8'],
+      ['zh-Hans', 'zh_CN.UTF-8'],
+      ['zh-Hans-CN', 'zh_CN.UTF-8'],
+      ['zh-TW', 'zh_TW.UTF-8'],
+      ['zh-Hant', 'zh_TW.UTF-8'],
+      ['zh-HK', 'zh_HK.UTF-8'],
+      ['sr-Latn-RS', 'sr_RS.UTF-8'],
+      ['zh_CN.GB18030', 'zh_CN.UTF-8'],
+      ['zh_CN', 'zh_CN.UTF-8'],
+      ['sr_RS.UTF-8@latin', 'sr_RS.UTF-8'],
+      ['en-US', 'en_US.UTF-8'],
+      ['en', 'en_US.UTF-8'],
+      ['en-GB', 'en_GB.UTF-8'],
+      ['ja', 'ja_JP.UTF-8'],
+      ['de-DE-u-co-phonebk', 'de_DE.UTF-8'],
+      ['es-419', 'es_ES.UTF-8'],
+      ['und', 'C.UTF-8'],
+      ['x-foo', 'C.UTF-8'],
+      ['', 'C.UTF-8'],
+      [undefined, 'C.UTF-8'],
+      ['C', 'C.UTF-8'],
+      ['C.UTF-8', 'C.UTF-8'],
+      ['POSIX', 'C.UTF-8'],
+    ];
+    for (const [tag, want] of cases) assert.equal(posixLocale(tag), want, String(tag));
   });
 
   it("splits Exec: double quotes with \\\" \\` \\$ \\\\ in them, the string's escapes first, nothing of a shell", () => {
@@ -151,7 +182,7 @@ interface Started {
   exit(status: number, stderr?: string): void;
 }
 
-function registry(files: Files): { apps: Apps; started: Started[]; told: string[]; launches: number[]; failed: LaunchFailure[]; changed: () => number } {
+function registry(files: Files, extraEnv: () => Record<string, string> = () => ({})): { apps: Apps; started: Started[]; told: string[]; launches: number[]; failed: LaunchFailure[]; changed: () => number } {
   const started: Started[] = [];
   const told: string[] = [];
   const failed: LaunchFailure[] = [];
@@ -168,7 +199,7 @@ function registry(files: Files): { apps: Apps; started: Started[]; told: string[
       started.push(s);
       return { pid: s.pid, exited };
     },
-    () => ({ XDG_RUNTIME_DIR: '/run/user/0', WAYLAND_DISPLAY: 'wayland-0' }),
+    () => ({ XDG_RUNTIME_DIR: '/run/user/0', WAYLAND_DISPLAY: 'wayland-0', ...extraEnv() }),
     events,
   );
   return { apps, started, told, launches, failed, changed: () => changes };
@@ -351,6 +382,33 @@ describe('the registry', () => {
     await assert.rejects(apps.launch('foot.desktop', { env: { A: 1 as unknown as string } }), errno(22));
     f.remove('/usr/bin/foot');
     await assert.rejects(apps.launch('top.desktop'), /runs in a terminal \(Terminal=true\), and the box has no foot/);
+  });
+
+  it('takes the display language for LANG (caller env wins) and expands %c in the launch language', async () => {
+    const f = new Files();
+    f.nodes.set('/root', 'dir');
+    f.put('/usr/bin/foot', 'x', 0o755);
+    f.put('/usr/share/applications/foot.desktop', entry({ Name: 'Terminal', 'Name[zh_CN]': '终端', Exec: 'foot --title=%c' }));
+    let displayLang: string | undefined;
+    const { apps, started } = registry(f, (): Record<string, string> => (displayLang ? { LANG: displayLang } : {}));
+    // No display language, no caller LANG: C.UTF-8 and plain Name.
+    await apps.launch('foot.desktop');
+    assert.deepEqual([started[0].env.LANG, started[0].argv], ['C.UTF-8', ['foot', '--title=Terminal']]);
+    // Explicit caller LANG without display language.
+    await apps.launch('foot.desktop', { env: { LANG: 'zh_CN.UTF-8' } });
+    assert.deepEqual([started[1].env.LANG, started[1].argv], ['zh_CN.UTF-8', ['foot', '--title=终端']]);
+    await apps.launch('foot.desktop', { env: { LANG: 'C.UTF-8' } });
+    assert.deepEqual([started[2].env.LANG, started[2].argv], ['C.UTF-8', ['foot', '--title=Terminal']]);
+    // Display language sets default LANG and %c; caller env without LANG preserves it; caller LANG overrides it.
+    displayLang = 'zh_CN.UTF-8';
+    await apps.launch('foot.desktop');
+    assert.deepEqual([started[3].env.LANG, started[3].argv], ['zh_CN.UTF-8', ['foot', '--title=终端']]);
+    await apps.launch('foot.desktop', { env: { FOO: '1' } });
+    assert.deepEqual([started[4].env.LANG, started[4].env.FOO, started[4].argv], ['zh_CN.UTF-8', '1', ['foot', '--title=终端']]);
+    await apps.launch('foot.desktop', { env: { LANG: 'C.UTF-8' } });
+    assert.deepEqual([started[5].env.LANG, started[5].argv], ['C.UTF-8', ['foot', '--title=Terminal']]);
+    for (const s of started) s.exit(0);
+    await pause(0);
   });
 
   it('a launch waits for its first window, by pid or app_id; one that quits first is a failure; windows know their application', async () => {

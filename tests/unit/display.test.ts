@@ -3851,7 +3851,11 @@ class AppsHost extends FakeHost {
     copyDir: async () => {},
     watch: () => () => {},
   };
-  readonly spawn = async (): Promise<{ pid: number; exited: Promise<{ status: number; stderr: string }> }> => ({ pid: this.nextPid++, exited: new Promise(() => {}) });
+  readonly spawned: { argv: string[]; env: Record<string, string> }[] = [];
+  readonly spawn = async (_path: string, argv: string[], env: Record<string, string>): Promise<{ pid: number; exited: Promise<{ status: number; stderr: string }> }> => {
+    this.spawned.push({ argv, env });
+    return { pid: this.nextPid++, exited: new Promise(() => {}) };
+  };
 }
 
 describe('display: web windows (docs/desktop.md 网页窗口)', () => {
@@ -4378,5 +4382,51 @@ describe('display: synced input (InputOptions.sync)', () => {
       p.close();
       display.detach();
     }
+  });
+});
+
+describe('display: screen language for launch() (docs/desktop.md 环境)', () => {
+  it('validates ScreenInit.lang, gives launch() its POSIX locale without changing info().env, and clears it on detach()', async () => {
+    const host = new AppsHost();
+    host.programs.add('/usr/bin/foot');
+    host.entries.set('foot.desktop', '[Desktop Entry]\nType=Application\nName=Terminal\nName[zh_CN]=终端\nExec=foot --title=%c\n');
+    const display = new Display(host, { width: 200, height: 100 });
+    display.start();
+    // Invalid ScreenInit.lang: EINVAL, and the display stays detached.
+    for (const bad of [123, null, 'a'.repeat(65)]) {
+      const page = new MessageChannel();
+      const painter = new MessageChannel();
+      try {
+        assert.throws(() => display.attach({ page: page.port2, painter: painter.port2, width: 200, height: 100, scale: 1, visible: true, shell: null, clipboard: false, lang: bad as never }), { errno: 22 });
+      } finally {
+        page.port1.close();
+        page.port2.close();
+        painter.port1.close();
+        painter.port2.close();
+      }
+    }
+    // Headless: C.UTF-8.
+    await display.launch('foot.desktop');
+    assert.deepEqual([host.spawned.at(-1)!.env.LANG, host.spawned.at(-1)!.argv], ['C.UTF-8', ['foot', '--title=Terminal']]);
+    // Attached with lang: launch() gets posixLocale(lang), info().env does not get LANG, caller env overrides it.
+    const page = new MessageChannel();
+    const painter = new MessageChannel();
+    page.port1.onmessage = () => {};
+    painter.port1.onmessage = () => {};
+    try {
+      const info = display.attach({ page: page.port2, painter: painter.port2, width: 200, height: 100, scale: 1, visible: true, shell: null, clipboard: false, desktop: true, lang: 'zh-CN' });
+      assert.equal('LANG' in info.env, false, 'info().env stays free of LANG so box.exec is unchanged');
+      await display.launch('foot.desktop');
+      assert.deepEqual([host.spawned.at(-1)!.env.LANG, host.spawned.at(-1)!.argv], ['zh_CN.UTF-8', ['foot', '--title=终端']]);
+      await display.launch('foot.desktop', { env: { LANG: 'en_GB.UTF-8' } });
+      assert.deepEqual([host.spawned.at(-1)!.env.LANG, host.spawned.at(-1)!.argv], ['en_GB.UTF-8', ['foot', '--title=Terminal']]);
+    } finally {
+      display.detach();
+      page.port1.close();
+      painter.port1.close();
+    }
+    // Detached: back to C.UTF-8.
+    await display.launch('foot.desktop');
+    assert.deepEqual([host.spawned.at(-1)!.env.LANG, host.spawned.at(-1)!.argv], ['C.UTF-8', ['foot', '--title=Terminal']]);
   });
 });
