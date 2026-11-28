@@ -91,7 +91,7 @@ export async function readBin(files: Files, putting: ReadonlySet<string>, cache:
   const infos = new Map((await all(INFO)).filter((e) => e.type === 'file' && e.name.endsWith(SUFFIX)).map((e) => [e.name.slice(0, -SUFFIX.length), e]));
   const there = await all(BIN);
   const names = new Set(there.map((e) => e.name));
-  const old = Date.now() - ORPHAN_MS;
+  const old = Date.now() - ORPHAN_MS; // wall clock: compared with a file's time
   for (const [name, e] of infos) {
     if (names.has(name)) continue;
     infos.delete(name);
