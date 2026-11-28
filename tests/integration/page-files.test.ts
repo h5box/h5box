@@ -1,10 +1,9 @@
-// A page's files (window.h5box.files of a package's page, docs/app-packages.md 第 5 步; the desktop's own views,
-// docs/desktop.md 文件窗口), the kernel's side (kernel/page-files.ts), in a real box under Node: each operation and its
-// errors (errno), as the screen passes the page's arguments on; large files in pieces; what the desktop's views ask
-// for besides (a directory listed by name, a call at a time; a rename that replaces nothing; a copy in pieces; where a
+// A page's files (the desktop's own views, docs/desktop.md 文件窗口), the kernel's side (kernel/page-files.ts), in a
+// real box under Node: each operation and its errors (errno), as the screen passes the page's arguments on; large
+// files in pieces; what the desktop's views ask for besides (a directory listed by name, a call at a time; a rename that replaces nothing; a copy in pieces; where a
 // path really is, and whether what is there can be changed); a mount whose changes need a grant read but not changed
 // (EROFS), with nothing removed of a tree that has one below it; the changes in the audit record as the kernel's own
-// (pid 0); and the display's call `files` without a display or for a window that is no package's.
+// (pid 0); and the display's call `files` without a display.
 
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -16,7 +15,7 @@ import { displayCall } from '../../src/kernel/display.ts';
 import { injectRestarts } from '../../src/kernel/fs/extfs.ts';
 import { PageFiles, type PageFileEntry } from '../../src/kernel/page-files.ts';
 import { restarting } from '../../src/shared/errno.ts';
-import { FILE_CHUNK } from '../../src/shared/app-api.ts';
+import { CHUNK as FILE_CHUNK } from '../../src/display/files/client.ts';
 import { fakeDirHandle } from './dir-handle.ts';
 import { rootfsImage } from './helpers.ts';
 
@@ -25,7 +24,7 @@ const code = (name: string) => (err: unknown): boolean => {
   return typeof e.message === 'string' && (e.message === name || e.message.startsWith(`${name}:`)) && typeof e.errno === 'number';
 };
 
-describe("a package's page's files (kernel/page-files.ts, Node)", () => {
+describe("a page's files (kernel/page-files.ts, Node)", () => {
   let box: H5Box;
   let kernel: Kernel;
   let files: PageFiles;
@@ -142,8 +141,7 @@ describe("a package's page's files (kernel/page-files.ts, Node)", () => {
     const all = [...made, 'dir'].sort();
     const names = async (o?: unknown): Promise<string[]> => ((await call('list', '/root/t/many', o)) as PageFileEntry[]).map((e) => e.name);
     assert.deepEqual(await names({}), all, 'in the order of their code units');
-    // Asked without options (as a package's page asks): as the directory gives them, as before there was an order.
-    assert.deepEqual(await names(), [...made, 'dir']);
+    assert.deepEqual(await names(), all, 'without options: the same');
     assert.deepEqual(await names({ limit: 3 }), all.slice(0, 3));
     assert.deepEqual(await names({ after: all[2], limit: 4 }), all.slice(3, 7));
     assert.deepEqual(await names({ after: 'a1' }), all.filter((n) => n > 'a1'), 'a name that is not there: those after where it would be');

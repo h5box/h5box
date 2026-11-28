@@ -1130,7 +1130,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     s = await shows(p, frame, 'the place gone', (x) => !icon(x, 'usb') && !x.windows[0].side.some((b) => b.name === 'usb'), 5000);
 
     // 8. The taskbar's file explorer: the window there is raised with the keyboard; with Ctrl, another, on the home directory;
-    // the launcher's first entry is another too, and the packaged file manager is not in its list.
+    // the launcher's first entry is another too.
     await click(p, DESK);
     await until(p, 'the desktop has the keyboard', async () => (await focusOf(p)).every(([, f]) => !f));
     assert.equal(s.pin.label, 'File Explorer');

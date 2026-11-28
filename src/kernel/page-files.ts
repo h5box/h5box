@@ -1,6 +1,5 @@
 // A page's files: what the screen asks for the desktop's own views (display op `files`: the desktop and the file
-// windows, docs/desktop.md 文件窗口) and for a package's web window (display op `packageFiles`: window.h5box.files,
-// docs/app-packages.md 第 5 步), once the display said a desktop is shown, or the window is a package's. The page has what
+// windows, docs/desktop.md 文件窗口), once the display said a desktop is shown. The page has what
 // a program of the box's root has, its changes are the kernel's own (pid 0 in the audit record, docs/audit.md) and
 // count towards the box's limits as any; a mount whose changes need a grant (docs/local-dir.md) it reads but does not
 // change (EROFS): it acts with pageCred(), which holds no grant, so the VFS refuses there what it refuses a process
@@ -10,7 +9,6 @@
 // page that goes away leaves nothing open.
 
 import * as A from '../shared/abi.ts';
-import { FILE_CHUNK } from '../shared/app-api.ts';
 import { E, errnoName, KError, Restart, restarting } from '../shared/errno.ts';
 import type { KStat } from '../shared/kcalls.ts';
 import { storageWorkOf } from './fs/extfs.ts';
@@ -20,7 +18,8 @@ import type { Vfs } from './fs/vfs.ts';
 import type { Kernel } from './kernel.ts';
 import { pageCred, type FsContext } from './task.ts';
 
-const CHUNK = FILE_CHUNK;
+/** The most bytes one read or write moves. */
+const CHUNK = 1 << 20;
 /** The longest path taken (PATH_MAX). */
 const PATH_MAX = 4096;
 /** The most entries one list() gives: the rest of a directory is asked for after the last name given. */
@@ -131,8 +130,6 @@ export class PageFiles {
         return undefined;
       }
       case 'list': {
-        // Without options, as a package's page asks (window.h5box.files.list): the first LIST_MAX as the directory gives them.
-        if (args[1] === undefined) return this.list(pathArg('path', args[0]), undefined, LIST_MAX, false);
         const o = options(args[1]);
         if (o.after !== undefined && typeof o.after !== 'string') throw new KError(E.INVAL, 'after: not a name');
         return this.list(pathArg('path', args[0]), o.after, o.limit === undefined ? LIST_MAX : count('limit', o.limit, LIST_MAX));
@@ -226,17 +223,15 @@ export class PageFiles {
    * where one is given. One call gives LIST_MAX at most: what has as many may have more, which the next call gives
    * after the last name of this one (a name that comes meanwhile is in one call or in none, never in two). An entry
    * that cannot be looked at is there with its `error`: left out, it would cut the call short of `limit`, which says
-   * the directory has no more, and whoever copies the directory would not know it left it behind. Not `byName`: in the
-   * order the directory gives them (which nothing can be asked to go on from), such an entry left out (as it always was
-   * for a package's page).
+   * the directory has no more, and whoever copies the directory would not know it left it behind.
    */
-  list(path: string, after?: string, limit = LIST_MAX, byName = true): PageFileEntry[] {
+  list(path: string, after?: string, limit = LIST_MAX): PageFileEntry[] {
     const inode = this.vfs.resolveInode(this.ctx, this.vfs.root, path, true, null);
     if (!inode.isDir) throw new KError(E.NOTDIR, `${path} is not a directory`);
     const dir = path === '/' ? '' : path;
     const names: string[] = [];
     for (const { name } of inode.readdir(null)) if (name !== '.' && name !== '..' && (after === undefined || name > after)) names.push(name);
-    if (byName) names.sort();
+    names.sort();
     const out: PageFileEntry[] = [];
     // Entries the storage is to be asked about first (external storage: a Restart each, shared/errno.ts): asked
     // together, and the directory listed again once all have answered (left out instead, they would be missing from
@@ -248,7 +243,7 @@ export class PageFiles {
         out.push(this.entry(`${dir}/${name}`, false, name));
       } catch (err) {
         if (err instanceof Restart) asked.push(err.ready);
-        else if (byName) out.push({ name, type: 'other', size: 0, mode: 0, mtimeMs: 0, dev: -1, error: err instanceof KError ? errnoName(err.errno) : 'EIO' });
+        else out.push({ name, type: 'other', size: 0, mode: 0, mtimeMs: 0, dev: -1, error: err instanceof KError ? errnoName(err.errno) : 'EIO' });
       }
     }
     if (asked.length) throw new Restart(Promise.allSettled(asked).then(() => {}));

@@ -17,22 +17,18 @@ export interface AttachOptions extends ScreenOptions {
   web?: WebWindowOptions;
 }
 
-/**
- * attach(el, { web }) (docs/desktop.md 网页窗口): which Link entries' pages of the box's own servers, and which application
- * packages (docs/app-packages.md), open in web windows.
- */
+/** attach(el, { web }) (docs/desktop.md 网页窗口): which Link entries' pages of the box's own servers open in web windows. */
 export interface WebWindowOptions {
   /**
-   * Whether Link entry `app`'s page (`url` as the entry has it, on the box's server at `port`), or package `app`'s entry
-   * page (`url`: its file in the box), opens: true, it does. By default the box's pages open where the screen is in the
+   * Whether Link entry `app`'s page (`url` as the entry has it, on the box's server at `port`) opens: true, it does. By default the box's pages open where the screen is in the
    * box's frame, and none where it is in this page (launch() is EACCES): there a page of the box's would be on this page's
    * origin. The embedder keeps it (a frame is not given it).
    */
   links?: (link: WebLink) => boolean | Promise<boolean>;
 }
 
-/** What WebWindowOptions.links is asked about: a Link entry's page, or a package's (it has no server: no `port`). */
-export type WebLink = { type: 'Link'; url: string; app: string; port: number } | { type: 'Package'; url: string; app: string; port?: undefined };
+/** What WebWindowOptions.links is asked about: a Link entry's page. */
+export type WebLink = { type: 'Link'; url: string; app: string; port: number };
 
 /** Where the display goes on a page: this page (pageScreens), or the box's frame (api/frame.ts). */
 export interface ScreenHost {
@@ -269,9 +265,8 @@ export class BoxDisplay {
 
   /**
    * The applications of the box (docs/desktop.md): the desktop entries in the applications directories
-   * (~/.local/share, /usr/local/share, /usr/share; the first of an id wins) and the launchers in ~/Desktop, by id; and
-   * the application packages in ~/.local/share/h5box/apps and /usr/share/h5box/apps (docs/app-packages.md). Names in
-   * `lang` where the entries have them.
+   * (~/.local/share, /usr/local/share, /usr/share; the first of an id wins) and the launchers in ~/Desktop, by id. Names
+   * in `lang` where the entries have them.
    */
   apps(options: AppsOptions = {}): Promise<AppInfo[]> {
     return this.call('apps', options);
@@ -287,9 +282,8 @@ export class BoxDisplay {
 
   /**
    * Starts application `id` (its Exec, not through a shell; in foot where Terminal=true), with `files` or `uris` for
-   * its field codes: resolves with the process id once it has started. A Link to a page of the box's own server, and an
-   * application package's entry page, open in a web window instead (docs/desktop.md 网页窗口, docs/app-packages.md):
-   * resolves with the window's id (WindowInfo.id; it has no process). ENOENT for no such application or program;
+   * its field codes: resolves with the process id once it has started. A Link to a page of the box's own server opens
+   * in a web window instead (docs/desktop.md 网页窗口): resolves with the window's id (WindowInfo.id; it has no process). ENOENT for no such application or program;
    * EOPNOTSUPP for a Link to another address, or a web window without a page or without the Portal
    * (box.enablePortals()); EACCES for one attach()'s web.links does not let open.
    */
@@ -317,7 +311,7 @@ export class BoxDisplay {
   }
 
   /**
-   * @internal Does a Link entry's page of the box's own server, or a package's, open in a web window, and where
+   * @internal Does a Link entry's page of the box's own server open in a web window, and where
    * (ServiceEvent webAsk)? attach()'s web.links says whether, else: where the screen is in the box's frame it does, where
    * it is in this page it does not (its page would be on this page's origin); it opens through the Portal
    * (box.enablePortals() first).
@@ -335,8 +329,7 @@ export class BoxDisplay {
       const shown = this.shown;
       if (!shown) throw new H5BoxError(`EOPNOTSUPP: ${ask.app}: ${ask.url} opens in a web window, and the display is on no page`, E.OPNOTSUPP);
       const links = shown.links;
-      const pkg = ask.port === undefined;
-      const link: WebLink = pkg ? { type: 'Package', url: ask.url, app: ask.app } : { type: 'Link', url: ask.url, app: ask.app, port: ask.port! };
+      const link: WebLink = { type: 'Link', url: ask.url, app: ask.app, port: ask.port };
       const yes = links ? (await links(link)) === true : !screens.here;
       if (shown !== this.shown) throw new H5BoxError(`EACCES: ${ask.app}: ${ask.url}: the display was taken off the page while web.links was asked`, E.ACCES);
       if (!yes) {
@@ -344,8 +337,8 @@ export class BoxDisplay {
         throw new H5BoxError(`EACCES: ${ask.app}: ${ask.url}: ${why}`, E.ACCES);
       }
       const portal = this.portalBase();
-      if (portal === null) throw new H5BoxError(`EOPNOTSUPP: ${ask.app}: ${ask.url} is a page of the box's ${pkg ? 'package' : 'own server'}, which opens through the Portal: box.enablePortals() first`, E.OPNOTSUPP);
-      return { url: `${portal}${pkg ? `app/${ask.app}` : ask.port}${ask.path}` };
+      if (portal === null) throw new H5BoxError(`EOPNOTSUPP: ${ask.app}: ${ask.url} is a page of the box's own server, which opens through the Portal: box.enablePortals() first`, E.OPNOTSUPP);
+      return { url: `${portal}${ask.port}${ask.path}` };
     };
     void answer()
       .catch((err: unknown) => ({ error: String((err as Error)?.message ?? err), errno: (err as { errno?: number })?.errno ?? E.ACCES }))

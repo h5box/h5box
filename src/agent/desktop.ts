@@ -306,16 +306,13 @@ export class Desktop {
     return `The clipboard's text (${text.length} characters):\n${clip(text, this.host.maxChars, 'paste it into a file instead (in a terminal) and read that in parts')}`;
   }
 
-  /**
-   * The programs to launch: those the desktop's launcher lists (applications and application packages, not hidden, not
-   * the desktop's launchers).
-   */
+  /** The programs to launch: those the desktop's launcher lists (applications, not hidden, not the desktop's launchers). */
   async apps(): Promise<string> {
     const all = await this.call('the programs', () => this.display.apps());
-    const list = all.filter((a) => (a.type === 'Application' || a.type === 'Package') && !a.noDisplay && !a.desktop);
+    const list = all.filter((a) => a.type === 'Application' && !a.noDisplay && !a.desktop);
     if (!list.length) return 'The sandbox lists no programs: start one with desktop_manage, action run (a command line).';
     const line = (a: AppInfo): string =>
-      `- ${JSON.stringify(a.id)}: ${JSON.stringify(a.name)}${a.genericName ? ` (${JSON.stringify(a.genericName)})` : ''}${a.comment ? `, ${JSON.stringify(a.comment)}` : ''}${a.terminal ? ', runs in a terminal' : ''}${a.type === 'Package' ? ', a web page: opens in a web window' : ''}`;
+      `- ${JSON.stringify(a.id)}: ${JSON.stringify(a.name)}${a.genericName ? ` (${JSON.stringify(a.genericName)})` : ''}${a.comment ? `, ${JSON.stringify(a.comment)}` : ''}${a.terminal ? ', runs in a terminal' : ''}`;
     return clip([`Programs (${list.length}), by id: start one with desktop_manage, action launch.`, ...list.map(line)].join('\n'), this.host.maxChars);
   }
 

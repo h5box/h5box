@@ -247,7 +247,7 @@ export function createFileShell(h: FileShellHost): FileShell {
   // --- applications and places ---
   let byFile = new Map<string, AppInfo>();
   const appsChanged = (): void => {
-    byFile = new Map(h.apps().filter((a) => a.type !== 'Package').map((a) => [a.file, a]));
+    byFile = new Map(h.apps().map((a) => [a.file, a]));
   };
   appsChanged();
   let places: FilePlace[] = [

@@ -1093,27 +1093,19 @@ describe("the frame's page calls what the frame's side calls (FrameGate)", () =>
     const gate = new FrameGate();
     const methods = Object.getOwnPropertyNames(KernelService.prototype).filter((m) => m !== 'constructor' && typeof Object.getOwnPropertyDescriptor(KernelService.prototype, m)?.value === 'function');
     const others = methods.filter((m) => !(FRAME_CALLS as readonly string[]).includes(m));
-    for (const m of ['writeFile', 'spawn', 'startCommand', 'auditRead', 'auditNote', 'mount', 'unmount', 'snapshot', 'restoreSnapshot', 'fetchReply', 'hostCommandWrite', 'write', 'shutdown']) assert.ok(others.includes(m), m);
+    for (const m of ['open', 'read', 'close', 'writeFile', 'spawn', 'startCommand', 'auditRead', 'auditNote', 'mount', 'unmount', 'snapshot', 'restoreSnapshot', 'fetchReply', 'hostCommandWrite', 'write', 'shutdown']) assert.ok(others.includes(m), m);
     for (const m of others) assert.throws(() => gate.check(m, []), refused(E.ACCES), m);
     assert.throws(() => gate.check('no such method', []), refused(E.ACCES));
     for (const m of FRAME_CALLS) assert.ok(methods.includes(m), `${m} is a method of the service`);
   });
 
-  it("display(): the screen's operations and a package's files; the embedder's are refused", () => {
+  it("display(): the screen's operations; the embedder's, and those of no more, are refused", () => {
     const gate = new FrameGate();
     for (const op of FRAME_DISPLAY_OPS) gate.check('display', [op, {}]);
-    for (const op of [...EMBEDDERS_DISPLAY, undefined, 7]) assert.throws(() => gate.check('display', [op]), refused(E.ACCES), String(op));
+    for (const op of [...EMBEDDERS_DISPLAY, 'appFile', 'packageFiles', undefined, 7]) assert.throws(() => gate.check('display', [op]), refused(E.ACCES), String(op));
   });
 
-  it('opens files for reading only', () => {
-    const gate = new FrameGate();
-    gate.check('open', ['/etc/passwd', A.O_RDONLY]);
-    for (const flags of [A.O_WRONLY, A.O_RDWR, A.O_RDONLY | A.O_TRUNC, A.O_RDONLY | A.O_CREAT, A.O_WRONLY | A.O_CREAT | A.O_TRUNC, undefined]) {
-      assert.throws(() => gate.check('open', ['/tmp/x', flags, 0o644]), refused(E.ACCES), String(flags));
-    }
-  });
-
-  it('uses only the streams and files it opened, until it closes them', () => {
+  it('uses only the streams it opened, until it closes them', () => {
     const gate = new FrameGate();
     for (const m of ['httpHead', 'streamRead', 'streamWrite', 'streamShutdown', 'streamClose']) assert.throws(() => gate.check(m, [3]), refused(E.BADF), m);
     gate.done('httpOpen', [8080, {}], 3);
@@ -1122,19 +1114,14 @@ describe("the frame's page calls what the frame's side calls (FrameGate)", () =>
     assert.throws(() => gate.check('streamRead', [5]), refused(E.BADF), "another's stream");
     gate.done('streamClose', [3], undefined);
     assert.throws(() => gate.check('streamRead', [3]), refused(E.BADF), 'closed');
-    for (const m of ['read', 'close']) assert.throws(() => gate.check(m, [1]), refused(E.BADF), m);
-    gate.done('open', ['/etc/passwd', A.O_RDONLY], 1);
-    gate.check('read', [1, 4]);
-    gate.check('close', [1]);
-    gate.done('close', [1], undefined);
-    assert.throws(() => gate.check('read', [1, 4]), refused(E.BADF), 'closed');
   });
 
   it('FrameKernel has those calls and no other (a type check)', () => {
     const kernel = null as FrameKernel | null;
     if (kernel) {
+      void kernel.call('display', 'files', 'list', '/');
+      // @ts-expect-error the embedder's
       void kernel.call('open', '/etc/passwd', A.O_RDONLY);
-      void kernel.call('display', 'appFile', 'org.example', 'GET', 'index.html');
       // @ts-expect-error the embedder's
       void kernel.call('writeFile', '/tmp/x', new Uint8Array());
       // @ts-expect-error the embedder's

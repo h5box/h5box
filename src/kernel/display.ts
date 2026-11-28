@@ -461,13 +461,6 @@ export async function displayCall(
       case 'webAnswer':
         d.webAnswer(args[0] as number, args[1]);
         return undefined;
-      case 'appFile':
-        return await d.appFile(args[0] as string, args[1] as string, args[2] as string);
-      case 'packageFiles': {
-        // A package's web window's page (window.h5box.files): the display says whether window args[0] is one.
-        d.packageOf(args[0] as number);
-        return await new PageFiles(k).call(args[1], args.slice(2));
-      }
       case 'files':
         // The desktop's own views (the file windows, the desktop): the display says whether a desktop is shown.
         d.shellFiles();

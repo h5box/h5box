@@ -57,7 +57,7 @@ export function typeOf(name: string): { kind: FileKind; mime: string | null } {
 
 /**
  * The application that opens a file named `name`: of `apps` (as apps() lists them, in its order), the first program
- * (not a Link, not a package; one out of the menus too: NoDisplay) whose MimeType has the file's type, and no launcher
+ * (not a Link; one out of the menus too: NoDisplay) whose MimeType has the file's type, and no launcher
  * on the desktop (its application is listed itself). None: the shell previews it, or downloads it.
  */
 export function appFor(apps: readonly AppInfo[], name: string): AppInfo | undefined {

@@ -142,31 +142,6 @@ describe('the test image cache directory', () => {
   });
 });
 
-describe('an image with application packages', () => {
-  it("has each at /usr/share/h5box/apps/<id>, its files' contents in the key: a changed one is another image", async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'h5box-image-cache-'));
-    const pkg = path.join(dir, 'pkgs', 'org.example.app');
-    try {
-      fs.mkdirSync(pkg, { recursive: true });
-      fs.writeFileSync(path.join(pkg, 'manifest.json'), '{"id":"org.example.app","name":"App","entry":"index.html"}');
-      fs.writeFileSync(path.join(pkg, 'index.html'), 'one');
-      const cacheDir = path.join(dir, 'cache');
-      const opts = { label: 'pkg', cacheDir, packages: [pkg], fontCache: false };
-      const first = await cachedRootfsImage(opts);
-      assert.ok(Buffer.from(first).includes('{"id":"org.example.app"'), 'the manifest is in the image');
-      await cachedRootfsImage(opts);
-      const images = () => fs.readdirSync(cacheDir).filter((f) => f.endsWith('.h5img'));
-      assert.equal(images().length, 1, 'the same package: the same image');
-      fs.writeFileSync(path.join(pkg, 'index.html'), 'two');
-      const second = await cachedRootfsImage(opts);
-      assert.equal(images().length, 2, 'a file of it changed: another image');
-      assert.ok(Buffer.from(second).includes('two') && !Buffer.from(second).equals(Buffer.from(first)));
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  });
-});
-
 describe('an image whose font cache could not be made', () => {
   it('is used this once and never written into the cache', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'h5box-image-cache-'));

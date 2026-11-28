@@ -9,10 +9,6 @@
 // worker. Any other URL gets the browser's WebSocket. The connection closes
 // when the socket does, or when the document goes away.
 //
-// A package (docs/app-packages.md) has no server: a WebSocket to its addresses
-// (in its documents, the page's own origin without a port's prefix) fails as
-// one that nothing accepts.
-//
 // Not covered: workers started by the document (they keep the browser's
 // WebSocket), documents that are not HTML (an SVG image, a PDF), and pages
 // whose Content-Security-Policy blocks the script (unless it allows the page's
@@ -54,7 +50,7 @@ async function connectThroughPortal(box: string, port: number): Promise<ByteDupl
   return { readable: reply.readable, writable: reply.writable, close: release };
 }
 
-/** Installs the shim in a document served by `home`, the portal of a box's port or package. */
+/** Installs the shim in a document served by `home`, the portal of a box's port. */
 export function installWebSocketShim(home: Portal): void {
   const Native = globalThis.WebSocket;
   if (!Native) return;
@@ -90,9 +86,7 @@ export function installWebSocketShim(home: Portal): void {
     if (!new.target) throw new TypeError("Failed to construct 'WebSocket': Please use the 'new' operator.");
     const to = route(url);
     if (!to) return Reflect.construct(Native, protocols === undefined ? [url] : [url, protocols], new.target);
-    const connect = (): Promise<ByteDuplex> =>
-      to.app === undefined ? connectThroughPortal(to.box, to.port) : Promise.reject(new Error(`${to.url}: package ${to.app} has no server`));
-    return new BoxWebSocket(connect, {
+    return new BoxWebSocket(() => connectThroughPortal(to.box, to.port), {
       url: to.url,
       host: `localhost:${to.port}`,
       path: to.path,

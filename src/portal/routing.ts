@@ -1,7 +1,6 @@
 // Front-end routing in portal documents.
 //
-// A portal document's address is /__portal__/<box>/<port>/<path> (a package's:
-// /__portal__/<box>/app/<id>/<path>, protocol.ts portalAt()), so a router
+// A portal document's address is /__portal__/<box>/<port>/<path>, so a router
 // in history mode (React Router, Vue Router) that matches location.pathname
 // against "/" and "/about" matches nothing. In a frame (the preview), the
 // document therefore drops the prefix from its address before the

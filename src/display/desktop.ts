@@ -128,8 +128,6 @@ const MENU_ICON = 24;
 const TASK_ICON = 20;
 /** How long a word of the desktop's stays (a launch that failed). */
 const TOAST_MS = 8000;
-/** The packaged file manager (apps/files): out of the launcher's list, whose first entry is the desktop's own file explorer. */
-const PACKAGED_FILES = 'org.h5box.files';
 /** How long the desktop's own word of where the keyboard is stands against the display's older one (its layouts on the way). */
 const CLAIM_MS = 1000;
 
@@ -377,12 +375,9 @@ export function createDesktop(h: DesktopHost): Desktop {
   showTime();
 
   // --- the launcher's menu: the file layer's (files/shell.ts), with the applications' pictures ---
-  // Programs and links (a page of the box's own server opens in a web window); not the launchers in ~/Desktop, nor the
-  // packaged file manager: the desktop's own file explorer is the first entry.
-  const listed = (): AppInfo[] => {
-    const list = options.apps ? options.apps.map((id) => byId.get(id)).filter((a): a is AppInfo => !!a && !a.desktop) : apps.filter((a) => !a.desktop && !a.noDisplay).sort((a, b) => collator.compare(a.name, b.name));
-    return list.filter((a) => a.id !== PACKAGED_FILES);
-  };
+  // Programs and links (a page of the box's own server opens in a web window); not the launchers in ~/Desktop.
+  const listed = (): AppInfo[] =>
+    options.apps ? options.apps.map((id) => byId.get(id)).filter((a): a is AppInfo => !!a && !a.desktop) : apps.filter((a) => !a.desktop && !a.noDisplay).sort((a, b) => collator.compare(a.name, b.name));
   /** Opens it over the launcher, the keyboard on its first entry (`last`: on its last). */
   const openMenu = (last = false): void => {
     const list = listed();
