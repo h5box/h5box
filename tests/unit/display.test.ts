@@ -4510,6 +4510,12 @@ describe('display: file windows (docs/desktop.md 文件窗口)', () => {
       assert.deepEqual([display.windowList()[2].path, display.windowList()[2].title], ['/root/docs', 'docs']);
       assert.equal(display.openFiles('/'), 4);
       assert.equal(display.windowList().at(-1)!.title, '/');
+      // A path is kept as its names say (found in review: "/root/../etc" stayed so).
+      for (const [given, kept, title] of [['/root/../root/./docs//', '/root/docs', 'docs'], ['/root/..', '/', '/'], ['/../../root/', '/root', 'root']]) {
+        const odd = display.openFiles(given);
+        assert.deepEqual([display.windowList().at(-1)!.path, display.windowList().at(-1)!.title], [kept, title], given);
+        display.close(odd);
+      }
       for (const bad of ['docs', '', 7, '/a\0b', `/${'x'.repeat(4096)}`]) assert.throws(() => display.openFiles(bad), errno(22, /not an absolute path/), String(bad).slice(0, 20));
       assert.throws(() => display.openFiles('/nowhere'), errno(2));
       assert.throws(() => display.openFiles('/root/a.txt'), errno(20, /not a directory/));
@@ -4579,6 +4585,10 @@ describe('display: file windows (docs/desktop.md 文件窗口)', () => {
       p.fromPage({ type: 'files', window: id, path: '/root', title: 'x'.repeat(1000) });
       await until(() => w().path === '/root', 'the next path');
       assert.equal(w().title.length, 256);
+      p.fromPage({ type: 'files', window: id, path: '/root/docs/../docs/./', title: 'docs' });
+      await until(() => w().path === '/root/docs', "kept as the path's names say");
+      p.fromPage({ type: 'files', window: id, path: '/root', title: 'x'.repeat(1000) });
+      await until(() => w().path === '/root', 'back');
       assert.equal(display.windowList()[0].title, client, "the client's window keeps its own");
       // A press on its title bar, told ahead of the button: it moves with the pointer, and the client under it gets nothing.
       display.update(1, { focused: true });

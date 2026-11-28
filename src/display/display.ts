@@ -26,6 +26,7 @@
 // activated; a press anywhere but on its client's surfaces dismisses the grabbing popups, and goes to no one.
 
 import { type AppIcon, type AppInfo, Apps, type AppsOptions, DESKTOP, HOME, type IconOptions, type LaunchOptions } from './apps.ts';
+import { plainPath } from './home.ts';
 import { Arbiter, type Operator } from './arbiter.ts';
 import { Client, type ClientHost, type Resource } from './client.ts';
 import { Clipboard, type HostData, hostData, MAX_DATA, textData } from './clipboard.ts';
@@ -2708,7 +2709,7 @@ export class Display implements ClientHost {
         // A file window went to another directory: its path and title, as windows() and its frame have them.
         const w = this.stack.find((x) => x.id === m.window);
         if (w && isPage(w) && w.files && filesPath(m.path) && typeof m.title === 'string') {
-          w.files = { path: m.path };
+          w.files = { path: plainPath(m.path) };
           w.title = m.title.slice(0, MAX_TITLE);
           this.refresh();
         }
@@ -3050,8 +3051,8 @@ export class Display implements ClientHost {
    */
   openFiles(path?: unknown): number {
     if (!this.screen?.desktop) throw new DisplayError(EOPNOTSUPP, "file windows are the desktop's: the display is on no page with one (box.display.attach(el, { desktop: true }))");
-    const dir = path === undefined || path === null ? HOME : path;
-    if (!filesPath(dir)) throw new DisplayError(EINVAL, `openFiles: not an absolute path in the box: ${String(dir).slice(0, 80)}`);
+    if (path !== undefined && path !== null && !filesPath(path)) throw new DisplayError(EINVAL, `openFiles: not an absolute path in the box: ${String(path).slice(0, 80)}`);
+    const dir = plainPath(path ?? HOME);
     const st = this.host.boxFiles?.stat(dir);
     if (!st) throw new DisplayError(ENOENT, `openFiles: no ${dir}`);
     if (!st.dir) throw new DisplayError(ENOTDIR, `openFiles: ${dir} is not a directory`);

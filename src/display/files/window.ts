@@ -5,6 +5,7 @@
 // places at the side, the details' columns to sort by, and a line of how many there are. And the preview of a picture
 // or a text no application opens, which the desktop shows the same way.
 
+import { plainPath } from '../home.ts';
 import type { ScreenWindow } from '../screen.ts';
 import { dirOf, join } from './client.ts';
 import type { Item, Listing, Sort, SortKey } from './model.ts';
@@ -242,11 +243,13 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
       view.focus();
       if (to === null || to === path) return;
       // Where there is such a directory; a file's: the directory it is in, the file chosen.
-      shell.files.stat(to).then(
+      // As it is written: from the directory shown where it does not start at the root, "~" the home directory.
+      const at = plainPath(to.startsWith('/') ? to : to === '~' || to.startsWith('~/') ? shell.home + to.slice(1) : `${path}/${to}`);
+      shell.files.stat(at).then(
         (e) => {
-          if (e.type === 'directory') return go(to);
-          go(dirOf(to));
-          view.select([to]);
+          if (e.type === 'directory') return go(at);
+          go(dirOf(at));
+          view.select([at]);
         },
         (err) => shell.fail(err),
       );
@@ -484,6 +487,7 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
   };
   /** Goes to directory `to`; `replace`: in place of where it is in the way back (a directory that went). Where it is already: read again. */
   const go = (to: string, replace = false): void => {
+    to = plainPath(to);
     if (to === path && stop) return view.act('refresh');
     if (replace && here >= 0) history[here] = to;
     else {
