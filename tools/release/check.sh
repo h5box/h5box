@@ -20,8 +20,9 @@
 #     only with a licence of permissive identifiers (lib.sh: spdx); every source file of the previous release
 #     ($RELEASE_PREV) and of this one's inputs is in one of the two; and no file that THIRD-PARTY.md's 文件 says an
 #     omitted component goes into has a copyleft licence or component, as far as the two tables tell.
-#   - wordcraft.wasm and gridcraft.wasm embed h5box's window icons and no upstream app icon (check-upstream-icons.py).
-# It prints FAIL and what for each problem it finds, and fails when there is one. Needs unzip and python3 besides tar.
+#   - wordcraft.wasm and gridcraft.wasm embed h5box's window icons and no upstream app icon (check-upstream-icons.py);
+#   - the desktop entries and icons in apps/ (foot's, WordCraft's, GridCraft's among them) are desktop.mjs's.
+# It prints FAIL and what for each problem it finds, and fails when there is one. Needs unzip, python3 and node besides tar.
 set -eu
 [ $# -eq 1 ] || { echo "usage: check.sh <version>" >&2; exit 2; }
 V=$1
@@ -184,6 +185,17 @@ for app in wordcraft gridcraft; do
   if [ "$app" = wordcraft ]; then t=$wordcraft_tc; else t=$gridcraft_tc; fi
   python3 "$here/check-upstream-icons.py" "$B/apps/$app.wasm" "$TMPD/$app-icons" --expect "$t/desktop/$app-256.png" >/dev/null ||
     fail "apps/$app.wasm: holds an upstream app icon or not $app-256.png (check-upstream-icons.py)"
+done
+# The desktop entries and icons are what tools/toolchain/desktop.mjs puts next to the programs apps/ has, byte for byte.
+mkdir "$TMPD/desktop"
+for w in "$B"/apps/*.wasm; do : > "$TMPD/desktop/${w##*/}"; done
+node "$here/../toolchain/desktop.mjs" "$TMPD/desktop" > /dev/null
+for f in foot.desktop foot.svg foot.png wordcraft.desktop wordcraft.svg gridcraft.desktop gridcraft.svg; do
+  [ -f "$TMPD/desktop/$f" ] || fail "desktop.mjs puts no $f (is its program in apps/?)"
+done
+for f in "$TMPD"/desktop/*; do
+  case $f in *.wasm) continue ;; esac
+  cmp -s "$f" "$B/apps/${f##*/}" || fail "apps/${f##*/} is not what tools/toolchain/desktop.mjs puts there"
 done
 
 # --- the crates of the Rust code -----------------------------------------------------------------------------

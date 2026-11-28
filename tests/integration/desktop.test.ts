@@ -2,7 +2,7 @@
 // desktop entries in a real box; windows that know their application (by the launched process, by app_id); a
 // launch that quits before its window; the desktop of a new home from /etc/skel, on a volume mounted before or after
 // enable(), and a launcher deleted staying deleted in the next box; the image's entries and icons (mkrootfs's
-// desktopEntries); foot's entry and icons (h5box's own), in the program package.
+// desktopEntries); foot's, WordCraft's and GridCraft's entries and icons (h5box's own), in the program package.
 // Application packages (docs/app-packages.md) in a box of no image: registered as their directories and manifests come
 // (watched), a bad one beside the others, gone with their directory; their files as the Portal asks the display for
 // them; launch() without a page.
@@ -353,5 +353,31 @@ describe("foot's own entry and icons", { skip: !FOOT && 'needs foot with its des
     for (const x of [w, zh, h, d]) await box.display.close(x.id);
     await until('the windows gone', async () => (await box.display.windows()).length === 0);
     assert.deepEqual(logs.filter((l) => l.includes('quit before it showed a window')), []);
+  });
+});
+
+const OFFICE = ['wordcraft', 'gridcraft'].every((a) => ['wasm', 'desktop', 'svg'].every((x) => existsSync(join(APPS_DIR, `${a}.${x}`))));
+
+describe("the office programs' own entries and icons", { skip: !OFFICE && 'needs wordcraft and gridcraft with their desktop entries and icons in demo/apps (apps-sc1i)' }, () => {
+  let box: H5Box;
+  before(async () => {
+    ({ box } = bootH5Box());
+    await box.mountImage(await cachedRootfsImage({ label: 'office', appsDir: APPS_DIR, programs: ['busybox', 'wordcraft', 'gridcraft'] }));
+    await box.display.enable();
+  });
+  after(() => box?.shutdown());
+
+  it("are h5box's, as tools/toolchain/desktop.mjs puts them, under their interface names", async () => {
+    const own = (f: string): Buffer => readFileSync(new URL(`../../tools/toolchain/desktop/${f}`, import.meta.url));
+    const names = { wordcraft: ['Documents', '文档'], gridcraft: ['Spreadsheets', '表格'] };
+    const plain = await box.display.apps();
+    const zh = await box.display.apps({ lang: 'zh-CN' });
+    for (const [app, [en, cn]] of Object.entries(names)) {
+      assert.deepEqual([plain.find((a) => a.id === `${app}.desktop`)?.name, zh.find((a) => a.id === `${app}.desktop`)?.name], [en, cn]);
+      assert.equal(Buffer.from(await box.readFile(`/usr/share/applications/${app}.desktop`)).equals(own(`${app}.desktop`)), true, app);
+      assert.equal(Buffer.from(await box.readFile(`/usr/share/icons/hicolor/scalable/apps/${app}.svg`)).equals(own(`${app}.svg`)), true, app);
+      const svg = await box.display.icon(app, { size: 96 });
+      assert.deepEqual([svg?.type, Buffer.from(svg?.data ?? []).equals(own(`${app}.svg`))], ['image/svg+xml', true]);
+    }
   });
 });

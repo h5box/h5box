@@ -206,10 +206,10 @@ cargo	egui-webgpu-demo	063ca2e	rust/egui-demo/Cargo.lock
 cargo	egui-webgpu-gl-demo	063ca2e	rust/egui-demo/Cargo.lock
 cargo	wl-copy	8ad6f03	rust/wl-clipboard/Cargo.lock
 cargo	wl-paste	8ad6f03	rust/wl-clipboard/Cargo.lock
-cargo	wordcraft	9d7de04	upstream/wordcraft/wordcraft-77a530b1796b7d19cfac3242502bf294751606b9.tar.gz
-cargo	wordcraft-cli	063ca2e	upstream/wordcraft/wordcraft-77a530b1796b7d19cfac3242502bf294751606b9.tar.gz
-cargo	gridcraft	bfbf718	upstream/gridcraft/gridcraft-296a4bf9a64a738c255877b546548a8594264092.tar.gz	rust/patches/gridcraft-craft-dialogs-dep.patch
-cargo	gridcraft-cli	bfbf718	upstream/gridcraft/gridcraft-296a4bf9a64a738c255877b546548a8594264092.tar.gz	rust/patches/gridcraft-craft-dialogs-dep.patch
+cargo	wordcraft	c65221e	upstream/wordcraft/wordcraft-77a530b1796b7d19cfac3242502bf294751606b9.tar.gz
+cargo	wordcraft-cli	c65221e	upstream/wordcraft/wordcraft-77a530b1796b7d19cfac3242502bf294751606b9.tar.gz
+cargo	gridcraft	c65221e	upstream/gridcraft/gridcraft-296a4bf9a64a738c255877b546548a8594264092.tar.gz	rust/patches/gridcraft-craft-dialogs-dep.patch
+cargo	gridcraft-cli	c65221e	upstream/gridcraft/gridcraft-296a4bf9a64a738c255877b546548a8594264092.tar.gz	rust/patches/gridcraft-craft-dialogs-dep.patch
 
 crate-licence	profiling	1.0.18	LICENSE-APACHE	https://raw.githubusercontent.com/aclysma/profiling/8271551172eb6fa4cba47369aedd93790c623df9/LICENSE-APACHE	10d30a673cd5e9349bdc02aeb48f14b3386d27d0da32df8f0a555d4aa16aa551
 crate-licence	profiling	1.0.18	LICENSE-MIT	https://raw.githubusercontent.com/aclysma/profiling/8271551172eb6fa4cba47369aedd93790c623df9/LICENSE-MIT	c8167fdeeed46d3f244d3f85c5bf998ce889343691c32be2c61a8bc4b5c08333
