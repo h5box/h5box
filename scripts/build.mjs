@@ -2,7 +2,7 @@
 // Builds h5box.
 //
 //   dist/                the library: h5box.js (+ agent.js, with agent.desktop.js) + kernel.worker.js + process.worker.js (+ display.js,
-//                        and screen.js + display.worker.js + shell.js + desktop.js + webwin.js, which show the display on a page,
+//                        and screen.js + display.worker.js + shell.js + desktop.js + desktop.files.js + webwin.js, which show the display on a page,
 //                        and gpu.worker.js, a process's OpenGL ES on WebGL, with gpu.webgpu.js, its webgpu.h on WebGPU),
 //                        portal.sw.js with portal.capture.js (what a portal document loads to
 //                        draw itself, box.capturePortal()) and portal.app.js (window.h5box of a package's
@@ -65,12 +65,14 @@ function targets(outdir, entry) {
     // lite.js: the page's side of a lite box (src/lite, docs/lite.md), which boot() loads only when it falls back;
     // screen.js: the page's side of the display (src/display/page.ts), which box.display.attach() loads, and
     // shell.js: the default shell (src/display/shell.ts), which screen.js loads unless attach() is told not to;
-    // desktop.js: its desktop mode (src/display/desktop.ts), which screen.js loads when attach() asks for it;
+    // desktop.js: its desktop mode (src/display/desktop.ts), which screen.js loads when attach() asks for it, with the
+    // file layer its icons and its file windows share (src/display/files); desktop.files.js: what a file window has
+    // around its view (src/display/files/window.ts), which desktop.js loads with the first file window;
     // webwin.js: web windows' content (src/display/webwin.ts), which screen.js loads with the first web window.
     // audio.js: the document's side of the sound (src/audio/page.ts, docs/audio.md), loaded when a program first plays.
     {
       ...common,
-      entryPoints: { ...entry, lite: 'src/lite/box.ts', screen: 'src/display/page.ts', shell: 'src/display/shell.ts', desktop: 'src/display/desktop.ts', webwin: 'src/display/webwin.ts', audio: 'src/audio/page.ts' },
+      entryPoints: { ...entry, lite: 'src/lite/box.ts', screen: 'src/display/page.ts', shell: 'src/display/shell.ts', desktop: 'src/display/desktop.ts', 'desktop.files': 'src/display/files/window.ts', webwin: 'src/display/webwin.ts', audio: 'src/audio/page.ts' },
       outdir,
       format: 'esm',
       plugins: [agentDesktop],

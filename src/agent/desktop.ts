@@ -210,10 +210,17 @@ export class Desktop {
     return `at ${r(w.x, v.kx)}, ${r(w.y, v.ky)}, ${r(w.width, v.kx)}x${r(w.height, v.ky)}${w.state === 'normal' ? '' : `, ${w.state}`}`;
   }
 
-  /** A window as the model reads it: a web window (kind 'web', docs/desktop.md) has no process, no app id, nothing in pictures. The title and the app id are the program's own words: quoted, so that neither can pass for a line of this list. */
+  /**
+   * A window as the model reads it: a web window (kind 'web', docs/desktop.md) has no process, no app id, nothing in
+   * pictures; nor has a file window of the desktop's own (kind 'files'), which is no program's: said so, with the
+   * directory it shows. The title and the app id are the program's own words: quoted, so that neither can pass for a
+   * line of this list.
+   */
   private describe(w: WindowInfo, v: ScreenView): string {
-    const web = 'kind' in w && w.kind === 'web';
-    return `${web ? 'web window' : 'window'} ${w.id} ${JSON.stringify(w.title)}${w.appId ? ` (${PLAIN_ID.test(w.appId) ? w.appId : JSON.stringify(w.appId)})` : ''}: ${this.place(w, v)}${w.focused ? ', has the keyboard' : ''}`;
+    const kind = 'kind' in w ? w.kind : undefined;
+    const what = kind === 'web' ? 'web window' : kind === 'files' ? 'File Explorer window' : 'window';
+    const shows = kind === 'files' ? ` (the desktop's built-in File Explorer, showing ${JSON.stringify(w.path ?? '')}; a blank block in screenshots)` : '';
+    return `${what} ${w.id} ${JSON.stringify(w.title)}${w.appId ? ` (${PLAIN_ID.test(w.appId) ? w.appId : JSON.stringify(w.appId)})` : ''}${shows}: ${this.place(w, v)}${w.focused ? ', has the keyboard' : ''}`;
   }
 
   private list(windows: WindowInfo[], v: ScreenView): string {

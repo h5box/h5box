@@ -229,6 +229,7 @@ function gone(inode: Inode): void {
  * IN_CLOSE_*): tells the inode's watches and its directory's.
  */
 export function fsnotify(inode: Inode, event: number): void {
+  if (event & A.IN_MODIFY) inode.modCount++;
   const dentry = inode.dentry;
   if (!inode.watches && !(dentry && dentry.dir.watches)) return;
   const mask = event | dirBit(inode);

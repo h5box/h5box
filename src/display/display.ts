@@ -25,13 +25,14 @@
 // a page, but no window of their own. One that grabs (xdg_popup.grab) has the keyboard while its window stays
 // activated; a press anywhere but on its client's surfaces dismisses the grabbing popups, and goes to no one.
 
-import { type AppIcon, type AppInfo, Apps, type AppsOptions, type IconOptions, type LaunchOptions } from './apps.ts';
+import { type AppIcon, type AppInfo, Apps, type AppsOptions, DESKTOP, HOME, type IconOptions, type LaunchOptions } from './apps.ts';
+import { plainPath } from './home.ts';
 import { Arbiter, type Operator } from './arbiter.ts';
 import { Client, type ClientHost, type Resource } from './client.ts';
 import { Clipboard, type HostData, hostData, MAX_DATA, textData } from './clipboard.ts';
 import { posixLocale } from './desktop-entry.ts';
 import { DECIDE_MS, type DropData, dropData, Drags } from './dnd.ts';
-import type { DisplayHost, FileHandle, GpuLink } from './host.ts';
+import type { BoxFiles, DisplayHost, FileHandle, FilePlace, GpuLink } from './host.ts';
 import { keymapText, MOD, Modifiers } from './keymap.ts';
 import { BUTTON_CODES, KEY_CODES, keyFor, typedKeys, VISIBLE_ASCII } from './keys.ts';
 import { packageFile, type PackageFile } from './packages.ts';
@@ -39,7 +40,7 @@ import { encodePng } from './png.ts';
 import { convert, fitWithin } from './pixels.ts';
 import { ADJUST_BITS, complete, MAX_ANCHOR, newRules, place as placePopup, type Rect, type Rules } from './positioner.ts';
 import { CURSOR_SHAPES, ERR, GLOBALS } from './protocol.ts';
-import { ARGB8888, BOTTOM, framePart, LEFT, RIGHT, SCALE_STEPS, scaleOf, span, TITLE, toPixels, TOP, XRGB8888, type FromPage, type FromPainter, type ScreenCursor, type ScreenField, type ScreenFrame, type ScreenInit, type ScreenWindow, type ShellMetrics, type ToPage, type ToPainter, type WebContent } from './screen.ts';
+import { ARGB8888, BOTTOM, framePart, LEFT, RIGHT, SCALE_STEPS, scaleOf, span, TITLE, toPixels, TOP, XRGB8888, type FromPage, type FromPainter, type ScreenCursor, type ScreenField, type ScreenFrame, type FilesContent, type ScreenInit, type ScreenWindow, type ShellMetrics, type ToPage, type ToPainter, type WebContent } from './screen.ts';
 import { MAX_PIECE, TextInputs, utf8Length } from './textinput.ts';
 import { INTERFACES } from './wire.ts';
 
@@ -100,11 +101,15 @@ export interface WindowInfo {
   app?: string;
   /**
    * What kind of window it is: left out for a client's (a Wayland toplevel); 'web' for a web window (docs/desktop.md
-   * 网页窗口), whose content is the page's: its pid is 0 (no process), its appId '', its app the application it shows.
+   * 网页窗口), whose content is the page's: its pid is 0 (no process), its appId '', its app the application it shows;
+   * 'files' for a file window of the desktop's (docs/desktop.md 文件窗口): the shell's own, no process (pid 0, appId ''),
+   * no application; what it shows is drawn by the page, not in pictures.
    */
-  kind?: 'web';
+  kind?: 'web' | 'files';
   /** A web window's address in the box (its Link's URL: a page of the box's own server; a package's entry page as a file: URL). */
   url?: string;
+  /** A file window's directory in the box, as it is now (the user goes from one to another in it). */
+  path?: string;
 }
 
 export type WindowState = 'normal' | 'maximized' | 'fullscreen' | 'minimized';
@@ -196,6 +201,7 @@ const ENOENT = 2;
 const EAGAIN = 11;
 const EACCES = 13;
 const EBUSY = 16;
+const ENOTDIR = 20;
 const EINVAL = 22;
 const EOPNOTSUPP = 95;
 const ESTALE = 116;
@@ -214,11 +220,19 @@ export interface WebAsk {
   path: string;
 }
 
-/** Web windows open at once, at most; the size one starts at (units); the characters of a title. */
-const MAX_WEB_WINDOWS = 16;
+/** Web windows and file windows open at once, at most; the size one starts at (units); the characters of a title. */
+const MAX_PAGE_WINDOWS = 16;
 const WEB_WIDTH = 800;
 const WEB_HEIGHT = 600;
+const FILES_WIDTH = 760;
+const FILES_HEIGHT = 500;
 const MAX_TITLE = 256;
+/** The longest path a file window takes (PATH_MAX); the directories the shell's views are told about, at most. */
+const MAX_PATH = 4096;
+const MAX_WATCHED = 32;
+/** How long a watched directory's changes are to be quiet before the page hears of them, and how long it waits at most while they go on. */
+const DIR_SETTLE_MS = 100;
+const DIR_MAX_SETTLE_MS = 1000;
 /** How long a Link's launch waits for the embedder to say whether its page opens. */
 const ASK_MS = 30_000;
 /** What a picture of the output shows where a web window is: its content is the page's, not the display's. */
@@ -562,13 +576,16 @@ interface Window {
 }
 
 /**
- * A web window (docs/desktop.md 网页窗口): no client, no surface; what it shows is the page's (WebContent). It is in the
- * stack with the clients' windows; its place, size and states are the display's alone, in effect at once.
+ * A window of the page's own: no client, no surface; what it shows is the page's. A web window (docs/desktop.md 网页窗口:
+ * `web`, a page of the box's own server in an iframe) or a file window of the desktop's (文件窗口: `files`, a directory
+ * the shell draws itself). It is in the stack with the clients' windows; its place, size and states are the display's
+ * alone, in effect at once.
  */
-interface WebWindow {
+interface PageWindow {
   id: number;
-  web: WebContent;
-  /** The address in the box it shows (WindowInfo.url). */
+  web?: WebContent;
+  files?: FilesContent;
+  /** A web window's address in the box (WindowInfo.url); '' for a file window. */
   address: string;
   title: string;
   /** Where its geometry starts in its normal state, and its size then, in units. */
@@ -580,9 +597,9 @@ interface WebWindow {
   minimized: boolean;
 }
 
-/** A window of the stack: a client's, or a web window. */
-type Shown = Window | WebWindow;
-const isWeb = (w: Shown): w is WebWindow => 'web' in w;
+/** A window of the stack: a client's, or one of the page's own (a web window, a file window). */
+type Shown = Window | PageWindow;
+const isPage = (w: Shown): w is PageWindow => !('top' in w);
 
 /** A surface shown as part of a window, where it starts relative to the window's surface (units). */
 interface Placed {
@@ -656,6 +673,9 @@ interface Grab {
 
 const now32 = (): number => Math.floor(performance.now()) >>> 0;
 
+/** Whether `path` is one a file window may show: absolute, without NUL, not too long (what the kernel's files take). */
+const filesPath = (path: unknown): path is string => typeof path === 'string' && path.startsWith('/') && !path.includes('\0') && path.length <= MAX_PATH;
+
 function positive(name: string, v: unknown, fallback: number, max: number, integer = true): number {
   if (v === undefined) return fallback;
   if (typeof v !== 'number' || !(v > 0) || v > max || (integer && !Number.isInteger(v))) throw new DisplayError(EINVAL, `${name}: not ${integer ? 'an integer' : 'a number'} from 1 to ${max}: ${String(v)}`);
@@ -717,10 +737,16 @@ export class Display implements ClientHost {
   private readonly stack: Shown[] = [];
   /** The clients' windows of the stack, bottom to top (what input goes to: web windows are the page's). */
   private get windows(): Window[] {
-    return this.stack.filter((w): w is Window => !isWeb(w));
+    return this.stack.filter((w): w is Window => !isPage(w));
   }
-  /** The web window with the keyboard (then no client has it: focus is null). */
-  private webFocus: WebWindow | null = null;
+  /** The window of the page's own with the keyboard (then no client has it: focus is null). */
+  private pageFocus: PageWindow | null = null;
+  /** The directories the page's views show (watchFiles()), each with what stops its watch; those changed and not told yet. */
+  private readonly watchedDirs = new Map<string, () => void>();
+  private readonly changedDirs = new Set<string>();
+  private dirTimer: ReturnType<typeof setTimeout> | null = null;
+  private dirSince = 0;
+  private unwatchMounts: (() => void) | null = null;
   /** Asks the embedder whether a Link's page opens, and where (ServiceEvent 'webAsk'), and the asks waiting for its answer (webAnswer()). */
   asker: ((ask: WebAsk) => void) | null = null;
   private readonly asks = new Map<number, { resolve(reply: unknown): void; timer: ReturnType<typeof setTimeout> }>();
@@ -2037,7 +2063,7 @@ export class Display implements ClientHost {
    * with the keyboard, which keeps it (on top where none has it), so that what the user types stays theirs.
    */
   private add(w: Shown, aside: boolean): void {
-    const keeps = aside ? (this.focus ?? this.webFocus) : null;
+    const keeps = aside ? (this.focus ?? this.pageFocus) : null;
     if (keeps) this.stack.splice(this.stack.indexOf(keeps), 0, w);
     else this.stack.push(w);
     if (!aside) this.focusOn(w);
@@ -2089,7 +2115,7 @@ export class Display implements ClientHost {
 
   /** Minimized: not shown. */
   private hidden(w: Shown): boolean {
-    return isWeb(w) ? w.minimized : w.top.minimized;
+    return isPage(w) ? w.minimized : w.top.minimized;
   }
 
   /**
@@ -2097,19 +2123,22 @@ export class Display implements ClientHost {
    * then: the one that had it is told it left).
    */
   private focusOn(w: Shown | null): void {
-    if (w && isWeb(w)) {
+    if (w && isPage(w)) {
       this.setFocus(null);
-      this.webFocus = w;
+      this.pageFocus = w;
       this.refresh();
     } else {
-      this.webFocus = null;
+      const had = this.pageFocus;
+      this.pageFocus = null;
       this.setFocus(w);
+      // From a page's window to none: no client's keyboard changed with it, and the page hears all the same.
+      if (had && !w) this.refresh();
     }
   }
 
   /** Raises a window, shows it if minimized and gives it the keyboard. */
   private activate(w: Shown): void {
-    if (isWeb(w)) w.minimized = false;
+    if (isPage(w)) w.minimized = false;
     else w.top.minimized = false;
     const i = this.stack.indexOf(w);
     if (i !== this.stack.length - 1) this.stack.push(...this.stack.splice(i, 1));
@@ -2121,12 +2150,12 @@ export class Display implements ClientHost {
   /** Hides a window (its client is not told: xdg-shell has no such state); the keyboard goes to the topmost one shown. */
   private minimize(w: Shown): void {
     if (this.moving?.w === w) this.endGrab();
-    if (isWeb(w)) w.minimized = true;
+    if (isPage(w)) w.minimized = true;
     else {
       this.dismissPopups(w.top);
       w.top.minimized = true;
     }
-    if (this.focus === w || this.webFocus === w) this.focusOn(this.topmost());
+    if (this.focus === w || this.pageFocus === w) this.focusOn(this.topmost());
     this.updatePointer();
     this.refresh();
   }
@@ -2146,7 +2175,7 @@ export class Display implements ClientHost {
 
   /** Where a window's geometry starts on the output, in units: maximized at its place, fullscreen in the middle of the output. */
   private place(w: Shown): { x: number; y: number } {
-    if (isWeb(w)) return w.state === 'fullscreen' ? { x: 0, y: 0 } : w.state === 'maximized' ? this.areaFor(!!this.screen?.shell) : { x: w.x, y: w.y };
+    if (isPage(w)) return w.state === 'fullscreen' ? { x: 0, y: 0 } : w.state === 'maximized' ? this.areaFor(!!this.screen?.shell) : { x: w.x, y: w.y };
     const t = w.top;
     if (t.applied.fullscreen) {
       const u = this.units();
@@ -2161,7 +2190,7 @@ export class Display implements ClientHost {
   private reach(w: Shown, x: number, y: number): { x: number; y: number } {
     const u = this.units();
     const g = this.geometry(w);
-    const top = (isWeb(w) ? this.screen?.shell : this.framed(w.top)) ? this.screen!.shell!.title : 0;
+    const top = (isPage(w) ? this.screen?.shell : this.framed(w.top)) ? this.screen!.shell!.title : 0;
     const bottom = u.height - (this.screen?.shell?.panel ?? 0);
     const keep = Math.min(REACH, g.width);
     return { x: Math.round(Math.min(Math.max(x, keep - g.width), u.width - keep)), y: Math.round(Math.min(Math.max(y, top), Math.max(top, bottom - REACH))) };
@@ -2170,8 +2199,8 @@ export class Display implements ClientHost {
   /** The frame the page's shell draws around a window (units): a title bar, and a border to resize it by in its normal state. */
   private frameOf(w: Shown): ScreenFrame | null {
     const shell = this.screen?.shell;
-    const [maximized, fullscreen] = isWeb(w) ? [w.state === 'maximized', w.state === 'fullscreen'] : [w.top.applied.maximized, w.top.applied.fullscreen];
-    if (!shell || (!isWeb(w) && !this.decorated(w.top)) || fullscreen) return null;
+    const [maximized, fullscreen] = isPage(w) ? [w.state === 'maximized', w.state === 'fullscreen'] : [w.top.applied.maximized, w.top.applied.fullscreen];
+    if (!shell || (!isPage(w) && !this.decorated(w.top)) || fullscreen) return null;
     const p = this.place(w);
     const g = this.geometry(w);
     const border = maximized ? 0 : shell.border;
@@ -2190,7 +2219,7 @@ export class Display implements ClientHost {
    * where each starts relative to the window's surface (units).
    */
   private layers(w: Shown): Placed[] {
-    if (isWeb(w)) return [];
+    if (isPage(w)) return [];
     const out = this.tree(w.top.xdg.surface);
     if (w.popups.length === 0) return out;
     const o = this.origin(w);
@@ -2203,7 +2232,7 @@ export class Display implements ClientHost {
 
   /** Where a window's surface starts on the output, in units. */
   private origin(w: Shown): { x: number; y: number } {
-    const g = isWeb(w) ? null : w.top.xdg.geometry;
+    const g = isPage(w) ? null : w.top.xdg.geometry;
     const p = this.place(w);
     return { x: p.x - (g?.x ?? 0), y: p.y - (g?.y ?? 0) };
   }
@@ -2213,7 +2242,7 @@ export class Display implements ClientHost {
    * sub-surfaces; a web window's, its size in its state.
    */
   private geometry(w: Shown): Rect {
-    if (!isWeb(w)) return this.geometryOf(w.top.xdg);
+    if (!isPage(w)) return this.geometryOf(w.top.xdg);
     const size = w.state === 'fullscreen' ? this.units() : w.state === 'maximized' ? this.areaFor(!!this.screen?.shell) : w;
     return { x: 0, y: 0, width: size.width, height: size.height };
   }
@@ -2371,7 +2400,7 @@ export class Display implements ClientHost {
     const m = this.moving!;
     const dx = this.pointerX - m.px;
     const dy = this.pointerY - m.py;
-    if (m.hold || (isWeb(m.w) && m.w.state !== 'normal')) return;
+    if (m.hold || (isPage(m.w) && m.w.state !== 'normal')) return;
     if (!m.edges) {
       const at = this.reach(m.w, m.x + dx, m.y + dy);
       if (at.x === m.w.x && at.y === m.w.y) return;
@@ -2379,7 +2408,7 @@ export class Display implements ClientHost {
       this.refresh();
       return;
     }
-    if (isWeb(m.w)) return this.resizeWeb(m.w, m, dx, dy);
+    if (isPage(m.w)) return this.resizePage(m.w, m, dx, dy);
     const t = m.w.top;
     const [width, height] = this.bounded(t, m.width + (m.edges & RIGHT ? dx : m.edges & LEFT ? -dx : 0), m.height + (m.edges & BOTTOM ? dy : m.edges & TOP ? -dy : 0));
     this.resize(t, width, height, true);
@@ -2389,7 +2418,7 @@ export class Display implements ClientHost {
   private endGrab(): void {
     const m = this.moving!;
     this.moving = null;
-    const t = isWeb(m.w) ? null : m.w.top;
+    const t = isPage(m.w) ? null : m.w.top;
     if (t?.resizing) {
       t.resizing = false;
       const serial = this.configure(t);
@@ -2420,7 +2449,7 @@ export class Display implements ClientHost {
    * maximized or restored) or resizes it by the border. The grab takes the buttons until they are up, so that the press
    * goes to no client under the frame.
    */
-  private webPress(w: WebWindow, part: number, x: number, y: number): void {
+  private pagePress(w: PageWindow, part: number, x: number, y: number): void {
     if (this.moving) return;
     this.activate(w);
     let hold = part === 0;
@@ -2430,7 +2459,7 @@ export class Display implements ClientHost {
       this.titlePress = { w, at: now, x, y };
       if (last?.w === w && now - last.at < DOUBLE_PRESS_MS && Math.abs(last.x - x) <= DOUBLE_PRESS_SLOP && Math.abs(last.y - y) <= DOUBLE_PRESS_SLOP) {
         this.titlePress = null;
-        this.webState(w, w.state === 'maximized' ? 'normal' : 'maximized');
+        this.pageState(w, w.state === 'maximized' ? 'normal' : 'maximized');
         hold = true;
       }
     }
@@ -2439,7 +2468,7 @@ export class Display implements ClientHost {
   }
 
   /** A web window resized by its border as the pointer goes (dx, dy from where the grab began, units): its far edges stay. */
-  private resizeWeb(w: WebWindow, m: Grab, dx: number, dy: number): void {
+  private resizePage(w: PageWindow, m: Grab, dx: number, dy: number): void {
     const side = Math.floor(MAX_SIDE / this.scale);
     const fit = (v: number): number => Math.min(Math.max(Math.round(v), 1), side);
     const width = fit(m.width + (m.edges & RIGHT ? dx : m.edges & LEFT ? -dx : 0));
@@ -2581,8 +2610,9 @@ export class Display implements ClientHost {
     const h = this.headless;
     this.setOutput(h.width, h.height, h.scale, true);
     this.reschedule();
-    // Web windows are the page's: they go with it.
-    for (const w of this.stack.filter(isWeb)) this.closeWeb(w);
+    // Web windows and file windows are the page's: they go with it, and what its views watched.
+    for (const w of this.stack.filter(isPage)) this.closePage(w);
+    this.watchFiles([]);
     this.arbiter.detach();
     this.tellOperator();
   }
@@ -2597,7 +2627,7 @@ export class Display implements ClientHost {
 
   private fromPage(screen: Screen, m: FromPage): void {
     try {
-      if (m.type === 'input' || m.type === 'press' || m.type === 'drag' || m.type === 'drop' || m.type === 'paste') this.fromUser(m.type === 'input' ? m.events : []);
+      if (m.type === 'input' || m.type === 'press' || m.type === 'drag' || m.type === 'drop' || m.type === 'paste' || m.type === 'keyboard') this.fromUser(m.type === 'input' ? m.events : []);
       if (m.type === 'input') this.feed(m.events, true);
       else if (m.type === 'leave') {
         if (this.buttonsDown.size || this.moving) return;
@@ -2667,7 +2697,22 @@ export class Display implements ClientHost {
         this.log_(`display: the browser did not ${lock ? 'lock the keyboard' : m.what === 'fullscreen' ? 'go fullscreen' : 'lock the pointer'} for a program that asked (${String(m.why)}): ${how}`);
       } else if (m.type === 'press') {
         const w = this.stack.find((x) => x.id === m.window);
-        if (w && isWeb(w) && Number.isInteger(m.part) && Number.isFinite(m.x) && Number.isFinite(m.y)) this.webPress(w, m.part, m.x / this.scale, m.y / this.scale);
+        if (w && isPage(w) && Number.isInteger(m.part) && Number.isFinite(m.x) && Number.isFinite(m.y)) this.pagePress(w, m.part, m.x / this.scale, m.y / this.scale);
+      } else if (m.type === 'keyboard') {
+        // The user gave the keyboard to the desktop itself: no window has it (the client that had it hears it leave);
+        // or to a file window: raised, with the keyboard, as by a press on its frame.
+        const w = m.window === null ? null : this.stack.find((x) => x.id === m.window);
+        if (screen.desktop && m.window === null) {
+          if (this.focus || this.pageFocus) this.focusOn(null);
+        } else if (screen.desktop && w && isPage(w) && w.files && !w.minimized && this.pageFocus !== w) this.activate(w);
+      } else if (m.type === 'files') {
+        // A file window went to another directory: its path and title, as windows() and its frame have them.
+        const w = this.stack.find((x) => x.id === m.window);
+        if (w && isPage(w) && w.files && filesPath(m.path) && typeof m.title === 'string') {
+          w.files = { path: plainPath(m.path) };
+          w.title = m.title.slice(0, MAX_TITLE);
+          this.refresh();
+        }
       }
     } catch (err) {
       this.log_(`display: the page sent what the display does not take: ${(err as Error).message}`);
@@ -2735,9 +2780,9 @@ export class Display implements ClientHost {
       }
       const windows: ScreenWindow[] = this.stack.map((w, i) => {
         const o = this.origin(w);
-        if (isWeb(w)) {
+        if (isPage(w)) {
           const g = this.geometry(w);
-          return { id: w.id, x: o.x, y: o.y, width: g.width, height: g.height, hidden: w.minimized, frame: this.frameOf(w), surfaces: [], info: list[i], web: w.web };
+          return { id: w.id, x: o.x, y: o.y, width: g.width, height: g.height, hidden: w.minimized, frame: this.frameOf(w), surfaces: [], info: list[i], ...(w.web ? { web: w.web } : { files: w.files }) };
         }
         const s = w.top.xdg.surface;
         const surfaces = this.layers(w).map((p) => {
@@ -2848,9 +2893,10 @@ export class Display implements ClientHost {
       const g = this.geometry(w);
       const p = this.place(w);
       const at = { x: toPixels(p.x, k), y: toPixels(p.y, k), width: toPixels(g.width, k), height: toPixels(g.height, k) };
-      if (isWeb(w)) {
-        const state = w.minimized ? 'minimized' : w.state;
-        return { id: w.id, title: w.title, appId: '', ...at, focused: this.webFocus === w, pid: 0, state, decorated: true, resizable: true, app: w.web.app, kind: 'web' as const, url: w.address };
+      if (isPage(w)) {
+        const state: WindowState = w.minimized ? 'minimized' : w.state;
+        const own = { id: w.id, title: w.title, appId: '', ...at, focused: this.pageFocus === w, pid: 0, state, decorated: true, resizable: true };
+        return w.web ? { ...own, app: w.web.app, kind: 'web' as const, url: w.address } : { ...own, kind: 'files' as const, path: w.files!.path };
       }
       const t = w.top;
       return {
@@ -2964,24 +3010,31 @@ export class Display implements ClientHost {
   /**
    * A web window showing `web` (`address` in the box), titled `title`, WEB_WIDTH × WEB_HEIGHT units (within the output's
    * work area), placed as new windows are, on top with the keyboard (an agent's, as add() says); its id. EAGAIN past
-   * MAX_WEB_WINDOWS.
+   * MAX_PAGE_WINDOWS.
    */
   private openWeb(web: WebContent, address: string, title: string, agent: boolean): number {
-    const screen = this.screen;
-    if (!screen) throw new DisplayError(EOPNOTSUPP, `${web.app} opens in a web window, which needs the display on a page: it was taken off`);
-    if (this.stack.filter(isWeb).length >= MAX_WEB_WINDOWS) throw new DisplayError(EAGAIN, `${web.app}: ${MAX_WEB_WINDOWS} web windows are open already`);
-    const f = screen.shell;
+    if (!this.screen) throw new DisplayError(EOPNOTSUPP, `${web.app} opens in a web window, which needs the display on a page: it was taken off`);
+    return this.openPage({ web, address, title }, web.app, WEB_WIDTH, WEB_HEIGHT, agent);
+  }
+
+  /**
+   * A window of the page's own showing `shows`, `width` × `height` units (within the output's work area), placed as new
+   * windows are, on top with the keyboard (an agent's, as add() says); its id. EAGAIN past MAX_PAGE_WINDOWS (`what`: for
+   * the error).
+   */
+  private openPage(shows: Pick<PageWindow, 'web' | 'files' | 'address' | 'title'>, what: string, width: number, height: number, agent: boolean): number {
+    if (this.stack.filter(isPage).length >= MAX_PAGE_WINDOWS) throw new DisplayError(EAGAIN, `${what}: ${MAX_PAGE_WINDOWS} web windows and file windows are open already`);
+    const f = this.screen!.shell;
     const area = this.areaFor(!!f);
     const step = 32 * (this.placed++ % 8);
-    const w: WebWindow = {
+    const w: PageWindow = {
       id: this.nextWindow++,
-      web,
-      address,
-      title: title.slice(0, MAX_TITLE),
+      ...shows,
+      title: shows.title.slice(0, MAX_TITLE),
       x: step + (f?.border ?? 0) + (f?.left ?? 0),
       y: step + (f ? f.title + f.border : 0),
-      width: Math.max(1, Math.min(WEB_WIDTH, area.width)),
-      height: Math.max(1, Math.min(WEB_HEIGHT, area.height)),
+      width: Math.max(1, Math.min(width, area.width)),
+      height: Math.max(1, Math.min(height, area.height)),
       state: 'normal',
       minimized: false,
     };
@@ -2991,21 +3044,101 @@ export class Display implements ClientHost {
     return w.id;
   }
 
-  /** A web window goes: out of the stack (and off the page); the keyboard to the topmost window shown if it had it. */
-  private closeWeb(w: WebWindow): void {
+  /**
+   * A file window of the desktop's (docs/desktop.md 文件窗口) showing directory `path` of the box (the home directory by
+   * default): its id. The page's shell draws it (ScreenWindow.files) and says where the user goes in it (FromPage
+   * files). EOPNOTSUPP unless the display is on a page with a desktop; EINVAL for a path that is none; ENOENT, ENOTDIR.
+   */
+  openFiles(path?: unknown): number {
+    if (!this.screen?.desktop) throw new DisplayError(EOPNOTSUPP, "file windows are the desktop's: the display is on no page with one (box.display.attach(el, { desktop: true }))");
+    if (path !== undefined && path !== null && !filesPath(path)) throw new DisplayError(EINVAL, `openFiles: not an absolute path in the box: ${String(path).slice(0, 80)}`);
+    const dir = plainPath(path ?? HOME);
+    const st = this.host.boxFiles?.stat(dir);
+    if (!st) throw new DisplayError(ENOENT, `openFiles: no ${dir}`);
+    if (!st.dir) throw new DisplayError(ENOTDIR, `openFiles: ${dir} is not a directory`);
+    return this.openPage({ files: { path: dir }, address: '', title: dir.slice(dir.lastIndexOf('/') + 1) || '/' }, 'openFiles', FILES_WIDTH, FILES_HEIGHT, false);
+  }
+
+  /** Whether the page's shell may ask for the box's files and places (display calls files, places, watchFiles): a desktop is shown. */
+  shellFiles(): BoxFiles {
+    const files = this.host.boxFiles;
+    if (!this.screen?.desktop || !files) throw new DisplayError(EPERM, "the box's files are the desktop's to ask for: the display is on no page with one");
+    return files;
+  }
+
+  /**
+   * The places a file window's side bar and the desktop show (docs/desktop.md 文件窗口): the home directory, the desktop,
+   * and the external storage the embedder mounted (BoxFiles.places()).
+   */
+  places(): FilePlace[] {
+    const files = this.shellFiles();
+    return [{ path: HOME, name: '', kind: 'home', readOnly: false, granted: false }, { path: DESKTOP, name: '', kind: 'desktop', readOnly: false, granted: false }, ...(files.places?.() ?? []).filter((p) => p.path !== HOME && p.path !== DESKTOP)];
+  }
+
+  /**
+   * The directories the page's views show now, `dirs` (at most MAX_WATCHED, the first ones): the page hears (ToPage
+   * files) when a name in one comes, goes or is written, once the changes have been quiet for DIR_SETTLE_MS (or
+   * DIR_MAX_SETTLE_MS after the first), and (ToPage places) when the box's mounts change. None: nothing is watched.
+   */
+  watchFiles(dirs: unknown): void {
+    const list = Array.isArray(dirs) ? [...new Set(dirs.filter(filesPath))].slice(0, MAX_WATCHED) : [];
+    const files = list.length ? this.shellFiles() : this.host.boxFiles;
+    for (const [dir, stop] of this.watchedDirs) {
+      if (list.includes(dir)) continue;
+      stop();
+      this.watchedDirs.delete(dir);
+      this.changedDirs.delete(dir);
+    }
+    for (const dir of list) {
+      if (this.watchedDirs.has(dir) || !files?.watchDir) continue;
+      this.watchedDirs.set(dir, files.watchDir(dir, () => this.dirChanged(dir)));
+    }
+    if (list.length && !this.unwatchMounts) this.unwatchMounts = files?.watchMounts?.(() => this.screen?.desktop && this.screen.page.postMessage({ type: 'places' })) ?? null;
+    else if (!list.length) {
+      this.unwatchMounts?.();
+      this.unwatchMounts = null;
+      if (this.dirTimer !== null) clearTimeout(this.dirTimer);
+      this.dirTimer = null;
+    }
+  }
+
+  /** Watched directory `dir` changed: told to the page once changes settle. */
+  private dirChanged(dir: string): void {
+    const now = performance.now();
+    if (this.dirTimer !== null) clearTimeout(this.dirTimer);
+    else this.dirSince = now;
+    this.changedDirs.add(dir);
+    const timer = setTimeout(() => {
+      this.dirTimer = null;
+      const dirs = [...this.changedDirs].filter((d) => this.watchedDirs.has(d));
+      this.changedDirs.clear();
+      // Watched anew from here: the directory may be another by now (removed and made again), or only now be there.
+      const files = this.host.boxFiles;
+      for (const d of dirs) {
+        this.watchedDirs.get(d)!();
+        this.watchedDirs.set(d, files!.watchDir!(d, () => this.dirChanged(d)));
+      }
+      if (dirs.length && this.screen?.desktop) this.screen.page.postMessage({ type: 'files', dirs });
+    }, Math.max(0, Math.min(DIR_SETTLE_MS, this.dirSince + DIR_MAX_SETTLE_MS - now)));
+    (timer as { unref?: () => void }).unref?.();
+    this.dirTimer = timer;
+  }
+
+  /** A window of the page's own goes: out of the stack (and off the page); the keyboard to the topmost window shown if it had it. */
+  private closePage(w: PageWindow): void {
     const i = this.stack.indexOf(w);
     if (i < 0) return;
     if (this.moving?.w === w) this.moving = null;
     this.stack.splice(i, 1);
     // A package's window: its address is a file: URL (a Link's is the box's server's).
-    if (!this.stack.some((x) => isWeb(x) && x.address.startsWith('file:'))) this.appRegistry?.watch('web', false);
-    if (this.webFocus === w) this.focusOn(this.topmost());
+    if (!this.stack.some((x) => isPage(x) && x.address.startsWith('file:'))) this.appRegistry?.watch('web', false);
+    if (this.pageFocus === w) this.focusOn(this.topmost());
     this.updatePointer();
     this.refresh();
   }
 
-  /** A web window's state (not minimized: shown in it). */
-  private webState(w: WebWindow, state: WebWindow['state']): void {
+  /** A page window's state (not minimized: shown in it). */
+  private pageState(w: PageWindow, state: PageWindow['state']): void {
     w.minimized = false;
     w.state = state;
     this.refresh();
@@ -3017,7 +3150,7 @@ export class Display implements ClientHost {
    */
   packageOf(id: number): string {
     const w = typeof id === 'number' ? this.stack.find((x) => x.id === id) : undefined;
-    if (!w || !isWeb(w)) throw new DisplayError(ENOENT, `no web window ${String(id)}`);
+    if (!w || !isPage(w) || !w.web) throw new DisplayError(ENOENT, `no web window ${String(id)}`);
     if (!w.address.startsWith('file:')) throw new DisplayError(EPERM, `window ${id} shows a Link's page, not a package's`);
     return w.web.app;
   }
@@ -3057,8 +3190,8 @@ export class Display implements ClientHost {
     if (state !== undefined && !STATES.includes(state)) throw new DisplayError(EINVAL, `update: unknown state ${String(state)}`);
     if (focused !== undefined && focused !== true) throw new DisplayError(EINVAL, 'update: focused can only be true');
     if (focused && state === 'minimized') throw new DisplayError(EINVAL, 'update: a minimized window cannot have the keyboard');
-    if (isWeb(w)) {
-      this.updateWeb(w, { x, y, width, height, state, focused });
+    if (isPage(w)) {
+      this.updatePage(w, { x, y, width, height, state, focused });
       if (agent) this.agentDid([]);
       return;
     }
@@ -3095,7 +3228,7 @@ export class Display implements ClientHost {
    * update() of a web window: in effect at once (no client to ask), units. Its size is kept within 1 and the largest
    * side; a size or place given while it is maximized or fullscreen is the one it goes back to.
    */
-  private updateWeb(w: WebWindow, c: { x?: number; y?: number; width?: number; height?: number; state?: WindowState; focused?: true }): void {
+  private updatePage(w: PageWindow, c: { x?: number; y?: number; width?: number; height?: number; state?: WindowState; focused?: true }): void {
     const side = Math.floor(MAX_SIDE / this.scale);
     const fit = (v: number): number => Math.min(Math.max(Math.round(v), 1), side);
     if (c.width !== undefined) w.width = fit(c.width);
@@ -3103,7 +3236,7 @@ export class Display implements ClientHost {
     if (c.x !== undefined) w.x = Math.round(c.x);
     if (c.y !== undefined) w.y = Math.round(c.y);
     if (c.state === 'minimized') this.minimize(w);
-    else if (c.state) this.webState(w, c.state);
+    else if (c.state) this.pageState(w, c.state);
     if (c.focused) this.activate(w);
     this.updatePointer();
     this.refresh();
@@ -3119,7 +3252,7 @@ export class Display implements ClientHost {
   close(id: number, options?: InputOptions): void {
     const agent = this.fromAgent(options);
     const w = this.window(id);
-    if (isWeb(w)) this.closeWeb(w);
+    if (isPage(w)) this.closePage(w);
     else w.top.res.post('close');
     if (agent) this.agentDid([]);
   }
@@ -3536,7 +3669,7 @@ export class Display implements ClientHost {
     let windows: WindowInfo[];
     if (window !== undefined) {
       const w = this.window(window);
-      if (isWeb(w)) throw new DisplayError(EOPNOTSUPP, `window ${w.id} is a web window: its content is not in pictures`);
+      if (isPage(w)) throw new DisplayError(EOPNOTSUPP, `window ${w.id} is a ${w.web ? 'web' : 'file'} window: its content is not in pictures`);
       const g = this.geometry(w);
       const width = toPixels(g.width, k);
       const height = toPixels(g.height, k);
@@ -3554,13 +3687,13 @@ export class Display implements ClientHost {
       out = new Uint8ClampedArray(this.width * this.height * 4);
       const px = new Uint32Array(out.buffer);
       px.fill(new Uint32Array(new Uint8Array(BACKGROUND).buffer)[0]);
-      // A web window is a block of one colour: what it shows is the page's (docs/desktop.md).
+      // A web window or a file window is a block of one colour: what it shows is the page's (docs/desktop.md).
       const placeholder = new Uint32Array(new Uint8Array(WEB_PLACEHOLDER).buffer)[0];
       // Drawing may drop a client whose buffer is gone (pixels()), and its windows with it.
       for (const w of [...this.stack]) {
         if (this.hidden(w)) continue;
         const o = this.origin(w);
-        if (isWeb(w)) {
+        if (isPage(w)) {
           const g = this.geometry(w);
           const x0 = Math.max(0, toPixels(o.x, k));
           const y0 = Math.max(0, toPixels(o.y, k));

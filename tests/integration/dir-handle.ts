@@ -48,6 +48,8 @@ export interface FakeOptions {
    * however the file changes since, never failing (NotReadableError) as the browser's snapshot does.
    */
   copy?: boolean;
+  /** Waited for as a writable at `at` closes, before the file takes what was written (a writing back that takes a while). */
+  closing?: (at: string) => Promise<void> | void;
   /** The name of the DOMException that a change at `at` (made, written, moved, removed) fails with; none if it says none. */
   refuse?: (at: string) => string | undefined;
 }
@@ -176,6 +178,7 @@ class FakeFile implements FileHandleLike {
       close: async () => {
         end();
         allowed(this.o, 'readwrite');
+        await this.o.closing?.(this.at);
         fs.renameSync(swap, this.at);
       },
       abort: async () => {

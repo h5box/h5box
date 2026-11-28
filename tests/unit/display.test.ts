@@ -724,14 +724,14 @@ async function redraw(c: TestClient, host: FakeHost, ids: Ids, win: Win, serial:
 const SHELL = { title: 30, border: 5, panel: 36 };
 
 /** The display attached to a "page" of the test's: its ports, and what came on them. */
-function attachPage(display: Display, output = { width: 200, height: 100, scale: 1 }, visible = true, shell: typeof SHELL | null = null, clipboard = false) {
+function attachPage(display: Display, output = { width: 200, height: 100, scale: 1 }, visible = true, shell: typeof SHELL | null = null, clipboard = false, desktop = false) {
   const page = new MessageChannel();
   const painter = new MessageChannel();
   const toPage: ToPage[] = [];
   const toPainter: ToPainter[] = [];
   page.port1.onmessage = (ev) => toPage.push(ev.data);
   painter.port1.onmessage = (ev) => toPainter.push(ev.data);
-  const info = display.attach({ page: page.port2, painter: painter.port2, ...output, visible, shell, clipboard });
+  const info = display.attach({ page: page.port2, painter: painter.port2, ...output, visible, shell, clipboard, ...(desktop && { desktop: true }) });
   return {
     info,
     toPage,
@@ -4428,5 +4428,263 @@ describe('display: screen language for launch() (docs/desktop.md 环境)', () =>
     // Detached: back to C.UTF-8.
     await display.launch('foot.desktop');
     assert.deepEqual([host.spawned.at(-1)!.env.LANG, host.spawned.at(-1)!.argv], ['C.UTF-8', ['foot', '--title=Terminal']]);
+  });
+});
+
+describe('display: file windows (docs/desktop.md 文件窗口)', () => {
+  const PLACEHOLDER = [0x3c, 0x44, 0x52, 255];
+  const layoutOf = (p: ReturnType<typeof attachPage>) => p.toPage.filter((m): m is Extract<ToPage, { type: 'layout' }> => m.type === 'layout').at(-1)?.windows ?? [];
+  const names = (c: TestClient, id: number): string[] => c.events().filter((e) => e.id === id).map((e) => e.name);
+  const errno = (n: number, re = /./) => (err: Error & { errno?: number }): boolean => err.errno === n && re.test(err.message);
+
+  /** A host whose box has the directories in `dirs`, a file, and what the embedder mounted in `mounted`; its watches by directory. */
+  class FilesHost extends AppsHost {
+    readonly dirs = new Set(['/', '/root', '/root/Desktop', '/root/docs', '/mnt/data']);
+    readonly watched = new Map<string, Set<() => void>>();
+    readonly mounted = [{ path: '/mnt/data', name: 'data', kind: 'mount' as const, readOnly: false, granted: true }];
+    mountsChanged: (() => void) | null = null;
+    constructor() {
+      super();
+      const stat = this.boxFiles.stat;
+      this.boxFiles.stat = (p) => (this.dirs.has(p) ? { dir: true, mode: 0o755, size: 0 } : p === '/root/a.txt' ? { dir: false, mode: 0o644, size: 1 } : stat(p));
+      this.boxFiles.watchDir = (path, changed) => {
+        const set = this.watched.get(path) ?? new Set();
+        this.watched.set(path, set);
+        set.add(changed);
+        return () => {
+          set.delete(changed);
+          if (!set.size) this.watched.delete(path);
+        };
+      };
+      this.boxFiles.places = () => this.mounted;
+      this.boxFiles.watchMounts = (changed) => {
+        this.mountsChanged = changed;
+        return () => void (this.mountsChanged = null);
+      };
+    }
+    /** The box changed something in `dir`. */
+    touch(dir: string): void {
+      for (const changed of [...(this.watched.get(dir) ?? [])]) changed();
+    }
+  }
+
+  /** A display with a client that has a keyboard and a pointer, and its 200 × 200 window at (0, 0). */
+  async function setup() {
+    const host = new FilesHost();
+    const display = new Display(host, { width: 400, height: 300 });
+    display.start();
+    const c = await connect(host);
+    const ids = await c.setup();
+    const keyboard = c.id('wl_keyboard');
+    const pointer = c.id('wl_pointer');
+    c.request(ids.seat, 'get_keyboard', [keyboard]);
+    c.request(ids.seat, 'get_pointer', [pointer]);
+    await c.window(host, ids, 200, 200, solid(200, 200, [0, 0, 255, 255]));
+    return { host, display, c, keyboard, pointer };
+  }
+  const desktop = (display: Display) => attachPage(display, { width: 400, height: 300, scale: 1 }, true, SHELL, false, true);
+
+  it("opens only on a page with a desktop; is in the stack with the clients' windows, on top with the keyboard; kind 'files' with its directory; pictures show a placeholder", async () => {
+    const { display, c, keyboard } = await setup();
+    assert.throws(() => display.openFiles(), errno(95, /no page with one/));
+    const bare = attachPage(display, { width: 400, height: 300, scale: 1 }, true, SHELL);
+    assert.throws(() => display.openFiles(), errno(95, /desktop: true/));
+    bare.close();
+    display.detach();
+    const p = desktop(display);
+    try {
+      c.events();
+      // The home directory by default; titled by the directory's name until the page says how it calls it.
+      assert.equal(display.openFiles(), 2);
+      const [first, files] = display.windowList();
+      assert.deepEqual(files, { id: 2, title: 'root', appId: '', x: 37, y: 67, width: 400, height: 234, focused: true, pid: 0, state: 'normal', decorated: true, resizable: true, kind: 'files', path: '/root' });
+      assert.deepEqual([first.id, first.focused, first.kind], [1, false, undefined]);
+      await tick();
+      assert.deepEqual(names(c, keyboard), ['leave'], 'the client is told the keyboard left');
+      await until(() => layoutOf(p).length === 2, 'the layout with the file window');
+      const w = layoutOf(p)[1];
+      assert.deepEqual([w.id, w.surfaces, w.hidden, w.files, w.web], [2, [], false, { path: '/root' }, undefined]);
+      assert.deepEqual(w.frame, { x: 32, y: 32, width: 410, height: 274, title: 30, border: 5 });
+      // A directory given; what is none, or not there, or no directory.
+      assert.equal(display.openFiles('/root/docs'), 3);
+      assert.deepEqual([display.windowList()[2].path, display.windowList()[2].title], ['/root/docs', 'docs']);
+      assert.equal(display.openFiles('/'), 4);
+      assert.equal(display.windowList().at(-1)!.title, '/');
+      // A path is kept as its names say (found in review: "/root/../etc" stayed so).
+      for (const [given, kept, title] of [['/root/../root/./docs//', '/root/docs', 'docs'], ['/root/..', '/', '/'], ['/../../root/', '/root', 'root']]) {
+        const odd = display.openFiles(given);
+        assert.deepEqual([display.windowList().at(-1)!.path, display.windowList().at(-1)!.title], [kept, title], given);
+        display.close(odd);
+      }
+      for (const bad of ['docs', '', 7, '/a\0b', `/${'x'.repeat(4096)}`]) assert.throws(() => display.openFiles(bad), errno(22, /not an absolute path/), String(bad).slice(0, 20));
+      assert.throws(() => display.openFiles('/nowhere'), errno(2));
+      assert.throws(() => display.openFiles('/root/a.txt'), errno(20, /not a directory/));
+      // The output's picture: a placeholder where it is (what it shows is the page's); none of it alone.
+      display.update(3, { state: 'minimized' });
+      display.update(4, { state: 'minimized' });
+      const png = decodePng(await display.screenshot());
+      assert.deepEqual(pixel(png, 300, 250), PLACEHOLDER);
+      await assert.rejects(display.screenshot({ window: 2 }), errno(95, /^window 2 is a file window: its content is not in pictures$/));
+      // As any window: placed, sized, maximized, minimized (the keyboard back to the client), closed.
+      display.update(2, { x: 50, y: 60, width: 150, height: 100 });
+      const at = () => display.windowList().find((x) => x.id === 2)!;
+      assert.deepEqual([at().x, at().y, at().width, at().height], [50, 60, 150, 100]);
+      display.update(2, { state: 'maximized' });
+      assert.deepEqual([at().state, at().x, at().y, at().width, at().height], ['maximized', 0, 30, 400, 234]);
+      c.events();
+      display.update(2, { state: 'minimized' });
+      await tick();
+      assert.deepEqual([at().state, names(c, keyboard)], ['minimized', ['enter', 'modifiers']]);
+      display.close(2);
+      assert.throws(() => display.close(2), { errno: 2 });
+      // Gone with the page.
+      assert.deepEqual(display.windowList().map((x) => x.kind ?? 'wayland'), ['wayland', 'files', 'files']);
+      p.close();
+      display.detach();
+      assert.deepEqual(display.windowList().map((x) => x.kind ?? 'wayland'), ['wayland']);
+    } finally {
+      p.close();
+      display.detach();
+    }
+  });
+
+  it('shares the 16 of the page\'s own windows with web windows (EAGAIN)', async () => {
+    const { host, display } = await setup();
+    host.entries.set('notes.desktop', '[Desktop Entry]\nType=Link\nName=Notes\nURL=http://localhost:8123/\n');
+    display.asker = (a) => queueMicrotask(() => display.webAnswer(a.ask, { url: `http://127.0.0.1:8080/__portal__/b/${a.port}${a.path}` }));
+    const p = desktop(display);
+    try {
+      for (let i = 0; i < 8; i++) display.openFiles();
+      for (let i = 0; i < 8; i++) await display.launch('notes.desktop');
+      assert.throws(() => display.openFiles(), errno(11, /16 web windows and file windows are open already/));
+      await assert.rejects(display.launch('notes.desktop'), errno(11));
+      display.close(display.windowList().find((w) => w.kind === 'web')!.id);
+      display.openFiles();
+    } finally {
+      p.close();
+      display.detach();
+    }
+  });
+
+  it('the page says where a file window went (its path and title), presses its frame, and gives the keyboard to the desktop itself', async () => {
+    const { display, c, keyboard, pointer } = await setup();
+    const p = desktop(display);
+    try {
+      const id = display.openFiles('/root');
+      display.update(id, { x: 100, y: 100, width: 200, height: 150 });
+      const w = () => display.windowList().find((x) => x.id === id)!;
+      const client = display.windowList()[0].title;
+      p.fromPage({ type: 'files', window: id, path: '/root/docs', title: '文档' });
+      await until(() => w().path === '/root/docs', 'the path the page told');
+      assert.equal(w().title, '文档');
+      await until(() => layoutOf(p).find((x) => x.id === id)?.info.title === '文档', 'the title on the page');
+      // What is no path, another window, or a client's window: nothing.
+      p.fromPage({ type: 'files', window: id, path: 'docs', title: 'x' });
+      p.fromPage({ type: 'files', window: 1, path: '/', title: 'x' });
+      p.fromPage({ type: 'files', window: 99, path: '/', title: 'x' });
+      p.fromPage({ type: 'files', window: id, path: '/root', title: 'x'.repeat(1000) });
+      await until(() => w().path === '/root', 'the next path');
+      assert.equal(w().title.length, 256);
+      p.fromPage({ type: 'files', window: id, path: '/root/docs/../docs/./', title: 'docs' });
+      await until(() => w().path === '/root/docs', "kept as the path's names say");
+      p.fromPage({ type: 'files', window: id, path: '/root', title: 'x'.repeat(1000) });
+      await until(() => w().path === '/root', 'back');
+      assert.equal(display.windowList()[0].title, client, "the client's window keeps its own");
+      // A press on its title bar, told ahead of the button: it moves with the pointer, and the client under it gets nothing.
+      display.update(1, { focused: true });
+      await tick();
+      c.events();
+      const press = (x: number, y: number) => {
+        p.fromPage({ type: 'press', window: id, part: 16, x, y });
+        p.fromPage({ type: 'input', events: [{ type: 'pointer', x, y }, { type: 'button', button: 'left', pressed: true }] });
+      };
+      press(150, 85);
+      p.fromPage({ type: 'input', events: [{ type: 'pointer', x: 170, y: 95 }, { type: 'button', button: 'left', pressed: false }] });
+      await until(() => w().x === 120, 'moved by its title bar');
+      assert.deepEqual([w().y, w().focused, display.windowList().at(-1)!.id], [110, true, id]);
+      assert.deepEqual(names(c, pointer).filter((n) => n === 'button'), [], 'no button to the client');
+      // The desktop itself takes the keyboard: no window has it; the client hears it leave; it is the user's input.
+      display.update(1, { focused: true });
+      await tick();
+      c.events();
+      p.fromPage({ type: 'keyboard', window: null });
+      await until(() => display.windowList().every((x) => !x.focused), 'no window with the keyboard');
+      await tick();
+      assert.deepEqual(names(c, keyboard), ['leave']);
+      assert.equal(display.operator().who, 'user');
+      // From a file window too, which no client hears of: the page is told that none has it now (its frame shows it,
+      // and a press in it later is one the display has to hear of).
+      display.update(id, { focused: true });
+      await until(() => layoutOf(p).find((x) => x.id === id)?.info.focused === true, 'the file window with the keyboard, on the page');
+      p.fromPage({ type: 'keyboard', window: null });
+      await until(() => layoutOf(p).every((x) => !x.info.focused), 'none with the keyboard, on the page');
+      assert.ok(display.windowList().every((x) => !x.focused));
+      // The keyboard into a file window by the page's word (a press in its view): raised, with the keyboard. To the
+      // desktop and at once to the window, in that order on the one port: the window has it. A client's window, one
+      // that is not there, a number that is none: nothing.
+      display.update(1, { focused: true });
+      await until(() => display.windowList().at(-1)!.id === 1, "the client's window on top");
+      p.fromPage({ type: 'keyboard', window: null });
+      p.fromPage({ type: 'keyboard', window: id });
+      await until(() => w().focused && display.windowList().at(-1)!.id === id, 'the file window raised, with the keyboard');
+      await until(() => layoutOf(p).find((x) => x.id === id)?.info.focused === true, 'and so on the page');
+      for (const bad of [1, 99, 'x', undefined]) p.fromPage({ type: 'keyboard', window: bad } as never);
+      await tick();
+      assert.deepEqual(display.windowList().map((x) => [x.id, x.focused]), [[1, false], [id, true]]);
+      assert.equal(display.operator().who, 'user');
+    } finally {
+      p.close();
+      display.detach();
+    }
+  });
+
+  it("tells the page of changes in the directories its views show, settled; of the mounts' changes; the places; none of it without a desktop", async () => {
+    const { host, display } = await setup();
+    assert.throws(() => display.places(), errno(1, /the desktop's to ask for/));
+    assert.throws(() => display.watchFiles(['/root']), errno(1));
+    display.watchFiles([]);
+    const p = desktop(display);
+    const told = () => p.toPage.filter((m): m is Extract<ToPage, { type: 'files' }> => m.type === 'files').map((m) => m.dirs);
+    try {
+      // The home directory, the desktop, what the embedder mounted.
+      assert.deepEqual(display.places(), [
+        { path: '/root', name: '', kind: 'home', readOnly: false, granted: false },
+        { path: '/root/Desktop', name: '', kind: 'desktop', readOnly: false, granted: false },
+        { path: '/mnt/data', name: 'data', kind: 'mount', readOnly: false, granted: true },
+      ]);
+      display.watchFiles(['/root/Desktop', '/root/docs', '/root/docs', 'not a path', 7]);
+      assert.deepEqual([...host.watched.keys()], ['/root/Desktop', '/root/docs']);
+      // Changes close together are told once, the directories that changed.
+      host.touch('/root/Desktop');
+      host.touch('/root/Desktop');
+      host.touch('/root/docs');
+      assert.deepEqual(told(), [], 'not before they settle');
+      await until(() => told().length === 1, 'told once they settled');
+      assert.deepEqual(told(), [['/root/Desktop', '/root/docs']]);
+      // Watched anew after each (the directory may be another by then).
+      assert.deepEqual([...host.watched.keys()].sort(), ['/root/Desktop', '/root/docs']);
+      host.touch('/root/docs');
+      await until(() => told().length === 2, 'the next change');
+      assert.deepEqual(told()[1], ['/root/docs']);
+      // The set replaced: what is no longer shown is no longer watched, nor told.
+      host.touch('/root/Desktop');
+      display.watchFiles(['/root/docs']);
+      assert.deepEqual([...host.watched.keys()], ['/root/docs']);
+      await new Promise((r) => setTimeout(r, 150));
+      assert.equal(told().length, 2);
+      // At most 32.
+      display.watchFiles(Array.from({ length: 40 }, (_, i) => `/d${i}`));
+      assert.equal(host.watched.size, 32);
+      // The mounts.
+      host.mountsChanged!();
+      await until(() => p.toPage.some((m) => m.type === 'places'), 'told of the mounts');
+      // Off the page: nothing watched.
+      p.close();
+      display.detach();
+      assert.deepEqual([host.watched.size, host.mountsChanged], [0, null]);
+    } finally {
+      p.close();
+      display.detach();
+    }
   });
 });

@@ -378,7 +378,7 @@ type WebLink =                                 // web.links 被问的：分得�
   载入 `portal.app.js`（`src/portal/app.ts`，与垫片同一个 nonce，同 `portal.capture.js` 的载入）。`Link` 的页面没有：垫片不定义它，屏幕也不答。
 - **一次调用的路**：页面 → `postMessage` 给父窗口（屏幕），消息带自己的 `MessagePort` → 屏幕（`webwin.ts` 的 `takeAppCall()`）只认某个网页窗口
   的 iframe 的 `contentWindow` 发来的、源对得上的，再问显示这个窗口是不是包的（`Display.packageOf()`：窗口开的是 `/usr/share/h5box/apps` 或
-  `~/.local/share/h5box/apps` 里的入口页），不是的回 `EPERM` → 显示调用 `files` → 内核 `PageFiles`（`src/kernel/page-files.ts`）→ 回答经那个端口回来
+  `~/.local/share/h5box/apps` 里的入口页），不是的回 `EPERM` → 显示调用 `packageFiles`（带窗口号；不带窗口号的 `files` 是外壳自己的文件视图用的，[desktop.md](desktop.md)“文件窗口”）→ 内核 `PageFiles`（`src/kernel/page-files.ts`）→ 回答经那个端口回来
   （整个 `Uint8Array` 转移，不复制）。不经 iframe 的消息（屏幕自己的文档、别的窗口）不答。
 - **权限**：同盒的 root：整个盒的文件。改动是内核自己的（审计里 pid 0，见 audit.md），算进盒的上限；要授予的挂载（local-dir.md）读得到、改不了
   （`EROFS`）：页面的改动带的是不持有任何授予的身份（`task.ts` 的 `pageCred()`），由 VFS 在它查没有授予的进程的同一处拒绝，所以经符号链接

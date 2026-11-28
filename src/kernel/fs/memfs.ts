@@ -372,7 +372,8 @@ export class MemDir extends Inode {
     const inode = this.entries.get(oldName);
     if (!inode) throw new KError(E.NOENT);
     const existing = newDir.entries.get(newName);
-    if (existing === inode) return; // same file: no-op
+    // The same file: nothing to do, unless nothing may be there (renameat2 checks that first).
+    if (existing === inode && !(flags & RENAME_NOREPLACE)) return;
     if (flags & RENAME_EXCHANGE) {
       if (!existing) throw new KError(E.NOENT);
       this.entries.set(oldName, existing);

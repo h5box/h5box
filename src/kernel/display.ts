@@ -4,10 +4,12 @@
 // the clients keep them (their shared mappings, mm.ts), memfd files of its own (fs/memfd.ts), and pipes, through
 // which it reads the clipboard of a client and gives a client the host's (pipe.ts).
 
-import type { BoxFiles, ClientConnection, Display, DisplayHost, FileHandle, GpuLink, Operator, ScreenInit, WebAsk, WindowInfo } from '../display/index.ts';
+import type { BoxFiles, ClientConnection, Display, DisplayHost, FileHandle, FilePlace, GpuLink, Operator, ScreenInit, WebAsk, WindowInfo } from '../display/index.ts';
 import * as A from '../shared/abi.ts';
 import { E, KError } from '../shared/errno.ts';
+import { ExtFs } from './fs/extfs.ts';
 import type { File } from './fs/file.ts';
+import type { Inode } from './fs/inode.ts';
 import { addSeals, createMemfd } from './fs/memfd.ts';
 import type { Gpu } from './gpu.ts';
 import { InotifyGroup } from './inotify.ts';
@@ -44,6 +46,26 @@ function needsGrant(k: Kernel, path: string): boolean {
       if (p === '/') return false;
     }
   }
+}
+
+/** Where the display mounts dropped files (display/dnd.ts DROP_DIR, which is not loaded here): no places of the embedder's. */
+const DROP_DIR = '/run/user/0/drop';
+
+/** Who hears when a kernel's mount table changes (the VFS tells one function, which tells them all). */
+const mountWatchers = new WeakMap<Kernel, Set<() => void>>();
+
+/** Calls `changed` when `k`'s mount table changes; returns what stops it. */
+function onMounts(k: Kernel, changed: () => void): () => void {
+  let watchers = mountWatchers.get(k);
+  if (!watchers) {
+    const all = (watchers = new Set<() => void>());
+    mountWatchers.set(k, all);
+    k.vfs.mountsChanged = () => {
+      for (const told of [...all]) told();
+    };
+  }
+  watchers.add(changed);
+  return () => void watchers.delete(changed);
 }
 
 /** The box's files as root has them, for the display's applications (display/apps.ts); any failure is "none". */
@@ -116,16 +138,75 @@ class KernelFiles implements BoxFiles {
       changed();
     };
     group.readWait.add({ wake: tell });
-    const mounts = vfs.mountsChanged;
-    vfs.mountsChanged = () => {
-      mounts?.();
-      tell();
-    };
+    const offMounts = onMounts(this.k, tell);
     return () => {
       stopped = true;
       group.close();
-      if (vfs.mountsChanged !== mounts) vfs.mountsChanged = mounts;
+      offMounts();
     };
+  }
+
+  /**
+   * The directory's names, their files written, their attributes; where it is not there, the nearest directory above it
+   * that is (it may be made). And where its path leads: a name that comes, goes or is renamed in a directory above it
+   * may be one the path goes by (a parent renamed, a link put in its place), after which the path leads elsewhere, or
+   * nowhere.
+   */
+  watchDir(path: string, changed: () => void): () => void {
+    const vfs = this.k.vfs;
+    const at = (p: string): Inode | null => {
+      try {
+        const inode = vfs.resolveInode(this.k.hostCtx, vfs.root, p, true, null);
+        return inode.isDir ? inode : null;
+      } catch {
+        return null;
+      }
+    };
+    const names = A.IN_CREATE | A.IN_DELETE | A.IN_MOVED_FROM | A.IN_MOVED_TO | A.IN_DELETE_SELF | A.IN_MOVE_SELF;
+    const own = new InotifyGroup();
+    const above = new InotifyGroup();
+    const here = at(path);
+    let first = true;
+    for (let p = path; ; p = p.slice(0, p.lastIndexOf('/')) || '/') {
+      const inode = p === path ? here : at(p);
+      if (inode) (first ? own : above).addWatch(inode, p === path ? names | A.IN_CLOSE_WRITE | A.IN_MODIFY | A.IN_ATTRIB : names);
+      first &&= !inode;
+      if (p === '/') break;
+    }
+    let stopped = false;
+    const hear = (group: InotifyGroup, tell: () => void): void =>
+      void group.readWait.add({
+        wake: () => {
+          if (stopped) return;
+          if (group.pending) group.read(group.pendingBytes);
+          tell();
+        },
+      });
+    hear(own, changed);
+    hear(above, () => at(path) !== here && changed());
+    return () => {
+      stopped = true;
+      own.close();
+      above.close();
+    };
+  }
+
+  /**
+   * What the embedder mounted of external storage (and volumes): each at its mount point, by the point's last name. Not
+   * the drops' mounts (the display's own, DROP_DIR), nor what is mounted on / itself.
+   */
+  places(): FilePlace[] {
+    const out: FilePlace[] = [];
+    for (const m of this.k.vfs.listMounts()) {
+      if (m.path === '/' || m.path.startsWith(`${DROP_DIR}/`) || !(m.sb instanceof ExtFs || m.fstype === 'volume') || out.some((p) => p.path === m.path)) continue;
+      const sb = m.sb;
+      out.push({ path: m.path, name: m.path.slice(m.path.lastIndexOf('/') + 1), kind: 'mount', readOnly: sb.readOnly, granted: !sb.readOnly && sb.grants !== null });
+    }
+    return out;
+  }
+
+  watchMounts(changed: () => void): () => void {
+    return onMounts(this.k, changed);
   }
 }
 
@@ -382,11 +463,22 @@ export async function displayCall(
         return undefined;
       case 'appFile':
         return await d.appFile(args[0] as string, args[1] as string, args[2] as string);
-      case 'files': {
+      case 'packageFiles': {
         // A package's web window's page (window.h5box.files): the display says whether window args[0] is one.
         d.packageOf(args[0] as number);
         return await new PageFiles(k).call(args[1], args.slice(2));
       }
+      case 'files':
+        // The desktop's own views (the file windows, the desktop): the display says whether a desktop is shown.
+        d.shellFiles();
+        return await new PageFiles(k).call(args[0], args.slice(1));
+      case 'openFiles':
+        return d.openFiles(args[0]);
+      case 'places':
+        return d.places();
+      case 'watchFiles':
+        d.watchFiles(args[0]);
+        return undefined;
       case 'readClipboard':
         return await d.readClipboard(args[0] as string | undefined);
       case 'writeClipboard':

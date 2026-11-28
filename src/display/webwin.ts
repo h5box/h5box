@@ -69,7 +69,7 @@ const STYLE = `
  * from the window of one of its web windows' iframes (`windowOf`: that web window, by the message's source), with a
  * port to answer on; it answers EPERM unless the page is of `origin` (the screen's, the Portal's) and of a package
  * (isPackage(): a Link's page has no window.h5box, docs/app-packages.md 第 5 步), else makes it as the display's call
- * `files` (`files`; the display checks again that the window is a package's, Display.packageOf(), the kernel the
+ * `packageFiles` (`files`; the display checks again that the window is a package's, Display.packageOf(), the kernel the
  * arguments) and answers with its result, a whole Uint8Array's buffer moved. Whether it took the message.
  */
 export function takeAppCall(
@@ -300,7 +300,7 @@ export function createWebWindows(h: WebHost): WebWindows {
         const w = found && windows.find((x) => x.id === found[0]);
         return w?.web ? { id: w.id, url: w.web.url } : undefined;
       },
-      (id, op, args) => h.call('files', id, op, ...args),
+      (id, op, args) => h.call('packageFiles', id, op, ...args),
     );
   };
   view?.addEventListener('message', onMessage);

@@ -117,7 +117,7 @@ Node 与 Chromium 的道在云端容器里跑，Firefox 在工作站（`regress:
   - `lite.js`、`lite.worker.js` 看 `fallback: 'lite'` 或包名；`frame.js`（及 `frame.html`）看 `frame:`、`frame.html`、`?frame=`；
     `portal.sw.js`、`portal.capture.js`、`portal.app.js` 看 `portal`；`files.js`、`files.css`（文件管理器）看 `org.h5box.files`；`agent.js` 看包名；`audio.js` 看 `.audio.`、`/dev/dsp`。
   - 显示拆成五样，各看触发它加载的写法：`display.js`、`screen.js`、`display.worker.js`、`shell.js` 看 `.display.`；
-    `desktop.js` 看 `desktop:`（不是 `false`）；`webwin.js` 看 web window；`gpu.worker.js` 看 GPU、GL ES、WebGL 与
+    `desktop.js`、`desktop.files.js`（第一个文件窗口时载入）看 `desktop:`（不是 `false`）；`webwin.js` 看 web window；`gpu.worker.js` 看 GPU、GL ES、WebGL 与
     画 GL 的程序名（`es2gears`、`raylib`、`imgui`、`egui`、`sdl3-gl`、`wordcraft`）；`gpu.webgpu.js` 看 `webgpu`、`wgpu`。
     在 Chromium 里逐个步骤文件记下页面与 worker 实际请求的包（11-27，本机程序包缺 foot、Python、GL 示例，那些步骤
     跳过、只核对了跑了的），`USES` 认出的不比实际少；`44-fetch-net` 启动演示页时注册了 `portal.sw.js`，但不用门户，不算。

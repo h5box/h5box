@@ -112,6 +112,8 @@ npm run test:e2e
 - `npm test`：单元测试和集成测试。集成测试在 Node 里启动真实内核，运行 `tests/programs/` 里的 C 程序（文件系统、进程、信号、setjmp、mmap、线程、套接字）和自带的 shell，包括模拟终端上的交互会话。
 - `npm run test:e2e`：用 Playwright 在 Chromium 里打开演示页，像用户一样在终端里敲命令，并测试 JS API、Portal（含 iframe）、演示页 `/root` 的卷跨刷新保留、根文件系统镜像的按需下载与刷新后走缓存，以及 worker 脚本每次启动只下载一次。需要本机已安装 Playwright 和 Chromium。如果执行过 `npm run fetch:apps`，还会额外跑 Lua、SQLite、Vim。`BROWSER=firefox|webkit` 换浏览器，`STEPS=<正则>` 只跑部分步骤，`STEP_TIMEOUT=<秒>` 改每步上限（见[浏览器差异](#浏览器差异)）。
 - 改了 `userland/` 或 `tests/programs/` 下的 C 代码后，用 `npm run build:programs` 重新编译（需要 clang 和 wasm-ld）。编译产物已提交，所以不改 C 代码就不需要 clang。
+  产物的字节随 clang 的版本变：入库的程序是 clang 20 编的（2026-11-28 用 20.1.2 全部重编，`tests/programs/` 里除 `reuse.wasm`、`userland/` 里除
+  `toolbox.wasm` 之外都逐字节相同；18、19 编出来的都不同），提交新编的程序前用同一个版本，免得别人重编时对不上。
 - 调试时给内核传 `trace: true` 可以打印每一次系统调用。程序卡住时看 `box.processes()`：每个进程的 `threads` 给出各线程所在的内核调用和系统调用通道的状态（`idle`：在跑自己的代码；`request`：请求发出了、内核还没接手；`response`：内核答了、线程还没取走），由此分得出是哪一侧没动。
 - 构建产物默认是压缩过的，并附带 source map；需要可读的输出时用 `node scripts/build.mjs --no-minify`。
 - `npm run test:compat`：agent 常发的 494 条 shell 命令在跑脚本的 Linux 与 box 里各跑一遍，比较退出码与输出（约 5 分钟，`-- --save` 存基线）；`npm run profile:compat`：系统调用与进程启动的画像（约 45 分钟）。都不进 `npm test`，见 [compat.md](compat.md)。内核的统计开关 `KernelOptions.stats`（默认关）记每种调用的次数与内核处理时间。

@@ -223,6 +223,15 @@ describe('agent: the desktop tools', () => {
     assert.deepEqual([shot.isError, shot.content], [true, 'Error: the screenshot of window 8: window 8 is a web window: its content is not in pictures']);
   });
 
+  it("lists a file window of the desktop's own as the built-in File Explorer, with the directory it shows (its picture is a blank block); the tools' description says so", async () => {
+    const { ops, state } = fakeDisplay();
+    state.windows.push(Object.assign(win(8, { title: 'Desktop', appId: '', pid: 0, focused: true }), { kind: 'files' as const, path: '/root/Desk"top' }));
+    const list = await runTool(new FakeKit(ops), 'desktop_look', { action: 'windows' });
+    assert.match(list.content, /\n- File Explorer window 8 "Desktop" \(the desktop's built-in File Explorer, showing "\/root\/Desk\\"top"; a blank block in screenshots\): at \d+, \d+, \d+x\d+, has the keyboard$/);
+    assert.equal(list.content.split('\n').filter((l) => l.startsWith('- ')).length, state.windows.length);
+    assert.match(DESKTOP_TOOLS.find((t) => t.name === 'desktop_look')!.description, /built-in File Explorer .*blank block in screenshots.*use the file tools/);
+  });
+
   it('knows keys by the names models write them', () => {
     assert.deepEqual(keyCodes('ctrl+shift+t'), ['ControlLeft', 'ShiftLeft', 'KeyT']);
     assert.deepEqual(keyCodes('Return'), ['Enter']);

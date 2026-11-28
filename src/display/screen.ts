@@ -82,6 +82,8 @@ export interface ScreenWindow {
   info: WindowInfo;
   /** A web window's content (docs/desktop.md 网页窗口), which the page makes in its element (webwin.ts): no surfaces. */
   web?: WebContent;
+  /** A file window's (docs/desktop.md 文件窗口), which the desktop draws in its element (files/window.ts): no surfaces. */
+  files?: FilesContent;
   /** The page's own: a web window whose content is loading (the desktop shows it as starting). */
   loading?: true;
 }
@@ -90,6 +92,11 @@ export interface ScreenWindow {
 export interface WebContent {
   app: string;
   url: string;
+}
+
+/** What a file window shows when it opens: directory `path` of the box (the user goes on from there; WindowInfo.path follows). */
+export interface FilesContent {
+  path: string;
 }
 
 /**
@@ -157,7 +164,11 @@ export type ToPage =
   /** To a desktop: a launched program quit before it showed a window. */
   | ({ type: 'failed' } & LaunchFailure)
   /** Who is operating the seat (arbiter.ts), once an agent has: the page shows the agent's pointer and a notice while it is the agent. */
-  | { type: 'operator'; operator: Operator };
+  | { type: 'operator'; operator: Operator }
+  /** To a desktop: directories its views watch (display call watchFiles) changed, settled: `dirs` are to be listed again. */
+  | { type: 'files'; dirs: string[] }
+  /** To a desktop: the box's mounts changed (display call places has them). */
+  | { type: 'places' };
 
 export type FromPage =
   /** Input from the page's events, as box.display.input() takes it. */
@@ -194,11 +205,19 @@ export type FromPage =
    */
   | { type: 'refused'; what: 'pointer-lock' | 'fullscreen' | 'keyboard-lock' | 'wake-lock'; why: string; blocked: boolean }
   /**
-   * A button goes down on web window `window`'s frame at (x, y), output pixels, at `part` of it (framePart(); 0: not the
+   * A button goes down on the frame of `window`, one of the page's own (a web window, a file window) at (x, y), output pixels, at `part` of it (framePart(); 0: not the
    * left button): told ahead of the input, so that the display moves, resizes or raises the window and the press goes
    * to no client under it.
    */
-  | { type: 'press'; window: number; part: number; x: number; y: number };
+  | { type: 'press'; window: number; part: number; x: number; y: number }
+  /**
+   * The user gave the keyboard to something of the desktop's own (a press in it, Tab into it): file window `window`,
+   * which is raised as by a press on it; or the desktop itself (null): no window has it from now on. One message for
+   * both, on this one port: the display hears them in the order the user did them.
+   */
+  | { type: 'keyboard'; window: number | null }
+  /** File window `window` shows directory `path` now, titled `title` (the user went there): WindowInfo.path and title. */
+  | { type: 'files'; window: number; path: string; title: string };
 
 export type ToPainter =
   /**

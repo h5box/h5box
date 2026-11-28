@@ -110,7 +110,7 @@ export class Vfs {
   private nextMountId = 1;
   /** The audit record, when it is on (audit.ts): told of every change made here. */
   audit: Audit | null = null;
-  /** Told when the mount table changes, while the display's applications are watched (kernel/display.ts). */
+  /** Told when the mount table changes, once the display watches it (kernel/display.ts onMounts(): its applications, its places). */
   mountsChanged: (() => void) | null = null;
 
   constructor(rootSb: SuperBlock, source = '/dev/root') {

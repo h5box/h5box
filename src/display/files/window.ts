@@ -1,0 +1,707 @@
+// A file window (dist/desktop.files.js, docs/desktop.md 文件窗口): what the desktop loads with the first of them. The
+// view in it is the desktop's own (view.ts, in desktop.js: this module has none of the file layer, the desktop hands it
+// over); around it, what a window has and the desktop has not: back, forward and up, the address with each directory
+// on the way as a button (or typed), a search of the directory shown, the commands (the view's own, by buttons), the
+// places at the side, the details' columns to sort by, and a line of how many there are. And the preview of a picture
+// or a text no application opens, which the desktop shows the same way.
+
+import { plainPath } from '../home.ts';
+import type { ScreenWindow } from '../screen.ts';
+import { dirOf, join } from './client.ts';
+import type { Item, Listing } from './model.ts';
+import { extOf, jpegSize, pictureSize, sizeText, textOf, timeText } from './open.ts';
+import type { FileShell, MenuItem } from './shell.ts';
+import type { View, ViewAct, ViewLayout } from './view.ts';
+import { fill, windowWords } from './words.ts';
+
+/** What a window's items are in order by: their names, or one of the details' other columns. */
+type SortKey = 'name' | 'size' | 'time' | 'type';
+
+/** What the desktop gives a file window. */
+export interface FileWindowHost {
+  shell: FileShell;
+  /** The element the screen made for the window (page.ts): its content goes in it. */
+  box: HTMLElement;
+  /** The directory it opens on. */
+  path: string;
+  /** Its place and size as it opens (it has them before it shows a thing: a listing that is there already is drawn for that size). */
+  window: ScreenWindow;
+  whole: boolean;
+  /** It shows `path` now, titled `title`: the display hears (FromPage files). */
+  went(path: string, title: string): void;
+  /** A press in it: it is raised and has the keyboard. */
+  activate(): void;
+}
+
+export interface FileWindow {
+  readonly el: HTMLElement;
+  readonly view: View;
+  /** The directory it shows. */
+  path(): string;
+  /** Its place and size as the display has them now (`whole`: the scale is whole, its element is at the window's place). */
+  layout(w: ScreenWindow, whole: boolean): void;
+  /** Gives it the keyboard: its view. */
+  focus(): void;
+  remove(): void;
+}
+
+/** The most of a text a preview shows, and the most of a picture drawn from its own text (an SVG). */
+const TEXT_MAX = 256 << 10;
+const SVG_MAX = 2 << 20;
+/** The largest file read as a picture, and the most pixels one is decoded with (four bytes each, while it is drawn): a larger one is not shown, only offered to download. */
+const PICTURE_MAX = 64 << 20;
+const PIXELS_MAX = 50e6;
+
+export const WINDOW_STYLE = `
+.fwin { position: absolute; display: grid; grid-template: auto auto minmax(0, 1fr) auto / minmax(0, 1fr); overflow: hidden; background: var(--f-bg); color: var(--f-fg); font: 13px/1.3 var(--f-font); cursor: default;
+  --cols: 20px minmax(110px, 1fr) 138px 104px 76px; }
+.fwin.narrow { --cols: 20px minmax(90px, 1fr) 76px; }
+.fwin.narrow .fv .icon i:not(:last-child), .fwin.narrow .fw-head button:nth-child(2), .fwin.narrow .fw-head button:nth-child(3), .fwin.slim .fw-side, .fwin.slim .fw-find, .fwin.slim .fw-b.wide span { display: none; }
+.fwin.slim .fw-body { grid-template-columns: minmax(0, 1fr); }
+.fw-nav { display: flex; align-items: center; gap: 2px; padding: 5px 8px 6px; background: #383838; }
+.fwin.focused .fw-nav { background: #464c57; }
+.fw-b { width: 30px; height: 28px; flex: none; color: var(--f-fg); }
+.fw-b:hover, .fw-b[aria-expanded="true"] { background: rgb(255 255 255 / 10%); }
+.fw-b[disabled] { opacity: 0.35; pointer-events: none; }
+.fw-b.wide { width: auto; padding: 0 8px; display: inline-flex; gap: 6px; align-items: center; }
+.fw-addr { flex: 1; min-width: 60px; height: 28px; box-sizing: border-box; margin: 0 6px; display: flex; align-items: center; overflow: hidden; padding: 0 3px; border-radius: 4px;
+  background: rgb(0 0 0 / 24%); border: 1px solid rgb(255 255 255 / 8%); cursor: text; }
+.fw-addr:focus-within { border-color: var(--f-accent); background: rgb(0 0 0 / 40%); }
+.fw-addr button { flex: none; display: block; height: 22px; max-width: 180px; padding: 0 6px; line-height: 22px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.fw-addr button:hover, .fw-addr button.drop { background: rgb(255 255 255 / 12%); }
+.fw-addr button.drop { outline: 1px solid var(--f-accent); }
+.fw-addr svg { flex: none; width: 12px; height: 12px; color: var(--f-dim); }
+.fw-addr input, .fw-search { all: unset; box-sizing: border-box; font: inherit; color: inherit; cursor: text; user-select: text; -webkit-user-select: text; }
+.fw-addr input { flex: 1; min-width: 0; height: 100%; padding: 0 5px; }
+.fw-find { position: relative; flex: 0 1 180px; min-width: 90px; height: 28px; color: var(--f-dim); }
+.fw-find svg { position: absolute; left: 8px; top: 6px; }
+.fw-search { width: 100%; height: 100%; padding: 0 8px 0 30px; border-radius: 4px; background: rgb(0 0 0 / 24%); border: 1px solid rgb(255 255 255 / 8%); color: var(--f-fg); }
+.fw-search:focus { border-color: var(--f-accent); background: rgb(0 0 0 / 40%); }
+.fw-search::placeholder { color: var(--f-dim); opacity: 1; }
+.fw-cmd { display: flex; align-items: center; gap: 2px; padding: 4px 8px; background: var(--f-bar); border-bottom: 1px solid var(--f-line); overflow: hidden; }
+.fw-cmd hr { all: unset; flex: none; width: 1px; height: 18px; margin: 0 5px; background: var(--f-line); }
+.fw-cmd .gap { flex: 1; }
+.fw-body { display: grid; grid-template-columns: 168px minmax(0, 1fr); min-height: 0; }
+.fw-side { overflow: hidden auto; padding: 6px; background: var(--f-pane); border-inline-end: 1px solid var(--f-line); scrollbar-width: thin; }
+.fw-side button { position: relative; display: flex; width: 100%; box-sizing: border-box; align-items: center; gap: 9px; height: 30px; padding: 0 10px; justify-content: start; }
+.fw-side button img { width: 18px; height: 18px; flex: none; pointer-events: none; }
+.fw-side button span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; pointer-events: none; }
+.fw-side button:hover { background: var(--f-hover); }
+.fw-side button.on { background: rgb(255 255 255 / 10%); }
+.fw-side button.on::before { content: ''; position: absolute; left: 0; top: 8px; bottom: 8px; width: 3px; border-radius: 2px; background: var(--f-accent); }
+.fw-side button.drop { background: color-mix(in srgb, var(--f-accent) 50%, transparent); }
+.fw-side h6 { all: unset; display: block; padding: 12px 10px 4px; font-size: 11.5px; color: var(--f-dim); }
+.fw-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.fw-head { flex: none; display: grid; grid-template-columns: var(--cols); gap: 0 10px; align-items: center; height: 28px; padding: 0 14px; border-bottom: 1px solid var(--f-line); color: var(--f-dim); font-size: 12px; }
+.fw-head[hidden] { display: none; }
+.fw-head button { display: flex; height: 100%; align-items: center; gap: 4px; justify-content: start; min-width: 0; overflow: hidden; white-space: nowrap; border-radius: 0; }
+.fw-head button:first-child { grid-column: 1 / 3; }
+.fw-head button:last-child { justify-content: end; }
+.fw-head button:hover { color: var(--f-fg); }
+.fw-head svg { width: 10px; height: 10px; flex: none; }
+.fw-main .fv { flex: 1; min-height: 0; overscroll-behavior: contain; }
+.fv.details .icon { display: grid; grid-template-columns: var(--cols, 20px minmax(110px, 1fr)); gap: 0 10px; place-items: center start; padding: 0 10px; text-align: start; }
+.fv.details .icon span { display: block; white-space: nowrap; text-overflow: ellipsis; }
+.fv.details .icon i { max-width: 100%; }
+.fv.details .icon i:last-child { justify-self: end; }
+.fv.details .fv-rename { text-align: start; }
+.fw-status { display: flex; align-items: center; gap: 16px; height: 26px; padding: 0 6px 0 12px; background: var(--f-pane); border-top: 1px solid var(--f-line); color: var(--f-dim); font-size: 12px; white-space: nowrap; overflow: hidden; }
+.fw-status .gap { flex: 1; }
+.fw-status .fw-b { width: 24px; height: 20px; }
+.fw-status .fw-b[aria-pressed="true"] { background: rgb(255 255 255 / 12%); color: var(--f-fg); }
+.fw-pre { z-index: 4; }
+.fw-pre .f-dialog { width: auto; min-width: min(360px, calc(100% - 48px)); max-width: calc(100% - 48px); max-height: calc(100% - 48px); display: flex; flex-direction: column; }
+.fw-pre .f-dialog.wide { width: min(760px, calc(100% - 48px)); }
+.fw-pre header { flex: none; display: flex; align-items: center; gap: 8px; padding: 8px 8px 8px 16px; background: #23252a; border-bottom: 1px solid var(--f-line); }
+.fw-pre header strong { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 600; }
+.fw-pre .body { flex: 0 1 auto; min-height: 120px; overflow: auto; display: grid; place-items: center; background: #17181b; scrollbar-width: thin; }
+.fw-pre .body.said { padding: 28px 32px; color: var(--f-dim); text-align: center; }
+.fw-pre canvas, .fw-pre img { position: static; display: block; }
+.fw-pre pre { all: unset; display: block; box-sizing: border-box; width: 100%; padding: 14px 18px; place-self: start; font: 12.5px/1.5 ui-monospace, "Cascadia Mono", Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere;
+  user-select: text; -webkit-user-select: text; cursor: text; }
+.fw-pre .note { flex: none; padding: 7px 16px; color: var(--f-dim); font-size: 12px; border-top: 1px solid var(--f-line); }
+.fw-pre .note:empty { display: none; }
+`;
+
+/** The shell's own small pictures, stroked (16 × 16), as the frames' buttons are (shell.ts). */
+const GLYPHS = {
+  back: 'M7 3.5 2.5 8 7 12.5M2.5 8h11',
+  forward: 'M9 3.5 13.5 8 9 12.5M13.5 8h-11',
+  up: 'M3.5 7 8 2.5 12.5 7M8 2.5v11',
+  refresh: 'M13 8a5 5 0 1 1-1.6-3.6M13 2.5v3.3H9.7',
+  create: 'M8 5v6M5 8h6M8 1.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13z',
+  cut: 'M6.2 10.2 12 2.5M9.8 10.2 4 2.5M4.5 13.5a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM11.5 13.5a2 2 0 1 0 0-4 2 2 0 0 0 0 4z',
+  copy: 'M5.5 5.5h7v8h-7zM3.5 10.5v-8h6',
+  paste: 'M5.5 3.5h-2v10h9v-10h-2M5.5 2.5h5V5h-5z',
+  rename: 'M2.5 5.5h7v5h-7zM11.5 2.5v11M10 2.5h3M10 13.5h3',
+  remove: 'M3 4.5h10M6.5 4.5v-2h3v2M4.5 4.5l.6 9h5.8l.6-9M6.8 7v4M9.2 7v4',
+  sort: 'M4.5 3v10M2.5 11l2 2 2-2M11.5 13V3M9.5 5l2-2 2 2',
+  icons: 'M2.5 2.5H7V7H2.5zM9 2.5h4.5V7H9zM2.5 9H7v4.5H2.5zM9 9h4.5v4.5H9z',
+  details: 'M2.5 4h11M2.5 8h11M2.5 12h11',
+  upload: 'M8 10.5v-8M4.5 6 8 2.5 11.5 6M2.5 10.5v3h11v-3',
+  download: 'M8 2.5v8M4.5 7 8 10.5 11.5 7M2.5 10.5v3h11v-3',
+  search: 'M7 12A5 5 0 1 0 7 2a5 5 0 0 0 0 10zM10.6 10.6l3.4 3.4',
+  down: 'M4 6l4 4 4-4',
+  right: 'M6 4l4 4-4 4',
+  ascending: 'M3 10l5-5 5 5',
+  descending: 'M3 6l5 5 5-5',
+  close: 'M4 4l8 8M12 4l-8 8',
+};
+
+function glyph(doc: Document, name: keyof typeof GLYPHS): SVGSVGElement {
+  const svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('aria-hidden', 'true');
+  const path = doc.createElementNS('http://www.w3.org/2000/svg', 'path');
+  path.setAttribute('d', GLYPHS[name]);
+  svg.append(path);
+  return svg;
+}
+
+/** A file window in `h.box`. */
+export function createFileWindow(h: FileWindowHost): FileWindow {
+  const { shell } = h;
+  const words = shell.words;
+  const own = windowWords(shell.lang);
+  const doc = h.box.ownerDocument;
+  const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = ''): HTMLElementTagNameMap[K] => {
+    const e = doc.createElement(tag);
+    if (cls) e.className = cls;
+    if (text) e.textContent = text;
+    return e;
+  };
+  /** A button of the window's: its picture, its word (shown, or as its name alone); a press on it leaves the keyboard where it is. */
+  const button = (name: keyof typeof GLYPHS | null, label: string, run: (b: HTMLButtonElement) => void, wide = false): HTMLButtonElement => {
+    const b = el('button', wide ? 'fw-b wide' : 'fw-b');
+    b.type = 'button';
+    if (name) b.append(glyph(doc, name));
+    if (wide) b.append(el('span', '', label));
+    else b.setAttribute('aria-label', label);
+    b.title = label;
+    b.addEventListener('mousedown', (ev) => ev.preventDefault());
+    b.addEventListener('click', () => run(b));
+    return b;
+  };
+
+  const root = el('div', 'fwin');
+  root.setAttribute('role', 'group');
+  let path = h.path;
+  let listing: Listing | null = null;
+  let stop: (() => void) | null = null;
+  const history: string[] = [];
+  let here = -1;
+  let sort: { key: SortKey; desc: boolean } = { key: 'name', desc: false };
+  let hidden = false;
+  let query = '';
+  /** The directory it showed that went from under it, by name, until it has said so. */
+  let lost: string | null = null;
+  const time = new Intl.DateTimeFormat(shell.lang, { dateStyle: 'short', timeStyle: 'short' });
+
+  // --- back, forward, up, the address, the search ---
+  const back = button('back', own.back, () => step(-1));
+  const forward = button('forward', own.forward, () => step(1));
+  const up = button('up', own.up, () => path !== '/' && go(dirOf(path)));
+  const refresh = button('refresh', words.refresh, () => view.act('refresh'));
+  const addr = el('div', 'fw-addr');
+  addr.setAttribute('role', 'navigation');
+  addr.setAttribute('aria-label', own.address);
+  const find = el('div', 'fw-find');
+  const search = el('input', 'fw-search');
+  search.type = 'search';
+  search.spellcheck = false;
+  find.append(glyph(doc, 'search'), search);
+  const nav = el('div', 'fw-nav');
+  nav.append(back, forward, up, refresh, addr, find);
+
+  /** The address as buttons, one for each directory on the way (what is dropped on one goes into it). */
+  const crumbs = (): void => {
+    const parts: HTMLElement[] = [];
+    let at = '';
+    for (const name of ['', ...path.split('/').filter(Boolean)]) {
+      at = name === '' ? '/' : join(at, name);
+      const to = at;
+      const b = el('button', '', shell.name(to));
+      b.type = 'button';
+      b.tabIndex = -1;
+      b.dataset.drop = to;
+      b.addEventListener('mousedown', (ev) => ev.preventDefault());
+      b.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        go(to);
+      });
+      if (parts.length) parts.push(glyph(doc, 'right') as unknown as HTMLElement);
+      parts.push(b);
+    }
+    addr.replaceChildren(...parts);
+    // The end of a long one is what shows.
+    addr.scrollLeft = addr.scrollWidth;
+  };
+  /** The address as text, to type one: Enter goes there, Escape (or leaving it) puts the buttons back. */
+  const typeAddress = (): void => {
+    if (addr.querySelector('input')) return;
+    const input = el('input');
+    input.value = path;
+    input.spellcheck = false;
+    input.setAttribute('aria-label', own.address);
+    let over = false;
+    const end = (to: string | null): void => {
+      if (over) return;
+      over = true;
+      crumbs();
+      view.focus();
+      if (to === null || to === path) return;
+      // Where there is such a directory; a file's: the directory it is in, the file chosen.
+      // As it is written: from the directory shown where it does not start at the root, "~" the home directory.
+      const at = plainPath(to.startsWith('/') ? to : to === '~' || to.startsWith('~/') ? shell.home + to.slice(1) : `${path}/${to}`);
+      shell.files.stat(at).then(
+        (e) => {
+          if (e.type === 'directory') return go(at);
+          go(dirOf(at));
+          view.select([at]);
+        },
+        (err) => shell.fail(err),
+      );
+    };
+    input.addEventListener('keydown', (ev) => {
+      ev.stopPropagation();
+      if (ev.key === 'Enter') end(input.value.trim().replace(/(.)\/+$/, '$1') || null);
+      else if (ev.key === 'Escape') end(null);
+      else return;
+      ev.preventDefault();
+    });
+    input.addEventListener('blur', () => end(null));
+    addr.replaceChildren(input);
+    shell.focus(input);
+    input.select();
+  };
+  addr.addEventListener('click', (ev) => ev.target === addr && typeAddress());
+  search.addEventListener('input', () => {
+    query = search.value.trim().toLowerCase();
+    render();
+  });
+  search.addEventListener('keydown', (ev) => {
+    ev.stopPropagation();
+    if (ev.key !== 'Escape' && ev.key !== 'Enter' && ev.key !== 'ArrowDown') return;
+    ev.preventDefault();
+    if (ev.key === 'Escape' && search.value) {
+      search.value = query = '';
+      render();
+    }
+    view.focus();
+  });
+
+  // --- the commands: the view's own (view.act), by buttons ---
+  const act = (what: ViewAct) => () => view.act(what);
+  const open = (b: HTMLButtonElement, items: MenuItem[]): void => {
+    const r = b.getBoundingClientRect();
+    shell.menu(items, { x: r.left, y: r.bottom + 2 }, view.el);
+  };
+  const sortBy = (key: SortKey): void => {
+    sort = { key, desc: sort.key === key ? !sort.desc : key === 'time' || key === 'size' };
+    render();
+  };
+  const sortMenu = (): MenuItem[] => [
+    ...(['name', 'time', 'type', 'size'] as const).map((key): MenuItem => ({ label: own[key], checked: sort.key === key, run: () => sort.key !== key && sortBy(key) })),
+    null,
+    { label: own.ascending, checked: !sort.desc, run: () => sort.desc && sortBy(sort.key) },
+    { label: own.descending, checked: sort.desc, run: () => !sort.desc && sortBy(sort.key) },
+  ];
+  const setLayout = (to: ViewLayout): void => {
+    view.layout(to);
+    head.hidden = to !== 'details';
+    for (const [b, l] of [[asDetails, 'details'], [asIcons, 'icons']] as const) b.setAttribute('aria-pressed', String(l === to));
+  };
+  const viewMenu = (): MenuItem[] => [
+    { label: own.details, checked: view.layout() === 'details', run: () => setLayout('details') },
+    { label: own.icons, checked: view.layout() === 'icons', run: () => setLayout('icons') },
+    null,
+    { label: own.hidden, hint: 'Ctrl+H', checked: hidden, run: () => ((hidden = !hidden), render()) },
+  ];
+  const create = button('create', own.create, (b) => open(b, [{ label: words.newFolder, hint: 'Ctrl+Shift+N', run: act('newFolder') }, { label: words.newFile, run: act('newFile') }]), true);
+  create.append(glyph(doc, 'down'));
+  const cut = button('cut', words.cut, act('cut'));
+  const copy = button('copy', words.copy, act('copy'));
+  const paste = button('paste', words.paste, act('paste'));
+  const rename = button('rename', words.rename, act('rename'));
+  const remove = button('remove', words.remove, act('remove'));
+  const sorting = button('sort', own.sort, (b) => open(b, sortMenu()), true);
+  const viewing = button('icons', own.view, (b) => open(b, viewMenu()), true);
+  const upload = button('upload', words.upload.replace(/…$/, ''), act('upload'));
+  const download = button('download', words.download, act('download'));
+  const cmd = el('div', 'fw-cmd');
+  cmd.setAttribute('role', 'toolbar');
+  cmd.append(create, el('hr'), cut, copy, paste, rename, remove, el('hr'), sorting, viewing, el('span', 'gap'), upload, download);
+
+  // --- the places ---
+  const side = el('nav', 'fw-side');
+  const places = (): void => {
+    const all = shell.places();
+    const entry = (item: Item): HTMLButtonElement => {
+      const b = el('button');
+      b.type = 'button';
+      b.dataset.drop = item.path;
+      b.title = item.path;
+      b.append(shell.picture(item, 18), el('span', '', item.name));
+      b.addEventListener('mousedown', (ev) => ev.preventDefault());
+      b.addEventListener('click', () => go(item.path));
+      return b;
+    };
+    const mounts = all.filter((p) => p.kind === 'mount');
+    side.replaceChildren(
+      ...all.filter((p) => p.kind !== 'mount').map((p) => entry({ path: p.path, name: shell.name(p.path), dir: true, place: p })),
+      el('h6', '', own.computer),
+      entry({ path: '/', name: words.root, dir: true }),
+      ...mounts.map((p) => entry({ path: p.path, name: p.name, dir: true, place: p })),
+    );
+    marks();
+  };
+  /** The place the directory shown is in (the nearest one above it) is the one marked. */
+  const marks = (): void => {
+    let best: HTMLElement | null = null;
+    for (const b of side.querySelectorAll<HTMLElement>('button')) {
+      const p = b.dataset.drop!;
+      b.classList.remove('on');
+      if ((path === p || path.startsWith(p === '/' ? '/' : `${p}/`)) && (!best || p.length > best.dataset.drop!.length)) best = b;
+    }
+    best?.classList.add('on');
+  };
+
+  // --- the view, under the columns' names ---
+  const head = el('div', 'fw-head');
+  const heads = (['name', 'time', 'type', 'size'] as const).map((key) => {
+    const b = el('button', '', own[key]);
+    b.type = 'button';
+    b.tabIndex = -1;
+    b.addEventListener('mousedown', (ev) => ev.preventDefault());
+    b.addEventListener('click', () => sortBy(key));
+    return b;
+  });
+  head.append(...heads);
+  const viewEl = el('div');
+  const main = el('div', 'fw-main');
+  main.append(head, viewEl);
+  const body = el('div', 'fw-body');
+  body.append(side, main);
+
+  const count = el('span');
+  const picked = el('span');
+  const asDetails = button('details', own.details, () => setLayout('details'));
+  const asIcons = button('icons', own.icons, () => setLayout('icons'));
+  const status = el('div', 'fw-status');
+  status.append(count, picked, el('span', 'gap'), asDetails, asIcons);
+
+  const typeText = (item: Item): string => {
+    if (item.dir) return own.kinds.folder;
+    if (item.app) return own.kinds.app;
+    if (item.entry?.type === 'symlink') return own.link;
+    const { kind } = shell.typeOf(item.name);
+    const ext = extOf(item.name);
+    return kind === 'file' && ext ? fill(own.ext, { ext: ext.toUpperCase() }) : own.kinds[kind];
+  };
+  /** A key that is the window's: where it goes, its address, its search, what it shows. */
+  const key = (ev: KeyboardEvent): boolean => {
+    const ctrl = ev.ctrlKey || ev.metaKey;
+    const k = ev.key.toLowerCase();
+    const above = (): unknown => path !== '/' && go(dirOf(path));
+    if (ev.altKey && ev.key === 'ArrowLeft') step(-1);
+    // Backspace goes back; where the window has nowhere to go back to, up (no dead key in a window just opened).
+    else if (ev.key === 'Backspace' && !ctrl) here > 0 ? step(-1) : above();
+    else if (ev.altKey && ev.key === 'ArrowRight') step(1);
+    else if (ev.altKey && ev.key === 'ArrowUp') above();
+    else if ((ctrl && k === 'l') || (ev.altKey && k === 'd') || ev.key === 'F4') typeAddress();
+    else if (ctrl && (k === 'f' || k === 'e')) shell.focus(search);
+    else if (ctrl && k === 'h') (hidden = !hidden), render();
+    else return false;
+    return true;
+  };
+  const view = shell.createView(
+    {
+      dir: () => path,
+      open: (items) => shell.open(items, go),
+      changed: () => state(),
+      key,
+      // An entry the box could say nothing of: why, in place of a time and a size it has none of.
+      cells: (item) => (item.entry?.error ? ['', item.entry.error, ''] : [item.entry ? timeText(time, item.entry.mtimeMs) : '', typeText(item), item.entry && !item.dir ? sizeText(item.entry.size) : '']),
+      menu: () => [
+        { label: own.view, items: viewMenu() },
+        { label: own.sort, items: sortMenu() },
+        null,
+      ],
+    },
+    viewEl,
+  );
+
+  /** What the buttons and the line at the bottom say of what is shown and chosen. */
+  const state = (): void => {
+    const sel = view.selection();
+    const files = sel.filter((i) => i.entry);
+    for (const b of [cut, copy, remove]) b.disabled = !files.length;
+    rename.disabled = sel.length !== 1 || !sel[0].entry || !!sel[0].app;
+    download.disabled = !files.some((i) => !i.dir);
+    paste.disabled = !shell.clip.sources.length;
+    back.disabled = here <= 0;
+    forward.disabled = here >= history.length - 1;
+    up.disabled = path === '/';
+    const n = view.items().length;
+    count.textContent = [fill(own.items, { n }), listing?.truncated ? fill(own.truncated, { n: listing.entries.length }) : ''].filter(Boolean).join('  ');
+    const bytes = files.reduce((sum, i) => sum + (i.dir ? 0 : i.entry!.size), 0);
+    picked.textContent = sel.length ? `${fill(own.selected, { n: sel.length })}${files.some((i) => !i.dir) ? `  ${sizeText(bytes)}` : ''}` : '';
+    heads.forEach((b, i) => {
+      const on = sort.key === (['name', 'time', 'type', 'size'] as const)[i];
+      b.querySelector('svg')?.remove();
+      if (on) b.append(glyph(doc, sort.desc ? 'descending' : 'ascending'));
+      b.setAttribute('aria-sort', on ? (sort.desc ? 'descending' : 'ascending') : 'none');
+    });
+  };
+
+  /** Shows the listing as it is now: its items, less those the search leaves out, in the order chosen. */
+  const render = (): void => {
+    const l = listing;
+    if (!l) return;
+    // A directory that is no more (removed, renamed, or one above it was): the nearest one above it that is (once this
+    // listing is told), and a word of it.
+    if (l.state === 'error' && (l.code === 'ENOENT' || l.code === 'ENOTDIR') && path !== '/') {
+      const gone = path;
+      lost ??= shell.name(gone);
+      return queueMicrotask(() => path === gone && go(dirOf(gone), true));
+    }
+    if (lost !== null && l.state === 'ready') {
+      shell.say(fill(own.gone, { name: lost, dir: shell.name(path) }));
+      lost = null;
+    }
+    let items = shell.items(l, hidden);
+    if (query) items = items.filter((i) => i.name.toLowerCase().includes(query));
+    const note = l.state === 'loading' ? own.loading : l.state === 'error' ? [shell.why(l.code), l.error].filter(Boolean).join(' ') : query ? own.noMatch : own.empty;
+    // By the column chosen: a directory has no size to go by, a launcher's type is its own.
+    const by = { name: undefined, size: (i: Item) => (i.dir ? 0 : (i.entry?.size ?? 0)), time: (i: Item) => i.entry?.mtimeMs ?? 0, type: (i: Item) => (i.dir ? '' : i.app ? 'desktop' : extOf(i.name)) }[sort.key];
+    view.show(shell.sort(items, sort.desc, by), note);
+    // The columns' names end where the rows do (a scroll bar takes its width of them).
+    head.style.paddingInlineEnd = `${14 + viewEl.offsetWidth - viewEl.clientWidth}px`;
+    state();
+  };
+
+  /** Shows directory `to` from now on (the way back is the caller's). */
+  const show = (to: string): void => {
+    stop?.();
+    stop = null;
+    path = to;
+    search.value = query = '';
+    listing = null;
+    viewEl.scrollTop = 0;
+    search.placeholder = fill(own.search, { name: shell.name(path) });
+    h.went(path, shell.name(path));
+    crumbs();
+    marks();
+    stop = shell.dirs.watch(to, (l) => {
+      if (path !== to) return;
+      listing = l;
+      render();
+    });
+    state();
+  };
+  /** Goes to directory `to`; `replace`: in place of where it is in the way back (a directory that went). Where it is already: read again. */
+  const go = (to: string, replace = false): void => {
+    to = plainPath(to);
+    if (to === path && stop) return view.act('refresh');
+    if (replace && here >= 0) history[here] = to;
+    else {
+      lost = null;
+      history.splice(here + 1);
+      here = history.push(to) - 1;
+    }
+    show(to);
+  };
+  /** One back or forward on the way it came. */
+  const step = (by: number): void => {
+    const to = history[here + by];
+    if (to === undefined) return;
+    here += by;
+    show(to);
+  };
+
+  root.append(nav, cmd, body, status);
+  shell.own(root);
+  // A press anywhere in it: the window's, which is raised and has the keyboard; one on nothing of its own (the bars' gaps) gives the view the keyboard.
+  root.addEventListener(
+    'pointerdown',
+    (ev) => {
+      h.activate();
+      const on = ev.target as Element;
+      if (!on.closest('button, input, .fv')) {
+        ev.preventDefault();
+        view.focus();
+      }
+    },
+    true,
+  );
+  // The window's keys from its bars too; those from the view came through it already (by the event's path: the item a key
+  // was on may be out of the view by now, the directory changed under it).
+  root.addEventListener('keydown', (ev) => !(ev.target instanceof HTMLInputElement) && !ev.composedPath().includes(view.el) && key(ev) && ev.preventDefault());
+  root.addEventListener('contextmenu', (ev) => !(ev.target instanceof HTMLInputElement) && ev.preventDefault());
+  const offPlaces = shell.onPlaces(places);
+  const offClip = shell.clip.on(state);
+  // Narrow: the date and the type go; narrower: the places and the search too.
+  const sized = new ResizeObserver(() => {
+    root.classList.toggle('narrow', root.clientWidth < 600);
+    root.classList.toggle('slim', root.clientWidth < 430);
+    // The end of the address is what shows of one that has no room.
+    addr.scrollLeft = addr.scrollWidth;
+  });
+  sized.observe(root);
+  const layout = (w: ScreenWindow, whole: boolean): void => {
+    Object.assign(root.style, { left: `${whole ? 0 : w.x}px`, top: `${whole ? 0 : w.y}px`, width: `${w.width}px`, height: `${w.height}px` });
+    root.classList.toggle('focused', w.info.focused);
+  };
+  h.box.append(root);
+  layout(h.window, h.whole);
+  places();
+  setLayout('details');
+  path = '';
+  go(h.path);
+
+  return {
+    el: root,
+    view,
+    path: () => path,
+    layout,
+    focus: () => view.focus(),
+    remove() {
+      stop?.();
+      offPlaces();
+      offClip();
+      sized.disconnect();
+      view.remove();
+      root.remove();
+    },
+  };
+}
+
+/**
+ * Shows `item` (a file no application opens) over everything, in `layer`: a picture drawn from its bytes (a canvas,
+ * no larger than it is shown; an SVG as an image of a data: URL, which runs nothing; one too large to decode is only
+ * said to be), a text as text (its first TEXT_MAX bytes); a file named as a text that is none, or one whose name does
+ * not say what it is and whose start is no text, is downloaded. Escape, a press beside it or its button closes it.
+ */
+export function preview(shell: FileShell, layer: HTMLElement, item: Item): void {
+  const doc = layer.ownerDocument;
+  const words = shell.words;
+  const own = windowWords(shell.lang);
+  const before = shell.root.activeElement as HTMLElement | null;
+  const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = ''): HTMLElementTagNameMap[K] => Object.assign(doc.createElement(tag), cls && { className: cls }, text && { textContent: text });
+  const shade = el('div', 'f-shade fw-pre');
+  const dialog = el('div', 'f-dialog');
+  dialog.setAttribute('role', 'dialog');
+  dialog.setAttribute('aria-label', item.name);
+  const body = el('div', 'body', own.loading);
+  const note = el('div', 'note');
+  const head = el('header');
+  const tool = (name: keyof typeof GLYPHS, label: string, run: () => void): HTMLButtonElement => {
+    const b = el('button', 'fw-b');
+    b.type = 'button';
+    b.setAttribute('aria-label', label);
+    b.title = label;
+    b.append(glyph(doc, name));
+    b.addEventListener('click', run);
+    return b;
+  };
+  let open = true;
+  const close = (): void => {
+    if (!open) return;
+    open = false;
+    shade.remove();
+    if (before?.isConnected) shell.focus(before);
+  };
+  const shut = tool('close', own.close, close);
+  head.append(el('strong', '', item.name), tool('download', words.download, () => shell.download([item])), shut);
+  dialog.append(head, body, note);
+  shade.append(dialog);
+  shade.addEventListener('pointerdown', (ev) => ev.target === shade && close());
+  shade.addEventListener('keydown', (ev) => {
+    ev.stopPropagation();
+    if (ev.key === 'Escape') close();
+  });
+  shade.addEventListener('contextmenu', (ev) => ev.target instanceof HTMLPreElement || ev.preventDefault());
+  layer.append(shade);
+  // The keyboard on the preview itself (Escape closes it), no button of it marked.
+  dialog.tabIndex = -1;
+  dialog.focus({ preventScroll: true });
+
+  /** Says `text` in place of the content (it cannot be shown: the buttons above still download it). */
+  const say = (text: string): void => {
+    body.classList.add('said');
+    body.replaceChildren(text);
+  };
+  const picture = async (): Promise<void> => {
+    const { mime } = shell.typeOf(item.name);
+    const room = layer.getBoundingClientRect();
+    const fit = (w: number, h: number): number => Math.min(1, (room.width - 96) / w, (room.height - 150) / h);
+    // The file's own size, a link followed (a listing says a link's own).
+    const fileSize = (await shell.files.stat(item.path)).size;
+    if (mime === 'image/svg+xml') {
+      // Not drawn from a Blob everywhere (createImageBitmap takes none in Firefox): as an image of its own text, which runs no script.
+      const blob = fileSize > SVG_MAX ? null : await shell.files.blob(item.path, mime);
+      if (!blob || !open) return void (open && say(own.tooLarge));
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      let s = '';
+      for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+      const img = el('img');
+      img.alt = item.name;
+      img.src = `data:image/svg+xml;base64,${btoa(s)}`;
+      await img.decode();
+      // A small one larger (it is drawn from its shapes), a large one to fit.
+      const [w, h] = [img.naturalWidth || 300, img.naturalHeight || 150];
+      const k = Math.min((room.width - 96) / w, (room.height - 150) / h, Math.max(1, 256 / Math.max(w, h)));
+      img.width = Math.max(1, Math.round(w * k));
+      img.height = Math.max(1, Math.round(h * k));
+      return body.replaceChildren(img);
+    }
+    // How large it is, by what its file says at its start: one too large to decode is not read at all.
+    const head = await shell.files.read(item.path, 0, TEXT_MAX);
+    const size = pictureSize(head) ?? (mime === 'image/jpeg' ? await jpegSize((at, n) => (at + n <= head.length ? Promise.resolve(head.subarray(at, at + n)) : shell.files.read(item.path, at, n))) : null);
+    if (size) note.textContent = `${size[0]} × ${size[1]}`;
+    if (fileSize > PICTURE_MAX || (size && size[0] * size[1] > PIXELS_MAX)) return say(own.tooLarge);
+    const blob = await shell.files.blob(item.path, mime ?? '');
+    if (!blob || !open) return;
+    // Decoded no larger than it is shown: a large picture is sampled down as it is decoded (by its width alone: the
+    // file's width may be its height once it is turned as the camera says), not kept whole.
+    const dpr = devicePixelRatio || 1;
+    const wide = size ? Math.ceil(size[0] * fit(size[0], size[1]) * dpr) : 0;
+    const bitmap = await (wide && wide < size![0] ? createImageBitmap(blob, { resizeWidth: wide, resizeQuality: 'high' }).catch(() => createImageBitmap(blob)) : createImageBitmap(blob));
+    // Its own size: the file's, turned where the bitmap is; the bitmap's where the file did not say.
+    const turned = size !== null && size[0] > size[1] !== bitmap.width > bitmap.height;
+    const [w, h] = !size ? [bitmap.width, bitmap.height] : turned ? [size[1], size[0]] : size;
+    const k = fit(w, h);
+    // In the content's flow, which sizes the frame around it (the screen's own canvases are placed by hand: .fw-pre canvas).
+    const canvas = el('canvas');
+    canvas.width = Math.max(1, Math.min(bitmap.width, Math.round(w * k * dpr)));
+    canvas.height = Math.max(1, Math.round((canvas.width * h) / w));
+    canvas.style.width = `${Math.max(1, Math.round(w * k))}px`;
+    canvas.getContext('2d')!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    note.textContent = `${w} × ${h}`;
+    bitmap.close();
+    canvas.setAttribute('role', 'img');
+    canvas.setAttribute('aria-label', item.name);
+    body.replaceChildren(canvas);
+  };
+  const show = async (): Promise<void> => {
+    const kind = shell.previewOf(item.name);
+    if (kind === 'image') return picture().catch(() => say(own.cannotShow));
+    // A text by its name, or a file whose name does not say: looked at first. What is no text is downloaded, not shown as one.
+    const bytes = kind === 'download' ? null : await shell.files.read(item.path, 0, TEXT_MAX);
+    const more = bytes !== null && bytes.byteLength >= TEXT_MAX;
+    const text = bytes && textOf(bytes, shell.lang, kind === 'sniff', more);
+    if (text === null) {
+      close();
+      return shell.download([item]);
+    }
+    if (!open) return;
+    // A text has its lines' room whatever it holds; a picture's frame is as large as the picture.
+    dialog.classList.add('wide');
+    body.replaceChildren(el('pre', '', text || ' '));
+    note.textContent = more && (item.entry?.size ?? 0) > TEXT_MAX ? fill(own.firstPart, { n: TEXT_MAX >> 10 }) : '';
+  };
+  show().catch((err) => {
+    close();
+    shell.fail(err);
+  });
+}

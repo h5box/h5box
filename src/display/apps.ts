@@ -10,6 +10,7 @@
 // launcher the user deletes stays deleted.
 
 import { EINVAL, ENOENT, expandExec, failure, list, localized, locales, parseEntry, splitExec, truth, unescape, type Keys } from './desktop-entry.ts';
+import { DESKTOP, HOME } from './home.ts';
 import type { BoxFiles, DisplayHost } from './host.ts';
 import { packageInfo, packageLaunch, scanPackages, type Package } from './packages.ts';
 
@@ -119,10 +120,9 @@ export interface AppsEvents {
   log(message: string): void;
 }
 
-const HOME = '/root';
+export { DESKTOP, HOME };
 /** $XDG_DATA_HOME and $XDG_DATA_DIRS as the specification has them by default, in precedence. */
 const DATA = [`${HOME}/.local/share`, '/usr/local/share', '/usr/share'];
-export const DESKTOP = `${HOME}/Desktop`;
 /** What a new home's desktop starts with (as useradd copies /etc/skel). */
 export const SKEL = '/etc/skel/Desktop';
 const PATH = ['/usr/local/sbin', '/usr/local/bin', '/usr/sbin', '/usr/bin', '/sbin', '/bin'];

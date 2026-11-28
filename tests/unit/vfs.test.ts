@@ -108,6 +108,12 @@ describe('virtual filesystem', () => {
       () => vfs.rename(ctx, root, vfs.root, '/d/c', vfs.root, '/d/b', A.RENAME_NOREPLACE, null),
       /EEXIST/,
     );
+    // Two names of one file, and a name onto itself: replaced with nothing, as Linux has it (renameat2 on ext4, 6.18):
+    // EEXIST, where a plain rename leaves both names as they are.
+    vfs.link(ctx, root, vfs.root, '/d/c', vfs.root, '/d/c2', false, null);
+    for (const to of ['/d/c2', '/d/c']) assert.throws(() => vfs.rename(ctx, root, vfs.root, '/d/c', vfs.root, to, A.RENAME_NOREPLACE, null), /EEXIST/, to);
+    vfs.rename(ctx, root, vfs.root, '/d/c', vfs.root, '/d/c2', 0, null);
+    assert.deepEqual([await read('/d/c'), await read('/d/c2')], ['C', 'C']);
   });
 
   it('enforces permissions for unprivileged users', async () => {
