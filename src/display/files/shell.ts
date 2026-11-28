@@ -552,19 +552,23 @@ export function createFileShell(h: FileShellHost): FileShell {
     ghost.append(picture(items[0], 40), el('b', '', items.length > 1 ? String(items.length) : ''), tip);
     layer.append(ghost);
     let target: { dir: string; how: 'move' | 'copy' } | null = null;
+    /** The file system of where the pointer is is being asked: until it is known, nothing is said of a move or a copy there. */
+    let asking: Promise<unknown> | null = null;
+    let let_go = false;
     let [ctrl, shift, x, y] = [ev.ctrlKey || ev.metaKey, ev.shiftKey, ev.clientX, ev.clientY];
     const update = (): void => {
       const r = layer.getBoundingClientRect();
       ghost.style.transform = `translate(${x - r.left + 12}px, ${y - r.top + 14}px)`;
       const d = destOf(h.root.elementFromPoint(x, y), sources);
-      target = null;
+      target = asking = null;
       if (d) {
-        // On one file system a move, onto another a copy; Ctrl copies, Shift moves. Where the directory's is not known yet, it is asked.
+        // On one file system a move, onto another a copy; Ctrl copies, Shift moves. Which it is where the directory's file
+        // system is not known yet is not guessed (a move said, and a copy made, or the other way round): it is asked.
         const there = dirs.devOf(d.dir) ?? devs.get(d.dir);
-        if (there === undefined) void files.stat(d.dir).then((e) => (devs.set(d.dir, e.dev), ghost.isConnected && update()), () => {});
-        const how = ctrl ? 'copy' : shift || there === undefined || there === dev ? 'move' : 'copy';
+        const how = ctrl ? 'copy' : shift || there === dev ? 'move' : there === undefined ? null : 'copy';
+        if (how === null) asking = files.stat(d.dir).then((e) => (devs.set(d.dir, e.dev), ghost.isConnected && update()), () => {});
         // Moved to where it is: nothing to do.
-        if (how === 'copy' || !sources.every((s) => dirOf(s.path) === d.dir)) target = { dir: d.dir, how };
+        else if (how === 'copy' || !sources.every((s) => dirOf(s.path) === d.dir)) target = { dir: d.dir, how };
       }
       dropOver(target ? d!.zone : null);
       tip.textContent = target ? fill(target.how === 'move' ? words.moveTo : words.copyTo, { dir: name(target.dir) }) : '';
@@ -580,10 +584,13 @@ export function createFileShell(h: FileShellHost): FileShell {
       if (from.hasPointerCapture(ev.pointerId)) from.releasePointerCapture(ev.pointerId);
     };
     const move = (e: PointerEvent): void => {
+      if (let_go) return;
       [ctrl, shift, x, y] = [e.ctrlKey || e.metaKey, e.shiftKey, e.clientX, e.clientY];
       update();
     };
     const up = (): void => {
+      // Let go while the place's file system is asked: it goes there once that is known, as it would have been said.
+      if (!let_go && asking) return void ((let_go = true), asking.then(up));
       const t = target;
       end();
       if (!t) return;
@@ -598,6 +605,7 @@ export function createFileShell(h: FileShellHost): FileShell {
         e.stopPropagation();
         return end();
       }
+      if (let_go) return;
       [ctrl, shift] = [e.ctrlKey || e.metaKey, e.shiftKey];
       update();
     };

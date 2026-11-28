@@ -954,35 +954,33 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     // 5. Dragged between them: a move on one file system (said beside the pointer), a copy with Ctrl; Escape takes it
     // back; onto a folder, a place, a name of the address; never into itself.
     /** Presses on `from` and moves to `to` (`key` held on the way): what the page shows with the drag there. */
-    const dragTo = async (from, to, key) => {
+    /** `says`: what is said beside the pointer once it is there (the file system of where it goes may be asked first). */
+    const dragTo = async (from, to, says, key) => {
       await p.mouse.move(from.x, from.y);
       await p.mouse.down();
       if (key) await p.keyboard.down(key);
       await p.mouse.move(from.x + 10, from.y + 8, { steps: 2 });
       await p.mouse.move(to.x, to.y, { steps: 6 });
-      return shows(p, frame, 'what is dragged', (x) => x.ghost !== null);
+      return shows(p, frame, `the drag says "${says}"`, (x) => x.ghost === says);
     };
     const letGo = async (key) => {
       await p.mouse.up();
       if (key) await p.keyboard.up(key);
       await shows(p, frame, 'let go', (x) => x.ghost === null);
     };
-    s = await dragTo(row(s, 'b.txt').grip, DESK);
-    assert.equal(s.ghost, 'Move to Desktop');
+    s = await dragTo(row(s, 'b.txt').grip, DESK, 'Move to Desktop');
     await letGo();
     s = await shows(p, frame, 'moved to the desktop, chosen there', (x) => icon(x, 'b.txt')?.selected && !row(x, 'b.txt'));
     assert.deepEqual([await read(p, '/root/Desktop/b.txt'), await exists(p, '/root/docs/b.txt')], ['B', false]);
-    s = await dragTo(icon(s, 'b.txt'), row(s, 'sub'));
-    assert.deepEqual([s.ghost, row(s, 'sub').drop], ['Move to sub', true], 'the folder under the pointer takes it, and shows it');
+    s = await dragTo(icon(s, 'b.txt'), row(s, 'sub'), 'Move to sub');
+    assert.equal(row(s, 'sub').drop, true, 'the folder under the pointer takes it, and shows it');
     await letGo();
     await until(p, 'into the folder of the window', async () => (await read(p, '/root/docs/sub/b.txt')) === 'B' && !(await exists(p, '/root/Desktop/b.txt')));
     s = await shows(p, frame, 'off the desktop', (x) => !icon(x, 'b.txt'));
-    s = await dragTo(row(s, 'c.md').grip, DESK, 'Control');
-    assert.equal(s.ghost, 'Copy to Desktop');
+    s = await dragTo(row(s, 'c.md').grip, DESK, 'Copy to Desktop', 'Control');
     await letGo('Control');
     s = await shows(p, frame, 'a copy on the desktop, the file where it was', (x) => icon(x, 'c.md')?.selected && row(x, 'c.md'));
-    s = await dragTo(row(s, 'c.md').grip, DESK);
-    assert.equal(s.ghost, 'Move to Desktop');
+    s = await dragTo(row(s, 'c.md').grip, DESK, 'Move to Desktop');
     await press(p, 'Escape');
     s = await shows(p, frame, 'Escape ends the drag', (x) => x.ghost === null);
     await p.mouse.up();
@@ -993,22 +991,19 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await clickWith(p, 'Control', row(s, 'memo (2).txt'));
     s = await shows(p, frame, 'two chosen', (x) => x.windows[0].rows.filter((r) => r.selected).length === 2);
     const home = s.windows[0].side.find((b) => b.name === 'Home');
-    s = await dragTo(row(s, 'memo.txt').grip, home);
-    assert.deepEqual([s.ghost, s.windows[0].side.find((b) => b.name === 'Home').drop], ['2Move to Home', true]);
+    s = await dragTo(row(s, 'memo.txt').grip, home, '2Move to Home');
+    assert.equal(s.windows[0].side.find((b) => b.name === 'Home').drop, true);
     await letGo();
     await until(p, 'both in the home directory', async () => (await exists(p, '/root/memo.txt')) && (await exists(p, '/root/memo (2).txt')) && !(await exists(p, '/root/docs/memo.txt')));
     s = await shows(p, frame, 'gone from the window', (x) => !row(x, 'memo.txt') && !row(x, 'memo (2).txt'));
     // Onto a name of the address: into that directory.
-    s = await dragTo(row(s, 'c.md').grip, s.windows[0].crumbs[0]);
-    assert.equal(s.ghost, 'Move to File system');
+    s = await dragTo(row(s, 'c.md').grip, s.windows[0].crumbs[0], 'Move to File system');
     await letGo();
     await until(p, 'in the root directory', async () => (await read(p, '/c.md')) === '# C' && !(await exists(p, '/root/docs/c.md')));
     // A folder does not go into itself; what is where it would go has nowhere to go.
-    s = await dragTo(icon(s, 'folder'), { x: icon(s, 'folder').x + 4, y: icon(s, 'folder').y + 30 });
-    assert.equal(s.ghost, '', 'nowhere: nothing said');
+    s = await dragTo(icon(s, 'folder'), { x: icon(s, 'folder').x + 4, y: icon(s, 'folder').y + 30 }, '');
     await letGo();
-    s = await dragTo(icon(s, 'folder'), DESK);
-    assert.equal(s.ghost, '', 'on the desktop already');
+    s = await dragTo(icon(s, 'folder'), DESK, '');
     await letGo();
     assert.ok(await exists(p, '/root/Desktop/folder'));
 
@@ -1016,8 +1011,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await click(p, s.windows[0].side.find((b) => b.name === 'usb'));
     s = await shows(p, frame, "the embedder's storage", (x) => x.windows[0].crumbs.at(-1).text === 'usb' && row(x, 'readme.txt') && x.windows[0].side.find((b) => b.on).name === 'usb');
     assert.deepEqual(rowsOf(s), ['pics', 'readme.txt']);
-    s = await dragTo(row(s, 'readme.txt').grip, DESK);
-    assert.equal(s.ghost, 'Copy to Desktop', 'onto another file system: a copy');
+    s = await dragTo(row(s, 'readme.txt').grip, DESK, 'Copy to Desktop');
     await letGo();
     s = await shows(p, frame, 'copied to the desktop', (x) => icon(x, 'readme.txt')?.selected && row(x, 'readme.txt'));
     assert.equal(await read(p, '/root/Desktop/readme.txt'), 'ro');
