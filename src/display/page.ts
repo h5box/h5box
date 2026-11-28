@@ -1169,6 +1169,8 @@ class PageScreen implements Screen {
   async detach(): Promise<void> {
     if (this.gone) return;
     this.releaseAll();
+    // Ahead of the detach, on the same way: the desktop's may not be sent once it is done (a process still to be killed).
+    this.desktop?.detaching();
     try {
       await this.call('detach');
     } finally {

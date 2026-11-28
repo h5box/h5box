@@ -9,7 +9,7 @@ import type { AppInfo } from './apps.ts';
 import { codeOf } from './files/client.ts';
 import { sizeText } from './files/open.ts';
 import type { FileShell } from './files/shell.ts';
-import { fill, taskWindowWords, taskWords } from './files/words.ts';
+import { fill, taskWindowWords, taskWords, type TaskWindowWords } from './files/words.ts';
 import type { DisplayCall } from './page.ts';
 import type { ScreenWindow } from './screen.ts';
 
@@ -103,7 +103,7 @@ export const TASKS_STYLE = `
 .tm-head button:hover { background: var(--f-hover); color: var(--f-fg); }
 .tm-head [aria-sort="ascending"] button::after, .tm-head [aria-sort="descending"] button::after { content: ''; width: 5px; height: 5px; border: solid currentColor; border-width: 1.5px 1.5px 0 0; transform: rotate(-45deg); margin-top: 3px; }
 .tm-head [aria-sort="descending"] button::after { transform: rotate(135deg); margin-top: -3px; }
-.tm-body { overflow: hidden auto; scrollbar-width: thin; scrollbar-color: rgb(255 255 255 / 25%) transparent; }
+.tm-body { position: relative; overflow: hidden auto; overflow-anchor: none; scrollbar-width: thin; scrollbar-color: rgb(255 255 255 / 25%) transparent; }
 .tm-group { padding: 8px 10px 3px; color: var(--f-dim); font-size: 12px; font-weight: 600; }
 .tm-row { height: 28px; border: 1px solid transparent; }
 .tm-row > div { padding: 0 10px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
@@ -120,6 +120,8 @@ export const TASKS_STYLE = `
 .tm-sum .hit { color: #ff8b8e; font-weight: 600; }
 .tm-say { flex-basis: 100%; color: var(--f-fg); }
 .tm-say:empty { display: none; }
+.tm.narrow .tm-grid { --cols: minmax(80px, 1fr) 56px 72px; }
+.tm.narrow .tm-head > :nth-child(2), .tm.narrow .tm-row > :nth-child(2) { display: none; }
 .tm-foot .f-btn[disabled] { opacity: 0.4; pointer-events: none; }
 `;
 
@@ -145,10 +147,23 @@ export interface TaskWindow {
   readonly el: HTMLElement;
   layout(w: ScreenWindow, whole: boolean): void;
   focus(): void;
+  /** The display is being taken off the page: the SIGKILLs still to come go now, while the desktop may still send them. */
+  detaching(): void;
   remove(): void;
 }
 
+/** How often a limit was met, in the window's words. */
+export const hitText = (words: TaskWindowWords, n: number): string => (n === 1 ? words.hitOne : fill(words.hit, { n }));
+
+/** A limit of the box's that took effect, as the desktop's notice says it (by box.onLimit's kind). */
+export function limitText(lang: string, kind: string): { title: string; note: string } {
+  const words = taskWindowWords(lang);
+  return { title: words.limit[kind] ?? kind, note: words.limitNote };
+}
+
 const COLUMNS: TaskKey[] = ['name', 'pid', 'cpu', 'memory'];
+/** Narrower than this (CSS pixels), the PID column goes: the others' least widths fit then. */
+const NARROW = 360;
 
 export function createTaskWindow(h: TaskWindowHost): TaskWindow {
   const { shell } = h;
@@ -163,9 +178,8 @@ export function createTaskWindow(h: TaskWindowHost): TaskWindow {
   };
   const uid = `tm${h.window.id}-`;
 
+  // The table is named once (the grid), not again by what holds it.
   const root = el('div', 'tm');
-  root.setAttribute('role', 'group');
-  root.setAttribute('aria-label', words.taskManager);
   const grid = el('div', 'tm-grid');
   grid.setAttribute('role', 'grid');
   grid.setAttribute('aria-label', words.taskManager);
@@ -202,72 +216,112 @@ export function createTaskWindow(h: TaskWindowHost): TaskWindow {
     head.append(cell);
     return cell;
   });
+  // The two groups, there all along (hidden while empty), each headed by how many it has.
+  const groups = (['apps', 'background'] as const).map((group) => {
+    const g = el('div');
+    g.setAttribute('role', 'rowgroup');
+    const title = el('div', 'tm-group');
+    title.setAttribute('role', 'row');
+    const cell = el('div');
+    cell.setAttribute('role', 'rowheader');
+    cell.setAttribute('aria-colspan', '4');
+    title.append(cell);
+    g.append(title);
+    body.append(g);
+    return { group, el: g, cell };
+  });
 
   let rows: TaskRow[] = [];
   let sample: TaskSample | null = null;
   let before: { at: number; cpu: Map<number, number> } | null = null;
-  /** The process chosen (by pid: it stays chosen as the rows are read again), and those being ended (their SIGKILL to come). */
+  /** The process chosen (by pid: it stays chosen as the rows are read again). */
   let chosen: TaskRow | null = null;
-  const ending = new Map<number, ReturnType<typeof setTimeout>>();
-  const shown: TaskRow[] = [];
+  /** Processes being ended (from the press on: one press sends one SIGTERM), and the SIGKILLs to come. */
+  const ending = new Set<number>();
+  const killers = new Map<number, ReturnType<typeof setTimeout>>();
+  let shown: TaskRow[] = [];
+  /** Each row's element, by pid: kept as it is read again (what reads the page aloud keeps its place), its cells changed in place. */
+  const lines = new Map<number, { el: HTMLElement; name: HTMLElement; cells: HTMLElement[]; app?: string }>();
+
+  const set = (e: HTMLElement, text: string): void => {
+    if (e.textContent !== text) e.textContent = text;
+  };
+  const lineOf = (r: TaskRow): HTMLElement => {
+    let l = lines.get(r.pid);
+    if (!l) {
+      const line = el('div', 'tm-row');
+      line.id = uid + r.pid;
+      line.setAttribute('role', 'row');
+      const cells = [el('div'), el('div'), el('div'), el('div')];
+      for (const c of cells) c.setAttribute('role', 'gridcell');
+      line.append(...cells);
+      const pid = r.pid;
+      const row = (): TaskRow | undefined => shown.find((x) => x.pid === pid);
+      line.addEventListener('pointerdown', () => choose(row() ?? null));
+      line.addEventListener('contextmenu', (ev) => {
+        ev.preventDefault();
+        choose(row() ?? null);
+        menu(ev.clientX, ev.clientY);
+      });
+      l = { el: line, name: cells[0], cells };
+      lines.set(pid, l);
+    }
+    const note = ending.has(r.pid) ? words.ending : '';
+    if (l.name.dataset.key !== JSON.stringify([r.app, r.name, note])) {
+      l.name.dataset.key = JSON.stringify([r.app, r.name, note]);
+      l.name.replaceChildren(...(r.app ? [h.icon(r.app, 16)] : []), el('span', '', r.name), ...(note ? [el('i', '', note)] : []));
+    }
+    if (l.name.title !== r.title) l.name.title = r.title;
+    set(l.cells[1], String(r.pid));
+    set(l.cells[2], cpuText(r.cpu));
+    set(l.cells[3], sizeText(r.memory));
+    l.el.setAttribute('aria-selected', String(r.pid === chosen?.pid));
+    return l.el;
+  };
+  /** Where the chosen row is in sight (its top from the top of what shows), if it is. */
+  const sighted = (): number | null => {
+    const l = chosen && lines.get(chosen.pid)?.el;
+    if (!l?.isConnected) return null;
+    const top = l.offsetTop - body.scrollTop;
+    return top >= 0 && top + l.offsetHeight <= body.clientHeight ? top : null;
+  };
 
   const draw = (): void => {
     for (const [i, cell] of headers.entries()) cell.setAttribute('aria-sort', COLUMNS[i] === sort.key ? (sort.desc ? 'descending' : 'ascending') : 'none');
-    shown.splice(0, shown.length, ...ordered(rows, sort.key, sort.desc, collator));
+    const kept = sighted();
+    shown = ordered(rows, sort.key, sort.desc, collator);
     chosen = shown.find((r) => r.pid === chosen?.pid) ?? null;
-    const groups: HTMLElement[] = [];
-    for (const group of ['apps', 'background'] as const) {
-      const mine = shown.filter((r) => r.group === group);
-      if (!mine.length) continue;
-      const g = el('div');
-      g.setAttribute('role', 'rowgroup');
-      const label = fill(words[group], { n: mine.length });
-      const title = el('div', 'tm-group');
-      title.setAttribute('role', 'row');
-      const cell = el('div', '', label);
-      cell.setAttribute('role', 'rowheader');
-      cell.setAttribute('aria-colspan', '4');
-      title.append(cell);
-      g.append(title, ...mine.map(row));
-      groups.push(g);
+    for (const g of groups) {
+      const mine = shown.filter((r) => r.group === g.group);
+      g.el.hidden = !mine.length;
+      set(g.cell, fill(words[g.group], { n: mine.length }));
+      // In order, each moved only where it is not in its place already.
+      for (const [i, r] of mine.entries()) {
+        const line = lineOf(r);
+        if (g.el.children[i + 1] !== line) g.el.insertBefore(line, g.el.children[i + 1] ?? null);
+      }
     }
-    body.replaceChildren(...groups);
+    for (const [pid, l] of lines) {
+      if (shown.some((r) => r.pid === pid)) continue;
+      l.el.remove();
+      lines.delete(pid);
+    }
+    // The chosen row in sight before stays where it was (rows above it may have come or gone).
+    if (kept !== null && chosen) body.scrollTop = lines.get(chosen.pid)!.el.offsetTop - kept;
     if (chosen) grid.setAttribute('aria-activedescendant', uid + chosen.pid);
     else grid.removeAttribute('aria-activedescendant');
     endButton.disabled = !chosen || ending.has(chosen.pid);
     totals();
   };
-  const row = (r: TaskRow): HTMLElement => {
-    const line = el('div', 'tm-row');
-    line.id = uid + r.pid;
-    line.setAttribute('role', 'row');
-    line.setAttribute('aria-selected', String(r.pid === chosen?.pid));
-    const name = el('div');
-    if (r.app) name.append(h.icon(r.app, 16));
-    name.append(el('span', '', r.name));
-    if (ending.has(r.pid)) name.append(el('i', '', words.ending));
-    name.title = r.title;
-    const cells = [name, el('div', '', String(r.pid)), el('div', '', cpuText(r.cpu)), el('div', '', sizeText(r.memory))];
-    for (const c of cells) c.setAttribute('role', 'gridcell');
-    line.append(...cells);
-    line.addEventListener('pointerdown', () => choose(r));
-    line.addEventListener('contextmenu', (ev) => {
-      ev.preventDefault();
-      choose(r);
-      menu(ev.clientX, ev.clientY);
-    });
-    return line;
-  };
   const choose = (r: TaskRow | null): void => {
     chosen = r;
-    for (const line of body.querySelectorAll('.tm-row')) line.setAttribute('aria-selected', String(line.id === uid + r?.pid));
+    for (const [pid, l] of lines) l.el.setAttribute('aria-selected', String(pid === r?.pid));
     if (r) {
       grid.setAttribute('aria-activedescendant', uid + r.pid);
-      lineOf(r)?.scrollIntoView({ block: 'nearest' });
+      lines.get(r.pid)?.el.scrollIntoView({ block: 'nearest' });
     }
     endButton.disabled = !r || ending.has(r.pid);
   };
-  const lineOf = (r: TaskRow): HTMLElement | null => body.querySelector(`#${uid}${r.pid}`);
   const menu = (x: number, y: number): void => {
     if (chosen) shell.menu([{ label: words.end, hint: 'Delete', disabled: ending.has(chosen.pid), run: () => chosen && end(chosen) }], { x, y }, grid);
   };
@@ -282,7 +336,7 @@ export function createTaskWindow(h: TaskWindowHost): TaskWindow {
       const n = kinds.reduce((t, k) => t + (hits.get(k) ?? 0), 0);
       if (n) {
         s.className = 'hit';
-        s.title = fill(words.hit, { n });
+        s.title = hitText(words, n);
       }
       return s;
     };
@@ -300,6 +354,8 @@ export function createTaskWindow(h: TaskWindowHost): TaskWindow {
   let minimized = h.window.hidden;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let reading = false;
+  /** A read was asked for while one was under way: another once it is back. */
+  let again = false;
   let last = -Infinity;
   let gone = false;
   const read = (): void => {
@@ -313,17 +369,19 @@ export function createTaskWindow(h: TaskWindowHost): TaskWindow {
         rows = rowsOf(s, at, before, h.windows(), (id) => h.app(id)?.name);
         before = { at, cpu: new Map(rows.map((r) => [r.pid, r.cpuMs])) };
         // Those being ended that are gone: done.
-        for (const [pid, t] of ending) {
+        for (const pid of ending) {
           if (rows.some((r) => r.pid === pid)) continue;
-          clearTimeout(t);
           ending.delete(pid);
+          clearTimeout(killers.get(pid));
+          killers.delete(pid);
         }
         draw();
       },
       (err) => gone || (say.textContent = fill(words.unread, { why: (err as Error)?.message ?? String(err) })),
     ).finally(() => {
       reading = false;
-      last = performance.now();
+      last = again ? -Infinity : performance.now();
+      again = false;
       plan();
     });
   };
@@ -337,8 +395,12 @@ export function createTaskWindow(h: TaskWindowHost): TaskWindow {
     }
     if (timer === null && !reading) timer = setTimeout(read, Math.max(0, last + EVERY_MS - performance.now()));
   };
-  /** Reads now (once what it did shows), ahead of the next one due. */
+  /** Reads now (once what it did shows), ahead of the next one due; after the one under way, if there is one. */
   const now = (): void => {
+    if (reading) {
+      again = true;
+      return;
+    }
     if (timer !== null) clearTimeout(timer);
     timer = null;
     last = -Infinity;
@@ -346,27 +408,35 @@ export function createTaskWindow(h: TaskWindowHost): TaskWindow {
   };
   doc.addEventListener('visibilitychange', plan);
 
+  const kill = (pid: number): void => {
+    killers.delete(pid);
+    void (h.call('kill', pid, SIGKILL) as Promise<void>).catch(() => {});
+  };
   /**
    * Ends process `r` as Windows does, without asking: SIGTERM; SIGKILL KILL_AFTER_MS later if it is still there (the
-   * row says it is being ended meanwhile). One gone already is said so here, as any failure (no card).
+   * row says it is being ended from the press on). One gone already is said so here, as any failure (no card).
    */
   const end = (r: TaskRow): void => {
     if (ending.has(r.pid)) return;
+    ending.add(r.pid);
     say.textContent = '';
+    draw();
     (h.call('kill', r.pid, SIGTERM) as Promise<void>).then(
       () => {
-        ending.set(
+        if (!ending.has(r.pid)) return;
+        killers.set(
           r.pid,
           setTimeout(() => {
-            void (h.call('kill', r.pid, SIGKILL) as Promise<void>).catch(() => {});
+            kill(r.pid);
             now();
           }, KILL_AFTER_MS),
         );
-        draw();
         now();
       },
       (err) => {
+        ending.delete(r.pid);
         say.textContent = codeOf(err) === 'ESRCH' ? fill(words.gone, { name: r.name }) : fill(words.failed, { name: r.name, why: (err as Error)?.message ?? String(err) });
+        draw();
         now();
       },
     );
@@ -388,7 +458,7 @@ export function createTaskWindow(h: TaskWindowHost): TaskWindow {
   grid.addEventListener('contextmenu', (ev) => {
     if (ev.target !== grid) return;
     ev.preventDefault();
-    const at = ((chosen && lineOf(chosen)) || grid).getBoundingClientRect();
+    const at = ((chosen && lines.get(chosen.pid)?.el) || grid).getBoundingClientRect();
     menu(at.left + 24, at.bottom - 4);
   });
   // A press anywhere in it: the window's, raised with the keyboard; on nothing that takes it, the table has it.
@@ -405,6 +475,9 @@ export function createTaskWindow(h: TaskWindowHost): TaskWindow {
   );
   root.addEventListener('contextmenu', (ev) => ev.preventDefault());
   shell.own(root);
+  // Narrow: the PID goes (the other columns' least widths fit), as a file window's columns do.
+  const sized = new ResizeObserver(() => root.classList.toggle('narrow', root.clientWidth < NARROW));
+  sized.observe(root);
 
   const layout = (w: ScreenWindow, whole: boolean): void => {
     Object.assign(root.style, { left: `${whole ? 0 : w.x}px`, top: `${whole ? 0 : w.y}px`, width: `${w.width}px`, height: `${w.height}px` });
@@ -423,10 +496,17 @@ export function createTaskWindow(h: TaskWindowHost): TaskWindow {
     el: root,
     layout,
     focus: () => shell.focus(grid),
+    detaching() {
+      for (const [pid, t] of killers) {
+        clearTimeout(t);
+        kill(pid);
+      }
+    },
     remove() {
-      // A process being ended still gets its SIGKILL: the user asked for it to end.
+      // A process being ended still gets its SIGKILL: the user asked for it to end (detaching() sends it at once).
       gone = true;
       plan();
+      sized.disconnect();
       doc.removeEventListener('visibilitychange', plan);
       root.remove();
     },

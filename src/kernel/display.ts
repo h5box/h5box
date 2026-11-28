@@ -498,6 +498,8 @@ export async function displayCall(
         const [pid, signal] = args;
         if (!Number.isSafeInteger(pid) || (pid as number) < 1 || (signal !== A.SIG.TERM && signal !== A.SIG.KILL)) throw new KError(E.INVAL, 'kill: a process id, and SIGTERM or SIGKILL');
         if (!box) throw new KError(E.OPNOTSUPP, 'this kernel has no processes to end here');
+        // init takes no signal: told so, not a success that did nothing.
+        if (pid === 1) throw new KError(E.PERM, 'kill: process 1 (init) takes no signal');
         box.kill(pid as number, signal);
         return undefined;
       }

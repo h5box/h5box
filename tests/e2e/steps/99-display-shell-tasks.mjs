@@ -50,13 +50,19 @@ function look() {
   return {
     tm: tm && {
       said: `${grid.getAttribute('role')} ${grid.getAttribute('aria-label')}`,
+      // Named once: what holds the grid has no role or name of its own.
+      outer: `${tm.getAttribute('role')} ${tm.getAttribute('aria-label')}`,
+      narrow: tm.classList.contains('narrow'),
+      grid: (({ left, right }) => ({ left, right }))(grid.getBoundingClientRect()),
+      body: (({ top, bottom }) => ({ top, bottom }))(tm.querySelector('.tm-body').getBoundingClientRect()),
       active: grid.getAttribute('aria-activedescendant'),
-      heads: [...tm.querySelectorAll('[role="columnheader"]')].map((h) => ({ text: h.textContent, sort: h.getAttribute('aria-sort'), ...middle(h) })),
+      heads: [...tm.querySelectorAll('[role="columnheader"]')].map((h) => ({ text: h.textContent, sort: h.getAttribute('aria-sort'), shown: h.offsetWidth > 0, right: h.getBoundingClientRect().right, ...middle(h) })),
       groups: [...tm.querySelectorAll('[role="rowgroup"]')].map((g) => ({
         label: g.querySelector('[role="rowheader"]').textContent,
         rows: [...g.querySelectorAll('.tm-row')].map((r) => {
           const [name, pid, cpu, memory] = [...r.querySelectorAll('[role="gridcell"]')];
-          return { id: r.id, name: name.querySelector('span').textContent, note: name.querySelector('i')?.textContent ?? '', title: name.title, icon: !!name.querySelector('img'), pid: Number(pid.textContent), cpu: cpu.textContent, memory: memory.textContent, selected: r.getAttribute('aria-selected') === 'true', ...middle(r) };
+          const { top, bottom } = r.getBoundingClientRect();
+          return { id: r.id, top, bottom, name: name.querySelector('span').textContent, note: name.querySelector('i')?.textContent ?? '', title: name.title, icon: !!name.querySelector('img'), pid: Number(pid.textContent), cpu: cpu.textContent, memory: memory.textContent, selected: r.getAttribute('aria-selected') === 'true', ...middle(r) };
         }),
       })),
       sum: [...tm.querySelectorAll('.tm-sum span')].map((s) => ({ text: s.textContent, hit: s.classList.contains('hit') })),
@@ -68,6 +74,7 @@ function look() {
     panel: (({ left, top, width, height }) => ({ x: left + width - 260, y: top + height / 2 }))(root.querySelector('.panel').getBoundingClientRect()),
     buttons: [...root.querySelectorAll('.panel .tasks button')].map((b) => b.textContent),
     menu: [...root.querySelectorAll('.f-menu')].map((m) => ({ label: m.getAttribute('aria-label'), items: [...m.querySelectorAll('button')].map((b) => ({ text: b.querySelector('span').textContent, ...middle(b) })), lines: m.querySelectorAll('hr').length })),
+    toast: root.querySelector('.toast:not(.limit):not([hidden])')?.textContent ?? null,
     notices: [...root.querySelectorAll('.f-task.limit')].map((n) => ({ text: n.querySelector('strong').textContent, role: n.getAttribute('role'), button: { text: n.querySelector('button').textContent, ...middle(n.querySelector('button')) } })),
     violations: window.violations ?? null,
     scripts: performance.getEntriesByType('resource').map((e) => e.name.split('/').pop()).filter((n) => /^desktop(\.files|\.tasks)?\.js$/.test(n)),
@@ -219,38 +226,62 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     assert.deepEqual(s.violations, [], "nothing the document's policy stopped");
   };
 
-  /** In the page, on the page's clock, the test between the screen and the kernel: when it reads; SIGKILL after SIGTERM; a process gone; a limit's notice. */
+  /**
+   * In the page, on the page's clock, the test between the screen and the kernel (it counts the display calls, holds back
+   * a SIGTERM, holds a read or a SIGTERM's answer until it lets it go): when it reads; the rows kept as they are read
+   * again; SIGKILL after SIGTERM; one press, one SIGTERM; a process gone; narrow; too many windows; a limit's notice; detach.
+   */
   const timing = async (p) => {
-    await start(p, false, { processes: 12 });
-    // Every display call the screen makes, counted; SIGTERM to the process the test names held back (as if it took no notice).
+    await start(p, false, { processes: 40 });
     await p.evaluate(() => {
       const link = window.box.link;
       const call = link.call.bind(link);
       window.calls = [];
       window.deaf = 0;
+      window.held = null;
+      window.limits = 0;
+      window.box.onLimit(() => window.limits++);
+      const hold = () => new Promise((r) => (window.held = r));
       link.call = (method, op, ...args) => {
         if (method === 'display') window.calls.push(op === 'kill' ? `kill ${args[0]} ${args[1]}` : op);
         if (method === 'display' && op === 'kill' && args[0] === window.deaf && args[1] === 15) return Promise.resolve();
+        if (method === 'display' && window.hold === `${op} ${args.join(' ')}`.trim()) {
+          window.hold = null;
+          return hold().then(() => call(method, op, ...args));
+        }
         return call(method, op, ...args);
       };
     });
     const reads = () => p.evaluate(() => window.calls.filter((c) => c === 'tasks').length);
+    const calls = (prefix) => p.evaluate((prefix) => window.calls.filter((c) => c.startsWith(prefix)), prefix);
+    const release = () => p.evaluate(() => window.held());
+    const all = (s) => s.tm.groups.flatMap((g) => g.rows);
+    const sleepers = (n) => p.evaluate((n) => Promise.all(Array.from({ length: n }, () => window.box.run('/bin/sleep', ['1000']).started)), n);
     let s = await state(p, false);
     await click(p, s.launcher);
     s = await shows(p, false, "the launcher's menu", (x) => x.menu.length === 1);
     await click(p, s.menu[0].items[1]);
     s = await shows(p, false, 'its table read', (x) => named(x, 'sleep'));
+    assert.equal(s.tm.outer, 'null null', 'the grid is named once');
     const tid = (await windows(p)).find((w) => w.kind === 'tasks').id;
-    // Every 2 s while it is seen.
+
+    // Every 2 s while it is seen; the chosen row still chosen after, the same element (its cells changed in place).
+    await click(p, named(s, 'sleep'));
+    s = await shows(p, false, 'sleep chosen', (x) => named(x, 'sleep')?.selected);
+    const pid = await sleeperPid(p);
+    await p.evaluate((id) => (window.row = document.querySelector('#screen > div').shadowRoot.getElementById(id)), named(s, 'sleep').id);
     let n = await reads();
     await clock.fastForward(2100);
     await until(p, 'a read 2 s on', async () => (await reads()) === n + 1);
-    // Minimized: none at all; shown again: one at once.
+    s = await shows(p, false, 'drawn again', (x) => named(x, 'sleep')?.cpu.endsWith('%'));
+    assert.deepEqual([named(s, 'sleep').pid, named(s, 'sleep').selected, s.tm.active], [pid, true, named(s, 'sleep').id], 'the same process chosen');
+    assert.ok(await p.evaluate((id) => window.row.isConnected && window.row === document.querySelector('#screen > div').shadowRoot.getElementById(id), named(s, 'sleep').id), 'the same row element');
+
+    // Minimized: none at all (a read would be counted as its timer ran); shown again: one at once.
     await p.evaluate((tid) => window.box.display.update(tid, { state: 'minimized' }), tid);
     await until(p, 'minimized', async () => (await windows(p)).find((w) => w.id === tid).state === 'minimized');
     n = await reads();
     await clock.fastForward(10_000);
-    await p.waitForTimeout(100);
     assert.equal(await reads(), n, 'no read while minimized');
     await p.evaluate((tid) => window.box.display.update(tid, { focused: true }), tid);
     await until(p, 'a read once shown again', async () => (await reads()) === n + 1);
@@ -261,15 +292,14 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     });
     n = await reads();
     await clock.fastForward(10_000);
-    await p.waitForTimeout(100);
     assert.equal(await reads(), n, 'no read while the page is hidden');
     await p.evaluate(() => {
       delete document.hidden;
       document.dispatchEvent(new Event('visibilitychange'));
     });
     await until(p, 'a read once the page shows', async () => (await reads()) === n + 1);
+
     // A process that takes no notice of SIGTERM: "Ending…" on its row, SIGKILL 3 s later, gone.
-    const pid = await sleeperPid(p);
     await p.evaluate((pid) => (window.deaf = pid), pid);
     s = await shows(p, false, 'sleep listed', (x) => named(x, 'sleep'));
     await click(p, named(s, 'sleep'), { button: 'right' });
@@ -277,58 +307,161 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     assert.deepEqual(s.menu[0].items.map((i) => i.text), ['End task']);
     await click(p, s.menu[0].items[0]);
     s = await shows(p, false, 'Ending…', (x) => named(x, 'sleep')?.note === 'Ending…' && x.tm.end.disabled);
-    // (The page's clock runs on meanwhile: 2 s on, short of 3 s with what the test took itself.)
+    // (The page's clock runs on meanwhile: 2 s on, short of 3 s with what the test took itself; a SIGKILL would be counted as its timer ran.)
     await clock.fastForward(2000);
-    await p.waitForTimeout(200);
-    assert.deepEqual(await p.evaluate((pid) => window.calls.filter((c) => c.startsWith(`kill ${pid} `)), pid), [`kill ${pid} 15`], 'no SIGKILL before 3 s');
+    assert.deepEqual(await calls(`kill ${pid} `), [`kill ${pid} 15`], 'no SIGKILL before 3 s');
     await clock.fastForward(1100);
-    const st = await p.evaluate(() => Promise.race([window.sleeper.exited, new Promise((r) => setTimeout(r, 10_000, 'still there'))]));
+    let st = await p.evaluate(() => Promise.race([window.sleeper.exited, new Promise((r) => setTimeout(r, 10_000, 'still there'))]));
     assert.equal(st.signal, 9, 'SIGKILL 3 s on');
     s = await shows(p, false, 'gone', (x) => !named(x, 'sleep'));
-    // One gone already (ended elsewhere since the last read): said so in the window, no card.
-    const other = await p.evaluate(async () => {
-      const q = window.box.run('/bin/sleep', ['1000']);
-      return q.started;
-    });
+
+    // One press, one SIGTERM: Delete again before the first is answered sends none.
+    const [a] = await sleepers(1);
     await clock.fastForward(2100);
-    s = await shows(p, false, 'the other listed', (x) => x.tm.groups.flatMap((g) => g.rows).some((r) => r.pid === other));
-    await click(p, s.tm.groups.flatMap((g) => g.rows).find((r) => r.pid === other));
-    await p.evaluate((pid) => window.box.kill(pid, 9), other);
+    s = await shows(p, false, 'another listed', (x) => all(x).some((r) => r.pid === a));
+    await click(p, all(s).find((r) => r.pid === a));
+    await p.evaluate((a) => (window.hold = `kill ${a} 15`), a);
+    await p.keyboard.press('Delete');
+    await until(p, 'its SIGTERM held', async () => p.evaluate(() => !!window.held));
+    await p.keyboard.press('Delete');
+    await p.keyboard.press('Delete');
+    await release();
+    await shows(p, false, 'it ended', (x) => !all(x).some((r) => r.pid === a));
+    assert.deepEqual(await calls(`kill ${a} 15`), [`kill ${a} 15`], 'one SIGTERM');
+
+    // A read asked for while one is under way: another as soon as it is back (not 2 s on).
+    const [b] = await sleepers(1);
+    await clock.fastForward(2100);
+    s = await shows(p, false, 'the next listed', (x) => all(x).some((r) => r.pid === b));
+    await click(p, all(s).find((r) => r.pid === b));
+    await p.evaluate(() => (window.hold = 'tasks'));
+    await clock.fastForward(2100);
+    await until(p, 'a read held', async () => p.evaluate(() => !!window.held));
+    n = await reads();
+    await p.keyboard.press('Delete');
+    await until(p, 'its SIGTERM sent', async () => (await calls(`kill ${b} 15`)).length === 1);
+    await release();
+    await until(p, 'the read asked for meanwhile', async () => (await reads()) === n + 1, 1500);
+
+    // One gone already (ended elsewhere since the last read): said so in the window, no card.
+    const [c] = await sleepers(1);
+    await clock.fastForward(2100);
+    s = await shows(p, false, 'the other listed', (x) => all(x).some((r) => r.pid === c));
+    await click(p, all(s).find((r) => r.pid === c));
+    await p.evaluate((pid) => window.box.kill(pid, 9), c);
     await p.keyboard.press('Delete');
     s = await shows(p, false, 'said in the window', (x) => x.tm.say === '“sleep” is not running any more.');
     assert.deepEqual(s.notices, []);
-    // The box's process limit (12) met: a notice with the task manager a press away; another of the same limit within a minute, none.
+
+    // Rows above the chosen one gone: it stays in sight.
+    await p.evaluate((tid) => window.box.display.update(tid, { height: 300 }), tid);
+    const many = await sleepers(20);
+    await clock.fastForward(2100);
+    s = await shows(p, false, 'twenty more', (x) => many.every((q) => all(x).some((r) => r.pid === q)));
+    await click(p, rows(s, 'Background')[0]);
+    for (let i = 0; i < 14; i++) await p.keyboard.press('ArrowDown');
+    s = await shows(p, false, 'down the list', (x) => rows(x, 'Background')[14]?.selected);
+    const chosen = rows(s, 'Background')[14].pid;
+    let r = all(s).find((x) => x.pid === chosen);
+    assert.ok(r.top >= s.tm.body.top && r.bottom <= s.tm.body.bottom + 0.5, `in sight: ${JSON.stringify([r, s.tm.body])}`);
+    await p.evaluate((pids) => Promise.all(pids.map((q) => window.box.kill(q, 9))), rows(s, 'Background').slice(0, 10).map((x) => x.pid));
+    await clock.fastForward(2100);
+    s = await shows(p, false, 'ten above it gone', (x) => rows(x, 'Background').findIndex((y) => y.pid === chosen) === 4);
+    r = all(s).find((x) => x.pid === chosen);
+    assert.ok(r.selected && r.top >= s.tm.body.top - 0.5 && r.bottom <= s.tm.body.bottom + 0.5, `still in sight: ${JSON.stringify([r, s.tm.body])}`);
+    await p.evaluate((pids) => Promise.all(pids.map((q) => window.box.kill(q, 9).catch(() => {}))), many);
+
+    // Narrow: the PID column goes, the memory's shows whole.
+    await p.evaluate((tid) => window.box.display.update(tid, { width: 300 }), tid);
+    s = await shows(p, false, 'narrow', (x) => x.tm.narrow);
+    assert.deepEqual(s.tm.heads.map((h) => h.shown), [true, false, true, true]);
+    assert.ok(s.tm.heads[3].right <= s.tm.grid.right + 0.5, JSON.stringify([s.tm.heads[3], s.tm.grid]));
+    await p.evaluate((tid) => window.box.display.update(tid, { width: 640, height: 460 }), tid);
+    await shows(p, false, 'wide again', (x) => !x.tm.narrow && x.tm.heads[1].shown);
+
+    // Too many windows of the desktop's own: said in its words, for the task manager and a file window alike; nothing opens.
     await p.evaluate((tid) => window.box.display.close(tid), tid);
-    const fill = () => p.evaluate(async () => {
-      const ps = Array.from({ length: 12 }, () => window.box.run('/bin/sleep', ['1000']));
-      await Promise.allSettled(ps.map((q) => q.started));
-      window.fillers = [...(window.fillers ?? []), ...ps];
+    await until(p, 'closed', async () => !(await windows(p)).some((w) => w.kind === 'tasks'));
+    await p.evaluate(async () => {
+      for (let i = 0; i < 16; i++) await window.box.display.openFiles('/');
     });
-    const empty = () => p.evaluate(async () => {
-      for (const q of window.fillers) if (q.pid) await window.box.kill(q.pid, 9).catch(() => {});
-      await Promise.allSettled(window.fillers.map((q) => q.exited));
-      window.fillers = [];
-    });
+    s = await state(p, false);
+    await click(p, s.launcher);
+    s = await shows(p, false, "the launcher's menu", (x) => x.menu.length === 1);
+    await click(p, s.menu[0].items[1]);
+    s = await shows(p, false, 'too many', (x) => x.toast === 'The desktop has 16 windows of its own open already: close one first.');
+    await click(p, s.launcher);
+    s = await shows(p, false, "the launcher's menu", (x) => x.menu.length === 1);
+    await p.evaluate(() => document.querySelector('#screen > div').shadowRoot.querySelector('.toast').setAttribute('hidden', ''));
+    await click(p, s.menu[0].items[0]);
+    s = await shows(p, false, 'too many, for a file window', (x) => x.toast === 'The desktop has 16 windows of its own open already: close one first.');
+    assert.equal((await windows(p)).filter((w) => w.kind).length, 16);
+
+    // The box's process limit met: a notice with the task manager a press away; while it cannot open, the notice stays.
+    const fillers = [];
+    /** As many as the limit takes, and one more: until the kernel tells of the limit (once a second at most, by its own clock). */
+    const fill = async () => {
+      const before = await p.evaluate(() => window.limits);
+      await until(p, 'the limit met', async () => {
+        fillers.push(...(await p.evaluate(async () => {
+          const ps = Array.from({ length: 40 }, () => window.box.run('/bin/sleep', ['1000']));
+          return (await Promise.allSettled(ps.map((q) => q.started))).flatMap((x) => (x.status === 'fulfilled' ? [x.value] : []));
+        })));
+        return (await p.evaluate(() => window.limits)) > before;
+      });
+    };
+    const empty = () => p.evaluate((pids) => Promise.all(pids.map((q) => window.box.kill(q, 9).catch(() => {}))), fillers.splice(0));
     await fill();
     s = await shows(p, false, 'the notice', (x) => x.notices.length === 1);
     assert.deepEqual([s.notices[0].text, s.notices[0].role, s.notices[0].button.text], ['The process limit was reached', 'alert', 'Task Manager']);
+    await p.evaluate(() => document.querySelector('#screen > div').shadowRoot.querySelector('.toast').setAttribute('hidden', ''));
+    await click(p, s.notices[0].button);
+    s = await shows(p, false, 'too many, from the notice', (x) => x.toast === 'The desktop has 16 windows of its own open already: close one first.');
+    assert.equal(s.notices.length, 1, 'the notice stays');
+    await p.evaluate(async () => window.box.display.close((await window.box.display.windows()).find((w) => w.kind === 'files').id));
     await click(p, s.notices[0].button);
     s = await shows(p, false, 'the task manager from it', (x) => x.tm && x.notices.length === 0);
     s = await shows(p, false, 'the limit stands out', (x) => x.tm?.sum[0]?.hit);
-    assert.match(s.tm.sum[0].text, /^Processes 12 \/ 12$/);
+    assert.match(s.tm.sum[0].text, /^Processes 40 \/ 40$/);
+    // Again within a minute: none. The kernel told of it (the embedder heard), and the desktop had its word before a
+    // window opened after it (one way, in order: the screen's port).
     await empty();
-    await clock.fastForward(2000);
-    await p.waitForTimeout(1100);
     await fill();
-    await p.waitForTimeout(300);
+    const files = await p.evaluate(async () => window.box.display.close((await window.box.display.windows()).find((w) => w.kind === 'files').id));
+    void files;
+    const count = (await windows(p)).length;
+    await shows(p, false, 'a window closed after it', (x) => x.buttons.length === count);
     assert.deepEqual((await state(p, false)).notices, [], 'none again within a minute');
     await empty();
+    // A minute on: one again.
     await clock.fastForward(61_000);
-    // (The kernel tells of one limit once a second at most, by its own clock: the page's runs on the test's.)
-    await p.waitForTimeout(1100);
-    await fill();
-    await shows(p, false, 'again a minute on', (x) => x.notices.length === 1);
-    await empty();
+    await until(p, 'again a minute on', async () => {
+      await fill();
+      await empty();
+      return (await state(p, false)).notices.length === 1;
+    });
+
+    // Detached while a SIGKILL is still to come: it goes first.
+    const [d] = await sleepers(1);
+    await p.evaluate(async () => {
+      for (const w of await window.box.display.windows()) if (w.kind === 'files') await window.box.display.close(w.id);
+    });
+    await clock.fastForward(2100);
+    s = await shows(p, false, 'the last listed', (x) => x.tm && all(x).some((r) => r.pid === d));
+    await click(p, all(s).find((r) => r.pid === d));
+    await p.evaluate((d) => (window.deaf = d), d);
+    await p.keyboard.press('Delete');
+    await shows(p, false, 'Ending…', (x) => all(x).find((r) => r.pid === d)?.note === 'Ending…');
+    await until(p, 'its SIGTERM held back', async () => (await calls(`kill ${d} 15`)).length === 1);
+    st = await p.evaluate(async (d) => {
+      const gone = new Promise((r) => {
+        const check = () => window.box.processes().then((ps) => (ps.some((q) => q.pid === d && q.state !== 'zombie') ? setTimeout(check, 20) : r('gone')));
+        check();
+      });
+      await window.box.display.detach();
+      return Promise.race([gone, new Promise((r) => setTimeout(r, 10_000, 'still there'))]);
+    }, d);
+    assert.equal(st, 'gone', 'killed as the display went');
   };
 
   try {
@@ -339,7 +472,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
         await table(p, frame, label);
       });
     }
-    await step('task manager (page): reads only while seen; SIGKILL 3 s after a SIGTERM that did not end it; a process gone said in the window; a limit is a notice, one a minute', async () => {
+    await step('task manager (page): reads only while seen, rows kept in place and in sight; SIGKILL 3 s after a SIGTERM that did not end it, and at detach; one SIGTERM a press; a process gone; narrow; too many windows; a limit is a notice, one a minute', async () => {
       const p = await open(true);
       await timing(p);
     });

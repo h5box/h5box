@@ -104,6 +104,8 @@ export interface Desktop {
   attached(): void;
   /** The windows changed (the screen's layout). */
   layout(windows: ScreenWindow[]): void;
+  /** The display is about to be taken off the page: what its windows still had to send goes first. */
+  detaching(): void;
   /** The display's word for a desktop. */
   message(m: Extract<ToPage, { type: 'apps' | 'launches' | 'failed' | 'files' | 'places' | 'limit' }>): void;
   /** Whether an event is on a file window's frame (the pointer there is on none of the clients' windows). */
@@ -141,6 +143,7 @@ interface OwnWindow {
   readonly el: HTMLElement;
   layout(w: ScreenWindow, whole: boolean): void;
   focus(): void;
+  detaching?(): void;
   remove(): void;
 }
 /** Whether the desktop draws window `w` itself (ScreenWindow's flag of each such kind). */
@@ -402,7 +405,7 @@ export function createDesktop(h: DesktopHost): Desktop {
     fs.menu(
       [
         { label: fs.words.explorer, picture: picture(FOLDER, MENU_ICON), run: () => explore(true) },
-        { label: tasks.taskManager, picture: picture(TASKS_ICON, MENU_ICON), run: openTasks },
+        { label: tasks.taskManager, picture: picture(TASKS_ICON, MENU_ICON), run: () => void openTasks() },
         null,
         ...(list.length ? list.map((a) => ({ label: a.name, title: a.comment ?? a.genericName ?? a.name, picture: img(a.id, MENU_ICON), run: () => launch(a.id) })) : [{ label: words.empty, disabled: true }]),
       ],
@@ -613,45 +616,59 @@ export function createDesktop(h: DesktopHost): Desktop {
   h.root.addEventListener('pointerdown', onPress as EventListener, true);
 
   // --- the task manager (docs/desktop.md 任务管理器): one window at most, from the launcher, the taskbar's menu, a limit's notice ---
-  function openTasks(): void {
+  /** Opens it (raises the one there): whether it did. Too many windows of the desktop's own: said so, in its words (as for a file window). */
+  function openTasks(): Promise<boolean> {
     h.focus();
     // The one there may have had the keyboard all along: then no layout moves it back in, it is given it here.
-    void (h.call('openTasks', tasks.taskManager) as Promise<number>).then(
-      (id) => wins.get(id)?.focus(),
-      (err: Error) => say(`${tasks.taskManager}: ${err?.message ?? err}`),
+    return (h.call('openTasks', tasks.taskManager) as Promise<number>).then(
+      (id) => (wins.get(id)?.focus(), true),
+      (err: Error) => (fs.openFailed(err), false),
     );
   }
+  /** The task manager's script, with its styles on the screen: once (again if it could not be loaded). */
+  let tasksModule: Promise<typeof import('./tasks.ts')> | null = null;
   function loadTasks(): Promise<typeof import('./tasks.ts')> {
-    return (import(/* @vite-ignore */ new URL('desktop.tasks.js', import.meta.url).href) as Promise<typeof import('./tasks.ts')>).then((m) => {
-      const sheet = new CSSStyleSheet();
-      sheet.replaceSync(m.TASKS_STYLE);
-      h.root.adoptedStyleSheets = [...h.root.adoptedStyleSheets, sheet];
-      return m;
-    });
+    return (tasksModule ??= (import(/* @vite-ignore */ new URL('desktop.tasks.js', import.meta.url).href) as Promise<typeof import('./tasks.ts')>).then(
+      (m) => {
+        const sheet = new CSSStyleSheet();
+        sheet.replaceSync(m.TASKS_STYLE);
+        h.root.adoptedStyleSheets = [...h.root.adoptedStyleSheets, sheet];
+        return m;
+      },
+      (err) => {
+        tasksModule = null;
+        throw err;
+      },
+    ));
   }
   // A press of the other button on the taskbar's own room (not on a button of it): its menu.
   const onPanelMenu = (ev: MouseEvent): void => {
     if ((ev.target as Element).closest('button')) return;
     ev.preventDefault();
-    fs.menu([{ label: tasks.taskManager, picture: picture(TASKS_ICON, MENU_ICON), run: openTasks }], { x: ev.clientX, y: ev.clientY }, panel, { label: words.taskbar, on: 'first' });
+    fs.menu([{ label: tasks.taskManager, picture: picture(TASKS_ICON, MENU_ICON), run: () => void openTasks() }], { x: ev.clientX, y: ev.clientY }, panel, { label: words.taskbar, on: 'first' });
   };
   panel.addEventListener('contextmenu', onPanelMenu);
-  // A limit of the box's took effect: a notice with the cards, one of each limit a minute at most, with the task manager a press away.
+  // A limit of the box's took effect: a notice with the cards, one of each limit a minute at most, with the task manager a
+  // press away. Its words are the task manager's script's, loaded with the first.
   const notices = new Map<string, ReturnType<typeof setTimeout>>();
   const limitNotice = (kind: string): void => {
     if (notices.has(kind)) return;
     notices.set(kind, setTimeout(() => notices.delete(kind), LIMIT_NOTICE_MS));
+    loadTasks().then(
+      (m) => showLimit(m.limitText(lang, kind)),
+      (err) => console.error(`[h5box] a limit was reached (${kind}); its notice could not be shown: its script did not load: ${(err as Error)?.message ?? err}`),
+    );
+  };
+  const showLimit = (text: { title: string; note: string }): void => {
     const card = doc.createElement('div');
     card.className = 'f-task toast limit';
     card.setAttribute('role', 'alert');
     const open = button('f-btn');
     open.textContent = tasks.taskManager;
     open.style.marginTop = '9px';
-    open.addEventListener('click', () => {
-      card.remove();
-      openTasks();
-    });
-    card.append(Object.assign(doc.createElement('strong'), { textContent: tasks.limit[kind] ?? kind }), Object.assign(doc.createElement('small'), { textContent: tasks.limitNote }), open);
+    // Gone once the task manager is open; there still where it could not be.
+    open.addEventListener('click', () => void openTasks().then((done) => done && card.remove()));
+    card.append(Object.assign(doc.createElement('strong'), { textContent: text.title }), Object.assign(doc.createElement('small'), { textContent: text.note }), open);
     card.addEventListener('click', (ev) => ev.target === card && card.remove());
     fs.notices.append(card);
     setTimeout(() => card.remove(), TOAST_MS);
@@ -686,6 +703,9 @@ export function createDesktop(h: DesktopHost): Desktop {
       markLaunching();
     },
     over: (ev) => frameOf(ev) !== undefined,
+    detaching: () => {
+      for (const w of wins.values()) w.detaching?.();
+    },
     keyboard,
     dropAt(ev) {
       const path = ev.composedPath();

@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { fileWords, taskWindowWords, taskWords, windowWords } from '../../src/display/files/words.ts';
 import type { ScreenWindow } from '../../src/display/screen.ts';
-import { cpuText, ordered, rowsOf, type TaskSample } from '../../src/display/tasks.ts';
+import { cpuText, hitText, limitText, ordered, rowsOf, type TaskSample } from '../../src/display/tasks.ts';
 
 const proc = (pid: number, comm: string, cpuMs: number, memoryBytes: number, argv = [comm], state = 'running') => ({ usage: { pid, comm, memoryBytes, userMs: cpuMs, systemMs: 0 }, ps: { pid, comm, argv, state } });
 const sample = (procs: ReturnType<typeof proc>[]): TaskSample => ({
@@ -63,6 +63,10 @@ describe("the desktop's task manager: its rows (tasks.ts)", () => {
       for (const lang of ['zh', 'en']) for (const v of Object.values(words(lang))) if (typeof v === 'string') assert.ok(v.length > 0);
     }
     assert.deepEqual([taskWords('zh-TW').taskManager, taskWords('fr').taskManager], ['任务管理器', 'Task Manager']);
+    // How often a limit was met: once is no plural.
+    assert.deepEqual([1, 3].map((n) => hitText(taskWindowWords('en'), n)), ['Limit reached once', 'Limit reached 3 times']);
+    assert.deepEqual([1, 3].map((n) => hitText(taskWindowWords('zh'), n)), ['撞过上限 1 次', '撞过上限 3 次']);
+    assert.deepEqual([limitText('zh', 'memory').title, limitText('en', 'fs').title, limitText('en', 'odd').title], ['内存到上限了', 'The storage limit was reached', 'odd']);
   });
 
   // Bundled as the build bundles it (scripts/build.mjs), what went in read off the bundler's account: the file layer is the desktop's, handed over.
@@ -72,8 +76,14 @@ describe("the desktop's task manager: its rows (tasks.ts)", () => {
     const inputs = Object.entries(Object.values(r.metafile.outputs)[0].inputs).filter(([, v]) => v.bytesInOutput > 0);
     assert.deepEqual(inputs.map(([file]) => file).sort(), ['src/display/files/client.ts', 'src/display/files/open.ts', 'src/display/files/words.ts', 'src/display/tasks.ts']);
     const bytes = Object.fromEntries(inputs.map(([file, v]) => [file.slice(file.lastIndexOf('/') + 1), v.bytesInOutput]));
-    assert.ok(bytes['client.ts'] < 300 && bytes['open.ts'] < 400 && bytes['words.ts'] < 2500, JSON.stringify(bytes));
+    assert.ok(bytes['client.ts'] < 300 && bytes['open.ts'] < 400 && bytes['words.ts'] < 3000, JSON.stringify(bytes));
     // None of the file layer's own words.
     for (const word of [fileWords('zh').newFileName, fileWords('en').deleteNote, windowWords('en').hidden]) assert.ok(!r.outputFiles[0].text.includes(word), word);
+    // The words of a limit's notice are here alone: the desktop's script loads this one with the first.
+    const desk = await build({ entryPoints: ['src/display/desktop.ts'], absWorkingDir: new URL('../..', import.meta.url).pathname, bundle: true, minify: true, format: 'esm', target: 'es2022', write: false, logLevel: 'silent' });
+    for (const word of [taskWindowWords('en').limitNote, taskWindowWords('en').limit.memory]) {
+      assert.ok(r.outputFiles[0].text.includes(word), word);
+      assert.ok(!desk.outputFiles[0].text.includes(word), word);
+    }
   });
 });

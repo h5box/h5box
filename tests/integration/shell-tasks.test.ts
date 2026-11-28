@@ -64,6 +64,8 @@ describe("the desktop's task manager (display calls openTasks, tasks, kill), Nod
     try {
       for (const args of [[0, 15], [-3, 15], [1.5, 15], ['2', 15], [2, 2], [2, 19], [2]]) await assert.rejects(call('kill', ...args), code('EINVAL'), JSON.stringify(args));
       await assert.rejects(call('kill', 99999, 15), code('ESRCH'));
+      // init takes no signal: refused, not a success that did nothing.
+      await assert.rejects(call('kill', 1, 9), code('EPERM'));
       // One at most: the same window again.
       const id = (await call('openTasks', 'Task Manager')) as number;
       assert.equal(await call('openTasks', 'Task Manager'), id);
