@@ -334,6 +334,13 @@ class PageScreen implements Screen {
   private readonly kb: ScreenKeyboard;
   private outside: HTMLElement | null = null;
   private readonly inFrame: boolean;
+  /**
+   * Elements of the desktop's own in the screen (its icons' view, its file windows: desktop.ts): presses, moves and wheels
+   * on them are theirs, not the screen's (the display hears only that the user did something); and the one of them that
+   * last took the keyboard through the screen (takeKeyboard(el)), which a frame's document takes back to.
+   */
+  private readonly owned = new WeakSet<EventTarget>();
+  private kept: HTMLElement | null = null;
 
   constructor(container: Element, call: DisplayCall, scale: number | undefined, clipboard: boolean, drop: boolean, agent: ScreenOptions['agent'], embedder?: (is: 'away' | 'taken', seq?: number) => void) {
     this.inFrame = embedder !== undefined;
@@ -359,7 +366,7 @@ class PageScreen implements Screen {
         this.root.classList.toggle('away', on);
         if (this.webwin && !(this.webwin instanceof Promise)) this.webwin.sync();
       },
-      () => this.takeKeyboard(),
+      () => this.takeKeyboard(this.kept?.isConnected ? this.kept : undefined),
       embedder,
     );
   }
@@ -376,7 +383,24 @@ class PageScreen implements Screen {
   /** Loads the desktop (desktop.js, next to this script) into the shell; its taskbar's height is the panel's. */
   async withDesktop(options: DesktopOptions): Promise<void> {
     const { createDesktop } = (await import(/* @vite-ignore */ new URL('desktop.js', import.meta.url).href)) as typeof import('./desktop.ts');
-    const desktop = (this.desktop = createDesktop({ host: this.host, root: this.shadow, screen: this.root, shell: this.shell!, call: this.call, options, focus: () => this.takeKeyboard() }));
+    const desktop = (this.desktop = createDesktop({
+      host: this.host,
+      root: this.shadow,
+      screen: this.root,
+      shell: this.shell!,
+      call: this.call,
+      options,
+      focus: () => this.takeKeyboard(),
+      focusOn: (el) => this.takeKeyboard(el),
+      own: (el) => this.own(el),
+      box: (id) => this.boxes.get(id),
+      send: (m) => this.send(m),
+      where: (ev) => this.where(ev),
+      scale: () => this.output.scale,
+      focused: () => this.focused(),
+      away: () => this.kb.away,
+      pressing: () => this.buttons.size > 0,
+    }));
     this.shadow.adoptedStyleSheets = [...this.shadow.adoptedStyleSheets, desktop.sheet];
     this.metrics = { ...this.metrics!, panel: desktop.panel(), left: desktop.left() };
   }
@@ -408,13 +432,14 @@ class PageScreen implements Screen {
       else if (ev.data.type === 'fullscreen') this.want('fullscreen', ev.data.on);
       else if (ev.data.type === 'field') this.field(ev.data.field);
       else if (ev.data.type === 'drag' && this.drops) this.drops.effect = ev.data.effect;
-      else if (ev.data.type === 'apps' || ev.data.type === 'launches' || ev.data.type === 'failed') this.desktop?.message(ev.data);
+      else if (ev.data.type === 'apps' || ev.data.type === 'launches' || ev.data.type === 'failed' || ev.data.type === 'files' || ev.data.type === 'places') this.desktop?.message(ev.data);
       else if (ev.data.type === 'operator') this.operator(ev.data.operator);
     };
     this.output = this.measure();
     const { quietMs, idleMs } = this.agent ?? {};
     const init: ScreenInit = { page: this.page.port2, painter: painter.port2, ...this.output, visible: !document.hidden, shell: this.metrics, clipboard: this.clipboard, ...(this.desktop && { desktop: true, lang: this.desktop.lang() }), agent: { quietMs, idleMs } };
     this.info = (await this.call('attach', init)) as DisplayInfo;
+    this.desktop?.attached();
     this.listen();
   }
 
@@ -498,13 +523,41 @@ class PageScreen implements Screen {
   }
 
   /**
-   * Gives the screen the keyboard. Out of a web window's iframe first, where it is: Firefox does not move the focus to
-   * the screen's element from an element inside it (a workstation experiment: focus() there left it in the iframe).
+   * Gives the screen the keyboard, or `el`, an element of the desktop's own in it (a file window's view, an icon: the
+   * keys there are the desktop's, not a program's). Out of a web window's iframe first, where it is: Firefox does not
+   * move the focus to the screen's element from an element inside it (a workstation experiment: focus() there left it in
+   * the iframe).
    */
-  private takeKeyboard(): void {
+  private takeKeyboard(el?: HTMLElement): void {
     const active = this.shadow.activeElement as HTMLElement | null;
-    if (active && !this.mine(active) && this.root.contains(active)) active.blur();
-    this.kb.take(() => this.keyTarget().focus({ preventScroll: true }));
+    this.kept = el ?? null;
+    if (active && active !== el && !this.mine(active) && this.root.contains(active)) active.blur();
+    this.kb.take(() => (el ?? this.keyTarget()).focus({ preventScroll: true }));
+  }
+
+  /**
+   * `el` is the desktop's own (DesktopHost.own): its presses, moves, wheels and menus go no further (the screen would
+   * take the keyboard and send them to the display); the pointer that comes onto it is on none of the clients' windows.
+   * A wheel there scrolls what scrolls under it and nothing else (not the page the screen is in); no menu of the
+   * browser's but in a text field.
+   */
+  private own(el: HTMLElement): void {
+    this.owned.add(el);
+    for (const type of ['pointerdown', 'pointerup', 'pointermove', 'pointercancel', 'mousedown'] as const) el.addEventListener(type, (ev) => ev.stopPropagation());
+    el.addEventListener('pointerenter', (ev) => ev.buttons || this.leaveWindows());
+    el.addEventListener('contextmenu', (ev) => {
+      ev.stopPropagation();
+      if (!(ev.target instanceof HTMLInputElement)) ev.preventDefault();
+    });
+    el.addEventListener(
+      'wheel',
+      (ev) => {
+        ev.stopPropagation();
+        const scrolls = ev.composedPath().some((n) => n instanceof HTMLElement && el.contains(n) && n.scrollHeight > n.clientHeight && /auto|scroll/.test(getComputedStyle(n).overflowY));
+        if (!scrolls || ev.ctrlKey) ev.preventDefault();
+      },
+      { passive: false },
+    );
   }
 
   keyboardTo(to: 'page' | 'frame', seq?: number): void {
@@ -652,7 +705,7 @@ class PageScreen implements Screen {
     // display hears of it first.
     const chrome = (ev: Event): void => {
       const path = ev.composedPath();
-      const screens = ev.type === 'keydown' ? this.mine(path[0] ?? null) : path.includes(root) && !path.some((t) => t instanceof HTMLButtonElement);
+      const screens = ev.type === 'keydown' ? this.mine(path[0] ?? null) : path.includes(root) && !path.some((t) => t instanceof HTMLButtonElement || this.owned.has(t));
       if (!screens) this.send({ type: 'input', events: [] });
     };
     for (const type of ['pointerdown', 'keydown', 'wheel', 'click'] as const) {
@@ -680,7 +733,7 @@ class PageScreen implements Screen {
     if (active instanceof HTMLElement && active !== doc.body && active !== this.host) this.outside = active;
     this.kb.init(!doc.hasFocus() || this.shadow.activeElement === null);
     if (this.dropping) {
-      const drops = (this.drops = listenDrops(root, this.shadow, (ev) => this.where(ev), (m) => this.send(m)));
+      const drops = (this.drops = listenDrops(root, this.shadow, (ev) => this.where(ev), (m) => this.send(m), this.desktop ?? undefined));
       this.off.push(() => drops.off());
     }
     if (!this.clipboard) return;
@@ -958,7 +1011,10 @@ class PageScreen implements Screen {
   private buttonsUp(): void {
     this.root.classList.toggle('held', this.buttons.size > 0);
     const web = this.webwin;
-    if (web && !(web instanceof Promise) && !this.buttons.size) web.keyboard();
+    if (this.buttons.size) return;
+    // The desktop's own views first (out of one of them the keyboard comes to the screen, whence a web window takes it).
+    this.desktop?.keyboard();
+    if (web && !(web instanceof Promise)) web.keyboard();
   }
 
   /**
@@ -1020,7 +1076,11 @@ class PageScreen implements Screen {
     if (this.webwin && !(this.webwin instanceof Promise)) this.webwin.layout(windows);
     else if (!this.webwin && windows.some((w) => w.web)) this.webwin = this.loadWebWindows();
     this.shell?.layout(windows);
-    this.desktop?.layout(windows);
+    if (this.desktop) {
+      this.desktop.layout(windows);
+      // The keyboard a view of the desktop's gave back to the screen (a web window has it at the display): on into its iframe.
+      if (this.webwin && !(this.webwin instanceof Promise)) this.webwin.keyboard();
+    }
     this.wake.want(windows.some((w) => w.info.inhibitsIdle === true));
     const timings = ((this.host as { h5boxLayouts?: { at: number; ms: number }[] }).h5boxLayouts ??= []);
     if (timings.push({ at: t0, ms: performance.now() - t0 }) > TIMINGS) timings.shift();
@@ -1033,10 +1093,10 @@ class PageScreen implements Screen {
     this.send({ type: 'leave' });
   }
 
-  /** A move with no button down over a web window's frame: on none of the clients' windows (the display does not hit-test web windows). */
+  /** A move with no button down over the frame of a web window or a file window: on none of the clients' windows (the display does not hit-test the page's own). */
   private overWeb(ev: PointerEvent): boolean {
     const web = this.webwin;
-    if (!web || web instanceof Promise || this.buttons.size || !web.over(ev)) return false;
+    if (this.buttons.size || !((web && !(web instanceof Promise) && web.over(ev)) || this.desktop?.over(ev))) return false;
     this.leaveWindows();
     return true;
   }

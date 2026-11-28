@@ -1,13 +1,21 @@
 // The desktop (dist/desktop.js, docs/desktop.md): the default shell's desktop mode, which box.display.attach(el,
-// { desktop }) asks for: the box's launchers on the desktop (~/Desktop), a taskbar with a launcher of its
-// applications, a button for each window and a clock. It lists, draws and starts applications through the display's
-// public calls (apps, icon, launch), as box.display does; it hears from the display, as the shell does, on the
-// screen's port: that the applications changed, the launches waiting for a window, and one that quit before it showed
-// one. What the box gives it is shown as text (textContent) and as images (data: URLs in <img>), never as markup.
+// { desktop }) asks for: what is in ~/Desktop on the desktop (its launchers, its files and folders, and the storage the
+// embedder mounted), a taskbar with a launcher of the box's applications, the file explorer, a button for each window
+// and a clock; and the file windows (docs/desktop.md 文件窗口), which show a directory the way the desktop shows
+// ~/Desktop: the same view (files/view.ts), the same file layer (files/shell.ts). It lists, draws and starts
+// applications through the display's public calls (apps, icon, launch), as box.display does; it hears from the display,
+// as the shell does, on the screen's port: that the applications changed, the launches waiting for a window, one that
+// quit before it showed one, that a directory shown changed, that the mounts did. What the box gives it is shown as
+// text (textContent) and as images (data: URLs in <img>), never as markup.
 
 import type { AppIcon, AppInfo } from './apps.ts';
+import { FOLDER, NO_ICON } from './files/icons.ts';
+import { itemsOf, sorted, type Item, type Listing } from './files/model.ts';
+import { createFileShell, FILES_STYLE } from './files/shell.ts';
+import type { FileWindow } from './files/window.ts';
+import { DESKTOP as DESKTOP_DIR, HOME } from './home.ts';
 import type { DisplayCall } from './page.ts';
-import type { ScreenWindow, ToPage } from './screen.ts';
+import { framePart, type FromPage, type ScreenWindow, type ToPage } from './screen.ts';
 import type { Shell } from './shell.ts';
 
 /** The desktop's own words; the built-in ones are Chinese or English, by the language. `{name}`, `{status}` are filled in. */
@@ -65,6 +73,22 @@ export interface DesktopHost {
   options: DesktopOptions;
   /** Gives the screen the keyboard (a window it raised has it from then on). */
   focus(): void;
+  /** Gives element `el` of the desktop's own the keyboard, as the screen takes it. */
+  focusOn(el: HTMLElement): void;
+  /** `el` is the desktop's own (its icons' view, a file window): the screen takes no presses, moves or wheels on it. */
+  own(el: HTMLElement): void;
+  /** The element the screen made for window `id`. */
+  box(id: number): HTMLElement | undefined;
+  send(m: FromPage): void;
+  /** Where an event is, in output pixels; units per pixel. */
+  where(ev: { clientX: number; clientY: number }): { x: number; y: number };
+  scale(): number;
+  /** The screen has the keyboard (its element, its input method's textarea): a program's window has it. */
+  focused(): boolean;
+  /** The keyboard is away on the embedder's page. */
+  away(): boolean;
+  /** A button is down on the screen (it holds the pointer). */
+  pressing(): boolean;
 }
 
 export interface Desktop {
@@ -75,10 +99,24 @@ export interface Desktop {
   left(): number;
   /** The language the desktop settled on (options.lang, else navigator.language, else 'en'): ScreenInit.lang. */
   lang(): string;
+  /** The display is attached with this desktop: its calls for a desktop's files and places are answered from now on. */
+  attached(): void;
   /** The windows changed (the screen's layout). */
   layout(windows: ScreenWindow[]): void;
   /** The display's word for a desktop. */
-  message(m: Extract<ToPage, { type: 'apps' | 'launches' | 'failed' }>): void;
+  message(m: Extract<ToPage, { type: 'apps' | 'launches' | 'failed' | 'files' | 'places' }>): void;
+  /** Whether an event is on a file window's frame (the pointer there is on none of the clients' windows). */
+  over(ev: Event): boolean;
+  /** The keyboard where the display has it, among the desktop's own views and the screen (now that the screen's buttons are up). */
+  keyboard(): void;
+  /**
+   * A drag from the system at `ev`: null where it is on nothing of the desktop's own (the screen's: a program's window);
+   * else the element of the desktop's that takes files dropped there (null: none does, nothing is dropped).
+   */
+  dropAt(ev: Event): { zone: HTMLElement | null } | null;
+  /** Shows `zone` as where the drop goes (null: nowhere); what was dropped on it goes into its directory. */
+  dropOver(zone: HTMLElement | null): void;
+  dropInto(zone: HTMLElement, data: DataTransfer): void;
   remove(): void;
 }
 
@@ -90,20 +128,13 @@ const MENU_ICON = 24;
 const TASK_ICON = 20;
 /** How long a word of the desktop's stays (a launch that failed). */
 const TOAST_MS = 8000;
-/** An icon for applications without one (a window in a box). */
-const NO_ICON = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><rect x="4" y="7" width="40" height="34" rx="5" fill="#5b6b82"/><path d="M9 7h30a5 5 0 0 1 5 5v4H4v-4a5 5 0 0 1 5-5z" fill="#3e4b5e"/><rect x="9" y="20" width="30" height="16" rx="2" fill="#dfe5ee"/></svg>')}`;
+/** The packaged file manager (apps/files): out of the launcher's list, whose first entry is the desktop's own file explorer. */
+const PACKAGED_FILES = 'org.h5box.files';
+/** How long the desktop's own word of where the keyboard is stands against the display's older one (its layouts on the way). */
+const CLAIM_MS = 1000;
 
 const STYLE = `
 .screen { background: var(--h5box-desktop-background, linear-gradient(160deg, #2c4a74 0%, #1c2c47 55%, #131c2d 100%)); }
-.desk { position: absolute; inset: 0 0 var(--tb) 0; z-index: 0; display: grid; grid-auto-flow: column; grid-template-rows: repeat(auto-fill, calc(var(--h5box-icon-size, 48px) + 46px));
-  grid-auto-columns: calc(var(--h5box-icon-size, 48px) + 42px); gap: 4px; padding: 10px; align-content: start; justify-content: start; box-sizing: border-box; overflow: hidden;
-  font: 12px/1.25 var(--h5box-font, system-ui, -apple-system, "Segoe UI", sans-serif); }
-.desk .icon { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 6px 3px 4px; border-radius: 6px; color: var(--h5box-desktop-color, #fff);
-  text-shadow: 0 1px 2px rgb(0 0 0 / 80%); text-align: center; overflow: hidden; }
-.desk .icon img { width: var(--h5box-icon-size, 48px); height: var(--h5box-icon-size, 48px); flex: none; filter: drop-shadow(0 1px 2px rgb(0 0 0 / 40%)); }
-.desk .icon span { max-width: 100%; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
-.desk .icon:hover { background: rgb(255 255 255 / 10%); }
-.desk .icon.selected { background: color-mix(in srgb, var(--h5box-accent, #6aa8ff) 38%, transparent); }
 .starting img { animation: h5box-busy 1s ease-in-out infinite alternate; }
 @keyframes h5box-busy { to { opacity: 0.45; } }
 @media (prefers-reduced-motion: reduce) { .starting img, .spin { animation: none; } }
@@ -116,8 +147,9 @@ const STYLE = `
 .taskbar .tasks img, .taskbar .launching img { width: ${TASK_ICON}px; height: ${TASK_ICON}px; flex: none; }
 .taskbar .tasks span, .taskbar .launching span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .taskbar .launching { flex: 0 1 200px; min-width: 40px; height: 100%; padding: 0 10px; box-sizing: border-box; border-radius: 4px; opacity: 0.8; font-style: italic; }
-.taskbar button.launcher { flex: none; height: 100%; aspect-ratio: 1; min-width: 0; padding: 0; display: inline-grid; place-items: center; place-content: center; background: transparent; }
-.taskbar button.launcher:hover, .taskbar button.launcher[aria-expanded="true"] { background: rgb(255 255 255 / 14%); }
+.taskbar button.launcher, .taskbar button.pin { flex: none; height: 100%; aspect-ratio: 1; min-width: 0; padding: 0; display: inline-grid; place-items: center; place-content: center; background: transparent; }
+.taskbar button.launcher:hover, .taskbar button.launcher[aria-expanded="true"], .taskbar button.pin:hover { background: rgb(255 255 255 / 14%); }
+.taskbar button.pin img { width: 22px; height: 22px; }
 .taskbar button.launcher svg { width: 20px; height: 20px; fill: currentColor; stroke: none; }
 .taskbar .pending { display: flex; flex: 0 1 auto; min-width: 0; gap: 4px; height: 100%; }
 .taskbar .clock { flex: none; padding: 0 8px; font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -179,7 +211,7 @@ export function createDesktop(h: DesktopHost): Desktop {
   const collator = new Intl.Collator(lang);
   const doc = h.screen.ownerDocument;
   const sheet = new CSSStyleSheet();
-  sheet.replaceSync(STYLE);
+  sheet.replaceSync(STYLE + FILES_STYLE);
   for (const [k, v] of Object.entries(options.style ?? {})) h.host.style.setProperty(k, v);
   const { shell } = h;
   shell.labels = { minimize: words.minimize, maximize: words.maximize, restore: words.restore, close: words.close, windows: words.taskbar };
@@ -189,10 +221,6 @@ export function createDesktop(h: DesktopHost): Desktop {
   panel.style.setProperty('--p', 'var(--h5box-taskbar-height, 40px)');
   h.host.style.setProperty('--tb', 'var(--h5box-taskbar-height, 40px)');
 
-  const own = (el: HTMLElement): void => {
-    // The screen does not take presses on the desktop's things (it would take the keyboard and tell the display).
-    for (const type of ['pointerdown', 'pointerup', 'mousedown'] as const) el.addEventListener(type, (ev) => ev.stopPropagation());
-  };
   const button = (cls: string): HTMLButtonElement => {
     const b = doc.createElement('button');
     b.type = 'button';
@@ -234,62 +262,51 @@ export function createDesktop(h: DesktopHost): Desktop {
   };
   const nameOf = (id: string): string => byId.get(id)?.name ?? id;
 
-  // --- the desktop: the launchers in ~/Desktop, a grid from the top left, down first ---
+  // --- the file layer, which the desktop's view and the file windows share ---
+  const fs = createFileShell({
+    root: h.root,
+    screen: h.screen,
+    call: h.call,
+    lang,
+    apps: () => apps,
+    appIcon: (id, css) => img(id, css),
+    launch: (id, files) => launch(id, files),
+    say: (text, detail) => say(text, detail),
+    focus: (el) => h.focusOn(el),
+    own: (el) => h.own(el),
+    home: HOME,
+    desktop: DESKTOP_DIR,
+  });
+
+  // --- the desktop: what ~/Desktop has (launchers as their applications) after the embedder's mounts, down the columns from the top left ---
   const desk = doc.createElement('div');
   desk.className = 'desk';
   desk.setAttribute('role', 'group');
   desk.setAttribute('aria-label', words.desktop);
   h.screen.prepend(desk);
-  let selected: string | null = null;
-  const deskIcons = (): HTMLButtonElement[] => [...desk.children] as HTMLButtonElement[];
-  const select = (id: string | null, focus = false): void => {
-    selected = id;
-    const all = deskIcons();
-    for (const b of all) {
-      const on = b.dataset.id === id;
-      b.classList.toggle('selected', on);
-      if (on) b.setAttribute('aria-current', 'true');
-      else b.removeAttribute('aria-current');
-      b.tabIndex = on || (id === null && b === all[0]) ? 0 : -1;
-      if (on && focus) b.focus({ preventScroll: true });
-    }
-  };
+  let listing: Listing | null = null;
+  const deskView = fs.createView(
+    {
+      desktop: true,
+      dir: () => DESKTOP_DIR,
+      open: (items) => fs.open(items),
+      busy: (item) => item.app !== undefined && busy.has(item.app.id),
+    },
+    desk,
+  );
   const drawDesk = (): void => {
-    const items = apps.filter((a) => a.desktop).sort((a, b) => collator.compare(a.name, b.name));
-    const old = new Map(deskIcons().map((b) => [b.dataset.id!, b]));
-    const next = items.map((a) => {
-      const key = JSON.stringify([a.name, a.comment, a.icon]);
-      let b = old.get(a.id);
-      if (!b || b.dataset.key !== key) {
-        b = button('icon');
-        b.dataset.id = a.id;
-        b.dataset.key = key;
-        b.title = a.comment ?? a.name;
-        b.append(img(a.id, DESK_ICON), span(a.name));
-        own(b);
-        b.addEventListener('click', () => select(a.id));
-        b.addEventListener('focus', () => selected !== a.id && select(a.id));
-        b.addEventListener('dblclick', () => launch(a.id));
-      }
-      return b;
-    });
-    desk.replaceChildren(...next);
-    select(byId.has(selected ?? '') && items.some((a) => a.id === selected) ? selected : null);
-    markLaunching();
+    const listed = listing?.state === 'ready' ? itemsOf(listing, fs.launchers()) : [];
+    const have = new Set(listed.map((i) => i.path));
+    // The launchers the registry has read and the listing has not (yet): as themselves.
+    const rest = apps.filter((a) => a.desktop && !have.has(a.id)).map((a): Item => ({ path: a.id, name: a.name, dir: false, app: a }));
+    const mounts = fs.places().filter((p) => p.kind === 'mount').map((p): Item => ({ path: p.path, name: p.name, dir: true, place: p }));
+    deskView.show(sorted([...mounts, ...listed, ...rest], { key: 'name', desc: false }, fs.collator));
   };
-  desk.addEventListener('keydown', (ev) => {
-    const all = deskIcons();
-    const i = all.findIndex((b) => b.dataset.id === selected);
-    // Down a column first: the icons of one column share its left.
-    const rows = Math.max(1, all.filter((b) => b.offsetLeft === all[0]?.offsetLeft).length);
-    const go = { ArrowDown: i + 1, ArrowUp: i - 1, ArrowRight: i + rows, ArrowLeft: i - rows, Home: 0, End: all.length - 1 }[ev.key];
-    if (ev.key === 'Enter' && selected) launch(selected);
-    else if (go === undefined) return;
-    else if (all[go]) select(all[go].dataset.id!, true);
-    ev.preventDefault();
-  });
-  // A press on the desktop itself (no launcher): none selected; the screen takes it as ever.
-  desk.addEventListener('pointerdown', (ev) => ev.target === desk && select(null));
+  /** Ends the watch of ~/Desktop, which starts once the display is attached (attached()): its files are a desktop's to ask for. */
+  let offDesk = (): void => {};
+  const offPlaces = fs.onPlaces(drawDesk);
+  /** The applications that start (launches under way, web windows loading): their launchers show it. */
+  let busy = new Set<string>();
 
   // --- the taskbar: the launcher, the windows' buttons (the shell's), launches under way, the clock ---
   const launcher = button('launcher');
@@ -298,7 +315,20 @@ export function createDesktop(h: DesktopHost): Desktop {
   launcher.setAttribute('aria-haspopup', 'menu');
   launcher.setAttribute('aria-expanded', 'false');
   launcher.append(gridIcon());
-  panel.prepend(launcher);
+  // The file explorer, always there: the topmost file window raised, or a new one (always a new one with Ctrl or Shift).
+  const picture = (src: string, css: number): HTMLImageElement => Object.assign(doc.createElement('img'), { alt: '', width: css, height: css, draggable: false, src });
+  const pin = button('pin');
+  pin.setAttribute('aria-label', fs.words.explorer);
+  pin.title = fs.words.explorer;
+  pin.append(picture(FOLDER, 22));
+  const explore = (fresh: boolean): void => {
+    const last = fresh ? undefined : windows.findLast((w) => w.files);
+    h.focus();
+    if (last) void h.call('update', last.id, { focused: true }).catch(() => fs.openWindow());
+    else fs.openWindow();
+  };
+  pin.addEventListener('click', (ev) => explore(ev.ctrlKey || ev.shiftKey));
+  panel.prepend(launcher, pin);
   const pending = doc.createElement('div');
   pending.className = 'pending';
   const clock = doc.createElement('time');
@@ -308,10 +338,11 @@ export function createDesktop(h: DesktopHost): Desktop {
     const app = w.info.app ? byId.get(w.info.app) : undefined;
     const title = w.info.title || w.info.appId || `window ${w.id}`;
     const name = app?.name ?? title;
-    const key = JSON.stringify([app?.id, name]);
+    const key = JSON.stringify([app?.id, name, w.info.kind]);
     if (b.dataset.key !== key) {
       b.dataset.key = key;
-      b.replaceChildren(img(app?.id, TASK_ICON), span(name));
+      // A file window is the file explorer's: its picture.
+      b.replaceChildren(w.files ? picture(FOLDER, TASK_ICON) : img(app?.id, TASK_ICON), span(name));
     }
     b.title = title === name ? name : `${name} — ${title}`;
     // A web window whose content is loading shows as starting, as a program does until its window comes.
@@ -320,13 +351,8 @@ export function createDesktop(h: DesktopHost): Desktop {
     else b.removeAttribute('aria-busy');
   };
   const markLaunching = (): void => {
-    const ids = new Set([...launching.map((l) => l.app), ...windows.filter((w) => w.loading && w.info.app).map((w) => w.info.app!)]);
-    for (const b of deskIcons()) {
-      const on = ids.has(b.dataset.id!);
-      b.classList.toggle('starting', on);
-      if (on) b.setAttribute('aria-busy', 'true');
-      else b.removeAttribute('aria-busy');
-    }
+    busy = new Set([...launching.map((l) => l.app), ...windows.filter((w) => w.loading && w.info.app).map((w) => w.info.app!)]);
+    deskView.redraw();
     pending.replaceChildren(
       ...launching.map((l) => {
         const d = doc.createElement('div');
@@ -363,28 +389,29 @@ export function createDesktop(h: DesktopHost): Desktop {
   menu.hidden = true;
   h.root.append(menu);
   const items = (): HTMLButtonElement[] => [...menu.querySelectorAll('button')] as HTMLButtonElement[];
-  // Programs and links (a page of the box's own server opens in a web window); not the launchers in ~/Desktop.
+  // Programs and links (a page of the box's own server opens in a web window); not the launchers in ~/Desktop, nor the
+  // packaged file manager: the desktop's own file explorer is the first entry.
   const listed = (): AppInfo[] => {
-    if (options.apps) return options.apps.map((id) => byId.get(id)).filter((a): a is AppInfo => !!a && !a.desktop);
-    return apps.filter((a) => !a.desktop && !a.noDisplay).sort((a, b) => collator.compare(a.name, b.name));
+    const list = options.apps ? options.apps.map((id) => byId.get(id)).filter((a): a is AppInfo => !!a && !a.desktop) : apps.filter((a) => !a.desktop && !a.noDisplay).sort((a, b) => collator.compare(a.name, b.name));
+    return list.filter((a) => a.id !== PACKAGED_FILES);
   };
   const drawMenu = (): void => {
+    const entry = (picture: HTMLImageElement, name: string, title: string, run: () => void): HTMLButtonElement => {
+      const b = button('');
+      b.setAttribute('role', 'menuitem');
+      b.tabIndex = -1;
+      b.title = title;
+      b.append(picture, span(name));
+      b.addEventListener('click', () => {
+        close(false);
+        run();
+      });
+      return b;
+    };
     const list = listed();
     menu.replaceChildren(
-      ...(list.length
-        ? list.map((a) => {
-            const b = button('');
-            b.setAttribute('role', 'menuitem');
-            b.tabIndex = -1;
-            b.title = a.comment ?? a.genericName ?? a.name;
-            b.append(img(a.id, MENU_ICON), span(a.name));
-            b.addEventListener('click', () => {
-              close(false);
-              launch(a.id);
-            });
-            return b;
-          })
-        : [Object.assign(doc.createElement('div'), { className: 'empty', textContent: words.empty })]),
+      entry(picture(FOLDER, MENU_ICON), fs.words.explorer, fs.words.explorer, () => explore(true)),
+      ...(list.length ? list.map((a) => entry(img(a.id, MENU_ICON), a.name, a.comment ?? a.genericName ?? a.name, () => launch(a.id))) : [Object.assign(doc.createElement('div'), { className: 'empty', textContent: words.empty })]),
     );
   };
   const open = (last = false): void => {
@@ -439,12 +466,12 @@ export function createDesktop(h: DesktopHost): Desktop {
   };
   toast.addEventListener('click', () => (toast.hidden = true));
 
-  /** Starts application `id`: another of it each time (as most desktops do). */
-  const launch = (id: string): void => {
-    const single = byId.get(id)?.singleMainWindow === true;
+  /** Starts application `id`, with `files` for it to open: another of it each time (as most desktops do). */
+  const launch = (id: string, files?: string[]): void => {
+    const single = byId.get(id)?.singleMainWindow === true && !files;
     const start = (): void => {
       if (single) starting.add(id);
-      (h.call('launch', id, options.env ? { env: options.env } : {}) as Promise<number>).then(
+      (h.call('launch', id, { ...(options.env && { env: options.env }), ...(files && { files }) }) as Promise<number>).then(
         () => starting.delete(id),
         (err: Error) => (starting.delete(id), say(`${nameOf(id)}: ${err?.message ?? err}`)),
       );
@@ -473,12 +500,15 @@ export function createDesktop(h: DesktopHost): Desktop {
         apps = list;
         byId = new Map(list.map((a) => [a.id, a]));
         icons.clear();
+        fs.appsChanged();
         drawDesk();
+        // The file windows show launchers too (a registered entry by its application's name and picture).
+        for (const d of new Set([...wins.values()].map((w) => w.path()))) fs.dirs.changed([d]);
         if (!menu.hidden) drawMenu();
         shell.layout(windows);
         // Drawn: every icon on the desktop has its picture (or none to have).
         void Promise.all(list.filter((a) => a.desktop).map((a) => iconOf(a.id, DESK_ICON)))
-          .then(() => Promise.all(deskIcons().map((b) => b.querySelector('img')!.decode().catch(() => {}))))
+          .then(() => Promise.all([...desk.querySelectorAll('img')].map((i) => i.decode().catch(() => {}))))
           .then(() => requestAnimationFrame(() => (timings.drawn ??= performance.timeOrigin + performance.now())));
       },
       () => {},
@@ -486,25 +516,149 @@ export function createDesktop(h: DesktopHost): Desktop {
   };
   refresh();
 
+  // --- the file windows: each a view with what a window has around it (files/window.ts, loaded with the first) ---
+  const wins = new Map<number, FileWindow>();
+  let module: typeof import('./files/window.ts') | null = null;
+  let loading = false;
+  /**
+   * Where the keyboard is, as the desktop told the display (a press on the desktop, on a file window, a Tab into one):
+   * until the display says the same (or CLAIM_MS pass), its layouts on the way say where it was, and move nothing here.
+   */
+  let claimed: { id: number | null; until: number } | null = null;
+  /**
+   * The window the display's last layout had the keyboard in, and whether the display has moved the keyboard since this
+   * page followed it (keyboard()): only then does the keyboard move here. A layout that says where the keyboard has
+   * been all along moves nothing: it may be an old one, on its way while the user pressed elsewhere.
+   */
+  let lastFocus: number | null = null;
+  let moved = false;
+  const claim = (id: number | null): void => {
+    if ((windows.find((w) => w.info.focused)?.id ?? null) === id) return;
+    claimed = { id, until: performance.now() + CLAIM_MS };
+    if (id === null) h.send({ type: 'nofocus' });
+    else void h.call('update', id, { focused: true }).catch(() => {});
+  };
+  // The keyboard comes into the desktop's view (a press, Tab): no window has it from then on.
+  desk.addEventListener('focusin', () => claim(null));
+  const fileWindows = (): void => {
+    const whole = Number.isInteger(h.scale());
+    const seen = new Set<number>();
+    for (const w of windows) {
+      const box = w.files && h.box(w.id);
+      if (!w.files || !box) continue;
+      seen.add(w.id);
+      let fw = wins.get(w.id);
+      if (!fw) {
+        if (!module) {
+          if (loading) continue;
+          loading = true;
+          fs.windows().then(
+            (m) => {
+              module = m;
+              const style = new CSSStyleSheet();
+              style.replaceSync(m.WINDOW_STYLE);
+              h.root.adoptedStyleSheets = [...h.root.adoptedStyleSheets, style];
+              fileWindows();
+              keyboard();
+            },
+            (err) => console.error(`[h5box] file windows could not be shown: desktop.files.js did not load: ${(err as Error)?.message ?? err}`),
+          );
+          continue;
+        }
+        const id = w.id;
+        fw = module.createFileWindow({ shell: fs, box, path: w.files.path, went: (path, title) => h.send({ type: 'files', window: id, path, title }), activate: () => claim(id) });
+        fw.el.addEventListener('focusin', () => claim(id));
+        wins.set(id, fw);
+      }
+      if (fw.el.parentNode !== box) box.append(fw.el);
+      fw.layout(w, whole);
+    }
+    for (const [id, fw] of wins) {
+      if (seen.has(id)) continue;
+      fw.remove();
+      wins.delete(id);
+    }
+  };
+  /**
+   * The keyboard where the display has just put it: into the file window that has it there (once its content is there);
+   * out of the desktop's own views to the screen when a program's window (or a web window) has it. Not while a button
+   * is down on the screen (again once they are up), nor while the keyboard is away on the embedder's page (then not at all).
+   */
+  const keyboard = (): void => {
+    if (!moved) return;
+    const focused = windows.find((w) => w.info.focused);
+    if (claimed) {
+      if ((focused?.id ?? null) !== claimed.id && performance.now() < claimed.until) return;
+      claimed = null;
+    }
+    if (h.pressing()) return;
+    const fw = focused?.files ? wins.get(focused.id) : undefined;
+    if (focused?.files && !fw && !h.away()) return;
+    moved = false;
+    if (h.away()) return;
+    const active = h.root.activeElement;
+    const own = active !== null && (desk.contains(active) || [...wins.values()].some((w) => w.el.contains(active)));
+    if (fw) {
+      if (!fw.el.contains(active) && (own || h.focused() || (active !== null && h.screen.contains(active)))) fw.focus();
+    } else if (focused && own) h.focus();
+  };
+  /** The file window whose frame (the shell's, data-window) an event is on. */
+  const frameOf = (ev: Event): ScreenWindow | undefined => {
+    const f = ev.composedPath().find((n) => (n as HTMLElement).classList?.contains('frame') === true) as HTMLElement | undefined;
+    const w = f && windows.find((x) => x.id === Number(f.dataset.window));
+    return w?.files && w.frame ? w : undefined;
+  };
+  // A press on a file window's frame: the display hears of it ahead of the input that follows (as of a web window's,
+  // webwin.ts), and moves, resizes or raises the window by it. Not one on the frame's buttons: those are the shell's.
+  const onPress = (ev: PointerEvent): void => {
+    const w = ev.isPrimary && !ev.composedPath().some((n) => (n as Element).localName === 'button') ? frameOf(ev) : undefined;
+    if (!w?.frame) return;
+    const at = h.where(ev);
+    const k = h.scale();
+    h.send({ type: 'press', window: w.id, part: ev.button === 0 ? framePart(w.frame, at.x / k, at.y / k) : 0, x: at.x, y: at.y });
+  };
+  h.root.addEventListener('pointerdown', onPress as EventListener, true);
+
   return {
     sheet,
     panel: () => Math.round(panel.getBoundingClientRect().height) || 40,
-    // The first column of icons and the padding on both its sides, as styled: new windows start right of it.
-    left: () => {
-      const s = getComputedStyle(desk);
-      return Math.round((parseFloat(s.paddingLeft) || 0) * 2 + (parseFloat(s.gridAutoColumns) || 0));
-    },
+    // The first column of icons and the room on both its sides (files/view.ts): new windows start right of it.
+    left: () => Math.round(20 + (parseFloat(getComputedStyle(desk).getPropertyValue('--h5box-icon-size')) || DESK_ICON) + 42),
     lang: () => lang,
+    attached() {
+      offDesk = fs.dirs.watch(DESKTOP_DIR, (l) => {
+        listing = l;
+        drawDesk();
+      });
+      fs.placesChanged();
+    },
     layout(list) {
       windows = list;
+      const has = list.find((w) => w.info.focused)?.id ?? null;
+      if (has !== lastFocus) {
+        lastFocus = has;
+        moved = true;
+      }
+      fileWindows();
+      keyboard();
       // The applications whose web windows load (the page's flag on the windows it was given, cleared in place).
       const now = list.flatMap((w) => (w.loading && w.info.app ? [w.info.app] : [])).join('\n');
       if (now === loadingApps) return;
       loadingApps = now;
       markLaunching();
     },
+    over: (ev) => frameOf(ev) !== undefined,
+    keyboard,
+    dropAt(ev) {
+      const path = ev.composedPath();
+      return path.includes(desk) || [...wins.values()].some((w) => path.includes(w.el)) ? { zone: fs.dropZone(ev) } : null;
+    },
+    dropOver: (zone) => fs.dropOver(zone),
+    dropInto: (zone, data) => fs.dropInto(zone, data),
     message(m) {
       if (m.type === 'apps') refresh();
+      else if (m.type === 'files') fs.dirs.changed(m.dirs);
+      else if (m.type === 'places') fs.placesChanged();
       else if (m.type === 'launches') {
         launching = m.launches;
         markLaunching();
@@ -518,8 +672,14 @@ export function createDesktop(h: DesktopHost): Desktop {
       if (toastTimer !== null) clearTimeout(toastTimer);
       doc.removeEventListener('visibilitychange', showTime);
       h.root.removeEventListener('pointerdown', outside, true);
+      h.root.removeEventListener('pointerdown', onPress as EventListener, true);
       shell.decorate = null;
-      for (const el of [desk, menu, toast, launcher, pending, clock]) el.remove();
+      offDesk();
+      offPlaces();
+      for (const w of wins.values()) w.remove();
+      wins.clear();
+      fs.remove();
+      for (const el of [desk, menu, toast, launcher, pin, pending, clock]) el.remove();
     },
   };
 }

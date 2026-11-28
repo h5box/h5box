@@ -3,12 +3,24 @@
 // display (FromPage drag), whose answer is the dropEffect (copy where the program under it takes it; none: the
 // browser does not drop it there); left, dragleave; dropped, its files (a folder read through its entries,
 // webkitGetAsEntry) or else its text (drop). A drag that carries neither is left to the page. What is dropped on the
-// screen is the screen's: it is never left for the browser to open.
+// screen is the screen's: it is never left for the browser to open. Over the desktop's own views (its icons, a file
+// window: `shell`) the drag is not the display's: files dropped there go into the directory shown, through the desktop's
+// file layer (files/shell.ts), and nothing else is taken there.
 
 import { type FromPage, MAX_DROP } from './screen.ts';
 
 /** A file or directory of a drop, below the drop's directory; a directory has no Blob. */
 type DropFile = { path: string; blob: Blob | null };
+
+/** The desktop's part of the drags (desktop.ts): which of its elements takes files at an event, and what it does with them. */
+export interface ShellDrops {
+  /** null: the event is on nothing of the desktop's own; else the element that takes files dropped there (null: none). */
+  dropAt(ev: Event): { zone: HTMLElement | null } | null;
+  /** Shows `zone` as where the drop goes (null: nowhere). */
+  dropOver(zone: HTMLElement | null): void;
+  /** What was dropped on `zone`: read off `data` while the event lasts. */
+  dropInto(zone: HTMLElement, data: DataTransfer): void;
+}
 
 export interface PageDrops {
   /** What the display says a drop would do now (ToPage drag). */
@@ -37,7 +49,7 @@ function unique(name: string, taken: Set<string>): string {
 }
 
 /** A directory's entries, all of them (readEntries gives them a batch at a time). */
-async function entriesOf(dir: FileSystemDirectoryEntry): Promise<FileSystemEntry[]> {
+export async function entriesOf(dir: FileSystemDirectoryEntry): Promise<FileSystemEntry[]> {
   const reader = dir.createReader();
   const out: FileSystemEntry[] = [];
   for (;;) {
@@ -75,19 +87,36 @@ async function filesOf(files: File[], entries: (FileSystemEntry | null)[]): Prom
  * Listens for drags on the screen's element `root`, and on `around` (the shadow root it is in, with the shell's panel
  * beside it); `place` turns an event's place into the output's pixels, `send` tells the display.
  */
-export function listenDrops(root: HTMLElement, around: EventTarget, place: (ev: DragEvent) => { x: number; y: number }, send: (m: FromPage) => void): PageDrops {
+export function listenDrops(root: HTMLElement, around: EventTarget, place: (ev: DragEvent) => { x: number; y: number }, send: (m: FromPage) => void, shell?: ShellDrops): PageDrops {
   let depth = 0;
   let last = '';
+  /** The display was told of the drag (it is over the screen itself, not the desktop's own). */
+  let told = false;
+  const untold = (): void => {
+    drops.effect = 'none';
+    last = '';
+    if (told) send({ type: 'dragleave' });
+    told = false;
+  };
   const left = (): void => {
     depth = 0;
-    drops.effect = 'none';
-    send({ type: 'dragleave' });
+    shell?.dropOver(null);
+    untold();
   };
   const drops: PageDrops = { effect: 'none', ended: () => void (depth > 0 && left()), off: () => {} };
   const over = (ev: DragEvent): void => {
     const kind = carried(ev.dataTransfer);
     if (!kind) return;
     ev.preventDefault();
+    // On the desktop's own: files where one of its elements takes them (a copy, said at once), nothing else; the display's part is over.
+    const own = shell?.dropAt(ev) ?? null;
+    const zone = kind === 'files' ? (own?.zone ?? null) : null;
+    shell?.dropOver(zone);
+    if (own) {
+      if (ev.dataTransfer) ev.dataTransfer.dropEffect = zone ? 'copy' : 'none';
+      return untold();
+    }
+    told = true;
     if (ev.dataTransfer) ev.dataTransfer.dropEffect = drops.effect;
     const at = place(ev);
     // The same place again (dragover comes every few hundred milliseconds): nothing new to tell.
@@ -123,6 +152,14 @@ export function listenDrops(root: HTMLElement, around: EventTarget, place: (ev: 
         if (!kind || !dt) return;
         ev.preventDefault();
         depth = 0;
+        const own = shell?.dropAt(ev) ?? null;
+        shell?.dropOver(null);
+        if (own) {
+          untold();
+          if (own.zone && kind === 'files') shell!.dropInto(own.zone, dt);
+          return;
+        }
+        told = false;
         const at = place(ev);
         // Only now are the files there, and their entries only while the event lasts: taken now, read after.
         const files = kind === 'files' ? Array.from(dt.files) : [];
