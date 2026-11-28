@@ -180,6 +180,15 @@ export function badName(name: string): 'empty' | 'slash' | 'dots' | 'long' | nul
   return new TextEncoder().encode(name).byteLength > 255 ? 'long' : null;
 }
 
+/**
+ * `text` (a failure's words, with paths in it) short enough for a card: each long path its start, "…" and its end;
+ * what is still too long its start and end. A path may be as long as 4096 (PATH_MAX), more than a card has room for.
+ */
+export function clipPaths(text: string, path = 72, all = 240): string {
+  const clip = (s: string, n: number): string => (s.length <= n ? s : `${s.slice(0, Math.floor(n / 3))}…${s.slice(s.length - (n - Math.floor(n / 3) - 1))}`);
+  return clip(text.replace(/\/[^\s,]+/g, (p) => clip(p, path)), all);
+}
+
 /** When a file was changed, by `format`; nothing for a time of 0, which says only that its storage keeps none (an image's files, a mount of Blobs). */
 export const timeText = (format: Intl.DateTimeFormat, ms: number): string => (ms ? format.format(ms) : '');
 

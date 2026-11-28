@@ -13,7 +13,7 @@ import type { DisplayCall } from '../page.ts';
 import { boxFiles, codeOf, dirOf, nameOf, within, type Files } from './client.ts';
 import { DESKTOP as DESKTOP_ICON, DRIVE, FOLDER, HOME as HOME_ICON, KIND_ICONS, MORE, ROOT } from './icons.ts';
 import { Dirs, itemsOf, sorted, type Item, type Listing } from './model.ts';
-import { appFor, previewOf, typeOf } from './open.ts';
+import { appFor, clipPaths, previewOf, typeOf } from './open.ts';
 import { Ops, type Clip, type Incoming, type Source, type Task } from './ops.ts';
 import { createView, type View, type ViewHost } from './view.ts';
 import { fileWords, fill, type FileWords } from './words.ts';
@@ -524,13 +524,15 @@ export function createFileShell(h: FileShellHost): FileShell {
     // Of several, how many it was done with when it ended early: the rest are as they were.
     const partly = t.count > 1 && t.state !== 'done' ? fill(words.partly, { n: t.finished, left: t.count - t.finished }) : '';
     // A directory it was in the middle of: whole where it was, and where the part of it that was copied is.
-    const unfinished = t.unfinished ? fill(words.unfinished, { name: nameOf(t.unfinished.from), dir: t.unfinished.path, n: t.unfinished.items }) : '';
+    const unfinished = t.unfinished ? fill(words.unfinished, { name: nameOf(t.unfinished.from), dir: clipPaths(t.unfinished.path), n: t.unfinished.items }) : '';
     if (t.state === 'failed') {
       c.title.textContent = fill(words.could[t.kind], { dir });
       // In the desktop's words where it has them, with the errno; the kernel's own where they say more than that. What
       // a copy or a move is refused as not valid: a directory into itself, or into what it holds.
       const known = t.code === 'EINVAL' && (t.kind === 'copy' || t.kind === 'move') ? words.intoItself : why(t.code);
-      c.note.textContent = [partly, unfinished, known ? `${known} (${t.error !== t.code && t.error ? t.error : t.code})` : (t.error ?? '')].filter(Boolean).join(' ');
+      // The kernel's words may hold a path as long as 4096: its start and its end.
+      const error = t.error && clipPaths(t.error);
+      c.note.textContent = [partly, unfinished, known ? `${known} (${t.error !== t.code && error ? error : t.code})` : (error ?? '')].filter(Boolean).join(' ');
       c.el.setAttribute('role', 'alert');
       // In sight for a while, then kept behind the tray's button (the oldest of too many kept go).
       const failed = c;

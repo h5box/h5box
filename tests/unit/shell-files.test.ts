@@ -9,7 +9,7 @@ import { describe, it } from 'node:test';
 import type { AppInfo } from '../../src/display/apps.ts';
 import { CHUNK, LIST_MAX, codeOf, dirOf, isDir, join, nameOf, within, type FileEntry, type Files } from '../../src/display/files/client.ts';
 import { Dirs, itemsOf, sorted, type Item, type Listing } from '../../src/display/files/model.ts';
-import { appFor, badName, extOf, freeName, jpegSize, pictureSize, previewOf, sizeText, textOf, timeText, typeOf } from '../../src/display/files/open.ts';
+import { appFor, badName, clipPaths, extOf, freeName, jpegSize, pictureSize, previewOf, sizeText, textOf, timeText, typeOf } from '../../src/display/files/open.ts';
 import { Clip, Ops, type Incoming, type Task } from '../../src/display/files/ops.ts';
 import { fileWords, fill } from '../../src/display/files/words.ts';
 
@@ -274,6 +274,12 @@ describe("the desktop's files: what a file is and what opens it (files/open.ts)"
     // A time of 0 (the image's own files, a mount of Blobs) is none: no 1970 in the column.
     const time = new Intl.DateTimeFormat('en-US', { dateStyle: 'short', timeZone: 'UTC' });
     assert.deepEqual([0, Date.UTC(2026, 10, 28)].map((ms) => timeText(time, ms)), ['', '11/28/26']);
+    // A failure's words with a path of 4000 in them: the path's start and end, short enough for a card; short ones as they are.
+    const deep = `/root/${'d'.repeat(250)}/`.repeat(16) + 'LAST.txt';
+    const said = clipPaths(`ENAMETOOLONG: ${deep} cannot be read`);
+    assert.equal(said, `ENAMETOOLONG: ${deep.slice(0, 24)}…${deep.slice(-47)} cannot be read`);
+    assert.equal(clipPaths('EROFS: /mnt/usb/readme.txt is read-only'), 'EROFS: /mnt/usb/readme.txt is read-only');
+    assert.ok(clipPaths(Array.from({ length: 9 }, (_, i) => `/p${i}/${'x'.repeat(60)}`).join(', ')).length <= 240);
   });
 });
 
