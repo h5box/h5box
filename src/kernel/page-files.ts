@@ -48,16 +48,6 @@ function pathArg(what: string, path: unknown): string {
   return path;
 }
 
-/** `path` with "." and ".." taken out and no trailing slash (symbolic links are not followed). */
-function normal(path: string): string {
-  const names: string[] = [];
-  for (const name of path.split('/')) {
-    if (name === '..') names.pop();
-    else if (name !== '' && name !== '.') names.push(name);
-  }
-  return `/${names.join('/')}`;
-}
-
 function count(what: string, n: unknown, max: number): number {
   if (n === undefined) return 0;
   if (typeof n !== 'number' || !Number.isSafeInteger(n) || n < 0 || n > max) throw new KError(E.INVAL, `${what}: not a whole number from 0 to ${max}`);
@@ -225,9 +215,11 @@ export class PageFiles {
     const vfs = this.vfs;
     const make = (p: string): Promise<void> | null => storageWorkOf(() => vfs.mkdir(this.ctx, this.cred, vfs.root, p, 0o755, null));
     if (!recursive) return void (await make(path));
+    // Each part as the VFS resolves it, links followed, as without `recursive` (not "." and ".." taken out first).
     let cur = '';
-    for (const name of normal(path).split('/').filter((n) => n !== '')) {
+    for (const name of path.split('/').filter((n) => n !== '')) {
       cur += `/${name}`;
+      if (name === '.' || name === '..') continue;
       try {
         if (vfs.resolveInode(this.ctx, vfs.root, cur, true, null).isDir) continue;
       } catch {
