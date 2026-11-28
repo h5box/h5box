@@ -19,7 +19,7 @@ import type { Inode } from './fs/inode.ts';
 import { mountVolume, openVolume, volumesOf, type Volume, type VolumeOptions, type VolumeStatus } from './fs/volume.ts';
 import { isVolumeStore, localVolumeError, portStore, type LocalVolume, type VolumeStore } from '../shared/volume-store.ts';
 import type { Audit, AuditBatch, AuditEvent, NoteSource } from './audit.ts';
-import { displayCall, type DropStorage } from './display.ts';
+import { displayCall, limitTaken, type DropStorage } from './display.ts';
 import type { Operator, WebAsk, WindowInfo } from '../display/index.ts';
 // --- sound (begin) ---
 import type { AudioInfo, AudioState } from './dsp.ts';
@@ -423,7 +423,10 @@ export class KernelService {
     this.kernel = kernel;
     this.emit = emit;
     kernel.onListen = (port, listening, pid) => emit({ type: 'listen', port, listening, pid });
-    kernel.limits.onEvent = (event) => emit({ type: 'limit', event });
+    kernel.limits.onEvent = (event) => {
+      emit({ type: 'limit', event });
+      limitTaken(kernel, event);
+    };
     // What a group met, as its first process exits (the group may go with it).
     kernel.exitHooks.push((proc) => {
       if (this.procs.get(proc.pid) === proc && proc.group) this.exitLimits.set(proc.pid, kernel.limits.groupHits(proc.group));
@@ -1131,7 +1134,7 @@ export class KernelService {
   /** The display (docs/display.md): `op` is one of H5Box.display's calls; its windows come as ServiceEvent 'windows' while watched. */
   display(op: string, ...args: unknown[]): Promise<unknown> {
     const k = this.kernel;
-    return displayCall(k, op, args, (event) => this.emit(event), dropStorage(k));
+    return displayCall(k, op, args, (event) => this.emit(event), dropStorage(k), this);
   }
 
   // --- sound (begin) ---
