@@ -76,10 +76,10 @@ class KernelFiles implements BoxFiles {
     this.k = k;
   }
 
-  stat(path: string): { dir: boolean; mode: number; size: number } | null {
+  stat(path: string): { dir: boolean; mode: number; size: number; dev: number; ino: number } | null {
     try {
       const st = this.k.vfs.stat(this.k.hostCtx, this.k.vfs.root, path, 0, null);
-      return { dir: (st.mode & A.S_IFMT) === A.S_IFDIR, mode: st.mode & 0o7777, size: st.size };
+      return { dir: (st.mode & A.S_IFMT) === A.S_IFDIR, mode: st.mode & 0o7777, size: st.size, dev: st.dev, ino: st.ino };
     } catch {
       return null;
     }
@@ -508,6 +508,8 @@ export async function displayCall(
         return d.places();
       case 'openTasks':
         return d.openTasks(args[0]);
+      case 'openNotepad':
+        return d.openNotepad(args[0], args[1]);
       case 'tasks':
         // The desktop's task manager: the box's processes and what they use, as box.processes() and box.usage() give them.
         d.shellTasks();

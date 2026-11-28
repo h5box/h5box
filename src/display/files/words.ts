@@ -50,6 +50,8 @@ const ZH = {
   could: { copy: '没能复制到 {dir}', move: '没能移动到 {dir}', delete: '没能删除', trash: '没能移到回收站', upload: '没能上传到 {dir}', download: '没能下载', restore: '没能还原' },
   readOnly: '这个位置是只读的，或者要先授予写入：这里改不了。',
   exists: '已有同名的项。',
+  noSpace: '空间不够。',
+  notTextFile: '“{name}”不是文本文件，没有打开。',
   badName: '文件名不能为空，也不能含“/”。',
   intoItself: '目标文件夹是源文件夹的子文件夹。',
   mounted: { inside: '“{name}”里面有挂进来的位置（{at}），{what}；先卸下它。', self: '“{name}”是挂进来的位置，{what}；先卸下它。', delete: '删不了', move: '移不走' },
@@ -133,6 +135,8 @@ const EN: FileWords = {
   could: { copy: 'Could not copy to {dir}', move: 'Could not move to {dir}', delete: 'Could not delete', trash: 'Could not move to the Recycle Bin', upload: 'Could not upload to {dir}', download: 'Could not download', restore: 'Could not restore' },
   readOnly: 'This location is read-only, or writing to it needs a grant first: nothing can be changed here.',
   exists: 'There is already an item with that name.',
+  noSpace: 'There is not enough space.',
+  notTextFile: '“{name}” is not a text file: it was not opened.',
   badName: 'A file name cannot be empty or contain “/”.',
   intoItself: 'The destination folder is a subfolder of the source folder.',
   mounted: { inside: '“{name}” has a mounted location in it ({at}): {what}; unmount it first.', self: '“{name}” is a mounted location: {what}; unmount it first.', delete: 'it cannot be deleted', move: 'it cannot be moved' },
@@ -194,7 +198,7 @@ const WINDOW_ZH = {
   noMatch: '没有与搜索匹配的项。',
   loading: '正在读取…',
   truncated: '只显示前 {n} 项。',
-  firstPart: '只显示开头 {n} KB。',
+  firstPart: '文件太大，只能查看开头 {n} KB。',
   cannotShow: '无法显示这张图片。',
   tooLarge: '这张图片太大，不在这里显示：可以下载。',
   kinds: { folder: '文件夹', file: '文件', text: '文本文档', code: '源代码', image: '图片', audio: '音频', video: '视频', archive: '压缩文件', pdf: 'PDF 文档', doc: '文字文档', sheet: '电子表格', slides: '演示文稿', app: '快捷方式' } as Record<FileKind, string>,
@@ -272,7 +276,7 @@ const WINDOW_EN: WindowWords = {
   noMatch: 'No items match your search.',
   loading: 'Loading…',
   truncated: 'Only the first {n} {n?item is|items are} shown.',
-  firstPart: 'The first {n} KB of it.',
+  firstPart: 'The file is too large: only its first {n} KB can be viewed.',
   cannotShow: 'This picture cannot be shown.',
   tooLarge: 'This picture is too large to show here: it can be downloaded.',
   kinds: { folder: 'File folder', file: 'File', text: 'Text document', code: 'Source code', image: 'Picture', audio: 'Audio', video: 'Video', archive: 'Archive', pdf: 'PDF document', doc: 'Document', sheet: 'Spreadsheet', slides: 'Presentation', app: 'Shortcut' },
@@ -398,3 +402,91 @@ const TASK_WINDOW_EN: TaskWindowWords = {
 
 export const taskWords = (lang: string): TaskWords => (zh(lang) ? TASK_ZH : TASK_EN);
 export const taskWindowWords = (lang: string): TaskWindowWords => (zh(lang) ? TASK_WINDOW_ZH : TASK_WINDOW_EN);
+
+// The notepad's (docs/desktop.md 记事本): its name and the menu's entry, in desktop.js; the window's own, in desktop.notepad.js.
+const NOTEPAD_ZH = { notepad: '记事本', openInNotepad: '用记事本打开', title: '{name} - 记事本' };
+
+export type NotepadWords = typeof NOTEPAD_ZH;
+
+const NOTEPAD_EN: NotepadWords = { notepad: 'Notepad', openInNotepad: 'Open in Notepad', title: '{name} - Notepad' };
+
+const NOTEPAD_WINDOW_ZH = {
+  save: '保存',
+  wrap: '自动换行',
+  find: '查找',
+  findText: '查找内容',
+  next: '下一个',
+  previous: '上一个',
+  closeFind: '关闭查找',
+  notFound: '找不到“{text}”',
+  position: '第 {line} 行，第 {column} 列',
+  bom: '{encoding}（带 BOM）',
+  mixed: '混合换行，保存时统一为 {eol}',
+  oldCr: '旧式 CR 换行，保存时改成 LF',
+  readOnlyPlace: '这个位置是只读的，只能查看',
+  legacy: '不是 UTF-8 编码，只能查看',
+  notText: '不是文本文件，只能查看',
+  loading: '正在读取…',
+  saving: '正在保存…',
+  saved: '已保存',
+  reloaded: '已在别处修改，已重新载入',
+  changed: '已在别处修改',
+  stale: '“{name}”在打开之后已在别处修改或替换。',
+  staleDetail: '覆盖：用这里的内容替换它。重新载入：丢掉这里没保存的改动。',
+  overwrite: '覆盖',
+  reload: '重新载入',
+  gone: '“{name}”已经不在原处了。',
+  goneDetail: '保存会在原处新建它，不覆盖别的文件。',
+  saveBack: '保存到原处',
+  closing: '要保存对“{name}”的更改吗？',
+  closingDetail: '不保存的话，这些改动会丢失。',
+  dontSave: '不保存',
+  failed: '没能保存：{why}',
+  unread: '读不出“{name}”：{why}',
+  tooLarge: '有 {n} MB 以上，记事本存不下。',
+  noFolder: '它所在的文件夹已经不在了',
+  whole: '这个位置的存储不能整份替换文件（保存到一半失败会留下半个文件），所以没有保存。',
+};
+
+export type NotepadWindowWords = typeof NOTEPAD_WINDOW_ZH;
+
+const NOTEPAD_WINDOW_EN: NotepadWindowWords = {
+  save: 'Save',
+  wrap: 'Word wrap',
+  find: 'Find',
+  findText: 'Find what',
+  next: 'Next',
+  previous: 'Previous',
+  closeFind: 'Close find',
+  notFound: 'Cannot find “{text}”',
+  position: 'Ln {line}, Col {column}',
+  bom: '{encoding} with BOM',
+  mixed: 'Mixed line endings: saved as {eol}',
+  oldCr: 'Old CR line endings: saved as LF',
+  readOnlyPlace: 'This location is read-only: view only',
+  legacy: 'Not UTF-8: view only',
+  notText: 'Not a text file: view only',
+  loading: 'Reading…',
+  saving: 'Saving…',
+  saved: 'Saved',
+  reloaded: 'Changed elsewhere: reloaded',
+  changed: 'Changed elsewhere',
+  stale: '“{name}” was changed or replaced elsewhere after it was opened.',
+  staleDetail: 'Overwrite: replace it with what is here. Reload: discard the changes not saved here.',
+  overwrite: 'Overwrite',
+  reload: 'Reload',
+  gone: '“{name}” is no longer where it was.',
+  goneDetail: 'Saving makes it there again, replacing no other file.',
+  saveBack: 'Save it there',
+  closing: 'Do you want to save changes to “{name}”?',
+  closingDetail: 'If you do not, they are lost.',
+  dontSave: "Don't save",
+  failed: 'Could not save: {why}',
+  unread: '“{name}” could not be read: {why}',
+  tooLarge: 'More than {n} MB: Notepad cannot save it.',
+  noFolder: 'the folder it was in is gone',
+  whole: 'The storage here cannot replace a file whole (a save failing halfway would leave half a file), so it was not saved.',
+};
+
+export const notepadWords = (lang: string): NotepadWords => (zh(lang) ? NOTEPAD_ZH : NOTEPAD_EN);
+export const notepadWindowWords = (lang: string): NotepadWindowWords => (zh(lang) ? NOTEPAD_WINDOW_ZH : NOTEPAD_WINDOW_EN);

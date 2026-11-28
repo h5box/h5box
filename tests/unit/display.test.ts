@@ -4723,4 +4723,93 @@ describe('display: file windows (docs/desktop.md 文件窗口)', () => {
       }
     });
   });
+
+  describe('the notepad (docs/desktop.md 记事本)', () => {
+    it("opens only on a page with a desktop, on a file; one window a file: again, the one there is raised with the keyboard; kind 'notepad' with its path; the page titles it", async () => {
+      const { display } = await setup();
+      assert.throws(() => display.openNotepad('/root/a.txt'), errno(95, /no page with one/));
+      const p = desktop(display);
+      try {
+        assert.throws(() => display.openNotepad('a.txt'), errno(22));
+        assert.throws(() => display.openNotepad('/root/none.txt'), errno(2));
+        assert.throws(() => display.openNotepad('/root/docs'), errno(21));
+        assert.equal(display.openNotepad('/root/./a.txt', 'a.txt - 记事本'), 2);
+        const at = () => display.windowList().find((x) => x.id === 2)!;
+        assert.deepEqual([at().kind, at().path, at().title, at().pid, at().appId, at().focused], ['notepad', '/root/a.txt', 'a.txt - 记事本', 0, '', true]);
+        await until(() => layoutOf(p).length === 2, 'the layout with it');
+        assert.deepEqual([layoutOf(p)[1].notepad, layoutOf(p)[1].tasks, layoutOf(p)[1].files], [{ path: '/root/a.txt' }, undefined, undefined]);
+        display.update(2, { state: 'minimized' });
+        display.update(1, { focused: true });
+        assert.equal(display.openNotepad('/root/a.txt'), 2);
+        assert.deepEqual([at().state, at().focused, display.windowList().filter((x) => x.kind === 'notepad').length], ['normal', true, 1]);
+        p.fromPage({ type: 'notepad', window: 2, title: '● a.txt - 记事本' });
+        await until(() => at().title === '● a.txt - 记事本', 'the title the page gave');
+        await assert.rejects(display.screenshot({ window: 2 }), errno(95, /^window 2 is a notepad/));
+      } finally {
+        p.close();
+        display.detach();
+      }
+    });
+
+    it("closing it always asks the page, which knows whether it has changes not saved (the display's word of them could come late): it goes once the page says; detach() takes it without asking", async () => {
+      const { display } = await setup();
+      const p = desktop(display);
+      try {
+        // No word from the page of any change: asked all the same.
+        const id = display.openNotepad('/root/a.txt');
+        display.close(id);
+        await until(() => p.toPage.some((m) => m.type === 'closing'), 'asked');
+        assert.deepEqual(p.toPage.filter((m) => m.type === 'closing'), [{ type: 'closing', window: id }]);
+        assert.ok(display.windowList().some((w) => w.id === id), 'still there while asked');
+        // Only a notepad goes by the page's word.
+        const files = display.openFiles();
+        p.fromPage({ type: 'close', window: files });
+        p.fromPage({ type: 'close', window: id });
+        await until(() => !display.windowList().some((w) => w.id === id), 'gone once answered');
+        assert.ok(display.windowList().some((w) => w.id === files));
+        display.openNotepad('/root/a.txt');
+        p.close();
+        display.detach();
+        assert.deepEqual(display.windowList().map((x) => x.kind ?? 'wayland'), ['wayland']);
+      } finally {
+        p.close();
+        display.detach();
+      }
+    });
+
+    it('one window a file by its device and inode: another name of it (a link, a hard link) raises the one there; by what its name leads to now', async () => {
+      const { host, display } = await setup();
+      const ids = new Map([['/root/a.txt', 5], ['/root/also-a', 5], ['/root/b.txt', 6]]);
+      const stat = host.boxFiles.stat;
+      host.boxFiles.stat = (path) => (ids.has(path) ? { dir: false, mode: 0o644, size: 1, dev: 3, ino: ids.get(path)! } : stat(path));
+      const p = desktop(display);
+      try {
+        const a = display.openNotepad('/root/a.txt');
+        display.update(1, { focused: true });
+        assert.equal(display.openNotepad('/root/also-a'), a);
+        assert.equal(display.windowList().find((w) => w.id === a)!.focused, true);
+        const b = display.openNotepad('/root/b.txt');
+        assert.notEqual(b, a);
+        // a.txt saved back where it was (another inode now): also-a is another file, a window of its own.
+        ids.set('/root/a.txt', 7);
+        assert.notEqual(display.openNotepad('/root/also-a'), a);
+        assert.equal(display.windowList().filter((w) => w.kind === 'notepad').length, 3);
+      } finally {
+        p.close();
+        display.detach();
+      }
+    });
+
+    it("is one of the 16 of the page's own windows", async () => {
+      const { display } = await setup();
+      const p = desktop(display);
+      try {
+        for (let i = 0; i < 16; i++) display.openFiles();
+        assert.throws(() => display.openNotepad('/root/a.txt'), errno(11, /16 windows of the page's own/));
+      } finally {
+        p.close();
+        display.detach();
+      }
+    });
+  });
 });

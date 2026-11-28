@@ -103,12 +103,13 @@ export interface WindowInfo {
    * 网页窗口), whose content is the page's: its pid is 0 (no process), its appId '', its app the application it shows;
    * 'files' for a file window of the desktop's (docs/desktop.md 文件窗口): the shell's own, no process (pid 0, appId ''),
    * no application; what it shows is drawn by the page, not in pictures; 'tasks' for the desktop's task manager
-   * (docs/desktop.md 任务管理器), the same but for what it shows (the box's processes), and only one of it.
+   * (docs/desktop.md 任务管理器), the same but for what it shows (the box's processes), and only one of it; 'notepad' for
+   * the desktop's notepad (docs/desktop.md 记事本) on one file (`path`), one window a file.
    */
-  kind?: 'web' | 'files' | 'tasks';
+  kind?: 'web' | 'files' | 'tasks' | 'notepad';
   /** A web window's address in the box (its Link's URL: a page of the box's own server). */
   url?: string;
-  /** A file window's directory in the box, as it is now (the user goes from one to another in it); '' while it shows This PC (docs/desktop.md 此电脑), no directory. */
+  /** A file window's directory in the box, as it is now (the user goes from one to another in it), '' while it shows This PC (docs/desktop.md 此电脑), no directory; the notepad's file. */
   path?: string;
 }
 
@@ -202,6 +203,7 @@ const EAGAIN = 11;
 const EACCES = 13;
 const EBUSY = 16;
 const ENOTDIR = 20;
+const EISDIR = 21;
 const EINVAL = 22;
 const EOPNOTSUPP = 95;
 const ESTALE = 116;
@@ -227,6 +229,8 @@ const FILES_WIDTH = 760;
 const FILES_HEIGHT = 500;
 const TASKS_WIDTH = 640;
 const TASKS_HEIGHT = 460;
+const NOTEPAD_WIDTH = 640;
+const NOTEPAD_HEIGHT = 480;
 const MAX_TITLE = 256;
 /** The longest path a file window takes (PATH_MAX); the directories the shell's views are told about, at most. */
 const MAX_PATH = 4096;
@@ -588,6 +592,8 @@ interface PageWindow {
   files?: FilesContent;
   /** The desktop's task manager (docs/desktop.md 任务管理器). */
   tasks?: true;
+  /** The desktop's notepad (docs/desktop.md 记事本) on file `path` (closing it asks its page first). */
+  notepad?: { path: string };
   /** A web window's address in the box (WindowInfo.url); '' for a file window. */
   address: string;
   title: string;
@@ -608,7 +614,7 @@ const isPage = (w: Shown): w is PageWindow => !('top' in w);
  * task manager), which takes the keyboard from the page as the desktop gives it (FromPage keyboard). Another kind of the
  * desktop's own: a flag here and in ScreenWindow, its open call (openPage), its name in kindOf().
  */
-const kindOf = (w: PageWindow): 'web' | 'files' | 'tasks' => (w.web ? 'web' : w.files ? 'files' : 'tasks');
+const kindOf = (w: PageWindow): NonNullable<WindowInfo['kind']> => (w.web ? 'web' : w.files ? 'files' : w.notepad ? 'notepad' : 'tasks');
 
 /** A surface shown as part of a window, where it starts relative to the window's surface (units). */
 interface Placed {
@@ -2722,6 +2728,17 @@ export class Display implements ClientHost {
           w.title = m.title.slice(0, MAX_TITLE);
           this.refresh();
         }
+      } else if (m.type === 'notepad') {
+        // A notepad's title (with the mark of changes not saved).
+        const w = this.stack.find((x) => x.id === m.window);
+        if (w && isPage(w) && w.notepad && typeof m.title === 'string') {
+          w.title = m.title.slice(0, MAX_TITLE);
+          this.refresh();
+        }
+      } else if (m.type === 'close') {
+        // The user answered a notepad's question as it closed (saved, or not to): it goes.
+        const w = this.stack.find((x) => x.id === m.window);
+        if (w && isPage(w) && w.notepad) this.closePage(w);
       }
     } catch (err) {
       this.log_(`display: the page sent what the display does not take: ${(err as Error).message}`);
@@ -2791,7 +2808,7 @@ export class Display implements ClientHost {
         const o = this.origin(w);
         if (isPage(w)) {
           const g = this.geometry(w);
-          return { id: w.id, x: o.x, y: o.y, width: g.width, height: g.height, hidden: w.minimized, frame: this.frameOf(w), surfaces: [], info: list[i], ...(w.web ? { web: w.web } : w.files ? { files: w.files } : { tasks: true as const }) };
+          return { id: w.id, x: o.x, y: o.y, width: g.width, height: g.height, hidden: w.minimized, frame: this.frameOf(w), surfaces: [], info: list[i], ...(w.web ? { web: w.web } : w.files ? { files: w.files } : w.notepad ? { notepad: { path: w.notepad.path } } : { tasks: true as const }) };
         }
         const s = w.top.xdg.surface;
         const surfaces = this.layers(w).map((p) => {
@@ -2905,7 +2922,7 @@ export class Display implements ClientHost {
       if (isPage(w)) {
         const state: WindowState = w.minimized ? 'minimized' : w.state;
         const own = { id: w.id, title: w.title, appId: '', ...at, focused: this.pageFocus === w, pid: 0, state, decorated: true, resizable: true };
-        return w.web ? { ...own, app: w.web.app, kind: 'web' as const, url: w.address } : w.files ? { ...own, kind: 'files' as const, path: w.files.path } : { ...own, kind: kindOf(w) };
+        return w.web ? { ...own, app: w.web.app, kind: 'web' as const, url: w.address } : w.files ? { ...own, kind: 'files' as const, path: w.files.path } : w.notepad ? { ...own, kind: 'notepad' as const, path: w.notepad.path } : { ...own, kind: kindOf(w) };
       }
       const t = w.top;
       return {
@@ -3028,8 +3045,8 @@ export class Display implements ClientHost {
    * windows are, on top with the keyboard (an agent's, as add() says); its id. EAGAIN past MAX_PAGE_WINDOWS (`what`: for
    * the error).
    */
-  private openPage(shows: Pick<PageWindow, 'web' | 'files' | 'tasks' | 'address' | 'title'>, what: string, width: number, height: number, agent: boolean): number {
-    if (this.stack.filter(isPage).length >= MAX_PAGE_WINDOWS) throw new DisplayError(EAGAIN, `${what}: ${MAX_PAGE_WINDOWS} windows of the page's own (web windows, file windows, the task manager) are open already`);
+  private openPage(shows: Pick<PageWindow, 'web' | 'files' | 'tasks' | 'notepad' | 'address' | 'title'>, what: string, width: number, height: number, agent: boolean): number {
+    if (this.stack.filter(isPage).length >= MAX_PAGE_WINDOWS) throw new DisplayError(EAGAIN, `${what}: ${MAX_PAGE_WINDOWS} windows of the page's own (web windows, file windows, the task manager, notepads) are open already`);
     const f = this.screen!.shell;
     const area = this.areaFor(!!f);
     const step = 32 * (this.placed++ % 8);
@@ -3083,6 +3100,35 @@ export class Display implements ClientHost {
       return there.id;
     }
     return this.openPage({ tasks: true, address: '', title: typeof title === 'string' && title ? title : 'Task Manager' }, 'openTasks', TASKS_WIDTH, TASKS_HEIGHT, false);
+  }
+
+  /**
+   * The desktop's notepad (docs/desktop.md 记事本) on file `path` of the box, titled `title`: one window a file, so the
+   * one there is raised with the keyboard (shown if it was minimized) where there is one; its id. The page's shell draws
+   * it (ScreenWindow.notepad), reads and saves the file (display call files). EOPNOTSUPP unless the display is on a page
+   * with a desktop; EINVAL for a path that is none; ENOENT, EISDIR; EAGAIN past MAX_PAGE_WINDOWS.
+   */
+  openNotepad(path: unknown, title?: unknown): number {
+    if (!this.screen?.desktop) throw new DisplayError(EOPNOTSUPP, "the notepad is the desktop's: the display is on no page with one (box.display.attach(el, { desktop: true }))");
+    if (!filesPath(path)) throw new DisplayError(EINVAL, `openNotepad: not an absolute path in the box: ${String(path).slice(0, 80)}`);
+    const file = plainPath(path);
+    const notepads = this.stack.filter((w): w is PageWindow & { notepad: { path: string } } => isPage(w) && !!w.notepad);
+    const raise = (w: PageWindow): number => (this.activate(w), w.id);
+    const there = notepads.find((w) => w.notepad.path === file);
+    if (there) return raise(there);
+    const files = this.host.boxFiles;
+    const st = files?.stat(file);
+    if (!st) throw new DisplayError(ENOENT, `openNotepad: no ${file}`);
+    if (st.dir) throw new DisplayError(EISDIR, `openNotepad: ${file} is a directory`);
+    // The same file by another name (a link, a hard link): by what each window's name leads to now (one saved back where
+    // it was is another file then).
+    const same = st.ino === undefined ? undefined : notepads.find((w) => {
+      const o = files!.stat(w.notepad.path);
+      return o?.ino === st.ino && o!.dev === st.dev;
+    });
+    if (same) return raise(same);
+    const name = typeof title === 'string' && title ? title : file.slice(file.lastIndexOf('/') + 1);
+    return this.openPage({ notepad: { path: file }, address: '', title: name }, 'openNotepad', NOTEPAD_WIDTH, NOTEPAD_HEIGHT, false);
   }
 
   /** Whether the page's shell may ask for the box's processes and end them (display calls tasks, kill): a desktop is shown. */
@@ -3277,7 +3323,9 @@ export class Display implements ClientHost {
   close(id: number, options?: InputOptions): void {
     const agent = this.fromAgent(options);
     const w = this.window(id);
-    if (isPage(w)) this.closePage(w);
+    // A notepad: its page knows whether it has changes not saved, and asks its user first (ToPage closing); it closes it (FromPage close).
+    if (isPage(w) && w.notepad && this.screen?.desktop) this.screen.page.postMessage({ type: 'closing', window: w.id });
+    else if (isPage(w)) this.closePage(w);
     else w.top.res.post('close');
     if (agent) this.agentDid([]);
   }
@@ -3694,7 +3742,7 @@ export class Display implements ClientHost {
     let windows: WindowInfo[];
     if (window !== undefined) {
       const w = this.window(window);
-      if (isPage(w)) throw new DisplayError(EOPNOTSUPP, `window ${w.id} is ${{ web: 'a web window', files: 'a file window', tasks: 'the task manager' }[kindOf(w)]}: its content is not in pictures`);
+      if (isPage(w)) throw new DisplayError(EOPNOTSUPP, `window ${w.id} is ${{ web: 'a web window', files: 'a file window', tasks: 'the task manager', notepad: 'a notepad' }[kindOf(w)]}: its content is not in pictures`);
       const g = this.geometry(w);
       const width = toPixels(g.width, k);
       const height = toPixels(g.height, k);
