@@ -3,7 +3,7 @@
 // grant), through the screen's calls. A large file goes in pieces of CHUNK bytes, so that neither side holds a whole
 // one: read as Blobs, which the browser keeps, written a piece at a time (the first makes the file, the rest append).
 
-import type { PageFileEntry, PageId, PageStamp } from '../../kernel/page-files.ts';
+import type { PageFileEntry, PageId, PageOwner, PageStamp } from '../../kernel/page-files.ts';
 import type { DisplayCall } from '../page.ts';
 
 export type FileEntry = PageFileEntry;
@@ -48,13 +48,17 @@ export interface Files {
   read(path: string, offset: number, length: number): Promise<Uint8Array>;
   /** The whole file, read in pieces; `progress` hears the bytes read so far, and stops it by answering false. */
   blob(path: string, type?: string, progress?: (bytes: number) => boolean): Promise<Blob | null>;
-  /** All of a file (EFBIG past `max` bytes, CHUNK at most), and what it was as it was read: what save() is to find it still. */
-  load(path: string, max: number): Promise<{ data: Uint8Array; stamp: Stamp }>;
+  /**
+   * All of a file (EFBIG past `max` bytes, CHUNK at most), and what it was as it was read: what save() is to find it
+   * still; and its permission bits and owner, what it is made with again where it is gone.
+   */
+  load(path: string, max: number): Promise<{ data: Uint8Array; stamp: Stamp; owner: PageOwner }>;
   /**
    * `data` in place of all a file had, or nothing changed (kernel/page-files.ts save()): only if it is still as `expect`
-   * says (ESTALE otherwise); 'new': made where nothing is (EEXIST otherwise); 'any': whatever file is there. What it is then.
+   * says (ESTALE otherwise); 'new': made where nothing is (EEXIST otherwise), with `owner`'s bits and owner where given;
+   * 'any': whatever file is there. What it is then, as the save left it.
    */
-  save(path: string, data: Uint8Array, expect: Stamp | 'new' | 'any'): Promise<Stamp>;
+  save(path: string, data: Uint8Array, expect: Stamp | 'new' | 'any', owner?: PageOwner): Promise<Stamp>;
   /** One piece (CHUNK at most): `how` 'new' makes the file (EEXIST where anything is there), 'append' adds to it. */
   write(path: string, data: Uint8Array, how: 'new' | 'append'): Promise<void>;
   /** EEXIST where anything is there; `parents`: those not there made on the way (0755), and none where it is a directory. `mode`: its permission bits (0755). */
@@ -100,7 +104,7 @@ export function boxFiles(call: DisplayCall, page = LIST_MAX): Files {
       }
     },
     load: (path, max) => files('load', path, { max }),
-    save: (path, data, expect) => files('save', path, data, expect === 'new' ? { create: true } : expect === 'any' ? { overwrite: true } : { expect }),
+    save: (path, data, expect, owner) => files('save', path, data, expect === 'new' ? { create: true, ...owner } : expect === 'any' ? { overwrite: true } : { expect }),
     write: (path, data, how) => files('write', path, data, how === 'new' ? { exclusive: true } : { append: true }),
     mkdir: (path, how) => files('mkdir', path, how && { recursive: how.parents, mode: how.mode }),
     rename: (from, to, how) => files('rename', from, to, { exclusive: true, ...how }),

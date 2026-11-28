@@ -75,10 +75,10 @@ class KernelFiles implements BoxFiles {
     this.k = k;
   }
 
-  stat(path: string): { dir: boolean; mode: number; size: number } | null {
+  stat(path: string): { dir: boolean; mode: number; size: number; dev: number; ino: number } | null {
     try {
       const st = this.k.vfs.stat(this.k.hostCtx, this.k.vfs.root, path, 0, null);
-      return { dir: (st.mode & A.S_IFMT) === A.S_IFDIR, mode: st.mode & 0o7777, size: st.size };
+      return { dir: (st.mode & A.S_IFMT) === A.S_IFDIR, mode: st.mode & 0o7777, size: st.size, dev: st.dev, ino: st.ino };
     } catch {
       return null;
     }

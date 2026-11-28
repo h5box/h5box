@@ -175,7 +175,7 @@ export type ToPage =
   | { type: 'places' }
   /** To a desktop: one of the box's limits took effect (box.onLimit's `kind`, of a limit of the box's). */
   | { type: 'limit'; kind: string }
-  /** To a desktop: notepad `window` was asked to close with changes not saved: it asks its user (FromPage close once answered). */
+  /** To a desktop: notepad `window` was asked to close: it asks its user first where it has changes not saved (FromPage close once it may go). */
   | { type: 'closing'; window: number };
 
 export type FromPage =
@@ -226,8 +226,8 @@ export type FromPage =
   | { type: 'keyboard'; window: number | null }
   /** File window `window` shows directory `path` now, titled `title` (the user went there): WindowInfo.path and title. */
   | { type: 'files'; window: number; path: string; title: string }
-  /** Notepad `window` is titled `title` now; `dirty`: it has changes not saved (closing it is to ask first). */
-  | { type: 'notepad'; window: number; title: string; dirty: boolean }
+  /** Notepad `window` is titled `title` now (marked where it has changes not saved). */
+  | { type: 'notepad'; window: number; title: string }
   /** Notepad `window` goes (its user said so, asked as it closed). */
   | { type: 'close'; window: number };
 

@@ -358,6 +358,7 @@ const NOTEPAD_WINDOW_ZH = {
   failed: '没能保存：{why}',
   unread: '读不出“{name}”：{why}',
   tooLarge: '有 {n} MB 以上，记事本存不下。',
+  noFolder: '它所在的文件夹已经不在了',
   whole: '这个位置的存储不能整份替换文件（保存到一半失败会留下半个文件），所以没有保存。',
 };
 
@@ -395,6 +396,7 @@ const NOTEPAD_WINDOW_EN: NotepadWindowWords = {
   failed: 'Could not save: {why}',
   unread: '“{name}” could not be read: {why}',
   tooLarge: 'More than {n} MB: Notepad cannot save it.',
+  noFolder: 'the folder it was in is gone',
   whole: 'The storage here cannot replace a file whole (a save failing halfway would leave half a file), so it was not saved.',
 };
 

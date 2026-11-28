@@ -592,8 +592,8 @@ interface PageWindow {
   files?: FilesContent;
   /** The desktop's task manager (docs/desktop.md 任务管理器). */
   tasks?: true;
-  /** The desktop's notepad (docs/desktop.md 记事本) on file `path`; `dirty`: it has changes not saved (closing it asks first). */
-  notepad?: { path: string; dirty: boolean };
+  /** The desktop's notepad (docs/desktop.md 记事本) on file `path` (closing it asks its page first). */
+  notepad?: { path: string };
   /** A web window's address in the box (WindowInfo.url); '' for a file window. */
   address: string;
   title: string;
@@ -2729,10 +2729,9 @@ export class Display implements ClientHost {
           this.refresh();
         }
       } else if (m.type === 'notepad') {
-        // A notepad's title (with the mark of changes not saved), and whether closing it is to ask first.
+        // A notepad's title (with the mark of changes not saved).
         const w = this.stack.find((x) => x.id === m.window);
         if (w && isPage(w) && w.notepad && typeof m.title === 'string') {
-          w.notepad.dirty = m.dirty === true;
           w.title = m.title.slice(0, MAX_TITLE);
           this.refresh();
         }
@@ -3111,16 +3110,23 @@ export class Display implements ClientHost {
     if (!this.screen?.desktop) throw new DisplayError(EOPNOTSUPP, "the notepad is the desktop's: the display is on no page with one (box.display.attach(el, { desktop: true }))");
     if (!filesPath(path)) throw new DisplayError(EINVAL, `openNotepad: not an absolute path in the box: ${String(path).slice(0, 80)}`);
     const file = plainPath(path);
-    const there = this.stack.find((w): w is PageWindow => isPage(w) && w.notepad?.path === file);
-    if (there) {
-      this.activate(there);
-      return there.id;
-    }
-    const st = this.host.boxFiles?.stat(file);
+    const notepads = this.stack.filter((w): w is PageWindow & { notepad: { path: string } } => isPage(w) && !!w.notepad);
+    const raise = (w: PageWindow): number => (this.activate(w), w.id);
+    const there = notepads.find((w) => w.notepad.path === file);
+    if (there) return raise(there);
+    const files = this.host.boxFiles;
+    const st = files?.stat(file);
     if (!st) throw new DisplayError(ENOENT, `openNotepad: no ${file}`);
     if (st.dir) throw new DisplayError(EISDIR, `openNotepad: ${file} is a directory`);
+    // The same file by another name (a link, a hard link): by what each window's name leads to now (one saved back where
+    // it was is another file then).
+    const same = st.ino === undefined ? undefined : notepads.find((w) => {
+      const o = files!.stat(w.notepad.path);
+      return o?.ino === st.ino && o!.dev === st.dev;
+    });
+    if (same) return raise(same);
     const name = typeof title === 'string' && title ? title : file.slice(file.lastIndexOf('/') + 1);
-    return this.openPage({ notepad: { path: file, dirty: false }, address: '', title: name }, 'openNotepad', NOTEPAD_WIDTH, NOTEPAD_HEIGHT, false);
+    return this.openPage({ notepad: { path: file }, address: '', title: name }, 'openNotepad', NOTEPAD_WIDTH, NOTEPAD_HEIGHT, false);
   }
 
   /** Whether the page's shell may ask for the box's processes and end them (display calls tasks, kill): a desktop is shown. */
@@ -3310,8 +3316,8 @@ export class Display implements ClientHost {
   close(id: number, options?: InputOptions): void {
     const agent = this.fromAgent(options);
     const w = this.window(id);
-    // A notepad with changes not saved asks its user first (ToPage closing); its page closes it (FromPage close).
-    if (isPage(w) && w.notepad?.dirty && this.screen?.desktop) this.screen.page.postMessage({ type: 'closing', window: w.id });
+    // A notepad: its page knows whether it has changes not saved, and asks its user first (ToPage closing); it closes it (FromPage close).
+    if (isPage(w) && w.notepad && this.screen?.desktop) this.screen.page.postMessage({ type: 'closing', window: w.id });
     else if (isPage(w)) this.closePage(w);
     else w.top.res.post('close');
     if (agent) this.agentDid([]);

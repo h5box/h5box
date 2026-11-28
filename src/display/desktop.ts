@@ -146,7 +146,7 @@ interface OwnWindow {
   layout(w: ScreenWindow, whole: boolean): void;
   focus(): void;
   detaching?(): void;
-  /** Asked to close with changes not saved (ToPage closing): a notepad's. */
+  /** Asked to close (ToPage closing): a notepad's, which asks its user first where it has changes not saved. */
   closing?(): void;
   remove(): void;
 }
@@ -750,7 +750,12 @@ export function createDesktop(h: DesktopHost): Desktop {
       else if (m.type === 'files') fs.dirs.changed(m.dirs);
       else if (m.type === 'places') fs.placesChanged();
       else if (m.type === 'limit') limitNotice(m.kind);
-      else if (m.type === 'closing') wins.get(m.window)?.closing?.();
+      else if (m.type === 'closing') {
+        // A notepad asks first where it has changes; one whose script is not there yet has none: it goes.
+        const w = wins.get(m.window);
+        if (w?.closing) w.closing();
+        else if (!w) h.send({ type: 'close', window: m.window });
+      }
       else if (m.type === 'launches') {
         launching = m.launches;
         markLaunching();

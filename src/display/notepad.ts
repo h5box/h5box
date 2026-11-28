@@ -8,6 +8,7 @@
 import { codeOf, dirOf, nameOf, type Stamp } from './files/client.ts';
 import { NOTEPAD_MAX } from './files/open.ts';
 import type { FileShell } from './files/shell.ts';
+import type { PageOwner } from '../kernel/page-files.ts';
 import { fill, notepadWindowWords, notepadWords } from './files/words.ts';
 import type { FromPage, ScreenWindow } from './screen.ts';
 
@@ -93,7 +94,7 @@ export function encode(text: string, eol: '\r\n' | '\n', encoding: Decoded['enco
 }
 
 const ENCODING_NAMES: Record<Decoded['encoding'], string> = { 'utf-8': 'UTF-8', 'utf-16le': 'UTF-16 LE', 'utf-16be': 'UTF-16 BE', gb18030: 'GB18030', 'windows-1252': 'Windows-1252' };
-const same = (a: Stamp, b: Stamp): boolean => a.type === b.type && a.size === b.size && a.ino === b.ino && a.changes === b.changes;
+const same = (a: Stamp, b: Stamp): boolean => a.type === b.type && a.size === b.size && a.dev === b.dev && a.ino === b.ino && a.changes === b.changes;
 
 export const NOTEPAD_STYLE = `
 .np { position: absolute; display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto; overflow: hidden; background: var(--f-bg); color: var(--f-fg); font: 13px/1.3 var(--f-font); }
@@ -193,6 +194,8 @@ export function createNotepad(h: NotepadHost): Notepad {
 
   /** What the file was as last read or saved: its stamp, how its bytes are its text, its endings; the text then (as the textarea has it). */
   let stamp: Stamp | null = null;
+  /** Its permission bits and owner as read: what it is made with again where it is gone. */
+  let owner: PageOwner | undefined;
   let decoded: Decoded | null = null;
   let eol: '\r\n' | '\n' = '\n';
   let saved = '';
@@ -214,7 +217,7 @@ export function createNotepad(h: NotepadHost): Notepad {
     const now = !ta.readOnly && ta.value !== saved;
     if (now === dirty) return;
     dirty = now;
-    h.send({ type: 'notepad', window: id, title: `${dirty ? '● ' : ''}${fill(words.title, { name })}`, dirty });
+    h.send({ type: 'notepad', window: id, title: `${dirty ? '● ' : ''}${fill(words.title, { name })}` });
   };
   /** Line and column of the caret. */
   let placing = 0;
@@ -230,11 +233,12 @@ export function createNotepad(h: NotepadHost): Notepad {
     });
   };
   /** The file as read (`got`): in the textarea, the caret kept where it can be. */
-  const take = (got: { data: Uint8Array; stamp: Stamp }): void => {
+  const take = (got: { data: Uint8Array; stamp: Stamp; owner: PageOwner }): void => {
     const d = decode(got.data, shell.lang);
     const ends = endingOf(endingsOf(d.text));
     const [from, to] = [ta.selectionStart, ta.selectionEnd];
     stamp = got.stamp;
+    owner = got.owner;
     decoded = d;
     eol = ends.eol;
     ta.value = d.text;
@@ -270,13 +274,14 @@ export function createNotepad(h: NotepadHost): Notepad {
     try {
       for (;;) {
         try {
-          stamp = await shell.files.save(path, data, expect);
+          stamp = await shell.files.save(path, data, expect, expect === 'new' ? owner : undefined);
           break;
         } catch (err) {
           const code = codeOf(err);
-          const question: 'stale' | 'gone' | null = code === 'ESTALE' || (code === 'EEXIST' && expect === 'new') ? 'stale' : code === 'ENOENT' ? 'gone' : null;
+          // Made anew where it was: ENOENT is its folder, gone too (not a question of the file).
+          const question: 'stale' | 'gone' | null = code === 'ESTALE' || (code === 'EEXIST' && expect === 'new') ? 'stale' : code === 'ENOENT' && expect !== 'new' ? 'gone' : null;
           if (!question) {
-            say(fill(words.failed, { why: why(err) }), true);
+            say(fill(words.failed, { why: code === 'ENOENT' ? words.noFolder : why(err) }), true);
             return false;
           }
           asking = true;
@@ -307,7 +312,7 @@ export function createNotepad(h: NotepadHost): Notepad {
   // The file changed in the box (its directory's word, ToPage files): read again where nothing here is unsaved; else only said.
   const check = async (): Promise<void> => {
     if (saving || asking || !stamp) return;
-    let got: { data: Uint8Array; stamp: Stamp };
+    let got: { data: Uint8Array; stamp: Stamp; owner: PageOwner };
     try {
       got = await shell.files.load(path, NOTEPAD_MAX);
     } catch (err) {
