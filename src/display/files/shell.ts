@@ -88,6 +88,8 @@ export interface FileShell {
   menu(items: MenuItem[], at: { x: number; y: number }, back?: HTMLElement): void;
   /** Asks, over everything: resolves true for `yes` (the button's word), false otherwise. */
   confirm(text: string, detail: string, yes: string): Promise<boolean>;
+  /** A word of the desktop's (its toast). */
+  say(text: string): void;
   /** Says why something did not work (a failure of the box's files, in the desktop's words where it has them). */
   fail(err: unknown): void;
   /** What a failure's code means here, in the desktop's words; '' where it has none. */
@@ -719,6 +721,7 @@ export function createFileShell(h: FileShellHost): FileShell {
     openWindow: (path) => void (h.call('openFiles', ...(path === undefined ? [] : [path])) as Promise<number>).catch(fail),
     menu,
     confirm,
+    say: (text) => h.say(text),
     fail,
     why,
     drag,

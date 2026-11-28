@@ -293,18 +293,20 @@ describe("the desktop's files: the listings the views share (files/model.ts)", (
     assert.deepEqual(items.map((i) => i.name)[0], 'b10.txt', 'what was given is as it was');
   });
 
-  it('reads a directory once for all the views that show it, again when it changed, one reading at a time; tells the display what is shown', async () => {
+  it('reads a directory once for all the views that show it, again when it changed, one reading at a time; tells the display what is shown, before it is first read', async () => {
     const { files, nodes } = memFiles({ '/a': null, '/a/x.txt': 'x', '/b': null });
     let lists = 0;
     const list = files.list;
     let gate: Promise<void> | null = null;
+    const order: string[] = [];
     files.list = async (p) => {
       lists++;
+      order.push(`list ${p}`);
       await gate;
       return list(p);
     };
     const watched: string[][] = [];
-    const dirs = new Dirs(files, (d) => watched.push(d));
+    const dirs = new Dirs(files, (d) => (order.push(`watch ${d}`), watched.push(d)));
     const seen: [string, string, number][] = [];
     const view = (tag: string) => (l: Listing): void => void seen.push([tag, l.state, l.entries.length]);
     const off1 = dirs.watch('/a', view('one'));
@@ -312,6 +314,9 @@ describe("the desktop's files: the listings the views share (files/model.ts)", (
     assert.deepEqual(seen.splice(0), [['one', 'loading', 0], ['two', 'loading', 0]], 'what is there at once');
     await tick();
     assert.deepEqual([lists, seen.splice(0), watched.splice(0)], [1, [['one', 'ready', 1], ['two', 'ready', 1]], [['/a']]]);
+    // The display watches the directory before it is read: a change between the two is not missed (in a frame the two
+    // calls are further apart, and a window was seen not to show what a program had just renamed).
+    assert.deepEqual(order.splice(0), ['watch /a', 'list /a']);
     assert.deepEqual([dirs.get('/a')?.dev, dirs.devOf('/a'), dirs.devOf('/a/x.txt'), dirs.devOf('/elsewhere')], [1, 1, 1, undefined]);
     // A third view later: what was read, at once.
     const off3 = dirs.watch('/a', view('three'));
@@ -336,11 +341,12 @@ describe("the desktop's files: the listings the views share (files/model.ts)", (
     dirs.changed(['/a']);
     await tick();
     assert.deepEqual([dirs.get('/a')?.state, dirs.get('/a')?.code], ['error', 'ENOENT']);
+    order.length = 0;
     dirs.watch('/b', () => {});
     off1();
     off2();
     await tick();
-    assert.deepEqual(watched.splice(0), [['/a', '/b']]);
+    assert.deepEqual([watched.splice(0), order.slice(0, 2)], [[['/a', '/b']], ['watch /a,/b', 'list /b']]);
     off3();
     off3();
     await tick();

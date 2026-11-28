@@ -1079,6 +1079,21 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await p.evaluate(() => window.box.remove('/root/Desktop/folder', { recursive: true }));
     s = await shows(p, frame, 'its directory removed: the one above', (x) => x.windows[0].crumbs.at(-1).text === 'Desktop' && !row(x, 'folder') && !icon(x, 'folder'), 5000);
     await until(p, 'the display has it', async () => (await windows(p)).find((x) => x.id === fid).path === '/root/Desktop');
+    // A directory above the one it shows is renamed (found in review: the window stayed on the path that led nowhere):
+    // it shows the nearest directory above that is still there, and says so.
+    await p.evaluate(() => window.box.exec('mkdir -p /root/Desktop/up/mid/low'));
+    s = await shows(p, frame, 'made', (x) => row(x, 'up'));
+    for (const [name, holds] of [['up', 'mid'], ['mid', 'low'], ['low', null]]) {
+      await dbl(p, row(s, name));
+      s = await shows(p, frame, `in ${name}`, (x) => x.windows[0].crumbs.at(-1).text === name && (holds === null || row(x, holds)));
+    }
+    await p.evaluate(() => window.box.exec('mv /root/Desktop/up/mid /root/Desktop/up/renamed'));
+    s = await shows(p, frame, 'the nearest directory above that is there', (x) => x.windows[0].crumbs.at(-1).text === 'up' && row(x, 'renamed') && x.toast, 5000);
+    assert.equal(s.toast, '“low” is no longer where it was: this is “up”, above it.');
+    await click(p, s.toastAt);
+    await click(p, s.windows[0].side.find((b) => b.name === 'Desktop'));
+    await p.evaluate(() => window.box.exec('rm -r /root/Desktop/up'));
+    s = await shows(p, frame, 'the window on ~/Desktop again', (x) => x.windows[0].crumbs.at(-1).text === 'Desktop' && !row(x, 'up') && !x.toast);
     // The storage unmounted: its place goes from both.
     await p.evaluate(() => window.box.unmount('/mnt/usb'));
     s = await shows(p, frame, 'the place gone', (x) => !icon(x, 'usb') && !x.windows[0].side.some((b) => b.name === 'usb'), 5000);

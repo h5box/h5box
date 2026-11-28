@@ -107,6 +107,7 @@ const EN: FileWords = {
 const WINDOW_ZH = {
   close: '关闭',
   empty: '此文件夹为空。',
+  gone: '“{name}”已经不在原处：这里是它上面的“{dir}”。',
   computer: '此电脑',
   create: '新建',
   sort: '排序',
@@ -143,6 +144,7 @@ export type WindowWords = typeof WINDOW_ZH;
 const WINDOW_EN: WindowWords = {
   close: 'Close',
   empty: 'This folder is empty.',
+  gone: '“{name}” is no longer where it was: this is “{dir}”, above it.',
   computer: 'This PC',
   create: 'New',
   sort: 'Sort',

@@ -9,6 +9,7 @@ import * as A from '../shared/abi.ts';
 import { E, KError } from '../shared/errno.ts';
 import { ExtFs } from './fs/extfs.ts';
 import type { File } from './fs/file.ts';
+import type { Inode } from './fs/inode.ts';
 import { addSeals, createMemfd } from './fs/memfd.ts';
 import type { Gpu } from './gpu.ts';
 import { InotifyGroup } from './inotify.ts';
@@ -145,31 +146,48 @@ class KernelFiles implements BoxFiles {
     };
   }
 
-  /** The directory's names, their files written, their attributes; where it is not there, the nearest directory above it that is (it may be made). */
+  /**
+   * The directory's names, their files written, their attributes; where it is not there, the nearest directory above it
+   * that is (it may be made). And where its path leads: a name that comes, goes or is renamed in a directory above it
+   * may be one the path goes by (a parent renamed, a link put in its place), after which the path leads elsewhere, or
+   * nowhere.
+   */
   watchDir(path: string, changed: () => void): () => void {
     const vfs = this.k.vfs;
-    const group = new InotifyGroup();
-    const names = A.IN_CREATE | A.IN_DELETE | A.IN_MOVED_FROM | A.IN_MOVED_TO | A.IN_DELETE_SELF | A.IN_MOVE_SELF;
-    for (let p = path; p; p = p.slice(0, p.lastIndexOf('/'))) {
+    const at = (p: string): Inode | null => {
       try {
         const inode = vfs.resolveInode(this.k.hostCtx, vfs.root, p, true, null);
-        if (inode.isDir) group.addWatch(inode, p === path ? names | A.IN_CLOSE_WRITE | A.IN_MODIFY | A.IN_ATTRIB : names);
-        break;
+        return inode.isDir ? inode : null;
       } catch {
-        // Not there: the one above.
+        return null;
       }
+    };
+    const names = A.IN_CREATE | A.IN_DELETE | A.IN_MOVED_FROM | A.IN_MOVED_TO | A.IN_DELETE_SELF | A.IN_MOVE_SELF;
+    const own = new InotifyGroup();
+    const above = new InotifyGroup();
+    const here = at(path);
+    let first = true;
+    for (let p = path; ; p = p.slice(0, p.lastIndexOf('/')) || '/') {
+      const inode = p === path ? here : at(p);
+      if (inode) (first ? own : above).addWatch(inode, p === path ? names | A.IN_CLOSE_WRITE | A.IN_MODIFY | A.IN_ATTRIB : names);
+      first &&= !inode;
+      if (p === '/') break;
     }
     let stopped = false;
-    group.readWait.add({
-      wake: () => {
-        if (stopped) return;
-        if (group.pending) group.read(group.pendingBytes);
-        changed();
-      },
-    });
+    const hear = (group: InotifyGroup, tell: () => void): void =>
+      void group.readWait.add({
+        wake: () => {
+          if (stopped) return;
+          if (group.pending) group.read(group.pendingBytes);
+          tell();
+        },
+      });
+    hear(own, changed);
+    hear(above, () => at(path) !== here && changed());
     return () => {
       stopped = true;
-      group.close();
+      own.close();
+      above.close();
     };
   }
 

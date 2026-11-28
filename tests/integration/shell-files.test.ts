@@ -156,6 +156,24 @@ describe("the desktop's files (display calls files, places, watchFiles, openFile
       await new Promise((r) => setTimeout(r, 300));
       void box.exec('echo y > /root/later/again.txt');
       await next('/root/later', 'a file in the directory made again');
+      // Where its path leads changes with nothing changing in it (found in review: a window stayed on a directory whose
+      // parent had been renamed): a directory above it renamed, one put back under the name, a link put in its place;
+      // what changes beside the path, in the directories above, is none of it.
+      await box.exec('mkdir -p /root/up/mid/shown /root/up/other');
+      await call('watchFiles', ['/root/later', '/root/up/mid/shown']);
+      await new Promise((r) => setTimeout(r, 150));
+      void box.exec('mv /root/up/mid /root/up/moved');
+      await next('/root/up/mid/shown', 'a directory above it renamed');
+      void box.exec('mkdir -p /root/up/mid/shown');
+      await next('/root/up/mid/shown', 'made again under the name');
+      void box.exec('rm -r /root/up/mid && ln -s moved /root/up/mid');
+      await next('/root/up/mid/shown', 'a link put where the directory above it was');
+      void box.exec('touch /root/up/moved/shown/through-the-link');
+      await next('/root/up/mid/shown', 'what comes in the directory the path now leads to');
+      const quiet = told().length;
+      await box.exec('touch /root/up/beside && mkdir /root/up/other/x && rm -r /root/up/other && touch /root/in-home');
+      await new Promise((r) => setTimeout(r, 300));
+      assert.deepEqual(told().slice(quiet), [], 'changes beside the path are not its own');
       // The mounts: also once the applications were read again meanwhile (a launcher put on the desktop), whose watch
       // hears of the mounts too (the two once took turns at the one place the VFS tells: the later reading dropped this).
       await box.writeFile('/root/Desktop/extra.desktop', '[Desktop Entry]\nType=Application\nName=Extra\nExec=/bin/true\n');
@@ -166,7 +184,7 @@ describe("the desktop's files (display calls files, places, watchFiles, openFile
       assert.ok(((await call('places')) as FilePlace[]).some((p) => p.path === '/mnt/blobs' && p.readOnly));
       await box.unmount('/mnt/blobs');
       // No longer shown: no longer told.
-      await call('watchFiles', ['/root/later']);
+      await call('watchFiles', ['/root/later', '/root/up/mid/shown']);
       toPage.length = 0;
       await box.exec('echo z > /root/Desktop/unseen.txt');
       await new Promise((r) => setTimeout(r, 300));

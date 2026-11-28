@@ -184,6 +184,8 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
   let sort: Sort = { key: 'name', desc: false };
   let hidden = false;
   let query = '';
+  /** The directory it showed that went from under it, by name, until it has said so. */
+  let lost: string | null = null;
   const time = new Intl.DateTimeFormat(shell.lang, { dateStyle: 'short', timeStyle: 'short' });
 
   // --- back, forward, up, the address, the search ---
@@ -441,10 +443,16 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
   const render = (): void => {
     const l = listing;
     if (!l) return;
-    // A directory that is no more (removed, renamed elsewhere): the nearest one above it that is (once this listing is told).
+    // A directory that is no more (removed, renamed, or one above it was): the nearest one above it that is (once this
+    // listing is told), and a word of it.
     if (l.state === 'error' && (l.code === 'ENOENT' || l.code === 'ENOTDIR') && path !== '/') {
       const gone = path;
+      lost ??= shell.name(gone);
       return queueMicrotask(() => path === gone && go(dirOf(gone), true));
+    }
+    if (lost !== null && l.state === 'ready') {
+      shell.say(fill(own.gone, { name: lost, dir: shell.name(path) }));
+      lost = null;
     }
     let items = shell.items(l, hidden);
     if (query) items = items.filter((i) => i.name.toLowerCase().includes(query));
@@ -479,6 +487,7 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
     if (to === path && stop) return view.act('refresh');
     if (replace && here >= 0) history[here] = to;
     else {
+      lost = null;
       history.splice(here + 1);
       here = history.push(to) - 1;
     }

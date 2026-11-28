@@ -94,6 +94,7 @@ export class Dirs {
   private readonly watchSet: (dirs: string[]) => void;
   private readonly shown = new Map<string, { listing: Listing; views: Set<(l: Listing) => void>; reading: boolean; again: boolean }>();
   private telling = false;
+  private told = '';
 
   constructor(files: Files, watchSet: (dirs: string[]) => void) {
     this.files = files;
@@ -113,7 +114,9 @@ export class Dirs {
     let d = this.shown.get(path);
     if (!d) {
       this.shown.set(path, (d = { listing: { path, entries: [], state: 'loading', truncated: false, dev: -1 }, views: new Set(), reading: false, again: false }));
-      this.tell();
+      // Watched before it is first read: what changes between the two is heard of (read first, a change made before the
+      // watch began never would be, and the listing would stay as it was read).
+      this.say();
       void this.refresh(path);
     }
     d.views.add(changed);
@@ -126,13 +129,22 @@ export class Dirs {
     };
   }
 
-  /** The directories shown, to the display, once for the changes of one task. */
+  /** The directories shown, to the display, where they are not those it was last told. */
+  private say(): void {
+    const dirs = [...this.shown.keys()];
+    const now = dirs.join('\0');
+    if (now === this.told) return;
+    this.told = now;
+    this.watchSet(dirs);
+  }
+
+  /** The same, once for those that go in one task. */
   private tell(): void {
     if (this.telling) return;
     this.telling = true;
     queueMicrotask(() => {
       this.telling = false;
-      this.watchSet([...this.shown.keys()]);
+      this.say();
     });
   }
 
