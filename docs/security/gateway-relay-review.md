@@ -6,9 +6,34 @@
 
 **核实程度**：
 - 「已核实（运行）」：用附录里的脚本在本机跑过，结果写在条目里（只用到仓库里不依赖 npm 包的模块）。
-- 「已核实（代码）」：逐行读代码确认，附录给了单元测试草稿；需要 `ws`、`wisp-js` 的运行复现**待统筹验证**
+- 「已核实（代码）」：逐行读代码确认，附录给了单元测试草稿；需要 `ws`、`wisp-js` 的运行复现**复核见文首表**
   （本次环境没有装项目依赖）。
 - 「疑似」：利用条件取决于部署网络，没能验证。
+
+## 复核与现状（11-28）
+
+文中的结论与“位置”是审查时（`bdd1aed`）的；下表是对 `main` 复核的结论（脚本在容器里从源码起网关、中继，随手编的令牌，
+不碰线上）与现状。已修的以修复提交为准；没修的给出现在的位置。v0.6.0（`099a60e`）里这些都还在，修复在它之后，进下一个版本。
+
+| # | 定级（原→复核） | 复核 | 现状 |
+| --- | --- | --- | --- |
+| N1（新） | —→高 | 成立：持令牌的客户端发一帧保留操作码 3 的 6 字节报文，网关进程以未处理的 `error` 退出，所有人断网 | 已修 `1153f86`：接住错误，以 1002 关这一条 |
+| G1 | 高→高 | 成立：一个流上 10 条各 99 MiB 的 DATA 全收下，rss 1.3 GiB，流不被关 | 已修 `1153f86`：单条消息至多 `5 + 65535` 字节，超了 1009 |
+| R1 | 高→高 | 成立（端到端）：页面回 `CONTINUE(id, 2³²−1)` 后不读，访客上传的 1 GiB 全被中继收下 | 已修 `2eeea22`：额度超出或没用完又给即断开；积压过 512 KiB 停读访客 |
+| X1 | 中→中 | 部分成立：“不带 Origin 只要令牌”“box 能拿令牌直连”文档已有，没写“前端里的令牌等于公开” | 只写文档（architecture.md 网关、中继两节；status.md 已知限制）；签名的短期令牌要拿主意 |
+| G2 | 中→中 | 成立：`maxStreams` 64 时 2000 个解析同时在途 | 已修 `e555ce9`：TCP 也先查流数 |
+| G3 | 中→中 | 成立，不用令牌：一个地址 3000 条半个请求头的连接全留着 | 已修 `e0cda4e`：`maxPending`、`maxPendingPerClient`、`headTimeoutMs` |
+| R2 | 中→中 | 成立，不用令牌：800 条半头连接后页面连控制端点得 `socket hang up` | 已修 `e0cda4e`：未路由的另计、按地址限、不占分享的名额 |
+| G4 | 低→低 | 成立：8 条不读的 WebSocket 让网关多占 291 MiB | 已修 `2fc8d9a`：每条 2 MiB |
+| P1 | 低→低 | 成立（策略层；可利用要网络里有 SIIT 转换器） | 已修 `5accbf1` |
+| G5 | 低→低 | 成立：命令行默认 info 级，记下每条流的目的主机与端口 | 未修：默认级别等用户定；现在 `gateway/main.ts:111`，`--quiet` 降到 warn（被拒与失败的仍记主机名）；文档已写 |
+| C1 | 低→低 | 成立：同一 /64 的三个地址各算一个客户端 | 已修 `09f1137`：IPv6 按 /64 计 |
+| I1 | 信息 | 成立（读代码） | 已修 `29d0e1a` |
+| I2 | 信息 | 成立：带子协议的客户端首包是 INFO（v2） | 已修 `edc904a`：固定 v1（内核与演示页只用 v1） |
+| I3 | 信息 | lockfile 里 ws 8.23.0、wisp-js 0.5.3、bufferutil 4.2.0、commander 15.1.0 属实；`npm audit` 复核时没跑（不向外发请求） | — |
+
+附录里的单元测试草稿已由各修复提交里的测试代替（`tests/unit/gateway.test.ts`、`relay.test.ts`、`tunnel.test.ts`、`guard.test.ts`、
+`netpolicy.test.ts`），附录只留作当时的记录。
 
 ## 总览
 
@@ -54,7 +79,7 @@
   所以合规客户端永远不需要大消息。
 - **修法**：`new WebSocketServer({ noServer: true, perMessageDeflate: false, maxPayload: 5 + 64 * 1024 })`
   （取内核实际包上限加余量）；可另在 `put_data` 包装里拒绝超过上限的 DATA。加单元测试：发 1 MiB 消息应得到 1009 关闭。
-- **待统筹验证**：附录 A.1。
+- **复核**（见文首表）：附录 A.1。
 
 ### R1 [高] 中继接受页面给的任意额度
 
@@ -101,7 +126,7 @@
 - **修法**：在 `GatewayConnection.create_stream` 里对 TCP 也先查 `Object.keys(this.streams).length >= maxStreams`
   （与 UDP 一致），在交给库之前拒绝；默认改用 `dns.Resolver`（c-ares，不占线程池）并设超时，或给全进程的并发解析数
   设上限；同名查询合并。`--allow-host` 打开时这个面基本消失（名字在解析前就被拒），文档可以把它列为缓解。
-- **待统筹验证**：附录 A.2。
+- **复核**（见文首表）：附录 A.2。
 
 ### G3 [中] 网关升级前的连接没有上限（未认证）
 
@@ -123,7 +148,7 @@
 - **修法**：未路由连接按地址设上限（比如 16，可配置）；给控制端点预留名额（页面连接在读头阶段不和访客抢同一个
   总数，或者 `server.maxConnections` 外再留 `maxClients` 的余量给已知的控制 Host）；被拒的连接立即 `destroy`
   而不是逗留（或逗留也计入每地址上限）。
-- **待统筹验证**：附录 A.4。
+- **复核**（见文首表）：附录 A.4。
 
 ### G4 [低] 下行方向每条 WebSocket 由库缓冲到 32 MiB
 
@@ -197,7 +222,7 @@
 
 ## 附录：复现
 
-### A.1 G1（待统筹验证）
+### A.1 G1（复核见文首表）
 
 放进新文件运行（不改已有测试），沿用 `tests/unit/gateway.test.ts` 的 `Client`：
 
@@ -216,7 +241,7 @@ it('refuses a WebSocket message larger than one DATA can be', async () => {
 内存复现：连一个 `net.createServer((s) => s.pause())` 的本机服务器，在一个流上发 128 个 8 MiB 的 DATA，
 观察 `process.memoryUsage().arrayBuffers` 增长约 1 GiB 而流不被关闭。
 
-### A.2 G2（待统筹验证）
+### A.2 G2（复核见文首表）
 
 ```ts
 it('does not resolve names for streams over the limit', async () => {
@@ -255,10 +280,10 @@ console.log('after CONTINUE(2^32-1): DATA sent =', dataPackets, `${(bytes / 2 **
 ```
 
 11-27 实测输出：`honest credit: DATA sent = 16`，`after CONTINUE(2^32-1): DATA sent = 2001 (63 MiB …)`。
-端到端版本（待统筹验证）：真中继 + 一个原始页面客户端（注册分享、对访客流回 `CONTINUE(id, 0xFFFFFFFF)`、然后
+端到端版本（复核见文首表）：真中继 + 一个原始页面客户端（注册分享、对访客流回 `CONTINUE(id, 0xFFFFFFFF)`、然后
 `ws._socket.pause()`），访客上传 64 MiB：现状下上传会全部写完（中继全收下），修好后应停在约 512 KiB 加内核缓冲。
 
-### A.4 R2（待统筹验证）
+### A.4 R2（复核见文首表）
 
 ```ts
 it('keeps pages able to connect while one address holds unrouted connections', async () => {

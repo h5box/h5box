@@ -2,20 +2,38 @@
 
 > 审查对象：`main` 的 e0b9088（文件管理器应用包与页面的 `files` 接口合入之后）。只读审查，没改被审的代码。
 > 依据的设计：[app-packages.md](../app-packages.md)“安全”“第 5 步怎样做的”，[desktop.md](../desktop.md)“网页窗口”，[local-dir.md](../local-dir.md)。
-> 复现：附录 A 的 `repro/node-checks.ts` 在 Node 下跑（不要镜像、不要浏览器）；附录 B 是要浏览器的，**待统筹验证**。
+> 复现：附录 A 的脚本当时在 Node 下跑（11-28 删了，见文首表）；附录 B 是要浏览器的，复核见文首表。
+
+## 复核与现状（11-28）
+
+文中的结论与“位置”是审查时（`e0b9088`）的；下表是对 `main` 复核的结论与现状，没修的给出现在的位置。v0.6.0（`099a60e`）里这些
+都还在（F4、F5 与 `open` 以 root 读在 v0.5.0 就有，其余随文件应用与 `files` 接口而来），修复在它之后。附录 A 的脚本照旧代码
+复演，修复之后已不能说明现状，删了；各修复带了回归测试。
+
+| # | 定级（原→复核） | 复核 | 现状 |
+| --- | --- | --- | --- |
+| F1 | 中→低 | 成立。Node 复现：uid 1000 读不到的 0600 文件，页面的 `files` 读得到。Chromium 里验了机制（假页面，不是 h5box）：同源兄弟框架把 A 导航成自己的页后，A 发出的消息 `source` 仍是 A 的 `contentWindow`，也能直接调 A 的函数。降级：默认盒里的程序本来就是 root，多出来的是审计记成 pid 0、躲开命令级上限 | 未修（分源已定往后放，不做短期收窄）；现在 `src/display/webwin.ts:90`、`:295-300`，`src/display/display.ts:3011`，`src/kernel/display.ts:385`；status.md 已知限制 |
+| F2 | 中→低 | 代码核实（同 F1 的降级）；Firefox、WebKit 浏览器里没验 | 未修，同 F1；`src/api/link.ts:190`、`:196`，`src/kernel/frame-gate.ts:26`，`src/kernel/service.ts:1094` |
+| F3 | 低→低 | 成立，Chromium 153 里验了：sandbox 带 `allow-downloads` 时嵌套的同源页面不经手势就下载；Firefox、WebKit 没验 | 产品决定（11-27），已列为已知限制；`src/api/frame.ts:63` |
+| F4 | 低→低 | 成立（Node 复现） | 已修 `1fe6aa0`：`unmountFiles` 用 `pageCred()` |
+| F5 | 低→低 | 成立：预检之后、建目录之前换成链接，挂载点建在用户磁盘上 | 已修 `1fe6aa0`：拖入的挂载点由 `pageCred()` 建 |
+| F6 | 低→中 | 成立。自然触发：被复制的文件夹里有还没读过的子目录时几个文件就失败；没有 FileSystemObserver 时复制超过约 1 秒也会 | 已修 `fb291df`（每一步单独重跑） |
+| F7 | 提示 | 成立 | 已修 `1af9420` |
+| F8 | 提示 | 代码核实；`blob:` 文档是否继承 Portal 的 CSP 浏览器里没验 | 只写文档（app-packages.md“安全”）；`src/portal/app-stub.ts:16`，`src/portal/routing.ts:43` |
+| F9 | 提示 | 代码核实 | 未修：分批就要在两批之间让出，删除就不再是“先查完、再一次改完”，碰上 Restart 时要另想重跑的语义；盒里的程序本来也能让盒变慢。`src/kernel/page-files.ts:243` |
 
 ## 先说结论
 
 | # | 标题 | 严重度 | 核实 |
 | --- | --- | --- | --- |
-| F1 | Link 页面、端口预览经同源的包窗口拿到 `files`（root 身份、审计 pid 0） | 中 | 代码核实；浏览器复现待统筹验证 |
-| F2 | Firefox、WebKit 里任何盒里页面经 frame 文档 `launch` + `files`、`open`：以 root 读写，不看给页面的程序是哪个 uid | 中 | 代码核实；文档已记“够得着”，没记“以 root”；待统筹验证 |
-| F3 | frame 默认 `allow-downloads` 放行的是盒里所有页面，不只是包 | 低 | 代码核实；要不要用户手势待统筹验证 |
+| F1 | Link 页面、端口预览经同源的包窗口拿到 `files`（root 身份、审计 pid 0） | 中 | 代码核实；浏览器复现复核见文首表 |
+| F2 | Firefox、WebKit 里任何盒里页面经 frame 文档 `launch` + `files`、`open`：以 root 读写，不看给页面的程序是哪个 uid | 中 | 代码核实；文档已记“够得着”，没记“以 root”；复核见文首表 |
+| F3 | frame 默认 `allow-downloads` 放行的是盒里所有页面，不只是包 | 低 | 代码核实；要不要用户手势复核见文首表 |
 | F4 | 拖入卸载时 `unmountFiles()` 用 `hostCred` 按路径 `rmdir`：经符号链接删掉要授予的挂载里（用户磁盘上）的空目录 | 低 | Node 复现 |
 | F5 | 拖入建挂载点的路径预检（`needsGrant`）与建目录之间的竞态 | 低 | **已知**，没深挖；F4 是同一处的卸载一侧 |
 | F6 | `files.copy` 不经得起 Restart：拷进用户目录超过 1 秒就半途 `EEXIST`，留下一半 | 低（完整性） | Node 复现 |
 | F7 | `files.mkdir` 带 `recursive` 时按字面去 `..`，与不带时建在不同的地方 | 提示 | Node 复现 |
-| F8 | 几处“看着像门其实不是门”的：子框架的 `EOPNOTSUPP`、`blob:` 导航、Portal CSP | 提示 | 代码核实；CSP 继承待统筹验证 |
+| F8 | 几处“看着像门其实不是门”的：子框架的 `EOPNOTSUPP`、`blob:` 导航、Portal CSP | 提示 | 代码核实；CSP 继承复核见文首表 |
 | F9 | `files.remove` 对大树同步走一遍，期间内核不处理别的调用 | 提示 | 代码核实 |
 
 严重度按项目自己的威胁模型定：**盒里的页面至多有盒里一个程序的权限**（用户 11-24 定），多出来的算洞。要授予的挂载（`pageCred()` 不持有授予）在所有写路径上都守住了，没找到经页面改动要授予的挂载内容的路（F4 只删得掉空目录，且不经页面）。
@@ -43,7 +61,7 @@
 
 ## 发现
 
-### F1 Link 页面、端口预览经同源的包窗口拿到 `files`（中，代码核实，浏览器待统筹验证）
+### F1 Link 页面、端口预览经同源的包窗口拿到 `files`（中，代码核实，浏览器复核见文首表）
 
 **位置**
 - `src/display/webwin.ts:90`：`takeAppCall` 判包用的是 `isPackage(w.url)`，`w.url` 来自 `webwin.ts:301` 的窗口记录（`w.web.url`，窗口开时的地址），不是发消息的文档现在的地址。
@@ -87,7 +105,7 @@
 - `open` 若只为 Portal 读大文件流（`packageFile` 的 `file`）与截图用，可以让 frame 通道的 `open` 只认显示刚刚交给它的路径（一次性的票），不再收任意路径。
 - `files` 经 frame 通道时，内核无法分辨是屏幕还是冒充屏幕的页面：只有分源能根治（同上）。
 
-### F3 frame 默认 `allow-downloads` 放行的是盒里所有页面（低，代码核实，待统筹验证）
+### F3 frame 默认 `allow-downloads` 放行的是盒里所有页面（低，代码核实，复核见文首表）
 
 **位置**：`src/api/frame.ts:63`（frame 的 iframe 的 `sandbox`）。
 
@@ -112,7 +130,7 @@
 
 ### F5 拖入建挂载点的路径预检竞态（低，已知）
 
-`src/kernel/display.ts:34`（`needsGrant`，只给 `mountFiles` 用）与 `mountStorage` 实际建目录之间可以被换成符号链接，结果是在要授予的挂载里建出一个空目录（再挂上拖入的文件，盒里看得到，宿主上只多一个空目录）。按统筹的说明标为已知，没深挖；没发现比“一个空目录”更大的影响。修法与 F4 同：建目录用 `pageCred()`，或由 VFS 带 cred 建（`mountStorage` 接受一个 cred）。
+`src/kernel/display.ts:34`（`needsGrant`，只给 `mountFiles` 用）与 `mountStorage` 实际建目录之间可以被换成符号链接，结果是在要授予的挂载里建出一个空目录（再挂上拖入的文件，盒里看得到，宿主上只多一个空目录）。按委托方的说明标为已知，没深挖；没发现比“一个空目录”更大的影响。修法与 F4 同：建目录用 `pageCred()`，或由 VFS 带 cred 建（`mountStorage` 接受一个 cred）。
 
 ### F6 `files.copy` 不经得起 Restart（低，完整性，Node 复现）
 
@@ -133,7 +151,7 @@
 ### F8 看着像门、其实不是门的几处（提示）
 
 - **子框架的 `EOPNOTSUPP`**（`src/portal/app-stub.ts:13-19`、`:33`）：包页面里同源的子框架可以直接调 `parent.h5box.files`（那是父文档的函数，`postMessage` 的来源就是父窗口），垫片的拒绝只挡“照着接口调”的。不是洞（包本身就有），建议文档别把它写成限制。
-- **`blob:` 导航**（`src/portal/routing.ts:43`）：`own()` 不再把 `blob:` 当本服务器的地址，页面可以把自己的 iframe 导航到它造的 `blob:` 文档。窗口身份不变（同 F1，包窗口里的 `blob:` 文档仍答 `files`，不多给什么）。`blob:` 文档不经 SW，没有垫片；按规范它继承发起者的 CSP，三家是否都继承了嵌入方追加的 Portal CSP **待统筹验证**。Portal CSP 本就不是边界（页面能重新注册 SW，文档已记），所以只是提示。
+- **`blob:` 导航**（`src/portal/routing.ts:43`）：`own()` 不再把 `blob:` 当本服务器的地址，页面可以把自己的 iframe 导航到它造的 `blob:` 文档。窗口身份不变（同 F1，包窗口里的 `blob:` 文档仍答 `files`，不多给什么）。`blob:` 文档不经 SW，没有垫片；按规范它继承发起者的 CSP，三家是否都继承了嵌入方追加的 Portal CSP 复核见文首表。Portal CSP 本就不是边界（页面能重新注册 SW，文档已记），所以只是提示。
 - **frame 通道的 `open`**：`args[1] !== O_RDONLY` 是严格相等，`O_RDONLY | O_TRUNC` 之类都被拒，这条是好的。
 
 ### F9 `files.remove` 对大树同步走一遍（提示）
@@ -153,7 +171,7 @@
 
 ## 附录 A：Node 复现
 
-`docs/security/repro/node-checks.ts`（不改已有测试；不在测试计划里）。跑法：
+当时的 `docs/security/repro/node-checks.ts`（11-28 删了：它照旧代码复演，修复之后不再说明现状；F4、F5、F6、F7 由修复提交里的回归测试守着）。当时的跑法：
 
 ```sh
 npm ci && node docs/security/repro/node-checks.ts
@@ -172,7 +190,7 @@ node --import ./docs/security/repro/stub-picomatch.mjs docs/security/repro/node-
 复现了：F6：拷进用户目录超过 1 秒时 copy 半途 EEXIST，留下一半
 ```
 
-## 附录 B：要浏览器的（待统筹验证）
+## 附录 B：要浏览器的（复核见文首表）
 
 **B1（F1）**，frame 模式与页面模式（`web.links` 放行）各一次，三家浏览器：
 
