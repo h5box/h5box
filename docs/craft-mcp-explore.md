@@ -2,17 +2,27 @@
 
 > 2026-11-28 探索交付（不改产品代码、不进程序包）。核对仓库钉住版本与上游最新 `main`，使用 v0.6.0 程序包在 h5box 内实测并同原生 Linux 版对照；原型脚本在 [`prototypes/craft-mcp/`](../prototypes/craft-mcp/README.md)。
 
+> **11-28 复核**（另一人独立重跑与抽查，改动随文标“复核”）：
+> - 重跑 `probe.mjs`、`bridge-demo.mjs`（v0.6.0 程序包，Node 22 宿主，4 vCPU）：功能、工具数（18/22，无界面 14/21）、
+>   各类拒绝与错误的原话、`-32602` 与 `isError` 的分别全部一致；耗时同一量级（本机更快，见 2.3 的复核行）。
+> - 新增 `overwrite-connect.mjs` 重现 3.2 的双会话覆盖与 2.2 的 `--connect`（对模拟服务器），原报告的这两条原型里没有脚本；
+>   `bridge-demo.mjs` 补上超时一条（原型提交说明写了“超时/取消”，脚本里没有）。
+> - 上游抽查（钉住提交与 11-28 的最新 `main`）：`--connect` 的拒绝与原文、共用 `craft-mcp-server`、`serve()` 单线程、
+>   只认 `notifications/initialized`、没有文件监视与重载与文件锁、`alreadyOpen`、GridCraft `screenshot` 的标注，属实。
+> - 改了的：几处写过头的（Portal 暴露的性质与“必做”前置、写授予的继承、性能差异的原因、WordCraft 绕过 `--connect` 的“零补丁”），
+>   文档行数，工作量；补了“零期”与按窗口避让的局限（4.4、3.3）。
+
 ## 结论摘要
 
 1. **盒内无界面 MCP 全部直接可用**：v0.6.0 程序包里的 `wordcraft-cli.wasm` 与 `gridcraft-cli.wasm` 均已完整编入 MCP stdio 服务，经 `box.run(..., { openStdin: true })` 管道对话 JSON-RPC 2.0 一次走通：`initialize` → `notifications/initialized` → `tools/list` → `tools/call` 改文档/改表 → 检查工具与 CLI 读回均通过；WordCraft 甚至可在无 GPU 的盒内用 `render_page` 渲染出带简体中文的 PNG。
 2. **协议与实测特征**：
    - 两程序**实际上都基于共享的 `craft-mcp-server`**（纠偏：GridCraft `docs/architecture.md:27` 仍写“手写”，但代码 `crates/mcp/src/server.rs:1-6` 已迁移至 `craft-mcp-server`）。两者的 `serve()` 均为同步单线程逐行处理，**不实现 `notifications/cancelled`**，超时或取消必须结束子进程。
-   - **性能与内存**（详见第 2 节实测表）：盒内冷启动到 `initialize` 为 WordCraft `728 ms` / GridCraft `315 ms`，热启动中位 `92 ms` / `6.2 ms`（GridCraft 热启反而快于原生 `13.4 ms`）；启动后常规编辑/查询调用中位 `2.4–7.3 ms`（原生 `0.5–1.1 ms`），保存 `.docx` `39 ms` / `.xlsx` `7.0 ms`，WordCraft `render_page` `78 ms`；线性内存 WordCraft `8.7–34.8 MiB`（1–2 线程）、GridCraft `2.6–3.6 MiB`（1 线程），远轻于桌面 GPU 实例。
+   - **性能与内存**（详见第 2 节实测表）：盒内冷启动到 `initialize` 为 WordCraft `728 ms` / GridCraft `315 ms`，热启动中位 `92 ms` / `6.2 ms`（GridCraft 热启的数比原生 `13.4 ms` 小，原因未实测）；启动后常规编辑/查询调用中位 `2.4–7.3 ms`（原生 `0.5–1.1 ms`），保存 `.docx` `39 ms` / `.xlsx` `7.0 ms`，WordCraft `render_page` `78 ms`；线性内存 WordCraft `8.7–34.8 MiB`（1–2 线程）、GridCraft `2.6–3.6 MiB`（1 线程），远轻于桌面 GPU 实例。
 3. **无界面改盘不会刷新已打开窗口**：两程序（钉住与最新 `main` 均同）**没有任何文件监视、mtime 检查、外部修改提示或重载命令**，且对已打开路径再次调用 `file.open` 仅切回旧内存副本（`alreadyOpen: true`）。盒内双会话实测确认：窗口端随后保存会**静默覆盖**无界面 MCP 写入的改动。
 4. **`--connect` 与控制通道**：
-   - 两个桌面版 Wasm 产物（`wordcraft.wasm`、`gridcraft.wasm`）均已编入 `--control` 回环 TCP 服务（未被 h5box 补丁裁掉）；GridCraft 的 `gridcraft-cli mcp --connect PORT` 在 v0.6.0 盒内已实测可连回环端口并完成令牌鉴权。WordCraft 的 `wordcraft-cli mcp --connect` 因桌面端尚未实现根目录约束仍被上游硬拒绝（最新 `main` 未变）。
-   - **关键风险**：h5box 盒内全为 root 且 `/proc/<pid>/{cmdline,environ,environ.wali}` 为 `0444`，控制令牌对盒内其他进程无隔离作用；更重要的是 **h5box Portal 不区分 `127.0.0.1` 与 `0.0.0.0`**，控制端口会触发 `onPortal`、被演示页误预览，且同源 Portal 页面可经 SW `CONNECT_REQUEST` 打开直连该端口的原始 TCP（虽无令牌不能执行命令，但可占满 16 个未认证连接配额造成 DoS，误点 `share` 还会经中继公网暴露）。
-5. **推荐路线**：**先做方案甲（通用盒内 MCP stdio 桥）+ 方案丙（`desktop_look` 按 `app_id` 提示原生工具与双副本防覆盖警告）**；**方案乙（实时 `--connect`）作为第二阶段**，且以 h5box 先补齐“控制端口不进 Portal / 拒绝 SW 直连”为前置条件，`.desktop` 条目不要写死固定控制端口。
+   - 两个桌面版 Wasm 产物（`wordcraft.wasm`、`gridcraft.wasm`）均已编入 `--control` 回环 TCP 服务（未被 h5box 补丁裁掉）；GridCraft 的 `gridcraft-cli mcp --connect PORT` 在 v0.6.0 盒内对**模拟的**控制服务器（`nc` 加脚本，只验客户一侧）实测能读令牌文件、发 `auth` 并转发请求；真桌面版的控制通道在盒里没有跑过。WordCraft 的 `wordcraft-cli mcp --connect` 因桌面端尚未实现根目录约束仍被上游硬拒绝（最新 `main` 未变）。
+   - **关键风险**：h5box 盒内全为 root 且 `/proc/<pid>/{cmdline,environ,environ.wali}` 为 `0444`，控制令牌对盒内其他进程无隔离作用（能在盒里跑命令的本来就什么都能做，这一条不是新的缺口）；h5box 的端口不分地址，回环上的控制端口也触发 `onPortal`、被演示页自动预览、挂出 `share`，`stopPortal` 它会结束桌面程序。同源页面经 Portal 够得着盒里任何端口是现有设计（复核：见 1.5 第 3 条），控制端口仍要令牌；对它特有的是被列出与误分享，以及不带令牌占满 16 个待认证名额（DoS）。
+5. **推荐路线**：**先做方案甲（通用盒内 MCP stdio 桥）+ 方案丙（`desktop_look` 按 `app_id` 提示原生工具与双副本防覆盖警告）**；**方案乙（实时 `--connect`）作为第二阶段**，且宜先让控制端口不进 `onPortal`（不被列出、预览、分享），`.desktop` 条目不要写死固定控制端口。
 
 ---
 
@@ -32,7 +42,7 @@
 
 | 维度 | WordCraft（钉住 `77a530b1`） | GridCraft（钉住 `296a4bf9`） |
 | --- | --- | --- |
-| 入口与文档 | `README.md:204-220`、`docs/mcp.md`（315 行）、`docs/control-protocol.md`（265 行）、`docs/architecture.md:45-46` | `README.md:172-187`、`docs/mcp.md`（93 行）、`docs/control-protocol.md`（162 行）、`docs/cli.md:33-34`、`docs/architecture.md:33` |
+| 入口与文档 | `README.md:204-220`、`docs/mcp.md`（314 行）、`docs/control-protocol.md`（264 行）、`docs/architecture.md:45-46` | `README.md:172-187`、`docs/mcp.md`（92 行）、`docs/control-protocol.md`（161 行）、`docs/cli.md:33-34`、`docs/architecture.md:33` |
 | 启动命令 | `wordcraft-cli mcp --automation-read-root DIR --automation-write-root DIR [--author NAME]`（`apps/wordcraft-cli/src/main.rs:54,370-380,734-755`；`automation_args.rs:20-46`） | `gridcraft-cli mcp [--connect PORT] [--in FILE \| --sample NAME]`（`apps/gridcraft-cli/src/main.rs:52,558-589`） |
 | 必填参数 | **两个根目录都必填且必须为已存在目录**（`file_access.rs:55-64`、`main.rs:743-745`），缺一或给 `--connect` 均退出码 1 | **无必填参数**，无 `--automation-*-root`（`main.rs:562-584`） |
 | 传输与协议版本 | stdio 换行分隔 JSON-RPC 2.0，日志走 stderr；共享 `craft-mcp-server`（`crates/mcp/src/server.rs:8,15,126-135`；`craft-libs/crates/mcp-server/src/server.rs:11-12`：`PROTOCOL_VERSION = "2025-06-18"`，兼容 `2025-03-26`、`2024-11-05`；批量上限 `MAX_BATCH = 1000`，line 22） | **同样使用 `craft-mcp-server`**（`crates/mcp/Cargo.toml:11`、`crates/mcp/src/server.rs:1-6,13,76-80`；纠偏：`docs/architecture.md:27` 写“hand-written JSON-RPC”已过时），协议版本与批量上限相同 |
@@ -118,7 +128,7 @@
 3. **在盒内打开 `--connect` 要改什么**：
    - **GridCraft**：**不需要上游补丁**。传 `GRIDCRAFT_CONTROL_PORT` / `--control` 启动桌面版，再跑 `gridcraft-cli mcp --connect PORT` 即可（第 2.3 节已实测 v0.6.0 `gridcraft-cli.wasm` 回环连通）。
    - **WordCraft**：二选一——
-     - **路 1（最小补丁，不带桌面根目录隔离）**：改 `apps/wordcraft-cli/src/main.rs:734-755` 约 15–30 行，去掉 `MCP_CONNECT_REFUSED` 拦截并接入已有的 `wordcraft_mcp::Remote::lazy(&addr)`，在工作站 `sc1` 重编 `wordcraft-cli.wasm`；或者**零补丁**，由宿主直接经 `box.connect(port)` 按 `docs/control-protocol.md` JSON-lines 协议驱动已编入 `wordcraft.wasm` 的控制通道。
+     - **路 1（最小补丁，不带桌面根目录隔离）**：改 `apps/wordcraft-cli/src/main.rs:734-755` 约 15–30 行，去掉 `MCP_CONNECT_REFUSED` 拦截并接入已有的 `wordcraft_mcp::Remote::lazy(&addr)`，在工作站 `sc1` 重编 `wordcraft-cli.wasm`；或者由宿主直接经 `box.connect(port)` 按 `docs/control-protocol.md` 驱动已编入 `wordcraft.wasm` 的控制通道（不改上游，但正是绕开上游有意的拒绝：控制通道不受根目录约束，风险同路 1，复核补）。
      - **路 2（对齐上游安全边界）**：等上游完成 `#3695/#5819`，或自行给桌面版控制请求分发套上 `file_access::confine`（约 100–200 行补丁 + 测试 + 重编 `wordcraft.wasm` 与 `wordcraft-cli.wasm`）。
 
 ### 1.5 盒内安全边界与风险实查（root、挂载、回环与 Portal）
@@ -128,15 +138,17 @@
    - **结论**：无论令牌放文件、命令行还是环境变量，**控制通道对盒内其他进程都不构成隔离**；任何盒内不可信进程（如依赖包脚本或模型跑的 shell 命令）都能拿到令牌、操控已打开窗口并读/写/保存文档。
 2. **宿主挂载目录与 OPFS / 持久卷在“用户够得着的文件”之内**：
    - GridCraft 全程无根目录限制；WordCraft 桌面控制通道也无根目录限制。若嵌入方把用户本机目录（`box.mount('/mnt/project', { type: 'directory', handle })`）或 OPFS/持久卷挂进盒子，未受根目录约束的 MCP / `--connect` 可读写挂载点内的一切。
-   - 若挂载使用了 `writable: 'granted'`（`docs/local-dir.md`）：① 读仍不受阻，未设 `--automation-read-root` 仍可读整个挂载目录；② 若用户以带写授予方式打开桌面程序，连上该窗口的控制通道会**继承该窗口进程的写授予**，绕过按命令弹窗审批。
+   - 若挂载使用了 `writable: 'granted'`（`docs/local-dir.md`）：① 读仍不受阻，未设 `--automation-read-root` 仍可读整个挂载目录；没有授予的进程（桥起的无界面 MCP 默认就是）写它得 `EROFS`；② 推断（未实测）：只有嵌入方用带 `writable` 的 `box.run` 起桌面程序时，它整个运行期都带着授予，连上它的控制通道就借到了这份授予；`box.display.launch()` 没有 `writable`，经桌面起的程序不带授予（复核改）。
 3. **回环控制端口会经 h5box Portal 暴露（源码核查 + 盒内实测确认）**：
    - `src/kernel/net/ports.ts:7` 明确写着 `Ports are not told apart by address: the box has one host`——h5box 不区分 `127.0.0.1` 与 `0.0.0.0`。
    - `src/kernel/net/socket.ts:74-75,107-112` 与 `src/kernel/service.ts:776-782`：凡不在 `kernel.net.internalPorts`（目前只登记 fetch 网络辅助进程 `tlsproxy`）的监听 TCP 端口，全部触发 `onListen` → `box.onPortal({ port, url, pid })` 并出现在 `listeningPorts()`。
-   - **副作用与风险**：
+   - **副作用与风险**（复核：分清设计与控制端口特有的）：
+     - **本来的设计**：开发服务器一般只绑回环，端口预览靠的正是“不分地址、监听即 `onPortal`”；同源的页面经路由取得到任何端口（`docs/architecture.md` 第 175 行“路由上没有门”），WebSocket 垫片经 `CONNECT_REQUEST` 连同源服务器（第 180 行）；不用 frame 时预览页与嵌入页面同源、能脚本操纵嵌入页面本身，frame 模式下 Firefox、WebKit 里能操纵 frame 页面（第 227–228 行）。所以“同源页面够得着回环端口”不是控制端口带来的新缺口；上游自己也按“本机任何程序和网页都够得着”设计，只靠令牌（GridCraft `docs/control-protocol.md:11-13`）。
+     - **对控制端口才成问题的**：下面的误预览、`share`、`stopPortal`，以及不带令牌占位造成的 DoS。
      - **UI 误预览与误杀**：`demo/main.ts:104-122` 会把每个 `onPortal` 端口自动塞进预览 iframe（发 HTTP GET 到控制端口得到 502，并在端口栏挂出 `share` 按钮）；调 `box.stopPortal(port)` 会直接终止 WordCraft/GridCraft 桌面进程。
-     - **同源 Portal 页面可直连原始 TCP**：`src/portal/sw.ts:384-394,440-447`、`src/portal/client.ts:479-489` 与 `src/kernel/service.ts:819-834` 中，任意受 Portal SW 控制的同源页面（含盒内另一端口的不可信预览页）向 SW 发 `CONNECT_REQUEST`（`h5box-portal-connect`）即可拿到直达任意监听端口的原始双向 TCP 流（`connectFromHost(port)` 不校验来源端口，甚至不过滤 `internalPorts`）。
+     - **同源 Portal 页面可直连原始 TCP**（设计如此，见上）：`src/portal/sw.ts:384-394,440-447`、`src/portal/client.ts:479-489` 与 `src/kernel/service.ts:819-834` 中，任意受 Portal SW 控制的同源页面（含盒内另一端口的不可信预览页）向 SW 发 `CONNECT_REQUEST`（`h5box-portal-connect`）即可拿到直达任意监听端口的原始双向 TCP 流（`connectFromHost(port)` 不校验来源端口，甚至不过滤 `internalPorts`）。
      - **实际攻击面**：HTTP 请求首行非 `auth` 会被两程序的控制服务器立即拒绝并断连；未知 256 位随机令牌时无法执行命令；但不可信同源页面可连开 16 条未认证连接占位 10 秒触发 **DoS**（耗尽 `MAX_CONNECTIONS` / `MAX_PENDING_AUTH`），且若用户误点演示页的 `share` 按钮，该控制端口还会经中继暴露到公网。
-   - **盒内实测验证**：在 `bootH5Box()` 中向 `127.0.0.1:7979` 执行 `bind` + `listen` 后，实测 `kernel.onListen` 立即收到 `{ port: 7979, on: true, pid: 1 }`、`listeningPorts()` 返回 `[7979]`，且 `box.connect(7979)` 成功建立双向 TCP 连接。
+   - **盒内实测验证**（复核以 `busybox nc -l -s 127.0.0.1` 重做，结果同；Node 里没有 `enablePortals()`，`onPortal` 本身没有测）：在 `bootH5Box()` 中向 `127.0.0.1:7979` 执行 `bind` + `listen` 后，实测 `kernel.onListen` 立即收到 `{ port: 7979, on: true, pid: 1 }`、`listeningPorts()` 返回 `[7979]`，且 `box.connect(7979)` 成功建立双向 TCP 连接。
 
 ---
 
@@ -154,13 +166,13 @@
    - 无根目录启动：退出码 `1`，stderr 报错要求同时给 `--automation-read-root` 与 `--automation-write-root`。
    - 带 `--connect 127.0.0.1:7981` 启动：退出码 `1`，stderr 返回原文 `MCP_CONNECT_REFUSED`（含 `#3695, #5819`）。
    - 根目录隔离实测：`open_document("/etc/passwd")` 返回 `isError: true`（`automation path rejected: outside the read root /work: /etc/passwd`）；`save_document("/tmp/escape.docx")` 返回 `isError: true`（`automation path rejected: outside the write root /work: /tmp/escape.docx`）。
-   - 协议错误形态实测：headless 调 `ui_inspect` 返回 `isError: true`（`NEEDS_APP`）；未知工具与缺必填参数均返回 `isError: true` 的工具结果（`tool_errors_as_results: true`）。
+   - 协议错误形态实测：headless 调 `ui_inspect` 返回 `isError: true`（`` `ui.inspect` needs the desktop app; `wordcraft-cli mcp --connect` is refused until the app confines its control channel to automation roots (#3695) ``，即 `crates/mcp/src/lib.rs` 的常量 `NEEDS_APP`）；未知工具与缺必填参数均返回 `isError: true` 的工具结果（`tool_errors_as_results: true`）。
    - 文档闭环：`new_document` → `type_text("Hello h5box MCP\n第二段中文测试", paragraphs: true)` → `select_text("h5box")` → `execute("format.bold")` → `save_document("/work/probe.docx")` → `get_text` / `inspect_document` / `list_documents` / `resources/read("wordcraft://document")` 全部通过；关闭 stdin 后进程退出码 `0`；随后盒内 `wordcraft-cli text /work/probe.docx` 精确读回两段中英文。
    - 无 GPU 页面渲染：`render_page({ page: 1, scale: 1 })` 成功返回 612×792 base64 PNG（约 7.2 KiB），人工检视图片确认中英文均清晰渲染无方框。
 2. **GridCraft（`gridcraft-cli mcp`）**：
    - 协议错误形态实测：未知工具与缺必填参数返回 JSON-RPC `-32602` 错误（非 `isError` 工具结果）；headless 调 `screenshot` 返回 `isError: true`（`screenshot: no UI in headless mode: ...`）。
    - 表格闭环：`write_range` 写入含中文标签与 `=SUM(B2:B3)` 的 4×2 区域 → `read_range` 读回重算值 `1650.0`、`read_range(formulas: true)` 读回 `=SUM(B2:B3)` → `evaluate_formula("=SUM(B2:B3)*1.1")` 得 `1815` → `inspect_workbook` / `list_windows` / `resources/read("gridcraft://workbook")` 全部通过 → `save_workbook("/work/probe.xlsx")`（4,155 B）→ 关闭 stdin 退出码 `0`；盒内 `gridcraft-cli cat /work/probe.xlsx` 与 `--formulas` 精确读回中文、数值与公式。
-   - 盒内 `--connect` 回环验证：在盒内核中起模拟控制服务器监听 `127.0.0.1:7979` 并写入 `/root/.cache/gridcraft/control-7979.token`，运行盒内 `gridcraft-cli mcp --connect 7979`，实测自动读取令牌文件、完成 `auth` 握手并成功执行 `inspect_workbook` 与 `screenshot`。
+   - 盒内 `--connect` 回环验证：在盒内起模拟控制服务器监听 `7979`（复核用 `busybox nc -lk` 加一个对每行都答 `ok` 的脚本，见 `overwrite-connect.mjs`）并写入 `/root/.cache/gridcraft/control-7979.token`，运行盒内 `gridcraft-cli mcp --connect 7979`，实测自动读取令牌文件、第一行发 `auth`、再把 `inspect_workbook` 转成 `document.inspect`。模拟服务器什么都答 `ok`，所以这只证明客户一侧与回环连接在盒里通，不证明桌面版的控制通道。
 
 ### 2.3 耗时与内存对照（盒内 vs 原生，5 次最小 / 中位 / 最大）
 
@@ -171,7 +183,8 @@
 | `wordcraft-cli mcp` | **727.8** | 75.5 / **92.1** / 129.7 | 15.6 / **17.0** / 28.2 |
 | `gridcraft-cli mcp` | **315.4** | 4.9 / **6.2** / 10.7 | 12.5 / **13.4** / 15.9 |
 
-- **观察**：GridCraft 盒内热启动中位（`6.2 ms`）反而快于原生 `child_process.spawn`（`13.4 ms`），归功于 h5box 的 `WorkerPool` 复用与 Wasm 模块缓存省去了 OS 进程创建与动态链接开销；WordCraft 盒内冷启动 `728 ms`、热启动 `92 ms`，长驻进程模式（方案甲）下冷/热启动只付一次。
+- **复核**（同脚本，Node 22，4 vCPU，没有原生对照）：冷启动 WordCraft 366 ms、GridCraft 180 ms；热启动中位 55 ms / 5.4 ms；常规调用中位 0.8–4.4 ms，`save_document` 12 ms、`save_workbook` 4.2 ms、`render_page` 39 ms；内存同（WordCraft 编辑后 38.8 MiB、4 个线程）。量级与下表一致，绝对值随机器变。
+- **观察**：GridCraft 盒内热启动中位（`6.2 ms`）比原生 `child_process.spawn`（`13.4 ms`）小；推断（未实测）与 Worker 复用、模块缓存、两边计时的起点不同有关；WordCraft 盒内冷启动 `728 ms`、热启动 `92 ms`，长驻进程模式（方案甲）下冷/热启动只付一次。
 
 #### WordCraft 单次工具调用耗时（5 次 最小 / 中位 / 最大，ms）
 
@@ -198,7 +211,7 @@
 | `inspect_workbook` | 2.4 / **2.4** / 3.3 | 0.6 / **0.7** / 0.8 | 3.2× |
 | `save_workbook`（写 `.xlsx`） | 5.4 / **7.0** / 13.0 | 9.5 / **10.0** / 11.3 | **0.7×**（盒内更快） |
 
-- **观察**：常规工具调用在盒内全部稳定在 **2.4–7.3 ms**（相比一次 LLM 推理或 `desktop_look` 截图延迟可忽略不计）；`save_workbook` 盒内中位 `7.0 ms` 反超原生 `10.0 ms`，原因是盒内 `/work` 在内存文件系统（`memfs`）落盘，省去了原生 ext4 临时文件 `fsync` + 原子 `rename` 的内核写盘开销。
+- **观察**：常规工具调用在盒内全部稳定在 **2.4–7.3 ms**（相比一次 LLM 推理或 `desktop_look` 截图延迟可忽略不计）；`save_workbook` 盒内中位 `7.0 ms` 反超原生 `10.0 ms`，推断（未实测）：盒内 `/work` 在内存文件系统（`memfs`），而 GridCraft 保存时 `sync_all`（`crates/engine/src/io.rs:1098-1120`），原生那边要真写盘。
 
 #### 内存与线程占用（`box.usage()` / `/proc/<pid>/status`）
 
@@ -209,7 +222,7 @@
 | `gridcraft-cli mcp` | `initialize` 后 | 2.64 MiB（2,704 kB） | 1 | 5.67 / 5.67 MiB | 1 |
 | `gridcraft-cli mcp` | 编辑 + 保存 + 基准后 | **3.55 MiB**（3,640 kB） | 1 | 14.39 / 14.39 MiB | 1 |
 
-> 注：盒内口径为 Wasm 进程线性内存（不含宿主 JS/V8 Worker 引擎开销），原生口径为内核 `VmRSS`（含 ELF 代码页与共享库页）。两者一致反映出 WordCraft 首次排版/字体加载后内存涨约 4× 并拉起 1 个辅助线程，GridCraft 全程单线程且增量不到 1 MiB。
+> 注：盒内口径为 Wasm 进程线性内存（不含宿主 JS/V8 Worker 引擎开销），原生口径为内核 `VmRSS`（含 ELF 代码页与共享库页）。两者一致反映出 WordCraft 首次排版/字体加载后内存涨约 4× 并拉起辅助线程（复核时盒内 4 个线程），GridCraft 全程单线程且增量不到 1 MiB。
 
 ### 2.4 工具定义体积与 Token 成本对照
 
@@ -244,7 +257,7 @@
 
 ### 3.2 盒内双会话实测复现
 
-在 h5box 内用同一镜像开两个并行的 `wordcraft-cli mcp`（及两个 `gridcraft-cli mcp`）会话，模拟“窗口 A 已打开文件 + agent 会话 B 无界面改写同路径”（桌面版与 CLI 共用完全相同的引擎 `file.open` / `file.save` 实现）：
+在 h5box 内用同一镜像开两个并行的 `wordcraft-cli mcp`（及两个 `gridcraft-cli mcp`）会话，模拟“窗口 A 已打开文件 + agent 会话 B 无界面改写同路径”（桌面版与 CLI 共用引擎的 `file.open` / `file.save`，这一点读源码得来；真窗口没有在盒里跑过）。复核用 `overwrite-connect.mjs` 重做，两边结果同下：
 
 - **WordCraft**：A 保存 `/work/shared.docx`（`"v1-user"`）→ B 打开并追加 `" + v2-agent"` 后保存 → A 调 `open_document("/work/shared.docx")` 返回 `{"alreadyOpen": true, "id": 2}` 且 `get_text` 仍为 `"v1-user"` → A 追加 `" + v3-user"` 并 `save_document` 返回 `{"saved": true}`（无报错无提示）→ 磁盘最终内容为 `"v1-user + v3-user"`，**agent 的修改静默丢失**。
 - **GridCraft**：A 保存 `/work/shared.xlsx`（`A1="v1-user"`）→ B 写入 `B1="v2-agent"` 并保存 → A 调 `open_workbook("/work/shared.xlsx")` 返回 `{"alreadyOpen": true, "index": 0}` 且 `read_range` 仍为 `[["v1-user", null]]` → A 写 `A2="v3-user"` 并保存（4,045 B，无提示）→ 磁盘最终仅剩 `A1="v1-user"`、`A2="v3-user"`，**agent 写入的 `B1` 静默丢失**。
@@ -253,7 +266,7 @@
 
 | 场景 / 方案 | 是否存在双副本 | 推荐防覆盖策略 |
 | --- | :---: | --- |
-| **方案甲（无界面 MCP）** | **有**（若用户正用窗口开着同一文件） | ① **写新副本不覆原文件**（如 `report.edited.docx`，或把 `--automation-write-root` 指到独立输出目录 `/work/out`）；② 修改前查 `box.display.windows()`，若窗口标题匹配目标文件名，提示用户先保存关闭再改，或改走副本；③ 嵌入方经 `box.display.launch(..., { files })` 打开的文件可记一张“已签出路径表”，拒绝无界面 MCP 原地覆盖 |
+| **方案甲（无界面 MCP）** | **有**（若用户正用窗口开着同一文件） | ① **写新副本不覆原文件**（如 `report.edited.docx`，或把 `--automation-write-root` 指到独立输出目录 `/work/out`；GridCraft 没有根，只能靠约定）；② 修改前查 `box.display.windows()`，若窗口标题匹配目标文件名，提示用户先保存关闭再改，或改走副本；③ 嵌入方经 `box.display.launch(..., { files })` 打开的文件可记一张“已签出路径表”，拒绝无界面 MCP 原地覆盖。复核补：②③ 都认不全：标题只有文件名不带目录，程序里经对话框打开的文件不在 `launch` 的 `files` 与 `/proc/<pid>/cmdline` 里，打开后也不留描述符；`execute`/`execute_command` 能经命令存盘，桥按参数名拦路径拦不全，所以这是给模型的规矩，不是边界 |
 | **方案乙（`--connect` 连运行中窗口）** | **单实例下无** | 用户与 agent 共用窗口进程内同一个 `Session`（同一份撤销栈、`dirty` 标记准确、屏幕实时更新、用户可 `Ctrl+Z` 撤销 agent 操作）。需避免同一文件开两个独立桌面进程（通过单实例路由 `file.open` 或启动器登记） |
 | **方案丙（computer use + 提示）** | 取决于背后配甲还是配乙 | 配**乙**时引导模型直连原生工具；仅配**甲**时，提示语必须明确告知模型“该窗口正打开此文件，无界面工具不会刷新窗口且窗口保存会覆盖磁盘，请写新文件或先关闭窗口” |
 
@@ -314,7 +327,7 @@ export function createBoxMcpTransport(box: H5Box, command: string, args?: string
 - **进程死亡语义**：按 `src/agent/AGENTS.md` 原则不静默重放；默认报错说明进程退出信号与未保存内存文档已丢失，提示模型核对磁盘状态。
 
 **工作量与风险**：
-- 工作量：本地桥 + `Toolkit` / 四适配接入约 **2–3 人日**；补齐远程通道 `'mcp'` 组与单测/集成测试再加 **2 人日**（共 **4–5 人日**）。
+- 工作量：本地桥 + `Toolkit` / 四适配接入约 **2–3 人日**；补齐远程通道 `'mcp'` 组与单测/集成测试再加 **2 人日**（共 **4–5 人日**）。复核的估计：**5–7 人日**（本地与远程逐字比对的集成测试、浏览器一道、文档与环境说明都要跟上，远程组要动协议与页面的 `allow`）。
 - 风险：无界面改盘与已打开窗口存在双副本覆盖风险（第 3 节）；多个 MCP 服务常驻占内存（WordCraft ~35 MiB + GridCraft ~4 MiB）和工具 token（合起来 ~6.4k token），需按需拉起而非默认全开。
 
 ---
@@ -354,7 +367,7 @@ await kit.addMcpServer({
 ```
 
 **前置条件（必做）**：
-- **h5box 侧屏蔽控制端口进 Portal**：在 `src/kernel/net/socket.ts` / `service.ts` 区分仅供控制面使用的内部/私有回环端口（或允许启动时登记受保护端口），使其**既不触发 `onPortal` / `listeningPorts()`，也拒绝 Portal SW 的 `CONNECT_REQUEST` 与 `httpOpen`**（仅允许盒内进程或显式持有权限的宿主访问）。否则演示页误预览 + 同源 DoS + 误分享问题无解。
+- **h5box 侧让控制端口不进 Portal**：在 `src/kernel/net/socket.ts` / `service.ts` 区分仅供控制面使用的私有端口（内核已有给 fetch 网络辅助进程用的 `internalPorts`，可照它开一个由嵌入方登记的口子），使其不触发 `onPortal` / `listeningPorts()`，不被预览、分享、`stopPortal`。复核改：这一步解决的是误预览、误分享、误停与 DoS；令牌本来就是这个端口唯一的门，同源页面能到哪里由 Portal 的现有设计决定（1.5 第 3 条），拒绝 `CONNECT_REQUEST` 不是必须的。
 - **与用户输入仲裁配合**：控制通道请求在 `App::logic` 帧间执行，虽不会内存竞争，但仍会与用户按键争抢焦点/选区；执行前应检查 `box.display.operator()`，用户在操作时返回与 `desktop_input` 一致的让权提示。
 
 **工作量与风险**：
@@ -415,7 +428,8 @@ Windows, bottom to top:
 | **资源开销** | 低（WordCraft 9–35 MiB，GridCraft 3–4 MiB，无需 GPU） | 高（需浏览器 GPU + 桌面进程 27–85 MiB + CLI 桥） | 极低（每窗口 ~20 token） |
 
 **推荐路线（分两期）**：
-1. **第一期：方案甲 + 方案丙**。投入小（约 3–6 人日）、零上游补丁、同时覆盖 WordCraft 与 GridCraft 及未来所有盒内 MCP 程序，而且无需浏览器 GPU 即可跑通完整文档/表格生成、审校、公式重算与 WordCraft 页面视觉核对（`render_page`）。配合方案丙在 `desktop_look` 里提示模型优先用原生工具并避开已打开窗口的文件路径。
+0. **零期（复核补，最省）**：不写代码，在镜像的 `/etc/h5box/agent.md` 里写清两个 CLI 的一次性用法（`wordcraft-cli run --file F --cmd 'id={json}' --save OUT`、`text`、`inspect`、`render`；`gridcraft-cli run --in F --cmd … --out OUT`、`cat`、`eval`），模型用已有的 `bash` 就能改文档、读回、渲染核对；没有跨调用的会话，每次起一个进程（盒内热启动几十毫秒，浏览器未测），工具定义不占 token。约 0.5 人日，可先上，用来看下游是否真需要有状态的会话再做甲。
+1. **第一期：方案甲 + 方案丙**。投入小（原报告约 3–6 人日；按 4.1 与 4.3 的数是 4.5–6，复核估 5.5–8）、零上游补丁、同时覆盖 WordCraft 与 GridCraft 及未来所有盒内 MCP 程序，而且无需浏览器 GPU 即可跑通完整文档/表格生成、审校、公式重算与 WordCraft 页面视觉核对（`render_page`）。配合方案丙在 `desktop_look` 里提示模型优先用原生工具并避开已打开窗口的文件路径。
 2. **第二期（若产品需要“用户在屏幕上看 AI 现场改当前文档”）**：再做**方案乙**。先在 h5box 内核/Portal 补齐私有控制端口隔离（不进 `onPortal`、拒绝 SW `CONNECT_REQUEST`），再按 `pid` 动态分配端口与令牌接入 GridCraft；WordCraft 则视当时上游 `#3695/#5819` 进度决定是否跟进升级或打最小补丁。
 
 ---
@@ -432,6 +446,6 @@ Windows, bottom to top:
 1. **是否按“先甲+丙，后乙”分期推进？** 若明确近期就要“AI 现场改用户开着的窗口”，需将方案乙提前并排入 Portal 端口隔离改动。
 2. **方案甲是否做成通用的 `src/agent/` 能力（暴露 `mcp` 选项与远程 `'mcp'` 工具组），还是先只给嵌入方提供轻量工具函数？** 以及是否接受把 `mcp-client.ts` 拆成按需加载块（同 `agent.desktop.js`）。
 3. **工具默认注入与 token 预算策略**：WordCraft（14 工具 ~1.9k token）+ GridCraft（21 工具 ~4.6k token）合计约 6.4k token，建议默认关闭、由嵌入方按镜像显式配置，是否同意？
-4. **GridCraft 缺少根目录限制的处置**：在挂了宿主目录或 OPFS 卷的盒子里，GridCraft headless MCP 可读写盒内任意路径。是由 h5box 文档照实声明（同 `bash` 的边界），还是只在镜像/业务层受控，或给 GridCraft 上游/本地加根目录限制？
+4. **GridCraft 缺少根目录限制的处置**：在挂了宿主目录或 OPFS 卷的盒子里，GridCraft headless MCP 可读写盒内任意路径。是由 h5box 文档照实声明（同 `bash` 的边界），还是只在镜像/业务层受控，或给 GridCraft 上游/本地加根目录限制？复核意见：开着 `bash` 时它不比 `bash` 多给什么（AGENTS 的约束：路径限制只约束文件工具），照实写文档即可；只给办公工具、不给 `bash` 的嵌入方要知道它等于读写整个盒；`writable: 'granted'` 的挂载对它照样挡写（桥不带授予）；桥按参数拦路径拦不住 `execute_command`，不要当边界宣传。
 5. **若做方案乙，WordCraft `--connect` 的取舍**：等上游完成 `#3695/#5819` 后随版本升级，还是接受在 h5box 侧维护一条 ~20 行补丁先解开 `wordcraft-cli --connect`（并明确在文档里标注控制通道无根目录限制）？
-6. **若做方案乙，h5box 内核/Portal 端口隔离接口**：是否给 `box.display.launch()` 或内核增加“仅盒内/受控回环端口（不触发 `onPortal`、拒绝 Portal SW `CONNECT_REQUEST`/`fetch`）”机制？
+6. **若做方案乙，h5box 内核/Portal 端口隔离接口**：是否给 `box.display.launch()` 或内核增加“仅盒内/受控回环端口（不触发 `onPortal`、不进 `listeningPorts()`）”机制？（复核：拒绝 SW 的 `CONNECT_REQUEST`/`fetch` 不是必须的，见 4.2。）
