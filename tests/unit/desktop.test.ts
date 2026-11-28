@@ -5,6 +5,10 @@
 // and the limits.
 
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, it, mock } from 'node:test';
 import { Apps, DESKTOP, LAUNCH_MS, MAX_ENTRIES, MAX_ENTRY, MAX_ICON, SKEL, type AppsEvents, type LaunchFailure } from '../../src/display/apps.ts';
 import { expandExec, list, locales, localized, parseEntry, posixLocale, splitExec, unescape } from '../../src/display/desktop-entry.ts';
@@ -605,5 +609,30 @@ describe('the registry: Link entries in web windows (docs/desktop.md 网页窗�
     f.put('/usr/share/applications/other.desktop', link('Other', 'http://localhost:8124/'));
     const { apps } = registry(f);
     assert.deepEqual((await apps.list()).map((a) => [a.id, a.singleMainWindow]).sort(), [['many.desktop', undefined], ['one.desktop', true], ['other.desktop', undefined], ['page.desktop', true]]);
+  });
+});
+
+describe('tools/toolchain/desktop.mjs', () => {
+  it('puts h5box\'s own entries and icons next to the programs: the office programs\' and foot\'s own, app.svg for the rest', () => {
+    const own = (f: string): Buffer => fs.readFileSync(new URL(`../../tools/toolchain/desktop/${f}`, import.meta.url));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'h5box-desktop-'));
+    try {
+      for (const p of ['wordcraft', 'gridcraft', 'foot', 'es2gears']) fs.writeFileSync(path.join(dir, `${p}.wasm`), '');
+      fs.writeFileSync(path.join(dir, 'wordcraft.svg'), 'stale');
+      execFileSync(process.execPath, [new URL('../../tools/toolchain/desktop.mjs', import.meta.url).pathname, dir], { stdio: 'pipe' });
+      const same = (out: string, src: string): boolean => fs.readFileSync(path.join(dir, out)).equals(own(src));
+      assert.deepEqual(
+        [
+          ['wordcraft.desktop', 'wordcraft.desktop'], ['wordcraft.svg', 'wordcraft.svg'],
+          ['gridcraft.desktop', 'gridcraft.desktop'], ['gridcraft.svg', 'gridcraft.svg'],
+          ['foot.desktop', 'foot.desktop'], ['foot.svg', 'foot.svg'], ['foot.png', 'foot.png'],
+          ['es2gears.desktop', 'es2gears.desktop'], ['es2gears.svg', 'app.svg'],
+        ].map(([out, src]) => [out, same(out, src)]),
+        [['wordcraft.desktop', true], ['wordcraft.svg', true], ['gridcraft.desktop', true], ['gridcraft.svg', true], ['foot.desktop', true],
+          ['foot.svg', true], ['foot.png', true], ['es2gears.desktop', true], ['es2gears.svg', true]],
+      );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

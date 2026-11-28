@@ -1,0 +1,347 @@
+diff --git a/apps/gridcraft/src/main.rs b/apps/gridcraft/src/main.rs
+index 049f6b9..0863cfe 100644
+--- a/apps/gridcraft/src/main.rs
++++ b/apps/gridcraft/src/main.rs
+@@ -129,18 +129,19 @@ fn load_prefs(app: &mut SheetApp) {
+     if !prefs_enabled() {
+         return;
+     }
+-    // First run (or a ui.json without a usable language): follow the desktop's language.
+-    app.ui.language = gridcraft_ui_egui::i18n::Language::system();
++    // First run (or a ui.json without a saved language): follow the desktop's language.
++    let system_language = gridcraft_ui_egui::i18n::Language::system();
++    app.ui.language = system_language;
+     // ...and its light or dark appearance (#239), until a theme is chosen and saved in ui.json.
+     app.ui.system_theme = true;
+     let Some(dir) = config_dir() else { return };
+     if let Ok(b) = std::fs::read(dir.join("ui.json"))
+         && let Ok(ui) = serde_json::from_slice::<gridcraft_ui_egui::UiState>(&b)
+     {
+-        let saved = serde_json::from_slice(&b).ok().and_then(|v| gridcraft_ui_egui::i18n::saved_language(&v));
+-        let language = saved.unwrap_or(app.ui.language);
+         app.ui = ui.at_startup();
+-        app.ui.language = language;
++        if app.ui.saved_language.is_none() {
++            app.ui.language = system_language;
++        }
+     }
+     if let Ok(b) = std::fs::read(dir.join("prefs.json"))
+         && let Ok(p) = serde_json::from_slice(&b)
+diff --git a/crates/ui-egui/src/app/commands.rs b/crates/ui-egui/src/app/commands.rs
+index 68694b0..dc5f092 100644
+--- a/crates/ui-egui/src/app/commands.rs
++++ b/crates/ui-egui/src/app/commands.rs
+@@ -287,22 +287,31 @@ impl SheetApp {
+                 }
+             }
+             "app.language.set" => {
+-                // `{"language": "ja"}`; `code` is accepted as an alias.
++                // `{"language": "ja"}` or `"system"`/`"auto"`; `code` is accepted as an alias.
+                 let code = p.get("language").or_else(|| p.get("code")).and_then(Json::as_str).unwrap_or("");
+-                match i18n::Language::parse(code) {
+-                    Some(l) => {
+-                        self.ui.language = l;
+-                        Ok(json!({"language": l}))
++                if matches!(code.trim().to_ascii_lowercase().as_str(), "system" | "auto") {
++                    self.ui.saved_language = None;
++                    self.ui.language = i18n::Language::system();
++                    Ok(json!({"language": self.ui.language, "system": true}))
++                } else {
++                    match i18n::Language::parse(code) {
++                        Some(l) => {
++                            self.ui.language = l;
++                            self.ui.saved_language = Some(l);
++                            Ok(json!({"language": l}))
++                        }
++                        None => Err(format!("unknown language {code:?} (use \"system\" or one of {})", i18n::Language::code_list(", "))),
+                     }
+-                    None => Err(format!("unknown language {code:?} (use one of {})", i18n::Language::code_list(", "))),
+                 }
+             }
+             "app.language.english" => {
+                 self.ui.language = i18n::Language::En;
++                self.ui.saved_language = Some(i18n::Language::En);
+                 Ok(json!({"language": i18n::Language::En}))
+             }
+             "app.language.japanese" => {
+                 self.ui.language = i18n::Language::Ja;
++                self.ui.saved_language = Some(i18n::Language::Ja);
+                 Ok(json!({"language": i18n::Language::Ja}))
+             }
+             "ui.quickAnalysis" => crate::quick_analysis::toggle(self, p.get("open").and_then(Json::as_bool)),
+diff --git a/crates/ui-egui/src/backstage/options.rs b/crates/ui-egui/src/backstage/options.rs
+index fd68ea0..1058ad9 100644
+--- a/crates/ui-egui/src/backstage/options.rs
++++ b/crates/ui-egui/src/backstage/options.rs
+@@ -77,12 +77,16 @@ fn general_options(app: &mut SheetApp, ui: &mut Ui, lang: Language) {
+             .labelled_by(label.id);
+         ui.end_row();
+         let label = ui.label(lang.tr("Interface language"));
++        let selected_lang = if app.ui.saved_language.is_none() { lang.tr("System") } else { lang.name() };
+         egui::ComboBox::from_id_salt("backstage_language")
+             .width(160.0)
+-            .selected_text(lang.name())
++            .selected_text(selected_lang)
+             .show_ui(ui, |ui| {
++                if ui.selectable_label(app.ui.saved_language.is_none(), lang.tr("System")).clicked() {
++                    app.run_or_alert("app.language.set", json!({"language": "system"}));
++                }
+                 for l in i18n::Language::for_picker() {
+-                    if ui.selectable_label(l == lang, l.name()).clicked() {
++                    if ui.selectable_label(app.ui.saved_language == Some(l), l.name()).clicked() {
+                         app.run_or_alert("app.language.set", json!({"language": l.code()}));
+                     }
+                 }
+diff --git a/crates/ui-egui/src/control.rs b/crates/ui-egui/src/control.rs
+index e882a98..15fec11 100644
+--- a/crates/ui-egui/src/control.rs
++++ b/crates/ui-egui/src/control.rs
+@@ -141,8 +141,13 @@ fn direct(app: &mut SheetApp, id: &str, p: &Json, via_app: bool) -> Result<Json,
+ pub fn inspect(app: &SheetApp, ctx: &egui::Context) -> Json {
+     let r = ctx.content_rect();
+     let v = app.view();
++    let mut ui = serde_json::to_value(&app.ui).unwrap_or_default();
++    if let Some(obj) = ui.as_object_mut() {
++        obj.insert("language".into(), json!(app.ui.language));
++        obj.insert("systemLanguage".into(), json!(app.ui.saved_language.is_none()));
++    }
+     json!({
+-        "ui": serde_json::to_value(&app.ui).unwrap_or_default(),
++        "ui": ui,
+         "window": [r.width(), r.height()],
+         "grid": app.grid.cells_rect.map(|c| json!([c.left(), c.top(), c.width(), c.height()])),
+         "scroll": [v.scroll.x, v.scroll.y],
+@@ -258,7 +263,7 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
+         }
+         "engine.commands" => {
+             let mut v: Vec<Json> = app.session.commands().into_iter().map(|c| serde_json::to_value(c).unwrap_or_default()).collect();
+-            let language_params = format!("{{language: {}}} (alias: code)", crate::i18n::Language::code_list("|"));
++            let language_params = format!("{{language: \"system\"|{}}} (alias: code)", crate::i18n::Language::code_list("|"));
+             for (id, label, params) in [
+                 ("ui.ribbonTab", "Ribbon Tab", ""),
+                 ("app.checkForUpdates", "Check for Updates…", ""),
+diff --git a/crates/ui-egui/src/i18n.rs b/crates/ui-egui/src/i18n.rs
+index edb1bf6..4a69774 100644
+--- a/crates/ui-egui/src/i18n.rs
++++ b/crates/ui-egui/src/i18n.rs
+@@ -345,10 +345,9 @@ fn lookup(table: HelpTable, english: &str) -> Option<&'static str> {
+     table.get(i).map(|(_, translated)| *translated)
+ }
+ 
+-/// Deserializes a saved language leniently: an unknown or malformed value (a language removed in a
+-/// later version, a hand-edited `ui.json`) reads as English instead of failing the whole `UiState`,
+-/// which would reset every other preference with it.
+-pub fn lenient<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Language, D::Error> {
++/// Deserializes an optional saved language leniently: an unknown or malformed value becomes `None`
++/// (follow the system language) instead of failing the whole `UiState`.
++pub fn lenient_saved<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Language>, D::Error> {
+     #[derive(Deserialize)]
+     #[serde(untagged)]
+     enum Raw {
+@@ -356,8 +355,8 @@ pub fn lenient<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Language, D::Er
+         Other(serde::de::IgnoredAny),
+     }
+     Ok(match Raw::deserialize(d)? {
+-        Raw::Code(code) => Language::parse(&code).unwrap_or_default(),
+-        Raw::Other(_) => Language::default(),
++        Raw::Code(code) => Language::parse(&code),
++        Raw::Other(_) => None,
+     })
+ }
+ 
+@@ -803,6 +802,34 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn language_is_omitted_until_explicitly_chosen() {
++        let mut ui = crate::UiState::default();
++        ui.language = Language::Zh;
++        let json: serde_json::Value = serde_json::to_value(&ui).unwrap();
++        assert!(json.get("language").is_none(), "implicit language must not be written to ui.json: {json}");
++
++        let restored: crate::UiState = serde_json::from_value(json).unwrap();
++        assert_eq!(restored.saved_language, None);
++        assert_eq!(restored.language, Language::En);
++
++        let mut app = crate::SheetApp::new(gridcraft_engine::Session::default(), Default::default());
++        app.run("app.language.set", serde_json::json!({"language": "zh"})).unwrap();
++        assert_eq!(app.ui.saved_language, Some(Language::Zh));
++        let saved: serde_json::Value = serde_json::to_value(&app.ui).unwrap();
++        assert_eq!(saved.get("language"), Some(&serde_json::json!("zh")));
++
++        app.run("app.language.set", serde_json::json!({"language": "system"})).unwrap();
++        assert_eq!(app.ui.saved_language, None);
++        let cleared: serde_json::Value = serde_json::to_value(&app.ui).unwrap();
++        assert!(cleared.get("language").is_none(), "switching back to system must omit language: {cleared}");
++
++        let unknown: crate::UiState = serde_json::from_str(r#"{"dark": true, "language": "xx"}"#).unwrap();
++        assert!(unknown.dark);
++        assert_eq!(unknown.saved_language, None);
++        assert_eq!(unknown.language, Language::En);
++    }
++
+     #[test]
+     fn picker_lists_english_first_then_names_alphabetically() {
+         let order = Language::for_picker();
+diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
+index cee822b..48c8c89 100644
+--- a/crates/ui-egui/src/lib.rs
++++ b/crates/ui-egui/src/lib.rs
+@@ -106,8 +106,8 @@ fn parse_resize_direction(value: &str) -> Option<egui::ResizeDirection> {
+ }
+ 
+ /// Persisted UI preferences.
+-#[derive(Clone, Debug, Serialize, Deserialize)]
+-#[serde(default, rename_all = "camelCase")]
++#[derive(Clone, Debug, Serialize)]
++#[serde(rename_all = "camelCase")]
+ pub struct UiState {
+     /// The manual preference, retained when following the system appearance.
+     pub dark: bool,
+@@ -139,19 +139,108 @@ pub struct UiState {
+     /// control is drawn only then.
+     #[serde(skip)]
+     pub keytip_invoke_next: Option<&'static str>,
+-    /// Interface language. English by default (so tests and headless renders never depend on the
+-    /// host's locale); the desktop app starts from [`i18n::Language::system`] when `ui.json` has
+-    /// no usable language (see [`i18n::saved_language`]). An unknown saved value reads as English
+-    /// rather than failing the whole `UiState`.
+-    #[serde(deserialize_with = "i18n::lenient")]
++    /// Active interface language. English by default (so tests and headless renders never depend on
++    /// the host's locale); the desktop app applies [`i18n::Language::system`] when `saved_language`
++    /// is `None`.
++    #[serde(skip)]
+     pub language: i18n::Language,
++    /// Explicitly chosen interface language written to `ui.json`. `None` follows the system
++    /// language and omits `"language"` from `ui.json`.
++    #[serde(rename = "language", skip_serializing_if = "Option::is_none")]
++    pub saved_language: Option<i18n::Language>,
+     /// Interface size in percent on top of the desktop's scale (100 = Auto), applied as egui's
+     /// zoom factor so the ribbon, menus, dialogs and grid grow together. Kept within
+     /// [`INTERFACE_SCALE_MIN`]..=[`INTERFACE_SCALE_MAX`]; a malformed saved value reads as 100.
+-    #[serde(deserialize_with = "lenient_interface_scale")]
+     pub interface_scale: u16,
+ }
+ 
++#[derive(Deserialize)]
++#[serde(default, rename_all = "camelCase")]
++struct UiStateSerde {
++    dark: bool,
++    system_theme: bool,
++    ribbon_tab: String,
++    ribbon_collapsed: bool,
++    formula_bar_expanded: bool,
++    formula_bar_lines: usize,
++    status_bar: bool,
++    animations: bool,
++    autocomplete: bool,
++    highlight_active_row: bool,
++    autosave: bool,
++    recent: Vec<String>,
++    #[serde(rename = "language", deserialize_with = "i18n::lenient_saved")]
++    saved_language: Option<i18n::Language>,
++    #[serde(deserialize_with = "lenient_interface_scale")]
++    interface_scale: u16,
++}
++
++impl Default for UiStateSerde {
++    fn default() -> Self {
++        // No `..`: a field added to `UiState` must be added here too, or this stops compiling.
++        let UiState {
++            dark,
++            system_theme,
++            ribbon_tab,
++            ribbon_collapsed,
++            formula_bar_expanded,
++            formula_bar_lines,
++            status_bar,
++            animations,
++            autocomplete,
++            highlight_active_row,
++            autosave,
++            recent,
++            keytip_invoke: _,
++            keytip_invoke_next: _,
++            language: _,
++            saved_language,
++            interface_scale,
++        } = UiState::default();
++        Self {
++            dark,
++            system_theme,
++            ribbon_tab,
++            ribbon_collapsed,
++            formula_bar_expanded,
++            formula_bar_lines,
++            status_bar,
++            animations,
++            autocomplete,
++            highlight_active_row,
++            autosave,
++            recent,
++            saved_language,
++            interface_scale,
++        }
++    }
++}
++
++impl<'de> Deserialize<'de> for UiState {
++    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
++        let raw = UiStateSerde::deserialize(deserializer)?;
++        Ok(Self {
++            dark: raw.dark,
++            system_theme: raw.system_theme,
++            ribbon_tab: raw.ribbon_tab,
++            ribbon_collapsed: raw.ribbon_collapsed,
++            formula_bar_expanded: raw.formula_bar_expanded,
++            formula_bar_lines: raw.formula_bar_lines,
++            status_bar: raw.status_bar,
++            animations: raw.animations,
++            autocomplete: raw.autocomplete,
++            highlight_active_row: raw.highlight_active_row,
++            autosave: raw.autosave,
++            recent: raw.recent,
++            keytip_invoke: None,
++            keytip_invoke_next: None,
++            language: raw.saved_language.unwrap_or_default(),
++            saved_language: raw.saved_language,
++            interface_scale: raw.interface_scale,
++        })
++    }
++}
++
+ pub const INTERFACE_SCALE_MIN: u16 = 75;
+ pub const INTERFACE_SCALE_MAX: u16 = 200;
+ 
+@@ -184,6 +273,7 @@ impl Default for UiState {
+             keytip_invoke: None,
+             keytip_invoke_next: None,
+             language: i18n::Language::En,
++            saved_language: None,
+             interface_scale: 100,
+         }
+     }
+diff --git a/crates/ui-egui/src/ribbon/view.rs b/crates/ui-egui/src/ribbon/view.rs
+index e803d11..aa05828 100644
+--- a/crates/ui-egui/src/ribbon/view.rs
++++ b/crates/ui-egui/src/ribbon/view.rs
+@@ -148,12 +148,16 @@ pub(super) fn view(app: &mut SheetApp, ui: &mut Ui) {
+     // the current language so it stays readable; the choices are always shown in their own script.
+     ui.vertical(|ui| {
+         let label = ui.label(egui::RichText::new(lang.tr("Interface language")).font(theme::ui_font(11.5)).color(t.text_dim));
++        let selected = if app.ui.saved_language.is_none() { lang.tr("System") } else { lang.name() };
+         egui::ComboBox::from_id_salt("ui_language")
+             .width(120.0)
+-            .selected_text(egui::RichText::new(lang.name()).font(theme::ui_font(12.5)))
++            .selected_text(egui::RichText::new(selected).font(theme::ui_font(12.5)))
+             .show_ui(ui, |ui| {
++                if ui.selectable_label(app.ui.saved_language.is_none(), lang.tr("System")).clicked() {
++                    act(app, "app.language.set", json!({"language": "system"}));
++                }
+                 for l in crate::i18n::Language::ALL {
+-                    if ui.selectable_label(l == lang, l.name()).clicked() {
++                    if ui.selectable_label(app.ui.saved_language == Some(l), l.name()).clicked() {
+                         act(app, "app.language.set", json!({"language": l.code()}));
+                     }
+                 }

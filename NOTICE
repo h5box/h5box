@@ -382,9 +382,12 @@ foot.ini. Built with its input method support, foot.wasm contains code
 generated from text-input-unstable-v3.xml of wayland-protocols 1.45, under the
 copyright and permission notice of that file (as for wl-client.wasm above).
 
-With foot.wasm that program package carries foot 1.28.0's desktop entry,
-foot.desktop (MIT licence), unmodified; an image has it only where foot is
-named. The icon beside it, foot.svg and foot.png, is h5box's own drawing
+With foot.wasm that program package carries h5box's own desktop entry for
+foot, foot.desktop (tools/toolchain/desktop/, Apache-2.0), installed by
+tools/toolchain/desktop.mjs; an image has it only where foot is named. The
+program packages up to 0.6.0 carried foot 1.28.0's own desktop entry instead
+(MIT licence), unmodified. The icon beside it, foot.svg and foot.png, is
+h5box's own drawing
 (tools/toolchain/desktop/, Apache-2.0), installed under foot's icon name by
 tools/toolchain/desktop.mjs. foot's own icon (icons/hicolor in its release,
 under the Creative Commons Attribution-ShareAlike 4.0 International licence)
@@ -406,9 +409,7 @@ craft-fonts at 26a79230872f9b2acd3dd68500677e294350ab94. Carlito is copyright
 Authors, and the three Liberation families carry the 2010 Google
 Corporation and 2012 Red Hat, Inc. notices. Each family carries its original
 SIL Open Font License 1.1 in its own directory in the layer. The five families
-come with h5box's fontconfig aliases and prebuilt caches. The WordCraft
-desktop entry uses WordCraft's own SVG icon from its pinned source tree
-(MIT OR Apache-2.0).
+come with h5box's fontconfig aliases and prebuilt caches.
 
 The LVGL demo, lvgl-demo.wasm (built by tools/toolchain/build-lvgl.sh; in the
 program package from 0.5.0; an image carries it only
@@ -550,9 +551,32 @@ and the Simplified Chinese catalog of craft-i18n (commit e56d26244bbac099bfd42e2
 under MIT OR Apache-2.0. The locked egui and winit forks are from
 https://github.com/storytold/egui (f5025284445ea19c35f746d96fc0b75468b3f560,
 MIT OR Apache-2.0) and https://github.com/storytold/winit (Apache-2.0).
+The same recipe stages GridCraft 0.19.1
+(https://github.com/storytold/gridcraft, commit
+296a4bf9a64a738c255877b546548a8594264092, MIT OR Apache-2.0) with
+craft-libs (commit 8fa4db64a9bb943520259ea95331a303ba788f21) and the egui
+fork at b9770908e0f304896f9658d239a7b29cf8af1564 (MIT OR Apache-2.0);
+GridCraft carries its own translations and does not use craft-i18n.
 Its patch files and platform script select native Linux on WALI and adapt
-the renderer, fonts and desktop services. The sources keep their licence
-files and copyright notices.
+the renderer, fonts and desktop services. h5box's patches also change the
+names shown in the two programs' interfaces to Documents and Spreadsheets
+(文档 and 表格 in Simplified Chinese), remove the entries that link to the
+upstream community, and replace the window icons; the commands stay
+wordcraft and gridcraft. Each About dialog keeps the upstream copyright
+line, names the upstream project it is based on and its licence, and shows
+the upstream NOTICE and licence texts on a License page. The sources keep
+their licence files and copyright notices.
+
+The desktop entries of the two programs in the program package,
+wordcraft.desktop and gridcraft.desktop, and their icons, wordcraft.svg and
+gridcraft.svg, are h5box's own (tools/toolchain/desktop/, Apache-2.0),
+installed by tools/toolchain/desktop.mjs. The window icon built into each
+program is a 256-pixel rendering of the same SVG
+(tools/toolchain/desktop/wordcraft-256.png and gridcraft-256.png,
+Apache-2.0), put in place of the upstream file by the build recipe. The
+upstream application icons are not part of the package. The program
+packages up to 0.6.0 used WordCraft's and GridCraft's own SVG icons from
+their pinned source trees (MIT OR Apache-2.0) for these entries.
 
 WordCraft uses the same static EGL, GLES, Wayland and libxkbcommon
 libraries as the egui examples, and the same FreeType, Expat and fontconfig
@@ -561,8 +585,23 @@ Noto Sans CJK SC face from craft-fonts (commit
 26a79230872f9b2acd3dd68500677e294350ab94, SIL Open Font License 1.1, original
 notice as for the Noto Sans SC layer above), and the epaint default fonts
 with their MIT, Bitstream Vera, Ubuntu Font Licence and SIL Open Font
-License notices. The HarfBuzz subsetter's C++ sources (MIT-Modern-Variant)
-and its Rust wrapper (MIT) are used when building on the host.
+License notices. WordCraft also builds in, unmodified, the fonts in
+assets/fonts of its source tree, each under the SIL Open Font License 1.1:
+Inter (three faces; Copyright (c) 2016 The Inter Project Authors), JetBrains
+Mono (one face; Copyright 2020 The JetBrains Mono Project Authors), Source
+Sans 3 (four faces; Copyright 2010-2024 Adobe, with Reserved Font Name
+'Source') and Source Serif 4 (five faces; Copyright 2014 - 2023 Adobe, with
+Reserved Font Name 'Source'). Source is a trademark of Adobe in the United
+States and/or other countries. Their licence texts are in the program
+package under LICENSES/wordcraft/assets/fonts/. The HarfBuzz subsetter's C++
+sources (MIT-Modern-Variant) and its Rust wrapper (MIT) are used when
+building on the host.
+
+GridCraft uses the same static EGL, GLES, Wayland and libxkbcommon
+libraries, without fontconfig, FreeType or Expat. Its interface builds in
+the epaint default fonts of its egui fork, with their MIT, Bitstream Vera,
+Ubuntu Font Licence and SIL Open Font License notices, and reads the CJK and
+office faces from the font layers at run time.
 
 The optional fonts-office.tar.gz layer carries twenty unchanged font faces
 from the same craft-fonts commit. Carlito, Caladea and the Liberation Sans,

@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-// Puts h5box's own desktop files into an apps directory, for each program the directory has (<name>.wasm): the
-// example programs' desktop entries (tools/toolchain/desktop/<name>.desktop) with the generic icon (desktop/app.svg)
-// as <name>.svg; and for foot, h5box's own desktop entry (desktop/foot.desktop) and terminal icon
-// (desktop/foot.svg, and foot.png, its picture at 48x48) in place of the release's (whose icons are CC BY-SA 4.0).
-// WordCraft and GridCraft use their upstream SVGs, copied next to their Wasm by build-craft.sh.
+// Puts h5box's own desktop files into an apps directory, for each program the directory has (<name>.wasm): each
+// program's desktop entry (tools/toolchain/desktop/<name>.desktop) with its matching icon (desktop/<name>.svg when
+// present, such as wordcraft.svg and gridcraft.svg, otherwise the generic desktop/app.svg) as <name>.svg; and for
+// foot, h5box's own desktop entry (desktop/foot.desktop) and terminal icon (desktop/foot.svg, and foot.png, its
+// picture at 48x48) in place of the release's (whose icons are CC BY-SA 4.0).
 // mkrootfs takes them into an image with their programs (desktopEntries, docs/desktop.md). Files there already are
 // replaced; the same inputs give the same bytes.
 //
@@ -19,20 +19,13 @@ if (!apps || !fs.existsSync(apps)) {
   process.exit(2);
 }
 const icon = fs.readFileSync(path.join(here, 'app.svg'));
-const UPSTREAM_ICONS = new Map([
-  ['wordcraft', 'WordCraft'],
-  ['gridcraft', 'GridCraft'],
-]);
 for (const f of fs.readdirSync(here).sort()) {
   const name = f.endsWith('.desktop') ? f.slice(0, -'.desktop'.length) : null;
   if (!name || name === 'foot' || !fs.existsSync(path.join(apps, `${name}.wasm`))) continue;
   const svg = path.join(apps, `${name}.svg`);
-  const upstream = UPSTREAM_ICONS.get(name);
-  if (upstream) {
-    if (!fs.existsSync(svg)) throw new Error(`stage ${upstream}'s built icon at ${svg}`);
-  } else {
-    fs.writeFileSync(svg, icon);
-  }
+  const own = path.join(here, `${name}.svg`);
+  if (fs.existsSync(own)) fs.copyFileSync(own, svg);
+  else fs.writeFileSync(svg, icon);
   fs.copyFileSync(path.join(here, f), path.join(apps, f));
   console.log(`${name}: ${name}.desktop, ${name}.svg`);
 }

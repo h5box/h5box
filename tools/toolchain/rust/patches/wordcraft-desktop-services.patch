@@ -203,7 +203,7 @@ index c39b4d4..c31e16b 100644
          let s = |k: &str| p.get(k).and_then(Value::as_str);
          Some(Ok(match id {
 +            #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
-+            "ui.checkForUpdates" | "help.checkForUpdates" => return Some(Err("WordCraft is updated through its program package.".into())),
++            "ui.checkForUpdates" | "help.checkForUpdates" => return Some(Err("Documents is updated through its program package.".into())),
 +            #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
              "ui.checkForUpdates" | "help.checkForUpdates" => {
                  crate::updates_ui::check(self);
