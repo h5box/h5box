@@ -70,6 +70,7 @@ declare module '@mercuryworkshop/wisp-js/server' {
       constructor(conn: ServerConnection, stream_id: number, stream_type: number, socket: WispSocket);
       readonly conn: ServerConnection;
       readonly stream_id: number;
+      readonly stream_type: number;
       readonly socket: WispSocket;
       /** The DATA waiting for the socket, send_buffer_size of them (an AsyncQueue: get() is undefined once closed). */
       readonly send_buffer: { readonly size: number; get(): Promise<Uint8Array | undefined> };

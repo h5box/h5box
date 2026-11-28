@@ -787,10 +787,11 @@ describe('the allowlist through a gateway: the kernel at connect, the gateway by
     const kernel = await curl('other.test');
     assert.notEqual(kernel.code, 0);
     assert.match(kernel.stderr, /Failed to connect to other\.test/);
-    assert.ok(!logged.some((l) => l.includes('other.test')), 'the gateway never saw it');
+    const refusals = () => logged.filter((l) => l.endsWith(': not an allowed host'));
+    assert.equal(refusals().length, 0, 'the gateway never saw it');
     const both = await curl('gw-only.test');
     assert.notEqual(both.code, 0);
-    assert.ok(logged.some((l) => /refused .* to gw-only\.test:\d+: not an allowed host/.test(l)), logged.join('\n'));
+    assert.equal(refusals().length, 1, logged.join('\n'));
     // Each connection is on the record, with how it went.
     assert.deepEqual(records, ['ok.test gateway', 'a.cdn.test gateway', 'other.test refused', 'gw-only.test gateway']);
   });

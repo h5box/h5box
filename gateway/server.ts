@@ -88,10 +88,16 @@ export interface GatewayOptions {
   connectTimeoutMs?: number;
   /** How names are looked up (default: the system resolver). */
   lookup?: (name: string) => Promise<string>;
-  /** Receives a line for each refused WebSocket or UDP stream, and when a WebSocket first goes over its UDP rate. */
+  /**
+   * Receives a line for each refused WebSocket or stream, and when a WebSocket first goes over its UDP rate: the client's
+   * address and why, never the destination (unless verbose).
+   */
   log?: (line: string) => void;
-  /** How much the library itself logs, to the console. Default "none". */
-  wispLogLevel?: 'debug' | 'info' | 'warn' | 'error' | 'none';
+  /**
+   * Also log destinations: the host, port and address in the lines above, and the library's own lines for each stream
+   * (opened, refused, failed, closed), to the console. Default false: the library logs nothing.
+   */
+  verbose?: boolean;
 }
 
 export interface Gateway {
@@ -145,8 +151,14 @@ function socketClass(policy: DestinationPolicy, connectTimeoutMs: number, idleTi
       this.port = port;
     }
 
+    /** connect() refused the address (the library then closes the stream as a network error, and says nothing). */
+    refused = false;
+
     async connect(ip: string): Promise<void> {
-      if (!addressAllowed(ip, policy)) throw new Error(`${ip} is not an allowed destination`);
+      if (!addressAllowed(ip, policy)) {
+        this.refused = true;
+        throw new Error(`${ip} is not an allowed destination`);
+      }
       const s = await new Promise<TcpSocket>((resolve, reject) => {
         const s = tcpConnect({ host: ip, port: this.port, noDelay: true });
         const timer = setTimeout(() => {
@@ -367,10 +379,12 @@ class GatewayUdpSocket implements WispSocket {
 /** RFC 1123 host names (as the library checks the names of TCP streams). */
 const HOST_NAME = /^(?=.{1,253}\.?$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*\.?$/i;
 
-/** The streams a connection may open by destination (GatewayOptions.allowHosts), and where refusals are logged. */
+/** The streams a connection may open by destination (GatewayOptions.allowHosts), and how refusals are logged. */
 interface HostPolicy {
   hosts: string[] | null;
   log: (line: string) => void;
+  /** Name the destination in the lines (GatewayOptions.verbose). */
+  verbose: boolean;
 }
 
 interface UdpPolicy {
@@ -435,17 +449,22 @@ class GatewayConnection extends wisp.ServerConnection {
     this.budget = new UdpBudget(udp.packetsPerSec, udp.bytesPerSec, () => udp.log(`udp: ${client} goes over its rate, datagrams dropped`));
   }
 
+  /** " to host:port" when destinations are logged, else nothing. */
+  private to(hostname: string, port: number): string {
+    return this.hosts.verbose ? ` to ${hostname}:${port}` : '';
+  }
+
   create_stream(id: number, type: number, hostname: string, port: number): void {
     const { hosts } = this.hosts;
     if (hosts && !anyHostMatches(hosts, hostname)) {
-      this.hosts.log(`refused ${this.client} to ${hostname}:${port}: not an allowed host`);
+      this.hosts.log(`refused ${this.client}${this.to(hostname, port)}: not an allowed host`);
       return void this.send_close_packet(id, WISP_BLOCKED);
     }
     if (type !== WISP_UDP) {
       // Before the library resolves the name (it counts streams only after): those resolving count too, so a client
       // keeps at most maxStreams lookups going (each holds a thread of libuv's pool), as UDP below.
       if (Object.keys(this.streams).length >= this.udp.maxStreams) {
-        this.hosts.log(`refused ${this.client} to ${hostname}:${port}: too many streams`);
+        this.hosts.log(`refused ${this.client}${this.to(hostname, port)}: too many streams`);
         return void this.send_close_packet(id, WISP_THROTTLED);
       }
       super.create_stream(id, type, hostname, port);
@@ -456,7 +475,7 @@ class GatewayConnection extends wisp.ServerConnection {
     }
     const udp = this.udp;
     const refuse = (reason: number, why: string): void => {
-      udp.log(`udp: refused ${this.client} to ${hostname}:${port}: ${why}`);
+      udp.log(`udp: refused ${this.client}${this.to(hostname, port)}: ${why}`);
       void this.send_close_packet(id, reason);
     };
     if (!udp.ports?.has(port)) return refuse(WISP_BLOCKED, udp.ports ? 'port not allowed' : 'UDP is off');
@@ -473,7 +492,7 @@ class GatewayConnection extends wisp.ServerConnection {
       }
       // After resolution, so that a name cannot lead somewhere the address may not.
       if (!addressAllowed(ip, udp.policy)) {
-        udp.log(`udp: refused ${this.client} to ${hostname}:${port}: ${ip} is not an allowed destination`);
+        udp.log(`udp: refused ${this.client}${this.to(hostname, port)}: ${this.hosts.verbose ? `${ip} is ` : ''}not an allowed destination`);
         return this.close_stream(id, WISP_BLOCKED);
       }
       try {
@@ -482,6 +501,17 @@ class GatewayConnection extends wisp.ServerConnection {
         await this.close_stream(id, WISP_NETWORK_ERROR);
       }
     })();
+  }
+
+  /** A TCP stream refused by the destination policy (the library's checks, or GatewaySocket's) is logged here. */
+  async close_stream(id: number, reason?: number | null, send_packet?: boolean): Promise<void> {
+    const stream = this.streams[id];
+    const socket = stream?.socket as (WispSocket & { refused?: boolean }) | undefined;
+    // send_packet false: the client closed it, with a reason of its own.
+    if (socket && stream.stream_type !== WISP_UDP && send_packet !== false && (reason === WISP_BLOCKED || socket.refused)) {
+      this.hosts.log(`refused ${this.client}${this.to(socket.hostname, socket.port)}: not an allowed destination`);
+    }
+    return super.close_stream(id, reason, send_packet);
   }
 }
 
@@ -492,7 +522,8 @@ export async function startGateway(opts: GatewayOptions): Promise<Gateway> {
   const allowNets = opts.allowNets ?? null;
   const maxStreams = opts.maxStreams ?? 64;
   const udpPorts = opts.udpPorts ?? null;
-  const settings = JSON.stringify([allowPrivate, allowNets?.nets ?? null, opts.ports?.ranges ?? null, maxStreams, !!opts.lookup, udpPorts !== null]);
+  const verbose = !!opts.verbose;
+  const settings = JSON.stringify([allowPrivate, allowNets?.nets ?? null, opts.ports?.ranges ?? null, maxStreams, !!opts.lookup, udpPorts !== null, verbose]);
   if (running !== null && running !== settings) throw new Error('another gateway with other settings runs in this process');
 
   // The library's own checks, process-wide.
@@ -513,10 +544,8 @@ export async function startGateway(opts: GatewayOptions): Promise<Gateway> {
   o.parse_real_ip = false;
   const lookup = opts.lookup;
   o.dns_method = lookup ? (name) => lookup(name) : 'lookup';
-  const level = opts.wispLogLevel ?? 'none';
-  wispLogging.set_level(
-    { debug: wispLogging.DEBUG, info: wispLogging.INFO, warn: wispLogging.WARN, error: wispLogging.ERROR, none: wispLogging.NONE }[level],
-  );
+  // The library's lines name the destination of each stream: only when asked for.
+  wispLogging.set_level(verbose ? wispLogging.INFO : wispLogging.NONE);
   running = settings;
 
   const log = opts.log ?? (() => {});
@@ -560,7 +589,7 @@ export async function startGateway(opts: GatewayOptions): Promise<Gateway> {
         wisp_version: 1,
       },
       udp,
-      { hosts: opts.allowHosts ?? null, log },
+      { hosts: opts.allowHosts ?? null, log, verbose },
       req.socket.remoteAddress ?? '?',
     );
     try {

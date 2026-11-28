@@ -3,6 +3,7 @@
 // policy (after name resolution), the limits.
 
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { connect as tcpConnect, createServer, type AddressInfo, type Server, type Socket } from 'node:net';
 import type { Duplex } from 'node:stream';
@@ -470,7 +471,62 @@ describe('gateway with a host allow-list', () => {
     assert.equal(await c.closeReason(4), 0x48);
     c.connect(5, 'other.test', 53, true);
     assert.equal(await c.closeReason(5), 0x48);
-    assert.ok(logged.some((l) => /refused .* to other\.test:\d+: not an allowed host/.test(l)));
+    // The event and the client, not where it wanted to go (GatewayOptions.verbose).
+    assert.ok(logged.includes('refused 127.0.0.1: not an allowed host'), logged.join('\n'));
+    assert.ok(!logged.some((l) => l.includes('other.test') || l.includes(String(echo.port))), logged.join('\n'));
     c.ws.close();
+  });
+});
+
+describe('gateway log on the command line', () => {
+  let echo: Awaited<ReturnType<typeof echoServer>>;
+  before(async () => (echo = await echoServer()));
+  after(async () => await echo.close());
+
+  /** Runs gateway/main.ts with `flags`, a stream allowed (echoed) and one refused by the port list: all it printed. */
+  async function run(flags: string[]): Promise<{ log: string; refusedPort: number }> {
+    const refusedPort = echo.port === 65535 ? echo.port - 1 : echo.port + 1;
+    const args = ['--listen', '127.0.0.1:0', '--token', 't', '--allow-private', '--ports', String(echo.port), ...flags];
+    const child = spawn(process.execPath, [new URL('../../gateway/main.ts', import.meta.url).pathname, ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '';
+    child.stdout.on('data', (d: Buffer) => (out += d));
+    child.stderr.on('data', (d: Buffer) => (out += d));
+    const exited = once(child, 'exit');
+    try {
+      const deadline = performance.now() + 10000;
+      let url: string | undefined;
+      while (!(url = /ws:\/\/\S+\/t\//.exec(out)?.[0])) {
+        if (performance.now() > deadline || child.exitCode !== null) throw new Error(`gateway did not start: ${out}`);
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      // From another loopback address than the destination's, so that the client's address is not the destination's.
+      const c = new Client(url, undefined, '127.0.0.2');
+      await c.ready();
+      c.connect(1, '127.0.0.1', echo.port);
+      c.ws.send(encodePacket(WISP_DATA, 1, new TextEncoder().encode('hi')));
+      await c.until(() => c.data(1) === 'hi');
+      c.connect(2, '127.0.0.1', refusedPort);
+      assert.equal(await c.closeReason(2), 0x48);
+      c.ws.close();
+      await once(c.ws, 'close');
+    } finally {
+      child.kill('SIGTERM');
+      await exited;
+    }
+    // The URL holds the gateway's own port.
+    return { log: out.replace(/ws:\/\/\S+/g, '<url>'), refusedPort };
+  }
+
+  it('by default names no destination of a stream, allowed or refused, and still logs the refusal', async () => {
+    const { log, refusedPort } = await run([]);
+    assert.ok(!log.includes('127.0.0.1'), log);
+    assert.ok(!log.includes(String(echo.port)) && !log.includes(String(refusedPort)), log);
+    assert.match(log, /refused 127\.0\.0\.2: not an allowed destination/);
+  });
+
+  it('with --verbose names the destinations', async () => {
+    const { log, refusedPort } = await run(['--verbose']);
+    assert.ok(log.includes(`127.0.0.1:${echo.port}`), log);
+    assert.ok(log.includes(`refused 127.0.0.2 to 127.0.0.1:${refusedPort}: not an allowed destination`), log);
   });
 });
