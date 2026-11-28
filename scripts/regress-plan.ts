@@ -51,7 +51,7 @@ export const USES: Record<string, { bundles: string[]; source: RegExp }> = {
   // The display: the kernel's side, the screen on a page, its painter and the default shell (unless shell: false).
   display: { bundles: ['display.js', 'screen.js', 'display.worker.js', 'shell.js'], source: /\.display\.\w|\bdisplay\.js\b/ },
   // What the screen loads when attach() asks for the desktop (with the first file window, desktop.files.js), and with the first web window.
-  desktop: { bundles: ['desktop.js', 'desktop.files.js', 'desktop.tasks.js'], source: /\bdesktop\s*:(?!\s*false\b)|[{,]\s*desktop\s*[,}]|\bdesktop(?:\.files|\.tasks)?\.js\b/ },
+  desktop: { bundles: ['desktop.js', 'desktop.files.js', 'desktop.tasks.js', 'desktop.notepad.js'], source: /\bdesktop\s*:(?!\s*false\b)|[{,]\s*desktop\s*[,}]|\bdesktop(?:\.files|\.tasks|\.notepad)?\.js\b/ },
   webwin: { bundles: ['webwin.js'], source: /web ?windows?\b|\bwebwin/i },
   // A process's GPU worker, which a program that draws with OpenGL ES or WebGPU starts (each such program says so in its
   // name or its step), and its WebGPU.

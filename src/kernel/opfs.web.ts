@@ -176,6 +176,19 @@ export async function opfsDriver(directory: string, readOnly: boolean): Promise<
       return out;
     }),
     open: guard(async (path) => handle(await (await file(path)).createSyncAccessHandle())),
+    // A writer's swap file takes the file's place as it closes, or is dropped (the box's own access handle is closed by then).
+    replace: guard(async (path, data) => {
+      const h = (await file(path)) as FileSystemFileHandle & { createWritable?(o?: { keepExistingData?: boolean }): Promise<FileSystemWritableFileStream> };
+      if (typeof h.createWritable !== 'function') throw new KError(E.OPNOTSUPP, 'this browser cannot replace a file of OPFS whole (no createWritable())');
+      const w = await h.createWritable({ keepExistingData: false });
+      try {
+        await w.write(data as Uint8Array<ArrayBuffer>);
+        await w.close();
+      } catch (err) {
+        await w.abort().catch(() => {});
+        throw err;
+      }
+    }),
     create: guard(async (path) => void (await (await dir(path.slice(0, -1))).getFileHandle(path[path.length - 1], { create: true }))),
     mkdir: guard(async (path) => void (await (await dir(path.slice(0, -1))).getDirectoryHandle(path[path.length - 1], { create: true }))),
     remove: guard(async (path, recursive) => {

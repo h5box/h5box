@@ -172,6 +172,13 @@ export interface ExtDriver {
   mkdir(path: string[]): Promise<void>;
   /** Removes a file or an empty directory (any directory if `recursive`). */
   remove(path: string[], recursive: boolean): Promise<void>;
+  /**
+   * Puts `data` in file `path` in place of all it had, or leaves it as it was (what fails takes nothing of it): a writer
+   * whose swap file takes the file's place as it closes (a directory's handle, OPFS), or a file made beside it, written,
+   * and renamed over it (a directory of the host). None of the file's handles is open meanwhile (ExtFs.replace()).
+   * Left out where the storage can do neither: the box saves nothing there whole (EOPNOTSUPP).
+   */
+  replace?(path: string[], data: Uint8Array): Promise<void>;
   /** Moves a file (or a directory, see movesDirectories) to where nothing is. */
   move(from: string[], to: string[]): Promise<void>;
   /** Bytes the storage holds in all and has free (statfs). */
@@ -719,6 +726,46 @@ export class ExtFs extends SuperBlock {
   /** Resolves once the changes queued so far are made (fsync). */
   drain(): Promise<void> {
     return this.run(() => {});
+  }
+
+  /**
+   * Puts `data` in `file` in place of all it had, whole or not at all (ExtDriver.replace; EOPNOTSUPP where the storage
+   * cannot). From this call on the file's reads and writes wait (parking), so nothing comes between what the caller
+   * looked at as it called and the change; its handle is closed around it (what it holds written back first) and opened
+   * again after. The file stays the box's same inode; the other mounts of the directory hear of it. Resolves once the
+   * storage has it, with the file's number of changes as this change left it (before the reads and writes that waited).
+   */
+  replace(file: ExtFile, data: Uint8Array): Promise<number> {
+    const replace = this.driver.replace;
+    if (!replace || this.readOnly) return Promise.reject(new KError(this.readOnly ? E.ROFS : E.OPNOTSUPP, `${file.name}: this storage (${this.driver.fstype}) cannot replace a file whole`));
+    if (file.parking) return Promise.reject(new KError(E.AGAIN, `${file.name} is being moved or replaced`));
+    const path = file.path();
+    let done!: () => void;
+    file.parking = new Promise<void>((resolve) => (done = resolve));
+    let changes = 0;
+    return this.change(async () => {
+      const h = file.handle;
+      file.handle = null;
+      try {
+        if (h) await h.close();
+        await replace.call(this.driver, path, data);
+        file.resize(data.byteLength);
+        file.boxWrote = true;
+        file.mtime = file.ctime = this.clock.now();
+        fsnotify(file, IN_MODIFY);
+        changes = file.modCount;
+      } finally {
+        if (h) {
+          try {
+            file.handle = await this.driver.open(path);
+          } catch (err) {
+            this.log(`reopening /${path.join('/')}: ${storageError(err).message}`);
+          }
+        }
+        file.parking = null;
+        done();
+      }
+    }, [path]).then(() => changes);
   }
 
   // --- storage that others change (shared) ------------------------------------------------

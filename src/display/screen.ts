@@ -86,6 +86,8 @@ export interface ScreenWindow {
   files?: FilesContent;
   /** The desktop's task manager (docs/desktop.md 任务管理器), which it draws in its element (tasks.ts): no surfaces. */
   tasks?: true;
+  /** The desktop's notepad (docs/desktop.md 记事本) on file `path`, which it draws in its element (notepad.ts): no surfaces. */
+  notepad?: { path: string };
   /** The page's own: a web window whose content is loading (the desktop shows it as starting). */
   loading?: true;
 }
@@ -172,7 +174,9 @@ export type ToPage =
   /** To a desktop: the box's mounts changed (display call places has them). */
   | { type: 'places' }
   /** To a desktop: one of the box's limits took effect (box.onLimit's `kind`, of a limit of the box's). */
-  | { type: 'limit'; kind: string };
+  | { type: 'limit'; kind: string }
+  /** To a desktop: notepad `window` was asked to close: it asks its user first where it has changes not saved (FromPage close once it may go). */
+  | { type: 'closing'; window: number };
 
 export type FromPage =
   /** Input from the page's events, as box.display.input() takes it. */
@@ -221,7 +225,11 @@ export type FromPage =
    */
   | { type: 'keyboard'; window: number | null }
   /** File window `window` shows directory `path` now, titled `title` (the user went there): WindowInfo.path and title. */
-  | { type: 'files'; window: number; path: string; title: string };
+  | { type: 'files'; window: number; path: string; title: string }
+  /** Notepad `window` is titled `title` now (marked where it has changes not saved). */
+  | { type: 'notepad'; window: number; title: string }
+  /** Notepad `window` goes (its user said so, asked as it closed). */
+  | { type: 'close'; window: number };
 
 export type ToPainter =
   /**

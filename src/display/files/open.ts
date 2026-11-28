@@ -65,6 +65,9 @@ export function appFor(apps: readonly AppInfo[], name: string): AppInfo | undefi
   return mime === null ? undefined : apps.find((a) => a.type === 'Application' && !a.desktop && a.mimeTypes.includes(mime));
 }
 
+/** The most bytes of a file the desktop's notepad takes (docs/desktop.md 记事本): a larger text is only previewed, its start. */
+export const NOTEPAD_MAX = 1 << 20;
+
 /**
  * How the shell itself shows a file no application opens: an image as a picture; a text as text, if it is one (what
  * is named so and is none is downloaded: textOf()); one whose name does not say is looked at ('sniff': text if its

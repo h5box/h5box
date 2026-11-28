@@ -13,7 +13,7 @@ import type { DisplayCall } from '../page.ts';
 import { boxFiles, codeOf, dirOf, nameOf, within, type Files } from './client.ts';
 import { DESKTOP as DESKTOP_ICON, DRIVE, FOLDER, HOME as HOME_ICON, KIND_ICONS, MORE, ROOT } from './icons.ts';
 import { Dirs, itemsOf, sorted, sourceOf, type Item, type Listing } from './model.ts';
-import { appFor, clipPaths, previewOf, typeOf } from './open.ts';
+import { appFor, clipPaths, NOTEPAD_MAX, previewOf, textOf, typeOf } from './open.ts';
 import { Ops, type Clip, type Incoming, type Source, type Task } from './ops.ts';
 import { BIN } from '../home.ts';
 import { Trash } from './trash.ts';
@@ -43,6 +43,8 @@ export interface FileShellHost {
   appIcon(id: string | undefined, css: number): HTMLImageElement;
   /** Starts application `id`, with `files` for it to open. */
   launch(id: string, files?: string[]): void;
+  /** Opens text file `path` in the notepad (docs/desktop.md 记事本). */
+  notepad(path: string): void;
   /** A word of the desktop's (its toast). */
   say(text: string, detail?: string): void;
   /** Gives `el` the keyboard, as the screen takes it (page.ts). */
@@ -106,6 +108,8 @@ export interface FileShell {
   menu(items: MenuItem[], at: { x: number; y: number }, back?: HTMLElement, options?: MenuOptions): void;
   /** Asks, over everything: resolves true for `yes` (the button's word), false otherwise. */
   confirm(text: string, detail: string, yes: string): Promise<boolean>;
+  /** The same with `answers` (the first the default) and a cancel after them: which was taken, -1 for cancel (Escape). */
+  ask(text: string, detail: string, answers: string[]): Promise<number>;
   /** A word of the desktop's (its toast). */
   say(text: string): void;
   /** Says why something did not work (a failure of the box's files, in the desktop's words where it has them). */
@@ -297,7 +301,8 @@ export function createFileShell(h: FileShellHost): FileShell {
   };
 
   /** What a failure's code means to the user, in the desktop's words. */
-  const why = (code: string | undefined): string => (code === 'EROFS' || code === 'EACCES' || code === 'EPERM' ? words.readOnly : code === 'EEXIST' ? words.exists : code === 'EINVAL' ? words.badName : '');
+  const why = (code: string | undefined): string =>
+    code === 'EROFS' || code === 'EACCES' || code === 'EPERM' ? words.readOnly : code === 'EEXIST' ? words.exists : code === 'EINVAL' ? words.badName : code === 'ENOSPC' ? words.noSpace : '';
   const fail = (err: unknown): void => {
     const message = String((err as Error)?.message ?? err);
     // An undo refused: what is there is another thing by now.
@@ -420,7 +425,7 @@ export function createFileShell(h: FileShellHost): FileShell {
   };
 
   // --- the question before something goes for good ---
-  const confirm = (text: string, detail: string, yes: string): Promise<boolean> =>
+  const ask = (text: string, detail: string, answers: string[]): Promise<number> =>
     new Promise((resolve) => {
       const before = h.root.activeElement as HTMLElement | null;
       const shade = el('div', 'f-shade');
@@ -428,31 +433,32 @@ export function createFileShell(h: FileShellHost): FileShell {
       dialog.setAttribute('role', 'alertdialog');
       dialog.setAttribute('aria-modal', 'true');
       dialog.setAttribute('aria-label', text);
-      const ok = button('f-btn primary', yes);
-      const no = button('f-btn', words.cancel);
+      const buttons = [...answers, words.cancel].map((label, i) => button(i ? 'f-btn' : 'f-btn primary', label));
       const foot = el('footer');
-      foot.append(ok, no);
+      foot.append(...buttons);
       dialog.append(el('p', '', text), el('small', '', detail), foot);
       shade.append(dialog);
-      const done = (answer: boolean): void => {
+      const done = (answer: number): void => {
         shade.remove();
         if (before?.isConnected) h.focus(before);
         resolve(answer);
       };
-      ok.addEventListener('click', () => done(true));
-      no.addEventListener('click', () => done(false));
+      buttons.forEach((b, i) => b.addEventListener('click', () => done(i < answers.length ? i : -1)));
       shade.addEventListener('pointerdown', (ev) => ev.target === shade && ev.preventDefault());
       shade.addEventListener('keydown', (ev) => {
-        // The keys are the question's own while it is asked: Escape says no; Tab and the arrows go between the two.
+        // The keys are the question's own while it is asked: Escape is the last answer (cancel); Tab and the arrows go between the buttons.
         ev.stopPropagation();
-        if (ev.key === 'Escape') done(false);
-        else if (ev.key === 'Tab' || ev.key === 'ArrowLeft' || ev.key === 'ArrowRight') (h.root.activeElement === ok ? no : ok).focus({ preventScroll: true });
+        const at = buttons.indexOf(h.root.activeElement as HTMLButtonElement);
+        const back = ev.key === 'ArrowLeft' || (ev.key === 'Tab' && ev.shiftKey);
+        if (ev.key === 'Escape') done(-1);
+        else if (ev.key === 'Tab' || ev.key === 'ArrowLeft' || ev.key === 'ArrowRight') buttons[(at + (back ? buttons.length - 1 : 1)) % buttons.length].focus({ preventScroll: true });
         else return;
         ev.preventDefault();
       });
       layer.append(shade);
-      ok.focus({ preventScroll: true });
+      buttons[0].focus({ preventScroll: true });
     });
+  const confirm = (text: string, detail: string, yes: string): Promise<boolean> => ask(text, detail, [yes]).then((i) => i === 0);
 
   // --- the operations under way ---
   const panel = el('div', 'f-tasks');
@@ -739,6 +745,19 @@ export function createFileShell(h: FileShellHost): FileShell {
       },
     ));
 
+  /**
+   * A file no application opens that may be a text: in the notepad where it is one (what its name says is text and is
+   * none is said so; one whose name does not say and whose bytes are none is downloaded); one too large previewed, its start.
+   */
+  const edit = async (item: Item): Promise<void> => {
+    const kind = previewOf(item.name);
+    if (kind === 'download') return download([item]);
+    if ((await files.stat(item.path)).size > NOTEPAD_MAX) return void windows().then((m) => m.preview(shell, layer, item), fail);
+    // Named a text and none: said so (the menu said Notepad), not downloaded unasked; one whose name does not say is downloaded.
+    if (textOf(await files.read(item.path, 0, NOTEPAD_MAX), h.lang, kind === 'sniff') === null) return kind === 'sniff' ? download([item]) : h.say(fill(words.notTextFile, { name: item.name }));
+    h.notepad(item.path);
+  };
+
   const shell: FileShell = {
     root: h.root,
     words,
@@ -782,8 +801,8 @@ export function createFileShell(h: FileShellHost): FileShell {
         else {
           const app = appFor(h.apps(), item.name);
           if (app) h.launch(app.id, [item.path]);
-          else if (previewOf(item.name) === 'download') download([item]);
-          else void windows().then((m) => m.preview(shell, layer, item), fail);
+          else if (previewOf(item.name) === 'image') void windows().then((m) => m.preview(shell, layer, item), fail);
+          else void edit(item).catch(fail);
         }
       }
     },
@@ -791,6 +810,7 @@ export function createFileShell(h: FileShellHost): FileShell {
     openFailed,
     menu,
     confirm,
+    ask,
     say: (text) => h.say(text),
     fail,
     presses: () => presses,

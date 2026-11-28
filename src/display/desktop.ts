@@ -13,7 +13,7 @@ import { FOLDER, NO_ICON } from './files/icons.ts';
 import type { Item, Listing } from './files/model.ts';
 import { createFileShell, FILES_STYLE } from './files/shell.ts';
 import type { FileWindow } from './files/window.ts';
-import { taskWords } from './files/words.ts';
+import { fill, notepadWords, taskWords } from './files/words.ts';
 import { BIN, DESKTOP as DESKTOP_DIR, HOME } from './home.ts';
 import type { DisplayCall } from './page.ts';
 import { framePart, type FromPage, type ScreenWindow, type ToPage } from './screen.ts';
@@ -107,7 +107,7 @@ export interface Desktop {
   /** The display is about to be taken off the page: what its windows still had to send goes first. */
   detaching(): void;
   /** The display's word for a desktop. */
-  message(m: Extract<ToPage, { type: 'apps' | 'launches' | 'failed' | 'files' | 'places' | 'limit' }>): void;
+  message(m: Extract<ToPage, { type: 'apps' | 'launches' | 'failed' | 'files' | 'places' | 'limit' | 'closing' }>): void;
   /** Whether an event is on a file window's frame (the pointer there is on none of the clients' windows). */
   over(ev: Event): boolean;
   /** The keyboard where the display has it, among the desktop's own views and the screen (now that the screen's buttons are up). */
@@ -138,16 +138,20 @@ const LIMIT_NOTICE_MS = 60_000;
 /** The task manager's picture: a window with a line of what is used. */
 const TASKS_ICON = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="18" rx="2.5" fill="#2f6fd6"/><rect x="4" y="7" width="16" height="12" rx="1" fill="#eaf2ff"/><path d="M5 15h3l2-5 3 7 2-4h4" fill="none" stroke="#2f6fd6" stroke-width="1.6" stroke-linejoin="round"/></svg>')}`;
 
-/** A window the desktop draws itself in the element the screen made for it (a file window, the task manager). */
+const NOTEPAD_ICON = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="4" y="2.5" width="16" height="19" rx="2" fill="#f4f6fa"/><rect x="4" y="2.5" width="16" height="4" rx="2" fill="#3b8fe0"/><path d="M7.5 10h9M7.5 13h9M7.5 16h6" stroke="#8a94a6" stroke-width="1.4" stroke-linecap="round"/><path d="M15.5 20.5l5-5 1.6 1.6-5 5h-1.6z" fill="#f2b233"/></svg>')}`;
+
+/** A window the desktop draws itself in the element the screen made for it (a file window, the task manager, a notepad). */
 interface OwnWindow {
   readonly el: HTMLElement;
   layout(w: ScreenWindow, whole: boolean): void;
   focus(): void;
   detaching?(): void;
+  /** Asked to close (ToPage closing): a notepad's, which asks its user first where it has changes not saved. */
+  closing?(): void;
   remove(): void;
 }
 /** Whether the desktop draws window `w` itself (ScreenWindow's flag of each such kind). */
-const drawn = (w: ScreenWindow | undefined): boolean => !!(w?.files || w?.tasks);
+const drawn = (w: ScreenWindow | undefined): boolean => !!(w?.files || w?.tasks || w?.notepad);
 
 const STYLE = `
 .screen { background: var(--h5box-desktop-background, radial-gradient(85% 70% at 16% 10%, #3f7fdc 0%, transparent 62%), radial-gradient(70% 62% at 90% 92%, #5b41c4 0%, transparent 58%),
@@ -220,6 +224,7 @@ export function createDesktop(h: DesktopHost): Desktop {
   const lang = options.lang || navigator.language || 'en';
   const words: DesktopStrings = { ...STRINGS[/^zh\b/i.test(lang) ? 'zh' : 'en'], ...options.strings };
   const tasks = taskWords(lang);
+  const notes = notepadWords(lang);
   const collator = new Intl.Collator(lang);
   const doc = h.screen.ownerDocument;
   const sheet = new CSSStyleSheet();
@@ -283,6 +288,7 @@ export function createDesktop(h: DesktopHost): Desktop {
     apps: () => apps,
     appIcon: (id, css) => img(id, css),
     launch: (id, files) => launch(id, files),
+    notepad: (path) => void openNotepad(path),
     say: (text, detail) => say(text, detail),
     focus: (el) => h.focusOn(el),
     own: (el) => h.own(el),
@@ -355,7 +361,7 @@ export function createDesktop(h: DesktopHost): Desktop {
     if (b.dataset.key !== key) {
       b.dataset.key = key;
       // The task manager's own picture; a file window's is above.
-      b.replaceChildren(files ? picture(files, TASK_ICON) : w.tasks ? picture(TASKS_ICON, TASK_ICON) : img(app?.id, TASK_ICON), span(name));
+      b.replaceChildren(files ? picture(files, TASK_ICON) : w.tasks || w.notepad ? picture(w.tasks ? TASKS_ICON : NOTEPAD_ICON, TASK_ICON) : img(app?.id, TASK_ICON), span(name));
     }
     b.title = title === name ? name : `${name} — ${title}`;
     // A web window whose content is loading shows as starting, as a program does until its window comes.
@@ -520,6 +526,30 @@ export function createDesktop(h: DesktopHost): Desktop {
       return null;
     };
   };
+  /**
+   * A script of the desktop's own windows (`file`), with its styles (`style`) on the screen: once (again if it could not
+   * be loaded: by another address then, as the browser keeps a failed import of one as failed).
+   */
+  const script = <M>(file: string, style: (m: M) => string): (() => Promise<M>) => {
+    let module: Promise<M> | null = null;
+    let tries = 0;
+    return () =>
+      (module ??= (import(/* @vite-ignore */ new URL(`${file}${tries ? `?${tries}` : ''}`, import.meta.url).href) as Promise<M>).then(
+        (m) => {
+          const sheet = new CSSStyleSheet();
+          sheet.replaceSync(style(m));
+          h.root.adoptedStyleSheets = [...h.root.adoptedStyleSheets, sheet];
+          return m;
+        },
+        (err) => {
+          module = null;
+          tries++;
+          throw err;
+        },
+      ));
+  };
+  const loadTasks = script<typeof import('./tasks.ts')>('desktop.tasks.js', (m) => m.TASKS_STYLE);
+  const loadNotepad = script<typeof import('./notepad.ts')>('desktop.notepad.js', (m) => m.NOTEPAD_STYLE);
   // Another kind: its flag in drawn(), a line here, its entry (as openTasks()); the display's side in display.ts (kindOf).
   const kinds = {
     // A file window: a view with what a window has around it (files/window.ts, desktop.files.js).
@@ -531,6 +561,8 @@ export function createDesktop(h: DesktopHost): Desktop {
     tasks: ownKind('the task manager', loadTasks, (m, w, box, whole) =>
       m.createTaskWindow({ shell: fs, call: h.call, box, window: w, whole, windows: () => windows, app: (id) => byId.get(id), icon: (id, css) => img(id, css), activate: () => claim(w.id) }),
     ),
+    // A notepad (notepad.ts, desktop.notepad.js).
+    notepad: ownKind('the notepad', loadNotepad, (m, w, box, whole) => m.createNotepad({ shell: fs, box, window: w, whole, send: h.send, activate: () => claim(w.id) })),
   };
   /**
    * Where the keyboard is, as the desktop told the display (a press on the desktop, on a file window, a Tab into one):
@@ -557,7 +589,7 @@ export function createDesktop(h: DesktopHost): Desktop {
     const whole = Number.isInteger(h.scale());
     const seen = new Set<number>();
     for (const w of windows) {
-      const make = w.files ? kinds.files : w.tasks ? kinds.tasks : null;
+      const make = w.files ? kinds.files : w.tasks ? kinds.tasks : w.notepad ? kinds.notepad : null;
       const box = make && h.box(w.id);
       if (!make || !box) continue;
       seen.add(w.id);
@@ -627,26 +659,14 @@ export function createDesktop(h: DesktopHost): Desktop {
       (err: Error) => (fs.openFailed(err), false),
     );
   }
-  /**
-   * The task manager's script, with its styles on the screen: once (again if it could not be loaded: by another address
-   * then, as the browser keeps a failed import of one as failed).
-   */
-  let tasksModule: Promise<typeof import('./tasks.ts')> | null = null;
-  let tasksTries = 0;
-  function loadTasks(): Promise<typeof import('./tasks.ts')> {
-    return (tasksModule ??= (import(/* @vite-ignore */ new URL(`desktop.tasks.js${tasksTries ? `?${tasksTries}` : ''}`, import.meta.url).href) as Promise<typeof import('./tasks.ts')>).then(
-      (m) => {
-        const sheet = new CSSStyleSheet();
-        sheet.replaceSync(m.TASKS_STYLE);
-        h.root.adoptedStyleSheets = [...h.root.adoptedStyleSheets, sheet];
-        return m;
-      },
-      (err) => {
-        tasksModule = null;
-        tasksTries++;
-        throw err;
-      },
-    ));
+
+  // --- the notepad (docs/desktop.md 记事本): a window a file, from a text file's double press, Enter or menu ---
+  /** Opens text file `path` in a notepad (raises the one on it): too many windows of the desktop's own said so, as for the others. */
+  function openNotepad(path: string): Promise<boolean> {
+    return (h.call('openNotepad', path, fill(notes.title, { name: path.slice(path.lastIndexOf('/') + 1) })) as Promise<number>).then(
+      (id) => (wins.get(id)?.focus(), true),
+      (err: Error) => (fs.openFailed(err), false),
+    );
   }
   // A press of the other button on the taskbar's own room (not on a button of it): its menu.
   const onPanelMenu = (ev: MouseEvent): void => {
@@ -730,6 +750,12 @@ export function createDesktop(h: DesktopHost): Desktop {
       else if (m.type === 'files') fs.dirs.changed(m.dirs);
       else if (m.type === 'places') fs.placesChanged();
       else if (m.type === 'limit') limitNotice(m.kind);
+      else if (m.type === 'closing') {
+        // A notepad asks first where it has changes; one whose script is not there yet has none: it goes.
+        const w = wins.get(m.window);
+        if (w?.closing) w.closing();
+        else if (!w) h.send({ type: 'close', window: m.window });
+      }
       else if (m.type === 'launches') {
         launching = m.launches;
         markLaunching();
