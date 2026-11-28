@@ -422,8 +422,8 @@ export class PageFiles {
 
   /**
    * A directory only with `recursive` (EISDIR otherwise); symbolic links themselves, not what they point to. What it
-   * holds is listed first, and nothing removed where a directory of it refuses the page's changes (EROFS: a mount
-   * below it whose changes need a grant).
+   * holds is listed first, and nothing removed where something is mounted on it or anywhere in it (EBUSY, unmounted()),
+   * nor where a directory of it refuses the page's changes (EROFS: it is in a mount whose changes need a grant).
    */
   async remove(path: string, recursive: boolean): Promise<void> {
     if (typeOf(this.lstat(path).mode) === 'directory' && !recursive) throw new KError(E.ISDIR, `${path} is a directory: remove it with recursive`);
