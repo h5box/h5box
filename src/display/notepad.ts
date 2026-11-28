@@ -5,7 +5,7 @@
 // the step that changes it). The question when it is not, or when the window closes with changes not saved, is the
 // file layer's; so are the words (words.ts).
 
-import { codeOf, dirOf, nameOf, type Stamp } from './files/client.ts';
+import { codeOf, dirOf, isDir, nameOf, type Stamp } from './files/client.ts';
 import { NOTEPAD_MAX } from './files/open.ts';
 import type { FileShell } from './files/shell.ts';
 import type { PageOwner } from '../kernel/page-files.ts';
@@ -262,7 +262,7 @@ export function createNotepad(h: NotepadHost): Notepad {
 
   /**
    * Saves it: whole, in place, only while the file is as it was read; else asks (overwrite, reload, cancel), or, where
-   * it is gone, whether to make it again there. Whether it was saved.
+   * it is gone (its folder still there), whether to make it again there. Whether it was saved.
    */
   const save = async (): Promise<boolean> => {
     if (saving || asking || ta.readOnly || !decoded) return false;
@@ -283,7 +283,9 @@ export function createNotepad(h: NotepadHost): Notepad {
         } catch (err) {
           const code = codeOf(err);
           // Made anew where it was: ENOENT is its folder, gone too (not a question of the file).
-          const question: 'stale' | 'gone' | null = code === 'ESTALE' || (code === 'EEXIST' && expect === 'new') ? 'stale' : code === 'ENOENT' && expect !== 'new' ? 'gone' : null;
+          let question: 'stale' | 'gone' | null = code === 'ESTALE' || (code === 'EEXIST' && expect === 'new') ? 'stale' : code === 'ENOENT' && expect !== 'new' ? 'gone' : null;
+          // Gone with its folder: making it again there could not work, so it is not asked.
+          if (question === 'gone' && !(await shell.files.stat(dirOf(path)).then(isDir, (e) => codeOf(e) !== 'ENOENT' && codeOf(e) !== 'ENOTDIR'))) question = null;
           if (!question) {
             say(fill(words.failed, { why: code === 'ENOENT' ? words.noFolder : why(err) }), true);
             return false;

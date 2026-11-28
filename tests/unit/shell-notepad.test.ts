@@ -4,7 +4,7 @@
 
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { fileWords, notepadWindowWords, notepadWords, windowWords } from '../../src/display/files/words.ts';
+import { fileWords, fill, notepadWindowWords, notepadWords, windowWords } from '../../src/display/files/words.ts';
 import { decode, encode, endingOf, endingsOf } from '../../src/display/notepad.ts';
 
 const bytes = (...parts: (number[] | string)[]): Uint8Array => new Uint8Array(parts.flatMap((p) => (typeof p === 'string' ? [...new TextEncoder().encode(p)] : p)));
@@ -73,5 +73,140 @@ describe("the desktop's notepad (notepad.ts)", () => {
       assert.ok(r.outputFiles[0].text.includes(word), word);
       assert.ok(!desk.outputFiles[0].text.includes(word), word);
     }
+  });
+});
+
+// The window itself, on a fake document and fake files whose saves finish only when the test lets them.
+class El {
+  className = '';
+  textContent = '';
+  hidden = false;
+  disabled = false;
+  readOnly = false;
+  value = '';
+  selectionStart = 0;
+  selectionEnd = 0;
+  [k: string]: unknown;
+  style = {};
+  children: El[] = [];
+  listeners = new Map<string, ((ev: unknown) => void)[]>();
+  attrs = new Map<string, string>();
+  classList = { toggle: () => {}, contains: () => false };
+  setAttribute(k: string, v: string): void {
+    this.attrs.set(k, v);
+  }
+  getAttribute(k: string): string | null {
+    return this.attrs.get(k) ?? null;
+  }
+  append(...c: El[]): void {
+    this.children.push(...c);
+  }
+  addEventListener(type: string, f: (ev: unknown) => void): void {
+    this.listeners.set(type, [...(this.listeners.get(type) ?? []), f]);
+  }
+  dispatchEvent(ev: { type: string; [k: string]: unknown }): void {
+    for (const f of this.listeners.get(ev.type) ?? []) f(ev);
+  }
+  setSelectionRange(a: number, b: number): void {
+    [this.selectionStart, this.selectionEnd] = [a, b];
+  }
+  find(cls: string): El | undefined {
+    return this.className.split(' ').includes(cls) ? this : this.children.map((c) => c.find(cls)).find(Boolean);
+  }
+  contains = (): boolean => false;
+  remove(): void {}
+  focus(): void {}
+  select(): void {}
+}
+Object.assign(globalThis, { requestAnimationFrame: (f: () => void) => setImmediate(f), cancelAnimationFrame: () => {} });
+
+type Gate = { data: string; expect: unknown; done: (err?: Error) => void };
+const stampOf = (n: number) => ({ type: 'file', size: n, dev: 1, ino: 2, changes: n });
+/** A notepad on '/d/f.txt' (holding `text`): its saves wait in `saves` until done; `stat` and `ask` as given. */
+async function notepadOn(text: string, how: { stat?: () => Promise<unknown>; ask?: () => Promise<number> } = {}) {
+  const { createNotepad } = await import('../../src/display/notepad.ts');
+  const saves: Gate[] = [];
+  const asked: string[] = [];
+  const sent: { type: string; title?: string }[] = [];
+  let n = 0;
+  const box = new El();
+  box.ownerDocument = { createElement: () => new El() };
+  const files = {
+    load: async () => ({ data: new TextEncoder().encode(text), stamp: stampOf(0), owner: { mode: 0o644, uid: 0, gid: 0 }, readOnly: false }),
+    save: (_path: string, data: Uint8Array, expect: unknown) =>
+      new Promise((resolve, reject) => saves.push({ data: new TextDecoder().decode(data), expect, done: (err) => (err ? reject(err) : resolve(stampOf(++n))) })),
+    stat: async (...args: unknown[]) => {
+      stats.push(String(args[0]));
+      return (how.stat ?? (async () => ({ type: 'directory' })))();
+    },
+  };
+  const stats: string[] = [];
+  const shell = {
+    lang: 'en',
+    files,
+    root: { activeElement: null },
+    dirs: { watch: () => () => {} },
+    why: () => '',
+    own: () => {},
+    focus: () => {},
+    ask: (q: string) => {
+      asked.push(q);
+      return (how.ask ?? (async () => -1))();
+    },
+  };
+  const win = { id: 7, x: 0, y: 0, width: 1, height: 1, notepad: { path: '/d/f.txt' }, info: { focused: true } };
+  const pad = createNotepad({ shell, box, window: win, whole: false, send: (m: { type: string }) => sent.push(m), activate: () => {} } as never);
+  const root = pad.el as unknown as El;
+  const ta = root.find('np-text')!;
+  const note = root.find('np-note')!;
+  await until(() => ta.value === text);
+  return {
+    pad,
+    saves,
+    asked,
+    sent,
+    stats,
+    note: () => note.textContent,
+    title: () => sent.filter((m) => m.type === 'notepad').at(-1)?.title ?? 'f.txt - Notepad',
+    type: (to: string) => {
+      ta.value = to;
+      ta.dispatchEvent({ type: 'input' });
+    },
+    ctrlS: () => root.dispatchEvent({ type: 'keydown', key: 's', ctrlKey: true, preventDefault() {}, stopPropagation() {} }),
+  };
+}
+/** Turns of the event loop until `test` holds (at most 1000). */
+async function until(test: () => unknown): Promise<void> {
+  for (let i = 0; i < 1000; i++, await new Promise((r) => setImmediate(r))) if (test()) return;
+  throw new Error(`not so: ${test}`);
+}
+const turns = async (k = 20): Promise<void> => {
+  for (let i = 0; i < k; i++) await new Promise((r) => setImmediate(r));
+};
+const pw = notepadWindowWords('en');
+
+describe("the desktop's notepad: its saves (notepad.ts, on fake files)", () => {
+  it('gone with its folder: said at once, not asked first; gone with its folder there: asked; a save that works looks at no folder', async () => {
+    const gone = await notepadOn('one\n', { stat: async () => Promise.reject(new Error('ENOENT: no such file or directory')) });
+    gone.type('one\nG');
+    gone.ctrlS();
+    await until(() => gone.saves.length === 1);
+    gone.saves[0].done(new Error('ENOENT: gone'));
+    await until(() => gone.note().startsWith('Could not save'));
+    assert.deepEqual([gone.note(), gone.asked, gone.stats], [fill(pw.failed, { why: pw.noFolder }), [], ['/d']]);
+    const there = await notepadOn('one\n');
+    there.type('one\nG');
+    there.ctrlS();
+    await until(() => there.saves.length === 1);
+    there.saves[0].done(new Error('ENOENT: gone'));
+    await until(() => there.asked.length === 1);
+    assert.equal(there.asked[0], fill(pw.gone, { name: 'f.txt' }));
+    const fine = await notepadOn('one\n');
+    fine.type('one\nG');
+    fine.ctrlS();
+    await until(() => fine.saves.length === 1);
+    fine.saves[0].done();
+    await until(() => fine.note() === pw.saved);
+    assert.deepEqual(fine.stats, []);
   });
 });

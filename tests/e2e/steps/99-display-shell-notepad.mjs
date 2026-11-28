@@ -355,15 +355,14 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
       ta.dispatchEvent(new Event('input'));
     });
     await until(p, 'unmarked', async () => !(await notepads(p))[0].title.startsWith('●'));
-    // Gone with its folder: asked to save it back there; that fails, and why (not asked again).
+    // Gone with its folder: said at once, not asked first whether to save it back there.
     await press(p, 'Control+End');
     await p.keyboard.type('G');
     await p.evaluate(() => window.box.remove('/root/Desktop', { recursive: true }));
     await shows(p, false, 'gone, said', (x) => x.notepads[0].note === '“note.txt” is no longer where it was.');
     await press(p, 'Control+s');
-    s = await shows(p, false, 'asked to make it again', (x) => x.dialog);
-    await press(p, 'Enter');
-    s = await shows(p, false, 'its folder gone, said', (x) => !x.dialog && x.notepads[0].bad && x.notepads[0].note === 'Could not save: the folder it was in is gone');
+    s = await shows(p, false, 'its folder gone, said, not asked', (x) => x.dialog || (x.notepads[0].bad && x.notepads[0].note === 'Could not save: the folder it was in is gone'));
+    assert.equal(s.dialog, null);
     await call(p, 'close', (await notepads(p))[0].id);
     s = await shows(p, false, 'asked as it closes', (x) => x.dialog);
     await click(p, answer(s, "Don't save"));
