@@ -186,10 +186,10 @@ export const windowWords = (lang: string): WindowWords => (zh(lang) ? WINDOW_ZH 
 export const fill = (text: string, values: Record<string, string | number>): string => text.replace(/\{(\w+)\}/g, (m, k: string) => (k in values ? String(values[k]) : m));
 
 // The task manager's (docs/desktop.md 任务管理器): what the desktop says itself (its entries, a limit that took
-// effect: by box.onLimit's kind), in desktop.js; what only its window has, in desktop.tasks.js.
+// effect: by box.onLimit's kind, of the box's limits, which have no CPU time), in desktop.js; what only its window has, in desktop.tasks.js.
 const TASK_ZH = {
   taskManager: '任务管理器',
-  limit: { memory: '内存到上限了', processes: '进程数到上限了', tasks: '任务数到上限了', fs: '存储到上限了', files: '文件数到上限了', cpu: 'CPU 时间到上限了' } as Record<string, string>,
+  limit: { memory: '内存到上限了', processes: '进程数到上限了', tasks: '任务数到上限了', fs: '存储到上限了', files: '文件数到上限了' } as Record<string, string>,
   limitNote: '盒里的程序起不了新进程或要不到更多：在任务管理器里看看谁占得多，结束不要的任务。',
 };
 
@@ -197,7 +197,7 @@ export type TaskWords = typeof TASK_ZH;
 
 const TASK_EN: TaskWords = {
   taskManager: 'Task Manager',
-  limit: { memory: 'The memory limit was reached', processes: 'The process limit was reached', tasks: 'The task limit was reached', fs: 'The storage limit was reached', files: 'The file limit was reached', cpu: 'The CPU time limit was reached' },
+  limit: { memory: 'The memory limit was reached', processes: 'The process limit was reached', tasks: 'The task limit was reached', fs: 'The storage limit was reached', files: 'The file limit was reached' },
   limitNote: 'Programs in the box cannot start more or get more: see what uses it in Task Manager, and end what you do not need.',
 };
 
