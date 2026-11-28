@@ -29,6 +29,7 @@ import { type AppIcon, type AppInfo, Apps, type AppsOptions, type IconOptions, t
 import { Arbiter, type Operator } from './arbiter.ts';
 import { Client, type ClientHost, type Resource } from './client.ts';
 import { Clipboard, type HostData, hostData, MAX_DATA, textData } from './clipboard.ts';
+import { posixLocale } from './desktop-entry.ts';
 import { DECIDE_MS, type DropData, dropData, Drags } from './dnd.ts';
 import type { DisplayHost, FileHandle, GpuLink } from './host.ts';
 import { keymapText, MOD, Modifiers } from './keymap.ts';
@@ -633,6 +634,8 @@ interface Screen {
   field: string;
   /** The page shows a desktop (ScreenInit.desktop): it hears of the applications and the launches. */
   desktop: boolean;
+  /** Default LANG for launch() while attached (posixLocale(ScreenInit.lang)); undefined when none was given. */
+  lang?: string;
 }
 
 /** A move or resize the display makes of a window as the pointer goes, until the buttons are up: by its frame, or as its client asked. */
@@ -2532,9 +2535,13 @@ export class Display implements ClientHost {
   /** Shows the windows on a page from now on (screen.ts); EBUSY if on one already, EINVAL for an output out of range. */
   attach(init: ScreenInit): DisplayInfo {
     if (this.screen) throw new DisplayError(EBUSY, 'the display is attached to a page already');
+    if (init.lang !== undefined && (typeof init.lang !== 'string' || init.lang.length > 64)) {
+      throw new DisplayError(EINVAL, 'lang: not a string of at most 64 characters');
+    }
+    const lang = init.lang === undefined ? undefined : posixLocale(init.lang);
     const { width, height, scale } = settings({ width: init.width, height: init.height, scale: init.scale });
     const shell = init.shell ? { title: metric(init.shell.title), border: metric(init.shell.border), panel: metric(init.shell.panel), left: metric(init.shell.left) } : null;
-    const screen: Screen = { page: init.page, painter: init.painter, visible: init.visible, ticking: false, layout: '', drawing: new Map(), cursor: 'default', copies: false, shell, clipboard: init.clipboard === true, lockWanted: false, fullscreenWanted: false, field: 'null', desktop: init.desktop === true };
+    const screen: Screen = { page: init.page, painter: init.painter, visible: init.visible, ticking: false, layout: '', drawing: new Map(), cursor: 'default', copies: false, shell, clipboard: init.clipboard === true, lockWanted: false, fullscreenWanted: false, field: 'null', desktop: init.desktop === true, ...(lang !== undefined && { lang }) };
     if (screen.desktop) this.apps_().watch('page', true);
     this.screen = screen;
     this.arbiter.attach(agentTimes(init.agent));
@@ -2881,7 +2888,7 @@ export class Display implements ClientHost {
     const toPage = (m: ToPage): void => {
       if (this.screen?.desktop) this.screen.page.postMessage(m);
     };
-    const r: Apps = new Apps(files, spawn.bind(this.host), () => this.info().env, {
+    const r: Apps = new Apps(files, spawn.bind(this.host), () => ({ ...this.info().env, ...(this.screen?.lang && { LANG: this.screen.lang }) }), {
       changed: () => {
         this.appsWatcher?.();
         toPage({ type: 'apps' });

@@ -90,7 +90,7 @@ export interface LaunchOptions {
   files?: string[];
   /** URIs to open, for %u or %U (file:// ones for %f and %F too). */
   uris?: string[];
-  /** More environment for the program, over the box's defaults (PATH, HOME, USER, LANG) and the display's two. */
+  /** More environment for the program, over the box's defaults (PATH, HOME, USER, LANG) and the display's variables (including the desktop's LANG while attached). */
   env?: Record<string, string>;
   /**
    * 'agent': an agent starts it (docs/display.md 输入的来源与仲裁): while the user operates, its new windows take
@@ -521,7 +521,8 @@ export class Apps {
     if (!e) throw failure(ENOENT, `no application ${id}`);
     const k = e.keys;
     if (e.type === 'Link') throw failure(EOPNOTSUPP, `${id} is a link (${unescape(k.get('URL')!)}): it opens in a web window, not as a process`);
-    const name = unescape(k.get('Name')!);
+    const launchEnv = { ...ENV, ...this.env(), ...env };
+    const name = localized(k, 'Name', locales(launchEnv.LANG))!;
     let argv = expandExec(e.argv, { files, uris, icon: k.has('Icon') ? unescape(k.get('Icon')!) : undefined, name, file: e.file });
     let path = this.which(argv[0]);
     if (!path) throw failure(ENOENT, `${id}: the box has no program ${argv[0]} (its Exec)`);
@@ -535,7 +536,7 @@ export class Apps {
       if (k.has('Path')) throw failure(ENOENT, `${id}: no directory ${dir} (its Path)`);
     }
     const cwd = this.files.stat(dir)?.dir ? dir : '/';
-    const { pid, exited } = await this.start(path, argv, { ...ENV, ...this.env(), ...env }, cwd);
+    const { pid, exited } = await this.start(path, argv, launchEnv, cwd);
     this.byPid.set(pid, e.app);
     const timer = setTimeout(() => this.pending.delete(pid) && this.events.launches(), LAUNCH_MS);
     (timer as { unref?(): void }).unref?.();

@@ -2,7 +2,7 @@
 // desktop entries in a real box; windows that know their application (by the launched process, by app_id); a
 // launch that quits before its window; the desktop of a new home from /etc/skel, on a volume mounted before or after
 // enable(), and a launcher deleted staying deleted in the next box; the image's entries and icons (mkrootfs's
-// desktopEntries); foot's entry (its release's) and icons (h5box's own), in the program package from apps-dk1b on.
+// desktopEntries); foot's entry and icons (h5box's own), in the program package.
 // Application packages (docs/app-packages.md) in a box of no image: registered as their directories and manifests come
 // (watched), a bad one beside the others, gone with their directory; their files as the Portal asks the display for
 // them; launch() without a page.
@@ -313,34 +313,44 @@ describe("foot's own entry and icons", { skip: !FOOT && 'needs foot with its des
     const files = await box.exec('ls -l /usr/share/applications/foot.desktop /usr/share/icons/hicolor/48x48/apps/foot.png /usr/share/icons/hicolor/scalable/apps/foot.svg && readlink /etc/skel/Desktop/foot.desktop');
     assert.equal(files.exitCode, 0, files.stderr);
     assert.match(files.stdout, /\/usr\/share\/applications\/foot\.desktop\n$/);
+    const plain = await box.display.apps();
+    const footPlain = plain.find((a) => a.id === 'foot.desktop');
+    assert.deepEqual(footPlain, { id: 'foot.desktop', type: 'Application', name: 'Terminal', genericName: 'Terminal', comment: 'Open a command-line shell', icon: 'foot', exec: 'foot --title=%c', categories: ['System', 'TerminalEmulator'], mimeTypes: [], file: '/usr/share/applications/foot.desktop' });
     const apps = await box.display.apps({ lang: 'zh-CN' });
     const foot = apps.find((a) => a.id === 'foot.desktop');
-    assert.deepEqual(foot, { id: 'foot.desktop', type: 'Application', name: 'Foot', genericName: 'Terminal', comment: 'A wayland native terminal emulator', icon: 'foot', exec: 'foot', categories: ['System', 'TerminalEmulator'], mimeTypes: [], file: '/usr/share/applications/foot.desktop' });
+    assert.deepEqual(foot, { id: 'foot.desktop', type: 'Application', name: '终端', genericName: '终端', comment: '打开命令行终端', icon: 'foot', exec: 'foot --title=%c', categories: ['System', 'TerminalEmulator'], mimeTypes: [], file: '/usr/share/applications/foot.desktop' });
     assert.ok(apps.some((a) => a.id === '/root/Desktop/foot.desktop'));
     const png = await box.display.icon('foot.desktop', { size: 48 });
     assert.deepEqual([png?.type, png?.width], ['image/png', 48]);
     const svg = await box.display.icon('foot', { size: 96 });
     assert.equal(svg?.type, 'image/svg+xml');
-    // The package carries h5box's own icons for foot, not its release's (CC BY-SA 4.0): tools/toolchain/desktop.mjs.
+    // The package carries h5box's own entry and icons for foot, not its release's (whose icons are CC BY-SA 4.0): tools/toolchain/desktop.mjs.
     const own = (f: string): Buffer => readFileSync(new URL(`../../tools/toolchain/desktop/${f}`, import.meta.url));
     assert.deepEqual([Buffer.from(png?.data ?? []).equals(own('foot.png')), Buffer.from(svg?.data ?? []).equals(own('foot.svg'))], [true, true]);
+    assert.equal(Buffer.from(await box.readFile('/usr/share/applications/foot.desktop')).equals(own('foot.desktop')), true);
   });
 
-  it('launches foot: its window is foot.desktop\'s; Terminal=true runs the command in foot', async () => {
+  it('launches foot: its window is foot.desktop\'s with localized title; Terminal=true runs the command in foot', async () => {
     const t0 = performance.now();
+    // Headless under Node: no page attached, so box.exec and launch() stay C.UTF-8 and %c expands to plain Name.
+    assert.equal((await box.exec('echo "$LANG"')).stdout, 'C.UTF-8\n');
     const pid = await box.display.launch('foot.desktop');
     const w = await until('foot\'s window', async () => (await box.display.windows()).find((x: WindowInfo) => x.pid === pid));
     console.log(`  launch('foot.desktop'): window ${Math.round(performance.now() - t0)} ms after`);
-    assert.deepEqual([w.appId, w.app], ['foot', 'foot.desktop']);
+    assert.deepEqual([w.appId, w.app, w.title], ['foot', 'foot.desktop', 'Terminal']);
+    // Explicit LANG=zh_CN.UTF-8: %c expands to Name[zh_CN], so foot's initial window title is "终端".
+    const zhPid = await box.display.launch('foot.desktop', { env: { LANG: 'zh_CN.UTF-8' } });
+    const zh = await until('foot\'s Chinese window', async () => (await box.display.windows()).find((x: WindowInfo) => x.pid === zhPid));
+    assert.deepEqual([zh.appId, zh.app, zh.title], ['foot', 'foot.desktop', '终端']);
     const hpid = await box.display.launch('hello.desktop');
     const h = await until('the terminal\'s window', async () => (await box.display.windows()).find((x) => x.pid === hpid));
     assert.deepEqual([h.appId, h.app], ['foot', 'hello.desktop']);
     // From its launcher on the desktop (a link to the application's entry): the same application, not another.
     const dpid = await box.display.launch('/root/Desktop/foot.desktop');
     const d = await until('the window of the launcher on the desktop', async () => (await box.display.windows()).find((x) => x.pid === dpid));
-    assert.deepEqual([d.appId, d.app], ['foot', 'foot.desktop']);
+    assert.deepEqual([d.appId, d.app, d.title], ['foot', 'foot.desktop', 'Terminal']);
     assert.equal(await until('the command\'s file', async () => (await box.exists('/tmp/hello')) && (await box.readFile('/tmp/hello', 'utf-8'))), 'hello-from-terminal\n');
-    for (const x of [w, h, d]) await box.display.close(x.id);
+    for (const x of [w, zh, h, d]) await box.display.close(x.id);
     await until('the windows gone', async () => (await box.display.windows()).length === 0);
     assert.deepEqual(logs.filter((l) => l.includes('quit before it showed a window')), []);
   });

@@ -33,7 +33,7 @@ export interface DesktopStrings {
 
 /** box.display.attach(el, { desktop }): the desktop's options (structured-cloned into a frame: data only). */
 export interface DesktopOptions {
-  /** The language of the applications' names and of the desktop's own words: navigator.language by default. */
+  /** The language of the applications' names, the desktop's own words, and (while the display is attached to this page) the default LANG for programs started through launch(): navigator.language by default. */
   lang?: string;
   /** The applications the launcher lists, by id, in this order: by default every one not NoDisplay, by name. */
   apps?: string[];
@@ -44,7 +44,7 @@ export interface DesktopOptions {
    * may carry them too, which a box in a frame cannot see.
    */
   style?: Record<string, string>;
-  /** More environment for the applications it starts (box.display.launch()'s `env`). */
+  /** More environment for the applications it starts (box.display.launch()'s `env`; takes precedence over the desktop's language). */
   env?: Record<string, string>;
 }
 
@@ -73,6 +73,8 @@ export interface Desktop {
   panel(): number;
   /** Where new windows start from the left, in CSS pixels, so as not to cover the first column of icons (ShellMetrics.left). */
   left(): number;
+  /** The language the desktop settled on (options.lang, else navigator.language, else 'en'): ScreenInit.lang. */
+  lang(): string;
   /** The windows changed (the screen's layout). */
   layout(windows: ScreenWindow[]): void;
   /** The display's word for a desktop. */
@@ -492,6 +494,7 @@ export function createDesktop(h: DesktopHost): Desktop {
       const s = getComputedStyle(desk);
       return Math.round((parseFloat(s.paddingLeft) || 0) * 2 + (parseFloat(s.gridAutoColumns) || 0));
     },
+    lang: () => lang,
     layout(list) {
       windows = list;
       // The applications whose web windows load (the page's flag on the windows it was given, cleared in place).

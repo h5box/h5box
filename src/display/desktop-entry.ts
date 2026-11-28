@@ -80,7 +80,7 @@ export function locales(lang: string | undefined): string[] {
   const mod = at >= 0 ? lang.slice(at + 1) : '';
   const parts = (at >= 0 ? lang.slice(0, at) : lang).split('.')[0].split(/[-_]/);
   const l = parts[0].toLowerCase();
-  if (!/^[a-z]{2,8}$/.test(l)) return [];
+  if (!/^[a-z]{2,8}$/.test(l) || l === 'posix') return [];
   const country = parts.slice(1).find((p) => /^([A-Za-z]{2}|\d{3})$/.test(p))?.toUpperCase();
   const out: string[] = [];
   if (country && mod) out.push(`${l}_${country}@${mod}`);
@@ -88,6 +88,38 @@ export function locales(lang: string | undefined): string[] {
   if (mod) out.push(`${l}@${mod}`);
   out.push(l);
   return out;
+}
+
+/**
+ * A POSIX UTF-8 locale (`ll[_CC].UTF-8`, or `C.UTF-8`, never with `@modifier`) for language `tag` (BCP 47, as
+ * `navigator.language`, or POSIX):
+ * 1. Empty, `C`, `POSIX`, `und`, or a tag `Intl.Locale` rejects gives `C.UTF-8`.
+ * 2. A POSIX locale (`ll_CC[.codeset][@mod]`) keeps `ll_CC`, sets codeset to `UTF-8`, and drops `@mod`.
+ * 3. BCP 47 uses `new Intl.Locale(tag).maximize()` for language and region; a non-2-letter region (such as `419`) is
+ *    replaced with `new Intl.Locale(language).maximize().region` (extensions and script subtags do not appear in the
+ *    result and only influence the region via `maximize()`).
+ * 4. Anything not matching `^[a-z]{2,3}(_[A-Z]{2})?\.UTF-8$` falls back to `C.UTF-8`.
+ */
+export function posixLocale(tag: string | undefined): string {
+  const t = tag?.trim();
+  if (!t || /^(C|POSIX)(?:\.[^@]*)?(?:@.*)?$/.test(t)) return 'C.UTF-8';
+  const posix = /^([a-z]{2,3}_[A-Z]{2})(?:\.[^@]*)?(?:@.*)?$/.exec(t);
+  if (posix) return `${posix[1]}.UTF-8`;
+  try {
+    const parsed = new Intl.Locale(t);
+    if (!parsed.language || parsed.language === 'und') return 'C.UTF-8';
+    const max = parsed.maximize();
+    const lang = max.language;
+    let region = max.region;
+    if (!region || !/^[A-Z]{2}$/.test(region)) {
+      const r = new Intl.Locale(lang).maximize().region;
+      region = r && /^[A-Z]{2}$/.test(r) ? r : undefined;
+    }
+    const out = region ? `${lang}_${region}.UTF-8` : `${lang}.UTF-8`;
+    return /^[a-z]{2,3}(_[A-Z]{2})?\.UTF-8$/.test(out) ? out : 'C.UTF-8';
+  } catch {
+    return 'C.UTF-8';
+  }
 }
 
 /** The value of `key` in the language whose suffixes `tries` gives (locales()), else the plain one; unescaped. */

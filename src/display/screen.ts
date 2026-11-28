@@ -241,6 +241,8 @@ export interface ScreenInit {
   clipboard: boolean;
   /** The page shows a desktop (docs/desktop.md): it is told of the applications and the launches. */
   desktop?: boolean;
+  /** The desktop's language (Desktop.lang()): while attached, launch() uses posixLocale(lang) as the default LANG. */
+  lang?: string;
   /** How long an agent's input waits after the user's, and counts as operating after its last (arbiter.ts); defaults if left out. */
   agent?: { quietMs?: number; idleMs?: number };
 }

@@ -3,6 +3,8 @@
 > 2026-11-28 写，交给接手的人独立完成（不连工作站），两条道互不依赖，可两人同时做。做完主会话在工作站重编 wasm、出新程序包、
 > 跑盒里的回归，把结论并进 [desktop.md](../desktop.md)、[toolchain-rust.md](../toolchain-rust.md) 与
 > [third-party-programs.md](../third-party-programs.md)，删掉这份任务书与 `docs/ux/`。
+>
+> **进度**：道一（lang，含终端的名字与标题）已于 11-28 合入 `main`；余下道二（brand）。
 
 ## 已定（项目所有者 2026-11-28 定，照做，不改）
 

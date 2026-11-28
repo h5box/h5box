@@ -8,7 +8,7 @@
 #   tools/toolchain/run.sh tools/toolchain/build-foot.sh [out-dir]
 #   node tools/prepare-wasm.mjs out/foot/foot.wasm demo/apps/foot.wasm -O
 #   node tools/toolchain/foot-data.mjs out/foot demo/apps   # foot-data.tar.gz: fonts, fontconfig, terminfo, foot.ini
-#   cp out/foot/foot.desktop demo/apps/ && node tools/toolchain/desktop.mjs demo/apps   # its desktop entry, and h5box's icon for it (docs/desktop.md)
+#   node tools/toolchain/desktop.mjs demo/apps   # h5box's desktop entry and icon for foot (docs/desktop.md)
 #
 # The libraries, static, under /usr of a private root, $WAYLAND_SRC/foot-root (a copy of build-wayland.sh's, so
 # that pkg-config finds all of them with one PKG_CONFIG_SYSROOT_DIR):
@@ -33,9 +33,8 @@
 #
 # out-dir (default: out/foot) receives foot.wasm, fc-cache.wasm (fontconfig's, which foot-data.mjs runs in a box
 # to make the font caches), terminfo/ (f/foot, f/foot-direct), foot.ini (foot's own, every option commented
-# out), foot.desktop (its release's desktop entry, as it is: mkrootfs puts it where foot's install would;
-# foot-server.desktop and footclient.desktop are not taken, their programs are not built; nor are the release's
-# icons, which are CC BY-SA 4.0: desktop.mjs gives foot h5box's own), licenses/ (each component's licence text), versions.txt (components, versions, licences, sources,
+# out; the release's .desktop files and CC BY-SA 4.0 icons are not taken: desktop.mjs gives foot h5box's own
+# foot.desktop, foot.svg and foot.png), licenses/ (each component's licence text), versions.txt (components, versions, licences, sources,
 # sha256, sizes) and the build log. foot forks (the shell) and calls no setjmp; prepare-wasm puts it through
 # Asyncify for the fork. Sources are downloaded and checked into $WAYLAND_SRC (default: src/); <NAME>_VERSION and
 # <NAME>_SHA256 (PIXMAN, FREETYPE, EXPAT, FONTCONFIG, FCFT, TLLIST, FOOT, HARFBUZZ, UTF8PROC) select others.
@@ -151,7 +150,6 @@ rm -rf "$out/terminfo" "$out/licenses"
 mkdir -p "$out/terminfo/f" "$out/licenses"
 cp "$build/foot/build/f/foot" "$build/foot/build/f/foot-direct" "$out/terminfo/f/"
 cp "$build/foot/foot.ini" "$out/foot.ini"
-cp "$build/foot/foot.desktop" "$out/foot.desktop"
 cp "$build/foot/LICENSE" "$out/licenses/foot.LICENSE"
 cp "$build/foot/subprojects/fcft/LICENSE" "$out/licenses/fcft.LICENSE"
 cp "$build/foot/subprojects/tllist/LICENSE" "$out/licenses/tllist.LICENSE"
