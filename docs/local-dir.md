@@ -91,6 +91,7 @@ OPFS、宿主目录、Blob 的挂载仍是一律 `0755`、没有覆盖层：那�
 | --- | --- | --- |
 | `NotFoundError` | `ENOENT` | 列目录时一个文件在中途没了：跳过；`stat` 时：不存在 |
 | `TypeMismatchError` | `ENOTDIR` | 要目录得到文件、要文件得到目录（`stat` 时据此知道是目录） |
+| （调用前就拦） | `EILSEQ` | 浏览器认不了非 ASCII 名字（见[各浏览器](#各浏览器)的 Linux 区域一条） |
 | `InvalidModificationError` | `ENOTEMPTY` | 不带 `recursive` 删非空目录 |
 | `NotAllowedError`、`SecurityError` | `EACCES` | 没有权限、权限被收回 |
 | `NoModificationAllowedError` | 浏览器的句柄 `EBUSY`，自己写的 `EROFS` | 见下 |
@@ -385,6 +386,7 @@ Chromium 153 实测：
 
 - **Chromium**（桌面版 86 起有目录选择器；`FileSystemObserver` 在 153 里有）：选择器、拖进来的文件夹、观察者，全部可用。e2e 在 Playwright 的 Chromium 里跑：选择器被 Playwright 拦下（`AbortError`），无头模式申请写权限总被拒，所以读写用 OPFS 目录句柄走同一套异步接口；真实本地目录用 DevTools 协议模拟拖放（`Input.dispatchDragEvent` 带 `files`）拿到只读句柄，验证读、只读、外面改了 box 里可见。
 - **Firefox、WebKit/Safari**：没有 `showDirectoryPicker()`，拖放也不给目录句柄，**挂不了用户磁盘上的目录**。只能挂 OPFS 的目录句柄（与 `{ type: 'opfs' }` 不同的是走异步接口、按需读、不加 Web Lock），要求引擎有 `createWritable()`（Firefox 111 起；WebKit 较新的版本才有，Playwright 的 WebKit 26.6 有）；没有 `FileSystemObserver`，外部改动 1 秒内可见。这两个浏览器里的“本地项目”只能是：用户选文件（`<input type=file webkitdirectory>`，只读，`{ type: 'files' }`）或把项目放进 OPFS。工作站上复验过：`^76-` 在 WebKit 上 15 步全过（cda6fde；之前 WebKit 写文件多出空字节，是它的 `write()` 忽略视图的偏移与长度，f26458b 已绕开），Firefox 的整套回归（7ff9a5b）全过。
+- **Linux 上的 Chromium，进程不在 UTF-8 区域**（容器里没设 `LANG`）：OPFS 与目录句柄认不了非 ASCII 名字，每个都当成所在的目录（`getFileHandle` 抛 `TypeMismatchError`，`getDirectoryHandle` 给回上级，递归 `removeEntry` 删掉上级），已有的也列不出；纯 OPFS 页面同样复现。box 在路径第一次带这类名字时探一次（`nameCheck`，按挂载缓存），认不了就报 `EILSEQ` 并 `console.warn` 一次。办法：用 `LANG=C.UTF-8` 启动浏览器（e2e 的 `run.mjs` 就这样设）。
 - WebKit 的 OPFS 按同步访问句柄的容量计配额（`architecture.md` 缺口 12）；这个驱动只用 `createWritable()`，可能正好绕开，没验证。
 
 ## 安全边界

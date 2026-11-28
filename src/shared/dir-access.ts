@@ -184,6 +184,35 @@ const LIST_PARALLEL = 256;
 /** Entries foldsCase() looks through for a name with letters. */
 const CASE_LOOK = 200;
 
+const NON_ASCII = /[^\x00-\x7f]/;
+/** Looked up (never made) to find out whether names beyond ASCII work: nothing should be there by this name. */
+const NAME_PROBE = 'é.h5box-name-probe';
+
+/**
+ * Where the directory `root` cannot take names beyond ASCII, a check that rejects paths with one with EILSEQ.
+ * Chromium on Linux, where its process has no UTF-8 locale, makes each such name the directory it is in:
+ * getFileHandle() throws TypeMismatchError, getDirectoryHandle() gives that directory and removeEntry() removes
+ * it, so an error after the call would come too late. The answer is found out once, the first time a path has
+ * such a name (a healthy browser answers NotFoundError); paths of ASCII names alone never wait for it.
+ */
+export function nameCheck(root: DirHandleLike): (paths: unknown[]) => Promise<void> | null {
+  let known: Promise<void> | null = null;
+  return (paths) => {
+    if (!paths.some((p) => Array.isArray(p) && p.some((n) => typeof n === 'string' && NON_ASCII.test(n)))) return null;
+    known ??= root.getFileHandle(NAME_PROBE).then(
+      () => {},
+      (err: { name?: string }) => {
+        // Anything else is for the calls themselves to report.
+        if (err?.name !== 'TypeMismatchError') return;
+        const why = 'this browser takes no file names beyond ASCII here: its process has no UTF-8 locale (start it with LANG=C.UTF-8)';
+        console.warn(`h5box: ${root.name}: ${why}`);
+        throw new KError(E.ILSEQ, why);
+      },
+    );
+    return known;
+  };
+}
+
 /** Whether `name` is one name of a path (the port carries paths from the frame, which is not trusted). */
 function validName(name: unknown): name is string {
   return typeof name === 'string' && name !== '' && name !== '.' && name !== '..' && !/[/\\\0]/.test(name);
@@ -231,8 +260,9 @@ export async function handleAccess(root: DirHandleLike, readOnly: boolean): Prom
   }
   // The embedder's own: its NoModificationAllowedError, anywhere below, is EROFS (fsError()).
   const own = !browserHandle(root);
+  const names = nameCheck(root);
   const guard = <A extends unknown[], R>(fn: (...args: A) => Promise<R>) =>
-    (...args: A): Promise<R> => fn(...args).catch((err) => Promise.reject(fsError(err, { own })));
+    (...args: A): Promise<R> => (names(args)?.then(() => fn(...args)) ?? fn(...args)).catch((err) => Promise.reject(fsError(err, { own })));
   const writing = <A extends unknown[], R>(fn: (...args: A) => Promise<R>) =>
     readOnly ? (): Promise<R> => Promise.reject(new KError(E.ROFS)) : guard(fn);
 

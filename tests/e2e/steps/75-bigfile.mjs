@@ -287,10 +287,13 @@ export default async function ({ page, step, assert, capture, has, url, root, re
     }
 
     await step('bigfile: what is in OPFS survives a reload', async () => {
-      assert.equal((await sh(p, 'echo kept > /mnt/work/kept.txt && sync')).code, 0);
+      // A name beyond ASCII too: Chromium on Linux takes one only in a UTF-8 locale (docs/local-dir.md).
+      const w = await sh(p, 'echo kept > /mnt/work/kept.txt && echo 保留 > /mnt/work/会议纪要.txt && sync');
+      assert.equal(w.code, 0, w.err);
       await p.reload();
       await boot();
-      assert.equal((await sh(p, 'cat /mnt/work/kept.txt && rm /mnt/work/kept.txt')).out, 'kept\n');
+      const r = await sh(p, 'cat /mnt/work/kept.txt /mnt/work/会议纪要.txt && ls /mnt/work | grep 会议 && rm /mnt/work/kept.txt /mnt/work/会议纪要.txt');
+      assert.equal(r.out, 'kept\n保留\n会议纪要.txt\n', r.err);
     });
 
     await step('bigfile: a second tab cannot mount the same OPFS directory (EBUSY)', async () => {

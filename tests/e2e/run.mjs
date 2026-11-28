@@ -23,6 +23,9 @@ import { GIT_LAYOUT } from '../integration/git-cases.ts';
 // Playwright is not a dependency of this package: use whichever installation
 // is available (a local devDependency or a global one on NODE_PATH).
 const playwright = createRequire(import.meta.url)('playwright');
+// Users' browsers run in a UTF-8 locale; containers often have none, and Chromium on Linux then takes no name
+// beyond ASCII in OPFS or a directory handle (docs/local-dir.md). Every browser launched below inherits it.
+process.env.LANG = 'C.UTF-8';
 const browserName = process.env.BROWSER || 'chromium';
 if (!['chromium', 'firefox', 'webkit'].includes(browserName)) throw new Error(`BROWSER=${browserName}: chromium, firefox or webkit`);
 // STEPS=<regular expression, case-insensitive>: the steps of this file whose
