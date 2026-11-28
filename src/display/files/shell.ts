@@ -12,14 +12,21 @@ import { entriesOf } from '../page-drop.ts';
 import type { DisplayCall } from '../page.ts';
 import { boxFiles, codeOf, dirOf, nameOf, within, type Files } from './client.ts';
 import { DESKTOP as DESKTOP_ICON, DRIVE, FOLDER, HOME as HOME_ICON, KIND_ICONS, MORE, ROOT } from './icons.ts';
-import { Dirs, itemsOf, sorted, type Item, type Listing, type Sort } from './model.ts';
+import { Dirs, itemsOf, sorted, type Item, type Listing } from './model.ts';
 import { appFor, previewOf, typeOf } from './open.ts';
 import { Ops, type Clip, type Incoming, type Source, type Task } from './ops.ts';
 import { createView, type View, type ViewHost } from './view.ts';
 import { fileWords, fill, type FileWords } from './words.ts';
 
-/** An entry of a menu (null: a line between two groups); `items`: it opens another menu beside it. */
-export type MenuItem = { label: string; hint?: string; strong?: boolean; disabled?: boolean; checked?: boolean; run?: () => void; items?: MenuItem[] } | null;
+/** An entry of a menu (null: a line between two groups); `items`: it opens another menu beside it; `picture`: shown before its word (an application's). */
+export type MenuItem = { label: string; hint?: string; title?: string; picture?: HTMLElement; strong?: boolean; disabled?: boolean; checked?: boolean; run?: () => void; items?: MenuItem[] } | null;
+/** How a menu opens: `cls`, a class of its own (the launcher's look); `on`: the entry the keyboard starts on (none by default: a key moves there); `closed` hears when it goes. */
+export interface MenuOptions {
+  cls?: string;
+  label?: string;
+  on?: 'first' | 'last';
+  closed?: () => void;
+}
 
 /** What the desktop gives the file layer. */
 export interface FileShellHost {
@@ -70,9 +77,12 @@ export interface FileShell {
   /** What a file is by its name, and how the desktop itself shows one no application opens (open.ts: its table is here once). */
   typeOf: typeof typeOf;
   previewOf: typeof previewOf;
-  /** The items of a listing (launchers as their applications; with those whose names start with a dot: `hidden`), and items in order. */
+  /**
+   * The items of a listing (launchers as their applications; with those whose names start with a dot: `hidden`), and
+   * items in order: places, directories, the rest, each group by name (from Z with `desc`), or by what `by` says of each.
+   */
   items(l: Listing, hidden?: boolean): Item[];
-  sort(items: Item[], by: Sort): Item[];
+  sort(items: Item[], desc?: boolean, by?: (item: Item) => number | string): Item[];
   createView(host: ViewHost, el: HTMLElement): View;
   picture(item: Item, css: number): HTMLImageElement;
   focus(el: HTMLElement): void;
@@ -85,7 +95,8 @@ export interface FileShell {
   open(items: Item[], enter?: (path: string) => void): void;
   /** A new file window on `path` (the home directory by default). */
   openWindow(path?: string): void;
-  menu(items: MenuItem[], at: { x: number; y: number }, back?: HTMLElement): void;
+  /** A menu of `items` at `at` of the page (above it where there is no room below); `back` has the keyboard when it closes, if nothing had. */
+  menu(items: MenuItem[], at: { x: number; y: number }, back?: HTMLElement, options?: MenuOptions): void;
   /** Asks, over everything: resolves true for `yes` (the button's word), false otherwise. */
   confirm(text: string, detail: string, yes: string): Promise<boolean>;
   /** A word of the desktop's (its toast). */
@@ -140,16 +151,11 @@ export const FILES_STYLE = `
 .fv .icon.cut img, .fv .icon.cut span { opacity: 0.45; }
 .fv .icon.drop, .fv .icon.drop:hover { background: color-mix(in srgb, var(--f-accent) 50%, transparent); border-color: var(--f-accent); }
 .fv.drop { box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--f-accent) 70%, transparent); }
-.fv.details .icon { display: grid; grid-template-columns: var(--cols, 20px minmax(110px, 1fr)); gap: 0 10px; place-items: center start; padding: 0 10px; text-align: start; }
-.fv.details .icon span { display: block; white-space: nowrap; text-overflow: ellipsis; }
-.fv.details .icon i { max-width: 100%; }
-.fv.details .icon i:last-child { justify-self: end; }
 .fv-note { position: absolute; inset: 56px 0 auto; text-align: center; color: var(--f-dim); pointer-events: none; }
 .fv-note[hidden] { display: none; }
 .fv-band { position: absolute; z-index: 1; box-sizing: border-box; border: 1px solid color-mix(in srgb, var(--f-accent) 85%, transparent); background: color-mix(in srgb, var(--f-accent) 22%, transparent); pointer-events: none; }
 .fv-rename { all: unset; position: absolute; z-index: 2; box-sizing: border-box; padding: 2px 4px; border: 1px solid var(--f-accent); border-radius: 3px; background: #15171a; color: #fff;
   font: inherit; text-align: center; user-select: text; -webkit-user-select: text; cursor: text; }
-.fv.details .fv-rename { text-align: start; }
 .desk { position: absolute; inset: 0 0 var(--tb) 0; z-index: 0; overflow: hidden; font-size: 12px; line-height: 1.25; color: var(--h5box-desktop-color, #fff); }
 .desk .fv-items { position: absolute; inset: 0; min-height: 0; }
 .desk .icon { text-shadow: 0 1px 2px rgb(0 0 0 / 80%); }
@@ -158,9 +164,13 @@ export const FILES_STYLE = `
 .desk .icon.selected { background: color-mix(in srgb, var(--f-accent) 38%, transparent); border-color: color-mix(in srgb, var(--f-accent) 55%, transparent); }
 .f-layer { position: absolute; inset: 0; z-index: 3; pointer-events: none; font: 13px/1.35 var(--f-font); color: var(--f-fg); }
 .f-layer > * { pointer-events: auto; }
-.f-menu { position: absolute; min-width: 200px; max-width: 320px; box-sizing: border-box; padding: 4px; border-radius: 8px; background: #2b2d33; border: 1px solid rgb(255 255 255 / 10%);
-  box-shadow: 0 8px 28px rgb(0 0 0 / 50%); outline: none; animation: f-pop 0.1s ease-out; }
-.f-menu button { display: flex; width: 100%; box-sizing: border-box; align-items: center; gap: 8px; height: 30px; padding: 0 10px 0 28px; border-radius: 4px; justify-content: start; position: relative; }
+.f-menu { position: absolute; display: flex; flex-direction: column; min-width: 200px; max-width: 320px; max-height: calc(100% - 8px); overflow: hidden auto; box-sizing: border-box; padding: 4px; border-radius: 8px;
+  background: #2b2d33; border: 1px solid rgb(255 255 255 / 10%); box-shadow: 0 8px 28px rgb(0 0 0 / 50%); outline: none; animation: f-pop 0.1s ease-out; scrollbar-width: thin; }
+.f-menu button { display: flex; flex: none; width: 100%; box-sizing: border-box; align-items: center; gap: 8px; height: 30px; padding: 0 10px 0 28px; border-radius: 4px; justify-content: start; position: relative; }
+.f-menu img { width: 24px; height: 24px; flex: none; }
+.f-menu.start { min-width: 240px; padding: 6px; border-radius: 10px; background: var(--h5box-taskbar-background, rgb(26 30 40 / 90%)); color: var(--h5box-taskbar-color, #e8e8e8);
+  -webkit-backdrop-filter: blur(24px) saturate(1.5); backdrop-filter: blur(24px) saturate(1.5); }
+.f-menu.start button { height: 36px; padding: 0 10px; gap: 10px; }
 .f-menu button:hover, .f-menu button:focus-visible, .f-menu button.open { background: rgb(255 255 255 / 9%); outline: none; }
 .f-menu button[disabled] { opacity: 0.4; pointer-events: none; }
 .f-menu button b { font-weight: 600; }
@@ -168,7 +178,7 @@ export const FILES_STYLE = `
 .f-menu button small { color: var(--f-dim); font-size: 12px; margin-inline-start: 16px; }
 .f-menu button.checked::before { content: ''; position: absolute; left: 10px; top: 9px; width: 9px; height: 5px; border: solid currentColor; border-width: 0 0 1.6px 1.6px; transform: rotate(-45deg); }
 .f-menu button.sub::after { content: ''; width: 6px; height: 6px; border: solid var(--f-dim); border-width: 1.5px 1.5px 0 0; transform: rotate(45deg); }
-.f-menu hr { all: unset; display: block; height: 1px; margin: 4px 0; background: var(--f-line); }
+.f-menu hr { all: unset; display: block; flex: none; height: 1px; margin: 4px 0; background: var(--f-line); }
 .f-ghost { position: absolute; left: 0; top: 0; display: flex; align-items: center; gap: 8px; pointer-events: none; z-index: 2; }
 .f-ghost img { width: 40px; height: 40px; filter: drop-shadow(0 2px 5px rgb(0 0 0 / 50%)); opacity: 0.9; }
 .f-ghost b { min-width: 18px; height: 18px; box-sizing: border-box; padding: 0 5px; margin-inline-start: -20px; align-self: start; border-radius: 9px; background: var(--f-accent); color: #0b1220; font: 600 11px/18px var(--f-font); text-align: center; }
@@ -282,7 +292,7 @@ export function createFileShell(h: FileShellHost): FileShell {
 
   // --- menus ---
   let closeMenu = (): void => {};
-  const menu = (items: MenuItem[], at: { x: number; y: number }, back?: HTMLElement): void => {
+  const menu = (items: MenuItem[], at: { x: number; y: number }, back?: HTMLElement, options: MenuOptions = {}): void => {
     closeMenu();
     const before = (h.root.activeElement as HTMLElement | null) ?? back ?? null;
     const open: HTMLElement[] = [];
@@ -293,6 +303,7 @@ export function createFileShell(h: FileShellHost): FileShell {
       h.root.removeEventListener('pointerdown', outside, true);
       doc.defaultView?.removeEventListener('blur', away);
       closeMenu = () => {};
+      options.closed?.();
       if (refocus) h.focus(before?.isConnected ? before : (back ?? h.screen));
     };
     const outside = (ev: Event): void => {
@@ -302,8 +313,9 @@ export function createFileShell(h: FileShellHost): FileShell {
     /** A menu of `list` at (x, y) of the page, kept within the screen (beside `beside`, its parent's entry, on the side with room). */
     const show = (list: MenuItem[], x: number, y: number, level: number, beside?: DOMRect): HTMLElement => {
       for (const m of open.splice(level)) m.remove();
-      const m = el('div', 'f-menu');
+      const m = el('div', `f-menu ${options.cls ?? ''}`);
       m.setAttribute('role', 'menu');
+      if (options.label) m.setAttribute('aria-label', options.label);
       m.tabIndex = -1;
       let sep = true;
       for (const item of list) {
@@ -319,10 +331,11 @@ export function createFileShell(h: FileShellHost): FileShell {
         b.classList.toggle('checked', item.checked === true);
         b.tabIndex = -1;
         b.disabled = item.disabled === true;
+        if (item.title) b.title = item.title;
         const label = el('span');
         if (item.strong) label.append(el('b', '', item.label));
         else label.textContent = item.label;
-        b.append(label, ...(item.hint ? [el('small', '', item.hint)] : []));
+        b.append(...(item.picture ? [item.picture] : []), label, ...(item.hint ? [el('small', '', item.hint)] : []));
         /** Opens the entry's own menu beside it; `keys`: with the keyboard on its first entry (a key opened it), else on itself. */
         const into = (keys: boolean): void => {
           const r = b.getBoundingClientRect();
@@ -382,8 +395,9 @@ export function createFileShell(h: FileShellHost): FileShell {
     closeMenu = () => close(false);
     h.root.addEventListener('pointerdown', outside, true);
     doc.defaultView?.addEventListener('blur', away);
-    // The keyboard in the menu (its keys are its own); none of its entries marked until a key moves there.
-    first.focus({ preventScroll: true });
+    // The keyboard in the menu (its keys are its own): on the entry asked for, else on none of them until a key moves there.
+    const entries = first.querySelectorAll<HTMLElement>('button:not([disabled])');
+    ((options.on && entries[options.on === 'first' ? 0 : entries.length - 1]) || first).focus({ preventScroll: true });
   };
 
   // --- the question before something goes for good ---
@@ -713,7 +727,7 @@ export function createFileShell(h: FileShellHost): FileShell {
     typeOf,
     previewOf,
     items: (l, hidden) => itemsOf(l, byFile, hidden),
-    sort: (items, by) => sorted(items, by, collator),
+    sort: (items, desc, by) => sorted(items, collator, desc, by),
     createView: (host, at) => createView(shell, host, at),
     picture,
     focus: h.focus,

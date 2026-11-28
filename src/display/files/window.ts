@@ -8,11 +8,14 @@
 import { plainPath } from '../home.ts';
 import type { ScreenWindow } from '../screen.ts';
 import { dirOf, join } from './client.ts';
-import type { Item, Listing, Sort, SortKey } from './model.ts';
+import type { Item, Listing } from './model.ts';
 import { extOf, pictureSize, sizeText, textOf } from './open.ts';
 import type { FileShell, MenuItem } from './shell.ts';
 import type { View, ViewAct, ViewLayout } from './view.ts';
 import { fill, windowWords } from './words.ts';
+
+/** What a window's items are in order by: their names, or one of the details' other columns. */
+type SortKey = 'name' | 'size' | 'time' | 'type';
 
 /** What the desktop gives a file window. */
 export interface FileWindowHost {
@@ -97,6 +100,11 @@ export const WINDOW_STYLE = `
 .fw-head button:hover { color: var(--f-fg); }
 .fw-head svg { width: 10px; height: 10px; flex: none; }
 .fw-main .fv { flex: 1; min-height: 0; overscroll-behavior: contain; }
+.fv.details .icon { display: grid; grid-template-columns: var(--cols, 20px minmax(110px, 1fr)); gap: 0 10px; place-items: center start; padding: 0 10px; text-align: start; }
+.fv.details .icon span { display: block; white-space: nowrap; text-overflow: ellipsis; }
+.fv.details .icon i { max-width: 100%; }
+.fv.details .icon i:last-child { justify-self: end; }
+.fv.details .fv-rename { text-align: start; }
 .fw-status { display: flex; align-items: center; gap: 16px; height: 26px; padding: 0 6px 0 12px; background: var(--f-pane); border-top: 1px solid var(--f-line); color: var(--f-dim); font-size: 12px; white-space: nowrap; overflow: hidden; }
 .fw-status .gap { flex: 1; }
 .fw-status .fw-b { width: 24px; height: 20px; }
@@ -182,7 +190,7 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
   let stop: (() => void) | null = null;
   const history: string[] = [];
   let here = -1;
-  let sort: Sort = { key: 'name', desc: false };
+  let sort: { key: SortKey; desc: boolean } = { key: 'name', desc: false };
   let hidden = false;
   let query = '';
   /** The directory it showed that went from under it, by name, until it has said so. */
@@ -460,7 +468,9 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
     let items = shell.items(l, hidden);
     if (query) items = items.filter((i) => i.name.toLowerCase().includes(query));
     const note = l.state === 'loading' ? own.loading : l.state === 'error' ? [shell.why(l.code), l.error].filter(Boolean).join(' ') : query ? own.noMatch : own.empty;
-    view.show(shell.sort(items, sort), note);
+    // By the column chosen: a directory has no size to go by, a launcher's type is its own.
+    const by = { name: undefined, size: (i: Item) => (i.dir ? 0 : (i.entry?.size ?? 0)), time: (i: Item) => i.entry?.mtimeMs ?? 0, type: (i: Item) => (i.dir ? '' : i.app ? 'desktop' : extOf(i.name)) }[sort.key];
+    view.show(shell.sort(items, sort.desc, by), note);
     // The columns' names end where the rows do (a scroll bar takes its width of them).
     head.style.paddingInlineEnd = `${14 + viewEl.offsetWidth - viewEl.clientWidth}px`;
     state();

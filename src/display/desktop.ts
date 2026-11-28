@@ -139,7 +139,7 @@ const STYLE = `
 .starting img { animation: h5box-busy 1s ease-in-out infinite alternate; }
 @keyframes h5box-busy { to { opacity: 0.45; } }
 @keyframes f-pop { from { opacity: 0; transform: translateY(5px); } }
-@media (prefers-reduced-motion: reduce) { .starting img, .spin, .menu, .f-menu, .f-dialog, .f-task { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .starting img, .spin, .f-menu, .f-dialog, .f-task { animation: none; } }
 .panel.taskbar { background: var(--h5box-taskbar-background, rgb(18 22 32 / 82%)); color: var(--h5box-taskbar-color, #e8e8e8); padding: 3px 6px; gap: 4px; border-top-color: rgb(255 255 255 / 9%);
   -webkit-backdrop-filter: blur(22px) saturate(1.5); backdrop-filter: blur(22px) saturate(1.5); font-family: var(--h5box-font, system-ui, -apple-system, "Segoe UI", sans-serif); }
 .taskbar .tasks { display: flex; flex: 1; min-width: 0; gap: 4px; height: 100%; }
@@ -158,19 +158,8 @@ const STYLE = `
 .taskbar button.launcher svg { width: 20px; height: 20px; fill: currentColor; stroke: none; }
 .taskbar .pending { display: flex; flex: 0 1 auto; min-width: 0; gap: 4px; height: 100%; }
 .taskbar .clock { flex: none; display: flex; flex-direction: column; align-items: end; justify-content: center; padding: 0 8px; font-size: 12px; line-height: 1.3; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.menu { position: absolute; left: 6px; bottom: calc(var(--tb) + 6px); z-index: 2; min-width: 240px; max-width: min(360px, calc(100% - 12px)); max-height: calc(100% - var(--tb) - 12px);
-  overflow: auto; box-sizing: border-box; padding: 6px; border-radius: 10px; background: var(--h5box-taskbar-background, rgb(26 30 40 / 90%)); color: var(--h5box-taskbar-color, #e8e8e8);
-  -webkit-backdrop-filter: blur(24px) saturate(1.5); backdrop-filter: blur(24px) saturate(1.5); border: 1px solid rgb(255 255 255 / 10%);
-  box-shadow: 0 12px 36px rgb(0 0 0 / 50%); font: 13px/1.3 var(--h5box-font, system-ui, -apple-system, "Segoe UI", sans-serif); animation: f-pop 0.12s ease-out; }
-.menu[hidden], .toast[hidden] { display: none; }
-.menu button { display: flex; width: 100%; align-items: center; gap: 10px; padding: 6px 10px; box-sizing: border-box; border-radius: 5px; justify-content: start; }
-.menu button:hover, .menu button:focus-visible { background: color-mix(in srgb, var(--h5box-accent, #6aa8ff) 30%, transparent); outline: none; }
-.menu button img { width: ${MENU_ICON}px; height: ${MENU_ICON}px; flex: none; }
-.menu button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.menu .empty { padding: 8px 10px; opacity: 0.7; }
-.toast { order: 1; padding: 10px 14px; border-radius: 8px; background: rgb(40 20 20 / 95%); color: #fff; box-shadow: 0 6px 20px rgb(0 0 0 / 50%); overflow-wrap: anywhere;
-  font: 13px/1.4 var(--h5box-font, system-ui, -apple-system, "Segoe UI", sans-serif); }
-.toast small { display: block; margin-top: 4px; opacity: 0.75; overflow-wrap: anywhere; }
+.toast { order: 1; }
+.toast[hidden] { display: none; }
 `;
 
 /** The launcher's icon (a grid of four), drawn by the browser. */
@@ -305,7 +294,7 @@ export function createDesktop(h: DesktopHost): Desktop {
     // The launchers the registry has read and the listing has not (yet): as themselves.
     const rest = apps.filter((a) => a.desktop && !have.has(a.id)).map((a): Item => ({ path: a.id, name: a.name, dir: false, app: a }));
     const mounts = fs.places().filter((p) => p.kind === 'mount').map((p): Item => ({ path: p.path, name: p.name, dir: true, place: p }));
-    deskView.show(fs.sort([...mounts, ...listed, ...rest], { key: 'name', desc: false }));
+    deskView.show(fs.sort([...mounts, ...listed, ...rest]));
   };
   /** Ends the watch of ~/Desktop, which starts once the display is attached (attached()): its files are a desktop's to ask for. */
   let offDesk = (): void => {};
@@ -387,85 +376,49 @@ export function createDesktop(h: DesktopHost): Desktop {
   doc.addEventListener('visibilitychange', showTime);
   showTime();
 
-  // --- the launcher's menu ---
-  const menu = doc.createElement('div');
-  menu.className = 'menu';
-  menu.setAttribute('role', 'menu');
-  menu.setAttribute('aria-label', words.launcher);
-  menu.hidden = true;
-  h.root.append(menu);
-  const items = (): HTMLButtonElement[] => [...menu.querySelectorAll('button')] as HTMLButtonElement[];
+  // --- the launcher's menu: the file layer's (files/shell.ts), with the applications' pictures ---
   // Programs and links (a page of the box's own server opens in a web window); not the launchers in ~/Desktop, nor the
   // packaged file manager: the desktop's own file explorer is the first entry.
   const listed = (): AppInfo[] => {
     const list = options.apps ? options.apps.map((id) => byId.get(id)).filter((a): a is AppInfo => !!a && !a.desktop) : apps.filter((a) => !a.desktop && !a.noDisplay).sort((a, b) => collator.compare(a.name, b.name));
     return list.filter((a) => a.id !== PACKAGED_FILES);
   };
-  const drawMenu = (): void => {
-    const entry = (picture: HTMLImageElement, name: string, title: string, run: () => void): HTMLButtonElement => {
-      const b = button('');
-      b.setAttribute('role', 'menuitem');
-      b.tabIndex = -1;
-      b.title = title;
-      b.append(picture, span(name));
-      b.addEventListener('click', () => {
-        close(false);
-        run();
-      });
-      return b;
-    };
+  /** Opens it over the launcher, the keyboard on its first entry (`last`: on its last). */
+  const openMenu = (last = false): void => {
     const list = listed();
-    menu.replaceChildren(
-      entry(picture(FOLDER, MENU_ICON), fs.words.explorer, fs.words.explorer, () => explore(true)),
-      ...(list.length ? list.map((a) => entry(img(a.id, MENU_ICON), a.name, a.comment ?? a.genericName ?? a.name, () => launch(a.id))) : [Object.assign(doc.createElement('div'), { className: 'empty', textContent: words.empty })]),
+    const r = launcher.getBoundingClientRect();
+    launcher.setAttribute('aria-expanded', 'true');
+    fs.menu(
+      [
+        { label: fs.words.explorer, picture: picture(FOLDER, MENU_ICON), run: () => explore(true) },
+        ...(list.length ? list.map((a) => ({ label: a.name, title: a.comment ?? a.genericName ?? a.name, picture: img(a.id, MENU_ICON), run: () => launch(a.id) })) : [{ label: words.empty, disabled: true }]),
+      ],
+      { x: r.left, y: r.top - 6 },
+      launcher,
+      { cls: 'start', label: words.launcher, on: last ? 'last' : 'first', closed: () => launcher.setAttribute('aria-expanded', 'false') },
     );
   };
-  const open = (last = false): void => {
-    drawMenu();
-    menu.hidden = false;
-    launcher.setAttribute('aria-expanded', 'true');
-    const all = items();
-    (last ? all.at(-1) : all[0])?.focus({ preventScroll: true });
-  };
-  const close = (refocus: boolean): void => {
-    if (menu.hidden) return;
-    menu.hidden = true;
-    launcher.setAttribute('aria-expanded', 'false');
-    if (refocus) launcher.focus({ preventScroll: true });
-  };
-  launcher.addEventListener('click', () => (menu.hidden ? open() : close(true)));
+  // A press on the launcher with its menu open closes it (the menu's own doing, as a press anywhere beside it): the click that follows opens none.
+  let wasOpen = false;
+  launcher.addEventListener('pointerdown', () => (wasOpen = launcher.getAttribute('aria-expanded') === 'true'));
+  launcher.addEventListener('click', () => (wasOpen ? (wasOpen = false) : openMenu()));
   launcher.addEventListener('keydown', (ev) => {
     if (ev.key !== 'ArrowUp' && ev.key !== 'ArrowDown') return;
     ev.preventDefault();
-    open(ev.key === 'ArrowUp');
+    openMenu(ev.key === 'ArrowUp');
   });
-  menu.addEventListener('keydown', (ev) => {
-    const all = items();
-    const i = all.indexOf(h.root.activeElement as HTMLButtonElement);
-    const go = { ArrowDown: (i + 1) % all.length, ArrowUp: (i - 1 + all.length) % all.length, Home: 0, End: all.length - 1 }[ev.key];
-    if (ev.key === 'Escape') close(true);
-    else if (ev.key === 'Tab') return close(false);
-    else if (go === undefined || !all.length) return;
-    else all[go].focus({ preventScroll: true });
-    ev.preventDefault();
-  });
-  // A press anywhere else closes it.
-  const outside = (ev: Event): void => {
-    const path = ev.composedPath();
-    if (!menu.hidden && !path.includes(menu) && !path.includes(launcher)) close(false);
-  };
-  h.root.addEventListener('pointerdown', outside, true);
 
   // --- a word of the desktop's: a launch that failed ---
   const toast = doc.createElement('div');
-  toast.className = 'toast';
+  // In the corner with the operations' cards, and as one of them.
+  toast.className = 'f-task toast';
   toast.setAttribute('role', 'status');
   toast.setAttribute('aria-live', 'polite');
   toast.hidden = true;
   fs.notices.append(toast);
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
   const say = (text: string, detail = ''): void => {
-    toast.replaceChildren(text, ...(detail ? [Object.assign(doc.createElement('small'), { textContent: detail })] : []));
+    toast.replaceChildren(...[['strong', text], ['small', detail]].filter(([, t]) => t).map(([tag, t]) => Object.assign(doc.createElement(tag), { textContent: t })));
     toast.hidden = false;
     if (toastTimer !== null) clearTimeout(toastTimer);
     toastTimer = setTimeout(() => (toast.hidden = true), TOAST_MS);
@@ -510,7 +463,6 @@ export function createDesktop(h: DesktopHost): Desktop {
         drawDesk();
         // The file windows show launchers too (a registered entry by its application's name and picture).
         for (const d of new Set([...wins.values()].map((w) => w.path()))) fs.dirs.changed([d]);
-        if (!menu.hidden) drawMenu();
         shell.layout(windows);
         // Drawn: every icon on the desktop has its picture (or none to have).
         void Promise.all(list.filter((a) => a.desktop).map((a) => iconOf(a.id, DESK_ICON)))
@@ -677,7 +629,6 @@ export function createDesktop(h: DesktopHost): Desktop {
       if (tick !== null) clearTimeout(tick);
       if (toastTimer !== null) clearTimeout(toastTimer);
       doc.removeEventListener('visibilitychange', showTime);
-      h.root.removeEventListener('pointerdown', outside, true);
       h.root.removeEventListener('pointerdown', onPress as EventListener, true);
       shell.decorate = null;
       offDesk();
@@ -685,7 +636,7 @@ export function createDesktop(h: DesktopHost): Desktop {
       for (const w of wins.values()) w.remove();
       wins.clear();
       fs.remove();
-      for (const el of [desk, menu, toast, launcher, pin, pending, fs.tray, clock]) el.remove();
+      for (const el of [desk, toast, launcher, pin, pending, fs.tray, clock]) el.remove();
     },
   };
 }

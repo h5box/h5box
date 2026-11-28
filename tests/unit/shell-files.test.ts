@@ -282,7 +282,9 @@ describe("the desktop's files: the listings the views share (files/model.ts)", (
       item('alpha', { dir: true }, { type: 'directory', mtimeMs: 50 }),
       { path: '/mnt/a', name: 'a', dir: true, place: { path: '/mnt/a', name: 'a', kind: 'mount' as const, readOnly: false, granted: false } },
     ];
-    const names = (key: 'name' | 'size' | 'time' | 'type', desc = false): string[] => sorted(items, { key, desc }, collator).map((i) => i.name);
+    // By name, or by what the caller says of each (as a file window does of its columns: size, time, type).
+    const by = { name: undefined, size: (i: Item) => (i.dir ? 0 : (i.entry?.size ?? 0)), time: (i: Item) => i.entry?.mtimeMs ?? 0, type: (i: Item) => (i.dir ? '' : extOf(i.name)) };
+    const names = (key: keyof typeof by, desc = false): string[] => sorted(items, collator, desc, by[key]).map((i) => i.name);
     assert.deepEqual(names('name'), ['usb', 'a', 'alpha', 'zeta', 'a.md', 'B2.txt', 'b10.txt']);
     assert.deepEqual(names('name', true), ['usb', 'a', 'zeta', 'alpha', 'b10.txt', 'B2.txt', 'a.md']);
     assert.deepEqual(names('size'), ['usb', 'a', 'alpha', 'zeta', 'b10.txt', 'a.md', 'B2.txt']);

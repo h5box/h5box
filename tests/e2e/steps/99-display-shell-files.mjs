@@ -126,9 +126,9 @@ function look() {
         size: [Math.round(dr.width), Math.round(dr.height)],
       };
     })(),
-    menu: [...root.querySelectorAll('.f-menu')].map((m) => [...m.querySelectorAll('button')].map((b) => ({ text: b.querySelector('span').textContent, hint: b.querySelector('small')?.textContent ?? null, disabled: b.disabled, checked: b.classList.contains('checked'), ...middle(b) }))),
+    menu: [...root.querySelectorAll('.f-menu:not(.start)')].map((m) => [...m.querySelectorAll('button')].map((b) => ({ text: b.querySelector('span').textContent, hint: b.querySelector('small')?.textContent ?? null, disabled: b.disabled, checked: b.classList.contains('checked'), ...middle(b) }))),
     ghost: root.querySelector('.f-ghost')?.textContent ?? null,
-    tasks: [...root.querySelectorAll('.f-task')].map((t) => ({ text: t.textContent, hidden: t.hidden, failed: t.classList.contains('failed'), close: middle(t.querySelector('.x')) })),
+    tasks: [...root.querySelectorAll('.f-task:not(.toast)')].map((t) => ({ text: t.textContent, hidden: t.hidden, failed: t.classList.contains('failed'), close: middle(t.querySelector('.x')) })),
     toast: root.querySelector('.toast:not([hidden])')?.textContent ?? null,
     toastAt: root.querySelector('.toast:not([hidden])') ? middle(root.querySelector('.toast:not([hidden])')) : null,
     panel: [...root.querySelectorAll('.panel .tasks button')].map((b) => ({ text: b.textContent, pressed: b.getAttribute('aria-pressed'), ...middle(b) })),
@@ -138,7 +138,7 @@ function look() {
       return t && !t.hidden ? { label: t.getAttribute('aria-label'), open: t.getAttribute('aria-expanded') === 'true', ...middle(t) } : null;
     })(),
     launcher: root.querySelector('.launcher') ? middle(root.querySelector('.launcher')) : null,
-    launcherMenu: [...root.querySelectorAll('.menu:not([hidden]) [role="menuitem"]')].map((b) => ({ text: b.textContent, ...middle(b) })),
+    launcherMenu: [...root.querySelectorAll('.f-menu.start [role="menuitem"]')].map((b) => ({ text: b.textContent, ...middle(b) })),
     frames: [...root.querySelectorAll('.frame')].map((f) => ({ window: Number(f.dataset.window), rect: (({ left, top, width, height }) => [left, top, width, height])(f.getBoundingClientRect()), ...Object.fromEntries([...f.querySelectorAll('button')].map((b) => [b.className, middle(b)])) })),
     violations: window.violations ?? null,
     scripts: performance.getEntriesByType('resource').map((e) => e.name.split('/').pop()).filter((n) => /^(desktop|desktop\.files|webwin)\.js$/.test(n)),

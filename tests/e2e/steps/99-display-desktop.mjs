@@ -52,7 +52,8 @@ function look() {
   const tasks = [...root.querySelectorAll('.panel .tasks button')].map((b) => ({ text: b.textContent, src: b.querySelector('img')?.src.slice(0, 22) ?? null, pressed: b.getAttribute('aria-pressed') }));
   const launcher = root.querySelector('.launcher');
   const lr = launcher?.getBoundingClientRect();
-  const menu = root.querySelector('.menu');
+  // The launcher's menu is there while it is open (the desktop's menus are one kind: files/shell.ts).
+  const menu = root.querySelector('.f-menu.start');
   const active = root.activeElement;
   return {
     icons,
@@ -60,7 +61,7 @@ function look() {
     desk: root.querySelector('.desk')?.getAttribute('aria-label') ?? null,
     panel: { label: root.querySelector('.panel')?.getAttribute('aria-label'), height: root.querySelector('.panel')?.getBoundingClientRect().height },
     launcher: launcher && { label: launcher.getAttribute('aria-label'), popup: launcher.getAttribute('aria-haspopup'), expanded: launcher.getAttribute('aria-expanded'), x: lr.left + lr.width / 2, y: lr.top + lr.height / 2, size: [lr.width, lr.height], off: ((g) => [g.left + g.width / 2 - lr.left - lr.width / 2, g.top + g.height / 2 - lr.top - lr.height / 2])(launcher.querySelector('svg').getBoundingClientRect()) },
-    menu: menu && { hidden: menu.hidden, role: menu.getAttribute('role'), items: [...menu.querySelectorAll('[role="menuitem"]')].map((b) => b.textContent) },
+    menu: launcher ? { hidden: !menu, role: menu?.getAttribute('role') ?? null, items: [...(menu?.querySelectorAll('[role="menuitem"]') ?? [])].map((b) => b.textContent) } : null,
     clock: root.querySelector('.clock')?.textContent ?? null,
     pin: root.querySelector('.panel .pin')?.getAttribute('aria-label') ?? null,
     launching: [...root.querySelectorAll('.launching')].map((d) => d.textContent),

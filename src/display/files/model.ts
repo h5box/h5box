@@ -6,7 +6,6 @@
 import type { AppInfo } from '../apps.ts';
 import type { FilePlace } from '../host.ts';
 import { codeOf, isDir, join, type FileEntry, type Files } from './client.ts';
-import { extOf } from './open.ts';
 
 /** A directory as last read. */
 export interface Listing {
@@ -41,12 +40,6 @@ export interface Item {
   more?: number;
 }
 
-export type SortKey = 'name' | 'size' | 'time' | 'type';
-export interface Sort {
-  key: SortKey;
-  desc: boolean;
-}
-
 /**
  * The items of a listing: each entry, a desktop entry registered as an application (`apps`, by its file) as that
  * application's launcher, by its name. Entries whose names start with a dot are left out unless `hidden`.
@@ -63,26 +56,21 @@ export function itemsOf(l: Listing, apps: ReadonlyMap<string, AppInfo>, hidden =
 }
 
 /**
- * `items` in order: places first (as given), then directories, then the rest, each group by `sort` (by name, from A
- * on, where its key ties or does not apply: a directory has no size to go by). Names as `collator` orders them, numbers
- * in them by value.
+ * `items` in order: places first (as given), then directories, then the rest, each group by what `by` says of each
+ * item (numbers, or words as `collator` orders them), from the largest with `desc`; by name (numbers in it by value)
+ * without `by`, and from A on where `by` does not tell two apart.
  */
-export function sorted(items: Item[], sort: Sort, collator: Intl.Collator): Item[] {
+export function sorted(items: Item[], collator: Intl.Collator, desc = false, by?: (item: Item) => number | string): Item[] {
   const group = (i: Item): number => (i.more !== undefined ? 3 : i.place ? 0 : i.dir ? 1 : 2);
-  const value = (i: Item): number | string => {
-    if (sort.key === 'size') return i.dir ? 0 : (i.entry?.size ?? 0);
-    if (sort.key === 'time') return i.entry?.mtimeMs ?? 0;
-    return sort.key === 'type' ? (i.dir ? '' : i.app ? 'desktop' : extOf(i.name)) : '';
-  };
-  const sign = sort.desc ? -1 : 1;
+  const sign = desc ? -1 : 1;
   return items
-    .map((item, at) => ({ item, at, g: group(item), v: value(item) }))
+    .map((item, at) => ({ item, at, g: group(item), v: by ? by(item) : '' }))
     .sort((a, b) => {
       if (a.g !== b.g) return a.g - b.g;
       if (a.g === 0) return a.at - b.at;
-      const by = typeof a.v === 'number' ? a.v - (b.v as number) : collator.compare(a.v, b.v as string);
-      // Those the key does not tell apart: by name, the usual way round whichever way the key goes.
-      return by * sign || collator.compare(a.item.name, b.item.name) * (sort.key === 'name' ? sign : 1) || a.at - b.at;
+      const order = typeof a.v === 'number' ? a.v - (b.v as number) : collator.compare(a.v, b.v as string);
+      // Those `by` does not tell apart: by name, the usual way round whichever way it goes.
+      return order * sign || collator.compare(a.item.name, b.item.name) * (by ? 1 : sign) || a.at - b.at;
     })
     .map((x) => x.item);
 }
