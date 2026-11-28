@@ -3828,25 +3828,15 @@ describe('display: capture()', () => {
 class AppsHost extends FakeHost {
   readonly entries = new Map<string, string>();
   readonly programs = new Set<string>();
-  /** Application packages of the system's directory: id -> its manifest.json. */
-  readonly packages = new Map<string, string>();
   nextPid = 99;
   private readonly dir = '/usr/share/applications';
-  private readonly pkgs = '/usr/share/h5box/apps';
   private entry(p: string): string | undefined {
-    if (p.startsWith(`${this.pkgs}/`) && p.endsWith('/manifest.json')) return this.packages.get(p.slice(this.pkgs.length + 1, -'/manifest.json'.length));
     return p.startsWith(`${this.dir}/`) ? this.entries.get(p.slice(this.dir.length + 1)) : undefined;
   }
   readonly boxFiles: NonNullable<DisplayHost['boxFiles']> = {
-    list: (p) => (p === this.dir ? [...this.entries.keys()].map((name) => ({ name, dir: false })) : p === this.pkgs ? [...this.packages.keys()].map((name) => ({ name, dir: true })) : null),
+    list: (p) => (p === this.dir ? [...this.entries.keys()].map((name) => ({ name, dir: false })) : null),
     stat: (p) =>
-      p === this.dir || (p.startsWith(`${this.pkgs}/`) && this.packages.has(p.slice(this.pkgs.length + 1)))
-        ? { dir: true, mode: 0o755, size: 0 }
-        : this.programs.has(p)
-          ? { dir: false, mode: 0o755, size: 1 }
-          : this.entry(p) !== undefined
-            ? { dir: false, mode: 0o644, size: this.entry(p)!.length }
-            : null,
+      p === this.dir ? { dir: true, mode: 0o755, size: 0 } : this.programs.has(p) ? { dir: false, mode: 0o755, size: 1 } : this.entry(p) !== undefined ? { dir: false, mode: 0o644, size: this.entry(p)!.length } : null,
     read: async (p) => (this.entry(p) !== undefined ? new TextEncoder().encode(this.entry(p)) : null),
     copyDir: async () => {},
     watch: () => () => {},
@@ -4054,27 +4044,6 @@ describe('display: web windows (docs/desktop.md 网页窗口)', () => {
       await assert.rejects(display.launch('user.desktop'), { errno: 22 });
       await assert.rejects(display.launch('notes.desktop', { files: ['/tmp/x'] }), { errno: 22 });
       assert.equal(asked.length, n);
-    } finally {
-      p.close();
-      display.detach();
-    }
-  });
-
-  it("packageOf(): a package's web window is its package's (window.h5box.files); a Link's EPERM, no web window ENOENT", async () => {
-    const { host, display } = await setup();
-    host.packages.set('org.example.files', JSON.stringify({ id: 'org.example.files', name: 'Files', entry: 'index.html' }));
-    display.asker = (a) => queueMicrotask(() => display.webAnswer(a.ask, { url: a.port === undefined ? `http://127.0.0.1:8080/__portal__/b/app/${a.app}${a.path}` : portalOf(a) }));
-    const p = page(display);
-    try {
-      const pkg = await display.launch('org.example.files');
-      const notes = await display.launch('notes.desktop');
-      assert.equal(display.windowList().find((w) => w.id === pkg)!.url, 'file:///usr/share/h5box/apps/org.example.files/index.html');
-      assert.equal(display.packageOf(pkg), 'org.example.files');
-      assert.throws(() => display.packageOf(notes), { errno: 1, message: `window ${notes} shows a Link's page, not a package's` });
-      // The client's window (1) is no web window; nor is one that is not there.
-      for (const id of [1, 99, '2' as never]) assert.throws(() => display.packageOf(id), { errno: 2 });
-      display.close(pkg);
-      assert.throws(() => display.packageOf(pkg), { errno: 2 });
     } finally {
       p.close();
       display.detach();

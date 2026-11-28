@@ -187,17 +187,14 @@ export interface CallMessage {
  * browser lets them (Firefox, WebKit), its document: with an embedder's port the kernel worker serves the page that
  * started it these and no other (kernel/frame-gate.ts), and the frame's side calls through FrameKernel, which has none.
  */
-export const FRAME_CALLS = ['httpOpen', 'httpHead', 'streamRead', 'streamWrite', 'streamShutdown', 'streamClose', 'connectPort', 'open', 'read', 'close', 'display'] as const satisfies readonly (keyof KernelService)[];
+export const FRAME_CALLS = ['httpOpen', 'httpHead', 'streamRead', 'streamWrite', 'streamShutdown', 'streamClose', 'connectPort', 'display'] as const satisfies readonly (keyof KernelService)[];
 export type FrameCall = (typeof FRAME_CALLS)[number];
 /**
- * Of display(): the screen's operations (with `packageFiles`, which it makes for a package's page in a web window, and
- * the desktop's own for its file windows and its icons: `files`, `openFiles`, `places`, `watchFiles`;
- * kernel/page-files.ts) and an application package's files the Portal serves (`appFile`).
+ * Of display(): the screen's operations (display/page.ts), with the desktop's own for its file windows and its icons:
+ * `files`, `openFiles`, `places`, `watchFiles` (kernel/page-files.ts).
  */
-export const FRAME_DISPLAY_OPS = ['attach', 'detach', 'update', 'close', 'apps', 'icon', 'launch', 'files', 'packageFiles', 'openFiles', 'places', 'watchFiles', 'appFile'] as const;
+export const FRAME_DISPLAY_OPS = ['attach', 'detach', 'update', 'close', 'apps', 'icon', 'launch', 'files', 'openFiles', 'places', 'watchFiles'] as const;
 export type FrameDisplayOp = (typeof FRAME_DISPLAY_OPS)[number];
-/** The screen's (display/page.ts). */
-export type ScreenOp = Exclude<FrameDisplayOp, 'appFile'>;
 type FrameSignature<M extends FrameCall> = M extends 'display' ? (op: FrameDisplayOp, ...args: unknown[]) => Promise<unknown> : KernelService[M];
 /** The kernel as the frame's side calls it: FRAME_CALLS, each with its own arguments and result. */
 export interface FrameKernel {

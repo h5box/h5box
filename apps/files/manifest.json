@@ -1,9 +1,0 @@
-{
-  "id": "org.h5box.files",
-  "name": "Files",
-  "name@zh": "文件管理器",
-  "comment": "Browse and manage the box's files",
-  "icon": "icon.svg",
-  "entry": "index.html",
-  "version": "1"
-}

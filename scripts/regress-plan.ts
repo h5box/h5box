@@ -46,9 +46,7 @@ export const CORE_BUNDLES = ['main.js', 'h5box.js', 'kernel.worker.js', 'process
 export const USES: Record<string, { bundles: string[]; source: RegExp }> = {
   lite: { bundles: ['lite.js', 'lite.worker.js'], source: /fallback:\s*['"]lite['"]|\blite(?:\.worker)?\.js\b/ },
   frame: { bundles: ['frame.js'], source: /\bframe\.(?:html|js)\b|[{,]\s*frame\s*[:,}]|[?&]frame=/ },
-  portal: { bundles: ['portal.sw.js', 'portal.capture.js', 'portal.app.js'], source: /portal/i },
-  // The built-in application packages (apps/, dist/apps/<id>/): the file manager.
-  files: { bundles: ['files.js', 'files.css'], source: /org\.h5box\.files/ },
+  portal: { bundles: ['portal.sw.js', 'portal.capture.js'], source: /portal/i },
   agent: { bundles: ['agent.js', 'agent.desktop.js'], source: /\bagent\.js\b/ },
   // The display: the kernel's side, the screen on a page, its painter and the default shell (unless shell: false).
   display: { bundles: ['display.js', 'screen.js', 'display.worker.js', 'shell.js'], source: /\.display\.\w|\bdisplay\.js\b/ },
@@ -133,12 +131,6 @@ export const RULES: Rule[] = [
     match: /^(tests\/e2e\/run\.mjs|scripts\/(serve|build)\.mjs)$/,
     why: 'the step runner, the page server and the build every step runs on',
     select: [{ steps: 'all' }],
-  },
-  {
-    id: 'app-package-files',
-    match: /^apps\/[\w-]+\/(?!src\/)[^/]+$/,
-    why: "scripts/build.mjs copies a built-in package's own files (manifest, page, icon) into dist/apps/<id>, which the demo image and the release package take",
-    select: [{ uses: 'files' }, { source: () => /org\.h5box\.files/ }],
   },
   { id: 'frame-page', match: /^src\/frame\/frame\.html$/, why: 'scripts/build.mjs copies it next to frame.js', select: [{ uses: 'frame' }] },
   {

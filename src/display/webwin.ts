@@ -11,7 +11,6 @@
 // while the keyboard is away on the embedder's page (the class away, page.ts): a page that takes it then by itself
 // (focus() in it, autofocus) has it given back there, and the user's own press comes to the screen first.
 
-import { appCall, appFailure, type AppReply } from '../shared/app-api.ts';
 import type { DisplayCall } from './page.ts';
 import { framePart, type FromPage, type ScreenWindow } from './screen.ts';
 
@@ -63,49 +62,6 @@ const STYLE = `
 .web > iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; display: block; }
 .web.off > iframe, .held .web > iframe, .away .web > iframe { pointer-events: none; }
 `;
-
-/**
- * What the screen does with message `ev` of its window: an AppCall of window.h5box (shared/app-api.ts) it takes only
- * from the window of one of its web windows' iframes (`windowOf`: that web window, by the message's source), with a
- * port to answer on; it answers EPERM unless the page is of `origin` (the screen's, the Portal's) and of a package
- * (isPackage(): a Link's page has no window.h5box, docs/app-packages.md 第 5 步), else makes it as the display's call
- * `packageFiles` (`files`; the display checks again that the window is a package's, Display.packageOf(), the kernel the
- * arguments) and answers with its result, a whole Uint8Array's buffer moved. Whether it took the message.
- */
-export function takeAppCall(
-  ev: Pick<MessageEvent, 'data' | 'ports' | 'source' | 'origin'>,
-  origin: string | undefined,
-  windowOf: (source: MessageEventSource) => { id: number; url: string } | undefined,
-  files: (id: number, op: string, args: unknown[]) => Promise<unknown>,
-): boolean {
-  const call = appCall(ev.data);
-  const port = ev.ports[0];
-  if (!call || !port || ev.source === null) return false;
-  const w = windowOf(ev.source);
-  if (!w) return false;
-  const answer = (reply: AppReply, transfer: Transferable[] = []): void => {
-    port.postMessage(reply, transfer);
-    port.close();
-  };
-  if (origin === undefined || ev.origin !== origin || !isPackage(w.url)) {
-    answer({ ok: false, code: 'EPERM', errno: 1, message: "EPERM: window.h5box is a package's page's, not this page's" });
-    return true;
-  }
-  files(w.id, call.op, call.args).then(
-    (value) => answer({ ok: true, value }, value instanceof Uint8Array && value.byteOffset === 0 && value.byteLength === value.buffer.byteLength ? [value.buffer as ArrayBuffer] : []),
-    (err) => answer(appFailure(err)),
-  );
-  return true;
-}
-
-/** Whether `url` (a web window's, the Portal's address) is of an application package: /__portal__/<box>/app/<id>/… */
-export function isPackage(url: string): boolean {
-  try {
-    return /^\/__portal__\/[^/]+\/app\/[^/]+\//.test(new URL(url).pathname);
-  } catch {
-    return false;
-  }
-}
 
 /** A web window's iframe on the page. */
 interface Shown {
@@ -290,21 +246,6 @@ export function createWebWindows(h: WebHost): WebWindows {
   h.screen.addEventListener('focusout', onFocusOut);
   view?.addEventListener('blur', onFocusOut);
 
-  // window.h5box of a package's page (shared/app-api.ts), from the window of one of these iframes.
-  const onMessage = (ev: MessageEvent): void => {
-    takeAppCall(
-      ev,
-      view?.location.origin,
-      (source) => {
-        const found = [...shown].find(([, s]) => s.frame.contentWindow === source);
-        const w = found && windows.find((x) => x.id === found[0]);
-        return w?.web ? { id: w.id, url: w.web.url } : undefined;
-      },
-      (id, op, args) => h.call('packageFiles', id, op, ...args),
-    );
-  };
-  view?.addEventListener('message', onMessage);
-
   /**
    * The keyboard where the display has it, while the screen has it: into a web window's iframe, or back to the screen.
    * Not while a button is down on the screen (a press on a web window's frame): the screen losing the focus lets its
@@ -362,7 +303,6 @@ export function createWebWindows(h: WebHost): WebWindows {
       h.shadow.removeEventListener('pointerdown', onPress as EventListener, true);
       h.screen.removeEventListener('focusout', onFocusOut);
       view?.removeEventListener('blur', onFocusOut);
-      view?.removeEventListener('message', onMessage);
       for (const s of shown.values()) s.el.remove();
       shown.clear();
     },

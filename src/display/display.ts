@@ -35,7 +35,6 @@ import { DECIDE_MS, type DropData, dropData, Drags } from './dnd.ts';
 import type { BoxFiles, DisplayHost, FileHandle, FilePlace, GpuLink } from './host.ts';
 import { keymapText, MOD, Modifiers } from './keymap.ts';
 import { BUTTON_CODES, KEY_CODES, keyFor, typedKeys, VISIBLE_ASCII } from './keys.ts';
-import { packageFile, type PackageFile } from './packages.ts';
 import { encodePng } from './png.ts';
 import { convert, fitWithin } from './pixels.ts';
 import { ADJUST_BITS, complete, MAX_ANCHOR, newRules, place as placePopup, type Rect, type Rules } from './positioner.ts';
@@ -106,7 +105,7 @@ export interface WindowInfo {
    * no application; what it shows is drawn by the page, not in pictures.
    */
   kind?: 'web' | 'files';
-  /** A web window's address in the box (its Link's URL: a page of the box's own server; a package's entry page as a file: URL). */
+  /** A web window's address in the box (its Link's URL: a page of the box's own server). */
   url?: string;
   /** A file window's directory in the box, as it is now (the user goes from one to another in it). */
   path?: string;
@@ -209,14 +208,13 @@ const ESTALE = 116;
 /**
  * What the embedder is asked when Link entry `app` is launched (ServiceEvent 'webAsk', docs/desktop.md 网页窗口): whether
  * its page of the box's own server, `url` as the entry has it (`port`, `path`), opens in a web window, and at which
- * address of the Portal's. It answers with webAnswer(). For package `app` (docs/app-packages.md) there is no `port`:
- * `url` is its entry page's file in the box, `path` where the package's portal has it.
+ * address of the Portal's. It answers with webAnswer().
  */
 export interface WebAsk {
   ask: number;
   app: string;
   url: string;
-  port?: number;
+  port: number;
   path: string;
 }
 
@@ -2975,10 +2973,7 @@ export class Display implements ClientHost {
     if (!this.screen) throw new DisplayError(EOPNOTSUPP, `${id} opens in a web window, which needs the display on a page (box.display.attach()): it has none`);
     const ask = this.nextAsk++;
     const url = await this.askLink({ ask, app: link.app, url: link.url, port: link.port, path: link.path });
-    const opened = this.openWeb({ app: link.app, url }, link.url, link.name, source === 'agent');
-    // While a package's window is open the registry stays read: its files go by it (apps.ts package()).
-    if (link.port === undefined) this.apps_().watch('web', true);
-    return opened;
+    return this.openWeb({ app: link.app, url }, link.url, link.name, source === 'agent');
   }
 
   /** Whether the embedder lets a Link's page open: the Portal's address of it, or its error (EACCES by default). */
@@ -3130,8 +3125,6 @@ export class Display implements ClientHost {
     if (i < 0) return;
     if (this.moving?.w === w) this.moving = null;
     this.stack.splice(i, 1);
-    // A package's window: its address is a file: URL (a Link's is the box's server's).
-    if (!this.stack.some((x) => isPage(x) && x.address.startsWith('file:'))) this.appRegistry?.watch('web', false);
     if (this.pageFocus === w) this.focusOn(this.topmost());
     this.updatePointer();
     this.refresh();
@@ -3142,23 +3135,6 @@ export class Display implements ClientHost {
     w.minimized = false;
     w.state = state;
     this.refresh();
-  }
-
-  /**
-   * The application package whose web window `id` is (its id), for its page's files (window.h5box.files, kernel/page-files.ts):
-   * EPERM for a Link's window (its page is the box's server's, which has no such calls), ENOENT for no web window.
-   */
-  packageOf(id: number): string {
-    const w = typeof id === 'number' ? this.stack.find((x) => x.id === id) : undefined;
-    if (!w || !isPage(w) || !w.web) throw new DisplayError(ENOENT, `no web window ${String(id)}`);
-    if (!w.address.startsWith('file:')) throw new DisplayError(EPERM, `window ${id} shows a Link's page, not a package's`);
-    return w.web.app;
-  }
-
-  /** What the Portal gives for `method` on `path` of package `id` (packages.ts packageFile()), by what is registered now. */
-  async appFile(id: string, method: string, path: string): Promise<PackageFile> {
-    const [i, m, p] = [id, method, path].map(String);
-    return packageFile(this.host.boxFiles!, await this.apps_().package(i), i, m, p);
   }
 
   /** Calls `listener` when the applications change (settled, once for changes close together); null: no one. */

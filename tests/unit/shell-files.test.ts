@@ -185,11 +185,10 @@ describe("the desktop's files: what a file is and what opens it (files/open.ts)"
     assert.deepEqual([extOf('a.TXT'), extOf('.profile'), extOf('noext'), extOf('a.')], ['txt', '', '', '']);
   });
 
-  it('picks the first program registered for the type, one out of the menus too; no link, no package, no launcher on the desktop', () => {
+  it('picks the first program registered for the type, one out of the menus too; no link, no launcher on the desktop', () => {
     const docx = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
     const apps = [
       app('link.desktop', { type: 'Link', mimeTypes: [docx] }),
-      app('org.example.pkg', { type: 'Package', mimeTypes: [docx] }),
       app('/root/Desktop/words.desktop', { desktop: true, mimeTypes: [docx] }),
       app('words.desktop', { noDisplay: true, mimeTypes: ['text/plain', docx] }),
       app('other.desktop', { mimeTypes: [docx] }),

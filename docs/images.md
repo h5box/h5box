@@ -11,7 +11,7 @@
 
 ```sh
 node tools/mkrootfs.mjs <out.h5img> [--apps <目录>] [--programs <名字,…>] [--extra <目录>:<镜像里的路径>]…
-                       [--wheels <名字,…>] [--package <目录>]…
+                       [--wheels <名字,…>]
 node tools/mkrootfs.mjs --help
 ```
 
@@ -20,8 +20,6 @@ node tools/mkrootfs.mjs --help
 - `--programs a,b,c`：只挑这几个（连同它们要的文件，见下），不必先拷一个只放了部分程序的目录。要和 `--apps` 一起给。
 - `--wheels numpy,pyyaml`：把这几个 Python 包装进镜像（程序目录的 `wheels/` 里的 wheel），见“Python 包”。要和 `--apps` 一起给。
 - `--extra <目录>:<镜像里的路径>`：自己的文件，可重复，见“放自己的文件”。
-- `--package <目录>`：一个解开的应用包（目录里有 `manifest.json`，目录名是它的 id），放到 `/usr/share/h5box/apps/<目录名>/`，不带 `.map`；可重复。
-  `npm run build` 出的内置包在 `dist/apps/<id>/`，演示镜像带它们（app-packages.md“第 6 步”）。
 - 退出码：0 写好了（有警告时打在 stderr，`mkrootfs: warning: …`）；1 打不出来（名字不认识、点名的程序缺它离不开的文件，
   stderr 一行说明；Python 包的错误见“Python 包”）；2 用法不对（没有或多于一个输出文件、未知选项、`--programs` 或 `--wheels`
   没有 `--apps`、`--extra` 的目录或路径不对）。

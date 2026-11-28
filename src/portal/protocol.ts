@@ -14,7 +14,7 @@
 // MessagePort asks the worker which policy it adds (a Policy on the port);
 // once activated, it tells every window the same (a Policy).
 
-/** URL path prefix of portals: /__portal__/<box id>/<port>/<path>, or /__portal__/<box id>/app/<package id>/<path>. */
+/** URL path prefix of portals: /__portal__/<box id>/<port>/<path>. */
 export const PORTAL_PREFIX = '/__portal__/';
 export const OWNER_QUERY = 'h5box-portal';
 export const CONNECT_REQUEST = 'h5box-portal-connect';
@@ -22,21 +22,19 @@ export const CONNECT_REQUEST = 'h5box-portal-connect';
 export const SHIM_ATTRIBUTE = 'data-h5box-portal';
 
 /**
- * What a portal of a box serves: a server's port, or a package (docs/app-packages.md), whose files the box's page gives.
- * Its name is "<box id>/<port>" or "<box id>/app/<package id>": its address below PORTAL_PREFIX, the shim's attribute, the
- * service worker's remembered clients.
+ * What a portal of a box serves: a server's port. Its name is "<box id>/<port>": its address below PORTAL_PREFIX, the
+ * shim's attribute, the service worker's remembered clients.
  */
-export type PortalSite = { port: number; app?: undefined } | { app: string; port?: undefined };
-export type Portal = PortalSite & { box: string };
+export type Portal = { box: string; port: number };
 
 /** The portal named at the start of `rest` (a URL path below PORTAL_PREFIX, or a portal's name), and the path after it ("/" if none). */
 export function portalAt(rest: string): { portal: Portal; path: string } | null {
-  const m = /^([^/]+)\/(?:(\d+)|app\/([^/]+))(\/.*)?$/.exec(rest);
+  const m = /^([^/]+)\/(\d+)(\/.*)?$/.exec(rest);
   if (!m) return null;
-  return { portal: m[3] === undefined ? { box: m[1], port: Number(m[2]) } : { box: m[1], app: m[3] }, path: m[4] ?? '/' };
+  return { portal: { box: m[1], port: Number(m[2]) }, path: m[3] ?? '/' };
 }
 
-export const portalName = (p: Portal): string => `${p.box}/${p.app === undefined ? p.port : `app/${p.app}`}`;
+export const portalName = (p: Portal): string => `${p.box}/${p.port}`;
 /** The longest Content-Security-Policy the embedder may add to a box's portal responses (PortalOptions.csp). */
 export const PORTAL_CSP_MAX = 4096;
 
@@ -233,11 +231,11 @@ export interface PlainRequest {
   body: Uint8Array | null;
 }
 
-/** A request to a server's port, or for a file of a package (the owner asks the display: display/packages.ts). */
-export type FetchOp = PortalSite & {
+export interface FetchOp {
   type: 'fetch';
+  port: number;
   request: PlainRequest;
-};
+}
 
 /** Comes with the requesting document's MessagePort, which receives a ConnectReply. */
 export interface ConnectOp {

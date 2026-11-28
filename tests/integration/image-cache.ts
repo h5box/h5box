@@ -30,8 +30,6 @@ export interface CachedImageOptions {
   appsDir?: string;
   programs?: string[];
   wheels?: string[];
-  /** Built application packages (dist/apps/<id>), each at /usr/share/h5box/apps/<id> (rootfsEntries `packages`). */
-  packages?: string[];
   extra?: { from: string; to: string }[];
   extraEntries?: ImageSpecEntry[];
   /** Include matplotlib's font cache when matplotlib is in the image (default true). */
@@ -155,7 +153,6 @@ async function resolveImage(opts: CachedImageOptions): Promise<ResolvedImage> {
     appsDir: opts.appsDir,
     programs: opts.programs,
     wheels: opts.wheels,
-    packages: opts.packages,
     extra: opts.extra,
     onWarning: opts.onWarning,
   });

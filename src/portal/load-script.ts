@@ -1,5 +1,5 @@
-// A script next to portal.sw.js that the shim loads into a portal document when it is first needed (portal.capture.js,
-// portal.app.js): as a script element of the document, whose policy decides, with the shim's nonce.
+// A script next to portal.sw.js that the shim loads into a portal document when it is first needed (portal.capture.js):
+// as a script element of the document, whose policy decides, with the shim's nonce.
 
 /** Loads `src`; what it leaves at Symbol.for(`global`), which must be of `version`. */
 export function loadScript<T extends { version: number }>(src: string, nonce: string, global: string, version: number): Promise<T> {

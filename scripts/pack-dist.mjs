@@ -6,9 +6,8 @@
 //                                 dist/ (h5box.js, agent.js, agent.desktop.js, lite.js, kernel.worker.js,
 //                                 process.worker.js, lite.worker.js, frame.html, frame.js, portal.sw.js,
 //                                 portal.capture.js, display.js, screen.js, shell.js, desktop.js, webwin.js,
-//                                 display.worker.js, gpu.worker.js, gpu.webgpu.js, audio.js, audio.worklet.js,
-//                                 portal.app.js and their source maps; apps/<id>/, the built-in application
-//                                 packages, as an image takes them), LICENSE, NOTICE, LICENSES/ (the licence texts
+//                                 display.worker.js, gpu.worker.js, gpu.webgpu.js, audio.js, audio.worklet.js
+//                                 and their source maps), LICENSE, NOTICE, LICENSES/ (the licence texts
 //                                 NOTICE points to, whole), THIRD-PARTY-LICENSES.txt (the licences of
 //                                 the npm packages bundled in them, read off the source maps) and
 //                                 MANIFEST.json (version, commit, each file's size and sha256)

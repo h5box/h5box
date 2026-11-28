@@ -59,7 +59,7 @@ export function frameAttributes(capabilities: readonly FrameCapability[] = []): 
   if (bad >= 0) throw new H5BoxError(`EINVAL: frame.allow: unknown capability ${String(JSON.stringify(capabilities[bad]))}: one of ${FRAME_CAPABILITIES.join(', ')}`, E.INVAL);
   const given = FRAME_CAPABILITIES.filter((c) => capabilities.includes(c));
   return {
-    // Downloads: a page in the box (a package's, the file manager) starts them; the browser's prompt is what guards them.
+    // Downloads: the desktop's file windows (in the frame's document) and pages in the box start them; the browser's prompt is what guards them.
     sandbox: `allow-scripts allow-same-origin allow-downloads${given[0] === 'pointer-lock' ? ' allow-pointer-lock' : ''}`,
     allow: ['cross-origin-isolated', ...given.filter((c) => c !== 'pointer-lock')].join('; '),
   };

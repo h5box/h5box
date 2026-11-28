@@ -24,8 +24,6 @@
 //   /usr/lib/node, /usr/lib/h5box     with it: stand-ins for native packages (src/nodejs/standins.cjs); with
 //                                     node-amaro.js next to node.jsexe, it in /usr/lib/h5box (only .ts files want it)
 //   /etc/profile, /etc/shells         login files: PATH and a root@h5box:~# prompt
-//   /usr/share/h5box/apps/<id>        with `packages`: the built-in application packages (dist/apps/<id>, which
-//                                     npm run build makes: the file manager), the demo's image has them
 //   wherever `extra` puts them        the embedder's own files (Node.js modules, fonts), last
 //   /root/.cache/matplotlib/fontlist-*.json   with matplotlib: its font cache, made after all of them
 //                                      by the image's python3 (fontCacheEntries)
@@ -255,9 +253,6 @@ export function standinEntries() {
   return out;
 }
 
-/** Where an image's built-in application packages are (src/display/packages.ts PACKAGE_DIRS, the system's). */
-const PACKAGES = '/usr/share/h5box/apps';
-
 /** Throws, naming it, on an `extra` whose host directory is not one or whose path in the image is not absolute. */
 function checkExtra(extra) {
   for (const { from, to } of extra) {
@@ -325,11 +320,10 @@ function wheelEntries(appsDir, names, entries, onWarning) {
 /**
  * The entries of the demo's root filesystem, for tools/mkimage.mjs: with the files of `appsDir` (all, or
  * the `programs` among them; appFiles) and the Python packages `wheels` names (its wheels/; wheelEntries),
- * the built-in application packages (`packages`: directories of built packages, dist/apps/<id>, each at
- * /usr/share/h5box/apps/<id>), then the embedder's own (`extra`: each host directory `from` at `to` in the image), passing what falls
+ * then the embedder's own (`extra`: each host directory `from` at `to` in the image), passing what falls
  * short, and their files that replace the system's, to `onWarning`.
  */
-export async function rootfsEntries({ appsDir, programs: only, wheels = [], packages = [], extra = [], onWarning } = {}) {
+export async function rootfsEntries({ appsDir, programs: only, wheels = [], extra = [], onWarning } = {}) {
   checkExtra(extra);
   const entries = [];
   const addFile = (guestPath, data, mode = 0o644) => entries.push({ path: guestPath, data, mode });
@@ -554,14 +548,6 @@ export async function rootfsEntries({ appsDir, programs: only, wheels = [], pack
     "document.getElementById('clock').textContent = 'Script loaded through the portal at ' + new Date().toLocaleTimeString() + '.';\n",
   );
 
-  // The built-in application packages (scripts/build.mjs APPS: the file manager), where the display looks for them
-  // (src/display/packages.ts): each directory as it is, but its source maps.
-  for (const dir of packages) {
-    const id = path.basename(dir);
-    if (!fs.existsSync(path.join(dir, 'manifest.json'))) throw new Error(`packages: ${dir} has no manifest.json (npm run build makes dist/apps/<id>)`);
-    for (const { mtime, ...e } of entriesFromDirectory(dir, `${PACKAGES}/${id}`)) if (!e.path.endsWith('.map')) entries.push(e);
-  }
-
   // The embedder's own files, last, put together as cp -r would: a later file replaces what is at its path,
   // directories merge, and one the system has keeps its attributes (a host directory made by mktemp is
   // 0700, and would make /usr one). Each file that replaces the system's is a warning: a wrong path in
@@ -642,7 +628,7 @@ export async function buildRootfs(outFile, options = {}) {
 }
 
 const USAGE = `usage: node tools/mkrootfs.mjs <out.h5img> [--apps <dir>] [--programs <name,...>] [--extra <dir>:<path>]...
-                               [--wheels <name,...>] [--package <dir>]...
+                               [--wheels <name,...>]
 
 Writes a root filesystem image for boot({ rootfs }) and h5box --rootfs (docs/images.md), and prints
 its SHA-256, which boot({ rootfsSha256 }) pins it by.
@@ -659,8 +645,6 @@ its SHA-256, which boot({ rootfsSha256 }) pins it by.
                         removes it), with the packages it needs that <dir>/wheels has; python3 comes
                         along. A wheel the box cannot use is an error. With matplotlib, the image has
                         its font cache too, made last (the fonts of --extra in it)
-  --package <dir>       a built application package (dist/apps/<id>, which npm run build makes: the file
-                        manager) at /usr/share/h5box/apps/<id>, without its source maps. Repeatable
   --extra <dir>:<path>  your own files: the host directory <dir> at <path> in the image (absolute; / for
                         the root), after the system. Repeatable; a later file replaces what is at its
                         path (a warning where that is the system's), directories merge, those of the
@@ -684,7 +668,6 @@ if (import.meta.main) {
         programs: { type: 'string' },
         wheels: { type: 'string' },
         extra: { type: 'string', multiple: true },
-        package: { type: 'string', multiple: true },
         help: { type: 'boolean', short: 'h' },
       },
     });
@@ -716,7 +699,6 @@ if (import.meta.main) {
       appsDir: values.apps && path.resolve(values.apps),
       programs,
       wheels,
-      packages: (values.package ?? []).map((p) => path.resolve(p)),
       extra,
       onWarning: (w) => console.error(`mkrootfs: warning: ${w}`),
     });

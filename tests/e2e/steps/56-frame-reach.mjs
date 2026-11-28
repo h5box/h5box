@@ -1,4 +1,4 @@
-// What the box's pages reach in a frame (boot({ frame }), docs/app-packages.md 安全): two boxes on one frame origin in
+// What the box's pages reach in a frame (boot({ frame }), docs/desktop.md 网页窗口): two boxes on one frame origin in
 // one embedding page, each with a screen, the Portal and a web server, and a probe page as a web window of each and as a
 // preview iframe the embedding page puts in itself. The probe runs by itself and tells the top page (Playwright's
 // Firefox evaluates in no cross-origin frame).
@@ -24,9 +24,9 @@ import { serveEmbedders } from '../embedders.mjs';
 const PORT = 8123;
 const EACCES = 13;
 /** Kernel calls only the embedder makes, as the probe makes them: each must be refused with EACCES. */
-const REFUSED = ['writeFile', 'spawn', 'spawnGranted', 'auditRead', 'auditNote', 'mount', 'unmount', 'startCommand', 'snapshot', 'hostCommandList', 'fetchReply', 'openWrite', 'webAnswer', 'watch', 'input', 'readClipboard', 'writeClipboard'];
+const REFUSED = ['writeFile', 'spawn', 'spawnGranted', 'auditRead', 'auditNote', 'mount', 'unmount', 'startCommand', 'snapshot', 'hostCommandList', 'fetchReply', 'openWrite', 'openRead', 'read', 'close', 'webAnswer', 'watch', 'input', 'readClipboard', 'writeClipboard'];
 /** Kernel calls the frame makes itself: each must still work. */
-const ALLOWED = ['openRead', 'read', 'close', 'apps'];
+const ALLOWED = ['apps'];
 
 const PROBE = `<!doctype html><meta charset="utf-8"><title>probe</title><body style="margin:0;background:#00aa00">
 <script>
