@@ -8,7 +8,7 @@
 import type { ScreenWindow } from '../screen.ts';
 import { dirOf, join } from './client.ts';
 import type { Item, Listing, Sort, SortKey } from './model.ts';
-import { extOf, looksLikeText, sizeText } from './open.ts';
+import { extOf, pictureSize, sizeText, textOf } from './open.ts';
 import type { FileShell, MenuItem } from './shell.ts';
 import type { View, ViewAct, ViewLayout } from './view.ts';
 import { fill, windowWords } from './words.ts';
@@ -44,6 +44,9 @@ export interface FileWindow {
 /** The most of a text a preview shows, and the most of a picture drawn from its own text (an SVG). */
 const TEXT_MAX = 256 << 10;
 const SVG_MAX = 2 << 20;
+/** The largest file read as a picture, and the most pixels one is decoded with (four bytes each, while it is drawn): a larger one is not shown, only offered to download. */
+const PICTURE_MAX = 64 << 20;
+const PIXELS_MAX = 50e6;
 
 export const WINDOW_STYLE = `
 .fwin { position: absolute; display: grid; grid-template: auto auto minmax(0, 1fr) auto / minmax(0, 1fr); overflow: hidden; background: var(--f-bg); color: var(--f-fg); font: 13px/1.3 var(--f-font); cursor: default;
@@ -98,14 +101,16 @@ export const WINDOW_STYLE = `
 .fw-status .fw-b { width: 24px; height: 20px; }
 .fw-status .fw-b[aria-pressed="true"] { background: rgb(255 255 255 / 12%); color: var(--f-fg); }
 .fw-pre { z-index: 4; }
-.fw-pre .f-dialog { width: auto; max-width: calc(100% - 48px); max-height: calc(100% - 48px); display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
-.fw-pre header { display: flex; align-items: center; gap: 8px; padding: 8px 8px 8px 16px; background: #23252a; border-bottom: 1px solid var(--f-line); }
+.fw-pre .f-dialog { width: auto; min-width: min(360px, calc(100% - 48px)); max-width: calc(100% - 48px); max-height: calc(100% - 48px); display: flex; flex-direction: column; }
+.fw-pre .f-dialog.wide { width: min(760px, calc(100% - 48px)); }
+.fw-pre header { flex: none; display: flex; align-items: center; gap: 8px; padding: 8px 8px 8px 16px; background: #23252a; border-bottom: 1px solid var(--f-line); }
 .fw-pre header strong { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 600; }
-.fw-pre .body { min-width: min(360px, 100%); min-height: 120px; overflow: auto; display: grid; place-items: center; background: #17181b; scrollbar-width: thin; }
-.fw-pre canvas, .fw-pre img { display: block; max-width: 100%; height: auto; }
-.fw-pre pre { all: unset; display: block; box-sizing: border-box; width: min(760px, 100%); padding: 14px 18px; align-self: start; justify-self: start; font: 12.5px/1.5 ui-monospace, "Cascadia Mono", Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere;
+.fw-pre .body { flex: 0 1 auto; min-height: 120px; overflow: auto; display: grid; place-items: center; background: #17181b; scrollbar-width: thin; }
+.fw-pre .body.said { padding: 28px 32px; color: var(--f-dim); text-align: center; }
+.fw-pre canvas, .fw-pre img { position: static; display: block; }
+.fw-pre pre { all: unset; display: block; box-sizing: border-box; width: 100%; padding: 14px 18px; place-self: start; font: 12.5px/1.5 ui-monospace, "Cascadia Mono", Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere;
   user-select: text; -webkit-user-select: text; cursor: text; }
-.fw-pre .note { padding: 7px 16px; color: var(--f-dim); font-size: 12px; border-top: 1px solid var(--f-line); }
+.fw-pre .note { flex: none; padding: 7px 16px; color: var(--f-dim); font-size: 12px; border-top: 1px solid var(--f-line); }
 .fw-pre .note:empty { display: none; }
 `;
 
@@ -545,10 +550,10 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
 }
 
 /**
- * Shows `item` (a file no application opens) over everything, in `layer`: a picture drawn from its bytes (a canvas; an
- * SVG as an image of a data: URL, which runs nothing), a text as text (its first TEXT_MAX bytes); a file whose name does
- * not say what it is, as a text if its start is one, else it is downloaded. Escape, a press beside it or its button
- * closes it.
+ * Shows `item` (a file no application opens) over everything, in `layer`: a picture drawn from its bytes (a canvas,
+ * no larger than it is shown; an SVG as an image of a data: URL, which runs nothing; one too large to decode is only
+ * said to be), a text as text (its first TEXT_MAX bytes); a file named as a text that is none, or one whose name does
+ * not say what it is and whose start is no text, is downloaded. Escape, a press beside it or its button closes it.
  */
 export function preview(shell: FileShell, layer: HTMLElement, item: Item): void {
   const doc = layer.ownerDocument;
@@ -594,21 +599,19 @@ export function preview(shell: FileShell, layer: HTMLElement, item: Item): void 
   dialog.tabIndex = -1;
   dialog.focus({ preventScroll: true });
 
-  const text = async (): Promise<void> => {
-    const bytes = await shell.files.read(item.path, 0, TEXT_MAX);
-    const more = bytes.byteLength >= TEXT_MAX && (item.entry?.size ?? 0) > TEXT_MAX;
-    body.replaceChildren(el('pre', '', new TextDecoder().decode(bytes) || ' '));
-    note.textContent = more ? fill(own.firstPart, { n: TEXT_MAX >> 10 }) : '';
+  /** Says `text` in place of the content (it cannot be shown: the buttons above still download it). */
+  const say = (text: string): void => {
+    body.classList.add('said');
+    body.replaceChildren(text);
   };
   const picture = async (): Promise<void> => {
     const { mime } = shell.typeOf(item.name);
-    const blob = await shell.files.blob(item.path, mime ?? '');
-    if (!blob || !open) return;
     const room = layer.getBoundingClientRect();
     const fit = (w: number, h: number): number => Math.min(1, (room.width - 96) / w, (room.height - 150) / h);
     if (mime === 'image/svg+xml') {
       // Not drawn from a Blob everywhere (createImageBitmap takes none in Firefox): as an image of its own text, which runs no script.
-      if (blob.size > SVG_MAX) return text();
+      const blob = (item.entry?.size ?? 0) > SVG_MAX ? null : await shell.files.blob(item.path, mime);
+      if (!blob || !open) return void (open && say(own.tooLarge));
       const bytes = new Uint8Array(await blob.arrayBuffer());
       let s = '';
       for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
@@ -623,29 +626,49 @@ export function preview(shell: FileShell, layer: HTMLElement, item: Item): void 
       img.height = Math.max(1, Math.round(h * k));
       return body.replaceChildren(img);
     }
-    const bitmap = await createImageBitmap(blob);
-    const k = fit(bitmap.width, bitmap.height);
-    const ratio = Math.min(devicePixelRatio || 1, 1 / k);
+    // How large it is, by what its file says at its start: one too large to decode is not read at all.
+    const size = pictureSize(await shell.files.read(item.path, 0, TEXT_MAX));
+    if (size) note.textContent = `${size[0]} × ${size[1]}`;
+    if ((item.entry?.size ?? 0) > PICTURE_MAX || (size && size[0] * size[1] > PIXELS_MAX)) return say(own.tooLarge);
+    const blob = await shell.files.blob(item.path, mime ?? '');
+    if (!blob || !open) return;
+    // Decoded no larger than it is shown: a large picture is sampled down as it is decoded (by its width alone: the
+    // file's width may be its height once it is turned as the camera says), not kept whole.
+    const dpr = devicePixelRatio || 1;
+    const wide = size ? Math.ceil(size[0] * fit(size[0], size[1]) * dpr) : 0;
+    const bitmap = await (wide && wide < size![0] ? createImageBitmap(blob, { resizeWidth: wide, resizeQuality: 'high' }).catch(() => createImageBitmap(blob)) : createImageBitmap(blob));
+    // Its own size: the file's, turned where the bitmap is; the bitmap's where the file did not say.
+    const turned = size !== null && size[0] > size[1] !== bitmap.width > bitmap.height;
+    const [w, h] = !size ? [bitmap.width, bitmap.height] : turned ? [size[1], size[0]] : size;
+    const k = fit(w, h);
+    // In the content's flow, which sizes the frame around it (the screen's own canvases are placed by hand: .fw-pre canvas).
     const canvas = el('canvas');
-    canvas.width = Math.max(1, Math.round(bitmap.width * k * ratio));
-    canvas.height = Math.max(1, Math.round(bitmap.height * k * ratio));
-    canvas.style.width = `${Math.max(1, Math.round(bitmap.width * k))}px`;
+    canvas.width = Math.max(1, Math.min(bitmap.width, Math.round(w * k * dpr)));
+    canvas.height = Math.max(1, Math.round((canvas.width * h) / w));
+    canvas.style.width = `${Math.max(1, Math.round(w * k))}px`;
     canvas.getContext('2d')!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-    note.textContent = `${bitmap.width} × ${bitmap.height}`;
+    note.textContent = `${w} × ${h}`;
     bitmap.close();
     canvas.setAttribute('role', 'img');
     canvas.setAttribute('aria-label', item.name);
     body.replaceChildren(canvas);
   };
   const show = async (): Promise<void> => {
-    let kind = shell.previewOf(item.name);
-    if (kind === 'sniff') kind = looksLikeText(await shell.files.read(item.path, 0, 4096)) ? 'text' : 'download';
-    if (kind === 'download') {
+    const kind = shell.previewOf(item.name);
+    if (kind === 'image') return picture().catch(() => say(own.cannotShow));
+    // A text by its name, or a file whose name does not say: looked at first. What is no text is downloaded, not shown as one.
+    const bytes = kind === 'download' ? null : await shell.files.read(item.path, 0, TEXT_MAX);
+    const more = bytes !== null && bytes.byteLength >= TEXT_MAX;
+    const text = bytes && textOf(bytes, shell.lang, kind === 'sniff', more);
+    if (text === null) {
       close();
       return shell.download([item]);
     }
-    if (kind === 'text') return text();
-    return picture().catch(() => void body.replaceChildren(own.cannotShow));
+    if (!open) return;
+    // A text has its lines' room whatever it holds; a picture's frame is as large as the picture.
+    dialog.classList.add('wide');
+    body.replaceChildren(el('pre', '', text || ' '));
+    note.textContent = more && (item.entry?.size ?? 0) > TEXT_MAX ? fill(own.firstPart, { n: TEXT_MAX >> 10 }) : '';
   };
   show().catch((err) => {
     close();

@@ -600,8 +600,21 @@ export function createFileShell(h: FileShellHost): FileShell {
     input.click();
   };
 
+  /** The file windows' module, with its styles on the screen: loaded when a window or a preview first asks, whichever is first (again if it could not be). */
   let module: Promise<typeof import('./window.ts')> | null = null;
-  const windows = (): Promise<typeof import('./window.ts')> => (module ??= import(/* @vite-ignore */ new URL('desktop.files.js', import.meta.url).href) as Promise<typeof import('./window.ts')>);
+  const windows = (): Promise<typeof import('./window.ts')> =>
+    (module ??= (import(/* @vite-ignore */ new URL('desktop.files.js', import.meta.url).href) as Promise<typeof import('./window.ts')>).then(
+      (m) => {
+        const sheet = new CSSStyleSheet();
+        sheet.replaceSync(m.WINDOW_STYLE);
+        h.root.adoptedStyleSheets = [...h.root.adoptedStyleSheets, sheet];
+        return m;
+      },
+      (err) => {
+        module = null;
+        throw err;
+      },
+    ));
 
   const shell: FileShell = {
     root: h.root,

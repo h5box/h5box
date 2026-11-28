@@ -9,7 +9,7 @@ import { describe, it } from 'node:test';
 import type { AppInfo } from '../../src/display/apps.ts';
 import { CHUNK, LIST_MAX, codeOf, dirOf, isDir, join, nameOf, within, type FileEntry, type Files } from '../../src/display/files/client.ts';
 import { Dirs, itemsOf, sorted, type Item, type Listing } from '../../src/display/files/model.ts';
-import { appFor, badName, extOf, freeName, looksLikeText, previewOf, sizeText, typeOf } from '../../src/display/files/open.ts';
+import { appFor, badName, extOf, freeName, pictureSize, previewOf, sizeText, textOf, typeOf } from '../../src/display/files/open.ts';
 import { Clip, Ops, type Incoming, type Task } from '../../src/display/files/ops.ts';
 import { fileWords, fill } from '../../src/display/files/words.ts';
 
@@ -194,11 +194,46 @@ describe("the desktop's files: what a file is and what opens it (files/open.ts)"
 
   it('previews pictures and texts itself, looks at what has no extension, downloads the rest', () => {
     assert.deepEqual(['a.png', 'a.SVG', 'a.txt', 'a.rs', 'a.csv', 'README', 'a.zip', 'a.docx', 'a.mp4'].map(previewOf), ['image', 'image', 'text', 'text', 'text', 'sniff', 'download', 'download', 'download']);
-    assert.equal(looksLikeText(new TextEncoder().encode('héllo\n')), true);
-    assert.equal(looksLikeText(new Uint8Array([104, 0, 105])), false);
-    assert.equal(looksLikeText(new Uint8Array([0xff, 0xfe, 0x41])), false);
-    // A sequence cut at the end of what was read is no reason.
-    assert.equal(looksLikeText(new TextEncoder().encode('中').subarray(0, 2)), true);
+  });
+
+  it('tells a text by what it holds: UTF-8, UTF-16 by its mark; what is no UTF-8 as an older encoding of the language, unless its name does not say it is text; nothing with a NUL', () => {
+    const enc = new TextEncoder();
+    assert.equal(textOf(enc.encode('héllo 中\n'), 'en', true), 'héllo 中\n');
+    // A sequence cut at the end of what was read of a longer file is no reason; at the end of a whole file it is.
+    assert.equal(textOf(enc.encode('a中').subarray(0, 3), 'en', true, true), 'a');
+    assert.equal(textOf(enc.encode('a中').subarray(0, 3), 'en', true), null);
+    assert.equal(textOf(new Uint8Array([104, 0, 105]), 'en', false), null, 'a binary named .txt');
+    assert.equal(textOf(new Uint8Array([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0]), 'en', false), null);
+    assert.equal(textOf(new Uint8Array([0xff, 0xfe, 0x41, 0, 0x2d, 0x4e]), 'en', true), 'A中');
+    assert.equal(textOf(new Uint8Array([0xfe, 0xff, 0, 0x41, 0x4e, 0x2d]), 'en', true), 'A中');
+    // "中文" in GBK, "café" in Latin-1: text for a file named as one, by the language; not for one whose name does not say.
+    assert.equal(textOf(new Uint8Array([0xd6, 0xd0, 0xce, 0xc4]), 'zh-CN', false), '中文');
+    assert.equal(textOf(new Uint8Array([0x63, 0x61, 0x66, 0xe9]), 'en-US', false), 'café');
+    assert.equal(textOf(new Uint8Array([0xd6, 0xd0, 0xce, 0xc4]), 'zh-CN', true), null);
+    assert.equal(textOf(new Uint8Array(0), 'en', true), '');
+  });
+
+  it("reads a picture's size off the start of its file: PNG, GIF, BMP, WebP, JPEG, AVIF; null where it does not say", () => {
+    const bytes = (...parts: (string | number[])[]): Uint8Array => {
+      const all = parts.flatMap((p) => (typeof p === 'string' ? [...p].map((c) => c.charCodeAt(0)) : p));
+      return new Uint8Array([...all, ...new Array<number>(Math.max(0, 40 - all.length)).fill(0)]);
+    };
+    const be32 = (n: number): number[] => [n >>> 24, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
+    const le16 = (n: number): number[] => [n & 255, n >> 8];
+    const le32 = (n: number): number[] => [n & 255, (n >> 8) & 255, (n >> 16) & 255, (n >>> 24) & 255];
+    assert.deepEqual(pictureSize(bytes([0x89], 'PNG\r\n', [0x1a, 0x0a], be32(13), 'IHDR', be32(9000), be32(9001))), [9000, 9001]);
+    assert.deepEqual(pictureSize(bytes('GIF89a', le16(640), le16(480))), [640, 480]);
+    assert.deepEqual(pictureSize(bytes('BM', new Array<number>(16).fill(0), le32(300), le32(-200 >>> 0))), [300, 200], 'a height below zero: top down');
+    assert.deepEqual(pictureSize(bytes('RIFF', le32(100), 'WEBPVP8X', le32(10), [0, 0, 0, 0], [0xff, 0x0f, 0], [0x57, 0x02, 0])), [4096, 600]);
+    assert.deepEqual(pictureSize(bytes('RIFF', le32(100), 'WEBPVP8L', le32(10), [0x2f], le32((99 << 14) | 199))), [200, 100]);
+    assert.deepEqual(pictureSize(bytes('RIFF', le32(100), 'WEBPVP8 ', le32(10), [0, 0, 0, 0x9d, 0x01, 0x2a], le16(320), le16(240))), [320, 240]);
+    // JPEG: an application segment, then a table, then the frame (progressive: SOF2), which has the height first.
+    const jpeg = bytes([0xff, 0xd8, 0xff, 0xe0, 0, 4, 1, 2, 0xff, 0xc4, 0, 3, 9, 0xff, 0xc2, 0, 17, 8], [0x0b, 0xb8], [0x0f, 0xa0]);
+    assert.deepEqual(pictureSize(jpeg), [4000, 3000]);
+    assert.equal(pictureSize(jpeg.subarray(0, 14)), null, 'the frame is further on than what was read');
+    assert.deepEqual(pictureSize(bytes([0, 0, 0, 24], 'ftypavif', new Array<number>(8).fill(0), [0, 0, 0, 20], 'ispe', [0, 0, 0, 0], be32(160), be32(90), [0, 0, 0, 20], 'ispe', [0, 0, 0, 0], be32(8000), be32(6000))), [8000, 6000]);
+    assert.equal(pictureSize(bytes('not a picture at all')), null);
+    assert.equal(pictureSize(new Uint8Array([0x89, 0x50, 0x4e, 0x47])), null);
   });
 
   it('makes a free name of one that is taken: before the extension of a file, at the end of a directory', () => {

@@ -563,13 +563,13 @@ export function createDesktop(h: DesktopHost): Desktop {
           fs.windows().then(
             (m) => {
               module = m;
-              const style = new CSSStyleSheet();
-              style.replaceSync(m.WINDOW_STYLE);
-              h.root.adoptedStyleSheets = [...h.root.adoptedStyleSheets, style];
               fileWindows();
               keyboard();
             },
-            (err) => console.error(`[h5box] file windows could not be shown: desktop.files.js did not load: ${(err as Error)?.message ?? err}`),
+            (err) => {
+              loading = false;
+              console.error(`[h5box] file windows could not be shown: desktop.files.js did not load: ${(err as Error)?.message ?? err}`);
+            },
           );
           continue;
         }

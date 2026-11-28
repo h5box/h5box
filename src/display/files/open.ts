@@ -66,8 +66,9 @@ export function appFor(apps: readonly AppInfo[], name: string): AppInfo | undefi
 }
 
 /**
- * How the shell itself shows a file no application opens: an image as a picture, a text as text; one whose name does
- * not say is looked at ('sniff': text if its start is, looksLikeText()); anything else is downloaded.
+ * How the shell itself shows a file no application opens: an image as a picture; a text as text, if it is one (what
+ * is named so and is none is downloaded: textOf()); one whose name does not say is looked at ('sniff': text if its
+ * start is); anything else is downloaded.
  */
 export function previewOf(name: string): 'image' | 'text' | 'sniff' | 'download' {
   const { kind } = typeOf(name);
@@ -76,15 +77,59 @@ export function previewOf(name: string): 'image' | 'text' | 'sniff' | 'download'
   return extOf(name) === '' ? 'sniff' : 'download';
 }
 
-/** Whether `bytes` (the start of a file) look like text: no NUL, UTF-8 (a sequence cut at the end is fine). */
-export function looksLikeText(bytes: Uint8Array): boolean {
-  if (bytes.includes(0)) return false;
+/**
+ * `bytes` (a file, or with `cut` its start) as text, or null: it is none. Text is what has a byte order mark of UTF-16,
+ * or no NUL and is UTF-8 (of a start, a sequence cut at the end is fine); and, unless `strict` (a file whose name does
+ * not say it is text), what has no NUL and is not UTF-8: read as the encoding texts in language `lang` mostly had
+ * before it.
+ */
+export function textOf(bytes: Uint8Array, lang: string, strict: boolean, cut = false): string | null {
+  const marked = bytes[0] === 0xff && bytes[1] === 0xfe ? 'utf-16le' : bytes[0] === 0xfe && bytes[1] === 0xff ? 'utf-16be' : '';
+  if (marked) return new TextDecoder(marked).decode(bytes);
+  if (bytes.includes(0)) return null;
   try {
-    new TextDecoder('utf-8', { fatal: true }).decode(bytes, { stream: true });
-    return true;
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes, { stream: cut });
   } catch {
-    return false;
+    return strict ? null : new TextDecoder(/^zh\b/i.test(lang) ? 'gb18030' : 'windows-1252').decode(bytes);
   }
+}
+
+/**
+ * The width and height a picture's file says it has, read off its start (`b`): PNG, GIF, BMP, WebP, JPEG, AVIF. Null
+ * where it does not say there (another kind of picture, or more of the file is needed).
+ */
+export function pictureSize(b: Uint8Array): [number, number] | null {
+  const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  const tag = (at: number, text: string): boolean => [...text].every((c, i) => b[at + i] === c.charCodeAt(0));
+  const u24 = (at: number): number => b[at] | (b[at + 1] << 8) | (b[at + 2] << 16);
+  if (b.length < 32) return null;
+  if (tag(1, 'PNG')) return [v.getUint32(16), v.getUint32(20)];
+  if (tag(0, 'GIF8')) return [v.getUint16(6, true), v.getUint16(8, true)];
+  if (tag(0, 'BM')) return [Math.abs(v.getInt32(18, true)), Math.abs(v.getInt32(22, true))];
+  if (tag(0, 'RIFF') && tag(8, 'WEBP')) {
+    if (tag(12, 'VP8X')) return [1 + u24(24), 1 + u24(27)];
+    if (tag(12, 'VP8L')) return [1 + (v.getUint32(21, true) & 0x3fff), 1 + ((v.getUint32(21, true) >> 14) & 0x3fff)];
+    return tag(12, 'VP8 ') ? [v.getUint16(26, true) & 0x3fff, v.getUint16(28, true) & 0x3fff] : null;
+  }
+  if (b[0] === 0xff && b[1] === 0xd8) {
+    // JPEG: the frame's header among its segments (SOF0 to SOF15, but for the three of those numbers that are other things).
+    for (let at = 2; at + 9 <= b.length && b[at] === 0xff; at += 2 + v.getUint16(at + 2)) {
+      const m = b[at + 1];
+      if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) return [v.getUint16(at + 7), v.getUint16(at + 5)];
+    }
+    return null;
+  }
+  if (tag(4, 'ftyp')) {
+    // AVIF: the largest of its items' sizes (the picture's, not a thumbnail's).
+    let best: [number, number] | null = null;
+    for (let at = 12; at + 16 <= b.length; at++) {
+      if (b[at] !== 0x69 || !tag(at, 'ispe')) continue;
+      const size: [number, number] = [v.getUint32(at + 8), v.getUint32(at + 12)];
+      if (!best || size[0] * size[1] > best[0] * best[1]) best = size;
+    }
+    return best;
+  }
+  return null;
 }
 
 /**

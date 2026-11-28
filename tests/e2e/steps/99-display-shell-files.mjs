@@ -112,7 +112,15 @@ function look() {
       const d = root.querySelector('.fw-pre .f-dialog');
       if (!d) return null;
       const c = d.querySelector('canvas');
-      return { name: d.querySelector('strong').textContent, text: d.querySelector('pre')?.textContent ?? null, canvas: c ? [c.width, c.height] : null, image: d.querySelector('img')?.src.slice(0, 30) ?? null, note: d.querySelector('.note').textContent, body: d.querySelector('.body').textContent };
+      // Its parts one under the other inside it, the picture inside its part (to the half pixel).
+      const [dr, hr, br, pr] = [d, d.querySelector('header'), d.querySelector('.body'), d.querySelector('canvas, img')].map((e) => e?.getBoundingClientRect());
+      const within = (a, o) => a.left >= o.left - 0.5 && a.right <= o.right + 0.5 && a.top >= o.top - 0.5 && a.bottom <= o.bottom + 0.5;
+      return {
+        name: d.querySelector('strong').textContent, text: d.querySelector('pre')?.textContent ?? null, canvas: c ? [c.width, c.height] : null, image: d.querySelector('img')?.src.slice(0, 30) ?? null,
+        note: d.querySelector('.note').textContent, body: d.querySelector('.body').textContent, said: d.querySelector('.body.said')?.textContent ?? null,
+        fits: within(hr, dr) && within(br, dr) && br.top >= hr.bottom - 0.5 && (!pr || within(pr, br)) && within(dr, root.querySelector('.f-layer').getBoundingClientRect()),
+        size: [Math.round(dr.width), Math.round(dr.height)],
+      };
     })(),
     menu: [...root.querySelectorAll('.f-menu')].map((m) => [...m.querySelectorAll('button')].map((b) => ({ text: b.querySelector('span').textContent, hint: b.querySelector('small')?.textContent ?? null, disabled: b.disabled, checked: b.classList.contains('checked'), ...middle(b) }))),
     ghost: root.querySelector('.f-ghost')?.textContent ?? null,
@@ -536,10 +544,45 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
       await box.writeFile('/root/docs/pic.png', new Uint8Array(await (await c.convertToBlob()).arrayBuffer()));
       await box.writeFile('/root/docs/pic.svg', '<svg xmlns="http://www.w3.org/2000/svg" width="30" height="20"><rect width="30" height="20" fill="red"/></svg>');
     });
+    // 0. Before there is any file window, from the desktop: what the desktop shows of a file comes with the windows'
+    // module, its styles too (found in review: the picture lay over a frame of 400 by 40). A picture larger than the
+    // screen is decoded no larger than it is shown; one too large to decode (by what its file says: 9000 by 9000 here,
+    // the file is its header alone) is only said to be; a file named as a text that is none is downloaded.
+    await p.evaluate(async () => {
+      const box = window.box;
+      const c = new OffscreenCanvas(3000, 2000);
+      const g = c.getContext('2d');
+      g.fillStyle = '#36c';
+      g.fillRect(0, 0, 3000, 2000);
+      await box.writeFile('/root/Desktop/wide.png', new Uint8Array(await (await c.convertToBlob()).arrayBuffer()));
+      const head = new Uint8Array(40);
+      head.set([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0x23, 0x28, 0, 0, 0x23, 0x28, 8, 2, 0, 0, 0]);
+      await box.writeFile('/root/Desktop/huge.png', head);
+      await box.writeFile('/root/Desktop/elf.txt', new Uint8Array([0x7f, 0x45, 0x4c, 0x46, 0, 1, 2]));
+    });
+    const icon = (x, name) => x.desk.find((i) => i.name === name);
+    let s = await shows(p, frame, 'the files on the desktop', (x) => ['wide.png', 'huge.png', 'elf.txt'].every((n) => icon(x, n)));
+    assert.ok(!s.scripts.includes('desktop.files.js'), `no file window yet: ${s.scripts}`);
+    await dbl(p, icon(s, 'wide.png'));
+    s = await shows(p, frame, 'the picture, from the desktop', (x) => x.preview?.canvas);
+    assert.deepEqual([s.preview.name, s.preview.note, s.preview.fits, s.windows.length], ['wide.png', '3000 × 2000', true, 0], JSON.stringify(s.preview));
+    assert.ok(s.preview.canvas[0] < 3000 && s.preview.canvas[0] >= s.preview.size[0] - 2 && Math.abs(s.preview.canvas[0] / s.preview.canvas[1] - 1.5) < 0.01, `drawn as large as it is shown, in its proportions: ${s.preview.canvas}`);
+    assert.ok(s.preview.size[0] > 600 && s.preview.size[1] > 400, `its frame is as large as the picture in it: ${s.preview.size}`);
+    await press(p, 'Escape');
+    s = await shows(p, frame, 'closed', (x) => !x.preview);
+    await dbl(p, icon(s, 'huge.png'));
+    s = await shows(p, frame, 'too large a picture is said to be', (x) => x.preview?.said);
+    assert.deepEqual([s.preview.said, s.preview.note, s.preview.canvas, s.preview.fits], ['This picture is too large to show here: it can be downloaded.', '9000 × 9000', null, true]);
+    await press(p, 'Escape');
+    s = await shows(p, frame, 'closed', (x) => !x.preview);
+    assert.deepEqual(await downloaded(p, () => dbl(p, icon(s, 'elf.txt'))), ['elf.txt', '\x7fELF\x00\x01\x02'], 'no text, whatever its name: downloaded');
+    await p.evaluate(() => window.box.exec('rm /root/Desktop/wide.png /root/Desktop/huge.png /root/Desktop/elf.txt'));
+    await shows(p, frame, 'the desktop as it was', (x) => !x.preview && x.desk.length === 3);
+
     const fid = await call(p, 'openFiles', '/root/docs');
     await call(p, 'update', fid, { x: 240, y: 50, width: 830, height: 600 });
     const ALL = ['sub', 'a.txt', 'b.txt', 'big.log', 'blob.bin', 'c.md', 'notes', 'pic.png', 'pic.svg', 'r.docx', 't.xlsx'];
-    let s = await shows(p, frame, 'the file window drawn', (x) => x.windows[0]?.rows.length === ALL.length && x.windows[0].rect[2] === 830);
+    s = await shows(p, frame, 'the file window drawn', (x) => x.windows[0]?.rows.length === ALL.length && x.windows[0].rect[2] === 830);
     assert.deepEqual(rowsOf(s), ALL, 'directories first, then by name; none whose name starts with a dot');
     assert.deepEqual(ALL.map((n) => row(s, n).cells[1]), ['File folder', 'Text document', 'Text document', 'Text document', 'BIN file', 'Text document', 'File', 'Picture', 'Picture', 'Document', 'Spreadsheet']);
     assert.deepEqual(['sub', 'a.txt', 'big.log', 'blob.bin', 'notes'].map((n) => row(s, n).cells[2]), ['', '1 B', '4.9 KB', '4 B', '11 B']);
@@ -789,13 +832,13 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     // an image of its own text); a file whose name says nothing, by what it starts with; anything else is downloaded.
     await dbl(p, row(s, 'c.md'));
     s = await shows(p, frame, 'the text', (x) => x.preview?.text === '# C');
-    assert.deepEqual([s.preview.name, s.active], ['c.md', 'div.f-dialog']);
+    assert.deepEqual([s.preview.name, s.active, s.preview.fits], ['c.md', 'div.f-dialog wide', true]);
     await press(p, 'Escape');
     s = await shows(p, frame, 'closed, the keyboard back on the row', (x) => !x.preview && /^button\.icon/.test(x.active ?? ''));
     await click(p, row(s, 'pic.png'));
     await press(p, 'Enter');
     s = await shows(p, frame, 'the picture', (x) => x.preview?.canvas);
-    assert.deepEqual([s.preview.name, s.preview.canvas, s.preview.note], ['pic.png', [40, 30], '40 × 30']);
+    assert.deepEqual([s.preview.name, s.preview.canvas, s.preview.note, s.preview.fits], ['pic.png', [40, 30], '40 × 30', true]);
     await press(p, 'Escape');
     s = await shows(p, frame, 'closed', (x) => !x.preview);
     await dbl(p, row(s, 'pic.svg'));
