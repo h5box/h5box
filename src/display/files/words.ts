@@ -57,8 +57,9 @@ const ZH = {
   undoNothing: '撤销',
   undoKinds: { trash: '删除', rename: '重命名', move: '移动' },
   notSame: '原处的已经不是那一项：撤销不了。',
-  undoBusy: '还有文件操作在进行：等它做完再撤销。',
-  notBack: '没有搬回去的（{n} 项）：{names}。',
+  notBack: '没做成的（{n} 项）：{names}。',
+  leftOne: '“{name}”（{why}）',
+  reasons: { ENOENT: '已经不在了', EEXIST: '原处已有同名的项', ESTALE: '原处的已经不是那一项', EBUSY: '里面有挂进来的位置', ECANCELED: '取消了' },
   trash: {
     name: '回收站',
     empty: '清空回收站',
@@ -132,8 +133,9 @@ const EN: FileWords = {
   undoNothing: 'Undo',
   undoKinds: { trash: 'Delete', rename: 'Rename', move: 'Move' },
   notSame: 'What is there is no longer that item: it cannot be undone.',
-  undoBusy: 'A file operation is still under way: undo once it is done.',
-  notBack: 'Not put back ({n}): {names}.',
+  notBack: 'Not done ({n}): {names}.',
+  leftOne: '“{name}” ({why})',
+  reasons: { ENOENT: 'no longer there', EEXIST: 'one of that name is there', ESTALE: 'what is there is no longer that item', EBUSY: 'something is mounted in it', ECANCELED: 'cancelled' },
   trash: {
     name: 'Recycle Bin',
     empty: 'Empty Recycle Bin',

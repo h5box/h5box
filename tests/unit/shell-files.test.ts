@@ -981,7 +981,7 @@ describe("the desktop's files: the Recycle Bin and undo (files/trash.ts, files/o
     await s.ops.undo();
     await s.settled();
     let t = s.ops.tasks.findLast((x) => x.kind === 'restore')!;
-    assert.deepEqual([t.state, t.code, t.undo, t.left, s.nodes.has('/root/docs/a.txt'), s.text(`${T}/files/a.txt`), s.nodes.has(`${T}/info/a.txt.trashinfo`)], ['failed', 'ESTALE', true, ['a.txt'], false, 'other', true]);
+    assert.deepEqual([t.state, t.code, t.undo, t.left, s.nodes.has('/root/docs/a.txt'), s.text(`${T}/files/a.txt`), s.nodes.has(`${T}/info/a.txt.trashinfo`)], ['failed', 'ESTALE', true, [{ name: 'a.txt', code: 'ESTALE' }], false, 'other', true]);
     // Renamed, and another of the new name in its place.
     await s.ops.rename('/root/docs/b.txt', 'bee.txt');
     await fresh('/root/docs/bee.txt', 'new bee');
@@ -997,34 +997,69 @@ describe("the desktop's files: the Recycle Bin and undo (files/trash.ts, files/o
       await s.ops.undo();
       await s.settled();
       t = s.ops.tasks.at(-1)!;
-      assert.deepEqual([t.kind, t.state, t.code, t.undo, t.left], ['move', 'failed', 'ESTALE', true, [want]]);
+      assert.deepEqual([t.kind, t.state, t.code, t.undo, t.left], ['move', 'failed', 'ESTALE', true, [{ name: want, code: 'ESTALE' }]]);
     }
     assert.deepEqual([s.text('/mnt/dest/bee.txt'), s.text('/root/docs/c.txt'), s.nodes.has('/root/docs/bee.txt'), s.nodes.has('/root/docs/sub/c.txt')], ['new bee 2', 'new c', false, false]);
   });
 
-  it('undoes nothing while an operation is under way (EAGAIN): the last thing done may be that one; an undo that ends early says what it did not put back', async () => {
+  it('undoes one step after another, as many as asked for, each once what becomes a step is over: replies that come back out of order change nothing', async () => {
     const s = setup({ [`${T}/files`]: null, [`${T}/info`]: null });
-    await s.ops.rename('/root/docs/b.txt', 'bee.txt');
-    let let_go!: () => void;
+    // 25 renames, then 25 undos asked for at once; the box answers the later calls first.
+    for (let i = 1; i <= 25; i++) await s.ops.rename(`/root/docs/${i === 1 ? 'b.txt' : `b${i - 1}.txt`}`, `b${i}.txt`);
+    assert.equal(s.ops.undos.length, 20);
     const rename = s.files.rename;
+    let calls = 0;
+    s.files.rename = async (from, to, how) => {
+      const late = 40 - calls++;
+      for (let i = 0; i < late; i++) await tick();
+      return rename(from, to, how);
+    };
+    const asked = Array.from({ length: 25 }, () => s.ops.undo());
+    const ends = await Promise.allSettled(asked);
+    s.files.rename = rename;
+    assert.deepEqual([ends.filter((e) => e.status === 'rejected').length, s.text('/root/docs/b5.txt'), s.ops.undos.length], [0, 'B', 0], 'twenty steps back, in order');
+    // An undo asked for while what becomes a step goes on: that one is undone, once it is over (not the rename before it).
+    await s.ops.rename('/root/docs/b5.txt', 'bee.txt');
+    let let_go!: () => void;
     s.files.rename = async (from, to, how) => (await new Promise<void>((r) => (let_go = r)), rename(from, to, how));
     await s.trash.remove([s.item('/root/docs/a.txt')]);
-    await until(() => s.ops.tasks.some((t) => t.state === 'running') && let_go !== undefined);
-    await assert.rejects(s.ops.undo(), /^Error: EAGAIN/);
-    assert.deepEqual([s.ops.undos.length, s.text('/root/docs/bee.txt')], [1, 'B'], 'the rename is not undone');
+    await until(() => let_go !== undefined);
+    const undone = s.ops.undo();
     let_go();
     s.files.rename = rename;
+    await undone;
     await s.settled();
-    assert.deepEqual(s.ops.undos.map((u) => u.kind), ['rename', 'trash']);
-    // Two moved; one of them taken back by another meanwhile: the other goes back, that one is said.
-    await ended(s.ops.transfer([{ path: '/root/docs/sub', tree: true }, { path: '/root/docs/bee.txt', tree: false }], '/root', 'move'));
+    assert.deepEqual([s.text('/root/docs/a.txt'), s.text('/root/docs/bee.txt'), s.ops.undos.map((u) => u.kind)], ['A', 'B', ['rename']]);
+  });
+
+  it('undoes what it can of a step: the others are said by name and why; a restore too', async () => {
+    const s = setup({ [`${T}/files`]: null, [`${T}/info`]: null });
+    // Three into the trash; one restored by hand, one whose place is taken: the third goes back.
+    s.nodes.set('/root/docs/d.txt', new TextEncoder().encode('D'));
+    await s.trash.remove([s.item('/root/docs/a.txt'), s.item('/root/docs/b.txt'), s.item('/root/docs/d.txt')]);
     await s.settled();
-    s.nodes.delete('/root/bee.txt');
-    await s.files.write('/root/bee.txt', new Uint8Array(), 'new');
+    await ended(s.trash.restore([{ name: 'a.txt', origin: '/root/docs/a.txt', tree: false }]));
+    s.nodes.set('/root/docs/b.txt', new TextEncoder().encode('new'));
     await s.ops.undo();
     await s.settled();
     const t = s.ops.tasks.at(-1)!;
-    assert.deepEqual([t.state, t.finished, t.left, s.text('/root/docs/sub/c.txt')], ['failed', 1, ['bee.txt'], 'C']);
+    assert.deepEqual([t.state, t.finished, t.left, s.text('/root/docs/d.txt'), s.text(`${T}/files/b.txt`), s.ops.undos.length], ['failed', 1, [{ name: 'a.txt', code: 'ENOENT' }, { name: 'b.txt', code: 'EEXIST' }], 'D', 'B', 0]);
+    // Two moved; one taken back by another meanwhile: the other goes back, that one is said.
+    await ended(s.ops.transfer([{ path: '/root/docs/sub', tree: true }, { path: '/root/docs/d.txt', tree: false }], '/root', 'move'));
+    await s.settled();
+    s.nodes.delete('/root/sub');
+    s.nodes.delete('/root/sub/c.txt');
+    await s.ops.undo();
+    await s.settled();
+    const u = s.ops.tasks.at(-1)!;
+    assert.deepEqual([u.state, u.finished, u.left, s.text('/root/docs/d.txt')], ['failed', 1, [{ name: 'sub', code: 'ENOENT' }], 'D']);
+    // Emptied: the step that put in what is gone is no step.
+    await s.trash.remove([s.item('/root/docs/d.txt')]);
+    await s.settled();
+    assert.deepEqual(s.ops.undos.map((x) => x.kind), ['trash']);
+    await ended((await s.trash.empty())!);
+    await s.settled();
+    assert.deepEqual(s.ops.undos, []);
   });
 
   it('undoes while what is under way is no step of its own (an upload, a download, a copy); not while a delete, a move or an undo is', async () => {

@@ -212,7 +212,7 @@ export class Trash {
       }
     });
     void t.over.then(() => {
-      if (done.length) ops.did({ kind: 'trash', count: done.length, undo: () => this.restore(done, true).over });
+      if (done.length) ops.did({ kind: 'trash', count: done.length, undo: () => this.restore(done, true).over, bin: done.map((d) => d.name) });
     });
     return t;
   }
@@ -227,25 +227,25 @@ export class Trash {
     const renamed: { name: string; to: string }[] = [];
     const t = ops.run('restore', nameOf(list[0]?.origin ?? ''), list.length, undefined, new Set([BIN, ...list.map((x) => dirOf(x.origin))]), async (t, check) => {
       t.total = list.length;
-      try {
-        for (const x of list) {
-          check();
-          t.current = nameOf(x.origin);
-          ops.tell(t);
+      for (const x of list) {
+        check();
+        t.current = nameOf(x.origin);
+        ops.tell(t);
+        try {
           const dir = dirOf(x.origin);
           await files.mkdir(dir, { parents: true });
           const to = await ops.fresh(dir, nameOf(x.origin), x.tree, new Set(), (to) => files.rename(join(BIN, x.name), to, x.id && { expect: x.id }), exact ? 1 : TRIES);
           t.made.push(to);
           if (to !== x.origin) renamed.push({ name: nameOf(x.origin), to: nameOf(to) });
           await files.unlink(join(INFO, x.name + SUFFIX)).catch(() => {});
-          t.done++;
           t.finished++;
+        } catch (err) {
+          // What cannot be put back (gone, its place taken, another by now) is said; the others are done.
+          t.left.push({ name: nameOf(x.origin), code: codeOf(err) });
         }
-      } catch (err) {
-        // An undo that ended early: what it did not put back.
-        if (exact) t.left.push(...list.slice(t.finished).map((x) => nameOf(x.origin)));
-        throw err;
+        t.done++;
       }
+      if (t.left.length) throw new Error(`${t.left[0].code}: not restored: ${t.left.map((l) => l.name).join(', ')}`);
     });
     t.undo = exact;
     void t.over.then(() => {
@@ -256,7 +256,8 @@ export class Trash {
 
   /** Removes things of the trash for good, by their names there: each, then its info; one that is no longer there is passed over (its info too). */
   purge(names: string[]): Task {
-    return this.h.ops.run('delete', names[0] ?? '', names.length, undefined, new Set([BIN]), async (t, check) => {
+    const purged = new Set<string>();
+    const t = this.h.ops.run('delete', names[0] ?? '', names.length, undefined, new Set([BIN]), async (t, check) => {
       t.total = names.length;
       for (const name of names) {
         check();
@@ -267,10 +268,14 @@ export class Trash {
           (err) => (codeOf(err) === 'ENOENT' ? false : Promise.reject(err)),
         );
         if (gone) await this.h.files.unlink(join(INFO, name + SUFFIX)).catch(() => {});
+        purged.add(name);
         t.done++;
         t.finished++;
       }
     });
+    // What went for good can no longer be restored: the steps that put only that in are no steps.
+    void t.over.then(() => this.h.ops.forget(purged));
+    return t;
   }
 
   /**

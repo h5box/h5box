@@ -298,9 +298,9 @@ export function createFileShell(h: FileShellHost): FileShell {
   const why = (code: string | undefined): string => (code === 'EROFS' || code === 'EACCES' || code === 'EPERM' ? words.readOnly : code === 'EEXIST' ? words.exists : code === 'EINVAL' ? words.badName : '');
   const fail = (err: unknown): void => {
     const message = String((err as Error)?.message ?? err);
-    // An undo refused: what is there is another thing by now (ESTALE), or an operation is under way (EAGAIN).
+    // An undo refused: what is there is another thing by now.
     const code = codeOf(err);
-    const known = code === 'ESTALE' ? words.notSame : code === 'EAGAIN' ? words.undoBusy : why(code);
+    const known = code === 'ESTALE' ? words.notSame : why(code);
     h.say(known || message, known ? message : '');
   };
 
@@ -544,11 +544,12 @@ export function createFileShell(h: FileShellHost): FileShell {
       // a copy or a move is refused as not valid: a directory into itself, or into what it holds.
       const mount = mountedText(words, t.error, t.kind);
       const known = mount || (t.undo && t.code === 'ESTALE' ? words.notSame : t.code === 'EINVAL' && (t.kind === 'copy' || t.kind === 'move') ? words.intoItself : why(t.code));
-      // An undo that ended early: what it did not put back, by name (three at most).
-      const back = t.undo && t.left.length ? fill(words.notBack, { n: t.left.length, names: t.left.slice(0, 3).map((n) => `“${n}”`).join(' ') }) : '';
+      // What it did not do of those it was to (an undo, a restore), by name and why (three at most).
+      const back = t.left.length ? fill(words.notBack, { n: t.left.length, names: t.left.slice(0, 3).map((l) => fill(words.leftOne, { name: l.name, why: words.reasons[l.code as keyof typeof words.reasons] ?? l.code })).join(' ') }) : '';
       // The kernel's words may hold a path as long as 4096: its start and its end.
       const error = t.error && clipPaths(t.error);
-      c.note.textContent = [partly, back, unfinished, known ? `${known} (${t.error !== t.code && error && !mount ? error : t.code})` : (error ?? '')].filter(Boolean).join(' ');
+      // Each that was not done says why itself: the task's own error is the first of them.
+      c.note.textContent = [partly, back, unfinished, back ? '' : known ? `${known} (${t.error !== t.code && error && !mount ? error : t.code})` : (error ?? '')].filter(Boolean).join(' ');
       c.el.setAttribute('role', 'alert');
       // In sight for a while, then kept behind the tray's button (the oldest of too many kept go).
       const failed = c;

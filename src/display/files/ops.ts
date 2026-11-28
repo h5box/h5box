@@ -69,11 +69,12 @@ export interface Task {
   readonly kept: string[];
   /** What a move took away from where it was (not what it `kept`): from where, to where. */
   readonly moved: Moved[];
-  /** An undo's (Ops.undo): it puts back; `left`, what it did not put back when it ended early, by name. */
+  /** An undo's (Ops.undo): it puts back. */
   undo: boolean;
   /** One that becomes a step to undo once it is over (a move, a put into the trash). */
   undoable: boolean;
-  readonly left: string[];
+  /** What it did not do of those it was to (an undo, a restore: the others were done), by name, and why (the errno's name). */
+  readonly left: { name: string; code: string }[];
   /**
    * Where it failed or was stopped in the middle of a directory: what it was taking (`from`, still whole where it was),
    * and the directory it made of it (`path`), which holds the `items` copied so far. It is left there (not removed: a
@@ -119,6 +120,8 @@ export interface Undoable {
   kind: 'trash' | 'rename' | 'move';
   count: number;
   undo(): Promise<void>;
+  /** A put into the trash's: the names there of what it put in (Ops.forget()). */
+  bin?: string[];
 }
 
 /** The most things the desktop's views can undo, the last first. */
@@ -146,6 +149,10 @@ export class Ops {
   readonly clip = new Clip();
   /** What can be undone, the last at the end: the desktop's and every file window's, as the clipboard is. */
   readonly undos: Undoable[] = [];
+  /** The undos asked for, one after another (undo()). */
+  private undoing: Promise<void> = Promise.resolve();
+  /** What becomes a step once it is over, and is no task (a rename under way). */
+  private readonly coming = new Set<Promise<unknown>>();
   private readonly files: Files;
   /** Directories an operation changed: the views that show them read them again. */
   private readonly changed: (dirs: string[]) => void;
@@ -185,13 +192,27 @@ export class Ops {
   }
 
   /**
-   * Undoes the last thing done (none: nothing); what cannot be undone is forgotten, and its failure thrown. Not while an
-   * operation that becomes a step, or an undo, is under way (EAGAIN, nothing done): the last thing done may be that one,
-   * not yet heard of. Others (a copy, an upload, a download) are no step: undone meanwhile.
+   * Undoes the last thing done (none: nothing); what cannot be undone is forgotten, and its failure thrown. One after
+   * another: as many as are asked for, each once the one before it is over; and once what becomes a step (a move, a put
+   * into the trash, a rename) is over, so that it is that one which is undone, not the one before it. A copy, an upload
+   * or a download is no step: not waited for.
    */
-  async undo(): Promise<void> {
-    if (this.tasks.some((t) => t.state === 'running' && (t.undoable || t.undo))) throw failure('EAGAIN', 'a file operation is under way');
-    await this.undos.pop()?.undo();
+  undo(): Promise<void> {
+    const step = this.undoing.then(async () => {
+      for (;;) {
+        const coming = [...this.coming, ...this.tasks.filter((t) => t.state === 'running' && t.undoable).map((t) => t.over)];
+        if (!coming.length) break;
+        await Promise.all(coming.map((p) => p.catch(() => {})));
+      }
+      await this.undos.pop()?.undo();
+    });
+    this.undoing = step.catch(() => {});
+    return step;
+  }
+
+  /** The steps that put into the trash only what is no longer there (`gone`, by the names there): nothing to undo. */
+  forget(gone: ReadonlySet<string>): void {
+    for (let i = this.undos.length - 1; i >= 0; i--) if (this.undos[i].bin?.every((n) => gone.has(n))) this.undos.splice(i, 1);
   }
 
   /** Which thing `path` names now (a link itself); null where that cannot be said. */
@@ -370,7 +391,8 @@ export class Ops {
       // itself nor into what it holds, and what is moved to the directory it is in stays as it is.
       const below = new Map<string, number>();
       const depth = async (dir: string): Promise<number> => below.get(dir) ?? (below.set(dir, await this.files.within(dest, dir)), below.get(dir)!);
-      for (const s of sources) if (s.tree && (await depth(s.path)) >= 0) throw failure('EINVAL', `${dest} is inside ${s.path}`);
+      // (One no longer there goes nowhere: an undo says so of it, and puts back the others.)
+      for (const s of sources) if (s.tree && (await depth(s.path).catch((err) => (exact && codeOf(err) === 'ENOENT' ? -1 : Promise.reject(err)))) >= 0) throw failure('EINVAL', `${dest} is inside ${s.path}`);
       const taken = await this.names(dest);
       const removable = new Map<string, boolean>();
       // What a move cannot rename is copied (planned first, so that the count is there before the first file).
@@ -391,7 +413,12 @@ export class Ops {
             finished(s.path);
             continue;
           } catch (err) {
-            if (codeOf(err) !== 'EXDEV') throw err;
+            if (codeOf(err) !== 'EXDEV') {
+              // An undo puts back what it can: the others it says, each with why.
+              if (!exact || err === STOPPED) throw err;
+              t.left.push({ name: s.as ?? nameOf(s.path), code: codeOf(err) });
+              continue;
+            }
           }
           if (!removable.has(from)) removable.set(from, await this.files.writable(from));
           if (!removable.get(from)) t.kept.push(s.path);
@@ -417,13 +444,15 @@ export class Ops {
         },
         most,
       );
+      if (t.left.length) throw failure(t.left[0].code, `not put back: ${t.left.map((l) => l.name).join(', ')}`);
     };
     const task = this.run(how, sources[0]?.as ?? nameOf(sources[0]?.path ?? ''), sources.length, dest, touched, async (t, check) => {
       try {
         await work(t, check);
       } catch (err) {
         // An undo that ended early: what it did not put back, by the name it was to have.
-        if (exact) t.left.push(...sources.filter((s) => !over.has(s.path)).map((s) => s.as ?? nameOf(s.path)));
+        const said = new Set(t.left.map((l) => l.name));
+        if (exact) t.left.push(...sources.map((s) => s.as ?? nameOf(s.path)).filter((n, i) => !over.has(sources[i].path) && !said.has(n)).map((name) => ({ name, code: err === STOPPED ? 'ECANCELED' : codeOf(err) })));
         throw err;
       }
     });
@@ -591,7 +620,14 @@ export class Ops {
   }
 
   /** Gives `path` the name `name` in its directory: the new path. EEXIST where the directory has that name (nothing is replaced: the box says so as it renames). */
-  async rename(path: string, name: string): Promise<string> {
+  rename(path: string, name: string): Promise<string> {
+    const done = this.renamed(path, name);
+    this.coming.add(done);
+    void done.catch(() => {}).then(() => this.coming.delete(done));
+    return done;
+  }
+
+  private async renamed(path: string, name: string): Promise<string> {
     const dir = dirOf(path);
     const to = join(dir, name);
     if (to === path) return path;
