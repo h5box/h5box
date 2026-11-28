@@ -196,6 +196,13 @@ try {
     console.log('gridcraft after SIGKILL:', afterCrash);
   }
 
+  // Timeout handling check: a call that cannot finish in 1 ms ends the server process (no late reply on the pipe)
+  const wcPid = (await box.processes()).find((p) => p.comm === 'wordcraft-cli')?.pid;
+  const timedOut = await wc.call('wordcraft__render_page', { page: 1, scale: 4 }, { timeoutMs: 1 });
+  const stillThere = (await box.processes()).some((p) => p.pid === wcPid);
+  console.log('wordcraft after a 1 ms timeout:', { ...timedOut, processStillThere: stillThere });
+  console.log('wordcraft next call:', await wc.call('wordcraft__get_text', {}));
+
   await Promise.all([wc.close(), gc.close(), kit.close()]);
 } finally {
   await box.shutdown();

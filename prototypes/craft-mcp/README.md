@@ -8,7 +8,8 @@
 
 - `mcp-client.mjs`：无外部依赖的换行分隔 JSON-RPC 2.0 MCP 客户端，同时支持 h5box `Process`（`box.run(..., { openStdin: true })`）与原生 `child_process.spawn`。
 - `probe.mjs`：端到端功能验证 + 5 次耗时/内存基准（支持盒内与原生对照，并校验目录隔离、错误返回形态与多文档接口）。
-- `bridge-demo.mjs`：方案甲最小原型，在盒内同时拉起 `wordcraft-cli mcp` 与 `gridcraft-cli mcp`，将两者的工具加前缀后并入 `h5box/agent` 的 `FunctionTool[]` / `ToolOutput`（含 `render_page` 图片块校验与进程被杀后的错误恢复）。
+- `bridge-demo.mjs`：方案甲最小原型，在盒内同时拉起 `wordcraft-cli mcp` 与 `gridcraft-cli mcp`，将两者的工具加前缀后并入 `h5box/agent` 的 `FunctionTool[]` / `ToolOutput`（含 `render_page` 图片块校验、进程被杀后与调用超时后的错误恢复）。
+- `overwrite-connect.mjs`：两个无界面会话改同一文件时的静默覆盖（WordCraft、GridCraft 各一遍），以及 `gridcraft-cli mcp --connect` 对盒里模拟控制服务器的连通。
 
 ## 前置准备
 
@@ -31,4 +32,7 @@ node prototypes/craft-mcp/probe.mjs --rootfs /tmp/craft.h5img \
 
 # 运行方案甲桥接原型
 node prototypes/craft-mcp/bridge-demo.mjs --rootfs /tmp/craft.h5img
+
+# 双会话覆盖与 --connect（模拟服务器）
+node prototypes/craft-mcp/overwrite-connect.mjs --rootfs /tmp/craft.h5img
 ```
