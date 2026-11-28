@@ -1,0 +1,1135 @@
+Rebrand WordCraft visible UI to Documents/文档, remove all Discord entries, and rewrite About with an in-app License tab.
+
+diff --git a/crates/engine/src/cmd/chart.rs b/crates/engine/src/cmd/chart.rs
+index 83a0236..9391717 100644
+--- a/crates/engine/src/cmd/chart.rs
++++ b/crates/engine/src/cmd/chart.rs
+@@ -148,7 +148,7 @@ fn has_chart(s: &Session) -> Option<&'static str> {
+     match selected(s) {
+         Some((_, InlineObject::Graphic { graphic, .. })) if graphic.chart.is_some() => None,
+         Some((_, InlineObject::Graphic { graphic, .. })) if graphic.kind == GraphicKind::Chart => {
+-            Some("this chart was made in another program: WordCraft shows it but can't edit it")
++            Some("this chart was made in another program: Documents shows it but can't edit it")
+         }
+         _ => Some("select a chart first"),
+     }
+diff --git a/crates/engine/src/cmd/citations.rs b/crates/engine/src/cmd/citations.rs
+index f889790..8c88175 100644
+--- a/crates/engine/src/cmd/citations.rs
++++ b/crates/engine/src/cmd/citations.rs
+@@ -88,7 +88,7 @@ pub fn specs() -> Vec<CommandSpec> {
+             r#"{"kind"?: "footnote|endnote", "pos"?: "pageBottom|beneathText" (footnotes) | "sectEnd|docEnd" (endnotes), "numFmt"?: "decimal|lowerRoman|upperRoman|lowerLetter|upperLetter|…", "numStart"?: 1-32767, "numRestart"?: "continuous|eachSect|eachPage" (each page: footnotes only), "scope"?: "document|section", "footnoteFormat"?: …, "endnoteFormat"?: …} — no settings: the options in effect at the caret"#,
+         ),
+         CommandSpec::new("references.researcher", "Researcher", "References › Research", |s, _| {
+-            s.status = "Researcher needs an online service; WordCraft keeps your documents offline.".into();
++            s.status = "Researcher needs an online service; Documents keeps your documents offline.".into();
+             Ok(json!({"available": false}))
+         })
+         .pure(),
+diff --git a/crates/engine/src/cmd/smart_art.rs b/crates/engine/src/cmd/smart_art.rs
+index 9259199..0e8d1bb 100644
+--- a/crates/engine/src/cmd/smart_art.rs
++++ b/crates/engine/src/cmd/smart_art.rs
+@@ -174,7 +174,7 @@ fn has_smart_art(s: &Session) -> Option<&'static str> {
+     match selected(s) {
+         Some((_, InlineObject::Graphic { graphic, .. })) if graphic.smart_art.is_some() => None,
+         Some((_, InlineObject::Graphic { graphic, .. })) if graphic.kind == GraphicKind::Diagram => {
+-            Some("this diagram was made in another program: WordCraft shows it but can't edit it")
++            Some("this diagram was made in another program: Documents shows it but can't edit it")
+         }
+         _ => Some("select a diagram first"),
+     }
+diff --git a/crates/ui-egui/src/app/commands.rs b/crates/ui-egui/src/app/commands.rs
+index 2c7b336..e88a3d8 100644
+--- a/crates/ui-egui/src/app/commands.rs
++++ b/crates/ui-egui/src/app/commands.rs
+@@ -834,14 +834,10 @@ impl WordApp {
+             // MCP get an error.
+             "ui.makeDefaultApp" => {
+                 return Some(Err(
+-                    "making WordCraft the default app needs a click in File › Options › General; scripts and agents can't change system defaults"
++                    "making Documents the default app needs a click in File › Options › General; scripts and agents can't change system defaults"
+                         .into(),
+                 ));
+             }
+-            "ui.discord" => {
+-                self.canvas.open_url = Some("https://discord.gg/artcraft".into());
+-                json!({})
+-            }
+             "ui.caretAnimation" => {
+                 // File › Options › Advanced › Animation: `value` true or false turns the caret's
+                 // glide and fading blink on or off; no value reads it.
+@@ -957,14 +953,14 @@ impl WordApp {
+     pub(crate) fn make_default_app(&mut self) -> Result<Value, String> {
+         let Some(hook) = self.services.make_default_app.as_ref() else {
+-            return Err("WordCraft can't change the default apps here; use your system's settings".into());
++            return Err("Documents can't change the default apps here; use your system's settings".into());
+         };
+         match hook() {
+             Ok(DefaultApp::SettingsOpened) => {
+-                self.status(tl!("In Default apps, choose WordCraft for the document types you want it to open."));
++                self.status(tl!("In Default apps, choose Documents for the document types you want it to open."));
+                 Ok(json!({"settingsOpened": true}))
+             }
+             Ok(DefaultApp::MadeDefault) => {
+-                self.status(tl!("WordCraft is now the default app for Word documents."));
++                self.status(tl!("Documents is now the default app for Word documents."));
+                 Ok(json!({"default": true}))
+             }
+             Err(e) => {
+@@ -974,8 +970,8 @@ impl WordApp {
+                     _ => "",
+                 };
+                 let msg = match e.text() {
+-                    Some(text) => i18n::fmt(tl!(text.english), &[("app", "WordCraft"), ("error", detail)]),
+-                    None => i18n::fmt(tl!("Couldn't make WordCraft the default: {error}"), &[("error", detail)]),
++                    Some(text) => i18n::fmt(tl!(text.english), &[("app", tl!("Documents")), ("error", detail)]),
++                    None => i18n::fmt(tl!("Couldn't make Documents the default: {error}"), &[("error", detail)]),
+                 };
+                 self.status(msg.clone());
+                 Err(msg)
+@@ -1248,7 +1244,6 @@ pub(crate) fn works_without_document(id: &str) -> bool {
+             | "ui.printCancel"
+             | "ui.fileBrowser"
+             | "ui.makeDefaultApp"
+-            | "ui.discord"
+             | "ui.caretAnimation"
+             | "ui.startScreen"
+             | "ui.citations.provider"
+diff --git a/crates/ui-egui/src/backstage.rs b/crates/ui-egui/src/backstage.rs
+index bbc56ee..02de3c7 100644
+--- a/crates/ui-egui/src/backstage.rs
++++ b/crates/ui-egui/src/backstage.rs
+@@ -160,7 +160,6 @@ fn activated<K, E>(events: Vec<CollectionEvent<K, E>>) -> Vec<K> {
+ struct MenuChoice {
+     page: RefCell<Option<&'static str>>,
+     about: Cell<bool>,
+-    discord: Cell<bool>,
+ }
+ 
+ /// The File page, shown in the shell's page slot: the side menu and the active page. Without a
+@@ -190,10 +189,9 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut BodyCx<'_>, app: &mut WordApp) {
+     let page_band = (band - craft::ui::contract::pad_of(&craft::ui::runtime::env::Env::of(ui).tokens, Pad::Page)).max(0.0);
+     let choice = MenuChoice::default();
+     let current = app.ui.backstage_page.clone();
+-    let show_discord = app.ui.show_discord;
+     // The row starts at the reading start, so the side menu is at the right in a mirrored interface.
+     let _ = Row::new().fill().show(ui, |ui, _| {
+-        side_menu(ui, band, &current, has_document, show_discord, &choice);
++        side_menu(ui, band, &current, has_document, &choice);
+         let print = current == "print";
+         // Stacked rows' spacing between a page's controls, as production's (Browse… over Browse in WordCraft…).
+         // The page stands on the window's background (production's `t.ribbon`, #f9f9f9 light), not the white panel,
+@@ -214,9 +212,6 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut BodyCx<'_>, app: &mut WordApp) {
+     if choice.about.get() {
+         let _ = crate::dialogs::open(app, "about", &json!({}));
+     }
+-    if choice.discord.get() {
+-        let _ = app.run("ui.discord", json!({}));
+-    }
+ }
+ 
+ /// The active page's body.
+@@ -240,9 +235,8 @@ fn page_body(ui: &mut Ui, app: &mut WordApp, page: &str) {
+ }
+ 
+ /// The side menu: Back, one button per page (the page buttons are one inspected region, from which
+-/// the keytips take their rects), then About and the community link unless the user turned the
+-/// community button off, as the title bar's pill does.
+-fn side_menu(ui: &mut Ui, band: f32, current: &str, has_document: bool, show_discord: bool, choice: &MenuChoice) {
++/// the keytips take their rects), then About.
++fn side_menu(ui: &mut Ui, band: f32, current: &str, has_document: bool, choice: &MenuChoice) {
+     // At least the side menu's width and as tall as the window, About at its foot (production's 200 pt full-height
+     // rail); its rows are the side menu place's (production's 38 pt rows of 14 pt names).
+     let _ = Stack::new()
+@@ -264,7 +258,7 @@ fn side_menu(ui: &mut Ui, band: f32, current: &str, has_document: bool, show_dis
+                 |overrides| {
+                     overrides.values.set(ControlPlace::SideMenu);
+                 },
+-                |ui| footer_links(ui, show_discord, choice),
++                |ui| footer_links(ui, choice),
+             );
+         })
+         .show(ui, |ui, _| {
+@@ -281,20 +275,8 @@ fn side_menu(ui: &mut Ui, band: f32, current: &str, has_document: bool, show_dis
+         });
+ }
+ 
+-/// The side menu's foot: the community link (unless the user turned it off) above About.
+-fn footer_links(ui: &mut Ui, show_discord: bool, choice: &MenuChoice) {
+-    if show_discord
+-        && clicked(
+-            &Button::new(label("Discord community"))
+-                .id_salt("backstage-discord")
+-                .variant(Variant::GHOST)
+-                .sizing(Sizing::FillWidth)
+-                .align(HAlign::Start)
+-                .show(ui),
+-        )
+-    {
+-        choice.discord.set(true);
+-    }
++/// The side menu's foot: About.
++fn footer_links(ui: &mut Ui, choice: &MenuChoice) {
+     if clicked(
+         &Button::new(label("About")).id_salt("backstage-about").variant(Variant::GHOST).sizing(Sizing::FillWidth).align(HAlign::Start).show(ui),
+     ) {
+diff --git a/crates/ui-egui/src/backstage/home.rs b/crates/ui-egui/src/backstage/home.rs
+index 7cb41cf..05528ab 100644
+--- a/crates/ui-egui/src/backstage/home.rs
++++ b/crates/ui-egui/src/backstage/home.rs
+@@ -109,7 +109,7 @@ pub(super) fn open(ui: &mut Ui, app: &mut WordApp) {
+     if clicked(
+-        &Button::new(label("Browse in WordCraft…"))
++        &Button::new(label("Browse in Documents…"))
+             .id_salt("open-browse-own")
+-            .tooltip(tl!("Open a file with WordCraft's own browser when the system file dialog doesn't appear.").to_owned())
++            .tooltip(tl!("Open a file with the built-in browser when the system file dialog doesn't appear.").to_owned())
+             .show(ui),
+     ) {
+         let _ = app.run("ui.fileBrowser", json!({}));
+diff --git a/crates/ui-egui/src/backstage/pages.rs b/crates/ui-egui/src/backstage/pages.rs
+index 095e843..a2a556e 100644
+--- a/crates/ui-egui/src/backstage/pages.rs
++++ b/crates/ui-egui/src/backstage/pages.rs
+@@ -71,4 +71,4 @@ pub(super) fn save_as(ui: &mut Ui, app: &mut WordApp) {
+-    if clicked(&Button::new(label("Browse in WordCraft…")).id_salt("save-as-browse-own").show(ui)) {
++    if clicked(&Button::new(label("Browse in Documents…")).id_salt("save-as-browse-own").show(ui)) {
+         let _ = app.run("ui.fileBrowser", json!({"purpose": "save"}));
+     }
+     // A Word template in the user templates folder, which File › New lists under Personal (#2852).
+diff --git a/crates/ui-egui/src/backstage/tests.rs b/crates/ui-egui/src/backstage/tests.rs
+index 202e1ef..03b6a54 100644
+--- a/crates/ui-egui/src/backstage/tests.rs
++++ b/crates/ui-egui/src/backstage/tests.rs
+@@ -552,7 +552,7 @@ fn save_as_saves_in_wordcraft_when_the_system_dialog_never_shows() {
+     a.run("text.insert", json!({"text": "Saved past a silent portal"})).unwrap();
+     let mut h = file_page(a, "saveAs");
+     assert!(files.requests().is_empty(), "nothing is asked until a button is pressed");
+-    h.get_by_label("Browse in WordCraft…").click();
++    h.get_by_label("Browse in Documents…").click();
+     h.run_steps(6);
+     let asked = files.requests();
+     assert_eq!(asked.len(), 1, "one pick: {asked:?}");
+@@ -573,7 +573,7 @@ fn save_as_saves_in_wordcraft_when_the_system_dialog_never_shows() {
+ fn export_page_offers_wordcrafts_own_browser() {
+     let files = Arc::new(ScriptedFiles::new());
+     let mut h = file_page(app_with_files(&files), "export");
+-    h.get_by_label("Browse in WordCraft…").click();
++    h.get_by_label("Browse in Documents…").click();
+     h.run_steps(4);
+     let asked = files.requests();
+     let request = asked.last().expect("the button asked the file service");
+@@ -741,8 +741,7 @@ fn about_stays_at_the_bottom_of_a_side_menu_that_fits() {
+     assert!(about.max.y <= 900.0, "About is inside the window: {about:?}");
+     // The menu is as tall as the window, so its footer is at the window's foot, not under Options.
+     assert!(about.max.y > 820.0, "About is at the foot of the window: {about:?}");
+-    let discord = h.get_by_label("Discord community").rect();
+-    assert!(discord.max.y <= about.min.y + 1.0, "the community link is above About: {discord:?} {about:?}");
++    assert!(h.query_by_label("Discord community").is_none(), "no community link above About");
+     assert!((about.min.x - options.min.x).abs() < 1.0 && about.width() > 80.0, "About spans the menu: {about:?}");
+     assert!((about.min.x - options.min.x).abs() < 1.0, "in the same column: {about:?} {options:?}");
+ }
+diff --git a/crates/ui-egui/src/chrome.rs b/crates/ui-egui/src/chrome.rs
+index 3067a92..7fc9e90 100644
+--- a/crates/ui-egui/src/chrome.rs
++++ b/crates/ui-egui/src/chrome.rs
+@@ -98,7 +98,7 @@ pub(crate) fn dictionary_problem(lang: &str, unreadable: &Option<(std::path::Pat
+         )),
+         (None, Some(name)) => Some(crate::i18n::fmt(
+             tl!(
+-                "No spelling dictionary for {language} is installed, so it isn't checked. WordCraft looks for the Hunspell dictionary {name} in the WORDCRAFT_DICTIONARIES folder and in the usual system locations."
++                "No spelling dictionary for {language} is installed, so it isn't checked. Documents looks for the Hunspell dictionary {name} in the WORDCRAFT_DICTIONARIES folder and in the usual system locations."
+             ),
+             &[("language", lang), ("name", name)],
+         )),
+diff --git a/crates/ui-egui/src/chrome/tests.rs b/crates/ui-egui/src/chrome/tests.rs
+index f728277..ec410ed 100644
+--- a/crates/ui-egui/src/chrome/tests.rs
++++ b/crates/ui-egui/src/chrome/tests.rs
+@@ -408,7 +408,6 @@ fn the_asian_box_names_the_face_cjk_text_gets_even_for_a_font_latin_text_uses()
+ /// Track Changes on, past the frames the fonts need.
+ fn narrow_harness(width: f32, percent: u16) -> egui_kittest::Harness<'static, WordApp> {
+     let mut a = WordApp::new(wordcraft_engine::Session::new(wordcraft_doc::Document::from_text("Several words here")), crate::Services::default());
+-    a.ui.show_discord = true;
+     a.run("ui.interfaceSize", json!({"percent": percent})).unwrap();
+     a.run("review.trackChanges", json!({"value": true})).unwrap();
+     a.run("select.all", json!({})).unwrap();
+@@ -588,195 +587,21 @@ fn the_autosave_knob_sits_right_when_on_and_mirrors_right_to_left() {
+     assert!(((ltr_off_knob.center().x - ltr_off_track.min.x) - (rtl_off_track.max.x - rtl_off_knob.center().x)).abs() <= 0.5);
+ }
+ 
+-/// #7311: the title bar's Discord community button keeps its solid accent fill and contrasting
+-/// `on_strong` icon/label in both wide (pill with label) and narrow (compact icon-only) windows,
+-/// across Light and Dark themes, and still dispatches `ui.discord` when clicked.
++/// Neither the title bar nor the Help ribbon shows any Discord entry.
+ #[test]
+-fn title_bar_discord_button_keeps_accent_fill_and_icon_contrast_in_wide_and_narrow_windows() {
++fn no_discord_button_in_title_bar_or_help_ribbon() {
+     use egui::accesskit::Role;
+ 
+-    fn to_color32(rgba: craft::theme::Rgba) -> egui::Color32 {
+-        egui::Color32::from(craft::theme::Srgba::from(rgba))
+-    }
+-
+-    fn collect_shapes<'a>(shapes: &'a [egui::epaint::ClippedShape], out: &mut Vec<&'a egui::Shape>) {
+-        for clipped in shapes {
+-            fn walk<'a>(shape: &'a egui::Shape, out: &mut Vec<&'a egui::Shape>) {
+-                match shape {
+-                    egui::Shape::Vec(children) => {
+-                        for child in children {
+-                            walk(child, out);
+-                        }
+-                    }
+-                    other => out.push(other),
+-                }
+-            }
+-            walk(&clipped.shape, out);
+-        }
+-    }
+-
+-    for theme in ["light", "dark"] {
+-        for (width, expect_compact) in [(1440.0_f32, false), (520.0_f32, true)] {
+-            let mut a = new_app();
+-            a.ui.show_discord = true;
+-            a.run("ui.theme", json!({"value": theme})).unwrap();
+-            let mut h = crate::test_harness::builder().with_size(egui::vec2(width, 700.0)).build_ui_state(app_frame, a);
+-            crate::test_harness::frames(&mut h, 10);
+-
+-            let node = h.get_by_role_and_label(Role::Button, "Discord");
+-            let rect = node.rect();
+-            assert!(rect.is_positive(), "{theme} {width}: Discord button must be laid out");
+-            if expect_compact {
+-                assert!(rect.width() <= rect.height() + 4.0, "{theme} {width}: expected compact icon-only Discord button, got {rect:?}");
+-            } else {
+-                assert!(rect.width() > rect.height() + 10.0, "{theme} {width}: expected full labelled Discord pill, got {rect:?}");
+-            }
+-
+-            let env = craft::ui::runtime::env::Env::of_root(&h.ctx);
+-            let accent_strong = to_color32(env.tokens.color.accent.strong);
+-            let on_strong = to_color32(env.tokens.color.text.on_strong);
+-
+-            let mut shapes = Vec::new();
+-            collect_shapes(&h.output().shapes, &mut shapes);
+-
+-            let bg = shapes.iter().find_map(|s| match s {
+-                egui::Shape::Rect(r)
+-                    if (r.rect.min.x - rect.min.x).abs() <= 1.5
+-                        && (r.rect.max.x - rect.max.x).abs() <= 1.5
+-                        && (r.rect.min.y - rect.min.y).abs() <= 1.5
+-                        && (r.rect.max.y - rect.max.y).abs() <= 1.5
+-                        && r.fill != egui::Color32::TRANSPARENT =>
+-                {
+-                    Some(r)
+-                }
+-                _ => None,
+-            });
+-            let bg = bg.unwrap_or_else(|| panic!("{theme} {width}: expected a filled background rect for Discord button {rect:?}"));
+-            assert_eq!(bg.fill, accent_strong, "{theme} {width}: Discord button fill should be accent.strong");
+-            if !expect_compact {
+-                let min_pill_radius = (rect.height() / 2.0 - 1.5).floor().max(0.0) as u8;
+-                assert!(
+-                    bg.corner_radius.nw >= min_pill_radius,
+-                    "{theme} {width}: wide Discord button should have pill corners (>= {min_pill_radius}), got {:?}",
+-                    bg.corner_radius
+-                );
+-            }
+-
+-            let icon_tinted_on_strong = shapes.iter().any(|s| match s {
+-                egui::Shape::Mesh(mesh) => {
+-                    let bounds = mesh.calc_bounds();
+-                    rect.expand(1.5).contains_rect(bounds) && !mesh.vertices.is_empty() && mesh.vertices.iter().all(|v| v.color == on_strong)
+-                }
+-                _ => false,
+-            });
+-            assert!(
+-                icon_tinted_on_strong,
+-                "{theme} {width}: Discord icon inside {rect:?} must paint in text.on_strong ({on_strong:?}), not accent ink"
+-            );
+-
+-            if !expect_compact {
+-                let has_label = shapes.iter().any(|s| match s {
+-                    egui::Shape::Text(t) => rect.expand(1.5).contains_rect(s.visual_bounding_rect()) && t.galley.text() == "Discord",
+-                    _ => false,
+-                });
+-                assert!(has_label, "{theme} {width}: wide Discord pill must paint its \"Discord\" label");
+-            }
+-
+-            // Clicking the button dispatches `ui.discord` and opens the community URL.
+-            h.get_by_role_and_label(Role::Button, "Discord").click();
+-            let mut opened = None;
+-            for _ in 0..4 {
+-                crate::test_harness::step(&mut h);
+-                for cmd in &h.output().platform_output.commands {
+-                    if let egui::OutputCommand::OpenUrl(url) = cmd {
+-                        opened = Some(url.url.clone());
+-                    }
+-                }
+-            }
+-            assert_eq!(
+-                opened.as_deref(),
+-                Some("https://discord.gg/artcraft"),
+-                "{theme} {width}: clicking the Discord button should open the community URL"
+-            );
+-        }
+-    }
+-}
+-
+-/// #7445: the title bar's Discord community button uses the dedicated single-ink `discordPill` icon
+-/// with `on_strong` contrast over the solid accent pill, while the ribbon's Review › Help › Community
+-/// Discord button retains the branded `discord` icon with `class="accent"` ink.
+-#[test]
+-fn discord_icons_distinguish_title_bar_pill_and_ribbon_accent() {
+-    use egui::accesskit::Role;
+-
+-    fn to_color32(rgba: craft::theme::Rgba) -> egui::Color32 {
+-        egui::Color32::from(craft::theme::Srgba::from(rgba))
+-    }
+-
+-    fn collect_shapes<'a>(shapes: &'a [egui::epaint::ClippedShape], out: &mut Vec<&'a egui::Shape>) {
+-        for clipped in shapes {
+-            fn walk<'a>(shape: &'a egui::Shape, out: &mut Vec<&'a egui::Shape>) {
+-                match shape {
+-                    egui::Shape::Vec(children) => {
+-                        for child in children {
+-                            walk(child, out);
+-                        }
+-                    }
+-                    other => out.push(other),
+-                }
+-            }
+-            walk(&clipped.shape, out);
+-        }
+-    }
+-
+-    for theme in ["light", "dark"] {
+-        let mut a = new_app();
+-        a.ui.show_discord = true;
+-        a.ui.language = "en".into();
+-        a.run("ui.theme", json!({"value": theme})).unwrap();
+-        a.run("ui.tab", json!({"tab": "Help"})).unwrap();
+-
+-        let mut h = crate::test_harness::builder().with_size(egui::vec2(1440.0, 700.0)).build_ui_state(app_frame, a);
+-        crate::test_harness::frames(&mut h, 6);
+-
+-        let env = craft::ui::runtime::env::Env::of_root(&h.ctx);
+-        let on_strong = to_color32(env.tokens.color.text.on_strong);
+-        let accent_solid = to_color32(env.tokens.color.accent.solid);
+-
+-        let mut shapes = Vec::new();
+-        collect_shapes(&h.output().shapes, &mut shapes);
+-
+-        // 1. Title-bar button uses discordPill icon (single-ink text.on_strong).
+-        let title_bar_node = h.get_by_role_and_label(Role::Button, "Discord");
+-        let title_bar_rect = title_bar_node.rect();
+-        assert!(title_bar_rect.is_positive(), "{theme}: Title-bar Discord button must be laid out");
+-
+-        let title_bar_icon_on_strong = shapes.iter().any(|s| match s {
+-            egui::Shape::Mesh(mesh) => {
+-                let bounds = mesh.calc_bounds();
+-                title_bar_rect.expand(1.5).contains_rect(bounds) && !mesh.vertices.is_empty() && mesh.vertices.iter().all(|v| v.color == on_strong)
+-            }
+-            _ => false,
+-        });
+-        assert!(title_bar_icon_on_strong, "{theme}: Title-bar Discord icon inside {title_bar_rect:?} must paint in text.on_strong ({on_strong:?})");
+-
+-        // 2. Ribbon Help › Community Discord button uses discord icon with class="accent".
+-        let ribbon_node = h
+-            .query_all_by_role(Role::Button)
+-            .find(|n| n.accesskit_node().label().is_some_and(|l| l.contains("Discord")) && n.rect() != title_bar_rect)
+-            .expect("Ribbon Community Discord button");
+-        let ribbon_rect = ribbon_node.rect();
+-        assert!(ribbon_rect.is_positive(), "{theme}: Ribbon Community Discord button must be laid out");
+-
+-        let ribbon_icon_accent = shapes.iter().any(|s| match s {
+-            egui::Shape::Mesh(mesh) => {
+-                let bounds = mesh.calc_bounds();
+-                ribbon_rect.expand(1.5).contains_rect(bounds) && !mesh.vertices.is_empty() && mesh.vertices.iter().all(|v| v.color == accent_solid)
+-            }
+-            _ => false,
+-        });
+-        assert!(ribbon_icon_accent, "{theme}: Ribbon Community Discord icon inside {ribbon_rect:?} must paint in accent.solid ({accent_solid:?})");
+-    }
++    let mut a = new_app();
++    a.ui.language = "en".into();
++    a.run("ui.tab", json!({"tab": "Help"})).unwrap();
++    let mut h = crate::test_harness::builder().with_size(egui::vec2(1440.0, 700.0)).build_ui_state(app_frame, a);
++    crate::test_harness::frames(&mut h, 6);
++    assert!(
++        h.query_all_by_role(Role::Button)
++            .all(|n| !n.accesskit_node().label().is_some_and(|l| l.to_ascii_lowercase().contains("discord"))),
++        "no Discord button should exist in the title bar or Help ribbon"
++    );
+ }
+ 
+ /// #7319: view mode toggle buttons (Read Mode, Print Layout, Web Layout) in the status bar are grouped
+diff --git a/crates/ui-egui/src/chrome/title_bar.rs b/crates/ui-egui/src/chrome/title_bar.rs
+index 90cdfb3..eb210ef 100644
+--- a/crates/ui-egui/src/chrome/title_bar.rs
++++ b/crates/ui-egui/src/chrome/title_bar.rs
+@@ -6,11 +6,8 @@ use craft::behavior::IconId;
+ use craft::keymap::CommandRef;
+ use craft::menu::RibbonMenuRequest;
+ use craft::review::ui::Avatar;
+-use craft::theme::variant::Tone;
+-use craft::theme::{ControlSize, CustomVariant, Emphasis, RadiusStep, Tokens, Variant, VariantLook};
+-use craft::ui::buttons::button::ButtonStyleKey;
+-use craft::ui::buttons::icon_button::IconButtonStyleKey;
+-use craft::ui::buttons::{Button, IconButton};
++use craft::theme::ControlSize;
++use craft::ui::buttons::{Button, IconButton};
+ use craft::ui::choice::Switch;
+ use craft::ui::contract::{Bind, BodyCx, Props as _, Show as _, ShowCollection as _, ShowContainer as _, TooltipSpec, Trigger};
+ use craft::ui::display::{Divider, Text};
+@@ -43,7 +40,7 @@ pub(crate) fn show(ui: &mut Ui, _cx: &mut BodyCx<'_>, app: &mut WordApp) {
+             .action(tl!("Rename Document").to_string())
+     } else {
+         // No document open (#1129): the app's name alone.
+-        Title::new("WordCraft")
++        Title::new(tl!("Documents"))
+     };
+     // The controls at the end give way in a narrow window (#5886): the step that fits the room the leading controls
+     // left in the last pass.
+@@ -240,45 +237,10 @@ fn qat_menu(app: &mut WordApp, ui: &mut Ui) -> egui::Rect {
+     out.response.rect
+ }
+ 
+-/// Solid accent pill look for the full title bar Discord button (#656, #7311).
+-fn discord_pill_look(tokens: &Tokens) -> VariantLook {
+-    VariantLook::of(Emphasis::Solid, Tone::Accent, tokens).radius(RadiusStep::Pill)
+-}
+-
+-/// Solid accent look for the compact icon-only Discord button when the title bar narrows (#5886, #7311).
+-fn discord_icon_look(tokens: &Tokens) -> VariantLook {
+-    VariantLook::of(Emphasis::Solid, Tone::Accent, tokens)
+-}
+-
+-const DISCORD_PILL: CustomVariant = CustomVariant::new::<ButtonStyleKey>("wordcraft.discord-pill", discord_pill_look);
+-const DISCORD_ICON: CustomVariant = CustomVariant::new::<IconButtonStyleKey>("wordcraft.discord-icon", discord_icon_look);
+-
+-/// Search, the community button and the account, at the end of the bar; returns the rect they took. In a narrow
+-/// window they give way by `step` (#5886, as the old bar's fit): at 1 the Discord button drops its label, at 2 the
+-/// search shows its magnifier alone as well.
++/// Search and the account, at the end of the bar; returns the rect they took. In a narrow
++/// window the search box gives way by `step` (#5886, as the old bar's fit).
+ fn trailing(app: &mut WordApp, ui: &mut Ui, step: usize) -> Option<egui::Rect> {
+     let mut rects = vec![super::search::show(app, ui, step >= 2)];
+-    if app.ui.show_discord {
+-        let tip = TooltipSpec::new(tl!("Join the ArtCraft community on Discord").to_string());
+-        let clicked = if step >= 1 {
+-            let out = IconButton::new(IconId::new("discordPill"))
+-                .label(tl!("Discord").to_string())
+-                .variant(Variant::Custom(DISCORD_ICON))
+-                .glyphs(GlyphRole::Tool)
+-                .tooltip(tip)
+-                .show(ui);
+-            rects.push(out.response.rect);
+-            out.response.clicked()
+-        } else {
+-            let out =
+-                Button::new(tl!("Discord").to_string()).icon(IconId::new("discordPill")).variant(Variant::Custom(DISCORD_PILL)).tooltip(tip).show(ui);
+-            rects.push(out.response.rect);
+-            out.clicked()
+-        };
+-        if clicked {
+-            let _ = app.run("ui.discord", json!({}));
+-        }
+-    }
+     let initials: String = app.session.user_initials().chars().take(2).collect();
+     let out = Avatar::new(app.session.author.clone())
+         .initials(initials)
+diff --git a/crates/ui-egui/src/credits.rs b/crates/ui-egui/src/credits.rs
+index a104ca9..b60ff2b 100644
+--- a/crates/ui-egui/src/credits.rs
++++ b/crates/ui-egui/src/credits.rs
+@@ -5,9 +5,12 @@
+ 
+ use std::borrow::Cow;
+ 
++use craft::ui::contract::{Props as _, Show as _, ShowContainer as _};
++use craft::ui::display::{Shade, Text};
+ use craft::ui::patterns::form_dialogs::{
+-    AboutInfo, AboutLayout, AboutLink, AboutTab, Contributor as ContributorCredit, Credits, HostedAbout, ModelCredit,
++    AboutAppTab, AboutInfo, AboutLayout, AboutTab, Contributor as ContributorCredit, Credits, HostedAbout, ModelCredit,
+ };
++use craft::ui::sections::GroupBox;
+ 
+ use crate::language_packs::language_data_tab;
+ 
+@@ -65,9 +68,7 @@ pub fn credits() -> Credits {
+     Credits::new(contributors, models, TOTAL_COMMITS)
+ }
+ 
+-/// The About tab's contents: name, blurb, version and build, and the project links in the old About's order (site,
+-/// Discord, source), one to a line. A Nightly window names its channel, its exact feed version
+-/// and commit, and offers a link to report a problem.
++/// The About tab's contents: name, version and build, upstream origin line and copyright notice.
+ pub fn about_info() -> AboutInfo {
+     about_info_for(crate::os_window::identity(), option_env!("WORDCRAFT_BUILD_SHA"))
+ }
+@@ -81,7 +82,7 @@ fn about_text(identity: crate::os_window::LaunchIdentity, commit: Option<&str>)
+             let commit = commit.filter(|value| !value.is_empty()).unwrap_or("unavailable");
+             (
+                 crate::os_window::name_for(identity).to_string(),
+-                "A free, open-source word processor written from scratch in Rust.\nPart of the Crafting Apps from the ArtCraft team.".to_string(),
++                "Based on the open-source project WordCraft, MIT or Apache-2.0".to_string(),
+                 format!("{version}\nCommit: {commit}"),
+             )
+         }
+@@ -90,9 +91,8 @@ fn about_text(identity: crate::os_window::LaunchIdentity, commit: Option<&str>)
+             // The dialog's own "Version {version}" words the line, so this is the number and the build only.
+             let version = crate::i18n::fmt(tl!("{version} ({build})"), &[("version", env!("CARGO_PKG_VERSION")), ("build", build)]);
+             (
+-                tl!("WordCraft").to_string(),
+-                tl!("A free, open-source word processor written from scratch in Rust.\nPart of the Crafting Apps from the ArtCraft team.")
+-                    .to_string(),
++                tl!("Documents").to_string(),
++                tl!("Based on the open-source project WordCraft, MIT or Apache-2.0").to_string(),
+                 version.to_string(),
+             )
+         }
+@@ -101,31 +101,39 @@ fn about_text(identity: crate::os_window::LaunchIdentity, commit: Option<&str>)
+ 
+ fn about_info_for(identity: crate::os_window::LaunchIdentity, commit: Option<&str>) -> AboutInfo {
+     let (name, blurb, version) = about_text(identity, commit);
+-    if identity == crate::os_window::LaunchIdentity::NightlyV1 {
+-        return AboutInfo::new(name, blurb, version)
+-            .links([
+-                AboutLink::new("getartcraft.com/apps/wordcraft".to_string(), "https://getartcraft.com/apps/wordcraft"),
+-                AboutLink::new("Join us on Discord: discord.gg/artcraft".to_string(), "https://discord.gg/artcraft"),
+-                AboutLink::new("Source code: github.com/storytold/wordcraft".to_string(), "https://github.com/storytold/wordcraft"),
+-                // Opens only after a click; nothing is collected or sent automatically.
+-                AboutLink::new("Report a problem".to_string(), "https://github.com/storytold/wordcraft/issues"),
+-            ])
+-            .built_with("MIT OR Apache-2.0. Copyright (c) 2026 ArtCraft Team and the WordCraft contributors.".to_string());
+-    }
+     AboutInfo::new(name, blurb, version)
+-        .links([
+-            AboutLink::new(tl!("getartcraft.com/apps/wordcraft").to_string(), "https://getartcraft.com/apps/wordcraft"),
+-            AboutLink::new(tl!("Join us on Discord: discord.gg/artcraft").to_string(), "https://discord.gg/artcraft"),
+-            AboutLink::new(tl!("Source code: github.com/storytold/wordcraft").to_string(), "https://github.com/storytold/wordcraft"),
+-        ])
+-        .built_with(tl!("MIT OR Apache-2.0. Copyright (c) 2026 ArtCraft Team and the WordCraft contributors.").to_string())
++        .built_with("Copyright (c) 2026 ArtCraft Team and the WordCraft contributors.".to_string())
++}
++
++/// About › License: plain-text upstream source URL and verbatim upstream license & notice texts.
++pub(crate) fn license_tab() -> AboutAppTab {
++    const SOURCE_URL: &str = "https://github.com/storytold/wordcraft";
++    const NOTICE: &str = include_str!("../../../NOTICE");
++    const LICENSE_MIT: &str = include_str!("../../../LICENSE-MIT");
++    const LICENSE_APACHE: &str = include_str!("../../../LICENSE-APACHE");
++    AboutAppTab::new("license", tl!("License"), |ui: &mut egui::Ui| {
++        let source = crate::i18n::fmt(tl!("Source code: {url}"), &[("url", SOURCE_URL)]);
++        Text::new(source).show(ui);
++        for (at, (title, text)) in [("NOTICE", NOTICE), ("MIT License", LICENSE_MIT), ("Apache License 2.0", LICENSE_APACHE)]
++            .into_iter()
++            .enumerate()
++        {
++            GroupBox::new(title, None).id_salt(("license_text", at)).show(ui, |ui, _| {
++                Text::new(text).shade(Shade::Faint).show(ui);
++            });
++        }
++    })
+ }
+ 
+-/// The About dialog opened on `tab`, with the Language data tab after Models (`AboutTab::App(0)`). The name
+-/// table of the dialogs opens it for `about`, `contributors`, `models` and `languageData`.
++/// The About dialog opened on `tab`, with the Language data (`AboutTab::App(0)`) and License
++/// (`AboutTab::App(1)`) tabs after Models.
+ pub(crate) fn about(tab: AboutTab) -> HostedAbout {
+     // PLAN: assumed `HostedAbout::layout(self, AboutLayout) -> Self` (look-dialogs-b framework fix)
+-    HostedAbout::new(about_info(), credits()).app_tab(language_data_tab()).tab(tab).layout(AboutLayout::Listed)
++    HostedAbout::new(about_info(), credits())
++        .app_tab(language_data_tab())
++        .app_tab(license_tab())
++        .tab(tab)
++        .layout(AboutLayout::Listed)
+ }
+ 
+ /// A Nightly window's About names its channel, keeps the full feed version and commit, invents
+@@ -139,8 +147,8 @@ mod nightly_about_tests {
+     #[test]
+     fn nightly_about_names_the_channel_and_keeps_the_full_version_and_commit() {
+         let (name, blurb, version) = super::about_text(LaunchIdentity::NightlyV1, Some(COMMIT));
+-        assert_eq!(name, "WordCraft Nightly");
+-        assert!(blurb.contains("word processor"));
++        assert_eq!(name, "Documents Nightly");
++        assert!(blurb.contains("WordCraft"));
+         let package = option_env!("WORDCRAFT_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"));
+         assert_eq!(version, format!("{package}\nCommit: {COMMIT}"));
+     }
+@@ -154,13 +162,15 @@ mod nightly_about_tests {
+     }
+ 
+     #[test]
+-    fn only_the_nightly_about_offers_the_report_link_and_the_stable_name_is_unchanged() {
++    fn about_omits_external_links_and_keeps_upstream_copyright() {
+         let nightly = super::about_info_for(LaunchIdentity::NightlyV1, Some(COMMIT));
+-        assert!(nightly.links.iter().any(|link| link.url == "https://github.com/storytold/wordcraft/issues"));
++        assert!(nightly.links.is_empty());
+         let stable = super::about_info_for(LaunchIdentity::Stable, Some(COMMIT));
+-        assert!(!stable.links.iter().any(|link| link.url == "https://github.com/storytold/wordcraft/issues"));
+-        let (name, _, _) = super::about_text(LaunchIdentity::Stable, Some(COMMIT));
+-        assert_eq!(name, "WordCraft");
++        assert!(stable.links.is_empty());
++        assert_eq!(stable.built_with.as_str(), "Copyright (c) 2026 ArtCraft Team and the WordCraft contributors.");
++        let (name, blurb, _) = super::about_text(LaunchIdentity::Stable, Some(COMMIT));
++        assert_eq!(name, "Documents");
++        assert!(blurb.contains("WordCraft"));
+     }
+ }
+ 
+diff --git a/crates/ui-egui/src/dialogs.rs b/crates/ui-egui/src/dialogs.rs
+index 652eaa5..2854650 100644
+--- a/crates/ui-egui/src/dialogs.rs
++++ b/crates/ui-egui/src/dialogs.rs
+@@ -53,6 +53,7 @@ fn route(app: &mut WordApp, name: &str, params: &Value, parent: Option<DialogId>
+         "contributors" => host::open_about(app, AboutTab::Contributors),
+         "models" => host::open_about(app, AboutTab::Models),
+         "languageData" => host::open_about(app, AboutTab::App(0)),
++        "license" => host::open_about(app, AboutTab::App(1)),
+         // The Restrict Editing pane is the one name that is not a dialog.
+         "restrictEditing" => {
+             app.restrict.open = true;
+diff --git a/crates/ui-egui/src/font_download.rs b/crates/ui-egui/src/font_download.rs
+index 398ac8f..9d3fcb7 100644
+--- a/crates/ui-egui/src/font_download.rs
++++ b/crates/ui-egui/src/font_download.rs
+@@ -170,10 +170,10 @@ fn system_install_steps() -> &'static str {
+         ""
+     } else if cfg!(target_os = "windows") {
+-        tl!("Or install it for every app: select the font files, right-click and choose Install, then restart WordCraft.")
++        tl!("Or install it for every app: select the font files, right-click and choose Install, then restart Documents.")
+     } else if cfg!(target_os = "macos") {
+-        tl!("Or install it for every app: double-click each font file and choose Install in Font Book, then restart WordCraft.")
++        tl!("Or install it for every app: double-click each font file and choose Install in Font Book, then restart Documents.")
+     } else {
+-        tl!("Or install it for every app: copy the font files to the .local/share/fonts folder in your home folder, then restart WordCraft.")
++        tl!("Or install it for every app: copy the font files to the .local/share/fonts folder in your home folder, then restart Documents.")
+     }
+ }
+ 
+@@ -300,7 +300,7 @@ impl StackDialog for FontBox {
+                 Text::new(tl!("Fonts come with licence terms. Read the publisher's terms on the download page: following them is up to you."))
+                     .shade(Shade::Faint)
+                     .show(ui);
+-                Text::new(tl!("Then add it to WordCraft")).show(ui);
++                Text::new(tl!("Then add it to Documents")).show(ui);
+                 Line::new().show(ui, |ui, _| {
+                     Badge::count(1).show(ui);
+                     Text::new(tl!("Download the font. If it comes as a .zip file, unpack it.")).show(ui);
+diff --git a/crates/ui-egui/src/i18n.rs b/crates/ui-egui/src/i18n.rs
+index 42e7eea..7d32d15 100644
+--- a/crates/ui-egui/src/i18n.rs
++++ b/crates/ui-egui/src/i18n.rs
+@@ -483,7 +483,7 @@ pub(crate) fn embedded_host(ctx: &egui::Context) {
+ 
+ #[cfg(test)]
+ fn install_test_host(ctx: &egui::Context, i18n: std::sync::Arc<I18n>, lang: craft::i18n::Lang) {
+-    craft::host::Host::builder(craft::host::AppInfo { id: "wordcraft", name: "WordCraft", version: "0" }).i18n(i18n).lang(lang).install(ctx);
++    craft::host::Host::builder(craft::host::AppInfo { id: "wordcraft", name: "Documents", version: "0" }).i18n(i18n).lang(lang).install(ctx);
+ }
+ 
+ /// For a test that needs the embedded catalogs: `false`, with a note, when none were embedded
+diff --git a/crates/ui-egui/src/i18n/audit.rs b/crates/ui-egui/src/i18n/audit.rs
+index c16ddf5..8714738 100644
+--- a/crates/ui-egui/src/i18n/audit.rs
++++ b/crates/ui-egui/src/i18n/audit.rs
+@@ -320,7 +320,19 @@ impl<'a> Exempt<'a> {
+             || plain.starts_with('@') // contributor handles
+             || plain.starts_with("Style") || plain.starts_with("Table Style ") // a new style's default name
+             || plain.contains('┬') || plain.contains('\u{2061}') // equation input (UnicodeMath), drawn as math
+-            || matches!(plain, "WordCraft" | "WordCraft User" | "Discord" | "https://" | "auto" | "I. II. III." | "i. ii. iii." | "I, II, III, …" | "i, ii, iii, …")
++            || matches!(
++                plain,
++                "Documents"
++                    | "WordCraft"
++                    | "WordCraft User"
++                    | "Copyright (c) 2026 ArtCraft Team and the WordCraft contributors."
++                    | "https://"
++                    | "auto"
++                    | "I. II. III."
++                    | "i. ii. iii."
++                    | "I, II, III, …"
++                    | "i, ii, iii, …"
++            )
+             || plain == "CONFIDENTIAL" // the watermark dialog's text: document content, kept as typed
+             || plain == "Figure 1" // the caption dialog's sample: the label goes into the document as is
+             || clock_text(plain) // the Date and Time preview: formatted from the clock
+diff --git a/crates/ui-egui/src/icons.rs b/crates/ui-egui/src/icons.rs
+index 9f193a0..9f967ea 100644
+--- a/crates/ui-egui/src/icons.rs
++++ b/crates/ui-egui/src/icons.rs
+@@ -87,8 +87,6 @@ static WORDCRAFT_ICONS_TABLE: &[(&str, &[u8])] = &[
+     ("demote", include_bytes!("../icons/demote.svg")),
+     ("designMode", include_bytes!("../icons/designMode.svg")),
+     ("dictate", include_bytes!("../icons/dictate.svg")),
+-    ("discord", include_bytes!("../icons/discord.svg")),
+-    ("discordPill", include_bytes!("../icons/discordPill.svg")),
+     ("distributeCols", include_bytes!("../icons/distributeCols.svg")),
+     ("distributeRows", include_bytes!("../icons/distributeRows.svg")),
+     ("docPrefs", include_bytes!("../icons/docPrefs.svg")),
+diff --git a/crates/ui-egui/src/keytips.rs b/crates/ui-egui/src/keytips.rs
+index 61bb635..b313981 100644
+--- a/crates/ui-egui/src/keytips.rs
++++ b/crates/ui-egui/src/keytips.rs
+@@ -407,7 +407,7 @@ fn controls(tab: &str) -> Vec<Control> {
+             c("Full Screen", "view.fullScreen"),
+             c("Macros", "tools.macros"),
+         ],
+-        "Help" => vec![d("Help", "about"), c("Community Discord", "ui.discord"), d("Commands", "commands")],
++        "Help" => vec![d("Help", "about"), d("Commands", "commands")],
+         "Table Design" => {
+             vec![m("Shading", "table.shading"), m("Borders", "table.borders"), c("Border Painter", "table.borderPainter")]
+         }
+diff --git a/crates/ui-egui/src/language_packs.rs b/crates/ui-egui/src/language_packs.rs
+index c601b00..4380ec1 100644
+--- a/crates/ui-egui/src/language_packs.rs
++++ b/crates/ui-egui/src/language_packs.rs
+@@ -749,7 +749,7 @@ pub(crate) fn your_languages(app: &mut WordApp, ui: &mut Ui) {
+     }
+     if backend.as_ref().is_some_and(|b| !b.network_on()) {
+         Text::new(tl!(
+-            "Downloading is off. Clicking Add a language… or Install turns it on: WordCraft then downloads language packs and fonts from GitHub."
++            "Downloading is off. Clicking Add a language… or Install turns it on: Documents then downloads language packs and fonts from GitHub."
+         ))
+         .shade(Shade::Faint)
+         .show(ui);
+@@ -963,7 +963,7 @@ fn licence_texts() -> Arc<Vec<(String, String)>> {
+ /// body scrolls, so a long text does not change the dialog's size.
+ pub(crate) fn language_data_tab() -> AboutAppTab {
+     AboutAppTab::new("languageData", tl!("Language data"), |ui: &mut Ui| {
+-        Text::new(tl!("The spelling and hyphenation data WordCraft uses, and their licences.")).shade(Shade::Faint).show(ui);
++        Text::new(tl!("The spelling and hyphenation data Documents uses, and their licences.")).shade(Shade::Faint).show(ui);
+         for (at, (title, text)) in licence_texts().iter().enumerate() {
+             GroupBox::new(title.clone(), None).id_salt(("language_data", at)).show(ui, |ui, _| {
+                 Text::new(text.clone()).shade(Shade::Faint).show(ui);
+diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
+index e267061..4a4e3d5 100644
+--- a/crates/ui-egui/src/lib.rs
++++ b/crates/ui-egui/src/lib.rs
+@@ -16,7 +16,7 @@ pub const UPDATE_APP: craft::update::app::App = craft::update::app::App {
+ 
+ /// WordCraft as the host and the theme pins know it. [`UPDATE_APP`] stays beside it: the updater
+ /// takes that type, which carries the icon and accent this one has no place for.
+-pub const APP: craft::host::AppInfo = craft::host::AppInfo { id: "wordcraft", name: "WordCraft", version: env!("CARGO_PKG_VERSION") };
++pub const APP: craft::host::AppInfo = craft::host::AppInfo { id: "wordcraft", name: "Documents", version: env!("CARGO_PKG_VERSION") };
+ 
+ /// An English UI string in the current interface language ([`i18n::t`]).
+ #[macro_export]
+diff --git a/crates/ui-egui/src/options.rs b/crates/ui-egui/src/options.rs
+index 51d6489..66a366e 100644
+--- a/crates/ui-egui/src/options.rs
++++ b/crates/ui-egui/src/options.rs
+@@ -178,7 +178,7 @@ impl Strings {
+         let proofing_language = if crate::ribbon::caret_no_proof(app) {
+             tl!("The text at the insertion point is marked Do not check spelling or grammar.").to_string()
+         } else if !crate::ribbon::caret_language_proofed(app) {
+-            crate::i18n::fmt(tl!("{language}: WordCraft doesn't check spelling or grammar in this language yet."), &[("language", &lang)])
++            crate::i18n::fmt(tl!("{language}: Documents doesn't check spelling or grammar in this language yet."), &[("language", &lang)])
+         } else {
+             let unreadable = crate::ribbon::caret_unreadable_dictionary(app);
+             crate::chrome::dictionary_problem(&lang, &unreadable, crate::ribbon::caret_missing_dictionary(app))
+@@ -245,7 +245,6 @@ impl<'a> OptionsModel<'a> {
+                 ("general.paperColor", Choice(id_of(&prefs.paper_color))),
+                 ("general.miniToolbar", Bool(ui.mini_toolbar)),
+                 ("general.darkPage", Bool(view.dark_mode)),
+-                ("general.showCommunity", Bool(ui.show_discord)),
+                 ("general.fontDownloadNotice", Bool(ui.font_download_notice)),
+                 ("general.startScreen", Bool(ui.start_screen)),
+                 ("general.initials", Text(String::new())),
+@@ -338,19 +337,18 @@ impl PreferencesModel for OptionsModel<'_> {
+                         b("general.miniToolbar", tl!("Show the mini toolbar when text is selected"), app.ui.mini_toolbar),
+                         b("general.darkPage", tl!("Dark page (white text on black)"), app.session.view.dark_mode)
+                             .help(tl!("Show documents with their colours inverted, like View › Switch Modes. Saving, printing and PDFs are unchanged.")),
+-                        b("general.showCommunity", tl!("Show the community button in the title bar"), app.ui.show_discord),
+                         b(
+                             "general.fontDownloadNotice",
+                             tl!("Tell me when a document's missing fonts can be downloaded"),
+                             app.ui.font_download_notice,
+                         ),
+-                        custom("general.defaultApp", tl!("Make WordCraft the default for Word documents…")).visible(can_default),
++                        custom("general.defaultApp", tl!("Make Documents the default for Word documents…")).visible(can_default),
+                     ],
+                 ),
+                 GroupSpec::new(
+                     Some(tl!("Start-up")),
+-                    vec![b("general.startScreen", tl!("Show the Start screen when WordCraft starts"), app.ui.start_screen).help(tl!(
+-                        "On: WordCraft opens on File › Home, with a blank document, the templates and your recent documents. Off: it opens a blank document."
++                    vec![b("general.startScreen", tl!("Show the Start screen when Documents starts"), app.ui.start_screen).help(tl!(
++                        "On: Documents opens on File › Home, with a blank document, the templates and your recent documents. Off: it opens a blank document."
+                     ))],
+                 ),
+                 GroupSpec::new(
+@@ -444,7 +442,7 @@ impl PreferencesModel for OptionsModel<'_> {
+             vec![
+                 GroupSpec::new(Some(tl!("Save documents")), {
+                     // The browser can't write to the user's files, so AutoSave can't be turned on there (#176).
+-                    let row = b("save.autosave", tl!("AutoSave documents you have saved in WordCraft"), app.autosave && !browser).enabled(!browser);
++                    let row = b("save.autosave", tl!("AutoSave documents you have saved in Documents"), app.autosave && !browser).enabled(!browser);
+                     vec![if browser { row.help(&s.autosave_reason) } else { row }]
+                 }),
+                 // The open document's `file.privacyOptions` (#1062): saved with it, honoured when it is saved.
+@@ -577,7 +575,7 @@ impl PreferencesModel for OptionsModel<'_> {
+                         tl!("Display server:"),
+                         RowKind::choice(app.ui.display_server.code(), entries(DisplayServer::ALL.iter().map(|d| (d.code(), name(d))))),
+                     )
+-                    .help(tl!("Applies the next time WordCraft starts.")),
++                    .help(tl!("Applies the next time Documents starts.")),
+                 ],
+             ));
+         }
+@@ -637,7 +635,6 @@ impl PreferencesModel for OptionsModel<'_> {
+             },
+             ("general.paperColor", Choice(c)) => self.run("view.paperColor", json!({"value": c})),
+             ("general.miniToolbar", Bool(v)) => self.app.ui.mini_toolbar = v,
+-            ("general.showCommunity", Bool(v)) => self.app.ui.show_discord = v,
+             ("general.fontDownloadNotice", Bool(v)) => self.app.ui.font_download_notice = v,
+             ("general.darkPage", Bool(v)) => self.run("view.darkMode", json!({"value": v})),
+             ("general.startScreen", Bool(v)) => self.run("ui.startScreen", json!({"value": v})),
+@@ -877,18 +874,18 @@ fn language_name(lang: wordcraft_engine::proof::ProofLang) -> &'static str {
+ fn default_app_row(app: &mut WordApp, ui: &mut Ui) -> bool {
+     if app.services.make_default_app.is_some() {
+         let hint = if cfg!(target_os = "windows") {
+-            tl!("Opens Settings › Default apps, where you choose WordCraft for .docx and the other document types.")
++            tl!("Opens Settings › Default apps, where you choose Documents for .docx and the other document types.")
+         } else {
+-            tl!("Opens .docx, .doc, .rtf and .odt files and Word templates with WordCraft from now on.")
++            tl!("Opens .docx, .doc, .rtf and .odt files and Word templates with Documents from now on.")
+         };
+-        let clicked = Button::new(tl!("Make WordCraft the default for Word documents…")).tooltip(hint).show(ui).clicked();
++        let clicked = Button::new(tl!("Make Documents the default for Word documents…")).tooltip(hint).show(ui).clicked();
+         // Only a person's click changes system defaults: an automation client's pass does not.
+         if clicked && !WindowHost::of(ui.ctx()).injected_pass() {
+             let _ = app.make_default_app();
+             return true;
+         }
+     } else if cfg!(target_os = "macos") {
+-        Text::new(tl!("To open Word documents with WordCraft by default: select one in Finder, choose File › Get Info, pick WordCraft under Open with, then click Change All."))
++        Text::new(tl!("To open Word documents with Documents by default: select one in Finder, choose File › Get Info, pick Documents under Open with, then click Change All."))
+             .role(TypeRole::Caption)
+             .shade(Shade::Faint)
+             .show(ui);
+diff --git a/crates/ui-egui/src/os_window.rs b/crates/ui-egui/src/os_window.rs
+index 7bcc78a..6e8e14b 100644
+--- a/crates/ui-egui/src/os_window.rs
++++ b/crates/ui-egui/src/os_window.rs
+@@ -43,8 +43,15 @@ pub fn app_id() -> &'static str {
+ 
+ pub const fn name_for(identity: LaunchIdentity) -> &'static str {
+     match identity {
+-        LaunchIdentity::Stable => "WordCraft",
+-        LaunchIdentity::NightlyV1 => "WordCraft Nightly",
++        LaunchIdentity::Stable => "Documents",
++        LaunchIdentity::NightlyV1 => "Documents Nightly",
++    }
++}
++
++pub fn display_name_for(identity: LaunchIdentity) -> String {
++    match identity {
++        LaunchIdentity::Stable => tl!("Documents").to_string(),
++        LaunchIdentity::NightlyV1 => name_for(identity).to_string(),
+     }
+ }
+ 
+@@ -69,7 +76,7 @@ mod tests {
+ 
+     #[test]
+     fn the_channel_names_are_distinct_and_keep_the_stable_name() {
+-        assert_eq!(name_for(LaunchIdentity::Stable), "WordCraft");
+-        assert_eq!(name_for(LaunchIdentity::NightlyV1), "WordCraft Nightly");
++        assert_eq!(name_for(LaunchIdentity::Stable), "Documents");
++        assert_eq!(name_for(LaunchIdentity::NightlyV1), "Documents Nightly");
+     }
+ }
+diff --git a/crates/ui-egui/src/prefs.rs b/crates/ui-egui/src/prefs.rs
+index 7e528c7..b3c5895 100644
+--- a/crates/ui-egui/src/prefs.rs
++++ b/crates/ui-egui/src/prefs.rs
+@@ -93,7 +93,6 @@ pub struct Prefs {
+     /// Headings whose sub-headings the Navigation pane hides (#1997); per session, not saved.
+     #[serde(skip)]
+     pub nav_collapsed: std::collections::HashSet<wordcraft_doc::Path>,
+-    pub show_discord: bool,
+     /// User name (File › Options) for comments and tracked changes. `None` (no saved name) keeps
+     /// the default; a saved empty name stays empty (#4368).
+     #[serde(skip_serializing_if = "Option::is_none")]
+@@ -199,7 +198,6 @@ impl Default for Prefs {
+             pane_places: Default::default(),
+             pane_order: Vec::new(),
+             nav_collapsed: Default::default(),
+-            show_discord: true,
+             author: None,
+             language: i18n::AUTO.into(),
+             editing: wordcraft_engine::Prefs::default(),
+diff --git a/crates/ui-egui/src/print_page.rs b/crates/ui-egui/src/print_page.rs
+index 7e9f833..1a8401c 100644
+--- a/crates/ui-egui/src/print_page.rs
++++ b/crates/ui-egui/src/print_page.rs
+@@ -457,5 +457,5 @@ pub fn export_formats(app: &mut WordApp, ui: &mut Ui) {
+     {
+-        if clicked(&Button::new(tl!("Browse in WordCraft…")).id_salt("browse").sizing(Sizing::FillWidth).align(HAlign::Start).show(ui)) {
++        if clicked(&Button::new(tl!("Browse in Documents…")).id_salt("browse").sizing(Sizing::FillWidth).align(HAlign::Start).show(ui)) {
+             let _ = app.run("ui.fileBrowser", json!({"purpose": "export"}));
+         }
+     }
+diff --git a/crates/ui-egui/src/ribbon/review.rs b/crates/ui-egui/src/ribbon/review.rs
+index 69c3262..f7084d9 100644
+--- a/crates/ui-egui/src/ribbon/review.rs
++++ b/crates/ui-egui/src/ribbon/review.rs
+@@ -228,11 +228,6 @@ pub(super) fn help(row: &mut RibbonRow<'_>, _app: &mut WordApp) {
+             .icon(IconId::new("checkForUpdates"))
+             .arrangement(Arrangement::Stacked)
+             .show(ui);
+-        Button::command(CommandRef::new("ui.discord"))
+-            .label(tl!("Community\nDiscord").to_string())
+-            .icon(IconId::new("discord"))
+-            .arrangement(Arrangement::Stacked)
+-            .show(ui);
+     });
+     row.group(RibbonGroup::new("help.agents", tl!("Agents").to_string(), IconId::new("macros").into()), |ui| {
+         Button::command(CommandRef::with_params("ui.dialog", json!({"name": "commands"})))
+diff --git a/crates/ui-egui/src/ribbon/view.rs b/crates/ui-egui/src/ribbon/view.rs
+index abad267..a9db83a 100644
+--- a/crates/ui-egui/src/ribbon/view.rs
++++ b/crates/ui-egui/src/ribbon/view.rs
+@@ -260,7 +260,7 @@ pub(super) fn outlining(row: &mut RibbonRow<'_>, app: &mut WordApp) {
+ /// The other WordCraft windows by title; picking one runs `id` with it.
+ fn window_list(ui: &mut Ui, others: &[wordcraft_engine::cmd::view::OtherWindow], id: &str) {
+     if others.is_empty() {
+-        MenuItem::new(tl!("No other WordCraft windows are open.").to_string()).enabled(false).show(ui);
++        MenuItem::new(tl!("No other Documents windows are open.").to_string()).enabled(false).show(ui);
+     }
+     for o in others {
+         MenuItem::command(CommandRef::with_params(id, json!({"window": o.id}))).label(o.title.clone()).show(ui);
+diff --git a/crates/ui-egui/src/tests.rs b/crates/ui-egui/src/tests.rs
+index 7d3308c..08f0118 100644
+--- a/crates/ui-egui/src/tests.rs
++++ b/crates/ui-egui/src/tests.rs
+@@ -2028,7 +2028,7 @@ fn programmatic_calls_cannot_change_the_default_apps() {
+ #[test]
+ fn the_default_app_button_shows_only_with_the_hosts_hook() {
+     use egui_kittest::kittest::Queryable;
+-    const LABEL: &str = "Make WordCraft the default for Word documents…";
++    const LABEL: &str = "Make Documents the default for Word documents…";
+     for hook in [false, true] {
+         let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+         let mut a = app();
+@@ -2042,7 +2042,8 @@ fn the_default_app_button_shows_only_with_the_hosts_hook() {
+         a.run("ui.backstage", json!({"value": true, "page": "options"})).unwrap();
+         let mut h = crate::test_harness::builder().with_size(egui::vec2(1440.0, 900.0)).build_eframe(|_| a);
+         h.run_steps(4);
+-        assert!(h.query_by_label("Show the community button in the title bar").is_some(), "hook {hook}: the Options page rendered");
++        assert!(h.query_by_label("Show the mini toolbar when text is selected").is_some(), "hook {hook}: the Options page rendered");
++        assert!(h.query_by_label("Show the community button in the title bar").is_none(), "hook {hook}: community toggle is removed");
+         // The row carries the label too (macOS shows it, with Finder's steps instead of a button): ask for the button.
+         let button = h.query_all_by_role_and_label(egui::accesskit::Role::Button, LABEL).next().is_some();
+         assert_eq!(button, hook, "hook {hook}: the button");
+diff --git a/crates/ui-egui/src/tests/chrome.rs b/crates/ui-egui/src/tests/chrome.rs
+index 8e2fe89..fbecead 100644
+--- a/crates/ui-egui/src/tests/chrome.rs
++++ b/crates/ui-egui/src/tests/chrome.rs
+@@ -286,17 +286,14 @@ fn focus_esc_collapses_the_selection_first_then_leaves() {
+ /// The File page fills the window in place of the title bar (`AppShell::page`, ch.C5), so the title bar's button is
+ /// read in the editor window and the link on the File page.
+ #[test]
+-fn the_community_button_off_hides_the_backstage_discord_link_too() {
+-    for show in [true, false] {
+-        let mut a = app();
+-        a.ui.show_discord = show;
+-        let mut h = harness(a);
+-        h.run_steps(2);
+-        assert_eq!(h.query_by_label(DISCORD_TITLE_NAME).is_some(), show, "show {show}: the title bar's community button follows the setting");
+-        h.state_mut().run("ui.backstage", json!({"value": true})).unwrap();
+-        h.run_steps(2);
+-        assert_eq!(h.query_by_label(DISCORD_LINK_NAME).is_some(), show, "show {show}: the File page's link honors the same setting");
+-    }
++fn no_discord_buttons_appear_in_title_bar_or_backstage() {
++    let a = app();
++    let mut h = harness(a);
++    h.run_steps(2);
++    assert!(h.query_by_label(DISCORD_TITLE_NAME).is_none(), "no Discord button in title bar");
++    h.state_mut().run("ui.backstage", json!({"value": true})).unwrap();
++    h.run_steps(2);
++    assert!(h.query_by_label(DISCORD_LINK_NAME).is_none(), "no Discord link in File page");
+ }
+ 
+ /// #766: started with nothing to open, the app shows File › Home (the Start screen) as Word
+@@ -324,12 +321,12 @@ fn start_screen_shows_file_home_and_esc_leaves_no_document() {
+     let a = h.state_mut();
+     assert!(!a.ui.backstage, "Esc leaves the Start screen");
+     assert!(!a.has_document(), "for an empty window, not a blank document");
+-    assert_eq!(a.window_title(), "WordCraft", "the window is titled with the app alone");
++    assert_eq!(a.window_title(), "Documents", "the window is titled with the app alone");
+     // The ribbon's commands are off, but Help, the File tab and the settings work.
+     for id in ["format.bold", "text.insert", "file.save", "file.saveAs", "file.print", "edit.paste", "insert.table", "ui.print"] {
+         assert!(!enabled(&ctx, id), "{id} is off with no document");
+     }
+-    for id in ["file.new", "file.open", "ui.backstage", "ui.tab", "ui.discord", "file.options", "ui.theme", "ui.statusCount"] {
++    for id in ["file.new", "file.open", "ui.backstage", "ui.tab", "file.options", "ui.theme", "ui.statusCount"] {
+         assert!(enabled(&ctx, id), "{id} works with no document");
+     }
+     assert!(!crate::chrome::qat_enabled(&ctx, a, "file.save"));
+diff --git a/crates/ui-egui/src/window_ui.rs b/crates/ui-egui/src/window_ui.rs
+index 9a18d38..e5e8d61 100644
+--- a/crates/ui-egui/src/window_ui.rs
++++ b/crates/ui-egui/src/window_ui.rs
+@@ -244,7 +244,6 @@ impl WordApp {
+             scroll_speed: _,
+             touchpad_scroll_speed: _,
+             nav_pane: _,
+-            show_discord: _,
+             author: _,
+             language: _,
+             editing: _,
+diff --git a/crates/ui-egui/src/windows.rs b/crates/ui-egui/src/windows.rs
+index 8874e62..9bd9b7c 100644
+--- a/crates/ui-egui/src/windows.rs
++++ b/crates/ui-egui/src/windows.rs
+@@ -46,7 +46,8 @@ pub(crate) mod arrange;
+ /// The window title for a document called `name`, in the channel this window runs as: a Nightly
+ /// keeps its name in every document window's title, so the two channels never look alike.
+ pub(crate) fn title(name: &str, dirty: bool) -> String {
+-    channel_title(name, dirty, crate::os_window::name_for(crate::os_window::identity()))
++    let app = crate::os_window::display_name_for(crate::os_window::identity());
++    channel_title(name, dirty, &app)
+ }
+ 
+ /// [`title`] for an explicit channel name: the stable spelling is unchanged, and a Nightly's keeps
+@@ -59,10 +60,10 @@ fn channel_title(name: &str, dirty: bool, app: &str) -> String {
+ mod channel_title_tests {
+     #[test]
+     fn the_channel_name_stays_in_every_document_title() {
+-        assert_eq!(super::channel_title("Document1", false, "WordCraft"), "Document1 - WordCraft");
+-        assert_eq!(super::channel_title("Document1", true, "WordCraft"), "Document1 • - WordCraft");
+-        assert_eq!(super::channel_title("Letter", false, "WordCraft Nightly"), "Letter - WordCraft Nightly");
+-        assert_eq!(super::channel_title("Letter", true, "WordCraft Nightly"), "Letter • - WordCraft Nightly");
++        assert_eq!(super::channel_title("Document1", false, "Documents"), "Document1 - Documents");
++        assert_eq!(super::channel_title("Document1", true, "Documents"), "Document1 • - Documents");
++        assert_eq!(super::channel_title("Letter", false, "Documents Nightly"), "Letter - Documents Nightly");
++        assert_eq!(super::channel_title("Letter", true, "Documents Nightly"), "Letter • - Documents Nightly");
+     }
+ }
+ 
+@@ -487,17 +488,17 @@ impl WordApp {
+     /// The drawn window's title: its document's name as View › Window › Switch Windows gives it.
+     pub(crate) fn window_title(&self) -> String {
+         if !self.has_document() {
+-            return crate::os_window::name_for(crate::os_window::identity()).to_string();
++            return crate::os_window::display_name_for(crate::os_window::identity());
+         }
+         let name = self.window_menu().title(self.windows.shown).map(str::to_string).unwrap_or_else(|| self.title_stem());
+         title(&name, self.session.dirty)
+     }
+ 
+-    /// The title of window `id` as `menu` gives it; `WordCraft` for a window with no document.
++    /// The title of window `id` as `menu` gives it; the app's name for a window with no document.
+     fn title_in(menu: &WindowMenu, id: WindowId) -> String {
+         match menu.get(id).filter(|e| !e.title.is_empty()) {
+             Some(e) => title(&e.title, e.dirty),
+-            None => crate::os_window::name_for(crate::os_window::identity()).to_string(),
++            None => crate::os_window::display_name_for(crate::os_window::identity()),
+         }
+     }
+ 

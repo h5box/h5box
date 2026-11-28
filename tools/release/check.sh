@@ -142,10 +142,7 @@ rows git-src | while IFS="$tab" read -r comp file url rev sha members; do
   section 组件 | grep -F "\`LICENSES/$comp/\`" | grep -F "<$url>" | grep -F "$rev" | grep -F "$sha" >/dev/null ||
     fail "组件 $comp: no row with the pinned Git source and archive hash"
 done
-# The desktop icon and the notices embedded in the office font layer come from the pinned snapshots.
-wordcraft_source=$(rows git-src | awk -F '\t' '$1 == "wordcraft" {print "upstream/" $1 "/" $2}')
-licence "$(at "$wordcraft_source")" assets/app-icon/hicolor/scalable/apps/ai.storyteller.wordcraft.svg |
-  cmp -s - "$B/apps/wordcraft.svg" || fail "apps/wordcraft.svg differs from the pinned upstream icon"
+# The notices embedded in the office font layer come from the pinned craft-fonts snapshot.
 for face in carlito caladea liberation-sans liberation-serif liberation-mono; do
   tar -xOf "$B/apps/fonts-office.tar.gz" "usr/share/fonts/office/$face/OFL.txt" |
     cmp -s - "$B/LICENSES/craft-fonts/fonts/$face/OFL.txt" || fail "fonts-office.tar.gz: $face/OFL.txt differs from craft-fonts"
@@ -161,19 +158,20 @@ wordcraft_commit=$(rows cargo | awk -F '\t' '$1 == "wordcraft" {print $2}')
 wordcraft_tc=$(tc "$S/h5box" "$wordcraft_commit")
 cmp -s "$wordcraft_tc/desktop/wordcraft.desktop" "$B/apps/wordcraft.desktop" ||
   fail "apps/wordcraft.desktop is not $wordcraft_commit's"
+cmp -s "$wordcraft_tc/desktop/wordcraft.svg" "$B/apps/wordcraft.svg" ||
+  fail "apps/wordcraft.svg is not $wordcraft_commit's"
 tar -xOf "$B/apps/fonts-office.tar.gz" etc/fonts/conf.d/65-office-fonts.conf |
   cmp -s - "$wordcraft_tc/fonts/65-office-fonts.conf" || fail "fonts-office.tar.gz: aliases are not $wordcraft_commit's"
 for p in "$wordcraft_tc"/rust/patches/*; do
   case ${p##*/} in *.patch) cmp -s "$p" "$S/patches/${p##*/}" || fail "patches/${p##*/} is not $wordcraft_commit's" ;; esac
 done
-# GridCraft's the same way: its upstream icon, its desktop entry and its patches.
-gridcraft_source=$(rows git-src | awk -F '\t' '$1 == "gridcraft" {print "upstream/" $1 "/" $2}')
-licence "$(at "$gridcraft_source")" assets/app-icon/hicolor/scalable/apps/ai.storyteller.gridcraft.svg |
-  cmp -s - "$B/apps/gridcraft.svg" || fail "apps/gridcraft.svg differs from the pinned upstream icon"
+# GridCraft's the same way: its desktop entry, h5box SVG icon and patches.
 gridcraft_commit=$(rows cargo | awk -F '\t' '$1 == "gridcraft" {print $2}')
 gridcraft_tc=$(tc "$S/h5box" "$gridcraft_commit")
 cmp -s "$gridcraft_tc/desktop/gridcraft.desktop" "$B/apps/gridcraft.desktop" ||
   fail "apps/gridcraft.desktop is not $gridcraft_commit's"
+cmp -s "$gridcraft_tc/desktop/gridcraft.svg" "$B/apps/gridcraft.svg" ||
+  fail "apps/gridcraft.svg is not $gridcraft_commit's"
 for p in "$gridcraft_tc"/rust/patches/gridcraft-*.patch; do
   cmp -s "$p" "$S/patches/${p##*/}" || fail "patches/${p##*/} is not $gridcraft_commit's"
 done

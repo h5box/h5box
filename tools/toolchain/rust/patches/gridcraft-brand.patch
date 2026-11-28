@@ -1,0 +1,1396 @@
+diff --git a/apps/gridcraft/src/main.rs b/apps/gridcraft/src/main.rs
+index 049f6b9..9d13ba7 100644
+--- a/apps/gridcraft/src/main.rs
++++ b/apps/gridcraft/src/main.rs
+@@ -531,8 +531,9 @@ fn main() -> eframe::Result<()> {
+     // Flatpak package carries its own id instead, which is what its .desktop file and portal name.
+     let window_app_id =
+         std::env::var("FLATPAK_ID").ok().filter(|id| !id.is_empty()).unwrap_or_else(|| gridcraft_ui_egui::channel::app_id().to_string());
++    let initial_title = app.ui.language.tr(gridcraft_ui_egui::channel::default_title()).to_string();
+     let mut viewport = egui::ViewportBuilder::default()
+-        .with_title(gridcraft_ui_egui::channel::default_title())
++        .with_title(initial_title.clone())
+         .with_inner_size([1440.0, 900.0])
+         .with_min_inner_size([640.0, 420.0])
+         .with_app_id(window_app_id)
+@@ -574,7 +575,7 @@ fn main() -> eframe::Result<()> {
+     let pending = std::cell::Cell::new(Some(app));
+     let run = |options: eframe::NativeOptions| {
+         eframe::run_native(
+-            gridcraft_ui_egui::channel::name(),
++            &initial_title,
+             options,
+             Box::new(|cc| {
+                 let Some(mut app) = pending.take() else {
+diff --git a/apps/gridcraft/src/native_menu.rs b/apps/gridcraft/src/native_menu.rs
+index 0413929..48cda96 100644
+--- a/apps/gridcraft/src/native_menu.rs
++++ b/apps/gridcraft/src/native_menu.rs
+@@ -184,8 +184,7 @@ fn tree() -> Vec<(&'static str, Vec<Entry>)> {
+                 ("Check for Updates…", "app.checkForUpdates", None),
+                 ("Agent Control (MCP)…", "dialog:agents", None),
+                 ("Contributors…", "dialog:about:Contributors", None),
+-                ("GridCraft on getartcraft.com", "url:https://getartcraft.com/apps/gridcraft", None),
+-                ("Join the ArtCraft Discord…", "url:https://discord.gg/artcraft", None),
++                ("License…", "dialog:about:License", None),
+             ],
+         ),
+     ]
+@@ -222,8 +221,8 @@ fn select_theme(app: &mut SheetApp, id: &str) -> bool {
+ impl NativeMenu {
+     pub fn install(ctx: &egui::Context) -> NativeMenu {
+         let menu = Menu::new();
+-        let app_menu = Submenu::new("GridCraft", true);
+-        let about = MenuItem::with_id("dialog:about", "About GridCraft", true, None);
++        let app_menu = Submenu::new("Spreadsheets", true);
++        let about = MenuItem::with_id("dialog:about", "About Spreadsheets", true, None);
+         let _ = app_menu.append_items(&[
+             &about,
+             &PredefinedMenuItem::separator(),
+@@ -233,7 +232,7 @@ impl NativeMenu {
+             &PredefinedMenuItem::hide_others(None),
+             &PredefinedMenuItem::show_all(None),
+             &PredefinedMenuItem::separator(),
+-            &MenuItem::with_id(QUIT, "Quit GridCraft", true, Accelerator::from_str("CMD+Q").ok()),
++            &MenuItem::with_id(QUIT, "Quit Spreadsheets", true, Accelerator::from_str("CMD+Q").ok()),
+         ]);
+         let _ = menu.append(&app_menu);
+         let mut theme_items = Vec::new();
+diff --git a/crates/engine/src/cmd/file.rs b/crates/engine/src/cmd/file.rs
+index 1887b06..cf7c46e 100644
+--- a/crates/engine/src/cmd/file.rs
++++ b/crates/engine/src/cmd/file.rs
+@@ -184,7 +184,7 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
+ 
+ /// Shown when a workbook with a Distinct Count PivotTable value field is saved as .xlsx for the first time (#3336): the
+ /// file stores a plain Count that only GridCraft's private marker turns back into Distinct Count.
+-const DISTINCT_COUNT_NOTICE: &str = "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only GridCraft reads, so Excel's Refresh turns it into a plain count.";
++const DISTINCT_COUNT_NOTICE: &str = "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only Spreadsheets reads, so Excel's Refresh turns it into a plain count.";
+ 
+ /// Every Distinct Count value field of the workbook, as (sheet, pivot, value) positions.
+ fn distinct_count_fields(wb: &gridcraft_model::Workbook) -> Vec<(usize, usize, usize)> {
+diff --git a/crates/ui-egui/src/app/commands.rs b/crates/ui-egui/src/app/commands.rs
+index 68694b0..8ec252f 100644
+--- a/crates/ui-egui/src/app/commands.rs
++++ b/crates/ui-egui/src/app/commands.rs
+@@ -186,7 +186,7 @@ impl SheetApp {
+         if e.contains("is not available right now") {
+             self.toast = Some((e, now_ms()));
+         } else {
+-            self.message = Some(("GridCraft".into(), clean_error(&e)));
++            self.message = Some(("Spreadsheets".into(), clean_error(&e)));
+         }
+     }
+ 
+@@ -384,7 +384,7 @@ impl SheetApp {
+         for req in self.session.take_ui_requests() {
+             match req {
+                 UiRequest::Dialog(name, params) => self.open_dialog(&name, params),
+-                UiRequest::Message(m) => self.message = Some(("GridCraft".into(), m)),
++                UiRequest::Message(m) => self.message = Some(("Spreadsheets".into(), m)),
+                 UiRequest::EditCell(text) => {
+                     let text = text.map(|text| {
+                         self.session
+diff --git a/crates/ui-egui/src/app/editing.rs b/crates/ui-egui/src/app/editing.rs
+index 3cd9f9e..90e941a 100644
+--- a/crates/ui-egui/src/app/editing.rs
++++ b/crates/ui-egui/src/app/editing.rs
+@@ -27,7 +27,7 @@ impl SheetApp {
+         // refuses `cell.set` anyway): refuse before a draft exists, rather than leaving one that
+         // can never be committed and blocks Save (#2945).
+         if let Some(m) = self.session.locked_cell_message(d.wb.active_sheet(), at) {
+-            self.message = Some(("GridCraft".into(), m));
++            self.message = Some(("Spreadsheets".into(), m));
+             return;
+         }
+         // A picture has no editable scalar text. Selecting it, F2, or clicking
+@@ -173,13 +173,13 @@ impl SheetApp {
+         // open) can't be entered: drop it with the warning instead of keeping it, which would
+         // block Save with a draft that can never be committed (#2945).
+         if let Some(m) = self.session.locked_cell_message(ed.sheet, ed.cell) {
+-            self.message = Some(("GridCraft".into(), m));
++            self.message = Some(("Spreadsheets".into(), m));
+             return true;
+         }
+         let text = match self.session.active().map(|d| formula_locale::canonical(&text, ed.locale, &d.wb, ed.sheet, ed.cell)) {
+             Some(Ok(text)) => text,
+             Some(Err(error)) => {
+-                self.message = Some(("GridCraft".into(), error.to_string()));
++                self.message = Some(("Spreadsheets".into(), error.to_string()));
+                 self.editor = Some(ed);
+                 self.session.mode = gridcraft_engine::Mode::Edit;
+                 return false;
+@@ -191,7 +191,7 @@ impl SheetApp {
+             && let Some((dv, msg)) = gridcraft_engine::cmd::data::check_validation(&d.wb, ed.sheet, ed.cell, &text)
+         {
+             if dv.error_style == gridcraft_engine::model::ErrorStyle::Stop {
+-                let title = if dv.error_title.is_empty() { "GridCraft".to_string() } else { dv.error_title.clone() };
++                let title = if dv.error_title.is_empty() { "Spreadsheets".to_string() } else { dv.error_title.clone() };
+                 self.message = Some((title, msg));
+                 self.editor = Some(ed);
+                 self.session.mode = gridcraft_engine::Mode::Edit;
+@@ -203,7 +203,7 @@ impl SheetApp {
+         if self.session.active().is_some_and(|d| d.wb.active_sheet() != ed.sheet)
+             && let Err(e) = self.session.run("sheet.activate", json!({"sheet": ed.sheet}))
+         {
+-            self.message = Some(("GridCraft".into(), clean_error(&e)));
++            self.message = Some(("Spreadsheets".into(), clean_error(&e)));
+             self.editor = Some(ed);
+             self.session.mode = gridcraft_engine::Mode::Edit;
+             return false;
+@@ -232,7 +232,7 @@ impl SheetApp {
+                 true
+             }
+             Err(e) => {
+-                self.message = Some(("GridCraft".into(), clean_error(&e)));
++                self.message = Some(("Spreadsheets".into(), clean_error(&e)));
+                 self.editor = Some(ed);
+                 self.session.mode = gridcraft_engine::Mode::Edit;
+                 false
+@@ -265,7 +265,7 @@ impl SheetApp {
+         if let Some(why) = why {
+             self.editor = None;
+             self.session.mode = gridcraft_engine::Mode::Ready;
+-            self.message = Some(("GridCraft".into(), why.into()));
++            self.message = Some(("Spreadsheets".into(), why.into()));
+             return;
+         }
+         if let (true, Some(sheet), Some(ed)) = (moved, found, self.editor.as_mut()) {
+@@ -288,7 +288,7 @@ impl SheetApp {
+                 true
+             }
+             None => {
+-                self.message = Some(("GridCraft".into(), DRAFT_SHEET_GONE.into()));
++                self.message = Some(("Spreadsheets".into(), DRAFT_SHEET_GONE.into()));
+                 false
+             }
+         }
+@@ -325,7 +325,7 @@ impl SheetApp {
+         // A locked cell on a protected sheet is refused before a draft exists, as `begin_edit`
+         // refuses it (#2945).
+         if let Some(m) = self.session.locked_cell_message(d.wb.active_sheet(), at) {
+-            self.message = Some(("GridCraft".into(), m));
++            self.message = Some(("Spreadsheets".into(), m));
+             return;
+         }
+         let py = sh.cell(at).and_then(|c| c.py.as_deref());
+@@ -403,7 +403,7 @@ impl SheetApp {
+         // A draft on a cell sheet protection now locks can never be entered: it is dropped with
+         // the warning, as `commit_edit_here` drops an ordinary one (#2945).
+         if let Some(m) = self.session.locked_cell_message(ed.sheet, ed.cell) {
+-            self.message = Some(("GridCraft".into(), m));
++            self.message = Some(("Spreadsheets".into(), m));
+             return true;
+         }
+         // No code at all: a Python cell is cleared through cell.set, as an empty entry clears any
+@@ -419,7 +419,7 @@ impl SheetApp {
+                 true
+             }
+             Err(e) => {
+-                self.message = Some(("GridCraft".into(), clean_error(&e)));
++                self.message = Some(("Spreadsheets".into(), clean_error(&e)));
+                 self.editor = Some(ed);
+                 self.session.mode = gridcraft_engine::Mode::Edit;
+                 false
+diff --git a/crates/ui-egui/src/app/files.rs b/crates/ui-egui/src/app/files.rs
+index 74de61a..117d67f 100644
+--- a/crates/ui-egui/src/app/files.rs
++++ b/crates/ui-egui/src/app/files.rs
+@@ -9,7 +9,7 @@ impl SheetApp {
+             Err(e) if e.contains(gridcraft_engine::io::MODIFY_PASSWORD_REQUIRED) => {
+                 self.open_dialog("openPassword", json!({"path": path, "modify": true}))
+             }
+-            Err(e) => self.message = Some(("GridCraft".into(), clean_error(&e))),
++            Err(e) => self.message = Some(("Spreadsheets".into(), clean_error(&e))),
+         }
+         self.after_engine();
+     }
+@@ -51,7 +51,7 @@ impl SheetApp {
+             let text = if dropped {
+                 "This workbook's VBA macros could not be loaded and were dropped, so they will not be in the saved file. Keep the original file."
+             } else {
+-                "This workbook contains VBA macros. GridCraft keeps them when you save as .xlsm, but does not run them."
++                "This workbook contains VBA macros. Spreadsheets keeps them when you save as .xlsm, but does not run them."
+             };
+             self.notice = Some(Notice { text: text.into(), kind: NoticeKind::Warning, action: Some(("What this means".into(), "macros".into())) });
+         } else {
+@@ -102,7 +102,7 @@ impl SheetApp {
+                     self.backstage = None;
+                     self.open_dialog("openPassword", json!({"name": name, "base64": b64, "modify": true}));
+                 }
+-                Err(e) => self.message = Some(("GridCraft".into(), clean_error(&e))),
++                Err(e) => self.message = Some(("Spreadsheets".into(), clean_error(&e))),
+             }
+             self.after_engine();
+         }
+diff --git a/crates/ui-egui/src/app/prefs.rs b/crates/ui-egui/src/app/prefs.rs
+index 47dfe1b..41c823b 100644
+--- a/crates/ui-egui/src/app/prefs.rs
++++ b/crates/ui-egui/src/app/prefs.rs
+@@ -44,3 +44,3 @@ impl SheetApp {
+         if !crate::channel::stable_services_allowed() {
+-            self.message = Some((crate::channel::name().into(), "GridCraft Nightly is updated by ArtCraft Launcher.".into()));
++            self.message = Some((crate::channel::name().into(), "Spreadsheets Nightly is updated by its launcher.".into()));
+             return;
+@@ -51,3 +51,3 @@ impl SheetApp {
+         {
+-            self.message = Some(("GridCraft".into(), "The web version is always the latest release.".into()));
++            self.message = Some(("Spreadsheets".into(), "The web version is always the latest release.".into()));
+         }
+diff --git a/crates/ui-egui/src/backstage.rs b/crates/ui-egui/src/backstage.rs
+index 0148442..606c27a 100644
+--- a/crates/ui-egui/src/backstage.rs
++++ b/crates/ui-egui/src/backstage.rs
+@@ -776,3 +776,3 @@ pub fn export_as(app: &mut SheetApp, fmt: &str) -> bool {
+             Err(e) => {
+-                app.message = Some(("GridCraft".into(), crate::clean_error(&e)));
++                app.message = Some(("Spreadsheets".into(), crate::clean_error(&e)));
+                 false
+@@ -782,3 +782,3 @@ pub fn export_as(app: &mut SheetApp, fmt: &str) -> bool {
+     if app.services.download.is_none() {
+-        app.message = Some(("GridCraft".into(), "Exporting needs a file picker, which this window doesn't have.".into()));
++        app.message = Some(("Spreadsheets".into(), "Exporting needs a file picker, which this window doesn't have.".into()));
+         return false;
+@@ -790,3 +790,3 @@ pub fn export_as(app: &mut SheetApp, fmt: &str) -> bool {
+             Err(e) => {
+-                app.message = Some(("GridCraft".into(), crate::clean_error(&e)));
++                app.message = Some(("Spreadsheets".into(), crate::clean_error(&e)));
+                 false
+@@ -809,3 +809,3 @@ pub fn export_as(app: &mut SheetApp, fmt: &str) -> bool {
+         Err(e) => {
+-            app.message = Some(("GridCraft".into(), crate::clean_error(&e)));
++            app.message = Some(("Spreadsheets".into(), crate::clean_error(&e)));
+             false
+@@ -820,3 +820,3 @@ fn account(app: &mut SheetApp, ui: &mut Ui) {
+     section(ui, lang, "Product Information");
+-    ui.label(RichText::new(crate::channel::name()).font(theme::ui_bold(16.0)).color(t.text));
++    ui.label(RichText::new(lang.tr(crate::channel::name())).font(theme::ui_bold(16.0)).color(t.text));
+     ui.add_space(8.0);
+@@ -833,3 +833,3 @@ fn account(app: &mut SheetApp, ui: &mut Ui) {
+     ui.horizontal(|ui| {
+-        if square_button(ui, Icon::Info, lang.tr("About GridCraft")).clicked() {
++        if square_button(ui, Icon::Info, lang.tr("About Spreadsheets")).clicked() {
+             app.open_dialog("about", json!({}));
+@@ -839,3 +839,3 @@ fn account(app: &mut SheetApp, ui: &mut Ui) {
+             ui.add_space(14.0);
+-            ui.label(RichText::new(lang.tr("About GridCraft")).font(theme::ui_bold(13.5)).color(t.text));
++            ui.label(RichText::new(lang.tr("About Spreadsheets")).font(theme::ui_bold(13.5)).color(t.text));
+             dim(ui, lang.tr("Version, contributors and the AI models that helped"));
+diff --git a/crates/ui-egui/src/backstage/options.rs b/crates/ui-egui/src/backstage/options.rs
+index fd68ea0..7afd0c2 100644
+--- a/crates/ui-egui/src/backstage/options.rs
++++ b/crates/ui-egui/src/backstage/options.rs
+@@ -164,7 +164,7 @@ fn iteration_options(app: &mut SheetApp, ui: &mut Ui, lang: Language, calc: &gri
+ /// committed the field is consumed so it doesn't also dismiss the message box in this frame.
+ fn refuse(app: &mut SheetApp, ui: &mut Ui, text: &str) {
+     ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
+-    app.message = Some(("GridCraft".into(), app.ui.language.tr(text).into()));
++    app.message = Some(("Spreadsheets".into(), app.ui.language.tr(text).into()));
+ }
+ 
+ /// Maximum Iterations as typed: a whole number from 1 to 32767, or `None` (Excel refuses others).
+diff --git a/crates/ui-egui/src/channel.rs b/crates/ui-egui/src/channel.rs
+index 4a19d72..35ce4d9 100644
+--- a/crates/ui-egui/src/channel.rs
++++ b/crates/ui-egui/src/channel.rs
+@@ -55,8 +55,8 @@ pub fn app_id() -> &'static str {
+ 
+ pub const fn name_for(channel: Channel) -> &'static str {
+     match channel {
+-        Channel::Stable => "GridCraft",
+-        Channel::NightlyV1 => "GridCraft Nightly",
++        Channel::Stable => "Spreadsheets",
++        Channel::NightlyV1 => "Spreadsheets Nightly",
+     }
+ }
+ 
+@@ -132,8 +132,8 @@ mod tests {
+         assert_eq!(NIGHTLY_PACKAGE_ID, "ai.storyteller.gridcraft.nightly");
+         assert_ne!(NIGHTLY_PACKAGE_ID, id_for(Channel::NightlyV1));
+         assert_ne!(NIGHTLY_PACKAGE_ID, id_for(Channel::Stable));
+-        assert_eq!(name_for(Channel::Stable), "GridCraft");
+-        assert_eq!(name_for(Channel::NightlyV1), "GridCraft Nightly");
++        assert_eq!(name_for(Channel::Stable), "Spreadsheets");
++        assert_eq!(name_for(Channel::NightlyV1), "Spreadsheets Nightly");
+         assert!(stable_services_for(Channel::Stable));
+         assert!(!stable_services_for(Channel::NightlyV1));
+     }
+@@ -149,8 +149,8 @@ mod tests {
+ 
+     #[test]
+     fn nightly_titles_name_the_channel_and_keep_the_document() {
+-        assert_eq!(window_title_for(Channel::NightlyV1, "Book1"), "Book1 \u{2014} GridCraft Nightly");
+-        assert_eq!(window_title_for(Channel::NightlyV1, ""), " \u{2014} GridCraft Nightly");
++        assert_eq!(window_title_for(Channel::NightlyV1, "Book1"), "Book1 \u{2014} Spreadsheets Nightly");
++        assert_eq!(window_title_for(Channel::NightlyV1, ""), " \u{2014} Spreadsheets Nightly");
+         let nightly = "0.19.1-nightly.20261124.7.1.gabcdef012345";
+         assert_eq!(version_for(Channel::NightlyV1, Some(nightly)), nightly);
+         assert_eq!(version_for(Channel::NightlyV1, None), env!("CARGO_PKG_VERSION"), "a nightly build without its own version is not invented");
+diff --git a/crates/ui-egui/src/dialogs.rs b/crates/ui-egui/src/dialogs.rs
+index f526861..e4e2ab4 100644
+--- a/crates/ui-egui/src/dialogs.rs
++++ b/crates/ui-egui/src/dialogs.rs
+@@ -1037,9 +1037,9 @@ impl Dialog {
+             "commandSearch" => Dialog::custom("commandSearch", "Search Commands", json!({})),
+             "agents" => Dialog::custom("agents", "Agent Control", json!({})),
+             "about" => {
+-                let mut d = Dialog::custom("about", "About GridCraft", json!({}));
++                let mut d = Dialog::custom("about", "About Spreadsheets", json!({}));
+                 d.tab = match p("tab").as_str() {
+-                    Some(t @ ("Contributors" | "Models")) => t.to_string(),
++                    Some(t @ ("Contributors" | "Models" | "License")) => t.to_string(),
+                     _ => "About".into(),
+                 };
+                 d
+@@ -1140,7 +1140,7 @@ impl Dialog {
+             "controlQuestion" => return crate::control_ui::open_question(&params),
+             "saveCopy" => Dialog::custom("saveCopy", "Save a Copy", json!({"format": p("format")})),
+             "saveChanges" => Dialog::custom("saveChanges", "Save Changes?", json!({"title": p("title"), "quit": p("quit")})),
+-            "start" => Dialog::custom("start", "GridCraft", json!({})),
++            "start" => Dialog::custom("start", "Spreadsheets", json!({})),
+             "comments" => {
+                 app.grid.pane = None;
+                 app.run_or_alert("review.showComments", json!({"on": true}));
+diff --git a/crates/ui-egui/src/dialogs/about.rs b/crates/ui-egui/src/dialogs/about.rs
+index c48c624..0663a62 100644
+--- a/crates/ui-egui/src/dialogs/about.rs
++++ b/crates/ui-egui/src/dialogs/about.rs
+@@ -1,11 +1,17 @@
+ use super::Dialog;
+ 
+-/// Help ▸ About GridCraft: the app, its contributors and the AI models that helped. The credits
+-/// are compiled in (`crate::credits`, docs/contributors.md).
++const UPSTREAM_SOURCE_URL: &str = "https://github.com/storytold/gridcraft";
++const UPSTREAM_COPYRIGHT: &str = "Copyright (c) 2026 ArtCraft Team and the GridCraft contributors.";
++const NOTICE_TEXT: &str = include_str!("../../../../NOTICE");
++const LICENSE_MIT_TEXT: &str = include_str!("../../../../LICENSE-MIT");
++const LICENSE_APACHE_TEXT: &str = include_str!("../../../../LICENSE-APACHE");
++
++/// Help ▸ About Spreadsheets: the app, its contributors, the AI models that helped, and licenses.
+ pub(super) fn about(ui: &mut egui::Ui, d: &mut Dialog) {
++    let lang = crate::i18n::current(ui.ctx());
+     ui.horizontal(|ui| {
+-        for tab in ["About", "Contributors", "Models"] {
+-            if ui.selectable_label(d.tab == tab, tab).clicked() {
++        for tab in ["About", "Contributors", "Models", "License"] {
++            if ui.selectable_label(d.tab == tab, lang.tr(tab)).clicked() {
+                 d.tab = tab.to_string();
+             }
+         }
+@@ -14,16 +20,55 @@ pub(super) fn about(ui: &mut egui::Ui, d: &mut Dialog) {
+     match d.tab.as_str() {
+         "Contributors" => crate::credits::contributors_ui(ui),
+         "Models" => crate::credits::models_ui(ui),
++        "License" => license_ui(ui, lang),
+         _ => {
+-            ui.heading(crate::channel::name());
+-            ui.label(format!("Version {}", crate::channel::version()));
++            ui.heading(lang.tr(crate::channel::name()));
++            ui.label(lang.tr("Version {version}").replace("{version}", crate::channel::version()));
+             if let Some(commit) = crate::channel::commit() {
+-                ui.label(egui::RichText::new(format!("Built from {commit}")).small());
++                ui.label(egui::RichText::new(lang.tr("Built from {commit}").replace("{commit}", commit)).small());
+             }
++            ui.add_space(6.0);
++            ui.label(lang.tr("Based on the open-source project GridCraft, MIT or Apache-2.0"));
+             ui.add_space(4.0);
+-            ui.label("A clean-room, open-source, Rust-native spreadsheet. Part of ArtCraft.");
+-            ui.hyperlink_to("getartcraft.com/apps/gridcraft", "https://getartcraft.com/apps/gridcraft");
+-            ui.hyperlink_to("Join the ArtCraft Discord", "https://discord.gg/artcraft");
++            if ui.button(lang.tr("License")).clicked() {
++                d.tab = "License".to_string();
++            }
++            ui.add_space(8.0);
++            ui.label(egui::RichText::new(UPSTREAM_COPYRIGHT).small());
+         }
+     }
+ }
++
++fn license_ui(ui: &mut egui::Ui, lang: crate::i18n::Language) {
++    ui.label(lang.tr("Source code: {url}").replace("{url}", UPSTREAM_SOURCE_URL));
++    ui.add_space(4.0);
++    ui.separator();
++    egui::ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
++        ui.strong("NOTICE");
++        ui.add_space(2.0);
++        ui.label(egui::RichText::new(NOTICE_TEXT.trim()).small());
++        ui.add_space(10.0);
++        ui.separator();
++        ui.strong("MIT License (LICENSE-MIT)");
++        ui.add_space(2.0);
++        ui.label(egui::RichText::new(LICENSE_MIT_TEXT.trim()).small());
++        ui.add_space(10.0);
++        ui.separator();
++        ui.strong("Apache License, Version 2.0 (LICENSE-APACHE)");
++        ui.add_space(2.0);
++        ui.label(egui::RichText::new(LICENSE_APACHE_TEXT.trim()).small());
++    });
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn bundled_license_texts_are_present() {
++        assert!(NOTICE_TEXT.contains("ArtCraft Team"));
++        assert!(LICENSE_MIT_TEXT.contains("MIT License"));
++        assert!(LICENSE_APACHE_TEXT.contains("Apache License"));
++        assert_eq!(UPSTREAM_SOURCE_URL, "https://github.com/storytold/gridcraft");
++    }
++}
+diff --git a/crates/ui-egui/src/dialogs/show.rs b/crates/ui-egui/src/dialogs/show.rs
+index d2f1f0b..2b9f9ce 100644
+--- a/crates/ui-egui/src/dialogs/show.rs
++++ b/crates/ui-egui/src/dialogs/show.rs
+@@ -232,7 +232,7 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
+                 "formatControl" => crate::control_ui::format_dialog(app, ui, &mut d, &mut open),
+                 "controlQuestion" => crate::control_ui::question_dialog(app, ui, &mut d, &mut open),
+                 "agents" => {
+-                    ui.label("GridCraft is fully drivable by agents. Every menu item, button and gesture is a command:");
++                    ui.label(app.ui.language.tr("Spreadsheets is fully drivable by agents. Every menu item, button and gesture is a command:"));
+                     ui.add_space(4.0);
+                     ui.monospace("gridcraft --control 7979        # JSON-lines control channel\ngridcraft-cli mcp --connect 7979   # MCP bridged to this window\ngridcraft-cli mcp                   # headless MCP server");
+                     ui.add_space(4.0);
+diff --git a/crates/ui-egui/src/formula_bar.rs b/crates/ui-egui/src/formula_bar.rs
+index 00ebf6c..c5c2669 100644
+--- a/crates/ui-egui/src/formula_bar.rs
++++ b/crates/ui-egui/src/formula_bar.rs
+@@ -418,7 +418,7 @@ fn name_box(app: &mut SheetApp, ui: &mut egui::Ui, t: &Tokens) -> Rect {
+                     app.run("formulas.defineName", json!({"name": target}))
+                 };
+                 if let Err(e) = r {
+-                    app.message = Some(("GridCraft".into(), crate::clean_error(&e)));
++                    app.message = Some(("Spreadsheets".into(), crate::clean_error(&e)));
+                 }
+                 app.grid.ensure_visible = true;
+             }
+diff --git a/crates/ui-egui/src/framework.rs b/crates/ui-egui/src/framework.rs
+index 3bcbf97..1213f2d 100644
+--- a/crates/ui-egui/src/framework.rs
++++ b/crates/ui-egui/src/framework.rs
+@@ -66,7 +66,7 @@ pub fn install_headless(ctx: &egui::Context) {
+ /// Who GridCraft is to the framework's dialogs (the update dialogs show its name and icon).
+ pub(crate) fn host() -> Arc<Host> {
+     Arc::new(
+-        Host::builder(AppInfo { id: "gridcraft", name: "GridCraft", version: env!("CARGO_PKG_VERSION") })
++        Host::builder(AppInfo { id: "gridcraft", name: "Spreadsheets", version: env!("CARGO_PKG_VERSION") })
+             .icon_png(include_bytes!("../../../assets/app-icon/hicolor/128x128/apps/ai.storyteller.gridcraft.png"))
+             .build(),
+     )
+diff --git a/crates/ui-egui/src/grid/interact.rs b/crates/ui-egui/src/grid/interact.rs
+index fdf3039..d7b8de0 100644
+--- a/crates/ui-egui/src/grid/interact.rs
++++ b/crates/ui-egui/src/grid/interact.rs
+@@ -623,7 +623,7 @@ fn handle_cell_double_click(app: &mut SheetApp, input: &InteractionInput<'_>, c:
+                 Ok(_) => return true,
+                 Err(e) if e == not_a_value_cell => {}
+                 Err(e) => {
+-                    app.message = Some(("GridCraft".into(), crate::clean_error(&e)));
++                    app.message = Some(("Spreadsheets".into(), crate::clean_error(&e)));
+                     return true;
+                 }
+             }
+@@ -859,7 +859,7 @@ fn handle_release(app: &mut SheetApp, input: &InteractionInput<'_>) {
+                     let mode = if mods.command { "alternate" } else { "series" };
+                     match app.run("edit.autoFill", json!({"source": src.a1(), "target": t.a1(), "mode": mode})) {
+                         Ok(_) => set_fill_tag(app, src, t),
+-                        Err(e) => app.message = Some(("GridCraft".into(), crate::clean_error(&e))),
++                        Err(e) => app.message = Some(("Spreadsheets".into(), crate::clean_error(&e))),
+                     }
+                 }
+             }
+@@ -875,7 +875,7 @@ fn handle_release(app: &mut SheetApp, input: &InteractionInput<'_>) {
+                 let src = sel.current();
+                 // Dropping on cells that hold data asks first, as in Excel.
+                 if to != src.start {
+-                    crate::macro_ui::call(app, "GridCraft", "range.move", json!({"range": src.a1(), "to": to.a1()}));
++                    crate::macro_ui::call(app, "Spreadsheets", "range.move", json!({"range": src.a1(), "to": to.a1()}));
+                 }
+             }
+             Drag::ResizeCol { col, to: Some(w), .. } => {
+@@ -912,7 +912,7 @@ fn handle_release(app: &mut SheetApp, input: &InteractionInput<'_>) {
+             }
+             Drag::MoveCols { source, before: Some(before) } => {
+                 if let Err(e) = app.run("sheet.moveColumns", json!({"cols": source.a1(), "before": before})) {
+-                    app.message = Some(("GridCraft".into(), crate::clean_error(&e)));
++                    app.message = Some(("Spreadsheets".into(), crate::clean_error(&e)));
+                 }
+             }
+             _ => {}
+@@ -932,7 +932,7 @@ fn format_painter_apply(app: &mut SheetApp) {
+         if let Some(dest) = dest
+             && let Err(e) = app.run("edit.formatPainter", json!({"apply": dest}))
+         {
+-            app.message = Some(("GridCraft".into(), crate::clean_error(&e)));
++            app.message = Some(("Spreadsheets".into(), crate::clean_error(&e)));
+         }
+     }
+ }
+diff --git a/crates/ui-egui/src/grid/menus.rs b/crates/ui-egui/src/grid/menus.rs
+index d832c2d..b501f62 100644
+--- a/crates/ui-egui/src/grid/menus.rs
++++ b/crates/ui-egui/src/grid/menus.rs
+@@ -360,14 +360,14 @@ pub(super) fn fill_options_tag(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo,
+     if let Some(mode) = chosen {
+         if let Err(e) = app.run("edit.undo", json!({})) {
+             app.grid.fill_tag = None;
+-            app.message = Some(("GridCraft".into(), crate::clean_error(&e)));
++            app.message = Some(("Spreadsheets".into(), crate::clean_error(&e)));
+             return;
+         }
+         match app.run("edit.autoFill", json!({"source": tag.src.a1(), "target": tag.target.a1(), "mode": mode})) {
+             Ok(_) => set_fill_tag(app, tag.src, tag.target),
+             Err(e) => {
+                 app.grid.fill_tag = None;
+-                app.message = Some(("GridCraft".into(), crate::clean_error(&e)));
++                app.message = Some(("Spreadsheets".into(), crate::clean_error(&e)));
+             }
+         }
+     }
+@@ -396,7 +396,7 @@ pub(super) fn fill_menu(app: &mut SheetApp, ui: &mut egui::Ui, was_open: bool) {
+                         let direction = if target.width() != src.width() { "rows" } else { "columns" };
+                         app.open_dialog("series", json!({"direction": direction}));
+                     } else if let Err(e) = app.run("edit.autoFill", json!({"source": src.a1(), "target": target.a1(), "mode": mode})) {
+-                        app.message = Some(("GridCraft".into(), crate::clean_error(&e)));
++                        app.message = Some(("Spreadsheets".into(), crate::clean_error(&e)));
+                     }
+                 }
+             }
+diff --git a/crates/ui-egui/src/i18n/cs.rs b/crates/ui-egui/src/i18n/cs.rs
+index 0de9839..8cf0118 100644
+--- a/crates/ui-egui/src/i18n/cs.rs
++++ b/crates/ui-egui/src/i18n/cs.rs
+@@ -287,7 +287,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Options" => "Možnosti",
+         "Account" => "Účet",
+         "Product Information" => "Informace o produktu",
+-        "About GridCraft" => "O aplikaci GridCraft",
++        "About Spreadsheets" => "O aplikaci Spreadsheets",
+         "Version" => "Verze",
+         "Platform" => "Platforma",
+         "Licence" => "Licence",
+@@ -389,7 +389,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Command\nPalette" => "Paleta\npříkazů",
+         "Agent\nControl" => "Řízení\nagenty",
+         "Action\nJournal" => "Deník\nakcí",
+-        "About\nGridCraft" => "O aplikaci\nGridCraft",
++        "About\nSpreadsheets" => "O aplikaci\nSpreadsheets",
+         "Share" => "Sdílet",
+         "Add Chart\nElement" => "Přidat prvek\ngrafu",
+         "Change\nChart Type" => "Změnit\ntyp grafu",
+@@ -513,7 +513,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Hide Sheet" => "Skrýt list",
+         "Hierarchy & more" => "Hierarchické a další grafy",
+         "Highlighter" => "Zvýrazňovač",
+-        "How agents drive GridCraft (MCP / control channel)" => "Jak agenti ovládají GridCraft (MCP / řídicí kanál)",
++        "How agents drive Spreadsheets (MCP / control channel)" => "Jak agenti ovládají Spreadsheets (MCP / řídicí kanál)",
+         "Import a text or CSV file" => "Importovat textový soubor nebo CSV",
+         "Insert\nSlicer" => "Vložit\nprůřez",
+         "Insert Function (⇧F3)" => "Vložit funkci (⇧F3)",
+@@ -633,8 +633,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Distinct Count" => "Počet různých",
+         "Summarize by Distinct Count" => "Shrnout podle počtu různých",
+         "A calculated field can't use Distinct Count." => "Počítané pole nemůže používat počet různých.",
+-        "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only GridCraft reads, so Excel's Refresh turns it into a plain count." => {
+-            "Tento sešit obsahuje kontingenční tabulku s hodnotovým polem „Počet různých“. V souboru .xlsx se ukládá jako obyčejný Počet spolu se značkou, kterou čte jen GridCraft, takže Aktualizovat v Excelu z něj udělá obyčejný počet."
++        "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only Spreadsheets reads, so Excel's Refresh turns it into a plain count." => {
++            "Tento sešit obsahuje kontingenční tabulku s hodnotovým polem „Počet různých“. V souboru .xlsx se ukládá jako obyčejný Počet spolu se značkou, kterou čte jen Spreadsheets, takže Aktualizovat v Excelu z něj udělá obyčejný počet."
+         }
+         "My list has headers" => "Data obsahují záhlaví",
+         "Sort by" => "Seřadit podle",
+diff --git a/crates/ui-egui/src/i18n/de.rs b/crates/ui-egui/src/i18n/de.rs
+index cf3fdbf..7b4d783 100644
+--- a/crates/ui-egui/src/i18n/de.rs
++++ b/crates/ui-egui/src/i18n/de.rs
+@@ -303,7 +303,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Options" => "Optionen",
+         "Account" => "Konto",
+         "Product Information" => "Produktinformationen",
+-        "About GridCraft" => "Info zu GridCraft",
++        "About Spreadsheets" => "Info zu Spreadsheets",
+         "Version" => "Version",
+         "Platform" => "Plattform",
+         "Licence" => "Lizenz",
+@@ -406,7 +406,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Command\nPalette" => "Befehls-\npalette",
+         "Agent\nControl" => "Agenten-\nsteuerung",
+         "Action\nJournal" => "Aktions-\nprotokoll",
+-        "About\nGridCraft" => "Über\nGridCraft",
++        "About\nSpreadsheets" => "Über\nSpreadsheets",
+         "Share" => "Teilen",
+         "Add Chart\nElement" => "Diagrammelement\nhinzufügen",
+         "Change\nChart Type" => "Diagrammtyp\nändern",
+@@ -526,8 +526,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Show" => "Anzeigen",
+         "Collapse dialog" => "Dialogfeld reduzieren",
+         "Expand dialog" => "Dialogfeld erweitern",
+-        "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only GridCraft reads, so Excel's Refresh turns it into a plain count." => {
+-            "Diese Arbeitsmappe enthält eine PivotTable mit einem Wertfeld „Distinkte Anzahl“. In der .xlsx-Datei wird sie als normale Anzahl mit einer Markierung gespeichert, die nur GridCraft liest; Aktualisieren in Excel macht daraus eine normale Anzahl."
++        "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only Spreadsheets reads, so Excel's Refresh turns it into a plain count." => {
++            "Diese Arbeitsmappe enthält eine PivotTable mit einem Wertfeld „Distinkte Anzahl“. In der .xlsx-Datei wird sie als normale Anzahl mit einer Markierung gespeichert, die nur Spreadsheets liest; Aktualisieren in Excel macht daraus eine normale Anzahl."
+         }
+         "Distinct Count" => "Distinkte Anzahl",
+         "Summarize by Distinct Count" => "Nach Distinkter Anzahl zusammenfassen",
+diff --git a/crates/ui-egui/src/i18n/el.rs b/crates/ui-egui/src/i18n/el.rs
+index 6f5e09d..e39bf49 100644
+--- a/crates/ui-egui/src/i18n/el.rs
++++ b/crates/ui-egui/src/i18n/el.rs
+@@ -352,7 +352,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Command\nPalette" => "Παλέτα\nεντολών",
+         "Agent\nControl" => "Έλεγχος\nπρακτόρων",
+         "Action\nJournal" => "Ιστορικό\nενεργειών",
+-        "About\nGridCraft" => "Πληροφορίες για\nτο GridCraft",
++        "About\nSpreadsheets" => "Πληροφορίες για\nτο Spreadsheets",
+         "Share" => "Κοινή χρήση",
+         "Add Chart\nElement" => "Προσθήκη στοιχείου\nγραφήματος",
+         "Change\nChart Type" => "Αλλαγή τύπου\nγραφήματος",
+@@ -501,7 +501,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Hide Sheet" => "Απόκρυψη φύλλου",
+         "Hierarchy & more" => "Ιεραρχία και άλλα",
+         "Highlighter" => "Εργαλείο επισήμανσης",
+-        "How agents drive GridCraft (MCP / control channel)" => "Πώς οι πράκτορες χειρίζονται το GridCraft (MCP / κανάλι ελέγχου)",
++        "How agents drive Spreadsheets (MCP / control channel)" => "Πώς οι πράκτορες χειρίζονται το Spreadsheets (MCP / κανάλι ελέγχου)",
+         "Import a text or CSV file" => "Εισαγωγή αρχείου κειμένου ή CSV",
+         "Insert\nSlicer" => "Εισαγωγή\nαναλυτή",
+         "Insert Function (⇧F3)" => "Εισαγωγή συνάρτησης (⇧F3)",
+@@ -612,7 +612,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Conditional Formatting Rules Manager" => "Διαχείριση κανόνων μορφοποίησης υπό όρους",
+         "Search Commands" => "Αναζήτηση εντολών",
+         "Agent Control" => "Έλεγχος πρακτόρων",
+-        "About GridCraft" => "Πληροφορίες για το GridCraft",
++        "About Spreadsheets" => "Πληροφορίες για το Spreadsheets",
+         "Insert Chart" => "Εισαγωγή γραφήματος",
+         "Select Data Source" => "Επιλογή προέλευσης δεδομένων",
+         "Action Journal" => "Ιστορικό ενεργειών",
+@@ -812,7 +812,6 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Contributors" => "Συντελεστές",
+         "Models" => "Μοντέλα",
+         "Version {version}" => "Έκδοση {version}",
+-        "Join the ArtCraft Discord" => "Συμμετοχή στον διακομιστή Discord του ArtCraft",
+         "This workbook has no scripts or macros." => "Αυτό το βιβλίο εργασίας δεν έχει δέσμες ενεργειών ή μακροεντολές.",
+         "(unnamed)" => "(χωρίς όνομα)",
+         "— VBA project (preserved, not run)" => "— Έργο VBA (διατηρείται, δεν εκτελείται)",
+@@ -1040,8 +1039,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Expand dialog" => "Ανάπτυξη παραθύρου διαλόγου",
+         "Distinct Count" => "Πλήθος διακριτών",
+         "A calculated field can't use Distinct Count." => "Ένα υπολογιζόμενο πεδίο δεν μπορεί να χρησιμοποιήσει πλήθος διακριτών.",
+-        "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only GridCraft reads, so Excel's Refresh turns it into a plain count." => {
+-            "Αυτό το βιβλίο εργασίας έχει μια συγκεντρωτική λίστα με πεδίο τιμών «Πλήθος διακριτών». Στο αρχείο .xlsx αποθηκεύεται ως απλό Πλήθος μαζί με έναν δείκτη που διαβάζει μόνο το GridCraft, οπότε η Ανανέωση στο Excel το μετατρέπει σε απλό πλήθος."
++        "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only Spreadsheets reads, so Excel's Refresh turns it into a plain count." => {
++            "Αυτό το βιβλίο εργασίας έχει μια συγκεντρωτική λίστα με πεδίο τιμών «Πλήθος διακριτών». Στο αρχείο .xlsx αποθηκεύεται ως απλό Πλήθος μαζί με έναν δείκτη που διαβάζει μόνο το Spreadsheets, οπότε η Ανανέωση στο Excel το μετατρέπει σε απλό πλήθος."
+         }
+         "Numerical Count" => "Αριθμητικό πλήθος",
+         "Minimum" => "Ελάχιστο",
+diff --git a/crates/ui-egui/src/i18n/es.rs b/crates/ui-egui/src/i18n/es.rs
+index 5ce8fad..965446b 100644
+--- a/crates/ui-egui/src/i18n/es.rs
++++ b/crates/ui-egui/src/i18n/es.rs
+@@ -292,7 +292,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Options" => "Opciones",
+         "Account" => "Cuenta",
+         "Product Information" => "Información del producto",
+-        "About GridCraft" => "Acerca de GridCraft",
++        "About Spreadsheets" => "Acerca de Spreadsheets",
+         "Version" => "Versión",
+         "Platform" => "Plataforma",
+         "Licence" => "Licencia",
+@@ -393,7 +393,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Command\nPalette" => "Paleta de\ncomandos",
+         "Agent\nControl" => "Control\ndel agente",
+         "Action\nJournal" => "Registro\nde acciones",
+-        "About\nGridCraft" => "Acerca de\nGridCraft",
++        "About\nSpreadsheets" => "Acerca de\nSpreadsheets",
+         "Share" => "Compartir",
+         "Add Chart\nElement" => "Agregar elemento\nde gráfico",
+         "Change\nChart Type" => "Cambiar tipo\nde gráfico",
+@@ -533,8 +533,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Show" => "Mostrar",
+         "Collapse dialog" => "Contraer diálogo",
+         "Expand dialog" => "Expandir diálogo",
+-        "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only GridCraft reads, so Excel's Refresh turns it into a plain count." => {
+-            "Este libro tiene una tabla dinámica con un campo de valor «Recuento distinto». En el archivo .xlsx se guarda como un Recuento normal con una marca que solo lee GridCraft; Actualizar en Excel lo convierte en un recuento normal."
++        "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only Spreadsheets reads, so Excel's Refresh turns it into a plain count." => {
++            "Este libro tiene una tabla dinámica con un campo de valor «Recuento distinto». En el archivo .xlsx se guarda como un Recuento normal con una marca que solo lee Spreadsheets; Actualizar en Excel lo convierte en un recuento normal."
+         }
+         "Distinct Count" => "Recuento distinto",
+         "A calculated field can't use Distinct Count." => "Un campo calculado no puede usar «Recuento distinto».",
+diff --git a/crates/ui-egui/src/i18n/fr.rs b/crates/ui-egui/src/i18n/fr.rs
+index 4738343..dc8158f 100644
+--- a/crates/ui-egui/src/i18n/fr.rs
++++ b/crates/ui-egui/src/i18n/fr.rs
+@@ -266,7 +266,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Command\nPalette" => "Palette de\ncommandes",
+         "Agent\nControl" => "Contrôle de\nl'agent",
+         "Action\nJournal" => "Journal des\nactions",
+-        "About\nGridCraft" => "À propos de\nGridCraft",
++        "About\nSpreadsheets" => "À propos de\nSpreadsheets",
+         "Share" => "Partager",
+         "Add Chart\nElement" => "Ajouter un élément\nde graphique",
+         "Change\nChart Type" => "Modifier le type\nde graphique",
+@@ -381,7 +381,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Options" => "Options",
+         "Account" => "Compte",
+         "Product Information" => "Informations sur le produit",
+-        "About GridCraft" => "À propos de GridCraft",
++        "About Spreadsheets" => "À propos de Spreadsheets",
+         "Version" => "Version",
+         "Platform" => "Plateforme",
+         "Licence" => "Licence",
+@@ -492,8 +492,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Show" => "Afficher",
+         "Collapse dialog" => "Réduire la boîte de dialogue",
+         "Expand dialog" => "Développer la boîte de dialogue",
+-        "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only GridCraft reads, so Excel's Refresh turns it into a plain count." => {
+-            "Ce classeur contient un tableau croisé dynamique avec un champ de valeur « Nombre distinct ». Dans le fichier .xlsx, il est enregistré comme un simple Nombre, avec un marqueur que seul GridCraft lit ; Actualiser dans Excel le transforme en simple nombre."
++        "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only Spreadsheets reads, so Excel's Refresh turns it into a plain count." => {
++            "Ce classeur contient un tableau croisé dynamique avec un champ de valeur « Nombre distinct ». Dans le fichier .xlsx, il est enregistré comme un simple Nombre, avec un marqueur que seul Spreadsheets lit ; Actualiser dans Excel le transforme en simple nombre."
+         }
+         "Distinct Count" => "Nombre distinct",
+         "Summarize by Distinct Count" => "Synthétiser par nombre distinct",
+diff --git a/crates/ui-egui/src/i18n/it.rs b/crates/ui-egui/src/i18n/it.rs
+index 41127f0..e701314 100644
+--- a/crates/ui-egui/src/i18n/it.rs
++++ b/crates/ui-egui/src/i18n/it.rs
+@@ -250,7 +250,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Command\nPalette" => "Riquadro\ncomandi",
+         "Agent\nControl" => "Controllo\nagenti",
+         "Action\nJournal" => "Registro\nazioni",
+-        "About\nGridCraft" => "Informazioni su\nGridCraft",
++        "About\nSpreadsheets" => "Informazioni su\nSpreadsheets",
+         "Share" => "Condividi",
+         "Add Chart\nElement" => "Aggiungi\nelemento grafico",
+         "Change\nChart Type" => "Cambia tipo\ndi grafico",
+@@ -491,7 +491,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Conditional Formatting Rules Manager" => "Gestione regole di formattazione condizionale",
+         "Search Commands" => "Cerca comandi",
+         "Agent Control" => "Controllo agenti",
+-        "About GridCraft" => "Informazioni su GridCraft",
++        "About Spreadsheets" => "Informazioni su Spreadsheets",
+         "Insert Chart" => "Inserisci grafico",
+         "Select Data Source" => "Seleziona origine dati",
+         "Action Journal" => "Registro azioni",
+@@ -692,14 +692,13 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Description (optional):" => "Descrizione (facoltativa):",
+         "Fits inside the selected cell and moves with its content." => "Si adatta alla cella selezionata e si sposta insieme al suo contenuto.",
+         "Choose a PNG or JPEG no larger than 16 MB." => "Scegli un file PNG o JPEG di dimensioni non superiori a 16 MB.",
+-        "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only GridCraft reads, so Excel's Refresh turns it into a plain count." => {
+-            "Questa cartella di lavoro contiene una tabella pivot con un campo valore «Conteggio distinto». Nel file .xlsx è salvato come Conteggio normale con un indicatore che legge solo GridCraft; Aggiorna in Excel lo trasforma in un conteggio normale."
++        "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only Spreadsheets reads, so Excel's Refresh turns it into a plain count." => {
++            "Questa cartella di lavoro contiene una tabella pivot con un campo valore «Conteggio distinto». Nel file .xlsx è salvato come Conteggio normale con un indicatore che legge solo Spreadsheets; Aggiorna in Excel lo trasforma in un conteggio normale."
+         }
+         "About" => "Informazioni",
+         "Contributors" => "Collaboratori",
+         "Models" => "Modelli",
+         "Version {version}" => "Versione {version}",
+-        "Join the ArtCraft Discord" => "Unisciti al Discord di ArtCraft",
+         "This workbook has no scripts or macros." => "Questa cartella di lavoro non contiene script o macro.",
+         "(unnamed)" => "(senza nome)",
+         "— VBA project (preserved, not run)" => "— Progetto VBA (conservato, non eseguito)",
+@@ -939,7 +938,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Hide Sheet" => "Nascondi foglio",
+         "Hierarchy & more" => "Gerarchia e altro",
+         "Highlighter" => "Evidenziatore",
+-        "How agents drive GridCraft (MCP / control channel)" => "Come gli agenti controllano GridCraft (MCP / canale di controllo)",
++        "How agents drive Spreadsheets (MCP / control channel)" => "Come gli agenti controllano Spreadsheets (MCP / canale di controllo)",
+         "Import a text or CSV file" => "Importa un file di testo o CSV",
+         "Insert Function" => "Inserisci funzione",
+         "Insert Function (⇧F3)" => "Inserisci funzione (⇧F3)",
+diff --git a/crates/ui-egui/src/i18n/ja.rs b/crates/ui-egui/src/i18n/ja.rs
+index 64c7570..f8ba9d7 100644
+--- a/crates/ui-egui/src/i18n/ja.rs
++++ b/crates/ui-egui/src/i18n/ja.rs
+@@ -257,7 +257,7 @@ pub(super) const CORE: &[(&str, &str)] = &[
+     ("Command\nPalette", "コマンド パレット"),
+     ("Agent\nControl", "エージェント制御"),
+     ("Action\nJournal", "操作ジャーナル"),
+-    ("About\nGridCraft", "GridCraft について"),
++    ("About\nSpreadsheets", "Spreadsheets について"),
+     ("Share", "共有"),
+     ("Add Chart\nElement", "グラフ要素を追加"),
+     ("Change\nChart Type", "グラフの種類の変更"),
+@@ -508,7 +508,7 @@ pub(super) const DIALOGS: &[(&str, &str)] = &[
+     ("Conditional Formatting Rules Manager", "条件付き書式ルールの管理"),
+     ("Search Commands", "コマンドの検索"),
+     ("Agent Control", "エージェント制御"),
+-    ("About GridCraft", "GridCraft について"),
++    ("About Spreadsheets", "Spreadsheets について"),
+     ("Insert Chart", "グラフの挿入"),
+     ("Select Data Source", "データ ソースの選択"),
+     ("Action Journal", "操作ジャーナル"),
+@@ -709,8 +709,8 @@ pub(super) const DIALOGS: &[(&str, &str)] = &[
+     ("Fits inside the selected cell and moves with its content.", "選択したセル内に収まり、内容と一緒に移動します。"),
+     ("Choose a PNG or JPEG no larger than 16 MB.", "16 MB 以下の PNG または JPEG を選択してください。"),
+     (
+-        "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only GridCraft reads, so Excel's Refresh turns it into a plain count.",
+-        "このブックには、値フィールドが「重複を除いた個数」のピボットテーブルがあります。.xlsx ファイルでは通常の個数と GridCraft だけが読み取るマーカーとして保存されるため、Excel で更新すると通常の個数に戻ります。",
++        "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only Spreadsheets reads, so Excel's Refresh turns it into a plain count.",
++        "このブックには、値フィールドが「重複を除いた個数」のピボットテーブルがあります。.xlsx ファイルでは通常の個数と Spreadsheets だけが読み取るマーカーとして保存されるため、Excel で更新すると通常の個数に戻ります。",
+     ),
+     ("Distinct Count", "重複を除いた個数"),
+     ("Summarize by Distinct Count", "重複を除いた個数で集計"),
+@@ -719,7 +719,6 @@ pub(super) const DIALOGS: &[(&str, &str)] = &[
+     ("Contributors", "貢献者"),
+     ("Models", "モデル"),
+     ("Version {version}", "バージョン {version}"),
+-    ("Join the ArtCraft Discord", "ArtCraft Discord に参加"),
+     ("This workbook has no scripts or macros.", "このブックにはスクリプトもマクロもありません。"),
+     ("(unnamed)", "(名前なし)"),
+     ("— VBA project (preserved, not run)", "— VBA プロジェクト (保持されますが、実行されません)"),
+@@ -960,7 +959,7 @@ pub(super) const DIALOGS: &[(&str, &str)] = &[
+     ("Hide Sheet", "シートの非表示"),
+     ("Hierarchy & more", "階層とその他"),
+     ("Highlighter", "蛍光ペン"),
+-    ("How agents drive GridCraft (MCP / control channel)", "エージェントによる GridCraft の操作 (MCP / 制御チャネル)"),
++    ("How agents drive Spreadsheets (MCP / control channel)", "エージェントによる Spreadsheets の操作 (MCP / 制御チャネル)"),
+     ("Import a text or CSV file", "テキストまたは CSV ファイルのインポート"),
+     ("Insert Function", "関数の挿入"),
+     ("Insert Function (⇧F3)", "関数の挿入 (⇧F3)"),
+diff --git a/crates/ui-egui/src/i18n/ko.rs b/crates/ui-egui/src/i18n/ko.rs
+index 9490134..c00ea9b 100644
+--- a/crates/ui-egui/src/i18n/ko.rs
++++ b/crates/ui-egui/src/i18n/ko.rs
+@@ -251,7 +251,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Command\nPalette" => "명령\n팔레트",
+         "Agent\nControl" => "에이전트\n제어",
+         "Action\nJournal" => "작업\n기록",
+-        "About\nGridCraft" => "GridCraft\n정보",
++        "About\nSpreadsheets" => "Spreadsheets\n정보",
+         "Share" => "공유",
+         "Add Chart\nElement" => "차트\n요소 추가",
+         "Change\nChart Type" => "차트 종류\n변경",
+@@ -381,7 +381,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Options" => "옵션",
+         "Account" => "계정",
+         "Product Information" => "제품 정보",
+-        "About GridCraft" => "GridCraft 정보",
++        "About Spreadsheets" => "Spreadsheets 정보",
+         "Version" => "버전",
+         "Platform" => "플랫폼",
+         "Licence" => "라이선스",
+@@ -499,8 +499,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Distinct Count" => "고유 개수",
+         "Summarize by Distinct Count" => "고유 개수로 요약",
+         "A calculated field can't use Distinct Count." => "계산 필드에는 고유 개수를 사용할 수 없습니다.",
+-        "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only GridCraft reads, so Excel's Refresh turns it into a plain count." => {
+-            "이 통합 문서에는 값 필드가 '고유 개수'인 피벗 테이블이 있습니다. .xlsx 파일에는 일반 개수와 GridCraft만 읽는 표식으로 저장되므로, Excel에서 새로 고치면 일반 개수로 바뀝니다."
++        "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only Spreadsheets reads, so Excel's Refresh turns it into a plain count." => {
++            "이 통합 문서에는 값 필드가 '고유 개수'인 피벗 테이블이 있습니다. .xlsx 파일에는 일반 개수와 Spreadsheets만 읽는 표식으로 저장되므로, Excel에서 새로 고치면 일반 개수로 바뀝니다."
+         }
+         "My list has headers" => "내 데이터에 머리글 표시",
+         "Sort by" => "정렬 기준",
+diff --git a/crates/ui-egui/src/i18n/nl.rs b/crates/ui-egui/src/i18n/nl.rs
+index 3840267..7da9ab0 100644
+--- a/crates/ui-egui/src/i18n/nl.rs
++++ b/crates/ui-egui/src/i18n/nl.rs
+@@ -257,7 +257,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Command\nPalette" => "Opdracht-\npalet",
+         "Agent\nControl" => "Agent-\nbesturing",
+         "Action\nJournal" => "Actie-\nlogboek",
+-        "About\nGridCraft" => "Over\nGridCraft",
++        "About\nSpreadsheets" => "Over\nSpreadsheets",
+         "Share" => "Delen",
+         "Add Chart\nElement" => "Grafiekelement\ntoevoegen",
+         "Change\nChart Type" => "Ander\ngrafiektype",
+@@ -486,7 +486,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Hide Sheet" => "Blad verbergen",
+         "Hierarchy & more" => "Hiërarchie en meer",
+         "Highlighter" => "Markeerstift",
+-        "How agents drive GridCraft (MCP / control channel)" => "Hoe agents GridCraft besturen (MCP / besturingskanaal)",
++        "How agents drive Spreadsheets (MCP / control channel)" => "Hoe agents Spreadsheets besturen (MCP / besturingskanaal)",
+         "Import a text or CSV file" => "Een tekst- of CSV-bestand importeren",
+         "Insert\nSlicer" => "Gegevensfilter\ninvoegen",
+         "Insert Function (⇧F3)" => "Functie invoegen (⇧F3)",
+@@ -567,8 +567,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Show" => "Weergeven",
+         "Collapse dialog" => "Dialoogvenster samenvouwen",
+         "Expand dialog" => "Dialoogvenster uitvouwen",
+-        "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only GridCraft reads, so Excel's Refresh turns it into a plain count." => {
+-            "Deze werkmap bevat een draaitabel met een waardeveld ‘Uniek aantal’. In het .xlsx-bestand wordt het opgeslagen als een gewoon Aantal met een markering die alleen GridCraft leest; Vernieuwen in Excel maakt er een gewoon aantal van."
++        "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only Spreadsheets reads, so Excel's Refresh turns it into a plain count." => {
++            "Deze werkmap bevat een draaitabel met een waardeveld ‘Uniek aantal’. In het .xlsx-bestand wordt het opgeslagen als een gewoon Aantal met een markering die alleen Spreadsheets leest; Vernieuwen in Excel maakt er een gewoon aantal van."
+         }
+         "Distinct Count" => "Uniek aantal",
+         "Summarize by Distinct Count" => "Samenvatten op Uniek aantal",
+diff --git a/crates/ui-egui/src/i18n/pl.rs b/crates/ui-egui/src/i18n/pl.rs
+index 982e976..d3eb592 100644
+--- a/crates/ui-egui/src/i18n/pl.rs
++++ b/crates/ui-egui/src/i18n/pl.rs
+@@ -244,7 +244,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Command\nPalette" => "Paleta\npoleceń",
+         "Agent\nControl" => "Sterowanie\nagentem",
+         "Action\nJournal" => "Dziennik\nakcji",
+-        "About\nGridCraft" => "O programie\nGridCraft",
++        "About\nSpreadsheets" => "O programie\nSpreadsheets",
+         "Share" => "Udostępnij",
+         "Add Chart\nElement" => "Dodaj element\nwykresu",
+         "Change\nChart Type" => "Zmień\ntyp wykresu",
+@@ -482,7 +482,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Conditional Formatting Rules Manager" => "Menedżer reguł formatowania warunkowego",
+         "Search Commands" => "Wyszukaj polecenia",
+         "Agent Control" => "Sterowanie agentem",
+-        "About GridCraft" => "O programie GridCraft",
++        "About Spreadsheets" => "O programie Spreadsheets",
+         "Insert Chart" => "Wstawianie wykresu",
+         "Select Data Source" => "Wybieranie źródła danych",
+         "Action Journal" => "Dziennik akcji",
+@@ -687,7 +687,6 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Contributors" => "Współtwórcy",
+         "Models" => "Modele",
+         "Version {version}" => "Wersja {version}",
+-        "Join the ArtCraft Discord" => "Dołącz do Discorda ArtCraft",
+         "This workbook has no scripts or macros." => "Ten skoroszyt nie zawiera skryptów ani makr.",
+         "(unnamed)" => "(bez nazwy)",
+         "— VBA project (preserved, not run)" => "- projekt VBA (zachowany, nieuruchamiany)",
+@@ -927,7 +926,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Hide Sheet" => "Ukryj arkusz",
+         "Hierarchy & more" => "Hierarchiczne i inne",
+         "Highlighter" => "Zakreślacz",
+-        "How agents drive GridCraft (MCP / control channel)" => "Jak agenci sterują programem GridCraft (MCP / kanał sterowania)",
++        "How agents drive Spreadsheets (MCP / control channel)" => "Jak agenci sterują programem Spreadsheets (MCP / kanał sterowania)",
+         "Import a text or CSV file" => "Importuj plik tekstowy lub CSV",
+         "Insert Function" => "Wstaw funkcję",
+         "Insert Function (⇧F3)" => "Wstaw funkcję (⇧F3)",
+@@ -1034,8 +1033,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Expand dialog" => "Rozwiń okno dialogowe",
+         "Distinct Count" => "Licznik unikatowych",
+         "A calculated field can't use Distinct Count." => "Pole obliczeniowe nie może używać licznika unikatowych.",
+-        "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only GridCraft reads, so Excel's Refresh turns it into a plain count." => {
+-            "Ten skoroszyt zawiera tabelę przestawną z polem wartości „Licznik unikatowych”. W pliku .xlsx jest ona zapisana jako zwykły Licznik wraz ze znacznikiem, który odczytuje tylko GridCraft, więc Odśwież w programie Excel zamienia ją w zwykły licznik."
++        "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only Spreadsheets reads, so Excel's Refresh turns it into a plain count." => {
++            "Ten skoroszyt zawiera tabelę przestawną z polem wartości „Licznik unikatowych”. W pliku .xlsx jest ona zapisana jako zwykły Licznik wraz ze znacznikiem, który odczytuje tylko Spreadsheets, więc Odśwież w programie Excel zamienia ją w zwykły licznik."
+         }
+         "Numerical Count" => "Liczba wartości liczbowych",
+         "Minimum" => "Minimum",
+diff --git a/crates/ui-egui/src/i18n/pt.rs b/crates/ui-egui/src/i18n/pt.rs
+index ff54207..b13c77d 100644
+--- a/crates/ui-egui/src/i18n/pt.rs
++++ b/crates/ui-egui/src/i18n/pt.rs
+@@ -251,7 +251,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Command\nPalette" => "Paleta de\nComandos",
+         "Agent\nControl" => "Controle\ndo Agente",
+         "Action\nJournal" => "Registro\nde Ações",
+-        "About\nGridCraft" => "Sobre o\nGridCraft",
++        "About\nSpreadsheets" => "Sobre o\nSpreadsheets",
+         "Share" => "Compartilhar",
+         "Add Chart\nElement" => "Adicionar\nElemento de Gráfico",
+         "Change\nChart Type" => "Alterar\nTipo de Gráfico",
+@@ -518,7 +518,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Conditional Formatting Rules Manager" => "Gerenciador de Regras de Formatação Condicional",
+         "Search Commands" => "Pesquisar Comandos",
+         "Agent Control" => "Controle por Agentes",
+-        "About GridCraft" => "Sobre o GridCraft",
++        "About Spreadsheets" => "Sobre o Spreadsheets",
+         "Insert Chart" => "Inserir Gráfico",
+         "Select Data Source" => "Selecionar Fonte de Dados",
+         "Action Journal" => "Registro de Ações",
+@@ -719,14 +719,13 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Description (optional):" => "Descrição (opcional):",
+         "Fits inside the selected cell and moves with its content." => "Ajusta-se dentro da célula selecionada e move-se com o conteúdo dela.",
+         "Choose a PNG or JPEG no larger than 16 MB." => "Escolha um PNG ou JPEG de no máximo 16 MB.",
+-        "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only GridCraft reads, so Excel's Refresh turns it into a plain count." => {
+-            "Esta pasta de trabalho tem uma tabela dinâmica com um campo de valor «Contagem distinta». No arquivo .xlsx ela é salva como uma Contagem comum, com um marcador que só o GridCraft lê; Atualizar no Excel a transforma em contagem comum."
++        "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only Spreadsheets reads, so Excel's Refresh turns it into a plain count." => {
++            "Esta pasta de trabalho tem uma tabela dinâmica com um campo de valor «Contagem distinta». No arquivo .xlsx ela é salva como uma Contagem comum, com um marcador que só o Spreadsheets lê; Atualizar no Excel a transforma em contagem comum."
+         }
+         "About" => "Sobre",
+         "Contributors" => "Colaboradores",
+         "Models" => "Modelos",
+         "Version {version}" => "Versão {version}",
+-        "Join the ArtCraft Discord" => "Participe do Discord da ArtCraft",
+         "This workbook has no scripts or macros." => "Esta pasta de trabalho não tem scripts nem macros.",
+         "(unnamed)" => "(sem nome)",
+         "— VBA project (preserved, not run)" => "— Projeto VBA (preservado, não executado)",
+@@ -966,7 +965,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Hide Sheet" => "Ocultar Planilha",
+         "Hierarchy & more" => "Hierarquia e mais",
+         "Highlighter" => "Marca-texto",
+-        "How agents drive GridCraft (MCP / control channel)" => "Como os agentes controlam o GridCraft (MCP / canal de controle)",
++        "How agents drive Spreadsheets (MCP / control channel)" => "Como os agentes controlam o Spreadsheets (MCP / canal de controle)",
+         "Import a text or CSV file" => "Importar um arquivo de texto ou CSV",
+         "Insert Function" => "Inserir Função",
+         "Insert Function (⇧F3)" => "Inserir Função (⇧F3)",
+diff --git a/crates/ui-egui/src/i18n/ro.rs b/crates/ui-egui/src/i18n/ro.rs
+index 70e2fd0..72661a3 100644
+--- a/crates/ui-egui/src/i18n/ro.rs
++++ b/crates/ui-egui/src/i18n/ro.rs
+@@ -251,7 +251,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Command\nPalette" => "Paleta de\ncomenzi",
+         "Agent\nControl" => "Control prin\nagenți",
+         "Action\nJournal" => "Jurnal de\nacțiuni",
+-        "About\nGridCraft" => "Despre\nGridCraft",
++        "About\nSpreadsheets" => "Despre\nSpreadsheets",
+         "Share" => "Partajare",
+         "Add Chart\nElement" => "Adăugare element\nde diagramă",
+         "Change\nChart Type" => "Schimbare\ntip diagramă",
+@@ -488,7 +488,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Conditional Formatting Rules Manager" => "Manager de reguli de formatare condiționată",
+         "Search Commands" => "Căutare comenzi",
+         "Agent Control" => "Control prin agenți",
+-        "About GridCraft" => "Despre GridCraft",
++        "About Spreadsheets" => "Despre Spreadsheets",
+         "Insert Chart" => "Inserare diagramă",
+         "Select Data Source" => "Selectare sursă de date",
+         "Action Journal" => "Jurnal de acțiuni",
+@@ -693,7 +693,6 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Contributors" => "Contribuitori",
+         "Models" => "Modele",
+         "Version {version}" => "Versiunea {version}",
+-        "Join the ArtCraft Discord" => "Intrați pe Discord-ul ArtCraft",
+         "This workbook has no scripts or macros." => "Acest registru nu are scripturi sau macrocomenzi.",
+         "(unnamed)" => "(fără nume)",
+         "— VBA project (preserved, not run)" => "— proiect VBA (păstrat, nu se rulează)",
+@@ -933,7 +932,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Hide Sheet" => "Ascundere foaie",
+         "Hierarchy & more" => "Ierarhie și altele",
+         "Highlighter" => "Marker",
+-        "How agents drive GridCraft (MCP / control channel)" => "Cum controlează agenții GridCraft (MCP / canal de control)",
++        "How agents drive Spreadsheets (MCP / control channel)" => "Cum controlează agenții Spreadsheets (MCP / canal de control)",
+         "Import a text or CSV file" => "Importă un fișier text sau CSV",
+         "Insert Function" => "Inserare funcție",
+         "Insert Function (⇧F3)" => "Inserare funcție (⇧F3)",
+@@ -1096,8 +1095,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Expand dialog" => "Extindere casetă de dialog",
+         "Distinct Count" => "Numărare distinctă",
+         "A calculated field can't use Distinct Count." => "Un câmp calculat nu poate folosi numărarea distinctă.",
+-        "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only GridCraft reads, so Excel's Refresh turns it into a plain count." => {
+-            "Acest registru de lucru conține un tabel pivot cu un câmp de valori „Numărare distinctă”. În fișierul .xlsx este salvat ca o Numărare simplă, împreună cu un marcaj pe care îl citește doar GridCraft, așa că Reîmprospătare în Excel îl transformă într-o numărare simplă."
++        "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only Spreadsheets reads, so Excel's Refresh turns it into a plain count." => {
++            "Acest registru de lucru conține un tabel pivot cu un câmp de valori „Numărare distinctă”. În fișierul .xlsx este salvat ca o Numărare simplă, împreună cu un marcaj pe care îl citește doar Spreadsheets, așa că Reîmprospătare în Excel îl transformă într-o numărare simplă."
+         }
+         "Numerical Count" => "Numărare numerică",
+         "Minimum" => "Minim",
+diff --git a/crates/ui-egui/src/i18n/ru.rs b/crates/ui-egui/src/i18n/ru.rs
+index 0862e9a..0f02343 100644
+--- a/crates/ui-egui/src/i18n/ru.rs
++++ b/crates/ui-egui/src/i18n/ru.rs
+@@ -253,7 +253,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Command\nPalette" => "Палитра\nкоманд",
+         "Agent\nControl" => "Управление\nагентом",
+         "Action\nJournal" => "Журнал\nдействий",
+-        "About\nGridCraft" => "О\nGridCraft",
++        "About\nSpreadsheets" => "О\nSpreadsheets",
+         "Share" => "Поделиться",
+         "Add Chart\nElement" => "Добавить элемент\nдиаграммы",
+         "Change\nChart Type" => "Изменить тип\nдиаграммы",
+@@ -380,7 +380,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Options" => "Параметры",
+         "Account" => "Учетная запись",
+         "Product Information" => "Сведения о продукте",
+-        "About GridCraft" => "О программе GridCraft",
++        "About Spreadsheets" => "О программе Spreadsheets",
+         "Version" => "Версия",
+         "Platform" => "Платформа",
+         "Licence" => "Лицензия",
+@@ -476,9 +476,6 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "+ Add Level" => "+ Добавить уровень",
+         "100% Stacked Bar" => "Нормированная линейчатая",
+         "100% Stacked Column" => "Нормированная гистограмма",
+-        "A clean-room, open-source, Rust-native spreadsheet. Part of ArtCraft." => {
+-            "Электронные таблицы с открытым исходным кодом, написанные с нуля на Rust. Часть ArtCraft."
+-        }
+         "About" => "О программе",
+         "Accessibility" => "Доступность",
+         "Action" => "Действие",
+@@ -506,8 +503,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Any value" => "Любое значение",
+         "Area" => "С областями",
+         "At each change in (column letter):" => "При каждом изменении в (буква столбца):",
+-        "Automation in this workbook. GridCraft runs its own scripts; a file's VBA project is preserved but not executed." => {
+-            "Автоматизация в этой книге. GridCraft выполняет собственные сценарии; проект VBA из файла сохраняется, но не выполняется."
++        "Automation in this workbook. Spreadsheets runs its own scripts; a file's VBA project is preserved but not executed." => {
++            "Автоматизация в этой книге. Spreadsheets выполняет собственные сценарии; проект VBA из файла сохраняется, но не выполняется."
+         }
+         "Background Color:" => "Цвет фона:",
+         "Before sheet (position, 0 = first):" => "Перед листом (позиция, 0 = первый):",
+@@ -659,8 +656,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Goal Seek" => "Подбор параметра",
+         "Gradebook" => "Журнал оценок",
+         "Green Fill with Dark Green Text" => "Зелёная заливка и тёмно-зелёный текст",
+-        "GridCraft is fully drivable by agents. Every menu item, button and gesture is a command:" => {
+-            "GridCraft полностью управляется агентами. Каждый пункт меню, кнопка и жест — это команда:"
++        "Spreadsheets is fully drivable by agents. Every menu item, button and gesture is a command:" => {
++            "Spreadsheets полностью управляется агентами. Каждый пункт меню, кнопка и жест — это команда:"
+         }
+         "Grouped By:" => "Группировать по:",
+         "Growth" => "Рост",
+@@ -677,7 +674,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Horizontal (Category) Axis Labels:" => "Подписи горизонтальной оси (категории):",
+         "Horizontal axis title:" => "Название горизонтальной оси:",
+         "Household Budget" => "Семейный бюджет",
+-        "How agents drive GridCraft (MCP / control channel)" => "Как агенты управляют GridCraft (MCP / канал управления)",
++        "How agents drive Spreadsheets (MCP / control channel)" => "Как агенты управляют Spreadsheets (MCP / канал управления)",
+         "Hypothesized Mean Difference:" => "Предполагаемая разность средних:",
+         "Ignore Once" => "Пропустить один раз",
+         "Ignore blank" => "Игнорировать пустые ячейки",
+@@ -706,7 +703,6 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Insert…" => "Вставить…",
+         "Interpolation" => "Интерполяция",
+         "Interval:" => "Интервал:",
+-        "Join the ArtCraft Discord" => "Присоединиться к Discord ArtCraft",
+         "Justify" => "По ширине",
+         "Keep" => "Оставить",
+         "Keep Solver Solution" => "Оставить найденное решение",
+@@ -1072,8 +1068,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Distinct Count" => "Число уникальных",
+         "Summarize by Distinct Count" => "Итоги по числу уникальных",
+         "A calculated field can't use Distinct Count." => "Вычисляемое поле не может использовать число уникальных.",
+-        "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only GridCraft reads, so Excel's Refresh turns it into a plain count." => {
+-            "В этой книге есть сводная таблица с полем значений «Число уникальных». В файле .xlsx оно сохраняется как обычное Количество вместе с меткой, которую читает только GridCraft, поэтому команда Обновить в Excel превращает его в обычное количество."
++        "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only Spreadsheets reads, so Excel's Refresh turns it into a plain count." => {
++            "В этой книге есть сводная таблица с полем значений «Число уникальных». В файле .xlsx оно сохраняется как обычное Количество вместе с меткой, которую читает только Spreadsheets, поэтому команда Обновить в Excel превращает его в обычное количество."
+         }
+         "My list has headers" => "Мои данные содержат заголовки",
+         "Sort by" => "Сортировать по",
+diff --git a/crates/ui-egui/src/i18n/sr.rs b/crates/ui-egui/src/i18n/sr.rs
+index dee5795..6e59913 100644
+--- a/crates/ui-egui/src/i18n/sr.rs
++++ b/crates/ui-egui/src/i18n/sr.rs
+@@ -256,7 +256,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Command\nPalette" => "Paleta\nkomandi",
+         "Agent\nControl" => "Kontrola\nagenta",
+         "Action\nJournal" => "Dnevnik\nradnji",
+-        "About\nGridCraft" => "O programu\nGridCraft",
++        "About\nSpreadsheets" => "O programu\nSpreadsheets",
+         "Share" => "Deli",
+         "Add Chart\nElement" => "Dodaj element\ngrafikona",
+         "Change\nChart Type" => "Promeni\ntip grafikona",
+@@ -374,7 +374,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Options" => "Opcije",
+         "Account" => "Nalog",
+         "Product Information" => "Informacije o proizvodu",
+-        "About GridCraft" => "O programu GridCraft",
++        "About Spreadsheets" => "O programu Spreadsheets",
+         "Version" => "Verzija",
+         "Platform" => "Platforma",
+         "Licence" => "Licenca",
+@@ -490,8 +490,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Distinct Count" => "Broj različitih",
+         "Summarize by Distinct Count" => "Sažmi po broju različitih",
+         "A calculated field can't use Distinct Count." => "Izračunato polje ne može koristiti broj različitih.",
+-        "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only GridCraft reads, so Excel's Refresh turns it into a plain count." => {
+-            "Ova radna sveska ima zaokretnu tabelu sa poljem vrednosti „Broj različitih“. U .xlsx datoteci čuva se kao običan Broj uz oznaku koju čita samo GridCraft, pa ga Osveži u Excelu pretvara u običan broj."
++        "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only Spreadsheets reads, so Excel's Refresh turns it into a plain count." => {
++            "Ova radna sveska ima zaokretnu tabelu sa poljem vrednosti „Broj različitih“. U .xlsx datoteci čuva se kao običan Broj uz oznaku koju čita samo Spreadsheets, pa ga Osveži u Excelu pretvara u običan broj."
+         }
+         "My list has headers" => "Moji podaci imaju zaglavlja",
+         "Sort by" => "Sortiraj po",
+diff --git a/crates/ui-egui/src/i18n/tr.rs b/crates/ui-egui/src/i18n/tr.rs
+index 302bea1..27fc5f8 100644
+--- a/crates/ui-egui/src/i18n/tr.rs
++++ b/crates/ui-egui/src/i18n/tr.rs
+@@ -366,7 +366,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Command\nPalette" => "Komut\nPaleti",
+         "Agent\nControl" => "Ajan\nKontrolü",
+         "Action\nJournal" => "İşlem\nGünlüğü",
+-        "About\nGridCraft" => "GridCraft\nHakkında",
++        "About\nSpreadsheets" => "Spreadsheets\nHakkında",
+         "Share" => "Paylaş",
+         "Add Chart\nElement" => "Grafik Öğesi\nEkle",
+         "Change\nChart Type" => "Grafik Türünü\nDeğiştir",
+@@ -458,8 +458,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Distinct Count" => "Benzersiz Sayı",
+         "Summarize by Distinct Count" => "Benzersiz Sayıya göre özetle",
+         "A calculated field can't use Distinct Count." => "Hesaplanmış alan Benzersiz Sayı kullanamaz.",
+-        "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only GridCraft reads, so Excel's Refresh turns it into a plain count." => {
+-            "Bu çalışma kitabında değer alanı “Benzersiz Sayı” olan bir PivotTable var. .xlsx dosyasında düz bir Sayı olarak ve yalnızca GridCraft'in okuduğu bir işaretle saklanır; bu yüzden Excel'de Yenile onu düz bir sayıya dönüştürür."
++        "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only Spreadsheets reads, so Excel's Refresh turns it into a plain count." => {
++            "Bu çalışma kitabında değer alanı “Benzersiz Sayı” olan bir PivotTable var. .xlsx dosyasında düz bir Sayı olarak ve yalnızca Spreadsheets'in okuduğu bir işaretle saklanır; bu yüzden Excel'de Yenile onu düz bir sayıya dönüştürür."
+         }
+         "My list has headers" => "Verilerimde üst bilgi var",
+         "Sort by" => "Sıralama ölçütü",
+diff --git a/crates/ui-egui/src/i18n/uk.rs b/crates/ui-egui/src/i18n/uk.rs
+index 2fb9e85..aad844e 100644
+--- a/crates/ui-egui/src/i18n/uk.rs
++++ b/crates/ui-egui/src/i18n/uk.rs
+@@ -246,7 +246,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Command\nPalette" => "Палітра\nкоманд",
+         "Agent\nControl" => "Керування\nагентом",
+         "Action\nJournal" => "Журнал\nдій",
+-        "About\nGridCraft" => "Про\nGridCraft",
++        "About\nSpreadsheets" => "Про\nSpreadsheets",
+         "Share" => "Поділитися",
+         "Add Chart\nElement" => "Додати елемент\nдіаграми",
+         "Change\nChart Type" => "Змінити тип\nдіаграми",
+@@ -486,7 +486,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Conditional Formatting Rules Manager" => "Conditional Formatting Rules Manager",
+         "Search Commands" => "Search Commands",
+         "Agent Control" => "Agent Control",
+-        "About GridCraft" => "About GridCraft",
++        "About Spreadsheets" => "About Spreadsheets",
+         "Insert Chart" => "Вставити діаграму",
+         "Select Data Source" => "Select Data Source",
+         "Action Journal" => "Action Journal",
+@@ -690,7 +690,6 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Contributors" => "Contributors",
+         "Models" => "Models",
+         "Version {version}" => "Version {version}",
+-        "Join the ArtCraft Discord" => "Join the ArtCraft Discord",
+         "This workbook has no scripts or macros." => "This workbook has no scripts or macros.",
+         "(unnamed)" => "(unnamed)",
+         "— VBA project (preserved, not run)" => "— VBA project (preserved, not run)",
+@@ -930,7 +929,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Hide Sheet" => "Hide Sheet",
+         "Hierarchy & more" => "Hierarchy & more",
+         "Highlighter" => "Highlighter",
+-        "How agents drive GridCraft (MCP / control channel)" => "How agents drive GridCraft (MCP / control channel)",
++        "How agents drive Spreadsheets (MCP / control channel)" => "How agents drive Spreadsheets (MCP / control channel)",
+         "Import a text or CSV file" => "Import a text or CSV file",
+         "Insert Function" => "Insert Function",
+         "Insert Function (⇧F3)" => "Insert Function (⇧F3)",
+@@ -1038,8 +1037,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Expand dialog" => "Розгорнути діалогове вікно",
+         "Distinct Count" => "Кількість унікальних",
+         "A calculated field can't use Distinct Count." => "Обчислюване поле не може використовувати кількість унікальних.",
+-        "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only GridCraft reads, so Excel's Refresh turns it into a plain count." => {
+-            "Ця книга містить зведену таблицю з полем значень «Кількість унікальних». У файлі .xlsx воно зберігається як звичайна Кількість разом із міткою, яку читає лише GridCraft, тому Оновити в Excel перетворює його на звичайну кількість."
++        "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only Spreadsheets reads, so Excel's Refresh turns it into a plain count." => {
++            "Ця книга містить зведену таблицю з полем значень «Кількість унікальних». У файлі .xlsx воно зберігається як звичайна Кількість разом із міткою, яку читає лише Spreadsheets, тому Оновити в Excel перетворює його на звичайну кількість."
+         }
+         "Numerical Count" => "Кількість чисел",
+         "Minimum" => "Мінімум",
+diff --git a/crates/ui-egui/src/i18n/vi.rs b/crates/ui-egui/src/i18n/vi.rs
+index a870ca9..3e20c35 100644
+--- a/crates/ui-egui/src/i18n/vi.rs
++++ b/crates/ui-egui/src/i18n/vi.rs
+@@ -259,7 +259,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Command\nPalette" => "Bảng\nlệnh",
+         "Agent\nControl" => "Điều khiển\ntác tử",
+         "Action\nJournal" => "Nhật ký\nthao tác",
+-        "About\nGridCraft" => "Giới thiệu\nGridCraft",
++        "About\nSpreadsheets" => "Giới thiệu\nSpreadsheets",
+         "Share" => "Chia sẻ",
+         "Add Chart\nElement" => "Thêm thành phần\nbiểu đồ",
+         "Change\nChart Type" => "Đổi kiểu\nbiểu đồ",
+@@ -496,7 +496,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Conditional Formatting Rules Manager" => "Trình quản lý quy tắc định dạng có điều kiện",
+         "Search Commands" => "Tìm lệnh",
+         "Agent Control" => "Điều khiển tác tử",
+-        "About GridCraft" => "Giới thiệu về GridCraft",
++        "About Spreadsheets" => "Giới thiệu về Spreadsheets",
+         "Insert Chart" => "Chèn biểu đồ",
+         "Select Data Source" => "Chọn nguồn dữ liệu",
+         "Action Journal" => "Nhật ký thao tác",
+@@ -700,7 +700,6 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Contributors" => "Người đóng góp",
+         "Models" => "Mô hình",
+         "Version {version}" => "Phiên bản {version}",
+-        "Join the ArtCraft Discord" => "Tham gia Discord của ArtCraft",
+         "This workbook has no scripts or macros." => "Sổ làm việc này không có tập lệnh hay macro nào.",
+         "(unnamed)" => "(chưa đặt tên)",
+         "— VBA project (preserved, not run)" => "— Dự án VBA (được bảo toàn, không chạy)",
+@@ -777,8 +776,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Distinct Count" => "Đếm riêng biệt",
+         "Summarize by Distinct Count" => "Tóm tắt theo Đếm riêng biệt",
+         "A calculated field can't use Distinct Count." => "Trường tính toán không thể dùng Đếm riêng biệt.",
+-        "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only GridCraft reads, so Excel's Refresh turns it into a plain count." => {
+-            "Sổ làm việc này có PivotTable với trường giá trị “Đếm riêng biệt”. Trong tệp .xlsx, trường này được lưu dưới dạng Đếm thông thường cùng một dấu hiệu mà chỉ GridCraft đọc, nên Làm mới trong Excel sẽ biến nó thành đếm thông thường."
++        "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only Spreadsheets reads, so Excel's Refresh turns it into a plain count." => {
++            "Sổ làm việc này có PivotTable với trường giá trị “Đếm riêng biệt”. Trong tệp .xlsx, trường này được lưu dưới dạng Đếm thông thường cùng một dấu hiệu mà chỉ Spreadsheets đọc, nên Làm mới trong Excel sẽ biến nó thành đếm thông thường."
+         }
+         "Sort by" => "Sắp xếp theo",
+         "Then by" => "Sau đó theo",
+@@ -932,7 +931,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Hide Sheet" => "Ẩn trang tính",
+         "Hierarchy & more" => "Phân cấp & khác",
+         "Highlighter" => "Bút tô sáng",
+-        "How agents drive GridCraft (MCP / control channel)" => "Cách tác tử điều khiển GridCraft (MCP / kênh điều khiển)",
++        "How agents drive Spreadsheets (MCP / control channel)" => "Cách tác tử điều khiển Spreadsheets (MCP / kênh điều khiển)",
+         "Import a text or CSV file" => "Nhập tệp văn bản hoặc CSV",
+         "Insert Function" => "Chèn hàm",
+         "Insert Function (⇧F3)" => "Chèn hàm (⇧F3)",
+diff --git a/crates/ui-egui/src/i18n/zh.rs b/crates/ui-egui/src/i18n/zh.rs
+index 738c19d..1a7965d 100644
+--- a/crates/ui-egui/src/i18n/zh.rs
++++ b/crates/ui-egui/src/i18n/zh.rs
+@@ -251,7 +251,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Command\nPalette" => "命令\n面板",
+         "Agent\nControl" => "智能体\n控制",
+         "Action\nJournal" => "操作\n日志",
+-        "About\nGridCraft" => "关于\nGridCraft",
++        "About\nSpreadsheets" => "关于\n表格",
+         "Share" => "分享",
+         "Add Chart\nElement" => "添加图表\n元素",
+         "Change\nChart Type" => "更改\n图表类型",
+@@ -379,7 +379,20 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Options" => "选项",
+         "Account" => "账户",
+         "Product Information" => "产品信息",
+-        "About GridCraft" => "关于 GridCraft",
++        "Spreadsheets" => "表格",
++        "Spreadsheets Nightly" => "表格 Nightly",
++        "About Spreadsheets" => "关于表格",
++        "About" => "关于",
++        "Contributors" => "贡献者",
++        "Models" => "模型",
++        "License" => "许可",
++        "Version {version}" => "版本 {version}",
++        "Built from {commit}" => "构建自 {commit}",
++        "Based on the open-source project GridCraft, MIT or Apache-2.0" => "基于开源项目 GridCraft，MIT 或 Apache-2.0",
++        "Source code: {url}" => "源代码：{url}",
++        "How agents drive Spreadsheets (MCP / control channel)" => "Agent 如何驱动表格（MCP / 控制通道）",
++        "Look for a newer Spreadsheets release" => "检查新版本",
++        "Spreadsheets is fully drivable by agents. Every menu item, button and gesture is a command:" => "表格支持由 Agent 完整驱动。每个菜单项、按钮和手势都是一条命令：",
+         "Version" => "版本",
+         "Platform" => "平台",
+         "Licence" => "许可证",
+@@ -491,8 +504,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Distinct Count" => "非重复计数",
+         "Summarize by Distinct Count" => "按非重复计数汇总",
+         "A calculated field can't use Distinct Count." => "计算字段不能使用非重复计数。",
+-        "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only GridCraft reads, so Excel's Refresh turns it into a plain count." => {
+-            "此工作簿中有一个值字段为“非重复计数”的数据透视表。在 .xlsx 文件中，它被保存为普通计数，并附带只有 GridCraft 能读取的标记，因此在 Excel 中刷新会将其变为普通计数。"
++        "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only Spreadsheets reads, so Excel's Refresh turns it into a plain count." => {
++            "此工作簿中有一个值字段为“非重复计数”的数据透视表。在 .xlsx 文件中，它被保存为普通计数，并附带只有表格能读取的标记，因此在 Excel 中刷新会将其变为普通计数。"
+         }
+         "My list has headers" => "数据包含标题",
+         "Sort by" => "主要关键字",
+diff --git a/crates/ui-egui/src/macro_ui.rs b/crates/ui-egui/src/macro_ui.rs
+index 7dc4248..4e5960f 100644
+--- a/crates/ui-egui/src/macro_ui.rs
++++ b/crates/ui-egui/src/macro_ui.rs
+@@ -514,7 +514,7 @@ pub fn macros_dialog(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, open: &mut
+     if vba {
+         ui.add_space(6.0);
+         ui.label(
+-            egui::RichText::new("This workbook also has a VBA project. GridCraft keeps it when you save but does not run it.").color(t.text_dim),
++            egui::RichText::new("This workbook also has a VBA project. Spreadsheets keeps it when you save but does not run it.").color(t.text_dim),
+         );
+     }
+     d.values.insert("name".into(), json!(name));
+diff --git a/crates/ui-egui/src/ribbon/automate.rs b/crates/ui-egui/src/ribbon/automate.rs
+index f254665..6a8b667 100644
+--- a/crates/ui-egui/src/ribbon/automate.rs
++++ b/crates/ui-egui/src/ribbon/automate.rs
+@@ -76,5 +76,5 @@ pub(super) fn automate(app: &mut SheetApp, ui: &mut Ui) {
+         app.open_dialog("commandSearch", json!({}));
+     }
+-    let __k = big_button(ui, Icon::Script, "Agent\nControl", "How agents drive GridCraft (MCP / control channel)", false);
++    let __k = big_button(ui, Icon::Script, "Agent\nControl", "How agents drive Spreadsheets (MCP / control channel)", false);
+     control_keytip(app, ui, &__k, "agents");
+     if __k.clicked() {
+@@ -88,4 +88,4 @@ pub(super) fn automate(app: &mut SheetApp, ui: &mut Ui) {
+-    let __k = big_button(ui, Icon::Script, "Check for\nUpdates…", "Look for a newer GridCraft release", false);
++    let __k = big_button(ui, Icon::Script, "Check for\nUpdates…", "Look for a newer Spreadsheets release", false);
+     control_keytip(app, ui, &__k, "checkForUpdates");
+     if __k.clicked() {
+         app.run_or_alert("app.checkForUpdates", json!({}));
+@@ -93,4 +93,4 @@ pub(super) fn automate(app: &mut SheetApp, ui: &mut Ui) {
+-    let __k = big_button(ui, Icon::Script, "About\nGridCraft", "Version, contributors and the AI models that helped", false);
++    let __k = big_button(ui, Icon::Script, "About\nSpreadsheets", "Version, contributors and the AI models that helped", false);
+     control_keytip(app, ui, &__k, "about");
+     if __k.clicked() {
+         app.open_dialog("about", json!({}));
+diff --git a/crates/ui-egui/tests/it/file_menu.rs b/crates/ui-egui/tests/it/file_menu.rs
+index d17f943..25e58b3 100644
+--- a/crates/ui-egui/tests/it/file_menu.rs
++++ b/crates/ui-egui/tests/it/file_menu.rs
+@@ -280,7 +280,7 @@ fn file_account_shows_the_version_and_opens_about() {
+     // The About dialog also shows the version; it must not be open yet.
+     h.get_by_label(env!("CARGO_PKG_VERSION"));
+     h.get_by_label(env!("CARGO_PKG_LICENSE"));
+-    click(&mut h, "About GridCraft");
++    click(&mut h, "About Spreadsheets");
+     assert_eq!(h.state().dialog.as_ref().map(|d| d.name()), Some("about"));
+     assert_eq!(page(&h), Some("account"), "About opens over the File view, like Protect Workbook on Info");
+ }
