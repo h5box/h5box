@@ -1,0 +1,388 @@
+// The desktop's notepad (docs/desktop.md 记事本), in an empty embedding page (../embedders.mjs), in the page and in a
+// frame on another origin. Its image is its own (the shared test image cache): the bundled toolbox only.
+//
+// A text file on the desktop: its menu's first entry, a double press opens it in a notepad (its script loaded then), one
+// window a file; the text in a textarea, its line endings and encoding below; a Tab types a tab (after Escape it moves
+// on); Ctrl+S saves it whole in its endings; the title marks changes not saved. Changed in the box: read again where
+// nothing is unsaved, else said, and the save asks (overwrite, reload, cancel); gone: the save asks to make it again.
+// Closing with changes asks (save, don't save, cancel). Find, word wrap. Not UTF-8: only shown; too large: previewed,
+// its start. In the page: no room to save leaves the file as it was; how long keys and a find take in a text of 1 MiB.
+// Playwright's Firefox can neither evaluate in nor send input into a cross-origin frame: there the steps check what
+// box.display says and skip the rest.
+import { linkCachedImage } from '../../integration/image-cache.ts';
+import { serveEmbedders } from '../embedders.mjs';
+import { clickIn } from '../frame-focus.mjs';
+
+const W = 1000;
+const H = 680;
+
+/** In the page: boot() with `image`, from the origin the kernel is on (the frame's, in a frame), and a fixed container. */
+async function setup(image) {
+  const { boot } = await import('/dist/h5box.js');
+  document.body.style.margin = '0';
+  window.g = {
+    boot: (options = {}) => {
+      const frame = typeof options.frame === 'string' ? options.frame : options.frame?.url;
+      return boot({ rootfs: new URL(`/${image}`, frame ?? location.href).href, ...options });
+    },
+    container(w, h) {
+      const d = document.createElement('div');
+      d.id = 'screen';
+      d.style.cssText = `position: fixed; left: 0; top: 0; width: ${w}px; height: ${h}px`;
+      document.body.append(d);
+      return d;
+    },
+  };
+}
+
+/** In the document the screen is in: the desktop's icons, the notepads, the questions, the preview. */
+function look() {
+  const host = document.querySelector('#screen > div') ?? document.body.lastElementChild;
+  const root = host?.shadowRoot;
+  if (!root) return null;
+  const middle = (e) => {
+    const r = e.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  };
+  const active = root.activeElement;
+  return {
+    desk: [...root.querySelectorAll('.desk .icon')].map((b) => ({ name: b.querySelector('span')?.textContent ?? '', ...middle(b) })),
+    notepads: [...root.querySelectorAll('.np')].map((n) => {
+      const ta = n.querySelector('textarea');
+      return {
+        text: ta.value,
+        at: [ta.selectionStart, ta.selectionEnd],
+        readOnly: ta.readOnly,
+        spell: ta.spellcheck,
+        font: getComputedStyle(ta).fontFamily,
+        wrap: !n.classList.contains('nowrap'),
+        status: [...n.querySelectorAll('.np-status span')].map((s) => s.textContent),
+        note: n.querySelector('.np-note').textContent,
+        bad: n.querySelector('.np-note').classList.contains('bad'),
+        find: n.querySelector('.np-find').hidden ? null : { value: n.querySelector('.np-find input').value, found: n.querySelector('.np-found').textContent },
+        buttons: [...n.querySelectorAll('.np-bar button')].map((b) => ({ text: b.textContent, disabled: b.disabled, pressed: b.getAttribute('aria-pressed'), ...middle(b) })),
+        said: `${n.querySelector('.np-bar').getAttribute('role')} ${ta.getAttribute('aria-label')}`,
+      };
+    }),
+    active: active ? `${active.localName}.${active.className}` : null,
+    dialog: root.querySelector('.f-dialog:not(.fw-pre .f-dialog)')?.textContent ?? null,
+    answers: [...root.querySelectorAll('.f-dialog footer button')].map((b) => ({ text: b.textContent, ...middle(b) })),
+    preview: ((d) => d && { name: d.querySelector('strong').textContent, text: d.querySelector('pre')?.textContent.length ?? null, note: d.querySelector('.note').textContent })(root.querySelector('.fw-pre .f-dialog')),
+    menu: [...root.querySelectorAll('.f-menu:not(.start)')].map((m) => [...m.querySelectorAll('button')].map((b) => ({ text: b.querySelector('span').textContent, ...middle(b) }))),
+    buttons: [...root.querySelectorAll('.panel .tasks button')].map((b) => b.textContent),
+    violations: window.violations ?? null,
+    scripts: performance.getEntriesByType('resource').map((e) => e.name.split('/').pop()).filter((n) => /^desktop(\.\w+)?\.js$/.test(n)),
+  };
+}
+
+export default async function ({ page, step: run, skip, assert, root, browserName }) {
+  const browser = page.context().browser();
+  const { image: IMAGE, cleanup: cleanupImage } = await linkCachedImage(root, 'shell-notepad', { programs: [], fontCache: false });
+  const pages = await serveEmbedders(root);
+  const frameUrl = `http://localhost:${pages.port}/dist/frame.html`;
+  const opened = [];
+  const step = async (name, fn) => {
+    try {
+      await run(name, fn);
+    } finally {
+      for (const c of opened.splice(0)) await c.close().catch(() => {});
+    }
+  };
+  const open = async () => {
+    const context = await browser.newContext({ viewport: { width: W, height: H + 40 }, locale: 'en-US', acceptDownloads: true });
+    opened.push(context);
+    const p = await context.newPage();
+    p.on('pageerror', (e) => console.log(`    page error: ${e}`));
+    await p.goto(pages.pageAt());
+    await p.evaluate(setup, IMAGE);
+    return p;
+  };
+  const screenOf = (p, frame) => (frame ? p.frames().find((f) => f.url().startsWith(frameUrl)) : p);
+  const state = (p, frame) => screenOf(p, frame).evaluate(look);
+  const until = async (p, what, test, ms = 15000) => {
+    let last;
+    for (const end = performance.now() + ms; performance.now() < end; await p.waitForTimeout(8)) {
+      last = await test();
+      if (last) return last;
+    }
+    throw new Error(`timed out: ${what}`);
+  };
+  const shows = (p, frame, what, test, ms) =>
+    until(p, what, async () => {
+      const s = await state(p, frame);
+      return s && test(s) ? s : null;
+    }, ms).catch(async (err) => {
+      throw new Error(`${err.message}: ${JSON.stringify(await state(p, frame).catch(() => null))?.slice(0, 2500)}`);
+    });
+  const windows = (p) => p.evaluate(() => window.box.display.windows());
+  const notepads = async (p) => (await windows(p)).filter((w) => w.kind === 'notepad');
+  const call = (p, fn, ...args) => p.evaluate(([fn, args]) => window.box.display[fn](...args), [fn, args]);
+  const click = (p, at, options) => clickIn(p, at.x, at.y, options);
+  const dbl = (p, at) => p.mouse.dblclick(at.x, at.y);
+  const press = (p, key) => p.keyboard.press(key);
+  const read = (p, file) => p.evaluate((f) => window.box.readFile(f).then((b) => [...b], () => null), file);
+  const write = (p, file, data) => p.evaluate(([f, d]) => window.box.writeFile(f, typeof d === 'string' ? d : new Uint8Array(d)), [file, data]);
+  const bytes = (text) => [...new TextEncoder().encode(text)];
+  const icon = (s, name) => s.desk.find((i) => i.name === name);
+  const answer = (s, text) => s.answers.find((a) => a.text === text);
+  /** boot() (with `limits`), enable(), attach() with the desktop; the files on the desktop. */
+  const start = async (p, frame, limits) => {
+    const movable = await p.evaluate(() => typeof Element.prototype.moveBefore === 'function');
+    await p.evaluate(
+      async ([url, movable, w, h, limits]) => {
+        const container = window.g.container(w, h);
+        const frame = url && (movable ? url : { url, parent: container });
+        const box = (window.box = await window.g.boot({ ...(frame && { frame }), ...(limits && { limits }) }));
+        await box.display.enable();
+        await box.createDirectory('/root/Desktop', { recursive: true });
+        await box.writeFile('/root/Desktop/note.txt', 'one\r\ntwo\r\n');
+        await box.writeFile('/root/Desktop/old.txt', new Uint8Array([0x63, 0x61, 0x66, 0xe9, 0x0a]));
+        await box.writeFile('/root/Desktop/big.log', 'x\n'.repeat(800 << 10));
+        await box.display.attach(container, { desktop: { lang: 'en' } });
+      },
+      [frame ? frameUrl : null, movable, W, H, limits ?? null],
+    );
+    const s = screenOf(p, frame);
+    if (s) await s.evaluate(() => {
+      window.violations = [];
+      document.addEventListener('securitypolicyviolation', (e) => window.violations.push(`${e.violatedDirective} ${e.blockedURI}`));
+    });
+  };
+
+  /** Opened, typed in, saved; changed elsewhere, gone; closed with changes; find, wrap; an old encoding; too large. */
+  const edit = async (p, frame, label) => {
+    await start(p, frame);
+    const reach = !!screenOf(p, frame) && !(frame && browserName === 'firefox');
+    if (!reach) {
+      skip(`notepad (${label}): its window, keys, saves and questions`, "Playwright's Firefox cannot reach into a cross-origin iframe (no evaluation, no input)");
+      return;
+    }
+    const FILE = '/root/Desktop/note.txt';
+    let s = await shows(p, frame, 'the files on the desktop', (x) => icon(x, 'note.txt') && icon(x, 'big.log'));
+    assert.deepEqual(s.scripts, ['desktop.js'], 'no notepad before one opens');
+    // The menu of a text: its first entry.
+    await click(p, icon(s, 'note.txt'), { button: 'right' });
+    s = await shows(p, frame, 'the menu of a text', (x) => x.menu.length === 1);
+    assert.equal(s.menu[0][0].text, 'Open in Notepad');
+    await click(p, s.menu[0][0]);
+    s = await shows(p, frame, 'the notepad, read', (x) => x.notepads[0]?.text === 'one\ntwo\n');
+    assert.ok(s.scripts.includes('desktop.notepad.js'), `its script: ${s.scripts}`);
+    let [w] = await notepads(p);
+    assert.deepEqual([w.title, w.path, w.focused, w.pid], ['note.txt - Notepad', FILE, true, 0]);
+    let n = s.notepads[0];
+    assert.deepEqual([n.status.slice(2), n.readOnly, n.spell, n.wrap, n.said, n.buttons.map((b) => b.text)], [['CRLF', 'UTF-8'], false, false, true, 'toolbar note.txt', ['Save', 'Word wrap', 'Find']]);
+    assert.match(n.font, /mono/i);
+    assert.ok(s.buttons.includes('note.txt - Notepad'), `its taskbar button: ${s.buttons}`);
+    s = await shows(p, frame, 'the keyboard in its text', (x) => x.active === 'textarea.np-text');
+    // A double press on it again: the same window.
+    await dbl(p, icon(s, 'note.txt'));
+    s = await shows(p, frame, 'raised again, the keyboard in it', (x) => x.active === 'textarea.np-text');
+    assert.equal((await notepads(p)).length, 1);
+
+    // Typed in: the title marks it; a Tab types a tab; after Escape a Tab moves on.
+    await press(p, 'Control+End');
+    await p.keyboard.type('X');
+    await press(p, 'Tab');
+    s = await shows(p, frame, 'typed, the caret where it is', (x) => x.notepads[0].text === 'one\ntwo\nX\t' && x.notepads[0].status[1] === 'Ln 3, Col 3');
+    assert.equal((await notepads(p))[0].title, '● note.txt - Notepad');
+    await press(p, 'Escape');
+    await press(p, 'Tab');
+    s = await shows(p, frame, 'Tab after Escape moves on', (x) => x.active !== 'textarea.np-text');
+    assert.equal(s.notepads[0].text, 'one\ntwo\nX\t');
+    // Ctrl+S: saved whole, with the endings it had.
+    await click(p, { x: 500, y: 300 });
+    w = (await notepads(p))[0];
+    await shows(p, frame, 'the keyboard in its text again', (x) => x.active === 'textarea.np-text');
+    await press(p, 'Control+s');
+    s = await shows(p, frame, 'saved', (x) => x.notepads[0].note === 'Saved');
+    assert.deepEqual(await read(p, FILE), bytes('one\r\ntwo\r\nX\t'));
+    await until(p, 'the title without its mark', async () => (await notepads(p))[0].title === 'note.txt - Notepad');
+
+    // Changed in the box with nothing unsaved: read again.
+    await write(p, FILE, 'three\n');
+    s = await shows(p, frame, 'read again', (x) => x.notepads[0].text === 'three\n' && x.notepads[0].note === 'Changed elsewhere: reloaded');
+    assert.deepEqual(s.notepads[0].status.slice(2), ['LF', 'UTF-8']);
+    // With changes here: only said; the save asks; cancel leaves the file.
+    await press(p, 'Control+Home');
+    await p.keyboard.type('Y');
+    await shows(p, frame, 'typed', (x) => x.notepads[0].text === 'Ythree\n');
+    await write(p, FILE, 'four\n');
+    s = await shows(p, frame, 'said, not read again', (x) => x.notepads[0].note === 'Changed elsewhere' && x.notepads[0].bad);
+    assert.equal(s.notepads[0].text, 'Ythree\n');
+    await press(p, 'Control+s');
+    s = await shows(p, frame, 'asked', (x) => x.dialog);
+    assert.match(s.dialog, /^“note\.txt” was changed or replaced elsewhere after it was opened\./);
+    assert.deepEqual(s.answers.map((a) => a.text), ['Overwrite', 'Reload', 'Cancel']);
+    await press(p, 'Escape');
+    s = await shows(p, frame, 'cancelled', (x) => !x.dialog);
+    assert.deepEqual(await read(p, FILE), bytes('four\n'));
+    assert.equal(s.notepads[0].text, 'Ythree\n');
+    // Overwrite: what is here goes in.
+    await press(p, 'Control+s');
+    s = await shows(p, frame, 'asked again', (x) => x.dialog);
+    await click(p, answer(s, 'Overwrite'));
+    s = await shows(p, frame, 'overwritten', (x) => !x.dialog && x.notepads[0].note === 'Saved');
+    assert.deepEqual(await read(p, FILE), bytes('Ythree\n'));
+    // Reload: what is here is dropped.
+    await p.keyboard.type('Z');
+    await write(p, FILE, 'five\n');
+    await shows(p, frame, 'changed elsewhere', (x) => x.notepads[0].note === 'Changed elsewhere');
+    await press(p, 'Control+s');
+    s = await shows(p, frame, 'asked to reload', (x) => x.dialog);
+    await click(p, answer(s, 'Reload'));
+    s = await shows(p, frame, 'reloaded', (x) => !x.dialog && x.notepads[0].text === 'five\n');
+    assert.equal((await notepads(p))[0].title, 'note.txt - Notepad');
+    // Gone: saved back where it was, when asked to.
+    await p.keyboard.type('W');
+    await p.evaluate((f) => window.box.remove(f), FILE);
+    await shows(p, frame, 'gone, said', (x) => x.notepads[0].note === '“note.txt” is no longer where it was.');
+    await press(p, 'Control+s');
+    s = await shows(p, frame, 'asked to make it again', (x) => x.dialog);
+    assert.deepEqual(s.answers.map((a) => a.text), ['Save it there', 'Cancel']);
+    await press(p, 'Enter');
+    s = await shows(p, frame, 'made again', (x) => !x.dialog && x.notepads[0].note === 'Saved');
+    assert.equal((await read(p, FILE)).length, 6);
+
+    // Find: Ctrl+F, Enter the next, round the end; Escape back to the text. Word wrap off and on.
+    await write(p, FILE, 'alpha beta\nBeta gamma\n');
+    s = await shows(p, frame, 'read again for find', (x) => x.notepads[0].text === 'alpha beta\nBeta gamma\n');
+    await press(p, 'Control+Home');
+    await press(p, 'Control+f');
+    s = await shows(p, frame, 'the find box', (x) => x.notepads[0].find && x.active === 'input.');
+    await p.keyboard.type('beta');
+    await press(p, 'Enter');
+    s = await shows(p, frame, 'the first', (x) => x.notepads[0].at[0] === 6);
+    await press(p, 'Enter');
+    s = await shows(p, frame, 'the next, whatever its case', (x) => x.notepads[0].at[0] === 11 && x.notepads[0].status[1] === 'Ln 2, Col 1');
+    await press(p, 'Enter');
+    s = await shows(p, frame, 'round the end', (x) => x.notepads[0].at[0] === 6);
+    await press(p, 'Shift+Enter');
+    s = await shows(p, frame, 'back round the start', (x) => x.notepads[0].at[0] === 11);
+    await p.keyboard.type('x');
+    await press(p, 'Enter');
+    s = await shows(p, frame, 'none found, said', (x) => x.notepads[0].find?.found === 'Cannot find “betax”');
+    await press(p, 'Escape');
+    s = await shows(p, frame, 'the find box gone, the keyboard in the text', (x) => !x.notepads[0].find && x.active === 'textarea.np-text');
+    await click(p, s.notepads[0].buttons[1]);
+    s = await shows(p, frame, 'no wrap', (x) => !x.notepads[0].wrap && x.notepads[0].buttons[1].pressed === 'false');
+
+    // Closing with changes: asked; cancel keeps it, Don't save closes it and leaves the file.
+    await click(p, { x: 500, y: 300 });
+    await p.keyboard.type('Q');
+    await until(p, 'marked', async () => (await notepads(p))[0].title.startsWith('●'));
+    await call(p, 'close', w.id);
+    s = await shows(p, frame, 'asked as it closes', (x) => x.dialog);
+    assert.deepEqual([s.dialog.startsWith('Do you want to save changes to “note.txt”?'), s.answers.map((a) => a.text)], [true, ['Save', "Don't save", 'Cancel']]);
+    await press(p, 'Escape');
+    await shows(p, frame, 'cancelled', (x) => !x.dialog && x.notepads.length === 1);
+    assert.equal((await notepads(p)).length, 1);
+    await call(p, 'close', w.id);
+    s = await shows(p, frame, 'asked again', (x) => x.dialog);
+    await click(p, answer(s, "Don't save"));
+    await until(p, 'closed', async () => !(await notepads(p)).length);
+    assert.deepEqual(await read(p, FILE), bytes('alpha beta\nBeta gamma\n'));
+    // Save: saved, then closed.
+    s = await state(p, frame);
+    await dbl(p, icon(s, 'note.txt'));
+    s = await shows(p, frame, 'opened again', (x) => x.notepads[0]?.text.startsWith('alpha') && x.active === 'textarea.np-text');
+    await p.keyboard.type('S');
+    [w] = await notepads(p);
+    await until(p, 'marked', async () => (await notepads(p))[0].title.startsWith('●'));
+    await call(p, 'close', w.id);
+    s = await shows(p, frame, 'asked', (x) => x.dialog);
+    await press(p, 'Enter');
+    await until(p, 'saved and closed', async () => !(await notepads(p)).length);
+    assert.deepEqual(await read(p, FILE), bytes('Salpha beta\nBeta gamma\n'));
+
+    // Not UTF-8: only shown, and why. Too large: its start, previewed, and why.
+    s = await state(p, frame);
+    await dbl(p, icon(s, 'old.txt'));
+    s = await shows(p, frame, 'an old encoding', (x) => x.notepads[0]?.text === 'café\n');
+    assert.deepEqual([s.notepads[0].readOnly, s.notepads[0].note, s.notepads[0].status[3], s.notepads[0].buttons[0].disabled], [true, 'Not UTF-8: view only', 'Windows-1252', true]);
+    await call(p, 'close', (await notepads(p))[0].id);
+    await until(p, 'closed', async () => !(await notepads(p)).length);
+    s = await state(p, frame);
+    await dbl(p, icon(s, 'big.log'));
+    s = await shows(p, frame, 'too large: previewed', (x) => x.preview?.text);
+    assert.deepEqual([s.preview.text, s.preview.note, s.notepads.length], [256 << 10, 'The file is too large: only its first 256 KB can be viewed.', 0]);
+    await press(p, 'Escape');
+    s = await shows(p, frame, 'closed', (x) => !x.preview);
+    assert.deepEqual(s.violations, [], "nothing the document's policy stopped");
+  };
+
+  /** In the page: no room to save; and how long keys and a find take in a text of 1 MiB. */
+  const room = async (p) => {
+    await start(p, false, { fsBytes: 4 << 20 });
+    const FILE = '/root/Desktop/note.txt';
+    let s = await shows(p, false, 'the files on the desktop', (x) => icon(x, 'note.txt'));
+    await dbl(p, icon(s, 'note.txt'));
+    s = await shows(p, false, 'the notepad, read', (x) => x.notepads[0]?.text === 'one\ntwo\n' && x.active === 'textarea.np-text');
+    // More than there is room for, as if pasted.
+    await p.evaluate(() => {
+      const ta = document.querySelector('#screen > div').shadowRoot.querySelector('.np textarea');
+      ta.value = 'y'.repeat(6 << 20);
+      ta.dispatchEvent(new Event('input'));
+    });
+    await press(p, 'Control+s');
+    s = await shows(p, false, 'not saved, said', (x) => x.notepads[0].bad && x.notepads[0].note.startsWith('Could not save'));
+    assert.match(s.notepads[0].note, /ENOSPC/);
+    assert.deepEqual(await read(p, FILE), bytes('one\r\ntwo\r\n'), 'the file as it was');
+    await p.evaluate(() => {
+      const ta = document.querySelector('#screen > div').shadowRoot.querySelector('.np textarea');
+      ta.value = 'one\ntwo\n';
+      ta.dispatchEvent(new Event('input'));
+    });
+    await until(p, 'unmarked', async () => !(await notepads(p))[0].title.startsWith('●'));
+    await call(p, 'close', (await notepads(p))[0].id);
+    await until(p, 'closed', async () => !(await notepads(p)).length);
+
+    // 1 MiB of lines of 63 characters: keys typed, a find to its end and round.
+    const line = `${'lorem ipsum dolor sit amet '.repeat(2)}0123456789\n`;
+    await write(p, '/root/Desktop/large.txt', line.repeat(Math.floor((1 << 20) / line.length)) + 'needle\n');
+    s = await shows(p, false, 'its icon', (x) => icon(x, 'large.txt'));
+    const t0 = performance.now();
+    await dbl(p, icon(s, 'large.txt'));
+    s = await shows(p, false, 'read', (x) => x.notepads[0]?.text.length > 1000000 && x.active === 'textarea.np-text', 30000);
+    const opening = performance.now() - t0;
+    await press(p, 'Control+End');
+    const keys = await p.evaluate(async () => {
+      const ta = document.querySelector('#screen > div').shadowRoot.querySelector('.np textarea');
+      const times = [];
+      for (let i = 0; i < 20; i++) {
+        const t = performance.now();
+        document.execCommand('insertText', false, 'k');
+        await new Promise((r) => requestAnimationFrame(() => setTimeout(r)));
+        times.push(performance.now() - t);
+      }
+      return { median: times.sort((a, b) => a - b)[10], most: times.at(-1), length: ta.value.length };
+    });
+    await press(p, 'Control+Home');
+    await press(p, 'Control+f');
+    await shows(p, false, 'the find box', (x) => x.notepads[0].find);
+    await p.keyboard.type('needle');
+    const f0 = performance.now();
+    await press(p, 'Enter');
+    s = await shows(p, false, 'found at its end', (x) => x.notepads[0].at[0] > 1000000);
+    const finding = performance.now() - f0;
+    console.log(`    notepad, 1 MiB: opened in ${Math.round(opening)} ms; a key ${keys.median.toFixed(1)} ms (median of 20, most ${keys.most.toFixed(1)}) to the next frame; a find to the end ${Math.round(finding)} ms (with the test's round trips)`);
+    assert.ok(keys.median < 100, `a key in 1 MiB: ${keys.median} ms`);
+  };
+
+  try {
+    for (const frame of [false, true]) {
+      const label = frame ? 'frame' : 'page';
+      await step(`notepad (${label}): opened from a text's menu, one window a file; typed, Tab, saved in its endings; changed elsewhere, gone, closed with changes: asked; find, wrap; an old encoding only shown, too large previewed`, async () => {
+        const p = await open();
+        await edit(p, frame, label);
+      });
+    }
+    await step('notepad (page): no room to save leaves the file as it was; keys and a find in 1 MiB', async () => {
+      const p = await open();
+      await room(p);
+    });
+  } finally {
+    for (const c of opened) await c.close().catch(() => {});
+    await pages.close();
+    cleanupImage();
+  }
+}

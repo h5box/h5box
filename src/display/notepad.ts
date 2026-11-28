@@ -200,7 +200,6 @@ export function createNotepad(h: NotepadHost): Notepad {
   /** A save under way, a question asked: the file is not read again meanwhile, nor saved twice. */
   let saving = false;
   let asking = false;
-  let gone = false;
 
   const say = (text: string, bad = false): void => {
     note.textContent = text;
@@ -238,7 +237,6 @@ export function createNotepad(h: NotepadHost): Notepad {
     stamp = got.stamp;
     decoded = d;
     eol = ends.eol;
-    gone = false;
     ta.value = d.text;
     saved = ta.value;
     ta.setSelectionRange(Math.min(from, saved.length), Math.min(to, saved.length));
@@ -268,7 +266,7 @@ export function createNotepad(h: NotepadHost): Notepad {
     }
     saving = true;
     say(words.saving);
-    let expect: Stamp | 'new' | 'any' = gone ? 'new' : stamp!;
+    let expect: Stamp | 'new' | 'any' = stamp!;
     try {
       for (;;) {
         try {
@@ -298,7 +296,6 @@ export function createNotepad(h: NotepadHost): Notepad {
         }
       }
       saved = text;
-      gone = false;
       changed();
       say(words.saved);
       return true;
@@ -314,10 +311,7 @@ export function createNotepad(h: NotepadHost): Notepad {
     try {
       got = await shell.files.load(path, NOTEPAD_MAX);
     } catch (err) {
-      if (codeOf(err) === 'ENOENT') {
-        gone = true;
-        say(fill(words.gone, { name }), true);
-      } else say(words.changed, true);
+      say(codeOf(err) === 'ENOENT' ? fill(words.gone, { name }) : words.changed, true);
       return;
     }
     if (saving || asking || same(got.stamp, stamp)) return;

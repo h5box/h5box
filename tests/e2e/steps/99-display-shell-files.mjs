@@ -112,6 +112,8 @@ function look() {
     rename: root.querySelector('.desk .fv-rename')?.value ?? null,
     dialog: root.querySelector('.f-dialog:not(.fw-pre .f-dialog)')?.textContent ?? null,
     answers: [...root.querySelectorAll('.f-dialog footer button')].map((b) => ({ text: b.textContent, ...middle(b) })),
+    // The notepads (docs/desktop.md 记事本): what their text holds.
+    notepads: [...root.querySelectorAll('.np')].map((n) => n.querySelector('textarea').value),
     preview: (() => {
       const d = root.querySelector('.fw-pre .f-dialog');
       if (!d) return null;
@@ -715,7 +717,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     // 5. The menu on a file, a folder, the view: by the other button and by the keys; Download hands the file to the browser.
     await click(p, row(s, 'b.txt'), { button: 'right' });
     s = await shows(p, frame, 'the menu of a file', (x) => x.menu.length === 1 && row(x, 'b.txt').selected);
-    assert.deepEqual(s.menu[0].map((m) => [m.text, m.hint, m.disabled]), [['Open', null, false], ['Cut', 'Ctrl+X', false], ['Copy', 'Ctrl+C', false], ['Rename', 'F2', false], ['Delete', 'Delete', false], ['Download', null, false]]);
+    assert.deepEqual(s.menu[0].map((m) => [m.text, m.hint, m.disabled]), [['Open in Notepad', null, false], ['Cut', 'Ctrl+X', false], ['Copy', 'Ctrl+C', false], ['Rename', 'F2', false], ['Delete', 'Delete', false], ['Download', null, false]]);
     assert.deepEqual(await downloaded(p, () => click(p, entryOf(s, 'Download'))), ['b.txt', 'B']);
     await click(p, row(s, 'sub'), { button: 'right' });
     s = await shows(p, frame, 'the menu of a folder', (x) => x.menu.length === 1 && row(x, 'sub').selected);
@@ -859,13 +861,17 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await dbl(p, row(s, 'docs'));
     s = await shows(p, frame, 'into a folder by a double press', (x) => x.windows[0].crumbs.at(-1).text === 'docs' && row(x, 'c.md'));
 
-    // 12. What no application opens is shown by the desktop itself: a text, a picture (drawn from its bytes), an SVG (as
-    // an image of its own text); a file whose name says nothing, by what it starts with; anything else is downloaded.
+    // 12. What no application opens is shown by the desktop itself: a text in the notepad (its own step:
+    // 99-display-shell-notepad.mjs), a picture (drawn from its bytes), an SVG (as an image of its own text); a file whose
+    // name says nothing, by what it starts with; anything else is downloaded.
+    const notepadGoes = async () => {
+      for (const w of (await windows(p)).filter((x) => x.kind === 'notepad')) await call(p, 'close', w.id);
+      return shows(p, frame, 'the notepad closed', (x) => !x.notepads.length);
+    };
     await dbl(p, row(s, 'c.md'));
-    s = await shows(p, frame, 'the text', (x) => x.preview?.text === '# C');
-    assert.deepEqual([s.preview.name, s.active, s.preview.fits], ['c.md', 'div.f-dialog wide', true]);
-    await press(p, 'Escape');
-    s = await shows(p, frame, 'closed, the keyboard back on the row', (x) => !x.preview && /^button\.icon/.test(x.active ?? ''));
+    s = await shows(p, frame, 'the text, in the notepad', (x) => x.notepads[0] === '# C');
+    assert.equal(s.active, 'textarea.np-text');
+    s = await notepadGoes();
     await click(p, row(s, 'pic.png'));
     await press(p, 'Enter');
     s = await shows(p, frame, 'the picture', (x) => x.preview?.canvas);
@@ -878,24 +884,23 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await press(p, 'Escape');
     s = await shows(p, frame, 'closed', (x) => !x.preview);
     await dbl(p, row(s, 'notes'));
-    s = await shows(p, frame, 'a file that starts as a text', (x) => x.preview?.text === 'plain words');
-    await press(p, 'Escape');
-    s = await shows(p, frame, 'closed', (x) => !x.preview);
+    s = await shows(p, frame, 'a file that starts as a text', (x) => x.notepads[0] === 'plain words');
+    s = await notepadGoes();
     assert.deepEqual(await downloaded(p, () => dbl(p, row(s, 'blob.bin'))), ['blob.bin', '\x00\x01\x02\x03'], 'what it cannot show is downloaded');
     // Two presses on a file with a press elsewhere between them are no double press, however soon (found in review).
     await click(p, row(s, 'c.md'));
     await click(p, { x: 150, y: 400 });
     await click(p, row(s, 'c.md'));
-    // Read after the press: a preview is put on the screen as the press is taken (the windows' module is here by now),
-    // so one that opened would be there; and a double press now opens it, as the same press would have (after a press on
-    // another file, which keeps the last press on c.md from making a double press with the first of these).
-    s = await state(p, frame);
-    assert.deepEqual([s.preview, row(s, 'c.md').selected], [null, true], 'chosen, not opened');
-    await click(p, row(s, 'b.txt'));
+    // A notepad these would have opened would be asked for ahead of the one a double press on another text opens now,
+    // through the same calls in turn: by then it would be listed. Then a double press opens it, as the same press would
+    // have (after a press on another file, which keeps the last press on c.md from making a double press with the first of these).
+    await dbl(p, row(s, 'b.txt'));
+    s = await shows(p, frame, 'the other text, in the notepad', (x) => x.notepads[0] === 'B');
+    assert.deepEqual((await windows(p)).filter((x) => x.kind === 'notepad').map((x) => x.path), ['/root/docs/b.txt'], 'c.md chosen, not opened');
+    s = await notepadGoes();
     await dbl(p, row(s, 'c.md'));
-    s = await shows(p, frame, 'a double press opens it', (x) => x.preview?.text === '# C');
-    await press(p, 'Escape');
-    s = await shows(p, frame, 'closed', (x) => !x.preview);
+    s = await shows(p, frame, 'a double press opens it', (x) => x.notepads[0] === '# C');
+    s = await notepadGoes();
 
     // 13. A file whose type an application is registered for opens in it: started with the file (its entry's %f).
     await dbl(p, row(s, 'r.docx'));
