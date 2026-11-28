@@ -181,7 +181,7 @@ export class Trash {
           }
           this.putting.add(name);
           try {
-            await files.rename(s.path, join(BIN, name));
+            await files.rename(s.path, join(BIN, name), { whole: true });
           } catch (err) {
             await files.remove(join(INFO, name + SUFFIX)).catch(() => {});
             if (codeOf(err) === 'EEXIST' && tries < TRIES) continue;

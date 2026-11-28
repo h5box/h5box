@@ -3,12 +3,16 @@
 // grant), through the screen's calls. A large file goes in pieces of CHUNK bytes, so that neither side holds a whole
 // one: read as Blobs, which the browser keeps, written a piece at a time (the first makes the file, the rest append).
 
-import type { PageFileEntry, PageStamp } from '../../kernel/page-files.ts';
+import type { PageFileEntry, PageId, PageStamp } from '../../kernel/page-files.ts';
 import type { DisplayCall } from '../page.ts';
 
 export type FileEntry = PageFileEntry;
 /** What a file was when it was copied (kernel/page-files.ts PageStamp): what removes it only if it is still so. */
 export type Stamp = PageStamp;
+/** Which thing a path names (kernel/page-files.ts PageId): what an undo takes back only if it is still there. */
+export type Id = PageId;
+/** The thing an entry is. */
+export const idOf = (e: FileEntry): Id => ({ type: e.type, dev: e.dev, ino: e.ino });
 
 /** The most bytes one read or write call moves (kernel/page-files.ts CHUNK). */
 export const CHUNK = 1 << 20;
@@ -34,8 +38,8 @@ export interface Files {
   readonly page: number;
   /** A directory's entries by name (as code units order them): the first `page` of them, or of those after the name `after`. */
   list(path: string, after?: string): Promise<FileEntry[]>;
-  /** What `path` is, a symbolic link followed. */
-  stat(path: string): Promise<FileEntry>;
+  /** What `path` is, a symbolic link followed (`link`: the link itself). */
+  stat(path: string, link?: boolean): Promise<FileEntry>;
   /** How far below directory `dir` the directory `path` is (0: it is `dir`, -1: not below it): by what they are, whatever the paths to them. */
   within(path: string, dir: string): Promise<number>;
   /** Whether what is in directory `path` can be changed (not on a read-only file system, nor a mount that needs a grant). */
@@ -48,13 +52,18 @@ export interface Files {
   write(path: string, data: Uint8Array, how: 'new' | 'append'): Promise<void>;
   /** EEXIST where anything is there; `parents`: those not there made on the way (0755), and none where it is a directory. `mode`: its permission bits (0755). */
   mkdir(path: string, how?: { parents?: boolean; mode?: number }): Promise<void>;
-  /** Nothing is replaced: EEXIST where `to` is there. */
-  rename(from: string, to: string): Promise<void>;
   /**
-   * A directory with all it holds; with `expect`, only what is still as it says: a directory that is empty (ENOTEMPTY
+   * Nothing is replaced: EEXIST where `to` is there. `whole`: EBUSY where something is mounted in what `from` holds (it
+   * would go with it); `expect`: ESTALE unless `from` is still that thing. Looked at in the step that renames.
+   */
+  rename(from: string, to: string, how?: { whole?: boolean; expect?: Id }): Promise<void>;
+  /**
+   * A directory with all it holds (EBUSY where something is mounted on it or in it: nothing removed); with `expect`, only what is still as it says: a directory that is empty (ENOTEMPTY
    * otherwise), anything else as it was when copied (ESTALE otherwise).
    */
   remove(path: string, expect?: Stamp): Promise<void>;
+  /** Anything but a directory (EISDIR), a link itself. */
+  unlink(path: string): Promise<void>;
   /**
    * A piece of a file: its bytes from `offset`, at most `length`, into `to`, which the piece at 0 makes (EEXIST where
    * anything is there; a symbolic link whole, as one) and the others add to. What `from` is as the piece begins: the copy
@@ -69,7 +78,7 @@ export function boxFiles(call: DisplayCall, page = LIST_MAX): Files {
   return {
     page,
     list: (path, after) => files('list', path, { after, limit: page }),
-    stat: (path) => files('stat', path),
+    stat: (path, link) => files('stat', path, link ? { link } : undefined),
     within: (path, dir) => files('within', path, dir),
     writable: (path) => files('writable', path),
     read: (path, offset, length) => files('read', path, { offset, length }),
@@ -85,8 +94,9 @@ export function boxFiles(call: DisplayCall, page = LIST_MAX): Files {
     },
     write: (path, data, how) => files('write', path, data, how === 'new' ? { exclusive: true } : { append: true }),
     mkdir: (path, how) => files('mkdir', path, how && { recursive: how.parents, mode: how.mode }),
-    rename: (from, to) => files('rename', from, to, { exclusive: true }),
+    rename: (from, to, how) => files('rename', from, to, { exclusive: true, ...how }),
     remove: (path, expect) => files('remove', path, expect ? { expect } : { recursive: true }),
+    unlink: (path) => files('remove', path),
     copy: (from, to, offset, length) => files('copy', from, to, { offset, length }),
   };
 }

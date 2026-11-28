@@ -228,8 +228,12 @@ export class Ops {
     }
   }
 
-  /** The tree at `from` as steps: itself (in what step `up` makes, named `as`), then all it holds, directories before what is in them. */
-  private async plan(from: string, tree: boolean, up: number, out: Step[], check: () => void, as = nameOf(from)): Promise<void> {
+  /**
+   * The tree at `from` as steps: itself (in what step `up` makes, named `as`), then all it holds, directories before what
+   * is in them. `whole` (a move's top): EBUSY where something is mounted in it, found before anything is copied (what is
+   * mounted is someone's elsewhere, and the move would remove it from there).
+   */
+  private async plan(from: string, tree: boolean, up: number, out: Step[], check: () => void, as = nameOf(from), whole?: string): Promise<void> {
     check();
     const at = out.push({ up, name: as, dir: tree, from }) - 1;
     if (!tree) return;
@@ -240,7 +244,8 @@ export class Ops {
         // Gone since the directory was read: nothing to take. Anything else the box cannot say is not left behind unsaid.
         if (e.error === 'ENOENT') continue;
         if (e.error) throw failure(e.error, `${join(from, e.name)} cannot be read`);
-        await this.plan(join(from, e.name), e.type === 'directory', at, out, check);
+        if (whole !== undefined && e.mount) throw failure('EBUSY', `${whole} holds a mount at ${join(from, e.name)}`);
+        await this.plan(join(from, e.name), e.type === 'directory', at, out, check, undefined, whole);
       }
       if (page.length < this.files.page) return;
       after = page[page.length - 1].name;
@@ -355,7 +360,7 @@ export class Ops {
           if (!removable.has(from)) removable.set(from, await this.files.writable(from));
           if (!removable.get(from)) t.kept.push(s.path);
         }
-        await this.plan(s.path, s.tree, -1, steps, check, s.as);
+        await this.plan(s.path, s.tree, -1, steps, check, s.as, how === 'move' ? s.path : undefined);
       }
       await this.carry(
         t,

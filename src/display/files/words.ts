@@ -49,12 +49,16 @@ const ZH = {
   exists: '已有同名的项。',
   badName: '文件名不能为空，也不能含“/”。',
   intoItself: '目标文件夹是源文件夹的子文件夹。',
+  mounted: { inside: '“{name}”里面有挂进来的位置（{at}），{what}；先卸下它。', self: '“{name}”是挂进来的位置，{what}；先卸下它。', delete: '删不了', move: '移不走' },
   noFolderDownload: '文件夹不能下载：请下载里面的文件。',
   tasks: '文件操作',
   failures: '没做成的文件操作：{n}',
   undo: '撤销 {what}',
   undoNothing: '撤销',
   undoKinds: { trash: '删除', rename: '重命名', move: '移动' },
+  notSame: '原处的已经不是那一项：撤销不了。',
+  undoBusy: '还有文件操作在进行：等它做完再撤销。',
+  notBack: '没有搬回去的：{names}。',
   trash: {
     name: '回收站',
     empty: '清空回收站',
@@ -68,6 +72,7 @@ const ZH = {
     inside: '回收站里的项，删除就是永久删除。',
     none: '回收站建不出来（{code}），删除就是永久删除。',
     otherDisk: '不在回收站所在的文件系统上，什么也没有删除。',
+    unknownLeft: '有 {n} 项的原位置未知，没有还原。',
   },
 };
 
@@ -118,12 +123,16 @@ const EN: FileWords = {
   exists: 'There is already an item with that name.',
   badName: 'A file name cannot be empty or contain “/”.',
   intoItself: 'The destination folder is a subfolder of the source folder.',
+  mounted: { inside: '“{name}” has a mounted location in it ({at}): {what}; unmount it first.', self: '“{name}” is a mounted location: {what}; unmount it first.', delete: 'it cannot be deleted', move: 'it cannot be moved' },
   noFolderDownload: 'Folders cannot be downloaded: download the files in them.',
   tasks: 'File operations',
   failures: 'File operations that failed: {n}',
   undo: 'Undo {what}',
   undoNothing: 'Undo',
   undoKinds: { trash: 'Delete', rename: 'Rename', move: 'Move' },
+  notSame: 'What is there is no longer that item: it cannot be undone.',
+  undoBusy: 'A file operation is still under way: undo once it is done.',
+  notBack: 'Not put back: {names}.',
   trash: {
     name: 'Recycle Bin',
     empty: 'Empty Recycle Bin',
@@ -137,6 +146,7 @@ const EN: FileWords = {
     inside: 'These are in the Recycle Bin: deleting is for good.',
     none: 'The Recycle Bin cannot be made ({code}): deleting is for good.',
     otherDisk: 'Not on the file system of the Recycle Bin: nothing was deleted.',
+    unknownLeft: '{n} items have no known original location and were not restored.',
   },
 };
 
@@ -226,3 +236,15 @@ export const windowWords = (lang: string): WindowWords => (zh(lang) ? WINDOW_ZH 
 
 /** `text` with its {keys} filled in from `values`. */
 export const fill = (text: string, values: Record<string, string | number>): string => text.replace(/\{(\w+)\}/g, (m, k: string) => (k in values ? String(values[k]) : m));
+
+/**
+ * A deletion or a move refused where something is mounted in what it takes (kernel/page-files.ts unmounted(): "EBUSY:
+ * <path> holds a mount at <where>"): what it is, and what to do; '' for any other failure.
+ */
+export function mountedText(w: FileWords, error: string | undefined, kind: string): string {
+  const m = /^EBUSY: ([^]*) holds a mount at ([^]*)$/.exec(error ?? '');
+  if (!m || (kind !== 'delete' && kind !== 'move') || !(m[2] === m[1] || m[2].startsWith(`${m[1]}/`))) return '';
+  const [path, at] = [m[1], m[2]];
+  const name = path.slice(path.lastIndexOf('/') + 1);
+  return path === at ? fill(w.mounted.self, { name, what: w.mounted[kind] }) : fill(w.mounted.inside, { name, at: at.slice(path.length + 1), what: w.mounted[kind] });
+}

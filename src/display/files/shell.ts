@@ -18,7 +18,7 @@ import { Ops, type Clip, type Incoming, type Source, type Task } from './ops.ts'
 import { BIN } from '../home.ts';
 import { Trash } from './trash.ts';
 import { createView, type View, type ViewHost } from './view.ts';
-import { fileWords, fill, type FileWords } from './words.ts';
+import { fileWords, fill, mountedText, type FileWords } from './words.ts';
 
 /** An entry of a menu (null: a line between two groups); `items`: it opens another menu beside it; `picture`: shown before its word (an application's). */
 export type MenuItem = { label: string; hint?: string; title?: string; picture?: HTMLElement; strong?: boolean; disabled?: boolean; checked?: boolean; run?: (ev: MouseEvent) => void; items?: MenuItem[] } | null;
@@ -540,10 +540,11 @@ export function createFileShell(h: FileShellHost): FileShell {
       c.title.textContent = fill(words.could[t.kind], { dir });
       // In the desktop's words where it has them, with the errno; the kernel's own where they say more than that. What
       // a copy or a move is refused as not valid: a directory into itself, or into what it holds.
-      const known = t.code === 'EINVAL' && (t.kind === 'copy' || t.kind === 'move') ? words.intoItself : why(t.code);
+      const mount = mountedText(words, t.error, t.kind);
+      const known = mount || (t.code === 'EINVAL' && (t.kind === 'copy' || t.kind === 'move') ? words.intoItself : why(t.code));
       // The kernel's words may hold a path as long as 4096: its start and its end.
       const error = t.error && clipPaths(t.error);
-      c.note.textContent = [partly, unfinished, known ? `${known} (${t.error !== t.code && error ? error : t.code})` : (error ?? '')].filter(Boolean).join(' ');
+      c.note.textContent = [partly, unfinished, known ? `${known} (${t.error !== t.code && error && !mount ? error : t.code})` : (error ?? '')].filter(Boolean).join(' ');
       c.el.setAttribute('role', 'alert');
       // In sight for a while, then kept behind the tray's button (the oldest of too many kept go).
       const failed = c;

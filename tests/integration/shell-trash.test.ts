@@ -4,11 +4,11 @@
 // there; with a page of the test's own attached as a desktop (the display's calls, as the screen makes them).
 
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import { boxFiles, nameOf } from '../../src/display/files/client.ts';
+import { boxFiles, idOf, nameOf } from '../../src/display/files/client.ts';
 import { Dirs, type Item } from '../../src/display/files/model.ts';
 import { Ops } from '../../src/display/files/ops.ts';
 import { Trash } from '../../src/display/files/trash.ts';
@@ -38,9 +38,15 @@ describe("the desktop's Recycle Bin (files/trash.ts), Node", () => {
     host = mkdtempSync(join(tmpdir(), 'h5box-shelltrash-'));
     mkdirSync(join(host, 'open'));
     writeFileSync(join(host, 'open', 'far.txt'), 'far');
+    mkdirSync(join(host, 'data'));
+    writeFileSync(join(host, 'data', 'precious.txt'), 'real');
     await box.createDirectory('/root/Desktop', { recursive: true });
     await box.createDirectory('/mnt', { recursive: true });
     await box.mount('/mnt/open', { type: 'directory', handle: fakeDirHandle(join(host, 'open')) }, { writable: 'always', git: false });
+    // A folder of the home directory with the user's own folder mounted in it.
+    await box.createDirectory('/root/work/data', { recursive: true });
+    await box.writeFile('/root/work/w.txt', 'w');
+    await box.mount('/root/work/data', { type: 'directory', handle: fakeDirHandle(join(host, 'data')) }, { writable: 'always', git: false });
     await box.display.enable();
     page = new MessageChannel();
     painter = new MessageChannel();
@@ -63,6 +69,35 @@ describe("the desktop's Recycle Bin (files/trash.ts), Node", () => {
     await call('close', id);
     await assert.rejects(call('openFiles', `${T}/nothing`), (err: Error) => /^ENOENT/.test(err.message));
     assert.equal(await box.exists(T), false, 'not made for it');
+  });
+
+  it('removes nothing where something is mounted on it or in it (EBUSY, saying where); a rename `whole` neither; a rename `expect` only of that thing', async () => {
+    const kept = async (): Promise<void> => assert.deepEqual([existsSync(join(host, 'data', 'precious.txt')), await box.exists('/root/work/w.txt'), await box.exists('/root/work/data/precious.txt')], [true, true, true]);
+    await assert.rejects(files.remove('/root/work'), (err: Error) => err.message === 'EBUSY: /root/work holds a mount at /root/work/data');
+    await kept();
+    await assert.rejects(files.remove('/root/work/data'), (err: Error) => err.message === 'EBUSY: /root/work/data holds a mount at /root/work/data');
+    await kept();
+    await assert.rejects(files.rename('/root/work', '/root/elsewhere', { whole: true }), (err: Error) => err.message === 'EBUSY: /root/work holds a mount at /root/work/data');
+    await kept();
+    const e = await files.stat('/root/work/w.txt', true);
+    await assert.rejects(files.rename('/root/work/w.txt', '/root/w.txt', { expect: { ...idOf(e), ino: e.ino + 1 } }), (err: Error) => err.message.startsWith('ESTALE'));
+    await files.rename('/root/work/w.txt', '/root/w.txt', { expect: idOf(e) });
+    await files.rename('/root/w.txt', '/root/work/w.txt');
+    await kept();
+  });
+
+  it("a folder with a mount in it goes neither into the trash nor, moved, to another file system: the task fails saying where, nothing asked, copied or removed", async () => {
+    const ops = new Ops(files, () => {});
+    const asked: string[] = [];
+    const trash = new Trash({ files, ops, dirs: new Dirs(files, () => {}), words: fileWords('en'), confirm: async (text) => (asked.push(text), true), say: () => {}, open: () => {}, changed: () => {} });
+    const work = (await files.list('/root')).filter((e) => e.name === 'work').map((e): Item => ({ path: '/root/work', name: 'work', dir: true, entry: e }));
+    await trash.remove(work);
+    await Promise.all(ops.tasks.map((t) => t.over));
+    const move = ops.transfer([{ path: '/root/work', tree: true }], '/mnt/open', 'move');
+    await move.over;
+    assert.deepEqual(ops.tasks.map((t) => [t.kind, t.state, t.error]), [['delete', 'failed', 'EBUSY: /root/work holds a mount at /root/work/data'], ['move', 'failed', 'EBUSY: /root/work holds a mount at /root/work/data']]);
+    assert.deepEqual([asked, readdirSync(join(host, 'open')), await box.exists(`${T}/files/work`), existsSync(join(host, 'data', 'precious.txt')), await box.exists('/root/work/data/precious.txt')], [[], ['far.txt'], false, true, true]);
+    assert.deepEqual((await files.list(`${T}/info`).catch(() => [])).map((e) => e.name), [], 'its info gone with it');
   });
 
   it("what is on the trash's file system goes in as the specification says (the box's tools read it); a mount's is asked for, and goes for good", async () => {

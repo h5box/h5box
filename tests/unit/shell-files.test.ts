@@ -13,7 +13,7 @@ import { appFor, badName, clipPaths, extOf, freeName, jpegSize, pictureSize, pre
 import { Clip, Ops, type Incoming, type Source, type Task } from '../../src/display/files/ops.ts';
 import { Trash } from '../../src/display/files/trash.ts';
 import { binName, infoText, parseInfo, readBin } from '../../src/display/files/trashinfo.ts';
-import { fileWords, fill } from '../../src/display/files/words.ts';
+import { fileWords, fill, mountedText } from '../../src/display/files/words.ts';
 
 const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
 const app = (id: string, over: Partial<AppInfo> = {}): AppInfo => ({ id, type: 'Application', name: id.replace('.desktop', ''), categories: [], mimeTypes: [], file: `/usr/share/applications/${id}`, ...over });
@@ -23,7 +23,9 @@ const failure = (code: string, text = 'no'): Error => new Error(`${code}: ${text
  * Files in memory: paths to bytes, a directory's null, a symbolic link's target (absolute, or from its directory); `dev`
  * of a path's top directory (two tops are two file systems: a rename from one to the other is EXDEV); a top in
  * `readOnly` refuses every change (EROFS); `log` of the changes made; `fail`: what the next call of an operation
- * throws; `page`: the entries one list() gives.
+ * throws; `page`: the entries one list() gives; `mounts`: the directories something is mounted on (EBUSY for what
+ * removes them or what holds them, a rename `whole` of what holds them); each node its own inode number, which a
+ * rename keeps, `mtime` its time (1000 unless set).
  */
 function memFiles(tree: Record<string, string | null | { link: string }> = {}, page = LIST_MAX) {
   const nodes = new Map<string, Uint8Array | null | { link: string }>([['/', null]]);
@@ -32,6 +34,16 @@ function memFiles(tree: Record<string, string | null | { link: string }> = {}, p
   const log: string[] = [];
   const fail = new Map<string, Error>();
   const readOnly = new Set<string>();
+  const mounts = new Set<string>();
+  const mtime = new Map<string, number>();
+  const inos = new Map<string, number>();
+  let lastIno = 0;
+  const inoOf = (p: string): number => inos.get(p) ?? (inos.set(p, ++lastIno), lastIno);
+  /** EBUSY where something is mounted on `p` or (`below`) in it. */
+  const unmounted = (p: string, below: boolean): void => {
+    const m = [...mounts].find((x) => x === p || (below && within(x, p)));
+    if (m) throw failure('EBUSY', `${p} holds a mount at ${m}`);
+  };
   const top = (p: string): string => p.split('/')[1] ?? '';
   const devs = new Map<string, number>();
   const dev = (p: string): number => devs.get(top(p)) ?? (devs.set(top(p), devs.size + 1), devs.size);
@@ -64,7 +76,7 @@ function memFiles(tree: Record<string, string | null | { link: string }> = {}, p
   const entry = (p: string): FileEntry => {
     const n = need(p);
     const type = n === null ? 'directory' : n instanceof Uint8Array ? 'file' : 'symlink';
-    return { name: nameOf(p), type, size: n instanceof Uint8Array ? n.byteLength : 0, mode: 0o644, mtimeMs: 1000, dev: dev(p), ...(type === 'symlink' && { target: (n as { link: string }).link, targetType: nodes.get(real(p)) === null ? ('directory' as const) : ('file' as const) }) };
+    return { name: nameOf(p), type, size: n instanceof Uint8Array ? n.byteLength : 0, mode: 0o644, mtimeMs: mtime.get(p) ?? 1000, dev: dev(p), ino: inoOf(p), ...(mounts.has(p) && { mount: true as const }), ...(type === 'symlink' && { target: (n as { link: string }).link, targetType: nodes.get(real(p)) === null ? ('directory' as const) : ('file' as const) }) };
   };
   const files: Files = {
     page,
@@ -74,7 +86,7 @@ function memFiles(tree: Record<string, string | null | { link: string }> = {}, p
       if (need(dir) !== null) throw failure('ENOTDIR', path);
       return [...nodes.keys()].filter((p) => p !== '/' && dirOf(p) === dir && (after === undefined || nameOf(p) > after)).sort().slice(0, page).map(entry);
     },
-    stat: async (path) => ({ ...entry(real(path)), name: nameOf(path) }),
+    stat: async (path, link) => ({ ...entry(link ? at(path) : real(path)), name: nameOf(path) }),
     async within(path, dir) {
       const [p, d] = [real(path), real(dir)];
       need(p);
@@ -97,6 +109,7 @@ function memFiles(tree: Record<string, string | null | { link: string }> = {}, p
       path = at(path);
       change(path);
       if (how === 'new' && nodes.has(path)) throw failure('EEXIST', path);
+      if (how === 'new') inos.delete(path);
       const had = nodes.get(path);
       const next = new Uint8Array((had instanceof Uint8Array && how === 'append' ? had.byteLength : 0) + data.byteLength);
       if (had instanceof Uint8Array && how === 'append') next.set(had);
@@ -115,12 +128,18 @@ function memFiles(tree: Record<string, string | null | { link: string }> = {}, p
       if (nodes.has(path)) throw failure('EEXIST', path);
       if (need(dirOf(path)) !== null) throw failure('ENOTDIR', path);
       nodes.set(path, null);
+      inos.delete(path);
       log.push(`mkdir ${path}${how?.mode === undefined ? '' : ` ${how.mode.toString(8)}`}`);
     },
-    async rename(from, to) {
+    async rename(from, to, how) {
       hit('rename');
       [from, to] = [at(from), at(to)];
       need(from);
+      if (how?.expect) {
+        const e = entry(from);
+        if (e.type !== how.expect.type || e.dev !== how.expect.dev || e.ino !== how.expect.ino) throw failure('ESTALE', `${from} is not the one it was`);
+      }
+      unmounted(from, how?.whole === true);
       if (dev(from) !== dev(to)) throw failure('EXDEV', `${from} ${to}`);
       change(from);
       change(to);
@@ -130,6 +149,8 @@ function memFiles(tree: Record<string, string | null | { link: string }> = {}, p
         if (!within(p, from)) continue;
         nodes.set(to + p.slice(from.length), nodes.get(p)!);
         nodes.delete(p);
+        if (inos.has(p)) inos.set(to + p.slice(from.length), inos.get(p)!);
+        inos.delete(p);
       }
       log.push(`rename ${from} ${to}`);
     },
@@ -138,6 +159,7 @@ function memFiles(tree: Record<string, string | null | { link: string }> = {}, p
       path = at(path);
       const n = need(path);
       change(path);
+      unmounted(path, !expect);
       if (expect) {
         const e = entry(path);
         if (e.type !== expect.type || (n !== null && e.size !== expect.size)) throw failure('ESTALE', path);
@@ -148,6 +170,14 @@ function memFiles(tree: Record<string, string | null | { link: string }> = {}, p
       }
       for (const p of [...nodes.keys()]) if (within(p, path)) nodes.delete(p);
       log.push(`remove ${path}`);
+    },
+    async unlink(path) {
+      hit('remove');
+      path = at(path);
+      if (need(path) === null) throw failure('EISDIR', path);
+      change(path);
+      nodes.delete(path);
+      log.push(`unlink ${path}`);
     },
     async copy(from, to, offset, length) {
       hit('copy');
@@ -174,7 +204,7 @@ function memFiles(tree: Record<string, string | null | { link: string }> = {}, p
   const dec = new TextDecoder();
   /** The files there are, with their text (a directory: its path with a slash). */
   const all = (): string[] => [...nodes].filter(([p]) => p !== '/').map(([p, n]) => (n === null ? `${p}/` : n instanceof Uint8Array ? `${p} ${n.byteLength > 40 ? `${n.byteLength} bytes` : dec.decode(n)}` : `${p} -> ${n.link}`)).sort();
-  return { files, nodes, log, fail, readOnly, all };
+  return { files, nodes, log, fail, readOnly, mounts, mtime, all };
 }
 
 const ended = async (t: Task): Promise<Task> => {
@@ -289,7 +319,7 @@ describe("the desktop's files: what a file is and what opens it (files/open.ts)"
 });
 
 describe("the desktop's files: the listings the views share (files/model.ts)", () => {
-  const entry = (name: string, over: Partial<FileEntry> = {}): FileEntry => ({ name, type: 'file', size: 1, mode: 0o644, mtimeMs: 0, dev: 1, ...over });
+  const entry = (name: string, over: Partial<FileEntry> = {}): FileEntry => ({ name, type: 'file', size: 1, mode: 0o644, mtimeMs: 0, dev: 1, ino: 1, ...over });
   const listing = (path: string, entries: FileEntry[]): Listing => ({ path, entries, state: 'ready', truncated: false, dev: 1 });
 
   it('makes items of a listing: a registered desktop entry is its application, by its name; names with a dot first are hidden unless asked for', () => {
@@ -393,7 +423,7 @@ describe("the desktop's files: the listings the views share (files/model.ts)", (
 
   it(`says a listing of ${LIST_MAX} may have more`, async () => {
     const { files } = memFiles({ '/big': null });
-    files.list = async () => Array.from({ length: LIST_MAX }, (_, i) => ({ name: `f${i}`, type: 'file' as const, size: 0, mode: 0, mtimeMs: 0, dev: 1 }));
+    files.list = async () => Array.from({ length: LIST_MAX }, (_, i) => ({ name: `f${i}`, type: 'file' as const, size: 0, mode: 0, mtimeMs: 0, dev: 1, ino: i + 1 }));
     const dirs = new Dirs(files, () => {});
     let last: Listing | null = null;
     dirs.watch('/big', (l) => (last = l));
@@ -683,6 +713,14 @@ describe("the desktop's files: its words (files/words.ts)", () => {
     assert.equal(fill('{a} {b} {a}', { a: '$&', b: 0 }), '$& 0 $&');
     assert.equal(fill('{missing}', {}), '{missing}');
   });
+
+  it('says a deletion or a move refused for a mount in what it takes, and what to do; other failures are not that', () => {
+    const [zh, en] = [fileWords('zh'), fileWords('en')];
+    assert.equal(mountedText(zh, 'EBUSY: /root/work holds a mount at /root/work/data', 'delete'), '“work”里面有挂进来的位置（data），删不了；先卸下它。');
+    assert.equal(mountedText(zh, 'EBUSY: /root/work holds a mount at /root/work/a/data', 'move'), '“work”里面有挂进来的位置（a/data），移不走；先卸下它。');
+    assert.equal(mountedText(en, 'EBUSY: /mnt/usb holds a mount at /mnt/usb', 'delete'), '“usb” is a mounted location: it cannot be deleted; unmount it first.');
+    assert.deepEqual([mountedText(en, 'EBUSY: busy', 'delete'), mountedText(en, 'EBUSY: /a holds a mount at /b', 'delete'), mountedText(en, 'EBUSY: /a holds a mount at /a/b', 'copy')], ['', '', '']);
+  });
 });
 
 describe("the desktop's files: the Recycle Bin and undo (files/trash.ts, files/ops.ts)", () => {
@@ -696,7 +734,7 @@ describe("the desktop's files: the Recycle Bin and undo (files/trash.ts, files/o
     const said: string[] = [];
     let icon = 0;
     const trash = new Trash({ files: m.files, ops, dirs, words: fileWords('en'), confirm: async (text, detail) => (asked.push(`${text} | ${detail}`), yes), say: (t) => void said.push(t), open: () => {}, changed: () => void icon++ });
-    const item = (path: string): Item => ({ path, name: nameOf(path), dir: m.nodes.get(path) === null, entry: { name: nameOf(path), type: m.nodes.get(path) === null ? 'directory' : 'file', size: 1, mode: 0o644, mtimeMs: 0, dev: path.startsWith('/mnt') ? 2 : 1 } });
+    const item = (path: string): Item => ({ path, name: nameOf(path), dir: m.nodes.get(path) === null, entry: { name: nameOf(path), type: m.nodes.get(path) === null ? 'directory' : 'file', size: 1, mode: 0o644, mtimeMs: 0, dev: path.startsWith('/mnt') ? 2 : 1, ino: 0 } });
     /** Until the operations under way are over. */
     const settled = async (): Promise<void> => {
       for (let i = 0; i < 5; i++) {
