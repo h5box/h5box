@@ -206,6 +206,8 @@ export function createNotepad(h: NotepadHost): Notepad {
   /** A save under way, a question asked: the file is not read again meanwhile, nor saved twice. */
   let saving = false;
   let asking = false;
+  /** Asked whether to save as it closes: a save asked for before goes on meanwhile. */
+  let closing = false;
 
   const say = (text: string, bad = false): void => {
     note.textContent = text;
@@ -264,7 +266,7 @@ export function createNotepad(h: NotepadHost): Notepad {
    * Saves it: whole, in place, only while the file is as it was read; else asks (overwrite, reload, cancel), or, where
    * it is gone (its folder still there), whether to make it again there. Whether it was saved.
    */
-  const save = async (): Promise<boolean> => {
+  const store = async (): Promise<boolean> => {
     if (saving || asking || ta.readOnly || !decoded) return false;
     const text = ta.value;
     const data = encode(text, eol, decoded.encoding, decoded.bom);
@@ -313,6 +315,21 @@ export function createNotepad(h: NotepadHost): Notepad {
     } finally {
       saving = false;
     }
+  };
+  /**
+   * Saves it (store), or, with a save under way, once more right after it: those asked for meanwhile are one, made only
+   * where that one was saved and there is something new to save. Whether it was saved.
+   */
+  let current: Promise<boolean> | null = null;
+  let next: Promise<boolean> | null = null;
+  const save = (): Promise<boolean> => {
+    if (next) return next;
+    if (current)
+      return (next = current.then((ok) => {
+        next = null;
+        return ok && (ta.value === saved || save());
+      }));
+    return (current = store().finally(() => (current = null)));
   };
 
   // The file changed in the box (its directory's word, ToPage files): read again where nothing here is unsaved; else only said.
@@ -451,12 +468,12 @@ export function createNotepad(h: NotepadHost): Notepad {
     layout,
     focus: () => shell.focus(findBar.contains(shell.root.activeElement) ? findInput : ta),
     closing() {
-      if (asking) return;
+      if (asking || closing) return;
       if (!dirty) return h.send({ type: 'close', window: id });
-      asking = true;
+      closing = true;
       void shell
         .ask(fill(words.closing, { name }), words.closingDetail, [words.save, words.dontSave])
-        .finally(() => (asking = false))
+        .finally(() => (closing = false))
         .then(async (answer) => {
           if (answer === 1 || (answer === 0 && (await save()))) h.send({ type: 'close', window: id });
         });

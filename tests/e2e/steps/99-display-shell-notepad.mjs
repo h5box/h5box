@@ -455,6 +455,14 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await press(p, 'Control+s');
     s = await shows(p, false, 'saved again, unasked', (x) => x.dialog || (x.notepads[0].note === 'Saved' && x.notepads[0].text === 'one\nAB'));
     assert.deepEqual([s.dialog, await disk()], [null, 'one\nAB']);
+    // A key and Ctrl+S, six times, faster than it saves: those asked for while one is under way are made after it.
+    for (const c of 'CDEFGH') {
+      await p.keyboard.type(c);
+      await press(p, 'Control+s');
+    }
+    await until(p, 'the latest saved, the mark gone', async () => (await disk()) === 'one\nABCDEFGH' && (await notepads(p))[0].title === 'f.txt - Notepad');
+    s = await shows(p, false, 'saved, unasked', (x) => x.dialog || x.notepads[0].note === 'Saved');
+    assert.equal(s.dialog, null);
     await write(p, FILE, 'three\n');
     s = await shows(p, false, 'changed in the box: read again', (x) => x.notepads[0].text === 'three\n' && x.notepads[0].note === 'Changed elsewhere: reloaded');
     // Mounted read-only (another page, its own directory): read-only from the start, said why; its Save not to be pressed.

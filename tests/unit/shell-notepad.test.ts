@@ -186,6 +186,80 @@ const turns = async (k = 20): Promise<void> => {
 const pw = notepadWindowWords('en');
 
 describe("the desktop's notepad: its saves (notepad.ts, on fake files)", () => {
+  it('a save asked for while one is under way is made right after it, once for all of them: the file ends with the latest text, the mark gone', async () => {
+    const np = await notepadOn('one\n');
+    np.type('one\nA');
+    np.ctrlS();
+    await until(() => np.saves.length === 1);
+    for (const t of ['one\nAB', 'one\nABC']) {
+      np.type(t);
+      np.ctrlS();
+    }
+    await turns();
+    assert.equal(np.saves.length, 1, 'one at a time');
+    np.saves[0].done();
+    await until(() => np.saves.length === 2);
+    assert.equal(np.saves[1].data, 'one\nABC');
+    np.saves[1].done();
+    await until(() => np.note() === pw.saved);
+    await turns();
+    assert.deepEqual([np.saves.length, np.title()], [2, 'f.txt - Notepad']);
+  });
+
+  it('the one under way failing: the one asked for meanwhile is not tried (left to the user), the failure said', async () => {
+    const np = await notepadOn('one\n');
+    np.type('one\nA');
+    np.ctrlS();
+    await until(() => np.saves.length === 1);
+    np.type('one\nAB');
+    np.ctrlS();
+    np.saves[0].done(new Error('EIO: no'));
+    await until(() => np.note().startsWith('Could not save'));
+    await turns();
+    assert.deepEqual([np.saves.length, np.title()], [1, '● f.txt - Notepad']);
+  });
+
+  it('closing, Save answered while a save is under way: saved again after it, then closed; that failing: said, the window kept', async () => {
+    for (const fail of [false, true]) {
+      const np = await notepadOn('one\n', { ask: async () => 0 });
+      np.type('one\nA');
+      np.ctrlS();
+      await until(() => np.saves.length === 1);
+      np.type('one\nAB');
+      np.pad.closing();
+      await until(() => np.asked.length === 1);
+      await turns();
+      np.saves[0].done();
+      await until(() => np.saves.length === 2);
+      assert.equal(np.saves[1].data, 'one\nAB');
+      np.saves[1].done(fail ? new Error('EIO: no') : undefined);
+      if (fail) {
+        await until(() => np.note().startsWith('Could not save'));
+        await turns();
+        assert.ok(!np.sent.some((m) => m.type === 'close'), 'kept');
+      } else await until(() => np.sent.some((m) => m.type === 'close'));
+    }
+  });
+
+  it('a save asked for before closing goes on while the closing question waits', async () => {
+    let answer = (_n: number) => {};
+    const np = await notepadOn('one\n', { ask: () => new Promise((r) => (answer = r)) });
+    np.type('one\nA');
+    np.ctrlS();
+    await until(() => np.saves.length === 1);
+    np.type('one\nAB');
+    np.ctrlS();
+    np.pad.closing();
+    await until(() => np.asked.length === 1);
+    np.saves[0].done();
+    await until(() => np.saves.length === 2);
+    np.saves[1].done();
+    await until(() => np.title() === 'f.txt - Notepad');
+    answer(-1);
+    await turns();
+    assert.deepEqual([np.saves.length, np.sent.some((m) => m.type === 'close')], [2, false]);
+  });
+
   it('gone with its folder: said at once, not asked first; gone with its folder there: asked; a save that works looks at no folder', async () => {
     const gone = await notepadOn('one\n', { stat: async () => Promise.reject(new Error('ENOENT: no such file or directory')) });
     gone.type('one\nG');
