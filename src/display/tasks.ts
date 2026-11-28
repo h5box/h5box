@@ -288,7 +288,8 @@ export function createTaskWindow(h: TaskWindowHost): TaskWindow {
     };
     const size = (n: number | null): string | null => (n === null ? null : sizeText(n));
     sum.replaceChildren(
-      item(words.processes, String(b.processes), b.limits.processes === null ? null : String(b.limits.processes), ['processes']),
+      // Not init, as the limit counts (and as the table lists) them: usage() counts it among the box's.
+      item(words.processes, String(b.processes - (sample.usage.processes.some((p) => p.pid === 1) ? 1 : 0)), b.limits.processes === null ? null : String(b.limits.processes), ['processes']),
       item(words.tasks, String(b.tasks), b.limits.tasks === null ? null : String(b.limits.tasks), ['tasks']),
       item(words.memory, sizeText(b.memoryBytes), size(b.limits.memoryBytes), ['memory']),
       item(words.storage, sizeText(b.fsBytes), size(b.limits.fsBytes), ['fs', 'files']),

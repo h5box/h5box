@@ -615,7 +615,11 @@ export function createDesktop(h: DesktopHost): Desktop {
   // --- the task manager (docs/desktop.md 任务管理器): one window at most, from the launcher, the taskbar's menu, a limit's notice ---
   function openTasks(): void {
     h.focus();
-    void (h.call('openTasks', tasks.taskManager) as Promise<number>).catch((err: Error) => say(`${tasks.taskManager}: ${err?.message ?? err}`));
+    // The one there may have had the keyboard all along: then no layout moves it back in, it is given it here.
+    void (h.call('openTasks', tasks.taskManager) as Promise<number>).then(
+      (id) => wins.get(id)?.focus(),
+      (err: Error) => say(`${tasks.taskManager}: ${err?.message ?? err}`),
+    );
   }
   function loadTasks(): Promise<typeof import('./tasks.ts')> {
     return (import(/* @vite-ignore */ new URL('desktop.tasks.js', import.meta.url).href) as Promise<typeof import('./tasks.ts')>).then((m) => {

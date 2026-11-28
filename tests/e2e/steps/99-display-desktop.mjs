@@ -235,7 +235,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
       await clickIn(p, s.launcher.x, s.launcher.y);
       s = await until(p, frame, (x) => x.menu && !x.menu.hidden, 'the launcher open');
       // The desktop's own file explorer first; then the applications by name, as the language sorts them.
-      const order = ['文件资源管理器', ...(await p.evaluate(() => ['终端', 'SDL3 演示', '马上退出'].sort(new Intl.Collator('zh-CN').compare)))];
+      const order = ['文件资源管理器', '任务管理器', ...(await p.evaluate(() => ['终端', 'SDL3 演示', '马上退出'].sort(new Intl.Collator('zh-CN').compare)))];
       assert.deepEqual([s.menu.role, s.menu.items, s.launcher.expanded], ['menu', order, 'true']);
       assert.equal(s.focus, `button.:menuitem:${order[0]}`);
       await shot(p, `${label}-launcher`);
@@ -407,7 +407,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
       await clickIn(p, s.launcher.x, s.launcher.y);
       s = await until(p, false, (x) => x.menu && !x.menu.hidden, 'the launcher open');
       // Listed though NoDisplay (the embedder named it); its name as text, no element of it.
-      assert.deepEqual([s.menu.items, s.markup], [['File Explorer', 'Quits', MARKUP, 'Terminal'], 0]);
+      assert.deepEqual([s.menu.items, s.markup], [['File Explorer', 'Task Manager', 'Quits', MARKUP, 'Terminal'], 0]);
       await p.keyboard.press('Escape');
       // And so in the word that it quit, with its stderr.
       await p.evaluate(() => window.box.display.launch('markup.desktop'));
