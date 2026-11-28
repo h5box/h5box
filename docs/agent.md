@@ -454,7 +454,7 @@ kit.offersDesktop;                                       // true：options.deskt
 app_id、进程号是 0；截图里是一块占位，内容不在图里，单截它时回答显示的原话；注入的键鼠进不去（落到它下面的窗口或空处）。工具的说明里写了这一句。
 `apps` 只列 `Application` 与应用包（`Package`），不列 `Link`。
 
-**文件窗口**（桌面内置的文件管理，用户开的，[desktop.md](desktop.md)“文件窗口”）：清单里叫 `file manager window`，写明它是内置的文件管理器、显示着哪个
+**文件窗口**（桌面内置的文件资源管理器，用户开的，[desktop.md](desktop.md)“文件窗口”）：清单里叫 `File Explorer window`，写明它是内置的文件资源管理器、显示着哪个
 目录（盒里来的字加引号）、截图里是空白块；同网页窗口，内容不在图里、注入的键鼠进不去，能 `activate`、最小化、移动、关掉。agent 开不了它，
 `apps` 里也没有它：agent 用自己的文件工具。
 
