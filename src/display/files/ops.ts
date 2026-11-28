@@ -187,35 +187,47 @@ export class Ops {
     check();
     const at = out.push({ up, name: nameOf(from), dir: tree, from }) - 1;
     if (!tree) return;
-    for (const e of await this.files.list(from)) await this.plan(join(from, e.name), e.type === 'directory', at, out, check);
+    // All it holds, however many: a listing gives so many (Files.page), the next those after its last name.
+    for (let after: string | undefined; ; ) {
+      const page = await this.files.list(from, after);
+      for (const e of page) await this.plan(join(from, e.name), e.type === 'directory', at, out, check);
+      if (page.length < this.files.page) return;
+      after = page[page.length - 1].name;
+    }
   }
 
   /**
    * Makes what `steps` say, in order, in directory `dest`: those of `dest` itself by free names (`taken`: its names as
    * far as known), the others in the directories their steps made. `file` makes a step's file at a path (EEXIST where
-   * the name is taken).
+   * the name is taken). `whole` hears of each step of `dest` itself once all that came with it is made (a directory
+   * with all it holds).
    */
-  private async carry(t: Task, check: () => void, dest: string, taken: Set<string>, steps: Step[], file: (step: Step, to: string) => Promise<void>): Promise<void> {
+  private async carry(t: Task, check: () => void, dest: string, taken: Set<string>, steps: Step[], file: (step: Step, to: string) => Promise<void>, whole?: (top: Step) => Promise<void>): Promise<void> {
     t.total = steps.length;
     this.tell(t);
     const made: string[] = [];
+    let top = steps[0];
     for (const [i, step] of steps.entries()) {
       check();
       t.current = step.name;
       t.part = 0;
       this.tell(t);
       const make = (to: string): Promise<void> => (step.dir ? this.files.mkdir(to) : file(step, to));
-      if (step.up < 0) t.made.push((made[i] = await this.fresh(dest, step.name, step.dir, taken, make)));
-      else await make((made[i] = join(made[step.up], step.name)));
+      if (step.up < 0) {
+        top = step;
+        t.made.push((made[i] = await this.fresh(dest, step.name, step.dir, taken, make)));
+      } else await make((made[i] = join(made[step.up], step.name)));
       t.done++;
+      t.part = 0;
+      if (whole && (steps[i + 1]?.up ?? -1) < 0) await whole(top);
     }
-    t.part = 0;
   }
 
   /**
    * Copies or moves `sources` into directory `dest`, each under its name, or a free one where that is taken (a copy
    * beside itself: "a (2).txt"). A move within one file system is a rename, which replaces nothing; across two, a copy
-   * and then the removal of what was copied. A directory does not go into itself (EINVAL).
+   * and then the removal of what was copied: of each source once all of it is copied, and of none that is not (a
+   * failure or a stop leaves it whole where it was). A directory does not go into itself (EINVAL).
    */
   transfer(sources: Source[], dest: string, how: 'copy' | 'move'): Task {
     const touched = new Set([dest]);
@@ -223,7 +235,6 @@ export class Ops {
       for (const s of sources) if (s.tree && within(dest, s.path)) throw failure('EINVAL', `${dest} is inside ${s.path}`);
       const taken = await this.names(dest);
       // What a move cannot rename is copied (planned first, so that the count is there before the first file).
-      const copied: Source[] = [];
       const steps: Step[] = [];
       for (const s of sources) {
         check();
@@ -237,11 +248,9 @@ export class Ops {
             if (codeOf(err) !== 'EXDEV') throw err;
           }
         }
-        copied.push(s);
         await this.plan(s.path, s.tree, -1, steps, check);
       }
-      await this.carry(t, check, dest, taken, steps, (step, to) => this.copyFile(step.from!, to, t, check));
-      if (how === 'move') for (const s of copied) await this.files.remove(s.path);
+      await this.carry(t, check, dest, taken, steps, (step, to) => this.copyFile(step.from!, to, t, check), how === 'move' ? (top) => this.files.remove(top.from!) : undefined);
     });
   }
 

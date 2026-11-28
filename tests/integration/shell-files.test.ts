@@ -403,6 +403,49 @@ describe("the desktop's files (display calls files, places, watchFiles, openFile
     }
   });
 
+  // Found in review (11-28): a directory of more entries than one listing gives, moved to another file system, arrived
+  // without those the listing did not say, and was removed where it was: the rest were lost.
+  it('a directory of more than one listing gives goes to another file system whole; a move removes it only once all of it is copied', async () => {
+    await attach();
+    try {
+      const disk = join(host, 'open');
+      const walk = (d: string, p = ''): string[] => readdirSync(join(d, p), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? [`${p}${e.name}/`, ...walk(d, `${p}${e.name}/`)] : [`${p}${e.name} ${readFileSync(join(d, p, e.name), 'utf8')}`])).sort();
+      const fill = async (dir: string): Promise<void> => {
+        await box.createDirectory(`${dir}/sub`, { recursive: true });
+        for (let i = 0; i < 10; i++) await box.writeFile(`${dir}/f${i}`, `f${i}`);
+        for (let i = 0; i < 6; i++) await box.writeFile(`${dir}/sub/g${i}`, `g${i}`);
+      };
+      const whole = [...Array.from({ length: 10 }, (_, i) => `f${i} f${i}`), 'sub/', ...Array.from({ length: 6 }, (_, i) => `sub/g${i} g${i}`)];
+      await fill('/root/wide');
+      const ops = new Ops(paged(4), () => {});
+      let t = await ended(ops.transfer([{ path: '/root/wide', tree: true }], '/mnt/open', 'copy'));
+      assert.deepEqual([t.state, t.error, t.done, t.total], ['done', undefined, 18, 18]);
+      assert.deepEqual(walk(join(disk, 'wide')), whole);
+      t = await ended(ops.transfer([{ path: '/root/wide', tree: true }], '/mnt/open', 'move'));
+      assert.deepEqual([t.state, t.error, t.made], ['done', undefined, ['/mnt/open/wide (2)']]);
+      assert.deepEqual(walk(join(disk, 'wide (2)')), whole);
+      await assert.rejects(files.stat('/root/wide'), code('ENOENT'));
+      // And back, out of the mount (a Restart at every check of the storage).
+      injectRestarts.on = true;
+      try {
+        t = await ended(new Ops(boxFiles((_files, op, ...args) => Promise.resolve(restarting(() => new PageFiles(kernel).call(op, args))), 4), () => {}).transfer([{ path: '/mnt/open/wide (2)', tree: true }], '/root', 'move'));
+      } finally {
+        injectRestarts.on = false;
+      }
+      assert.deepEqual([t.state, t.error, t.made, readdirSync(disk).includes('wide (2)')], ['done', undefined, ['/root/wide (2)'], false]);
+      assert.deepEqual(await tree('/root/wide (2)'), whole);
+      // One file of it cannot go there (the storage takes no such name): the move fails at it, and the directory is whole where it was.
+      await fill('/root/stays');
+      await box.writeFile('/root/stays/f5\\x', 'refused');
+      t = await ended(ops.transfer([{ path: '/root/stays', tree: true }], '/mnt/open', 'move'));
+      assert.deepEqual([t.state, t.code], ['failed', 'EINVAL']);
+      assert.deepEqual((await tree('/root/stays')).sort(), [...whole, 'f5\\x refused'].sort());
+      assert.ok(readdirSync(join(disk, 'stays')).length < 11, 'what was copied before it stays, and is not all');
+    } finally {
+      await detach();
+    }
+  });
+
   it('a directory of 5000 entries on a mount lists whole, with a Restart at every check; one of more than 10 000 is cut at 10 000', async () => {
     await attach();
     const disk = mkdtempSync(join(tmpdir(), 'h5box-shellfiles-many-'));

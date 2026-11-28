@@ -365,10 +365,10 @@ describe("the desktop's files: the operations (files/ops.ts)", () => {
     // To the directory it is in: nothing to do.
     t = await ended(s.ops.transfer([{ path: '/a/solo.txt', tree: false }], '/a', 'move'));
     assert.deepEqual([t.state, t.made, s.log.splice(0)], ['done', [], []]);
-    // Across (EXDEV): copied whole, then removed; the name taken there becomes a free one.
+    // Across (EXDEV): each copied whole, then removed; the name taken there becomes a free one.
     t = await ended(s.ops.transfer([{ path: '/a/t', tree: true }, { path: '/a/solo.txt', tree: false }], '/b', 'move'));
     assert.deepEqual([t.state, t.made, t.done, t.total], ['done', ['/b/t', '/b/solo (2).txt'], 6, 6]);
-    assert.deepEqual(s.log.splice(0), ['mkdir /b/t', 'copy /a/t/one.txt /b/t/one.txt', 'mkdir /b/t/sub', 'mkdir /b/t/sub/empty', 'copy /a/t/sub/two.txt /b/t/sub/two.txt', 'copy /a/solo.txt /b/solo (2).txt', 'remove /a/t', 'remove /a/solo.txt']);
+    assert.deepEqual(s.log.splice(0), ['mkdir /b/t', 'copy /a/t/one.txt /b/t/one.txt', 'mkdir /b/t/sub', 'mkdir /b/t/sub/empty', 'copy /a/t/sub/two.txt /b/t/sub/two.txt', 'remove /a/t', 'copy /a/solo.txt /b/solo (2).txt', 'remove /a/solo.txt']);
     assert.deepEqual(s.all(), ['/a/', '/b/', '/b/solo (2).txt s', '/b/solo.txt other', '/b/t/', '/b/t/one.txt 1', '/b/t/sub/', '/b/t/sub/empty/', '/b/t/sub/two.txt 2']);
   });
 
@@ -437,6 +437,37 @@ describe("the desktop's files: the operations (files/ops.ts)", () => {
     const full = setup({ '/d': null, '/e': null, '/e/n': 'x', ...Object.fromEntries(['n', ...Array.from({ length: 120 }, (_, i) => `n (${i + 2})`)].map((n) => [`/d/${n}`, 'taken'])) }, 3);
     t = await ended(full.ops.transfer([{ path: '/e/n', tree: false }], '/d', 'copy'));
     assert.deepEqual([t.state, t.code, t.made, full.log], ['failed', 'EEXIST', [], []]);
+  });
+
+  it('copies and moves all of a directory of more than one listing gives; a move across file systems removes a source only once all of it is copied', async () => {
+    // Three entries a listing: /a/big has eight, one of them a directory of four.
+    const tree: Record<string, string | null> = { '/a': null, '/a/big': null, '/a/big/dir': null, '/a/first.txt': 'first', '/b': null };
+    for (let i = 1; i <= 7; i++) tree[`/a/big/f${i}`] = `${i}`;
+    for (let i = 1; i <= 4; i++) tree[`/a/big/dir/g${i}`] = `g${i}`;
+    const s = setup(tree, 3);
+    const all = (dir: string): string[] => s.all().filter((p) => p.startsWith(`${dir}/`)).map((p) => p.slice(dir.length));
+    const had = all('/a/big');
+    let t = await ended(s.ops.transfer([{ path: '/a/big', tree: true }], '/b', 'copy'));
+    assert.deepEqual([t.state, t.error, t.done, t.total], ['done', undefined, 13, 13]);
+    assert.deepEqual(all('/b/big'), had);
+    // Moved across: the same, and the source goes after its last file, not before.
+    t = await ended(s.ops.transfer([{ path: '/a/first.txt', tree: false }, { path: '/a/big', tree: true }], '/b', 'move'));
+    assert.deepEqual([t.state, t.error, t.made], ['done', undefined, ['/b/first.txt', '/b/big (2)']]);
+    assert.deepEqual(all('/b/big (2)'), had);
+    assert.deepEqual(s.all().filter((p) => p.startsWith('/a/')), ['/a/']);
+    const moved = s.log.slice(s.log.indexOf('copy /a/first.txt /b/first.txt'));
+    assert.deepEqual([moved[1], moved.at(-1), moved.filter((l) => l.startsWith('remove')).length], ['remove /a/first.txt', 'remove /a/big', 2]);
+    // A file that cannot be copied: the task fails there. The source before it is moved whole; its own is whole where it was, and so is the one after.
+    const f = setup({ ...tree, '/a/last.txt': 'last' }, 3);
+    const copy = f.files.copy;
+    f.files.copy = async (from, to, offset, length) => {
+      if (from === '/a/big/f6') throw failure('EIO', 'cannot be read');
+      return copy(from, to, offset, length);
+    };
+    t = await ended(f.ops.transfer([{ path: '/a/first.txt', tree: false }, { path: '/a/big', tree: true }, { path: '/a/last.txt', tree: false }], '/b', 'move'));
+    assert.deepEqual([t.state, t.code, t.made], ['failed', 'EIO', ['/b/first.txt', '/b/big']]);
+    assert.deepEqual(f.all().filter((p) => p.startsWith('/a/')), ['/a/', ...had.map((p) => `/a/big${p}`), '/a/last.txt last'].sort());
+    assert.deepEqual(f.log.filter((l) => l.startsWith('remove')), ['remove /a/first.txt']);
   });
 
   it('copies a large file a piece at a time: the task says how far it is; stopped or failed between two, what was made of it goes', async () => {
