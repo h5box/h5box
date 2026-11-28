@@ -71,6 +71,8 @@ export interface Task {
   readonly moved: Moved[];
   /** An undo's (Ops.undo): it puts back; `left`, what it did not put back when it ended early, by name. */
   undo: boolean;
+  /** One that becomes a step to undo once it is over (a move, a put into the trash). */
+  undoable: boolean;
   readonly left: string[];
   /**
    * Where it failed or was stopped in the middle of a directory: what it was taking (`from`, still whole where it was),
@@ -184,10 +186,11 @@ export class Ops {
 
   /**
    * Undoes the last thing done (none: nothing); what cannot be undone is forgotten, and its failure thrown. Not while an
-   * operation is under way (EAGAIN, nothing done): the last thing done may be that one, not yet heard of.
+   * operation that becomes a step, or an undo, is under way (EAGAIN, nothing done): the last thing done may be that one,
+   * not yet heard of. Others (a copy, an upload, a download) are no step: undone meanwhile.
    */
   async undo(): Promise<void> {
-    if (this.tasks.some((t) => t.state === 'running')) throw failure('EAGAIN', 'a file operation is under way');
+    if (this.tasks.some((t) => t.state === 'running' && (t.undoable || t.undo))) throw failure('EAGAIN', 'a file operation is under way');
     await this.undos.pop()?.undo();
   }
 
@@ -200,7 +203,7 @@ export class Ops {
   run(kind: Task['kind'], name: string, count: number, dest: string | undefined, touched: Set<string>, work: (t: Task, check: () => void) => Promise<void>): Task {
     let stopped = false;
     let done!: () => void;
-    const t: Task = { id: this.next++, kind, name, count, dest, done: 0, total: 0, current: '', part: 0, state: 'running', finished: 0, made: [], kept: [], moved: [], undo: false, left: [], stop: () => void (stopped = true), over: new Promise<void>((r) => (done = r)) };
+    const t: Task = { id: this.next++, kind, name, count, dest, done: 0, total: 0, current: '', part: 0, state: 'running', finished: 0, made: [], kept: [], moved: [], undo: false, undoable: false, left: [], stop: () => void (stopped = true), over: new Promise<void>((r) => (done = r)) };
     const check = (): void => {
       if (stopped) throw STOPPED;
     };
@@ -425,6 +428,7 @@ export class Ops {
       }
     });
     task.undo = exact;
+    task.undoable = how === 'move' && !exact;
     if (how === 'move' && !exact) {
       void task.over.then(() => {
         const moved = task.moved.filter((m) => !within(m.from, TRASH));

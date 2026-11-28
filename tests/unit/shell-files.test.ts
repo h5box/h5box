@@ -1027,6 +1027,28 @@ describe("the desktop's files: the Recycle Bin and undo (files/trash.ts, files/o
     assert.deepEqual([t.state, t.finished, t.left, s.text('/root/docs/sub/c.txt')], ['failed', 1, ['bee.txt'], 'C']);
   });
 
+  it('undoes while what is under way is no step of its own (an upload, a download, a copy); not while a delete, a move or an undo is', async () => {
+    const s = setup({ [`${T}/files`]: null, [`${T}/info`]: null, '/mnt/dest': null });
+    await s.ops.rename('/root/docs/b.txt', 'bee.txt');
+    let let_go!: () => void;
+    const copy = s.files.copy;
+    s.files.copy = async (...a) => (await new Promise<void>((r) => (let_go = r)), copy(...a));
+    const t = s.ops.transfer([{ path: '/mnt/far.txt', tree: false }], '/mnt/dest', 'copy');
+    await until(() => let_go !== undefined);
+    await s.ops.undo();
+    assert.deepEqual([t.state, s.text('/root/docs/b.txt'), s.ops.undos.length], ['running', 'B', 0], 'undone while the copy goes on');
+    let_go();
+    s.files.copy = copy;
+    await ended(t);
+  });
+
+  it('empties nothing where what the trash holds cannot all be listed: it says why, and asks nothing', async () => {
+    const s = setup({ [`${T}/files`]: null, [`${T}/info`]: null, [`${T}/files/a`]: 'A', [`${T}/info/a.trashinfo`]: '' });
+    s.fail.set('list', failure('EIO', 'the storage failed'));
+    assert.equal(await s.trash.empty(), null);
+    assert.deepEqual([s.asked, s.said, s.text(`${T}/files/a`)], [[], [fill(fileWords('en').trash.emptyFailed, { error: 'EIO: the storage failed' })], 'A']);
+  });
+
   it('what is cut out of the trash goes by the name it had, and is no move to undo', async () => {
     const s = setup({ [`${T}/files`]: null, [`${T}/info`]: null, [`${T}/files/a (2).txt`]: 'A', [`${T}/files/q`]: 'Q', [`${T}/info/a (2).txt.trashinfo`]: '', [`${T}/info/q.trashinfo`]: '', [`${T}/info/keep.trashinfo`]: '' });
     const out = (name: string, as: string): Source => sourceOf({ path: `${T}/files/${name}`, name: as, dir: false, entry: s.item('/root/docs/b.txt').entry, trashed: { origin: `/root/docs/${as}`, date: null } });

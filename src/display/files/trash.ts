@@ -110,11 +110,14 @@ export class Trash {
     }
   }
 
-  /** The names in directory `dir` (those of info files without their suffix): which to try first, no more. */
-  private async names(dir: string, strip = ''): Promise<string[]> {
+  /**
+   * The names in directory `dir` (those of info files without their suffix), all of them; `strict`: a page that cannot
+   * be listed fails it (else those listed so far: which to try first, no more).
+   */
+  private async names(dir: string, strip = '', strict = false): Promise<string[]> {
     const out: string[] = [];
     for (let after: string | undefined; ; ) {
-      const page = await this.h.files.list(dir, after).catch(() => []);
+      const page = await this.h.files.list(dir, after).catch((err) => (strict ? Promise.reject(err) : []));
       for (const e of page) if (e.name.endsWith(strip)) out.push(e.name.slice(0, e.name.length - strip.length));
       if (page.length < this.h.files.page) return out;
       after = page[page.length - 1].name;
@@ -174,6 +177,7 @@ export class Trash {
     const done: InBin[] = [];
     const { ops, files } = this.h;
     const t = ops.run('delete', nameOf(sources[0].path), sources.length, undefined, new Set([...sources.map((s) => dirOf(s.path)), BIN]), async (t, check) => {
+      t.undoable = true;
       t.total = sources.length;
       const taken = new Set([...(await this.names(BIN)), ...(await this.names(INFO, SUFFIX))]);
       for (const s of sources) {
@@ -274,8 +278,15 @@ export class Trash {
    * stays); what is not done can be stopped. Null: not asked, or said no.
    */
   async empty(): Promise<Task | null> {
-    const names = await this.names(BIN);
     const w = this.h.words;
+    let names: string[];
+    try {
+      names = await this.names(BIN, '', true);
+    } catch (err) {
+      if (codeOf(err) === 'ENOENT') return null;
+      this.h.say(fill(w.trash.emptyFailed, { error: String((err as Error)?.message ?? err) }));
+      return null;
+    }
     if (!names.length || !(await this.h.confirm(fill(w.trash.emptyAsk, { n: names.length }), w.deleteNote, w.remove))) return null;
     return this.purge(names);
   }

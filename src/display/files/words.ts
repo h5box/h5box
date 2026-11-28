@@ -73,6 +73,7 @@ const ZH = {
     none: '回收站建不出来（{code}），删除就是永久删除。',
     otherDisk: '不在回收站所在的文件系统上，什么也没有删除。',
     unknownLeft: '有 {n} 项的原位置未知，没有还原。',
+    emptyFailed: '没能清空回收站：列不全它里面的项（{error}），什么也没有删。',
   },
 };
 
@@ -147,6 +148,7 @@ const EN: FileWords = {
     none: 'The Recycle Bin cannot be made ({code}): deleting is for good.',
     otherDisk: 'Not on the file system of the Recycle Bin: nothing was deleted.',
     unknownLeft: '{n} items have no known original location and were not restored.',
+    emptyFailed: 'Could not empty the Recycle Bin: not all of its items could be listed ({error}); nothing was deleted.',
   },
 };
 
