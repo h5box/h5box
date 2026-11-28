@@ -266,7 +266,7 @@ export function createNotepad(h: NotepadHost): Notepad {
     }
     saving = true;
     say(words.saving);
-    let expect: Stamp | 'new' | 'any' = stamp!;
+    let expect = stamp! as Stamp | 'new' | 'any';
     try {
       for (;;) {
         try {

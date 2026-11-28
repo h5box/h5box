@@ -243,7 +243,7 @@ describe('agent: the desktop tools', () => {
     state.windows.push(Object.assign(win(9, { title: '● a.txt - Notepad', appId: '', pid: 0, focused: false }), { kind: 'notepad' as const, path: '/root/a.txt' }));
     const list = await runTool(new FakeKit(ops), 'desktop_look', { action: 'windows' });
     assert.match(list.content, /\n- Notepad window 9 "● a.txt - Notepad" \(the desktop's built-in Notepad, for the user, editing "\/root\/a.txt"; what it shows may not be saved yet; a blank block in screenshots\): at \d+, \d+, \d+x\d+$/);
-    assert.match(DESKTOP_TOOLS.find((t) => t.name === 'desktop_look')!.description, /Task Manager or Notepad/);
+    assert.match(DESKTOP_TOOLS.find((t) => t.name === 'desktop_look')!.description, /File Explorer or Task Manager or Notepad/);
   });
 
   it('knows keys by the names models write them', () => {
