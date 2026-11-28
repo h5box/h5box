@@ -21,7 +21,10 @@ const USAGE = `usage: node relay/main.ts [options]
   --max-clients N        pages connected at once (default 256)
   --max-per-client N     pages connected at once per client address (default 16)
   --max-shares N         shares per page connection (default 8)
-  --max-connections N    public connections at once (default 512)
+  --max-connections N    public connections to shares at once (default 512)
+  --max-pending N        connections still sending their first request (anyone's), at once (default 128)
+  --max-pending-per-client N   the same per client address, an IPv6 /64 (default 32). Behind a
+                         reverse proxy all clients have its address: raise this and --max-per-client
   --max-per-share N      public connections at once per share (default 64)
   --max-header-bytes N   largest head of a first request (default 16384)
   --head-timeout SEC     time to send the head of the first request (default 10)
@@ -44,6 +47,8 @@ function parse() {
       'max-shares': { type: 'string', default: '8' },
       'max-connections': { type: 'string', default: '512' },
       'max-per-share': { type: 'string', default: '64' },
+      'max-pending': { type: 'string', default: '128' },
+      'max-pending-per-client': { type: 'string', default: '32' },
       'max-header-bytes': { type: 'string', default: '16384' },
       'head-timeout': { type: 'string', default: '10' },
       'idle-timeout': { type: 'string', default: '600' },
@@ -80,6 +85,8 @@ const relay = await startRelay({
   maxShares: positive('max-shares', args['max-shares']),
   maxConnections: positive('max-connections', args['max-connections']),
   maxPerShare: positive('max-per-share', args['max-per-share']),
+  maxPending: positive('max-pending', args['max-pending']),
+  maxPendingPerClient: positive('max-pending-per-client', args['max-pending-per-client']),
   maxHeaderBytes: positive('max-header-bytes', args['max-header-bytes']),
   headTimeoutMs: positive('head-timeout', args['head-timeout']) * 1000,
   idleTimeoutMs: positive('idle-timeout', args['idle-timeout']) * 1000,

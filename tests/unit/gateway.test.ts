@@ -4,7 +4,7 @@
 
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { createServer, type AddressInfo, type Server } from 'node:net';
+import { connect as tcpConnect, createServer, type AddressInfo, type Server, type Socket } from 'node:net';
 import type { Duplex } from 'node:stream';
 import { after, before, describe, it } from 'node:test';
 import { WebSocket } from 'ws';
@@ -27,8 +27,8 @@ class Client {
   readonly packets: WispPacket[] = [];
   closeCode = -1;
 
-  constructor(url: string, origin?: string) {
-    this.ws = new WebSocket(url, { origin });
+  constructor(url: string, origin?: string, localAddress?: string) {
+    this.ws = new WebSocket(url, { origin, localAddress });
     this.ws.on('message', (data: Buffer) => this.packets.push(decodePacket(new Uint8Array(data)) as WispPacket));
     this.ws.on('close', (code: number) => (this.closeCode = code));
     this.ws.on('error', () => {});
@@ -270,6 +270,44 @@ describe('gateway with names that take long to resolve', () => {
     assert.equal(c.packets.filter((p) => p.type === WISP_CLOSE).length, 198);
     assert.equal(most, 2);
     c.ws.close();
+  });
+});
+
+describe('gateway: connections that have not asked for a WebSocket yet', () => {
+  let gw: Gateway;
+  before(async () => {
+    gw = await startGateway({ port: 0, token: 'tok', allowPrivate: true, maxPending: 8, maxPendingPerClient: 4, headTimeoutMs: 400 });
+  });
+  after(() => gw.close());
+
+  /** Connections from `from` (an address of the loopback network) that send half a request and wait. */
+  const halfHeads = (n: number, from: string): { sockets: Socket[]; open(): number } => {
+    const sockets = Array.from({ length: n }, () => {
+      const s = tcpConnect({ port: gw.port, host: '127.0.0.1', localAddress: from });
+      s.on('error', () => {});
+      s.on('connect', () => s.write('GET /tok/ HTTP/1.1\r\n'));
+      return s;
+    });
+    return { sockets, open: () => sockets.filter((s) => !s.destroyed && !s.readableEnded).length };
+  };
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  it('holds so many per client and in all, each for headTimeoutMs at most; other clients still connect', async () => {
+    const a = halfHeads(10, '127.0.0.1');
+    await sleep(150);
+    assert.equal(a.open(), 4);
+    const b = halfHeads(10, '127.0.0.2');
+    await sleep(150);
+    assert.equal(b.open(), 4);
+    // In all 8 now: a third client's connection is closed at once, a WebSocket of a fourth once one goes.
+    const c = halfHeads(1, '127.0.0.3');
+    await sleep(150);
+    assert.equal(c.open(), 0);
+    await sleep(300);
+    assert.equal(a.open() + b.open(), 0);
+    const ok = new Client(gw.url, undefined, '127.0.0.4');
+    await ok.ready();
+    ok.ws.close();
   });
 });
 

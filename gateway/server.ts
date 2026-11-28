@@ -33,7 +33,7 @@ import { connect as tcpConnect, isIP, type Socket as TcpSocket } from 'node:net'
 import type { Duplex } from 'node:stream';
 import { logging as wispLogging, server as wisp, type WispSocket, type WispSocketClass } from '@mercuryworkshop/wisp-js/server';
 import { WebSocketServer, type WebSocket } from 'ws';
-import { Guard, checkToken } from '../src/node/guard.ts';
+import { Guard, Pending, checkToken } from '../src/node/guard.ts';
 import { addressAllowed, type DestinationPolicy, type NetSet, type PortSet } from '../src/node/netpolicy.ts';
 import { anyHostMatches } from '../src/shared/hosts.ts';
 import { WISP_BLOCKED, WISP_INVALID, WISP_NETWORK_ERROR, WISP_THROTTLED, WISP_UDP, WISP_UNREACHABLE, encodeContinue } from '../src/shared/wisp.ts';
@@ -70,6 +70,16 @@ export interface GatewayOptions {
   /** WebSockets open at once, in all and per client address. Default 256 and 16. */
   maxConnections?: number;
   maxPerClient?: number;
+  /**
+   * Connections that have not yet asked for a WebSocket (before the token is checked: anyone's), at once in all and per
+   * client address (an IPv6 /64), and how long one may take to: default 64, 16 and 10 s. A browser opens a page's
+   * WebSockets one at a time and sends the request at once, so a client waits here for milliseconds; 16 is as many as
+   * it may then have WebSockets. Behind a reverse proxy every client has the proxy's address: give it maxPerClient and
+   * maxPendingPerClient as large as maxConnections and maxPending (the proxy then limits each client).
+   */
+  maxPending?: number;
+  maxPendingPerClient?: number;
+  headTimeoutMs?: number;
   /** Streams (TCP and UDP) open at once on one WebSocket. Default 64. */
   maxStreams?: number;
   /** Closes a WebSocket, or a connection, with no traffic for this long. Default 10 minutes; a UDP stream at most 2 minutes. */
@@ -556,8 +566,14 @@ export async function startGateway(opts: GatewayOptions): Promise<Gateway> {
     res.writeHead(404, { 'content-type': 'text/plain' });
     res.end('not found\n');
   });
+  // Before the token is checked, connections are anyone's: bounded in number, per client and in time.
+  const maxPending = opts.maxPending ?? 64;
+  const pending = new Pending({ max: maxPending, perClient: opts.maxPendingPerClient ?? 16, timeoutMs: opts.headTimeoutMs ?? 10000, log });
+  server.on('connection', (socket: TcpSocket) => void pending.add(socket));
+  server.maxConnections = (opts.maxConnections ?? 256) + maxPending;
   server.on('upgrade', (req: IncomingMessage, socket: Duplex, head: Buffer) => {
     if (!guard.admit(req, socket)) return;
+    pending.release(socket as TcpSocket);
     wss.handleUpgrade(req, socket, head, (ws) => void serve(ws, req));
     // No traffic either way for this long: the WebSocket goes, and its streams with it.
     // (After the upgrade, which clears any timeout of the socket.)

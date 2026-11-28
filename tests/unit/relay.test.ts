@@ -110,8 +110,8 @@ class Page {
   /** Prepares the end of each new stream; a number refuses the stream with that reason. */
   onStream: (end: BoxEnd) => void | number = () => {};
 
-  constructor(url: string, opts: { origin?: string; autoPong?: boolean } = {}) {
-    this.ws = new WebSocket(url, { origin: opts.origin, ...(opts.autoPong === false && { autoPong: false }) });
+  constructor(url: string, opts: { origin?: string; autoPong?: boolean; localAddress?: string } = {}) {
+    this.ws = new WebSocket(url, { origin: opts.origin, localAddress: opts.localAddress, ...(opts.autoPong === false && { autoPong: false }) });
     this.tunnel = new Tunnel({
       send: (p) => this.ws.send(p),
       accept: async (host, port) => {
@@ -173,8 +173,8 @@ class Visitor {
   bytes = 0;
   closed = false;
 
-  constructor(port: number, request?: string) {
-    this.socket = tcpConnect(port, '127.0.0.1');
+  constructor(port: number, request?: string, from?: string) {
+    this.socket = tcpConnect({ port, host: '127.0.0.1', localAddress: from });
     this.socket.on('data', (d: Buffer) => {
       this.bytes += d.length;
       if (this.text.length < 100000) this.text += d.toString('latin1');
@@ -363,12 +363,45 @@ describe('relay: malformed requests and limits on public connections', () => {
     assert.ok(performance.now() - t0 >= 250);
   });
 
-  it('limits public connections in all, those still sending their first request too', async () => {
-    const held = [0, 1, 2, 3].map(() => new Visitor(relay.port, 'GET / HTTP/1.1\r\n'));
-    await until('four connections', () => relay.connections === 4);
-    assert.match(await new Visitor(relay.port).response(), /^HTTP\/1\.1 503 /);
-    for (const v of held) v.socket.destroy();
-    await until('none', () => relay.connections === 0);
+  it('limits connections still sending their first request, per client and in all, apart from those to shares and from pages', async () => {
+    const { relay: own, url } = await relayWith({ maxConnections: 2, maxPending: 8, maxPendingPerClient: 4 });
+    try {
+      // One address holds 4 half heads; its fifth is closed at once, without an answer.
+      const held = Array.from({ length: 6 }, () => new Visitor(own.port, 'GET / HTTP/1.1\r\n'));
+      await until('four held', () => own.pending === 4 && held.filter((v) => v.closed).length === 2);
+      assert.equal(held.filter((v) => v.closed && v.text === '').length, 2);
+      // Another address still gets in, a page too; in all 8, then nobody until one goes.
+      const other = Array.from({ length: 4 }, () => new Visitor(own.port, 'GET / HTTP/1.1\r\n', '127.0.0.2'));
+      await until('eight held', () => own.pending === 8);
+      const third = new Visitor(own.port, 'GET / HTTP/1.1\r\n', '127.0.0.3');
+      await until('the third to be closed', () => third.closed);
+      for (const v of other) v.socket.destroy();
+      await until('those to go', () => own.pending === 4);
+      const page = await new Page(url, { localAddress: '127.0.0.3' }).opened();
+      // Connections to shares count apart: 2 at most.
+      const s = await page.shared(secret(20), 80);
+      const visits = [0, 1].map(() => new Visitor(own.port, `GET / HTTP/1.1\r\nHost: ${s.host}\r\n\r\n`, '127.0.0.4'));
+      await until('two at the share', () => own.connections === 2);
+      assert.match(await new Visitor(own.port, `GET / HTTP/1.1\r\nHost: ${s.host}\r\n\r\n`, '127.0.0.5').response(), /^HTTP\/1\.1 503 /);
+      for (const v of [...held, ...visits]) v.socket.destroy();
+      page.ws.terminate();
+    } finally {
+      await own.close();
+    }
+  });
+
+  it('keeps pages able to connect while one address holds many connections that never finish a request', async () => {
+    const { relay: own, url } = await relayWith({});
+    try {
+      const held = Array.from({ length: 800 }, () => new Visitor(own.port, 'GET / HTTP/1.1\r\nHost: x'));
+      await until('the rest to be closed', () => held.filter((v) => v.closed).length === 800 - 32, 10000);
+      const page = await new Page(url, { localAddress: '127.0.0.2' }).opened();
+      assert.equal(page.ws.readyState, WebSocket.OPEN);
+      page.ws.terminate();
+      for (const v of held) v.socket.destroy();
+    } finally {
+      await own.close();
+    }
   });
 });
 
@@ -450,8 +483,9 @@ describe('relay: slow readers and broken connections', () => {
     const chunk = Buffer.alloc(64 * 1024, 0x63);
     let written = 0;
     const streams = 64;
-    const visitors = Array.from({ length: streams }, () => {
-      const v = new Visitor(relay.port, `POST / HTTP/1.1\r\nHost: ${s.host}\r\n\r\n`);
+    // From 8 addresses: more at once from one than RelayOptions.maxPendingPerClient would be closed before routing.
+    const visitors = Array.from({ length: streams }, (_, i) => {
+      const v = new Visitor(relay.port, `POST / HTTP/1.1\r\nHost: ${s.host}\r\n\r\n`, `127.0.0.${10 + (i % 8)}`);
       let mine = 0;
       const pump = (): void => {
         while (mine < 1024 * 1024 && v.socket.write(chunk)) (mine += chunk.length), (written += chunk.length);

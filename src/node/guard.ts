@@ -6,6 +6,7 @@
 // - browser origins: a request with an Origin header must name a listed one
 //   ("*": any); clients that send none (not browsers) need only the token;
 // - WebSockets open at once, in all and per client address (clientKey(): an IPv6 address counts by its /64).
+// - connections not yet upgraded or routed (Pending): at once, in all and per client, and for how long.
 //
 // Also the command-line options both servers share.
 
@@ -64,6 +65,77 @@ export function clientKey(address: string | undefined): string {
   const right = tail ? tail.split(':') : [];
   const groups = tail === undefined ? left : [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right];
   return `${groups.slice(0, 4).map((g) => parseInt(g || '0', 16).toString(16)).join(':')}::/64`;
+}
+
+export interface PendingOptions {
+  /** Connections not yet upgraded or routed, at once: in all, and per client (clientKey()). */
+  max: number;
+  perClient: number;
+  /** How long one may stay so; then it is closed. Default: no limit here (the server has its own). */
+  timeoutMs?: number;
+  log?: (line: string) => void;
+}
+
+/** A TCP connection as the limits know it: by its peer, the same for a TLS socket and the one under it. */
+const peer = (s: { remoteAddress?: string; remotePort?: number }): string => `${s.remoteAddress}|${s.remotePort}`;
+
+/**
+ * Connections that have not yet said what they are (the head of their first request, a TLS handshake): before a
+ * token is checked, so anyone's. Counted from when they connect until release() (upgraded, routed) or they close;
+ * one over a limit is closed at once, without an answer, so that refusing costs nothing and holds nothing.
+ */
+export class Pending {
+  private readonly opts: PendingOptions;
+  private readonly open = new Map<string, { client: string; timer: ReturnType<typeof setTimeout> | null }>();
+  private readonly perClient = new Map<string, number>();
+  private warned = -Infinity;
+
+  constructor(opts: PendingOptions) {
+    this.opts = opts;
+  }
+
+  get size(): number {
+    return this.open.size;
+  }
+
+  /** Counts a new connection; false, and it is destroyed, when it would go over a limit. */
+  add(socket: Duplex & { remoteAddress?: string; remotePort?: number }): boolean {
+    const client = clientKey(socket.remoteAddress);
+    const mine = this.perClient.get(client) ?? 0;
+    if (this.open.size >= this.opts.max || mine >= this.opts.perClient) {
+      // One line a second at most: a flood would fill the log otherwise.
+      if (performance.now() - this.warned >= 1000) {
+        this.warned = performance.now();
+        const why = mine >= this.opts.perClient ? `${mine} from it` : `${this.open.size} in all`;
+        this.opts.log?.(`closed a connection from ${socket.remoteAddress ?? '?'}: ${why} not yet past their first request`);
+      }
+      socket.destroy();
+      return false;
+    }
+    const key = peer(socket);
+    const ms = this.opts.timeoutMs;
+    const timer = ms === undefined ? null : setTimeout(() => this.open.has(key) && socket.destroy(), ms);
+    (timer as { unref?: () => void } | null)?.unref?.();
+    this.open.set(key, { client, timer });
+    this.perClient.set(client, mine + 1);
+    socket.once('close', () => this.drop(key));
+    return true;
+  }
+
+  /** It said what it is, or closed: it no longer counts. Either socket of a connection will do (TLS, or the one under it). */
+  release(socket: { remoteAddress?: string; remotePort?: number }): void {
+    this.drop(peer(socket));
+  }
+
+  private drop(key: string): void {
+    const e = this.open.get(key);
+    if (!e) return;
+    this.open.delete(key);
+    if (e.timer) clearTimeout(e.timer);
+    const n = (this.perClient.get(e.client) ?? 1) - 1;
+    if (n > 0) this.perClient.set(e.client, n);
+    else this.perClient.delete(e.client);
+  }
 }
 
 /** Admits WebSocket upgrade requests: token path, origin, limits. */
