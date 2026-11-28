@@ -168,8 +168,8 @@ const STYLE = `
 .menu button img { width: ${MENU_ICON}px; height: ${MENU_ICON}px; flex: none; }
 .menu button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .menu .empty { padding: 8px 10px; opacity: 0.7; }
-.toast { position: absolute; right: 8px; bottom: calc(var(--tb) + 8px); z-index: 2; max-width: min(420px, calc(100% - 16px)); padding: 10px 14px; border-radius: 8px;
-  background: rgb(40 20 20 / 95%); color: #fff; box-shadow: 0 6px 20px rgb(0 0 0 / 50%); font: 13px/1.4 var(--h5box-font, system-ui, -apple-system, "Segoe UI", sans-serif); }
+.toast { order: 1; padding: 10px 14px; border-radius: 8px; background: rgb(40 20 20 / 95%); color: #fff; box-shadow: 0 6px 20px rgb(0 0 0 / 50%); overflow-wrap: anywhere;
+  font: 13px/1.4 var(--h5box-font, system-ui, -apple-system, "Segoe UI", sans-serif); }
 .toast small { display: block; margin-top: 4px; opacity: 0.75; overflow-wrap: anywhere; }
 `;
 
@@ -463,7 +463,7 @@ export function createDesktop(h: DesktopHost): Desktop {
   toast.setAttribute('role', 'status');
   toast.setAttribute('aria-live', 'polite');
   toast.hidden = true;
-  h.root.append(toast);
+  fs.notices.append(toast);
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
   const say = (text: string, detail = ''): void => {
     toast.replaceChildren(text, ...(detail ? [Object.assign(doc.createElement('small'), { textContent: detail })] : []));

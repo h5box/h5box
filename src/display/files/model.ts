@@ -66,9 +66,9 @@ export function itemsOf(l: Listing, apps: ReadonlyMap<string, AppInfo>, hidden =
 }
 
 /**
- * `items` in order: places first (as given), then directories, then the rest, each group by `sort` (by name where its
- * key ties or does not apply: a directory has no size to go by). Names as `collator` orders them, numbers in them by
- * value.
+ * `items` in order: places first (as given), then directories, then the rest, each group by `sort` (by name, from A
+ * on, where its key ties or does not apply: a directory has no size to go by). Names as `collator` orders them, numbers
+ * in them by value.
  */
 export function sorted(items: Item[], sort: Sort, collator: Intl.Collator): Item[] {
   const group = (i: Item): number => (i.more !== undefined ? 3 : i.place ? 0 : i.dir ? 1 : 2);
@@ -84,7 +84,8 @@ export function sorted(items: Item[], sort: Sort, collator: Intl.Collator): Item
       if (a.g !== b.g) return a.g - b.g;
       if (a.g === 0) return a.at - b.at;
       const by = typeof a.v === 'number' ? a.v - (b.v as number) : collator.compare(a.v, b.v as string);
-      return (by || collator.compare(a.item.name, b.item.name)) * sign || a.at - b.at;
+      // Those the key does not tell apart: by name, the usual way round whichever way the key goes.
+      return by * sign || collator.compare(a.item.name, b.item.name) * (sort.key === 'name' ? sign : 1) || a.at - b.at;
     })
     .map((x) => x.item);
 }

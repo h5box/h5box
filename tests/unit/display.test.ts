@@ -4602,6 +4602,13 @@ describe('display: file windows (docs/desktop.md 文件窗口)', () => {
       await tick();
       assert.deepEqual(names(c, keyboard), ['leave']);
       assert.equal(display.operator().who, 'user');
+      // From a file window too, which no client hears of: the page is told that none has it now (its frame shows it,
+      // and a press in it later is one the display has to hear of).
+      display.update(id, { focused: true });
+      await until(() => layoutOf(p).find((x) => x.id === id)?.info.focused === true, 'the file window with the keyboard, on the page');
+      p.fromPage({ type: 'nofocus' });
+      await until(() => layoutOf(p).every((x) => !x.info.focused), 'none with the keyboard, on the page');
+      assert.ok(display.windowList().every((x) => !x.focused));
     } finally {
       p.close();
       display.detach();

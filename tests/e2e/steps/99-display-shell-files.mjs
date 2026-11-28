@@ -26,6 +26,10 @@ const W = 1100;
 const H = 720;
 /** Linux key codes, as wlwin prints them. */
 const KEY = { Delete: 111, Control: 29, a: 30, ArrowDown: 108, b: 48 };
+const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+/** The files of the image's /opt/big: more than a listing gives. */
+const BIG = 10050;
 
 /**
  * In the page: boot() with `image`, from the origin the kernel is on (the frame's, in a frame), and a fixed container.
@@ -67,13 +71,14 @@ function look() {
     cut: b.classList.contains('cut'),
     drop: b.classList.contains('drop'),
     current: b.getAttribute('aria-current') === 'true',
-    icon: b.querySelector('img')?.src.slice(0, 40) ?? null,
+    icon: (b.querySelector('img')?.src ?? '').split('').reduce((h, c) => (h * 31 + c.charCodeAt(0)) | 0, 7),
     ...middle(b),
   });
   const active = root.activeElement;
   const button = (b) => ({ label: b.getAttribute('aria-label') ?? b.textContent, disabled: b.disabled, pressed: b.getAttribute('aria-pressed'), ...middle(b) });
   return {
     desk: [...root.querySelectorAll('.desk .icon')].map(item),
+    deskRect: (({ left, top, width, height }) => [left, top, width, height])(root.querySelector('.desk').getBoundingClientRect()),
     windows: [...root.querySelectorAll('.fwin')].map((w) => {
       const r = w.getBoundingClientRect();
       const fv = w.querySelector('.fv');
@@ -100,6 +105,7 @@ function look() {
     active: active ? `${active.localName}.${active.className}` : null,
     rename: root.querySelector('.desk .fv-rename')?.value ?? null,
     dialog: root.querySelector('.f-dialog:not(.fw-pre .f-dialog)')?.textContent ?? null,
+    answers: [...root.querySelectorAll('.f-dialog footer button')].map((b) => ({ text: b.textContent, ...middle(b) })),
     preview: (() => {
       const d = root.querySelector('.fw-pre .f-dialog');
       if (!d) return null;
@@ -108,8 +114,9 @@ function look() {
     })(),
     menu: [...root.querySelectorAll('.f-menu')].map((m) => [...m.querySelectorAll('button')].map((b) => ({ text: b.querySelector('span').textContent, hint: b.querySelector('small')?.textContent ?? null, disabled: b.disabled, checked: b.classList.contains('checked'), ...middle(b) }))),
     ghost: root.querySelector('.f-ghost')?.textContent ?? null,
-    tasks: [...root.querySelectorAll('.f-task')].map((t) => ({ text: t.textContent, hidden: t.hidden, failed: t.classList.contains('failed') })),
+    tasks: [...root.querySelectorAll('.f-task')].map((t) => ({ text: t.textContent, hidden: t.hidden, failed: t.classList.contains('failed'), close: middle(t.querySelector('.x')) })),
     toast: root.querySelector('.toast:not([hidden])')?.textContent ?? null,
+    toastAt: root.querySelector('.toast:not([hidden])') ? middle(root.querySelector('.toast:not([hidden])')) : null,
     panel: [...root.querySelectorAll('.panel .tasks button')].map((b) => ({ text: b.textContent, pressed: b.getAttribute('aria-pressed'), ...middle(b) })),
     pin: root.querySelector('.panel .pin') ? { label: root.querySelector('.panel .pin').getAttribute('aria-label'), ...middle(root.querySelector('.panel .pin')) } : null,
     launcher: root.querySelector('.launcher') ? middle(root.querySelector('.launcher')) : null,
@@ -129,6 +136,11 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     extraEntries: [
       { path: '/usr/share/applications/term.desktop', ...entry('Term', '/opt/tests/wlwin Term term 400 300 1e1e1e /tmp/term.log') },
       { path: '/etc/skel/Desktop/term.desktop', type: 'symlink', target: '/usr/share/applications/term.desktop' },
+      // What opens a file by its type: an application out of the menus, and one in them; each writes the files it was started with.
+      { path: '/usr/share/applications/words.desktop', ...entry('Words', '/opt/tests/wlwin Words words 300 200 224466 /tmp/words.log %f', `MimeType=${DOCX};\nNoDisplay=true\n`) },
+      { path: '/usr/share/applications/sheets.desktop', ...entry('Sheets', '/opt/tests/wlwin Sheets sheets 300 200 226644 /tmp/sheets.log %f', `MimeType=${XLSX};application/vnd.ms-excel;\n`) },
+      // A directory of more files than a listing gives (LIST_MAX, 10 000).
+      ...Array.from({ length: BIG }, (_, i) => ({ path: `/opt/big/f${String(i).padStart(5, '0')}.txt`, data: '', mode: 0o644 })),
     ],
   });
   const pages = await serveEmbedders(root);
@@ -146,6 +158,9 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     opened.push(context);
     const p = await context.newPage();
     p.on('pageerror', (e) => console.log(`    page error: ${e}`));
+    // The browser's file dialogs are the test's from the start: Playwright turns that on when the first listener comes,
+    // and a press sent right after a waitForEvent('filechooser') can be ahead of it (the dialog then opens for no one).
+    p.on('filechooser', () => {});
     await p.goto(pages.pageAt());
     await p.evaluate(setup, IMAGE);
     return p;
@@ -167,7 +182,9 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
       const s = await state(p, frame);
       return s && test(s) ? s : null;
     }, ms).catch(async (err) => {
-      throw new Error(`${err.message}: ${JSON.stringify(await state(p, frame).catch(() => null))?.slice(0, 1500)}`);
+      // The small things first: what is asked, said, open; then the windows and the desktop.
+      const { desk, windows, frames, panel, ...rest } = (await state(p, frame).catch(() => null)) ?? {};
+      throw new Error(`${err.message}: ${JSON.stringify({ ...rest, windows, desk })?.slice(0, 2500)}`);
     });
   const windows = (p) => p.evaluate(() => window.box.display.windows());
   const call = (p, fn, ...args) => p.evaluate(([fn, args]) => window.box.display[fn](...args), [fn, args]);
@@ -450,6 +467,557 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     assert.ok(!(await exists(p, '/root/Desktop/not-taken.txt')));
   };
 
+  const UNREACHABLE = "Playwright's Firefox cannot reach into a cross-origin iframe (no evaluation, no input)";
+  const reachable = (p, frame) => !!screenOf(p, frame) && !(frame && browserName === 'firefox');
+  const click = (p, o, options) => clickIn(p, o.x, o.y, options);
+  const dbl = (p, o) => p.mouse.dblclick(o.x, o.y);
+  /** A press with a key held (Control, Shift). */
+  const clickWith = async (p, key, o) => {
+    await p.keyboard.down(key);
+    await p.mouse.click(o.x, o.y);
+    await p.keyboard.up(key);
+  };
+  const cmd = (s, label, w = 0) => s.windows[w].buttons.find((b) => b.label === label);
+  const entryOf = (s, text) => s.menu.flat().find((m) => m.text === text);
+  const rowsOf = (s, w = 0) => s.windows[w].rows.map((r) => r.name);
+  const dirNames = (p, d) => p.evaluate((d) => window.box.readDirectory(d).then((list) => list.map((e) => e.name).sort()), d);
+  /** An empty place of the view of window `w`: near its bottom. */
+  const blank = (s, w = 0) => ({ x: s.windows[w].view[0] + s.windows[w].view[2] / 2, y: s.windows[w].view[1] + s.windows[w].view[3] - 24 });
+  /** A download the page starts by `act`: its name and its bytes as text. */
+  const downloaded = async (p, act) => {
+    const [d] = await Promise.all([p.waitForEvent('download'), act()]);
+    return [d.suggestedFilename(), fs.readFileSync(await d.path(), 'latin1')];
+  };
+
+  /** The file window's own commands: its bars, its menus, its keys; what it previews; a file opened by its type. */
+  const commands = async (p, frame, label) => {
+    await start(p, frame);
+    if (!reachable(p, frame)) return skip(`file windows (${label}): the commands of a file window`, UNREACHABLE);
+    await p.evaluate(async () => {
+      const box = window.box;
+      await box.writeFile('/root/docs/.secret', 'hidden');
+      await box.writeFile('/root/docs/big.log', 'x'.repeat(5000));
+      await box.writeFile('/root/docs/blob.bin', new Uint8Array([0, 1, 2, 3]));
+      await box.writeFile('/root/docs/notes', 'plain words');
+      await box.writeFile('/root/docs/r.docx', 'docx');
+      await box.writeFile('/root/docs/t.xlsx', 'xlsx!');
+      const c = new OffscreenCanvas(40, 30);
+      const g = c.getContext('2d');
+      g.fillStyle = '#c33';
+      g.fillRect(0, 0, 40, 30);
+      await box.writeFile('/root/docs/pic.png', new Uint8Array(await (await c.convertToBlob()).arrayBuffer()));
+      await box.writeFile('/root/docs/pic.svg', '<svg xmlns="http://www.w3.org/2000/svg" width="30" height="20"><rect width="30" height="20" fill="red"/></svg>');
+    });
+    const fid = await call(p, 'openFiles', '/root/docs');
+    await call(p, 'update', fid, { x: 240, y: 50, width: 830, height: 600 });
+    const ALL = ['sub', 'a.txt', 'b.txt', 'big.log', 'blob.bin', 'c.md', 'notes', 'pic.png', 'pic.svg', 'r.docx', 't.xlsx'];
+    let s = await shows(p, frame, 'the file window drawn', (x) => x.windows[0]?.rows.length === ALL.length && x.windows[0].rect[2] === 830);
+    assert.deepEqual(rowsOf(s), ALL, 'directories first, then by name; none whose name starts with a dot');
+    assert.deepEqual(ALL.map((n) => row(s, n).cells[1]), ['File folder', 'Text document', 'Text document', 'Text document', 'BIN file', 'Text document', 'File', 'Picture', 'Picture', 'Document', 'Spreadsheet']);
+    assert.deepEqual(['sub', 'a.txt', 'big.log', 'blob.bin', 'notes'].map((n) => row(s, n).cells[2]), ['', '1 B', '4.9 KB', '4 B', '11 B']);
+    assert.match(row(s, 'a.txt').cells[0], /\d/, 'when it was changed');
+    assert.deepEqual([s.windows[0].layout, s.windows[0].status, s.windows[0].heads.map((h) => [h.text, h.sort])], ['details', '11 items', [['Name', 'ascending'], ['Date modified', 'none'], ['Type', 'none'], ['Size', 'none']]]);
+    assert.deepEqual(s.windows[0].side.map((b) => [b.name, b.on]), [['Home', true], ['Desktop', false], ['File system', false]]);
+    const off = (x) => Object.fromEntries(x.windows[0].buttons.map((b) => [b.label, b.disabled]));
+    assert.deepEqual(off(s), { Back: true, Forward: true, Up: false, Refresh: false, New: false, Cut: true, Copy: true, Paste: true, Rename: true, Delete: true, Sort: false, View: false, 'Upload files': false, Download: true, Details: false, Icons: false }, 'with nothing chosen');
+
+    // 1. A new folder by the bar's menu: made by a free name, which is then typed over; by Ctrl+Shift+N, Escape keeps the name it got.
+    await click(p, cmd(s, 'New'));
+    s = await shows(p, frame, 'the menu of New', (x) => x.menu.length === 1);
+    assert.deepEqual(s.menu[0].map((m) => [m.text, m.hint]), [['New folder', 'Ctrl+Shift+N'], ['New text document', null]]);
+    await click(p, entryOf(s, 'New folder'));
+    await shows(p, frame, 'the new folder, its name to type', (x) => x.windows[0].rename === 'New folder' && /^input\.fv-rename/.test(x.active ?? ''));
+    await p.keyboard.type('proj');
+    await press(p, 'Enter');
+    s = await shows(p, frame, 'the folder by the name typed, chosen, with the keyboard', (x) => row(x, 'proj')?.selected && x.windows[0].rename === null && /^button\.icon/.test(x.active ?? ''));
+    assert.deepEqual([await exists(p, '/root/docs/proj'), await exists(p, '/root/docs/New folder')], [true, false]);
+    await press(p, 'Control+Shift+N');
+    await shows(p, frame, 'another, by the keys', (x) => x.windows[0].rename === 'New folder');
+    await press(p, 'Escape');
+    s = await shows(p, frame, 'Escape leaves the name it got', (x) => x.windows[0].rename === null && row(x, 'New folder')?.selected);
+    assert.ok(await exists(p, '/root/docs/New folder'));
+
+    // 2. F2 renames in place, the name without its extension to type over; a name that is taken is refused, and said.
+    await click(p, row(s, 'a.txt'));
+    await press(p, 'F2');
+    await shows(p, frame, 'its name to change', (x) => x.windows[0].rename === 'a.txt');
+    await p.keyboard.type('b');
+    await shows(p, frame, 'typed over the name, not the extension', (x) => x.windows[0].rename === 'b.txt');
+    await press(p, 'Enter');
+    s = await shows(p, frame, 'told that the name is taken', (x) => /already an item with that name/.test(x.toast ?? '') && /^button\.icon/.test(x.active ?? ''));
+    assert.deepEqual([await read(p, '/root/docs/a.txt'), await read(p, '/root/docs/b.txt')], ['A', 'B'], 'nothing renamed, nothing replaced');
+    // A press on what was said puts it away, the keyboard where it was.
+    await click(p, s.toastAt);
+    s = await shows(p, frame, 'put away by a press', (x) => !x.toast && /^button\.icon/.test(x.active ?? ''));
+    await click(p, cmd(s, 'Rename'));
+    await shows(p, frame, 'again, by the button', (x) => x.windows[0].rename === 'a.txt');
+    await p.keyboard.type('alpha');
+    await press(p, 'Enter');
+    s = await shows(p, frame, 'renamed, still chosen', (x) => row(x, 'alpha.txt')?.selected && !row(x, 'a.txt'));
+    assert.equal(await read(p, '/root/docs/alpha.txt'), 'A');
+    await press(p, 'F2');
+    await shows(p, frame, 'its name to change', (x) => x.windows[0].rename === 'alpha.txt');
+    await p.keyboard.type('zzz');
+    await press(p, 'Escape');
+    s = await shows(p, frame, 'Escape changes nothing', (x) => x.windows[0].rename === null && row(x, 'alpha.txt')?.selected);
+    assert.ok(!(await exists(p, '/root/docs/zzz.txt')));
+    assert.deepEqual([off(s).Cut, off(s).Copy, off(s).Rename, off(s).Delete, off(s).Download, off(s).Paste], [false, false, false, false, false, true], 'with a file chosen');
+
+    // 3. Copy and paste in the same directory: a copy beside it, "alpha (2).txt", chosen; cut shows faded, Escape takes it back.
+    await click(p, cmd(s, 'Copy'));
+    s = await shows(p, frame, 'something to paste', (x) => !cmd(x, 'Paste').disabled);
+    await click(p, cmd(s, 'Paste'));
+    s = await shows(p, frame, 'the copy beside it, chosen', (x) => row(x, 'alpha (2).txt')?.selected && !row(x, 'alpha.txt').selected);
+    await press(p, 'Control+v');
+    s = await shows(p, frame, 'another by the keys', (x) => row(x, 'alpha (3).txt')?.selected);
+    assert.deepEqual([await read(p, '/root/docs/alpha (2).txt'), await read(p, '/root/docs/alpha (3).txt'), await read(p, '/root/docs/alpha.txt')], ['A', 'A', 'A']);
+    await press(p, 'Control+x');
+    s = await shows(p, frame, 'what is cut is faded', (x) => row(x, 'alpha (3).txt').cut);
+    await press(p, 'Escape');
+    s = await shows(p, frame, 'Escape takes the cut back', (x) => !row(x, 'alpha (3).txt').cut && cmd(x, 'Paste').disabled);
+
+    // 4. Delete asks first, of one and of several; Enter says yes.
+    await click(p, row(s, 'alpha (2).txt'));
+    await clickWith(p, 'Control', row(s, 'alpha (3).txt'));
+    s = await shows(p, frame, 'two chosen', (x) => x.windows[0].rows.filter((r) => r.selected).length === 2);
+    assert.match(s.windows[0].status, /2 selected\s+2 B/);
+    await press(p, 'Delete');
+    s = await shows(p, frame, 'asked of both', (x) => x.dialog);
+    assert.match(s.dialog, /permanently delete these 2 items/);
+    assert.deepEqual(s.answers.map((a) => a.text), ['Delete', 'Cancel']);
+    await press(p, 'Enter');
+    s = await shows(p, frame, 'both gone', (x) => !x.dialog && !row(x, 'alpha (2).txt') && !row(x, 'alpha (3).txt'));
+    await click(p, row(s, 'New folder'));
+    s = await shows(p, frame, 'the folder chosen', (x) => row(x, 'New folder').selected);
+    await click(p, cmd(s, 'Delete'));
+    s = await shows(p, frame, 'asked of the folder', (x) => x.dialog);
+    assert.match(s.dialog, /permanently delete .New folder./);
+    await click(p, s.answers[0]);
+    s = await shows(p, frame, 'the folder gone', (x) => !x.dialog && !row(x, 'New folder'));
+    assert.deepEqual(await dirNames(p, '/root/docs'), ['.secret', 'alpha.txt', 'b.txt', 'big.log', 'blob.bin', 'c.md', 'notes', 'pic.png', 'pic.svg', 'proj', 'r.docx', 'sub', 't.xlsx']);
+
+    // 5. The menu on a file, a folder, the view: by the other button and by the keys; Download hands the file to the browser.
+    await click(p, row(s, 'b.txt'), { button: 'right' });
+    s = await shows(p, frame, 'the menu of a file', (x) => x.menu.length === 1 && row(x, 'b.txt').selected);
+    assert.deepEqual(s.menu[0].map((m) => [m.text, m.hint, m.disabled]), [['Open', null, false], ['Cut', 'Ctrl+X', false], ['Copy', 'Ctrl+C', false], ['Rename', 'F2', false], ['Delete', 'Delete', false], ['Download', null, false]]);
+    assert.deepEqual(await downloaded(p, () => click(p, entryOf(s, 'Download'))), ['b.txt', 'B']);
+    await click(p, row(s, 'sub'), { button: 'right' });
+    s = await shows(p, frame, 'the menu of a folder', (x) => x.menu.length === 1 && row(x, 'sub').selected);
+    assert.deepEqual(s.menu[0].map((m) => [m.text, m.disabled]), [['Open', false], ['Open in new window', false], ['Cut', false], ['Copy', false], ['Rename', false], ['Delete', false], ['Download', true]]);
+    await press(p, 'Escape');
+    s = await shows(p, frame, 'Escape closes it, the keyboard back on the row', (x) => x.menu.length === 0 && /^button\.icon/.test(x.active ?? ''));
+    await click(p, row(s, 'r.docx'), { button: 'right' });
+    s = await shows(p, frame, 'the menu of a file an application opens', (x) => x.menu.length === 1);
+    assert.equal(s.menu[0][0].text, 'Open with Words');
+    await press(p, 'Escape');
+    await shows(p, frame, 'closed', (x) => x.menu.length === 0);
+    // By the keys: Shift+F10 on what is chosen; the arrows and Enter in it.
+    await click(p, row(s, 'c.md'));
+    await press(p, 'Shift+F10');
+    await shows(p, frame, 'the menu by the keys', (x) => x.menu.length === 1 && /^div\.f-menu/.test(x.active ?? ''));
+    for (const k of ['ArrowDown', 'ArrowDown', 'Enter']) await press(p, k);
+    s = await shows(p, frame, 'Cut, chosen by the arrows and Enter', (x) => x.menu.length === 0 && row(x, 'c.md').cut && /^button\.icon/.test(x.active ?? ''));
+    await press(p, 'Escape');
+    // On the view itself: what it shows and how, and what goes into the directory.
+    await click(p, blank(s), { button: 'right' });
+    s = await shows(p, frame, 'the menu of the view', (x) => x.menu.length === 1);
+    assert.deepEqual(s.menu[0].map((m) => [m.text, m.hint, m.disabled]), [['View', null, false], ['Sort', null, false], ['Refresh', 'F5', false], ['Paste', 'Ctrl+V', true], ['New folder', 'Ctrl+Shift+N', false], ['New text document', null, false], ['Upload files…', null, false], ['Open in new window', null, false]]);
+    assert.equal(s.windows[0].rows.filter((r) => r.selected).length, 0, 'a press on no item chooses none');
+    await p.mouse.move(entryOf(s, 'Sort').x, entryOf(s, 'Sort').y);
+    s = await shows(p, frame, 'the menu beside it', (x) => x.menu.length === 2);
+    assert.deepEqual(s.menu[1].map((m) => [m.text, m.checked]), [['Name', true], ['Date modified', false], ['Type', false], ['Size', false], ['Ascending', true], ['Descending', false]]);
+    await click(p, s.menu[1].find((m) => m.text === 'Size'));
+    s = await shows(p, frame, 'by size, the largest first', (x) => x.menu.length === 0 && x.windows[0].heads.find((h) => h.text === 'Size').sort === 'descending');
+    assert.deepEqual(rowsOf(s).slice(0, 4), ['proj', 'sub', 'big.log', 'pic.png'], 'directories stay first, by name');
+
+    // 6. The columns' names sort: again the other way round; another column, its own first way.
+    await click(p, s.windows[0].heads.find((h) => h.text === 'Size'));
+    s = await shows(p, frame, 'the smallest first', (x) => x.windows[0].heads.find((h) => h.text === 'Size').sort === 'ascending');
+    assert.deepEqual(rowsOf(s).slice(0, 4), ['proj', 'sub', 'alpha.txt', 'b.txt'], 'those of one size by name');
+    await click(p, s.windows[0].heads.find((h) => h.text === 'Type'));
+    s = await shows(p, frame, 'by type', (x) => x.windows[0].heads.find((h) => h.text === 'Type').sort === 'ascending' && x.windows[0].heads.find((h) => h.text === 'Size').sort === 'none');
+    await click(p, s.windows[0].heads.find((h) => h.text === 'Name'));
+    s = await shows(p, frame, 'by name again', (x) => x.windows[0].heads.find((h) => h.text === 'Name').sort === 'ascending' && rowsOf(x)[2] === 'alpha.txt');
+
+    // 7. Upload: the browser's own dialog; what it gives goes into the directory, never over a name that is there.
+    const [chooser] = await Promise.all([p.waitForEvent('filechooser'), click(p, cmd(s, 'Upload files'))]);
+    await chooser.setFiles([
+      { name: 'up.txt', mimeType: 'text/plain', buffer: Buffer.from('uploaded') },
+      { name: 'c.md', mimeType: 'text/markdown', buffer: Buffer.from('again') },
+    ]);
+    await until(p, 'the uploaded files', async () => (await read(p, '/root/docs/up.txt')) === 'uploaded' && (await read(p, '/root/docs/c (2).md')) === 'again');
+    assert.equal(await read(p, '/root/docs/c.md'), '# C', 'nothing written over');
+    s = await shows(p, frame, 'listed', (x) => row(x, 'up.txt') && row(x, 'c (2).md'));
+
+    // 8. Icons and details: the same items, the same things chosen, laid out the other way.
+    await click(p, row(s, 'up.txt'));
+    const bottom = s.windows[0].view[1] + s.windows[0].view[3];
+    await click(p, cmd(s, 'Icons'));
+    s = await shows(p, frame, 'as icons', (x) => x.windows[0].layout === 'icons' && cmd(x, 'Icons').pressed === 'true' && x.windows[0].rows[0].y === x.windows[0].rows[1].y);
+    assert.ok(row(s, 'up.txt').selected && row(s, 'up.txt').cells.length === 0, 'chosen still; no cells');
+    assert.equal(s.windows[0].view[1] + s.windows[0].view[3], bottom, 'the view fills the window to the same line (and from where the columns were named)');
+    await press(p, 'ArrowLeft');
+    s = await shows(p, frame, 'the arrows go across', (x) => row(x, 't.xlsx').selected && x.windows[0].rows.filter((r) => r.selected).length === 1);
+    await press(p, 'ArrowRight');
+    s = await shows(p, frame, 'and back', (x) => row(x, 'up.txt').selected && row(x, 'up.txt').current);
+    await press(p, 'ArrowUp');
+    s = await shows(p, frame, 'up a row: the one above it', (x) => x.windows[0].rows.find((r) => r.selected).x === row(x, 'up.txt').x && x.windows[0].rows.find((r) => r.selected).y < row(x, 'up.txt').y);
+    await press(p, 'End');
+    s = await shows(p, frame, 'End: the last', (x) => row(x, 'up.txt').selected);
+    await click(p, cmd(s, 'View'));
+    s = await shows(p, frame, 'the menu of View', (x) => x.menu.length === 1);
+    assert.deepEqual(s.menu[0].map((m) => [m.text, m.hint, m.checked]), [['Details', null, false], ['Icons', null, true], ['Hidden items', 'Ctrl+H', false]]);
+    await click(p, entryOf(s, 'Details'));
+    s = await shows(p, frame, 'as details again', (x) => x.windows[0].layout === 'details' && cmd(x, 'Details').pressed === 'true');
+
+    // 9. Hidden items: by the keys.
+    await press(p, 'Control+h');
+    s = await shows(p, frame, 'the name that starts with a dot', (x) => row(x, '.secret'));
+    await press(p, 'Control+h');
+    s = await shows(p, frame, 'hidden again', (x) => !row(x, '.secret'));
+
+    // 10. The search narrows what is shown to the names that have it; Escape clears it, the keyboard back in the view.
+    await press(p, 'Control+f');
+    await shows(p, frame, 'the keyboard in the search', (x) => /^input\.fw-search/.test(x.active ?? ''));
+    await p.keyboard.type('PIC');
+    s = await shows(p, frame, 'only the names that have it', (x) => x.windows[0].rows.length === 2);
+    assert.deepEqual([rowsOf(s), s.windows[0].status], [['pic.png', 'pic.svg'], '2 items']);
+    await p.keyboard.type('zz');
+    s = await shows(p, frame, 'none has it', (x) => x.windows[0].rows.length === 0);
+    assert.equal(s.windows[0].note, 'No items match your search.');
+    await press(p, 'Escape');
+    s = await shows(p, frame, 'all again, the keyboard in the view', (x) => x.windows[0].rows.length === 14 && /^(button\.icon|div\.fv)/.test(x.active ?? ''));
+
+    // 11. The address: typed (a directory; a file: its directory, the file chosen; none such: said), each name on the way a
+    // button; back, forward and up by the keys and by the buttons; the places at the side.
+    await press(p, 'Control+l');
+    await shows(p, frame, 'the address to type', (x) => x.windows[0].address === '/root/docs' && /^input\./.test(x.active ?? ''));
+    await p.keyboard.type('/root/Desktop/');
+    await press(p, 'Enter');
+    s = await shows(p, frame, 'there', (x) => x.windows[0].crumbs.at(-1).text === 'Desktop' && x.windows[0].rows.length === 3 && x.windows[0].address === null);
+    assert.deepEqual([rowsOf(s), s.windows[0].side.find((b) => b.on).name, off(s).Back, off(s).Forward], [['folder', 'note.txt', 'Term'], 'Desktop', false, true]);
+    await until(p, 'the display has its directory', async () => (await windows(p)).find((x) => x.id === fid).path === '/root/Desktop');
+    await press(p, 'Alt+d');
+    await shows(p, frame, 'the address to type', (x) => x.windows[0].address === '/root/Desktop');
+    await p.keyboard.type('/root/docs/c.md');
+    await press(p, 'Enter');
+    s = await shows(p, frame, "a file's address: its directory, the file chosen", (x) => x.windows[0].crumbs.at(-1).text === 'docs' && row(x, 'c.md')?.selected);
+    await press(p, 'F4');
+    await shows(p, frame, 'the address to type', (x) => x.windows[0].address === '/root/docs');
+    await p.keyboard.type('/root/nowhere');
+    await press(p, 'Enter');
+    s = await shows(p, frame, 'no such directory: said, and it stays', (x) => /ENOENT/.test(x.toast ?? '') && x.windows[0].crumbs.at(-1).text === 'docs');
+    await press(p, 'Alt+ArrowLeft');
+    await shows(p, frame, 'back', (x) => x.windows[0].crumbs.at(-1).text === 'Desktop' && !cmd(x, 'Forward').disabled);
+    await press(p, 'Alt+ArrowRight');
+    s = await shows(p, frame, 'forward', (x) => x.windows[0].crumbs.at(-1).text === 'docs' && cmd(x, 'Forward').disabled);
+    await press(p, 'Alt+ArrowUp');
+    s = await shows(p, frame, 'up', (x) => x.windows[0].crumbs.at(-1).text === 'Home' && row(x, 'docs'));
+    assert.deepEqual(rowsOf(s), ['Desktop', 'docs', 'empty', 'demo.sh', 'README.txt'], "the home directory, with what the image's has");
+    await click(p, cmd(s, 'Back'));
+    s = await shows(p, frame, 'back by the button', (x) => x.windows[0].crumbs.at(-1).text === 'docs');
+    await click(p, s.windows[0].crumbs[0]);
+    s = await shows(p, frame, "the first name of the address: the file system's root", (x) => x.windows[0].crumbs.length === 1 && row(x, 'root') && cmd(x, 'Up').disabled);
+    assert.equal(s.windows[0].side.find((b) => b.on).name, 'File system');
+    await click(p, s.windows[0].side.find((b) => b.name === 'Home'));
+    s = await shows(p, frame, 'home by its place', (x) => x.windows[0].crumbs.at(-1).text === 'Home' && row(x, 'docs'));
+    await dbl(p, row(s, 'docs'));
+    s = await shows(p, frame, 'into a folder by a double press', (x) => x.windows[0].crumbs.at(-1).text === 'docs' && row(x, 'c.md'));
+
+    // 12. What no application opens is shown by the desktop itself: a text, a picture (drawn from its bytes), an SVG (as
+    // an image of its own text); a file whose name says nothing, by what it starts with; anything else is downloaded.
+    await dbl(p, row(s, 'c.md'));
+    s = await shows(p, frame, 'the text', (x) => x.preview?.text === '# C');
+    assert.deepEqual([s.preview.name, s.active], ['c.md', 'div.f-dialog']);
+    await press(p, 'Escape');
+    s = await shows(p, frame, 'closed, the keyboard back on the row', (x) => !x.preview && /^button\.icon/.test(x.active ?? ''));
+    await click(p, row(s, 'pic.png'));
+    await press(p, 'Enter');
+    s = await shows(p, frame, 'the picture', (x) => x.preview?.canvas);
+    assert.deepEqual([s.preview.name, s.preview.canvas, s.preview.note], ['pic.png', [40, 30], '40 × 30']);
+    await press(p, 'Escape');
+    s = await shows(p, frame, 'closed', (x) => !x.preview);
+    await dbl(p, row(s, 'pic.svg'));
+    s = await shows(p, frame, 'the SVG as an image', (x) => x.preview?.image);
+    assert.match(s.preview.image, /^data:image\/svg\+xml;base64,/);
+    await press(p, 'Escape');
+    s = await shows(p, frame, 'closed', (x) => !x.preview);
+    await dbl(p, row(s, 'notes'));
+    s = await shows(p, frame, 'a file that starts as a text', (x) => x.preview?.text === 'plain words');
+    await press(p, 'Escape');
+    s = await shows(p, frame, 'closed', (x) => !x.preview);
+    assert.deepEqual(await downloaded(p, () => dbl(p, row(s, 'blob.bin'))), ['blob.bin', '\x00\x01\x02\x03'], 'what it cannot show is downloaded');
+
+    // 13. A file whose type an application is registered for opens in it: started with the file (its entry's %f).
+    await dbl(p, row(s, 'r.docx'));
+    const words = await until(p, "the application's window", async () => (await windows(p)).find((x) => x.appId === 'words'), 30000);
+    await until(p, 'it was given the file', async () => (await read(p, '/tmp/words.log')).split('\n').includes('arg /root/docs/r.docx'));
+    await call(p, 'close', words.id);
+    await until(p, 'closed', async () => !(await windows(p)).some((x) => x.appId === 'words'));
+    await click(p, row(s, 't.xlsx'));
+    await press(p, 'Enter');
+    const sheets = await until(p, 'another by Enter', async () => (await windows(p)).find((x) => x.appId === 'sheets'), 30000);
+    await until(p, 'it was given the file', async () => (await read(p, '/tmp/sheets.log')).split('\n').includes('arg /root/docs/t.xlsx'));
+    await call(p, 'close', sheets.id);
+    assert.deepEqual((await state(p, frame)).violations, [], "nothing the document's policy stopped");
+  };
+
+  /** The desktop and a file window are one view: the same items, presses and keys, one clipboard, drags between them, both as the files are now. */
+  const unity = async (p, frame, label) => {
+    await start(p, frame);
+    if (!reachable(p, frame)) return skip(`file windows (${label}): the desktop and a file window as one`, UNREACHABLE);
+    // Storage of the embedder's, read-only: a place on the desktop and at the windows' side, another file system.
+    await p.evaluate(() => window.box.mount('/mnt/usb', { type: 'files', files: [{ path: 'readme.txt', blob: new Blob(['ro']) }, { path: 'pics/p.txt', blob: new Blob(['p']) }] }));
+    const fid = await call(p, 'openFiles', '/root/Desktop');
+    await call(p, 'update', fid, { x: 420, y: 60, width: 660, height: 520 });
+    const DESK = { x: 250, y: 540 };
+    const icon = (x, name) => x.desk.find((i) => i.name === name);
+    let s = await shows(p, frame, 'the desktop and a window on its directory', (x) => x.windows[0]?.rows.length === 3 && x.desk.length === 4 && x.windows[0].side.length === 4);
+
+    // 1. The same items: what ~/Desktop has, the launcher as its application, each by the same picture; the mount is a place of both.
+    assert.deepEqual(s.desk.map((i) => i.name), ['usb', 'folder', 'note.txt', 'Term'], 'the storage the embedder mounted, then what ~/Desktop has');
+    assert.deepEqual(rowsOf(s), ['folder', 'note.txt', 'Term'], 'the window on ~/Desktop shows the same');
+    for (const n of rowsOf(s)) assert.equal(row(s, n).icon, icon(s, n).icon, `${n}: the same picture in both`);
+    assert.deepEqual(s.windows[0].side.map((b) => [b.name, b.on]), [['Home', false], ['Desktop', true], ['File system', false], ['usb', false]]);
+    assert.equal(row(s, 'Term').cells[1], 'Shortcut');
+    // Down the first column from the top left, as a desktop's icons are.
+    assert.ok(s.desk.every((i, k) => i.x === s.desk[0].x && (k === 0 || i.y > s.desk[k - 1].y)), 'one column, from the top');
+
+    // 2. The same presses: a double press on the launcher starts its program, from the window as from the desktop.
+    for (const [where, at] of [['the window', row(s, 'Term')], ['the desktop', icon(s, 'Term')]]) {
+      await dbl(p, at);
+      const t = await until(p, `the program started from ${where}`, async () => (await windows(p)).find((x) => x.appId === 'term'), 30000);
+      await call(p, 'close', t.id);
+      await until(p, 'closed', async () => !(await windows(p)).some((x) => x.appId === 'term'));
+    }
+
+    // 3. The same keys: F2 on the desktop renames in place; the window shows the new name as it is given.
+    await click(p, icon(s, 'note.txt'));
+    await press(p, 'F2');
+    await shows(p, frame, 'its name to change, on the desktop', (x) => x.rename === 'note.txt' && /^input\.fv-rename/.test(x.active ?? ''));
+    await p.keyboard.type('memo');
+    await press(p, 'Enter');
+    s = await shows(p, frame, 'renamed, in both', (x) => icon(x, 'memo.txt')?.selected && row(x, 'memo.txt') && !row(x, 'note.txt') && /^button\.icon/.test(x.active ?? ''));
+    assert.equal(await read(p, '/root/Desktop/memo.txt'), 'note');
+
+    // 4. One clipboard: cut in a window, pasted on the desktop; copied on the desktop, pasted in the window (by the keys,
+    // the bar's button, the menu); never over a name that is there.
+    await click(p, s.windows[0].side.find((b) => b.name === 'Home'));
+    s = await shows(p, frame, 'the home directory', (x) => row(x, 'docs'));
+    await dbl(p, row(s, 'docs'));
+    s = await shows(p, frame, 'its documents', (x) => x.windows[0].crumbs.at(-1).text === 'docs' && row(x, 'a.txt'));
+    await click(p, row(s, 'a.txt'));
+    await press(p, 'Control+x');
+    s = await shows(p, frame, 'cut: faded', (x) => row(x, 'a.txt').cut);
+    await click(p, DESK);
+    await until(p, 'the desktop has the keyboard', async () => (await focusOf(p)).every(([, f]) => !f));
+    await press(p, 'Control+v');
+    s = await shows(p, frame, 'on the desktop, chosen; gone from the window', (x) => icon(x, 'a.txt')?.selected && !row(x, 'a.txt'));
+    assert.deepEqual([await read(p, '/root/Desktop/a.txt'), await exists(p, '/root/docs/a.txt')], ['A', false]);
+    assert.ok(cmd(s, 'Paste').disabled, 'what was cut is pasted once');
+    await click(p, icon(s, 'memo.txt'));
+    await press(p, 'Control+c');
+    s = await shows(p, frame, "the window's Paste", (x) => !cmd(x, 'Paste').disabled);
+    await click(p, blank(s));
+    await until(p, 'the window has the keyboard', async () => (await windows(p)).find((x) => x.id === fid).focused);
+    await press(p, 'Control+v');
+    s = await shows(p, frame, 'copied into the window, chosen', (x) => row(x, 'memo.txt')?.selected);
+    await click(p, cmd(s, 'Paste'));
+    s = await shows(p, frame, 'again: beside it', (x) => row(x, 'memo (2).txt')?.selected);
+    await click(p, DESK, { button: 'right' });
+    s = await shows(p, frame, "the desktop's menu", (x) => x.menu.length === 1);
+    assert.deepEqual(s.menu[0].map((m) => [m.text, m.disabled]), [['Refresh', false], ['Paste', false], ['New folder', false], ['New text document', false], ['Upload files…', false], ['Open in File Explorer', false]]);
+    await click(p, entryOf(s, 'Paste'));
+    s = await shows(p, frame, 'on the desktop: beside the one copied', (x) => icon(x, 'memo (2).txt')?.selected && x.menu.length === 0);
+    assert.deepEqual(await dirNames(p, '/root/Desktop'), ['a.txt', 'folder', 'memo (2).txt', 'memo.txt', 'term.desktop']);
+    assert.deepEqual(await dirNames(p, '/root/docs'), ['b.txt', 'c.md', 'memo (2).txt', 'memo.txt', 'sub']);
+
+    // 5. Dragged between them: a move on one file system (said beside the pointer), a copy with Ctrl; Escape takes it
+    // back; onto a folder, a place, a name of the address; never into itself.
+    /** Presses on `from` and moves to `to` (`key` held on the way): what the page shows with the drag there. */
+    const dragTo = async (from, to, key) => {
+      await p.mouse.move(from.x, from.y);
+      await p.mouse.down();
+      if (key) await p.keyboard.down(key);
+      await p.mouse.move(from.x + 10, from.y + 8, { steps: 2 });
+      await p.mouse.move(to.x, to.y, { steps: 6 });
+      return shows(p, frame, 'what is dragged', (x) => x.ghost !== null);
+    };
+    const letGo = async (key) => {
+      await p.mouse.up();
+      if (key) await p.keyboard.up(key);
+      await shows(p, frame, 'let go', (x) => x.ghost === null);
+    };
+    s = await dragTo(row(s, 'b.txt'), DESK);
+    assert.equal(s.ghost, 'Move to Desktop');
+    await letGo();
+    s = await shows(p, frame, 'moved to the desktop, chosen there', (x) => icon(x, 'b.txt')?.selected && !row(x, 'b.txt'));
+    assert.deepEqual([await read(p, '/root/Desktop/b.txt'), await exists(p, '/root/docs/b.txt')], ['B', false]);
+    s = await dragTo(icon(s, 'b.txt'), row(s, 'sub'));
+    assert.deepEqual([s.ghost, row(s, 'sub').drop], ['Move to sub', true], 'the folder under the pointer takes it, and shows it');
+    await letGo();
+    await until(p, 'into the folder of the window', async () => (await read(p, '/root/docs/sub/b.txt')) === 'B' && !(await exists(p, '/root/Desktop/b.txt')));
+    s = await shows(p, frame, 'off the desktop', (x) => !icon(x, 'b.txt'));
+    s = await dragTo(row(s, 'c.md'), DESK, 'Control');
+    assert.equal(s.ghost, 'Copy to Desktop');
+    await letGo('Control');
+    s = await shows(p, frame, 'a copy on the desktop, the file where it was', (x) => icon(x, 'c.md')?.selected && row(x, 'c.md'));
+    s = await dragTo(row(s, 'c.md'), DESK);
+    assert.equal(s.ghost, 'Move to Desktop');
+    await press(p, 'Escape');
+    s = await shows(p, frame, 'Escape ends the drag', (x) => x.ghost === null);
+    await p.mouse.up();
+    await p.waitForTimeout(200);
+    assert.deepEqual([await exists(p, '/root/docs/c.md'), (await dirNames(p, '/root/Desktop')).filter((n) => n.startsWith('c'))], [true, ['c.md']], 'nothing moved');
+    // Two chosen go together (how many is on what is dragged); onto a place at the side.
+    await click(p, row(s, 'memo.txt'));
+    await clickWith(p, 'Control', row(s, 'memo (2).txt'));
+    s = await shows(p, frame, 'two chosen', (x) => x.windows[0].rows.filter((r) => r.selected).length === 2);
+    const home = s.windows[0].side.find((b) => b.name === 'Home');
+    s = await dragTo(row(s, 'memo.txt'), home);
+    assert.deepEqual([s.ghost, s.windows[0].side.find((b) => b.name === 'Home').drop], ['2Move to Home', true]);
+    await letGo();
+    await until(p, 'both in the home directory', async () => (await exists(p, '/root/memo.txt')) && (await exists(p, '/root/memo (2).txt')) && !(await exists(p, '/root/docs/memo.txt')));
+    s = await shows(p, frame, 'gone from the window', (x) => !row(x, 'memo.txt') && !row(x, 'memo (2).txt'));
+    // Onto a name of the address: into that directory.
+    s = await dragTo(row(s, 'c.md'), s.windows[0].crumbs[0]);
+    assert.equal(s.ghost, 'Move to File system');
+    await letGo();
+    await until(p, 'in the root directory', async () => (await read(p, '/c.md')) === '# C' && !(await exists(p, '/root/docs/c.md')));
+    // A folder does not go into itself; what is where it would go has nowhere to go.
+    s = await dragTo(icon(s, 'folder'), { x: icon(s, 'folder').x + 4, y: icon(s, 'folder').y + 30 });
+    assert.equal(s.ghost, '', 'nowhere: nothing said');
+    await letGo();
+    s = await dragTo(icon(s, 'folder'), DESK);
+    assert.equal(s.ghost, '', 'on the desktop already');
+    await letGo();
+    assert.ok(await exists(p, '/root/Desktop/folder'));
+
+    // 6. From another file system a drag copies (said so); into storage that is read-only nothing goes, and the card says why.
+    await click(p, s.windows[0].side.find((b) => b.name === 'usb'));
+    s = await shows(p, frame, "the embedder's storage", (x) => x.windows[0].crumbs.at(-1).text === 'usb' && row(x, 'readme.txt') && x.windows[0].side.find((b) => b.on).name === 'usb');
+    assert.deepEqual(rowsOf(s), ['pics', 'readme.txt']);
+    s = await dragTo(row(s, 'readme.txt'), DESK);
+    assert.equal(s.ghost, 'Copy to Desktop', 'onto another file system: a copy');
+    await letGo();
+    s = await shows(p, frame, 'copied to the desktop', (x) => icon(x, 'readme.txt')?.selected && row(x, 'readme.txt'));
+    assert.equal(await read(p, '/root/Desktop/readme.txt'), 'ro');
+    await click(p, icon(s, 'memo.txt'));
+    await press(p, 'Control+c');
+    await click(p, blank(s));
+    await until(p, 'the window has the keyboard', async () => (await windows(p)).find((x) => x.id === fid).focused);
+    await press(p, 'Control+v');
+    s = await shows(p, frame, 'the card of what failed', (x) => x.tasks.some((t) => t.failed && !t.hidden));
+    assert.match(s.tasks[0].text, /^Could not copy to usb.*read-only.*EROFS/);
+    assert.deepEqual(rowsOf(s), ['pics', 'readme.txt'], 'nothing came');
+    await click(p, s.tasks[0].close);
+    s = await shows(p, frame, 'put away by its button', (x) => x.tasks.length === 0);
+
+    // 7. Both show the files as they are now: what a program in the box makes, writes and removes comes and goes by itself.
+    await click(p, s.windows[0].side.find((b) => b.name === 'Desktop'));
+    s = await shows(p, frame, 'the window on ~/Desktop again', (x) => x.windows[0].crumbs.at(-1).text === 'Desktop' && row(x, 'memo.txt'));
+    assert.deepEqual(rowsOf(s), s.desk.filter((i) => i.name !== 'usb').map((i) => i.name), 'the same items, in the same order');
+    await p.evaluate(() => window.box.exec('mkdir /root/Desktop/made && touch /root/Desktop/made.log'));
+    s = await shows(p, frame, 'what a program made, in both', (x) => icon(x, 'made') && icon(x, 'made.log') && row(x, 'made') && row(x, 'made.log'), 5000);
+    assert.equal(row(s, 'made.log').cells[2], '0 B');
+    await p.evaluate(() => window.box.writeFile('/root/Desktop/made.log', 'longer now'));
+    s = await shows(p, frame, 'its size as it is written', (x) => row(x, 'made.log')?.cells[2] === '10 B', 5000);
+    await p.evaluate(() => window.box.exec('rm -r /root/Desktop/made /root/Desktop/made.log'));
+    s = await shows(p, frame, 'gone from both', (x) => !icon(x, 'made') && !icon(x, 'made.log') && !row(x, 'made') && !row(x, 'made.log'), 5000);
+    // The directory a window shows goes: the window shows the one above it.
+    await dbl(p, row(s, 'folder'));
+    await shows(p, frame, 'in the folder', (x) => x.windows[0].crumbs.at(-1).text === 'folder');
+    await p.evaluate(() => window.box.remove('/root/Desktop/folder', { recursive: true }));
+    s = await shows(p, frame, 'its directory removed: the one above', (x) => x.windows[0].crumbs.at(-1).text === 'Desktop' && !row(x, 'folder') && !icon(x, 'folder'), 5000);
+    await until(p, 'the display has it', async () => (await windows(p)).find((x) => x.id === fid).path === '/root/Desktop');
+    // The storage unmounted: its place goes from both.
+    await p.evaluate(() => window.box.unmount('/mnt/usb'));
+    s = await shows(p, frame, 'the place gone', (x) => !icon(x, 'usb') && !x.windows[0].side.some((b) => b.name === 'usb'), 5000);
+
+    // 8. The taskbar's file explorer: the window there is raised with the keyboard; with Ctrl, another, on the home directory;
+    // the launcher's first entry is another too, and the packaged file manager is not in its list.
+    await click(p, DESK);
+    await until(p, 'the desktop has the keyboard', async () => (await focusOf(p)).every(([, f]) => !f));
+    assert.equal(s.pin.label, 'File Explorer');
+    await click(p, s.pin);
+    await until(p, 'the file window has the keyboard again', async () => (await windows(p)).find((x) => x.id === fid).focused);
+    assert.equal((await windows(p)).length, 1);
+    await clickWith(p, 'Control', s.pin);
+    const second = await until(p, 'another file window', async () => (await windows(p)).find((x) => x.kind === 'files' && x.id !== fid));
+    await until(p, 'on the home directory, with the keyboard', async () => {
+      const w = (await windows(p)).find((x) => x.id === second.id);
+      return w.path === '/root' && w.title === 'Home' && w.focused;
+    });
+    await call(p, 'close', second.id);
+    await click(p, s.launcher);
+    s = await shows(p, frame, "the launcher's menu", (x) => x.launcherMenu.length > 0);
+    assert.deepEqual(s.launcherMenu.map((m) => m.text), ['File Explorer', 'Sheets', 'Term'], 'the file explorer, then the applications in the menus');
+    await click(p, s.launcherMenu[0]);
+    const third = await until(p, "another by the launcher's entry", async () => (await windows(p)).find((x) => x.kind === 'files' && x.id !== fid && x.id !== second.id));
+    await call(p, 'close', third.id);
+    assert.deepEqual((await state(p, frame)).violations, [], "nothing the document's policy stopped");
+  };
+
+  /** More than there is room for: the desktop's last tile; a directory of ten thousand, of which only what is in sight is in the page. */
+  const large = async (p, frame, label) => {
+    await start(p, frame);
+    if (!reachable(p, frame)) return skip(`file windows (${label}): the desktop full, a directory of ten thousand`, UNREACHABLE);
+    // 1. The desktop has room for so many icons (its size by the cells'): the rest are behind its last tile, which opens a window on them.
+    const MANY = 300;
+    await p.evaluate(async (n) => {
+      for (let i = 0; i < n; i++) await window.box.writeFile(`/root/Desktop/n${String(i).padStart(3, '0')}.txt`, '');
+    }, MANY);
+    let s = await shows(p, frame, 'the desktop full', (x) => / more$/.test(x.desk.at(-1)?.name ?? '') && x.desk.some((i) => i.name === 'n000.txt'), 30000);
+    const [, , dw, dh] = s.deskRect;
+    const room = Math.floor((dw - 20 + 4) / (90 + 4)) * Math.floor((dh - 20 + 4) / (94 + 4));
+    const all = MANY + 3;
+    assert.deepEqual([s.desk.length, s.desk.at(-1).name], [room, `${all - (room - 1)} more`]);
+    assert.ok(s.desk[0].x === s.desk[1].x && s.desk[0].y < s.desk[1].y && s.desk.at(-1).x > s.desk[0].x, 'column by column');
+    assert.ok(s.desk.every((i) => i.x > 0 && i.x < dw && i.y > 0 && i.y < dh), 'every icon within the desktop');
+    await dbl(p, s.desk.at(-1));
+    const more = await until(p, 'a window on ~/Desktop by the last tile', async () => (await windows(p)).find((x) => x.kind === 'files' && x.path === '/root/Desktop'));
+    s = await shows(p, frame, 'all of them there', (x) => x.windows[0]?.status === `${all} items`);
+    assert.ok(s.windows[0].rows.length < 40, `only the rows in sight are in the page: ${s.windows[0].rows.length}`);
+    await call(p, 'close', more.id);
+    await shows(p, frame, 'closed', (x) => x.windows.length === 0);
+
+    // 2. A directory of more than a listing gives: the first ten thousand, and said so; a few tens of rows in the page
+    // wherever it is scrolled to; the keys go through all of it.
+    const t0 = performance.now();
+    const fid = await call(p, 'openFiles', '/opt/big');
+    s = await shows(p, frame, 'the rows of a directory of ten thousand', (x) => x.windows[0]?.rows.length > 0 && /^10000 items/.test(x.windows[0].status), 60000);
+    const shown = performance.now() - t0;
+    console.log(`    ${label}: a directory of ${BIG} files: its rows ${Math.round(shown)} ms after openFiles(), ${s.windows[0].rows.length} of them in the page`);
+    await call(p, 'update', fid, { x: 300, y: 60, width: 760, height: 560 });
+    s = await shows(p, frame, 'placed', (x) => x.windows[0].rect[2] === 760);
+    assert.match(s.windows[0].status, /^10000 items\s+Only the first 10000 items are shown\.$/);
+    assert.ok(s.windows[0].rows.length < 40 && s.windows[0].scroll[1] >= 10000 * 30, `rows in the page: ${s.windows[0].rows.length}; the height of all: ${s.windows[0].scroll[1]}`);
+    await click(p, row(s, s.windows[0].rows[1].name));
+    await press(p, 'End');
+    s = await shows(p, frame, 'End: the last, scrolled to', (x) => x.windows[0].rows.at(-1).selected && x.windows[0].scroll[0] + x.windows[0].scroll[2] >= x.windows[0].scroll[1] - 1 && /^button\.icon/.test(x.active ?? ''));
+    assert.ok(s.windows[0].rows.length < 40, `rows in the page at the end: ${s.windows[0].rows.length}`);
+    const last = s.windows[0].rows.at(-1).name;
+    await press(p, 'PageUp');
+    s = await shows(p, frame, 'a page up', (x) => x.windows[0].rows.some((r) => r.selected && r.name !== last) && x.windows[0].scroll[0] < x.windows[0].scroll[1] - x.windows[0].scroll[2]);
+    await press(p, 'Home');
+    s = await shows(p, frame, 'Home: the first', (x) => x.windows[0].rows[0].selected && x.windows[0].scroll[0] === 0);
+    // Typed letters go to the first name that starts so, wherever it is.
+    await p.keyboard.type('f05');
+    s = await shows(p, frame, 'by the letters typed', (x) => x.windows[0].rows.some((r) => r.selected && r.name.startsWith('f05')) && x.windows[0].scroll[0] > 1000);
+    await press(p, 'Control+a');
+    s = await shows(p, frame, 'all chosen', (x) => /10000 selected/.test(x.windows[0].status));
+    // The wheel: wherever it stops, the rows there are in the page.
+    await p.mouse.move(s.windows[0].view[0] + 200, s.windows[0].view[1] + 200);
+    await p.mouse.wheel(0, 90000);
+    s = await shows(p, frame, 'scrolled by the wheel, the rows there drawn', (x) => x.windows[0].scroll[0] > 80000 && x.windows[0].rows.some((r) => r.y > x.windows[0].view[1] + 100 && r.y < x.windows[0].view[1] + x.windows[0].view[3]));
+    assert.ok(s.windows[0].rows.length < 40, `rows in the page after the wheel: ${s.windows[0].rows.length}`);
+    // As icons: the same, by rows of several.
+    await click(p, cmd(s, 'Icons'));
+    s = await shows(p, frame, 'as icons', (x) => x.windows[0].layout === 'icons' && x.windows[0].rows.length > 0);
+    assert.ok(s.windows[0].rows.length < 120, `icons in the page: ${s.windows[0].rows.length}`);
+    assert.deepEqual((await state(p, frame)).violations, [], "nothing the document's policy stopped");
+  };
+
   try {
     for (const frame of [false, true]) {
       const label = frame ? 'frame' : 'page';
@@ -461,6 +1029,21 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
       await step(`file windows (${label}): files and a folder dropped from the system go into the directory shown, a folder, the desktop; none with drop: false`, async () => {
         const p = await open();
         await drops(p, frame, label);
+        await p.evaluate(() => window.box.shutdown());
+      });
+      await step(`file windows (${label}): the commands of a file window (new, rename, clipboard, delete, menus, sorting, layouts, search, address, previews), a file opened by its type`, async () => {
+        const p = await open();
+        await commands(p, frame, label);
+        await p.evaluate(() => window.box.shutdown());
+      });
+      await step(`file windows (${label}): the desktop and a file window are one (items, keys, one clipboard, drags between them, both live), the taskbar's file explorer`, async () => {
+        const p = await open();
+        await unity(p, frame, label);
+        await p.evaluate(() => window.box.shutdown());
+      });
+      await step(`file windows (${label}): the desktop full (its last tile), a directory of ten thousand (only the rows in sight in the page)`, async () => {
+        const p = await open();
+        await large(p, frame, label);
         await p.evaluate(() => window.box.shutdown());
       });
     }

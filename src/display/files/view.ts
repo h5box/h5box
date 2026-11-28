@@ -322,7 +322,11 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
     if (!paths.every((p) => at.has(p))) return void (wanted = paths);
     wanted = null;
     choose(paths, paths[0] ?? null);
-    if (paths[0] !== undefined) reveal(at.get(paths[0])!);
+    if (paths[0] === undefined) return later();
+    // Where the view has the keyboard (on itself: the item that had it went, renamed or moved), it goes to the first chosen.
+    const active = shell.root.activeElement;
+    if (active && el.contains(active) && !(active instanceof HTMLInputElement)) return focusAt(paths[0]);
+    reveal(at.get(paths[0])!);
     later();
   };
 
@@ -478,6 +482,8 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
     const p = press;
     if (!p || ev.pointerId !== p.id) return;
     if (!p.band && Math.hypot(ev.clientX - p.x, ev.clientY - p.y) < SLOP) return;
+    // A press that moved is no half of a double press.
+    last = null;
     const b = box.getBoundingClientRect();
     if (p.item) {
       // A drag of what is chosen: the shell's from here on (it finds where it goes, in whichever view).

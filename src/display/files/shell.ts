@@ -101,6 +101,8 @@ export interface FileShell {
   download(items: Item[]): void;
   /** Asks for files of the user's computer, which go into directory `dir`. */
   upload(dir: string): void;
+  /** Where the desktop's words go (its toast): with the operations' cards, one above the other. */
+  readonly notices: HTMLElement;
   /** The module of the file windows (dist/desktop.files.js), loaded when first asked for. */
   windows(): Promise<typeof import('./window.ts')>;
   remove(): void;
@@ -397,6 +399,8 @@ export function createFileShell(h: FileShellHost): FileShell {
   const panel = el('div', 'f-tasks');
   panel.setAttribute('role', 'status');
   panel.setAttribute('aria-label', words.tasks);
+  // A press on a card or a word there leaves the keyboard where it is.
+  panel.addEventListener('mousedown', (ev) => ev.preventDefault());
   layer.append(panel);
   const cards = new Map<Task, { el: HTMLElement; title: HTMLElement; note: HTMLElement; bar: HTMLProgressElement }>();
   const offOps = ops.on((t) => {
@@ -641,6 +645,7 @@ export function createFileShell(h: FileShellHost): FileShell {
     dropInto,
     download,
     upload,
+    notices: panel,
     windows,
     remove() {
       closeMenu();

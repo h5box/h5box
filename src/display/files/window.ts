@@ -81,15 +81,15 @@ export const WINDOW_STYLE = `
 .fw-side button.on::before { content: ''; position: absolute; left: 0; top: 8px; bottom: 8px; width: 3px; border-radius: 2px; background: var(--f-accent); }
 .fw-side button.drop { background: color-mix(in srgb, var(--f-accent) 50%, transparent); }
 .fw-side h6 { all: unset; display: block; padding: 12px 10px 4px; font-size: 11.5px; color: var(--f-dim); }
-.fw-main { display: grid; grid-template-rows: auto minmax(0, 1fr); min-width: 0; min-height: 0; }
-.fw-head { display: grid; grid-template-columns: var(--cols); gap: 0 10px; align-items: center; height: 28px; padding: 0 14px; border-bottom: 1px solid var(--f-line); color: var(--f-dim); font-size: 12px; }
+.fw-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.fw-head { flex: none; display: grid; grid-template-columns: var(--cols); gap: 0 10px; align-items: center; height: 28px; padding: 0 14px; border-bottom: 1px solid var(--f-line); color: var(--f-dim); font-size: 12px; }
 .fw-head[hidden] { display: none; }
 .fw-head button { display: flex; height: 100%; align-items: center; gap: 4px; justify-content: start; min-width: 0; overflow: hidden; white-space: nowrap; border-radius: 0; }
 .fw-head button:first-child { grid-column: 1 / 3; }
 .fw-head button:last-child { justify-content: end; }
 .fw-head button:hover { color: var(--f-fg); }
 .fw-head svg { width: 10px; height: 10px; flex: none; }
-.fw-main .fv { min-height: 0; overscroll-behavior: contain; }
+.fw-main .fv { flex: 1; min-height: 0; overscroll-behavior: contain; }
 .fw-status { display: flex; align-items: center; gap: 16px; height: 26px; padding: 0 6px 0 12px; background: var(--f-pane); border-top: 1px solid var(--f-line); color: var(--f-dim); font-size: 12px; white-space: nowrap; overflow: hidden; }
 .fw-status .gap { flex: 1; }
 .fw-status .fw-b { width: 24px; height: 20px; }
@@ -498,7 +498,9 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
     },
     true,
   );
-  root.addEventListener('keydown', (ev) => !(ev.target instanceof HTMLInputElement) && !view.el.contains(ev.target as Node) && key(ev) && ev.preventDefault());
+  // The window's keys from its bars too; those from the view came through it already (by the event's path: the item a key
+  // was on may be out of the view by now, the directory changed under it).
+  root.addEventListener('keydown', (ev) => !(ev.target instanceof HTMLInputElement) && !ev.composedPath().includes(view.el) && key(ev) && ev.preventDefault());
   root.addEventListener('contextmenu', (ev) => !(ev.target instanceof HTMLInputElement) && ev.preventDefault());
   const offPlaces = shell.onPlaces(places);
   const offClip = shell.clip.on(state);

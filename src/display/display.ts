@@ -2127,8 +2127,11 @@ export class Display implements ClientHost {
       this.pageFocus = w;
       this.refresh();
     } else {
+      const had = this.pageFocus;
       this.pageFocus = null;
       this.setFocus(w);
+      // From a page's window to none: no client's keyboard changed with it, and the page hears all the same.
+      if (had && !w) this.refresh();
     }
   }
 

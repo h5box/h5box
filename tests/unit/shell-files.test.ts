@@ -203,7 +203,8 @@ describe("the desktop's files: the listings the views share (files/model.ts)", (
     assert.deepEqual(names('name'), ['usb', 'a', 'alpha', 'zeta', 'a.md', 'B2.txt', 'b10.txt']);
     assert.deepEqual(names('name', true), ['usb', 'a', 'zeta', 'alpha', 'b10.txt', 'B2.txt', 'a.md']);
     assert.deepEqual(names('size'), ['usb', 'a', 'alpha', 'zeta', 'b10.txt', 'a.md', 'B2.txt']);
-    assert.deepEqual(names('size', true), ['usb', 'a', 'zeta', 'alpha', 'B2.txt', 'a.md', 'b10.txt']);
+    // Directories have no size to go by: by name from A on, whichever way the sizes go.
+    assert.deepEqual(names('size', true), ['usb', 'a', 'alpha', 'zeta', 'B2.txt', 'a.md', 'b10.txt']);
     assert.deepEqual(names('time'), ['usb', 'a', 'zeta', 'alpha', 'B2.txt', 'a.md', 'b10.txt']);
     assert.deepEqual(names('type'), ['usb', 'a', 'alpha', 'zeta', 'a.md', 'B2.txt', 'b10.txt']);
     assert.deepEqual(items.map((i) => i.name)[0], 'b10.txt', 'what was given is as it was');
