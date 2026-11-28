@@ -859,6 +859,13 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await press(p, 'Escape');
     s = await shows(p, frame, 'closed', (x) => !x.preview);
     assert.deepEqual(await downloaded(p, () => dbl(p, row(s, 'blob.bin'))), ['blob.bin', '\x00\x01\x02\x03'], 'what it cannot show is downloaded');
+    // Two presses on a file with a press elsewhere between them are no double press, however soon (found in review).
+    await click(p, row(s, 'c.md'));
+    await click(p, { x: 150, y: 400 });
+    await click(p, row(s, 'c.md'));
+    await p.waitForTimeout(200);
+    s = await state(p, frame);
+    assert.deepEqual([s.preview, row(s, 'c.md').selected], [null, true], 'chosen, not opened');
 
     // 13. A file whose type an application is registered for opens in it: started with the file (its entry's %f).
     await dbl(p, row(s, 'r.docx'));

@@ -92,6 +92,8 @@ export interface FileShell {
   say(text: string): void;
   /** Says why something did not work (a failure of the box's files, in the desktop's words where it has them). */
   fail(err: unknown): void;
+  /** How many presses there were on the screen so far, wherever: two on one item with another between them are no double press. */
+  presses(): number;
   /** What a failure's code means here, in the desktop's words; '' where it has none. */
   why(code: string | undefined): string;
   /** Drags `items` (files of the box) from the view whose element `from` holds the pointer, until it is let go. */
@@ -226,6 +228,9 @@ export function createFileShell(h: FileShellHost): FileShell {
   // Over the windows and the taskbar: the menus, the question, the panel of operations, what is dragged.
   const layer = el('div', 'f-layer');
   h.root.append(layer);
+  let presses = 0;
+  const pressed = (): void => void presses++;
+  h.root.addEventListener('pointerdown', pressed, true);
 
   // --- applications and places ---
   let byFile = new Map<string, AppInfo>();
@@ -723,6 +728,7 @@ export function createFileShell(h: FileShellHost): FileShell {
     confirm,
     say: (text) => h.say(text),
     fail,
+    presses: () => presses,
     why,
     drag,
     dropZone: (ev) => destOf(ev.composedPath()[0])?.zone ?? null,
@@ -736,6 +742,7 @@ export function createFileShell(h: FileShellHost): FileShell {
     remove() {
       closeMenu();
       offOps();
+      h.root.removeEventListener('pointerdown', pressed, true);
       for (const v of [...views]) v.remove();
       void h.call('watchFiles', []).catch(() => {});
       layer.remove();

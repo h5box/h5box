@@ -414,7 +414,8 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
    * is on what an item is dragged by (its picture and name: the rest of a row of details starts a band, as its blank does).
    */
   let press: { id: number; x: number; y: number; item: Item | null; grab: boolean; was: boolean; plain: boolean; band: { x: number; y: number; base: Set<string>; el: HTMLElement } | null } | null = null;
-  let last: { at: number; x: number; y: number; path: string } | null = null;
+  /** The last press on an item, to tell a double press: the same item again, soon, at the same place, with no other press on the screen between the two (`n`: which press it was, of all of them). */
+  let last: { at: number; x: number; y: number; path: string; n: number } | null = null;
 
   /** The items a band from (x0, y0) to (x1, y1) of the items' box touches. */
   const under = (x0: number, y0: number, x1: number, y1: number): string[] => {
@@ -451,8 +452,9 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
     if (ev.button !== 0) return;
     // Taken from the page: no text chosen, nothing dragged by the browser; the keyboard comes by hand.
     ev.preventDefault();
-    const twice = item !== null && last !== null && last.path === item.path && ev.timeStamp - last.at < DOUBLE_MS && Math.abs(ev.clientX - last.x) <= SLOP && Math.abs(ev.clientY - last.y) <= SLOP;
-    last = item && !twice ? { at: ev.timeStamp, x: ev.clientX, y: ev.clientY, path: item.path } : null;
+    const n = shell.presses();
+    const twice = item !== null && last !== null && last.path === item.path && last.n === n - 1 && ev.timeStamp - last.at < DOUBLE_MS && Math.abs(ev.clientX - last.x) <= SLOP && Math.abs(ev.clientY - last.y) <= SLOP;
+    last = item && !twice ? { at: ev.timeStamp, x: ev.clientX, y: ev.clientY, path: item.path, n } : null;
     const name = details() && item ? drawn.get(item.path)?.el.querySelector('span') : null;
     const grab = item !== null && (!name || ev.clientX <= name.getBoundingClientRect().right + 12);
     press = { id: ev.pointerId, x: ev.clientX, y: ev.clientY, item, grab, was: item !== null && chosen.has(item.path), plain: !ctrl && !ev.shiftKey, band: null };
