@@ -41,7 +41,9 @@ const USAGE = `usage: node gateway/main.ts [options]
                          UDP streams at most 120)
   --connect-timeout SEC  give up connecting after this long (default 30)
   --tls-cert FILE --tls-key FILE   serve wss: directly
-  --quiet                do not log connections`;
+  --quiet                log only the start and fatal errors (no refusals, no limits reached)
+  --verbose              also log the destination of each stream (host, port, address): what
+                         clients visit. Without it no destination is logged`;
 
 let args: ReturnType<typeof parse>;
 function parse() {
@@ -69,6 +71,7 @@ function parse() {
       'tls-cert': { type: 'string' },
       'tls-key': { type: 'string' },
       quiet: { type: 'boolean', default: false },
+      verbose: { type: 'boolean', default: false },
       help: { type: 'boolean', default: false },
     },
   }).values;
@@ -82,6 +85,7 @@ if (args.help) {
   console.log(USAGE);
   process.exit(0);
 }
+if (args.quiet && args.verbose) usageError('--quiet and --verbose: give one', USAGE);
 
 const { host, port } = listenAddress(args.listen);
 const { token, generated } = chooseToken(args.token ?? process.env.H5BOX_GATEWAY_TOKEN, args['no-token']);
@@ -108,7 +112,7 @@ const gateway = await startGateway({
   connectTimeoutMs: positive('connect-timeout', args['connect-timeout']) * 1000,
   tls: tlsFiles(args['tls-cert'], args['tls-key']),
   log: args.quiet ? undefined : (line) => console.error(`${new Date().toISOString()} ${line}`),
-  wispLogLevel: args.quiet ? 'warn' : 'info',
+  verbose: args.verbose,
 });
 // The URL holds the token: it is printed for the operator, never logged per connection.
 console.error(`h5box gateway (Wisp) listening; clients connect to ${gateway.url}${generated ? ' (random token)' : ''}`);
