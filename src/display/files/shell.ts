@@ -11,7 +11,7 @@ import type { FilePlace } from '../host.ts';
 import { entriesOf } from '../page-drop.ts';
 import type { DisplayCall } from '../page.ts';
 import { boxFiles, codeOf, dirOf, nameOf, within, type Files } from './client.ts';
-import { DESKTOP as DESKTOP_ICON, DRIVE, FOLDER, HOME as HOME_ICON, KIND_ICONS, MORE, COMPUTER } from './icons.ts';
+import { DESKTOP as DESKTOP_ICON, DRIVE, FOLDER, HOME as HOME_ICON, KIND_ICONS, MORE, ROOT } from './icons.ts';
 import { Dirs, itemsOf, sorted, type Item, type Listing, type Sort } from './model.ts';
 import { appFor, previewOf, typeOf } from './open.ts';
 import { Clip, Ops, type Incoming, type Source, type Task } from './ops.ts';
@@ -250,7 +250,7 @@ export function createFileShell(h: FileShellHost): FileShell {
     i.width = i.height = css;
     i.draggable = false;
     const kind = item.place?.kind;
-    i.src = item.more !== undefined ? MORE : kind === 'mount' ? DRIVE : kind === 'home' ? HOME_ICON : kind === 'desktop' ? DESKTOP_ICON : item.path === '/' ? COMPUTER : item.dir ? FOLDER : KIND_ICONS[typeOf(item.name).kind];
+    i.src = item.more !== undefined ? MORE : kind === 'mount' ? DRIVE : kind === 'home' ? HOME_ICON : kind === 'desktop' ? DESKTOP_ICON : item.path === '/' ? ROOT : item.dir ? FOLDER : KIND_ICONS[typeOf(item.name).kind];
     return i;
   };
 
@@ -305,32 +305,36 @@ export function createFileShell(h: FileShellHost): FileShell {
         if (item.strong) label.append(el('b', '', item.label));
         else label.textContent = item.label;
         b.append(label, ...(item.hint ? [el('small', '', item.hint)] : []));
-        const into = (): void => {
+        /** Opens the entry's own menu beside it; `keys`: with the keyboard on its first entry (a key opened it), else on itself. */
+        const into = (keys: boolean): void => {
           const r = b.getBoundingClientRect();
           for (const o of m.querySelectorAll('.open')) o.classList.remove('open');
           b.classList.add('open');
-          show(item.items!, r.right - 2, r.top - 4, level + 1, r).querySelector<HTMLElement>('button:not([disabled])')?.focus({ preventScroll: true });
+          const sub = show(item.items!, r.right - 2, r.top - 4, level + 1, r);
+          (keys ? sub.querySelector<HTMLElement>('button:not([disabled])') : sub)?.focus({ preventScroll: true });
         };
-        b.addEventListener('click', () => {
-          if (item.items) return into();
+        b.addEventListener('click', (ev) => {
+          // A click that is a key's (Enter, the space bar) has no place.
+          if (item.items) return into(ev.detail === 0);
           close(true);
           item.run?.();
         });
         b.addEventListener('pointerenter', () => {
-          if (item.items) into();
+          if (item.items) into(false);
           else {
             for (const o of open.splice(level + 1)) o.remove();
             for (const o of m.querySelectorAll('.open')) o.classList.remove('open');
           }
         });
-        b.addEventListener('keydown', (ev) => ev.key === 'ArrowRight' && item.items && (ev.stopPropagation(), into()));
+        b.addEventListener('keydown', (ev) => ev.key === 'ArrowRight' && item.items && (ev.stopPropagation(), into(true)));
         m.append(b);
       }
       if (m.lastElementChild?.localName === 'hr') m.lastElementChild.remove();
       m.addEventListener('keydown', (ev) => {
         const all = [...m.querySelectorAll<HTMLButtonElement>('button:not([disabled])')];
         const i = all.indexOf(h.root.activeElement as HTMLButtonElement);
-        const go = { ArrowDown: (i + 1) % all.length, ArrowUp: (i - 1 + all.length) % all.length, Home: 0, End: all.length - 1 }[ev.key];
+        // With the keyboard on the menu itself (no entry yet): down to the first, up to the last.
+        const go = { ArrowDown: (i + 1) % all.length, ArrowUp: i < 0 ? all.length - 1 : (i - 1 + all.length) % all.length, Home: 0, End: all.length - 1 }[ev.key];
         if (ev.key === 'Escape' || (ev.key === 'ArrowLeft' && level > 0)) {
           if (level === 0) close(true);
           else {

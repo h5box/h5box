@@ -37,10 +37,16 @@ export const KIND_ICONS: Record<FileKind, string> = {
   app: NO_ICON,
 };
 
-/** A drive: external storage the embedder mounted. */
-export const DRIVE = svg('<rect x="5" y="15" width="38" height="20" rx="4.5" fill="#8d99ae"/><rect x="5" y="15" width="38" height="13" rx="4.5" fill="#cfd6e2"/><rect x="5" y="23" width="38" height="5" fill="#cfd6e2"/><circle cx="36.5" cy="31.5" r="1.9" fill="#4cc2ff"/><rect x="10" y="30.6" width="12" height="1.8" rx=".9" fill="#5d6a80"/>');
+/** A drive, by the colours of its top, its front and its light. */
+const drive = (top: string, front: string, light: string): string =>
+  svg(
+    `<rect x="5" y="15" width="38" height="20" rx="4.5" fill="${front}"/><rect x="5" y="15" width="38" height="13" rx="4.5" fill="${top}"/><rect x="5" y="23" width="38" height="5" fill="${top}"/>` +
+      `<circle cx="36.5" cy="31.5" r="1.9" fill="${light}"/><rect x="10" y="30.6" width="12" height="1.8" rx=".9" fill="#5d6a80"/>`,
+  );
+/** External storage the embedder mounted; and the box's own file system, from its root. */
+export const DRIVE = drive('#cfd6e2', '#8d99ae', '#4cc2ff');
+export const ROOT = drive('#62a8f7', '#93a0b5', '#8ff0a4');
 export const HOME = svg('<path d="M24 6.5 5.5 22H10v16a3 3 0 0 0 3 3h22a3 3 0 0 0 3-3V22h4.5z" fill="#4c9df3"/><path d="M24 6.5 5.5 22H10l14-11.7L38 22h4.5z" fill="#2f7fe0"/><rect x="20" y="28" width="8" height="13" rx="1.5" fill="#fff"/>');
 export const DESKTOP = svg('<rect x="5" y="8" width="38" height="25" rx="3.5" fill="#3d8bef"/><rect x="8" y="11" width="32" height="19" rx="1.5" fill="#bfe0ff"/><path d="M20 33h8l1.5 6h-11z" fill="#8d99ae"/><rect x="14" y="38.5" width="20" height="3" rx="1.5" fill="#6b778c"/>');
-export const COMPUTER = svg('<rect x="6" y="9" width="36" height="24" rx="3.5" fill="#5d6a80"/><rect x="9" y="12" width="30" height="18" rx="1.5" fill="#9fd3ff"/><rect x="15" y="37" width="18" height="3.4" rx="1.7" fill="#8d99ae"/><rect x="21" y="33" width="6" height="4.5" fill="#8d99ae"/>');
 /** What stands for the items the desktop has no room for. */
 export const MORE = svg('<rect x="6" y="10" width="36" height="28" rx="6" fill="#ffffff" fill-opacity=".22"/><circle cx="15" cy="24" r="3" fill="#fff"/><circle cx="24" cy="24" r="3" fill="#fff"/><circle cx="33" cy="24" r="3" fill="#fff"/>');

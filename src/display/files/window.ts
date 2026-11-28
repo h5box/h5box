@@ -46,10 +46,10 @@ const TEXT_MAX = 256 << 10;
 const SVG_MAX = 2 << 20;
 
 export const WINDOW_STYLE = `
-.fwin { position: absolute; display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto; overflow: hidden; background: var(--f-bg); color: var(--f-fg); font: 13px/1.3 var(--f-font); cursor: default;
+.fwin { position: absolute; display: grid; grid-template: auto auto minmax(0, 1fr) auto / minmax(0, 1fr); overflow: hidden; background: var(--f-bg); color: var(--f-fg); font: 13px/1.3 var(--f-font); cursor: default;
   --cols: 20px minmax(110px, 1fr) 138px 104px 76px; }
 .fwin.narrow { --cols: 20px minmax(90px, 1fr) 76px; }
-.fwin.narrow .fv .icon i:not(:last-child), .fwin.narrow .fw-head button:nth-child(2), .fwin.narrow .fw-head button:nth-child(3), .fwin.slim .fw-side, .fwin.slim .fw-search { display: none; }
+.fwin.narrow .fv .icon i:not(:last-child), .fwin.narrow .fw-head button:nth-child(2), .fwin.narrow .fw-head button:nth-child(3), .fwin.slim .fw-side, .fwin.slim .fw-find, .fwin.slim .fw-b.wide span { display: none; }
 .fwin.slim .fw-body { grid-template-columns: minmax(0, 1fr); }
 .fw-nav { display: flex; align-items: center; gap: 2px; padding: 5px 8px 6px; background: #383838; }
 .fwin.focused .fw-nav { background: #464c57; }
@@ -101,7 +101,7 @@ export const WINDOW_STYLE = `
 .fw-pre .f-dialog { width: auto; max-width: calc(100% - 48px); max-height: calc(100% - 48px); display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
 .fw-pre header { display: flex; align-items: center; gap: 8px; padding: 8px 8px 8px 16px; background: #23252a; border-bottom: 1px solid var(--f-line); }
 .fw-pre header strong { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 600; }
-.fw-pre .body { min-width: 260px; min-height: 80px; overflow: auto; display: grid; place-items: center; background: #17181b; scrollbar-width: thin; }
+.fw-pre .body { min-width: min(360px, 100%); min-height: 120px; overflow: auto; display: grid; place-items: center; background: #17181b; scrollbar-width: thin; }
 .fw-pre canvas, .fw-pre img { display: block; max-width: 100%; height: auto; }
 .fw-pre pre { all: unset; display: block; box-sizing: border-box; width: min(760px, 100%); padding: 14px 18px; align-self: start; justify-self: start; font: 12.5px/1.5 ui-monospace, "Cascadia Mono", Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere;
   user-select: text; -webkit-user-select: text; cursor: text; }
@@ -512,6 +512,8 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
   const sized = new ResizeObserver(() => {
     root.classList.toggle('narrow', root.clientWidth < 600);
     root.classList.toggle('slim', root.clientWidth < 430);
+    // The end of the address is what shows of one that has no room.
+    addr.scrollLeft = addr.scrollWidth;
   });
   sized.observe(root);
   const layout = (w: ScreenWindow, whole: boolean): void => {
