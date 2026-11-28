@@ -20,7 +20,7 @@
 ```ts
 await box.display.enable();
 const apps = await box.display.apps({ lang: 'zh-CN' });
-// [{ id: 'foot.desktop', type: 'Application', name: 'Foot', genericName: 'Terminal', icon: 'foot', exec: 'foot',
+// [{ id: 'foot.desktop', type: 'Application', name: '终端', genericName: '终端', icon: 'foot', exec: 'foot --title=%c',
 //    categories: ['System', 'TerminalEmulator'], mimeTypes: [], file: '/usr/share/applications/foot.desktop' },
 //  { id: '/root/Desktop/foot.desktop', …, desktop: true, file: '/root/Desktop/foot.desktop' }, …]
 const icon = await box.display.icon('foot.desktop', { size: 96 });    // { type: 'image/svg+xml', data: Uint8Array, width: null }，没有是 null
@@ -94,13 +94,32 @@ interface LaunchOptions { files?: string[]; uris?: string[]; env?: Record<string
 
 **Exec**：先按字符串去转义，再按空白分参数；整个参数可以用双引号括起来，里面 `\"`、`` \` ``、`\$`、`\\` 是这几个字符；别的字符都照字面
 （`$HOME`、`*`、`~`、`|` 不展开，没有 shell）。字段码：`%f`（一个文件）、`%F`（多个，单独成一个参数）、`%u`、`%U`（地址；文件给成 `file://`，
-每段百分号编码）、`%i`（`--icon 图标`，单独成参数）、`%c`（名字）、`%k`（条目的路径）、`%%`；过时的 `%d %D %n %N %v %m` 去掉；别的是错的条目。
+每段百分号编码）、`%i`（`--icon 图标`，单独成参数）、`%c`（启动语言下的名字：按本次启动最终环境的 `LANG` 取 `Name[…]`，`C.UTF-8` 时取不带语言的 `Name`）、`%k`（条目的路径）、`%%`；过时的 `%d %D %n %N %v %m` 去掉；别的是错的条目。
 `files`、`uris` 给了而 `Exec` 没有对应的码、`%f`/`%u` 给了两个以上、`%f` 给了不是 `file://` 的地址：`EINVAL`（不像规范说的为每个文件各起一个：
 一次 `launch()` 回一个进程号，要几个就调几次）。程序名不是绝对路径时在 PATH（`/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`）里找。
 
-**环境**：`PATH`、`HOME=/root`、`USER=root`、`LANG=C.UTF-8`，加显示的两个变量（`XDG_RUNTIME_DIR`、`WAYLAND_DISPLAY`），再加 `launch()` 的 `env`。
-不读 `box.env`（那是 `box.run()` 的）：外壳的启动与嵌入方的、agent 的走同一个 `launch()`，环境一样；桌面模式的 `env` 选项给外壳启动的程序。
-标准输入是空的，标准输出不要，标准错误留最后一行（没出窗口就退出时用）。
+**环境**：基础环境是 `PATH`、`HOME=/root`、`USER=root`、`LANG=C.UTF-8`，再叠上显示的两个变量（`XDG_RUNTIME_DIR`、`WAYLAND_DISPLAY`）与桌面语言对应的 `LANG`（显示接着桌面模式的页面时），最上层是 `launch()` 的 `env`（不设 `LC_ALL`、`LANGUAGE`）。于是次序固定为：**调用方 `launch()` 的 `env` > 桌面的语言 > `C.UTF-8`**；不读 `box.env`（`box.exec()`/`box.run()` 仍保持 `C.UTF-8`，不受桌面影响）。双击、启动器、嵌入方直接调 `launch()`、agent 的 `desktop_manage launch` 走同一处；桌面模式的 `env` 选项由外壳传给 `launch()`，因此其中的 `LANG`（或 `LC_ALL`）同样最优先。标准输入是空的，标准输出不要，标准错误留最后一行（没出窗口就退出时用）。
+
+桌面语言转 `LANG`（`src/display/desktop-entry.ts` 的 `posixLocale()`，结果总是 `语言[_地区].UTF-8` 或 `C.UTF-8`，不带 `@modifier`）：空、`C`、`POSIX`、`und` 或 `Intl.Locale` 拒绝的标签给 `C.UTF-8`；已是 POSIX 形式（`ll_CC[.codeset][@mod]`）的保留 `ll_CC`、字符集统一换成 `UTF-8` 并去掉 `@mod`；BCP 47 用 `new Intl.Locale(tag).maximize()` 取语言与地区（地区不是两个字母如 `419` 时改用 `new Intl.Locale(language).maximize().region`；文字子标签与扩展不进结果，只经 `maximize()` 影响地区）；不合 `^[a-z]{2,3}(_[A-Z]{2})?\.UTF-8$` 时退回 `C.UTF-8`。`ScreenInit.lang` 经 `attach()` 进内核时校验为至多 64 个字符的字符串（否则 `EINVAL`）。
+
+| 桌面的 `lang` | `LANG` | 桌面的 `lang` | `LANG` |
+| --- | --- | --- | --- |
+| `zh-CN`、`zh`、`zh-Hans`、`zh-Hans-CN` | `zh_CN.UTF-8` | `en-US`、`en` | `en_US.UTF-8` |
+| `zh-TW`、`zh-Hant` | `zh_TW.UTF-8` | `en-GB` | `en_GB.UTF-8` |
+| `zh-HK` | `zh_HK.UTF-8` | `ja`、`de-DE-u-co-phonebk` | `ja_JP.UTF-8`、`de_DE.UTF-8` |
+| `sr-Latn-RS` | `sr_RS.UTF-8` | `es-419` | `es_ES.UTF-8` |
+| `zh_CN.GB18030`、`zh_CN` | `zh_CN.UTF-8` | `und`、`x-foo`、`''`、`C`、`POSIX` | `C.UTF-8` |
+
+边角：
+- 页面还没接上（`attach()` 之前、无头、Node 下）起的程序用 `C.UTF-8`，没有等待页面报语言的逻辑。
+- 一个显示同时只接一个页面（已接着是 `EBUSY`），`detach()` 后语言随 screen 一起清掉，之后 `launch()` 回到 `C.UTF-8`，下一个页面接上时带它自己的语言；frame 模式走同一路（`ScreenInit.lang` 经 `attach` 进内核）。
+- 桌面的语言在 `attach()` 时定下，不听 `languagechange`；运行中要换语言就重新 `attach()`。已经在跑的程序保持启动时的 `LANG`，之后新起的用新的。
+
+**对盒里已有程序的影响与继承**（在 `lang: 'zh-CN'` 桌面起的 foot 里实测 `LANG=zh_CN.UTF-8` 与 `C.UTF-8` 对照，以及 WordCraft、GridCraft 的桌面启动）：从桌面起的终端里再起的 shell 与子进程继承这个 `LANG`（同普通 Linux 桌面），没有程序因此报错、退出码变化或乱码：
+- **foot 里的 bash 与 ash**（提示符、报错）、**`ls -l`**、**`date`**、**`git status`**、**`sort`**：输出与退出码均与 `C.UTF-8` 相同（镜像不带 gettext 译文目录，wali-musl 接受任意 `*.UTF-8` 名称且按 UTF-8 处理字符类，`strerror`、日期格式与字节序排序均保持 C 行为；`git status` 对中文文件名默认仍转义，与 `LANG` 无关）。
+- **`python3`**：`locale.setlocale(locale.LC_ALL, "")` 与 `locale.getlocale()` 从 `C.UTF-8;C;C;C;C;C` / `('C', 'UTF-8')` 变为 `zh_CN.UTF-8` / `('zh_CN', 'UTF-8')`（不抛 `locale.Error`），`time.strftime("%c")` 仍为英文日期格式。
+- **`node`**（`--js-executables`）：`process.env.LANG` 随盒内环境变为 `zh_CN.UTF-8`；`Intl.DateTimeFormat().resolvedOptions().locale` 与 `toLocaleString()` 走宿主 JS 引擎（浏览器区域或 Node 宿主），不受盒内 `LANG` 影响。
+- **WordCraft、GridCraft**：在 `lang: 'zh-CN'` 桌面下启动都显示简中界面；在 `lang: 'zh-TW'`（`LANG=zh_TW.UTF-8`）下，GridCraft 按主语言子标签显示简体中文，WordCraft 盒里只带简中目录、退回英文界面。
 
 **图标**（`icon()`）：
 - 绝对路径：就是那个文件。名字：去掉 `.png`/`.svg`/`.xpm` 的扩展名（不少条目这样写），在 `~/.icons`、`~/.local/share/icons`、
@@ -141,10 +160,10 @@ interface LaunchOptions { files?: string[]; uris?: string[]; env?: Record<string
   “桌面条目与图标”：`<名>.desktop` → `/usr/share/applications/<名>.desktop`（与 `/etc/skel/Desktop` 的链接），`<名>.svg` →
   `/usr/share/icons/hicolor/scalable/apps/`，`<名>.png` → 按它的大小进 `/usr/share/icons/hicolor/NxN/apps/`（不是正方形进 `/usr/share/pixmaps/`）。
   别的文件名（反向域名的 ID）、多个尺寸，放进程序的数据包（解在 `/`，同 `foot-data.tar.gz`）。
-- **foot**：用它发布包自带的 `foot.desktop`，一字不改：`build-foot.sh` 把它放进输出目录，随 `foot.wasm` 进程序包，以后重编自动带上。图标是本项目
-  自己画的终端图标（`tools/toolchain/desktop/foot.svg` 与它 48 像素的 `foot.png`，在镜像里是 `scalable/apps/foot.svg`、`48x48/apps/foot.png`），
-  `desktop.mjs` 在程序目录里有 `foot.wasm` 时放上；发布包自己的图标是 CC BY-SA 4.0，不带（见“用户定了的”）。`foot-server.desktop`、`footclient.desktop` 不带（那两个程序没编，带了是起不来的启动器）。foot 窗口的
-  app_id 是 `foot`，对上 `foot.desktop`。
+- **foot**：桌面条目与图标均由 h5box 自己提供（`tools/toolchain/desktop/foot.desktop`、`foot.svg` 与 48 像素的 `foot.png`，Apache-2.0，在镜像里是
+  `/usr/share/applications/foot.desktop`、`scalable/apps/foot.svg`、`48x48/apps/foot.png`），`desktop.mjs` 在程序目录里有 `foot.wasm` 时放上；
+  发布包自带的 `.desktop` 与 CC BY-SA 4.0 图标不带（见“用户定了的”）。条目写 `Name=Terminal`、`Name[zh_CN]=终端`、`Exec=foot --title=%c`，窗口初始标题随
+  启动语言取当前名字（程序自己用转义序列改标题照常生效，不锁）；命令名与窗口 `app_id` 仍是 `foot`，对上 `foot.desktop`。
 - **示例程序**（LVGL、raylib、Dear ImGui、SDL3、es2gears、三个 WebGPU 的与 Rust 的 wgpu）：`tools/toolchain/desktop/` 各一个最小的条目（中英两种
   名字），图标都是同一个通用的 SVG（`app.svg`，本项目的许可）；`node tools/toolchain/desktop.mjs <程序目录>` 给目录里有的程序放上。`sdl3-demo` 的
   `StartupWMClass` 是它的 app_id `org.h5box.sdl3-demo`。
@@ -172,7 +191,7 @@ interface LaunchOptions { files?: string[]; uris?: string[]; env?: Record<string
 - **再点一次**：起一个新的（终端、编辑器常要几个窗口，与多数桌面一样）；只该有一个窗口的程序（条目的 `SingleMainWindow=true`）已有窗口时
   抬起它、屏幕拿键盘（那个窗口恰好刚没了就照常启动），它还在启动时再点不起第二个。`launch()` 本身每次都开新的。
 - **新窗口的摆放**：从第一列图标的右边起（外壳报给显示的 `left`：图标列连两边留白，默认 110），仍每个错开 32；不是桌面模式、无头时没有这一项，坐标同以前。
-- **语言**：程序名按 `lang`（默认 `navigator.language`）；外壳自己的几条文字（桌面、程序、任务栏、启动中、失败、窗口框的四个按钮）给中文（`zh*`）
+- **语言**：程序名按 `lang`（默认 `navigator.language`），并在接上显示时作为经 `launch()` 起的程序的默认 `LANG`（按上文“环境”的规则映射，调用方 `env` 优先）；外壳自己的几条文字（桌面、程序、任务栏、启动中、失败、窗口框的四个按钮）给中文（`zh*`）
   与英文两套，`strings` 换任何一条。
 - **键盘与无障碍**：都是真的 `<button>`；网格 `role="group"`、`aria-label` 是“桌面”，菜单 `role="menu"`/`menuitem`，任务栏 `role="toolbar"`、
   `aria-label` 是“任务栏”。Tab 能到：同现在的外壳，焦点在屏幕上时 Tab 归程序，从任务栏往回（Shift+Tab）到桌面的图标。
@@ -185,11 +204,11 @@ interface LaunchOptions { files?: string[]; uris?: string[]; env?: Record<string
 
 ```ts
 interface DesktopOptions {          // 经 postMessage 进 frame：只能是数据
-  lang?: string;                    // 程序名与外壳文字的语言，默认 navigator.language
+  lang?: string;                    // 程序名、外壳文字与经 launch() 起的程序默认 LANG 的语言，默认 navigator.language
   apps?: string[];                  // 启动器列哪些程序（id）、什么次序；默认全部不是 noDisplay 的，按名字
   strings?: Partial<DesktopStrings>;// desktop、launcher、taskbar、empty、starting（{name}）、failed（{name}、{status}）、minimize、maximize、restore、close
   style?: Record<string, string>;   // 下表的自定义属性，设在屏幕上；键不是 --h5box-… 是 EINVAL
-  env?: Record<string, string>;     // 外壳启动的程序多的环境变量（launch() 的 env）
+  env?: Record<string, string>;     // 外壳启动的程序多的环境变量（launch() 的 env，优先于桌面的语言）
 }
 ```
 
@@ -215,7 +234,7 @@ interface DesktopOptions {          // 经 postMessage 进 frame：只能是数�
   图里；agent 的点击进合成器，落在那个位置的窗口或空处，到不了它们。所以 agent 不靠点图标、点任务栏起程序或切窗口。
 - **起程序**：`desktop_look` 的 `apps` 列出盒里条目中能起的程序（`type` 是 `Application` 或 `Package`、不是 `noDisplay`、不是 `~/Desktop` 的启动器；包那一行写明它是网页、开在网页窗口里；
   id、名字、通用名、说明，盒里来的字加引号）；`desktop_manage` 的 `launch` 按 id 经 `launch()` 起，等新窗口出来，回答新窗口（不报 `launch()` 回的数）。与用户双击图标走同一个
-  调用：环境一样，任务栏同样有“正在启动”，窗口按钮带程序的图标，用户看得见 agent 起了什么。只给 id：`files`、`uris`、`env` 不给模型。没有登记的
+  调用：环境与语言一样，任务栏同样有“正在启动”，窗口按钮带程序的图标，用户看得见 agent 起了什么。只给 id：`files`、`uris`、`env` 不给模型。没有登记的
   程序用 `run`（一条命令，经后台任务起）。起程序不是键鼠，不被用户的输入拒绝。
 - **用户正在操作时 agent 起的新窗口**（`launch` 带 `source: 'agent'`，`run` 的作业经 `started()` 认，[display.md](display.md)“输入的来源与仲裁”的
   “agent 起的新窗口”）：不拿键盘，插在用户有键盘的窗口下面（没有窗口有键盘时在最上面），用户打的字一个也不进去；用户没在操作时同以前。任务栏
