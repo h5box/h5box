@@ -72,6 +72,10 @@ describe("the desktop's files (display calls files, places, watchFiles, openFile
     writeFileSync(join(host, 'ro', 'kept.txt'), 'kept');
     await box.createDirectory('/root/Desktop', { recursive: true });
     await box.createDirectory('/mnt', { recursive: true });
+    // Mounted here, not by the first test that uses them: each test that goes across file systems has them, run alone too.
+    await box.mount('/mnt/granted', { type: 'directory', handle: fakeDirHandle(join(host, 'granted')) }, { writable: 'granted', git: false });
+    await box.mount('/mnt/open', { type: 'directory', handle: fakeDirHandle(join(host, 'open')) }, { writable: 'always', git: false });
+    await box.mount('/mnt/ro', { type: 'directory', handle: fakeDirHandle(join(host, 'ro')) }, { readOnly: true, git: false });
     await box.display.enable();
   });
   after(async () => {
@@ -93,10 +97,6 @@ describe("the desktop's files (display calls files, places, watchFiles, openFile
   it("files: a listing's entries say which file system they are on; the places are the home, the desktop and what the embedder mounted", async () => {
     await attach();
     try {
-      await box.mount('/mnt/granted', { type: 'directory', handle: fakeDirHandle(join(host, 'granted')) }, { writable: 'granted', git: false });
-      await box.mount('/mnt/open', { type: 'directory', handle: fakeDirHandle(join(host, 'open')) }, { writable: 'always', git: false });
-      await box.mount('/mnt/ro', { type: 'directory', handle: fakeDirHandle(join(host, 'ro')) }, { readOnly: true, git: false });
-      await until(() => toPage.some((m) => m.type === 'places') || true, 'mounts');
       const places = (await call('places')) as FilePlace[];
       assert.deepEqual(places, [
         { path: '/root', name: '', kind: 'home', readOnly: false, granted: false },
@@ -161,7 +161,6 @@ describe("the desktop's files (display calls files, places, watchFiles, openFile
       // what changes beside the path, in the directories above, is none of it.
       await box.exec('mkdir -p /root/up/mid/shown /root/up/other');
       await call('watchFiles', ['/root/later', '/root/up/mid/shown']);
-      await new Promise((r) => setTimeout(r, 150));
       void box.exec('mv /root/up/mid /root/up/moved');
       await next('/root/up/mid/shown', 'a directory above it renamed');
       void box.exec('mkdir -p /root/up/mid/shown');
@@ -170,10 +169,13 @@ describe("the desktop's files (display calls files, places, watchFiles, openFile
       await next('/root/up/mid/shown', 'a link put where the directory above it was');
       void box.exec('touch /root/up/moved/shown/through-the-link');
       await next('/root/up/mid/shown', 'what comes in the directory the path now leads to');
+      // Told of, they would be told before what a later change in another directory shown brings (or with it): the
+      // kernel tells of a change as it makes it, and the changes are made one after another.
       const quiet = told().length;
       await box.exec('touch /root/up/beside && mkdir /root/up/other/x && rm -r /root/up/other && touch /root/in-home');
-      await new Promise((r) => setTimeout(r, 300));
-      assert.deepEqual(told().slice(quiet), [], 'changes beside the path are not its own');
+      void box.exec('touch /root/later/after');
+      await until(() => told().slice(quiet).flat().includes('/root/later'), 'a change after them');
+      assert.deepEqual(told().slice(quiet).flat().filter((d) => d !== '/root/later'), [], 'changes beside the path are not its own');
       // The mounts: also once the applications were read again meanwhile (a launcher put on the desktop), whose watch
       // hears of the mounts too (the two once took turns at the one place the VFS tells: the later reading dropped this).
       await box.writeFile('/root/Desktop/extra.desktop', '[Desktop Entry]\nType=Application\nName=Extra\nExec=/bin/true\n');
@@ -393,6 +395,7 @@ describe("the desktop's files (display calls files, places, watchFiles, openFile
       for (const n of names) await box.writeFile(`/root/over/in/${n}`, `old ${n}`);
       for (const n of ['f7', 'f8', 'f9']) await box.writeFile(`/root/over/from/${n}`, `new ${n}`);
       await box.writeFile('/mnt/open/f9', 'from the mount');
+      assert.notEqual((await files.stat('/mnt/open')).dev, (await files.stat('/root/over/in')).dev, 'the mount is another file system');
       const few = paged(4);
       assert.deepEqual((await few.list('/root/over/in')).map((e) => e.name), ['f0', 'f1', 'f2', 'f3']);
       const ops = new Ops(few, () => {});
@@ -437,6 +440,7 @@ describe("the desktop's files (display calls files, places, watchFiles, openFile
       };
       const whole = [...Array.from({ length: 10 }, (_, i) => `f${i} f${i}`), 'sub/', ...Array.from({ length: 6 }, (_, i) => `sub/g${i} g${i}`)];
       await fill('/root/wide');
+      assert.notEqual((await files.stat('/mnt/open')).dev, (await files.stat('/root/wide')).dev, 'the mount is another file system');
       const ops = new Ops(paged(4), () => {});
       let t = await ended(ops.transfer([{ path: '/root/wide', tree: true }], '/mnt/open', 'copy'));
       assert.deepEqual([t.state, t.error, t.done, t.total], ['done', undefined, 18, 18]);

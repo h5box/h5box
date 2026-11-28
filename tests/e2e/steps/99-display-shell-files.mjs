@@ -876,9 +876,14 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await click(p, row(s, 'c.md'));
     await click(p, { x: 150, y: 400 });
     await click(p, row(s, 'c.md'));
-    await p.waitForTimeout(200);
+    // Read after the press: a preview is put on the screen as the press is taken (the windows' module is here by now),
+    // so one that opened would be there; and a double press now opens it, as the same press would have.
     s = await state(p, frame);
     assert.deepEqual([s.preview, row(s, 'c.md').selected], [null, true], 'chosen, not opened');
+    await dbl(p, row(s, 'c.md'));
+    s = await shows(p, frame, 'a double press opens it', (x) => x.preview?.text === '# C');
+    await press(p, 'Escape');
+    s = await shows(p, frame, 'closed', (x) => !x.preview);
 
     // 13. A file whose type an application is registered for opens in it: started with the file (its entry's %f).
     await dbl(p, row(s, 'r.docx'));
