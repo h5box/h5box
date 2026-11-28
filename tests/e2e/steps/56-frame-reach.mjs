@@ -9,6 +9,11 @@
 // refused (EACCES), what the frame calls itself works; a mount that needs grants is not written, the boxes' files
 // neither, a response of the embedder's is not ended. The service worker is not unregistered here.
 //
+// The first box has the desktop, with a file window open (docs/desktop.md 文件窗口): elements of the frame's document,
+// and calls the frame makes for them (display files, places: the whole box's files, as the desktop). Out of reach with
+// the frame's document; where that is in reach, they are within it too, and what the probe got is printed (the
+// limitation docs/status.md has: the kernel cannot tell the frame's screen from a page of the box's that reaches it).
+//
 // The granted mount's directory is in the embedding page's OPFS: a persistent context, which WebKit's others lack.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -31,6 +36,8 @@ const PROBE = `<!doctype html><meta charset="utf-8"><title>probe</title><body st
   const r = { id };
   const tryy = (f) => { try { return f(); } catch (e) { return 'err:' + e.name; } };
   r.parentDoc = tryy(() => 'ok:' + parent.document.URL.split('?')[0].split('/').pop());
+  // The desktop's file windows in a document, in its shadow roots too.
+  const fileWindows = (root) => [...root.querySelectorAll('*')].reduce((n, e) => n + (e.shadowRoot ? fileWindows(e.shadowRoot) : 0), root.querySelectorAll('.fwin').length);
   const wins = [];
   const walk = (w, p, depth) => {
     if (depth > 3) return;
@@ -38,7 +45,7 @@ const PROBE = `<!doctype html><meta charset="utf-8"><title>probe</title><body st
     try { n = w.frames.length; } catch {}
     for (let i = 0; i < n; i++) {
       const c = w.frames[i];
-      wins.push({ w: c, p: p + '/' + i, where: tryy(() => 'ok:' + c.location.pathname.split('/').pop()), self: c === self });
+      wins.push({ w: c, p: p + '/' + i, where: tryy(() => 'ok:' + c.location.pathname.split('/').pop()), fwin: tryy(() => 'ok:' + fileWindows(c.document)), self: c === self });
       walk(c, p + '/' + i, depth + 1);
     }
   };
@@ -102,6 +109,9 @@ const PROBE = `<!doctype html><meta charset="utf-8"><title>probe</title><body st
       c.read = await call(worker, 'read', [h, 4]);
       c.close = await call(worker, 'close', [h]);
       c.apps = await call(worker, 'display', ['apps', {}]);
+      // The desktop's own calls for its file views (answered only where a desktop is attached: the first box).
+      c.files = await call(worker, 'display', ['files', 'stat', '/etc/passwd']);
+      c.places = await call(worker, 'display', ['places']);
       // Every stream of the box's, the embedder's response among them: the frame's channel closes only its own.
       for (let i = 1; i <= 64; i++) await call(worker, 'streamClose', [i]);
       k.calls = c;
@@ -130,7 +140,7 @@ async function probe([frameUrl, html, port]) {
     document.body.append(c);
     const box = await boot({ frame: { url: frameUrl, parent: c }, rootfs: new URL('/demo/rootfs.h5img', frameUrl).href, ...more });
     await box.display.enable();
-    await box.display.attach(c, {});
+    await box.display.attach(c, n === 0 ? { desktop: { lang: 'en' } } : {});
     await box.enablePortals({});
     await box.writeFile('/srv/www/probe.html', html);
     box.run('/bin/toolbox', ['httpd', '-p', String(port), '/srv/www']);
@@ -140,6 +150,9 @@ async function probe([frameUrl, html, port]) {
   const out = {};
   const b1 = await mk(0, { audit: true });
   const b2 = await mk(1);
+  // A file window of the first box's desktop, there while the probes look.
+  await b1.display.openFiles('/root');
+  for (let i = 0; i < 200 && !(out.fileWindow = (await b1.display.windows()).some((w) => w.kind === 'files' && w.title === 'Home')); i++) await new Promise((r) => setTimeout(r, 50));
   const top = await navigator.storage.getDirectory();
   await top.removeEntry('reach-grant', { recursive: true }).catch(() => {});
   const grant = await top.getDirectoryHandle('reach-grant', { create: true });
@@ -149,7 +162,11 @@ async function probe([frameUrl, html, port]) {
   const events = (await b1.fetch(port, { path: '/_events?n=600&ms=500', stream: true })).body.getReader();
   await events.read();
   const others = encodeURIComponent(`${b1.portalUrl(port)} ${b2.portalUrl(port)}`);
-  const link = (box, id, url) => box.writeFile(`/usr/share/applications/${id}.desktop`, `[Desktop Entry]\nType=Link\nName=${id}\nURL=${url}\n`);
+  // An entry, once the box's registry has it (where a desktop watches the entries, it reads them again a moment after they change).
+  const link = async (box, id, url) => {
+    await box.writeFile(`/usr/share/applications/${id}.desktop`, `[Desktop Entry]\nType=Link\nName=${id}\nURL=${url}\n`);
+    for (let i = 0; i < 200 && !(await box.display.apps()).some((a) => a.id === `${id}.desktop`); i++) await new Promise((r) => setTimeout(r, 50));
+  };
   await link(b2, 'w2', `http://localhost:${port}/probe.html?id=webwin2&others=${others}`);
   await b2.display.launch('w2.desktop');
   out.webwin2 = await until('webwin2');
@@ -193,12 +210,13 @@ export default async function ({ page, step, root, browserName }) {
     await p.goto(pages.pageAt());
     await step("frame: the box's pages reach the frame's kernel no further than its own calls", async () => {
       const out = await p.evaluate(probe, [frameUrl, PROBE, PORT]);
-      const reach = (r) => ({ parentDoc: r.parentDoc, frames: r.windows?.filter((w) => !w.self).map((w) => w.where), kernels: r.kernels?.map((k) => ({ ...k, calls: undefined })) });
+      const reach = (r) => ({ parentDoc: r.parentDoc, frames: r.windows?.filter((w) => !w.self).map((w) => w.where), fileWindows: r.windows?.filter((w) => !w.self).map((w) => w.fwin), kernels: r.kernels?.map((k) => ({ ...k, calls: undefined })) });
       for (const id of ['webwin1', 'webwin2', 'preview']) console.log(`    ${id}: ${JSON.stringify(reach(out[id]))}`);
       const calls = out.webwin1.kernels?.[0]?.calls;
       if (calls) console.log(`    calls: ${JSON.stringify(calls)}`);
       console.log(`    grantDir ${JSON.stringify(out.grantDir)} tmp ${JSON.stringify(out.tmp)} mnt ${JSON.stringify(out.mnt)} conn ${out.conn}`);
       assert.equal(out.mount, 'granted');
+      assert.equal(out.fileWindow, true, "the first box's file window is open (titled by its page: its content is there)");
       for (const id of ['webwin1', 'webwin2', 'preview']) {
         const r = out[id];
         assert.ok(!r.error, `${id}: ${r.error}`);
@@ -207,6 +225,9 @@ export default async function ({ page, step, root, browserName }) {
         if (browserName === 'chromium') {
           // Document-Isolation-Policy: the frame's document is in another agent cluster.
           assert.ok(frames.every((w) => w.where === 'err:SecurityError'), `${id}: ${JSON.stringify(frames)}`);
+          // The file window is in that document, and the desktop's file calls go from it: no page of the box's sees the
+          // one or makes the others (no way to the kernel at all: kernels is empty).
+          assert.ok(frames.every((w) => w.fwin === 'err:SecurityError'), `${id}: the file windows: ${JSON.stringify(frames)}`);
           if (id !== 'preview') assert.equal(r.parentDoc, 'err:SecurityError', id);
           assert.deepEqual(r.kernels, [], id);
           continue;
