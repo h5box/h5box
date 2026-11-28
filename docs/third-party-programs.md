@@ -510,9 +510,9 @@ eframe 走 h5box-wgpu 的两个示例（[webgpu.md](webgpu.md)“eframe 0.37 第
 `e5be1758381812b7df5c613173362bd157dbe808a28bbd7296cd02162d69262e`），别的文件逐字节相同。整个包 129,773,026 字节，sha256
 `daf7575cc3e68bef933d980f4adb98011cec6efe4bc35d7a286af5e4618b89fe`。
 
-工作站的 `w10/apps-wordcraft.tgz` 在 `apps-clip.tgz` 上加桌面版、CLI、桌面条目、原版 SVG 图标和办公字体层。
+工作站的 `w10/apps-wordcraft.tgz` 在 `apps-clip.tgz` 上加桌面版、CLI、桌面条目、SVG 图标和办公字体层（后续重编的程序包改用 h5box 自绘的 `tools/toolchain/desktop/wordcraft.svg` 与 `wordcraft-256.png`，Apache-2.0；下表大小与摘要待新程序包出包后更新）。
 底包 135 个文件逐字节相同。新包 179,254,742 字节，sha256 `abe36a5a400241e2b899b075c5d447f578ae5c6e5089bfaf56180ed1abc730bf`。
-桌面条目和字体配置按提交归档生成，图标从上游提交归档提取。解包后外层与新字体层的文本没有 CR。
+桌面条目、图标和字体配置按提交归档生成（`w10/apps-wordcraft.tgz` 历史包曾从上游提交提取图标，新配方已全部改用本项目的图标）。解包后外层与新字体层的文本没有 CR。
 
 | 增加的文件 | 字节 | sha256 |
 | --- | ---: | --- |
@@ -613,7 +613,7 @@ sha256 `7bda21b872aa95a1e449284f9e5b0e1c1cb6d47416b0792f92046c57456bc059`。条�
   craft-libs b436ae99、storytold-egui f5025284、storytold-winit、winprint、harfbuzz-subset），wordcraft、craft-i18n、craft-fonts、vectorcraft
   四个不同，`gzip -n -9`、git 自带的 gzip、`tar.umask=0022`、`core.autocrlf=true`、完整克隆都对不上：发版要用 WordCraft 发版输入里原来那四份。
 
-根 `Cargo.toml` 声明 `license = "MIT OR Apache-2.0"`，图标与仓库同许可，不带 `docs/brand/` 商标文件。以下许可均引自上游 `296a4bf9a64a738c255877b546548a8594264092` 原文：
+根 `Cargo.toml` 声明 `license = "MIT OR Apache-2.0"`，不带 `docs/brand/` 商标文件；后续重编的程序包桌面图标与内嵌窗口图标改用 h5box 自绘的 `tools/toolchain/desktop/gridcraft.svg` 与 `gridcraft-256.png`（Apache-2.0），上表历史包 `apps-sc1g.tgz` 的大小与摘要待新包出包后更新。以下许可均引自上游 `296a4bf9a64a738c255877b546548a8594264092` 原文：
 
 - `LICENSE-MIT` 原文：
 

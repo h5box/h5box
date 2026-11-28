@@ -73,7 +73,7 @@ function paintedWindow(p) {
     const { result, error, pid } = window.wordCraftRun;
     if (result || error) throw new Error('WordCraft stopped before painting: ' + JSON.stringify(window.wordCraftRun));
     const windows = await window.box.display.windows();
-    const w = windows.find((w) => w.title === 'wordcraft - WordCraft');
+    const w = windows.find((w) => w.title === 'wordcraft - 文档');
     if (!w && pid && !(await window.box.processes()).some((p) => p.pid === pid)) throw new Error('wordcraft.desktop quit before painting');
     if (!w) return { titles: windows.map((w) => w.title) };
     const png = await window.box.display.screenshot({ window: w.id });
@@ -101,7 +101,7 @@ const pointerClick = (p, x, y) => input(p, [
 ]);
 const clickDocument = (p, w) => pointerClick(p, w.x + 330, w.y + 295);
 const windowTitle = (p, id) => p.evaluate(async (id) => (await window.box.display.windows()).find((w) => w.id === id)?.title, id);
-const dirtyDocument = (p, w) => waitFor(() => windowTitle(p, w.id), (title) => title?.includes(' • - WordCraft'), 'WordCraft marks the document as edited', 15000);
+const dirtyDocument = (p, w) => waitFor(() => windowTitle(p, w.id), (title) => title?.includes(' • - 文档'), 'WordCraft marks the document as edited', 15000);
 const closeWindow = (p, id) => p.evaluate((id) => window.box.display.close(id), id);
 
 function focusedIme() {
@@ -233,7 +233,7 @@ async function checkBuiltInFileDialog(p, w, assert) {
   assert.equal(mkdir.exitCode, 0, JSON.stringify(mkdir));
   const exists = (file) => p.evaluate((file) => window.box.exists(file), file);
   const title = () => windowTitle(p, w.id);
-  const savedTitle = 'wordcraft-dialog - WordCraft';
+  const savedTitle = 'wordcraft-dialog - 文档';
 
   await input(p, press('F12'));
   // Accepting a path in another folder lists that folder before saving, then remembers it for Open.
@@ -243,7 +243,7 @@ async function checkBuiltInFileDialog(p, w, assert) {
   assert.equal(await documentText(p, SAVE_AS_PATH, assert), OPENING_LINE);
 
   await ctrl(p, 'KeyW');
-  await waitFor(title, (name) => name === 'WordCraft', 'WordCraft closes the document');
+  await waitFor(title, (name) => name === '文档', 'WordCraft closes the document');
   await ctrl(p, 'KeyO');
   await enterFileName(p, w, 452, SAVE_AS_NAME);
   // input() queues the keys. Typing before Open completes can still change the chooser's file name.
