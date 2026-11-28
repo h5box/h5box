@@ -193,6 +193,7 @@ export const FILES_STYLE = `
 .f-task progress::-webkit-progress-bar { background: transparent; }
 .f-task progress::-webkit-progress-value { background: var(--f-accent); border-radius: 2px; }
 .f-task progress::-moz-progress-bar { background: var(--f-accent); border-radius: 2px; }
+.f-task progress:indeterminate::-moz-progress-bar { background: transparent; }
 .f-task.failed { border-color: #e5484d; }
 .taskbar button.f-tray { flex: none; min-width: 0; display: inline-flex; align-items: center; gap: 5px; padding: 0 8px; background: transparent; font-size: 12px; }
 .taskbar button.f-tray[hidden] { display: none; }
@@ -655,19 +656,22 @@ export function createFileShell(h: FileShellHost): FileShell {
     if (items.some((i) => i.dir)) h.say(words.noFolderDownload);
     if (list.length) ops.download(list, save);
   };
+  /** The browser's dialog for files of the user's computer: one input, asked again each time (no browser need say that a dialog was closed with nothing chosen). */
+  const picker = el('input');
+  picker.type = 'file';
+  picker.multiple = true;
+  picker.hidden = true;
+  let pickedFor = '';
+  picker.addEventListener('change', () => {
+    const list = Array.from(picker.files ?? []).map((f): Incoming => ({ name: f.name, file: async () => f }));
+    picker.value = '';
+    if (list.length) ops.upload(list, pickedFor);
+  });
+  layer.append(picker);
   const upload = (dir: string): void => {
-    const input = el('input');
-    input.type = 'file';
-    input.multiple = true;
-    input.hidden = true;
-    input.addEventListener('change', () => {
-      const list = Array.from(input.files ?? []).map((f): Incoming => ({ name: f.name, file: async () => f }));
-      input.remove();
-      if (list.length) ops.upload(list, dir);
-    });
-    input.addEventListener('cancel', () => input.remove());
-    layer.append(input);
-    input.click();
+    pickedFor = dir;
+    picker.value = '';
+    picker.click();
   };
 
   /** The file windows' module, with its styles on the screen: loaded when a window or a preview first asks, whichever is first (again if it could not be). */
