@@ -1,14 +1,11 @@
 #!/usr/bin/env python3
 """Check whether any upstream assets/app-icon/ file bytes are embedded in a binary.
 
-Usage (native Linux binary or Wasm module):
-  python3 docs/ux/check-upstream-icons.py <binary> <upstream-app-icon-dir> [--expect <h5box-256.png>]
-
-Examples:
-  python3 docs/ux/check-upstream-icons.py /path/to/wordcraft /path/to/upstream-wordcraft/assets/app-icon \\
+check.sh runs it on apps/wordcraft.wasm and apps/gridcraft.wasm: components.tsv lists no licence of the
+upstream app icons, so the programs must carry h5box's window icons (tools/toolchain/desktop/<name>-256.png,
+staged by build-craft.sh's CRAFT_STAGE_FILES) and none of upstream's. By hand, on a native or Wasm build:
+  python3 tools/release/check-upstream-icons.py <binary> <upstream>/assets/app-icon \\
     --expect tools/toolchain/desktop/wordcraft-256.png
-  python3 docs/ux/check-upstream-icons.py demo/apps/gridcraft.wasm /path/to/upstream-gridcraft/assets/app-icon \\
-    --expect tools/toolchain/desktop/gridcraft-256.png
 
 Exit status:
   0  no upstream icon file (or PNG IDAT payload) was found in <binary> (and --expect, if given, was found)

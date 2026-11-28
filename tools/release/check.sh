@@ -20,7 +20,8 @@
 #     only with a licence of permissive identifiers (lib.sh: spdx); every source file of the previous release
 #     ($RELEASE_PREV) and of this one's inputs is in one of the two; and no file that THIRD-PARTY.md's 文件 says an
 #     omitted component goes into has a copyleft licence or component, as far as the two tables tell.
-# It prints FAIL and what for each problem it finds, and fails when there is one. Needs unzip besides tar.
+#   - wordcraft.wasm and gridcraft.wasm embed h5box's window icons and no upstream app icon (check-upstream-icons.py).
+# It prints FAIL and what for each problem it finds, and fails when there is one. Needs unzip and python3 besides tar.
 set -eu
 [ $# -eq 1 ] || { echo "usage: check.sh <version>" >&2; exit 2; }
 V=$1
@@ -174,6 +175,15 @@ cmp -s "$gridcraft_tc/desktop/gridcraft.svg" "$B/apps/gridcraft.svg" ||
   fail "apps/gridcraft.svg is not $gridcraft_commit's"
 for p in "$gridcraft_tc"/rust/patches/gridcraft-*.patch; do
   cmp -s "$p" "$S/patches/${p##*/}" || fail "patches/${p##*/} is not $gridcraft_commit's"
+done
+# components.tsv names no licence of the upstream app icons: both programs embed h5box's window icon, none of those.
+for app in wordcraft gridcraft; do
+  a=$(at "$(rows git-src | awk -F '\t' -v c="$app" '$1 == c {print "upstream/" $1 "/" $2}')")
+  mkdir -p "$TMPD/$app-icons"
+  tar -xf "$a" -C "$TMPD/$app-icons" --strip-components=3 "$(top "$a")/assets/app-icon"
+  if [ "$app" = wordcraft ]; then t=$wordcraft_tc; else t=$gridcraft_tc; fi
+  python3 "$here/check-upstream-icons.py" "$B/apps/$app.wasm" "$TMPD/$app-icons" --expect "$t/desktop/$app-256.png" >/dev/null ||
+    fail "apps/$app.wasm: holds an upstream app icon or not $app-256.png (check-upstream-icons.py)"
 done
 
 # --- the crates of the Rust code -----------------------------------------------------------------------------

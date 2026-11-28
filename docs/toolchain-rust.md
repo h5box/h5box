@@ -539,7 +539,7 @@ done
 1. **`CRAFT_PREFETCH_PATCHES`**：在 `cargo fetch --locked` 与 `cargo vendor` 之前对工作区应用补丁（`wordcraft.env` 默认为空）。
 2. **可选 `craft-i18n.rev` 与 `CRAFT_I18N_PATCHES`**：源码里没有 `craft-i18n.rev` 时不拉外部翻译仓库，并 `unset CRAFT_I18N_DIR CRAFT_I18N_REQUIRED`，来源清单也省略这一行；有外部翻译时可在展开后对其打 `CRAFT_I18N_PATCHES`。
 3. **`CRAFT_FONTCONFIG`（默认 1）**：为 0 时跳过 `build-font-libs.sh`，`static_dl` / `static_dl_link` 只保留 EGL、GLESv2、Wayland 与 xkbcommon（不链 fontconfig/FreeType/Expat），并按 `libEGL.a` 是否存在及是否残留 `libfontconfig.a` 判定静态前缀是否重建。
-4. **`CRAFT_STAGE_FILES`**：在工作区补丁后把仓库里的自绘窗口图标 PNG（`wordcraft-256.png`、`gridcraft-256.png`）覆盖到上游嵌入路径（256 px 与 128 px），确保产物不含上游图标字节。
+4. **`CRAFT_STAGE_FILES`**：在工作区补丁后把仓库里的自绘窗口图标 PNG（`wordcraft-256.png`、`gridcraft-256.png`）覆盖到上游嵌入路径（256 px 与 128 px），确保产物不含上游图标字节；发版时 `tools/release/check.sh` 用同目录的 `check-upstream-icons.py` 对两个 wasm 核对。
 
 补丁清单（前 6 条仅针对 `all(target_arch = "wasm32", target_os = "linux")` 生效，末尾两条不分平台，除接入 `craft-dialogs` 的取依赖前补丁外不动锁文件）：
 
