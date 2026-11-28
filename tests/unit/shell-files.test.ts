@@ -966,6 +966,67 @@ describe("the desktop's files: the Recycle Bin and undo (files/trash.ts, files/o
     assert.deepEqual([s.text('/root/docs/a.txt'), s.nodes.has(`${T}/files/u`), s.said], ['A', true, [fill(fileWords('en').trash.unknownLeft, { n: 2 })]]);
   });
 
+  it('undoes only the thing it did: where another of that name is there by now, it fails (ESTALE) and moves nothing; a delete, a rename, a move on one file system and across', async () => {
+    const s = setup({ [`${T}/files`]: null, [`${T}/info`]: null, '/mnt/dest': null });
+    const fresh = async (path: string, text: string): Promise<void> => {
+      s.nodes.delete(path);
+      await s.files.write(path, new TextEncoder().encode(text), 'new');
+    };
+    // Into the trash, out of it by hand, and another of that name in.
+    await s.trash.remove([s.item('/root/docs/a.txt')]);
+    await s.settled();
+    s.nodes.delete(`${T}/files/a.txt`);
+    await fresh(`${T}/files/a.txt`, 'other');
+    s.nodes.set(`${T}/info/a.txt.trashinfo`, new TextEncoder().encode(infoText('/root/elsewhere/a.txt', new Date())));
+    await s.ops.undo();
+    await s.settled();
+    let t = s.ops.tasks.findLast((x) => x.kind === 'restore')!;
+    assert.deepEqual([t.state, t.code, t.undo, t.left, s.nodes.has('/root/docs/a.txt'), s.text(`${T}/files/a.txt`), s.nodes.has(`${T}/info/a.txt.trashinfo`)], ['failed', 'ESTALE', true, ['a.txt'], false, 'other', true]);
+    // Renamed, and another of the new name in its place.
+    await s.ops.rename('/root/docs/b.txt', 'bee.txt');
+    await fresh('/root/docs/bee.txt', 'new bee');
+    await assert.rejects(s.ops.undo(), /^Error: ESTALE/);
+    assert.deepEqual([s.nodes.has('/root/docs/b.txt'), s.text('/root/docs/bee.txt'), s.ops.undos.length], [false, 'new bee', 0]);
+    // Moved on one file system, and across: another in its place.
+    await ended(s.ops.transfer([{ path: '/root/docs/sub/c.txt', tree: false }], '/root/docs', 'move'));
+    await ended(s.ops.transfer([{ path: '/root/docs/bee.txt', tree: false }], '/mnt/dest', 'move'));
+    await s.settled();
+    await fresh('/root/docs/c.txt', 'new c');
+    await fresh('/mnt/dest/bee.txt', 'new bee 2');
+    for (const want of ['bee.txt', 'c.txt']) {
+      await s.ops.undo();
+      await s.settled();
+      t = s.ops.tasks.at(-1)!;
+      assert.deepEqual([t.kind, t.state, t.code, t.undo, t.left], ['move', 'failed', 'ESTALE', true, [want]]);
+    }
+    assert.deepEqual([s.text('/mnt/dest/bee.txt'), s.text('/root/docs/c.txt'), s.nodes.has('/root/docs/bee.txt'), s.nodes.has('/root/docs/sub/c.txt')], ['new bee 2', 'new c', false, false]);
+  });
+
+  it('undoes nothing while an operation is under way (EAGAIN): the last thing done may be that one; an undo that ends early says what it did not put back', async () => {
+    const s = setup({ [`${T}/files`]: null, [`${T}/info`]: null });
+    await s.ops.rename('/root/docs/b.txt', 'bee.txt');
+    let let_go!: () => void;
+    const rename = s.files.rename;
+    s.files.rename = async (from, to, how) => (await new Promise<void>((r) => (let_go = r)), rename(from, to, how));
+    await s.trash.remove([s.item('/root/docs/a.txt')]);
+    await until(() => s.ops.tasks.some((t) => t.state === 'running') && let_go !== undefined);
+    await assert.rejects(s.ops.undo(), /^Error: EAGAIN/);
+    assert.deepEqual([s.ops.undos.length, s.text('/root/docs/bee.txt')], [1, 'B'], 'the rename is not undone');
+    let_go();
+    s.files.rename = rename;
+    await s.settled();
+    assert.deepEqual(s.ops.undos.map((u) => u.kind), ['rename', 'trash']);
+    // Two moved; one of them taken back by another meanwhile: the other goes back, that one is said.
+    await ended(s.ops.transfer([{ path: '/root/docs/sub', tree: true }, { path: '/root/docs/bee.txt', tree: false }], '/root', 'move'));
+    await s.settled();
+    s.nodes.delete('/root/bee.txt');
+    await s.files.write('/root/bee.txt', new Uint8Array(), 'new');
+    await s.ops.undo();
+    await s.settled();
+    const t = s.ops.tasks.at(-1)!;
+    assert.deepEqual([t.state, t.finished, t.left, s.text('/root/docs/sub/c.txt')], ['failed', 1, ['bee.txt'], 'C']);
+  });
+
   it('what is cut out of the trash goes by the name it had, and is no move to undo', async () => {
     const s = setup({ [`${T}/files`]: null, [`${T}/info`]: null, [`${T}/files/a (2).txt`]: 'A', [`${T}/files/q`]: 'Q', [`${T}/info/a (2).txt.trashinfo`]: '', [`${T}/info/q.trashinfo`]: '', [`${T}/info/keep.trashinfo`]: '' });
     const out = (name: string, as: string): Source => sourceOf({ path: `${T}/files/${name}`, name: as, dir: false, entry: s.item('/root/docs/b.txt').entry, trashed: { origin: `/root/docs/${as}`, date: null } });

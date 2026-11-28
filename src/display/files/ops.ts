@@ -6,7 +6,7 @@
 // becomes "name (2)". Whether a name is taken is the box's to say, as the thing is made (a file made new, a rename that
 // replaces nothing: EEXIST), not a listing's, which may be cut short or out of date.
 
-import { CHUNK, codeOf, dirOf, join, nameOf, within, type FileEntry, type Files, type Stamp } from './client.ts';
+import { CHUNK, codeOf, dirOf, idOf, join, nameOf, within, type FileEntry, type Files, type Id, type Stamp } from './client.ts';
 import { BIN, TRASH } from '../home.ts';
 import { INFO, SUFFIX } from './trashinfo.ts';
 import { badName, freeName } from './open.ts';
@@ -19,6 +19,8 @@ export interface Source {
   path: string;
   tree: boolean;
   as?: string;
+  /** Only if it is still that thing (an undo: what is there may be another by now), ESTALE otherwise. */
+  expect?: Id;
 }
 
 /** Something from outside the box (a dropped or chosen file, a folder with what it holds), read only as it goes in. */
@@ -66,7 +68,10 @@ export interface Task {
   /** What a move copied and left where it was, by path: nothing can be removed there (a read-only file system, a mount that needs a grant). */
   readonly kept: string[];
   /** What a move took away from where it was (not what it `kept`): from where, to where. */
-  readonly moved: { from: string; to: string; tree: boolean }[];
+  readonly moved: Moved[];
+  /** An undo's (Ops.undo): it puts back; `left`, what it did not put back when it ended early, by name. */
+  undo: boolean;
+  readonly left: string[];
   /**
    * Where it failed or was stopped in the middle of a directory: what it was taking (`from`, still whole where it was),
    * and the directory it made of it (`path`), which holds the `items` copied so far. It is left there (not removed: a
@@ -116,6 +121,14 @@ export interface Undoable {
 
 /** The most things the desktop's views can undo, the last first. */
 export const UNDO_MAX = 20;
+
+/** What a move took away: from where, to where, and which thing it is there (what its undo takes back only if it is still there). */
+export interface Moved {
+  from: string;
+  to: string;
+  tree: boolean;
+  id?: Id;
+}
 
 /** Thrown to end a task that was stopped. */
 const STOPPED = Symbol('stopped');
@@ -169,16 +182,25 @@ export class Ops {
     if (this.undos.push(u) > UNDO_MAX) this.undos.shift();
   }
 
-  /** Undoes the last thing done (none: nothing); what cannot be undone is forgotten, and its failure thrown. */
+  /**
+   * Undoes the last thing done (none: nothing); what cannot be undone is forgotten, and its failure thrown. Not while an
+   * operation is under way (EAGAIN, nothing done): the last thing done may be that one, not yet heard of.
+   */
   async undo(): Promise<void> {
+    if (this.tasks.some((t) => t.state === 'running')) throw failure('EAGAIN', 'a file operation is under way');
     await this.undos.pop()?.undo();
+  }
+
+  /** Which thing `path` names now (a link itself); null where that cannot be said. */
+  async id(path: string): Promise<Id | undefined> {
+    return this.files.stat(path, true).then(idOf, () => undefined);
   }
 
   /** Runs `work` as a task; the directories in `touched` are read again when it ends. */
   run(kind: Task['kind'], name: string, count: number, dest: string | undefined, touched: Set<string>, work: (t: Task, check: () => void) => Promise<void>): Task {
     let stopped = false;
     let done!: () => void;
-    const t: Task = { id: this.next++, kind, name, count, dest, done: 0, total: 0, current: '', part: 0, state: 'running', finished: 0, made: [], kept: [], moved: [], stop: () => void (stopped = true), over: new Promise<void>((r) => (done = r)) };
+    const t: Task = { id: this.next++, kind, name, count, dest, done: 0, total: 0, current: '', part: 0, state: 'running', finished: 0, made: [], kept: [], moved: [], undo: false, left: [], stop: () => void (stopped = true), over: new Promise<void>((r) => (done = r)) };
     const check = (): void => {
       if (stopped) throw STOPPED;
     };
@@ -335,7 +357,12 @@ export class Ops {
     const out = async (path: string): Promise<void> => {
       if (how === 'move' && dirOf(path) === BIN) await this.files.unlink(join(INFO, nameOf(path) + SUFFIX)).catch(() => {});
     };
-    const task = this.run(how, sources[0]?.as ?? nameOf(sources[0]?.path ?? ''), sources.length, dest, touched, async (t, check) => {
+    const over = new Set<string>();
+    const finished = (path: string): void => {
+      over.add(path);
+      gone?.(path);
+    };
+    const work = async (t: Task, check: () => void): Promise<void> => {
       // By what the directories are, whatever links or mounts their paths go through: a directory goes neither into
       // itself nor into what it holds, and what is moved to the directory it is in stays as it is.
       const below = new Map<string, number>();
@@ -352,13 +379,13 @@ export class Ops {
           touched.add(from);
           try {
             if ((await depth(from)) !== 0) {
-              const to = await this.fresh(dest, s.as ?? nameOf(s.path), s.tree, taken, (to) => this.files.rename(s.path, to), most);
+              const to = await this.fresh(dest, s.as ?? nameOf(s.path), s.tree, taken, (to) => this.files.rename(s.path, to, s.expect && { expect: s.expect }), most);
               t.made.push(to);
-              t.moved.push({ from: s.path, to, tree: s.tree });
+              t.moved.push({ from: s.path, to, tree: s.tree, id: await this.id(to) });
               await out(s.path);
             }
             t.finished++;
-            gone?.(s.path);
+            finished(s.path);
             continue;
           } catch (err) {
             if (codeOf(err) !== 'EXDEV') throw err;
@@ -379,14 +406,25 @@ export class Ops {
           const from = steps[first].from!;
           if (how === 'move' && !t.kept.includes(from)) {
             await this.clear(steps, stamps, first, last);
-            t.moved.push({ from, to: t.made[t.made.length - 1], tree: steps[first].dir });
+            const to = t.made[t.made.length - 1];
+            t.moved.push({ from, to, tree: steps[first].dir, id: await this.id(to) });
             await out(from);
           }
-          gone?.(from);
+          finished(from);
         },
         most,
       );
+    };
+    const task = this.run(how, sources[0]?.as ?? nameOf(sources[0]?.path ?? ''), sources.length, dest, touched, async (t, check) => {
+      try {
+        await work(t, check);
+      } catch (err) {
+        // An undo that ended early: what it did not put back, by the name it was to have.
+        if (exact) t.left.push(...sources.filter((s) => !over.has(s.path)).map((s) => s.as ?? nameOf(s.path)));
+        throw err;
+      }
     });
+    task.undo = exact;
     if (how === 'move' && !exact) {
       void task.over.then(() => {
         const moved = task.moved.filter((m) => !within(m.from, TRASH));
@@ -396,10 +434,10 @@ export class Ops {
     return task;
   }
 
-  /** Puts back what a move took (Task.moved), each where it was by its name there, replacing nothing. */
-  private async moveBack(moved: Task['moved']): Promise<void> {
+  /** Puts back what a move took (Task.moved), each where it was by its name there, replacing nothing, and only if it is still that thing. */
+  private async moveBack(moved: Moved[]): Promise<void> {
     for (const dir of new Set(moved.map((m) => dirOf(m.from)))) {
-      const back = moved.filter((m) => dirOf(m.from) === dir).map((m): Source => ({ path: m.to, tree: m.tree, as: nameOf(m.from) }));
+      const back = moved.filter((m) => dirOf(m.from) === dir).map((m): Source => ({ path: m.to, tree: m.tree, as: nameOf(m.from), expect: m.id }));
       await this.transfer(back, dir, 'move', undefined, true).over;
     }
   }
@@ -556,11 +594,12 @@ export class Ops {
     if (badName(name)) throw failure('EINVAL', `not a file name: ${JSON.stringify(name.slice(0, 80))}`);
     await this.files.rename(path, to);
     this.changed([dir]);
+    const id = await this.id(to);
     this.did({
       kind: 'rename',
       count: 1,
       undo: async () => {
-        await this.files.rename(to, path);
+        await this.files.rename(to, path, id && { expect: id });
         this.changed([dir]);
       },
     });

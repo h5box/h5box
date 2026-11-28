@@ -7,7 +7,7 @@
 // info file goes after it. What is not on the trash's file system is removed for good, asked first, and said why.
 
 import { BIN, TRASH } from '../home.ts';
-import { codeOf, dirOf, join, nameOf, within, type Files } from './client.ts';
+import { codeOf, dirOf, join, nameOf, within, type Files, type Id } from './client.ts';
 import { TRASH_EMPTY, TRASH_FULL } from './icons.ts';
 import type { Dirs, Item, SystemIcon } from './model.ts';
 import { freeName } from './open.ts';
@@ -33,6 +33,14 @@ export interface TrashHost {
   open(): void;
   /** The trash's icon changed (empty, or not). */
   changed(): void;
+}
+
+/** A thing in the trash, by its name there: where it was, whether it is a directory itself, and which thing it is (what an undo takes back only if it is still there). */
+interface InBin {
+  name: string;
+  origin: string;
+  tree: boolean;
+  id?: Id;
 }
 
 /** One thing to remove: its path, whether it is a directory itself, its file system; in the trash, as it is there. */
@@ -163,7 +171,7 @@ export class Trash {
    * after all: EXDEV), its info goes and the task fails, the thing where it was. Can be undone (it is restored).
    */
   put(sources: Source[]): Task {
-    const done: { name: string; origin: string; tree: boolean }[] = [];
+    const done: InBin[] = [];
     const { ops, files } = this.h;
     const t = ops.run('delete', nameOf(sources[0].path), sources.length, undefined, new Set([...sources.map((s) => dirOf(s.path)), BIN]), async (t, check) => {
       t.total = sources.length;
@@ -192,7 +200,7 @@ export class Trash {
           } finally {
             this.putting.delete(name);
           }
-          done.push({ name, origin: s.path, tree: s.tree });
+          done.push({ name, origin: s.path, tree: s.tree, id: await ops.id(join(BIN, name)) });
           break;
         }
         t.done++;
@@ -210,25 +218,32 @@ export class Trash {
    * there; by a rename that replaces nothing: where the name is taken, "name (2)" (said once it is done), or, `exact`
    * (an undo), a failure. Their info files go after them.
    */
-  restore(list: { name: string; origin: string; tree: boolean }[], exact = false): Task {
+  restore(list: InBin[], exact = false): Task {
     const { ops, files, words } = this.h;
     const renamed: { name: string; to: string }[] = [];
     const t = ops.run('restore', nameOf(list[0]?.origin ?? ''), list.length, undefined, new Set([BIN, ...list.map((x) => dirOf(x.origin))]), async (t, check) => {
       t.total = list.length;
-      for (const x of list) {
-        check();
-        t.current = nameOf(x.origin);
-        ops.tell(t);
-        const dir = dirOf(x.origin);
-        await files.mkdir(dir, { parents: true });
-        const to = await ops.fresh(dir, nameOf(x.origin), x.tree, new Set(), (to) => files.rename(join(BIN, x.name), to), exact ? 1 : TRIES);
-        t.made.push(to);
-        if (to !== x.origin) renamed.push({ name: nameOf(x.origin), to: nameOf(to) });
-        await files.unlink(join(INFO, x.name + SUFFIX)).catch(() => {});
-        t.done++;
-        t.finished++;
+      try {
+        for (const x of list) {
+          check();
+          t.current = nameOf(x.origin);
+          ops.tell(t);
+          const dir = dirOf(x.origin);
+          await files.mkdir(dir, { parents: true });
+          const to = await ops.fresh(dir, nameOf(x.origin), x.tree, new Set(), (to) => files.rename(join(BIN, x.name), to, x.id && { expect: x.id }), exact ? 1 : TRIES);
+          t.made.push(to);
+          if (to !== x.origin) renamed.push({ name: nameOf(x.origin), to: nameOf(to) });
+          await files.unlink(join(INFO, x.name + SUFFIX)).catch(() => {});
+          t.done++;
+          t.finished++;
+        }
+      } catch (err) {
+        // An undo that ended early: what it did not put back.
+        if (exact) t.left.push(...list.slice(t.finished).map((x) => nameOf(x.origin)));
+        throw err;
       }
     });
+    t.undo = exact;
     void t.over.then(() => {
       if (renamed.length) this.h.say(renamed.length === 1 ? fill(words.trash.restoredAs, renamed[0]) : fill(words.trash.restoredMany, { n: renamed.length }));
     });

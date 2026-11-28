@@ -58,7 +58,7 @@ const ZH = {
   undoKinds: { trash: '删除', rename: '重命名', move: '移动' },
   notSame: '原处的已经不是那一项：撤销不了。',
   undoBusy: '还有文件操作在进行：等它做完再撤销。',
-  notBack: '没有搬回去的：{names}。',
+  notBack: '没有搬回去的（{n} 项）：{names}。',
   trash: {
     name: '回收站',
     empty: '清空回收站',
@@ -132,7 +132,7 @@ const EN: FileWords = {
   undoKinds: { trash: 'Delete', rename: 'Rename', move: 'Move' },
   notSame: 'What is there is no longer that item: it cannot be undone.',
   undoBusy: 'A file operation is still under way: undo once it is done.',
-  notBack: 'Not put back: {names}.',
+  notBack: 'Not put back ({n}): {names}.',
   trash: {
     name: 'Recycle Bin',
     empty: 'Empty Recycle Bin',
