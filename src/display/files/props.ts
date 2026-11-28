@@ -4,11 +4,11 @@
 
 import type { FilePlace } from '../host.ts';
 import { BIN, COMPUTER } from '../home.ts';
-import { dirOf, isDir, join, type FileEntry, type Files } from './client.ts';
+import { dirOf, join, type FileEntry, type Files } from './client.ts';
 import type { Item } from './model.ts';
 import { extOf, sizeText } from './open.ts';
 import type { FileShell } from './shell.ts';
-import { glyph } from './window.ts';
+import { overlay } from './window.ts';
 import { fill, type WindowWords } from './words.ts';
 
 /** How often This PC reads the room of its places again, at most, while it is in sight (none while it is not). */
@@ -121,15 +121,38 @@ export function typeText(shell: FileShell, own: WindowWords, item: Item): string
   return kind === 'file' && ext ? fill(own.ext, { ext: ext.toUpperCase() }) : own.kinds[kind];
 }
 
-/** What a place is stored on, and whether it is read-only or needs a grant to be written: one line ('' where it says nothing). */
+/**
+ * What a place is stored on, and whether it is read-only or needs a grant to be written (first: cut short, a line keeps
+ * those): one line, '' where it says nothing. The storage in the embedder's words (DesktopStrings) where it gave them.
+ */
 export function storageText(shell: FileShell, own: WindowWords, p: FilePlace): string {
-  return [p.storage ? shell.storage[p.storage] : '', p.readOnly ? own.readOnlyMark : p.granted ? own.grantMark : ''].filter(Boolean).join(' · ');
+  return [p.readOnly ? own.readOnlyMark : p.granted ? own.grantMark : '', p.storage ? (shell.storage[p.storage] ?? own.storage[p.storage]) : ''].filter(Boolean).join(' · ');
 }
 
-/** A place's room ("12 MB free of 4 GB"), and how full it is (0 to 1); null where its storage does not say. */
-export function roomOf(own: WindowWords, p: FilePlace): { text: string; used: number } | null {
-  if (p.total === undefined || p.free === undefined || p.total <= 0) return null;
-  return { text: fill(own.room, { free: sizeText(p.free), total: sizeText(p.total) }), used: Math.min(1, Math.max(0, 1 - p.free / p.total)) };
+/**
+ * A place's room as it is said, and how full it is (0 to 1) where a bar shows it: free of all ("12 MB free of 4 GB";
+ * the browser's storage: the whole site's), where it can be written to; files given read-only: their size; otherwise
+ * what it holds, where it says (in memory with no limit set). null where its storage says nothing.
+ */
+export function roomOf(own: WindowWords, p: FilePlace): { text: string; used?: number } | null {
+  if (p.storage === 'files' && p.total !== undefined) return { text: fill(own.sized, { size: sizeText(p.total) }) };
+  if (p.total && p.free !== undefined && !p.readOnly) {
+    return { text: fill(p.storage === 'opfs' ? own.roomShared : own.room, { free: sizeText(p.free), total: sizeText(p.total) }), used: Math.min(1, Math.max(0, 1 - p.free / p.total)) };
+  }
+  const used = p.used ?? (p.total && p.free !== undefined ? p.total - p.free : undefined);
+  return used === undefined ? null : { text: fill(own.usedRoom, { used: sizeText(used) }) };
+}
+
+/** How full a place is (0 to 1), as a meter is read aloud (`label`: its room in words); red from 90 %. */
+export function meter(doc: Document, used: number, label: string): HTMLElement {
+  const bar = Object.assign(doc.createElement('b'), { className: used >= 0.9 ? 'fw-bar full' : 'fw-bar' });
+  bar.setAttribute('role', 'meter');
+  bar.setAttribute('aria-valuenow', String(Math.round(used * 100)));
+  bar.setAttribute('aria-valuemin', '0');
+  bar.setAttribute('aria-valuemax', '100');
+  bar.setAttribute('aria-label', label);
+  bar.style.setProperty('--used', `${Math.round(used * 1000) / 10}%`);
+  return bar;
 }
 
 /** The properties open now: what closes them (one at a time). */
@@ -138,51 +161,28 @@ let shut: (() => void) | null = null;
 /**
  * The properties of `items`, over everything in `layer` (as the preview: Escape, a press beside it or its button
  * closes it): a file's type, where it is, size, time, permissions and, of a link, what it points to; a folder's
- * contents too, counted as they are read until it closes; several: how many, all their contents, whether in one place;
- * a place: what it is stored on, where it is mounted, its room; one in the trash: where it was and when it went; the
- * Recycle Bin: how many it holds; This PC: its folders and places. Nothing is changed here.
+ * contents too, counted as they are read until it closes; several: how many, all their contents, whether in one place
+ * (places: all in This PC, nothing counted); a place: what it is stored on, where it is mounted, its room; one in the
+ * trash: where it was and when it went; the Recycle Bin: how many it holds; This PC: its folders and places. Nothing is
+ * changed here.
  */
 export function showProperties(shell: FileShell, own: WindowWords, layer: HTMLElement, items: Item[]): void {
   shut?.();
   if (!items.length) return;
   const doc = layer.ownerDocument;
   const w = own.props;
-  const before = shell.root.activeElement as HTMLElement | null;
   const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = ''): HTMLElementTagNameMap[K] => Object.assign(doc.createElement(tag), cls && { className: cls }, text && { textContent: text });
   const one = items.length === 1 ? items[0] : null;
   const title = one ? fill(w.title, { name: one.name }) : fill(w.many, { n: items.length });
-  const shade = el('div', 'f-shade fw-pre fw-props');
-  const dialog = el('div', 'f-dialog');
-  dialog.setAttribute('role', 'dialog');
-  dialog.setAttribute('aria-label', title);
-  const head = el('header');
-  const close = (): void => {
-    if (shut !== close) return;
-    shut = null;
-    shade.remove();
-    if (before?.isConnected) shell.focus(before);
-  };
-  const x = el('button', 'fw-b');
-  x.type = 'button';
-  x.setAttribute('aria-label', own.close);
-  x.title = own.close;
-  x.append(glyph(doc, 'close'));
-  x.addEventListener('click', close);
-  if (one) head.append(shell.picture(one, 24));
-  head.append(el('strong', '', title), x);
   const list = el('dl');
-  dialog.append(head, list);
-  shade.append(dialog);
-  shade.addEventListener('pointerdown', (ev) => ev.target === shade && close());
-  shade.addEventListener('keydown', (ev) => {
-    ev.stopPropagation();
-    if (ev.key === 'Escape') close();
-  });
-  shade.addEventListener('contextmenu', (ev) => ev.target instanceof HTMLElement && ev.target.closest('dd') || ev.preventDefault());
-  layer.append(shade);
+  const box = overlay(shell, layer, 'fw-props', title, [...(one ? [shell.picture(one, 24)] : []), el('strong', '', title)], (at) => !!at.closest('dd'));
+  box.dialog.append(list);
+  const close = (): void => {
+    if (shut === close) shut = null;
+    box.close();
+  };
   shut = close;
-  dialog.tabIndex = -1;
-  dialog.focus({ preventScroll: true });
+  const open = box.open;
 
   /** A line of it: its name, and what it says (a text, or what shows it); the text can be set again (as it is counted). */
   const row = (name: string, value: string | HTMLElement = ''): HTMLElement => {
@@ -193,7 +193,6 @@ export function showProperties(shell: FileShell, own: WindowWords, layer: HTMLEl
   };
   const bytes = (n: number): string => fill(w.bytes, { size: sizeText(n), n: new Intl.NumberFormat(shell.lang).format(n) });
   const time = new Intl.DateTimeFormat(shell.lang, { dateStyle: 'long', timeStyle: 'medium' });
-  const open = (): boolean => shut === close;
   /** What a tree holds, as it is counted: the size, the files and folders, and what could not be read. */
   const count = (tops: { path: string; entry: FileEntry }[], dirs: boolean): void => {
     const size = row(own.size, w.counting);
@@ -214,24 +213,20 @@ export function showProperties(shell: FileShell, own: WindowWords, layer: HTMLEl
     const cap = row(w.capacity);
     const show = (q: FilePlace): void => {
       const r = roomOf(own, q);
-      if (!r) return void (cap.textContent = w.unknownRoom);
-      const bar = el('b', 'fw-bar');
-      bar.setAttribute('role', 'meter');
-      bar.setAttribute('aria-valuenow', String(Math.round(r.used * 100)));
-      bar.setAttribute('aria-label', r.text);
-      bar.style.setProperty('--used', `${Math.round(r.used * 1000) / 10}%`);
-      cap.replaceChildren(bar, el('span', '', r.text));
+      cap.replaceChildren(...(!r ? [w.unknownRoom] : r.used === undefined ? [r.text] : [meter(doc, r.used, r.text), el('span', '', r.text)]));
     };
     show(p);
-    void shell.room().then((all) => open() && ((q) => q && show(q))(all.find((q) => q.path === p.path)));
+    void shell.room().then((all) => open() && ((q) => q && show(q))(all.find((q) => q.path === p.path && q.kind === p.kind)));
   };
 
   if (!one) {
+    // Places (This PC's): how many, all in This PC; nothing of theirs is counted.
+    const places = items.every((i) => i.place && !i.entry);
     const tops = items.filter((i) => i.entry && !i.trashed).map((i) => ({ path: i.path, entry: i.entry! }));
-    const dirs = new Set(items.map((i) => (i.trashed ? BIN : dirOf(i.path))));
+    const dirs = new Set(items.map((i) => (places ? COMPUTER : i.trashed ? BIN : dirOf(i.path))));
     row(w.items, String(items.length));
     row(w.where, dirs.size === 1 ? fill(w.sameDir, { dir: shell.name([...dirs][0]) }) : w.mixed);
-    count([...tops, ...items.filter((i) => i.trashed && i.entry).map((i) => ({ path: i.path, entry: i.entry! }))], tops.some((t) => t.entry.type === 'directory') || items.some((i) => i.trashed && i.dir));
+    if (!places) count([...tops, ...items.filter((i) => i.trashed && i.entry).map((i) => ({ path: i.path, entry: i.entry! }))], tops.some((t) => t.entry.type === 'directory') || items.some((i) => i.trashed && i.dir));
     return;
   }
   if (one.system?.path === COMPUTER) {
@@ -262,7 +257,8 @@ export function showProperties(shell: FileShell, own: WindowWords, layer: HTMLEl
   void (one.entry && one.entry.type !== 'directory' ? Promise.resolve(one.entry) : shell.files.stat(one.path, true)).then(
     (e) => {
       if (!open()) return;
-      row(own.type, typeText(shell, own, { ...one, dir: isDir(e), entry: e }));
+      // A link is a link, whatever it points to (what that is: its own line).
+      row(own.type, typeText(shell, own, { ...one, dir: e.type === 'directory', entry: e }));
       if (one.trashed) {
         row(own.origin, one.trashed.origin ? dirOf(one.trashed.origin) : own.unknown);
         row(own.deleted, one.trashed.date === null ? own.unknown : time.format(one.trashed.date));

@@ -10,10 +10,10 @@ import type { ScreenWindow } from '../screen.ts';
 import { dirOf, join } from './client.ts';
 import type { Item, Listing } from './model.ts';
 import { extOf, jpegSize, pictureSize, sizeText, textOf, timeText } from './open.ts';
-import { Every, ROOM_MS, roomOf, showProperties, storageText, typeText as typeOfItem } from './props.ts';
+import { Every, meter, ROOM_MS, roomOf, showProperties, storageText, typeText as typeOfItem } from './props.ts';
 import type { FileShell, MenuItem } from './shell.ts';
 import { readBin, type InfoCache } from './trashinfo.ts';
-import type { View, ViewAct, ViewLayout } from './view.ts';
+import type { Plan, View, ViewAct, ViewLayout } from './view.ts';
 import { fill, windowWords } from './words.ts';
 
 /** What a window's items are in order by: their names, or one of the details' other columns (the trash's are its own). */
@@ -415,7 +415,7 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
       ...system.map((i) => entry(i)),
       // This PC, a place of its own, and under it the box's file system and what is mounted.
       entry(computer, 'group'),
-      ...all.filter((p) => p.kind === 'root' || p.kind === 'mount').map((p) => entry({ path: p.path, name: shell.name(p.path), dir: true, place: p }, 'sub')),
+      ...all.filter((p) => p.kind === 'root' || (p.kind === 'mount' && p.path !== shell.home)).map((p) => entry({ path: p.path, name: shell.name(p.path), dir: true, place: p }, 'sub')),
     );
     marks();
   };
@@ -460,8 +460,36 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
   status.append(count, picked, el('span', 'gap'), asDetails, asIcons);
 
   const typeText = (item: Item): string => typeOfItem(shell, own, item);
+  /** This PC's folders (the home directory, the desktop), not its places: no room of their own. */
+  const folder = (item: Item): boolean => item.place?.kind === 'home' || item.place?.kind === 'desktop';
   /** A place of This PC's: a folder, or what its file system is stored on. */
-  const kindText = (item: Item): string => (item.place?.kind === 'home' || item.place?.kind === 'desktop' ? own.kinds.folder : (item.place && storageText(shell, own, item.place)) || own.kinds.folder);
+  const kindText = (item: Item): string => (!folder(item) && item.place && storageText(shell, own, item.place)) || own.kinds.folder;
+  /** This PC's tiles (docs/desktop.md 此电脑): beside the picture, the name, the kind, the bar where there is one, the room; folders, then places, each group under its title. */
+  const tiles = (items: Item[], width: number): Plan => {
+    const [cw, ch, gap, pad, head] = [264, 72, 6, 10, 30];
+    const cols = Math.max(1, Math.floor((width - 2 * pad + gap) / (cw + gap)));
+    const at: Plan['at'] = [];
+    const marks: Plan['marks'] = [];
+    let [y, col, last] = [pad, 0, ''];
+    for (const item of items) {
+      const g = folder(item) ? own.folders : own.locations;
+      if (g !== last) {
+        if (col) [y, col] = [y + ch + gap, 0];
+        marks.push({ text: g, x: pad, y });
+        [y, last] = [y + head, g];
+      }
+      at.push({ x: pad + col * (cw + gap), y });
+      if (++col === cols) [y, col] = [y + ch + gap, 0];
+    }
+    const lines = (item: Item): string[] => [kindText(item), ...((r) => (r ? [r.text] : []))(!folder(item) && item.place && roomOf(own, item.place))];
+    const fill: Plan['fill'] = (item) => {
+      const r = !folder(item) && item.place ? roomOf(own, item.place) : null;
+      const text = el('div');
+      text.append(el('span', '', item.name), el('i', '', kindText(item)), ...(r ? [...(r.used === undefined ? [] : [meter(doc, r.used, r.text)]), el('i', '', r.text)] : []));
+      return { parts: [text], title: [item.name, ...lines(item)].join('\n') };
+    };
+    return { cw, ch, icon: 40, cols, at, height: (col ? y + ch : y - gap) + pad, marks, sig: (item) => JSON.stringify([lines(item), item.place && roomOf(own, item.place)?.used]), fill };
+  };
   /** A key that is the window's: where it goes, its address, its search, what it shows. */
   const key = (ev: KeyboardEvent): boolean => {
     const ctrl = ev.ctrlKey || ev.metaKey;
@@ -485,7 +513,7 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
       key,
       // An entry the box could say nothing of: why, in place of a time and a size it has none of.
       cells: (item) => {
-        if (pc) return [kindText(item), ...(item.place && item.place.free !== undefined && item.place.total ? [sizeText(item.place.free), sizeText(item.place.total)] : ['', ''])];
+        if (pc) return [kindText(item), ...(!folder(item) && item.place?.free !== undefined && item.place.total ? [sizeText(item.place.free), sizeText(item.place.total)] : ['', ''])];
         const size = item.entry && !item.dir ? sizeText(item.entry.size) : '';
         // One in the trash: where it was and when it went, in place of when it was changed.
         if (item.trashed) return [item.trashed.origin ? dirOf(item.trashed.origin) : own.unknown, item.trashed.date === null ? '' : timeText(time, item.trashed.date), typeText(item), size];
@@ -496,13 +524,7 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
         { label: own.sort, items: sortMenu() },
         null,
       ],
-      // This PC's tiles: what each is, and the room of a place where it is said; folders first, then the places.
-      tiled: () => pc,
-      tile: (item) => {
-        const r = item.place?.kind === 'home' || item.place?.kind === 'desktop' ? null : item.place && roomOf(own, item.place);
-        return { lines: [kindText(item), ...(r ? [r.text] : [])], ...(r && { used: r.used }) };
-      },
-      group: (item) => (item.place?.kind === 'home' || item.place?.kind === 'desktop' ? own.folders : own.locations),
+      plan: (items, width, layout) => (pc && layout === 'icons' ? tiles(items, width) : null),
     },
     viewEl,
   );
@@ -559,25 +581,19 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
     state();
   };
 
-  /** By the column chosen: a directory has no size to go by, a launcher's type is its own; in the trash, where it was and when it went. */
+  /** By the column chosen: a directory has no size to go by, a launcher's type is its own; in the trash, where it was and when it went; This PC's places, what they are stored on and their room (given in their order by name). */
   const order = (items: Item[]): Item[] => {
     const by = { name: undefined, size: (i: Item) => (i.dir ? 0 : (i.entry?.size ?? 0)), time: (i: Item) => i.entry?.mtimeMs ?? 0, type: (i: Item) => (i.dir ? '' : i.app ? 'desktop' : extOf(i.name)), origin: (i: Item) => i.trashed?.origin ?? '', deleted: (i: Item) => i.trashed?.date ?? 0, kind: kindText, free: (i: Item) => i.place?.free ?? -1, total: (i: Item) => i.place?.total ?? -1 }[sort.key];
     return shell.sort(items, sort.desc, by);
   };
-  /** This PC: the home directory and the desktop, then the box's file system and what is mounted, each group in the order chosen (as given by name). */
+  /**
+   * This PC: the home directory and the desktop, then the box's file system and what is mounted (the home directory too
+   * where it is a mount: by a key of its own, the folder's path and a slash), each group in the order chosen.
+   */
   const renderPc = (): void => {
     const all = shell.places();
-    const of = (kinds: string[]): Item[] => all.filter((p) => kinds.includes(p.kind)).map((p) => ({ path: p.path, name: shell.name(p.path), dir: true, place: p }));
-    const by = (items: Item[]): Item[] => {
-      if (sort.key === 'name' && !sort.desc) return items;
-      const v = ({ kind: kindText, free: (i: Item) => i.place?.free ?? -1, total: (i: Item) => i.place?.total ?? -1 } as Record<string, (i: Item) => string | number>)[sort.key] ?? ((i: Item) => i.name);
-      const c = new Intl.Collator(shell.lang, { numeric: true });
-      return [...items].sort((a, b) => {
-        const [x, y] = [v(a), v(b)];
-        return (typeof x === 'number' ? x - (y as number) : c.compare(x, y as string)) * (sort.desc ? -1 : 1);
-      });
-    };
-    let items = [...by(of(['home', 'desktop'])), ...by(of(['root', 'mount']))];
+    const of = (kinds: string[]): Item[] => all.filter((p) => kinds.includes(p.kind)).map((p) => ({ path: p.kind === 'mount' && p.path === shell.home ? `${p.path}/` : p.path, name: shell.name(p.path), dir: true, place: p }));
+    let items = [...order(of(['home', 'desktop'])), ...order(of(['root', 'mount']))];
     if (query) items = items.filter((i) => i.name.toLowerCase().includes(query));
     view.show(items, query ? own.noMatch : '');
     head.style.paddingInlineEnd = `${14 + viewEl.offsetWidth - viewEl.clientWidth}px`;
@@ -744,6 +760,50 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
 /** The properties of `items` over everything, in `layer` (props.ts): what the file layer shows them by. */
 export const properties = (shell: FileShell, layer: HTMLElement, items: Item[]): void => showProperties(shell, windowWords(shell.lang), layer, items);
 
+/** One of the shell's own small buttons, a picture with its name for what reads the page aloud and for a pointer. */
+export function tool(doc: Document, name: keyof typeof GLYPHS, label: string, run: () => void): HTMLButtonElement {
+  const b = Object.assign(doc.createElement('button'), { className: 'fw-b', type: 'button', title: label });
+  b.setAttribute('aria-label', label);
+  b.append(glyph(doc, name));
+  b.addEventListener('click', run);
+  return b;
+}
+
+/**
+ * A dialog of the shell's own over everything, in `layer` (the preview, the properties), named `label`: `head` in its
+ * title bar before its close button; Escape, a press beside it or that button closes it, and the keyboard goes back
+ * where it was. The browser's own menu only on what `menu` lets have it (text to copy). `open()`: not closed yet.
+ */
+export function overlay(shell: FileShell, layer: HTMLElement, cls: string, label: string, head: Node[], menu: (at: Element) => boolean): { dialog: HTMLElement; close(): void; open(): boolean } {
+  const doc = layer.ownerDocument;
+  const before = shell.root.activeElement as HTMLElement | null;
+  const shade = Object.assign(doc.createElement('div'), { className: `f-shade fw-pre ${cls}`.trim() });
+  const dialog = Object.assign(doc.createElement('div'), { className: 'f-dialog', tabIndex: -1 });
+  dialog.setAttribute('role', 'dialog');
+  dialog.setAttribute('aria-label', label);
+  let open = true;
+  const close = (): void => {
+    if (!open) return;
+    open = false;
+    shade.remove();
+    if (before?.isConnected) shell.focus(before);
+  };
+  const bar = doc.createElement('header');
+  bar.append(...head, tool(doc, 'close', windowWords(shell.lang).close, close));
+  dialog.append(bar);
+  shade.append(dialog);
+  shade.addEventListener('pointerdown', (ev) => ev.target === shade && close());
+  shade.addEventListener('keydown', (ev) => {
+    ev.stopPropagation();
+    if (ev.key === 'Escape') close();
+  });
+  shade.addEventListener('contextmenu', (ev) => (ev.target instanceof Element && menu(ev.target)) || ev.preventDefault());
+  layer.append(shade);
+  // The keyboard on the dialog itself (Escape closes it), no button of it marked.
+  dialog.focus({ preventScroll: true });
+  return { dialog, close, open: () => open };
+}
+
 /**
  * Shows `item` (a file no application opens) over everything, in `layer`: a picture drawn from its bytes (a canvas,
  * no larger than it is shown; an SVG as an image of a data: URL, which runs nothing; one too large to decode is only
@@ -754,45 +814,11 @@ export function preview(shell: FileShell, layer: HTMLElement, item: Item): void 
   const doc = layer.ownerDocument;
   const words = shell.words;
   const own = windowWords(shell.lang);
-  const before = shell.root.activeElement as HTMLElement | null;
   const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = ''): HTMLElementTagNameMap[K] => Object.assign(doc.createElement(tag), cls && { className: cls }, text && { textContent: text });
-  const shade = el('div', 'f-shade fw-pre');
-  const dialog = el('div', 'f-dialog');
-  dialog.setAttribute('role', 'dialog');
-  dialog.setAttribute('aria-label', item.name);
   const body = el('div', 'body', own.loading);
   const note = el('div', 'note');
-  const head = el('header');
-  const tool = (name: keyof typeof GLYPHS, label: string, run: () => void): HTMLButtonElement => {
-    const b = el('button', 'fw-b');
-    b.type = 'button';
-    b.setAttribute('aria-label', label);
-    b.title = label;
-    b.append(glyph(doc, name));
-    b.addEventListener('click', run);
-    return b;
-  };
-  let open = true;
-  const close = (): void => {
-    if (!open) return;
-    open = false;
-    shade.remove();
-    if (before?.isConnected) shell.focus(before);
-  };
-  const shut = tool('close', own.close, close);
-  head.append(el('strong', '', item.name), tool('download', words.download, () => shell.download([item])), shut);
-  dialog.append(head, body, note);
-  shade.append(dialog);
-  shade.addEventListener('pointerdown', (ev) => ev.target === shade && close());
-  shade.addEventListener('keydown', (ev) => {
-    ev.stopPropagation();
-    if (ev.key === 'Escape') close();
-  });
-  shade.addEventListener('contextmenu', (ev) => ev.target instanceof HTMLPreElement || ev.preventDefault());
-  layer.append(shade);
-  // The keyboard on the preview itself (Escape closes it), no button of it marked.
-  dialog.tabIndex = -1;
-  dialog.focus({ preventScroll: true });
+  const { dialog, close, open: shown } = overlay(shell, layer, '', item.name, [el('strong', '', item.name), tool(doc, 'download', words.download, () => shell.download([item]))], (at) => at instanceof HTMLPreElement);
+  dialog.append(body, note);
 
   /** Says `text` in place of the content (it cannot be shown: the buttons above still download it). */
   const say = (text: string): void => {
@@ -808,7 +834,7 @@ export function preview(shell: FileShell, layer: HTMLElement, item: Item): void 
     if (mime === 'image/svg+xml') {
       // Not drawn from a Blob everywhere (createImageBitmap takes none in Firefox): as an image of its own text, which runs no script.
       const blob = fileSize > SVG_MAX ? null : await shell.files.blob(item.path, mime);
-      if (!blob || !open) return void (open && say(own.tooLarge));
+      if (!blob || !shown()) return void (shown() && say(own.tooLarge));
       const bytes = new Uint8Array(await blob.arrayBuffer());
       let s = '';
       for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
@@ -829,7 +855,7 @@ export function preview(shell: FileShell, layer: HTMLElement, item: Item): void 
     if (size) note.textContent = `${size[0]} × ${size[1]}`;
     if (fileSize > PICTURE_MAX || (size && size[0] * size[1] > PIXELS_MAX)) return say(own.tooLarge);
     const blob = await shell.files.blob(item.path, mime ?? '');
-    if (!blob || !open) return;
+    if (!blob || !shown()) return;
     // Decoded no larger than it is shown: a large picture is sampled down as it is decoded (by its width alone: the
     // file's width may be its height once it is turned as the camera says), not kept whole.
     const dpr = devicePixelRatio || 1;
@@ -862,7 +888,7 @@ export function preview(shell: FileShell, layer: HTMLElement, item: Item): void 
       close();
       return shell.download([item]);
     }
-    if (!open) return;
+    if (!shown()) return;
     // A text has its lines' room whatever it holds; a picture's frame is as large as the picture.
     dialog.classList.add('wide');
     body.replaceChildren(el('pre', '', text || ' '));

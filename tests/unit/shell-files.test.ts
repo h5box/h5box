@@ -336,7 +336,7 @@ describe("the desktop's files: the listings the views share (files/model.ts)", (
     assert.deepEqual(itemsOf(listing('/', [entry('etc', { type: 'directory' })]), new Map()).map((i) => i.path), ['/etc']);
   });
 
-  it('orders them: places first as given, then directories, then the rest; by name with numbers by value, by size, time or type, either way', () => {
+  it('orders them: places first (as given, but by another column or the other way round: by it too, This PC\'s), then directories, then the rest; by name with numbers by value, by size, time or type, either way', () => {
     const collator = new Intl.Collator('en', { numeric: true, sensitivity: 'base' });
     const item = (name: string, over: Partial<Item> = {}, e: Partial<FileEntry> = {}): Item => ({ path: `/d/${name}`, name, dir: false, entry: entry(name, e), ...over });
     const items = [
@@ -353,11 +353,11 @@ describe("the desktop's files: the listings the views share (files/model.ts)", (
     const names = (key: keyof typeof by, desc = false): string[] => sorted(items, collator, desc, by[key]).map((i) => i.name);
     assert.deepEqual(names('name'), ['usb', 'a', 'alpha', 'zeta', 'a.md', 'B2.txt', 'b10.txt']);
     assert.deepEqual(names('name', true), ['usb', 'a', 'zeta', 'alpha', 'b10.txt', 'B2.txt', 'a.md']);
-    assert.deepEqual(names('size'), ['usb', 'a', 'alpha', 'zeta', 'b10.txt', 'a.md', 'B2.txt']);
+    assert.deepEqual(names('size'), ['a', 'usb', 'alpha', 'zeta', 'b10.txt', 'a.md', 'B2.txt']);
     // Directories have no size to go by: by name from A on, whichever way the sizes go.
-    assert.deepEqual(names('size', true), ['usb', 'a', 'alpha', 'zeta', 'B2.txt', 'a.md', 'b10.txt']);
-    assert.deepEqual(names('time'), ['usb', 'a', 'zeta', 'alpha', 'B2.txt', 'a.md', 'b10.txt']);
-    assert.deepEqual(names('type'), ['usb', 'a', 'alpha', 'zeta', 'a.md', 'B2.txt', 'b10.txt']);
+    assert.deepEqual(names('size', true), ['a', 'usb', 'alpha', 'zeta', 'B2.txt', 'a.md', 'b10.txt']);
+    assert.deepEqual(names('time'), ['a', 'usb', 'zeta', 'alpha', 'B2.txt', 'a.md', 'b10.txt']);
+    assert.deepEqual(names('type'), ['a', 'usb', 'alpha', 'zeta', 'a.md', 'B2.txt', 'b10.txt']);
     assert.deepEqual(items.map((i) => i.name)[0], 'b10.txt', 'what was given is as it was');
   });
 
@@ -719,6 +719,9 @@ describe("the desktop's files: This PC and properties (files/props.ts)", () => {
     lists = 0;
     assert.deepEqual(await measure(m.files, [{ path: '/w', entry: await m.files.stat('/w') }], () => {}, () => true), { files: 0, dirs: 0, bytes: 0, unreadable: 0 });
     assert.equal(lists, 0, 'nothing read once it is closed');
+    // An entry gone between the listing and its look (ENOENT): neither counted nor said to be unreadable.
+    m.files.list = async (path, after) => (path === '/w/sub' ? [...(await listGone(path, after)), { ...(await m.files.stat('/w/a')), name: 'went', error: 'ENOENT' }] : listGone(path, after));
+    assert.deepEqual(await measure(m.files, [{ path: '/w/sub', entry: await m.files.stat('/w/sub') }], () => {}, () => false), { files: 2, dirs: 0, bytes: 3, unreadable: 0 });
   });
 
   it('writes permissions as ls does and in octal; a place\'s room where its storage says it, none where it does not', async () => {
@@ -729,6 +732,17 @@ describe("the desktop's files: This PC and properties (files/props.ts)", () => {
     assert.deepEqual(roomOf(own, { ...place, total: 8 << 20, free: 2 << 20 }), { text: '2 MB free of 8 MB', used: 0.75 });
     assert.equal(roomOf(own, place), null);
     assert.equal(roomOf(own, { ...place, total: 0, free: 0 }), null);
+    // In memory with no limit: what it holds, no bar; files given read-only: their size, no bar; read-only: no bar either.
+    assert.deepEqual(roomOf(own, { ...place, storage: 'memory', used: 3 << 20 }), { text: '3 MB used' });
+    assert.deepEqual(roomOf(own, { ...place, storage: 'files', readOnly: true, total: 5, free: 0 }), { text: 'Size 5 B' });
+    assert.deepEqual(roomOf(own, { ...place, storage: 'opfs', readOnly: true, total: 8 << 20, free: 2 << 20 }), { text: '6 MB used' });
+    // The browser's storage: the whole site's quota, said to be.
+    assert.deepEqual(roomOf(own, { ...place, storage: 'opfs', total: 8 << 20, free: 2 << 20 }), { text: '2 MB free of 8 MB (shared by the whole site)', used: 0.75 });
+    // The marks first (a line cut short keeps them); the embedder's words for the storage where it gave them.
+    const { storageText } = await import('../../src/display/files/props.ts');
+    const shell = { storage: { memory: 'Kept in a snapshot' } } as unknown as Parameters<typeof storageText>[0];
+    assert.equal(storageText(shell, own, { ...place, storage: 'local', granted: true }), 'Needs a grant to write · Local folder: on your computer');
+    assert.equal(storageText(shell, own, { ...place, storage: 'memory', readOnly: true }), 'Read-only · Kept in a snapshot');
   });
 
   it('reads the room again every 5 s at most while This PC is in sight, and keeps no timer while it is not', async (t) => {

@@ -210,6 +210,11 @@ const WINDOW_ZH = {
   free: '可用空间',
   total: '总大小',
   room: '可用 {free}，共 {total}',
+  roomShared: '可用 {free}，共 {total}（整个网站共用）',
+  usedRoom: '已用 {used}',
+  sized: '大小 {size}',
+  /** What each kind of storage is (此电脑、属性), as is true by default: DesktopStrings' storage* in their place where given. */
+  storage: { memory: '内存：刷新页面后不保留', volume: '持久卷：刷新页面后保留', opfs: '浏览器存储（OPFS）：刷新页面后保留', local: '本地文件夹：在你的电脑上', files: '只读的文件' },
   readOnlyMark: '只读',
   grantMark: '要先授予写入',
   props: {
@@ -283,6 +288,10 @@ const WINDOW_EN: WindowWords = {
   free: 'Free space',
   total: 'Total size',
   room: '{free} free of {total}',
+  roomShared: '{free} free of {total} (shared by the whole site)',
+  usedRoom: '{used} used',
+  sized: 'Size {size}',
+  storage: { memory: 'In memory: gone when the page reloads', volume: 'Volume: kept when the page reloads', opfs: 'Browser storage (OPFS): kept when the page reloads', local: 'Local folder: on your computer', files: 'Read-only files' },
   readOnlyMark: 'Read-only',
   grantMark: 'Needs a grant to write',
   props: {

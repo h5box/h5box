@@ -51,8 +51,8 @@ export interface FileShellHost {
   own(el: HTMLElement): void;
   home: string;
   desktop: string;
-  /** What each kind of storage is said to be (This PC, properties): the embedder's words where it gave them. */
-  storage: Record<Storage, string>;
+  /** What each kind of storage is said to be (This PC, properties), where the embedder gave its own words (windowWords' otherwise). */
+  storage: Partial<Record<Storage, string>>;
 }
 
 /** What a place's file system is stored on (PlaceSpace.storage). */
@@ -69,7 +69,7 @@ export interface FileShell {
   readonly trash: Trash;
   readonly home: string;
   readonly desktop: string;
-  readonly storage: Record<Storage, string>;
+  readonly storage: Partial<Record<Storage, string>>;
   /** The views there are (the desktop's, each file window's). */
   readonly views: Set<View>;
   /** The applications changed (the desktop read them again). */
@@ -320,8 +320,8 @@ export function createFileShell(h: FileShellHost): FileShell {
     // An undo refused: what is there is another thing by now.
     const code = codeOf(err);
     const known = code === 'ESTALE' ? words.notSame : why(code);
-    // In the desktop's words where it has them, and then those alone (found in review: the kernel's own after them).
-    h.say(known || message);
+    // In the desktop's words where it has them, the kernel's own below them (its path tells which of several it was).
+    h.say(known || message, known ? message : '');
   };
 
   /** A window of the desktop's own did not open: too many open (EAGAIN) said in the desktop's words; else as any failure. */

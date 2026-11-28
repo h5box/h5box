@@ -39,15 +39,15 @@ export interface DesktopStrings {
   restore: string;
   close: string;
   /**
-   * What This PC and the properties say each kind of storage is (docs/desktop.md 此电脑), as is true by default: the
-   * box's memory (gone when the page reloads), a volume, the browser's storage (OPFS), a folder of the user's
-   * computer, files given read-only. An embedder that keeps the whole box otherwise (a snapshot) says so here.
+   * What This PC and the properties say each kind of storage is (docs/desktop.md 此电脑) in place of what is true by
+   * default (the box's memory: gone when the page reloads; a volume, the browser's storage (OPFS): kept; a folder of
+   * the user's computer; files given read-only): an embedder that keeps the whole box otherwise (a snapshot) says so.
    */
-  storageMemory: string;
-  storageVolume: string;
-  storageOpfs: string;
-  storageLocal: string;
-  storageFiles: string;
+  storageMemory?: string;
+  storageVolume?: string;
+  storageOpfs?: string;
+  storageLocal?: string;
+  storageFiles?: string;
 }
 
 /** box.display.attach(el, { desktop }): the desktop's options (structured-cloned into a frame: data only). */
@@ -69,10 +69,8 @@ export interface DesktopOptions {
 
 /** The built-in words: Chinese for a zh language, else English. */
 const STRINGS: Record<'zh' | 'en', DesktopStrings> = {
-  zh: { desktop: '桌面', launcher: '程序', taskbar: '任务栏', empty: '没有程序', starting: '正在启动 {name}…', failed: '{name} 没有打开窗口就退出了（{status}）', minimize: '最小化', maximize: '最大化', restore: '还原', close: '关闭',
-    storageMemory: '内存：刷新页面后不保留', storageVolume: '持久卷：刷新页面后保留', storageOpfs: '浏览器存储（OPFS）：刷新页面后保留', storageLocal: '本地文件夹：在你的电脑上', storageFiles: '只读的文件' },
-  en: { desktop: 'Desktop', launcher: 'Applications', taskbar: 'Taskbar', empty: 'No applications', starting: 'Starting {name}…', failed: '{name} quit without opening a window ({status})', minimize: 'Minimize', maximize: 'Maximize', restore: 'Restore', close: 'Close',
-    storageMemory: 'In memory: gone when the page reloads', storageVolume: 'Volume: kept when the page reloads', storageOpfs: 'Browser storage (OPFS): kept when the page reloads', storageLocal: 'Local folder: on your computer', storageFiles: 'Read-only files' },
+  zh: { desktop: '桌面', launcher: '程序', taskbar: '任务栏', empty: '没有程序', starting: '正在启动 {name}…', failed: '{name} 没有打开窗口就退出了（{status}）', minimize: '最小化', maximize: '最大化', restore: '还原', close: '关闭' },
+  en: { desktop: 'Desktop', launcher: 'Applications', taskbar: 'Taskbar', empty: 'No applications', starting: 'Starting {name}…', failed: '{name} quit without opening a window ({status})', minimize: 'Minimize', maximize: 'Maximize', restore: 'Restore', close: 'Close' },
 };
 
 /** What the page (page.ts) gives the desktop: its screen, the shell, the display's calls. */
@@ -323,7 +321,7 @@ export function createDesktop(h: DesktopHost): Desktop {
     const have = new Set(listed.map((i) => i.path));
     // The launchers the registry has read and the listing has not (yet): as themselves.
     const rest = apps.filter((a) => a.desktop && !have.has(a.id)).map((a): Item => ({ path: a.id, name: a.name, dir: false, app: a }));
-    const mounts = fs.places().filter((p) => p.kind === 'mount').map((p): Item => ({ path: p.path, name: p.name, dir: true, place: p }));
+    const mounts = fs.places().filter((p) => p.kind === 'mount' && p.path !== HOME).map((p): Item => ({ path: p.path, name: p.name, dir: true, place: p }));
     deskView.show(fs.sort([...fs.system(), ...mounts, ...listed, ...rest]));
   };
   /** Ends the watch of ~/Desktop, which starts once the display is attached (attached()): its files are a desktop's to ask for. */
@@ -449,7 +447,8 @@ export function createDesktop(h: DesktopHost): Desktop {
   fs.notices.append(toast);
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
   const say = (text: string, detail = ''): void => {
-    toast.replaceChildren(...[['strong', text], ['small', detail]].filter(([, t]) => t).map(([tag, t]) => Object.assign(doc.createElement(tag), { textContent: t })));
+    // The detail on a line of its own, apart in what is read too (a line break between, not the two words run together).
+    toast.replaceChildren(...[['strong', text], ['small', detail]].filter(([, t]) => t).flatMap(([tag, t], i) => [...(i ? ['\n'] : []), Object.assign(doc.createElement(tag), { textContent: t })]));
     toast.hidden = false;
     if (toastTimer !== null) clearTimeout(toastTimer);
     toastTimer = setTimeout(() => (toast.hidden = true), TOAST_MS);

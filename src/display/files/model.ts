@@ -86,7 +86,7 @@ export function itemsOf(l: Listing, apps: ReadonlyMap<string, AppInfo>, hidden =
 }
 
 /**
- * `items` in order: system icons and places first (as given), then directories, then the rest, each group by what `by` says of each
+ * `items` in order: system icons and places first (as given; by another column or the other way round, places by it too), then directories, then the rest, each group by what `by` says of each
  * item (numbers, or words as `collator` orders them), from the largest with `desc`; by name (numbers in it by value)
  * without `by`, and from A on where `by` does not tell two apart.
  */
@@ -97,7 +97,8 @@ export function sorted(items: Item[], collator: Intl.Collator, desc = false, by?
     .map((item, at) => ({ item, at, g: group(item), v: by ? by(item) : '' }))
     .sort((a, b) => {
       if (a.g !== b.g) return a.g - b.g;
-      if (a.g === 0) return a.at - b.at;
+      // System icons and places as given, but by another column or the other way round (This PC's).
+      if (a.g === 0 && !by && !desc) return a.at - b.at;
       const order = typeof a.v === 'number' ? a.v - (b.v as number) : collator.compare(a.v, b.v as string);
       // Those `by` does not tell apart: by name, the usual way round whichever way it goes.
       return order * sign || collator.compare(a.item.name, b.item.name) * (by ? 1 : sign) || a.at - b.at;
