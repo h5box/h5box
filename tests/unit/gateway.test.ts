@@ -249,6 +249,30 @@ describe('gateway with private destinations allowed', () => {
   });
 });
 
+describe('gateway with names that take long to resolve', () => {
+  let gw: Gateway;
+  let inFlight = 0;
+  let most = 0;
+  before(async () => {
+    const lookup = (): Promise<string> => {
+      most = Math.max(most, ++inFlight);
+      return new Promise(() => {});
+    };
+    gw = await startGateway({ port: 0, token: 'tok', allowPrivate: true, maxStreams: 2, lookup });
+  });
+  after(() => gw.close());
+
+  it('counts streams still resolving: no more lookups at once than streams, the rest refused (0x49) before resolving', async () => {
+    const c = new Client(gw.url);
+    await c.ready();
+    for (let i = 1; i <= 200; i++) c.connect(i, `n${i}.slow.test`, 80);
+    assert.equal(await c.closeReason(200), 0x49);
+    assert.equal(c.packets.filter((p) => p.type === WISP_CLOSE).length, 198);
+    assert.equal(most, 2);
+    c.ws.close();
+  });
+});
+
 describe('gateway with the default policy', () => {
   let gw: Gateway;
   let echo: Awaited<ReturnType<typeof echoServer>>;

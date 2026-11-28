@@ -423,6 +423,12 @@ class GatewayConnection extends wisp.ServerConnection {
       return void this.send_close_packet(id, WISP_BLOCKED);
     }
     if (type !== WISP_UDP) {
+      // Before the library resolves the name (it counts streams only after): those resolving count too, so a client
+      // keeps at most maxStreams lookups going (each holds a thread of libuv's pool), as UDP below.
+      if (Object.keys(this.streams).length >= this.udp.maxStreams) {
+        this.hosts.log(`refused ${this.client} to ${hostname}:${port}: too many streams`);
+        return void this.send_close_packet(id, WISP_THROTTLED);
+      }
       super.create_stream(id, type, hostname, port);
       // The library registers the stream at once and sets it up (ws_to_tcp) once connected.
       const stream = this.streams[id];
