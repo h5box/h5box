@@ -14,7 +14,7 @@ import type { Item, Listing } from './files/model.ts';
 import { createFileShell, FILES_STYLE } from './files/shell.ts';
 import type { FileWindow } from './files/window.ts';
 import { taskWords } from './files/words.ts';
-import { BIN, DESKTOP as DESKTOP_DIR, HOME } from './home.ts';
+import { DESKTOP as DESKTOP_DIR, HOME } from './home.ts';
 import type { DisplayCall } from './page.ts';
 import { framePart, type FromPage, type ScreenWindow, type ToPage } from './screen.ts';
 import type { Shell } from './shell.ts';
@@ -38,6 +38,16 @@ export interface DesktopStrings {
   maximize: string;
   restore: string;
   close: string;
+  /**
+   * What This PC and the properties say each kind of storage is (docs/desktop.md 此电脑), as is true by default: the
+   * box's memory (gone when the page reloads), a volume, the browser's storage (OPFS), a folder of the user's
+   * computer, files given read-only. An embedder that keeps the whole box otherwise (a snapshot) says so here.
+   */
+  storageMemory: string;
+  storageVolume: string;
+  storageOpfs: string;
+  storageLocal: string;
+  storageFiles: string;
 }
 
 /** box.display.attach(el, { desktop }): the desktop's options (structured-cloned into a frame: data only). */
@@ -59,8 +69,10 @@ export interface DesktopOptions {
 
 /** The built-in words: Chinese for a zh language, else English. */
 const STRINGS: Record<'zh' | 'en', DesktopStrings> = {
-  zh: { desktop: '桌面', launcher: '程序', taskbar: '任务栏', empty: '没有程序', starting: '正在启动 {name}…', failed: '{name} 没有打开窗口就退出了（{status}）', minimize: '最小化', maximize: '最大化', restore: '还原', close: '关闭' },
-  en: { desktop: 'Desktop', launcher: 'Applications', taskbar: 'Taskbar', empty: 'No applications', starting: 'Starting {name}…', failed: '{name} quit without opening a window ({status})', minimize: 'Minimize', maximize: 'Maximize', restore: 'Restore', close: 'Close' },
+  zh: { desktop: '桌面', launcher: '程序', taskbar: '任务栏', empty: '没有程序', starting: '正在启动 {name}…', failed: '{name} 没有打开窗口就退出了（{status}）', minimize: '最小化', maximize: '最大化', restore: '还原', close: '关闭',
+    storageMemory: '内存：刷新页面后不保留', storageVolume: '持久卷：刷新页面后保留', storageOpfs: '浏览器存储（OPFS）：刷新页面后保留', storageLocal: '本地文件夹：在你的电脑上', storageFiles: '只读的文件' },
+  en: { desktop: 'Desktop', launcher: 'Applications', taskbar: 'Taskbar', empty: 'No applications', starting: 'Starting {name}…', failed: '{name} quit without opening a window ({status})', minimize: 'Minimize', maximize: 'Maximize', restore: 'Restore', close: 'Close',
+    storageMemory: 'In memory: gone when the page reloads', storageVolume: 'Volume: kept when the page reloads', storageOpfs: 'Browser storage (OPFS): kept when the page reloads', storageLocal: 'Local folder: on your computer', storageFiles: 'Read-only files' },
 };
 
 /** What the page (page.ts) gives the desktop: its screen, the shell, the display's calls. */
@@ -288,6 +300,7 @@ export function createDesktop(h: DesktopHost): Desktop {
     own: (el) => h.own(el),
     home: HOME,
     desktop: DESKTOP_DIR,
+    storage: { memory: words.storageMemory, volume: words.storageVolume, opfs: words.storageOpfs, local: words.storageLocal, files: words.storageFiles },
   });
 
   // --- the desktop: the system icons, the embedder's mounts, then what ~/Desktop has (launchers as their applications), down the columns from the top left ---
@@ -349,8 +362,8 @@ export function createDesktop(h: DesktopHost): Desktop {
     const app = w.info.app ? byId.get(w.info.app) : undefined;
     const title = w.info.title || w.info.appId || `window ${w.id}`;
     const name = app?.name ?? title;
-    // A file window is the file explorer's: its picture; on the Recycle Bin, the bin's (empty, or not).
-    const files = w.files && (w.files.path === BIN ? fs.trash.icon.icon : FOLDER);
+    // A file window is the file explorer's: its picture; on the Recycle Bin, the bin's (empty, or not); on This PC, its own.
+    const files = w.files && (fs.system().find((i) => i.path === w.files!.path)?.system?.icon ?? FOLDER);
     const key = JSON.stringify([app?.id, name, w.info.kind, files]);
     if (b.dataset.key !== key) {
       b.dataset.key = key;

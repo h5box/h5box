@@ -59,3 +59,9 @@ const bin = (lid: string, inside = ''): string =>
   );
 export const TRASH_EMPTY = bin('');
 export const TRASH_FULL = bin(' transform="rotate(-16 9 15) translate(0 -2)"', '<rect x="21" y="8" width="11" height="12" rx="1.2" transform="rotate(14 26 14)" fill="#8cc4ff"/><path d="M13 18l4-7 5 4 4-6 5 5 4-3 1 7z" fill="#f4f6fa"/>');
+
+/** This PC: a screen on its stand, a drive in front of it. */
+export const COMPUTER = svg(
+  '<rect x="4" y="6" width="34" height="24" rx="3" fill="#3d8bef"/><rect x="7" y="9" width="28" height="18" rx="1.5" fill="#bfe0ff"/><path d="M17 30h8l1.5 5h-11z" fill="#8d99ae"/>' +
+    '<rect x="20" y="31" width="25" height="12" rx="3" fill="#8d99ae"/><rect x="20" y="31" width="25" height="7" rx="3" fill="#cfd6e2"/><circle cx="40.5" cy="40" r="1.5" fill="#8ff0a4"/>',
+);

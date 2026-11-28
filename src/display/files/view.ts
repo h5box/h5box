@@ -8,13 +8,13 @@
 import { sourceOf, type Item } from './model.ts';
 import type { Source } from './ops.ts';
 import type { FileShell, MenuItem } from './shell.ts';
-import { BIN } from '../home.ts';
+import { BIN, COMPUTER } from '../home.ts';
 import { fill } from './words.ts';
 
 export type ViewLayout = 'icons' | 'details';
 
 /** What the view does when asked (a key, a menu, a file window's buttons): the same thing whoever asks. */
-export type ViewAct = 'open' | 'cut' | 'copy' | 'paste' | 'rename' | 'remove' | 'erase' | 'undo' | 'download' | 'upload' | 'newFolder' | 'newFile' | 'selectAll' | 'refresh';
+export type ViewAct = 'open' | 'cut' | 'copy' | 'paste' | 'rename' | 'remove' | 'erase' | 'undo' | 'download' | 'upload' | 'newFolder' | 'newFile' | 'selectAll' | 'refresh' | 'properties';
 
 export interface ViewHost {
   /** The desktop's: icons column by column, no scrolling, a tile for what has no room. */
@@ -35,6 +35,12 @@ export interface ViewHost {
   busy?(item: Item): boolean;
   /** More of the menu on the view itself (not on an item): before the view's own entries. */
   menu?(): MenuItem[];
+  /** Whether its items are tiles in groups now (This PC): tile() and group() say what of each. */
+  tiled?(): boolean;
+  /** A tile's lines beside the picture, below the name, and a bar `used` full (0 to 1) where it has one. */
+  tile?(item: Item): { lines: string[]; used?: number };
+  /** The group an item is shown in (its title above them): those of one group one after another. */
+  group?(item: Item): string;
 }
 
 export interface View {
@@ -68,6 +74,8 @@ const DOUBLE_MS = 500;
 const TYPE_MS = 800;
 /** Rows drawn beyond those in sight, each way. */
 const OVERSCAN = 3;
+/** The room of a group's title, above its items. */
+const GROUP_HEAD = 30;
 /** The most items the desktop draws (the rest are behind its last tile). */
 export const DESK_MAX = 256;
 
@@ -106,8 +114,13 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
   const drawn = new Map<string, { el: HTMLButtonElement; sig: string }>();
   const itemOf = new WeakMap<Element, Item>();
   let geo = { cols: 1, rows: 1, cw: 0, ch: 0, padX: 0, padY: 0, gap: 0, icon: 48 };
+  /** Where each item is, where groups (host.group) place them; their titles, and how tall all of it is. */
+  let spots: { x: number; y: number }[] | null = null;
+  let heads: { label: string; y: number }[] = [];
+  let tall = 0;
 
   const details = (): boolean => layout === 'details';
+  const tiled = (): boolean => !desk && host.tiled?.() === true;
 
   /**
    * The grid for the element's size now, and what is laid out in it of `all`: all of it, but on the desktop, where it is
@@ -130,27 +143,65 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
     } else if (details()) {
       geo = { cols: 1, rows: list.length, cw: Math.max(0, w - 8), ch: 30, padX: 4, padY: 2, gap: 0, icon: 20 };
     } else {
-      const [cw, ch, gap, pad] = [98, 100, 2, 8];
+      const [cw, ch, gap, pad] = tiled() ? [264, 72, 6, 10] : [98, 100, 2, 8];
       const cols = Math.max(1, Math.floor((w - 2 * pad + gap) / (cw + gap)));
-      geo = { cols, rows: Math.ceil(list.length / cols), cw, ch, padX: pad, padY: pad, gap, icon: 48 };
+      geo = { cols, rows: Math.ceil(list.length / cols), cw, ch, padX: pad, padY: pad, gap, icon: tiled() ? 40 : 48 };
+    }
+    spots = null;
+    heads = [];
+    if (host.group && tiled()) {
+      // Each group from the start of a row, under its title.
+      spots = [];
+      let [y, col, last] = [geo.padY, 0, undefined as string | undefined];
+      for (const item of list) {
+        const g = host.group(item);
+        if (g !== last) {
+          if (col) [y, col] = [y + geo.ch + geo.gap, 0];
+          heads.push({ label: g, y });
+          [y, last] = [y + GROUP_HEAD, g];
+        }
+        spots.push({ x: geo.padX + (details() ? 0 : col * (geo.cw + geo.gap)), y });
+        if (++col === (details() ? 1 : geo.cols)) [y, col] = [y + geo.ch + geo.gap, 0];
+      }
+      tall = (col ? y + geo.ch : y - geo.gap) + geo.padY;
     }
     at = new Map(list.map((item, i) => [item.path, i]));
   };
 
   /** Where item `i` goes, in the items' box. */
   const place = (i: number): { x: number; y: number } => {
+    if (spots) return spots[i];
     const [col, row] = desk ? [Math.floor(i / geo.rows), i % geo.rows] : [i % geo.cols, Math.floor(i / geo.cols)];
     return { x: geo.padX + col * (geo.cw + geo.gap), y: geo.padY + row * (geo.ch + geo.gap) };
   };
 
   /** What an item's element shows: drawn again only when this changes (its cells in the details; its picture's kind). */
-  const signature = (i: Item): string => [layout, i.name, i.dir, i.app?.id, i.app?.icon, i.app?.comment, i.place?.kind, i.more, i.system?.icon, ...(details() ? (host.cells?.(i) ?? []) : [])].join('\n');
+  const signature = (i: Item): string => [layout, i.name, i.dir, i.app?.id, i.app?.icon, i.app?.comment, i.place?.kind, i.more, i.system?.icon, ...(details() ? (host.cells?.(i) ?? []) : tiled() && host.tile ? [JSON.stringify(host.tile(i))] : [])].join('\n');
 
   const fillIn = (b: HTMLButtonElement, item: Item): void => {
     const name = doc.createElement('span');
     name.textContent = item.name;
     const cells = details() && host.cells ? host.cells(item) : [];
-    b.replaceChildren(shell.picture(item, geo.icon), name, ...cells.map((text) => Object.assign(doc.createElement('i'), { textContent: text })));
+    const line = (text: string): HTMLElement => Object.assign(doc.createElement('i'), { textContent: text });
+    const tile = !details() && tiled() && host.tile?.(item);
+    if (tile) {
+      // The name, its lines, and the bar between the first and the rest (how full it is, as a meter is read aloud).
+      const text = doc.createElement('div');
+      text.append(name, ...tile.lines.slice(0, 1).map(line));
+      if (tile.used !== undefined) {
+        const bar = doc.createElement('b');
+        bar.setAttribute('role', 'meter');
+        bar.setAttribute('aria-valuenow', String(Math.round(tile.used * 100)));
+        bar.setAttribute('aria-valuemin', '0');
+        bar.setAttribute('aria-valuemax', '100');
+        bar.setAttribute('aria-label', tile.lines.at(-1) ?? '');
+        bar.style.setProperty('--used', `${Math.round(tile.used * 1000) / 10}%`);
+        bar.classList.toggle('full', tile.used >= 0.9);
+        text.append(bar);
+      }
+      text.append(...tile.lines.slice(1).map(line));
+      b.replaceChildren(shell.picture(item, geo.icon), text);
+    } else b.replaceChildren(shell.picture(item, geo.icon), name, ...cells.map(line));
     b.title = item.app?.comment ?? item.name;
     // A directory takes what is dropped on it (not one in the trash).
     if (item.dir && !item.trashed) b.dataset.drop = item.path;
@@ -184,13 +235,13 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
     drawing = 0;
     arrange();
     const step = geo.ch + geo.gap;
-    box.style.height = desk ? '' : `${geo.padY * 2 + Math.max(0, geo.rows * step - geo.gap)}px`;
+    box.style.height = desk ? '' : `${spots ? tall : geo.padY * 2 + Math.max(0, geo.rows * step - geo.gap)}px`;
     el.style.setProperty('--cw', `${geo.cw}px`);
     el.style.setProperty('--ch', `${geo.ch}px`);
     el.style.setProperty('--is', `${geo.icon}px`);
     const want = new Map<string, number>();
     let [first, last] = [0, list.length - 1];
-    if (!desk) {
+    if (!desk && !spots) {
       first = Math.max(0, (Math.floor((el.scrollTop - geo.padY) / step) - OVERSCAN) * geo.cols);
       last = Math.min(list.length - 1, (Math.floor((el.scrollTop + el.clientHeight - geo.padY) / step) + OVERSCAN + 1) * geo.cols - 1);
     }
@@ -233,6 +284,16 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
     const fixed = Math.max(0, els.indexOf(shell.root.activeElement as HTMLButtonElement));
     for (let i = fixed - 1; i >= 0; i--) if (els[i].nextElementSibling !== els[i + 1]) box.insertBefore(els[i], els[i + 1]);
     for (let i = fixed + 1; i < els.length; i++) if (els[i].previousElementSibling !== els[i - 1]) els[i - 1].after(els[i]);
+    // The groups' titles: words on the page, not options (each item is one of the list's options, as without groups).
+    for (const t of box.querySelectorAll('.fv-group')) t.remove();
+    for (const g of heads) {
+      const t = doc.createElement('h6');
+      t.className = 'fv-group';
+      t.textContent = g.label;
+      t.setAttribute('aria-hidden', 'true');
+      t.style.transform = `translate(${geo.padX}px, ${g.y}px)`;
+      box.append(t);
+    }
     mark();
   };
   const later = (): void => void (drawing ||= requestAnimationFrame(draw));
@@ -350,8 +411,8 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
     const dir = host.dir();
     const picked = selection();
     const from = sources();
-    // Nothing is made in the trash, nor copied out of it (cut, it is moved out).
-    if (dir === BIN && (what === 'copy' || what === 'paste' || what === 'newFolder' || what === 'newFile' || what === 'upload')) return;
+    // Nothing is made in the trash, nor copied out of it (cut, it is moved out); nor in This PC, which is no directory.
+    if ((dir === BIN || dir === COMPUTER) && (what === 'copy' || what === 'paste' || what === 'newFolder' || what === 'newFile' || what === 'upload')) return;
     switch (what) {
       case 'open':
         return opens(picked.slice(0, 8));
@@ -383,6 +444,9 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
         return choose(list.filter((i) => i.more === undefined).map((i) => i.path), cursor);
       case 'refresh':
         return shell.dirs.changed([dir]);
+      case 'properties':
+        if (picked.length) shell.properties(picked);
+        return;
     }
   };
 
@@ -394,6 +458,7 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
       const undo: MenuItem = { label: last ? fill(words.undo, { what: words.undoKinds[last.kind] }) : words.undoNothing, hint: 'Ctrl+Z', disabled: !last, run: () => act('undo') };
       const own = [undo, null, ...(host.menu?.() ?? []), { label: words.refresh, hint: 'F5', run: () => act('refresh') }, null];
       if (host.dir() === BIN) return [...own, { label: words.trash.empty, disabled: !list.length, run: () => void shell.trash.empty() }];
+      if (host.dir() === COMPUTER) return own.slice(0, -1);
       return [
         ...own,
         { label: words.paste, hint: 'Ctrl+V', disabled: !shell.clip.sources.length, run: () => act('paste') },
@@ -408,7 +473,8 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
     const picked = selection();
     const files = picked.filter((i) => i.entry);
     const one = picked.length === 1 ? picked[0] : null;
-    if (one?.system) return one.system.menu();
+    const properties: MenuItem = { label: words.properties, hint: 'Alt+Enter', run: () => act('properties') };
+    if (one?.system) return [...one.system.menu(), null, properties];
     if (picked.some((i) => i.trashed)) {
       return [
         { label: words.trash.restore, strong: true, disabled: !picked.some((i) => i.trashed?.origin), run: () => shell.trash.restoreItems(picked.filter((i) => i.trashed)) },
@@ -416,8 +482,12 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
         { label: words.cut, hint: 'Ctrl+X', run: () => act('cut') },
         null,
         { label: words.remove, hint: 'Delete', run: () => act('erase') },
+        null,
+        properties,
       ];
     }
+    // Places (This PC's, the desktop's): they open, nothing is done to them.
+    if (one?.place) return [{ label: words.open, strong: true, run: () => act('open') }, { label: words.openInWindow, run: () => shell.openWindow(one.path) }, null, properties];
     const app = one && !one.dir && !one.app ? shell.appFor(one.name) : undefined;
     return [
       { label: app ? fill(words.openWith, { name: app.name }) : words.open, strong: true, run: () => act('open') },
@@ -430,6 +500,8 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
       { label: words.remove, hint: 'Delete', disabled: !files.length, run: remove },
       null,
       { label: words.download, disabled: !files.some((i) => !i.dir), run: () => act('download') },
+      null,
+      properties,
     ];
   };
 
@@ -450,6 +522,8 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
   const under = (x0: number, y0: number, x1: number, y1: number): string[] => {
     const out: string[] = [];
     const [l, t, r, b] = [Math.min(x0, x1), Math.min(y0, y1), Math.max(x0, x1), Math.max(y0, y1)];
+    // Placed by groups: each that the band reaches a little inside of.
+    if (spots) return list.filter((_, i) => spots![i].x + 8 <= r && spots![i].x + geo.cw - 8 >= l && spots![i].y + 8 <= b && spots![i].y + geo.ch - 8 >= t).map((i) => i.path);
     const stepX = geo.cw + geo.gap;
     const stepY = geo.ch + geo.gap;
     // A little inside each cell: the band has to reach the picture or the name.
@@ -595,7 +669,8 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
         } else choose([item.path], item.path);
         focusAt(item.path);
       }
-    } else if (ev.key === 'Enter') act('open');
+    } else if (ev.key === 'Enter' && ev.altKey) act('properties');
+    else if (ev.key === 'Enter') act('open');
     else if (ev.key === 'F2') act('rename');
     else if (ev.key === 'Delete') act(ev.shiftKey ? 'erase' : 'remove');
     else if (ev.key === 'F5') act('refresh');
@@ -657,7 +732,9 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
       if (renaming && !at.has(renaming.path)) renaming.end(false);
       noteEl.textContent = note;
       noteEl.hidden = items.length > 0 || !note;
-      el.dataset.drop = host.dir();
+      // This PC is no directory: nothing is dropped on it (but on its places).
+      if (host.dir() !== COMPUTER) el.dataset.drop = host.dir();
+      else delete el.dataset.drop;
       el.setAttribute('aria-label', host.label?.() ?? shell.name(host.dir()));
       draw();
       if (wanted?.every((p) => at.has(p))) select(wanted);

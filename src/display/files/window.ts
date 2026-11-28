@@ -5,20 +5,22 @@
 // places at the side, the details' columns to sort by, and a line of how many there are. And the preview of a picture
 // or a text no application opens, which the desktop shows the same way.
 
-import { BIN, plainPath } from '../home.ts';
+import { BIN, COMPUTER, plainPath } from '../home.ts';
 import type { ScreenWindow } from '../screen.ts';
 import { dirOf, join } from './client.ts';
 import type { Item, Listing } from './model.ts';
 import { extOf, jpegSize, pictureSize, sizeText, textOf, timeText } from './open.ts';
+import { Every, ROOM_MS, roomOf, showProperties, storageText, typeText as typeOfItem } from './props.ts';
 import type { FileShell, MenuItem } from './shell.ts';
 import { readBin, type InfoCache } from './trashinfo.ts';
 import type { View, ViewAct, ViewLayout } from './view.ts';
 import { fill, windowWords } from './words.ts';
 
 /** What a window's items are in order by: their names, or one of the details' other columns (the trash's are its own). */
-type SortKey = 'name' | 'size' | 'time' | 'type' | 'origin' | 'deleted';
+type SortKey = 'name' | 'size' | 'time' | 'type' | 'origin' | 'deleted' | 'kind' | 'free' | 'total';
 const COLUMNS: SortKey[] = ['name', 'time', 'type', 'size'];
 const BIN_COLUMNS: SortKey[] = ['name', 'origin', 'deleted', 'type', 'size'];
+const PC_COLUMNS: SortKey[] = ['name', 'kind', 'free', 'total'];
 
 /** What the desktop gives a file window. */
 export interface FileWindowHost {
@@ -59,6 +61,15 @@ export const WINDOW_STYLE = `
 .fwin { position: absolute; display: grid; grid-template: auto auto minmax(0, 1fr) auto / minmax(0, 1fr); overflow: hidden; background: var(--f-bg); color: var(--f-fg); font: 13px/1.3 var(--f-font); cursor: default;
   --cols: 20px minmax(110px, 1fr) 138px 104px 76px; }
 .fwin.bin { --cols: 20px minmax(110px, 1fr) minmax(60px, 150px) 138px 90px 76px; }
+.fwin.pc { --cols: 20px minmax(110px, 1fr) minmax(60px, 260px) 90px 90px; }
+.fwin.pc .fv:not(.details) .icon { flex-direction: row; align-items: center; gap: 10px; padding: 6px 10px; text-align: start; }
+.fwin.pc .fv:not(.details) .icon > div { display: flex; flex-direction: column; gap: 3px; flex: 1; min-width: 0; }
+.fwin.pc .fv:not(.details) .icon span { -webkit-line-clamp: 1; }
+.fwin.pc .fv:not(.details) .icon i { font-size: 12px; }
+.fv-group { all: unset; position: absolute; left: 0; top: 0; padding: 8px 4px 0; font-size: 12px; font-weight: 600; color: var(--f-dim); pointer-events: none; }
+.fv .icon b[role="meter"], .fw-bar { display: block; height: 6px; border-radius: 3px; background: rgb(255 255 255 / 14%) linear-gradient(var(--f-accent), var(--f-accent)) no-repeat; background-size: var(--used) 100%; }
+.fv .icon b[role="meter"].full { background-image: linear-gradient(#e5484d, #e5484d); }
+.fw-side button.sub { padding-inline-start: 22px; }
 .fwin.narrow { --cols: 20px minmax(90px, 1fr) 76px; }
 .fwin.narrow .fv .icon i:not(:last-child), .fwin.narrow .fw-head button:not(:first-child, :last-child), .fwin.slim .fw-side, .fwin.slim .fw-find, .fwin.slim .fw-b.wide span { display: none; }
 .fwin.slim .fw-body { grid-template-columns: minmax(0, 1fr); }
@@ -125,6 +136,12 @@ export const WINDOW_STYLE = `
   user-select: text; -webkit-user-select: text; cursor: text; }
 .fw-pre .note { flex: none; padding: 7px 16px; color: var(--f-dim); font-size: 12px; border-top: 1px solid var(--f-line); }
 .fw-pre .note:empty { display: none; }
+.fw-props .f-dialog { width: min(440px, calc(100% - 48px)); }
+.fw-props header img { width: 24px; height: 24px; flex: none; }
+.fw-props dl { margin: 0; padding: 14px 18px 18px; display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 16px; overflow: auto; }
+.fw-props dt { color: var(--f-dim); }
+.fw-props dd { margin: 0; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; cursor: text; }
+.fw-props .fw-bar { margin: 3px 0 5px; }
 `;
 
 /** The shell's own small pictures, stroked (16 × 16), as the frames' buttons are (shell.ts). */
@@ -153,9 +170,10 @@ export const GLYPHS = {
   ascending: 'M3 10l5-5 5 5',
   descending: 'M3 6l5 5 5-5',
   close: 'M4 4l8 8M12 4l-8 8',
+  properties: 'M3 2.5h10v11H3zM5.5 5.5h5M5.5 8h5M5.5 10.5h3',
 };
 
-function glyph(doc: Document, name: keyof typeof GLYPHS): SVGSVGElement {
+export function glyph(doc: Document, name: keyof typeof GLYPHS): SVGSVGElement {
   const svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
   svg.setAttribute('viewBox', '0 0 16 16');
   svg.setAttribute('aria-hidden', 'true');
@@ -200,6 +218,12 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
   let sort: { key: SortKey; desc: boolean } = { key: 'name', desc: false };
   /** It shows the trash (BIN): what is in it, as the trash says (null: being read). */
   let bin = false;
+  /** It shows This PC (COMPUTER): the folders and the places, their room read again while it is in sight. */
+  let pc = false;
+  let inSight = true;
+  const roomAgain = new Every(ROOM_MS, () => shell.room().then(() => pc && render()));
+  /** The layout of directories, and of This PC (its icons are tiles), each as it was last chosen there. */
+  const layouts = { dir: 'details' as ViewLayout, pc: 'icons' as ViewLayout };
   let binned: Item[] | Error | null = null;
   let hidden = false;
   let query = '';
@@ -211,8 +235,8 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
   const back = button('back', own.back, () => step(-1));
   const forward = button('forward', own.forward, () => step(1));
   const up = button('up', own.up, () => above());
-  /** Up a directory (not out of the trash, whose address is itself alone). */
-  const above = (): unknown => path !== '/' && !bin && go(dirOf(path));
+  /** Up a directory (not out of the trash, whose address is itself alone); from the root to This PC. */
+  const above = (): unknown => !pc && !bin && go(path === '/' ? COMPUTER : dirOf(path));
   const refresh = button('refresh', words.refresh, () => view.act('refresh'));
   const addr = el('div', 'fw-addr');
   addr.setAttribute('role', 'navigation');
@@ -229,13 +253,14 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
   const crumbs = (): void => {
     const parts: HTMLElement[] = [];
     let at = '';
-    for (const name of bin ? [BIN] : ['', ...path.split('/').filter(Boolean)]) {
-      at = name === BIN ? BIN : name === '' ? '/' : join(at, name);
+    // This PC first, then each directory from the root (the trash: itself alone).
+    for (const name of bin ? [BIN] : pc ? [null] : [null, '', ...path.split('/').filter(Boolean)]) {
+      at = name === null ? COMPUTER : name === BIN ? BIN : name === '' ? '/' : join(at, name);
       const to = at;
       const b = el('button', '', shell.name(to));
       b.type = 'button';
       b.tabIndex = -1;
-      b.dataset.drop = to;
+      if (to !== COMPUTER) b.dataset.drop = to;
       b.addEventListener('mousedown', (ev) => ev.preventDefault());
       b.addEventListener('click', (ev) => {
         ev.stopPropagation();
@@ -313,12 +338,13 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
     render();
   };
   const sortMenu = (): MenuItem[] => [
-    ...(bin ? BIN_COLUMNS : COLUMNS).map((key): MenuItem => ({ label: own[key], checked: sort.key === key, run: () => sort.key !== key && sortBy(key) })),
+    ...(bin ? BIN_COLUMNS : pc ? PC_COLUMNS : COLUMNS).map((key): MenuItem => ({ label: own[key], checked: sort.key === key, run: () => sort.key !== key && sortBy(key) })),
     null,
     { label: own.ascending, checked: !sort.desc, run: () => sort.desc && sortBy(sort.key) },
     { label: own.descending, checked: sort.desc, run: () => !sort.desc && sortBy(sort.key) },
   ];
   const setLayout = (to: ViewLayout): void => {
+    layouts[pc ? 'pc' : 'dir'] = to;
     view.layout(to);
     head.hidden = to !== 'details';
     for (const [b, l] of [[asDetails, 'details'], [asIcons, 'icons']] as const) b.setAttribute('aria-pressed', String(l === to));
@@ -326,8 +352,7 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
   const viewMenu = (): MenuItem[] => [
     { label: own.details, checked: view.layout() === 'details', run: () => setLayout('details') },
     { label: own.icons, checked: view.layout() === 'icons', run: () => setLayout('icons') },
-    null,
-    { label: own.hidden, hint: 'Ctrl+H', checked: hidden, run: () => ((hidden = !hidden), render()) },
+    ...(pc ? [] : [null, { label: own.hidden, hint: 'Ctrl+H', checked: hidden, run: () => ((hidden = !hidden), render()) }]),
   ];
   const create = button('create', own.create, (b) => open(b, [{ label: words.newFolder, hint: 'Ctrl+Shift+N', run: act('newFolder') }, { label: words.newFile, run: act('newFile') }]), true);
   create.append(glyph(doc, 'down'));
@@ -345,34 +370,52 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
   const restore = button('restore', words.trash.restore, () => shell.trash.restoreItems(chosen()), true);
   const erase = button('remove', words.remove, act('erase'));
   const empty = button('empty', words.trash.empty, () => void shell.trash.empty(), true);
+  const props = button('properties', words.properties, act('properties'), true);
   const cmd = el('div', 'fw-cmd');
   cmd.setAttribute('role', 'toolbar');
-  /** The commands of a directory, or of the trash. */
+  /** The commands of a directory, of the trash, or of This PC (nothing is made or changed there). */
   const commands = (): void =>
-    cmd.replaceChildren(...(bin ? [restore, erase, empty, el('hr'), cut, el('hr'), sorting, viewing] : [create, el('hr'), cut, copy, paste, rename, remove, el('hr'), sorting, viewing, el('span', 'gap'), upload, download]));
+    cmd.replaceChildren(
+      ...(bin ? [restore, erase, empty, el('hr'), cut, el('hr'), sorting, viewing] : pc ? [props, el('hr'), sorting, viewing] : [create, el('hr'), cut, copy, paste, rename, remove, el('hr'), sorting, viewing, el('span', 'gap'), upload, download]),
+    );
 
   // --- the places ---
   const side = el('nav', 'fw-side');
   const places = (): void => {
     const all = shell.places();
-    const entry = (item: Item): HTMLButtonElement => {
-      const b = el('button');
+    const entry = (item: Item, cls = ''): HTMLButtonElement => {
+      const b = el('button', cls);
       b.type = 'button';
       b.dataset.path = item.path;
       if (item.dir) b.dataset.drop = item.path;
-      b.title = item.path;
+      b.title = item.path || item.name;
       b.append(shell.picture(item, 18), el('span', '', item.name));
       b.addEventListener('mousedown', (ev) => ev.preventDefault());
       b.addEventListener('click', () => go(item.path));
+      // Its menu (open, in a new window, properties), by the mouse or the keyboard; Alt+Enter: its properties.
+      const menu = (x: number, y: number): void =>
+        shell.menu([...(item.system ? item.system.menu() : [{ label: words.open, strong: true, run: () => go(item.path) }, { label: words.openInWindow, run: () => shell.openWindow(item.path) }]), null, { label: words.properties, hint: 'Alt+Enter', run: () => shell.properties([item]) }], { x, y }, b);
+      b.addEventListener('contextmenu', (ev) => {
+        ev.preventDefault();
+        menu(ev.clientX, ev.clientY);
+      });
+      b.addEventListener('keydown', (ev) => {
+        const r = b.getBoundingClientRect();
+        if (ev.key === 'Enter' && ev.altKey) shell.properties([item]);
+        else if (ev.key === 'ContextMenu' || (ev.key === 'F10' && ev.shiftKey)) menu(r.left + 12, r.bottom - 4);
+        else return;
+        ev.preventDefault();
+        ev.stopPropagation();
+      });
       return b;
     };
-    const mounts = all.filter((p) => p.kind === 'mount');
+    const [computer, ...system] = shell.system();
     side.replaceChildren(
-      ...all.filter((p) => p.kind !== 'mount').map((p) => entry({ path: p.path, name: shell.name(p.path), dir: true, place: p })),
-      ...shell.system().map(entry),
-      el('h6', '', own.computer),
-      entry({ path: '/', name: words.root, dir: true }),
-      ...mounts.map((p) => entry({ path: p.path, name: p.name, dir: true, place: p })),
+      ...all.filter((p) => p.kind === 'home' || p.kind === 'desktop').map((p) => entry({ path: p.path, name: shell.name(p.path), dir: true, place: p })),
+      ...system.map((i) => entry(i)),
+      // This PC, a place of its own, and under it the box's file system and what is mounted.
+      entry(computer, 'group'),
+      ...all.filter((p) => p.kind === 'root' || p.kind === 'mount').map((p) => entry({ path: p.path, name: shell.name(p.path), dir: true, place: p }, 'sub')),
     );
     marks();
   };
@@ -382,7 +425,7 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
     for (const b of side.querySelectorAll<HTMLElement>('button')) {
       const p = b.dataset.path!;
       b.classList.remove('on');
-      if ((path === p || path.startsWith(p === '/' ? '/' : `${p}/`)) && (!best || p.length > best.dataset.path!.length)) best = b;
+      if ((path === p || (p !== COMPUTER && path.startsWith(p === '/' ? '/' : `${p}/`))) && (!best || p.length > best.dataset.path!.length)) best = b;
     }
     best?.classList.add('on');
   };
@@ -392,7 +435,7 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
   let heads: HTMLButtonElement[] = [];
   /** The columns' names, of a directory or of the trash. */
   const columns = (): void => {
-    heads = (bin ? BIN_COLUMNS : COLUMNS).map((key) => {
+    heads = (bin ? BIN_COLUMNS : pc ? PC_COLUMNS : COLUMNS).map((key) => {
       const b = el('button', '', own[key]);
       b.type = 'button';
       b.tabIndex = -1;
@@ -416,14 +459,9 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
   const status = el('div', 'fw-status');
   status.append(count, picked, el('span', 'gap'), asDetails, asIcons);
 
-  const typeText = (item: Item): string => {
-    if (item.dir) return own.kinds.folder;
-    if (item.app) return own.kinds.app;
-    if (item.entry?.type === 'symlink') return own.link;
-    const { kind } = shell.typeOf(item.name);
-    const ext = extOf(item.name);
-    return kind === 'file' && ext ? fill(own.ext, { ext: ext.toUpperCase() }) : own.kinds[kind];
-  };
+  const typeText = (item: Item): string => typeOfItem(shell, own, item);
+  /** A place of This PC's: a folder, or what its file system is stored on. */
+  const kindText = (item: Item): string => (item.place?.kind === 'home' || item.place?.kind === 'desktop' ? own.kinds.folder : (item.place && storageText(shell, own, item.place)) || own.kinds.folder);
   /** A key that is the window's: where it goes, its address, its search, what it shows. */
   const key = (ev: KeyboardEvent): boolean => {
     const ctrl = ev.ctrlKey || ev.metaKey;
@@ -447,6 +485,7 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
       key,
       // An entry the box could say nothing of: why, in place of a time and a size it has none of.
       cells: (item) => {
+        if (pc) return [kindText(item), ...(item.place && item.place.free !== undefined && item.place.total ? [sizeText(item.place.free), sizeText(item.place.total)] : ['', ''])];
         const size = item.entry && !item.dir ? sizeText(item.entry.size) : '';
         // One in the trash: where it was and when it went, in place of when it was changed.
         if (item.trashed) return [item.trashed.origin ? dirOf(item.trashed.origin) : own.unknown, item.trashed.date === null ? '' : timeText(time, item.trashed.date), typeText(item), size];
@@ -457,6 +496,13 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
         { label: own.sort, items: sortMenu() },
         null,
       ],
+      // This PC's tiles: what each is, and the room of a place where it is said; folders first, then the places.
+      tiled: () => pc,
+      tile: (item) => {
+        const r = item.place?.kind === 'home' || item.place?.kind === 'desktop' ? null : item.place && roomOf(own, item.place);
+        return { lines: [kindText(item), ...(r ? [r.text] : [])], ...(r && { used: r.used }) };
+      },
+      group: (item) => (item.place?.kind === 'home' || item.place?.kind === 'desktop' ? own.folders : own.locations),
     },
     viewEl,
   );
@@ -473,7 +519,8 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
     paste.disabled = !shell.clip.sources.length;
     back.disabled = here <= 0;
     forward.disabled = here >= history.length - 1;
-    up.disabled = path === '/' || bin;
+    up.disabled = pc || bin;
+    props.disabled = !sel.length;
     const n = view.items().length;
     count.textContent = [fill(own.items, { n }), listing?.truncated ? fill(own.truncated, { n: listing.entries.length }) : ''].filter(Boolean).join('  ');
     const bytes = files.reduce((sum, i) => sum + (i.dir ? 0 : i.entry!.size), 0);
@@ -489,6 +536,7 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
   /** Shows the listing as it is now: its items, less those the search leaves out, in the order chosen. */
   const render = (): void => {
     if (bin) return renderBin();
+    if (pc) return renderPc();
     const l = listing;
     if (!l) return;
     // A directory that is no more (removed, renamed, or one above it was): the nearest one above it that is (once this
@@ -513,9 +561,31 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
 
   /** By the column chosen: a directory has no size to go by, a launcher's type is its own; in the trash, where it was and when it went. */
   const order = (items: Item[]): Item[] => {
-    const by = { name: undefined, size: (i: Item) => (i.dir ? 0 : (i.entry?.size ?? 0)), time: (i: Item) => i.entry?.mtimeMs ?? 0, type: (i: Item) => (i.dir ? '' : i.app ? 'desktop' : extOf(i.name)), origin: (i: Item) => i.trashed?.origin ?? '', deleted: (i: Item) => i.trashed?.date ?? 0 }[sort.key];
+    const by = { name: undefined, size: (i: Item) => (i.dir ? 0 : (i.entry?.size ?? 0)), time: (i: Item) => i.entry?.mtimeMs ?? 0, type: (i: Item) => (i.dir ? '' : i.app ? 'desktop' : extOf(i.name)), origin: (i: Item) => i.trashed?.origin ?? '', deleted: (i: Item) => i.trashed?.date ?? 0, kind: kindText, free: (i: Item) => i.place?.free ?? -1, total: (i: Item) => i.place?.total ?? -1 }[sort.key];
     return shell.sort(items, sort.desc, by);
   };
+  /** This PC: the home directory and the desktop, then the box's file system and what is mounted, each group in the order chosen (as given by name). */
+  const renderPc = (): void => {
+    const all = shell.places();
+    const of = (kinds: string[]): Item[] => all.filter((p) => kinds.includes(p.kind)).map((p) => ({ path: p.path, name: shell.name(p.path), dir: true, place: p }));
+    const by = (items: Item[]): Item[] => {
+      if (sort.key === 'name' && !sort.desc) return items;
+      const v = ({ kind: kindText, free: (i: Item) => i.place?.free ?? -1, total: (i: Item) => i.place?.total ?? -1 } as Record<string, (i: Item) => string | number>)[sort.key] ?? ((i: Item) => i.name);
+      const c = new Intl.Collator(shell.lang, { numeric: true });
+      return [...items].sort((a, b) => {
+        const [x, y] = [v(a), v(b)];
+        return (typeof x === 'number' ? x - (y as number) : c.compare(x, y as string)) * (sort.desc ? -1 : 1);
+      });
+    };
+    let items = [...by(of(['home', 'desktop'])), ...by(of(['root', 'mount']))];
+    if (query) items = items.filter((i) => i.name.toLowerCase().includes(query));
+    view.show(items, query ? own.noMatch : '');
+    head.style.paddingInlineEnd = `${14 + viewEl.offsetWidth - viewEl.clientWidth}px`;
+    state();
+  };
+  /** The room of This PC's places read again, at most every ROOM_MS, while it is in sight; no timer otherwise. */
+  const sight = (): void => roomAgain.set(pc && inSight && doc.visibilityState === 'visible');
+  doc.addEventListener('visibilitychange', sight);
   /** Shows what is in the trash, less those the search leaves out. */
   const renderBin = (): void => {
     let items = Array.isArray(binned) ? binned : [];
@@ -557,14 +627,18 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
   const show = (to: string): void => {
     stop?.();
     stop = null;
-    // Into the trash or out of it: its columns, its commands, its order (the newest gone first).
-    if ((to === BIN) !== bin || !heads.length) {
+    // Into the trash or This PC or out of them: its columns, its commands, its order (the newest gone first), its layout.
+    if ((to === BIN) !== bin || (to === COMPUTER) !== pc || !heads.length) {
       bin = to === BIN;
+      pc = to === COMPUTER;
       root.classList.toggle('bin', bin);
+      root.classList.toggle('pc', pc);
       sort = bin ? { key: 'deleted', desc: true } : { key: 'name', desc: false };
       columns();
       commands();
+      setLayout(layouts[pc ? 'pc' : 'dir']);
     }
+    sight();
     path = to;
     search.value = query = '';
     listing = null;
@@ -576,17 +650,20 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
     binned = null;
     stop = bin
       ? watchBin()
-      : shell.dirs.watch(to, (l) => {
+      : pc
+        ? shell.onPlaces(() => pc && render())
+        : shell.dirs.watch(to, (l) => {
           if (path !== to) return;
           listing = l;
           render();
         });
+    if (pc) render();
     state();
   };
-  /** Goes to directory `to`; `replace`: in place of where it is in the way back (a directory that went). Where it is already: read again. */
+  /** Goes to directory `to` (or This PC); `replace`: in place of where it is in the way back (a directory that went). Where it is already: read again. */
   const go = (to: string, replace = false): void => {
-    to = plainPath(to);
-    if (to === path && stop) return view.act('refresh');
+    if (to !== COMPUTER) to = plainPath(to);
+    if (to === path && stop) return pc ? void shell.room().then(() => pc && render(), () => {}) : view.act('refresh');
     if (replace && here >= 0) history[here] = to;
     else {
       lost = null;
@@ -633,6 +710,8 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
   });
   sized.observe(root);
   const layout = (w: ScreenWindow, whole: boolean): void => {
+    inSight = !w.hidden;
+    sight();
     Object.assign(root.style, { left: `${whole ? 0 : w.x}px`, top: `${whole ? 0 : w.y}px`, width: `${w.width}px`, height: `${w.height}px` });
     root.classList.toggle('focused', w.info.focused);
   };
@@ -651,6 +730,8 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
     focus: () => view.focus(),
     remove() {
       stop?.();
+      roomAgain.set(false);
+      doc.removeEventListener('visibilitychange', sight);
       offPlaces();
       offClip();
       sized.disconnect();
@@ -659,6 +740,9 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
     },
   };
 }
+
+/** The properties of `items` over everything, in `layer` (props.ts): what the file layer shows them by. */
+export const properties = (shell: FileShell, layer: HTMLElement, items: Item[]): void => showProperties(shell, windowWords(shell.lang), layer, items);
 
 /**
  * Shows `item` (a file no application opens) over everything, in `layer`: a picture drawn from its bytes (a canvas,

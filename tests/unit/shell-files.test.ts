@@ -691,12 +691,82 @@ describe("the desktop's files: what each of its two scripts holds (scripts/build
     const { build } = await import('esbuild');
     const r = await build({ entryPoints: ['src/display/files/window.ts'], absWorkingDir: new URL('../..', import.meta.url).pathname, bundle: true, minify: true, format: 'esm', target: 'es2022', write: false, metafile: true, outfile: 'desktop.files.js', logLevel: 'silent' });
     const inputs = Object.entries(Object.values(r.metafile.outputs)[0].inputs);
-    assert.deepEqual(inputs.filter(([, v]) => v.bytesInOutput > 0).map(([file]) => file).sort(), ['client', 'open', 'trashinfo', 'window', 'words'].map((n) => `src/display/files/${n}.ts`).concat('src/display/home.ts'));
+    assert.deepEqual(inputs.filter(([, v]) => v.bytesInOutput > 0).map(([file]) => file).sort(), ['client', 'open', 'props', 'trashinfo', 'window', 'words'].map((n) => `src/display/files/${n}.ts`).concat('src/display/home.ts'));
     // Of the modules it shares with the desktop's script, little: no table of types, none of the layer's own words.
     const bytes = Object.fromEntries(inputs.map(([file, v]) => [file.slice(file.lastIndexOf('/') + 1), v.bytesInOutput]));
     assert.ok(bytes['client.ts'] < 400 && bytes['open.ts'] < 2500 && bytes['home.ts'] < 300, JSON.stringify(bytes));
     const code = r.outputFiles[0].text;
     for (const word of ['wordprocessingml', fileWords('zh').newFileName, fileWords('en').deleteNote]) assert.ok(!code.includes(word), word);
+  });
+});
+
+describe("the desktop's files: This PC and properties (files/props.ts)", () => {
+  it('counts what a folder holds a page at a time, as it goes: not into what is mounted, nor through a link; what cannot be read counted; stopped when asked', async () => {
+    const { measure } = await import('../../src/display/files/props.ts');
+    const m = memFiles({ '/w': null, '/w/a': 'aaa', '/w/sub': null, '/w/sub/b': 'bb', '/w/sub/c': 'c', '/w/data': null, '/w/data/big': 'x'.repeat(100), '/w/to': { link: '/w/data' }, '/w/gone': null }, 2);
+    m.mounts.add('/w/data');
+    const told: number[] = [];
+    const listGone = m.files.list;
+    m.files.list = (path, after) => (path === '/w/gone' ? Promise.reject(failure('EACCES')) : listGone(path, after));
+    const t = await measure(m.files, [{ path: '/w', entry: await m.files.stat('/w') }], (x) => told.push(x.files), () => false);
+    // a, b, c and the link (its own size) are files; sub, data (mounted: not gone into) and gone are folders, one of them unread.
+    assert.deepEqual(t, { files: 4, dirs: 3, bytes: 6, unreadable: 1 });
+    assert.ok(told.length >= 4, `told as it went: ${told}`);
+    // Several, a file among them; stopped at once: nothing listed.
+    let lists = 0;
+    m.files.list = (path, after) => (lists++, listGone(path, after));
+    assert.deepEqual(await measure(m.files, [{ path: '/w/a', entry: await m.files.stat('/w/a') }, { path: '/w/sub', entry: await m.files.stat('/w/sub') }], () => {}, () => false), { files: 3, dirs: 0, bytes: 6, unreadable: 0 });
+    lists = 0;
+    assert.deepEqual(await measure(m.files, [{ path: '/w', entry: await m.files.stat('/w') }], () => {}, () => true), { files: 0, dirs: 0, bytes: 0, unreadable: 0 });
+    assert.equal(lists, 0, 'nothing read once it is closed');
+  });
+
+  it('writes permissions as ls does and in octal; a place\'s room where its storage says it, none where it does not', async () => {
+    const { modeText, roomOf } = await import('../../src/display/files/props.ts');
+    assert.deepEqual([modeText(0o755), modeText(0o644), modeText(0o4750), modeText(0o1777), modeText(0o2640)], ['rwxr-xr-x (0755)', 'rw-r--r-- (0644)', 'rwsr-x--- (4750)', 'rwxrwxrwt (1777)', 'rw-r-S--- (2640)']);
+    const own = windowWords('en');
+    const place = { path: '/mnt/v', name: 'v', kind: 'mount' as const, readOnly: false, granted: false };
+    assert.deepEqual(roomOf(own, { ...place, total: 8 << 20, free: 2 << 20 }), { text: '2 MB free of 8 MB', used: 0.75 });
+    assert.equal(roomOf(own, place), null);
+    assert.equal(roomOf(own, { ...place, total: 0, free: 0 }), null);
+  });
+
+  it('reads the room again every 5 s at most while This PC is in sight, and keeps no timer while it is not', async (t) => {
+    const { Every, ROOM_MS } = await import('../../src/display/files/props.ts');
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+    let runs = 0;
+    const every = new Every(ROOM_MS, async () => void runs++, () => Date.now()); // wall clock: the test's mocked one, which its timers move
+    const settle = async (): Promise<void> => {
+      for (let i = 0; i < 5; i++) await Promise.resolve();
+    };
+    every.set(true);
+    t.mock.timers.tick(0);
+    await settle();
+    assert.equal(runs, 1, 'at once when shown');
+    t.mock.timers.tick(ROOM_MS - 1);
+    await settle();
+    assert.equal(runs, 1);
+    t.mock.timers.tick(1);
+    await settle();
+    assert.equal(runs, 2, 'again after 5 s');
+    // Out of sight: no timer at all; back within 5 s of the last: not before those 5 s are up.
+    every.set(false);
+    t.mock.timers.tick(ROOM_MS * 3);
+    await settle();
+    assert.equal(runs, 2, 'none while out of sight');
+    every.set(true);
+    t.mock.timers.tick(0);
+    await settle();
+    assert.equal(runs, 3, 'back in sight long after: at once');
+    every.set(false);
+    every.set(true);
+    t.mock.timers.tick(ROOM_MS - 1);
+    await settle();
+    assert.equal(runs, 3, 'back in sight soon after: not before 5 s');
+    t.mock.timers.tick(1);
+    await settle();
+    assert.equal(runs, 4);
+    every.set(false);
   });
 });
 
