@@ -101,8 +101,10 @@ Node 与 Chromium 的道在云端容器里跑，Firefox 在工作站（`regress:
 与回放里少选的三个步骤都没有载入。只改 `src/display/display.ts` 时集成一道选 9 个：开显示的 8 个与跑构建的 `pack-dist`。
 另一条是 agent 工具包的 `src/agent/toolkit.ts` → `src/agent/desktop.ts`，`Toolkit.desktop()` 第一次被调时才载入桌面工具，
 认 `.desktop()`、`desktop_look`/`desktop_input`/`desktop_manage`、Claude 的 `'computer'`、`runComputerCall(`。核对（11-27，同样临时记下、
-不入库）：单元一道全跑真载入的只有 `agent-desktop`（它也静态导入 `desktop.ts`）；集成一道在没有 `demo/apps` 的容器里桌面测试跳过，
-没核到。只改 `src/agent/desktop.ts` 时单元一道从 10 个减到 4 个、集成一道从 10 个减到 2 个（`agent-desktop` 与 `pack-dist`），浏览器步骤不变。
+不入库；11-28 带 `demo/apps` 复核）：单元一道全跑（1060 例）与集成一道静态够得着 `toolkit.ts` 的 10 个文件里，真载入的只有
+`agent-desktop`（单元 44 次、集成 66 次调用；它也静态导入 `desktop.ts`），规则少选的 `agent`、`agent-images`、`agent-remote`、`limits`、
+`lite`、`lite-mount`、`audit`、`hostcmd`、`mount-grants`、`snapshot` 都没载入。只改 `src/agent/desktop.ts` 时单元一道从 11 个减到 5 个、
+集成一道从 10 个减到 2 个（`agent-desktop` 与 `pack-dist`），浏览器步骤不变；回放 058932d..e577475：单元 14→12、集成 18→14，少选的同上。
 
 浏览器步骤另看页面加载的包（构建的 metafile 给出“源文件 → 进了哪些包”）：
 
