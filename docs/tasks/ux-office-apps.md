@@ -1,4 +1,4 @@
-# 任务书：桌面启动的程序跟随桌面语言；两个办公程序改名、换图标、去掉 Discord
+# 任务书：桌面启动的程序跟随桌面语言（含终端的名字与标题）；两个办公程序改名、换图标、去掉 Discord
 
 > 2026-11-28 写，交给接手的人独立完成（不连工作站），两条道互不依赖，可两人同时做。做完主会话在工作站重编 wasm、出新程序包、
 > 跑盒里的回归，把结论并进 [desktop.md](../desktop.md)、[toolchain-rust.md](../toolchain-rust.md) 与
@@ -21,6 +21,8 @@
    仍要看得到（随程序包附带的不动）。
 6. **分工**：程序源码的改动以补丁进仓库（照现有补丁的放法与配方的挂法），在云端按原生 Linux 编出来验证并截图；进盒子的 wasm 重编、
    新程序包、盒里的回归由主会话在工作站做。
+7. **终端也跟语言走**（同日追加，并进道一）：foot 的桌面条目 `Name=Terminal`、`Name[zh_CN]=终端`；命令名 foot 不动，foot 不重编。
+   窗口的初始标题是当前语言下的名字，优先用桌面条目规范的 `%c`；程序自己用转义序列改标题是终端的正常行为，不锁。
 
 许可事实（只引原文）：上游 `Cargo.toml` 写 `license = "MIT OR Apache-2.0"`；NOTICE 原文见 [gridcraft-explore.md](../gridcraft-explore.md)
 第 56–65 行（WordCraft 的 NOTICE 同样有那段商标声明，以它的原文为准）。
@@ -105,6 +107,42 @@ AGENTS.md；[desktop.md](../desktop.md) 的“语言”“环境”“桌面模�
 **会受影响的现有测试与文档**：`tests/unit/desktop.test.ts`（加用例）；`tests/e2e/steps/99-display-desktop.mjs`（加步骤，镜像里多一个启动器时注意
 第 295 行起 `icons.length` 一类的计数）；`99-display-wordcraft.mjs:34`、`99-display-gridcraft.mjs:54` 显式给 `env.LANG`，不受影响；
 `tests/integration/desktop.test.ts` 不改；docs/desktop.md 上表各行。
+
+### 道一续：终端的名字与标题（已定第 7 条）
+
+**现状**（已核对）：
+
+| 位置 | 现在 |
+| --- | --- |
+| `tools/toolchain/build-foot.sh:36-38`、`154` | 程序包里的 `foot.desktop` 是 foot 1.28 发布包里的原样（`Name=Foot`、`Exec=foot`）；`desktop.mjs:38-41` 只给它配 h5box 的图标 |
+| `src/display/desktop-entry.ts:104`、`186-191` | 启动器认 `%c`，在参数中间也换（`--title=%c` 可用） |
+| `src/display/apps.ts:524-525` | `%c` 换成的是不带语言的 `Name`（`unescape(k.get('Name'))`），与 `desktop-entry.ts:154` 注释说的“启动语言下的名字”不符 |
+| `src/display/desktop.ts:307-308` | 任务栏按钮写程序名（`apps({ lang })` 取的本地化名字），窗口标题只在没有登记的程序时用 |
+| foot 的参数 | `-T`/`--title=TITLE`：初始标题，默认 `foot`（接手时以盒里 `foot --help` 的输出为准） |
+
+**已定的设计（本任务书定）**
+
+- **`%c` 按这次启动的语言取名字**：`apps.ts:524` 改用 `localized(k, 'Name', locales(最终环境的 LANG))`（最终环境即 `{ ...ENV, ...显示的, ...env }`），
+  这样桌面带来的 `LANG`、调用方显式给的 `LANG` 都算数，`C.UTF-8` 时是不带语言的 `Name`。改的是 `apps.ts`，嵌入方与 agent 的 `launch()`
+  同样受益。
+- **foot 的条目改由 h5box 自己出**：新文件 `tools/toolchain/desktop/foot.desktop`（Apache-2.0，SPDX 注释同另两个条目），`Name=Terminal`、
+  `Name[zh_CN]=终端`、`Exec=foot --title=%c`，其余键照发布包的抄（`GenericName[zh_CN]`、
+  `Comment[zh_CN]` 可加）；`build-foot.sh` 不再把发布包的条目放进输出，`desktop.mjs` 的 foot 一段连条目一起放（注意它的主循环会给有
+  `.desktop` 的程序写 `app.svg`，foot 要用自己的 `foot.svg`）。`Terminal=true` 的程序仍是 `foot -- 命令`，不加标题（不在本条范围）。
+- **云端能整条验证**：`node tools/toolchain/desktop.mjs demo/apps` 把新条目放进解开的 v0.6.0 程序包，测试镜像就带上它；程序包正式换由主会话做。
+
+**测试与文档**
+
+| 文件 | 改什么 |
+| --- | --- |
+| `tests/unit/desktop.test.ts`（第 325 行起的 launch 用例旁） | 加：`Name[zh_CN]` 的条目以 `env: { LANG: 'zh_CN.UTF-8' }` 起，`%c` 是中文名；`C.UTF-8` 与不给时是 `Name` |
+| `tests/integration/desktop.test.ts:313-318` | foot 条目的断言：`name: 'Terminal'`、`exec` 新值；`apps({ lang: 'zh-CN' })` 时 `name: '终端'`；再加一条：`launch('foot.desktop', { env: { LANG: 'zh_CN.UTF-8' } })` 的窗口标题是“终端” |
+| `tests/e2e/steps/99-display-desktop.mjs:181`、`196`、`223`、`232`、`250`（zh-CN 下 `Foot`→“终端”，排序跟着变）、`302`、`326`（en 下 `Terminal`）、`308`（`windowOf(p, 'foot.desktop', 'foot')` 的标题参数改为新的标题） | 名字与标题 |
+| `tests/e2e/steps/92-display-foot.mjs:250`、`99-display-ime.mjs:347` | 不经条目起的 foot，标题仍是 `foot`：核对不变 |
+| `tests/unit/agent-desktop.test.ts:26`、`167` | 自造的条目，不变 |
+| `docs/desktop.md:23`（示例里的 `name: 'Foot'`）、`97`（`%c`：启动语言下的名字） | 文字 |
+| `tools/release/THIRD-PARTY.md.in:86`、`248`、`285`、`315`；`tools/release/README-src.md.in:79` | `foot.desktop` 改为 h5box 的条目、Apache-2.0；`tools/toolchain/desktop/` 一行去掉“`foot.desktop` 除外” |
+| `tools/toolchain/build-foot.sh:11`、`36-38`、`154`；`tools/toolchain/desktop.mjs` 文件头 | 注释与做法 |
 
 ---
 
@@ -196,14 +234,15 @@ AGENTS.md；[desktop.md](../desktop.md) 的“语言”“环境”“桌面模�
 
 ## 验收与交付
 
-- **lang**：`posixLocale()` 与单元测试；桌面启动带 `LANG` 的浏览器步骤；docs/desktop.md 改好并写明实测影响；`npm run regress` 全绿。
+- **lang**：`posixLocale()` 与单元测试；桌面启动带 `LANG` 的浏览器步骤；`%c` 按语言取名、foot 的新条目与上表的测试；docs/desktop.md
+  改好并写明实测影响；`npm run regress` 全绿；中、英桌面上双击终端的截图各一张（`H5BOX_DESKTOP_SHOTS`）。
 - **brand**：三个补丁、配方与脚本、两个图标与条目、发版模板与文档的文字；补丁在 `prepare` 下全部打上；原生构建、上游相关单元测试通过；
   截图与图标预览。盒里的步骤（`99-display-wordcraft.mjs`）此道改了预期但跑不了，回报写明。
 - **提交**：格式照 CLAUDE.md（中文 `type:简短说明`，下面每行 `- 描述`）；补丁、图标、文档分开提交；只推自己的分支，不合入 `main`。
 - **回报**：分支与提交；lang：映射表实测结果（Node、Chromium 各自）、`desktop.js` 前后字节、对已有程序的影响表；brand：上游
   grep 清单（改 / 不改 / 交回）、截图与预览的路径、`prepare` 与 `cargo test` 的结果、补丁行数；没做成的与拿不准的。
 - **留给主会话**：sc1 上重编两个 wasm 与预处理、新程序包、盒里的回归（`99-display-wordcraft`、`99-display-gridcraft`、`desktop`、`rootfs`）、
-  third-party-programs.md 的大小与摘要、`components.tsv` 的 cargo 行。
+  third-party-programs.md 的大小与摘要、`components.tsv` 的 cargo 行；程序包里换上 h5box 的 `foot.desktop`。
 
 ## 要定的（接手的人不定，回报里提）
 
