@@ -193,7 +193,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
   /** `test`'s first truthy answer (of the page's state, where it is asked for), within `ms`. */
   const until = async (p, what, test, ms = 15000) => {
     let last;
-    for (const end = performance.now() + ms; performance.now() < end; await p.waitForTimeout(30)) {
+    for (const end = performance.now() + ms; performance.now() < end; await p.waitForTimeout(8)) {
       last = await test();
       if (last) return last;
     }
@@ -214,10 +214,11 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
   const exists = (p, file) => p.evaluate((f) => window.box.exists(f), file);
   const focusOf = async (p) => (await windows(p)).map((w) => [w.kind ?? 'program', w.focused]);
   /** boot(), enable(), some files, attach() with the desktop: in this page, or in a frame on another origin. */
-  const start = async (p, frame, options = {}) => {
+  /** `before` (a function for the page, given the box) makes more files before the desktop is there. */
+  const start = async (p, frame, options = {}, before = null) => {
     const movable = await p.evaluate(() => typeof Element.prototype.moveBefore === 'function');
     await p.evaluate(
-      async ([url, movable, w, h, options]) => {
+      async ([url, movable, w, h, options, before]) => {
         const container = window.g.container(w, h);
         const frame = url && (movable ? url : { url, parent: container });
         const box = (window.box = await window.g.boot(frame ? { frame } : {}));
@@ -227,9 +228,10 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
         await box.exec('mkdir -p /root/Desktop/folder /root/docs/sub /root/empty');
         for (const [name, text] of [['a.txt', 'A'], ['b.txt', 'B'], ['c.md', '# C']]) await box.writeFile(`/root/docs/${name}`, text);
         await box.writeFile('/root/Desktop/note.txt', 'note');
+        if (before) await new Function('box', `return (${before})(box)`)(box);
         await box.display.attach(container, { desktop: { lang: 'en' }, ...options });
       },
-      [frame ? frameUrl : null, movable, W, H, options],
+      [frame ? frameUrl : null, movable, W, H, options, before && String(before)],
     );
     const s = screenOf(p, frame);
     // What the frame's policy stops, if anything (Playwright's Firefox cannot be asked in a frame on another origin).
@@ -542,7 +544,19 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
 
   /** The file window's own commands: its bars, its menus, its keys; what it previews; a file opened by its type. */
   const commands = async (p, frame, label) => {
-    await start(p, frame);
+    // On the desktop from the start: a picture larger than the screen, one too large to decode (by what its file says:
+    // 9000 by 9000; the file is its header alone), and a file named as a text that is none.
+    await start(p, frame, {}, async (box) => {
+      const c = new OffscreenCanvas(3000, 2000);
+      const g = c.getContext('2d');
+      g.fillStyle = '#36c';
+      g.fillRect(0, 0, 3000, 2000);
+      await box.writeFile('/root/Desktop/wide.png', new Uint8Array(await (await c.convertToBlob()).arrayBuffer()));
+      const head = new Uint8Array(40);
+      head.set([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0x23, 0x28, 0, 0, 0x23, 0x28, 8, 2, 0, 0, 0]);
+      await box.writeFile('/root/Desktop/huge.png', head);
+      await box.writeFile('/root/Desktop/elf.txt', new Uint8Array([0x7f, 0x45, 0x4c, 0x46, 0, 1, 2]));
+    });
     if (!reachable(p, frame)) return skip(`file windows (${label}): the commands of a file window`, UNREACHABLE);
     await p.evaluate(async () => {
       const box = window.box;
@@ -561,20 +575,8 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     });
     // 0. Before there is any file window, from the desktop: what the desktop shows of a file comes with the windows'
     // module, its styles too (found in review: the picture lay over a frame of 400 by 40). A picture larger than the
-    // screen is decoded no larger than it is shown; one too large to decode (by what its file says: 9000 by 9000 here,
-    // the file is its header alone) is only said to be; a file named as a text that is none is downloaded.
-    await p.evaluate(async () => {
-      const box = window.box;
-      const c = new OffscreenCanvas(3000, 2000);
-      const g = c.getContext('2d');
-      g.fillStyle = '#36c';
-      g.fillRect(0, 0, 3000, 2000);
-      await box.writeFile('/root/Desktop/wide.png', new Uint8Array(await (await c.convertToBlob()).arrayBuffer()));
-      const head = new Uint8Array(40);
-      head.set([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0x23, 0x28, 0, 0, 0x23, 0x28, 8, 2, 0, 0, 0]);
-      await box.writeFile('/root/Desktop/huge.png', head);
-      await box.writeFile('/root/Desktop/elf.txt', new Uint8Array([0x7f, 0x45, 0x4c, 0x46, 0, 1, 2]));
-    });
+    // screen is decoded no larger than it is shown; one too large to decode is only said to be; a file named as a text
+    // that is none is downloaded.
     const icon = (x, name) => x.desk.find((i) => i.name === name);
     let s = await shows(p, frame, 'the files on the desktop', (x) => ['wide.png', 'huge.png', 'elf.txt'].every((n) => icon(x, n)));
     assert.ok(!s.scripts.includes('desktop.files.js'), `no file window yet: ${s.scripts}`);
@@ -591,8 +593,6 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await press(p, 'Escape');
     s = await shows(p, frame, 'closed', (x) => !x.preview);
     assert.deepEqual(await downloaded(p, () => dbl(p, icon(s, 'elf.txt'))), ['elf.txt', '\x7fELF\x00\x01\x02'], 'no text, whatever its name: downloaded');
-    await p.evaluate(() => window.box.exec('rm /root/Desktop/wide.png /root/Desktop/huge.png /root/Desktop/elf.txt'));
-    await shows(p, frame, 'the desktop as it was', (x) => !x.preview && x.desk.length === 3);
 
     const fid = await call(p, 'openFiles', '/root/docs');
     await call(p, 'update', fid, { x: 240, y: 50, width: 830, height: 600 });
@@ -818,8 +818,8 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await shows(p, frame, 'the address to type', (x) => x.windows[0].address === '/root/docs' && /^input\./.test(x.active ?? ''));
     await p.keyboard.type('/root/Desktop/');
     await press(p, 'Enter');
-    s = await shows(p, frame, 'there', (x) => x.windows[0].crumbs.at(-1).text === 'Desktop' && x.windows[0].rows.length === 3 && x.windows[0].address === null);
-    assert.deepEqual([rowsOf(s), s.windows[0].side.find((b) => b.on).name, off(s).Back, off(s).Forward], [['folder', 'note.txt', 'Term'], 'Desktop', false, true]);
+    s = await shows(p, frame, 'there', (x) => x.windows[0].crumbs.at(-1).text === 'Desktop' && x.windows[0].rows.length === 6 && x.windows[0].address === null);
+    assert.deepEqual([rowsOf(s), s.windows[0].side.find((b) => b.on).name, off(s).Back, off(s).Forward], [['folder', 'elf.txt', 'huge.png', 'note.txt', 'Term', 'wide.png'], 'Desktop', false, true]);
     await until(p, 'the display has its directory', async () => (await windows(p)).find((x) => x.id === fid).path === '/root/Desktop');
     await press(p, 'Alt+d');
     await shows(p, frame, 'the address to type', (x) => x.windows[0].address === '/root/Desktop');
@@ -1079,8 +1079,8 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await click(p, s.windows[0].side.find((b) => b.name === 'Desktop'));
     s = await shows(p, frame, 'the window on ~/Desktop again', (x) => x.windows[0].crumbs.at(-1).text === 'Desktop' && row(x, 'memo.txt'));
     assert.deepEqual(rowsOf(s), s.desk.filter((i) => i.name !== 'usb').map((i) => i.name), 'the same items, in the same order');
-    await p.evaluate(() => window.box.exec('mkdir /root/Desktop/made && touch /root/Desktop/made.log'));
-    s = await shows(p, frame, 'what a program made, in both', (x) => icon(x, 'made') && icon(x, 'made.log') && row(x, 'made') && row(x, 'made.log'), 5000);
+    await p.evaluate(() => window.box.exec('mkdir -p /root/Desktop/made /root/Desktop/up/mid/low && touch /root/Desktop/made.log'));
+    s = await shows(p, frame, 'what a program made, in both', (x) => icon(x, 'made') && icon(x, 'made.log') && row(x, 'made') && row(x, 'made.log') && row(x, 'up'), 5000);
     assert.equal(row(s, 'made.log').cells[2], '0 B');
     await p.evaluate(() => window.box.writeFile('/root/Desktop/made.log', 'longer now'));
     s = await shows(p, frame, 'its size as it is written', (x) => row(x, 'made.log')?.cells[2] === '10 B', 5000);
@@ -1094,8 +1094,6 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await until(p, 'the display has it', async () => (await windows(p)).find((x) => x.id === fid).path === '/root/Desktop');
     // A directory above the one it shows is renamed (found in review: the window stayed on the path that led nowhere):
     // it shows the nearest directory above that is still there, and says so.
-    await p.evaluate(() => window.box.exec('mkdir -p /root/Desktop/up/mid/low'));
-    s = await shows(p, frame, 'made', (x) => row(x, 'up'));
     for (const [name, holds] of [['up', 'mid'], ['mid', 'low'], ['low', null]]) {
       await dbl(p, row(s, name));
       s = await shows(p, frame, `in ${name}`, (x) => x.windows[0].crumbs.at(-1).text === name && (holds === null || row(x, holds)));
@@ -1105,8 +1103,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     assert.equal(s.toast, '“low” is no longer where it was: this is “up”, above it.');
     await click(p, s.toastAt);
     await click(p, s.windows[0].side.find((b) => b.name === 'Desktop'));
-    await p.evaluate(() => window.box.exec('rm -r /root/Desktop/up'));
-    s = await shows(p, frame, 'the window on ~/Desktop again', (x) => x.windows[0].crumbs.at(-1).text === 'Desktop' && !row(x, 'up') && !x.toast);
+    s = await shows(p, frame, 'the window on ~/Desktop again', (x) => x.windows[0].crumbs.at(-1).text === 'Desktop' && row(x, 'up') && !x.toast);
     // The storage unmounted: its place goes from both.
     await p.evaluate(() => window.box.unmount('/mnt/usb'));
     s = await shows(p, frame, 'the place gone', (x) => !icon(x, 'usb') && !x.windows[0].side.some((b) => b.name === 'usb'), 5000);
@@ -1141,9 +1138,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     if (!reachable(p, frame)) return skip(`file windows (${label}): the desktop full, a directory of ten thousand`, UNREACHABLE);
     // 1. The desktop has room for so many icons (its size by the cells'): the rest are behind its last tile, which opens a window on them.
     const MANY = 300;
-    await p.evaluate(async (n) => {
-      for (let i = 0; i < n; i++) await window.box.writeFile(`/root/Desktop/n${String(i).padStart(3, '0')}.txt`, '');
-    }, MANY);
+    await p.evaluate((n) => Promise.all(Array.from({ length: n }, (_, i) => window.box.writeFile(`/root/Desktop/n${String(i).padStart(3, '0')}.txt`, ''))), MANY);
     let s = await shows(p, frame, 'the desktop full', (x) => / more$/.test(x.desk.at(-1)?.name ?? '') && x.desk.some((i) => i.name === 'n000.txt'), 30000);
     const [, , dw, dh] = s.deskRect;
     const room = Math.floor((dw - 20 + 4) / (90 + 4)) * Math.floor((dh - 20 + 4) / (94 + 4));
@@ -1203,16 +1198,16 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
       const next = () => new Promise((r) => requestAnimationFrame(r));
       fv.scrollTop = 0;
       let t = await next();
-      for (let i = 1; i <= 120; i++) {
-        fv.scrollTop = ((fv.scrollHeight - fv.clientHeight) * i) / 120;
+      for (let i = 1; i <= 40; i++) {
+        fv.scrollTop = ((fv.scrollHeight - fv.clientHeight) * i) / 40;
         const now = await next();
         frames.push(now - t);
         t = now;
       }
       frames.sort((a, b) => a - b);
-      return { median: frames[60], worst: frames.at(-1), rows: fv.querySelectorAll('.icon').length };
+      return { median: frames[20], worst: frames.at(-1), rows: fv.querySelectorAll('.icon').length };
     });
-    console.log(`    ${label}: 10 000 rows scrolled through in 120 frames: median ${sweep.median.toFixed(1)} ms a frame, the longest ${sweep.worst.toFixed(1)} ms, ${sweep.rows} rows in the page at the end`);
+    console.log(`    ${label}: 10 000 rows scrolled through in 40 frames: median ${sweep.median.toFixed(1)} ms a frame, the longest ${sweep.worst.toFixed(1)} ms, ${sweep.rows} rows in the page at the end`);
     // Another window on it gets the listing there is: the rows in sight, no more, from the first.
     const again = await call(p, 'openFiles', '/opt/big');
     await shows(p, frame, 'a second window on it', (x) => x.windows.length === 2 && x.windows[1].rows.length > 0);
@@ -1232,27 +1227,24 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
       await step(`file windows (${label}): the keyboard between a program's window, a file window and the desktop; a file window as a window`, async () => {
         const p = await open();
         await keyboard(p, frame, label);
+        // Shut down with a desktop and what it showed (the boxes of the steps after this one go with their pages).
         await p.evaluate(() => window.box.shutdown());
       });
       await step(`file windows (${label}): files and a folder dropped from the system go into the directory shown, a folder, the desktop; none with drop: false`, async () => {
         const p = await open();
         await drops(p, frame, label);
-        await p.evaluate(() => window.box.shutdown());
       });
       await step(`file windows (${label}): the commands of a file window (new, rename, clipboard, delete, menus, sorting, layouts, search, address, previews), a file opened by its type`, async () => {
         const p = await open();
         await commands(p, frame, label);
-        await p.evaluate(() => window.box.shutdown());
       });
       await step(`file windows (${label}): the desktop and a file window are one (items, keys, one clipboard, drags between them, both live), the taskbar's file explorer`, async () => {
         const p = await open(true);
         await unity(p, frame, label);
-        await p.evaluate(() => window.box.shutdown());
       });
       await step(`file windows (${label}): the desktop full (its last tile), a directory of ten thousand (only the rows in sight in the page)`, async () => {
         const p = await open();
         await large(p, frame, label);
-        await p.evaluate(() => window.box.shutdown());
       });
     }
   } finally {

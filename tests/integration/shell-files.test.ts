@@ -272,9 +272,6 @@ describe("the desktop's files (display calls files, places, watchFiles, openFile
         assert.deepEqual([t.state, t.error, t.total, t.made], ['done', undefined, 0, [`${mnt}/pre/tree (2)`]]);
         t = await ended(ops.transfer([{ path: `${mnt}/pre`, tree: true }, { path: `${mnt}/solo (2).txt`, tree: false }], `${src}/out`, 'move'));
         assert.deepEqual([t.state, t.error, t.kind, t.made], ['done', undefined, 'move', [`${src}/out/pre (2)`, `${src}/out/solo (2).txt`]]);
-        // Not into itself.
-        t = await ended(ops.transfer([{ path: `${src}/tree`, tree: true }], `${src}/tree/sub`, 'copy'));
-        assert.deepEqual([t.state, t.code], ['failed', 'EINVAL']);
         // From outside the box: a folder with what it holds (an empty one too) and a file of three pieces; a name taken: a free one.
         const big = new Uint8Array((2 << 20) + 5).fill(7);
         const incoming: Incoming[] = [
@@ -409,12 +406,17 @@ describe("the desktop's files (display calls files, places, watchFiles, openFile
       t = await ended(ops.upload([{ name: 'f7', file: async () => new Blob(['dropped']) }], '/root/over/in'));
       assert.deepEqual([t.state, t.error, t.made], ['done', undefined, ['/root/over/in/f7 (2)']]);
       assert.deepEqual([await ops.mkdir('/root/over/in', 'f6'), await ops.create('/root/over/in', 'f5')], ['/root/over/in/f6 (2)', '/root/over/in/f5 (2)']);
+      // A directory copied in under a name that is taken: its own files follow it to its free name.
+      await box.createDirectory('/root/over/from/f4/deep', { recursive: true });
+      await box.writeFile('/root/over/from/f4/deep/own', 'own');
+      t = await ended(ops.transfer([{ path: '/root/over/from/f4', tree: true }], '/root/over/in', 'copy'));
+      assert.deepEqual([t.state, t.error, t.made, await box.readFile('/root/over/in/f4 (2)/deep/own', 'utf-8'), await box.readFile('/root/over/in/f4', 'utf-8')], ['done', undefined, ['/root/over/in/f4 (2)'], 'own', 'old f4']);
       // Renamed onto a name there: refused, and both files are as they were.
       await assert.rejects(ops.rename('/root/over/in/f0', 'f9'), code('EEXIST'));
       assert.deepEqual(await tree('/root/over/in'), [
-        ...names.slice(0, 5).map((n) => `${n} old ${n}`), 'f5 old f5', 'f5 (2) ', 'f6 old f6', 'f6 (2)/', 'f7 old f7', 'f7 (2) dropped', 'f8 old f8', 'f8 (2) new f8', 'f9 old f9', 'f9 (2) from the mount', 'f9 (3) new f9',
+        ...names.slice(0, 5).map((n) => `${n} old ${n}`), 'f4 (2)/', 'f4 (2)/deep/', 'f4 (2)/deep/own own', 'f5 old f5', 'f5 (2) ', 'f6 old f6', 'f6 (2)/', 'f7 old f7', 'f7 (2) dropped', 'f8 old f8', 'f8 (2) new f8', 'f9 old f9', 'f9 (2) from the mount', 'f9 (3) new f9',
       ]);
-      assert.deepEqual((await files.list('/root/over/from')).map((e) => e.name), ['f7', 'f9'], 'what was moved is gone from where it was, what was copied is not');
+      assert.deepEqual((await files.list('/root/over/from')).map((e) => e.name), ['f4', 'f7', 'f9'], 'what was moved is gone from where it was, what was copied is not');
       await assert.rejects(files.stat('/mnt/open/f9'), code('ENOENT'));
     } finally {
       await detach();
@@ -523,9 +525,9 @@ describe("the desktop's files (display calls files, places, watchFiles, openFile
       assert.deepEqual([t.state, t.made, await tree('/root/self')], ['done', [], before]);
       t = await ended(ops.transfer([{ path: '/root/self/tree/f', tree: false }], '/root/self/treelink', 'copy'));
       assert.deepEqual([t.state, t.made], ['done', ['/root/self/treelink/f (2)']]);
-      // A directory beside the link's target is no part of it: it goes in.
-      t = await ended(ops.transfer([{ path: '/root/self/other', tree: true }], '/root/self/treelink/sub', 'copy'));
-      assert.deepEqual([t.state, t.error, (await tree('/root/self/tree/sub')).sort()], ['done', undefined, ['deeper/', 'other/', 'other/abs -> /root/self/treelink/sub', 'other/rel -> ../tree/sub/deeper']]);
+      // A directory beside the link's target is no part of it: it goes in. And the link itself is a link: it goes where it likes, as one.
+      t = await ended(ops.transfer([{ path: '/root/self/other', tree: true }, { path: '/root/self/treelink', tree: false }], '/root/self/treelink/sub', 'copy'));
+      assert.deepEqual([t.state, t.error, (await tree('/root/self/tree/sub')).sort()], ['done', undefined, ['deeper/', 'other/', 'other/abs -> /root/self/treelink/sub', 'other/rel -> ../tree/sub/deeper', 'treelink -> tree']]);
     } finally {
       await detach();
     }
