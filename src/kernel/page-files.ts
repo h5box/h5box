@@ -1,18 +1,20 @@
-// An application package's page's files (window.h5box.files, docs/app-packages.md 第 5 步): what the screen asks for a
-// package's web window (display op `files`, display/webwin.ts), once the display said the window is a package's
-// (Display.packageOf()). The page has what a program of the box's root has, its changes are the kernel's own (pid 0 in
-// the audit record, docs/audit.md) and count towards the box's limits as any; a mount whose changes need a grant
-// (docs/local-dir.md) it reads but does not change (EROFS): it acts with pageCred(), which holds no grant, so the VFS
-// refuses there what it refuses a process without one, however the path leads there.
-// Nothing is held between calls: a large file is read and written in pieces of at most CHUNK bytes, each call opening
-// it again, so that a page that goes away leaves nothing open.
+// A page's files: what the screen asks for the desktop's own views (display op `files`: the desktop and the file
+// windows, docs/desktop.md 文件窗口) and for a package's web window (display op `packageFiles`: window.h5box.files,
+// docs/app-packages.md 第 5 步), once the display said a desktop is shown, or the window is a package's. The page has what
+// a program of the box's root has, its changes are the kernel's own (pid 0 in the audit record, docs/audit.md) and
+// count towards the box's limits as any; a mount whose changes need a grant (docs/local-dir.md) it reads but does not
+// change (EROFS): it acts with pageCred(), which holds no grant, so the VFS refuses there what it refuses a process
+// without one, however the path leads there.
+// Nothing is held between calls: a large file is read and written in pieces of at most CHUNK bytes, copied in pieces of
+// at most PIECE_MAX, a large directory listed LIST_MAX entries a call; each call opens what it needs again, so that a
+// page that goes away leaves nothing open.
 
 import * as A from '../shared/abi.ts';
 import { FILE_CHUNK } from '../shared/app-api.ts';
 import { E, KError, Restart, restarting } from '../shared/errno.ts';
 import type { KStat } from '../shared/kcalls.ts';
 import { storageWorkOf } from './fs/extfs.ts';
-import type { File } from './fs/file.ts';
+import { pathToString, type File, type Path } from './fs/file.ts';
 import type { Vfs } from './fs/vfs.ts';
 import type { Kernel } from './kernel.ts';
 import { pageCred, type FsContext } from './task.ts';
@@ -20,8 +22,10 @@ import { pageCred, type FsContext } from './task.ts';
 const CHUNK = FILE_CHUNK;
 /** The longest path taken (PATH_MAX). */
 const PATH_MAX = 4096;
-/** The most entries list() gives. */
+/** The most entries one list() gives: the rest of a directory is asked for after the last name given. */
 const LIST_MAX = 10_000;
+/** The most bytes one piece of a copy in pieces has. */
+const PIECE_MAX = 64 << 20;
 
 /** A file as the page sees it (list(), stat()). */
 export interface PageFileEntry {
@@ -105,25 +109,41 @@ export class PageFiles {
         await this.write(pathArg('path', args[0]), data, append ? 'append' : exclusive ? 'new' : 'replace');
         return undefined;
       }
-      case 'list':
-        return this.list(pathArg('path', args[0]));
+      case 'list': {
+        const o = options(args[1]);
+        if (o.after !== undefined && typeof o.after !== 'string') throw new KError(E.INVAL, 'after: not a name');
+        return this.list(pathArg('path', args[0]), o.after, o.limit === undefined ? LIST_MAX : count('limit', o.limit, LIST_MAX));
+      }
       case 'stat':
         return this.entry(pathArg('path', args[0]), true);
       case 'mkdir':
         await this.mkdir(pathArg('path', args[0]), flag(options(args[1]), 'recursive'));
         return undefined;
       case 'rename':
-        await this.rename(pathArg('from', args[0]), pathArg('to', args[1]));
+        await this.rename(pathArg('from', args[0]), pathArg('to', args[1]), flag(options(args[2]), 'exclusive'));
         return undefined;
       case 'remove':
         await this.remove(pathArg('path', args[0]), flag(options(args[1]), 'recursive'));
         return undefined;
-      case 'copy':
-        await this.copy(pathArg('from', args[0]), pathArg('to', args[1]), flag(options(args[2]), 'recursive'));
+      case 'copy': {
+        const o = options(args[2]);
+        const [from, to, recursive] = [pathArg('from', args[0]), pathArg('to', args[1]), flag(o, 'recursive')];
+        if (o.length !== undefined) return await this.copyPiece(from, to, count('offset', o.offset, Number.MAX_SAFE_INTEGER), count('length', o.length, PIECE_MAX));
+        await this.copy(from, to, recursive);
         return undefined;
+      }
+      case 'real':
+        return pathToString(this.resolved(pathArg('path', args[0])));
+      case 'writable':
+        return !this.vfs.readOnlyAt(this.resolved(pathArg('path', args[0])), this.cred, null);
       default:
         throw new KError(E.INVAL, `no files call ${String(op)}`);
     }
+  }
+
+  /** Where `path` leads, every symbolic link on the way followed (the last name's too). */
+  private resolved(path: string): Path {
+    return this.vfs.walk(this.ctx, this.vfs.root, path, true, null).path;
   }
 
   private lstat(path: string, follow = false): KStat {
@@ -154,18 +174,25 @@ export class PageFiles {
     return e;
   }
 
-  list(path: string): PageFileEntry[] {
+  /**
+   * The entries of directory `path` by name (as code units order them): at most `limit`, those after the name `after`
+   * where one is given. One call gives LIST_MAX at most: what has as many may have more, which the next call gives
+   * after the last name of this one (a name that comes meanwhile is in one call or in none, never in two).
+   */
+  list(path: string, after?: string, limit = LIST_MAX): PageFileEntry[] {
     const inode = this.vfs.resolveInode(this.ctx, this.vfs.root, path, true, null);
     if (!inode.isDir) throw new KError(E.NOTDIR, `${path} is not a directory`);
     const dir = path === '/' ? '' : path;
+    const names: string[] = [];
+    for (const { name } of inode.readdir(null)) if (name !== '.' && name !== '..' && (after === undefined || name > after)) names.push(name);
+    names.sort();
     const out: PageFileEntry[] = [];
     // Entries the storage is to be asked about first (external storage: a Restart each, shared/errno.ts): asked
     // together, and the directory listed again once all have answered (left out instead, they would be missing from
     // the listing; thrown one at a time, a directory of many such would be listed once for each).
     const asked: Promise<unknown>[] = [];
-    for (const { name } of inode.readdir(null)) {
-      if (name === '.' || name === '..') continue;
-      if (out.length + asked.length >= LIST_MAX) break;
+    for (const name of names) {
+      if (out.length + asked.length >= limit) break;
       try {
         out.push(this.entry(`${dir}/${name}`, false, name));
       } catch (err) {
@@ -238,9 +265,10 @@ export class PageFiles {
     }
   }
 
-  async rename(from: string, to: string): Promise<void> {
+  /** As rename(2): what `to` names is replaced, unless `exclusive` (EEXIST where anything is there, as RENAME_NOREPLACE). */
+  async rename(from: string, to: string, exclusive = false): Promise<void> {
     const vfs = this.vfs;
-    await storageWorkOf(() => vfs.rename(this.ctx, this.cred, vfs.root, from, vfs.root, to, 0, null));
+    await storageWorkOf(() => vfs.rename(this.ctx, this.cred, vfs.root, from, vfs.root, to, exclusive ? A.RENAME_NOREPLACE : 0, null));
   }
 
   /**
@@ -292,6 +320,46 @@ export class PageFiles {
       if (!(err instanceof KError) || err.errno !== E.NOENT) throw err;
     }
     await this.copyOne(from, to);
+  }
+
+  /**
+   * One piece of a copy made in pieces (a large file's: each call is short, and whoever copies can stop between two):
+   * the bytes of file `from` from `offset`, at most `length`. At 0 `to` is made (EEXIST where anything is there), with
+   * the file's permission bits; a symbolic link is copied whole there, as one. After 0 they are added to `to`, which
+   * must be the copy so far: a regular file of `offset` bytes (EINVAL otherwise). Returns the size of `from` (0 for a
+   * link): the copy is whole once offset + length reaches it. A directory is EISDIR.
+   */
+  async copyPiece(from: string, to: string, offset: number, length: number): Promise<number> {
+    const st = this.lstat(from);
+    const type = typeOf(st.mode);
+    if (type === 'directory') throw new KError(E.ISDIR, `${from} is a directory`);
+    if (type !== 'file') {
+      if (offset) throw new KError(E.INVAL, `${from} is not a regular file`);
+      await this.copy(from, to, false);
+      return 0;
+    }
+    if (offset) {
+      this.regular(to);
+      if (this.lstat(to, true).size !== offset) throw new KError(E.INVAL, `${to} is not the first ${offset} bytes of a copy`);
+    }
+    const src = await this.open(from, A.O_RDONLY);
+    try {
+      const dst = await this.open(to, A.O_WRONLY | (offset ? A.O_APPEND : A.O_CREAT | A.O_EXCL), st.mode & 0o7777);
+      try {
+        for (let at = offset; at < offset + length; ) {
+          const data = await step(() => src.preadAsync(Math.min(CHUNK, offset + length - at), at));
+          if (data.byteLength === 0) break;
+          for (let put = 0; put < data.byteLength; ) put += await dst.write(null, data.subarray(put));
+          if (dst.audit) dst.audit.bytes += data.byteLength;
+          at += data.byteLength;
+        }
+      } finally {
+        await this.close(dst);
+      }
+    } finally {
+      src.unref();
+    }
+    return st.size;
   }
 
   /** Each step on its own (step()): what an earlier one made stays made when a later one is run again. */

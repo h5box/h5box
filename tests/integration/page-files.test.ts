@@ -1,8 +1,10 @@
-// window.h5box.files of a package's page (docs/app-packages.md 第 5 步), the kernel's side (kernel/page-files.ts), in a
-// real box under Node: each operation and its errors (errno), as the screen passes the page's arguments on; large
-// files in pieces; a mount whose changes need a grant read but not changed (EROFS), with nothing removed of a tree
-// that has one below it; the changes in the audit record as the kernel's own (pid 0); and the display's call `files`
-// without a display or for a window that is no package's.
+// A page's files (window.h5box.files of a package's page, docs/app-packages.md 第 5 步; the desktop's own views,
+// docs/desktop.md 文件窗口), the kernel's side (kernel/page-files.ts), in a real box under Node: each operation and its
+// errors (errno), as the screen passes the page's arguments on; large files in pieces; what the desktop's views ask
+// for besides (a directory listed by name, a call at a time; a rename that replaces nothing; a copy in pieces; where a
+// path really is, and whether what is there can be changed); a mount whose changes need a grant read but not changed
+// (EROFS), with nothing removed of a tree that has one below it; the changes in the audit record as the kernel's own
+// (pid 0); and the display's call `files` without a display or for a window that is no package's.
 
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -129,6 +131,100 @@ describe("a package's page's files (kernel/page-files.ts, Node)", () => {
     await assert.rejects(call('stat', '/root/t/a/b/dst'), code('ENOENT'));
     await call('remove', '/root/t/src/l');
     assert.equal(await box.readFile('/root/t/src/one', 'utf-8'), '1', 'the link, not what it points to');
+  });
+
+  it('list by name, a call at a time: the entries after a name, at most as many as asked for; each entry in one call', async () => {
+    await call('mkdir', '/root/t/many');
+    // Made in another order than their names', with names that numbers and code units order differently.
+    const made = ['b', 'a10', 'Z', 'a9', 'c', 'a', '中', 'a b', '.hidden'];
+    for (const n of made) await call('write', `/root/t/many/${n}`, enc.encode(n));
+    await call('mkdir', '/root/t/many/dir');
+    const all = [...made, 'dir'].sort();
+    const names = async (o?: unknown): Promise<string[]> => ((await call('list', '/root/t/many', o)) as PageFileEntry[]).map((e) => e.name);
+    assert.deepEqual(await names(), all, 'in the order of their code units');
+    assert.deepEqual(await names({ limit: 3 }), all.slice(0, 3));
+    assert.deepEqual(await names({ after: all[2], limit: 4 }), all.slice(3, 7));
+    assert.deepEqual(await names({ after: 'a1' }), all.filter((n) => n > 'a1'), 'a name that is not there: those after where it would be');
+    assert.deepEqual(await names({ after: all.at(-1) }), []);
+    // A call after another, each after the last name of the one before: every entry once, also one removed or made meanwhile.
+    const seen: string[] = [];
+    for (let after: string | undefined; ; ) {
+      const page = await names({ after, limit: 4 });
+      seen.push(...page);
+      if (seen.length === 4) {
+        await call('remove', '/root/t/many/a');
+        await call('write', '/root/t/many/zz', enc.encode('zz'));
+      }
+      if (page.length < 4) break;
+      after = page.at(-1);
+    }
+    assert.deepEqual(seen, [...all, 'zz'].sort(), 'the one that went was given before it went; the one that came is after the last name given');
+    await assert.rejects(call('list', '/root/t/many', { after: 1 }), code('EINVAL'));
+    await assert.rejects(call('list', '/root/t/many', { limit: 10_001 }), code('EINVAL'));
+    await assert.rejects(call('list', '/root/t/many', { limit: -1 }), code('EINVAL'));
+    await call('remove', '/root/t/many', { recursive: true });
+  });
+
+  it('rename with exclusive replaces nothing: EEXIST where anything is there (a file, a directory, a dangling link)', async () => {
+    await call('mkdir', '/root/t/x/dir', { recursive: true });
+    await call('write', '/root/t/x/one', enc.encode('one'));
+    await call('write', '/root/t/x/two', enc.encode('two'));
+    await box.symlink('nowhere', '/root/t/x/dangling');
+    for (const to of ['two', 'dir', 'dangling']) await assert.rejects(call('rename', '/root/t/x/one', `/root/t/x/${to}`, { exclusive: true }), code('EEXIST'), to);
+    assert.deepEqual([await box.readFile('/root/t/x/one', 'utf-8'), await box.readFile('/root/t/x/two', 'utf-8')], ['one', 'two']);
+    await call('rename', '/root/t/x/one', '/root/t/x/three', { exclusive: true });
+    assert.equal(await box.readFile('/root/t/x/three', 'utf-8'), 'one');
+    // Without it, as rename(2): the file there is replaced.
+    await call('rename', '/root/t/x/three', '/root/t/x/two');
+    assert.equal(await box.readFile('/root/t/x/two', 'utf-8'), 'one');
+    await assert.rejects(call('rename', '/root/t/x/two', '/root/t/x/dir', { exclusive: 1 }), code('EINVAL'));
+    await call('remove', '/root/t/x', { recursive: true });
+  });
+
+  it('copy in pieces: the first makes the file new, with its permission bits; the rest are added; the size of the source each time', async () => {
+    await call('mkdir', '/root/t/p');
+    const bytes = new Uint8Array(2 * FILE_CHUNK + 5).map((_, i) => (i * 7) % 251);
+    await box.writeFile('/root/t/p/src', bytes);
+    await box.chmod('/root/t/p/src', 0o750);
+    const piece = FILE_CHUNK + 100;
+    assert.equal(await call('copy', '/root/t/p/src', '/root/t/p/dst', { length: piece }), bytes.byteLength);
+    assert.equal(((await call('stat', '/root/t/p/dst')) as PageFileEntry).size, piece, 'a piece is a piece, larger than one read too');
+    assert.equal(((await call('stat', '/root/t/p/dst')) as PageFileEntry).mode, 0o750);
+    // Not the copy so far: refused, nothing added.
+    await assert.rejects(call('copy', '/root/t/p/src', '/root/t/p/dst', { offset: piece - 1, length: piece }), code('EINVAL'));
+    await assert.rejects(call('copy', '/root/t/p/src', '/root/t/p/none', { offset: piece, length: piece }), code('ENOENT'));
+    assert.equal(await call('copy', '/root/t/p/src', '/root/t/p/dst', { offset: piece, length: piece }), bytes.byteLength);
+    assert.deepEqual(new Uint8Array(await box.readFile('/root/t/p/dst')), bytes);
+    // Past the end: nothing more.
+    await call('copy', '/root/t/p/src', '/root/t/p/dst', { offset: bytes.byteLength, length: piece });
+    assert.equal(((await call('stat', '/root/t/p/dst')) as PageFileEntry).size, bytes.byteLength);
+    // The first piece never over what is there; a link whole, as one; a directory not at all.
+    await assert.rejects(call('copy', '/root/t/p/src', '/root/t/p/dst', { length: piece }), code('EEXIST'));
+    await box.symlink('src', '/root/t/p/link');
+    assert.equal(await call('copy', '/root/t/p/link', '/root/t/p/link2', { length: piece }), 0);
+    assert.equal(((await call('list', '/root/t/p')) as PageFileEntry[]).find((e) => e.name === 'link2')?.target, 'src');
+    await assert.rejects(call('copy', '/root/t/p/link', '/root/t/p/link3', { offset: 1, length: piece }), code('EINVAL'));
+    await assert.rejects(call('copy', '/root/t/p', '/root/t/p2', { length: piece }), code('EISDIR'));
+    await assert.rejects(call('copy', '/root/t/p/src', '/root/t/p/big', { length: (64 << 20) + 1 }), code('EINVAL'));
+    await call('remove', '/root/t/p', { recursive: true });
+  });
+
+  it('real: where a path leads, its links followed; writable: whether what is in a directory can be changed', async () => {
+    await call('mkdir', '/root/t/r/tree/sub', { recursive: true });
+    await box.symlink('tree', '/root/t/r/treelink');
+    await box.symlink('/root/t/r/treelink/sub', '/root/t/r/deep');
+    assert.equal(await call('real', '/root/t/r/treelink/sub'), '/root/t/r/tree/sub');
+    assert.equal(await call('real', '/root/t/r/deep/../sub/.'), '/root/t/r/tree/sub');
+    assert.equal(await call('real', '/'), '/');
+    await assert.rejects(call('real', '/root/t/r/none'), code('ENOENT'));
+    await assert.rejects(call('real', 'relative'), code('EINVAL'));
+    assert.equal(await call('writable', '/root/t/r/deep'), true);
+    // A mount whose changes need a grant, which the page has not: nothing in it can be changed, however the path leads there.
+    assert.equal(await call('writable', '/root/t/mnt/granted'), false);
+    await box.symlink('/root/t/mnt/granted', '/root/t/r/into');
+    assert.equal(await call('writable', '/root/t/r/into'), false);
+    assert.equal(await call('real', '/root/t/r/into'), '/root/t/mnt/granted');
+    await call('remove', '/root/t/r', { recursive: true });
   });
 
   it("each failure with its errno: what is not there, what is in the way, what is not a directory, the page's bad arguments", async () => {
@@ -278,7 +374,7 @@ describe("a package's page's files (kernel/page-files.ts, Node)", () => {
   // ago) throws a Restart, and the call runs again (restarting(), as the kernel's service runs each call): a call of
   // many steps must not do a step twice, nor fail on what its own earlier steps did. injectRestarts makes every check
   // of every call throw once first; the same work must then leave the same files.
-  it('a Restart in the middle of a call does nothing twice (a directory not read yet; every check, injected): write, append, exclusive, mkdir, copy both ways, rename, remove', async () => {
+  it('a Restart in the middle of a call does nothing twice (a directory not read yet; every check, injected): write, append, exclusive, mkdir, copy both ways (whole and in pieces), rename, remove', async () => {
     const run = async (inject: boolean): Promise<string[]> => {
       const dir = mkdtempSync(join(tmpdir(), 'h5box-pagefiles-restart-'));
       writeFileSync(join(dir, 'on-disk'), 'disk');
@@ -301,6 +397,11 @@ describe("a package's page's files (kernel/page-files.ts, Node)", () => {
         await go('copy', `${at}/a`, `${at}/a2`, { recursive: true });
         await go('rename', `${at}/a2/new`, `${at}/renamed`);
         await go('remove', `${at}/a2`, { recursive: true });
+        // In pieces, out of it and into it: 'pre/x/q' is 7 bytes.
+        for (const [from, to] of [[`${at}/pre/x/q`, `/root/t/piece-${inject}`], [`/root/t/piece-${inject}`, `${at}/piece`]]) {
+          for (let offset = 0, size = 1; offset < size; offset += 3) size = (await go('copy', from, to, { offset, length: 3 })) as number;
+        }
+        await go('rename', `${at}/piece`, `${at}/piece-renamed`, { exclusive: true });
       } finally {
         injectRestarts.on = false;
       }
@@ -320,7 +421,7 @@ describe("a package's page's files (kernel/page-files.ts, Node)", () => {
     await call('write', '/root/t/restart-src/top', enc.encode('top'));
     const plain = await run(false);
     assert.deepEqual(await run(true), plain);
-    assert.ok(plain.includes('a/new one two') && plain.includes('in/sub/f4 f4') && plain.includes('renamed one two'), plain.join('\n'));
+    assert.ok(plain.includes('a/new one two') && plain.includes('in/sub/f4 f4') && plain.includes('renamed one two') && plain.includes('piece-renamed pre/x/q'), plain.join('\n'));
   });
 
   // An entry of a directory of the user's disk whose attributes the storage is to be asked for first throws a Restart
