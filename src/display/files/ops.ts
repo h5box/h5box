@@ -6,7 +6,7 @@
 // becomes "name (2)". Whether a name is taken is the box's to say, as the thing is made (a file made new, a rename that
 // replaces nothing: EEXIST), not a listing's, which may be cut short or out of date.
 
-import { CHUNK, codeOf, dirOf, join, nameOf, within, type FileEntry, type Files } from './client.ts';
+import { CHUNK, codeOf, dirOf, join, nameOf, within, type FileEntry, type Files, type Stamp } from './client.ts';
 import { badName, freeName } from './open.ts';
 
 /** A file or directory an operation takes: `tree`, a directory itself (not a link to one), taken with all it holds. */
@@ -211,38 +211,67 @@ export class Ops {
   /**
    * Makes what `steps` say, in order, in directory `dest`: those of `dest` itself by free names (`taken`: its names as
    * far as known), the others in the directories their steps made. `file` makes a step's file at a path (EEXIST where
-   * the name is taken). `whole` hears of each step of `dest` itself once all that came with it is made (a directory
-   * with all it holds).
+   * the name is taken), and says what it copied (Stamp). `whole` hears of each step of `dest` itself once all that came
+   * with it is made (a directory with all it holds): the steps from `first` to `last`, with what `file` said of each.
    */
-  private async carry(t: Task, check: () => void, dest: string, taken: Set<string>, steps: Step[], file: (step: Step, to: string) => Promise<void>, whole?: (top: Step) => Promise<void>): Promise<void> {
+  private async carry(t: Task, check: () => void, dest: string, taken: Set<string>, steps: Step[], file: (step: Step, to: string) => Promise<Stamp | void>, whole?: (first: number, last: number, stamps: (Stamp | void)[]) => Promise<void>): Promise<void> {
     t.total = steps.length;
     this.tell(t);
     const made: string[] = [];
-    let top = steps[0];
+    const stamps: (Stamp | void)[] = [];
+    let first = 0;
     for (const [i, step] of steps.entries()) {
       check();
       t.current = step.name;
       t.part = 0;
       this.tell(t);
-      const make = (to: string): Promise<void> => (step.dir ? this.files.mkdir(to) : file(step, to));
+      const make = async (to: string): Promise<void> => {
+        if (step.dir) await this.files.mkdir(to);
+        else stamps[i] = await file(step, to);
+      };
       if (step.up < 0) {
-        top = step;
+        first = i;
         t.made.push((made[i] = await this.fresh(dest, step.name, step.dir, taken, make)));
       } else await make((made[i] = join(made[step.up], step.name)));
       t.done++;
       t.part = 0;
       if ((steps[i + 1]?.up ?? -1) < 0) {
-        await whole?.(top);
+        await whole?.(first, i, stamps);
         t.finished++;
       }
     }
   }
 
   /**
+   * Removes where they were the things `steps` from `first` to `last` copied, deepest first: each file only as it was
+   * copied (`stamps`), each directory only once it is empty. Not the tree as it is by then: what came into it while it
+   * was copied, or changed after, was never copied, and would be lost. What stays fails the task, by name.
+   */
+  private async clear(steps: Step[], stamps: (Stamp | void)[], first: number, last: number): Promise<void> {
+    const left: string[] = [];
+    let code = '';
+    for (let i = last; i >= first; i--) {
+      const { from, dir } = steps[i];
+      try {
+        await this.files.remove(from!, dir ? { type: 'directory', size: 0, mtimeMs: 0 } : (stamps[i] as Stamp));
+      } catch (err) {
+        code ||= codeOf(err);
+        if (!dir) left.push(from!);
+        else {
+          // A directory stays for what is in it: what stayed is said already, what came meanwhile is said here.
+          const came = (await this.files.list(from!).catch(() => [])).map((e) => join(from!, e.name)).filter((p) => !left.some((l) => within(l, p)));
+          left.push(...(came.length || left.some((l) => within(l, from!)) ? came : [from!]));
+        }
+      }
+    }
+    if (left.length) throw failure(code, `left where it was, not moved: ${left.slice(0, 3).join(', ')}${left.length > 3 ? ` and ${left.length - 3} more` : ''}`);
+  }
+
+  /**
    * Copies or moves `sources` into directory `dest`, each under its name, or a free one where that is taken (a copy
    * beside itself: "a (2).txt"). A move within one file system is a rename, which replaces nothing; across two, a copy
    * and then the removal of what was copied: of each source once all of it is copied, and of none that is not (a
-   * failure or a stop leaves it whole where it was). Where nothing can be removed (a read-only file system, a mount that
+   * failure or a stop leaves it whole where it was); only what was copied, as it was (clear()). Where nothing can be removed (a read-only file system, a mount that
    * needs a grant), that is found out before anything is copied: the source is copied and left (Task.kept). A directory
    * does not go into itself (EINVAL). `gone` hears of each source the task is done with, by path.
    */
@@ -276,9 +305,10 @@ export class Ops {
         }
         await this.plan(s.path, s.tree, -1, steps, check);
       }
-      await this.carry(t, check, dest, taken, steps, (step, to) => this.copyFile(step.from!, to, t, check), async (top) => {
-        if (how === 'move' && !t.kept.includes(top.from!)) await this.files.remove(top.from!);
-        gone?.(top.from!);
+      await this.carry(t, check, dest, taken, steps, (step, to) => this.copyFile(step.from!, to, t, check), async (first, last, stamps) => {
+        const from = steps[first].from!;
+        if (how === 'move' && !t.kept.includes(from)) await this.clear(steps, stamps, first, last);
+        gone?.(from);
       });
     });
   }
@@ -309,19 +339,22 @@ export class Ops {
    * at a time: the task says how far it is, and is stopped between two. Stopped or failed after the first, what was
    * made of it goes: half a file is no file.
    */
-  private async copyFile(from: string, to: string, t: Task, check: () => void): Promise<void> {
-    let size = await this.files.copy(from, to, 0, this.piece);
+  private async copyFile(from: string, to: string, t: Task, check: () => void): Promise<Stamp> {
+    // What it was as the copy began: what it is when it is removed, if it is (a move), or it changed meanwhile.
+    const began = await this.files.copy(from, to, 0, this.piece);
+    let size = began.size;
     try {
       for (let at = this.piece; at < size; at += this.piece) {
         t.part = at / size;
         this.tell(t);
         check();
-        size = await this.files.copy(from, to, at, this.piece);
+        size = (await this.files.copy(from, to, at, this.piece)).size;
       }
     } catch (err) {
       await this.files.remove(to).catch(() => {});
       throw err;
     }
+    return began;
   }
 
   /** Removes `paths`, directories with all they hold. */

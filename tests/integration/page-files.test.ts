@@ -189,13 +189,13 @@ describe("a package's page's files (kernel/page-files.ts, Node)", () => {
     await box.writeFile('/root/t/p/src', bytes);
     await box.chmod('/root/t/p/src', 0o750);
     const piece = FILE_CHUNK + 100;
-    assert.equal(await call('copy', '/root/t/p/src', '/root/t/p/dst', { length: piece }), bytes.byteLength);
+    assert.equal(((await call('copy', '/root/t/p/src', '/root/t/p/dst', { length: piece })) as { size: number }).size, bytes.byteLength);
     assert.equal(((await call('stat', '/root/t/p/dst')) as PageFileEntry).size, piece, 'a piece is a piece, larger than one read too');
     assert.equal(((await call('stat', '/root/t/p/dst')) as PageFileEntry).mode, 0o750);
     // Not the copy so far: refused, nothing added.
     await assert.rejects(call('copy', '/root/t/p/src', '/root/t/p/dst', { offset: piece - 1, length: piece }), code('EINVAL'));
     await assert.rejects(call('copy', '/root/t/p/src', '/root/t/p/none', { offset: piece, length: piece }), code('ENOENT'));
-    assert.equal(await call('copy', '/root/t/p/src', '/root/t/p/dst', { offset: piece, length: piece }), bytes.byteLength);
+    assert.equal(((await call('copy', '/root/t/p/src', '/root/t/p/dst', { offset: piece, length: piece })) as { size: number }).size, bytes.byteLength);
     assert.deepEqual(new Uint8Array(await box.readFile('/root/t/p/dst')), bytes);
     // Past the end: nothing more.
     await call('copy', '/root/t/p/src', '/root/t/p/dst', { offset: bytes.byteLength, length: piece });
@@ -203,7 +203,7 @@ describe("a package's page's files (kernel/page-files.ts, Node)", () => {
     // The first piece never over what is there; a link whole, as one; a directory not at all.
     await assert.rejects(call('copy', '/root/t/p/src', '/root/t/p/dst', { length: piece }), code('EEXIST'));
     await box.symlink('src', '/root/t/p/link');
-    assert.equal(await call('copy', '/root/t/p/link', '/root/t/p/link2', { length: piece }), 0);
+    assert.equal(((await call('copy', '/root/t/p/link', '/root/t/p/link2', { length: piece })) as { type: string }).type, 'symlink');
     assert.equal(((await call('list', '/root/t/p')) as PageFileEntry[]).find((e) => e.name === 'link2')?.target, 'src');
     await assert.rejects(call('copy', '/root/t/p/link', '/root/t/p/link3', { offset: 1, length: piece }), code('EINVAL'));
     await assert.rejects(call('copy', '/root/t/p', '/root/t/p2', { length: piece }), code('EISDIR'));
@@ -402,7 +402,7 @@ describe("a package's page's files (kernel/page-files.ts, Node)", () => {
         await go('remove', `${at}/a2`, { recursive: true });
         // In pieces, out of it and into it: 'pre/x/q' is 7 bytes.
         for (const [from, to] of [[`${at}/pre/x/q`, `/root/t/piece-${inject}`], [`/root/t/piece-${inject}`, `${at}/piece`]]) {
-          for (let offset = 0, size = 1; offset < size; offset += 3) size = (await go('copy', from, to, { offset, length: 3 })) as number;
+          for (let offset = 0, size = 1; offset < size; offset += 3) size = ((await go('copy', from, to, { offset, length: 3 })) as { size: number }).size;
         }
         await go('rename', `${at}/piece`, `${at}/piece-renamed`, { exclusive: true });
       } finally {

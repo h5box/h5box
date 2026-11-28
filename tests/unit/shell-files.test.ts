@@ -127,11 +127,19 @@ function memFiles(tree: Record<string, string | null | { link: string }> = {}, p
       }
       log.push(`rename ${from} ${to}`);
     },
-    async remove(path) {
+    async remove(path, expect) {
       hit('remove');
       path = at(path);
-      need(path);
+      const n = need(path);
       change(path);
+      if (expect) {
+        const e = entry(path);
+        if (e.type !== expect.type || (n !== null && (e.size !== expect.size || e.mtimeMs !== expect.mtimeMs))) throw failure('ESTALE', path);
+        if (n === null && [...nodes.keys()].some((p) => p !== path && within(p, path))) throw failure('ENOTEMPTY', path);
+        nodes.delete(path);
+        log.push(`remove ${path}`);
+        return;
+      }
       for (const p of [...nodes.keys()]) if (within(p, path)) nodes.delete(p);
       log.push(`remove ${path}`);
     },
@@ -145,7 +153,7 @@ function memFiles(tree: Record<string, string | null | { link: string }> = {}, p
         if (nodes.has(to)) throw failure('EEXIST', to);
         nodes.set(to, n instanceof Uint8Array ? n.slice(0, length) : n);
         log.push(`copy ${from} ${to}`);
-        return n instanceof Uint8Array ? n.byteLength : 0;
+        return { type: entry(from).type, size: n instanceof Uint8Array ? n.byteLength : 0, mtimeMs: 1000 };
       }
       const had = nodes.get(to);
       if (!(n instanceof Uint8Array) || !(had instanceof Uint8Array) || had.byteLength !== offset) throw failure('EINVAL', to);
@@ -154,7 +162,7 @@ function memFiles(tree: Record<string, string | null | { link: string }> = {}, p
       next.set(n.subarray(offset, offset + length), offset);
       nodes.set(to, next);
       log.push(`piece ${to} ${offset}`);
-      return n.byteLength;
+      return { type: 'file' as const, size: n.byteLength, mtimeMs: 1000 };
     },
   };
   const dec = new TextDecoder();
@@ -405,10 +413,10 @@ describe("the desktop's files: the operations (files/ops.ts)", () => {
     // To the directory it is in: nothing to do.
     t = await ended(s.ops.transfer([{ path: '/a/solo.txt', tree: false }], '/a', 'move'));
     assert.deepEqual([t.state, t.made, s.log.splice(0)], ['done', [], []]);
-    // Across (EXDEV): each copied whole, then removed; the name taken there becomes a free one.
+    // Across (EXDEV): each copied whole, then what was copied removed, deepest first; the name taken there becomes a free one.
     t = await ended(s.ops.transfer([{ path: '/a/t', tree: true }, { path: '/a/solo.txt', tree: false }], '/b', 'move'));
     assert.deepEqual([t.state, t.made, t.done, t.total], ['done', ['/b/t', '/b/solo (2).txt'], 6, 6]);
-    assert.deepEqual(s.log.splice(0), ['mkdir /b/t', 'copy /a/t/one.txt /b/t/one.txt', 'mkdir /b/t/sub', 'mkdir /b/t/sub/empty', 'copy /a/t/sub/two.txt /b/t/sub/two.txt', 'remove /a/t', 'copy /a/solo.txt /b/solo (2).txt', 'remove /a/solo.txt']);
+    assert.deepEqual(s.log.splice(0), ['mkdir /b/t', 'copy /a/t/one.txt /b/t/one.txt', 'mkdir /b/t/sub', 'mkdir /b/t/sub/empty', 'copy /a/t/sub/two.txt /b/t/sub/two.txt', 'remove /a/t/sub/two.txt', 'remove /a/t/sub/empty', 'remove /a/t/sub', 'remove /a/t/one.txt', 'remove /a/t', 'copy /a/solo.txt /b/solo (2).txt', 'remove /a/solo.txt']);
     assert.deepEqual(s.all(), ['/a/', '/b/', '/b/solo (2).txt s', '/b/solo.txt other', '/b/t/', '/b/t/one.txt 1', '/b/t/sub/', '/b/t/sub/empty/', '/b/t/sub/two.txt 2']);
   });
 
@@ -464,9 +472,9 @@ describe("the desktop's files: the operations (files/ops.ts)", () => {
     let t = await ended(s.ops.transfer(sources, '/b', 'move'));
     assert.deepEqual([t.state, t.error, t.made, t.done, t.total], ['done', undefined, ['/b/first.txt', '/b/big', '/b/last.txt'], 15, 15]);
     assert.deepEqual([s.all().filter((p) => p.startsWith('/a/')), s.all().filter((p) => p.startsWith('/b/big')).length], [['/a/'], had.length]);
-    // Each removal right after the last file of its own source.
+    // Each source removed right after the last file of its own, before the next is copied.
     const at = (line: string): number => s.log.indexOf(line);
-    assert.deepEqual([at('remove /a/first.txt') - at('copy /a/first.txt /b/first.txt'), at('remove /a/big') - at('copy /a/big/f7 /b/big/f7'), at('remove /a/last.txt'), s.log.length - 1], [1, 1, s.log.length - 1, at('remove /a/last.txt')]);
+    assert.deepEqual([at('remove /a/first.txt') - at('copy /a/first.txt /b/first.txt'), at('remove /a/big/f7') - at('copy /a/big/f7 /b/big/f7'), at('copy /a/last.txt /b/last.txt') - at('remove /a/big'), at('remove /a/last.txt'), s.log.length - 1], [1, 1, 1, s.log.length - 1, at('remove /a/last.txt')]);
     // A file that cannot be copied: the task fails there.
     const f = setup(tree, 3);
     const copy = f.files.copy;

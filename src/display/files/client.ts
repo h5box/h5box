@@ -3,10 +3,12 @@
 // grant), through the screen's calls. A large file goes in pieces of CHUNK bytes, so that neither side holds a whole
 // one: read as Blobs, which the browser keeps, written a piece at a time (the first makes the file, the rest append).
 
-import type { PageFileEntry } from '../../kernel/page-files.ts';
+import type { PageFileEntry, PageStamp } from '../../kernel/page-files.ts';
 import type { DisplayCall } from '../page.ts';
 
 export type FileEntry = PageFileEntry;
+/** What a file was when it was copied: its type, size and modification time. */
+export type Stamp = PageStamp;
 
 /** The most bytes one read or write call moves (kernel/page-files.ts CHUNK). */
 export const CHUNK = 1 << 20;
@@ -48,14 +50,17 @@ export interface Files {
   mkdir(path: string): Promise<void>;
   /** Nothing is replaced: EEXIST where `to` is there. */
   rename(from: string, to: string): Promise<void>;
-  /** A directory with all it holds. */
-  remove(path: string): Promise<void>;
+  /**
+   * A directory with all it holds; with `expect`, only what is still as it says: a directory that is empty (ENOTEMPTY
+   * otherwise), anything else of its type, size and time (ESTALE otherwise).
+   */
+  remove(path: string, expect?: Stamp): Promise<void>;
   /**
    * A piece of a file: its bytes from `offset`, at most `length`, into `to`, which the piece at 0 makes (EEXIST where
-   * anything is there; a symbolic link whole, as one) and the others add to. The size of `from`: the copy is whole once
-   * offset + length reaches it.
+   * anything is there; a symbolic link whole, as one) and the others add to. What `from` is as the piece begins: the copy
+   * is whole once offset + length reaches its size.
    */
-  copy(from: string, to: string, offset: number, length: number): Promise<number>;
+  copy(from: string, to: string, offset: number, length: number): Promise<Stamp>;
 }
 
 /** The files through `call` (the display's `files`), listed `page` entries a call. */
@@ -81,7 +86,7 @@ export function boxFiles(call: DisplayCall, page = LIST_MAX): Files {
     write: (path, data, how) => files('write', path, data, how === 'new' ? { exclusive: true } : { append: true }),
     mkdir: (path) => files('mkdir', path),
     rename: (from, to) => files('rename', from, to, { exclusive: true }),
-    remove: (path) => files('remove', path, { recursive: true }),
+    remove: (path, expect) => files('remove', path, expect ? { expect } : { recursive: true }),
     copy: (from, to, offset, length) => files('copy', from, to, { offset, length }),
   };
 }

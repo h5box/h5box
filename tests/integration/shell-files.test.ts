@@ -576,7 +576,7 @@ describe("the desktop's files (display calls files, places, watchFiles, openFile
     await box.createDirectory('/root/deep-copy');
     const t = await ended(new Ops(files, () => {}).transfer([{ path: deep, tree: true }], '/root/deep-copy', 'copy'));
     assert.deepEqual([t.state, t.code], ['failed', 'ENAMETOOLONG']);
-    assert.ok(t.error?.includes(long), t.error);
+    assert.ok(String(t.error).includes(long), String(t.error));
     await box.exec('rm -rf /root/deep /root/deep-copy');
   });
 
@@ -608,6 +608,64 @@ describe("the desktop's files (display calls files, places, watchFiles, openFile
       assert.deepEqual([t.state, t.made, walk(disk)], ['done', [], whole]);
     } finally {
       for (const m of mounts) await box.unmount(m).catch(() => {});
+      rmSync(disk, { recursive: true, force: true });
+    }
+  });
+
+  // Found in review (11-28): a directory moved to another file system was removed where it was with all it held by
+  // then: a file written into it while it was copied went with it, never copied.
+  it('a move to another file system removes only what it copied, as it copied it: what came or changed meanwhile stays, and the task says so', async () => {
+    await attach();
+    try {
+      await moveWhileWritten();
+    } finally {
+      await detach();
+    }
+  });
+  const moveWhileWritten = async (): Promise<void> => {
+    await box.exec('mkdir -p /root/live && echo f0 > /root/live/f0 && echo f1 > /root/live/f1 && echo f2 > /root/live/f2');
+    assert.notEqual((await files.stat('/mnt/open')).dev, (await files.stat('/root/live')).dev);
+    const plain = direct();
+    let once = false;
+    const hooked: typeof plain = {
+      ...plain,
+      async copy(from, to, offset, length) {
+        const r = await plain.copy(from, to, offset, length);
+        // Once f1 is copied: f0, copied before it, is written again, and a file comes that the move never saw.
+        if (from.endsWith('/f1') && !once) {
+          once = true;
+          await box.exec('echo again >> /root/live/f0 && echo late > /root/live/late.txt');
+        }
+        return r;
+      },
+    };
+    const t = await ended(new Ops(hooked, () => {}).transfer([{ path: '/root/live', tree: true }], '/mnt/open', 'move'));
+    assert.equal(t.state, 'failed');
+    assert.ok(String(t.error).includes('/root/live/f0') && String(t.error).includes('/root/live/late.txt'), String(t.error));
+    assert.deepEqual(await tree('/root/live'), ['f0 f0\nagain\n', 'late.txt late\n'], 'what changed or came stays where it was');
+    assert.deepEqual(await tree('/mnt/open/live'), ['f0 f0\n', 'f1 f1\n', 'f2 f2\n'], 'what was copied is there');
+    await box.exec('rm -rf /root/live /mnt/open/live');
+  };
+
+  // A mount of a directory that the box cannot tell is mounted elsewhere too (a handle without isSameEntry() and
+  // resolve()): "not into itself" cannot see it; moved into itself, nothing is lost all the same.
+  it('a directory moved into itself by the path of a mount not known to be of it: the task fails, and every file is still somewhere', async () => {
+    const disk = mkdtempSync(join(tmpdir(), 'h5box-shellfiles-unknown-'));
+    const walk = (d: string, p = ''): string[] => readdirSync(join(d, p), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(d, `${p}${e.name}/`) : [`${e.name} ${readFileSync(join(d, p, e.name), 'utf8')}`]));
+    try {
+      mkdirSync(join(disk, 'proj', 'sub'), { recursive: true });
+      writeFileSync(join(disk, 'proj', 'a.txt'), 'a');
+      writeFileSync(join(disk, 'proj', 'sub', 'b.txt'), 'b');
+      await box.mount('/mnt/unknown-a', { type: 'directory', handle: fakeDirHandle(disk, { noSame: true }) }, { writable: 'always', git: false });
+      await box.mount('/mnt/unknown-b', { type: 'directory', handle: fakeDirHandle(disk, { noSame: true }) }, { writable: 'always', git: false });
+      const files = direct();
+      assert.notEqual((await files.stat('/mnt/unknown-a')).dev, (await files.stat('/mnt/unknown-b')).dev, 'two file systems to the box');
+      const t = await ended(new Ops(files, () => {}).transfer([{ path: '/mnt/unknown-a/proj', tree: true }], '/mnt/unknown-b/proj/sub', 'move'));
+      assert.equal(t.state, 'failed');
+      const left = walk(disk).sort();
+      for (const f of ['a.txt a', 'b.txt b']) assert.ok(left.includes(f), `${f} is somewhere: ${JSON.stringify(left)}`);
+    } finally {
+      for (const m of ['/mnt/unknown-a', '/mnt/unknown-b']) await box.unmount(m).catch(() => {});
       rmSync(disk, { recursive: true, force: true });
     }
   });

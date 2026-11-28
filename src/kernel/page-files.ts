@@ -69,6 +69,16 @@ function options(o: unknown): Record<string, unknown> {
   return o as Record<string, unknown>;
 }
 
+/** What a file was when a copy of it was made (copy() in pieces gives it): its type, size and modification time. */
+export type PageStamp = Pick<PageFileEntry, 'type' | 'size' | 'mtimeMs'>;
+
+function stampArg(v: unknown): PageStamp {
+  const o = options(v);
+  const types: unknown[] = ['file', 'directory', 'symlink', 'other'];
+  if (!types.includes(o.type) || typeof o.size !== 'number' || typeof o.mtimeMs !== 'number') throw new KError(E.INVAL, 'expect: not a type, size and mtimeMs');
+  return { type: o.type as PageStamp['type'], size: o.size, mtimeMs: o.mtimeMs };
+}
+
 function flag(o: Record<string, unknown>, name: string): boolean {
   const v = o[name];
   if (v !== undefined && typeof v !== 'boolean') throw new KError(E.INVAL, `${name}: not true or false`);
@@ -127,9 +137,12 @@ export class PageFiles {
       case 'rename':
         await this.rename(pathArg('from', args[0]), pathArg('to', args[1]), flag(options(args[2]), 'exclusive'));
         return undefined;
-      case 'remove':
-        await this.remove(pathArg('path', args[0]), flag(options(args[1]), 'recursive'));
+      case 'remove': {
+        const o = options(args[1]);
+        if (o.expect !== undefined) await this.removeAs(pathArg('path', args[0]), stampArg(o.expect));
+        else await this.remove(pathArg('path', args[0]), flag(o, 'recursive'));
         return undefined;
+      }
       case 'copy': {
         const o = options(args[2]);
         const [from, to, recursive] = [pathArg('from', args[0]), pathArg('to', args[1]), flag(o, 'recursive')];
@@ -362,6 +375,19 @@ export class PageFiles {
   }
 
   /**
+   * Removes `path` only if it is still what `was` says, looked at and removed in one step: a directory only if it is
+   * empty (ENOTEMPTY, as rmdir), anything else only with the type, size and modification time it had (ESTALE). What a
+   * move copied goes so, and nothing that came or changed after it was copied.
+   */
+  async removeAs(path: string, was: PageStamp): Promise<void> {
+    const vfs = this.vfs;
+    const st = this.lstat(path);
+    const type = typeOf(st.mode);
+    if (type !== was.type || (type !== 'directory' && (st.size !== was.size || st.mtime !== was.mtimeMs))) throw new KError(E.STALE, `${path} is not as it was copied`);
+    await storageWorkOf(() => (type === 'directory' ? vfs.rmdir(this.ctx, this.cred, vfs.root, path, null) : vfs.unlink(this.ctx, this.cred, vfs.root, path, null)));
+  }
+
+  /**
    * Copies `from` to `to`, which must not be there yet (EEXIST): a file with its permission bits, a symbolic link as one,
    * a directory with all it holds only with `recursive` (EISDIR otherwise), not into itself, also through a symbolic link
    * or another mount of it (EINVAL). Other kinds of file
@@ -388,17 +414,19 @@ export class PageFiles {
    * One piece of a copy made in pieces (a large file's: each call is short, and whoever copies can stop between two):
    * the bytes of file `from` from `offset`, at most `length`. At 0 `to` is made (EEXIST where anything is there), with
    * the file's permission bits; a symbolic link is copied whole there, as one. After 0 they are added to `to`, which
-   * must be the copy so far: a regular file of `offset` bytes (EINVAL otherwise). Returns the size of `from` (0 for a
-   * link): the copy is whole once offset + length reaches it. A directory is EISDIR.
+   * must be the copy so far: a regular file of `offset` bytes (EINVAL otherwise). Returns what `from` is as the piece
+   * begins (its size: the copy is whole once offset + length reaches it; the first piece's, what removeAs() takes). A
+   * directory is EISDIR.
    */
-  async copyPiece(from: string, to: string, offset: number, length: number): Promise<number> {
+  async copyPiece(from: string, to: string, offset: number, length: number): Promise<PageStamp> {
     const st = this.lstat(from);
     const type = typeOf(st.mode);
+    const stamp: PageStamp = { type, size: st.size, mtimeMs: st.mtime };
     if (type === 'directory') throw new KError(E.ISDIR, `${from} is a directory`);
     if (type !== 'file') {
       if (offset) throw new KError(E.INVAL, `${from} is not a regular file`);
       await this.copy(from, to, false);
-      return 0;
+      return stamp;
     }
     if (offset) {
       this.regular(to);
@@ -427,7 +455,7 @@ export class PageFiles {
     } finally {
       src.unref();
     }
-    return st.size;
+    return stamp;
   }
 
   /** Each step on its own (step()): what an earlier one made stays made when a later one is run again. */
