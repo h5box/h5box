@@ -1394,3 +1394,158 @@ index d17f943..25e58b3 100644
      assert_eq!(h.state().dialog.as_ref().map(|d| d.name()), Some("about"));
      assert_eq!(page(&h), Some("account"), "About opens over the File view, like Protect Workbook on Info");
  }
+diff --git a/crates/engine/src/cmd/formulas.rs b/crates/engine/src/cmd/formulas.rs
+index 7b2e273..f7cdf68 100644
+--- a/crates/engine/src/cmd/formulas.rs
++++ b/crates/engine/src/cmd/formulas.rs
+@@ -559,3 +559,3 @@ fn refuse_stash_name(wb: &Workbook, p: &Json, name: &str) -> Result<()> {
+         return Err(EngineError::Other(format!(
+-            "'{name}' is a name GridCraft keeps its own data in (stored macros, scripts or views). Pass `force: true` to change it anyway."
++            "'{name}' is a name Spreadsheets keeps its own data in (stored macros, scripts or views). Pass `force: true` to change it anyway."
+         )));
+diff --git a/crates/engine/src/cmd/macros.rs b/crates/engine/src/cmd/macros.rs
+index 37f400f..31f65ce 100644
+--- a/crates/engine/src/cmd/macros.rs
++++ b/crates/engine/src/cmd/macros.rs
+@@ -139,3 +139,3 @@ fn taken_by_kept(name: &str) -> String {
+     format!(
+-        "A macro called '{name}' made by a newer version of GridCraft is kept in this workbook; this version can't change it. Choose another name."
++        "A macro called '{name}' made by a newer version of Spreadsheets is kept in this workbook; this version can't change it. Choose another name."
+     )
+diff --git a/crates/engine/src/cmd/sheet.rs b/crates/engine/src/cmd/sheet.rs
+index d0d1ed6..ac490e4 100644
+--- a/crates/engine/src/cmd/sheet.rs
++++ b/crates/engine/src/cmd/sheet.rs
+@@ -284,3 +284,3 @@ fn check_push_off_sheet(s: &Session, sheet: usize, axis: Axis, at: u32, count: u
+         if last >= at && last as u64 + count as u64 >= limit as u64 {
+-            return Err(EngineError::Other("To prevent possible loss of data, GridCraft cannot shift nonblank cells off of the worksheet.".into()));
++            return Err(EngineError::Other("To prevent possible loss of data, Spreadsheets cannot shift nonblank cells off of the worksheet.".into()));
+         }
+@@ -528,3 +528,3 @@ fn insert_cells(s: &mut Session, p: &Json) -> Result<Json> {
+         if sh.cells.iter_range(doomed).any(|(_, x)| x.has_content()) {
+-            return Err(EngineError::Other("To prevent possible loss of data, GridCraft cannot shift nonblank cells off of the worksheet.".into()));
++            return Err(EngineError::Other("To prevent possible loss of data, Spreadsheets cannot shift nonblank cells off of the worksheet.".into()));
+         }
+diff --git a/crates/engine/src/cmd/spelling.rs b/crates/engine/src/cmd/spelling.rs
+index 470cf6c..38086ff 100644
+--- a/crates/engine/src/cmd/spelling.rs
++++ b/crates/engine/src/cmd/spelling.rs
+@@ -125,3 +125,3 @@ fn spelling(s: &mut Session, p: &Json) -> Result<Json> {
+     if dictionary().is_empty() {
+-        return Err(EngineError::Other("No dictionary is available on this system (GridCraft uses the system word list).".into()));
++        return Err(EngineError::Other("No dictionary is available on this system (Spreadsheets uses the system word list).".into()));
+     }
+diff --git a/crates/engine/src/cmd/stash.rs b/crates/engine/src/cmd/stash.rs
+index 9c45540..dabf951 100644
+--- a/crates/engine/src/cmd/stash.rs
++++ b/crates/engine/src/cmd/stash.rs
+@@ -216,3 +216,3 @@ pub fn set_many(wb: &mut Workbook, items: &[(String, String)]) -> Result<()> {
+         return Err(EngineError::Other(format!(
+-            "The workbook has a defined name '{}', which GridCraft needs for its own data. Rename it first.",
++            "The workbook has a defined name '{}', which Spreadsheets needs for its own data. Rename it first.",
+             n.name
+diff --git a/crates/engine/src/io.rs b/crates/engine/src/io.rs
+index 17fe80e..ddf9c2c 100644
+--- a/crates/engine/src/io.rs
++++ b/crates/engine/src/io.rs
+@@ -62,3 +62,3 @@ pub const WRONG_PASSWORD: &str = "The password is incorrect.";
+ /// The first open warning of a workbook decrypted with its password.
+-pub const DECRYPTED_NOTICE: &str = "This workbook was password-protected. GridCraft saves it without the password.";
++pub const DECRYPTED_NOTICE: &str = "This workbook was password-protected. Spreadsheets saves it without the password.";
+ 
+@@ -135,3 +135,3 @@ fn decrypt_message(name: &str, e: gridcraft_xlsx::DecryptError) -> String {
+         gridcraft_xlsx::DecryptError::Unsupported(scheme) => {
+-            format!("'{name}' uses {scheme} encryption, which GridCraft can't open yet. Remove the password in Excel and try again.")
++            format!("'{name}' uses {scheme} encryption, which Spreadsheets can't open yet. Remove the password in Excel and try again.")
+         }
+@@ -289,3 +289,3 @@ fn read_plain(name: &str, bytes: &[u8], csv_as_text: bool) -> Result<(Workbook,
+         return Err(EngineError::Other(format!(
+-            "'{name}' is a legacy binary file but not an Excel workbook (no workbook stream). GridCraft can't open it."
++            "'{name}' is a legacy binary file but not an Excel workbook (no workbook stream). Spreadsheets can't open it."
+         )));
+diff --git a/crates/engine/src/io/sylk.rs b/crates/engine/src/io/sylk.rs
+index 114574e..6f503ff 100644
+--- a/crates/engine/src/io/sylk.rs
++++ b/crates/engine/src/io/sylk.rs
+@@ -60,3 +60,3 @@ pub fn read(name: &str, bytes: &[u8]) -> Result<(Workbook, Vec<String>)> {
+     if skipped > 0 {
+-        warnings.push(format!("{name}: {skipped} SYLK records GridCraft couldn't read were skipped"));
++        warnings.push(format!("{name}: {skipped} SYLK records Spreadsheets couldn't read were skipped"));
+     }
+diff --git a/crates/engine/src/macros/mod.rs b/crates/engine/src/macros/mod.rs
+index 5df8238..fc602a7 100644
+--- a/crates/engine/src/macros/mod.rs
++++ b/crates/engine/src/macros/mod.rs
+@@ -107,3 +107,3 @@ pub fn check_room(wb: &Workbook) -> Result<(), String> {
+         kept => format!(
+-            "A workbook can hold at most {max} macros, and {kept} of the {} in this one {} made by a newer version of GridCraft and kept unchanged.",
++            "A workbook can hold at most {max} macros, and {kept} of the {} in this one {} made by a newer version of Spreadsheets and kept unchanged.",
+             count(wb),
+@@ -312,3 +312,3 @@ pub fn load(wb: &mut Workbook) -> Vec<String> {
+         warnings.push(format!(
+-            "{} macro{} in the workbook {} made by a newer version of GridCraft: this version can't show or run {}, and saving keeps {} unchanged.",
++            "{} macro{} in the workbook {} made by a newer version of Spreadsheets: this version can't show or run {}, and saving keeps {} unchanged.",
+             unread.len(),
+@@ -472,3 +472,3 @@ pub fn check_new_name(wb: &Workbook, name: &str) -> Result<String, String> {
+     if let Some(kept) = kept_name(wb, name) {
+-        return Err(format!("A macro called “{kept}” is kept from a newer version of GridCraft. Choose another name."));
++        return Err(format!("A macro called “{kept}” is kept from a newer version of Spreadsheets. Choose another name."));
+     }
+diff --git a/crates/engine/src/tests.rs b/crates/engine/src/tests.rs
+index 098f714..7c95058 100644
+--- a/crates/engine/src/tests.rs
++++ b/crates/engine/src/tests.rs
+@@ -2669,3 +2669,3 @@ fn inserting_a_column_next_to_far_right_data_names_gridcraft_in_the_refusal() {
+     let e = sess.execute("home.insertColumns", json!({"cols": "A:A"})).unwrap_err();
+-    assert!(e.to_string().contains("GridCraft cannot shift nonblank cells"), "{e}");
++    assert!(e.to_string().contains("Spreadsheets cannot shift nonblank cells"), "{e}");
+     assert!(!e.to_string().contains("Excel"), "{e}");
+diff --git a/crates/model/src/macros.rs b/crates/model/src/macros.rs
+index 3459cdb..95914b4 100644
+--- a/crates/model/src/macros.rs
++++ b/crates/model/src/macros.rs
+@@ -290,3 +290,3 @@ pub fn check_version(v: u64) -> Result<(), String> {
+     if v > u64::from(MACRO_VERSION) {
+-        return Err(format!("This macro was made by a newer version of GridCraft (macro format {v}); this version reads format {MACRO_VERSION}."));
++        return Err(format!("This macro was made by a newer version of Spreadsheets (macro format {v}); this version reads format {MACRO_VERSION}."));
+     }
+diff --git a/crates/ui-egui/src/craft_fonts_policy.rs b/crates/ui-egui/src/craft_fonts_policy.rs
+index 1a91094..a0c24a4 100644
+--- a/crates/ui-egui/src/craft_fonts_policy.rs
++++ b/crates/ui-egui/src/craft_fonts_policy.rs
+@@ -128,3 +128,3 @@ pub fn check_declared_scripts(rows: &[ManifestRow]) -> Result<(), String> {
+         } else if REQUIRED_FACES.iter().chain(CHINESE_FACES.iter()).any(|(family, _, _)| *family == row.family) {
+-            return Err(format!("{} has an unexpected style {:?}; GridCraft only permits the exact required faces", row.family, row.style));
++            return Err(format!("{} has an unexpected style {:?}; Spreadsheets only permits the exact required faces", row.family, row.style));
+         }
+diff --git a/crates/ui-egui/src/i18n/zh.rs b/crates/ui-egui/src/i18n/zh.rs
+index 1a7965d..f584b0b 100644
+--- a/crates/ui-egui/src/i18n/zh.rs
++++ b/crates/ui-egui/src/i18n/zh.rs
+@@ -394,2 +394,3 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
+         "Look for a newer Spreadsheets release" => "检查新版本",
++        "Spreadsheets is updated through its program package." => "表格通过程序包更新。",
+         "Spreadsheets is fully drivable by agents. Every menu item, button and gesture is a command:" => "表格支持由 Agent 完整驱动。每个菜单项、按钮和手势都是一条命令：",
+diff --git a/crates/xlsx/src/extlist.rs b/crates/xlsx/src/extlist.rs
+index 9bd27ed..52ced35 100644
+--- a/crates/xlsx/src/extlist.rs
++++ b/crates/xlsx/src/extlist.rs
+@@ -137,3 +137,3 @@ fn warn_dropped(cx: &mut Ctx<'_>, owner: &str, list: &[String]) {
+     cx.warn(format!(
+-        "{owner}: {n} Excel extension{} GridCraft does not model {} dropped ({named})",
++        "{owner}: {n} Excel extension{} Spreadsheets does not model {} dropped ({named})",
+         if n == 1 { "" } else { "s" },
+diff --git a/crates/xlsx/src/xls.rs b/crates/xlsx/src/xls.rs
+index dbb2753..7eca850 100644
+--- a/crates/xlsx/src/xls.rs
++++ b/crates/xlsx/src/xls.rs
+@@ -29,3 +29,3 @@ pub(crate) fn invalid(msg: impl Into<String>) -> IoError {
+ const ENCRYPTED: &str =
+-    "this .xls workbook is password-protected (encrypted). GridCraft can't open encrypted .xls files; remove the password in Excel and try again.";
++    "this .xls workbook is password-protected (encrypted). Spreadsheets can't open encrypted .xls files; remove the password in Excel and try again.";
+ 
+@@ -130,3 +130,3 @@ pub(crate) fn read_xls_budgeted(bytes: &[u8], limits: x::Limits, functions: Func
+     if unparsed {
+-        report.warn("Some formulas use syntax GridCraft can't parse yet; their saved results were kept as values.");
++        report.warn("Some formulas use syntax Spreadsheets can't parse yet; their saved results were kept as values.");
+     }

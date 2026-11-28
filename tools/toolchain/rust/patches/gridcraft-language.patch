@@ -121,32 +121,35 @@ index e882a98..15fec11 100644
                  ("ui.ribbonTab", "Ribbon Tab", ""),
                  ("app.checkForUpdates", "Check for Updates…", ""),
 diff --git a/crates/ui-egui/src/i18n.rs b/crates/ui-egui/src/i18n.rs
-index edb1bf6..1f4be75 100644
+index edb1bf6..4a69774 100644
 --- a/crates/ui-egui/src/i18n.rs
 +++ b/crates/ui-egui/src/i18n.rs
-@@ -361,6 +361,21 @@ pub fn lenient<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Language, D::Er
-     })
+@@ -345,10 +345,9 @@ fn lookup(table: HelpTable, english: &str) -> Option<&'static str> {
+     table.get(i).map(|(_, translated)| *translated)
  }
  
+-/// Deserializes a saved language leniently: an unknown or malformed value (a language removed in a
+-/// later version, a hand-edited `ui.json`) reads as English instead of failing the whole `UiState`,
+-/// which would reset every other preference with it.
+-pub fn lenient<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Language, D::Error> {
 +/// Deserializes an optional saved language leniently: an unknown or malformed value becomes `None`
 +/// (follow the system language) instead of failing the whole `UiState`.
 +pub fn lenient_saved<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Language>, D::Error> {
-+    #[derive(Deserialize)]
-+    #[serde(untagged)]
-+    enum Raw {
-+        Code(String),
-+        Other(serde::de::IgnoredAny),
-+    }
-+    Ok(match Raw::deserialize(d)? {
+     #[derive(Deserialize)]
+     #[serde(untagged)]
+     enum Raw {
+@@ -356,8 +355,8 @@ pub fn lenient<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Language, D::Er
+         Other(serde::de::IgnoredAny),
+     }
+     Ok(match Raw::deserialize(d)? {
+-        Raw::Code(code) => Language::parse(&code).unwrap_or_default(),
+-        Raw::Other(_) => Language::default(),
 +        Raw::Code(code) => Language::parse(&code),
 +        Raw::Other(_) => None,
-+    })
-+}
-+
- /// The language a saved `ui.json` asks for, if it names a supported one. The desktop app uses it
- /// to tell "saved English" from "nothing usable saved" (first run, an older file, an unknown
- /// value), which starts from [`Language::system`] instead.
-@@ -803,6 +818,34 @@ mod tests {
+     })
+ }
+ 
+@@ -803,6 +802,34 @@ mod tests {
          }
      }
  
@@ -182,7 +185,7 @@ index edb1bf6..1f4be75 100644
      fn picker_lists_english_first_then_names_alphabetically() {
          let order = Language::for_picker();
 diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
-index cee822b..dbc939c 100644
+index cee822b..48c8c89 100644
 --- a/crates/ui-egui/src/lib.rs
 +++ b/crates/ui-egui/src/lib.rs
 @@ -106,8 +106,8 @@ fn parse_resize_direction(value: &str) -> Option<egui::ResizeDirection> {
@@ -196,7 +199,7 @@ index cee822b..dbc939c 100644
  pub struct UiState {
      /// The manual preference, retained when following the system appearance.
      pub dark: bool,
-@@ -139,19 +139,89 @@ pub struct UiState {
+@@ -139,19 +139,108 @@ pub struct UiState {
      /// control is drawn only then.
      #[serde(skip)]
      pub keytip_invoke_next: Option<&'static str>,
@@ -244,22 +247,41 @@ index cee822b..dbc939c 100644
 +
 +impl Default for UiStateSerde {
 +    fn default() -> Self {
-+        let d = UiState::default();
++        // No `..`: a field added to `UiState` must be added here too, or this stops compiling.
++        let UiState {
++            dark,
++            system_theme,
++            ribbon_tab,
++            ribbon_collapsed,
++            formula_bar_expanded,
++            formula_bar_lines,
++            status_bar,
++            animations,
++            autocomplete,
++            highlight_active_row,
++            autosave,
++            recent,
++            keytip_invoke: _,
++            keytip_invoke_next: _,
++            language: _,
++            saved_language,
++            interface_scale,
++        } = UiState::default();
 +        Self {
-+            dark: d.dark,
-+            system_theme: d.system_theme,
-+            ribbon_tab: d.ribbon_tab,
-+            ribbon_collapsed: d.ribbon_collapsed,
-+            formula_bar_expanded: d.formula_bar_expanded,
-+            formula_bar_lines: d.formula_bar_lines,
-+            status_bar: d.status_bar,
-+            animations: d.animations,
-+            autocomplete: d.autocomplete,
-+            highlight_active_row: d.highlight_active_row,
-+            autosave: d.autosave,
-+            recent: d.recent,
-+            saved_language: d.saved_language,
-+            interface_scale: d.interface_scale,
++            dark,
++            system_theme,
++            ribbon_tab,
++            ribbon_collapsed,
++            formula_bar_expanded,
++            formula_bar_lines,
++            status_bar,
++            animations,
++            autocomplete,
++            highlight_active_row,
++            autosave,
++            recent,
++            saved_language,
++            interface_scale,
 +        }
 +    }
 +}
@@ -292,7 +314,7 @@ index cee822b..dbc939c 100644
  pub const INTERFACE_SCALE_MIN: u16 = 75;
  pub const INTERFACE_SCALE_MAX: u16 = 200;
  
-@@ -184,6 +254,7 @@ impl Default for UiState {
+@@ -184,6 +273,7 @@ impl Default for UiState {
              keytip_invoke: None,
              keytip_invoke_next: None,
              language: i18n::Language::En,

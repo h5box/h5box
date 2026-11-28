@@ -1133,3 +1133,168 @@ index 8874e62..9bd9b7c 100644
          }
      }
  
+diff --git a/crates/engine/src/cmd/view.rs b/crates/engine/src/cmd/view.rs
+index c17adf2..7dd4ba9 100644
+--- a/crates/engine/src/cmd/view.rs
++++ b/crates/engine/src/cmd/view.rs
+@@ -239,3 +239,3 @@ fn windows_available(s: &Session) -> Option<&'static str> {
+ fn has_other_window(s: &Session) -> Option<&'static str> {
+-    windows_available(s).or(if s.windows.others.is_empty() { Some("no other WordCraft window is open") } else { None })
++    windows_available(s).or(if s.windows.others.is_empty() { Some("no other Documents window is open") } else { None })
+ }
+@@ -250,3 +250,3 @@ fn pick_window(s: &Session, v: &Value) -> Result<u64, CmdError> {
+             [only] => Ok(only.id),
+-            [] => Err(CmdError::Disabled("no other WordCraft window is open".into())),
++            [] => Err(CmdError::Disabled("no other Documents window is open".into())),
+             several => {
+diff --git a/crates/engine/src/io.rs b/crates/engine/src/io.rs
+index d142c9f..b47da58 100644
+--- a/crates/engine/src/io.rs
++++ b/crates/engine/src/io.rs
+@@ -421,6 +421,6 @@ fn open_by_content(
+     } else if bytes.starts_with(ZIP_SIG) {
+-        (read_docx(bytes, None).map_err(|e| format!("{name}: not a document WordCraft can open ({e})"))?, false)
++        (read_docx(bytes, None).map_err(|e| format!("{name}: not a document Documents can open ({e})"))?, false)
+     } else if bytes.starts_with(OLE_SIG) {
+         open_binary_doc(bytes, password)
+-            .map_err(|e| if needs_password(&e) || wrong_password(&e) { e } else { format!("{name}: not a document WordCraft can open ({e})") })?
++            .map_err(|e| if needs_password(&e) || wrong_password(&e) { e } else { format!("{name}: not a document Documents can open ({e})") })?
+     } else if bytes.starts_with(b"{\\rtf") {
+@@ -438,3 +438,3 @@ fn open_by_content(
+     } else if ext.is_empty() {
+-        return Err(format!("{name}: not a document or text file WordCraft can open"));
++        return Err(format!("{name}: not a document or text file Documents can open"));
+     } else {
+diff --git a/crates/engine/src/io/safe_save.rs b/crates/engine/src/io/safe_save.rs
+index e5c3b16..e0c4334 100644
+--- a/crates/engine/src/io/safe_save.rs
++++ b/crates/engine/src/io/safe_save.rs
+@@ -120,6 +120,6 @@ fn create_directly(path: &Path, refused: io::Error, prepare: impl FnOnce(&mut Fi
+                 refused,
+-                "This folder doesn't let WordCraft create the temporary file a safe save needs, so the existing file was left unchanged.",
++                "This folder doesn't let Documents create the temporary file a safe save needs, so the existing file was left unchanged.",
+             ));
+         }
+-        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => return Err(guided(e, "WordCraft can't create files in this folder.")),
++        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => return Err(guided(e, "Documents can't create files in this folder.")),
+         Err(e) => return Err(e),
+@@ -151,3 +151,3 @@ fn guided(e: io::Error, why: &str) -> io::Error {
+     let access = if cfg!(target_os = "macos") {
+-        "allow WordCraft to use this folder in System Settings › Privacy & Security › Files and Folders"
++        "allow Documents to use this folder in System Settings › Privacy & Security › Files and Folders"
+     } else {
+@@ -166,3 +166,3 @@ fn explain(e: io::Error) -> io::Error {
+             format!(
+-                "{e}. macOS may be blocking WordCraft from this folder: allow it in System Settings › Privacy & Security › Files and Folders, or save somewhere else"
++                "{e}. macOS may be blocking Documents from this folder: allow it in System Settings › Privacy & Security › Files and Folders, or save somewhere else"
+             ),
+diff --git a/crates/engine/src/packs.rs b/crates/engine/src/packs.rs
+index b28eb2c..a0e4db0 100644
+--- a/crates/engine/src/packs.rs
++++ b/crates/engine/src/packs.rs
+@@ -268,3 +268,3 @@ fn no_store() -> String {
+ fn network_off() -> String {
+-    "downloading is turned off: turn it on in WordCraft (File › Options › Language, or an Install button there)".into()
++    "downloading is turned off: turn it on in Documents (File › Options › Language, or an Install button there)".into()
+ }
+diff --git a/crates/engine/src/sample.rs b/crates/engine/src/sample.rs
+index db27194..5abd09e 100644
+--- a/crates/engine/src/sample.rs
++++ b/crates/engine/src/sample.rs
+@@ -111,10 +111,3 @@ pub fn sample_document() -> Document {
+     b.push(Block::Para(m));
+-    let mut h = para("Questions go to the front desk, or to the notice board by the sink. ");
+-    add(
+-        &mut h,
+-        "Visit the community board",
+-        CharProps { style: Some("Hyperlink".into()), link: Some("https://getartcraft.com/".into()), ..Default::default() },
+-    );
+-    add(&mut h, " for events.", CharProps::default());
+-    b.push(Block::Para(h));
++    b.push(Block::Para(para("Questions go to the front desk, or to the notice board by the sink.")));
+     d.body = b.into_iter().map(std::sync::Arc::new).collect();
+@@ -216,3 +209,3 @@ mod tests {
+     fn samples_are_valid() {
+-        assert_eq!(sample_document().word_count(), 361);
++        assert_eq!(sample_document().word_count(), 355);
+         for d in [sample_document(), letter(), resume(), report()] {
+diff --git a/crates/mcp/src/server.rs b/crates/mcp/src/server.rs
+index 7c49612..57e0c1a 100644
+--- a/crates/mcp/src/server.rs
++++ b/crates/mcp/src/server.rs
+@@ -82,3 +82,3 @@ impl Tools for WordcraftTools {
+         format!(
+-            "{INSTRUCTIONS} Backend: {}. Community: https://discord.gg/artcraft · https://getartcraft.com/apps/wordcraft · https://github.com/storytold/wordcraft",
++            "{INSTRUCTIONS} Backend: {}.",
+             self.backend.describe()
+@@ -128,3 +128,3 @@ impl Server {
+         let options = Options {
+-            website_url: Some("https://getartcraft.com/apps/wordcraft".into()),
++            website_url: Some("https://github.com/storytold/wordcraft".into()),
+             // Clients read every tool failure from the result, as before the shared core.
+diff --git a/crates/mcp/src/tests/oracle.rs b/crates/mcp/src/tests/oracle.rs
+index 487865a..4193875 100644
+--- a/crates/mcp/src/tests/oracle.rs
++++ b/crates/mcp/src/tests/oracle.rs
+@@ -141,5 +141,5 @@ impl Server {
+                     "capabilities": {"tools": {}, "resources": {}},
+-                    "serverInfo": {"name": "wordcraft", "title": "WordCraft", "version": env!("CARGO_PKG_VERSION"), "websiteUrl": "https://getartcraft.com/apps/wordcraft"},
++                    "serverInfo": {"name": "wordcraft", "title": "WordCraft", "version": env!("CARGO_PKG_VERSION"), "websiteUrl": "https://github.com/storytold/wordcraft"},
+                     "instructions": format!(
+-                        "{INSTRUCTIONS} Backend: {}. Community: https://discord.gg/artcraft · https://getartcraft.com/apps/wordcraft · https://github.com/storytold/wordcraft",
++                        "{INSTRUCTIONS} Backend: {}.",
+                         self.backend.describe()
+diff --git a/crates/ui-egui/src/zotero.rs b/crates/ui-egui/src/zotero.rs
+index 76d3095..3696f40 100644
+--- a/crates/ui-egui/src/zotero.rs
++++ b/crates/ui-egui/src/zotero.rs
+@@ -95,3 +95,3 @@ fn status(app: &WordApp) -> Value {
+ fn start(_app: &mut WordApp, _cmd: Command, _ctx: Option<egui::Context>) -> Result<Value, String> {
+-    Err("Zotero works with the WordCraft desktop app".into())
++    Err("Zotero works with the Documents desktop app".into())
+ }
+@@ -115,3 +115,3 @@ fn start(app: &mut WordApp, cmd: Command, ctx: Option<egui::Context>) -> Result<
+                 if call_tx.send(Pending { call: call.clone(), reply: tx }).is_err() {
+-                    return Err("WordCraft closed the document".into());
++                    return Err("Documents closed the document".into());
+                 }
+@@ -120,3 +120,3 @@ fn start(app: &mut WordApp, cmd: Command, ctx: Option<egui::Context>) -> Result<
+                 }
+-                rx.recv().unwrap_or_else(|_| Err("WordCraft closed the document".into()))
++                rx.recv().unwrap_or_else(|_| Err("Documents closed the document".into()))
+             });
+@@ -181,3 +181,3 @@ pub fn poll(app: &mut WordApp, ctx: &egui::Context) {
+             // New or Open replaced the document this command started in: its edits must not land in the new one.
+-            let _ = p.reply.send(Err("WordCraft replaced the document this command started in".into()));
++            let _ = p.reply.send(Err("Documents replaced the document this command started in".into()));
+             continue;
+diff --git a/crates/zotero/src/bridge.rs b/crates/zotero/src/bridge.rs
+index 1cbf106..363ffc4 100644
+--- a/crates/zotero/src/bridge.rs
++++ b/crates/zotero/src/bridge.rs
+@@ -355,5 +355,5 @@ impl Bridge {
+             "Document_importDocument" | "Document_exportDocument" => {
+-                Err("WordCraft doesn't support Zotero's document transfer; the citations are already stored the way Word keeps them".into())
++                Err("Documents doesn't support Zotero's document transfer; the citations are already stored the way Word keeps them".into())
+             }
+-            m => Err(format!("WordCraft doesn't support {m}")),
++            m => Err(format!("Documents doesn't support {m}")),
+         }
+diff --git a/crates/zotero/src/lib.rs b/crates/zotero/src/lib.rs
+index 1792495..e23c25a 100644
+--- a/crates/zotero/src/lib.rs
++++ b/crates/zotero/src/lib.rs
+@@ -42,3 +42,3 @@ pub enum ZoteroError {
+     /// Linux only, another user's program); it gets no access to the document.
+-    #[error("WordCraft won't let this program edit the document: {0}")]
++    #[error("Documents won't let this program edit the document: {0}")]
+     Refused(String),
+diff --git a/crates/zotero/src/peer.rs b/crates/zotero/src/peer.rs
+index 64b4130..30b59a9 100644
+--- a/crates/zotero/src/peer.rs
++++ b/crates/zotero/src/peer.rs
+@@ -24,3 +24,3 @@ pub(crate) fn check_addr(addr: &SocketAddr) -> Result<(), ZoteroError> {
+     } else {
+-        Err(ZoteroError::Refused(format!("{addr} is not on this computer; WordCraft only talks to Zotero on 127.0.0.1")))
++        Err(ZoteroError::Refused(format!("{addr} is not on this computer; Documents only talks to Zotero on 127.0.0.1")))
+     }

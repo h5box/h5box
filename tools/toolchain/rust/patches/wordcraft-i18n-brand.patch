@@ -34,7 +34,7 @@ index 2045575..45f335e 100644
  	Justification	对齐设置
  	Justify	两端对齐
 diff --git a/locales/zh-hans/wordcraft.tsv b/locales/zh-hans/wordcraft.tsv
-index dac3d7c..3f760f1 100644
+index dac3d7c..1ce4e8c 100644
 --- a/locales/zh-hans/wordcraft.tsv
 +++ b/locales/zh-hans/wordcraft.tsv
 @@ -32,7 +32,6 @@
@@ -256,7 +256,7 @@ index dac3d7c..3f760f1 100644
  	Search:	搜索：
  	Dutch, Nederlands or nl	荷兰语、Nederlands 或 nl
  	No languages to show yet.	暂无可显示的语言。
-@@ -2271,8 +2260,20 @@
+@@ -2271,8 +2260,21 @@
  	Decorative Text	装饰文字
  	Decorative Text Styles	装饰文字样式
  	select a diagram first	请先选择一个图示
@@ -265,6 +265,7 @@ index dac3d7c..3f760f1 100644
  	this diagram can't be edited	无法编辑此图示
  @msg	a diagram holds at most {MAX_ITEMS} items	一个图示最多包含 {MAX_ITEMS} 个项目
  @msg	unknown decorative text style `{id}`	未知的装饰文字样式 `{id}`
++@msg	Documents is updated through its program package.	“文档”通过程序包更新。
  	select a shape or decorative text first	请先选择一个形状或装饰文字
 +	About {app}	关于{app}
 +	Applies the next time Documents starts.	将在下次启动“文档”时生效。
