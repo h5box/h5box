@@ -233,6 +233,14 @@ frame 策略原样）、`frame-relaxed`（它加 `'unsafe-inline'`、`frame-src 
   - 三家都共用这个源的存储与 SW：镜像缓存里的块能被删掉、塞满（只是多读；版本 1、2 的镜像的块还换得掉），SW 能被注销，Portal 的 CSP 能被换掉或去掉；
     Chromium 里能冒充持有者截走别的盒的 Portal 请求，答什么都行（量到的）；请求的正文在同一条消息里，推断也看得到。
 
+**看着像门、其实不是门的**（安全审查 F1、F2、F8，`docs/security/page-kernel-boundary-review.md`）：
+- `Link` 的页面、端口预览“不给 `window.h5box`”：同源的它们能把开着的包窗口导航成自己的页，或直接调它的 `h5box.files`，
+  就以页面的身份（root 的权限、审计里 pid 0、不受命令的上限）读写盒里的文件；Firefox、WebKit 里经 frame 的文档 `launch` 一个包，
+  不必谁先开着。默认盒里的程序本来就是 root，多出来的是归属与上限；依赖盒里 uid 隔离的嵌入方要注意。根治是分源（往后放）。
+- 包页面里子框架的 `EOPNOTSUPP`：同源的子框架能直接调 `parent.h5box.files`，垫片的拒绝只挡照着接口调的。
+- `blob:` 导航：页面能把自己的 iframe 导航到造出来的 `blob:` 文档，它不经 SW、没有垫片，窗口身份不变（不多给什么）；它是否继承
+  Portal 的 CSP 没在浏览器里验。Portal 的 CSP 本来也不是边界（上面“防不了”一条）。
+
 **给嵌入方的建议**：
 
 - **当成什么**：把盒里的页面当成盒里的程序，再加上 Firefox、WebKit 里冒充用户操作这个盒的屏幕（上一段）。嵌入方专属的调用（授予、审计、

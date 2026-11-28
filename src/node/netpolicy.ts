@@ -17,14 +17,19 @@ function blockList(ranges: [string, number, 'ipv4' | 'ipv6'][]): BlockList {
 
 /**
  * Never reachable: "this network", multicast, reserved and broadcast addresses, IPv4-compatible
- * IPv6, and the IPv6 tunnels to IPv4 addresses (6to4, Teredo), as the gateway's library refuses them.
+ * IPv6, the IPv6 tunnels to IPv4 addresses (6to4, Teredo), as the gateway's library refuses them, and
+ * ranges that are deprecated or never routed (site-local, the 6to4 relay anycast, ORCHID).
  */
 const NEVER = blockList([
   ['0.0.0.0', 8, 'ipv4'],
   ['224.0.0.0', 4, 'ipv4'],
   ['240.0.0.0', 4, 'ipv4'],
+  ['192.88.99.0', 24, 'ipv4'], // 6to4 relay anycast, deprecated (RFC 7526)
   ['::', 96, 'ipv6'],
   ['2001::', 32, 'ipv6'],
+  ['2001:10::', 28, 'ipv6'], // ORCHID (RFC 4843), ORCHIDv2 (RFC 7343): not routed
+  ['2001:20::', 28, 'ipv6'],
+  ['fec0::', 10, 'ipv6'], // site-local, deprecated (RFC 3879)
   ['2002::', 16, 'ipv6'],
   ['ff00::', 8, 'ipv6'],
 ]);
@@ -44,6 +49,7 @@ const PRIVATE = blockList([
   ['203.0.113.0', 24, 'ipv4'],
   ['::1', 128, 'ipv6'],
   ['64:ff9b::', 96, 'ipv6'], // NAT64: the IPv4 address inside may be private
+  ['::ffff:0:0:0', 96, 'ipv6'], // IPv4-translated (SIIT, RFC 7915): as NAT64
   ['64:ff9b:1::', 48, 'ipv6'],
   ['100::', 64, 'ipv6'],
   ['2001:db8::', 32, 'ipv6'],

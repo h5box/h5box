@@ -32,6 +32,11 @@ const USAGE = `usage: node gateway/main.ts [options]
   --max-connections N    WebSockets open at once (default 256)
   --max-per-client N     WebSockets open at once per client address (default 16)
   --max-streams N        connections and UDP streams open at once per WebSocket (default 64)
+  --max-pending N        connections not yet past their request for a WebSocket (anyone's), at once
+                         (default 64)
+  --max-pending-per-client N   the same per client address, an IPv6 /64 (default 16). Behind a
+                         reverse proxy all clients have its address: raise this and --max-per-client
+  --head-timeout SEC     time a connection has to ask for a WebSocket (default 10)
   --idle-timeout SEC     close WebSockets and connections idle this long (default 600;
                          UDP streams at most 120)
   --connect-timeout SEC  give up connecting after this long (default 30)
@@ -56,6 +61,9 @@ function parse() {
       'max-connections': { type: 'string', default: '256' },
       'max-per-client': { type: 'string', default: '16' },
       'max-streams': { type: 'string', default: '64' },
+      'max-pending': { type: 'string', default: '64' },
+      'max-pending-per-client': { type: 'string', default: '16' },
+      'head-timeout': { type: 'string', default: '10' },
       'idle-timeout': { type: 'string', default: '600' },
       'connect-timeout': { type: 'string', default: '30' },
       'tls-cert': { type: 'string' },
@@ -93,6 +101,9 @@ const gateway = await startGateway({
   maxConnections: positive('max-connections', args['max-connections']),
   maxPerClient: positive('max-per-client', args['max-per-client']),
   maxStreams: positive('max-streams', args['max-streams']),
+  maxPending: positive('max-pending', args['max-pending']),
+  maxPendingPerClient: positive('max-pending-per-client', args['max-pending-per-client']),
+  headTimeoutMs: positive('head-timeout', args['head-timeout']) * 1000,
   idleTimeoutMs: positive('idle-timeout', args['idle-timeout']) * 1000,
   connectTimeoutMs: positive('connect-timeout', args['connect-timeout']) * 1000,
   tls: tlsFiles(args['tls-cert'], args['tls-key']),

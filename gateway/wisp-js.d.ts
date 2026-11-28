@@ -50,7 +50,8 @@ declare module '@mercuryworkshop/wisp-js/server' {
     class ServerConnection {
       constructor(ws: unknown, path: string, options?: ConnectionOptions);
       /** The library's wrapper of the WebSocket: send() takes a serialized packet. */
-      readonly ws: { send(packet: Uint8Array): Promise<void> };
+      /** send() waits while more than send_buffer_size bytes wait to go out (websocket.mjs AsyncWebSocket, 32 MiB). */
+      readonly ws: { send(packet: Uint8Array): Promise<void>; send_buffer_size: number };
       /** The open streams by id, those still connecting included. */
       readonly streams: Record<number, ServerStream>;
       /** Sends the first CONTINUE (after the v2 handshake). */

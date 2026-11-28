@@ -415,10 +415,12 @@ box 里的程序（curl、git，BusyBox 的 `wget`、`nc`、`telnet`、`nslookup
 
 **网关**（`gateway/`）：`@mercuryworkshop/wisp-js` 的服务端（LGPL-3.0，只是网关的依赖）外加默认安全的检查：
 - 令牌是 URL 路径前缀（`ws://主机:端口/<令牌>/`，常数时间比较），路径不对在 WebSocket 建立前就以 404 拒绝（也就没有 wsproxy 端点）；命令行未给令牌时生成随机令牌，打印含令牌的 URL。
-- 带 `Origin` 头的请求只接受白名单里的来源（默认一个也不接受）；不带的（非浏览器）只需令牌。
+- 带 `Origin` 头的请求只接受白名单里的来源（默认一个也不接受）；不带的（非浏览器）只需令牌。令牌写进前端（`boot({ network: { wisp } })`）就等于公开：看过页面的人都能拿去，用脚本把网关当 TCP/UDP 代理，出口是网关的地址；公开部署给 `--allow-host`、`--ports`（别放行 25 之类），令牌泄露只能重启换令牌。
 - 目的地：wisp-js 先解析名字，检查解析出的地址（回环、私有、链路本地、CGNAT、保留、组播等），再连这个地址，不再解析，所以指向私有地址的公网名字同样被拒（0x48）。网关自己的目的地套接字再用 `src/node/netpolicy.ts` 查一次，补上库的列表漏掉的 NAT64、IPv4 转换地址等（这时报 0x03），并加连接超时（30 秒）和空闲超时。`--allow-private` 放开私有类（测试要连回环）；`--allow-net <CIDR>` 只放开私有类里的指定网段：网关所在机器用 fake-IP 模式的代理时，域名都被解析到 198.18.0.0/15，不放开这一段就只有直连的站点可达（这时库自己的检查关掉，由网关的那一道检查单独把关，被拒的连接报 0x03）。可选端口白名单 `--ports`（只管 TCP）。UDP 默认关闭，`--allow-udp` 按端口打开（见下文“出站 UDP”）。
 - WebSocket 由网关自己接收（`ws` 包），再交给库的 `ServerConnection` 的子类：库自己的 `routeRequest` 会在 info 级日志里打出含令牌的请求路径，子类还要接管 UDP 流的打开。客户端发来的一条消息至多一个 Wisp 包的大小 `5 + 65535` 字节（`MAX_MESSAGE`：最大的载荷是 UDP 数据报，至多 65,527 字节；内核的 TCP DATA 至多 32 KiB），超了以 1009 关这条 WebSocket（额度按包数计，不限大小时一个流能让网关收下 128 个任意大的包）；违反 WebSocket 协议的帧以 1002 关这一条，别的连接照旧（不接 `error` 时整个网关进程会退出）。
-- 限制：同时打开的 WebSocket 总数（256）和每个客户端地址的数目（16），客户端的单条消息至多 64 KiB + 5 字节（超了以 1009 关这条 WebSocket，见上一条），每个 WebSocket 的流数（64，TCP 与 UDP 合计），WebSocket 和连接空闲 10 分钟关闭（不发保活 ping），UDP 流空闲 2 分钟关闭。
+- 限制：同时打开的 WebSocket 总数（256）和每个客户端地址的数目（16），客户端的单条消息至多 64 KiB + 5 字节（超了以 1009 关这条 WebSocket，见上一条），每个 WebSocket 的流数（64，TCP 与 UDP 合计），WebSocket 和连接空闲 10 分钟关闭（不发保活 ping），UDP 流空闲 2 分钟关闭。解析中的流也算流数（先查再解析，一个客户端同时至多这么多个解析）。下行每条 WebSocket 待发至多 2 MiB（`SEND_BUFFER`；库原是 32 MiB），超了它的流停读目的地。
+- 还没要 WebSocket 的连接（令牌检查之前，谁的都算；HTTPS 时含握手）：同时至多 64 个、每个客户端地址 16 个，10 秒内没要就关（`--max-pending`、`--max-pending-per-client`、`--head-timeout`，`startGateway` 的 `maxPending`、`maxPendingPerClient`、`headTimeoutMs`）；超了当即关掉、不回答。客户端地址按 IPv4 计、IPv6 按 /64 计（每客户端的 WebSocket 数同样，`src/node/guard.ts` 的 `clientKey`）。依据：浏览器连上即发请求，连接只在这里停几毫秒，16 与每客户端的 WebSocket 数相同。反向代理后面所有客户端同一个地址：把 `--max-per-client`、`--max-pending-per-client` 调到 `--max-connections`、`--max-pending`，由代理按客户端限。一个页面开多条流不受影响（流都在一条 WebSocket 里，按 `--max-streams`）；一个地址后面多个页面各占一条 WebSocket，按 `--max-per-client`。
+- 日志：命令行默认（不加 `--quiet`）库的 info 级日志记下每条流的目的主机与端口（`opening new TCP stream to 主机:端口`），近似访问记录；`--quiet` 降到 warn，被拒与失败的仍记主机名；令牌不进日志。默认级别要不要改待定。只说 Wisp v1：带子协议的客户端也不走 v2 的握手。
 - wisp-js 的已知问题与处理：流数上限少算一个（已加一）；它自带的 TCP 套接字在对端关闭时会清空尚未转发的数据（已用自己的套接字类代替）；它每写出半个缓冲（64 个包）就补一次额度，值是当时缓冲的空位，不算客户端在这之前发出、还在路上的 DATA，照协议发送的客户端于是超额，网关一时忙过之后积压的 DATA 一起到达、排队超过两个缓冲时，库以 0x49 关流，box 里是上传中途被重置（Node 的 fetch 对没有长度的响应把重置当作正文结束，得到“200、正文为空”）：网关接管 TCP 流的额度（`creditWhenSpent`），只在客户端用完额度（没有在途的包）且缓冲不超过一半时补，值为缓冲的空位，排队不超过一个缓冲，代价是每半个缓冲以上多等一个往返；连接失败一律报 0x03，对端重置也报 0x02（box 里看到的是 EOF）。它的设置是进程级的，一个进程只能跑一种配置的网关。
 
 **API**：浏览器 `boot({ network: { wisp: 'wss://主机/令牌/', dns?: '1.1.1.1' } })`（相对 URL 按页面解析；frame 模式同样传过去），fetch 网络与两条路共用的选项是 `network: { fetch, allow, onRequest }`（[fetch-network.md](fetch-network.md) 的“配置”；Node 的 `network.fetch`，命令行 `h5box --net fetch`）；Node `createKernel({ network, dns? })`，`network` 可以是 `{ wisp, dns? }`、`'direct'`、`{ direct: true, allowPrivate, ports, lookup, dns? }` 或任何 `NetBackend`；命令行 `h5box --net direct [--net-allow-private]` 或 `h5box --net wss://主机/令牌/`，加 `--dns 主机[:端口]` 给上游解析器；网关 `node gateway/main.ts --origin https://… [--allow-private] [--ports 80,443] [--allow-udp 53,123] [--allow-host 主机]`（`--allow-host` 在解析之前按客户端给的名字放行，不在其中的流以 `WISP_BLOCKED` 拒绝）；演示页加 `?net=<网关 URL，含令牌>` 就给 box 接上网络，再加 `&dns=<解析器>` 给上游。内核停止时关闭后端的 WebSocket。
@@ -486,12 +488,12 @@ Portal 原本只在拥有 box 的页面里可达（SW 同源转发、`box.fetch`
 
 **中继**（`relay/server.ts`，命令行 `relay/main.ts`）只监听一个端口。每个连接先读第一个请求的头（最多 16 KiB、10 秒），按 Host 路由：`<id>.<域名>` 是分享，头和之后的所有字节原样经隧道双向转发，keep-alive、chunked、流式响应、SSE、WebSocket 升级都不需要中继理解；未知 id 回 404。其他 Host 是控制端点：`/<令牌>/` 上的 WebSocket，检查与网关相同（路径令牌常数时间比较、浏览器 Origin 白名单、总数与每地址连接数，代码在 `src/node/guard.ts`，网关和中继共用），其余请求 404。坏请求 400，头太大 431，超时 408，超限 503；box 拒绝连接或页面断开时，若还没给访客回过任何字节，回 502 并说明原因，否则直接断开。访客连接断了（重置、空闲超时）而流正在等额度时，中继主动中止这个流，页面随即关掉 box 里的连接。中继自己从不发起连接，不是代理。日志只记 id 的前 6 个字符，令牌只在启动时打印一次。
 
-**默认限制**：页面连接 256 个、每地址 16 个；每个页面连接 8 个分享；访客连接共 512 个（含还在发请求头的），每个分享 64 个；访客连接空闲 10 分钟关闭；WebSocket 消息最大 32 KiB + 5 字节；页面侧每个隧道最多 256 个流。中继内存上界约为每个访客连接 64 KiB（预读）+ 512 KiB（待写），默认上限下最坏约 300 MiB，小机器调低 `--max-connections`。发往一个页面的待发字节（WebSocket 的 `bufferedAmount`）超过一份额度（`MAX_BACKLOG`，512 KiB）时，这个页面的各流先不读访客（每 10 ms 看一次），访客连接在 TCP 上停住；不读的页面让中继至多攒 512 KiB 加每流一个 DATA（流在读访客之前查，查过的还能发一个），`relay.backlog` 是当前的合计。
+**默认限制**：页面连接 256 个、每地址 16 个；每个页面连接 8 个分享；连到分享的访客连接共 512 个，每个分享 64 个；还在发第一个请求头的（与被拒、正在关的）另计，共 128 个、每个客户端地址 32 个（`--max-pending`、`--max-pending-per-client`，IPv6 按 /64），超了当即关掉、不回答，页面连控制端点也走这里，所以分享满了不挡页面（依据：浏览器连上即发请求，32 够几个浏览器同在一个地址后面，各至多 6 条；反向代理后面把 `--max-per-client`、`--max-pending-per-client` 调到 `--max-clients`、`--max-pending`）；访客连接空闲 10 分钟关闭；WebSocket 消息最大 32 KiB + 5 字节；页面侧每个隧道最多 256 个流。中继内存上界约为每个访客连接 64 KiB（预读）+ 512 KiB（待写），默认上限下最坏约 300 MiB，小机器调低 `--max-connections`。发往一个页面的待发字节（WebSocket 的 `bufferedAmount`）超过一份额度（`MAX_BACKLOG`，512 KiB）时，这个页面的各流先不读访客（每 10 ms 看一次），访客连接在 TCP 上停住；不读的页面让中继至多攒 512 KiB 加每流一个 DATA（流在读访客之前查，查过的还能发一个），`relay.backlog` 是当前的合计。
 
 **安全属性**：
 - 分享必须显式发起，一个端口一个分享；页面只把流接到自己分享的端口，中继（哪怕不可信）也连不到 box 里别的端口（CONNECT 的 id 或端口不符一律以 0x41 拒绝）。中继返回的 URL 必须是 http: 或 https:。
 - 每个分享是独立的源：浏览器的同源策略把分享彼此隔开，也把它们和中继的控制端点隔开；访客浏览器里的 cookie、localStorage、Service Worker 都按分享分开（这是 SW Portal 做不到的，box 里的服务器设置的 cookie 也照常生效）。
-- 令牌（URL 路径前缀）防止陌生人用你的中继发布内容；浏览器只接受白名单里的来源；不带 Origin 的客户端（Node）只需令牌。
+- 令牌（URL 路径前缀）防止陌生人用你的中继发布内容；浏览器只接受白名单里的来源；不带 Origin 的客户端（Node）只需令牌。令牌交给了页面就等于公开：看过页面的人都能拿去，在你的域名下发布任何内容（所以要用专用域名，见下）。页面撤回分享、或另一个连接认领了它时，中继自己中止它的旧连接。
 - box 看到的访客地址都是 10.0.2.2（宿主），中继不添加 `X-Forwarded-For`（它不改写请求）。
 
 **部署**：

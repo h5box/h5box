@@ -15,10 +15,14 @@ import type { Kernel } from './kernel.ts';
 import { Mm } from './mm.ts';
 import { HostUnixListener } from './net/unix-host.ts';
 import { PageFiles } from './page-files.ts';
+import { pageCred } from './task.ts';
 import { PIPE_BUF, Pipe, PipeEnd } from './pipe.ts';
 import { sleepOn } from './wait.ts';
 
-/** Dropped files into the box and out again, as external storage (service.ts: a read-only Blob mount). */
+/**
+ * Dropped files into the box and out again, as external storage (service.ts dropStorage(): a read-only Blob mount,
+ * whose directories are made with pageCred(), so not in a mount whose changes need a grant, however the path leads).
+ */
 export interface DropStorage {
   mount(path: string, files: { path: string; blob: Blob | null }[]): Promise<unknown>;
   unmount(path: string): Promise<void>;
@@ -28,8 +32,9 @@ export interface DropStorage {
  * Whether a change at `path` needs a grant (a mount's writable: 'granted', docs/local-dir.md): the display holds none, and
  * the screen that asks for its changes (the desktop's default launchers, a drop) may be the box's own pages' doing (the
  * frame's document, kernel/frame-gate.ts), so there it changes nothing, as a program without one (EROFS). Where `path` is
- * not yet, the nearest directory above it decides. Only for a drop's mount (mountFiles()), which the VFS does not make
- * with a cred; the display's other changes are a page's (PageFiles, pageCred()), which the VFS refuses there itself.
+ * not yet, the nearest directory above it decides. Only for a drop's mount (mountFiles()), to say why before mounting:
+ * what decides is that its directories are made with pageCred() (DropStorage), as the display's other changes are
+ * (PageFiles, unmountFiles()), which the VFS refuses there itself, also where a link leads there meanwhile.
  */
 function needsGrant(k: Kernel, path: string): boolean {
   for (let p = path; ; p = p.slice(0, p.lastIndexOf('/')) || '/') {
@@ -124,7 +129,7 @@ class KernelFiles implements BoxFiles {
   }
 }
 
-class KernelDisplayHost implements DisplayHost {
+export class KernelDisplayHost implements DisplayHost {
   private readonly k: Kernel;
   private readonly storage: DropStorage;
   private listener: HostUnixListener | null = null;
@@ -164,7 +169,8 @@ class KernelDisplayHost implements DisplayHost {
       if ((err as KError).errno === E.BUSY) return false;
     }
     try {
-      this.k.vfs.rmdir(this.k.hostCtx, this.k.hostCred, this.k.vfs.root, path, null);
+      // With the page's cred: a box's program may have made `path` lead into a mount whose changes need a grant.
+      this.k.vfs.rmdir(this.k.hostCtx, pageCred(), this.k.vfs.root, path, null);
     } catch {
       // Something was put there meanwhile: it stays.
     }

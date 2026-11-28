@@ -19,7 +19,7 @@ import type { Inode } from './fs/inode.ts';
 import { mountVolume, openVolume, volumesOf, type Volume, type VolumeOptions, type VolumeStatus } from './fs/volume.ts';
 import { isVolumeStore, localVolumeError, portStore, type LocalVolume, type VolumeStore } from '../shared/volume-store.ts';
 import type { Audit, AuditBatch, AuditEvent, NoteSource } from './audit.ts';
-import { displayCall } from './display.ts';
+import { displayCall, type DropStorage } from './display.ts';
 import type { Operator, WebAsk, WindowInfo } from '../display/index.ts';
 // --- sound (begin) ---
 import type { AudioInfo, AudioState } from './dsp.ts';
@@ -37,7 +37,7 @@ import { mountBusy } from './sys/mount.ts';
 import { HostCommands, type HostCommandEvent, type HostCommandInfo } from './hostcmd.ts';
 // --- host commands (end) ---
 import type { Mount } from './fs/vfs.ts';
-import type { Process } from './task.ts';
+import { pageCred, type Cred, type Process } from './task.ts';
 import type { Tty } from './tty.ts';
 import type { WorkerPoolStats } from './workerpool.ts';
 
@@ -160,7 +160,18 @@ function absolute(path: string): string {
   return `/${names.join('/')}`;
 }
 
-async function mkdirs(k: Kernel, path: string, mode = 0o755): Promise<void> {
+/**
+ * Where the display puts dropped files (DropStorage): read-only Blob mounts whose directories the page's cred makes, as
+ * the display's other changes, since a drop may be the box's own pages' doing (kernel/frame-gate.ts).
+ */
+export function dropStorage(k: Kernel): DropStorage {
+  return {
+    mount: (path, files) => mountStorage(k, path, { type: 'blobs', files }, true, pageCred()),
+    unmount: (path) => unmountStorage(k, path),
+  };
+}
+
+async function mkdirs(k: Kernel, path: string, mode = 0o755, cred: Cred = k.hostCred): Promise<void> {
   const work: (Promise<void> | null)[] = [];
   let cur = '';
   for (const name of path.split('/').filter((n) => n !== '')) {
@@ -171,7 +182,7 @@ async function mkdirs(k: Kernel, path: string, mode = 0o755): Promise<void> {
     } catch {
       // Not there yet.
     }
-    work.push(storageWorkOf(() => k.vfs.mkdir(k.hostCtx, k.hostCred, k.vfs.root, cur, mode, null)));
+    work.push(storageWorkOf(() => k.vfs.mkdir(k.hostCtx, cred, k.vfs.root, cur, mode, null)));
   }
   await Promise.all(work);
 }
@@ -225,13 +236,14 @@ const mounting = new WeakMap<Kernel, Promise<unknown>>();
  * Mounts storage outside the kernel at `path` (created if missing): its
  * files are read and written in place, never copied into memory.
  */
-export function mountStorage(k: Kernel, path: string, source: MountSource, options: MountOptions = false): Promise<MountInfo> {
-  const turn = (mounting.get(k) ?? Promise.resolve()).then(() => mountNow(k, path, source, options));
+/** `cred` makes the directories up to `path` that are not there yet (default the embedder's, hostCred). */
+export function mountStorage(k: Kernel, path: string, source: MountSource, options: MountOptions = false, cred: Cred = k.hostCred): Promise<MountInfo> {
+  const turn = (mounting.get(k) ?? Promise.resolve()).then(() => mountNow(k, path, source, options, cred));
   mounting.set(k, turn.catch(() => {}));
   return turn;
 }
 
-async function mountNow(k: Kernel, path: string, source: MountSource, options: MountOptions): Promise<MountInfo> {
+async function mountNow(k: Kernel, path: string, source: MountSource, options: MountOptions, cred: Cred): Promise<MountInfo> {
   const { readOnly = false, writable = 'always' } = typeof options === 'object' && options !== null ? options : { readOnly: options === true };
   if (writable !== 'always' && writable !== 'granted') throw new KError(E.INVAL, `writable: ${String(writable)} is not 'always' or 'granted'`);
   if (writable === 'granted' && (readOnly || source.type === 'blobs')) throw new KError(E.INVAL, "a read-only mount cannot be writable: 'granted'");
@@ -288,7 +300,7 @@ async function mountNow(k: Kernel, path: string, source: MountSource, options: M
     else if (typeof source.key === 'number') fs.key = source.key;
   }
   try {
-    await mkdirs(k, path);
+    await mkdirs(k, path, 0o755, cred);
     const found = await overlapping(k, fs, source.type === 'directory' ? source.overlaps : undefined);
     const at = vfs.walk(k.hostCtx, vfs.root, path, true, null).path;
     if (vfs.mountRootedAt(at)) throw new KError(E.BUSY, `something is mounted on ${path} already`);
@@ -1119,10 +1131,7 @@ export class KernelService {
   /** The display (docs/display.md): `op` is one of H5Box.display's calls; its windows come as ServiceEvent 'windows' while watched. */
   display(op: string, ...args: unknown[]): Promise<unknown> {
     const k = this.kernel;
-    return displayCall(k, op, args, (event) => this.emit(event), {
-      mount: (path, files) => mountStorage(k, path, { type: 'blobs', files }, true),
-      unmount: (path) => unmountStorage(k, path),
-    });
+    return displayCall(k, op, args, (event) => this.emit(event), dropStorage(k));
   }
 
   // --- sound (begin) ---

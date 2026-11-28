@@ -41,6 +41,13 @@ describe('destination filter', () => {
       ['2002:7f00:1::1', 'forbidden'], // 6to4
       ['2001:0:4136:e378:8000:63bf:3fff:fdd2', 'forbidden'], // Teredo
       ['2001:4860:4860::8888', 'public'],
+      ['::ffff:0:127.0.0.1', 'private'], // IPv4-translated (SIIT, RFC 7915): the IPv4 address inside may be private
+      ['::ffff:0:7f00:1', 'private'],
+      ['::ffff:0:8.8.8.8', 'private'],
+      ['fec0::1', 'forbidden'], // site-local, deprecated (RFC 3879)
+      ['192.88.99.1', 'forbidden'], // 6to4 relay anycast, deprecated (RFC 7526)
+      ['2001:10::1', 'forbidden'], // ORCHID (RFC 4843)
+      ['2001:20::1', 'forbidden'], // ORCHIDv2 (RFC 7343)
       ['example.com', 'invalid'],
       ['127.1', 'invalid'],
       ['', 'invalid'],

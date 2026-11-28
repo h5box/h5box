@@ -85,6 +85,16 @@ describe("a package's page's files (kernel/page-files.ts, Node)", () => {
     assert.equal(await box.exists('/root/t/other'), false);
   });
 
+  it('mkdir with recursive resolves each part as without it: ".." after a link is the link target\'s parent', async () => {
+    await call('mkdir', '/root/t/f7/far/inner', { recursive: true });
+    await box.symlink('/root/t/f7/far/inner', '/root/t/f7/link');
+    await call('mkdir', '/root/t/f7/link/../plain');
+    await call('mkdir', '/root/t/f7/link/../deep/er', { recursive: true });
+    assert.equal(((await call('stat', '/root/t/f7/far/plain')) as PageFileEntry).type, 'directory');
+    assert.equal(((await call('stat', '/root/t/f7/far/deep/er')) as PageFileEntry).type, 'directory');
+    await assert.rejects(call('stat', '/root/t/f7/deep'), code('ENOENT'));
+  });
+
   it('large files go in pieces of at most FILE_CHUNK bytes; a larger one is refused', async () => {
     const piece = new Uint8Array(FILE_CHUNK).map((_, i) => i % 253);
     await call('write', '/root/t/big', piece);

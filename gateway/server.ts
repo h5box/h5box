@@ -33,7 +33,7 @@ import { connect as tcpConnect, isIP, type Socket as TcpSocket } from 'node:net'
 import type { Duplex } from 'node:stream';
 import { logging as wispLogging, server as wisp, type WispSocket, type WispSocketClass } from '@mercuryworkshop/wisp-js/server';
 import { WebSocketServer, type WebSocket } from 'ws';
-import { Guard, checkToken } from '../src/node/guard.ts';
+import { Guard, Pending, checkToken } from '../src/node/guard.ts';
 import { addressAllowed, type DestinationPolicy, type NetSet, type PortSet } from '../src/node/netpolicy.ts';
 import { anyHostMatches } from '../src/shared/hosts.ts';
 import { WISP_BLOCKED, WISP_INVALID, WISP_NETWORK_ERROR, WISP_THROTTLED, WISP_UDP, WISP_UNREACHABLE, encodeContinue } from '../src/shared/wisp.ts';
@@ -70,6 +70,16 @@ export interface GatewayOptions {
   /** WebSockets open at once, in all and per client address. Default 256 and 16. */
   maxConnections?: number;
   maxPerClient?: number;
+  /**
+   * Connections that have not yet asked for a WebSocket (before the token is checked: anyone's), at once in all and per
+   * client address (an IPv6 /64), and how long one may take to: default 64, 16 and 10 s. A browser opens a page's
+   * WebSockets one at a time and sends the request at once, so a client waits here for milliseconds; 16 is as many as
+   * it may then have WebSockets. Behind a reverse proxy every client has the proxy's address: give it maxPerClient and
+   * maxPendingPerClient as large as maxConnections and maxPending (the proxy then limits each client).
+   */
+  maxPending?: number;
+  maxPendingPerClient?: number;
+  headTimeoutMs?: number;
   /** Streams (TCP and UDP) open at once on one WebSocket. Default 64. */
   maxStreams?: number;
   /** Closes a WebSocket, or a connection, with no traffic for this long. Default 10 minutes; a UDP stream at most 2 minutes. */
@@ -103,6 +113,14 @@ export interface Gateway {
  * hold up to 128 packets of any size per stream.
  */
 export const MAX_MESSAGE = 5 + 0xffff;
+
+/**
+ * Bytes a WebSocket may have waiting to go out to its client before its streams stop reading their destinations (until
+ * half is out): the library's 32 MiB let a client that reads nothing make the gateway hold 32 MiB per WebSocket, 8 GiB
+ * with the default limits. 2 MiB keeps a stream at 40 MB/s over a 50 ms round trip (the buffer, not the network, is
+ * then the bound), and the gateway at 512 MiB at most with the default limits.
+ */
+export const SEND_BUFFER = 2 * 1024 * 1024;
 
 /** The settings of the running gateway: the library's options are process-wide. */
 let running: string | null = null;
@@ -410,6 +428,7 @@ class GatewayConnection extends wisp.ServerConnection {
 
   constructor(ws: WebSocket, path: string, options: wisp.ConnectionOptions, udp: UdpPolicy, hosts: HostPolicy, client: string) {
     super(ws, path, options);
+    this.ws.send_buffer_size = SEND_BUFFER;
     this.udp = udp;
     this.hosts = hosts;
     this.client = client;
@@ -423,6 +442,12 @@ class GatewayConnection extends wisp.ServerConnection {
       return void this.send_close_packet(id, WISP_BLOCKED);
     }
     if (type !== WISP_UDP) {
+      // Before the library resolves the name (it counts streams only after): those resolving count too, so a client
+      // keeps at most maxStreams lookups going (each holds a thread of libuv's pool), as UDP below.
+      if (Object.keys(this.streams).length >= this.udp.maxStreams) {
+        this.hosts.log(`refused ${this.client} to ${hostname}:${port}: too many streams`);
+        return void this.send_close_packet(id, WISP_THROTTLED);
+      }
       super.create_stream(id, type, hostname, port);
       // The library registers the stream at once and sets it up (ws_to_tcp) once connected.
       const stream = this.streams[id];
@@ -530,8 +555,9 @@ export async function startGateway(opts: GatewayOptions): Promise<Gateway> {
         TCPSocket,
         // No keep-alive pings: an idle WebSocket is closed (below) rather than kept open.
         ping_interval: 2000000,
-        // v2 only when the client asks for it, as the library decides.
-        wisp_version: req.headers['sec-websocket-protocol'] && o.wisp_version === 2 ? 2 : 1,
+        // Wisp v1 always: the kernel's client speaks it alone (src/kernel/net/wisp.ts), and v2's handshake and
+        // extensions would be code open to anyone with the token and run by no client of ours.
+        wisp_version: 1,
       },
       udp,
       { hosts: opts.allowHosts ?? null, log },
@@ -550,8 +576,14 @@ export async function startGateway(opts: GatewayOptions): Promise<Gateway> {
     res.writeHead(404, { 'content-type': 'text/plain' });
     res.end('not found\n');
   });
+  // Before the token is checked, connections are anyone's: bounded in number, per client and in time.
+  const maxPending = opts.maxPending ?? 64;
+  const pending = new Pending({ max: maxPending, perClient: opts.maxPendingPerClient ?? 16, timeoutMs: opts.headTimeoutMs ?? 10000, log });
+  server.on('connection', (socket: TcpSocket) => void pending.add(socket));
+  server.maxConnections = (opts.maxConnections ?? 256) + maxPending;
   server.on('upgrade', (req: IncomingMessage, socket: Duplex, head: Buffer) => {
     if (!guard.admit(req, socket)) return;
+    pending.release(socket as TcpSocket);
     wss.handleUpgrade(req, socket, head, (ws) => void serve(ws, req));
     // No traffic either way for this long: the WebSocket goes, and its streams with it.
     // (After the upgrade, which clears any timeout of the socket.)

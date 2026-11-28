@@ -93,12 +93,18 @@ Node 与 Chromium 的道在云端容器里跑，Firefox 在工作站（`regress:
 以及下面规则表给它的。`scripts/build.mjs` 依赖它打的每个包的输入，所以跑构建的测试（`pack-dist`）跟着包走。
 
 **按需的动态导入**（`scripts/regress-plan.ts` 的 `LAZY_IMPORTS`，一条一行：哪条边、认哪种写法）只对自己的代码问到它的测试与
-步骤算：自己的代码是测试文件与它导入的 `tests/` 下的辅助文件（同下面步骤的 `USES`）。现在一条：Node 宿主的
+步骤算：自己的代码是测试文件与它导入的 `tests/` 下的辅助文件（同下面步骤的 `USES`）。现在两条。一条是 Node 宿主的
 `src/node/platform.ts` → `src/display/index.ts`，内核在一个盒第一次 `box.display.enable()` 时才载入，认 `display.enable(`。
 把开显示的写法藏在 `src/` 里的测试看不出来，只在全跑时跑。核对（11-27，临时让 `loadDisplay` 记下是哪个测试文件触发的、不入库）：
 集成一道全跑 1217 例里真载入显示的是 `display`、`desktop`、`display-drop`、`agent-desktop`、`egui`、`wgpu-rs` 六个文件，都在规则选中的里；
 规则另选的 `display-data-control`、`wordcraft` 在本机缺 wl-copy、wl-paste、`wordcraft.wasm` 而跳过，代码里同样开显示；单元一道全跑
 与回放里少选的三个步骤都没有载入。只改 `src/display/display.ts` 时集成一道选 9 个：开显示的 8 个与跑构建的 `pack-dist`。
+另一条是 agent 工具包的 `src/agent/toolkit.ts` → `src/agent/desktop.ts`，`Toolkit.desktop()` 第一次被调时才载入桌面工具，
+认 `.desktop()`、`desktop_look`/`desktop_input`/`desktop_manage`、Claude 的 `'computer'`、`runComputerCall(`。核对（11-27，同样临时记下、
+不入库；11-28 带 `demo/apps` 复核）：单元一道全跑（1060 例）与集成一道静态够得着 `toolkit.ts` 的 10 个文件里，真载入的只有
+`agent-desktop`（单元 44 次、集成 66 次调用；它也静态导入 `desktop.ts`），规则少选的 `agent`、`agent-images`、`agent-remote`、`limits`、
+`lite`、`lite-mount`、`audit`、`hostcmd`、`mount-grants`、`snapshot` 都没载入。只改 `src/agent/desktop.ts` 时单元一道从 11 个减到 5 个、
+集成一道从 10 个减到 2 个（`agent-desktop` 与 `pack-dist`），浏览器步骤不变；回放 058932d..e577475：单元 14→12、集成 18→14，少选的同上。
 
 浏览器步骤另看页面加载的包（构建的 metafile 给出“源文件 → 进了哪些包”）：
 
@@ -478,6 +484,7 @@ relay；新线程把别的线程的广播当成起动消息；`docs/architecture
 | b349dd4（v0.6.0 定版的树：fbbd4aa 加版本号 0.6.0 与程序包说明的源码附件一句；`full`，程序包 `apps-sc1g.tgz`；回归构建的 `node.jsexe`、`node-amaro.js`、`npm.tar.gz` 与 d716664 那轮的逐字节相同） | 工作站：过 | 44：1063/0（跳过 1） | 824：1319/0（跳过 2：`bigfile`、`fetchnet` 的 pip） | 508：393/0（跳过 2，Chromium 153.0.8010.12） | 614：357/0（跳过 26，Firefox 155.0） | 只作记录：665：333/3（跳过 11，WebKit 26.6）：一片开头 `page is cross-origin isolated and boots` 的 `page.goto: Timeout 30000ms exceeded`，`99-display-webgpu-apps` 的 `page.goto` 同样超时，`99-display-files` frame 模式 `Timeout 30000ms exceeded while waiting for event "download"`；后两个文件单独复跑：`99-display-webgpu-apps` 过，`99-display-files` 仍败（同 d716664） | 206：151/0（跳过 22） | 工作站 983 | 无（Chromium、Firefox 各有 `10-clock` 的一步因页面加载后主机时钟没被校而跳过：“the host's wall clock has not been set since the page loaded”） |
 | fb291df（安全审查第一批修复：网关接住 WebSocket 的错误并限单条消息 64 KiB + 5 字节、中继只认协议允许的额度并在积压过 512 KiB 时停读访客、页面的 `files.copy` 每一步单独重跑；基于 fbbd4aa；按 `affected` 的计划：单元 17 个文件、集成 88 个文件、Chromium 与 Firefox 全部步骤；程序包 `apps-sc1g.tgz`） | 工作站：过 | 14：318/0 | 749：1320/0（跳过 2：`bigfile`、`fetchnet` 的 pip） | 597：393/0（跳过 2，Chromium 153.0.8010.12） | 467：358/0（跳过 25，Firefox 155.0） | 没跑 | 不在计划里 | 工作站 869 | 无 |
 | 82ddcd3（fb291df 合入 v0.6.0 发布后的 main 9119abc，加已知限制与本表的文档；计划同上：单元 17 个文件、集成 88 个文件、Chromium 与 Firefox 全部步骤；程序包 `apps-sc1g.tgz`） | 工作站：过 | 14：318/0 | 745：1320/0（跳过 2，同上） | 第一轮 621：386/7（跳过 2，Chromium 153.0.8010.12）；`76-localdir` 单独复跑 25：19/0（跳过 33） | 500：358/0（跳过 25，Firefox 155.0） | 没跑 | 不在计划里 | 工作站 868；复跑 44 | 已知偶发（下文）：Chromium 在 `76-localdir` 第一步 `page.evaluate: Target page, context or browser has been closed`，浏览器整个退出，同一文件的 7 步跟着败；单独复跑全过 |
+| 196d8ec（安全审查第二批：网关先查流数再解析、未升级与未路由连接的上限与时限（IPv6 按 /64）、拖入挂载点用页面的凭据、网关下行 2 MiB、目的地策略补漏、中继撤回分享时中止旧连接、固定 Wisp v1、`files.mkdir` 的 `..`；两份审查与按需载入那条的文档；基于 e3a8e28；按 `affected` 的计划：单元 14 个文件、集成 88 个文件、Chromium 与 Firefox 全部步骤；程序包 `apps-sc1g.tgz`） | 工作站：过 | 15：261/0 | 719：1322/0（跳过 2：`bigfile`、`fetchnet` 的 pip） | 603：394/0（跳过 1，Chromium 153.0.8010.12） | 453：358/0（跳过 25，Firefox 155.0） | 没跑 | 不在计划里 | 工作站 836 | 无 |
 
 Firefox 里本地目录的 1000 个文件（`76-localdir`，11-22，修在回归的容器上）：持久卷第 1 步的门槛（7cd4087，按改动）里这一步超过
 300 s 的时限，下一步因为它留下的循环还在写而多出一个目录；合入之前的树（07cdd6a）用同一份计划、同样的分核再跑，败在同一处，

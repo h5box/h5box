@@ -23,7 +23,7 @@
 import { createServer as createTcpServer, type Server, type Socket } from 'node:net';
 import { createServer as createTlsServer } from 'node:tls';
 import { WebSocketServer, type WebSocket } from 'ws';
-import { Guard, checkToken, refuse } from '../src/node/guard.ts';
+import { Guard, Pending, checkToken, refuse } from '../src/node/guard.ts';
 import {
   SECRET_PATTERN,
   SHARE_ID_LENGTH,
@@ -35,7 +35,7 @@ import {
   type ControlMessage,
   type Endpoint,
 } from '../src/portal/tunnel.ts';
-import { WISP_REFUSED } from '../src/shared/wisp.ts';
+import { WISP_REFUSED, WISP_VOLUNTARY } from '../src/shared/wisp.ts';
 
 export interface RelayOptions {
   /** Address to listen on. Default 127.0.0.1 (put a TLS proxy in front, or give `tls`). */
@@ -58,8 +58,18 @@ export interface RelayOptions {
   maxPerClient?: number;
   /** Shares per page connection. Default 8. */
   maxShares?: number;
-  /** Public connections at once, including those still sending their first request. Default 512. */
+  /** Public connections to shares at once (routed; those still sending their first request are maxPending's). Default 512. */
   maxConnections?: number;
+  /**
+   * Connections still sending the head of their first request, or refused and going (before anything is checked:
+   * anyone's), at once in all and per client address (an IPv6 /64): default 128 and 32; more are closed at once. A
+   * browser sends a request as it connects, so a connection is here for milliseconds; 32 is several browsers behind one
+   * address opening a page's connections (at most 6 each). Pages' connections to the control endpoint pass here too,
+   * apart from the shares' maxConnections, so that full shares do not keep pages out. Behind a reverse proxy every
+   * client has the proxy's address: give it maxPerClient and maxPendingPerClient as large as maxClients and maxPending.
+   */
+  maxPending?: number;
+  maxPendingPerClient?: number;
   /** Public connections at once to one share. Default 64. */
   maxPerShare?: number;
   /** Largest head of a first request. Default 16 KiB. */
@@ -82,8 +92,10 @@ export interface Relay {
   readonly port: number;
   /** Shares registered now. */
   readonly shares: number;
-  /** Public connections open now. */
+  /** Public connections to shares open now. */
   readonly connections: number;
+  /** Connections not yet routed (or refused and going) now (RelayOptions.maxPending). */
+  readonly pending: number;
   /** Pages connected now. */
   readonly clients: number;
   /** Bytes waiting now to go out to pages, all of them (at most MAX_BACKLOG and a DATA per stream each). */
@@ -254,6 +266,8 @@ export async function startRelay(opts: RelayOptions): Promise<Relay> {
   const shares = new Map<string, { client: Client; port: number }>();
   /** Public connections, and how many each share has. */
   const visitors = new Set<Socket>();
+  /** Every public connection, routed or not, for close(). */
+  const everyone = new Set<Socket>();
   const perShare = new Map<string, number>();
   /** Set once the port is known: the URL shares are published under, and the Host of a share. */
   let publicBase: URL;
@@ -271,6 +285,8 @@ export async function startRelay(opts: RelayOptions): Promise<Relay> {
       if (shares.get(id)?.client !== client) return;
       shares.delete(id);
       client.shares.delete(id);
+      // Its connections go with it here too, whatever the page does about them.
+      client.tunnel.abort(id, WISP_VOLUNTARY);
       return log(`share ${short(id)} closed`);
     }
     if (msg.type !== 'share') return;
@@ -288,6 +304,7 @@ export async function startRelay(opts: RelayOptions): Promise<Relay> {
     if (held && held.client !== client) {
       // Only the page with the secret can make this id: it reconnected, or opened another tab.
       held.client.shares.delete(id);
+      held.client.tunnel.abort(id, WISP_VOLUNTARY);
       send(held.client, { type: 'unshared', id, reason: 'claimed by another connection' });
       log(`share ${short(id)} claimed by ${client.address}`);
     } else if (!held) {
@@ -364,23 +381,28 @@ export async function startRelay(opts: RelayOptions): Promise<Relay> {
     const id = sharePattern.exec(head.headers.host ?? '')?.[1]?.toLowerCase();
     if (id === undefined) {
       // The control endpoint. The guard counts what it admits.
-      visitors.delete(socket);
       if ((head.headers.upgrade ?? '').toLowerCase() !== 'websocket') return turnAway(socket, 404, 'Not Found', 'not found\n');
       if (!guard.admit({ url: head.url, headers: head.headers, socket }, socket)) return linger(socket);
       const req = { method: head.method, url: head.url, headers: head.headers };
+      pending.release(socket);
       wss.handleUpgrade(req as never, socket, bytes.subarray(end), (ws) => wss.emit('connection', ws, socket.remoteAddress ?? '?'));
       socket.resume();
       return;
     }
     const share = shares.get(id);
     if (!share) return turnAway(socket, 404, 'Not Found', 'no such share\n');
+    if (visitors.size >= maxConnections) return turnAway(socket, 503, 'Service Unavailable', 'too many connections\n');
     const open = perShare.get(id) ?? 0;
     if (open >= maxPerShare) {
       log(`refused a connection to ${short(id)}: ${open} open`);
       return turnAway(socket, 503, 'Service Unavailable', 'too many connections to this share\n');
     }
     perShare.set(id, open + 1);
+    // Routed: it counts as a share's now, no longer as one still to say where it goes.
+    pending.release(socket);
+    visitors.add(socket);
     socket.once('close', () => {
+      visitors.delete(socket);
       const n = (perShare.get(id) ?? 1) - 1;
       if (n > 0) perShare.set(id, n);
       else perShare.delete(id);
@@ -395,9 +417,10 @@ export async function startRelay(opts: RelayOptions): Promise<Relay> {
   /** A new connection: the head of its first request decides where it goes. */
   const accept = (socket: Socket): void => {
     socket.on('error', () => {});
-    if (visitors.size >= maxConnections) return turnAway(socket, 503, 'Service Unavailable', 'too many connections\n');
-    visitors.add(socket);
-    socket.once('close', () => visitors.delete(socket));
+    // Over pending's limits (counted as it connected, below), it is gone already.
+    if (socket.destroyed) return;
+    everyone.add(socket);
+    socket.once('close', () => everyone.delete(socket));
     let buffered: Buffer = Buffer.alloc(0);
     let done = false;
     const finish = (): void => {
@@ -443,10 +466,15 @@ export async function startRelay(opts: RelayOptions): Promise<Relay> {
         allowHalfOpen: true,
       })
     : createTcpServer({ allowHalfOpen: true });
+  // Every connection counts from when it connects (a TLS one through its handshake) until it is routed or gone; a
+  // refused one (turnAway(), linger()) until it is gone.
+  const maxPending = opts.maxPending ?? 128;
+  const pending = new Pending({ max: maxPending, perClient: opts.maxPendingPerClient ?? 32, log });
+  server.on('connection', (socket: Socket) => void pending.add(socket));
   server.on(opts.tls ? 'secureConnection' : 'connection', accept);
   server.on('tlsClientError', (_err: Error, socket: Socket) => socket.destroy());
   // Everything at once, handshakes included, is bounded too.
-  server.maxConnections = maxConnections + maxClients;
+  server.maxConnections = maxConnections + maxClients + maxPending;
 
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
@@ -482,6 +510,9 @@ export async function startRelay(opts: RelayOptions): Promise<Relay> {
     get connections() {
       return visitors.size;
     },
+    get pending() {
+      return pending.size;
+    },
     get clients() {
       return guard.size;
     },
@@ -495,6 +526,7 @@ export async function startRelay(opts: RelayOptions): Promise<Relay> {
       for (const c of clients) c.ws.terminate();
       guard.destroyAll();
       for (const s of visitors) s.destroy();
+      for (const s of everyone) s.destroy();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     },
   };

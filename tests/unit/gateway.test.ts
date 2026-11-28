@@ -4,11 +4,11 @@
 
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { createServer, type AddressInfo, type Server } from 'node:net';
+import { connect as tcpConnect, createServer, type AddressInfo, type Server, type Socket } from 'node:net';
 import type { Duplex } from 'node:stream';
 import { after, before, describe, it } from 'node:test';
 import { WebSocket } from 'ws';
-import { MAX_MESSAGE, startGateway, type Gateway } from '../../gateway/server.ts';
+import { MAX_MESSAGE, SEND_BUFFER, startGateway, type Gateway } from '../../gateway/server.ts';
 import { NetSet, PortSet } from '../../src/node/netpolicy.ts';
 import {
   WISP_CLOSE,
@@ -27,8 +27,8 @@ class Client {
   readonly packets: WispPacket[] = [];
   closeCode = -1;
 
-  constructor(url: string, origin?: string) {
-    this.ws = new WebSocket(url, { origin });
+  constructor(url: string, origin?: string, localAddress?: string) {
+    this.ws = new WebSocket(url, { origin, localAddress });
     this.ws.on('message', (data: Buffer) => this.packets.push(decodePacket(new Uint8Array(data)) as WispPacket));
     this.ws.on('close', (code: number) => (this.closeCode = code));
     this.ws.on('error', () => {});
@@ -130,6 +130,13 @@ describe('gateway with private destinations allowed', () => {
     const ok = new Client(gw.url, 'https://app.example');
     assert.equal(await ok.ready(), 128);
     ok.ws.close();
+  });
+
+  it('speaks Wisp v1 also to a client that asks for a subprotocol (no v2 handshake)', async () => {
+    const ws = new WebSocket(gw.url, ['wisp-v2']);
+    const [first] = (await once(ws, 'message')) as [Buffer];
+    assert.deepEqual([first[0], first.readUInt32LE(1)], [WISP_CONTINUE, 0]);
+    ws.close();
   });
 
   it('relays a stream, by address and by name', async () => {
@@ -246,6 +253,106 @@ describe('gateway with private destinations allowed', () => {
 
   it('refuses a second gateway with other settings in this process', async () => {
     await assert.rejects(startGateway({ port: 0, token: 'x' }), /other settings/);
+  });
+});
+
+describe('gateway with names that take long to resolve', () => {
+  let gw: Gateway;
+  let inFlight = 0;
+  let most = 0;
+  before(async () => {
+    const lookup = (): Promise<string> => {
+      most = Math.max(most, ++inFlight);
+      return new Promise(() => {});
+    };
+    gw = await startGateway({ port: 0, token: 'tok', allowPrivate: true, maxStreams: 2, lookup });
+  });
+  after(() => gw.close());
+
+  it('counts streams still resolving: no more lookups at once than streams, the rest refused (0x49) before resolving', async () => {
+    const c = new Client(gw.url);
+    await c.ready();
+    for (let i = 1; i <= 200; i++) c.connect(i, `n${i}.slow.test`, 80);
+    assert.equal(await c.closeReason(200), 0x49);
+    assert.equal(c.packets.filter((p) => p.type === WISP_CLOSE).length, 198);
+    assert.equal(most, 2);
+    c.ws.close();
+  });
+});
+
+describe('gateway: connections that have not asked for a WebSocket yet', () => {
+  let gw: Gateway;
+  before(async () => {
+    gw = await startGateway({ port: 0, token: 'tok', allowPrivate: true, maxPending: 8, maxPendingPerClient: 4, headTimeoutMs: 400 });
+  });
+  after(() => gw.close());
+
+  /** Connections from `from` (an address of the loopback network) that send half a request and wait. */
+  const halfHeads = (n: number, from: string): { sockets: Socket[]; open(): number } => {
+    const sockets = Array.from({ length: n }, () => {
+      const s = tcpConnect({ port: gw.port, host: '127.0.0.1', localAddress: from });
+      s.on('error', () => {});
+      s.on('connect', () => s.write('GET /tok/ HTTP/1.1\r\n'));
+      return s;
+    });
+    return { sockets, open: () => sockets.filter((s) => !s.destroyed && !s.readableEnded).length };
+  };
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  it('holds so many per client and in all, each for headTimeoutMs at most; other clients still connect', async () => {
+    const a = halfHeads(10, '127.0.0.1');
+    await sleep(150);
+    assert.equal(a.open(), 4);
+    const b = halfHeads(10, '127.0.0.2');
+    await sleep(150);
+    assert.equal(b.open(), 4);
+    // In all 8 now: a third client's connection is closed at once, a WebSocket of a fourth once one goes.
+    const c = halfHeads(1, '127.0.0.3');
+    await sleep(150);
+    assert.equal(c.open(), 0);
+    await sleep(300);
+    assert.equal(a.open() + b.open(), 0);
+    const ok = new Client(gw.url, undefined, '127.0.0.4');
+    await ok.ready();
+    ok.ws.close();
+  });
+});
+
+describe('gateway: a client that does not read', () => {
+  it('holds at most about SEND_BUFFER per WebSocket for it, however fast its streams send', async () => {
+    const chunk = Buffer.alloc(1024 * 1024);
+    const fast = createServer((s) => {
+      s.on('error', () => {});
+      const pump = (): void => {
+        while (!s.destroyed && s.write(chunk));
+      };
+      s.on('drain', pump);
+      pump();
+    });
+    await new Promise<void>((r) => fast.listen(0, '127.0.0.1', r));
+    const gw = await startGateway({ port: 0, token: 'tok', allowPrivate: true });
+    const clients: Client[] = [];
+    try {
+      const before = process.memoryUsage().arrayBuffers;
+      for (let i = 0; i < 4; i++) {
+        const c = new Client(gw.url);
+        await c.ready();
+        c.connect(1, '127.0.0.1', (fast.address() as AddressInfo).port);
+        c.ws.pause();
+        clients.push(c);
+      }
+      // Until what the gateway holds stops growing.
+      let last = -1;
+      for (let held = 0; held !== last; await new Promise((r) => setTimeout(r, 500))) [last, held] = [held, process.memoryUsage().arrayBuffers - before];
+      const held = process.memoryUsage().arrayBuffers - before;
+      // Without the bound, the library's 32 MiB each (140 MiB measured); with it, SEND_BUFFER and what goes past the
+      // check (the destination's reads, garbage not yet collected): 25 MiB measured.
+      assert.ok(held < 16 * SEND_BUFFER, `${(held / 2 ** 20).toFixed(1)} MiB held`);
+    } finally {
+      for (const c of clients) c.ws.terminate();
+      await gw.close();
+      fast.close();
+    }
   });
 });
 
