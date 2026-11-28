@@ -911,7 +911,7 @@ describe("the desktop's files: the Recycle Bin and undo (files/trash.ts, files/o
   });
 
   it('lists the trash by the names they had, where they were, when; clears info files of nothing; shows what has no info, its origin not known', async () => {
-    const s = setup({ [`${T}/files`]: null, [`${T}/info`]: null, [`${T}/files/a (2).txt`]: 'A', [`${T}/info/a (2).txt.trashinfo`]: infoText('/root/docs/a.txt', new Date(2026, 0, 2, 3, 4, 5)), [`${T}/files/lost`]: 'L', [`${T}/info/gone.trashinfo`]: infoText('/root/gone', new Date()) });
+    const s = setup({ [`${T}/files`]: null, [`${T}/info`]: null, [`${T}/files/a (2).txt`]: 'A', [`${T}/info/a (2).txt.trashinfo`]: infoText('/root/docs/a.txt', new Date(2026, 0, 2, 3, 4, 5)), [`${T}/files/lost`]: 'L', [`${T}/info/gone.trashinfo`]: infoText('/root/gone', new Date()) }); // wall clock: a deletion date, any will do
     const items = await readBin(s.files, s.trash.putting, new Map());
     assert.deepEqual(items.map((i) => [i.path, i.name, i.trashed]), [[`${T}/files/a (2).txt`, 'a.txt', { origin: '/root/docs/a.txt', date: new Date(2026, 0, 2, 3, 4, 5).getTime() }], [`${T}/files/lost`, 'lost', { origin: null, date: null }]]);
     assert.equal(s.nodes.has(`${T}/info/gone.trashinfo`), false, 'an info of nothing is cleared');
@@ -922,7 +922,7 @@ describe("the desktop's files: the Recycle Bin and undo (files/trash.ts, files/o
       const got = await list(dir, after);
       if (first) {
         first = false;
-        s.nodes.set(`${T}/info/other.trashinfo`, new TextEncoder().encode(infoText('/root/other', new Date())));
+        s.nodes.set(`${T}/info/other.trashinfo`, new TextEncoder().encode(infoText('/root/other', new Date()))); // wall clock: a deletion date, any will do
         s.nodes.set(`${T}/files/other`, new Uint8Array());
       }
       return got;
@@ -944,7 +944,7 @@ describe("the desktop's files: the Recycle Bin and undo (files/trash.ts, files/o
   });
 
   it('restores where it was, the directory made again; a name taken there becomes a free one, said; its info goes after it; for good: the thing, then its info', async () => {
-    const s = setup({ [`${T}/files`]: null, [`${T}/info`]: null, [`${T}/files/a.txt`]: 'A', [`${T}/info/a.txt.trashinfo`]: infoText('/root/docs/a.txt', new Date()), [`${T}/files/d`]: null, [`${T}/info/d.trashinfo`]: infoText('/root/gone/deep/d', new Date()), [`${T}/files/p`]: 'P', [`${T}/info/p.trashinfo`]: '' });
+    const s = setup({ [`${T}/files`]: null, [`${T}/info`]: null, [`${T}/files/a.txt`]: 'A', [`${T}/info/a.txt.trashinfo`]: infoText('/root/docs/a.txt', new Date()), [`${T}/files/d`]: null, [`${T}/info/d.trashinfo`]: infoText('/root/gone/deep/d', new Date()), [`${T}/files/p`]: 'P', [`${T}/info/p.trashinfo`]: '' }); // wall clock: a deletion date, any will do
     s.log.splice(0);
     let t = await ended(s.trash.restore([{ name: 'a.txt', origin: '/root/docs/a.txt', tree: false }, { name: 'd', origin: '/root/gone/deep/d', tree: true }]));
     assert.deepEqual([t.state, t.made], ['done', ['/root/docs/a (2).txt', '/root/gone/deep/d']]);
@@ -1033,7 +1033,7 @@ describe("the desktop's files: the Recycle Bin and undo (files/trash.ts, files/o
 
   it('clears an info of nothing only once it is a minute old (one being put in by another is new), and only a file', async () => {
     const s = setup({ [`${T}/files`]: null, [`${T}/info`]: null, [`${T}/info/old.trashinfo`]: '', [`${T}/info/new.trashinfo`]: '', [`${T}/info/dir.trashinfo`]: null, [`${T}/info/dir.trashinfo/k`]: 'K' });
-    s.mtime.set(`${T}/info/new.trashinfo`, Date.now() - 5_000);
+    s.mtime.set(`${T}/info/new.trashinfo`, Date.now() - 5_000); // wall clock: a file's time, as the listing compares it
     s.mtime.set(`${T}/info/dir.trashinfo`, 0);
     s.log.splice(0);
     await readBin(s.files, new Set(), new Map());
@@ -1081,7 +1081,7 @@ describe("the desktop's files: the Recycle Bin and undo (files/trash.ts, files/o
     await s.settled();
     s.nodes.delete(`${T}/files/a.txt`);
     await fresh(`${T}/files/a.txt`, 'other');
-    s.nodes.set(`${T}/info/a.txt.trashinfo`, new TextEncoder().encode(infoText('/root/elsewhere/a.txt', new Date())));
+    s.nodes.set(`${T}/info/a.txt.trashinfo`, new TextEncoder().encode(infoText('/root/elsewhere/a.txt', new Date()))); // wall clock: a deletion date, any will do
     await s.ops.undo();
     await s.settled();
     let t = s.ops.tasks.findLast((x) => x.kind === 'restore')!;
