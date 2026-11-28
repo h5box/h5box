@@ -585,6 +585,11 @@ cargo 编译 5 分 29 秒，其中桌面版最后的 fat LTO 链接约 2 分 18 
 
 首帧里菜单与单元格的简体中文都画出来了（8.3 MB 的 Noto Sans SC 在启动时同步读，仍远快于 WordCraft 的 2.0–2.4 s）。静止时不换帧。
 盒内程序包 `w10/apps-sc1g.tgz` 与两浏览器的测试见 [第三方清单](third-party-programs.md)。
+改名后（界面名“文档”“表格”）11-28 两个程序同机重编（`w48-brand/`，16 个任务、0–15 号核，与回归经 `with-lock.mjs` 排队）：取源码到 vendor
+WordCraft 1 分 23 秒、GridCraft 34 秒；cargo 编译 WordCraft 12 分 24 秒（含字体库，峰值 RSS 14.4 GiB）、GridCraft 6 分 14 秒（6.8 GiB）；
+预处理 34、29、18、11 秒。链接体积与预处理后的大小见 [第三方清单](third-party-programs.md) 的 `apps-sc1i`。补丁改过预期的四处上游测试
+（示例文档字数 355、mcp 的 `tests::differential` 11 条、engine 的 `inserting_a_column…`、i18n 的 `language_is_omitted…`）在同一容器以原生目标跑过
+（原生构建脚本要设 `CC_x86_64_unknown_linux_gnu=/usr/bin/gcc`，镜像的 `CC` 是 WALI 的）。
 
 盒里的行为（`99-display-gridcraft.mjs` 测选择框、剪贴板与“打开”另开的窗口，标题栏看截图）：
 
