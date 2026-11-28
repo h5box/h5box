@@ -178,10 +178,10 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
     }
     assert.ok(far(px.wallpaper, [0x20, 0x20, 0x20]) && far(px.icon, px.beside) && far(px.taskbar, px.wallpaper), `the desktop in the frame: ${JSON.stringify(px)}`);
     const apps = await p.evaluate(() => window.box.display.apps({ lang: 'zh-CN' }));
-    assert.deepEqual(apps.filter((a) => a.desktop).map((a) => a.name).sort(), ['Foot', 'SDL3 演示']);
+    assert.deepEqual(apps.filter((a) => a.desktop).map((a) => a.name).sort(), ['SDL3 演示', '终端']);
     await p.evaluate(() => window.box.display.launch('/root/Desktop/foot.desktop'));
-    const w = await windowOf(p, 'foot.desktop', 'foot in the frame');
-    assert.equal(w.appId, 'foot');
+    const w = await windowOf(p, 'foot.desktop', '终端 in the frame');
+    assert.deepEqual([w.appId, w.title], ['foot', '终端']);
     skip(`desktop (${label}): its DOM, the launcher and the keys`, "Playwright's Firefox cannot reach into a cross-origin iframe (no evaluation, no input)");
     await p.evaluate((id) => window.box.display.close(id), w.id);
   };
@@ -193,7 +193,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
     if (!screenOf(p, frame)) return unreachable(p, label);
     // Drawn: the two launchers of /etc/skel/Desktop, with their pictures, by name; nothing selected yet.
     let s = await until(p, frame, (x) => x.icons.length === 2 && x.icons.every((i) => i.natural > 0) && x.timings?.drawn, 'the desktop drawn');
-    assert.deepEqual(s.icons.map((i) => i.name), ['Foot', 'SDL3 演示']);
+    assert.deepEqual(s.icons.map((i) => i.name), ['终端', 'SDL3 演示']);
     assert.deepEqual(s.icons.map((i) => i.src), ['data:image/png;base64,', 'data:image/svg+xml;bas']);
     assert.deepEqual(s.icons.map((i) => i.tab), [0, -1]);
     assert.equal(s.desk, '桌面');
@@ -213,23 +213,24 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
     const t1 = performance.now();
     if (input) await p.mouse.dblclick(s.icons[0].x, s.icons[0].y);
     else await p.evaluate(() => window.box.display.launch('/root/Desktop/foot.desktop'));
-    // A launcher on the desktop that is the application's own entry: its window is the application's.
-    const foot = await windowOf(p, 'foot.desktop', 'foot from the desktop');
+    // A launcher on the desktop that is the application's own entry: its window is the application's, titled in the desktop's language.
+    const foot = await windowOf(p, 'foot.desktop', '终端 from the desktop');
+    assert.equal(foot.title, '终端');
     numbers.push(`${label}: ${input ? 'double click' : 'launch()'} to foot's window ${Math.round(performance.now() - t1)} ms`);
     // Its own picture, once the display gave it (until then the button has the one of applications without an icon).
     const own = (t) => /;bas/.test(t.src ?? '');
     s = await until(p, frame, (x) => x.tasks.length === 1 && own(x.tasks[0]) && x.launching.length === 0, "foot's taskbar button");
     // 20 pixels: no PNG of the size, foot's SVG.
-    assert.deepEqual(s.tasks[0], { text: 'Foot', src: 'data:image/svg+xml;bas', pressed: 'true' });
+    assert.deepEqual(s.tasks[0], { text: '终端', src: 'data:image/svg+xml;bas', pressed: 'true' });
     assert.deepEqual(s.frameLabels, ['最小化', '最大化', '关闭']);
-    assert.deepEqual(await screenOf(p, frame).evaluate(() => window.seenLaunching), ['正在启动 Foot…']);
+    assert.deepEqual(await screenOf(p, frame).evaluate(() => window.seenLaunching), ['正在启动 终端…']);
     await shot(p, `${label}-foot`);
     // The launcher: its menu (registered applications, not NoDisplay, by name), by keyboard: Enter starts SDL3 演示.
     if (input) {
       await clickIn(p, s.launcher.x, s.launcher.y);
       s = await until(p, frame, (x) => x.menu && !x.menu.hidden, 'the launcher open');
       // By name, as the language sorts them.
-      const order = await p.evaluate(() => ['Foot', 'SDL3 演示', '马上退出'].sort(new Intl.Collator('zh-CN').compare));
+      const order = await p.evaluate(() => ['终端', 'SDL3 演示', '马上退出'].sort(new Intl.Collator('zh-CN').compare));
       assert.deepEqual([s.menu.role, s.menu.items, s.launcher.expanded], ['menu', order, 'true']);
       assert.equal(s.focus, `button.:menuitem:${order[0]}`);
       await shot(p, `${label}-launcher`);
@@ -247,14 +248,14 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
       const sdl = await windowOf(p, 'sdl3-demo.desktop', 'sdl3-demo from the launcher');
       assert.equal(sdl.appId, 'org.h5box.sdl3-demo');
       s = await until(p, frame, (x) => x.menu.hidden && x.tasks.length === 2 && x.tasks.every(own), 'two taskbar buttons');
-      assert.deepEqual(s.tasks.map((t) => t.text), ['Foot', 'SDL3 演示']);
+      assert.deepEqual(s.tasks.map((t) => t.text), ['终端', 'SDL3 演示']);
       // The desktop by keyboard: from the launcher back (Shift+Tab) past the windows' frames to the selected icon.
       await p.evaluate(() => window.box.display.windows().then((ws) => Promise.all(ws.map((w) => window.box.display.update(w.id, { state: 'minimized' })))));
       await clickIn(p, s.launcher.x, s.launcher.y);
       await p.keyboard.press('Escape');
       for (let i = 0; i < 12 && !/^button\.icon/.test((await state(p, frame)).focus ?? ''); i++) await p.keyboard.press('Shift+Tab');
       s = await state(p, frame);
-      assert.match(s.focus, /^button\.icon( selected)?::Foot$/);
+      assert.match(s.focus, /^button\.icon( selected)?::终端$/);
       await p.keyboard.press('ArrowDown');
       s = await until(p, frame, (x) => x.icons[1].label === 'true' && /SDL3 演示$/.test(x.focus), 'the next icon selected');
       assert.deepEqual(s.icons.map((i) => i.tab), [-1, 0]);
@@ -266,6 +267,100 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
     s = await until(p, frame, (x) => x.toast, 'the word that it quit');
     assert.equal(s.toast, '马上退出 没有打开窗口就退出了（3）bad things');
     for (const w of await p.evaluate(() => window.box.display.windows())) await p.evaluate((id) => window.box.display.close(id), w.id);
+  };
+
+  /** Desktop language as default LANG for launch() (double-click, embedder, agent), overrides, box.exec unchanged, and detach reset. */
+  const desktopLang = async (p, frame, label) => {
+    await start(p, frame, { desktop: { lang: frame ? 'zh-CN' : 'en' } });
+    const input = !(frame && browserName === 'firefox') && !!screenOf(p, frame);
+    const dblclickIcon = async (name) => {
+      const s = await until(p, frame, (x) => x.icons.some((i) => i.name === name), `${label}: icon ${name}`);
+      const icon = s.icons.find((i) => i.name === name);
+      await p.mouse.dblclick(icon.x, icon.y);
+    };
+    // On a clean English desktop (no extra launcher or toast): double-click Terminal and verify its title & taskbar button.
+    if (!frame && input) {
+      await until(p, frame, (x) => x.icons.length === 2 && x.icons.every((i) => i.natural > 0) && x.timings?.drawn, 'English desktop drawn');
+      await dblclickIcon('Terminal');
+      const term = await windowOf(p, 'foot.desktop', 'Terminal on English desktop');
+      assert.equal(term.title, 'Terminal');
+      await until(p, frame, (x) => x.tasks.some((t) => t.text === 'Terminal' && /;bas/.test(t.src ?? '')) && x.launching.length === 0, "Terminal's taskbar button");
+      if (shots) await p.waitForTimeout(300);
+      await shot(p, `${label}-en-foot`);
+      await p.evaluate((id) => window.box.display.close(id), term.id);
+      await p.evaluate(async () => {
+        await window.box.display.detach();
+        await window.box.display.attach(window.g.container(900, 600), { desktop: { lang: 'zh-CN' } });
+      });
+    }
+    await p.evaluate(async () => {
+      const agent = await import('/dist/agent.js');
+      window.kit = new agent.AgentToolkit(window.box, { desktop: true });
+      window.runTool = (name, args) => agent.runTool(window.kit, name, args);
+      await window.box.writeFile('/usr/share/applications/lang.desktop', '[Desktop Entry]\nType=Application\nName=Lang\nExec=sh -c "echo \\\\$LANG > /tmp/lang.tmp && mv /tmp/lang.tmp /tmp/lang"\n');
+      // Seed /root/Desktop first (if not yet) and add Lang there for double-click.
+      await window.box.display.apps();
+      await window.box.symlink('/usr/share/applications/lang.desktop', '/root/Desktop/lang.desktop');
+    });
+    const readLang = async (what) => {
+      for (const end = performance.now() + 30000; performance.now() < end; await p.waitForTimeout(30)) {
+        const text = await p.evaluate(() => window.box.readFile('/tmp/lang', 'utf-8').catch(() => null));
+        if (text && text.endsWith('\n')) return text.trim();
+      }
+      throw new Error(`${label}: timed out waiting for /tmp/lang (${what})`);
+    };
+    const clearLang = () => p.evaluate(() => window.box.remove('/tmp/lang').catch(() => {}));
+    // box.exec() always stays C.UTF-8.
+    assert.equal((await p.evaluate(() => window.box.exec('echo "$LANG"'))).stdout, 'C.UTF-8\n');
+    // zh-CN: double-click, embedder launch(), and agent desktop_manage launch all see zh_CN.UTF-8.
+    if (input) {
+      await clearLang();
+      await dblclickIcon('Lang');
+      assert.equal(await readLang('zh-CN double-click'), 'zh_CN.UTF-8');
+    } else skip(`desktop lang (${label}): double-click`, "Playwright's Firefox cannot reach into a cross-origin iframe");
+    await clearLang();
+    await p.evaluate(() => window.box.display.launch('lang.desktop'));
+    assert.equal(await readLang('zh-CN embedder launch'), 'zh_CN.UTF-8');
+    await clearLang();
+    const agentRes = await p.evaluate(() => window.runTool('desktop_manage', { action: 'launch', app: 'lang.desktop', timeout_ms: 0 }));
+    assert.equal(agentRes.isError, false, agentRes.content);
+    assert.equal(await readLang('zh-CN agent launch'), 'zh_CN.UTF-8');
+    // Re-attach with lang: 'en' -> en_US.UTF-8.
+    await p.evaluate(async () => {
+      await window.box.display.detach();
+      await window.box.display.attach(window.g.container(900, 600), { desktop: { lang: 'en' } });
+    });
+    assert.equal((await p.evaluate(() => window.box.exec('echo "$LANG"'))).stdout, 'C.UTF-8\n');
+    if (input) {
+      await clearLang();
+      await dblclickIcon('Lang');
+      assert.equal(await readLang('en double-click'), 'en_US.UTF-8');
+    }
+    await clearLang();
+    await p.evaluate(() => window.box.display.launch('lang.desktop'));
+    assert.equal(await readLang('en embedder launch'), 'en_US.UTF-8');
+    // desktop.env overrides desktop.lang on double-click; caller launch() env overrides display lang.
+    await p.evaluate(async () => {
+      await window.box.display.detach();
+      await window.box.display.attach(window.g.container(900, 600), { desktop: { lang: 'zh-CN', env: { LANG: 'C.UTF-8' } } });
+    });
+    if (input) {
+      await clearLang();
+      await dblclickIcon('Lang');
+      assert.equal(await readLang('desktop.env override'), 'C.UTF-8');
+    }
+    await clearLang();
+    await p.evaluate(() => window.box.display.launch('lang.desktop'));
+    assert.equal(await readLang('zh-CN embedder launch with desktop.env'), 'zh_CN.UTF-8');
+    await clearLang();
+    await p.evaluate(() => window.box.display.launch('lang.desktop', { env: { LANG: 'C.UTF-8' } }));
+    assert.equal(await readLang('caller env override'), 'C.UTF-8');
+    // After detach(): launch() returns to C.UTF-8.
+    await p.evaluate(() => window.box.display.detach());
+    await clearLang();
+    await p.evaluate(() => window.box.display.launch('lang.desktop'));
+    assert.equal(await readLang('after detach'), 'C.UTF-8');
+    assert.equal((await p.evaluate(() => window.box.exec('echo "$LANG"'))).stdout, 'C.UTF-8\n');
   };
 
   try {
@@ -299,13 +394,16 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
       await clickIn(p, s.launcher.x, s.launcher.y);
       s = await until(p, false, (x) => x.menu && !x.menu.hidden, 'the launcher open');
       // Listed though NoDisplay (the embedder named it); its name as text, no element of it.
-      assert.deepEqual([s.menu.items, s.markup], [['Quits', MARKUP, 'Foot'], 0]);
+      assert.deepEqual([s.menu.items, s.markup], [['Quits', MARKUP, 'Terminal'], 0]);
       await p.keyboard.press('Escape');
       // And so in the word that it quit, with its stderr.
       await p.evaluate(() => window.box.display.launch('markup.desktop'));
       s = await until(p, false, (x) => x.toast, 'the word that markup.desktop quit');
       assert.deepEqual([s.toast, s.markup], [`${MARKUP} quit without opening a window (4)<i>err</i>`, 0]);
-      const id = (await p.evaluate(() => window.box.display.launch('foot.desktop')), (await windowOf(p, 'foot.desktop', 'foot')).id);
+      await p.evaluate(() => window.box.display.launch('foot.desktop'));
+      const term = await windowOf(p, 'foot.desktop', 'Terminal');
+      assert.equal(term.title, 'Terminal');
+      const id = term.id;
       await p.evaluate((id) => window.box.display.update(id, { state: 'maximized' }), id);
       let max;
       for (const end = performance.now() + 20000; !(max = (await p.evaluate(() => window.box.display.windows())).find((x) => x.id === id && x.state === 'maximized')); await p.waitForTimeout(30)) {
@@ -323,7 +421,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
       await start(p, false, { desktop: { lang: 'en' } });
       const s = await until(p, false, (x) => x.icons.length === 2 && x.icons.every((i) => i.natural > 0) && x.timings?.drawn, 'the desktop drawn');
       // foot has a 48x48 PNG and an SVG: 96 pixels asked for, the SVG.
-      assert.deepEqual(s.icons.map((i) => [i.name, i.src]), [['Foot', 'data:image/svg+xml;bas'], ['SDL3 Demo', 'data:image/svg+xml;bas']]);
+      assert.deepEqual(s.icons.map((i) => [i.name, i.src]), [['SDL3 Demo', 'data:image/svg+xml;bas'], ['Terminal', 'data:image/svg+xml;bas']]);
       assert.deepEqual([s.launcher.label, s.desk], ['Applications', 'Desktop']);
       if (shots && browserName !== 'firefox') {
         await clickIn(p, s.launcher.x, s.launcher.y);
@@ -337,6 +435,15 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
       const p = await open({ viewport: { width: 1000, height: 700 } });
       await desktop(p, true, 'frame');
       await p.evaluate(() => window.box.shutdown());
+    });
+
+    await step('desktop lang: launched programs follow the desktop language (page and frame; double-click, embedder, agent, overrides, detach)', async () => {
+      const p = await open({ viewport: { width: 1000, height: 700 } });
+      await desktopLang(p, false, 'page');
+      await p.evaluate(() => window.box.shutdown());
+      const fp = await open({ viewport: { width: 1000, height: 700 } });
+      await desktopLang(fp, true, 'frame');
+      await fp.evaluate(() => window.box.shutdown());
     });
 
   } finally {

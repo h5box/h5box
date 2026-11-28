@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+[Desktop Entry]
+Type=Application
+Name=Terminal
+Name[zh_CN]=终端
+GenericName=Terminal
+GenericName[zh_CN]=终端
+Comment=Open a command-line shell
+Comment[zh_CN]=打开命令行终端
+Exec=foot --title=%c
+Icon=foot
+Terminal=false
+Categories=System;TerminalEmulator;
+Keywords=shell;terminal;console;command;
