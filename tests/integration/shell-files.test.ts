@@ -652,6 +652,35 @@ describe("the desktop's files (display calls files, places, watchFiles, openFile
     await box.exec('rm -rf /root/live /mnt/open/live');
   };
 
+  // Found in review (11-28): a file on a directory mount just written in the box, moved away at once, was taken for
+  // one changed meanwhile and left (ESTALE): its time was the box's clock as it was copied, the storage's own once
+  // written back. Only what changes its content is a change.
+  it('a move to another file system of what was just written on a directory mount: its time from the storage after it was copied is no change', async () => {
+    const disk = mkdtempSync(join(tmpdir(), 'h5box-shellfiles-fresh-'));
+    try {
+      // Its writing back takes a while (a browser's directory handle: some tens of milliseconds), until the copy is under
+      // way; the storage's time (whole milliseconds, of its own clock) then takes the place of the box's.
+      let hold: Promise<void> = Promise.resolve();
+      let release = (): void => {};
+      await box.mount('/mnt/fresh', { type: 'directory', handle: fakeDirHandle(disk, { closing: () => hold }) }, { writable: 'always', git: false });
+      const files = direct();
+      for (let i = 0; i < 5; i++) {
+        await box.exec(`mkdir -p /mnt/fresh/d${i} && echo one > /mnt/fresh/d${i}/f`);
+        hold = new Promise((r) => (release = r));
+        await box.exec(`echo two >> /mnt/fresh/d${i}/f`);
+        // The move's copy of it begins while the append is written back (what it takes of the file is taken as it
+        // begins), and the writing back ends then.
+        const plain = files.copy;
+        const t = await ended(new Ops({ ...files, copy: (...a) => { const r = plain(...a); release(); return r; } }, () => {}).transfer([{ path: `/mnt/fresh/d${i}`, tree: true }], '/root', 'move'));
+        assert.deepEqual([t.state, t.error, readdirSync(disk).includes(`d${i}`), await box.readFile(`/root/d${i}/f`, 'utf-8')], ['done', undefined, false, 'one\ntwo\n'], `move ${i}`);
+        await box.exec(`rm -rf /root/d${i}`);
+      }
+    } finally {
+      await box.unmount('/mnt/fresh').catch(() => {});
+      rmSync(disk, { recursive: true, force: true });
+    }
+  });
+
   // A mount of a directory that the box cannot tell is mounted elsewhere too (a handle without isSameEntry() and
   // resolve()): "not into itself" cannot see it; moved into itself, nothing is lost all the same.
   it('a directory moved into itself by the path of a mount not known to be of it: the task fails, and every file is still somewhere', async () => {

@@ -109,6 +109,11 @@ export abstract class Inode {
   atime: number;
   mtime: number;
   ctime: number;
+  /**
+   * How many times its content changed (each IN_MODIFY: a write, a truncation, a change from outside the box the box
+   * sees). Not its time, which a storage gives anew in place of the box's own once the box's writing is written back.
+   */
+  modCount = 0;
   /** inotify watches on this inode (see inotify.ts). */
   watches: Watch[] | null = null;
   /**

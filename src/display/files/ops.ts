@@ -264,7 +264,7 @@ export class Ops {
     for (let i = last; i >= first; i--) {
       const { from, dir } = steps[i];
       try {
-        await this.files.remove(from!, dir ? { type: 'directory', size: 0, mtimeMs: 0 } : (stamps[i] as Stamp));
+        await this.files.remove(from!, dir ? { type: 'directory', size: 0, ino: 0, changes: 0 } : (stamps[i] as Stamp));
       } catch (err) {
         code ||= codeOf(err);
         if (!dir) left.push(from!);

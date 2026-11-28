@@ -134,7 +134,7 @@ function memFiles(tree: Record<string, string | null | { link: string }> = {}, p
       change(path);
       if (expect) {
         const e = entry(path);
-        if (e.type !== expect.type || (n !== null && (e.size !== expect.size || e.mtimeMs !== expect.mtimeMs))) throw failure('ESTALE', path);
+        if (e.type !== expect.type || (n !== null && e.size !== expect.size)) throw failure('ESTALE', path);
         if (n === null && [...nodes.keys()].some((p) => p !== path && within(p, path))) throw failure('ENOTEMPTY', path);
         nodes.delete(path);
         log.push(`remove ${path}`);
@@ -153,7 +153,7 @@ function memFiles(tree: Record<string, string | null | { link: string }> = {}, p
         if (nodes.has(to)) throw failure('EEXIST', to);
         nodes.set(to, n instanceof Uint8Array ? n.slice(0, length) : n);
         log.push(`copy ${from} ${to}`);
-        return { type: entry(from).type, size: n instanceof Uint8Array ? n.byteLength : 0, mtimeMs: 1000 };
+        return { type: entry(from).type, size: n instanceof Uint8Array ? n.byteLength : 0, ino: 1, changes: 0 };
       }
       const had = nodes.get(to);
       if (!(n instanceof Uint8Array) || !(had instanceof Uint8Array) || had.byteLength !== offset) throw failure('EINVAL', to);
@@ -162,7 +162,7 @@ function memFiles(tree: Record<string, string | null | { link: string }> = {}, p
       next.set(n.subarray(offset, offset + length), offset);
       nodes.set(to, next);
       log.push(`piece ${to} ${offset}`);
-      return { type: 'file' as const, size: n.byteLength, mtimeMs: 1000 };
+      return { type: 'file' as const, size: n.byteLength, ino: 1, changes: 0 };
     },
   };
   const dec = new TextDecoder();

@@ -7,7 +7,7 @@ import type { PageFileEntry, PageStamp } from '../../kernel/page-files.ts';
 import type { DisplayCall } from '../page.ts';
 
 export type FileEntry = PageFileEntry;
-/** What a file was when it was copied: its type, size and modification time. */
+/** What a file was when it was copied (kernel/page-files.ts PageStamp): what removes it only if it is still so. */
 export type Stamp = PageStamp;
 
 /** The most bytes one read or write call moves (kernel/page-files.ts CHUNK). */
@@ -52,7 +52,7 @@ export interface Files {
   rename(from: string, to: string): Promise<void>;
   /**
    * A directory with all it holds; with `expect`, only what is still as it says: a directory that is empty (ENOTEMPTY
-   * otherwise), anything else of its type, size and time (ESTALE otherwise).
+   * otherwise), anything else as it was when copied (ESTALE otherwise).
    */
   remove(path: string, expect?: Stamp): Promise<void>;
   /**

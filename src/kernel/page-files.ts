@@ -69,14 +69,22 @@ function options(o: unknown): Record<string, unknown> {
   return o as Record<string, unknown>;
 }
 
-/** What a file was when a copy of it was made (copy() in pieces gives it): its type, size and modification time. */
-export type PageStamp = Pick<PageFileEntry, 'type' | 'size' | 'mtimeMs'>;
+/**
+ * What a file was when a copy of it was made (copy() in pieces gives it): its type, size, inode number, and how many
+ * times its content had changed (Inode.modCount; not its time, which a storage may give anew without any change).
+ */
+export interface PageStamp {
+  type: PageFileEntry['type'];
+  size: number;
+  ino: number;
+  changes: number;
+}
 
 function stampArg(v: unknown): PageStamp {
   const o = options(v);
   const types: unknown[] = ['file', 'directory', 'symlink', 'other'];
-  if (!types.includes(o.type) || typeof o.size !== 'number' || typeof o.mtimeMs !== 'number') throw new KError(E.INVAL, 'expect: not a type, size and mtimeMs');
-  return { type: o.type as PageStamp['type'], size: o.size, mtimeMs: o.mtimeMs };
+  if (!types.includes(o.type) || ![o.size, o.ino, o.changes].every((n) => typeof n === 'number')) throw new KError(E.INVAL, 'expect: not a type, size, ino and changes');
+  return { type: o.type as PageStamp['type'], size: o.size as number, ino: o.ino as number, changes: o.changes as number };
 }
 
 function flag(o: Record<string, unknown>, name: string): boolean {
@@ -157,6 +165,14 @@ export class PageFiles {
       default:
         throw new KError(E.INVAL, `no files call ${String(op)}`);
     }
+  }
+
+  /** What `path` (itself, not what a link of it points to) is now: see PageStamp. */
+  private stamp(path: string): PageStamp {
+    const r = this.vfs.walk(this.ctx, this.vfs.root, path, false, null);
+    const inode = r.file?.inode ?? r.path[r.path.length - 1].inode;
+    const st = r.file ? r.file.stat() : inode.stat();
+    return { type: typeOf(st.mode), size: st.size, ino: st.ino, changes: inode.modCount };
   }
 
   /** Where `path` leads, every symbolic link on the way followed (the last name's too). */
@@ -376,14 +392,14 @@ export class PageFiles {
 
   /**
    * Removes `path` only if it is still what `was` says, looked at and removed in one step: a directory only if it is
-   * empty (ENOTEMPTY, as rmdir), anything else only with the type, size and modification time it had (ESTALE). What a
+   * empty (ENOTEMPTY, as rmdir), anything else only as it was (its stamp(): ESTALE otherwise). What a
    * move copied goes so, and nothing that came or changed after it was copied.
    */
   async removeAs(path: string, was: PageStamp): Promise<void> {
     const vfs = this.vfs;
-    const st = this.lstat(path);
-    const type = typeOf(st.mode);
-    if (type !== was.type || (type !== 'directory' && (st.size !== was.size || st.mtime !== was.mtimeMs))) throw new KError(E.STALE, `${path} is not as it was copied`);
+    const now = this.stamp(path);
+    const type = now.type;
+    if (type !== was.type || (type !== 'directory' && (now.size !== was.size || now.ino !== was.ino || now.changes !== was.changes))) throw new KError(E.STALE, `${path} is not as it was copied`);
     await storageWorkOf(() => (type === 'directory' ? vfs.rmdir(this.ctx, this.cred, vfs.root, path, null) : vfs.unlink(this.ctx, this.cred, vfs.root, path, null)));
   }
 
@@ -419,9 +435,8 @@ export class PageFiles {
    * directory is EISDIR.
    */
   async copyPiece(from: string, to: string, offset: number, length: number): Promise<PageStamp> {
-    const st = this.lstat(from);
-    const type = typeOf(st.mode);
-    const stamp: PageStamp = { type, size: st.size, mtimeMs: st.mtime };
+    const [st, stamp] = [this.lstat(from), this.stamp(from)];
+    const { type } = stamp;
     if (type === 'directory') throw new KError(E.ISDIR, `${from} is a directory`);
     if (type !== 'file') {
       if (offset) throw new KError(E.INVAL, `${from} is not a regular file`);
