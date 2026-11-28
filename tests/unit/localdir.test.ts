@@ -822,6 +822,58 @@ describe('a directory of the user\'s disk', () => {
     assert.deepEqual(await t.ls('/mnt'), ['f']);
   });
 
+  it('refuses names beyond ASCII (EILSEQ) where the browser cannot take them, asking once; asks nothing for ASCII', async () => {
+    const nonAscii = /[^\x00-\x7f]/;
+    /** A handle whose getFileHandle() at the top records the names it is asked. */
+    const recorded = (dir: string, opts: FakeOptions) => {
+      const fake = fakeDirHandle(dir, opts);
+      const asked: string[] = [];
+      const root = Object.assign(Object.create(fake), {
+        getFileHandle: (name: string, o?: { create?: boolean }) => (asked.push(name), fake.getFileHandle(name, o)),
+      }) as DirHandleLike;
+      return { root, asked };
+    };
+    const warned: string[] = [];
+    const warn = console.warn;
+    console.warn = (...args: unknown[]) => void warned.push(args.join(' '));
+    try {
+      // Chromium on Linux outside a UTF-8 locale: each such name is the directory it is in.
+      const dir = tempDir({ 'keep.txt': 'k' });
+      const bad = recorded(dir, { asciiOnly: true });
+      const access = await handleAccess(bad.root, false);
+      await access.create(['a.txt'], false);
+      assert.equal((await access.stat(['a.txt']))?.dir, false);
+      assert.equal(bad.asked.filter((n) => nonAscii.test(n)).length, 0);
+      await fails(access.create(['会议.txt'], false), E.ILSEQ);
+      // Was EEXIST (the directory itself is there), and a recursive remove took the whole directory.
+      await fails(access.create(['会议'], true), E.ILSEQ);
+      await fails(access.remove(['会议'], true), E.ILSEQ);
+      await fails(access.list(['会议']), E.ILSEQ);
+      await fails(access.writer(['a.txt', 'é'], false), E.ILSEQ);
+      assert.equal(bad.asked.filter((n) => nonAscii.test(n)).length, 1);
+      assert.deepEqual(fs.readdirSync(dir).sort(), ['a.txt', 'keep.txt']);
+      assert.equal(warned.length, 1);
+      assert.match(warned[0], /UTF-8 locale.*LANG=C\.UTF-8/);
+      // The same through the kernel's file system.
+      const t = await setup(tempDir(), { asciiOnly: true });
+      await fails(t.write('/mnt/会议.txt', 'x'), E.ILSEQ);
+      await fails(t.mkdir('/mnt/会议'), E.ILSEQ);
+      await t.write('/mnt/a.txt', 'a');
+      assert.equal(warned.length, 2);
+
+      // A browser that takes them: asked once, then as any other name.
+      const good = recorded(tempDir(), {});
+      const ok = await handleAccess(good.root, false);
+      await ok.create(['会议.txt'], false);
+      await ok.create(['テスト'], true);
+      assert.deepEqual((await ok.list([])).map((e) => e.name).sort(), ['テスト', '会议.txt']);
+      assert.equal(good.asked.filter((n) => nonAscii.test(n) && n !== '会议.txt' && n !== 'テスト').length, 1);
+      assert.equal(warned.length, 2);
+    } finally {
+      console.warn = warn;
+    }
+  });
+
   it('renames, removes and moves directories one file at a time', async () => {
     const dir = tempDir({ 'd/a.txt': 'a', 'd/e/b.txt': 'b', 'keep.txt': 'k' });
     const t = await setup(dir);

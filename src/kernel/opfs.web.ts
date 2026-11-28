@@ -17,7 +17,7 @@
 // checked. Firefox throws NS_ERROR_FILE_NO_DEVICE_SPACE where the others throw
 // QuotaExceededError.
 
-import { fsError, type DirHandleLike } from '../shared/dir-access.ts';
+import { fsError, nameCheck, type DirHandleLike } from '../shared/dir-access.ts';
 import { E, KError } from '../shared/errno.ts';
 import type { ExtDriver, ExtEntry, ExtHandle } from './fs/extfs.ts';
 
@@ -126,6 +126,8 @@ export async function opfsDriver(directory: string, readOnly: boolean): Promise<
   });
   const unlock = await lockDirectory(names);
   try {
+    // Unchecked, a name the browser cannot take would mount the directory above it.
+    await nameCheck(top as unknown as DirHandleLike)([names]);
     for (const name of names) top = await top.getDirectoryHandle(name, { create: !readOnly });
   } catch (err) {
     unlock();
@@ -152,8 +154,9 @@ export async function opfsDriver(directory: string, readOnly: boolean): Promise<
   };
   const file = async (path: string[]): Promise<FileSystemFileHandle> =>
     (await dir(path.slice(0, -1))).getFileHandle(path[path.length - 1]);
+  const checked = nameCheck(top as unknown as DirHandleLike);
   const guard = <A extends unknown[], R>(fn: (...args: A) => Promise<R>) =>
-    (...args: A): Promise<R> => fn(...args).catch((err) => Promise.reject(opfsError(err)));
+    (...args: A): Promise<R> => (checked(args)?.then(() => fn(...args)) ?? fn(...args)).catch((err) => Promise.reject(opfsError(err)));
   const movesDirectories = typeof (top as unknown as Partial<Movable>).move === 'function';
 
   return {

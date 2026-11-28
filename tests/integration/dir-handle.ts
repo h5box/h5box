@@ -50,7 +50,15 @@ export interface FakeOptions {
   copy?: boolean;
   /** The name of the DOMException that a change at `at` (made, written, moved, removed) fails with; none if it says none. */
   refuse?: (at: string) => string | undefined;
+  /**
+   * Names beyond ASCII are the directory they are in, as Chromium on Linux has them in a locale that is not
+   * UTF-8: getFileHandle() throws TypeMismatchError, getDirectoryHandle() gives the directory, removeEntry()
+   * removes it, entries() leaves them out.
+   */
+  asciiOnly?: boolean;
 }
+
+const NON_ASCII = /[^\x00-\x7f]/;
 
 const dom = (name: string, message = name): DOMException => new DOMException(message, name);
 
@@ -210,6 +218,7 @@ class FakeDir implements DirHandleLike {
 
   private entry(name: string): { at: string; st: fs.Stats } | null {
     checkName(name);
+    if (this.o.asciiOnly && NON_ASCII.test(name)) return { at: this.at, st: fs.lstatSync(this.at) };
     const actual = find(this.o, this.at, name);
     if (actual === null) return null;
     const at = path.join(this.at, actual);
@@ -263,7 +272,7 @@ class FakeDir implements DirHandleLike {
     const read = fs.readdirSync(this.at, { withFileTypes: true });
     await this.o.listed?.(this.at);
     for (const d of read) {
-      if (d.isSymbolicLink()) continue;
+      if (d.isSymbolicLink() || (this.o.asciiOnly && NON_ASCII.test(d.name))) continue;
       const at = path.join(this.at, d.name);
       yield [d.name, d.isDirectory() ? new FakeDir(at, d.name, this.o) : new FakeFile(at, d.name, this.o)];
     }
