@@ -270,7 +270,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
     // A launch that quits before its window: the desktop says so.
     await p.evaluate(() => window.box.display.launch('quits.desktop'));
     s = await until(p, frame, (x) => x.toast, 'the word that it quit');
-    assert.equal(s.toast, '马上退出 没有打开窗口就退出了（3）bad things');
+    assert.equal(s.toast, '马上退出 没有打开窗口就退出了（3）\nbad things');
     for (const w of await p.evaluate(() => window.box.display.windows())) await p.evaluate((id) => window.box.display.close(id), w.id);
   };
 
@@ -414,7 +414,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
       // And so in the word that it quit, with its stderr.
       await p.evaluate(() => window.box.display.launch('markup.desktop'));
       s = await until(p, false, (x) => x.toast, 'the word that markup.desktop quit');
-      assert.deepEqual([s.toast, s.markup], [`${MARKUP} quit without opening a window (4)<i>err</i>`, 0]);
+      assert.deepEqual([s.toast, s.markup], [`${MARKUP} quit without opening a window (4)\n<i>err</i>`, 0]);
       await p.evaluate(() => window.box.display.launch('foot.desktop'));
       const term = await windowOf(p, 'foot.desktop', 'Terminal');
       assert.equal(term.title, 'Terminal');
