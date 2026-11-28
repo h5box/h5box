@@ -470,6 +470,50 @@ describe("the desktop's files: the operations (files/ops.ts)", () => {
     assert.deepEqual(f.log.filter((l) => l.startsWith('remove')), ['remove /a/first.txt']);
   });
 
+  it('a move from where nothing can be removed is a copy, found out before anything is copied, and says what it left; what was cut is the clipboard\'s until it has gone', async () => {
+    const tree = { '/ro': null, '/ro/a.txt': 'a', '/ro/dir': null, '/ro/dir/in': 'in', '/w': null, '/w/x.txt': 'x', '/w/y.txt': 'y', '/w/z.txt': 'z', '/to': null };
+    const s = setup(tree);
+    s.readOnly.add('ro');
+    const { clip } = s.ops;
+    const cut = (...paths: string[]): void => clip.set(paths.map((path) => ({ path, tree: path.endsWith('dir') })), true);
+    // Cut where nothing can be removed, pasted elsewhere: copied, nothing removed, no failure; and the clipboard is empty after, not before.
+    cut('/ro/a.txt', '/ro/dir', '/w/x.txt');
+    let t = s.ops.paste('/to')!;
+    assert.deepEqual([clip.pasting, clip.has('/ro/a.txt'), s.ops.paste('/to')], [true, true, null], 'still cut while it goes, and not pasted twice');
+    await t.over;
+    assert.deepEqual([t.state, t.error, t.kind, t.finished, t.kept, t.made], ['done', undefined, 'move', 3, ['/ro/a.txt', '/ro/dir'], ['/to/a.txt', '/to/dir', '/to/x.txt']]);
+    assert.deepEqual(s.log.filter((l) => l.startsWith('remove')), ['remove /w/x.txt'], 'only what can go goes');
+    assert.deepEqual(s.all().filter((p) => p.startsWith('/ro/') || p.startsWith('/to/')), ['/ro/', '/ro/a.txt a', '/ro/dir/', '/ro/dir/in in', '/to/', '/to/a.txt a', '/to/dir/', '/to/dir/in in', '/to/x.txt x']);
+    assert.deepEqual([clip.sources, clip.cut, clip.pasting], [[], false, false]);
+    assert.equal(s.ops.paste('/to'), null, 'nothing to paste');
+    // A move that fails in the middle: what it was done with is off the clipboard, what it did not come to is still cut.
+    const copy = s.files.copy;
+    s.files.copy = async (from, to, offset, length) => {
+      if (from === '/w/z.txt') throw failure('EIO', 'cannot be read');
+      return copy(from, to, offset, length);
+    };
+    cut('/w/y.txt', '/w/z.txt');
+    t = await ended(s.ops.paste('/to')!);
+    assert.deepEqual([t.state, t.code, t.finished, t.count, clip.sources, clip.cut], ['failed', 'EIO', 1, 2, [{ path: '/w/z.txt', tree: false }], true]);
+    assert.ok(s.nodes.has('/w/z.txt') && !s.nodes.has('/w/y.txt') && s.nodes.has('/to/y.txt'));
+    s.files.copy = copy;
+    t = await ended(s.ops.paste('/to')!);
+    assert.deepEqual([t.state, t.made, clip.sources, s.nodes.has('/w/z.txt')], ['done', ['/to/z.txt'], [], false]);
+    // What was copied stays on the clipboard, to paste again; something cut or copied while a paste goes on is the clipboard's after it.
+    clip.set([{ path: '/to/z.txt', tree: false }], false);
+    assert.deepEqual([(await ended(s.ops.paste('/w')!)).made, (await ended(s.ops.paste('/w')!)).made, clip.sources.length], [['/w/z.txt'], ['/w/z (2).txt'], 1]);
+    cut('/w/z.txt');
+    t = s.ops.paste('/to')!;
+    clip.set([{ path: '/to/a.txt', tree: false }], false);
+    await t.over;
+    assert.deepEqual([clip.sources, clip.cut, clip.pasting], [[{ path: '/to/a.txt', tree: false }], false, false]);
+    // Within one file system that is read-only, a move is refused whole (the rename): nothing is copied.
+    const ro = setup({ '/ro': null, '/ro/a.txt': 'a', '/ro/sub': null });
+    ro.readOnly.add('ro');
+    t = await ended(ro.ops.transfer([{ path: '/ro/a.txt', tree: false }], '/ro/sub', 'move'));
+    assert.deepEqual([t.state, t.code, t.kept, ro.log], ['failed', 'EROFS', [], []]);
+  });
+
   it('copies a large file a piece at a time: the task says how far it is; stopped or failed between two, what was made of it goes', async () => {
     const big = 'x'.repeat(25);
     const tree = { '/a': null, '/a/big.bin': big, '/a/small.txt': 'abc', '/a/exact.bin': 'y'.repeat(20), '/a/link': { link: 'big.bin' }, '/b': null };

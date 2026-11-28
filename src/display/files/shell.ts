@@ -14,7 +14,7 @@ import { boxFiles, codeOf, dirOf, nameOf, within, type Files } from './client.ts
 import { DESKTOP as DESKTOP_ICON, DRIVE, FOLDER, HOME as HOME_ICON, KIND_ICONS, MORE, ROOT } from './icons.ts';
 import { Dirs, itemsOf, sorted, type Item, type Listing, type Sort } from './model.ts';
 import { appFor, previewOf, typeOf } from './open.ts';
-import { Clip, Ops, type Incoming, type Source, type Task } from './ops.ts';
+import { Ops, type Clip, type Incoming, type Source, type Task } from './ops.ts';
 import { createView, type View, type ViewHost } from './view.ts';
 import { fileWords, fill, type FileWords } from './words.ts';
 
@@ -199,7 +199,7 @@ export function createFileShell(h: FileShellHost): FileShell {
   const files = boxFiles(h.call);
   const dirs = new Dirs(files, (list) => void h.call('watchFiles', list).catch(() => {}));
   const ops = new Ops(files, (list) => dirs.changed(list));
-  const clip = new Clip();
+  const clip = ops.clip;
   const views = new Set<View>();
   /** Names in order: as the language sorts them, numbers in them by value. */
   const collator = new Intl.Collator(h.lang, { numeric: true, sensitivity: 'base' });
@@ -447,18 +447,22 @@ export function createFileShell(h: FileShellHost): FileShell {
     }
     c.el.classList.add('over');
     c.el.classList.toggle('failed', t.state === 'failed');
+    // Of several, how many it was done with when it ended early: the rest are as they were.
+    const partly = t.count > 1 && t.state !== 'done' ? fill(words.partly, { n: t.finished, left: t.count - t.finished }) : '';
     if (t.state === 'failed') {
       c.el.hidden = false;
       c.title.textContent = fill(words.could[t.kind], { dir });
       // In the desktop's words where it has them, with the errno; the kernel's own where they say more than that. What
       // a copy or a move is refused as not valid: a directory into itself, or into what it holds.
       const known = t.code === 'EINVAL' && (t.kind === 'copy' || t.kind === 'move') ? words.intoItself : why(t.code);
-      c.note.textContent = known ? `${known} (${t.error !== t.code && t.error ? t.error : t.code})` : (t.error ?? '');
+      c.note.textContent = [partly, known ? `${known} (${t.error !== t.code && t.error ? t.error : t.code})` : (t.error ?? '')].filter(Boolean).join(' ');
       c.el.setAttribute('role', 'alert');
     } else {
-      c.note.textContent = t.state === 'done' ? words.done : words.stopped;
+      c.note.textContent = [t.state === 'done' ? words.done : words.stopped, partly].filter(Boolean).join(' ');
       setTimeout(() => ops.dismiss(t), c.el.hidden ? 0 : TASK_DONE_MS);
     }
+    // What a move could not take away from where it was: said, however short the task was.
+    if (t.kept.length) h.say(t.kept.length === 1 ? fill(words.keptOne, { name: nameOf(t.kept[0]) }) : fill(words.keptMany, { n: t.kept.length }));
   });
 
   // --- a drag from one view to another ---

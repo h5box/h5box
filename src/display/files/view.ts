@@ -344,11 +344,8 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
         if (from.length) shell.clip.set(from, what === 'cut');
         return;
       case 'paste': {
-        const clip = shell.clip;
-        if (!clip.sources.length) return;
-        const task = shell.ops.transfer(clip.sources, dir, clip.cut ? 'move' : 'copy');
-        if (clip.cut) clip.set([], false);
-        return void task.over.then(() => task.made.length && select(task.made));
+        const task = shell.ops.paste(dir);
+        return void task?.over.then(() => task.made.length && select(task.made));
       }
       case 'rename':
         if (picked.length === 1) rename(picked[0].path);

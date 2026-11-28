@@ -446,6 +446,45 @@ describe("the desktop's files (display calls files, places, watchFiles, openFile
     }
   });
 
+  // Found in review (11-28): two files cut on a read-only mount and pasted where they can be written were both copied,
+  // could not be removed where they were (EROFS), and the task failed, with the clipboard emptied as it began.
+  it('what is cut where nothing can be removed (a read-only mount, one that needs a grant) is copied when pasted, and the task says what it left; the clipboard is emptied once it is done', async () => {
+    await attach();
+    const disks = ['ro', 'grant'].map((n) => mkdtempSync(join(tmpdir(), `h5box-shellfiles-${n}-`)));
+    try {
+      for (const d of disks) {
+        writeFileSync(join(d, 'a.txt'), 'a');
+        mkdirSync(join(d, 'dir'));
+        writeFileSync(join(d, 'dir', 'b.txt'), 'b');
+      }
+      await box.mount('/mnt/cut-ro', { type: 'directory', handle: fakeDirHandle(disks[0]) }, { readOnly: true, git: false });
+      await box.mount('/mnt/cut-grant', { type: 'directory', handle: fakeDirHandle(disks[1]) }, { writable: 'granted', git: false });
+      assert.deepEqual(await Promise.all(['/mnt/cut-ro', '/mnt/cut-grant', '/mnt/open', '/root'].map((d) => files.writable(d))), [false, false, true, true]);
+      const ops = new Ops(files, () => {});
+      for (const [i, mnt] of ['/mnt/cut-ro', '/mnt/cut-grant'].entries()) {
+        const to = `/root/pasted-${i}`;
+        await box.createDirectory(to);
+        ops.clip.set([{ path: `${mnt}/a.txt`, tree: false }, { path: `${mnt}/dir`, tree: true }], true);
+        const t = ops.paste(to)!;
+        assert.equal(ops.clip.has(`${mnt}/a.txt`), true, 'cut until it is done');
+        await t.over;
+        assert.deepEqual([t.state, t.error, t.kept, t.made, t.finished], ['done', undefined, [`${mnt}/a.txt`, `${mnt}/dir`], [`${to}/a.txt`, `${to}/dir`], 2], mnt);
+        assert.deepEqual(await tree(to), ['a.txt a', 'dir/', 'dir/b.txt b'], mnt);
+        assert.deepEqual([readdirSync(disks[i]).sort(), readdirSync(join(disks[i], 'dir'))], [['a.txt', 'dir'], ['b.txt']], 'where they were, as they were');
+        assert.deepEqual([ops.clip.sources, ops.clip.cut], [[], false]);
+      }
+      // From a mount that can be changed, the same paste moves.
+      await box.writeFile('/mnt/open/goes.txt', 'goes');
+      ops.clip.set([{ path: '/mnt/open/goes.txt', tree: false }], true);
+      const t = await ended(ops.paste('/root/pasted-0')!);
+      assert.deepEqual([t.state, t.kept, readdirSync(join(host, 'open')).includes('goes.txt')], ['done', [], false]);
+    } finally {
+      for (const m of ['/mnt/cut-ro', '/mnt/cut-grant']) await box.unmount(m).catch(() => {});
+      for (const d of disks) rmSync(d, { recursive: true, force: true });
+      await detach();
+    }
+  });
+
   it('a directory of 5000 entries on a mount lists whole, with a Restart at every check; one of more than 10 000 is cut at 10 000', async () => {
     await attach();
     const disk = mkdtempSync(join(tmpdir(), 'h5box-shellfiles-many-'));

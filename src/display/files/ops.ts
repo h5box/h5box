@@ -53,8 +53,12 @@ export interface Task {
   /** Why it failed: the errno's name, and the kernel's words. */
   code?: string;
   error?: string;
+  /** How many of the `count` it is done with: one that failed or was stopped left the others as they were. */
+  finished: number;
   /** What it made in `dest`, by path (to select). */
   readonly made: string[];
+  /** What a move copied and left where it was, by path: nothing can be removed there (a read-only file system, a mount that needs a grant). */
+  readonly kept: string[];
   /** Stops it before the next file (what is done stays). */
   stop(): void;
   /** Resolves once it is over, however it went. */
@@ -65,6 +69,8 @@ export interface Task {
 export class Clip {
   sources: Source[] = [];
   cut = false;
+  /** What was cut is being pasted (Ops.paste): it is the clipboard's until it has gone, and is not pasted twice. */
+  pasting = false;
   private readonly heard = new Set<() => void>();
 
   set(sources: Source[], cut: boolean): void {
@@ -95,6 +101,7 @@ const failure = (code: string, message: string): Error => new Error(`${code}: ${
 
 export class Ops {
   readonly tasks: Task[] = [];
+  readonly clip = new Clip();
   private readonly files: Files;
   /** Directories an operation changed: the views that show them read them again. */
   private readonly changed: (dirs: string[]) => void;
@@ -131,7 +138,7 @@ export class Ops {
   private run(kind: Task['kind'], name: string, count: number, dest: string | undefined, touched: Set<string>, work: (t: Task, check: () => void) => Promise<void>): Task {
     let stopped = false;
     let done!: () => void;
-    const t: Task = { id: this.next++, kind, name, count, dest, done: 0, total: 0, current: '', part: 0, state: 'running', made: [], stop: () => void (stopped = true), over: new Promise<void>((r) => (done = r)) };
+    const t: Task = { id: this.next++, kind, name, count, dest, done: 0, total: 0, current: '', part: 0, state: 'running', finished: 0, made: [], kept: [], stop: () => void (stopped = true), over: new Promise<void>((r) => (done = r)) };
     const check = (): void => {
       if (stopped) throw STOPPED;
     };
@@ -219,7 +226,10 @@ export class Ops {
       } else await make((made[i] = join(made[step.up], step.name)));
       t.done++;
       t.part = 0;
-      if (whole && (steps[i + 1]?.up ?? -1) < 0) await whole(top);
+      if ((steps[i + 1]?.up ?? -1) < 0) {
+        await whole?.(top);
+        t.finished++;
+      }
     }
   }
 
@@ -227,31 +237,62 @@ export class Ops {
    * Copies or moves `sources` into directory `dest`, each under its name, or a free one where that is taken (a copy
    * beside itself: "a (2).txt"). A move within one file system is a rename, which replaces nothing; across two, a copy
    * and then the removal of what was copied: of each source once all of it is copied, and of none that is not (a
-   * failure or a stop leaves it whole where it was). A directory does not go into itself (EINVAL).
+   * failure or a stop leaves it whole where it was). Where nothing can be removed (a read-only file system, a mount that
+   * needs a grant), that is found out before anything is copied: the source is copied and left (Task.kept). A directory
+   * does not go into itself (EINVAL). `gone` hears of each source the task is done with, by path.
    */
-  transfer(sources: Source[], dest: string, how: 'copy' | 'move'): Task {
+  transfer(sources: Source[], dest: string, how: 'copy' | 'move', gone?: (path: string) => void): Task {
     const touched = new Set([dest]);
     return this.run(how, nameOf(sources[0]?.path ?? ''), sources.length, dest, touched, async (t, check) => {
       for (const s of sources) if (s.tree && within(dest, s.path)) throw failure('EINVAL', `${dest} is inside ${s.path}`);
       const taken = await this.names(dest);
+      const removable = new Map<string, boolean>();
       // What a move cannot rename is copied (planned first, so that the count is there before the first file).
       const steps: Step[] = [];
       for (const s of sources) {
         check();
-        if (how === 'move' && dirOf(s.path) === dest) continue;
+        const from = dirOf(s.path);
         if (how === 'move') {
-          touched.add(dirOf(s.path));
+          touched.add(from);
           try {
-            t.made.push(await this.fresh(dest, nameOf(s.path), s.tree, taken, (to) => this.files.rename(s.path, to)));
+            if (from !== dest) t.made.push(await this.fresh(dest, nameOf(s.path), s.tree, taken, (to) => this.files.rename(s.path, to)));
+            t.finished++;
+            gone?.(s.path);
             continue;
           } catch (err) {
             if (codeOf(err) !== 'EXDEV') throw err;
           }
+          if (!removable.has(from)) removable.set(from, await this.files.writable(from));
+          if (!removable.get(from)) t.kept.push(s.path);
         }
         await this.plan(s.path, s.tree, -1, steps, check);
       }
-      await this.carry(t, check, dest, taken, steps, (step, to) => this.copyFile(step.from!, to, t, check), how === 'move' ? (top) => this.files.remove(top.from!) : undefined);
+      await this.carry(t, check, dest, taken, steps, (step, to) => this.copyFile(step.from!, to, t, check), async (top) => {
+        if (how === 'move' && !t.kept.includes(top.from!)) await this.files.remove(top.from!);
+        gone?.(top.from!);
+      });
     });
+  }
+
+  /**
+   * Pastes the clipboard into directory `dest`: a copy of what was copied; what was cut is moved, and stays the
+   * clipboard's until it has gone (what a move that failed or was stopped did not come to is still cut, to paste
+   * again). Null: nothing to paste, or what was cut is being pasted already.
+   */
+  paste(dest: string): Task | null {
+    const { clip } = this;
+    const sources = clip.sources;
+    if (!sources.length || clip.pasting) return null;
+    if (!clip.cut) return this.transfer(sources, dest, 'copy');
+    const left = new Set(sources.map((s) => s.path));
+    clip.pasting = true;
+    const t = this.transfer(sources, dest, 'move', (path) => left.delete(path));
+    void t.over.then(() => {
+      clip.pasting = false;
+      // Another cut or copy made meanwhile is the clipboard's now.
+      if (clip.sources === sources) clip.set(sources.filter((s) => left.has(s.path)), true);
+    });
+    return t;
   }
 
   /**
@@ -285,6 +326,7 @@ export class Ops {
         this.tell(t);
         await this.files.remove(p);
         t.done++;
+        t.finished++;
       }
     });
   }
@@ -353,6 +395,7 @@ export class Ops {
         check();
         if (blob) save(blob, nameOf(s.path));
         t.done++;
+        t.finished++;
       }
       t.part = 0;
     });
