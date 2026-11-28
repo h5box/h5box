@@ -275,3 +275,46 @@ describe('display: a drop where a change needs a grant', { skip: ready ? false :
     assert.equal(await p.exit, 0);
   });
 });
+
+// The display's own changes for drops, kernel/display.ts mountFiles() and unmountFiles(): a box's program (root) may
+// make the drop directory a link into a mount whose changes need a grant (docs/local-dir.md), before or while the
+// display works there; neither the mount point made nor the one taken away may change that mount, the user's disk.
+describe("display: drops' mount points where a link leads into a mount that needs a grant", () => {
+  it('makes and removes them as a page would: nothing made or removed on the disk (EROFS)', async () => {
+    const { box, kernel } = bootH5Box({});
+    const host = mkdtempSync(join(tmpdir(), 'h5box-drop-grant-'));
+    try {
+      const { fakeDirHandle } = await import('./dir-handle.ts');
+      const { KernelDisplayHost } = await import('../../src/kernel/display.ts');
+      const { dropStorage } = await import('../../src/kernel/service.ts');
+      const { mkdirSync } = await import('node:fs');
+      mkdirSync(join(host, 'empty'));
+      await box.mount('/root/granted', { type: 'directory', handle: fakeDirHandle(host) }, { writable: 'granted', git: false });
+      const vfs = kernel.vfs;
+      // The box has looked at it (so that no lookup there has to wait for the disk, a Restart).
+      const { restarting } = await import('../../src/shared/errno.ts');
+      const names = await restarting(() => vfs.resolveInode(kernel.hostCtx, vfs.root, '/root/granted/empty', true, null).readdir(null).map((e) => e.name));
+      assert.deepEqual(names.filter((n) => n !== '.' && n !== '..'), []);
+      const display = new KernelDisplayHost(kernel, dropStorage(kernel));
+      await box.createDirectory('/run/user/0/drop', { recursive: true });
+      // Taking a drop away: its directory leads into the mount now.
+      vfs.rmdir(kernel.hostCtx, kernel.hostCred, vfs.root, '/run/user/0/drop', null);
+      vfs.symlink(kernel.hostCtx, kernel.hostCred, '/root/granted', vfs.root, '/run/user/0/drop', null);
+      assert.equal(await display.unmountFiles!('/run/user/0/drop/empty'), true);
+      await new Promise((r) => setTimeout(r, 300));
+      assert.ok(existsSync(join(host, 'empty')), 'the empty directory on the disk was removed');
+      // Making one: the path is a directory when the display looks, a link into the mount once it makes it.
+      vfs.unlink(kernel.hostCtx, kernel.hostCred, vfs.root, '/run/user/0/drop', null);
+      await box.createDirectory('/run/user/0/drop');
+      const made = display.mountFiles!('/run/user/0/drop/1', [{ path: 'a.txt', blob: new Blob(['a']) }]);
+      vfs.rmdir(kernel.hostCtx, kernel.hostCred, vfs.root, '/run/user/0/drop', null);
+      vfs.symlink(kernel.hostCtx, kernel.hostCred, '/root/granted', vfs.root, '/run/user/0/drop', null);
+      await assert.rejects(made, (err: { errno?: number }) => err.errno === 30);
+      await new Promise((r) => setTimeout(r, 200));
+      assert.deepEqual(readdirSync(host).sort(), ['empty'], 'a directory was made on the disk');
+    } finally {
+      await box.shutdown();
+      rmSync(host, { recursive: true, force: true });
+    }
+  });
+});
