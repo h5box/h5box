@@ -73,7 +73,7 @@ h5box/
 │   ├── wasm/         加载时改写 Wasm：内存改为共享导入，导出函数表和全局
 │   ├── portal/       Service Worker、页面侧 client、WebSocket 垫片、前端路由、截图、公网分享
 │   ├── frame/        frame 页面（专用源上）：启动内核、加 CSP、注册并回答 Portal 的 SW
-│   ├── display/      显示：合成器、仲裁、登记、画师；screen、shell、desktop、webwin、files/ 文件层。禁：import 内核（经 host.ts）
+│   ├── display/      显示：合成、仲裁、登记、画师；screen、shell、desktop、webwin、tasks、files/。禁 import 内核，经 host.ts
 │   ├── gpu/          GPU Worker：命令环，GLES、EGL→WebGL 2，webgpu.h→WebGPU；C 侧 toolchain/gles/、webgpu/
 │   ├── audio/        声音的页面一侧（→ audio.js、audio.worklet.js）：每条流一个 AudioContext，Worklet 读共享内存里的环
 │   ├── lite/         精简 box：LiteBox（→ lite.js）、Worker 的服务（→ lite.worker.js）、目录挂载与符号链接、just-bash 补丁
@@ -172,7 +172,7 @@ flowchart TB
 - `docs/security/`：两份安全审查（网关与中继；盒里页面到内核的边界），文首是复核结论与各条现状（11-28）。
 - `docs/tasks/`：交出去做的任务书（自包含：目标、先读、要做、不做、验收、交付），做完并进手册后删。
 - `docs/display.md`：显示：`box.display` 的用法、窗口与屏幕、外壳、剪贴板、键盘、输入法、指针锁与全屏、拖入、常亮、agent 与用户的仲裁、协议。
-- `docs/desktop.md`：桌面：`.desktop` 的登记与图标、`apps`/`icon`/`launch`/`onApps`、桌面模式、网页窗口及安全、文件窗口、分步、待定项。
+- `docs/desktop.md`：桌面：程序的登记、图标与启动，桌面模式，网页窗口及安全，文件窗口，任务管理器，分步与待定项。
 - `docs/browser-capabilities.md`：浏览器轻量能力的核实、实测与取舍；已做：指针锁全屏、frame 的 `allow`、存储、声音、输入法、拖入、常亮
 - `docs/audio.md`：声音（只播放）：`box.audio` 的用法、`/dev/dsp` 与 ioctl 表、采样率与缓冲、手势、frame、数字、要人测、以后。
 - `docs/audit.md`：审计记录：事件与字段、归属（含 HTTPS）、汇总、note 的来源、远程读取的开关、检查点与回滚、开销。
@@ -251,7 +251,7 @@ flowchart TB
 - 11-28 用户决定：01:35 提交作者栏不留助手工具的名字，合入前本地改统一身份，不动远端；08:23 v0.6.0 说明不改、安全修复先不发版，下版说明写清复制问题。
 - 11-24 用户决定（桌面）：04:17 轻量桌面，先只做电脑浏览器；09:58 给网址的程序暂不做；18:28 盒里页面的权限等于盒里的程序，
   信任边界是盒子；18:48 frame 模式下网页窗口默认开、同源。11-25 00:36 网页窗口现有的输入行为（`web.links` 的名字）都接受。
-  11-28 文件管理由外壳自己做，应用包一层删掉。11-29 04:10 回收站与撤销、任务管理器、此电脑与属性、文本可编辑也由外壳做（按需加载），不做盒里程序。
+  11-28 用户决定：文件管理由桌面外壳自己做（桌面与文件资源管理器一体），应用包这一层与包版文件管理器删掉（取代 11-24 的打包几条）。
 - 11-17 用户决定：21:47 已发布的 C 程序（BusyBox、bash、git、curl 等）暂不在 w10 工具链上重编，libc 的修复随下次重编带上；
   22:02 “网关解密注入”暂不做，优先考虑不部署网关的场景；22:38 上游的问题统一不上报（文档里只记“已知的上游问题与绕法”）；
   11-18 00:42 需要 git 时用户自己搭跨域代理（无网关时 git 走 `tools/cors-proxy.mjs`；REST 的远程助手、快照加 API 提交都不做）。

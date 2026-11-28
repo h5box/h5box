@@ -102,9 +102,10 @@ export interface WindowInfo {
    * What kind of window it is: left out for a client's (a Wayland toplevel); 'web' for a web window (docs/desktop.md
    * 网页窗口), whose content is the page's: its pid is 0 (no process), its appId '', its app the application it shows;
    * 'files' for a file window of the desktop's (docs/desktop.md 文件窗口): the shell's own, no process (pid 0, appId ''),
-   * no application; what it shows is drawn by the page, not in pictures.
+   * no application; what it shows is drawn by the page, not in pictures; 'tasks' for the desktop's task manager
+   * (docs/desktop.md 任务管理器), the same but for what it shows (the box's processes), and only one of it.
    */
-  kind?: 'web' | 'files';
+  kind?: 'web' | 'files' | 'tasks';
   /** A web window's address in the box (its Link's URL: a page of the box's own server). */
   url?: string;
   /** A file window's directory in the box, as it is now (the user goes from one to another in it). */
@@ -218,12 +219,14 @@ export interface WebAsk {
   path: string;
 }
 
-/** Web windows and file windows open at once, at most; the size one starts at (units); the characters of a title. */
+/** The page's own windows open at once, at most; the size one starts at (units); the characters of a title. */
 const MAX_PAGE_WINDOWS = 16;
 const WEB_WIDTH = 800;
 const WEB_HEIGHT = 600;
 const FILES_WIDTH = 760;
 const FILES_HEIGHT = 500;
+const TASKS_WIDTH = 640;
+const TASKS_HEIGHT = 460;
 const MAX_TITLE = 256;
 /** The longest path a file window takes (PATH_MAX); the directories the shell's views are told about, at most. */
 const MAX_PATH = 4096;
@@ -583,6 +586,8 @@ interface PageWindow {
   id: number;
   web?: WebContent;
   files?: FilesContent;
+  /** The desktop's task manager (docs/desktop.md 任务管理器). */
+  tasks?: true;
   /** A web window's address in the box (WindowInfo.url); '' for a file window. */
   address: string;
   title: string;
@@ -598,6 +603,12 @@ interface PageWindow {
 /** A window of the stack: a client's, or one of the page's own (a web window, a file window). */
 type Shown = Window | PageWindow;
 const isPage = (w: Shown): w is PageWindow => !('top' in w);
+/**
+ * What a window of the page's own is (WindowInfo.kind): a web window, or one the desktop draws itself (a file window, the
+ * task manager), which takes the keyboard from the page as the desktop gives it (FromPage keyboard). Another kind of the
+ * desktop's own: a flag here and in ScreenWindow, its open call (openPage), its name in kindOf().
+ */
+const kindOf = (w: PageWindow): 'web' | 'files' | 'tasks' => (w.web ? 'web' : w.files ? 'files' : 'tasks');
 
 /** A surface shown as part of a window, where it starts relative to the window's surface (units). */
 interface Placed {
@@ -2702,7 +2713,7 @@ export class Display implements ClientHost {
         const w = m.window === null ? null : this.stack.find((x) => x.id === m.window);
         if (screen.desktop && m.window === null) {
           if (this.focus || this.pageFocus) this.focusOn(null);
-        } else if (screen.desktop && w && isPage(w) && w.files && !w.minimized && this.pageFocus !== w) this.activate(w);
+        } else if (screen.desktop && w && isPage(w) && !w.web && !w.minimized && this.pageFocus !== w) this.activate(w);
       } else if (m.type === 'files') {
         // A file window went to another directory: its path and title, as windows() and its frame have them.
         const w = this.stack.find((x) => x.id === m.window);
@@ -2780,7 +2791,7 @@ export class Display implements ClientHost {
         const o = this.origin(w);
         if (isPage(w)) {
           const g = this.geometry(w);
-          return { id: w.id, x: o.x, y: o.y, width: g.width, height: g.height, hidden: w.minimized, frame: this.frameOf(w), surfaces: [], info: list[i], ...(w.web ? { web: w.web } : { files: w.files }) };
+          return { id: w.id, x: o.x, y: o.y, width: g.width, height: g.height, hidden: w.minimized, frame: this.frameOf(w), surfaces: [], info: list[i], ...(w.web ? { web: w.web } : w.files ? { files: w.files } : { tasks: true as const }) };
         }
         const s = w.top.xdg.surface;
         const surfaces = this.layers(w).map((p) => {
@@ -2894,7 +2905,7 @@ export class Display implements ClientHost {
       if (isPage(w)) {
         const state: WindowState = w.minimized ? 'minimized' : w.state;
         const own = { id: w.id, title: w.title, appId: '', ...at, focused: this.pageFocus === w, pid: 0, state, decorated: true, resizable: true };
-        return w.web ? { ...own, app: w.web.app, kind: 'web' as const, url: w.address } : { ...own, kind: 'files' as const, path: w.files!.path };
+        return w.web ? { ...own, app: w.web.app, kind: 'web' as const, url: w.address } : w.files ? { ...own, kind: 'files' as const, path: w.files.path } : { ...own, kind: kindOf(w) };
       }
       const t = w.top;
       return {
@@ -3017,8 +3028,8 @@ export class Display implements ClientHost {
    * windows are, on top with the keyboard (an agent's, as add() says); its id. EAGAIN past MAX_PAGE_WINDOWS (`what`: for
    * the error).
    */
-  private openPage(shows: Pick<PageWindow, 'web' | 'files' | 'address' | 'title'>, what: string, width: number, height: number, agent: boolean): number {
-    if (this.stack.filter(isPage).length >= MAX_PAGE_WINDOWS) throw new DisplayError(EAGAIN, `${what}: ${MAX_PAGE_WINDOWS} web windows and file windows are open already`);
+  private openPage(shows: Pick<PageWindow, 'web' | 'files' | 'tasks' | 'address' | 'title'>, what: string, width: number, height: number, agent: boolean): number {
+    if (this.stack.filter(isPage).length >= MAX_PAGE_WINDOWS) throw new DisplayError(EAGAIN, `${what}: ${MAX_PAGE_WINDOWS} windows of the page's own (web windows, file windows, the task manager) are open already`);
     const f = this.screen!.shell;
     const area = this.areaFor(!!f);
     const step = 32 * (this.placed++ % 8);
@@ -3052,6 +3063,35 @@ export class Display implements ClientHost {
     if (!st) throw new DisplayError(ENOENT, `openFiles: no ${dir}`);
     if (!st.dir) throw new DisplayError(ENOTDIR, `openFiles: ${dir} is not a directory`);
     return this.openPage({ files: { path: dir }, address: '', title: dir.slice(dir.lastIndexOf('/') + 1) || '/' }, 'openFiles', FILES_WIDTH, FILES_HEIGHT, false);
+  }
+
+  /**
+   * The desktop's task manager (docs/desktop.md 任务管理器), titled `title` (the desktop's word for it): there is one at
+   * most, so the one there is raised with the keyboard (shown if it was minimized) where there is one; its id. The page's
+   * shell draws it (ScreenWindow.tasks) from the box's processes (display call tasks). EOPNOTSUPP unless the display is
+   * on a page with a desktop; EAGAIN past MAX_PAGE_WINDOWS.
+   */
+  openTasks(title?: unknown): number {
+    if (!this.screen?.desktop) throw new DisplayError(EOPNOTSUPP, "the task manager is the desktop's: the display is on no page with one (box.display.attach(el, { desktop: true }))");
+    const there = this.stack.find((w): w is PageWindow => isPage(w) && !!w.tasks);
+    if (there) {
+      this.activate(there);
+      return there.id;
+    }
+    return this.openPage({ tasks: true, address: '', title: typeof title === 'string' && title ? title : 'Task Manager' }, 'openTasks', TASKS_WIDTH, TASKS_HEIGHT, false);
+  }
+
+  /** Whether the page's shell may ask for the box's processes and end them (display calls tasks, kill): a desktop is shown. */
+  shellTasks(): void {
+    if (!this.screen?.desktop) throw new DisplayError(EPERM, "the box's processes are the desktop's to ask for here: the display is on no page with one");
+  }
+
+  /**
+   * One of the box's limits took effect (box.onLimit's event, of the box's, not a command's): a desktop hears it, as a
+   * shell in a frame hears nothing the kernel tells the embedder (docs/desktop.md 任务管理器: 上限提示).
+   */
+  limit(kind: string): void {
+    if (this.screen?.desktop) this.screen.page.postMessage({ type: 'limit', kind });
   }
 
   /** Whether the page's shell may ask for the box's files and places (display calls files, places, watchFiles): a desktop is shown. */
@@ -3645,7 +3685,7 @@ export class Display implements ClientHost {
     let windows: WindowInfo[];
     if (window !== undefined) {
       const w = this.window(window);
-      if (isPage(w)) throw new DisplayError(EOPNOTSUPP, `window ${w.id} is a ${w.web ? 'web' : 'file'} window: its content is not in pictures`);
+      if (isPage(w)) throw new DisplayError(EOPNOTSUPP, `window ${w.id} is ${{ web: 'a web window', files: 'a file window', tasks: 'the task manager' }[kindOf(w)]}: its content is not in pictures`);
       const g = this.geometry(w);
       const width = toPixels(g.width, k);
       const height = toPixels(g.height, k);

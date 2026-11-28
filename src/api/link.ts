@@ -191,9 +191,9 @@ export const FRAME_CALLS = ['httpOpen', 'httpHead', 'streamRead', 'streamWrite',
 export type FrameCall = (typeof FRAME_CALLS)[number];
 /**
  * Of display(): the screen's operations (display/page.ts), with the desktop's own for its file windows and its icons:
- * `files`, `openFiles`, `places`, `watchFiles` (kernel/page-files.ts).
+ * `files`, `openFiles`, `places`, `watchFiles` (kernel/page-files.ts); for its task manager: `openTasks`, `tasks`, `kill`.
  */
-export const FRAME_DISPLAY_OPS = ['attach', 'detach', 'update', 'close', 'apps', 'icon', 'launch', 'files', 'openFiles', 'places', 'watchFiles'] as const;
+export const FRAME_DISPLAY_OPS = ['attach', 'detach', 'update', 'close', 'apps', 'icon', 'launch', 'files', 'openFiles', 'places', 'watchFiles', 'openTasks', 'tasks', 'kill'] as const;
 export type FrameDisplayOp = (typeof FRAME_DISPLAY_OPS)[number];
 type FrameSignature<M extends FrameCall> = M extends 'display' ? (op: FrameDisplayOp, ...args: unknown[]) => Promise<unknown> : KernelService[M];
 /** The kernel as the frame's side calls it: FRAME_CALLS, each with its own arguments and result. */

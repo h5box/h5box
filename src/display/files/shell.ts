@@ -95,6 +95,8 @@ export interface FileShell {
   open(items: Item[], enter?: (path: string) => void): void;
   /** A new file window on `path` (the home directory by default). */
   openWindow(path?: string): void;
+  /** Says why a window of the desktop's own did not open (too many of them: in the desktop's words). */
+  openFailed(err: unknown): void;
   /** A menu of `items` at `at` of the page (above it where there is no room below); `back` has the keyboard when it closes, if nothing had. */
   menu(items: MenuItem[], at: { x: number; y: number }, back?: HTMLElement, options?: MenuOptions): void;
   /** Asks, over everything: resolves true for `yes` (the button's word), false otherwise. */
@@ -290,6 +292,9 @@ export function createFileShell(h: FileShellHost): FileShell {
     const known = why(codeOf(err));
     h.say(known || message, known ? message : '');
   };
+
+  /** A window of the desktop's own did not open: too many open (EAGAIN) said in the desktop's words; else as any failure. */
+  const openFailed = (err: unknown): void => (codeOf(err) === 'EAGAIN' ? h.say(words.tooMany) : fail(err));
 
   // --- menus ---
   let closeMenu = (): void => {};
@@ -759,7 +764,8 @@ export function createFileShell(h: FileShellHost): FileShell {
         }
       }
     },
-    openWindow: (path) => void (h.call('openFiles', ...(path === undefined ? [] : [path])) as Promise<number>).catch(fail),
+    openWindow: (path) => void (h.call('openFiles', ...(path === undefined ? [] : [path])) as Promise<number>).catch(openFailed),
+    openFailed,
     menu,
     confirm,
     say: (text) => h.say(text),

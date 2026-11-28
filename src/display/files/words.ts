@@ -6,6 +6,7 @@ import type { FileKind } from './open.ts';
 
 const ZH = {
   explorer: '文件资源管理器',
+  tooMany: '外壳的窗口已经开了 16 个：先关掉一个。',
   home: '主文件夹',
   desktop: '桌面',
   root: '文件系统',
@@ -58,6 +59,7 @@ export type FileWords = typeof ZH;
 
 const EN: FileWords = {
   explorer: 'File Explorer',
+  tooMany: 'The desktop has 16 windows of its own open already: close one first.',
   home: 'Home',
   desktop: 'Desktop',
   root: 'File system',
@@ -184,3 +186,58 @@ export const windowWords = (lang: string): WindowWords => (zh(lang) ? WINDOW_ZH 
 
 /** `text` with its {keys} filled in from `values`. */
 export const fill = (text: string, values: Record<string, string | number>): string => text.replace(/\{(\w+)\}/g, (m, k: string) => (k in values ? String(values[k]) : m));
+
+// The task manager's (docs/desktop.md 任务管理器): its name, which the desktop's entries say, in desktop.js; the rest
+// (with a limit that took effect: by box.onLimit's kind, of the box's limits, which have no CPU time), in desktop.tasks.js.
+const TASK_ZH = { taskManager: '任务管理器' };
+
+export type TaskWords = typeof TASK_ZH;
+
+const TASK_EN: TaskWords = { taskManager: 'Task Manager' };
+
+const TASK_WINDOW_ZH = {
+  name: '名称',
+  pid: 'PID',
+  cpu: 'CPU',
+  memory: '内存',
+  apps: '应用 ({n})',
+  background: '后台进程 ({n})',
+  end: '结束任务',
+  ending: '正在结束…',
+  gone: '“{name}”已经不在了。',
+  failed: '没能结束“{name}”：{why}',
+  unread: '读不到盒子的进程：{why}',
+  processes: '进程',
+  tasks: '任务',
+  storage: '存储',
+  hit: '撞过上限 {n} 次',
+  hitOne: '撞过上限 1 次',
+  limit: { memory: '内存到上限了', processes: '进程数到上限了', tasks: '任务数到上限了', fs: '存储到上限了', files: '文件数到上限了' } as Record<string, string>,
+  limitNote: '盒里的程序起不了新进程或要不到更多：在任务管理器里看看谁占得多，结束不要的任务。',
+};
+
+export type TaskWindowWords = typeof TASK_WINDOW_ZH;
+
+const TASK_WINDOW_EN: TaskWindowWords = {
+  name: 'Name',
+  pid: 'PID',
+  cpu: 'CPU',
+  memory: 'Memory',
+  apps: 'Apps ({n})',
+  background: 'Background processes ({n})',
+  end: 'End task',
+  ending: 'Ending…',
+  gone: '“{name}” is not running any more.',
+  failed: '“{name}” could not be ended: {why}',
+  unread: "The box's processes could not be read: {why}",
+  processes: 'Processes',
+  tasks: 'Tasks',
+  storage: 'Storage',
+  hit: 'Limit reached {n} times',
+  hitOne: 'Limit reached once',
+  limit: { memory: 'The memory limit was reached', processes: 'The process limit was reached', tasks: 'The task limit was reached', fs: 'The storage limit was reached', files: 'The file limit was reached' },
+  limitNote: 'Programs in the box cannot start more or get more: see what uses it in Task Manager, and end what you do not need.',
+};
+
+export const taskWords = (lang: string): TaskWords => (zh(lang) ? TASK_ZH : TASK_EN);
+export const taskWindowWords = (lang: string): TaskWindowWords => (zh(lang) ? TASK_WINDOW_ZH : TASK_WINDOW_EN);

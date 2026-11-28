@@ -13,6 +13,7 @@ import { FOLDER, NO_ICON } from './files/icons.ts';
 import type { Item, Listing } from './files/model.ts';
 import { createFileShell, FILES_STYLE } from './files/shell.ts';
 import type { FileWindow } from './files/window.ts';
+import { taskWords } from './files/words.ts';
 import { DESKTOP as DESKTOP_DIR, HOME } from './home.ts';
 import type { DisplayCall } from './page.ts';
 import { framePart, type FromPage, type ScreenWindow, type ToPage } from './screen.ts';
@@ -103,8 +104,10 @@ export interface Desktop {
   attached(): void;
   /** The windows changed (the screen's layout). */
   layout(windows: ScreenWindow[]): void;
+  /** The display is about to be taken off the page: what its windows still had to send goes first. */
+  detaching(): void;
   /** The display's word for a desktop. */
-  message(m: Extract<ToPage, { type: 'apps' | 'launches' | 'failed' | 'files' | 'places' }>): void;
+  message(m: Extract<ToPage, { type: 'apps' | 'launches' | 'failed' | 'files' | 'places' | 'limit' }>): void;
   /** Whether an event is on a file window's frame (the pointer there is on none of the clients' windows). */
   over(ev: Event): boolean;
   /** The keyboard where the display has it, among the desktop's own views and the screen (now that the screen's buttons are up). */
@@ -130,6 +133,21 @@ const TASK_ICON = 20;
 const TOAST_MS = 8000;
 /** How long the desktop's own word of where the keyboard is stands against the display's older one (its layouts on the way). */
 const CLAIM_MS = 1000;
+/** The least time between two notices of the same limit (docs/desktop.md 任务管理器). */
+const LIMIT_NOTICE_MS = 60_000;
+/** The task manager's picture: a window with a line of what is used. */
+const TASKS_ICON = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="18" rx="2.5" fill="#2f6fd6"/><rect x="4" y="7" width="16" height="12" rx="1" fill="#eaf2ff"/><path d="M5 15h3l2-5 3 7 2-4h4" fill="none" stroke="#2f6fd6" stroke-width="1.6" stroke-linejoin="round"/></svg>')}`;
+
+/** A window the desktop draws itself in the element the screen made for it (a file window, the task manager). */
+interface OwnWindow {
+  readonly el: HTMLElement;
+  layout(w: ScreenWindow, whole: boolean): void;
+  focus(): void;
+  detaching?(): void;
+  remove(): void;
+}
+/** Whether the desktop draws window `w` itself (ScreenWindow's flag of each such kind). */
+const drawn = (w: ScreenWindow | undefined): boolean => !!(w?.files || w?.tasks);
 
 const STYLE = `
 .screen { background: var(--h5box-desktop-background, radial-gradient(85% 70% at 16% 10%, #3f7fdc 0%, transparent 62%), radial-gradient(70% 62% at 90% 92%, #5b41c4 0%, transparent 58%),
@@ -201,6 +219,7 @@ export function createDesktop(h: DesktopHost): Desktop {
   const options = checked(h.options);
   const lang = options.lang || navigator.language || 'en';
   const words: DesktopStrings = { ...STRINGS[/^zh\b/i.test(lang) ? 'zh' : 'en'], ...options.strings };
+  const tasks = taskWords(lang);
   const collator = new Intl.Collator(lang);
   const doc = h.screen.ownerDocument;
   const sheet = new CSSStyleSheet();
@@ -333,8 +352,8 @@ export function createDesktop(h: DesktopHost): Desktop {
     const key = JSON.stringify([app?.id, name, w.info.kind]);
     if (b.dataset.key !== key) {
       b.dataset.key = key;
-      // A file window is the file explorer's: its picture.
-      b.replaceChildren(w.files ? picture(FOLDER, TASK_ICON) : img(app?.id, TASK_ICON), span(name));
+      // A file window is the file explorer's: its picture; the task manager its own.
+      b.replaceChildren(w.files ? picture(FOLDER, TASK_ICON) : w.tasks ? picture(TASKS_ICON, TASK_ICON) : img(app?.id, TASK_ICON), span(name));
     }
     b.title = title === name ? name : `${name} — ${title}`;
     // A web window whose content is loading shows as starting, as a program does until its window comes.
@@ -386,6 +405,8 @@ export function createDesktop(h: DesktopHost): Desktop {
     fs.menu(
       [
         { label: fs.words.explorer, picture: picture(FOLDER, MENU_ICON), run: () => explore(true) },
+        { label: tasks.taskManager, picture: picture(TASKS_ICON, MENU_ICON), run: () => void openTasks() },
+        null,
         ...(list.length ? list.map((a) => ({ label: a.name, title: a.comment ?? a.genericName ?? a.name, picture: img(a.id, MENU_ICON), run: () => launch(a.id) })) : [{ label: words.empty, disabled: true }]),
       ],
       { x: r.left, y: r.top - 6 },
@@ -457,7 +478,7 @@ export function createDesktop(h: DesktopHost): Desktop {
         fs.appsChanged();
         drawDesk();
         // The file windows show launchers too (a registered entry by its application's name and picture).
-        for (const d of new Set([...wins.values()].map((w) => w.path()))) fs.dirs.changed([d]);
+        for (const d of new Set(windows.flatMap((w) => (w.files ? [(wins.get(w.id) as FileWindow | undefined)?.path() ?? w.files.path] : [])))) fs.dirs.changed([d]);
         shell.layout(windows);
         // Drawn: every icon on the desktop has its picture (or none to have).
         void Promise.all(list.filter((a) => a.desktop).map((a) => iconOf(a.id, DESK_ICON)))
@@ -469,10 +490,46 @@ export function createDesktop(h: DesktopHost): Desktop {
   };
   refresh();
 
-  // --- the file windows: each a view with what a window has around it (files/window.ts, loaded with the first) ---
-  const wins = new Map<number, FileWindow>();
-  let module: typeof import('./files/window.ts') | null = null;
-  let loading = false;
+  // --- the windows the desktop draws itself: each kind's module loaded with its first window ---
+  const wins = new Map<number, OwnWindow>();
+  /**
+   * A kind of the desktop's own windows: its module (`load`, once: again if it could not), and how one is made of it in
+   * element `box` (null until the module is there; the windows are laid out again then).
+   */
+  const ownKind = <M>(name: string, load: () => Promise<M>, make: (m: M, w: ScreenWindow, box: HTMLElement, whole: boolean) => OwnWindow) => {
+    let module: M | null = null;
+    let loading = false;
+    return (w: ScreenWindow, box: HTMLElement, whole: boolean): OwnWindow | null => {
+      if (module) return make(module, w, box, whole);
+      if (!loading) {
+        loading = true;
+        load().then(
+          (m) => {
+            module = m;
+            ownWindows();
+            keyboard();
+          },
+          (err) => {
+            loading = false;
+            console.error(`[h5box] ${name} could not be shown: its script did not load: ${(err as Error)?.message ?? err}`);
+          },
+        );
+      }
+      return null;
+    };
+  };
+  // Another kind: its flag in drawn(), a line here, its entry (as openTasks()); the display's side in display.ts (kindOf).
+  const kinds = {
+    // A file window: a view with what a window has around it (files/window.ts, desktop.files.js).
+    files: ownKind('file windows', fs.windows, (m, w, box, whole): FileWindow => {
+      const id = w.id;
+      return m.createFileWindow({ shell: fs, box, path: w.files!.path, window: w, whole, went: (path, title) => h.send({ type: 'files', window: id, path, title }), activate: () => claim(id) });
+    }),
+    // The task manager (tasks.ts, desktop.tasks.js).
+    tasks: ownKind('the task manager', loadTasks, (m, w, box, whole) =>
+      m.createTaskWindow({ shell: fs, call: h.call, box, window: w, whole, windows: () => windows, app: (id) => byId.get(id), icon: (id, css) => img(id, css), activate: () => claim(w.id) }),
+    ),
+  };
   /**
    * Where the keyboard is, as the desktop told the display (a press on the desktop, on a file window, a Tab into one):
    * until the display says the same (or CLAIM_MS pass), its layouts on the way say where it was, and move nothing here.
@@ -494,33 +551,19 @@ export function createDesktop(h: DesktopHost): Desktop {
   };
   // The keyboard comes into the desktop's view (a press, Tab): no window has it from then on.
   desk.addEventListener('focusin', () => claim(null));
-  const fileWindows = (): void => {
+  const ownWindows = (): void => {
     const whole = Number.isInteger(h.scale());
     const seen = new Set<number>();
     for (const w of windows) {
-      const box = w.files && h.box(w.id);
-      if (!w.files || !box) continue;
+      const make = w.files ? kinds.files : w.tasks ? kinds.tasks : null;
+      const box = make && h.box(w.id);
+      if (!make || !box) continue;
       seen.add(w.id);
       let fw = wins.get(w.id);
       if (!fw) {
-        if (!module) {
-          if (loading) continue;
-          loading = true;
-          fs.windows().then(
-            (m) => {
-              module = m;
-              fileWindows();
-              keyboard();
-            },
-            (err) => {
-              loading = false;
-              console.error(`[h5box] file windows could not be shown: desktop.files.js did not load: ${(err as Error)?.message ?? err}`);
-            },
-          );
-          continue;
-        }
+        fw = make(w, box, whole) ?? undefined;
+        if (!fw) continue;
         const id = w.id;
-        fw = module.createFileWindow({ shell: fs, box, path: w.files.path, window: w, whole, went: (path, title) => h.send({ type: 'files', window: id, path, title }), activate: () => claim(id) });
         fw.el.addEventListener('focusin', () => claim(id));
         wins.set(id, fw);
       }
@@ -545,8 +588,8 @@ export function createDesktop(h: DesktopHost): Desktop {
       claimed = null;
     }
     if (!moved || h.pressing()) return;
-    const fw = focused?.files ? wins.get(focused.id) : undefined;
-    if (focused?.files && !fw && !h.away()) return;
+    const fw = drawn(focused) ? wins.get(focused!.id) : undefined;
+    if (drawn(focused) && !fw && !h.away()) return;
     moved = false;
     if (h.away()) return;
     const active = h.root.activeElement;
@@ -559,7 +602,7 @@ export function createDesktop(h: DesktopHost): Desktop {
   const frameOf = (ev: Event): ScreenWindow | undefined => {
     const f = ev.composedPath().find((n) => (n as HTMLElement).classList?.contains('frame') === true) as HTMLElement | undefined;
     const w = f && windows.find((x) => x.id === Number(f.dataset.window));
-    return w?.files && w.frame ? w : undefined;
+    return drawn(w) && w!.frame ? w : undefined;
   };
   // A press on a file window's frame: the display hears of it ahead of the input that follows (as of a web window's,
   // webwin.ts), and moves, resizes or raises the window by it. Not one on the frame's buttons: those are the shell's.
@@ -571,6 +614,75 @@ export function createDesktop(h: DesktopHost): Desktop {
     h.send({ type: 'press', window: w.id, part: ev.button === 0 ? framePart(w.frame, at.x / k, at.y / k) : 0, x: at.x, y: at.y });
   };
   h.root.addEventListener('pointerdown', onPress as EventListener, true);
+
+  // --- the task manager (docs/desktop.md 任务管理器): one window at most, from the launcher, the taskbar's menu, a limit's notice ---
+  /** Opens it (raises the one there): whether it did. Too many windows of the desktop's own: said so, in its words (as for a file window). */
+  function openTasks(): Promise<boolean> {
+    h.focus();
+    // The one there may have had the keyboard all along: then no layout moves it back in, it is given it here.
+    return (h.call('openTasks', tasks.taskManager) as Promise<number>).then(
+      (id) => (wins.get(id)?.focus(), true),
+      (err: Error) => (fs.openFailed(err), false),
+    );
+  }
+  /**
+   * The task manager's script, with its styles on the screen: once (again if it could not be loaded: by another address
+   * then, as the browser keeps a failed import of one as failed).
+   */
+  let tasksModule: Promise<typeof import('./tasks.ts')> | null = null;
+  let tasksTries = 0;
+  function loadTasks(): Promise<typeof import('./tasks.ts')> {
+    return (tasksModule ??= (import(/* @vite-ignore */ new URL(`desktop.tasks.js${tasksTries ? `?${tasksTries}` : ''}`, import.meta.url).href) as Promise<typeof import('./tasks.ts')>).then(
+      (m) => {
+        const sheet = new CSSStyleSheet();
+        sheet.replaceSync(m.TASKS_STYLE);
+        h.root.adoptedStyleSheets = [...h.root.adoptedStyleSheets, sheet];
+        return m;
+      },
+      (err) => {
+        tasksModule = null;
+        tasksTries++;
+        throw err;
+      },
+    ));
+  }
+  // A press of the other button on the taskbar's own room (not on a button of it): its menu.
+  const onPanelMenu = (ev: MouseEvent): void => {
+    if ((ev.target as Element).closest('button')) return;
+    ev.preventDefault();
+    fs.menu([{ label: tasks.taskManager, picture: picture(TASKS_ICON, MENU_ICON), run: () => void openTasks() }], { x: ev.clientX, y: ev.clientY }, panel, { label: words.taskbar, on: 'first' });
+  };
+  panel.addEventListener('contextmenu', onPanelMenu);
+  // A limit of the box's took effect: a notice with the cards, one of each limit a minute at most, with the task manager a
+  // press away. Its words are the task manager's script's, loaded with the first.
+  const notices = new Map<string, ReturnType<typeof setTimeout>>();
+  const limitNotice = (kind: string): void => {
+    if (notices.has(kind)) return;
+    notices.set(kind, setTimeout(() => notices.delete(kind), LIMIT_NOTICE_MS));
+    loadTasks().then(
+      (m) => showLimit(m.limitText(lang, kind)),
+      (err) => {
+        // Not shown: the next time the limit takes effect is tried again.
+        clearTimeout(notices.get(kind));
+        notices.delete(kind);
+        console.error(`[h5box] a limit was reached (${kind}); its notice could not be shown: its script did not load: ${(err as Error)?.message ?? err}`);
+      },
+    );
+  };
+  const showLimit = (text: { title: string; note: string }): void => {
+    const card = doc.createElement('div');
+    card.className = 'f-task toast limit';
+    card.setAttribute('role', 'alert');
+    const open = button('f-btn');
+    open.textContent = tasks.taskManager;
+    open.style.marginTop = '9px';
+    // Gone once the task manager is open; there still where it could not be.
+    open.addEventListener('click', () => void openTasks().then((done) => done && card.remove()));
+    card.append(Object.assign(doc.createElement('strong'), { textContent: text.title }), Object.assign(doc.createElement('small'), { textContent: text.note }), open);
+    card.addEventListener('click', (ev) => ev.target === card && card.remove());
+    fs.notices.append(card);
+    setTimeout(() => card.remove(), TOAST_MS);
+  };
 
   return {
     sheet,
@@ -592,7 +704,7 @@ export function createDesktop(h: DesktopHost): Desktop {
         lastFocus = has;
         moved = true;
       }
-      fileWindows();
+      ownWindows();
       keyboard();
       // The applications whose web windows load (the page's flag on the windows it was given, cleared in place).
       const now = list.flatMap((w) => (w.loading && w.info.app ? [w.info.app] : [])).join('\n');
@@ -601,6 +713,9 @@ export function createDesktop(h: DesktopHost): Desktop {
       markLaunching();
     },
     over: (ev) => frameOf(ev) !== undefined,
+    detaching: () => {
+      for (const w of wins.values()) w.detaching?.();
+    },
     keyboard,
     dropAt(ev) {
       const path = ev.composedPath();
@@ -612,6 +727,7 @@ export function createDesktop(h: DesktopHost): Desktop {
       if (m.type === 'apps') refresh();
       else if (m.type === 'files') fs.dirs.changed(m.dirs);
       else if (m.type === 'places') fs.placesChanged();
+      else if (m.type === 'limit') limitNotice(m.kind);
       else if (m.type === 'launches') {
         launching = m.launches;
         markLaunching();
@@ -626,6 +742,8 @@ export function createDesktop(h: DesktopHost): Desktop {
       doc.removeEventListener('visibilitychange', showTime);
       h.root.removeEventListener('pointerdown', onPress as EventListener, true);
       shell.decorate = null;
+      panel.removeEventListener('contextmenu', onPanelMenu);
+      for (const n of notices.values()) clearTimeout(n);
       offDesk();
       offPlaces();
       for (const w of wins.values()) w.remove();

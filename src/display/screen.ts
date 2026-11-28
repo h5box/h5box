@@ -84,6 +84,8 @@ export interface ScreenWindow {
   web?: WebContent;
   /** A file window's (docs/desktop.md 文件窗口), which the desktop draws in its element (files/window.ts): no surfaces. */
   files?: FilesContent;
+  /** The desktop's task manager (docs/desktop.md 任务管理器), which it draws in its element (tasks.ts): no surfaces. */
+  tasks?: true;
   /** The page's own: a web window whose content is loading (the desktop shows it as starting). */
   loading?: true;
 }
@@ -168,7 +170,9 @@ export type ToPage =
   /** To a desktop: directories its views watch (display call watchFiles) changed, settled: `dirs` are to be listed again. */
   | { type: 'files'; dirs: string[] }
   /** To a desktop: the box's mounts changed (display call places has them). */
-  | { type: 'places' };
+  | { type: 'places' }
+  /** To a desktop: one of the box's limits took effect (box.onLimit's `kind`, of a limit of the box's). */
+  | { type: 'limit'; kind: string };
 
 export type FromPage =
   /** Input from the page's events, as box.display.input() takes it. */

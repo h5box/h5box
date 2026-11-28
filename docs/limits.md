@@ -195,6 +195,7 @@ const u = await box.usage();
 const off = box.onLimit((e) => console.log(e)); // { kind, scope, limit, count, group, pid }
 ```
 
+- `u.box.processes` 含 1 号进程（init），进程数的上限不算它（`limits.ts` 的 `liveProcesses`）：与上限比较时减 1。
 - 事件在某个上限第一次起作用时立即发出，之后同一个上限（box 的，或同一个组的）每秒至多一次，`count` 是累计次数；fork 炸弹不会淹没页面。
 - 进程自己的 rlimit 不发事件（那是程序的事）。
 - 在 box 里：`/proc/<pid>/stat`、`status`、`statm`、`limits`，`/proc/stat`、`/proc/meminfo`、`df`。

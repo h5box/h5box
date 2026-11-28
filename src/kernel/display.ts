@@ -376,6 +376,20 @@ class GpuDisplayHost extends KernelDisplayHost {
 }
 
 const displays = new WeakMap<Kernel, Promise<Display>>();
+/** The display of a kernel once it is there (for what the kernel tells it as it happens: limitTaken()). */
+const enabled = new WeakMap<Kernel, Display>();
+
+/** What the desktop's task manager asks of the box (docs/desktop.md 任务管理器): box.usage(), box.processes(), box.kill(). */
+export interface DisplayBox {
+  usage(): unknown;
+  ps(): unknown;
+  kill(pid: number, signal: number): void;
+}
+
+/** One of kernel `k`'s limits took effect (box.onLimit's event): a desktop shown hears of one of the box's. */
+export function limitTaken(k: Kernel, event: { kind: string; scope: string }): void {
+  if (event.scope === 'box') enabled.get(k)?.limit(event.kind);
+}
 
 /** A failure of the display's (DisplayError, from its own bundle), with its errno, as the kernel's. */
 function kernelError(err: unknown): unknown {
@@ -394,6 +408,7 @@ export async function displayCall(
   args: unknown[],
   tell: (event: { type: 'windows'; windows: WindowInfo[] } | { type: 'apps' } | { type: 'operator'; operator: Operator } | ({ type: 'webAsk' } & WebAsk)) => void,
   storage: DropStorage,
+  box?: DisplayBox,
 ): Promise<unknown> {
   try {
     let display = displays.get(k);
@@ -412,6 +427,7 @@ export async function displayCall(
         // Whether a Link's page opens in a web window, and where (the Portal's address), is the embedder's to say.
         d.asker = (ask) => tell({ type: 'webAsk', ...ask });
         d.start();
+        enabled.set(k, d);
         return d;
       });
       displays.set(k, display);
@@ -469,6 +485,24 @@ export async function displayCall(
         return d.openFiles(args[0]);
       case 'places':
         return d.places();
+      case 'openTasks':
+        return d.openTasks(args[0]);
+      case 'tasks':
+        // The desktop's task manager: the box's processes and what they use, as box.processes() and box.usage() give them.
+        d.shellTasks();
+        if (!box) throw new KError(E.OPNOTSUPP, 'this kernel has no processes to list here');
+        return { usage: box.usage(), processes: box.ps() };
+      case 'kill': {
+        // Ends a process, as box.kill() does: the page's own, by the kernel (pid 0); SIGTERM or SIGKILL only.
+        d.shellTasks();
+        const [pid, signal] = args;
+        if (!Number.isSafeInteger(pid) || (pid as number) < 1 || (signal !== A.SIG.TERM && signal !== A.SIG.KILL)) throw new KError(E.INVAL, 'kill: a process id, and SIGTERM or SIGKILL');
+        if (!box) throw new KError(E.OPNOTSUPP, 'this kernel has no processes to end here');
+        // init takes no signal: told so, not a success that did nothing.
+        if (pid === 1) throw new KError(E.PERM, 'kill: process 1 (init) takes no signal');
+        box.kill(pid as number, signal);
+        return undefined;
+      }
       case 'watchFiles':
         d.watchFiles(args[0]);
         return undefined;
