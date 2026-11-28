@@ -1406,10 +1406,10 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
       b = s.windows.findIndex((w) => w.status.startsWith('1000 items'));
       await click(p, row(s, s.windows[b].rows[0].name, b));
       await press(p, 'Control+a');
-      const t0 = Date.now();
+      const t0 = performance.now();
       await press(p, 'Delete');
       await until(p, 'all in the trash', async () => (await dirNames(p, '/root/many')).length === 0, 60000);
-      console.log(`    ${label}: 1000 items into the trash in ${Date.now() - t0} ms`);
+      console.log(`    ${label}: 1000 items into the trash in ${Math.round(performance.now() - t0)} ms`);
       await call(p, 'close', mid);
     }
     assert.deepEqual((await state(p, frame)).violations, [], "nothing the document's policy stopped");

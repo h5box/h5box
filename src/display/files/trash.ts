@@ -188,7 +188,7 @@ export class Trash {
         check();
         t.current = nameOf(s.path);
         ops.tell(t);
-        const info = enc.encode(infoText(s.path, new Date()));
+        const info = enc.encode(infoText(s.path, new Date())); // wall clock: the deletion date its info records
         for (let tries = 1; ; tries++) {
           const name = freeName(binName(nameOf(s.path)), taken, s.tree);
           taken.add(name);
