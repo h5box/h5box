@@ -1898,13 +1898,13 @@ const PKI = `
       seq(oid([0x55, 0x1d, 0x0e]), tlv(0x04, tlv(0x04, keyId(pubKey)))),
       seq(oid([0x55, 0x1d, 0x23]), tlv(0x04, seq(tlv(0x80, keyId(issuerPub)))))];
     if (sanDns) exts.push(seq(oid([0x55, 0x1d, 0x11]), tlv(0x04, seq(tlv(0x82, Buffer.from(sanDns))))));
-    const tbs = seq(tlv(0xa0, int(2)), int(serial), alg, cn(issuer), seq(utc(Date.now() - 864e5), utc(Date.now() + 864e7)),
+    const tbs = seq(tlv(0xa0, int(2)), int(serial), alg, cn(issuer), seq(utc(Date.now() - 864e5), utc(Date.now() + 864e7)), // wall clock: certificates valid around the time the box checks them
       cn(subject), pubKey.export({ type: 'spki', format: 'der' }), tlv(0xa3, seq(...exts)));
     return pem('CERTIFICATE', seq(tbs, alg, bits(crypto.sign('sha256', tbs, signKey))));
   };
   const makeCrl = (issuer, signKey, thisUpd, nextUpd, revoked) => {
     const parts = [int(1), alg, cn(issuer), utc(thisUpd), utc(nextUpd)];
-    if (revoked.length) parts.push(seq(...revoked.map((n) => seq(int(n), utc(Date.now() - 864e5)))));
+    if (revoked.length) parts.push(seq(...revoked.map((n) => seq(int(n), utc(Date.now() - 864e5))))); // wall clock: revocation dates before now
     const tbs = seq(...parts);
     return pem('X509 CRL', seq(tbs, alg, bits(crypto.sign('sha256', tbs, signKey))));
   };
