@@ -3056,9 +3056,10 @@ export class Display implements ClientHost {
       // Where letting go of the window moved would tile or maximize it (the frame's place): only while it would.
       const zone = this.moving?.zone;
       const snap = zone ? this.areaFor(false, zone) : undefined;
-      const layout = JSON.stringify(windows) + JSON.stringify(snap);
-      if (layout === screen.layout) return;
-      screen.layout = layout;
+      const layout = JSON.stringify(windows);
+      const key = snap ? layout + JSON.stringify(snap) : layout;
+      if (key === screen.layout) return;
+      screen.layout = key;
       screen.page.postMessage({ type: 'layout', windows, heard: screen.heard, ...(snap && { snap }) });
     });
   }
