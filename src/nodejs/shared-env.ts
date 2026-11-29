@@ -100,19 +100,19 @@ export class SharedEnv {
   }
 
   private unlock(): void {
-    Atomics.store(this.hdr, H_LOCK, 0);
+    Atomics.compareExchange(this.hdr, H_LOCK, this.tid, 0);
   }
 
-  /** Reclaims H_LOCK and restores an even H_SEQ if the writer died mid-update. */
+  /** Reclaims H_LOCK and restores an even H_SEQ if a writer died mid-update or left an orphaned odd H_SEQ. */
   private reclaimIfDead(): void {
     const owner = Atomics.load(this.hdr, H_LOCK);
-    if (owner === 0 || this.isAlive(owner)) return;
+    if (owner !== 0 && this.isAlive(owner)) return;
     if (Atomics.compareExchange(this.hdr, H_LOCK, owner, this.tid) !== owner) return;
     try {
       const seq = Atomics.load(this.hdr, H_SEQ);
       if (seq & 1) Atomics.store(this.hdr, H_SEQ, (seq + 1) | 0);
     } finally {
-      Atomics.store(this.hdr, H_LOCK, 0);
+      this.unlock();
     }
   }
 
@@ -131,6 +131,7 @@ export class SharedEnv {
     if (encoded.length > MAX_SLOT_BYTES) {
       throw new RangeError('Shared process.env exceeded maximum size');
     }
+    if (Atomics.load(this.hdr, H_LOCK) !== this.tid) return;
     let active = Atomics.load(this.hdr, H_ACTIVE);
     const cap = Atomics.load(this.hdr, H_CAP);
     let seq = Atomics.load(this.hdr, H_SEQ);
@@ -140,6 +141,7 @@ export class SharedEnv {
       const off = HEADER_BYTES + (nextBuf === 0 ? 0 : cap);
       Atomics.store(this.hdr, H_SEQ, (seq + 1) | 0);
       this.bytes.set(encoded, off);
+      if (Atomics.load(this.hdr, H_LOCK) !== this.tid) return;
       Atomics.store(this.hdr, nextBuf === 0 ? H_LEN0 : H_LEN1, encoded.length);
       Atomics.store(this.hdr, H_ACTIVE, nextBuf);
       Atomics.store(this.hdr, H_SEQ, (seq + 2) | 0);
@@ -158,6 +160,7 @@ export class SharedEnv {
       const oldLen = Atomics.load(this.hdr, H_LEN1);
       Atomics.store(this.hdr, H_SEQ, (seq + 1) | 0);
       if (oldLen > 0) this.bytes.copyWithin(HEADER_BYTES, HEADER_BYTES + cap, HEADER_BYTES + cap + oldLen);
+      if (Atomics.load(this.hdr, H_LOCK) !== this.tid) return;
       Atomics.store(this.hdr, H_LEN0, oldLen);
       Atomics.store(this.hdr, H_ACTIVE, 0);
       seq = (seq + 2) | 0;
@@ -168,6 +171,7 @@ export class SharedEnv {
     // Buffer 1 at HEADER_BYTES + newCap is disjoint from [HEADER_BYTES, HEADER_BYTES + 2 * cap).
     Atomics.store(this.hdr, H_SEQ, (seq + 1) | 0);
     this.bytes.set(encoded, HEADER_BYTES + newCap);
+    if (Atomics.load(this.hdr, H_LOCK) !== this.tid) return;
     Atomics.store(this.hdr, H_LEN1, encoded.length);
     Atomics.store(this.hdr, H_CAP, newCap);
     Atomics.store(this.hdr, H_ACTIVE, 1);

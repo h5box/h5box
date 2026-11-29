@@ -11,7 +11,7 @@ export interface WorkerLike {
   postMessage(message: unknown): void;
   onmessage: ((data: unknown) => void) | null;
   onerror: ((error: unknown) => void) | null;
-  terminate(): void;
+  terminate(): void | Promise<unknown>;
 }
 
 export interface Platform {

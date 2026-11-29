@@ -62,8 +62,13 @@ class WebProcessWorker implements WorkerLike {
   }
   // --- node workers (end) ---
 
-  terminate(): void {
-    setTimeout(() => this.worker.terminate(), TERMINATE_DELAY_MS);
+  terminate(): Promise<void> {
+    return new Promise<void>((resolve) => {
+      setTimeout(() => {
+        this.worker.terminate();
+        resolve();
+      }, TERMINATE_DELAY_MS);
+    });
   }
 }
 

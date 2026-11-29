@@ -272,6 +272,8 @@ export class Kernel implements FsHost, TtyHost, NetHost {
 
   readonly procs = new Map<number, Process>();
   readonly tasks = new Map<number, Task>();
+  /** Tids removed by thread_kill whose host worker has not finished terminating yet (tkill(tid, 0) still reports alive). */
+  readonly dyingTids = new Set<number>();
   readonly ttys: Tty[] = [];
   readonly handlers: SyscallHandler[] = [];
   /** Linear memories of finished images, reused by the next spawn, exec or fork. */
