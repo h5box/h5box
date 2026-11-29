@@ -47,6 +47,26 @@ describe('Node.js runtime', { skip }, () => {
     assert.match((await node(['--version'])).stdout, /^v\d+\.\d+\.\d+\n$/);
   });
 
+  it('opens its standard streams again by /dev/stdin and /dev/stdout, its own and its children\'s (socket pairs here)', async () => {
+    const script = `
+      const fs = require('fs');
+      const cp = require('child_process');
+      const input = fs.readFileSync('/dev/stdin', 'utf8');
+      if (process.argv[2] === 'child') fs.writeFileSync('/dev/stdout', 'child got ' + input + '\\n');
+      else {
+        fs.writeFileSync('/dev/stdout', 'got ' + input + '\\n');
+        const r = cp.spawnSync(process.execPath, [__filename, 'child'], { input: 'sync', encoding: 'utf8' });
+        fs.writeFileSync('/dev/stdout', r.stdout);
+        const c = cp.spawn(process.execPath, [__filename, 'child']);
+        c.stdout.pipe(process.stdout);
+        c.stdin.end('async');
+      }
+    `;
+    const r = await node(['/tmp/stdio.js'], { '/tmp/stdio.js': script }, { stdin: 'input' });
+    assert.equal(r.stderr, '');
+    assert.equal(r.stdout, 'got input\nchild got sync\nchild got async\n');
+  });
+
   it('exits with process.exit(), process.exitCode and uncaught exceptions', async () => {
     assert.equal((await node(['-e', 'process.exit(4); console.log("no")'])).code, 4);
     const code = await node(['-e', 'process.exitCode = 3; process.on("exit", (c) => console.log("exit", c))']);

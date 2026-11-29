@@ -5,7 +5,11 @@ import { K } from '../../src/shared/kcalls.ts';
 import { boot, type TestKernel } from './helpers.ts';
 import * as A from '../../src/shared/abi.ts';
 import { Pipe, PipeEnd } from '../../src/kernel/pipe.ts';
-import type { Process } from '../../src/kernel/task.ts';
+import { rootCred, type Process } from '../../src/kernel/task.ts';
+import type { File } from '../../src/kernel/fs/file.ts';
+import { createMemfd } from '../../src/kernel/fs/memfd.ts';
+
+const root = rootCred();
 
 describe('syscall behaviour', () => {
   let t: TestKernel;
@@ -128,6 +132,72 @@ describe('syscall behaviour', () => {
       ]);
     } finally {
       for (const p of [root, mine, other]) k.sendSignal(p, A.SIG.KILL);
+    }
+  });
+
+  it('an open through /proc/<pid>/fd/<n> of a file with no path gets no more than it asks for (K19)', async () => {
+    const k = t.kernel;
+    const { vfs } = k;
+    const holder = await k.spawn({ path: '/bin/sleep', argv: ['sleep', '100'], env: [], uid: 1000, gid: 1000 });
+    const peer = await k.spawn({ path: '/bin/sleep', argv: ['sleep', '100'], env: [], uid: 1000, gid: 1000 });
+    const task = (p: Process) => k.tasks.get(p.pid)!;
+    const open = (by: Process, path: string, flags: number) => vfs.open(by.fs, by.cred, vfs.root, path, flags, 0, task(by));
+    const fails = async (by: Process, path: string, flags: number) => {
+      try {
+        (await open(by, path, flags)).ref().unref();
+        return 'ok';
+      } catch (err) {
+        return String((err as Error).message).split(':')[0];
+      }
+    };
+    const access = (f: File) => [f.readable, f.writable];
+    // Root's memfd, 0644, its read-write description held by uid 1000; a deleted file; a pipe's read end.
+    const memfd = createMemfd(k, 'k19', 0, root);
+    await memfd.write(null, new TextEncoder().encode('MEMFD'));
+    memfd.inode!.mode = (memfd.inode!.mode & ~0o7777) | 0o644;
+    const memfdFd = holder.fds.alloc(memfd);
+    k.writeFile('/tmp/k19-gone', 'GONE', 0o600);
+    vfs.resolveInode(vfs.rootContext(), vfs.root, '/tmp/k19-gone', true, null).uid = 1000;
+    const goneFd = holder.fds.alloc(await open(holder, '/tmp/k19-gone', A.O_RDWR));
+    vfs.unlink(vfs.rootContext(), root, vfs.root, '/tmp/k19-gone', null);
+    const pipe = new Pipe();
+    const reader = new PipeEnd(pipe, A.O_RDONLY, () => {});
+    const pipeFd = holder.fds.alloc(reader);
+    const at = (fd: number) => `/proc/${holder.pid}/fd/${fd}`;
+    try {
+      // memfd: a new description on its inode, for what is asked and the mode allows.
+      const ro = await open(peer, at(memfdFd), A.O_RDONLY);
+      assert.notEqual(ro, memfd);
+      assert.deepEqual(access(ro), [true, false]);
+      assert.equal(new TextDecoder().decode(await ro.read(task(peer), 16)), 'MEMFD');
+      ro.ref().unref();
+      assert.equal(await fails(peer, at(memfdFd), A.O_RDWR), 'EACCES');
+      const path = await open(peer, at(memfdFd), A.O_PATH);
+      assert.deepEqual(access(path), [false, false]);
+      path.ref().unref();
+      memfd.inode!.mode = (memfd.inode!.mode & ~0o7777) | 0o600;
+      assert.equal(await fails(peer, at(memfdFd), A.O_RDONLY), 'EACCES');
+      assert.deepEqual(access(await open(peer, at(memfdFd), A.O_PATH)), [false, false]);
+      // Root's own description goes on working, and the file goes on after the reopened ones are closed.
+      assert.equal(memfd.pwrite(new TextEncoder().encode('m'), 0), 1);
+      // A deleted file is opened on its inode, as Linux does.
+      const gone = await open(peer, at(goneFd), A.O_RDONLY);
+      assert.deepEqual(access(gone), [true, false]);
+      assert.equal(new TextDecoder().decode(await gone.read(task(peer), 16)), 'GONE');
+      gone.ref().unref();
+      // A pipe: a new end, the way it is asked for.
+      const w = await open(peer, at(pipeFd), A.O_WRONLY);
+      assert.notEqual(w, reader);
+      assert.deepEqual(access(w), [false, true]);
+      await w.write(task(peer), new TextEncoder().encode('PIPE'));
+      assert.equal(new TextDecoder().decode(await reader.read(task(holder), 16)), 'PIPE');
+      w.ref().unref();
+      // Anything else with no inode (the standard output the host reads): given back only for what it was opened for.
+      assert.equal(await fails(peer, `/proc/${holder.pid}/fd/1`, A.O_RDONLY), 'EACCES');
+      assert.equal(await fails(peer, `/proc/${holder.pid}/fd/1`, A.O_RDWR), 'EACCES');
+      assert.equal(await fails(peer, `/proc/${holder.pid}/fd/1`, A.O_WRONLY), 'ok');
+    } finally {
+      for (const p of [holder, peer]) k.sendSignal(p, A.SIG.KILL);
     }
   });
 

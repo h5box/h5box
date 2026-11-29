@@ -83,6 +83,10 @@ export abstract class File {
   get leasable(): boolean {
     return false;
   }
+  /** A new open file description of what this one is of, with `flags` (an open of /proc/<pid>/fd/<n>); null: none. */
+  reopen(_flags: number): File | null {
+    return null;
+  }
 
   ref(): this {
     this.refs++;

@@ -2,8 +2,8 @@
 //
 // Its contents count against the box's file data as a tmpfs file's do (limits.ts): it lives in a memory
 // filesystem of its own, mounted nowhere, until its last reference goes (descriptors, shared mappings,
-// messages in flight). Having no path, every way to it (dup, fork, /proc/<pid>/fd/N, a descriptor passed over
-// a socket) reaches the one open file description.
+// messages in flight). Having no path, dup, fork and a descriptor passed over a socket reach the one open file
+// description; an open of /proc/<pid>/fd/N makes another, as Linux does (Vfs.reopen).
 //
 // Seals, as Linux's (mm/memfd.c): F_SEAL_SHRINK and F_SEAL_GROW refuse size changes, F_SEAL_WRITE and
 // F_SEAL_FUTURE_WRITE writes and new writable shared mappings (EPERM). F_SEAL_WRITE is refused (EBUSY) while a
@@ -44,9 +44,14 @@ class MemfdFile extends RegularFile {
   declare inode: MemfdNode;
   private readonly name: string;
 
-  constructor(inode: MemfdNode, name: string) {
-    super(inode, A.O_RDWR | A.O_LARGEFILE);
+  constructor(inode: MemfdNode, name: string, flags = A.O_RDWR | A.O_LARGEFILE) {
+    super(inode, flags);
     this.name = name;
+    inode.opens++;
+  }
+
+  reopen(flags: number): MemfdFile {
+    return new MemfdFile(this.inode, this.name, flags);
   }
 
   /**
@@ -73,6 +78,7 @@ class MemfdFile extends RegularFile {
 
   protected release(): void {
     const node = this.inode;
+    if (--node.opens > 0) return;
     node.nlink = 0;
     node.evict();
     node.sb.releaseNode(node);

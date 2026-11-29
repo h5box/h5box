@@ -459,14 +459,8 @@ export class Vfs {
   }
 
   private openResolved(lookup: Lookup, cred: Cred, flags: number, task: Task | null, created: boolean): File | Promise<File> {
+    if (lookup.file) return this.reopen(lookup.file, lookup.path, cred, flags, task);
     const acc = flags & O_ACCMODE;
-    if (lookup.file) {
-      // A file with no path, through a magic link: its inode, if it has one, decides as for any open (the link's
-      // directory decided whose files can be reached at all).
-      const inode = lookup.file.inode;
-      if (inode && !(flags & O_PATH)) this.mayAccess(inode, cred, (acc !== O_WRONLY ? R_OK : 0) | (acc !== O_RDONLY ? W_OK : 0));
-      return lookup.file;
-    }
     const path = lookup.path;
     const inode = path[path.length - 1].inode;
 
@@ -502,6 +496,25 @@ export class Vfs {
       if (pending) return this.openLoaded(pending, inode, path, flags, task, created, truncated);
     }
     return this.openInode(inode, path, flags, task, created, truncated);
+  }
+
+  /**
+   * An open through a magic link (/proc/<pid>/fd/<n>, whose directory decided whose files can be reached at all)
+   * of a file with no path: never more than this open asks for. One with an inode is opened anew on it, checked as
+   * any open is (O_PATH: the path alone); a pipe gets a new end. Anything else is given back as it is, only for what
+   * it was opened for: Linux refuses a socket (ENXIO), which may be what a program's standard streams are here.
+   */
+  private reopen(file: File, link: Path, cred: Cred, flags: number, task: Task | null): File | Promise<File> {
+    const inode = file.inode;
+    if (flags & O_PATH) return new PathFile(inode ?? link[link.length - 1].inode, flags);
+    const acc = flags & O_ACCMODE;
+    const want = (acc !== O_WRONLY ? R_OK : 0) | (acc !== O_RDONLY ? W_OK : 0);
+    if (inode) this.mayAccess(inode, cred, want);
+    const fresh = file.reopen(flags);
+    if (fresh) return fresh;
+    if (inode) return inode.open(flags, task);
+    if ((want & R_OK && !file.readable) || (want & W_OK && !file.writable)) throw new KError(E.ACCES);
+    return file;
   }
 
   /** openInode() once the contents are in memory. */
