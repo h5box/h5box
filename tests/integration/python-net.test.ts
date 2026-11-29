@@ -214,6 +214,131 @@ print("ok")
     assert.equal(out, 'ok\n');
   });
 
+  it('separates IPv4 and IPv6 sockets on the same port and honours IPV6_V6ONLY', async () => {
+    const out = await py(
+      t,
+      `
+import asyncio, errno, socket
+
+# 1. Default IPV6_V6ONLY is 0; setting after bind fails with EINVAL; on AF_INET fails with ENOPROTOOPT.
+s4 = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+try:
+    try:
+        s4.getsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY)
+    except OSError as e:
+        assert e.errno == errno.ENOPROTOOPT, e
+    else:
+        raise AssertionError("expected ENOPROTOOPT")
+finally:
+    s4.close()
+
+s6 = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+try:
+    assert s6.getsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY) == 0
+    s6.bind(("::1", 0))
+    try:
+        s6.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+    except OSError as e:
+        assert e.errno == errno.EINVAL, e
+    else:
+        raise AssertionError("expected EINVAL")
+finally:
+    s6.close()
+
+# 2. 127.0.0.1 and ::1 coexist on the same port; connecting ::1 to an IPv4-only listener fails with ECONNREFUSED.
+l4 = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+l4.bind(("127.0.0.1", 0))
+port = l4.getsockname()[1]
+l4.listen(2)
+try:
+    with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as c6:
+        try:
+            c6.connect(("::1", port))
+        except ConnectionRefusedError:
+            pass
+        else:
+            raise AssertionError("expected ECONNREFUSED connecting ::1 to 127.0.0.1 listener")
+    # create_connection('localhost', port) falls back from ::1 to 127.0.0.1 (AF_INET).
+    with socket.create_connection(("localhost", port)) as cli:
+        assert cli.family == socket.AF_INET
+        a, _ = l4.accept()
+        a.close()
+    # ::1 listener coexists on the same port.
+    l6 = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+    try:
+        l6.bind(("::1", port))
+        l6.listen(2)
+        with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as c6:
+            c6.connect(("::1", port))
+            a, _ = l6.accept()
+            a.close()
+    finally:
+        l6.close()
+finally:
+    l4.close()
+
+# 3. 0.0.0.0 and :: with IPV6_V6ONLY=1 coexist, while :: with IPV6_V6ONLY=0 conflicts with 0.0.0.0 and accepts both v4 & v6.
+w4 = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+w4.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+w4.bind(("0.0.0.0", 0))
+wport = w4.getsockname()[1]
+w4.listen(2)
+try:
+    with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as conflict:
+        conflict.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            conflict.bind(("::", wport))
+        except OSError as e:
+            assert e.errno == errno.EADDRINUSE, e
+        else:
+            raise AssertionError("expected EADDRINUSE for dual-stack :: against 0.0.0.0")
+    with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as w6:
+        w6.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        w6.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+        w6.bind(("::", wport))
+        w6.listen(2)
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as c4:
+            c4.connect(("127.0.0.1", wport))
+            a, _ = w4.accept()
+            a.close()
+        with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as c6:
+            c6.connect(("::1", wport))
+            a, _ = w6.accept()
+            a.close()
+finally:
+    w4.close()
+
+# 4. asyncio.start_server on 'localhost' binds both 127.0.0.1 and ::1 on the same port without EADDRINUSE.
+async def check_asyncio():
+    async def echo(r, w):
+        w.write(await r.read(16))
+        await w.drain()
+        w.close()
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        p = probe.getsockname()[1]
+    srv = await asyncio.start_server(echo, "localhost", p)
+    try:
+        ports = {s.getsockname()[1] for s in srv.sockets}
+        assert ports == {p} and len(srv.sockets) == 2, (ports, srv.sockets)
+        for host in ("127.0.0.1", "::1"):
+            rd, wr = await asyncio.open_connection(host, p)
+            wr.write(b"hi")
+            wr.write_eof()
+            assert await rd.read(16) == b"hi"
+            wr.close()
+            await wr.wait_closed()
+    finally:
+        srv.close()
+        await srv.wait_closed()
+
+asyncio.run(check_asyncio())
+print("ok")
+`,
+    );
+    assert.equal(out, 'ok\n');
+  });
+
   it('no process faulted or called an unimplemented system call', () => {
     assert.deepEqual(problems(t), []);
   });

@@ -20,7 +20,19 @@ import { File } from '../fs/file.ts';
 import { Pipe } from '../pipe.ts';
 import type { Task } from '../task.ts';
 import { WaitQueue, sleepOn } from '../wait.ts';
-import { BOX_ADDRESS, DNS_ADDRESS, DNS_PORT, addressIn, arrivalAddress, isAnyAddress, isLocalAddress } from './addr.ts';
+import {
+  BOX_ADDRESS,
+  DNS_ADDRESS,
+  DNS_PORT,
+  addressIn,
+  arrivalAddress,
+  bindScope,
+  destKey,
+  isAnyAddress,
+  isLocalAddress,
+  mappedIpv4,
+  type BindScope,
+} from './addr.ts';
 import type { NetBackend, NetRecord, NetSink } from './backend.ts';
 import { DnsServer, backendHost } from './dns.ts';
 import { Outbound } from './outbound.ts';
@@ -274,6 +286,14 @@ export class Socket extends File implements ScmHolder {
   get passCred(): boolean {
     return this.flag(A.SO_PASSCRED);
   }
+  /** IPV6_V6ONLY: an IPv6 socket bound to :: only handles IPv6 traffic, not IPv4-mapped. */
+  get v6only(): boolean {
+    return this.domain === A.AF_INET6 && !!this.options.get(A.IPPROTO_IPV6 * 65536 + A.IPV6_V6ONLY);
+  }
+  /** The IPv4/IPv6 address space this socket claims on its port. */
+  get bindScope(): BindScope {
+    return bindScope(this.domain, this.local?.addr, this.v6only);
+  }
 
   /** When a blocking call gives up: SO_RCVTIMEO or SO_SNDTIMEO (ms, 0 for never) from now. */
   private deadline(name: number): number {
@@ -312,13 +332,19 @@ export class Socket extends File implements ScmHolder {
       this.unixPath = path;
       this.local = { family: A.AF_UNIX, path };
     } else {
+      if (this.v6only && mappedIpv4(addr.addr)) throw new KError(E.INVAL);
       // An address the box does not have (a UDP socket may also take a multicast group's).
       if (addr.addr && !isLocalAddress(addr) && !(!this.isStream && isMulticast(addr.family, addr.addr))) throw new KError(E.ADDRNOTAVAIL);
       const table = this.isStream ? this.net.tcp : this.net.udp;
       let port = addr.port ?? 0;
       if (port === 0) port = this.net.allocPort(table);
-      table.add(port, this);
       this.local = { family: this.domain, addr: addr.addr, port };
+      try {
+        table.add(port, this);
+      } catch (err) {
+        this.local = null;
+        throw err;
+      }
     }
     this.state = 'bound';
   }
@@ -329,8 +355,13 @@ export class Socket extends File implements ScmHolder {
     if (this.state === 'new' && this.domain !== A.AF_UNIX) {
       // listen() on an unbound socket picks an ephemeral port.
       const port = this.net.allocPort(this.net.tcp);
-      this.net.tcp.add(port, this);
       this.local = { ...this.defaultLocal(), port };
+      try {
+        this.net.tcp.add(port, this);
+      } catch (err) {
+        this.local = null;
+        throw err;
+      }
       this.state = 'bound';
     }
     if (this.state !== 'bound' && this.state !== 'listening') throw new KError(E.INVAL);
@@ -410,6 +441,7 @@ export class Socket extends File implements ScmHolder {
         return;
       }
       // Other datagram sockets just remember their default destination (and get a local address).
+      if (this.v6only && mappedIpv4(addr.addr)) throw new KError(E.NETUNREACH);
       if (!this.local) this.bindEphemeralUdp(addr);
       else if (this.local.addr === '0.0.0.0' && addr.family === A.AF_INET && !isLocalAddress(addr)) {
         // As Linux: the source address of the route out becomes the socket's (getsockname).
@@ -437,12 +469,13 @@ export class Socket extends File implements ScmHolder {
       listener = path.startsWith('\0') ? this.net.abstractUnix.get(path) : this.net.host.lookupUnixPath(task, path);
     } else {
       if (addr.family !== A.AF_INET && addr.family !== A.AF_INET6) throw new KError(E.AFNOSUPPORT);
+      if (this.v6only && mappedIpv4(addr.addr)) throw new KError(E.NETUNREACH);
       if (!isLocalAddress(addr)) return this.connectOutside(task, addr);
       // The box talking to itself: as Linux, from the address it connects to.
       const source = addressIn(this.domain, arrivalAddress(addr));
       if (!this.local) this.local = { family: this.domain, addr: source, port: this.net.allocPort(this.net.tcp) };
       else if (isAnyAddress(this.local.addr)) this.local = { ...this.local, addr: source };
-      listener = this.net.tcp.receiver(addr.port ?? 0, this.local.port ?? 0);
+      listener = this.net.tcp.receiver(addr.port ?? 0, this.local.port ?? 0, destKey(addr));
     }
     if (!listener || !listener.enqueue(this, this.domain === A.AF_UNIX ? null : addr)) throw new KError(E.CONNREFUSED);
     if (this.domain === A.AF_UNIX) this.peer!.peerCred = credOf(task);
@@ -782,11 +815,17 @@ export class Socket extends File implements ScmHolder {
     }
     // Like real UDP, a datagram to a port nobody listens on vanishes. It comes from the address it
     // was sent to when the sender is bound to any address: the box has one host.
+    if (this.v6only && mappedIpv4(dest.addr)) throw new KError(E.NETUNREACH);
     const any = dest.addr === '0.0.0.0' ? '127.0.0.1' : /^[0:]+$/.test(dest.addr ?? '') ? '0:0:0:0:0:0:0:1' : dest.addr;
     const from = wildcard ? { ...this.local!, addr: any } : this.local;
-    const receiver = this.net.udp.receiver(dest.port ?? 0, this.local?.port ?? 0);
-    if (receiver) receiver.deliverDatagram(data.slice(), from);
-    else if (this.remote && !to) {
+    const receiver = this.net.udp.receiver(dest.port ?? 0, this.local?.port ?? 0, destKey(dest));
+    if (receiver) {
+      const deliveredFrom =
+        from && receiver.domain !== from.family
+          ? { family: receiver.domain, addr: addressIn(receiver.domain, from.addr ?? ''), port: from.port }
+          : from;
+      receiver.deliverDatagram(data.slice(), deliveredFrom);
+    } else if (this.remote && !to) {
       // As Linux reports the ICMP port unreachable to a connected socket: on its next call.
       this.soError = E.CONNREFUSED;
       this.rx.readWait.wake();
@@ -804,9 +843,16 @@ export class Socket extends File implements ScmHolder {
   /** Gives an unbound UDP socket a port, and the address it sends from to `dest`. */
   private bindEphemeralUdp(dest: SockAddr): void {
     const port = this.net.allocPort(this.net.udp);
-    this.net.udp.add(port, this);
-    const addr = this.domain === A.AF_INET6 ? '0:0:0:0:0:0:0:1' : isLocalAddress(dest) ? '127.0.0.1' : BOX_ADDRESS;
+    const addr =
+      this.domain === A.AF_INET6
+        ? mappedIpv4(dest.addr)
+          ? '0:0:0:0:0:ffff:7f00:1'
+          : '0:0:0:0:0:0:0:1'
+        : isLocalAddress(dest)
+          ? '127.0.0.1'
+          : BOX_ADDRESS;
     this.local = { family: this.domain, addr, port };
+    this.net.udp.add(port, this);
     if (this.state === 'new') this.state = 'bound';
   }
 
@@ -879,6 +925,12 @@ export class Socket extends File implements ScmHolder {
    * the sender's credentials to what is received.
    */
   setOption(level: number, name: number, value: KValue): void {
+    if (level === A.IPPROTO_IPV6 && name === A.IPV6_V6ONLY) {
+      if (this.domain !== A.AF_INET6) throw new KError(E.NOPROTOOPT);
+      if (this.state !== 'new') throw new KError(E.INVAL);
+      this.options.set(level * 65536 + name, value ? 1 : 0);
+      return;
+    }
     if (this.udp?.set(level, name, value)) return;
     if (level === A.SOL_SOCKET && (name === A.SO_RCVBUF || name === A.SO_SNDBUF)) {
       // As Linux: held to the maximum, doubled for bookkeeping, and at least a minimum (the box's buffers stay as they are).
@@ -888,6 +940,10 @@ export class Socket extends File implements ScmHolder {
   }
 
   getOption(level: number, name: number): KValue {
+    if (level === A.IPPROTO_IPV6 && name === A.IPV6_V6ONLY) {
+      if (this.domain !== A.AF_INET6) throw new KError(E.NOPROTOOPT);
+      return this.v6only ? 1 : 0;
+    }
     if (level === A.SOL_SOCKET) {
       switch (name) {
         case A.SO_ERROR:

@@ -1,12 +1,14 @@
 // The ports of the box's TCP or UDP sockets, with Linux's rules for sharing
-// one (inet_csk_bind_conflict, udp_lib_lport_inuse): sockets that all set
-// SO_REUSEADDR share a port unless one of them listens (TCP; any UDP
-// sockets), sockets of one user that all set SO_REUSEPORT share it even
-// while listening, and connections or datagrams are spread over such a
-// group by the sender's port, as Linux spreads them by a hash of the
-// addresses. Ports are not told apart by address: the box has one host.
+// one (inet_csk_bind_conflict, udp_lib_lport_inuse): non-overlapping addresses
+// (such as 127.0.0.1 and ::1, or 0.0.0.0 and :: with IPV6_V6ONLY) never
+// conflict; overlapping sockets that all set SO_REUSEADDR share a port unless
+// one of them listens (TCP; any UDP sockets); sockets of one user that all set
+// SO_REUSEPORT share it even while listening, and connections or datagrams are
+// spread over such a group by the sender's port, as Linux spreads them by a
+// hash of the addresses.
 
 import { E, KError } from '../../shared/errno.ts';
+import { scopeMatchScore, scopesOverlap, type BindScope, type DestKey } from './addr.ts';
 
 /** What the table needs to know about a socket. */
 export interface PortUser {
@@ -15,6 +17,8 @@ export interface PortUser {
   readonly reusePort: boolean;
   /** The user that created it (a SO_REUSEPORT group belongs to one user). */
   readonly uid: number;
+  /** The IPv4 and/or IPv6 address(es) this socket claims on its port. */
+  readonly bindScope: BindScope;
 }
 
 export class PortTable<S extends PortUser> {
@@ -54,10 +58,12 @@ export class PortTable<S extends PortUser> {
     return true;
   }
 
-  /** listen(): another listener on the port must be in a SO_REUSEPORT group with `s`. */
+  /** listen(): another overlapping listener on the port must be in a SO_REUSEPORT group with `s`. */
   checkListen(port: number, s: S): void {
     for (const o of this.ports.get(port) ?? []) {
-      if (o !== s && o.state === 'listening' && !this.sameGroup(o, s)) throw new KError(E.ADDRINUSE);
+      if (o !== s && o.state === 'listening' && scopesOverlap(o.bindScope, s.bindScope) && !this.sameGroup(o, s)) {
+        throw new KError(E.ADDRINUSE);
+      }
     }
   }
 
@@ -72,13 +78,30 @@ export class PortTable<S extends PortUser> {
 
   /**
    * The socket a connection (TCP: listeners only) or a datagram from
-   * `fromPort` goes to: one of a SO_REUSEPORT group chosen by that port,
-   * else the socket bound last, as Linux finds it first.
+   * `fromPort` goes to: filtered by `dest` when given (exact address beats
+   * wildcard), then one of a SO_REUSEPORT group chosen by that port, else the
+   * socket bound last, as Linux finds it first.
    */
-  receiver(port: number, fromPort: number): S | undefined {
+  receiver(port: number, fromPort: number, dest?: DestKey): S | undefined {
     let list = this.ports.get(port);
     if (!list) return undefined;
     if (this.stream) list = list.filter((o) => o.state === 'listening');
+    if (dest) {
+      let best = 0;
+      const matched: S[] = [];
+      for (const o of list) {
+        const score = scopeMatchScore(o.bindScope, dest);
+        if (score > best) {
+          best = score;
+          matched.length = 0;
+          matched.push(o);
+        } else if (score > 0 && score === best) {
+          matched.push(o);
+        }
+      }
+      list = matched;
+    }
+    if (list.length === 0) return undefined;
     if (list.length > 1 && list.every((o) => this.sameGroup(o, list[0]))) return list[fromPort % list.length];
     return list[list.length - 1];
   }
@@ -93,6 +116,7 @@ export class PortTable<S extends PortUser> {
   }
 
   private canShare(o: S, s: S): boolean {
+    if (!scopesOverlap(o.bindScope, s.bindScope)) return true;
     if (this.sameGroup(o, s)) return true;
     return o.reuseAddr && s.reuseAddr && !(this.stream && o.state === 'listening');
   }
