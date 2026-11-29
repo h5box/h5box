@@ -3834,7 +3834,7 @@ class AppsHost extends FakeHost {
     return p.startsWith(`${this.dir}/`) ? this.entries.get(p.slice(this.dir.length + 1)) : undefined;
   }
   readonly boxFiles: NonNullable<DisplayHost['boxFiles']> = {
-    list: (p) => (p === this.dir ? [...this.entries.keys()].map((name) => ({ name, dir: false })) : null),
+    list: async (p) => (p === this.dir ? [...this.entries.keys()].map((name) => ({ name, dir: false })) : null),
     stat: async (p) =>
       p === this.dir ? { dir: true, mode: 0o755, size: 0 } : this.programs.has(p) ? { dir: false, mode: 0o755, size: 1 } : this.entry(p) !== undefined ? { dir: false, mode: 0o644, size: this.entry(p)!.length } : null,
     read: async (p) => (this.entry(p) !== undefined ? new TextEncoder().encode(this.entry(p)) : null),

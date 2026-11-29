@@ -6,7 +6,7 @@
 
 import type { BoxFiles, ClientConnection, Display, DisplayHost, FileHandle, FilePlace, GpuLink, Operator, PlaceSpace, ScreenInit, WebAsk, WindowInfo } from '../display/index.ts';
 import * as A from '../shared/abi.ts';
-import { E, KError, restarting } from '../shared/errno.ts';
+import { E, KError, Restart, restarting } from '../shared/errno.ts';
 import { ExtFs } from './fs/extfs.ts';
 import { MemFs } from './fs/memfs.ts';
 import type { File } from './fs/file.ts';
@@ -76,13 +76,22 @@ class KernelFiles implements BoxFiles {
     this.k = k;
   }
 
-  /** A Restart (a directory's handle not read yet) is no "nothing there": the storage is asked, and the stat run again. */
-  async stat(path: string): Promise<{ dir: boolean; mode: number; size: number; dev: number; ino: number } | null> {
-    try {
-      return await restarting(() => this.statNow(path));
-    } catch {
-      return null;
-    }
+  /**
+   * `fn` (a look at the box's files) run again after each Restart (a directory's handle not read yet is no "nothing
+   * there": the storage is asked first); null where it fails, or once the box is shut down (not when the storage answers).
+   */
+  private settled<T>(fn: () => T): Promise<T | null> {
+    const stopped = this.k.stopped;
+    return new Promise<T | null>((answer) => {
+      const off = (): void => answer(null);
+      if (stopped.aborted) return off();
+      stopped.addEventListener('abort', off, { once: true });
+      new Promise<T>((r) => r(restarting(fn))).then(answer, off).finally(() => stopped.removeEventListener('abort', off));
+    });
+  }
+
+  stat(path: string): Promise<{ dir: boolean; mode: number; size: number; dev: number; ino: number } | null> {
+    return this.settled(() => this.statNow(path));
   }
 
   private statNow(path: string): { dir: boolean; mode: number; size: number; dev: number; ino: number } {
@@ -90,21 +99,14 @@ class KernelFiles implements BoxFiles {
     return { dir: (st.mode & A.S_IFMT) === A.S_IFDIR, mode: st.mode & 0o7777, size: st.size, dev: st.dev, ino: st.ino };
   }
 
-  list(path: string): { name: string; dir: boolean }[] | null {
-    try {
+  /** Each name's stat as well: a directory whose handle is not read yet is one (the storage asked), not "no directory". */
+  async list(path: string): Promise<{ name: string; dir: boolean }[] | null> {
+    const names = await this.settled(() => {
       const inode = this.k.vfs.resolveInode(this.k.hostCtx, this.k.vfs.root, path, true, null);
-      if (!inode.isDir) return null;
-      const names = inode.readdir(null).map((e) => e.name).filter((n) => n !== '.' && n !== '..');
-      return names.map((name) => {
-        try {
-          return { name, dir: this.statNow(`${path}/${name}`).dir };
-        } catch {
-          return { name, dir: false };
-        }
-      });
-    } catch {
-      return null;
-    }
+      return inode.isDir ? inode.readdir(null).map((e) => e.name).filter((n) => n !== '.' && n !== '..') : null;
+    });
+    if (!names) return null;
+    return Promise.all(names.map(async (name) => ({ name, dir: (await this.stat(`${path}/${name}`))?.dir === true })));
   }
 
   async read(path: string, max: number): Promise<Uint8Array | null> {
@@ -131,6 +133,7 @@ class KernelFiles implements BoxFiles {
     const vfs = this.k.vfs;
     const group = new InotifyGroup();
     const names = A.IN_CREATE | A.IN_DELETE | A.IN_MOVED_FROM | A.IN_MOVED_TO | A.IN_DELETE_SELF | A.IN_MOVE_SELF;
+    const unread: Promise<unknown>[] = [];
     for (const dir of dirs) {
       // The directory itself, or the nearest one above it that there is (it may be made).
       for (let p = dir; p; p = p.slice(0, p.lastIndexOf('/'))) {
@@ -138,8 +141,9 @@ class KernelFiles implements BoxFiles {
           const inode = vfs.resolveInode(this.k.hostCtx, vfs.root, p, true, null);
           if (inode.isDir) group.addWatch(inode, p === dir ? names | A.IN_CLOSE_WRITE | A.IN_ATTRIB : names);
           break;
-        } catch {
-          // Not there: the one above.
+        } catch (err) {
+          // Not read yet: told once it is (what is there is news to whoever watches), who watches it then. Not there: the one above.
+          if (err instanceof Restart) unread.push(err.ready);
         }
       }
     }
@@ -150,6 +154,7 @@ class KernelFiles implements BoxFiles {
       changed();
     };
     group.readWait.add({ wake: tell });
+    for (const ready of unread) void ready.then(tell, tell);
     const offMounts = onMounts(this.k, tell);
     return () => {
       stopped = true;

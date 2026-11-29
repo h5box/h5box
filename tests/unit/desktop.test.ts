@@ -151,7 +151,11 @@ class Files implements BoxFiles {
     return n === 'dir' ? { dir: true, mode: 0o755, size: 0 } : { dir: false, mode: this.modes.get(p) ?? 0o644, size: (n as Uint8Array).byteLength };
   }
 
-  list(path: string): { name: string; dir: boolean }[] | null {
+  async list(path: string): Promise<{ name: string; dir: boolean }[] | null> {
+    return this.listNow(path);
+  }
+
+  listNow(path: string): { name: string; dir: boolean }[] | null {
     const p = this.resolve(path);
     if (this.nodes.get(p) !== 'dir') return null;
     const names = [...this.nodes.keys()].filter((k) => k !== p && k.startsWith(p === '/' ? '/' : `${p}/`) && !k.slice(p.length + 1).includes('/'));
@@ -166,7 +170,7 @@ class Files implements BoxFiles {
 
   async copyDir(from: string, path: string): Promise<void> {
     this.nodes.set(path, 'dir');
-    for (const { name } of this.list(from)!) this.nodes.set(`${path}/${name}`, this.nodes.get(`${from}/${name}`)!);
+    for (const { name } of this.listNow(from)!) this.nodes.set(`${path}/${name}`, this.nodes.get(`${from}/${name}`)!);
   }
 
   watch(dirs: string[], changed: () => void): () => void {

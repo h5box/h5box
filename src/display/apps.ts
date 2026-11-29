@@ -421,10 +421,10 @@ export class Apps {
       if (e !== undefined) taken.add(id);
       if (e) entries.set(id, e);
     };
-    const names = (dir: string): { name: string; dir: boolean }[] => (f.list(dir) ?? []).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    const names = async (dir: string): Promise<{ name: string; dir: boolean }[]> => ((await f.list(dir)) ?? []).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
     const walk = async (dir: string, prefix: string, depth: number): Promise<void> => {
       dirs.push(dir);
-      for (const n of names(dir)) {
+      for (const n of await names(dir)) {
         if (n.dir) {
           if (depth < MAX_DEPTH) await walk(`${dir}/${n.name}`, `${prefix}${n.name}-`, depth + 1);
         } else if (n.name.endsWith('.desktop') && !taken.has(prefix + n.name)) await read(`${dir}/${n.name}`, prefix + n.name, false);
@@ -432,7 +432,7 @@ export class Apps {
     };
     for (const d of DATA) await walk(`${d}/applications`, '', 0);
     dirs.push(DESKTOP);
-    for (const n of names(DESKTOP)) if (!n.dir && n.name.endsWith('.desktop')) await read(`${DESKTOP}/${n.name}`, `${DESKTOP}/${n.name}`, true);
+    for (const n of await names(DESKTOP)) if (!n.dir && n.name.endsWith('.desktop')) await read(`${DESKTOP}/${n.name}`, `${DESKTOP}/${n.name}`, true);
     // A launcher on the desktop named as an application and with its keys is that application's: one program, one id.
     for (const e of entries.values()) {
       const of = e.desktop ? entries.get(e.id.slice(DESKTOP.length + 1)) : undefined;
@@ -441,11 +441,11 @@ export class Apps {
     // The hicolor theme's directories: NxN (and NxN@S), scalable; each with its contexts (apps, …). No index.theme is read.
     const themes: Scan['themes'] = [];
     for (const base of ICONS) {
-      for (const n of names(`${base}/hicolor`)) {
+      for (const n of await names(`${base}/hicolor`)) {
         const m = /^(\d+)x\1(?:@(\d+))?$/.exec(n.name);
         if (!n.dir || (!m && n.name !== 'scalable')) continue;
         const px = m ? Number(m[1]) * Number(m[2] ?? 1) : 0;
-        for (const c of names(`${base}/hicolor/${n.name}`)) if (c.dir) themes.push({ dir: `${base}/hicolor/${n.name}/${c.name}`, px });
+        for (const c of await names(`${base}/hicolor/${n.name}`)) if (c.dir) themes.push({ dir: `${base}/hicolor/${n.name}/${c.name}`, px });
       }
     }
     const byAppId = new Map<string, string>();
