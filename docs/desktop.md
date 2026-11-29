@@ -1253,6 +1253,7 @@ WebKit 26.6 的记录轮（工作站，八个步骤文件同时跑）：`attach(
   做完从地址里去掉 `reset`，刷新不会再清。
 - **欢迎文件**：新的主文件夹（启动时还没有 `~/Desktop`）在登记复制完 `/etc/skel/Desktop` 之后放 `欢迎.txt`（英文 `Welcome.txt`），
   双击由记事本打开；只放这一次，删了不再放。写到的程序名取 `apps()` 里的名字，镜像里没有那个程序就不写那一行。
+  同时去掉镜像给开发者视图的终端放在 `/root` 的 `README.txt`、`demo.sh`（新主文件夹里只有桌面）。
 - **地址参数**：`?lang=zh|en`（默认 `navigator.language`）、`?reset=1`；网络的 `?net=`、`?relay=`、`?fetch=`、`&proxy=`、`&dns=` 与开发者视图
   同一份解析（`demo/network.ts`；桌面上没有分享按钮，`relay` 只让盒里的开发服务器认中继的域名）。
 - **部署**：要 COOP `same-origin` 与 COEP `require-corp` 两个响应头（`scripts/serve.mjs` 照发）；`demo/` 整个目录一起上（页面、`dist/`、
@@ -1260,3 +1261,7 @@ WebKit 26.6 的记录轮（工作站，八个步骤文件同时跑）：`attach(
 - **测试**：`tests/e2e/steps/99-desktop-page.mjs`（Chromium、Firefox）：画出、系统图标、欢迎文件与记事本（中英）、刷新后还在、删了不再放、
   `?reset=1` 的两种回答、1024×600 与 1920×1080 量任务栏与显示的输出、缺隔离头、`kernel.worker.js` 与 `screen.js` 下载失败与重试；
   有程序包时核对桌面上的终端与文字处理。打印冷启动与再次打开的耗时、字节。
+- **数字**（本机回环、4 核，11-29，`scripts/serve.mjs` 不压缩）：冷启动（空的浏览器上下文）到桌面画出 Chromium 约 0.6 s、Firefox 约 1.0 s，
+  下载 1.39 MB（`kernel.worker.js` 0.49、镜像的头与索引等 0.43、`display.js` 0.13、`computer.js` 0.11 MB）；再次打开 0.5–0.6 s，几乎不下载
+  （304；Firefox 0.26 MB）。第一次开 WordCraft 再取镜像里约 36 MB（窗口先出、内容随后，回环上 2.2 s 取完），foot 约 2 MB；块进 Cache API，
+  之后不再下载。`computer.js` 110,676 字节（gzip -9 40,305），比开发者视图的 `main.js`（455,931）小：不带 xterm 与面板。
