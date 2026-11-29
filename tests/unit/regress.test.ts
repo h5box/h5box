@@ -434,6 +434,14 @@ describe('regress: the command itself', () => {
     assert.deepEqual(old, [], 'use `if (import.meta.main)`');
   });
 
+  it('no browser step waits with an async predicate', () => {
+    // Playwright's waitForFunction takes the promise for the answer and returns at once, whatever it resolves to.
+    const steps = [...graph.files].filter((f) => /^tests\/e2e\/.*\.(ts|mjs|cjs)$/.test(f));
+    assert.ok(steps.length > 50, 'the step files are among the files looked at');
+    const bad = steps.filter((f) => /waitForFunction\(\s*async\b/.test(fs.readFileSync(path.join(root, f), 'utf8')));
+    assert.deepEqual(bad, [], 'poll with page.evaluate in a loop instead');
+  });
+
   it('a summary of a directory with no results and no plan is an error, not a pass', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'h5box-regress-'));
     try {
