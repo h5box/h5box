@@ -28,6 +28,13 @@ export interface EnvLoader {
   warn(message: string): void;
 }
 
+/** Node's default TLS cipher list (DEFAULT_CIPHER_LIST_CORE). */
+export const DEFAULT_TLS_CIPHERS =
+  'TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256:ECDHE-RSA-AES128-GCM-SHA256:' +
+  'ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-AES256-GCM-SHA384:DHE-RSA-AES128-GCM-SHA256:' +
+  'ECDHE-RSA-AES128-SHA256:DHE-RSA-AES128-SHA256:ECDHE-RSA-AES256-SHA384:DHE-RSA-AES256-SHA384:ECDHE-RSA-AES256-SHA256:' +
+  'DHE-RSA-AES256-SHA256:HIGH:!aNULL:!eNULL:!EXPORT:!DES:!RC4:!MD5:!PSK:!SRP:!CAMELLIA';
+
 /** Every Node CLI option with its typed default (null-prototype so Object.prototype cannot leak). */
 function defaults(): Record<string, unknown> {
   return Object.assign(Object.create(null) as Record<string, unknown>, {
@@ -210,11 +217,7 @@ function defaults(): Record<string, unknown> {
     '--title': '',
     // --- node tls (begin) ---
     // tls.DEFAULT_CIPHERS: Node's default list (DEFAULT_CIPHER_LIST_CORE); an empty one makes every TLS context fail.
-    '--tls-cipher-list':
-      'TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256:ECDHE-RSA-AES128-GCM-SHA256:' +
-      'ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-AES256-GCM-SHA384:DHE-RSA-AES128-GCM-SHA256:' +
-      'ECDHE-RSA-AES128-SHA256:DHE-RSA-AES128-SHA256:ECDHE-RSA-AES256-SHA384:DHE-RSA-AES256-SHA384:ECDHE-RSA-AES256-SHA256:' +
-      'DHE-RSA-AES256-SHA256:HIGH:!aNULL:!eNULL:!EXPORT:!DES:!RC4:!MD5:!PSK:!SRP:!CAMELLIA',
+    '--tls-cipher-list': DEFAULT_TLS_CIPHERS,
     // --- node tls (end) ---
     '--tls-keylog': '',
     '--tls-max-v1.2': false,

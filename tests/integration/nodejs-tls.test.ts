@@ -1436,4 +1436,62 @@ describe('Node.js runtime: TLS compatibility', { skip }, () => {
     assert.equal(r.code, 0, `exit ${r.code}\n${r.stderr}`);
     assert.deepEqual(JSON.parse(r.stdout), { ok: true });
   });
+
+  it('prefers ChaCha20-Poly1305 by default on TLS 1.2 and TLS 1.3 while preserving explicit cipher order', async () => {
+    t.kernel.writeFile('/tmp/box.key', BOX_KEY, 0o600);
+    t.kernel.writeFile('/tmp/box.crt', BOX_CERT, 0o644);
+    const script = `
+      const assert = require('assert');
+      const tls = require('tls');
+      const fs = require('fs');
+      const key = fs.readFileSync('/tmp/box.key');
+      const cert = fs.readFileSync('/tmp/box.crt');
+
+      const negotiate = (serverOpts, clientOpts) => new Promise((resolve, reject) => {
+        const srv = tls.createServer({ key, cert, ...serverOpts }, (s) => s.end('ok'));
+        srv.listen(0, '127.0.0.1', () => {
+          let info = null;
+          const c = tls.connect({ host: '127.0.0.1', port: srv.address().port, ca: cert, servername: 'box.test', ...clientOpts }, () => {
+            info = { protocol: c.getProtocol(), cipher: c.getCipher().name };
+          });
+          c.resume();
+          c.on('error', (e) => srv.close(() => reject(e)));
+          c.on('close', () => srv.close(() => resolve(info)));
+        });
+      });
+
+      (async () => {
+        // 1. Default options on TLS 1.3 -> ChaCha20-Poly1305.
+        const def13 = await negotiate({}, {});
+        assert.strictEqual(def13.protocol, 'TLSv1.3');
+        assert.strictEqual(def13.cipher, 'TLS_CHACHA20_POLY1305_SHA256');
+
+        // 2. Default options on TLS 1.2 -> ChaCha20-Poly1305.
+        const def12 = await negotiate({ maxVersion: 'TLSv1.2' }, { maxVersion: 'TLSv1.2' });
+        assert.strictEqual(def12.protocol, 'TLSv1.2');
+        assert.strictEqual(def12.cipher, 'ECDHE-ECDSA-CHACHA20-POLY1305');
+
+        // 3. Explicit cipher order is preserved on both TLS 1.3 and TLS 1.2.
+        const exp13 = await negotiate(
+          { ciphers: 'TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256' },
+          { ciphers: 'TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256' },
+        );
+        assert.strictEqual(exp13.protocol, 'TLSv1.3');
+        assert.strictEqual(exp13.cipher, 'TLS_AES_256_GCM_SHA384');
+
+        const exp12 = await negotiate(
+          { maxVersion: 'TLSv1.2', ciphers: 'ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-ECDSA-CHACHA20-POLY1305' },
+          { maxVersion: 'TLSv1.2', ciphers: 'ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-ECDSA-CHACHA20-POLY1305' },
+        );
+        assert.strictEqual(exp12.protocol, 'TLSv1.2');
+        assert.strictEqual(exp12.cipher, 'ECDHE-ECDSA-AES128-GCM-SHA256');
+
+        console.log(JSON.stringify({ ok: true }));
+      })().catch((e) => { console.error(e); process.exit(1); });
+    `;
+    t.kernel.writeFile('/tmp/tls-chacha-default.js', script, 0o644);
+    const r = await t.exec(['/usr/bin/node', '/tmp/tls-chacha-default.js'], { cwd: '/tmp' });
+    assert.equal(r.code, 0, `exit ${r.code}\n${r.stderr}`);
+    assert.deepEqual(JSON.parse(r.stdout), { ok: true });
+  });
 });

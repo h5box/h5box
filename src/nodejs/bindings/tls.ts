@@ -25,6 +25,7 @@
 // NODE_EXTRA_CA_CERTS.
 
 import { sha256 } from '@noble/hashes/sha2';
+import { DEFAULT_TLS_CIPHERS } from '../cli.ts';
 import type { AnyObject, Binding, Runtime } from '../runtime.ts';
 import { UV_EOF } from '../uv.ts';
 import { parseClientHello, type Hello } from '../../shared/tls-hello.ts';
@@ -77,6 +78,13 @@ const SUITES: [string, string, number][] = [
 
 /** ChaCha20-Poly1305 suites (TLS 1.3 and 1.2). */
 const CHACHA = new Set([0x1303, 0xcca8, 0xcca9]);
+const chachaFirst = (ids: number[]): number[] => [...ids.filter((id) => CHACHA.has(id)), ...ids.filter((id) => !CHACHA.has(id))];
+const DEFAULT_TLS13_SUITES = DEFAULT_TLS_CIPHERS.split(':')
+  .filter((c) => c.startsWith('TLS_') || c.startsWith('!TLS_'))
+  .join(':');
+const DEFAULT_TLS12_CIPHERS = DEFAULT_TLS_CIPHERS.split(':')
+  .filter((c) => c.length > 0 && !c.startsWith('TLS_') && !c.startsWith('!TLS_'))
+  .join(':');
 
 const GROUPS: Record<string, number> = {
   'p-256': 0x17, prime256v1: 0x17, secp256r1: 0x17, 'p-384': 0x18, secp384r1: 0x18, 'p-521': 0x19, secp521r1: 0x19,
@@ -209,6 +217,7 @@ class Context {
   key: AsymKey | null = null;
   suites: number[] | null = null;
   suites13: number[] | null = null;
+  suites13Default = false;
   groups: number[] | null = null;
   ticketKeys: Uint8Array;
   /** Seconds a session stays resumable (setSessionTimeout; OpenSSL's default). */
@@ -453,11 +462,19 @@ export function createTlsCrypto(rt: Runtime, h: TlsHelpers): Binding {
     }
     setCiphers(list: string): void {
       const c = contextOf(this);
-      c.suites = parseCiphers(String(list), false, c);
+      const s = String(list);
+      if (s === DEFAULT_TLS12_CIPHERS) {
+        c.suites = null;
+        if (c.suites13Default && c.suites13) c.suites13 = chachaFirst(c.suites13);
+      } else {
+        c.suites = parseCiphers(s, false, c);
+      }
     }
     setCipherSuites(list: string): void {
       const c = contextOf(this);
-      c.suites13 = parseCiphers(String(list), true, c);
+      const s = String(list);
+      c.suites13 = parseCiphers(s, true, c);
+      c.suites13Default = s === DEFAULT_TLS13_SUITES;
     }
     setECDHCurve(curve: string): void {
       if (curve === 'auto') return;
@@ -1120,8 +1137,7 @@ export function createTlsWrapBinding(streams: StreamContext): Binding {
       // WebAssembly has no AES instructions: ChaCha20-Poly1305 is a few times faster than AES-GCM here,
       // so it goes first when using defaults (explicit user cipher order is preserved).
       const all = (tls13: boolean): number[] => SUITES.map(([, , id]) => id).filter((id) => id < 0x1400 === tls13);
-      const chachaFirst = (ids: number[]): number[] => [...ids.filter((id) => CHACHA.has(id)), ...ids.filter((id) => !CHACHA.has(id))];
-      const s13 = cfgCtx.suites13 ?? baseCtx.suites13;
+      const s13 = sniCtx && !sniCtx.suites13Default && sniCtx.suites13 ? sniCtx.suites13 : (baseCtx.suites13 ?? cfgCtx.suites13);
       const s12 = cfgCtx.suites ?? baseCtx.suites;
       const suites = [...(s13 ?? chachaFirst(all(true))), ...(s12 ?? chachaFirst(all(false))), 0];
       const groups = cfgCtx.groups ?? baseCtx.groups;
