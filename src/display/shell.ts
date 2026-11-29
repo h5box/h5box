@@ -128,13 +128,15 @@ function ownPress(el: HTMLElement): void {
 class Frame {
   readonly el = document.createElement('div');
   private readonly title = document.createElement('span');
-  private readonly max = document.createElement('button');
+  private readonly max: HTMLButtonElement;
   private readonly min: HTMLButtonElement;
   private readonly bar = document.createElement('div');
   /** How many times a modal window's owner was pressed, as last shown (ScreenWindow.modal): each one more flashes its title bar. */
   private flashed: number | null = null;
   private frame: ScreenFrame | null = null;
   private info: WindowInfo | null = null;
+  /** A modal window is over it (ScreenWindow.blocked): its buttons bring that one forward, as a press on it does. */
+  private blocked = false;
 
   private readonly labels: ShellLabels;
 
@@ -149,24 +151,20 @@ class Frame {
     const bar = this.bar;
     bar.className = 'bar';
     this.title.className = 'title';
-    const button = (name: string, label: string, act: () => void): HTMLButtonElement => {
+    const button = (name: string, label: string, act: () => Promise<unknown>): HTMLButtonElement => {
       const b = document.createElement('button');
       b.className = name;
       b.type = 'button';
       b.setAttribute('aria-label', label);
       b.title = label;
       ownPress(b);
-      b.addEventListener('click', act);
+      b.addEventListener('click', () => void (this.blocked ? host.ops.update(id, { focused: true }) : act()).catch(() => {}));
       return b;
     };
-    const min = (this.min = button('minimize', labels.minimize, () => void host.ops.update(id, { state: 'minimized' }).catch(() => {})));
+    const min = (this.min = button('minimize', labels.minimize, () => host.ops.update(id, { state: 'minimized' })));
     min.append(icon('minimize'));
-    const max = this.max;
-    max.className = 'maximize';
-    max.type = 'button';
-    ownPress(max);
-    max.addEventListener('click', () => void host.ops.update(id, { state: this.info?.state === 'maximized' ? 'normal' : 'maximized' }).catch(() => {}));
-    const close = button('close', labels.close, () => void host.ops.close(id).catch(() => {}));
+    const max = (this.max = button('maximize', '', () => host.ops.update(id, { state: this.info?.state === 'maximized' ? 'normal' : 'maximized' })));
+    const close = button('close', labels.close, () => host.ops.close(id));
     close.append(icon('close'));
     bar.append(this.title, min, max, close);
     this.el.append(edge, bar);
@@ -184,6 +182,7 @@ class Frame {
     const f = w.frame!;
     this.frame = f;
     const info = (this.info = w.info);
+    this.blocked = !!w.blocked;
     Object.assign(this.el.style, { left: `${f.x}px`, top: `${f.y}px`, width: `${f.width}px`, height: `${f.height}px`, zIndex: String(z), display: w.hidden ? 'none' : '' });
     this.el.style.setProperty('--b', `${f.border}px`);
     this.el.style.setProperty('--t', `${f.title}px`);

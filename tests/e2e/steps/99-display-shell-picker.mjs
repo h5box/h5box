@@ -90,6 +90,7 @@ function look() {
       flash: f.querySelector('.bar').classList.contains('flash'),
       min: f.querySelector('.minimize').getClientRects().length > 0,
       max: f.querySelector('.maximize').getClientRects().length > 0,
+      at: { min: middle(f.querySelector('.minimize')), max: middle(f.querySelector('.maximize')) },
       close: middle(f.querySelector('.close')),
       bar: middle(f.querySelector('.bar .title')),
     })),
@@ -142,6 +143,25 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
       throw new Error(`${err.message}: ${JSON.stringify(await state(p, frame).catch(() => null))?.slice(0, 3000)}`);
     });
   const windows = (p) => p.evaluate(() => window.box.display.windows());
+  /**
+   * The owner's own minimize, maximize and close while chooser `w` is over it: each brings the chooser forward and
+   * flashes its title bar (as a press on the owner does), and the owner stays as it was.
+   */
+  const ownerButtons = async (p, frame, owner, w) => {
+    const was = (await windows(p)).find((x) => x.id === owner);
+    for (const b of ['min', 'max', 'close']) {
+      await screenOf(p, frame).evaluate((id) => {
+        const host = document.querySelector('#screen > div') ?? document.body.lastElementChild;
+        host.shadowRoot.querySelector(`.frame[data-window="${id}"] .bar`).classList.remove('flash');
+      }, w);
+      const f = (await state(p, frame)).frames.find((x) => x.window === owner);
+      await click(p, b === 'close' ? f.close : f.at[b]);
+      await shows(p, frame, `the chooser flashes (the owner's ${b})`, (x) => x.frames.find((y) => y.window === w)?.flash);
+      const now = (await windows(p)).find((x) => x.id === owner);
+      assert.deepEqual(now && [now.state, now.x, now.y, now.width, now.height], [was.state, was.x, was.y, was.width, was.height], `the owner as it was after its ${b}`);
+      assert.equal((await choosers(p))[0]?.focused, true, `the chooser there, with the keyboard, after the owner's ${b}`);
+    }
+  };
   const call = (p, fn, ...args) => p.evaluate(([fn, args]) => window.box.display[fn](...args), [fn, args]);
   const click = (p, at, options) => clickIn(p, at.x, at.y, options);
   const dbl = (p, at) => p.mouse.dblclick(at.x, at.y);
@@ -254,6 +274,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     w = (await choosers(p))[0];
     assert.equal(w.focused, true);
     assert.equal((await state(p, frame)).notepads[0].text, 'one\n');
+    await ownerButtons(p, frame, np, w.id);
 
     // Into ~/Documents by a path typed in the name; a folder by a double press; a file chosen and opened.
     await click(p, c.nameAt2);
@@ -466,6 +487,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
       const since = (await log()).slice(before);
       assert.ok(!since.some((l) => /^(button|key|enter)/.test(l)), `the program heard nothing of it: ${since}`);
       assert.equal(s.shields, 0, 'no shield over a program: the display gives it nothing');
+      await ownerButtons(p, frame, term, w.id);
     } else skip(`file chooser (${label}): presses on the program`, UNREACHABLE);
     // The program gone: nothing chosen.
     await call(p, 'close', term);
