@@ -97,6 +97,9 @@ export function createModuleWrapBinding(
    */
   const npmDir = `${rt.execPath.replace(/\/[^/]*\/[^/]*$/, '')}/lib/node_modules/npm/`;
   const awaitCache = createAwaitCache(rt.sys, rt.execPath, () => rt.binding('credentials').getTempDir());
+  const rewriteCache = createRewriteCache();
+  let lastMovedFile: string | undefined;
+  let lastMovedHit: RewriteCacheEntry | null = null;
   const walk = (): AnyObject => rt.require('internal/deps/acorn/acorn-walk/dist/walk');
   /** Host-defined options (symbols) by number, for the rewritten import() calls. */
   const options: unknown[] = [];
@@ -127,23 +130,56 @@ export function createModuleWrapBinding(
    * rewritten; `file` (its sourceURL) gets its moved columns noted (edits.ts).
    */
   function rewriteScript(src: string, referrer: string | undefined, symbol: unknown, file?: string, inVm = false): string {
-    const imports = DYNAMIC_IMPORT.test(src) || (inVm ? HAS_EVAL.test(src) : DIRECT_EVAL.test(src));
+    const mayImportOrEval = DYNAMIC_IMPORT.test(src) || (inVm ? HAS_EVAL.test(src) : DIRECT_EVAL.test(src));
     const awaits = !file?.startsWith(npmDir) && MAY_AWAIT.test(src);
-    if (!imports && !awaits) return applyEdits(src, [], '', file);
+    if (!mayImportOrEval && !awaits) {
+      if (file !== undefined) (lastMovedFile = undefined), (lastMovedHit = null);
+      return applyEdits(src, [], '', file);
+    }
+    const optSym = symbol ?? rt.symbols.vm_dynamic_import_default_internal;
+    const opt = mayImportOrEval ? optionIndex(optSym) : -1;
+    const hit = rewriteCache.get(src, inVm, awaits, opt, referrer);
+    if (hit) {
+      if (file === undefined) return hit.out;
+      if (hit.edits.length === 0) {
+        (lastMovedFile = undefined), (lastMovedHit = null);
+        return applyEdits(src, [], '', file);
+      }
+      if (lastMovedFile === file && lastMovedHit === hit) return hit.out;
+      lastMovedFile = file;
+      lastMovedHit = hit;
+      return applyEdits(src, hit.edits, '', file);
+    }
+    const imports =
+      DYNAMIC_IMPORT.test(src) ||
+      (inVm ? HAS_EVAL.test(src) && mayContainCodeEval(src) : DIRECT_EVAL.test(src));
+    if (!imports && !awaits) {
+      rewriteCache.set(src, { inVm, awaits, opt, referrer, edits: [], out: src });
+      if (file !== undefined) (lastMovedFile = undefined), (lastMovedHit = null);
+      return applyEdits(src, [], '', file);
+    }
     // Only awaits to rewrite: their edits may be in the cache, and acorn need not even load.
     const cached = imports ? null : awaitCache.get(src);
-    if (cached) return applyEdits(src, cached, '', file);
+    if (cached) {
+      const out = applyEdits(src, cached, '', file);
+      const entry = rewriteCache.set(src, { inVm, awaits, opt, referrer, edits: cached, out });
+      if (file !== undefined) (lastMovedFile = entry ? file : undefined), (lastMovedHit = entry);
+      return out;
+    }
     let ast: AnyObject;
     try {
       ast = acorn().parse(src, { ecmaVersion: 'latest', sourceType: 'script', allowHashBang: true, allowReturnOutsideFunction: true });
     } catch {
+      if (file !== undefined) (lastMovedFile = undefined), (lastMovedHit = null);
       return applyEdits(src, [], '', file); // The engine reports the syntax error.
     }
-    const edits = imports ? importEdits(ast, referrer, symbol ?? rt.symbols.vm_dynamic_import_default_internal, inVm).filter((e) => e.text !== '__h5box_meta()') : [];
-    if (!awaits) return applyEdits(src, edits, '', file);
-    const rewritten = awaitEdits(src, ast, walk());
-    if (!imports) awaitCache.set(src, rewritten);
-    return applyEdits(src, [...edits, ...rewritten], '', file);
+    const edits = imports ? importEdits(ast, referrer, optSym, inVm).filter((e) => e.text !== '__h5box_meta()') : [];
+    const allEdits = awaits ? [...edits, ...awaitEdits(src, ast, walk())] : edits;
+    if (awaits && !imports) awaitCache.set(src, allEdits);
+    const out = applyEdits(src, allEdits, '', file);
+    const entry = rewriteCache.set(src, { inVm, awaits, opt, referrer, edits: allEdits, out });
+    if (file !== undefined) (lastMovedFile = entry ? file : undefined), (lastMovedHit = entry);
+    return out;
   }
 
   /**
@@ -334,6 +370,7 @@ export function createModuleWrapBinding(
     const awaitDecl = awaitLocals.size ? `let ${[...awaitLocals].join(', ')};` : '';
     const prologue = `'use strict';${awaitDecl}${head.join('')}__h5box_export({${getters}});yield;`;
     const body = `${applyEdits(src.startsWith('#!') ? `//${src.slice(2)}` : src, edits, prologue, url)}\n//# sourceURL=${url}`;
+    if (lastMovedFile === url) (lastMovedFile = undefined), (lastMovedHit = null);
     return { body, requests, imports, locals, indirect, stars, hasTopLevelAwait };
   }
 
@@ -395,7 +432,7 @@ export function createModuleWrapBinding(
           if (typeof replacement === 'string') source = replacement;
         }
       }
-      this.shape = transform(source, url, hdo, Boolean(this.context && HAS_EVAL.test(source)));
+      this.shape = transform(source, url, hdo, Boolean(this.context && HAS_EVAL.test(source) && mayContainCodeEval(source)));
       this.hasTopLevelAwait = this.shape.hasTopLevelAwait;
       this.sourceMapURL = /\/\/[#@] sourceMappingURL=(\S+)\s*$/.exec(source)?.[1];
       const kind = this.hasTopLevelAwait ? 'async function*' : 'function*';
@@ -1053,4 +1090,178 @@ function indirectEvalEdits(ast: AnyObject, edits: Edit[]): void {
     }
   };
   walk(ast);
+}
+
+const EVAL_SCAN_TOP = /\/\/[^\r\n\u2028\u2029]*|\/\*[\s\S]*?\*\/|'(?:\\[\s\S]|[^'\\\r\n])*'|"(?:\\[\s\S]|[^"\\\r\n])*"|`|\beval\b|\//g;
+const EVAL_SCAN_TPL = /\/\/[^\r\n\u2028\u2029]*|\/\*[\s\S]*?\*\/|'(?:\\[\s\S]|[^'\\\r\n])*'|"(?:\\[\s\S]|[^"\\\r\n])*"|`|\beval\b|\/|[{}]/g;
+const TPL_CHUNK = /\\[\s\S]|`|\$\{/g;
+const REGEX_PREV = new Set(['(', '[', '{', ',', ';', ':', '=', '!', '&', '|', '?', '*', '%', '^', '~', '<', '>']);
+const REGEX_KW = new Set(['return', 'case', 'throw', 'in', 'of', 'instanceof', 'typeof', 'void', 'delete', 'new', 'yield', 'await', 'else', 'do']);
+const isIdentCont = (c: number): boolean =>
+  (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 95 || c === 36 || c >= 128;
+
+/**
+ * Conservative lexical pre-filter: returns `false` only when every `eval` word in `src` is inside a comment,
+ * string literal, non-interpolated template chunk, regex literal, or `.eval` property access, so large scripts
+ * that merely mention `eval` in comments skip acorn parsing. Ambiguous `/` tokens conservatively return `true`.
+ */
+export function mayContainCodeEval(src: string): boolean {
+  const n = src.length;
+  let pos = 0;
+  if (n >= 2 && src.charCodeAt(0) === 35 && src.charCodeAt(1) === 33) {
+    const nl = src.indexOf('\n', 2);
+    pos = nl < 0 ? n : nl + 1;
+  }
+  const tplBraces: number[] = [];
+  let braces = 0;
+
+  const skipTemplate = (from: number): number => {
+    TPL_CHUNK.lastIndex = from;
+    let m: RegExpExecArray | null;
+    while ((m = TPL_CHUNK.exec(src))) {
+      const s = m[0];
+      if (s === '`') return TPL_CHUNK.lastIndex;
+      if (s === '${') {
+        tplBraces.push(braces);
+        braces = 0;
+        return TPL_CHUNK.lastIndex;
+      }
+    }
+    return n;
+  };
+
+  while (pos < n) {
+    const re = tplBraces.length > 0 ? EVAL_SCAN_TPL : EVAL_SCAN_TOP;
+    re.lastIndex = pos;
+    const m = re.exec(src);
+    if (!m) return false;
+    const tok = m[0];
+    const at = m.index;
+    pos = re.lastIndex;
+
+    if (tok === 'eval') {
+      let j = at - 1;
+      while (j >= 0 && (src.charCodeAt(j) <= 32 || src.charCodeAt(j) === 0x2028 || src.charCodeAt(j) === 0x2029)) j--;
+      // `.eval` (not `...eval`) is a property name, not an identifier reference.
+      if (j >= 0 && src.charCodeAt(j) === 46 && !(j > 0 && src.charCodeAt(j - 1) === 46)) continue;
+      return true;
+    }
+    if (tok === '`') {
+      pos = skipTemplate(pos);
+      continue;
+    }
+    if (tok === '{') {
+      braces++;
+      continue;
+    }
+    if (tok === '}') {
+      if (braces === 0 && tplBraces.length > 0) {
+        braces = tplBraces.pop()!;
+        pos = skipTemplate(pos);
+      } else if (braces > 0) {
+        braces--;
+      }
+      continue;
+    }
+    if (tok === '/') {
+      let j = at - 1;
+      while (j >= 0 && (src.charCodeAt(j) <= 32 || src.charCodeAt(j) === 0x2028 || src.charCodeAt(j) === 0x2029)) j--;
+      let kind = 0; // 0 = regex literal, 1 = division, 2 = ambiguous
+      if (j >= 0) {
+        const ch = src[j];
+        if (REGEX_PREV.has(ch)) kind = 0;
+        else if (ch === '+' || ch === '-') kind = j > 0 && src[j - 1] === ch ? 2 : 0;
+        else if (ch === ')' || ch === '}') kind = 2;
+        else if (ch === ']' || ch === "'" || ch === '"' || ch === '`') kind = 1;
+        else if (isIdentCont(src.charCodeAt(j))) {
+          let k = j;
+          while (k > 0 && isIdentCont(src.charCodeAt(k - 1))) k--;
+          const len = j - k + 1;
+          kind = len <= 10 && REGEX_KW.has(src.slice(k, j + 1)) ? 0 : 1;
+        } else {
+          kind = 2;
+        }
+      }
+      if (kind === 0) {
+        let inClass = false;
+        while (pos < n) {
+          const c = src.charCodeAt(pos++);
+          if (c === 92) {
+            pos++;
+            continue;
+          }
+          if (c === 91) inClass = true;
+          else if (c === 93) inClass = false;
+          else if (c === 47 && !inClass) break;
+          else if (c === 10 || c === 13) break;
+        }
+      } else if (kind === 2) {
+        if (tplBraces.length > 0) return true;
+        let nl = src.indexOf('\n', pos);
+        if (nl < 0) nl = n;
+        const rest = src.slice(pos, nl);
+        if (rest.includes('/') && (rest.includes("'") || rest.includes('"') || rest.includes('`') || rest.includes('/*') || rest.includes('eval'))) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+export interface RewriteCacheEntry {
+  inVm: boolean;
+  awaits: boolean;
+  opt: number;
+  referrer: string | undefined;
+  edits: Edit[];
+  out: string;
+}
+
+interface StoredRewrite extends RewriteCacheEntry {
+  bytes: number;
+}
+
+export interface RewriteCache {
+  get(src: string, inVm: boolean, awaits: boolean, opt: number, referrer: string | undefined): RewriteCacheEntry | null;
+  set(src: string, entry: RewriteCacheEntry): RewriteCacheEntry | null;
+}
+
+/** Bounded in-memory LRU cache of rewritten scripts, keyed by source string for O(1) multi-context Script reuse. */
+export function createRewriteCache(maxEntries = 128, maxTotalBytes = 4 << 20, maxEntryBytes = 1 << 20): RewriteCache {
+  const entries = new Map<string, StoredRewrite>();
+  let totalBytes = 0;
+  let lastKey: string | undefined;
+  return {
+    get(src, inVm, awaits, opt, referrer) {
+      const hit = entries.get(src);
+      if (!hit || hit.inVm !== inVm || hit.awaits !== awaits || hit.opt !== opt || hit.referrer !== referrer) return null;
+      if (lastKey !== src) {
+        entries.delete(src);
+        entries.set(src, hit);
+        lastKey = src;
+      }
+      return hit;
+    },
+    set(src, entry) {
+      const bytes = src.length + (entry.out === src ? 0 : entry.out.length);
+      if (bytes > maxEntryBytes) return null;
+      const prev = entries.get(src);
+      if (prev) {
+        totalBytes -= prev.bytes;
+        entries.delete(src);
+      }
+      while (entries.size >= maxEntries || (entries.size > 0 && totalBytes + bytes > maxTotalBytes)) {
+        const oldest = entries.keys().next().value as string;
+        totalBytes -= entries.get(oldest)!.bytes;
+        entries.delete(oldest);
+        if (lastKey === oldest) lastKey = undefined;
+      }
+      const stored: StoredRewrite = { ...entry, bytes };
+      entries.set(src, stored);
+      totalBytes += bytes;
+      lastKey = src;
+      return stored;
+    },
+  };
 }
