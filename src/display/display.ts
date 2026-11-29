@@ -2623,10 +2623,11 @@ export class Display implements ClientHost {
   /**
    * Where a move of window `w` may tile or maximize it as it is let go (Grab.snaps): nowhere without a shell, for a size
    * its client fixed or a window the shell has no maximize for (a file chooser); maximized alone where its width cannot
-   * be a half's (its minimum past the left one, its maximum short of the right one).
+   * be a half's (its minimum past the left one, its maximum short of the right one). `shell`: whether there is one
+   * (update() tiles without one: the drag alone needs it).
    */
-  private snapsOf(w: Shown): number {
-    if (!this.screen?.shell || (isPage(w) ? w.picker : !this.resizable(w.top))) return 0;
+  private snapsOf(w: Shown, shell: unknown = this.screen?.shell): number {
+    if (!shell || (isPage(w) ? w.picker : !this.resizable(w.top))) return 0;
     if (isPage(w)) return 2;
     const t = w.top;
     const u = this.units().width;
@@ -3554,7 +3555,7 @@ export class Display implements ClientHost {
     if (state !== undefined && !STATES.includes(state)) throw new DisplayError(EINVAL, `update: unknown state ${String(state)}`);
     if (focused !== undefined && focused !== true) throw new DisplayError(EINVAL, 'update: focused can only be true');
     if (focused && state === 'minimized') throw new DisplayError(EINVAL, 'update: a minimized window cannot have the keyboard');
-    if (tiling(state ?? '') && this.snapsOf(w) < 2) throw new DisplayError(EOPNOTSUPP, `window ${id} cannot be tiled`);
+    if (tiling(state ?? '') && this.snapsOf(w, 1) < 2) throw new DisplayError(EOPNOTSUPP, `window ${id} cannot be tiled: its size cannot be half the work area's`);
     if (isPage(w)) {
       this.updatePage(w, { x, y, width, height, state, focused });
       if (agent) this.agentDid([]);
