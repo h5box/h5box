@@ -330,17 +330,40 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
     choose([path], path);
     reveal(at.get(path)!);
     draw();
-    const label = drawn.get(path)!.el.querySelector('span')!;
-    const input = doc.createElement('input');
+    const it = drawn.get(path)!.el;
+    const label = it.querySelector('span')!;
+    const input = doc.createElement('textarea');
     input.className = 'fv-rename';
     input.value = item.name;
     input.spellcheck = false;
     input.setAttribute('aria-label', words.rename);
-    const r = label.getBoundingClientRect();
-    const b = box.getBoundingClientRect();
-    const wide = details() ? r.width : geo.cw - 4;
-    Object.assign(input.style, { left: `${details() ? r.left - b.left - 4 : place(at.get(path)!).x + 2}px`, top: `${r.top - b.top - 3}px`, width: `${wide}px` });
+    // In the details: from the name on, as wide as it (to the row's end), one line. An icon's: over its label, as wide
+    // and wrapped as that (its text where the label's is), as many lines as it takes.
+    const row = details();
+    const [r, t, b] = [label, it, box].map((e) => e.getBoundingClientRect());
+    const left = row ? r.left - b.left - 5 : t.left - b.left - 1;
+    const s = input.style;
+    Object.assign(s, { left: `${left}px`, top: `${r.top - b.top - 3}px`, width: `${t.width + 2}px`, whiteSpace: row ? 'pre' : '' });
+    const fit = (): void => {
+      if (row) {
+        s.width = '0';
+        s.width = `${Math.min(input.scrollWidth + 12, t.right - b.left - left)}px`;
+      }
+      s.height = '0';
+      s.height = `${input.scrollHeight + 2}px`;
+    };
+    input.addEventListener('input', () => {
+      // A name is one line: what is pasted in lines, with spaces.
+      const c = input.selectionStart;
+      if (input.value.includes('\n')) {
+        input.value = input.value.replace(/\n/g, ' ');
+        input.setSelectionRange(c, c);
+      }
+      fit();
+    });
+    label.style.visibility = 'hidden';
     box.append(input);
+    fit();
     let over = false;
     const end = (commit: boolean): void => {
       if (over) return;
@@ -349,6 +372,7 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
       const name = input.value.trim();
       const had = input === shell.root.activeElement;
       input.remove();
+      label.style.visibility = '';
       if (had) focusAt(path);
       if (!commit || name === item.name) return;
       shell.ops.rename(path, name).then((to) => select([to]), (err) => shell.fail(err));
@@ -374,7 +398,7 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
     if (paths[0] === undefined) return later();
     // Where the view has the keyboard (on itself: the item that had it went, renamed or moved), it goes to the first chosen.
     const active = shell.root.activeElement;
-    if (active && el.contains(active) && !(active instanceof HTMLInputElement)) return focusAt(paths[0]);
+    if (active && el.contains(active) && !(active instanceof HTMLTextAreaElement)) return focusAt(paths[0]);
     reveal(at.get(paths[0])!);
     later();
   };
@@ -515,7 +539,7 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
   };
 
   const onDown = (ev: PointerEvent): void => {
-    if (!ev.isPrimary || ev.target instanceof HTMLInputElement) return;
+    if (!ev.isPrimary || ev.target instanceof HTMLTextAreaElement) return;
     renaming?.end(true);
     const item = itemAt(ev.target);
     const ctrl = ev.ctrlKey || ev.metaKey;
@@ -613,7 +637,7 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
   };
   const onMenu = (ev: MouseEvent): void => {
     ev.preventDefault();
-    if (!(ev.target instanceof HTMLInputElement)) openMenu(itemAt(ev.target), ev.clientX, ev.clientY);
+    if (!(ev.target instanceof HTMLTextAreaElement)) openMenu(itemAt(ev.target), ev.clientX, ev.clientY);
   };
 
   // --- the keyboard ---
@@ -622,7 +646,7 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
   const onKey = (ev: KeyboardEvent): void => {
     // A key between two presses: they are no double press.
     last = null;
-    if (ev.target instanceof HTMLInputElement || ev.isComposing) return;
+    if (ev.target instanceof HTMLTextAreaElement || ev.isComposing) return;
     const ctrl = ev.ctrlKey || ev.metaKey;
     const n = list.length;
     const i = cursor !== null ? (at.get(cursor) ?? -1) : -1;
