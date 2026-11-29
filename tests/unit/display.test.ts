@@ -5733,6 +5733,32 @@ describe('display: tiled to half the work area, maximized by the top, dragged of
     }
   });
 
+  it("a client's move dragged off with the pointer far outside its geometry: the pointer's share of its width kept within it", async () => {
+    const { host, display, p, c, ids } = await setup(3);
+    try {
+      const w = await c.window(host, ids, 100, 80, solid(100, 80, RED));
+      display.update(1, { state: 'tiled-left' });
+      await drawn(c, host, ids, w);
+      // Its geometry 1 × 1 at the top left of its surface (200 × 234): a press far right of it, then its move.
+      c.request(w.xdg, 'set_window_geometry', [0, 0, 1, 1]);
+      c.request(w.surface, 'commit');
+      await tick();
+      c.request(w.top, 'move', [ids.seat, await pressed(display, c, 150, 200)]);
+      await tick();
+      display.input([{ type: 'pointer', x: 170, y: 220 }]);
+      await tick();
+      const cf = configures(c.events(), w.top, w.xdg).at(-1)!;
+      c.request(w.xdg, 'set_window_geometry', [0, 0, 100, 80]);
+      await redraw(c, host, ids, w, cf.serial, 100, 80);
+      const [state, x, , width] = box(display);
+      assert.ok(state === 'normal' && x <= 170 && 170 <= x + width, `under the pointer: ${JSON.stringify(box(display))}`);
+      display.input([{ type: 'button', pressed: false }]);
+    } finally {
+      p.close();
+      display.detach();
+    }
+  });
+
   it("the window goes while it is moved (destroyed, its client gone; dragged off and not drawn yet): the preview goes, the move ends, the pointer is the other client's again", async () => {
     for (const how of ['destroy', 'disconnect', 'torn']) {
       const { host, display, p, c, ids } = await setup();

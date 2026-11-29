@@ -2610,7 +2610,7 @@ export class Display implements ClientHost {
     const w = m.w;
     const p = this.place(w);
     m.stuck = false;
-    m.share = (m.px - p.x) / (this.geometry(w).width || 1);
+    m.share = Math.min(1, Math.max(0, (m.px - p.x) / (this.geometry(w).width || 1)));
     m.below = m.py - p.y;
     if (isPage(w)) return void (w.state = 'normal');
     // Not the end of this move, as a state asked for otherwise is.
