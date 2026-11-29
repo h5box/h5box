@@ -12,6 +12,47 @@ import type { Doomed, InBin, Trash } from './trash.ts';
 import { INFO, SUFFIX, binName, infoText } from './trashinfo.ts';
 import { fill, mountedText, opWords } from './words.ts';
 
+/** The names directory `dir` has, as far as one listing says: which to try first, no more (fresh()). */
+async function names(ops: Ops, dir: string): Promise<Set<string>> {
+  return new Set((await ops.files.list(dir)).map((e) => e.name));
+}
+
+/**
+ * Makes something in `dir` by a name that is free there: `name`, or where that is taken "name (2)", "name (3)", …
+ * (before a file's extension; `tree`: a directory's whole name). `make` makes it at the path it is given, or throws
+ * EEXIST: the name is taken, and the next is tried, `most` names in all (1: that name or none). `taken`: the names known to be taken (it
+ * learns those found so). The path it was made at.
+ */
+async function fresh(dir: string, name: string, tree: boolean, taken: Set<string>, make: (path: string) => Promise<void>, most = TRIES): Promise<string> {
+  for (let tries = 1; ; tries++) {
+    const free = most === 1 ? name : freeName(name, taken, tree);
+    taken.add(free);
+    try {
+      await make(join(dir, free));
+      return join(dir, free);
+    } catch (err) {
+      if (codeOf(err) === 'EEXIST' && tries < most) continue;
+      // Not made, and not for its name: the name is as free as it was.
+      if (codeOf(err) !== 'EEXIST') taken.delete(free);
+      throw err;
+    }
+  }
+}
+
+/** A new directory in `dir` named `name`, or by a free name made of it: its path (Ops.mkdir). */
+export async function mkdir(ops: Ops, dir: string, name: string): Promise<string> {
+  const path = await fresh(dir, name, true, await names(ops, dir), (to) => ops.files.mkdir(to));
+  ops.changed([dir]);
+  return path;
+}
+
+/** A new empty file in `dir` named `name`, or by a free name made of it: its path (Ops.create). */
+export async function create(ops: Ops, dir: string, name: string): Promise<string> {
+  const path = await fresh(dir, name, false, await names(ops, dir), (to) => ops.files.write(to, new Uint8Array(0), 'new'));
+  ops.changed([dir]);
+  return path;
+}
+
 /**
  * One thing a copy or an upload makes: a directory, or a file (a copy's from `from`, an upload's of `file`'s bytes),
  * named `name` in the directory step `up` made (-1: in the destination itself, where its name may be taken).
@@ -73,7 +114,7 @@ async function carry(ops: Ops, t: Task, check: () => void, dest: string, taken: 
       };
       if (step.up < 0) {
         first = i;
-        t.made.push((made[i] = await ops.fresh(dest, step.name, step.dir, taken, make, most)));
+        t.made.push((made[i] = await fresh(dest, step.name, step.dir, taken, make, most)));
       } else await make((made[i] = join(made[step.up], step.name)));
     } catch (err) {
       if (step.up >= 0) t.unfinished = { from: steps[first].from ?? steps[first].name, path: made[first], items: i - first - 1 };
@@ -134,7 +175,7 @@ export async function transfer(ops: Ops, t: Task, check: () => void, sources: So
     const depth = async (dir: string): Promise<number> => below.get(dir) ?? (below.set(dir, await ops.files.within(dest, dir)), below.get(dir)!);
     // (One no longer there goes nowhere: an undo says so of it, and puts back the others.)
     for (const s of sources) if (s.tree && (await depth(s.path).catch((err) => (exact && codeOf(err) === 'ENOENT' ? -1 : Promise.reject(err)))) >= 0) throw failure('EINVAL', `${dest} is inside ${s.path}`);
-    const taken = await ops.names(dest);
+    const taken = await names(ops, dest);
     const removable = new Map<string, boolean>();
     // What a move cannot rename is copied (planned first, so that the count is there before the first file).
     const steps: Step[] = [];
@@ -145,7 +186,7 @@ export async function transfer(ops: Ops, t: Task, check: () => void, sources: So
         touched.add(from);
         try {
           if ((await depth(from)) !== 0) {
-            const to = await ops.fresh(dest, s.as ?? nameOf(s.path), s.tree, taken, (to) => ops.files.rename(s.path, to, s.expect && { expect: s.expect }), most);
+            const to = await fresh(dest, s.as ?? nameOf(s.path), s.tree, taken, (to) => ops.files.rename(s.path, to, s.expect && { expect: s.expect }), most);
             t.made.push(to);
             t.moved.push({ from: s.path, to, tree: s.tree, id: await ops.id(to) });
             await out(s.path);
@@ -254,7 +295,7 @@ const incoming = (e: Outside): Incoming =>
 
 /** Puts `outside` into directory `dest` (Ops.upload()). */
 export async function upload(ops: Ops, t: Task, check: () => void, outside: Outside[], dest: string): Promise<void> {
-  const taken = await ops.names(dest);
+  const taken = await names(ops, dest);
   const steps: Step[] = [];
   const walk = async (list: Incoming[], up: number): Promise<void> => {
     for (const i of list) {
@@ -469,7 +510,7 @@ export async function restore(trash: Trash, t: Task, check: () => void, list: In
     try {
       const dir = dirOf(x.origin);
       await files.mkdir(dir, { parents: true });
-      const to = await ops.fresh(dir, nameOf(x.origin), x.tree, new Set(), (to) => files.rename(join(BIN, x.name), to, x.id && { expect: x.id }), exact ? 1 : TRIES);
+      const to = await fresh(dir, nameOf(x.origin), x.tree, new Set(), (to) => files.rename(join(BIN, x.name), to, x.id && { expect: x.id }), exact ? 1 : TRIES);
       t.made.push(to);
       if (to !== x.origin) renamed.push({ name: nameOf(x.origin), to: nameOf(to) });
       await files.unlink(join(INFO, x.name + SUFFIX)).catch(() => {});
