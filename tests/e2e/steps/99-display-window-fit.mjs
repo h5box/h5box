@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { linkCachedImage } from '../../integration/image-cache.ts';
 import { serveEmbedders } from '../embedders.mjs';
+import { firefoxWithGl, hasWorkerGl } from './99-display-egui.mjs';
 
 const PROGRAMS = ['wordcraft', 'busybox', 'bash', 'foot'];
 const NEEDS = ['wordcraft.wasm', 'wordcraft.desktop', 'foot.wasm', 'foot-data.tar.gz', 'foot.desktop', 'busybox.wasm', 'bash.wasm'];
@@ -40,7 +41,8 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
   if (missing.length) return skip('new windows within the screen', `demo/apps has no ${missing.join(', ')} (WordCraft's program package)`);
   const { image, cleanup } = await linkCachedImage(root, 'window-fit', { appsDir: apps, programs: PROGRAMS });
   const shots = process.env.H5BOX_FIT_SHOTS;
-  const browser = page.context().browser();
+  let browser = page.context().browser();
+  let extraFirefox;
   const pages = await serveEmbedders(root);
   const frameUrl = `http://localhost:${pages.port}/dist/frame.html`;
 
@@ -92,6 +94,14 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         throw new Error(`${label}: ${what}: still changing`);
       };
       const click = async (b) => p.mouse.click(offset.x + b.x + b.width / 2, offset.y + b.y + b.height / 2);
+      /** Window `id` has a picture of more than `least` bytes (waitForFunction does not wait on an async predicate). */
+      const drawn = async (id, least, what) => {
+        for (const end = performance.now() + 60000; performance.now() < end; await p.waitForTimeout(100)) {
+          const bytes = await p.evaluate(async (id) => (await window.box.display.screenshot({ window: id }).catch(() => null))?.length ?? 0, id);
+          if (bytes > least) return;
+        }
+        throw new Error(`${label}: ${what}: not drawn`);
+      };
 
       await p.evaluate(() => window.box.display.launch('wordcraft.desktop'));
       // It asks for the whole output (up to 1440 × 920): maximized, drawn at the work area's size; where that is under 80%
@@ -101,13 +111,13 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
       within(word.f, 'WordCraft at first');
       assert.equal(word.f.buttons.maximize.label, big ? '还原' : '最大化', `${label}: the maximize button`);
       // Painted (more than the background) before the picture is taken.
-      await p.waitForFunction(async (id) => (await window.box.display.screenshot({ window: id }))?.length > 20000, word.w.id, { timeout: 60000, polling: 200 });
+      await drawn(word.w.id, 20000, 'WordCraft at first');
       await shot('1-wordcraft');
 
       await p.evaluate(() => window.box.display.launch('foot.desktop'));
       const foot = await windowOf('foot.desktop', (w, f) => w.state === 'normal' && f.frame.width > 100, 'foot');
       within(foot.f, 'foot after WordCraft');
-      await p.waitForFunction(async (id) => (await window.box.display.screenshot({ window: id }).catch(() => null))?.length > 0, foot.w.id, { timeout: 60000, polling: 200 });
+      await drawn(foot.w.id, 0, 'foot');
       await settled(foot.f.frame, 'foot');
       await shot('2-terminal');
 
@@ -158,12 +168,19 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
   };
 
   try {
+    // WordCraft draws with WebGL 2 in a worker; Playwright's Firefox has none without a display (as 99-display-wordcraft).
+    if (!(await hasWorkerGl(page))) {
+      if (browserName !== 'firefox') return skip('new windows within the screen', 'no WebGL 2 in a worker here: WordCraft cannot draw');
+      extraFirefox = await firefoxWithGl();
+      browser = extraFirefox.browser;
+    }
     await step('new windows within the screen: WordCraft maximized, the terminal cascaded, restored within, closed by its button (page)', () => run(false, 1280, 800));
     await step('new windows within the screen: the same in a frame on another origin', () => run(true, 1280, 800));
     if (shots) {
       for (const [w, h] of [[1440, 900], [1920, 1080]]) await step(`new windows within the screen at ${w} x ${h} (pictures)`, () => run(false, w, h));
     }
   } finally {
+    await extraFirefox?.close();
     await pages.close();
     cleanup();
   }
