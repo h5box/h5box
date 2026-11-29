@@ -127,16 +127,25 @@ class Anchors {
     this.crt ||= crtList(lib, this.ders);
     return this.crt;
   }
-  /** The anchor that issued `c`, if any. */
-  issuerOf(c: Certificate): Certificate | undefined {
-    this.parsed ??= this.ders.flatMap((d) => {
+  private parse(): Certificate[] {
+    return (this.parsed ??= this.ders.flatMap((d) => {
       try {
         return [new Certificate(d)];
       } catch {
         return [];
       }
-    });
-    return this.parsed.find((a) => same(a.subjectRaw, c.issuerRaw));
+    }));
+  }
+  /** The anchor that issued `c`, if any (verified by signature when `rt` is given). */
+  issuerOf(c: Certificate, rt?: Runtime): Certificate | undefined {
+    const matches = this.parse().filter((a) => same(a.subjectRaw, c.issuerRaw) && (!rt || c.verifyWith(rt, a.publicKey())));
+    return matches.find((a) => a.selfIssued) ?? matches[0];
+  }
+  /** Whether `c` matches a self-issued root anchor in this trust store. */
+  hasSelfSignedAnchor(c: Certificate): boolean {
+    return this.parse().some(
+      (a) => a.selfIssued && (same(a.raw, c.raw) || (same(a.subjectRaw, c.subjectRaw) && same(a.spki, c.spki))),
+    );
   }
   free(lib: Lib): void {
     if (this.crt) lib.x.nt_crt_free(this.crt);
@@ -249,9 +258,14 @@ class Context {
     return this.useRoots ? rootStore(this.rt).ptr(lib) : 0;
   }
 
-  issuerOf(c: Certificate): Certificate | undefined {
-    if (this.ownAnchors.length) return (this.anchors ??= new Anchors(this.ownAnchors)).issuerOf(c);
-    return this.useRoots ? rootStore(this.rt).issuerOf(c) : undefined;
+  issuerOf(c: Certificate, rt?: Runtime): Certificate | undefined {
+    if (this.ownAnchors.length) return (this.anchors ??= new Anchors(this.ownAnchors)).issuerOf(c, rt);
+    return this.useRoots ? rootStore(this.rt).issuerOf(c, rt) : undefined;
+  }
+
+  hasSelfSignedAnchor(c: Certificate): boolean {
+    if (this.ownAnchors.length) return (this.anchors ??= new Anchors(this.ownAnchors)).hasSelfSignedAnchor(c);
+    return this.useRoots ? rootStore(this.rt).hasSelfSignedAnchor(c) : false;
   }
 
   identity(lib: Lib): [number, number] {
@@ -1634,9 +1648,16 @@ export function createTlsWrapBinding(streams: StreamContext): Binding {
       const out: Certificate[] = [this.chain[0]];
       let cur = this.chain[0];
       while (!cur.selfIssued && out.length < 10) {
-        const next =
-          this.chain.find((c) => !out.some((x) => same(x.raw, c.raw)) && same(c.subjectRaw, cur.issuerRaw)) ??
-          (trust ? trust.issuerOf(cur) : undefined);
+        let next: Certificate | undefined;
+        if (trust) {
+          next = trust.issuerOf(cur, rt);
+          if (!next) {
+            const peerCandidates = this.chain.filter((c) => !out.some((x) => same(x.raw, c.raw)) && same(c.subjectRaw, cur.issuerRaw));
+            next = peerCandidates.find((c) => cur.verifyWith(rt, c.publicKey())) ?? peerCandidates[0];
+          }
+        } else {
+          next = this.chain.find((c) => !out.some((x) => same(x.raw, c.raw)) && same(c.subjectRaw, cur.issuerRaw));
+        }
         if (!next || out.some((x) => same(x.raw, next.raw))) break;
         out.push(next);
         cur = next;
@@ -1650,7 +1671,7 @@ export function createTlsWrapBinding(streams: StreamContext): Binding {
       const trust = this.trustCtx ?? this.ctx;
       const verifiedChain = this.orderedChain(true);
       const cur = verifiedChain[verifiedChain.length - 1];
-      if (!base && !trust?.allowPartialTrustChain && !cur.selfIssued) {
+      if (!base && !trust?.allowPartialTrustChain && (!cur.selfIssued || !trust?.hasSelfSignedAnchor(cur))) {
         base = Object.assign(new Error('unable to get issuer certificate'), { code: 'UNABLE_TO_GET_ISSUER_CERT' });
       }
       const blocked = blockedSpkis.get(rt);

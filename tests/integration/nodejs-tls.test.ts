@@ -1587,4 +1587,92 @@ describe('Node.js runtime: TLS compatibility', { skip }, () => {
     assert.equal(r.code, 0, `exit ${r.code}\n${r.stderr}`);
     assert.deepEqual(JSON.parse(r.stdout), { ok: true });
   });
+
+  it('rejects partial trust chains even when peer sends a forged or untrusted self-signed root', async () => {
+    const script = `
+      const assert = require('assert');
+      const crypto = require('crypto');
+      const tls = require('tls');
+
+      const derLen = (n) => {
+        if (n < 128) return Buffer.from([n]);
+        const b = [];
+        for (let v = n; v > 0; v >>= 8) b.unshift(v & 0xff);
+        return Buffer.from([0x80 | b.length, ...b]);
+      };
+      const tlv = (tag, body) => Buffer.concat([Buffer.from([tag]), derLen(body.length), body]);
+      const seq = (...p) => tlv(0x30, Buffer.concat(p));
+      const set = (...p) => tlv(0x31, Buffer.concat(p));
+      const int = (n) => tlv(0x02, Buffer.from([n]));
+      const oid = (b) => tlv(0x06, Buffer.from(b));
+      const bits = (b) => tlv(0x03, Buffer.concat([Buffer.from([0]), b]));
+      const cn = (s) => seq(set(seq(oid([0x55, 0x04, 0x03]), tlv(0x0c, Buffer.from(s)))));
+      const alg = seq(oid([0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02]));
+      const pem = (der) =>
+        '-----BEGIN CERTIFICATE-----\\n' + der.toString('base64').match(/.{1,64}/g).join('\\n') + '\\n-----END CERTIFICATE-----\\n';
+      const kp = () => crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
+      const makeCert = (serial, subject, issuer, pubKey, signKey, isCa, sanDns) => {
+        const spki = pubKey.export({ type: 'spki', format: 'der' });
+        const exts = [seq(oid([0x55, 0x1d, 0x13]), tlv(0x01, Buffer.from([0xff])), tlv(0x04, seq(tlv(0x01, Buffer.from([isCa ? 0xff : 0x00])))))];
+        if (sanDns) exts.push(seq(oid([0x55, 0x1d, 0x11]), tlv(0x04, seq(tlv(0x82, Buffer.from(sanDns))))));
+        const tbs = seq(
+          tlv(0xa0, int(2)), int(serial), alg, cn(issuer),
+          seq(tlv(0x17, Buffer.from('240101000000Z')), tlv(0x17, Buffer.from('350101000000Z'))),
+          cn(subject), spki, tlv(0xa3, seq(...exts)),
+        );
+        return pem(seq(tbs, alg, bits(crypto.sign('sha256', tbs, signKey))));
+      };
+
+      const rootKP = kp(), forgedKP = kp(), interKP = kp(), leafKP = kp();
+      const rootPem = makeCert(1, 'RootA', 'RootA', rootKP.publicKey, rootKP.privateKey, true);
+      const forgedPem = makeCert(9, 'RootA', 'RootA', forgedKP.publicKey, forgedKP.privateKey, true);
+      const interPem = makeCert(2, 'InterA', 'RootA', interKP.publicKey, rootKP.privateKey, true);
+      const leafPem = makeCert(3, 'leaf.test', 'InterA', leafKP.publicKey, interKP.privateKey, false, 'leaf.test');
+      const leafKey = leafKP.privateKey.export({ type: 'pkcs8', format: 'pem' });
+
+      const dial = (srvCert, ca, allowPartialTrustChain) => new Promise((resolve) => {
+        const srv = tls.createServer({ key: leafKey, cert: srvCert }, (s) => s.end('ok'));
+        srv.listen(0, '127.0.0.1', () => {
+          let err = null, authorized = false;
+          const c = tls.connect({
+            host: '127.0.0.1', port: srv.address().port, servername: 'leaf.test',
+            secureContext: tls.createSecureContext({ ca, allowPartialTrustChain }),
+          }, () => {
+            authorized = c.authorized;
+          });
+          c.resume();
+          c.on('error', (e) => { err = e.code; });
+          c.on('close', () => srv.close(() => resolve({ authorized, err })));
+        });
+      });
+
+      (async () => {
+        // 1. Forged self-signed root sent by peer with ca=[inter], allowPartialTrustChain=false -> must reject.
+        const r1 = await dial(leafPem + interPem + forgedPem, interPem, false);
+        assert.strictEqual(r1.authorized, false);
+        assert.strictEqual(r1.err, 'UNABLE_TO_GET_ISSUER_CERT');
+
+        // 2. Real self-signed root sent by peer but NOT in ca=[inter], allowPartialTrustChain=false -> must reject.
+        const r2 = await dial(leafPem + interPem + rootPem, interPem, false);
+        assert.strictEqual(r2.authorized, false);
+        assert.strictEqual(r2.err, 'UNABLE_TO_GET_ISSUER_CERT');
+
+        // 3. Same chain with allowPartialTrustChain=true -> accepted.
+        const r3 = await dial(leafPem + interPem + forgedPem, interPem, true);
+        assert.strictEqual(r3.authorized, true);
+        assert.strictEqual(r3.err, null);
+
+        // 4. Peer sends forged root alongside valid inter, client trusts real root -> accepted via trust store root.
+        const r4 = await dial(leafPem + interPem + forgedPem, rootPem, false);
+        assert.strictEqual(r4.authorized, true);
+        assert.strictEqual(r4.err, null);
+
+        console.log(JSON.stringify({ ok: true }));
+      })().catch((e) => { console.error(e); process.exit(1); });
+    `;
+    t.kernel.writeFile('/tmp/tls-partial-bypass.js', script, 0o644);
+    const r = await t.exec(['/usr/bin/node', '/tmp/tls-partial-bypass.js'], { cwd: '/tmp' });
+    assert.equal(r.code, 0, `exit ${r.code}\n${r.stderr}`);
+    assert.deepEqual(JSON.parse(r.stdout), { ok: true });
+  });
 });
