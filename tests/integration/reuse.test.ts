@@ -13,7 +13,47 @@ import { rootCred } from '../../src/kernel/task.ts';
 import { K } from '../../src/shared/kcalls.ts';
 import * as A from '../../src/shared/abi.ts';
 import { audioPlanes, parseConfig } from '../../src/kernel/webcodecs.ts';
-import { boot, type TestKernel } from './helpers.ts';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { boot, PROGRAMS_DIR, type TestKernel } from './helpers.ts';
+
+/** `wasm` with one more data segment, active (4 bytes at 1000): instantiating it writes the memory (kernel.ts fork()). */
+function withActiveData(wasm: Uint8Array): Uint8Array {
+  const leb = (n: number): number[] => {
+    const o: number[] = [];
+    do {
+      let x = n & 0x7f;
+      n >>>= 7;
+      if (n) x |= 0x80;
+      o.push(x);
+    } while (n);
+    return o;
+  };
+  const u = (b: Uint8Array, pos: number): [number, number] => {
+    let r = 0;
+    let shift = 0;
+    let x: number;
+    do {
+      x = b[pos++];
+      r |= (x & 0x7f) << shift;
+      shift += 7;
+    } while (x & 0x80);
+    return [r >>> 0, pos];
+  };
+  const parts: number[][] = [[...wasm.subarray(0, 8)]];
+  for (let pos = 8; pos < wasm.length; ) {
+    const id = wasm[pos];
+    const [size, at] = u(wasm, pos + 1);
+    let body = [...wasm.subarray(at, at + size)];
+    pos = at + size;
+    if (id === 12 || id === 11) {
+      const [n, q] = u(wasm, at);
+      body = [...leb(n + 1), ...wasm.subarray(q, at + size), ...(id === 11 ? [0x00, 0x41, ...leb(1000), 0x0b, 4, 0x41, 0x43, 0x54, 0x56] : [])];
+    }
+    parts.push([id, ...leb(body.length), ...body]);
+  }
+  return Uint8Array.from(parts.flat());
+}
 
 /** A program written in the text format, assembled (no Asyncify, no loop checks: it makes one call and exits). */
 function wat(text: string): Uint8Array {
@@ -111,6 +151,38 @@ describe('memory reuse', () => {
       assert.match(r.stdout, /^fork ok pages=\d+\n$/);
     } finally {
       pool.acquire = acquire;
+    }
+  });
+
+  it("a forked child whose image has active data runs nothing on what its memory held: wiped before it is instantiated (K21)", async () => {
+    t.kernel.writeFile('/tmp/k21-reuse', withActiveData(new Uint8Array(readFileSync(join(PROGRAMS_DIR, 'reuse.wasm')))), 0o755);
+    const pool = t.kernel.memoryPool;
+    const acquire = pool.acquire;
+    // What an earlier owner left: every word 1.
+    pool.acquire = async (pages, maxPages, copy) => {
+      const got = await acquire.call(pool, pages, maxPages, copy);
+      if (copy) {
+        new Uint32Array(got.memory.buffer).fill(1);
+        got.dirty = got.memory.buffer.byteLength;
+      }
+      return got;
+    };
+    const k = t.kernel as unknown as { whenInstantiated: (task: { proc: Process }, cb: (ok: boolean) => void) => void };
+    const whenInstantiated = k.whenInstantiated;
+    const seen: number[] = [];
+    // As the child is about to be told to instantiate (fork() waits for it): what of its memory is still the earlier owner's.
+    k.whenInstantiated = function (task, cb) {
+      if (task.proc.memory) seen.push(new Uint32Array(task.proc.memory.buffer).filter((w) => w === 1).length);
+      return whenInstantiated.call(this, task, cb);
+    };
+    try {
+      const r = await run(t.kernel, { path: '/tmp/k21-reuse', argv: ['reuse', 'fork'], timeoutMs: 10000 });
+      assert.equal(r.status, 0, r.stderr + r.stdout);
+      assert.match(r.stdout, /^fork ok pages=\d+\n$/);
+      assert.deepEqual(seen, [0]);
+    } finally {
+      pool.acquire = acquire;
+      k.whenInstantiated = whenInstantiated;
     }
   });
 

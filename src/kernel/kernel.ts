@@ -1209,8 +1209,10 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     // the module's start function: with passive data segments, __wasm_init_memory, which waits for good if a word
     // of the memory says another thread is initialising it. The memory is not wiped, so the image comes first, and
     // the function finds it initialised. Active data segments are applied by every instantiation: the image after.
+    // Without the image first, the start function would run on what an earlier owner left: that goes first.
     const imageFirst = !image.info.hasActiveData;
     if (imageFirst) this.copyImage(parentMem, ctask, stale);
+    else new Uint8Array(memory.buffer, 0, stale).fill(0);
     const ready = new Promise<boolean>((resolve) => this.whenInstantiated(ctask, resolve));
     ctask.worker!.postMessage(msg);
     await ready;

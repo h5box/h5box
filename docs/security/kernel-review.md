@@ -33,7 +33,7 @@
 | K18 | GPU Worker 的 8 个上限数的是内核会话，不是活着的 Worker | 中 | 推测 |  |
 | K19 | 跨用户读 `/proc/<pid>/environ`、经 fd 链接拿到别人的打开文件；带 `O_CREAT` 时绕过 DAC | 低 | 复现 |  |
 | K20 | 别的 DAC 缺口：粘滞位、非 root 建设备节点、`utimensat`、setgid 目录、unix 套接字 `connect`、`tkill`/`tgkill` | 低 | 复现（unix 套接字为代码） |  |
-| K21 | fork 的子进程在复制父映像之前实例化，start 函数读到池里没擦的、别的进程留下的内存 | 低 | 复现 |  |
+| K21 | fork 的子进程在复制父映像之前实例化，start 函数读到池里没擦的、别的进程留下的内存 | 低 | 复现 | 已修 |
 | K22 | 所有已编译的库发给每个映像，按程序自己内存里的登记表取：能实例化读不到的库 | 低 | 代码 |  |
 | K23 | 命名信号量经只读的共享映射也能改，第一个调用者定初值 | 低 | 代码 |  |
 | K24 | agent 起的程序拿一个控制终端，就被当成用户的程序，新窗口抢键盘 | 低 | 代码 |  |
@@ -378,6 +378,8 @@ Chromium 活着的 WebGL 上下文约 16 个，再多嵌入页自己的上下文
 **证据**：`kernel-repro/proc-leak/leak.test.ts`：uid 1000 等一个 root 进程退出后 fork，`LEAK: SECRET: root's private key 0123456789abcdef-the-`，约 30 MiB 都是旧内容。
 
 **修法**：`!imageFirst` 时在发 `'fork'` 之前把 `[0, stale)` 清零。
+
+处理：已修（tests/integration/reuse.test.ts 的 K21 一条）。
 
 ### K22 所有已编译的库发给每个映像（低，代码）
 
