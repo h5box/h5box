@@ -24,6 +24,7 @@
 // SSL_CERT_FILE), the bundle curl, git and Python use there, plus
 // NODE_EXTRA_CA_CERTS.
 
+import { sha256 } from '@noble/hashes/sha2';
 import type { AnyObject, Binding, Runtime } from '../runtime.ts';
 import { UV_EOF } from '../uv.ts';
 import { parseClientHello, type Hello } from '../../shared/tls-hello.ts';
@@ -34,7 +35,7 @@ import { type AsymKey, pkcs8, spki } from './keys.ts';
 import { SSL, mbedtls, strerror } from './mbedtls.ts';
 import type { Lib } from './native.ts';
 import { type StreamContext, WriteWrap, complete } from './stream.ts';
-import { Certificate, legacyObject, same } from './x509.ts';
+import { Certificate, type ParsedCrl, hexUpper, legacyObject, parseCrl, same } from './x509.ts';
 
 const TLS1_2 = 0x0303;
 /** tls.c's nt_conn_new flags: a server's TLS 1.2 session cache is the runtime's. */
@@ -198,8 +199,10 @@ class Context {
   min = TLS1_2;
   max = TLS1_3;
   seclevel = 1;
+  allowPartialTrustChain = false;
   anchors: Anchors | null = null;
   ownAnchors: Uint8Array[] = [];
+  crls: ParsedCrl[] = [];
   useRoots = false;
   chain: Uint8Array[] = [];
   key: AsymKey | null = null;
@@ -243,7 +246,22 @@ class Context {
     if (!this.chain.length || !this.key) return [0, 0];
     this.lib = lib;
     if (!this.chainPtr) {
-      this.chainPtr = crtList(lib, this.chain);
+      const fullChain = [...this.chain];
+      if (this.ownAnchors.length) {
+        const own = (this.anchors ??= new Anchors(this.ownAnchors));
+        try {
+          let last = new Certificate(fullChain[fullChain.length - 1]);
+          while (!last.selfIssued && fullChain.length < 10) {
+            const issuer = own.issuerOf(last);
+            if (!issuer) break;
+            fullChain.push(issuer.raw);
+            last = issuer;
+          }
+        } catch {
+          // Leave chain as provided when a certificate cannot be parsed for chain completion.
+        }
+      }
+      this.chainPtr = crtList(lib, fullChain);
       const der = pkcs8(this.key, this.rt);
       const p = lib.put(der);
       this.keyPtr = lib.x.nt_pk_new(p, der.length);
@@ -449,12 +467,31 @@ export function createTlsCrypto(rt: Runtime, h: TlsHelpers): Binding {
     addCACert(cert: unknown): void {
       contextOf(this).ownAnchors.push(...certificates(cert));
     }
-    addCRL(): void {}
+    addCRL(crl: unknown): void {
+      const b = typeof crl === 'string'
+        ? encodeString(crl, 1)
+        : new Uint8Array((crl as ArrayBufferView).buffer, (crl as ArrayBufferView).byteOffset, (crl as ArrayBufferView).byteLength);
+      const ders = D.isPem(b)
+        ? D.pemBlocks(decodeBytes(b, 4)).filter((p) => p.label === 'X509 CRL').map((p) => p.der)
+        : [b.slice()];
+      if (!ders.length) throw err(Error, 'Failed to parse CRL', 'ERR_CRYPTO_OPERATION_FAILED');
+      const parsed: ParsedCrl[] = [];
+      for (const der of ders) {
+        try {
+          parsed.push(parseCrl(der));
+        } catch {
+          throw err(Error, 'Failed to parse CRL', 'ERR_CRYPTO_OPERATION_FAILED');
+        }
+      }
+      contextOf(this).crls.push(...parsed);
+    }
     addRootCerts(): void {
       contextOf(this).useRoots = true;
       if (rt.process.env?.NODE_EXTRA_CA_CERTS) extra(rt);
     }
-    setAllowPartialTrustChain(): void {}
+    setAllowPartialTrustChain(): void {
+      contextOf(this).allowPartialTrustChain = true;
+    }
     setCert(cert: unknown): void {
       const all = certificates(cert);
       if (!all.length) throw err(Error, 'error:0480006C:PEM routines::no start line', 'ERR_OSSL_PEM_NO_START_LINE');
@@ -581,8 +618,27 @@ export function createTlsCrypto(rt: Runtime, h: TlsHelpers): Binding {
     startLoadingCertificatesOffThread() {},
     getSSLCiphers: () => SUITES.map(([name]) => name.toLowerCase()),
     getCertificateCompressionAlgorithms: () => [],
+    addBlockedSPKIForTesting(hash: unknown): void {
+      if (!ArrayBuffer.isView(hash)) {
+        throw err(TypeError, 'The "hash" argument must be an instance of Buffer, TypedArray, or DataView', 'ERR_INVALID_ARG_TYPE');
+      }
+      if (hash.byteLength !== 32) {
+        throw err(RangeError, 'The value of "hash.byteLength" is out of range. It must be 32.', 'ERR_OUT_OF_RANGE');
+      }
+      let set = blockedSpkis.get(rt);
+      if (!set) {
+        set = new Set();
+        blockedSpkis.set(rt, set);
+      }
+      set.add(hexUpper(new Uint8Array(hash.buffer, hash.byteOffset, 32)));
+    },
+    clearBlockedSPKIsForTesting(): void {
+      blockedSpkis.get(rt)?.clear();
+    },
   };
 }
+
+const blockedSpkis = new WeakMap<Runtime, Set<string>>();
 
 // --- errors ----------------------------------------------------------------------------------
 
@@ -1217,6 +1273,8 @@ export function createTlsWrapBinding(streams: StreamContext): Binding {
           this.verifyFlags = conn.verify();
           this.chain = conn.peer().map((d) => new Certificate(d));
         }
+        const peerOrdered = this.orderedChain(false);
+        for (let i = 0; i < peerOrdered.length - 1; i++) peerOrdered[i].issuerCert = peerOrdered[i + 1];
         this.takeSessions();
         // Run onhandshakedone before flushing Finished, matching OpenSSL/Node: if certificate
         // verification destroys the socket synchronously, Finished is not sent to the peer.
@@ -1498,25 +1556,62 @@ export function createTlsWrapBinding(streams: StreamContext): Binding {
 
     // --- after the handshake ---
 
+    /** Walks from the leaf along issuer links, deduplicating repeated certificates. */
+    private orderedChain(completeFromTrust: boolean): Certificate[] {
+      if (!this.chain.length) return [];
+      const trust = completeFromTrust ? (this.trustCtx ?? this.ctx) : null;
+      const out: Certificate[] = [this.chain[0]];
+      let cur = this.chain[0];
+      while (!cur.selfIssued && out.length < 10) {
+        const next =
+          this.chain.find((c) => !out.some((x) => same(x.raw, c.raw)) && same(c.subjectRaw, cur.issuerRaw)) ??
+          (trust ? trust.issuerOf(cur) : undefined);
+        if (!next || out.some((x) => same(x.raw, next.raw))) break;
+        out.push(next);
+        cur = next;
+      }
+      return out;
+    }
+
     verifyError(): Error | null {
-      return verifyError(this.verifyFlags, this.chain);
+      let base = verifyError(this.verifyFlags, this.chain);
+      if (!this.chain.length) return base;
+      const trust = this.trustCtx ?? this.ctx;
+      const verifiedChain = this.orderedChain(true);
+      const cur = verifiedChain[verifiedChain.length - 1];
+      if (!base && !trust?.allowPartialTrustChain && !cur.selfIssued) {
+        base = Object.assign(new Error('unable to get issuer certificate'), { code: 'UNABLE_TO_GET_ISSUER_CERT' });
+      }
+      const blocked = blockedSpkis.get(rt);
+      if (blocked && blocked.size > 0) {
+        const toCheck = base ? new Set<Certificate>([...this.chain, ...verifiedChain]) : verifiedChain;
+        for (const c of toCheck) {
+          if (blocked.has(hexUpper(sha256(c.spki)))) {
+            return Object.assign(new Error('certificate revoked'), { code: 'CERT_REVOKED' });
+          }
+        }
+      }
+      if (!base && trust && trust.crls.length > 0) {
+        for (const c of verifiedChain) {
+          const serial = hexUpper(c.serial);
+          if (trust.crls.some((crl) => same(crl.issuerRaw, c.issuerRaw) && crl.revokedSerials.has(serial))) {
+            return Object.assign(new Error('certificate revoked'), { code: 'CERT_REVOKED' });
+          }
+        }
+      }
+      return base;
     }
     hasPeerCertificate(): boolean {
       return this.chain.length > 0;
     }
     getPeerCertificate(detailed?: boolean): AnyObject | null {
       if (!this.chain.length) return null;
-      const objects = this.chain.map((c) => legacyObject(rt, c, toBuffer));
-      if (!detailed) return objects[0];
+      if (!detailed) return legacyObject(rt, this.chain[0], toBuffer);
       // The chain the peer sent, completed from the trust anchors; a self-signed root is its own issuer.
-      const trust = this.trustCtx ?? this.ctx;
-      let last = this.chain[this.chain.length - 1];
-      for (let anchor = last.selfIssued ? undefined : trust?.issuerOf(last); anchor && objects.length < 10; anchor = last.selfIssued ? undefined : trust?.issuerOf(last)) {
-        objects.push(legacyObject(rt, anchor, toBuffer));
-        last = anchor;
-      }
+      const full = this.orderedChain(true);
+      const objects = full.map((c) => legacyObject(rt, c, toBuffer));
       for (let i = 0; i < objects.length - 1; i++) objects[i].issuerCertificate = objects[i + 1];
-      if (last.selfIssued) objects[objects.length - 1].issuerCertificate = objects[objects.length - 1];
+      if (full[full.length - 1].selfIssued) objects[objects.length - 1].issuerCertificate = objects[objects.length - 1];
       return objects[0];
     }
     getCertificate(): AnyObject | null {

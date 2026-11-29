@@ -69,6 +69,9 @@ export function parseIPv6(s: string): string | null {
 /** The kernel's eight groups as Node writes an IPv6 address (RFC 5952: the longest run of zeros as ::). */
 export function formatIPv6(addr: string): string {
   const g = addr.split(':').map((x) => parseInt(x, 16) || 0);
+  if (g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0xffff) {
+    return `::ffff:${g[6] >> 8}.${g[6] & 0xff}.${g[7] >> 8}.${g[7] & 0xff}`;
+  }
   let best = -1;
   let len = 0;
   for (let i = 0; i < 8; ) {

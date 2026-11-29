@@ -1174,6 +1174,182 @@ describe('Node.js runtime: TLS compatibility', { skip }, () => {
     assert.equal(r.code, 0, `exit ${r.code}\n${r.stderr}`);
     assert.deepEqual(JSON.parse(r.stdout), { ok: true });
   });
+
+  it('certificate chains, issuerCert, allowPartialTrustChain, CRL bundles, malformed SAN and canonical IPv6', async () => {
+    const script = `
+      const assert = require('assert');
+      const crypto = require('crypto');
+      const tls = require('tls');
+
+      // Minimal DER builder for self-contained 3-level ECDSA chain + CRL + malformed SAN.
+      const derLen = (n) => n < 128 ? Buffer.from([n]) : n < 256 ? Buffer.from([0x81, n]) : Buffer.from([0x82, n >> 8, n & 0xff]);
+      const tlv = (tag, body) => Buffer.concat([Buffer.from([tag]), derLen(body.length), body]);
+      const seq = (...xs) => tlv(0x30, Buffer.concat(xs));
+      const set = (...xs) => tlv(0x31, Buffer.concat(xs));
+      const int = (n) => {
+        const b = Buffer.from([n]);
+        return tlv(0x02, b[0] & 0x80 ? Buffer.concat([Buffer.from([0]), b]) : b);
+      };
+      const bitStr = (b) => tlv(0x03, Buffer.concat([Buffer.from([0]), b]));
+      const oid = (bytes) => tlv(0x06, Buffer.from(bytes));
+      const utf8 = (s) => tlv(0x0c, Buffer.from(s));
+      const utc = (s) => tlv(0x17, Buffer.from(s));
+      const cn = (s) => seq(set(seq(oid([0x55, 0x04, 0x03]), utf8(s))));
+      const ecdsaSha256 = seq(oid([0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02]));
+      const toPem = (label, der) =>
+        '-----BEGIN ' + label + '-----\\n' +
+        der.toString('base64').replace(/.{1,64}/g, '$&\\n') +
+        '-----END ' + label + '-----\\n';
+
+      const makeCert = ({ serial, subject, issuer, pubDer, signerKey, isCa, sanExt }) => {
+        const exts = [];
+        if (isCa) {
+          // basicConstraints (2.5.29.19) critical CA:TRUE
+          exts.push(seq(oid([0x55, 0x1d, 0x13]), Buffer.from([0x01, 0x01, 0xff]), tlv(0x04, seq(Buffer.from([0x01, 0x01, 0xff])))));
+        }
+        if (sanExt) {
+          // subjectAltName (2.5.29.17)
+          exts.push(seq(oid([0x55, 0x1d, 0x11]), tlv(0x04, sanExt)));
+        }
+        const tbs = seq(
+          tlv(0xa0, int(2)), // v3
+          int(serial),
+          ecdsaSha256,
+          cn(issuer),
+          seq(utc('250101000000Z'), utc('350101000000Z')),
+          cn(subject),
+          pubDer,
+          ...(exts.length ? [tlv(0xa3, seq(...exts))] : []),
+        );
+        const sig = crypto.sign('sha256', tbs, signerKey);
+        return toPem('CERTIFICATE', seq(tbs, ecdsaSha256, bitStr(sig)));
+      };
+
+      const makeCrl = (issuer, revokedSerials, signerKey) => {
+        const entries = revokedSerials.map((s) => seq(int(s), utc('250601000000Z')));
+        const tbs = seq(
+          int(1), // v2
+          ecdsaSha256,
+          cn(issuer),
+          utc('250101000000Z'),
+          utc('350101000000Z'),
+          ...(entries.length ? [seq(...entries)] : []),
+        );
+        const sig = crypto.sign('sha256', tbs, signerKey);
+        return toPem('X509 CRL', seq(tbs, ecdsaSha256, bitStr(sig)));
+      };
+
+      const rootKP = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+      const interKP = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+      const leafKP = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+
+      const spkiDer = (k) => k.publicKey.export({ type: 'spki', format: 'der' });
+      const privPem = (k) => k.privateKey.export({ type: 'pkcs8', format: 'pem' });
+
+      const rootPem = makeCert({ serial: 1, subject: 'TestRoot', issuer: 'TestRoot', pubDer: spkiDer(rootKP), signerKey: rootKP.privateKey, isCa: true });
+      const interPem = makeCert({ serial: 2, subject: 'TestInter', issuer: 'TestRoot', pubDer: spkiDer(interKP), signerKey: rootKP.privateKey, isCa: true });
+      const leafPem = makeCert({
+        serial: 3, subject: 'leaf.test', issuer: 'TestInter', pubDer: spkiDer(leafKP), signerKey: interKP.privateKey, isCa: false,
+        sanExt: seq(tlv(0x82, Buffer.from('leaf.test')), tlv(0x87, Buffer.from([127, 0, 0, 1]))),
+      });
+
+      // 1. Malformed SAN (unknown GeneralName tag 0x97): X509Certificate.subjectAltName throws, legacy emits 'DNS:'
+      const badSanPem = makeCert({
+        serial: 4, subject: 'bad.test', issuer: 'TestRoot', pubDer: spkiDer(leafKP), signerKey: rootKP.privateKey, isCa: false,
+        sanExt: seq(tlv(0x97, Buffer.from('weird'))),
+      });
+      const badX509 = new crypto.X509Certificate(badSanPem);
+      assert.throws(() => badX509.subjectAltName, { code: 'ERR_CRYPTO_OPERATION_FAILED' });
+      assert.strictEqual(badX509.checkHost('bad.test'), undefined);
+      assert.strictEqual(badX509.toLegacyObject().subjectaltname, 'DNS:');
+
+      // 2. CRL bundle validation: corrupted second entry throws ERR_CRYPTO_OPERATION_FAILED
+      const crl1 = makeCrl('TestInter', [99], interKP.privateKey);
+      const crl2 = makeCrl('TestInter', [3], interKP.privateKey);
+      const badLines = crl2.split('\\n');
+      badLines[2] = 'AAAA' + badLines[2].slice(4);
+      assert.throws(() => tls.createSecureContext({ crl: crl1 + badLines.join('\\n') }), { code: 'ERR_CRYPTO_OPERATION_FAILED' });
+
+      const fp = (pem) => new crypto.X509Certificate(pem).fingerprint256;
+      const run = async () => {
+        // 3. Duplicate intermediate in peer chain + repeated getPeerCertificate/getPeerX509Certificate + canonical IPv4-mapped IPv6
+        const srv = tls.createServer({
+          key: privPem(leafKP),
+          cert: leafPem + interPem + interPem + rootPem,
+        }, (s) => {
+          assert.strictEqual(s.getX509Certificate().fingerprint256, fp(leafPem));
+          s.end('ok');
+        });
+        await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+        const port = srv.address().port;
+
+        // 3a. Normal full verification + duplicate intermediate deduplication + repeated getPeerCertificate/getPeerX509Certificate
+        await new Promise((resolve, reject) => {
+          const c = tls.connect({ host: '127.0.0.1', port, ca: rootPem, servername: 'leaf.test' }, () => {
+            assert.strictEqual(c.authorized, true);
+            for (let i = 0; i < 2; i++) {
+              const x = c.getPeerX509Certificate();
+              assert.strictEqual(x.fingerprint256, fp(leafPem));
+              assert.strictEqual(x.issuerCertificate.fingerprint256, fp(interPem));
+              assert.strictEqual(x.issuerCertificate.issuerCertificate.fingerprint256, fp(rootPem));
+              const d = c.getPeerCertificate(true);
+              assert.strictEqual(d.fingerprint256, fp(leafPem));
+              assert.strictEqual(d.issuerCertificate.fingerprint256, fp(interPem));
+              assert.strictEqual(d.issuerCertificate.issuerCertificate.fingerprint256, fp(rootPem));
+            }
+          });
+          c.resume();
+          c.on('end', resolve);
+          c.on('error', reject);
+        });
+
+        // 3b. Partial trust chain (only intermediate in ca) fails without allowPartialTrustChain, passes with it
+        const partialSrv = tls.createServer({ key: privPem(leafKP), cert: leafPem }, (s) => s.end('ok'));
+        await new Promise((r) => partialSrv.listen(0, '127.0.0.1', r));
+        const pPort = partialSrv.address().port;
+
+        const partialErr = await new Promise((resolve) => {
+          const c = tls.connect({ host: '127.0.0.1', port: pPort, ca: interPem, servername: 'leaf.test' }, () => resolve(null));
+          c.on('error', (e) => resolve(e.code));
+        });
+        assert.strictEqual(partialErr, 'UNABLE_TO_GET_ISSUER_CERT');
+
+        await new Promise((resolve, reject) => {
+          const c = tls.connect({
+            host: '127.0.0.1', port: pPort, ca: interPem, servername: 'leaf.test',
+            secureContext: tls.createSecureContext({ ca: interPem, allowPartialTrustChain: true }),
+          }, () => {
+            assert.strictEqual(c.authorized, true);
+          });
+          c.resume();
+          c.on('end', resolve);
+          c.on('error', reject);
+        });
+        partialSrv.close();
+
+        // 3c. CRL bundle revoking leaf in 2nd CRL entry rejects with CERT_REVOKED
+        const crlErr = await new Promise((resolve) => {
+          const c = tls.connect({ host: '127.0.0.1', port, ca: rootPem, crl: crl1 + crl2, servername: 'leaf.test' }, () => resolve(null));
+          c.on('error', (e) => resolve(e.code));
+        });
+        assert.strictEqual(crlErr, 'CERT_REVOKED');
+
+        // 3d. Canonical IPv4-mapped IPv6 matching in checkServerIdentity
+        const mappedCert = new crypto.X509Certificate(makeCert({
+          serial: 5, subject: 'mapped.test', issuer: 'TestRoot', pubDer: spkiDer(leafKP), signerKey: rootKP.privateKey, isCa: false,
+          sanExt: seq(tlv(0x87, Buffer.from([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 192, 168, 1, 1]))),
+        })).toLegacyObject();
+        assert.strictEqual(tls.checkServerIdentity('0:0:0:0:0:ffff:c0a8:101', mappedCert), undefined);
+        assert.strictEqual(tls.checkServerIdentity('::ffff:192.168.1.1', mappedCert), undefined);
+
+        srv.close();
+        console.log(JSON.stringify({ ok: true }));
+      };
+      run().catch((e) => { console.error(e); process.exit(1); });
+    `;
+    t.kernel.writeFile('/tmp/tls-chain-crl.js', script, 0o644);
+    const r = await t.exec(['/usr/bin/node', '/tmp/tls-chain-crl.js'], { cwd: '/tmp' });
+    assert.equal(r.code, 0, `exit ${r.code}\n${r.stderr}`);
+    assert.deepEqual(JSON.parse(r.stdout), { ok: true });
+  });
 });
-
-
