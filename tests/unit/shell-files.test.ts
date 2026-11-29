@@ -723,8 +723,8 @@ describe("the desktop's files: what each of its two scripts holds (scripts/build
     const { code, bytes, inputs } = await bundle('src/display/desktop.ts');
     // Nor the file chooser (files/picker.ts, docs/desktop.md 选择框): only its entry (a kind of window, the view's ViewHost.pick).
     for (const n of ['engine', 'cards', 'window', 'props', 'trashinfo', 'picker']) assert.ok(!(`src/display/files/${n}.ts` in inputs), n);
-    // Nor the cards' styles, nor what is read out of the box to download or put into it from outside (the engine's).
-    assert.ok(!code.includes('.f-task') && !code.includes('createObjectURL') && !('src/display/page-drop.ts' in inputs), JSON.stringify(inputs));
+    // Nor the cards' own styles (a card, the toast is, stays), nor what is read out of the box to download or put into it from outside (the engine's).
+    assert.ok(code.includes('.f-task strong') && !code.includes('.f-task progress') && !code.includes('toast limit') && !code.includes('.f-task .x') && !code.includes('createObjectURL') && !('src/display/page-drop.ts' in inputs), JSON.stringify(inputs));
     for (const word of [opWords('en').deleteNote, opWords('en').copying, opWords('en').trash.emptyFailed, pickerWords('en').replace, pickerWords('zh').readOnly]) assert.ok(!code.includes(word), word);
     const { gzipSync } = await import('node:zlib');
     const gz = gzipSync(bytes, { level: 9 }).byteLength;

@@ -169,7 +169,7 @@ const STYLE = `
 .starting img { animation: h5box-busy 1s ease-in-out infinite alternate; }
 @keyframes h5box-busy { to { opacity: 0.45; } }
 @keyframes f-pop { from { opacity: 0; transform: translateY(5px); } }
-@media (prefers-reduced-motion: reduce) { .starting img, .spin, .f-menu, .f-dialog { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .starting img, .spin, .f-menu, .f-dialog, .f-task { animation: none; } }
 .panel.taskbar { background: var(--h5box-taskbar-background, rgb(18 22 32 / 82%)); color: var(--h5box-taskbar-color, #e8e8e8); padding: 3px 6px; gap: 4px; border-top-color: rgb(255 255 255 / 9%);
   -webkit-backdrop-filter: blur(22px) saturate(1.5); backdrop-filter: blur(22px) saturate(1.5); font-family: var(--h5box-font, system-ui, -apple-system, "Segoe UI", sans-serif); }
 .taskbar .tasks { display: flex; flex: 1; min-width: 0; gap: 4px; height: 100%; }
@@ -682,7 +682,7 @@ export function createDesktop(h: DesktopHost): Desktop {
     if (notices.has(kind)) return;
     notices.set(kind, setTimeout(() => notices.delete(kind), LIMIT_NOTICE_MS));
     loadTasks().then(
-      (m) => showLimit(m.limitText(lang, kind)),
+      (m) => m.limitNotice(fs.notices, lang, kind, openTasks, TOAST_MS),
       (err) => {
         // Not shown: the next time the limit takes effect is tried again.
         clearTimeout(notices.get(kind));
@@ -691,21 +691,6 @@ export function createDesktop(h: DesktopHost): Desktop {
       },
     );
   };
-  const showLimit = (text: { title: string; note: string }): void => {
-    const card = doc.createElement('div');
-    card.className = 'f-task toast limit';
-    card.setAttribute('role', 'alert');
-    const open = button('f-btn');
-    open.textContent = tasks.taskManager;
-    open.style.marginTop = '9px';
-    // Gone once the task manager is open; there still where it could not be.
-    open.addEventListener('click', () => void openTasks().then((done) => done && card.remove()));
-    card.append(Object.assign(doc.createElement('strong'), { textContent: text.title }), Object.assign(doc.createElement('small'), { textContent: text.note }), open);
-    card.addEventListener('click', (ev) => ev.target === card && card.remove());
-    fs.notices.append(card);
-    setTimeout(() => card.remove(), TOAST_MS);
-  };
-
   return {
     sheet,
     panel: () => Math.round(panel.getBoundingClientRect().height) || 40,

@@ -229,6 +229,12 @@ export const FILES_STYLE = `
 .f-btn:hover { background: rgb(255 255 255 / 14%); }
 .f-btn.primary { background: var(--f-accent); border-color: transparent; color: #0b1220; font-weight: 600; }
 .f-btn.primary:hover { filter: brightness(1.08); }
+.f-tasks { position: absolute; right: 10px; bottom: calc(var(--tb, 0px) + 10px); width: min(340px, calc(100% - 20px)); display: flex; flex-direction: column; gap: 8px; }
+.f-task { position: relative; padding: 12px 38px 12px 14px; border-radius: 8px; background: #2b2d33; border: 1px solid rgb(255 255 255 / 10%); box-shadow: 0 8px 24px rgb(0 0 0 / 45%); animation: f-pop 0.12s ease-out; }
+.f-task[hidden] { display: none; }
+.f-task strong { display: block; font-weight: 600; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.f-task small { display: block; margin-top: 3px; color: var(--f-dim); font-size: 12px; overflow-wrap: anywhere; }
+.f-task.toast strong { white-space: normal; overflow-wrap: anywhere; }
 .taskbar button.f-tray[hidden] { display: none; }
 `;
 

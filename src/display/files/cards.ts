@@ -16,13 +16,8 @@ const CARDS = 4;
 const KEPT = 20;
 
 
-/** The cards and the tray button (only the tray hidden is the desktop's own, in FILES_STYLE): on the screen with the windows' styles. */
+/** The cards' progress, failure and close button, and the tray button (a card itself, which the desktop's toast is, and the tray hidden are FILES_STYLE's): on the screen with the windows' styles. */
 export const CARDS_STYLE = `
-.f-tasks { position: absolute; right: 10px; bottom: calc(var(--tb, 0px) + 10px); width: min(340px, calc(100% - 20px)); display: flex; flex-direction: column; gap: 8px; }
-.f-task { position: relative; padding: 12px 38px 12px 14px; border-radius: 8px; background: #2b2d33; border: 1px solid rgb(255 255 255 / 10%); box-shadow: 0 8px 24px rgb(0 0 0 / 45%); animation: f-pop 0.12s ease-out; }
-.f-task[hidden] { display: none; }
-.f-task strong { display: block; font-weight: 600; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.f-task small { display: block; margin-top: 3px; color: var(--f-dim); font-size: 12px; overflow-wrap: anywhere; }
 .f-task progress { all: unset; display: block; height: 4px; margin-top: 9px; border-radius: 2px; background: rgb(255 255 255 / 12%); overflow: hidden; }
 .f-task progress::-webkit-progress-bar { background: transparent; }
 .f-task progress::-webkit-progress-value { background: var(--f-accent); border-radius: 2px; }
@@ -32,14 +27,12 @@ export const CARDS_STYLE = `
 .taskbar button.f-tray { flex: none; min-width: 0; display: inline-flex; align-items: center; gap: 5px; padding: 0 8px; background: transparent; font-size: 12px; }
 .taskbar button.f-tray:hover, .taskbar button.f-tray[aria-expanded="true"] { background: rgb(255 255 255 / 14%); }
 .f-tray b { width: 16px; height: 16px; border-radius: 50%; background: #e5484d; color: #fff; font: 700 11px/16px var(--f-font); text-align: center; }
-.f-task.failed strong { color: #ff8589; }
-.f-task.failed strong, .f-task.toast strong { white-space: normal; overflow-wrap: anywhere; }
+.f-task.failed strong { color: #ff8589; white-space: normal; overflow-wrap: anywhere; }
 .f-task.failed progress, .f-task.over progress { display: none; }
 .f-task .x { position: absolute; right: 8px; top: 8px; width: 24px; height: 24px; }
 .f-task .x:hover { background: rgb(255 255 255 / 12%); }
 .f-task .x::before, .f-task .x::after { content: ''; position: absolute; left: 6px; top: 11.25px; width: 12px; height: 1.5px; background: currentColor; transform: rotate(45deg); }
 .f-task .x::after { transform: rotate(-45deg); }
-@media (prefers-reduced-motion: reduce) { .f-task { animation: none; } }
 `;
 
 /** What the cards are given by the file layer (shell.ts): where they go, and its words. */
