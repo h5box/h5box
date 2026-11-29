@@ -227,6 +227,68 @@ EOF`);
     assert.equal(r.code, 0, r.out);
     assert.match(r.out, /fswatch-ok/);
   });
+
+  it('does not dispatch stale events to a new watcher when a callback closes the last watcher and reopens another', async () => {
+    const r = await sh(`node - <<'EOF'
+      const assert = require('node:assert/strict');
+      const fs = require('node:fs');
+      const { performance } = require('node:perf_hooks');
+
+      const waitFor = async (pred, label) => {
+        const deadline = performance.now() + 5000;
+        while (!pred() && performance.now() < deadline) await new Promise((r) => setTimeout(r, 10));
+        assert.ok(pred(), label);
+      };
+
+      (async () => {
+        const dir = '/tmp/watch-reopen';
+        fs.rmSync(dir, { recursive: true, force: true });
+        fs.mkdirSync(dir, { recursive: true });
+        const x = dir + '/x';
+        const y = dir + '/y';
+        const z = dir + '/z';
+        fs.writeFileSync(x, 'a');
+        fs.writeFileSync(y, 'b');
+        fs.writeFileSync(z, 'c');
+
+        const gotY = [];
+        let wy;
+        let switched = false;
+        const wx = fs.watch(x, () => {
+          wx.close();
+          wy = fs.watch(y, (ev, name) => gotY.push(ev + ':' + name));
+          switched = true;
+        });
+
+        // Queue three events on x in one inotify read buffer; the first callback closes the only watcher
+        // (closing inotifyFd) and opens wy whose wd restarts at 1 on the new descriptor.
+        fs.appendFileSync(x, '1');
+        fs.chmodSync(x, 0o600);
+        fs.renameSync(x, dir + '/x2');
+
+        await waitFor(() => switched, 'x callback should have fired and switched to y');
+
+        // Synchronize on a sentinel watch on the new inotify descriptor: by the time z fires, any stale events
+        // from the old read buffer would already have been dispatched synchronously inside drain().
+        let zFired = false;
+        const wz = fs.watch(z, () => { zFired = true; });
+        fs.writeFileSync(z, 'c2');
+        await waitFor(() => zFired, 'sentinel watch z should fire');
+        wz.close();
+
+        assert.deepEqual(gotY, [], 'y must not receive stale events from x: ' + JSON.stringify(gotY));
+
+        // Real events on y must still be delivered on the new descriptor.
+        fs.writeFileSync(y, 'b2');
+        await waitFor(() => gotY.length > 0, 'y should receive its own write event');
+        wy.close();
+        assert.ok(gotY.every((e) => e.endsWith(':y')), 'expected y events: ' + JSON.stringify(gotY));
+        console.log('reopen-ok');
+      })().catch((e) => { console.error(e); process.exit(1); });
+EOF`);
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /reopen-ok/);
+  });
 });
 
 describe('Jest 30 and TypeScript watch offline', { skip: fixtureMissing('tools', 'tools-standins', 'addons-standins') }, () => {

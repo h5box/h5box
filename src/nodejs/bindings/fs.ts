@@ -1216,6 +1216,7 @@ const FS_EVENT_MASK =
 /** fs.watch(): one shared inotify descriptor per loop (as libuv's uv_fs_event), dispatching by watch descriptor. */
 export function createFsEventBinding(rt: Runtime): Binding {
   let inotifyFd = -1;
+  let inotifyGen = 0;
   const byWd = new Map<number, Set<FSEvent>>();
 
   const closeSharedIfUnused = (): void => {
@@ -1223,11 +1224,13 @@ export function createFsEventBinding(rt: Runtime): Binding {
     rt.loop.watch(inotifyFd, 0, () => {});
     rt.sys.call(K.close, inotifyFd);
     inotifyFd = -1;
+    inotifyGen++;
   };
 
   const drain = (): void => {
     for (;;) {
       if (inotifyFd < 0) return;
+      const gen = inotifyGen;
       const r = rt.sys.call(K.read, inotifyFd, 64 * 1024);
       if (!(r instanceof Uint8Array) || r.length === 0) return;
       const view = new DataView(r.buffer, r.byteOffset, r.byteLength);
@@ -1247,6 +1250,8 @@ export function createFsEventBinding(rt: Runtime): Binding {
         for (const w of [...watchers]) {
           if (w.wd !== wd) continue;
           w.deliver(eventType, eventName);
+          // A callback may close the last watcher (closing inotifyFd) and open a new one whose wd restarts at 1.
+          if (inotifyGen !== gen) return;
         }
       }
     }
