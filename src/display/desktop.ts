@@ -172,7 +172,7 @@ const STYLE = `
 .starting img { animation: h5box-busy 1s ease-in-out infinite alternate; }
 @keyframes h5box-busy { to { opacity: 0.45; } }
 @keyframes f-pop { from { opacity: 0; transform: translateY(5px); } }
-@media (prefers-reduced-motion: reduce) { .starting img, .spin, .f-menu, .f-dialog, .f-task { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .starting img, .spin, .f-menu, .f-task { animation: none; } }
 .panel.taskbar { background: var(--h5box-taskbar-background, rgb(18 22 32 / 82%)); color: var(--h5box-taskbar-color, #e8e8e8); padding: 3px 6px; gap: 4px; border-top-color: rgb(255 255 255 / 9%);
   -webkit-backdrop-filter: blur(22px) saturate(1.5); backdrop-filter: blur(22px) saturate(1.5); font-family: var(--h5box-font, system-ui, -apple-system, "Segoe UI", sans-serif); }
 .taskbar .tasks { display: flex; flex: 1; min-width: 0; gap: 4px; height: 100%; }

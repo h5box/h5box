@@ -12,7 +12,7 @@ import type { DisplayCall } from '../page.ts';
 import { boxFiles, codeOf, dirOf, nameOf, within, type Files } from './client.ts';
 import { COMPUTER as COMPUTER_ICON, DESKTOP as DESKTOP_ICON, DRIVE, FOLDER, HOME as HOME_ICON, KIND_ICONS, MORE, ROOT } from './icons.ts';
 import { Dirs, itemsOf, sorted, sourceOf, type Item, type Listing, type SystemIcon } from './model.ts';
-import { appFor, knownMime, NOTEPAD_MAX, previewOf, textOf, typeOf } from './open.ts';
+import { appFor, knownMime, previewOf, typeOf } from './open.ts';
 import { Ops, type Clip, type Engine, type Source } from './ops.ts';
 import { BIN, COMPUTER } from '../home.ts';
 import { Trash } from './trash.ts';
@@ -143,6 +143,8 @@ export interface FileShell {
   ask(text: string, detail: string, answers: string[]): Promise<number>;
   /** A word of the desktop's (its toast). */
   say(text: string): void;
+  /** Opens text file `path` in the notepad (FileShellHost.notepad). */
+  notepad(path: string): void;
   /** Says why something did not work (a failure of the box's files, in the desktop's words where it has them). */
   fail(err: unknown): void;
   /** How many presses there were on the screen so far, wherever: two on one item with another between them are no double press. */
@@ -220,12 +222,6 @@ export const FILES_STYLE = `
 .f-ghost > b { position: absolute; top: -7px; right: -7px; min-width: 18px; height: 18px; box-sizing: border-box; padding: 0 5px; border-radius: 9px; background: var(--f-accent); color: #0b1220; font: 600 11px/18px var(--f-font); text-align: center; }
 .f-ghost > span { position: absolute; top: calc(100% + 6px); padding: 4px 9px; border-radius: 5px; background: #2b2d33; border: 1px solid rgb(255 255 255 / 12%); box-shadow: 0 4px 14px rgb(0 0 0 / 40%); white-space: nowrap; }
 .f-ghost > :empty { display: none; }
-.f-shade { position: absolute; inset: 0; display: grid; place-items: center; background: rgb(0 0 0 / 35%); }
-.f-dialog { width: min(400px, calc(100% - 32px)); box-sizing: border-box; border-radius: 8px; background: #2b2d33; border: 1px solid rgb(255 255 255 / 10%); box-shadow: 0 16px 48px rgb(0 0 0 / 55%); overflow: hidden;
-  outline: none; animation: f-pop 0.12s ease-out; }
-.f-dialog p { margin: 0; padding: 20px 22px 4px; font-size: 14px; overflow-wrap: anywhere; }
-.f-dialog small { display: block; padding: 2px 22px 20px; color: var(--f-dim); font-size: 12.5px; }
-.f-dialog footer { display: flex; justify-content: end; gap: 8px; padding: 14px 22px; background: #23252a; border-top: 1px solid var(--f-line); }
 .f-btn { min-width: 84px; height: 30px; padding: 0 14px; border-radius: 5px; background: rgb(255 255 255 / 9%); border: 1px solid rgb(255 255 255 / 9%); }
 .f-btn:hover { background: rgb(255 255 255 / 14%); }
 .f-btn.primary { background: var(--f-accent); border-color: transparent; color: #0b1220; font-weight: 600; }
@@ -456,40 +452,12 @@ export function createFileShell(h: FileShellHost): FileShell {
     ((options.on && entries[options.on === 'first' ? 0 : entries.length - 1]) || first).focus({ preventScroll: true });
   };
 
-  // --- the question before something goes for good ---
+  // --- the question before something goes for good: the file windows' script's (window.ts ask()); where it cannot be had, said so, and no answer ---
   const ask = (text: string, detail: string, answers: string[]): Promise<number> =>
-    new Promise((resolve) => {
-      const before = h.root.activeElement as HTMLElement | null;
-      const shade = el('div', 'f-shade');
-      const dialog = el('div', 'f-dialog');
-      dialog.setAttribute('role', 'alertdialog');
-      dialog.setAttribute('aria-modal', 'true');
-      dialog.setAttribute('aria-label', text);
-      const buttons = [...answers, words.cancel].map((label, i) => button(i ? 'f-btn' : 'f-btn primary', label));
-      const foot = el('footer');
-      foot.append(...buttons);
-      dialog.append(el('p', '', text), el('small', '', detail), foot);
-      shade.append(dialog);
-      const done = (answer: number): void => {
-        shade.remove();
-        if (before?.isConnected) h.focus(before);
-        resolve(answer);
-      };
-      buttons.forEach((b, i) => b.addEventListener('click', () => done(i < answers.length ? i : -1)));
-      shade.addEventListener('pointerdown', (ev) => ev.target === shade && ev.preventDefault());
-      shade.addEventListener('keydown', (ev) => {
-        // The keys are the question's own while it is asked: Escape is the last answer (cancel); Tab and the arrows go between the buttons.
-        ev.stopPropagation();
-        const at = buttons.indexOf(h.root.activeElement as HTMLButtonElement);
-        const back = ev.key === 'ArrowLeft' || (ev.key === 'Tab' && ev.shiftKey);
-        if (ev.key === 'Escape') done(-1);
-        else if (ev.key === 'Tab' || ev.key === 'ArrowLeft' || ev.key === 'ArrowRight') buttons[(at + (back ? buttons.length - 1 : 1)) % buttons.length].focus({ preventScroll: true });
-        else return;
-        ev.preventDefault();
-      });
-      layer.append(shade);
-      buttons[0].focus({ preventScroll: true });
-    });
+    windows().then(
+      (m) => m.ask(shell, layer, text, detail, answers),
+      (err) => (fail(err), -1),
+    );
   const confirm = (text: string, detail: string, yes: string): Promise<boolean> => ask(text, detail, [yes]).then((i) => i === 0);
 
   // --- the operations under way: their cards (cards.ts, with the engine in desktop.files.js), from the first ---
@@ -634,19 +602,6 @@ export function createFileShell(h: FileShellHost): FileShell {
       },
     );
 
-  /**
-   * A file no application opens that may be a text: in the notepad where it is one (what its name says is text and is
-   * none is said so; one whose name does not say and whose bytes are none is downloaded); one too large previewed, its start.
-   */
-  const edit = async (item: Item): Promise<void> => {
-    const kind = previewOf(item.name);
-    if (kind === 'download') return download([item]);
-    if ((await files.stat(item.path)).size > NOTEPAD_MAX) return void windows().then((m) => m.preview(shell, layer, item), fail);
-    // Named a text and none: said so (the menu said Notepad), not downloaded unasked; one whose name does not say is downloaded.
-    if (textOf(await files.read(item.path, 0, NOTEPAD_MAX), h.lang, kind === 'sniff') === null) return kind === 'sniff' ? download([item]) : h.say(fill(words.notTextFile, { name: item.name }));
-    h.notepad(item.path);
-  };
-
   const shell: FileShell = {
     root: h.root,
     words,
@@ -695,7 +650,8 @@ export function createFileShell(h: FileShellHost): FileShell {
           const app = appFor(h.apps(), item.name);
           if (app) h.launch(app.id, [item.path]);
           else if (previewOf(item.name) === 'image') void windows().then((m) => m.preview(shell, layer, item), fail);
-          else void edit(item).catch(fail);
+          // One that may be a text: the file windows' script reads it (window.ts edit()).
+          else void windows().then((m) => m.edit(shell, layer, item)).catch(fail);
         }
       }
     },
@@ -705,6 +661,7 @@ export function createFileShell(h: FileShellHost): FileShell {
     confirm,
     ask,
     say: (text) => h.say(text),
+    notepad: (path) => h.notepad(path),
     fail,
     presses: () => presses,
     why,
