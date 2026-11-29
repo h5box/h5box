@@ -1,0 +1,99 @@
+// Regression tests for kernel and WALI gaps found while running CPython's
+// networking test modules (test_socket, test_ssl, test_asyncio,
+// test_socketserver, test_httpservers, test_urllib2_localnet, test_select,
+// test_selectors).
+
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { after, before, describe, it } from 'node:test';
+import { run } from '../../src/node/index.ts';
+import { APPS_DIR, bootRootfs, hasApp, type TestKernel } from './helpers.ts';
+
+const ENV = { HOME: '/root', PATH: '/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin', TERM: 'xterm-256color' };
+const ready = hasApp('python3') && hasApp('busybox') && existsSync(join(APPS_DIR, 'python3-lib.tar.gz'));
+
+/** Runs a Python snippet in the box; fails on non-zero exit or stderr. */
+async function py(t: TestKernel, code: string, timeoutMs = 60000): Promise<string> {
+  const r = await run(t.kernel, { path: '/usr/bin/python3', argv: ['python3', '-c', code], env: ENV, cwd: '/tmp', timeoutMs });
+  assert.equal(r.code, 0, `exit ${r.code}, signal ${r.signal}\n--- stdout\n${r.stdout}\n--- stderr\n${r.stderr}`);
+  assert.equal(r.stderr, '', `unexpected stderr\n--- stdout\n${r.stdout}`);
+  return r.stdout;
+}
+
+const problems = (t: TestKernel): string[] => t.logs.filter((l) => /fatal:|unimplemented import /.test(l));
+
+describe('python net compatibility', { skip: !ready }, () => {
+  let t: TestKernel;
+  before(async () => {
+    t = await bootRootfs();
+  });
+  after(() => t?.stop());
+
+  it('zero-length read, pread and pwrite validate descriptors and access modes', async () => {
+    const out = await py(
+      t,
+      `
+import errno, os, socket, tempfile
+
+def expect(fn, want):
+    try:
+        fn()
+    except OSError as e:
+        assert e.errno == want, f"got {e.errno}, want {want}"
+    else:
+        raise AssertionError(f"expected errno {want}")
+
+# Closed socket fd -> EBADF; open socket (even unconnected / UDP) -> b""
+s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+fd = s.fileno()
+assert os.read(fd, 0) == b""
+s.close()
+expect(lambda: os.read(fd, 0), errno.EBADF)
+
+u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+try:
+    assert os.read(u.fileno(), 0) == b""
+finally:
+    u.close()
+
+# Pipe ends: read(0) on empty read end does not block; write end -> EBADF
+r, w = os.pipe()
+try:
+    assert os.read(r, 0) == b""
+    expect(lambda: os.read(w, 0), errno.EBADF)
+finally:
+    os.close(r)
+    os.close(w)
+
+# Directory -> EISDIR; wrong access mode / negative offset on pread/pwrite
+d = os.open("/tmp", os.O_RDONLY)
+try:
+    expect(lambda: os.read(d, 0), errno.EISDIR)
+    expect(lambda: os.pread(d, 0, 0), errno.EISDIR)
+finally:
+    os.close(d)
+
+with tempfile.NamedTemporaryFile() as f:
+    ro = os.open(f.name, os.O_RDONLY)
+    wo = os.open(f.name, os.O_WRONLY)
+    try:
+        assert os.pread(ro, 0, 0) == b""
+        assert os.pwrite(wo, b"", 0) == 0
+        expect(lambda: os.pread(wo, 0, 0), errno.EBADF)
+        expect(lambda: os.pwrite(ro, b"", 0), errno.EBADF)
+        expect(lambda: os.pread(ro, 0, -1), errno.EINVAL)
+        expect(lambda: os.pwrite(wo, b"", -1), errno.EINVAL)
+    finally:
+        os.close(ro)
+        os.close(wo)
+print("ok")
+`,
+    );
+    assert.equal(out, 'ok\n');
+  });
+
+  it('no process faulted or called an unimplemented system call', () => {
+    assert.deepEqual(problems(t), []);
+  });
+});

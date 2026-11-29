@@ -813,6 +813,7 @@ export class Socket extends File implements ScmHolder {
   }
 
   async read(task: Task | null, len: number): Promise<Uint8Array> {
+    if (len === 0) return EMPTY;
     const r = await this.recv(task, len, 0);
     // read() has no room for control data: descriptors that came along are closed.
     if (r.anc) this.net.scm.drop(r.anc);

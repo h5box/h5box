@@ -108,6 +108,10 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
   const read = (fd: number, buf: number, count: number): number => {
     buf >>>= 0;
     count >>>= 0;
+    if (count === 0) {
+      const r = call(K.read, fd, 0);
+      return typeof r === 'number' ? r : 0;
+    }
     let done = 0;
     while (done < count) {
       const want = Math.min(count - done, MAX_IO_BYTES);
@@ -139,6 +143,10 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
   const pread = (fd: number, buf: number, count: number, offset: number): number => {
     buf >>>= 0;
     count >>>= 0;
+    if (count === 0) {
+      const r = call(K.pread, fd, 0, offset);
+      return typeof r === 'number' ? r : 0;
+    }
     let done = 0;
     while (done < count) {
       const want = Math.min(count - done, MAX_IO_BYTES);
@@ -155,6 +163,7 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
   const pwrite = (fd: number, buf: number, count: number, offset: number): number => {
     buf >>>= 0;
     count >>>= 0;
+    if (count === 0) return n(K.pwrite, fd, mem.bytes(buf, 0), offset);
     let done = 0;
     while (done < count) {
       const want = Math.min(count - done, MAX_IO_BYTES);

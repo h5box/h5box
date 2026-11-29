@@ -102,11 +102,14 @@ export function installFsSyscalls(k: Kernel): void {
   };
 
   h[K.pread] = (task, fd: number, len: number, pos: number) => {
-    return task.proc.fds.get(fd).preadAsync(Math.min(len >>> 0, MAX_IO_BYTES), pos);
+    const file = task.proc.fds.get(fd);
+    if (file.flags & A.O_PATH) throw new KError(E.BADF);
+    return file.preadAsync(Math.min(len >>> 0, MAX_IO_BYTES), pos);
   };
 
   h[K.pwrite] = (task, fd: number, data: Uint8Array, pos: number) => {
     const file = task.proc.fds.get(fd);
+    if (file.flags & A.O_PATH) throw new KError(E.BADF);
     return file.pwriteAsync(k.limits.fitWrite(task, file, pos, data), pos);
   };
 
