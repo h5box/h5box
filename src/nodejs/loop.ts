@@ -89,7 +89,7 @@ export class Loop {
   readonly eldMonitors = new Set<EldMonitor>();
   /** Referenced active handles and requests. */
   private refs = 0;
-  private readonly activeHandles = new Set<{ resourceName: string }>();
+  private readonly handleWraps = new Set<{ resourceName: string; hasRef(): boolean; [key: string | symbol]: unknown }>();
   private readonly activeRequests = new Map<object, string>();
   private readonly watches = new Map<number, Watch>();
   private readonly pending: (() => void)[] = [];
@@ -159,15 +159,12 @@ export class Loop {
     this.refs--;
   }
 
-  addHandle(handle: { resourceName: string }): void {
-    if (this.activeHandles.has(handle)) return;
-    this.activeHandles.add(handle);
-    this.ref();
+  trackHandle(handle: { resourceName: string; hasRef(): boolean; [key: string | symbol]: unknown }): void {
+    this.handleWraps.add(handle);
   }
 
-  removeHandle(handle: { resourceName: string }): void {
-    if (!this.activeHandles.delete(handle)) return;
-    this.unref();
+  untrackHandle(handle: { resourceName: string; hasRef(): boolean; [key: string | symbol]: unknown }): void {
+    this.handleWraps.delete(handle);
   }
 
   addRequest(req: object, resourceName: string): void {
@@ -178,9 +175,11 @@ export class Loop {
     this.activeRequests.delete(req);
   }
 
-  handles(): object[] {
+  handles(ownerSymbol: symbol): object[] {
     const out: object[] = [];
-    this.activeHandles.forEach((h) => out.push(h));
+    this.handleWraps.forEach((h) => {
+      if (h.hasRef()) out.push((h[ownerSymbol] as object | undefined) ?? h);
+    });
     return out;
   }
 
@@ -192,7 +191,9 @@ export class Loop {
 
   activeResources(): string[] {
     const out: string[] = [];
-    this.activeHandles.forEach((h) => out.push(h.resourceName));
+    this.handleWraps.forEach((h) => {
+      if (h.hasRef()) out.push(h.resourceName);
+    });
     this.activeRequests.forEach((name) => out.push(name));
     for (let i = 0; i < this.timeoutInfo[0]; i++) out.push('Timeout');
     for (let i = 0; i < this.immediateInfo[1]; i++) out.push('Immediate');

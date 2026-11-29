@@ -976,7 +976,9 @@ export function createProcessMethodsBinding(rt: Runtime, argv: string[], execArg
   const hrBig = new BigUint64Array(hrtimeBuffer.buffer, 0, 1);
   const started = host.now();
   const nowNs = (): bigint => BigInt(Math.round((host.timeOrigin + host.now() - rt.ctx.bootTime) * 1e6));
-  let title = argv[0] ?? 'node';
+  const cliTitle = rt.options['--title'];
+  let title = typeof cliTitle === 'string' && cliTitle.length > 0 ? cliTitle : (argv[0] ?? 'node');
+  if (typeof cliTitle === 'string' && cliTitle.length > 0) sys.call(K.prctl, 15 /* PR_SET_NAME */, title);
   return {
     hrtimeBuffer,
     hrtime() {
@@ -1036,8 +1038,9 @@ export function createProcessMethodsBinding(rt: Runtime, argv: string[], execArg
       return r as string;
     },
     chdir(dir: string) {
+      const cwd = sys.call(K.getcwd);
       const r = sys.n(K.chdir, dir);
-      if (r < 0) throw rt.uvException(r, 'chdir', dir);
+      if (r < 0) throw rt.uvException(r, 'chdir', typeof cwd === 'string' ? cwd : undefined, dir);
     },
     umask: (mask?: number) => {
       if (mask === undefined) {
@@ -1053,7 +1056,7 @@ export function createProcessMethodsBinding(rt: Runtime, argv: string[], execArg
     },
     _debugProcess() {},
     _debugEnd() {},
-    _getActiveHandles: () => rt.loop.handles(),
+    _getActiveHandles: () => rt.loop.handles(rt.symbols.owner_symbol),
     _getActiveRequests: () => rt.loop.requests(),
     getActiveResourcesInfo: () => rt.loop.activeResources(),
     setEmitWarningSync() {},
@@ -1110,6 +1113,42 @@ export function concat(chunks: Uint8Array[]): Uint8Array {
   return out;
 }
 
+function readSystemTable(rt: Runtime, path: string): string[][] {
+  const fd = rt.sys.n(K.openat, A.AT_FDCWD, path, A.O_RDONLY | A.O_CLOEXEC, 0);
+  if (fd < 0) return [];
+  const data = rt.sys.call(K.pread, fd, 1 << 20, 0);
+  rt.sys.call(K.close, fd);
+  if (!(data instanceof Uint8Array)) return [];
+  const rows: string[][] = [];
+  for (const line of utf8Decode(data).split('\n')) {
+    if (!line || line.startsWith('#')) continue;
+    rows.push(line.split(':'));
+  }
+  return rows;
+}
+
+function parseUintId(v: string): number {
+  if (!/^(0|[1-9]\d*)$/.test(v)) return -1;
+  const n = Number(v);
+  return Number.isSafeInteger(n) && n >= 0 && n < 0xffffffff ? n : -1;
+}
+
+function resolveCredentialId(rt: Runtime, file: string, id: number | string): number {
+  if (typeof id === 'number') {
+    const u = id >>> 0;
+    return u === 0xffffffff ? -1 : u;
+  }
+  const numeric = parseUintId(id);
+  if (numeric >= 0) return numeric;
+  for (const f of readSystemTable(rt, file)) {
+    if (f.length >= 3 && f[0] === id) {
+      const n = Number(f[2]);
+      if (Number.isInteger(n) && n >= 0 && n < 0xffffffff) return n;
+    }
+  }
+  return -1;
+}
+
 export function createCredentialsBinding(rt: Runtime): Binding {
   const { sys } = rt;
   const ids = (): Ids => sys.call(K.getids) as unknown as Ids;
@@ -1122,9 +1161,20 @@ export function createCredentialsBinding(rt: Runtime): Binding {
     for (const e of rt.ctx.env) if (e.startsWith(`${name}=`)) return e.slice(name.length + 1);
     return undefined;
   };
-  const setids = (kind: string, syscall: string) => (id: number) => {
-    const r = sys.n(K.setids, kind, id, -1, -1);
-    if (r < 0) throw rt.uvException(r, syscall);
+  const uidByName = (id: number | string): number => resolveCredentialId(rt, '/etc/passwd', id);
+  const gidByName = (id: number | string): number => resolveCredentialId(rt, '/etc/group', id);
+  const nameByUid = (uid: number): string | null => {
+    const entry = passwdEntry(rt, uid);
+    return entry ? entry[0] : null;
+  };
+  const posixErrno = (r: number, syscall: string): Error => {
+    const uv = rt.uvException(r, syscall) as AnyObject;
+    const code = String(uv.code ?? 'UNKNOWN');
+    const raw = String(uv.message ?? '').replace(/^[^:]+:\s*/, '').replace(/,\s*[^,]+$/, '');
+    const desc = raw ? raw[0].toUpperCase() + raw.slice(1) : 'Unknown error';
+    const err = Object.assign(new Error(`${code}, ${desc}`), { errno: -r, code, syscall });
+    Error.captureStackTrace?.(err, posixErrno);
+    return err;
   };
   return {
     implementsPosixCredentials: true,
@@ -1138,22 +1188,67 @@ export function createCredentialsBinding(rt: Runtime): Binding {
     geteuid: () => ids().euid,
     getgid: () => ids().gid,
     getegid: () => ids().egid,
-    getgroups: () => sys.call(K.getgroups),
-    setuid: setids('setuid', 'setuid'),
-    setgid: setids('setgid', 'setgid'),
-    seteuid: (id: number) => {
-      const r = sys.n(K.setids, 'setresuid', -1, id, -1);
-      if (r < 0) throw rt.uvException(r, 'seteuid');
+    getgroups: () => {
+      const list = [...(sys.call(K.getgroups) as number[])];
+      const egid = ids().egid;
+      if (!list.includes(egid)) list.push(egid);
+      return list;
     },
-    setegid: (id: number) => {
-      const r = sys.n(K.setids, 'setresgid', -1, id, -1);
-      if (r < 0) throw rt.uvException(r, 'setegid');
+    setuid: (id: number | string): number => {
+      const uid = uidByName(id);
+      if (uid < 0) return 1;
+      const r = sys.n(K.setids, 'setuid', uid, -1, -1);
+      if (r < 0) throw posixErrno(r, 'setuid');
+      return 0;
     },
-    setgroups: (groups: number[]) => {
-      const r = sys.n(K.setgroups, groups);
-      if (r < 0) throw rt.uvException(r, 'setgroups');
+    setgid: (id: number | string): number => {
+      const gid = gidByName(id);
+      if (gid < 0) return 1;
+      const r = sys.n(K.setids, 'setgid', gid, -1, -1);
+      if (r < 0) throw posixErrno(r, 'setgid');
+      return 0;
     },
-    initgroups: () => {},
+    seteuid: (id: number | string): number => {
+      const uid = uidByName(id);
+      if (uid < 0) return 1;
+      const r = sys.n(K.setids, 'setresuid', -1, uid, -1);
+      if (r < 0) throw posixErrno(r, 'seteuid');
+      return 0;
+    },
+    setegid: (id: number | string): number => {
+      const gid = gidByName(id);
+      if (gid < 0) return 1;
+      const r = sys.n(K.setids, 'setresgid', -1, gid, -1);
+      if (r < 0) throw posixErrno(r, 'setegid');
+      return 0;
+    },
+    setgroups: (groups: (number | string)[]): number => {
+      const resolved: number[] = [];
+      for (let i = 0; i < groups.length; i++) {
+        const gid = gidByName(groups[i]);
+        if (gid < 0) return i + 1;
+        resolved.push(gid);
+      }
+      const r = sys.n(K.setgroups, resolved);
+      if (r < 0) throw posixErrno(r, 'setgroups');
+      return 0;
+    },
+    initgroups: (user: number | string, extraGroup: number | string): number => {
+      const userName = typeof user === 'number' ? nameByUid(user >>> 0) : user;
+      if (userName === null) return 1;
+      const extraGid = gidByName(extraGroup);
+      if (extraGid < 0) return 2;
+      const gids = new Set<number>([extraGid]);
+      for (const f of readSystemTable(rt, '/etc/group')) {
+        if (f.length >= 4 && f[3].split(',').includes(userName)) {
+          const n = Number(f[2]);
+          if (Number.isInteger(n) && n >= 0 && n < 0xffffffff) gids.add(n);
+        }
+      }
+      const r = sys.n(K.setgroups, [...gids]);
+      if (r < 0) throw posixErrno(r, 'initgroups');
+      return 0;
+    },
   };
 }
 
@@ -1161,13 +1256,7 @@ export function createCredentialsBinding(rt: Runtime): Binding {
 
 /** A line of /etc/passwd for `uid`: [name, passwd, uid, gid, gecos, home, shell]. */
 export function passwdEntry(rt: Runtime, uid: number): string[] | null {
-  const fd = rt.sys.n(K.openat, A.AT_FDCWD, '/etc/passwd', A.O_RDONLY | A.O_CLOEXEC, 0);
-  if (fd < 0) return null;
-  const data = rt.sys.call(K.pread, fd, 1 << 20, 0);
-  rt.sys.call(K.close, fd);
-  if (!(data instanceof Uint8Array)) return null;
-  for (const line of utf8Decode(data).split('\n')) {
-    const f = line.split(':');
+  for (const f of readSystemTable(rt, '/etc/passwd')) {
     if (f.length >= 7 && Number(f[2]) === uid) return f;
   }
   return null;

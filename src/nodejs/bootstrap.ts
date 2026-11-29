@@ -122,7 +122,7 @@ function workerCommandLine(thread: ThreadStart): CommandLine {
   cli.options['--eval'] = '';
   cli.options['--print'] = false;
   cli.options['[has_eval_string]'] = false;
-  return { ...cli, argv: [thread.argv0], execArgv: thread.execArgv, main: 'internal/main/worker_thread' };
+  return { ...cli, argv: [thread.argv0], execArgv: cli.execArgv, main: 'internal/main/worker_thread' };
 }
 
 /** Reads a text file synchronously through the kernel (--env-file, LIB_FILES); returns null when it cannot. */
@@ -194,8 +194,9 @@ function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void 
   }
 
   // The process object before the bootstrap (node_process_object.cc).
-  function process(): void {}
-  const processObject: AnyObject = Object.create(process.prototype);
+  // Kept on a property literal so esbuild does not minify the inferred constructor name (#<process>).
+  const processHolder = { process: function () {} };
+  const processObject: AnyObject = Object.create(processHolder.process.prototype);
   let requireBuiltin: ((id: string) => any) | null = null;
   let internalBinding: ((name: string) => AnyObject) | null = null;
 
@@ -281,7 +282,7 @@ function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void 
     platform: 'linux',
     release: { name: 'node', lts: 'Lithium' },
     // Image defaults first, then --env-file, then the process's own env (which always wins).
-    env: createEnv(thread ? thread.env : [...imageStandins(sys, exe).env, ...extraEnv, ...ctx.env]),
+    env: createEnv(thread ? thread.env : [...imageStandins(sys, exe).env, ...extraEnv, ...ctx.env], rt),
   });
   processObject[rt.privateSymbols.exit_info_private_symbol] = new Int32Array(3);
 
@@ -414,28 +415,55 @@ function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void 
 }
 
 /** process.env: a string-valued view of the environment that children inherit (node_env_var.cc). */
-function createEnv(env: string[]): AnyObject {
-  const store: Record<string, string> = Object.create(null);
+function createEnv(env: string[], rt: Runtime): AnyObject {
+  const store: Record<string, string> = {};
+  const setOwn = (target: Record<string, string>, key: string, value: string): void => {
+    Object.defineProperty(target, key, { value, writable: true, enumerable: true, configurable: true });
+  };
   for (const e of env) {
     const i = e.indexOf('=');
-    if (i > 0) store[e.slice(0, i)] = e.slice(i + 1);
+    if (i > 0) setOwn(store, e.slice(0, i), e.slice(i + 1));
   }
+  let warnedNonPrimitive = false;
+  const assign = (target: Record<string, string>, key: string | symbol, value: unknown): boolean => {
+    if (
+      rt.options['--pending-deprecation'] &&
+      typeof value !== 'string' &&
+      typeof value !== 'number' &&
+      typeof value !== 'boolean' &&
+      !warnedNonPrimitive &&
+      typeof rt.process.emitWarning === 'function'
+    ) {
+      warnedNonPrimitive = true;
+      rt.process.emitWarning(
+        'Assigning any value other than a string, number, or boolean to a process.env property is deprecated. ' +
+          'Please make sure to convert the value to a string before setting process.env with it.',
+        'DeprecationWarning',
+        'DEP0104',
+      );
+    }
+    if (typeof key === 'symbol' || typeof value === 'symbol') {
+      throw new TypeError('Cannot convert a Symbol value to a string');
+    }
+    const str = `${value}`;
+    if (key.length > 0) setOwn(target, key, str);
+    return true;
+  };
   return new NativeProxy(store, {
     set(target, key, value) {
-      if (typeof key === 'symbol') throw new TypeError('Cannot convert a Symbol value to a string');
-      target[key] = String(value);
-      return true;
+      return assign(target, key, value);
     },
     defineProperty(target, key, desc) {
-      if (typeof key === 'symbol') throw new TypeError('Cannot convert a Symbol value to a string');
       const invalid = (message: string): Error =>
         Object.assign(new TypeError(message), { code: 'ERR_INVALID_OBJECT_DEFINE_PROPERTY' });
-      if (desc.get || desc.set) throw invalid("'process.env' does not accept an accessor(getter/setter) descriptor");
-      if (!desc.configurable || !desc.writable || !desc.enumerable) {
-        throw invalid("'process.env' only accepts a configurable, writable, and enumerable data descriptor");
+      if ('value' in desc) {
+        if (!desc.configurable || !desc.writable || !desc.enumerable) {
+          throw invalid("'process.env' only accepts a configurable, writable, and enumerable data descriptor");
+        }
+        return assign(target, key, desc.value);
       }
-      target[key] = String(desc.value);
-      return true;
+      if (desc.get || desc.set) throw invalid("'process.env' does not accept an accessor(getter/setter) descriptor");
+      throw invalid("'process.env' only accepts a configurable, writable, and enumerable data descriptor");
     },
   });
 }
@@ -498,7 +526,7 @@ function fatalException(rt: Runtime, error: unknown, fromPromise: boolean): void
     abortProcess(rt);
     return;
   }
-  const code = p.exitCode && p.exitCode !== EXIT.kNoFailure ? p.exitCode : EXIT.kGenericUserError;
+  const code = p.exitCode !== undefined ? p.exitCode : EXIT.kGenericUserError;
   rt.exit(code);
 }
 

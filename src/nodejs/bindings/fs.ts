@@ -1221,7 +1221,7 @@ export function createFsEventBinding(rt: Runtime): Binding {
     private encoding = 'utf8';
 
     constructor() {
-      super(rt, PROVIDER.FSEVENTWRAP);
+      super(rt, PROVIDER.FSEVENTWRAP, false);
     }
 
     get initialized(): boolean {
@@ -1241,6 +1241,7 @@ export function createFsEventBinding(rt: Runtime): Binding {
       this.fd = fd;
       this.name = path.slice(path.lastIndexOf('/') + 1);
       this.encoding = encoding;
+      this.markInitialized();
       rt.loop.watch(fd, A.EPOLLIN, () => this.drain());
       this.setActive(true);
       if (!persistent) this.unref();

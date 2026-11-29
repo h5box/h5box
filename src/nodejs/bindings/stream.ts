@@ -45,18 +45,23 @@ export class HandleWrap {
   readonly resourceName: string;
   [key: string | symbol]: any;
 
-  constructor(rt: Runtime, provider: number) {
+  constructor(rt: Runtime, provider: number, initialized = true) {
     this.rt = rt;
     this.provider = provider;
     this.resourceName = RESOURCE_NAME[provider] ?? 'HandleWrap';
+    if (initialized) this.rt.loop.trackHandle(this);
+  }
+
+  protected markInitialized(): void {
+    if (!this.closed) this.rt.loop.trackHandle(this);
   }
 
   private syncRef(): void {
     const want = this.active && this.refed && !this.closed;
     if (want === this.counted) return;
     this.counted = want;
-    if (want) this.rt.loop.addHandle(this);
-    else this.rt.loop.removeHandle(this);
+    if (want) this.rt.loop.ref();
+    else this.rt.loop.unref();
   }
 
   /** Marks the handle as doing something (or not) for the loop's reference count. */
@@ -96,6 +101,7 @@ export class HandleWrap {
   close(cb?: () => void): void {
     if (this.closed) return;
     this.closed = true;
+    this.rt.loop.untrackHandle(this);
     this.release();
     this.setActive(false);
     this.rt.loop.ref();
