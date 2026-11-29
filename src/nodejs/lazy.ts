@@ -19,6 +19,7 @@ export const LAZY_MODULES = {
   crypto: 'bindings/crypto.ts',
   http2: 'bindings/http2.ts',
   http_parser: 'bindings/http_parser.ts',
+  js_stream: 'bindings/js_stream.ts',
   sqlite: 'bindings/sqlite.ts',
   tls: 'bindings/tls.ts',
   udp: 'bindings/udp.ts',

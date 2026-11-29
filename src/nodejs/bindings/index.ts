@@ -38,6 +38,7 @@ import type * as Http2 from './http2.ts';
 import type * as HttpParser from './http_parser.ts';
 import { createIcuBinding } from './icu.ts';
 import { createInspectorBinding } from './inspector.ts';
+import type * as JsStream from './js_stream.ts';
 import { Messaging, WakeTable } from './messaging.ts';
 import { createModuleBindings } from './modules.ts';
 import { createProcessWrapBinding, createSignalWrapBinding, createSpawnSyncBinding } from './process.ts';
@@ -204,13 +205,7 @@ export function createBindings(rt: Runtime, hooks: BuiltinsHooks): Bindings {
     // --- node tls (begin) ---
     tls_wrap: () => lazy<typeof Tls>('tls').createTlsWrapBinding(streams),
     // --- node tls (end) ---
-    js_stream: () => ({
-      JSStream: class JSStream {
-        constructor() {
-          throw new Error('streams over JavaScript streams (JSStream) are not supported by this runtime yet');
-        }
-      },
-    }),
+    js_stream: () => lazy<typeof JsStream>('js_stream').createJsStreamBinding(streams),
     block_list: () => lazy<typeof BlockList>('blocklist').createBlockListBinding(),
     webstorage: () => lazy<typeof WebStorage>('webstorage').createWebStorageBinding(rt),
     ...createModuleBindings(rt),

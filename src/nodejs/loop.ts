@@ -519,7 +519,10 @@ export class Loop {
         await this.poll();
         await this.drain();
         // As RunAndClearNativeImmediates: those queued meanwhile run now too.
-        while (this.immediates.length > 0) this.invoke(this.immediates.shift()!);
+        while (this.immediates.length > 0) {
+          this.invoke(this.immediates.shift()!);
+          if (this.immediates.length === 0) await this.drain();
+        }
         if (this.immediateInfo[0] > 0 && this.processImmediate) {
           // As CheckImmediate: after an immediate throws (reported), the rest of the queue still runs now.
           do this.invoke(this.processImmediate);
