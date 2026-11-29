@@ -17,7 +17,7 @@ import type { ScreenWindow } from '../screen.ts';
 import { SWITCH_STYLE } from '../winkeys.ts';
 import { CARDS_STYLE } from './cards.ts';
 import { restoreItems } from './engine.ts';
-import { dirOf, join } from './client.ts';
+import { codeOf, dirOf, join } from './client.ts';
 import type { Item, Listing } from './model.ts';
 import { jpegSize, pictureSize, sizeText, textOf, timeText } from './open.ts';
 import { BY } from './place.ts';
@@ -320,11 +320,14 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
     // The end of a long one is what shows.
     addr.scrollLeft = addr.scrollWidth;
   };
-  /** The address as text, to type one: Enter goes there, Escape (or leaving it) puts the buttons back. */
-  const typeAddress = (): void => {
+  /**
+   * The address as text (`text`, chosen), to type one: Enter goes there, Escape (or leaving it) puts the buttons back.
+   * Where there is no such path, said so and back to change it.
+   */
+  const typeAddress = (text = path): void => {
     if (addr.querySelector('input')) return;
     const input = el('input');
-    input.value = path;
+    input.value = text;
     input.spellcheck = false;
     input.setAttribute('aria-label', own.address);
     let over = false;
@@ -334,6 +337,8 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
       crumbs();
       view.focus();
       if (to === null || to === path) return;
+      // This PC by its name in the desktop's language.
+      if (to.toLowerCase() === words.computer.toLowerCase()) return go(COMPUTER);
       // Where there is such a directory; a file's: the directory it is in, the file chosen.
       // As it is written: from the directory shown where it does not start at the root, "~" the home directory.
       const at = plainPath(to.startsWith('/') ? to : to === '~' || to.startsWith('~/') ? shell.home + to.slice(1) : `${path}/${to}`);
@@ -343,7 +348,12 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
           go(dirOf(at));
           view.select([at]);
         },
-        (err) => shell.fail(err),
+        (err) => {
+          const code = codeOf(err);
+          if (code === 'ENOENT' || code === 'ENOTDIR') shell.say(fill(own.noPath, { name: to }));
+          else shell.fail(err);
+          if (addr.isConnected) typeAddress(to);
+        },
       );
     };
     input.addEventListener('keydown', (ev) => {

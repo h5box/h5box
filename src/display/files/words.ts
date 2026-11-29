@@ -98,6 +98,8 @@ const WINDOW_ZH = {
   moveTo: '移动到 {dir}',
   copyTo: '复制到 {dir}',
   noFolderDownload: '文件夹不能下载：请下载里面的文件。',
+  // An address typed that is nowhere.
+  noPath: '找不到“{name}”。',
   erase: '永久删除',
   close: '关闭',
   empty: '此文件夹为空。',
@@ -183,6 +185,7 @@ const WINDOW_EN: WindowWords = {
   moveTo: 'Move to {dir}',
   copyTo: 'Copy to {dir}',
   noFolderDownload: 'Folders cannot be downloaded: download the files in them.',
+  noPath: 'Cannot find “{name}”.',
   erase: 'Delete permanently',
   close: 'Close',
   empty: 'This folder is empty.',

@@ -109,6 +109,8 @@ function look() {
         meters: [...w.querySelectorAll('.fv .icon [role="meter"]')].map((m) => [m.closest('.icon').querySelector('span').textContent, Number(m.getAttribute('aria-valuenow'))]),
         crumbs: [...w.querySelectorAll('.fw-addr button')].map((b) => ({ text: b.textContent, ...middle(b) })),
         address: w.querySelector('.fw-addr input')?.value ?? null,
+        // All of what is typed there chosen (to type over).
+        addressChosen: ((i) => !!i && i.selectionStart === 0 && i.selectionEnd === i.value.length)(w.querySelector('.fw-addr input')),
         addr: middle(w.querySelector('.fw-addr')),
         search: middle(w.querySelector('.fw-search')),
         buttons: [...w.querySelectorAll('.fw-nav .fw-b, .fw-cmd .fw-b, .fw-status .fw-b')].map(button),
@@ -929,7 +931,10 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await shows(p, frame, 'the address to type', (x) => x.windows[0].address === '/root/docs');
     await p.keyboard.type('/root/nowhere');
     await press(p, 'Enter');
-    s = await shows(p, frame, 'no such directory: said, and it stays', (x) => /ENOENT/.test(x.toast ?? '') && x.windows[0].crumbs.at(-1).text === 'docs');
+    // In words, the window where it was, what was typed there again and chosen, to change.
+    s = await shows(p, frame, 'no such directory: said, and it stays', (x) => x.toast === 'Cannot find “/root/nowhere”.' && x.windows[0].address === '/root/nowhere' && x.windows[0].addressChosen && /^input\./.test(x.active ?? ''));
+    await press(p, 'Escape');
+    await shows(p, frame, 'where it was', (x) => x.windows[0].crumbs.at(-1)?.text === 'docs');
     await press(p, 'Alt+ArrowLeft');
     await shows(p, frame, 'back', (x) => x.windows[0].crumbs.at(-1).text === 'Desktop' && !cmd(x, 'Forward').disabled);
     await press(p, 'Alt+ArrowRight');
@@ -1074,6 +1079,12 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await click(p, cmd(s, zh ? '图标' : 'Icons'));
     await shows(p, frame, 'as icons', (x) => x.windows[0].layout === 'icons');
     await once("the window's icons", row, file2, true);
+    // This PC by its name in the desktop's language (any case), typed into the address.
+    await press(p, 'Control+l');
+    await shows(p, frame, 'the address to type', (x) => x.windows[0].address === '/root/docs');
+    await p.keyboard.insertText(zh ? '此电脑' : 'THIS pc');
+    await press(p, 'Enter');
+    await until(p, 'This PC by its name', async () => (await windows(p)).find((w) => w.id === fid)?.path === '');
   };
 
   /** The desktop and a file window are one view: the same items, presses and keys, one clipboard, drags between them, both as the files are now. */
