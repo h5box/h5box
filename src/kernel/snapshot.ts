@@ -37,6 +37,7 @@ import type { Inode } from './fs/inode.ts';
 import { MemDir, MemFile, type FileContent } from './fs/memfs.ts';
 import { fsnotify, fsnotifyCreate, fsnotifyDelete } from './inotify.ts';
 import type { Kernel } from './kernel.ts';
+import { breakLeases } from './lease.ts';
 
 /** Places whose contents do not outlive a boot on Linux either. Other mounts (/dev, /proc, tmpfs) are left out wherever they are. */
 const VOLATILE_PATHS = ['/tmp', '/run'];
@@ -331,6 +332,8 @@ export class Snapshots {
       done.add(r);
       const inode = r.inode;
       if (!sameAttributes(r, inode) || inode.nlink !== r.nlink || inode.atime !== r.atime) changed++;
+      // A process kept (RestoreOptions.processes) reads the file as it is from here on, through the kernel.
+      breakLeases(inode);
       inode.mode = r.mode;
       inode.uid = r.uid;
       inode.gid = r.gid;
@@ -381,6 +384,7 @@ export class Snapshots {
     this.walkLive((inode) => after.add(inode));
     for (const inode of before) {
       if (after.has(inode)) continue;
+      breakLeases(inode);
       inode.nlink = 0;
       if (!inode.isDir) inode.evict();
     }

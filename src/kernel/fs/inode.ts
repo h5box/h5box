@@ -6,6 +6,7 @@ import type { KStat } from '../../shared/kcalls.ts';
 import { HOST_CLOCK, type WallClock } from '../clock.ts';
 import type { File } from './file.ts';
 import type { Watch } from '../inotify.ts';
+import type { Lease } from '../lease.ts';
 import type { ResourceGroup } from '../limits.ts';
 import type { Cred, Process, Task } from '../task.ts';
 
@@ -116,6 +117,8 @@ export abstract class Inode {
   modCount = 0;
   /** inotify watches on this inode (see inotify.ts). */
   watches: Watch[] | null = null;
+  /** The threads that read its contents without the kernel (lease.ts): they end before it changes (breakLeases). */
+  leases: Lease[] | null = null;
   /**
    * The directory entry that names this inode, kept by the inotify hooks so
    * that events about a file also reach the watches on its directory.

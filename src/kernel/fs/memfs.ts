@@ -19,6 +19,7 @@ import {
 import { osBytesLength } from '../../shared/codec.ts';
 import { E, KError } from '../../shared/errno.ts';
 import { fsnotify, fsnotifyCreate, fsnotifyDelete, fsnotifyLinkCount, fsnotifyMove } from '../inotify.ts';
+import { breakLeases } from '../lease.ts';
 import type { Cred, Task } from '../task.ts';
 import { RegularFile, type File } from './file.ts';
 import { Inode, SuperBlock, type DirEntry, type StatFs } from './inode.ts';
@@ -258,7 +259,9 @@ export class MemFs extends SuperBlock {
     };
   }
 
+  /** Whoever reads the inode without the kernel stops (lease.ts): its contents, its size or what stat() says are no longer what they were given. */
   changed(inode: Inode): void {
+    if (inode.leases !== null) breakLeases(inode);
     if (this.onChange) this.onChange(inode);
   }
 
@@ -418,6 +421,9 @@ export class MemDir extends Inode {
       newDir.entries.set(newName, inode);
     }
     inode.ctime = inode.sb.clock.now();
+    // What stat() says of the two changed (a time, a link count), though not what a volume keeps of them.
+    breakLeases(inode);
+    if (existing) breakLeases(existing);
     this.touchModified();
     newDir.touchModified();
     this.sb.changed(this);
@@ -489,6 +495,7 @@ export class MemFile extends Inode {
 
   /** Attaches contents that are fetched on first use. */
   setLazy(size: number, loader: LazyContent): void {
+    breakLeases(this);
     this.chargeTo(0);
     this.data = EMPTY;
     this.len = size;
@@ -565,6 +572,7 @@ export class MemFile extends Inode {
    * stay as they are. Charges nothing: the caller settles (settle(), MemFs.retained).
    */
   thaw(c: FileContent): void {
+    breakLeases(this);
     if (c.data === null) {
       if (this.lazy === c.source || (this.lazy === null && this.source === c.source && this.len === c.size)) return;
       this.lazy = c.source as LazyContent;
@@ -808,6 +816,11 @@ export class MemFile extends Inode {
 /** An open file of a MemFile: counted in its `opens` until its last reference goes. */
 class MemFileOpen extends RegularFile {
   declare inode: MemFile;
+
+  /** Every change of a MemFile's contents and attributes passes MemFs.changed(), or breaks the leases itself. */
+  get leasable(): boolean {
+    return true;
+  }
 
   protected release(): void {
     this.inode.opens--;

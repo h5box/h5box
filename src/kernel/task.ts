@@ -11,6 +11,7 @@ import { WaitQueue, type Sleeper, type Waiter } from './wait.ts';
 import type { ExecImage } from './loader.ts';
 import type { ResourceGroup } from './limits.ts';
 import { recordLocks } from './fs/locks.ts';
+import type { Lease } from './lease.ts';
 
 export interface Cred {
   uid: number;
@@ -51,6 +52,10 @@ export interface FdEntry {
 /**
  * A process's descriptors. It owns the process's record locks (fs/locks.ts),
  * as Linux's files_struct does: closing any descriptor of an inode drops them.
+ *
+ * A descriptor may be of a file its thread reads without the kernel (lease.ts). Whoever is handed that file here
+ * gets it as the kernel's own again, its offset with it (at()); and a descriptor the thread has closed since is
+ * closed by the time anyone asks for it, or for a free one (at(), present()): nothing here shows it as open.
  */
 export class FdTable {
   private slots: (FdEntry | undefined)[] = [];
@@ -59,30 +64,70 @@ export class FdTable {
 
   /** Lets go of a descriptor's reference to its file. */
   private drop(file: File): void {
+    if (file.lease !== null) file.lease.take();
     if (file.inode) recordLocks.release(this, file.inode);
     file.unref();
   }
 
-  get(fd: number): File {
+  /** The entry at `fd` for the kernel to use: a leased file is taken back, one its thread closed is closed (and not there). */
+  private at(fd: number): FdEntry | undefined {
     const e = this.slots[fd];
+    if (e === undefined || e.file.lease === null || !e.file.lease.take()) return e;
+    this.slots[fd] = undefined;
+    this.drop(e.file);
+    return undefined;
+  }
+
+  /** The entry at `fd` as it is, lease and all, unless its thread closed it: then it is closed, and not there. */
+  private present(fd: number): FdEntry | undefined {
+    const e = this.slots[fd];
+    if (e === undefined || e.file.lease === null || !e.file.lease.closed) return e;
+    return this.at(fd);
+  }
+
+  /** `file`, at `fd`, was closed by the thread that read it without the kernel (Lease.revoke): the descriptor goes. */
+  closed(fd: number, file: File): void {
+    const e = this.slots[fd];
+    if (e === undefined || e.file !== file) return;
+    this.slots[fd] = undefined;
+    this.drop(file);
+  }
+
+  get(fd: number): File {
+    const e = this.at(fd);
     if (!e) throw new KError(E.BADF);
     return e.file;
   }
 
   entry(fd: number): FdEntry {
-    const e = this.slots[fd];
+    const e = this.at(fd);
+    if (!e) throw new KError(E.BADF);
+    return e;
+  }
+
+  /**
+   * entry() for a call that neither reads nor moves the file's offset, nor shares the file, nor keeps it past
+   * the call: a thread that reads the file without the kernel (lease.ts) goes on doing so.
+   */
+  held(fd: number): FdEntry {
+    const e = this.present(fd);
     if (!e) throw new KError(E.BADF);
     return e;
   }
 
   has(fd: number): boolean {
-    return this.slots[fd] !== undefined;
+    return this.at(fd) !== undefined;
+  }
+
+  /** The file at `fd`, left as it is: for the calls of the thread that reads it without the kernel (lease.ts). */
+  leased(fd: number): File | null {
+    return this.slots[fd]?.file ?? null;
   }
 
   /** Installs `file` at the lowest free descriptor >= minFd. */
   alloc(file: File, cloexec = false, minFd = 0): number {
     let fd = minFd;
-    while (this.slots[fd] !== undefined) fd++;
+    while (this.present(fd) !== undefined) fd++;
     if (fd >= this.limit) throw new KError(E.MFILE);
     this.slots[fd] = { file: file.ref(), cloexec };
     return fd;
@@ -97,7 +142,7 @@ export class FdTable {
   }
 
   close(fd: number): void {
-    const e = this.slots[fd];
+    const e = this.at(fd);
     if (!e) throw new KError(E.BADF);
     this.slots[fd] = undefined;
     this.drop(e.file);
@@ -123,7 +168,7 @@ export class FdTable {
     const t = new FdTable();
     t.limit = this.limit;
     for (let fd = 0; fd < this.slots.length; fd++) {
-      const e = this.slots[fd];
+      const e = this.at(fd);
       if (e) t.slots[fd] = { file: e.file.ref(), cloexec: e.cloexec };
     }
     return t;
@@ -131,7 +176,7 @@ export class FdTable {
 
   *entries(): IterableIterator<[number, FdEntry]> {
     for (let fd = 0; fd < this.slots.length; fd++) {
-      const e = this.slots[fd];
+      const e = this.at(fd);
       if (e) yield [fd, e];
     }
   }
@@ -205,6 +250,9 @@ export class Process {
   /** Nice value, -20 (most favoured) to 19; inherited on fork. */
   nice = 0;
 
+  /** The files its threads read without the kernel (lease.ts). */
+  readonly leases: Lease[] = [];
+
   rlimits = new Map<number, Rlimit>();
   readonly startTime = hostNow();
   itimerReal: IntervalTimer = { timer: null, deadline: 0, intervalMs: 0 };
@@ -260,6 +308,8 @@ export class Task implements Sleeper {
   /** The kernel call being served while inSyscall (for diagnostics: service.ts ps). */
   call = -1;
   exited = false;
+  /** The files it reads without the kernel, by the lease word of its channel that holds each one's offset (lease.ts). */
+  readonly leases: (Lease | undefined)[] = [];
   clearChildTid = 0;
   altstack = { sp: 0, flags: 2 /* SS_DISABLE */, size: 0 };
   /** Installed by the kernel; reports whether a deliverable signal is pending. */
