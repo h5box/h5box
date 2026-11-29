@@ -169,11 +169,18 @@ export class NetStack {
   }
 }
 
-/** Data received and the address it came from, with what came along (UNIX domain). */
+/** Per-packet IPv6 metadata carried for RFC 3542 ancillary data (IPV6_HOPLIMIT, IPV6_TCLASS). */
+export interface IpMeta {
+  hoplimit?: number;
+  tclass?: number;
+}
+
+/** Data received and the address it came from, with what came along (UNIX domain or IPv6). */
 export interface Received {
   data: Uint8Array;
   from: SockAddr | null;
   anc: Ancillary | null;
+  ipMeta?: IpMeta | null;
   /** A datagram was longer than the caller asked for (MSG_TRUNC). */
   truncated?: boolean;
 }
@@ -182,6 +189,7 @@ interface Datagram {
   data: Uint8Array;
   from: SockAddr | null;
   anc: Ancillary | null;
+  ipMeta?: IpMeta | null;
 }
 
 /** Stream bytes [at, end) were sent with `anc`. */
@@ -289,6 +297,12 @@ export class Socket extends File implements ScmHolder {
   /** IPV6_V6ONLY: an IPv6 socket bound to :: only handles IPv6 traffic, not IPv4-mapped. */
   get v6only(): boolean {
     return this.domain === A.AF_INET6 && !!this.options.get(A.IPPROTO_IPV6 * 65536 + A.IPV6_V6ONLY);
+  }
+  get recvHopLimit(): boolean {
+    return this.udpOptions?.recvHopLimit ?? false;
+  }
+  get recvTclass(): boolean {
+    return this.udpOptions?.recvTclass ?? false;
   }
   /** The IPv4/IPv6 address space this socket claims on its port. */
   get bindScope(): BindScope {
@@ -570,7 +584,7 @@ export class Socket extends File implements ScmHolder {
         this.datagramBytes -= d.data.byteLength;
         this.rx.writeWait.wake();
       }
-      return { data: d.data.subarray(0, len), from: d.from, anc: d.anc, truncated: d.data.byteLength > len };
+      return { data: d.data.subarray(0, len), from: d.from, anc: d.anc, ipMeta: d.ipMeta, truncated: d.data.byteLength > len };
     }
     if (this.state !== 'connected' && this.state !== 'closed' && this.state !== 'connecting') {
       throw new KError(this.takeError() || E.NOTCONN);
@@ -608,19 +622,33 @@ export class Socket extends File implements ScmHolder {
    * credentials of SCM_RIGHTS and SCM_CREDENTIALS (scm.ts), which go back
    * to the sender unless a socket queued them.
    */
-  async send(task: Task | null, data: Uint8Array, flags: number, to: SockAddr | null, anc: Ancillary | null = null): Promise<number> {
-    if (!anc) return this.sendData(task, data, flags, to, null);
+  async send(
+    task: Task | null,
+    data: Uint8Array,
+    flags: number,
+    to: SockAddr | null,
+    anc: Ancillary | null = null,
+    ipMeta: IpMeta | null = null,
+  ): Promise<number> {
+    if (!anc) return this.sendData(task, data, flags, to, null, ipMeta);
     try {
-      return await this.sendData(task, data, flags, to, anc);
+      return await this.sendData(task, data, flags, to, anc, ipMeta);
     } finally {
       if (!anc.queued) this.net.scm.drop(anc);
     }
   }
 
-  private async sendData(task: Task | null, data: Uint8Array, flags: number, to: SockAddr | null, anc: Ancillary | null): Promise<number> {
+  private async sendData(
+    task: Task | null,
+    data: Uint8Array,
+    flags: number,
+    to: SockAddr | null,
+    anc: Ancillary | null,
+    ipMeta: IpMeta | null,
+  ): Promise<number> {
     if (!this.isStream) {
       if (this.domain === A.AF_UNIX && !this.peer) return this.sendUnixDatagram(task, data, flags, to, anc);
-      return this.sendDatagram(task, data, to, anc);
+      return this.sendDatagram(task, data, to, anc, ipMeta);
     }
     const peer = this.peer;
     const broken = (): KError => {
@@ -772,7 +800,13 @@ export class Socket extends File implements ScmHolder {
     return data.byteLength;
   }
 
-  private sendDatagram(task: Task | null, data: Uint8Array, to: SockAddr | null, anc: Ancillary | null): number {
+  private sendDatagram(
+    task: Task | null,
+    data: Uint8Array,
+    to: SockAddr | null,
+    anc: Ancillary | null,
+    ipMeta: IpMeta | null,
+  ): number {
     if (this.peer) {
       // A datagram socketpair: deliver straight to the other end.
       const peer = this.peer;
@@ -787,14 +821,21 @@ export class Socket extends File implements ScmHolder {
     if (!this.local) this.bindEphemeralUdp(dest);
     const udp = this.udp!;
     const wildcard = !this.local?.addr || this.local.addr === '0.0.0.0' || /^[0:]+$/.test(this.local.addr);
+    const v6Meta = (mcast: boolean): IpMeta | null => {
+      if (this.domain !== A.AF_INET6) return null;
+      const hoplimit = ipMeta?.hoplimit !== undefined && ipMeta.hoplimit >= 0 ? ipMeta.hoplimit : mcast ? udp.multicastHops : udp.unicastHops;
+      const tclass = ipMeta?.tclass !== undefined && ipMeta.tclass >= 0 ? ipMeta.tclass : udp.tclass;
+      return { hoplimit, tclass };
+    };
     if (isMulticast(dest.family, dest.addr) || isBroadcast(dest.family, dest.addr)) {
       // Heard by the box's sockets on the port: those in the group, or all for broadcast.
       const broadcast = isBroadcast(dest.family, dest.addr);
       if (broadcast && !this.flag(A.SO_BROADCAST)) throw new KError(E.ACCES);
       if (!broadcast && !udp.loop) return data.byteLength;
       const from = { ...this.local!, addr: wildcard ? (this.domain === A.AF_INET6 ? '0:0:0:0:0:0:0:1' : udp.multicastSource) : this.local!.addr };
+      const meta = v6Meta(true);
       for (const s of this.net.udp.all(dest.port ?? 0)) {
-        if (s.domain === this.domain && (broadcast || s.udpOptions?.hears(dest.addr!, from.addr))) s.deliverDatagram(data.slice(), from);
+        if (s.domain === this.domain && (broadcast || s.udpOptions?.hears(dest.addr!, from.addr))) s.deliverDatagram(data.slice(), from, meta);
       }
       return data.byteLength;
     }
@@ -824,7 +865,7 @@ export class Socket extends File implements ScmHolder {
         from && receiver.domain !== from.family
           ? { family: receiver.domain, addr: addressIn(receiver.domain, from.addr ?? ''), port: from.port }
           : from;
-      receiver.deliverDatagram(data.slice(), deliveredFrom);
+      receiver.deliverDatagram(data.slice(), deliveredFrom, v6Meta(false));
     } else if (this.remote && !to) {
       // As Linux reports the ICMP port unreachable to a connected socket: on its next call.
       this.soError = E.CONNREFUSED;
@@ -833,8 +874,8 @@ export class Socket extends File implements ScmHolder {
     return data.byteLength;
   }
 
-  private queueDatagram(data: Uint8Array, from: SockAddr | null, anc: Ancillary | null): void {
-    this.datagrams.push({ data, from, anc });
+  private queueDatagram(data: Uint8Array, from: SockAddr | null, anc: Ancillary | null, ipMeta: IpMeta | null = null): void {
+    this.datagrams.push({ data, from, anc, ipMeta });
     if (anc) anc.queued = true;
     this.datagramBytes += data.byteLength;
     this.rx.readWait.wake();
@@ -862,11 +903,11 @@ export class Socket extends File implements ScmHolder {
    * the receive buffer, as Linux counts it), and a connected socket hears
    * only from the address it is connected to.
    */
-  deliverDatagram(data: Uint8Array, from: SockAddr | null): void {
+  deliverDatagram(data: Uint8Array, from: SockAddr | null, ipMeta: IpMeta | null = null): void {
     if (this.state === 'closed' || this.datagrams.length >= DGRAM_QUEUE || this.datagramBytes > RX_CAPACITY) return;
     const peer = this.remote;
     if (peer && from && (peer.port !== from.port || peer.addr !== from.addr)) return;
-    this.queueDatagram(data, from, null);
+    this.queueDatagram(data, from, null, ipMeta);
   }
 
   /** Datagrams to `to` failed: as Linux treats an ICMP error, a socket connected to it reports it once. */

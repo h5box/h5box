@@ -384,6 +384,63 @@ print("ok")
     assert.equal(out, 'ok\n');
   });
 
+  it('carries RFC 3542 IPV6_HOPLIMIT and IPV6_TCLASS ancillary data and reports MSG_CTRUNC', async () => {
+    const out = await py(
+      t,
+      `
+import array, errno, socket
+
+srv = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
+cli = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
+try:
+    srv.bind(("::1", 0))
+    port = srv.getsockname()[1]
+    srv.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_RECVHOPLIMIT, 1)
+    srv.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_RECVTCLASS, 1)
+
+    # Default hop limit and traffic class
+    cli.sendto(b"def", ("::1", port))
+    data, anc, flags, _ = srv.recvmsg(16, 1024)
+    assert data == b"def" and flags == 0
+    got = {(l, t): array.array("i", d)[0] for l, t, d in anc}
+    assert got == {(socket.IPPROTO_IPV6, socket.IPV6_HOPLIMIT): 64, (socket.IPPROTO_IPV6, socket.IPV6_TCLASS): 0}, got
+
+    # Explicit per-packet hop limit and traffic class via sendmsg()
+    cli.sendmsg(
+        [b"set"],
+        [
+            (socket.IPPROTO_IPV6, socket.IPV6_HOPLIMIT, array.array("i", [7])),
+            (socket.IPPROTO_IPV6, socket.IPV6_TCLASS, array.array("i", [0x28])),
+        ],
+        0,
+        ("::1", port),
+    )
+    data, anc, flags, _ = srv.recvmsg(16, socket.CMSG_SPACE(4) * 2)
+    assert data == b"set" and flags == 0
+    got = {(l, t): array.array("i", d)[0] for l, t, d in anc}
+    assert got == {(socket.IPPROTO_IPV6, socket.IPV6_HOPLIMIT): 7, (socket.IPPROTO_IPV6, socket.IPV6_TCLASS): 0x28}, got
+
+    # Truncation: space for one cmsg drops the second and sets MSG_CTRUNC
+    cli.sendto(b"tr", ("::1", port))
+    data, anc, flags, _ = srv.recvmsg(16, socket.CMSG_SPACE(4))
+    assert data == b"tr" and len(anc) == 1 and (flags & socket.MSG_CTRUNC)
+
+    # Malformed cmsg payload size (5 bytes instead of 4) fails with EINVAL
+    try:
+        cli.sendmsg([b"bad"], [(socket.IPPROTO_IPV6, socket.IPV6_TCLASS, b"\\x00" * 5)], 0, ("::1", port))
+    except OSError as e:
+        assert e.errno == errno.EINVAL, e
+    else:
+        raise AssertionError("expected EINVAL on odd cmsg size")
+finally:
+    cli.close()
+    srv.close()
+print("ok")
+`,
+    );
+    assert.equal(out, 'ok\n');
+  });
+
   it('no process faulted or called an unimplemented system call', () => {
     assert.deepEqual(problems(t), []);
   });

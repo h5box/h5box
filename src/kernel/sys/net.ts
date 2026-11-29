@@ -16,6 +16,8 @@ const TYPE_MASK = 0xf;
 interface Control {
   rights?: number[];
   cred?: UCred;
+  hoplimit?: number;
+  tclass?: number;
 }
 
 export function installNetSyscalls(k: Kernel): void {
@@ -88,18 +90,24 @@ export function installNetSyscalls(k: Kernel): void {
     return 0;
   };
 
-  // sendto, and sendmsg with `control`: descriptors (SCM_RIGHTS) and
-  // credentials (SCM_CREDENTIALS), for UNIX-domain sockets only.
+  // sendto, and sendmsg with `control`: UNIX-domain descriptors/credentials
+  // (SCM_RIGHTS, SCM_CREDENTIALS) and IPv6 RFC 3542 hoplimit/tclass.
   h[K.sendto] = (task, fd: number, data: Uint8Array, flags: number, addr: SockAddr | null, control: Control | null = null) => {
     const s = sock(task, fd);
     if (!control) return s.send(task, data, flags, addr);
-    if (s.domain !== A.AF_UNIX) throw new KError(E.INVAL);
-    return s.send(task, data, flags, addr, k.net.scm.attach(task, control.rights ?? [], control.cred ?? null));
+    const hasUnix = (control.rights !== undefined && control.rights.length > 0) || control.cred != null;
+    const hasV6 = control.hoplimit !== undefined || control.tclass !== undefined;
+    if (hasUnix && s.domain !== A.AF_UNIX) throw new KError(E.INVAL);
+    if (hasV6 && s.domain !== A.AF_INET6) throw new KError(E.INVAL);
+    const anc = hasUnix ? k.net.scm.attach(task, control.rights ?? [], control.cred ?? null) : null;
+    const ipMeta = hasV6 ? { hoplimit: control.hoplimit, tclass: control.tclass } : null;
+    return s.send(task, data, flags, addr, anc, ipMeta);
   };
 
   // recvfrom, and recvmsg with room for `maxFds` descriptors (-1: no control
   // buffer). Descriptors that came along are installed, the rest closed
-  // (`ctrunc`); `cred` is there when the socket has SO_PASSCRED.
+  // (`ctrunc`); `cred` is there when the socket has SO_PASSCRED; `hoplimit`
+  // and `tclass` are there when IPV6_RECVHOPLIMIT / IPV6_RECVTCLASS are set.
   h[K.recvfrom] = async (task, fd: number, len: number, flags: number, maxFds = -1) => {
     const s = sock(task, fd);
     const r = await s.recv(task, Math.min(len >>> 0, MAX_IO_BYTES), flags);
@@ -112,6 +120,8 @@ export function installNetSyscalls(k: Kernel): void {
       if (got.truncated) out.ctrunc = true;
     }
     if (s.passCred) out.cred = { ...(r.anc?.cred ?? NO_CRED) };
+    if (s.recvHopLimit) out.hoplimit = r.ipMeta?.hoplimit ?? 64;
+    if (s.recvTclass) out.tclass = r.ipMeta?.tclass ?? 0;
     return out;
   };
 

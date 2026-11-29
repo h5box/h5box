@@ -92,6 +92,14 @@ export class UdpOptions {
         if (v !== 0 && v !== 1) throw new KError(E.INVAL);
         this.values.set(key, v);
         return true;
+      case -A.IPV6_RECVHOPLIMIT:
+      case -A.IPV6_RECVTCLASS:
+        this.values.set(key, v ? 1 : 0);
+        return true;
+      case -A.IPV6_TCLASS:
+        if (v < -1 || v > 255) throw new KError(E.INVAL);
+        this.values.set(key, v === -1 ? 0 : v);
+        return true;
       case A.IP_MULTICAST_LOOP:
         this.values.set(key, v ? 1 : 0);
         return true;
@@ -161,6 +169,9 @@ export class UdpOptions {
       case A.IP_MULTICAST_IF:
         return '0.0.0.0';
       case -A.IPV6_MULTICAST_IF:
+      case -A.IPV6_RECVHOPLIMIT:
+      case -A.IPV6_RECVTCLASS:
+      case -A.IPV6_TCLASS:
         return 0;
       default:
         return undefined;
@@ -170,6 +181,26 @@ export class UdpOptions {
   /** Whether multicast this socket sends comes back to the box's sockets. */
   get loop(): boolean {
     return this.get(this.family === A.AF_INET6 ? A.IPPROTO_IPV6 : A.IPPROTO_IP, this.family === A.AF_INET6 ? A.IPV6_MULTICAST_LOOP : A.IP_MULTICAST_LOOP) !== 0;
+  }
+
+  get recvHopLimit(): boolean {
+    return this.family === A.AF_INET6 && this.get(A.IPPROTO_IPV6, A.IPV6_RECVHOPLIMIT) !== 0;
+  }
+
+  get recvTclass(): boolean {
+    return this.family === A.AF_INET6 && this.get(A.IPPROTO_IPV6, A.IPV6_RECVTCLASS) !== 0;
+  }
+
+  get unicastHops(): number {
+    return this.get(A.IPPROTO_IPV6, A.IPV6_UNICAST_HOPS) as number;
+  }
+
+  get multicastHops(): number {
+    return this.get(A.IPPROTO_IPV6, A.IPV6_MULTICAST_HOPS) as number;
+  }
+
+  get tclass(): number {
+    return this.get(A.IPPROTO_IPV6, A.IPV6_TCLASS) as number;
   }
 
   /** The address multicast this socket sends comes from, when it is bound to any address. */
