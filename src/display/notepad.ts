@@ -248,7 +248,7 @@ export function createNotepad(h: NotepadHost): Notepad {
     return code === 'EOPNOTSUPP' ? words.whole : shell.why(code) || String((err as Error)?.message ?? err);
   };
   /** Its title (a dot first where it has changes not saved) and file, as the display is told. */
-  const titled = (): void => h.send({ type: 'notepad', window: id, title: `${dirty ? '● ' : ''}${fill(words.title, { name })}`, path });
+  const titled = (): void => h.send({ type: 'title', window: id, title: `${dirty ? '● ' : ''}${fill(words.title, { name })}`, path });
   /** Whether it has changes not saved: the title says so, and closing it asks first. */
   const changed = (): void => {
     const now = !ta.readOnly && ta.value !== saved;

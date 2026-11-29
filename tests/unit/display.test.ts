@@ -4745,7 +4745,7 @@ describe('display: file windows (docs/desktop.md 文件窗口)', () => {
         display.update(1, { focused: true });
         assert.equal(await display.openNotepad('/root/a.txt'), 2);
         assert.deepEqual([at().state, at().focused, display.windowList().filter((x) => x.kind === 'notepad').length], ['normal', true, 1]);
-        p.fromPage({ type: 'notepad', window: 2, title: '● a.txt - 记事本' });
+        p.fromPage({ type: 'title', window: 2, title: '● a.txt - 记事本' });
         await until(() => at().title === '● a.txt - 记事本', 'the title the page gave');
         await assert.rejects(display.screenshot({ window: 2 }), errno(95, /^window 2 is a notepad/));
       } finally {
@@ -4840,10 +4840,10 @@ describe('display: file windows (docs/desktop.md 文件窗口)', () => {
         const asked = display.pick({ kind: 'open', filters: [{ name: 'Text', patterns: ['*.txt'], mimes: [] }] });
         await until(() => layoutOf(p).length === 2, 'the layout with it');
         const w = display.windowList()[1];
-        assert.deepEqual([w.kind, w.title, w.pid, w.focused], ['picker', 'Open', 0, true]);
+        assert.deepEqual([w.kind, w.title, w.pid, w.focused], ['picker', '', 0, true], 'untitled until the page titles it in its words');
         const sw = layoutOf(p)[1];
         assert.deepEqual([sw.picker?.kind, sw.modal, sw.blocked], ['open', { owner: null, flash: 0 }, undefined]);
-        p.fromPage({ type: 'notepad', window: w.id, title: '打开' });
+        p.fromPage({ type: 'title', window: w.id, title: '打开' });
         await until(() => display.windowList()[1]?.title === '打开', 'titled in the desktop\'s words');
         await assert.rejects(display.screenshot({ window: w.id }), errno(95, /a file chooser/));
         p.fromPage({ type: 'picked', window: w.id, answer: { paths: ['/root/a.txt'], filter: 0 } });

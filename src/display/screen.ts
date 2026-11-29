@@ -236,8 +236,11 @@ export type FromPage =
   | { type: 'keyboard'; window: number | null }
   /** File window `window` shows directory `path` now, titled `title` (the user went there): WindowInfo.path and title. */
   | { type: 'files'; window: number; path: string; title: string }
-  /** Notepad `window` is titled `title` now (marked where it has changes not saved), on file `path` where it changed (saved as another); a file chooser's title in the desktop's words. */
-  | { type: 'notepad'; window: number; title: string; path?: string }
+  /**
+   * Window `window` of the shell's own is titled `title` now: a notepad (marked where it has changes not saved; on file
+   * `path` where it changed, saved as another), or a file chooser (in the desktop's words, where it was asked for none).
+   */
+  | { type: 'title'; window: number; title: string; path?: string }
   /** File chooser `window` is answered: it goes, and its asker has `answer`. */
   | { type: 'picked'; window: number; answer: PickAnswer }
   /** Notepad `window` goes (its user said so, asked as it closed). */

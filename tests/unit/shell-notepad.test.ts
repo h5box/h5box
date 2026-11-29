@@ -172,7 +172,7 @@ async function notepadOn(text: string, how: { stat?: (path: string) => Promise<u
     picks,
     text: () => ta.value,
     note: () => note.textContent,
-    title: () => sent.filter((m) => m.type === 'notepad').at(-1)?.title ?? 'f.txt - Notepad',
+    title: () => sent.filter((m) => m.type === 'title').at(-1)?.title ?? 'f.txt - Notepad',
     type: (to: string) => {
       ta.value = to;
       ta.dispatchEvent({ type: 'input' });
@@ -302,7 +302,7 @@ describe("the desktop's notepad: its saves (notepad.ts, on fake files)", () => {
     assert.deepEqual([np.saves[0].path, np.saves[0].data, np.saves[0].expect], ['/e/g.txt', 'one\nA', 'new']);
     np.saves[0].done();
     await until(() => np.note() === pw.saved);
-    const last = np.sent.filter((m) => m.type === 'notepad').at(-1)!;
+    const last = np.sent.filter((m) => m.type === 'title').at(-1)!;
     assert.deepEqual([last.title, last.path], ['g.txt - Notepad', '/e/g.txt']);
     // Saved again: to the new file, as it was saved (its stamp).
     np.type('one\nAB');
@@ -322,7 +322,7 @@ describe("the desktop's notepad: its saves (notepad.ts, on fake files)", () => {
     np.ctrlO();
     await until(() => np.text() === 'h\n');
     assert.deepEqual([np.picks[0].kind, np.picks[0].window, np.picks[0].currentFolder], ['open', 7, '/d']);
-    assert.equal(np.sent.filter((m) => m.type === 'notepad').at(-1)!.path, '/e/h.txt');
+    assert.equal(np.sent.filter((m) => m.type === 'title').at(-1)!.path, '/e/h.txt');
     const other = await notepadOn('one\n', { pick: { paths: ['/e/n.txt'] }, load: (p) => (p === '/e/n.txt' ? 'a\0b' : 'one\n') });
     other.ctrlO();
     await until(() => other.note() !== '' && other.note() !== pw.loading);

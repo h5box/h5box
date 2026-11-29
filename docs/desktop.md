@@ -1135,7 +1135,7 @@ const a = await box.display.pick({ kind: 'save', currentName: 'a.md', filters: [
 类型、确定、取消），回车在文件名框里是确定，Esc 取消；文件名框有 `<label>`。颜色、圆角、间距用文件窗口的变量与类（`--f-*`、`.f-btn`）。
 
 **接口与安全**：`box.display.pick(options)`（`api/display.ts`）经内核的 `display pick` 到显示，外壳内部（记事本、以后第 2 步的接线）走同一个调用；frame 模式进
-`FRAME_DISPLAY_OPS`。页面答 `FromPage picked`，标题按桌面语言改用 `FromPage notepad`。选项当作不可信的输入（第 2 步里它来自盒里任何程序）：
+`FRAME_DISPLAY_OPS`。页面答 `FromPage picked`，没给标题时显示一侧不起名，页面用桌面语言的字经 `FromPage title`（记事本也用它）起。选项当作不可信的输入（第 2 步里它来自盒里任何程序）：
 
 | 项 | 上限 | 超了或不对 |
 | --- | --- | --- |
@@ -1176,6 +1176,7 @@ const a = await box.display.pick({ kind: 'save', currentName: 'a.md', filters: [
   外来文件与拖入的文件夹条目变成可读的样子（`engine.ts` 的 `incoming`，连同 `page-drop.ts` 的 `entriesOf`）挪进 `desktop.files.js`；
   主脚本里只留建 `<input type=file>` 并在手势里同步 `click()`、拖放事件里同步取条目（隔了 `await` 浏览器就不认）。下载不要手势，整段按需。
   `dist/desktop.js` 27 695 → 27 066，测试自己打的包 27 972 → 27 298（上限 28 000 没动），`desktop.files.js` 26 280 → 27 255。
+  `display.js` 45 029 → 44 988（去掉显示一侧的英文标题、路径核对共用 `filesPath`、`activate` 的抬起合成一处）。
 
 以后可加的（这一步不做）：接盒里程序的请求（portal，第 2 步）、“文档”“表格”改回走它（第 3 步）、缩略图、搜索之外的过滤、收藏夹、最近位置、
 框里的复制移动删除重命名、预览栏、在框里按类型下拉改名字的扩展名。

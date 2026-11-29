@@ -235,8 +235,6 @@ const NOTEPAD_WIDTH = 640;
 const NOTEPAD_HEIGHT = 480;
 const PICK_WIDTH = 720;
 const PICK_HEIGHT = 460;
-/** A file chooser's title where none is asked for (the desktop gives one in its words). */
-const PICK_TITLES = { open: 'Open', save: 'Save As', folder: 'Select Folder' };
 const MAX_TITLE = 256;
 /** The directories the shell's views are told about, at most (a path is pick.ts's filesPath). */
 const MAX_WATCHED = 32;
@@ -2202,17 +2200,13 @@ export class Display implements ClientHost {
 
   /** Raises a window, shows it if minimized and gives it the keyboard. */
   private activate(w: Shown): void {
-    // A modal one: its owner comes with it, under it.
-    const o = isPage(w) ? w.over : undefined;
-    if (o) {
-      if (isPage(o)) o.minimized = false;
-      else o.top.minimized = false;
-      this.stack.push(...this.stack.splice(this.stack.indexOf(o), 1));
+    // Shown and on top; a modal one's owner first, under it.
+    for (const x of [isPage(w) ? w.over : undefined, w]) {
+      if (!x) continue;
+      if (isPage(x)) x.minimized = false;
+      else x.top.minimized = false;
+      this.stack.push(...this.stack.splice(this.stack.indexOf(x), 1));
     }
-    if (isPage(w)) w.minimized = false;
-    else w.top.minimized = false;
-    const i = this.stack.indexOf(w);
-    if (i !== this.stack.length - 1) this.stack.push(...this.stack.splice(i, 1));
     // Under a modal one: that one comes forward over it, has the keyboard, and its title bar flashes.
     const m = this.modalOf(w);
     if (m) {
@@ -2843,7 +2837,7 @@ export class Display implements ClientHost {
           w.title = m.title.slice(0, MAX_TITLE);
           this.refresh();
         }
-      } else if (m.type === 'notepad') {
+      } else if (m.type === 'title') {
         // A notepad's title (with the mark of changes not saved), and its file where it was saved as another; a file chooser's title in the desktop's words.
         const w = this.stack.find((x) => x.id === m.window);
         if (w && isPage(w) && (w.notepad || w.picker) && typeof m.title === 'string') {
@@ -3383,7 +3377,7 @@ export class Display implements ClientHost {
     const owner = o.window === null ? undefined : this.stack.find((w) => w.id === o.window);
     if (o.window !== null && !owner) throw new DisplayError(ENOENT, `pick: no window ${o.window}`);
     if (owner && this.modalOf(owner)) throw new DisplayError(EBUSY, `pick: window ${o.window} has a modal window over it already`);
-    const id = this.openPage({ picker: o, address: '', title: o.title || PICK_TITLES[o.kind] }, 'pick', PICK_WIDTH, PICK_HEIGHT, false);
+    const id = this.openPage({ picker: o, address: '', title: o.title }, 'pick', PICK_WIDTH, PICK_HEIGHT, false);
     const w = this.stack.find((x): x is PageWindow => x.id === id)!;
     if (owner) {
       // In the middle of its owner, within the work area.
