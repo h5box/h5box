@@ -138,6 +138,21 @@ describe("the desktop's icons where the user put them (files/spots.ts, place.ts)
     assert.deepEqual(writes, []);
   });
 
+  it('names made and removed 3000 times: no more than SPOTS_COUNT known (the oldest of those gone go first), those shown where they were; the text no more than SPOTS_COUNT', () => {
+    const stay = ['A', 'B'].map(file);
+    const spots: Spots = new Map([['A', [3, 1]], ['B', [5, 0]]]);
+    const last: { text?: string; timer?: ReturnType<typeof setTimeout> } = {};
+    for (let i = 0; i < 3000; i++) {
+      keep(spots, shownOf([...stay, file(`tmp${i}`)], spots, 8, 4), {} as Files, last);
+      clearTimeout(last.timer);
+    }
+    assert.equal(spots.size, SPOTS_COUNT);
+    assert.deepEqual([spots.get('A'), spots.get('B'), spots.has('tmp2999'), spots.has('tmp2998'), spots.has('tmp0')], [[3, 1], [5, 0], true, true, false]);
+    const many = Array.from({ length: SPOTS_COUNT + 100 }, (_, i) => `f${i}`);
+    const text = spotsText(new Map(many.map((k, i) => [k, [i % 9, i % 7]])), many);
+    assert.equal(Object.keys(JSON.parse(text).files).length, SPOTS_COUNT);
+  });
+
   it('排序方式: all in that order down the columns from the top of the first (the order is the caller\'s: the system icons first)', () => {
     const items = [system('trash'), ...['c', 'a', 'b'].map(file)];
     const spots: Spots = new Map([['a', [5, 5]]]);

@@ -6,7 +6,7 @@
 import { codeOf, dirOf, type Files } from './client.ts';
 import type { Item } from './model.ts';
 import { extOf } from './open.ts';
-import { keyOf, SPOTS, type Spots } from './spots.ts';
+import { keyOf, SPOTS, SPOTS_COUNT, type Spots } from './spots.ts';
 import type { MenuItem } from './shell.ts';
 import type { Grid } from './view.ts';
 import { windowWords } from './words.ts';
@@ -57,10 +57,10 @@ export function land(cells: number[], moving: boolean[], held: number, col: numb
   return out;
 }
 
-/** The file's text for `keys` (of the items there are now: what is gone is not kept), each where `spots` says. */
+/** The file's text for `keys` (of the items there are now: what is gone is not kept; the first SPOTS_COUNT), each where `spots` says. */
 export function spotsText(spots: Spots, keys: string[]): string {
   const out: Record<string, [string, unknown][]> = { files: [], system: [], places: [] };
-  for (const k of keys) if (spots.has(k)) out[k[0] === '\0' ? 'system' : k[0] === '/' ? 'places' : 'files'].push([k.replace('\0', ''), spots.get(k)]);
+  for (const k of keys.slice(0, SPOTS_COUNT)) if (spots.has(k)) out[k[0] === '\0' ? 'system' : k[0] === '/' ? 'places' : 'files'].push([k.replace('\0', ''), spots.get(k)]);
   return JSON.stringify({ version: 1, ...Object.fromEntries(Object.entries(out).map(([g, e]) => [g, Object.fromEntries(e)])) });
 }
 
@@ -89,10 +89,16 @@ export function arrange(spots: Spots, s: Shown, order: Item[]): void {
 
 /**
  * Keeps each shown where it is (one out of the grid, where it was put), and the file saying so, a little later, where it
- * does not already (`last`: what it was last given).
+ * does not already (`last`: what it was last given). Those gone stay known (a restore brings one back to its cell), but no
+ * more than SPOTS_COUNT are known in all: the oldest of those gone go first.
  */
 export function keep(spots: Spots, s: Shown, files: Files, last: { text?: string; timer?: ReturnType<typeof setTimeout> }): void {
   pin(spots, s, s.cells, () => false);
+  const shown = new Set(s.keys);
+  for (const k of spots.keys()) {
+    if (spots.size <= SPOTS_COUNT) break;
+    if (!shown.has(k)) spots.delete(k);
+  }
   const text = spotsText(spots, s.keys);
   if (text === last.text) return;
   last.text = text;
