@@ -7,6 +7,8 @@
 
 // The engine of the operations (files/ops.ts starts them) comes with this script, as `engine`.
 export * as engine from './engine.ts';
+export * as place from './place.ts';
+export { drag } from './drag.ts';
 export { trackTasks } from './cards.ts';
 export { createPicker } from './picker.ts';
 import { BIN, COMPUTER, plainPath } from '../home.ts';
@@ -14,7 +16,8 @@ import type { ScreenWindow } from '../screen.ts';
 import { CARDS_STYLE } from './cards.ts';
 import { dirOf, join } from './client.ts';
 import type { Item, Listing } from './model.ts';
-import { extOf, jpegSize, pictureSize, sizeText, textOf, timeText } from './open.ts';
+import { jpegSize, pictureSize, sizeText, textOf, timeText } from './open.ts';
+import { BY } from './place.ts';
 import { Every, meter, ROOM_MS, roomOf, showProperties, storageText, typeText as typeOfItem } from './props.ts';
 import type { FileShell, MenuItem } from './shell.ts';
 import { readBin, type InfoCache } from './trashinfo.ts';
@@ -615,7 +618,7 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
 
   /** By the column chosen: a directory has no size to go by, a launcher's type is its own; in the trash, where it was and when it went; This PC's places, what they are stored on and their room (given in their order by name). */
   const order = (items: Item[]): Item[] => {
-    const by = { name: undefined, size: (i: Item) => (i.dir ? 0 : (i.entry?.size ?? 0)), time: (i: Item) => i.entry?.mtimeMs ?? 0, type: (i: Item) => (i.dir ? '' : i.app ? 'desktop' : extOf(i.name)), origin: (i: Item) => i.trashed?.origin ?? '', deleted: (i: Item) => i.trashed?.date ?? 0, kind: kindText, free: (i: Item) => i.place?.free ?? -1, total: (i: Item) => i.place?.total ?? -1 }[sort.key];
+    const by = { ...BY, origin: (i: Item) => i.trashed?.origin ?? '', deleted: (i: Item) => i.trashed?.date ?? 0, kind: kindText, free: (i: Item) => i.place?.free ?? -1, total: (i: Item) => i.place?.total ?? -1 }[sort.key];
     return shell.sort(items, sort.desc, by);
   };
   /**

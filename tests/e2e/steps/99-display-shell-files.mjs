@@ -584,6 +584,12 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
 
   /** The file window's own commands: its bars, its menus, its keys; what it previews; a file opened by its type. */
   const commands = async (p, frame, label) => {
+    // How many icons the desktop had when the file windows' script was asked for (loaded once it is drawn, docs/desktop.md 数字).
+    let drawn = null;
+    await p.context().route(/\/desktop\.files\.js(\?[^/]*)?$/, async (route) => {
+      drawn ??= ((x) => x?.desk.length ?? 0)(await state(p, frame).catch(() => null));
+      await route.continue().catch(() => {});
+    });
     // On the desktop from the start: a picture larger than the screen, one too large to decode (by what its file says:
     // 9000 by 9000; the file is its header alone), and a file named as a text that is none.
     await start(p, frame, {}, async (box) => {
@@ -622,7 +628,8 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     // that is none is said so, neither opened nor downloaded unasked.
     const icon = (x, name) => x.desk.find((i) => i.name === name);
     let s = await shows(p, frame, 'the files on the desktop', (x) => ['wide.png', 'huge.png', 'elf.txt', 'link.png'].every((n) => icon(x, n)));
-    assert.ok(!s.scripts.includes('desktop.files.js'), `no file window yet: ${s.scripts}`);
+    await until(p, "the file windows' script asked for", async () => drawn !== null);
+    assert.equal(drawn, s.desk.length, 'not before the desktop was drawn');
     await dbl(p, icon(s, 'wide.png'));
     s = await shows(p, frame, 'the picture, from the desktop', (x) => x.preview?.canvas);
     assert.deepEqual([s.preview.name, s.preview.note, s.preview.fits, s.windows.length], ['wide.png', '3000 × 2000', true, 0], JSON.stringify(s.preview));
@@ -1070,7 +1077,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     s = await shows(p, frame, 'again: beside it', (x) => row(x, 'memo (2).txt')?.selected);
     await click(p, DESK, { button: 'right' });
     s = await shows(p, frame, "the desktop's menu", (x) => x.menu.length === 1);
-    assert.deepEqual(s.menu[0].map((m) => [m.text, m.disabled]), [['Undo Move', false], ['Refresh', false], ['Paste', false], ['New folder', false], ['New text document', false], ['Upload files…', false], ['Open in File Explorer', false]]);
+    assert.deepEqual(s.menu[0].map((m) => [m.text, m.disabled]), [['Undo Move', false], ['Sort by', false], ['Refresh', false], ['Paste', false], ['New folder', false], ['New text document', false], ['Upload files…', false], ['Open in File Explorer', false]]);
     await click(p, entryOf(s, 'Paste'));
     s = await shows(p, frame, 'on the desktop: beside the one copied', (x) => icon(x, 'memo (2).txt')?.selected && x.menu.length === 0);
     assert.deepEqual(await dirNames(p, '/root/Desktop'), ['a.txt', 'folder', 'memo (2).txt', 'memo.txt', 'term.desktop']);
@@ -1128,9 +1135,11 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     // A folder does not go into itself; what is where it would go has nowhere to go.
     s = await dragTo(icon(s, 'folder'), { x: icon(s, 'folder').x + 4, y: icon(s, 'folder').y + 30 }, '');
     await letGo();
-    s = await dragTo(icon(s, 'folder'), DESK, '');
+    // Onto the desktop's blank, where it is: put there (docs/desktop.md 桌面图标的位置), away from where the others are dropped.
+    s = await dragTo(icon(s, 'folder'), { x: 250, y: 300 }, '');
     await letGo();
     assert.ok(await exists(p, '/root/Desktop/folder'));
+    s = await shows(p, frame, 'the folder where it was let go', (x) => Math.abs(icon(x, 'folder').x - 245) < 50 && Math.abs(icon(x, 'folder').y - 300) < 50);
 
     // 6. From another file system a drag copies (said so); into storage that is read-only nothing goes, and the card says why.
     await click(p, s.windows[0].side.find((b) => b.name === 'usb'));
@@ -1194,7 +1203,14 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     // 7. Both show the files as they are now: what a program in the box makes, writes and removes comes and goes by itself.
     await click(p, s.windows[0].side.find((b) => b.name === 'Desktop'));
     s = await shows(p, frame, 'the window on ~/Desktop again', (x) => x.windows[0].crumbs.at(-1).text === 'Desktop' && row(x, 'memo.txt'));
-    assert.deepEqual(rowsOf(s), s.desk.filter((i) => !['usb', 'Recycle Bin', 'This PC'].includes(i.name)).map((i) => i.name), 'the same items, in the same order');
+    // The same items; each in its own order: the window by its column (by name, folders first), the desktop by where they
+    // are (down each column, then the next: one was put elsewhere on it, above), which is the order they are read in.
+    const kinds = await p.evaluate(() => window.box.readDirectory('/root/Desktop'));
+    const folders = new Set(kinds.filter((e) => e.type === 'directory').map((e) => e.name));
+    const byName = new Intl.Collator('en-US', { numeric: true, sensitivity: 'base' });
+    assert.deepEqual([...rowsOf(s)].sort(), s.desk.filter((i) => !['usb', 'Recycle Bin', 'This PC'].includes(i.name)).map((i) => i.name).sort(), 'the same items');
+    assert.deepEqual(rowsOf(s), [...rowsOf(s)].sort((a, b) => folders.has(b) - folders.has(a) || byName.compare(a, b)), 'the window: by name, folders first');
+    assert.deepEqual(s.desk.map((i) => i.name), [...s.desk].sort((a, b) => Math.round(a.x) - Math.round(b.x) || a.y - b.y).map((i) => i.name), 'the desktop: by where they are');
     await p.evaluate(() => window.box.exec('mkdir -p /root/Desktop/made /root/Desktop/up/mid/low && touch /root/Desktop/made.log'));
     s = await shows(p, frame, 'what a program made, in both', (x) => icon(x, 'made') && icon(x, 'made.log') && row(x, 'made') && row(x, 'made.log') && row(x, 'up'), 5000);
     assert.equal(row(s, 'made.log').cells[2], '0 B');
@@ -1355,13 +1371,16 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     let s = await shows(p, frame, 'the desktop', (x) => icon(x, 'z.txt'));
     const normal = s.deskCursor;
     assert.notEqual(normal, 'progress');
-    // 1. Chosen: the script asked for ahead; that it failed is not said, nor does the pointer wait for it.
-    await click(p, icon(s, 'x.txt'));
+    // 1. Asked for ahead once the desktop is drawn; that it failed is not said, nor does the pointer wait for it.
     await until(p, 'the first request failed', async () => failed === 1);
     await settled();
     s = await state(p, frame);
-    assert.deepEqual([s.toast, s.deskCursor], [null, normal]);
-    // 2. Delete: asked for again (the browser keeps the address that failed as failed), failed again: said so, nothing gone.
+    assert.deepEqual([s.toast, s.deskCursor, asked.length], [null, normal, 1]);
+    // 2. Chosen, nothing asked for; Delete: asked for again (the browser keeps the address that failed as failed), failed
+    // again: said so, nothing gone.
+    await click(p, icon(s, 'x.txt'));
+    await settled();
+    assert.equal(asked.length, 1);
     await press(p, 'Delete');
     s = await shows(p, frame, 'said that it was not loaded', (x) => x.toast);
     assert.deepEqual([s.toast, asked.length, s.deskCursor, await exists(p, '/root/Desktop/x.txt')], ['The file operations could not be loaded. Try again.', 2, normal, true]);

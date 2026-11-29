@@ -120,6 +120,8 @@ const WINDOW_ZH = {
   time: '修改日期',
   type: '类型',
   size: '大小',
+  /** The desktop's menu that orders its icons by one of the above. */
+  sortBy: '排序方式',
   ascending: '递增',
   descending: '递减',
   items: '{n} 个项目',
@@ -198,6 +200,7 @@ const WINDOW_EN: WindowWords = {
   time: 'Date modified',
   type: 'Type',
   size: 'Size',
+  sortBy: 'Sort by',
   ascending: 'Ascending',
   descending: 'Descending',
   items: '{n} {n?item|items}',

@@ -1,6 +1,6 @@
 // The engine of the desktop's file operations (docs/desktop.md 文件窗口, 回收站与撤销): the work of the tasks that
 // Ops (ops.ts) and the Trash (trash.ts) start. It comes with the file windows' script (desktop.files.js), which the
-// desktop loads when the first operation starts (or before, as soon as something is chosen): a task is there, and
+// desktop loads when the first operation starts (or before, once it is drawn): a task is there, and
 // counted as a step to wait for, from the moment it is asked for, and its work begins once this is loaded.
 
 import { BIN, TRASH } from '../home.ts';

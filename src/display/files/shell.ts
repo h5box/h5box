@@ -72,6 +72,8 @@ export interface Held {
   x: number;
   y: number;
   width?: number;
+  /** Let go over the blank of the view it is from (`x`, `y` of the page): it is put there (the desktop's, ViewHost.put). */
+  put?: (x: number, y: number) => void;
 }
 
 /** What a place's file system is stored on (PlaceSpace.storage). */
@@ -166,8 +168,6 @@ export interface FileShell {
   readonly tray: HTMLElement;
   /** The module of the file windows (dist/desktop.files.js), loaded when first asked for. */
   windows(): Promise<typeof import('./window.ts')>;
-  /** Loads that module now, without waiting for it (something is chosen: an operation may follow, and does not wait then). */
-  warm(): void;
   remove(): void;
 }
 
@@ -536,107 +536,27 @@ export function createFileShell(h: FileShellHost): FileShell {
   const devs = new Map<string, number>();
   /** The drag under way: from which view's element, and how it ends. */
   let dragging: { from: HTMLElement; end: () => void } | null = null;
+  // The drag itself is the file windows' script's (drag.ts), loaded once the desktop is drawn: where it is not there yet,
+  // the drag starts once it is, where the pointer is then; let go, cancelled, the pointer taken (each ends the view's
+  // capture of it: lostpointercapture) or Esc meanwhile, it never does.
   const drag = (ev: PointerEvent, from: HTMLElement, items: Item[], held: Held): void => {
-    const sources: Source[] = items.map(sourceOf);
-    const dev = items[0].entry!.dev;
-    // Under the pointer, held where it was pressed (the file managers of Windows and macOS do so); several: their count at its corner, where it goes below it.
-    const r0 = held.el.getBoundingClientRect();
-    const [hx, hy] = [held.x - r0.left, held.y - r0.top];
-    // It as it is drawn where it is, standing alone: its style and its parts' written on them (classes draw it only there).
-    const copy = held.el.cloneNode(true) as HTMLElement;
-    const write = (a: Element, b: HTMLElement): void => {
-      const cs = getComputedStyle(a);
-      for (const p of cs) b.style.setProperty(p, cs.getPropertyValue(p));
-      // Nothing of it is under the pointer: where it goes is what is under the copy.
-      b.style.pointerEvents = 'none';
-      // Nor anything to a screen reader or the keyboard (the item is in its list still): no role, tab stop, title of it.
-      for (const n of ['role', 'tabindex', 'title']) b.removeAttribute(n);
-      [...a.children].forEach((c, i) => write(c, b.children[i] as HTMLElement));
-    };
-    write(held.el, copy);
-    // Its picture and its name only: not the ground and edge of one chosen or under the pointer, nor the ring of the one the keyboard is at (as Windows drags one).
-    Object.assign(copy.style, { position: 'static', transform: 'none', opacity: '.75', background: 'none', borderColor: 'transparent', outline: 'none', ...(held.width && { width: `${held.width}px` }) });
-    const ghost = el('div', 'f-ghost');
-    ghost.setAttribute('aria-hidden', 'true');
-    ghost.inert = true;
-    const tip = el('span');
-    ghost.append(copy, el('b', '', items.length > 1 ? String(items.length) : ''), tip);
-    layer.append(ghost);
-    let target: { dir: string; how: 'move' | 'copy' } | null = null;
-    /** The file system of where the pointer is is being asked: until it is known, nothing is said of a move or a copy there. */
-    let asking: Promise<unknown> | null = null;
-    let let_go = false;
-    let [ctrl, shift, x, y] = [ev.ctrlKey || ev.metaKey, ev.shiftKey, ev.clientX, ev.clientY];
-    const update = (): void => {
-      const r = layer.getBoundingClientRect();
-      ghost.style.transform = `translate(${x - r.left - hx}px, ${y - r.top - hy}px)`;
-      const d = destOf(h.root.elementFromPoint(x, y), sources);
-      target = asking = null;
-      if (d) {
-        // On one file system a move, onto another a copy; Ctrl copies, Shift moves. Which it is where the directory's file
-        // system is not known yet is not guessed (a move said, and a copy made, or the other way round): it is asked.
-        const there = dirs.devOf(d.dir) ?? devs.get(d.dir);
-        // Into the trash, whatever the file system: deleted (Shift: for good, asked first).
-        const how = d.dir === BIN ? 'move' : ctrl ? 'copy' : shift || there === dev ? 'move' : there === undefined ? null : 'copy';
-        if (how === null) asking = files.stat(d.dir).then((e) => (devs.set(d.dir, e.dev), ghost.isConnected && update()), () => {});
-        // Moved to where it is: nothing to do.
-        else if (how === 'copy' || !sources.every((s) => dirOf(s.path) === d.dir)) target = { dir: d.dir, how };
-      }
-      dropOver(target ? d!.zone : null);
-      // Onto the trash with Shift: for good (asked first), as said.
-      tip.textContent = !target ? '' : target.dir === BIN && shift ? words.trash.erase : fill(target.how === 'move' ? words.moveTo : words.copyTo, { dir: name(target.dir) });
+    const wait = (e: Event): void => {
+      if ('key' in e ? e.key !== 'Escape' : (e as PointerEvent).pointerId !== ev.pointerId) return;
+      if (e.type === 'pointermove') return void (ev = e as PointerEvent);
+      if ('key' in e) e.preventDefault(), e.stopPropagation();
+      end();
     };
     const end = (): void => {
       dragging = null;
-      ghost.remove();
-      dropOver(null);
-      from.removeEventListener('pointermove', move);
-      from.removeEventListener('pointerup', up);
-      from.removeEventListener('pointercancel', end);
-      from.removeEventListener('lostpointercapture', lost);
-      doc.removeEventListener('keydown', key, true);
-      doc.removeEventListener('keyup', key, true);
-      if (from.hasPointerCapture(ev.pointerId)) from.releasePointerCapture(ev.pointerId);
+      for (const t of ['pointermove', 'lostpointercapture', 'keydown']) (t === 'keydown' ? doc : from).removeEventListener(t, wait, true);
     };
-    const move = (e: PointerEvent): void => {
-      if (let_go) return;
-      [ctrl, shift, x, y] = [e.ctrlKey || e.metaKey, e.shiftKey, e.clientX, e.clientY];
-      update();
-    };
-    const up = (): void => {
-      // Let go while the place's file system is asked: it goes there once that is known, as it would have been said.
-      if (!let_go && asking) return void ((let_go = true), asking.then(up));
-      const t = target;
+    for (const t of ['pointermove', 'lostpointercapture', 'keydown']) (t === 'keydown' ? doc : from).addEventListener(t, wait, true);
+    const me = (dragging = { from, end });
+    void windows().then((m) => {
+      if (dragging !== me) return;
       end();
-      if (!t) return;
-      if (t.dir === BIN) return void trash.remove(items, shift).catch(fail);
-      const task = ops.transfer(sources, t.dir, t.how);
-      void task.over.then(() => {
-        for (const v of views) if (v.host.dir() === t.dir && task.made.length) v.select(task.made);
-      });
-    };
-    // The pointer taken from it on the way (not by its letting go, which waits for where it goes): the drag ends.
-    const lost = (e: PointerEvent): void => {
-      if (e.pointerId === ev.pointerId && !let_go) end();
-    };
-    const key = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        return end();
-      }
-      if (let_go) return;
-      [ctrl, shift] = [e.ctrlKey || e.metaKey, e.shiftKey];
-      update();
-    };
-    from.addEventListener('pointermove', move);
-    from.addEventListener('pointerup', up);
-    from.addEventListener('pointercancel', end);
-    from.addEventListener('lostpointercapture', lost);
-    doc.addEventListener('keydown', key, true);
-    doc.addEventListener('keyup', key, true);
-    dragging = { from, end };
-    update();
+      m.drag({ shell, layer, destOf, dropOver, devs, set: (d) => (dragging = d) }, ev, from, items, held);
+    }, fail);
   };
   const undrag = (from: HTMLElement): void => {
     if (dragging?.from === from) dragging.end();
@@ -790,7 +710,6 @@ export function createFileShell(h: FileShellHost): FileShell {
     notices: panel,
     tray,
     windows,
-    warm: () => void windows().catch(() => {}),
     remove() {
       closeMenu();
       offOps();

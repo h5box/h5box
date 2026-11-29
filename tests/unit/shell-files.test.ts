@@ -22,7 +22,7 @@ const engine = async (): Promise<typeof engineModule> => engineModule;
 const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
 const app = (id: string, over: Partial<AppInfo> = {}): AppInfo => ({ id, type: 'Application', name: id.replace('.desktop', ''), categories: [], mimeTypes: [], file: `/usr/share/applications/${id}`, ...over });
 const failure = (code: string, text = 'no'): Error => new Error(`${code}: ${text}`);
-/** The bound of desktop.js gzipped (-9), what it was once slimmed (27 266 with the engine and the cards moved out), the drag's own picture and its ends (27 928), and a little. */
+/** The bound of desktop.js gzipped (-9), what it was once slimmed (27 266 with the engine and the cards moved out), the drag's own picture and its ends (27 928), and a little; the icons where the user put them (27 958, the drag itself moved out to desktop.files.js); after their review (27 994: 排序方式 moved out, the drag that waits for its script and the idle preload in). */
 const DESKTOP_GZ = 28_000;
 
 /**
@@ -709,10 +709,10 @@ describe("the desktop's files: what each of its two scripts holds (scripts/build
   // does without until the first operation (or a choice) loads it.
   it('desktop.files.js is the window, the engine of the operations and their cards, with their words and a few small functions of the file layer: not the layer, its view or its tables', async () => {
     const { code, inputs } = await bundle('src/display/files/window.ts');
-    assert.deepEqual(Object.keys(inputs).sort(), ['cards', 'client', 'engine', 'open', 'ops', 'picker', 'props', 'trashinfo', 'window', 'words'].map((n) => `src/display/files/${n}.ts`).concat('src/display/home.ts', 'src/display/page-drop.ts'));
+    assert.deepEqual(Object.keys(inputs).sort(), ['cards', 'client', 'drag', 'engine', 'model', 'open', 'ops', 'picker', 'place', 'props', 'spots', 'trashinfo', 'window', 'words'].map((n) => `src/display/files/${n}.ts`).concat('src/display/home.ts', 'src/display/page-drop.ts'));
     // Of the modules it shares with the desktop's script, little: no table of types, none of the layer's own words.
     const bytes = (n: string): number => inputs[`src/display/files/${n}`] ?? inputs[`src/display/${n}`];
-    assert.ok(bytes('client.ts') < 400 && bytes('open.ts') < 2500 && bytes('home.ts') < 300 && bytes('ops.ts') < 200 && bytes('page-drop.ts') < 300, JSON.stringify(inputs));
+    assert.ok(bytes('client.ts') < 400 && bytes('open.ts') < 2500 && bytes('home.ts') < 300 && bytes('ops.ts') < 200 && bytes('page-drop.ts') < 300 && bytes('model.ts') < 200 && bytes('spots.ts') < 300, JSON.stringify(inputs));
     for (const word of ['wordprocessingml', fileWords('zh').newFileName, fileWords('en').trash.unknownLeft]) assert.ok(!code.includes(word), word);
     assert.ok(code.includes(opWords('en').deleteNote) && code.includes(opWords('en').trash.notHere));
   });
@@ -722,10 +722,12 @@ describe("the desktop's files: what each of its two scripts holds (scripts/build
   it(`desktop.js is the desktop, the file layer and its view, without the engine, the cards or their words, and at most ${DESKTOP_GZ} bytes gzipped`, async () => {
     const { code, bytes, inputs } = await bundle('src/display/desktop.ts');
     // Nor the file chooser (files/picker.ts, docs/desktop.md 选择框): only its entry (a kind of window, the view's ViewHost.pick).
-    for (const n of ['engine', 'cards', 'window', 'props', 'trashinfo', 'picker']) assert.ok(!(`src/display/files/${n}.ts` in inputs), n);
+    // Nor what drags, puts the icons elsewhere, orders and writes them (docs/desktop.md 桌面图标的位置): only reading where they are.
+    for (const n of ['engine', 'cards', 'window', 'props', 'trashinfo', 'picker', 'drag', 'place']) assert.ok(!(`src/display/files/${n}.ts` in inputs), n);
     // Nor the cards' own styles (a card, the toast is, stays), nor what is read out of the box to download or put into it from outside (the engine's).
     assert.ok(code.includes('.f-task strong') && !code.includes('.f-task progress') && !code.includes('toast limit') && !code.includes('.f-task .x') && !code.includes('createObjectURL') && !('src/display/page-drop.ts' in inputs), JSON.stringify(inputs));
-    for (const word of [opWords('en').deleteNote, opWords('en').copying, opWords('en').trash.emptyFailed, pickerWords('en').replace, pickerWords('zh').readOnly]) assert.ok(!code.includes(word), word);
+    // Nor the desktop's 排序方式 (its menu comes with what orders the icons).
+    for (const word of [opWords('en').deleteNote, opWords('en').copying, opWords('en').trash.emptyFailed, pickerWords('en').replace, pickerWords('zh').readOnly, 'Sort by', 'Date modified']) assert.ok(!code.includes(word), word);
     const { gzipSync } = await import('node:zlib');
     const gz = gzipSync(bytes, { level: 9 }).byteLength;
     assert.ok(gz <= DESKTOP_GZ, `desktop.js: ${gz} bytes gzipped, over ${DESKTOP_GZ}: ${JSON.stringify(inputs)}`);

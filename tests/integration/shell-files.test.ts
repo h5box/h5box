@@ -799,4 +799,37 @@ describe("the desktop's files (display calls files, places, watchFiles, openFile
       rmSync(disk, { recursive: true, force: true });
     }
   });
+
+  it("the file of where the desktop's icons are: written whole beside it and renamed over it, through no link; read back as written; a bad one read as none", async () => {
+    const { save } = await import('../../src/display/files/place.ts');
+    const { SPOTS, SPOTS_MAX, spotsOf } = await import('../../src/display/files/spots.ts');
+    const files = direct();
+    const text = (path: string): Promise<string> => box.readFile(path, 'utf-8').catch(() => '');
+    const names = async (dir: string): Promise<string[]> => (await files.list(dir)).map((e) => e.name).sort();
+    await box.exec('rm -rf /root/.config /root/elsewhere && mkdir -p /root/elsewhere');
+    // Made with its directories (the user's alone), and read back.
+    await save(files, '{"version":1,"files":{"a.txt":[2,3]}}');
+    assert.equal(await text(SPOTS), '{"version":1,"files":{"a.txt":[2,3]}}');
+    assert.deepEqual([...spotsOf((await files.load(SPOTS, SPOTS_MAX)).data)], [['a.txt', [2, 3]]]);
+    assert.equal((await files.stat('/root/.config/h5box')).mode & 0o777, 0o700);
+    // Over what is there: a stale file beside it (a write cut short) goes; nothing else is left beside it.
+    await box.writeFile(`${SPOTS}.new`, 'stale');
+    await save(files, '{"version":1}');
+    assert.equal(await text(SPOTS), '{"version":1}');
+    assert.deepEqual(await names('/root/.config/h5box'), ['desktop.json']);
+    // A link where the file is: replaced by the file, what it pointed to not written.
+    await box.exec(`echo kept > /root/elsewhere/target && rm ${SPOTS} && ln -s /root/elsewhere/target ${SPOTS}`);
+    await save(files, '{"version":1,"files":{}}');
+    assert.equal((await files.stat(SPOTS, true)).type, 'file');
+    assert.equal(await text('/root/elsewhere/target'), 'kept\n');
+    // A link where its directory is: nothing written anywhere (ENOTDIR).
+    await box.exec('rm -rf /root/.config/h5box && ln -s /root/elsewhere /root/.config/h5box');
+    await assert.rejects(save(files, '{"version":1}'), code('ENOTDIR'));
+    assert.deepEqual(await names('/root/elsewhere'), ['target']);
+    // Too large to be read whole: as none (the desktop's load fails, EFBIG).
+    await box.exec('rm /root/.config/h5box && mkdir /root/.config/h5box');
+    await box.writeFile(SPOTS, new Uint8Array(SPOTS_MAX + 1).fill(32));
+    await assert.rejects(files.load(SPOTS, SPOTS_MAX), code('EFBIG'));
+    await box.exec('rm -rf /root/.config /root/elsewhere');
+  });
 });
