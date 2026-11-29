@@ -1231,4 +1231,32 @@ WebKit 26.6 的记录轮（工作站，八个步骤文件同时跑）：`attach(
 - 11-24：嵌入方给网址的程序暂不做（见分步的第 2 步）。内置程序与网页做的程序走应用包的几条，11-28 起由“外壳自己做文件管理、删应用包这一层”取代。
 - 11-24：frame 模式下网页窗口默认开、同源（frame 的源上的页面够得着什么、给嵌入方的后果见“网页窗口/安全”）。
 
-先这样定了、可以改的：登记放在 `display.js` 里，不另做按需的脚本（见“数字”）；演示页没有屏幕，这一步没加“桌面”的入口，排在后面的候选里。
+先这样定了、可以改的：登记放在 `display.js` 里，不另做按需的脚本（见“数字”）。演示站的桌面页见下一节。
+
+## 演示站的桌面页
+
+`demo/desktop.html` 与 `demo/desktop.ts`（构建成 `demo/dist/computer.js`：`desktop.js` 这个名字是显示的桌面模式的）：打开就是一台电脑。
+它也是给嵌入方看的范例，只用公开接口：`boot()`、`box.mount()`、`box.display.enable()`、`apps()`、`attach(el, { desktop })`。
+
+- **启动画面**：深色底、名字与一条按步骤走的进度（启动系统、打开文件、准备桌面、画桌面；只有步骤，没有百分比：镜像与程序按需下载，
+  页面量不到总量）。`attach()` 之后再要一次 `apps()`（桌面接上时自己要的那次先回来）、等两帧，桌面已画出，画面淡出。
+  `document.documentElement.dataset.state` 是 `booting`、`asking`、`ready`、`failed`（测试等它）。
+- **失败**说人话，下面一行给细节：浏览器缺 WebAssembly 或共享内存；页面没有跨源隔离（写明两个响应头，给网站管理员）；嵌在别的
+  页面里；某个文件没下载下来（从错误里认出文件名：脚本、镜像、`kernel.worker.js`）。能重试的给“重试”（重新载入）。页面自己的脚本
+  没下载下来时由 HTML 里的 `onerror` 说。
+- **镜像** `demo/desktop.h5img`（`scripts/build.mjs`）：程序包里默认进镜像的命令行程序（带桌面条目的图形示例除外），加上程序包里有的
+  `DESKTOP_APPS`（foot、WordCraft、GridCraft、中文字体层）；没有程序包时只有 toolbox，桌面照样能用（系统图标、文件窗口、任务管理器、记事本）。
+- **留得住的**：主文件夹 `/root`（连同 `~/Desktop`）是卷，存放处是页面源上的 IndexedDB 数据库 `h5box-desktop-home`（同名的卷 key；
+  与开发者视图的 `h5box-demo-root` 分开）；别处每次从镜像重来。只存改过的内容（压缩的层，见 [volumes.md](volumes.md)）。
+  另一个标签页占着时这一页的 `/root` 只在内存里，顶上一条提示。镜像的块另在 Cache API（`h5box-images`），不算主文件夹。
+- **清掉重来**：`?reset=1` 先在启动画面上问（默认的按钮是“不清空”），确认后删掉那个数据库再启动；另一个标签页开着时删不掉，说明并给重试。
+  做完从地址里去掉 `reset`，刷新不会再清。
+- **欢迎文件**：新的主文件夹（启动时还没有 `~/Desktop`）在登记复制完 `/etc/skel/Desktop` 之后放 `欢迎.txt`（英文 `Welcome.txt`），
+  双击由记事本打开；只放这一次，删了不再放。写到的程序名取 `apps()` 里的名字，镜像里没有那个程序就不写那一行。
+- **地址参数**：`?lang=zh|en`（默认 `navigator.language`）、`?reset=1`；网络的 `?net=`、`?relay=`、`?fetch=`、`&proxy=`、`&dns=` 与开发者视图
+  同一份解析（`demo/network.ts`；桌面上没有分享按钮，`relay` 只让盒里的开发服务器认中继的域名）。
+- **部署**：要 COOP `same-origin` 与 COEP `require-corp` 两个响应头（`scripts/serve.mjs` 照发）；`demo/` 整个目录一起上（页面、`dist/`、
+  `desktop.h5img`；`portal.sw.js` 在根上，桌面页不注册它），程序包解在 `demo/apps/` 后再构建。
+- **测试**：`tests/e2e/steps/99-desktop-page.mjs`（Chromium、Firefox）：画出、系统图标、欢迎文件与记事本（中英）、刷新后还在、删了不再放、
+  `?reset=1` 的两种回答、1024×600 与 1920×1080 量任务栏与显示的输出、缺隔离头、`kernel.worker.js` 与 `screen.js` 下载失败与重试；
+  有程序包时核对桌面上的终端与文字处理。打印冷启动与再次打开的耗时、字节。

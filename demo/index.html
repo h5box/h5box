@@ -63,6 +63,10 @@
       #status[data-state='error'] {
         color: var(--error);
       }
+      #desktop-link {
+        font: 12px var(--mono);
+        color: #58a6ff;
+      }
       #activity-toggle[aria-pressed='true'] {
         border-color: var(--accent);
       }
@@ -234,6 +238,7 @@
       <h1>h5box</h1>
       <span class="tagline">A Linux-compatible kernel in your browser tab</span>
       <span id="status" data-state="booting">booting…</span>
+      <a id="desktop-link" href="desktop.html" title="The same box as a computer: desktop, files, applications">desktop</a>
       <button type="button" id="activity-toggle" aria-pressed="false" hidden>activity</button>
     </header>
     <main>

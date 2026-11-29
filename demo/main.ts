@@ -5,8 +5,11 @@ import { Terminal as Xterm } from '@xterm/xterm';
 import { boot, indexedDbVolumeStore, type BootOptions, type H5Box, type HostCommands, type PortalShare, type Terminal } from '../src/index.ts';
 import { setupActivity } from './activity.ts';
 import { setupFiles } from './files.ts';
+import { allowRelayHosts, demoNetwork } from './network.ts';
 
 const statusEl = document.getElementById('status') as HTMLElement;
+// The desktop page, with this page's parameters (the network ones are the same).
+(document.getElementById('desktop-link') as HTMLAnchorElement).search = location.search;
 const processesEl = document.getElementById('processes') as HTMLElement;
 const snippetsEl = document.getElementById('snippets') as HTMLElement;
 
@@ -207,21 +210,12 @@ async function shellLoop(box: H5Box, term: Terminal, [shell, args]: [string, str
 async function main(): Promise<void> {
   const started = performance.now();
   const params = new URLSearchParams(location.search);
-  // ?net=<URL of a Wisp gateway, token included> connects the box to the network (see gateway/).
-  const net = params.get('net');
-  // ?relay=<URL of a relay, token included> offers to share portals publicly (see relay/).
-  const relay = params.get('relay');
   // ?frame=<URL of dist/frame.html on another origin> runs the box in a frame there: its
   // programs, storage and portals belong to that origin, and its network is confined.
   const frameParam = params.get('frame');
   const frame = frameParam ? new URL(frameParam, location.href) : undefined;
-  // ?fetch=1|0: HTTP(S) through the browser's fetch(), as far as CORS allows (docs/fetch-network.md). On by
-  // default without a gateway and a frame (a frame's network stays confined unless asked); &proxy=<CORS proxy>.
-  const fetchOn = params.get('fetch') === '1' || (params.get('fetch') !== '0' && !net && !frame);
-  const proxy = params.get('proxy') ?? undefined;
-  // &dns=<host[:port]> gives the box's DNS server a resolver for MX, TXT, SRV and other records.
-  const network =
-    net || fetchOn ? { wisp: net ?? undefined, dns: params.get('dns') ?? undefined, fetch: fetchOn && { proxy } } : undefined;
+  // ?net=, ?relay=, ?fetch=, &proxy=, &dns= (network.ts).
+  const { net, relay, fetch: fetchOn, proxy, network } = demoNetwork(params, !!frame);
   // ?node=1 lets JavaScript executables run: the experimental Node.js runtime (npm run build:node).
   // They are not sandboxed: what runs in the box can then act as the origin it runs on,
   // this page's unless the box is in a frame.
@@ -252,10 +246,7 @@ async function main(): Promise<void> {
     kept = code === 'EBUSY' ? 'not persistent (open in another tab)' : `/root not persistent (${code ?? String(err)})`;
     if (code !== 'EBUSY') console.warn('/root is not kept:', err);
   }
-  // Visitors of a portal shared through the relay ask for <id>.<the relay's domain>: dev servers that check
-  // the Host header against a list (Vite's server.allowedHosts) are told to accept it, as they accept localhost.
-  const relayDomain = relay ? new URL(relay, location.href).hostname : '';
-  if (/[a-z]/i.test(relayDomain) && !relayDomain.includes(':')) box.env.__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS = `.${relayDomain}`;
+  allowRelayHosts(box, relay);
   box.onLog((level, message) => {
     if (level === 'warn' || level === 'error') console.warn(`[kernel] ${message}`);
   });

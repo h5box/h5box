@@ -10,6 +10,8 @@
 //   demo/dist/           the demo app bundle (with its own copies of the above)
 //   demo/rootfs.h5img    the demo's root filesystem image: demo/apps' programs, with numpy and pandas
 //                        installed when the program package has their wheels (DEMO_WHEELS)
+//   demo/desktop.h5img   the desktop page's image (demo/desktop.html): the same programs without the graphical
+//                        examples, with the desktop's applications (DESKTOP_APPS) that demo/apps has
 //
 // Flags: --watch (rebuild on change)  --serve (also start the dev server)
 //        --no-minify (readable output, for debugging without source maps)
@@ -20,7 +22,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as esbuild from 'esbuild';
 import { JUST_BASH_BROWSER, patchJustBash } from '../src/lite/just-bash-patch.ts';
-import { buildRootfs } from '../tools/mkrootfs.mjs';
+import { appFiles, buildRootfs, programName } from '../tools/mkrootfs.mjs';
 import { normalizeName, wheelName } from '../tools/wheels.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -115,7 +117,8 @@ function targets(outdir, entry) {
 export const builds = [
   // agent.js: the tools for AI agents (src/agent), a module of their own over the public API; agent.desktop.js its desktop tools.
   ...targets('dist', { h5box: 'src/index.ts', agent: 'src/agent/index.ts', 'agent.desktop': 'src/agent/desktop.ts' }),
-  ...targets('demo/dist', { main: 'demo/main.ts', agent: 'src/agent/index.ts', 'agent.desktop': 'src/agent/desktop.ts' }),
+  // computer.js: the desktop page (demo/desktop.html); not desktop.js, which is the display's desktop next to it.
+  ...targets('demo/dist', { main: 'demo/main.ts', computer: 'demo/desktop.ts', agent: 'src/agent/index.ts', 'agent.desktop': 'src/agent/desktop.ts' }),
   // The portal service worker of the demo's own page, with the script its documents draw themselves with. Its URL
   // determines its scope, so the demo serves it from the site root.
   { ...common, entryPoints: { 'portal.sw': 'src/portal/sw.ts', 'portal.capture': 'src/portal/capture-draw.ts' }, outdir: 'demo', format: 'iife', sourcemap: false },
@@ -130,6 +133,21 @@ function demoWheels(appsDir) {
   if (!fs.existsSync(path.join(appsDir, 'python3.wasm')) || !fs.existsSync(dir)) return [];
   const there = new Set(fs.readdirSync(dir).filter((f) => f.endsWith('.whl')).map((f) => normalizeName(wheelName(f).distribution)));
   return DEMO_WHEELS.every((w) => there.has(w)) ? DEMO_WHEELS : [];
+}
+
+/** The applications the desktop page's image has besides the command-line programs: terminal, documents, spreadsheets. */
+const DESKTOP_APPS = ['foot', 'wordcraft', 'gridcraft', 'fonts-noto-sans-sc'];
+
+/**
+ * The programs of the desktop page's image (mkrootfs --programs): what the demo's image has but the graphical examples
+ * (a program with a desktop entry), and DESKTOP_APPS that demo/apps has. Null without demo/apps: the toolbox only.
+ */
+function desktopPrograms(appsDir) {
+  const { files } = appFiles(appsDir);
+  if (files.size === 0) return null;
+  const has = (n, ext) => fs.existsSync(path.join(appsDir, `${n}.${ext}`));
+  const cli = [...files.keys()].map(programName).filter((n) => !has(n, 'desktop'));
+  return [...cli, ...DESKTOP_APPS.filter((n) => has(n, 'wasm') || has(n, 'tar.gz'))];
 }
 
 async function copyAssets() {
@@ -150,6 +168,13 @@ async function copyAssets() {
   });
   const packages = wheels.length ? `, with ${wheels.join(' and ')} installed` : '';
   console.log(`demo rootfs: ${m.entries} entries, ${(m.size / 1024).toFixed(0)} KiB in a ${(m.bytes / 1024).toFixed(0)} KiB image${packages}, sha256 ${m.sha256}`);
+  const programs = desktopPrograms(appsDir);
+  const d = await buildRootfs(path.join(root, 'demo/desktop.h5img'), {
+    appsDir: programs ? appsDir : undefined,
+    programs: programs ?? undefined,
+    onWarning: (w) => console.warn(`desktop rootfs: warning: ${w}`),
+  });
+  console.log(`desktop rootfs: ${d.entries} entries, ${(d.size / 1024).toFixed(0)} KiB in a ${(d.bytes / 1024).toFixed(0)} KiB image, sha256 ${d.sha256}`);
 }
 
 if (import.meta.main) {
