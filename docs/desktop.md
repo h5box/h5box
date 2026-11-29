@@ -341,6 +341,8 @@ interface DesktopOptions {          // 经 postMessage 进 frame：只能是数�
   `screen.js` 10 427 → 10 441（+14：把 `snap` 交给外壳）；`desktop.tasks.js` +35（“显示桌面”的字随 `taskWords`）。
   评审修改（并上瘦身的修改之后，之前 5371ce2）：测试打的 `desktop.js` 27 131 → 27 138（+7：预载不看列表、键来了要一次脚本），`dist` 的
   `desktop.js` 26 899 → 26 902；`desktop.files.js` 31 805 → 32 108（+303：面板拿键盘与交还、滚动、先行的次序）；`shell.js` 3 123 → 3 130（预览的样式）。
+  再后的两处小修（去掉预览的背景模糊、`Meta+方向键` 认外壳刚给出键盘的窗口）并上主干之后（候选 1d723b2，`dist`）：
+  `desktop.js` 26 901、`desktop.files.js` 32 168、`shell.js` 3 108。
   面板开着时键盘归外壳多一次往返（`keyboard` 消息与它回的布局），只在面板出来时有，键的热路径不变。
 
 ## agent 怎样用桌面
@@ -1445,6 +1447,8 @@ const a = await box.display.pick({ kind: 'save', currentName: 'a.md', filters: [
   挪进 `desktop.files.js` 的：问话框与它的样式、回收站放进／还原／永久删除的任务入口、拖影与详细信息列的样式、拖动与下载的几句字；它们的调用方都在这个脚本
   到了之后。按下就要应的留在首屏包：打开没有程序打开的文件（读开头认文本）、新建文件夹与文本文档的取名与创建，脚本晚到或到不了都照常做。
   删的：两份载入按需脚本的代码合成一份（gzip 后只省 4 字节）、三条与浏览器自带重复的 `[hidden]` 规则。
+  这次量到的两点：gzip 会把相近的两份实现去重，合并重复代码往往只省几个字节，瘦身的先后按 gzip 后的边际量排、不看原始字节；
+  esbuild 不摇掉模块顶层的函数调用（没用到的图标照样在包里），要摇得给函数标 `/* @__NO_SIDE_EFFECTS__ */`，且实参里不能有带插值的模板串。
   以下边际量与冷启动是放回那两样之前量的（测试打的包当时 26 444，放回后多 433，多在 `shell.ts`、`ops.ts`）。压缩后的边际量（去掉它包小多少）：`desktop.ts` 6.5 KB、`view.ts` 6.2、`shell.ts` 5.0（其中样式 1.6、菜单约 0.8）、`icons.ts` 1.8、`words.ts` 1.5、`ops.ts` 1.3、
   `open.ts` 1.1、`model.ts` 0.8、`client.ts` 0.5、`spots.ts` 0.4、`trash.ts` 0.25。演示站桌面页冷启动（本机 Chromium 153，空配置，两棵树交替 7 轮中位数）：
   画出（`state=ready`、启动画面消失）675 → 691 ms，桌面自己画出（`h5boxDesktop.drawn`）323 → 304 ms，两头范围重叠；演示页等两帧才报 ready，
