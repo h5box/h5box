@@ -24,7 +24,10 @@ npm run build
 npm run serve
 ```
 
-打开 <http://localhost:8080/> 会得到一个交互式 shell。也可以不用浏览器，直接在本机终端里进入 box：
+打开 <http://localhost:8080/> 是一台浏览器里的电脑：桌面上有此电脑、回收站，文件资源管理器、任务管理器、记事本都在，装了程序包时还有终端、文字处理与电子表格；主文件夹存在浏览器里，刷新后还在（地址末尾加 `#reset` 按回车，问过之后清空重来；`?lang=zh`／`?lang=en` 换语言）。
+开发者视图在 <http://localhost:8080/dev.html>：终端加进程、文件、Portal 与活动面板。两个页面都认 `?net=<网关>`、`?relay=<中继>`、`?proxy=`、`?dns=`、`?fetch=`；`?node=1`、`?frame=`、`?shell=bash` 等只在开发者视图上。
+
+也可以不用浏览器，直接在本机终端里进入 box：
 
 ```bash
 node bin/h5box.mjs
@@ -44,7 +47,7 @@ tar -xzf h5box-apps-0.6.0.tar.gz -C demo --strip-components=1 h5box-apps-0.6.0/a
 npm run build
 ```
 
-包里的 Node.js 运行时（`node`、`npm`）是实验性的，默认关闭：演示页的地址加 `?node=1` 才能运行（原因见下文“浏览器与安全”）。
+包里的 Node.js 运行时（`node`、`npm`）是实验性的，默认关闭：开发者视图的地址加 `?node=1` 才能运行（`/dev.html?node=1`）（原因见下文“浏览器与安全”）。
 
 ## 在页面里使用
 
@@ -64,7 +67,7 @@ await box.run('/bin/sh', [], { terminal: term, cwd: '/root' });
   `dist/` 放在带版本号的路径下、发长缓存（`immutable`），第二次访问就不用逐个重新验证；`portal.sw.js` 与镜像不要这样缓存（镜像同一地址换内容时，启动要向服务器核对头和索引）。
   启动的体积与耗时见 [`docs/status.md`](docs/status.md) 的“嵌入方启动成本”。
 - 站点的 Content-Security-Policy 如果不允许 `blob:` worker，给 `boot()` 传 `cacheWorkerScript: false`。
-- 完整示例见 [`demo/main.ts`](demo/main.ts)；Node 里的用法见 [`src/node/index.ts`](src/node/index.ts)。
+- 完整示例见 [`demo/desktop.ts`](demo/desktop.ts)（桌面，只用公开接口）与 [`demo/main.ts`](demo/main.ts)（开发者视图）；Node 里的用法见 [`src/node/index.ts`](src/node/index.ts)。
 
 ## 浏览器与安全
 

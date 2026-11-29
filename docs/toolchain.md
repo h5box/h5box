@@ -1195,6 +1195,12 @@ libwayland-client、-egl、-cursor 与 libxkbcommon，用它的 wayland-scanner�
   `unsigned long`，而 `wayland-egl.h` 一旦先被包含就成了 `struct wl_egl_window *`，同一个结构在两个文件里布局不同。库、`egl.pc`、SDL3 都带
   `-DWL_EGL_PLATFORM`（库里 `_Static_assert` 核对），**客户要用 `pkg-config --cflags egl`**。三个示例链接时加 `-Wl,--fatal-warnings`：函数签名
   对不上（wasm-ld 的警告）在运行时是陷阱。
+- **窗口改大小**（`wl_egl_window_resize` 的回调）：照 Mesa（`platform_wayland.c` 的 `resize_callback`），这一帧还没开画就当场改尺寸，
+  已开画的到交换之后才改（下一帧）。“开画”分得出：本线程放进环里、会改状态的命令数（`h5_gl_changes()`，查询不算）自 `eglMakeCurrent`
+  或上次交换后没变就是没画；要分，因为 worker 改画布尺寸会清掉画过的。不在本线程当前的面照旧到 `eglMakeCurrent` 才跟上。
+  eframe（glutin）先 resize、紧接着画一帧、中间不 `eglMakeCurrent`，之后就闲下来：回调空着时这一帧画进旧尺寸，页面按 viewporter
+  的目标大小摆放，缩在一角直到下一帧（“文档”“表格”、egui-glow-demo 改大小后）。`libEGL.a` 静态链进程序，改它要重编程序。
+  测试：`gles2-demo --resize WxH`（`95-display-gl.mjs`；三帧各打出窗口与挂上去的缓冲的尺寸）。
 - **不经 libc 的 `syscall()`**：`ring.c` 直接导入 WALI 的 `SYS_futex`；用 `syscall()` 会把所有系统调用连同 `SYS_fork` 链进来，prepare-wasm
   就给整个程序做 Asyncify。
 - **es2gears**：mesa-demos 的 eglut 的 Wayland 部分要 libdecor，换成 `gles/eglut-h5box.c`（xdg-shell、evdev 键码，Esc 退出、方向键转、关窗退出 0）。

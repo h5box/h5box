@@ -16,6 +16,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <linux/futex.h>
+#include <sys/file.h>
+#include <sys/inotify.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
@@ -37,6 +41,21 @@ typedef uintptr_t usize;
 #define sec tv_sec
 #define nsec tv_nsec
 
+/** struct stat as the system call fills it (x86-64), with userland/include/wali.h's names. */
+struct kstat {
+  u64 dev, ino, nlink;
+  u32 mode, uid, gid, pad0;
+  u64 rdev;
+  i64 size, blksize, blocks;
+  i64 atime_sec, atime_nsec, mtime_sec, mtime_nsec, ctime_sec, ctime_nsec;
+  i64 unused[3];
+};
+
+struct kiovec {
+  void *base;
+  usize len;
+};
+
 struct kstatfs {
   i64 type, bsize;
   u64 blocks, bfree, bavail, files, ffree;
@@ -48,16 +67,16 @@ static i64 raw(long r) {
   return r == -1 ? -(i64)errno : (i64)r;
 }
 
-#define sys_read(fd, b, n) raw(syscall(SYS_read, fd, b, n))
-#define sys_write(fd, b, n) raw(syscall(SYS_write, fd, b, n))
+#define sys_read(fd, b, n) raw(syscall(SYS_read, fd, b, (usize)(n)))
+#define sys_write(fd, b, n) raw(syscall(SYS_write, fd, b, (usize)(n)))
 #define sys_open(p, f, m) raw(syscall(SYS_open, p, f, m))
 #define sys_close(fd) raw(syscall(SYS_close, fd))
-#define sys_lseek(fd, o, w) raw(syscall(SYS_lseek, fd, o, w))
-#define sys_pwrite(fd, b, n, o) raw(syscall(SYS_pwrite64, fd, b, n, o))
-#define sys_pread(fd, b, n, o) raw(syscall(SYS_pread64, fd, b, n, o))
+#define sys_lseek(fd, o, w) raw(syscall(SYS_lseek, fd, (i64)(o), w))
+#define sys_pwrite(fd, b, n, o) raw(syscall(SYS_pwrite64, fd, b, n, (i64)(o)))
+#define sys_pread(fd, b, n, o) raw(syscall(SYS_pread64, fd, b, n, (i64)(o)))
 #define sys_memfd_create(name, f) raw(syscall(SYS_memfd_create, name, f))
 #define sys_munmap(a, l) raw(syscall(SYS_munmap, a, l))
-#define sys_ftruncate(fd, n) raw(syscall(SYS_ftruncate, fd, n))
+#define sys_ftruncate(fd, n) raw(syscall(SYS_ftruncate, fd, (i64)(n)))
 #define sys_truncate(p, n) raw(syscall(SYS_truncate, p, n))
 #define sys_unlink(p) raw(syscall(SYS_unlink, p))
 #define sys_readlink(p, b, n) raw(syscall(SYS_readlink, p, b, n))
@@ -75,6 +94,7 @@ static i64 raw(long r) {
 #define sys_getppid() raw(syscall(SYS_getppid))
 #define sys_exit(c) raw(syscall(SYS_exit, c))
 #define sys_clock_gettime(c, t) raw(syscall(SYS_clock_gettime, c, t))
+#define sys_nanosleep(req, rem) raw(syscall(SYS_nanosleep, req, rem))
 #define sys_getrlimit(r, l) raw(syscall(SYS_getrlimit, r, l))
 #define sys_setrlimit(r, l) raw(syscall(SYS_setrlimit, r, l))
 #define sys_prlimit(p, r, n, o) raw(syscall(SYS_prlimit64, p, r, n, o))
@@ -83,6 +103,23 @@ static i64 raw(long r) {
 #define sys_setuid(u) raw(syscall(SYS_setuid, u))
 #define sys_setgid(g) raw(syscall(SYS_setgid, g))
 #define sys_statfs(p, s) raw(syscall(SYS_statfs, p, s))
+#define sys_fstat(fd, st) raw(syscall(SYS_fstat, fd, st))
+#define sys_newfstatat(d, p, st, f) raw(syscall(SYS_newfstatat, d, p, st, f))
+#define sys_readv(fd, v, n) raw(syscall(SYS_readv, fd, v, n))
+#define sys_ioctl(fd, r, a) raw(syscall(SYS_ioctl, fd, r, a))
+#define sys_chmod(p, m) raw(syscall(SYS_chmod, p, m))
+#define sys_fchmod(fd, m) raw(syscall(SYS_fchmod, fd, m))
+#define sys_link(a, b) raw(syscall(SYS_link, a, b))
+#define sys_rename(a, b) raw(syscall(SYS_rename, a, b))
+#define sys_mkdir(p, m) raw(syscall(SYS_mkdir, p, m))
+#define sys_rmdir(p) raw(syscall(SYS_rmdir, p))
+#define sys_utimensat(d, p, t, f) raw(syscall(SYS_utimensat, d, p, t, f))
+#define sys_flock(fd, op) raw(syscall(SYS_flock, fd, op))
+#define sys_sendfile(o, i, off, n) raw(syscall(SYS_sendfile, o, i, off, (usize)(n)))
+#define sys_inotify_init1(f) raw(syscall(SYS_inotify_init1, f))
+#define sys_inotify_add_watch(fd, p, m) raw(syscall(SYS_inotify_add_watch, fd, p, m))
+#define sys_inotify_rm_watch(fd, wd) raw(syscall(SYS_inotify_rm_watch, fd, wd))
+#define sys_futex(a, op, v, t, a2, v3) raw(syscall(SYS_futex, a, op, v, t, a2, v3))
 
 static void print(const char *fmt, ...) {
   // wali.h's %l is a 64-bit integer.
@@ -102,6 +139,10 @@ static void print(const char *fmt, ...) {
   va_start(ap, fmt);
   vprintf(f, ap);
   va_end(ap);
+}
+
+/** (print() here keeps nothing back: main() makes stdout unbuffered.) */
+static void flush(void) {
 }
 
 #define exit(code) _exit(code)

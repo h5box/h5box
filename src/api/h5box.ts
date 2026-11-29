@@ -542,6 +542,14 @@ export class H5Box {
   private readonly servedDirs = new ServedDirs();
   /** Of `served`: the volumes' stores, until the kernel is done with them (the volume went). */
   private readonly volumes = new Set<() => void>();
+  /**
+   * Where volumesPending is read: memory the kernel shares and writes; else (in a frame) what it last told; once asked for.
+   * A kernel that knows no watchVolumes (an older frame's) tells nothing: then, whether a volume is mounted.
+   */
+  private pendingFlag: Int32Array | null = null;
+  private pendingTold = false;
+  private pendingUntold = false;
+  private pendingWatched: Promise<void> | null = null;
 
   private readonly starter: BoxStarter | null;
 
@@ -667,6 +675,9 @@ export class H5Box {
         this.sound.deliver(event.state);
         break;
       // --- sound (end) ---
+      case 'volumes-pending':
+        this.pendingTold = event.pending;
+        break;
       case 'outside-change': {
         // The index changed outside (a branch switched on the host): read it again, once things settle.
         const mount = event.path.endsWith('/.git/index') ? event.path.slice(0, -'/.git/index'.length) : null;
@@ -1016,6 +1027,7 @@ export class H5Box {
     const refused = source.localVolume === undefined ? null : localVolumeError(source.localVolume, source.local, isVolumeStore);
     if (refused) throw new H5BoxError(`EINVAL: ${refused} (docs/volumes.md)`, E.INVAL);
     // The volume its local subdirectories are kept in: its store goes to the kernel as a volume's does.
+    if (source.localVolume) await this.watchVolumes();
     const kept = source.localVolume && this.serveVolume(source.localVolume.store);
     const local = { local: source.local, ...(kept && { localVolume: { ...source.localVolume!, store: kept.store } }) };
     let info: MountInfo;
@@ -1071,6 +1083,7 @@ export class H5Box {
           : null;
     if (refused) throw new H5BoxError(`EINVAL: ${refused} (docs/volumes.md)`, E.INVAL);
     const { key, compress, size } = source;
+    await this.watchVolumes();
     const { store, end } = this.serveVolume(source.store);
     return this.link.call<MountInfo>('mountVolume', path, store, { key, compress, size }).catch((err) => {
       end();
@@ -1113,6 +1126,28 @@ export class H5Box {
   private readonly leaving = (ev: Event): void => {
     if (ev.type === 'pagehide' || document.visibilityState === 'hidden') this.sync().catch(() => {});
   };
+
+  /**
+   * Whether a volume of this box has changes not committed yet (volumeStatus()'s `pending`, of any of them), read
+   * at once with no call to the kernel: a page can ask it in `beforeunload`. False while none is mounted.
+   */
+  get volumesPending(): boolean {
+    if (this.pendingFlag) return Atomics.load(this.pendingFlag, 0) === 1;
+    return this.pendingUntold ? this.volumes.size > 0 : this.pendingTold;
+  }
+
+  /** Has the kernel keep volumesPending, before the first volume is mounted (a kernel older than this script cannot). */
+  private watchVolumes(): Promise<void> {
+    if (!this.pendingWatched) {
+      // A box in a frame is on another origin: no memory is shared with it, it tells.
+      const flag = !this.framed && typeof SharedArrayBuffer === 'function' ? new Int32Array(new SharedArrayBuffer(4)) : null;
+      this.pendingWatched = this.link.call('watchVolumes', flag).then(
+        () => void (this.pendingFlag = flag),
+        () => void (this.pendingUntold = true),
+      );
+    }
+    return this.pendingWatched;
+  }
 
   /**
    * How the volume mounted on `path` stands (docs/volumes.md): whether it has changes not committed yet, its

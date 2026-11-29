@@ -48,7 +48,8 @@ for (const name of picked ?? []) {
 const ownSteps = picked === null || picked.has('run.mjs');
 const server = createServer(path.join(root, 'demo'));
 await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-const url = `http://127.0.0.1:${server.address().port}/`;
+// The developer view: the page the steps run on (the site's front page is the desktop, 99-desktop-page.mjs).
+const url = `http://127.0.0.1:${server.address().port}/dev.html`;
 // WORKER_REUSE=<JSON> opens the demo with ?reuse=: its box and those the steps boot with window.boot get
 // that BootOptions.workerReuse (false, or e.g. {"shareHeld":false,"pinned":2}; docs/process-start.md).
 // Steps that open the page with parameters of their own (a gateway, a frame) keep the default.
@@ -277,15 +278,19 @@ try {
 
   // --- root filesystem image ---
   await step('booting downloads a small part of the root filesystem image, in ranges', async () => {
+    // The demo mounts /root as a volume; on a fresh profile its first commit (a quiet second after the mount)
+    // reads /root's files from the image: one more request, before this step or after it as the machine is busy.
+    // Committed here first, it is always counted.
+    await page.evaluate(() => window.h5box.sync());
     const bytes = imageLog.reduce((n, e) => n + e.bytes, 0);
     console.log(`  rootfs.h5img at boot: ${imageLog.length} requests, ${bytes} of ${imageSize} bytes`);
     assert.equal(imageLog[0].range, 'bytes=0-262143', 'header and index first (src/kernel/fs/image.ts: HEAD_PROBE)');
     assert.ok(imageLog.every((e) => e.status === 206 && e.range), JSON.stringify(imageLog));
-    assert.ok(imageLog.length <= 3, JSON.stringify(imageLog));
+    assert.ok(imageLog.length <= 4, JSON.stringify(imageLog));
     // What the shell needs lies at the start of the image: the first read, the
-    // shell's binary (BusyBox or the toolbox) and at most one more chunk.
+    // shell's binary (BusyBox or the toolbox) and at most one more chunk; /root's files, one chunk.
     const shell = await page.evaluate(() => window.h5box.stat('/bin/sh'));
-    assert.ok(bytes <= 262144 + shell.size + 262144, `${bytes} of ${imageSize} bytes`);
+    assert.ok(bytes <= 262144 + shell.size + 2 * 262144, `${bytes} of ${imageSize} bytes`);
   });
   // --- end root filesystem image ---
 

@@ -6,7 +6,7 @@ import * as A from '../../shared/abi.ts';
 import type { KValue } from '../../shared/codec.ts';
 import { utf8Decode } from '../../shared/codec.ts';
 import { E } from '../../shared/errno.ts';
-import { K, type KStat } from '../../shared/kcalls.ts';
+import { K, unpackStat, type KStat } from '../../shared/kcalls.ts';
 import type { Mem } from '../mem.ts';
 import * as S from './structs.ts';
 import type { WaliImpl } from './syscalls.ts';
@@ -19,6 +19,8 @@ export interface AdminContext {
   /** CLOCK_REALTIME in ms. */
   now: () => number;
   euid: () => number;
+  /** fstat() of a descriptor as the thread itself knows it (the fields of packStat), if it reads the file without the kernel (lease.ts). */
+  leasedStat(fd: number): number[] | null;
 }
 
 // Layouts (x86-64 with 32-bit pointers and size_t, as wali-musl defines them).
@@ -260,6 +262,8 @@ export function createAdminSyscalls(ctx: AdminContext): Record<string, WaliImpl>
 
   /** EBADF unless `fd` is open; returns its stat (or a negative errno). */
   const fdStat = (fd: number): KStat | number => {
+    const known = ctx.leasedStat(fd);
+    if (known !== null) return unpackStat(known, {} as KStat);
     const r = call(K.fstat, fd);
     return typeof r === 'number' ? r : (r as unknown as KStat);
   };

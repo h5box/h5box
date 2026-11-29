@@ -4,7 +4,7 @@
 
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { fileWords, fill, notepadWindowWords, notepadWords, windowWords } from '../../src/display/files/words.ts';
+import { fileWords, fill, notepadWindowWords, opWords, notepadWords, windowWords } from '../../src/display/files/words.ts';
 import { decode, encode, endingOf, endingsOf, findKey } from '../../src/display/notepad.ts';
 
 const bytes = (...parts: (number[] | string)[]): Uint8Array => new Uint8Array(parts.flatMap((p) => (typeof p === 'string' ? [...new TextEncoder().encode(p)] : p)));
@@ -67,7 +67,7 @@ describe("the desktop's notepad (notepad.ts)", () => {
     const r = await build({ entryPoints: ['src/display/notepad.ts'], absWorkingDir: at, bundle: true, minify: true, format: 'esm', target: 'es2022', write: false, metafile: true, outfile: 'desktop.notepad.js', logLevel: 'silent' });
     const inputs = Object.entries(Object.values(r.metafile.outputs)[0].inputs).filter(([, v]) => v.bytesInOutput > 0);
     assert.deepEqual(inputs.map(([file]) => file).sort(), ['src/display/files/client.ts', 'src/display/files/open.ts', 'src/display/files/words.ts', 'src/display/notepad.ts']);
-    for (const word of [fileWords('zh').newFileName, fileWords('en').deleteNote, windowWords('en').hidden]) assert.ok(!r.outputFiles[0].text.includes(word), word);
+    for (const word of [fileWords('zh').newFileName, opWords('en').deleteNote, windowWords('en').hidden]) assert.ok(!r.outputFiles[0].text.includes(word), word);
     const desk = await build({ entryPoints: ['src/display/desktop.ts'], absWorkingDir: at, bundle: true, minify: true, format: 'esm', target: 'es2022', write: false, logLevel: 'silent' });
     for (const word of [notepadWindowWords('en').staleDetail, notepadWindowWords('en').closingDetail]) {
       assert.ok(r.outputFiles[0].text.includes(word), word);

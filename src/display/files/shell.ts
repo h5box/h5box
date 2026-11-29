@@ -13,12 +13,22 @@ import type { DisplayCall } from '../page.ts';
 import { boxFiles, codeOf, dirOf, nameOf, within, type Files } from './client.ts';
 import { COMPUTER as COMPUTER_ICON, DESKTOP as DESKTOP_ICON, DRIVE, FOLDER, HOME as HOME_ICON, KIND_ICONS, MORE, ROOT } from './icons.ts';
 import { Dirs, itemsOf, sorted, sourceOf, type Item, type Listing, type SystemIcon } from './model.ts';
-import { appFor, clipPaths, NOTEPAD_MAX, previewOf, textOf, typeOf } from './open.ts';
-import { Ops, type Clip, type Incoming, type Source, type Task } from './ops.ts';
+import { appFor, NOTEPAD_MAX, previewOf, textOf, typeOf } from './open.ts';
+import { Ops, type Clip, type Engine, type Incoming, type Source } from './ops.ts';
 import { BIN, COMPUTER } from '../home.ts';
 import { Trash } from './trash.ts';
 import { createView, type View, type ViewHost } from './view.ts';
-import { fileWords, fill, mountedText, type FileWords } from './words.ts';
+import { fileWords, fill, type FileWords } from './words.ts';
+
+/** A style sheet of `css`, for a shadow root's adoptedStyleSheets. */
+const sheet = (css: string): CSSStyleSheet => {
+  const s = new CSSStyleSheet();
+  s.replaceSync(css);
+  return s;
+};
+
+/** The code of a failure for want of the file windows' script (desktop.files.js), which could not be loaded. */
+const UNLOADED = 'EUNLOADED';
 
 /** An entry of a menu (null: a line between two groups); `items`: it opens another menu beside it; `picture`: shown before its word (an application's). */
 export type MenuItem = { label: string; hint?: string; title?: string; picture?: HTMLElement; strong?: boolean; disabled?: boolean; checked?: boolean; run?: (ev: MouseEvent) => void; items?: MenuItem[] } | null;
@@ -55,6 +65,14 @@ export interface FileShellHost {
   desktop: string;
   /** What each kind of storage is said to be (This PC, properties), where the embedder gave its own words (windowWords' otherwise). */
   storage: Partial<Record<Storage, string>>;
+}
+
+/** The item's element a drag is of, pressed at (x, y) of the page: drawn under the pointer, so far across (`width`: all of it). */
+export interface Held {
+  el: HTMLElement;
+  x: number;
+  y: number;
+  width?: number;
 }
 
 /** What a place's file system is stored on (PlaceSpace.storage). */
@@ -110,8 +128,8 @@ export interface FileShell {
    * text), else downloaded.
    */
   open(items: Item[], enter?: (path: string) => void): void;
-  /** A new file window on `path` (the home directory by default). */
-  openWindow(path?: string): void;
+  /** A new file window on `path`. */
+  openWindow(path: string): void;
   /** Says why a window of the desktop's own did not open (too many of them: in the desktop's words). */
   openFailed(err: unknown): void;
   /** A menu of `items` at `at` of the page (above it where there is no room below); `back` has the keyboard when it closes, if nothing had. */
@@ -128,8 +146,10 @@ export interface FileShell {
   presses(): number;
   /** What a failure's code means here, in the desktop's words; '' where it has none. */
   why(code: string | undefined): string;
-  /** Drags `items` (files of the box) from the view whose element `from` holds the pointer, until it is let go. */
-  drag(ev: PointerEvent, from: HTMLElement, items: Item[]): void;
+  /** Drags `items` (files of the box) from the view whose element `from` holds the pointer, until it is let go; `held` goes under the pointer. */
+  drag(ev: PointerEvent, from: HTMLElement, items: Item[], held: Held): void;
+  /** The view whose element is `from` goes: a drag from it under way ends. */
+  undrag(from: HTMLElement): void;
   /** Where a drag from the system would go if dropped at `ev`: the element that takes it (its dataset.drop is the directory), or null. */
   dropZone(ev: Event): HTMLElement | null;
   /** Shows `zone` as where a drop goes (null: nowhere). */
@@ -145,16 +165,10 @@ export interface FileShell {
   readonly tray: HTMLElement;
   /** The module of the file windows (dist/desktop.files.js), loaded when first asked for. */
   windows(): Promise<typeof import('./window.ts')>;
+  /** Loads that module now, without waiting for it (something is chosen: an operation may follow, and does not wait then). */
+  warm(): void;
   remove(): void;
 }
-
-/** How long an operation runs before the panel shows it, how long one that is done stays there, and one that failed. */
-const TASK_SHOW_MS = 400;
-const TASK_DONE_MS = 1600;
-const TASK_FAILED_MS = 8000;
-/** The most cards the panel shows at once (the newest), and the most failures kept to look at again. */
-const CARDS = 4;
-const KEPT = 20;
 
 export const FILES_STYLE = `
 :host { --f-accent: var(--h5box-accent, #6aa8ff); --f-bg: #1f2126; --f-pane: #25282e; --f-bar: #2d3037; --f-fg: #f1f3f6; --f-dim: #a9b0bc;
@@ -200,11 +214,10 @@ export const FILES_STYLE = `
 .f-menu button.checked::before { content: ''; position: absolute; left: 10px; top: 9px; width: 9px; height: 5px; border: solid currentColor; border-width: 0 0 1.6px 1.6px; transform: rotate(-45deg); }
 .f-menu button.sub::after { content: ''; width: 6px; height: 6px; border: solid var(--f-dim); border-width: 1.5px 1.5px 0 0; transform: rotate(45deg); }
 .f-menu hr { all: unset; display: block; flex: none; height: 1px; margin: 4px 0; background: var(--f-line); }
-.f-ghost { position: absolute; left: 0; top: 0; display: flex; align-items: center; gap: 8px; pointer-events: none; z-index: 2; }
-.f-ghost img { width: 40px; height: 40px; filter: drop-shadow(0 2px 5px rgb(0 0 0 / 50%)); opacity: 0.9; }
-.f-ghost b { min-width: 18px; height: 18px; box-sizing: border-box; padding: 0 5px; margin-inline-start: -20px; align-self: start; border-radius: 9px; background: var(--f-accent); color: #0b1220; font: 600 11px/18px var(--f-font); text-align: center; }
-.f-ghost span { padding: 4px 9px; border-radius: 5px; background: #2b2d33; border: 1px solid rgb(255 255 255 / 12%); box-shadow: 0 4px 14px rgb(0 0 0 / 40%); white-space: nowrap; }
-.f-ghost span:empty, .f-ghost b:empty { display: none; }
+.f-ghost { position: absolute; left: 0; top: 0; pointer-events: none; z-index: 2; }
+.f-ghost > b { position: absolute; top: -7px; right: -7px; min-width: 18px; height: 18px; box-sizing: border-box; padding: 0 5px; border-radius: 9px; background: var(--f-accent); color: #0b1220; font: 600 11px/18px var(--f-font); text-align: center; }
+.f-ghost > span { position: absolute; top: calc(100% + 6px); padding: 4px 9px; border-radius: 5px; background: #2b2d33; border: 1px solid rgb(255 255 255 / 12%); box-shadow: 0 4px 14px rgb(0 0 0 / 40%); white-space: nowrap; }
+.f-ghost > :empty { display: none; }
 .f-shade { position: absolute; inset: 0; display: grid; place-items: center; background: rgb(0 0 0 / 35%); }
 .f-dialog { width: min(400px, calc(100% - 32px)); box-sizing: border-box; border-radius: 8px; background: #2b2d33; border: 1px solid rgb(255 255 255 / 10%); box-shadow: 0 16px 48px rgb(0 0 0 / 55%); overflow: hidden;
   outline: none; animation: f-pop 0.12s ease-out; }
@@ -245,9 +258,24 @@ export function createFileShell(h: FileShellHost): FileShell {
   const words = fileWords(h.lang);
   const files = boxFiles(h.call);
   const dirs = new Dirs(files, (list) => void h.call('watchFiles', list).catch(() => {}));
-  const ops = new Ops(files, (list) => dirs.changed(list));
+  // The engine of the operations comes with the file windows' module (desktop.files.js): while an operation waits for
+  // it, the pointer over the desktop and the file windows says so.
+  let waiting = 0;
+  let busy: CSSStyleSheet | null = null;
+  const engine = (): Promise<Engine> => {
+    const e = windows().then((m) => m.engine);
+    if (ready) return e;
+    if (!waiting++) {
+      busy ??= sheet('.desk, .desk *, .fwin, .fwin * { cursor: progress !important; }');
+      h.root.adoptedStyleSheets = [...h.root.adoptedStyleSheets, busy];
+    }
+    return e.finally(() => {
+      if (!--waiting) h.root.adoptedStyleSheets = h.root.adoptedStyleSheets.filter((x) => x !== busy);
+    });
+  };
+  const ops = new Ops(files, (list) => dirs.changed(list), engine);
   const clip = ops.clip;
-  const trash = new Trash({ files, ops, dirs, words, confirm: (...a) => confirm(...a), say: (text) => h.say(text), open: () => shell.openWindow(BIN), changed: () => tellPlaces() });
+  const trash = new Trash({ files, ops, dirs, words, lang: h.lang, confirm: (...a) => confirm(...a), say: (text) => h.say(text), open: () => shell.openWindow(BIN), changed: () => tellPlaces() });
   /** This PC (docs/desktop.md 此电脑): what opens the overview of the box's storage; nothing is dropped on it. */
   const computer: SystemIcon = { id: 'computer', name: words.computer, path: COMPUTER, drop: false, icon: COMPUTER_ICON, open: () => shell.openWindow(COMPUTER), menu: () => [{ label: words.open, strong: true, run: () => shell.openWindow(COMPUTER) }] };
   /** The system icons as items, the desktop's first: This PC, then the Recycle Bin. */
@@ -319,14 +347,14 @@ export function createFileShell(h: FileShellHost): FileShell {
 
   /** What a failure's code means to the user, in the desktop's words. */
   const why = (code: string | undefined): string =>
-    code === 'EROFS' || code === 'EACCES' || code === 'EPERM' ? words.readOnly : code === 'EEXIST' ? words.exists : code === 'EINVAL' ? words.badName : code === 'ENOSPC' ? words.noSpace : '';
+    code === UNLOADED ? words.notLoaded : code === 'EROFS' || code === 'EACCES' || code === 'EPERM' ? words.readOnly : code === 'EEXIST' ? words.exists : code === 'EINVAL' ? words.badName : code === 'ENOSPC' ? words.noSpace : '';
   const fail = (err: unknown): void => {
     const message = String((err as Error)?.message ?? err);
     // An undo refused: what is there is another thing by now.
     const code = codeOf(err);
     const known = code === 'ESTALE' ? words.notSame : why(code);
     // In the desktop's words where it has them, the kernel's own below them (its path tells which of several it was).
-    h.say(known || message, known ? message : '');
+    h.say(known || message, known && code !== UNLOADED ? message : '');
   };
 
   /** A window of the desktop's own did not open: too many open (EAGAIN) said in the desktop's words; else as any failure. */
@@ -478,124 +506,29 @@ export function createFileShell(h: FileShellHost): FileShell {
     });
   const confirm = (text: string, detail: string, yes: string): Promise<boolean> => ask(text, detail, [yes]).then((i) => i === 0);
 
-  // --- the operations under way ---
+  // --- the operations under way: their cards (cards.ts, with the engine in desktop.files.js), from the first ---
   const panel = el('div', 'f-tasks');
   panel.setAttribute('role', 'status');
   panel.setAttribute('aria-label', words.tasks);
   // A press on a card or a word there leaves the keyboard where it is.
   panel.addEventListener('mousedown', (ev) => ev.preventDefault());
   layer.append(panel);
-  /**
-   * A card for each operation: `shown` once it has run a while (what is done at once shows nothing) or failed; `kept`, a
-   * failure whose time on the screen is over: out of sight until the tray's button shows the kept ones again.
-   */
-  interface Card {
-    el: HTMLElement;
-    title: HTMLElement;
-    note: HTMLElement;
-    bar: HTMLProgressElement;
-    shown: boolean;
-    kept: boolean;
-    failed: boolean;
-  }
-  const cards = new Map<Task, Card>();
-  let expanded = false;
   const tray = button('f-tray');
-  const trayCount = el('span');
-  tray.append(el('b', '', '!'), trayCount);
   tray.hidden = true;
   tray.addEventListener('mousedown', (ev) => ev.preventDefault());
-  /**
-   * Which cards are in sight: the newest CARDS of those shown, the kept ones among them only while the tray is open.
-   * The tray counts every failure there is, in sight or kept, from when it fails (not only once it is kept).
-   */
-  const stack = (): void => {
-    let [room, kept, failed] = [CARDS, 0, 0];
-    for (const c of [...cards.values()].reverse()) {
-      if (c.kept) kept++;
-      if (c.failed) failed++;
-      c.el.hidden = !(c.shown && (expanded || !c.kept) && room-- > 0);
-    }
-    expanded &&= kept > 0;
-    tray.hidden = !failed;
-    tray.setAttribute('aria-expanded', String(expanded));
-    trayCount.textContent = String(failed);
-    tray.title = fill(words.failures, { n: failed });
-    tray.setAttribute('aria-label', tray.title);
-  };
-  tray.addEventListener('click', () => {
-    expanded = !expanded;
-    stack();
-  });
+  let cards: Promise<void> | null = null;
+  let offCards = (): void => {};
   const offOps = ops.on((t) => {
-    let c = cards.get(t);
-    if (!ops.tasks.includes(t)) {
-      c?.el.remove();
-      cards.delete(t);
-      return stack();
-    }
-    if (!c) {
-      const card = el('div', 'f-task');
-      const x = button('x');
-      x.setAttribute('aria-label', words.cancel);
-      x.title = words.cancel;
-      x.addEventListener('click', () => (t.state === 'running' ? t.stop() : ops.dismiss(t)));
-      const made: Card = (c = { el: card, title: el('strong'), note: el('small'), bar: el('progress'), shown: false, kept: false, failed: false });
-      card.append(made.title, made.note, made.bar, x);
-      cards.set(t, made);
-      setTimeout(() => {
-        made.shown = true;
-        stack();
-      }, TASK_SHOW_MS);
-      panel.append(card);
-      stack();
-    }
-    const dir = t.dest === undefined ? '' : name(t.dest);
-    const titles = { copy: words.copying, move: words.moving, delete: words.deleting, trash: words.trash.putting, upload: words.uploading, download: words.downloading, restore: words.trash.restoring };
-    c.title.textContent = fill(titles[t.kind], { n: t.count, dir });
-    if (t.state === 'running') {
-      c.note.textContent = t.total ? fill(words.progress, { n: Math.min(t.total, t.done + 1), total: t.total, name: t.current }) : words.counting;
-      if (t.total) {
-        c.bar.max = t.total;
-        c.bar.value = t.done + t.part;
-      } else c.bar.removeAttribute('value');
-      return;
-    }
-    c.el.classList.add('over');
-    c.el.classList.toggle('failed', t.state === 'failed');
-    // Of several, how many it was done with when it ended early: the rest are as they were.
-    const partly = t.count > 1 && t.state !== 'done' ? fill(words.partly, { n: t.finished, left: t.count - t.finished }) : '';
-    // A directory it was in the middle of: whole where it was, and where the part of it that was copied is.
-    const unfinished = t.unfinished ? fill(words.unfinished, { name: nameOf(t.unfinished.from), dir: clipPaths(t.unfinished.path), n: t.unfinished.items }) : '';
-    if (t.state === 'failed') {
-      c.title.textContent = fill(words.could[t.kind], { dir });
-      // In the desktop's words where it has them, with the errno; the kernel's own where they say more than that. What
-      // a copy or a move is refused as not valid: a directory into itself, or into what it holds.
-      const mount = mountedText(words, t.error, t.kind);
-      const known = mount || (t.undo && t.code === 'ESTALE' ? words.notSame : t.code === 'EINVAL' && (t.kind === 'copy' || t.kind === 'move') ? words.intoItself : why(t.code));
-      // What it did not do of those it was to (an undo, a restore), by name and why (three at most).
-      const back = t.left.length ? fill(words.notBack, { n: t.left.length, names: t.left.slice(0, 3).map((l) => fill(words.leftOne, { name: l.name, why: words.reasons[l.code as keyof typeof words.reasons] ?? l.code })).join(' ') }) : '';
-      // The kernel's words may hold a path as long as 4096: its start and its end.
-      const error = t.error && clipPaths(t.error);
-      // Each that was not done says why itself: the task's own error is the first of them.
-      c.note.textContent = [partly, back, unfinished, back ? '' : known ? `${known} (${t.error !== t.code && error && !mount ? error : t.code})` : (error ?? '')].filter(Boolean).join(' ');
-      c.el.setAttribute('role', 'alert');
-      // In sight for a while, then kept behind the tray's button (the oldest of too many kept go).
-      const failed = c;
-      failed.shown = failed.failed = true;
-      setTimeout(() => {
-        if (cards.get(t) !== failed) return;
-        failed.kept = true;
-        for (const old of [...cards].filter(([, k]) => k.kept).slice(0, -KEPT)) ops.dismiss(old[0]);
-        stack();
-      }, TASK_FAILED_MS);
-      stack();
-    } else {
-      c.note.textContent = [t.state === 'done' ? words.done : words.stopped, partly, unfinished].filter(Boolean).join(' ');
-      setTimeout(() => ops.dismiss(t), c.shown ? TASK_DONE_MS : 0);
-    }
-    // What a move could not take away from where it was: said, however short the task was.
-    if (t.kept.length) h.say(t.kept.length === 1 ? fill(words.keptOne, { name: nameOf(t.kept[0]) }) : fill(words.keptMany, { n: t.kept.length }));
+    // A task the script did not come for: its failure is said once (below), and it has no card.
+    if (t.code === UNLOADED) return ops.dismiss(t);
+    cards ??= windows().then(
+      (m) => void (offCards = m.trackTasks({ ops, panel, tray, lang: h.lang, words, name, why, say: (text) => h.say(text) })),
+      (err) => {
+        // The operations fail as well (their engine is in it): said once, and tried again with the next.
+        cards = null;
+        fail(err);
+      },
+    );
   });
 
   // --- a drag from one view to another ---
@@ -615,12 +548,33 @@ export function createFileShell(h: FileShellHost): FileShell {
     zone?.classList.add('drop');
   };
   const devs = new Map<string, number>();
-  const drag = (ev: PointerEvent, from: HTMLElement, items: Item[]): void => {
+  /** The drag under way: from which view's element, and how it ends. */
+  let dragging: { from: HTMLElement; end: () => void } | null = null;
+  const drag = (ev: PointerEvent, from: HTMLElement, items: Item[], held: Held): void => {
     const sources: Source[] = items.map(sourceOf);
     const dev = items[0].entry!.dev;
+    // Under the pointer, held where it was pressed (the file managers of Windows and macOS do so); several: their count at its corner, where it goes below it.
+    const r0 = held.el.getBoundingClientRect();
+    const [hx, hy] = [held.x - r0.left, held.y - r0.top];
+    // It as it is drawn where it is, standing alone: its style and its parts' written on them (classes draw it only there).
+    const copy = held.el.cloneNode(true) as HTMLElement;
+    const write = (a: Element, b: HTMLElement): void => {
+      const cs = getComputedStyle(a);
+      for (const p of cs) b.style.setProperty(p, cs.getPropertyValue(p));
+      // Nothing of it is under the pointer: where it goes is what is under the copy.
+      b.style.pointerEvents = 'none';
+      // Nor anything to a screen reader or the keyboard (the item is in its list still): no role, tab stop, title of it.
+      for (const n of ['role', 'tabindex', 'title']) b.removeAttribute(n);
+      [...a.children].forEach((c, i) => write(c, b.children[i] as HTMLElement));
+    };
+    write(held.el, copy);
+    // Its picture and its name only: not the ground and edge of one chosen or under the pointer (as Windows drags one).
+    Object.assign(copy.style, { position: 'static', transform: 'none', opacity: '.75', background: 'none', borderColor: 'transparent', ...(held.width && { width: `${held.width}px` }) });
     const ghost = el('div', 'f-ghost');
+    ghost.setAttribute('aria-hidden', 'true');
+    ghost.inert = true;
     const tip = el('span');
-    ghost.append(picture(items[0], 40), el('b', '', items.length > 1 ? String(items.length) : ''), tip);
+    ghost.append(copy, el('b', '', items.length > 1 ? String(items.length) : ''), tip);
     layer.append(ghost);
     let target: { dir: string; how: 'move' | 'copy' } | null = null;
     /** The file system of where the pointer is is being asked: until it is known, nothing is said of a move or a copy there. */
@@ -629,7 +583,7 @@ export function createFileShell(h: FileShellHost): FileShell {
     let [ctrl, shift, x, y] = [ev.ctrlKey || ev.metaKey, ev.shiftKey, ev.clientX, ev.clientY];
     const update = (): void => {
       const r = layer.getBoundingClientRect();
-      ghost.style.transform = `translate(${x - r.left + 12}px, ${y - r.top + 14}px)`;
+      ghost.style.transform = `translate(${x - r.left - hx}px, ${y - r.top - hy}px)`;
       const d = destOf(h.root.elementFromPoint(x, y), sources);
       target = asking = null;
       if (d) {
@@ -647,11 +601,13 @@ export function createFileShell(h: FileShellHost): FileShell {
       tip.textContent = !target ? '' : target.dir === BIN && shift ? words.trash.erase : fill(target.how === 'move' ? words.moveTo : words.copyTo, { dir: name(target.dir) });
     };
     const end = (): void => {
+      dragging = null;
       ghost.remove();
       dropOver(null);
       from.removeEventListener('pointermove', move);
       from.removeEventListener('pointerup', up);
       from.removeEventListener('pointercancel', end);
+      from.removeEventListener('lostpointercapture', lost);
       doc.removeEventListener('keydown', key, true);
       doc.removeEventListener('keyup', key, true);
       if (from.hasPointerCapture(ev.pointerId)) from.releasePointerCapture(ev.pointerId);
@@ -673,6 +629,10 @@ export function createFileShell(h: FileShellHost): FileShell {
         for (const v of views) if (v.host.dir() === t.dir && task.made.length) v.select(task.made);
       });
     };
+    // The pointer taken from it on the way (not by its letting go, which waits for where it goes): the drag ends.
+    const lost = (e: PointerEvent): void => {
+      if (e.pointerId === ev.pointerId && !let_go) end();
+    };
     const key = (e: KeyboardEvent): void => {
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -686,9 +646,14 @@ export function createFileShell(h: FileShellHost): FileShell {
     from.addEventListener('pointermove', move);
     from.addEventListener('pointerup', up);
     from.addEventListener('pointercancel', end);
+    from.addEventListener('lostpointercapture', lost);
     doc.addEventListener('keydown', key, true);
     doc.addEventListener('keyup', key, true);
+    dragging = { from, end };
     update();
+  };
+  const undrag = (from: HTMLElement): void => {
+    if (dragging?.from === from) dragging.end();
   };
 
   // --- from and to the user's computer ---
@@ -747,19 +712,25 @@ export function createFileShell(h: FileShellHost): FileShell {
     picker.click();
   };
 
-  /** The file windows' module, with its styles on the screen: loaded when a window or a preview first asks, whichever is first (again if it could not be). */
+  /**
+   * The file windows' module, with its styles on the screen: loaded when a window or a preview first asks, whichever is
+   * first. One that could not be is asked for again by the next that asks, at another address (the browser keeps an
+   * import that failed as failed); it fails as UNLOADED.
+   */
   let module: Promise<typeof import('./window.ts')> | null = null;
+  let tries = 0;
+  let ready = false;
   const windows = (): Promise<typeof import('./window.ts')> =>
-    (module ??= (import(/* @vite-ignore */ new URL('desktop.files.js', import.meta.url).href) as Promise<typeof import('./window.ts')>).then(
+    (module ??= (import(/* @vite-ignore */ new URL(`desktop.files.js${tries ? `?${tries}` : ''}`, import.meta.url).href) as Promise<typeof import('./window.ts')>).then(
       (m) => {
-        const sheet = new CSSStyleSheet();
-        sheet.replaceSync(m.WINDOW_STYLE);
-        h.root.adoptedStyleSheets = [...h.root.adoptedStyleSheets, sheet];
+        h.root.adoptedStyleSheets = [...h.root.adoptedStyleSheets, sheet(m.WINDOW_STYLE)];
+        ready = true;
         return m;
       },
       (err) => {
         module = null;
-        throw err;
+        tries++;
+        throw new Error(`${UNLOADED}: ${(err as Error)?.message ?? err}`);
       },
     ));
 
@@ -827,7 +798,7 @@ export function createFileShell(h: FileShellHost): FileShell {
         }
       }
     },
-    openWindow: (path) => void (h.call('openFiles', ...(path === undefined ? [] : [path])) as Promise<number>).catch(openFailed),
+    openWindow: (path) => void (h.call('openFiles', path) as Promise<number>).catch(openFailed),
     openFailed,
     menu,
     confirm,
@@ -837,6 +808,7 @@ export function createFileShell(h: FileShellHost): FileShell {
     presses: () => presses,
     why,
     drag,
+    undrag,
     // Nothing from the system goes into the trash.
     dropZone: (ev) => ((d) => (d && d.dir !== BIN ? d.zone : null))(destOf(ev.composedPath()[0])),
     dropOver,
@@ -846,9 +818,11 @@ export function createFileShell(h: FileShellHost): FileShell {
     notices: panel,
     tray,
     windows,
+    warm: () => void windows().catch(() => {}),
     remove() {
       closeMenu();
       offOps();
+      offCards();
       trash.stop();
       h.root.removeEventListener('pointerdown', pressed, true);
       for (const v of [...views]) v.remove();

@@ -86,6 +86,9 @@ void h5_gl_init(struct h5_gl *gl);
 /* `gl` is made current on this thread (h5_current): what the library answered by another's commands goes. */
 void h5_gl_current(struct h5_gl *gl);
 void h5_gl_free(struct h5_gl *gl);
+/* The count of commands this thread put in that may have changed state (queries left out): while it stays the
+ * same, nothing was drawn. */
+uint64_t h5_gl_changes(void);
 /* Records `error` for glGetError (the first one stays until it is taken); `why`, if not NULL, goes to stderr once. */
 void h5_error(GLenum error, const char *why);
 

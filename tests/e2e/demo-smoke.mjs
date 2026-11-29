@@ -14,8 +14,8 @@
 // Usage: NET=ws://localhost:8090/<token>/ node tests/e2e/demo-smoke.mjs [page|frame]
 //   NET       the Wisp gateway (gateway/), token included
 //   UDP       1: also the UDP checks (the gateway then runs with --allow-udp 53,123)
-//   DEMO      the demo, on the origin that hosts the box   (default http://localhost:8080/)
-//   EMBEDDER  the same server under another origin         (default http://127.0.0.1:8080/)
+//   DEMO      the demo's developer view, on the origin that hosts the box   (default http://localhost:8080/dev.html)
+//   EMBEDDER  the same page under another origin            (default http://127.0.0.1:8080/dev.html)
 //   BROWSER   chromium, firefox or webkit                  (default chromium)
 
 import { createRequire } from 'node:module';
@@ -25,8 +25,8 @@ const playwright = createRequire(import.meta.url)('playwright');
 const browserName = process.env.BROWSER || 'chromium';
 if (!['chromium', 'firefox', 'webkit'].includes(browserName)) throw new Error(`BROWSER=${browserName}: chromium, firefox or webkit`);
 
-const demo = process.env.DEMO ?? 'http://localhost:8080/';
-const embedder = process.env.EMBEDDER ?? 'http://127.0.0.1:8080/';
+const demo = process.env.DEMO ?? 'http://localhost:8080/dev.html';
+const embedder = process.env.EMBEDDER ?? 'http://127.0.0.1:8080/dev.html';
 if (!process.env.NET) throw new Error('NET: the URL of a Wisp gateway is required');
 const query = `node=1&net=${encodeURIComponent(process.env.NET)}`;
 const MODES = {

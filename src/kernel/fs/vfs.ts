@@ -378,7 +378,16 @@ export class Vfs {
 
   // --- operations -----------------------------------------------------------
 
-  async open(
+  async open(ctx: FsContext, cred: Cred, base: Path, path: string, flags: number, mode: number, task: Task | null): Promise<File> {
+    return this.openSoon(ctx, cred, base, path, flags, mode, task);
+  }
+
+  /**
+   * open(), at once where nothing has to be waited for: the file, or a promise of it where its contents are
+   * loaded first or the open itself waits (a FIFO for its other end). For a caller that can use the difference
+   * (the openat call: most opens then cost no turn of the kernel's loop); its errors are thrown, or the promise's.
+   */
+  openSoon(
     ctx: FsContext,
     cred: Cred,
     base: Path,
@@ -386,7 +395,7 @@ export class Vfs {
     flags: number,
     mode: number,
     task: Task | null,
-  ): Promise<File> {
+  ): File | Promise<File> {
     let lookup: Lookup;
     let created = false;
     if (flags & O_CREAT) {
@@ -416,7 +425,7 @@ export class Vfs {
     return this.openResolved(lookup, cred, flags, task, created);
   }
 
-  private async openThroughSymlink(
+  private openThroughSymlink(
     ctx: FsContext,
     cred: Cred,
     dir: Path,
@@ -425,7 +434,7 @@ export class Vfs {
     mode: number,
     task: Task | null,
     depth: number,
-  ): Promise<File> {
+  ): File | Promise<File> {
     if (depth > MAX_SYMLINK_DEPTH) throw new KError(E.LOOP);
     const magic = link.followToFile(task);
     if (magic) return magic;
@@ -448,13 +457,7 @@ export class Vfs {
     return this.openResolved({ path: [...tdir, { name, inode: child }], file: null }, cred, flags, task, created);
   }
 
-  private async openResolved(
-    lookup: Lookup,
-    cred: Cred,
-    flags: number,
-    task: Task | null,
-    created: boolean,
-  ): Promise<File> {
+  private openResolved(lookup: Lookup, cred: Cred, flags: number, task: Task | null, created: boolean): File | Promise<File> {
     if (lookup.file) return lookup.file;
     const path = lookup.path;
     const inode = path[path.length - 1].inode;
@@ -488,14 +491,28 @@ export class Vfs {
         truncated = inode.size > 0;
         inode.truncate(0);
       }
-      // Loaded, then opened at once: contents that went again meanwhile (MemFile.drop) are loaded again.
-      for (let pending = inode.load(); pending; pending = inode.load()) await pending;
+      const pending = inode.load();
+      if (pending) return this.openLoaded(pending, inode, path, flags, task, created, truncated);
     }
-    const file = await inode.open(flags, task);
-    this.attach(file, path);
-    fsnotify(inode, IN_OPEN);
-    if (this.audit && inode.isRegular && (created || acc !== O_RDONLY)) this.audit.opened(file, path, task, created, truncated);
-    return file;
+    return this.openInode(inode, path, flags, task, created, truncated);
+  }
+
+  /** openInode() once the contents are in memory. */
+  private async openLoaded(loading: Promise<void>, inode: Inode, path: Path, flags: number, task: Task | null, created: boolean, truncated: boolean): Promise<File> {
+    // Loaded, then opened at once: contents that went again meanwhile (MemFile.drop) are loaded again.
+    for (let pending: void | Promise<void> = loading; pending; pending = inode.load()) await pending;
+    return this.openInode(inode, path, flags, task, created, truncated);
+  }
+
+  private openInode(inode: Inode, path: Path, flags: number, task: Task | null, created: boolean, truncated: boolean): File | Promise<File> {
+    const opened = (file: File): File => {
+      this.attach(file, path);
+      fsnotify(inode, IN_OPEN);
+      if (this.audit && inode.isRegular && (created || (flags & O_ACCMODE) !== O_RDONLY)) this.audit.opened(file, path, task, created, truncated);
+      return file;
+    };
+    const file = inode.open(flags, task);
+    return file instanceof Promise ? file.then(opened) : opened(file);
   }
 
   private attach(file: File, path: Path): File {

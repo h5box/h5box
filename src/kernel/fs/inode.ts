@@ -6,6 +6,7 @@ import type { KStat } from '../../shared/kcalls.ts';
 import { HOST_CLOCK, type WallClock } from '../clock.ts';
 import type { File } from './file.ts';
 import type { Watch } from '../inotify.ts';
+import { breakLeases, type Lease } from '../lease.ts';
 import type { ResourceGroup } from '../limits.ts';
 import type { Cred, Process, Task } from '../task.ts';
 
@@ -101,14 +102,17 @@ export abstract class Inode {
   readonly sb: SuperBlock;
   /** The inode number, as `ino` gives it. */
   protected inum: number;
-  mode: number;
-  uid = 0;
-  gid = 0;
-  nlink = 1;
   rdev = 0;
-  atime: number;
-  mtime: number;
-  ctime: number;
+  // What stat() tells of the inode that can change, but for its size (its contents': a filesystem's own to
+  // guard, MemFile.len). Each is set through its setter alone, from wherever: a thread that reads the file
+  // without the kernel was told all of them with its lease (lease.ts), and the lease ends before one changes.
+  #mode: number;
+  #uid = 0;
+  #gid = 0;
+  #nlink = 1;
+  #atime = 0;
+  #mtime = 0;
+  #ctime = 0;
   /**
    * How many times its content changed (each IN_MODIFY: a write, a truncation, a change from outside the box the box
    * sees). Not its time, which a storage gives anew in place of the box's own once the box's writing is written back.
@@ -116,6 +120,8 @@ export abstract class Inode {
   modCount = 0;
   /** inotify watches on this inode (see inotify.ts). */
   watches: Watch[] | null = null;
+  /** The threads that read its contents without the kernel (lease.ts): they end before it changes (leasesEnd()). */
+  leases: Lease[] | null = null;
   /**
    * The directory entry that names this inode, kept by the inotify hooks so
    * that events about a file also reach the watches on its directory.
@@ -125,13 +131,71 @@ export abstract class Inode {
   constructor(sb: SuperBlock, mode: number, cred?: Cred) {
     this.sb = sb;
     this.inum = sb.allocIno();
-    this.mode = mode;
-    const now = sb.clock.now();
-    this.atime = this.mtime = this.ctime = now;
+    this.#mode = mode;
+    this.#atime = this.#mtime = this.#ctime = sb.clock.now();
     if (cred) {
-      this.uid = cred.euid;
-      this.gid = cred.egid;
+      this.#uid = cred.euid;
+      this.#gid = cred.egid;
     }
+  }
+
+  /**
+   * What a thread that reads the inode without the kernel was told of it (what stat() says, its contents) is
+   * about to be different: it reads through the kernel from here on. Every setter below comes here, and so does
+   * whatever changes the contents (fs/memfs.ts).
+   */
+  protected leasesEnd(): void {
+    if (this.leases !== null) breakLeases(this);
+  }
+
+  get mode(): number {
+    return this.#mode;
+  }
+  set mode(v: number) {
+    this.leasesEnd();
+    this.#mode = v;
+  }
+  get uid(): number {
+    return this.#uid;
+  }
+  set uid(v: number) {
+    this.leasesEnd();
+    this.#uid = v;
+  }
+  get gid(): number {
+    return this.#gid;
+  }
+  set gid(v: number) {
+    this.leasesEnd();
+    this.#gid = v;
+  }
+  get nlink(): number {
+    return this.#nlink;
+  }
+  set nlink(v: number) {
+    this.leasesEnd();
+    this.#nlink = v;
+  }
+  get atime(): number {
+    return this.#atime;
+  }
+  set atime(v: number) {
+    this.leasesEnd();
+    this.#atime = v;
+  }
+  get mtime(): number {
+    return this.#mtime;
+  }
+  set mtime(v: number) {
+    this.leasesEnd();
+    this.#mtime = v;
+  }
+  get ctime(): number {
+    return this.#ctime;
+  }
+  set ctime(v: number) {
+    this.leasesEnd();
+    this.#ctime = v;
   }
 
   /** st_ino (worked out as it is asked where a filesystem numbers its files by their paths: fs/extfs.ts). */
