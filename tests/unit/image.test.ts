@@ -3,6 +3,7 @@ import { describe, it, type TestContext } from 'node:test';
 import { deflateRawSync } from 'node:zlib';
 import * as A from '../../src/shared/abi.ts';
 import { E, KError } from '../../src/shared/errno.ts';
+import { MemFile, MemFs } from '../../src/kernel/fs/memfs.ts';
 import {
   BytesSource,
   HEAD_PROBE,
@@ -524,6 +525,26 @@ describe('an image on a web server whose requests fail', () => {
     const ms = performance.now() - started;
     assert.equal(fetch.mock.callCount(), 4);
     assert.ok(ms >= 1350 && ms < 3000, `${ms} ms`);
+  });
+
+  it('fails a read the network failed on to the last try with ENETUNREACH (a mark: what is not here yet cannot be had offline), and a file of it as well', async (t) => {
+    serve(t, ['network', 'network', 'network', 'network']);
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const source = new HttpSource(URL_);
+    const read = source.read(0, 10);
+    read.catch(() => {});
+    for (let i = 0; i < 3; i++) {
+      for (let j = 0; j < 5; j++) await new Promise((r) => setImmediate(r));
+      t.mock.timers.tick(1000);
+    }
+    await assert.rejects(read, (err: KError) => err.errno === E.NETUNREACH && /cannot fetch .*: fetch failed$/.test(err.message));
+    // A file of the image whose contents are loaded when read: the same errno (another failure to load them is EIO).
+    const fs = new MemFs({ openDevice: () => assert.fail(), openFifo: () => assert.fail() });
+    for (const [thrown, errno] of [[await read.catch((e) => e), E.NETUNREACH], [new KError(E.IO, 'corrupt'), E.IO], [new Error('odd'), E.IO]] as const) {
+      const file = new MemFile(fs, 0o644);
+      file.setLazy(10, () => Promise.reject(thrown));
+      await assert.rejects(Promise.resolve(file.readAsync(0, 10)), (err: KError) => err.errno === errno);
+    }
   });
 
   it('fails at once, without trying again, when the image changed, is not there or the response is not the range', async (t) => {
