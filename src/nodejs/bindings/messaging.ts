@@ -1096,6 +1096,8 @@ class Incoming implements DeserializeDelegate {
         this.contextUnavailable = true;
         if (binding === 'fs' && ctor === 'FileHandle' && typeof args[0] === 'number' && args[0] >= 0) {
           this.discardedFds.push(args[0]);
+        } else if (binding === 'tcp_wrap' && ctor === 'TCP' && typeof args[1] === 'number' && args[1] >= 0) {
+          this.discardedFds.push(args[1]);
         }
         return {};
       }

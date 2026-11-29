@@ -14,6 +14,7 @@ import type { AnyObject, Binding, Runtime } from '../runtime.ts';
 import { UV_EOF } from '../uv.ts';
 import { encodeString, encodingNumber } from './buffer.ts';
 import { PROVIDER, RESOURCE_NAME, concat, guessHandleType } from './core.ts';
+import { NATIVE_TRANSFER, type NativeTransfer } from './messaging.ts';
 
 const READ_SIZE = 64 * 1024;
 /** Largest write per call: well within the syscall channel (MAX_IO_BYTES). */
@@ -371,6 +372,19 @@ export class StreamWrap extends HandleWrap {
     return 0;
   }
 
+  protected detachForTransfer(): number {
+    if (this.closed || this.fd < 0) return -1;
+    if (this.watching) this.rt.loop.watch(this.fd, 0, () => {});
+    this.watching = 0;
+    this.wantRead = false;
+    const fd = this.fd;
+    this.fd = -1;
+    this.closed = true;
+    this.rt.loop.untrackHandle(this);
+    this.setActive(false);
+    return fd;
+  }
+
   protected release(): void {
     if (this.fd >= 0) {
       if (this.watching) this.rt.loop.watch(this.fd, 0, () => {});
@@ -538,6 +552,12 @@ class SocketWrap extends StreamWrap {
     return 0;
   }
 
+  protected detachForTransfer(): number {
+    this.listening = false;
+    this.connectReq = null;
+    return super.detachForTransfer();
+  }
+
   protected release(): void {
     this.listening = false;
     this.connectReq = null;
@@ -547,8 +567,16 @@ class SocketWrap extends StreamWrap {
 
 export function createTcpBinding(ctx: StreamContext): Binding {
   class TCP extends SocketWrap {
-    constructor(type: number) {
+    constructor(type: number, transferredFd?: number) {
       super(ctx, type === 1 ? PROVIDER.TCPSERVERWRAP : PROVIDER.TCPWRAP, A.AF_INET);
+      if (typeof transferredFd === 'number' && transferredFd >= 0) this.fd = transferredFd;
+    }
+    [NATIVE_TRANSFER](): NativeTransfer {
+      if (this.closed || this.fd < 0 || this.writeQueueSize > 0) {
+        throw Object.assign(new Error('Cannot transfer TCP handle'), { code: 'ERR_WORKER_HANDLE_NOT_TRANSFERABLE' });
+      }
+      const fd = this.detachForTransfer();
+      return { binding: 'tcp_wrap', ctor: 'TCP', args: [this.provider === PROVIDER.TCPSERVERWRAP ? 1 : 0, fd] };
     }
     protected accepted(fd: number): SocketWrap {
       const client = new TCP(0);

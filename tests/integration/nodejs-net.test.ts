@@ -196,4 +196,79 @@ describe('Node.js runtime: net', { skip }, () => {
       });`);
     assert.equal(out.trim(), 'ok');
   });
+
+  it('transfers BoundSocket, Server, and accepted Socket handles across worker threads', async () => {
+    const out = await node(`
+      const assert = require('assert');
+      const net = require('net');
+      const { Worker, parentPort, threadId, workerData } = require('worker_threads');
+      if (workerData?.mode === 'bound') {
+        parentPort.once('message', ({ bound, port }) => {
+          assert.ok(bound instanceof net.BoundSocket);
+          assert.strictEqual(bound.address().port, port);
+          const srv = net.createServer((s) => s.end('bound:' + threadId));
+          srv.listen(bound, () => parentPort.postMessage('ready'));
+        });
+        return;
+      }
+      if (workerData?.mode === 'server') {
+        parentPort.once('message', ({ server }) => {
+          assert.ok(server instanceof net.Server);
+          server.on('connection', (s) => s.end('srv:' + threadId));
+        });
+        return;
+      }
+      if (workerData?.mode === 'socket') {
+        parentPort.once('message', ({ socket }) => {
+          assert.ok(socket instanceof net.Socket);
+          socket.setEncoding('utf8');
+          socket.on('data', (d) => socket.end('sock:' + d));
+        });
+        return;
+      }
+      const fetch = (port, send) => new Promise((resolve, reject) => {
+        const c = net.connect(port, '127.0.0.1', () => { if (send) c.write(send); });
+        c.setEncoding('utf8');
+        let s = '';
+        c.on('data', (d) => (s += d));
+        c.on('end', () => resolve(s));
+        c.on('error', reject);
+      });
+      (async () => {
+        // 1. BoundSocket transfer
+        const w1 = new Worker(__filename, { workerData: { mode: 'bound' } });
+        const bound = new net.BoundSocket({ host: '127.0.0.1', port: 0 });
+        const p1 = bound.address().port;
+        w1.postMessage({ bound, port: p1 }, [bound]);
+        assert.throws(() => bound.address(), { code: 'ERR_SOCKET_HANDLE_ADOPTED' });
+        await new Promise((r) => w1.once('message', r));
+        assert.match(await fetch(p1), /^bound:\\d+$/);
+        await w1.terminate();
+
+        // 2. Listening Server transfer
+        const w2 = new Worker(__filename, { workerData: { mode: 'server' } });
+        const srv2 = net.createServer();
+        await new Promise((r) => srv2.listen(0, '127.0.0.1', r));
+        const p2 = srv2.address().port;
+        w2.postMessage({ server: srv2 }, [srv2]);
+        assert.strictEqual(srv2._handle, null);
+        assert.match(await fetch(p2), /^srv:\\d+$/);
+        await w2.terminate();
+
+        // 3. Accepted Socket transfer
+        const w3 = new Worker(__filename, { workerData: { mode: 'socket' } });
+        const srv3 = net.createServer((sock) => {
+          w3.postMessage({ socket: sock }, [sock]);
+          assert.strictEqual(sock._handle, null);
+          assert.strictEqual(sock.destroyed, true);
+          srv3.close();
+        });
+        await new Promise((r) => srv3.listen(0, '127.0.0.1', r));
+        assert.strictEqual(await fetch(srv3.address().port, 'hi'), 'sock:hi');
+        await w3.terminate();
+
+        console.log('ok');
+      })();`);
+    assert.equal(out.trim(), 'ok');
+  });
 });
