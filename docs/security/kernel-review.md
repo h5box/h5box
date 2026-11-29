@@ -445,6 +445,8 @@ architecture.md 把塞满缓存只算作“多读几次”。修法：读正文�
 整个调用成了 `EIO`，日志里一段 “kernel bug” 的栈。`execve` 一个 125–128 KiB 的参数（Linux 允许到 128 KiB）因此失败；任何程序每调用一次就在嵌入方的日志里留一段栈。
 证据：`kernel-repro/fs/r2b.test.ts`（`symlink #0 -> -5` 与日志）。修法：分段解码。
 
+处理：已修（tests/unit/codec.test.ts 的 K30 一条；长于 64 K 的 ASCII 走 UTF-8 解码，内核的消息解码与进程一侧的 `Mem.cstr` 同修；短串的路径不变，解码 100 万条消息前后都在 0.7–0.8 秒的噪声里）。
+
 ### K31 `alarm`/`setitimer` 超过 2^31 毫秒当场触发（低，复现）
 
 `src/kernel/sys/signal.ts:99-116` 直接 `setTimeout(valueMs)`，不像 `wait.ts`、`timerfd.ts` 那样截断。`alarm(3000000)`（35 天）当即 `SIGALRM` 结束进程；带间隔时每 1 毫秒一次。

@@ -90,7 +90,8 @@ export class Mem {
       if (u8[end] >= 0x80) ascii = false;
       end++;
     }
-    if (ascii) {
+    // Longer, as UTF-8 below: apply() would pass more arguments than V8 takes (about 125 K; K30).
+    if (ascii && end - ptr <= 0x10000) {
       const n = end - ptr;
       if (n < 128) {
         let s = '';

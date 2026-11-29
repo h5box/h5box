@@ -238,11 +238,14 @@ export class Decoder {
     const end = start + len;
     this.pos = end;
     const u8 = this.u8;
-    let ascii = true;
-    for (let i = start; i < end; i++) {
-      if (u8[i] >= 0x80) {
-        ascii = false;
-        break;
+    // Longer, as UTF-8 below: apply() would pass more arguments than V8 takes (about 125 K; K30).
+    let ascii = len <= 0x10000;
+    if (ascii) {
+      for (let i = start; i < end; i++) {
+        if (u8[i] >= 0x80) {
+          ascii = false;
+          break;
+        }
       }
     }
     if (ascii) {
