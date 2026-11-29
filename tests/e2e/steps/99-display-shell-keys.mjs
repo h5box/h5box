@@ -3,6 +3,7 @@
 // frame on another origin. Its image is its own (the shared test image cache): the bundled toolbox and wlwin
 // (tests/programs/wlwin.c) registered as an application, whose log says which keys it was given.
 //
+// The page's focus outside the screen (the embedder's body) stays there whatever the box does: windows opened, closed.
 // Keys in a window of the desktop's own tell the display nothing (no keyboard message, no layout back); a press there
 // tells it once. Tab onto a frame's buttons tells it nothing (they are the shell's); Enter there minimizes, and the
 // keyboard follows the display to the program. The taskbar's button of the window with the keyboard minimizes it (a
@@ -239,13 +240,70 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await at(p, frame, 'the notepad closed: the desktop with the keyboard', null, 'desk');
   };
 
+  /**
+   * The page's focus outside the screen (a press on the embedder's page beside it: its body): what the box does takes it
+   * from there in no case. A program's new window, a program going with the next a program's or a file window, a window of
+   * the desktop's own opened and closed: the embedder's body has the focus still, a key there reaches nothing in the box
+   * (the notepad would ask as it closed; Term would log it). A press back in the screen: the keys are the box's again.
+   */
+  const outside = async (p, frame, term, files) => {
+    const body = () => p.evaluate(() => document.activeElement === document.body);
+    const keep = async (what) => {
+      await p.keyboard.press('KeyQ');
+      assert.ok(await body(), `${what}: the embedder's body has the focus still`);
+    };
+    const launched = async () => {
+      const n = (await windows(p)).length;
+      await p.evaluate(() => window.box.display.launch('term.desktop'));
+      return (await until(p, 'a new Term with the keyboard', async () => ((ws) => ws.length > n && ws.at(-1).app === 'term.desktop' && ws.at(-1).focused && ws.at(-1))(await windows(p)))).id;
+    };
+    const kill = async (id) => {
+      const { pid } = of(await windows(p), id);
+      await p.evaluate((pid) => window.box.kill(pid, 9), pid);
+      await until(p, `window ${id} gone`, async () => !of(await windows(p), id));
+    };
+    await into(p, files);
+    await at(p, frame, 'the file window pressed', files, 'files');
+    await p.mouse.click(W / 2, H + 20);
+    await until(p, "the embedder's body", body);
+    // A program's new window; it goes, the file window next (the keyboard there in the display).
+    const t2 = await launched();
+    await keep('a new window');
+    await kill(t2);
+    await until(p, 'the file window with the keyboard', async () => focusedIn(await windows(p)) === files);
+    await keep('a program gone, a file window next');
+    // A program goes, a program next.
+    await call(p, 'update', files, { state: 'minimized' });
+    const t3 = await launched();
+    await kill(t3);
+    await until(p, 'Term with the keyboard', async () => focusedIn(await windows(p)) === term);
+    await keep('a program gone, a program next');
+    // A notepad opened (the keyboard there in the display) and closed.
+    const note = await own(p, 'openNotepad', '/root/a.txt', 'a.txt');
+    await until(p, 'the notepad with the keyboard', async () => focusedIn(await windows(p)) === note);
+    await keep('a notepad opened');
+    await call(p, 'close', note);
+    await until(p, 'the notepad gone', async () => !of(await windows(p), note));
+    await keep('a notepad closed');
+    // Back in the screen: Term's keys; none of the q's before reached it.
+    const w = of(await windows(p), term);
+    await clickIn(p, w.x + w.width / 2, w.y + w.height / 2);
+    await at(p, frame, 'Term pressed', term, 'screen');
+    await termHears(p, 'back in the screen');
+    const log = await p.evaluate(() => window.box.readFile('/tmp/term.log', 'utf-8'));
+    assert.ok(!/^key 16 /m.test(log), `no Q reached a Term: ${log.slice(-400)}`);
+    await call(p, 'update', files, { focused: true });
+    await at(p, frame, 'the file window back', files, 'files');
+  };
+
   try {
     for (const frame of [false, true]) {
       const label = frame ? 'frame' : 'page';
-      await step(`keys (${label}): a press tells once, keys never; Tab onto a frame's buttons; the taskbar's button of the window with the keyboard minimizes it; the keyboard where the display puts it after a window of the desktop's own closes`, async () => {
+      await step(`keys (${label}): the embedder's page keeps its focus whatever the box does; a press tells once, keys never; Tab onto a frame's buttons; the taskbar's button of the window with the keyboard minimizes it; the keyboard where the display puts it after a window of the desktop's own closes`, async () => {
         if (frame && browserName === 'firefox') return skip(`keys (${label})`, "Playwright's Firefox cannot reach into a cross-origin iframe (no evaluation, no input)");
         const p = await open();
         const { term, files } = await start(p, frame);
+        await outside(p, frame, term, files);
         await keys(p, frame, term, files);
         await closing(p, frame, term, files);
         assert.deepEqual(errors.splice(0), []);
@@ -257,26 +315,23 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
       const { term, files } = await start(p, false);
       const note = await own(p, 'openNotepad', '/root/a.txt', 'a.txt');
       await place(p, note, 120, 60);
+      await until(p, 'the notepad drawn', async () => (await state(p, false)).text);
       await into(p, note);
       await at(p, false, 'the notepad with the keyboard', note, 'notepad');
       const order = async () => (await windows(p)).map((w) => w.id);
       assert.deepEqual(await order(), [term, files, note]);
-      // Twenty in a row, quicker than the layouts: each goes back to the one before; twenty, to where it began.
+      // Twenty in a row, each as a person's, after the last has landed: back to the one before each time (the file window,
+      // the notepad, in turn), the order of the windows with it; twenty, to where it began. (Quicker than the display's
+      // answers, docs/desktop.md 切换窗口: see there.)
       for (let i = 0; i < 20; i++) {
+        const want = i % 2 ? note : files;
         await p.keyboard.down('Alt');
         await p.keyboard.press('PageDown');
         await p.keyboard.up('Alt');
+        await at(p, false, `switch ${i + 1}: ${want}`, want, want === note ? 'notepad' : 'files');
+        assert.deepEqual(await order(), want === note ? [term, files, note] : [term, note, files]);
       }
-      await at(p, false, 'twenty: the notepad again', note, 'notepad');
-      await until(p, 'the panel gone', async () => !(await state(p, false)).switcher);
-      assert.deepEqual(await order(), [term, files, note]);
-      // Once more with a look at each: the file window, the notepad, in turn.
-      for (const want of [files, note, files, note]) {
-        await p.keyboard.down('Alt');
-        await p.keyboard.press('PageDown');
-        await p.keyboard.up('Alt');
-        await at(p, false, `switched to ${want}`, want, want === note ? 'notepad' : 'files');
-      }
+      assert.equal((await state(p, false)).switcher, null);
       // A selection in the text: away and back, it is there still.
       await screenOf(p, false).evaluate(() => {
         const ta = document.querySelector('#screen > div').shadowRoot.querySelector('.np textarea');

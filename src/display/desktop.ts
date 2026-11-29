@@ -667,15 +667,15 @@ export function createDesktop(h: DesktopHost): Desktop {
     if (drawn(focused) && !fw && !h.away()) return;
     moved = false;
     if (h.away()) return;
-    // On nothing (what had it went: a window of the desktop's own closed) or a frame's button (the shell's: it may be going
-    // with its window) as on the desktop's own.
+    // Only from within the screen: the page's focus outside it (on the embedder's page, its body too) is never taken by
+    // what the box does (a window opened or closed). A window going with the focus in it gave it to the screen (page.ts).
     const active = h.root.activeElement;
-    const own = !active || desk.contains(active) || !!active.closest('.frame') || [...wins.values()].some((w) => w.el.contains(active));
+    const own = active !== null && (desk.contains(active) || [...wins.values()].some((w) => w.el.contains(active)));
     if (fw) {
       if (!fw.el.contains(active) && (own || h.focused() || h.screen.contains(active))) fw.focus();
     } else if (focused) own && h.focus();
-    // No window has it: the desktop's view, from nothing or the screen's element (where no key would reach anyone).
-    else if (!active || h.focused()) deskView.focus();
+    // No window has it: the desktop's view, from the screen's element (where no key would reach anyone).
+    else if (h.focused()) deskView.focus();
   };
   /** The file window whose frame (the shell's, data-window) an event is on. */
   const frameOf = (ev: Event): ScreenWindow | undefined => {
