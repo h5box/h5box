@@ -19,7 +19,8 @@ export const fileUri = (file) => `file://${file.split('/').map(encodeURIComponen
 
 /**
  * Where the answers come from: PORTAL_ANSWERS, a JSON list taken in order, each item a path, a list of paths,
- * "cancel" (response 1) or "fail" (response 2); PORTAL_DELAY_MS waits that long before each answer (a person picks
+ * "cancel" (response 1), "fail" (response 2) or "leave" (every open request answered 2, then the portal gives up
+ * its name, as when the page detaches); PORTAL_DELAY_MS waits that long before each answer (a person picks
  * in more than 300 ms, which WordCraft uses to tell a cancel from a portal that could not show its dialog). Without
  * PORTAL_ANSWERS each request is asked on stdin: paths separated by spaces, an empty line to cancel.
  */
@@ -119,6 +120,15 @@ export function startPortal(bus, { answer, log = () => {} }) {
     log(`portal: ${msg.member} from ${msg.sender} parent=${JSON.stringify(parent)}`);
     const picked = await answer(request);
     if (req.closed) return;
+    if (picked === 'leave') {
+      // The page went away (detach). rfd waits for Response with no time limit and does not watch the name, so every
+      // open request is answered 2 first; then the name goes (zbus callers watching NameOwnerChanged stop waiting).
+      log('portal: leaves the bus');
+      for (const [p, r] of requests) send({ type: SIGNAL, path: p, iface: REQUEST, member: 'Response', dest: r.caller, sig: 'ua{sv}', body: [OTHER, new Map()] });
+      requests.clear();
+      conn.releaseName(PORTAL);
+      return;
+    }
     requests.delete(path);
     let code = SUCCESS;
     const results = new Map();

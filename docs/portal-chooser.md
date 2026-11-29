@@ -17,7 +17,7 @@ static-dl 回答；rfd 与 zbus 的执行器 crate 把 `wasm32` 当网页，要�
 | 问题 | 答案 | 证据 |
 | --- | --- | --- |
 | 1 客户要什么 | SASL EXTERNAL、`Hello`、`AddMatch`（发送者写成知名名字，zbus 先 `GetNameOwner`）、`OpenFile`／`SaveFile`、`Request` 上的 `Response` 信号；WordCraft 另要 `Introspect`、`NameOwnerChanged`、`Request.Close`。不要描述符、不要凭据、不读 `version`（GTK、Qt 读） | 第 1 节，三处实测的消息日志 |
-| 2 zbus 在目标上 | 能编（rustix 的 epoll 补丁之外不用改源码）；**不改条件就跑不动**：`blocking` 在 `target_family = "wasm"` 上直接 panic（盒里实测）；把执行器那几个 crate 的条件改成“不含 Linux”之后（第 2 节的结果） | 第 2 节 |
+| 2 zbus 在目标上 | 能编、能连、能跑：Unix 套接字、epoll、timerfd、执行器线程在盒里都正常，探测、保存、`Close` 与真实 Linux 逐条相同。前提是把 `blocking` 等执行器 crate 的 `wasm` 条件改成“不含 Linux”（不改时 `blocking` 直接 panic，盒里实测）；对端凭据不需要 | 第 2 节 |
 | 3 总线要实现多少 | SASL 的 6 个命令、4 种消息、11 个总线方法、匹配规则的 9 种键；编解码要全部基本类型加 `a` `(` `{` `v`（`a{sv}` 里什么都可能来）；产品版约 600 行 TS 加 FileChooser 150 行、测试 400 行 | 第 3 节 |
 | 4 放在哪 | 放在内核一侧的显示模块里（与 Wayland 合成器同一处、同一个 `DisplayHost.listen`），套接字 `/run/user/0/bus`，问页面走与 `webAsk` 同样的通道；父窗口用连接的 pid 找它的顶层窗口；无头时不占 portal 的名字 | 第 4 节 |
 | 5 以后还能接 | Settings（深浅色）约 60 行；OpenURI 约 80 行（要描述符时多一点）；Notification 约 80 行；Print 最贵（要描述符、要外壳的打印界面） | 第 5 节 |
@@ -88,7 +88,7 @@ S: (o) 路径；…  S: Response [0, {uris:<as>[…], current_filter:<(sa(us))>[
 ```
 
 - 读结果里的 `current_filter`（标签），按它补扩展名；遇到“两种类型都可能”的名字再问一次。portal 离开总线（`NameOwnerChanged` 的
-  新主人为空）时答 `Unavailable`，于是退到自己的选择框——这正好给产品一个干净的“页面断开”信号（第 4 节）。
+  新主人为空）时答 `Unavailable`，于是退到自己的选择框。rfd 不盯名字：portal 不答就离开，rfd 一直等（实测 20 秒后由外面停掉）。
 - zbus 方法调用默认**没有超时**（只有探测设了 5 秒）：portal 占着名字不答，保存一直等（实测 15 秒后由外面停掉）。
 - 消息框（替换确认之外的提示）走 rfd 的 `AsyncMessageDialog`，在 xdg-portal 后端上是 **zenity**（portal 没有消息框）。
 
@@ -132,7 +132,9 @@ S: (o) 路径；…  S: Response [0, {uris:<as>[…], current_filter:<(sa(us))>[
   1.7.0 `lib.rs:246`，条件是 `target_family = "wasm"`）。同类的条件还在 event-listener（阻塞的 `wait`）、event-listener-strategy、
   async-lock、async-channel、async-broadcast（阻塞的收发）、async-executor、concurrent-queue、fastrand（种子）里；getrandom、uuid
   只认 `target_os = "unknown"`，不受影响。`build-box.sh` 把这些 crate 交给 `patch-wasm-linux.sh`（与 wgpu、winit 同一种改法）。
-- **改了条件之后**：见第 9 节“盒里”一行的结果（工作站排队中的那次构建；没跑到的如实标出）。
+- **改了条件之后**：盒里 `probe` 得 `Some(true)`（86 ms，含起进程）、`craft-save` 拿回路径与筛选器（答案等 400 ms，共 430 ms）、
+  100 ms 后 `Request.Close`（123 ms），消息序列与真实 Linux 逐条相同；没有 portal 时 `probe` 23 ms 得 `Some(false)`、`craft-save` 30 ms 得
+  `ServiceUnknown`。程序 3 041 029 字节（rfd、zbus、libdbus 全在里面），预处理后 3 279 410 字节（为 `SYS_fork` 过了 Asyncify，第 8 节）。
 - 线程：zbus 的阻塞 API 起一个执行器线程（`zbus::Connection executor`），blocking 的线程池按需起线程；h5box 的线程是 Worker，够用。
 - 对端凭据：zbus 作客户不读 `SO_PEERCRED`（只有作服务端时）；EXTERNAL 发的是自己的 uid。libdbus 作客户也不读。
 
@@ -178,7 +180,8 @@ S: (o) 路径；…  S: Response [0, {uris:<as>[…], current_filter:<(sa(us))>[
   句柄优先、pid 兜底。
 - **无头（没接页面）**：**不占** `org.freedesktop.portal.Desktop` 的名字，调用得 `ServiceUnknown`：rfd 马上退到 zenity（没有就 `None`），
   WordCraft 的探测得“没有 portal”，空回答直接变成 `Unavailable`，用自己的选择框（实测各在 10 ms 内）。页面 `attach()` 时占名字、`detach()`
-  时放掉：WordCraft 正在等的保存收到 `NameOwnerChanged`，答 `Unavailable` 退回自己的选择框，不会悬着。接着页面但外壳没有选择框
+  时放掉，放之前先给每个还在等的请求发响应码 2：rfd 不盯名字，不发它就永远等（实测）；发了之后 rfd 得 `None`，WordCraft 的保存得 2
+  （超过 300 ms，当作取消），两者都在 0.3 秒内回来（实测，假 portal 的 `leave`）。接着页面但外壳没有选择框
   （嵌入方没开桌面）时立即答响应码 2：rfd 得 `None`，WordCraft 的 300 ms 规则把它当“没显示出来”，退回自己的选择框（实测）。
   嵌入方迟迟不答时**不要**设时限去替用户取消：用户可能正在选；页面断开由上一条处理。
 
@@ -236,7 +239,7 @@ S: (o) 路径；…  S: Response [0, {uris:<as>[…], current_filter:<(sa(us))>[
 | --- | --- |
 | 本机（真实 Linux，原生） | 八个命令全对（见 README）；没有 portal、portal 答 2、没有总线、portal 不答（25 s／5 s／不停）四种情形如第 1 节；`dbus-send`、`gdbus introspect`、`busctl get-property` 都拿到结果 |
 | 工作站的容器（原生，`h5box-toolchain-rust:sc1`，Ubuntu 的 libdbus 解包） | 八个命令与本机逐条相同；没有 portal、portal 答 2 两种情形相同 |
-| 盒里（WALI，sc1 编，Node 宿主，总线在盒里的 Node.js 运行时） | rfd 的打开、多选、文件夹、保存、取消全对（每个 4xx ms，答案自己等 400 ms）；没有 portal 13–44 ms、portal 答 2 6–18 ms 得 `None`；只设 `XDG_RUNTIME_DIR` 能找到总线。zbus 三个命令第一次构建 abort（第 2 节），改条件后的结果待补 |
+| 盒里（WALI，sc1 编，Node 宿主，总线在盒里的 Node.js 运行时） | 八个命令全对（rfd 的每个 4xx ms，答案自己等 400 ms；zbus 见第 2 节）；没有 portal 13–44 ms、portal 答 2 6–18 ms 得 `None`；只设 `XDG_RUNTIME_DIR` 能找到总线。第一次构建 zbus 三个命令 abort，改条件后全对（第 2 节） |
 
 - 没验证：GTK、Qt、SDL3 的整个选择流程（只读源码；GDBus 与 sd-bus 只实测了握手、Introspect 与属性）；WordCraft 本身不打补丁的构建
   （只把它的调用序列照搬进小例子）；浏览器里的盒（只在 Node 宿主里跑）；描述符传递；`parent_window` 用 pid 找窗口（只读了代码）。

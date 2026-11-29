@@ -73,7 +73,7 @@ export class Bus {
     const peer = { name: `:1.${this.next++}`, rules: [], names: new Set(), deliver, internal: true };
     this.peers.set(peer.name, peer);
     this.broadcastOwner(peer.name, '', peer.name);
-    return { name: peer.name, send: (msg) => this.route(peer, { ...msg, serial: msg.serial ?? this.serial++ }), requestName: (n) => this.requestName(peer, n) };
+    return { name: peer.name, send: (msg) => this.route(peer, { ...msg, serial: msg.serial ?? this.serial++ }), requestName: (n) => this.requestName(peer, n), releaseName: (n) => this.releaseName(peer, n) };
   }
 
   accept(socket) {
@@ -242,6 +242,14 @@ export class Bus {
     return 1; // primary owner
   }
 
+  releaseName(peer, name) {
+    if (this.owners.get(name) !== peer.name) return this.owners.has(name) ? 3 : 2; // not the owner, no such name
+    this.owners.delete(name);
+    peer.names.delete(name);
+    this.broadcastOwner(name, peer.name, '');
+    return 1; // released
+  }
+
   driver(peer, msg) {
     if (msg.type !== CALL) return;
     const arg = msg.body?.[0];
@@ -273,13 +281,8 @@ export class Bus {
         return this.reply(peer, msg, 'b', [!!this.owner(arg)]);
       case 'org.freedesktop.DBus.RequestName':
         return this.reply(peer, msg, 'u', [this.requestName(peer, arg)]);
-      case 'org.freedesktop.DBus.ReleaseName': {
-        if (this.owners.get(arg) !== peer.name) return this.reply(peer, msg, 'u', [this.owners.has(arg) ? 3 : 2]);
-        this.owners.delete(arg);
-        peer.names.delete(arg);
-        this.broadcastOwner(arg, peer.name, '');
-        return this.reply(peer, msg, 'u', [1]);
-      }
+      case 'org.freedesktop.DBus.ReleaseName':
+        return this.reply(peer, msg, 'u', [this.releaseName(peer, arg)]);
       case 'org.freedesktop.DBus.ListNames':
         return this.reply(peer, msg, 'as', [[DRIVER, ...this.peers.keys(), ...this.owners.keys()]]);
       case 'org.freedesktop.DBus.ListActivatableNames':

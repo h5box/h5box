@@ -18,7 +18,8 @@
 
 ## 假 portal 的答案
 
-- `PORTAL_ANSWERS`：JSON 列表，按请求的先后取：一个路径、路径的列表（多选）、`"cancel"`（响应 1）或 `"fail"`（响应 2）；取完之后都是取消。
+- `PORTAL_ANSWERS`：JSON 列表，按请求的先后取：一个路径、路径的列表（多选）、`"cancel"`（响应 1）、`"fail"`（响应 2）或 `"leave"`
+  （给还在等的请求都答 2，再放掉 portal 的名字，模拟页面断开）；取完之后都是取消。
 - `PORTAL_DELAY_MS`：每个答案前等这么久（默认 0；`run.sh` 默认 400）。WordCraft 把 300 ms 内的“取消”当作 portal 没能显示选择框。
 - 不给 `PORTAL_ANSWERS` 时每个请求在标准输入上问：路径用空格隔开，空行是取消，`fail` 是失败。
 
