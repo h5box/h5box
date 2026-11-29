@@ -62,6 +62,12 @@ function look() {
         find: n.querySelector('.np-find').hidden ? null : { value: n.querySelector('.np-find input').value, found: n.querySelector('.np-found').textContent },
         buttons: [...n.querySelectorAll('.np-bar button')].map((b) => ({ text: b.textContent, disabled: b.disabled, pressed: b.getAttribute('aria-pressed'), ...middle(b) })),
         said: `${n.querySelector('.np-bar').getAttribute('role')} ${ta.getAttribute('aria-label')}`,
+        rects: Object.fromEntries(['np', 'bar', 'find', 'text', 'status'].map((k) => {
+          const e = k === 'np' ? n : n.querySelector(`.np-${k}`);
+          const r = e.getBoundingClientRect();
+          return [k, e.hidden ? null : { top: r.top, bottom: r.bottom }];
+        })),
+        statusLine: ((c) => ['paddingTop', 'paddingBottom', 'borderTopWidth', 'borderBottomWidth', 'lineHeight'].reduce((a, k) => a + parseFloat(c[k]), 0))(getComputedStyle(n.querySelector('.np-status'))),
       };
     }),
     active: active ? `${active.localName}.${active.className}` : null,
@@ -126,6 +132,15 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
   const bytes = (text) => [...new TextEncoder().encode(text)];
   const icon = (s, name) => s.desk.find((i) => i.name === name);
   const answer = (s, text) => s.answers.find((a) => a.text === text);
+  /** The text fills from the bar above it (the find bar when open) to the status bar, which ends where the window does. */
+  const laidOut = (n, what) => {
+    const { np, bar, find, text, status } = n.rects;
+    const near = (a, b, of) => assert.ok(Math.abs(a - b) <= 1, `${what}: ${of} ${a} vs ${b}: ${JSON.stringify(n.rects)}`);
+    near(text.top, (find ?? bar).bottom, `the text's top against the ${find ? 'find bar' : 'bar'}'s bottom`);
+    near(text.bottom, status.top, "the text's bottom against the status bar's top");
+    near(status.bottom, np.bottom, "the status bar's bottom against the window's");
+    near(status.bottom - status.top, n.statusLine, "the status bar's height against one line's");
+  };
   /**
    * boot() (with `limits`), enable(), attach() with the desktop; the files on the desktop. `opfs`: the desktop on that
    * directory of the origin private file system, the kernel's own mount; `handle`: on a handle of that directory, a
@@ -182,6 +197,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     let [w] = await notepads(p);
     assert.deepEqual([w.title, w.path, w.focused, w.pid], ['note.txt - Notepad', FILE, true, 0]);
     let n = s.notepads[0];
+    laidOut(n, 'the find bar closed');
     assert.deepEqual([n.status.slice(2), n.readOnly, n.spell, n.wrap, n.said, n.buttons.map((b) => b.text)], [['CRLF', 'UTF-8'], false, false, true, 'toolbar note.txt', ['Save', 'Word wrap', 'Find']]);
     assert.match(n.font, /mono/i);
     assert.ok(s.buttons.includes('note.txt - Notepad'), `its taskbar button: ${s.buttons}`);
@@ -261,6 +277,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await press(p, 'Control+Home');
     await press(p, 'Control+f');
     s = await shows(p, frame, 'the find box', (x) => x.notepads[0].find && x.active === 'input.');
+    laidOut(s.notepads[0], 'the find bar open');
     await p.keyboard.type('beta');
     await press(p, 'Enter');
     s = await shows(p, frame, 'the first', (x) => x.notepads[0].at[0] === 6);
@@ -275,6 +292,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     s = await shows(p, frame, 'none found, said', (x) => x.notepads[0].find?.found === 'Cannot find “betax”');
     await press(p, 'Escape');
     s = await shows(p, frame, 'the find box gone, the keyboard in the text', (x) => !x.notepads[0].find && x.active === 'textarea.np-text');
+    laidOut(s.notepads[0], 'the find bar closed again');
     await click(p, s.notepads[0].buttons[1]);
     s = await shows(p, frame, 'no wrap', (x) => !x.notepads[0].wrap && x.notepads[0].buttons[1].pressed === 'false');
 

@@ -100,8 +100,8 @@ const ENCODING_NAMES: Record<Decoded['encoding'], string> = { 'utf-8': 'UTF-8', 
 const same = (a: Stamp, b: Stamp): boolean => a.type === b.type && a.size === b.size && a.dev === b.dev && a.ino === b.ino && a.changes === b.changes;
 
 export const NOTEPAD_STYLE = `
-.np { position: absolute; display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto; overflow: hidden; background: var(--f-bg); color: var(--f-fg); font: 13px/1.3 var(--f-font); }
-.np-bar, .np-find { display: flex; gap: 6px; align-items: center; padding: 5px 8px; background: var(--f-pane); border-bottom: 1px solid var(--f-line); }
+.np { position: absolute; display: flex; flex-direction: column; overflow: hidden; background: var(--f-bg); color: var(--f-fg); font: 13px/1.3 var(--f-font); }
+.np-bar, .np-find { flex: none; display: flex; gap: 6px; align-items: center; padding: 5px 8px; background: var(--f-pane); border-bottom: 1px solid var(--f-line); }
 .np-bar .f-btn, .np-find .f-btn { min-width: 0; height: 26px; padding: 0 10px; }
 .np-bar .f-btn[aria-pressed="true"] { background: var(--f-sel); }
 .np .f-btn[disabled] { opacity: 0.4; pointer-events: none; }
@@ -109,9 +109,9 @@ export const NOTEPAD_STYLE = `
 .np-find input { flex: 0 1 240px; min-width: 60px; height: 26px; padding: 0 8px; border-radius: 5px; border: 1px solid var(--f-line); background: var(--f-bg); color: inherit; font: inherit; outline: none; }
 .np-find input:focus { border-color: var(--f-accent); }
 .np-found { color: var(--f-dim); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.np-text { min-height: 0; margin: 0; padding: 6px 10px; border: 0; resize: none; outline: none; background: var(--f-bg); color: var(--f-fg); font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; tab-size: 4; white-space: pre-wrap; overflow-wrap: anywhere; scrollbar-width: thin; scrollbar-color: rgb(255 255 255 / 25%) transparent; }
+.np-text { flex: 1 1 0; min-height: 0; margin: 0; padding: 6px 10px; border: 0; resize: none; outline: none; background: var(--f-bg); color: var(--f-fg); font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; tab-size: 4; white-space: pre-wrap; overflow-wrap: anywhere; scrollbar-width: thin; scrollbar-color: rgb(255 255 255 / 25%) transparent; }
 .np.nowrap .np-text { white-space: pre; overflow-wrap: normal; overflow-x: auto; }
-.np-status { display: flex; gap: 16px; padding: 4px 10px; background: var(--f-pane); border-top: 1px solid var(--f-line); color: var(--f-dim); font-size: 12px; white-space: nowrap; overflow: hidden; }
+.np-status { flex: none; display: flex; gap: 16px; padding: 4px 10px; background: var(--f-pane); border-top: 1px solid var(--f-line); color: var(--f-dim); font-size: 12px; white-space: nowrap; overflow: hidden; }
 .np-note { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--f-fg); }
 .np-note.bad { color: #ff8b8e; }
 `;
