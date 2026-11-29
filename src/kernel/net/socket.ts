@@ -588,6 +588,7 @@ export class Socket extends File implements ScmHolder {
     const peek = (flags & A.MSG_PEEK) !== 0;
     const deadline = this.deadline(A.SO_RCVTIMEO);
     if (!this.isStream) {
+      if (this.soError && this.domain === A.AF_NETLINK) throw new KError(this.takeError());
       while (this.datagrams.length === 0) {
         // A connected UDP socket's datagram that found no one (sendDatagram) fails one call.
         if (this.soError) throw new KError(this.takeError());
@@ -667,8 +668,20 @@ export class Socket extends File implements ScmHolder {
           this.local = { family: A.AF_NETLINK, pid: task?.proc.pid ?? 1, groups: 0 };
           if (this.state === 'new') this.state = 'bound';
         }
+        if (this.datagrams.length >= DGRAM_QUEUE || this.datagramBytes >= RX_CAPACITY) {
+          this.soError = E.NOBUFS;
+          this.rx.readWait.wake();
+          return data.byteLength;
+        }
         const from: SockAddr = { family: A.AF_NETLINK, pid: 0, groups: 0 };
-        for (const pkt of netlinkReply(data, this.local.pid ?? 0)) this.queueDatagram(pkt, from, null);
+        for (const pkt of netlinkReply(data, this.local.pid ?? 0)) {
+          if (this.datagrams.length >= DGRAM_QUEUE || this.datagramBytes + pkt.byteLength > RX_CAPACITY) {
+            this.soError = E.NOBUFS;
+            this.rx.readWait.wake();
+            break;
+          }
+          this.queueDatagram(pkt, from, null);
+        }
         return data.byteLength;
       }
       if (this.domain === A.AF_UNIX && !this.peer) return this.sendUnixDatagram(task, data, flags, to, anc);

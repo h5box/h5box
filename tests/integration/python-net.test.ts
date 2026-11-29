@@ -480,6 +480,46 @@ print("ok")
     assert.equal(out, 'ok\n');
   });
 
+  it('caps AF_NETLINK reply queue and reports ENOBUFS once on overflow', async () => {
+    const out = await py(
+      t,
+      `
+import errno, socket, struct
+
+nl = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, socket.NETLINK_ROUTE)
+try:
+    nl.bind((0, 0))
+    nl.setblocking(False)
+    # RTM_GETLINK (18), NLM_F_REQUEST | NLM_F_DUMP (0x301), 16-byte nlmsghdr + 16-byte ifinfomsg
+    req = struct.pack("=IHHII", 32, 18, 0x301, 1, 0) + b"\\x00" * 16
+    for _ in range(500):
+        nl.sendto(req, (0, 0))
+    got_enobufs = 0
+    got_msgs = 0
+    got_bytes = 0
+    while True:
+        try:
+            pkt = nl.recv(65536)
+            got_msgs += 1
+            got_bytes += len(pkt)
+        except OSError as e:
+            if e.errno == errno.ENOBUFS:
+                got_enobufs += 1
+            elif e.errno == errno.EAGAIN:
+                break
+            else:
+                raise
+    assert got_enobufs == 1, f"expected 1 ENOBUFS, got {got_enobufs}"
+    assert 0 < got_msgs <= 256, f"queued messages exceeded cap: {got_msgs}"
+    assert got_bytes <= 256 * 1024, f"queued bytes exceeded cap: {got_bytes}"
+finally:
+    nl.close()
+print("ok")
+`,
+    );
+    assert.equal(out, 'ok\n');
+  });
+
   it('no process faulted or called an unimplemented system call', () => {
     assert.deepEqual(problems(t), []);
   });
