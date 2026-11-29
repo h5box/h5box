@@ -166,8 +166,8 @@ export const WINDOW_STYLE = `
 .fp-foot select option { background: var(--f-bg); color: var(--f-fg); }
 .fp-foot select[hidden] { display: none; }
 .fp-note { grid-column: 1 / 3; min-height: 1.3em; color: #ff8b8e; font-size: 12px; }
-.fp-buttons { display: flex; gap: 8px; justify-content: end; }
-.fp-buttons .f-btn { min-width: 96px; }
+.fp-buttons { display: flex; gap: 8px; justify-content: end; min-width: 0; }
+.fp-buttons .f-btn { min-width: 96px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .fp-buttons .f-btn.primary { background: var(--f-accent); color: #0b1020; }
 .fp-buttons .f-btn[disabled] { opacity: 0.45; pointer-events: none; }
 ${CARDS_STYLE}`;

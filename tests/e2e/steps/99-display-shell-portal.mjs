@@ -247,10 +247,18 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await p.mouse.dblclick(row(s, 'b.md').x, row(s, 'b.md').y);
     assert.deepEqual(await response(p, 'filter'), { current_filter: ['All', [[0, '*']]], uris: [uri('/root/Documents/b.md')] });
 
-    // No title: the chooser's own, in windows() as on its title bar from the first time it is there; Cancel (the button): 1.
-    await client(p, 'cancel', ['title=', DOCS]);
+    // No title: the chooser's own, in windows() as on its title bar from the first time it is there. A long button word:
+    // one line (its words not spilling over its height), cut with an ellipsis, within the chooser. Cancel (the button): 1.
+    await client(p, 'cancel', ['title=', `label=${'很长的按钮字 Long button word '.repeat(12)}`, DOCS]);
     ({ c, w } = await chooser(p, frame, 'to cancel'));
     assert.deepEqual([c.label, await p.evaluate((id) => window.firstTitle[id], w.id), w.title], [t.open, t.open, t.open]);
+    const button = await screenOf(p, frame).evaluate(() => {
+      const pick = (document.querySelector('#screen > div') ?? document.body.lastElementChild).shadowRoot.querySelector('.fwin.pick');
+      const [accept, cancel] = pick.querySelectorAll('.fp-buttons button');
+      const [a, k, r] = [accept, cancel, pick].map((e) => e.getBoundingClientRect());
+      return { line: accept.scrollHeight <= accept.clientHeight && a.height === k.height, cut: accept.scrollWidth > accept.clientWidth && getComputedStyle(accept).textOverflow, within: a.left >= r.left && k.right <= r.right };
+    });
+    assert.deepEqual(button, { line: true, cut: 'ellipsis', within: true });
     await click(p, c.cancel);
     assert.equal(await code(p, 'cancel'), 1);
 

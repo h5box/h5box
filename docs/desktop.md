@@ -1170,7 +1170,7 @@ const a = await box.display.pick({ kind: 'save', currentName: 'a.md', filters: [
 类型、确定、取消），回车在文件名框里是确定，Esc 取消；文件名框有 `<label>`。颜色、圆角、间距用文件窗口的变量与类（`--f-*`、`.f-btn`）。
 
 **接口与安全**：`box.display.pick(options)`（`api/display.ts`）经内核的 `display pick` 到显示，外壳内部（记事本）走同一个调用，portal 直接调显示的 `pick()`；frame 模式进
-`FRAME_DISPLAY_OPS`。页面答 `FromPage picked`，没给标题时显示一侧不起名，页面用桌面语言的字经 `FromPage title`（记事本也用它）起。选项当作不可信的输入（经 portal 它来自盒里任何程序）：
+`FRAME_DISPLAY_OPS`。页面答 `FromPage picked`，没给标题时显示开框时就按桌面语言起（`words.ts` 的 `PICK_TITLES_ZH`／`PICK_TITLES_EN`，与标题栏同一份）。选项当作不可信的输入（经 portal 它来自盒里任何程序）：
 
 | 项 | 上限 | 超了或不对 |
 | --- | --- | --- |
@@ -1182,6 +1182,8 @@ const a = await box.display.pick({ kind: 'save', currentName: 'a.md', filters: [
 标题、按钮字、筛选器名只当文字放（`textContent`、`aria-label`、`<option>` 的文字）。Firefox、WebKit 的 frame 模式下够得着 frame 的盒里页面因此多了：弹出一个
 选择框（它本来就能经 `files` 读写整个盒子，框只回路径，不多给权限），以及替用户回答一个框（`picked`）——经 portal 来的框那就是替用户给另一个程序选了路径；盒里的页面
 等同盒里的程序，信任边界是盒子，没有新的边界。`WindowInfo.kind` 多一个值 `'picker'`；agent 的窗口清单里是 `File chooser window`。
+按钮字长了在按钮里一行、放不下用省略号（`window.ts` 的样式，在 `desktop.files.js`）。**已知限制**（不改）：标题与筛选器名里的双向覆盖字符
+（U+202E 之类）能让名字看起来反过来；盒里程序开的框会拿走盒里另一个程序窗口的键盘焦点。
 
 **测试**：
 
