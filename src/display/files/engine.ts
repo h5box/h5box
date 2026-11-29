@@ -453,7 +453,7 @@ export async function deleteItems(trash: Trash, items: Doomed[], forGood: boolea
     if (!(await trash.h.confirm(text, why ? `${why}${w.deleteNote}` : w.deleteNote, trash.h.words.remove))) return;
   }
   // Each as it was listed: what its undo takes back (no stat of each once it is in: the listing gave which it is).
-  if (bin.length) trash.put(bin.map((i) => ({ path: i.path, tree: i.entry!.type === 'directory', expect: idOf(i.entry!) })), at);
+  if (bin.length) putAll(trash, bin.map((i) => ({ path: i.path, tree: i.entry!.type === 'directory', expect: idOf(i.entry!) })), at);
   if (!rest.length) return;
   const own = rest.filter((i) => within(i.path, BIN) && dirOf(i.path) === BIN);
   if (own.length) trash.purge(own.map((i) => nameOf(i.path)));
@@ -461,8 +461,24 @@ export async function deleteItems(trash: Trash, items: Doomed[], forGood: boolea
   if (others.length) trash.h.ops.remove(others.map((i) => i.path));
 }
 
-/** The work of Trash.put(): each of `sources` in, by a free name; what went in, in `done`. */
-export async function put(trash: Trash, t: Task, check: () => void, sources: Source[], done: InBin[]): Promise<void> {
+/**
+ * Puts `sources` into the trash, one after another, each by a rename that replaces nothing: its info first (a name
+ * free in both directories: "name (2)" where it is taken), then itself. Where the rename fails (another file system
+ * after all: EXDEV), its info goes and the task fails, the thing where it was. Can be undone (it is restored).
+ */
+function putAll(trash: Trash, sources: Source[], at?: number): Task {
+  const done: InBin[] = [];
+  const { ops } = trash.h;
+  const t = ops.run('trash', nameOf(sources[0].path), sources.length, undefined, new Set([...sources.map((s) => dirOf(s.path)), BIN]), (t, check) => put(trash, t, check, sources, done));
+  t.undoable = true;
+  void t.over.then(() => {
+    if (done.length) ops.did({ kind: 'trash', count: done.length, undo: () => trash.restore(done, true).over, bin: done.map((d) => d.name) }, at ?? t.id);
+  });
+  return t;
+}
+
+/** The work of putAll(): each of `sources` in, by a free name; what went in, in `done`. */
+async function put(trash: Trash, t: Task, check: () => void, sources: Source[], done: InBin[]): Promise<void> {
   const { ops, files } = trash.h;
   t.total = sources.length;
   const taken = new Set([...(await namesIn(trash, BIN)), ...(await namesIn(trash, INFO, SUFFIX))]);

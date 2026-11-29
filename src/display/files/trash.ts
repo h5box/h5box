@@ -10,7 +10,7 @@ import { BIN } from '../home.ts';
 import { dirOf, nameOf, type Files, type Id } from './client.ts';
 import { TRASH_EMPTY, TRASH_FULL } from './icons.ts';
 import type { Dirs, Item, SystemIcon } from './model.ts';
-import type { Ops, Source, Task } from './ops.ts';
+import type { Ops, Task } from './ops.ts';
 import type { MenuItem } from './shell.ts';
 import { fill, type FileWords } from './words.ts';
 
@@ -92,22 +92,6 @@ export class Trash {
     const { ops } = this.h;
     const at = ops.order();
     return ops.pending(ops.engine().then((e) => e.deleteItems(this, items, forGood, at)));
-  }
-
-  /**
-   * Puts `sources` into the trash, one after another, each by a rename that replaces nothing: its info first (a name
-   * free in both directories: "name (2)" where it is taken), then itself. Where the rename fails (another file system
-   * after all: EXDEV), its info goes and the task fails, the thing where it was. Can be undone (it is restored).
-   */
-  put(sources: Source[], at?: number): Task {
-    const done: InBin[] = [];
-    const { ops } = this.h;
-    const t = ops.run('trash', nameOf(sources[0].path), sources.length, undefined, new Set([...sources.map((s) => dirOf(s.path)), BIN]), async (t, check) => (await ops.engine()).put(this, t, check, sources, done));
-    t.undoable = true;
-    void t.over.then(() => {
-      if (done.length) ops.did({ kind: 'trash', count: done.length, undo: () => this.restore(done, true).over, bin: done.map((d) => d.name) }, at ?? t.id);
-    });
-    return t;
   }
 
   /**
