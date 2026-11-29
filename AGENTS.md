@@ -220,26 +220,26 @@ flowchart TB
   NOTICE；随 release 分发的程序附许可文本与清单，copyleft 组件的对应源码放同一个 release，链进去的自有源文件 `Apache-2.0 OR MIT`。
   不用 BrowserPod 的代码或资源，只依据公开资料；模型标识和个人信息不进提交、代码、文档。
 - 分工：子代理独立 worktree、子会话独立分支，不改 AGENTS.md、README、NOTICE、status.md；主会话审查合并，回归通过后快进 `main`。
-- fetch 网络：头的取舍只改 `net/fetch-rules.ts` 的表；被拒回 403 加说明；注入的值与按主机的 `handler` 只在页面，按连接的
-  真实主机选路；本次的 CA 只写易失文件；辅助进程端口登记 `internalPorts`、内存走 `rlimits`；请求记录只经 `onRecord`。
+- fetch 网络：头的取舍只改 `net/fetch-rules.ts` 的表；被拒回 403 加说明；注入的值与按主机的 `handler` 只在页面，按连接的真实主机选路；盒里给的主机名只认
+  `shared/hosts.ts` 的 `canonicalHost`；CA 只写易失文件；辅助进程登记 `internalPorts`、`rlimits`；记录只经 `onRecord`。
 - 工具链镜像以 Dockerfile 为准，合并后在工作站重建重编。wasm-ld 的 signature mismatch 当错误查，strip 保留 `target_features`。
 - 自带 C 程序只用 `tools/build-programs.mjs`，改后重跑并提交产物；程序包用 LF 的 `git archive` 构建，`grep -Ic $'\r'` 核对。
 - 浏览器测试：新步骤写成 `tests/e2e/steps/*.mjs`（默认导出 `async (ctx) => {}`），不直接改 run.mjs；不用 `page.route()`
   （放文件走 `host-files.mjs`）；测试程序不开 TCP 监听（演示页会预览每个端口），必须监听的结束时停服务器、确认 Portal 消失。
-- 外部存储（`fs/extfs.ts`）：改动经 `ExtFs.run` 按序交驱动；查找要异步时抛 `Restart`（整个调用重跑），抛前不得改任何东西；核对只用
-  `stale`、`doubted`、`RECHECK_MS`。句柄是谁的只用 `browserHandle()` 判；页面代做的目录登记在 `served`。文件的样子只经
-  `ExtFs.saw()` 记；目录报“新增”即作废读过的子树，自建的靠 `made` 消一次。重叠的挂载成组（`shared/dir-overlap.ts`）：号只由
-  `DirGroup` 给，改动入口把动过的路径交给 `change()` 才告知别的挂载。写要授予：能不能改只问 `ungranted()`，收回走 `Limits.revoke`。
+- 外部存储（`fs/extfs.ts`）：改动经 `ExtFs.run` 按序交驱动；查找要异步时抛 `Restart`（整个调用重跑），抛前不得改任何东西；核对只用 `stale`、
+  `doubted`、`RECHECK_MS`。句柄是谁的只用 `browserHandle()` 判；页面代做的目录登记在 `served`。文件的样子只经 `ExtFs.saw()` 记；
+  目录报“新增”即作废读过的子树，自建的靠 `made` 消一次。重叠的挂载成组（`shared/dir-overlap.ts`）：号只由 `DirGroup` 给，改动入口把动过的路径交给
+  `change()` 才告知别的挂载。写要授予：能不能改只问 `ungranted()`，收回走 `Limits.revoke`。宿主目录驱动逐级 lstat、不跟随宿主上的链接。
 - 易失文件只经 `isVolatile` 判断；改 `/dev/hostcmd` 的记录同时改 `toolbox.c`；just-bash 版本钉死，原生可选依赖经 overrides 指空包。
 - 镜像只写版本 3（块表 `[长度, SHA-256]`，CRC 只为读旧版），改格式时 `tools/mkimage.mjs` 与 `encodeImage` 同改；嵌入方给的摘要
   是唯一的信任根、不存 box 的源上；启动时读这个源上存储的东西列在 architecture.md 的表里。
 - 资源上限的检查只放在增长入口（`Mm.limit`、`limits.startTask`、`MemFs.charge`/`chargeNode`），计量只读通道状态字、不进系统调用路径。
 - 审计只挂 null 判断的字段（`k.audit` 等），不加 kcall、不进分发；内核事件只经 `Audit` 与 `mark()`。
   exec、exit 只在内核的 `setImage`、`exitHooks` 记，宿主命令靠桩关描述符中止：都与 Worker 是否复用无关，别挪进 Worker。
-- Worker 复用（`kernel/workerpool.ts`）：跑过 JS 可执行文件、映像或装过的库带异常标签（段或导入）、在用户代码里被杀的不复用；
-  `release()` 只在池子决定留下之后调（Node 运行时的通道不认 `ST_RELEASED`）；按状态字采样的把 RELEASED 当作不在跑；
-  内核异步写进程内存时置 `Mm.reusable = false`。运行时穿过用户帧的抛出只经 `shared/unwind.ts` 的 `unwind()`、接处先 `unwound()`。
-- 内存池：fork 的子进程内存不清零，先复制父映像（`Mm.dirtyBytes`）再实例化（带主动数据段的除外）；线程预留与按写过的
+- Worker 复用（`kernel/workerpool.ts`）：跑过 JS 可执行文件、映像或装过的库带异常标签（段或导入）、在用户代码里被杀的不复用；`release()`
+  只在池子决定留下之后调（Node 运行时的通道不认 `ST_RELEASED`）；按状态字采样的把 RELEASED 当作不在跑；await 之后用进程内存前核对 `task.exited`、
+  `proc.mm` 没换（或 `Mm.hold`）。穿过用户帧的抛出只经 `shared/unwind.ts` 的 `unwind()`、接处先 `unwound()`。
+- 内存池：fork 的子进程内存不清零，先复制父映像（`Mm.dirtyBytes`）再实例化（带主动数据段的先清 `Pooled.dirty`）；线程预留与按写过的
   部分清零、复制只在 `Platform.threadReserveBytes > 0`（WebKit）时生效，别的平台的行为与复制量不得变。
 
 ## 项目记忆
@@ -251,7 +251,8 @@ flowchart TB
 - 11-29 用户决定：只读文件的租约，共享缓存那版放弃（08:10）；不共享内存的新版两轮评审与门槛都过，已合入、默认开（`fileLeases: false` 关）。
 - 11-27 用户决定：20:55 先做兼容与稳定，盒内 C 编译器探索后先不做；只给 Gemini 派活，工作站的活用子代理或另开会话。
 - 11-27 19:15 用户决定：盒里页面（端口预览、网页窗口）与控制面分源往后放：要单独的源，部署要求太高；21:47 frame 默认放行下载（不做开关）。
-- 11-28 用户决定：01:35 作者栏不留工具名，合入前本地统一身份、不动远端；08:23 v0.6.0 说明不改、安全修复先不发版，下版写清复制问题；11-29 内核安全审查改动大的以后做。
+- 11-28 用户决定：01:35 作者栏不留工具名，合入前本地统一身份、不动远端；08:23 v0.6.0 说明不改、安全修复先不发版，下版写清复制问题。
+- 11-29 用户决定（安全）：内核审查里改动大的以后做；守住盒内与盒外的边界即可，此外性能与体积优先于盒内的安全加固。
 - 11-24 用户决定（桌面）：04:17 轻量桌面，先只做电脑浏览器；09:58 给网址的程序暂不做；18:28 盒里页面的权限等于盒里的程序，
   信任边界是盒子；18:48 frame 模式下网页窗口默认开、同源。11-25 00:36 网页窗口现有的输入行为（`web.links` 的名字）都接受。
   11-28 用户决定：文件管理由桌面外壳自己做（与桌面一体），应用包一层与包版文件管理器删掉；11-29 任务栏与启动器不放它的入口，从“此电脑”进。
@@ -266,9 +267,8 @@ flowchart TB
   构建脚本同放一个 release，旧程序不重编）；17:45 链进第三方程序的自有源文件 `Apache-2.0 OR MIT`；18:05 带上 WALI 预编译的 vim。
 - 已发布到 v0.6.0（11-28 07:43，099a60e：dist、程序包、SHA256SUMS；源码附件与 `archive/` 在工作站 `w48-rel060/out-1`；
   更早的见各标签）。演示站 11-29 换成 658bf57（首页桌面）；预览站 `w48-preview/`（8180）：`preview.sh` 换版、`replace.sh` 换演示与回退。
-  发版附件：`tools/release/release.sh`
-  （`<版本> [日期]`，四个 `RELEASE_*` 给位置）出程序包与源码两个附件，wheel 与源码、许可的对应在 `components.tsv`，`node.jsexe` 取发版
-  回归的；11-25 01:52 用户定源码附件先不传、留在用户电脑（内部版本）；release 的 `SHA256SUMS` = `pack:dist` 的加程序包一行；
+  发版：`tools/release/release.sh <版本> [日期]`（四个 `RELEASE_*` 给位置）出程序包与源码两个附件，对应关系在 `components.tsv`；
+  `node.jsexe` 取发版回归的；11-25 用户定源码附件不传、留在用户电脑；release 的 `SHA256SUMS` = `pack:dist` 的加程序包一行；
   用户 Windows 主机的 `gh` 建草稿（`--target <全哈希>`，公开时打轻量标签；容器推标签 403）、核对再发（每次单独授权，删临时文件）。
 - 踩坑：单元测试里 MessageChannel 不关，test runner 不退出；BusyBox ash 前台跑 applet 不起新进程，按进程个数写的断言要分 shell。
 - 11-22 14:39 踩坑（显示）：WebKit 的 Worker 无 WebGL，26.6 没有 moveBefore；Firefox 不让画布跨源进出隔离文档，偶尔读不出带共享内存的消息。

@@ -71,6 +71,11 @@ export interface ExtEntry {
   /** Files: their size, and when they last changed (ms since the epoch). */
   size: number;
   mtime: number;
+  /**
+   * A symbolic link the storage has (a directory of the host): its target, which the kernel follows in the box's
+   * own tree, never the storage (the driver follows no link of the storage).
+   */
+  link?: string;
 }
 
 /** A file of the storage, open. */
@@ -183,7 +188,11 @@ export interface ExtDriver {
   move(from: string[], to: string[]): Promise<void>;
   /** Bytes the storage holds in all and has free (statfs). */
   usage(): Promise<{ total: number; free: number }>;
-  /** A file's contents as a Blob, without reading them. */
+  /**
+   * A file's contents as a Blob: without reading them where the storage can (OPFS); a host directory reads a small
+   * file now, a large one when the Blob is read, by its path (node/hostdir.ts blob()). That holds only while the box
+   * cannot set a host file's times: before an entry that sets them (utimensat) is added here, see blob()'s premise.
+   */
   blob(path: string[]): Promise<Blob>;
   /** The storage is unmounted: let go of it. */
   close(): void;
@@ -524,7 +533,12 @@ export class ExtFs extends SuperBlock {
   }
 
   /** The node for what the storage listed in `dir`. */
-  private node(dir: ExtDir, e: ExtEntry): ExtDir | ExtFile | MemDir {
+  private node(dir: ExtDir, e: ExtEntry): Entry {
+    if (e.link !== undefined && !e.dir) {
+      const link = new ExtLink(this, dir, e.name, e.link, true);
+      link.atime = link.mtime = link.ctime = e.mtime;
+      return link;
+    }
     if (e.dir && this.isLocal(dir, e.name)) {
       (dir.hidden ??= new Set()).add(e.name);
       return this.localDir([...dir.path(), e.name]);
@@ -896,7 +910,7 @@ export class ExtFs extends SuperBlock {
       if (!dir.parent && e.name === TRASH) continue;
       listed.add(e.name);
       const cur = dir.entries.get(e.name);
-      if (cur instanceof ExtFile && !e.dir) this.update(cur, e);
+      if (cur instanceof ExtFile && !e.dir && e.link === undefined) this.update(cur, e);
       // A directory kept in memory is the box's, whatever the storage has there (a link of the overlay is not).
       else if (cur instanceof MemDir || (cur instanceof ExtDir && e.dir)) continue;
       else {
@@ -906,7 +920,7 @@ export class ExtFs extends SuperBlock {
       }
     }
     // What the storage no longer has (directories kept in memory stay as long as the box wants them).
-    for (const [name, node] of [...dir.entries]) if (!listed.has(name) && !(node instanceof MemDir || node instanceof ExtLink)) dir.drop(name);
+    for (const [name, node] of [...dir.entries]) if (!listed.has(name) && !(node instanceof MemDir || (node instanceof ExtLink && !node.stored))) dir.drop(name);
     for (const name of dir.hidden ?? []) if (!entries.some((e) => e.dir && e.name === name)) dir.hidden!.delete(name);
   }
 
@@ -1128,6 +1142,27 @@ export class ExtFs extends SuperBlock {
         this.log(`reading /${path.join('/')} again: ${storageError(err).message}`);
       }
     });
+  }
+
+  /**
+   * A change the tree took and the storage then refused (ExtDir.rename): each of `dirs` still in the tree has what
+   * the storage has again, read now (storage that others change: when it is next used). Run in the change's turn.
+   */
+  async readAfterFailure(dirs: ExtDir[]): Promise<void> {
+    for (const dir of new Set(dirs)) {
+      if (dir !== this.root && !dir.parent) continue;
+      if (this.shared) {
+        this.doubt(dir, false);
+        continue;
+      }
+      const path = dir.path();
+      try {
+        this.merge(dir, await this.driver.list(path));
+        for (const [name, node] of dir.entries) if (node instanceof ExtDir && node.checked === -Infinity) await this.loadTree(node, [...path, name]);
+      } catch (err) {
+        this.log(`reading /${path.join('/')} again: ${storageError(err).message}`);
+      }
+    }
   }
 
   /** This mount, alone until now, as the first of a group: its device and its files' numbers stay. */
@@ -1577,11 +1612,13 @@ export class ExtDir extends Inode {
     const node = key === null ? null : this.entries.get(key)!;
     if (!node) throw new KError(E.NOENT);
     if (node instanceof ExtLink) {
+      const path = [...this.path(), key!];
       this.drop(key!, true);
       node.parent = null;
       node.nlink = 0;
       this.touchModified();
       fsnotifyDelete(this, key!, node);
+      if (node.stored) this.sb.change(() => this.sb.driver.remove(path, false), [path]);
       return;
     }
     if (!(node instanceof ExtFile)) throw new KError(E.ISDIR);
@@ -1662,9 +1699,11 @@ export class ExtDir extends Inode {
     if (existing === node) {
       // Only the case changes.
     } else if (existing instanceof ExtLink) {
-      // In memory only: nothing of it on the storage.
+      // The overlay's is in memory only: nothing of it on the storage.
       existing.parent = null;
       existing.nlink = 0;
+      const gone = [...newDir.path(), newKey!];
+      if (existing.stored) replace = () => fs.driver.remove(gone, false);
     } else if (existing instanceof ExtFile) {
       existing.parent = null;
       existing.nlink = 0;
@@ -1692,11 +1731,24 @@ export class ExtDir extends Inode {
     // What a volume keeps in memory below it moves with it.
     if (node instanceof ExtDir) fs.moveKept(from, to);
     // A link of the overlay moves in memory only; what it replaces goes from the storage.
-    if (node instanceof ExtLink && !replace) return;
+    if (node instanceof ExtLink && !node.stored && !replace) return;
     fs.change(async () => {
-      if (replace) await replace();
-      if (node instanceof ExtLink) return;
-      await fs.move(node, from, to, inside);
+      try {
+        if (replace) await replace();
+        if (node instanceof ExtLink) {
+          if (node.stored) await fs.driver.move(from, to);
+          return;
+        }
+        await fs.move(node, from, to, inside);
+      } catch (err) {
+        // The storage did not take it (all of it): the tree goes back to what the storage has in both directories.
+        if (newDir.entries.get(newName) === node) {
+          newDir.drop(newName, true);
+          node.parent = null;
+        }
+        await fs.readAfterFailure([this, newDir]);
+        throw err;
+      }
       fs.learnCase(newDir, newName);
     }, [from, to]);
   }
@@ -1961,7 +2013,8 @@ export class ExtFile extends Inode {
 /**
  * A symbolic link of the overlay (shared storage): the box made it, or a
  * seed (git's index) says it is there. Nothing of it is on the storage, which
- * has none; what the storage has under its name wins (ExtFs.merge).
+ * has none; what the storage has under its name wins (ExtFs.merge). Or one the
+ * storage has (`stored`, a directory of the host): removed and moved there too.
  */
 export class ExtLink extends Inode {
   declare readonly sb: ExtFs;
@@ -1970,12 +2023,15 @@ export class ExtLink extends Inode {
   readonly target: string;
   /** From a seed (ExtFs.seed), which a later seed may take back. */
   seeded = false;
+  /** On the storage (ExtEntry.link), not the overlay's. */
+  readonly stored: boolean;
 
-  constructor(sb: ExtFs, parent: ExtDir, name: string, target: string) {
+  constructor(sb: ExtFs, parent: ExtDir, name: string, target: string, stored = false) {
     super(sb, S_IFLNK | 0o777);
     this.parent = parent;
     this.name = name;
     this.target = target;
+    this.stored = stored;
   }
 
   get size(): number {

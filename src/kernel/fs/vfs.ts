@@ -436,8 +436,9 @@ export class Vfs {
     depth: number,
   ): File | Promise<File> {
     if (depth > MAX_SYMLINK_DEPTH) throw new KError(E.LOOP);
+    // A magic link (/proc/<pid>/fd/<n>) is opened as walk() takes it, checked as any open is (openResolved()).
     const magic = link.followToFile(task);
-    if (magic) return magic;
+    if (magic) return this.openResolved(magic.path ? { path: magic.path.slice(), file: null } : { path: [...dir, { name: '', inode: link }], file: magic }, cred, flags, task, false);
     const target = link.readlink(task);
     const { dir: tdir, name, mustBeDir } = this.walkParent(ctx, dir, target, task);
     if (Vfs.specialName(name)) {
@@ -458,10 +459,10 @@ export class Vfs {
   }
 
   private openResolved(lookup: Lookup, cred: Cred, flags: number, task: Task | null, created: boolean): File | Promise<File> {
-    if (lookup.file) return lookup.file;
+    if (lookup.file) return this.reopen(lookup.file, lookup.path, cred, flags, task);
+    const acc = flags & O_ACCMODE;
     const path = lookup.path;
     const inode = path[path.length - 1].inode;
-    const acc = flags & O_ACCMODE;
 
     if (inode.isSymlink) {
       if (flags & O_PATH) return this.attach(new PathFile(inode, flags), path);
@@ -495,6 +496,25 @@ export class Vfs {
       if (pending) return this.openLoaded(pending, inode, path, flags, task, created, truncated);
     }
     return this.openInode(inode, path, flags, task, created, truncated);
+  }
+
+  /**
+   * An open through a magic link (/proc/<pid>/fd/<n>, whose directory decided whose files can be reached at all)
+   * of a file with no path: never more than this open asks for. One with an inode is opened anew on it, checked as
+   * any open is (O_PATH: the path alone); a pipe gets a new end. Anything else is given back as it is, only for what
+   * it was opened for: Linux refuses a socket (ENXIO), which may be what a program's standard streams are here.
+   */
+  private reopen(file: File, link: Path, cred: Cred, flags: number, task: Task | null): File | Promise<File> {
+    const inode = file.inode;
+    if (flags & O_PATH) return new PathFile(inode ?? link[link.length - 1].inode, flags);
+    const acc = flags & O_ACCMODE;
+    const want = (acc !== O_WRONLY ? R_OK : 0) | (acc !== O_RDONLY ? W_OK : 0);
+    if (inode) this.mayAccess(inode, cred, want);
+    const fresh = file.reopen(flags);
+    if (fresh) return fresh;
+    if (inode) return inode.open(flags, task);
+    if ((want & R_OK && !file.readable) || (want & W_OK && !file.writable)) throw new KError(E.ACCES);
+    return file;
   }
 
   /** openInode() once the contents are in memory. */

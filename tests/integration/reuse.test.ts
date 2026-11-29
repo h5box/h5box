@@ -5,7 +5,66 @@ import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import { CH_STATE, ST_IDLE, ST_REQUEST, ST_WAITING } from '../../src/shared/channel.ts';
 import type { Process } from '../../src/kernel/task.ts';
-import { boot, type TestKernel } from './helpers.ts';
+import binaryen from 'binaryen';
+import { run } from '../../src/node/index.ts';
+import { mountStorage, unmountStorage } from '../../src/kernel/service.ts';
+import { NO_REPLY } from '../../src/kernel/kernel.ts';
+import { rootCred } from '../../src/kernel/task.ts';
+import { K } from '../../src/shared/kcalls.ts';
+import * as A from '../../src/shared/abi.ts';
+import { audioPlanes, parseConfig } from '../../src/kernel/webcodecs.ts';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { boot, PROGRAMS_DIR, type TestKernel } from './helpers.ts';
+
+/** `wasm` with one more data segment, active (4 bytes at 1000): instantiating it writes the memory (kernel.ts fork()). */
+function withActiveData(wasm: Uint8Array): Uint8Array {
+  const leb = (n: number): number[] => {
+    const o: number[] = [];
+    do {
+      let x = n & 0x7f;
+      n >>>= 7;
+      if (n) x |= 0x80;
+      o.push(x);
+    } while (n);
+    return o;
+  };
+  const u = (b: Uint8Array, pos: number): [number, number] => {
+    let r = 0;
+    let shift = 0;
+    let x: number;
+    do {
+      x = b[pos++];
+      r |= (x & 0x7f) << shift;
+      shift += 7;
+    } while (x & 0x80);
+    return [r >>> 0, pos];
+  };
+  const parts: number[][] = [[...wasm.subarray(0, 8)]];
+  for (let pos = 8; pos < wasm.length; ) {
+    const id = wasm[pos];
+    const [size, at] = u(wasm, pos + 1);
+    let body = [...wasm.subarray(at, at + size)];
+    pos = at + size;
+    if (id === 12 || id === 11) {
+      const [n, q] = u(wasm, at);
+      body = [...leb(n + 1), ...wasm.subarray(q, at + size), ...(id === 11 ? [0x00, 0x41, ...leb(1000), 0x0b, 4, 0x41, 0x43, 0x54, 0x56] : [])];
+    }
+    parts.push([id, ...leb(body.length), ...body]);
+  }
+  return Uint8Array.from(parts.flat());
+}
+
+/** A program written in the text format, assembled (no Asyncify, no loop checks: it makes one call and exits). */
+function wat(text: string): Uint8Array {
+  const m = binaryen.parseText(text);
+  m.setFeatures(binaryen.Features.Atomics | binaryen.Features.BulkMemory | binaryen.Features.MultiMemory);
+  try {
+    return m.emitBinary();
+  } finally {
+    m.dispose();
+  }
+}
 
 const pagesOf = (out: string): number => Number(/pages=(\d+)/.exec(out)?.[1]);
 
@@ -95,6 +154,38 @@ describe('memory reuse', () => {
     }
   });
 
+  it("a forked child whose image has active data runs nothing on what its memory held: wiped before it is instantiated (K21)", async () => {
+    t.kernel.writeFile('/tmp/k21-reuse', withActiveData(new Uint8Array(readFileSync(join(PROGRAMS_DIR, 'reuse.wasm')))), 0o755);
+    const pool = t.kernel.memoryPool;
+    const acquire = pool.acquire;
+    // What an earlier owner left: every word 1.
+    pool.acquire = async (pages, maxPages, copy) => {
+      const got = await acquire.call(pool, pages, maxPages, copy);
+      if (copy) {
+        new Uint32Array(got.memory.buffer).fill(1);
+        got.dirty = got.memory.buffer.byteLength;
+      }
+      return got;
+    };
+    const k = t.kernel as unknown as { whenInstantiated: (task: { proc: Process }, cb: (ok: boolean) => void) => void };
+    const whenInstantiated = k.whenInstantiated;
+    const seen: number[] = [];
+    // As the child is about to be told to instantiate (fork() waits for it): what of its memory is still the earlier owner's.
+    k.whenInstantiated = function (task, cb) {
+      if (task.proc.memory) seen.push(new Uint32Array(task.proc.memory.buffer).filter((w) => w === 1).length);
+      return whenInstantiated.call(this, task, cb);
+    };
+    try {
+      const r = await run(t.kernel, { path: '/tmp/k21-reuse', argv: ['reuse', 'fork'], timeoutMs: 10000 });
+      assert.equal(r.status, 0, r.stderr + r.stdout);
+      assert.match(r.stdout, /^fork ok pages=\d+\n$/);
+      assert.deepEqual(seen, [0]);
+    } finally {
+      pool.acquire = acquire;
+      k.whenInstantiated = whenInstantiated;
+    }
+  });
+
   it('fork, exec, threads and shell scripts keep working over many reuses', async () => {
     const before = stats();
     const programs: [string[], RegExp][] = [
@@ -121,6 +212,75 @@ describe('memory reuse', () => {
     // still in user code when its process exited (threads, now and then).
     const created = s.created - before.created;
     assert.ok(created <= 8 + s.unsafe - before.unsafe, `${created} new memories`);
+  });
+
+  it('a mapping its storage reads late is not made once the process is gone: its memory may serve another by then (K14)', async () => {
+    // A Blob whose reads answer when the test says (a File on disk, a directory handle's file in a browser).
+    let answer!: () => void;
+    const later = new Promise<void>((resolve) => (answer = resolve));
+    const bytes = new Uint8Array(65536).fill(0x41);
+    const blob = { size: bytes.byteLength, slice: (a = 0, b = bytes.byteLength) => ({ size: b - a, arrayBuffer: () => later.then(() => bytes.slice(a, b).buffer) }) } as unknown as Blob;
+    await mountStorage(t.kernel, '/tmp/k14', { type: 'blobs', files: [{ path: 'data.bin', blob }] });
+    // A process waiting in the kernel (quiet: its memory goes back to the pool when it is killed).
+    const proc = await startAndWait(['sleep', '100'], ST_WAITING);
+    const task = t.kernel.tasks.get(proc.pid)!;
+    const memory = proc.memory!;
+    const { vfs, hostCtx } = t.kernel;
+    const file = await vfs.open(hostCtx, rootCred(), vfs.root, '/tmp/k14/data.bin', A.O_RDONLY, 0, null);
+    const fd = proc.fds.alloc(file);
+    const addr = 0x100000;
+    const mapped = t.kernel.handlers[K.mmap](task, addr, bytes.byteLength, A.PROT_READ, A.MAP_PRIVATE | A.MAP_FIXED, fd, 0);
+    assert.ok(mapped instanceof Promise, 'the storage answers later');
+    t.kernel.sendSignal(proc, A.SIG.KILL);
+    await t.kernel.waitExit(proc);
+    answer();
+    assert.equal(await mapped, NO_REPLY);
+    assert.ok(new Uint8Array(memory.buffer, addr, bytes.byteLength).every((b) => b !== 0x41), 'nothing of the file in the memory it had');
+    await unmountStorage(t.kernel, '/tmp/k14');
+  });
+
+  it('names that would reach Object.prototype in a Worker are no imports: such a program is refused, a system call by such a name does not exist (K3)', async () => {
+    const exit = '(import "wali" "SYS_exit_group" (func $exit (param i32) (result i64)))';
+    const refused = {
+      // Its memory as Object.prototype.leak in the Worker, there for the next process of the Worker to import as env.leak.
+      pollute: `(module ${exit} (import "__proto__" "leak" (memory 1 32768 shared)) (func (export "_start") (drop (call $exit (i32.const 0)))))`,
+      ctor: `(module ${exit} (import "env" "memory" (memory 1 32768 shared)) (import "constructor" "f" (func $f)) (func (export "_start") (call $f) (drop (call $exit (i32.const 0)))))`,
+      proto: `(module ${exit} (import "env" "memory" (memory 1 32768 shared)) (import "wali" "prototype" (func $f)) (func (export "_start") (call $f) (drop (call $exit (i32.const 0)))))`,
+      // Two memories: the runtime supplies one, the other would come from wherever a name reaches.
+      two: `(module ${exit} (import "env" "memory" (memory 1 32768 shared)) (import "env" "leak" (memory 1 32768 shared)) (func (export "_start") (drop (call $exit (i32.const 0)))))`,
+    };
+    for (const [name, text] of Object.entries(refused)) {
+      t.kernel.writeFile(`/tmp/k3-${name}`, wat(text), 0o755);
+      await assert.rejects(run(t.kernel, { path: `/tmp/k3-${name}`, argv: [name], uid: 1000, gid: 1000, timeoutMs: 10000 }), { message: /^ENOEXEC/ }, name);
+    }
+    // A name Object.prototype has, imported from the runtime's own module: no such call (ENOSYS), as any unknown one.
+    t.kernel.writeFile(
+      '/tmp/k3-valueof',
+      wat(`(module ${exit} (import "env" "memory" (memory 1 32768 shared)) (import "wali" "valueOf" (func $v (result i64))) (func (export "_start") (drop (call $exit (i32.wrap_i64 (i64.sub (i64.const 0) (call $v)))))))`),
+      0o755,
+    );
+    const r = await run(t.kernel, { path: '/tmp/k3-valueof', argv: ['valueof'], uid: 1000, gid: 1000, timeoutMs: 10000 });
+    assert.equal(r.status, 38 << 8, JSON.stringify(r));
+  });
+
+  it("the kernel's tables keyed by what the box names hold none of Object.prototype's members: mount -t, WebCodecs settings and sample formats (K3, X3)", async () => {
+    for (const type of ['__proto__', 'constructor', 'toString']) {
+      const bytes = [...new TextEncoder().encode(type)].map((b) => `\\${b.toString(16).padStart(2, '0')}`).join('');
+      t.kernel.writeFile(
+        '/tmp/k3-mount',
+        wat(`(module
+          (import "wali" "SYS_exit_group" (func $exit (param i32) (result i64)))
+          (import "wali" "SYS_mount" (func $mount (param i32 i32 i32 i32 i32) (result i64)))
+          (import "env" "memory" (memory 1 32768 shared))
+          (data (i32.const 1024) "none\\00/tmp\\00${bytes}\\00")
+          (func (export "_start") (drop (call $exit (i32.wrap_i64 (i64.sub (i64.const 0) (call $mount (i32.const 1024) (i32.const 1029) (i32.const 1034) (i32.const 0) (i32.const 0))))))))`),
+        0o755,
+      );
+      const r = await run(t.kernel, { path: '/tmp/k3-mount', argv: ['mount'], timeoutMs: 10000 });
+      assert.equal(r.status, 19 << 8, `mount -t ${type}: ENODEV, ${JSON.stringify(r)}`);
+    }
+    for (const text of ['codec=vp8 constructor=x', 'codec=vp8 __proto__=x', 'codec=vp8 toString=x']) assert.throws(() => parseConfig('video-decoder', text), { message: /^EINVAL/ }, text);
+    for (const format of ['constructor', 'toString-planar', '__proto__']) assert.equal(audioPlanes(format, 2, 10), null, format);
   });
 
   it('a process killed in user code leaves its memory to the garbage collector', async () => {

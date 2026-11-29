@@ -216,6 +216,12 @@ export function isWasm(bytes: Uint8Array): boolean {
   return bytes.length >= 8 && bytes[0] === 0 && bytes[1] === 0x61 && bytes[2] === 0x73 && bytes[3] === 0x6d;
 }
 
+/**
+ * Import names that would reach an object's prototype where imports are kept by name (the runtime's import
+ * objects are without one; a module that names them is refused all the same).
+ */
+const PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 export function parseWasm(buf: Uint8Array): WasmInfo {
   const info: WasmInfo = {
     types: [],
@@ -254,6 +260,7 @@ export function parseWasm(buf: Uint8Array): WasmInfo {
         for (let i = 0; i < n; i++) {
           const module = r.name();
           const name = r.name();
+          if (PROTO_KEYS.has(module) || PROTO_KEYS.has(name)) throw new WasmFormatError(`import ${module}.${name}: not a name an import may have`);
           const kind = r.byte();
           const imp: WasmImport = { module, name, kind: KINDS[kind] };
           if (kind === 0) imp.typeIndex = r.u32();
@@ -263,6 +270,7 @@ export function parseWasm(buf: Uint8Array): WasmInfo {
             info.tableCount++;
           } else if (kind === 2) {
             const l = r.limits();
+            if (info.memory) throw new WasmFormatError('more than one memory');
             info.memory = {
               initial: l.initial,
               maximum: l.maximum,
@@ -289,6 +297,7 @@ export function parseWasm(buf: Uint8Array): WasmInfo {
         break;
       case 5: {
         const n = r.u32();
+        if (n > 1 || (n > 0 && info.memory)) throw new WasmFormatError('more than one memory');
         if (n > 0) {
           const l = r.limits();
           info.memory = { initial: l.initial, maximum: l.maximum, shared: (l.flags & 2) !== 0, imported: false };
