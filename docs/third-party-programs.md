@@ -643,7 +643,7 @@ sha256 `7bda21b872aa95a1e449284f9e5b0e1c1cb6d47416b0792f92046c57456bc059`。条�
 
 EGL 改大小那一帧画错的修复（[toolchain.md](toolchain.md)“OpenGL ES”的“窗口改大小”，`libEGL.a` 静态链进程序）：工作站的 `w10/apps-sc1j.tgz` =
 `apps-sc1i.tgz` 只换下表 3 个程序，144 个文件里别的 141 个逐字节相同；打法同 sc1i（同法重打 sc1i 逐字节复现），文件名、次序、属主、权限与时间
-同底包。整包 175,548,451 字节，sha256 `64e62d5729925cfdc795a6ecc2d586c8b8907c1a2cd10288dd19955e8771133b`。三个程序用 `cf7fa4d` 在
+同底包。整包 175,548,451 字节，sha256 `64e62d5729925cfdc795a6ecc2d586c8b8907c1a2cd10288dd19955e8771133b`。三个程序用 `cfe29cd` 在
 `h5box-toolchain-rust:sc1` 上编（工作站 `w49-egl/`，16 个任务、0–15 号核）：`build-wayland.sh`、`build-gles.sh`、`build-webgpu.sh` 之后
 `rust/build-egui.sh`（四个示例一起编，只换 glow 这一个）与两份 `rust/build-craft.sh`；`prepare-wasm.mjs` 预处理（egui 加 `-O`，两个办公程序不加）。
 同一次编出的 `wordcraft-cli`、`gridcraft-cli` 与 egui 的另三个不换。三份 `crates.txt` 与上次的逐字节相同，许可不变；条目与图标不变。
@@ -657,9 +657,9 @@ WordCraft 另多打一条翻译补丁 `wordcraft-i18n-start-screen.patch`（首�
 
 - 编译耗时：取源码到两个程序链完 WordCraft 811 秒、GridCraft 394 秒，`build-egui.sh` 四个示例 357 秒；预处理 26、18、8 秒。链接体积
   78,190,083、32,764,290、6,734,787。
-- 已改好：`components.tsv` 的 `cargo wordcraft`、`cargo gridcraft`、`cargo egui-glow-demo` 三行改成 cf7fa4d（两个 CLI 与 egui 的另三个仍是原提交），
-  `stage.sh` 的 `PATCHES_COMMIT=cf7fa4d`（含新补丁），`THIRD-PARTY.md.in` 的 egui 一行注明 glow 版的提交。发版输入要多一份
-  `h5box-src/{toolchain,h5box}-cf7fa4d.tar.gz`。
+- 已改好：`components.tsv` 的 `cargo wordcraft`、`cargo gridcraft`、`cargo egui-glow-demo` 三行改成 cfe29cd（两个 CLI 与 egui 的另三个仍是原提交），
+  `stage.sh` 的 `PATCHES_COMMIT=cfe29cd`（含新补丁），`THIRD-PARTY.md.in` 的 egui 一行注明 glow 版的提交。发版输入要多一份
+  `h5box-src/{toolchain,h5box}-cfe29cd.tar.gz`。
 
 根 `Cargo.toml` 声明 `license = "MIT OR Apache-2.0"`，不带 `docs/brand/` 商标文件；`apps-sc1i.tgz` 起桌面图标与内嵌窗口图标改用 h5box 自绘的 `tools/toolchain/desktop/gridcraft.svg` 与 `gridcraft-256.png`（Apache-2.0），上表是历史包 `apps-sc1g.tgz` 的。以下许可均引自上游 `296a4bf9a64a738c255877b546548a8594264092` 原文：
 
