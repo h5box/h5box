@@ -190,7 +190,7 @@ export const FILES_STYLE = `
 .fv-note[hidden] { display: none; }
 .fv-band { position: absolute; z-index: 1; box-sizing: border-box; border: 1px solid color-mix(in srgb, var(--f-accent) 85%, transparent); background: color-mix(in srgb, var(--f-accent) 22%, transparent); pointer-events: none; }
 .fv-rename { all: unset; position: absolute; z-index: 2; box-sizing: border-box; padding: 2px 4px; border: 1px solid var(--f-accent); border-radius: 3px; background: #15171a; color: #fff;
-  font: inherit; text-align: center; user-select: text; -webkit-user-select: text; cursor: text; }
+  font: inherit; text-align: center; white-space: pre-wrap; overflow-wrap: anywhere; overflow: hidden; user-select: text; -webkit-user-select: text; cursor: text; }
 .desk { position: absolute; inset: 0 0 var(--tb) 0; z-index: 0; overflow: hidden; font-size: 12px; line-height: 1.25; color: var(--h5box-desktop-color, #fff); }
 .desk .fv-items { position: absolute; inset: 0; min-height: 0; }
 .desk .icon { text-shadow: 0 1px 2px rgb(0 0 0 / 80%); }
