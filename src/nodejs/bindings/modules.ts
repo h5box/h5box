@@ -26,6 +26,8 @@ const evalInScope = new Function('__h5box_s', '__h5box_c', 'with (__h5box_s) { r
   scope: object,
   code: string,
 ) => unknown;
+/** Compiles a function expression inside `this` (the context proxy) with zero named parameters so no wrapper names leak. */
+const compileInScope = new Function('with (this) { return eval(arguments[0]); }') as (this: object, code: string) => unknown;
 /** Language globals present in this realm, precomputed once so globalProxy traps never probe globalThis. */
 const REALM_LANGUAGE_GLOBALS = new Set<string>([...LANGUAGE_GLOBALS].filter((k) => k === 'globalThis' || k in globalThis));
 const REALM_LANGUAGE_GLOBAL_LIST = [...REALM_LANGUAGE_GLOBALS];
@@ -303,7 +305,7 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
       const body = needsRewrite
         ? imports(raw, callerFile(ContextFunction) ?? 'anonymous', context[rt.privateSymbols.host_defined_option_symbol])
         : raw;
-      const inner = evalInScope.call(proxy, proxy, `(function anonymous(${params}\n) {\n${body}\n})`) as Function;
+      const inner = compileInScope.call(proxy, `(function anonymous(${params}\n) {\n${body}\n})`) as Function;
       let fn: Function = inner;
       if ((raw.length > 0 && NEEDS_THIS_BIND.test(raw)) || (params.length > 0 && NEEDS_THIS_BIND.test(params))) {
         let strict = false;

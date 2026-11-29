@@ -116,6 +116,15 @@ describe('Node.js runtime primitives for dev tools', { skip: baseMissing }, () =
         let toStringNotCtor = false;
         try { new Function.prototype.toString(); } catch (e) { toStringNotCtor = e instanceof TypeError; }
 
+        const fnWrapperClean =
+          new Function('return typeof __h5box_s')() === 'undefined' &&
+          new Function('return typeof __h5box_c')() === 'undefined' &&
+          new Function('return typeof scope')() === 'undefined' &&
+          new Function('return typeof code')() === 'undefined';
+        const ownArgsOk =
+          new Function('a = arguments', 'return a[1]')(undefined, 99) === 99 &&
+          new Function('return () => arguments[0]')(77)() === 77;
+
         ({
           g,
           fn: fnThis,
@@ -129,6 +138,8 @@ describe('Node.js runtime primitives for dev tools', { skip: baseMissing }, () =
           protoToStringStr: Function.prototype.toString.toString(),
           toStringNotCtor,
           defParamDeferred,
+          fnWrapperClean,
+          ownArgsOk,
           ownNames,
           enumKeys,
           sloppyMatches: sloppyThis === g && sloppyThis === globalThis,
@@ -162,6 +173,8 @@ describe('Node.js runtime primitives for dev tools', { skip: baseMissing }, () =
       assert.equal(res.wrapperLeak, true);
       assert.equal(res.fnIdentity, true);
       assert.equal(res.defParamDeferred, true);
+      assert.equal(res.fnWrapperClean, true);
+      assert.equal(res.ownArgsOk, true);
       assert.equal(res.fnThisStr, 'function anonymous(\\n) {\\nreturn this\\n}');
       assert.equal(res.fnThisCallStr, res.fnThisStr);
       assert.equal(res.fnPlainStr, 'function anonymous(a,b\\n) {\\nreturn a + b\\n}');
