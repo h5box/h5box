@@ -445,8 +445,11 @@ function bytePath(b: Uint8Array, what: string): string | null {
   }
 }
 
-/** A filter ((sa(us))), its patterns and types past their number or bytes dropped (its name cut on the wire). */
-function filter(v: Value, what: string): FileFilter {
+/**
+ * A filter ((sa(us))), its patterns and types past their number or bytes dropped (its name cut on the wire); null when
+ * that drops all it had.
+ */
+function filter(v: Value, what: string): FileFilter | null {
   const [name, rules] = v as [string, [number, string][]];
   const f: FileFilter = { name, patterns: [], mimes: [] };
   for (const [kind, pattern] of rules) {
@@ -454,7 +457,7 @@ function filter(v: Value, what: string): FileFilter {
     const list = kind === 0 ? f.patterns : f.mimes;
     if (list.length < FILE_ASK_LIMITS.patterns && bytesOf(pattern) <= FILE_ASK_LIMITS.pattern) list.push(pattern);
   }
-  return f;
+  return rules.length && !f.patterns.length && !f.mimes.length ? null : f;
 }
 
 /** The options of OpenFile, SaveFile or SaveFiles (a{sv}), checked; options not known are let be. */
@@ -471,20 +474,29 @@ function parseOptions(method: string, options: Map<string, Variant>): Options {
   if (token !== undefined && !/^[A-Za-z0-9_]{1,64}$/.test(token)) throw new Invalid('handle_token: not 1 to 64 of A-Z, a-z, 0-9 and _');
   get('modal', 'b');
   get('choices', 'a(ssa(ss)s)');
-  const rawFilters = ((get('filters', 'a(sa(us))') as Value[] | undefined) ?? []).slice(0, FILE_ASK_LIMITS.filters);
-  const filters = rawFilters.map((f, i) => filter(f, `filter ${i}`));
+  const rawFilters: Value[] = [];
+  const filters: FileFilter[] = [];
+  for (const [i, raw] of ((get('filters', 'a(sa(us))') as Value[] | undefined) ?? []).slice(0, FILE_ASK_LIMITS.filters).entries()) {
+    const f = filter(raw, `filter ${i}`);
+    if (!f) continue;
+    rawFilters.push(raw);
+    filters.push(f);
+  }
   let rawCurrent = (get('current_filter', '(sa(us))') as Value | undefined) ?? null;
   let currentFilter: number | null = null;
   if (rawCurrent) {
     const want = JSON.stringify(rawCurrent);
     const i = rawFilters.findIndex((f) => JSON.stringify(f) === want);
     if (i >= 0) currentFilter = i;
-    else if (!filters.length) {
+    else {
       // A filter of its own, with no list: the only one there is.
-      filters.push(filter(rawCurrent, 'current_filter'));
-      rawFilters.push(rawCurrent);
-      currentFilter = 0;
-    } else rawCurrent = null;
+      const own = filters.length ? null : filter(rawCurrent, 'current_filter');
+      if (own) {
+        filters.push(own);
+        rawFilters.push(rawCurrent);
+        currentFilter = 0;
+      } else rawCurrent = null;
+    }
   }
   const label = (get('accept_label', 's') as string | undefined) ?? '';
   const name = (get('current_name', 's') as string | undefined) ?? '';

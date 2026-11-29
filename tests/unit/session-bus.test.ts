@@ -783,6 +783,30 @@ describe('session bus: the file chooser portal (portal.ts)', () => {
     assert.equal((heard[0] as { app: string }).app, 'a'.repeat(L.text));
   });
 
+  it('a filter whose patterns were all let go is not offered; the answer\'s filter is still the one chosen', async () => {
+    const { bus, portal, events, tell } = portalSetup();
+    portal.attach();
+    portal.watch(tell);
+    const c = await join(bus);
+    const gone = ['Gone', [[0, 'p'.repeat(FILE_ASK_LIMITS.pattern + 1)]]];
+    const r = await open(c, 'OpenFile', [
+      ['filters', { sig: 'a(sa(us))', value: [gone, TEXT, ALL_FILES] }],
+      ['current_filter', { sig: '(sa(us))', value: gone }],
+    ]);
+    const ask = await until(() => events.find((e) => e.type === 'fileAsk'), 'the ask') as Extract<FileAskEvent, { type: 'fileAsk' }>;
+    assert.deepEqual(ask.filters.map((f) => f.name), ['Text', 'All']);
+    assert.equal(ask.currentFilter, null);
+    portal.answer(ask.ask, { paths: ['/a.txt'], filter: 1 });
+    const [, results] = (await response(c, r.body[0] as string)).body as [number, Map<string, { value: Value }>];
+    assert.deepEqual(results.get('current_filter')!.value, ALL_FILES);
+    // Its own filter alone, all let go: none.
+    const r2 = await open(c, 'OpenFile', [['current_filter', { sig: '(sa(us))', value: gone }]]);
+    const ask2 = await until(() => events.filter((e) => e.type === 'fileAsk')[1], 'the second ask') as Extract<FileAskEvent, { type: 'fileAsk' }>;
+    assert.deepEqual([ask2.filters, ask2.currentFilter], [[], null]);
+    portal.answer(ask2.ask, { paths: ['/a.txt'] });
+    assert.equal(((await response(c, r2.body[0] as string)).body[1] as Map<string, unknown>).has('current_filter'), false);
+  });
+
   it('an answer past the bounds ends the request 2, logged, and whoever answered hears why', async () => {
     const { bus, portal, logs, events, tell } = portalSetup();
     portal.attach();
