@@ -1075,7 +1075,18 @@ function indirectEvalEdits(ast: AnyObject, edits: Edit[]): void {
         walk(n.body);
         return;
       case 'AssignmentExpression':
-        if (n.left.type !== 'Identifier') pattern(n.left);
+        if (
+          n.left.type === 'Identifier' &&
+          n.left.name === 'eval' &&
+          (n.operator === '||=' || n.operator === '??=' || n.operator === '&&=')
+        ) {
+          edits.push(
+            { start: n.start, end: n.start, text: `${INDIRECT_EVAL_HOOK}(`, order: 1 },
+            { start: n.end, end: n.end, text: ')', order: -(n.start + 1) },
+          );
+        } else if (n.left.type !== 'Identifier') {
+          pattern(n.left);
+        }
         walk(n.right);
         return;
       case 'UpdateExpression':

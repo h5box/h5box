@@ -702,6 +702,61 @@ EOF`);
     assert.match(r.out, /vm-eval-no-retain-ok/);
   });
 
+  it('keeps logical assignment on eval (||=, ??=, &&=) sandboxed inside the vm context', async () => {
+    const r = await sh(`node - <<'EOF'
+      const assert = require('node:assert/strict');
+      const vm = require('node:vm');
+
+      const origMath = globalThis.Math;
+      const origSet = globalThis.Set;
+      const origMap = globalThis.Map;
+      const origJSON = globalThis.JSON;
+
+      const ctx = vm.createContext({ base: 10 });
+      const res = vm.runInContext(\`
+        var e1 = (eval ||= 0);
+        e1('Math = 1');
+        var e2 = (eval ??= 0);
+        e2('Set = 2');
+        var e3 = eval ||= 0;
+        e3('Map = 3');
+        var e4 = (eval &&= eval);
+        e4('JSON = 4');
+        var eq = e1 === this.eval && e2 === this.eval && e3 === this.eval && e4 === this.eval;
+        var e5 = eval ||= eval ??= 0;
+        var eqNested = e5 === this.eval;
+        // ASI without semicolons before logical assignment on eval.
+        var a = 1
+        eval ||= 0
+        var f = eval ||= 0
+        f('a = 7');
+        ({ eq, eqNested, a, m: Math, s: Set, mp: Map, j: JSON });
+      \`, ctx);
+
+      assert.equal(globalThis.Math, origMath, 'outer Math must not be corrupted by eval ||=');
+      assert.equal(globalThis.Set, origSet, 'outer Set must not be corrupted by eval ??=');
+      assert.equal(globalThis.Map, origMap, 'outer Map must not be corrupted');
+      assert.equal(globalThis.JSON, origJSON, 'outer JSON must not be corrupted');
+      assert.equal(res.eq, true);
+      assert.equal(res.eqNested, true);
+      assert.equal(res.a, 7);
+      assert.equal(res.m, 1);
+      assert.equal(res.s, 2);
+      assert.equal(res.mp, 3);
+      assert.equal(res.j, 4);
+
+      // After delete this.eval, eval ||= and eval ??= assign and return the RHS.
+      const ctxDel1 = vm.createContext({});
+      assert.equal(vm.runInContext('delete this.eval; var d = (eval ||= 42); [d, this.eval].join(",");', ctxDel1), '42,42');
+      const ctxDel2 = vm.createContext({});
+      assert.equal(vm.runInContext('delete this.eval; var d = (eval ??= 99); [d, this.eval].join(",");', ctxDel2), '99,99');
+
+      console.log('eval-logical-assign-ok');
+EOF`);
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /eval-logical-assign-ok/);
+  });
+
   it('resets vm function-hoisting guard in finally when a context setter throws', async () => {
     const r = await sh(`node - <<'EOF'
       const assert = require('node:assert/strict');
