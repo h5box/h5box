@@ -4610,6 +4610,15 @@ describe('display: file windows (docs/desktop.md 文件窗口)', () => {
       await tick();
       assert.deepEqual(display.windowList().map((x) => [x.id, x.focused]), [[1, false], [id, true]]);
       assert.equal(display.operator().who, 'user');
+      // Each word is answered by a layout that says it had it (by its seq), one that moved nothing too: the page knows the
+      // layouts before it are older than its word (desktop.ts keyboard()), whatever the windows were.
+      const heard = () => p.toPage.filter((m): m is Extract<ToPage, { type: 'layout' }> => m.type === 'layout').at(-1)?.heard;
+      p.fromPage({ type: 'keyboard', window: id, seq: 7 });
+      await until(() => heard() === 7, 'a layout that had the word, though the file window had the keyboard already');
+      assert.deepEqual(layoutOf(p).map((x) => [x.id, x.info.focused]), [[1, false], [id, true]]);
+      display.update(1, { focused: true });
+      await until(() => layoutOf(p).find((x) => x.id === 1)?.info.focused === true, 'a layout of a move of the display own');
+      assert.equal(heard(), 7, 'it says the last word it had');
     } finally {
       p.close();
       display.detach();

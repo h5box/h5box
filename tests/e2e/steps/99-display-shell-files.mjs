@@ -288,8 +288,26 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
   const row = (s, name, w = 0) => s.windows[w].rows.find((r) => r.name === name);
   const press = async (p, key) => p.keyboard.press(key);
 
+  /**
+   * The layouts the screen's document gets from the display, held while `layouts.held` is set there (in the order they
+   * came, the other messages not), and given on by `layouts.give()`: what arrives late in the page, made so.
+   */
+  const holdLayouts = () => {
+    const d = Object.getOwnPropertyDescriptor(MessagePort.prototype, 'onmessage');
+    const layouts = (window.layouts = { held: false, queue: [], give: () => ((layouts.held = false), layouts.queue.splice(0).forEach((f) => f())) });
+    Object.defineProperty(MessagePort.prototype, 'onmessage', {
+      ...d,
+      set(f) {
+        d.set.call(this, f && ((ev) => (layouts.held && ev.data?.type === 'layout' ? layouts.queue.push(() => f(ev)) : f(ev))));
+      },
+    });
+  };
+  const layouts = (p, frame, what) => screenOf(p, frame).evaluate((what) => (what === 'hold' ? (window.layouts.held = true) : window.layouts.give()), what);
+
   /** The keyboard between a program's window, a file window and the desktop; the file window as a window. */
   const keyboard = async (p, frame, label) => {
+    await p.context().addInitScript(holdLayouts);
+    await p.evaluate(holdLayouts);
     await start(p, frame);
     const reach = !!screenOf(p, frame) && !(frame && browserName === 'firefox');
     const term = await program(p);
@@ -314,7 +332,10 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     assert.ok(s.scripts.includes('desktop.files.js'), `desktop.files.js with the first file window: ${s.scripts}`);
     assert.deepEqual(s.panel.map((b) => [b.text, b.pressed]), [['Term', 'false'], ['docs', 'true']]);
 
-    // 1. A press on the program's window: the keys are its own, and do nothing to the file window beside it.
+    // 1. A press on the program's window: the keys are its own, and do nothing to the file window beside it. The display's
+    // layout that says so comes to the page after the keys have gone (held here: in a frame it came ~40 ms after the
+    // press, after the keys had reached the program; read once before it, the file window still had the keyboard).
+    await layouts(p, frame, 'hold');
     await clickIn(p, 300, 220);
     await until(p, 'the program has the keyboard', async () => JSON.stringify(await focusOf(p)) === JSON.stringify([['files', false], ['program', true]]));
     await shows(p, frame, 'the screen has the keyboard', (x) => /^(div\.screen|textarea\.ime)/.test(x.active ?? ''));
@@ -322,8 +343,9 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await until(p, 'the keys in the program', async () => (await told(p)).includes(`key ${KEY.ArrowDown} 0`));
     const heard = await told(p);
     for (const k of [KEY.Delete, KEY.Control, KEY.a, KEY.ArrowDown]) assert.ok(heard.includes(`key ${k} 1`) && heard.includes(`key ${k} 0`), `the program got key ${k}: ${heard.join(' | ')}`);
-    s = await state(p, frame);
-    assert.deepEqual([s.windows[0].rows.filter((r) => r.selected || r.current), s.dialog, s.windows[0].focused], [[], null, false], 'nothing chosen, nothing asked in the file window');
+    await layouts(p, frame, 'give');
+    s = await shows(p, frame, 'the file window no longer has the keyboard', (x) => !x.windows[0].focused);
+    assert.deepEqual([s.windows[0].rows.filter((r) => r.selected || r.current), s.dialog], [[], null], 'nothing chosen, nothing asked in the file window');
     for (const f of ['a.txt', 'b.txt', 'c.md']) assert.ok(await exists(p, `/root/docs/${f}`));
 
     // 2. A press on a row of the file window: it has the keyboard (the program hears it leave), and the keys are its own.
@@ -404,6 +426,20 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     // (Another icon: a second press on the same one so soon would open it.)
     await clickIn(p, s.desk.find((i) => i.name === 'folder').x, s.desk.find((i) => i.name === 'folder').y);
     await until(p, 'no window has the keyboard', async () => (await focusOf(p)).every(([, f]) => !f));
+    // The display gives the file window the keyboard (a program's window closed, update()) and the user presses on the
+    // desktop before the page has heard of it: the press counts, the keys are the desktop's. Its layout held, the page
+    // still has the desktop with the keyboard as the press comes (a press it did not tell, so had F2 rename in the window).
+    await shows(p, frame, 'the page has heard that no window has it', (x) => !x.windows[0].focused);
+    await layouts(p, frame, 'hold');
+    await call(p, 'update', fid, { focused: true });
+    await until(p, 'the display gave the file window the keyboard', async () => (await windows(p)).find((x) => x.id === fid).focused);
+    await clickIn(p, note.x, note.y);
+    await until(p, 'the press counts: no window has the keyboard', async () => (await focusOf(p)).every(([, f]) => !f));
+    await layouts(p, frame, 'give');
+    await press(p, 'F2');
+    s = await shows(p, frame, 'its name to change, on the desktop', (x) => x.rename === 'note.txt' && !x.windows[0].focused);
+    await press(p, 'Escape');
+    await shows(p, frame, 'Escape: its name as it was', (x) => x.rename === null);
 
     // 5. The file window as a window: its title bar drags it (and raises it, with the keyboard), a double press maximizes,
     // its buttons restore and minimize it, its taskbar button brings it back, with the keyboard in its view.

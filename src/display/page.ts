@@ -278,6 +278,9 @@ class PageScreen implements Screen {
   private readonly early = new Set<number>();
   /** The windows as the last layout had them. */
   private windows: ScreenWindow[] = [];
+  /** The seq of the last FromPage keyboard sent; of the last the display had before its last layout. */
+  private said = 0;
+  private heard = 0;
   /** The keys (KeyboardEvent.code) and buttons this screen pressed and has not released. */
   private readonly keys = new Set<string>();
   private readonly buttons = new Set<number>();
@@ -402,6 +405,7 @@ class PageScreen implements Screen {
       focused: () => this.focused(),
       away: () => this.kb.away,
       pressing: () => this.buttons.size > 0,
+      behind: () => this.heard < this.said,
     }));
     this.shadow.adoptedStyleSheets = [...this.shadow.adoptedStyleSheets, desktop.sheet];
     this.metrics = { ...this.metrics!, panel: desktop.panel(), left: desktop.left() };
@@ -426,7 +430,10 @@ class PageScreen implements Screen {
     });
     const port = this.page.port1;
     port.onmessage = (ev: MessageEvent<ToPage>) => {
-      if (ev.data.type === 'layout') this.layout(ev.data.windows);
+      if (ev.data.type === 'layout') {
+        this.heard = ev.data.heard;
+        this.layout(ev.data.windows);
+      }
       else if (ev.data.type === 'copy') this.copy(ev.data.text);
       else if (ev.data.type === 'cursor') this.cursor(ev.data.cursor);
       else if (ev.data.type === 'gpu') this.gpuCanvas(ev.data.surface);
@@ -461,6 +468,7 @@ class PageScreen implements Screen {
   }
 
   private send(m: FromPage): void {
+    if (m.type === 'keyboard') m.seq = ++this.said;
     if (!this.gone) this.page.port1.postMessage(m);
   }
 

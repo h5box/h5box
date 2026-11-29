@@ -659,6 +659,8 @@ interface Screen {
   ticking: boolean;
   /** The layout last sent, as JSON. */
   layout: string;
+  /** The seq of the last FromPage keyboard: each layout says it (ToPage layout heard). */
+  heard: number;
   /** Draws the painter has not said it is done with, by serial: their surface and buffer, what lets the client's memory go, the message. */
   drawing: Map<number, { surface: Surface; buffer: Buffer | null; done: () => void; message: ToPainter }>;
   /** The cursor the page shows over the windows, as last sent. */
@@ -2693,7 +2695,7 @@ export class Display implements ClientHost {
     const lang = init.lang === undefined ? undefined : posixLocale(init.lang);
     const { width, height, scale } = settings({ width: init.width, height: init.height, scale: init.scale });
     const shell = init.shell ? { title: metric(init.shell.title), border: metric(init.shell.border), panel: metric(init.shell.panel), left: metric(init.shell.left) } : null;
-    const screen: Screen = { page: init.page, painter: init.painter, visible: init.visible, ticking: false, layout: '', drawing: new Map(), cursor: 'default', copies: false, shell, clipboard: init.clipboard === true, lockWanted: false, fullscreenWanted: false, field: 'null', desktop: init.desktop === true, ...(lang !== undefined && { lang }) };
+    const screen: Screen = { page: init.page, painter: init.painter, visible: init.visible, ticking: false, layout: '', heard: 0, drawing: new Map(), cursor: 'default', copies: false, shell, clipboard: init.clipboard === true, lockWanted: false, fullscreenWanted: false, field: 'null', desktop: init.desktop === true, ...(lang !== undefined && { lang }) };
     if (screen.desktop) this.apps_().watch('page', true);
     this.screen = screen;
     this.arbiter.attach(agentTimes(init.agent));
@@ -2824,6 +2826,10 @@ export class Display implements ClientHost {
       } else if (m.type === 'keyboard') {
         // The user gave the keyboard to the desktop itself: no window has it (the client that had it hears it leave);
         // or to a file window: raised, with the keyboard, as by a press on its frame.
+        // A layout follows each (one that changes nothing too), saying it was had.
+        screen.heard = Number(m.seq) || 0;
+        screen.layout = '';
+        this.refresh();
         const w = m.window === null ? null : this.stack.find((x) => x.id === m.window);
         if (screen.desktop && m.window === null) {
           if (this.focus || this.pageFocus) this.focusOn(null);
@@ -2939,7 +2945,7 @@ export class Display implements ClientHost {
       const layout = JSON.stringify(windows);
       if (layout === screen.layout) return;
       screen.layout = layout;
-      screen.page.postMessage({ type: 'layout', windows });
+      screen.page.postMessage({ type: 'layout', windows, heard: screen.heard });
     });
   }
 
