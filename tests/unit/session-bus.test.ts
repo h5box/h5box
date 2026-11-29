@@ -312,7 +312,9 @@ describe('session bus: connections (bus.ts)', () => {
     assert.equal(err(await c.bus('StartServiceByName', 'su', ['org.none', 0])), 'ServiceUnknown');
     assert.deepEqual((await c.bus('StartServiceByName', 'su', [c.name, 0])).body, [2]);
     assert.deepEqual((await c.bus('GetConnectionUnixProcessID', 's', [c.name])).body, [42]);
-    assert.deepEqual((await c.bus('GetConnectionCredentials', 's', [c.name])).body, [new Map([['ProcessID', { sig: 'u', value: 42 }]])]);
+    assert.deepEqual((await c.bus('GetConnectionCredentials', 's', [c.name])).body, [new Map([['UnixUserID', { sig: 'u', value: 1000 }], ['ProcessID', { sig: 'u', value: 42 }]])]);
+    assert.deepEqual((await c.bus('GetConnectionUnixUser', 's', [c.name])).body, [1000]);
+    assert.equal(err(await c.bus('GetConnectionUnixUser', 's', [':1.999'])), 'NameHasNoOwner');
     assert.equal(err(await c.bus('GetConnectionUnixProcessID', 's', [':1.999'])), 'NameHasNoOwner');
     assert.deepEqual((await c.bus('ReloadConfig')).body, []);
     assert.equal(err(await c.bus('AddMatch', 's', ['bad'])), 'MatchRuleInvalid');

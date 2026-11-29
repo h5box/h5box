@@ -153,7 +153,7 @@ describe('the session bus with clients in the box (Node)', { skip }, () => {
 
   it('malformed input closes that connection alone', async () => {
     const out = await run('/usr/bin/python3', ['/tmp/dbus.py', 'malformed']).done;
-    assert.equal(out, "closed after b''\nclosed after b'OK'\nclosed after b''\nthe other: True\n");
+    assert.equal(out, `closed after b''\nclosed after b'OK'\nclosed after b''\nthe other: True\nits user: 0\n`);
     assert.match(logs.join('\n'), /bus: process \d+: the first byte is not NUL: its connection is closed/);
   });
 

@@ -7,8 +7,9 @@
 export type FileHandle = number;
 
 export interface ClientConnection {
-  /** The process that connected. */
+  /** The process that connected, and its user (the session bus says it; none: unknown). */
   readonly pid: number;
+  readonly uid?: number;
   /** The bytes that came next, with the descriptors that came with them (the display's to release); no bytes at the end. */
   receive(): Promise<{ data: Uint8Array; files: FileHandle[] }>;
   /** Sends `data` and `files` (the handles stay the display's); resolves once the client's side took it all, rejects once it is gone. */

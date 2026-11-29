@@ -25,9 +25,13 @@ export class HostUnixConnection {
     this.sock = sock;
   }
 
-  /** The process that connected. */
+  /** The process that connected, and its user when it connected. */
   get pid(): number {
     return this.sock.peerCred?.pid ?? 0;
+  }
+
+  get uid(): number | undefined {
+    return this.sock.peerCred?.uid;
   }
 
   /** The bytes that came next and the files that came with them (references of the caller's); no bytes at the end. */

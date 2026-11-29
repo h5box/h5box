@@ -21,6 +21,8 @@ export async function until<T>(cond: () => T | undefined | null | false, what: s
 
 export class Peer implements ClientConnection {
   readonly pid: number;
+  /** Its user: 1000 unless the test says. */
+  uid: number | undefined = 1000;
   closed = false;
   /** What the bus sent: its SASL lines, its messages. */
   readonly lines: string[] = [];

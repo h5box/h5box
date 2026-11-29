@@ -320,6 +320,7 @@ export class KernelDisplayHost implements DisplayHost {
     const conn = await listener.accept();
     return {
       pid: conn.pid,
+      uid: conn.uid,
       receive: async () => {
         const { data, files } = await conn.receive();
         return { data, files: files.map((f) => this.handle(f)) };

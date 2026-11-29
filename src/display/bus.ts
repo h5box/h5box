@@ -656,12 +656,24 @@ export class Bus {
       case 'org.freedesktop.DBus.GetId':
         return this.reply(peer, msg, 's', [this.guid]);
       case 'org.freedesktop.DBus.GetConnectionUnixProcessID':
+      case 'org.freedesktop.DBus.GetConnectionUnixUser':
       case 'org.freedesktop.DBus.GetConnectionCredentials': {
         if (!takes('s')) return;
         const owner = this.owner(arg as string);
-        const pid = owner ? this.pidOf(owner) : 0;
         if (!owner) return this.fail(peer, msg, 'NameHasNoOwner', `Could not get the credentials of '${arg}': no such name`);
-        if (msg.member === 'GetConnectionCredentials') return this.reply(peer, msg, 'a{sv}', [new Map(pid ? [['ProcessID', { sig: 'u', value: pid }]] : [])]);
+        const of = this.peers.get(owner);
+        const pid = of?.pid ?? 0;
+        const uid = of?.conn?.uid;
+        if (msg.member === 'GetConnectionCredentials') {
+          const creds: [string, { sig: string; value: number }][] = [];
+          if (uid !== undefined) creds.push(['UnixUserID', { sig: 'u', value: uid }]);
+          if (pid) creds.push(['ProcessID', { sig: 'u', value: pid }]);
+          return this.reply(peer, msg, 'a{sv}', [new Map(creds)]);
+        }
+        if (msg.member === 'GetConnectionUnixUser') {
+          if (uid === undefined) return this.fail(peer, msg, 'Failed', `${arg}'s user is not known`);
+          return this.reply(peer, msg, 'u', [uid]);
+        }
         if (!pid) return this.fail(peer, msg, 'UnixProcessIdUnknown', `${arg} is not a process's`);
         return this.reply(peer, msg, 'u', [pid]);
       }
@@ -715,6 +727,7 @@ const DRIVER_XML = `<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Intr
     <method name="RemoveMatch"><arg direction="in" type="s"/></method>
     <method name="GetNameOwner"><arg direction="in" type="s"/><arg direction="out" type="s"/></method>
     <method name="ListQueuedOwners"><arg direction="in" type="s"/><arg direction="out" type="as"/></method>
+    <method name="GetConnectionUnixUser"><arg direction="in" type="s"/><arg direction="out" type="u"/></method>
     <method name="GetConnectionUnixProcessID"><arg direction="in" type="s"/><arg direction="out" type="u"/></method>
     <method name="GetConnectionCredentials"><arg direction="in" type="s"/><arg direction="out" type="a{sv}"/></method>
     <method name="ReloadConfig"/>

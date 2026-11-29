@@ -5,7 +5,7 @@
  * `request [method=SaveFile] [multiple] [directory] [filters] [current=N] [name=X] [folder=X] [close=MS]` asks the file
  * chooser portal once and prints "asked" then "response <code> <results as JSON> in <ms> ms" (or "error <name> in <ms>
  * ms (<ms> ms from connecting)"; with close=, "closed: ok" and whether a Response came); `malformed` sends what breaks the protocol on three
- * connections and prints what came back before each was closed, then whether another connection still works;
+ * connections and prints what came back before each was closed, then whether another connection still works and its user;
  * `flood N PER SIZE` opens N connections that do not read, sends each PER calls (no reply asked) of SIZE bytes from
  * another, and prints "flooded" and then whether that one still gets the bus's answer.
  */
@@ -196,6 +196,7 @@ def malformed():
             got += d
         print('closed after %r' % got[:2], flush=True)
     print('the other: %s' % (good.call('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus', 'GetId')['body'][0] != ''), flush=True)
+    print('its user: %d' % good.call('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus', 'GetConnectionUnixUser', 's', [good.name])['body'][0], flush=True)
 
 def flood(n, per, size):
     idle = [Conn() for _ in range(n)]
