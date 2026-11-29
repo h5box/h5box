@@ -725,6 +725,8 @@ function tlsReason(reason: string): Error {
   });
 }
 
+const VERIFY_PARTIAL_CHAIN = 0x80000000;
+
 /** The peer certificate's verification result as OpenSSL names it (verifyError()). */
 function verifyError(flags: number, chain: Certificate[]): Error | null {
   const BADCERT_EXPIRED = 0x01;
@@ -735,8 +737,9 @@ function verifyError(flags: number, chain: Certificate[]): Error | null {
   const BADCERT_CN_MISMATCH = 0x04;
   const fail = (code: string, message: string): Error => Object.assign(new Error(message), { code });
   if (!chain.length) return fail('UNABLE_TO_GET_ISSUER_CERT', 'unable to get issuer certificate');
-  flags &= ~BADCERT_CN_MISMATCH;
+  flags = (flags & ~BADCERT_CN_MISMATCH) >>> 0;
   if (!flags) return null;
+  if (flags & VERIFY_PARTIAL_CHAIN) return fail('UNABLE_TO_GET_ISSUER_CERT', 'unable to get issuer certificate');
   if (flags & BADCERT_NOT_TRUSTED) {
     if (chain.length === 1 && chain[0].selfIssued) return fail('DEPTH_ZERO_SELF_SIGNED_CERT', 'self-signed certificate');
     if (chain[chain.length - 1].selfIssued) return fail('SELF_SIGNED_CERT_IN_CHAIN', 'self-signed certificate in certificate chain');
@@ -985,6 +988,7 @@ export function createTlsWrapBinding(streams: StreamContext): Binding {
     private userBuffer: Uint8Array | null = null;
     private chain: Certificate[] = [];
     private verifyFlags = 0;
+    private resumedSession = false;
     /** A client's session to offer (setSession), or a server's to resume (loadSession). */
     private offered: Session | null = null;
     /** The session this connection can be resumed with (getSession()), in its envelope. */
@@ -1347,12 +1351,22 @@ export function createTlsWrapBinding(streams: StreamContext): Binding {
         this.established = true;
         if (conn.resumed() && this.offered) {
           // No certificate in this handshake: the session's, as it was checked when it was made.
+          this.resumedSession = true;
           this.verifyFlags = this.offered.verify;
           this.chain = this.offered.chain.map((d) => new Certificate(d));
           this.session = toBuffer(sessionEnvelope(this.offered));
         } else {
+          this.resumedSession = false;
           this.verifyFlags = conn.verify();
           this.chain = conn.peer().map((d) => new Certificate(d));
+          const trust = this.trustCtx ?? this.ctx;
+          if (((this.verifyFlags & ~0x04) >>> 0) === 0 && this.chain.length && !trust?.allowPartialTrustChain) {
+            const verified = this.orderedChain(true);
+            const top = verified[verified.length - 1];
+            if (!top.selfIssued || !trust?.hasSelfSignedAnchor(top)) {
+              this.verifyFlags = (this.verifyFlags | VERIFY_PARTIAL_CHAIN) >>> 0;
+            }
+          }
         }
         const peerOrdered = this.orderedChain(false);
         for (let i = 0; i < peerOrdered.length - 1; i++) peerOrdered[i].issuerCert = peerOrdered[i + 1];
@@ -1666,14 +1680,10 @@ export function createTlsWrapBinding(streams: StreamContext): Binding {
     }
 
     verifyError(): Error | null {
-      let base = verifyError(this.verifyFlags, this.chain);
+      const base = verifyError(this.verifyFlags, this.chain);
       if (!this.chain.length) return base;
       const trust = this.trustCtx ?? this.ctx;
-      const verifiedChain = this.orderedChain(true);
-      const cur = verifiedChain[verifiedChain.length - 1];
-      if (!base && !trust?.allowPartialTrustChain && (!cur.selfIssued || !trust?.hasSelfSignedAnchor(cur))) {
-        base = Object.assign(new Error('unable to get issuer certificate'), { code: 'UNABLE_TO_GET_ISSUER_CERT' });
-      }
+      const verifiedChain = this.resumedSession ? this.orderedChain(false) : this.orderedChain(true);
       const blocked = blockedSpkis.get(rt);
       if (blocked && blocked.size > 0) {
         const toCheck = base ? new Set<Certificate>([...this.chain, ...verifiedChain]) : verifiedChain;
@@ -1683,7 +1693,7 @@ export function createTlsWrapBinding(streams: StreamContext): Binding {
           }
         }
       }
-      if (!base && trust && trust.crls.length > 0) {
+      if (!base && !this.resumedSession && trust && trust.crls.length > 0) {
         const now = Date.now();
         for (let i = 0; i < verifiedChain.length; i++) {
           const c = verifiedChain[i];

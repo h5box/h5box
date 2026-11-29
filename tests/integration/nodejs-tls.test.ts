@@ -1773,4 +1773,83 @@ describe('Node.js runtime: TLS compatibility', { skip }, () => {
     assert.equal(r.code, 0, `exit ${r.code}\n${r.stderr}`);
     assert.deepEqual(JSON.parse(r.stdout), { ok: true });
   });
+
+  it('reuses original verification result when resuming a session with a different CA', async () => {
+    const script = `
+      const assert = require('assert');
+      const crypto = require('crypto');
+      const tls = require('tls');
+
+      const derLen = (n) => {
+        if (n < 128) return Buffer.from([n]);
+        const b = [];
+        for (let v = n; v > 0; v >>= 8) b.unshift(v & 0xff);
+        return Buffer.from([0x80 | b.length, ...b]);
+      };
+      const tlv = (tag, body) => Buffer.concat([Buffer.from([tag]), derLen(body.length), body]);
+      const seq = (...p) => tlv(0x30, Buffer.concat(p));
+      const set = (...p) => tlv(0x31, Buffer.concat(p));
+      const int = (n) => tlv(0x02, Buffer.from([n]));
+      const oid = (b) => tlv(0x06, Buffer.from(b));
+      const bits = (b) => tlv(0x03, Buffer.concat([Buffer.from([0]), b]));
+      const cn = (s) => seq(set(seq(oid([0x55, 0x04, 0x03]), tlv(0x0c, Buffer.from(s)))));
+      const alg = seq(oid([0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02]));
+      const pem = (der) =>
+        '-----BEGIN CERTIFICATE-----\\n' + der.toString('base64').match(/.{1,64}/g).join('\\n') + '\\n-----END CERTIFICATE-----\\n';
+      const kp = () => crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
+      const makeCert = (serial, subject, issuer, pubKey, signKey, isCa, sanDns) => {
+        const spki = pubKey.export({ type: 'spki', format: 'der' });
+        const exts = [seq(oid([0x55, 0x1d, 0x13]), tlv(0x01, Buffer.from([0xff])), tlv(0x04, seq(tlv(0x01, Buffer.from([isCa ? 0xff : 0x00])))))];
+        if (sanDns) exts.push(seq(oid([0x55, 0x1d, 0x11]), tlv(0x04, seq(tlv(0x82, Buffer.from(sanDns))))));
+        const tbs = seq(
+          tlv(0xa0, int(2)), int(serial), alg, cn(issuer),
+          seq(tlv(0x17, Buffer.from('240101000000Z')), tlv(0x17, Buffer.from('350101000000Z'))),
+          cn(subject), spki, tlv(0xa3, seq(...exts)),
+        );
+        return pem(seq(tbs, alg, bits(crypto.sign('sha256', tbs, signKey))));
+      };
+
+      const rootA = kp(), rootB = kp(), leafKP = kp();
+      const rootAPem = makeCert(1, 'RootA', 'RootA', rootA.publicKey, rootA.privateKey, true);
+      const rootBPem = makeCert(2, 'RootB', 'RootB', rootB.publicKey, rootB.privateKey, true);
+      const leafPem = makeCert(3, 'leaf.test', 'RootA', leafKP.publicKey, rootA.privateKey, false, 'leaf.test');
+      const leafKey = leafKP.privateKey.export({ type: 'pkcs8', format: 'pem' });
+
+      const srv = tls.createServer({ key: leafKey, cert: leafPem }, (s) => s.end('ok'));
+      const dial = (port, opts) => new Promise((resolve, reject) => {
+        let session = null, reused = false, authorized = false;
+        const c = tls.connect({ host: '127.0.0.1', port, servername: 'leaf.test', ...opts }, () => {
+          reused = c.isSessionReused();
+          authorized = c.authorized;
+        });
+        c.on('session', (s) => { if (!session) session = s; });
+        c.resume();
+        c.on('error', reject);
+        c.on('close', () => resolve({ session: session || c.getSession(), reused, authorized }));
+      });
+
+      (async () => {
+        await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+        const { port } = srv.address();
+
+        for (const maxVersion of ['TLSv1.2', 'TLSv1.3']) {
+          const r1 = await dial(port, { ca: rootAPem, maxVersion });
+          assert.strictEqual(r1.authorized, true, maxVersion + ' initial');
+          assert.ok(r1.session, maxVersion + ' session');
+
+          // Resuming with a different CA (rootB) must preserve the session's original verification result.
+          const r2 = await dial(port, { ca: rootBPem, maxVersion, session: r1.session });
+          assert.strictEqual(r2.reused, true, maxVersion + ' reused');
+          assert.strictEqual(r2.authorized, true, maxVersion + ' authorized on resume');
+        }
+
+        srv.close();
+        console.log(JSON.stringify({ ok: true }));
+      })().catch((e) => { srv.close(); console.error(e); process.exit(1); });
+    `;
+    t.kernel.writeFile('/tmp/tls-resume-ca.js', script, 0o644);
+    const r = await t.exec(['/usr/bin/node', '/tmp/tls-resume-ca.js'], { cwd: '/tmp' });
+    assert.equal(r.code, 0, `exit ${r.code}\n${r.stderr}`);
+    assert.deepEqual(JSON.parse(r.stdout), { ok: true });
+  });
 });
