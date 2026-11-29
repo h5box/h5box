@@ -25,6 +25,7 @@ import { adoptError, builtinWrapper, framesHaveFiles, installStackTraces, progra
 import { Sys } from './sys.ts';
 
 const NativeProxy = Proxy;
+const wmHas = WeakMap.prototype.has;
 
 const PER_ISOLATE_SYMBOLS = [
   'fs_use_promises_symbol', 'async_id_symbol', 'handle_onclose', 'no_message_symbol',
@@ -205,6 +206,7 @@ function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void 
   const unmanagedFds = thread?.trackUnmanagedFds ? new Set<number>() : null;
   const transferModes = new WeakMap<object, number>();
   const untransferables = new WeakSet<object>();
+  let domExceptions: WeakMap<object, unknown> | null = null;
   const privateSymbols = symbolTable(PRIVATE_SYMBOLS);
   const transferModeSym = privateSymbols.transfer_mode_private_symbol;
   const entryPointSym = privateSymbols.entry_point_promise_private_symbol;
@@ -262,6 +264,7 @@ function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void 
     getTransferMode(obj) {
       const m = transferModes.get(obj);
       if (m !== undefined) return m;
+      if (domExceptions !== null && wmHas.call(domExceptions, obj)) return 2;
       const v = (obj as AnyObject)[transferModeSym];
       return v !== undefined && hasOwn(obj, transferModeSym) ? (v as number) : undefined;
     },
@@ -462,37 +465,12 @@ function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void 
   // Per-context scripts, then the realm and the bootstrap (node_realm.cc, node.cc).
   const primordials: AnyObject = Object.create(null);
   const exportsObject: AnyObject = { primordials };
-  for (const id of ['internal/per_context/primordials', 'internal/per_context/domexception', 'internal/per_context/messageport']) {
-    compileBuiltin(ctx.compile, id)(exportsObject, primordials, rt.privateSymbols, rt.symbols);
-  }
-  // internal/per_context/domexception sets self[transfer_mode_private_symbol] = kCloneable directly;
-  // move that flag into our runtime WeakMap so DOMException / QuotaExceededError instances carry no own symbols.
-  const hideTransferMode = <T extends new (...args: any[]) => any>(Ctor: T): T => {
-    const wrapped: T = new NativeProxy(Ctor, {
-      construct(target, args, newTarget): object {
-        const inst = Reflect.construct(target, args, newTarget === wrapped ? target : newTarget) as object;
-        if (hasOwn(inst, transferModeSym)) {
-          const mode = (inst as AnyObject)[transferModeSym];
-          delete (inst as AnyObject)[transferModeSym];
-          if (typeof mode === 'number') rt.setTransferMode(inst, mode);
-        }
-        return inst;
-      },
-    });
-    Object.defineProperty(Ctor.prototype, 'constructor', {
-      value: wrapped,
-      writable: true,
-      enumerable: false,
-      configurable: true,
-    });
-    return wrapped;
+  const registerDomExceptions = (map: WeakMap<object, unknown>): void => {
+    domExceptions = map;
   };
-  const origDomEx = exportsObject.DOMException as new (...args: any[]) => any;
-  const origQuotaErr = exportsObject.QuotaExceededError as new (...args: any[]) => any;
-  const wrappedDomEx = hideTransferMode(origDomEx);
-  Object.setPrototypeOf(origQuotaErr, wrappedDomEx);
-  exportsObject.DOMException = wrappedDomEx;
-  exportsObject.QuotaExceededError = hideTransferMode(origQuotaErr);
+  for (const id of ['internal/per_context/primordials', 'internal/per_context/domexception', 'internal/per_context/messageport']) {
+    compileBuiltin(ctx.compile, id)(exportsObject, primordials, rt.privateSymbols, rt.symbols, registerDomExceptions);
+  }
   nativeThenUntilCarrying();
   untrackUserPromises();
   bindings.setPerContextExports(exportsObject);

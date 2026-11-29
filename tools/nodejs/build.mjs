@@ -120,8 +120,14 @@ function builtinFiles(dir) {
   return new Map([...files].sort(([a], [b]) => (a < b ? -1 : 1)));
 }
 
+/** Bump when compileBuiltins transforms change so stale per-source-tree caches are not reused. */
+const BUILTINS_CACHE_VERSION = 2;
+
 /** The parameters Node's builtin loader passes to a builtin (BuiltinLoader::LookupAndCompile). */
 function parameters(id) {
+  if (id === 'internal/per_context/domexception') {
+    return 'exports, primordials, privateSymbols, perIsolateSymbols, __h5RegisterDomException';
+  }
   if (id.startsWith('internal/per_context/')) return 'exports, primordials, privateSymbols, perIsolateSymbols';
   if (id === 'internal/bootstrap/realm') return 'process, getLinkedBinding, getInternalBinding, primordials';
   if (id.startsWith('internal/main/') || id.startsWith('internal/bootstrap/')) {
@@ -139,7 +145,24 @@ async function compileBuiltins(files, minify) {
   // In the order of `files`, not in the order the transforms finish: the output is the same on every build.
   const sources = await Promise.all(
     [...files].map(async ([id, file]) => {
-      const code = `module.exports=(function(${parameters(id)}){${fs.readFileSync(file, 'utf8')}\n});`;
+      let body = fs.readFileSync(file, 'utf8');
+      if (id === 'internal/per_context/domexception') {
+        // Avoid setting an own transfer_mode_private_symbol on every DOMException/QuotaExceededError:
+        // register domexception's own internalsMap once so rt.getTransferMode treats its entries as kCloneable.
+        let count = 0;
+        body = body.replace(/\b(?:self|this)\[transfer_mode_private_symbol\]\s*=\s*kCloneable;/g, () => {
+          count++;
+          return '';
+        });
+        if (count !== 2) {
+          throw new Error(`expected 2 transfer_mode_private_symbol assignments in ${id}, found ${count}`);
+        }
+        if (!body.includes('const internalsMap = new SafeWeakMap();')) {
+          throw new Error(`expected internalsMap WeakMap in ${id}`);
+        }
+        body += '\n__h5RegisterDomException(internalsMap);\n';
+      }
+      const code = `module.exports=(function(${parameters(id)}){${body}\n});`;
       const out = await esbuild.transform(code, {
         loader: 'js',
         target: 'es2022',
@@ -312,8 +335,8 @@ export function tailCallEdits(source, { parse }, { ancestor }) {
 export async function buildNode({ out = DEFAULT_OUT, tarball, minify = true } = {}) {
   if (process.platform !== 'linux') throw new Error('build on Linux: the runtime takes its system constants from the build host');
   const dir = await sourceTree(tarball);
-  // Compiling the builtins takes most of the time: keep them per source tree and mode.
-  const compiled = path.join(dir, `.builtins${minify ? '.min' : ''}.json`);
+  // Compiling the builtins takes most of the time: keep them per source tree, transform version, and mode.
+  const compiled = path.join(dir, `.builtins.v${BUILTINS_CACHE_VERSION}${minify ? '.min' : ''}.json`);
   const files = builtinFiles(dir);
   const cached = fs.existsSync(compiled) ? JSON.parse(fs.readFileSync(compiled, 'utf8')) : {};
   const ids = [...files.keys()];

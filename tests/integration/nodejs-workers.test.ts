@@ -522,17 +522,41 @@ describe('Node.js runtime: worker_threads', { skip }, () => {
       assert.deepStrictEqual(Object.getOwnPropertySymbols({ ...de }), []);
       assert.deepStrictEqual(Object.getOwnPropertySymbols(AbortSignal.abort().reason), []);
       assert.strictEqual(util.types.isProxy(DOMException), false);
+      assert.strictEqual(String(DOMException).startsWith('class DOMException'), true, String(DOMException).slice(0, 60));
+      assert.doesNotMatch(de.stack, /Object\\.construct/);
+      {
+        const prevLimit = Error.stackTraceLimit;
+        Error.stackTraceLimit = 2;
+        try {
+          const limited = (function callerForDomExStack() { return new DOMException('lim'); })();
+          assert.match(limited.stack, /callerForDomExStack/, limited.stack);
+          assert.doesNotMatch(limited.stack, /Object\\.construct|h5box:node/);
+        } finally {
+          Error.stackTraceLimit = prevLimit;
+        }
+      }
       class SubDomEx extends DOMException {}
-      const subDe = new SubDomEx('sub');
+      const subDe = (function callerForSubDomEx() { return new SubDomEx('sub'); })();
       assert.ok(subDe instanceof SubDomEx && subDe instanceof DOMException);
       assert.deepStrictEqual(Object.getOwnPropertySymbols(subDe), []);
+      assert.doesNotMatch(subDe.stack.split('\\n').slice(0, 4).join('\\n'), /Object\\.construct|h5box:node/);
       const clonedDe = structuredClone(de);
       assert.ok(clonedDe instanceof DOMException);
       assert.strictEqual(clonedDe.message, 'x');
       assert.strictEqual(clonedDe.name, 'AbortError');
       assert.deepStrictEqual(Object.getOwnPropertySymbols(clonedDe), []);
+      const uncloneDe = new DOMException('no-clone');
+      markAsUncloneable(uncloneDe);
+      assert.throws(() => structuredClone(uncloneDe), { name: 'DataCloneError', code: 25 });
       if (typeof globalThis.QuotaExceededError === 'function') {
-        const qe = new QuotaExceededError('q', { quota: 1, requested: 2 });
+        assert.strictEqual(
+          String(QuotaExceededError).startsWith('class QuotaExceededError'),
+          true,
+          String(QuotaExceededError).slice(0, 60),
+        );
+        const qe = (function callerForQuotaErr() { return new QuotaExceededError('q', { quota: 1, requested: 2 }); })();
+        assert.match(qe.stack.split('\\n').slice(0, 4).join('\\n'), /callerForQuotaErr/, qe.stack);
+        assert.doesNotMatch(qe.stack.split('\\n').slice(0, 4).join('\\n'), /Object\\.construct|h5box:node/);
         assert.deepStrictEqual(Object.getOwnPropertySymbols(qe), []);
         const clonedQe = structuredClone(qe);
         assert.strictEqual(clonedQe.quota, 1);
