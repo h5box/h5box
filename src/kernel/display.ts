@@ -6,7 +6,7 @@
 
 import type { BoxFiles, ClientConnection, Display, DisplayHost, FileHandle, FilePlace, GpuLink, Operator, PlaceSpace, ScreenInit, WebAsk, WindowInfo } from '../display/index.ts';
 import * as A from '../shared/abi.ts';
-import { E, KError } from '../shared/errno.ts';
+import { E, KError, restarting } from '../shared/errno.ts';
 import { ExtFs } from './fs/extfs.ts';
 import { MemFs } from './fs/memfs.ts';
 import type { File } from './fs/file.ts';
@@ -76,13 +76,18 @@ class KernelFiles implements BoxFiles {
     this.k = k;
   }
 
-  stat(path: string): { dir: boolean; mode: number; size: number; dev: number; ino: number } | null {
+  /** A Restart (a directory's handle not read yet) is no "nothing there": the storage is asked, and the stat run again. */
+  async stat(path: string): Promise<{ dir: boolean; mode: number; size: number; dev: number; ino: number } | null> {
     try {
-      const st = this.k.vfs.stat(this.k.hostCtx, this.k.vfs.root, path, 0, null);
-      return { dir: (st.mode & A.S_IFMT) === A.S_IFDIR, mode: st.mode & 0o7777, size: st.size, dev: st.dev, ino: st.ino };
+      return await restarting(() => this.statNow(path));
     } catch {
       return null;
     }
+  }
+
+  private statNow(path: string): { dir: boolean; mode: number; size: number; dev: number; ino: number } {
+    const st = this.k.vfs.stat(this.k.hostCtx, this.k.vfs.root, path, 0, null);
+    return { dir: (st.mode & A.S_IFMT) === A.S_IFDIR, mode: st.mode & 0o7777, size: st.size, dev: st.dev, ino: st.ino };
   }
 
   list(path: string): { name: string; dir: boolean }[] | null {
@@ -90,14 +95,20 @@ class KernelFiles implements BoxFiles {
       const inode = this.k.vfs.resolveInode(this.k.hostCtx, this.k.vfs.root, path, true, null);
       if (!inode.isDir) return null;
       const names = inode.readdir(null).map((e) => e.name).filter((n) => n !== '.' && n !== '..');
-      return names.map((name) => ({ name, dir: this.stat(`${path}/${name}`)?.dir === true }));
+      return names.map((name) => {
+        try {
+          return { name, dir: this.statNow(`${path}/${name}`).dir };
+        } catch {
+          return { name, dir: false };
+        }
+      });
     } catch {
       return null;
     }
   }
 
   async read(path: string, max: number): Promise<Uint8Array | null> {
-    const st = this.stat(path);
+    const st = await this.stat(path);
     if (!st || st.dir || st.size > max) return null;
     try {
       const data = await this.k.readFile(path);
@@ -503,13 +514,13 @@ export async function displayCall(
         d.shellFiles();
         return await new PageFiles(k).call(args[0], args.slice(1));
       case 'openFiles':
-        return d.openFiles(args[0]);
+        return await d.openFiles(args[0]);
       case 'places':
         return d.places();
       case 'openTasks':
         return d.openTasks(args[0]);
       case 'openNotepad':
-        return d.openNotepad(args[0], args[1]);
+        return await d.openNotepad(args[0], args[1]);
       case 'tasks':
         // The desktop's task manager: the box's processes and what they use, as box.processes() and box.usage() give them.
         d.shellTasks();

@@ -3073,13 +3073,18 @@ export class Display implements ClientHost {
    * files). EOPNOTSUPP unless the display is on a page with a desktop; EINVAL for a path that is none; ENOENT (not for the
    * trash's BIN, which shows as the Recycle Bin, empty), ENOTDIR. '' (COMPUTER): This PC, the page's overview of the box's storage.
    */
-  openFiles(path?: unknown): number {
-    if (!this.screen?.desktop) throw new DisplayError(EOPNOTSUPP, "file windows are the desktop's: the display is on no page with one (box.display.attach(el, { desktop: true }))");
+  async openFiles(path?: unknown): Promise<number> {
+    const desktop = (): void => {
+      if (!this.screen?.desktop) throw new DisplayError(EOPNOTSUPP, "file windows are the desktop's: the display is on no page with one (box.display.attach(el, { desktop: true }))");
+    };
+    desktop();
     // This PC: no directory, titled as such until the page says how it calls it.
     if (path === COMPUTER) return this.openPage({ files: { path }, address: '', title: 'This PC' }, 'openFiles', FILES_WIDTH, FILES_HEIGHT, false);
     if (path !== undefined && path !== null && !filesPath(path)) throw new DisplayError(EINVAL, `openFiles: not an absolute path in the box: ${String(path).slice(0, 80)}`);
     const dir = plainPath(path ?? HOME);
-    const st = this.host.boxFiles?.stat(dir);
+    const st = await this.host.boxFiles?.stat(dir);
+    // Still on a page with a desktop once the storage has said.
+    desktop();
     // The Recycle Bin is there before its directory is (made when something is first deleted).
     if (!st && dir !== BIN) throw new DisplayError(ENOENT, `openFiles: no ${dir}`);
     if (st && !st.dir) throw new DisplayError(ENOTDIR, `openFiles: ${dir} is not a directory`);
@@ -3108,24 +3113,28 @@ export class Display implements ClientHost {
    * it (ScreenWindow.notepad), reads and saves the file (display call files). EOPNOTSUPP unless the display is on a page
    * with a desktop; EINVAL for a path that is none; ENOENT, EISDIR; EAGAIN past MAX_PAGE_WINDOWS.
    */
-  openNotepad(path: unknown, title?: unknown): number {
-    if (!this.screen?.desktop) throw new DisplayError(EOPNOTSUPP, "the notepad is the desktop's: the display is on no page with one (box.display.attach(el, { desktop: true }))");
+  async openNotepad(path: unknown, title?: unknown): Promise<number> {
+    const desktop = (): void => {
+      if (!this.screen?.desktop) throw new DisplayError(EOPNOTSUPP, "the notepad is the desktop's: the display is on no page with one (box.display.attach(el, { desktop: true }))");
+    };
+    desktop();
     if (!filesPath(path)) throw new DisplayError(EINVAL, `openNotepad: not an absolute path in the box: ${String(path).slice(0, 80)}`);
     const file = plainPath(path);
-    const notepads = this.stack.filter((w): w is PageWindow & { notepad: { path: string } } => isPage(w) && !!w.notepad);
+    const notepads = (): (PageWindow & { notepad: { path: string } })[] => this.stack.filter((w): w is PageWindow & { notepad: { path: string } } => isPage(w) && !!w.notepad);
     const raise = (w: PageWindow): number => (this.activate(w), w.id);
-    const there = notepads.find((w) => w.notepad.path === file);
-    if (there) return raise(there);
+    const there = (): PageWindow | undefined => notepads().find((w) => w.notepad.path === file);
+    if (there()) return raise(there()!);
     const files = this.host.boxFiles;
-    const st = files?.stat(file);
+    const st = await files?.stat(file);
     if (!st) throw new DisplayError(ENOENT, `openNotepad: no ${file}`);
     if (st.dir) throw new DisplayError(EISDIR, `openNotepad: ${file} is a directory`);
     // The same file by another name (a link, a hard link): by what each window's name leads to now (one saved back where
     // it was is another file then).
-    const same = st.ino === undefined ? undefined : notepads.find((w) => {
-      const o = files!.stat(w.notepad.path);
-      return o?.ino === st.ino && o!.dev === st.dev;
-    });
+    const others = st.ino === undefined ? [] : await Promise.all(notepads().map(async (w) => ({ w, o: await files!.stat(w.notepad.path) })));
+    // As things are once the storage has said: a window on it may have opened meanwhile, or the desktop gone.
+    desktop();
+    if (there()) return raise(there()!);
+    const same = others.find(({ w, o }) => this.stack.includes(w) && o?.ino === st.ino && o?.dev === st.dev)?.w;
     if (same) return raise(same);
     const name = typeof title === 'string' && title ? title : file.slice(file.lastIndexOf('/') + 1);
     return this.openPage({ notepad: { path: file }, address: '', title: name }, 'openNotepad', NOTEPAD_WIDTH, NOTEPAD_HEIGHT, false);

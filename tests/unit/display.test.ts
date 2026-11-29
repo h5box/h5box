@@ -3835,7 +3835,7 @@ class AppsHost extends FakeHost {
   }
   readonly boxFiles: NonNullable<DisplayHost['boxFiles']> = {
     list: (p) => (p === this.dir ? [...this.entries.keys()].map((name) => ({ name, dir: false })) : null),
-    stat: (p) =>
+    stat: async (p) =>
       p === this.dir ? { dir: true, mode: 0o755, size: 0 } : this.programs.has(p) ? { dir: false, mode: 0o755, size: 1 } : this.entry(p) !== undefined ? { dir: false, mode: 0o644, size: this.entry(p)!.length } : null,
     read: async (p) => (this.entry(p) !== undefined ? new TextEncoder().encode(this.entry(p)) : null),
     copyDir: async () => {},
@@ -4415,7 +4415,7 @@ describe('display: file windows (docs/desktop.md 文件窗口)', () => {
     constructor() {
       super();
       const stat = this.boxFiles.stat;
-      this.boxFiles.stat = (p) => (this.dirs.has(p) ? { dir: true, mode: 0o755, size: 0 } : p === '/root/a.txt' ? { dir: false, mode: 0o644, size: 1 } : stat(p));
+      this.boxFiles.stat = async (p) => (this.dirs.has(p) ? { dir: true, mode: 0o755, size: 0 } : p === '/root/a.txt' ? { dir: false, mode: 0o644, size: 1 } : stat(p));
       this.boxFiles.watchDir = (path, changed) => {
         const set = this.watched.get(path) ?? new Set();
         this.watched.set(path, set);
@@ -4455,16 +4455,16 @@ describe('display: file windows (docs/desktop.md 文件窗口)', () => {
 
   it("opens only on a page with a desktop; is in the stack with the clients' windows, on top with the keyboard; kind 'files' with its directory; pictures show a placeholder", async () => {
     const { display, c, keyboard } = await setup();
-    assert.throws(() => display.openFiles(), errno(95, /no page with one/));
+    await assert.rejects(display.openFiles(), errno(95, /no page with one/));
     const bare = attachPage(display, { width: 400, height: 300, scale: 1 }, true, SHELL);
-    assert.throws(() => display.openFiles(), errno(95, /desktop: true/));
+    await assert.rejects(display.openFiles(), errno(95, /desktop: true/));
     bare.close();
     display.detach();
     const p = desktop(display);
     try {
       c.events();
       // The home directory by default; titled by the directory's name until the page says how it calls it.
-      assert.equal(display.openFiles(), 2);
+      assert.equal(await display.openFiles(), 2);
       const [first, files] = display.windowList();
       assert.deepEqual(files, { id: 2, title: 'root', appId: '', x: 37, y: 67, width: 400, height: 234, focused: true, pid: 0, state: 'normal', decorated: true, resizable: true, kind: 'files', path: '/root' });
       assert.deepEqual([first.id, first.focused, first.kind], [1, false, undefined]);
@@ -4475,23 +4475,23 @@ describe('display: file windows (docs/desktop.md 文件窗口)', () => {
       assert.deepEqual([w.id, w.surfaces, w.hidden, w.files, w.web], [2, [], false, { path: '/root' }, undefined]);
       assert.deepEqual(w.frame, { x: 32, y: 32, width: 410, height: 274, title: 30, border: 5 });
       // A directory given; what is none, or not there, or no directory.
-      assert.equal(display.openFiles('/root/docs'), 3);
+      assert.equal(await display.openFiles('/root/docs'), 3);
       assert.deepEqual([display.windowList()[2].path, display.windowList()[2].title], ['/root/docs', 'docs']);
-      assert.equal(display.openFiles('/'), 4);
+      assert.equal(await display.openFiles('/'), 4);
       assert.equal(display.windowList().at(-1)!.title, '/');
       // A path is kept as its names say (found in review: "/root/../etc" stayed so).
       for (const [given, kept, title] of [['/root/../root/./docs//', '/root/docs', 'docs'], ['/root/..', '/', '/'], ['/../../root/', '/root', 'root']]) {
-        const odd = display.openFiles(given);
+        const odd = await display.openFiles(given);
         assert.deepEqual([display.windowList().at(-1)!.path, display.windowList().at(-1)!.title], [kept, title], given);
         display.close(odd);
       }
       // This PC (docs/desktop.md 此电脑): the page's overview of the box's storage, no directory: its path ''.
-      const pc = display.openFiles('');
+      const pc = await display.openFiles('');
       assert.deepEqual([display.windowList().at(-1)!.path, display.windowList().at(-1)!.title], ['', 'This PC']);
       display.close(pc);
-      for (const bad of ['docs', ' ', 7, '/a\0b', `/${'x'.repeat(4096)}`]) assert.throws(() => display.openFiles(bad), errno(22, /not an absolute path/), String(bad).slice(0, 20));
-      assert.throws(() => display.openFiles('/nowhere'), errno(2));
-      assert.throws(() => display.openFiles('/root/a.txt'), errno(20, /not a directory/));
+      for (const bad of ['docs', ' ', 7, '/a\0b', `/${'x'.repeat(4096)}`]) await assert.rejects(display.openFiles(bad), errno(22, /not an absolute path/), String(bad).slice(0, 20));
+      await assert.rejects(display.openFiles('/nowhere'), errno(2));
+      await assert.rejects(display.openFiles('/root/a.txt'), errno(20, /not a directory/));
       // The output's picture: a placeholder where it is (what it shows is the page's); none of it alone.
       display.update(3, { state: 'minimized' });
       display.update(4, { state: 'minimized' });
@@ -4527,12 +4527,12 @@ describe('display: file windows (docs/desktop.md 文件窗口)', () => {
     display.asker = (a) => queueMicrotask(() => display.webAnswer(a.ask, { url: `http://127.0.0.1:8080/__portal__/b/${a.port}${a.path}` }));
     const p = desktop(display);
     try {
-      for (let i = 0; i < 8; i++) display.openFiles();
+      for (let i = 0; i < 8; i++) await display.openFiles();
       for (let i = 0; i < 8; i++) await display.launch('notes.desktop');
-      assert.throws(() => display.openFiles(), errno(11, /16 windows of the page's own .* are open already/));
+      await assert.rejects(display.openFiles(), errno(11, /16 windows of the page's own .* are open already/));
       await assert.rejects(display.launch('notes.desktop'), errno(11));
       display.close(display.windowList().find((w) => w.kind === 'web')!.id);
-      display.openFiles();
+      await display.openFiles();
     } finally {
       p.close();
       display.detach();
@@ -4543,7 +4543,7 @@ describe('display: file windows (docs/desktop.md 文件窗口)', () => {
     const { display, c, keyboard, pointer } = await setup();
     const p = desktop(display);
     try {
-      const id = display.openFiles('/root');
+      const id = await display.openFiles('/root');
       display.update(id, { x: 100, y: 100, width: 200, height: 150 });
       const w = () => display.windowList().find((x) => x.id === id)!;
       const client = display.windowList()[0].title;
@@ -4709,11 +4709,11 @@ describe('display: file windows (docs/desktop.md 文件窗口)', () => {
       const p = desktop(display);
       try {
         display.shellTasks();
-        for (let i = 0; i < 16; i++) display.openFiles();
+        for (let i = 0; i < 16; i++) await display.openFiles();
         assert.throws(() => display.openTasks(), errno(11, /16 windows of the page's own/));
         display.close(display.windowList().find((w) => w.kind === 'files')!.id);
         display.openTasks();
-        assert.throws(() => display.openFiles(), errno(11));
+        await assert.rejects(display.openFiles(), errno(11));
         display.limit('memory');
         await until(() => p.toPage.some((m) => m.type === 'limit'), 'the limit told');
         assert.deepEqual(p.toPage.filter((m) => m.type === 'limit'), [{ type: 'limit', kind: 'memory' }]);
@@ -4727,20 +4727,20 @@ describe('display: file windows (docs/desktop.md 文件窗口)', () => {
   describe('the notepad (docs/desktop.md 记事本)', () => {
     it("opens only on a page with a desktop, on a file; one window a file: again, the one there is raised with the keyboard; kind 'notepad' with its path; the page titles it", async () => {
       const { display } = await setup();
-      assert.throws(() => display.openNotepad('/root/a.txt'), errno(95, /no page with one/));
+      await assert.rejects(display.openNotepad('/root/a.txt'), errno(95, /no page with one/));
       const p = desktop(display);
       try {
-        assert.throws(() => display.openNotepad('a.txt'), errno(22));
-        assert.throws(() => display.openNotepad('/root/none.txt'), errno(2));
-        assert.throws(() => display.openNotepad('/root/docs'), errno(21));
-        assert.equal(display.openNotepad('/root/./a.txt', 'a.txt - 记事本'), 2);
+        await assert.rejects(display.openNotepad('a.txt'), errno(22));
+        await assert.rejects(display.openNotepad('/root/none.txt'), errno(2));
+        await assert.rejects(display.openNotepad('/root/docs'), errno(21));
+        assert.equal(await display.openNotepad('/root/./a.txt', 'a.txt - 记事本'), 2);
         const at = () => display.windowList().find((x) => x.id === 2)!;
         assert.deepEqual([at().kind, at().path, at().title, at().pid, at().appId, at().focused], ['notepad', '/root/a.txt', 'a.txt - 记事本', 0, '', true]);
         await until(() => layoutOf(p).length === 2, 'the layout with it');
         assert.deepEqual([layoutOf(p)[1].notepad, layoutOf(p)[1].tasks, layoutOf(p)[1].files], [{ path: '/root/a.txt' }, undefined, undefined]);
         display.update(2, { state: 'minimized' });
         display.update(1, { focused: true });
-        assert.equal(display.openNotepad('/root/a.txt'), 2);
+        assert.equal(await display.openNotepad('/root/a.txt'), 2);
         assert.deepEqual([at().state, at().focused, display.windowList().filter((x) => x.kind === 'notepad').length], ['normal', true, 1]);
         p.fromPage({ type: 'notepad', window: 2, title: '● a.txt - 记事本' });
         await until(() => at().title === '● a.txt - 记事本', 'the title the page gave');
@@ -4756,18 +4756,18 @@ describe('display: file windows (docs/desktop.md 文件窗口)', () => {
       const p = desktop(display);
       try {
         // No word from the page of any change: asked all the same.
-        const id = display.openNotepad('/root/a.txt');
+        const id = await display.openNotepad('/root/a.txt');
         display.close(id);
         await until(() => p.toPage.some((m) => m.type === 'closing'), 'asked');
         assert.deepEqual(p.toPage.filter((m) => m.type === 'closing'), [{ type: 'closing', window: id }]);
         assert.ok(display.windowList().some((w) => w.id === id), 'still there while asked');
         // Only a notepad goes by the page's word.
-        const files = display.openFiles();
+        const files = await display.openFiles();
         p.fromPage({ type: 'close', window: files });
         p.fromPage({ type: 'close', window: id });
         await until(() => !display.windowList().some((w) => w.id === id), 'gone once answered');
         assert.ok(display.windowList().some((w) => w.id === files));
-        display.openNotepad('/root/a.txt');
+        await display.openNotepad('/root/a.txt');
         p.close();
         display.detach();
         assert.deepEqual(display.windowList().map((x) => x.kind ?? 'wayland'), ['wayland']);
@@ -4781,18 +4781,18 @@ describe('display: file windows (docs/desktop.md 文件窗口)', () => {
       const { host, display } = await setup();
       const ids = new Map([['/root/a.txt', 5], ['/root/also-a', 5], ['/root/b.txt', 6]]);
       const stat = host.boxFiles.stat;
-      host.boxFiles.stat = (path) => (ids.has(path) ? { dir: false, mode: 0o644, size: 1, dev: 3, ino: ids.get(path)! } : stat(path));
+      host.boxFiles.stat = async (path) => (ids.has(path) ? { dir: false, mode: 0o644, size: 1, dev: 3, ino: ids.get(path)! } : stat(path));
       const p = desktop(display);
       try {
-        const a = display.openNotepad('/root/a.txt');
+        const a = await display.openNotepad('/root/a.txt');
         display.update(1, { focused: true });
-        assert.equal(display.openNotepad('/root/also-a'), a);
+        assert.equal(await display.openNotepad('/root/also-a'), a);
         assert.equal(display.windowList().find((w) => w.id === a)!.focused, true);
-        const b = display.openNotepad('/root/b.txt');
+        const b = await display.openNotepad('/root/b.txt');
         assert.notEqual(b, a);
         // a.txt saved back where it was (another inode now): also-a is another file, a window of its own.
         ids.set('/root/a.txt', 7);
-        assert.notEqual(display.openNotepad('/root/also-a'), a);
+        assert.notEqual(await display.openNotepad('/root/also-a'), a);
         assert.equal(display.windowList().filter((w) => w.kind === 'notepad').length, 3);
       } finally {
         p.close();
@@ -4804,8 +4804,8 @@ describe('display: file windows (docs/desktop.md 文件窗口)', () => {
       const { display } = await setup();
       const p = desktop(display);
       try {
-        for (let i = 0; i < 16; i++) display.openFiles();
-        assert.throws(() => display.openNotepad('/root/a.txt'), errno(11, /16 windows of the page's own/));
+        for (let i = 0; i < 16; i++) await display.openFiles();
+        await assert.rejects(display.openNotepad('/root/a.txt'), errno(11, /16 windows of the page's own/));
       } finally {
         p.close();
         display.detach();

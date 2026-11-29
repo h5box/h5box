@@ -343,21 +343,21 @@ export class Apps {
   }
 
   /** The program `name` is: an absolute path to an executable file, or one found on PATH; null if there is none. */
-  private which(name: string): string | null {
-    const ok = (p: string): boolean => {
-      const st = this.files.stat(p);
+  private async which(name: string): Promise<string | null> {
+    const ok = async (p: string): Promise<boolean> => {
+      const st = await this.files.stat(p);
       return !!st && !st.dir && (st.mode & 0o111) !== 0;
     };
-    if (name.startsWith('/')) return ok(name) ? name : null;
+    if (name.startsWith('/')) return (await ok(name)) ? name : null;
     if (!name || name.includes('/')) return null;
-    for (const dir of PATH) if (ok(`${dir}/${name}`)) return `${dir}/${name}`;
+    for (const dir of PATH) if (await ok(`${dir}/${name}`)) return `${dir}/${name}`;
     return null;
   }
 
   /** A new home (no ~/Desktop) gets the image's default launchers. */
   private async seed(): Promise<void> {
     const f = this.files;
-    if (f.stat(DESKTOP) || !f.stat(HOME)?.dir || !f.stat(SKEL)?.dir) return;
+    if ((await f.stat(DESKTOP)) || !(await f.stat(HOME))?.dir || !(await f.stat(SKEL))?.dir) return;
     try {
       await f.copyDir(SKEL, DESKTOP);
     } catch (err) {
@@ -366,15 +366,15 @@ export class Apps {
   }
 
   /** The bytes of file `path`, as BoxFiles.read(); none of one of size 0 are read (a device or a pipe would not end). */
-  private read(path: string, max: number): Promise<Uint8Array | null> {
-    return this.files.stat(path)?.size === 0 ? Promise.resolve(new Uint8Array(0)) : this.files.read(path, max);
+  private async read(path: string, max: number): Promise<Uint8Array | null> {
+    return (await this.files.stat(path))?.size === 0 ? new Uint8Array(0) : this.files.read(path, max);
   }
 
   /** The entry in `file`: null if Hidden (it hides others of its ID); undefined if it is none the registry takes (logged). */
   private async load(file: string, id: string, desktop: boolean): Promise<Entry | null | undefined> {
     const bytes = await this.read(file, MAX_ENTRY);
     if (!bytes) {
-      if ((this.files.stat(file)?.size ?? 0) > MAX_ENTRY) this.tell(`${file} is left out: more than ${MAX_ENTRY} bytes`);
+      if (((await this.files.stat(file))?.size ?? 0) > MAX_ENTRY) this.tell(`${file} is left out: more than ${MAX_ENTRY} bytes`);
       return undefined;
     }
     let keys: Keys;
@@ -403,7 +403,7 @@ export class Apps {
       }
       // Not installed: as if it were not there (GLib does the same).
       const tryExec = keys.get('TryExec');
-      if (tryExec && !this.which(unescape(tryExec))) return undefined;
+      if (tryExec && !(await this.which(unescape(tryExec)))) return undefined;
     } else if (!keys.get('URL')) return this.tell(`${file} is left out: a Link with no URL`), undefined;
     return { id, file, keys, type, argv, desktop, app: id };
   }
@@ -507,18 +507,17 @@ export class Apps {
     const launchEnv = { ...ENV, ...this.env(), ...env };
     const name = localized(k, 'Name', locales(launchEnv.LANG))!;
     let argv = expandExec(e.argv, { files, uris, icon: k.has('Icon') ? unescape(k.get('Icon')!) : undefined, name, file: e.file });
-    let path = this.which(argv[0]);
+    let path = await this.which(argv[0]);
     if (!path) throw failure(ENOENT, `${id}: the box has no program ${argv[0]} (its Exec)`);
     if (truth(k.get('Terminal'))) {
-      path = this.which('foot');
+      path = await this.which('foot');
       if (!path) throw failure(ENOENT, `${id} runs in a terminal (Terminal=true), and the box has no foot`);
       argv = ['foot', '--', ...argv];
     }
     const dir = k.has('Path') ? unescape(k.get('Path')!) : HOME;
-    if (!this.files.stat(dir)?.dir) {
-      if (k.has('Path')) throw failure(ENOENT, `${id}: no directory ${dir} (its Path)`);
-    }
-    const cwd = this.files.stat(dir)?.dir ? dir : '/';
+    const isDir = (await this.files.stat(dir))?.dir;
+    if (!isDir && k.has('Path')) throw failure(ENOENT, `${id}: no directory ${dir} (its Path)`);
+    const cwd = isDir ? dir : '/';
     const { pid, exited } = await this.start(path, argv, launchEnv, cwd);
     this.byPid.set(pid, e.app);
     const timer = setTimeout(() => this.pending.delete(pid) && this.events.launches(), LAUNCH_MS);
@@ -554,17 +553,18 @@ export class Apps {
     if (icon.includes('/') || icon === '.' || icon === '..' || icon.length > 255) return null;
     const stem = icon.replace(/\.(png|svg|xpm)$/, '');
     const f = this.files;
-    const has = (p: string): boolean => f.stat(p)?.dir === false;
+    const has = async (p: string): Promise<boolean> => (await f.stat(p))?.dir === false;
     // A PNG of the size; else an SVG (it scales); else the PNG nearest the size, the larger of two as near.
     let best: { path: string; d: number } | null = null;
     let svg: string | null = null;
     for (const t of s.themes) {
-      if (!svg && has(`${t.dir}/${stem}.svg`)) svg = `${t.dir}/${stem}.svg`;
-      if (!t.px || !has(`${t.dir}/${stem}.png`)) continue;
+      if (!svg && (await has(`${t.dir}/${stem}.svg`))) svg = `${t.dir}/${stem}.svg`;
+      if (!t.px || !(await has(`${t.dir}/${stem}.png`))) continue;
       const d = t.px === size ? -1 : Math.abs(t.px - size) * 2 - (t.px > size ? 1 : 0);
       if (!best || d < best.d) best = { path: `${t.dir}/${stem}.png`, d };
     }
-    const found = best?.d === -1 ? best.path : (svg ?? best?.path ?? [`${PIXMAPS}/${stem}.svg`, `${PIXMAPS}/${stem}.png`].find(has));
+    let found = best?.d === -1 ? best.path : (svg ?? best?.path);
+    for (const p of [`${PIXMAPS}/${stem}.svg`, `${PIXMAPS}/${stem}.png`]) if (!found && (await has(p))) found = p;
     return found ? this.image(found) : null;
   }
 
@@ -572,7 +572,7 @@ export class Apps {
   private async image(path: string): Promise<AppIcon | null> {
     const data = await this.read(path, MAX_ICON);
     if (!data) {
-      if ((this.files.stat(path)?.size ?? 0) > MAX_ICON) this.tell(`the icon ${path} is not shown: more than ${MAX_ICON} bytes`);
+      if (((await this.files.stat(path))?.size ?? 0) > MAX_ICON) this.tell(`the icon ${path} is not shown: more than ${MAX_ICON} bytes`);
       return null;
     }
     if (data.byteLength > 24 && PNG.every((b, i) => data[i] === b)) {

@@ -38,11 +38,16 @@ describe("the desktop's Recycle Bin (files/trash.ts), Node", () => {
     host = mkdtempSync(join(tmpdir(), 'h5box-shelltrash-'));
     mkdirSync(join(host, 'open'));
     writeFileSync(join(host, 'open', 'far.txt'), 'far');
+    // Directories of a handle nothing reads before the test of them (each a Restart there first).
+    mkdirSync(join(host, 'late', 'unread', 'deep'), { recursive: true });
+    mkdirSync(join(host, 'late', 'unread2'));
+    writeFileSync(join(host, 'late', 'unread2', 'note.txt'), 'note');
     mkdirSync(join(host, 'data'));
     writeFileSync(join(host, 'data', 'precious.txt'), 'real');
     await box.createDirectory('/root/Desktop', { recursive: true });
     await box.createDirectory('/mnt', { recursive: true });
     await box.mount('/mnt/open', { type: 'directory', handle: fakeDirHandle(join(host, 'open')) }, { writable: 'always', git: false });
+    await box.mount('/mnt/late', { type: 'directory', handle: fakeDirHandle(join(host, 'late')) }, { writable: 'always', git: false });
     // A folder of the home directory with the user's own folder mounted in it.
     await box.createDirectory('/root/work/data', { recursive: true });
     await box.writeFile('/root/work/w.txt', 'w');
@@ -69,6 +74,14 @@ describe("the desktop's Recycle Bin (files/trash.ts), Node", () => {
     await call('close', id);
     await assert.rejects(call('openFiles', `${T}/nothing`), (err: Error) => /^ENOENT/.test(err.message));
     assert.equal(await box.exists(T), false, 'not made for it');
+  });
+
+  it("a window on a directory of a handle not read yet, and a notepad on a file there, open: the storage asked, not taken for nothing", async () => {
+    const id = (await call('openFiles', '/mnt/late/unread/deep')) as number;
+    const notepad = (await call('openNotepad', '/mnt/late/unread2/note.txt')) as number;
+    const windows = await box.display.windows();
+    assert.deepEqual([id, notepad].map((n) => (windows.find((w) => w.id === n) as { path?: string } | undefined)?.path), ['/mnt/late/unread/deep', '/mnt/late/unread2/note.txt']);
+    for (const n of [id, notepad]) await call('close', n);
   });
 
   it('removes nothing where something is mounted on it or in it (EBUSY, saying where); a rename `whole` neither; a rename `expect` only of that thing', async () => {
