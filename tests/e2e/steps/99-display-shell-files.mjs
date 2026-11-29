@@ -582,6 +582,12 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
 
   /** The file window's own commands: its bars, its menus, its keys; what it previews; a file opened by its type. */
   const commands = async (p, frame, label) => {
+    // How many icons the desktop had when the file windows' script was asked for (loaded once it is drawn, docs/desktop.md 数字).
+    let drawn = null;
+    await p.context().route(/\/desktop\.files\.js(\?[^/]*)?$/, async (route) => {
+      drawn ??= ((x) => x?.desk.length ?? 0)(await state(p, frame).catch(() => null));
+      await route.continue().catch(() => {});
+    });
     // On the desktop from the start: a picture larger than the screen, one too large to decode (by what its file says:
     // 9000 by 9000; the file is its header alone), and a file named as a text that is none.
     await start(p, frame, {}, async (box) => {
@@ -620,7 +626,8 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     // that is none is said so, neither opened nor downloaded unasked.
     const icon = (x, name) => x.desk.find((i) => i.name === name);
     let s = await shows(p, frame, 'the files on the desktop', (x) => ['wide.png', 'huge.png', 'elf.txt', 'link.png'].every((n) => icon(x, n)));
-    assert.ok(!s.scripts.includes('desktop.files.js'), `no file window yet: ${s.scripts}`);
+    await until(p, "the file windows' script asked for", async () => drawn !== null);
+    assert.equal(drawn, s.desk.length, 'not before the desktop was drawn');
     await dbl(p, icon(s, 'wide.png'));
     s = await shows(p, frame, 'the picture, from the desktop', (x) => x.preview?.canvas);
     assert.deepEqual([s.preview.name, s.preview.note, s.preview.fits, s.windows.length], ['wide.png', '3000 × 2000', true, 0], JSON.stringify(s.preview));
@@ -1342,8 +1349,8 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     let letGo = null;
     await p.context().route(/\/desktop\.files\.js(\?[^/]*)?$/, async (route) => {
       const n = asked.push(route.request().url());
-      if (n <= 2) return route.abort('failed');
-      if (n === 3) await new Promise((r) => (letGo = r));
+      if (n <= 3) return route.abort('failed');
+      if (n === 4) await new Promise((r) => (letGo = r));
       return route.continue();
     });
     p.on('requestfailed', (r) => /\/desktop\.files\.js/.test(r.url()) && failed++);
@@ -1356,25 +1363,30 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     let s = await shows(p, frame, 'the desktop', (x) => icon(x, 'z.txt'));
     const normal = s.deskCursor;
     assert.notEqual(normal, 'progress');
-    // 1. Chosen: the script asked for ahead; that it failed is not said, nor does the pointer wait for it.
-    await click(p, icon(s, 'x.txt'));
+    // 1. Asked for ahead once the desktop is drawn; that it failed is not said, nor does the pointer wait for it.
     await until(p, 'the first request failed', async () => failed === 1);
     await settled();
     s = await state(p, frame);
+    assert.deepEqual([s.toast, s.deskCursor, asked.length], [null, normal, 1]);
+    // Chosen: asked for again ahead (the browser keeps the address that failed as failed), failed again, not said either.
+    await click(p, icon(s, 'x.txt'));
+    await until(p, 'the second request failed', async () => failed === 2);
+    await settled();
+    s = await state(p, frame);
     assert.deepEqual([s.toast, s.deskCursor], [null, normal]);
-    // 2. Delete: asked for again (the browser keeps the address that failed as failed), failed again: said so, nothing gone.
+    // 2. Delete: asked for again, failed again: said so, nothing gone.
     await press(p, 'Delete');
     s = await shows(p, frame, 'said that it was not loaded', (x) => x.toast);
-    assert.deepEqual([s.toast, asked.length, s.deskCursor, await exists(p, '/root/Desktop/x.txt')], ['The file operations could not be loaded. Try again.', 2, normal, true]);
-    // 3. Delete again: asked for a third time, late; the pointer says that it waits. Meanwhile x.txt is replaced by another.
+    assert.deepEqual([s.toast, asked.length, s.deskCursor, await exists(p, '/root/Desktop/x.txt')], ['The file operations could not be loaded. Try again.', 3, normal, true]);
+    // 3. Delete again: asked for a fourth time, late; the pointer says that it waits. Meanwhile x.txt is replaced by another.
     await press(p, 'Delete');
-    await until(p, 'the third request', async () => letGo);
+    await until(p, 'the fourth request', async () => letGo);
     s = await shows(p, frame, 'the pointer waits', (x) => x.deskCursor === 'progress');
     await p.evaluate(() => window.box.exec('mv /root/Desktop/x.txt /root/x-old.txt && echo -n other > /root/Desktop/x.txt'));
     letGo();
     s = await shows(p, frame, 'not put into the trash: said why', (x) => x.tasks.some((t) => t.failed && !t.hidden));
     assert.match(s.tasks.find((t) => t.failed).text, /^Could not move to the Recycle BinIt was replaced by another item after it was listed: it was left alone\. \(ESTALE: /);
-    assert.deepEqual([s.deskCursor, await read(p, '/root/Desktop/x.txt'), asked.length], [normal, 'other', 3]);
+    assert.deepEqual([s.deskCursor, await read(p, '/root/Desktop/x.txt'), asked.length], [normal, 'other', 4]);
     // 4. Into the trash (a step), then a question: Ctrl+Z while it is open undoes nothing, nor once it is answered.
     s = await shows(p, frame, 'y.txt', (x) => icon(x, 'y.txt'));
     await click(p, icon(s, 'y.txt'));

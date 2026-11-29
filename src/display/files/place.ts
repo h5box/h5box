@@ -7,7 +7,9 @@ import { codeOf, dirOf, type Files } from './client.ts';
 import type { Item } from './model.ts';
 import { extOf } from './open.ts';
 import { keyOf, SPOTS, type Spots } from './spots.ts';
+import type { MenuItem } from './shell.ts';
 import type { Grid } from './view.ts';
+import { windowWords } from './words.ts';
 
 /** What the desktop shows: its items, their keys and cells (down the columns), the grid's size. */
 export interface Shown {
@@ -24,6 +26,12 @@ export const BY = {
   size: (i: Item) => (i.dir ? 0 : (i.entry?.size ?? 0)),
   time: (i: Item) => i.entry?.mtimeMs ?? 0,
   type: (i: Item) => (i.dir ? '' : i.app ? 'desktop' : extOf(i.name)),
+};
+
+/** The desktop's menu 排序方式: each way `run` with what it orders by. */
+export const menu = (lang: string, run: (by: (typeof BY)[keyof typeof BY]) => void): MenuItem[] => {
+  const w = windowWords(lang);
+  return [{ label: w.sortBy, items: (['name', 'time', 'type', 'size'] as const).map((k) => ({ label: w[k], run: () => run(BY[k]) })) }];
 };
 
 /**

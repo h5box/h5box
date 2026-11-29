@@ -726,7 +726,8 @@ describe("the desktop's files: what each of its two scripts holds (scripts/build
     for (const n of ['engine', 'cards', 'window', 'props', 'trashinfo', 'picker', 'drag', 'place']) assert.ok(!(`src/display/files/${n}.ts` in inputs), n);
     // Nor the cards' own styles (a card, the toast is, stays), nor what is read out of the box to download or put into it from outside (the engine's).
     assert.ok(code.includes('.f-task strong') && !code.includes('.f-task progress') && !code.includes('toast limit') && !code.includes('.f-task .x') && !code.includes('createObjectURL') && !('src/display/page-drop.ts' in inputs), JSON.stringify(inputs));
-    for (const word of [opWords('en').deleteNote, opWords('en').copying, opWords('en').trash.emptyFailed, pickerWords('en').replace, pickerWords('zh').readOnly]) assert.ok(!code.includes(word), word);
+    // Nor the desktop's 排序方式 (its menu comes with what orders the icons).
+    for (const word of [opWords('en').deleteNote, opWords('en').copying, opWords('en').trash.emptyFailed, pickerWords('en').replace, pickerWords('zh').readOnly, 'Sort by', 'Date modified']) assert.ok(!code.includes(word), word);
     const { gzipSync } = await import('node:zlib');
     const gz = gzipSync(bytes, { level: 9 }).byteLength;
     assert.ok(gz <= DESKTOP_GZ, `desktop.js: ${gz} bytes gzipped, over ${DESKTOP_GZ}: ${JSON.stringify(inputs)}`);

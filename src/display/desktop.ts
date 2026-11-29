@@ -320,14 +320,18 @@ export function createDesktop(h: DesktopHost): Desktop {
   /** Something was put or renamed: the file is to say so; what it was last given. */
   let dirty = false;
   const last = {};
-  /** The module that moves, orders and writes them (desktop.files.js); the desktop drawn again after. */
+  /** The module that moves, orders and writes them (desktop.files.js), once the desktop has had it; the desktop drawn again after. */
+  let mod: typeof import('./files/window.ts') | undefined;
+  const load = (): Promise<typeof import('./files/window.ts')> => fs.windows().then((m) => (mod = m));
+  // Loaded once the desktop is drawn and the page idle (where it cannot be, it is said when it is wanted).
+  const [idle, unidle] = 'requestIdleCallback' in globalThis ? [requestIdleCallback, cancelIdleCallback] : [setTimeout, clearTimeout];
+  let preload = 0;
   const place = (f: (m: typeof import('./files/place.ts'), spots: Spots) => void): void =>
-    void fs.windows().then((m) => {
+    void load().then((m) => {
       f(m.place, (spots ??= new Map()));
       dirty = true;
       drawDesk();
     }, fs.fail);
-  const sort = fs.words.sort;
   const deskView = fs.createView(
     {
       desktop: true,
@@ -345,17 +349,19 @@ export function createDesktop(h: DesktopHost): Desktop {
         if (s.size && listing?.state === 'ready' && (dirty || keys.some((k, i) => ((c) => !c || (c[0] < cols && c[1] < rows && c[0] * rows + c[1] !== cells[i]))(s.get(k))))) {
           dirty = false;
           const now = shown;
-          void fs.windows().then((m) => m.place.keep(s, now, fs.files, last), fs.fail);
+          void load().then((m) => m.place.keep(s, now, fs.files, last), fs.fail);
         }
         return cells;
       },
       put: (items, held, x, y, grid) => place((m, s) => m.put(s, shown, items, held, x, y, grid)),
-      menu: () => [{ label: sort.sortBy, items: (['name', 'time', 'type', 'size'] as const).map((k) => ({ label: sort[k], run: () => place((m, s) => m.arrange(s, shown, fs.sort(shown.items, false, m.BY[k]))) })) }],
+      // 排序方式 comes with that module (none until the desktop has it).
+      menu: () => (mod ? mod.place.menu(lang, (by) => place((m, s) => m.arrange(s, shown, fs.sort(shown.items, false, by)))) : (load().catch(() => {}), [])),
     },
     desk,
   );
   const drawDesk = (): void => {
     if (!spots) return;
+    if (!preload && listing?.state === 'ready') preload = idle(() => load().catch(() => {})) as number;
     const listed = listing?.state === 'ready' ? fs.items(listing) : [];
     // A file of ~/Desktop by another name, the same thing (renamed: here, in a file window, by a program): its cell goes with it.
     const now = new Map(listed.map((i) => [`${i.entry!.dev}:${i.entry!.ino}`, keyOf(i)]));
@@ -810,6 +816,7 @@ export function createDesktop(h: DesktopHost): Desktop {
       shell.decorate = null;
       panel.removeEventListener('contextmenu', onPanelMenu);
       for (const n of notices.values()) clearTimeout(n);
+      unidle(preload);
       offDesk();
       offPlaces();
       for (const w of wins.values()) w.remove();

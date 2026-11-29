@@ -54,6 +54,8 @@ function look() {
     desk: [...desk.querySelectorAll('.icon')].map((b) => ({ name: b.querySelector('span').textContent, selected: b.classList.contains('selected'), current: b.getAttribute('aria-current') === 'true', at: [Math.round(b.getBoundingClientRect().left), Math.round(b.getBoundingClientRect().top)], ...middle(b) })),
     drop: desk.classList.contains('drop'),
     ghost: root.querySelector('.f-ghost') ? [...root.querySelectorAll('.f-ghost > b, .f-ghost > span')].map((e) => e.textContent).join('') : null,
+    // The file windows' script (desktop.files.js) is there: its styles are on the screen (shell.ts, as it comes).
+    files: root.adoptedStyleSheets.some((sh) => [...sh.cssRules].some((r) => r.selectorText === '.fwin')),
     menu: [...root.querySelectorAll('.f-menu:not(.start)')].map((m) => [...m.querySelectorAll('button')].map((b) => ({ text: b.querySelector('span').textContent, ...middle(b) }))),
     rename: root.querySelector('.desk .fv-rename')?.value ?? null,
     active: root.activeElement ? `${root.activeElement.localName}.${root.activeElement.className}` : null,
@@ -267,7 +269,9 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await shows(p, frame, 'where they were', (x) => JSON.stringify(where(x)) === JSON.stringify(all));
     if (lang === 'zh') await shot(p, 'zh-again');
 
-    // 11. 排序方式: by name, down the first column again, the system icons first; the file says so.
+    // 11. 排序方式 (it comes with the file windows' script, loaded once the desktop is drawn): by name, down the first
+    // column again, the system icons first; the file says so.
+    await shows(p, frame, "the file windows' script", (x) => x.files);
     await click(p, middleOf(10, 5), { button: 'right' });
     s = await shows(p, frame, "the desktop's menu", (x) => x.menu.length === 1);
     assert.deepEqual(s.menu[0].map((m) => m.text).slice(1, 3), [t.sortBy, t.refresh]);
@@ -303,6 +307,26 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
   };
 
   try {
+    await step('desktop icons where put (page): the drag\'s script is loaded once the desktop is drawn and idle: the first drag at once', async () => {
+      const p = await open();
+      let drawn = null;
+      await p.context().route(/\/desktop\.files\.js(\?[^/]*)?$/, async (route) => {
+        drawn ??= ((s) => s?.desk.length ?? 0)(await state(p, false).catch(() => null));
+        await route.continue().catch(() => {});
+      });
+      await start(p, false);
+      let s = await shows(p, false, 'the desktop', (x) => x.desk.length === 6);
+      // Nothing pressed, nothing chosen: asked for all the same, not before the desktop was drawn.
+      s = await shows(p, false, 'the script there, unasked', (x) => x.files);
+      assert.equal(drawn, 6, 'asked for once the desktop was drawn');
+      const from = icon(s, 'note.txt');
+      await p.mouse.move(from.x, from.y);
+      await p.mouse.down();
+      await p.mouse.move(from.x + 10, from.y + 8, { steps: 2 });
+      assert.notEqual((await state(p, false)).ghost, null, 'dragged at once');
+      await p.mouse.up();
+    });
+
     for (const frame of [false, true]) {
       const label = frame ? 'frame' : 'page';
       await step(`desktop icons where put (${label}): dragged, together, onto a taken cell, kept, renamed, undone, new, a smaller desktop, attached again, sorted, the arrows`, async () => placed(await open(), frame, label));
