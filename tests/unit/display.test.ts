@@ -5759,6 +5759,29 @@ describe('display: tiled to half the work area, maximized by the top, dragged of
     }
   });
 
+  it('its client makes it too wide for a half during the move: let go at the edge, not tiled, the preview gone', async () => {
+    const { host, display, p, c, ids } = await setup(3);
+    try {
+      const w = await c.window(host, ids, 100, 80, solid(100, 80, RED));
+      const a = info(display);
+      drag(display, [[a.x + 20, a.y - 10], [100, 100], [2, 100]], false);
+      await synced(p, display);
+      assert.deepEqual(layout(p)!.snap, LEFT_HALF);
+      c.request(w.top, 'set_min_size', [202, 1]);
+      c.request(w.surface, 'commit');
+      await tick();
+      c.events();
+      display.input([{ type: 'button', pressed: false }]);
+      await tick();
+      await synced(p, display);
+      assert.deepEqual([info(display).state, layout(p)!.snap], ['normal', undefined]);
+      assert.ok(!configures(c.events(), w.top, w.xdg).some((x) => x.states.includes(STATE.tiledLeft)), 'not asked to tile');
+    } finally {
+      p.close();
+      display.detach();
+    }
+  });
+
   it("the window goes while it is moved (destroyed, its client gone; dragged off and not drawn yet): the preview goes, the move ends, the pointer is the other client's again", async () => {
     for (const how of ['destroy', 'disconnect', 'torn']) {
       const { host, display, p, c, ids } = await setup();

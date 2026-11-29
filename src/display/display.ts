@@ -2644,8 +2644,11 @@ export class Display implements ClientHost {
     const t = isPage(m.w) ? null : m.w.top;
     const z = m.zone;
     if (z) {
-      if (drop && t) t.placeAt = { serial: this.ask(t, z === 'maximized', false, tiling(z)), x: m.x, y: m.y };
-      else if (drop) this.pageState(Object.assign(m.w, { x: m.x, y: m.y }) as PageWindow, z);
+      // Judged again as it is let go: its client may have changed its bounds meanwhile.
+      if (drop && this.snapsOf(m.w) > +(z !== 'maximized')) {
+        if (t) t.placeAt = { serial: this.ask(t, z === 'maximized', false, tiling(z)), x: m.x, y: m.y };
+        else this.pageState(Object.assign(m.w, { x: m.x, y: m.y }) as PageWindow, z);
+      }
       this.refresh();
     } else if (t?.resizing) {
       t.resizing = false;
