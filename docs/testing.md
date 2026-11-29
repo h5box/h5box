@@ -56,7 +56,8 @@ npm run regress:docker -- full               # 有 Docker 的机器：备好树�
   `node tests/e2e/display-bench.mjs`（显示、外壳、foot、弹窗、LVGL、GL、WebGPU、wgpu-rs、egui 帧率与体积）、
   `node tests/e2e/net-bench.mjs`（HTTP/2 20 请求与 32 MiB 下载、WebCodecs VP9 帧率/延迟、FFmpeg 软硬编解码对比）、
   `node tests/e2e/misc-bench.mjs`（frame 开销、宿主命令 50 次循环、localdir 300 文件 git 与 npm ci 对比、Git 1000 文件 50 提交），
-  以及原有的 `*-bench.mjs`（`image`、`integrity`、`agent`、`snapshot`、`volume`、`procstart`、`nodejs`、`node-http2`、`ffmpeg`）。
+  以及原有的 `*-bench.mjs`（`image`、`integrity`、`agent`、`snapshot`、`volume`、`procstart`、`nodejs`、`node-http2`、`ffmpeg`、
+  `lease`：开、关只读文件的租约各起一个 box 交替跑 `filescan`，`docs/compat.md`）。
 
 ### 和工作站一样
 
