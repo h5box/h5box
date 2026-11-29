@@ -1352,7 +1352,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     const fid = await call(p, 'openFiles', '/root/docs');
     await call(p, 'update', fid, { x: 300, y: 40, width: 780, height: 500 });
     const icon = (x) => x.desk.find((i) => i.name === 'Recycle Bin');
-    let s = await shows(p, frame, 'the window and the icon', (x) => x.windows[0]?.rows.length === 5 && icon(x));
+    let s = await shows(p, frame, 'the window where it was put, and the icon', (x) => x.windows[0]?.rows.length === 5 && x.windows[0].rect.join() === '300,40,780,500' && icon(x));
     const empty = icon(s).icon;
     assert.deepEqual(s.desk.slice(0, 2).map((i) => i.name), ['This PC', 'Recycle Bin'], 'the system icons first');
     assert.equal(await exists(p, T), false, 'not made to show its icon');
@@ -1423,7 +1423,9 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await dbl(p, icon(s));
     const bid = (await until(p, 'a window on the trash', async () => (await windows(p)).find((w) => w.kind === 'files' && w.path === `${T}/files`))).id;
     await call(p, 'update', bid, { x: 200, y: 120, width: 820, height: 420 });
-    s = await shows(p, frame, 'the trash shown', (x) => x.windows.some((w) => w.rows.length === 3 && w.crumbs.length === 1));
+    // Where it was put before its rows are pressed, and its taskbar button named: each comes in a layout of the screen's
+    // own (after update() answered; after the window told the display its title), not with its rows.
+    s = await shows(p, frame, 'the trash shown where it was put, its button named', (x) => x.windows.some((w) => w.rows.length === 3 && w.crumbs.length === 1 && w.rect.join() === '200,120,820,420') && x.panel.some((t) => t.text === 'Recycle Bin'));
     let b = s.windows.findIndex((w) => w.crumbs.length === 1);
     const bw = () => b;
     assert.equal((await windows(p)).find((w) => w.id === bid).title, 'Recycle Bin');
