@@ -1126,9 +1126,11 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     // A folder does not go into itself; what is where it would go has nowhere to go.
     s = await dragTo(icon(s, 'folder'), { x: icon(s, 'folder').x + 4, y: icon(s, 'folder').y + 30 }, '');
     await letGo();
-    s = await dragTo(icon(s, 'folder'), DESK, '');
+    // Onto the desktop's blank, where it is: put there (docs/desktop.md 桌面图标的位置), away from where the others are dropped.
+    s = await dragTo(icon(s, 'folder'), { x: 250, y: 300 }, '');
     await letGo();
     assert.ok(await exists(p, '/root/Desktop/folder'));
+    s = await shows(p, frame, 'the folder where it was let go', (x) => Math.abs(icon(x, 'folder').x - 245) < 50 && Math.abs(icon(x, 'folder').y - 300) < 50);
 
     // 6. From another file system a drag copies (said so); into storage that is read-only nothing goes, and the card says why.
     await click(p, s.windows[0].side.find((b) => b.name === 'usb'));
@@ -1192,7 +1194,8 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     // 7. Both show the files as they are now: what a program in the box makes, writes and removes comes and goes by itself.
     await click(p, s.windows[0].side.find((b) => b.name === 'Desktop'));
     s = await shows(p, frame, 'the window on ~/Desktop again', (x) => x.windows[0].crumbs.at(-1).text === 'Desktop' && row(x, 'memo.txt'));
-    assert.deepEqual(rowsOf(s), s.desk.filter((i) => !['usb', 'Recycle Bin', 'This PC'].includes(i.name)).map((i) => i.name), 'the same items, in the same order');
+    // (The desktop's in the order of where they are: one was put elsewhere on it, above.)
+    assert.deepEqual(rowsOf(s).sort(), s.desk.filter((i) => !['usb', 'Recycle Bin', 'This PC'].includes(i.name)).map((i) => i.name).sort(), 'the same items');
     await p.evaluate(() => window.box.exec('mkdir -p /root/Desktop/made /root/Desktop/up/mid/low && touch /root/Desktop/made.log'));
     s = await shows(p, frame, 'what a program made, in both', (x) => icon(x, 'made') && icon(x, 'made.log') && row(x, 'made') && row(x, 'made.log') && row(x, 'up'), 5000);
     assert.equal(row(s, 'made.log').cells[2], '0 B');
