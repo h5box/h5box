@@ -5450,7 +5450,7 @@ describe('display: tiled to half the work area, maximized by the top, dragged of
       const goes = async (x: number, y: number, want: unknown) => {
         display.input([{ type: 'pointer', x, y }]);
         await synced(p, display);
-        assert.deepEqual(layout(p)!.snap, want, `at ${x}, ${y}`);
+        await until(() => JSON.stringify(layout(p)!.snap) === JSON.stringify(want), `at ${x}, ${y}: ${JSON.stringify(want)}`);
       };
       await synced(p, display);
       assert.ok(!('snap' in layout(p)!), 'no snap: not a byte of it');
@@ -5472,6 +5472,14 @@ describe('display: tiled to half the work area, maximized by the top, dragged of
       display.input([{ type: 'button', pressed: false }]);
       assert.equal(info(display).state, 'normal');
       assert.ok(!('snap' in info(display)), 'not in windows()');
+      // Held by its right end, the window kept on the output (32 of it) does not move as the pointer leaves the edge: the preview goes all the same.
+      const a = info(display);
+      drag(display, [[a.x + 95, a.y - 10], [2, 100]], false);
+      await goes(2, 100, LEFT_HALF);
+      const x = info(display).x;
+      await goes(9, 100, undefined);
+      assert.equal(info(display).x, x);
+      display.input([{ type: 'button', pressed: false }]);
     } finally {
       p.close();
       display.detach();
