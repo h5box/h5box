@@ -395,6 +395,24 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
       await p.mouse.up();
     });
 
+    await step('desktop icons where put (page): detached, the desktop waits no more for the file (its second at most)', async () => {
+      const p = await open();
+      // The timers of a second set from here on that neither ran nor were cleared.
+      await p.evaluate(() => {
+        const [set, clear] = [window.setTimeout, window.clearTimeout];
+        const waiting = (window.waiting = new Set());
+        window.setTimeout = (f, ms, ...rest) => {
+          const id = set((...a) => (waiting.delete(id), f(...a)), ms, ...rest);
+          if (ms === 1000) waiting.add(id);
+          return id;
+        };
+        window.clearTimeout = (id) => (waiting.delete(id), clear(id));
+      });
+      await start(p, false);
+      await shows(p, false, 'the desktop', (x) => x.desk.length === 6);
+      assert.deepEqual(await p.evaluate(async () => [window.waiting.size, await window.box.display.detach(), window.waiting.size]), [1, undefined, 0]);
+    });
+
     for (const frame of [false, true]) {
       const label = frame ? 'frame' : 'page';
       await step(`desktop icons where put (${label}): dragged, together, onto a taken cell, kept, renamed, undone, new, a smaller desktop, attached again, sorted, the arrows`, async () => placed(await open(), frame, label));

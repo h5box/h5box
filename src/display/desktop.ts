@@ -326,6 +326,8 @@ export function createDesktop(h: DesktopHost): Desktop {
   // Loaded once the desktop is drawn and the page idle (where it cannot be, it is said when it is wanted).
   const [idle, unidle] = 'requestIdleCallback' in globalThis ? [requestIdleCallback, cancelIdleCallback] : [setTimeout, clearTimeout];
   let preload = 0;
+  /** The second the desktop waits at most for the file, until it comes. */
+  let unread: ReturnType<typeof setTimeout> | undefined;
   const place = (f: (m: typeof import('./files/place.ts'), spots: Spots) => void): void =>
     void load().then((m) => {
       f(m.place, (spots ??= new Map()));
@@ -756,7 +758,7 @@ export function createDesktop(h: DesktopHost): Desktop {
         drawDesk();
       };
       void fs.files.load(SPOTS, SPOTS_MAX).then((f) => got(spotsOf(f.data)), () => got(new Map()));
-      setTimeout(() => got(new Map()), 1000);
+      unread = setTimeout(() => got(new Map()), 1000);
       offDesk = fs.dirs.watch(DESKTOP_DIR, (l) => {
         listing = l;
         drawDesk();
@@ -817,6 +819,7 @@ export function createDesktop(h: DesktopHost): Desktop {
       panel.removeEventListener('contextmenu', onPanelMenu);
       for (const n of notices.values()) clearTimeout(n);
       unidle(preload);
+      clearTimeout(unread);
       offDesk();
       offPlaces();
       for (const w of wins.values()) w.remove();
