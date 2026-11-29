@@ -50,6 +50,10 @@ export interface Runtime {
   readonly execPath: string;
   /** In a worker thread, what it started with (bindings/worker.ts); null in the main thread. */
   readonly thread: ThreadStart | null;
+  /** Promotes this thread's process.env to a SharedArrayBuffer-backed table for worker_threads.SHARE_ENV. */
+  shareEnv(): SharedArrayBuffer;
+  /** Unmanaged fds opened by fs.open() in a worker thread when trackUnmanagedFds is enabled; null otherwise. */
+  readonly unmanagedFds: Set<number> | null;
   /** Ends with `code`: the whole program from the main thread, only the thread from a worker thread. */
   exit(code: number): void;
   /** Calls into JavaScript from the loop and reports what is thrown (Node's MakeCallback). */

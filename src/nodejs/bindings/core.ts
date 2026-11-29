@@ -1008,13 +1008,16 @@ export function createProcessMethodsBinding(rt: Runtime, argv: string[], execArg
     },
     memoryUsage(out: Float64Array) {
       const heap = host.heap();
-      out[0] = heap?.total ?? 0;
+      out[0] = heap?.rss ?? heap?.total ?? 0;
       out[1] = heap?.total ?? 0;
       out[2] = heap?.used ?? 0;
       out[3] = 0;
       out[4] = 0;
     },
-    rss: () => 0,
+    rss: () => {
+      const heap = host.heap();
+      return heap?.rss ?? heap?.total ?? 0;
+    },
     constrainedMemory: () => 0,
     availableMemory: () => {
       const info = sys.call(K.sysinfo) as { freeram?: number } | number;
@@ -1024,7 +1027,13 @@ export function createProcessMethodsBinding(rt: Runtime, argv: string[], execArg
       sys.call(K.write, 2, utf8Encode(`${message}\n`));
     },
     reallyExit(code: number) {
-      rt.exit(code | 0);
+      const exitCode = code | 0;
+      if (rt.options['--trace-exit']) {
+        const err = new Error(`Exited the environment with code ${exitCode}`);
+        const stack = String(err.stack ?? '').replace(/^Error:/, `(node:${rt.ctx.pid}) WARNING:`);
+        sys.call(K.write, 2, utf8Encode(`${stack}\n`));
+      }
+      rt.exit(exitCode);
     },
     _kill: (pid: number, sig: number) => {
       const r = sys.n(K.kill, pid, sig);

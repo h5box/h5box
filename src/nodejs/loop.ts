@@ -468,7 +468,7 @@ export class Loop {
   private sampleEld(turnStartMs: number): void {
     if (this.eldMonitors.size === 0) return;
     const nowMs = this.host.now();
-    for (const m of this.eldMonitors) {
+    this.eldMonitors.forEach((m) => {
       if (m.samplePerIteration) {
         m.record(Math.max(1, Math.round((nowMs - turnStartMs) * 1e6)));
         m.lastMs = nowMs;
@@ -477,12 +477,14 @@ export class Loop {
         m.record(Math.max(1, Math.round(delayMs * 1e6)));
         m.lastMs = nowMs;
       }
-    }
+    });
   }
 
   /** The thread ends: its descriptors (those watched, its epoll's) go with it, as a worker's handles do in Node. */
   close(): void {
-    for (const fd of this.watches.keys()) if (fd > 2) this.sys.call(K.close, fd);
+    this.watches.forEach((_w, fd) => {
+      if (fd > 2) this.sys.call(K.close, fd);
+    });
     this.sys.call(K.close, this.epfd);
   }
 

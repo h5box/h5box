@@ -586,5 +586,169 @@ describe('Node.js runtime: worker_threads', { skip }, () => {
     assert.equal(r.code, 0, r.stderr || r.stdout);
     assert.equal(r.stdout, 'ok\n');
   });
+
+  it('SHARE_ENV, execArgv/NODE_OPTIONS validation, trackUnmanagedFds, hasRef/async_hooks, TLA, rss, and prototype safety', async () => {
+    const code = `
+      const assert = require('node:assert');
+      const async_hooks = require('node:async_hooks');
+      const fs = require('node:fs');
+      const { execFileSync, spawnSync } = require('node:child_process');
+      const { Worker, SHARE_ENV, MessageChannel } = require('node:worker_threads');
+
+      (async () => {
+        // 1. SHARE_ENV live two-way sync (set & delete).
+        process.env.H5_SHARED_KEY = 'from-main';
+        const wEnv = new Worker(\`
+          const assert = require('node:assert');
+          const { parentPort } = require('node:worker_threads');
+          assert.strictEqual(process.env.H5_SHARED_KEY, 'from-main');
+          process.env.H5_SHARED_CHILD = 'from-worker';
+          delete process.env.H5_SHARED_KEY;
+          parentPort.postMessage('synced');
+        \`, { eval: true, env: SHARE_ENV });
+        await new Promise((resolve, reject) => {
+          wEnv.once('message', (m) => { assert.strictEqual(m, 'synced'); });
+          wEnv.once('error', reject);
+          wEnv.once('exit', (c) => { assert.strictEqual(c, 0); resolve(); });
+        });
+        assert.strictEqual(process.env.H5_SHARED_CHILD, 'from-worker');
+        assert.strictEqual(process.env.H5_SHARED_KEY, undefined);
+        delete process.env.H5_SHARED_CHILD;
+
+        // 2. Worker execArgv & NODE_OPTIONS validation + --trace-exit.
+        for (const bad of [['--unknown-h5-flag'], ['--title=nope'], ['--expose-gc'], ['--redirect-warnings']]) {
+          assert.throws(() => new Worker('', { eval: true, execArgv: bad }), { code: 'ERR_WORKER_INVALID_EXEC_ARGV' });
+        }
+        assert.throws(
+          () => new Worker('', { eval: true, env: { ...process.env, NODE_OPTIONS: '--unknown-h5-flag' } }),
+          { code: 'ERR_WORKER_INVALID_EXEC_ARGV' },
+        );
+        // Per-process flag in NODE_OPTIONS is allowed, and --trace-exit logs stack trace on process stderr.
+        const traceRes = spawnSync(process.execPath, [
+          '-e',
+          \`const { Worker } = require('node:worker_threads');
+           new Worker('process.exit(0);', { eval: true, env: { ...process.env, NODE_OPTIONS: '--title=ok --trace-exit' } });\`,
+        ], { encoding: 'utf8' });
+        assert.strictEqual(traceRes.status, 0, traceRes.stderr);
+        assert.match(traceRes.stderr, /Exited the environment with code 0/);
+
+        // 3. trackUnmanagedFds closes leaked fds by default and leaves them open when false.
+        fs.writeFileSync('/tmp/unmanaged-fd.txt', 'hello');
+        const wTracked = new Worker(\`
+          const fs = require('node:fs');
+          const { parentPort } = require('node:worker_threads');
+          const fd = fs.openSync('/tmp/unmanaged-fd.txt', 'r');
+          parentPort.postMessage(fd);
+        \`, { eval: true });
+        let leakedFd = -1;
+        await new Promise((resolve, reject) => {
+          wTracked.once('message', (fd) => { leakedFd = fd; });
+          wTracked.once('error', reject);
+          wTracked.once('exit', (c) => { assert.strictEqual(c, 0); resolve(); });
+        });
+        assert.ok(leakedFd >= 3);
+        assert.throws(() => fs.fstatSync(leakedFd), { code: 'EBADF' });
+
+        const wUntracked = new Worker(\`
+          const fs = require('node:fs');
+          const { parentPort } = require('node:worker_threads');
+          const fd = fs.openSync('/tmp/unmanaged-fd.txt', 'r');
+          parentPort.postMessage(fd);
+        \`, { eval: true, trackUnmanagedFds: false });
+        let keptFd = -1;
+        await new Promise((resolve, reject) => {
+          wUntracked.once('message', (fd) => { keptFd = fd; });
+          wUntracked.once('error', reject);
+          wUntracked.once('exit', (c) => { assert.strictEqual(c, 0); resolve(); });
+        });
+        assert.ok(keptFd >= 3);
+        assert.ok(fs.fstatSync(keptFd).size === 5);
+        fs.closeSync(keptFd);
+
+        // 4. WORKER async_hooks init/destroy + handle.hasRef() across exit + MessagePort.hasRef().
+        const events = [];
+        const hook = async_hooks.createHook({
+          init(id, type) { if (type === 'WORKER') events.push(['init', id]); },
+          destroy(id) { events.push(['destroy', id]); },
+        }).enable();
+        const wRef = new Worker('setTimeout(() => {}, 20);', { eval: true });
+        const sym = Object.getOwnPropertySymbols(wRef).find((s) => s.description === 'kHandle');
+        const handle = wRef[sym];
+        assert.strictEqual(handle.hasRef(), true);
+        let hasRefInExit;
+        await new Promise((resolve, reject) => {
+          wRef.once('error', reject);
+          wRef.once('exit', (c) => {
+            assert.strictEqual(c, 0);
+            hasRefInExit = handle.hasRef();
+            resolve();
+          });
+        });
+        await new Promise((r) => setTimeout(r, 10));
+        hook.disable();
+        assert.strictEqual(hasRefInExit, true);
+        assert.strictEqual(handle.hasRef(), undefined);
+        const workerInit = events.find((e) => e[0] === 'init');
+        assert.ok(workerInit, 'expected WORKER async_hooks init');
+        assert.ok(events.some((e) => e[0] === 'destroy' && e[1] === workerInit[1]), 'expected WORKER destroy');
+
+        const { port1, port2 } = new MessageChannel();
+        assert.strictEqual(port1.hasRef(), false);
+        port1.ref();
+        assert.strictEqual(port1.hasRef(), true);
+        port1.unref();
+        assert.strictEqual(port1.hasRef(), false);
+        port1.close();
+        port2.close();
+
+        // 5. Unsettled top-level await in data: URL worker exits with code 13;
+        //    --abort-on-uncaught-exception in main does not abort when a worker throws.
+        const wTla = new Worker(new URL('data:text/javascript,await new Promise(() => {});'));
+        const tlaCode = await new Promise((resolve, reject) => {
+          wTla.once('error', reject);
+          wTla.once('exit', resolve);
+        });
+        assert.strictEqual(tlaCode, 13);
+
+        const outAbort = execFileSync(process.execPath, [
+          '--abort-on-uncaught-exception',
+          '-e',
+          \`const { Worker } = require('node:worker_threads');
+           const w = new Worker('throw new Error("worker-boom");', { eval: true });
+           w.on('error', (e) => console.log('caught:' + e.message));\`,
+        ], { encoding: 'utf8' });
+        assert.strictEqual(outAbort.trim(), 'caught:worker-boom');
+
+        // 6. process.memoryUsage().rss and process.memoryUsage.rss() report non-zero rss.
+        assert.ok(process.memoryUsage().rss > 0);
+        assert.ok(process.memoryUsage.rss() > 0);
+
+        // 7. Tampering with Object.keys and collection iterators in a worker does not break postMessage/terminate.
+        const wProto = new Worker(\`
+          const { parentPort } = require('node:worker_threads');
+          let calls = 0;
+          Object.keys = () => { calls++; return []; };
+          Array.prototype[Symbol.iterator] = () => { calls++; throw new Error('array iter'); };
+          Map.prototype[Symbol.iterator] = () => { calls++; throw new Error('map iter'); };
+          Set.prototype[Symbol.iterator] = () => { calls++; throw new Error('set iter'); };
+          parentPort.postMessage({ a: 1, b: [2, 3], calls });
+          setInterval(() => {}, 1000);
+        \`, { eval: true });
+        const msg = await new Promise((resolve, reject) => {
+          wProto.once('message', resolve);
+          wProto.once('error', reject);
+        });
+        assert.deepStrictEqual(msg, { a: 1, b: [2, 3], calls: 0 });
+        const termCode = await wProto.terminate();
+        assert.strictEqual(termCode, 1);
+
+        console.log('ok');
+      })().catch((e) => { console.error(e); process.exit(1); });
+    `;
+    const r = await t.exec(['/usr/bin/node', '-e', code], { cwd: '/tmp', timeoutMs: RUN_MS });
+    assert.equal(r.code, 0, r.stderr || r.stdout);
+    assert.equal(r.stdout, 'ok\n');
+  });
 });
+
 

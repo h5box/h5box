@@ -15,6 +15,7 @@ import { decodeBytes, encodeString, encodingNumber, utf8Decode } from './buffer.
 const VERSION = 15;
 const LATIN1 = encodingNumber('latin1');
 const UTF16LE = encodingNumber('utf16le');
+const objectKeys = Object.keys;
 
 const tag = (c: string): number => c.charCodeAt(0);
 const TAG = {
@@ -380,7 +381,7 @@ export class ValueSerializer {
     if (t === 'Error' && isError(obj)) return this.writeError(obj as Error);
     if (UNCLONEABLE.has(t)) this.fail(`${describe(obj)} could not be cloned.`);
     this.writeByte(TAG.beginObject);
-    const n = this.writeProperties(obj, Object.keys(obj));
+    const n = this.writeProperties(obj, objectKeys(obj));
     this.writeByte(TAG.endObject);
     this.writeVarint(n);
   }
@@ -392,7 +393,8 @@ export class ValueSerializer {
 
   private writeProperties(obj: object, keys: string[]): number {
     let n = 0;
-    for (const key of keys) {
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i];
       // A getter may have removed it meanwhile.
       if (!hasOwn(obj, key)) continue;
       const value = (obj as AnyObject)[key];
@@ -410,7 +412,7 @@ export class ValueSerializer {
     if (!dense) {
       this.writeByte(TAG.beginSparseArray);
       this.writeVarint(length);
-      const n = this.writeProperties(arr, Object.keys(arr));
+      const n = this.writeProperties(arr, objectKeys(arr));
       this.writeByte(TAG.endSparseArray);
       this.writeVarint(n);
       this.writeVarint(length);
@@ -422,7 +424,7 @@ export class ValueSerializer {
       if (hasOwn(arr, i)) this.writeValue(arr[i]);
       else this.writeByte(TAG.hole);
     }
-    const n = this.writeProperties(arr, Object.keys(arr).filter((k) => typeof propertyKey(k) === 'string'));
+    const n = this.writeProperties(arr, objectKeys(arr).filter((k) => typeof propertyKey(k) === 'string'));
     this.writeByte(TAG.endDenseArray);
     this.writeVarint(n);
     this.writeVarint(length);
@@ -431,7 +433,7 @@ export class ValueSerializer {
   /** A map's keys and values, or a set's values: copied first, as getters reached while writing could change them. */
   private writeCollection(items: unknown[], begin: number, end: number): void {
     this.writeByte(begin);
-    for (const item of items) this.writeValue(item);
+    for (let i = 0; i < items.length; i++) this.writeValue(items[i]);
     this.writeByte(end);
     this.writeVarint(items.length);
   }

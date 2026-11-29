@@ -19,6 +19,7 @@ import { libIds, libSource, libTailCalls, loadLib, setLibFiles } from './lib.ts'
 import { compileModulesWith } from './lazy.ts';
 import { Loop } from './loop.ts';
 import { EXIT, NODE_VERSION_STRING, type AnyObject, type Runtime } from './runtime.ts';
+import { SharedEnv } from './shared-env.ts';
 import { adoptError, builtinWrapper, framesHaveFiles, installStackTraces, programColumnsInV8, startProgram } from './stack.ts';
 import { Sys } from './sys.ts';
 
@@ -200,6 +201,8 @@ function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void 
   let requireBuiltin: ((id: string) => any) | null = null;
   let internalBinding: ((name: string) => AnyObject) | null = null;
 
+  const unmanagedFds = thread?.trackUnmanagedFds ? new Set<number>() : null;
+  let promoteEnv: (() => SharedArrayBuffer) | null = null;
   const rt: Runtime = {
     ctx,
     host,
@@ -216,6 +219,11 @@ function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void 
     options: cli.options,
     execPath: exe,
     thread,
+    unmanagedFds,
+    shareEnv: () => {
+      if (!promoteEnv) throw new Error('process.env is not initialized');
+      return promoteEnv();
+    },
     exit(code) {
       if (!thread) {
         sys.call(K.exit_group, code | 0);
@@ -223,6 +231,10 @@ function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void 
       }
       recordExit(rt, code | 0);
       loop.messages?.shutdown();
+      if (unmanagedFds) {
+        unmanagedFds.forEach((fd) => sys.call(K.close, fd));
+        unmanagedFds.clear();
+      }
       loop.close();
       sys.call(K.exit, code | 0);
     },
@@ -275,6 +287,12 @@ function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void 
   loop.hooks = hooks;
 
   const extraEnv = Object.entries(cli.extraEnv).map(([k, v]) => `${k}=${v}`);
+  const envState = createEnv(
+    thread ? thread.env : [...imageStandins(sys, exe).env, ...extraEnv, ...ctx.env],
+    rt,
+    thread?.sharedEnv,
+  );
+  promoteEnv = envState.share;
   Object.assign(processObject, {
     version: `v${NODE_VERSION_STRING}`,
     versions: createVersions(),
@@ -282,9 +300,31 @@ function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void 
     platform: 'linux',
     release: { name: 'node', lts: 'Lithium' },
     // Image defaults first, then --env-file, then the process's own env (which always wins).
-    env: createEnv(thread ? thread.env : [...imageStandins(sys, exe).env, ...extraEnv, ...ctx.env], rt),
+    env: envState.proxy,
   });
   processObject[rt.privateSymbols.exit_info_private_symbol] = new Int32Array(3);
+  // Track ESM entry-point promise settlement so unsettled top-level await exits with code 13.
+  let entryPointPromise: Promise<unknown> | undefined;
+  let entryPointSettled = false;
+  Object.defineProperty(globalThis, rt.privateSymbols.entry_point_promise_private_symbol, {
+    configurable: true,
+    enumerable: false,
+    get: () => entryPointPromise,
+    set: (p: unknown) => {
+      entryPointPromise = p as Promise<unknown> | undefined;
+      entryPointSettled = false;
+      if (p && typeof (p as Promise<unknown>).then === 'function') {
+        (p as Promise<unknown>).then(
+          () => {
+            if (entryPointPromise === p) entryPointSettled = true;
+          },
+          () => {
+            if (entryPointPromise === p) entryPointSettled = true;
+          },
+        );
+      }
+    },
+  });
   // V8 Private symbols are neither enumerable nor inherited; back the messaging flags
   // with WeakMaps on Object.prototype so setting them never pollutes own symbol keys.
   for (const sym of [rt.privateSymbols.transfer_mode_private_symbol, rt.privateSymbols.untransferable_object_private_symbol]) {
@@ -421,7 +461,7 @@ function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void 
   ctx.started();
   markLoopStart(rt);
   void loop.run().then(
-    () => exit(rt, EXIT.kNoFailure),
+    () => exit(rt, entryPointPromise && !entryPointSettled ? EXIT.kUnsettledTopLevelAwait : EXIT.kNoFailure),
     (err) => {
       rt.fatal(err);
       exit(rt, EXIT.kGenericUserError);
@@ -430,14 +470,20 @@ function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void 
 }
 
 /** process.env: a string-valued view of the environment that children inherit (node_env_var.cc). */
-function createEnv(env: string[], rt: Runtime): AnyObject {
+function createEnv(env: string[], rt: Runtime, sharedSab?: SharedArrayBuffer): { proxy: AnyObject; share: () => SharedArrayBuffer } {
   const store: Record<string, string> = {};
   const setOwn = (target: Record<string, string>, key: string, value: string): void => {
     Object.defineProperty(target, key, { value, writable: true, enumerable: true, configurable: true });
   };
-  for (const e of env) {
-    const i = e.indexOf('=');
-    if (i > 0) setOwn(store, e.slice(0, i), e.slice(i + 1));
+  let shared: SharedEnv | null = sharedSab ? new SharedEnv(sharedSab) : null;
+  if (shared) {
+    shared.sync(store);
+  } else {
+    for (let j = 0; j < env.length; j++) {
+      const e = env[j];
+      const i = e.indexOf('=');
+      if (i > 0) setOwn(store, e.slice(0, i), e.slice(i + 1));
+    }
   }
   let warnedNonPrimitive = false;
   const assign = (target: Record<string, string>, key: string | symbol, value: unknown): boolean => {
@@ -461,12 +507,38 @@ function createEnv(env: string[], rt: Runtime): AnyObject {
       throw new TypeError('Cannot convert a Symbol value to a string');
     }
     const str = `${value}`;
-    if (key.length > 0) setOwn(target, key, str);
+    if (key.length > 0) {
+      if (shared) shared.mutate(target, (s) => setOwn(s, key, str));
+      else setOwn(target, key, str);
+    }
     return true;
   };
-  return new NativeProxy(store, {
+  const proxy = new NativeProxy(store, {
+    get(target, key, receiver) {
+      if (shared) shared.sync(target);
+      return Reflect.get(target, key, receiver);
+    },
+    has(target, key) {
+      if (shared) shared.sync(target);
+      return Reflect.has(target, key);
+    },
+    ownKeys(target) {
+      if (shared) shared.sync(target);
+      return Reflect.ownKeys(target);
+    },
+    getOwnPropertyDescriptor(target, key) {
+      if (shared) shared.sync(target);
+      return Reflect.getOwnPropertyDescriptor(target, key);
+    },
     set(target, key, value) {
       return assign(target, key, value);
+    },
+    deleteProperty(target, key) {
+      if (shared) {
+        if (typeof key === 'string') shared.mutate(target, (s) => { delete s[key]; });
+        return true;
+      }
+      return Reflect.deleteProperty(target, key);
     },
     defineProperty(target, key, desc) {
       const invalid = (message: string): Error =>
@@ -481,6 +553,13 @@ function createEnv(env: string[], rt: Runtime): AnyObject {
       throw invalid("'process.env' only accepts a configurable, writable, and enumerable data descriptor");
     },
   });
+  return {
+    proxy,
+    share: () => {
+      if (!shared) shared = SharedEnv.create(store);
+      return shared.sab;
+    },
+  };
 }
 
 /** The loop has nothing left to do: emit 'exit' and leave (node.cc's EmitProcessExitInternal). */
@@ -511,6 +590,7 @@ function fatalException(rt: Runtime, error: unknown, fromPromise: boolean): void
   // Its handlers ('uncaughtException' listeners) read the stack as V8 would format it.
   adoptError(error);
   const shouldAbort = (): boolean =>
+    !rt.thread &&
     Boolean(rt.options['--abort-on-uncaught-exception']) &&
     (rt.binding('util').shouldAbortOnUncaughtToggle as Uint32Array)[0] === 1;
   if (shouldAbort()) {

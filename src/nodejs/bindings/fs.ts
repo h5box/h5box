@@ -823,11 +823,22 @@ export function createFsBinding(rt: Runtime): Binding {
       });
     },
     existsSync: (path: unknown) => sys.n(K.faccessat, A.AT_FDCWD, pathString(path), A.F_OK, 0) >= 0,
-    open: (path: unknown, flags: number, mode: number, req?: unknown) => run(req, () => open(path, flags, mode)),
+    open: (path: unknown, flags: number, mode: number, req?: unknown) =>
+      run(req, () => {
+        const fd = open(path, flags, mode);
+        if (rt.unmanagedFds) {
+          if (rt.unmanagedFds.has(fd)) rt.process.emitWarning(`File descriptor ${fd} opened in unmanaged mode twice`);
+          rt.unmanagedFds.add(fd);
+        }
+        return fd;
+      }),
     openFileHandle: (path: unknown, flags: number, mode: number, req?: unknown) =>
       run(req, () => new FileHandle(open(path, flags, mode))),
     close: (fd: number, req?: unknown) =>
       run(req, () => {
+        if (rt.unmanagedFds && !rt.unmanagedFds.delete(fd)) {
+          rt.process.emitWarning(`File descriptor ${fd} closed but not opened in unmanaged mode`);
+        }
         check(sys.n(K.close, fd), 'close');
       }),
     read: (fd: number, buf: ArrayBufferView, offset: number, length: number, position: number | bigint | null, req?: unknown) =>
@@ -875,6 +886,7 @@ export function createFsBinding(rt: Runtime): Binding {
               if ((type === A.S_IFREG && st.size > this.chunkSize) || type === A.S_IFIFO || type === A.S_IFCHR || type === A.S_IFSOCK) {
                 const handoff = fd;
                 fd = -1;
+                rt.unmanagedFds?.add(handoff);
                 this.ondone!.call(this, null, undefined, handoff, type === A.S_IFREG ? st.size : 0);
                 return;
               }

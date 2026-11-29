@@ -285,8 +285,10 @@ export interface PortDescriptor {
 
 /** The host's MessagePorts in descriptors, all of which a host message transfers. */
 function hostPorts(messages: HostMessage[], out: Transferable[] = []): Transferable[] {
-  for (const m of messages) {
-    for (const d of m.ports) {
+  for (let i = 0; i < messages.length; i++) {
+    const ports = messages[i].ports;
+    for (let j = 0; j < ports.length; j++) {
+      const d = ports[j];
       out.push(d.host);
       hostPorts(d.arrived, out);
     }
@@ -295,7 +297,8 @@ function hostPorts(messages: HostMessage[], out: Transferable[] = []): Transfera
 }
 
 export function descriptorTransfer(d: PortDescriptor): Transferable[] {
-  return [d.host, ...hostPorts(d.arrived)];
+  const out: Transferable[] = [d.host];
+  return hostPorts(d.arrived, out);
 }
 
 class PortState {
@@ -554,10 +557,17 @@ export class Messaging {
     };
     list.forEach((e) => add(e, false));
     // Live Set iteration visits nested transferables added by add() (e.g. TransformStream -> streams -> MessagePorts).
-    for (const t of out.transferables) {
+    out.transferables.forEach((t) => {
       const nested = (t as AnyObject)[symbols.messaging_transfer_list_symbol];
-      if (typeof nested === 'function') for (const n of nested.call(t)) add(n, true);
-    }
+      if (typeof nested === 'function') {
+        const items = nested.call(t);
+        if (Array.isArray(items)) {
+          for (let i = 0; i < items.length; i++) add(items[i], true);
+        } else {
+          for (const n of items) add(n, true);
+        }
+      }
+    });
     return out;
   }
 
@@ -580,8 +590,9 @@ export class Messaging {
     if (st.tx && transfer.ports.some((p) => p.rx.sab === st.tx!.sab)) {
       // The port this one sends to, sent through itself: nothing would ever read it (as Node).
       this.rt.process.emitWarning('The target port was posted to itself, and the communication channel was lost');
-      for (const ab of transfer.buffers) detach(this.rt, ab);
-      for (const p of transfer.ports) {
+      for (let i = 0; i < transfer.buffers.length; i++) detach(this.rt, transfer.buffers[i]);
+      for (let i = 0; i < transfer.ports.length; i++) {
+        const p = transfer.ports[i];
         p.detached = true;
         this.finish(p);
       }
@@ -594,7 +605,8 @@ export class Messaging {
     if (st.broadcast !== null) {
       const msg: Broadcast = { type: 'broadcast', name: st.broadcast, data, sabs: out.sabs };
       this.broadcastArrived(msg, st);
-      for (const tid of this.table.tids()) if (tid !== this.rt.ctx.tid) this.rt.ctx.post(tid, msg, []);
+      const tids = this.table.tids();
+      for (let i = 0; i < tids.length; i++) if (tids[i] !== this.rt.ctx.tid) this.rt.ctx.post(tids[i], msg, []);
     } else {
       const tx = st.tx!;
       const seq = Atomics.add(tx.words, H_SEQ, 1) >>> 0;
@@ -608,12 +620,14 @@ export class Messaging {
           st.peer.arrived.set(seq, { ...msg, sabs: this.sharedAgain(out.sabs) });
           this.rt.loop.wake();
         } else {
-          this.ensureHost(st).postMessage(msg, [data.buffer, ...hostPorts([msg])]);
+          const transferables: Transferable[] = [data.buffer];
+          hostPorts([msg], transferables);
+          this.ensureHost(st).postMessage(msg, transferables);
         }
       }
     }
     // The buffers transferred went as copies; the originals are detached, as transfers leave them.
-    for (const ab of transfer.buffers) detach(this.rt, ab);
+    for (let i = 0; i < transfer.buffers.length; i++) detach(this.rt, transfer.buffers[i]);
   }
 
   /** The channel's host ports, made when first needed: both ends are in this thread until one leaves. */
@@ -641,7 +655,9 @@ export class Messaging {
     const host = this.ensureHost(st);
     listenHost(host, null);
     Atomics.store(st.rx.words, H_OWNER, -1);
-    const d: PortDescriptor = { rx: st.rx.sab, tx: st.tx!.sab, host, arrived: [...st.arrived.values()] };
+    const arrived: HostMessage[] = [];
+    st.arrived.forEach((m) => arrived.push(m));
+    const d: PortDescriptor = { rx: st.rx.sab, tx: st.tx!.sab, host, arrived };
     st.host = null;
     st.detached = true;
     this.finish(st);
@@ -656,7 +672,7 @@ export class Messaging {
   /** A port that came from another thread. */
   adopt(d: PortDescriptor, moved = false): AnyObject {
     const st = new PortState(new Ring(d.rx), new Ring(d.tx));
-    for (const m of d.arrived) st.arrived.set(m.seq, m);
+    for (let i = 0; i < d.arrived.length; i++) st.arrived.set(d.arrived[i].seq, d.arrived[i]);
     this.listen(st, d.host);
     Atomics.store(st.rx.words, H_OWNER, this.slot);
     return moved ? this.newMovedPort(st) : this.newPort(st);
@@ -735,8 +751,11 @@ export class Messaging {
 
   /** Whether the loop has something to deliver. */
   pending(): boolean {
-    for (const st of this.live) if (!st.closing && ((st.started && this.available(st)) || this.closing(st))) return true;
-    return false;
+    let found = false;
+    this.live.forEach((st) => {
+      if (!found && !st.closing && ((st.started && this.available(st)) || this.closing(st))) found = true;
+    });
+    return found;
   }
 
   /** Delivers what has come (in the loop's poll phase): at most 1000 messages a port, as Node. */
@@ -753,8 +772,11 @@ export class Messaging {
 
   /** No message is on its way through the host to a port here (bindings/worker.ts waits for that). */
   settled(): boolean {
-    for (const st of this.live) if (this.outstanding(st) && !this.available(st)) return false;
-    return true;
+    let ok = true;
+    this.live.forEach((st) => {
+      if (ok && this.outstanding(st) && !this.available(st)) ok = false;
+    });
+    return ok;
   }
 
   receive(port: unknown): unknown {
@@ -809,18 +831,18 @@ export class Messaging {
 
   /** Closes the channels whose other end was in the thread of `slot`, which has ended. */
   orphan(slot: number): void {
-    for (const st of this.live) {
+    this.live.forEach((st) => {
       if (st.tx && Atomics.load(st.tx.words, H_OWNER) === slot) Atomics.store(st.rx.words, H_CLOSED, 1);
-    }
+    });
   }
 
   /** This thread ends: the other ends of its channels see them close. */
   shutdown(): void {
-    for (const st of this.live) {
-      if (!st.tx) continue;
+    this.live.forEach((st) => {
+      if (!st.tx) return;
       Atomics.store(st.tx.words, H_CLOSED, 1);
       this.table.wake(Atomics.load(st.tx.words, H_OWNER));
-    }
+    });
   }
 
   // --- BroadcastChannel and structuredClone ---
@@ -834,11 +856,11 @@ export class Messaging {
 
   /** A BroadcastChannel message, for the channels of its name here but `from`. */
   broadcastArrived(msg: Broadcast, from: PortState | null = null): void {
-    for (const st of this.live) {
-      if (st === from || st.broadcast !== msg.name) continue;
+    this.live.forEach((st) => {
+      if (st === from || st.broadcast !== msg.name) return;
       const seq = Atomics.add(st.rx.words, H_SEQ, 1) >>> 0;
       st.arrived.set(seq, { seq, data: msg.data, sabs: this.sharedAgain(msg.sabs), ports: [], carried: [] });
-    }
+    });
     this.rt.loop.wake();
   }
 
@@ -861,7 +883,7 @@ export class Messaging {
   /** A port transferred within this thread: a new object takes its state over. */
   private move(st: PortState, toContext = false): AnyObject {
     const moved = new PortState(st.rx, st.tx);
-    for (const [seq, m] of st.arrived) moved.arrived.set(seq, m);
+    st.arrived.forEach((m, seq) => moved.arrived.set(seq, m));
     if (st.host) this.listen(moved, st.host);
     moved.peer = st.peer;
     if (moved.peer) moved.peer.peer = moved;

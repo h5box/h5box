@@ -9,6 +9,7 @@
 import * as A from '../../shared/abi.ts';
 import { K } from '../../shared/kcalls.ts';
 import { THREAD_OUT_OF_MEMORY } from '../../shared/thread.ts';
+import { validateWorkerOptions } from '../cli.ts';
 import type { AnyObject, Binding, Runtime } from '../runtime.ts';
 import { descriptorTransfer, type Messaging, type PortDescriptor } from './messaging.ts';
 
@@ -25,6 +26,10 @@ export interface ThreadStart {
   /** Where the thread leaves its exit code and its loop's start for the Worker (CONTROL_*). */
   control: SharedArrayBuffer;
   env: string[];
+  /** SharedArrayBuffer-backed environment when created with worker_threads.SHARE_ENV. */
+  sharedEnv?: SharedArrayBuffer;
+  /** Track fs.open/fs.close unmanaged fds and close leftovers on worker exit. */
+  trackUnmanagedFds?: boolean;
   argv0: string;
   execArgv: string[];
   /** Resource limits as lib/ passes them (-1: not given). */
@@ -59,12 +64,16 @@ export function createWorkerBinding(rt: Runtime, messaging: () => Messaging): Bi
   let envPort: AnyObject | null = null;
 
   class Worker {
-    readonly messagePort: AnyObject;
-    readonly threadId: number;
+    readonly messagePort!: AnyObject;
+    readonly threadId: number = 0;
     readonly threadName: string;
+    readonly invalidExecArgv?: string[];
+    readonly invalidNodeOptions?: string[];
     onexit: ((code: number, customErr?: string, customErrReason?: string) => void) | null = null;
-    private readonly child: AnyObject;
+    private readonly child!: AnyObject;
     private readonly env: string[] | null;
+    private readonly shareEnv: boolean;
+    private readonly trackUnmanagedFds: boolean;
     private readonly execArgv: string[];
     private readonly limits: Float64Array;
     private readonly isInternal: boolean;
@@ -74,24 +83,38 @@ export function createWorkerBinding(rt: Runtime, messaging: () => Messaging): Bi
     private slot = -1;
     private refed = true;
     private running = false;
+    private alive = true;
+    private asyncId = -1;
 
     constructor(
       _url: unknown,
-      env: Record<string, string> | null,
+      env: Record<string, string> | null | undefined,
       execArgv: unknown[] | undefined,
       resourceLimits: Float64Array,
-      _trackUnmanagedFds: boolean,
+      trackUnmanagedFds: boolean,
       isInternal: boolean,
       name: string,
     ) {
+      this.threadName = String(name);
+      this.shareEnv = env === undefined;
+      this.trackUnmanagedFds = !!trackUnmanagedFds;
+      this.env = env ? Object.entries(env).map(([k, v]) => `${k}=${v}`) : null;
+      const explicitExecArgv = execArgv !== undefined ? execArgv.map(String) : undefined;
+      const nodeOptions = env ? env.NODE_OPTIONS : (rt.process.env as Record<string, string>).NODE_OPTIONS;
+      const checked = validateWorkerOptions(explicitExecArgv, nodeOptions);
+      if (checked.invalidExecArgv) this.invalidExecArgv = checked.invalidExecArgv;
+      if (checked.invalidNodeOptions) this.invalidNodeOptions = checked.invalidNodeOptions;
+      this.execArgv = explicitExecArgv ?? [...(rt.process.execArgv as string[])];
+      this.limits = Float64Array.from(resourceLimits);
+      this.isInternal = !!isInternal;
+      if (this.invalidExecArgv || this.invalidNodeOptions) {
+        this.alive = false;
+        return;
+      }
       const ms = messaging();
       [this.messagePort, this.child] = ms.channel();
       this.threadId = ms.table.nextThreadId();
-      this.threadName = String(name);
-      this.env = env ? Object.entries(env).map(([k, v]) => `${k}=${v}`) : null;
-      this.execArgv = execArgv ? execArgv.map(String) : [...(rt.process.execArgv as string[])];
-      this.limits = Float64Array.from(resourceLimits);
-      this.isInternal = !!isInternal;
+      this.asyncId = (rt.binding('async_wrap') as { emitInit(t: string, r: object): number }).emitInit('WORKER', this);
     }
 
     startThread(): void {
@@ -108,6 +131,7 @@ export function createWorkerBinding(rt: Runtime, messaging: () => Messaging): Bi
         rt.loop.defer(() => {
           rt.loop.unref();
           this.onexit?.(1, 'ERR_WORKER_INIT_FAILED', reason);
+          this.finishHandle();
         });
         return;
       }
@@ -117,6 +141,7 @@ export function createWorkerBinding(rt: Runtime, messaging: () => Messaging): Bi
       this.fd = fd;
       this.slot = slot;
       const port = ms.transfer(this.child);
+      const sharedEnv = this.shareEnv ? rt.shareEnv() : undefined;
       const env = this.env ?? Object.entries(rt.process.env as Record<string, string>).map(([k, v]) => `${k}=${v}`);
       const start: ThreadStart = {
         threadId: this.threadId,
@@ -127,6 +152,8 @@ export function createWorkerBinding(rt: Runtime, messaging: () => Messaging): Bi
         port,
         control: this.control,
         env,
+        sharedEnv,
+        trackUnmanagedFds: this.trackUnmanagedFds,
         argv0: (rt.process.argv as string[])[0] ?? rt.execPath,
         execArgv: this.execArgv,
         limits: [...this.limits],
@@ -139,6 +166,15 @@ export function createWorkerBinding(rt: Runtime, messaging: () => Messaging): Bi
 
     stopThread(): void {
       if (this.running) rt.sys.call(K.thread_kill, this.tid);
+    }
+
+    private finishHandle(): void {
+      this.alive = false;
+      if (this.asyncId > 0) {
+        const aw = rt.binding('async_wrap');
+        if (aw.async_hook_fields[aw.constants.kDestroy] > 0) aw.queueDestroyAsyncId(this.asyncId);
+        this.asyncId = -1;
+      }
     }
 
     /** The kernel says the thread has ended: once what it posted through the host is here, the Worker exits. */
@@ -158,6 +194,7 @@ export function createWorkerBinding(rt: Runtime, messaging: () => Messaging): Bi
         const control = new Int32Array(this.control);
         if (how === THREAD_OUT_OF_MEMORY) this.onexit?.(1, 'ERR_WORKER_OUT_OF_MEMORY', 'JS heap out of memory');
         else this.onexit?.(control[CONTROL_EXITED] ? control[CONTROL_EXIT_CODE] : 1);
+        this.finishHandle();
       };
       // Not before the messages that came with it are delivered, and what they started has run.
       rt.loop.defer(exit);
@@ -173,8 +210,8 @@ export function createWorkerBinding(rt: Runtime, messaging: () => Messaging): Bi
       this.refed = false;
     }
 
-    hasRef(): boolean {
-      return this.refed && this.running;
+    hasRef(): boolean | undefined {
+      return this.alive ? this.refed : undefined;
     }
 
     getResourceLimits(): Float64Array {

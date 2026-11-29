@@ -658,6 +658,126 @@ export class UsageError extends Error {
   }
 }
 
+/** Options scoped to the main process (not allowed in explicit Worker execArgv, ignored in Worker NODE_OPTIONS). */
+const PER_PROCESS_OPTIONS = new Set([
+  '--title', '--v8-pool-size', '--icu-data-dir', '--openssl-config', '--openssl-shared-config',
+  '--openssl-legacy-provider', '--use-openssl-ca', '--use-bundled-ca', '--use-system-ca',
+  '--secure-heap', '--secure-heap-min', '--force-fips', '--disable-sigusr1', '--redirect-warnings',
+  '--diagnostic-dir', '--report-directory', '--report-filename', '--report-on-fatalerror',
+  '--report-on-signal', '--report-signal', '--report-uncaught-exception', '--report-compact',
+  '--report-exclude-env', '--report-exclude-network', '--max-http-header-size', '--dns-result-order',
+  '--use-env-proxy', '--version', '--help', '--check', '--eval', '--print', '--interactive',
+  '--test', '--bench', '--watch', '--build-snapshot', '--build-snapshot-config', '--snapshot-blob',
+  '--v8-options', '--inspect', '--inspect-brk', '--inspect-wait', '--env-file', '--env-file-if-exists',
+  '--compile-cache', '--prof', '--prof-process', '--completion-bash',
+]);
+
+function validateWorkerTokenList(tokens: string[], isNodeOptions: boolean): string[] {
+  const options = defaults();
+  const errors: string[] = [];
+  for (let i = 0; i < tokens.length; ) {
+    const raw = tokens[i++];
+    if (raw === '--') {
+      if (isNodeOptions) errors.push('-- is not allowed in NODE_OPTIONS');
+      else break;
+      continue;
+    }
+    if (!raw.startsWith('-') || raw === '-') {
+      errors.push(`bad option: ${raw}`);
+      continue;
+    }
+    let rawOpt = raw;
+    let value: string | undefined;
+    const eq = raw.indexOf('=');
+    if (raw.startsWith('--') && eq > 0) {
+      value = raw.slice(eq + 1);
+      rawOpt = raw.slice(0, eq);
+    }
+    const normalized = normalizeOpt(rawOpt);
+    if (isNodeOptions && DISALLOWED_IN_NODE_OPTIONS.has(normalized)) {
+      errors.push(`${rawOpt} is not allowed in NODE_OPTIONS`);
+      continue;
+    }
+    let name = normalized;
+    if (name.startsWith('--no-')) {
+      const base = `--${name.slice(5)}`;
+      if (base in options) {
+        if (typeof options[base] !== 'boolean') {
+          errors.push(`${rawOpt} is an invalid negation because it is not a boolean option`);
+          continue;
+        }
+        name = base;
+      } else if (isNodeOptions && (IGNORED.test(name) || IGNORED.test(base) || INSPECT.test(base))) {
+        continue;
+      } else {
+        errors.push(`bad option: ${rawOpt}`);
+        continue;
+      }
+    }
+    if (isNodeOptions) {
+      if (INSPECT.test(name)) continue;
+      if (V8_WITH_VALUE.has(name)) {
+        if (value === undefined) {
+          if (i >= tokens.length) errors.push(`${rawOpt} requires an argument`);
+          else i++;
+        }
+        continue;
+      }
+      if (name in options) {
+        if (typeof options[name] === 'boolean') {
+          if (value !== undefined) errors.push(`bad option: ${raw}`);
+        } else if (value === undefined) {
+          if (i >= tokens.length) errors.push(`${rawOpt} requires an argument`);
+          else i++;
+        }
+        continue;
+      }
+      if (IGNORED.test(normalized) || IGNORED.test(name)) continue;
+      errors.push(`bad option: ${rawOpt}`);
+    } else {
+      if (PER_PROCESS_OPTIONS.has(name)) {
+        errors.push(`${rawOpt} is not allowed in Worker execArgv`);
+        continue;
+      }
+      if (!(name in options)) {
+        errors.push(`bad option: ${rawOpt}`);
+        continue;
+      }
+      if (typeof options[name] === 'boolean') {
+        if (value !== undefined) errors.push(`bad option: ${raw}`);
+      } else if (value === undefined) {
+        if (i >= tokens.length) errors.push(`${rawOpt} requires an argument`);
+        else i++;
+      }
+    }
+  }
+  return errors;
+}
+
+/** Validates explicit Worker execArgv and Worker NODE_OPTIONS (node_worker.cc). */
+export function validateWorkerOptions(
+  execArgv: string[] | undefined,
+  nodeOptions: string | undefined,
+): { invalidExecArgv?: string[]; invalidNodeOptions?: string[] } {
+  const out: { invalidExecArgv?: string[]; invalidNodeOptions?: string[] } = {};
+  if (execArgv !== undefined) {
+    const errs = validateWorkerTokenList(execArgv, false);
+    if (errs.length > 0) out.invalidExecArgv = errs;
+  }
+  if (nodeOptions) {
+    let tokens: string[];
+    try {
+      tokens = splitNodeOptions(nodeOptions);
+    } catch (err) {
+      out.invalidNodeOptions = [(err as Error).message];
+      return out;
+    }
+    const errs = validateWorkerTokenList(tokens, true);
+    if (errs.length > 0) out.invalidNodeOptions = errs;
+  }
+  return out;
+}
+
 /** NODE_OPTIONS as node_options.cc's ParseNodeOptionsEnvVar splits it: on spaces, but not in double quotes ("\\" escapes). */
 export function splitNodeOptions(text: string): string[] {
   const out: string[] = [];
