@@ -1,4 +1,4 @@
-// The desktop page (demo/desktop.html, its script demo/desktop.ts in computer.js): a box that opens as a computer. In
+// The site's front page, the desktop (demo/index.html, its script demo/desktop.ts in computer.js): a box that opens as a computer. In
 // browser contexts of its own (an empty profile each): the splash goes and the desktop is drawn with the system icons and the welcome file, which
 // the notepad opens (Chinese and English); with demo/apps, the terminal and the word processor on it. A file written on
 // the desktop is there after a reload, the deleted welcome file is not put back; ?reset=1 asks, keeps the home folder on
@@ -50,7 +50,7 @@ export default async function ({ page, step, assert, root, browserName }) {
   // The same without COOP and COEP.
   const plain = createServer(path.join(root, 'demo'), { isolated: false });
   await Promise.all([server, plain].map((s) => new Promise((r) => s.listen(0, '127.0.0.1', r))));
-  const at = (s, q = '') => `http://127.0.0.1:${s.address().port}/desktop.html${q}`;
+  const at = (s, q = '') => `http://127.0.0.1:${s.address().port}/${q}`;
   const browser = page.context().browser();
   const contexts = [];
   const open = async (viewport = { width: 1280, height: 800 }) => {

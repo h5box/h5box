@@ -1235,7 +1235,7 @@ WebKit 26.6 的记录轮（工作站，八个步骤文件同时跑）：`attach(
 
 ## 演示站的桌面页
 
-`demo/desktop.html` 与 `demo/desktop.ts`（构建成 `demo/dist/computer.js`：`desktop.js` 这个名字是显示的桌面模式的）：打开就是一台电脑。
+站点的首页 `demo/index.html`（`/`）与 `demo/desktop.ts`（构建成 `demo/dist/computer.js`：`desktop.js` 这个名字是显示的桌面模式的）：打开就是一台电脑；原来的终端加面板的页面是开发者视图 `demo/dev.html`（`/dev.html`，页眉的 desktop 链接回到这里）。
 它也是给嵌入方看的范例，只用公开接口：`boot()`、`box.mount()`、`box.display.enable()`、`apps()`、`attach(el, { desktop })`。
 
 - **启动画面**：深色底、名字与一条按步骤走的进度（启动系统、打开文件、准备桌面、画桌面；只有步骤，没有百分比：镜像与程序按需下载，

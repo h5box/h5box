@@ -8,7 +8,7 @@ import { setupFiles } from './files.ts';
 import { allowRelayHosts, demoNetwork } from './network.ts';
 
 const statusEl = document.getElementById('status') as HTMLElement;
-// The desktop page, with this page's parameters (the network ones are the same).
+// The desktop (the site's front page), with this page's parameters (the network ones are the same).
 (document.getElementById('desktop-link') as HTMLAnchorElement).search = location.search;
 const processesEl = document.getElementById('processes') as HTMLElement;
 const snippetsEl = document.getElementById('snippets') as HTMLElement;
@@ -23,7 +23,7 @@ const xterm = new Xterm({
   fontSize: 14,
   cursorBlink: true,
   scrollback: 5000,
-  // The page's own colours (index.html), and a palette that goes with them instead of xterm.js's default.
+  // The page's own colours (dev.html), and a palette that goes with them instead of xterm.js's default.
   theme: {
     background: '#0d1117',
     foreground: '#e6edf3',

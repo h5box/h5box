@@ -10,7 +10,7 @@
 //   demo/dist/           the demo app bundle (with its own copies of the above)
 //   demo/rootfs.h5img    the demo's root filesystem image: demo/apps' programs, with numpy and pandas
 //                        installed when the program package has their wheels (DEMO_WHEELS)
-//   demo/desktop.h5img   the desktop page's image (demo/desktop.html): the same programs without the graphical
+//   demo/desktop.h5img   the desktop page's image (demo/index.html): the same programs without the graphical
 //                        examples, with the desktop's applications (DESKTOP_APPS) that demo/apps has
 //
 // Flags: --watch (rebuild on change)  --serve (also start the dev server)
@@ -117,7 +117,7 @@ function targets(outdir, entry) {
 export const builds = [
   // agent.js: the tools for AI agents (src/agent), a module of their own over the public API; agent.desktop.js its desktop tools.
   ...targets('dist', { h5box: 'src/index.ts', agent: 'src/agent/index.ts', 'agent.desktop': 'src/agent/desktop.ts' }),
-  // computer.js: the desktop page (demo/desktop.html); not desktop.js, which is the display's desktop next to it.
+  // computer.js: the desktop page (demo/index.html); not desktop.js, which is the display's desktop next to it.
   ...targets('demo/dist', { main: 'demo/main.ts', computer: 'demo/desktop.ts', agent: 'src/agent/index.ts', 'agent.desktop': 'src/agent/desktop.ts' }),
   // The portal service worker of the demo's own page, with the script its documents draw themselves with. Its URL
   // determines its scope, so the demo serves it from the site root.

@@ -1,4 +1,4 @@
-// The desktop page (demo/desktop.html): a box that opens as a computer. The home folder (/root, with the desktop) is a
+// The desktop page (demo/index.html, the site's front page): a box that opens as a computer. The home folder (/root, with the desktop) is a
 // volume in this page's IndexedDB; the rest of the system starts afresh each time (docs/volumes.md). Only the public
 // API: boot(), box.mount(), box.display.enable(), apps() and attach(el, { desktop }).
 //
