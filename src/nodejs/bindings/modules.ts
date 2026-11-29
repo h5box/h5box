@@ -26,6 +26,20 @@ const evalInScope = new Function('__h5box_s', '__h5box_c', 'with (__h5box_s) { r
   scope: object,
   code: string,
 ) => unknown;
+/** Language globals present in this realm, precomputed once so globalProxy traps never probe globalThis. */
+const REALM_LANGUAGE_GLOBALS = new Set<string>([...LANGUAGE_GLOBALS].filter((k) => k === 'globalThis' || k in globalThis));
+const REALM_LANGUAGE_GLOBAL_LIST = [...REALM_LANGUAGE_GLOBALS];
+const READONLY_GLOBALS = new Set<string>(['Infinity', 'NaN', 'undefined']);
+const globalProtoCandidate = Object.getPrototypeOf(globalThis);
+const CLEAN_GLOBAL_PROTO =
+  globalProtoCandidate &&
+  globalProtoCandidate !== Object.prototype &&
+  REALM_LANGUAGE_GLOBAL_LIST.every((k) => !(k in globalProtoCandidate))
+    ? globalProtoCandidate
+    : null;
+const SIMPLE_PARAM_LIST = /^\s*[A-Za-z_$][\w$]*(?:\s*,\s*[A-Za-z_$][\w$]*)*\s*$/;
+const NEEDS_REWRITE = /\b(?:import\s*\(|eval\s*\(|await\b)/;
+const NEEDS_THIS_BIND = /\b(?:this|eval)\b/;
 
 function sourceMapURL(code: string): string | undefined {
   return /\/\/[#@] sourceMappingURL=(\S+)\s*$/.exec(code)?.[1];
@@ -226,32 +240,59 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
 
   /**
    * Function constructor for an emulated vm context: compiles functions inside the context's global proxy and,
-   * for sloppy-mode functions, binds an omitted receiver (undefined/null) to that proxy so idioms like
-   * `new Function('return this')()` (Istanbul/Jest coverage, lodash, core-js) see the sandbox global rather than
-   * the outer realm's globalThis.
+   * when a sloppy-mode function mentions `this` or `eval`, binds an omitted receiver (undefined/null) to that
+   * proxy so idioms like `new Function('return this')()` (Istanbul/Jest coverage, lodash, core-js) see the
+   * sandbox global rather than the outer realm's globalThis.
    */
   const contextFunction = (context: AnyObject, proxy: AnyObject): AnyObject => {
     const ContextFunction = function Function(this: unknown, ...args: unknown[]) {
-      const strs = args.map(String);
-      // Validate parameters and body with the engine's Function parser without running anything.
-      NativeFunction(...strs);
-      const raw = strs.length ? strs[strs.length - 1] : '';
-      const params = strs.slice(0, -1).join(',');
-      const hdo = context[rt.privateSymbols.host_defined_option_symbol];
-      const body = raw ? imports(raw, callerFile(ContextFunction) ?? 'anonymous', hdo) : '';
-      const inner = evalInScope.call(proxy, proxy, `(function anonymous(${params}\n) {\n${body}\n})`) as Function;
-      let strict = false;
-      try {
-        void inner.caller;
-      } catch {
-        strict = true;
+      const n = args.length;
+      const raw = n ? String(args[n - 1]) : '';
+      let params = '';
+      let simpleParams = true;
+      if (n === 2) {
+        params = String(args[0]);
+        simpleParams = SIMPLE_PARAM_LIST.test(params);
+      } else if (n === 3) {
+        const p0 = String(args[0]);
+        const p1 = String(args[1]);
+        simpleParams = SIMPLE_PARAM_LIST.test(p0) && SIMPLE_PARAM_LIST.test(p1);
+        params = `${p0},${p1}`;
+      } else if (n > 3) {
+        const parts: string[] = new Array(n - 1);
+        for (let i = 0; i < n - 1; i++) {
+          const p = String(args[i]);
+          parts[i] = p;
+          if (simpleParams && !SIMPLE_PARAM_LIST.test(p)) simpleParams = false;
+        }
+        params = parts.join(',');
       }
-      const fn = strict
-        ? inner
-        : new NativeProxy(inner, {
+      const needsRewrite = raw.length > 0 && NEEDS_REWRITE.test(raw);
+      // Simple ASCII parameter lists + a body with no `}` cannot break out of the function wrapper;
+      // anything else is syntax-checked by the engine's Function parser first without executing.
+      if (!simpleParams || needsRewrite || raw.includes('}')) {
+        const strs = n > 1 ? [...args.slice(0, n - 1).map(String), raw] : n ? [raw] : [];
+        NativeFunction(...strs);
+      }
+      const body = needsRewrite
+        ? imports(raw, callerFile(ContextFunction) ?? 'anonymous', context[rt.privateSymbols.host_defined_option_symbol])
+        : raw;
+      const inner = evalInScope.call(proxy, proxy, `(function anonymous(${params}\n) {\n${body}\n})`) as Function;
+      let fn: Function = inner;
+      if ((raw.length > 0 && NEEDS_THIS_BIND.test(raw)) || (params.length > 0 && NEEDS_THIS_BIND.test(params))) {
+        let strict = false;
+        try {
+          void inner.caller;
+        } catch {
+          strict = true;
+        }
+        if (!strict) {
+          fn = new NativeProxy(inner, {
             apply: (target, thisArg, argArray) =>
               Reflect.apply(target, thisArg === undefined || thisArg === null ? proxy : thisArg, argArray),
           });
+        }
+      }
       if (new.target && new.target !== ContextFunction) Object.setPrototypeOf(fn, new.target.prototype);
       return fn;
     };
@@ -276,56 +317,59 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
       const hidden = new Set<string>();
       const deleted = new Set<string>();
       let contextFn: AnyObject | null = null;
-      const isReadonlyGlobal = (k: string): boolean => k === 'Infinity' || k === 'NaN' || k === 'undefined';
-      const fallback = (k: string | symbol) =>
-        typeof k === 'string' && !deleted.has(k) && !(k in context) && LANGUAGE_GLOBALS.has(k) && (k === 'globalThis' || k in globalThis);
-      const getFallback = (k: string): unknown =>
-        k === 'globalThis' ? proxy : k === 'Function' ? (contextFn ??= contextFunction(context, proxy!)) : (globalThis as AnyObject)[k];
       proxy = new NativeProxy(context, {
-        get: (t, k) => (fallback(k) ? getFallback(k as string) : Reflect.get(t, k)),
-        set: (t, k, v, receiver) => {
-          const virtual = fallback(k);
-          if (virtual && isReadonlyGlobal(k as string)) return false;
-          // Materialize virtual/deleted globals directly on target so OrdinarySetWithOwnDescriptor does not see
-          // our virtual descriptor and call defineProperty({ value: v }) without writable/configurable.
-          const ok = Reflect.set(t, k, v, (virtual || (typeof k === 'string' && deleted.has(k))) && receiver === proxy ? t : receiver);
-          if (ok && typeof k === 'string') deleted.delete(k);
-          return ok;
+        get: (t, k) => {
+          if (REALM_LANGUAGE_GLOBALS.has(k as string) && (deleted.size === 0 || !deleted.has(k as string)) && !(k in t)) {
+            return k === 'globalThis' ? proxy : k === 'Function' ? (contextFn ??= contextFunction(context, proxy!)) : (globalThis as AnyObject)[k as string];
+          }
+          return t[k as string];
         },
-        defineProperty: (t, k, desc) => {
-          const ok = Reflect.defineProperty(t, k, desc);
-          if (ok && typeof k === 'string') deleted.delete(k);
-          return ok;
+        set: (t, k, v, receiver) => {
+          if ((k === 'Infinity' || k === 'NaN' || k === 'undefined') && (deleted.size === 0 || !deleted.has(k)) && !(k in t)) {
+            return false;
+          }
+          return Reflect.set(t, k, v, receiver === proxy ? t : receiver);
         },
         deleteProperty: (t, k) => {
-          if (fallback(k)) {
-            if (isReadonlyGlobal(k as string)) return false;
-            deleted.add(k as string);
-            return true;
+          if (REALM_LANGUAGE_GLOBALS.has(k as string)) {
+            if ((deleted.size === 0 || !deleted.has(k as string)) && !(k in t)) {
+              if (READONLY_GLOBALS.has(k as string)) return false;
+              deleted.add(k as string);
+              return true;
+            }
+            const ok = Reflect.deleteProperty(t, k);
+            if (ok) deleted.add(k as string);
+            return ok;
           }
-          const ok = Reflect.deleteProperty(t, k);
-          if (ok && typeof k === 'string' && LANGUAGE_GLOBALS.has(k)) deleted.add(k);
-          return ok;
+          return Reflect.deleteProperty(t, k);
         },
         has: (t, k) => {
-          if (typeof k === 'string' && hidden.has(k)) return false;
-          return fallback(k) || Reflect.has(t, k);
+          if (hidden.size > 0 && hidden.has(k as string)) return false;
+          if (REALM_LANGUAGE_GLOBALS.has(k as string) && (deleted.size === 0 || !deleted.has(k as string))) return true;
+          return k in t;
         },
         ownKeys: (t) => {
           const keys = Reflect.ownKeys(t);
           if (!Object.isExtensible(t)) return keys;
-          for (const k of LANGUAGE_GLOBALS) {
-            if (fallback(k)) keys.push(k);
+          const proto = Object.getPrototypeOf(t);
+          const cleanProto = proto === null || proto === Object.prototype || (CLEAN_GLOBAL_PROTO !== null && proto === CLEAN_GLOBAL_PROTO);
+          if (keys.length === 0 && deleted.size === 0 && cleanProto) return REALM_LANGUAGE_GLOBAL_LIST.slice();
+          const own = keys.length > 0 ? new Set(keys) : null;
+          for (let i = 0; i < REALM_LANGUAGE_GLOBAL_LIST.length; i++) {
+            const k = REALM_LANGUAGE_GLOBAL_LIST[i];
+            if ((deleted.size === 0 || !deleted.has(k)) && (!own || !own.has(k)) && (cleanProto || !(k in t))) keys.push(k);
           }
           return keys;
         },
         getOwnPropertyDescriptor: (t, k) => {
           const d = Reflect.getOwnPropertyDescriptor(t, k);
           if (d) return d;
-          if (!fallback(k) || !Object.isExtensible(t)) return undefined;
+          if (!REALM_LANGUAGE_GLOBALS.has(k as string) || (deleted.size > 0 && deleted.has(k as string)) || !Object.isExtensible(t) || k in t) {
+            return undefined;
+          }
           return {
-            value: getFallback(k as string),
-            writable: !isReadonlyGlobal(k as string),
+            value: k === 'globalThis' ? proxy : k === 'Function' ? (contextFn ??= contextFunction(context, proxy!)) : (globalThis as AnyObject)[k as string],
+            writable: !READONLY_GLOBALS.has(k as string),
             enumerable: false,
             configurable: true,
           };
