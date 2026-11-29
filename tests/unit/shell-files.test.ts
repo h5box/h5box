@@ -730,6 +730,8 @@ describe("the desktop's files: what each of its two scripts holds (scripts/build
     for (const word of [opWords('en').deleteNote, opWords('en').copying, opWords('en').trash.emptyFailed, pickerWords('en').replace, pickerWords('zh').readOnly, 'Sort by', 'Date modified']) assert.ok(!code.includes(word), word);
     // Nor the question before something goes (window.ts ask()), what a drag draws and says, the details' cells, a download's word, the trash's restore.
     for (const word of ['alertdialog', '.f-dialog', '.f-ghost', '.fv .icon i {', windowWords('en').moveTo, windowWords('en').noFolderDownload, opWords('en').trash.unknownLeft]) assert.ok(!code.includes(word), word);
+    // Nor the trash's entries to its tasks, which only the engine calls (engine.ts putAll(), restoreAll(), purgeAll()): what each leaves in the code.
+    for (const word of ['kind:"trash"', '.putting.add(', '"restore"', '.forget(']) assert.ok(!code.includes(word), word);
     const { gzipSync } = await import('node:zlib');
     const gz = gzipSync(bytes, { level: 9 }).byteLength;
     assert.ok(gz <= DESKTOP_GZ, `desktop.js: ${gz} bytes gzipped, over ${DESKTOP_GZ}: ${JSON.stringify(inputs)}`);
