@@ -11,6 +11,7 @@ export { trackTasks } from './cards.ts';
 export { createPicker } from './picker.ts';
 import { BIN, COMPUTER, plainPath } from '../home.ts';
 import type { ScreenWindow } from '../screen.ts';
+import { CARDS_STYLE } from './cards.ts';
 import { dirOf, join } from './client.ts';
 import type { Item, Listing } from './model.ts';
 import { extOf, jpegSize, pictureSize, sizeText, textOf, timeText } from './open.ts';
@@ -169,7 +170,7 @@ export const WINDOW_STYLE = `
 .fp-buttons .f-btn { min-width: 96px; }
 .fp-buttons .f-btn.primary { background: var(--f-accent); color: #0b1020; }
 .fp-buttons .f-btn[disabled] { opacity: 0.45; pointer-events: none; }
-`;
+${CARDS_STYLE}`;
 
 /** The shell's own small pictures, stroked (16 × 16), as the frames' buttons are (shell.ts). */
 export const GLYPHS = {
@@ -842,6 +843,13 @@ export function overlay(shell: FileShell, layer: HTMLElement, cls: string, label
  * said to be), a text as text (its first TEXT_MAX bytes); a file named as a text that is none, or one whose name does
  * not say what it is and whose start is no text, is downloaded. Escape, a press beside it or its button closes it.
  */
+/** Downloads the files of `items` (FileShell.download()); a folder is said to be none to download. */
+export function download(shell: FileShell, layer: HTMLElement, items: Item[]): void {
+  const list = items.filter((i) => i.entry && !i.dir).map((i) => ({ path: i.path, size: i.entry!.size }));
+  if (items.some((i) => i.dir)) shell.say(shell.words.noFolderDownload);
+  if (list.length) shell.ops.download(list, layer);
+}
+
 export function preview(shell: FileShell, layer: HTMLElement, item: Item): void {
   const doc = layer.ownerDocument;
   const words = shell.words;

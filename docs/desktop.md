@@ -1166,6 +1166,10 @@ const a = await box.display.pick({ kind: 'save', currentName: 'a.md', filters: [
   样式）；`desktop.notepad.js` 5 960 → 6 867（+907）；`display.js` 43 671 → 45 029（+1 358：核对、模态）；`screen.js` +191、`shell.js` +199、`h5box.js` +8、
   `kernel.worker.js` +14、`lite.js` +8、`agent.desktop.js` +49、`agent.js` +7（清单的那一行与工具说明）；`desktop.tasks.js`、`frame.js` 不变。框放进 `desktop.files.js` 而不另起脚本：它就是文件窗口加一条，
   另起要把 `window.ts`（约 22 KB gzip）再打一份。
+- **数字·修复轮**（并入 int/c 之后，`gzip -9`）：任务卡与托盘按钮的样式（`CARDS_STYLE`，主脚本只留托盘的 `[hidden]`）、下载（读出与点链接）、
+  外来文件与拖入的文件夹条目变成可读的样子（`engine.ts` 的 `incoming`，连同 `page-drop.ts` 的 `entriesOf`）挪进 `desktop.files.js`；
+  主脚本里只留建 `<input type=file>` 并在手势里同步 `click()`、拖放事件里同步取条目（隔了 `await` 浏览器就不认）。下载不要手势，整段按需。
+  `dist/desktop.js` 27 695 → 27 051，测试自己打的包 27 972 → 27 274（上限 28 000 没动），`desktop.files.js` 26 280 → 27 213。
 
 以后可加的（这一步不做）：接盒里程序的请求（portal，第 2 步）、“文档”“表格”改回走它（第 3 步）、缩略图、搜索之外的过滤、收藏夹、最近位置、
 框里的复制移动删除重命名、预览栏、在框里按类型下拉改名字的扩展名。

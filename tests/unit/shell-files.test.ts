@@ -709,10 +709,10 @@ describe("the desktop's files: what each of its two scripts holds (scripts/build
   // does without until the first operation (or a choice) loads it.
   it('desktop.files.js is the window, the engine of the operations and their cards, with their words and a few small functions of the file layer: not the layer, its view or its tables', async () => {
     const { code, inputs } = await bundle('src/display/files/window.ts');
-    assert.deepEqual(Object.keys(inputs).sort(), ['cards', 'client', 'engine', 'open', 'ops', 'picker', 'props', 'trashinfo', 'window', 'words'].map((n) => `src/display/files/${n}.ts`).concat('src/display/home.ts'));
+    assert.deepEqual(Object.keys(inputs).sort(), ['cards', 'client', 'engine', 'open', 'ops', 'picker', 'props', 'trashinfo', 'window', 'words'].map((n) => `src/display/files/${n}.ts`).concat('src/display/home.ts', 'src/display/page-drop.ts'));
     // Of the modules it shares with the desktop's script, little: no table of types, none of the layer's own words.
     const bytes = (n: string): number => inputs[`src/display/files/${n}`] ?? inputs[`src/display/${n}`];
-    assert.ok(bytes('client.ts') < 400 && bytes('open.ts') < 2500 && bytes('home.ts') < 300 && bytes('ops.ts') < 200, JSON.stringify(inputs));
+    assert.ok(bytes('client.ts') < 400 && bytes('open.ts') < 2500 && bytes('home.ts') < 300 && bytes('ops.ts') < 200 && bytes('page-drop.ts') < 300, JSON.stringify(inputs));
     for (const word of ['wordprocessingml', fileWords('zh').newFileName, fileWords('en').trash.unknownLeft]) assert.ok(!code.includes(word), word);
     assert.ok(code.includes(opWords('en').deleteNote) && code.includes(opWords('en').trash.notHere));
   });
@@ -723,6 +723,8 @@ describe("the desktop's files: what each of its two scripts holds (scripts/build
     const { code, bytes, inputs } = await bundle('src/display/desktop.ts');
     // Nor the file chooser (files/picker.ts, docs/desktop.md 选择框): only its entry (a kind of window, the view's ViewHost.pick).
     for (const n of ['engine', 'cards', 'window', 'props', 'trashinfo', 'picker']) assert.ok(!(`src/display/files/${n}.ts` in inputs), n);
+    // Nor the cards' styles, nor what is read out of the box to download or put into it from outside (the engine's).
+    assert.ok(!code.includes('.f-task') && !code.includes('createObjectURL') && !('src/display/page-drop.ts' in inputs), JSON.stringify(inputs));
     for (const word of [opWords('en').deleteNote, opWords('en').copying, opWords('en').trash.emptyFailed, pickerWords('en').replace, pickerWords('zh').readOnly]) assert.ok(!code.includes(word), word);
     const { gzipSync } = await import('node:zlib');
     const gz = gzipSync(bytes, { level: 9 }).byteLength;
