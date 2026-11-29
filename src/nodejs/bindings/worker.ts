@@ -165,7 +165,10 @@ export function createWorkerBinding(rt: Runtime, messaging: () => Messaging): Bi
     }
 
     stopThread(): void {
-      if (this.running) rt.sys.call(K.thread_kill, this.tid);
+      if (this.running) {
+        rt.sys.call(K.thread_kill, this.tid);
+        if (this.slot >= 0) messaging().table.markDead(this.slot);
+      }
     }
 
     private finishHandle(): void {

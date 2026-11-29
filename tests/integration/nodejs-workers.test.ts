@@ -818,6 +818,65 @@ describe('Node.js runtime: worker_threads', { skip }, () => {
         delete process.env.H5_SPIN;
         delete process.env.H5_AFTER_KILL;
 
+        // 1b. Un-awaited w.terminate() followed immediately by process.env write (main thread parent).
+        for (let round = 0; round < 5; round++) {
+          process.env.H5_SYNC_SPIN = '0';
+          const w = new Worker(\`
+            const { parentPort } = require('node:worker_threads');
+            parentPort.postMessage('go');
+            for (let i = 1; ; i++) process.env.H5_SYNC_SPIN = String(i);
+          \`, { eval: true, env: SHARE_ENV });
+          await new Promise((resolve, reject) => {
+            w.once('message', resolve);
+            w.once('error', reject);
+          });
+          await new Promise((r) => setTimeout(r, 50));
+          const done = w.terminate();
+          // Must not deadlock even before awaiting terminate() or yielding to the event loop.
+          process.env.H5_SYNC_AFTER = 'main-' + round;
+          assert.strictEqual(process.env.H5_SYNC_AFTER, 'main-' + round);
+          assert.match(process.env.H5_SYNC_SPIN, /^\\d+$/);
+          await done;
+        }
+        delete process.env.H5_SYNC_SPIN;
+        delete process.env.H5_SYNC_AFTER;
+
+        // 1c. Un-awaited w.terminate() followed immediately by process.env write (Worker parent -> child Worker).
+        const parentWorker = new Worker(\`
+          const assert = require('node:assert');
+          const { Worker, SHARE_ENV, parentPort } = require('node:worker_threads');
+          (async () => {
+            for (let round = 0; round < 3; round++) {
+              process.env.H5_NESTED_SPIN = '0';
+              const child = new Worker(\\\`
+                const { parentPort } = require('node:worker_threads');
+                parentPort.postMessage('go');
+                for (let i = 1; ; i++) process.env.H5_NESTED_SPIN = String(i);
+              \\\`, { eval: true, env: SHARE_ENV });
+              await new Promise((resolve, reject) => {
+                child.once('message', resolve);
+                child.once('error', reject);
+              });
+              await new Promise((r) => setTimeout(r, 50));
+              const done = child.terminate();
+              process.env.H5_NESTED_AFTER = 'worker-' + round;
+              assert.strictEqual(process.env.H5_NESTED_AFTER, 'worker-' + round);
+              assert.match(process.env.H5_NESTED_SPIN, /^\\\\d+$/);
+              await done;
+            }
+            parentPort.postMessage('nested-ok');
+          })().catch((e) => { console.error(e); process.exit(1); });
+        \`, { eval: true, env: SHARE_ENV });
+        const nestedRes = await new Promise((resolve, reject) => {
+          parentWorker.once('message', resolve);
+          parentWorker.once('error', reject);
+          parentWorker.once('exit', (c) => { if (c !== 0) reject(new Error('parentWorker exit ' + c)); });
+        });
+        assert.strictEqual(nestedRes, 'nested-ok');
+        await new Promise((resolve) => parentWorker.once('exit', resolve));
+        delete process.env.H5_NESTED_SPIN;
+        delete process.env.H5_NESTED_AFTER;
+
         // 2. Concurrent multi-thread writes (including growth past the 32 KiB initial slot).
         const workers = [];
         for (let id = 0; id < 4; id++) {

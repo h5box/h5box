@@ -568,7 +568,7 @@ function createEnv(
   };
   const makeAlive = (sab: SharedArrayBuffer): ((tid: number) => boolean) => {
     const words = new Int32Array(sab);
-    return (tid: number) => WakeTable.hasTidIn(words, tid);
+    return (tid: number) => WakeTable.hasTidIn(words, tid) && rt.sys.n(K.tkill, tid, 0) === 0;
   };
   let shared: SharedEnv | null = sharedSab && wakeSab ? new SharedEnv(sharedSab, makeAlive(wakeSab), rt.ctx.tid) : null;
   if (shared) {
