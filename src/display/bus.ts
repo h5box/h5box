@@ -10,7 +10,7 @@
 // eavesdropping and monitors, policy.
 
 import type { ClientConnection } from './host.ts';
-import { CALL, decodeMessage, encodeBody, encodeMessage, ERROR, isBusName, isInterface, isMember, isPath, messageLength, NO_REPLY_EXPECTED, RETURN, SIGNAL, splitSignature, TYPE_NAMES, WireError, type Message, type Outgoing, type Value } from './dbus-wire.ts';
+import { CALL, decodeMessage, encodeBody, encodeMessage, ERROR, readBody, isBusName, isInterface, isMember, isPath, messageLength, NO_REPLY_EXPECTED, RETURN, SIGNAL, splitSignature, TYPE_NAMES, WireError, type Message, type Outgoing, type Value } from './dbus-wire.ts';
 
 export const DRIVER = 'org.freedesktop.DBus';
 const DRIVER_PATH = '/org/freedesktop/DBus';
@@ -222,8 +222,9 @@ interface Peer {
   /** Calls it made that wait for replies. */
   waiting: number;
   conn: ClientConnection | null;
-  /** A service's: gets its messages. */
+  /** A service's: gets its messages, their bodies decoded with strings cut at `cap` bytes (dbus-wire.ts readBody). */
   deliver: ((msg: Message) => void) | null;
+  cap?: number;
   /** A process's: what it was sent and has not read yet, and the sends in order. */
   queued: number;
   out: Promise<void>;
@@ -379,10 +380,10 @@ export class Bus {
     }
   }
 
-  /** A display's service, on the bus at once under a unique name; `deliver` gets what is sent to it. */
-  service(deliver: (msg: Message) => void): Service {
+  /** A display's service, on the bus at once under a unique name; `deliver` gets what is sent to it (strings past `cap` bytes cut). */
+  service(deliver: (msg: Message) => void, cap = Infinity): Service {
     const name = `:1.${this.next++}`;
-    const peer: Peer = { name, pid: 0, rules: [], names: new Set(), waiting: 0, conn: null, deliver, queued: 0, out: Promise.resolve(), closed: false };
+    const peer: Peer = { name, pid: 0, rules: [], names: new Set(), waiting: 0, conn: null, deliver, cap, queued: 0, out: Promise.resolve(), closed: false };
     this.peers.set(name, peer);
     this.ownerChanged(name, '', name);
     return {
@@ -465,6 +466,8 @@ export class Bus {
     if (peer.deliver) {
       const d = peer.deliver;
       const m = msg as Message;
+      // Decoded here, where a malformed body closes the connection it came on.
+      if (m.raw) readBody(m, peer.cap);
       queueMicrotask(() => !peer.closed && d(m));
     } else this.write(peer, bytes ?? encodeMessage(msg));
   }
@@ -500,9 +503,13 @@ export class Bus {
     this.route(peer, msg);
   }
 
-  /** Routes `msg` from `from` (its sender set to `from`'s name). */
-  private route(from: Peer, input: Message): void {
-    const msg: Message = { ...input, sender: from.name! };
+  /**
+   * Routes `msg` from `from` (its sender set to `from`'s name). Its body is decoded only for the bus itself, a service
+   * of the display's (`cap`: its bound on strings) or a match rule with argN keys: what is passed on to a process is
+   * passed on as it came, unchecked (the process checks it, as with any peer's).
+   */
+  private route(from: Peer, msg: Message): void {
+    msg.sender = from.name!;
     if (msg.dest === DRIVER) return this.driver(from, msg);
     if (msg.dest === undefined) {
       if (msg.type === SIGNAL) return this.broadcast(msg);

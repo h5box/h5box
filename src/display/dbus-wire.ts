@@ -45,6 +45,7 @@ export interface Message {
   /** The body as it came, in the message's byte order (`little`): passed on unchanged. */
   raw: Uint8Array;
   little: boolean;
+  /** The body's values: of a message decoded (decodeMessage), decoded the first time they are read (readBody). */
   body: Value[];
 }
 
@@ -114,6 +115,8 @@ const encoder = new TextEncoder();
 class Reader {
   private readonly bytes: Uint8Array;
   private readonly little: boolean;
+  /** Strings of more bytes are cut to this many (at a character's start), the rest not read. */
+  cap = Infinity;
   /** Where bytes[0] is in the message (alignment counts from the message's start). */
   private readonly base: number;
   private readonly view: DataView;
@@ -147,8 +150,13 @@ class Reader {
     this.need(length + 1);
     const at = this.pos;
     if (this.bytes[at + length] !== 0) throw new WireError('a string not ended by NUL');
-    const raw = this.bytes.subarray(at, at + length);
+    let raw = this.bytes.subarray(at, at + length);
     if (raw.includes(0)) throw new WireError('a string with NUL in it');
+    if (length > this.cap) {
+      let end = this.cap;
+      while (end > 0 && (raw[end] & 0xc0) === 0x80) end--;
+      raw = raw.subarray(0, end);
+    }
     let text: string;
     try {
       text = utf8.decode(raw);
@@ -361,9 +369,10 @@ export function encodeBody(sig: string, values: Value[], little = true): Uint8Ar
   return w.result();
 }
 
-/** The values of body `bytes` of signature `sig`; it must hold them and nothing more. */
-export function decodeBody(sig: string, bytes: Uint8Array, little = true): Value[] {
+/** The values of body `bytes` of signature `sig`; it must hold them and nothing more. Strings past `cap` bytes are cut (Reader.cap). */
+export function decodeBody(sig: string, bytes: Uint8Array, little = true, cap = Infinity): Value[] {
   const r = new Reader(bytes, little);
+  r.cap = cap;
   const out = splitSignature(sig).map((t) => r.read(t));
   if (r.left !== 0) throw new WireError('bytes left after the body');
   return out;
@@ -398,8 +407,8 @@ export function messageLength(head: Uint8Array, max: number): number {
 }
 
 /**
- * Decodes one whole message: its header checked (version 1, a serial, the fields the type needs, valid names), its
- * body decoded. null for a message of a type the specification has not (to be ignored). A message that says it
+ * Decodes one whole message: its header checked (version 1, a serial, the fields the type needs, valid names); its
+ * body is decoded when it is first read (readBody), and a message passed on unread is passed on unchecked. null for a message of a type the specification has not (to be ignored). A message that says it
  * carries descriptors is a WireError: none were agreed (bus.ts answers NEGOTIATE_UNIX_FD with ERROR).
  */
 export function decodeMessage(bytes: Uint8Array): Message | null {
@@ -440,8 +449,20 @@ export function decodeMessage(bytes: Uint8Array): Message | null {
   if (type === ERROR && (m.error === undefined || m.replySerial === undefined)) throw new WireError('an error without its name or reply serial');
   if (type === RETURN && m.replySerial === undefined) throw new WireError('a return without its reply serial');
   if (m.replySerial === 0) throw new WireError('a reply serial of 0');
-  m.body = decodeBody(m.sig, m.raw, little);
+  Object.defineProperty(m, 'body', { configurable: true, enumerable: true, get: () => readBody(m) });
   return m;
+}
+
+/**
+ * The body of `msg` (from decodeMessage), decoded now if it was not (strings past `cap` bytes cut, Reader.cap), and
+ * kept: a message is decoded once. A WireError for a malformed one.
+ */
+export function readBody(msg: Message, cap = Infinity): Value[] {
+  const d = Object.getOwnPropertyDescriptor(msg, 'body');
+  if (d && 'value' in d) return d.value as Value[];
+  const body = decodeBody(msg.sig, msg.raw, msg.little, cap);
+  Object.defineProperty(msg, 'body', { configurable: true, enumerable: true, writable: true, value: body });
+  return body;
 }
 
 /** What encodeMessage() takes: a message's header, and its body as values (`body`) or as bytes in its byte order (`raw`). */

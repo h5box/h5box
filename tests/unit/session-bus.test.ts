@@ -248,7 +248,7 @@ describe('session bus: connections (bus.ts)', () => {
       }, /first message is not Hello/],
       ['a malformed message', async (p) => {
         await p.hello();
-        const b = p.encode({ type: CALL, dest: 'a.b', path: '/', member: 'M', sig: 'b', body: [true] });
+        const b = p.encode({ type: CALL, dest: 'org.freedesktop.DBus', path: '/', member: 'GetId', sig: 'b', body: [true] });
         b[b.length - 4] = 3;
         p.write(b);
       }, /a boolean of 3/],
@@ -446,6 +446,33 @@ describe('session bus: connections (bus.ts)', () => {
     await until(() => d.messages.find((x) => x.member === 'Bytes'), 'the call in single bytes', 20_000);
     const ms = performance.now() - t;
     assert.ok(ms < 10_000, `${Math.round(ms)} ms`);
+  });
+
+  it('passed on, a body is not decoded: as it came, unchecked, quickly; for match rules with argN, once', async () => {
+    const { bus, c } = await setup();
+    const d = await join(bus);
+    // A boolean of 3 to d: the bus passes it on (d, as any peer, checks what it reads); to the bus it would close c.
+    const bad = c.encode({ type: CALL, flags: 1, dest: d.name, path: '/', member: 'Bad', sig: 'b', body: [true] });
+    bad[bad.length - 4] = 3;
+    c.write(bad);
+    const got = await until(() => d.messages.find((m) => m.member === 'Bad'), 'the malformed call at d');
+    assert.throws(() => got.body, /a boolean of 3/);
+    assert.equal(c.closed, false);
+    // 1 MiB of empty arrays (aay): passed on without being decoded.
+    const n = (LIMITS.message - 1024) / 4;
+    const big = c.encode({ type: CALL, flags: 1, dest: d.name, path: '/', member: 'Big', sig: 'aay', body: [Array.from({ length: n }, () => new Uint8Array(0))] });
+    const t = performance.now();
+    c.write(big);
+    await until(() => d.received > big.length, 'the 1 MiB call at d', 10_000);
+    console.log(`a call of 1 MiB of empty arrays passed on: ${(performance.now() - t).toFixed(1)} ms`);
+    // A rule with argN: the signal's body decoded, for it; a malformed one then closes its sender.
+    await d.bus('AddMatch', 's', ["member='S',arg0='x'"]);
+    c.write(c.encode({ type: SIGNAL, path: '/', iface: 'a.b', member: 'S', sig: 's', body: ['x'] }));
+    await d.signal((m) => m.member === 'S', 'S at d');
+    const worse = c.encode({ type: SIGNAL, path: '/', iface: 'a.b', member: 'S', sig: 'b', body: [true] });
+    worse[worse.length - 4] = 3;
+    c.write(worse);
+    await until(() => c.closed, 'c closed');
   });
 
   it('bytes not read: 2 MiB a connection, 32 MiB the bus; past those, the one with the most goes first, logged', async () => {
