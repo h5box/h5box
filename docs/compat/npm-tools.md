@@ -81,6 +81,9 @@
     - `Object.freeze(this)` 不抛错（与基线一致）；`delete this.Math` / `delete Math` 之后 `'Math' in this` 为 `false`、`this.Math` 为 `undefined`、`typeof Math` 为 `'undefined'`、再赋值 `Math = 5` 落回上下文且不污染外层 realm，但裸读 `Math` 返回 `undefined` 而非抛 `ReferenceError`（`with (scope)` 下 `typeof Math` 与裸读 `Math` 触发完全相同的 `has`/`get` 陷阱，不能在不破坏 `typeof` 特性探测的前提下单独抛错；严格模式裸赋值 `Math = 5` 同理）。
     - `Function.prototype.toString.call({})` 的报错栈里多一帧运行时的 `Object.toString` 包装帧；上下文的 `Object.getOwnPropertyNames(this)` 次序与真 Node 不同（真 Node 先按引擎内建顺序，盒内按自有属性与 `LANGUAGE_GLOBALS` 顺序）。
     - 含 `eval` 的函数在 `Function.prototype.toString()` 中会露出编译期改写：直接 `eval(x)` 维持主干原有的 `eval(__h5box_eval(x, …))`（不加 `__h5box_deval`），`vm` 上下文内的间接 `eval` 引用（如 `(0, eval)`）会露出不带编号的 `__h5box_ie(eval)`。
+    - `__h5box_ie` 由上下文的作用域代理提供：`'__h5box_ie' in this`、`this.__h5box_ie`、`Object.getOwnPropertyNames(this)` 都看不到它，但裸写的 `typeof __h5box_ie` 得 `'function'`（真 Node 为 `'undefined'`）；用户自己 `var __h5box_ie = 1` 或赋值之后，裸读这个名字得到的仍是钩子（真 Node 得 `1`），间接 `eval` 照旧留在上下文里。
+    - 上下文里真正用到间接 `eval` 的每份不同源码都要经 `acorn` 解析一次（同一份源码按源码缓存，只解析一次）：同一上下文里 2 万段各不相同的 `(0, eval)("i")`，不做隔离的主干约 558 [548–656] ms，本分支约 775 [728–833] ms（+39%，3 轮交替）。
+    - `mayContainCodeEval` 只在确定 `eval` 都在注释、字符串、正则或属性名里时才跳过解析；`)`、`}`、注释之后与 `of`／`yield`／`await` 之后的 `/`，以及代码里拼出 e、v、a、l 的 `\u` 转义，一律回落 `acorn`。
     - `fs.watch` 收到 `IN_IGNORED` 之后 `byWd` 中该项待 watcher `close()` 时再清（内核 `wd` 单调递增，实际不会碰撞）。
     - 上下文 `Function` 目前在 Node（V8）中完整验证，WebKit（JSC）尚未实测。
   - **上游版本行为备忘（与原生 Node 一致）**：TypeScript 6.0 默认 `types: []`（`ts-jest` 需在 `tsconfig.json` 显式写 `"types": ["jest"]`）、默认启用 `noUncheckedSideEffectImports`、使用 `outDir` 需配 `rootDir`；`webpack-dev-server@6.1.0` 默认校验 WebSocket `Origin` 头。
