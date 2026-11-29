@@ -463,6 +463,12 @@ const NOTEPAD_WINDOW_ZH = {
   tooLarge: '有 {n} MB 以上，记事本存不下。',
   noFolder: '它所在的文件夹已经不在了',
   whole: '这个位置的存储不能整份替换文件（保存到一半失败会留下半个文件），所以没有保存。',
+  open: '打开…',
+  saveAs: '另存为…',
+  textFiles: '文本文件',
+  allFiles: '所有文件',
+  elsewhere: '“{name}”已在另一个记事本窗口里打开。',
+  tooBig: '“{name}”超过 {n} MB，记事本打不开。',
 };
 
 export type NotepadWindowWords = typeof NOTEPAD_WINDOW_ZH;
@@ -503,7 +509,62 @@ const NOTEPAD_WINDOW_EN: NotepadWindowWords = {
   tooLarge: 'More than {n} MB: Notepad cannot save it.',
   noFolder: 'the folder it was in is gone',
   whole: 'The storage here cannot replace a file whole (a save failing halfway would leave half a file), so it was not saved.',
+  open: 'Open…',
+  saveAs: 'Save As…',
+  textFiles: 'Text files',
+  allFiles: 'All files',
+  elsewhere: '“{name}” is open in another Notepad window.',
+  tooBig: '“{name}” is larger than {n} MB: Notepad cannot open it.',
 };
 
 export const notepadWords = (lang: string): NotepadWords => (zh(lang) ? NOTEPAD_ZH : NOTEPAD_EN);
 export const notepadWindowWords = (lang: string): NotepadWindowWords => (zh(lang) ? NOTEPAD_WINDOW_ZH : NOTEPAD_WINDOW_EN);
+
+// The file chooser's (docs/desktop.md 选择框), in desktop.files.js with the file windows.
+const PICKER_ZH = {
+  titles: { open: '打开', save: '另存为', folder: '选择文件夹' },
+  accept: { open: '打开', save: '保存', folder: '选择文件夹' },
+  cancel: '取消',
+  fileName: '文件名：',
+  folderName: '文件夹：',
+  fileType: '文件类型',
+  newFolder: '新建文件夹',
+  empty: '请输入文件名。',
+  dots: '“.”和“..”不能用作文件名。',
+  slash: '文件名不能含“/”。',
+  long: '文件名太长：至多 255 个字节。',
+  notFound: '找不到“{name}”：请检查文件名。',
+  noFolder: '找不到文件夹“{name}”。',
+  notFile: '“{name}”是文件夹，不是文件。',
+  readOnly: '不能保存到这个文件夹：它是只读的，或者要先授予写入。请换一个位置。',
+  noPlace: '请先进入要保存到的文件夹。',
+  replace: '“{name}”已经存在。要替换它吗？',
+  replaceDetail: '替换会覆盖它原来的内容。',
+  replaceYes: '替换',
+};
+
+export type PickerWords = typeof PICKER_ZH;
+
+const PICKER_EN: PickerWords = {
+  titles: { open: 'Open', save: 'Save As', folder: 'Select Folder' },
+  accept: { open: 'Open', save: 'Save', folder: 'Select Folder' },
+  cancel: 'Cancel',
+  fileName: 'File name:',
+  folderName: 'Folder:',
+  fileType: 'File type',
+  newFolder: 'New folder',
+  empty: 'Type a file name.',
+  dots: '“.” and “..” cannot be file names.',
+  slash: 'A file name cannot contain “/”.',
+  long: 'The file name is too long: 255 bytes at most.',
+  notFound: '“{name}” was not found: check the file name.',
+  noFolder: 'The folder “{name}” was not found.',
+  notFile: '“{name}” is a folder, not a file.',
+  readOnly: 'This folder cannot be saved to: it is read-only, or writing to it must be granted first. Choose another location.',
+  noPlace: 'Go into the folder to save to first.',
+  replace: '“{name}” already exists. Do you want to replace it?',
+  replaceDetail: 'Replacing it overwrites what it has.',
+  replaceYes: 'Replace',
+};
+
+export const pickerWords = (lang: string): PickerWords => (zh(lang) ? PICKER_ZH : PICKER_EN);

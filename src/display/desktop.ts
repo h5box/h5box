@@ -161,7 +161,7 @@ interface OwnWindow {
   remove(): void;
 }
 /** Whether the desktop draws window `w` itself (ScreenWindow's flag of each such kind). */
-const drawn = (w: ScreenWindow | undefined): boolean => !!(w?.files || w?.tasks || w?.notepad);
+const drawn = (w: ScreenWindow | undefined): boolean => !!(w?.files || w?.tasks || w?.notepad || w?.picker);
 
 const STYLE = `
 .screen { background: var(--h5box-desktop-background, radial-gradient(85% 70% at 16% 10%, #3f7fdc 0%, transparent 62%), radial-gradient(70% 62% at 90% 92%, #5b41c4 0%, transparent 58%),
@@ -560,7 +560,9 @@ export function createDesktop(h: DesktopHost): Desktop {
       m.createTaskWindow({ shell: fs, call: h.call, box, window: w, whole, windows: () => windows, app: (id) => byId.get(id), icon: (id, css) => img(id, css), activate: () => claim(w.id) }),
     ),
     // A notepad (notepad.ts, desktop.notepad.js).
-    notepad: ownKind('the notepad', loadNotepad, (m, w, box, whole) => m.createNotepad({ shell: fs, box, window: w, whole, send: h.send, activate: () => claim(w.id) })),
+    notepad: ownKind('the notepad', loadNotepad, (m, w, box, whole) => m.createNotepad({ shell: fs, box, window: w, whole, send: h.send, call: h.call, windows: () => windows, activate: () => claim(w.id) })),
+    // A file chooser (files/picker.ts, desktop.files.js).
+    picker: ownKind('the file chooser', fs.windows, (m, w, box, whole) => m.createPicker({ shell: fs, box, window: w, whole, send: h.send, activate: () => claim(w.id) })),
   };
   /**
    * Where the keyboard is, as the desktop told the display (a press on the desktop, on a file window, a Tab into one):
@@ -587,7 +589,7 @@ export function createDesktop(h: DesktopHost): Desktop {
     const whole = Number.isInteger(h.scale());
     const seen = new Set<number>();
     for (const w of windows) {
-      const make = w.files ? kinds.files : w.tasks ? kinds.tasks : w.notepad ? kinds.notepad : null;
+      const make = w.files ? kinds.files : w.tasks ? kinds.tasks : w.notepad ? kinds.notepad : w.picker ? kinds.picker : null;
       const box = make && h.box(w.id);
       if (!make || !box) continue;
       seen.add(w.id);
@@ -627,7 +629,7 @@ export function createDesktop(h: DesktopHost): Desktop {
     const active = h.root.activeElement;
     const own = active !== null && (desk.contains(active) || [...wins.values()].some((w) => w.el.contains(active)));
     if (fw) {
-      if (!fw.el.contains(active) && (own || h.focused() || (active !== null && h.screen.contains(active)))) fw.focus();
+      if (!fw.el.contains(active) && (own || active === null || h.focused() || h.screen.contains(active))) fw.focus();
     } else if (focused && own) h.focus();
   };
   /** The file window whose frame (the shell's, data-window) an event is on. */
@@ -680,7 +682,7 @@ export function createDesktop(h: DesktopHost): Desktop {
     if (notices.has(kind)) return;
     notices.set(kind, setTimeout(() => notices.delete(kind), LIMIT_NOTICE_MS));
     loadTasks().then(
-      (m) => showLimit(m.limitText(lang, kind)),
+      (m) => m.limitNotice(fs.notices, lang, kind, openTasks, TOAST_MS),
       (err) => {
         // Not shown: the next time the limit takes effect is tried again.
         clearTimeout(notices.get(kind));
@@ -689,21 +691,6 @@ export function createDesktop(h: DesktopHost): Desktop {
       },
     );
   };
-  const showLimit = (text: { title: string; note: string }): void => {
-    const card = doc.createElement('div');
-    card.className = 'f-task toast limit';
-    card.setAttribute('role', 'alert');
-    const open = button('f-btn');
-    open.textContent = tasks.taskManager;
-    open.style.marginTop = '9px';
-    // Gone once the task manager is open; there still where it could not be.
-    open.addEventListener('click', () => void openTasks().then((done) => done && card.remove()));
-    card.append(Object.assign(doc.createElement('strong'), { textContent: text.title }), Object.assign(doc.createElement('small'), { textContent: text.note }), open);
-    card.addEventListener('click', (ev) => ev.target === card && card.remove());
-    fs.notices.append(card);
-    setTimeout(() => card.remove(), TOAST_MS);
-  };
-
   return {
     sheet,
     panel: () => Math.round(panel.getBoundingClientRect().height) || 40,

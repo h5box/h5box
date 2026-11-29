@@ -44,6 +44,13 @@ const TYPES: [FileKind, Record<string, string>][] = [
 
 const BY_EXT = /* @__PURE__ */ new Map<string, { kind: FileKind; mime: string }>(/* @__PURE__ */ TYPES.flatMap(([kind, exts]) => Object.entries(exts).map(([ext, mime]) => [ext, { kind, mime }])));
 
+/** Whether MIME type `mime` is one of the table's (`type/*`: of that type), not minding case. */
+export function knownMime(mime: string): boolean {
+  const m = mime.toLowerCase();
+  for (const t of BY_EXT.values()) if (t.mime === m || (m.endsWith('/*') && t.mime.startsWith(m.slice(0, -1)))) return true;
+  return false;
+}
+
 /** A name's extension, lower case, without the dot: '' for none (a leading dot is none: ".bashrc"). */
 export function extOf(name: string): string {
   const dot = name.lastIndexOf('.');

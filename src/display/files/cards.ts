@@ -16,6 +16,25 @@ const CARDS = 4;
 const KEPT = 20;
 
 
+/** The cards' progress, failure and close button, and the tray button (a card itself, which the desktop's toast is, and the tray hidden are FILES_STYLE's): on the screen with the windows' styles. */
+export const CARDS_STYLE = `
+.f-task progress { all: unset; display: block; height: 4px; margin-top: 9px; border-radius: 2px; background: rgb(255 255 255 / 12%); overflow: hidden; }
+.f-task progress::-webkit-progress-bar { background: transparent; }
+.f-task progress::-webkit-progress-value { background: var(--f-accent); border-radius: 2px; }
+.f-task progress::-moz-progress-bar { background: var(--f-accent); border-radius: 2px; }
+.f-task progress:indeterminate::-moz-progress-bar { background: transparent; }
+.f-task.failed { border-color: #e5484d; }
+.taskbar button.f-tray { flex: none; min-width: 0; display: inline-flex; align-items: center; gap: 5px; padding: 0 8px; background: transparent; font-size: 12px; }
+.taskbar button.f-tray:hover, .taskbar button.f-tray[aria-expanded="true"] { background: rgb(255 255 255 / 14%); }
+.f-tray b { width: 16px; height: 16px; border-radius: 50%; background: #e5484d; color: #fff; font: 700 11px/16px var(--f-font); text-align: center; }
+.f-task.failed strong { color: #ff8589; white-space: normal; overflow-wrap: anywhere; }
+.f-task.failed progress, .f-task.over progress { display: none; }
+.f-task .x { position: absolute; right: 8px; top: 8px; width: 24px; height: 24px; }
+.f-task .x:hover { background: rgb(255 255 255 / 12%); }
+.f-task .x::before, .f-task .x::after { content: ''; position: absolute; left: 6px; top: 11.25px; width: 12px; height: 1.5px; background: currentColor; transform: rotate(45deg); }
+.f-task .x::after { transform: rotate(-45deg); }
+`;
+
 /** What the cards are given by the file layer (shell.ts): where they go, and its words. */
 export interface CardsHost {
   ops: Ops;

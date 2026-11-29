@@ -250,6 +250,13 @@ describe('agent: the desktop tools', () => {
     assert.match(DESKTOP_TOOLS.find((t) => t.name === 'desktop_look')!.description, /File Explorer or Task Manager or Notepad/);
   });
 
+  it("lists the desktop's file chooser as the built-in one, the user's (its picture is a blank block)", async () => {
+    const { ops, state } = fakeDisplay();
+    state.windows.push(Object.assign(win(9, { title: 'Open', appId: '', pid: 0, focused: true }), { kind: 'picker' as const }));
+    const list = await runTool(new FakeKit(ops), 'desktop_look', { action: 'windows' });
+    assert.match(list.content, /\n- File chooser window 9 "Open" \(the desktop's built-in file chooser, for the user: it asks which files to open or where to save; a blank block in screenshots\): at \d+, \d+, \d+x\d+, has the keyboard$/);
+  });
+
   it('knows keys by the names models write them', () => {
     assert.deepEqual(keyCodes('ctrl+shift+t'), ['ControlLeft', 'ShiftLeft', 'KeyT']);
     assert.deepEqual(keyCodes('Return'), ['Enter']);

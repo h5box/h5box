@@ -271,6 +271,8 @@ class PageScreen implements Screen {
   private readonly page = new MessageChannel();
   /** Each window's element (by window) and each surface's canvas in it (by canvas number, ScreenSurface). */
   private readonly boxes = new Map<number, HTMLDivElement>();
+  /** Over each window of the page's own that a modal one is over (ScreenWindow.blocked): what takes the presses on it, which bring that one forward. */
+  private readonly shields = new Map<number, HTMLDivElement>();
   private readonly canvases = new Map<number, HTMLCanvasElement>();
   /** Canvases of surfaces GPU workers draw that no layout had yet (their windows are not shown yet). */
   private readonly early = new Set<number>();
@@ -1047,6 +1049,9 @@ class PageScreen implements Screen {
       }
       Object.assign(box.style, { left: `${whole ? w.x : 0}px`, top: `${whole ? w.y : 0}px`, zIndex: String(2 * i + 2), display: w.hidden ? 'none' : '' });
       boxes.add(w.id);
+      // Under a modal window: its content takes neither the keyboard nor the pointer (a client's: the display gives it neither).
+      box.inert = w.blocked === true;
+      if (w.blocked && !w.surfaces.length) this.shield(w, box);
       w.surfaces.forEach((s, j) => {
         this.early.delete(s.id);
         let c = this.canvases.get(s.id);
@@ -1073,6 +1078,7 @@ class PageScreen implements Screen {
       this.worker!.postMessage({ type: 'gone', surface: id } satisfies ToPainterFromPage);
     }
     for (const [id, box] of this.boxes) if (!boxes.has(id)) (box.remove(), this.boxes.delete(id));
+    for (const [id, s] of this.shields) if (!windows.some((w) => w.id === id && w.blocked)) (s.remove(), this.shields.delete(id));
     if (this.webwin && !(this.webwin instanceof Promise)) this.webwin.layout(windows);
     else if (!this.webwin && windows.some((w) => w.web)) this.webwin = this.loadWebWindows();
     this.shell?.layout(windows);
@@ -1084,6 +1090,23 @@ class PageScreen implements Screen {
     this.wake.want(windows.some((w) => w.info.inhibitsIdle === true));
     const timings = ((this.host as { h5boxLayouts?: { at: number; ms: number }[] }).h5boxLayouts ??= []);
     if (timings.push({ at: t0, ms: performance.now() - t0 }) > TIMINGS) timings.shift();
+  }
+
+  /** Over window `w` of the page's own, which a modal one is over (after its `box`): a press there brings that one forward (FromPage press: the display does so). */
+  private shield(w: ScreenWindow, box: HTMLDivElement): void {
+    let s = this.shields.get(w.id);
+    if (!s) {
+      s = document.createElement('div');
+      s.className = 'window shield';
+      this.own(s);
+      s.addEventListener('pointerdown', (ev) => {
+        ev.preventDefault();
+        this.send({ type: 'press', window: w.id, part: 0, ...this.where(ev) });
+      });
+      this.shields.set(w.id, s);
+    }
+    if (s.previousSibling !== box) box.after(s);
+    Object.assign(s.style, { left: `${w.x}px`, top: `${w.y}px`, width: `${w.width}px`, height: `${w.height}px`, zIndex: box.style.zIndex, display: box.style.display });
   }
 
   /** The pointer left the clients' windows for a web window (once: until it moves over them again). */

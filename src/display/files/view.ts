@@ -35,6 +35,8 @@ export interface ViewHost {
   busy?(item: Item): boolean;
   /** More of the menu on the view itself (not on an item): before the view's own entries. */
   menu?(): MenuItem[];
+  /** A file chooser's (picker.ts): what can be chosen (the rest is dimmed), one at most but `many`; it takes no drops and gives no drags. */
+  pick?: { can(item: Item): boolean; many: boolean };
   /** Lays `items` out itself in a view `width` wide, and draws each (This PC's tiles in groups): null, the usual grid. */
   plan?(items: Item[], width: number, layout: ViewLayout): Plan | null;
 }
@@ -178,7 +180,7 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
     b.replaceChildren(shell.picture(item, geo.icon), ...(own ? own.parts : [name, ...cells.map((text) => Object.assign(doc.createElement('i'), { textContent: text }))]));
     b.title = own?.title ?? item.app?.comment ?? item.name;
     // A directory takes what is dropped on it (not one in the trash).
-    if (item.dir && !item.trashed) b.dataset.drop = item.place?.path ?? item.path;
+    if (item.dir && !item.trashed && !host.pick) b.dataset.drop = item.place?.path ?? item.path;
     else delete b.dataset.drop;
   };
 
@@ -196,6 +198,7 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
       b.classList.toggle('starting', busy);
       if (busy) b.setAttribute('aria-busy', 'true');
       else b.removeAttribute('aria-busy');
+      if (host.pick) b.setAttribute('aria-disabled', String(!host.pick.can(item)));
       if (path === cursor) b.setAttribute('aria-current', 'true');
       else b.removeAttribute('aria-current');
       b.tabIndex = path === stop ? 0 : -1;
@@ -272,6 +275,9 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
   const later = (): void => void (drawing ||= requestAnimationFrame(draw));
 
   const tell = (): void => {
+    // A chooser's: only what it can choose, and one but where it chooses many (the one with the keyboard's mark, else the last).
+    const p = host.pick;
+    if (p) for (const path of chosen) if (!p.can(list[at.get(path)!]) || (!p.many && chosen.size > 1 && path !== cursor)) chosen.delete(path);
     mark();
     host.changed?.();
   };
@@ -590,7 +596,7 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
     // A press that moved is no half of a double press.
     last = null;
     const b = box.getBoundingClientRect();
-    if (p.item && p.grab) {
+    if (p.item && p.grab && !host.pick) {
       // A drag of what is chosen: the shell's from here on (it finds where it goes, in whichever view).
       press = null;
       const items = selection().filter((i) => i.entry);
@@ -733,7 +739,7 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
       noteEl.textContent = note;
       noteEl.hidden = items.length > 0 || !note;
       // This PC is no directory: nothing is dropped on it (but on its places).
-      if (host.dir() !== COMPUTER) el.dataset.drop = host.dir();
+      if (host.dir() !== COMPUTER && !host.pick) el.dataset.drop = host.dir();
       else delete el.dataset.drop;
       el.setAttribute('aria-label', host.label?.() ?? shell.name(host.dir()));
       draw();

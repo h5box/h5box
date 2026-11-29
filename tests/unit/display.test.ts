@@ -4745,7 +4745,7 @@ describe('display: file windows (docs/desktop.md 文件窗口)', () => {
         display.update(1, { focused: true });
         assert.equal(await display.openNotepad('/root/a.txt'), 2);
         assert.deepEqual([at().state, at().focused, display.windowList().filter((x) => x.kind === 'notepad').length], ['normal', true, 1]);
-        p.fromPage({ type: 'notepad', window: 2, title: '● a.txt - 记事本' });
+        p.fromPage({ type: 'title', window: 2, title: '● a.txt - 记事本' });
         await until(() => at().title === '● a.txt - 记事本', 'the title the page gave');
         await assert.rejects(display.screenshot({ window: 2 }), errno(95, /^window 2 is a notepad/));
       } finally {
@@ -4809,6 +4809,254 @@ describe('display: file windows (docs/desktop.md 文件窗口)', () => {
       try {
         for (let i = 0; i < 16; i++) await display.openFiles();
         await assert.rejects(display.openNotepad('/root/a.txt'), errno(11, /16 windows of the page's own/));
+      } finally {
+        p.close();
+        display.detach();
+      }
+    });
+  });
+  describe('the file chooser (docs/desktop.md 选择框)', () => {
+    it("pick(): only on a page with a desktop; each part checked, naming the one that is wrong; kind 'picker'; the page's answer (checked), or nothing chosen where it goes unanswered", async () => {
+      const { display } = await setup();
+      await assert.rejects(display.pick({ kind: 'open' }), errno(95, /no page with one/));
+      const p = desktop(display);
+      try {
+        for (const [bad, re] of [
+          [null, /not an object/],
+          [{ kind: 'look' }, /kind/],
+          [{ kind: 'open', multiple: 1 }, /multiple/],
+          [{ kind: 'open', title: 'é'.repeat(513) }, /title is longer than 1024 bytes/],
+          [{ kind: 'save', currentName: 7 }, /currentName is not a string/],
+          [{ kind: 'open', filters: Array.from({ length: 257 }, () => ({})) }, /filters has more than 256/],
+          [{ kind: 'open', filters: [{ name: 'a', patterns: Array.from({ length: 257 }, () => '*') }] }, /filters\[0\]\.patterns has more than 256/],
+          [{ kind: 'open', filters: [{ name: 'a', mimes: ['x'.repeat(256)] }] }, /filters\[0\]\.mimes\[0\] is longer/],
+          [{ kind: 'open', filters: [{ name: 'a' }], currentFilter: 1 }, /currentFilter/],
+          [{ kind: 'open', window: 1.5 }, /window/],
+        ] as const)
+          await assert.rejects(display.pick(bad), errno(22, re), JSON.stringify(bad)?.slice(0, 60));
+        await assert.rejects(display.pick({ kind: 'open', window: 99 }), errno(2, /no window 99/));
+        assert.equal(display.windowList().length, 1, 'none opened');
+        // Answered: what the page says, checked (one path but where several are asked for; a filter of its own).
+        const asked = display.pick({ kind: 'open', filters: [{ name: 'Text', patterns: ['*.txt'], mimes: [] }] });
+        await until(() => layoutOf(p).length === 2, 'the layout with it');
+        const w = display.windowList()[1];
+        assert.deepEqual([w.kind, w.title, w.pid, w.focused], ['picker', '', 0, true], 'untitled until the page titles it in its words');
+        const sw = layoutOf(p)[1];
+        assert.deepEqual([sw.picker?.kind, sw.modal, sw.blocked], ['open', { owner: null, flash: 0 }, undefined]);
+        p.fromPage({ type: 'title', window: w.id, title: '打开' });
+        await until(() => display.windowList()[1]?.title === '打开', 'titled in the desktop\'s words');
+        await assert.rejects(display.screenshot({ window: w.id }), errno(95, /a file chooser/));
+        p.fromPage({ type: 'picked', window: w.id, answer: { paths: ['/root/a.txt'], filter: 0 } });
+        assert.deepEqual(await asked, { paths: ['/root/a.txt'], filter: 0 });
+        assert.equal(display.windowList().length, 1, 'gone once answered');
+        for (const answer of [{ paths: ['/a', '/b'] }, { paths: ['a'] }, { paths: [] }, { paths: ['/a'], filter: 3 }, 'yes']) {
+          const again = display.pick({ kind: 'open' });
+          await until(() => display.windowList().length === 2, 'another');
+          p.fromPage({ type: 'picked', window: display.windowList()[1].id, answer } as never);
+          assert.deepEqual(await again, { cancel: true }, JSON.stringify(answer));
+        }
+        // Closed, or the page gone: nothing chosen.
+        const closed = display.pick({ kind: 'save' });
+        await until(() => display.windowList().length === 2, 'to close');
+        display.close(display.windowList()[1].id);
+        assert.deepEqual(await closed, { cancel: true });
+        const left = display.pick({ kind: 'folder' });
+        await until(() => display.windowList().length === 2, 'to detach');
+        p.close();
+        display.detach();
+        assert.deepEqual(await left, { cancel: true });
+      } finally {
+        p.close();
+        display.detach();
+      }
+    });
+
+    it("modal over a client's window: in its middle, kept above it, the keyboard its own; a press on the client or its taskbar button brings it forward (flashing), the client hears neither; it gone with the client's window; the keyboard back to the client", async () => {
+      const host = new FilesHost();
+      const display = new Display(host, { width: 1200, height: 900 });
+      display.start();
+      const c = await connect(host);
+      const ids = await c.setup();
+      const keyboard = c.id('wl_keyboard');
+      const pointer = c.id('wl_pointer');
+      c.request(ids.seat, 'get_keyboard', [keyboard]);
+      c.request(ids.seat, 'get_pointer', [pointer]);
+      const win = await c.window(host, ids, 1000, 700, solid(1000, 700, [0, 0, 255, 255]));
+      const p = attachPage(display, { width: 1200, height: 900, scale: 1 }, true, SHELL, false, true);
+      try {
+        display.update(1, { x: 50, y: 60 });
+        const asked = display.pick({ kind: 'open', window: 1 });
+        await until(() => display.windowList().length === 2, 'the chooser');
+        const [owner, w] = display.windowList();
+        assert.deepEqual([w.kind, w.focused, owner.focused], ['picker', true, false]);
+        assert.deepEqual([w.x + w.width / 2, w.y + w.height / 2], [owner.x + owner.width / 2, owner.y + owner.height / 2], 'in the middle of its owner');
+        await assert.rejects(display.pick({ kind: 'open', window: 1 }), errno(16, /modal window over it already/));
+        await until(() => layoutOf(p).find((x) => x.id === 1)?.blocked === true, 'the owner blocked on the page');
+        assert.deepEqual(layoutOf(p).find((x) => x.id === w.id)?.modal, { owner: 1, flash: 0 });
+        await tick();
+        c.events();
+        // A press and a key on the client, past the chooser: the client hears nothing; the chooser comes forward, flashing.
+        display.input([{ type: 'pointer', x: 70, y: 80 }, { type: 'button', pressed: true }, { type: 'button', pressed: false }, { type: 'key', key: 'KeyA', pressed: true }, { type: 'key', key: 'KeyA', pressed: false }]);
+        await tick();
+        assert.deepEqual([...names(c, pointer), ...names(c, keyboard)].filter((n) => n === 'button' || n === 'key' || n === 'enter'), [], 'the client heard no press, no key');
+        await until(() => layoutOf(p).find((x) => x.id === w.id)?.modal?.flash === 1, 'flashed');
+        assert.deepEqual(display.windowList().map((x) => [x.id, x.focused]), [[1, false], [w.id, true]]);
+        // Its taskbar button (the owner's): the same.
+        display.update(1, { focused: true });
+        await until(() => layoutOf(p).find((x) => x.id === w.id)?.modal?.flash === 2, 'flashed again');
+        assert.deepEqual(display.windowList().map((x) => [x.id, x.focused]), [[1, false], [w.id, true]]);
+        // Minimized together, back together.
+        display.update(1, { state: 'minimized' });
+        assert.deepEqual(display.windowList().map((x) => x.state), ['minimized', 'minimized']);
+        display.update(1, { focused: true });
+        assert.deepEqual(display.windowList().map((x) => [x.state, x.focused]), [['normal', false], ['normal', true]]);
+        // Closed: the keyboard back to the client.
+        display.close(w.id);
+        assert.deepEqual(await asked, { cancel: true });
+        assert.deepEqual(display.windowList().map((x) => [x.id, x.focused]), [[1, true]]);
+        await until(() => layoutOf(p).find((x) => x.id === 1)?.blocked === undefined, 'unblocked');
+        // The client's window gone: so is the chooser over it.
+        const gone = display.pick({ kind: 'open', window: 1 });
+        await until(() => display.windowList().length === 2, 'over it again');
+        c.request(win.top, 'destroy');
+        assert.deepEqual(await gone, { cancel: true });
+        assert.deepEqual(display.windowList(), []);
+      } finally {
+        p.close();
+        display.detach();
+      }
+    });
+
+    it("a window a modal one is over never has the keyboard: given it (the window shown again, the one on top gone), the modal one has it", async () => {
+      const host = new FilesHost();
+      const display = new Display(host, { width: 1200, height: 900 });
+      display.start();
+      const c = await connect(host);
+      const ids = await c.setup();
+      await c.window(host, ids, 800, 600, solid(800, 600, [0, 0, 255, 255]));
+      const p = attachPage(display, { width: 1200, height: 900, scale: 1 }, true, SHELL, false, true);
+      try {
+        const asked = display.pick({ kind: 'open', window: 1 });
+        await until(() => display.windowList().length === 2, 'the chooser');
+        const chooser = display.windowList()[1].id;
+        const other = await c.window(host, ids, 300, 200, solid(300, 200, RED));
+        await until(() => display.windowList().length === 3, 'another window, on top');
+        display.update(1, { state: 'minimized' });
+        // The owner shown again by the embedder: not raised, its chooser shown with it; the window on top goes.
+        display.update(1, { state: 'normal' });
+        c.request(other.top, 'destroy');
+        await until(() => display.windowList().length === 2, 'the other window gone');
+        assert.deepEqual(display.windowList().map((x) => [x.id, x.focused]), [[1, false], [chooser, true]]);
+        display.close(chooser);
+        assert.deepEqual(await asked, { cancel: true });
+      } finally {
+        p.close();
+        display.detach();
+      }
+    });
+
+    it("minimized and shown again with its owner either way (the owner a client's or a notepad), by the embedder or an agent", async () => {
+      const { display } = await setup();
+      const p = desktop(display);
+      try {
+        const np = await display.openNotepad('/root/a.txt');
+        for (const owner of [1, np]) {
+          const asked = display.pick({ kind: 'open', window: owner });
+          await until(() => display.windowList().length === 3, 'the chooser');
+          const chooser = display.windowList()[2].id;
+          const states = () => display.windowList().filter((x) => x.id === owner || x.id === chooser).map((x) => x.state);
+          display.update(owner, { state: 'minimized' });
+          assert.deepEqual(states(), ['minimized', 'minimized']);
+          display.update(owner, { state: 'normal' });
+          assert.deepEqual(states(), ['normal', 'normal'], `owner ${owner} shown again`);
+          display.update(chooser, { state: 'minimized' });
+          assert.deepEqual(states(), ['minimized', 'minimized']);
+          display.update(chooser, { state: 'normal' }, { source: 'agent' });
+          assert.deepEqual(states(), ['normal', 'normal'], `chooser over ${owner} shown again`);
+          display.close(chooser);
+          assert.deepEqual(await asked, { cancel: true });
+        }
+      } finally {
+        p.close();
+        display.detach();
+      }
+    });
+
+    it("hidden with its owner, a chooser has not the keyboard: the window left shown has it (the owner a client's or a notepad)", async () => {
+      const { display } = await setup();
+      const p = desktop(display);
+      try {
+        const np = await display.openNotepad('/root/a.txt');
+        for (const [owner, other] of [[1, np], [np, 1]]) {
+          const asked = display.pick({ kind: 'open', window: owner });
+          await until(() => display.windowList().length === 3, 'the chooser');
+          const chooser = display.windowList()[2].id;
+          display.update(owner, { state: 'minimized' });
+          const focused = () => display.windowList().filter((x) => x.focused).map((x) => x.id);
+          assert.deepEqual(focused(), [other], `owner ${owner} minimized`);
+          display.update(owner, { focused: true });
+          assert.deepEqual(focused(), [chooser]);
+          display.update(chooser, { state: 'minimized' });
+          assert.deepEqual(focused(), [other], `the chooser over ${owner} minimized`);
+          display.close(chooser);
+          assert.deepEqual(await asked, { cancel: true });
+          display.update(other, { focused: true });
+        }
+      } finally {
+        p.close();
+        display.detach();
+      }
+    });
+
+    it("a drop on a window a modal one is over is not that window's: none (the chooser takes none)", async () => {
+      const host = new FilesHost();
+      const display = new Display(host, { width: 1200, height: 900 });
+      display.start();
+      const c = await connect(host);
+      const ids = await c.setup();
+      c.request(ids.seat, 'get_pointer', [c.id('wl_pointer')]);
+      const device = c.id('wl_data_device');
+      c.request(bindGlobal(c, ids, 'wl_data_device_manager', 3), 'get_data_device', [device, ids.seat]);
+      await c.window(host, ids, 1000, 700, solid(1000, 700, [0, 0, 255, 255]));
+      const p = attachPage(display, { width: 1200, height: 900, scale: 1 }, true, SHELL, false, true);
+      try {
+        display.update(1, { x: 50, y: 60 });
+        const asked = display.pick({ kind: 'open', window: 1 });
+        await until(() => display.windowList().length === 2, 'the chooser');
+        await tick();
+        c.events();
+        // Past the chooser, on the window under it: no drag enters it; the drop goes to no one.
+        const done = display.input([{ type: 'drop', x: 70, y: 80, text: 'dropped' }]);
+        await tick();
+        assert.deepEqual(names(c, device), [], 'the window under the chooser heard no drag');
+        await done;
+        display.close(display.windowList()[1].id);
+        assert.deepEqual(await asked, { cancel: true });
+      } finally {
+        p.close();
+        display.detach();
+      }
+    });
+
+    it("modal over a window of the page's own (a notepad): the page's presses on it bring the chooser forward; it moves not; closed, the chooser goes first", async () => {
+      const { display } = await setup();
+      const p = desktop(display);
+      try {
+        const np = await display.openNotepad('/root/a.txt');
+        const asked = display.pick({ kind: 'save', window: np });
+        await until(() => display.windowList().length === 3, 'the chooser');
+        const w = display.windowList()[2];
+        const before = display.windowList().find((x) => x.id === np)!;
+        p.fromPage({ type: 'press', window: np, part: 0, x: 10, y: 10 });
+        p.fromPage({ type: 'keyboard', window: np });
+        await until(() => layoutOf(p).find((x) => x.id === w.id)?.modal?.flash === 2, 'flashed');
+        const after = display.windowList().find((x) => x.id === np)!;
+        assert.deepEqual([after.x, after.y, after.focused, display.windowList()[2].focused], [before.x, before.y, false, true]);
+        assert.equal(layoutOf(p).find((x) => x.id === np)?.blocked, true);
+        // Its owner closed (asked of the page, as a notepad is): the chooser has gone already.
+        display.close(np);
+        assert.deepEqual(await asked, { cancel: true });
+        await until(() => p.toPage.some((m) => m.type === 'closing' && m.window === np), 'the page asked to close the notepad');
       } finally {
         p.close();
         display.detach();

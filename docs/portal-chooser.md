@@ -5,7 +5,7 @@
 > libdbus 1.14.10、GLib 的 `gdbus`、systemd 的 `busctl`）、工作站的容器（`h5box-toolchain-rust:sc1` 里原生编，libdbus 取 Ubuntu 的
 > `libdbus-1-3_1.14.10-4ubuntu4.1` 解包、不安装）、盒里（同一镜像编成 WALI，本机的 Node 宿主跑，总线用盒里的 Node.js 运行时）。
 > 背景（11-29 定的方向）：选择框由桌面外壳的文件资源管理器提供，程序经 `org.freedesktop.portal.FileChooser` 来要；分三步：
-> ① 外壳的选择框（另一条线）、② 盒提供总线与 FileChooser（这次探路）、③ 程序回到上游的路径、少带补丁。
+> ① 外壳的选择框（另一条线，11-29 做了：`box.display.pick`）、② 盒提供总线与 FileChooser（这次探路）、③ 程序回到上游的路径、少带补丁。
 
 ## 结论与建议
 
@@ -209,6 +209,8 @@ S: (o) 路径；…  S: Response [0, {uris:<as>[…], current_filter:<(sa(us))>[
 
 ## 7. 分步与验收
 
+0. **① 外壳的选择框**（11-29 做了）：`box.display.pick(选项)`，选项与答案的形状即第 4 节 `fileAsk`／`fileAnswer` 用的那一份；模态是显示一侧通用的
+   “窗口 X 有一个模态的子窗口”，Wayland 客户的窗口也成立；记事本的打开、另存为先用上。见 [desktop.md](desktop.md)“选择框”。
 1. **②a 内核一侧的总线与 FileChooser（无头）**：`display` 里加 `bus.ts`、`portal.ts`，`/run/user/0/bus`，环境变量进 `info().env`；
    没接页面时不占 portal 的名字。验收：单元测试（编解码两种字节序、全部类型、匹配规则）；集成测试在 Node 宿主里用**不是自家实现的
    客户**（项目约束）：`portal-demo.wasm` 进程序包，或用 wali-cc 编的 libdbus 加一个小的 C 客户进 `tests/programs`，嵌入方用 Node 一侧

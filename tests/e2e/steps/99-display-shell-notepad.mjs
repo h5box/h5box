@@ -199,7 +199,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     assert.deepEqual([w.title, w.path, w.focused, w.pid], ['note.txt - Notepad', FILE, true, 0]);
     let n = s.notepads[0];
     laidOut(n, 'the find bar closed');
-    assert.deepEqual([n.status.slice(2), n.readOnly, n.spell, n.wrap, n.said, n.buttons.map((b) => b.text)], [['CRLF', 'UTF-8'], false, false, true, 'toolbar note.txt', ['Save', 'Word wrap', 'Find']]);
+    assert.deepEqual([n.status.slice(2), n.readOnly, n.spell, n.wrap, n.said, n.buttons.map((b) => b.text)], [['CRLF', 'UTF-8'], false, false, true, 'toolbar note.txt', ['Open…', 'Save', 'Save As…', 'Word wrap', 'Find']]);
     assert.match(n.font, /mono/i);
     assert.ok(s.buttons.includes('note.txt - Notepad'), `its taskbar button: ${s.buttons}`);
     s = await shows(p, frame, 'the keyboard in its text', (x) => x.active === 'textarea.np-text');
@@ -321,8 +321,8 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     s = await hit('found again', [16, 21]);
     await press(p, 'Escape');
     s = await shows(p, frame, 'Escape in the text: the find box gone, the found still selected', (x) => !x.notepads[0].find && x.active === 'textarea.np-text' && x.notepads[0].at.join() === '16,21');
-    await click(p, s.notepads[0].buttons[1]);
-    s = await shows(p, frame, 'no wrap', (x) => !x.notepads[0].wrap && x.notepads[0].buttons[1].pressed === 'false');
+    await click(p, s.notepads[0].buttons[3]);
+    s = await shows(p, frame, 'no wrap', (x) => !x.notepads[0].wrap && x.notepads[0].buttons[3].pressed === 'false');
 
     // Closing with changes: asked; cancel keeps it, Don't save closes it and leaves the file.
     await click(p, { x: 500, y: 300 });
@@ -366,7 +366,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     s = await state(p, frame);
     await dbl(p, icon(s, 'old.txt'));
     s = await shows(p, frame, 'an old encoding', (x) => x.notepads[0]?.text === 'café\n');
-    assert.deepEqual([s.notepads[0].readOnly, s.notepads[0].note, s.notepads[0].status[3], s.notepads[0].buttons[0].disabled], [true, 'Not UTF-8: view only', 'Windows-1252', true]);
+    assert.deepEqual([s.notepads[0].readOnly, s.notepads[0].note, s.notepads[0].status[3], s.notepads[0].buttons[1].disabled, s.notepads[0].buttons[2].disabled], [true, 'Not UTF-8: view only', 'Windows-1252', true, true]);
     await call(p, 'close', (await notepads(p))[0].id);
     await until(p, 'closed', async () => !(await notepads(p)).length);
     s = await state(p, frame);
@@ -401,7 +401,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
       ta.dispatchEvent(new Event('input'));
     });
     await until(p, 'unmarked', async () => !(await notepads(p))[0].title.startsWith('●'));
-    // Gone with its folder: said at once, not asked first whether to save it back there.
+    // Gone with its folder: said at once, not asked first whether to save it back there; saved as another (the chooser over it), as a text with no file is.
     await press(p, 'Control+End');
     await p.keyboard.type('G');
     await p.evaluate(() => window.box.remove('/root/Desktop', { recursive: true }));
@@ -409,6 +409,8 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await press(p, 'Control+s');
     s = await shows(p, false, 'its folder gone, said, not asked', (x) => x.dialog || (x.notepads[0].bad && x.notepads[0].note === 'Could not save: the folder it was in is gone'));
     assert.equal(s.dialog, null);
+    await until(p, 'the chooser to save as', async () => (await windows(p)).some((w) => w.kind === 'picker' && w.title === 'Save As'));
+    // Closed meanwhile: the chooser goes with it, nothing chosen; asked as it closes.
     await call(p, 'close', (await notepads(p))[0].id);
     s = await shows(p, false, 'asked as it closes', (x) => x.dialog);
     await click(p, answer(s, "Don't save"));
@@ -518,7 +520,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     s = await shows(p, false, 'the file on the desktop', (x) => icon(x, 'f.txt'));
     await dbl(p, icon(s, 'f.txt'));
     s = await shows(p, false, 'read-only, said', (x) => x.notepads[0]?.text === 'three\n' && x.notepads[0].note === 'This location is read-only: view only');
-    assert.deepEqual([s.notepads[0].readOnly, s.notepads[0].buttons[0].disabled], [true, true]);
+    assert.deepEqual([s.notepads[0].readOnly, s.notepads[0].buttons[1].disabled], [true, true]);
     await p.evaluate((d) => navigator.storage.getDirectory().then((r) => r.removeEntry(d, { recursive: true })).catch(() => {}), dir);
   };
 
