@@ -27,23 +27,33 @@ export function installNetSyscalls(k: Kernel): void {
     return f;
   };
 
-  const checkDomain = (domain: number, type: number): void => {
+  const checkDomainAndProtocol = (domain: number, type: number, protocol: number): number => {
     if (domain !== A.AF_INET && domain !== A.AF_INET6 && domain !== A.AF_UNIX) throw new KError(E.AFNOSUPPORT);
-    if (type !== A.SOCK_STREAM && type !== A.SOCK_DGRAM) throw new KError(E.PROTONOSUPPORT);
+    if (type !== A.SOCK_STREAM && type !== A.SOCK_DGRAM) {
+      if (type === A.SOCK_RAW || type === A.SOCK_RDM || type === A.SOCK_SEQPACKET) throw new KError(E.SOCKTNOSUPPORT);
+      throw new KError(E.INVAL);
+    }
+    if (domain === A.AF_UNIX) {
+      if (protocol !== 0) throw new KError(E.PROTONOSUPPORT);
+      return 0;
+    }
+    const want = type === A.SOCK_STREAM ? A.IPPROTO_TCP : A.IPPROTO_UDP;
+    if (protocol !== 0 && protocol !== want) throw new KError(E.PROTONOSUPPORT);
+    return want;
   };
 
   h[K.socket] = (task, domain: number, type: number, protocol: number) => {
     const kind = type & TYPE_MASK;
-    checkDomain(domain, kind);
-    const s = new Socket(k.net, domain, kind, protocol, type & A.SOCK_NONBLOCK);
+    const proto = checkDomainAndProtocol(domain, kind, protocol);
+    const s = new Socket(k.net, domain, kind, proto, type & A.SOCK_NONBLOCK);
     s.uid = task.proc.cred.euid;
     return task.proc.fds.alloc(s, (type & A.SOCK_CLOEXEC) !== 0);
   };
 
-  h[K.socketpair] = (task, domain: number, type: number, _protocol: number) => {
+  h[K.socketpair] = (task, domain: number, type: number, protocol: number) => {
     const kind = type & TYPE_MASK;
     if (domain !== A.AF_UNIX) throw new KError(E.OPNOTSUPP);
-    checkDomain(domain, kind);
+    checkDomainAndProtocol(domain, kind, protocol);
     const [a, b] = createSocketPair(k.net, domain, kind, type & A.SOCK_NONBLOCK);
     a.uid = b.uid = task.proc.cred.euid;
     const cloexec = (type & A.SOCK_CLOEXEC) !== 0;

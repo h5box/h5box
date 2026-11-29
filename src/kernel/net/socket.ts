@@ -950,6 +950,8 @@ export class Socket extends File implements ScmHolder {
           return this.takeError();
         case A.SO_TYPE:
           return this.type;
+        case A.SO_PROTOCOL:
+          return this.protocol;
         case A.SO_DOMAIN:
           return this.domain;
         case A.SO_ACCEPTCONN:

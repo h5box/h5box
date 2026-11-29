@@ -339,6 +339,51 @@ print("ok")
     assert.equal(out, 'ok\n');
   });
 
+  it('validates socket/socketpair protocols and reports SO_PROTOCOL', async () => {
+    const out = await py(
+      t,
+      `
+import errno, socket
+
+for fam, typ, proto, want in (
+    (socket.AF_INET, socket.SOCK_STREAM, 0, socket.IPPROTO_TCP),
+    (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, socket.IPPROTO_TCP),
+    (socket.AF_INET6, socket.SOCK_DGRAM, 0, socket.IPPROTO_UDP),
+    (socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP, socket.IPPROTO_UDP),
+    (socket.AF_UNIX, socket.SOCK_STREAM, 0, 0),
+):
+    with socket.socket(fam, typ, proto) as s:
+        assert s.getsockopt(socket.SOL_SOCKET, socket.SO_PROTOCOL) == want
+
+for args, want in (
+    ((socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_UDP), errno.EPROTONOSUPPORT),
+    ((socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_SCTP), errno.EPROTONOSUPPORT),
+    ((socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_TCP), errno.EPROTONOSUPPORT),
+    ((socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDPLITE), errno.EPROTONOSUPPORT),
+    ((socket.AF_INET6, socket.SOCK_DGRAM, socket.IPPROTO_UDPLITE), errno.EPROTONOSUPPORT),
+    ((socket.AF_UNIX, socket.SOCK_STREAM, socket.IPPROTO_TCP), errno.EPROTONOSUPPORT),
+    ((socket.AF_INET, socket.SOCK_SEQPACKET, 0), errno.ESOCKTNOSUPPORT),
+):
+    try:
+        socket.socket(*args).close()
+    except OSError as e:
+        assert e.errno == want, (args, e.errno, want)
+    else:
+        raise AssertionError(f"expected errno {want} for {args}")
+
+try:
+    a, b = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM, socket.IPPROTO_TCP)
+    a.close(); b.close()
+except OSError as e:
+    assert e.errno == errno.EPROTONOSUPPORT, e
+else:
+    raise AssertionError("expected EPROTONOSUPPORT on socketpair")
+print("ok")
+`,
+    );
+    assert.equal(out, 'ok\n');
+  });
+
   it('no process faulted or called an unimplemented system call', () => {
     assert.deepEqual(problems(t), []);
   });
