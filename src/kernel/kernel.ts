@@ -1151,7 +1151,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     try {
       return await this.execLoaded(task, path, argv, env, () => (handed = true));
     } catch (err) {
-      unfetched = (err as KError).unfetched;
+      unfetched = (err as KError | undefined)?.unfetched;
       throw err;
     } finally {
       if (!handed) this.onLoad?.(proc, false, unfetched);

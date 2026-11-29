@@ -215,7 +215,7 @@ const PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
  * A launch waiting for its first window: what was launched (`app`: a launcher on the desktop is its own) and whose
  * windows it waits for (`of`); its process (0 until spawn() answers); the time it has left of LAUNCH_MS, and while its
  * program runs, since when (performance.now()) and the timer; whether the program it loaded last could not be fetched;
- * what has the host no longer tell it of loading (spawn()).
+ * what stops the host telling it of loads (spawn()'s off()).
  */
 interface Pending {
   pid: number;
