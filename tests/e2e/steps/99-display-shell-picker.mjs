@@ -157,8 +157,10 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
   const icon = (s, name) => s.desk.find((i) => i.name === name);
   const answer = (s, text) => s.answers.find((a) => a.text === text);
   /** box.display.pick(options) under way: its answer (or its failure's message) in window.picked once it comes. */
-  const ask = async (p, options) => {
+  const ask = async (p, frame, options) => {
     await until(p, 'no chooser before another is asked for', async () => (await windows(p)).every((w) => w.kind !== 'picker'));
+    // Nor on the page: the last one's element goes with the layout after.
+    if (reachable(p, frame)) await until(p, 'no chooser on the page', async () => !(await state(p, frame))?.pickers.length);
     await p.evaluate((o) => {
       window.picked = undefined;
       window.box.display.pick(o).then(
@@ -171,7 +173,12 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     until(p, what, () => p.evaluate(() => window.picked)).catch(async (err) => {
       throw new Error(`${err.message}: ${JSON.stringify(await state(p, frame).catch(() => null))?.slice(0, 3000)}`);
     });
-  const shot = async (p, name) => SHOTS && (await p.screenshot({ path: path.join(SHOTS, `${name}.png`) }));
+  /** A picture (SHOTS) once what fades in has (the page's steps only). */
+  const shot = async (p, name) => {
+    if (!SHOTS) return;
+    await until(p, 'still', () => p.evaluate(() => (document.querySelector('#screen > div') ?? document.body.lastElementChild).shadowRoot.getAnimations().every((a) => a.playState !== 'running')));
+    await p.screenshot({ path: path.join(SHOTS, `${name}.png`) });
+  };
 
   /** boot(), enable(), attach() with the desktop (in `lang`); the files the steps choose among. */
   const start = async (p, frame, lang = 'en') => {
@@ -237,7 +244,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     assert.deepEqual(s.panel.map((b) => b.text), ['note.txt - Notepad'], 'no taskbar button of its own');
     assert.deepEqual([s.notepads[0].inert, s.shields], [true, 1]);
     assert.ok(s.scripts.includes('desktop.files.js'), `its script: ${s.scripts}`);
-    await shot(p, 'en-over-notepad');
+    if (!frame) await shot(p, 'en-over-notepad');
 
     // A press on the notepad, and on its taskbar button: the chooser forward, its title bar flashing; no key reaches the notepad.
     await p.mouse.click(owner.x + 30, owner.y + owner.height - 30);
@@ -283,6 +290,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await press(p, 'Control+a');
     await p.keyboard.type('plain');
     await press(p, 'Enter');
+    await until(p, 'on plain.txt', async () => (await windows(p)).find((x) => x.id === np).title === 'plain.txt - Notepad');
     s = await shows(p, frame, 'saved as plain.txt', (x) => !x.pickers.length && x.notepads[0].note === 'Saved');
     assert.equal(await read(p, '/root/Documents/sub/plain.txt'), 'ZB\n');
     // One that is there: asked first; Replace.
@@ -293,8 +301,9 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await press(p, 'Enter');
     s = await shows(p, frame, 'asked to replace', (x) => x.dialog);
     assert.match(s.dialog, /“b\.md” already exists\. Do you want to replace it\?/);
-    await shot(p, 'en-replace');
+    if (!frame) await shot(p, 'en-replace');
     await click(p, answer(s, 'Replace'));
+    await until(p, 'on b.md again', async () => (await windows(p)).find((x) => x.id === np).title === 'b.md - Notepad');
     s = await shows(p, frame, 'replaced', (x) => !x.pickers.length && x.notepads[0].note === 'Saved');
     assert.equal(await read(p, '/root/Documents/sub/b.md'), 'ZB\n');
 
@@ -316,7 +325,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await start(p, frame);
     // Refused, naming what is wrong.
     const refused = async (options) => {
-      await ask(p, options);
+      await ask(p, frame, options);
       return (await picked(p, 'refused')).error;
     };
     assert.match(await refused({ kind: 'any' }), /^EINVAL.*kind/);
@@ -327,7 +336,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     assert.equal((await choosers(p)).length, 0);
     // Its owner closed: nothing chosen.
     const fid = await call(p, 'openFiles', '/root');
-    await ask(p, { kind: 'open', window: fid });
+    await ask(p, frame, { kind: 'open', window: fid });
     await until(p, 'a chooser over the file window', async () => (await choosers(p)).length === 1);
     // One modal window over a window at most.
     assert.match(await p.evaluate((id) => window.box.display.pick({ kind: 'open', window: id }).then(() => '', (e) => e.message), fid), /^EBUSY/);
@@ -337,7 +346,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     assert.equal((await choosers(p)).length, 0);
     if (!reachable(p, frame)) {
       // Gone with the page.
-      await ask(p, { kind: 'folder' });
+      await ask(p, frame, { kind: 'folder' });
       await until(p, 'a chooser', async () => (await choosers(p)).length === 1);
       await call(p, 'detach');
       assert.deepEqual(await picked(p, 'cancelled by detach'), { cancel: true });
@@ -345,29 +354,29 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     }
 
     // A folder: files listed dimmed and not chosen; one chosen; none chosen: where it is.
-    await ask(p, { kind: 'folder', currentFolder: '/root/Documents', title: 'Pick <b>a</b> folder' });
+    await ask(p, frame, { kind: 'folder', currentFolder: '/root/Documents', title: 'Pick <b>a</b> folder' });
     let s = await shows(p, frame, 'the folder chooser', (x) => row(x, 'a.txt'));
     let c = s.pickers[0];
     assert.deepEqual([c.label, c.label2, c.accept.text, c.types, c.commands.includes('New folder')], ['Pick <b>a</b> folder', 'Folder:', 'Select Folder', null, true]);
     assert.deepEqual(c.rows.map((r) => [r.name, r.disabled]), [['sub', false], ['a.txt', true], ['c.bin', true], ['pic.PNG', true]]);
-    await shot(p, 'en-folder');
+    if (!frame) await shot(p, 'en-folder');
     await click(p, row(s, 'a.txt'));
     await ctrlClick(p, row(s, 'sub'));
     s = await shows(p, frame, 'sub chosen', (x) => row(x, 'sub')?.selected && x.pickers[0].name === 'sub');
     assert.equal(row(s, 'a.txt').selected, false);
     await click(p, s.pickers[0].accept);
     assert.deepEqual(await picked(p, 'the folder'), { paths: ['/root/Documents/sub'] });
-    await ask(p, { kind: 'folder', currentFolder: '/root/Documents/sub' });
+    await ask(p, frame, { kind: 'folder', currentFolder: '/root/Documents/sub' });
     s = await shows(p, frame, 'the folder chooser in sub', (x) => row(x, 'b.md'));
     await click(p, s.pickers[0].accept);
     assert.deepEqual(await picked(p, 'where it is'), { paths: ['/root/Documents/sub'] });
 
     // Several files, Ctrl; the filters: globs not minding case, types; the one chosen last in the answer.
     const filters = [{ name: 'Text', patterns: ['*.TXT', '[ab].md'] }, { name: 'Pictures', patterns: [], mimes: ['image/png', 'x-unknown/none'] }, { name: 'Odd', patterns: [''], mimes: ['x-unknown/none'] }];
-    await ask(p, { kind: 'open', multiple: true, currentFolder: '/root/Documents', filters });
+    await ask(p, frame, { kind: 'open', multiple: true, currentFolder: '/root/Documents', filters });
     s = await shows(p, frame, 'the text filter', (x) => row(x, 'a.txt'));
     assert.deepEqual(s.pickers[0].rows.map((r) => r.name), ['sub', 'a.txt']);
-    await shot(p, 'en-open');
+    if (!frame) await shot(p, 'en-open');
     const types = async (value) => {
       await screenOf(p, frame).evaluate((v) => {
         const sel = (document.querySelector('#screen > div') ?? document.body.lastElementChild).shadowRoot.querySelector('.fp-foot select');
@@ -386,7 +395,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await click(p, s.pickers[0].accept);
     assert.deepEqual(await picked(p, 'two files'), { paths: ['/root/Documents/a.txt', '/root/Documents/c.bin'], filter: 2 });
     // One at most where it is not asked for several.
-    await ask(p, { kind: 'open', currentFolder: '/root/Documents' });
+    await ask(p, frame, { kind: 'open', currentFolder: '/root/Documents' });
     s = await shows(p, frame, 'one at most', (x) => row(x, 'c.bin'));
     await click(p, row(s, 'a.txt'));
     s = await shows(p, frame, 'a.txt chosen', (x) => row(x, 'a.txt')?.selected);
@@ -399,7 +408,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await press(p, 'Enter');
     assert.deepEqual(await picked(p, 'a path typed', frame), { paths: ['/root/Documents/sub/b.md'] });
     // A name that is nowhere: said, and it stays.
-    await ask(p, { kind: 'open', currentFolder: '/root/Documents' });
+    await ask(p, frame, { kind: 'open', currentFolder: '/root/Documents' });
     s = await shows(p, frame, 'to open again', (x) => row(x, 'a.txt'));
     await click(p, s.pickers[0].nameAt2);
     await p.keyboard.type('nothing.txt');
@@ -409,7 +418,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     assert.deepEqual(await picked(p, 'cancelled'), { cancel: true });
 
     // Saving where nothing can be written: said, it stays; a bad name said; a good one elsewhere answered, with the filter's extension.
-    await ask(p, { kind: 'save', currentFolder: '/mnt/ro', currentName: 'out', filters: [{ name: 'Markdown', patterns: ['*.md'] }] });
+    await ask(p, frame, { kind: 'save', currentFolder: '/mnt/ro', currentName: 'out', filters: [{ name: 'Markdown', patterns: ['*.md'] }] });
     s = await shows(p, frame, 'the save chooser in /mnt/ro', (x) => x.pickers[0]?.address.at(-1) === 'ro');
     await press(p, 'Enter');
     s = await shows(p, frame, 'not writable, said', (x) => x.pickers[0]?.note.startsWith('This folder cannot be saved to'));
@@ -424,7 +433,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     assert.equal(await read(p, '/root/Documents/out.md'), null, 'the chooser makes no file');
 
     // Gone with the page.
-    await ask(p, { kind: 'folder' });
+    await ask(p, frame, { kind: 'folder' });
     await until(p, 'a chooser', async () => (await choosers(p)).length === 1);
     await call(p, 'detach');
     assert.deepEqual(await picked(p, 'cancelled by detach'), { cancel: true });
@@ -441,7 +450,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await call(p, 'update', term, { x: 150, y: 40 });
     await until(p, 'the program where it was put', async () => (await windows(p)).find((x) => x.id === term).x === 150);
     const log = async () => (await read(p, '/tmp/term.log')).trim().split('\n');
-    await ask(p, { kind: 'open', window: term });
+    await ask(p, frame, { kind: 'open', window: term });
     const w = await until(p, 'the chooser over the program', async () => (await choosers(p))[0]);
     const owner = (await windows(p)).find((x) => x.id === term);
     assert.ok(Math.abs(w.x + w.width / 2 - (owner.x + owner.width / 2)) <= 1, `in the middle of its owner: ${JSON.stringify([w, owner])}`);
@@ -504,7 +513,8 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
 
   /** Pictures of it (SHOTS): Chinese. */
   const zh = async (p) => {
-    await start(p, false, 'zh-CN');
+    const frame = false;
+    await start(p, frame, 'zh-CN');
     const np = await notepad(p, false);
     await call(p, 'update', np, { x: 200, y: 80, width: 700, height: 540 });
     await press(p, 'Control+o');
@@ -520,11 +530,11 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await press(p, 'Escape');
     await shows(p, false, '回到另存为', (x) => !x.dialog);
     await press(p, 'Escape');
-    await ask(p, { kind: 'folder', currentFolder: '/root/Documents' });
+    await ask(p, frame, { kind: 'folder', currentFolder: '/root/Documents' });
     await shows(p, false, '选择文件夹', (x) => row(x, 'a.txt'));
     await shot(p, 'zh-folder');
     await press(p, 'Escape');
-    await ask(p, { kind: 'open', currentFolder: '/root/Documents' });
+    await ask(p, frame, { kind: 'open', currentFolder: '/root/Documents' });
     await shows(p, false, '打开', (x) => row(x, 'a.txt'));
     await shot(p, 'zh-open');
   };
