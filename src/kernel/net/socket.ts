@@ -1048,10 +1048,14 @@ export class Socket extends File implements ScmHolder {
     this.outUdp = null;
     this.changeWait.wake();
   }
-  /** Closes a socket that is not owned by any fd table (host-side use): its sends that wait end. */
+  /**
+   * Closes a socket that is not owned by any fd table (host-side use): its sends that wait end, and what it had not
+   * read goes with its buffer (the box's end, which may stay open, still refers to it).
+   */
   closeFromHost(): void {
     this.endSends = true;
     this.unref();
+    if (this.state === 'closed') this.rx.drop();
   }
 
   describe(): string {

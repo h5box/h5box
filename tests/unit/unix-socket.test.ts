@@ -92,6 +92,22 @@ describe('a stream socket: a send that waits when its connection ends (as Linux)
   });
 });
 
+describe('a UNIX-domain stream socket the host closes while the process holds its end (the session bus)', () => {
+  it('lets go of its receive buffer and what it had not read; the process still reads its own, then sees the end', async () => {
+    const [box, bus] = pair();
+    await box.send(null, new Uint8Array(1000), 0, null);
+    await bus.send(null, new Uint8Array(3000), 0, null);
+    bus.closeFromHost();
+    assert.equal(bus.rx.capacity, 0);
+    assert.equal(bus.rx.available, 0);
+    assert.equal(box.poll() & (A.POLLOUT | A.POLLHUP), A.POLLOUT | A.POLLHUP);
+    await assert.rejects(box.send(null, new Uint8Array(1), A.MSG_NOSIGNAL, null), (e: KError) => e.errno === E.PIPE);
+    assert.equal((await box.recv(null, 1 << 20, 0)).data.byteLength, 3000);
+    assert.equal((await box.recv(null, 1 << 20, 0)).data.byteLength, 0);
+    box.closeFromHost();
+  });
+});
+
 describe('a UNIX-domain stream socket: whether its reader looked for more since the last byte sent', () => {
   it('a read that finds nothing, a poll without input: yes; a byte sent since: no', async () => {
     const [a, b] = pair();
