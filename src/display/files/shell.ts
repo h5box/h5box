@@ -168,6 +168,8 @@ export interface FileShell {
   readonly tray: HTMLElement;
   /** The module of the file windows (dist/desktop.files.js), loaded when first asked for. */
   windows(): Promise<typeof import('./window.ts')>;
+  /** A script of the desktop's next to this one, with its styles: see createFileShell's own. */
+  script<M>(file: string, style: (m: M) => string): () => Promise<M>;
   remove(): void;
 }
 
@@ -188,7 +190,6 @@ export const FILES_STYLE = `
 .fv .icon.drop, .fv .icon.drop:hover { background: color-mix(in srgb, var(--f-accent) 50%, transparent); border-color: var(--f-accent); }
 .fv.drop { box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--f-accent) 70%, transparent); }
 .fv-note { position: absolute; inset: 56px 0 auto; text-align: center; color: var(--f-dim); pointer-events: none; }
-.fv-note[hidden] { display: none; }
 .fv-band { position: absolute; z-index: 1; box-sizing: border-box; border: 1px solid color-mix(in srgb, var(--f-accent) 85%, transparent); background: color-mix(in srgb, var(--f-accent) 22%, transparent); pointer-events: none; }
 .fv-rename { all: unset; position: absolute; z-index: 2; box-sizing: border-box; padding: 2px 4px; border: 1px solid var(--f-accent); border-radius: 3px; background: #15171a; color: #fff;
   font: inherit; text-align: center; white-space: pre-wrap; overflow-wrap: anywhere; overflow: hidden; user-select: text; -webkit-user-select: text; cursor: text; }
@@ -231,7 +232,6 @@ export const FILES_STYLE = `
 .f-btn.primary:hover { filter: brightness(1.08); }
 .f-tasks { position: absolute; right: 10px; bottom: calc(var(--tb, 0px) + 10px); width: min(340px, calc(100% - 20px)); display: flex; flex-direction: column; gap: 8px; }
 .f-task { position: relative; padding: 12px 38px 12px 14px; border-radius: 8px; background: #2b2d33; border: 1px solid rgb(255 255 255 / 10%); box-shadow: 0 8px 24px rgb(0 0 0 / 45%); animation: f-pop 0.12s ease-out; }
-.f-task[hidden] { display: none; }
 .f-task strong { display: block; font-weight: 600; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .f-task small { display: block; margin-top: 3px; color: var(--f-dim); font-size: 12px; overflow-wrap: anywhere; }
 .f-task.toast strong { white-space: normal; overflow-wrap: anywhere; }
@@ -604,26 +604,35 @@ export function createFileShell(h: FileShellHost): FileShell {
   };
 
   /**
-   * The file windows' module, with its styles on the screen: loaded when a window or a preview first asks, whichever is
-   * first. One that could not be is asked for again by the next that asks, at another address (the browser keeps an
-   * import that failed as failed); it fails as UNLOADED.
+   * A script next to this one (`file`), with its styles (`style`) on the screen: loaded once; one that could not be is
+   * asked for again by the next that asks, at another address (the browser keeps an import that failed as failed).
    */
-  let module: Promise<typeof import('./window.ts')> | null = null;
-  let tries = 0;
+  const script = <M>(file: string, style: (m: M) => string): (() => Promise<M>) => {
+    let module: Promise<M> | null = null;
+    let tries = 0;
+    return () =>
+      (module ??= (import(/* @vite-ignore */ new URL(`${file}${tries ? `?${tries}` : ''}`, import.meta.url).href) as Promise<M>).then(
+        (m) => {
+          h.root.adoptedStyleSheets = [...h.root.adoptedStyleSheets, sheet(style(m))];
+          return m;
+        },
+        (err) => {
+          module = null;
+          tries++;
+          throw err;
+        },
+      ));
+  };
+  /** The file windows' module: loaded when a window or a preview first asks, whichever is first; it fails as UNLOADED. */
+  const loadWindows = script<typeof import('./window.ts')>('desktop.files.js', (m) => m.WINDOW_STYLE);
   let ready = false;
   const windows = (): Promise<typeof import('./window.ts')> =>
-    (module ??= (import(/* @vite-ignore */ new URL(`desktop.files.js${tries ? `?${tries}` : ''}`, import.meta.url).href) as Promise<typeof import('./window.ts')>).then(
-      (m) => {
-        h.root.adoptedStyleSheets = [...h.root.adoptedStyleSheets, sheet(m.WINDOW_STYLE)];
-        ready = true;
-        return m;
-      },
+    loadWindows().then(
+      (m) => ((ready = true), m),
       (err) => {
-        module = null;
-        tries++;
         throw new Error(`${UNLOADED}: ${(err as Error)?.message ?? err}`);
       },
-    ));
+    );
 
   /**
    * A file no application opens that may be a text: in the notepad where it is one (what its name says is text and is
@@ -710,6 +719,7 @@ export function createFileShell(h: FileShellHost): FileShell {
     notices: panel,
     tray,
     windows,
+    script,
     remove() {
       closeMenu();
       offOps();

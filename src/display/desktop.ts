@@ -191,7 +191,6 @@ const STYLE = `
 .taskbar .pending { display: flex; flex: 0 1 auto; min-width: 0; gap: 4px; height: 100%; }
 .taskbar .clock { flex: none; display: flex; flex-direction: column; align-items: end; justify-content: center; padding: 0 8px; font-size: 12px; line-height: 1.3; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .toast { order: 1; }
-.toast[hidden] { display: none; }
 `;
 
 /** The launcher's icon (a grid of four), drawn by the browser. */
@@ -580,30 +579,8 @@ export function createDesktop(h: DesktopHost): Desktop {
       return null;
     };
   };
-  /**
-   * A script of the desktop's own windows (`file`), with its styles (`style`) on the screen: once (again if it could not
-   * be loaded: by another address then, as the browser keeps a failed import of one as failed).
-   */
-  const script = <M>(file: string, style: (m: M) => string): (() => Promise<M>) => {
-    let module: Promise<M> | null = null;
-    let tries = 0;
-    return () =>
-      (module ??= (import(/* @vite-ignore */ new URL(`${file}${tries ? `?${tries}` : ''}`, import.meta.url).href) as Promise<M>).then(
-        (m) => {
-          const sheet = new CSSStyleSheet();
-          sheet.replaceSync(style(m));
-          h.root.adoptedStyleSheets = [...h.root.adoptedStyleSheets, sheet];
-          return m;
-        },
-        (err) => {
-          module = null;
-          tries++;
-          throw err;
-        },
-      ));
-  };
-  const loadTasks = script<typeof import('./tasks.ts')>('desktop.tasks.js', (m) => m.TASKS_STYLE);
-  const loadNotepad = script<typeof import('./notepad.ts')>('desktop.notepad.js', (m) => m.NOTEPAD_STYLE);
+  const loadTasks = fs.script<typeof import('./tasks.ts')>('desktop.tasks.js', (m) => m.TASKS_STYLE);
+  const loadNotepad = fs.script<typeof import('./notepad.ts')>('desktop.notepad.js', (m) => m.NOTEPAD_STYLE);
   // Another kind: its flag in drawn(), a line here, its entry (as openTasks()); the display's side in display.ts (kindOf).
   const kinds = {
     // A file window: a view with what a window has around it (files/window.ts, desktop.files.js).
