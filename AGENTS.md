@@ -182,6 +182,7 @@ flowchart TB
 - `docs/process-start.md`：进程启动与 Worker 复用：做法、开关、内存池与预留、数字、各浏览器的复验清单。
 - `docs/compat.md`：agent 常用命令与真实 Linux 的比对基线、系统调用与进程启动的画像、搬系统调用的判断。
 - `docs/dynamic-loading.md`：dlopen 与 Python 原生扩展的方案、证据与分步计划（第 1–7 步已做：wheel、C++ 异常、Rust 扩展、255 个库）。
+- `docs/jspi-threads.md`：把所有线程放进内核线程（每线程一条 JSPI 栈）的调研与原型：做得成、不能取代现有模型；第 8 节待定。
 - `docs/node-{addons,async-context,sqlite}.md`：Node 子项目的专题（导航见 `src/nodejs/AGENTS.md`）。
 - `tests/programs/native/README.md`：在真实 Linux 上编测试程序、核对期望。
 - 子项目的 `AGENTS.md`：`gateway/`、`relay/`、`src/nodejs/`、`src/agent/`、`tools/toolchain/rust/`。
