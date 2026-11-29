@@ -150,7 +150,7 @@ export function netlinkReply(req: Uint8Array, pid: number, emit: (pkt: Uint8Arra
     const flags = dv.getUint16(off + 6, true);
     const seq = dv.getUint32(off + 8, true);
     if (type === RTM_GETLINK) {
-      if ((flags & NLM_F_DUMP) === NLM_F_DUMP) {
+      if ((flags & NLM_F_DUMP) !== 0) {
         if (!emit(concat(NET_INTERFACES.map((i) => newlinkMsg(i, seq, pid, NLM_F_MULTI))))) return;
         if (!emit(doneMsg(seq, pid))) return;
       } else {
@@ -163,7 +163,7 @@ export function netlinkReply(req: Uint8Array, pid: number, emit: (pkt: Uint8Arra
         if (!emit(iface ? newlinkMsg(iface, seq, pid, 0) : errorMsg(seq, pid, E.NODEV, msg))) return;
       }
     } else if (type === RTM_GETADDR) {
-      if ((flags & NLM_F_DUMP) === NLM_F_DUMP) {
+      if ((flags & NLM_F_DUMP) !== 0) {
         const reqFamily = nlmsgLen >= 17 ? msg[16] : 0;
         const msgs: Uint8Array[] = [];
         for (const iface of NET_INTERFACES) {

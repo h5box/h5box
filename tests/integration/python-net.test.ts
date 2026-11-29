@@ -644,6 +644,17 @@ try:
     err = struct.unpack_from("=i", rep, 16)[0]
     assert mtype == 2 and mseq == 43 and err == -errno.ENODEV, (mtype, mseq, err)
 
+    # 3b. Either NLM_F_ROOT (0x100) or NLM_F_MATCH (0x200) alone triggers a full dump (Linux rtnetlink checks flags & NLM_F_DUMP).
+    for req_type, expect_type in ((18, 16), (22, 20)):
+        for dump_flag in (0x0101, 0x0201):
+            req_dump = struct.pack("=IHHII", 20, req_type, dump_flag, 44, 0) + b"\\x00" * 4
+            s3.sendto(req_dump, (0, 0))
+            rep = s3.recv(65536)
+            _, rtype, rflags, rseq, _ = struct.unpack_from("=IHHII", rep, 0)
+            assert rtype == expect_type and (rflags & 0x2) and rseq == 44, (req_type, hex(dump_flag), rtype, hex(rflags), rseq)
+            done = s3.recv(65536)
+            assert struct.unpack_from("=HHI", done, 4) == (3, 0x2, 44)
+
     # 4. Multiple messages in a single buffer are processed sequentially.
     m1 = struct.pack("=IHHII", 32, 18, 0x0001, 101, 0) + struct.pack("=BBHiII", 0, 0, 0, 1, 0, 0)
     m2 = struct.pack("=IHHII", 32, 18, 0x0001, 102, 0) + struct.pack("=BBHiII", 0, 0, 0, 2, 0, 0)
