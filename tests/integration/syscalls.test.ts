@@ -279,6 +279,25 @@ describe('syscall behaviour', () => {
     }
   });
 
+  it('a spawn that would put a descriptor past RLIMIT_NOFILE is EBADF and holds nothing back (K32)', async () => {
+    const k = t.kernel;
+    const p = await k.spawn({ path: '/bin/sleep', argv: ['sleep', '100'], env: [], uid: 0, gid: 0 });
+    const task = k.tasks.get(p.pid)!;
+    const limits = k.limits as unknown as { starting: number; startingBytes: number };
+    try {
+      p.fds.limit = 8;
+      const fds = [0, 1, 2, ...new Array(7).fill(-1), 1];
+      const before = [k.tasks.size, k.procs.size, limits.starting, limits.startingBytes];
+      for (let i = 0; i < 3; i++) {
+        // Linux: posix_spawn's dup2 to a descriptor at or past RLIMIT_NOFILE fails with EBADF.
+        await assert.rejects(k.spawnChild(task, { path: '/bin/true', argv: ['true'], env: [], cwd: null, fds, pgid: -1, setsid: false, uid: -1, gid: -1 }), /EBADF/);
+      }
+      assert.deepEqual([k.tasks.size, k.procs.size, limits.starting, limits.startingBytes], before);
+    } finally {
+      k.sendSignal(p, A.SIG.KILL);
+    }
+  });
+
   it('an open through /proc/<pid>/fd/<n> of a file with no path gets no more than it asks for (K19)', async () => {
     const k = t.kernel;
     const { vfs } = k;

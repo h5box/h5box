@@ -1294,6 +1294,8 @@ export class Kernel implements FsHost, TtyHost, NetHost {
       pgid = req.pgid;
     }
     const files = req.fds.map((fd) => (fd < 0 ? null : parent.fds.get(fd)));
+    // Past the caller's RLIMIT_NOFILE (child.fds.limit), as posix_spawn's dup2 on Linux: before anything is reserved (K32).
+    for (let fd = parent.fds.limit; fd < files.length; fd++) if (files[fd]) throw new KError(E.BADF);
     const loaded = await this.loader.load(fs, cred, fs.cwd, req.path, req.argv, task);
     const group = parent.childGroup ?? parent.group;
     const release = this.limits.startTask(parent, cred, group, imageBytes(loaded.image));
