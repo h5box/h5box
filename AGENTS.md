@@ -185,7 +185,8 @@ flowchart TB
 - `docs/compat/`：各条兼容道的记录（过了多少、修了什么、已知差异）：node-fs、node-misc、npm-pm、npm-tools、python-fs、python-net。
 - `docs/dynamic-loading.md`：dlopen 与 Python 原生扩展的方案、证据与分步计划（第 1–7 步已做：wheel、C++ 异常、Rust 扩展、255 个库）。
 - `docs/jspi-threads.md`：把所有线程放进内核线程（每线程一条 JSPI 栈）的调研与原型：做得成、不能取代现有模型；11-29 定不立项。
-- `docs/portal-chooser.md`：盒里的会话总线与 FileChooser portal 的调研与原型（客户要什么、协议子集、放在显示模块、分步）。
+- `docs/portal-chooser.md`：会话总线与 FileChooser portal 的调研（客户要什么、协议子集、分步）；②a、②b 已做，现状以
+  display.md“会话总线与 portal”、desktop.md“选择框”为准，③ 办公程序回到 portal 等重编程序包。
 - `docs/node-{addons,async-context,sqlite}.md`：Node 子项目的专题（导航见 `src/nodejs/AGENTS.md`）。
 - `tests/programs/native/README.md`：在真实 Linux 上编测试程序、核对期望。
 - 子项目的 `AGENTS.md`：`gateway/`、`relay/`、`src/nodejs/`、`src/agent/`、`tools/toolchain/rust/`。
@@ -213,9 +214,8 @@ flowchart TB
 - 时钟：墙上时刻经 `BoxRealtime`、宿主时钟用 `hostNow()`（进程 Worker 载入映像前对到内核的）；时限用 `performance.now()`，跨线程的用墙上时刻。
 - V8 对别的线程增长共享内存是懒通知：回应前等别的线程看见（`growthSeen`），新线程实例化后 `memory.grow(0)`（改 `mm.ts` 时保住）；新进程的内存由内核线程建。
 - 浏览器里内核做完事空转 0.5 ms 再等门铃（`Platform.idleSpinMs`），改主循环要在三种浏览器各量 `git status` 与终端输出。
-- 合入 `main` 前 `npm run regress`（按改动）全绿：Node、Chromium 在云端容器跑，Firefox 与编程序在工作站；发版前
-  `full` 全绿，WebKit 只作记录；换浏览器镜像也跑 full，程序包只换个别程序则计划上加跑用它的文件。
-  失败不重试：先归类，testing.md 列的已知偶发才单独复跑那一道并记一次。测试读不经导入的文件：路径写字面量或加进 `RULES`。
+- 合入 `main` 前 `npm run regress`（按改动）全绿：Node、Chromium 在云端，Firefox 与编程序在工作站；发版前 `full` 全绿，WebKit 只记录；
+  换浏览器镜像也跑 full，只换个别程序时加跑用它的文件。失败不重试：先归类，testing.md 列的已知偶发才单跑那道并记一次。测试读不经导入的文件：路径写字面量或加进 `RULES`。
 - 测试（11-27 定）：纯逻辑用例只在 Node 集成全跑，浏览器只留引擎与宿主差异的步骤；跑数不进门槛；测试镜像不压缩、共用一份；压测够用即可。
 - 许可证 Apache-2.0：浏览器产物只用宽松许可的依赖，copyleft 的只作为镜像里独立的、不入库的程序；新增第三方材料记进
   NOTICE；随 release 分发的程序附许可文本与清单，copyleft 组件的对应源码放同一个 release，链进去的自有源文件 `Apache-2.0 OR MIT`。
@@ -235,6 +235,7 @@ flowchart TB
 - 镜像只写版本 3（块表 `[长度, SHA-256]`，CRC 只为读旧版），改格式时 `tools/mkimage.mjs` 与 `encodeImage` 同改；嵌入方给的摘要
   是唯一的信任根、不存 box 的源上；启动时读这个源上存储的东西列在 architecture.md 的表里。
 - 资源上限的检查只放在增长入口（`Mm.limit`、`limits.startTask`、`MemFs.charge`/`chargeNode`），计量只读通道状态字、不进系统调用路径。
+- 盒里程序能撑大内核内存或 CPU 的路径（连接、请求、缓冲、开框）都要有全局上限；新的内核侧大模块按需载入（如 `display.bus.js`）。
 - 审计只挂 null 判断的字段（`k.audit` 等），不加 kcall、不进分发；内核事件只经 `Audit` 与 `mark()`。
   exec、exit 只在内核的 `setImage`、`exitHooks` 记，宿主命令靠桩关描述符中止：都与 Worker 是否复用无关，别挪进 Worker。
 - Worker 复用（`kernel/workerpool.ts`）：跑过 JS 可执行文件、映像或装过的库带异常标签（段或导入）、在用户代码里被杀的不复用；`release()`
@@ -257,8 +258,8 @@ flowchart TB
 - 11-24 用户决定（桌面）：04:17 轻量桌面，先只做电脑浏览器；09:58 给网址的程序暂不做；18:28 盒里页面的权限等于盒里的程序，
   信任边界是盒子；18:48 frame 模式下网页窗口默认开、同源。11-25 00:36 网页窗口现有的输入行为（`web.links` 的名字）都接受。
   11-28 用户决定：文件管理由桌面外壳自己做（与桌面一体），应用包一层与包版文件管理器删掉；11-29 任务栏与启动器不放它的入口，从“此电脑”进。
-  11-29 用户决定：演示站首页直接是桌面（开发者视图 `/dev.html`），替换线上旧演示；程序的打开／保存选择框归外壳，程序经
-  portal 的 FileChooser 来要（11-24“用程序自带的”作废）；第二批已做选择框、图标自由摆放，余窗口贴边与键盘切换、设置、通知区、文件拖进程序窗口。
+  11-29 用户决定：演示站首页是桌面（开发者视图 `/dev.html`），替换旧演示；打开／保存选择框归外壳，程序经 portal 来要
+  （11-24“用程序自带的”作废；盒里程序经 portal 来要已接上，第 3 步等重编程序包）；第二批已做选择框、图标自由摆放，余窗口贴边与键盘切换、设置、通知区、文件拖进程序窗口。
 - 11-17 用户决定：22:02 “网关解密注入”暂不做，优先考虑不部署网关的场景；22:38 上游的问题统一不上报（文档里只记“已知的上游问题与绕法”）；
   11-18 00:42 需要 git 时用户自己搭跨域代理（无网关时 git 走 `tools/cors-proxy.mjs`；REST 的远程助手、快照加 API 提交都不做）。
 - 11-18 04:37 用户决定：WebKit 能修就修，工程量大或影响别的浏览器性能的延后，不拦合并。
