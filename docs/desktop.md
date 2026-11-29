@@ -247,7 +247,7 @@ interface LaunchOptions { files?: string[]; uris?: string[]; env?: Record<string
 
 **结构**：首屏的 `desktop.js` 只有读文件、核对（`files/spots.ts`）、按位置摆（`view.ts` 的 `ViewHost.spots`）、改名带走与发现要钉住的项；
 拖动本身（`files/drag.ts`，原来在 `shell.ts`）、落位、“排序方式”的菜单与排序、写文件（`files/place.ts`）都在 `desktop.files.js`：首屏画好之后
-空闲时预载（`requestIdleCallback`，没有就 `setTimeout`；不挡首屏，失败不说；原来选中东西时先取，由它代替），要不到的在用到的那一刻提示。
+空闲时预载（`requestIdleCallback`，至多等 2 秒：三片同跑压满 4 核时 frame 里十几秒没有空闲，门槛上等它的两步因此败过；没有就 `setTimeout`；不挡首屏，失败不说；原来选中东西时先取，由它代替），要不到的在用到的那一刻提示。
 它到之前开始的拖动（`shell.ts` 的 `drag`）：等着时记下指针最后的位置，脚本到时还按着，就从那里开始（拖影在指针下面），之后与平常一样；
 等着时松手、`pointercancel`、指针被拿走（`lostpointercapture`，松手也会有）或按 Esc，这次拖动作废，脚本到了什么也不做（不补做）。frame 模式下用的仍是显示的 `files` 调用（`load`、`save`、`rename`、`mkdir`、`stat`、`unlink`），没有新的调用。
 

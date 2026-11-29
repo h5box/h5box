@@ -144,6 +144,8 @@ const MENU_ICON = 24;
 const TASK_ICON = 20;
 /** How long a word of the desktop's stays (a launch that failed). */
 const TOAST_MS = 8000;
+/** How long the file windows' script waits at most for the page to be idle before it is loaded ahead (docs/desktop.md 桌面图标的位置). */
+const PRELOAD_MS = 2000;
 /** The least time between two notices of the same limit (docs/desktop.md 任务管理器). */
 const LIMIT_NOTICE_MS = 60_000;
 /** The task manager's picture: a window with a line of what is used. */
@@ -363,7 +365,8 @@ export function createDesktop(h: DesktopHost): Desktop {
   );
   const drawDesk = (): void => {
     if (!spots) return;
-    if (!preload && listing?.state === 'ready') preload = idle(() => load().catch(() => {})) as number;
+    // At most PRELOAD_MS on: a page kept busy (three at once on four cores) may have no idle time for long.
+    if (!preload && listing?.state === 'ready') preload = idle(() => load().catch(() => {}), { timeout: PRELOAD_MS } as never) as number;
     const listed = listing?.state === 'ready' ? fs.items(listing) : [];
     // A file of ~/Desktop by another name, the same thing (renamed: here, in a file window, by a program): its cell goes with it.
     const now = new Map(listed.map((i) => [`${i.entry!.dev}:${i.entry!.ino}`, keyOf(i)]));
