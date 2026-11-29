@@ -15,6 +15,8 @@ import { clickIn, pressesReach } from '../frame-focus.mjs';
 
 const W = 1000;
 const H = 680;
+/** The least size of a notepad (units): its bars whole, some text between them. */
+const NOTEPAD_MIN = [360, 200];
 
 /** In the page: boot() with `image`, from the origin the kernel is on (the frame's, in a frame), and a fixed container. */
 async function setup(image) {
@@ -61,12 +63,14 @@ function look() {
         bad: n.querySelector('.np-note').classList.contains('bad'),
         find: ((i) => (n.querySelector('.np-find').hidden ? null : { value: i.value, at: [i.selectionStart, i.selectionEnd], found: n.querySelector('.np-found').textContent }))(n.querySelector('.np-find input')),
         findButtons: [...n.querySelectorAll('.np-find button')].map(middle),
-        buttons: [...n.querySelectorAll('.np-bar button')].map((b) => ({ text: b.textContent, disabled: b.disabled, pressed: b.getAttribute('aria-pressed'), ...middle(b) })),
+        buttons: [...n.querySelectorAll('.np-bar button')].map((b) => ({ text: b.textContent, disabled: b.disabled, pressed: b.getAttribute('aria-pressed'), ...middle(b), ...(({ left, right, top, bottom }) => ({ box: [left, right, top, bottom] }))(b.getBoundingClientRect()) })),
+        // What of the bars is past their ends (cut off, or wrapped over what is under them).
+        spill: [...n.querySelectorAll('.np-bar, .np-find:not([hidden])')].map((e) => e.scrollWidth - e.clientWidth),
         said: `${n.querySelector('.np-bar').getAttribute('role')} ${ta.getAttribute('aria-label')}`,
         rects: Object.fromEntries(['np', 'bar', 'find', 'text', 'status'].map((k) => {
           const e = k === 'np' ? n : n.querySelector(`.np-${k}`);
           const r = e.getBoundingClientRect();
-          return [k, e.hidden ? null : { top: r.top, bottom: r.bottom }];
+          return [k, e.hidden ? null : { top: r.top, bottom: r.bottom, left: r.left, right: r.right }];
         })),
         statusLine: ((c) => ['paddingTop', 'paddingBottom', 'borderTopWidth', 'borderBottomWidth', 'lineHeight'].reduce((a, k) => a + parseFloat(c[k]), 0))(getComputedStyle(n.querySelector('.np-status'))),
       };
@@ -318,6 +322,23 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await press(p, 'Escape');
     s = await shows(p, frame, 'the find box gone, the keyboard in the text', (x) => !x.notepads[0].find && x.active === 'textarea.np-text');
     laidOut(s.notepads[0], 'the find bar closed again');
+    // As small as it goes (asked for less): the bars whole, each button on one line inside the window, the text between them.
+    const sized = (await notepads(p))[0];
+    await call(p, 'update', sized.id, { width: 120, height: 120 });
+    const small = async (what) => {
+      const x = await shows(p, frame, what, (y) => y.notepads[0].rects.np.right - y.notepads[0].rects.np.left < 600);
+      const m = x.notepads[0];
+      laidOut(m, what);
+      assert.deepEqual(m.spill.filter((v) => v > 0), [], `${what}: nothing of the bars past their ends`);
+      for (const b of m.buttons) assert.ok(b.box[0] >= m.rects.np.left && b.box[1] <= m.rects.np.right && b.box[3] <= m.rects.bar.bottom, `${what}: ${b.text} inside the bar: ${JSON.stringify([b.box, m.rects])}`);
+      assert.ok(m.rects.text.bottom - m.rects.text.top >= 40, `${what}: some text in sight: ${JSON.stringify(m.rects)}`);
+    };
+    await small('as small as it goes');
+    await press(p, 'Control+f');
+    await small('as small as it goes, finding');
+    await press(p, 'Escape');
+    assert.deepEqual((await notepads(p)).map((w) => [w.width, w.height]), [[NOTEPAD_MIN[0], NOTEPAD_MIN[1]]], 'its least size');
+    await call(p, 'update', sized.id, { width: sized.width, height: sized.height });
     await press(p, 'Control+f');
     await p.keyboard.type('gamma');
     await press(p, 'Enter');
