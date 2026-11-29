@@ -9,9 +9,12 @@
 // name goes (rfd waits for Response without a time limit, and does not watch the name). No time limit cancels for the
 // user: they may be choosing.
 
-import { Bus, DRIVER, ERR, type Service } from './bus.ts';
+import { Bus, DRIVER, ERR, LIMITS, type Service } from './bus.ts';
+import { FILE_ASK_LIMITS } from './file-ask-limits.ts';
+
+export { FILE_ASK_LIMITS };
 import type { ClientConnection, DisplayHost } from './host.ts';
-import { CALL, ERROR, NO_REPLY_EXPECTED, RETURN, SIGNAL, type Message, type Value, type Variant } from './dbus-wire.ts';
+import { CALL, encodeBody, ERROR, NO_REPLY_EXPECTED, RETURN, SIGNAL, type Message, type Value, type Variant } from './dbus-wire.ts';
 
 export const PORTAL = 'org.freedesktop.portal.Desktop';
 export const PORTAL_PATH = '/org/freedesktop/portal/desktop';
@@ -34,13 +37,6 @@ export const PORTAL_LIMITS = {
   /** Requests waiting at once: of one connection, of all. */
   requests: 8,
   allRequests: 64,
-  /** A title's, label's, name's, filter's or pattern's characters; a path's bytes (PATH_MAX). */
-  text: 1024,
-  path: 4096,
-  /** Filters, patterns of a filter, paths of an answer or files of SaveFiles. */
-  filters: 64,
-  patterns: 64,
-  paths: 1024,
 };
 
 /** A filter of a FileAsk: shell globs (`*.txt`) and MIME types (`text/plain`) a file may match. */
@@ -130,6 +126,10 @@ interface Request {
 }
 
 class Invalid extends Error {}
+/** An answer past FILE_ASK_LIMITS: the request ends 2, and the one who answered hears why (E2BIG). */
+class TooBig extends Error {
+  readonly errno = 7;
+}
 
 export class FilePortal {
   private readonly bus: Bus;
@@ -160,7 +160,7 @@ export class FilePortal {
   attach(): void {
     if (this.service) return;
     this.leaving?.();
-    this.service = this.bus.service((msg) => this.receive(msg));
+    this.service = this.bus.service((msg) => this.receive(msg), FILE_ASK_LIMITS.text);
     this.service.requestName(PORTAL);
   }
 
@@ -196,6 +196,7 @@ export class FilePortal {
     try {
       ({ paths, filter } = checkAnswer(r, reply));
     } catch (err) {
+      if (err instanceof TooBig) this.tooBig(r, err);
       if (!(err instanceof Invalid)) throw err;
       this.log(`portal: the answer to file ask ${ask} is taken as a cancel: ${err.message}`);
       r.told = false;
@@ -210,8 +211,19 @@ export class FilePortal {
     results.set('uris', { sig: 'as', value: chosen.map(fileUri) });
     const current = filter !== undefined ? r.filters[filter] : r.current;
     if (current) results.set('current_filter', { sig: '(sa(us))', value: current });
+    // The Response and its header (a path, names: well within 1 KiB) in one message.
+    if (encodeBody('ua{sv}', [SUCCESS, results]).length > LIMITS.message - 1024) this.tooBig(r, new TooBig('its Response is more than a message holds'));
     r.told = false;
     this.end(r, SUCCESS, results);
+  }
+
+  /** The answer to `r` is past the bounds (`err`): `r` ends 2, logged, and `err` goes to the one who answered. */
+  private tooBig(r: Request, err: TooBig): never {
+    err.message = `file ask ${r.ask}: an answer of ${err.message}: the request ends (2)`;
+    this.log(`portal: ${err.message}`);
+    r.told = false;
+    this.end(r, ENDED);
+    throw err;
   }
 
   /** Request `r` ends: Response `code` (null: none, its caller left), and the embedder hears it is void if it was asked. */
@@ -304,7 +316,6 @@ export class FilePortal {
     let o: Options;
     try {
       o = parseOptions(msg.member!, options);
-      text(title, 'title');
     } catch (err) {
       if (err instanceof Invalid) return this.fail(msg, 'InvalidArgs', err.message);
       throw err;
@@ -324,7 +335,8 @@ export class FilePortal {
     // With a page and no one to ask: 2 at once (a program falls back to its own dialog).
     if (!this.tell) return this.end(r, ENDED);
     const pid = this.bus.pidOf(caller);
-    const { app, window } = this.caller(pid);
+    const { app: name, window } = this.caller(pid);
+    const app = cut(name, FILE_ASK_LIMITS.text);
     r.told = true;
     this.tell({ type: 'fileAsk', ask: r.ask, pid, app, window, kind: o.kind, multiple: o.multiple, title, acceptLabel: o.acceptLabel, filters: o.filters, currentFilter: o.currentFilter, currentName: o.currentName, currentFolder: o.currentFolder });
   }
@@ -344,16 +356,23 @@ interface Options {
   files: string[] | null;
 }
 
-function text(s: string, what: string): string {
-  if (s.length > PORTAL_LIMITS.text) throw new Invalid(`${what}: more than ${PORTAL_LIMITS.text} characters`);
-  return s;
+const encoder = new TextEncoder();
+const bytesOf = (s: string): number => encoder.encode(s).length;
+
+/** `s` cut to `max` UTF-8 bytes, at a character's start. */
+function cut(s: string, max: number): string {
+  const b = encoder.encode(s);
+  if (b.length <= max) return s;
+  let end = max;
+  while (end > 0 && (b[end] & 0xc0) === 0x80) end--;
+  return new TextDecoder().decode(b.subarray(0, end));
 }
 
 const utf8 = new TextDecoder('utf-8', { fatal: true });
-/** A path given as bytes (ay, ended by NUL). */
-function bytePath(b: Uint8Array, what: string): string {
+/** A path given as bytes (ay, ended by NUL); null past FILE_ASK_LIMITS.path bytes (not decoded). */
+function bytePath(b: Uint8Array, what: string): string | null {
   const end = b.at(-1) === 0 ? b.length - 1 : b.length;
-  if (end > PORTAL_LIMITS.path) throw new Invalid(`${what}: more than ${PORTAL_LIMITS.path} bytes`);
+  if (end > FILE_ASK_LIMITS.path) return null;
   const raw = b.subarray(0, end);
   if (raw.includes(0)) throw new Invalid(`${what}: NUL inside`);
   try {
@@ -363,13 +382,14 @@ function bytePath(b: Uint8Array, what: string): string {
   }
 }
 
+/** A filter ((sa(us))), its patterns and types past their number or bytes dropped (its name cut on the wire). */
 function filter(v: Value, what: string): FileFilter {
   const [name, rules] = v as [string, [number, string][]];
-  if (rules.length > PORTAL_LIMITS.patterns) throw new Invalid(`${what}: more than ${PORTAL_LIMITS.patterns} patterns`);
-  const f: FileFilter = { name: text(name, what), patterns: [], mimes: [] };
+  const f: FileFilter = { name, patterns: [], mimes: [] };
   for (const [kind, pattern] of rules) {
     if (kind !== 0 && kind !== 1) throw new Invalid(`${what}: a pattern of kind ${kind}`);
-    (kind === 0 ? f.patterns : f.mimes).push(text(pattern, what));
+    const list = kind === 0 ? f.patterns : f.mimes;
+    if (list.length < FILE_ASK_LIMITS.patterns && bytesOf(pattern) <= FILE_ASK_LIMITS.pattern) list.push(pattern);
   }
   return f;
 }
@@ -388,8 +408,7 @@ function parseOptions(method: string, options: Map<string, Variant>): Options {
   if (token !== undefined && !/^[A-Za-z0-9_]{1,64}$/.test(token)) throw new Invalid('handle_token: not 1 to 64 of A-Z, a-z, 0-9 and _');
   get('modal', 'b');
   get('choices', 'a(ssa(ss)s)');
-  const rawFilters = (get('filters', 'a(sa(us))') as Value[] | undefined) ?? [];
-  if (rawFilters.length > PORTAL_LIMITS.filters) throw new Invalid(`filters: more than ${PORTAL_LIMITS.filters}`);
+  const rawFilters = ((get('filters', 'a(sa(us))') as Value[] | undefined) ?? []).slice(0, FILE_ASK_LIMITS.filters);
   const filters = rawFilters.map((f, i) => filter(f, `filter ${i}`));
   let rawCurrent = (get('current_filter', '(sa(us))') as Value | undefined) ?? null;
   let currentFilter: number | null = null;
@@ -404,24 +423,27 @@ function parseOptions(method: string, options: Map<string, Variant>): Options {
       currentFilter = 0;
     } else rawCurrent = null;
   }
-  const label = text((get('accept_label', 's') as string | undefined) ?? '', 'accept_label');
-  let currentName = text((get('current_name', 's') as string | undefined) ?? '', 'current_name');
+  const label = (get('accept_label', 's') as string | undefined) ?? '';
+  const name = (get('current_name', 's') as string | undefined) ?? '';
+  let currentName = bytesOf(name) <= FILE_ASK_LIMITS.name ? name : '';
   const folder = get('current_folder', 'ay') as Uint8Array | undefined;
-  let currentFolder = folder ? bytePath(folder, 'current_folder') : '';
+  let currentFolder = (folder && bytePath(folder, 'current_folder')) ?? '';
   const file = get('current_file', 'ay') as Uint8Array | undefined;
-  if (file && kind === 'save') {
-    // The file being saved again: where it is, and its name, unless given.
-    const p = bytePath(file, 'current_file');
-    const cut = p.lastIndexOf('/');
-    if (!currentFolder && cut >= 0) currentFolder = p.slice(0, cut) || '/';
-    if (!currentName) currentName = p.slice(cut + 1);
+  const p = file && kind === 'save' ? bytePath(file, 'current_file') : null;
+  if (p) {
+    // The file being saved again: where it is, and its name, unless given (and within their bounds).
+    const at = p.lastIndexOf('/');
+    if (!currentFolder && at >= 0) currentFolder = p.slice(0, at) || '/';
+    if (!currentName && bytesOf(p.slice(at + 1)) <= FILE_ASK_LIMITS.name) currentName = p.slice(at + 1);
   }
   let files: string[] | null = null;
   if (method === 'SaveFiles') {
+    // Files the program saves: none can be let go, so past the bounds the request is refused.
     const list = (get('files', 'aay') as Uint8Array[] | undefined) ?? [];
-    if (list.length > PORTAL_LIMITS.paths) throw new Invalid(`files: more than ${PORTAL_LIMITS.paths}`);
+    if (list.length > FILE_ASK_LIMITS.paths) throw new Invalid(`files: more than ${FILE_ASK_LIMITS.paths}`);
     files = list.map((b, i) => {
       const name = bytePath(b, `file ${i}`);
+      if (name === null) throw new Invalid(`file ${i}: more than ${FILE_ASK_LIMITS.path} bytes`);
       const base = name.slice(name.lastIndexOf('/') + 1);
       if (!base || base === '.' || base === '..') throw new Invalid(`file ${i}: no name`);
       return base;
@@ -449,13 +471,13 @@ function checkAnswer(r: Request, reply: unknown): { paths: string[]; filter?: nu
   if ((reply as { cancel?: unknown }).cancel === true) return { paths: [] };
   const { paths, filter } = reply as { paths?: unknown; filter?: unknown };
   if (!Array.isArray(paths)) throw new Invalid('neither { paths } nor { cancel: true }');
-  if (paths.length === 0 || paths.length > PORTAL_LIMITS.paths || (!r.multiple && paths.length !== 1)) {
+  if (paths.length > FILE_ASK_LIMITS.paths) throw new TooBig(`more than ${FILE_ASK_LIMITS.paths} paths`);
+  if (paths.length === 0 || (!r.multiple && paths.length !== 1)) {
     throw new Invalid(`${paths.length} paths, for a request of ${r.multiple ? 'one or more' : 'one'}`);
   }
   for (const p of paths) {
-    if (typeof p !== 'string' || !p.startsWith('/') || p.includes('\0') || new TextEncoder().encode(p).length > PORTAL_LIMITS.path) {
-      throw new Invalid(`a path that is not absolute, has NUL or is longer than ${PORTAL_LIMITS.path} bytes`);
-    }
+    if (typeof p !== 'string' || !p.startsWith('/') || p.includes('\0')) throw new Invalid('a path that is not absolute, or has NUL');
+    if (bytesOf(p) > FILE_ASK_LIMITS.path) throw new TooBig(`a path of more than ${FILE_ASK_LIMITS.path} bytes`);
   }
   if (filter !== undefined && !(Number.isInteger(filter) && (filter as number) >= 0 && (filter as number) < r.filters.length)) throw new Invalid(`filter ${String(filter)} is none of the ${r.filters.length}`);
   return { paths: paths as string[], filter: filter as number | undefined };

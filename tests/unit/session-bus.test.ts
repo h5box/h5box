@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { Bus, Bytes, LIMITS, matches, parseRule } from '../../src/display/bus.ts';
 import { CALL, decodeBody, decodeMessage, encodeBody, encodeMessage, ERROR, messageLength, RETURN, SIGNAL, splitSignature, WireError, type Message, type Value } from '../../src/display/dbus-wire.ts';
-import { FilePortal, fileUri, PORTAL, PORTAL_LIMITS, PORTAL_PATH, RESPONSE_GAP_MS, type FileAskEvent } from '../../src/display/portal.ts';
+import { FILE_ASK_LIMITS, FilePortal, fileUri, PORTAL, PORTAL_LIMITS, PORTAL_PATH, RESPONSE_GAP_MS, type FileAskEvent } from '../../src/display/portal.ts';
 import { Peer, until } from './dbus-peer.ts';
 
 const tick = (): Promise<void> => new Promise((r) => setImmediate(r));
@@ -604,7 +604,7 @@ describe('session bus: the file chooser portal (portal.ts)', () => {
     portal.attach();
     portal.watch(tell);
     const c = await join(bus, 7);
-    const replies: unknown[] = [{ cancel: true }, null, 'x', { paths: [] }, { paths: ['rel'] }, { paths: ['/a\0b'] }, { paths: ['/a', '/b'] }, { paths: ['/a'], filter: 5 }, { paths: [`/${'a'.repeat(PORTAL_LIMITS.path)}`] }];
+    const replies: unknown[] = [{ cancel: true }, null, 'x', { paths: [] }, { paths: ['rel'] }, { paths: ['/a\0b'] }, { paths: ['/a', '/b'] }, { paths: ['/a'], filter: 5 }];
     for (const [i, reply] of replies.entries()) {
       const r = await open(c);
       await until(() => events.length === i + 1, 'asked');
@@ -676,6 +676,61 @@ describe('session bus: the file chooser portal (portal.ts)', () => {
     assert.equal((await c.ask(PORTAL, '/elsewhere', 'a.b', 'Nope')).error, 'org.freedesktop.DBus.Error.UnknownObject');
   });
 
+  it('options past their bounds are let go, not refused: the FileAsk is within them', async () => {
+    const { bus, portal, events, tell } = portalSetup();
+    portal.attach();
+    portal.watch(tell);
+    const c = await join(bus);
+    const L = FILE_ASK_LIMITS;
+    assert.deepEqual(L, { filters: 256, patterns: 256, pattern: 255, text: 1024, name: 255, path: 4096, paths: 4096 });
+    // A title of 1023 ASCII bytes and a 3-byte character: cut before the character, at 1023 bytes.
+    const title = `${'T'.repeat(L.text - 1)}中`;
+    const long = 'p'.repeat(L.pattern + 1);
+    const rules = [...Array.from({ length: L.patterns + 3 }, (_, i) => [0, `*.${i}`]), [0, long], [1, long], ...Array.from({ length: L.patterns + 2 }, () => [1, 'text/plain'])];
+    const filters = [[`${'N'.repeat(L.text)}é`, rules], ...Array.from({ length: L.filters + 5 }, () => ALL_FILES)];
+    const r = await open(c, 'SaveFile', [
+      ['filters', { sig: 'a(sa(us))', value: filters }],
+      ['current_name', { sig: 's', value: 'n'.repeat(L.name + 1) }],
+      ['current_folder', { sig: 'ay', value: new Uint8Array(L.path + 2).fill(0x61) }],
+    ], title);
+    assert.equal(r.type, RETURN);
+    const ask = await until(() => events.find((e) => e.type === 'fileAsk'), 'the ask') as Extract<FileAskEvent, { type: 'fileAsk' }>;
+    assert.equal(ask.title, 'T'.repeat(L.text - 1));
+    assert.equal(ask.filters.length, L.filters);
+    assert.equal(ask.filters[0].name, 'N'.repeat(L.text));
+    assert.deepEqual([ask.filters[0].patterns.length, ask.filters[0].mimes.length], [L.patterns, L.patterns]);
+    assert.ok(!ask.filters[0].patterns.includes(long) && !ask.filters[0].mimes.includes(long));
+    assert.deepEqual([ask.currentName, ask.currentFolder], ['', '']);
+    // An application's name is cut too.
+    const bus2 = new Bus();
+    const p2 = new FilePortal(bus2, () => ({ app: 'a'.repeat(L.text + 10), window: null }), () => {});
+    const heard: FileAskEvent[] = [];
+    p2.attach();
+    p2.watch((e) => heard.push(e));
+    await open(await join(bus2));
+    assert.equal((heard[0] as { app: string }).app, 'a'.repeat(L.text));
+  });
+
+  it('an answer past the bounds ends the request 2, logged, and whoever answered hears why', async () => {
+    const { bus, portal, logs, events, tell } = portalSetup();
+    portal.attach();
+    portal.watch(tell);
+    const c = await join(bus, 7);
+    const many = [['multiple', { sig: 'b', value: true }]] as [string, { sig: string; value: Value }][];
+    const cases: [unknown, RegExp][] = [
+      [{ paths: Array.from({ length: FILE_ASK_LIMITS.paths + 1 }, (_, i) => `/${i}`) }, /more than 4096 paths/],
+      [{ paths: [`/${'a'.repeat(FILE_ASK_LIMITS.path)}`] }, /a path of more than 4096 bytes/],
+      [{ paths: Array.from({ length: 300 }, (_, i) => `/${String(i).padEnd(4000, 'x')}`) }, /its Response is more than a message holds/],
+    ];
+    for (const [i, [reply, why]] of cases.entries()) {
+      const r = await open(c, 'OpenFile', many);
+      await until(() => events.length === i + 1, 'asked');
+      assert.throws(() => portal.answer(i + 1, reply), (err: Error & { errno?: number }) => why.test(err.message) && err.errno === 7);
+      assert.deepEqual((await response(c, r.body[0] as string)).body, [2, new Map()]);
+      assert.match(logs.at(-1)!, why);
+    }
+  });
+
   it('options checked: the wrong types, past the bounds, a token taken; requests waiting are bounded', async () => {
     const { bus, portal, events, tell } = portalSetup();
     portal.attach();
@@ -688,11 +743,7 @@ describe('session bus: the file chooser portal (portal.ts)', () => {
     await invalid([['multiple', { sig: 's', value: 'yes' }]], 'multiple of s');
     await invalid([['handle_token', { sig: 's', value: 'a-b' }]], 'a token not of a path');
     await invalid([['filters', { sig: 'a(sa(us))', value: [['x', [[2, '*']]]] }]], 'a pattern of kind 2');
-    await invalid([['filters', { sig: 'a(sa(us))', value: Array.from({ length: PORTAL_LIMITS.filters + 1 }, () => ALL_FILES) }]], 'too many filters');
-    await invalid([['filters', { sig: 'a(sa(us))', value: [['x', Array.from({ length: PORTAL_LIMITS.patterns + 1 }, () => [0, '*'])]] }]], 'too many patterns');
     await invalid([['current_folder', { sig: 'ay', value: new Uint8Array([0x2f, 0xff, 0]) }]], 'a folder not UTF-8');
-    await invalid([['current_folder', { sig: 'ay', value: new Uint8Array(PORTAL_LIMITS.path + 2).fill(0x61) }]], 'a folder too long');
-    await invalid([], 'a title too long', 'T'.repeat(PORTAL_LIMITS.text + 1));
     assert.equal((await c.ask(PORTAL, PORTAL_PATH, 'org.freedesktop.portal.FileChooser', 'OpenFile', 'ss', ['', ''])).error, 'org.freedesktop.DBus.Error.InvalidArgs');
     assert.equal(events.length, 0);
     await open(c, 'OpenFile', [['handle_token', { sig: 's', value: 'same' }]]);
