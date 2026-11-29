@@ -53,13 +53,11 @@ interface ModuleShape {
 
 const DYNAMIC_IMPORT = /\bimport\s*\(/;
 export const IMPORT_HOOK = '__h5box_import';
-/** A direct eval's code: `eval(x)` becomes `(__h5box_deval(1),eval(__h5box_eval((__h5box_deval(0),x), referrer, option)))`, still a direct eval. */
+/** A direct eval's code: `eval(x)` becomes `eval(__h5box_eval(x, referrer, option))`, still a direct eval. */
 const DIRECT_EVAL = /\beval(?:\s|\)|\/\*[\s\S]*?\*\/)*\(/;
+const HAS_EVAL = /\beval\b/;
 const EVAL_HOOK = '__h5box_eval';
-const DIRECT_EVAL_HOOK = '__h5box_deval';
-const DIRECT_EVAL_VAL = '__h5box_dv';
-/** True only between `__h5box_deval(1)` and the immediately following `eval` lookup (consumed by vm scopeProxy or cleared by `__h5box_deval(0)`). */
-export const directEvalState = { active: false };
+export const INDIRECT_EVAL_HOOK = '__h5box_ie';
 
 /** The file of the code that called `fn` (V8's stack trace API, or src/nodejs/stack.ts's; undefined where frames have no file). */
 export function callerFile(fn: Function): string | undefined {
@@ -78,6 +76,7 @@ export function callerFile(fn: Function): string | undefined {
 export function createModuleWrapBinding(
   rt: Runtime,
   evalInContext?: (context: AnyObject, code: string) => unknown,
+  contextIdOf?: (context: AnyObject) => number,
 ): Binding {
   let importDynamically: ((symbol: unknown, specifier: string, phase: number, attributes: AnyObject, referrer: string) => Promise<unknown>) | null = null;
   let initImportMeta: ((symbol: unknown, meta: AnyObject, wrap: ModuleWrap) => void) | null = null;
@@ -117,26 +116,18 @@ export function createModuleWrapBinding(
     },
   });
   // The code a direct eval runs, rewritten as the calling script is (its import() calls against the same
-  // referrer, as V8 gives eval code its caller's host-defined options; its awaits), with its own sourceURL.
+  // referrer, as V8 gives eval code its caller's host-defined options; its awaits; its vm context id), with its own sourceURL.
   Object.defineProperty(globalThis, EVAL_HOOK, {
-    value: (code: unknown, referrer: string | undefined, option: number): unknown =>
-      typeof code === 'string' ? rewriteScript(code, referrer, options[option], /.*\/\/[#@] sourceURL=(\S+)/s.exec(code)?.[1]) : code,
-  });
-  Object.defineProperty(globalThis, DIRECT_EVAL_HOOK, {
-    value: (on: number) => {
-      directEvalState.active = on !== 0;
-    },
-  });
-  Object.defineProperty(globalThis, DIRECT_EVAL_VAL, {
-    value: (_: unknown, v: unknown) => v,
+    value: (code: unknown, referrer: string | undefined, option: number, ctxId = 0): unknown =>
+      typeof code === 'string' ? rewriteScript(code, referrer, options[option], /.*\/\/[#@] sourceURL=(\S+)/s.exec(code)?.[1], ctxId) : code,
   });
 
   /**
-   * A script's or CommonJS module's source with its import() calls, direct evals and awaits rewritten; `file`
-   * (its sourceURL) gets its moved columns noted (edits.ts).
+   * A script's or CommonJS module's source with its import() calls, direct evals (and vm indirect evals) and awaits
+   * rewritten; `file` (its sourceURL) gets its moved columns noted (edits.ts).
    */
-  function rewriteScript(src: string, referrer: string | undefined, symbol: unknown, file?: string): string {
-    const imports = DYNAMIC_IMPORT.test(src) || DIRECT_EVAL.test(src);
+  function rewriteScript(src: string, referrer: string | undefined, symbol: unknown, file?: string, ctxId = 0): string {
+    const imports = DYNAMIC_IMPORT.test(src) || (ctxId ? HAS_EVAL.test(src) : DIRECT_EVAL.test(src));
     const awaits = !file?.startsWith(npmDir) && MAY_AWAIT.test(src);
     if (!imports && !awaits) return applyEdits(src, [], '', file);
     // Only awaits to rewrite: their edits may be in the cache, and acorn need not even load.
@@ -148,7 +139,7 @@ export function createModuleWrapBinding(
     } catch {
       return applyEdits(src, [], '', file); // The engine reports the syntax error.
     }
-    const edits = imports ? importEdits(ast, referrer, symbol ?? rt.symbols.vm_dynamic_import_default_internal).filter((e) => e.text !== '__h5box_meta()') : [];
+    const edits = imports ? importEdits(ast, referrer, symbol ?? rt.symbols.vm_dynamic_import_default_internal, ctxId).filter((e) => e.text !== '__h5box_meta()') : [];
     if (!awaits) return applyEdits(src, edits, '', file);
     const rewritten = awaitEdits(src, ast, walk());
     if (!imports) awaitCache.set(src, rewritten);
@@ -198,30 +189,28 @@ export function createModuleWrapBinding(
     return Object.freeze(out);
   };
 
-  /** Rewrites the dynamic import() calls in `ast` (and import.meta, for a module), and direct evals' code. */
-  const importEdits = (ast: AnyObject, referrer: string | undefined, symbol: unknown): Edit[] => {
-    const replaces: Edit[] = [];
-    const opens: Edit[] = [];
-    const closes: Edit[] = [];
+  /** Rewrites the dynamic import() calls in `ast` (and import.meta, for a module), direct evals' code, and vm indirect evals. */
+  const importEdits = (ast: AnyObject, referrer: string | undefined, symbol: unknown, ctxId = 0): Edit[] => {
+    const edits: Edit[] = [];
     const where = `${JSON.stringify(referrer)}, ${optionIndex(symbol)}`;
+    const evalTail = ctxId ? `, ${where}, ${ctxId})` : `, ${where})`;
     walk().full(ast, (n: AnyObject) => {
-      if (n.type === 'ImportExpression') replaces.push({ start: n.start, end: n.source.start, text: `${IMPORT_HOOK}(${where}, ` });
-      if (n.type === 'MetaProperty' && n.meta.name === 'import') replaces.push({ start: n.start, end: n.end, text: '__h5box_meta()' });
-      if (n.type === 'CallExpression' && !n.optional && n.callee.type === 'Identifier' && n.callee.name === 'eval') {
-        const code = n.arguments[0];
-        if (code && code.type !== 'SpreadElement') {
-          const closeOrder = -(n.start + 1);
-          opens.push({ start: code.start, end: code.start, text: `${EVAL_HOOK}((${DIRECT_EVAL_HOOK}(0),`, order: 1 });
-          closes.push({ start: code.end, end: code.end, text: `), ${where})`, order: closeOrder });
-          opens.push({ start: n.start, end: n.start, text: `${DIRECT_EVAL_VAL}(${DIRECT_EVAL_HOOK}(1),`, order: 1 });
-          closes.push({ start: n.end, end: n.end, text: ')', order: closeOrder });
-        }
+      if (n.type === 'ImportExpression') edits.push({ start: n.start, end: n.source.start, text: `${IMPORT_HOOK}(${where}, ` });
+      if (n.type === 'MetaProperty' && n.meta.name === 'import') edits.push({ start: n.start, end: n.end, text: '__h5box_meta()' });
+      const code =
+        n.type === 'CallExpression' && !n.optional && n.callee.type === 'Identifier' && n.callee.name === 'eval' ? n.arguments[0] : null;
+      if (code && code.type !== 'SpreadElement') {
+        edits.push(
+          { start: code.start, end: code.start, text: `${EVAL_HOOK}(`, order: 1 },
+          { start: code.end, end: code.end, text: evalTail, order: -(n.start + 1) },
+        );
       }
     });
-    return [...replaces, ...closes, ...opens.reverse()];
+    if (ctxId) indirectEvalEdits(ast, ctxId, edits);
+    return edits;
   };
 
-  function transform(src: string, url: string, symbol: unknown): ModuleShape {
+  function transform(src: string, url: string, symbol: unknown, ctxId = 0): ModuleShape {
     let ast: AnyObject;
     try {
       ast = acorn().parse(src, { ecmaVersion: 'latest', sourceType: 'module', allowHashBang: true, locations: false });
@@ -244,7 +233,7 @@ export function createModuleWrapBinding(
       if (i < 0) i = requests.push({ specifier, attributes, phase: kEvaluationPhase }) - 1;
       return i;
     };
-    const edits: Edit[] = importEdits(ast, url, symbol);
+    const edits: Edit[] = importEdits(ast, url, symbol, ctxId);
     /** Locals that the module's top-level awaits need (bindings/awaits.ts), declared in its prologue. */
     const awaitLocals = new Set<string>();
     edits.push(...awaitEdits(src, ast, walk(), awaitLocals));
@@ -406,7 +395,8 @@ export function createModuleWrapBinding(
           if (typeof replacement === 'string') source = replacement;
         }
       }
-      this.shape = transform(source, url, hdo);
+      const ctxId = this.context && contextIdOf && HAS_EVAL.test(source) ? contextIdOf(this.context) : 0;
+      this.shape = transform(source, url, hdo, ctxId);
       this.hasTopLevelAwait = this.shape.hasTopLevelAwait;
       this.sourceMapURL = /\/\/[#@] sourceMappingURL=(\S+)\s*$/.exec(source)?.[1];
       const kind = this.hasTopLevelAwait ? 'async function*' : 'function*';
@@ -938,4 +928,130 @@ function liveImports(ast: AnyObject, imported: Map<string, string>, edits: Edit[
     }
   };
   ast.body.forEach(walk);
+}
+
+/** Rewrites non-direct-call `eval` identifier reads in a vm-context AST to `__h5box_ie(eval,ctxId)`. */
+function indirectEvalEdits(ast: AnyObject, ctxId: number, edits: Edit[]): void {
+  const wrapped = `${INDIRECT_EVAL_HOOK}(eval,${ctxId})`;
+  const isDirectEvalCall = (n: AnyObject): boolean =>
+    n.type === 'CallExpression' &&
+    !n.optional &&
+    n.callee.type === 'Identifier' &&
+    n.callee.name === 'eval' &&
+    (n.arguments.length === 0 || n.arguments[0].type !== 'SpreadElement');
+  const pattern = (p: AnyObject | null): void => {
+    if (!p) return;
+    if (p.type === 'AssignmentPattern') {
+      pattern(p.left);
+      walk(p.right);
+    } else if (p.type === 'ObjectPattern') {
+      for (const prop of p.properties) {
+        if (prop.type === 'RestElement') pattern(prop.argument);
+        else {
+          if (prop.computed) walk(prop.key);
+          pattern(prop.value);
+        }
+      }
+    } else if (p.type === 'ArrayPattern') p.elements.forEach(pattern);
+    else if (p.type === 'RestElement') pattern(p.argument);
+    else if (p.type === 'MemberExpression') walk(p);
+  };
+  const children = (n: AnyObject): void => {
+    for (const key of Object.keys(n)) {
+      const v = n[key];
+      if (Array.isArray(v)) for (const c of v) typeof c === 'object' && c !== null && typeof c.type === 'string' && walk(c);
+      else if (typeof v === 'object' && v !== null && typeof v.type === 'string') walk(v);
+    }
+  };
+  const walk = (n: AnyObject | null): void => {
+    if (!n) return;
+    switch (n.type) {
+      case 'Identifier':
+        if (n.name === 'eval') edits.push({ start: n.start, end: n.end, text: wrapped });
+        return;
+      case 'CallExpression':
+        if (!isDirectEvalCall(n)) walk(n.callee);
+        for (const a of n.arguments) walk(a);
+        return;
+      case 'NewExpression':
+        if (n.callee.type === 'Identifier' && n.callee.name === 'eval') {
+          edits.push({ start: n.callee.start, end: n.callee.end, text: `(${wrapped})` });
+        } else {
+          walk(n.callee);
+        }
+        for (const a of n.arguments) walk(a);
+        return;
+      case 'MemberExpression':
+        walk(n.object);
+        if (n.computed) walk(n.property);
+        return;
+      case 'Property':
+        if (n.computed) walk(n.key);
+        if (n.shorthand && n.value.type === 'Identifier' && n.value.name === 'eval') {
+          edits.push({ start: n.value.start, end: n.value.end, text: `eval:${wrapped}` });
+        } else {
+          walk(n.value);
+        }
+        return;
+      case 'MethodDefinition':
+      case 'PropertyDefinition':
+        if (n.computed) walk(n.key);
+        walk(n.value);
+        return;
+      case 'LabeledStatement':
+        walk(n.body);
+        return;
+      case 'BreakStatement':
+      case 'ContinueStatement':
+      case 'ImportDeclaration':
+      case 'ExportAllDeclaration':
+      case 'MetaProperty':
+        return;
+      case 'ExportNamedDeclaration':
+        walk(n.declaration);
+        return;
+      case 'VariableDeclaration':
+        for (const d of n.declarations) {
+          pattern(d.id);
+          walk(d.init);
+        }
+        return;
+      case 'FunctionDeclaration':
+      case 'FunctionExpression':
+      case 'ArrowFunctionExpression':
+        for (const p of n.params) pattern(p);
+        walk(n.body);
+        return;
+      case 'ClassDeclaration':
+      case 'ClassExpression':
+        walk(n.superClass);
+        walk(n.body);
+        return;
+      case 'CatchClause':
+        pattern(n.param);
+        walk(n.body);
+        return;
+      case 'ForInStatement':
+      case 'ForOfStatement':
+        if (n.left.type === 'VariableDeclaration') walk(n.left);
+        else pattern(n.left);
+        walk(n.right);
+        walk(n.body);
+        return;
+      case 'AssignmentExpression':
+        if (n.left.type !== 'Identifier') pattern(n.left);
+        walk(n.right);
+        return;
+      case 'UpdateExpression':
+        if (n.argument.type !== 'Identifier') walk(n.argument);
+        return;
+      case 'UnaryExpression':
+        if ((n.operator === 'delete' || n.operator === 'typeof') && n.argument.type === 'Identifier' && n.argument.name === 'eval') return;
+        walk(n.argument);
+        return;
+      default:
+        children(n);
+    }
+  };
+  walk(ast);
 }

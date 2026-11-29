@@ -536,6 +536,134 @@ EOF`);
     assert.match(r.out, /eval-asi-ok/);
   });
 
+  it('keeps indirect eval isolated after throwing eval lookups, reentrant getters, and hook probes', async () => {
+    const r = await sh(`node --experimental-vm-modules - <<'EOF'
+      const assert = require('node:assert/strict');
+      const vm = require('node:vm');
+
+      const origMath = globalThis.Math;
+      const origSet = globalThis.Set;
+      const origMap = globalThis.Map;
+
+      // 1. TDZ on let eval outside vm must not leak into subsequent vm indirect eval or eval === this.eval.
+      try { { eval('1'); let eval = 0; } } catch {}
+      const ctx1 = vm.createContext({});
+      const r1 = vm.runInContext("const eq = eval === this.eval; (0, eval)('Math = 2'); [eq, Math];", ctx1);
+      assert.deepEqual(Array.from(r1), [true, 2]);
+      assert.equal(globalThis.Math, origMath, 'outer Math corrupted after host TDZ eval');
+
+      // 2. TDZ on let eval caught inside the SAME vm script before indirect eval.
+      const ctx2 = vm.createContext({});
+      const r2 = vm.runInContext(
+        "try { { eval('1'); let eval = 0; } } catch {} const eq = eval === this.eval; (0, eval)('Math = 3'); [eq, Math];",
+        ctx2,
+      );
+      assert.deepEqual(Array.from(r2), [true, 3]);
+      assert.equal(globalThis.Math, origMath, 'outer Math corrupted after same-script TDZ eval');
+
+      // 3. Throwing getter for eval inside with(...) caught before indirect eval.
+      const ctx3 = vm.createContext({});
+      const r3 = vm.runInContext(
+        "try { with ({ get eval() { throw 1; } }) eval('1'); } catch {} const eq = eval === this.eval; (0, eval)('Math = 4'); [eq, Math];",
+        ctx3,
+      );
+      assert.deepEqual(Array.from(r3), [true, 4]);
+      assert.equal(globalThis.Math, origMath, 'outer Math corrupted after throwing with-getter');
+
+      // 4. Reentrant getter on eval that runs another vm context while outer eval lookup is in progress.
+      const innerCtx = vm.createContext({});
+      const ctx4 = vm.createContext({
+        runInner() {
+          const eq = vm.runInContext("const ok = eval === this.eval; (0, eval)('Set = 7'); ok;", innerCtx);
+          assert.equal(eq, true);
+        },
+      });
+      const r4 = vm.runInContext(
+        "with ({ get eval() { runInner(); return (s) => 'custom:' + s; } }) { var g = eval('ok'); } const eq = eval === this.eval; (0, eval)('Math = 5'); [g, eq, Math];",
+        ctx4,
+      );
+      assert.deepEqual(Array.from(r4), ['custom:ok', true, 5]);
+      assert.equal(innerCtx.Set, 7);
+      assert.equal(globalThis.Set, origSet, 'outer Set corrupted after reentrant getter');
+      assert.equal(globalThis.Math, origMath, 'outer Math corrupted after reentrant getter');
+
+      // 5. Box code probing or calling internal hooks directly must not allow escaping to outer eval.
+      const ctx5 = vm.createContext({});
+      const r5 = vm.runInContext(
+        "globalThis.__h5box_deval?.(1); globalThis.__h5box_ie?.(eval, 1); const eq = eval === this.eval; (0, eval)('Math = 6'); [eq, Math];",
+        ctx5,
+      );
+      assert.deepEqual(Array.from(r5), [true, 6]);
+      assert.equal(globalThis.Math, origMath, 'outer Math corrupted after direct hook call');
+
+      // 6. Indirect eval across new Function (body and default param), compileFunction, shorthand { eval }, eval.bind, and SourceTextModule.
+      const ctx6 = vm.createContext({ base: 10 });
+      const r6 = vm.runInContext(\`
+        const f1 = new Function("return [(0, eval)('this') === this, (0, eval)('Math = 11'), Math]");
+        const f2 = new Function("a = (0, eval)('Set = 12')", "return [a, Set]");
+        const o = { eval };
+        const bound = eval.bind(null)('base + 1');
+        const eqObj = o.eval === this.eval;
+        const fromF1 = f1();
+        const fromF2 = f2();
+        ({ eqObj, bound, fromF1, fromF2, ctxMath: Math, ctxSet: Set });
+      \`, ctx6);
+      assert.equal(globalThis.Math, origMath);
+      assert.equal(globalThis.Set, origSet);
+      assert.equal(r6.eqObj, true);
+      assert.equal(r6.bound, 11);
+      assert.deepEqual(Array.from(r6.fromF1), [true, 11, 11]);
+      assert.deepEqual(Array.from(r6.fromF2), [12, 12]);
+      assert.equal(r6.ctxMath, 11);
+      assert.equal(r6.ctxSet, 12);
+
+      // compileFunction indirect eval + direct eval with contextExtensions.
+      const ctx7 = vm.createContext({ base: 20 });
+      const cf = vm.compileFunction(
+        "const eq = eval === globalThis.eval; (0, eval)('Map = 13'); return [eq, eval('extVal'), Map];",
+        [],
+        { parsingContext: ctx7, contextExtensions: [{ extVal: 33 }] },
+      );
+      assert.deepEqual(Array.from(cf()), [true, 33, 13]);
+      assert.equal(globalThis.Map, origMap);
+
+      // eval(eval) returns the context's eval, matching this.eval.
+      assert.equal(vm.runInContext('eval(eval) === this.eval', vm.createContext({})), true);
+
+      // Reusing one vm.Script across two contexts binds indirect eval to each context independently.
+      const sharedScript = new vm.Script("[(0, eval)('this') === this, (0, eval)('tag')]");
+      assert.deepEqual(Array.from(sharedScript.runInContext(vm.createContext({ tag: 'A' }))), [true, 'A']);
+      assert.deepEqual(Array.from(sharedScript.runInContext(vm.createContext({ tag: 'B' }))), [true, 'B']);
+
+      // Deleted eval with optional chaining eval?.('1') returns undefined without throwing.
+      const optDeleted = vm.runInContext("delete this.eval; eval?.('Math = 99');", vm.createContext({}));
+      assert.equal(optDeleted, undefined);
+      assert.equal(globalThis.Math, origMath);
+
+      // Direct eval inside a function keeps clean toString without __h5box_deval.
+      const fnSrc = vm.runInContext("function f(x) { return eval(x); } f.toString();", vm.createContext({}));
+      assert.ok(!fnSrc.includes('__h5box_deval') && !fnSrc.includes('__h5box_dv'), 'unexpected deval marker in toString: ' + fnSrc);
+
+      // SourceTextModule with vm context keeps indirect eval inside the context.
+      (async () => {
+        const ctx8 = vm.createContext({ base: 50 });
+        const mod = new vm.SourceTextModule(
+          "export const eq = eval === globalThis.eval; (0, eval)('Math = 14'); export const m = Math; export const b = (0, eval)('base');",
+          { context: ctx8 },
+        );
+        await mod.link(() => { throw new Error('unexpected'); });
+        await mod.evaluate();
+        assert.equal(mod.namespace.eq, true);
+        assert.equal(mod.namespace.m, 14);
+        assert.equal(mod.namespace.b, 50);
+        assert.equal(globalThis.Math, origMath);
+        console.log('eval-isolated-ok');
+      })().catch((e) => { console.error(e); process.exit(1); });
+EOF`);
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /eval-isolated-ok/);
+  });
+
   it('resets vm function-hoisting guard in finally when a context setter throws', async () => {
     const r = await sh(`node - <<'EOF'
       const assert = require('node:assert/strict');
