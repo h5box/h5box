@@ -8,6 +8,8 @@ import { createRing, DONE, DRAIN, KERNEL, OWNER, PAUSE, READ, Renderer, S16LE, s
 import { layout, MIN_BUFFER_MS } from '../../src/kernel/dsp.ts';
 import { createOssIoctl } from '../../src/runtime/wali/oss.ts';
 import { boxAudio } from '../../src/api/audio.ts';
+import { createPlayer } from '../../src/audio/page.ts';
+import type { FromSink, ToSink } from '../../src/audio/protocol.ts';
 import { Mem } from '../../src/runtime/mem.ts';
 import { K } from '../../src/shared/kcalls.ts';
 import { AFMT_S16_LE, AFMT_U8, SNDCTL } from '../../src/shared/oss.ts';
@@ -240,5 +242,63 @@ describe('box.audio without a kernel (a lite box)', () => {
     assert.deepEqual(await audio.info(), { state: 'unavailable', volume: 0.25, muted: true, streams: [] });
     assert.deepEqual(states, ['unavailable']);
     assert.throws(() => (audio.volume = 2), { code: 'EINVAL' });
+  });
+});
+
+describe('the page\'s player', () => {
+  it('closes a context whose stream ends before its worklet is loaded: never more than 8 open (K10)', async () => {
+    // A browser whose worklet never finishes loading: addModule() does not settle, not even once the context closes.
+    let open = 0;
+    let most = 0;
+    class FakeContext {
+      state = 'suspended';
+      baseLatency = 0;
+      outputLatency = 0;
+      onstatechange: (() => void) | null = null;
+      audioWorklet = { addModule: () => new Promise<void>(() => {}) };
+      constructor() {
+        most = Math.max(most, ++open);
+      }
+      resume() {
+        return new Promise<void>(() => {});
+      }
+      close() {
+        if (this.state !== 'closed') open--;
+        this.state = 'closed';
+        return Promise.resolve();
+      }
+    }
+    const g = globalThis as Record<string, unknown>;
+    const saved = [g.AudioContext, g.addEventListener, g.removeEventListener];
+    Object.assign(g, { AudioContext: FakeContext, addEventListener: () => {}, removeEventListener: () => {} });
+    const player = createPlayer('audio.worklet.js');
+    try {
+      // As the kernel (kernel/dsp.ts): at most 8 streams at a time, each counted until the page says it ended, or
+      // a while after it should have (END_MS, here short: the page must not rely on it).
+      const stream = () =>
+        new Promise<void>((done) => {
+          const ch = new MessageChannel();
+          const fallback = setTimeout(done, 20);
+          ch.port1.onmessage = (ev: MessageEvent<FromSink>) => {
+            if (ev.data.type !== 'ended') return;
+            clearTimeout(fallback);
+            ch.port1.close();
+            done();
+          };
+          player.play(ch.port2);
+          ch.port1.postMessage({ type: 'start', ring: createRing(4096, U8, 1).sab, rate: 8000, gain: 1 } satisfies ToSink);
+          ch.port1.postMessage({ type: 'end' } satisfies ToSink);
+        });
+      let next = 0;
+      const lane = async () => {
+        while (next++ < 300) await stream();
+      };
+      await Promise.all(Array.from({ length: 8 }, lane));
+      assert.ok(most <= 8, `${most} contexts open at once`);
+      assert.equal(open, 0);
+    } finally {
+      player.close();
+      [g.AudioContext, g.addEventListener, g.removeEventListener] = saved;
+    }
   });
 });

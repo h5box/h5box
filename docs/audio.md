@@ -80,7 +80,7 @@ SETTRIGGER、GETOPTR、GETIPTR、GETODELAY、POST）里录音那两个与 SETDUP
 **关**：`close()` 不等，已写的放完（OSS 的约定是 `close` 等放完，这里程序先走、声音照样放完；Linux 的实现未核实）；进程被信号杀掉、
 box 关停时马上停：Worklet 在 4 ms 里淡出，页面关掉 AudioContext（实测 Chromium 里从 `kill` 到 AudioContext 关上 20 ms）。
 
-**同时打开**：每个流各一个 AudioContext，由浏览器混；最多 8 个（`EBUSY`）。关闭后还在放完的流一直算到页面说放完（或比该放完的晚 5 秒），所以“开、填满、关”循环不出第 9 个。
+**同时打开**：每个流各一个 AudioContext，由浏览器混；最多 8 个（`EBUSY`）。关闭后还在放完的流一直算到页面说放完（或比该放完的晚 5 秒，只作兜底），所以“开、填满、关”循环不出第 9 个；页面在 worklet 载完之前收到结束，当场关掉那个 AudioContext，不等它载完。
 
 ## 采样率与缓冲
 

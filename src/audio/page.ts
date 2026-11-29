@@ -82,7 +82,8 @@ export function createPlayer(workletUrl: string): Player {
     watch();
   };
 
-  const start = async (port: MessagePort, m: Extract<ToSink, { type: 'start' }>): Promise<Stream | null> => {
+  /** The stream, its context made at once; what loads after that (load()) the kernel does not wait for. */
+  const start = (port: MessagePort, m: Extract<ToSink, { type: 'start' }>): Stream | null => {
     let ctx: AudioContext;
     try {
       ctx = new AudioContext({ sampleRate: m.rate, latencyHint: 'interactive' });
@@ -105,9 +106,15 @@ export function createPlayer(workletUrl: string): Player {
         setTimeout(() => report(s), 1000);
       }
     };
+    void load(s, m);
+    return s;
+  };
+
+  const load = async (s: Stream, m: Extract<ToSink, { type: 'start' }>): Promise<void> => {
+    const { ctx, ring } = s;
     try {
       await ctx.audioWorklet.addModule(workletUrl);
-      if (s.closed) return s;
+      if (s.closed) return;
       const node = new AudioWorkletNode(ctx, PROCESSOR, { numberOfInputs: 0, outputChannelCount: [ring.channels], processorOptions: { ring: m.ring } });
       node.parameters.get('gain')!.value = s.gain;
       // It ended (drained, or stopped and faded out).
@@ -116,15 +123,13 @@ export function createPlayer(workletUrl: string): Player {
       s.node = node;
     } catch (err) {
       post(s, { type: 'state', running: false, latency: 0, error: String(err) });
-      close(s);
-      return s;
+      return close(s);
     }
     // Where the browser lets it start without a gesture (it may allow autoplay), it does, before it is said to wait.
     if (held(s)) await Promise.race([ctx.resume().catch(() => {}), new Promise((r) => setTimeout(r, START_GRACE_MS))]);
-    if (s.closed) return s;
+    if (s.closed) return;
     report(s);
     watch();
-    return s;
   };
 
   return {
@@ -133,39 +138,41 @@ export function createPlayer(workletUrl: string): Player {
         port.postMessage({ type: 'ended' } satisfies FromSink);
         return port.close();
       }
-      let stream: Promise<Stream | null> | null = null;
+      /** Not started yet (undefined), or no context could be made (null). */
+      let stream: Stream | null | undefined;
       port.onmessage = (ev: MessageEvent<ToSink>) => {
         const m = ev.data;
         if (m.type === 'start') {
           stream = start(port, m);
           return;
         }
-        void stream?.then((s) => {
-          if (!s) {
-            // No context could be made (the kernel took the samples off): let go of the port.
-            if (m.type === 'end') {
-              port.postMessage({ type: 'ended' } satisfies FromSink);
-              port.close();
-            }
-            return;
+        const s = stream;
+        if (s === undefined) return;
+        if (s === null) {
+          // No context could be made (the kernel took the samples off): let go of the port.
+          if (m.type === 'end') {
+            port.postMessage({ type: 'ended' } satisfies FromSink);
+            port.close();
           }
-          if (s.closed) return;
-          if (m.type === 'gain') {
-            // A 20 ms ramp from the last one's target: no click.
-            const gain = s.node?.parameters.get('gain');
-            const t = s.ctx.currentTime;
-            gain?.cancelScheduledValues(t);
-            gain?.setValueAtTime(s.gain, t);
-            gain?.linearRampToValueAtTime(m.gain, t + 0.02);
-            s.gain = m.gain;
-          } else if (m.type === 'resume') s.ctx.resume().catch(() => {});
-          else if (m.type === 'end') {
-            // Playing: the worklet says when it is done; held or not started, nothing more will sound.
-            if (!s.node || s.ctx.state !== 'running') return close(s);
-            const left = (s.ring.queued() / (s.ring.frameBytes * s.rate)) * 1000;
-            setTimeout(() => close(s), left + END_GRACE_MS);
-          }
-        });
+          return;
+        }
+        if (s.closed) return;
+        if (m.type === 'gain') {
+          // A 20 ms ramp from the last one's target: no click. Not loaded yet: the node starts at s.gain.
+          const gain = s.node?.parameters.get('gain');
+          const t = s.ctx.currentTime;
+          gain?.cancelScheduledValues(t);
+          gain?.setValueAtTime(s.gain, t);
+          gain?.linearRampToValueAtTime(m.gain, t + 0.02);
+          s.gain = m.gain;
+        } else if (m.type === 'resume') s.ctx.resume().catch(() => {});
+        else if (m.type === 'end') {
+          // Playing: the worklet says when it is done; held or still loading (K10: the kernel counts the context
+          // until it is closed, and a slow worklet must not outlast that), nothing more will sound: closed at once.
+          if (!s.node || s.ctx.state !== 'running') return close(s);
+          const left = (s.ring.queued() / (s.ring.frameBytes * s.rate)) * 1000;
+          setTimeout(() => close(s), left + END_GRACE_MS);
+        }
       };
     },
     resume,
