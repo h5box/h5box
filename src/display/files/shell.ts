@@ -14,11 +14,21 @@ import { boxFiles, codeOf, dirOf, nameOf, within, type Files } from './client.ts
 import { COMPUTER as COMPUTER_ICON, DESKTOP as DESKTOP_ICON, DRIVE, FOLDER, HOME as HOME_ICON, KIND_ICONS, MORE, ROOT } from './icons.ts';
 import { Dirs, itemsOf, sorted, sourceOf, type Item, type Listing, type SystemIcon } from './model.ts';
 import { appFor, NOTEPAD_MAX, previewOf, textOf, typeOf } from './open.ts';
-import { Ops, type Clip, type Incoming, type Source } from './ops.ts';
+import { Ops, type Clip, type Engine, type Incoming, type Source } from './ops.ts';
 import { BIN, COMPUTER } from '../home.ts';
 import { Trash } from './trash.ts';
 import { createView, type View, type ViewHost } from './view.ts';
 import { fileWords, fill, type FileWords } from './words.ts';
+
+/** A style sheet of `css`, for a shadow root's adoptedStyleSheets. */
+const sheet = (css: string): CSSStyleSheet => {
+  const s = new CSSStyleSheet();
+  s.replaceSync(css);
+  return s;
+};
+
+/** The code of a failure for want of the file windows' script (desktop.files.js), which could not be loaded. */
+const UNLOADED = 'EUNLOADED';
 
 /** An entry of a menu (null: a line between two groups); `items`: it opens another menu beside it; `picture`: shown before its word (an application's). */
 export type MenuItem = { label: string; hint?: string; title?: string; picture?: HTMLElement; strong?: boolean; disabled?: boolean; checked?: boolean; run?: (ev: MouseEvent) => void; items?: MenuItem[] } | null;
@@ -239,8 +249,22 @@ export function createFileShell(h: FileShellHost): FileShell {
   const words = fileWords(h.lang);
   const files = boxFiles(h.call);
   const dirs = new Dirs(files, (list) => void h.call('watchFiles', list).catch(() => {}));
-  // The engine of the operations comes with the file windows' module (desktop.files.js).
-  const ops = new Ops(files, (list) => dirs.changed(list), () => windows().then((m) => m.engine));
+  // The engine of the operations comes with the file windows' module (desktop.files.js): while an operation waits for
+  // it, the pointer over the desktop and the file windows says so.
+  let waiting = 0;
+  let busy: CSSStyleSheet | null = null;
+  const engine = (): Promise<Engine> => {
+    const e = windows().then((m) => m.engine);
+    if (ready) return e;
+    if (!waiting++) {
+      busy ??= sheet('.desk, .desk *, .fwin, .fwin * { cursor: progress !important; }');
+      h.root.adoptedStyleSheets = [...h.root.adoptedStyleSheets, busy];
+    }
+    return e.finally(() => {
+      if (!--waiting) h.root.adoptedStyleSheets = h.root.adoptedStyleSheets.filter((x) => x !== busy);
+    });
+  };
+  const ops = new Ops(files, (list) => dirs.changed(list), engine);
   const clip = ops.clip;
   const trash = new Trash({ files, ops, dirs, words, lang: h.lang, confirm: (...a) => confirm(...a), say: (text) => h.say(text), open: () => shell.openWindow(BIN), changed: () => tellPlaces() });
   /** This PC (docs/desktop.md 此电脑): what opens the overview of the box's storage; nothing is dropped on it. */
@@ -314,14 +338,14 @@ export function createFileShell(h: FileShellHost): FileShell {
 
   /** What a failure's code means to the user, in the desktop's words. */
   const why = (code: string | undefined): string =>
-    code === 'EROFS' || code === 'EACCES' || code === 'EPERM' ? words.readOnly : code === 'EEXIST' ? words.exists : code === 'EINVAL' ? words.badName : code === 'ENOSPC' ? words.noSpace : '';
+    code === UNLOADED ? words.notLoaded : code === 'EROFS' || code === 'EACCES' || code === 'EPERM' ? words.readOnly : code === 'EEXIST' ? words.exists : code === 'EINVAL' ? words.badName : code === 'ENOSPC' ? words.noSpace : '';
   const fail = (err: unknown): void => {
     const message = String((err as Error)?.message ?? err);
     // An undo refused: what is there is another thing by now.
     const code = codeOf(err);
     const known = code === 'ESTALE' ? words.notSame : why(code);
     // In the desktop's words where it has them, the kernel's own below them (its path tells which of several it was).
-    h.say(known || message, known ? message : '');
+    h.say(known || message, known && code !== UNLOADED ? message : '');
   };
 
   /** A window of the desktop's own did not open: too many open (EAGAIN) said in the desktop's words; else as any failure. */
@@ -485,7 +509,9 @@ export function createFileShell(h: FileShellHost): FileShell {
   tray.addEventListener('mousedown', (ev) => ev.preventDefault());
   let cards: Promise<void> | null = null;
   let offCards = (): void => {};
-  const offOps = ops.on(() => {
+  const offOps = ops.on((t) => {
+    // A task the script did not come for: its failure is said once (below), and it has no card.
+    if (t.code === UNLOADED) return ops.dismiss(t);
     cards ??= windows().then(
       (m) => void (offCards = m.trackTasks({ ops, panel, tray, lang: h.lang, words, name, why, say: (text) => h.say(text) })),
       (err) => {
@@ -645,19 +671,25 @@ export function createFileShell(h: FileShellHost): FileShell {
     picker.click();
   };
 
-  /** The file windows' module, with its styles on the screen: loaded when a window or a preview first asks, whichever is first (again if it could not be). */
+  /**
+   * The file windows' module, with its styles on the screen: loaded when a window or a preview first asks, whichever is
+   * first. One that could not be is asked for again by the next that asks, at another address (the browser keeps an
+   * import that failed as failed); it fails as UNLOADED.
+   */
   let module: Promise<typeof import('./window.ts')> | null = null;
+  let tries = 0;
+  let ready = false;
   const windows = (): Promise<typeof import('./window.ts')> =>
-    (module ??= (import(/* @vite-ignore */ new URL('desktop.files.js', import.meta.url).href) as Promise<typeof import('./window.ts')>).then(
+    (module ??= (import(/* @vite-ignore */ new URL(`desktop.files.js${tries ? `?${tries}` : ''}`, import.meta.url).href) as Promise<typeof import('./window.ts')>).then(
       (m) => {
-        const sheet = new CSSStyleSheet();
-        sheet.replaceSync(m.WINDOW_STYLE);
-        h.root.adoptedStyleSheets = [...h.root.adoptedStyleSheets, sheet];
+        h.root.adoptedStyleSheets = [...h.root.adoptedStyleSheets, sheet(m.WINDOW_STYLE)];
+        ready = true;
         return m;
       },
       (err) => {
         module = null;
-        throw err;
+        tries++;
+        throw new Error(`${UNLOADED}: ${(err as Error)?.message ?? err}`);
       },
     ));
 

@@ -43,6 +43,7 @@ const ZH = {
   undoNothing: '撤销',
   undoKinds: { trash: '删除', rename: '重命名', move: '移动' },
   notSame: '原处的已经不是那一项：撤销不了。',
+  notLoaded: '文件操作没能载入，可以再试一次。',
   trash: {
     name: '回收站',
     empty: '清空回收站',
@@ -92,6 +93,7 @@ const EN: FileWords = {
   undoNothing: 'Undo',
   undoKinds: { trash: 'Delete', rename: 'Rename', move: 'Move' },
   notSame: 'What is there is no longer that item: it cannot be undone.',
+  notLoaded: 'The file operations could not be loaded. Try again.',
   trash: {
     name: 'Recycle Bin',
     empty: 'Empty Recycle Bin',
@@ -292,6 +294,7 @@ const OP_ZH = {
   insideOne: '它在回收站里，删除就是永久删除。',
   none: '回收站建不出来（{code}），删除就是永久删除。',
   otherDisk: '不在回收站所在的文件系统上，什么也没有删除。',
+  replaced: '它在列出之后被换成了另一项，没有动它。',
   emptyFailed: '没能清空回收站：列不全它里面的项（{error}），什么也没有删。',
   },
 };
@@ -335,6 +338,7 @@ const OP_EN: OpWords = {
   insideOne: 'It is in the Recycle Bin: deleting is for good.',
   none: 'The Recycle Bin cannot be made ({code}): deleting is for good.',
   otherDisk: 'Not on the file system of the Recycle Bin: nothing was deleted.',
+  replaced: 'It was replaced by another item after it was listed: it was left alone.',
   emptyFailed: 'Could not empty the Recycle Bin: not all of its items could be listed ({error}); nothing was deleted.',
   },
 };

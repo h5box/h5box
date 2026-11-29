@@ -128,7 +128,9 @@ export function trackTasks(h: CardsHost): () => void {
       // In the desktop's words where it has them, with the errno; the kernel's own where they say more than that. What
       // a copy or a move is refused as not valid: a directory into itself, or into what it holds.
       const mount = mountedText(ow, t.error, t.kind);
-      const known = mount || (t.undo && t.code === 'ESTALE' ? words.notSame : t.code === 'EINVAL' && (t.kind === 'copy' || t.kind === 'move') ? ow.intoItself : why(t.code));
+      // ESTALE: what is there is not what was listed (put into the trash) or done (undone); it is left as it is.
+      const stale = t.code === 'ESTALE' && (t.undo ? words.notSame : t.kind === 'trash' ? ow.trash.replaced : '');
+      const known = mount || stale || (t.code === 'EINVAL' && (t.kind === 'copy' || t.kind === 'move') ? ow.intoItself : why(t.code));
       // What it did not do of those it was to (an undo, a restore), by name and why (three at most).
       const back = t.left.length ? fill(ow.notBack, { n: t.left.length, names: t.left.slice(0, 3).map((l) => fill(ow.leftOne, { name: l.name, why: ow.reasons[l.code as keyof typeof ow.reasons] ?? l.code })).join(' ') }) : '';
       // The kernel's words may hold a path as long as 4096: its start and its end.
