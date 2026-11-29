@@ -1278,7 +1278,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
 
     // 8. No file explorer of its own on the taskbar or in the launcher (the file windows open from the desktop: This PC,
     // a folder; and by openFiles()): the launcher's menu is the task manager, then the applications.
-    assert.deepEqual(s.own, ['launcher', 'f-tray'], 'nothing pinned on the taskbar');
+    assert.deepEqual(s.own, ['launcher', 'f-tray', 'show'], 'nothing pinned on the taskbar (show desktop at its end)');
     await click(p, s.launcher);
     s = await shows(p, frame, "the launcher's menu", (x) => x.launcherMenu.length > 0);
     assert.deepEqual(s.launcherMenu.map((m) => m.text), ['Task Manager', 'Sheets', 'Term'], 'the task manager, then the applications in the menus');

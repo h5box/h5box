@@ -210,7 +210,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
     assert.ok(s.launcher.size[0] === s.launcher.size[1] && s.launcher.size[1] >= 30 && s.launcher.off.every((d) => Math.abs(d) <= 0.5), JSON.stringify(s.launcher));
     assert.match(s.clock, /\d{1,2}:\d{2}/);
     // Nothing pinned beside the launcher (the file windows open from This PC: 99-display-shell-files.mjs).
-    assert.deepEqual(s.own, ['launcher', 'f-tray']);
+    assert.deepEqual(s.own, ['launcher', 'f-tray', 'show']);
     assert.ok(s.scripts.includes('desktop.js'), JSON.stringify(s.scripts));
     numbers.push(`${label}: attach() to the desktop drawn ${Math.round(s.timings.drawn - t0)} ms (listed ${Math.round(s.timings.listed - t0)} ms)`);
     await shot(p, `${label}-desktop`);

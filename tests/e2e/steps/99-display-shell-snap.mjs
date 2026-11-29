@@ -7,7 +7,7 @@
 // and, let go, the window there with a frame of no border; dragged off it is back to its size under the pointer; to the
 // top, maximized; two presses on a tiled one maximize it. Three windows (the program, a file window, a notepad):
 // Alt+PageDown let go at once goes back to the one before, held goes on, Esc cancels, a cell pressed is chosen, the program
-// hears none of these keys. Show desktop and back as they were; once a window was opened meanwhile, all down again.
+// hears none of these keys; the notepad to the right edge and off. Show desktop and back as they were; once a window was opened meanwhile, all down again.
 // Meta+arrows. The words in Chinese (the page) and English (the frame); at a devicePixelRatio of 1.25 the preview and the
 // frame let go agree (the page's pass). Playwright's Firefox can neither evaluate in nor send input into a cross-origin frame: there the
 // steps are skipped.
@@ -274,6 +274,22 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     const log = await termLog(p);
     assert.ok(/^key 56 1$/m.test(log), `Term heard Alt: ${log}`);
     assert.ok(!/^key (109|104|1) /m.test(log), `Term heard none of the panel's keys: ${log}`);
+    // The notepad (a window of the page's own, as the file window above): to the right edge and off again.
+    let at = titleOf(frameOf(await state(p, frame), note));
+    await p.mouse.move(at.x, at.y);
+    await p.mouse.down();
+    await p.mouse.move(W - 2, 300, { steps: 8 });
+    s = await shows(p, frame, "the notepad's preview at the right", (x) => x.snap?.x === W / 2);
+    await p.mouse.up();
+    await settled(p, 'the notepad tiled to the right', (ws) => of(ws, note).state === 'tiled-right');
+    s = await shows(p, frame, 'its frame there', (x) => !x.snap && frameOf(x, note)?.x === W / 2 && frameOf(x, note).max);
+    at = titleOf(frameOf(s, note));
+    await p.mouse.move(at.x, at.y);
+    await p.mouse.down();
+    await p.mouse.move(400, 300, { steps: 8 });
+    await p.mouse.up();
+    await settled(p, 'the notepad normal again', (ws) => of(ws, note).state === 'normal');
+    await shows(p, frame, 'under the pointer', (x) => ((f) => f && !f.max && f.x < 400 && f.x + f.width > 400 && f.y < 300 && f.y + 35 > 300)(frameOf(x, note)));
     return { files, note };
   };
 
