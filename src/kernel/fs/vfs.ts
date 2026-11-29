@@ -487,7 +487,8 @@ export class Vfs {
       if (acc !== O_RDONLY) mask |= W_OK;
       this.mayAccess(inode, cred, mask);
     }
-    if (acc !== O_RDONLY && inode.isRegular && this.readOnlyAt(path, cred, task)) throw new KError(E.ROFS);
+    // O_TRUNC asks to write even with O_RDONLY (Linux: MAY_WRITE).
+    if ((acc !== O_RDONLY || flags & O_TRUNC) && inode.isRegular && this.readOnlyAt(path, cred, task)) throw new KError(E.ROFS);
 
     let truncated = false;
     if (inode.isRegular) {
@@ -716,8 +717,7 @@ export class Vfs {
       const allowedGid = gid === -1 || gid === cred.egid || cred.groups.includes(gid);
       if (changingUid || cred.euid !== inode.uid || !allowedGid) throw new KError(E.PERM);
     }
-    // (A read-only filesystem has always let chown and utimensat pass: it keeps no owners or times to change.)
-    if (inode.sb.ungranted(task && task.proc, cred)) throw new KError(E.ROFS);
+    if (inode.sb.readOnly || inode.sb.ungranted(task && task.proc, cred)) throw new KError(E.ROFS);
     if (inode.sb.fixedAttrs) return;
     if (uid !== -1) inode.uid = uid >>> 0;
     if (gid !== -1) inode.gid = gid >>> 0;
@@ -728,7 +728,7 @@ export class Vfs {
 
   /** `atime`/`mtime` are ms since the epoch, or UTIME_NOW / UTIME_OMIT markers. */
   utimes(inode: Inode, cred: Cred, atime: number | null, mtime: number | null, atimeFlag: number, mtimeFlag: number, task: Task | null): void {
-    if (inode.sb.ungranted(task && task.proc, cred)) throw new KError(E.ROFS);
+    if (inode.sb.readOnly || inode.sb.ungranted(task && task.proc, cred)) throw new KError(E.ROFS);
     if (inode.sb.fixedAttrs) return;
     const now = inode.sb.clock.now();
     if (atimeFlag === UTIME_NOW || atime === null) inode.atime = now;

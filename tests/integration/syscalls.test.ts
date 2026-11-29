@@ -8,7 +8,7 @@ import { Pipe, PipeEnd } from '../../src/kernel/pipe.ts';
 import { rootCred, type Process } from '../../src/kernel/task.ts';
 import type { File } from '../../src/kernel/fs/file.ts';
 import { createMemfd } from '../../src/kernel/fs/memfd.ts';
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { mount, unmount } from '../../src/node/index.ts';
@@ -168,6 +168,43 @@ describe('syscall behaviour', () => {
     } finally {
       k.sendSignal(p, A.SIG.KILL);
       await unmount(k, '/mnt/k4');
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('on a read-only mount, open with O_TRUNC, chown and utimensat are EROFS, as on Linux', async () => {
+    const k = t.kernel;
+    const dir = mkdtempSync(join(tmpdir(), 'h5box-ro-'));
+    writeFileSync(join(dir, 'a.txt'), 'A');
+    await mount(k, '/mnt/ro', { type: 'host', directory: dir }, { readOnly: true });
+    const p = await k.spawn({ path: '/bin/sleep', argv: ['sleep', '100'], env: [], uid: 0, gid: 0 });
+    const task = k.tasks.get(p.pid)!;
+    const code = async (f: () => unknown) => {
+      try {
+        const r = await f();
+        if (typeof r === 'number') return r;
+        (r as File).ref().unref();
+        return 'ok';
+      } catch (err) {
+        return String((err as Error).message).split(':')[0];
+      }
+    };
+    const omit = [0, A.UTIME_OMIT, 0, A.UTIME_OMIT];
+    try {
+      // Linux, as root on a read-only tmpfs: each is EROFS; utimensat with both times UTIME_OMIT is 0 (before
+      // the path is even looked up), and opening only to read is fine.
+      assert.equal(await code(() => k.vfs.open(p.fs, p.cred, k.vfs.root, '/mnt/ro/a.txt', A.O_RDONLY | A.O_TRUNC, 0, task)), 'EROFS');
+      assert.equal(await code(() => k.handlers[K.fchownat](task, A.AT_FDCWD, '/mnt/ro/a.txt', 0, 0, 0)), 'EROFS');
+      assert.equal(await code(() => k.handlers[K.fchownat](task, A.AT_FDCWD, '/mnt/ro/a.txt', -1, -1, 0)), 'EROFS');
+      assert.equal(await code(() => k.handlers[K.utimensat](task, A.AT_FDCWD, '/mnt/ro/a.txt', null, 0)), 'EROFS');
+      assert.equal(await code(() => k.handlers[K.utimensat](task, A.AT_FDCWD, '/mnt/ro/a.txt', [0, A.UTIME_NOW, 0, A.UTIME_OMIT], 0)), 'EROFS');
+      assert.equal(await code(() => k.handlers[K.utimensat](task, A.AT_FDCWD, '/mnt/ro/a.txt', omit, 0)), 0);
+      assert.equal(await code(() => k.handlers[K.utimensat](task, A.AT_FDCWD, '/mnt/ro/missing', omit, 0)), 0);
+      assert.equal(await code(() => k.vfs.open(p.fs, p.cred, k.vfs.root, '/mnt/ro/a.txt', A.O_RDONLY, 0, task)), 'ok');
+      assert.equal(readFileSync(join(dir, 'a.txt'), 'utf8'), 'A');
+    } finally {
+      k.sendSignal(p, A.SIG.KILL);
+      await unmount(k, '/mnt/ro');
       rmSync(dir, { recursive: true, force: true });
     }
   });

@@ -245,6 +245,8 @@ export function installFsSyscalls(k: Kernel): void {
 
   // times: [atimeMs, atimeFlag, mtimeMs, mtimeFlag] or null for "now".
   h[K.utimensat] = (task, dirfd: number, path: string | null, times: number[] | null, flags: number) => {
+    // Linux: both UTIME_OMIT is 0 before anything is looked up.
+    if (times && times[1] === A.UTIME_OMIT && times[3] === A.UTIME_OMIT) return 0;
     let inode: Inode;
     if (path === null) {
       const f = task.proc.fds.get(dirfd);
