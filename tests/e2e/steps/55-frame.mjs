@@ -116,7 +116,7 @@ export default async function ({ page, step, assert, root, url, requested, brows
   try {
     await step('frame: the demo with ?frame= boots its box in an iframe on another origin', async () => {
       // Canaries on the embedding page's origin (any document of it will do).
-      await p.goto(`${url}frame-canary`);
+      await p.goto(new URL('frame-canary', url).href);
       await p.evaluate(async (name) => {
         await new Promise((resolve, reject) => {
           const req = indexedDB.open(name);

@@ -58,6 +58,8 @@ export const USES: Record<string, { bundles: string[]; source: RegExp }> = {
   gpu: { bundles: ['gpu.worker.js'], source: /gpu|gles|opengl|\begl\b|webgl|es2gears|raylib|imgui|egui|sdl3-gl|wordcraft|gridcraft/i },
   webgpu: { bundles: ['gpu.webgpu.js'], source: /webgpu|wgpu/i },
   audio: { bundles: ['audio.js', 'audio.worklet.js'], source: /\.audio\.\w|\baudio\.js\b|\/dev\/dsp\b/ },
+  // The site's front page, the desktop (demo/index.html, demo/desktop.ts): the steps that open it name its script.
+  'desktop-page': { bundles: ['computer.js'], source: /\bcomputer\.js\b/ },
 };
 
 /**
@@ -124,7 +126,8 @@ export const RULES: Rule[] = [
     why: 'the npm projects Node.js tests install: fetch-fixtures.mjs keys each by its package.json and lockfile',
     select: [{ readers: ['tools/nodejs/fetch-fixtures.mjs', 'tests/integration/localdir.test.ts'] }],
   },
-  { id: 'demo-page', match: /^demo\/index\.html$/, why: 'the page every step runs on', select: [{ steps: 'all' }] },
+  { id: 'demo-page', match: /^demo\/dev\.html$/, why: 'the page every step runs on (the developer view)', select: [{ steps: 'all' }] },
+  { id: 'desktop-page', match: /^demo\/index\.html$/, why: "the site's front page, the desktop: the steps that open it", select: [{ uses: 'desktop-page' }] },
   { id: 'browsers', match: /^tests\/e2e\/Dockerfile$/, why: 'the browsers and the Playwright the steps run on', select: [{ steps: 'all' }] },
   {
     id: 'harness',

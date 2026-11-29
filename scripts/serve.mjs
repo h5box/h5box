@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Static server for the demo.
+// Static server for the demo: / is the desktop (demo/index.html), /dev.html the developer view.
 //
 // h5box needs SharedArrayBuffer, which browsers only expose to
 // cross-origin isolated pages. That means two response headers on the page
@@ -20,8 +20,8 @@
 // portal service worker next to it is allowed to control the whole origin
 // ("Service-Worker-Allowed: /").
 // http://127.0.0.1:<port> and http://localhost:<port> are two origins, so one
-// server serves both the embedding page and the frame: the demo with
-// ?frame=http://localhost:<port>/dist/frame.html, opened at http://127.0.0.1:<port>/.
+// server serves both the embedding page and the frame: the developer view with
+// ?frame=http://localhost:<port>/dist/frame.html, opened at http://127.0.0.1:<port>/dev.html.
 //
 // Usage: node scripts/serve.mjs [--port 8080] [--root demo]
 

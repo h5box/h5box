@@ -281,7 +281,7 @@ describe("foot's own entry and icons", { skip: !FOOT && 'needs foot with its des
 
 const OFFICE = ['wordcraft', 'gridcraft'].every((a) => ['wasm', 'desktop', 'svg'].every((x) => existsSync(join(APPS_DIR, `${a}.${x}`))));
 
-describe("the office programs' own entries and icons", { skip: !OFFICE && 'needs wordcraft and gridcraft with their desktop entries and icons in demo/apps (apps-sc1i)' }, () => {
+describe("the office programs' own entries and icons", { skip: !OFFICE && 'needs wordcraft and gridcraft with their desktop entries and icons in demo/apps (apps-sc1j)' }, () => {
   let box: H5Box;
   before(async () => {
     ({ box } = bootH5Box());

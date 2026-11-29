@@ -16,7 +16,7 @@
 | 公网 Portal：`box.share` 显式分享一个端口，经自托管的中继得到公网地址（每个分享一个独立子域名） | ✅（要自己部署中继） |
 | 隔离的源：`boot({ frame })` 把 box 放进专用源上的 iframe，box 里的 JavaScript 和 Portal 页面够不着嵌入页面，出网由 CSP 限定；frame 页面带 `Document-Isolation-Policy` 时嵌入页面不必跨源隔离（Chromium 137 起；Firefox、Safari 仍要嵌入页面隔离），没有共享内存时 `boot()` 当即以 `EOPNOTSUPP` 拒绝；iframe 可放进嵌入方给的节点（`frame: { url, parent }`，Shadow DOM 里的也行）；被嵌入页面的 CSP 拦下时当即以 `EACCES` 拒绝，iframe 一直不 load 时 20 秒以 `ETIMEDOUT` 失败；frame 没了（被移出文档、重新加载、导航走、进程崩溃）box 自己知道，调用以 `EIO` 结束，嵌入方经 `box.onFailure` 得知 | ✅ |
 | 没有共享内存时的回退：`boot({ fallback: 'lite' })` 不拒绝，给一个精简 box（JavaScript 模拟的 bash 加内存里的文件，够 agent 干轻活；见下面的“精简 box”）；能挂页面给的目录（`mount`、`unmount`、`invalidate`），执行脚本文件时认 `#!`（解释器可以是宿主命令），重定向打不开文件只让这一条命令失败；不用 frame 时 `lite.worker.js` 在别的源上也能起 | ✅（Chromium、Firefox、WebKit 都验证过） |
-| 跨刷新保留：要保留的目录各挂一个持久卷（下面“持久卷”一行；演示页的 `/root` 是卷），整个系统的状态用快照导出、从它启动；以前的逐文件持久化（`boot()` 的 `storageKey`、`persist`，`box.enablePersistence()`，Node 的 `persistStore`）已去掉，不留兼容代码：`box.sync()` 只提交卷、不再返回计数，旧数据留在 IndexedDB 的 `h5box:<storageKey>` 里、不再读（[volumes.md](volumes.md)） | ✅ |
+| 跨刷新保留：要保留的目录各挂一个持久卷（下面“持久卷”一行；演示站两个页面的 `/root` 各是一个卷（首页桌面 `h5box-desktop-home`，开发者视图 `h5box-demo-root`）），整个系统的状态用快照导出、从它启动；以前的逐文件持久化（`boot()` 的 `storageKey`、`persist`，`box.enablePersistence()`，Node 的 `persistStore`）已去掉，不留兼容代码：`box.sync()` 只提交卷、不再返回计数，旧数据留在 IndexedDB 的 `h5box:<storageKey>` 里、不再读（[volumes.md](volumes.md)） | ✅ |
 | 外部存储：`box.mount` 把页面选中的本地文件（只读）、浏览器的 OPFS 目录、Node 下的宿主目录挂进 box，内容就地读写、不进内存，几 GiB 的文件可用；`box.getFile` 把结果当 `File` 取回，不读内容 | ✅（三种浏览器验证到 5 GiB；WebKit 的 OPFS 配额约 1 GB） |
 | 本地目录：`box.mount` 把用户用目录选择器选中（或拖进页面）的项目目录读写地挂进 box，外面改了文件 box 里约 20 ms 可见；git 仓库的执行位与符号链接取自 git 索引（只在 box 的视图里）；`node_modules` 等可留在 box 的内存里；不往用户目录里留东西；也能挂嵌入方自己写的目录句柄（`DirHandleLike`，可选 `getMetadata()`；完整 box 与精简 box、用不用 frame 都行），页面经句柄改了之后调 `box.invalidate(path, { recursive })` | ✅（用户磁盘上的目录只有 Chromium 能挂；OPFS 的与自己写的句柄三种浏览器都能） |
 | 持久卷：`box.mount(path, { type: 'volume', store, key })` 把一棵目录挂成 box 自己的卷：内容在内存文件系统里，改动成批地作为一层存进嵌入方给的存放处（四个方法的对象；附带 IndexedDB 的实现，Node 下是宿主的一个目录），上万个小文件的负载照内存里的速度跑；改动停下 1 秒后（至多 5 秒）自动落盘，`box.sync()`、`box.unmount()`、`box.shutdown()` 等它存好，页面转入后台时也落一次；层按大小分级合并（连续的小提交不重写大层），改过的大文件只写改过的 64 KiB 块；`limits.fsBytes` 只计读进内存的部分，放不下时先放掉已落盘、没改、没打开着的内容，用到再读回；同一个卷同一时刻只给一个 box 挂，第二个得 `EBUSY`；frame 模式可用，精简 box 以 `EOPNOTSUPP` 拒绝；目录挂载的 `local` 子目录可以落在一个卷里（`localVolume: { store, key, compress? }`，不给则照旧只在内存）：卸载、刷新后以同样的选项再挂内容都在（`npm ci` 之后再挂 12–25 ms，对照重装 2.6–4.3 s）；嵌入方交给内核的 Blob 由交出它的页面另做一个再交（Chromium 在 frame 里切别的进程交来的 IndexedDB Blob 时结束过渲染进程，见 [architecture.md](architecture.md) 的缺口 18）（[volumes.md](volumes.md)） | ✅（Node、Chromium、Firefox 的回归全过，WebKit 上卷的 12 个步骤通过；WebKit 上卷与本地目录的步骤通过，它的无痕会话里 IndexedDB 存不了 Blob、存放处改存字节） |
@@ -169,10 +169,11 @@ v0.4.0 发版用的一轮整套（2026-11-21；工作站，WSL 里的 Docker，`
 - 后来修掉的：Chromium 里 ffmpeg 用浏览器的 Vorbis 解码器时偶尔多出 832 个样本（共见到 7 次）。浏览器在输入到头之前就交出最后一个输出时，末尾的填充没人认领；改了补丁、重编了 ffmpeg，修之前同一步连跑 100 遍出 10 遍，修之后 0 遍（[testing.md](testing.md)）。
 - v0.3.0 之后查清并修掉的：Node 经 TLS（Wisp 网关）上传 16 MiB 偶发“状态 200、正文为空”（工作站 Chromium、WebKit 各 1 次，本机高负载下约五分之一），见上面“网关的额度”一条。
 - 还留着的：Firefox 的内容进程在 600 个进程一步偶尔崩溃（已知的缺口，11-20 的十来轮整套里 2 次，那一道整道复跑通过）；Next.js 的开发服务器在更紧的配置下有过 1 次没在时限内起来；WebKit 一页的内存额度（600 个进程一步每轮都败，`40-http` 偶发）。
-- 11-29 新见的两条（各一次，单跑都过，原因没查）：Chromium `99-display-wordcraft` 满载时汉字插到句子中间（键盘事件与输入法提交的先后）；Firefox `99-display-shell-files` 回收站一步等“Ctrl+A 之前的键都处理完”超时，当时焦点在菜单上。
+- 11-29 新见的（原因没查清的都只见过一次，单跑都过）：Chromium `99-display-wordcraft` 满载时汉字插到句子中间（键盘事件与输入法提交的先后）；Chromium 满载时 `99-display-shell-files` 的 frame 一步点了桌面图标再按 F2 没进改名；Chromium `99-display-window-fit` 的 frame 一步按“还原”没生效（本机有负载时三遍里一遍，工作站门槛没出，正在查根因）。已查清并修掉的：Firefox `99-display-shell-files` 回收站一步是测试自己的竞争（窗口还没摆到位就按了它的行），改成等窗口到位。
 - 目录互换那一条剩下的空子：浏览器悄悄丢了记录（也没有说自己漏了）时，盒子自己建的目录之后被外面换掉，要到下一次相关的通知才重读（[local-dir.md](local-dir.md)）。
 - 失败的处理办法（不自动重试、已知的单独复跑并记一次）、归类与逐轮的表在 [testing.md](testing.md)。缺夹具而没跑的浏览器步骤现在登记为带原因的跳过，汇总里看得到。
 - 演示已更新到 v0.3.0（2026-11-20；6f3c907，照 README 建：`npm ci`、release 的程序包解进 `demo/apps`、`npm run build`；构建出的 `dist` 与发布件逐字节相同，镜像 53,505,948 字节）。对真实站点的检查（`tests/e2e/demo-smoke.mjs`，经网关）在它上面重跑：Chromium 页面模式 86/86（275 s）、frame 模式 25/25（67 s），Firefox 页面模式 86/86（353 s），都是一次通过（更早的 2b6d549 那版有过一次外部站点偶发：经网关连 expired.badssl.com 被拒、重跑通过）。
+- 演示站的首页换成桌面（11-29；`demo/index.html`：启动画面、主文件夹存在浏览器里、欢迎文件、`#reset` 清空前必问），开发者视图挪到 `/dev.html`；线上的演示 11-29 已换成这一版（主干 658bf57、程序包 `apps-sc1j`）：换之前先在工作站的预览站（回环 8180）上自检与无头浏览器巡览，再整棵树替换，停机约 3 秒，换后经网关在盒里取 https 页面得 200；旧树留作回退。换法在 [desktop.md](desktop.md)“演示站的桌面页”。
 - 免网关的 fetch 网络对真实站点（7ff9a5b 的演示，[fetch-network.md](fetch-network.md)）：页面注入 OpenAI 密钥的路验证通过（box 不带密钥，服务器回 401，错误里的密钥掩码是页面加的占位密钥）；GitLab 的 REST 归档接口跨域通过但回 406，没拿到归档，原因没查；codeload 与 github.com 的归档链接被工作站的出口代理拦下，那台机器上测不了，不算产品的结果。
 - 各组的说明、WebKit 的缺口与它们的数字在 [architecture.md](architecture.md) 的“浏览器差异”。
 
@@ -271,7 +272,7 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
 - **外部存储的限制**：页面的文件、OPFS、宿主目录挂载时读整棵目录树，挂载期间外部对目录的改动 box 看不到（本地目录不同：按需读、过期后核对，外面的改动看得到，见 [local-dir.md](local-dir.md)；用户磁盘上的目录只有 Chromium 能挂，`local` 子目录不给 `localVolume` 时卸载或刷新后要重装；存储上被它遮住的同名目录，其上级目录在 box 里删不掉（`ENOTEMPTY`）、逐项移动的存储上移不走（`EXDEV`），被遮住的目录原样保留）；不存权限、属主和时间（`chmod`、`chown`、`utimensat` 成功但不改，同 vfat），没有符号链接和硬链接；`rename` 不是原子的；页面选中的文件只读；同一个 OPFS 目录同时只能挂进一个 box；WebKit 的 OPFS 配额约 1000 MB（frame 模式在跨源 iframe 里，只有约十分之一），每个文件至少占约 1 MiB、大文件最多按两倍计，删掉的文件不退还用量；Firefox、Chromium 在 OPFS 上建大量小文件慢（每个几到几十毫秒）。
 - **精简 box 的限制**（[lite.md](lite.md)）：不是 Linux、不跑程序，只有模拟的 bash 和它自带的命令，没有 git、Python、Node、网络和后台进程；命令超时或被中止时拿不到已有的输出；输出不流式（管道、`onStdout`、宿主命令都是结束后一次给）；空转的循环里中止要等 shell 的计数上限或截止时间；函数与别名不跨调用；文件在内存里（页面给的目录可以挂进来，但不能嵌套挂载，文件一律 `0755`、没有链接，读一个文件至多 64 MiB）；`seq` 至多给 10 万个数；一个 box 一个 Worker，排在长命令后面的命令过了自己的截止就按超时结束；所有在途命令都过了各自的截止约 10 秒（按单调时钟，到点后再等一轮确认）仍不回答才判为卡死，整个 box 以 `EIO` 失效、要重新启动；Firefox 里逐条执行 shell 语句偏慢（测试用的 Firefox 循环每轮约 0.32 ms，其中约三分之二是调试代理抓异步调用栈的代价，关掉后约 0.1 ms；Chromium 约 0.009 ms），处理大文本的单条命令只慢 1–3.5 倍。
 - **FFmpeg 的限制**：没有 AV1 的软件编码（留给浏览器的编码器，经 `/dev/webcodecs`）；不直接读 https 地址（`curl -sL … | ffmpeg -i -` 可用，`http://` 直接可用）；程序 26.9 MB（gzip 9.2 MB），第一次运行时下载；没有汇编优化，所以比原生慢（视频解码单线程约 2.2–2.8 倍，VP9 编码约 3.6–4.5 倍，音频 1.7–3.4 倍）；程序的内存随用随长（小任务 28–50 MiB），只有 WebKit 里内核在多线程进程（ffmpeg、git 等）起第一个线程时让它的内存在已映射的部分之后留出 256 MiB（躲开 WebKit 在多线程进程内存增长时的卡死与崩溃；不计入用量，进程结束后随内存回到池子）；浏览器的编码器旋钮少（没有 B 帧、lookahead 之类），各家还有自己的毛病（WebKit 的 VP8、VP9 不按码率，AV1 会让页面崩溃；Firefox 解码给 RGB、没写颜色的流颜色不对）；线程数默认取浏览器报告的核数，限核的容器里 Firefox、WebKit 报的是宿主的核数，软件 VP8 编码会因线程过多而慢一个量级（用 `-threads` 指定）。
-- **文件资源管理器的已知限制**（[desktop.md](desktop.md)“文件窗口”）：两个目录句柄挂载是嵌套的（一个挂父目录、一个挂它的子目录）时认不出重叠，把文件夹移进它自己的子目录不被拒——文件被挪进去、任务报失败，字节不丢（要认出来得在挂载时用句柄的 `resolve()` 记下嵌套关系）；跨挂载移动逐项核对再删，一万项比递归删慢约两成；图片的文件头说不出宽高时预览只有 64 MiB 一道限；`desktop.js` gzip 约 32.8 KB（加了回收站、撤销、任务管理器、记事本与此电脑的入口；原定 22 KB，系统功能这一批做完后统一把操作引擎挪进按需载入的脚本）；一万项进回收站约 3 秒（逐项做，每项多一次核对用的往返）；回收站只收与它同一个文件系统的项；挂载点的路径在它上级目录被盒里的程序改名之后是旧的（`/proc/mounts` 与位置图标照旧路径显示，“里面有没有挂载”的判断按 inode、不受影响）；本地目录挂载上在盒外删掉再建的同名文件 inode 号不变，撤销认不出它是另一个（照样不覆盖）。
+- **文件资源管理器的已知限制**（[desktop.md](desktop.md)“文件窗口”）：两个目录句柄挂载是嵌套的（一个挂父目录、一个挂它的子目录）时认不出重叠，把文件夹移进它自己的子目录不被拒——文件被挪进去、任务报失败，字节不丢（要认出来得在挂载时用句柄的 `resolve()` 记下嵌套关系）；跨挂载移动逐项核对再删，一万项比递归删慢约两成；图片的文件头说不出宽高时预览只有 64 MiB 一道限；`desktop.js` gzip 约 27.6 KB（原定 22 KB；操作引擎、任务卡与它们的字已挪进按需的 `desktop.files.js`，剩下的是桌面本身要的视图与文件层）；一万项进回收站约 3 秒（逐项做；放入后的核对往返已去掉，没重测）；回收站只收与它同一个文件系统的项；挂载点的路径在它上级目录被盒里的程序改名之后是旧的（`/proc/mounts` 与位置图标照旧路径显示，“里面有没有挂载”的判断按 inode、不受影响）；本地目录挂载上在盒外删掉再建的同名文件 inode 号不变，撤销认不出它是另一个（照样不覆盖）。
 - **记事本的已知限制**（[desktop.md](desktop.md)“记事本”）：浏览器没有 `createWritable` 时 OPFS 上存不了（文件不动，写明原因）；一直开着写的文件不随写提示（保存时仍会问）；混合或只有 CR 的换行不改动按保存也会统一；窗口缩到很小时命令栏会压到正文；宿主目录（Node）上保存后宿主的 inode 会变、它在宿主上别的硬链接仍是旧内容。
 - **此电脑与属性的已知限制**（[desktop.md](desktop.md)“此电脑与属性”）：OPFS 的容量是整个源的配额估计、不是这个挂载自己的（界面上写明）；目录句柄挂载说不出容量（不画条）；主文件夹在卷上时“文件夹”“位置”两组各有一格叫“主文件夹”；在地址栏里敲“此电脑”不认（报 ENOENT）；属性框不圈住键盘焦点。
 - **v0.6.0 的文件管理器复制会半途中止（v0.6.0 之后已修；包版的文件管理器之后也删了）**：只出在挂进来的本地目录（用户磁盘上的目录）上、多步的复制（页面的 `files.copy`），写、追加、建目录、改名、删除不受影响。本地目录的查找在目录还没读过、或上次核对已过 1 秒时要重问磁盘，整个调用从头再跑，复制前面几步建出的东西让重跑报“已存在”而中止，目的地留下不完整的拷贝，源不受影响。触发：被复制的文件夹里有盒子还没读过的子目录（从本地目录拷出或在本地目录之内拷）时几个文件就失败；没有 FileSystemObserver 的环境里（Firefox、WebKit、Node 宿主）复制超过约 1 秒也会（拷 1.2 万个小文件进本地目录，两次实测分别在 805、4534 个时失败，随机器快慢）。这两种都是在 Node 宿主上复现的；浏览器里没验，Chromium 有 FileSystemObserver 时不按时间重查，只剩前一种和外部改动。之后改成每一步单独重跑（fb291df）。
@@ -332,6 +333,13 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
   `build-craft.sh` 三处泛化（WordCraft 不变），6 条补丁，内置选择框用 craft-libs 的 `craft-dialogs`。sc1 上预处理后桌面版 25.1 MB（gzip 9.4 MB）、
   CLI 10.1 MB，都不导入 fork、不过 Asyncify；首帧 Chromium 0.77–0.97 s、Firefox 0.76–0.96 s，空闲 0 CPU，线性内存 27–29 MiB。
   进程序包 `w10/apps-sc1g.tgz`，回归默认改用它（门槛 1bf7458 全过之后），发版待定。
+- “文档”“表格”、egui-glow-demo 改大小后那一帧画错（只画在窗口一角，指针移进去才对）：修好（11-29）。根因在 libEGL：`wl_egl_window` 的
+  resized 回调是空的，eframe 先 resize 紧接着画一帧、中间不 `eglMakeCurrent`，这一帧画进旧尺寸；改成照 Mesa，还没开画的帧当场用新尺寸
+  （[toolchain.md](toolchain.md)“OpenGL ES”）。三个程序重编进 `w10/apps-sc1j.tgz`（= `apps-sc1i.tgz` 只换这三个），门槛 5a1e2b0 过后回归默认已改用它。
+  “文档”首页“最近”为空时的提示跟界面语言走（翻译补丁）；“表格”新建的 `Book1` 不改名（引擎与自动化接口都认它）。
+- 试用反馈（11-29，门槛同上）：新开的窗口放得进屏幕——放得下且不到工作区八成的层叠摆在工作区里，更大的直接最大化（还原到当时工作区的四分之三），
+  映射前自己要了全屏或最大化的不改判（[desktop.md](desktop.md)“新窗口的摆放”）；拖动文件时拖影跟在指针底下（按住哪儿哪儿跟着走，对读屏与键盘隐藏）。
+  还没做的：全屏窗口上仍画着任务栏；`set_parent` 没实现；图标拖到桌面空白处会弹回（自由摆放在第二批）。
 - 以后统一考虑 `desktop_input` 的 `type` 的语义（11-28 定，现在不做）：`\t`、`\n` 这类控制字符算什么；用临时键表打任意
   文字，顺带去掉“只收键盘的程序打不了中文”的限制。
 - 方向（项目所有者 11-27 定）：先做兼容与稳定。三份任务书交 Gemini 的云端会话（可同时开多个；不连工作站，只改 TypeScript 一侧，
@@ -366,6 +374,7 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
   原生库的 Mbed TLS 没有或没导出，要在 `build-node-native.sh` 里接入或另换实现（部分也可在 data 道用纯 JS 补）；
   ⑤ 原生库里批量生成 2048–4096 位 RSA、ECDSA 密钥慢，Node 测试集 4 条超过 30 秒（`test-webcrypto-export-import-rsa.js` 等）：要看 Mbed TLS 的大数在 Wasm 里的编法。
   ④⑤ 的最小复现在 [compat/node-misc.md](compat/node-misc.md)“C 侧问题清单”。
+  ⑥ 带 `--resize` 的新 `gles2-demo` 还没进程序包：`95-display-gl` 里核对 EGL 改大小三种情形的那一步在程序包上跳过（下次重做程序包时带上）。
 - frame 模式下键盘交接在负载下丢键（Firefox 的 webwin 4 次、Chromium 的 foot 1 次）：查清修掉（11-27，7002b50 合入，门槛全过）。
   同源网页窗口的页面没键盘时根元素设 `inert`，嵌入方一侧给每次聚焦记纪元号、等 Firefox 的 `activeElement` 真成了 iframe 再还，
   frame 一侧认出 Chromium 的两种乱序（[desktop.md](desktop.md) 网页窗口“键盘交接”，[testing.md](testing.md) 偶发清单）。

@@ -73,10 +73,16 @@ export interface DisplayHost {
 
 /** The box's files, paths absolute, symbolic links followed (but by copyDir()). */
 export interface BoxFiles {
-  /** The names in directory `path`, each with whether it is a directory; null if `path` is no directory. */
-  list(path: string): { name: string; dir: boolean }[] | null;
-  /** What `path` is (its links followed): a directory or not, its permission bits and size, which file it is; null if there is nothing. */
-  stat(path: string): { dir: boolean; mode: number; size: number; dev?: number; ino?: number } | null;
+  /**
+   * The names in directory `path`, each with whether it is a directory; null if `path` is no directory. Where the storage
+   * must be asked first (a directory's handle not read yet), once it has been.
+   */
+  list(path: string): Promise<{ name: string; dir: boolean }[] | null>;
+  /**
+   * What `path` is (its links followed): a directory or not, its permission bits and size, which file it is; null if there
+   * is nothing. Where the storage must be asked first (a directory's handle not read yet), once it has been.
+   */
+  stat(path: string): Promise<{ dir: boolean; mode: number; size: number; dev?: number; ino?: number } | null>;
   /** The bytes of file `path`; null if there is none, or it has more than `max`. */
   read(path: string, max: number): Promise<Uint8Array | null>;
   /** Makes directory `path` with a copy of each file and symbolic link in directory `from` (a new home's ~/Desktop of /etc/skel's). */
