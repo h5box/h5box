@@ -1,18 +1,16 @@
 // Snapping windows to the edges as the shell shows it, the keys for windows and "show desktop" (docs/desktop.md
-// 贴边、切换窗口与显示桌面), in an empty embedding page (../embedders.mjs), in the page and in a frame on another origin.
+// 贴边与显示桌面), in an empty embedding page (../embedders.mjs), in the page and in a frame on another origin.
 // Its image is its own (the shared test image cache): the bundled toolbox and wlwin (tests/programs/wlwin.c) registered
 // as an application, whose log says which keys it was given.
 //
 // A title bar dragged to the left edge: the preview (where the frame goes, under the window moved and over the others)
 // and, let go, the window there with a frame of no border; dragged off it is back to its size under the pointer; to the
-// top, maximized; two presses on a tiled one maximize it. Three windows (the program, a file window, a notepad):
-// Alt+PageDown let go at once goes back to the one before, held goes on, Esc cancels, a cell pressed is chosen, the program
-// hears none of these keys; the notepad to the right edge and off. Show desktop and back as they were; once a window was opened meanwhile, all down again.
-// Meta+arrows. Before any file window (the image has no ~/Desktop) the windows' script comes by itself; with one window,
-// a panel of one; while the panel is up the program has no keyboard (it hears Alt down, leave, enter). Many windows in a
-// small screen: the panel scrolls to the cell chosen. The words in Chinese (the page) and English (the frame); at a devicePixelRatio of 1.25 the preview and the
-// frame let go agree (the page's pass). Playwright's Firefox can neither evaluate in nor send input into a cross-origin frame: there the
-// steps are skipped.
+// top, maximized; two presses on a tiled one maximize it. A notepad to the right edge and off. Show desktop and back as
+// they were; once a window was opened meanwhile, all down again. Meta+arrows. Before any file window (the image has no
+// ~/Desktop) the windows' script comes by itself; Alt alone is the program's (it hears Alt down and up, no leave, no
+// enter: the keyboard switcher was taken out 11-30). The words in Chinese (the page) and English (the frame); at a
+// devicePixelRatio of 1.25 the preview and the frame let go agree (the page's pass). Playwright's Firefox can neither
+// evaluate in nor send input into a cross-origin frame: there the steps are skipped.
 import { linkCachedImage } from '../../integration/image-cache.ts';
 import { serveEmbedders } from '../embedders.mjs';
 import { clickIn, pressesReach } from '../frame-focus.mjs';
@@ -41,14 +39,13 @@ async function setup(image) {
   };
 }
 
-/** In the document the screen is in: the frames, the preview, the switcher, the taskbar's end. */
+/** In the document the screen is in: the frames, the preview, the taskbar's end. */
 function look() {
   const host = document.querySelector('#screen > div') ?? document.body.lastElementChild;
   const root = host?.shadowRoot;
   if (!root) return null;
   const rect = (e) => (({ left, top, width, height }) => ({ x: left, y: top, width, height }))(e.getBoundingClientRect());
   const snap = root.querySelector('.snap');
-  const sw = root.querySelector('.switch');
   const show = root.querySelector('.taskbar button.show');
   const active = root.activeElement;
   return {
@@ -63,13 +60,6 @@ function look() {
       shown: f.style.display !== 'none',
     })),
     snap: snap && { ...rect(snap), z: Number(snap.style.zIndex), before: Number(snap.nextElementSibling?.dataset.window), animation: `${getComputedStyle(snap).animationName} ${getComputedStyle(snap).animationDuration}`, events: getComputedStyle(snap).pointerEvents, blur: getComputedStyle(snap).backdropFilter, fading: snap.getAnimations().length > 0 },
-    switcher: sw && {
-      ...rect(sw),
-      over: sw.scrollHeight > sw.clientHeight,
-      role: sw.getAttribute('role'),
-      label: sw.getAttribute('aria-label'),
-      cells: [...sw.children].map((b) => ({ role: b.getAttribute('role'), text: b.textContent, selected: b.getAttribute('aria-selected') === 'true', icon: !!b.querySelector('img'), ...rect(b) })),
-    },
     show: show && { label: show.getAttribute('aria-label'), title: show.title, ...rect(show), bar: rect(root.querySelector('.taskbar')) },
     desk: !!active && !!root.querySelector('.desk')?.contains(active),
     scripts: performance.getEntriesByType('resource').map((e) => e.name.split('/').pop()).filter((n) => /^desktop(\.\w+)?\.js$/.test(n)),
@@ -184,30 +174,19 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
   };
 
   /**
-   * Before any file window (the box has no ~/Desktop): the windows' script comes by itself and its keys work. One window: a
-   * panel of one cell all the same. The keyboard is the panel's while it is up: Term hears Alt go down, then leave, then
-   * nothing (not Ctrl+Alt+Q, not Esc) until enter (Esc: back to it; Alt let go: it, chosen).
+   * Before any file window (the box has no ~/Desktop): the windows' script comes by itself. Alt alone is the program's:
+   * Term hears it go down and up, and keeps the keyboard (no leave, no enter).
    */
   const alone = async (p, frame, term) => {
     await shows(p, frame, 'desktop.files.js, no file window opened', (x) => x.scripts.includes('desktop.files.js'));
     await clickIn(p, ...(({ x, y }) => [x, y])(titleOf(frameOf(await state(p, frame), term))));
-    for (const end of ['Escape', 'Alt']) {
-      const from = (await termLog(p)).length;
-      const heard = async () => (await termLog(p)).slice(from).split('\n').filter((l) => /^(key|enter|leave)\b/.test(l));
-      await p.keyboard.down('Alt');
-      await p.keyboard.press('PageDown');
-      const s = await shows(p, frame, 'a panel of one', (x) => x.switcher);
-      assert.deepEqual(s.switcher.cells.map((c) => [c.text, c.selected]), [['Term', true]]);
-      await until(p, 'Term left', async () => (await heard()).includes('leave'));
-      await p.keyboard.press('Control+KeyQ');
-      await p.keyboard.press('KeyQ');
-      if (end === 'Escape') await p.keyboard.press('Escape');
-      await p.keyboard.up('Alt');
-      await shows(p, frame, `${end}: no panel`, (x) => !x.switcher);
-      await until(p, 'Term entered again', async () => (await heard()).includes('enter'));
-      assert.deepEqual(await heard(), ['key 56 1', 'leave', 'enter'], end);
-      await settled(p, 'Term with the keyboard', (ws) => of(ws, term).focused);
-    }
+    await settled(p, 'Term with the keyboard', (ws) => of(ws, term).focused);
+    const from = (await termLog(p)).length;
+    const heard = async () => (await termLog(p)).slice(from).split('\n').filter((l) => /^(key|enter|leave)\b/.test(l));
+    await p.keyboard.press('Alt');
+    await until(p, 'Term heard Alt go up', async () => (await heard()).includes('key 56 0'));
+    assert.deepEqual(await heard(), ['key 56 1', 'key 56 0']);
+    assert.ok(of(await windows(p), term).focused, 'Term kept the keyboard');
   };
 
   /** Dragged to the left edge, off it, to the top; two presses on a tiled window. */
@@ -268,86 +247,18 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     return term;
   };
 
-  /** The panel: Alt+PageDown let go at once, held, Esc, a cell pressed; the program hears none of it. */
-  const switching = async (p, frame, term, files, lang) => {
+  /** A notepad (a window of the page's own, as the file window above): to the right edge and off again. */
+  const notepadEdge = async (p, frame, term, files) => {
     // The desktop's own call (no public one), as a double press on a text file makes it.
     const note = await p.evaluate(() => window.box.link.call('display', 'openNotepad', '/root/a.txt', 'a.txt'));
-    let ws = await settled(p, 'three windows, the notepad with the keyboard', (ws) => ws.length === 3 && of(ws, note)?.focused);
+    const ws = await settled(p, 'three windows, the notepad with the keyboard', (ws) => ws.length === 3 && of(ws, note)?.focused);
     await shows(p, frame, 'the notepad drawn', (x) => x.frames.length === 3);
-    const order = (ws) => ws.map((w) => w.id);
-    assert.deepEqual(order(ws), [term, files, note]);
-    const focused = (ws) => ws.find((w) => w.focused)?.id;
-    // At once: the one before.
-    await p.keyboard.down('Alt');
-    await p.keyboard.press('PageDown');
-    let s = await shows(p, frame, 'the panel', (x) => x.switcher);
-    assert.deepEqual([s.switcher.role, s.switcher.label], ['listbox', lang === 'zh' ? '切换窗口' : 'Switch windows']);
-    assert.deepEqual(s.switcher.cells.map((c) => [c.role, c.selected, c.icon]), [['option', false, true], ['option', true, true], ['option', false, true]]);
-    assert.equal(s.switcher.cells[0].text, 'a.txt');
-    assert.equal(s.switcher.cells[2].text, 'Term');
-    if (!frame) await shot(p, 'switch');
-    await p.keyboard.up('Alt');
-    ws = await settled(p, 'the file window', (ws) => focused(ws) === files);
-    await shows(p, frame, 'the panel gone', (x) => !x.switcher);
-    assert.deepEqual(order(ws), [term, note, files]);
-    // Held: on to the third (Term), at the panel's end around to the first.
-    await p.keyboard.down('Alt');
-    await p.keyboard.press('PageDown');
-    await p.keyboard.press('PageDown');
-    s = await shows(p, frame, 'the third chosen', (x) => x.switcher?.cells[2].selected);
-    await p.keyboard.press('PageDown');
-    s = await shows(p, frame, 'around to the first', (x) => x.switcher?.cells[0].selected);
-    await p.keyboard.press('PageUp');
-    s = await shows(p, frame, 'back to the third', (x) => x.switcher?.cells[2].selected);
-    await p.keyboard.up('Alt');
-    ws = await settled(p, 'Term', (ws) => focused(ws) === term);
-    assert.deepEqual(order(ws), [note, files, term]);
-    // Esc: nothing changes, the keyboard back with Term (it hears enter: the display has had the Esc's word).
-    const entered = (log) => log.split('\n').filter((l) => l === 'enter').length;
-    const before = entered(await termLog(p));
-    await p.keyboard.down('Alt');
-    await p.keyboard.press('PageUp');
-    s = await shows(p, frame, 'PageUp: the last', (x) => x.switcher?.cells[2].selected);
-    await p.keyboard.press('Escape');
-    await shows(p, frame, 'Esc: no panel', (x) => !x.switcher);
-    await p.keyboard.up('Alt');
-    await until(p, 'Term given the keyboard back', async () => entered(await termLog(p)) > before);
-    ws = await windows(p);
-    assert.deepEqual([order(ws), focused(ws)], [[note, files, term], term]);
-    // A cell pressed: that one.
-    await p.keyboard.down('Alt');
-    await p.keyboard.press('PageDown');
-    s = await shows(p, frame, 'the panel again', (x) => x.switcher);
-    // (By its name: the panel lists the page's last layout, which may still be on its way here.)
-    const cell = s.switcher.cells.find((c) => c.text === 'a.txt');
-    await clickIn(p, cell.x + 20, cell.y + 20);
-    ws = await settled(p, 'the notepad pressed', (ws) => focused(ws) === note).catch((err) => {
-      throw new Error(`${err.message}; the panel: ${JSON.stringify(s.switcher.cells.map((c) => [c.text, c.selected]))}`);
-    });
-    await p.keyboard.up('Alt');
-    await shows(p, frame, 'no panel', (x) => !x.switcher);
-    // Twice at once, quicker than the layouts come back: the second goes back to where the first started.
-    await shows(p, frame, 'the notepad on the page', (x) => frameOf(x, note)?.focused);
-    await layouts(p, frame, 'hold');
-    for (let i = 0; i < 2; i++) {
-      await p.keyboard.down('Alt');
-      await p.keyboard.press('PageDown');
-      await shows(p, frame, 'a panel', (x) => x.switcher);
-      await p.keyboard.up('Alt');
-      await shows(p, frame, 'and gone', (x) => !x.switcher);
-    }
-    await layouts(p, frame, 'give');
-    ws = await settled(p, 'twice at once: the notepad again', (ws) => focused(ws) === note && order(ws).at(-1) === note);
-    // Term had the keyboard through all of it: it heard Alt, not PageDown (109), PageUp (104) or Esc (1).
-    const log = await termLog(p);
-    assert.ok(/^key 56 1$/m.test(log), `Term heard Alt: ${log}`);
-    assert.ok(!/^key (109|104|1) /m.test(log), `Term heard none of the panel's keys: ${log}`);
-    // The notepad (a window of the page's own, as the file window above): to the right edge and off again.
+    assert.deepEqual(ws.map((w) => w.id), [term, files, note]);
     let at = titleOf(frameOf(await state(p, frame), note));
     await p.mouse.move(at.x, at.y);
     await p.mouse.down();
     await p.mouse.move(W - 2, 300, { steps: 8 });
-    s = await shows(p, frame, "the notepad's preview at the right", (x) => x.snap?.x === W / 2);
+    let s = await shows(p, frame, "the notepad's preview at the right", (x) => x.snap?.x === W / 2);
     if (!frame && shots) await shows(p, frame, 'faded in', (x) => x.snap && !x.snap.fading).then(() => shot(p, 'snap-preview-right'));
     await p.mouse.up();
     await settled(p, 'the notepad tiled to the right', (ws) => of(ws, note).state === 'tiled-right');
@@ -411,25 +322,13 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
       await settled(p, `Meta+${key}: ${want}`, (ws) => of(ws, term).state === want);
       if (want !== 'minimized') await shows(p, frame, `Meta+${key} on the page`, (x) => frameOf(x, term)?.max === (want !== 'normal'));
     }
-    // Alt+PageDown let go and Meta+← at once, before the layouts come: on the window chosen (the last layout here, the
-    // panel's, has the keyboard in none).
-    await shows(p, frame, 'Term minimized on the page', (x) => !frameOf(x, term)?.shown);
-    await p.keyboard.down('Alt');
-    await p.keyboard.press('PageDown');
-    const chosen = (await shows(p, frame, 'the panel, the keyboard in no window', (x) => x.switcher && x.frames.every((f) => !f.focused))).switcher.cells.find((c) => c.selected).text;
-    await layouts(p, frame, 'hold');
-    await p.keyboard.up('Alt');
-    await p.keyboard.press('Meta+ArrowLeft');
-    await layouts(p, frame, 'give');
-    ws = await settled(p, `${chosen} tiled to the left`, (ws) => ws.some((w) => w.title === chosen && w.focused && w.state === 'tiled-left'));
-    assert.deepEqual(ws.filter((w) => w.state === 'tiled-left').map((w) => w.title), [chosen]);
   };
 
   try {
     for (const frame of [false, true]) {
       const label = frame ? 'frame' : 'page';
       const lang = frame ? 'en' : 'zh';
-      await step(`snap (${label}${frame ? '' : ', devicePixelRatio 1.25'}): the preview at the edge, tiled, dragged off, maximized at the top, two presses; Alt+PageDown through three windows; show desktop and back; Meta+keys`, async () => {
+      await step(`snap (${label}${frame ? '' : ', devicePixelRatio 1.25'}): the preview at the edge, tiled, dragged off, maximized at the top, two presses; Alt alone the program's; a notepad to the edge; show desktop and back; Meta+keys`, async () => {
         // The page at 1.25: the preview and the frame let go agree to the pixel there too.
         const p = await open(frame ? 1 : 1.25);
         const term = await start(p, frame, lang);
@@ -439,28 +338,10 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
         }
         await alone(p, frame, term);
         const files = await drags(p, frame);
-        await switching(p, frame, term, files, lang);
+        await notepadEdge(p, frame, term, files);
         await showDesktop(p, frame, term, lang);
       });
     }
-    // Many windows in a small screen: the panel scrolls, the cell chosen (PageUp: the last) in its sight.
-    await step('snap (page, devicePixelRatio 1.25): the panel of many windows in a small screen', async () => {
-      const p = await open(1.25);
-      const term = await start(p, false, 'zh', [560, 330]);
-      await alone(p, false, term);
-      for (let i = 0; i < 11; i++) await call(p, 'openFiles', '/root');
-      await shows(p, false, 'twelve frames', (x) => x.frames.length === 12);
-      await p.keyboard.down('Alt');
-      await p.keyboard.press('PageUp');
-      const s = await shows(p, false, 'the panel, the last chosen', (x) => x.switcher?.cells[11].selected);
-      const sw = s.switcher;
-      const cell = sw.cells[11];
-      assert.ok(sw.over && sw.y >= 0 && sw.y + sw.height <= 330, JSON.stringify(sw));
-      assert.ok(cell.y >= sw.y && cell.y + cell.height <= sw.y + sw.height, JSON.stringify(sw));
-      await shot(p, 'switch-many');
-      await p.keyboard.press('Escape');
-      await p.keyboard.up('Alt');
-    });
   } finally {
     for (const c of opened) await c.close().catch(() => {});
     await pages.close();
