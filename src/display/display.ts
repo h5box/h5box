@@ -2577,7 +2577,7 @@ export class Display implements ClientHost {
       if (m.snaps) {
         // A side first (a corner is the side's); not where the pointer has not moved (a press on a title bar at the edge).
         const moved = dx || dy;
-        let z: Zone = moved && m.snaps > 1 ? (px <= SNAP ? 'tiled-left' : px >= this.units().width - SNAP ? 'tiled-right' : '') : '';
+        let z: Zone = moved && m.snaps > 1 ? (px <= SNAP ? 'tiled-left' : px >= this.width / this.scale - SNAP ? 'tiled-right' : '') : '';
         if (!z && moved && py <= SNAP) z = 'maximized';
         if (z !== m.zone) {
           m.zone = z;
