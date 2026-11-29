@@ -143,16 +143,26 @@ interface Roots {
 }
 const roots: Roots = { bundled: null, extra: null, store: null, user: null };
 
-function readPemFile(rt: Runtime, file: string): string[] {
+function readPemFile(rt: Runtime, file: string, trailingNewline = false): string[] {
   const text = rt.require('fs').readFileSync(file, 'latin1') as string;
-  return certificates(text).map((der) => D.pem('CERTIFICATE', der));
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const der of certificates(text)) {
+    const raw = D.pem('CERTIFICATE', der);
+    const pem = trailingNewline ? raw : raw.trimEnd();
+    if (!seen.has(pem)) {
+      seen.add(pem);
+      out.push(pem);
+    }
+  }
+  return out;
 }
 
 function bundled(rt: Runtime): string[] {
   if (!roots.bundled) {
     const file = (rt.process.env?.SSL_CERT_FILE as string | undefined) || '/etc/ssl/certs/ca-certificates.crt';
     try {
-      roots.bundled = readPemFile(rt, file);
+      roots.bundled = readPemFile(rt, file, false);
     } catch {
       roots.bundled = [];
     }
@@ -166,9 +176,10 @@ function extra(rt: Runtime): string[] {
     const file = rt.process.env?.NODE_EXTRA_CA_CERTS as string | undefined;
     if (file) {
       try {
-        roots.extra = readPemFile(rt, file);
+        roots.extra = readPemFile(rt, file, true);
       } catch (e) {
-        rt.process.emitWarning?.(`Ignoring extra certs from \`${file}\`, load failed: ${(e as Error).message}\n`);
+        const msg = (e as { code?: string; message?: string }).code === 'ENOENT' ? 'No such file or directory' : (e as Error).message;
+        rt.process.emitWarning?.(`Ignoring extra certs from \`${file}\`, load failed: ${msg}\n`);
       }
     }
   }
@@ -366,6 +377,7 @@ export function createTlsCrypto(rt: Runtime, h: TlsHelpers): Binding {
     addCRL(): void {}
     addRootCerts(): void {
       contextOf(this).useRoots = true;
+      if (rt.process.env?.NODE_EXTRA_CA_CERTS) extra(rt);
     }
     setAllowPartialTrustChain(): void {}
     setCert(cert: unknown): void {
@@ -431,7 +443,38 @@ export function createTlsCrypto(rt: Runtime, h: TlsHelpers): Binding {
     getExtraCACertificates: () => extra(rt),
     getUserRootCertificates: () => roots.user ?? [...bundled(rt), ...extra(rt)],
     resetRootCertStore(certs: unknown[]) {
-      roots.user = certs.map((c) => (typeof c === 'string' ? c : decodeBytes(c as Uint8Array, 4)));
+      if (certs.length === 0) {
+        roots.user = [];
+        roots.store = null;
+        return;
+      }
+      const seen = new Set<string>();
+      const valid: string[] = [];
+      for (const c of certs) {
+        const text =
+          typeof c === 'string'
+            ? c
+            : decodeBytes(new Uint8Array((c as ArrayBufferView).buffer, (c as ArrayBufferView).byteOffset, (c as ArrayBufferView).byteLength), 4);
+        const blocks = D.pemBlocks(text).filter(
+          (p) => p.label === 'CERTIFICATE' || p.label === 'TRUSTED CERTIFICATE' || p.label === 'X509 CERTIFICATE',
+        );
+        for (const blk of blocks) {
+          try {
+            new Certificate(blk.der);
+          } catch {
+            throw err(Error, 'error:0480000D:PEM routines::ASN1 lib', 'ERR_OSSL_PEM_ASN1_LIB');
+          }
+          const pem = D.pem('CERTIFICATE', blk.der).trimEnd();
+          if (!seen.has(pem)) {
+            seen.add(pem);
+            valid.push(pem);
+          }
+        }
+      }
+      if (valid.length === 0) {
+        throw err(Error, 'No valid certificates found in the provided array', 'ERR_CRYPTO_OPERATION_FAILED');
+      }
+      roots.user = valid;
       roots.store = null;
     },
     startLoadingCertificatesOffThread() {},

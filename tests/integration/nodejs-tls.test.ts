@@ -892,3 +892,85 @@ except Exception as e:
     }
   });
 });
+
+describe('Node.js runtime: TLS compatibility', { skip }, () => {
+  let t: TestKernel;
+  before(() => {
+    t = boot({ kernel: { jsExecutables: true } });
+    t.kernel.writeFile('/tmp/ca-dup.pem', `${BOX_CERT}\n${BOX_CERT}\n`, 0o644);
+  });
+  after(() => t.stop());
+
+  it('CA certificate store: deduplication, formatting, DataView/validation recovery, system CA and CLI flags', async () => {
+    const script = `
+      const tls = require('tls');
+      const { Worker } = require('worker_threads');
+      const fs = require('fs');
+      const pem = fs.readFileSync('/tmp/ca-dup.pem');
+      const bundled = tls.rootCertificates;
+      const extra = tls.getCACertificates('extra');
+      const dv = new DataView(pem.buffer, pem.byteOffset, pem.byteLength);
+      tls.setDefaultCACertificates([dv, pem.toString('utf8')]);
+      const afterSet = tls.getCACertificates('default');
+      let badAsn1, noCerts;
+      try {
+        tls.setDefaultCACertificates(['-----BEGIN CERTIFICATE-----\\nAAAA\\n-----END CERTIFICATE-----\\n']);
+      } catch (e) { badAsn1 = e.code; }
+      try {
+        tls.setDefaultCACertificates(['not a pem']);
+      } catch (e) { noCerts = e.code; }
+      const recovered = tls.getCACertificates('default').length;
+      const runWorker = (execArgv) => new Promise((resolve, reject) => {
+        const w = new Worker("const { parentPort } = require('worker_threads'); parentPort.postMessage(process.execArgv);", { eval: true, execArgv });
+        w.once('message', resolve);
+        w.once('error', reject);
+      });
+      (async () => {
+        const w1 = await runWorker(['--use-system-ca']);
+        const w2 = await runWorker(['--no-use-system-ca']);
+        console.log(JSON.stringify({
+          bundledCount: bundled.length,
+          bundledEndsClean: bundled[0].endsWith('-----END CERTIFICATE-----'),
+          extraCount: extra.length,
+          extraEndsNewline: extra[0].endsWith('-----END CERTIFICATE-----\\n'),
+          afterSetCount: afterSet.length,
+          badAsn1,
+          noCerts,
+          recovered,
+          w1,
+          w2,
+        }));
+      })();
+    `;
+    t.kernel.writeFile('/tmp/ca-test.js', script, 0o644);
+    const r = await t.exec(['/usr/bin/node', '/tmp/ca-test.js'], {
+      cwd: '/tmp',
+      env: { SSL_CERT_FILE: '/tmp/ca-dup.pem', NODE_EXTRA_CA_CERTS: '/tmp/ca-dup.pem', NODE_USE_SYSTEM_CA: '1' },
+    });
+    assert.equal(r.code, 0, `exit ${r.code}\n${r.stderr}`);
+    assert.deepEqual(JSON.parse(r.stdout), {
+      bundledCount: 1,
+      bundledEndsClean: true,
+      extraCount: 1,
+      extraEndsNewline: true,
+      afterSetCount: 1,
+      badAsn1: 'ERR_OSSL_PEM_ASN1_LIB',
+      noCerts: 'ERR_CRYPTO_OPERATION_FAILED',
+      recovered: 1,
+      w1: ['--use-system-ca'],
+      w2: ['--no-use-system-ca'],
+    });
+
+    const missing = await t.exec(['/usr/bin/node', '-e', "require('tls').createSecureContext()"], {
+      cwd: '/tmp',
+      env: { NODE_EXTRA_CA_CERTS: '/tmp/no-such-ca.pem' },
+    });
+    assert.equal(missing.code, 0, missing.stderr);
+    assert.match(missing.stderr, /Ignoring extra certs from `\/tmp\/no-such-ca\.pem`, load failed: No such file or directory/);
+
+    const conflict = await t.exec(['/usr/bin/node', '--tls-min-v1.3', '--tls-max-v1.2', '-e', ''], { cwd: '/tmp' });
+    assert.equal(conflict.code, 9);
+    assert.match(conflict.stderr, /either --tls-min-v1\.3 or --tls-max-v1\.2 can be used, not both/);
+  });
+});
+

@@ -573,6 +573,10 @@ export function parseCommandLine(argv: string[], env: string[], envLoader?: EnvL
     throw new UsageError(`bad option: ${rawOpt}`, 9);
   };
 
+  if (envGet('NODE_USE_SYSTEM_CA') === '1') {
+    options['--use-system-ca'] = true;
+  }
+
   const envCursor = { i: 0 };
   while (envCursor.i < fromEnv.length) {
     if (!take(fromEnv, envCursor, false)) envCursor.i++;
@@ -584,6 +588,9 @@ export function parseCommandLine(argv: string[], env: string[], envLoader?: EnvL
 
   if (options['--check'] && options['[has_eval_string]']) {
     throw new UsageError('either --check or --eval can be used, not both', 9);
+  }
+  if (options['--tls-min-v1.3'] && options['--tls-max-v1.2']) {
+    throw new UsageError('either --tls-min-v1.3 or --tls-max-v1.2 can be used, not both', 9);
   }
   if (benchOptionGiven && !options['--experimental-bench']) {
     throw new UsageError('--experimental-bench is required', 9);
@@ -661,7 +668,7 @@ export class UsageError extends Error {
 /** Options scoped to the main process (not allowed in explicit Worker execArgv, ignored in Worker NODE_OPTIONS). */
 const PER_PROCESS_OPTIONS = new Set([
   '--title', '--v8-pool-size', '--icu-data-dir', '--openssl-config', '--openssl-shared-config',
-  '--openssl-legacy-provider', '--use-openssl-ca', '--use-bundled-ca', '--use-system-ca',
+  '--openssl-legacy-provider', '--use-openssl-ca', '--use-bundled-ca',
   '--secure-heap', '--secure-heap-min', '--force-fips', '--disable-sigusr1',
   '--diagnostic-dir', '--report-directory', '--report-filename', '--report-on-fatalerror',
   '--report-on-signal', '--report-signal', '--report-uncaught-exception', '--report-compact',
