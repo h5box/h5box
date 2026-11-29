@@ -1,6 +1,7 @@
 // The words of the desktop's file views (docs/desktop.md 文件窗口): Chinese for a zh language, else English, as the
 // desktop's other words (desktop.ts). `{name}`, `{n}`, `{dir}` are filled in. Those of the view and the file layer
-// (fileWords, in desktop.js) apart from those only a file window has around its view (windowWords, in desktop.files.js).
+// (fileWords, in desktop.js) apart from those only a file window has around its view (windowWords), and those of the
+// operations' engine and cards (opWords), in desktop.files.js.
 
 import type { FileKind } from './open.ts';
 
@@ -30,60 +31,24 @@ const ZH = {
   more: '还有 {n} 项',
   moveTo: '移动到 {dir}',
   copyTo: '复制到 {dir}',
-  deleteOne: '确实要永久删除“{name}”吗？',
-  deleteMany: '确实要永久删除这 {n} 项吗？',
-  deleteNote: '此操作无法撤销。',
   cancel: '取消',
-  copying: '正在复制 {n} 个项目到 {dir}',
-  moving: '正在移动 {n} 个项目到 {dir}',
-  deleting: '正在删除 {n} 个项目',
-  uploading: '正在上传 {n} 个项目到 {dir}',
-  downloading: '正在下载 {n} 个项目',
-  counting: '正在准备…',
-  progress: '{n} / {total}：{name}',
-  done: '已完成',
-  stopped: '已取消',
-  partly: '已完成 {n} 项，{left} 项没有做。',
-  unfinished: '“{name}”原样留在原处；{dir} 里是没做完的一份（已复制 {n} 项）。',
-  keptOne: '“{name}”在只读的位置，移不走：已复制过来，原处的还在。',
-  keptMany: '有 {n} 项在只读的位置，移不走：已复制过来，原处的还在。',
-  could: { copy: '没能复制到 {dir}', move: '没能移动到 {dir}', delete: '没能删除', trash: '没能移到回收站', upload: '没能上传到 {dir}', download: '没能下载', restore: '没能还原' },
   readOnly: '这个位置是只读的，或者要先授予写入：这里改不了。',
   exists: '已有同名的项。',
   noSpace: '空间不够。',
   notTextFile: '“{name}”不是文本文件，没有打开。',
   badName: '文件名不能为空，也不能含“/”。',
-  intoItself: '目标文件夹是源文件夹的子文件夹。',
-  mounted: { inside: '“{name}”里面有挂进来的位置（{at}），{what}；先卸下它。', self: '“{name}”是挂进来的位置，{what}；先卸下它。', delete: '删不了', move: '移不走' },
   noFolderDownload: '文件夹不能下载：请下载里面的文件。',
   tasks: '文件操作',
-  failures: '没做成的文件操作：{n}',
   undo: '撤销 {what}',
   undoNothing: '撤销',
   undoKinds: { trash: '删除', rename: '重命名', move: '移动' },
   notSame: '原处的已经不是那一项：撤销不了。',
-  notBack: '没做成的（{n} 项）：{names}。',
-  leftOne: '“{name}”（{why}）',
-  reasons: { ENOENT: '已经不在了', EEXIST: '原处已有同名的项', ESTALE: '原处的已经不是那一项', EBUSY: '里面有挂进来的位置', ECANCELED: '取消了' },
   trash: {
     name: '回收站',
     empty: '清空回收站',
     restore: '还原',
-    restoring: '正在还原 {n} 个项目',
-    putting: '正在将 {n} 个项目移到回收站',
     erase: '永久删除',
-    restoredAs: '“{name}”的原处已有同名的项：还原成了“{to}”。',
-    restoredMany: '有 {n} 项的原处已有同名的项：还原成了带编号的名字。',
-    emptyAsk: '确实要永久删除回收站里的 {n} 个项目吗？',
-    emptyAskOne: '确实要永久删除回收站里的这 1 个项目吗？',
-    notHere: '这个位置不经回收站，删除就是永久删除。',
-    holds: '它含着回收站，删除就是永久删除。',
-    inside: '回收站里的项，删除就是永久删除。',
-    insideOne: '它在回收站里，删除就是永久删除。',
-    none: '回收站建不出来（{code}），删除就是永久删除。',
-    otherDisk: '不在回收站所在的文件系统上，什么也没有删除。',
     unknownLeft: '有 {n} 项的原位置未知，没有还原。',
-    emptyFailed: '没能清空回收站：列不全它里面的项（{error}），什么也没有删。',
   },
 };
 
@@ -115,60 +80,24 @@ const EN: FileWords = {
   more: '{n} more',
   moveTo: 'Move to {dir}',
   copyTo: 'Copy to {dir}',
-  deleteOne: 'Are you sure you want to permanently delete “{name}”?',
-  deleteMany: 'Are you sure you want to permanently delete {n?this item|these {n} items}?',
-  deleteNote: 'This cannot be undone.',
   cancel: 'Cancel',
-  copying: 'Copying {n} {n?item|items} to {dir}',
-  moving: 'Moving {n} {n?item|items} to {dir}',
-  deleting: 'Deleting {n} {n?item|items}',
-  uploading: 'Uploading {n} {n?item|items} to {dir}',
-  downloading: 'Downloading {n} {n?item|items}',
-  counting: 'Preparing…',
-  progress: '{n} / {total}: {name}',
-  done: 'Done',
-  stopped: 'Cancelled',
-  partly: '{n} done, {left} not done.',
-  unfinished: '“{name}” is whole where it was; {dir} holds an unfinished copy of it ({n} {n?item|items} copied).',
-  keptOne: '“{name}” is in a read-only location and cannot be moved away: it was copied here, and is still where it was.',
-  keptMany: '{n} {n?item is|items are} in a read-only location and cannot be moved away: {n?it was|they were} copied here, and {n?is|are} still where {n?it was|they were}.',
-  could: { copy: 'Could not copy to {dir}', move: 'Could not move to {dir}', delete: 'Could not delete', trash: 'Could not move to the Recycle Bin', upload: 'Could not upload to {dir}', download: 'Could not download', restore: 'Could not restore' },
   readOnly: 'This location is read-only, or writing to it needs a grant first: nothing can be changed here.',
   exists: 'There is already an item with that name.',
   noSpace: 'There is not enough space.',
   notTextFile: '“{name}” is not a text file: it was not opened.',
   badName: 'A file name cannot be empty or contain “/”.',
-  intoItself: 'The destination folder is a subfolder of the source folder.',
-  mounted: { inside: '“{name}” has a mounted location in it ({at}): {what}; unmount it first.', self: '“{name}” is a mounted location: {what}; unmount it first.', delete: 'it cannot be deleted', move: 'it cannot be moved' },
   noFolderDownload: 'Folders cannot be downloaded: download the files in them.',
   tasks: 'File operations',
-  failures: 'File operations that failed: {n}',
   undo: 'Undo {what}',
   undoNothing: 'Undo',
   undoKinds: { trash: 'Delete', rename: 'Rename', move: 'Move' },
   notSame: 'What is there is no longer that item: it cannot be undone.',
-  notBack: 'Not done ({n}): {names}.',
-  leftOne: '“{name}” ({why})',
-  reasons: { ENOENT: 'no longer there', EEXIST: 'one of that name is there', ESTALE: 'what is there is no longer that item', EBUSY: 'something is mounted in it', ECANCELED: 'cancelled' },
   trash: {
     name: 'Recycle Bin',
     empty: 'Empty Recycle Bin',
     restore: 'Restore',
-    restoring: 'Restoring {n} {n?item|items}',
-    putting: 'Moving to the Recycle Bin: {n}',
     erase: 'Delete permanently',
-    restoredAs: 'Where “{name}” was, its name is taken: it was restored as “{to}”.',
-    restoredMany: '{n} {n?item|items} had one of the same name where {n?it was|they were}: {n?it was|they were} restored with a number in {n?its name|their names}.',
-    emptyAsk: 'Are you sure you want to permanently delete the {n} {n?item|items} in the Recycle Bin?',
-    emptyAskOne: 'Are you sure you want to permanently delete the item in the Recycle Bin?',
-    notHere: 'This location does not go through the Recycle Bin: deleting is for good.',
-    holds: 'It holds the Recycle Bin: deleting is for good.',
-    inside: 'These are in the Recycle Bin: deleting is for good.',
-    insideOne: 'It is in the Recycle Bin: deleting is for good.',
-    none: 'The Recycle Bin cannot be made ({code}): deleting is for good.',
-    otherDisk: 'Not on the file system of the Recycle Bin: nothing was deleted.',
     unknownLeft: '{n} {n?item has|items have} no known original location and {n?was|were} not restored.',
-    emptyFailed: 'Could not empty the Recycle Bin: not all of its items could be listed ({error}); nothing was deleted.',
   },
 };
 
@@ -325,9 +254,95 @@ const WINDOW_EN: WindowWords = {
   },
 };
 
+// What the operations' engine and their cards say (engine.ts, cards.ts): with them, in desktop.files.js.
+const OP_ZH = {
+  deleteOne: '确实要永久删除“{name}”吗？',
+  deleteMany: '确实要永久删除这 {n} 项吗？',
+  deleteNote: '此操作无法撤销。',
+  copying: '正在复制 {n} 个项目到 {dir}',
+  moving: '正在移动 {n} 个项目到 {dir}',
+  deleting: '正在删除 {n} 个项目',
+  uploading: '正在上传 {n} 个项目到 {dir}',
+  downloading: '正在下载 {n} 个项目',
+  counting: '正在准备…',
+  progress: '{n} / {total}：{name}',
+  done: '已完成',
+  stopped: '已取消',
+  partly: '已完成 {n} 项，{left} 项没有做。',
+  unfinished: '“{name}”原样留在原处；{dir} 里是没做完的一份（已复制 {n} 项）。',
+  keptOne: '“{name}”在只读的位置，移不走：已复制过来，原处的还在。',
+  keptMany: '有 {n} 项在只读的位置，移不走：已复制过来，原处的还在。',
+  could: { copy: '没能复制到 {dir}', move: '没能移动到 {dir}', delete: '没能删除', trash: '没能移到回收站', upload: '没能上传到 {dir}', download: '没能下载', restore: '没能还原' },
+  intoItself: '目标文件夹是源文件夹的子文件夹。',
+  mounted: { inside: '“{name}”里面有挂进来的位置（{at}），{what}；先卸下它。', self: '“{name}”是挂进来的位置，{what}；先卸下它。', delete: '删不了', move: '移不走' },
+  failures: '没做成的文件操作：{n}',
+  notBack: '没做成的（{n} 项）：{names}。',
+  leftOne: '“{name}”（{why}）',
+  reasons: { ENOENT: '已经不在了', EEXIST: '原处已有同名的项', ESTALE: '原处的已经不是那一项', EBUSY: '里面有挂进来的位置', ECANCELED: '取消了' },
+  trash: {
+  restoring: '正在还原 {n} 个项目',
+  putting: '正在将 {n} 个项目移到回收站',
+  restoredAs: '“{name}”的原处已有同名的项：还原成了“{to}”。',
+  restoredMany: '有 {n} 项的原处已有同名的项：还原成了带编号的名字。',
+  emptyAsk: '确实要永久删除回收站里的 {n} 个项目吗？',
+  emptyAskOne: '确实要永久删除回收站里的这 1 个项目吗？',
+  notHere: '这个位置不经回收站，删除就是永久删除。',
+  holds: '它含着回收站，删除就是永久删除。',
+  inside: '回收站里的项，删除就是永久删除。',
+  insideOne: '它在回收站里，删除就是永久删除。',
+  none: '回收站建不出来（{code}），删除就是永久删除。',
+  otherDisk: '不在回收站所在的文件系统上，什么也没有删除。',
+  emptyFailed: '没能清空回收站：列不全它里面的项（{error}），什么也没有删。',
+  },
+};
+
+export type OpWords = typeof OP_ZH;
+
+const OP_EN: OpWords = {
+  deleteOne: 'Are you sure you want to permanently delete “{name}”?',
+  deleteMany: 'Are you sure you want to permanently delete {n?this item|these {n} items}?',
+  deleteNote: 'This cannot be undone.',
+  copying: 'Copying {n} {n?item|items} to {dir}',
+  moving: 'Moving {n} {n?item|items} to {dir}',
+  deleting: 'Deleting {n} {n?item|items}',
+  uploading: 'Uploading {n} {n?item|items} to {dir}',
+  downloading: 'Downloading {n} {n?item|items}',
+  counting: 'Preparing…',
+  progress: '{n} / {total}: {name}',
+  done: 'Done',
+  stopped: 'Cancelled',
+  partly: '{n} done, {left} not done.',
+  unfinished: '“{name}” is whole where it was; {dir} holds an unfinished copy of it ({n} {n?item|items} copied).',
+  keptOne: '“{name}” is in a read-only location and cannot be moved away: it was copied here, and is still where it was.',
+  keptMany: '{n} {n?item is|items are} in a read-only location and cannot be moved away: {n?it was|they were} copied here, and {n?is|are} still where {n?it was|they were}.',
+  could: { copy: 'Could not copy to {dir}', move: 'Could not move to {dir}', delete: 'Could not delete', trash: 'Could not move to the Recycle Bin', upload: 'Could not upload to {dir}', download: 'Could not download', restore: 'Could not restore' },
+  intoItself: 'The destination folder is a subfolder of the source folder.',
+  mounted: { inside: '“{name}” has a mounted location in it ({at}): {what}; unmount it first.', self: '“{name}” is a mounted location: {what}; unmount it first.', delete: 'it cannot be deleted', move: 'it cannot be moved' },
+  failures: 'File operations that failed: {n}',
+  notBack: 'Not done ({n}): {names}.',
+  leftOne: '“{name}” ({why})',
+  reasons: { ENOENT: 'no longer there', EEXIST: 'one of that name is there', ESTALE: 'what is there is no longer that item', EBUSY: 'something is mounted in it', ECANCELED: 'cancelled' },
+  trash: {
+  restoring: 'Restoring {n} {n?item|items}',
+  putting: 'Moving to the Recycle Bin: {n}',
+  restoredAs: 'Where “{name}” was, its name is taken: it was restored as “{to}”.',
+  restoredMany: '{n} {n?item|items} had one of the same name where {n?it was|they were}: {n?it was|they were} restored with a number in {n?its name|their names}.',
+  emptyAsk: 'Are you sure you want to permanently delete the {n} {n?item|items} in the Recycle Bin?',
+  emptyAskOne: 'Are you sure you want to permanently delete the item in the Recycle Bin?',
+  notHere: 'This location does not go through the Recycle Bin: deleting is for good.',
+  holds: 'It holds the Recycle Bin: deleting is for good.',
+  inside: 'These are in the Recycle Bin: deleting is for good.',
+  insideOne: 'It is in the Recycle Bin: deleting is for good.',
+  none: 'The Recycle Bin cannot be made ({code}): deleting is for good.',
+  otherDisk: 'Not on the file system of the Recycle Bin: nothing was deleted.',
+  emptyFailed: 'Could not empty the Recycle Bin: not all of its items could be listed ({error}); nothing was deleted.',
+  },
+};
+
 const zh = (lang: string): boolean => /^zh\b/i.test(lang);
 export const fileWords = (lang: string): FileWords => (zh(lang) ? ZH : EN);
 export const windowWords = (lang: string): WindowWords => (zh(lang) ? WINDOW_ZH : WINDOW_EN);
+export const opWords = (lang: string): OpWords => (zh(lang) ? OP_ZH : OP_EN);
 
 /** `text` with its {keys} filled in from `values`; `{n?one|other}`: the first where n is 1, else the second (which may hold `{n}`). */
 export const fill = (text: string, values: Record<string, string | number>): string =>
@@ -339,7 +354,7 @@ export const fill = (text: string, values: Record<string, string | number>): str
  * A deletion or a move refused where something is mounted in what it takes (kernel/page-files.ts unmounted(): "EBUSY:
  * <path> holds a mount at <where>"): what it is, and what to do; '' for any other failure.
  */
-export function mountedText(w: FileWords, error: string | undefined, kind: string): string {
+export function mountedText(w: OpWords, error: string | undefined, kind: string): string {
   const m = /^EBUSY: ([^]*) holds a mount at ([^]*)$/.exec(error ?? '');
   if (!m || (kind !== 'delete' && kind !== 'trash' && kind !== 'move') || !(m[2] === m[1] || m[2].startsWith(`${m[1]}/`))) return '';
   const what = w.mounted[kind === 'move' ? 'move' : 'delete'];

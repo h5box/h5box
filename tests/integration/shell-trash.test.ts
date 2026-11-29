@@ -11,6 +11,7 @@ import { after, before, describe, it } from 'node:test';
 import { boxFiles, idOf, nameOf } from '../../src/display/files/client.ts';
 import { Dirs, type Item } from '../../src/display/files/model.ts';
 import { Ops } from '../../src/display/files/ops.ts';
+import * as engineModule from '../../src/display/files/engine.ts';
 import { Trash } from '../../src/display/files/trash.ts';
 import { readBin } from '../../src/display/files/trashinfo.ts';
 import { fileWords } from '../../src/display/files/words.ts';
@@ -20,6 +21,9 @@ import { bootH5Box, mountImage, type H5Box, type Kernel } from '../../src/node/i
 import { restarting } from '../../src/shared/errno.ts';
 import { fakeDirHandle } from './dir-handle.ts';
 import { rootfsImage } from './helpers.ts';
+
+/** The engine of the operations (desktop.files.js in the build), at once. */
+const engine = async (): Promise<typeof engineModule> => engineModule;
 
 const T = '/root/.local/share/Trash';
 
@@ -105,9 +109,9 @@ describe("the desktop's Recycle Bin (files/trash.ts), Node", () => {
   });
 
   it("a folder with a mount in it goes neither into the trash nor, moved, to another file system: the task fails saying where, nothing asked, copied or removed", async () => {
-    const ops = new Ops(files, () => {});
+    const ops = new Ops(files, () => {}, engine);
     const asked: string[] = [];
-    const trash = new Trash({ files, ops, dirs: new Dirs(files, () => {}), words: fileWords('en'), confirm: async (text) => (asked.push(text), true), say: () => {}, open: () => {}, changed: () => {} });
+    const trash = new Trash({ files, ops, dirs: new Dirs(files, () => {}), words: fileWords('en'), lang: 'en', confirm: async (text) => (asked.push(text), true), say: () => {}, open: () => {}, changed: () => {} });
     const work = (await files.list('/root')).filter((e) => e.name === 'work').map((e): Item => ({ path: '/root/work', name: 'work', dir: true, entry: e }));
     await trash.remove(work);
     await Promise.all(ops.tasks.map((t) => t.over));
@@ -131,9 +135,9 @@ describe("the desktop's Recycle Bin (files/trash.ts), Node", () => {
   });
 
   it("what is on the trash's file system goes in as the specification says (the box's tools read it); a mount's is asked for, and goes for good", async () => {
-    const ops = new Ops(files, () => {});
+    const ops = new Ops(files, () => {}, engine);
     const asked: string[] = [];
-    const trash = new Trash({ files, ops, dirs: new Dirs(files, () => {}), words: fileWords('en'), confirm: async (text) => (asked.push(text), true), say: () => {}, open: () => {}, changed: () => {} });
+    const trash = new Trash({ files, ops, dirs: new Dirs(files, () => {}), words: fileWords('en'), lang: 'en', confirm: async (text) => (asked.push(text), true), say: () => {}, open: () => {}, changed: () => {} });
     await box.writeFile('/root/a b.txt', 'A');
     await box.createDirectory('/root/dir/sub', { recursive: true });
     const items = async (dir: string, names: string[]): Promise<Item[]> => (await files.list(dir)).filter((e) => names.includes(e.name)).map((e) => ({ path: `${dir === '/' ? '' : dir}/${e.name}`, name: e.name, dir: e.type === 'directory', entry: e }));

@@ -4,7 +4,7 @@
 
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { fileWords, taskWindowWords, taskWords, windowWords } from '../../src/display/files/words.ts';
+import { fileWords, opWords, taskWindowWords, taskWords, windowWords } from '../../src/display/files/words.ts';
 import type { ScreenWindow } from '../../src/display/screen.ts';
 import { cpuText, hitText, limitText, ordered, rowsOf, type TaskSample } from '../../src/display/tasks.ts';
 
@@ -78,7 +78,7 @@ describe("the desktop's task manager: its rows (tasks.ts)", () => {
     const bytes = Object.fromEntries(inputs.map(([file, v]) => [file.slice(file.lastIndexOf('/') + 1), v.bytesInOutput]));
     assert.ok(bytes['client.ts'] < 300 && bytes['open.ts'] < 400 && bytes['words.ts'] < 3000, JSON.stringify(bytes));
     // None of the file layer's own words.
-    for (const word of [fileWords('zh').newFileName, fileWords('en').deleteNote, windowWords('en').hidden]) assert.ok(!r.outputFiles[0].text.includes(word), word);
+    for (const word of [fileWords('zh').newFileName, opWords('en').deleteNote, windowWords('en').hidden]) assert.ok(!r.outputFiles[0].text.includes(word), word);
     // The words of a limit's notice are here alone: the desktop's script loads this one with the first.
     const desk = await build({ entryPoints: ['src/display/desktop.ts'], absWorkingDir: new URL('../..', import.meta.url).pathname, bundle: true, minify: true, format: 'esm', target: 'es2022', write: false, logLevel: 'silent' });
     for (const word of [taskWindowWords('en').limitNote, taskWindowWords('en').limit.memory]) {

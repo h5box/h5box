@@ -13,12 +13,12 @@ import type { DisplayCall } from '../page.ts';
 import { boxFiles, codeOf, dirOf, nameOf, within, type Files } from './client.ts';
 import { COMPUTER as COMPUTER_ICON, DESKTOP as DESKTOP_ICON, DRIVE, FOLDER, HOME as HOME_ICON, KIND_ICONS, MORE, ROOT } from './icons.ts';
 import { Dirs, itemsOf, sorted, sourceOf, type Item, type Listing, type SystemIcon } from './model.ts';
-import { appFor, clipPaths, NOTEPAD_MAX, previewOf, textOf, typeOf } from './open.ts';
-import { Ops, type Clip, type Incoming, type Source, type Task } from './ops.ts';
+import { appFor, NOTEPAD_MAX, previewOf, textOf, typeOf } from './open.ts';
+import { Ops, type Clip, type Incoming, type Source } from './ops.ts';
 import { BIN, COMPUTER } from '../home.ts';
 import { Trash } from './trash.ts';
 import { createView, type View, type ViewHost } from './view.ts';
-import { fileWords, fill, mountedText, type FileWords } from './words.ts';
+import { fileWords, fill, type FileWords } from './words.ts';
 
 /** An entry of a menu (null: a line between two groups); `items`: it opens another menu beside it; `picture`: shown before its word (an application's). */
 export type MenuItem = { label: string; hint?: string; title?: string; picture?: HTMLElement; strong?: boolean; disabled?: boolean; checked?: boolean; run?: (ev: MouseEvent) => void; items?: MenuItem[] } | null;
@@ -145,16 +145,10 @@ export interface FileShell {
   readonly tray: HTMLElement;
   /** The module of the file windows (dist/desktop.files.js), loaded when first asked for. */
   windows(): Promise<typeof import('./window.ts')>;
+  /** Loads that module now, without waiting for it (something is chosen: an operation may follow, and does not wait then). */
+  warm(): void;
   remove(): void;
 }
-
-/** How long an operation runs before the panel shows it, how long one that is done stays there, and one that failed. */
-const TASK_SHOW_MS = 400;
-const TASK_DONE_MS = 1600;
-const TASK_FAILED_MS = 8000;
-/** The most cards the panel shows at once (the newest), and the most failures kept to look at again. */
-const CARDS = 4;
-const KEPT = 20;
 
 export const FILES_STYLE = `
 :host { --f-accent: var(--h5box-accent, #6aa8ff); --f-bg: #1f2126; --f-pane: #25282e; --f-bar: #2d3037; --f-fg: #f1f3f6; --f-dim: #a9b0bc;
@@ -245,9 +239,10 @@ export function createFileShell(h: FileShellHost): FileShell {
   const words = fileWords(h.lang);
   const files = boxFiles(h.call);
   const dirs = new Dirs(files, (list) => void h.call('watchFiles', list).catch(() => {}));
-  const ops = new Ops(files, (list) => dirs.changed(list));
+  // The engine of the operations comes with the file windows' module (desktop.files.js).
+  const ops = new Ops(files, (list) => dirs.changed(list), () => windows().then((m) => m.engine));
   const clip = ops.clip;
-  const trash = new Trash({ files, ops, dirs, words, confirm: (...a) => confirm(...a), say: (text) => h.say(text), open: () => shell.openWindow(BIN), changed: () => tellPlaces() });
+  const trash = new Trash({ files, ops, dirs, words, lang: h.lang, confirm: (...a) => confirm(...a), say: (text) => h.say(text), open: () => shell.openWindow(BIN), changed: () => tellPlaces() });
   /** This PC (docs/desktop.md 此电脑): what opens the overview of the box's storage; nothing is dropped on it. */
   const computer: SystemIcon = { id: 'computer', name: words.computer, path: COMPUTER, drop: false, icon: COMPUTER_ICON, open: () => shell.openWindow(COMPUTER), menu: () => [{ label: words.open, strong: true, run: () => shell.openWindow(COMPUTER) }] };
   /** The system icons as items, the desktop's first: This PC, then the Recycle Bin. */
@@ -478,124 +473,27 @@ export function createFileShell(h: FileShellHost): FileShell {
     });
   const confirm = (text: string, detail: string, yes: string): Promise<boolean> => ask(text, detail, [yes]).then((i) => i === 0);
 
-  // --- the operations under way ---
+  // --- the operations under way: their cards (cards.ts, with the engine in desktop.files.js), from the first ---
   const panel = el('div', 'f-tasks');
   panel.setAttribute('role', 'status');
   panel.setAttribute('aria-label', words.tasks);
   // A press on a card or a word there leaves the keyboard where it is.
   panel.addEventListener('mousedown', (ev) => ev.preventDefault());
   layer.append(panel);
-  /**
-   * A card for each operation: `shown` once it has run a while (what is done at once shows nothing) or failed; `kept`, a
-   * failure whose time on the screen is over: out of sight until the tray's button shows the kept ones again.
-   */
-  interface Card {
-    el: HTMLElement;
-    title: HTMLElement;
-    note: HTMLElement;
-    bar: HTMLProgressElement;
-    shown: boolean;
-    kept: boolean;
-    failed: boolean;
-  }
-  const cards = new Map<Task, Card>();
-  let expanded = false;
   const tray = button('f-tray');
-  const trayCount = el('span');
-  tray.append(el('b', '', '!'), trayCount);
   tray.hidden = true;
   tray.addEventListener('mousedown', (ev) => ev.preventDefault());
-  /**
-   * Which cards are in sight: the newest CARDS of those shown, the kept ones among them only while the tray is open.
-   * The tray counts every failure there is, in sight or kept, from when it fails (not only once it is kept).
-   */
-  const stack = (): void => {
-    let [room, kept, failed] = [CARDS, 0, 0];
-    for (const c of [...cards.values()].reverse()) {
-      if (c.kept) kept++;
-      if (c.failed) failed++;
-      c.el.hidden = !(c.shown && (expanded || !c.kept) && room-- > 0);
-    }
-    expanded &&= kept > 0;
-    tray.hidden = !failed;
-    tray.setAttribute('aria-expanded', String(expanded));
-    trayCount.textContent = String(failed);
-    tray.title = fill(words.failures, { n: failed });
-    tray.setAttribute('aria-label', tray.title);
-  };
-  tray.addEventListener('click', () => {
-    expanded = !expanded;
-    stack();
-  });
-  const offOps = ops.on((t) => {
-    let c = cards.get(t);
-    if (!ops.tasks.includes(t)) {
-      c?.el.remove();
-      cards.delete(t);
-      return stack();
-    }
-    if (!c) {
-      const card = el('div', 'f-task');
-      const x = button('x');
-      x.setAttribute('aria-label', words.cancel);
-      x.title = words.cancel;
-      x.addEventListener('click', () => (t.state === 'running' ? t.stop() : ops.dismiss(t)));
-      const made: Card = (c = { el: card, title: el('strong'), note: el('small'), bar: el('progress'), shown: false, kept: false, failed: false });
-      card.append(made.title, made.note, made.bar, x);
-      cards.set(t, made);
-      setTimeout(() => {
-        made.shown = true;
-        stack();
-      }, TASK_SHOW_MS);
-      panel.append(card);
-      stack();
-    }
-    const dir = t.dest === undefined ? '' : name(t.dest);
-    const titles = { copy: words.copying, move: words.moving, delete: words.deleting, trash: words.trash.putting, upload: words.uploading, download: words.downloading, restore: words.trash.restoring };
-    c.title.textContent = fill(titles[t.kind], { n: t.count, dir });
-    if (t.state === 'running') {
-      c.note.textContent = t.total ? fill(words.progress, { n: Math.min(t.total, t.done + 1), total: t.total, name: t.current }) : words.counting;
-      if (t.total) {
-        c.bar.max = t.total;
-        c.bar.value = t.done + t.part;
-      } else c.bar.removeAttribute('value');
-      return;
-    }
-    c.el.classList.add('over');
-    c.el.classList.toggle('failed', t.state === 'failed');
-    // Of several, how many it was done with when it ended early: the rest are as they were.
-    const partly = t.count > 1 && t.state !== 'done' ? fill(words.partly, { n: t.finished, left: t.count - t.finished }) : '';
-    // A directory it was in the middle of: whole where it was, and where the part of it that was copied is.
-    const unfinished = t.unfinished ? fill(words.unfinished, { name: nameOf(t.unfinished.from), dir: clipPaths(t.unfinished.path), n: t.unfinished.items }) : '';
-    if (t.state === 'failed') {
-      c.title.textContent = fill(words.could[t.kind], { dir });
-      // In the desktop's words where it has them, with the errno; the kernel's own where they say more than that. What
-      // a copy or a move is refused as not valid: a directory into itself, or into what it holds.
-      const mount = mountedText(words, t.error, t.kind);
-      const known = mount || (t.undo && t.code === 'ESTALE' ? words.notSame : t.code === 'EINVAL' && (t.kind === 'copy' || t.kind === 'move') ? words.intoItself : why(t.code));
-      // What it did not do of those it was to (an undo, a restore), by name and why (three at most).
-      const back = t.left.length ? fill(words.notBack, { n: t.left.length, names: t.left.slice(0, 3).map((l) => fill(words.leftOne, { name: l.name, why: words.reasons[l.code as keyof typeof words.reasons] ?? l.code })).join(' ') }) : '';
-      // The kernel's words may hold a path as long as 4096: its start and its end.
-      const error = t.error && clipPaths(t.error);
-      // Each that was not done says why itself: the task's own error is the first of them.
-      c.note.textContent = [partly, back, unfinished, back ? '' : known ? `${known} (${t.error !== t.code && error && !mount ? error : t.code})` : (error ?? '')].filter(Boolean).join(' ');
-      c.el.setAttribute('role', 'alert');
-      // In sight for a while, then kept behind the tray's button (the oldest of too many kept go).
-      const failed = c;
-      failed.shown = failed.failed = true;
-      setTimeout(() => {
-        if (cards.get(t) !== failed) return;
-        failed.kept = true;
-        for (const old of [...cards].filter(([, k]) => k.kept).slice(0, -KEPT)) ops.dismiss(old[0]);
-        stack();
-      }, TASK_FAILED_MS);
-      stack();
-    } else {
-      c.note.textContent = [t.state === 'done' ? words.done : words.stopped, partly, unfinished].filter(Boolean).join(' ');
-      setTimeout(() => ops.dismiss(t), c.shown ? TASK_DONE_MS : 0);
-    }
-    // What a move could not take away from where it was: said, however short the task was.
-    if (t.kept.length) h.say(t.kept.length === 1 ? fill(words.keptOne, { name: nameOf(t.kept[0]) }) : fill(words.keptMany, { n: t.kept.length }));
+  let cards: Promise<void> | null = null;
+  let offCards = (): void => {};
+  const offOps = ops.on(() => {
+    cards ??= windows().then(
+      (m) => void (offCards = m.trackTasks({ ops, panel, tray, lang: h.lang, words, name, why, say: (text) => h.say(text) })),
+      (err) => {
+        // The operations fail as well (their engine is in it): said once, and tried again with the next.
+        cards = null;
+        fail(err);
+      },
+    );
   });
 
   // --- a drag from one view to another ---
@@ -846,9 +744,11 @@ export function createFileShell(h: FileShellHost): FileShell {
     notices: panel,
     tray,
     windows,
+    warm: () => void windows().catch(() => {}),
     remove() {
       closeMenu();
       offOps();
+      offCards();
       trash.stop();
       h.root.removeEventListener('pointerdown', pressed, true);
       for (const v of [...views]) v.remove();
