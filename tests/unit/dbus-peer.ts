@@ -21,6 +21,8 @@ export async function until<T>(cond: () => T | undefined | null | false, what: s
 
 export class Peer implements ClientConnection {
   readonly pid: number;
+  /** Resolves once we read what the bus sent (ClientConnection.drained): at once, unless the test says. */
+  drained?: () => Promise<void>;
   /** Its user: 1000 unless the test says. */
   uid: number | undefined = 1000;
   closed = false;

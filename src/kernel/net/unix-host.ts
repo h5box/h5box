@@ -7,6 +7,7 @@ import { E, KError } from '../../shared/errno.ts';
 import type { File } from '../fs/file.ts';
 import type { MemNode } from '../fs/memfs.ts';
 import type { Kernel } from '../kernel.ts';
+import { sleepOn } from '../wait.ts';
 import { Socket } from './socket.ts';
 
 /** How many connections may wait to be accepted (SOMAXCONN). */
@@ -64,6 +65,15 @@ export class HostUnixConnection {
     this.closed = true;
     this.interrupt?.();
     this.sock.closeFromHost();
+  }
+
+  /** Resolves once the process has read all that was sent so far (or no longer reads: it closed, or the host did). */
+  async drained(): Promise<void> {
+    for (;;) {
+      const rx = this.sock.peer?.rx;
+      if (this.closed || !rx || rx.readers === 0 || rx.available === 0) return;
+      await sleepOn(null, rx.writeWait);
+    }
   }
 }
 

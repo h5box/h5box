@@ -327,6 +327,7 @@ export class KernelDisplayHost implements DisplayHost {
       },
       send: (data, files) => conn.send(data, files.map((h) => this.file(h))),
       close: () => conn.close(),
+      drained: () => conn.drained(),
     };
   }
 

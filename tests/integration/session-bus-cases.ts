@@ -3,7 +3,8 @@
 /**
  * A D-Bus client in Python that speaks the protocol itself (struct, socket), at $DBUS_SESSION_BUS_ADDRESS:
  * `request [method=SaveFile] [multiple] [directory] [filters] [current=N] [name=X] [folder=X] [close=MS]` asks the file
- * chooser portal once and prints "asked" then "response <code> <results as JSON> in <ms> ms" (or "error <name> in <ms>
+ * chooser portal once (`rule=before|never|after:MS`: when it adds its match rule for the Response) and prints "asked",
+ * how the Response came after the handle, then "response <code> <results as JSON> in <ms> ms" (or "error <name> in <ms>
  * ms (<ms> ms from connecting)"; with close=, "closed: ok" and whether a Response came); `malformed` sends what breaks the protocol on three
  * connections and prints what came back before each was closed, then whether another connection still works and its user;
  * `flood N PER SIZE` opens N connections that do not read, sends each PER calls (no reply asked) of SIZE bytes from
@@ -101,7 +102,7 @@ class Conn:
     def __init__(s, sasl=b'\0AUTH EXTERNAL 30\r\nNEGOTIATE_UNIX_FD\r\nBEGIN\r\n'):
         s.sock = socket.socket(socket.AF_UNIX)
         s.sock.connect(os.environ['DBUS_SESSION_BUS_ADDRESS'].split('path=', 1)[1])
-        s.buf, s.queue = b'', []
+        s.buf, s.queue, s.reads, s.seq = b'', [], 0, 0
         s.sock.sendall(sasl)
         while s.buf.count(b'\r\n') < 2: s.fill()
         s.lines = s.buf.split(b'\r\n')[:2]
@@ -112,6 +113,7 @@ class Conn:
         d = s.sock.recv(65536)
         if not d: raise EOFError('the bus closed the connection')
         s.buf += d
+        s.reads += 1
     def send(s, typ, fields, sig='', body=(), flags=0):
         Conn.serial += 1
         bw = W()
@@ -133,7 +135,8 @@ class Conn:
         f = {c: v[1] for c, v in r.get('a(yv)')}
         r.p += -r.p % 8
         sig = f.get(8, '')
-        return dict(type=b[1], path=f.get(1), member=f.get(3), error=f.get(4), reply=f.get(5), sender=f.get(7), body=[r.get(t) for t in split(sig)])
+        s.seq += 1
+        return dict(type=b[1], path=f.get(1), member=f.get(3), error=f.get(4), reply=f.get(5), sender=f.get(7), body=[r.get(t) for t in split(sig)], read=s.reads, seq=s.seq, at=ms())
     def wait(s, test):
         for m in s.queue:
             if test(m):
@@ -150,7 +153,7 @@ class Conn:
 def request(args):
     t0 = ms()
     c = Conn()
-    method, opts, close = 'OpenFile', {}, None
+    method, opts, close, rule = 'OpenFile', {}, None, 'before'
     filters = [['Text', [[0, '*.txt'], [1, 'text/plain']]], ['All', [[0, '*']]]]
     token = 'py%d' % os.getpid()
     opts['handle_token'] = ('s', token)
@@ -164,8 +167,10 @@ def request(args):
         elif k == 'name': opts['current_name'] = ('s', v)
         elif k == 'folder': opts['current_folder'] = ('ay', list(v.encode() + b'\0'))
         elif k == 'close': close = int(v)
+        elif k == 'rule': rule = v
     path = '/org/freedesktop/portal/desktop/request/%s/%s' % (c.name[1:].replace('.', '_'), token)
-    c.call('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus', 'AddMatch', 's', ["type='signal',sender='org.freedesktop.portal.Desktop',interface='org.freedesktop.portal.Request',member='Response',path='%s'" % path])
+    match = lambda: c.call('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus', 'AddMatch', 's', ["type='signal',sender='org.freedesktop.portal.Desktop',interface='org.freedesktop.portal.Request',member='Response',path='%s'" % path])
+    if rule == 'before': match()
     t = ms()
     r = c.call('org.freedesktop.portal.Desktop', '/org/freedesktop/portal/desktop', 'org.freedesktop.portal.FileChooser', method, 'ssa{sv}', ['', 'Pick', opts])
     if r['error']:
@@ -179,7 +184,15 @@ def request(args):
         c.call('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus', 'GetId')
         print('no Response: %s' % (not any(m['member'] == 'Response' for m in c.queue)), flush=True)
         return
+    added = None
+    if rule.startswith('after:'):
+        time.sleep(int(rule[6:]) / 1000)
+        added = match()
     m = c.wait(lambda m: m['member'] == 'Response' and m['path'] == path)
+    if rule != 'before':
+        print('rule %s: %d ms after the handle, after the rule: %s' % (rule, m['at'] - r['at'], added is None or m['seq'] > added['seq']), flush=True)
+    else:
+        print('%d ms after the handle, in its read: %s' % (m['at'] - r['at'], m['read'] == r['read']), flush=True)
     code, results = m['body']
     print('response %d %s in %d ms' % (code, json.dumps({k: v[1] for k, v in sorted(results.items())}), ms() - t), flush=True)
 

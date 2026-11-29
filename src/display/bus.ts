@@ -241,6 +241,10 @@ export interface Service {
   requestName(name: string): boolean;
   /** Leaves the bus: its names go, calls to it are answered NoReply. */
   close(): void;
+  /** Resolves once process `name` has read all it was sent so far (at once for none, or a service). */
+  read(name: string): Promise<void>;
+  /** Whether connection `name` has a match rule that `msg` matches (Bus.onRule: when it adds one). */
+  watches(name: string, msg: Omit<Outgoing, 'serial'>): boolean;
 }
 
 export class Bus {
@@ -256,8 +260,9 @@ export class Bus {
   /** The bytes of all connections that wait to be read (LIMITS.allQueued); the match rules of all (LIMITS.allRules). */
   queued = 0;
   private rules = 0;
-  /** Calls when a unique name leaves the bus. */
+  /** Calls when a unique name leaves the bus; when one adds a match rule. */
   onGone: ((name: string) => void) | null = null;
+  onRule: ((name: string) => void) | null = null;
 
   constructor(log: (message: string) => void = () => {}) {
     this.log = log;
@@ -393,6 +398,18 @@ export class Bus {
       },
       requestName: (n) => this.requestName(peer, n) === 1,
       close: () => this.drop(peer),
+      read: (n) => {
+        const p = this.peers.get(n);
+        const conn = p?.conn;
+        if (!p || !conn?.drained) return Promise.resolve();
+        const drained = () => conn.drained!();
+        return p.out.then(drained, drained);
+      },
+      watches: (n, msg) => {
+        const owner = (x: string) => this.owner(x);
+        const args = (): Args => ({ types: splitSignature(msg.sig ?? ''), body: msg.body ?? [] });
+        return !!this.peers.get(n)?.rules.some((r) => matches(r, { ...msg, sender: name, serial: 0 }, owner, args));
+      },
     };
   }
 
@@ -594,7 +611,8 @@ export class Bus {
         }
         peer.rules.push(rule);
         this.rules++;
-        return this.reply(peer, msg, '', []);
+        this.reply(peer, msg, '', []);
+        return this.onRule?.(peer.name!);
       }
       case 'org.freedesktop.DBus.RemoveMatch': {
         if (!takes('s')) return;

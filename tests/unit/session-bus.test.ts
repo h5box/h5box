@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { Bus, Bytes, LIMITS, matches, parseRule } from '../../src/display/bus.ts';
 import { CALL, decodeBody, decodeMessage, encodeBody, encodeMessage, ERROR, messageLength, RETURN, SIGNAL, splitSignature, WireError, type Message, type Value } from '../../src/display/dbus-wire.ts';
-import { FILE_ASK_LIMITS, FilePortal, fileUri, PORTAL, PORTAL_LIMITS, PORTAL_PATH, RESPONSE_GAP_MS, type FileAskEvent } from '../../src/display/portal.ts';
+import { FILE_ASK_LIMITS, FilePortal, fileUri, PORTAL, PORTAL_LIMITS, PORTAL_PATH, RULE_WAIT_MS, type FileAskEvent } from '../../src/display/portal.ts';
 import { Peer, until } from './dbus-peer.ts';
 
 const tick = (): Promise<void> => new Promise((r) => setImmediate(r));
@@ -519,27 +519,63 @@ describe('session bus: the file chooser portal (portal.ts)', () => {
     const events: FileAskEvent[] = [];
     return { bus, portal, logs, events, tell: (e: FileAskEvent) => events.push(e) };
   }
-  const open = (c: Peer, method = 'OpenFile', options: [string, { sig: string; value: Value }][] = [], title = 'Open a text') => c.ask(PORTAL, PORTAL_PATH, 'org.freedesktop.portal.FileChooser', method, 'ssa{sv}', ['', title, new Map<Value, Value>(options)]);
+  /** Asks for a file chooser; but for `rule` false, with a match rule for Responses first (as rfd does: RULE_WAIT_MS). */
+  const ruled = new WeakSet<Peer>();
+  const open = async (c: Peer, method = 'OpenFile', options: [string, { sig: string; value: Value }][] = [], title = 'Open a text', rule = true) => {
+    if (rule && !ruled.has(c)) {
+      ruled.add(c);
+      await c.bus('AddMatch', 's', ["type='signal',interface='org.freedesktop.portal.Request',member='Response'"]);
+    }
+    return c.ask(PORTAL, PORTAL_PATH, 'org.freedesktop.portal.FileChooser', method, 'ssa{sv}', ['', title, new Map<Value, Value>(options)]);
+  };
   const response = (c: Peer, path: string) => c.signal((m) => m.member === 'Response' && m.path === path, `Response on ${path}`);
   const bytes = (s: string): Uint8Array => new TextEncoder().encode(`${s}\0`);
   const TEXT = ['Text', [[0, '*.txt'], [1, 'text/plain']]];
   const ALL_FILES = ['All', [[0, '*']]];
 
-  it('without a page: no portal on the bus (ServiceUnknown at once); with one and no one to ask: 2, not in the read of the handle', async () => {
+  it('without a page: no portal on the bus (ServiceUnknown at once); with one and no one to ask: 2', async () => {
     const { bus, portal } = portalSetup();
     const c = await join(bus, 7);
-    const t = performance.now();
     assert.equal((await open(c)).error, 'org.freedesktop.DBus.Error.ServiceUnknown');
     assert.deepEqual((await c.bus('NameHasOwner', 's', [PORTAL])).body, [false]);
     portal.attach();
     const r = await open(c, 'OpenFile', [['handle_token', { sig: 's', value: 'tok1' }]]);
     const path = `${PORTAL_PATH}/request/${c.name.slice(1).replace('.', '_')}/tok1`;
     assert.deepEqual(r.body, [path]);
-    const handle = performance.now();
-    assert.equal(c.messages.some((m) => m.member === 'Response'), false, 'not with the handle (libdbus would not see it)');
     assert.deepEqual((await response(c, path)).body, [2, new Map()]);
-    assert.ok(performance.now() - handle >= RESPONSE_GAP_MS - 5, 'held back RESPONSE_GAP_MS');
-    assert.ok(performance.now() - t < 1000);
+  });
+
+  it('a Response goes once its handle is read and a rule matches it, or RULE_WAIT_MS after the read without one', async () => {
+    const { bus, portal } = portalSetup();
+    portal.attach();
+    // A client that has read nothing yet: the Response waits (the handle unread), then comes after the read.
+    const c = await join(bus, 7);
+    let read: () => void = () => {};
+    c.drained = () => new Promise<void>((r) => (read = r));
+    const r1 = await open(c);
+    await c.bus('GetId');
+    assert.equal(c.messages.some((m) => m.member === 'Response'), false, 'not before the handle is read');
+    const t1 = performance.now();
+    read();
+    await response(c, r1.body[0] as string);
+    assert.ok(performance.now() - t1 < 100, 'at once after the read: the rule is there');
+    // A rule added later (as Qt 5 does): the Response comes with it.
+    const d = await join(bus, 8);
+    const r2 = await open(d, 'OpenFile', [], 'T', false);
+    const path = r2.body[0] as string;
+    await d.bus('GetId');
+    assert.equal(d.messages.some((m) => m.member === 'Response'), false, 'not without a rule');
+    const t2 = performance.now();
+    await d.bus('AddMatch', 's', [`type='signal',sender='${PORTAL}',path='${path}',interface='org.freedesktop.portal.Request',member='Response'`]);
+    await response(d, path);
+    assert.ok(performance.now() - t2 < 100, 'with the rule');
+    // No rule ever: RULE_WAIT_MS after the read.
+    const e = await join(bus, 9);
+    const t3 = performance.now();
+    const r3 = await open(e, 'OpenFile', [], 'T', false);
+    await response(e, r3.body[0] as string);
+    const ms = performance.now() - t3;
+    assert.ok(ms >= RULE_WAIT_MS - 5 && ms < RULE_WAIT_MS + 300, `${ms} ms`);
   });
 
   it('a question with the options as asked, its answer as file:// URIs and the filter chosen', async () => {

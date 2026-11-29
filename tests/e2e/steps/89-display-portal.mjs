@@ -18,13 +18,13 @@ export default async function ({ page, url, step, assert, has, requested }) {
         // The bus's script, fetched once: when the client first connected (89-display.mjs: not without a client).
         assert.equal(requested.slice(before).filter((u) => u.endsWith('/display.bus.js')).length, 1);
         assert.equal(r.error, undefined, `${r.error}\n${r.nobody ?? ''}\n${r.answered ?? ''}`);
-        assert.match(r.nobody, /^asked\nresponse 2 \{\} in (\d+) ms\n$/);
+        assert.match(r.nobody, /^asked\n\d+ ms after the handle, in its read: False\nresponse 2 \{\} in (\d+) ms\n$/);
         assert.ok(Number(/in (\d+) ms/.exec(r.nobody)[1]) < 1000, r.nobody);
         assert.equal(r.ask.kind, 'open');
         assert.equal(r.ask.title, 'Pick');
         assert.equal(r.ask.app, 'python3');
         assert.equal(r.aborted, false);
-        assert.match(r.answered, /^asked\nresponse 0 \{"uris": \["file:\/\/\/tmp\/picked%20file\.txt"\]\} in \d+ ms\n$/);
+        assert.match(r.answered, /^asked\n\d+ ms after the handle, in its read: False\nresponse 0 \{"uris": \["file:\/\/\/tmp\/picked%20file\.txt"\]\} in \d+ ms\n$/);
         console.log(`  ${where}: no handler ${/in (\d+ ms)/.exec(r.nobody)[1]}; answered ${/in (\d+ ms)/.exec(r.answered)[1]}`);
       });
     }

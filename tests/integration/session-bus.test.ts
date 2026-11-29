@@ -104,8 +104,8 @@ describe('the session bus with clients in the box (Node)', { skip }, () => {
     console.log(`no page: ${none.trim()}`);
     await attach();
     const nobody = await py().done;
-    assert.match(nobody, /^asked\nresponse 2 \{\} in \d+ ms\n$/);
-    console.log(`no one to ask: ${nobody.trim().split('\n')[1]}`);
+    assert.match(nobody, /^asked\n\d+ ms after the handle, in its read: False\nresponse 2 \{\} in \d+ ms\n$/);
+    console.log(`no one to ask: ${nobody.trim().split('\n').slice(1).join('; ')}`);
   });
 
   it('asked and answered: open with filters, several, a folder, a save, a cancel', async () => {
@@ -116,7 +116,7 @@ describe('the session bus with clients in the box (Node)', { skip }, () => {
       type: 'fileAsk', ask: 0, pid: 0, app: 'python3', window: null, kind: 'open', multiple: false, title: 'Pick', acceptLabel: '',
       filters: [{ name: 'Text', patterns: ['*.txt'], mimes: ['text/plain'] }, { name: 'All', patterns: ['*'], mimes: [] }], currentFilter: 1, currentName: '', currentFolder: '/tmp',
     });
-    assert.match(await p.done, /^asked\nresponse 0 \{"current_filter": \["Text", \[\[0, "\*\.txt"\], \[1, "text\/plain"\]\]\], "uris": \["file:\/\/\/tmp\/a%20b\.txt"\]\} in \d+ ms\n$/);
+    assert.match(await p.done, /^asked\n\d+ ms after the handle, in its read: False\nresponse 0 \{"current_filter": \["Text", \[\[0, "\*\.txt"\], \[1, "text\/plain"\]\]\], "uris": \["file:\/\/\/tmp\/a%20b\.txt"\]\} in \d+ ms\n$/);
     const many = py('multiple');
     assert.equal((await answerNext({ paths: ['/a', '/b'] })).multiple, true);
     assert.match(await many.done, /response 0 \{"uris": \["file:\/\/\/a", "file:\/\/\/b"\]\}/);
@@ -135,6 +135,25 @@ describe('the session bus with clients in the box (Node)', { skip }, () => {
     await answerNext({ paths: ['rel'] });
     assert.match(await wrong.done, /response 1 \{\}/);
     assert.ok(logs.some((l) => /portal: the answer to file ask \d+ is taken as a cancel/.test(l)));
+  });
+
+  it('the Response: after the handle is read (not in its read), with the rule a client adds later, RULE_WAIT_MS after without one', async () => {
+    const ms = (out: string, re: RegExp): number => Number(re.exec(out)?.[1] ?? NaN);
+    const before = py();
+    await answerNext({ cancel: true });
+    const a = await before.done;
+    assert.match(a, /^asked\n\d+ ms after the handle, in its read: False\nresponse 1/);
+    const later = py('rule=after:300');
+    await answerNext({ cancel: true });
+    const b = await later.done;
+    assert.match(b, /^asked\nrule after:300: \d+ ms after the handle, after the rule: True\nresponse 1/);
+    assert.ok(ms(b, /(\d+) ms after/) >= 300, b);
+    const never = py('rule=never');
+    await answerNext({ cancel: true });
+    const c = await never.done;
+    assert.match(c, /^asked\nrule never: \d+ ms after the handle, after the rule: True\nresponse 1/);
+    assert.ok(ms(c, /(\d+) ms after/) >= 450 && ms(c, /(\d+) ms after/) < 2000, c);
+    console.log(`Response after the handle: rule first ${ms(a, /(\d+) ms after/)} ms; rule 300 ms later ${ms(b, /(\d+) ms after/)} ms; no rule ${ms(c, /(\d+) ms after/)} ms`);
   });
 
   it('Close voids the question; the page going answers 2 to the one waiting', async () => {
@@ -262,7 +281,7 @@ describe('the session bus loaded when the first process connects (Node)', { skip
     const p = py();
     const ask = await until(() => asks()[0], 'the first ask');
     await call('fileAnswer', ask.ask, { paths: ['/tmp/x'] });
-    assert.match(await p.done, /^asked\nresponse 0 \{"uris": \["file:\/\/\/tmp\/x"\]\} in \d+ ms\n$/);
+    assert.match(await p.done, /^asked\n\d+ ms after the handle, in its read: False\nresponse 0 \{"uris": \["file:\/\/\/tmp\/x"\]\} in \d+ ms\n$/);
     assert.equal(loads, 2);
     const again = py();
     await call('fileAnswer', (await until(() => asks()[1], 'the second ask')).ask, { cancel: true });
