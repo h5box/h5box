@@ -4927,6 +4927,36 @@ describe('display: file windows (docs/desktop.md 文件窗口)', () => {
       }
     });
 
+    it("a drop on a window a modal one is over is not that window's: none (the chooser takes none)", async () => {
+      const host = new FilesHost();
+      const display = new Display(host, { width: 1200, height: 900 });
+      display.start();
+      const c = await connect(host);
+      const ids = await c.setup();
+      c.request(ids.seat, 'get_pointer', [c.id('wl_pointer')]);
+      const device = c.id('wl_data_device');
+      c.request(bindGlobal(c, ids, 'wl_data_device_manager', 3), 'get_data_device', [device, ids.seat]);
+      await c.window(host, ids, 1000, 700, solid(1000, 700, [0, 0, 255, 255]));
+      const p = attachPage(display, { width: 1200, height: 900, scale: 1 }, true, SHELL, false, true);
+      try {
+        display.update(1, { x: 50, y: 60 });
+        const asked = display.pick({ kind: 'open', window: 1 });
+        await until(() => display.windowList().length === 2, 'the chooser');
+        await tick();
+        c.events();
+        // Past the chooser, on the window under it: no drag enters it; the drop goes to no one.
+        const done = display.input([{ type: 'drop', x: 70, y: 80, text: 'dropped' }]);
+        await tick();
+        assert.deepEqual(names(c, device), [], 'the window under the chooser heard no drag');
+        await done;
+        display.close(display.windowList()[1].id);
+        assert.deepEqual(await asked, { cancel: true });
+      } finally {
+        p.close();
+        display.detach();
+      }
+    });
+
     it("modal over a window of the page's own (a notepad): the page's presses on it bring the chooser forward; it moves not; closed, the chooser goes first", async () => {
       const { display } = await setup();
       const p = desktop(display);

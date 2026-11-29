@@ -3836,7 +3836,9 @@ export class Display implements ClientHost {
     this.pointerY = y;
     this.away = false;
     this.updatePointer();
-    const s = this.under()?.s;
+    // A window under a modal one takes no drop: that one is over it, and a file chooser takes none.
+    const u = this.under();
+    const s = u && !this.modalOf(u.w) ? u.s : null;
     this.drags.over(s ? { surface: s.res, ...this.local(s) } : null);
   }
 
