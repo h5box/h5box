@@ -796,6 +796,39 @@ describe('session bus: the file chooser portal (portal.ts)', () => {
     assert.equal(events.length, PORTAL_LIMITS.requests);
   });
 
+  it('Responses held back count with the requests waiting: 8 a connection, 64 in all; a rule finds its own at once', async () => {
+    const { bus, portal } = portalSetup();
+    portal.attach();
+    // With no one to ask, each request ends at once; a client that never looks for more keeps its Responses held.
+    const never = () => new Promise<void>(() => {});
+    const conns: Peer[] = [];
+    for (let i = 0; i < PORTAL_LIMITS.allRequests / PORTAL_LIMITS.requests + 1; i++) {
+      const c = await join(bus, 100 + i);
+      c.idle = never;
+      conns.push(c);
+    }
+    const [c] = conns;
+    for (let i = 0; i < PORTAL_LIMITS.requests; i++) assert.ok((await open(c)).body.length, `request ${i + 1}`);
+    assert.equal((await open(c)).error, 'org.freedesktop.DBus.Error.LimitsExceeded', 'past 8 of one connection');
+    for (const d of conns.slice(1, -1)) for (let i = 0; i < PORTAL_LIMITS.requests; i++) await open(d);
+    assert.equal((await open(conns.at(-1)!)).error, 'org.freedesktop.DBus.Error.LimitsExceeded', 'past 64 of all');
+    // The review's case made small: many more asked, none read; what is held stays at the bound.
+    for (let i = 0; i < 2000; i++) open(conns.at(-1)!);
+    await until(() => conns.at(-1)!.messages.filter((m) => m.error).length >= 2001, 'the answers');
+    const held = (portal as unknown as { held: Map<unknown, unknown> }).held.size;
+    assert.equal(held, PORTAL_LIMITS.allRequests);
+    // A rule on a connection with nothing held: the Responses held for others are not gone through.
+    const free = await join(bus, 99);
+    const map = (portal as unknown as { held: Map<unknown, unknown> }).held;
+    let walked = 0;
+    for (const m of ['keys', 'values', 'entries', Symbol.iterator, 'forEach'] as const) {
+      const f = (map as never)[m] as (...a: unknown[]) => unknown;
+      (map as unknown as Record<PropertyKey, unknown>)[m] = (...a: unknown[]) => (walked++, f.apply(map, a));
+    }
+    await free.bus('AddMatch', 's', ["member='X'"]);
+    assert.equal(walked, 0);
+  });
+
   it('fileUri: each segment percent-encoded', () => {
     assert.equal(fileUri('/a b/#?%/ü'), 'file:///a%20b/%23%3F%25/%C3%BC');
   });

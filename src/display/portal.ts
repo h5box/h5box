@@ -40,7 +40,7 @@ export const RULE_WAIT_MS = 500;
 export const LOOK_WAIT_MS = 100;
 
 export const PORTAL_LIMITS = {
-  /** Requests waiting at once: of one connection, of all. */
+  /** Requests at once, waiting or with their Responses held back: of one connection, of all. */
   requests: 8,
   allRequests: 64,
 };
@@ -158,6 +158,8 @@ export class FilePortal {
   private nextToken = 1;
   /** Responses held back (RULE_WAIT_MS), of requests that ended: what sends each now, and whether it may go. */
   private readonly held = new Map<Request, Held>();
+  /** Each caller's requests, waiting or held (PORTAL_LIMITS). */
+  private readonly mine = new Map<string, Set<Request>>();
   /** The portal of the page that went, which leaves once its Responses are out (or at once when a page comes). */
   private leaving: (() => void) | null = null;
 
@@ -166,11 +168,14 @@ export class FilePortal {
     this.caller = caller;
     this.log = log;
     bus.onGone = (name) => {
-      for (const r of [...this.requests.values()]) if (r.caller === name) this.end(r, null);
-      for (const [r, h] of this.held) if (r.caller === name) this.drop(r, h);
+      for (const r of [...(this.mine.get(name) ?? [])]) {
+        const h = this.held.get(r);
+        if (h) this.drop(r, h);
+        else this.end(r, null);
+      }
     };
     bus.onRule = (name) => {
-      for (const r of [...this.held.keys()]) if (r.caller === name) this.release(r);
+      for (const r of [...(this.mine.get(name) ?? [])]) this.release(r);
     };
   }
 
@@ -251,7 +256,7 @@ export class FilePortal {
     this.asks.delete(r.ask);
     if (r.told) this.tell?.({ type: 'fileAskGone', ask: r.ask });
     const service = this.service;
-    if (code === null || !service) return;
+    if (code === null || !service) return this.forget(r);
     const response = { type: SIGNAL, path: r.path, iface: REQUEST, member: 'Response', dest: r.caller, sig: 'ua{sv}', body: [code, results] };
     const go = (): void => {
       if (this.held.get(r) !== h) return;
@@ -290,6 +295,12 @@ export class FilePortal {
   private drop(r: Request, h: Held): void {
     clearTimeout(h.timer);
     this.held.delete(r);
+    this.forget(r);
+  }
+
+  private forget(r: Request): void {
+    const own = this.mine.get(r.caller);
+    if (own?.delete(r) && !own.size) this.mine.delete(r.caller);
   }
 
   private reply(call: Message, sig: string, body: Value[]): void {
@@ -369,15 +380,16 @@ export class FilePortal {
       throw err;
     }
     const caller = msg.sender!;
-    let mine = 0;
-    for (const r of this.requests.values()) if (r.caller === caller) mine++;
-    if (mine >= PORTAL_LIMITS.requests || this.requests.size >= PORTAL_LIMITS.allRequests) return this.fail(msg, 'LimitsExceeded', `more than ${mine >= PORTAL_LIMITS.requests ? PORTAL_LIMITS.requests : PORTAL_LIMITS.allRequests} file chooser requests wait`);
+    const mine = this.mine.get(caller)?.size ?? 0;
+    if (mine >= PORTAL_LIMITS.requests || this.requests.size + this.held.size >= PORTAL_LIMITS.allRequests) return this.fail(msg, 'LimitsExceeded', `more than ${mine >= PORTAL_LIMITS.requests ? PORTAL_LIMITS.requests : PORTAL_LIMITS.allRequests} file chooser requests wait`);
     const token = o.token ?? `h5box${this.nextToken++}`;
     const path = `${PORTAL_PATH}/request/${caller.slice(1).replace(/\./g, '_')}/${token}`;
     if (this.requests.has(path)) return this.fail(msg, 'InvalidArgs', `a request with handle_token ${token} waits already`);
     const r: Request = { ask: this.nextAsk++, path, caller, kind: o.kind, multiple: o.multiple, filters: o.rawFilters, current: o.rawCurrent, files: o.files, told: false, read: null };
     this.requests.set(path, r);
     this.asks.set(r.ask, r);
+    if (!this.mine.has(caller)) this.mine.set(caller, new Set());
+    this.mine.get(caller)!.add(r);
     this.reply(msg, 'o', [path]);
     void this.service!.idle(caller, LOOK_WAIT_MS).then(() => {
       r.read = performance.now();
