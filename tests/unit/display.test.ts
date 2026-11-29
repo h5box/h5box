@@ -5446,7 +5446,7 @@ describe('display: tiled to half the work area, maximized by the top, dragged of
   it("while moved, the page is told where letting go puts it (the layout's snap, units) while the pointer is at an edge; never with no move", async () => {
     const { host, display, p, c, ids } = await setup();
     try {
-      await c.window(host, ids, 100, 80, solid(100, 80, RED));
+      const w = await c.window(host, ids, 100, 80, solid(100, 80, RED));
       const goes = async (x: number, y: number, want: unknown) => {
         display.input([{ type: 'pointer', x, y }]);
         await synced(p, display);
@@ -5456,9 +5456,10 @@ describe('display: tiled to half the work area, maximized by the top, dragged of
       assert.ok(!('snap' in layout(p)!), 'no snap: not a byte of it');
       // A press and a release at the edge, the pointer not moved: no tiling.
       display.update(1, { x: 0 });
+      c.events();
       drag(display, [[4, 20], [4, 20]]);
       await tick();
-      assert.equal(info(display).state, 'normal');
+      assert.deepEqual(configures(c.events(), w.top, w.xdg), [], 'not asked to tile');
       display.update(1, { x: 5 });
       drag(display, [[50, 20], [150, 100]], false);
       await goes(8, 100, LEFT_HALF);
