@@ -317,6 +317,21 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
       await p.evaluate(() => window.box.shutdown());
     });
 
+    // gles2-demo --resize is newer than the gles2-demo of the program packages (apps-sc1j and before): build-gles.sh builds it.
+    if (!fs.readFileSync(path.join(apps, 'gles2-demo.wasm')).includes('--resize')) skip('GL resized with no eglMakeCurrent after it', 'this gles2-demo has no --resize (tools/toolchain/build-gles.sh)');
+    else
+      await step('GL resized with no eglMakeCurrent after it (as eframe does): a frame not drawn into yet is the new size, one drawn into keeps its size until the next', async () => {
+        const p = await open();
+        await start(p, false);
+        await p.evaluate(() => window.g.run('rs', '/usr/bin/gles2-demo', ['--size', '320x240', '--resize', '400x300', '--frames', '5']));
+        assert.equal(await exited(p, 'rs', 60000), 0);
+        const text = await out(p, 'rs');
+        const sizes = [...text.matchAll(/^resize (\S+) (\d+) (\d+) attached (\d+) (\d+)$/gm)].map((m) => `${m[1]} ${m[2]}x${m[3]} drawn ${m[4]}x${m[5]}`);
+        assert.deepEqual(sizes, ['before-drawing 400x300 drawn 400x300', 'while-drawing 320x240 drawn 400x300', 'next 320x240 drawn 320x240'], text);
+        assert.doesNotMatch(text, /^error /m);
+        await p.evaluate(() => window.box.shutdown());
+      });
+
     await step('GL frames keep reaching the page for seconds (Firefox stopped showing them a few seconds in, once the kernel let go of the canvas it passed on)', async () => {
       const p = await open();
       await start(p, false);
