@@ -253,6 +253,8 @@ export class KernelDisplayHost implements DisplayHost {
   private readonly handles = new Map<FileHandle, File>();
   private next = 1;
   readonly boxFiles: BoxFiles;
+  /** Who hears of the loading of the programs of a process spawn() started (and of the processes under it), by its pid. */
+  private readonly loads = new Map<number, (on: boolean, errno?: number) => void>();
 
   constructor(k: Kernel, storage: DropStorage) {
     this.k = k;
@@ -265,12 +267,28 @@ export class KernelDisplayHost implements DisplayHost {
     return this.k.platform.loadBus();
   }
 
-  async spawn(path: string, argv: string[], env: Record<string, string>, cwd: string): Promise<{ pid: number; exited: Promise<{ status: number; stderr: string }> }> {
+  async spawn(
+    path: string,
+    argv: string[],
+    env: Record<string, string>,
+    cwd: string,
+    loading?: (on: boolean, errno?: number) => void,
+  ): Promise<{ pid: number; exited: Promise<{ status: number; stderr: string }> }> {
     let stderr = '';
     const decoder = new TextDecoder();
     // The end of what it says on stderr: why it quit, if it does.
     const proc = await this.k.spawn({ path, argv, env, cwd, stderr: (d) => (stderr = (stderr + decoder.decode(d, { stream: true })).slice(-1024)) });
-    return { pid: proc.pid, exited: this.k.waitExit(proc).then((status) => ({ status, stderr })) };
+    if (loading) {
+      // What it and the processes under it load while it lives (the nearest of them that is listened to hears).
+      this.loads.set(proc.pid, loading);
+      this.k.onLoad ??= (p, on, errno) => {
+        for (let q: typeof p | null = p; q && this.loads.size; q = q.parent) {
+          const heard = this.loads.get(q.pid);
+          if (heard) return heard(on, errno);
+        }
+      };
+    }
+    return { pid: proc.pid, exited: this.k.waitExit(proc).then((status) => (this.loads.delete(proc.pid), { status, stderr })) };
   }
 
   process(pid: number): { group: object | null; terminal: boolean; parent: number; name: string } | null {

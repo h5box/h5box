@@ -326,6 +326,11 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   readonly stats: KernelStats | null = null;
   /** The audit record, when KernelOptions.audit is on. */
   readonly audit: Audit | null = null;
+  /**
+   * Told when a process begins to load a program it executes, and when that is done (`errno`: it could not be): the
+   * display's launches wait meanwhile (display.ts KernelDisplay.spawn()).
+   */
+  onLoad: ((proc: Process, on: boolean, errno?: number) => void) | null = null;
   /** Processes' GPU workers (gpu.ts), where the host has them. */
   readonly gpu: Gpu | null;
   // --- sound (begin) ---
@@ -1139,6 +1144,22 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   /** execve(): replaces the calling process's program. */
   async exec(task: Task, path: string, argv: string[], env: string[]): Promise<KValue> {
     const proc = task.proc;
+    // Loading (downloaded maybe) until its worker has the new image, or until it fails or the process is gone.
+    this.onLoad?.(proc, true);
+    let errno: number | undefined;
+    try {
+      return await this.execLoaded(task, path, argv, env, () => (errno = 0));
+    } catch (err) {
+      errno = err instanceof KError ? err.errno : E.IO;
+      throw err;
+    } finally {
+      if (errno !== 0) this.onLoad?.(proc, false, errno);
+    }
+  }
+
+  /** exec() once told it loads: `handed` once the new image is the worker's to start (onLoad then follows its instantiation). */
+  private async execLoaded(task: Task, path: string, argv: string[], env: string[], handed: () => void): Promise<KValue> {
+    const proc = task.proc;
     const loaded = await this.loader.load(proc.fs, proc.cred, proc.fs.cwd, path, argv, task);
     if (task.exited) return NO_REPLY;
     // Everything that can fail happens before the old image is torn down.
@@ -1165,7 +1186,11 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     this.setImage(proc, loaded.image, memory, loaded.argv, env);
     // This thread is still in the old image until its worker has unwound it
     // and loaded the new one.
-    this.whenInstantiated(task, (ok) => this.retireMemory(old, ok));
+    this.whenInstantiated(task, (ok) => {
+      this.retireMemory(old, ok);
+      this.onLoad?.(proc, false);
+    });
+    handed();
     task.worker!.postMessage(this.startMessage(task, 'exec', null));
     return { exec: true };
   }

@@ -72,8 +72,16 @@ export interface DisplayHost {
   /**
    * Starts `path` with `argv` (not through a shell), `env` and working directory `cwd`: its process id once started, and
    * when it ends, its wait status and the end of what it wrote to stderr (its stdout and the rest go nowhere).
+   * `loading` hears when it or a process of it begins to load a program it executes (`on`), and when that is done
+   * (`errno`: it could not be loaded; ENETUNREACH: it was to be downloaded, and the network is down).
    */
-  spawn?(path: string, argv: string[], env: Record<string, string>, cwd: string): Promise<{ pid: number; exited: Promise<{ status: number; stderr: string }> }>;
+  spawn?(
+    path: string,
+    argv: string[],
+    env: Record<string, string>,
+    cwd: string,
+    loading?: (on: boolean, errno?: number) => void,
+  ): Promise<{ pid: number; exited: Promise<{ status: number; stderr: string }> }>;
   /**
    * Process `pid`, as far as whose its windows are goes (an agent's, docs/display.md 输入的来源与仲裁): its group (what
    * the host started it, or the process it came of, as: one object for all of them while any is left) and whether it

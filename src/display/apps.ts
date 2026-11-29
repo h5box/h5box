@@ -101,6 +101,8 @@ export interface LaunchFailure {
   code: number | null;
   signal: number | null;
   stderr: string;
+  /** A program it executed could not be loaded (ENETUNREACH: the network is down and it was not downloaded yet). */
+  errno?: number;
 }
 
 /** What the registry tells the display. */
@@ -168,11 +170,16 @@ export const MAX_ICON = 512 << 10;
 const MAX_DEPTH = 3;
 /** Characters of a name, generic name or comment. */
 const MAX_TEXT = 256;
-/** How long a launch waits for its first window (the page shows it starting meanwhile). */
+/**
+ * How long a launch waits for its first window once its programs run (the page shows it starting meanwhile; while one
+ * of them loads, downloaded on a slow network maybe, it waits as long as that takes).
+ */
 export const LAUNCH_MS = 30_000;
 /** How long changes are to be quiet before the registry is read again, and how long it waits at most while they go on. */
 const SETTLE_MS = 100;
 const MAX_SETTLE_MS = 1000;
+/** Changes that come again at once after reads that found nothing new are read less often, up to once in this long. */
+const MAX_QUIET_MS = 10_000;
 
 interface Entry {
   id: string;
@@ -204,14 +211,29 @@ interface Scan {
 
 const PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
+/**
+ * A launch waiting for its first window: what was launched (`app`: a launcher on the desktop is its own) and whose
+ * windows it waits for (`of`); its process (0 until spawn() answers); how many of its programs load now, the time
+ * it has once none does, the errno one of them failed to load with.
+ */
+interface Pending {
+  pid: number;
+  app: string;
+  of: string;
+  loads: number;
+  timer?: ReturnType<typeof setTimeout>;
+  errno?: number;
+}
+
 /** The box's applications (the module's comment says how). */
 export class Apps {
   private readonly files: BoxFiles;
   private readonly start: NonNullable<DisplayHost['spawn']>;
   private readonly env: () => Record<string, string>;
   private readonly events: AppsEvents;
-  /** The latest scan (what app_id lookups use), and one that stays current while watched. */
+  /** The latest scan (what app_id lookups use: one begun before another ended is not), how many were begun; one that stays current while watched. */
   private last: Scan | null = null;
+  private begun = 0;
   private fresh: Promise<Scan> | null = null;
   /** Who watches (the embedder, the page); the host's watch while anyone does; a read again due. */
   private readonly watchers = new Set<string>();
@@ -219,14 +241,13 @@ export class Apps {
   /** The directories the host's watch has. */
   private watched: string[] = [];
   private settling: ReturnType<typeof setTimeout> | null = null;
-  /** When the first of the changes not read yet came (performance.now()). */
+  /** When the first of the changes not read yet came, when the last read ended (performance.now()); how long changes are to be quiet. */
   private since = 0;
-  /**
-   * Launched processes, alive, by pid: the application their windows are of (Entry.app); those still waiting for their
-   * first window, with what was launched (`app`: a launcher on the desktop is its own) and whose windows they wait for (`of`).
-   */
+  private readAt = 0;
+  private quiet = SETTLE_MS;
+  /** Launched processes, alive, by pid: the application their windows are of (Entry.app); the launches waiting for their first window, oldest first. */
   private readonly byPid = new Map<number, string>();
-  private readonly pending = new Map<number, { app: string; of: string; timer: ReturnType<typeof setTimeout> }>();
+  private readonly pending = new Set<Pending>();
   /** What was logged (each once). */
   private readonly told = new Set<string>();
 
@@ -270,6 +291,9 @@ export class Apps {
       const scan = (this.fresh = this.scan());
       void scan.then((s) => {
         if (!this.watchers.size || this.fresh !== scan) return;
+        // Nothing new: a change told again at once (a directory whose storage is never read tells one each time it is watched) waits longer.
+        this.quiet = s.sig === before ? Math.min(this.quiet * 2, MAX_QUIET_MS) : SETTLE_MS;
+        this.readAt = performance.now();
         this.unwatch?.();
         this.unwatch = this.files.watch(s.dirs, () => this.reread(true));
         // What changed in a directory watched only from now on (an entry written in a new applications directory after it was read) went unseen.
@@ -282,8 +306,11 @@ export class Apps {
     if (!settle) return go();
     const now = performance.now();
     if (this.settling) clearTimeout(this.settling);
-    else this.since = now;
-    this.settling = setTimeout(go, Math.max(0, Math.min(SETTLE_MS, this.since + MAX_SETTLE_MS - now)));
+    else {
+      this.since = now;
+      if (now - this.readAt > this.quiet) this.quiet = SETTLE_MS;
+    }
+    this.settling = setTimeout(go, Math.min(this.quiet, this.since + Math.max(MAX_SETTLE_MS, this.quiet) - now));
   }
 
   /** The applications now: the watched scan, or a new one. */
@@ -409,6 +436,7 @@ export class Apps {
   }
 
   private async scan(): Promise<Scan> {
+    const n = ++this.begun;
     await this.seed();
     const f = this.files;
     const entries = new Map<string, Entry>();
@@ -459,7 +487,7 @@ export class Apps {
     }
     const sig = JSON.stringify([...entries.values()].map((e) => [e.id, e.file, [...e.keys]]));
     const scan: Scan = { entries, themes, dirs, sig, byAppId, byLower };
-    this.last = scan;
+    if (n === this.begun) this.last = scan;
     return scan;
   }
 
@@ -471,18 +499,27 @@ export class Apps {
 
   /** A window of process `pid` with `appId` is shown: the launch that waited for it is done. */
   mapped(pid: number, appId: string): void {
-    let hit = this.pending.has(pid) ? pid : undefined;
-    const app = hit === undefined && this.appOf(pid, appId);
-    if (app) for (const [p, x] of this.pending) if (x.of === app && hit === undefined) hit = p;
-    if (hit === undefined) return;
-    clearTimeout(this.pending.get(hit)!.timer);
-    this.pending.delete(hit);
-    this.events.launches();
+    const all = [...this.pending];
+    this.done_(all.find((p) => p.pid === pid) ?? all.find((p) => p.of === this.appOf(pid, appId)));
   }
 
-  /** The launches that wait for their first window (for LAUNCH_MS at most), oldest first. */
+  /** The launch no longer waits: true if it did. */
+  private done_(p?: Pending): true | void {
+    if (p && this.pending.delete(p)) return clearTimeout(p.timer), this.events.launches(), true;
+  }
+
+  /** One of the launch's programs begins to load (`on`), or is done (`errno`: could not); LAUNCH_MS runs from when none does. */
+  private loaded(p: Pending, on: boolean, errno?: number): void {
+    if (errno) p.errno = errno;
+    clearTimeout(p.timer);
+    // (One no longer waiting: done_() does nothing.)
+    p.timer = (p.loads += on ? 1 : -1) ? undefined : setTimeout(() => this.done_(p), LAUNCH_MS);
+    (p.timer as { unref?(): void } | undefined)?.unref?.();
+  }
+
+  /** The launches that wait for their first window (LAUNCH_MS at most once their programs run), oldest first; pid 0: not started yet. */
   launching(): { pid: number; app: string }[] {
-    return [...this.pending].map(([pid, p]) => ({ pid, app: p.app }));
+    return [...this.pending].map((p) => ({ pid: p.pid, app: p.app }));
   }
 
   async launch(id: string, options: LaunchOptions = {}): Promise<number> {
@@ -518,22 +555,23 @@ export class Apps {
     const isDir = (await this.files.stat(dir))?.dir;
     if (!isDir && k.has('Path')) throw failure(ENOENT, `${id}: no directory ${dir} (its Path)`);
     const cwd = isDir ? dir : '/';
-    const { pid, exited } = await this.start(path, argv, launchEnv, cwd);
-    this.byPid.set(pid, e.app);
-    const timer = setTimeout(() => this.pending.delete(pid) && this.events.launches(), LAUNCH_MS);
-    (timer as { unref?(): void }).unref?.();
-    this.pending.set(pid, { app: id, of: e.app, timer });
+    // Starting from now: its program loads first (one download may take minutes on a slow network).
+    const p: Pending = { pid: 0, app: id, of: e.app, loads: 1 };
+    this.pending.add(p);
     this.events.launches();
+    const { pid, exited } = await this.start(path, argv, launchEnv, cwd, (on, errno) => this.loaded(p, on, errno)).catch((err) => {
+      this.done_(p);
+      throw err;
+    });
+    p.pid = pid;
+    this.byPid.set(pid, e.app);
+    this.loaded(p, false);
     void exited.then(({ status, stderr }) => {
       this.byPid.delete(pid);
-      const p = this.pending.get(pid);
-      if (!p) return;
-      clearTimeout(p.timer);
-      this.pending.delete(pid);
-      this.events.launches();
+      if (!this.done_(p)) return;
       const signal = status & 0x7f;
       const last = stderr.split('\n').map((l) => l.trim()).filter(Boolean).pop() ?? '';
-      this.events.failed({ app: id, pid, code: signal ? null : (status >> 8) & 0xff, signal: signal || null, stderr: last.slice(-300) });
+      this.events.failed({ app: id, pid, code: signal ? null : (status >> 8) & 0xff, signal: signal || null, stderr: last.slice(-300), errno: p.errno });
     });
     return pid;
   }

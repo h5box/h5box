@@ -34,6 +34,9 @@ export interface DesktopStrings {
   starting: string;
   /** An application that quit before it showed a window: `{name}`, and `{status}` (its exit code, or the signal). */
   failed: string;
+  /** An application that cannot start: its program is not downloaded yet, and the network is down; another reason. `{name}`. */
+  offline: string;
+  cannotOpen: string;
   /** The window frame's buttons. */
   minimize: string;
   maximize: string;
@@ -70,8 +73,8 @@ export interface DesktopOptions {
 
 /** The built-in words: Chinese for a zh language, else English. */
 const STRINGS: Record<'zh' | 'en', DesktopStrings> = {
-  zh: { desktop: '桌面', launcher: '程序', taskbar: '任务栏', empty: '没有程序', starting: '正在启动 {name}…', failed: '{name} 没有打开窗口就退出了（{status}）', minimize: '最小化', maximize: '最大化', restore: '还原', close: '关闭' },
-  en: { desktop: 'Desktop', launcher: 'Applications', taskbar: 'Taskbar', empty: 'No applications', starting: 'Starting {name}…', failed: '{name} quit without opening a window ({status})', minimize: 'Minimize', maximize: 'Maximize', restore: 'Restore', close: 'Close' },
+  zh: { desktop: '桌面', launcher: '程序', taskbar: '任务栏', empty: '没有程序', starting: '正在启动 {name}…', failed: '{name} 没有打开窗口就退出了（{status}）', offline: '网络不通，“{name}”还没下载，打不开', cannotOpen: '打不开“{name}”', minimize: '最小化', maximize: '最大化', restore: '还原', close: '关闭' },
+  en: { desktop: 'Desktop', launcher: 'Applications', taskbar: 'Taskbar', empty: 'No applications', starting: 'Starting {name}…', failed: '{name} quit without opening a window ({status})', offline: 'No network: {name} is not downloaded yet', cannotOpen: 'Cannot open {name}', minimize: 'Minimize', maximize: 'Maximize', restore: 'Restore', close: 'Close' },
 };
 
 /** What the page (page.ts) gives the desktop: its screen, the shell, the display's calls. */
@@ -144,6 +147,8 @@ const failure = (message: string): Error => Object.assign(new Error(`EINVAL: des
 const DESK_ICON = 48;
 const MENU_ICON = 24;
 const TASK_ICON = 20;
+/** A program that is not downloaded yet, and the network is down (kernel/fs/image.ts). */
+const ENETUNREACH = 101;
 /** How long a word of the desktop's stays (a launch that failed). */
 const TOAST_MS = 8000;
 /** How long the file windows' script waits at most for the page to be idle before it is loaded ahead (docs/desktop.md 桌面图标的位置). */
@@ -502,7 +507,8 @@ export function createDesktop(h: DesktopHost): Desktop {
   toast.hidden = true;
   fs.notices.append(toast);
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
-  const say = (text: string, detail = ''): void => {
+  const say = (text: string, detail = '', title = ''): void => {
+    toast.title = title;
     // The detail on a line of its own, apart in what is read too (a line break between, not the two words run together).
     toast.replaceChildren(...[['strong', text], ['small', detail]].filter(([, t]) => t).flatMap(([tag, t], i) => [...(i ? ['\n'] : []), Object.assign(doc.createElement(tag), { textContent: t })]));
     toast.hidden = false;
@@ -511,20 +517,29 @@ export function createDesktop(h: DesktopHost): Desktop {
   };
   toast.addEventListener('click', () => (toast.hidden = true));
 
+  /** A launch that cannot be: in words (ENETUNREACH: for want of the network), what the box said in its title and the console. */
+  const cannot = (id: string, errno: number | undefined, why: string): void => {
+    console.warn(`${id}: ${why}`);
+    say((errno === ENETUNREACH ? words.offline : words.cannotOpen).replace('{name}', () => nameOf(id)), '', why);
+  };
   /** Starts application `id`, with `files` for it to open: another of it each time (as most desktops do). */
   const launch = (id: string, files?: string[]): void => {
     const single = byId.get(id)?.singleMainWindow === true && !files;
     const start = (): void => {
-      if (single) starting.add(id);
+      if (!files) starting.add(id);
       (h.call('launch', id, { ...(options.env && { env: options.env }), ...(files && { files }) }) as Promise<number>).then(
         () => starting.delete(id),
-        (err: Error) => (starting.delete(id), say(`${nameOf(id)}: ${err?.message ?? err}`)),
+        (err: { errno?: number; message?: string }) => (starting.delete(id), cannot(id, err?.errno, String(err?.message ?? err))),
       );
     };
-    // One that should have one window (SingleMainWindow=true): not again while it starts; one
-    // that has its window: raised instead (one gone meanwhile: started). Its windows are the application's (a launcher on
-    // the desktop that is its own entry is named as it).
-    if (single && (starting.has(id) || launching.some((l) => l.app === id))) return;
+    // Not again while it starts (until its first window: a download on a slow network may take minutes): its
+    // placeholder shows up instead. One that should have one window (SingleMainWindow=true) and has it: raised
+    // instead (one gone meanwhile: started). Its windows are the application's (a launcher on the desktop that is its
+    // own entry is named as it).
+    if (!files && (starting.has(id) || launching.some((l) => l.app === id))) {
+      pending.children[launching.findIndex((l) => l.app === id)]?.animate([{ background: '#fff7' }, {}], { duration: 350, iterations: 2 });
+      return;
+    }
     const own = id.slice(id.lastIndexOf('/') + 1);
     const w = single ? windows.find((x) => x.info.app === id || x.info.app === own) : undefined;
     if (!w) return start();
@@ -807,7 +822,8 @@ export function createDesktop(h: DesktopHost): Desktop {
       else if (m.type === 'launches') {
         launching = m.launches;
         markLaunching();
-      } else {
+      } else if (m.errno === ENETUNREACH) cannot(m.app, m.errno, m.stderr);
+      else {
         const status = m.signal ? `SIG${m.signal}` : String(m.code);
         say(words.failed.replace('{name}', () => nameOf(m.app)).replace('{status}', status), m.stderr);
       }

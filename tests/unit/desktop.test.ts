@@ -192,9 +192,12 @@ interface Started {
   cwd: string;
   pid: number;
   exit(status: number, stderr?: string): void;
+  /** What the kernel says of its programs (and its children's) loading: an exec begun, or done (`errno`: failed). */
+  loading?: (on: boolean, errno?: number) => void;
 }
 
-function registry(files: Files, extraEnv: () => Record<string, string> = () => ({})): { apps: Apps; started: Started[]; told: string[]; launches: number[]; failed: LaunchFailure[]; changed: () => number } {
+/** `hold`: what spawn() waits for before it answers (the program it starts still loading). */
+function registry(files: Files, extraEnv: () => Record<string, string> = () => ({}), hold?: () => Promise<void>): { apps: Apps; started: Started[]; told: string[]; launches: number[]; failed: LaunchFailure[]; changed: () => number } {
   const started: Started[] = [];
   const told: string[] = [];
   const failed: LaunchFailure[] = [];
@@ -204,10 +207,11 @@ function registry(files: Files, extraEnv: () => Record<string, string> = () => (
   const events: AppsEvents = { changed: () => changes++, launches: () => launches.push(apps.launching().length), failed: (f) => failed.push(f), log: (m) => told.push(m) };
   const apps: Apps = new Apps(
     files,
-    async (path, argv, env, cwd) => {
+    async (path, argv, env, cwd, loading) => {
+      await hold?.();
       let exit!: (r: { status: number; stderr: string }) => void;
       const exited = new Promise<{ status: number; stderr: string }>((r) => (exit = r));
-      const s = { path, argv, env, cwd, pid: ++pid, exit: (status: number, stderr = '') => exit({ status, stderr }) };
+      const s = { path, argv, env, cwd, pid: ++pid, exit: (status: number, stderr = '') => exit({ status, stderr }), loading };
       started.push(s);
       return { pid: s.pid, exited };
     },
@@ -447,7 +451,7 @@ describe('the registry', () => {
     started[0].exit(1 << 8, 'foot: warn: x\nfoot: error: no wayland\n\n');
     started[1].exit(0);
     await pause(0);
-    assert.deepEqual(failed, [{ app: 'foot.desktop', pid: a, code: 1, signal: null, stderr: 'foot: error: no wayland' }]);
+    assert.deepEqual(failed, [{ app: 'foot.desktop', pid: a, code: 1, signal: null, stderr: 'foot: error: no wayland', errno: undefined }]);
     assert.deepEqual(apps.launching(), []);
     assert.deepEqual(launches, [1, 2, 3, 2, 1, 0]);
     assert.equal(apps.appOf(a, ''), undefined);
@@ -571,6 +575,116 @@ describe('the registry', () => {
         if (!at && changed() === 2) at = (i + 1) * 30;
       }
       assert.equal(at, 1020, 'told in the 30 ms that hold the second after the first of the changes');
+      apps.watch('embedder', false);
+    } finally {
+      t.restore();
+    }
+  });
+
+  it('a launch is starting while its programs load (a download takes what it takes); LAUNCH_MS counts from when they run', async () => {
+    const t = clock();
+    try {
+      const f = new Files();
+      f.nodes.set('/root', 'dir');
+      f.put('/usr/bin/foot', 'x', 0o755);
+      f.put('/usr/share/applications/foot.desktop', entry({ Name: 'Foot', Exec: 'foot' }));
+      let letGo!: () => void;
+      let held: Promise<void> | null = new Promise((r) => (letGo = r));
+      const { apps, started, launches, failed } = registry(f, undefined, () => held ?? Promise.resolve());
+      // Its own program still loading (spawn() has not answered): starting from the first moment, and for as long as that takes.
+      const first = apps.launch('foot.desktop');
+      await t.pass(0);
+      assert.deepEqual(apps.launching(), [{ pid: 0, app: 'foot.desktop' }]);
+      await t.pass(LAUNCH_MS * 2);
+      assert.deepEqual(apps.launching(), [{ pid: 0, app: 'foot.desktop' }]);
+      held = null;
+      letGo();
+      const pid = await first;
+      await t.pass(0);
+      assert.deepEqual(apps.launching(), [{ pid, app: 'foot.desktop' }]);
+      // It runs, then executes another program (env wordcraft) that downloads: no time runs out meanwhile.
+      await t.pass(LAUNCH_MS - 10);
+      started[0].loading!(true);
+      await t.pass(LAUNCH_MS * 2);
+      assert.equal(apps.launching().length, 1, 'still starting while the program it executes loads');
+      // Running again: LAUNCH_MS from now on, then given up on.
+      started[0].loading!(false);
+      await t.pass(LAUNCH_MS - 1);
+      assert.equal(apps.launching().length, 1);
+      await t.pass(1);
+      assert.deepEqual(apps.launching(), []);
+      assert.deepEqual(launches, [1, 0]);
+      // One whose program cannot be loaded for want of the network (ENETUNREACH), and quits: the failure says so.
+      const second = await apps.launch('foot.desktop');
+      started[1].loading!(true);
+      started[1].loading!(false, 101);
+      started[1].exit(127 << 8, 'env: cannot execute wordcraft: Network is unreachable');
+      await t.pass(0);
+      assert.deepEqual(failed, [{ app: 'foot.desktop', pid: second, code: 127, signal: null, stderr: 'env: cannot execute wordcraft: Network is unreachable', errno: 101 }]);
+      // One spawn() refuses: no longer starting.
+      held = Promise.reject(Object.assign(new Error('ENETUNREACH: cannot fetch'), { errno: 101 }));
+      held.catch(() => {});
+      await assert.rejects(apps.launch('foot.desktop'), errno(101));
+      assert.deepEqual(apps.launching(), []);
+      started[0].exit(0);
+      await t.pass(0);
+    } finally {
+      t.restore();
+    }
+  });
+
+  it("two reads that overlap: the later one's answer stays (an earlier one that ends after it does not undo it)", async () => {
+    let letGo: (() => void) | null = null;
+    // The first read waits at the icon theme's directories (the entries read by then), until let go.
+    class Slow extends Files {
+      held = true;
+      override async list(path: string): Promise<{ name: string; dir: boolean }[] | null> {
+        if (path === '/root/.icons/hicolor' && this.held) {
+          this.held = false;
+          await new Promise<void>((r) => (letGo = r));
+        }
+        return super.list(path);
+      }
+    }
+    const f = new Slow();
+    f.put('/usr/share/applications/a.desktop', entry({ Name: 'A', Exec: 'x' }));
+    const { apps } = registry(f);
+    const older = apps.list();
+    for (let i = 0; i < 20 && !letGo; i++) await pause(0);
+    assert.ok(letGo, 'the first read is held');
+    f.put('/usr/share/applications/b.desktop', entry({ Name: 'B', Exec: 'x' }));
+    assert.deepEqual((await apps.list()).map((a) => a.id), ['a.desktop', 'b.desktop']);
+    assert.equal(apps.appOf(999, 'b'), 'b.desktop');
+    letGo!();
+    assert.deepEqual((await older).map((a) => a.id), ['a.desktop']);
+    assert.equal(apps.appOf(999, 'b'), 'b.desktop', 'what the later read found stays');
+  });
+
+  it('a directory that tells of a change each time it is watched (its storage never read: Restart all along) is read again less and less often', async () => {
+    const t = clock();
+    try {
+      let reads = 0;
+      class Echo extends Files {
+        override async list(path: string): Promise<{ name: string; dir: boolean }[] | null> {
+          if (path === '/usr/share/applications') reads++;
+          return super.list(path);
+        }
+        override watch(dirs: string[], changed: () => void): () => void {
+          const off = super.watch(dirs, changed);
+          void Promise.resolve().then(() => this.watches.at(-1)?.on && changed());
+          return off;
+        }
+      }
+      const f = new Echo();
+      f.put('/usr/share/applications/a.desktop', entry({ Name: 'A', Exec: 'x' }));
+      const { apps, changed } = registry(f);
+      apps.watch('embedder', true);
+      for (let i = 0; i < 600; i++) await t.pass(100);
+      assert.ok(reads <= 20, `${reads} reads in a minute`);
+      // What does change is still found, in ten seconds at most.
+      f.put('/usr/share/applications/b.desktop', entry({ Name: 'B', Exec: 'x' }));
+      for (let i = 0; i < 100 && changed() === 0; i++) await t.pass(100);
+      assert.equal(changed(), 1);
       apps.watch('embedder', false);
     } finally {
       t.restore();

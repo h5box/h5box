@@ -662,7 +662,8 @@ export class MemFile extends Inode {
             this.lazy = this.source as LazyContent;
             return this.load();
           }
-          throw new KError(E.IO, String(err));
+          // Not downloaded for want of the network (image.ts HttpSource): said as such, the rest EIO.
+          throw err instanceof KError && err.errno === E.NETUNREACH ? err : new KError(E.IO, String(err));
         },
       );
     }
