@@ -471,7 +471,7 @@ architecture.md 把塞满缓存只算作“多读几次”。修法：读正文�
 - `src/kernel/kernel.ts:1282-1316`：`spawnChild` 在 `startTask` 之后 `child.fds.install`（`:1310`）可能抛 `EBADF`（描述符号超过父进程的 `RLIMIT_NOFILE` 软限），这时任务、进程与字节的预留和装上的文件引用都永久泄漏，
   反复做会耗尽任务上限。只有 JS 可执行文件走得到 `K.spawn`。修法：`startTask` 之前验 `fds`，或任何抛出都 `giveBack`。
 
-处理：spawn 的预留泄漏已修（tests/integration/syscalls.test.ts 的 K32 一条：越过 `RLIMIT_NOFILE` 的描述符在预留之前就 `EBADF`，同 Linux 的 posix_spawn）。`prctl` 不认识的选项一律成功**不改**：改成 `EINVAL` 可能弄坏现在能跑的程序，兼容优先；代价是 `PR_SET_NO_NEW_PRIVS`、`PR_SET_SECCOMP` 这类自我收窄只是假装生效，属盒内之事，不碰盒子的边界。
+处理：spawn 的预留泄漏已修（tests/integration/syscalls.test.ts 的两条 K32：越过 `RLIMIT_NOFILE` 的描述符 `EBADF`，同 Linux 的 posix_spawn；检查挪到载入程序等各个 `await` 之后、按那时的上限，载入期间被 `prlimit` 调低也把预留还回去，此后的步骤不再抛；fork、exec、线程与宿主的 spawn 没有“预留之后会抛”的路）。`prctl` 不认识的选项一律成功**不改**：改成 `EINVAL` 可能弄坏现在能跑的程序，兼容优先；代价是 `PR_SET_NO_NEW_PRIVS`、`PR_SET_SECCOMP` 这类自我收窄只是假装生效，属盒内之事，不碰盒子的边界。
 
 ### K33 DNS 转发不限并发（低，代码）
 
