@@ -441,6 +441,101 @@ EOF`);
     assert.match(r.out, /indirect-eval-ok/);
   });
 
+  it('preserves ASI before direct eval in CommonJS, function bodies, vm scripts, and ESM', async () => {
+    const r = await sh(`node - <<'EOF'
+      const assert = require('node:assert/strict');
+      const fs = require('node:fs');
+      const path = require('node:path');
+      const vm = require('node:vm');
+
+      const dir = fs.mkdtempSync('/tmp/eval-asi-');
+      const bt = String.fromCharCode(96);
+
+      // 1. CommonJS module without semicolons + previous lines ending with number, ), ], identifier, template literal.
+      const cjsFile = path.join(dir, 'mod.cjs');
+      fs.writeFileSync(cjsFile, [
+        'var b = 1',
+        'eval("b += 1")',
+        'const f = () => 10',
+        'f()',
+        'eval("b += 2")',
+        'const arr = [10]',
+        'arr[0]',
+        'eval("b += 4")',
+        'b',
+        'eval("b += 8")',
+        'const s = ' + bt + 'hi' + bt,
+        'eval("b += 16")',
+        'function inFn() {',
+        '  var x = 2',
+        '  eval("x += 3")',
+        '  return x',
+        '}',
+        'module.exports = { b, fnVal: inFn() }',
+      ].join('\\n'));
+
+      const cjsOut = require(cjsFile);
+      assert.deepEqual(cjsOut, { b: 32, fnVal: 5 });
+
+      // 2. vm script without semicolons (both direct eval and indirect eval?.() / eval.call()).
+      const vmSrc = [
+        'var b = 1',
+        'eval("b += 1")',
+        'const f = () => 1',
+        'f()',
+        'eval("b += 2")',
+        'const arr = [1]',
+        'arr[0]',
+        'eval("b += 4")',
+        'b',
+        'eval("b += 8")',
+        'const s = ' + bt + 'hi' + bt,
+        'eval("b += 16")',
+        'function inVmFn() {',
+        '  var x = 2',
+        '  eval("x += 5")',
+        '  return x',
+        '}',
+        'const vOpt = eval?.("b")',
+        'b',
+        'eval.call(null, "b += 32")',
+        'const res = { b, fnVal: inVmFn(), vOpt }',
+        'res',
+      ].join('\\n');
+      const vmOut = vm.runInContext(vmSrc, vm.createContext({}));
+      assert.deepEqual(vmOut, { b: 64, fnVal: 7, vOpt: 32 });
+
+      // 3. ESM module without semicolons (let m = 1 followed by eval('m')).
+      const mjsFile = path.join(dir, 'mod.mjs');
+      fs.writeFileSync(mjsFile, [
+        'let m = 1',
+        'eval("m += 10")',
+        'const g = () => 1',
+        'g()',
+        'eval("m += 20")',
+        'const a = [1]',
+        'a[0]',
+        'eval("m += 30")',
+        'm',
+        'eval("m += 40")',
+        'const t = ' + bt + 'esm' + bt,
+        'eval("m += 50")',
+        'export const out = m',
+      ].join('\\n'));
+
+      import(mjsFile).then((mod) => {
+        assert.equal(mod.out, 151);
+        fs.rmSync(dir, { recursive: true, force: true });
+        console.log('eval-asi-ok');
+      }).catch((e) => {
+        console.error(e);
+        process.exit(1);
+      });
+EOF`);
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /eval-asi-ok/);
+  });
+
   it('resets vm function-hoisting guard in finally when a context setter throws', async () => {
     const r = await sh(`node - <<'EOF'
       const assert = require('node:assert/strict');

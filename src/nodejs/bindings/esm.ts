@@ -57,6 +57,7 @@ export const IMPORT_HOOK = '__h5box_import';
 const DIRECT_EVAL = /\beval(?:\s|\)|\/\*[\s\S]*?\*\/)*\(/;
 const EVAL_HOOK = '__h5box_eval';
 const DIRECT_EVAL_HOOK = '__h5box_deval';
+const DIRECT_EVAL_VAL = '__h5box_dv';
 /** True only between `__h5box_deval(1)` and the immediately following `eval` lookup (consumed by vm scopeProxy or cleared by `__h5box_deval(0)`). */
 export const directEvalState = { active: false };
 
@@ -125,6 +126,9 @@ export function createModuleWrapBinding(
     value: (on: number) => {
       directEvalState.active = on !== 0;
     },
+  });
+  Object.defineProperty(globalThis, DIRECT_EVAL_VAL, {
+    value: (_: unknown, v: unknown) => v,
   });
 
   /**
@@ -209,7 +213,7 @@ export function createModuleWrapBinding(
           const closeOrder = -(n.start + 1);
           opens.push({ start: code.start, end: code.start, text: `${EVAL_HOOK}((${DIRECT_EVAL_HOOK}(0),`, order: 1 });
           closes.push({ start: code.end, end: code.end, text: `), ${where})`, order: closeOrder });
-          opens.push({ start: n.start, end: n.start, text: `(${DIRECT_EVAL_HOOK}(1),`, order: 1 });
+          opens.push({ start: n.start, end: n.start, text: `${DIRECT_EVAL_VAL}(${DIRECT_EVAL_HOOK}(1),`, order: 1 });
           closes.push({ start: n.end, end: n.end, text: ')', order: closeOrder });
         }
       }
