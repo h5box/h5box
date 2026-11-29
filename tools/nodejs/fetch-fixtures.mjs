@@ -56,6 +56,12 @@
 //         (tests/integration/nodejs-pm.test.ts): pnpm 11, Yarn 1 and 4,
 //         Corepack and a few small packages; pnpm 12 with @pnpm/wasm, its
 //         stand-in.
+//   tools, tools-standins
+//         What the developer-tools tests run in a box
+//         (tests/integration/nodejs-tools.test.ts): Jest 30, ts-jest,
+//         @types/jest and TypeScript 6 (over 1024 subdirectories, exercising
+//         shared inotify watching); @unrs/resolver-binding-wasm32-wasi served
+//         from the in-box registry alongside addons-standins's @parcel/watcher-wasm.
 //
 // Usage: node tools/nodejs/fetch-fixtures.mjs [name...]   (needs the npm registry)
 
