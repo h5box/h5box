@@ -11,8 +11,10 @@ export * as place from './place.ts';
 export { drag } from './drag.ts';
 export { trackTasks } from './cards.ts';
 export { createPicker } from './picker.ts';
+export { createWinKeys } from '../winkeys.ts';
 import { BIN, COMPUTER, plainPath } from '../home.ts';
 import type { ScreenWindow } from '../screen.ts';
+import { SWITCH_STYLE } from '../winkeys.ts';
 import { CARDS_STYLE } from './cards.ts';
 import { restoreItems } from './engine.ts';
 import { dirOf, join } from './client.ts';
@@ -186,7 +188,7 @@ export const WINDOW_STYLE = `
 .fp-buttons .f-btn { min-width: 96px; }
 .fp-buttons .f-btn.primary { background: var(--f-accent); color: #0b1020; }
 .fp-buttons .f-btn[disabled] { opacity: 0.45; pointer-events: none; }
-${CARDS_STYLE}`;
+${CARDS_STYLE}${SWITCH_STYLE}`;
 
 /** The shell's own small pictures, stroked (16 × 16), as the frames' buttons are (shell.ts). */
 export const GLYPHS = {

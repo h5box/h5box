@@ -92,6 +92,8 @@ const EN: FileWords = {
 };
 
 const WINDOW_ZH = {
+  // The panel of Alt+PageDown (winkeys.ts).
+  switchWindows: '切换窗口',
   // Where a drag would put what it holds (drag.ts), and a folder chosen to download.
   moveTo: '移动到 {dir}',
   copyTo: '复制到 {dir}',
@@ -177,6 +179,7 @@ const WINDOW_ZH = {
 export type WindowWords = typeof WINDOW_ZH;
 
 const WINDOW_EN: WindowWords = {
+  switchWindows: 'Switch windows',
   moveTo: 'Move to {dir}',
   copyTo: 'Copy to {dir}',
   noFolderDownload: 'Folders cannot be downloaded: download the files in them.',
@@ -371,11 +374,11 @@ export function mountedText(w: OpWords, error: string | undefined, kind: string)
 
 // The task manager's (docs/desktop.md 任务管理器): its name, which the desktop's entries say, in desktop.js; the rest
 // (with a limit that took effect: by box.onLimit's kind, of the box's limits, which have no CPU time), in desktop.tasks.js.
-const TASK_ZH = { taskManager: '任务管理器' };
+const TASK_ZH = { taskManager: '任务管理器', showDesktop: '显示桌面' };
 
 export type TaskWords = typeof TASK_ZH;
 
-const TASK_EN: TaskWords = { taskManager: 'Task Manager' };
+const TASK_EN: TaskWords = { taskManager: 'Task Manager', showDesktop: 'Show desktop' };
 
 const TASK_WINDOW_ZH = {
   name: '名称',

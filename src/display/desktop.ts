@@ -190,6 +190,8 @@ const STYLE = `
 .taskbar button.launcher svg { width: 20px; height: 20px; fill: currentColor; stroke: none; }
 .taskbar .pending { display: flex; flex: 0 1 auto; min-width: 0; gap: 4px; height: 100%; }
 .taskbar .clock { flex: none; display: flex; flex-direction: column; align-items: end; justify-content: center; padding: 0 8px; font-size: 12px; line-height: 1.3; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.taskbar button.show { flex: none; width: 10px; min-width: 0; height: auto; align-self: stretch; margin: -3px -6px -3px 0; padding: 0; border-radius: 0; border-left: 1px solid rgb(255 255 255 / 22%); background: none; }
+.taskbar button.show:hover { background: rgb(255 255 255 / 14%); }
 .toast { order: 1; }
 `;
 
@@ -403,7 +405,11 @@ export function createDesktop(h: DesktopHost): Desktop {
   pending.className = 'pending';
   const clock = doc.createElement('time');
   clock.className = 'clock';
-  panel.append(pending, fs.tray, clock);
+  // At its end, a narrow button: show the desktop (winkeys.ts, with the file windows' script).
+  const show = button('show');
+  show.title = tasks.showDesktop;
+  show.setAttribute('aria-label', tasks.showDesktop);
+  panel.append(pending, fs.tray, clock, show);
   shell.decorate = (b, w) => {
     const app = w.info.app ? byId.get(w.info.app) : undefined;
     const title = w.info.title || w.info.appId || `window ${w.id}`;
@@ -584,7 +590,7 @@ export function createDesktop(h: DesktopHost): Desktop {
   // Another kind: its flag in drawn(), a line here, its entry (as openTasks()); the display's side in display.ts (kindOf).
   const kinds = {
     // A file window: a view with what a window has around it (files/window.ts, desktop.files.js).
-    files: ownKind('file windows', fs.windows, (m, w, box, whole): FileWindow => {
+    files: ownKind('file windows', load, (m, w, box, whole): FileWindow => {
       const id = w.id;
       return m.createFileWindow({ shell: fs, box, path: w.files!.path, window: w, whole, went: (path, title) => h.send({ type: 'files', window: id, path, title }), activate: () => claim(id) });
     }),
@@ -595,7 +601,7 @@ export function createDesktop(h: DesktopHost): Desktop {
     // A notepad (notepad.ts, desktop.notepad.js).
     notepad: ownKind('the notepad', loadNotepad, (m, w, box, whole) => m.createNotepad({ shell: fs, box, window: w, whole, send: h.send, call: h.call, windows: () => windows, activate: () => claim(w.id) })),
     // A file chooser (files/picker.ts, desktop.files.js).
-    picker: ownKind('the file chooser', fs.windows, (m, w, box, whole) => m.createPicker({ shell: fs, box, window: w, whole, send: h.send, activate: () => claim(w.id) })),
+    picker: ownKind('the file chooser', load, (m, w, box, whole) => m.createPicker({ shell: fs, box, window: w, whole, send: h.send, activate: () => claim(w.id) })),
   };
   /**
    * Where the keyboard is, as the desktop last told the display (a press on the desktop, in a window of its own, a Tab into
@@ -682,6 +688,13 @@ export function createDesktop(h: DesktopHost): Desktop {
   };
   h.root.addEventListener('pointerdown', onPress as EventListener, true);
 
+  // --- the keys for windows (winkeys.ts, in desktop.files.js): here a look at the modifiers; nothing until that script is here ---
+  let wk: import('./winkeys.ts').WinKeys | undefined;
+  const winKeys = (m: typeof import('./files/window.ts')) => (wk ??= m.createWinKeys({ root: h.root, lang, shell, call: h.call, windows: () => windows, focus: h.focus, desk: () => deskView.focus() }));
+  const onKey = (ev: KeyboardEvent): void => void ((ev.altKey || ev.metaKey) && mod && winKeys(mod).key(ev));
+  h.root.addEventListener('keydown', onKey as EventListener, true);
+  show.addEventListener('click', () => void load().then((m) => winKeys(m).showDesktop(), fs.fail));
+
   // --- the task manager (docs/desktop.md 任务管理器): one window at most, from the launcher, the taskbar's menu, a limit's notice ---
   /** Opens it (raises the one there): whether it did. Too many windows of the desktop's own: said so, in its words (as for a file window). */
   function openTasks(): Promise<boolean> {
@@ -754,6 +767,7 @@ export function createDesktop(h: DesktopHost): Desktop {
       }
       ownWindows();
       keyboard();
+      wk?.layout(list);
       // The applications whose web windows load (the page's flag on the windows it was given, cleared in place).
       const now = list.flatMap((w) => (w.loading && w.info.app ? [w.info.app] : [])).join('\n');
       if (now === loadingApps) return;
@@ -795,6 +809,8 @@ export function createDesktop(h: DesktopHost): Desktop {
       if (toastTimer !== null) clearTimeout(toastTimer);
       doc.removeEventListener('visibilitychange', showTime);
       h.root.removeEventListener('pointerdown', onPress as EventListener, true);
+      h.root.removeEventListener('keydown', onKey as EventListener, true);
+      wk?.remove();
       shell.decorate = null;
       panel.removeEventListener('contextmenu', onPanelMenu);
       for (const n of notices.values()) clearTimeout(n);
@@ -805,7 +821,7 @@ export function createDesktop(h: DesktopHost): Desktop {
       for (const w of wins.values()) w.remove();
       wins.clear();
       fs.remove();
-      for (const el of [desk, toast, launcher, pending, fs.tray, clock]) el.remove();
+      for (const el of [desk, toast, launcher, pending, fs.tray, clock, show]) el.remove();
     },
   };
 }
