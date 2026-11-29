@@ -661,6 +661,8 @@ interface Screen {
   ticking: boolean;
   /** The layout last sent, as JSON. */
   layout: string;
+  /** The seq of the last FromPage keyboard: each layout says it (ToPage layout heard). */
+  heard: number;
   /** Draws the painter has not said it is done with, by serial: their surface and buffer, what lets the client's memory go, the message. */
   drawing: Map<number, { surface: Surface; buffer: Buffer | null; done: () => void; message: ToPainter }>;
   /** The cursor the page shows over the windows, as last sent. */
@@ -2699,7 +2701,7 @@ export class Display implements ClientHost {
     const lang = init.lang === undefined ? undefined : posixLocale(init.lang);
     const { width, height, scale } = settings({ width: init.width, height: init.height, scale: init.scale });
     const shell = init.shell ? { title: metric(init.shell.title), border: metric(init.shell.border), panel: metric(init.shell.panel), left: metric(init.shell.left) } : null;
-    const screen: Screen = { page: init.page, painter: init.painter, visible: init.visible, ticking: false, layout: '', drawing: new Map(), cursor: 'default', copies: false, shell, clipboard: init.clipboard === true, lockWanted: false, fullscreenWanted: false, field: 'null', desktop: init.desktop === true, ...(lang !== undefined && { lang }) };
+    const screen: Screen = { page: init.page, painter: init.painter, visible: init.visible, ticking: false, layout: '', heard: 0, drawing: new Map(), cursor: 'default', copies: false, shell, clipboard: init.clipboard === true, lockWanted: false, fullscreenWanted: false, field: 'null', desktop: init.desktop === true, ...(lang !== undefined && { lang }) };
     if (screen.desktop) this.apps_().watch('page', true);
     this.screen = screen;
     this.arbiter.attach(agentTimes(init.agent));
@@ -2756,6 +2758,13 @@ export class Display implements ClientHost {
 
   private fromPage(screen: Screen, m: FromPage): void {
     try {
+      // Each word of where the keyboard is is answered by a layout (one that changes nothing too), saying it was had: first,
+      // so that the page never waits on one this task failed in (desktop.ts keyboard()).
+      if (m.type === 'keyboard') {
+        screen.heard = Number(m.seq) || 0;
+        screen.layout = '';
+        this.refresh();
+      }
       if (m.type === 'input' || m.type === 'press' || m.type === 'drag' || m.type === 'drop' || m.type === 'paste' || m.type === 'keyboard') this.fromUser(m.type === 'input' ? m.events : []);
       if (m.type === 'input') this.feed(m.events, true);
       else if (m.type === 'leave') {
@@ -2945,7 +2954,7 @@ export class Display implements ClientHost {
       const layout = JSON.stringify(windows);
       if (layout === screen.layout) return;
       screen.layout = layout;
-      screen.page.postMessage({ type: 'layout', windows });
+      screen.page.postMessage({ type: 'layout', windows, heard: screen.heard });
     });
   }
 

@@ -149,7 +149,8 @@ export interface ScreenField {
 }
 
 export type ToPage =
-  | { type: 'layout'; windows: ScreenWindow[] }
+  /** `heard`: the seq of the last FromPage keyboard the display had before it (0: none). */
+  | { type: 'layout'; windows: ScreenWindow[]; heard: number }
   /** A text input is enabled, or its field moved or changed (null: none is): the page has its textarea there, or none. */
   | { type: 'field'; field: ScreenField | null }
   /** The client with the keyboard set the selection, whose text this is (with the clipboard on): the page's to put on the system's clipboard, in a user's gesture. */
@@ -231,9 +232,10 @@ export type FromPage =
   /**
    * The user gave the keyboard to something of the desktop's own (a press in it, Tab into it): file window `window`,
    * which is raised as by a press on it; or the desktop itself (null): no window has it from now on. One message for
-   * both, on this one port: the display hears them in the order the user did them.
+   * both, on this one port: the display hears them in the order the user did them. `seq`: 1, 2, … in the order the page
+   * sent them; each layout after says the last it had (ToPage layout heard): the page knows which are older than its word.
    */
-  | { type: 'keyboard'; window: number | null }
+  | { type: 'keyboard'; window: number | null; seq?: number }
   /** File window `window` shows directory `path` now, titled `title` (the user went there): WindowInfo.path and title. */
   | { type: 'files'; window: number; path: string; title: string }
   /**

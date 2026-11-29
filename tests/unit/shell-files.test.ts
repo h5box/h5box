@@ -22,7 +22,7 @@ const engine = async (): Promise<typeof engineModule> => engineModule;
 const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
 const app = (id: string, over: Partial<AppInfo> = {}): AppInfo => ({ id, type: 'Application', name: id.replace('.desktop', ''), categories: [], mimeTypes: [], file: `/usr/share/applications/${id}`, ...over });
 const failure = (code: string, text = 'no'): Error => new Error(`${code}: ${text}`);
-/** The bound of desktop.js gzipped (-9), what it was once slimmed (27 266 with the engine and the cards moved out), the drag's own picture and its ends (27 928), and a little; the icons where the user put them (27 958, the drag itself moved out to desktop.files.js); after their review (27 994: 排序方式 moved out, the drag that waits for its script and the idle preload in). */
+/** The bound of desktop.js gzipped (-9), what it was once slimmed (27 266 with the engine and the cards moved out), the drag's own picture and its ends (27 928), and a little; the icons where the user put them (27 958, the drag itself moved out to desktop.files.js); after their review (27 994: 排序方式 moved out, the drag that waits for its script and the idle preload in); the keyboard's word in order, not by time (27 951: CLAIM_MS out, a press always said); the preload at most 2 s after the desktop is drawn (27 963). */
 const DESKTOP_GZ = 28_000;
 
 /**

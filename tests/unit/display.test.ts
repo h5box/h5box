@@ -4675,6 +4675,49 @@ describe('display: file windows (docs/desktop.md 文件窗口)', () => {
       await tick();
       assert.deepEqual(display.windowList().map((x) => [x.id, x.focused]), [[1, false], [id, true]]);
       assert.equal(display.operator().who, 'user');
+      // Each word is answered by a layout that says it had it (by its seq), one that moved nothing too: the page knows the
+      // layouts before it are older than its word (desktop.ts keyboard()), whatever the windows were.
+      const heard = () => p.toPage.filter((m): m is Extract<ToPage, { type: 'layout' }> => m.type === 'layout').at(-1)?.heard;
+      p.fromPage({ type: 'keyboard', window: id, seq: 7 });
+      await until(() => heard() === 7, 'a layout that had the word, though the file window had the keyboard already');
+      assert.deepEqual(layoutOf(p).map((x) => [x.id, x.info.focused]), [[1, false], [id, true]]);
+      display.update(1, { focused: true });
+      await until(() => layoutOf(p).find((x) => x.id === 1)?.info.focused === true, 'a layout of a move of the display own');
+      assert.equal(heard(), 7, 'it says the last word it had');
+    } finally {
+      p.close();
+      display.detach();
+    }
+  });
+
+  it("says in its layouts the last word of the page's of where the keyboard is that it had: of this page only, from 0 on each attach; a word sent before it is attached is had", async () => {
+    const { display } = await setup();
+    const heard = (p: ReturnType<typeof attachPage>) => p.toPage.filter((m): m is Extract<ToPage, { type: 'layout' }> => m.type === 'layout').at(-1)?.heard;
+    // A word on its way as the page attaches (the desktop's focus moved before the display had the port): had, answered.
+    const early = new MessageChannel();
+    const painter = new MessageChannel();
+    const toPage: ToPage[] = [];
+    early.port1.onmessage = (ev) => toPage.push(ev.data);
+    early.port1.postMessage({ type: 'keyboard', window: null, seq: 1 } satisfies FromPage);
+    display.attach({ page: early.port2, painter: painter.port2, width: 400, height: 300, scale: 1, visible: true, shell: SHELL, clipboard: false, desktop: true });
+    await until(() => toPage.some((m) => m.type === 'layout' && m.heard === 1), 'the word sent before the attach, had');
+    // The notepad's raise and the desktop's words are one count on one port: had in the order sent, the last one stands.
+    early.port1.postMessage({ type: 'keyboard', window: 99, seq: 2 } satisfies FromPage);
+    early.port1.postMessage({ type: 'keyboard', window: null, seq: 3 } satisfies FromPage);
+    await until(() => toPage.filter((m) => m.type === 'layout').at(-1)?.heard === 3, 'the last word');
+    assert.deepEqual(toPage.flatMap((m) => (m.type === 'layout' && m.heard ? [m.heard] : [])).filter((h, i, a) => i === 0 || h !== a[i - 1]), [1, 2, 3]);
+    early.port1.close();
+    painter.port1.close();
+    // Detached and attached again (the frame loaded anew, the page's screen made anew: its count from 1 again): the
+    // display's from 0, its first layout says so, the new page's first word is had (never one of the old page's).
+    display.detach();
+    const p = desktop(display);
+    try {
+      await until(() => p.toPage.some((m) => m.type === 'layout'), 'a layout');
+      assert.equal(heard(p), 0);
+      p.fromPage({ type: 'keyboard', window: null, seq: 1 });
+      await until(() => heard(p) === 1, 'the new page heard from its first word');
+      // A page's word after the display left it is had by no one: nor is that page's screen there any more to wait on it.
     } finally {
       p.close();
       display.detach();

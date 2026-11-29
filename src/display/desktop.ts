@@ -101,6 +101,8 @@ export interface DesktopHost {
   away(): boolean;
   /** A button is down on the screen (it holds the pointer). */
   pressing(): boolean;
+  /** The display's last layout is older than the page's last word of where the keyboard is (FromPage keyboard, its seq). */
+  behind(): boolean;
 }
 
 export interface Desktop {
@@ -142,8 +144,8 @@ const MENU_ICON = 24;
 const TASK_ICON = 20;
 /** How long a word of the desktop's stays (a launch that failed). */
 const TOAST_MS = 8000;
-/** How long the desktop's own word of where the keyboard is stands against the display's older one (its layouts on the way). */
-const CLAIM_MS = 1000;
+/** How long the file windows' script waits at most for the page to be idle before it is loaded ahead (docs/desktop.md 桌面图标的位置). */
+const PRELOAD_MS = 2000;
 /** The least time between two notices of the same limit (docs/desktop.md 任务管理器). */
 const LIMIT_NOTICE_MS = 60_000;
 /** The task manager's picture: a window with a line of what is used. */
@@ -363,7 +365,8 @@ export function createDesktop(h: DesktopHost): Desktop {
   );
   const drawDesk = (): void => {
     if (!spots) return;
-    if (!preload && listing?.state === 'ready') preload = idle(() => load().catch(() => {})) as number;
+    // At most PRELOAD_MS on: a page kept busy (three at once on four cores) may have no idle time for long.
+    if (!preload && listing?.state === 'ready') preload = idle(() => load().catch(() => {}), { timeout: PRELOAD_MS } as never) as number;
     const listed = listing?.state === 'ready' ? fs.items(listing) : [];
     // A file of ~/Desktop by another name, the same thing (renamed: here, in a file window, by a program): its cell goes with it.
     const now = new Map(listed.map((i) => [`${i.entry!.dev}:${i.entry!.ino}`, keyOf(i)]));
@@ -618,10 +621,10 @@ export function createDesktop(h: DesktopHost): Desktop {
     picker: ownKind('the file chooser', fs.windows, (m, w, box, whole) => m.createPicker({ shell: fs, box, window: w, whole, send: h.send, activate: () => claim(w.id) })),
   };
   /**
-   * Where the keyboard is, as the desktop told the display (a press on the desktop, on a file window, a Tab into one):
-   * until the display says the same (or CLAIM_MS pass), its layouts on the way say where it was, and move nothing here.
+   * Where the keyboard is, as the desktop last told the display (a press on the desktop, in a window of its own, a Tab into
+   * one): until a layout of the display's has heard it (h.behind()), its layouts say where it was before, and move nothing.
    */
-  let claimed: { id: number | null; until: number } | null = null;
+  let said: number | null = null;
   /**
    * The window the display's last layout had the keyboard in, and whether the display has moved the keyboard since this
    * page followed it (keyboard()): only then does the keyboard move here. A layout that says where the keyboard has
@@ -629,15 +632,19 @@ export function createDesktop(h: DesktopHost): Desktop {
    */
   let lastFocus: number | null = null;
   let moved = false;
-  const claim = (id: number | null): void => {
-    // Against the word on its way, if there is one: the layout is older than that.
-    const sent = claimed && performance.now() < claimed.until ? claimed.id : undefined;
-    if ((sent !== undefined ? sent : (windows.find((w) => w.info.focused)?.id ?? null)) === id) return;
-    claimed = { id, until: performance.now() + CLAIM_MS };
+  /**
+   * The user gave the keyboard to window `id` of the desktop's own, or to the desktop (null). A press is always told: the
+   * display may have moved the keyboard since its last layout here. The focus coming in (Tab) is not where the display
+   * has it already, as far as this page has heard (its last word, until a layout has heard that).
+   */
+  const claim = (id: number | null, focus?: boolean): void => {
+    if (focus && (h.behind() ? said : (windows.find((w) => w.info.focused)?.id ?? null)) === id) return;
+    said = id;
     h.send({ type: 'keyboard', window: id });
   };
   // The keyboard comes into the desktop's view (a press, Tab): no window has it from then on.
-  desk.addEventListener('focusin', () => claim(null));
+  desk.addEventListener('pointerdown', () => claim(null), true);
+  desk.addEventListener('focusin', () => claim(null, true));
   const ownWindows = (): void => {
     const whole = Number.isInteger(h.scale());
     const seen = new Set<number>();
@@ -651,7 +658,7 @@ export function createDesktop(h: DesktopHost): Desktop {
         fw = make(w, box, whole) ?? undefined;
         if (!fw) continue;
         const id = w.id;
-        fw.el.addEventListener('focusin', () => claim(id));
+        fw.el.addEventListener('focusin', () => claim(id, true));
         wins.set(id, fw);
       }
       if (fw.el.parentNode !== box) box.append(fw.el);
@@ -670,11 +677,7 @@ export function createDesktop(h: DesktopHost): Desktop {
    */
   const keyboard = (): void => {
     const focused = windows.find((w) => w.info.focused);
-    if (claimed) {
-      if ((focused?.id ?? null) !== claimed.id && performance.now() < claimed.until) return;
-      claimed = null;
-    }
-    if (!moved || h.pressing()) return;
+    if (!moved || h.pressing() || h.behind()) return;
     const fw = drawn(focused) ? wins.get(focused!.id) : undefined;
     if (drawn(focused) && !fw && !h.away()) return;
     moved = false;
