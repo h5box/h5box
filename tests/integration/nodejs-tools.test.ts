@@ -200,6 +200,53 @@ describe('Node.js runtime primitives for dev tools', { skip: baseMissing }, () =
       const compiled = vm.compileFunction('return new Function("return this")() === globalThis;', [], { parsingContext: ctx });
       assert.equal(compiled(), true);
 
+      // Deleting a language global and reassigning bare must stay inside the context and never touch outer realm globals.
+      const origMath = globalThis.Math;
+      const origSet = globalThis.Set;
+      const origJSON = globalThis.JSON;
+      const delCtx = vm.createContext({});
+      const delRes = vm.runInContext(\`
+        const delMath = delete this.Math;
+        const mathInBefore = 'Math' in this;
+        const mathPropBefore = this.Math;
+        const mathTypeBefore = typeof Math;
+        Math = 5;
+        delete this.Set;
+        const setTypeBefore = typeof Set;
+        Set = 6;
+        delete JSON;
+        const jsonTypeBefore = typeof JSON;
+        JSON = 7;
+        ({
+          delMath,
+          mathInBefore,
+          mathPropBefore,
+          mathTypeBefore,
+          mathAfter: Math,
+          mathPropAfter: this.Math,
+          mathInAfter: 'Math' in this,
+          setTypeBefore,
+          setAfter: Set,
+          jsonTypeBefore,
+          jsonAfter: JSON,
+        });
+      \`, delCtx);
+      assert.equal(globalThis.Math, origMath);
+      assert.equal(globalThis.Set, origSet);
+      assert.equal(globalThis.JSON, origJSON);
+      assert.equal(Math.min(3, 1), 1);
+      assert.equal(delRes.delMath, true);
+      assert.equal(delRes.mathInBefore, false);
+      assert.equal(delRes.mathPropBefore, undefined);
+      assert.equal(delRes.mathTypeBefore, 'undefined');
+      assert.equal(delRes.mathAfter, 5);
+      assert.equal(delRes.mathPropAfter, 5);
+      assert.equal(delRes.mathInAfter, true);
+      assert.equal(delRes.setTypeBefore, 'undefined');
+      assert.equal(delRes.setAfter, 6);
+      assert.equal(delRes.jsonTypeBefore, 'undefined');
+      assert.equal(delRes.jsonAfter, 7);
+
       console.log('vm-globals-ok');
 EOF`);
     assert.equal(r.code, 0, r.out);
