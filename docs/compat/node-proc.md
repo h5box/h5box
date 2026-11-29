@@ -165,6 +165,13 @@
 7. **Worker 选项校验报错文字**（`2ae05e2`）：对齐 Node 的 `Initiated Worker with invalid execArgv flags: --expose-gc` 及 `NODE_OPTIONS` 报错格式，并将 `--redirect-warnings` 移出进程级禁用表使其缺参时报 `requires an argument`。
 8. **`wrapReceivedFd` 失败不泄漏句柄**（`462f992`）：`handle.open(fd) < 0` 时调用 `handle.close()` 从 `loop.handleWraps` 摘除再关 fd。
 
+复核后补修 4 处（均在 `compat/node-proc` 各自单独提交）：
+
+1. **不 `await terminate()` 紧接着写 `SHARE_ENV` 防死锁**（`23e32fb`）：`Worker.stopThread()` 在 `K.thread_kill` 返回后同步调 `WakeTable.markDead(slot)`，且 `createEnv` 的 `makeAlive` 补查 `K.tkill(tid, 0)`；补主线程与 Worker 父线程两类不 `await` 回归测试（最小复现由超时降至 ~1.6 ms）。
+2. **`SHARE_ENV` 保持 `process.env` 代理同一性**（`f212ce3`）：始终共用同一个 `NativeProxy(store, handler)`，启用共享时仅向 `handler` 原地追加读/删陷阱；未共享时 100 万次 `process.env.NODE_ENV` 读耗时不变（57.8 ms → 57.3 ms），旧引用写删与 Worker 保持同步。
+3. **隐藏 `DOMException` 与 ESM 入口 `globalThis` 私有符号**（`3a006b2`）：`NativeProxy` 包装 `DOMException`/`QuotaExceededError` 构造器将 `transfer_mode_private_symbol` 迁入内部 `WeakMap`；`ModuleWrap.evaluate`/`evaluateSync` 在用户代码运行前清掉 `globalThis` 上的 `entry_point_module_private_symbol`。
+4. **修正 `wrapReceivedFd` 回归测试断言**（`557abd3`）：将断言改为 `TCPSocketWrap` 及活跃句柄基线计数，并在 `462f992^`（`2ae05e2`）上实测确认失败。
+
 盒内微基准（同机 Node 宿主 5 次中位数，Worker 往返 3 次中位数）：
 
 | 项目 | 评审前 | 评审修订后 | 变化 |
@@ -182,8 +189,10 @@
 ## 已知差异
 
 - **`process.ts` 清除继承 stdio 的 `O_NONBLOCK`**：对 `'wrap'` 传入的父进程已打开句柄清 `O_NONBLOCK` 会修改同一个内核打开文件描述（open file description），因而会连带影响父进程同一句柄的阻塞标志；这与 libuv 在 POSIX 下的已知行为一致。
-- **`SHARE_ENV` 容量上限与跨浏览器说明**：双缓冲单槽上限为 4 MiB（总 `maxByteLength` 8 MiB + 32 B），超限时先回滚本地表再抛 `RangeError` 以保持本地与共享一致；Node 宿主下已通过 4 线程并发写、超 32 KiB 扩容及紧循环写期间 5 轮 `terminate()` 压力测试。本容器无 Playwright 浏览器环境，未直接跑浏览器实测；`SharedEnv` 使用的可增长 `SharedArrayBuffer` 与长度追踪 `Uint8Array` 视图同 `src/nodejs/bindings/messaging.ts` 的 `Ring` 一致，需由主会话在浏览器回归中一并核验。
+- **`SHARE_ENV` 容量上限、终止窗口与跨浏览器读开销**：双缓冲单槽上限为 4 MiB（总 `maxByteLength` 8 MiB + 32 B），超限时先回滚本地表再抛 `RangeError` 以保持本地与共享一致；可增长 `SharedArrayBuffer` 已在 Chromium 与 Firefox（页面与 frame 两种模式）实测通过。被杀的线程在浏览器或 Node 宿主里真正停下之前，内核就已报告它结束：该极短窗口内其他线程可能收回写锁，而尚未停下的被杀线程仍可能在写共享缓冲（仅代码审查可见窗口，未复现）。启用 `SHARE_ENV` 之后读 `process.env`：Chromium 里百万次约 700 ms（Node 宿主约 58 ms、Firefox 约 97 ms）。
 - **`process.memoryUsage().rss`**：为守住盒内外边界，Node/浏览器/frame 三种宿主均不上报宿主进程 RSS，统一返回当前隔离堆的 `heap.total`（无 `performance.memory` 的引擎上为 `0`）。
+- **私有符号包装导出的函数形态**：`markAsUntransferable`、`isMarkedAsUntransferable`、`markTransferMode`、`markAsUncloneable` 等包装函数为压缩后的箭头函数，`Function.prototype.toString()` 形态不同于真 Node 的 `function markAsUntransferable(obj) {…}` 且不可 `new`。
+- **未决顶层 `for await` 的告警列号**：`for await` 所在行告警的 `^` 位于第 0 列，真 Node 位于第 17 列。
 
 ## C 侧问题
 
