@@ -268,17 +268,21 @@ if (process.argv[2] === 'child') {
     failCount++;
     return -22;
   };
+  let beforeHandles = 0;
   process.on('message', (msg) => {
     if (msg !== 'check') return;
     assert.ok(failCount >= 1, 'expected wrapReceivedFd open() failure');
     setImmediate(() => {
       const resources = process.getActiveResourcesInfo();
-      assert.strictEqual(resources.includes('TCPWrap'), false, 'leaked TCPWrap: ' + JSON.stringify(resources));
+      assert.strictEqual(resources.includes('TCPSocketWrap'), false, 'leaked TCPSocketWrap: ' + JSON.stringify(resources));
+      assert.strictEqual(resources.some((r) => r.includes('TCP')), false, 'leaked TCP resource: ' + JSON.stringify(resources));
+      assert.strictEqual(process._getActiveHandles().length, beforeHandles, 'leaked active handle');
       process.send('clean');
       process.disconnect();
     });
   });
   process.send('ready');
+  beforeHandles = process._getActiveHandles().length;
 } else {
   const child = fork(__filename, ['child'], { execArgv: ['--expose-internals'] });
   const srv = net.createServer();
