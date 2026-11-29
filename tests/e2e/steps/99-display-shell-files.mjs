@@ -1980,9 +1980,12 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
       await p.evaluate(() => window.box.exec('true'));
       assert.equal(free(await state(p, frame)), before, 'not read again while minimized');
       // Back in sight: read at once (its last read was long ago), not when the next 5 s of a timer kept all along come due.
+      // The clock moves once the window is shown again: the timer of that read is set as the layout comes, and before it
+      // the stopped clock would move for nothing.
       await call(p, 'update', pc, { state: 'normal' });
+      await shows(p, frame, 'in sight again', (x) => x.windows[0].shown);
       await clock.runFor(100);
-      s = await shows(p, frame, 'read again once in sight', (x) => x.windows[0].shown && free(x) !== before);
+      s = await shows(p, frame, 'read again once in sight', (x) => free(x) !== before);
       await p.evaluate(() => window.box.exec('rm /root/fill'));
       const after = free(s);
       await clock.runFor(3500);
