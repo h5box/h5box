@@ -1,0 +1,22 @@
+[package]
+name = "portal-demo"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# The client side of the file chooser portal as the two programs use it: rfd 0.17.2 (through libdbus, which it
+# loads with dlopen) for Open and Folder, zbus 5.19.0 for WordCraft's probe and its own Save (craft-dialogs).
+[dependencies]
+rfd = { version = "=0.17.2", default-features = false, features = ["xdg-portal"] }
+zbus = { version = "=5.19.0", default-features = false, features = ["async-io", "blocking-api"], optional = true }
+futures-lite = { version = "2", optional = true }
+async-io = { version = "2", optional = true }
+
+[features]
+default = ["craft"]
+# WordCraft's sequence over zbus (probe, Save with its owner watch and Close).
+craft = ["dep:zbus", "dep:futures-lite", "dep:async-io"]
+
+[profile.release]
+opt-level = "s"
+panic = "abort"
