@@ -296,7 +296,7 @@ interface LaunchOptions { files?: string[]; uris?: string[]; env?: Record<string
 interface DesktopOptions {          // 经 postMessage 进 frame：只能是数据
   lang?: string;                    // 程序名、外壳文字与经 launch() 起的程序默认 LANG 的语言，默认 navigator.language
   apps?: string[];                  // 启动器列哪些程序（id）、什么次序；默认全部不是 noDisplay 的，按名字
-  strings?: Partial<DesktopStrings>;// desktop、launcher、taskbar、empty、starting（{name}）、failed（{name}、{status}）、unfetched、cannotOpen（{name}）、
+  strings?: Partial<DesktopStrings>;// desktop、launcher、taskbar、empty、starting（{name}）、failed（{name}、{status}）、unfetched（{name}）、cannotOpen（{name}）、
                                     // minimize、maximize、restore、close、
                                     // storageMemory、storageVolume、storageOpfs、storageLocal、storageFiles（此电脑与属性里各种存储的说法）
   style?: Record<string, string>;   // 下表的自定义属性，设在屏幕上；键不是 --h5box-… 是 EINVAL
@@ -1576,6 +1576,7 @@ WebKit 26.6 的记录轮（工作站，八个步骤文件同时跑）：`attach(
   全屏时任务栏不画、另一个到前面或退出全屏就回来（页面与 frame）；空闲回调永远不来时，按假时钟第 2 000 ms 才取 `desktop.files.js`。
   这几步对着改前的代码都败过（预载那步是把时限去掉）。Chromium 连跑 3 遍、Firefox 1 遍（frame 的几步跳过）。
   体积（测试自己打的包，gzip -9）：`desktop.js` 27 138 → 27 378，`display.js` 46 937 → 47 093（`apps.ts` 在里面）。
+  并上文件窗口、键盘与焦点几处与评审后的修正之后（候选 1115d3c，照测试的打法量，esbuild 压缩后 `gzip -9`）：`desktop.js` 27 441（上限 28 000）、`display.js` 47 135（上限 47 100 → 47 300）、`desktop.files.js` 32 508、`desktop.notepad.js` 6 868、`h5box.js` 37 137。
 - 没测的：任务栏的时钟在页面不可见时不走表；Firefox 里 frame 模式的
   桌面 DOM 与键盘（Playwright 够不着，只看了像素与接口）；`build-foot.sh` 只跑过新加的三行复制，没有整个重编 foot（程序包里的 foot.wasm 是原来的）；
   “关着时逐像素相同”是一次性的比对，不在回归里。
