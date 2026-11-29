@@ -384,9 +384,10 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
   const contextEnv = (context: AnyObject): ContextEnv => {
     let env = contextEnvs.get(context);
     if (!env) {
-      const hidden = new Set<string>();
       const deleted = new Set<string>();
-      // Bit 1: hoist `hidden` non-empty; bit 2: one-shot hide `eval` for evalInScope; bit 4: hide `eval`/`arguments` in compileInScope.
+      let hoistUnscopables: AnyObject | null = null;
+      let hoistStack: AnyObject[] | null = null;
+      // Bit 1: hoist unscopables active; bit 2: one-shot hide `eval` for evalInScope; bit 4: hide `eval`/`arguments` in compileInScope.
       let scopeGuard = 0;
       let contextFn: AnyObject | null = null;
       let contextEvalFn: ((code: unknown) => unknown) | null = null;
@@ -428,7 +429,6 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
         set: setTrap,
         deleteProperty: deleteTrap,
         has: (t, k) => {
-          if ((scopeGuard & 1) !== 0 && hidden.has(k as string)) return false;
           if (REALM_LANGUAGE_GLOBALS.has(k as string) && (deleted.size === 0 || !deleted.has(k as string))) return true;
           return k in t;
         },
@@ -468,10 +468,13 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
       });
       scope = new NativeProxy(context, {
         get: (t, k) => {
-          if ((scopeGuard & 6) !== 0 && k === Symbol.unscopables) {
+          if (scopeGuard !== 0 && k === Symbol.unscopables) {
             if ((scopeGuard & 4) !== 0) return COMPILE_UNSCOPABLES;
-            scopeGuard &= ~2;
-            return EVAL_UNSCOPABLES;
+            if ((scopeGuard & 2) !== 0) {
+              scopeGuard &= ~2;
+              return EVAL_UNSCOPABLES;
+            }
+            return hoistUnscopables;
           }
           if (directEvalState.active && k === 'eval') {
             directEvalState.active = false;
@@ -486,7 +489,6 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
         set: setTrap,
         deleteProperty: deleteTrap,
         has: (t, k) => {
-          if ((scopeGuard & 1) !== 0 && hidden.has(k as string)) return false;
           if (REALM_LANGUAGE_GLOBALS.has(k as string)) return true;
           return k in t;
         },
@@ -496,10 +498,15 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
         scope,
         setHoist(names: string[], on: boolean) {
           if (on) {
-            for (let i = 0; i < names.length; i++) hidden.add(names[i]);
-            if (hidden.size > 0) scopeGuard |= 1;
+            if (hoistUnscopables !== null) (hoistStack ??= []).push(hoistUnscopables);
+            const u: AnyObject = Object.create(null);
+            for (let i = 0; i < names.length; i++) u[names[i]] = true;
+            hoistUnscopables = u;
+            scopeGuard |= 1;
+          } else if (hoistStack && hoistStack.length > 0) {
+            hoistUnscopables = hoistStack.pop()!;
           } else {
-            hidden.clear();
+            hoistUnscopables = null;
             scopeGuard &= ~1;
           }
         },

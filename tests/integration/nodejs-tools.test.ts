@@ -547,6 +547,39 @@ EOF`);
     assert.match(r.out, /compile-function-shield-ok/);
   });
 
+  it('hoists function declarations over existing non-configurable var bindings across scripts', async () => {
+    const r = await sh(`node - <<'EOF'
+      const assert = require('node:assert/strict');
+      const vm = require('node:vm');
+
+      const origMath = globalThis.Math;
+      const ctx = vm.createContext({});
+      vm.runInContext('var f1 = 1;', ctx);
+      assert.equal(ctx.f1, 1);
+      assert.equal(Object.getOwnPropertyDescriptor(ctx, 'f1').configurable, false);
+      vm.runInContext('function f1() { return 2; }', ctx);
+      assert.equal(typeof ctx.f1, 'function');
+      assert.equal(ctx.f1(), 2);
+      assert.equal(vm.runInContext('f1()', ctx), 2);
+
+      // Same for a language global declared with var first and then redefined as a function.
+      vm.runInContext('var Math = 1;', ctx);
+      vm.runInContext('function Math() { return 3; }', ctx);
+      assert.equal(ctx.Math(), 3);
+      assert.equal(globalThis.Math, origMath, 'outer Math must not be corrupted');
+
+      // Manual non-configurable writable property overridden by a function declaration.
+      const ctx2 = vm.createContext({});
+      Object.defineProperty(ctx2, 'f2', { value: 10, writable: true, enumerable: true, configurable: false });
+      vm.runInContext('function f2() { return 20; }', ctx2);
+      assert.equal(ctx2.f2(), 20);
+
+      console.log('hoist-over-var-ok');
+EOF`);
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /hoist-over-var-ok/);
+  });
+
   it('shares one inotify descriptor across >1024 fs.watch handles and preserves per-watcher AsyncLocalStorage frames', async () => {
     const r = await sh(`node - <<'EOF'
       const assert = require('node:assert/strict');
