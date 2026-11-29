@@ -77,6 +77,8 @@ function look() {
     current: b.getAttribute('aria-current') === 'true',
     // Where it is taken hold of to be dragged: its name.
     grip: middle(b.querySelector('span')),
+    rect: (({ left, top, width, height }) => [left, top, width, height])(b.getBoundingClientRect()),
+    nameRight: b.querySelector('span')?.getBoundingClientRect().right ?? null,
     icon: (b.querySelector('img')?.src ?? '').split('').reduce((h, c) => (h * 31 + c.charCodeAt(0)) | 0, 7),
     ...middle(b),
   });
@@ -142,7 +144,18 @@ function look() {
       };
     })(),
     menu: [...root.querySelectorAll('.f-menu:not(.start)')].map((m) => [...m.querySelectorAll('button')].map((b) => ({ text: b.querySelector('span').textContent, hint: b.querySelector('small')?.textContent ?? null, disabled: b.disabled, checked: b.classList.contains('checked'), ...middle(b) }))),
-    ghost: root.querySelector('.f-ghost')?.textContent ?? null,
+    // What is said beside a drag: how many, and where it goes.
+    ghost: ((g) => g && [...g.querySelectorAll(':scope > b, :scope > span')].map((e) => e.textContent).join(''))(root.querySelector('.f-ghost')),
+    // What is dragged, as it is drawn: its rect, how see-through, its name, the rect of its count.
+    drag: ((g) => {
+      const c = g?.firstElementChild;
+      if (!c) return null;
+      const b = g.querySelector(':scope > b');
+      const box = (e) => (({ left, top, right, bottom }) => [left, top, right, bottom])(e.getBoundingClientRect());
+      // Nothing of it for a screen reader or the keyboard: hidden, inert, and the item's role, tab stop and title not copied.
+      const kept = [c, ...c.querySelectorAll('*')].flatMap((e) => ['role', 'tabindex', 'title'].filter((a) => e.hasAttribute(a)));
+      return { rect: box(c), opacity: Number(getComputedStyle(c).opacity), name: c.querySelector('span')?.textContent ?? null, count: b?.textContent ? { text: b.textContent, rect: box(b) } : null, hidden: g.getAttribute('aria-hidden'), inert: g.inert, kept };
+    })(root.querySelector('.f-ghost')),
     tasks: [...root.querySelectorAll('.f-task:not(.toast)')].map((t) => ({ text: t.textContent, hidden: t.hidden, failed: t.classList.contains('failed'), close: middle(t.querySelector('.x')) })),
     toast: root.querySelector('.toast:not([hidden])')?.textContent ?? null,
     // Whether a word of the toast or of a card is cut short where it shows (an ellipsis, or text beyond its box).
@@ -1177,6 +1190,98 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     assert.deepEqual((await state(p, frame)).violations, [], "nothing the document's policy stopped");
   };
 
+  /**
+   * What is dragged goes under the pointer, held where it was pressed (as the file managers of Windows and macOS do): the
+   * item as it is drawn, see-through, its size; a row of details by its picture and name only; several, by the one under
+   * the pointer with their count at its top right. SHOTS=<dir>: each such drag drawn there, as a picture.
+   */
+  const ghosts = async (p, frame, label) => {
+    await start(p, frame);
+    if (!reachable(p, frame)) return skip(`file windows (${label}): what is dragged`, UNREACHABLE);
+    const fid = await call(p, 'openFiles', '/root/docs');
+    await call(p, 'update', fid, { x: 420, y: 60, width: 660, height: 520 });
+    const icon = (x, name) => x.desk.find((i) => i.name === name);
+    let s = await shows(p, frame, 'the desktop and a window on docs', (x) => icon(x, 'note.txt') && x.windows[0]?.rect[0] === 420 && row(x, 'a.txt'));
+    /** Presses `item` at (dx, dy) of its top left, drags it on by (mx, my): what is dragged must be held at that point. */
+    const held = async (item, dx, dy, mx, my, shot) => {
+      const [x0, y0] = [item.rect[0] + dx, item.rect[1] + dy];
+      await p.mouse.move(x0, y0);
+      await p.mouse.down();
+      await p.mouse.move(x0 + 10, y0 + 8, { steps: 2 });
+      await p.mouse.move(x0 + mx, y0 + my, { steps: 4 });
+      const d = (await shows(p, frame, `${item.name} dragged`, (x) => x.drag)).drag;
+      const off = [d.rect[0] - (x0 + mx), d.rect[1] - (y0 + my)];
+      assert.ok(Math.abs(off[0] + dx) <= 1 && Math.abs(off[1] + dy) <= 1, `${item.name}: held at (${dx}, ${dy}) of it, as pressed; it is at ${off.map((v) => -v)}`);
+      assert.deepEqual([d.hidden, d.inert, d.kept], ['true', true, []], `${item.name}: what is dragged is nothing to a screen reader or the keyboard`);
+      // Its count and what is said below it as well (the frame is at the page's top left).
+      if (process.env.SHOTS) await p.screenshot({ path: path.join(process.env.SHOTS, `ghost-${label}-${shot}.png`), clip: { x: d.rect[0] - 16, y: d.rect[1] - 16, width: Math.max(d.rect[2] - d.rect[0], 220) + 32, height: d.rect[3] - d.rect[1] + 60 } });
+      // Let go where it was: nothing to do.
+      await p.mouse.move(x0, y0, { steps: 4 });
+      await p.mouse.up();
+      await shows(p, frame, 'let go', (x) => x.drag === null);
+      return d;
+    };
+
+    // An icon of the desktop: its size, its name, see-through.
+    let d = await held(icon(s, 'note.txt'), 20, 14, 220, 160, 'desktop');
+    const n = icon(s, 'note.txt');
+    assert.ok(Math.abs(d.rect[2] - d.rect[0] - n.rect[2]) <= 1 && Math.abs(d.rect[3] - d.rect[1] - n.rect[3]) <= 1, `the size of the icon: ${d.rect}, ${n.rect}`);
+    assert.equal(d.name, 'note.txt');
+    assert.ok(d.opacity >= 0.5 && d.opacity < 1, `see-through: ${d.opacity}`);
+    assert.equal(d.count, null, 'one: no count');
+
+    // A row of details, by its name: its picture and name only, the pointer on it or just beyond.
+    const a = row(s, 'a.txt');
+    d = await held(a, a.grip.x - a.rect[0] + 6, 9, -260, 180, 'details');
+    assert.equal(d.name, 'a.txt');
+    assert.ok(d.rect[2] - d.rect[0] < a.rect[2] / 2 && Math.abs(d.rect[2] - d.rect[0] - (a.nameRight - a.rect[0])) <= 24, `the picture and the name of the row: ${d.rect}, ${a.rect}`);
+
+    // Two chosen: the one under the pointer, their count at its top right.
+    await click(p, a);
+    await clickWith(p, 'Control', row(s, 'c.md'));
+    s = await shows(p, frame, 'two chosen', (x) => x.windows[0].rows.filter((r) => r.selected).length === 2);
+    const c = row(s, 'c.md');
+    d = await held(c, 14, 12, -300, 120, 'two');
+    assert.equal(d.name, 'c.md', 'the one under the pointer');
+    assert.equal(d.count?.text, '2');
+    const [r, k] = [d.rect, d.count.rect];
+    assert.ok(k[0] > r[0] + (r[2] - r[0]) / 2 && Math.abs(k[2] - r[2]) <= 12 && Math.abs(k[1] - r[1]) <= 12, `the count at the top right: ${k}, ${r}`);
+
+    // As icons: the same.
+    await click(p, cmd(s, 'Icons'));
+    s = await shows(p, frame, 'as icons', (x) => x.windows[0].layout === 'icons' && x.windows[0].rows[0].y === x.windows[0].rows[1].y);
+    const b = row(s, 'b.txt');
+    d = await held(b, 30, 50, -320, 60, 'icons');
+    assert.ok(Math.abs(d.rect[2] - d.rect[0] - b.rect[2]) <= 1 && Math.abs(d.rect[3] - d.rect[1] - b.rect[3]) <= 1, `the size of the icon: ${d.rect}, ${b.rect}`);
+    assert.equal(d.name, 'b.txt');
+    assert.deepEqual([await dirNames(p, '/root/docs'), await dirNames(p, '/root/Desktop')], [['a.txt', 'b.txt', 'c.md', 'sub'], ['folder', 'note.txt', 'term.desktop']], 'each let go where it was: nothing moved');
+
+    // The pointer's capture lost on the way (taken by the page), and the window dragged from closed on the way: the drag ends there.
+    const screen = screenOf(p, frame);
+    await screen.evaluate(() => {
+      const root = (document.querySelector('#screen > div') ?? document.body.lastElementChild).shadowRoot;
+      root.addEventListener('gotpointercapture', (e) => (window.captured = { el: e.composedPath()[0], id: e.pointerId }), true);
+    });
+    const away = async (item, what, how) => {
+      await p.mouse.move(item.x, item.y);
+      await p.mouse.down();
+      await p.mouse.move(item.x + 40, item.y + 30, { steps: 4 });
+      await shows(p, frame, `${item.name} dragged`, (x) => x.drag);
+      await how();
+      // The browser tells of a capture lost as the pointer next moves.
+      await p.mouse.move(item.x + 60, item.y + 40, { steps: 2 });
+      await shows(p, frame, `${what}: nothing dragged any more`, (x) => x.drag === null && x.ghost === null);
+      // Let go over the desktop: nothing moved.
+      await p.mouse.move(200, 400, { steps: 2 });
+      await p.mouse.up();
+    };
+    s = await state(p, frame);
+    await away(row(s, 'a.txt'), 'the capture lost', () => screen.evaluate(() => window.captured.el.releasePointerCapture(window.captured.id)));
+    await away(row(s, 'b.txt'), 'its window closed', () => call(p, 'close', fid));
+    assert.deepEqual([await dirNames(p, '/root/docs'), await dirNames(p, '/root/Desktop')], [['a.txt', 'b.txt', 'c.md', 'sub'], ['folder', 'note.txt', 'term.desktop']], 'nothing moved');
+    assert.deepEqual((await state(p, frame)).violations, [], "nothing the document's policy stopped");
+  };
+
   /** More than there is room for: the desktop's last tile; a directory of ten thousand, of which only what is in sight is in the page. */
   /**
    * The file windows' script, which the operations' engine comes with (desktop.files.js): one that failed is asked for
@@ -1784,6 +1889,10 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
       await step(`file windows (${label}): the desktop and a file window are one (items, keys, one clipboard, drags between them, both live), the taskbar's file explorer`, async () => {
         const p = await open(true);
         await unity(p, frame, label);
+      });
+      await step(`file windows (${label}): what is dragged goes under the pointer, held where it was pressed (icons, details, several)`, async () => {
+        const p = await open();
+        await ghosts(p, frame, label);
       });
       await step(`file windows (${label}): the Recycle Bin (Delete unasked into it, Ctrl+Z, its icon and window, restore, cut out, empty; elsewhere asked)`, async () => {
         const p = await open();

@@ -67,6 +67,14 @@ export interface FileShellHost {
   storage: Partial<Record<Storage, string>>;
 }
 
+/** The item's element a drag is of, pressed at (x, y) of the page: drawn under the pointer, so far across (`width`: all of it). */
+export interface Held {
+  el: HTMLElement;
+  x: number;
+  y: number;
+  width?: number;
+}
+
 /** What a place's file system is stored on (PlaceSpace.storage). */
 export type Storage = NonNullable<PlaceSpace['storage']>;
 
@@ -138,8 +146,10 @@ export interface FileShell {
   presses(): number;
   /** What a failure's code means here, in the desktop's words; '' where it has none. */
   why(code: string | undefined): string;
-  /** Drags `items` (files of the box) from the view whose element `from` holds the pointer, until it is let go. */
-  drag(ev: PointerEvent, from: HTMLElement, items: Item[]): void;
+  /** Drags `items` (files of the box) from the view whose element `from` holds the pointer, until it is let go; `held` goes under the pointer. */
+  drag(ev: PointerEvent, from: HTMLElement, items: Item[], held: Held): void;
+  /** The view whose element is `from` goes: a drag from it under way ends. */
+  undrag(from: HTMLElement): void;
   /** Where a drag from the system would go if dropped at `ev`: the element that takes it (its dataset.drop is the directory), or null. */
   dropZone(ev: Event): HTMLElement | null;
   /** Shows `zone` as where a drop goes (null: nowhere). */
@@ -204,11 +214,10 @@ export const FILES_STYLE = `
 .f-menu button.checked::before { content: ''; position: absolute; left: 10px; top: 9px; width: 9px; height: 5px; border: solid currentColor; border-width: 0 0 1.6px 1.6px; transform: rotate(-45deg); }
 .f-menu button.sub::after { content: ''; width: 6px; height: 6px; border: solid var(--f-dim); border-width: 1.5px 1.5px 0 0; transform: rotate(45deg); }
 .f-menu hr { all: unset; display: block; flex: none; height: 1px; margin: 4px 0; background: var(--f-line); }
-.f-ghost { position: absolute; left: 0; top: 0; display: flex; align-items: center; gap: 8px; pointer-events: none; z-index: 2; }
-.f-ghost img { width: 40px; height: 40px; filter: drop-shadow(0 2px 5px rgb(0 0 0 / 50%)); opacity: 0.9; }
-.f-ghost b { min-width: 18px; height: 18px; box-sizing: border-box; padding: 0 5px; margin-inline-start: -20px; align-self: start; border-radius: 9px; background: var(--f-accent); color: #0b1220; font: 600 11px/18px var(--f-font); text-align: center; }
-.f-ghost span { padding: 4px 9px; border-radius: 5px; background: #2b2d33; border: 1px solid rgb(255 255 255 / 12%); box-shadow: 0 4px 14px rgb(0 0 0 / 40%); white-space: nowrap; }
-.f-ghost span:empty, .f-ghost b:empty { display: none; }
+.f-ghost { position: absolute; left: 0; top: 0; pointer-events: none; z-index: 2; }
+.f-ghost > b { position: absolute; top: -7px; right: -7px; min-width: 18px; height: 18px; box-sizing: border-box; padding: 0 5px; border-radius: 9px; background: var(--f-accent); color: #0b1220; font: 600 11px/18px var(--f-font); text-align: center; }
+.f-ghost > span { position: absolute; top: calc(100% + 6px); padding: 4px 9px; border-radius: 5px; background: #2b2d33; border: 1px solid rgb(255 255 255 / 12%); box-shadow: 0 4px 14px rgb(0 0 0 / 40%); white-space: nowrap; }
+.f-ghost > :empty { display: none; }
 .f-shade { position: absolute; inset: 0; display: grid; place-items: center; background: rgb(0 0 0 / 35%); }
 .f-dialog { width: min(400px, calc(100% - 32px)); box-sizing: border-box; border-radius: 8px; background: #2b2d33; border: 1px solid rgb(255 255 255 / 10%); box-shadow: 0 16px 48px rgb(0 0 0 / 55%); overflow: hidden;
   outline: none; animation: f-pop 0.12s ease-out; }
@@ -539,12 +548,32 @@ export function createFileShell(h: FileShellHost): FileShell {
     zone?.classList.add('drop');
   };
   const devs = new Map<string, number>();
-  const drag = (ev: PointerEvent, from: HTMLElement, items: Item[]): void => {
+  /** The drag under way: from which view's element, and how it ends. */
+  let dragging: { from: HTMLElement; end: () => void } | null = null;
+  const drag = (ev: PointerEvent, from: HTMLElement, items: Item[], held: Held): void => {
     const sources: Source[] = items.map(sourceOf);
     const dev = items[0].entry!.dev;
+    // Under the pointer, held where it was pressed (the file managers of Windows and macOS do so); several: their count at its corner, where it goes below it.
+    const r0 = held.el.getBoundingClientRect();
+    const [hx, hy] = [held.x - r0.left, held.y - r0.top];
+    // It as it is drawn where it is, standing alone: its style and its parts' written on them (classes draw it only there).
+    const copy = held.el.cloneNode(true) as HTMLElement;
+    const write = (a: Element, b: HTMLElement): void => {
+      const cs = getComputedStyle(a);
+      for (const p of cs) b.style.setProperty(p, cs.getPropertyValue(p));
+      // Nothing of it is under the pointer: where it goes is what is under the copy.
+      b.style.pointerEvents = 'none';
+      // Nor anything to a screen reader or the keyboard (the item is in its list still): no role, tab stop, title of it.
+      for (const n of ['role', 'tabindex', 'title']) b.removeAttribute(n);
+      [...a.children].forEach((c, i) => write(c, b.children[i] as HTMLElement));
+    };
+    write(held.el, copy);
+    Object.assign(copy.style, { position: 'static', transform: 'none', opacity: '.75', ...(held.width && { width: `${held.width}px` }) });
     const ghost = el('div', 'f-ghost');
+    ghost.setAttribute('aria-hidden', 'true');
+    ghost.inert = true;
     const tip = el('span');
-    ghost.append(picture(items[0], 40), el('b', '', items.length > 1 ? String(items.length) : ''), tip);
+    ghost.append(copy, el('b', '', items.length > 1 ? String(items.length) : ''), tip);
     layer.append(ghost);
     let target: { dir: string; how: 'move' | 'copy' } | null = null;
     /** The file system of where the pointer is is being asked: until it is known, nothing is said of a move or a copy there. */
@@ -553,7 +582,7 @@ export function createFileShell(h: FileShellHost): FileShell {
     let [ctrl, shift, x, y] = [ev.ctrlKey || ev.metaKey, ev.shiftKey, ev.clientX, ev.clientY];
     const update = (): void => {
       const r = layer.getBoundingClientRect();
-      ghost.style.transform = `translate(${x - r.left + 12}px, ${y - r.top + 14}px)`;
+      ghost.style.transform = `translate(${x - r.left - hx}px, ${y - r.top - hy}px)`;
       const d = destOf(h.root.elementFromPoint(x, y), sources);
       target = asking = null;
       if (d) {
@@ -571,11 +600,13 @@ export function createFileShell(h: FileShellHost): FileShell {
       tip.textContent = !target ? '' : target.dir === BIN && shift ? words.trash.erase : fill(target.how === 'move' ? words.moveTo : words.copyTo, { dir: name(target.dir) });
     };
     const end = (): void => {
+      dragging = null;
       ghost.remove();
       dropOver(null);
       from.removeEventListener('pointermove', move);
       from.removeEventListener('pointerup', up);
       from.removeEventListener('pointercancel', end);
+      from.removeEventListener('lostpointercapture', lost);
       doc.removeEventListener('keydown', key, true);
       doc.removeEventListener('keyup', key, true);
       if (from.hasPointerCapture(ev.pointerId)) from.releasePointerCapture(ev.pointerId);
@@ -597,6 +628,10 @@ export function createFileShell(h: FileShellHost): FileShell {
         for (const v of views) if (v.host.dir() === t.dir && task.made.length) v.select(task.made);
       });
     };
+    // The pointer taken from it on the way (not by its letting go, which waits for where it goes): the drag ends.
+    const lost = (e: PointerEvent): void => {
+      if (e.pointerId === ev.pointerId && !let_go) end();
+    };
     const key = (e: KeyboardEvent): void => {
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -610,9 +645,14 @@ export function createFileShell(h: FileShellHost): FileShell {
     from.addEventListener('pointermove', move);
     from.addEventListener('pointerup', up);
     from.addEventListener('pointercancel', end);
+    from.addEventListener('lostpointercapture', lost);
     doc.addEventListener('keydown', key, true);
     doc.addEventListener('keyup', key, true);
+    dragging = { from, end };
     update();
+  };
+  const undrag = (from: HTMLElement): void => {
+    if (dragging?.from === from) dragging.end();
   };
 
   // --- from and to the user's computer ---
@@ -767,6 +807,7 @@ export function createFileShell(h: FileShellHost): FileShell {
     presses: () => presses,
     why,
     drag,
+    undrag,
     // Nothing from the system goes into the trash.
     dropZone: (ev) => ((d) => (d && d.dir !== BIN ? d.zone : null))(destOf(ev.composedPath()[0])),
     dropOver,
