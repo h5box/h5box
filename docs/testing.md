@@ -110,7 +110,7 @@ Node 与 Chromium 的道在云端容器里跑，Firefox 在工作站（`regress:
 
 - 改动进了**核心包**（演示页的 `main.js`、`h5box.js`、`kernel.worker.js`、`process.worker.js`），或进了演示镜像
   （`tools/mkrootfs.mjs` 依赖的文件：`mkimage`、按需程序登记表等），或是 `run.mjs`、`serve.mjs`、`build.mjs`、
-  `demo/index.html`：**全部步骤**。步骤用 `mkrootfs` 造镜像时，`mkrootfs` 动态导入的 `src/node`（跑一个内核列 BusyBox 的
+  `demo/dev.html`（开发者视图，步骤都开它）：**全部步骤**。步骤用 `mkrootfs` 造镜像时，`mkrootfs` 动态导入的 `src/node`（跑一个内核列 BusyBox 的
   小程序、跑 Python 做字体缓存）不算步骤的依赖：它不进镜像，步骤也不跑它。
 - 只进了**边缘包**：用到它的步骤文件。用没用到从步骤文件自己的代码（它与它导入的 `tests/` 下的辅助文件、用例，
   不含别的步骤与测试文件）看（`scripts/regress-plan.ts` 的 `USES`）：
@@ -121,6 +121,7 @@ Node 与 Chromium 的道在云端容器里跑，Firefox 在工作站（`regress:
     画 GL 的程序名（`es2gears`、`raylib`、`imgui`、`egui`、`sdl3-gl`、`wordcraft`）；`gpu.webgpu.js` 看 `webgpu`、`wgpu`。
     在 Chromium 里逐个步骤文件记下页面与 worker 实际请求的包（11-27，本机程序包缺 foot、Python、GL 示例，那些步骤
     跳过、只核对了跑了的），`USES` 认出的不比实际少；`44-fetch-net` 启动演示页时注册了 `portal.sw.js`，但不用门户，不算。
+  - 站点首页的桌面（`demo/index.html` 与它的 `computer.js`）看 `computer.js`：只有 `99-desktop-page.mjs` 开它。
   - 写在 `run.mjs` 里的步骤也这样看。
 - **镜像制作器的名单改动**：`tools/mkrootfs.mjs` 的 `NAMED_ONLY`、`NEEDS`、`WANTS`、`WHY`、`DOCUMENT_FONTS` 与
   `tools/userland.mjs` 的 `ON_DEMAND`（`LISTS`）。看得到改动前的文本时（`npm run regress`、`--since`、`replay`），名单外的
@@ -140,7 +141,8 @@ Node 与 Chromium 的道在云端容器里跑，Firefox 在工作站（`regress:
 | userland | `userland/` | 导入 `helpers.ts`、`mkrootfs.mjs` 的测试，全部步骤（每个镜像都有 toolbox） |
 | fixtures | `tests/fixtures/` | 导入 `fetch-fixtures.mjs` 的测试与步骤（夹具按 lockfile 取），`localdir.test.ts` |
 | node-runtime | `node.jsexe` 的输入（`scripts/regress-node.ts` 的 `NODE_INPUTS`：`src/nodejs/`、`src/shared/`、`src/runtime/wali/`、`src/runtime/mem.ts`、`tools/nodejs/build.mjs`、lockfile、`tsconfig.json`；`regress-docker.test.ts` 拿打包的 metafile 核对） | 自己代码里允许 JS 可执行文件的测试与步骤（`jsExecutables:` 不是 `false`、`--js-executables`、`?node=1`）：没有它，盒里跑不了 `node.jsexe` |
-| demo-page、browsers、harness | `demo/index.html`；`tests/e2e/Dockerfile`；`run.mjs`、`serve.mjs`、`build.mjs` | 全部步骤 |
+| desktop-page | `demo/index.html`（站点首页的桌面） | 开它的步骤（源码里写到 `computer.js` 的） |
+| demo-page、browsers、harness | `demo/dev.html`；`tests/e2e/Dockerfile`；`run.mjs`、`serve.mjs`、`build.mjs` | 全部步骤 |
 | frame-page | `src/frame/frame.html` | 用 frame 的步骤文件（构建把它复制到 `frame.js` 旁边） |
 | toolchain | `tools/toolchain/`、`build-programs`、`prepare-wasm`、`fetch-wali-apps`、`tools/nodejs/build.mjs` 等 | 不跑：它们造的东西或在仓库里（改了另有规则）或在仓库外；它们写出的文件名也不算测试的输入（`tools/nodejs/build.mjs` 另按 node-runtime 选） |
 | compat、by-hand | `tests/compat/`；量具、手工检查、命令行、跨域代理、示例 | 不跑（手动跑；`.ts` 的有类型检查） |

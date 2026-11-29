@@ -212,7 +212,7 @@ boot({ network: { wisp: 'wss://gw/t/', allow: ['github.com', '*.githubuserconten
 没有进程号：后端看不到是哪个进程发起的连接；要的话在 `NetStack` 发起出站连接处补（那里知道套接字）。经网关的连接只记打开（不记字节与结束），Node 的 `direct` 后端不记录。
 
 - Node（`createKernel`/`bootH5Box` 的 `network`）：`{ fetch: true }` 或 `{ fetch: { fetch, webSocket, proxy, inject, handler, hosts } }`（`handler` 同浏览器：一个函数或按主机的表，在宿主的线程里执行，表外的主机交给 `fetch`），可与 `wisp` 并用，同一层可给 `dns`、`allow`、`onRequest`；默认用 Node 自己的 `fetch()`（没有 CORS）。命令行 `h5box --net fetch`。
-- 演示页：没有 `?net=`、不在 frame 里时默认打开（状态栏写“HTTP(S) through fetch()”，悬停是能到哪里、不能到哪里）；`?fetch=0` 关，`?fetch=1` 在 frame 里或与网关一起打开，`&proxy=` 给跨域代理（如 `&proxy=https://<代理>/?{url}`）。
+- 演示站的两个页面（首页的桌面与 `/dev.html` 的开发者视图，同一份解析 `demo/network.ts`）：没有 `?net=`、不在 frame 里时默认打开（开发者视图的状态栏写“HTTP(S) through fetch()”，悬停是能到哪里、不能到哪里）；`?fetch=0` 关，`?fetch=1` 在 frame 里或与网关一起打开，`&proxy=` 给跨域代理（如 `&proxy=https://<代理>/?{url}`）。
 - **默认**：`boot()` 默认仍没有网络。理由：嵌入方不说就没有网络是现有的安全默认（考试、演示这类嵌入依赖它），打开 fetch 网络后 box 里的程序能以页面的源向任意允许跨域的服务器发请求；frame 模式下还要放宽 CSP。要“打开网页就能装包”，嵌入方写一句 `network: { fetch: true }`，演示页已经这样做。
 
 ## 与网关的分工
