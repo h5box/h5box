@@ -32,10 +32,11 @@ import { Client, type ClientHost, type Resource } from './client.ts';
 import { Clipboard, type HostData, hostData, MAX_DATA, textData } from './clipboard.ts';
 import { posixLocale } from './desktop-entry.ts';
 import { DECIDE_MS, type DropData, dropData, Drags } from './dnd.ts';
-import type { BoxFiles, DisplayHost, FileHandle, FilePlace, GpuLink } from './host.ts';
+import type { BoxFiles, DisplayHost, FileHandle, FilePlace, GpuLink, Listener } from './host.ts';
 import { keymapText, MOD, Modifiers } from './keymap.ts';
 import { BUTTON_CODES, KEY_CODES, keyFor, typedKeys, VISIBLE_ASCII } from './keys.ts';
 import { encodePng } from './png.ts';
+import { type FileAskEvent, type FilePortal, startBus } from './portal.ts';
 import { convert, fitWithin } from './pixels.ts';
 import { ADJUST_BITS, complete, MAX_ANCHOR, newRules, place as placePopup, type Rect, type Rules } from './positioner.ts';
 import { CURSOR_SHAPES, ERR, GLOBALS } from './protocol.ts';
@@ -245,6 +246,8 @@ const WEB_PLACEHOLDER = [0x3c, 0x44, 0x52, 0xff];
 
 const RUNTIME_DIR = '/run/user/0';
 const SOCKET = 'wayland-0';
+/** The session bus's socket (portal.ts). */
+const BUS = 'bus';
 const MAX_CLIENTS = 64;
 /** The largest shared-memory pool, buffer side and output side. */
 const MAX_POOL = 256 << 20;
@@ -766,6 +769,10 @@ export class Display implements ClientHost {
   asker: ((ask: WebAsk) => void) | null = null;
   private readonly asks = new Map<number, { resolve(reply: unknown): void; timer: ReturnType<typeof setTimeout> }>();
   private nextAsk = 1;
+  /** The session bus's file chooser portal (portal.ts), from start(); when each window last got the keyboard. */
+  private portal: FilePortal | null = null;
+  private readonly focusedAt = new WeakMap<Window, number>();
+  private focusCount = 0;
   private nextWindow = 1;
   private nextCanvas = 1;
   /** The cursor the client under the pointer set since the pointer came to it (null: none yet, the default). */
@@ -857,11 +864,12 @@ export class Display implements ClientHost {
 
   /** Starts listening; clients may connect from now on. */
   start(): DisplayInfo {
-    this.host.listen(`${RUNTIME_DIR}/${SOCKET}`);
+    const wayland = this.host.listen(`${RUNTIME_DIR}/${SOCKET}`);
+    this.portal = startBus(this.host.listen(`${RUNTIME_DIR}/${BUS}`), (pid) => this.caller(pid), this.log_);
     const keymap = new TextEncoder().encode(`${keymapText()}\0`);
     this.keymap = this.host.createFile(keymap);
     this.keymapSize = keymap.byteLength;
-    void this.acceptLoop();
+    void this.acceptLoop(wayland);
     return this.info();
   }
 
@@ -872,7 +880,7 @@ export class Display implements ClientHost {
       scale: this.scale,
       frameRate: this.frameRate,
       socket: `${RUNTIME_DIR}/${SOCKET}`,
-      env: { XDG_RUNTIME_DIR: RUNTIME_DIR, WAYLAND_DISPLAY: SOCKET },
+      env: { XDG_RUNTIME_DIR: RUNTIME_DIR, WAYLAND_DISPLAY: SOCKET, DBUS_SESSION_BUS_ADDRESS: `unix:path=${RUNTIME_DIR}/${BUS}` },
     };
   }
 
@@ -883,9 +891,9 @@ export class Display implements ClientHost {
     return o.width === h.width && o.height === h.height && o.scale === h.scale && o.frameRate === this.frameRate;
   }
 
-  private async acceptLoop(): Promise<void> {
+  private async acceptLoop(wayland: Listener): Promise<void> {
     for (;;) {
-      const conn = await this.host.accept();
+      const conn = await wayland.accept();
       if (this.clients.size >= MAX_CLIENTS) {
         this.log_(`display: more than ${MAX_CLIENTS} clients: the connection of process ${conn.pid} is closed`);
         conn.close();
@@ -2323,6 +2331,7 @@ export class Display implements ClientHost {
     if (old === w) return;
     if (this.grabs.length && this.grabs[0].window !== w) this.dismissGrabs();
     this.focus = w;
+    if (w) this.focusedAt.set(w, ++this.focusCount);
     this.keyboardTo(null);
     if (old?.top.window) this.configure(old.top);
     if (w) {
@@ -2602,6 +2611,7 @@ export class Display implements ClientHost {
     this.reschedule();
     if (screen.desktop) screen.page.postMessage({ type: 'launches', launches: this.appRegistry!.launching() });
     this.tellOperator();
+    this.portal?.attach();
     return this.info();
   }
 
@@ -2630,6 +2640,7 @@ export class Display implements ClientHost {
     this.watchFiles([]);
     this.arbiter.detach();
     this.tellOperator();
+    this.portal?.detach();
   }
 
   /** Frame callbacks that wait are asked for again, the way they come now (the page's frames, or the timer). */
@@ -3028,6 +3039,32 @@ export class Display implements ClientHost {
     if (!a) return;
     clearTimeout(a.timer);
     a.resolve(reply);
+  }
+
+  /** Who hears of the programs' file chooser requests (portal.ts), and that one is void; null: no one (they are answered 2). */
+  watchFileAsks(tell: ((event: FileAskEvent) => void) | null): void {
+    this.portal?.watch(tell);
+  }
+
+  /** The embedder's answer to file ask `ask` (FileAnswer; anything else is a cancel). */
+  fileAnswer(ask: number, reply: unknown): void {
+    this.portal?.answer(ask, reply);
+  }
+
+  /**
+   * The application and window of process `pid`, for its file chooser: of the windows of the process (else of its
+   * parent's, and so on up) the one that had the keyboard last, with its application (else its app_id); the program's
+   * name where there is no application, and no window where there is none.
+   */
+  private caller(pid: number): { app: string; window: number | null } {
+    const name = this.host.process?.(pid)?.name ?? '';
+    for (let p = pid, hops = 0; p > 0 && hops < 64; hops++) {
+      let best: Window | null = null;
+      for (const w of this.windows) if (w.top.res.client.pid === p && (!best || (this.focusedAt.get(w) ?? 0) >= (this.focusedAt.get(best) ?? 0))) best = w;
+      if (best) return { app: this.appOf(best.top).app || best.top.appId || name, window: best.id };
+      p = this.host.process?.(p)?.parent ?? 0;
+    }
+    return { app: name, window: null };
   }
 
   /**

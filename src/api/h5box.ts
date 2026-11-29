@@ -662,6 +662,12 @@ export class H5Box {
       case 'webAsk':
         this.display.answerLink(event);
         break;
+      case 'fileAsk':
+        this.display.answerFile(event);
+        break;
+      case 'fileAskGone':
+        this.display.fileAskGone(event.ask);
+        break;
       // --- sound (begin) ---
       case 'audio':
         this.sound.deliver(event.state);

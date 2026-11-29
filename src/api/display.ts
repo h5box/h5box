@@ -2,7 +2,7 @@
 
 import type { AppIcon, AppInfo, AppsOptions, IconOptions, LaunchOptions } from '../display/apps.ts';
 import type { DesktopOptions, DesktopStrings } from '../display/desktop.ts';
-import type { Capture, DisplayInfo, DisplayOptions, InputEvent, InputOptions, Operator, WebAsk, WindowChange, WindowInfo, WindowState } from '../display/index.ts';
+import type { Capture, DisplayInfo, DisplayOptions, FileAnswer, FileAsk, InputEvent, InputOptions, Operator, WebAsk, WindowChange, WindowInfo, WindowState } from '../display/index.ts';
 import type { Screen, ScreenOptions } from '../display/page.ts';
 import type { GpuStart } from '../gpu/protocol.ts';
 import { E } from '../shared/errno.ts';
@@ -11,6 +11,7 @@ import { H5BoxError, type KernelLink, type WorkerLink } from './link.ts';
 
 export type { Capture as DisplayCapture, DisplayInfo, DisplayOptions, InputEvent as DisplayInput, InputOptions as DisplayInputOptions, Operator as DisplayOperator, WindowChange, WindowInfo, WindowState };
 export type { AppIcon, AppInfo, AppsOptions, DesktopOptions, DesktopStrings, IconOptions, LaunchOptions };
+export type { FileAnswer, FileAsk, FileFilter } from '../display/index.ts';
 
 /** What box.display.attach() takes: the screen's options, and which of the box's pages open in web windows (`web`). */
 export interface AttachOptions extends ScreenOptions {
@@ -18,6 +19,9 @@ export interface AttachOptions extends ScreenOptions {
 }
 
 /** attach(el, { web }) (docs/desktop.md 网页窗口): which Link entries' pages of the box's own servers open in web windows. */
+/** Answers a program's file chooser request (BoxDisplay.onFileAsk): the chosen paths, or a cancel. */
+export type FileAskHandler = (ask: FileAsk, signal: AbortSignal) => FileAnswer | Promise<FileAnswer>;
+
 export interface WebWindowOptions {
   /**
    * Whether Link entry `app`'s page (`url` as the entry has it, on the box's server at `port`) opens: true, it does. By default the box's pages open where the screen is in the
@@ -111,6 +115,9 @@ export class BoxDisplay {
   private shown: { links: WebWindowOptions['links'] } | null = null;
   /** The attach() and detach() still going on. */
   private changing: Promise<unknown> = Promise.resolve();
+  /** Who answers the programs' file choosers (onFileAsk), and the asks it has not answered, each with what says it is void. */
+  private fileHandler: FileAskHandler | null = null;
+  private readonly fileAsks = new Map<number, AbortController>();
 
   constructor(link: KernelLink | null, env: () => Record<string, string>, screens: ScreenHost | null = null, portalBase: () => string | null = () => null) {
     this.link = link;
@@ -134,6 +141,7 @@ export class BoxDisplay {
     if (this.listeners.length) this.watch(true);
     if (this.appListeners.length) this.watchApps(true);
     if (this.operatorListeners.length) this.watchOperator(true);
+    if (this.fileHandler) this.watchFileAsks(true);
     return info;
   }
 
@@ -344,6 +352,58 @@ export class BoxDisplay {
     void answer()
       .catch((err: unknown) => ({ error: String((err as Error)?.message ?? err), errno: (err as { errno?: number })?.errno ?? E.ACCES }))
       .then((reply) => this.link?.call('display', 'webAnswer', ask.ask, reply).catch(() => {}));
+  }
+
+  /**
+   * Answers the file choosers the box's programs ask for through the session bus's portal (docs/display.md 会话总线与
+   * portal), while the display is on a page: `handler` is called with each request (FileAsk) and a signal that aborts
+   * when it is void (the program closed it or ended, the page went), and answers with the chosen paths in the box (and
+   * the filter chosen, an index of ask.filters) or `{ cancel: true }`; a throw, or an answer that is neither (paths not
+   * absolute, with NUL, or more than one where one was asked for), is a cancel. Without a handler (or under Node, where
+   * the display is on no page), the programs are told at once that there is none and use their own dialogs. No time
+   * limit: the user may be choosing. Returns what stops it; EBUSY while another handler answers.
+   */
+  onFileAsk(handler: FileAskHandler): () => void {
+    if (typeof handler !== 'function') throw new H5BoxError('EINVAL: box.display.onFileAsk(): the handler is not a function', E.INVAL);
+    if (this.fileHandler) throw new H5BoxError('EBUSY: box.display.onFileAsk(): another handler answers the file choosers', E.BUSY);
+    this.fileHandler = handler;
+    this.watchFileAsks(true);
+    return () => {
+      if (this.fileHandler !== handler) return;
+      this.fileHandler = null;
+      this.watchFileAsks(false);
+      for (const c of this.fileAsks.values()) c.abort();
+      this.fileAsks.clear();
+    };
+  }
+
+  private watchFileAsks(on: boolean): void {
+    if (this.link) this.link.call('display', 'watchFileAsks', on).catch(() => {});
+  }
+
+  /** @internal A program asks for a file chooser (ServiceEvent fileAsk): the handler answers (display call fileAnswer). */
+  answerFile(event: FileAsk & { type?: unknown }): void {
+    const { type: _, ...ask } = event;
+    const handler = this.fileHandler;
+    const control = new AbortController();
+    this.fileAsks.set(ask.ask, control);
+    void Promise.resolve()
+      .then(() => {
+        if (!handler) throw new Error('no handler');
+        return handler(ask, control.signal);
+      })
+      .catch((): FileAnswer => ({ cancel: true }))
+      .then((answer) => {
+        if (control.signal.aborted) return;
+        this.fileAsks.delete(ask.ask);
+        this.link?.call('display', 'fileAnswer', ask.ask, answer).catch(() => {});
+      });
+  }
+
+  /** @internal File ask `ask` is void (ServiceEvent fileAskGone). */
+  fileAskGone(ask: number): void {
+    this.fileAsks.get(ask)?.abort();
+    this.fileAsks.delete(ask);
   }
 
   /**

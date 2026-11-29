@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { MAX_OBJECTS } from '../../src/display/client.ts';
 import { Display, type DisplayOptions, type WebAsk } from '../../src/display/display.ts';
-import type { ClientConnection, DisplayHost, FileHandle, GpuLink } from '../../src/display/host.ts';
+import type { ClientConnection, DisplayHost, FileHandle, GpuLink, Listener } from '../../src/display/host.ts';
 import { KEYMAP_CODES, keymapText, MOD, Modifiers } from '../../src/display/keymap.ts';
 import { KEY_CODES } from '../../src/display/keys.ts';
 import { convert } from '../../src/display/pixels.ts';
@@ -17,6 +17,8 @@ import type { FromPage, FromPainter, ScreenCursor, ToPage, ToPainter } from '../
 import { utf8Length, utf8Pieces } from '../../src/display/textinput.ts';
 import { decodeArgs, encodeMessage, INTERFACES, MAX_MESSAGE, ProtocolError, type Value } from '../../src/display/wire.ts';
 import { decodePng } from '../integration/display-cases.ts';
+import { Peer, until as untilGot } from './dbus-peer.ts';
+import type { FileAskEvent } from '../../src/display/portal.ts';
 
 const tick = (): Promise<void> => new Promise((r) => setImmediate(r));
 
@@ -71,12 +73,26 @@ class FakeHost implements DisplayHost {
   private conns: FakeConn[] = [];
   private accepting: ((c: FakeConn) => void) | null = null;
 
-  listen(path: string): void {
+  listen(path: string): Listener {
+    // The session bus's socket: its clients come from busConnect().
+    if (path.endsWith('/bus')) {
+      this.busPath = path;
+      return { accept: () => new Promise((r) => (this.busAccepting = r)) };
+    }
     this.path = path;
+    return { accept: () => this.accept() };
   }
   accept(): Promise<ClientConnection> {
     const c = this.conns.shift();
     return c ? Promise.resolve(c) : new Promise((r) => (this.accepting = r));
+  }
+  busPath = '';
+  private busAccepting: ((c: ClientConnection) => void) | null = null;
+  /** A client of the session bus (one at a time, accepted before the next). */
+  busConnect(peer: Peer): void {
+    const a = this.busAccepting!;
+    this.busAccepting = null;
+    a(peer);
   }
   connect(pid: number): FakeConn {
     const c = new FakeConn(pid, this);
@@ -115,8 +131,8 @@ class FakeHost implements DisplayHost {
     return this.file(data.slice());
   }
   /** The processes the test says what they are (DisplayHost.process): by default none is known. */
-  readonly procs = new Map<number, { group: object; terminal: boolean }>();
-  process(pid: number): { group: object | null; terminal: boolean } | null {
+  readonly procs = new Map<number, { group: object; terminal: boolean; parent?: number; name?: string }>();
+  process(pid: number): { group: object | null; terminal: boolean; parent?: number; name?: string } | null {
     return this.procs.get(pid) ?? null;
   }
   release(h: FileHandle): void {
@@ -4811,5 +4827,65 @@ describe('display: file windows (docs/desktop.md 文件窗口)', () => {
         display.detach();
       }
     });
+  });
+});
+
+describe('display: the session bus and its file chooser portal (portal.ts)', () => {
+  const RED = [0, 0, 255, 255];
+  const PORTAL = 'org.freedesktop.portal.Desktop';
+  const open = (c: Peer) => c.ask(PORTAL, '/org/freedesktop/portal/desktop', 'org.freedesktop.portal.FileChooser', 'OpenFile', 'ssa{sv}', ['', 'Open', new Map()]);
+  const response = (c: Peer, path: string) => untilGot(() => c.messages.find((m) => m.member === 'Response' && m.path === path), 'Response');
+
+  it("listens at $XDG_RUNTIME_DIR/bus; its address in info().env; the portal's name only while a page is attached", async () => {
+    const { host, display } = start();
+    assert.equal(host.busPath, '/run/user/0/bus');
+    assert.deepEqual(display.info().env, { XDG_RUNTIME_DIR: '/run/user/0', WAYLAND_DISPLAY: 'wayland-0', DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/0/bus' });
+    const c = new Peer(5);
+    host.busConnect(c);
+    await c.hello();
+    assert.equal((await open(c)).error, 'org.freedesktop.DBus.Error.ServiceUnknown');
+    const page = attachPage(display);
+    assert.deepEqual((await c.bus('NameHasOwner', 's', [PORTAL])).body, [true]);
+    // Attached, and no one asked: 2 at once.
+    assert.deepEqual((await response(c, (await open(c)).body[0] as string)).body, [2, new Map()]);
+    display.detach();
+    page.close();
+    assert.deepEqual((await c.bus('NameHasOwner', 's', [PORTAL])).body, [false]);
+  });
+
+  it("the caller's window: of its windows the one focused last, else its parent's; else none and its program's name", async () => {
+    const { host, display } = start({ width: 200, height: 200 });
+    const page = attachPage(display);
+    const events: FileAskEvent[] = [];
+    display.watchFileAsks((e) => events.push(e));
+    const w = await connect(host, 7);
+    const ids = await w.setup();
+    await w.window(host, ids, 10, 10, solid(10, 10, RED));
+    await w.window(host, ids, 10, 10, solid(10, 10, RED));
+    const second = display.windowList().find((x) => x.focused)!.id;
+    const first = display.windowList().find((x) => !x.focused)!.id;
+    display.update(first, { focused: true });
+    host.procs.set(8, { group: {}, terminal: false, parent: 7, name: 'child' });
+    host.procs.set(9, { group: {}, terminal: false, parent: 1, name: 'tool' });
+    const asked: { window: number | null; app: string }[] = [];
+    for (const pid of [7, 8, 9]) {
+      const c = new Peer(pid);
+      host.busConnect(c);
+      await c.hello();
+      await open(c);
+      const e = await untilGot(() => events.find((x) => x.type === 'fileAsk' && x.pid === pid), `the ask of ${pid}`);
+      asked.push({ window: (e as { window: number | null }).window, app: (e as { app: string }).app });
+    }
+    assert.deepEqual(asked, [{ window: first, app: '' }, { window: first, app: 'child' }, { window: null, app: 'tool' }]);
+    display.update(second, { focused: true });
+    const c = new Peer(7);
+    host.busConnect(c);
+    await c.hello();
+    const path = (await open(c)).body[0] as string;
+    const e = await untilGot(() => events.filter((x) => x.type === 'fileAsk').at(3) as { ask: number; window: number } | undefined, 'the fourth ask');
+    assert.equal(e.window, second);
+    display.fileAnswer(e.ask, { paths: ['/root/a'] });
+    assert.deepEqual((await response(c, path)).body[1], new Map([['uris', { sig: 'as', value: ['file:///root/a'] }]]));
+    page.close();
   });
 });

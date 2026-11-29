@@ -114,7 +114,9 @@ describe('display', { skip: ready ? false : 'needs python3 and its library in de
 
   it('has no socket, no variables and nothing listening before enable()', async () => {
     assert.equal(await box.exists('/run/user/0/wayland-0'), false);
+    assert.equal(await box.exists('/run/user/0/bus'), false);
     assert.equal(box.env.WAYLAND_DISPLAY, undefined);
+    assert.equal(box.env.DBUS_SESSION_BUS_ADDRESS, undefined);
     assert.equal(box.env.XDG_RUNTIME_DIR, undefined);
     assert.equal(kernel.net.sockets.size, 0);
     await assert.rejects(box.display.windows(), { code: 'ENODEV' });
@@ -129,9 +131,11 @@ describe('display', { skip: ready ? false : 'needs python3 and its library in de
       scale: 1,
       frameRate: 10,
       socket: '/run/user/0/wayland-0',
-      env: { XDG_RUNTIME_DIR: '/run/user/0', WAYLAND_DISPLAY: 'wayland-0' },
+      env: { XDG_RUNTIME_DIR: '/run/user/0', WAYLAND_DISPLAY: 'wayland-0', DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/0/bus' },
     });
     assert.equal(box.env.WAYLAND_DISPLAY, 'wayland-0');
+    assert.equal(box.env.DBUS_SESSION_BUS_ADDRESS, 'unix:path=/run/user/0/bus');
+    assert.equal((await box.stat('/run/user/0/bus')).type, 'other');
     assert.equal((await box.stat('/run/user/0')).mode, 0o700);
     assert.equal((await box.stat('/run/user/0/wayland-0')).type, 'other');
     assert.deepEqual(await box.display.enable({ width: 1280 }), info);

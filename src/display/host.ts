@@ -17,11 +17,15 @@ export interface ClientConnection {
   close(): void;
 }
 
-export interface DisplayHost {
-  /** Listens at `path` in the box (missing directories are made, the last one only its owner may enter). */
-  listen(path: string): void;
+/** A socket the host listens at. */
+export interface Listener {
   /** The next client that connects. */
   accept(): Promise<ClientConnection>;
+}
+
+export interface DisplayHost {
+  /** Listens at `path` in the box (missing directories are made, the last one only its owner may enter). */
+  listen(path: string): Listener;
   /**
    * `length` bytes from `offset` of `file`, as the client sees them: where a process maps that range writable and
    * shared, a view of that process's memory (the file has them only once it writes back), else the file's
@@ -66,9 +70,9 @@ export interface DisplayHost {
   /**
    * Process `pid`, as far as whose its windows are goes (an agent's, docs/display.md 输入的来源与仲裁): its group (what
    * the host started it, or the process it came of, as: one object for all of them while any is left) and whether it
-   * is on a terminal; null if there is no such process. A host without it: no window is told to be an agent's.
+   * is on a terminal; its parent's process id and its program's name; null if there is no such process. A host without it: no window is told to be an agent's.
    */
-  process?(pid: number): { group: object | null; terminal: boolean } | null;
+  process?(pid: number): { group: object | null; terminal: boolean; parent?: number; name?: string } | null;
 }
 
 /** The box's files, paths absolute, symbolic links followed (but by copyDir()). */

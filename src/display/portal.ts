@@ -1,0 +1,431 @@
+// The file chooser portal on the box's session bus (docs/display.md 会话总线与 portal): org.freedesktop.portal.Desktop
+// with org.freedesktop.portal.FileChooser (OpenFile, SaveFile, SaveFiles, the version property, Introspect) and its
+// Request objects (the Response signal, Close). A program's request becomes a question to the embedder (FileAsk, the
+// display's ServiceEvent 'fileAsk'); its answer, paths in the box, goes back as file:// URIs.
+//
+// The portal is on the bus only while a page shows the display (attach()): without one, its name has no owner and a
+// program learns at once that there is none (ServiceUnknown), and falls back to its own dialog. With a page and no one
+// to take the question, it is answered 2 at once; when the page goes, every request waiting is answered 2 before the
+// name goes (rfd waits for Response without a time limit, and does not watch the name). No time limit cancels for the
+// user: they may be choosing.
+
+import { Bus, DRIVER, ERR, type Service } from './bus.ts';
+import type { Listener } from './host.ts';
+import { CALL, ERROR, NO_REPLY_EXPECTED, RETURN, SIGNAL, type Message, type Value, type Variant } from './dbus-wire.ts';
+
+export const PORTAL = 'org.freedesktop.portal.Desktop';
+export const PORTAL_PATH = '/org/freedesktop/portal/desktop';
+const CHOOSER = 'org.freedesktop.portal.FileChooser';
+const REQUEST = 'org.freedesktop.portal.Request';
+/** FileChooser's version: 3 has `directory` (GTK asks for 3 to choose folders), 4 `current_folder` for OpenFile. */
+const VERSION = 4;
+/** Response codes (org.freedesktop.portal.Request). */
+const SUCCESS = 0;
+const CANCELLED = 1;
+const ENDED = 2;
+
+export const PORTAL_LIMITS = {
+  /** Requests waiting at once: of one connection, of all. */
+  requests: 8,
+  allRequests: 64,
+  /** A title's, label's, name's, filter's or pattern's characters; a path's bytes (PATH_MAX). */
+  text: 1024,
+  path: 4096,
+  /** Filters, patterns of a filter, paths of an answer or files of SaveFiles. */
+  filters: 64,
+  patterns: 64,
+  paths: 1024,
+};
+
+/** A filter of a FileAsk: shell globs (`*.txt`) and MIME types (`text/plain`) a file may match. */
+export interface FileFilter {
+  name: string;
+  patterns: string[];
+  mimes: string[];
+}
+
+/**
+ * What the embedder is asked when a program in the box asks for a file chooser (ServiceEvent 'fileAsk', docs/display.md
+ * 会话总线与 portal): ask `ask` of process `pid` (`app`: its application, else its program's name; `window`: its window,
+ * WindowInfo.id, or null), to open a file (`multiple`: or more), to save one (`currentName` suggested), or to choose a
+ * folder; `filters` to offer, `currentFilter` the one first (an index, or null), `currentFolder` where to start ('' for
+ * none). It is answered with fileAnswer().
+ */
+export interface FileAsk {
+  ask: number;
+  pid: number;
+  app: string;
+  window: number | null;
+  kind: 'open' | 'save' | 'folder';
+  multiple: boolean;
+  title: string;
+  acceptLabel: string;
+  filters: FileFilter[];
+  currentFilter: number | null;
+  currentName: string;
+  currentFolder: string;
+}
+
+/** fileAnswer()'s answer: the chosen paths in the box (and the filter chosen, an index of FileAsk.filters), or a cancel. */
+export type FileAnswer = { paths: string[]; filter?: number } | { cancel: true };
+
+/** What the embedder hears: a question, or that question `ask` is void (the program closed it or left, or the page went). */
+export type FileAskEvent = ({ type: 'fileAsk' } & FileAsk) | { type: 'fileAskGone'; ask: number };
+
+/** What the portal knows of a process from the display: its application and window, if any. */
+export type Caller = (pid: number) => { app: string; window: number | null };
+
+/** Serves the session bus at `listener`, with the portal on it (off the bus until a page attaches): the portal. */
+export function startBus(listener: Listener, caller: Caller, log: (message: string) => void): FilePortal {
+  const bus = new Bus(log);
+  void (async () => {
+    for (;;) void bus.serve(await listener.accept());
+  })();
+  return new FilePortal(bus, caller, log);
+}
+
+interface Request {
+  ask: number;
+  path: string;
+  caller: string;
+  kind: FileAsk['kind'];
+  multiple: boolean;
+  /** The caller's filters as it gave them ((sa(us)) each), and the one it made current. */
+  filters: Value[];
+  current: Value | null;
+  /** SaveFiles: the names of the files to save in the folder chosen. */
+  files: string[] | null;
+  /** Told to the embedder (it hears when it is void). */
+  told: boolean;
+}
+
+class Invalid extends Error {}
+
+export class FilePortal {
+  private readonly bus: Bus;
+  private readonly caller: Caller;
+  private readonly log: (message: string) => void;
+  private service: Service | null = null;
+  private tell: ((event: FileAskEvent) => void) | null = null;
+  /** Requests waiting, by their object path; by their ask. */
+  private readonly requests = new Map<string, Request>();
+  private readonly asks = new Map<number, Request>();
+  private nextAsk = 1;
+  private nextToken = 1;
+
+  constructor(bus: Bus, caller: Caller, log: (message: string) => void) {
+    this.bus = bus;
+    this.caller = caller;
+    this.log = log;
+    bus.onGone = (name) => {
+      for (const r of [...this.requests.values()]) if (r.caller === name) this.end(r, null);
+    };
+  }
+
+  /** A page shows the display: the portal takes its name. */
+  attach(): void {
+    if (this.service) return;
+    this.service = this.bus.service((msg) => this.receive(msg));
+    this.service.requestName(PORTAL);
+  }
+
+  /** The page went: each request waiting is answered 2, then the portal leaves the bus. */
+  detach(): void {
+    const service = this.service;
+    if (!service) return;
+    for (const r of [...this.requests.values()]) this.end(r, ENDED);
+    this.service = null;
+    service.close();
+  }
+
+  /** Who is asked from now on (null: no one, and the questions waiting are answered 2). */
+  watch(tell: ((event: FileAskEvent) => void) | null): void {
+    this.tell = tell;
+    if (!tell) for (const r of [...this.requests.values()]) this.end(r, ENDED);
+  }
+
+  /** The embedder's answer to ask `ask`: FileAnswer; anything else is a cancel, logged. Nothing for an ask that is no more. */
+  answer(ask: number, reply: unknown): void {
+    const r = this.asks.get(ask);
+    if (!r) return;
+    let paths: string[];
+    let filter: number | undefined;
+    try {
+      ({ paths, filter } = checkAnswer(r, reply));
+    } catch (err) {
+      if (!(err instanceof Invalid)) throw err;
+      this.log(`portal: the answer to file ask ${ask} is taken as a cancel: ${err.message}`);
+      r.told = false;
+      return this.end(r, CANCELLED);
+    }
+    if (!paths.length) {
+      r.told = false;
+      return this.end(r, CANCELLED);
+    }
+    const results = new Map<string, Variant>();
+    const chosen = r.files ? r.files.map((name) => `${paths[0].replace(/\/+$/, '')}/${name}`) : paths;
+    results.set('uris', { sig: 'as', value: chosen.map(fileUri) });
+    const current = filter !== undefined ? r.filters[filter] : r.current;
+    if (current) results.set('current_filter', { sig: '(sa(us))', value: current });
+    r.told = false;
+    this.end(r, SUCCESS, results);
+  }
+
+  /** Request `r` ends: Response `code` (null: none, its caller left), and the embedder hears it is void if it was asked. */
+  private end(r: Request, code: number | null, results = new Map<string, Variant>()): void {
+    this.requests.delete(r.path);
+    this.asks.delete(r.ask);
+    if (r.told) this.tell?.({ type: 'fileAskGone', ask: r.ask });
+    if (code !== null) this.service?.send({ type: SIGNAL, path: r.path, iface: REQUEST, member: 'Response', dest: r.caller, sig: 'ua{sv}', body: [code, results] });
+  }
+
+  private reply(call: Message, sig: string, body: Value[]): void {
+    if (!(call.flags & NO_REPLY_EXPECTED)) this.service?.send({ type: RETURN, replySerial: call.serial, dest: call.sender, sig, body });
+  }
+
+  private fail(call: Message, name: string, text: string): void {
+    if (!(call.flags & NO_REPLY_EXPECTED)) this.service?.send({ type: ERROR, replySerial: call.serial, dest: call.sender, error: ERR(name), sig: 's', body: [text] });
+  }
+
+  private receive(msg: Message): void {
+    if (msg.type !== CALL || msg.sender === DRIVER) return;
+    const call = `${msg.iface ?? ''}.${msg.member}`;
+    const request = this.requests.get(msg.path!);
+    if (msg.path === PORTAL_PATH) {
+      switch (call) {
+        case 'org.freedesktop.DBus.Introspectable.Introspect':
+        case '.Introspect':
+          return this.reply(msg, 's', [PORTAL_XML]);
+        case 'org.freedesktop.DBus.Peer.Ping':
+          return this.reply(msg, '', []);
+        case 'org.freedesktop.DBus.Properties.Get':
+        case 'org.freedesktop.DBus.Properties.GetAll':
+        case 'org.freedesktop.DBus.Properties.Set':
+          return this.property(msg);
+        case `${CHOOSER}.OpenFile`:
+        case `${CHOOSER}.SaveFile`:
+        case `${CHOOSER}.SaveFiles`:
+        case '.OpenFile':
+        case '.SaveFile':
+        case '.SaveFiles':
+          return this.choose(msg);
+      }
+      return this.fail(msg, 'UnknownMethod', `No such method ${call} on ${PORTAL_PATH}`);
+    }
+    if (request) {
+      if (call === `${REQUEST}.Close` || call === '.Close') {
+        if (msg.sender !== request.caller) return this.fail(msg, 'AccessDenied', 'only the caller closes its request');
+        this.end(request, null);
+        return this.reply(msg, '', []);
+      }
+      if (call === 'org.freedesktop.DBus.Introspectable.Introspect' || call === '.Introspect') return this.reply(msg, 's', [REQUEST_XML]);
+      if (call === 'org.freedesktop.DBus.Peer.Ping') return this.reply(msg, '', []);
+      return this.fail(msg, 'UnknownMethod', `No such method ${call} on a request`);
+    }
+    // The paths above the portal's: each has the next element as a child (introspecting tools walk down from /).
+    if (msg.member === 'Introspect' && (msg.iface === undefined || msg.iface === 'org.freedesktop.DBus.Introspectable') && `${PORTAL_PATH}/`.startsWith(msg.path === '/' ? '/' : `${msg.path}/`)) {
+      const child = PORTAL_PATH.slice(msg.path === '/' ? 1 : msg.path!.length + 1).split('/')[0];
+      return this.reply(msg, 's', [`${DOCTYPE}<node><node name="${child}"/></node>\n`]);
+    }
+    if (msg.member === 'Ping' && msg.iface === 'org.freedesktop.DBus.Peer') return this.reply(msg, '', []);
+    return this.fail(msg, 'UnknownObject', `No such object ${msg.path}`);
+  }
+
+  private property(msg: Message): void {
+    const [iface, name] = msg.body as string[];
+    const want = msg.member === 'Get' ? 'ss' : msg.member === 'GetAll' ? 's' : 'ssv';
+    if (msg.sig !== want) return this.fail(msg, 'InvalidArgs', `${msg.member} takes (${want}), not (${msg.sig})`);
+    if (msg.member === 'Set') return this.fail(msg, 'PropertyReadOnly', `${iface}.${name} cannot be set`);
+    if (msg.member === 'GetAll') {
+      if (iface === CHOOSER) return this.reply(msg, 'a{sv}', [new Map([['version', { sig: 'u', value: VERSION }]])]);
+      if (/^org\.freedesktop\.DBus\.(Properties|Introspectable|Peer)$/.test(iface)) return this.reply(msg, 'a{sv}', [new Map()]);
+      return this.fail(msg, 'InvalidArgs', `No such interface "${iface}"`);
+    }
+    if (iface === CHOOSER && name === 'version') return this.reply(msg, 'v', [{ sig: 'u', value: VERSION }]);
+    return this.fail(msg, 'InvalidArgs', `No such property "${name}" of "${iface}"`);
+  }
+
+  private choose(msg: Message): void {
+    if (msg.sig !== 'ssa{sv}') return this.fail(msg, 'InvalidArgs', `${msg.member} takes (ssa{sv}), not (${msg.sig})`);
+    const [, title, options] = msg.body as [string, string, Map<string, Variant>];
+    let o: Options;
+    try {
+      o = parseOptions(msg.member!, options);
+      text(title, 'title');
+    } catch (err) {
+      if (err instanceof Invalid) return this.fail(msg, 'InvalidArgs', err.message);
+      throw err;
+    }
+    const caller = msg.sender!;
+    let mine = 0;
+    for (const r of this.requests.values()) if (r.caller === caller) mine++;
+    if (mine >= PORTAL_LIMITS.requests || this.requests.size >= PORTAL_LIMITS.allRequests) return this.fail(msg, 'LimitsExceeded', `more than ${mine >= PORTAL_LIMITS.requests ? PORTAL_LIMITS.requests : PORTAL_LIMITS.allRequests} file chooser requests wait`);
+    const token = o.token ?? `h5box${this.nextToken++}`;
+    const path = `${PORTAL_PATH}/request/${caller.slice(1).replace(/\./g, '_')}/${token}`;
+    if (this.requests.has(path)) return this.fail(msg, 'InvalidArgs', `a request with handle_token ${token} waits already`);
+    const r: Request = { ask: this.nextAsk++, path, caller, kind: o.kind, multiple: o.multiple, filters: o.rawFilters, current: o.rawCurrent, files: o.files, told: false };
+    this.requests.set(path, r);
+    this.asks.set(r.ask, r);
+    this.reply(msg, 'o', [path]);
+    // With a page and no one to ask: 2 at once (a program falls back to its own dialog).
+    if (!this.tell) return this.end(r, ENDED);
+    const pid = this.bus.pidOf(caller);
+    const { app, window } = this.caller(pid);
+    r.told = true;
+    this.tell({ type: 'fileAsk', ask: r.ask, pid, app, window, kind: o.kind, multiple: o.multiple, title, acceptLabel: o.acceptLabel, filters: o.filters, currentFilter: o.currentFilter, currentName: o.currentName, currentFolder: o.currentFolder });
+  }
+}
+
+interface Options {
+  kind: FileAsk['kind'];
+  multiple: boolean;
+  token: string | null;
+  acceptLabel: string;
+  filters: FileFilter[];
+  currentFilter: number | null;
+  currentName: string;
+  currentFolder: string;
+  rawFilters: Value[];
+  rawCurrent: Value | null;
+  files: string[] | null;
+}
+
+function text(s: string, what: string): string {
+  if (s.length > PORTAL_LIMITS.text) throw new Invalid(`${what}: more than ${PORTAL_LIMITS.text} characters`);
+  return s;
+}
+
+const utf8 = new TextDecoder('utf-8', { fatal: true });
+/** A path given as bytes (ay, ended by NUL). */
+function bytePath(b: Uint8Array, what: string): string {
+  const end = b.at(-1) === 0 ? b.length - 1 : b.length;
+  if (end > PORTAL_LIMITS.path) throw new Invalid(`${what}: more than ${PORTAL_LIMITS.path} bytes`);
+  const raw = b.subarray(0, end);
+  if (raw.includes(0)) throw new Invalid(`${what}: NUL inside`);
+  try {
+    return utf8.decode(raw);
+  } catch {
+    throw new Invalid(`${what}: not UTF-8`);
+  }
+}
+
+function filter(v: Value, what: string): FileFilter {
+  const [name, rules] = v as [string, [number, string][]];
+  if (rules.length > PORTAL_LIMITS.patterns) throw new Invalid(`${what}: more than ${PORTAL_LIMITS.patterns} patterns`);
+  const f: FileFilter = { name: text(name, what), patterns: [], mimes: [] };
+  for (const [kind, pattern] of rules) {
+    if (kind !== 0 && kind !== 1) throw new Invalid(`${what}: a pattern of kind ${kind}`);
+    (kind === 0 ? f.patterns : f.mimes).push(text(pattern, what));
+  }
+  return f;
+}
+
+/** The options of OpenFile, SaveFile or SaveFiles (a{sv}), checked; options not known are let be. */
+function parseOptions(method: string, options: Map<string, Variant>): Options {
+  const get = (key: string, sig: string): Value | undefined => {
+    const v = options.get(key);
+    if (v === undefined) return undefined;
+    if (v.sig !== sig) throw new Invalid(`option ${key} is of type ${v.sig}, not ${sig}`);
+    return v.value;
+  };
+  const directory = get('directory', 'b') === true;
+  const kind = method === 'SaveFile' ? 'save' : method === 'SaveFiles' || directory ? 'folder' : 'open';
+  const token = get('handle_token', 's') as string | undefined;
+  if (token !== undefined && !/^[A-Za-z0-9_]{1,64}$/.test(token)) throw new Invalid('handle_token: not 1 to 64 of A-Z, a-z, 0-9 and _');
+  get('modal', 'b');
+  get('choices', 'a(ssa(ss)s)');
+  const rawFilters = (get('filters', 'a(sa(us))') as Value[] | undefined) ?? [];
+  if (rawFilters.length > PORTAL_LIMITS.filters) throw new Invalid(`filters: more than ${PORTAL_LIMITS.filters}`);
+  const filters = rawFilters.map((f, i) => filter(f, `filter ${i}`));
+  let rawCurrent = (get('current_filter', '(sa(us))') as Value | undefined) ?? null;
+  let currentFilter: number | null = null;
+  if (rawCurrent) {
+    const want = JSON.stringify(rawCurrent);
+    const i = rawFilters.findIndex((f) => JSON.stringify(f) === want);
+    if (i >= 0) currentFilter = i;
+    else if (!filters.length) {
+      // A filter of its own, with no list: the only one there is.
+      filters.push(filter(rawCurrent, 'current_filter'));
+      rawFilters.push(rawCurrent);
+      currentFilter = 0;
+    } else rawCurrent = null;
+  }
+  const label = text((get('accept_label', 's') as string | undefined) ?? '', 'accept_label');
+  let currentName = text((get('current_name', 's') as string | undefined) ?? '', 'current_name');
+  const folder = get('current_folder', 'ay') as Uint8Array | undefined;
+  let currentFolder = folder ? bytePath(folder, 'current_folder') : '';
+  const file = get('current_file', 'ay') as Uint8Array | undefined;
+  if (file && kind === 'save') {
+    // The file being saved again: where it is, and its name, unless given.
+    const p = bytePath(file, 'current_file');
+    const cut = p.lastIndexOf('/');
+    if (!currentFolder && cut >= 0) currentFolder = p.slice(0, cut) || '/';
+    if (!currentName) currentName = p.slice(cut + 1);
+  }
+  let files: string[] | null = null;
+  if (method === 'SaveFiles') {
+    const list = (get('files', 'aay') as Uint8Array[] | undefined) ?? [];
+    if (list.length > PORTAL_LIMITS.paths) throw new Invalid(`files: more than ${PORTAL_LIMITS.paths}`);
+    files = list.map((b, i) => {
+      const name = bytePath(b, `file ${i}`);
+      const base = name.slice(name.lastIndexOf('/') + 1);
+      if (!base || base === '.' || base === '..') throw new Invalid(`file ${i}: no name`);
+      return base;
+    });
+  }
+  return {
+    kind,
+    multiple: kind === 'open' || kind === 'folder' ? get('multiple', 'b') === true && method === 'OpenFile' : false,
+    token: token ?? null,
+    // A mnemonic's underscore is the toolkit's: '_Open' is 'Open', '__' is '_'.
+    acceptLabel: label.replace(/_(_?)/g, '$1'),
+    filters,
+    currentFilter,
+    currentName,
+    currentFolder,
+    rawFilters,
+    rawCurrent,
+    files,
+  };
+}
+
+/** The embedder's answer to `r`, checked: absolute paths without NUL, as many as asked for; an index of the filters. */
+function checkAnswer(r: Request, reply: unknown): { paths: string[]; filter?: number } {
+  if (!reply || typeof reply !== 'object') throw new Invalid('not an object');
+  if ((reply as { cancel?: unknown }).cancel === true) return { paths: [] };
+  const { paths, filter } = reply as { paths?: unknown; filter?: unknown };
+  if (!Array.isArray(paths)) throw new Invalid('neither { paths } nor { cancel: true }');
+  if (paths.length === 0 || paths.length > PORTAL_LIMITS.paths || (!r.multiple && paths.length !== 1)) {
+    throw new Invalid(`${paths.length} paths, for a request of ${r.multiple ? 'one or more' : 'one'}`);
+  }
+  for (const p of paths) {
+    if (typeof p !== 'string' || !p.startsWith('/') || p.includes('\0') || new TextEncoder().encode(p).length > PORTAL_LIMITS.path) {
+      throw new Invalid(`a path that is not absolute, has NUL or is longer than ${PORTAL_LIMITS.path} bytes`);
+    }
+  }
+  if (filter !== undefined && !(Number.isInteger(filter) && (filter as number) >= 0 && (filter as number) < r.filters.length)) throw new Invalid(`filter ${String(filter)} is none of the ${r.filters.length}`);
+  return { paths: paths as string[], filter: filter as number | undefined };
+}
+
+/** `file://` URI of absolute path `p`, each segment percent-encoded. */
+export const fileUri = (p: string): string => `file://${p.split('/').map(encodeURIComponent).join('/')}`;
+
+const DOCTYPE = `<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN"
+"http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
+`;
+const CHOOSER_METHOD = (name: string): string =>
+  `    <method name="${name}"><arg type="s" name="parent_window" direction="in"/><arg type="s" name="title" direction="in"/><arg type="a{sv}" name="options" direction="in"/><arg type="o" name="handle" direction="out"/></method>\n`;
+const PORTAL_XML = `${DOCTYPE}<node>
+  <interface name="${CHOOSER}">
+${CHOOSER_METHOD('OpenFile')}${CHOOSER_METHOD('SaveFile')}${CHOOSER_METHOD('SaveFiles')}    <property name="version" type="u" access="read"/>
+  </interface>
+  <interface name="org.freedesktop.DBus.Properties">
+    <method name="Get"><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="v" direction="out"/></method>
+    <method name="GetAll"><arg type="s" direction="in"/><arg type="a{sv}" direction="out"/></method>
+    <method name="Set"><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="v" direction="in"/></method>
+  </interface>
+  <interface name="org.freedesktop.DBus.Introspectable"><method name="Introspect"><arg type="s" direction="out"/></method></interface>
+  <interface name="org.freedesktop.DBus.Peer"><method name="Ping"/></interface>
+</node>
+`;
+const REQUEST_XML = `${DOCTYPE}<node><interface name="${REQUEST}"><method name="Close"/><signal name="Response"><arg type="u"/><arg type="a{sv}"/></signal></interface></node>\n`;

@@ -25,7 +25,7 @@ export default async function ({ page, url, step, assert, has, requested }) {
       await step(`display (${where}): a Python client's window, its picture decoded in the page, input there and back, close${sdl ? '; the same for SDL3' : ''}`, async () => {
         const r = await page.evaluate(run, { frameUrl: where === 'frame' ? frameUrl : null, client: WAYLAND_CLIENT_PY, w: W, h: H, sdl: sdl ? SDL : null });
         assert.equal(r.error, undefined, `${r.error}\n${r.out}\n${r.sdl?.out ?? ''}`);
-        assert.deepEqual(r.env, { XDG_RUNTIME_DIR: '/run/user/0', WAYLAND_DISPLAY: 'wayland-0' });
+        assert.deepEqual(r.env, { XDG_RUNTIME_DIR: '/run/user/0', WAYLAND_DISPLAY: 'wayland-0', DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/0/bus' });
         assert.deepEqual(r.windows.map((w) => [w.title, w.appId, w.x, w.y, w.width, w.height, w.focused]), [['web', 'org.example.web', 0, 0, W, H, true]]);
         assert.deepEqual(r.size, [1280, 800]);
         for (const [x, y] of corners(W, H)) assert.deepEqual(r.pixels[`${x},${y}`], [...quadrant(x, y, W, H, 'ffff00'), 255], `pixel ${x}, ${y}`);

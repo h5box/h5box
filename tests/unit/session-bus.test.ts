@@ -1,0 +1,595 @@
+// The box's session bus and its file chooser portal (src/display/dbus-wire.ts, bus.ts, portal.ts; docs/display.md
+// 会话总线与 portal) with connections of the test's own (dbus-peer.ts): the wire format in both byte orders with every
+// type, its alignment, bounds and malformed input; match rules; the openings of SASL that client libraries use; names
+// gained and lost; each of the bus's methods; replies only to calls made, NoReply when the callee goes; the bounds that
+// close a connection alone; the portal's requests, answers, Close, the page going and no one to ask.
+// Clients that are not ours: tests/integration/session-bus.test.ts.
+
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { Bus, LIMITS, matches, parseRule } from '../../src/display/bus.ts';
+import { CALL, decodeBody, decodeMessage, encodeBody, encodeMessage, ERROR, messageLength, RETURN, SIGNAL, splitSignature, WireError, type Message, type Value } from '../../src/display/dbus-wire.ts';
+import { FilePortal, fileUri, PORTAL, PORTAL_LIMITS, PORTAL_PATH, type FileAskEvent } from '../../src/display/portal.ts';
+import { Peer, until } from './dbus-peer.ts';
+
+const tick = (): Promise<void> => new Promise((r) => setImmediate(r));
+
+/** A bus with a log, and a client said Hello. */
+async function setup(pid = 7): Promise<{ bus: Bus; logs: string[]; c: Peer }> {
+  const logs: string[] = [];
+  const bus = new Bus((m) => logs.push(m));
+  const c = await join(bus, pid);
+  return { bus, logs, c };
+}
+
+async function join(bus: Bus, pid = 8): Promise<Peer> {
+  const c = new Peer(pid);
+  void bus.serve(c);
+  await c.hello();
+  return c;
+}
+
+describe('session bus: the wire format (dbus-wire.ts)', () => {
+  const sample: [string, Value][] = [
+    ['y', 200],
+    ['b', true],
+    ['n', -2],
+    ['q', 65535],
+    ['i', -70000],
+    ['u', 4000000000],
+    ['x', -(1n << 40n)],
+    ['t', 1n << 63n],
+    ['d', 1.5],
+    ['s', 'ä b'],
+    ['o', '/a/b_1'],
+    ['g', 'a{sv}(ii)'],
+    ['v', { sig: 'as', value: ['x'] }],
+    ['ay', new Uint8Array([1, 2, 3])],
+    ['a(sa(us))', [['Text', [[0, '*.txt'], [1, 'text/plain']]]]],
+    ['a{sv}', new Map<Value, Value>([['k', { sig: 'u', value: 1 }], ['l', { sig: '(yd)', value: [1, 2.5] }]])],
+    ['(yx)', [1, 5n]],
+  ];
+
+  it('every type, both byte orders, each value at its alignment after a byte', () => {
+    for (const little of [true, false]) {
+      for (const [sig, value] of sample) {
+        const bytes = encodeBody(`y${sig}`, [7, value], little);
+        assert.deepEqual(decodeBody(`y${sig}`, bytes, little), [7, value], `${sig} ${little ? 'little' : 'big'}`);
+      }
+    }
+    // Alignment: a u after a y starts at 4, a t at 8, a struct at 8; the padding counts from the message's start.
+    assert.deepEqual([...encodeBody('yu', [1, 2])], [1, 0, 0, 0, 2, 0, 0, 0]);
+    assert.deepEqual([...encodeBody('y(y)', [1, [2]])], [1, 0, 0, 0, 0, 0, 0, 0, 2]);
+    assert.deepEqual([...encodeBody('yu', [1, 2], false)], [1, 0, 0, 0, 0, 0, 0, 2]);
+    // An empty array of 8-aligned elements: its padding is there, not counted in the length.
+    assert.deepEqual([...encodeBody('at', [[]])], [0, 0, 0, 0, 0, 0, 0, 0]);
+  });
+
+  it('a whole message: both byte orders, its header fields, a body passed on unchanged', () => {
+    for (const little of [true, false]) {
+      const bytes = encodeMessage({ type: SIGNAL, serial: 9, path: '/p', iface: 'a.b', member: 'M', sig: 'sv', body: ['x', { sig: 'i', value: 3 }], little });
+      assert.equal(messageLength(bytes.subarray(0, 16), 1 << 20), bytes.length);
+      const m = decodeMessage(bytes)!;
+      assert.deepEqual([m.type, m.serial, m.path, m.iface, m.member, m.sig, m.body, m.little], [SIGNAL, 9, '/p', 'a.b', 'M', 'sv', ['x', { sig: 'i', value: 3 }], little]);
+      // Passed on with a sender: the header changes, the body's bytes are the same.
+      const again = decodeMessage(encodeMessage({ ...m, sender: ':1.4' }))!;
+      assert.deepEqual([again.sender, again.body], [':1.4', m.body]);
+    }
+  });
+
+  it('signatures: what the specification allows, nothing else', () => {
+    assert.deepEqual(splitSignature('sa{sv}(ii)v'), ['s', 'a{sv}', '(ii)', 'v']);
+    for (const bad of ['a', '(', '()', '(i', '{sv}', 'a{vs}', 'a{s}', 'a{sss}', 'z', `${'a'.repeat(33)}i`, `${'('.repeat(33)}i${')'.repeat(33)}`, 's'.repeat(256)]) {
+      assert.throws(() => splitSignature(bad), WireError, bad);
+    }
+    assert.doesNotThrow(() => splitSignature(`${'a'.repeat(32)}i`));
+  });
+
+  it('malformed bodies are WireErrors', () => {
+    const bad: [string, number[], string][] = [
+      ['b', [2, 0, 0, 0], 'a boolean of 2'],
+      ['s', [1, 0, 0, 0, 0x41, 1], 'a string not ended by NUL'],
+      ['s', [1, 0, 0, 0, 0, 0], 'NUL in it'],
+      ['s', [1, 0, 0, 0, 0xff, 0], 'not UTF-8'],
+      ['o', [2, 0, 0, 0, 0x61, 0x62, 0], 'an object path'],
+      ['g', [1, 0x7a, 0], 'signature'],
+      ['v', [2, 0x69, 0x69, 0, 0, 0, 0, 0, 0, 0, 0, 0], 'a variant of'],
+      ['yu', [1, 9, 0, 0, 2, 0, 0, 0], 'padding that is not zero'],
+      ['u', [1, 0], 'ends inside a value'],
+      ['ai', [8, 0, 0, 0, 1, 0, 0, 0], 'ends inside a value'],
+      ['ai', [2, 0, 0, 0, 1, 0, 0, 0], "ends inside an element"],
+      ['ai', [0, 0, 0, 5, 0], 'an array of'],
+      ['h', [0, 0, 0, 0], 'a descriptor'],
+      ['y', [1, 2], 'bytes left'],
+    ];
+    for (const [sig, bytes, what] of bad) assert.throws(() => decodeBody(sig, new Uint8Array(bytes)), (e: Error) => e instanceof WireError && e.message.includes(what), `${sig} ${what}`);
+    // Variants within variants, past 64.
+    let v: Value = { sig: 'i', value: 1 };
+    for (let i = 0; i < 70; i++) v = { sig: 'v', value: v };
+    assert.throws(() => decodeBody('v', encodeBody('v', [v])), /variants nested too deep/);
+  });
+
+  it('malformed headers are WireErrors; a type not known is ignored', () => {
+    const ok = { type: CALL, serial: 1, path: '/', member: 'M', dest: 'a.b' };
+    const header = (patch: (b: Uint8Array) => void, msg: object = ok): Uint8Array => {
+      const b = encodeMessage(msg as never);
+      patch(b);
+      return b;
+    };
+    assert.throws(() => messageLength(header((b) => (b[0] = 0x58)).subarray(0, 16), 1 << 20), /byte order/);
+    assert.throws(() => messageLength(encodeMessage({ ...ok, sig: 'ay', body: [new Uint8Array(2000)] }).subarray(0, 16), 1024), /a message of/);
+    assert.throws(() => decodeMessage(header((b) => (b[3] = 2))), /protocol version/);
+    assert.throws(() => decodeMessage(header((b) => b.fill(0, 8, 12))), /serial of 0/);
+    for (const [msg, what] of [
+      [{ type: CALL, serial: 1, member: 'M' }, 'without its path'],
+      [{ type: SIGNAL, serial: 1, path: '/', member: 'M' }, 'without its path, interface'],
+      [{ type: ERROR, serial: 1, replySerial: 1 }, 'without its name'],
+      [{ type: RETURN, serial: 1 }, 'without its reply serial'],
+      [{ ...ok, iface: 'nodot' }, 'an interface'],
+      [{ ...ok, member: '1x' }, 'a member'],
+      [{ ...ok, dest: 'a..b' }, 'a destination'],
+      [{ ...ok, fds: 1 }, 'descriptors'],
+    ] as [object, string][]) {
+      assert.throws(() => decodeMessage(encodeMessage(msg as never)), (e: Error) => e instanceof WireError && e.message.includes(what), what);
+    }
+    assert.equal(decodeMessage(encodeMessage({ ...ok, type: 9 } as never)), null);
+  });
+});
+
+describe('session bus: match rules', () => {
+  const sig = (m: Partial<Message>): Message => ({ type: SIGNAL, flags: 0, serial: 1, sig: '', raw: new Uint8Array(0), little: true, body: [], ...m }) as Message;
+  const owner = (n: string): string | null => (n === 'org.x' ? ':1.5' : null);
+
+  it('each key matches', () => {
+    const m = sig({ sender: ':1.5', iface: 'a.b', member: 'M', path: '/a/b', dest: ':1.9', sig: 'sos', body: ['org.x.y', '/p/q', 'z'] });
+    for (const [rule, yes] of [
+      ["type='signal'", true],
+      ["type='method_call'", false],
+      ["sender='org.x'", true],
+      ["sender=':1.5'", true],
+      ["sender=':1.6'", false],
+      ["interface='a.b',member='M'", true],
+      ["member='N'", false],
+      ["path='/a/b'", true],
+      ["path_namespace='/a'", true],
+      ["path_namespace='/'", true],
+      ["path_namespace='/a/bc'", false],
+      ["destination=':1.9'", true],
+      ["arg0='org.x.y'", true],
+      ["arg0namespace='org.x'", true],
+      ["arg0namespace='org.xy'", false],
+      ["arg1path='/p/'", true],
+      ["arg1path='/p/q'", true],
+      ["arg1='/p/q'", false],
+      ["arg2='z',eavesdrop='true'", true],
+      ["arg3='z'", false],
+    ] as [string, boolean][]) {
+      assert.equal(matches(parseRule(rule), m, owner), yes, rule);
+    }
+  });
+
+  it('quoting, and what is refused', () => {
+    assert.equal(parseRule("arg0='it'\\''s'").args[0].value, "it's");
+    assert.equal(parseRule("member='M',type='signal'").text, parseRule("type='signal',member='M'").text);
+    for (const bad of ["type='x'", "foo='1'", "arg64='x'", "arg1namespace='a'", "member='M',member='N'", "path='/a',path_namespace='/b'", "interface='x'", "path='a'", "sender='a'", "member='unclosed", 'member', `member='${'M'.repeat(LIMITS.ruleText)}'`]) {
+      assert.throws(() => parseRule(bad), WireError, bad);
+    }
+  });
+});
+
+describe('session bus: connections (bus.ts)', () => {
+  it('SASL: the openings of libdbus, zbus (pipelined), GDBus and sd-bus; NEGOTIATE_UNIX_FD is refused', async () => {
+    const bus = new Bus();
+    const hello = (c: Peer): Uint8Array => c.encode({ type: CALL, dest: 'org.freedesktop.DBus', path: '/org/freedesktop/DBus', iface: 'org.freedesktop.DBus', member: 'Hello' });
+    // libdbus: one line at a time.
+    const lib = new Peer();
+    void bus.serve(lib);
+    lib.write('\0AUTH EXTERNAL 30\r\n');
+    await until(() => lib.lines.length === 1, 'OK');
+    assert.match(lib.lines[0], new RegExp(`^OK ${bus.guid}$`));
+    lib.write('NEGOTIATE_UNIX_FD\r\n');
+    await until(() => lib.lines.length === 2, 'ERROR');
+    assert.match(lib.lines[1], /^ERROR/);
+    lib.write('BEGIN\r\n');
+    lib.write(hello(lib));
+    await until(() => lib.messages.length >= 2, 'Hello and NameAcquired');
+    // zbus: everything up to Hello in one write.
+    const z = new Peer();
+    void bus.serve(z);
+    const head = Uint8Array.from('\0AUTH EXTERNAL 30\r\nNEGOTIATE_UNIX_FD\r\nBEGIN\r\n', (c) => c.charCodeAt(0));
+    const h = hello(z);
+    const both = new Uint8Array(head.length + h.length);
+    both.set(head);
+    both.set(h, head.length);
+    z.write(both);
+    await until(() => z.messages.find((m) => m.type === RETURN), 'zbus Hello');
+    // GDBus: a bare AUTH, then EXTERNAL without data, then DATA; sd-bus: EXTERNAL without data, DATA with none.
+    const g = new Peer();
+    void bus.serve(g);
+    g.write('\0AUTH\r\n');
+    await until(() => g.lines.length === 1, 'REJECTED');
+    assert.equal(g.lines[0], 'REJECTED EXTERNAL');
+    g.write('AUTH EXTERNAL\r\n');
+    await until(() => g.lines.length === 2, 'DATA');
+    assert.equal(g.lines[1], 'DATA');
+    g.write('DATA\r\n');
+    await until(() => g.lines.length === 3, 'OK');
+    assert.match(g.lines[2], /^OK /);
+    const sd = new Peer();
+    void bus.serve(sd);
+    sd.write('\0AUTH EXTERNAL\r\nDATA \r\nBEGIN\r\n');
+    sd.write(hello(sd));
+    await until(() => sd.messages.find((m) => m.type === RETURN), 'sd-bus Hello');
+    // What else a client may say: refused, the connection stays.
+    const o = new Peer();
+    void bus.serve(o);
+    o.write('\0BEGIN\r\nDATA 30\r\nAUTH ANONYMOUS\r\nAUTH EXTERNAL 7a\r\nAUTH EXTERNAL\r\nDATA 7a\r\nFOO\r\nAUTH EXTERNAL 30\r\nCANCEL\r\n');
+    await until(() => o.lines.length === 9, 'nine replies');
+    assert.deepEqual(o.lines.map((l) => l.split(' ')[0]), ['ERROR', 'ERROR', 'REJECTED', 'REJECTED', 'DATA', 'REJECTED', 'ERROR', 'OK', 'REJECTED']);
+    assert.equal(o.closed, false);
+  });
+
+  it('closes a connection that breaks SASL or the protocol, alone: others go on', async () => {
+    const { bus, logs, c } = await setup();
+    const cases: [string, (p: Peer) => void, RegExp][] = [
+      ['no NUL first', (p) => p.write('AUTH EXTERNAL 30\r\n'), /first byte is not NUL/],
+      ['a long line', (p) => p.write(`\0${'A'.repeat(LIMITS.saslLine + 1)}`), /SASL line too long/],
+      ['not ASCII', (p) => p.write('\0AUTH \xff\r\n'), /not ASCII/],
+      ['too many commands', (p) => p.write(`\0${'FOO\r\n'.repeat(LIMITS.saslCommands + 1)}`), /more than \d+ SASL commands/],
+      ['no Hello first', (p) => {
+        p.write('\0AUTH EXTERNAL 30\r\nBEGIN\r\n');
+        p.write(p.encode({ type: CALL, dest: 'org.freedesktop.DBus', path: '/', member: 'GetId' }));
+      }, /first message is not Hello/],
+      ['a malformed message', async (p) => {
+        await p.hello();
+        const b = p.encode({ type: CALL, dest: 'a.b', path: '/', member: 'M', sig: 'b', body: [true] });
+        b[b.length - 4] = 3;
+        p.write(b);
+      }, /a boolean of 3/],
+      ['a message too long', async (p) => {
+        await p.hello();
+        p.write(p.encode({ type: CALL, dest: 'a.b', path: '/', member: 'M', sig: 'ay', body: [new Uint8Array(LIMITS.message)] }).subarray(0, 64));
+      }, /a message of/],
+      ['descriptors', async (p) => {
+        await p.hello();
+        p.write(new Uint8Array(1), [3]);
+      }, /descriptors/],
+    ];
+    for (const [what, act, log] of cases) {
+      const p = new Peer(9);
+      void bus.serve(p);
+      await act(p);
+      await until(() => p.closed, `${what}: closed`);
+      assert.match(logs.at(-1)!, log, what);
+      assert.match(logs.at(-1)!, /^bus: process 9.*its connection is closed$/);
+    }
+    assert.equal((await c.bus('GetId')).body[0], bus.guid);
+  });
+
+  it('names: Hello, RequestName and ReleaseName, NameOwnerChanged, a connection gone; reserved names; ListNames', async () => {
+    const { bus, c } = await setup();
+    const d = await join(bus);
+    await c.bus('AddMatch', 's', ["type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged'"]);
+    assert.deepEqual((await c.bus('RequestName', 'su', ['org.x.Y', 4])).body, [1]);
+    await c.signal((m) => m.member === 'NameAcquired' && m.body[0] === 'org.x.Y', 'NameAcquired');
+    await c.signal((m) => m.member === 'NameOwnerChanged' && m.body[0] === 'org.x.Y', 'NameOwnerChanged');
+    assert.deepEqual((await c.bus('RequestName', 'su', ['org.x.Y', 0])).body, [4]);
+    assert.deepEqual((await d.bus('RequestName', 'su', ['org.x.Y', 2])).body, [3]);
+    assert.deepEqual((await d.bus('GetNameOwner', 's', ['org.x.Y'])).body, [c.name]);
+    assert.deepEqual((await d.bus('NameHasOwner', 's', ['org.x.Y'])).body, [true]);
+    assert.deepEqual((await d.bus('ListQueuedOwners', 's', ['org.x.Y'])).body, [[c.name]]);
+    assert.deepEqual((await d.bus('ReleaseName', 's', ['org.x.Y'])).body, [3]);
+    assert.deepEqual((await d.bus('ReleaseName', 's', ['org.x.Z'])).body, [2]);
+    assert.deepEqual(((await c.bus('ListNames')).body[0] as string[]).sort(), ['org.freedesktop.DBus', c.name, d.name, 'org.x.Y'].sort());
+    assert.deepEqual((await c.bus('ReleaseName', 's', ['org.x.Y'])).body, [1]);
+    await c.signal((m) => m.member === 'NameLost' && m.body[0] === 'org.x.Y', 'NameLost');
+    assert.equal((await d.bus('GetNameOwner', 's', ['org.x.Y'])).error, 'org.freedesktop.DBus.Error.NameHasNoOwner');
+    // Names that are none to take.
+    for (const [name, error] of [[':1.9', 'InvalidArgs'], ['nodot', 'InvalidArgs'], ['org.freedesktop.DBus', 'AccessDenied'], [PORTAL, 'AccessDenied']]) {
+      assert.equal((await d.bus('RequestName', 'su', [name, 0])).error, `org.freedesktop.DBus.Error.${error}`, name);
+    }
+    // A name, then the connection goes: the name goes with it, and everyone watching hears both.
+    await d.bus('RequestName', 'su', ['org.x.D', 0]);
+    d.hangUp();
+    await c.signal((m) => m.member === 'NameOwnerChanged' && m.body[0] === 'org.x.D' && m.body[2] === '', 'org.x.D gone');
+    await c.signal((m) => m.member === 'NameOwnerChanged' && m.body[0] === d.name && m.body[2] === '', `${d.name} gone`);
+    assert.deepEqual((await c.bus('NameHasOwner', 's', ['org.x.D'])).body, [false]);
+  });
+
+  it("answers each of the bus's methods (and an error for one it has not, or the wrong arguments)", async () => {
+    const { bus, c } = await setup(42);
+    const err = (r: Message): string | undefined => r.error?.replace('org.freedesktop.DBus.Error.', '');
+    assert.equal(err(await c.bus('Hello')), 'Failed');
+    assert.deepEqual((await c.bus('GetId')).body, [bus.guid]);
+    assert.deepEqual((await c.bus('ListActivatableNames')).body, [['org.freedesktop.DBus']]);
+    assert.deepEqual((await c.bus('GetNameOwner', 's', ['org.freedesktop.DBus'])).body, ['org.freedesktop.DBus']);
+    assert.equal(err(await c.bus('StartServiceByName', 'su', ['org.none', 0])), 'ServiceUnknown');
+    assert.deepEqual((await c.bus('StartServiceByName', 'su', [c.name, 0])).body, [2]);
+    assert.deepEqual((await c.bus('GetConnectionUnixProcessID', 's', [c.name])).body, [42]);
+    assert.deepEqual((await c.bus('GetConnectionCredentials', 's', [c.name])).body, [new Map([['ProcessID', { sig: 'u', value: 42 }]])]);
+    assert.equal(err(await c.bus('GetConnectionUnixProcessID', 's', [':1.999'])), 'NameHasNoOwner');
+    assert.deepEqual((await c.bus('ReloadConfig')).body, []);
+    assert.equal(err(await c.bus('AddMatch', 's', ['bad'])), 'MatchRuleInvalid');
+    assert.equal(err(await c.bus('RemoveMatch', 's', ["member='M'"])), 'MatchRuleNotFound');
+    await c.bus('AddMatch', 's', ["member='M'"]);
+    assert.equal((await c.bus('RemoveMatch', 's', ["member='M'"])).type, RETURN);
+    assert.equal(err(await c.bus('GetNameOwner', 'u', [1])), 'InvalidArgs');
+    assert.equal(err(await c.bus('NoSuch')), 'UnknownMethod');
+    const at = (iface: string, member: string, sig = '', body: Value[] = []) => c.ask('org.freedesktop.DBus', '/', iface, member, sig, body);
+    assert.equal((await at('org.freedesktop.DBus.Peer', 'Ping')).type, RETURN);
+    assert.deepEqual((await at('org.freedesktop.DBus.Peer', 'GetMachineId')).body, [bus.guid]);
+    assert.match((await at('org.freedesktop.DBus.Introspectable', 'Introspect')).body[0] as string, /<interface name="org.freedesktop.DBus">/);
+    assert.deepEqual((await at('org.freedesktop.DBus.Properties', 'Get', 'ss', ['org.freedesktop.DBus', 'Features'])).body, [{ sig: 'as', value: [] }]);
+    assert.equal((await at('org.freedesktop.DBus.Properties', 'GetAll', 's', ['org.freedesktop.DBus'])).type, RETURN);
+    assert.equal(err(await at('org.freedesktop.DBus.Properties', 'GetAll', 's', ['a.b'])), 'UnknownInterface');
+    // No reply wanted: none sent (the next call's reply is the next message).
+    c.call('org.freedesktop.DBus', '/', 'org.freedesktop.DBus', 'GetId', '', [], 1);
+    const before = c.messages.length;
+    await c.bus('GetId');
+    assert.equal(c.messages.length, before + 1);
+  });
+
+  it('routing: calls and their replies, unicast and broadcast signals; replies only to calls made; NoReply when the callee goes', async () => {
+    const { bus, c } = await setup();
+    const d = await join(bus);
+    const e = await join(bus);
+    // A call to d, its reply from d; another reply from e to the same serial is dropped.
+    const serial = c.call(d.name, '/o', 'a.b', 'M', 's', ['hi']);
+    const got = await until(() => d.messages.find((m) => m.member === 'M'), 'the call at d');
+    assert.deepEqual([got.sender, got.body], [c.name, ['hi']]);
+    e.write(e.encode({ type: RETURN, replySerial: serial, dest: c.name, sig: 's', body: ['forged'] }));
+    d.write(d.encode({ type: RETURN, replySerial: serial, dest: c.name, sig: 's', body: ['real'] }));
+    assert.deepEqual((await c.reply(serial)).body, ['real']);
+    d.write(d.encode({ type: RETURN, replySerial: serial, dest: c.name, sig: 's', body: ['twice'] }));
+    await d.bus('GetId');
+    assert.equal(c.messages.filter((m) => m.replySerial === serial).length, 1);
+    // To no one: ServiceUnknown; without a destination: refused.
+    assert.equal((await c.ask('org.none', '/', 'a.b', 'M')).error, 'org.freedesktop.DBus.Error.ServiceUnknown');
+    assert.equal((await c.reply(c.call(undefined as never, '/', 'a.b', 'M'))).error, 'org.freedesktop.DBus.Error.InvalidArgs');
+    // Signals: a broadcast to the rules that match it (the sender's own too), a unicast to its destination alone.
+    await c.bus('AddMatch', 's', ["interface='a.b',member='S'"]);
+    await e.bus('AddMatch', 's', ["member='T'"]);
+    d.write(d.encode({ type: SIGNAL, path: '/o', iface: 'a.b', member: 'S', sig: 'u', body: [1] }));
+    await c.signal((m) => m.member === 'S', 'S at c');
+    d.write(d.encode({ type: SIGNAL, path: '/o', iface: 'a.b', member: 'T', dest: c.name }));
+    await c.signal((m) => m.member === 'T', 'T at c');
+    await e.bus('GetId');
+    assert.equal(e.messages.some((m) => m.member === 'S' || m.member === 'T'), false);
+    // A call waits at e, which goes: NoReply.
+    const lost = c.call(e.name, '/o', 'a.b', 'M');
+    await until(() => e.messages.find((m) => m.member === 'M'), 'the call at e');
+    e.hangUp();
+    assert.equal((await c.reply(lost)).error, 'org.freedesktop.DBus.Error.NoReply');
+  });
+
+  it('bounds: connections, match rules, names, calls waiting; a connection that does not read is closed alone', async () => {
+    const { bus, logs, c } = await setup();
+    for (let i = 0; i < LIMITS.rules; i++) c.call('org.freedesktop.DBus', '/', 'org.freedesktop.DBus', 'AddMatch', 's', [`member='M${i}'`], 1);
+    assert.equal((await c.bus('AddMatch', 's', ["member='X'"])).error, 'org.freedesktop.DBus.Error.LimitsExceeded');
+    for (let i = 0; i < LIMITS.names; i++) c.call('org.freedesktop.DBus', '/', 'org.freedesktop.DBus', 'RequestName', 'su', [`org.n.N${i}`, 0], 1);
+    assert.equal((await c.bus('RequestName', 'su', ['org.n.X', 0])).error, 'org.freedesktop.DBus.Error.LimitsExceeded');
+    const d = await join(bus);
+    for (let i = 0; i < LIMITS.replies; i++) c.call(d.name, '/', 'a.b', 'M');
+    assert.equal((await c.ask(d.name, '/', 'a.b', 'M')).error, 'org.freedesktop.DBus.Error.LimitsExceeded');
+    // Connections: past the bound, a new one is closed at once.
+    const more: Peer[] = [];
+    for (let i = 2; i < LIMITS.connections; i++) {
+      const p = new Peer();
+      void bus.serve(p);
+      more.push(p);
+    }
+    const over = new Peer(77);
+    void bus.serve(over);
+    assert.equal(over.closed, true);
+    assert.match(logs.at(-1)!, /more than 128 connections: process 77's is closed/);
+    for (const p of more) p.hangUp();
+    await until(() => more.every((p) => p.closed), 'the others closed');
+    // A client that stops reading: past LIMITS.queued it is closed; c goes on.
+    const slow = await join(bus, 66);
+    slow.sendLimit = slow.received;
+    await slow.bus('AddMatch', 's', ["member='Big'"]).catch(() => {});
+    slow.sendLimit = slow.received;
+    for (let i = 0; i * 512 * 1024 <= LIMITS.queued && !slow.closed; i++) {
+      d.write(d.encode({ type: SIGNAL, path: '/', iface: 'a.b', member: 'Big', sig: 'ay', body: [new Uint8Array(512 * 1024)] }));
+      await tick();
+    }
+    await until(() => slow.closed, 'the slow one closed');
+    assert.match(logs.join('\n'), /process 66 \(:1\.\d+\) does not read what it is sent: its connection is closed/);
+    assert.equal((await c.bus('GetId')).type, RETURN);
+  });
+});
+
+describe('session bus: the file chooser portal (portal.ts)', () => {
+  function portalSetup() {
+    const logs: string[] = [];
+    const bus = new Bus((m) => logs.push(m));
+    const portal = new FilePortal(bus, (pid) => (pid === 7 ? { app: 'editor', window: 3 } : { app: 'prog', window: null }), (m) => logs.push(m));
+    const events: FileAskEvent[] = [];
+    return { bus, portal, logs, events, tell: (e: FileAskEvent) => events.push(e) };
+  }
+  const open = (c: Peer, method = 'OpenFile', options: [string, { sig: string; value: Value }][] = [], title = 'Open a text') => c.ask(PORTAL, PORTAL_PATH, 'org.freedesktop.portal.FileChooser', method, 'ssa{sv}', ['', title, new Map<Value, Value>(options)]);
+  const response = (c: Peer, path: string) => c.signal((m) => m.member === 'Response' && m.path === path, `Response on ${path}`);
+  const bytes = (s: string): Uint8Array => new TextEncoder().encode(`${s}\0`);
+  const TEXT = ['Text', [[0, '*.txt'], [1, 'text/plain']]];
+  const ALL_FILES = ['All', [[0, '*']]];
+
+  it('without a page: no portal on the bus (ServiceUnknown at once); with one and no one to ask: 2 at once', async () => {
+    const { bus, portal } = portalSetup();
+    const c = await join(bus, 7);
+    const t = performance.now();
+    assert.equal((await open(c)).error, 'org.freedesktop.DBus.Error.ServiceUnknown');
+    assert.deepEqual((await c.bus('NameHasOwner', 's', [PORTAL])).body, [false]);
+    portal.attach();
+    const r = await open(c, 'OpenFile', [['handle_token', { sig: 's', value: 'tok1' }]]);
+    const path = `${PORTAL_PATH}/request/${c.name.slice(1).replace('.', '_')}/tok1`;
+    assert.deepEqual(r.body, [path]);
+    assert.deepEqual((await response(c, path)).body, [2, new Map()]);
+    assert.ok(performance.now() - t < 1000);
+  });
+
+  it('a question with the options as asked, its answer as file:// URIs and the filter chosen', async () => {
+    const { bus, portal, events, tell } = portalSetup();
+    portal.attach();
+    portal.watch(tell);
+    const c = await join(bus, 7);
+    await c.bus('AddMatch', 's', [`type='signal',sender='${PORTAL}',interface='org.freedesktop.portal.Request',member='Response'`]);
+    const r = await open(c, 'OpenFile', [
+      ['handle_token', { sig: 's', value: 'a' }],
+      ['multiple', { sig: 'b', value: true }],
+      ['accept_label', { sig: 's', value: '_Open __it' }],
+      ['filters', { sig: 'a(sa(us))', value: [TEXT, ALL_FILES] }],
+      ['current_filter', { sig: '(sa(us))', value: ALL_FILES }],
+      ['current_folder', { sig: 'ay', value: bytes('/tmp') }],
+      ['modal', { sig: 'b', value: true }],
+      ['x-own', { sig: 'a{sv}', value: new Map() }],
+    ]);
+    const path = r.body[0] as string;
+    const { type, ...ask } = await until(() => events[0], 'the ask');
+    assert.equal(type, 'fileAsk');
+    assert.deepEqual(ask, {
+      ask: 1, pid: 7, app: 'editor', window: 3, kind: 'open', multiple: true, title: 'Open a text', acceptLabel: 'Open _it',
+      filters: [{ name: 'Text', patterns: ['*.txt'], mimes: ['text/plain'] }, { name: 'All', patterns: ['*'], mimes: [] }],
+      currentFilter: 1, currentName: '', currentFolder: '/tmp',
+    });
+    portal.answer(1, { paths: ['/tmp/a b.txt', '/root/ü'], filter: 0 });
+    const res = await response(c, path);
+    assert.deepEqual(res.body, [0, new Map([['uris', { sig: 'as', value: ['file:///tmp/a%20b.txt', 'file:///root/%C3%BC'] }], ['current_filter', { sig: '(sa(us))', value: TEXT }]])]);
+    assert.equal(res.sender, c.name.replace(/\d+$/, (n) => String(Number(n) - 1)), 'from the portal, which joined before c');
+    // Answered: the embedder does not hear it is void.
+    assert.equal(events.length, 1);
+  });
+
+  it('save, folder, SaveFiles; the options each method takes', async () => {
+    const { bus, portal, events, tell } = portalSetup();
+    portal.attach();
+    portal.watch(tell);
+    const c = await join(bus, 9);
+    const asks = (): Extract<FileAskEvent, { type: 'fileAsk' }>[] => events.filter((e) => e.type === 'fileAsk') as never;
+    const save = await open(c, 'SaveFile', [['current_name', { sig: 's', value: 'out.txt' }], ['current_filter', { sig: '(sa(us))', value: TEXT }], ['multiple', { sig: 'b', value: true }]], 'Save as');
+    await until(() => asks().length === 1, 'save');
+    assert.deepEqual(asks()[0], { type: 'fileAsk', ask: 1, pid: 9, app: 'prog', window: null, kind: 'save', multiple: false, title: 'Save as', acceptLabel: '', filters: [{ name: 'Text', patterns: ['*.txt'], mimes: ['text/plain'] }], currentFilter: 0, currentName: 'out.txt', currentFolder: '' });
+    portal.answer(1, { paths: ['/root/out.txt'] });
+    assert.deepEqual((await response(c, save.body[0] as string)).body, [0, new Map([['uris', { sig: 'as', value: ['file:///root/out.txt'] }], ['current_filter', { sig: '(sa(us))', value: TEXT }]])]);
+    // A file saved again: its folder and name.
+    await open(c, 'SaveFile', [['current_file', { sig: 'ay', value: bytes('/home/u/doc.md') }]]);
+    await until(() => asks().length === 2, 'save again');
+    assert.deepEqual([asks()[1].currentFolder, asks()[1].currentName], ['/home/u', 'doc.md']);
+    const folder = await open(c, 'OpenFile', [['directory', { sig: 'b', value: true }]]);
+    await until(() => asks().length === 3, 'folder');
+    assert.deepEqual([asks()[2].kind, asks()[2].multiple], ['folder', false]);
+    portal.answer(3, { paths: ['/tmp'] });
+    assert.deepEqual((await response(c, folder.body[0] as string)).body[1], new Map([['uris', { sig: 'as', value: ['file:///tmp'] }]]));
+    const many = await open(c, 'SaveFiles', [['files', { sig: 'aay', value: [bytes('a.txt'), bytes('/x/b.txt')] }]]);
+    await until(() => asks().length === 4, 'SaveFiles');
+    assert.deepEqual([asks()[3].kind, asks()[3].multiple], ['folder', false]);
+    portal.answer(4, { paths: ['/out/'] });
+    assert.deepEqual((await response(c, many.body[0] as string)).body[1], new Map([['uris', { sig: 'as', value: ['file:///out/a.txt', 'file:///out/b.txt'] }]]));
+  });
+
+  it('a cancel; answers that are none are a cancel, logged; each answer once', async () => {
+    const { bus, portal, logs, events, tell } = portalSetup();
+    portal.attach();
+    portal.watch(tell);
+    const c = await join(bus, 7);
+    const replies: unknown[] = [{ cancel: true }, null, 'x', { paths: [] }, { paths: ['rel'] }, { paths: ['/a\0b'] }, { paths: ['/a', '/b'] }, { paths: ['/a'], filter: 5 }, { paths: [`/${'a'.repeat(PORTAL_LIMITS.path)}`] }];
+    for (const [i, reply] of replies.entries()) {
+      const r = await open(c);
+      await until(() => events.length === i + 1, 'asked');
+      portal.answer(i + 1, reply);
+      portal.answer(i + 1, { paths: ['/late'] });
+      assert.deepEqual((await response(c, r.body[0] as string)).body, [1, new Map()], JSON.stringify(reply));
+    }
+    assert.equal(logs.filter((l) => /^portal: the answer to file ask \d+ is taken as a cancel: /.test(l)).length, replies.length - 1);
+    assert.equal(c.messages.filter((m) => m.member === 'Response').length, replies.length);
+    assert.equal(events.filter((e) => e.type === 'fileAskGone').length, 0);
+  });
+
+  it('Close voids the question (no Response); the caller leaving too; the page going answers 2, then the name goes', async () => {
+    const { bus, portal, events, tell } = portalSetup();
+    portal.attach();
+    portal.watch(tell);
+    const c = await join(bus, 7);
+    const d = await join(bus, 7);
+    await c.bus('AddMatch', 's', [`type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged',arg0='${PORTAL}'`]);
+    const r1 = (await open(c)).body[0] as string;
+    await until(() => events.length === 1, 'ask 1');
+    // Only its caller closes it.
+    assert.equal((await d.ask(PORTAL, r1, 'org.freedesktop.portal.Request', 'Close')).error, 'org.freedesktop.DBus.Error.AccessDenied');
+    assert.equal((await c.ask(PORTAL, r1, 'org.freedesktop.portal.Request', 'Close')).type, RETURN);
+    assert.deepEqual(events[1], { type: 'fileAskGone', ask: 1 });
+    portal.answer(1, { paths: ['/a'] });
+    await open(d);
+    await until(() => events.length === 3, 'ask 2');
+    d.hangUp();
+    await until(() => events.length === 4, 'gone 2');
+    assert.deepEqual(events[3], { type: 'fileAskGone', ask: 2 });
+    const r3 = (await open(c)).body[0] as string;
+    const r4 = (await open(c)).body[0] as string;
+    await until(() => events.length === 6, 'asks 3 and 4');
+    portal.detach();
+    for (const p of [r3, r4]) assert.deepEqual((await response(c, p)).body, [2, new Map()]);
+    const gone = await c.signal((m) => m.member === 'NameOwnerChanged' && m.body[2] === '', 'the name gone');
+    // The Responses came before the name went.
+    assert.ok(c.messages.indexOf(gone) > c.messages.findIndex((m) => m.path === r4));
+    assert.deepEqual(events.slice(6), [{ type: 'fileAskGone', ask: 3 }, { type: 'fileAskGone', ask: 4 }]);
+    assert.equal(c.messages.some((m) => m.path === r1 && m.member === 'Response'), false);
+    assert.equal((await open(c)).error, 'org.freedesktop.DBus.Error.ServiceUnknown');
+    // The one asking stops: the questions waiting are answered 2.
+    portal.attach();
+    const r5 = (await open(c)).body[0] as string;
+    await until(() => events.length === 9, 'ask 5');
+    portal.watch(null);
+    assert.deepEqual((await response(c, r5)).body, [2, new Map()]);
+  });
+
+  it('version, Introspect along the path, Properties, Ping; methods and objects it has not', async () => {
+    const { bus, portal } = portalSetup();
+    portal.attach();
+    const c = await join(bus);
+    const P = 'org.freedesktop.DBus.Properties';
+    assert.deepEqual((await c.ask(PORTAL, PORTAL_PATH, P, 'Get', 'ss', ['org.freedesktop.portal.FileChooser', 'version'])).body, [{ sig: 'u', value: 4 }]);
+    assert.deepEqual((await c.ask(PORTAL, PORTAL_PATH, P, 'GetAll', 's', ['org.freedesktop.portal.FileChooser'])).body, [new Map([['version', { sig: 'u', value: 4 }]])]);
+    assert.deepEqual((await c.ask(PORTAL, PORTAL_PATH, P, 'GetAll', 's', ['org.freedesktop.DBus.Peer'])).body, [new Map()]);
+    assert.equal((await c.ask(PORTAL, PORTAL_PATH, P, 'Set', 'ssv', ['org.freedesktop.portal.FileChooser', 'version', { sig: 'u', value: 1 }])).error, 'org.freedesktop.DBus.Error.PropertyReadOnly');
+    assert.equal((await c.ask(PORTAL, PORTAL_PATH, P, 'Get', 'ss', ['a.b', 'c'])).error, 'org.freedesktop.DBus.Error.InvalidArgs');
+    const xml = (await c.ask(PORTAL, PORTAL_PATH, 'org.freedesktop.DBus.Introspectable', 'Introspect')).body[0] as string;
+    assert.match(xml, /<interface name="org.freedesktop.portal.FileChooser">/);
+    assert.match(xml, /<property name="version" type="u" access="read"\/>/);
+    for (const [path, child] of [['/', 'org'], ['/org', 'freedesktop'], ['/org/freedesktop/portal', 'desktop']]) {
+      assert.match((await c.ask(PORTAL, path, 'org.freedesktop.DBus.Introspectable', 'Introspect')).body[0] as string, new RegExp(`<node name="${child}"/>`), path);
+    }
+    assert.equal((await c.ask(PORTAL, PORTAL_PATH, 'org.freedesktop.DBus.Peer', 'Ping')).type, RETURN);
+    assert.equal((await c.ask(PORTAL, PORTAL_PATH, 'a.b', 'Nope')).error, 'org.freedesktop.DBus.Error.UnknownMethod');
+    assert.equal((await c.ask(PORTAL, '/elsewhere', 'a.b', 'Nope')).error, 'org.freedesktop.DBus.Error.UnknownObject');
+  });
+
+  it('options checked: the wrong types, past the bounds, a token taken; requests waiting are bounded', async () => {
+    const { bus, portal, events, tell } = portalSetup();
+    portal.attach();
+    portal.watch(tell);
+    const c = await join(bus);
+    const invalid = async (options: [string, { sig: string; value: Value }][], what: string, title?: string) => {
+      const r = await open(c, 'OpenFile', options, title);
+      assert.equal(r.error, 'org.freedesktop.DBus.Error.InvalidArgs', what);
+    };
+    await invalid([['multiple', { sig: 's', value: 'yes' }]], 'multiple of s');
+    await invalid([['handle_token', { sig: 's', value: 'a-b' }]], 'a token not of a path');
+    await invalid([['filters', { sig: 'a(sa(us))', value: [['x', [[2, '*']]]] }]], 'a pattern of kind 2');
+    await invalid([['filters', { sig: 'a(sa(us))', value: Array.from({ length: PORTAL_LIMITS.filters + 1 }, () => ALL_FILES) }]], 'too many filters');
+    await invalid([['filters', { sig: 'a(sa(us))', value: [['x', Array.from({ length: PORTAL_LIMITS.patterns + 1 }, () => [0, '*'])]] }]], 'too many patterns');
+    await invalid([['current_folder', { sig: 'ay', value: new Uint8Array([0x2f, 0xff, 0]) }]], 'a folder not UTF-8');
+    await invalid([['current_folder', { sig: 'ay', value: new Uint8Array(PORTAL_LIMITS.path + 2).fill(0x61) }]], 'a folder too long');
+    await invalid([], 'a title too long', 'T'.repeat(PORTAL_LIMITS.text + 1));
+    assert.equal((await c.ask(PORTAL, PORTAL_PATH, 'org.freedesktop.portal.FileChooser', 'OpenFile', 'ss', ['', ''])).error, 'org.freedesktop.DBus.Error.InvalidArgs');
+    assert.equal(events.length, 0);
+    await open(c, 'OpenFile', [['handle_token', { sig: 's', value: 'same' }]]);
+    assert.equal((await open(c, 'OpenFile', [['handle_token', { sig: 's', value: 'same' }]])).error, 'org.freedesktop.DBus.Error.InvalidArgs');
+    for (let i = 1; i < PORTAL_LIMITS.requests; i++) await open(c);
+    assert.equal((await open(c)).error, 'org.freedesktop.DBus.Error.LimitsExceeded');
+    assert.equal(events.length, PORTAL_LIMITS.requests);
+  });
+
+  it('fileUri: each segment percent-encoded', () => {
+    assert.equal(fileUri('/a b/#?%/ü'), 'file:///a%20b/%23%3F%25/%C3%BC');
+  });
+});
