@@ -2,14 +2,16 @@
 // volume in this page's IndexedDB; the rest of the system starts afresh each time (docs/volumes.md). Only the public
 // API: boot(), box.mount(), box.display.enable(), apps() and attach(el, { desktop }).
 //
-// ?lang=zh|en (default: the browser's language); ?reset=1 asks, then empties the home folder; ?net=, ?relay=, ?fetch=,
-// &proxy=, &dns= as on the developer view (network.ts).
+// ?lang=zh|en (default: the browser's language); #reset at the end of the address (or ?reset=1) asks, then empties the
+// home folder; ?net=, ?relay=, ?fetch=, &proxy=, &dns= as on the developer view (network.ts).
 
-import { boot, indexedDbVolumeStore, type AppInfo, type H5Box } from '../src/index.ts';
+import { boot, indexedDbVolumeStore, type AppInfo, type H5Box, type WindowInfo } from '../src/index.ts';
 import { allowRelayHosts, demoNetwork } from './network.ts';
 
 /** The IndexedDB database the home folder is kept in, and the volume's key. */
 const HOME = 'h5box-desktop-home';
+/** The Web Lock a box holds while the volume is mounted (docs/volumes.md). */
+const LOCK = `h5box-volume:${HOME}`;
 
 const params = new URLSearchParams(location.search);
 const zh = /^zh/i.test(params.get('lang') ?? navigator.language);
@@ -28,7 +30,9 @@ const WORDS = {
     resetDetail: '主文件夹和桌面上的文件都会被删掉，删掉就找不回来了。',
     resetYes: '清空，从头开始',
     resetNo: '不清空，照常打开',
-    resetBlocked: '这台电脑还在另一个标签页里开着。关掉那个标签页，再点重试。',
+    resetting: '正在清空…',
+    resetBusy: '这台电脑还在另一个标签页里开着，没有清空。关掉那个标签页，再试一次。',
+    again: '再试一次',
     failed: '电脑没能启动，请重试。',
     unsupported: '这个浏览器打不开这台电脑。请换用新版的 Chrome、Edge 或 Firefox。',
     unsupportedWhy: '需要 WebAssembly 与共享内存（SharedArrayBuffer）。',
@@ -36,19 +40,23 @@ const WORDS = {
     isolationWhy:
       '给网站管理员：页面没有跨源隔离。服务器要发 Cross-Origin-Opener-Policy: same-origin 与 Cross-Origin-Embedder-Policy: require-corp 两个响应头。',
     framed: '这个页面嵌在别的网页里，没法在这里启动。请在新标签页里打开它。',
-    download: (file: string) => `有个文件没下载下来（${file}）。检查一下网络，再点重试。`,
+    download: (file: string) => `没能下载 ${file}，可能是网络的问题。检查一下网络，再点重试。`,
+    missing: (file: string) => `服务器上没有 ${file}，这台电脑启动不了。请联系网站的管理员。`,
+    full: '存不下了：浏览器给这个网站的空间用完了。之后的改动只在这一次的内存里，刷新或关掉页面就没了。点一下关掉这条提示。',
+    storeFailed: '存储出错：之后的改动只在这一次的内存里，刷新或关掉页面就没了。点一下关掉这条提示。',
     notKept: '这台电脑已在另一个标签页里开着：这里的改动不会保存。点一下关掉这条提示。',
     notKeptOther: '这个浏览器不让保存文件：这里的改动刷新后就没了。点一下关掉这条提示。',
     welcomeName: '欢迎.txt',
     welcome: (app: (id: string) => string | undefined) => [
       '欢迎使用 h5box',
       '',
-      '这是一台装在浏览器里的 Linux 电脑。里面的程序都在你自己的浏览器里运行，不经过任何服务器；关掉标签页，它就停下来。',
+      '这是一台装在浏览器里的 Linux 电脑。里面的程序都在你自己的浏览器里运行，不在服务器上运行；关掉标签页，它就停下来。',
       '',
       '你的文件放在哪',
-      '  · 主文件夹（桌面也在里面）保存在这个浏览器里，刷新页面、关掉再来都还在。',
+      '  · 主文件夹（桌面也在里面）保存在这个浏览器里，改动一两秒内存好，刷新页面、关掉再来都还在。',
+      '    还没存好就要离开时，浏览器会先问一句。',
       '  · 换一个浏览器、清除网站数据，或者用无痕窗口，看到的就是一台新电脑。',
-      '  · 想从头来过：在网址后面加上 ?reset=1 再打开。',
+      '  · 想从头来过：在地址栏的网址末尾加上 #reset，按回车。',
       '',
       '先试试这些',
       ...when(app('wordcraft.desktop'), (n) => `  · 双击桌面上的“${n}”，写几句话，保存到主文件夹。`),
@@ -70,7 +78,9 @@ const WORDS = {
     resetDetail: 'The home folder and the files on the desktop are deleted, for good.',
     resetYes: 'Clear and start over',
     resetNo: 'Keep my files',
-    resetBlocked: 'This computer is still open in another tab. Close that tab, then try again.',
+    resetting: 'Clearing…',
+    resetBusy: 'This computer is still open in another tab, so nothing was cleared. Close that tab, then try again.',
+    again: 'Try again',
     failed: 'The computer could not start. Please try again.',
     unsupported: 'This browser cannot run this computer. Please use a recent Chrome, Edge or Firefox.',
     unsupportedWhy: 'It needs WebAssembly and shared memory (SharedArrayBuffer).',
@@ -78,7 +88,10 @@ const WORDS = {
     isolationWhy:
       'For the site\'s administrator: the page is not cross-origin isolated. The server must send the headers Cross-Origin-Opener-Policy: same-origin and Cross-Origin-Embedder-Policy: require-corp.',
     framed: 'This page is embedded in another page and cannot start there. Please open it in a tab of its own.',
-    download: (file: string) => `A file did not download (${file}). Check your network, then try again.`,
+    download: (file: string) => `${file} did not download, perhaps a network problem. Check your network, then try again.`,
+    missing: (file: string) => `The server does not have ${file}, so the computer cannot start. Please contact the site's administrator.`,
+    full: 'Out of space: the browser gives this site no more room. What you change from now on is only in memory: gone after a reload. Click to dismiss.',
+    storeFailed: 'Storage failed: what you change from now on is only in memory: gone after a reload. Click to dismiss.',
     notKept: 'This computer is already open in another tab: what you change here is not kept. Click to dismiss.',
     notKeptOther: 'This browser does not let the site keep files: what you change here is gone after a reload. Click to dismiss.',
     welcomeName: 'Welcome.txt',
@@ -88,9 +101,10 @@ const WORDS = {
       'This is a Linux computer that lives in your browser. Its programs run in your own browser, not on a server; close the tab and it stops.',
       '',
       'Where your files are',
-      '  · The home folder (the desktop is in it) is kept in this browser: it is still here after a reload, or when you come back.',
+      '  · The home folder (the desktop is in it) is kept in this browser: a change is stored within a second or two,',
+      '    and is still here after a reload, or when you come back. Leaving before it is, the browser asks first.',
       '  · Another browser, cleared site data or a private window give you a brand-new computer.',
-      '  · To start over: add ?reset=1 to the address and open it.',
+      '  · To start over: add #reset to the end of the address in the address bar and press Enter.',
       '',
       'Things to try',
       ...when(app('wordcraft.desktop'), (n) => `  · Double-click "${n}" on the desktop, write a few lines and save them in the home folder.`),
@@ -161,26 +175,30 @@ class Failure extends Error {
   }
 }
 
-/** Why `err` stopped the start. */
-function explain(err: unknown): Failure {
+/**
+ * Why `err` stopped the start. A file of the page or the image that did not come (its URL is in the message: fetch,
+ * import, a worker's script) is asked for again: not on the server (HTTP 404) is the site's to fix, else the network.
+ */
+async function explain(err: unknown): Promise<Failure> {
   if (err instanceof Failure) return err;
   const message = String((err as Error)?.message ?? err);
-  // A file of the page or the image that did not come (its URL is in the message: fetch, import, a worker's script).
-  const file = /([\w.-]+\.(?:js|h5img|wasm))\b/.exec(message)?.[1];
-  if (file || /fetch|network|load/i.test(message)) return new Failure(T.download(file ?? message), true, message, true);
-  return new Failure(T.failed, true, message, true);
+  const url = /\bhttps?:\/\/\S+?\.(?:js|h5img|wasm)\b/.exec(message)?.[0];
+  if (!url) return new Failure(T.failed, true, message, true);
+  const file = url.slice(url.lastIndexOf('/') + 1);
+  const status = /\bHTTP (\d{3})\b/.exec(message)?.[1] ?? (await fetch(url, { method: 'HEAD', cache: 'no-store' }).then((r) => String(r.status), () => null));
+  return new Failure(status === '404' || status === '410' ? T.missing(file) : T.download(file), true, message, true);
 }
 
 /** What the browser lacks for a box, before trying. */
 function preflight(): void {
   if (typeof WebAssembly !== 'object' || typeof Atomics !== 'object') throw new Failure(T.unsupported, false, T.unsupportedWhy);
-  if (!crossOriginIsolated) throw window.top !== window ? new Failure(T.framed, false) : new Failure(T.isolation, true, T.isolationWhy);
+  if (!crossOriginIsolated) throw window.top !== window ? new Failure(T.framed, false) : new Failure(T.isolation, false, T.isolationWhy);
   if (typeof SharedArrayBuffer !== 'function') throw new Failure(T.unsupported, false, T.unsupportedWhy);
 }
 
-function fail(err: unknown): void {
-  const f = explain(err);
+async function fail(err: unknown): Promise<void> {
   console.error(err);
+  const f = await explain(err);
   state('failed');
   el('step').textContent = f.message;
   const detail = el('detail');
@@ -193,37 +211,71 @@ function fail(err: unknown): void {
   if (f.retry) void choose([{ text: T.retry, primary: true }]).then(() => location.reload());
 }
 
-/** Drops a parameter from the address, so that a reload does not do it again. */
-function forget(name: string): void {
+/** Whether the address asks to start over: #reset at its end, or ?reset=1 ('yes': answered on the open page). */
+function resetAsked(): 'ask' | 'yes' | null {
+  if (location.hash === '#reset=yes') return 'yes';
+  return location.hash === '#reset' || new URLSearchParams(location.search).get('reset') === '1' ? 'ask' : null;
+}
+
+/** Takes the reset out of the address, so that a reload does not do it again; the rest of it (?net=…) stays. */
+function forgetReset(): void {
   const url = new URL(location.href);
-  url.searchParams.delete(name);
+  url.searchParams.delete('reset');
+  if (url.hash.startsWith('#reset')) url.hash = '';
   history.replaceState(history.state, '', url);
 }
 
-/** ?reset=1: asks, then deletes the home folder's database. */
-async function reset(): Promise<void> {
+/** Asks whether to clear the computer, on the splash. */
+async function ask(): Promise<boolean> {
   state('asking');
   el('step').textContent = T.resetAsk;
   el('detail').textContent = T.resetDetail;
-  const yes = (await choose([{ text: T.resetNo }, { text: T.resetYes, primary: true }], 0)) === 1;
-  state('booting');
-  if (yes) {
-    await new Promise<void>((resolve, reject) => {
-      const r = indexedDB.deleteDatabase(HOME);
-      r.onsuccess = () => resolve();
-      r.onerror = () => reject(r.error);
-      // Still open in another tab: the retry asks again.
-      r.onblocked = () => reject(new Failure(T.resetBlocked, true));
-    });
-  }
-  forget('reset');
+  return (await choose([{ text: T.resetNo }, { text: T.resetYes, primary: true }], 0)) === 1;
 }
 
-function notice(text: string): void {
+/**
+ * Deletes the home folder's database, holding the volume's lock meanwhile; false, deleting nothing, while a page has
+ * it mounted (another tab). A page just reloaded lets go of it within moments: it is waited for 3 s, as a mount does.
+ */
+async function empty(): Promise<boolean> {
+  const remove = () =>
+    new Promise<true>((resolve, reject) => {
+      const r = indexedDB.deleteDatabase(HOME);
+      r.onsuccess = () => resolve(true);
+      r.onerror = () => reject(r.error);
+    });
+  if (!navigator.locks) return remove();
+  return navigator.locks.request(LOCK, { signal: AbortSignal.timeout(3000) }, remove).catch((err: DOMException) => {
+    if (err.name === 'TimeoutError') return false;
+    throw err;
+  });
+}
+
+/** The reset the address asks for, before the box starts: asks (unless answered), then empties the home folder. */
+async function reset(answer: 'ask' | 'yes'): Promise<void> {
+  if (answer === 'yes' || (await ask())) {
+    for (;;) {
+      state('booting');
+      el('step').textContent = T.resetting;
+      el('detail').textContent = '';
+      if (await empty()) break;
+      state('failed');
+      el('step').textContent = T.resetBusy;
+      if ((await choose([{ text: T.resetNo }, { text: T.again, primary: true }], 1)) === 0) break;
+    }
+  }
+  forgetReset();
+}
+
+let notices = 0;
+/** Says `text` on top until clicked; returns what takes it away (unless another took its place). */
+function notice(text: string): () => void {
   const n = el('notice');
+  const mine = ++notices;
   n.textContent = text;
   n.hidden = false;
   n.addEventListener('click', () => (n.hidden = true), { once: true });
+  return () => void (notices === mine && (n.hidden = true));
 }
 
 /** The welcome file, on the desktop of a new home folder (the image's tour for the terminal page left out). */
@@ -234,8 +286,51 @@ async function welcome(box: H5Box, apps: AppInfo[]): Promise<void> {
   await box.writeFile(`/root/Desktop/${T.welcomeName}`, T.welcome(name).join('\n'));
 }
 
+/**
+ * Keeps what the user has not stored: leaving asks first while the home folder has changes not committed or a notepad
+ * window is not saved (its title starts with ●). A commit that fails is said on the notice while it lasts: the status is
+ * asked for only while there are changes waiting. #reset added to the address asks, with no reload; then reloads to
+ * clear (the box lets go of the volume as the page goes).
+ */
+function watch(box: H5Box, kept: boolean): void {
+  let windows: WindowInfo[] = [];
+  box.display.onWindows((w) => (windows = w));
+  let leaving = false;
+  addEventListener('beforeunload', (ev) => {
+    if (!leaving && (box.volumesPending || windows.some((w) => w.kind === 'notepad' && w.title.startsWith('●')))) ev.preventDefault();
+  });
+  if (kept) {
+    let said: (() => void) | null = null;
+    setInterval(async () => {
+      if (!box.volumesPending && !said) return;
+      const { error } = await box.volumeStatus('/root').catch(() => ({ error: null }));
+      if (error && !said) said = notice(/QuotaExceededError/.test(error) ? T.full : T.storeFailed);
+      else if (!error && said) said = (said(), null);
+    }, 2000);
+  }
+  const resetNow = async (): Promise<void> => {
+    if (resetAsked() !== 'ask' || (splash.isConnected && !splash.classList.contains('gone'))) return;
+    splash.classList.remove('gone');
+    document.body.append(splash);
+    if (await ask()) {
+      leaving = true;
+      const url = new URL(location.href);
+      url.hash = 'reset=yes';
+      history.replaceState(history.state, '', url);
+      location.reload();
+      return;
+    }
+    forgetReset();
+    state('ready');
+    splash.remove();
+  };
+  addEventListener('hashchange', () => void resetNow());
+  void resetNow();
+}
+
 async function main(): Promise<void> {
-  if (params.get('reset') === '1') await reset();
+  const asked = resetAsked();
+  if (asked) await reset(asked);
   preflight();
   step(0);
   const { relay, network } = demoNetwork(params, false);
@@ -248,9 +343,11 @@ async function main(): Promise<void> {
   Object.assign(window, { h5box: box });
 
   step(1);
+  let kept = true;
   try {
     await box.mount('/root', { type: 'volume', store: indexedDbVolumeStore(HOME), key: HOME });
   } catch (err) {
+    kept = false;
     const code = (err as { code?: string }).code;
     if (code !== 'EBUSY') console.warn('the home folder is not kept:', err);
     notice(code === 'EBUSY' ? T.notKept : T.notKeptOther);
@@ -271,8 +368,10 @@ async function main(): Promise<void> {
   el('bar').style.width = '100%';
   state('ready');
   splash.classList.add('gone');
-  splash.addEventListener('transitionend', () => splash.remove(), { once: true });
-  setTimeout(() => splash.remove(), 1000);
+  const gone = (): void => void (splash.classList.contains('gone') && splash.remove());
+  splash.addEventListener('transitionend', gone, { once: true });
+  setTimeout(gone, 1000);
+  watch(box, kept);
 }
 
 main().catch(fail);

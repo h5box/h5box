@@ -2,9 +2,12 @@
 // browser contexts of its own (an empty profile each): the splash goes and the desktop is drawn with the system icons and the welcome file, which
 // the notepad opens (Chinese and English); with demo/apps, the terminal and the word processor on it. A file written on
 // the desktop is there after a reload, the deleted welcome file is not put back; ?reset=1 asks, keeps the home folder on
-// "keep", empties it on "empty"; the desktop follows the window (1024x600, 1920x1080) with no page scroll bar. Failures
-// said as a person would: a page served without the isolation headers, the kernel's worker and a script of the display
-// that did not come (a route aborts each), then the retry. Prints the times and bytes of a cold start (empty cache) and of a reload.
+// "keep", empties it on "empty"; #reset at the end of an address with ?net= does the same, on the open page with no
+// reload, and leaves the address as it was; a reset while another tab has the computer open deletes nothing. Leaving with
+// changes not stored yet, or a notepad not saved, asks (beforeunload); a store that fails is said on the notice. The
+// desktop follows the window (1024x600, 1920x1080) with no page scroll bar. Failures said as a person would: a page
+// served without the isolation headers (no retry), the kernel's worker and a script of the display that did not come
+// (aborted, or 404), the kernel's worker throwing; then the retry. Prints the times and bytes of a cold start (empty cache) and of a reload.
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -29,6 +32,17 @@ function look() {
     view: [innerWidth, innerHeight],
     scroll: [se.scrollWidth - se.clientWidth, se.scrollHeight - se.clientHeight],
     notepad: root?.querySelector('textarea.np-text')?.value ?? null,
+    notice: document.getElementById('notice')?.hidden === false ? document.getElementById('notice').textContent : null,
+    // The widths of the lines the step's text is set in.
+    lines: (() => {
+      const e = document.getElementById('step');
+      if (!e) return [];
+      const range = document.createRange();
+      range.selectNodeContents(e);
+      const by = new Map();
+      for (const r of range.getClientRects()) by.set(Math.round(r.top), (by.get(Math.round(r.top)) ?? 0) + r.width);
+      return [...by.values()];
+    })(),
   };
 }
 
@@ -141,6 +155,124 @@ export default async function ({ page, step, assert, root, browserName }) {
       assert.ok(!new URL(p.url()).searchParams.has('reset'), p.url());
     });
 
+    await step('desktop page: #reset at the end of an address with ?net= asks and keeps the address; added to the open page, asks with no reload', async () => {
+      const net = 'ws://127.0.0.1:9/token/';
+      const q = await open();
+      await q.goto(`${at(server, `?lang=zh&net=${encodeURIComponent(net)}`)}#reset`);
+      await until(q, 'asked', () => document.documentElement.dataset.state === 'asking');
+      await q.getByRole('button', { name: '不清空，照常打开' }).click();
+      await ready(q);
+      const kept = () => {
+        const u = new URL(q.url());
+        assert.deepEqual([u.searchParams.get('net'), u.searchParams.get('lang'), u.hash], [net, 'zh', ''], q.url());
+      };
+      kept();
+      await q.evaluate(async () => {
+        await window.h5box.writeFile('/root/Desktop/mine.txt', 'mine\n');
+        await window.h5box.sync();
+        window.stayed = true;
+        location.hash = 'reset';
+      });
+      await until(q, 'asked on the open page', () => document.documentElement.dataset.state === 'asking');
+      assert.equal(await q.evaluate(() => window.stayed), true, 'not reloaded to ask');
+      await q.getByRole('button', { name: '不清空，照常打开' }).click();
+      await ready(q);
+      kept();
+      await hasIcon(q, 'mine.txt');
+      await q.evaluate(() => (location.hash = 'reset'));
+      await until(q, 'asked again', () => document.documentElement.dataset.state === 'asking');
+      await q.getByRole('button', { name: '清空，从头开始' }).click();
+      await until(q, 'started afresh', () => !window.stayed && document.documentElement.dataset.state === 'ready' && !document.getElementById('splash'));
+      await hasIcon(q, '欢迎.txt');
+      await hasIcon(q, 'mine.txt', false);
+      kept();
+    });
+
+    await step('desktop page: a reset while another tab has the computer open deletes nothing, says so, and tries again', async () => {
+      const a = await open();
+      await a.goto(at(server, '?lang=zh'));
+      await ready(a);
+      await a.evaluate(async () => {
+        await window.h5box.writeFile('/root/Desktop/other.txt', 'other\n');
+        await window.h5box.sync();
+      });
+      const b = await a.context().newPage();
+      await b.goto(at(server, '?lang=zh&reset=1'));
+      await until(b, 'asked', () => document.documentElement.dataset.state === 'asking');
+      await b.getByRole('button', { name: '清空，从头开始' }).click();
+      await until(b, 'refused', () => document.documentElement.dataset.state === 'failed');
+      const l = await b.evaluate(look);
+      assert.equal(l.step, '这台电脑还在另一个标签页里开着，没有清空。关掉那个标签页，再试一次。', JSON.stringify(l));
+      assert.deepEqual(l.buttons, ['不清空，照常打开', '再试一次']);
+      // The other tab goes on storing.
+      await a.evaluate(async () => {
+        await window.h5box.writeFile('/root/Desktop/other.txt', 'still\n');
+        await window.h5box.sync();
+      });
+      await a.close();
+      await b.getByRole('button', { name: '再试一次' }).click();
+      await ready(b);
+      await hasIcon(b, '欢迎.txt');
+      await hasIcon(b, 'other.txt', false);
+      assert.equal(new URL(b.url()).search, '?lang=zh');
+    });
+
+    await step('desktop page: leaving with changes not stored yet, or a notepad not saved, asks first; otherwise not, and the file is there', async () => {
+      const q = await open();
+      await q.goto(at(server, '?lang=zh'));
+      await ready(q);
+      const dialogs = [];
+      q.on('dialog', (d) => {
+        dialogs.push(d.type());
+        d.accept().catch(() => {});
+      });
+      const stored = () => until(q, 'all stored', () => window.h5box.volumesPending === false, undefined, 30_000);
+      await stored();
+      // Browsers ask only on a page the user has used.
+      await q.mouse.click(900, 300);
+      await q.evaluate(() => window.h5box.writeFile('/root/Desktop/late.txt', 'late\n'));
+      assert.equal(await q.evaluate(() => window.h5box.volumesPending), true);
+      await q.reload();
+      await ready(q);
+      assert.deepEqual(dialogs, ['beforeunload'], 'written, not stored yet');
+      await q.evaluate(() => window.h5box.writeFile('/root/Desktop/kept2.txt', 'kept\n'));
+      await stored();
+      await q.mouse.click(900, 300);
+      await q.reload();
+      await ready(q);
+      assert.deepEqual(dialogs, ['beforeunload'], 'stored: no question');
+      assert.equal(await q.evaluate(() => window.h5box.readFile('/root/Desktop/kept2.txt', 'utf-8')), 'kept\n');
+      // A notepad with changes not saved.
+      await hasIcon(q, 'kept2.txt');
+      const icon = (await q.evaluate(look)).icons.find((i) => i.name === 'kept2.txt');
+      await q.mouse.dblclick(icon.x, icon.y);
+      const text = q.locator('#screen > div').locator('textarea.np-text');
+      await text.click();
+      await q.keyboard.press('End');
+      await q.keyboard.type('!');
+      await until(q, 'the notepad unsaved', async () => (await window.h5box.display.windows()).some((w) => w.kind === 'notepad' && w.title.startsWith('●')));
+      await stored();
+      await q.reload();
+      await ready(q);
+      assert.deepEqual(dialogs, ['beforeunload', 'beforeunload'], 'a notepad not saved');
+    });
+
+    await step('desktop page: a store that fails (its quota) is said on the notice, which goes once a commit succeeds', async () => {
+      const q = await open();
+      await q.goto(at(server, '?lang=zh'));
+      await ready(q);
+      await q.evaluate(() => {
+        window.realPut = IDBObjectStore.prototype.put;
+        IDBObjectStore.prototype.put = function () {
+          throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
+        };
+        return window.h5box.writeFile('/root/Desktop/big.txt', 'big\n');
+      });
+      await until(q, 'the notice', () => /^存不下了/.test(document.getElementById('notice').hidden ? '' : document.getElementById('notice').textContent), undefined, 30_000);
+      await q.evaluate(() => (IDBObjectStore.prototype.put = window.realPut));
+      await until(q, 'the notice gone', () => document.getElementById('notice').hidden && !window.h5box.volumesPending, undefined, 30_000);
+    });
+
     await step('desktop page: the desktop follows the window, no scroll bar', async () => {
       for (const [width, height] of [[1024, 600], [1920, 1080], [1280, 800]]) {
         await p.setViewportSize({ width, height });
@@ -171,21 +303,48 @@ export default async function ({ page, step, assert, root, browserName }) {
       const l = await q.evaluate(look);
       assert.equal(l.step, 'This site is not set up right, so the computer cannot start.');
       assert.match(l.detail, /not cross-origin isolated.*Cross-Origin-Opener-Policy: same-origin.*Cross-Origin-Embedder-Policy: require-corp/, l.detail);
+      assert.deepEqual(l.buttons, [], 'trying again does not help');
     });
 
     await step('desktop page: a file that did not come is named (the kernel worker, the display), and the retry works', async () => {
       const q = await open();
-      for (const file of ['kernel.worker.js', 'screen.js']) {
-        await q.route(`**/dist/${file}`, (r) => r.abort());
+      // Not downloaded (the network), or not on the server (404: the site's administrator); in lines none of which is a word or two.
+      const cases = [
+        ['kernel.worker.js', (r) => r.abort(), '没能下载 kernel.worker.js，可能是网络的问题。检查一下网络，再点重试。'],
+        ['screen.js', (r) => r.abort(), '没能下载 screen.js，可能是网络的问题。检查一下网络，再点重试。'],
+        ['kernel.worker.js', (r) => r.fulfill({ status: 404, body: 'not found' }), '服务器上没有 kernel.worker.js，这台电脑启动不了。请联系网站的管理员。'],
+        ['screen.js', (r) => r.fulfill({ status: 404, body: 'not found' }), '服务器上没有 screen.js，这台电脑启动不了。请联系网站的管理员。'],
+      ];
+      for (const [file, how, said] of cases) {
+        await q.route(`**/dist/${file}`, how);
         await q.goto(at(server, '?lang=zh'));
         await until(q, 'failed', () => document.documentElement.dataset.state === 'failed');
         const l = await q.evaluate(look);
-        assert.equal(l.step, `有个文件没下载下来（${file}）。检查一下网络，再点重试。`, JSON.stringify(l));
+        assert.equal(l.step, said, JSON.stringify(l));
         assert.deepEqual(l.buttons, ['重试']);
+        assert.ok(Math.min(...l.lines) >= Math.max(...l.lines) / 4, `lines of ${JSON.stringify(l.lines)}: ${l.step}`);
         await q.unroute(`**/dist/${file}`);
       }
       await q.getByRole('button', { name: '重试' }).click();
       await ready(q);
+    });
+
+    await step("desktop page: the kernel's worker stopping on an error with no message is not taken for a file that did not download", async () => {
+      const q = await open();
+      await q.addInitScript(() => {
+        const Real = window.Worker;
+        window.Worker = class extends Real {
+          constructor(url, options) {
+            super(url, options);
+            if (String(url).endsWith('/kernel.worker.js')) setTimeout(() => this.dispatchEvent(new ErrorEvent('error', { message: '' })));
+          }
+        };
+      });
+      await q.goto(at(server, '?lang=zh'));
+      await until(q, 'failed', () => document.documentElement.dataset.state === 'failed');
+      const l = await q.evaluate(look);
+      assert.equal(l.step, '电脑没能启动，请重试。', JSON.stringify(l));
+      assert.match(l.detail, /kernel worker/, l.detail);
     });
   } finally {
     for (const c of contexts) await c.close().catch(() => {});
