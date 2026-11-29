@@ -713,6 +713,12 @@ EOF`);
         'var yield = 4; yield / (0, eval)("Math = 1; 2")',
         'var a = { in: 3 }; var s = \\\`\\\${a.in / 1}\\\`; (0, eval)("Math = 1; 2")',
         '(0, \\\\u0065val)("Math = 1; 2")',
+        // Only property reads of eval (the pre-filter skips them): the global object's eval is the context's own.
+        'globalThis.eval("Math = 1; 2")',
+        'this.eval("Math = 1; 2")',
+        'Reflect.get(globalThis, "eval")("Math = 1; 2")',
+        'globalThis["ev" + "al"]("Math = 1; 2")',
+        'const { eval: e } = globalThis; e("Math = 1; 2")',
       ];
       for (const src of sources) {
         const ctx = vm.createContext({});

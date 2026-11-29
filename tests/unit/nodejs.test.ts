@@ -370,6 +370,22 @@ describe('Node.js runtime: lexical eval pre-filter and bounded rewrite cache', (
     assert.deepEqual(refs.filter((src) => !mayContainCodeEval(src)), []);
   });
 
+  it('finds eval after a keyword spread or private name before /, after extends, and past HTML-like comments', () => {
+    const refs = [
+      "function* g() { return [...yield /'/, (0, eval)('Math=1;2')] }",
+      "async function f() { return [...await /'/, (0, eval)('Math=1;2')] }",
+      "x = [...typeof /'/, (0, eval)('Math=1;2')]",
+      "x = [...void /'/, (0, eval)('Math=1;2')]",
+      "class C { #in = 1; m() { return this.#in / (0, eval)('Math=1;2') / 1 } }",
+      "class C { #new = 1; m() { return this.#new / (0, eval)('Math=1;2') / 1 } }",
+      "class C { #delete = 1; m() { return this.#delete/(0, eval)('Math=1;2')/1 } }",
+      "class A extends /'/ { m() { return (0, eval)('Math=1;2') } }",
+      "x <!-- `\n(0, eval)('Math=1;2'); var t = `a`;",
+      "x = 1\n--> `\n(0, eval)('Math=1;2'); var t = `a`;",
+    ];
+    assert.deepEqual(refs.filter((src) => !mayContainCodeEval(src)), []);
+  });
+
   it('caches rewrites with LRU eviction and caps entry and total bytes', () => {
     const cache = createRewriteCache(3, 100, 40);
     const k = (inVm: boolean) => ({ inVm, awaits: false, opt: 0, referrer: 'a.js' });

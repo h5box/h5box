@@ -1204,7 +1204,7 @@ const EVAL_SCAN_TOP = /\/\/[^\r\n\u2028\u2029]*|\/\*[\s\S]*?\*\/|'(?:\\[\s\S]|[^
 const EVAL_SCAN_TPL = /\/\/[^\r\n\u2028\u2029]*|\/\*[\s\S]*?\*\/|'(?:\\[\s\S]|[^'\\\r\n])*'|"(?:\\[\s\S]|[^"\\\r\n])*"|`|\beval\b|\/|[{}]|\\u/g;
 const TPL_CHUNK = /\\[\s\S]|`|\$\{/g;
 const REGEX_PREV = new Set(['(', '[', '{', ',', ';', ':', '=', '!', '&', '|', '?', '*', '%', '^', '~', '<', '>']);
-const REGEX_KW = new Set(['return', 'case', 'throw', 'in', 'of', 'instanceof', 'typeof', 'void', 'delete', 'new', 'yield', 'await', 'else', 'do']);
+const REGEX_KW = new Set(['return', 'case', 'throw', 'in', 'of', 'instanceof', 'typeof', 'void', 'delete', 'new', 'yield', 'await', 'else', 'do', 'extends']);
 const REGEX_OR_NAME = new Set(['of', 'yield', 'await']);
 const isIdentCont = (c: number): boolean =>
   (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 95 || c === 36 || c >= 128;
@@ -1215,6 +1215,8 @@ const isIdentCont = (c: number): boolean =>
  * that merely mention `eval` in comments skip acorn parsing. Ambiguous `/` tokens conservatively return `true`.
  */
 export function mayContainCodeEval(src: string): boolean {
+  // `<!--` and a line's leading `-->` start a comment in a script but not in a module: acorn decides.
+  if (src.includes('<!--') || src.includes('-->')) return true;
   const n = src.length;
   let pos = 0;
   if (n >= 2 && src.charCodeAt(0) === 35 && src.charCodeAt(1) === 33) {
@@ -1291,8 +1293,9 @@ export function mayContainCodeEval(src: string): boolean {
           let d = k - 1;
           while (d >= 0 && (src.charCodeAt(d) <= 32 || src.charCodeAt(d) === 0x2028 || src.charCodeAt(d) === 0x2029)) d--;
           // A property name (`o.in /`) divides; after a comment, or for `of`, `yield`, `await`, it may not.
-          if (!(len <= 10 && REGEX_KW.has(word))) kind = 1;
-          else if (d >= 0 && src[d] === '.') kind = 1;
+          if (k > 0 && src[k - 1] === '#') kind = 1; // A private name (`this.#in /`) divides.
+          else if (!(len <= 10 && REGEX_KW.has(word))) kind = 1;
+          else if (d >= 0 && src[d] === '.') kind = d > 0 && src[d - 1] === '.' ? 2 : 1; // `...yield /` may be a regex.
           else kind = (d >= 0 && src[d] === '/') || REGEX_OR_NAME.has(word) ? 2 : 0;
         } else {
           kind = 2;
