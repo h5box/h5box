@@ -568,7 +568,8 @@ export function createFileShell(h: FileShellHost): FileShell {
       [...a.children].forEach((c, i) => write(c, b.children[i] as HTMLElement));
     };
     write(held.el, copy);
-    Object.assign(copy.style, { position: 'static', transform: 'none', opacity: '.75', ...(held.width && { width: `${held.width}px` }) });
+    // Its picture and its name only: not the ground and edge of one chosen or under the pointer (as Windows drags one).
+    Object.assign(copy.style, { position: 'static', transform: 'none', opacity: '.75', background: 'none', borderColor: 'transparent', ...(held.width && { width: `${held.width}px` }) });
     const ghost = el('div', 'f-ghost');
     ghost.setAttribute('aria-hidden', 'true');
     ghost.inert = true;

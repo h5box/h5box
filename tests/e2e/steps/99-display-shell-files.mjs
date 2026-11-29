@@ -154,7 +154,7 @@ function look() {
       const box = (e) => (({ left, top, right, bottom }) => [left, top, right, bottom])(e.getBoundingClientRect());
       // Nothing of it for a screen reader or the keyboard: hidden, inert, and the item's role, tab stop and title not copied.
       const kept = [c, ...c.querySelectorAll('*')].flatMap((e) => ['role', 'tabindex', 'title'].filter((a) => e.hasAttribute(a)));
-      return { rect: box(c), opacity: Number(getComputedStyle(c).opacity), name: c.querySelector('span')?.textContent ?? null, count: b?.textContent ? { text: b.textContent, rect: box(b) } : null, hidden: g.getAttribute('aria-hidden'), inert: g.inert, kept };
+      return { rect: box(c), opacity: Number(getComputedStyle(c).opacity), ground: [getComputedStyle(c).backgroundColor, getComputedStyle(c).borderTopColor], name: c.querySelector('span')?.textContent ?? null, count: b?.textContent ? { text: b.textContent, rect: box(b) } : null, hidden: g.getAttribute('aria-hidden'), inert: g.inert, kept };
     })(root.querySelector('.f-ghost')),
     tasks: [...root.querySelectorAll('.f-task:not(.toast)')].map((t) => ({ text: t.textContent, hidden: t.hidden, failed: t.classList.contains('failed'), close: middle(t.querySelector('.x')) })),
     toast: root.querySelector('.toast:not([hidden])')?.textContent ?? null,
@@ -1213,6 +1213,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
       const off = [d.rect[0] - (x0 + mx), d.rect[1] - (y0 + my)];
       assert.ok(Math.abs(off[0] + dx) <= 1 && Math.abs(off[1] + dy) <= 1, `${item.name}: held at (${dx}, ${dy}) of it, as pressed; it is at ${off.map((v) => -v)}`);
       assert.deepEqual([d.hidden, d.inert, d.kept], ['true', true, []], `${item.name}: what is dragged is nothing to a screen reader or the keyboard`);
+      assert.deepEqual(d.ground, ['rgba(0, 0, 0, 0)', 'rgba(0, 0, 0, 0)'], `${item.name}: what is dragged is its picture and name, without the ground and edge of one chosen`);
       // Its count and what is said below it as well (the frame is at the page's top left).
       if (process.env.SHOTS) await p.screenshot({ path: path.join(process.env.SHOTS, `ghost-${label}-${shot}.png`), clip: { x: d.rect[0] - 16, y: d.rect[1] - 16, width: Math.max(d.rect[2] - d.rect[0], 220) + 32, height: d.rect[3] - d.rect[1] + 60 } });
       // Let go where it was: nothing to do.
