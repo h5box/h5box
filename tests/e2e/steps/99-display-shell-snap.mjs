@@ -64,6 +64,8 @@ function look() {
     })),
     snap: snap && { ...rect(snap), z: Number(snap.style.zIndex), before: Number(snap.nextElementSibling?.dataset.window), animation: `${getComputedStyle(snap).animationName} ${getComputedStyle(snap).animationDuration}`, events: getComputedStyle(snap).pointerEvents },
     switcher: sw && {
+      ...rect(sw),
+      over: sw.scrollHeight > sw.clientHeight,
       role: sw.getAttribute('role'),
       label: sw.getAttribute('aria-label'),
       cells: [...sw.children].map((b) => ({ role: b.getAttribute('role'), text: b.textContent, selected: b.getAttribute('aria-selected') === 'true', icon: !!b.querySelector('img'), ...rect(b) })),
@@ -133,7 +135,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
   const shot = async (p, name) => shots && (await p.screenshot({ path: `${shots}/${name}.png` }));
 
   /** boot(), enable(), attach() with the desktop in `lang`; Term's window, given the keyboard by a press on it. */
-  const start = async (p, frame, lang) => {
+  const start = async (p, frame, lang, [w, h] = [W, H]) => {
     const movable = await p.evaluate(() => typeof Element.prototype.moveBefore === 'function');
     await p.evaluate(
       async ([url, movable, w, h, lang]) => {
@@ -144,7 +146,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
         await box.display.attach(container, { desktop: { lang } });
         await box.writeFile('/root/a.txt', 'a\n');
       },
-      [frame ? frameUrl : null, movable, W, H, lang],
+      [frame ? frameUrl : null, movable, w, h, lang],
     );
     const s = screenOf(p, frame);
     if (frame && s && browserName !== 'firefox') pressesReach(p, () => screenOf(p, frame));
@@ -386,6 +388,24 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
         await showDesktop(p, frame, term, lang);
       });
     }
+    // Many windows in a small screen: the panel scrolls, the cell chosen (PageUp: the last) in its sight.
+    await step('snap (page, devicePixelRatio 1.25): the panel of many windows in a small screen', async () => {
+      const p = await open(1.25);
+      const term = await start(p, false, 'zh', [560, 330]);
+      await alone(p, false, term);
+      for (let i = 0; i < 11; i++) await call(p, 'openFiles', '/root');
+      await shows(p, false, 'twelve frames', (x) => x.frames.length === 12);
+      await p.keyboard.down('Alt');
+      await p.keyboard.press('PageUp');
+      const s = await shows(p, false, 'the panel, the last chosen', (x) => x.switcher?.cells[11].selected);
+      const sw = s.switcher;
+      const cell = sw.cells[11];
+      assert.ok(sw.over && sw.y >= 0 && sw.y + sw.height <= 330, JSON.stringify(sw));
+      assert.ok(cell.y >= sw.y && cell.y + cell.height <= sw.y + sw.height, JSON.stringify(sw));
+      await shot(p, 'switch-many');
+      await p.keyboard.press('Escape');
+      await p.keyboard.up('Alt');
+    });
   } finally {
     for (const c of opened) await c.close().catch(() => {});
     await pages.close();

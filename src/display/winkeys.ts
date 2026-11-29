@@ -14,8 +14,8 @@ import type { ScreenWindow } from './screen.ts';
 import type { Shell } from './shell.ts';
 
 export const SWITCH_STYLE = `
-.switch { position: absolute; left: 50%; top: 45%; transform: translate(-50%, -50%); z-index: 3; display: flex; flex-wrap: wrap; justify-content: center; gap: 6px;
-  max-width: min(720px, 90%); outline: none; padding: 12px; border-radius: 10px; background: var(--h5box-taskbar-background, rgb(18 22 32 / 88%)); color: var(--h5box-taskbar-color, #e8e8e8);
+.switch { position: absolute; inset: 0; margin: auto; width: fit-content; height: fit-content; z-index: 3; display: flex; flex-wrap: wrap; justify-content: center; gap: 6px;
+  box-sizing: border-box; max-width: min(720px, 90%); max-height: 86%; overflow-y: auto; outline: none; padding: 12px; border-radius: 10px; background: var(--h5box-taskbar-background, rgb(18 22 32 / 88%)); color: var(--h5box-taskbar-color, #e8e8e8);
   box-shadow: 0 10px 34px rgb(0 0 0 / 50%); -webkit-backdrop-filter: blur(22px); backdrop-filter: blur(22px); font: 13px/1.3 var(--h5box-font, system-ui, sans-serif); }
 .switch button { all: unset; box-sizing: border-box; width: 128px; height: 92px; padding: 10px 8px 6px; display: flex; flex-direction: column; align-items: center; gap: 8px;
   border: 2px solid transparent; border-radius: 7px; cursor: default; }
@@ -80,8 +80,10 @@ export function createWinKeys(h: WinKeysHost): WinKeys {
   const choose = (i: number): void => {
     at = (i + list.length) % list.length;
     [...panel!.children].forEach((b, j) => b.setAttribute('aria-selected', String(j === at)));
+    // The one chosen in sight (the panel scrolls when there are many); not by scrollIntoView(), which may scroll the page.
     const b = panel!.children[at] as HTMLElement;
     panel!.setAttribute('aria-activedescendant', b.id);
+    panel!.scrollTop = Math.min(Math.max(panel!.scrollTop, b.offsetTop + b.offsetHeight + 12 - panel!.clientHeight), b.offsetTop - 12);
   };
   const close = (): void => {
     const p = panel;
