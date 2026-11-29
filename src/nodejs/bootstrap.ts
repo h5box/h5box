@@ -285,6 +285,21 @@ function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void 
     env: createEnv(thread ? thread.env : [...imageStandins(sys, exe).env, ...extraEnv, ...ctx.env], rt),
   });
   processObject[rt.privateSymbols.exit_info_private_symbol] = new Int32Array(3);
+  // V8 Private symbols are neither enumerable nor inherited; back the messaging flags
+  // with WeakMaps on Object.prototype so setting them never pollutes own symbol keys.
+  for (const sym of [rt.privateSymbols.transfer_mode_private_symbol, rt.privateSymbols.untransferable_object_private_symbol]) {
+    const store = new WeakMap<object, unknown>();
+    Object.defineProperty(Object.prototype, sym, {
+      configurable: true,
+      enumerable: false,
+      get(this: unknown) {
+        return (typeof this === 'object' && this !== null) || typeof this === 'function' ? store.get(this) : undefined;
+      },
+      set(this: unknown, v: unknown) {
+        if ((typeof this === 'object' && this !== null) || typeof this === 'function') store.set(this, v);
+      },
+    });
+  }
 
   // Engines older than lib/ expects (Node 22's V8, which runs the tests) lack
   // Float16Array, which primordials copy: a stand-in, never used for real.

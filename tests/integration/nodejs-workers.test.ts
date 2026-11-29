@@ -471,4 +471,120 @@ describe('Node.js runtime: worker_threads', { skip }, () => {
       few.stop();
     }
   });
+
+  it('implements MessagePort init hook, prototype shape, close/receive ordering, private transfer flags, and moveMessagePortToContext', async () => {
+    const code = `
+      const assert = require('node:assert');
+      const async_hooks = require('node:async_hooks');
+      const fs = require('node:fs');
+      const util = require('node:util');
+      const vm = require('node:vm');
+      const { once } = require('node:events');
+      const {
+        MessageChannel,
+        MessagePort,
+        Worker,
+        markAsUncloneable,
+        markAsUntransferable,
+        isMarkedAsUntransferable,
+        moveMessagePortToContext,
+      } = require('node:worker_threads');
+
+      // 1. MessagePort.prototype own property names match Node (no getAsyncId/getProviderType).
+      assert.deepStrictEqual(Object.getOwnPropertyNames(MessagePort.prototype).sort(), [
+        'close', 'constructor', 'hasRef', 'onmessage', 'onmessageerror', 'postMessage', 'ref', 'start', 'unref',
+      ]);
+
+      // 2. Inspecting MessagePort during async_hooks init sees active: true, refed: false without extra symbols.
+      const inspected = [];
+      const hook = async_hooks.createHook({
+        init(_id, type, _trigger, resource) {
+          if (type === 'MESSAGEPORT') inspected.push(util.inspect(resource));
+        },
+      }).enable();
+      const chInit = new MessageChannel();
+      hook.disable();
+      assert.deepStrictEqual(inspected, [
+        'MessagePort { active: true, refed: false }',
+        'MessagePort { active: true, refed: false }',
+      ]);
+      chInit.port1.close();
+      chInit.port2.close();
+
+      // 3. markAsUncloneable / markAsUntransferable: non-inherited, non-enumerable, ArrayBuffer unaffected.
+      class ProtoCheck {}
+      markAsUntransferable(ProtoCheck.prototype);
+      assert.strictEqual(isMarkedAsUntransferable(ProtoCheck.prototype), true);
+      assert.strictEqual(isMarkedAsUntransferable(new ProtoCheck()), false);
+
+      const ab = new ArrayBuffer(8);
+      markAsUncloneable(ab);
+      assert.deepStrictEqual(structuredClone(ab), ab);
+      assert.strictEqual(Object.getOwnPropertySymbols(ab).length, 0);
+
+      const uncloneBlob = new Blob(['hi']);
+      markAsUncloneable(uncloneBlob);
+      assert.throws(() => structuredClone(uncloneBlob), { name: 'DataCloneError', code: 25 });
+
+      // 4. Closing a port while receiving still delivers already-queued messages.
+      (async () => {
+        const { port1, port2 } = new MessageChannel();
+        const got = [];
+        const closed = new Promise((resolve) => port1.once('close', resolve));
+        port1.on('message', (m) => { got.push(m); port1.close(); });
+        port2.postMessage('one');
+        port2.postMessage('two');
+        await closed;
+        assert.deepStrictEqual(got, ['one', 'two']);
+
+        // 5. Waiting sequentially with once() after peer close still receives all queued messages.
+        const w = new Worker(\`
+          require('worker_threads').parentPort.on('message', ({ port }) => {
+            port.postMessage('first');
+            port.postMessage('second');
+            port.close();
+          });
+        \`, { eval: true });
+        for (let i = 0; i < 20; i++) {
+          const c = new MessageChannel();
+          w.postMessage({ port: c.port2 }, [c.port2]);
+          assert.deepStrictEqual(await once(c.port1, 'message'), ['first']);
+          assert.deepStrictEqual(await once(c.port1, 'message'), ['second']);
+        }
+        await w.terminate();
+
+        // 6. moveMessagePortToContext rejects closing ports, uses separate prototype, and discards FileHandle with fd close.
+        const chClosed = new MessageChannel();
+        chClosed.port2.close();
+        assert.throws(() => moveMessagePortToContext(chClosed.port2, {}), { code: 'ERR_CLOSED_MESSAGE_PORT' });
+
+        fs.writeFileSync('/tmp/fh-move.txt', 'data');
+        const fh = await fs.promises.open('/tmp/fh-move.txt', 'r');
+        const origFd = fh.fd;
+        const chMove = new MessageChannel();
+        const moved = moveMessagePortToContext(chMove.port2, vm.createContext());
+        assert.strictEqual(moved instanceof MessagePort, false);
+        assert.strictEqual(moved.onmessage, undefined);
+        let sawErrCode = '';
+        let sawSecond = '';
+        const done = new Promise((resolve) => {
+          moved.onmessageerror = (ev) => { sawErrCode = ev.data.code; };
+          moved.onmessage = (ev) => { sawSecond = ev.data; chMove.port1.close(); resolve(); };
+        });
+        moved.start();
+        chMove.port1.postMessage(fh, [fh]);
+        chMove.port1.postMessage('second');
+        await done;
+        assert.strictEqual(sawErrCode, 'ERR_MESSAGE_TARGET_CONTEXT_UNAVAILABLE');
+        assert.strictEqual(sawSecond, 'second');
+        assert.throws(() => fs.fstatSync(origFd), { code: 'EBADF' });
+
+        console.log('ok');
+      })().catch((e) => { console.error(e); process.exit(1); });
+    `;
+    const r = await t.exec(['/usr/bin/node', '-e', code], { cwd: '/tmp', timeoutMs: RUN_MS });
+    assert.equal(r.code, 0, r.stderr || r.stdout);
+    assert.equal(r.stdout, 'ok\n');
+  });
 });
+

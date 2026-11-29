@@ -515,6 +515,7 @@ function getCallerLocation(): [number, number, string] | undefined {
 }
 
 export function createUtilBinding(rt: Runtime): Binding {
+  const privateSymbolSet = new Set<symbol>(Object.values(rt.privateSymbols));
   const shouldAbortOnUncaughtToggle = new Uint32Array([1]);
   return {
     constants: {
@@ -637,6 +638,7 @@ export function createUtilBinding(rt: Runtime): Binding {
         const syms = Object.getOwnPropertySymbols(obj);
         for (let i = 0; i < syms.length; i++) {
           const s = syms[i];
+          if (privateSymbolSet.has(s)) continue;
           if (attrMask) {
             const d = Object.getOwnPropertyDescriptor(obj, s);
             if (!d) continue;

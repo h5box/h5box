@@ -20,8 +20,8 @@
 // names the word of the thread that holds its port. The table also lists the
 // threads, which a BroadcastChannel message goes to, through the kernel.
 
+import { K } from '../../shared/kcalls.ts';
 import type { AnyObject, Binding, Runtime } from '../runtime.ts';
-import { PROVIDER } from './core.ts';
 import {
   ValueDeserializer,
   ValueSerializer,
@@ -311,7 +311,9 @@ class PortState {
   /** Host messages that came, by number. */
   readonly arrived = new Map<number, HostMessage>();
   started = false;
-  refed = true;
+  refed = false;
+  moved = false;
+  explicitUnref = false;
   /** close() was called; finish() runs in loop.closed so hasRef() stays true until close fires. */
   closing = false;
   /** Closed, or gone to another thread: it does nothing any more. */
@@ -356,8 +358,6 @@ export interface NativeTransfer {
 const TRANSFERABLE = 1;
 const CLONEABLE = 2;
 
-const hasOwn = (o: object, k: PropertyKey): boolean => Object.prototype.hasOwnProperty.call(o, k);
-
 function codeError(Ctor: new (m: string) => Error, code: string, message: string): Error {
   return Object.assign(new Ctor(message), { code });
 }
@@ -379,6 +379,7 @@ export class Messaging {
   private readonly live = new Set<PortState>();
   private createObject: ((info: string) => AnyObject) | null = null;
   readonly MessagePort: new (token?: unknown) => AnyObject;
+  private readonly MovedMessagePort: new (token?: unknown) => AnyObject;
 
   constructor(rt: Runtime, perContext: () => AnyObject, table: WakeTable, slot: number) {
     this.rt = rt;
@@ -397,12 +398,7 @@ export class Messaging {
       if (!st) throw codeError(TypeError, 'ERR_INVALID_THIS', 'Value of "this" must be of type MessagePort');
       return st;
     };
-    // A plain function, not a class: calling it without new must fail as Node's does, and lib/
-    // gives it a prototype chain of its own (internal/worker/io).
-    const MessagePort = function MessagePort(this: AnyObject, t?: unknown) {
-      if (t !== token || !new.target) throw codeError(TypeError, 'ERR_CONSTRUCT_CALL_INVALID', 'Constructor cannot be called');
-    } as unknown as new (token?: unknown) => AnyObject;
-    Object.assign(MessagePort.prototype, {
+    const protoMethods = {
       postMessage(this: object, ...args: unknown[]): boolean {
         if (args.length === 0) throw codeError(TypeError, 'ERR_MISSING_ARGS', 'Not enough arguments to MessagePort.postMessage');
         ms.post(state(this), args[0], args[1]);
@@ -410,18 +406,26 @@ export class Messaging {
       },
       start(this: object): void {
         const st = state(this);
-        if (!st.done && !st.closing) st.started = true;
+        if (!st.done && !st.closing) {
+          st.started = true;
+          if (st.moved && !st.refed && !st.explicitUnref) {
+            st.refed = true;
+            rt.loop.ref();
+          }
+        }
       },
       close(this: object): void {
         ms.close(state(this), true);
       },
       ref(this: object): void {
         const st = state(this);
+        st.explicitUnref = false;
         if (!st.refed && !st.done) rt.loop.ref();
         st.refed = true;
       },
       unref(this: object): void {
         const st = state(this);
+        st.explicitUnref = true;
         if (st.refed && !st.done) rt.loop.unref();
         st.refed = false;
       },
@@ -430,33 +434,53 @@ export class Messaging {
         const st = state(this);
         return st.done ? undefined : st.refed;
       },
-      getAsyncId(this: object): number {
-        return state(this).asyncId;
-      },
-      getProviderType(): number {
-        return PROVIDER.MESSAGEPORT;
-      },
-    });
+    };
+    // A plain function, not a class: calling it without new must fail as Node's does, and lib/
+    // gives it a prototype chain of its own (internal/worker/io).
+    const MessagePort = function MessagePort(this: AnyObject, t?: unknown) {
+      if (t !== token || !new.target) throw codeError(TypeError, 'ERR_CONSTRUCT_CALL_INVALID', 'Constructor cannot be called');
+    } as unknown as new (token?: unknown) => AnyObject;
+    Object.assign(MessagePort.prototype, protoMethods);
     for (const name of Object.keys(MessagePort.prototype)) {
       Object.defineProperty(MessagePort.prototype, name, { enumerable: false });
     }
     this.MessagePort = MessagePort;
     // The names programs see: the build minifies function names.
     Object.defineProperty(MessagePort, 'name', { value: 'MessagePort' });
+
+    // Standalone constructor for moveMessagePortToContext: separate prototype without EventTarget getters.
+    const MovedMessagePort = function MessagePort(this: AnyObject, t?: unknown) {
+      if (t !== token || !new.target) throw codeError(TypeError, 'ERR_CONSTRUCT_CALL_INVALID', 'Constructor cannot be called');
+    } as unknown as new (token?: unknown) => AnyObject;
+    Object.assign(MovedMessagePort.prototype, protoMethods);
+    for (const name of Object.keys(MovedMessagePort.prototype)) {
+      Object.defineProperty(MovedMessagePort.prototype, name, { enumerable: false });
+    }
+    Object.defineProperty(MovedMessagePort, 'name', { value: 'MessagePort' });
+    this.MovedMessagePort = MovedMessagePort;
+
     this.newPort = (st) => {
       const port = new this.MessagePort(token);
       st.port = port;
       this.states.set(port, st);
       this.live.add(st);
-      rt.loop.ref();
-      port[rt.symbols.oninit]?.();
       st.asyncId = (rt.binding('async_wrap') as { emitInit(t: string, r: object): number }).emitInit('MESSAGEPORT', port);
+      port[rt.symbols.oninit]?.();
+      return port;
+    };
+    this.newMovedPort = (st) => {
+      st.moved = true;
+      const port = new this.MovedMessagePort(token);
+      st.port = port;
+      this.states.set(port, st);
+      this.live.add(st);
       return port;
     };
   }
 
   /** Makes the JavaScript object of a port (oninit sets it up as lib/ wants it). */
   private readonly newPort: (st: PortState) => AnyObject;
+  private readonly newMovedPort: (st: PortState) => AnyObject;
 
   state(port: unknown): PortState {
     const st = typeof port === 'object' && port !== null ? this.states.get(port) : undefined;
@@ -502,9 +526,11 @@ export class Messaging {
   private classify(list: unknown[], source: PortState | null): Transfer {
     const { privateSymbols, symbols } = this.rt;
     const out: Transfer = { ports: [], buffers: [], transferables: new Set() };
-    const add = (entry: unknown): void => {
+    const add = (entry: unknown, nested: boolean): void => {
       if ((typeof entry !== 'object' && typeof entry !== 'function') || entry === null) throw this.cloneError(UNTRANSFERABLE);
-      if (hasOwn(entry, privateSymbols.untransferable_object_private_symbol)) throw this.cloneError(TRANSFER_UNSUPPORTED);
+      if ((entry as AnyObject)[privateSymbols.untransferable_object_private_symbol] !== undefined) {
+        throw this.cloneError(TRANSFER_UNSUPPORTED);
+      }
       if (isArrayBuffer(entry)) {
         if ((entry as { detached?: boolean }).detached) throw this.cloneError(TRANSFER_UNSUPPORTED);
         if (out.buffers.includes(entry as ArrayBuffer)) throw this.cloneError('Transfer list contains duplicate ArrayBuffer');
@@ -514,23 +540,23 @@ export class Messaging {
       const st = this.states.get(entry);
       if (st) {
         if (st === source) throw this.cloneError('Transfer list contains source port');
-        if (st.done || st.closing) throw this.cloneError('MessagePort in transfer list is already detached');
+        if (!nested && (st.done || st.closing)) throw this.cloneError('MessagePort in transfer list is already detached');
         if (out.ports.includes(st)) throw this.cloneError('Transfer list contains duplicate MessagePort');
         out.ports.push(st);
         return;
       }
       const native = typeof (entry as AnyObject)[NATIVE_TRANSFER] === 'function';
-      if (!native && ((entry as AnyObject)[privateSymbols.transfer_mode_private_symbol] & TRANSFERABLE) === 0) {
+      if (!native && (((entry as AnyObject)[privateSymbols.transfer_mode_private_symbol] as number) & TRANSFERABLE) === 0) {
         throw this.cloneError(UNTRANSFERABLE);
       }
       if (out.transferables.has(entry)) throw this.cloneError(`Transfer list contains duplicate ${(entry as AnyObject).constructor?.name}`);
       out.transferables.add(entry);
     };
-    list.forEach(add);
+    list.forEach((e) => add(e, false));
     // Live Set iteration visits nested transferables added by add() (e.g. TransformStream -> streams -> MessagePorts).
     for (const t of out.transferables) {
       const nested = (t as AnyObject)[symbols.messaging_transfer_list_symbol];
-      if (typeof nested === 'function') for (const n of nested.call(t)) add(n);
+      if (typeof nested === 'function') for (const n of nested.call(t)) add(n, true);
     }
     return out;
   }
@@ -542,6 +568,10 @@ export class Messaging {
     if (transferBuffers) transfer.buffers.forEach((ab, i) => ser.transferArrayBuffer(i, ab));
     ser.writeHeader();
     ser.writeValue(value);
+    for (let i = 0; i < transfer.ports.length; i++) {
+      const p = transfer.ports[i];
+      if (p.done || p.closing) throw this.cloneError('MessagePort in transfer list is already detached');
+    }
     return { data: ser.release(), out };
   }
 
@@ -551,6 +581,10 @@ export class Messaging {
       // The port this one sends to, sent through itself: nothing would ever read it (as Node).
       this.rt.process.emitWarning('The target port was posted to itself, and the communication channel was lost');
       for (const ab of transfer.buffers) detach(this.rt, ab);
+      for (const p of transfer.ports) {
+        p.detached = true;
+        this.finish(p);
+      }
       this.close(st, true);
       return;
     }
@@ -620,12 +654,12 @@ export class Messaging {
   }
 
   /** A port that came from another thread. */
-  adopt(d: PortDescriptor): AnyObject {
+  adopt(d: PortDescriptor, moved = false): AnyObject {
     const st = new PortState(new Ring(d.rx), new Ring(d.tx));
     for (const m of d.arrived) st.arrived.set(m.seq, m);
     this.listen(st, d.host);
     Atomics.store(st.rx.words, H_OWNER, this.slot);
-    return this.newPort(st);
+    return moved ? this.newMovedPort(st) : this.newPort(st);
   }
 
   // --- receiving ---
@@ -640,9 +674,9 @@ export class Messaging {
     return Atomics.load(st.rx.words, H_EXPECT) !== Atomics.load(st.rx.words, H_SEQ);
   }
 
-  /** The other end closed the channel: this end closes after the messages it will deliver. */
+  /** The other end closed the channel: this end closes only after all queued messages are read. */
   private closing(st: PortState): boolean {
-    return st.tx !== null && Atomics.load(st.rx.words, H_CLOSED) !== 0 && !(st.started && this.outstanding(st));
+    return st.tx !== null && Atomics.load(st.rx.words, H_CLOSED) !== 0 && !this.outstanding(st);
   }
 
   /** Takes the next message: its value (or the error deserializing it threw) and the ports it brought. */
@@ -653,12 +687,31 @@ export class Messaging {
     const data = msg ? msg.data : st.rx.take(expect);
     if (!data) return null;
     Atomics.store(st.rx.words, H_EXPECT, (expect + 1) | 0);
-    const ports = msg ? msg.ports.map((d) => this.adopt(d)) : [];
-    const des = new ValueDeserializer(data, new Incoming(this.rt, ports, msg?.sabs ?? [], msg?.carried ?? [], () => this.createObject));
+    const ports = msg ? msg.ports.map((d) => this.adopt(d, st.moved)) : [];
+    const incoming = new Incoming(this.rt, ports, msg?.sabs ?? [], msg?.carried ?? [], () => this.createObject, st.moved);
+    const des = new ValueDeserializer(data, incoming);
     try {
       des.readHeader();
-      return { value: des.readValue(), ports };
+      const value = des.readValue();
+      if (incoming.contextUnavailable) {
+        for (let i = 0; i < incoming.discardedFds.length; i++) this.rt.sys.call(K.close, incoming.discardedFds[i]);
+        for (let i = 0; i < ports.length; i++) {
+          const ps = this.states.get(ports[i]);
+          if (ps) this.close(ps, true);
+        }
+        return {
+          value: undefined,
+          ports: [],
+          error: codeError(
+            Error,
+            'ERR_MESSAGE_TARGET_CONTEXT_UNAVAILABLE',
+            'A message object could not be deserialized successfully in the target vm.Context',
+          ),
+        };
+      }
+      return { value, ports };
     } catch (error) {
+      for (let i = 0; i < incoming.discardedFds.length; i++) this.rt.sys.call(K.close, incoming.discardedFds[i]);
       return { value: undefined, ports, error };
     }
   }
@@ -666,6 +719,13 @@ export class Messaging {
   private emitNext(st: PortState): void {
     const m = this.next(st);
     if (!m) return;
+    if (st.moved) {
+      this.rt.call(() => {
+        if ('error' in m) st.port.onmessageerror?.({ type: 'messageerror', data: m.error, target: st.port });
+        else st.port.onmessage?.({ type: 'message', data: m.value, ports: m.ports, target: st.port });
+      });
+      return;
+    }
     const emit = this.perContext().emitMessage as (this: object, data: unknown, ports: unknown[], type: string) => void;
     this.rt.call(() => {
       if ('error' in m) emit.call(st.port, m.error, [], 'messageerror');
@@ -686,7 +746,7 @@ export class Messaging {
     for (let i = 0; i < snapshot.length; i++) {
       const st = snapshot[i];
       // What a port has when it closes still comes, as in Node; a port sent away gets no more.
-      for (let n = 0; n < 1000 && st.started && !st.detached && !st.closing && this.available(st); n++) this.emitNext(st);
+      for (let n = 0; n < 1000 && st.started && !st.detached && this.available(st); n++) this.emitNext(st);
       if (!st.done && !st.closing && this.closing(st)) this.close(st, false);
     }
   }
@@ -792,14 +852,14 @@ export class Messaging {
     const transfer = this.classify(this.transferList(options?.transfer ?? null), null);
     const { data, out } = this.serialize(value, transfer, true);
     const ports = out.ports.map((st) => this.move(st));
-    const des = new ValueDeserializer(data, new Incoming(this.rt, ports, this.sharedAgain(out.sabs), out.carried, () => this.createObject));
+    const des = new ValueDeserializer(data, new Incoming(this.rt, ports, this.sharedAgain(out.sabs), out.carried, () => this.createObject, false));
     transfer.buffers.forEach((ab, i) => des.transferArrayBuffer(i, detach(this.rt, ab)));
     des.readHeader();
     return des.readValue();
   }
 
   /** A port transferred within this thread: a new object takes its state over. */
-  private move(st: PortState): AnyObject {
+  private move(st: PortState, toContext = false): AnyObject {
     const moved = new PortState(st.rx, st.tx);
     for (const [seq, m] of st.arrived) moved.arrived.set(seq, m);
     if (st.host) this.listen(moved, st.host);
@@ -809,7 +869,7 @@ export class Messaging {
     st.host = null;
     st.detached = true;
     this.finish(st);
-    return this.newPort(moved);
+    return toContext ? this.newMovedPort(moved) : this.newPort(moved);
   }
 
   binding(): Binding {
@@ -839,10 +899,10 @@ export class Messaging {
       drainMessagePort: (port: unknown) => ms.drain(port),
       stopMessagePort: (port: unknown) => ms.stop(port),
       receiveMessageOnPort: (port: unknown) => ms.receive(port),
-      // Contexts are approximated (bindings/modules.ts): the port stays as it is.
       moveMessagePortToContext: (port: unknown) => {
-        if (ms.state(port).done) throw codeError(Error, 'ERR_CLOSED_MESSAGE_PORT', 'Cannot send data on closed MessagePort');
-        return port;
+        const st = ms.state(port);
+        if (st.done || st.closing) throw codeError(Error, 'ERR_CLOSED_MESSAGE_PORT', 'Cannot send data on closed MessagePort');
+        return ms.move(st, true);
       },
       setDeserializerCreateObjectFunction(fn: (info: string) => AnyObject) {
         ms.createObject = fn;
@@ -900,9 +960,10 @@ class Outgoing implements SerializeDelegate {
   }
 
   isHostObject(obj: object): boolean {
+    if (isArrayBuffer(obj)) return false;
     return (
       this.states.has(obj) ||
-      hasOwn(obj, this.rt.privateSymbols.transfer_mode_private_symbol) ||
+      (obj as AnyObject)[this.rt.privateSymbols.transfer_mode_private_symbol] !== undefined ||
       typeof (obj as AnyObject)[NATIVE_TRANSFER] === 'function' ||
       typeof (obj as AnyObject)[NATIVE_CLONE] === 'function'
     );
@@ -913,13 +974,16 @@ class Outgoing implements SerializeDelegate {
     if (st) {
       const i = this.ports.indexOf(st);
       if (i < 0) throw this.cloneError(TRANSFER_NEEDED);
+      if (st.done || st.closing) throw this.cloneError('MessagePort in transfer list is already detached');
       ser.writeUint32(KIND_PORT);
       ser.writeUint32(i);
       return;
     }
     const { symbols, privateSymbols } = this.rt;
     const o = obj as AnyObject;
+    const rawMode = o[privateSymbols.transfer_mode_private_symbol];
     if (typeof o[NATIVE_CLONE] === 'function') {
+      if (rawMode !== undefined && (rawMode & CLONEABLE) === 0) throw this.cloneError(CLONE_UNSUPPORTED);
       ser.writeUint32(KIND_NATIVE);
       ser.writeValue(o[NATIVE_CLONE]());
       return;
@@ -930,7 +994,7 @@ class Outgoing implements SerializeDelegate {
       ser.writeValue(o[NATIVE_TRANSFER]());
       return;
     }
-    const mode = o[privateSymbols.transfer_mode_private_symbol] | 0;
+    const mode = rawMode | 0;
     let r: { data: unknown; deserializeInfo: string };
     if (this.transferables.has(obj)) r = o[symbols.messaging_transfer_symbol]();
     else if (mode & CLONEABLE) r = o[symbols.messaging_clone_symbol]();
@@ -956,6 +1020,9 @@ class Incoming implements DeserializeDelegate {
   private readonly sabs: SharedArrayBuffer[];
   private readonly carried: object[];
   private readonly createObject: () => ((info: string) => AnyObject) | null;
+  private readonly moved: boolean;
+  contextUnavailable = false;
+  readonly discardedFds: number[] = [];
 
   constructor(
     rt: Runtime,
@@ -963,12 +1030,14 @@ class Incoming implements DeserializeDelegate {
     sabs: SharedArrayBuffer[],
     carried: object[],
     createObject: () => ((info: string) => AnyObject) | null,
+    moved: boolean,
   ) {
     this.rt = rt;
     this.ports = ports;
     this.sabs = sabs;
     this.carried = carried;
     this.createObject = createObject;
+    this.moved = moved;
   }
 
   sharedArrayBuffer(id: number): SharedArrayBuffer | undefined {
@@ -984,10 +1053,21 @@ class Incoming implements DeserializeDelegate {
     }
     if (kind === KIND_NATIVE) {
       const { binding, ctor, args } = des.readValue() as NativeTransfer;
+      if (this.moved) {
+        this.contextUnavailable = true;
+        if (binding === 'fs' && ctor === 'FileHandle' && typeof args[0] === 'number' && args[0] >= 0) {
+          this.discardedFds.push(args[0]);
+        }
+        return {};
+      }
       return new (this.rt.binding(binding)[ctor] as new (...a: unknown[]) => object)(...args);
     }
     const info = des.readValue() as string;
     const data = des.readValue();
+    if (this.moved) {
+      this.contextUnavailable = true;
+      return {};
+    }
     const obj = this.createObject()!(info);
     obj[this.rt.symbols.messaging_deserialize_symbol](data);
     return obj;
