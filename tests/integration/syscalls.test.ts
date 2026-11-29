@@ -180,6 +180,11 @@ describe('syscall behaviour', () => {
       assert.deepEqual(access(await open(peer, at(memfdFd), A.O_PATH)), [false, false]);
       // Root's own description goes on working, and the file goes on after the reopened ones are closed.
       assert.equal(memfd.pwrite(new TextEncoder().encode('m'), 0), 1);
+      // O_TRUNC truncates, as an open of it by path would (its owner, who may write).
+      const trunc = await open(holder, at(memfdFd), A.O_WRONLY | A.O_TRUNC).catch(() => null);
+      assert.equal(trunc, null, 'uid 1000 may not write root\'s 0600 memfd');
+      (await vfs.open(vfs.rootContext(), root, vfs.root, at(memfdFd), A.O_WRONLY | A.O_TRUNC, 0, null)).ref().unref();
+      assert.equal(memfd.inode!.size, 0);
       // A deleted file is opened on its inode, as Linux does.
       const gone = await open(peer, at(goneFd), A.O_RDONLY);
       assert.deepEqual(access(gone), [true, false]);

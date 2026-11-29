@@ -51,7 +51,9 @@ class MemfdFile extends RegularFile {
   }
 
   reopen(flags: number): MemfdFile {
-    return new MemfdFile(this.inode, this.name, flags);
+    const file = new MemfdFile(this.inode, this.name, flags);
+    if (flags & A.O_TRUNC && file.writable) this.inode.truncate(0);
+    return file;
   }
 
   /**
