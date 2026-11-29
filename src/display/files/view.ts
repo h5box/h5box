@@ -96,6 +96,8 @@ const DOUBLE_MS = 500;
 const TYPE_MS = 800;
 /** Rows drawn beyond those in sight, each way. */
 const OVERSCAN = 3;
+/** A key of an input method's: while it composes, or (keyCode 229) the one that starts or, in Safari, ends it. */
+const composing = (ev: KeyboardEvent): boolean => ev.isComposing || ev.keyCode === 229;
 /** The most items the desktop draws (the rest are behind its last tile). */
 export const DESK_MAX = 256;
 
@@ -401,6 +403,7 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
     };
     renaming = { path, end };
     input.addEventListener('keydown', (ev) => {
+      if (composing(ev)) return;
       if (ev.key === 'Enter') end(true);
       else if (ev.key === 'Escape') end(false);
       else return;
@@ -671,7 +674,7 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
   const onKey = (ev: KeyboardEvent): void => {
     // A key between two presses: they are no double press.
     last = null;
-    if (ev.target instanceof HTMLTextAreaElement || ev.isComposing) return;
+    if (ev.target instanceof HTMLTextAreaElement || composing(ev)) return;
     const ctrl = ev.ctrlKey || ev.metaKey;
     const n = list.length;
     const i = cursor !== null ? (at.get(cursor) ?? -1) : -1;
