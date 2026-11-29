@@ -293,7 +293,7 @@ export function createShell(host: ShellHost): Shell {
         Object.assign(preview.style, { left: `${snap.x}px`, top: `${snap.y}px`, width: `${snap.width}px`, height: `${snap.height}px`, zIndex: String(2 * i + 1) });
         if (f && preview.nextSibling !== f.el) f.el.before(preview);
         else if (!preview.parentNode) host.screen.append(preview);
-      } else preview.remove();
+      } else if (preview.parentNode) preview.remove();
       // Kiosk: one window, fullscreen.
       panel.hidden = windows.length === 1 && windows[0].info.state === 'fullscreen';
     },

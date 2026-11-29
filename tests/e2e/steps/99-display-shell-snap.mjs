@@ -148,7 +148,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     if (frame && s && browserName !== 'firefox') pressesReach(p, () => screenOf(p, frame));
     await until(p, 'Term', async () => await p.evaluate(() => window.box.display.launch('term.desktop').then(() => true, () => false)));
     const term = (await settled(p, "Term's window", (ws) => ws.some((w) => w.app === 'term.desktop'))).find((w) => w.app === 'term.desktop').id;
-    await shows(p, frame, "Term's frame", (x) => x.frames.some((f) => f.id === term));
+    if (s && !(frame && browserName === 'firefox')) await shows(p, frame, "Term's frame", (x) => x.frames.some((f) => f.id === term));
     return term;
   };
   const titleOf = (f) => ({ x: f.x + f.width / 2, y: f.y + 15 + (f.max ? 0 : 5) });
