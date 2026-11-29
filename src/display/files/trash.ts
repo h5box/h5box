@@ -90,7 +90,8 @@ export class Trash {
    */
   remove(items: Doomed[], forGood = false): Promise<void> {
     const { ops } = this.h;
-    return ops.pending(ops.engine().then((e) => e.deleteItems(this, items, forGood)));
+    const at = ops.order();
+    return ops.pending(ops.engine().then((e) => e.deleteItems(this, items, forGood, at)));
   }
 
   /**
@@ -98,13 +99,13 @@ export class Trash {
    * free in both directories: "name (2)" where it is taken), then itself. Where the rename fails (another file system
    * after all: EXDEV), its info goes and the task fails, the thing where it was. Can be undone (it is restored).
    */
-  put(sources: Source[]): Task {
+  put(sources: Source[], at?: number): Task {
     const done: InBin[] = [];
     const { ops } = this.h;
     const t = ops.run('trash', nameOf(sources[0].path), sources.length, undefined, new Set([...sources.map((s) => dirOf(s.path)), BIN]), async (t, check) => (await ops.engine()).put(this, t, check, sources, done));
     t.undoable = true;
     void t.over.then(() => {
-      if (done.length) ops.did({ kind: 'trash', count: done.length, undo: () => this.restore(done, true).over, bin: done.map((d) => d.name) });
+      if (done.length) ops.did({ kind: 'trash', count: done.length, undo: () => this.restore(done, true).over, bin: done.map((d) => d.name) }, at ?? t.id);
     });
     return t;
   }

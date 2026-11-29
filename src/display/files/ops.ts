@@ -113,6 +113,8 @@ export interface Undoable {
   undo(): Promise<void>;
   /** A put into the trash's: the names there of what it put in (Ops.forget()). */
   bin?: string[];
+  /** Where it was asked for among the others (Ops.order()). */
+  at?: number;
 }
 
 /** The most things the desktop's views can undo, the last first. */
@@ -180,9 +182,20 @@ export class Ops {
     for (const l of [...this.heard]) l(t);
   }
 
-  /** Something the user did, which can be undone from now on (the oldest of too many is forgotten). */
-  did(u: Undoable): void {
-    if (this.undos.push(u) > UNDO_MAX) this.undos.shift();
+  /** A number in the order things are asked for (task ids among them): the step one becomes goes by it (did()). */
+  order(): number {
+    return this.next++;
+  }
+
+  /**
+   * Something the user did, which can be undone from now on (the oldest of too many is forgotten): among the steps by
+   * when it was asked for (`at`), not when it was over (two that wait for the engine may end the other way round).
+   */
+  did(u: Undoable, at = this.order()): void {
+    let i = this.undos.length;
+    while (i > 0 && this.undos[i - 1].at! > at) i--;
+    this.undos.splice(i, 0, { ...u, at });
+    if (this.undos.length > UNDO_MAX) this.undos.shift();
   }
 
   /**
@@ -287,7 +300,7 @@ export class Ops {
     if (how === 'move' && !exact) {
       void task.over.then(() => {
         const moved = task.moved.filter((m) => !within(m.from, TRASH));
-        if (moved.length) this.did({ kind: 'move', count: moved.length, undo: async () => (await this.engine()).moveBack(this, moved) });
+        if (moved.length) this.did({ kind: 'move', count: moved.length, undo: async () => (await this.engine()).moveBack(this, moved) }, task.id);
       });
     }
     return task;
@@ -352,7 +365,7 @@ export class Ops {
 
   /** Gives `path` the name `name` in its directory: the new path. EEXIST where the directory has that name (nothing is replaced: the box says so as it renames). */
   rename(path: string, name: string): Promise<string> {
-    return this.pending(this.renamed(path, name));
+    return this.pending(this.renamed(path, name, this.order()));
   }
 
   /** `done`, which may become a step (an undo waits for it, then takes the last step: Ops.undo()). */
@@ -362,7 +375,7 @@ export class Ops {
     return done;
   }
 
-  private async renamed(path: string, name: string): Promise<string> {
+  private async renamed(path: string, name: string, at: number): Promise<string> {
     const dir = dirOf(path);
     const to = join(dir, name);
     if (to === path) return path;
@@ -377,7 +390,7 @@ export class Ops {
         await this.files.rename(to, path, id && { expect: id });
         this.changed([dir]);
       },
-    });
+    }, at);
     return to;
   }
 }

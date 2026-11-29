@@ -1206,6 +1206,26 @@ describe("the desktop's files: the Recycle Bin and undo (files/trash.ts, files/o
     assert.deepEqual([s.text('/root/docs/a.txt'), s.text('/root/docs/bee.txt'), s.ops.undos.map((u) => u.kind)], ['A', 'B', ['rename']]);
   });
 
+  it('puts into the trash only the thing that was listed: one put in its place since is left where it is (ESTALE)', async () => {
+    const s = setup({ [`${T}/files`]: null, [`${T}/info`]: null });
+    const listed = s.item('/root/docs/a.txt');
+    s.nodes.delete('/root/docs/a.txt');
+    await s.files.write('/root/docs/a.txt', new TextEncoder().encode('other'), 'new');
+    await s.trash.remove([listed]);
+    await s.settled();
+    const t = s.ops.tasks.at(-1)!;
+    assert.deepEqual([t.kind, t.state, t.code, s.text('/root/docs/a.txt'), s.all().filter((p) => p.startsWith(`${T}/`)), s.ops.undos.length], ['trash', 'failed', 'ESTALE', 'other', [`${T}/`, `${T}/files/`, `${T}/info/`], 0]);
+  });
+
+  it('two undos asked for while two deletions are under way undo both, the last first', async () => {
+    const s = setup({ [`${T}/files`]: null, [`${T}/info`]: null });
+    const removed = [s.trash.remove([s.item('/root/docs/a.txt')]), s.trash.remove([s.item('/root/docs/b.txt')])];
+    await Promise.all([s.ops.undo(), s.ops.undo(), ...removed]);
+    await s.settled();
+    const back = s.log.filter((l) => l.startsWith(`rename ${T}/files/`));
+    assert.deepEqual([s.text('/root/docs/a.txt'), s.text('/root/docs/b.txt'), back, s.ops.undos.length], ['A', 'B', [`rename ${T}/files/b.txt /root/docs/b.txt`, `rename ${T}/files/a.txt /root/docs/a.txt`], 0]);
+  });
+
   it('a deletion for good of what holds a mount is refused before it is asked, said as what to do; nothing goes', async () => {
     const s = setup({ '/mnt/work': null, '/mnt/work/data': null, '/mnt/work/x.txt': 'X' });
     s.mounts.add('/mnt/work/data');

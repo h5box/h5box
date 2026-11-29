@@ -347,7 +347,7 @@ async function namesIn(trash: Trash, dir: string, strip = '', strict = false): P
 }
 
 /** The work of Trash.remove(): which go into the trash, which for good (asked first), and starting both. */
-export async function deleteItems(trash: Trash, items: Doomed[], forGood: boolean): Promise<void> {
+export async function deleteItems(trash: Trash, items: Doomed[], forGood: boolean, at?: number): Promise<void> {
   const w = opWords(trash.h.lang);
   const from = items.filter((i) => i.entry);
   if (!from.length) return;
@@ -388,7 +388,7 @@ export async function deleteItems(trash: Trash, items: Doomed[], forGood: boolea
     if (!(await trash.h.confirm(text, why ? `${why}${w.deleteNote}` : w.deleteNote, trash.h.words.remove))) return;
   }
   // Each as it was listed: what its undo takes back (no stat of each once it is in: the listing gave which it is).
-  if (bin.length) trash.put(bin.map((i) => ({ path: i.path, tree: i.entry!.type === 'directory', expect: idOf(i.entry!) })));
+  if (bin.length) trash.put(bin.map((i) => ({ path: i.path, tree: i.entry!.type === 'directory', expect: idOf(i.entry!) })), at);
   if (!rest.length) return;
   const own = rest.filter((i) => within(i.path, BIN) && dirOf(i.path) === BIN);
   if (own.length) trash.purge(own.map((i) => nameOf(i.path)));
