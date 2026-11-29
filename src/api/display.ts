@@ -308,10 +308,16 @@ export class BoxDisplay {
    * `multiple`), a file to save as ('save'), or a folder ('folder'), in a window of the shell's own (windows() has it
    * with kind 'picker'), modal over window `window` where it is given. Resolves with `{ paths, filter }` (paths in the
    * box; filter: the index of the filter chosen last) or `{ cancel: true }` (closed, Escape, its owner window gone,
-   * detach()). The chooser itself makes and changes nothing. EINVAL naming a part of the options that is wrong (each
-   * string at most 1 KiB, 32 filters of 32 patterns and 32 types); ENOENT for no window `window`, EBUSY for one that
-   * has a modal one already; EOPNOTSUPP unless the display is attached with a desktop; EAGAIN past 16 windows of the
-   * shell's own.
+   * detach()). The chooser itself makes and changes nothing. EINVAL naming a part of the options that is wrong (UTF-8
+   * bytes: title, acceptLabel, a filter's name and app 1024, currentName 255, currentFolder 4096, a pattern or type 255;
+   * 256 filters of 256 patterns and 256 types); ENOENT for no window `window`, EBUSY for one that has a modal one
+   * already; EOPNOTSUPP unless the display is attached with a desktop; EAGAIN past 16 windows of the shell's own.
+   *
+   * The answer may come from the box, not from the user's hand: in frame mode on Firefox and WebKit a page of the box
+   * can answer the chooser, and in page mode a page of the box can work the embedding page anyway. Take its paths as
+   * data the box gave before acting on them. update() (and the agent's desktop_* tools) still move, resize and make
+   * fullscreen an owner the chooser is over, and the chooser stays where it is: what a program does is not the modal's
+   * to stop, only what the user does.
    */
   pick(options: Partial<PickOptions> & Pick<PickOptions, 'kind'>): Promise<PickAnswer> {
     return this.call('pick', options);
