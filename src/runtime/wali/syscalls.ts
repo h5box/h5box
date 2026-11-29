@@ -515,7 +515,7 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
         return n(K.ioctl, fd, req, mem.i32at(argp));
       case A.SIOCGIFINDEX: {
         // struct ifreq: char ifr_name[16] at 0, int ifr_ifindex at 16.
-        if (argp === 0) return -E.FAULT;
+        if (argp === 0 || argp + 20 > mem.u8.byteLength) return -E.FAULT;
         const raw = mem.u8.subarray(argp, argp + 16);
         const nul = raw.indexOf(0);
         const name = utf8Decode(nul >= 0 ? raw.subarray(0, nul) : raw);
@@ -525,7 +525,7 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
         return 0;
       }
       case A.SIOCGIFNAME: {
-        if (argp === 0) return -E.FAULT;
+        if (argp === 0 || argp + 20 > mem.u8.byteLength) return -E.FAULT;
         const r = call(K.ioctl, fd, req, mem.i32at(argp + 16));
         if (typeof r === 'number') return r;
         const bytes = utf8Encode(r as string);

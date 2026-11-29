@@ -8,6 +8,10 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { run } from '../../src/node/index.ts';
+import { Mem } from '../../src/runtime/mem.ts';
+import { createWaliSyscalls, type WaliHost } from '../../src/runtime/wali/syscalls.ts';
+import * as A from '../../src/shared/abi.ts';
+import { E } from '../../src/shared/errno.ts';
 import { APPS_DIR, bootRootfs, hasApp, type TestKernel } from './helpers.ts';
 
 const ENV = { HOME: '/root', PATH: '/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin', TERM: 'xterm-256color' };
@@ -747,6 +751,55 @@ print("ok")
 `,
     );
     assert.equal(out, 'ok\n');
+  });
+
+  it('returns EFAULT when SIOCGIFINDEX or SIOCGIFNAME argp is out of bounds', () => {
+    const mem = new Mem(new WebAssembly.Memory({ initial: 1, maximum: 1 }));
+    let calls = 0;
+    const host = {
+      mem,
+      sys: {
+        call: () => {
+          calls++;
+          return 1;
+        },
+        realtime: { now: () => 0 },
+        signalPending: () => false,
+        sleep: () => {},
+        enterWait: () => {},
+        leaveWait: () => {},
+      },
+      pid: 1,
+      tid: 1,
+      argv: [],
+      envFile: '',
+      bootTime: 0,
+      cpuCount: 1,
+      exit: () => {
+        throw new Error('exit');
+      },
+      exitThread: () => {
+        throw new Error('exitThread');
+      },
+      execUnwind: () => {
+        throw new Error('execUnwind');
+      },
+      fork: () => -1,
+      setjmp: () => 0,
+      longjmp: () => {
+        throw new Error('longjmp');
+      },
+      log: () => {},
+      hasFunction: () => false,
+    } as unknown as WaliHost;
+    const wali = createWaliSyscalls(host);
+    const size = mem.u8.byteLength;
+    for (const req of [A.SIOCGIFINDEX, A.SIOCGIFNAME]) {
+      for (const bad of [0, size - 19, size - 4, size, 0xffffffff]) {
+        assert.equal(wali.SYS_ioctl(3, req, bad), -E.FAULT, `req=0x${req.toString(16)} argp=${bad}`);
+      }
+    }
+    assert.equal(calls, 0);
   });
 
   it('no process faulted or called an unimplemented system call', () => {
