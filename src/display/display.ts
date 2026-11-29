@@ -2089,7 +2089,8 @@ export class Display implements ClientHost {
     t.fullscreen = fullscreen;
     t.tiled = tiled;
     if (!normal && !maximized && !fullscreen && !tiled) {
-      if (t.window) this.within(t.window);
+      // Moved now (where its client had not drawn the state it leaves): the page hears of it.
+      if (t.window) this.within(t.window), this.refresh();
       t.size = t.normalSize;
     }
     return t.xdg.started ? this.configure(t) : 0;

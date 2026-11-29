@@ -5782,6 +5782,24 @@ describe('display: tiled to half the work area, maximized by the top, dragged of
     }
   });
 
+  it("unset_maximized moves a window back into the work area: the page hears of it at once", async () => {
+    const { host, display, p, c, ids } = await setup(3);
+    try {
+      const w = await c.window(host, ids, 100, 80, solid(100, 80, RED));
+      display.update(1, { x: 380 });
+      // Maximized asked and not drawn; then the client's own unset_maximized: back into the work area.
+      display.update(1, { state: 'maximized' });
+      await tick();
+      c.request(w.top, 'unset_maximized');
+      await tick();
+      assert.equal(info(display).x, 296);
+      await synced(p, display);
+    } finally {
+      p.close();
+      display.detach();
+    }
+  });
+
   it("the window goes while it is moved (destroyed, its client gone; dragged off and not drawn yet): the preview goes, the move ends, the pointer is the other client's again", async () => {
     for (const how of ['destroy', 'disconnect', 'torn']) {
       const { host, display, p, c, ids } = await setup();
