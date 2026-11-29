@@ -555,7 +555,8 @@ Noto Sans CJK SC face from craft-fonts (commit
 26a79230872f9b2acd3dd68500677e294350ab94, SIL Open Font License 1.1, original
 notice as for the Noto Sans SC layer above), and the epaint default fonts
 with their MIT, Bitstream Vera, Ubuntu Font Licence and SIL Open Font
-License notices. WordCraft also builds in, unmodified, the fonts in
+License notices. Its desktop and command-line programs also build in,
+unmodified (byte for byte the files of the pinned source tree), the fonts in
 assets/fonts of its source tree, each under the SIL Open Font License 1.1:
 Inter (three faces; Copyright (c) 2016 The Inter Project Authors), JetBrains
 Mono (one face; Copyright 2020 The JetBrains Mono Project Authors), Source
@@ -652,8 +653,10 @@ stand-ins; Tailwind CSS 4 with Vite 8; Next.js with React and
 @next/swc-wasm-nodejs; better-sqlite3, Kysely, Drizzle ORM, mocha, chai and
 fs-extra for the SQLite tests; sharp, @swc/core, oxc-parser, sass-embedded,
 @parcel/watcher and the WebAssembly packages their stand-ins use for the
-native addon tests) are named by a package.json and a lockfile
-only; tools/nodejs/fetch-fixtures.mjs installs them from npm into a cache, and
+native addon tests; Jest, ts-jest, @types/jest and TypeScript 6 with
+@unrs/resolver-binding-wasm32-wasi for the front-end tools tests) are named
+by a package.json and a lockfile only; tools/nodejs/fetch-fixtures.mjs
+installs them from npm into a cache, and
 they keep their own licences. Neither they nor anything they build is part of
 this repository or of the browser bundles.
 
