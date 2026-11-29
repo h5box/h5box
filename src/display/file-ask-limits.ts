@@ -6,7 +6,8 @@
  * 与 portal). What a program asks past them is let go, not refused: filters, patterns and types past their number and
  * patterns or types past theirs dropped; a title, label, filter's name or `app` cut (at a character's start; the bus
  * cuts strings of a request on the wire, before decoding them); a `currentName` or `currentFolder` past theirs not given.
- * An answer past `paths` (in number, or a path's bytes), or whose Response a message cannot hold, ends the request 2.
+ * An answer past `paths` (in number, or a path's bytes) is none (checkAnswer, pick.ts): a cancel, the request answered 1,
+ * logged; one whose Response a message cannot hold ends the request 2, logged.
  */
 export const FILE_ASK_LIMITS = {
   filters: 256,
