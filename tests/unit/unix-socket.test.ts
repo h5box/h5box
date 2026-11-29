@@ -26,8 +26,9 @@ const until = async (cond: () => boolean): Promise<void> => {
 };
 
 /** `a`'s receive buffer at `b` full (without waiting), then a send of 1 MiB more (`flags`) that waits: its outcome once it ends. */
-async function waitingSend(a: Socket, flags = A.MSG_NOSIGNAL): Promise<{ ended: () => number | string | undefined; end: Promise<number | string> }> {
-  while ((await a.send(null, new Uint8Array(64 << 10), A.MSG_DONTWAIT | A.MSG_NOSIGNAL, null).catch(() => 0)) > 0);
+async function waitingSend(a: Socket, flags = A.MSG_NOSIGNAL): Promise<{ ended: () => number | string | undefined; end: Promise<number | string>; queued: number }> {
+  let queued = 0;
+  for (let n; (n = await a.send(null, new Uint8Array(64 << 10), A.MSG_DONTWAIT | A.MSG_NOSIGNAL, null).catch(() => 0)) > 0; ) queued += n;
   let out: number | string | undefined;
   const end = a.send(thread, new Uint8Array(1 << 20), flags, null).then(
     (n) => (out = n),
@@ -36,7 +37,7 @@ async function waitingSend(a: Socket, flags = A.MSG_NOSIGNAL): Promise<{ ended: 
   await settle();
   assert.equal(out, undefined, 'the send waits');
   pipes = 0;
-  return { ended: () => out, end };
+  return { ended: () => out, end, queued };
 }
 
 describe('a stream socket: a send that waits when its connection ends (as Linux)', () => {
@@ -81,6 +82,20 @@ describe('a stream socket: a send that waits when its connection ends (as Linux)
         got += (await b.recv(null, 1 << 20, 0)).data.byteLength;
         await settle();
       }
+      assert.equal(await s.end, 1 << 20);
+      assert.equal(pipes, 0);
+      b.closeFromHost();
+    });
+  }
+
+  for (const domain of [A.AF_UNIX, A.AF_INET]) {
+    it(`${domain === A.AF_UNIX ? 'UNIX-domain' : 'TCP over loopback'}, another thread closes its descriptor and the peer reads to the end: all of it before EOF, the send whole`, async () => {
+      const [a, b] = pair(domain);
+      const s = await waitingSend(a, 0);
+      a.unref();
+      let got = 0;
+      for (let n; (n = (await b.recv(null, 1 << 20, 0)).data.byteLength) > 0; ) got += n;
+      assert.equal(got, s.queued + (1 << 20));
       assert.equal(await s.end, 1 << 20);
       assert.equal(pipes, 0);
       b.closeFromHost();

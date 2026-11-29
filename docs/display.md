@@ -1009,7 +1009,7 @@ argN、一次广播只拆一次签名、没有规则带 argN 时不解正文：2
 发送立刻以 `EPIPE` 结束、没排进去的数据当场放掉（主机关自己那一头走 `closeFromHost()` 自己的路），主机那一头的接收缓冲（256 KiB）与它没读的一并放掉；
 程序那一侧已收到的照样可读，到它关掉或退出时放：每条至多是它自己的接收缓冲 256 KiB（Linux 也替不读的程序攒着）。127 条不读的连接各被塞
 7 MiB、被断开后程序攥着不关：每轮多 33 MB（改前 66 MB）；程序关掉再连 4 轮不累积。盒里的套接字照 Linux（另一个线程的发送正等着时）：本端 `shutdown(SHUT_WR)`，它以 `EPIPE` 结束，unix 流式不发 `SIGPIPE`、TCP 发；另一个
-线程 `close(fd)` 不结束它，它接着等，对端读了照样发完。原来就有的出入：unix 流式对端 close，Linux 得 `ECONNRESET`，盒里 `EPIPE`＋`SIGPIPE`；
+线程 `close(fd)` 不结束它，它接着等，对端读了照样发完，写的一侧等最后一个挂着的发送完了（或对端关了）才关：对端读到全部字节之后才是 EOF，发送返回全长。原来就有的出入：unix 流式对端 close，Linux 得 `ECONNRESET`，盒里 `EPIPE`＋`SIGPIPE`；
 对端 `SHUT_RD`，Linux 得 `EPIPE` 不发 `SIGPIPE`，盒里发；TCP 回环对端 close 或 `SHUT_RD`，Linux 得 `ECONNRESET` 或一直等，盒里返回已写的字节数。缩小的复现：16 条不读的连接被塞满、断开的 10 条上没有一条发送还挂着（改前一直挂到程序退出）；
 16 条连接各发 3000 次 `OpenFile` 不读：GC 后内核堆多 2 MB（改前多 128 MB），一对 `AddMatch`＋`RemoveMatch` 1.3 ms（改前 3.1 ms）。
 
