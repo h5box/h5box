@@ -969,12 +969,52 @@ function liveImports(ast: AnyObject, imported: Map<string, string>, edits: Edit[
 /** Rewrites non-direct-call `eval` identifier reads in a vm-context AST to `__h5box_ie(eval)`. */
 function indirectEvalEdits(ast: AnyObject, edits: Edit[]): void {
   const wrapped = `${INDIRECT_EVAL_HOOK}(eval)`;
+  let shadowed = 0;
   const isDirectEvalCall = (n: AnyObject): boolean =>
     n.type === 'CallExpression' &&
     !n.optional &&
     n.callee.type === 'Identifier' &&
     n.callee.name === 'eval' &&
     (n.arguments.length === 0 || n.arguments[0].type !== 'SpreadElement');
+  const patternBindsEval = (p: AnyObject | null | undefined): boolean => {
+    if (!p) return false;
+    switch (p.type) {
+      case 'Identifier':
+        return p.name === 'eval';
+      case 'AssignmentPattern':
+        return patternBindsEval(p.left);
+      case 'RestElement':
+        return patternBindsEval(p.argument);
+      case 'ArrayPattern':
+        return p.elements.some((e: AnyObject | null) => patternBindsEval(e));
+      case 'ObjectPattern':
+        return p.properties.some((prop: AnyObject) => patternBindsEval(prop.type === 'RestElement' ? prop.argument : prop.value));
+      default:
+        return false;
+    }
+  };
+  const blockHasLexicalEval = (stmts: AnyObject[]): boolean => {
+    for (let i = 0; i < stmts.length; i++) {
+      const s = stmts[i];
+      if (s.type === 'VariableDeclaration' && s.kind !== 'var') {
+        if (s.declarations.some((d: AnyObject) => patternBindsEval(d.id))) return true;
+      } else if ((s.type === 'FunctionDeclaration' || s.type === 'ClassDeclaration') && s.id?.name === 'eval') {
+        return true;
+      }
+    }
+    return false;
+  };
+  const bodyHasVarEval = (node: unknown): boolean => {
+    if (Array.isArray(node)) return node.some(bodyHasVarEval);
+    if (typeof node !== 'object' || node === null) return false;
+    const n = node as AnyObject;
+    if (typeof n.type !== 'string' || n.type.includes('Function') || n.type === 'StaticBlock') return false;
+    if (n.type === 'VariableDeclaration' && n.kind === 'var') {
+      return n.declarations.some((d: AnyObject) => patternBindsEval(d.id));
+    }
+    for (const key of Object.keys(n)) if (key !== 'type' && bodyHasVarEval(n[key])) return true;
+    return false;
+  };
   const pattern = (p: AnyObject | null): void => {
     if (!p) return;
     if (p.type === 'AssignmentPattern') {
@@ -1003,18 +1043,15 @@ function indirectEvalEdits(ast: AnyObject, edits: Edit[]): void {
     if (!n) return;
     switch (n.type) {
       case 'Identifier':
-        if (n.name === 'eval') edits.push({ start: n.start, end: n.end, text: wrapped });
+        if (shadowed === 0 && n.name === 'eval') edits.push({ start: n.start, end: n.end, text: wrapped });
         return;
       case 'CallExpression':
         if (!isDirectEvalCall(n)) walk(n.callee);
         for (const a of n.arguments) walk(a);
         return;
       case 'NewExpression':
-        if (n.callee.type === 'Identifier' && n.callee.name === 'eval') {
-          edits.push({ start: n.callee.start, end: n.callee.end, text: `(${wrapped})` });
-        } else {
-          walk(n.callee);
-        }
+        // Leave `new eval(...)` untouched so the engine preserves the native `eval is not a constructor` message.
+        if (n.callee.type !== 'Identifier' || n.callee.name !== 'eval') walk(n.callee);
         for (const a of n.arguments) walk(a);
         return;
       case 'MemberExpression':
@@ -1023,7 +1060,7 @@ function indirectEvalEdits(ast: AnyObject, edits: Edit[]): void {
         return;
       case 'Property':
         if (n.computed) walk(n.key);
-        if (n.shorthand && n.value.type === 'Identifier' && n.value.name === 'eval') {
+        if (shadowed === 0 && n.shorthand && n.value.type === 'Identifier' && n.value.name === 'eval') {
           edits.push({ start: n.value.start, end: n.value.end, text: `eval:${wrapped}` });
         } else {
           walk(n.value);
@@ -1052,30 +1089,89 @@ function indirectEvalEdits(ast: AnyObject, edits: Edit[]): void {
           walk(d.init);
         }
         return;
+      case 'Program':
+      case 'BlockStatement': {
+        const blkShadow = blockHasLexicalEval(n.body);
+        if (blkShadow) shadowed++;
+        for (const s of n.body) walk(s);
+        if (blkShadow) shadowed--;
+        return;
+      }
+      case 'StaticBlock': {
+        const blkShadow = blockHasLexicalEval(n.body) || bodyHasVarEval(n.body);
+        if (blkShadow) shadowed++;
+        for (const s of n.body) walk(s);
+        if (blkShadow) shadowed--;
+        return;
+      }
+      case 'SwitchStatement': {
+        walk(n.discriminant);
+        const swShadow = n.cases.some((c: AnyObject) => blockHasLexicalEval(c.consequent));
+        if (swShadow) shadowed++;
+        for (const c of n.cases) walk(c);
+        if (swShadow) shadowed--;
+        return;
+      }
       case 'FunctionDeclaration':
       case 'FunctionExpression':
-      case 'ArrowFunctionExpression':
+      case 'ArrowFunctionExpression': {
+        const fnShadow = (n.type === 'FunctionExpression' && n.id?.name === 'eval') || n.params.some(patternBindsEval);
+        const bodyShadow = n.body.type === 'BlockStatement' && bodyHasVarEval(n.body.body);
+        if (fnShadow) shadowed++;
         for (const p of n.params) pattern(p);
+        if (bodyShadow) shadowed++;
         walk(n.body);
+        if (bodyShadow) shadowed--;
+        if (fnShadow) shadowed--;
         return;
+      }
       case 'ClassDeclaration':
-      case 'ClassExpression':
+      case 'ClassExpression': {
         walk(n.superClass);
+        const clsShadow = n.type === 'ClassExpression' && n.id?.name === 'eval';
+        if (clsShadow) shadowed++;
         walk(n.body);
+        if (clsShadow) shadowed--;
         return;
-      case 'CatchClause':
+      }
+      case 'CatchClause': {
+        const cShadow = patternBindsEval(n.param);
+        if (cShadow) shadowed++;
         pattern(n.param);
         walk(n.body);
+        if (cShadow) shadowed--;
         return;
+      }
+      case 'ForStatement': {
+        const fShadow =
+          n.init?.type === 'VariableDeclaration' &&
+          n.init.kind !== 'var' &&
+          n.init.declarations.some((d: AnyObject) => patternBindsEval(d.id));
+        if (fShadow) shadowed++;
+        walk(n.init);
+        walk(n.test);
+        walk(n.update);
+        walk(n.body);
+        if (fShadow) shadowed--;
+        return;
+      }
       case 'ForInStatement':
-      case 'ForOfStatement':
+      case 'ForOfStatement': {
+        const fShadow =
+          n.left?.type === 'VariableDeclaration' &&
+          n.left.kind !== 'var' &&
+          n.left.declarations.some((d: AnyObject) => patternBindsEval(d.id));
+        if (fShadow) shadowed++;
         if (n.left.type === 'VariableDeclaration') walk(n.left);
         else pattern(n.left);
         walk(n.right);
         walk(n.body);
+        if (fShadow) shadowed--;
         return;
+      }
       case 'AssignmentExpression':
         if (
+          shadowed === 0 &&
           n.left.type === 'Identifier' &&
           n.left.name === 'eval' &&
           (n.operator === '||=' || n.operator === '??=' || n.operator === '&&=')

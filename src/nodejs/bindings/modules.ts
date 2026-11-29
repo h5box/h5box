@@ -736,7 +736,7 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
       compileFunction(code: string, filename: string, _line: number, _col: number, _cached: unknown, _produce: boolean, parsingContext: unknown, extensions: AnyObject[] | undefined, params: string[] | undefined, hostDefinedOptionId?: symbol) {
         const names = params ?? [];
         const env = parsingContext && typeof parsingContext === 'object' ? contextEnv(parsingContext as AnyObject) : null;
-        const rewritten = imports(code, filename, hostDefinedOptionId, undefined, env !== null);
+        const rewritten = imports(code, filename, hostDefinedOptionId, undefined, env !== null && !names.includes('eval'));
         const expr = `(function (${names.join(', ')}) {\n${rewritten}\n})\n//# sourceURL=${filename}`;
         let fn: unknown;
         try {

@@ -757,6 +757,87 @@ EOF`);
     assert.match(r.out, /eval-logical-assign-ok/);
   });
 
+  it('preserves new eval error, shadowed local eval identity, and dynamic import() inside vm contexts', async () => {
+    const r = await sh(`node --experimental-vm-modules - <<'EOF'
+      const assert = require('node:assert/strict');
+      const fs = require('node:fs');
+      const path = require('node:path');
+      const vm = require('node:vm');
+
+      // 1. new eval("1") throws TypeError mentioning "eval is not a constructor" (not "__h5box_ie(...)").
+      const ctx = vm.createContext({ o: globalThis.eval });
+      let errMsg = '';
+      try {
+        vm.runInContext('new eval("1")', ctx);
+      } catch (e) {
+        assert.ok(e instanceof TypeError);
+        errMsg = e.message;
+      }
+      assert.match(errMsg, /\\beval is not a constructor\\b/);
+      assert.ok(!errMsg.includes('__h5box_ie'), 'unexpected hook in error message: ' + errMsg);
+
+      // 2. Local parameter / let / var / catch / named fn binding named eval keeps its exact value (even outer eval).
+      const shadowed = vm.runInContext(\`
+        const p = (function (eval) { return eval === o; })(o);
+        const l = (() => { let eval = o; return eval === o; })();
+        const v = (function () { var eval = o; return eval === o; })();
+        let c = false;
+        try { throw o; } catch (eval) { c = eval === o; }
+        const f = function eval() { return eval; };
+        const fnSelf = f() === f;
+        const nf = new Function('eval', 'return eval === o')(o);
+        // Outside those local bindings, bare indirect eval still resolves to the context eval.
+        const stillCtx = (0, eval)('this') === this;
+        [p, l, v, c, fnSelf, nf, stillCtx];
+      \`, ctx);
+      assert.deepEqual(Array.from(shadowed), [true, true, true, true, true, true, true]);
+      const cfShadow = vm.compileFunction('return eval === o;', ['eval'], { parsingContext: ctx });
+      assert.equal(cfShadow(globalThis.eval), true);
+
+      // 3. Dynamic import() inside vm contexts: Script, direct eval, indirect eval, new Function, compileFunction, and default loader.
+      (async () => {
+        const dir = fs.mkdtempSync('/tmp/vm-import-');
+        const mjsFile = path.join(dir, 'mod.mjs');
+        fs.writeFileSync(mjsFile, 'export const answer = 42;\\n');
+
+        const makeLoader = (targetCtx) => async (spec) => {
+          const m = new vm.SyntheticModule(['val'], function () { this.setExport('val', 'loaded:' + spec); }, { context: targetCtx });
+          await m.link(() => {});
+          await m.evaluate();
+          return m;
+        };
+
+        const ctxImp = vm.createContext({});
+        const loader = makeLoader(ctxImp);
+        const ctxWithLoader = vm.createContext({}, { importModuleDynamically: loader });
+        const fromCtx = await vm.runInContext(
+          'Promise.all([import("a"), eval(' + JSON.stringify('import("b")') + '), (0, eval)(' + JSON.stringify('import("c")') + '), new Function("p", "return import(p)")("d")])',
+          ctxWithLoader,
+          { importModuleDynamically: loader },
+        );
+        assert.deepEqual(fromCtx.map((m) => m.val), ['loaded:a', 'loaded:b', 'loaded:c', 'loaded:d']);
+
+        const cf = vm.compileFunction('return import(p);', ['p'], {
+          parsingContext: ctxWithLoader,
+          importModuleDynamically: loader,
+        });
+        assert.equal((await cf('e')).val, 'loaded:e');
+
+        const loadedDisk = await vm.runInContext(
+          'import(' + JSON.stringify(mjsFile) + ')',
+          vm.createContext({}),
+          { importModuleDynamically: vm.constants.USE_MAIN_CONTEXT_DEFAULT_LOADER },
+        );
+        assert.equal(loadedDisk.answer, 42);
+
+        fs.rmSync(dir, { recursive: true, force: true });
+        console.log('vm-eval-polish-and-import-ok');
+      })().catch((e) => { console.error(e); process.exit(1); });
+EOF`);
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /vm-eval-polish-and-import-ok/);
+  });
+
   it('resets vm function-hoisting guard in finally when a context setter throws', async () => {
     const r = await sh(`node - <<'EOF'
       const assert = require('node:assert/strict');
