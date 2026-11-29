@@ -339,7 +339,10 @@ export class Tty {
   }
 
   async read(task: Task | null, len: number, nonblock: boolean): Promise<Uint8Array> {
-    if (len === 0) return EMPTY;
+    if (len === 0) {
+      if (task) this.checkBackground(task, A.SIG.TTIN);
+      return EMPTY;
+    }
     for (;;) {
       if (task) this.checkBackground(task, A.SIG.TTIN);
       if (this.hungUp) return EMPTY;

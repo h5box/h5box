@@ -696,6 +696,59 @@ print("ok")
     assert.equal(out, 'ok\n');
   });
 
+  it('handles zero-length read on /proc/kmsg without blocking and checks SIGTTIN on tty', async () => {
+    const out = await py(
+      t,
+      `
+import errno, fcntl, os, pty, signal, termios
+
+# 1. /proc/kmsg: drain unread records (O_NONBLOCK), switch back to blocking, and verify read(0) returns b"" immediately.
+kfd = os.open("/proc/kmsg", os.O_RDONLY | os.O_NONBLOCK)
+try:
+    while True:
+        try:
+            if not os.read(kfd, 4096):
+                break
+        except BlockingIOError:
+            break
+    os.set_blocking(kfd, True)
+    def on_alarm(signum, frame):
+        raise TimeoutError("/proc/kmsg read(0) blocked")
+    old = signal.signal(signal.SIGALRM, on_alarm)
+    signal.alarm(2)
+    try:
+        assert os.read(kfd, 0) == b""
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, old)
+finally:
+    os.close(kfd)
+
+# 2. tty: a background process group reading 0 bytes with SIGTTIN ignored gets EIO (job control runs before len==0).
+pid = os.fork()
+if pid == 0:
+    try:
+        os.setsid()
+        master, slave = pty.openpty()
+        fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+        # Put a different pgid in the foreground so this process is in the background.
+        os.tcsetpgrp(slave, os.getpgrp() + 1000)
+        signal.signal(signal.SIGTTIN, signal.SIG_IGN)
+        try:
+            os.read(slave, 0)
+        except OSError as e:
+            os._exit(0 if e.errno == errno.EIO else 10 + (e.errno or 0))
+        os._exit(2)
+    except BaseException:
+        os._exit(3)
+_, status = os.waitpid(pid, 0)
+assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0, f"child status={status}"
+print("ok")
+`,
+    );
+    assert.equal(out, 'ok\n');
+  });
+
   it('no process faulted or called an unimplemented system call', () => {
     assert.deepEqual(problems(t), []);
   });
