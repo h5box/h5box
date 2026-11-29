@@ -101,8 +101,8 @@ export interface LaunchFailure {
   code: number | null;
   signal: number | null;
   stderr: string;
-  /** A program it executed could not be loaded (ENETUNREACH: the network is down and it was not downloaded yet). */
-  errno?: number;
+  /** The program it executed last could not be loaded for want of its bytes: they could not be fetched (kernel/fs/image.ts). */
+  unfetched?: boolean;
 }
 
 /** What the registry tells the display. */
@@ -171,8 +171,8 @@ const MAX_DEPTH = 3;
 /** Characters of a name, generic name or comment. */
 const MAX_TEXT = 256;
 /**
- * How long a launch waits for its first window once its programs run (the page shows it starting meanwhile; while one
- * of them loads, downloaded on a slow network maybe, it waits as long as that takes).
+ * How long a launch waits for its first window while its program runs, in all (the page shows it starting meanwhile;
+ * while the program it starts, or executes in its place, loads, downloaded on a slow network maybe, this time stands).
  */
 export const LAUNCH_MS = 30_000;
 /** How long changes are to be quiet before the registry is read again, and how long it waits at most while they go on. */
@@ -213,16 +213,19 @@ const PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
 /**
  * A launch waiting for its first window: what was launched (`app`: a launcher on the desktop is its own) and whose
- * windows it waits for (`of`); its process (0 until spawn() answers); how many of its programs load now, the time
- * it has once none does, the errno one of them failed to load with.
+ * windows it waits for (`of`); its process (0 until spawn() answers); the time it has left of LAUNCH_MS, and while its
+ * program runs, since when (performance.now()) and the timer; whether the program it loaded last could not be fetched;
+ * what stops the host telling it of loads (spawn()'s off()).
  */
 interface Pending {
   pid: number;
   app: string;
   of: string;
-  loads: number;
+  left: number;
+  at?: number;
   timer?: ReturnType<typeof setTimeout>;
-  errno?: number;
+  unfetched?: boolean;
+  off?(): void;
 }
 
 /** The box's applications (the module's comment says how). */
@@ -231,9 +234,8 @@ export class Apps {
   private readonly start: NonNullable<DisplayHost['spawn']>;
   private readonly env: () => Record<string, string>;
   private readonly events: AppsEvents;
-  /** The latest scan (what app_id lookups use: one begun before another ended is not), how many were begun; one that stays current while watched. */
+  /** The latest scan (what app_id lookups use: one begun before another ended is not); the read begun last, current while watched. */
   private last: Scan | null = null;
-  private begun = 0;
   private fresh: Promise<Scan> | null = null;
   /** Who watches (the embedder, the page); the host's watch while anyone does; a read again due. */
   private readonly watchers = new Set<string>();
@@ -274,7 +276,6 @@ export class Apps {
       this.unwatch?.();
       this.unwatch = null;
       this.watched = [];
-      this.fresh = null;
       if (this.settling) clearTimeout(this.settling);
       this.settling = null;
     }
@@ -288,7 +289,7 @@ export class Apps {
     const go = (): void => {
       this.settling = null;
       const before = this.last?.sig;
-      const scan = (this.fresh = this.scan());
+      const scan = this.scan();
       void scan.then((s) => {
         if (!this.watchers.size || this.fresh !== scan) return;
         // Nothing new: a change told again at once (a directory whose storage is never read tells one each time it is watched) waits longer.
@@ -435,8 +436,14 @@ export class Apps {
     return { id, file, keys, type, argv, desktop, app: id };
   }
 
-  private async scan(): Promise<Scan> {
-    const n = ++this.begun;
+  /** A read of the applications, the latest begun (this.fresh, watched or not): what it finds is the last unless a later one began. */
+  private scan(): Promise<Scan> {
+    const s: Promise<Scan> = (this.fresh = this.gather().then((x) => (s === this.fresh && (this.last = x), x)));
+    return s;
+  }
+
+  /** What the applications are now: the entries, the icon theme, the directories read. */
+  private async gather(): Promise<Scan> {
     await this.seed();
     const f = this.files;
     const entries = new Map<string, Entry>();
@@ -486,9 +493,7 @@ export class Apps {
       for (const key of [stem, wm]) if (key && !byLower.has(key.toLowerCase())) byLower.set(key.toLowerCase(), e.id);
     }
     const sig = JSON.stringify([...entries.values()].map((e) => [e.id, e.file, [...e.keys]]));
-    const scan: Scan = { entries, themes, dirs, sig, byAppId, byLower };
-    if (n === this.begun) this.last = scan;
-    return scan;
+    return { entries, themes, dirs, sig, byAppId, byLower };
   }
 
   /** The application a window of process `pid` with `appId` belongs to: what launch() started it as, else by its app_id. */
@@ -505,19 +510,21 @@ export class Apps {
 
   /** The launch no longer waits: true if it did. */
   private done_(p?: Pending): true | void {
-    if (p && this.pending.delete(p)) return clearTimeout(p.timer), this.events.launches(), true;
+    if (p && this.pending.delete(p)) return clearTimeout(p.timer), p.off?.(), this.events.launches(), true;
   }
 
-  /** One of the launch's programs begins to load (`on`), or is done (`errno`: could not); LAUNCH_MS runs from when none does. */
-  private loaded(p: Pending, on: boolean, errno?: number): void {
-    if (errno) p.errno = errno;
+  /** The launch's program begins to load (`on`: its time stands), or is done (`unfetched`: could not be fetched; its time goes on). */
+  private loaded(p: Pending, on: boolean, unfetched?: boolean): void {
+    const now = performance.now();
     clearTimeout(p.timer);
-    // (One no longer waiting: done_() does nothing.)
-    p.timer = (p.loads += on ? 1 : -1) ? undefined : setTimeout(() => this.done_(p), LAUNCH_MS);
+    p.left -= now - (p.at ?? now);
+    p.at = on ? undefined : now;
+    p.timer = on ? undefined : setTimeout(() => this.done_(p), p.left);
     (p.timer as { unref?(): void } | undefined)?.unref?.();
+    p.unfetched = unfetched;
   }
 
-  /** The launches that wait for their first window (LAUNCH_MS at most once their programs run), oldest first; pid 0: not started yet. */
+  /** The launches that wait for their first window (LAUNCH_MS at most while their program runs), oldest first; pid 0: not started yet. */
   launching(): { pid: number; app: string }[] {
     return [...this.pending].map((p) => ({ pid: p.pid, app: p.app }));
   }
@@ -556,22 +563,25 @@ export class Apps {
     if (!isDir && k.has('Path')) throw failure(ENOENT, `${id}: no directory ${dir} (its Path)`);
     const cwd = isDir ? dir : '/';
     // Starting from now: its program loads first (one download may take minutes on a slow network).
-    const p: Pending = { pid: 0, app: id, of: e.app, loads: 1 };
+    const p: Pending = { pid: 0, app: id, of: e.app, left: LAUNCH_MS };
     this.pending.add(p);
     this.events.launches();
-    const { pid, exited } = await this.start(path, argv, launchEnv, cwd, (on, errno) => this.loaded(p, on, errno)).catch((err) => {
+    const { pid, exited, off } = await this.start(path, argv, launchEnv, cwd, (on, unfetched) => this.loaded(p, on, unfetched)).catch((err) => {
       this.done_(p);
       throw err;
     });
     p.pid = pid;
+    p.off = off;
     this.byPid.set(pid, e.app);
-    this.loaded(p, false);
+    // (Done already: a window of its application came first.)
+    if (this.pending.has(p)) this.loaded(p, false);
+    else off();
     void exited.then(({ status, stderr }) => {
       this.byPid.delete(pid);
       if (!this.done_(p)) return;
       const signal = status & 0x7f;
       const last = stderr.split('\n').map((l) => l.trim()).filter(Boolean).pop() ?? '';
-      this.events.failed({ app: id, pid, code: signal ? null : (status >> 8) & 0xff, signal: signal || null, stderr: last.slice(-300), errno: p.errno });
+      this.events.failed({ app: id, pid, code: signal ? null : (status >> 8) & 0xff, signal: signal || null, stderr: last.slice(-300), unfetched: p.unfetched });
     });
     return pid;
   }

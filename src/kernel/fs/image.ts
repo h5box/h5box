@@ -482,14 +482,14 @@ export class HttpSource implements ImageSource {
 
   /**
    * A response and its body, tried again when the request failed (the network, the body cut off) or the server
-   * answered 5xx, 429 or 408. Any other answer is given as it is, to be judged once. The network failing the last
-   * try too is ENETUNREACH (what is not here yet cannot be had offline: the desktop says so), the rest EIO.
+   * answered 5xx, 429 or 408. Any other answer is given as it is, to be judged once. The last try failing too (the
+   * network, or the server) is EIO marked unfetched (KError.unfetched: what is not here yet cannot be had; the desktop
+   * says so).
    */
   private async request(headers: Record<string, string>, cache: RequestCache): Promise<{ res: Response; body: Uint8Array }> {
     for (let tried = 0; ; tried++) {
       this.requests++;
       let failure: string;
-      let errno: number = E.IO;
       try {
         const res = await fetch(this.url, { headers, cache });
         if (res.status >= 500 || res.status === 429 || res.status === 408) {
@@ -500,9 +500,8 @@ export class HttpSource implements ImageSource {
         }
       } catch (err) {
         failure = String((err as Error)?.message ?? err);
-        errno = E.NETUNREACH;
       }
-      if (tried === RETRY_MS.length) throw new KError(errno, `cannot fetch ${this.url}: ${failure}`);
+      if (tried === RETRY_MS.length) throw Object.assign(new KError(E.IO, `cannot fetch ${this.url}: ${failure}`), { unfetched: true as const });
       if (this.signal?.aborted) throw new KError(E.IO, `cannot fetch ${this.url}: ${failure}`);
       await pause(RETRY_MS[tried], this.signal);
       if (this.signal?.aborted) throw new KError(E.IO, `cannot fetch ${this.url}: ${failure}; the box stopped`);

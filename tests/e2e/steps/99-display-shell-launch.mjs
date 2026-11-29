@@ -202,7 +202,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await p.evaluate(() => window.box.shutdown());
   };
 
-  /** No network for what is not downloaded yet: said so (in Chinese here), the kernel's words in the title; another failure is "cannot open". */
+  /** No network for what is not downloaded yet: it cannot be downloaded, said so (in Chinese here), the kernel's words in the title; another failure is "cannot open". */
   const offline = async (p, label) => {
     await start(p, false, 'zh-CN');
     await p.context().route(IMAGE_FILES, (route) => route.abort('internetdisconnected'));
@@ -212,15 +212,15 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
       // env, which runs, cannot execute it: it quits, and the display knows why.
       await choose(p, false, 'Slow');
       let s = await shows(p, false, 'Slow: no network', (x) => !!x.toast, 30000);
-      assert.equal(s.toast.text, '网络不通，“Slow”还没下载，打不开');
+      assert.equal(s.toast.text, '“Slow”下载不下来，检查网络后再试');
       // What env said (stderr's last line), in the title.
-      assert.match(s.toast.title, /^env: .*slowwin: Network is unreachable$/);
+      assert.match(s.toast.title, /^env: .*slowwin: Input\/output error$/);
       await shows(p, false, 'no longer starting', (x) => x.launching.length === 0);
       await p.evaluate(() => (document.querySelector('#screen > div').shadowRoot.querySelector('.toast').hidden = true));
       // Started itself: launch() fails.
       await choose(p, false, 'Direct');
       s = await shows(p, false, 'Direct: no network', (x) => !!x.toast, 30000);
-      assert.deepEqual([s.toast.text, /^ENETUNREACH: /.test(s.toast.title)], ['网络不通，“Direct”还没下载，打不开', true]);
+      assert.deepEqual([s.toast.text, /^EIO: cannot fetch /.test(s.toast.title)], ['“Direct”下载不下来，检查网络后再试', true]);
       await p.evaluate(() => (document.querySelector('#screen > div').shadowRoot.querySelector('.toast').hidden = true));
     } finally {
       await p.context().unroute(IMAGE_FILES);
@@ -228,7 +228,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await choose(p, false, 'Broken');
     const s = await shows(p, false, 'Broken: cannot open', (x) => !!x.toast);
     assert.deepEqual([s.toast.text, /^ENOENT: .*\/opt\/none\/here/.test(s.toast.title)], ['打不开“Broken”', true]);
-    assert.ok(said.some((t) => /ENOENT: .*\/opt\/none\/here/.test(t)) && said.some((t) => /^direct\.desktop: ENETUNREACH/.test(t)), `the console: ${JSON.stringify(said)}`);
+    assert.ok(said.some((t) => /ENOENT: .*\/opt\/none\/here/.test(t)) && said.some((t) => /^direct\.desktop: EIO: cannot fetch /.test(t)), `the console: ${JSON.stringify(said)}`);
     console.log(`  (${label}) offline: said in words, the kernel's in the title`);
     await p.evaluate(() => window.box.shutdown());
   };

@@ -89,6 +89,8 @@ export function errnoName(n: number): string {
 /** Thrown inside the kernel; converted to a negative errno on the syscall boundary. */
 export class KError extends Error {
   readonly errno: number;
+  /** EIO for want of bytes that could not be fetched (an image's, kernel/fs/image.ts): the desktop says so. */
+  declare unfetched?: true;
   constructor(errno: number, detail?: string) {
     super(detail ? `${errnoName(errno)}: ${detail}` : errnoName(errno));
     this.errno = errno;

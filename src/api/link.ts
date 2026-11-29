@@ -11,6 +11,8 @@ export class H5BoxError extends Error {
   /** Symbolic errno, e.g. "ENOENT" (or "EIO" for non-kernel failures). */
   readonly code: string;
   readonly errno: number;
+  /** EIO for want of bytes of the box's image that could not be fetched (the network, or its server, failing): a program not downloaded yet. */
+  declare readonly unfetched?: true;
 
   constructor(message: string, errno = 5) {
     super(message);
@@ -61,15 +63,16 @@ export async function persistHere(): Promise<boolean> {
 export interface SerializedError {
   message: string;
   errno?: number;
+  unfetched?: true;
 }
 
 export function serializeError(err: unknown): SerializedError {
-  if (err instanceof KError || isH5BoxError(err)) return { message: err.message, errno: err.errno };
+  if (err instanceof KError || isH5BoxError(err)) return { message: err.message, errno: err.errno, ...(err.unfetched && { unfetched: true }) };
   return { message: String((err as Error)?.message ?? err) };
 }
 
 export function deserializeError(e: SerializedError): H5BoxError {
-  return new H5BoxError(e.message, e.errno);
+  return Object.assign(new H5BoxError(e.message, e.errno), e.unfetched && { unfetched: true });
 }
 
 /** Calls a kernel service living in the same thread. */

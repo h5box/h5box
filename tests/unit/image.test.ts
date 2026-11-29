@@ -521,13 +521,14 @@ describe('an image on a web server whose requests fail', () => {
     const fetch = serve(t, [502, 'network', 500, 504]);
     const source = new HttpSource(URL_);
     const started = performance.now();
-    await assert.rejects(source.read(0, 10), (err: KError) => err.errno === E.IO && /cannot fetch .*: HTTP 504$/.test(err.message));
+    // Marked unfetched as the network failing to the last try is (the server failing all along: what is not here yet cannot be had either).
+    await assert.rejects(source.read(0, 10), (err: KError) => err.errno === E.IO && err.unfetched === true && /cannot fetch .*: HTTP 504$/.test(err.message));
     const ms = performance.now() - started;
     assert.equal(fetch.mock.callCount(), 4);
     assert.ok(ms >= 1350 && ms < 3000, `${ms} ms`);
   });
 
-  it('fails a read the network failed on to the last try with ENETUNREACH (a mark: what is not here yet cannot be had offline), and a file of it as well', async (t) => {
+  it('fails a read the network failed on to the last try with EIO marked unfetched, and a file of it as well (another failure to load it: EIO unmarked)', async (t) => {
     serve(t, ['network', 'network', 'network', 'network']);
     t.mock.timers.enable({ apis: ['setTimeout'] });
     const source = new HttpSource(URL_);
@@ -537,13 +538,13 @@ describe('an image on a web server whose requests fail', () => {
       for (let j = 0; j < 5; j++) await new Promise((r) => setImmediate(r));
       t.mock.timers.tick(1000);
     }
-    await assert.rejects(read, (err: KError) => err.errno === E.NETUNREACH && /cannot fetch .*: fetch failed$/.test(err.message));
-    // A file of the image whose contents are loaded when read: the same errno (another failure to load them is EIO).
+    await assert.rejects(read, (err: KError) => err.errno === E.IO && err.unfetched === true && /cannot fetch .*: fetch failed$/.test(err.message));
+    // A file of the image whose contents are loaded when read: EIO, marked as what it could not load was.
     const fs = new MemFs({ openDevice: () => assert.fail(), openFifo: () => assert.fail() });
-    for (const [thrown, errno] of [[await read.catch((e) => e), E.NETUNREACH], [new KError(E.IO, 'corrupt'), E.IO], [new Error('odd'), E.IO]] as const) {
+    for (const [thrown, unfetched] of [[await read.catch((e) => e), true], [new KError(E.IO, 'corrupt'), undefined], [new Error('odd'), undefined]] as const) {
       const file = new MemFile(fs, 0o644);
       file.setLazy(10, () => Promise.reject(thrown));
-      await assert.rejects(Promise.resolve(file.readAsync(0, 10)), (err: KError) => err.errno === errno);
+      await assert.rejects(Promise.resolve(file.readAsync(0, 10)), (err: KError) => err.errno === E.IO && err.unfetched === unfetched);
     }
   });
 

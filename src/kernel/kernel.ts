@@ -327,10 +327,10 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   /** The audit record, when KernelOptions.audit is on. */
   readonly audit: Audit | null = null;
   /**
-   * Told when a process begins to load a program it executes, and when that is done (`errno`: it could not be): the
-   * display's launches wait meanwhile (display.ts KernelDisplay.spawn()).
+   * Told when a process begins to load a program it executes, and when that is done (`unfetched`: it could not be, its
+   * bytes not fetched, KError.unfetched): the display's launches wait meanwhile (display.ts KernelDisplayHost.spawn()).
    */
-  onLoad: ((proc: Process, on: boolean, errno?: number) => void) | null = null;
+  onLoad: ((proc: Process, on: boolean, unfetched?: boolean) => void) | null = null;
   /** Processes' GPU workers (gpu.ts), where the host has them. */
   readonly gpu: Gpu | null;
   // --- sound (begin) ---
@@ -1146,14 +1146,15 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     const proc = task.proc;
     // Loading (downloaded maybe) until its worker has the new image, or until it fails or the process is gone.
     this.onLoad?.(proc, true);
-    let errno: number | undefined;
+    let handed = false;
+    let unfetched: boolean | undefined;
     try {
-      return await this.execLoaded(task, path, argv, env, () => (errno = 0));
+      return await this.execLoaded(task, path, argv, env, () => (handed = true));
     } catch (err) {
-      errno = err instanceof KError ? err.errno : E.IO;
+      unfetched = (err as KError | undefined)?.unfetched;
       throw err;
     } finally {
-      if (errno !== 0) this.onLoad?.(proc, false, errno);
+      if (!handed) this.onLoad?.(proc, false, unfetched);
     }
   }
 
