@@ -9,12 +9,12 @@ import { describe, it } from 'node:test';
 import type { AppInfo } from '../../src/display/apps.ts';
 import { CHUNK, LIST_MAX, codeOf, dirOf, isDir, join, nameOf, within, type FileEntry, type Files } from '../../src/display/files/client.ts';
 import { Dirs, itemsOf, sorted, sourceOf, type Item, type Listing } from '../../src/display/files/model.ts';
-import { appFor, badName, clipPaths, extOf, freeName, jpegSize, pictureSize, previewOf, sizeText, textOf, timeText, typeOf } from '../../src/display/files/open.ts';
+import { appFor, badName, clipPaths, extOf, freeName, jpegSize, knownMime, pictureSize, previewOf, sizeText, textOf, timeText, typeOf } from '../../src/display/files/open.ts';
 import { Clip, Ops, type Incoming, type Source, type Task } from '../../src/display/files/ops.ts';
 import * as engineModule from '../../src/display/files/engine.ts';
 import { Trash } from '../../src/display/files/trash.ts';
 import { binName, infoText, parseInfo, readBin } from '../../src/display/files/trashinfo.ts';
-import { fileWords, fill, mountedText, opWords, windowWords } from '../../src/display/files/words.ts';
+import { fileWords, fill, mountedText, opWords, pickerWords, windowWords } from '../../src/display/files/words.ts';
 
 /** The engine of the operations (desktop.files.js in the build), at once. */
 const engine = async (): Promise<typeof engineModule> => engineModule;
@@ -709,7 +709,7 @@ describe("the desktop's files: what each of its two scripts holds (scripts/build
   // does without until the first operation (or a choice) loads it.
   it('desktop.files.js is the window, the engine of the operations and their cards, with their words and a few small functions of the file layer: not the layer, its view or its tables', async () => {
     const { code, inputs } = await bundle('src/display/files/window.ts');
-    assert.deepEqual(Object.keys(inputs).sort(), ['cards', 'client', 'engine', 'open', 'ops', 'props', 'trashinfo', 'window', 'words'].map((n) => `src/display/files/${n}.ts`).concat('src/display/home.ts'));
+    assert.deepEqual(Object.keys(inputs).sort(), ['cards', 'client', 'engine', 'open', 'ops', 'picker', 'props', 'trashinfo', 'window', 'words'].map((n) => `src/display/files/${n}.ts`).concat('src/display/home.ts'));
     // Of the modules it shares with the desktop's script, little: no table of types, none of the layer's own words.
     const bytes = (n: string): number => inputs[`src/display/files/${n}`] ?? inputs[`src/display/${n}`];
     assert.ok(bytes('client.ts') < 400 && bytes('open.ts') < 2500 && bytes('home.ts') < 300 && bytes('ops.ts') < 200, JSON.stringify(inputs));
@@ -721,11 +721,93 @@ describe("the desktop's files: what each of its two scripts holds (scripts/build
   // bundler's account above) before raising it.
   it(`desktop.js is the desktop, the file layer and its view, without the engine, the cards or their words, and at most ${DESKTOP_GZ} bytes gzipped`, async () => {
     const { code, bytes, inputs } = await bundle('src/display/desktop.ts');
-    for (const n of ['engine', 'cards', 'window', 'props', 'trashinfo']) assert.ok(!(`src/display/files/${n}.ts` in inputs), n);
-    for (const word of [opWords('en').deleteNote, opWords('en').copying, opWords('en').trash.emptyFailed]) assert.ok(!code.includes(word), word);
+    // Nor the file chooser (files/picker.ts, docs/desktop.md 选择框): only its entry (a kind of window, the view's ViewHost.pick).
+    for (const n of ['engine', 'cards', 'window', 'props', 'trashinfo', 'picker']) assert.ok(!(`src/display/files/${n}.ts` in inputs), n);
+    for (const word of [opWords('en').deleteNote, opWords('en').copying, opWords('en').trash.emptyFailed, pickerWords('en').replace, pickerWords('zh').readOnly]) assert.ok(!code.includes(word), word);
     const { gzipSync } = await import('node:zlib');
     const gz = gzipSync(bytes, { level: 9 }).byteLength;
     assert.ok(gz <= DESKTOP_GZ, `desktop.js: ${gz} bytes gzipped, over ${DESKTOP_GZ}: ${JSON.stringify(inputs)}`);
+  });
+});
+
+describe("the desktop's file chooser: what it lists, what a name becomes, where it starts (files/picker.ts, pick.ts)", () => {
+  const table = { typeOf, knownMime };
+
+  it('globs match whole names, not minding case: *, ?, [...] and [!...] (a ] first in the set is one of it); what is none of one is left out', async () => {
+    const { globOf } = await import('../../src/display/files/picker.ts');
+    const t = (glob: string, name: string): boolean => globOf(glob)!.test(name);
+    assert.ok(t('*.txt', 'A.TXT') && t('*.TXT', 'a.txt') && !t('*.txt', 'a.txt.bak') && !t('*.txt', 'atxt'));
+    assert.ok(t('?.c', 'a.c') && !t('?.c', 'ab.c'));
+    assert.ok(t('[ab].md', 'B.md') && !t('[ab].md', 'c.md') && t('[!ab].md', 'c.md') && !t('[!ab].md', 'a.md') && t('[a-c]x', 'bx'));
+    assert.ok(t('[]a]', ']') && t('[]a]', 'a') && t('a[b', 'a[b'), 'a ] first is one of the set; an unclosed [ is itself');
+    assert.ok(t('a.(b)+$', 'a.(b)+$') && !t('a.b', 'axb'), 'what is not a glob is itself');
+    assert.equal(globOf(''), null);
+    assert.equal(globOf('[z-a]'), null, 'a set that is none');
+  });
+
+  it('a filter keeps a name one of its globs matches, or whose type (by its extension) is one of its types (type/* too); types not known, globs that are none left out; none left: all', async () => {
+    const { filterOf } = await import('../../src/display/files/picker.ts');
+    const keeps = (f: { patterns?: string[]; mimes?: string[] } | undefined, name: string) => filterOf(f && { name: '', patterns: f.patterns ?? [], mimes: f.mimes ?? [] }, table)(name);
+    assert.ok(keeps({ patterns: ['*.md'] }, 'R.MD') && !keeps({ patterns: ['*.md'] }, 'a.txt'));
+    assert.ok(keeps({ mimes: ['image/png'] }, 'p.PNG') && !keeps({ mimes: ['image/png'] }, 'p.jpg'));
+    assert.ok(keeps({ mimes: ['IMAGE/*'] }, 'p.jpg') && !keeps({ mimes: ['image/*'] }, 'a.txt'));
+    assert.ok(!keeps({ patterns: ['*.md'], mimes: ['x-unknown/thing'] }, 'a.txt'), 'an unknown type is left out, the glob stays');
+    for (const f of [undefined, {}, { patterns: [''], mimes: ['x-unknown/thing'] }, { patterns: ['[z-a]'] }]) assert.ok(keeps(f, 'anything.bin'), JSON.stringify(f));
+  });
+
+  it("a name to save as: the filter's extension where it has none and the filter's first glob is *.<extension>; checked as a name is (empty, . and .., a slash, past 255 bytes), each said in both languages", async () => {
+    const { withExtension } = await import('../../src/display/files/picker.ts');
+    const f = (...patterns: string[]) => ({ name: '', patterns, mimes: [] });
+    assert.deepEqual(
+      [withExtension('a', f('*.txt', '*.md')), withExtension('a.md', f('*.txt')), withExtension('a', f('*')), withExtension('a', f('*.t?t')), withExtension('a', f('note*.txt')), withExtension('a', undefined)],
+      ['a.txt', 'a.md', 'a', 'a', 'a', 'a'],
+    );
+    for (const lang of ['en', 'zh']) for (const bad of ['', '.', 'a/b', 'é'.repeat(128)]) assert.ok(pickerWords(lang)[badName(bad)!], `${lang}: ${bad.slice(0, 9)}`);
+  });
+
+  it('what is typed is a path from the folder shown (the home folder on This PC), ~ the home folder, . and .. named away', async () => {
+    const { typedPath } = await import('../../src/display/files/picker.ts');
+    assert.deepEqual(
+      ['b.txt', 'sub/../c', '/etc/x', '~', '~/d', ' e '].map((t) => typedPath(t, '/root/a', '/root')),
+      ['/root/a/b.txt', '/root/a/c', '/etc/x', '/root', '/root/d', '/root/a/e'],
+    );
+    assert.equal(typedPath('f', '', '/root'), '/root/f');
+  });
+
+  it("where it starts: the folder asked for where it is one; else the one its asker last accepted in, where it still is; else ~/Documents, else ~", async () => {
+    const { startFolder } = await import('../../src/display/files/picker.ts');
+    const dirs = new Set(['/root', '/root/Documents', '/srv', '/old']);
+    const files = { stat: async (p: string) => (dirs.has(p) ? { type: 'directory' } : p === '/root/f' ? { type: 'file' } : Promise.reject(new Error('ENOENT: no'))) } as never;
+    const last = new Map([['notepad', '/old']]);
+    const from = (currentFolder: string, app = 'notepad') => startFolder(files, { currentFolder, app }, '/root', last);
+    assert.deepEqual(await Promise.all([from('/srv/'), from('/root/f'), from('/none'), from(''), from('', 'other')]), ['/srv', '/old', '/old', '/old', '/root/Documents']);
+    dirs.delete('/old');
+    dirs.delete('/root/Documents');
+    assert.deepEqual(await Promise.all([from(''), from('relative')]), ['/root', '/root']);
+  });
+
+  it('the options are checked part by part (what is left out its default; each string 1 KiB at most, 32 filters of 32); the answer is checked against them', async () => {
+    const { checkAnswer, checkPick } = await import('../../src/display/pick.ts');
+    assert.deepEqual(checkPick({ kind: 'save', multiple: true }), { kind: 'save', multiple: false, title: '', acceptLabel: '', filters: [], currentFilter: null, currentName: '', currentFolder: '', window: null, app: '' });
+    assert.doesNotThrow(() => checkPick({ kind: 'open', title: 'x'.repeat(1024), filters: Array.from({ length: 32 }, () => ({ name: 'n', patterns: Array(32).fill('*'), mimes: Array(32).fill('a/b') })) }));
+    for (const [bad, re] of [
+      [{ kind: 'open', acceptLabel: 'x'.repeat(1025) }, /acceptLabel is longer/],
+      [{ kind: 'open', filters: [{ name: 'n', patterns: '*.txt' }] }, /filters\[0\]\.patterns is not an array/],
+      [{ kind: 'open', filters: [7] }, /filters\[0\] is not an object/],
+      [{ kind: 'open', app: {} }, /app is not a string/],
+      [{ kind: 'open', currentFilter: 0 }, /currentFilter/],
+      [{ kind: 'open', window: 0 }, /window/],
+    ] as const)
+      assert.throws(() => checkPick(bad), re);
+    const o = checkPick({ kind: 'open', filters: [{ name: 'a' }] });
+    assert.deepEqual([checkAnswer({ paths: ['/a'], filter: 0 }, o), checkAnswer({ cancel: true }, o), checkAnswer({ paths: ['/a', '/b'] }, o), checkAnswer({ paths: ['/a'], filter: 1 }, o), checkAnswer({ paths: ['rel'] }, o)], [{ paths: ['/a'], filter: 0 }, { cancel: true }, null, null, null]);
+    assert.deepEqual(checkAnswer({ paths: ['/a', '/b'] }, checkPick({ kind: 'open', multiple: true })), { paths: ['/a', '/b'] });
+  });
+
+  it('its words in both languages, each one there', () => {
+    const [en, zh] = [pickerWords('en'), pickerWords('zh')];
+    assert.deepEqual(Object.keys(zh).sort(), Object.keys(en).sort());
+    for (const k of Object.keys(zh) as (keyof typeof zh)[]) assert.notDeepEqual(zh[k], en[k], k);
   });
 });
 

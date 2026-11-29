@@ -6,10 +6,12 @@
 // file layer's; so are the words (words.ts).
 
 import { codeOf, dirOf, isDir, nameOf, type Stamp } from './files/client.ts';
-import { NOTEPAD_MAX } from './files/open.ts';
+import { extOf, NOTEPAD_MAX } from './files/open.ts';
 import type { FileShell } from './files/shell.ts';
 import type { PageOwner } from '../kernel/page-files.ts';
-import { fill, notepadWindowWords, notepadWords } from './files/words.ts';
+import { fill, notepadWindowWords, notepadWords, type NotepadWindowWords } from './files/words.ts';
+import type { DisplayCall } from './page.ts';
+import type { PickAnswer, PickFilter, PickOptions } from './pick.ts';
 import type { FromPage, ScreenWindow } from './screen.ts';
 
 type Loaded = Awaited<ReturnType<FileShell['files']['load']>>;
@@ -104,6 +106,15 @@ export function findKey(ev: Pick<KeyboardEvent, 'key' | 'shiftKey' | 'ctrlKey' |
   return null;
 }
 
+/** The names the chooser lists as text (docs/desktop.md 记事本: 打开…、另存为…; 32, a filter's most), the first what a name with no extension is saved with. */
+const TEXT_PATTERNS = ['*.txt', '*.md', '*.log', '*.csv', '*.tsv', '*.json', '*.yaml', '*.yml', '*.toml', '*.ini', '*.conf', '*.cfg', '*.xml', '*.html', '*.css', '*.svg',
+  '*.js', '*.mjs', '*.ts', '*.py', '*.rs', '*.go', '*.c', '*.h', '*.cpp', '*.java', '*.sh', '*.sql', '*.desktop', '*.diff', 'Makefile', 'README*'];
+/** The chooser's filters: text files, all files. */
+export const notepadFilters = (words: Pick<NotepadWindowWords, 'textFiles' | 'allFiles'>): PickFilter[] => [
+  { name: words.textFiles, patterns: TEXT_PATTERNS, mimes: [] },
+  { name: words.allFiles, patterns: ['*'], mimes: [] },
+];
+
 const ENCODING_NAMES: Record<Decoded['encoding'], string> = { 'utf-8': 'UTF-8', 'utf-16le': 'UTF-16 LE', 'utf-16be': 'UTF-16 BE', gb18030: 'GB18030', 'windows-1252': 'Windows-1252' };
 const same = (a: Stamp, b: Stamp): boolean => a.type === b.type && a.size === b.size && a.dev === b.dev && a.ino === b.ino && a.changes === b.changes;
 
@@ -132,8 +143,12 @@ export interface NotepadHost {
   box: HTMLElement;
   window: ScreenWindow;
   whole: boolean;
-  /** Tells the display (FromPage notepad: its title; close: it goes). */
+  /** Tells the display (FromPage notepad: its title, and its file once saved as another; close: it goes). */
   send(m: FromPage): void;
+  /** The display's calls: its file chooser's (`pick`), to open and to save as. */
+  call: DisplayCall;
+  /** The windows (the desktop's last layout): another notepad on the file chosen is raised, not opened twice. */
+  windows(): readonly ScreenWindow[];
   /** A press in it: it is raised and has the keyboard. */
   activate(): void;
 }
@@ -150,8 +165,8 @@ export interface Notepad {
 export function createNotepad(h: NotepadHost): Notepad {
   const { shell } = h;
   const words = { ...notepadWords(shell.lang), ...notepadWindowWords(shell.lang) };
-  const path = h.window.notepad!.path;
-  const name = nameOf(path);
+  let path = h.window.notepad!.path;
+  let name = nameOf(path);
   const id = h.window.id;
   const doc = h.box.ownerDocument;
   const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = ''): HTMLElementTagNameMap[K] => {
@@ -172,11 +187,13 @@ export function createNotepad(h: NotepadHost): Notepad {
   const bar = el('div', 'np-bar');
   bar.setAttribute('role', 'toolbar');
   bar.setAttribute('aria-label', words.notepad);
+  const openButton = button(words.open, () => void openFile(), 'Ctrl+O');
   const saveButton = button(words.save, () => void save(), 'Ctrl+S');
+  const saveAsButton = button(words.saveAs, () => void saveAs(), 'Ctrl+Shift+S');
   const wrapButton = button(words.wrap, () => wrap(root.classList.contains('nowrap')));
   wrapButton.setAttribute('aria-pressed', 'true');
   const findButton = button(words.find, () => openFind(), 'Ctrl+F');
-  bar.append(saveButton, wrapButton, findButton);
+  bar.append(openButton, saveButton, saveAsButton, wrapButton, findButton);
   const findBar = el('div', 'np-find');
   findBar.setAttribute('role', 'search');
   findBar.hidden = true;
@@ -219,6 +236,8 @@ export function createNotepad(h: NotepadHost): Notepad {
   let asking = false;
   /** Asked whether to save as it closes: a save asked for before goes on meanwhile. */
   let closing = false;
+  /** The chooser is open over it (to open, to save as): not a second one. */
+  let choosing = false;
 
   const say = (text: string, bad = false): void => {
     note.textContent = text;
@@ -228,12 +247,14 @@ export function createNotepad(h: NotepadHost): Notepad {
     const code = codeOf(err);
     return code === 'EOPNOTSUPP' ? words.whole : shell.why(code) || String((err as Error)?.message ?? err);
   };
-  /** Whether it has changes not saved: the title says so (a dot first), and closing it asks first. */
+  /** Its title (a dot first where it has changes not saved) and file, as the display is told. */
+  const titled = (): void => h.send({ type: 'notepad', window: id, title: `${dirty ? '● ' : ''}${fill(words.title, { name })}`, path });
+  /** Whether it has changes not saved: the title says so, and closing it asks first. */
   const changed = (): void => {
     const now = !ta.readOnly && ta.value !== saved;
     if (now === dirty) return;
     dirty = now;
-    h.send({ type: 'notepad', window: id, title: `${dirty ? '● ' : ''}${fill(words.title, { name })}` });
+    titled();
   };
   /** Line and column of the caret. */
   let placing = 0;
@@ -263,6 +284,8 @@ export function createNotepad(h: NotepadHost): Notepad {
     // A place that is read-only (not one that needs a grant first: that may come) is said at once, not at the save.
     ta.readOnly = !d.editable || got.readOnly;
     saveButton.disabled = ta.readOnly;
+    // Saved as another file: what is shown, wherever it is (the place may be read-only); not what is only shown in another encoding.
+    saveAsButton.disabled = !d.editable;
     const coded = ENCODING_NAMES[d.encoding];
     encoding.textContent = d.bom ? fill(words.bom, { encoding: coded }) : coded;
     const crlf = eol === '\r\n' ? 'CRLF' : 'LF';
@@ -301,7 +324,10 @@ export function createNotepad(h: NotepadHost): Notepad {
           if (question === 'gone' && !(await shell.files.stat(dirOf(path)).then(isDir, (e) => codeOf(e) !== 'ENOENT' && codeOf(e) !== 'ENOTDIR'))) question = null;
           if (!question) {
             say(fill(words.failed, { why: code === 'ENOENT' ? words.noFolder : why(err) }), true);
-            return false;
+            // No file and no folder for it: saved as another (the chooser asks where).
+            if (code !== 'ENOENT') return false;
+            saving = false;
+            return await saveAs();
           }
           asking = true;
           const answer = await (question === 'stale'
@@ -358,7 +384,103 @@ export function createNotepad(h: NotepadHost): Notepad {
     take(got);
     say(words.reloaded);
   };
-  const unwatch = shell.dirs.watch(dirOf(path), () => void check());
+  let unwatch = shell.dirs.watch(dirOf(path), () => void check());
+  /** On file `to` from now on: its name, the directory watched, the display told. */
+  const moveTo = (to: string): void => {
+    unwatch();
+    path = to;
+    name = nameOf(to);
+    ta.setAttribute('aria-label', name);
+    unwatch = shell.dirs.watch(dirOf(path), () => void check());
+    titled();
+  };
+  /** The chooser over this window (the display's pick): the paths chosen, or null (cancelled, or it could not be shown: said). */
+  const choose = async (kind: 'open' | 'save'): Promise<string | null> => {
+    const filters = notepadFilters(words);
+    const options: Partial<PickOptions> = { kind, filters, currentFilter: kind === 'save' && !TEXT_PATTERNS.includes(`*.${extOf(name)}`) ? 1 : 0, currentName: kind === 'save' ? name : '', currentFolder: dirOf(path), window: id, app: 'notepad' };
+    if (choosing) return null;
+    choosing = true;
+    try {
+      const got = (await h.call('pick', options)) as PickAnswer;
+      return 'paths' in got ? got.paths[0] : null;
+    } catch (err) {
+      say(why(err), true);
+      return null;
+    } finally {
+      choosing = false;
+    }
+  };
+  /** Another notepad on file `to`: raised (each file has one window), and true. */
+  const elsewhere = (to: string): boolean => {
+    const other = h.windows().find((x) => x.id !== id && x.notepad?.path === to);
+    if (other) h.send({ type: 'keyboard', window: other.id });
+    return !!other;
+  };
+  /**
+   * Opens another file in this window (docs/desktop.md 记事本 打开…): changes not saved asked about first, as when it
+   * closes; one too large or no text said so, and this one kept. One open in another notepad: that one is raised.
+   */
+  const openFile = async (): Promise<void> => {
+    if (asking || closing || saving) return;
+    if (dirty) {
+      asking = true;
+      const answer = await shell.ask(fill(words.closing, { name }), words.closingDetail, [words.save, words.dontSave]).finally(() => (asking = false));
+      if (answer < 0 || (answer === 0 && !(await save()))) return;
+    }
+    const to = await choose('open');
+    if (to === null || to === path || elsewhere(to)) return;
+    let got: Loaded;
+    try {
+      got = await shell.files.load(to, NOTEPAD_MAX);
+    } catch (err) {
+      say(codeOf(err) === 'EFBIG' ? fill(words.tooBig, { name: nameOf(to), n: NOTEPAD_MAX >> 20 }) : fill(words.unread, { name: nameOf(to), why: why(err) }), true);
+      return;
+    }
+    if (decode(got.data, shell.lang).why === 'notText') return say(fill(shell.words.notTextFile, { name: nameOf(to) }), true);
+    moveTo(to);
+    ta.setSelectionRange(0, 0);
+    take(got);
+    ta.scrollTop = 0;
+  };
+  /**
+   * Saves what is shown as another file the chooser names (asked there whether to replace one): this window is on that
+   * file from then on (its title, its saves). Whether it was saved.
+   */
+  const saveAs = async (): Promise<boolean> => {
+    if (asking || closing || !decoded?.editable) return false;
+    const to = await choose('save');
+    if (to === null) return false;
+    if (to !== path && elsewhere(to)) {
+      say(fill(words.elsewhere, { name: nameOf(to) }), true);
+      return false;
+    }
+    const text = ta.value;
+    const data = encode(text, eol, decoded.encoding, decoded.bom);
+    if (data.byteLength > SAVE_MAX) {
+      say(fill(words.failed, { why: fill(words.tooLarge, { n: SAVE_MAX >> 20 }) }), true);
+      return false;
+    }
+    saving = true;
+    say(words.saving);
+    try {
+      // The chooser asked whether to replace one that is there: so it is replaced; else made, replacing nothing made meanwhile.
+      const there = await shell.files.stat(to).then(() => true, () => false);
+      stamp = await shell.files.save(to, data, there ? 'any' : 'new');
+    } catch (err) {
+      say(fill(words.failed, { why: why(err) }), true);
+      return false;
+    } finally {
+      saving = false;
+    }
+    moveTo(to);
+    saved = text;
+    ta.readOnly = false;
+    saveButton.disabled = false;
+    dirty = true;
+    changed();
+    say(words.saved);
+    return true;
+  };
 
   const wrap = (on: boolean): void => {
     root.classList.toggle('nowrap', !on);
@@ -452,10 +574,11 @@ export function createNotepad(h: NotepadHost): Notepad {
   findInput.addEventListener('keydown', (ev) => void findKeys(ev, true));
   root.addEventListener('keydown', (ev) => {
     const key = ev.key.toLowerCase();
-    if (!(ev.ctrlKey || ev.metaKey) || ev.altKey || (key !== 's' && key !== 'f')) return;
+    if (!(ev.ctrlKey || ev.metaKey) || ev.altKey || (key !== 's' && key !== 'f' && key !== 'o')) return;
     ev.preventDefault();
     ev.stopPropagation();
-    if (key === 's') void save();
+    if (key === 's') void (ev.shiftKey ? saveAs() : save());
+    else if (key === 'o') void openFile();
     else openFind();
   });
   // A press anywhere in it: the window's, raised with the keyboard; on nothing that takes it, the text has it.

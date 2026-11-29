@@ -72,6 +72,7 @@ const STYLE = `
 .bar .title { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 button { all: unset; box-sizing: border-box; display: inline-grid; place-items: center; cursor: default; color: inherit; border-radius: 4px; }
 button:focus-visible { outline: 2px solid #6aa8ff; outline-offset: -2px; }
+button[hidden] { display: none; }
 .bar button { width: 28px; height: 22px; flex: none; }
 .bar button:hover { background: rgb(255 255 255 / 14%); }
 .bar button.close:hover { background: #c42b1c; color: #fff; }

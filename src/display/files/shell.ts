@@ -13,7 +13,7 @@ import type { DisplayCall } from '../page.ts';
 import { boxFiles, codeOf, dirOf, nameOf, within, type Files } from './client.ts';
 import { COMPUTER as COMPUTER_ICON, DESKTOP as DESKTOP_ICON, DRIVE, FOLDER, HOME as HOME_ICON, KIND_ICONS, MORE, ROOT } from './icons.ts';
 import { Dirs, itemsOf, sorted, sourceOf, type Item, type Listing, type SystemIcon } from './model.ts';
-import { appFor, NOTEPAD_MAX, previewOf, textOf, typeOf } from './open.ts';
+import { appFor, knownMime, NOTEPAD_MAX, previewOf, textOf, typeOf } from './open.ts';
 import { Ops, type Clip, type Engine, type Incoming, type Source } from './ops.ts';
 import { BIN, COMPUTER } from '../home.ts';
 import { Trash } from './trash.ts';
@@ -111,6 +111,8 @@ export interface FileShell {
   appFor(name: string): AppInfo | undefined;
   /** What a file is by its name, and how the desktop itself shows one no application opens (open.ts: its table is here once). */
   typeOf: typeof typeOf;
+  /** Whether the table knows a MIME type (a file chooser's filters: one it does not is left out). */
+  knownMime: typeof knownMime;
   previewOf: typeof previewOf;
   /**
    * The items of a listing (launchers as their applications; with those whose names start with a dot: `hidden`), and
@@ -773,6 +775,7 @@ export function createFileShell(h: FileShellHost): FileShell {
     name,
     appFor: (file) => appFor(h.apps(), file),
     typeOf,
+    knownMime,
     previewOf,
     items: (l, hidden) => itemsOf(l, byFile, hidden),
     sort: (items, desc, by) => sorted(items, collator, desc, by),
