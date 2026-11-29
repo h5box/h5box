@@ -96,6 +96,14 @@ export function encode(text: string, eol: '\r\n' | '\n', encoding: Decoded['enco
   return out;
 }
 
+/** What a key in the text or the find box does with the find bar open (`open`): Enter and Shift+Enter only while what was found is still the selection (`onHit`), F3 and Shift+F3 always; nothing while an input method composes. */
+export function findKey(ev: Pick<KeyboardEvent, 'key' | 'shiftKey' | 'ctrlKey' | 'altKey' | 'metaKey' | 'isComposing'>, open: boolean, onHit: boolean): 'next' | 'previous' | 'close' | null {
+  if (!open || ev.isComposing || ev.ctrlKey || ev.altKey || ev.metaKey) return null;
+  if (ev.key === 'Escape') return 'close';
+  if (ev.key === 'F3' || (ev.key === 'Enter' && onHit)) return ev.shiftKey ? 'previous' : 'next';
+  return null;
+}
+
 const ENCODING_NAMES: Record<Decoded['encoding'], string> = { 'utf-8': 'UTF-8', 'utf-16le': 'UTF-16 LE', 'utf-16be': 'UTF-16 BE', gb18030: 'GB18030', 'windows-1252': 'Windows-1252' };
 const same = (a: Stamp, b: Stamp): boolean => a.type === b.type && a.size === b.size && a.dev === b.dev && a.ino === b.ino && a.changes === b.changes;
 
@@ -179,7 +187,10 @@ export function createNotepad(h: NotepadHost): Notepad {
   findInput.setAttribute('aria-label', words.findText);
   const found = el('span', 'np-found');
   found.setAttribute('role', 'status');
-  findBar.append(findInput, button(words.previous, () => find(-1), 'Shift+Enter'), button(words.next, () => find(1), 'Enter'), button(words.closeFind, () => closeFind(), 'Esc'), found);
+  const stepButtons = [button(words.previous, () => find(-1), 'Shift+Enter, Shift+F3'), button(words.next, () => find(1), 'Enter, F3')];
+  // Pressed, they leave the keyboard where it is: the found stays selected in the text, drawn.
+  for (const b of stepButtons) b.addEventListener('mousedown', (ev) => ev.preventDefault());
+  findBar.append(findInput, ...stepButtons, button(words.closeFind, () => closeFind(), 'Esc'), found);
   const ta = el('textarea', 'np-text');
   ta.spellcheck = false;
   ta.readOnly = true;
@@ -354,10 +365,12 @@ export function createNotepad(h: NotepadHost): Notepad {
     wrapButton.setAttribute('aria-pressed', String(on));
   };
   const openFind = (): void => {
-    findBar.hidden = false;
-    // What is selected (on one line) is what is looked for.
-    const picked = ta.value.slice(ta.selectionStart, ta.selectionEnd);
-    if (picked && !picked.includes('\n')) findInput.value = picked;
+    if (findBar.hidden) {
+      findBar.hidden = false;
+      // What is selected (on one line) is what is looked for.
+      const picked = ta.value.slice(ta.selectionStart, ta.selectionEnd);
+      if (picked && !picked.includes('\n')) findInput.value = picked;
+    }
     shell.focus(findInput);
     findInput.select();
   };
@@ -366,6 +379,9 @@ export function createNotepad(h: NotepadHost): Notepad {
     found.textContent = '';
     shell.focus(ta);
   };
+  /** What the last find selected, while it may still be the selection. */
+  let hitAt: [number, number] | null = null;
+  const onHit = (): boolean => !!hitAt && ta.selectionStart === hitAt[0] && ta.selectionEnd === hitAt[1];
   /** The next (`dir` 1) or the one before (-1) of what the box asks for, from the selection on, round the end: selected and scrolled to. */
   const find = (dir: 1 | -1): void => {
     const q = findInput.value;
@@ -395,20 +411,29 @@ export function createNotepad(h: NotepadHost): Notepad {
       return;
     }
     found.textContent = '';
-    // Scrolled to as the textarea does for its caret, the keyboard back where it was.
-    const back = shell.root.activeElement as HTMLElement | null;
+    // Selected with the keyboard in the text, so it is drawn; scrolled to as the textarea does for its caret.
+    hitAt = [hit.index, hit.index + hit[0].length];
     ta.focus({ preventScroll: true });
-    ta.setSelectionRange(hit.index, hit.index + hit[0].length);
+    ta.setSelectionRange(...hitAt);
     ta.blur();
-    ta.focus({ preventScroll: true });
-    if (back && back !== ta) back.focus({ preventScroll: true });
+    shell.focus(ta);
     place();
   };
 
   /** A Tab types a tab; after Escape, it goes on to the next thing that takes the keyboard (as Shift+Tab always does). */
   let tabOut = false;
+  const findKeys = (ev: KeyboardEvent, inBox: boolean): boolean => {
+    const does = findKey(ev, !findBar.hidden, inBox || onHit());
+    if (!does) return false;
+    ev.preventDefault();
+    ev.stopPropagation();
+    if (does === 'close') closeFind();
+    else find(does === 'next' ? 1 : -1);
+    return true;
+  };
   ta.addEventListener('keydown', (ev) => {
-    if (ev.key === 'Escape') tabOut = true;
+    if (findKeys(ev, false)) tabOut = false;
+    else if (ev.key === 'Escape') tabOut = true;
     else if (ev.key === 'Tab' && !ev.shiftKey && !ev.ctrlKey && !ev.altKey && !ev.metaKey && !tabOut && !ta.readOnly) {
       ev.preventDefault();
       // As typed: the browser's undo has it.
@@ -419,17 +444,12 @@ export function createNotepad(h: NotepadHost): Notepad {
     } else if (ev.key !== 'Shift') tabOut = false;
   });
   ta.addEventListener('input', () => {
+    hitAt = null;
     changed();
     place();
   });
   for (const type of ['keyup', 'pointerup', 'select', 'focus'] as const) ta.addEventListener(type, place);
-  findInput.addEventListener('keydown', (ev) => {
-    if (ev.key === 'Enter') find(ev.shiftKey ? -1 : 1);
-    else if (ev.key === 'Escape') closeFind();
-    else return;
-    ev.preventDefault();
-    ev.stopPropagation();
-  });
+  findInput.addEventListener('keydown', (ev) => void findKeys(ev, true));
   root.addEventListener('keydown', (ev) => {
     const key = ev.key.toLowerCase();
     if (!(ev.ctrlKey || ev.metaKey) || ev.altKey || (key !== 's' && key !== 'f')) return;

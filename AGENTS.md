@@ -182,6 +182,7 @@ flowchart TB
 - `docs/process-start.md`：进程启动与 Worker 复用：做法、开关、内存池与预留、数字、各浏览器的复验清单。
 - `docs/compat.md`：agent 常用命令与真实 Linux 的比对基线、系统调用与进程启动的画像、搬系统调用的判断、只读文件的租约。
 - `docs/dynamic-loading.md`：dlopen 与 Python 原生扩展的方案、证据与分步计划（第 1–7 步已做：wheel、C++ 异常、Rust 扩展、255 个库）。
+- `docs/jspi-threads.md`：把所有线程放进内核线程（每线程一条 JSPI 栈）的调研与原型：做得成、不能取代现有模型；第 8 节待定。
 - `docs/node-{addons,async-context,sqlite}.md`：Node 子项目的专题（导航见 `src/nodejs/AGENTS.md`）。
 - `tests/programs/native/README.md`：在真实 Linux 上编测试程序、核对期望。
 - 子项目的 `AGENTS.md`：`gateway/`、`relay/`、`src/nodejs/`、`src/agent/`、`tools/toolchain/rust/`。
@@ -245,7 +246,7 @@ flowchart TB
   会话并行；19:25 起后续任务由主会话主动推进、不必逐波确认，合入 main 或遇到要拍板的取舍时汇报；11-20 05:00 最多三批并行。
 - 11-21 用户决定：00:17 Python 的原生包预装进镜像、由嵌入方按清单挑（不发索引、不改 pip 配置）；08:43 lxml 写 GBK 不做，
   pip 能装的纯 Python 包不进程序包；19:25 下一个带程序包的版本起源码附件不放宽松许可组件的源码；11-24 19:08 范围：只略去只进宽松许可程序的那一类。
-- 11-22 07:11 用户决定（图形界面）：两条桥都做，重性能与体积，`gui.md` 七项取舍按建议。Rust 的 wgpu 已走 GLES。
+- 11-29 08:10 用户决定：只读文件的租约（进程一侧从共享缓存读，远端分支 `claude/optimistic-bohr-8u893c`）放弃，不审不合。
 - 11-27 用户决定：20:55 先做兼容与稳定，盒内 C 编译器探索后先不做；只给 Gemini 派活，工作站的活用子代理或另开会话。
 - 11-27 19:15 用户决定：盒里页面（端口预览、网页窗口）与控制面分源往后放：要单独的源，部署要求太高；21:47 frame 默认放行下载（不做开关）。
 - 11-28 用户决定：01:35 提交作者栏不留助手工具的名字，合入前本地改统一身份，不动远端；08:23 v0.6.0 说明不改、安全修复先不发版，下版说明写清复制问题。
