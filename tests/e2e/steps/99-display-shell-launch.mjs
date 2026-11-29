@@ -269,7 +269,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
 
   try {
     await step('launch (page): starting while its program downloads; chosen again: no second one, its placeholder shown up', async () => {
-      await slow(await open(), 'page');
+      await slow(await open(), false, 'page');
     });
     await step('launch (frame): starting while its program downloads; chosen again: no second one, its placeholder shown up', async () => {
       const p = await open();
