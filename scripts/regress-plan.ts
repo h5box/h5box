@@ -435,6 +435,25 @@ export interface Plan {
 
 const ALL = '*';
 
+/** A plan read from a file is somebody's JSON: what is wrong with it is said here, not somewhere in the run. */
+export function checkPlan(p: unknown): Plan {
+  const bad = (what: string): never => {
+    throw new Error(`plan file: ${what}`);
+  };
+  const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every((s) => typeof s === 'string');
+  if (typeof p !== 'object' || p === null) bad('not an object');
+  const plan = p as Plan;
+  if (plan.tier !== 'affected' && plan.tier !== 'full') bad('tier is "affected" or "full"');
+  if (!strings(plan.changed) || !strings(plan.unknown) || !Array.isArray(plan.quiet) || !Array.isArray(plan.lanes)) bad('changed, unknown, quiet and lanes are lists');
+  for (const l of plan.lanes) {
+    if (!LANES.includes(l.lane)) bad(`no lane ${JSON.stringify(l.lane)}`);
+    if (l.files !== null && !strings(l.files)) bad(`${l.lane}: files is a list of names, or null for all of the lane`);
+    if (typeof l.why !== 'object' || l.why === null) bad(`${l.lane}: why maps each file (with files null: "${ALL}") to its reasons`);
+    for (const f of l.files ?? [ALL]) if (!strings(l.why[f])) bad(`${l.lane}: why has no list of reasons for ${JSON.stringify(f)}`);
+  }
+  return plan;
+}
+
 /** The plan when the graph cannot be made (an import that does not resolve): what an uncovered path runs. */
 export function planWithoutGraph(changed: string[], tier: Tier, why: string): Plan {
   const lanes = tier === 'full' ? [...LANES] : GATE;

@@ -33,6 +33,7 @@ import {
   RECORD_ONLY,
   STEPS_DIR,
   buildGraph,
+  checkPlan,
   plan,
   planWithoutGraph,
   shard,
@@ -628,7 +629,7 @@ async function main(): Promise<number> {
   let p: Plan;
   let source: string;
   if (o['plan-file']) {
-    p = JSON.parse(fs.readFileSync(given(o['plan-file']), 'utf8')) as Plan;
+    p = checkPlan(JSON.parse(fs.readFileSync(given(o['plan-file']), 'utf8')));
     source = `from ${o['plan-file']}`;
   } else {
     let changed: string[];

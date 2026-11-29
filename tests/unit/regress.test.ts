@@ -21,8 +21,10 @@ import {
   STEPS_DIR,
   USES,
   buildGraph,
+  checkPlan,
   listChange,
   plan,
+  planWithoutGraph,
   shard,
   type Graph,
   type Lane,
@@ -440,6 +442,18 @@ describe('regress: the command itself', () => {
     assert.ok(steps.length > 50, 'the step files are among the files looked at');
     const bad = steps.filter((f) => /waitForFunction\(\s*async\b/.test(fs.readFileSync(path.join(root, f), 'utf8')));
     assert.deepEqual(bad, [], 'poll with page.evaluate in a loop instead');
+  });
+
+  it('a plan file written by hand that gives a file no reasons is refused where it is read (it once failed in the middle of printing the plan)', () => {
+    const lane = (files: string[] | null, why: Record<string, string[]>) => ({ tier: 'affected', changed: [], unknown: [], quiet: [], lanes: [{ lane: 'unit', files, why, recordOnly: false }] });
+    assert.throws(() => checkPlan(lane(['tests/unit/a.test.ts'], { '*': ['by hand'] })), /unit: why has no list of reasons for "tests\/unit\/a\.test\.ts"/);
+    assert.throws(() => checkPlan(lane(null, { 'tests/unit/a.test.ts': ['by hand'] })), /unit: why has no list of reasons for "\*"/);
+    assert.throws(() => checkPlan({ ...lane(null, { '*': ['x'] }), lanes: [{ lane: 'e2e', files: null, why: { '*': ['x'] }, recordOnly: false }] }), /no lane "e2e"/);
+    assert.throws(() => checkPlan(null), /not an object/);
+    assert.equal(checkPlan(lane(null, { '*': ['by hand'] })).lanes[0]!.files, null);
+    assert.deepEqual(checkPlan(lane(['a'], { a: ['by hand'] })).lanes[0]!.files, ['a']);
+    const made = planWithoutGraph(['x'], 'affected', 'why');
+    assert.equal(checkPlan(JSON.parse(JSON.stringify(made))).lanes.length, made.lanes.length);
   });
 
   it('a summary of a directory with no results and no plan is an error, not a pass', () => {
