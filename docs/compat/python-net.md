@@ -196,5 +196,40 @@ node bin/h5box.mjs --rootfs demo/rootfs.h5img \
 
 ## 七、偶发与稳定性说明
 
-- 基线全量（3m45s）与修复后全量（3m38s）在 2 核容器下 `-j2` 跑完全部 41 个模块，均 **0 超时、0 崩溃、0 卡死、0 偶发失败**。
-- `tests/integration/python-net.test.ts` 覆盖全部 8 类修复，并校验运行期间无任何进程 `fatal:` 或 `unimplemented import` 日志。
+- 基线全量（3m45s）与修复后全量（3m38s）在 2 核容器下 `-j2` 跑完全部 41 个模块，均 **0 超时、0 崩溃、0 卡死**。
+- 评审修正后复测 `net` 道时暴露一处 `test_ssl.test_bio_handshake` 的竞态 `BrokenPipeError`（约 1/3 概率）：对端优雅 FIN 关闭后，`ssl_io_loop` 连续调用空缓冲 `sock.sendall(b"")`，原 `Socket.sendData` 在 `total === 0` 时也置了 `pipeBroken=true`；按 Linux 改为仅 `total > 0` 置 `pipeBroken` 后，`test_bio_handshake` 连跑 10/10 全过，整道 41 模块复测 0 失败 0 错误。
+- `tests/integration/python-net.test.ts` 覆盖全部修复与评审修正，并校验运行期间无任何进程 `fatal:` 或 `unimplemented import` 日志。
+
+---
+
+## 八、评审后的修正、基准与已知差异
+
+### 1. 合并主干 `58dc7ca` 与评审修正
+
+- **与只读文件租约合并**（`714bd3c`）：`src/runtime/wali/syscalls.ts` 的 `read` / `pread` 保持 `leases !== null` 在前、`count === 0` 进内核在后。实测 `os.read(fd, 0)`（20,000 次 × 5 轮中位数，充分预热，对比 `58dc7ca` 与 `714bd3c`）：
+  - 带租约的只读 memfs 普通文件：`1.17 µs → 1.06 µs`（仍走线程本地租约，0 次内核调用）
+  - 无租约 `O_RDWR` 普通文件：`1.03 µs → 2.67 µs`（+1.64 µs，一次 SAB 系统调用往返）
+  - 管道读端：`1.07 µs → 3.49 µs`（+2.42 µs）
+  - 套接字：`1.12 µs → 3.09 µs`（+1.97 µs）
+- **产物体积对比（`58dc7ca` → 本轮修正后）**：`dist/kernel.worker.js` `498,546 B → 507,977 B`（+9.2 KB），`dist/process.worker.js` `99,383 B → 100,524 B`（+1.1 KB），`dist/h5box.js` / `dist/agent.js` / `dist/lite.worker.js` 不变。
+- **按评审清单逐条修正**（均先红后绿、独立提交）：
+  1. `4171e26`：`AF_NETLINK` 应答队列按 `DGRAM_QUEUE`（256）与 `RX_CAPACITY`（256 KiB）设上限，满时丢弃并置 `ENOBUFS`，下一次 `recv` 优先报一次 `ENOBUFS`。
+  2. `5e4d9bc`：`AF_UNIX` 的 `socket`/`socketpair` 接受 `PF_UNIX`（`protocol=1`），`SO_PROTOCOL` 仍报告 `0`。
+  3. `418931f`：`AF_NETLINK` 按 `netlink_rcv_skb` 校验 `nlmsg_len` 并逐条处理多消息缓冲；`RTM_GETLINK` 区分 `NLM_F_DUMP` 与按 `ifi_index`/`IFLA_IFNAME` 单查（不存在回 `NLMSG_ERROR -ENODEV`）；`bind` 检查 `nl_pid` 冲突报 `EADDRINUSE`、同进程多次自动绑定分配唯一 `nl_pid`；目标 `pid !== 0` 时不由内核应答。
+  4. `5aad264`：新增 `src/shared/netif.ts` 作为唯一接口与地址表，`netlink.ts`（`RTM_NEWLINK` 补 `IFLA_ADDRESS` 与 `IFLA_MTU`、`RTM_GETADDR`）、`udp.ts`（`ownIndex`）、`procnet.ts`（`/proc/net/dev` 含 `lo` 与 `eth0`）与 `nodejs/bindings/core.ts`（`os.networkInterfaces()` 补 `lo` 的 `::1`）四处统一派生。
+  5. `9732653`：非 `AF_INET6` 套接字的 `sendmsg` 跳过 `IPPROTO_IPV6` 层辅助数据（对齐 Linux `ip_cmsg_send`）。
+  6. `62bf64a`：长度为 0 的 `read` 在 tty 上先检查后台进程组（`SIGTTIN`），在 `/proc/kmsg`（`KernelLog.read`）上立即返回空不阻塞。
+  7. `2a41ea5`：`SIOCGIFINDEX`/`SIOCGIFNAME` 的 `argp` 越界（`argp === 0 || argp + 20 > mem.u8.byteLength`）返回 `-EFAULT`。
+  8. `80bba80`：`bindEphemeralUdp` 对非本地 IPv4 映射 IPv6 目标选用映射后的 `BOX_ADDRESS`（`::ffff:10.0.2.15`）作源地址。
+  9. `9ac051d`：对端正常关闭后的 TCP 零长度 `send` 不置 `pipeBroken`。
+
+### 2. 已知差异与行为变化
+
+- **没有 `/sys/class/net`**：盒内未挂载 sysfs，网络接口信息统一通过 `AF_NETLINK`（`NETLINK_ROUTE`）、`SIOCGIFINDEX`/`SIOCGIFNAME`、`/proc/net/dev` 与 Node `os.networkInterfaces()` 暴露（全部派生自 `src/shared/netif.ts`）。
+- **UDP 零长度 `recv(2)` 不消费数据报**：原有行为，盒内 `Socket.recv` 对 `len === 0` 在流式与数据报上均不移除队首数据报（Linux 的 `recv(fd, buf, 0, 0)` 会消费一个 UDP 数据报；CPython 的 `sock.recv(0)` 自身会短路返回 `b""`）。
+- **两处与 Linux 对齐的行为变化**（亦记入 [architecture.md](../architecture.md)）：
+  - `0.0.0.0` 上的监听不再接受发往 `::1` 的连接（反过来 `::` 在 `IPV6_V6ONLY=1` 时也不再接受 IPv4；默认 `IPV6_V6ONLY=0` 的 `::` 照旧双栈接受）。
+  - ICMP 数据报套接字（`socket(AF_INET, SOCK_DGRAM, IPPROTO_ICMP)`，ping 用）现返回 `EPROTONOSUPPORT`（原实现忽略 `protocol` 会按 UDP 建出）。
+- **`/etc/services` 覆盖顺序**：`Kernel` 构造时先执行 `populateBaseSystem()` 写入默认 `/etc/services`，随后 `mountImage()` 挂载镜像并替换同名文件、合并目录；镜像自带 `/etc/services` 时以镜像里的为准（当前 `demo/rootfs.h5img` 不带该文件）。
+- **盒内程序实测**：BusyBox `ip link` / `ip addr` / `ip link show lo|eth0|bad0` 均正常列出接口、MTU、MAC 与 IPv4/IPv6 地址（因 `RTM_NEWLINK` 未带 `IFLA_TXQLEN`，BusyBox 回退调未实现的 `SIOCGIFTXQLEN` 会在 stderr 打印一条无害提示 `ip: SIOCGIFTXQLEN: Not a tty`）；`curl 8.23.0` 可同时经 `127.0.0.1` 与 `[::1]` 访问同端口服务；`git 2.56.1` 与 `OpenSSH 10.6p2`（`ssh` 连接 IPv4/IPv6）工作正常。
+
