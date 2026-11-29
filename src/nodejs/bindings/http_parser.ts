@@ -122,6 +122,9 @@ export function createHttpParserBinding(rt: Runtime): Binding {
     #ptr = 0;
     #maxHeaderSize = 16 * 1024;
     #headerBytes = 0;
+    #maxHeaderPairsCached = false;
+    #maxHeaderPairsLimit = 0;
+    #headerPairCount = 0;
     #fields: string[] = [];
     #values: string[] = [];
     #flushed = false;
@@ -129,41 +132,60 @@ export function createHttpParserBinding(rt: Runtime): Binding {
     #statusMessage = '';
     #exception: { error: unknown } | null = null;
     #pendingPause = false;
+    #freed = false;
+    #idle = true;
+    #inStreamRead = false;
     /** llhttp parsers freed while they executed. */
     #freeing: number[] = [];
     #current: Uint8Array | null = null;
     #consumedHandle: AnyObject | null = null;
     #previousOnread: unknown = null;
     #connections: ConnectionsList | null = null;
-    /** When the message being parsed began (0: between messages), and whether its headers are complete (the server's timeouts). */
+    /** When the message (or connection, before the first message) began, and whether its headers are complete (for server timeouts). */
     messageStart = 0;
     headersDone = false;
     /** The async context frame lib/'s callbacks run in. */
     frame: unknown;
 
+    #resetHeaderPairs(): void {
+      this.#maxHeaderPairsCached = false;
+      this.#maxHeaderPairsLimit = 0;
+      this.#headerPairCount = 0;
+    }
+
     initialize(type: number, _resource: unknown, maxHeaderSize?: number, lenient?: number, connections?: ConnectionsList): void {
       const ll = instance();
       this.frame = currentFrame();
-      this.free();
+      this.#free();
       this.#ptr = ll.llhttp_alloc(type);
+      this.#freed = false;
       parsers.set(this.#ptr, this);
       LENIENT.forEach((name, i) => (lenient ?? 0) & (1 << i) && ll[`llhttp_set_lenient_${name}`](this.#ptr, 1));
       this.#maxHeaderSize = maxHeaderSize || (rt.options['--max-http-header-size'] as number);
       this.#headerBytes = 0;
+      this.#resetHeaderPairs();
       this.#fields = [];
       this.#values = [];
       this.#flushed = false;
       this.#url = this.#statusMessage = '';
-      // A connection counts as a message from the start, for headersTimeout: one that never sends must not stay.
+      // A pre-request connection is idle (closeIdleConnections() closes it), yet still timed by headersTimeout.
+      this.#idle = true;
       this.messageStart = connections ? now() : 0;
       this.headersDone = false;
       this.#connections = connections ?? null;
       this.#connections?.push(this);
     }
 
-    /** Between messages: the connection is idle. */
+    /** Before the first request or between messages: the connection is idle. */
     get idle(): boolean {
-      return this.messageStart === 0;
+      return this.#idle;
+    }
+
+    /** Drains nextTick after a callback invoked from OnStreamRead (top-level MakeCallback, matching node_http_parser.cc). */
+    #drainStreamTicks(): void {
+      if (this.#inStreamRead && !this.#freed && rt.loop.hooks.ticksPending()) {
+        rt.call(rt.loop.hooks.ticks);
+      }
     }
 
     /**
@@ -172,17 +194,20 @@ export function createHttpParserBinding(rt: Runtime): Binding {
      * keep-alive). An exception is kept for execute() to throw.
      */
     callback(name: string, at: number, len: number, keepAlive: number): number {
+      if (this.#freed || !this.#ptr) return HPE_USER;
       try {
         switch (name) {
           case 'message_begin':
             this.#fields = [];
             this.#values = [];
             this.#flushed = false;
+            this.#resetHeaderPairs();
+            this.#idle = false;
             this.headersDone = false;
             this.#url = this.#statusMessage = '';
             this.messageStart = now();
             this[kOnMessageBegin]?.();
-            return 0;
+            return this.#freed ? HPE_USER : 0;
           case 'url':
           case 'status':
           case 'header_field':
@@ -194,6 +219,15 @@ export function createHttpParserBinding(rt: Runtime): Binding {
             else if (name === 'status') this.#statusMessage += text;
             else if (name === 'header_field') {
               if (this.#fields.length === this.#values.length) {
+                if (!this.#maxHeaderPairsCached) {
+                  const raw = this.maxHeaderPairs;
+                  this.#maxHeaderPairsCached = true;
+                  this.#maxHeaderPairsLimit = typeof raw === 'number' && raw > 0 ? Math.floor(raw) : 0;
+                }
+                this.#headerPairCount++;
+                if (this.#maxHeaderPairsLimit > 0 && this.#headerPairCount * 2 > this.#maxHeaderPairsLimit) {
+                  return this.#userError('HPE_HEADER_OVERFLOW:Header overflow');
+                }
                 if (this.#fields.length === MAX_FIELDS - 1) this.#flush();
                 this.#fields.push('');
               }
@@ -202,11 +236,13 @@ export function createHttpParserBinding(rt: Runtime): Binding {
               if (this.#values.length !== this.#fields.length) this.#values.push('');
               this.#values[this.#values.length - 1] += text;
             }
-            return 0;
+            return this.#freed ? HPE_USER : 0;
           }
           case 'headers_complete': {
             this.headersDone = true;
             this.#headerBytes = 0;
+            // Trailers that follow a chunked body are a fresh header section.
+            this.#resetHeaderPairs();
             const ll = instance();
             const p = this.#ptr;
             const isRequest = ll.llhttp_get_type(p) === REQUEST;
@@ -230,16 +266,24 @@ export function createHttpParserBinding(rt: Runtime): Binding {
               len === 1,
               keepAlive === 1,
             );
+            this.#drainStreamTicks();
+            if (this.#freed || !this.#ptr) return HPE_USER;
             return typeof ret === 'number' ? ret : 0;
           }
           case 'body':
-            if (len > 0) this[kOnBody]?.(Buffer().from(new Uint8Array(instance().memory.buffer, at, len)));
-            return 0;
+            if (len > 0) {
+              this[kOnBody]?.(Buffer().from(new Uint8Array(instance().memory.buffer, at, len)));
+              this.#drainStreamTicks();
+            }
+            return this.#freed || !this.#ptr ? HPE_USER : 0;
           case 'message_complete':
+            this.#idle = true;
             this.messageStart = 0;
+            this.#resetHeaderPairs();
             if (this.#fields.length) this.#flush();
             this[kOnMessageComplete]?.();
-            return 0;
+            this.#drainStreamTicks();
+            return this.#freed || !this.#ptr ? HPE_USER : 0;
         }
         return 0;
       } catch (error) {
@@ -278,6 +322,7 @@ export function createHttpParserBinding(rt: Runtime): Binding {
 
     /** Parses a chunk; returns the bytes parsed, or the parse error. */
     execute(buf: Uint8Array): number | Error | undefined {
+      if (!this.#ptr) return 0;
       this.#current = buf;
       const ll = instance();
       const p = ll.malloc(Math.max(1, buf.byteLength));
@@ -297,6 +342,7 @@ export function createHttpParserBinding(rt: Runtime): Binding {
 
     /** The end of the input: completes a body delimited by it, or reports a truncated message. */
     finish(): Error | undefined {
+      if (!this.#ptr) return undefined;
       const r = this.#run(this.#ptr, instance().llhttp_finish(this.#ptr), 0, 0);
       return r instanceof Error ? r : undefined;
     }
@@ -319,6 +365,7 @@ export function createHttpParserBinding(rt: Runtime): Binding {
       const exception = this.#exception;
       this.#exception = null;
       if (exception) throw exception.error;
+      if (this.#freed && err === HPE_USER) return data ? nread : undefined;
       if (!ll.llhttp_get_upgrade(ptr) && err !== HPE_OK) {
         const reason = cString(ll, ll.llhttp_get_error_reason(ptr));
         const colon = err === HPE_USER ? reason.indexOf(':') : -1;
@@ -333,12 +380,12 @@ export function createHttpParserBinding(rt: Runtime): Binding {
 
     pause(): void {
       if (this.#current) this.#pendingPause = true;
-      else instance().llhttp_pause(this.#ptr);
+      else if (this.#ptr) instance().llhttp_pause(this.#ptr);
     }
 
     resume(): void {
       this.#pendingPause = false;
-      instance().llhttp_resume(this.#ptr);
+      if (this.#ptr) instance().llhttp_resume(this.#ptr);
     }
 
     getCurrentBuffer(): unknown {
@@ -354,7 +401,13 @@ export function createHttpParserBinding(rt: Runtime): Binding {
         const nread = state[0];
         if (nread <= 0 || !ab) return (this.#previousOnread as (ab?: ArrayBuffer) => unknown).call(handle, ab);
         const buf = Buffer().from(ab, state[1], nread);
-        const ret = this.execute(buf);
+        this.#inStreamRead = true;
+        let ret: number | Error | undefined;
+        try {
+          ret = this.execute(buf);
+        } finally {
+          this.#inStreamRead = false;
+        }
         // getCurrentBuffer() works in kOnExecute, as node_http_parser.cc's OnStreamRead lets it.
         this.#current = buf;
         try {
@@ -366,20 +419,25 @@ export function createHttpParserBinding(rt: Runtime): Binding {
       };
     }
 
-    unconsume(): void {
+    #unconsume(): void {
       if (!this.#consumedHandle) return;
       this.#consumedHandle.onread = this.#previousOnread;
       this.#consumedHandle = null;
     }
 
+    unconsume(): void {
+      this.#unconsume();
+    }
+
     close(): void {
-      this.unconsume();
-      this.remove();
-      this.free();
+      this.#unconsume();
+      this.#remove();
+      this.#free();
     }
 
     /** Frees llhttp's parser; one that is executing, when execute() returns. */
-    free(): void {
+    #free(): void {
+      this.#freed = true;
       if (!this.#ptr) return;
       if (this.#current) {
         this.#freeing.push(this.#ptr);
@@ -390,9 +448,17 @@ export function createHttpParserBinding(rt: Runtime): Binding {
       this.#ptr = 0;
     }
 
-    remove(): void {
+    free(): void {
+      this.#free();
+    }
+
+    #remove(): void {
       this.#connections?.pop(this);
       this.#connections = null;
+    }
+
+    remove(): void {
+      this.#remove();
     }
   }
 
@@ -436,7 +502,7 @@ class ConnectionsList {
     const now = this.now();
     const out: AnyObject[] = [];
     for (const p of this.set) {
-      if (p.idle) continue;
+      if (p.messageStart === 0) continue;
       const age = now - p.messageStart;
       if ((!p.headersDone && headersTimeout > 0 && age > headersTimeout) || (requestTimeout > 0 && age > requestTimeout)) {
         this.set.delete(p);

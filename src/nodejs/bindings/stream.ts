@@ -185,6 +185,12 @@ export class StreamWrap extends HandleWrap {
     return 0;
   }
 
+  /** Whether unread bytes are already buffered in the kernel socket (LibuvStreamWrap::HasPendingRead). */
+  hasPendingRead(): boolean {
+    if (this.closed || this.fd < 0) return false;
+    return this.rt.sys.n(K.ioctl, this.fd, A.FIONREAD, 0) > 0;
+  }
+
   protected finishReadError(err: number): void {
     this.state[kReadBytesOrError] = err;
     this.readStop();

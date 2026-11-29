@@ -176,7 +176,7 @@ export function createBindings(rt: Runtime, hooks: BuiltinsHooks): Bindings {
     report: () => {
       // Diagnostic reports are not produced; the settings are kept for the getters.
       const settings: AnyObject = { compact: false, directory: '', filename: '', signal: 'SIGUSR2', excludeEnv: false, excludeNetwork: false };
-      const b: Binding = { writeReport: () => '', getReport: () => '{}' };
+      const b: Binding = { writeReport: () => '', getReport: () => '{"libuv":[]}' };
       for (const key of Object.keys(settings)) {
         const Name = key[0].toUpperCase() + key.slice(1);
         b[`get${Name}`] = () => settings[key];
