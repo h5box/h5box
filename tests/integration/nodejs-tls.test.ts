@@ -1494,4 +1494,97 @@ describe('Node.js runtime: TLS compatibility', { skip }, () => {
     assert.equal(r.code, 0, `exit ${r.code}\n${r.stderr}`);
     assert.deepEqual(JSON.parse(r.stdout), { ok: true });
   });
+
+  it('does not fall back to base server CA when SNI context has no CA of its own', async () => {
+    t.kernel.writeFile('/tmp/box.key', BOX_KEY, 0o600);
+    t.kernel.writeFile('/tmp/box.crt', BOX_CERT, 0o644);
+    const script = `
+      const assert = require('assert');
+      const crypto = require('crypto');
+      const tls = require('tls');
+      const fs = require('fs');
+      const srvKey = fs.readFileSync('/tmp/box.key');
+      const srvCert = fs.readFileSync('/tmp/box.crt');
+
+      const derLen = (n) => {
+        if (n < 128) return Buffer.from([n]);
+        const b = [];
+        for (let v = n; v > 0; v >>= 8) b.unshift(v & 0xff);
+        return Buffer.from([0x80 | b.length, ...b]);
+      };
+      const tlv = (tag, body) => Buffer.concat([Buffer.from([tag]), derLen(body.length), body]);
+      const seq = (...p) => tlv(0x30, Buffer.concat(p));
+      const set = (...p) => tlv(0x31, Buffer.concat(p));
+      const int = (n) => tlv(0x02, Buffer.from([n]));
+      const oid = (b) => tlv(0x06, Buffer.from(b));
+      const bits = (b) => tlv(0x03, Buffer.concat([Buffer.from([0]), b]));
+      const cn = (s) => seq(set(seq(oid([0x55, 0x04, 0x03]), tlv(0x0c, Buffer.from(s)))));
+      const alg = seq(oid([0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02]));
+      const pem = (label, der) =>
+        '-----BEGIN ' + label + '-----\\n' + der.toString('base64').match(/.{1,64}/g).join('\\n') + '\\n-----END ' + label + '-----\\n';
+      const kp = () => crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
+      const makeCert = (serial, subject, issuer, pubKey, signKey, isCa) => {
+        const spki = pubKey.export({ type: 'spki', format: 'der' });
+        const bc = seq(oid([0x55, 0x1d, 0x13]), tlv(0x01, Buffer.from([0xff])), tlv(0x04, seq(tlv(0x01, Buffer.from([isCa ? 0xff : 0x00])))));
+        const tbs = seq(
+          tlv(0xa0, int(2)), int(serial), alg, cn(issuer),
+          seq(tlv(0x17, Buffer.from('240101000000Z')), tlv(0x17, Buffer.from('350101000000Z'))),
+          cn(subject), spki, tlv(0xa3, seq(bc)),
+        );
+        return pem('CERTIFICATE', seq(tbs, alg, bits(crypto.sign('sha256', tbs, signKey))));
+      };
+
+      const caKP = kp();
+      const cliKP = kp();
+      const caPem = makeCert(1, 'ClientCA-A', 'ClientCA-A', caKP.publicKey, caKP.privateKey, true);
+      const cliPem = makeCert(2, 'client.test', 'ClientCA-A', cliKP.publicKey, caKP.privateKey, false);
+      const cliKeyPem = cliKP.privateKey.export({ type: 'pkcs8', format: 'pem' });
+
+      const dial = (sniCtx, rejectUnauthorized) => new Promise((resolve) => {
+        let serverAuth = null;
+        let serverErr = null;
+        const srv = tls.createServer({
+          key: srvKey, cert: srvCert, ca: caPem,
+          requestCert: true, rejectUnauthorized,
+          SNICallback: (_name, cb) => cb(null, sniCtx),
+        }, (s) => {
+          serverAuth = s.authorized;
+          s.end('ok');
+        });
+        srv.on('tlsClientError', (e) => { serverErr = e.code || e.message; });
+        srv.listen(0, '127.0.0.1', () => {
+          let clientErr = null;
+          const c = tls.connect({
+            host: '127.0.0.1', port: srv.address().port,
+            ca: srvCert, servername: 'box.test',
+            key: cliKeyPem, cert: cliPem,
+          });
+          c.resume();
+          c.on('error', (e) => { clientErr = e.code || e.message; });
+          c.on('close', () => srv.close(() => resolve({ serverAuth, serverErr, clientErr })));
+        });
+      });
+
+      (async () => {
+        // 1. SNI context has only key/cert (no ca): must NOT inherit base server CA A.
+        const noCaReject = await dial(tls.createSecureContext({ key: srvKey, cert: srvCert }), true);
+        assert.strictEqual(noCaReject.serverAuth, null, 'must reject client cert when SNI context omits ca: ' + JSON.stringify(noCaReject));
+        assert.ok(noCaReject.serverErr || noCaReject.clientErr, 'expected handshake rejection');
+
+        const noCaUnauth = await dial(tls.createSecureContext({ key: srvKey, cert: srvCert }), false);
+        assert.strictEqual(noCaUnauth.serverAuth, false, 'client cert must be unauthorized under SNI context default roots');
+
+        // 2. SNI context with its own ca: A accepts the client cert.
+        const withCa = await dial(tls.createSecureContext({ key: srvKey, cert: srvCert, ca: caPem }), true);
+        assert.strictEqual(withCa.serverAuth, true);
+        assert.strictEqual(withCa.clientErr, null);
+
+        console.log(JSON.stringify({ ok: true }));
+      })().catch((e) => { console.error(e); process.exit(1); });
+    `;
+    t.kernel.writeFile('/tmp/tls-sni-ca.js', script, 0o644);
+    const r = await t.exec(['/usr/bin/node', '/tmp/tls-sni-ca.js'], { cwd: '/tmp' });
+    assert.equal(r.code, 0, `exit ${r.code}\n${r.stderr}`);
+    assert.deepEqual(JSON.parse(r.stdout), { ok: true });
+  });
 });

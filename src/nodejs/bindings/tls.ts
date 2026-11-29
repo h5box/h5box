@@ -1129,7 +1129,8 @@ export function createTlsWrapBinding(streams: StreamContext): Binding {
       if (max < TLS1_2 || min > max) throw tlsReason('no protocols available');
       const lib = (this.lib = mbedtls(rt));
       const idCtx = this.keyCertCtx ?? (cfgCtx.chain.length && cfgCtx.key ? cfgCtx : baseCtx);
-      const trustCtx = cfgCtx.ownAnchors.length > 0 ? cfgCtx : baseCtx;
+      // Match Node: an SNI context with its own cert/key or CA replaces the trust store; one setting neither keeps the server's.
+      const trustCtx = sniCtx && (sniCtx.ownAnchors.length > 0 || sniCtx.chain.length > 0 || sniCtx.key !== null) ? sniCtx : baseCtx;
       const [chain, key] = idCtx.identity(lib);
       this.hasServerCert = !this.server || (chain !== 0 && key !== 0);
       const client = !this.server;
