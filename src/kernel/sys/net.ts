@@ -30,6 +30,14 @@ export function installNetSyscalls(k: Kernel): void {
   };
 
   const checkDomainAndProtocol = (domain: number, type: number, protocol: number): number => {
+    if (domain === A.AF_NETLINK) {
+      if (type !== A.SOCK_RAW && type !== A.SOCK_DGRAM) {
+        if (type === A.SOCK_STREAM || type === A.SOCK_RDM || type === A.SOCK_SEQPACKET) throw new KError(E.SOCKTNOSUPPORT);
+        throw new KError(E.INVAL);
+      }
+      if (protocol !== A.NETLINK_ROUTE) throw new KError(E.PROTONOSUPPORT);
+      return protocol;
+    }
     if (domain !== A.AF_INET && domain !== A.AF_INET6 && domain !== A.AF_UNIX) throw new KError(E.AFNOSUPPORT);
     if (type !== A.SOCK_STREAM && type !== A.SOCK_DGRAM) {
       if (type === A.SOCK_RAW || type === A.SOCK_RDM || type === A.SOCK_SEQPACKET) throw new KError(E.SOCKTNOSUPPORT);

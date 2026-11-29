@@ -441,6 +441,45 @@ print("ok")
     assert.equal(out, 'ok\n');
   });
 
+  it('enumerates interfaces via AF_NETLINK and resolves SIOCGIFINDEX/SIOCGIFNAME and IPv6 scope IDs', async () => {
+    const out = await py(
+      t,
+      `
+import errno, socket
+
+ifaces = socket.if_nameindex()
+assert len(ifaces) >= 1 and (1, "lo") in ifaces, ifaces
+for idx, name in ifaces:
+    assert idx > 0
+    assert socket.if_nametoindex(name) == idx
+    assert socket.if_indextoname(idx) == name
+
+for bad_idx in (0, 9999, 2**32 - 1):
+    try:
+        socket.if_indextoname(bad_idx)
+    except OSError as e:
+        assert e.errno in (errno.ENXIO, errno.ENODEV), (bad_idx, e)
+    else:
+        raise AssertionError(f"expected OSError for index {bad_idx}")
+
+try:
+    socket.if_nametoindex("_NO_SUCH_IFACE")
+except OSError as e:
+    assert e.errno == errno.ENODEV, e
+else:
+    raise AssertionError("expected ENODEV for unknown interface name")
+
+idx, name = ifaces[0]
+((*_, sa),) = socket.getaddrinfo(f"ff02::1de:c0:face:8D%{name}", 1234, socket.AF_INET6, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+assert sa == ("ff02::1de:c0:face:8d", 1234, 0, idx), sa
+ni = socket.getnameinfo(("ff02::1de:c0:face:8D", 1234, 0, idx), socket.NI_NUMERICHOST | socket.NI_NUMERICSERV)
+assert ni == (f"ff02::1de:c0:face:8d%{name}", "1234"), ni
+print("ok")
+`,
+    );
+    assert.equal(out, 'ok\n');
+  });
+
   it('no process faulted or called an unimplemented system call', () => {
     assert.deepEqual(problems(t), []);
   });

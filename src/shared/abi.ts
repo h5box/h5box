@@ -256,6 +256,9 @@ export const TIOCSPTLCK = 0x40045431;
 export const TIOCGPTLCK = 0x80045439;
 export const TIOCGPTPEER = 0x5441;
 // --- end pty ---
+// Network interface ioctls (linux/sockios.h)
+export const SIOCGIFNAME = 0x8910;
+export const SIOCGIFINDEX = 0x8933;
 // File cloning / deduplication ioctls (linux/fs.h)
 export const FICLONE = 0x40049409;
 export const FICLONERANGE = 0x4020940d;
@@ -328,6 +331,7 @@ export const AF_UNIX = 1;
 export const AF_INET = 2;
 export const AF_INET6 = 10;
 export const AF_NETLINK = 16;
+export const NETLINK_ROUTE = 0;
 export const SOCK_STREAM = 1;
 export const SOCK_DGRAM = 2;
 export const SOCK_RAW = 3;

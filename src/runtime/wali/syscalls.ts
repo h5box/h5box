@@ -7,7 +7,7 @@
 import * as A from '../../shared/abi.ts';
 import { MAX_IO_BYTES, hostNow, type SyscallClient } from '../../shared/channel.ts';
 import type { KValue } from '../../shared/codec.ts';
-import { encodeOsBytes, utf8Encode } from '../../shared/codec.ts';
+import { encodeOsBytes, utf8Decode, utf8Encode } from '../../shared/codec.ts';
 import { E } from '../../shared/errno.ts';
 import { K, unpackStat, type KDirent, type KFlock, type KStat } from '../../shared/kcalls.ts';
 import type { Mem } from '../mem.ts';
@@ -489,6 +489,26 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
       case A.TIOCSPTLCK: // pty
       case A.FIONBIO:
         return n(K.ioctl, fd, req, mem.i32at(argp));
+      case A.SIOCGIFINDEX: {
+        // struct ifreq: char ifr_name[16] at 0, int ifr_ifindex at 16.
+        if (argp === 0) return -E.FAULT;
+        const raw = mem.u8.subarray(argp, argp + 16);
+        const nul = raw.indexOf(0);
+        const name = utf8Decode(nul >= 0 ? raw.subarray(0, nul) : raw);
+        const r = n(K.ioctl, fd, req, name);
+        if (r < 0) return r;
+        mem.setI32(argp + 16, r);
+        return 0;
+      }
+      case A.SIOCGIFNAME: {
+        if (argp === 0) return -E.FAULT;
+        const r = call(K.ioctl, fd, req, mem.i32at(argp + 16));
+        if (typeof r === 'number') return r;
+        const bytes = utf8Encode(r as string);
+        mem.u8.fill(0, argp, argp + 16);
+        mem.u8.set(bytes.subarray(0, 15), argp);
+        return 0;
+      }
       default:
         return webcodecsIoctl(fd, req, argp) ?? ossIoctl(fd, req, argp) ?? n(K.ioctl, fd, req, argp);
     }

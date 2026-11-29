@@ -35,6 +35,7 @@ import {
 } from './addr.ts';
 import type { NetBackend, NetRecord, NetSink } from './backend.ts';
 import { DnsServer, backendHost } from './dns.ts';
+import { interfaceByIndex, interfaceByName, netlinkReply } from './netlink.ts';
 import { Outbound } from './outbound.ts';
 import { PortTable } from './ports.ts';
 import { Scm, credOf, type Ancillary, type ScmHolder, type UCred } from './scm.ts';
@@ -47,6 +48,8 @@ export interface SockAddr {
   port?: number;
   addr?: string;
   path?: string;
+  pid?: number;
+  groups?: number;
 }
 
 const RX_CAPACITY = 256 * 1024;
@@ -323,6 +326,7 @@ export class Socket extends File implements ScmHolder {
 
   private defaultLocal(): SockAddr {
     if (this.domain === A.AF_UNIX) return { family: A.AF_UNIX, path: '' };
+    if (this.domain === A.AF_NETLINK) return { family: A.AF_NETLINK, pid: 0, groups: 0 };
     return { family: this.domain, addr: this.domain === A.AF_INET6 ? '0:0:0:0:0:0:0:0' : '0.0.0.0', port: 0 };
   }
 
@@ -332,7 +336,9 @@ export class Socket extends File implements ScmHolder {
     if (!addr) throw new KError(E.FAULT);
     if (this.state !== 'new') throw new KError(E.INVAL);
     if (addr.family !== this.domain) throw new KError(E.AFNOSUPPORT);
-    if (this.domain === A.AF_UNIX) {
+    if (this.domain === A.AF_NETLINK) {
+      this.local = { family: A.AF_NETLINK, pid: addr.pid || task.proc.pid, groups: addr.groups ?? 0 };
+    } else if (this.domain === A.AF_UNIX) {
       let path = addr.path ?? '';
       if (path.length === 0) {
         path = this.net.allocAbstractUnix();
@@ -445,6 +451,15 @@ export class Socket extends File implements ScmHolder {
         this.dgramPeer = null;
         if (this.sourceFromConnect && this.local) this.local = { ...this.local, addr: '0.0.0.0' };
         this.sourceFromConnect = false;
+        return;
+      }
+      if (this.domain === A.AF_NETLINK) {
+        if (addr.family !== A.AF_NETLINK) throw new KError(E.AFNOSUPPORT);
+        if (!this.local) {
+          this.local = { family: A.AF_NETLINK, pid: task.proc.pid, groups: 0 };
+          if (this.state === 'new') this.state = 'bound';
+        }
+        this.remote = { family: A.AF_NETLINK, pid: addr.pid ?? 0, groups: addr.groups ?? 0 };
         return;
       }
       if (this.domain === A.AF_UNIX) {
@@ -647,6 +662,15 @@ export class Socket extends File implements ScmHolder {
     ipMeta: IpMeta | null,
   ): Promise<number> {
     if (!this.isStream) {
+      if (this.domain === A.AF_NETLINK) {
+        if (!this.local) {
+          this.local = { family: A.AF_NETLINK, pid: task?.proc.pid ?? 1, groups: 0 };
+          if (this.state === 'new') this.state = 'bound';
+        }
+        const from: SockAddr = { family: A.AF_NETLINK, pid: 0, groups: 0 };
+        for (const pkt of netlinkReply(data, this.local.pid ?? 0)) this.queueDatagram(pkt, from, null);
+        return data.byteLength;
+      }
       if (this.domain === A.AF_UNIX && !this.peer) return this.sendUnixDatagram(task, data, flags, to, anc);
       return this.sendDatagram(task, data, to, anc, ipMeta);
     }
@@ -1028,8 +1052,19 @@ export class Socket extends File implements ScmHolder {
     return this.remote;
   }
 
-  ioctl(_task: Task | null, request: number): KValue {
-    if (request >>> 0 === A.FIONREAD) return this.isStream ? this.rx.available : (this.datagrams[0]?.data.byteLength ?? 0);
+  ioctl(_task: Task | null, request: number, arg: KValue): KValue {
+    const req = request >>> 0;
+    if (req === A.FIONREAD) return this.isStream ? this.rx.available : (this.datagrams[0]?.data.byteLength ?? 0);
+    if (req === A.SIOCGIFINDEX) {
+      const iface = typeof arg === 'string' ? interfaceByName(arg) : undefined;
+      if (!iface) throw new KError(E.NODEV);
+      return iface.index;
+    }
+    if (req === A.SIOCGIFNAME) {
+      const iface = typeof arg === 'number' ? interfaceByIndex(arg) : undefined;
+      if (!iface) throw new KError(E.NODEV);
+      return iface.name;
+    }
     throw new KError(E.NOTTY);
   }
 
@@ -1098,7 +1133,7 @@ export class Socket extends File implements ScmHolder {
     this.state = 'closed';
     if (this.domain === A.AF_UNIX) {
       if (this.unixPath?.startsWith('\0')) this.net.abstractUnix.delete(this.unixPath);
-    } else if (this.local?.port) {
+    } else if (this.domain !== A.AF_NETLINK && this.local?.port) {
       const port = this.local.port;
       const table = stream ? this.net.tcp : this.net.udp;
       if (table.remove(port, this) && wasListening && !table.hasListener(port)) this.net.announce(port, false);

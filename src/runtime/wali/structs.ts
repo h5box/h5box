@@ -184,6 +184,9 @@ export interface SockAddr {
   addr?: string;
   /** AF_UNIX */
   path?: string;
+  /** AF_NETLINK */
+  pid?: number;
+  groups?: number;
 }
 
 export function readSockaddr(mem: Mem, ptr: number, len: number): SockAddr | null {
@@ -211,6 +214,9 @@ export function readSockaddr(mem: Mem, ptr: number, len: number): SockAddr | nul
     }
     while (end < limit && mem.u8[end] !== 0) end++;
     return { family, path: decodeOsBytes(mem.u8.subarray(ptr + 2, end)) };
+  }
+  if (family === A.AF_NETLINK && len >= 12) {
+    return { family, pid: mem.u32(ptr + 4), groups: mem.u32(ptr + 8) };
   }
   return { family };
 }
@@ -262,6 +268,11 @@ export function writeSockaddr(mem: Mem, ptr: number, lenPtr: number, sa: SockAdd
         buf[2 + n] = 0;
         len = 2 + n + 1;
       }
+    } else if (sa.family === A.AF_NETLINK) {
+      const dv = new DataView(buf.buffer);
+      dv.setUint32(4, (sa.pid ?? 0) >>> 0, true);
+      dv.setUint32(8, (sa.groups ?? 0) >>> 0, true);
+      len = 12;
     }
   }
   mem.u8.set(buf.subarray(0, Math.min(len, cap)), ptr);
