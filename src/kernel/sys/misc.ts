@@ -18,7 +18,8 @@ export function installMiscSyscalls(k: Kernel): void {
     if (!mm) throw new KError(E.NOMEM);
     let file: File | null = null;
     if (!(flags & A.MAP_ANONYMOUS)) {
-      file = proc.fds.get(fd);
+      // (A mapping copies the file's bytes in, wherever its offset is: FdTable.held.)
+      file = proc.fds.held(fd).file;
       if (!file.readable) throw new KError(E.ACCES);
       if (flags & A.MAP_SHARED && prot & A.PROT_WRITE && !file.writable) throw new KError(E.ACCES);
       if (flags & A.MAP_SHARED && prot & A.PROT_WRITE && writeSealed(file)) throw new KError(E.PERM);

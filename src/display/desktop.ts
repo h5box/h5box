@@ -1,6 +1,6 @@
 // The desktop (dist/desktop.js, docs/desktop.md): the default shell's desktop mode, which box.display.attach(el,
 // { desktop }) asks for: what is in ~/Desktop on the desktop (its launchers, its files and folders, and the storage the
-// embedder mounted), a taskbar with a launcher of the box's applications, the file explorer, a button for each window
+// embedder mounted), a taskbar with a launcher of the box's applications, a button for each window
 // and a clock; and the file windows (docs/desktop.md 文件窗口), which show a directory the way the desktop shows
 // ~/Desktop: the same view (files/view.ts), the same file layer (files/shell.ts). It lists, draws and starts
 // applications through the display's public calls (apps, icon, launch), as box.display does; it hears from the display,
@@ -182,9 +182,8 @@ const STYLE = `
 .taskbar .tasks img, .taskbar .launching img { width: ${TASK_ICON}px; height: ${TASK_ICON}px; flex: none; }
 .taskbar .tasks span, .taskbar .launching span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .taskbar .launching { flex: 0 1 200px; min-width: 40px; height: 100%; padding: 0 10px; box-sizing: border-box; border-radius: 4px; opacity: 0.8; font-style: italic; }
-.taskbar button.launcher, .taskbar button.pin { flex: none; height: 100%; aspect-ratio: 1; min-width: 0; padding: 0; display: inline-grid; place-items: center; place-content: center; background: transparent; }
-.taskbar button.launcher:hover, .taskbar button.launcher[aria-expanded="true"], .taskbar button.pin:hover { background: rgb(255 255 255 / 14%); }
-.taskbar button.pin img { width: 22px; height: 22px; }
+.taskbar button.launcher { flex: none; height: 100%; aspect-ratio: 1; min-width: 0; padding: 0; display: inline-grid; place-items: center; place-content: center; background: transparent; }
+.taskbar button.launcher:hover, .taskbar button.launcher[aria-expanded="true"] { background: rgb(255 255 255 / 14%); }
 .taskbar button.launcher svg { width: 20px; height: 20px; fill: currentColor; stroke: none; }
 .taskbar .pending { display: flex; flex: 0 1 auto; min-width: 0; gap: 4px; height: 100%; }
 .taskbar .clock { flex: none; display: flex; flex-direction: column; align-items: end; justify-content: center; padding: 0 8px; font-size: 12px; line-height: 1.3; font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -343,20 +342,8 @@ export function createDesktop(h: DesktopHost): Desktop {
   launcher.setAttribute('aria-haspopup', 'menu');
   launcher.setAttribute('aria-expanded', 'false');
   launcher.append(gridIcon());
-  // The file explorer, always there: the topmost file window raised, or a new one (always a new one with Ctrl or Shift).
+  panel.prepend(launcher);
   const picture = (src: string, css: number): HTMLImageElement => Object.assign(doc.createElement('img'), { alt: '', width: css, height: css, draggable: false, src });
-  const pin = button('pin');
-  pin.setAttribute('aria-label', fs.words.explorer);
-  pin.title = fs.words.explorer;
-  pin.append(picture(FOLDER, 22));
-  const explore = (fresh: boolean): void => {
-    const last = fresh ? undefined : windows.findLast((w) => w.files);
-    h.focus();
-    if (last) void h.call('update', last.id, { focused: true }).catch(() => fs.openWindow());
-    else fs.openWindow();
-  };
-  pin.addEventListener('click', (ev) => explore(ev.ctrlKey || ev.shiftKey));
-  panel.prepend(launcher, pin);
   const pending = doc.createElement('div');
   pending.className = 'pending';
   const clock = doc.createElement('time');
@@ -423,7 +410,6 @@ export function createDesktop(h: DesktopHost): Desktop {
     launcher.setAttribute('aria-expanded', 'true');
     fs.menu(
       [
-        { label: fs.words.explorer, picture: picture(FOLDER, MENU_ICON), run: () => explore(true) },
         { label: tasks.taskManager, picture: picture(TASKS_ICON, MENU_ICON), run: () => void openTasks() },
         null,
         ...(list.length ? list.map((a) => ({ label: a.name, title: a.comment ?? a.genericName ?? a.name, picture: img(a.id, MENU_ICON), run: () => launch(a.id) })) : [{ label: words.empty, disabled: true }]),
@@ -789,7 +775,7 @@ export function createDesktop(h: DesktopHost): Desktop {
       for (const w of wins.values()) w.remove();
       wins.clear();
       fs.remove();
-      for (const el of [desk, toast, launcher, pin, pending, fs.tray, clock]) el.remove();
+      for (const el of [desk, toast, launcher, pending, fs.tray, clock]) el.remove();
     },
   };
 }

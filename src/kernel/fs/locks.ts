@@ -61,6 +61,12 @@ export class LockTable {
     return null;
   }
 
+  /** Whether anyone holds a lock on `inode`. */
+  any(inode: Inode): boolean {
+    const il = this.byInode.get(inode);
+    return il !== undefined && il.locks.length > 0;
+  }
+
   /** The lock `owner` has that covers `at`, if any. */
   own(inode: Inode, owner: LockOwner, at: number): Lock | null {
     return this.byInode.get(inode)?.locks.find((l) => l.owner === owner && l.start <= at && at <= l.end) ?? null;

@@ -469,7 +469,10 @@ export class ProcFs extends SuperBlock {
       const fds = new Map<string, () => Inode>();
       for (const [fd, entry] of proc.fds.entries()) {
         const file = entry.file;
-        fds.set(String(fd), () => new ProcLink(this, () => file.describe(), () => file, proc));
+        // Whoever follows the link is given the open file (which the VFS opens again by its path, or hands out
+        // itself if it has none): the descriptor's, as the kernel's own from then on (FdTable.get); none if its
+        // thread has closed it since it was listed.
+        fds.set(String(fd), () => new ProcLink(this, () => file.describe(), () => (proc.fds.has(fd) ? proc.fds.get(fd) : null), proc));
       }
       return fds;
     }), 0o500));

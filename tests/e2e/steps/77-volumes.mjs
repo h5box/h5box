@@ -77,8 +77,9 @@ export default async function ({ page, step, skip, assert, root }) {
         return { info, tree, mountMs, syncMs, status: await box.volumeStatus('/root'), names: await window.vol.store('vol-e2e-home').list() };
       }, TREE);
       assert.deepEqual([r.info.fstype, r.info.writable], ['volume', 'always']);
-      // A commit of what the mount copied may have come before the shell's (a quiet second after the mount).
-      assert.deepEqual([r.status.pending, r.status.error, r.status.gen >= 1, r.status.layers === r.status.gen], [false, null, true, true]);
+      // A commit of what the mount copied may have come before the shell's (a quiet second after the mount): the
+      // shell's then merges that small layer into its own (Volume.keep), one layer of generation 2.
+      assert.deepEqual([r.status.pending, r.status.error, r.status.gen >= 1, r.status.layers >= 1 && r.status.layers <= r.status.gen], [false, null, true, true]);
       assert.deepEqual([...new Set(r.names.map((n) => n.replace(/-.*/, '')))].sort(), ['layer', 'manifest']);
       await p.reload();
       await p.evaluate(setup);

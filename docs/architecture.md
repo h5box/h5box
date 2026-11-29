@@ -14,6 +14,7 @@
 
 - **内核**（`src/kernel/`）是单线程 TypeScript，跑在独立的 Worker 里，不依赖浏览器 API，所以同一份代码也能在 Node 里跑。
 - **同步系统调用**（`src/shared/channel.ts`）。每个线程有一块 `SharedArrayBuffer` 通道：进程写入请求后 `Atomics.wait` 阻塞，内核处理完再唤醒。阻塞式的 Linux 代码因此不用改。内核侧用 `Atomics.waitAsync` 等门铃（浏览器自己的实现不可靠时用辅助 Worker，见[浏览器差异](#浏览器差异)；判定的经过记在内核日志里，`dmesg` 可见），并在有活动时短暂自旋，一次往返约 1–3 µs。浏览器叫醒等门铃的内核要几十微秒，是一次调用的几十倍，所以在浏览器里内核做完最后一件事后再找 0.5 ms 活儿才去等（`Platform.idleSpinMs`），否则一个接一个发调用的进程每次都要叫醒它。
+- **线程自己读文件**（`src/kernel/lease.ts`、`src/runtime/wali/lease.ts`；做法、收回的时机与数字见 [compat.md](compat.md#只读文件的租约做了)）。线程只读打开 memfs 上的普通文件时，`openat` 的应答带一份租约：文件的属性、不超过 16 KiB 的文件的全部内容，和线程通道末尾的一个“租约字”（文件偏移加一）。此后这个描述符的 `read`、`pread`、`lseek`、`fstat`、`close` 在线程自己的 Worker 里答，不进内核；内核要经这个描述符做事、文件的内容或属性有变、有人开始用 inotify 看它或给它加锁时，把租约字原子地换成 0 收回，换出来的就是偏移。“有变必先收回”是结构保证的：stat 看得见的属性只能经 `Inode` 的 setter 改，`MemFile` 的长度与原地改字节只有 `len`、`reserve()` 两个入口，都先收回；只看不动的遍历（`FdTable.entries()`、`held()`）不收回。进程之间仍然不共享内存：字节是内核按这次打开交给这一个线程的副本。`boot({ fileLeases: false })` 关掉，`trace` 打开时也不发。
 - **ABI 适配**（`src/runtime/wali/`）在进程 Worker 里把 `wali.SYS_*` 翻译成内核调用。内核只处理普通数据（字符串、数字、对象），不知道任何内存布局，以后加别的 ABI（如 WASI）不用动内核。
 - **加载时改写**（`src/wasm/module.ts`）。每个程序的线性内存被改成“共享的导入内存”，由内核创建并持有，这是 `fork`（复制内存）、线程（多个实例共用内存）和 `mmap`（内核驱动增长）的基础；函数表和可变全局变量被导出，用于调用信号 handler、给 fork 出的子进程恢复栈指针。只改接口段，不碰代码。
 - **fork**。Wasm 不能复制调用栈。`fork()` 触发 Asyncify 把栈展开保存到线性内存，内核把父进程的内存复制给子进程（只复制写过的部分，`Mm.dirtyBytes`；先复制、后实例化，见[process-start.md](process-start.md)的“内存池的清零”），父子双方再各自“倒带”回到调用点。

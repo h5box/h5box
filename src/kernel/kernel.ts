@@ -36,6 +36,7 @@ import { recordLocks } from './fs/locks.ts';
 import { MemFile, MemFs, MemNode, type FsHost, type LazyContent } from './fs/memfs.ts';
 import { ProcFs } from './fs/procfs.ts';
 import { Vfs } from './fs/vfs.ts';
+import { reapClosed, revokeLeases } from './lease.ts';
 import { Loader, type ExecImage } from './loader.ts';
 import { MemoryPool, POOL_MAX_MEMORY_BYTES, type Pooled } from './mempool.ts';
 import { Mm } from './mm.ts';
@@ -124,6 +125,11 @@ export interface KernelOptions {
    * thread.
    */
   workerReuse?: boolean | WorkerReuse;
+  /**
+   * Whether a thread reads the regular files it opens read-only without the kernel (lease.ts), where it can.
+   * Default true; false: every read, seek, fstat and close is a call to the kernel, as it is under `trace`.
+   */
+  fileLeases?: boolean;
   // --- outbound networking (begin) ---
   /**
    * Reaches hosts outside the box (net/backend.ts): a gateway, or the Node
@@ -288,6 +294,8 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   /** Aborts once the kernel stops (stop()). */
   readonly stopped = this.stopping.signal;
   private trace: boolean;
+  /** Threads may read files without the kernel (KernelOptions.fileLeases; not while every call is traced). */
+  readonly fileLeases: boolean;
   /** Process workers, started ahead of need and reused. */
   readonly workers: WorkerPool;
   private readonly threadReserveBytes: number;
@@ -348,6 +356,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     this.platform = logToKernel(opts.platform, this.klog);
     this.hostname = opts.hostname ?? 'h5box';
     this.trace = opts.trace ?? false;
+    this.fileLeases = (opts.fileLeases ?? true) && !this.trace;
     this.workers = new WorkerPool({
       create: () => this.platform.createProcessWorker(),
       floor: opts.workerPool ?? 2,
@@ -741,6 +750,8 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   }
 
   private dispatch(task: Task): void {
+    // What the process's threads closed without the kernel is closed before the call sees a descriptor (lease.ts).
+    if (task.proc.leases.length !== 0) reapClosed(task.proc);
     task.inSyscall = true;
     task.calls++;
     let result: KValue | Promise<KValue>;
@@ -829,6 +840,8 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   private removeTask(task: Task): void {
     task.exited = true;
     this.acct.retire(task);
+    // The files it read without the kernel are the kernel's again: its channel goes with it (lease.ts).
+    revokeLeases(task);
     // The record locks the thread owns (the Node.js runtime's native library: fs/locks.ts).
     recordLocks.release(task);
     this.tasks.delete(task.tid);
@@ -1129,6 +1142,8 @@ export class Kernel implements FsHost, TtyHost, NetHost {
 
     // Point of no return.
     for (const other of [...proc.threads.values()]) if (other !== task) this.removeTask(other);
+    // The new image's runtime knows nothing of the files the old one read without the kernel (lease.ts).
+    revokeLeases(task);
     proc.fds.closeOnExec();
     for (let sig = 1; sig < A.NSIG; sig++) {
       const act = proc.sigactions[sig];

@@ -193,6 +193,10 @@ export const K = {
   host_time: 197,
   // splice(2) between a pipe and another descriptor (sys/sendfile.ts).
   splice: 198,
+  // Files a thread reads without the kernel (kernel/lease.ts; openat gives the lease): a file's bytes for the
+  // thread that holds its lease, and a call that only lets the kernel see what the thread closed.
+  lease_pread: 199,
+  lease_sync: 200,
   // --- nodejs (begin) ---
   // For processes that cannot fork or block their worker (JavaScript
   // programs, src/nodejs): start a child, and wait for events in a way the

@@ -247,6 +247,12 @@ export interface BootOptions {
    * (docs/process-start.md). False: every worker ends with its process.
    */
   workerReuse?: boolean | WorkerReuse;
+  /**
+   * Whether a program reads the regular files it opens read-only in its own worker, without a call to the kernel
+   * for each read, seek, fstat and close (default true; docs/compat.md). False: every call is the kernel's, as
+   * it is under `trace`. Programs see the same either way.
+   */
+  fileLeases?: boolean;
   // --- kernel gaps (begin) ---
   /**
    * Bytes of memory the box reports to programs (sysinfo, /proc/meminfo,
@@ -396,8 +402,8 @@ async function start(options: BootOptions, images: BootImage[]): Promise<H5Box |
   if (options.frame) {
     const frame = typeof options.frame === 'object' && 'url' in options.frame ? options.frame : { url: options.frame };
     const connect = (frame.connect ?? []).map((u) => new URL(String(u), location.href).href);
-    const { hostname, trace, jsExecutables, workerReuse, memory, limits, audit, webcodecs, fallback } = options;
-    ({ link, portals, screens } = await openFrame(frame, { hostname, trace, network, jsExecutables, workerReuse, memory, limits, audit, webcodecs, connect, fallback }));
+    const { hostname, trace, jsExecutables, workerReuse, fileLeases, memory, limits, audit, webcodecs, fallback } = options;
+    ({ link, portals, screens } = await openFrame(frame, { hostname, trace, network, jsExecutables, workerReuse, fileLeases, memory, limits, audit, webcodecs, connect, fallback }));
   } else {
     const script = new URL('kernel.worker.js', base);
     const worker = new Worker(script, { name: 'h5box-kernel' });
@@ -454,6 +460,7 @@ async function bootMessage(processUrl: URL, network: BootMessage['network'], opt
     network,
     jsExecutables: options.jsExecutables,
     workerReuse: options.workerReuse,
+    fileLeases: options.fileLeases,
     // --- kernel gaps (begin) ---
     memory: options.memory,
     // --- kernel gaps (end) ---

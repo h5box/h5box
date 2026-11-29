@@ -59,17 +59,40 @@ export const DEFAULT_CHANNEL_BYTES = 1 << 20;
 /** Largest single read/write payload that is guaranteed to fit. */
 export const MAX_IO_BYTES = DEFAULT_CHANNEL_BYTES - CH_HEADER_BYTES - 4096;
 
+/**
+ * The lease words: the last LEASE_SLOTS Int32 of the channel, one for each file the thread reads without the
+ * kernel (kernel/lease.ts, runtime/wali/lease.ts). LEASE_NONE: no lease; the file's offset plus one while the
+ * thread holds one (its only writer then: it moves the offset with a compare-and-swap from the value it left);
+ * LEASE_CLOSED once the thread closed the file, until the kernel has closed it too. The kernel takes a file back
+ * by swapping in LEASE_NONE: what it finds there is the offset, or that the file is closed. A channel starts as zeros.
+ */
+export const LEASE_SLOTS = 64;
+export const LEASE_NONE = 0;
+export const LEASE_CLOSED = -1;
+/** The largest offset a lease word holds. */
+export const LEASE_MAX_POS = 0x7ffffffe;
+/**
+ * A file of up to this many bytes comes with its lease, whole (K.openat): most files a program opens to read are
+ * read, and are smaller; the copy costs little where one is not. Of a larger file, which may as well be opened to
+ * be mapped, or read in a few large reads, nothing is sent before it is asked for.
+ */
+export const LEASE_INLINE_BYTES = 16 * 1024;
+
 const SPIN_ITERATIONS = 4000;
 
 export class Channel {
   readonly sab: SharedArrayBuffer;
   readonly hdr: Int32Array;
   readonly data: Uint8Array;
+  /** The lease words (LEASE_SLOTS). */
+  readonly leases: Int32Array;
 
   constructor(sab: SharedArrayBuffer = new SharedArrayBuffer(DEFAULT_CHANNEL_BYTES)) {
     this.sab = sab;
     this.hdr = new Int32Array(sab, 0, CH_HEADER_BYTES / 4);
-    this.data = new Uint8Array(sab, CH_HEADER_BYTES);
+    const tail = sab.byteLength - LEASE_SLOTS * 4;
+    this.data = new Uint8Array(sab, CH_HEADER_BYTES, tail - CH_HEADER_BYTES);
+    this.leases = new Int32Array(sab, tail, LEASE_SLOTS);
   }
 }
 
@@ -324,6 +347,18 @@ export class SyscallClient {
   readonly channel: Channel;
   /** CLOCK_REALTIME, read without the kernel. */
   readonly realtime: BoxRealtime;
+  /** The channel's lease words (Channel.leases). */
+  readonly leases: Int32Array;
+  /**
+   * Called before a call writes its request over the last answer, while someone still reads bytes of that answer
+   * where they lie in the channel (runtime/wali/lease.ts keeps a file's there for as long as it can).
+   */
+  beforeCall: (() => void) | null = null;
+  /**
+   * Called before the thread waits without the kernel (enterWait), while it has something to tell the kernel
+   * first: it may not call for as long as it likes from there (runtime/wali/lease.ts: the files it closed).
+   */
+  beforeWait: (() => void) | null = null;
   private readonly hdr: Int32Array;
   private readonly doorbell: Int32Array;
   private readonly enc: Encoder;
@@ -331,6 +366,7 @@ export class SyscallClient {
 
   constructor(channel: Channel, doorbell: SharedArrayBuffer) {
     this.channel = channel;
+    this.leases = channel.leases;
     this.hdr = channel.hdr;
     this.doorbell = new Int32Array(doorbell, 0, 1);
     this.realtime = new BoxRealtime(doorbell, hostNow);
@@ -360,6 +396,7 @@ export class SyscallClient {
    * the thread must not write to or run code in the process's memory.
    */
   enterWait(): void {
+    if (this.beforeWait !== null) this.beforeWait();
     this.transition(ST_IDLE, ST_WAITING);
   }
 
@@ -381,6 +418,7 @@ export class SyscallClient {
   }
 
   call(nr: number, ...args: KValue[]): KValue {
+    if (this.beforeCall !== null) this.beforeCall();
     const hdr = this.hdr;
     const enc = this.enc.reset();
     enc.value(args);

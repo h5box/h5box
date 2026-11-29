@@ -7,8 +7,8 @@
 - ABI：WALI。每个 Linux 系统调用是一个 Wasm import `wali.SYS_*`，结构体布局同 x86-64。
 - 入口：浏览器 `src/index.ts` 的 `boot()` → `src/api/h5box.ts` 的 `H5Box`；Node `src/node/index.ts`
   （`bootH5Box`、`createKernel`）、命令行 `bin/h5box.mjs`；内核 `kernel/kernel.ts`，进程 `runtime/process.ts`。
-- 系统调用链：`shared/kcalls.ts` 编号 → `kernel/sys/*.ts` 实现 → `runtime/wali/syscalls.ts`（套接字 `sockets.ts`）
-  按 WALI 布局适配。信号在系统调用边界和循环头取（`tools/prepare-wasm.mjs` 加检查，信号字在 `kernel/sigpoll.ts`）。
+- 系统调用链：`shared/kcalls.ts` 编号 → `kernel/sys/*.ts` → `runtime/wali/syscalls.ts`（套接字 `sockets.ts`）；
+  信号在调用边界和循环头取（`kernel/sigpoll.ts`）。只读打开的 memfs 文件由线程自己读（租约：`kernel/lease.ts`，`docs/compat.md`）。
 - 进程启动（`docs/process-start.md`）：进程或线程干净结束后 Worker 回池子（`kernel/workerpool.ts`），`workerReuse` 默认开；
   内存池空闲时只清写过的；Node 宿主：新 Worker 经 load 钩子取擦好的 JS，node 用宿主留的 V8 代码（`runtime/codecache.node.ts`）。
 - 进程间不共享内存：描述符 `net/scm.ts`、命名信号量 `sys/psem.ts`、文件锁 `fs/locks.ts`；`MAP_SHARED` 是副本，冲突得 `ENODEV`。
@@ -60,7 +60,7 @@ h5box/
 │   ├── agent/        给外部 agent 的工具（子项目，有 AGENTS.md）：会话、文件工具、适配、MCP、remote/（远程通道）
 │   ├── kernel/       内核：进程、信号、内存、管道、tty、设备、加载器、IPC、上限与计量、快照、审计
 │   │                 禁：import Node 模块；浏览器专有的 API 出 *.web.ts
-│   │   ├── *.ts      kernel、service、workerpool（Worker 复用池）、mempool 与 mm（内存池、写过的范围）、
+│   │   ├── *.ts      kernel、service、lease（租约）、workerpool（Worker 复用池）、mempool 与 mm（内存池、写过的范围）、
 │   │   │             audit、hostcmd（/dev/hostcmd）、snapshot、limits、acct、sigpoll、webcodecs、dsp、dl（装库）
 │   │   ├── fs/       VFS、memfs、procfs、镜像与层（image、imagefs）、外部存储（extfs、blobs、localdir）、locks
 │   │   ├── sys/      系统调用实现（fs / process / signal / net / misc / spawn / psem / dl）
@@ -181,7 +181,7 @@ flowchart TB
 - `docs/userland.md`：GNU 用户态与按需程序：清单与许可、构建、登记表、与 Debian 的不同、测试。
 - `docs/third-party-programs.md`：release 附带程序包（两个附件）的组件、许可与构建提交，出附件用 `tools/release/`；发版时更新。
 - `docs/process-start.md`：进程启动与 Worker 复用：做法、开关、内存池与预留、数字、各浏览器的复验清单。
-- `docs/compat.md`：agent 常用命令与真实 Linux 的比对基线、系统调用与进程启动的画像、搬系统调用的判断。
+- `docs/compat.md`：agent 常用命令与真实 Linux 的比对基线、系统调用与进程启动的画像、搬系统调用的判断、只读文件的租约。
 - `docs/dynamic-loading.md`：dlopen 与 Python 原生扩展的方案、证据与分步计划（第 1–7 步已做：wheel、C++ 异常、Rust 扩展、255 个库）。
 - `docs/jspi-threads.md`：把所有线程放进内核线程（每线程一条 JSPI 栈）的调研与原型：做得成、不能取代现有模型；11-29 定不立项。
 - `docs/portal-chooser.md`：盒里的会话总线与 FileChooser portal 的调研与原型（客户要什么、协议子集、放在显示模块、分步）。
@@ -196,7 +196,8 @@ flowchart TB
   错误类在各包里各有一份：判断用 `isH5BoxError`、`isToolError`，不用 instanceof。
 - 内核的宿主差异经 `platform.ts` 注入；包装或转发对象时用展开保留未知成员；嵌入方的 Blob 一律经 `shared/handoff.ts` 进内核。
 - 新增系统调用四处同步：`kcalls.ts` 编号、`kernel/sys/*` 实现、`wali/syscalls.ts` 适配、测试；并行开发时号段先分好再用（已用 124–126、
-  140–142、150–178、180–184、190–197、215、230–231、240–241，余 198–199）；通道头第 15 字 `CH_CANCEL`。
+  140–142、150–178、180–184、190–200、215、230–231、240–241）；通道头第 15 字 `CH_CANCEL`，末尾 64 个字是租约字。
+- 租约（`kernel/lease.ts`）：描述符只经 `FdTable` 取（只看用 `held`、`entries`）；`MemFile` 的字节只在 `reserve()` 给的缓冲区改。
 - 进程之间不共享内存：跨进程的状态放进内核，做不到的明确失败（`ENODEV`）；三个 SQLite 共用 `tools/toolchain/sqlite-noshm.c`。
 - 程序与共享库都过 `tools/prepare-wasm.mjs`（Asyncify、循环头与 wait 后的信号检查；可重跑，没过的库不装）；Binaryen 不开
   `Features.All`。无 libc 用线程要定义 `WALI_THREADS`；信号按 WALI（SIG_DFL 0，SIG_IGN -2，处理函数 1 且表里没有 1 号项当忽略）。
@@ -204,7 +205,6 @@ flowchart TB
 - frame 模式：Worker 一律从 blob: 启动（才继承 CSP）；嵌入方不信任 frame 发来的内容，凭据都留在嵌入方；box 自己停止只走
   `WorkerLink.stop` 与 `onFailure`；探活两处都不回才判定。Portal 的 CSP 写在 SW 的注册地址里（一个源一条），SW 替 box 发的
   响应只从 `boxResponse()` 出；截图的重画代码只在按需载入的 `portal.capture.js`，文档只认 SW 转来的请求，图当不可信内容核对。
-- 精简 box：just-bash 版本钉死（构建时补丁对不上即失败）；它的原生可选依赖经 overrides 指空包。
 - 网络协议类功能的测试要有不是自家实现的对端（原生 Node/OpenSSL；HTTP/2 的在 `h2-cases.ts`），合并前在工作站对真实站点
   复验（`demo-smoke.mjs`）。行为与 Linux 对不上时先在真实 Linux 上跑出结论（`tests/programs/native/`），再改内核并逐条断言。
 - 异步等待不直接用 `Atomics.waitAsync`（WebKit 的不可靠）：内核用 `waitAsync(platform, …)`，JS 可执行文件用
@@ -230,7 +230,7 @@ flowchart TB
   `stale`、`doubted`、`RECHECK_MS`。句柄是谁的只用 `browserHandle()` 判；页面代做的目录登记在 `served`。文件的样子只经
   `ExtFs.saw()` 记；目录报“新增”即作废读过的子树，自建的靠 `made` 消一次。重叠的挂载成组（`shared/dir-overlap.ts`）：号只由
   `DirGroup` 给，改动入口把动过的路径交给 `change()` 才告知别的挂载。写要授予：能不能改只问 `ungranted()`，收回走 `Limits.revoke`。
-- 快照：易失文件只经 `snapshot.ts` 的 `isVolatile` 判断。宿主命令：改 `/dev/hostcmd` 的记录要同时改 `toolbox.c`。
+- 易失文件只经 `isVolatile` 判断；改 `/dev/hostcmd` 的记录同时改 `toolbox.c`；just-bash 版本钉死，原生可选依赖经 overrides 指空包。
 - 镜像只写版本 3（块表 `[长度, SHA-256]`，CRC 只为读旧版），改格式时 `tools/mkimage.mjs` 与 `encodeImage` 同改；嵌入方给的摘要
   是唯一的信任根、不存 box 的源上；启动时读这个源上存储的东西列在 architecture.md 的表里。
 - 资源上限的检查只放在增长入口（`Mm.limit`、`limits.startTask`、`MemFs.charge`/`chargeNode`），计量只读通道状态字、不进系统调用路径。
@@ -248,13 +248,13 @@ flowchart TB
   会话并行；19:25 起后续任务由主会话主动推进、不必逐波确认，合入 main 或遇到要拍板的取舍时汇报；11-20 05:00 最多三批并行。
 - 11-21 用户决定：00:17 Python 的原生包预装进镜像、由嵌入方按清单挑（不发索引、不改 pip 配置）；08:43 lxml 写 GBK 不做，
   pip 能装的纯 Python 包不进程序包；19:25 下一个带程序包的版本起源码附件不放宽松许可组件的源码；11-24 19:08 范围：只略去只进宽松许可程序的那一类。
-- 11-29 用户决定：只读文件的租约，共享缓存那版放弃（08:10）；不共享内存的新版评审与门槛已过，原作者按清单改完再合、默认开。
+- 11-29 用户决定：只读文件的租约，共享缓存那版放弃（08:10）；不共享内存的新版两轮评审与门槛都过，已合入、默认开（`fileLeases: false` 关）。
 - 11-27 用户决定：20:55 先做兼容与稳定，盒内 C 编译器探索后先不做；只给 Gemini 派活，工作站的活用子代理或另开会话。
 - 11-27 19:15 用户决定：盒里页面（端口预览、网页窗口）与控制面分源往后放：要单独的源，部署要求太高；21:47 frame 默认放行下载（不做开关）。
 - 11-28 用户决定：01:35 作者栏不留工具名，合入前本地统一身份、不动远端；08:23 v0.6.0 说明不改、安全修复先不发版，下版写清复制问题；11-29 内核安全审查改动大的以后做。
 - 11-24 用户决定（桌面）：04:17 轻量桌面，先只做电脑浏览器；09:58 给网址的程序暂不做；18:28 盒里页面的权限等于盒里的程序，
   信任边界是盒子；18:48 frame 模式下网页窗口默认开、同源。11-25 00:36 网页窗口现有的输入行为（`web.links` 的名字）都接受。
-  11-28 用户决定：文件管理由桌面外壳自己做（桌面与文件资源管理器一体），应用包这一层与包版文件管理器删掉（取代 11-24 的打包几条）。
+  11-28 用户决定：文件管理由桌面外壳自己做（与桌面一体），应用包一层与包版文件管理器删掉；11-29 任务栏与启动器不放它的入口，从“此电脑”进。
   11-29 用户决定：演示站首页直接是桌面（开发者视图 `/dev.html`），替换线上旧演示；程序的打开／保存选择框归外壳，程序经
   portal 的 FileChooser 来要（11-24“用程序自带的”作废）；第二批依次：选择框、图标自由摆放、窗口贴边与键盘切换、设置、通知区、文件拖进程序窗口。
 - 11-17 用户决定：22:02 “网关解密注入”暂不做，优先考虑不部署网关的场景；22:38 上游的问题统一不上报（文档里只记“已知的上游问题与绕法”）；
