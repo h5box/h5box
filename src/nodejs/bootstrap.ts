@@ -12,6 +12,7 @@ import { createVersions, installIntrospection, sourceLineAt, untrackUserPromises
 import { createBindings } from './bindings/index.ts';
 import { loadingWasmAddon } from './bindings/addons.ts';
 import { imageStandins, runtimeDataDir } from './bindings/modules.ts';
+import { WakeTable } from './bindings/messaging.ts';
 import { markLoopStart, recordExit, type ThreadStart } from './bindings/worker.ts';
 import { parseCommandLine, UsageError, type CommandLine, type EnvLoader } from './cli.ts';
 import type { Host } from './host.ts';
@@ -19,10 +20,12 @@ import { libIds, libSource, libTailCalls, loadLib, setLibFiles } from './lib.ts'
 import { compileModulesWith } from './lazy.ts';
 import { Loop } from './loop.ts';
 import { EXIT, NODE_VERSION_STRING, type AnyObject, type Runtime } from './runtime.ts';
+import { SharedEnv } from './shared-env.ts';
 import { adoptError, builtinWrapper, framesHaveFiles, installStackTraces, programColumnsInV8, startProgram } from './stack.ts';
 import { Sys } from './sys.ts';
 
 const NativeProxy = Proxy;
+const wmHas = WeakMap.prototype.has;
 
 const PER_ISOLATE_SYMBOLS = [
   'fs_use_promises_symbol', 'async_id_symbol', 'handle_onclose', 'no_message_symbol',
@@ -122,7 +125,7 @@ function workerCommandLine(thread: ThreadStart): CommandLine {
   cli.options['--eval'] = '';
   cli.options['--print'] = false;
   cli.options['[has_eval_string]'] = false;
-  return { ...cli, argv: [thread.argv0], execArgv: thread.execArgv, main: 'internal/main/worker_thread' };
+  return { ...cli, argv: [thread.argv0], execArgv: cli.execArgv, main: 'internal/main/worker_thread' };
 }
 
 /** Reads a text file synchronously through the kernel (--env-file, LIB_FILES); returns null when it cannot. */
@@ -194,11 +197,49 @@ function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void 
   }
 
   // The process object before the bootstrap (node_process_object.cc).
-  function process(): void {}
-  const processObject: AnyObject = Object.create(process.prototype);
+  // Kept on a property literal so esbuild does not minify the inferred constructor name (#<process>).
+  const processHolder = { process: function () {} };
+  const processObject: AnyObject = Object.create(processHolder.process.prototype);
   let requireBuiltin: ((id: string) => any) | null = null;
   let internalBinding: ((name: string) => AnyObject) | null = null;
 
+  const unmanagedFds = thread?.trackUnmanagedFds ? new Set<number>() : null;
+  const transferModes = new WeakMap<object, number>();
+  const untransferables = new WeakSet<object>();
+  let domExceptions: WeakMap<object, unknown> | null = null;
+  const privateSymbols = symbolTable(PRIVATE_SYMBOLS);
+  const transferModeSym = privateSymbols.transfer_mode_private_symbol;
+  const entryPointSym = privateSymbols.entry_point_promise_private_symbol;
+  const entryModuleSym = privateSymbols.entry_point_module_private_symbol;
+  const hasOwn = (o: object, k: PropertyKey): boolean => Object.prototype.hasOwnProperty.call(o, k);
+  let entryPointPromise: Promise<unknown> | undefined;
+  let entryPointSettled = false;
+  const trackEntryPointPromise = (p: unknown): void => {
+    entryPointPromise = p as Promise<unknown> | undefined;
+    entryPointSettled = false;
+    if (p && typeof (p as Promise<unknown>).then === 'function') {
+      (p as Promise<unknown>).then(
+        () => {
+          if (entryPointPromise === p) entryPointSettled = true;
+        },
+        () => {
+          if (entryPointPromise === p) entryPointSettled = true;
+        },
+      );
+    }
+  };
+  const takeGlobalEntryPromise = (): void => {
+    if (hasOwn(globalThis, entryPointSym)) {
+      const p = (globalThis as AnyObject)[entryPointSym];
+      delete (globalThis as AnyObject)[entryPointSym];
+      trackEntryPointPromise(p);
+    }
+    if (hasOwn(globalThis, entryModuleSym)) {
+      delete (globalThis as AnyObject)[entryModuleSym];
+    }
+  };
+
+  let promoteEnv: ((wakeSab: SharedArrayBuffer) => SharedArrayBuffer) | null = null;
   const rt: Runtime = {
     ctx,
     host,
@@ -211,10 +252,31 @@ function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void 
     },
     binding: (name) => getInternalBinding(name),
     symbols: symbolTable(PER_ISOLATE_SYMBOLS),
-    privateSymbols: symbolTable(PRIVATE_SYMBOLS),
+    privateSymbols,
     options: cli.options,
     execPath: exe,
     thread,
+    unmanagedFds,
+    shareEnv: (wakeSab) => {
+      if (!promoteEnv) throw new Error('process.env is not initialized');
+      return promoteEnv(wakeSab);
+    },
+    getTransferMode(obj) {
+      const m = transferModes.get(obj);
+      if (m !== undefined) return m;
+      if (domExceptions !== null && wmHas.call(domExceptions, obj)) return 2;
+      const v = (obj as AnyObject)[transferModeSym];
+      return v !== undefined && hasOwn(obj, transferModeSym) ? (v as number) : undefined;
+    },
+    setTransferMode(obj, mode) {
+      transferModes.set(obj, mode);
+    },
+    isUntransferable(obj) {
+      return untransferables.has(obj);
+    },
+    markUntransferable(obj) {
+      untransferables.add(obj);
+    },
     exit(code) {
       if (!thread) {
         sys.call(K.exit_group, code | 0);
@@ -222,6 +284,10 @@ function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void 
       }
       recordExit(rt, code | 0);
       loop.messages?.shutdown();
+      if (unmanagedFds) {
+        unmanagedFds.forEach((fd) => sys.call(K.close, fd));
+        unmanagedFds.clear();
+      }
       loop.close();
       sys.call(K.exit, code | 0);
     },
@@ -246,10 +312,79 @@ function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void 
     },
   };
 
+  const wrapBuiltin = (id: string, fn: Compiled): Compiled => {
+    if (id === 'wasi') return quietForWasmBindings(fn, !!thread, () => processObject.argv);
+    if (id === 'internal/buffer') {
+      return function (this: unknown, ...args: unknown[]) {
+        const res = fn.apply(this, args);
+        const exp = (args[2] as AnyObject).exports as AnyObject;
+        const markAsUntransferable = (obj: unknown): void => {
+          if ((typeof obj !== 'object' && typeof obj !== 'function') || obj === null) return;
+          rt.markUntransferable(obj);
+        };
+        const isMarkedAsUntransferable = (obj: unknown): boolean =>
+          ((typeof obj === 'object' && obj !== null) || typeof obj === 'function') && rt.isUntransferable(obj);
+        Object.defineProperty(markAsUntransferable, 'name', { value: 'markAsUntransferable', configurable: true });
+        Object.defineProperty(isMarkedAsUntransferable, 'name', { value: 'isMarkedAsUntransferable', configurable: true });
+        exp.markAsUntransferable = markAsUntransferable;
+        exp.isMarkedAsUntransferable = isMarkedAsUntransferable;
+        return res;
+      };
+    }
+    if (id === 'internal/worker/js_transferable') {
+      return function (this: unknown, ...args: unknown[]) {
+        const res = fn.apply(this, args);
+        const exp = (args[2] as AnyObject).exports as AnyObject;
+        const markTransferMode = (obj: unknown, cloneable = false, transferable = false): void => {
+          if ((typeof obj !== 'object' && typeof obj !== 'function') || obj === null) return;
+          let mode = 0;
+          if (cloneable) mode |= 2;
+          if (transferable) mode |= 1;
+          rt.setTransferMode(obj, mode);
+        };
+        Object.defineProperty(markTransferMode, 'name', { value: 'markTransferMode', configurable: true });
+        exp.markTransferMode = markTransferMode;
+        return res;
+      };
+    }
+    if (id === 'internal/worker/io') {
+      return function (this: unknown, ...args: unknown[]) {
+        const res = fn.apply(this, args);
+        const exp = (args[2] as AnyObject).exports as AnyObject;
+        const markAsUncloneable = (obj: unknown): void => {
+          if ((typeof obj !== 'object' && typeof obj !== 'function') || obj === null) return;
+          rt.setTransferMode(obj, (rt.getTransferMode(obj) ?? 0) & ~2);
+        };
+        Object.defineProperty(markAsUncloneable, 'name', { value: 'markAsUncloneable', configurable: true });
+        exp.markAsUncloneable = markAsUncloneable;
+        return res;
+      };
+    }
+    if (id === 'internal/modules/run_main') {
+      return function (this: unknown, ...args: unknown[]) {
+        const res = fn.apply(this, args);
+        const exp = (args[2] as AnyObject).exports as AnyObject;
+        const origRun = exp.runEntryPointWithESMLoader as (...a: unknown[]) => unknown;
+        const origExec = exp.executeUserEntryPoint as (...a: unknown[]) => unknown;
+        exp.runEntryPointWithESMLoader = function runEntryPointWithESMLoader(this: unknown, ...a: unknown[]) {
+          const p = origRun.apply(this, a);
+          takeGlobalEntryPromise();
+          return p;
+        };
+        exp.executeUserEntryPoint = function executeUserEntryPoint(this: unknown, ...a: unknown[]) {
+          const r = origExec.apply(this, a);
+          takeGlobalEntryPromise();
+          return r;
+        };
+        return res;
+      };
+    }
+    return fn;
+  };
+
   const bindings = createBindings(rt, {
     builtinIds: libIds(),
-    compileFunction: (id: string) =>
-      id === 'wasi' ? quietForWasmBindings(compileBuiltin(ctx.compile, id), !!thread, () => processObject.argv) : compileBuiltin(ctx.compile, id),
+    compileFunction: (id: string) => wrapBuiltin(id, compileBuiltin(ctx.compile, id)),
     setInternalLoaders: (ib: (name: string) => AnyObject, require: (id: string) => any) => {
       internalBinding = ib;
       requireBuiltin = require;
@@ -274,6 +409,13 @@ function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void 
   loop.hooks = hooks;
 
   const extraEnv = Object.entries(cli.extraEnv).map(([k, v]) => `${k}=${v}`);
+  const envState = createEnv(
+    thread ? thread.env : [...imageStandins(sys, exe).env, ...extraEnv, ...ctx.env],
+    rt,
+    thread?.sharedEnv,
+    thread?.wake,
+  );
+  promoteEnv = envState.share;
   Object.assign(processObject, {
     version: `v${NODE_VERSION_STRING}`,
     versions: createVersions(),
@@ -281,7 +423,7 @@ function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void 
     platform: 'linux',
     release: { name: 'node', lts: 'Lithium' },
     // Image defaults first, then --env-file, then the process's own env (which always wins).
-    env: createEnv(thread ? thread.env : [...imageStandins(sys, exe).env, ...extraEnv, ...ctx.env]),
+    env: envState.proxy,
   });
   processObject[rt.privateSymbols.exit_info_private_symbol] = new Int32Array(3);
 
@@ -323,8 +465,11 @@ function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void 
   // Per-context scripts, then the realm and the bootstrap (node_realm.cc, node.cc).
   const primordials: AnyObject = Object.create(null);
   const exportsObject: AnyObject = { primordials };
+  const registerDomExceptions = (map: WeakMap<object, unknown>): void => {
+    domExceptions = map;
+  };
   for (const id of ['internal/per_context/primordials', 'internal/per_context/domexception', 'internal/per_context/messageport']) {
-    compileBuiltin(ctx.compile, id)(exportsObject, primordials, rt.privateSymbols, rt.symbols);
+    compileBuiltin(ctx.compile, id)(exportsObject, primordials, rt.privateSymbols, rt.symbols, registerDomExceptions);
   }
   nativeThenUntilCarrying();
   untrackUserPromises();
@@ -405,7 +550,14 @@ function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void 
   ctx.started();
   markLoopStart(rt);
   void loop.run().then(
-    () => exit(rt, EXIT.kNoFailure),
+    () => {
+      if (entryPointPromise && !entryPointSettled) {
+        rt.reportUnsettledTopLevelAwait?.();
+        exit(rt, EXIT.kUnsettledTopLevelAwait);
+      } else {
+        exit(rt, EXIT.kNoFailure);
+      }
+    },
     (err) => {
       rt.fatal(err);
       exit(rt, EXIT.kGenericUserError);
@@ -414,30 +566,114 @@ function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void 
 }
 
 /** process.env: a string-valued view of the environment that children inherit (node_env_var.cc). */
-function createEnv(env: string[]): AnyObject {
-  const store: Record<string, string> = Object.create(null);
-  for (const e of env) {
-    const i = e.indexOf('=');
-    if (i > 0) store[e.slice(0, i)] = e.slice(i + 1);
+function createEnv(
+  env: string[],
+  rt: Runtime,
+  sharedSab?: SharedArrayBuffer,
+  wakeSab?: SharedArrayBuffer,
+): { proxy: AnyObject; share: (wakeSab: SharedArrayBuffer) => SharedArrayBuffer } {
+  const store: Record<string, string> = {};
+  // Only '__proto__' would reach Object.prototype's accessor: any other key becomes an own data property either way.
+  const setOwn = (target: Record<string, string>, key: string, value: string): void => {
+    if (key !== '__proto__') target[key] = value;
+    else Object.defineProperty(target, key, { value, writable: true, enumerable: true, configurable: true });
+  };
+  const makeAlive = (sab: SharedArrayBuffer): ((tid: number) => boolean) => {
+    const words = new Int32Array(sab);
+    return (tid: number) => WakeTable.hasTidIn(words, tid) && rt.sys.n(K.tkill, tid, 0) === 0;
+  };
+  let shared: SharedEnv | null = sharedSab && wakeSab ? new SharedEnv(sharedSab, makeAlive(wakeSab), rt.ctx.tid) : null;
+  if (shared) {
+    shared.sync(store);
+  } else {
+    for (let j = 0; j < env.length; j++) {
+      const e = env[j];
+      const i = e.indexOf('=');
+      if (i > 0) setOwn(store, e.slice(0, i), e.slice(i + 1));
+    }
   }
-  return new NativeProxy(store, {
-    set(target, key, value) {
-      if (typeof key === 'symbol') throw new TypeError('Cannot convert a Symbol value to a string');
-      target[key] = String(value);
-      return true;
-    },
-    defineProperty(target, key, desc) {
-      if (typeof key === 'symbol') throw new TypeError('Cannot convert a Symbol value to a string');
-      const invalid = (message: string): Error =>
-        Object.assign(new TypeError(message), { code: 'ERR_INVALID_OBJECT_DEFINE_PROPERTY' });
-      if (desc.get || desc.set) throw invalid("'process.env' does not accept an accessor(getter/setter) descriptor");
+  let warnedNonPrimitive = false;
+  const assign = (target: Record<string, string>, key: string | symbol, value: unknown): boolean => {
+    if (
+      typeof value !== 'string' &&
+      typeof value !== 'number' &&
+      typeof value !== 'boolean' &&
+      rt.options['--pending-deprecation'] &&
+      !warnedNonPrimitive &&
+      typeof rt.process.emitWarning === 'function'
+    ) {
+      warnedNonPrimitive = true;
+      rt.process.emitWarning(
+        'Assigning any value other than a string, number, or boolean to a process.env property is deprecated. ' +
+          'Please make sure to convert the value to a string before setting process.env with it.',
+        'DeprecationWarning',
+        'DEP0104',
+      );
+    }
+    if (typeof key === 'symbol' || typeof value === 'symbol') {
+      throw new TypeError('Cannot convert a Symbol value to a string');
+    }
+    const str = `${value}`;
+    if (key.length > 0) {
+      if (shared) shared.mutate(target, (s) => setOwn(s, key, str));
+      else setOwn(target, key, str);
+    }
+    return true;
+  };
+  const setTrap = (target: Record<string, string>, key: string | symbol, value: unknown): boolean => assign(target, key, value);
+  const definePropertyTrap = (target: Record<string, string>, key: string | symbol, desc: PropertyDescriptor): boolean => {
+    const invalid = (message: string): Error =>
+      Object.assign(new TypeError(message), { code: 'ERR_INVALID_OBJECT_DEFINE_PROPERTY' });
+    if ('value' in desc) {
       if (!desc.configurable || !desc.writable || !desc.enumerable) {
         throw invalid("'process.env' only accepts a configurable, writable, and enumerable data descriptor");
       }
-      target[key] = String(desc.value);
+      return assign(target, key, desc.value);
+    }
+    if (desc.get || desc.set) throw invalid("'process.env' does not accept an accessor(getter/setter) descriptor");
+    throw invalid("'process.env' only accepts a configurable, writable, and enumerable data descriptor");
+  };
+  const handler: ProxyHandler<Record<string, string>> = {
+    set: setTrap,
+    defineProperty: definePropertyTrap,
+  };
+  const attachSharedTraps = (s: SharedEnv): void => {
+    handler.get = (target, key, receiver) => {
+      s.sync(target);
+      return Reflect.get(target, key, receiver);
+    };
+    handler.has = (target, key) => {
+      s.sync(target);
+      return Reflect.has(target, key);
+    };
+    handler.ownKeys = (target) => {
+      s.sync(target);
+      return Reflect.ownKeys(target);
+    };
+    handler.getOwnPropertyDescriptor = (target, key) => {
+      s.sync(target);
+      return Reflect.getOwnPropertyDescriptor(target, key);
+    };
+    handler.deleteProperty = (target, key) => {
+      if (typeof key === 'string') s.mutate(target, (st) => { delete st[key]; });
       return true;
+    };
+  };
+  if (shared) attachSharedTraps(shared);
+  // Unshared process.env omits read traps so hot reads (process.env.NODE_ENV) stay fast;
+  // once SHARE_ENV is used, the same Proxy's handler gains syncing traps in place so
+  // previously captured references (const { env } = process) keep identity and stay in sync.
+  const proxy = new NativeProxy(store, handler);
+  return {
+    proxy,
+    share: (wsab: SharedArrayBuffer) => {
+      if (!shared) {
+        shared = SharedEnv.create(store, makeAlive(wsab), rt.ctx.tid);
+        attachSharedTraps(shared);
+      }
+      return shared.sab;
     },
-  });
+  };
 }
 
 /** The loop has nothing left to do: emit 'exit' and leave (node.cc's EmitProcessExitInternal). */
@@ -468,6 +704,7 @@ function fatalException(rt: Runtime, error: unknown, fromPromise: boolean): void
   // Its handlers ('uncaughtException' listeners) read the stack as V8 would format it.
   adoptError(error);
   const shouldAbort = (): boolean =>
+    !rt.thread &&
     Boolean(rt.options['--abort-on-uncaught-exception']) &&
     (rt.binding('util').shouldAbortOnUncaughtToggle as Uint32Array)[0] === 1;
   if (shouldAbort()) {
@@ -498,7 +735,7 @@ function fatalException(rt: Runtime, error: unknown, fromPromise: boolean): void
     abortProcess(rt);
     return;
   }
-  const code = p.exitCode && p.exitCode !== EXIT.kNoFailure ? p.exitCode : EXIT.kGenericUserError;
+  const code = p.exitCode !== undefined ? p.exitCode : EXIT.kGenericUserError;
   rt.exit(code);
 }
 

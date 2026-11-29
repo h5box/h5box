@@ -457,8 +457,8 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     this.chmodPath('/tmp', 0o1777);
     this.chmodPath('/var/tmp', 0o1777);
     this.chmodPath('/root', 0o700);
-    this.writeFile('/etc/passwd', 'root:x:0:0:root:/root:/bin/sh\nuser:x:1000:1000:user:/home/user:/bin/sh\n');
-    this.writeFile('/etc/group', 'root:x:0:\nuser:x:1000:\n');
+    this.writeFile('/etc/passwd', 'root:x:0:0:root:/root:/bin/sh\nuser:x:1000:1000:user:/home/user:/bin/sh\nnobody:x:65534:65534:nobody:/nonexistent:/bin/false\n');
+    this.writeFile('/etc/group', 'root:x:0:\nuser:x:1000:\nnogroup:x:65534:\n');
     this.writeFile('/etc/hostname', this.hostname + '\n');
     this.writeFile('/etc/hosts', `127.0.0.1\tlocalhost ${this.hostname}\n::1\tlocalhost\n`);
     this.writeFile(

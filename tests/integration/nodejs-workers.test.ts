@@ -471,4 +471,551 @@ describe('Node.js runtime: worker_threads', { skip }, () => {
       few.stop();
     }
   });
+
+  it('implements MessagePort init hook, prototype shape, close/receive ordering, private transfer flags, and moveMessagePortToContext', async () => {
+    const code = `
+      const assert = require('node:assert');
+      const async_hooks = require('node:async_hooks');
+      const fs = require('node:fs');
+      const util = require('node:util');
+      const vm = require('node:vm');
+      const { once } = require('node:events');
+      const {
+        MessageChannel,
+        MessagePort,
+        Worker,
+        markAsUncloneable,
+        markAsUntransferable,
+        isMarkedAsUntransferable,
+        moveMessagePortToContext,
+      } = require('node:worker_threads');
+
+      // 1. MessagePort.prototype own property names match Node (no getAsyncId/getProviderType).
+      assert.deepStrictEqual(Object.getOwnPropertyNames(MessagePort.prototype).sort(), [
+        'close', 'constructor', 'hasRef', 'onmessage', 'onmessageerror', 'postMessage', 'ref', 'start', 'unref',
+      ]);
+
+      // 2. Inspecting MessagePort during async_hooks init sees active: true, refed: false without extra symbols.
+      const inspected = [];
+      const hook = async_hooks.createHook({
+        init(_id, type, _trigger, resource) {
+          if (type === 'MESSAGEPORT') inspected.push(util.inspect(resource));
+        },
+      }).enable();
+      const chInit = new MessageChannel();
+      hook.disable();
+      assert.deepStrictEqual(inspected, [
+        'MessagePort { active: true, refed: false }',
+        'MessagePort { active: true, refed: false }',
+      ]);
+      chInit.port1.close();
+      chInit.port2.close();
+
+      // 3. markAsUncloneable / markAsUntransferable / DOMException: no Object.prototype, DOMException, or globalThis private symbols.
+      assert.deepStrictEqual(Object.getOwnPropertySymbols(Object.prototype), []);
+      assert.strictEqual(
+        Object.getOwnPropertySymbols(globalThis).some((s) => /entry_point_(promise|module)/.test(String(s))),
+        false,
+      );
+      const de = new DOMException('x', 'AbortError');
+      assert.deepStrictEqual(Object.getOwnPropertySymbols(de), []);
+      assert.deepStrictEqual(Object.getOwnPropertySymbols({ ...de }), []);
+      assert.deepStrictEqual(Object.getOwnPropertySymbols(AbortSignal.abort().reason), []);
+      assert.strictEqual(util.types.isProxy(DOMException), false);
+      assert.strictEqual(String(DOMException).startsWith('class DOMException'), true, String(DOMException).slice(0, 60));
+      assert.doesNotMatch(de.stack, /Object\\.construct/);
+      {
+        const prevLimit = Error.stackTraceLimit;
+        Error.stackTraceLimit = 2;
+        try {
+          const limited = (function callerForDomExStack() { return new DOMException('lim'); })();
+          assert.match(limited.stack, /callerForDomExStack/, limited.stack);
+          assert.doesNotMatch(limited.stack, /Object\\.construct|h5box:node/);
+        } finally {
+          Error.stackTraceLimit = prevLimit;
+        }
+      }
+      class SubDomEx extends DOMException {}
+      const subDe = (function callerForSubDomEx() { return new SubDomEx('sub'); })();
+      assert.ok(subDe instanceof SubDomEx && subDe instanceof DOMException);
+      assert.deepStrictEqual(Object.getOwnPropertySymbols(subDe), []);
+      assert.doesNotMatch(subDe.stack.split('\\n').slice(0, 4).join('\\n'), /Object\\.construct|h5box:node/);
+      const clonedDe = structuredClone(de);
+      assert.ok(clonedDe instanceof DOMException);
+      assert.strictEqual(clonedDe.message, 'x');
+      assert.strictEqual(clonedDe.name, 'AbortError');
+      assert.deepStrictEqual(Object.getOwnPropertySymbols(clonedDe), []);
+      const uncloneDe = new DOMException('no-clone');
+      markAsUncloneable(uncloneDe);
+      assert.throws(() => structuredClone(uncloneDe), { name: 'DataCloneError', code: 25 });
+      if (typeof globalThis.QuotaExceededError === 'function') {
+        assert.strictEqual(
+          String(QuotaExceededError).startsWith('class QuotaExceededError'),
+          true,
+          String(QuotaExceededError).slice(0, 60),
+        );
+        const qe = (function callerForQuotaErr() { return new QuotaExceededError('q', { quota: 1, requested: 2 }); })();
+        assert.match(qe.stack.split('\\n').slice(0, 4).join('\\n'), /callerForQuotaErr/, qe.stack);
+        assert.doesNotMatch(qe.stack.split('\\n').slice(0, 4).join('\\n'), /Object\\.construct|h5box:node/);
+        assert.deepStrictEqual(Object.getOwnPropertySymbols(qe), []);
+        const clonedQe = structuredClone(qe);
+        assert.strictEqual(clonedQe.quota, 1);
+        assert.strictEqual(clonedQe.requested, 2);
+        assert.deepStrictEqual(Object.getOwnPropertySymbols(clonedQe), []);
+      }
+      class ProtoCheck {}
+      markAsUntransferable(ProtoCheck.prototype);
+      assert.strictEqual(isMarkedAsUntransferable(ProtoCheck.prototype), true);
+      assert.strictEqual(isMarkedAsUntransferable(new ProtoCheck()), false);
+      assert.strictEqual(Object.getOwnPropertySymbols(ProtoCheck.prototype).length, 0);
+
+      const ab = new ArrayBuffer(8);
+      markAsUncloneable(ab);
+      assert.deepStrictEqual(structuredClone(ab), ab);
+      assert.strictEqual(Object.getOwnPropertySymbols(ab).length, 0);
+
+      const uncloneBlob = new Blob(['hi']);
+      markAsUncloneable(uncloneBlob);
+      assert.throws(() => structuredClone(uncloneBlob), { name: 'DataCloneError', code: 25 });
+
+      // 4. Closing a port while receiving still delivers already-queued messages.
+      (async () => {
+        const { port1, port2 } = new MessageChannel();
+        const got = [];
+        const closed = new Promise((resolve) => port1.once('close', resolve));
+        port1.on('message', (m) => { got.push(m); port1.close(); });
+        port2.postMessage('one');
+        port2.postMessage('two');
+        await closed;
+        assert.deepStrictEqual(got, ['one', 'two']);
+
+        // 5. Waiting sequentially with once() after peer close still receives all queued messages.
+        const w = new Worker(\`
+          require('worker_threads').parentPort.on('message', ({ port }) => {
+            port.postMessage('first');
+            port.postMessage('second');
+            port.close();
+          });
+        \`, { eval: true });
+        for (let i = 0; i < 20; i++) {
+          const c = new MessageChannel();
+          w.postMessage({ port: c.port2 }, [c.port2]);
+          assert.deepStrictEqual(await once(c.port1, 'message'), ['first']);
+          assert.deepStrictEqual(await once(c.port1, 'message'), ['second']);
+        }
+        await w.terminate();
+
+        // 6. moveMessagePortToContext rejects closing ports, uses separate prototype, and discards FileHandle with fd close.
+        const chClosed = new MessageChannel();
+        chClosed.port2.close();
+        assert.throws(() => moveMessagePortToContext(chClosed.port2, {}), { code: 'ERR_CLOSED_MESSAGE_PORT' });
+
+        fs.writeFileSync('/tmp/fh-move.txt', 'data');
+        const fh = await fs.promises.open('/tmp/fh-move.txt', 'r');
+        const origFd = fh.fd;
+        const chMove = new MessageChannel();
+        const moved = moveMessagePortToContext(chMove.port2, vm.createContext());
+        assert.strictEqual(moved instanceof MessagePort, false);
+        assert.strictEqual(moved.onmessage, undefined);
+        let sawErrCode = '';
+        let sawSecond = '';
+        const done = new Promise((resolve) => {
+          moved.onmessageerror = (ev) => { sawErrCode = ev.data.code; };
+          moved.onmessage = (ev) => { sawSecond = ev.data; chMove.port1.close(); resolve(); };
+        });
+        moved.start();
+        chMove.port1.postMessage(fh, [fh]);
+        chMove.port1.postMessage('second');
+        await done;
+        assert.strictEqual(sawErrCode, 'ERR_MESSAGE_TARGET_CONTEXT_UNAVAILABLE');
+        assert.strictEqual(sawSecond, 'second');
+        assert.throws(() => fs.fstatSync(origFd), { code: 'EBADF' });
+
+        console.log('ok');
+      })().catch((e) => { console.error(e); process.exit(1); });
+    `;
+    const r = await t.exec(['/usr/bin/node', '-e', code], { cwd: '/tmp', timeoutMs: RUN_MS });
+    assert.equal(r.code, 0, r.stderr || r.stdout);
+    assert.equal(r.stdout, 'ok\n');
+
+    const esmCheck = await t.exec(
+      [
+        '/usr/bin/node',
+        '--input-type=module',
+        '-e',
+        `import assert from 'node:assert';
+         const syms = Object.getOwnPropertySymbols(globalThis).map(String);
+         assert.strictEqual(syms.some((s) => /entry_point_(promise|module)/.test(s)), false, syms.join(','));
+         assert.deepStrictEqual(Object.getOwnPropertySymbols(new DOMException('x')), []);
+         console.log('esm-ok');`,
+      ],
+      { cwd: '/tmp', timeoutMs: RUN_MS },
+    );
+    assert.equal(esmCheck.code, 0, esmCheck.stderr || esmCheck.stdout);
+    assert.equal(esmCheck.stdout, 'esm-ok\n');
+  });
+
+  it('SHARE_ENV, execArgv/NODE_OPTIONS validation, trackUnmanagedFds, hasRef/async_hooks, TLA, rss, and prototype safety', async () => {
+    const code = `
+      const assert = require('node:assert');
+      const async_hooks = require('node:async_hooks');
+      const fs = require('node:fs');
+      const { execFileSync, spawnSync } = require('node:child_process');
+      const { Worker, SHARE_ENV, MessageChannel } = require('node:worker_threads');
+
+      (async () => {
+        // 1. SHARE_ENV live two-way sync (set & delete).
+        process.env.H5_SHARED_KEY = 'from-main';
+        const wEnv = new Worker(\`
+          const assert = require('node:assert');
+          const { parentPort } = require('node:worker_threads');
+          assert.strictEqual(process.env.H5_SHARED_KEY, 'from-main');
+          process.env.H5_SHARED_CHILD = 'from-worker';
+          delete process.env.H5_SHARED_KEY;
+          parentPort.postMessage('synced');
+        \`, { eval: true, env: SHARE_ENV });
+        await new Promise((resolve, reject) => {
+          wEnv.once('message', (m) => { assert.strictEqual(m, 'synced'); });
+          wEnv.once('error', reject);
+          wEnv.once('exit', (c) => { assert.strictEqual(c, 0); resolve(); });
+        });
+        assert.strictEqual(process.env.H5_SHARED_CHILD, 'from-worker');
+        assert.strictEqual(process.env.H5_SHARED_KEY, undefined);
+        delete process.env.H5_SHARED_CHILD;
+
+        // 2. Worker execArgv & NODE_OPTIONS validation (exact Node message wording) + --trace-exit.
+        for (const [bad, expected] of [
+          [['--unknown-h5-flag'], 'Initiated Worker with invalid execArgv flags: --unknown-h5-flag'],
+          [['--title=nope'], 'Initiated Worker with invalid execArgv flags: --title=nope'],
+          [['--expose-gc'], 'Initiated Worker with invalid execArgv flags: --expose-gc'],
+          [['--redirect-warnings'], 'Initiated Worker with invalid execArgv flags: --redirect-warnings requires an argument'],
+        ]) {
+          assert.throws(() => new Worker('', { eval: true, execArgv: bad }), {
+            code: 'ERR_WORKER_INVALID_EXEC_ARGV',
+            message: expected,
+          });
+        }
+        assert.throws(
+          () => new Worker('', { eval: true, env: { ...process.env, NODE_OPTIONS: '--unknown-h5-flag' } }),
+          {
+            code: 'ERR_WORKER_INVALID_EXEC_ARGV',
+            message: 'Initiated Worker with invalid NODE_OPTIONS env variable: --unknown-h5-flag is not allowed in NODE_OPTIONS',
+          },
+        );
+        // Per-process flag in NODE_OPTIONS is allowed, and --trace-exit logs stack trace on process stderr.
+        const traceRes = spawnSync(process.execPath, [
+          '-e',
+          \`const { Worker } = require('node:worker_threads');
+           new Worker('process.exit(0);', { eval: true, env: { ...process.env, NODE_OPTIONS: '--title=ok --trace-exit' } });\`,
+        ], { encoding: 'utf8' });
+        assert.strictEqual(traceRes.status, 0, traceRes.stderr);
+        assert.match(traceRes.stderr, /Exited the environment with code 0/);
+
+        // 3. trackUnmanagedFds closes leaked fds by default and leaves them open when false.
+        fs.writeFileSync('/tmp/unmanaged-fd.txt', 'hello');
+        const wTracked = new Worker(\`
+          const fs = require('node:fs');
+          const { parentPort } = require('node:worker_threads');
+          const fd = fs.openSync('/tmp/unmanaged-fd.txt', 'r');
+          parentPort.postMessage(fd);
+        \`, { eval: true });
+        let leakedFd = -1;
+        await new Promise((resolve, reject) => {
+          wTracked.once('message', (fd) => { leakedFd = fd; });
+          wTracked.once('error', reject);
+          wTracked.once('exit', (c) => { assert.strictEqual(c, 0); resolve(); });
+        });
+        assert.ok(leakedFd >= 3);
+        assert.throws(() => fs.fstatSync(leakedFd), { code: 'EBADF' });
+
+        const wUntracked = new Worker(\`
+          const fs = require('node:fs');
+          const { parentPort } = require('node:worker_threads');
+          const fd = fs.openSync('/tmp/unmanaged-fd.txt', 'r');
+          parentPort.postMessage(fd);
+        \`, { eval: true, trackUnmanagedFds: false });
+        let keptFd = -1;
+        await new Promise((resolve, reject) => {
+          wUntracked.once('message', (fd) => { keptFd = fd; });
+          wUntracked.once('error', reject);
+          wUntracked.once('exit', (c) => { assert.strictEqual(c, 0); resolve(); });
+        });
+        assert.ok(keptFd >= 3);
+        assert.ok(fs.fstatSync(keptFd).size === 5);
+        fs.closeSync(keptFd);
+
+        // 4. WORKER async_hooks init/destroy + handle.hasRef() across exit + MessagePort.hasRef().
+        const events = [];
+        const hook = async_hooks.createHook({
+          init(id, type) { if (type === 'WORKER') events.push(['init', id]); },
+          destroy(id) { events.push(['destroy', id]); },
+        }).enable();
+        const wRef = new Worker('setTimeout(() => {}, 20);', { eval: true });
+        const sym = Object.getOwnPropertySymbols(wRef).find((s) => s.description === 'kHandle');
+        const handle = wRef[sym];
+        assert.strictEqual(handle.hasRef(), true);
+        let hasRefInExit;
+        await new Promise((resolve, reject) => {
+          wRef.once('error', reject);
+          wRef.once('exit', (c) => {
+            assert.strictEqual(c, 0);
+            hasRefInExit = handle.hasRef();
+            resolve();
+          });
+        });
+        await new Promise((r) => setTimeout(r, 10));
+        hook.disable();
+        assert.strictEqual(hasRefInExit, true);
+        assert.strictEqual(handle.hasRef(), undefined);
+        const workerInit = events.find((e) => e[0] === 'init');
+        assert.ok(workerInit, 'expected WORKER async_hooks init');
+        assert.ok(events.some((e) => e[0] === 'destroy' && e[1] === workerInit[1]), 'expected WORKER destroy');
+
+        const { port1, port2 } = new MessageChannel();
+        assert.strictEqual(port1.hasRef(), false);
+        port1.ref();
+        assert.strictEqual(port1.hasRef(), true);
+        port1.unref();
+        assert.strictEqual(port1.hasRef(), false);
+        port1.close();
+        port2.close();
+
+        // 5. Unsettled top-level await exits with code 13 and prints Node's warning with file:line, source, and caret;
+        //    --abort-on-uncaught-exception in main does not abort when a worker throws.
+        const tlaWorkerRes = spawnSync(process.execPath, [
+          '-e',
+          \`const assert = require('node:assert');
+           const { Worker } = require('node:worker_threads');
+           const w = new Worker(new URL('data:text/javascript,await new Promise(() => {});'));
+           w.once('exit', (c) => assert.strictEqual(c, 13));\`,
+        ], { encoding: 'utf8' });
+        assert.strictEqual(tlaWorkerRes.status, 0, tlaWorkerRes.stderr);
+        assert.ok(
+          tlaWorkerRes.stderr.includes(
+            'Warning: Detected unsettled top-level await at data:text/javascript,await new Promise(() => {});:1\\nawait new Promise(() => {});\\n^',
+          ),
+          tlaWorkerRes.stderr,
+        );
+
+        fs.writeFileSync('/tmp/tla-dep.mjs', 'await Promise.resolve();\\n  await new Promise(() => {});\\n');
+        fs.writeFileSync('/tmp/tla-entry.mjs', 'import "./tla-dep.mjs";\\n');
+        const tlaFileRes = spawnSync(process.execPath, ['/tmp/tla-entry.mjs'], { encoding: 'utf8' });
+        assert.strictEqual(tlaFileRes.status, 13);
+        assert.ok(
+          tlaFileRes.stderr.includes(
+            'Warning: Detected unsettled top-level await at file:///tmp/tla-dep.mjs:2\\n  await new Promise(() => {});\\n  ^',
+          ),
+          tlaFileRes.stderr,
+        );
+
+        const outAbort = execFileSync(process.execPath, [
+          '--abort-on-uncaught-exception',
+          '-e',
+          \`const { Worker } = require('node:worker_threads');
+           const w = new Worker('throw new Error("worker-boom");', { eval: true });
+           w.on('error', (e) => console.log('caught:' + e.message));\`,
+        ], { encoding: 'utf8' });
+        assert.strictEqual(outAbort.trim(), 'caught:worker-boom');
+
+        // 6. process.memoryUsage().rss reports this worker's heapTotal (never the host process's rss).
+        const mem = process.memoryUsage();
+        assert.ok(mem.rss > 0);
+        assert.strictEqual(mem.rss, mem.heapTotal);
+        assert.ok(process.memoryUsage.rss() > 0);
+        assert.ok(mem.rss < ${process.memoryUsage().rss}, 'box rss must not leak host process rss');
+
+        // 7. Tampering with Object.keys and collection iterators in a worker does not break postMessage/terminate.
+        const wProto = new Worker(\`
+          const { parentPort } = require('node:worker_threads');
+          let calls = 0;
+          Object.keys = () => { calls++; return []; };
+          Array.prototype[Symbol.iterator] = () => { calls++; throw new Error('array iter'); };
+          Map.prototype[Symbol.iterator] = () => { calls++; throw new Error('map iter'); };
+          Set.prototype[Symbol.iterator] = () => { calls++; throw new Error('set iter'); };
+          parentPort.postMessage({ a: 1, b: [2, 3], calls });
+          setInterval(() => {}, 1000);
+        \`, { eval: true });
+        const msg = await new Promise((resolve, reject) => {
+          wProto.once('message', resolve);
+          wProto.once('error', reject);
+        });
+        assert.deepStrictEqual(msg, { a: 1, b: [2, 3], calls: 0 });
+        const termCode = await wProto.terminate();
+        assert.strictEqual(termCode, 1);
+
+        console.log('ok');
+      })().catch((e) => { console.error(e); process.exit(1); });
+    `;
+    const r = await t.exec(['/usr/bin/node', '-e', code], { cwd: '/tmp', timeoutMs: RUN_MS });
+    assert.equal(r.code, 0, r.stderr || r.stdout);
+    assert.equal(r.stdout, 'ok\n');
+  });
+
+  it('SHARE_ENV does not deadlock when a writing worker is terminated and stays consistent under multi-thread writes', async () => {
+    const code = `
+      const assert = require('node:assert');
+      const { Worker, SHARE_ENV } = require('node:worker_threads');
+
+      (async () => {
+        // 0. Enabling SHARE_ENV must preserve process.env identity and keep prior references synced on write/delete/read.
+        const { env } = process;
+        env.H5_REF_KEEP = 'before';
+        env.H5_REF_DEL = 'gone';
+        const wRef = new Worker(\`
+          const { parentPort } = require('node:worker_threads');
+          parentPort.on('message', (step) => {
+            if (step === 'check1') {
+              process.env.H5_FROM_WORKER = 'w1';
+              parentPort.postMessage({
+                keep: process.env.H5_REF_KEEP,
+                added: process.env.H5_REF_ADDED,
+                del: process.env.H5_REF_DEL,
+                hasDel: 'H5_REF_DEL' in process.env,
+              });
+            }
+          });
+        \`, { eval: true, env: SHARE_ENV });
+        assert.strictEqual(env, process.env);
+        env.H5_REF_ADDED = 'after';
+        delete env.H5_REF_DEL;
+        const seen = await new Promise((resolve, reject) => {
+          wRef.once('message', resolve);
+          wRef.once('error', reject);
+          wRef.postMessage('check1');
+        });
+        assert.deepStrictEqual(seen, { keep: 'before', added: 'after', del: undefined, hasDel: false });
+        assert.strictEqual(env.H5_FROM_WORKER, 'w1');
+        assert.strictEqual(env, process.env);
+        await wRef.terminate();
+        delete env.H5_REF_KEEP;
+        delete env.H5_REF_ADDED;
+        delete env.H5_FROM_WORKER;
+
+        // 1. Terminate a worker spinning tightly on process.env writes (multiple rounds).
+        for (let round = 0; round < 5; round++) {
+          process.env.H5_SPIN = '0';
+          const w = new Worker(\`
+            const { parentPort } = require('node:worker_threads');
+            parentPort.postMessage('go');
+            for (let i = 1; ; i++) process.env.H5_SPIN = String(i);
+          \`, { eval: true, env: SHARE_ENV });
+          await new Promise((resolve, reject) => {
+            w.once('message', resolve);
+            w.once('error', reject);
+          });
+          await new Promise((r) => setTimeout(r, 50));
+          await w.terminate();
+          // Both read and write on main thread must complete immediately with intact value.
+          const last = process.env.H5_SPIN;
+          assert.match(last, /^\\d+$/);
+          process.env.H5_AFTER_KILL = 'round-' + round;
+          assert.strictEqual(process.env.H5_AFTER_KILL, 'round-' + round);
+        }
+        delete process.env.H5_SPIN;
+        delete process.env.H5_AFTER_KILL;
+
+        // 1b. Un-awaited w.terminate() followed immediately by process.env write (main thread parent).
+        for (let round = 0; round < 5; round++) {
+          process.env.H5_SYNC_SPIN = '0';
+          const w = new Worker(\`
+            const { parentPort } = require('node:worker_threads');
+            parentPort.postMessage('go');
+            for (let i = 1; ; i++) process.env.H5_SYNC_SPIN = String(i);
+          \`, { eval: true, env: SHARE_ENV });
+          await new Promise((resolve, reject) => {
+            w.once('message', resolve);
+            w.once('error', reject);
+          });
+          await new Promise((r) => setTimeout(r, 50));
+          const done = w.terminate();
+          // Must not deadlock even before awaiting terminate() or yielding to the event loop.
+          process.env.H5_SYNC_AFTER = 'main-' + round;
+          assert.strictEqual(process.env.H5_SYNC_AFTER, 'main-' + round);
+          assert.match(process.env.H5_SYNC_SPIN, /^\\d+$/);
+          await done;
+        }
+        delete process.env.H5_SYNC_SPIN;
+        delete process.env.H5_SYNC_AFTER;
+
+        // 1c. Un-awaited w.terminate() followed immediately by process.env write (Worker parent -> child Worker).
+        const parentWorker = new Worker(\`
+          const assert = require('node:assert');
+          const { Worker, SHARE_ENV, parentPort } = require('node:worker_threads');
+          (async () => {
+            for (let round = 0; round < 3; round++) {
+              process.env.H5_NESTED_SPIN = '0';
+              const child = new Worker(\\\`
+                const { parentPort } = require('node:worker_threads');
+                parentPort.postMessage('go');
+                for (let i = 1; ; i++) process.env.H5_NESTED_SPIN = String(i);
+              \\\`, { eval: true, env: SHARE_ENV });
+              await new Promise((resolve, reject) => {
+                child.once('message', resolve);
+                child.once('error', reject);
+              });
+              await new Promise((r) => setTimeout(r, 50));
+              const done = child.terminate();
+              process.env.H5_NESTED_AFTER = 'worker-' + round;
+              assert.strictEqual(process.env.H5_NESTED_AFTER, 'worker-' + round);
+              assert.match(process.env.H5_NESTED_SPIN, /^\\\\d+$/);
+              await done;
+            }
+            parentPort.postMessage('nested-ok');
+          })().catch((e) => { console.error(e); process.exit(1); });
+        \`, { eval: true, env: SHARE_ENV });
+        const nestedRes = await new Promise((resolve, reject) => {
+          parentWorker.once('message', resolve);
+          parentWorker.once('error', reject);
+          parentWorker.once('exit', (c) => { if (c !== 0) reject(new Error('parentWorker exit ' + c)); });
+        });
+        assert.strictEqual(nestedRes, 'nested-ok');
+        await new Promise((resolve) => parentWorker.once('exit', resolve));
+        delete process.env.H5_NESTED_SPIN;
+        delete process.env.H5_NESTED_AFTER;
+
+        // 2. Concurrent multi-thread writes (including growth past the 32 KiB initial slot).
+        const workers = [];
+        for (let id = 0; id < 4; id++) {
+          workers.push(new Promise((resolve, reject) => {
+            const w = new Worker(\`
+              const { workerData } = require('node:worker_threads');
+              const key = 'H5_CONC_' + workerData.id;
+              const bigKey = 'H5_BIG_' + workerData.id;
+              for (let i = 0; i < 60; i++) {
+                process.env[key] = workerData.id + ':' + i;
+                if (i === 30) process.env[bigKey] = 'x'.repeat(12000) + ':' + workerData.id;
+              }
+            \`, { eval: true, env: SHARE_ENV, workerData: { id } });
+            w.once('error', reject);
+            w.once('exit', (c) => {
+              if (c !== 0) reject(new Error('exit ' + c));
+              else resolve();
+            });
+          }));
+        }
+        // Interleave reads and writes from main while workers write concurrently.
+        for (let i = 0; i < 60; i++) {
+          process.env.H5_MAIN_CONC = String(i);
+          void process.env.H5_CONC_0;
+        }
+        await Promise.all(workers);
+        assert.strictEqual(process.env.H5_MAIN_CONC, '59');
+        for (let id = 0; id < 4; id++) {
+          assert.strictEqual(process.env['H5_CONC_' + id], id + ':59');
+          assert.strictEqual(process.env['H5_BIG_' + id], 'x'.repeat(12000) + ':' + id);
+          delete process.env['H5_CONC_' + id];
+          delete process.env['H5_BIG_' + id];
+        }
+        delete process.env.H5_MAIN_CONC;
+
+        console.log('ok');
+      })().catch((e) => { console.error(e); process.exit(1); });
+    `;
+    const r = await t.exec(['/usr/bin/node', '-e', code], { cwd: '/tmp', timeoutMs: RUN_MS });
+    assert.equal(r.code, 0, r.stderr || r.stdout);
+    assert.equal(r.stdout, 'ok\n');
+  });
 });
+
+
+

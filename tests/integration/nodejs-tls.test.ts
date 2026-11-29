@@ -892,3 +892,1041 @@ except Exception as e:
     }
   });
 });
+
+describe('Node.js runtime: TLS compatibility', { skip }, () => {
+  let t: TestKernel;
+  before(() => {
+    t = boot({ kernel: { jsExecutables: true } });
+    t.kernel.writeFile('/tmp/ca-dup.pem', `${BOX_CERT}\n${BOX_CERT}\n`, 0o644);
+  });
+  after(() => t.stop());
+
+  it('CA certificate store: deduplication, formatting, DataView/validation recovery, system CA and CLI flags', async () => {
+    const script = `
+      const tls = require('tls');
+      const { Worker } = require('worker_threads');
+      const fs = require('fs');
+      const pem = fs.readFileSync('/tmp/ca-dup.pem');
+      const bundled = tls.rootCertificates;
+      const extra = tls.getCACertificates('extra');
+      const dv = new DataView(pem.buffer, pem.byteOffset, pem.byteLength);
+      tls.setDefaultCACertificates([dv, pem.toString('utf8')]);
+      const afterSet = tls.getCACertificates('default');
+      let badAsn1, noCerts;
+      try {
+        tls.setDefaultCACertificates(['-----BEGIN CERTIFICATE-----\\nAAAA\\n-----END CERTIFICATE-----\\n']);
+      } catch (e) { badAsn1 = e.code; }
+      try {
+        tls.setDefaultCACertificates(['not a pem']);
+      } catch (e) { noCerts = e.code; }
+      const recovered = tls.getCACertificates('default').length;
+      const runWorker = (execArgv) => new Promise((resolve, reject) => {
+        const w = new Worker("const { parentPort } = require('worker_threads'); parentPort.postMessage(process.execArgv);", { eval: true, execArgv });
+        w.once('message', resolve);
+        w.once('error', reject);
+      });
+      (async () => {
+        const w1 = await runWorker(['--use-system-ca']);
+        const w2 = await runWorker(['--no-use-system-ca']);
+        console.log(JSON.stringify({
+          bundledCount: bundled.length,
+          bundledEndsClean: bundled[0].endsWith('-----END CERTIFICATE-----'),
+          extraCount: extra.length,
+          extraEndsNewline: extra[0].endsWith('-----END CERTIFICATE-----\\n'),
+          afterSetCount: afterSet.length,
+          badAsn1,
+          noCerts,
+          recovered,
+          w1,
+          w2,
+        }));
+      })();
+    `;
+    t.kernel.writeFile('/tmp/ca-test.js', script, 0o644);
+    const r = await t.exec(['/usr/bin/node', '/tmp/ca-test.js'], {
+      cwd: '/tmp',
+      env: { SSL_CERT_FILE: '/tmp/ca-dup.pem', NODE_EXTRA_CA_CERTS: '/tmp/ca-dup.pem', NODE_USE_SYSTEM_CA: '1' },
+    });
+    assert.equal(r.code, 0, `exit ${r.code}\n${r.stderr}`);
+    assert.deepEqual(JSON.parse(r.stdout), {
+      bundledCount: 1,
+      bundledEndsClean: true,
+      extraCount: 1,
+      extraEndsNewline: true,
+      afterSetCount: 1,
+      badAsn1: 'ERR_OSSL_PEM_ASN1_LIB',
+      noCerts: 'ERR_CRYPTO_OPERATION_FAILED',
+      recovered: 1,
+      w1: ['--use-system-ca'],
+      w2: ['--no-use-system-ca'],
+    });
+
+    const missing = await t.exec(['/usr/bin/node', '-e', "require('tls').createSecureContext()"], {
+      cwd: '/tmp',
+      env: { NODE_EXTRA_CA_CERTS: '/tmp/no-such-ca.pem' },
+    });
+    assert.equal(missing.code, 0, missing.stderr);
+    assert.match(missing.stderr, /Ignoring extra certs from `\/tmp\/no-such-ca\.pem`, load failed: No such file or directory/);
+
+    const conflict = await t.exec(['/usr/bin/node', '--tls-min-v1.3', '--tls-max-v1.2', '-e', ''], { cwd: '/tmp' });
+    assert.equal(conflict.code, 9);
+    assert.match(conflict.stderr, /either --tls-min-v1\.3 or --tls-max-v1\.2 can be used, not both/);
+  });
+
+  it('TLSWrap lifecycle, validation, SNI/ALPN/setKeyCert, backpressure, onread buffer and double-TLS', async () => {
+    t.kernel.writeFile('/tmp/box.key', BOX_KEY, 0o600);
+    t.kernel.writeFile('/tmp/box.crt', BOX_CERT, 0o644);
+    const script = `
+      const assert = require('assert');
+      const crypto = require('crypto');
+      const net = require('net');
+      const tls = require('tls');
+      const fs = require('fs');
+      const key = fs.readFileSync('/tmp/box.key');
+      const cert = fs.readFileSync('/tmp/box.crt');
+
+      // 1. SecureContext validation: _external, ciphers, key-cert mismatch, @SECLEVEL, empty default passphrase
+      const pctx = tls.createSecureContext().context;
+      assert.throws(() => ({ __proto__: pctx })._external, TypeError);
+      void pctx._external;
+      for (const bad of ['DES-CBC-SHA', 'FOOBARBAZ', 'TLS_not_a_cipher', 'aes256-sha', 'no-such-cipher']) {
+        assert.throws(() => tls.createSecureContext({ ciphers: bad }), /no[_ ]cipher[_ ]match/i);
+      }
+      const otherKey = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey;
+      assert.throws(() => tls.createSecureContext({ key: otherKey.export({ type: 'pkcs8', format: 'pem' }), cert }), /key values mismatch/);
+      const encKey = otherKey.export({ type: 'pkcs8', format: 'pem', cipher: 'aes-256-cbc', passphrase: 'pw' });
+      assert.throws(() => tls.createSecureContext({ key: encKey }), /bad[ _]decrypt/i);
+
+      // 2. bufferSize, setMaxSendFragment, onread static buffer + pause/resume, direct new TLSSocket().connect()
+      const runAll = async () => {
+        // 2a. bufferSize + setMaxSendFragment + direct new TLSSocket().connect()
+        const srv1 = tls.createServer({ key, cert }, (s) => {
+          assert.strictEqual(s.setMaxSendFragment(511), false);
+          assert.strictEqual(s.setMaxSendFragment(16385), false);
+          assert.strictEqual(s.setMaxSendFragment(768), true);
+          let got = '';
+          s.on('data', (d) => (got += d));
+          s.on('end', () => s.end('x'.repeat(2000) + ':' + got));
+        });
+        await new Promise((r) => srv1.listen(0, '127.0.0.1', r));
+        const port1 = srv1.address().port;
+
+        const maxChunk = await new Promise((resolve, reject) => {
+          const c = tls.connect({ host: '127.0.0.1', port: port1, rejectUnauthorized: false }, () => {
+            assert.strictEqual(c.bufferSize, 0);
+            for (let i = 1; i <= 5; i++) {
+              c.write('a');
+              assert.strictEqual(c.bufferSize, i);
+            }
+            c.end();
+          });
+          let max = 0; let body = '';
+          c.on('data', (d) => { if (d.length > max) max = d.length; body += d; });
+          c.on('end', () => resolve({ max, tail: body.slice(-6), len: body.length }));
+          c.on('error', reject);
+        });
+        assert.ok(maxChunk.max <= 768, 'maxChunk ' + maxChunk.max);
+        assert.strictEqual(maxChunk.tail, ':aaaaa');
+        assert.strictEqual(maxChunk.len, 2006);
+
+        // 2b. Direct new TLSSocket().connect() auto-starts handshake
+        const directBody = await new Promise((resolve, reject) => {
+          const s = new tls.TLSSocket();
+          let body = '';
+          s.connect(port1, '127.0.0.1', () => s.end('hi'));
+          s.on('data', (d) => (body += d));
+          s.on('end', () => resolve(body.slice(-3)));
+          s.on('error', reject);
+        });
+        assert.strictEqual(directBody, ':hi');
+        srv1.close();
+
+        // 3. ALPNCallback sync end + setKeyCert + SNI servername on tlsClientError + client reject before Finished
+        let sniErrName = null;
+        const srv2 = tls.createServer({
+          key, cert,
+          SNICallback(name, cb) {
+            if (name === 'bad.test') return cb(new Error('nope'));
+            cb(null, tls.createSecureContext({ key, cert }));
+          },
+          ALPNCallback({ protocols }) {
+            this.end();
+            return protocols[0];
+          },
+        });
+        srv2.on('tlsClientError', (_e, sock) => { sniErrName = sock.servername; });
+        await new Promise((r) => srv2.listen(0, '127.0.0.1', r));
+        const port2 = srv2.address().port;
+
+        // ALPN sync end -> clean EOF, no error
+        const alpnRes = await new Promise((resolve, reject) => {
+          const c = tls.connect({ host: '127.0.0.1', port: port2, ALPNProtocols: ['p1'], rejectUnauthorized: false });
+          let ended = false;
+          c.on('end', () => (ended = true));
+          c.on('close', (hadErr) => resolve({ proto: c.alpnProtocol, ended, hadErr }));
+          c.on('error', reject);
+        });
+        assert.deepStrictEqual(alpnRes, { proto: 'p1', ended: true, hadErr: false });
+
+        // SNI error pins socket.servername
+        await new Promise((resolve) => {
+          const c = tls.connect({ host: '127.0.0.1', port: port2, servername: 'bad.test', rejectUnauthorized: false });
+          c.on('error', () => {});
+          c.on('close', resolve);
+        });
+        await new Promise((r) => setTimeout(r, 20));
+        assert.strictEqual(sniErrName, 'bad.test');
+        srv2.close();
+
+        // 4. Readable single-read backpressure (destroy-soon pattern) + onread static buffer with pause/resume
+        const big = Buffer.alloc(128 * 1024, 'Z');
+        const srv3 = tls.createServer({ key, cert }, (s) => { s.end(big); s.destroySoon(); });
+        await new Promise((r) => srv3.listen(0, '127.0.0.1', r));
+        const port3 = srv3.address().port;
+
+        const readTotal = await new Promise((resolve, reject) => {
+          let total = 0;
+          const c = tls.connect({ host: '127.0.0.1', port: port3, rejectUnauthorized: false }, () => {
+            c.on('readable', () => { const d = c.read(); if (d) total += d.length; });
+            c.on('end', () => resolve(total));
+          });
+          c.on('error', reject);
+        });
+        assert.strictEqual(readTotal, big.length);
+
+        const staticTotal = await new Promise((resolve, reject) => {
+          let total = 0; let paused = false;
+          const pool = [Buffer.alloc(64), Buffer.alloc(64)];
+          let idx = -1;
+          const c = tls.connect({
+            host: '127.0.0.1', port: port3, rejectUnauthorized: false,
+            onread: {
+              buffer: () => pool[(idx = (idx + 1) % pool.length)],
+              callback: (n, buf) => {
+                assert.strictEqual(buf, pool[idx]);
+                total += n;
+                if (!paused) { paused = true; setTimeout(() => c.resume(), 20); return false; }
+                return true;
+              },
+            },
+          });
+          c.on('end', () => resolve(total));
+          c.on('error', reject);
+        });
+        assert.strictEqual(staticTotal, big.length);
+        srv3.close();
+
+        // 5. Socket writes queued before TLSSocket takeover + nested double-TLS
+        const HEAD = Buffer.alloc(64 * 1024, 0x41);
+        const rawSrv = net.createServer((sock) => {
+          const chunks = []; let len = 0;
+          sock.on('data', (d) => {
+            chunks.push(d); len += d.length;
+            if (len > HEAD.length) {
+              const all = Buffer.concat(chunks);
+              assert.strictEqual(all[HEAD.length], 0x16);
+              sock.destroy();
+              rawSrv.close();
+            }
+          });
+        });
+        await new Promise((r) => rawSrv.listen(0, '127.0.0.1', r));
+        await new Promise((resolve) => {
+          const sock = net.createConnection({ host: '127.0.0.1', port: rawSrv.address().port });
+          sock.write(HEAD.subarray(0, HEAD.length / 2));
+          sock.write(HEAD.subarray(HEAD.length / 2));
+          const ts = tls.connect({ socket: sock, rejectUnauthorized: false });
+          ts.on('error', () => {});
+          ts.on('close', resolve);
+        });
+
+        const innerSrv = tls.createServer({ key, cert });
+        const outerSrv = tls.createServer({ key, cert }, (s) => {
+          s.once('data', (chunk) => {
+            assert.strictEqual(chunk.toString(), 'PRE!');
+            innerSrv.emit('connection', s);
+          });
+        });
+        await new Promise((r) => outerSrv.listen(0, '127.0.0.1', r));
+        await new Promise((resolve, reject) => {
+          innerSrv.once('secureConnection', (s) => { s.end('inner-ok'); });
+          const outer = tls.connect({ host: '127.0.0.1', port: outerSrv.address().port, rejectUnauthorized: false }, () => {
+            outer.write('PRE!');
+            const inner = tls.connect({ socket: outer, rejectUnauthorized: false });
+            let msg = '';
+            inner.on('data', (d) => (msg += d));
+            inner.on('end', () => {
+              assert.strictEqual(msg, 'inner-ok');
+              outerSrv.close();
+              resolve();
+            });
+            inner.on('error', reject);
+          });
+          outer.on('error', reject);
+        });
+
+        console.log(JSON.stringify({ ok: true }));
+      };
+      runAll().catch((e) => { console.error(e); process.exit(1); });
+    `;
+    t.kernel.writeFile('/tmp/tls-compat.js', script, 0o644);
+    const r = await t.exec(['/usr/bin/node', '/tmp/tls-compat.js'], { cwd: '/tmp' });
+    assert.equal(r.code, 0, `exit ${r.code}\n${r.stderr}`);
+    assert.deepEqual(JSON.parse(r.stdout), { ok: true });
+  });
+
+  it('certificate chains, issuerCert, allowPartialTrustChain, CRL bundles, malformed SAN and canonical IPv6', async () => {
+    const script = `
+      const assert = require('assert');
+      const crypto = require('crypto');
+      const tls = require('tls');
+
+      // Minimal DER builder for self-contained 3-level ECDSA chain + CRL + malformed SAN.
+      const derLen = (n) => n < 128 ? Buffer.from([n]) : n < 256 ? Buffer.from([0x81, n]) : Buffer.from([0x82, n >> 8, n & 0xff]);
+      const tlv = (tag, body) => Buffer.concat([Buffer.from([tag]), derLen(body.length), body]);
+      const seq = (...xs) => tlv(0x30, Buffer.concat(xs));
+      const set = (...xs) => tlv(0x31, Buffer.concat(xs));
+      const int = (n) => {
+        const b = Buffer.from([n]);
+        return tlv(0x02, b[0] & 0x80 ? Buffer.concat([Buffer.from([0]), b]) : b);
+      };
+      const bitStr = (b) => tlv(0x03, Buffer.concat([Buffer.from([0]), b]));
+      const oid = (bytes) => tlv(0x06, Buffer.from(bytes));
+      const utf8 = (s) => tlv(0x0c, Buffer.from(s));
+      const utc = (s) => tlv(0x17, Buffer.from(s));
+      const cn = (s) => seq(set(seq(oid([0x55, 0x04, 0x03]), utf8(s))));
+      const ecdsaSha256 = seq(oid([0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02]));
+      const toPem = (label, der) =>
+        '-----BEGIN ' + label + '-----\\n' +
+        der.toString('base64').replace(/.{1,64}/g, '$&\\n') +
+        '-----END ' + label + '-----\\n';
+
+      const makeCert = ({ serial, subject, issuer, pubDer, signerKey, isCa, sanExt }) => {
+        const exts = [];
+        if (isCa) {
+          // basicConstraints (2.5.29.19) critical CA:TRUE
+          exts.push(seq(oid([0x55, 0x1d, 0x13]), Buffer.from([0x01, 0x01, 0xff]), tlv(0x04, seq(Buffer.from([0x01, 0x01, 0xff])))));
+        }
+        if (sanExt) {
+          // subjectAltName (2.5.29.17)
+          exts.push(seq(oid([0x55, 0x1d, 0x11]), tlv(0x04, sanExt)));
+        }
+        const tbs = seq(
+          tlv(0xa0, int(2)), // v3
+          int(serial),
+          ecdsaSha256,
+          cn(issuer),
+          seq(utc('250101000000Z'), utc('350101000000Z')),
+          cn(subject),
+          pubDer,
+          ...(exts.length ? [tlv(0xa3, seq(...exts))] : []),
+        );
+        const sig = crypto.sign('sha256', tbs, signerKey);
+        return toPem('CERTIFICATE', seq(tbs, ecdsaSha256, bitStr(sig)));
+      };
+
+      const makeCrl = (issuer, revokedSerials, signerKey) => {
+        const entries = revokedSerials.map((s) => seq(int(s), utc('250601000000Z')));
+        const tbs = seq(
+          int(1), // v2
+          ecdsaSha256,
+          cn(issuer),
+          utc('250101000000Z'),
+          utc('350101000000Z'),
+          ...(entries.length ? [seq(...entries)] : []),
+        );
+        const sig = crypto.sign('sha256', tbs, signerKey);
+        return toPem('X509 CRL', seq(tbs, ecdsaSha256, bitStr(sig)));
+      };
+
+      const rootKP = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+      const interKP = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+      const leafKP = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+
+      const spkiDer = (k) => k.publicKey.export({ type: 'spki', format: 'der' });
+      const privPem = (k) => k.privateKey.export({ type: 'pkcs8', format: 'pem' });
+
+      const rootPem = makeCert({ serial: 1, subject: 'TestRoot', issuer: 'TestRoot', pubDer: spkiDer(rootKP), signerKey: rootKP.privateKey, isCa: true });
+      const interPem = makeCert({ serial: 2, subject: 'TestInter', issuer: 'TestRoot', pubDer: spkiDer(interKP), signerKey: rootKP.privateKey, isCa: true });
+      const leafPem = makeCert({
+        serial: 3, subject: 'leaf.test', issuer: 'TestInter', pubDer: spkiDer(leafKP), signerKey: interKP.privateKey, isCa: false,
+        sanExt: seq(tlv(0x82, Buffer.from('leaf.test')), tlv(0x87, Buffer.from([127, 0, 0, 1]))),
+      });
+
+      // 1. Malformed SAN (unknown GeneralName tag 0x97): X509Certificate.subjectAltName throws, legacy emits 'DNS:'
+      const badSanPem = makeCert({
+        serial: 4, subject: 'bad.test', issuer: 'TestRoot', pubDer: spkiDer(leafKP), signerKey: rootKP.privateKey, isCa: false,
+        sanExt: seq(tlv(0x97, Buffer.from('weird'))),
+      });
+      const badX509 = new crypto.X509Certificate(badSanPem);
+      assert.throws(() => badX509.subjectAltName, { code: 'ERR_CRYPTO_OPERATION_FAILED' });
+      assert.strictEqual(badX509.checkHost('bad.test'), undefined);
+      assert.strictEqual(badX509.toLegacyObject().subjectaltname, 'DNS:');
+
+      // 2. CRL bundle validation: corrupted second entry throws ERR_CRYPTO_OPERATION_FAILED
+      const crl1 = makeCrl('TestInter', [99], interKP.privateKey);
+      const crl2 = makeCrl('TestInter', [3], interKP.privateKey);
+      const badLines = crl2.split('\\n');
+      badLines[2] = 'AAAA' + badLines[2].slice(4);
+      assert.throws(() => tls.createSecureContext({ crl: crl1 + badLines.join('\\n') }), { code: 'ERR_CRYPTO_OPERATION_FAILED' });
+
+      // 2b. Multi-identity key/cert arrays in matching or reversed order do not trigger false key mismatch.
+      tls.createServer({ key: [privPem(leafKP), privPem(rootKP)], cert: [rootPem, leafPem] });
+
+      const fp = (pem) => new crypto.X509Certificate(pem).fingerprint256;
+      const run = async () => {
+        // 3. Duplicate intermediate in peer chain + repeated getPeerCertificate/getPeerX509Certificate + canonical IPv4-mapped IPv6
+        const srv = tls.createServer({
+          key: privPem(leafKP),
+          cert: leafPem + interPem + interPem + rootPem,
+        }, (s) => {
+          assert.strictEqual(s.getX509Certificate().fingerprint256, fp(leafPem));
+          s.end('ok');
+        });
+        await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+        const port = srv.address().port;
+
+        // 3a. Normal full verification + duplicate intermediate deduplication + repeated getPeerCertificate/getPeerX509Certificate
+        await new Promise((resolve, reject) => {
+          const c = tls.connect({ host: '127.0.0.1', port, ca: rootPem, servername: 'leaf.test' }, () => {
+            assert.strictEqual(c.authorized, true);
+            for (let i = 0; i < 2; i++) {
+              const x = c.getPeerX509Certificate();
+              assert.strictEqual(x.fingerprint256, fp(leafPem));
+              assert.strictEqual(x.issuerCertificate.fingerprint256, fp(interPem));
+              assert.strictEqual(x.issuerCertificate.issuerCertificate.fingerprint256, fp(rootPem));
+              const d = c.getPeerCertificate(true);
+              assert.strictEqual(d.fingerprint256, fp(leafPem));
+              assert.strictEqual(d.issuerCertificate.fingerprint256, fp(interPem));
+              assert.strictEqual(d.issuerCertificate.issuerCertificate.fingerprint256, fp(rootPem));
+            }
+          });
+          c.resume();
+          c.on('end', resolve);
+          c.on('error', reject);
+        });
+
+        // 3b. Partial trust chain (only intermediate in ca) fails without allowPartialTrustChain, passes with it
+        const partialSrv = tls.createServer({ key: privPem(leafKP), cert: leafPem }, (s) => s.end('ok'));
+        await new Promise((r) => partialSrv.listen(0, '127.0.0.1', r));
+        const pPort = partialSrv.address().port;
+
+        const partialErr = await new Promise((resolve) => {
+          const c = tls.connect({ host: '127.0.0.1', port: pPort, ca: interPem, servername: 'leaf.test' }, () => resolve(null));
+          c.on('error', (e) => resolve(e.code));
+        });
+        assert.strictEqual(partialErr, 'UNABLE_TO_GET_ISSUER_CERT');
+
+        await new Promise((resolve, reject) => {
+          const c = tls.connect({
+            host: '127.0.0.1', port: pPort, ca: interPem, servername: 'leaf.test',
+            secureContext: tls.createSecureContext({ ca: interPem, allowPartialTrustChain: true }),
+          }, () => {
+            assert.strictEqual(c.authorized, true);
+          });
+          c.resume();
+          c.on('end', resolve);
+          c.on('error', reject);
+        });
+        partialSrv.close();
+
+        // 3c. CRL bundle revoking leaf in 2nd CRL entry rejects with CERT_REVOKED
+        const crlErr = await new Promise((resolve) => {
+          const c = tls.connect({ host: '127.0.0.1', port, ca: rootPem, crl: crl1 + crl2, servername: 'leaf.test' }, () => resolve(null));
+          c.on('error', (e) => resolve(e.code));
+        });
+        assert.strictEqual(crlErr, 'CERT_REVOKED');
+
+        // 3d. Canonical IPv4-mapped IPv6 matching in checkServerIdentity
+        const mappedCert = new crypto.X509Certificate(makeCert({
+          serial: 5, subject: 'mapped.test', issuer: 'TestRoot', pubDer: spkiDer(leafKP), signerKey: rootKP.privateKey, isCa: false,
+          sanExt: seq(tlv(0x87, Buffer.from([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 192, 168, 1, 1]))),
+        })).toLegacyObject();
+        assert.strictEqual(tls.checkServerIdentity('0:0:0:0:0:ffff:c0a8:101', mappedCert), undefined);
+        assert.strictEqual(tls.checkServerIdentity('::ffff:192.168.1.1', mappedCert), undefined);
+
+        srv.close();
+        console.log(JSON.stringify({ ok: true }));
+      };
+      run().catch((e) => { console.error(e); process.exit(1); });
+    `;
+    t.kernel.writeFile('/tmp/tls-chain-crl.js', script, 0o644);
+    const r = await t.exec(['/usr/bin/node', '/tmp/tls-chain-crl.js'], { cwd: '/tmp' });
+    assert.equal(r.code, 0, `exit ${r.code}\n${r.stderr}`);
+    assert.deepEqual(JSON.parse(r.stdout), { ok: true });
+  });
+
+  it('session tickets: sessionIdContext gating, flush before close_notify, per-ticket getTLSTicket and no duplicate resumed session events', async () => {
+    t.kernel.writeFile('/tmp/box.key', BOX_KEY, 0o600);
+    t.kernel.writeFile('/tmp/box.crt', BOX_CERT, 0o644);
+    const script = `
+      const assert = require('assert');
+      const net = require('net');
+      const tls = require('tls');
+      const fs = require('fs');
+      const key = fs.readFileSync('/tmp/box.key');
+      const cert = fs.readFileSync('/tmp/box.crt');
+
+      const run = async () => {
+        // 1. Server with requestCert and no sessionIdContext refuses resumption (TLS 1.2 & 1.3)
+        //    and immediate end() on 'secure' still delivers TLS 1.3 NewSessionTicket before close_notify.
+        const sc = tls.createSecureContext({ key, cert });
+        const reused = [];
+        const listenRaw = (requestCert) => new Promise((resolve) => {
+          const srv = net.createServer((sock) => {
+            const ts = new tls.TLSSocket(sock, { isServer: true, secureContext: sc, requestCert });
+            ts.on('secure', () => { reused.push(ts.isSessionReused()); ts.end(); });
+          });
+          srv.listen(0, '127.0.0.1', () => resolve(srv));
+        });
+        const open = await listenRaw(false);
+        const verifying = await listenRaw(true);
+        const dial = (srv, opts) => new Promise((resolve, reject) => {
+          let firstSession, preTicket, firstTicket, reusedTicket, finalSession;
+          let sessionCount = 0;
+          const c = tls.connect({ host: '127.0.0.1', port: srv.address().port, rejectUnauthorized: false, ...opts }, () => {
+            preTicket = c.getSession();
+            if (c.isSessionReused()) reusedTicket = c.getTLSTicket();
+          });
+          c.on('session', (s) => {
+            sessionCount++;
+            if (!firstSession) {
+              firstSession = s;
+              firstTicket = c.getTLSTicket();
+            }
+          });
+          c.on('end', () => { finalSession = c.getSession(); });
+          c.on('error', reject);
+          c.on('close', () => resolve({ firstSession, preTicket, firstTicket, reusedTicket, sessionCount, finalSession }));
+          c.resume();
+        });
+
+        for (const maxVersion of ['TLSv1.2', 'TLSv1.3']) {
+          reused.length = 0;
+          const r1 = await dial(open, { maxVersion });
+          assert.ok(r1.firstSession, maxVersion + ' firstSession');
+          assert.ok(r1.preTicket, maxVersion + ' preTicket');
+          if (maxVersion === 'TLSv1.3') {
+            assert.notStrictEqual(r1.preTicket.compare(r1.firstSession), 0);
+            assert.strictEqual(r1.sessionCount, 2);
+          } else {
+            assert.strictEqual(r1.preTicket.compare(r1.firstSession), 0);
+            assert.strictEqual(r1.sessionCount, 1);
+          }
+          // Resuming with firstSession must reuse, keep getSession() equal, match firstTicket, and fire 0 'session' events.
+          const r2 = await dial(open, { maxVersion, session: r1.firstSession });
+          assert.strictEqual(r2.sessionCount, 0, maxVersion + ' resumed session events');
+          assert.strictEqual(r2.finalSession.compare(r1.firstSession), 0, maxVersion + ' resumed getSession');
+          if (maxVersion === 'TLSv1.3') {
+            assert.strictEqual(r2.reusedTicket.compare(r1.firstTicket), 0, 'first ticket matches resumed ticket');
+          }
+          // Verifying server without sessionIdContext must NOT resume.
+          await dial(verifying, { maxVersion, session: r1.firstSession });
+          assert.deepStrictEqual(reused, [false, true, false], maxVersion);
+        }
+
+        open.close();
+        verifying.close();
+        console.log(JSON.stringify({ ok: true }));
+      };
+      run().catch((e) => { console.error(e); process.exit(1); });
+    `;
+    t.kernel.writeFile('/tmp/tls-tickets.js', script, 0o644);
+    const r = await t.exec(['/usr/bin/node', '/tmp/tls-tickets.js'], { cwd: '/tmp' });
+    assert.equal(r.code, 0, `exit ${r.code}\n${r.stderr}`);
+    assert.deepEqual(JSON.parse(r.stdout), { ok: true });
+  });
+
+  it('prefers ChaCha20-Poly1305 by default on TLS 1.2 and TLS 1.3 while preserving explicit cipher order', async () => {
+    t.kernel.writeFile('/tmp/box.key', BOX_KEY, 0o600);
+    t.kernel.writeFile('/tmp/box.crt', BOX_CERT, 0o644);
+    const script = `
+      const assert = require('assert');
+      const tls = require('tls');
+      const fs = require('fs');
+      const key = fs.readFileSync('/tmp/box.key');
+      const cert = fs.readFileSync('/tmp/box.crt');
+
+      const negotiate = (serverOpts, clientOpts) => new Promise((resolve, reject) => {
+        const srv = tls.createServer({ key, cert, ...serverOpts }, (s) => s.end('ok'));
+        srv.listen(0, '127.0.0.1', () => {
+          let info = null;
+          const c = tls.connect({ host: '127.0.0.1', port: srv.address().port, ca: cert, servername: 'box.test', ...clientOpts }, () => {
+            info = { protocol: c.getProtocol(), cipher: c.getCipher().name };
+          });
+          c.resume();
+          c.on('error', (e) => srv.close(() => reject(e)));
+          c.on('close', () => srv.close(() => resolve(info)));
+        });
+      });
+
+      (async () => {
+        // 1. Default options on TLS 1.3 -> ChaCha20-Poly1305.
+        const def13 = await negotiate({}, {});
+        assert.strictEqual(def13.protocol, 'TLSv1.3');
+        assert.strictEqual(def13.cipher, 'TLS_CHACHA20_POLY1305_SHA256');
+
+        // 2. Default options on TLS 1.2 -> ChaCha20-Poly1305.
+        const def12 = await negotiate({ maxVersion: 'TLSv1.2' }, { maxVersion: 'TLSv1.2' });
+        assert.strictEqual(def12.protocol, 'TLSv1.2');
+        assert.strictEqual(def12.cipher, 'ECDHE-ECDSA-CHACHA20-POLY1305');
+
+        // 3. Explicit cipher order is preserved on both TLS 1.3 and TLS 1.2.
+        const exp13 = await negotiate(
+          { ciphers: 'TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256' },
+          { ciphers: 'TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256' },
+        );
+        assert.strictEqual(exp13.protocol, 'TLSv1.3');
+        assert.strictEqual(exp13.cipher, 'TLS_AES_256_GCM_SHA384');
+
+        const exp12 = await negotiate(
+          { maxVersion: 'TLSv1.2', ciphers: 'ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-ECDSA-CHACHA20-POLY1305' },
+          { maxVersion: 'TLSv1.2', ciphers: 'ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-ECDSA-CHACHA20-POLY1305' },
+        );
+        assert.strictEqual(exp12.protocol, 'TLSv1.2');
+        assert.strictEqual(exp12.cipher, 'ECDHE-ECDSA-AES128-GCM-SHA256');
+
+        console.log(JSON.stringify({ ok: true }));
+      })().catch((e) => { console.error(e); process.exit(1); });
+    `;
+    t.kernel.writeFile('/tmp/tls-chacha-default.js', script, 0o644);
+    const r = await t.exec(['/usr/bin/node', '/tmp/tls-chacha-default.js'], { cwd: '/tmp' });
+    assert.equal(r.code, 0, `exit ${r.code}\n${r.stderr}`);
+    assert.deepEqual(JSON.parse(r.stdout), { ok: true });
+  });
+
+  it('does not fall back to base server CA when SNI context has no CA of its own', async () => {
+    t.kernel.writeFile('/tmp/box.key', BOX_KEY, 0o600);
+    t.kernel.writeFile('/tmp/box.crt', BOX_CERT, 0o644);
+    const script = `
+      const assert = require('assert');
+      const crypto = require('crypto');
+      const tls = require('tls');
+      const fs = require('fs');
+      const srvKey = fs.readFileSync('/tmp/box.key');
+      const srvCert = fs.readFileSync('/tmp/box.crt');
+
+      const derLen = (n) => {
+        if (n < 128) return Buffer.from([n]);
+        const b = [];
+        for (let v = n; v > 0; v >>= 8) b.unshift(v & 0xff);
+        return Buffer.from([0x80 | b.length, ...b]);
+      };
+      const tlv = (tag, body) => Buffer.concat([Buffer.from([tag]), derLen(body.length), body]);
+      const seq = (...p) => tlv(0x30, Buffer.concat(p));
+      const set = (...p) => tlv(0x31, Buffer.concat(p));
+      const int = (n) => tlv(0x02, Buffer.from([n]));
+      const oid = (b) => tlv(0x06, Buffer.from(b));
+      const bits = (b) => tlv(0x03, Buffer.concat([Buffer.from([0]), b]));
+      const cn = (s) => seq(set(seq(oid([0x55, 0x04, 0x03]), tlv(0x0c, Buffer.from(s)))));
+      const alg = seq(oid([0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02]));
+      const pem = (label, der) =>
+        '-----BEGIN ' + label + '-----\\n' + der.toString('base64').match(/.{1,64}/g).join('\\n') + '\\n-----END ' + label + '-----\\n';
+      const kp = () => crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
+      const makeCert = (serial, subject, issuer, pubKey, signKey, isCa) => {
+        const spki = pubKey.export({ type: 'spki', format: 'der' });
+        const bc = seq(oid([0x55, 0x1d, 0x13]), tlv(0x01, Buffer.from([0xff])), tlv(0x04, seq(tlv(0x01, Buffer.from([isCa ? 0xff : 0x00])))));
+        const tbs = seq(
+          tlv(0xa0, int(2)), int(serial), alg, cn(issuer),
+          seq(tlv(0x17, Buffer.from('240101000000Z')), tlv(0x17, Buffer.from('350101000000Z'))),
+          cn(subject), spki, tlv(0xa3, seq(bc)),
+        );
+        return pem('CERTIFICATE', seq(tbs, alg, bits(crypto.sign('sha256', tbs, signKey))));
+      };
+
+      const caKP = kp();
+      const cliKP = kp();
+      const caPem = makeCert(1, 'ClientCA-A', 'ClientCA-A', caKP.publicKey, caKP.privateKey, true);
+      const cliPem = makeCert(2, 'client.test', 'ClientCA-A', cliKP.publicKey, caKP.privateKey, false);
+      const cliKeyPem = cliKP.privateKey.export({ type: 'pkcs8', format: 'pem' });
+
+      const dial = (sniCtx, rejectUnauthorized) => new Promise((resolve) => {
+        let serverAuth = null;
+        let serverErr = null;
+        const srv = tls.createServer({
+          key: srvKey, cert: srvCert, ca: caPem,
+          requestCert: true, rejectUnauthorized,
+          SNICallback: (_name, cb) => cb(null, sniCtx),
+        }, (s) => {
+          serverAuth = s.authorized;
+          s.end('ok');
+        });
+        srv.on('tlsClientError', (e) => { serverErr = e.code || e.message; });
+        srv.listen(0, '127.0.0.1', () => {
+          let clientErr = null;
+          const c = tls.connect({
+            host: '127.0.0.1', port: srv.address().port,
+            ca: srvCert, servername: 'box.test',
+            key: cliKeyPem, cert: cliPem,
+          });
+          c.resume();
+          c.on('error', (e) => { clientErr = e.code || e.message; });
+          c.on('close', () => srv.close(() => resolve({ serverAuth, serverErr, clientErr })));
+        });
+      });
+
+      (async () => {
+        // 1. SNI context has only key/cert (no ca): must NOT inherit base server CA A.
+        const noCaReject = await dial(tls.createSecureContext({ key: srvKey, cert: srvCert }), true);
+        assert.strictEqual(noCaReject.serverAuth, null, 'must reject client cert when SNI context omits ca: ' + JSON.stringify(noCaReject));
+        assert.ok(noCaReject.serverErr || noCaReject.clientErr, 'expected handshake rejection');
+
+        const noCaUnauth = await dial(tls.createSecureContext({ key: srvKey, cert: srvCert }), false);
+        assert.strictEqual(noCaUnauth.serverAuth, false, 'client cert must be unauthorized under SNI context default roots');
+
+        // 2. SNI context with its own ca: A accepts the client cert.
+        const withCa = await dial(tls.createSecureContext({ key: srvKey, cert: srvCert, ca: caPem }), true);
+        assert.strictEqual(withCa.serverAuth, true);
+        assert.strictEqual(withCa.clientErr, null);
+
+        console.log(JSON.stringify({ ok: true }));
+      })().catch((e) => { console.error(e); process.exit(1); });
+    `;
+    t.kernel.writeFile('/tmp/tls-sni-ca.js', script, 0o644);
+    const r = await t.exec(['/usr/bin/node', '/tmp/tls-sni-ca.js'], { cwd: '/tmp' });
+    assert.equal(r.code, 0, `exit ${r.code}\n${r.stderr}`);
+    assert.deepEqual(JSON.parse(r.stdout), { ok: true });
+  });
+
+  it('rejects partial trust chains even when peer sends a forged or untrusted self-signed root', async () => {
+    const script = `
+      const assert = require('assert');
+      const crypto = require('crypto');
+      const tls = require('tls');
+
+      const derLen = (n) => {
+        if (n < 128) return Buffer.from([n]);
+        const b = [];
+        for (let v = n; v > 0; v >>= 8) b.unshift(v & 0xff);
+        return Buffer.from([0x80 | b.length, ...b]);
+      };
+      const tlv = (tag, body) => Buffer.concat([Buffer.from([tag]), derLen(body.length), body]);
+      const seq = (...p) => tlv(0x30, Buffer.concat(p));
+      const set = (...p) => tlv(0x31, Buffer.concat(p));
+      const int = (n) => tlv(0x02, Buffer.from([n]));
+      const oid = (b) => tlv(0x06, Buffer.from(b));
+      const bits = (b) => tlv(0x03, Buffer.concat([Buffer.from([0]), b]));
+      const cn = (s) => seq(set(seq(oid([0x55, 0x04, 0x03]), tlv(0x0c, Buffer.from(s)))));
+      const alg = seq(oid([0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02]));
+      const pem = (der) =>
+        '-----BEGIN CERTIFICATE-----\\n' + der.toString('base64').match(/.{1,64}/g).join('\\n') + '\\n-----END CERTIFICATE-----\\n';
+      const kp = () => crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
+      const makeCert = (serial, subject, issuer, pubKey, signKey, isCa, sanDns) => {
+        const spki = pubKey.export({ type: 'spki', format: 'der' });
+        const exts = [seq(oid([0x55, 0x1d, 0x13]), tlv(0x01, Buffer.from([0xff])), tlv(0x04, seq(tlv(0x01, Buffer.from([isCa ? 0xff : 0x00])))))];
+        if (sanDns) exts.push(seq(oid([0x55, 0x1d, 0x11]), tlv(0x04, seq(tlv(0x82, Buffer.from(sanDns))))));
+        const tbs = seq(
+          tlv(0xa0, int(2)), int(serial), alg, cn(issuer),
+          seq(tlv(0x17, Buffer.from('240101000000Z')), tlv(0x17, Buffer.from('350101000000Z'))),
+          cn(subject), spki, tlv(0xa3, seq(...exts)),
+        );
+        return pem(seq(tbs, alg, bits(crypto.sign('sha256', tbs, signKey))));
+      };
+
+      const rootKP = kp(), forgedKP = kp(), interKP = kp(), leafKP = kp();
+      const rootPem = makeCert(1, 'RootA', 'RootA', rootKP.publicKey, rootKP.privateKey, true);
+      const forgedPem = makeCert(9, 'RootA', 'RootA', forgedKP.publicKey, forgedKP.privateKey, true);
+      const interPem = makeCert(2, 'InterA', 'RootA', interKP.publicKey, rootKP.privateKey, true);
+      const leafPem = makeCert(3, 'leaf.test', 'InterA', leafKP.publicKey, interKP.privateKey, false, 'leaf.test');
+      const leafKey = leafKP.privateKey.export({ type: 'pkcs8', format: 'pem' });
+
+      const dial = (srvCert, ca, allowPartialTrustChain) => new Promise((resolve) => {
+        const srv = tls.createServer({ key: leafKey, cert: srvCert }, (s) => s.end('ok'));
+        srv.listen(0, '127.0.0.1', () => {
+          let err = null, authorized = false;
+          const c = tls.connect({
+            host: '127.0.0.1', port: srv.address().port, servername: 'leaf.test',
+            secureContext: tls.createSecureContext({ ca, allowPartialTrustChain }),
+          }, () => {
+            authorized = c.authorized;
+          });
+          c.resume();
+          c.on('error', (e) => { err = e.code; });
+          c.on('close', () => srv.close(() => resolve({ authorized, err })));
+        });
+      });
+
+      (async () => {
+        // 1. Forged self-signed root sent by peer with ca=[inter], allowPartialTrustChain=false -> must reject.
+        const r1 = await dial(leafPem + interPem + forgedPem, interPem, false);
+        assert.strictEqual(r1.authorized, false);
+        assert.strictEqual(r1.err, 'UNABLE_TO_GET_ISSUER_CERT');
+
+        // 2. Real self-signed root sent by peer but NOT in ca=[inter], allowPartialTrustChain=false -> must reject.
+        const r2 = await dial(leafPem + interPem + rootPem, interPem, false);
+        assert.strictEqual(r2.authorized, false);
+        assert.strictEqual(r2.err, 'UNABLE_TO_GET_ISSUER_CERT');
+
+        // 3. Same chain with allowPartialTrustChain=true -> accepted.
+        const r3 = await dial(leafPem + interPem + forgedPem, interPem, true);
+        assert.strictEqual(r3.authorized, true);
+        assert.strictEqual(r3.err, null);
+
+        // 4. Peer sends forged root alongside valid inter, client trusts real root -> accepted via trust store root.
+        const r4 = await dial(leafPem + interPem + forgedPem, rootPem, false);
+        assert.strictEqual(r4.authorized, true);
+        assert.strictEqual(r4.err, null);
+
+        console.log(JSON.stringify({ ok: true }));
+      })().catch((e) => { console.error(e); process.exit(1); });
+    `;
+    t.kernel.writeFile('/tmp/tls-partial-bypass.js', script, 0o644);
+    const r = await t.exec(['/usr/bin/node', '/tmp/tls-partial-bypass.js'], { cwd: '/tmp' });
+    assert.equal(r.code, 0, `exit ${r.code}\n${r.stderr}`);
+    assert.deepEqual(JSON.parse(r.stdout), { ok: true });
+  });
+
+  it('checks CRL nextUpdate/thisUpdate validity and verifies CRL signatures', async () => {
+    const script = `
+      const assert = require('assert');
+      const crypto = require('crypto');
+      const tls = require('tls');
+
+      const derLen = (n) => {
+        if (n < 128) return Buffer.from([n]);
+        const b = [];
+        for (let v = n; v > 0; v >>= 8) b.unshift(v & 0xff);
+        return Buffer.from([0x80 | b.length, ...b]);
+      };
+      const tlv = (tag, body) => Buffer.concat([Buffer.from([tag]), derLen(body.length), body]);
+      const seq = (...p) => tlv(0x30, Buffer.concat(p));
+      const set = (...p) => tlv(0x31, Buffer.concat(p));
+      const int = (n) => tlv(0x02, Buffer.from([n]));
+      const oid = (b) => tlv(0x06, Buffer.from(b));
+      const bits = (b) => tlv(0x03, Buffer.concat([Buffer.from([0]), b]));
+      const cn = (s) => seq(set(seq(oid([0x55, 0x04, 0x03]), tlv(0x0c, Buffer.from(s)))));
+      const alg = seq(oid([0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02]));
+      const pem = (label, der) =>
+        '-----BEGIN ' + label + '-----\\n' + der.toString('base64').match(/.{1,64}/g).join('\\n') + '\\n-----END ' + label + '-----\\n';
+      const kp = () => crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
+      const makeCert = (serial, subject, issuer, pubKey, signKey, isCa, sanDns) => {
+        const spki = pubKey.export({ type: 'spki', format: 'der' });
+        const exts = [seq(oid([0x55, 0x1d, 0x13]), tlv(0x01, Buffer.from([0xff])), tlv(0x04, seq(tlv(0x01, Buffer.from([isCa ? 0xff : 0x00])))))];
+        if (sanDns) exts.push(seq(oid([0x55, 0x1d, 0x11]), tlv(0x04, seq(tlv(0x82, Buffer.from(sanDns))))));
+        const tbs = seq(
+          tlv(0xa0, int(2)), int(serial), alg, cn(issuer),
+          seq(tlv(0x17, Buffer.from('240101000000Z')), tlv(0x17, Buffer.from('350101000000Z'))),
+          cn(subject), spki, tlv(0xa3, seq(...exts)),
+        );
+        return pem('CERTIFICATE', seq(tbs, alg, bits(crypto.sign('sha256', tbs, signKey))));
+      };
+      const makeCrl = (issuer, signKey, thisUpd, nextUpd, revokedSerials, corruptSig = false) => {
+        const parts = [int(1), alg, cn(issuer), tlv(0x17, Buffer.from(thisUpd))];
+        if (nextUpd) parts.push(tlv(0x17, Buffer.from(nextUpd)));
+        if (revokedSerials.length) parts.push(seq(...revokedSerials.map((s) => seq(int(s), tlv(0x17, Buffer.from('240102000000Z'))))));
+        const tbs = seq(...parts);
+        const sig = crypto.sign('sha256', tbs, signKey);
+        if (corruptSig) sig[sig.length - 1] ^= 0xff;
+        return pem('X509 CRL', seq(tbs, alg, bits(sig)));
+      };
+
+      const rootKP = kp(), otherKP = kp(), leafKP = kp();
+      const rootPem = makeCert(1, 'CrlRoot', 'CrlRoot', rootKP.publicKey, rootKP.privateKey, true);
+      const leafPem = makeCert(2, 'leaf.test', 'CrlRoot', leafKP.publicKey, rootKP.privateKey, false, 'leaf.test');
+      const leafKey = leafKP.privateKey.export({ type: 'pkcs8', format: 'pem' });
+
+      const srv = tls.createServer({ key: leafKey, cert: leafPem }, (s) => s.end('ok'));
+      const dial = (port, crl) => new Promise((resolve) => {
+        let err = null, authorized = false;
+        const c = tls.connect({ host: '127.0.0.1', port, ca: rootPem, crl, servername: 'leaf.test' }, () => {
+          authorized = c.authorized;
+        });
+        c.resume();
+        c.on('error', (e) => { err = e.code; });
+        c.on('close', () => resolve({ authorized, err }));
+      });
+
+      (async () => {
+        await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+        const { port } = srv.address();
+
+        // 1. Valid CRL not revoking leaf -> accepted.
+        const ok = await dial(port, makeCrl('CrlRoot', rootKP.privateKey, '240101000000Z', '350101000000Z', [99]));
+        assert.deepStrictEqual(ok, { authorized: true, err: null });
+
+        // 2. Valid CRL revoking leaf -> CERT_REVOKED.
+        const rev = await dial(port, makeCrl('CrlRoot', rootKP.privateKey, '240101000000Z', '350101000000Z', [2]));
+        assert.deepStrictEqual(rev, { authorized: false, err: 'CERT_REVOKED' });
+
+        // 3. Expired CRL (nextUpdate in the past) -> CRL_HAS_EXPIRED.
+        const exp = await dial(port, makeCrl('CrlRoot', rootKP.privateKey, '200101000000Z', '210101000000Z', [99]));
+        assert.deepStrictEqual(exp, { authorized: false, err: 'CRL_HAS_EXPIRED' });
+
+        // 4. Not-yet-valid CRL (thisUpdate in the future) -> CRL_NOT_YET_VALID.
+        const fut = await dial(port, makeCrl('CrlRoot', rootKP.privateKey, '340101000000Z', '350101000000Z', [99]));
+        assert.deepStrictEqual(fut, { authorized: false, err: 'CRL_NOT_YET_VALID' });
+
+        // 5. CRL signed by wrong key -> CRL_SIGNATURE_FAILURE.
+        const wrongKey = await dial(port, makeCrl('CrlRoot', otherKP.privateKey, '240101000000Z', '350101000000Z', [99]));
+        assert.deepStrictEqual(wrongKey, { authorized: false, err: 'CRL_SIGNATURE_FAILURE' });
+
+        // 6. CRL with tampered signature -> CRL_SIGNATURE_FAILURE.
+        const badSig = await dial(port, makeCrl('CrlRoot', rootKP.privateKey, '240101000000Z', '350101000000Z', [2], true));
+        assert.deepStrictEqual(badSig, { authorized: false, err: 'CRL_SIGNATURE_FAILURE' });
+
+        srv.close();
+        console.log(JSON.stringify({ ok: true }));
+      })().catch((e) => { srv.close(); console.error(e); process.exit(1); });
+    `;
+    t.kernel.writeFile('/tmp/tls-crl-validate.js', script, 0o644);
+    const r = await t.exec(['/usr/bin/node', '/tmp/tls-crl-validate.js'], { cwd: '/tmp' });
+    assert.equal(r.code, 0, `exit ${r.code}\n${r.stderr}`);
+    assert.deepEqual(JSON.parse(r.stdout), { ok: true });
+  });
+
+  it('reuses original verification result when resuming a session with a different CA', async () => {
+    const script = `
+      const assert = require('assert');
+      const crypto = require('crypto');
+      const tls = require('tls');
+
+      const derLen = (n) => {
+        if (n < 128) return Buffer.from([n]);
+        const b = [];
+        for (let v = n; v > 0; v >>= 8) b.unshift(v & 0xff);
+        return Buffer.from([0x80 | b.length, ...b]);
+      };
+      const tlv = (tag, body) => Buffer.concat([Buffer.from([tag]), derLen(body.length), body]);
+      const seq = (...p) => tlv(0x30, Buffer.concat(p));
+      const set = (...p) => tlv(0x31, Buffer.concat(p));
+      const int = (n) => tlv(0x02, Buffer.from([n]));
+      const oid = (b) => tlv(0x06, Buffer.from(b));
+      const bits = (b) => tlv(0x03, Buffer.concat([Buffer.from([0]), b]));
+      const cn = (s) => seq(set(seq(oid([0x55, 0x04, 0x03]), tlv(0x0c, Buffer.from(s)))));
+      const alg = seq(oid([0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02]));
+      const pem = (der) =>
+        '-----BEGIN CERTIFICATE-----\\n' + der.toString('base64').match(/.{1,64}/g).join('\\n') + '\\n-----END CERTIFICATE-----\\n';
+      const kp = () => crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
+      const makeCert = (serial, subject, issuer, pubKey, signKey, isCa, sanDns) => {
+        const spki = pubKey.export({ type: 'spki', format: 'der' });
+        const exts = [seq(oid([0x55, 0x1d, 0x13]), tlv(0x01, Buffer.from([0xff])), tlv(0x04, seq(tlv(0x01, Buffer.from([isCa ? 0xff : 0x00])))))];
+        if (sanDns) exts.push(seq(oid([0x55, 0x1d, 0x11]), tlv(0x04, seq(tlv(0x82, Buffer.from(sanDns))))));
+        const tbs = seq(
+          tlv(0xa0, int(2)), int(serial), alg, cn(issuer),
+          seq(tlv(0x17, Buffer.from('240101000000Z')), tlv(0x17, Buffer.from('350101000000Z'))),
+          cn(subject), spki, tlv(0xa3, seq(...exts)),
+        );
+        return pem(seq(tbs, alg, bits(crypto.sign('sha256', tbs, signKey))));
+      };
+
+      const rootA = kp(), rootB = kp(), leafKP = kp();
+      const rootAPem = makeCert(1, 'RootA', 'RootA', rootA.publicKey, rootA.privateKey, true);
+      const rootBPem = makeCert(2, 'RootB', 'RootB', rootB.publicKey, rootB.privateKey, true);
+      const leafPem = makeCert(3, 'leaf.test', 'RootA', leafKP.publicKey, rootA.privateKey, false, 'leaf.test');
+      const leafKey = leafKP.privateKey.export({ type: 'pkcs8', format: 'pem' });
+
+      const srv = tls.createServer({ key: leafKey, cert: leafPem }, (s) => s.end('ok'));
+      const dial = (port, opts) => new Promise((resolve, reject) => {
+        let session = null, reused = false, authorized = false;
+        const c = tls.connect({ host: '127.0.0.1', port, servername: 'leaf.test', ...opts }, () => {
+          reused = c.isSessionReused();
+          authorized = c.authorized;
+        });
+        c.on('session', (s) => { if (!session) session = s; });
+        c.resume();
+        c.on('error', reject);
+        c.on('close', () => resolve({ session: session || c.getSession(), reused, authorized }));
+      });
+
+      (async () => {
+        await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+        const { port } = srv.address();
+
+        for (const maxVersion of ['TLSv1.2', 'TLSv1.3']) {
+          const r1 = await dial(port, { ca: rootAPem, maxVersion });
+          assert.strictEqual(r1.authorized, true, maxVersion + ' initial');
+          assert.ok(r1.session, maxVersion + ' session');
+
+          // Resuming with a different CA (rootB) must preserve the session's original verification result.
+          const r2 = await dial(port, { ca: rootBPem, maxVersion, session: r1.session });
+          assert.strictEqual(r2.reused, true, maxVersion + ' reused');
+          assert.strictEqual(r2.authorized, true, maxVersion + ' authorized on resume');
+        }
+
+        srv.close();
+        console.log(JSON.stringify({ ok: true }));
+      })().catch((e) => { srv.close(); console.error(e); process.exit(1); });
+    `;
+    t.kernel.writeFile('/tmp/tls-resume-ca.js', script, 0o644);
+    const r = await t.exec(['/usr/bin/node', '/tmp/tls-resume-ca.js'], { cwd: '/tmp' });
+    assert.equal(r.code, 0, `exit ${r.code}\n${r.stderr}`);
+    assert.deepEqual(JSON.parse(r.stdout), { ok: true });
+  });
+
+  it('a key-rollover certificate (self-issued, not self-signed) leads on to the root, and is no root itself', async () => {
+    const out = await pkiCases(t, `
+      const root = kp(), next = kp();
+      const rootPem = makeCert(1, 'RollRoot', 'RollRoot', root.publicKey, root.privateKey, true, null, root.publicKey);
+      const rollPem = makeCert(2, 'RollRoot', 'RollRoot', next.publicKey, root.privateKey, true, null, root.publicKey);
+      const leafPem = makeCert(3, 'leaf.test', 'RollRoot', leafKP.publicKey, next.privateKey, false, 'leaf.test', next.publicKey);
+      return {
+        trustRoot: (await dial(leafPem + rollPem, { ca: rootPem })).result,
+        trustRollover: (await dial(leafPem, { ca: rollPem })).result,
+      };
+    `);
+    // As OpenSSL: the chain goes on past the rollover certificate, which as the only anchor is a partial chain.
+    assert.deepEqual(out, { trustRoot: 'OK', trustRollover: 'UNABLE_TO_GET_ISSUER_CERT' });
+  });
+});
+
+/** In-box helpers for the chain and CRL cases: DER certificates and CRLs signed with P-256, and one TLS dial. */
+const PKI = `
+  const crypto = require('crypto');
+  const tls = require('tls');
+  const derLen = (n) => {
+    if (n < 128) return Buffer.from([n]);
+    const b = [];
+    for (let v = n; v > 0; v >>= 8) b.unshift(v & 0xff);
+    return Buffer.from([0x80 | b.length, ...b]);
+  };
+  const tlv = (tag, body) => Buffer.concat([Buffer.from([tag]), derLen(body.length), body]);
+  const seq = (...p) => tlv(0x30, Buffer.concat(p));
+  const set = (...p) => tlv(0x31, Buffer.concat(p));
+  const int = (n) => tlv(0x02, Buffer.from([n]));
+  const oid = (b) => tlv(0x06, Buffer.from(b));
+  const bits = (b) => tlv(0x03, Buffer.concat([Buffer.from([0]), b]));
+  const cn = (s) => seq(set(seq(oid([0x55, 0x04, 0x03]), tlv(0x0c, Buffer.from(s)))));
+  const alg = seq(oid([0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02]));
+  const utc = (ms) => tlv(0x17, Buffer.from(new Date(ms).toISOString().replace(/^\\d\\d|[-:T]|\\.\\d+/g, '')));
+  const pem = (label, der) =>
+    '-----BEGIN ' + label + '-----\\n' + der.toString('base64').match(/.{1,64}/g).join('\\n') + '\\n-----END ' + label + '-----\\n';
+  const kp = () => crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  const keyId = (pub) => crypto.createHash('sha1').update(pub.export({ type: 'spki', format: 'der' })).digest();
+  // issuerPub: the signer's public key, named in the authority key identifier (as CAs do).
+  const makeCert = (serial, subject, issuer, pubKey, signKey, isCa, sanDns, issuerPub) => {
+    const exts = [seq(oid([0x55, 0x1d, 0x13]), tlv(0x01, Buffer.from([0xff])), tlv(0x04, seq(tlv(0x01, Buffer.from([isCa ? 0xff : 0x00]))))),
+      seq(oid([0x55, 0x1d, 0x0e]), tlv(0x04, tlv(0x04, keyId(pubKey)))),
+      seq(oid([0x55, 0x1d, 0x23]), tlv(0x04, seq(tlv(0x80, keyId(issuerPub)))))];
+    if (sanDns) exts.push(seq(oid([0x55, 0x1d, 0x11]), tlv(0x04, seq(tlv(0x82, Buffer.from(sanDns))))));
+    const tbs = seq(tlv(0xa0, int(2)), int(serial), alg, cn(issuer), seq(utc(Date.now() - 864e5), utc(Date.now() + 864e7)), // wall clock: certificates valid around the time the box checks them
+      cn(subject), pubKey.export({ type: 'spki', format: 'der' }), tlv(0xa3, seq(...exts)));
+    return pem('CERTIFICATE', seq(tbs, alg, bits(crypto.sign('sha256', tbs, signKey))));
+  };
+  const makeCrl = (issuer, signKey, thisUpd, nextUpd, revoked) => {
+    const parts = [int(1), alg, cn(issuer), utc(thisUpd), utc(nextUpd)];
+    if (revoked.length) parts.push(seq(...revoked.map((n) => seq(int(n), utc(Date.now() - 864e5))))); // wall clock: revocation dates before now
+    const tbs = seq(...parts);
+    return pem('X509 CRL', seq(tbs, alg, bits(crypto.sign('sha256', tbs, signKey))));
+  };
+  const leafKP = kp();
+  const leafKey = leafKP.privateKey.export({ type: 'pkcs8', format: 'pem' });
+  const dial = (cert, opts) => new Promise((resolve) => {
+    const srv = tls.createServer({ key: leafKey, cert }, (s) => s.end('ok'));
+    srv.listen(0, '127.0.0.1', () => {
+      let session = null;
+      const c = tls.connect({ host: '127.0.0.1', port: srv.address().port, servername: 'leaf.test', ...opts });
+      c.on('session', (s) => { session ??= s; });
+      c.on('secureConnect', () => { c.result = c.authorized ? 'OK' : c.authorizationError.code; });
+      c.on('error', (e) => { c.result = e.code; });
+      c.resume();
+      c.on('close', () => { srv.close(); resolve({ result: c.result + (c.isSessionReused() ? ' (resumed)' : ''), session }); });
+    });
+  });
+`;
+
+async function pkiCases(t: TestKernel, body: string): Promise<unknown> {
+  t.kernel.writeFile('/tmp/pki-case.js', `${PKI}\n(async () => { console.log(JSON.stringify(await (async () => { ${body} })())); })();`, 0o644);
+  const r = await t.exec(['/usr/bin/node', '/tmp/pki-case.js'], { cwd: '/tmp' });
+  assert.equal(r.code, 0, `exit ${r.code}\n${r.stderr}`);
+  return JSON.parse(String(r.stdout));
+}

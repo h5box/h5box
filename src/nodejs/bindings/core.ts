@@ -375,6 +375,7 @@ export function createTypesBinding(): Binding {
 /** handleTypes in internal/util.js. */
 const HANDLE_TCP = 0;
 const HANDLE_TTY = 1;
+const HANDLE_UDP = 2;
 const HANDLE_FILE = 3;
 const HANDLE_PIPE = 4;
 const HANDLE_UNKNOWN = 5;
@@ -389,7 +390,9 @@ export function guessHandleType(rt: Runtime, fd: number): number {
   if (type === A.S_IFIFO) return HANDLE_PIPE;
   if (type === A.S_IFSOCK) {
     const domain = rt.sys.call(K.getsockname, fd) as { family?: number } | number;
-    return typeof domain === 'object' && domain.family === A.AF_UNIX ? HANDLE_PIPE : HANDLE_TCP;
+    if (typeof domain === 'object' && domain.family === A.AF_UNIX) return HANDLE_PIPE;
+    if (rt.sys.n(K.getsockopt, fd, A.SOL_SOCKET, A.SO_TYPE) === A.SOCK_DGRAM) return HANDLE_UDP;
+    return HANDLE_TCP;
   }
   return HANDLE_UNKNOWN;
 }
@@ -513,6 +516,7 @@ function getCallerLocation(): [number, number, string] | undefined {
 }
 
 export function createUtilBinding(rt: Runtime): Binding {
+  const privateSymbolSet = new Set<symbol>(Object.values(rt.privateSymbols));
   const shouldAbortOnUncaughtToggle = new Uint32Array([1]);
   return {
     constants: {
@@ -591,20 +595,62 @@ export function createUtilBinding(rt: Runtime): Binding {
       return '';
     },
     getOwnNonIndexProperties(obj: object, filter: number): (string | symbol)[] {
-      const keys = Reflect.ownKeys(obj).filter((k) => typeof k !== 'string' || !/^(0|[1-9]\d*)$/.test(k) || Number(k) >= 2 ** 32 - 1);
-      if (!filter) return keys;
-      return keys.filter((k) => {
-        if (filter & 8 && typeof k === 'string') return false;
-        if (filter & 16 && typeof k === 'symbol') return false;
-        if (filter & 7) {
-          const d = Object.getOwnPropertyDescriptor(obj, k);
-          if (!d) return false;
-          if (filter & 1 && !d.writable) return false;
-          if (filter & 2 && !d.enumerable) return false;
-          if (filter & 4 && !d.configurable) return false;
+      const out: (string | symbol)[] = [];
+      const attrMask = filter & 7;
+      if (!(filter & 8)) {
+        const onlyEnum = attrMask === 2;
+        const names = onlyEnum ? Object.keys(obj) : Object.getOwnPropertyNames(obj);
+        let nonIndex: string[];
+        if (ArrayBuffer.isView(obj) && !(obj instanceof DataView)) {
+          const len = (obj as Uint8Array).length;
+          nonIndex = names.length <= len ? [] : names.slice(len);
+        } else {
+          nonIndex = [];
+          for (let i = 0; i < names.length; i++) {
+            const k = names[i];
+            if (k.length === 0) {
+              nonIndex.push(k);
+              continue;
+            }
+            const c0 = k.charCodeAt(0);
+            if (c0 < 48 || c0 > 57 || (c0 === 48 && k.length > 1)) {
+              nonIndex.push(k);
+              continue;
+            }
+            const n = Number(k);
+            if (!Number.isInteger(n) || n >= 0xffffffff || String(n) !== k) nonIndex.push(k);
+          }
         }
-        return true;
-      });
+        if (attrMask === 0 || onlyEnum) {
+          for (let i = 0; i < nonIndex.length; i++) out.push(nonIndex[i]);
+        } else {
+          for (let i = 0; i < nonIndex.length; i++) {
+            const k = nonIndex[i];
+            const d = Object.getOwnPropertyDescriptor(obj, k);
+            if (!d) continue;
+            if (attrMask & 1 && !d.writable) continue;
+            if (attrMask & 2 && !d.enumerable) continue;
+            if (attrMask & 4 && !d.configurable) continue;
+            out.push(k);
+          }
+        }
+      }
+      if (!(filter & 16)) {
+        const syms = Object.getOwnPropertySymbols(obj);
+        for (let i = 0; i < syms.length; i++) {
+          const s = syms[i];
+          if (privateSymbolSet.has(s)) continue;
+          if (attrMask) {
+            const d = Object.getOwnPropertyDescriptor(obj, s);
+            if (!d) continue;
+            if (attrMask & 1 && !d.writable) continue;
+            if (attrMask & 2 && !d.enumerable) continue;
+            if (attrMask & 4 && !d.configurable) continue;
+          }
+          out.push(s);
+        }
+      }
+      return out;
     },
     defineLazyProperties(target: AnyObject, id: string, keys: string[], enumerable = true) {
       for (const key of keys) {
@@ -933,7 +979,9 @@ export function createProcessMethodsBinding(rt: Runtime, argv: string[], execArg
   const hrBig = new BigUint64Array(hrtimeBuffer.buffer, 0, 1);
   const started = host.now();
   const nowNs = (): bigint => BigInt(Math.round((host.timeOrigin + host.now() - rt.ctx.bootTime) * 1e6));
-  let title = argv[0] ?? 'node';
+  const cliTitle = rt.options['--title'];
+  let title = typeof cliTitle === 'string' && cliTitle.length > 0 ? cliTitle : (argv[0] ?? 'node');
+  if (typeof cliTitle === 'string' && cliTitle.length > 0) sys.call(K.prctl, 15 /* PR_SET_NAME */, title);
   return {
     hrtimeBuffer,
     hrtime() {
@@ -967,7 +1015,7 @@ export function createProcessMethodsBinding(rt: Runtime, argv: string[], execArg
       out[3] = 0;
       out[4] = 0;
     },
-    rss: () => 0,
+    rss: () => host.heap()?.total ?? 0,
     constrainedMemory: () => 0,
     availableMemory: () => {
       const info = sys.call(K.sysinfo) as { freeram?: number } | number;
@@ -977,7 +1025,13 @@ export function createProcessMethodsBinding(rt: Runtime, argv: string[], execArg
       sys.call(K.write, 2, utf8Encode(`${message}\n`));
     },
     reallyExit(code: number) {
-      rt.exit(code | 0);
+      const exitCode = code | 0;
+      if (rt.options['--trace-exit']) {
+        const err = new Error(`Exited the environment with code ${exitCode}`);
+        const stack = String(err.stack ?? '').replace(/^Error:/, `(node:${rt.ctx.pid}) WARNING:`);
+        sys.call(K.write, 2, utf8Encode(`${stack}\n`));
+      }
+      rt.exit(exitCode);
     },
     _kill: (pid: number, sig: number) => {
       const r = sys.n(K.kill, pid, sig);
@@ -993,8 +1047,9 @@ export function createProcessMethodsBinding(rt: Runtime, argv: string[], execArg
       return r as string;
     },
     chdir(dir: string) {
+      const cwd = sys.call(K.getcwd);
       const r = sys.n(K.chdir, dir);
-      if (r < 0) throw rt.uvException(r, 'chdir', dir);
+      if (r < 0) throw rt.uvException(r, 'chdir', typeof cwd === 'string' ? cwd : undefined, dir);
     },
     umask: (mask?: number) => {
       if (mask === undefined) {
@@ -1010,7 +1065,7 @@ export function createProcessMethodsBinding(rt: Runtime, argv: string[], execArg
     },
     _debugProcess() {},
     _debugEnd() {},
-    _getActiveHandles: () => rt.loop.handles(),
+    _getActiveHandles: () => rt.loop.handles(rt.symbols.owner_symbol),
     _getActiveRequests: () => rt.loop.requests(),
     getActiveResourcesInfo: () => rt.loop.activeResources(),
     setEmitWarningSync() {},
@@ -1067,6 +1122,42 @@ export function concat(chunks: Uint8Array[]): Uint8Array {
   return out;
 }
 
+function readSystemTable(rt: Runtime, path: string): string[][] {
+  const fd = rt.sys.n(K.openat, A.AT_FDCWD, path, A.O_RDONLY | A.O_CLOEXEC, 0);
+  if (fd < 0) return [];
+  const data = rt.sys.call(K.pread, fd, 1 << 20, 0);
+  rt.sys.call(K.close, fd);
+  if (!(data instanceof Uint8Array)) return [];
+  const rows: string[][] = [];
+  for (const line of utf8Decode(data).split('\n')) {
+    if (!line || line.startsWith('#')) continue;
+    rows.push(line.split(':'));
+  }
+  return rows;
+}
+
+function parseUintId(v: string): number {
+  if (!/^(0|[1-9]\d*)$/.test(v)) return -1;
+  const n = Number(v);
+  return Number.isSafeInteger(n) && n >= 0 && n < 0xffffffff ? n : -1;
+}
+
+function resolveCredentialId(rt: Runtime, file: string, id: number | string): number {
+  if (typeof id === 'number') {
+    const u = id >>> 0;
+    return u === 0xffffffff ? -1 : u;
+  }
+  const numeric = parseUintId(id);
+  if (numeric >= 0) return numeric;
+  for (const f of readSystemTable(rt, file)) {
+    if (f.length >= 3 && f[0] === id) {
+      const n = Number(f[2]);
+      if (Number.isInteger(n) && n >= 0 && n < 0xffffffff) return n;
+    }
+  }
+  return -1;
+}
+
 export function createCredentialsBinding(rt: Runtime): Binding {
   const { sys } = rt;
   const ids = (): Ids => sys.call(K.getids) as unknown as Ids;
@@ -1079,9 +1170,20 @@ export function createCredentialsBinding(rt: Runtime): Binding {
     for (const e of rt.ctx.env) if (e.startsWith(`${name}=`)) return e.slice(name.length + 1);
     return undefined;
   };
-  const setids = (kind: string, syscall: string) => (id: number) => {
-    const r = sys.n(K.setids, kind, id, -1, -1);
-    if (r < 0) throw rt.uvException(r, syscall);
+  const uidByName = (id: number | string): number => resolveCredentialId(rt, '/etc/passwd', id);
+  const gidByName = (id: number | string): number => resolveCredentialId(rt, '/etc/group', id);
+  const nameByUid = (uid: number): string | null => {
+    const entry = passwdEntry(rt, uid);
+    return entry ? entry[0] : null;
+  };
+  const posixErrno = (r: number, syscall: string): Error => {
+    const uv = rt.uvException(r, syscall) as AnyObject;
+    const code = String(uv.code ?? 'UNKNOWN');
+    const raw = String(uv.message ?? '').replace(/^[^:]+:\s*/, '').replace(/,\s*[^,]+$/, '');
+    const desc = raw ? raw[0].toUpperCase() + raw.slice(1) : 'Unknown error';
+    const err = Object.assign(new Error(`${code}, ${desc}`), { errno: -r, code, syscall });
+    Error.captureStackTrace?.(err, posixErrno);
+    return err;
   };
   return {
     implementsPosixCredentials: true,
@@ -1095,22 +1197,67 @@ export function createCredentialsBinding(rt: Runtime): Binding {
     geteuid: () => ids().euid,
     getgid: () => ids().gid,
     getegid: () => ids().egid,
-    getgroups: () => sys.call(K.getgroups),
-    setuid: setids('setuid', 'setuid'),
-    setgid: setids('setgid', 'setgid'),
-    seteuid: (id: number) => {
-      const r = sys.n(K.setids, 'setresuid', -1, id, -1);
-      if (r < 0) throw rt.uvException(r, 'seteuid');
+    getgroups: () => {
+      const list = [...(sys.call(K.getgroups) as number[])];
+      const egid = ids().egid;
+      if (!list.includes(egid)) list.push(egid);
+      return list;
     },
-    setegid: (id: number) => {
-      const r = sys.n(K.setids, 'setresgid', -1, id, -1);
-      if (r < 0) throw rt.uvException(r, 'setegid');
+    setuid: (id: number | string): number => {
+      const uid = uidByName(id);
+      if (uid < 0) return 1;
+      const r = sys.n(K.setids, 'setuid', uid, -1, -1);
+      if (r < 0) throw posixErrno(r, 'setuid');
+      return 0;
     },
-    setgroups: (groups: number[]) => {
-      const r = sys.n(K.setgroups, groups);
-      if (r < 0) throw rt.uvException(r, 'setgroups');
+    setgid: (id: number | string): number => {
+      const gid = gidByName(id);
+      if (gid < 0) return 1;
+      const r = sys.n(K.setids, 'setgid', gid, -1, -1);
+      if (r < 0) throw posixErrno(r, 'setgid');
+      return 0;
     },
-    initgroups: () => {},
+    seteuid: (id: number | string): number => {
+      const uid = uidByName(id);
+      if (uid < 0) return 1;
+      const r = sys.n(K.setids, 'setresuid', -1, uid, -1);
+      if (r < 0) throw posixErrno(r, 'seteuid');
+      return 0;
+    },
+    setegid: (id: number | string): number => {
+      const gid = gidByName(id);
+      if (gid < 0) return 1;
+      const r = sys.n(K.setids, 'setresgid', -1, gid, -1);
+      if (r < 0) throw posixErrno(r, 'setegid');
+      return 0;
+    },
+    setgroups: (groups: (number | string)[]): number => {
+      const resolved: number[] = [];
+      for (let i = 0; i < groups.length; i++) {
+        const gid = gidByName(groups[i]);
+        if (gid < 0) return i + 1;
+        resolved.push(gid);
+      }
+      const r = sys.n(K.setgroups, resolved);
+      if (r < 0) throw posixErrno(r, 'setgroups');
+      return 0;
+    },
+    initgroups: (user: number | string, extraGroup: number | string): number => {
+      const userName = typeof user === 'number' ? nameByUid(user >>> 0) : user;
+      if (userName === null) return 1;
+      const extraGid = gidByName(extraGroup);
+      if (extraGid < 0) return 2;
+      const gids = new Set<number>([extraGid]);
+      for (const f of readSystemTable(rt, '/etc/group')) {
+        if (f.length >= 4 && f[3].split(',').includes(userName)) {
+          const n = Number(f[2]);
+          if (Number.isInteger(n) && n >= 0 && n < 0xffffffff) gids.add(n);
+        }
+      }
+      const r = sys.n(K.setgroups, [...gids]);
+      if (r < 0) throw posixErrno(r, 'initgroups');
+      return 0;
+    },
   };
 }
 
@@ -1118,13 +1265,7 @@ export function createCredentialsBinding(rt: Runtime): Binding {
 
 /** A line of /etc/passwd for `uid`: [name, passwd, uid, gid, gecos, home, shell]. */
 export function passwdEntry(rt: Runtime, uid: number): string[] | null {
-  const fd = rt.sys.n(K.openat, A.AT_FDCWD, '/etc/passwd', A.O_RDONLY | A.O_CLOEXEC, 0);
-  if (fd < 0) return null;
-  const data = rt.sys.call(K.pread, fd, 1 << 20, 0);
-  rt.sys.call(K.close, fd);
-  if (!(data instanceof Uint8Array)) return null;
-  for (const line of utf8Decode(data).split('\n')) {
-    const f = line.split(':');
+  for (const f of readSystemTable(rt, '/etc/passwd')) {
     if (f.length >= 7 && Number(f[2]) === uid) return f;
   }
   return null;

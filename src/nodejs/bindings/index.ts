@@ -38,6 +38,7 @@ import type * as Http2 from './http2.ts';
 import type * as HttpParser from './http_parser.ts';
 import { createIcuBinding } from './icu.ts';
 import { createInspectorBinding } from './inspector.ts';
+import type * as JsStream from './js_stream.ts';
 import { Messaging, WakeTable } from './messaging.ts';
 import { createModuleBindings } from './modules.ts';
 import { createProcessWrapBinding, createSignalWrapBinding, createSpawnSyncBinding } from './process.ts';
@@ -94,7 +95,13 @@ export function createBindings(rt: Runtime, hooks: BuiltinsHooks): Bindings {
   const http2 = (): ReturnType<typeof Http2.createHttp2Bindings> => (h2 ??= lazy<typeof Http2>('http2').createHttp2Bindings(streams));
   let ms: Messaging | null = null;
   const messaging = (): Messaging =>
-    (ms ??= new Messaging(rt, () => perContext, new WakeTable(rt.thread?.wake, rt.ctx.tid), rt.thread?.slot ?? 0));
+    (ms ??= new Messaging(
+      rt,
+      () => perContext,
+      new WakeTable(rt.thread?.wake, rt.ctx.tid),
+      rt.thread?.slot ?? 0,
+      rt.thread?.fdLedger,
+    ));
   const channels = createDiagnosticsChannels();
 
 
@@ -176,7 +183,7 @@ export function createBindings(rt: Runtime, hooks: BuiltinsHooks): Bindings {
     report: () => {
       // Diagnostic reports are not produced; the settings are kept for the getters.
       const settings: AnyObject = { compact: false, directory: '', filename: '', signal: 'SIGUSR2', excludeEnv: false, excludeNetwork: false };
-      const b: Binding = { writeReport: () => '', getReport: () => '{}' };
+      const b: Binding = { writeReport: () => '', getReport: () => '{"libuv":[]}' };
       for (const key of Object.keys(settings)) {
         const Name = key[0].toUpperCase() + key.slice(1);
         b[`get${Name}`] = () => settings[key];
@@ -204,13 +211,7 @@ export function createBindings(rt: Runtime, hooks: BuiltinsHooks): Bindings {
     // --- node tls (begin) ---
     tls_wrap: () => lazy<typeof Tls>('tls').createTlsWrapBinding(streams),
     // --- node tls (end) ---
-    js_stream: () => ({
-      JSStream: class JSStream {
-        constructor() {
-          throw new Error('streams over JavaScript streams (JSStream) are not supported by this runtime yet');
-        }
-      },
-    }),
+    js_stream: () => lazy<typeof JsStream>('js_stream').createJsStreamBinding(streams),
     block_list: () => lazy<typeof BlockList>('blocklist').createBlockListBinding(),
     webstorage: () => lazy<typeof WebStorage>('webstorage').createWebStorageBinding(rt),
     ...createModuleBindings(rt),

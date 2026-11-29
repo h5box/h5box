@@ -50,6 +50,17 @@ export interface Runtime {
   readonly execPath: string;
   /** In a worker thread, what it started with (bindings/worker.ts); null in the main thread. */
   readonly thread: ThreadStart | null;
+  /** Promotes this thread's process.env to a SharedArrayBuffer-backed table for worker_threads.SHARE_ENV. */
+  shareEnv(wakeSab: SharedArrayBuffer): SharedArrayBuffer;
+  /** Unmanaged fds opened by fs.open() in a worker thread when trackUnmanagedFds is enabled; null otherwise. */
+  readonly unmanagedFds: Set<number> | null;
+  /** WeakMap-backed private transfer flags (replaces Object.prototype symbol accessors). */
+  getTransferMode(obj: object): number | undefined;
+  setTransferMode(obj: object, mode: number): void;
+  isUntransferable(obj: object): boolean;
+  markUntransferable(obj: object): void;
+  /** Prints Node's unsettled top-level await warning (registered by bindings/esm.ts). */
+  reportUnsettledTopLevelAwait?: () => void;
   /** Ends with `code`: the whole program from the main thread, only the thread from a worker thread. */
   exit(code: number): void;
   /** Calls into JavaScript from the loop and reports what is thrown (Node's MakeCallback). */

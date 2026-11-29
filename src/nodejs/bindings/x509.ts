@@ -64,6 +64,8 @@ export class Certificate {
   readonly sigParams: D.Der | null;
   readonly signature: Uint8Array;
   readonly extensions = new Map<string, Uint8Array>();
+  /** The peer chain's next certificate, when returned by a TLS connection (X509Certificate.issuerCertificate). */
+  issuerCert: Certificate | undefined = undefined;
 
   constructor(der: Uint8Array) {
     this.raw = der;
@@ -108,12 +110,18 @@ export class Certificate {
     return f.length > 0 && f[0].tag === D.TAG.BOOLEAN && f[0].body[0] !== 0;
   }
 
-  /** subjectAltName entries as [type, value]. */
-  altNames(): [string, string][] {
+  /** subjectAltName entries as [type, value], or null when the SAN extension is present but malformed. */
+  altNames(): [string, string][] | null {
     const san = this.extensions.get(EXT.subjectAltName);
     if (!san) return [];
     const out: [string, string][] = [];
-    for (const g of D.items(D.parse(san, D.TAG.SEQUENCE))) {
+    let entries: D.Der[];
+    try {
+      entries = D.items(D.parse(san, D.TAG.SEQUENCE));
+    } catch {
+      return null;
+    }
+    for (const g of entries) {
       const latin1 = (): string => decodeBytes(g.body, 4);
       switch (g.tag) {
         case 0x82:
@@ -134,8 +142,13 @@ export class Certificate {
         case 0x88:
           out.push(['Registered ID', D.oidString({ tag: D.TAG.OID, body: g.body, raw: g.raw })]);
           break;
-        default:
+        case 0xa0:
+        case 0xa3:
+        case 0xa5:
           out.push(['othername', '<unsupported>']);
+          break;
+        default:
+          return null;
       }
     }
     return out;
@@ -164,29 +177,40 @@ export class Certificate {
   }
 
   verifyWith(rt: Runtime, key: AsymKey): boolean {
-    const s = SIGNATURES[this.sigOid];
-    if (!s) return false;
-    const opts: { padding?: number; saltLength?: number } = {};
-    let hash = s.hash;
-    if (s.pss) {
-      const params = this.sigParams ? D.items(this.sigParams) : [];
-      hash = 'sha1';
-      for (const p of params) {
-        if (p.tag === 0xa0) hash = HASH_OIDS[D.oidString(D.items(D.items(p)[0])[0])] ?? hash;
-        if (p.tag === 0xa2) opts.saltLength = D.small(D.items(p)[0]);
-      }
-      opts.padding = 6;
-    }
-    try {
-      const digest = hash ? { name: hash, digest: HASHES[hash](this.tbs) } : null;
-      return verify(rt, key, digest, this.tbs, this.signature, opts);
-    } catch {
-      return false;
-    }
+    return verifySigned(rt, key, this.tbs, this.sigOid, this.sigParams, this.signature);
   }
 }
 
 const HASHES: Record<string, (data: Uint8Array) => Uint8Array> = { sha1, sha224, sha256, sha384, sha512 };
+
+function verifySigned(
+  rt: Runtime,
+  key: AsymKey,
+  tbs: Uint8Array,
+  sigOid: string,
+  sigParams: D.Der | null,
+  signature: Uint8Array,
+): boolean {
+  const s = SIGNATURES[sigOid];
+  if (!s) return false;
+  const opts: { padding?: number; saltLength?: number } = {};
+  let hash = s.hash;
+  if (s.pss) {
+    const params = sigParams ? D.items(sigParams) : [];
+    hash = 'sha1';
+    for (const p of params) {
+      if (p.tag === 0xa0) hash = HASH_OIDS[D.oidString(D.items(D.items(p)[0])[0])] ?? hash;
+      if (p.tag === 0xa2) opts.saltLength = D.small(D.items(p)[0]);
+    }
+    opts.padding = 6;
+  }
+  try {
+    const digest = hash ? { name: hash, digest: HASHES[hash](tbs) } : null;
+    return verify(rt, key, digest, tbs, signature, opts);
+  } catch {
+    return false;
+  }
+}
 
 export function same(a: Uint8Array, b: Uint8Array): boolean {
   return a.length === b.length && a.every((x, i) => x === b[i]);
@@ -244,7 +268,81 @@ function colonHex(b: Uint8Array): string {
   return Array.from(b, (x) => x.toString(16).toUpperCase().padStart(2, '0')).join(':');
 }
 
-const hexUpper = (b: Uint8Array): string => decodeBytes(b, 5).toUpperCase();
+export const hexUpper = (b: Uint8Array): string => decodeBytes(b, 5).toUpperCase();
+
+export interface ParsedCrl {
+  issuerRaw: Uint8Array;
+  thisUpdate: Date;
+  nextUpdate: Date | null;
+  revokedSerials: Set<string>;
+  verifyWith(rt: Runtime, key: AsymKey): boolean;
+}
+
+/** Parses one DER-encoded X.509 CRL (CertificateList). */
+export function parseCrl(der: Uint8Array): ParsedCrl {
+  const top = D.items(D.parse(der, D.TAG.SEQUENCE));
+  if (top.length !== 3 || top[0].tag !== D.TAG.SEQUENCE || top[1].tag !== D.TAG.SEQUENCE || top[2].tag !== D.TAG.BIT_STRING) {
+    throw new D.DerError('invalid CRL');
+  }
+  const tbs = top[0].raw;
+  const outerAlg = D.items(top[1]);
+  if (outerAlg.length < 1) throw new D.DerError('invalid CRL signatureAlgorithm');
+  const sigOid = D.oidString(outerAlg[0]);
+  const sigParams = outerAlg[1] ?? null;
+  const signature = D.bits(top[2]);
+  const f = D.items(top[0]);
+  let at = 0;
+  if (f[at]?.tag === D.TAG.INTEGER) at++;
+  if (at + 3 > f.length || f[at].tag !== D.TAG.SEQUENCE || f[at + 1].tag !== D.TAG.SEQUENCE) {
+    throw new D.DerError('invalid TBSCertList');
+  }
+  const tbsAlg = D.items(f[at]);
+  if (tbsAlg.length < 1) throw new D.DerError('invalid TBSCertList signature');
+  if (D.oidString(tbsAlg[0]) !== sigOid) throw new D.DerError('mismatched CRL signatureAlgorithm');
+  for (const rdn of D.items(f[at + 1])) {
+    if (rdn.tag !== D.TAG.SET) throw new D.DerError('invalid CRL issuer RDN');
+    for (const atv of D.items(rdn)) {
+      if (atv.tag !== D.TAG.SEQUENCE) throw new D.DerError('invalid CRL issuer ATV');
+      const pair = D.items(atv);
+      if (pair.length !== 2) throw new D.DerError('invalid CRL issuer ATV');
+      D.oidString(pair[0]);
+    }
+  }
+  const issuerRaw = f[at + 1].raw;
+  const thisUpdate = time(f[at + 2]);
+  let nextUpdate: Date | null = null;
+  let next = at + 3;
+  if (f[next] && (f[next].tag === D.TAG.UTC_TIME || f[next].tag === D.TAG.GENERALIZED_TIME)) {
+    nextUpdate = time(f[next]);
+    next++;
+  }
+  const revokedSerials = new Set<string>();
+  if (f[next]?.tag === D.TAG.SEQUENCE) {
+    for (const entry of D.items(f[next])) {
+      const fields = D.items(D.parse(entry.raw, D.TAG.SEQUENCE));
+      if (fields.length < 2) throw new D.DerError('invalid revoked certificate entry');
+      revokedSerials.add(hexUpper(D.uint(fields[0])));
+      time(fields[1]);
+    }
+    next++;
+  }
+  if (f[next]?.tag === 0xa0) {
+    for (const ext of D.items(D.parse(f[next].body, D.TAG.SEQUENCE))) {
+      const ef = D.items(ext);
+      if (ef.length < 2) throw new D.DerError('invalid CRL extension');
+      D.oidString(ef[0]);
+    }
+    next++;
+  }
+  if (next !== f.length) throw new D.DerError('invalid TBSCertList trailing fields');
+  return {
+    issuerRaw,
+    thisUpdate,
+    nextUpdate,
+    revokedSerials,
+    verifyWith: (rt, key) => verifySigned(rt, key, tbs, sigOid, sigParams, signature),
+  };
+}
 
 export function fingerprints(raw: Uint8Array): { fingerprint: string; fingerprint256: string; fingerprint512: string } {
   return { fingerprint: colonHex(sha1(raw)), fingerprint256: colonHex(sha256(raw)), fingerprint512: colonHex(sha512(raw)) };
@@ -266,7 +364,8 @@ export function legacyObject(rt: Runtime, c: Certificate, toBuffer: (b: Uint8Arr
     issuer: nameObject(c.issuer),
   };
   const san = c.altNames();
-  if (san.length) o.subjectaltname = san.map(([k, v]) => `${k}:${quoted(v)}`).join(', ');
+  if (san === null) o.subjectaltname = 'DNS:';
+  else if (san.length) o.subjectaltname = san.map(([k, v]) => `${k}:${quoted(v)}`).join(', ');
   const ia = c.infoAccess();
   if (ia) o.infoAccess = ia;
   o.ca = c.isCA();
@@ -299,7 +398,9 @@ export function legacyObject(rt: Runtime, c: Certificate, toBuffer: (b: Uint8Arr
 
 /** DNS names in the certificate (subjectAltName; the subject's CNs when there are none, as OpenSSL). */
 function hostNames(c: Certificate, flags: number): string[] {
-  const dns = c.altNames().filter(([k]) => k === 'DNS').map(([, v]) => v);
+  const san = c.altNames();
+  if (san === null) return [];
+  const dns = san.filter(([k]) => k === 'DNS').map(([, v]) => v);
   const cn = c.subject.filter(([k]) => k === 'CN').map(([, v]) => v);
   if (flags & X509_CHECK_FLAG_NEVER_CHECK_SUBJECT) return dns;
   return dns.length && !(flags & X509_CHECK_FLAG_ALWAYS_CHECK_SUBJECT) ? dns : [...dns, ...cn];
@@ -356,6 +457,7 @@ export function createX509Class(rt: Runtime, toBuffer: (b: Uint8Array) => Uint8A
     issuer(): string { return nameString(cert(this).issuer, '\n'); }
     subjectAltName(): string | undefined {
       const san = cert(this).altNames();
+      if (san === null) throw Object.assign(new Error('Failed to format subject alternative name'), { code: 'ERR_CRYPTO_OPERATION_FAILED' });
       return san.length ? san.map(([k, v]) => `${k}:${quoted(v)}`).join(', ') : undefined;
     }
     infoAccess(): string | undefined { return cert(this).infoAccess(); }
@@ -379,13 +481,16 @@ export function createX509Class(rt: Runtime, toBuffer: (b: Uint8Array) => Uint8A
     }
     checkEmail(email: string, flags: number): string | undefined {
       const c = cert(this);
-      const all = c.altNames().filter(([k]) => k === 'email').map(([, v]) => v);
+      const san = c.altNames();
+      if (san === null) return undefined;
+      const all = san.filter(([k]) => k === 'email').map(([, v]) => v);
       if (!all.length || flags & X509_CHECK_FLAG_ALWAYS_CHECK_SUBJECT) all.push(...c.subject.filter(([k]) => k === 'emailAddress').map(([, v]) => v));
       return all.find((e) => e.toLowerCase() === email.toLowerCase()) ? email : undefined;
     }
     checkIP(ip: string): string | undefined {
       const want = canonicalIp(ip);
-      return cert(this).altNames().some(([k, v]) => k === 'IP Address' && canonicalIp(v) === want) ? ip : undefined;
+      const san = cert(this).altNames();
+      return san && san.some(([k, v]) => k === 'IP Address' && canonicalIp(v) === want) ? ip : undefined;
     }
     checkIssued(other: unknown): boolean {
       const o = certOf(other);
@@ -405,7 +510,7 @@ export function createX509Class(rt: Runtime, toBuffer: (b: Uint8Array) => Uint8A
       return !!k && cert(this).verifyWith(rt, k);
     }
     toLegacy(): AnyObject { return legacyObject(rt, cert(this), toBuffer); }
-    getIssuerCert(): undefined { return undefined; }
+    getIssuerCert(): Certificate | undefined { return cert(this).issuerCert; }
   }
   return { NativeX509Certificate, certOf };
 }

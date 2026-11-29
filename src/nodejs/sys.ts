@@ -170,6 +170,8 @@ export class Sys {
   }
 }
 
+const objectKeys = Object.keys;
+
 /** Byte arrays in a decoded value are views of the channel: copy them out. */
 function copy(v: KValue): KValue {
   if (v instanceof Uint8Array) return v.slice();
@@ -178,7 +180,7 @@ function copy(v: KValue): KValue {
     return v;
   }
   if (v !== null && typeof v === 'object') {
-    const keys = Object.keys(v);
+    const keys = objectKeys(v);
     for (let i = 0; i < keys.length; i++) {
       const k = keys[i];
       v[k] = copy(v[k]);

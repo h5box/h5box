@@ -356,6 +356,7 @@ export const IPPROTO_IP = 0;
 export const IPPROTO_TCP = 6;
 export const IPPROTO_UDP = 17;
 export const IPPROTO_IPV6 = 41;
+export const IP_TOS = 1;
 export const IP_TTL = 2;
 export const IP_MULTICAST_IF = 32;
 export const IP_MULTICAST_TTL = 33;

@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import v8 from 'node:v8';
+import { Worker } from 'node:worker_threads';
 import { createBufferBinding, createStringDecoderBinding, decodeBytes, encodeString } from '../../src/nodejs/bindings/buffer.ts';
 import { ipv6Bytes } from '../../src/nodejs/bindings/cares.ts';
 import { parseEnv } from '../../src/nodejs/bindings/core.ts';
@@ -15,6 +16,7 @@ import { createUrlBinding } from '../../src/nodejs/bindings/url.ts';
 import { normalizePath } from '../../src/nodejs/bindings/wasi.ts';
 import { parseCommandLine } from '../../src/nodejs/cli.ts';
 import type { Runtime } from '../../src/nodejs/runtime.ts';
+import { SharedEnv } from '../../src/nodejs/shared-env.ts';
 import { errmessage, errname } from '../../src/nodejs/uv.ts';
 import { NATIVE_ENTRY, haveNative, libNative, libSources, loadLib } from '../../src/nodejs/lib.ts';
 import { nativeEntry } from '../../tools/nodejs/build.mjs';
@@ -418,3 +420,58 @@ describe('Node.js runtime: lexical eval pre-filter and bounded rewrite cache', (
     assert.ok(cache2.get(b, true, false, 0, 'a.js'));
   });
 });
+
+describe('Node.js runtime: SharedEnv killed-thread recovery', () => {
+  it('releases H_LOCK via CAS so a stale owner cannot clear another thread lock', () => {
+    const env = SharedEnv.create({ A: '1' }, () => true, 10);
+    const hdr = new Int32Array(env.sab, 0, 8);
+    // Simulate tid 20 owning H_LOCK while stale tid 10 runs unlock().
+    Atomics.store(hdr, 0, 20);
+    (env as unknown as { unlock(): void }).unlock();
+    assert.equal(Atomics.load(hdr, 0), 20, 'stale owner must not clear H_LOCK held by another tid');
+    // The real owner releasing via CAS clears H_LOCK to 0.
+    const env20 = new SharedEnv(env.sab, () => true, 20);
+    (env20 as unknown as { unlock(): void }).unlock();
+    assert.equal(Atomics.load(hdr, 0), 0);
+  });
+
+  it('recovers when a killed writer leaves H_SEQ odd with H_LOCK === 0 instead of spinning forever', async () => {
+    const env = SharedEnv.create({ A: '1', B: 'two' }, () => true, 10);
+    const hdr = new Int32Array(env.sab, 0, 8);
+    // Leave H_LOCK unlocked (0) while H_SEQ is odd (simulating a zombie writer after lock reclamation).
+    Atomics.store(hdr, 0, 0);
+    Atomics.store(hdr, 1, Atomics.load(hdr, 1) | 1);
+
+    const sharedEnvUrl = new URL('../../src/nodejs/shared-env.ts', import.meta.url).href;
+    const result = await new Promise<{ ok: boolean; store?: Record<string, string>; seq?: number; lock?: number }>((resolve, reject) => {
+      const w = new Worker(
+        `import { parentPort, workerData } from 'node:worker_threads';
+         const { SharedEnv } = await import(workerData.url);
+         const reader = new SharedEnv(workerData.sab, () => true, 20);
+         const store = Object.create(null);
+         reader.sync(store);
+         const hdr = new Int32Array(workerData.sab, 0, 8);
+         parentPort.postMessage({ ok: true, store: { ...store }, seq: Atomics.load(hdr, 1), lock: Atomics.load(hdr, 0) });`,
+        { eval: true, workerData: { sab: env.sab, url: sharedEnvUrl } },
+      );
+      const timer = setTimeout(() => {
+        void w.terminate();
+        resolve({ ok: false });
+      }, 1500);
+      w.once('message', (msg) => {
+        clearTimeout(timer);
+        resolve(msg);
+      });
+      w.once('error', (err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+    });
+
+    assert.equal(result.ok, true, 'sync() spun forever on odd H_SEQ with H_LOCK === 0');
+    assert.deepEqual(result.store, { A: '1', B: 'two' });
+    assert.equal((result.seq! & 1), 0, 'H_SEQ should be restored to even');
+    assert.equal(result.lock, 0, 'H_LOCK should be released');
+  });
+});
+

@@ -89,7 +89,7 @@ export class Loop {
   readonly eldMonitors = new Set<EldMonitor>();
   /** Referenced active handles and requests. */
   private refs = 0;
-  private readonly activeHandles = new Set<{ resourceName: string }>();
+  private readonly handleWraps = new Set<{ resourceName: string; hasRef(): boolean; [key: string | symbol]: unknown }>();
   private readonly activeRequests = new Map<object, string>();
   private readonly watches = new Map<number, Watch>();
   private readonly pending: (() => void)[] = [];
@@ -159,15 +159,12 @@ export class Loop {
     this.refs--;
   }
 
-  addHandle(handle: { resourceName: string }): void {
-    if (this.activeHandles.has(handle)) return;
-    this.activeHandles.add(handle);
-    this.ref();
+  trackHandle(handle: { resourceName: string; hasRef(): boolean; [key: string | symbol]: unknown }): void {
+    this.handleWraps.add(handle);
   }
 
-  removeHandle(handle: { resourceName: string }): void {
-    if (!this.activeHandles.delete(handle)) return;
-    this.unref();
+  untrackHandle(handle: { resourceName: string; hasRef(): boolean; [key: string | symbol]: unknown }): void {
+    this.handleWraps.delete(handle);
   }
 
   addRequest(req: object, resourceName: string): void {
@@ -178,9 +175,11 @@ export class Loop {
     this.activeRequests.delete(req);
   }
 
-  handles(): object[] {
+  handles(ownerSymbol: symbol): object[] {
     const out: object[] = [];
-    this.activeHandles.forEach((h) => out.push(h));
+    this.handleWraps.forEach((h) => {
+      if (h.hasRef()) out.push((h[ownerSymbol] as object | undefined) ?? h);
+    });
     return out;
   }
 
@@ -192,7 +191,9 @@ export class Loop {
 
   activeResources(): string[] {
     const out: string[] = [];
-    this.activeHandles.forEach((h) => out.push(h.resourceName));
+    this.handleWraps.forEach((h) => {
+      if (h.hasRef()) out.push(h.resourceName);
+    });
     this.activeRequests.forEach((name) => out.push(name));
     for (let i = 0; i < this.timeoutInfo[0]; i++) out.push('Timeout');
     for (let i = 0; i < this.immediateInfo[1]; i++) out.push('Immediate');
@@ -243,18 +244,22 @@ export class Loop {
     if (this.timerDue === null || this.timerDue > this.now || !this.processTimers) return;
     this.timerDue = null;
     // As Environment::RunTimers: when a callback throws (reported to 'uncaughtException'), the other due timers still run.
-    let next: number | null = null;
-    while (next === null) {
+    // Apply the next expiry immediately after processTimers returns (before hooks.call runs nextTicks), so timers scheduled
+    // from a nextTick callback (e.g. stream.resume() -> 'data' -> setTimeout) are not overwritten by the stale return value.
+    let done = false;
+    while (!done) {
       this.invoke(() => {
-        next = this.processTimers!(this.now);
+        const next = this.processTimers!(this.now);
+        done = true;
+        // 0: no timers left; otherwise the next expiry, negative when no timer left is referenced.
+        if (next === 0) {
+          this.timerDue = null;
+          this.timerRef = false;
+        } else {
+          this.timerDue = Math.abs(next);
+          this.timerRef = next > 0;
+        }
       });
-    }
-    // 0: no timers left; otherwise the next expiry, negative when no timer left is referenced.
-    if (next === 0) {
-      this.timerRef = false;
-    } else {
-      this.timerDue = Math.abs(next);
-      this.timerRef = next > 0;
     }
   }
 
@@ -288,6 +293,11 @@ export class Loop {
   }
 
   // --- descriptors -------------------------------------------------------------------------
+
+  /** Whether `fd` is currently watched on this loop (libuv's uv__fd_exists). */
+  hasWatch(fd: number): boolean {
+    return this.watches.has(fd);
+  }
 
   /** Calls `cb` while `fd` is ready for `events` (level-triggered); events 0 stops watching. */
   watch(fd: number, events: number, cb: ReadyCallback): void {
@@ -427,14 +437,30 @@ export class Loop {
       if (notified) Atomics.notify(wake!.words, wake!.slot);
     }
     this.updateTime();
-    if (r === -E.INTR || this.sys.signalPending()) this.dispatchSignals();
-    const ready = Array.isArray(r) ? (r as { events: number; data: bigint }[]) : [];
+    let ready = Array.isArray(r) ? (r as { events: number; data: bigint }[]) : [];
+    if (r === -E.INTR) {
+      const polled = this.sys.call(K.epoll_wait, this.epfd, MAX_EVENTS, 0, null);
+      if (Array.isArray(polled)) ready = polled as { events: number; data: bigint }[];
+    }
     this.events += ready.length;
     for (let i = 0; i < ready.length; i++) {
       const ev = ready[i];
       const w = this.watches.get(Number(ev.data));
       if (w) this.invoke(() => w.cb(ev.events));
     }
+    if (ready.length > 0 && (this.sys.signalPending() || this.takenSignals.length > 0)) {
+      const more = this.sys.call(K.epoll_wait, this.epfd, MAX_EVENTS, 0, null);
+      if (Array.isArray(more) && more.length > 0) {
+        const extra = more as { events: number; data: bigint }[];
+        this.events += extra.length;
+        for (let i = 0; i < extra.length; i++) {
+          const ev = extra[i];
+          const w = this.watches.get(Number(ev.data));
+          if (w) this.invoke(() => w.cb(ev.events));
+        }
+      }
+    }
+    if (r === -E.INTR || this.sys.signalPending() || this.takenSignals.length > 0) this.dispatchSignals();
     this.runAll(this.poolDone);
     const messages = this.messages;
     if (messages?.pending()) this.invoke(() => messages.deliver());
@@ -451,7 +477,7 @@ export class Loop {
   private sampleEld(turnStartMs: number): void {
     if (this.eldMonitors.size === 0) return;
     const nowMs = this.host.now();
-    for (const m of this.eldMonitors) {
+    this.eldMonitors.forEach((m) => {
       if (m.samplePerIteration) {
         m.record(Math.max(1, Math.round((nowMs - turnStartMs) * 1e6)));
         m.lastMs = nowMs;
@@ -460,12 +486,14 @@ export class Loop {
         m.record(Math.max(1, Math.round(delayMs * 1e6)));
         m.lastMs = nowMs;
       }
-    }
+    });
   }
 
   /** The thread ends: its descriptors (those watched, its epoll's) go with it, as a worker's handles do in Node. */
   close(): void {
-    for (const fd of this.watches.keys()) if (fd > 2) this.sys.call(K.close, fd);
+    this.watches.forEach((_w, fd) => {
+      if (fd > 2) this.sys.call(K.close, fd);
+    });
     this.sys.call(K.close, this.epfd);
   }
 
@@ -491,7 +519,10 @@ export class Loop {
         await this.poll();
         await this.drain();
         // As RunAndClearNativeImmediates: those queued meanwhile run now too.
-        while (this.immediates.length > 0) this.invoke(this.immediates.shift()!);
+        while (this.immediates.length > 0) {
+          this.invoke(this.immediates.shift()!);
+          if (this.immediates.length === 0) await this.drain();
+        }
         if (this.immediateInfo[0] > 0 && this.processImmediate) {
           // As CheckImmediate: after an immediate throws (reported), the rest of the queue still runs now.
           do this.invoke(this.processImmediate);

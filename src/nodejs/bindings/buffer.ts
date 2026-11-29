@@ -246,6 +246,38 @@ export function createBufferBinding(): Binding {
   return {
     kMaxLength: 2 ** 53 - 1,
     kStringMaxLength: (1 << 29) - 24,
+    mask(source: ArrayBufferView, output: ArrayBufferView, offset: number, length: number, maskValue: number): boolean {
+      if ((output.buffer as { immutable?: boolean }).immutable) return false;
+      if (length === 0) return true;
+      const src = new Uint8Array(source.buffer, source.byteOffset, length);
+      const dst = new Uint8Array(output.buffer, output.byteOffset + offset, length);
+      const m0 = maskValue & 0xff;
+      const m1 = (maskValue >>> 8) & 0xff;
+      const m2 = (maskValue >>> 16) & 0xff;
+      const m3 = (maskValue >>> 24) & 0xff;
+      const dstStart = output.byteOffset + offset;
+      // Overlapping forward copy (dst starts inside src): iterate backward to preserve unread source bytes.
+      if (source.buffer === output.buffer && dstStart > source.byteOffset && dstStart < source.byteOffset + length) {
+        for (let i = length - 1; i >= 0; i--) {
+          const r = i & 3;
+          dst[i] = src[i] ^ (r === 0 ? m0 : r === 1 ? m1 : r === 2 ? m2 : m3);
+        }
+      } else {
+        let i = 0;
+        const limit = length - 3;
+        for (; i < limit; i += 4) {
+          dst[i] = src[i] ^ m0;
+          dst[i + 1] = src[i + 1] ^ m1;
+          dst[i + 2] = src[i + 2] ^ m2;
+          dst[i + 3] = src[i + 3] ^ m3;
+        }
+        for (; i < length; i++) {
+          const r = i & 3;
+          dst[i] = src[i] ^ (r === 0 ? m0 : r === 1 ? m1 : r === 2 ? m2 : m3);
+        }
+      }
+      return true;
+    },
     atob(input: string): string | number {
       const s = input.replace(/[\t\n\f\r ]/g, '');
       let body = s.length % 4 === 0 ? s.replace(/==?$/, '') : s;

@@ -28,6 +28,13 @@ export interface EnvLoader {
   warn(message: string): void;
 }
 
+/** Node's default TLS cipher list (DEFAULT_CIPHER_LIST_CORE). */
+export const DEFAULT_TLS_CIPHERS =
+  'TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256:ECDHE-RSA-AES128-GCM-SHA256:' +
+  'ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-AES256-GCM-SHA384:DHE-RSA-AES128-GCM-SHA256:' +
+  'ECDHE-RSA-AES128-SHA256:DHE-RSA-AES128-SHA256:ECDHE-RSA-AES256-SHA384:DHE-RSA-AES256-SHA384:ECDHE-RSA-AES256-SHA256:' +
+  'DHE-RSA-AES256-SHA256:HIGH:!aNULL:!eNULL:!EXPORT:!DES:!RC4:!MD5:!PSK:!SRP:!CAMELLIA';
+
 /** Every Node CLI option with its typed default (null-prototype so Object.prototype cannot leak). */
 function defaults(): Record<string, unknown> {
   return Object.assign(Object.create(null) as Record<string, unknown>, {
@@ -143,7 +150,7 @@ function defaults(): Record<string, unknown> {
     '--localstorage-file': '',
     '--max-http-header-size': 16 * 1024,
     '--network-family-autoselection': true,
-    '--network-family-autoselection-attempt-timeout': 250,
+    '--network-family-autoselection-attempt-timeout': 500,
     // Negated forms that lib/ queries directly via getOptionValue('--no-...').
     '--no-addons': false,
     '--no-deprecation': false,
@@ -153,6 +160,10 @@ function defaults(): Record<string, unknown> {
     '--openssl-legacy-provider': false,
     '--openssl-shared-config': false,
     '--pending-deprecation': false,
+    '--perf-basic-prof': false,
+    '--perf-basic-prof-only-functions': false,
+    '--perf-prof': false,
+    '--perf-prof-unwinding-info': false,
     '--permission': false,
     '--permission-audit': false,
     '--preserve-symlinks': false,
@@ -206,11 +217,7 @@ function defaults(): Record<string, unknown> {
     '--title': '',
     // --- node tls (begin) ---
     // tls.DEFAULT_CIPHERS: Node's default list (DEFAULT_CIPHER_LIST_CORE); an empty one makes every TLS context fail.
-    '--tls-cipher-list':
-      'TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256:ECDHE-RSA-AES128-GCM-SHA256:' +
-      'ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-AES256-GCM-SHA384:DHE-RSA-AES128-GCM-SHA256:' +
-      'ECDHE-RSA-AES128-SHA256:DHE-RSA-AES128-SHA256:ECDHE-RSA-AES256-SHA384:DHE-RSA-AES256-SHA384:ECDHE-RSA-AES256-SHA256:' +
-      'DHE-RSA-AES256-SHA256:HIGH:!aNULL:!eNULL:!EXPORT:!DES:!RC4:!MD5:!PSK:!SRP:!CAMELLIA',
+    '--tls-cipher-list': DEFAULT_TLS_CIPHERS,
     // --- node tls (end) ---
     '--tls-keylog': '',
     '--tls-max-v1.2': false,
@@ -569,6 +576,10 @@ export function parseCommandLine(argv: string[], env: string[], envLoader?: EnvL
     throw new UsageError(`bad option: ${rawOpt}`, 9);
   };
 
+  if (envGet('NODE_USE_SYSTEM_CA') === '1') {
+    options['--use-system-ca'] = true;
+  }
+
   const envCursor = { i: 0 };
   while (envCursor.i < fromEnv.length) {
     if (!take(fromEnv, envCursor, false)) envCursor.i++;
@@ -580,6 +591,9 @@ export function parseCommandLine(argv: string[], env: string[], envLoader?: EnvL
 
   if (options['--check'] && options['[has_eval_string]']) {
     throw new UsageError('either --check or --eval can be used, not both', 9);
+  }
+  if (options['--tls-min-v1.3'] && options['--tls-max-v1.2']) {
+    throw new UsageError('either --tls-min-v1.3 or --tls-max-v1.2 can be used, not both', 9);
   }
   if (benchOptionGiven && !options['--experimental-bench']) {
     throw new UsageError('--experimental-bench is required', 9);
@@ -652,6 +666,122 @@ export class UsageError extends Error {
     super(message);
     this.exitCode = exitCode;
   }
+}
+
+/** Options scoped to the main process (not allowed in explicit Worker execArgv, ignored in Worker NODE_OPTIONS). */
+const PER_PROCESS_OPTIONS = new Set([
+  '--title', '--v8-pool-size', '--icu-data-dir', '--openssl-config', '--openssl-shared-config',
+  '--openssl-legacy-provider', '--use-openssl-ca', '--use-bundled-ca',
+  '--secure-heap', '--secure-heap-min', '--force-fips', '--disable-sigusr1',
+  '--diagnostic-dir', '--report-directory', '--report-filename', '--report-on-fatalerror',
+  '--report-on-signal', '--report-signal', '--report-uncaught-exception', '--report-compact',
+  '--report-exclude-env', '--report-exclude-network', '--max-http-header-size', '--dns-result-order',
+  '--use-env-proxy', '--version', '--help', '--check', '--eval', '--print', '--interactive',
+  '--test', '--bench', '--watch', '--build-snapshot', '--build-snapshot-config', '--snapshot-blob',
+  '--v8-options', '--inspect', '--inspect-brk', '--inspect-wait', '--env-file', '--env-file-if-exists',
+  '--compile-cache', '--prof', '--prof-process', '--completion-bash',
+]);
+
+function validateWorkerTokenList(tokens: string[], isNodeOptions: boolean): string[] {
+  const options = defaults();
+  const errors: string[] = [];
+  for (let i = 0; i < tokens.length; ) {
+    const raw = tokens[i++];
+    if (raw === '--') {
+      if (isNodeOptions) errors.push('-- is not allowed in NODE_OPTIONS');
+      else break;
+      continue;
+    }
+    if (!raw.startsWith('-') || raw === '-') {
+      errors.push(isNodeOptions ? `${raw} is not allowed in NODE_OPTIONS` : raw);
+      continue;
+    }
+    let rawOpt = raw;
+    let value: string | undefined;
+    const eq = raw.indexOf('=');
+    if (raw.startsWith('--') && eq > 0) {
+      value = raw.slice(eq + 1);
+      rawOpt = raw.slice(0, eq);
+    }
+    const normalized = normalizeOpt(rawOpt);
+    if (isNodeOptions && DISALLOWED_IN_NODE_OPTIONS.has(normalized)) {
+      errors.push(`${rawOpt} is not allowed in NODE_OPTIONS`);
+      continue;
+    }
+    let name = normalized;
+    if (name.startsWith('--no-')) {
+      const base = `--${name.slice(5)}`;
+      if (base in options) {
+        if (typeof options[base] !== 'boolean') {
+          errors.push(`${rawOpt} is an invalid negation because it is not a boolean option`);
+          continue;
+        }
+        name = base;
+      } else if (isNodeOptions && (IGNORED.test(name) || IGNORED.test(base) || INSPECT.test(base))) {
+        continue;
+      } else {
+        errors.push(isNodeOptions ? `${rawOpt} is not allowed in NODE_OPTIONS` : raw);
+        continue;
+      }
+    }
+    if (isNodeOptions) {
+      if (INSPECT.test(name)) continue;
+      if (V8_WITH_VALUE.has(name)) {
+        if (value === undefined) {
+          if (i >= tokens.length) errors.push(`${rawOpt} requires an argument`);
+          else i++;
+        }
+        continue;
+      }
+      if (name in options) {
+        if (typeof options[name] === 'boolean') {
+          if (value !== undefined) errors.push(`${raw} is not allowed in NODE_OPTIONS`);
+        } else if (value === undefined) {
+          if (i >= tokens.length) errors.push(`${rawOpt} requires an argument`);
+          else i++;
+        }
+        continue;
+      }
+      if (IGNORED.test(normalized) || IGNORED.test(name)) continue;
+      errors.push(`${rawOpt} is not allowed in NODE_OPTIONS`);
+    } else {
+      if (PER_PROCESS_OPTIONS.has(name) || !(name in options)) {
+        errors.push(raw);
+        continue;
+      }
+      if (typeof options[name] === 'boolean') {
+        if (value !== undefined) errors.push(raw);
+      } else if (value === undefined) {
+        if (i >= tokens.length) errors.push(`${rawOpt} requires an argument`);
+        else i++;
+      }
+    }
+  }
+  return errors;
+}
+
+/** Validates explicit Worker execArgv and Worker NODE_OPTIONS (node_worker.cc). */
+export function validateWorkerOptions(
+  execArgv: string[] | undefined,
+  nodeOptions: string | undefined,
+): { invalidExecArgv?: string[]; invalidNodeOptions?: string[] } {
+  const out: { invalidExecArgv?: string[]; invalidNodeOptions?: string[] } = {};
+  if (execArgv !== undefined) {
+    const errs = validateWorkerTokenList(execArgv, false);
+    if (errs.length > 0) out.invalidExecArgv = errs;
+  }
+  if (nodeOptions) {
+    let tokens: string[];
+    try {
+      tokens = splitNodeOptions(nodeOptions);
+    } catch (err) {
+      out.invalidNodeOptions = [(err as Error).message];
+      return out;
+    }
+    const errs = validateWorkerTokenList(tokens, true);
+    if (errs.length > 0) out.invalidNodeOptions = errs;
+  }
+  return out;
 }
 
 /** NODE_OPTIONS as node_options.cc's ParseNodeOptionsEnvVar splits it: on spaces, but not in double quotes ("\\" escapes). */
