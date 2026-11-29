@@ -28,15 +28,12 @@ const ZH = {
   newFileName: '新建文本文档.txt',
   refresh: '刷新',
   more: '还有 {n} 项',
-  moveTo: '移动到 {dir}',
-  copyTo: '复制到 {dir}',
   cancel: '取消',
   readOnly: '这个位置是只读的，或者要先授予写入：这里改不了。',
   exists: '已有同名的项。',
   noSpace: '空间不够。',
   notTextFile: '“{name}”不是文本文件，没有打开。',
   badName: '文件名不能为空，也不能含“/”。',
-  noFolderDownload: '文件夹不能下载：请下载里面的文件。',
   tasks: '文件操作',
   undo: '撤销 {what}',
   undoNothing: '撤销',
@@ -47,8 +44,6 @@ const ZH = {
     name: '回收站',
     empty: '清空回收站',
     restore: '还原',
-    erase: '永久删除',
-    unknownLeft: '有 {n} 项的原位置未知，没有还原。',
   },
 };
 
@@ -77,15 +72,12 @@ const EN: FileWords = {
   newFileName: 'New Text Document.txt',
   refresh: 'Refresh',
   more: '{n} more',
-  moveTo: 'Move to {dir}',
-  copyTo: 'Copy to {dir}',
   cancel: 'Cancel',
   readOnly: 'This location is read-only, or writing to it needs a grant first: nothing can be changed here.',
   exists: 'There is already an item with that name.',
   noSpace: 'There is not enough space.',
   notTextFile: '“{name}” is not a text file: it was not opened.',
   badName: 'A file name cannot be empty or contain “/”.',
-  noFolderDownload: 'Folders cannot be downloaded: download the files in them.',
   tasks: 'File operations',
   undo: 'Undo {what}',
   undoNothing: 'Undo',
@@ -96,12 +88,17 @@ const EN: FileWords = {
     name: 'Recycle Bin',
     empty: 'Empty Recycle Bin',
     restore: 'Restore',
-    erase: 'Delete permanently',
-    unknownLeft: '{n} {n?item has|items have} no known original location and {n?was|were} not restored.',
   },
 };
 
 const WINDOW_ZH = {
+  // The panel of Alt+PageDown (winkeys.ts).
+  switchWindows: '切换窗口',
+  // Where a drag would put what it holds (drag.ts), and a folder chosen to download.
+  moveTo: '移动到 {dir}',
+  copyTo: '复制到 {dir}',
+  noFolderDownload: '文件夹不能下载：请下载里面的文件。',
+  erase: '永久删除',
   close: '关闭',
   empty: '此文件夹为空。',
   gone: '“{name}”已经不在原处：这里是它上面的“{dir}”。',
@@ -182,6 +179,11 @@ const WINDOW_ZH = {
 export type WindowWords = typeof WINDOW_ZH;
 
 const WINDOW_EN: WindowWords = {
+  switchWindows: 'Switch windows',
+  moveTo: 'Move to {dir}',
+  copyTo: 'Copy to {dir}',
+  noFolderDownload: 'Folders cannot be downloaded: download the files in them.',
+  erase: 'Delete permanently',
   close: 'Close',
   empty: 'This folder is empty.',
   gone: '“{name}” is no longer where it was: this is “{dir}”, above it.',
@@ -287,6 +289,7 @@ const OP_ZH = {
   putting: '正在将 {n} 个项目移到回收站',
   restoredAs: '“{name}”的原处已有同名的项：还原成了“{to}”。',
   restoredMany: '有 {n} 项的原处已有同名的项：还原成了带编号的名字。',
+  unknownLeft: '有 {n} 项的原位置未知，没有还原。',
   emptyAsk: '确实要永久删除回收站里的 {n} 个项目吗？',
   emptyAskOne: '确实要永久删除回收站里的这 1 个项目吗？',
   notHere: '这个位置不经回收站，删除就是永久删除。',
@@ -331,6 +334,7 @@ const OP_EN: OpWords = {
   putting: 'Moving to the Recycle Bin: {n}',
   restoredAs: 'Where “{name}” was, its name is taken: it was restored as “{to}”.',
   restoredMany: '{n} {n?item|items} had one of the same name where {n?it was|they were}: {n?it was|they were} restored with a number in {n?its name|their names}.',
+  unknownLeft: '{n} {n?item has|items have} no known original location and {n?was|were} not restored.',
   emptyAsk: 'Are you sure you want to permanently delete the {n} {n?item|items} in the Recycle Bin?',
   emptyAskOne: 'Are you sure you want to permanently delete the item in the Recycle Bin?',
   notHere: 'This location does not go through the Recycle Bin: deleting is for good.',
@@ -370,11 +374,11 @@ export function mountedText(w: OpWords, error: string | undefined, kind: string)
 
 // The task manager's (docs/desktop.md 任务管理器): its name, which the desktop's entries say, in desktop.js; the rest
 // (with a limit that took effect: by box.onLimit's kind, of the box's limits, which have no CPU time), in desktop.tasks.js.
-const TASK_ZH = { taskManager: '任务管理器' };
+const TASK_ZH = { taskManager: '任务管理器', showDesktop: '显示桌面' };
 
 export type TaskWords = typeof TASK_ZH;
 
-const TASK_EN: TaskWords = { taskManager: 'Task Manager' };
+const TASK_EN: TaskWords = { taskManager: 'Task Manager', showDesktop: 'Show desktop' };
 
 const TASK_WINDOW_ZH = {
   name: '名称',

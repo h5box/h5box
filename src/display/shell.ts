@@ -7,6 +7,7 @@
 // nor panel. Styles are its own, in the screen's shadow root.
 
 import type { WindowChange, WindowInfo } from './display.ts';
+import type { Rect } from './positioner.ts';
 import { BOTTOM, framePart, LEFT, RIGHT, TITLE, TOP, type ScreenFrame, type ScreenWindow, type ShellMetrics } from './screen.ts';
 
 /** The frame's title bar, its border, the panel: CSS pixels. */
@@ -45,8 +46,8 @@ export interface Shell {
   labels: ShellLabels;
   /** Draws a window's button in the panel (a desktop: its application's icon and name); null: the window's title. */
   decorate: ((button: HTMLButtonElement, w: ScreenWindow) => void) | null;
-  /** The windows changed (the screen's layout): bottom to top. */
-  layout(windows: ScreenWindow[]): void;
+  /** The windows changed (the screen's layout): bottom to top; `snap`, where a window moved now would go if let go (ToPage layout). */
+  layout(windows: ScreenWindow[], snap?: Rect): void;
   remove(): void;
 }
 
@@ -63,6 +64,10 @@ const STYLE = `
 .frame { position: absolute; box-sizing: border-box; }
 .frame .edge { position: absolute; inset: var(--b); border-radius: 7px 7px 0 0; box-shadow: 0 0 0 1px rgb(0 0 0 / 60%), 0 6px 18px rgb(0 0 0 / 40%); pointer-events: none; }
 .frame.max .edge { border-radius: 0; box-shadow: none; }
+.snap { position: absolute; box-sizing: border-box; border: 1px solid rgb(255 255 255 / 60%); border-radius: 8px; background: rgb(96 160 255 / 26%); box-shadow: inset 0 0 0 1px rgb(0 0 0 / 25%); pointer-events: none;
+  animation: h5box-snap 0.12s ease-out; }
+@keyframes h5box-snap { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .snap { animation: none; } }
 .bar { position: absolute; left: var(--b); right: var(--b); top: var(--b); height: var(--t); box-sizing: border-box; display: flex; align-items: center; gap: 2px;
   padding: 0 4px 0 10px; border-radius: 7px 7px 0 0; background: #383838; color: #bbb; font: 13px/1.2 system-ui, -apple-system, "Segoe UI", sans-serif; user-select: none; -webkit-user-select: none; }
 .frame.max .bar { border-radius: 0; }
@@ -187,7 +192,8 @@ class Frame {
     this.el.style.setProperty('--b', `${f.border}px`);
     this.el.style.setProperty('--t', `${f.title}px`);
     this.el.classList.toggle('focused', info.focused);
-    this.el.classList.toggle('max', info.state === 'maximized');
+    // Maximized or tiled (no border): square corners, no shadow.
+    this.el.classList.toggle('max', !f.border);
     this.el.setAttribute('aria-label', nameOf(info));
     if (this.title.textContent !== nameOf(info)) this.title.textContent = nameOf(info);
     const maximized = info.state === 'maximized';
@@ -226,13 +232,16 @@ export function createShell(host: ShellHost): Shell {
   panel.append(tasks);
   host.root.append(panel);
   const buttons = new Map<number, HTMLButtonElement>();
+  // Where a window moved would go (ToPage layout's snap): under it, over the others.
+  const preview = document.createElement('div');
+  preview.className = 'snap';
   const shell: Shell = {
     sheet,
     panel,
     tasks,
     labels: LABELS,
     decorate: null,
-    layout(windows) {
+    layout(windows, snap) {
       const seen = new Set<number>();
       windows.forEach((w, i) => {
         let f = frames.get(w.id);
@@ -277,11 +286,20 @@ export function createShell(host: ShellHost): Shell {
       });
       for (const [id, f] of frames) if (!windows.some((w) => w.id === id)) (f.el.remove(), frames.delete(id));
       for (const [id, b] of buttons) if (!seen.has(id)) (b.remove(), buttons.delete(id));
+      if (snap) {
+        // The window moved is the top one shown (a press raises it): between its frame (2i + 1) and the one below.
+        const i = windows.findLastIndex((w) => !w.hidden);
+        const f = frames.get(windows[i]?.id);
+        Object.assign(preview.style, { left: `${snap.x}px`, top: `${snap.y}px`, width: `${snap.width}px`, height: `${snap.height}px`, zIndex: String(2 * i + 1) });
+        if (f && preview.nextSibling !== f.el) f.el.before(preview);
+        else if (!preview.parentNode) host.screen.append(preview);
+      } else if (preview.parentNode) preview.remove();
       // Kiosk: one window, fullscreen.
       panel.hidden = windows.length === 1 && windows[0].info.state === 'fullscreen';
     },
     remove() {
       for (const f of frames.values()) f.el.remove();
+      preview.remove();
       panel.remove();
     },
   };

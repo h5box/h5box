@@ -10,7 +10,7 @@ import { BIN } from '../home.ts';
 import { dirOf, nameOf, type Files, type Id } from './client.ts';
 import { TRASH_EMPTY, TRASH_FULL } from './icons.ts';
 import type { Dirs, Item, SystemIcon } from './model.ts';
-import type { Ops, Source, Task } from './ops.ts';
+import type { Ops, Task } from './ops.ts';
 import type { MenuItem } from './shell.ts';
 import { fill, type FileWords } from './words.ts';
 
@@ -95,55 +95,10 @@ export class Trash {
   }
 
   /**
-   * Puts `sources` into the trash, one after another, each by a rename that replaces nothing: its info first (a name
-   * free in both directories: "name (2)" where it is taken), then itself. Where the rename fails (another file system
-   * after all: EXDEV), its info goes and the task fails, the thing where it was. Can be undone (it is restored).
-   */
-  put(sources: Source[], at?: number): Task {
-    const done: InBin[] = [];
-    const { ops } = this.h;
-    const t = ops.run('trash', nameOf(sources[0].path), sources.length, undefined, new Set([...sources.map((s) => dirOf(s.path)), BIN]), async (t, check) => (await ops.engine()).put(this, t, check, sources, done));
-    t.undoable = true;
-    void t.over.then(() => {
-      if (done.length) ops.did({ kind: 'trash', count: done.length, undo: () => this.restore(done, true).over, bin: done.map((d) => d.name) }, at ?? t.id);
-    });
-    return t;
-  }
-
-  /**
-   * Puts things of the trash (by their names there) back where they were, making the directories that are no longer
-   * there; by a rename that replaces nothing: where the name is taken, "name (2)" (said once it is done), or, `exact`
-   * (an undo), a failure. Their info files go after them.
-   */
-  restore(list: InBin[], exact = false): Task {
-    const { ops } = this.h;
-    const t = ops.run('restore', nameOf(list[0]?.origin ?? ''), list.length, undefined, new Set([BIN, ...list.map((x) => dirOf(x.origin))]), async (t, check) => (await ops.engine()).restore(this, t, check, list, exact));
-    t.undo = exact;
-    return t;
-  }
-
-  /** Removes things of the trash for good, by their names there: each, then its info; one that is no longer there is passed over (its info too). */
-  purge(names: string[]): Task {
-    const purged = new Set<string>();
-    const { ops } = this.h;
-    const t = ops.run('delete', names[0] ?? '', names.length, undefined, new Set([BIN]), async (t, check) => (await ops.engine()).purge(this, t, check, names, purged));
-    // What went for good can no longer be restored: the steps that put only that in are no steps.
-    void t.over.then(() => ops.forget(purged));
-    return t;
-  }
-
-  /**
    * Empties the trash, asked first (how many it holds): what it held when asked, and no more (what comes in after that
    * stays); what is not done can be stopped. Null: not asked, or said no.
    */
   async empty(): Promise<Task | null> {
     return (await this.h.ops.engine()).empty(this);
-  }
-
-  /** Restores those of `items` (of the trash) whose place is known; of the others, says how many could not be. */
-  restoreItems(items: Item[]): void {
-    const known = items.filter((i) => i.trashed?.origin);
-    if (known.length) this.restore(known.map((i) => ({ name: nameOf(i.path), origin: i.trashed!.origin!, tree: i.entry?.type === 'directory' })));
-    if (known.length < items.length) this.h.say(fill(this.h.words.trash.unknownLeft, { n: items.length - known.length }));
   }
 }

@@ -80,13 +80,13 @@ await box.display.attach(el, { web: { links: ({ app, port }) => port === 8123 } 
 | 方法 | 说明 |
 | --- | --- |
 | `enable({ width?, height?, scale?, frameRate? }): Promise<DisplayInfo>` | 输出 1280×800 像素、缩放 1、帧回调每秒 10 次（0 < x ≤ 240）是默认；边长 1–8192；缩放是 1–4 之间的 120 分之几（1.25、1.5、1.1 可以，1.3333 是 `EINVAL`），见“分数缩放”。再调一次：选项相同（或不给）返回同一份，不同则 `EBUSY` |
-| `windows(): Promise<WindowInfo[]>` | 已映射的顶层窗口，自下而上：编号、标题、`app_id`、窗口几何（`set_window_geometry`，没有就是整个表面）在输出上的位置与大小、是否有键盘焦点、建它的进程号；`state`（`normal`、`maximized`、`fullscreen`、`minimized`）、`decorated`（框由外壳画）、`resizable`（最小与最大尺寸不同）；`inhibitsIdle: true`：它的程序要求别熄屏（见“常亮”），没有时不带这个字段；`app`：它属于哪个登记的程序（`launch()` 起的按进程号，别的按 app_id；登记读过之后才有，对不上不带，见 [desktop.md](desktop.md)） |
+| `windows(): Promise<WindowInfo[]>` | 已映射的顶层窗口，自下而上：编号、标题、`app_id`、窗口几何（`set_window_geometry`，没有就是整个表面）在输出上的位置与大小、是否有键盘焦点、建它的进程号；`state`（`normal`、`maximized`、`fullscreen`、`minimized`、`tiled-left`、`tiled-right`：贴左半、右半，见“窗口管理”）、`decorated`（框由外壳画）、`resizable`（最小与最大尺寸不同）；`inhibitsIdle: true`：它的程序要求别熄屏（见“常亮”），没有时不带这个字段；`app`：它属于哪个登记的程序（`launch()` 起的按进程号，别的按 app_id；登记读过之后才有，对不上不带，见 [desktop.md](desktop.md)） |
 | `screenshot({ window? }): Promise<Uint8Array>` | PNG（8 位 RGBA）：整个输出（底色 #202020，不透明），或一个窗口的几何范围（保留它自己的透明度）。窗口还没有内容时 `EBUSY`。网页窗口与文件窗口在整个输出里是一块占位色，单截它 `EOPNOTSUPP`（[desktop.md](desktop.md)“网页窗口”“文件窗口”；`capture()` 同） |
 | `info(): Promise<DisplayInfo>` | 显示现在的样子：同 `enable()` 的回答，宽高与缩放是此刻的输出（接着页面时是页面的） |
 | `capture({ window?, region?, maxSide?, maxPixels? }): Promise<DisplayCapture>` | 同 `screenshot()` 的图，或输出上的一块（`region`：输出像素的 `{ x, y, width, height }`，裁到输出里；与 `window` 只能给一个），长边超过 `maxSide`、像素超过 `maxPixels` 时由合成器按方块平均缩小（不放大）；回答 `{ png, width, height, area, output, windows }`：图的大小、它画的是输出上哪一块（输出像素）、那一刻的输出与窗口清单（与画图在同一个任务里取）。坐标依它换算 |
 | `input(events, options?): Promise<void>` | 依次注入；有一条不认得就整批不做（`EINVAL`）。`drop` 在程序答复之后才放下（至多 1 秒），一次接一次；返回的 promise 在这一批（和之前）的 `drop` 做完时才成，同一批里它后面的别的事件不等它（见“拖入”）。`options`（`DisplayInputOptions`）：`source: 'agent'` 是 agent 的输入，可能被拒（`EBUSY`、`ECANCELED`，见“输入的来源与仲裁”）；`output: { width, height, scale }` 是这批坐标所依据的输出，不是现在的输出就 `ESTALE`、什么也不做；`sync: true` 在这一批之后给有键盘的程序（没有时给指针下的）发 `xdg_wm_base.ping`，等它回 `pong` 之后再提交一次窗口表面才成（工具包可能在同一帧里不按到达的先后处理输入法的文字与按键，下一批要落进下一帧）；这一批经输入法提交了文字（`text` 事件、程序启用了输入法）时等两次提交（craft-libs 在输入法提交后的下一遍里吞掉回车、Esc、退格、Delete、空格，`ime.rs` 的 `GUARD_FRAMES`）。`source: 'agent'` 的 `text` 在键盘落在一个程序上、整段是可见 ASCII 时按键表逐键按（照锁定的 CapsLock 加减 Shift），不经输入法；嵌入方自己的 `text` 与用户的输入不变，至多 500 毫秒，到时照样成、不报错；用户接管、程序断开时当即成，没有这样的程序时不等。不给选项的与以前一样 |
 | `close(id, options?): Promise<void>` | 没有这个窗口时 `ENOENT`；`options` 同 `input()` 的 |
-| `update(id, change, options?): Promise<void>` | 像外壳那样改一个窗口（`WindowChange`，输出的像素）：`focused: true` 提到最上、给键盘（最小化的先显示）；`state`；`x`、`y` 立即移动（最大化、全屏时是还原后的位置）；`width`、`height` 经 configure 要程序换大小，程序按它提交后才换，同给的位置随之生效。见“窗口管理”。没有这个窗口 `ENOENT`，不认得的值 `EINVAL`；`options` 同 `input()` 的 |
+| `update(id, change, options?): Promise<void>` | 像外壳那样改一个窗口（`WindowChange`，输出的像素）：`focused: true` 提到最上、给键盘（最小化的先显示）；`state`；`x`、`y` 立即移动（最大化、全屏、贴边时是还原后的位置）；`width`、`height` 经 configure 要程序换大小，程序按它提交后才换，同给的位置随之生效。见“窗口管理”。没有这个窗口 `ENOENT`，不认得的值 `EINVAL`；`options` 同 `input()` 的 |
 | `onWindows(listener): () => void` | 窗口有变化（来、去、移动、换大小、焦点、标题、状态）时，以 `windows()` 的样子调 `listener`，一个任务里的变化合成一次；返回的函数停止。订阅时不先调一次 |
 | `operator(): Promise<DisplayOperator>` | 谁在用这个座位：`who`（`'user'`：用户按着键或按钮、或在安静期内；`'agent'`：agent 的输入在空闲时长内来过、且在用户的之后；`null`）、`pointer`（`who` 是 `'agent'` 时它最后放指针的地方，输出像素）、`holding`（用户按着）、`wait`（agent 的输入还要等几毫秒） |
 | `onOperator(listener): () => void` | `who`、`pointer`、`holding` 变了时调 `listener`（安静期、空闲时长到点时也会变）；返回的函数停止。开始订阅时（此前没有订阅者）先以当时的状态调一次，之后的订阅者等下一次变化 |
@@ -146,7 +146,8 @@ await box.display.attach(el, { web: { links: ({ app, port }) => port === 8123 } 
 - **激活**：按下（指针在窗口的表面或框上）、`update(id, { focused: true })`、面板上点它：提到最上，最小化的先显示，给键盘焦点
   （`configure` 带 `activated`，失去的那个重发不带的）。
 - **移动**：`update` 的 `x`、`y` 立即生效，只改位置，不重新上传像素（页面上挪 canvas）。拖窗口框的标题栏、客户的
-  `xdg_toplevel.move` 由合成器跟着指针移，移动时让标题栏留在输出上（顶边不出上沿，至少 32 个单位可见）。
+  `xdg_toplevel.move` 由合成器跟着指针移，移动时让标题栏留在输出上（顶边不出上沿，至少 32 个单位可见）；松开在边上贴边或最大化，
+  拖贴着的、最大化的窗口是拖离还原，见下面“贴边与拖离还原”。
 - **缩放**：合成器经 `configure` 给新的大小（窗口几何的单位），限在客户的 `set_min_size`/`set_max_size`（随 commit 生效；负数或最小大于
   最大是 `invalid_size`）与 8192 像素之内；窗口的大小总是客户提交的缓冲（或几何）的大小，所以**客户按新大小提交后才换**。
   交互缩放（拖框的边与角、客户的 `xdg_toplevel.resize`）期间 `configure` 带 `resizing`，客户确认上一个之后才发下一个（不让慢的客户
@@ -158,8 +159,35 @@ await box.display.attach(el, { web: { links: ({ app, port }) => port === 8123 } 
   那个 `configure` 并提交之后才变（客户的请求即便没有变化也照规范回一个 `configure`）。最小化是合成器自己的（xdg-shell 第 1 版没有这个
   状态，客户不知道）：不显示、不在截图里、不接指针，键盘交给最上面显示着的窗口；`focused: true` 或面板让它再显示。全屏时
   `set_maximized` 只改还原后的状态（同规范）。
+- **贴边与拖离还原**（照 Windows：拖到左右边上贴成半屏、拖到顶上最大化、拖开还原）：
+  - 状态 `tiled-left`、`tiled-right`（`WindowState`，`update` 的 `state` 也认）：几何是工作区（输出减面板）的左半、右半，宽是奇数时左边
+    向下取整、多的一格给右边；有外壳时同最大化，只在几何上方留标题栏、没有四周的边（布局里框的 `border` 是 0），所以不能拖边缩放，客户
+    的 `resize` 也同最大化一样不理。与最大化互斥，在全屏底下留着（同 `set_maximized`），全屏回来仍贴着；最小化再显示仍贴着。
+  - 进入：交互移动（拖框的标题栏、客户的 `xdg_toplevel.move`）松开时，指针离输出的左、右沿不超过 8 个单位（`SNAP`，被捕获后跑到输出外面也算）
+    贴那一半，离上沿不超过 8 个最大化；角上左右优先。指针没动过的按下与松开不算（在边上点一下标题栏什么也不变）。只在有外壳
+    （`ShellMetrics`）时有；无头与 `shell: false` 时拖到边上只是移动。窗口记着的还原位置是这次拖动开始时的位置。
+  - 预览：移动中指针进了贴边区、窗口贴得上去时，布局消息（`ToPage` 的 `layout`）带 `snap`：松开后窗口框的位置（单位，`{ x, y, width, height }`：
+    半边或整个工作区，含标题栏）；指针出了贴边区、松开、移动结束（窗口没了、客户断开、被最小化、状态被改）时撤掉。只在有的时候带，没有时
+    布局消息与以前逐字节相同，变了才发；`windows()`、`onWindows()` 与无头都没有它。外壳照它画半透明的框（[desktop.md](desktop.md)“贴边、切换窗口与显示桌面”）。
+  - 拖离还原：按住贴着的或最大化的窗口的标题栏（或客户对它发 `move`，以前不理），指针离按下处横或竖超过 8 个单位之后：还原成记着的
+    大小（照上面的还原规则收进工作区），摆到指针仍在标题栏上、横向比例同按下时（指针在窗口宽度上的比例）、离几何顶边的距离也同按下时的位置，
+    标题栏照“移动”的规则留在输出上，移动接着进行（还能再拖到边上贴边）。客户窗口的状态是双缓冲的：客户按还原的大小提交之前窗口留在原处，
+    提交后一步落到那时的指针下；松开时还没提交的，提交后按松开时的指针落位。页面自己的窗口当即生效。没移出 8 个单位就松开什么都不变。全屏的窗口照旧拖不动。
+  - 转换：标题栏两次按下，贴着的 → 最大化，最大化的 → 正常（不回贴着）；`update` 的 `state: 'normal'` 还原；客户的 `set_maximized` 从贴着的
+    到最大化、`unset_maximized` 对贴着的窗口不改状态（它没最大化，照规范仍回 `configure`）。记着的正常大小只在离开正常状态时记一次（客户还没按
+    要它的大小提交时记要的那个），贴着、最大化、全屏之间转换不覆盖。
+  - 给客户的：`configure` 的大小是那一半（有外壳时减标题栏）；`xdg_wm_base` 第 2 版起的客户带 `tiled_left` 或 `tiled_right` 与 `tiled_top`、
+    `tiled_bottom`，第 1 版的只给大小；都不带 `maximized`。离开时不再带。工作区变了（输出改大小、接上或取下页面、面板高度变）照新的那一半
+    重新 `configure`，同最大化。
+  - 贴不上的：最小与最大尺寸相同的、外壳不给最大化的（选择框）不贴边、不因拖到顶而最大化、不出预览；最小宽度大于左半或最大宽度小于右半的
+    不贴左右（顶照旧）。`update` 设贴边用同一个判断（除了要有外壳：无头时也能设，贴输出的一半）：贴不上的不做、状态不变，
+    报 `EOPNOTSUPP` 并说原因（设最大化照旧不拦）；外壳的快捷键吞掉这个拒绝，不必自己判断。
+  - 页面自己的窗口（网页、文件、任务管理器、记事本）同一套，当即生效。agent 与嵌入方的输入走同一条路，“输入的来源与仲裁”的规矩不变；
+    agent 的 `desktop_manage` 有 `tile_left`、`tile_right`（贴不上时如实说没变）。
+  - 内核一侧：没有交互移动时指针事件的处理没多一个分支；移动中每次指针事件只多常数次比较。新状态与预览不加任何没有上限的东西：预览由
+    正在进行的移动算出，移动结束（含窗口没了）它就没了。
 - **客户发起的移动与缩放**（`xdg_toplevel.move`、`resize`）：只在它的表面上有按钮按着（隐式抓取在它那里）时开始，否则不理；期间指针
-  不归任何客户（它先收到 `leave`），全部按钮松开后结束，指针按位置重新进入。最大化、全屏的窗口不能这样移动、缩放（规范允许不理），
+  不归任何客户（它先收到 `leave`），全部按钮松开后结束，指针按位置重新进入。全屏的窗口不能这样移动，最大化、贴边、全屏的不能这样缩放（规范允许不理；最大化、贴边的移动是拖离还原），
   最小与最大尺寸相同的窗口不能缩放。`resize` 的边不在枚举里是 `invalid_resize_edge`。
 - **服务端窗口框**（`zxdg_decoration_manager_v1`）：客户要 `client_side` 就由它自己画（`decorated: false`），要 `server_side`、`unset_mode`
   或根本不用这个协议，都由外壳画框（`decorated: true`）；销毁装饰对象回到客户自己画。协议说不协商的客户“照它自己的意思”画，这里仍给框：
@@ -167,7 +195,7 @@ await box.display.attach(el, { web: { links: ({ app, port }) => port === 8123 } 
   程序会有两层框。错误：对已有装饰对象的 toplevel 再要是 `already_constructed`，toplevel 已有缓冲是 `unconfigured_buffer`，
   模式不是 1、2 是 `invalid_mode`；toplevel 先于装饰对象销毁时装饰对象变成空壳（不报 `orphaned`，宽松些）。
 - **窗口框的命中**：页面上有外壳时，合成器知道外壳的尺寸（`ShellMetrics`：标题栏 30、边 5、面板 36，CSS 像素），按它给每个有框的窗口
-  一块框：标题栏在几何上方，正常状态下四周再有 5 的边（最大化只有标题栏，全屏没有）。指针在框上时不在任何表面上（客户收到 `leave`）；
+  一块框：标题栏在几何上方，正常状态下四周再有 5 的边（最大化、贴边只有标题栏，全屏没有）。指针在框上时不在任何表面上（客户收到 `leave`）；
   在框上按下左键：提到最上并给键盘，标题栏开始移动，两次按下（400 ms 内、4 个单位内）切换最大化与还原，边开始缩放（离角 16 个单位内
   是两条边）。框的部位由 `screen.ts` 的 `framePart()` 算，外壳用同一个函数显示光标。接上页面或输出变了时，标题栏出了上沿（或整个窗口出了
   输出）的窗口挪回来。无头没有框（`decorated` 仍报客户的意思）。
@@ -1045,7 +1073,7 @@ argN、一次广播只拆一次签名、没有规则带 argN 时不解正文：2
 | `wl_shm`、`wl_shm_pool`、`wl_buffer` | 1 | ARGB8888（预乘透明度）与 XRGB8888；池子可以变大、不能变小（`invalid_stride`） |
 | `wl_seat`、`wl_pointer`、`wl_keyboard` | 5 | 指针与键盘（能力 3）；`set_cursor`：客户的光标图与热点（页面上是 CSS 的光标）；键盘：XKB 键表、`modifiers`、`repeat_info`（见“键盘”） |
 | `wl_output` | 3 | `geometry`（按 96 DPI 算毫米）、`mode`（刷新率 = `frameRate` × 1000 mHz，页面上 60 Hz）、`scale`、`done`，输出变了（接上、取下、容器或缩放变了）重发一遍；映射时对窗口的表面发 `enter` |
-| `xdg_wm_base`、`xdg_surface`、`xdg_toplevel` | 3 | configure 往返（大小与 `maximized`、`fullscreen`、`resizing`、`activated`）、`set_title`、`set_app_id`、`set_window_geometry`、`close` 事件；`set_min_size`、`set_max_size`（`invalid_size`）、`set_maximized` 与 `unset_`、`set_fullscreen` 与 `unset_`、`set_minimized`、`move`、`resize`（`invalid_resize_edge`），见“窗口管理”；第 2、3 版的 toplevel 状态（贴边）不发 |
+| `xdg_wm_base`、`xdg_surface`、`xdg_toplevel` | 3 | configure 往返（大小与 `maximized`、`fullscreen`、`resizing`、`activated`）、`set_title`、`set_app_id`、`set_window_geometry`、`close` 事件；`set_min_size`、`set_max_size`（`invalid_size`）、`set_maximized` 与 `unset_`、`set_fullscreen` 与 `unset_`、`set_minimized`、`move`、`resize`（`invalid_resize_edge`），见“窗口管理”；第 2 版起的 `tiled_left`、`tiled_right`、`tiled_top`、`tiled_bottom` 只在贴边时发 |
 | `xdg_positioner`、`xdg_popup` | 3 | `create_positioner` 的各条规则（`invalid_input`）、`get_popup`、`grab`、`reposition` → `repositioned`、`set_reactive`、`popup_done`，见“弹出窗口” |
 | `wp_viewporter`、`wp_viewport` | 1 | `set_source`、`set_destination`，五种错误，见“分数缩放” |
 | `wp_fractional_scale_manager_v1`、`wp_fractional_scale_v1` | 1 | `preferred_scale`（`fractional_scale_exists`），见“分数缩放” |
@@ -1340,6 +1368,16 @@ URL 起，嵌入页的 CSP 要像对 `kernel.worker.js` 一样放行；frame 模
   裁出窗口、输入的去向与顺序、帧回调的节拍、PNG 的 CRC 与内容；键盘：键表的结构与键码（`input()` 认得的键都在里面）、修饰键的状态机
   （与 libxkbcommon 对同一键表算出的逐条相同）、`keymap` 的文件与大小、`repeat_info`、带修饰键的事件顺序、不成对的按下与松开、第 3 版的
   键盘不收 `repeat_info`。
+- 贴边与拖离还原（单元 `display.test.ts` 的 “tiled to half the work area” 一组，九条，每条都对着改之前的代码、并逐项把实现改坏看它败过）：
+  拖到左、右（奇数宽多的一格在右、指针在输出外也算）、顶松开，`xdg_wm_base` 1 与 3 收到的状态，框没有边、客户的缩放不理；预览随指针进出
+  贴边区出现、撤掉且内容对（8 个单位算、9 个不算，角上归左右，窗口被留在输出上不动时也撤），边上点一下不贴；拖离还原（贴着的、最大化的：
+  比例、离顶的距离、客户提交前不动、提交后落在那时的指针下、没过 8 个单位松开什么都不变、松开时还没提交的按松开处落位、标题栏留在面板上方、
+  拖离后没提交就贴到另一边时还原的大小仍是原来的）、全屏的不动；两次按下的转换、`update()` 进出、最小化再显示、客户的 `unset_maximized`、
+  全屏进出、贴着时给的大小是还原用的；贴不上的（改不了大小、最小宽 202、最大宽 199、无头的拖动；`update()` 设贴边报 `EOPNOTSUPP`、无头时照设）；工作区变化（输出、取下、面板）；移动中销毁窗口、
+  客户断开、拖离后没提交就销毁（预览撤掉、指针回到别的客户）；客户发起的 `move`；页面自己的窗口与选择框。agent 的 `tile_left`、`tile_right`
+  在 `agent-desktop.test.ts`。拖离后客户没提交又拖、拖离时指针远在几何外（比例夹在 0–1）、拖动中客户把最小宽改大、
+  `unset_maximized` 挪回工作区当即告诉页面，各一条；评审的随机序列压测（不入库）203 个种子各 3000 步都过。浏览器步骤见
+  [desktop.md](desktop.md)“贴边、切换窗口与显示桌面”（`99-display-shell-snap.mjs`，页面自己的窗口贴边与拖离）。
 - 窗口管理与剪贴板（第 3 步之二），单元：点击提到最上与 `activated`、`update` 的移动（页面上只换位置不重画）与各种错误、缩放经
   configure 与最小最大尺寸及其两种 `invalid_size`、客户提交后才换、客户发起的移动与缩放（指针归合成器、`resizing` 与松开后的一次、左上角
   缩放时右下不动、没按着时不理、`invalid_resize_edge`）、最大化与还原、全屏在正中、最小化与再激活、外壳尺寸下的窗口框（接上时让出标题栏、
@@ -1722,6 +1760,16 @@ foot 打了补丁、页面不再合并组字更新之后（`apps-g10b.tgz`，与
 浏览器里页面与内核 Worker 多占的内存没量成：`performance.measureUserAgentSpecificMemory()` 在无头的 Chromium 里是 `SecurityError`。按做法推断与 Node
 相同：挂载的缓存至多 16 块 × 1 MiB，读过的块等垃圾回收；File 经 MessagePort 交给内核 Worker 不复制内容。
 
+**贴边与拖离还原的数字**（本机 4 核，另有两批在跑，负载 3 上下）：
+
+| 项 | 之前 | 之后 |
+| --- | --: | --: |
+| `display.js`（按需，gzip `-9`） | 45 184 | 46 054（+870；其中 +26 `update()` 拦贴不上的，+78 评审后的五处修正） |
+| `agent.js`、`agent.desktop.js`（gzip `-9`） | 56 155、10 159 | 56 185、10 260（+30、+101：`tile_left`、`tile_right`，贴不上时的说法） |
+| `screen.js`、`shell.js`、`desktop.js`、`h5box.js`、演示站的 `computer.js`、`main.js` | | gzip 后大小不变（`screen.ts` 只多了类型） |
+| 一万次指针移动经 `input()`，有外壳、指针在客户的表面上、没有移动（7 轮交替，中位数） | 27.2 ms | 30.2 ms（这条路的代码没变，差在噪声里：两边各轮 22–50 ms） |
+| 同上，拖着标题栏移动中 | 11.9 ms | 12.5 ms（每次多约 0.06 µs：算贴边区的几次比较） |
+
 ## 以后
 
 - 第 2 步之后可加的：别的布局（键表现在只有 US）、组合键表（`/usr/share/X11/locale`）、光标主题，用到时再加；foot 要塑形
@@ -1729,8 +1777,8 @@ foot 打了补丁、页面不再合并组字更新之后（`apps-g10b.tgz`，与
 - 第 4 步之后可加的：主选区。截图在接着时可以改由画师从 canvas 合成，省下内核线程上的合成与编码（那时也能把外壳与光标画进去）；
   触摸板的平滑滚动。分数缩放下窗口框与面板仍是 CSS 像素；工具提示一类不 grab 的弹出属于低处的窗口时会被上面的窗口盖住（它画在父窗口的
   元素里），要的话给弹出单独的层。
-- 外壳与窗口管理以后可加的：窗口菜单（`show_window_menu`）、键盘切换窗口（浏览器拦不住 Alt+Tab，要另选组合键）、xdg-shell 更高版本的
-  `configure_bounds`、`wm_capabilities`、`suspended`（最小化时告诉客户）、贴边平铺；自画外壳要把框交错在窗口之间时，给它一层可放元素的
+- 外壳与窗口管理以后可加的：窗口菜单（`show_window_menu`）、~~键盘切换窗口~~（已做：`Alt+PageDown`，见 desktop.md）、xdg-shell 更高版本的
+  `configure_bounds`、`wm_capabilities`、`suspended`（最小化时告诉客户）、~~贴边平铺~~（贴左右半屏已做，见“窗口管理”；四分之一屏与多窗口平铺没做）；自画外壳要把框交错在窗口之间时，给它一层可放元素的
   钩子与合成器的框尺寸（现在只有默认外壳有）。剪贴板：主选区（中键粘贴）。
 - 可写共享映射的 memfd 在内核里的两份（文件内容与写回比较用的副本）：wl_shm 的池子只有客户一个映射者，可以不留比较副本、
   文件内容按需才分配；量过之后再做。

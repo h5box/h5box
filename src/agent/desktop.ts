@@ -506,7 +506,7 @@ export class Desktop {
 
   // --- manage ---------------------------------------------------------------------------
 
-  /** A window operation, as the user's shell would do it: activate, close, maximize, minimize, restore, fullscreen, move, resize. */
+  /** A window operation, as the user's shell would do it: activate, close, maximize, tile to a half, minimize, restore, fullscreen, move, resize. */
   async manage(action: string, window: number, change: { x?: number; y?: number; width?: number; height?: number } = {}, signal?: AbortSignal): Promise<ToolOutput> {
     if (!Number.isInteger(window)) throw new ToolError(`${action} needs window: the number of a window (list the windows)`);
     const v = this.screen ?? (await this.look());
@@ -521,6 +521,8 @@ export class Desktop {
       activate: () => this.display.update(window, { focused: true }, { source: 'agent' }),
       close: () => this.display.close(window, { source: 'agent' }),
       maximize: () => this.display.update(window, { state: 'maximized' }, { source: 'agent' }),
+      tile_left: () => this.display.update(window, { state: 'tiled-left' }, { source: 'agent' }),
+      tile_right: () => this.display.update(window, { state: 'tiled-right' }, { source: 'agent' }),
       minimize: () => this.display.update(window, { state: 'minimized' }, { source: 'agent' }),
       restore: () => this.display.update(window, { state: 'normal' }, { source: 'agent' }),
       fullscreen: () => this.display.update(window, { state: 'fullscreen' }, { source: 'agent' }),
@@ -539,6 +541,7 @@ export class Desktop {
       await op();
     } catch (err) {
       if (isToolError(err)) throw err;
+      if (action.startsWith('tile_') && isH5BoxError(err, 'EOPNOTSUPP')) return { content: `Window ${window} cannot be tiled to a half (its size is fixed or does not fit half the screen, or it is a file chooser). The window was not changed (${action}).`, isError: true };
       return { content: this.refused(err, 0, 1, null).replace(' Action 1 was not done.', ` The window was not ${action === 'activate' ? 'activated' : action === 'close' ? 'asked to close' : `changed (${action})`}.`), isError: true };
     }
     const after = await this.settled(before, signal);

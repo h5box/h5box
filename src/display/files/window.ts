@@ -11,9 +11,12 @@ export * as place from './place.ts';
 export { drag } from './drag.ts';
 export { trackTasks } from './cards.ts';
 export { createPicker } from './picker.ts';
+export { createWinKeys } from '../winkeys.ts';
 import { BIN, COMPUTER, plainPath } from '../home.ts';
 import type { ScreenWindow } from '../screen.ts';
+import { SWITCH_STYLE } from '../winkeys.ts';
 import { CARDS_STYLE } from './cards.ts';
+import { restoreItems } from './engine.ts';
 import { dirOf, join } from './client.ts';
 import type { Item, Listing } from './model.ts';
 import { jpegSize, pictureSize, sizeText, textOf, timeText } from './open.ts';
@@ -75,6 +78,18 @@ const PICTURE_MAX = 64 << 20;
 const PIXELS_MAX = 50e6;
 
 export const WINDOW_STYLE = `
+.fv .icon i { font-style: normal; color: var(--f-dim); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; pointer-events: none; }
+.f-ghost { position: absolute; left: 0; top: 0; pointer-events: none; z-index: 2; }
+.f-ghost > b { position: absolute; top: -7px; right: -7px; min-width: 18px; height: 18px; box-sizing: border-box; padding: 0 5px; border-radius: 9px; background: var(--f-accent); color: #0b1220; font: 600 11px/18px var(--f-font); text-align: center; }
+.f-ghost > span { position: absolute; top: calc(100% + 6px); padding: 4px 9px; border-radius: 5px; background: #2b2d33; border: 1px solid rgb(255 255 255 / 12%); box-shadow: 0 4px 14px rgb(0 0 0 / 40%); white-space: nowrap; }
+.f-ghost > :empty { display: none; }
+.f-shade { position: absolute; inset: 0; display: grid; place-items: center; background: rgb(0 0 0 / 35%); }
+.f-dialog { width: min(400px, calc(100% - 32px)); box-sizing: border-box; border-radius: 8px; background: #2b2d33; border: 1px solid rgb(255 255 255 / 10%); box-shadow: 0 16px 48px rgb(0 0 0 / 55%); overflow: hidden;
+  outline: none; animation: f-pop 0.12s ease-out; }
+.f-dialog p { margin: 0; padding: 20px 22px 4px; font-size: 14px; overflow-wrap: anywhere; }
+.f-dialog small { display: block; padding: 2px 22px 20px; color: var(--f-dim); font-size: 12.5px; }
+.f-dialog footer { display: flex; justify-content: end; gap: 8px; padding: 14px 22px; background: #23252a; border-top: 1px solid var(--f-line); }
+@media (prefers-reduced-motion: reduce) { .f-dialog { animation: none; } }
 .fwin { position: absolute; display: grid; grid-template: auto auto minmax(0, 1fr) auto / minmax(0, 1fr); overflow: hidden; background: var(--f-bg); color: var(--f-fg); font: 13px/1.3 var(--f-font); cursor: default;
   --cols: 20px minmax(110px, 1fr) 138px 104px 76px; }
 .fwin.bin { --cols: 20px minmax(110px, 1fr) minmax(60px, 150px) 138px 90px 76px; }
@@ -173,7 +188,7 @@ export const WINDOW_STYLE = `
 .fp-buttons .f-btn { min-width: 96px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .fp-buttons .f-btn.primary { background: var(--f-accent); color: #0b1020; }
 .fp-buttons .f-btn[disabled] { opacity: 0.45; pointer-events: none; }
-${CARDS_STYLE}`;
+${CARDS_STYLE}${SWITCH_STYLE}`;
 
 /** The shell's own small pictures, stroked (16 × 16), as the frames' buttons are (shell.ts). */
 export const GLYPHS = {
@@ -399,7 +414,7 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
   const download = button('download', words.download, act('download'));
   // The trash's: restore, delete (for good), empty it, cut (out of it), sort, view.
   const chosen = (): Item[] => view.selection().filter((i) => i.trashed);
-  const restore = button('restore', words.trash.restore, () => shell.trash.restoreItems(chosen()), true);
+  const restore = button('restore', words.trash.restore, () => restoreItems(shell.trash, chosen()), true);
   const erase = button('remove', words.remove, act('erase'));
   const empty = button('empty', words.trash.empty, () => void shell.trash.empty(), true);
   const props = button('properties', words.properties, act('properties'), true);
@@ -810,6 +825,52 @@ export function tool(doc: Document, name: keyof typeof GLYPHS, label: string, ru
 }
 
 /**
+ * Asks `text` (`detail` under it) before something goes for good (FileShell.ask), in `layer`: `answers`, the first
+ * marked and with the keyboard, then Cancel. The answer's index; -1 for Cancel or Escape. The keyboard goes back where it was.
+ */
+export function ask(shell: FileShell, layer: HTMLElement, text: string, detail: string, answers: string[]): Promise<number> {
+  const doc = layer.ownerDocument;
+  const el = (tag: string, cls = '', text = ''): HTMLElement => {
+    const e = doc.createElement(tag);
+    if (cls) e.className = cls;
+    if (text) e.textContent = text;
+    return e;
+  };
+  return new Promise((resolve) => {
+    const before = shell.root.activeElement as HTMLElement | null;
+    const shade = el('div', 'f-shade');
+    const dialog = el('div', 'f-dialog');
+    dialog.setAttribute('role', 'alertdialog');
+    dialog.setAttribute('aria-modal', 'true');
+    dialog.setAttribute('aria-label', text);
+    const buttons = [...answers, shell.words.cancel].map((label, i) => Object.assign(el('button', i ? 'f-btn' : 'f-btn primary', label), { type: 'button' }));
+    const foot = el('footer');
+    foot.append(...buttons);
+    dialog.append(el('p', '', text), el('small', '', detail), foot);
+    shade.append(dialog);
+    const done = (answer: number): void => {
+      shade.remove();
+      if (before?.isConnected) shell.focus(before);
+      resolve(answer);
+    };
+    buttons.forEach((b, i) => b.addEventListener('click', () => done(i < answers.length ? i : -1)));
+    shade.addEventListener('pointerdown', (ev) => ev.target === shade && ev.preventDefault());
+    shade.addEventListener('keydown', (ev) => {
+      // The keys are the question's own while it is asked: Escape is the last answer (cancel); Tab and the arrows go between the buttons.
+      ev.stopPropagation();
+      const at = buttons.indexOf(shell.root.activeElement as HTMLButtonElement);
+      const back = ev.key === 'ArrowLeft' || (ev.key === 'Tab' && ev.shiftKey);
+      if (ev.key === 'Escape') done(-1);
+      else if (ev.key === 'Tab' || ev.key === 'ArrowLeft' || ev.key === 'ArrowRight') buttons[(at + (back ? buttons.length - 1 : 1)) % buttons.length].focus({ preventScroll: true });
+      else return;
+      ev.preventDefault();
+    });
+    layer.append(shade);
+    buttons[0].focus({ preventScroll: true });
+  });
+}
+
+/**
  * A dialog of the shell's own over everything, in `layer` (the preview, the properties), named `label`: `head` in its
  * title bar before its close button; Escape, a press beside it or that button closes it, and the keyboard goes back
  * where it was. The browser's own menu only on what `menu` lets have it (text to copy). `open()`: not closed yet.
@@ -847,7 +908,7 @@ export function overlay(shell: FileShell, layer: HTMLElement, cls: string, label
 /** Downloads the files of `items` (FileShell.download()); a folder is said to be none to download. */
 export function download(shell: FileShell, layer: HTMLElement, items: Item[]): void {
   const list = items.filter((i) => i.entry && !i.dir).map((i) => ({ path: i.path, size: i.entry!.size }));
-  if (items.some((i) => i.dir)) shell.say(shell.words.noFolderDownload);
+  if (items.some((i) => i.dir)) shell.say(windowWords(shell.lang).noFolderDownload);
   if (list.length) shell.ops.download(list, layer);
 }
 

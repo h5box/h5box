@@ -168,6 +168,8 @@ export interface FileShell {
   readonly tray: HTMLElement;
   /** The module of the file windows (dist/desktop.files.js), loaded when first asked for. */
   windows(): Promise<typeof import('./window.ts')>;
+  /** A script of the desktop's next to this one, with its styles: see createFileShell's own. */
+  script<M>(file: string, style: (m: M) => string): () => Promise<M>;
   remove(): void;
 }
 
@@ -181,14 +183,12 @@ export const FILES_STYLE = `
   padding: 6px 3px 4px; border: 1px solid transparent; border-radius: 5px; overflow: hidden; text-align: center; color: inherit; }
 .fv .icon img { width: var(--is); height: var(--is); flex: none; pointer-events: none; }
 .fv .icon span { max-width: 100%; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; pointer-events: none; }
-.fv .icon i { font-style: normal; color: var(--f-dim); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; pointer-events: none; }
 .fv .icon:hover { background: var(--f-hover); }
 .fv .icon.selected { background: var(--f-sel); border-color: color-mix(in srgb, var(--f-accent) 60%, transparent); }
 .fv .icon.cut img, .fv .icon.cut span { opacity: 0.45; }
 .fv .icon.drop, .fv .icon.drop:hover { background: color-mix(in srgb, var(--f-accent) 50%, transparent); border-color: var(--f-accent); }
 .fv.drop { box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--f-accent) 70%, transparent); }
 .fv-note { position: absolute; inset: 56px 0 auto; text-align: center; color: var(--f-dim); pointer-events: none; }
-.fv-note[hidden] { display: none; }
 .fv-band { position: absolute; z-index: 1; box-sizing: border-box; border: 1px solid color-mix(in srgb, var(--f-accent) 85%, transparent); background: color-mix(in srgb, var(--f-accent) 22%, transparent); pointer-events: none; }
 .fv-rename { all: unset; position: absolute; z-index: 2; box-sizing: border-box; padding: 2px 4px; border: 1px solid var(--f-accent); border-radius: 3px; background: #15171a; color: #fff;
   font: inherit; text-align: center; white-space: pre-wrap; overflow-wrap: anywhere; overflow: hidden; user-select: text; -webkit-user-select: text; cursor: text; }
@@ -215,23 +215,12 @@ export const FILES_STYLE = `
 .f-menu button.checked::before { content: ''; position: absolute; left: 10px; top: 9px; width: 9px; height: 5px; border: solid currentColor; border-width: 0 0 1.6px 1.6px; transform: rotate(-45deg); }
 .f-menu button.sub::after { content: ''; width: 6px; height: 6px; border: solid var(--f-dim); border-width: 1.5px 1.5px 0 0; transform: rotate(45deg); }
 .f-menu hr { all: unset; display: block; flex: none; height: 1px; margin: 4px 0; background: var(--f-line); }
-.f-ghost { position: absolute; left: 0; top: 0; pointer-events: none; z-index: 2; }
-.f-ghost > b { position: absolute; top: -7px; right: -7px; min-width: 18px; height: 18px; box-sizing: border-box; padding: 0 5px; border-radius: 9px; background: var(--f-accent); color: #0b1220; font: 600 11px/18px var(--f-font); text-align: center; }
-.f-ghost > span { position: absolute; top: calc(100% + 6px); padding: 4px 9px; border-radius: 5px; background: #2b2d33; border: 1px solid rgb(255 255 255 / 12%); box-shadow: 0 4px 14px rgb(0 0 0 / 40%); white-space: nowrap; }
-.f-ghost > :empty { display: none; }
-.f-shade { position: absolute; inset: 0; display: grid; place-items: center; background: rgb(0 0 0 / 35%); }
-.f-dialog { width: min(400px, calc(100% - 32px)); box-sizing: border-box; border-radius: 8px; background: #2b2d33; border: 1px solid rgb(255 255 255 / 10%); box-shadow: 0 16px 48px rgb(0 0 0 / 55%); overflow: hidden;
-  outline: none; animation: f-pop 0.12s ease-out; }
-.f-dialog p { margin: 0; padding: 20px 22px 4px; font-size: 14px; overflow-wrap: anywhere; }
-.f-dialog small { display: block; padding: 2px 22px 20px; color: var(--f-dim); font-size: 12.5px; }
-.f-dialog footer { display: flex; justify-content: end; gap: 8px; padding: 14px 22px; background: #23252a; border-top: 1px solid var(--f-line); }
 .f-btn { min-width: 84px; height: 30px; padding: 0 14px; border-radius: 5px; background: rgb(255 255 255 / 9%); border: 1px solid rgb(255 255 255 / 9%); }
 .f-btn:hover { background: rgb(255 255 255 / 14%); }
 .f-btn.primary { background: var(--f-accent); border-color: transparent; color: #0b1220; font-weight: 600; }
 .f-btn.primary:hover { filter: brightness(1.08); }
 .f-tasks { position: absolute; right: 10px; bottom: calc(var(--tb, 0px) + 10px); width: min(340px, calc(100% - 20px)); display: flex; flex-direction: column; gap: 8px; }
 .f-task { position: relative; padding: 12px 38px 12px 14px; border-radius: 8px; background: #2b2d33; border: 1px solid rgb(255 255 255 / 10%); box-shadow: 0 8px 24px rgb(0 0 0 / 45%); animation: f-pop 0.12s ease-out; }
-.f-task[hidden] { display: none; }
 .f-task strong { display: block; font-weight: 600; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .f-task small { display: block; margin-top: 3px; color: var(--f-dim); font-size: 12px; overflow-wrap: anywhere; }
 .f-task.toast strong { white-space: normal; overflow-wrap: anywhere; }
@@ -456,40 +445,12 @@ export function createFileShell(h: FileShellHost): FileShell {
     ((options.on && entries[options.on === 'first' ? 0 : entries.length - 1]) || first).focus({ preventScroll: true });
   };
 
-  // --- the question before something goes for good ---
+  // --- the question before something goes for good: the file windows' script's (window.ts ask()); where it cannot be had, said so, and no answer ---
   const ask = (text: string, detail: string, answers: string[]): Promise<number> =>
-    new Promise((resolve) => {
-      const before = h.root.activeElement as HTMLElement | null;
-      const shade = el('div', 'f-shade');
-      const dialog = el('div', 'f-dialog');
-      dialog.setAttribute('role', 'alertdialog');
-      dialog.setAttribute('aria-modal', 'true');
-      dialog.setAttribute('aria-label', text);
-      const buttons = [...answers, words.cancel].map((label, i) => button(i ? 'f-btn' : 'f-btn primary', label));
-      const foot = el('footer');
-      foot.append(...buttons);
-      dialog.append(el('p', '', text), el('small', '', detail), foot);
-      shade.append(dialog);
-      const done = (answer: number): void => {
-        shade.remove();
-        if (before?.isConnected) h.focus(before);
-        resolve(answer);
-      };
-      buttons.forEach((b, i) => b.addEventListener('click', () => done(i < answers.length ? i : -1)));
-      shade.addEventListener('pointerdown', (ev) => ev.target === shade && ev.preventDefault());
-      shade.addEventListener('keydown', (ev) => {
-        // The keys are the question's own while it is asked: Escape is the last answer (cancel); Tab and the arrows go between the buttons.
-        ev.stopPropagation();
-        const at = buttons.indexOf(h.root.activeElement as HTMLButtonElement);
-        const back = ev.key === 'ArrowLeft' || (ev.key === 'Tab' && ev.shiftKey);
-        if (ev.key === 'Escape') done(-1);
-        else if (ev.key === 'Tab' || ev.key === 'ArrowLeft' || ev.key === 'ArrowRight') buttons[(at + (back ? buttons.length - 1 : 1)) % buttons.length].focus({ preventScroll: true });
-        else return;
-        ev.preventDefault();
-      });
-      layer.append(shade);
-      buttons[0].focus({ preventScroll: true });
-    });
+    windows().then(
+      (m) => m.ask(shell, layer, text, detail, answers),
+      (err) => (fail(err), -1),
+    );
   const confirm = (text: string, detail: string, yes: string): Promise<boolean> => ask(text, detail, [yes]).then((i) => i === 0);
 
   // --- the operations under way: their cards (cards.ts, with the engine in desktop.files.js), from the first ---
@@ -604,26 +565,35 @@ export function createFileShell(h: FileShellHost): FileShell {
   };
 
   /**
-   * The file windows' module, with its styles on the screen: loaded when a window or a preview first asks, whichever is
-   * first. One that could not be is asked for again by the next that asks, at another address (the browser keeps an
-   * import that failed as failed); it fails as UNLOADED.
+   * A script next to this one (`file`), with its styles (`style`) on the screen: loaded once; one that could not be is
+   * asked for again by the next that asks, at another address (the browser keeps an import that failed as failed).
    */
-  let module: Promise<typeof import('./window.ts')> | null = null;
-  let tries = 0;
+  const script = <M>(file: string, style: (m: M) => string): (() => Promise<M>) => {
+    let module: Promise<M> | null = null;
+    let tries = 0;
+    return () =>
+      (module ??= (import(/* @vite-ignore */ new URL(`${file}${tries ? `?${tries}` : ''}`, import.meta.url).href) as Promise<M>).then(
+        (m) => {
+          h.root.adoptedStyleSheets = [...h.root.adoptedStyleSheets, sheet(style(m))];
+          return m;
+        },
+        (err) => {
+          module = null;
+          tries++;
+          throw err;
+        },
+      ));
+  };
+  /** The file windows' module: loaded when a window or a preview first asks, whichever is first; it fails as UNLOADED. */
+  const loadWindows = script<typeof import('./window.ts')>('desktop.files.js', (m) => m.WINDOW_STYLE);
   let ready = false;
   const windows = (): Promise<typeof import('./window.ts')> =>
-    (module ??= (import(/* @vite-ignore */ new URL(`desktop.files.js${tries ? `?${tries}` : ''}`, import.meta.url).href) as Promise<typeof import('./window.ts')>).then(
-      (m) => {
-        h.root.adoptedStyleSheets = [...h.root.adoptedStyleSheets, sheet(m.WINDOW_STYLE)];
-        ready = true;
-        return m;
-      },
+    loadWindows().then(
+      (m) => ((ready = true), m),
       (err) => {
-        module = null;
-        tries++;
         throw new Error(`${UNLOADED}: ${(err as Error)?.message ?? err}`);
       },
-    ));
+    );
 
   /**
    * A file no application opens that may be a text: in the notepad where it is one (what its name says is text and is
@@ -710,6 +680,7 @@ export function createFileShell(h: FileShellHost): FileShell {
     notices: panel,
     tray,
     windows,
+    script,
     remove() {
       closeMenu();
       offOps();

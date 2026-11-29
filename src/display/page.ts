@@ -432,7 +432,7 @@ class PageScreen implements Screen {
     port.onmessage = (ev: MessageEvent<ToPage>) => {
       if (ev.data.type === 'layout') {
         this.heard = ev.data.heard;
-        this.layout(ev.data.windows);
+        this.layout(ev.data.windows, ev.data.snap);
       }
       else if (ev.data.type === 'copy') this.copy(ev.data.text);
       else if (ev.data.type === 'cursor') this.cursor(ev.data.cursor);
@@ -1039,7 +1039,7 @@ class PageScreen implements Screen {
    * where the client drew at the scale (span()), as screenshot() has them. (A prototype in the three browsers at 1.25,
    * 1.5, 1.75: no pixel resampled this way; in CSS pixels, or with image-rendering: pixelated, the edges were.)
    */
-  private layout(windows: ScreenWindow[]): void {
+  private layout(windows: ScreenWindow[], snap?: Extract<ToPage, { type: 'layout' }>['snap']): void {
     if (this.gone) return;
     this.windows = windows;
     const t0 = performance.now();
@@ -1089,7 +1089,7 @@ class PageScreen implements Screen {
     for (const [id, s] of this.shields) if (!windows.some((w) => w.id === id && w.blocked)) (s.remove(), this.shields.delete(id));
     if (this.webwin && !(this.webwin instanceof Promise)) this.webwin.layout(windows);
     else if (!this.webwin && windows.some((w) => w.web)) this.webwin = this.loadWebWindows();
-    this.shell?.layout(windows);
+    this.shell?.layout(windows, snap);
     if (this.desktop) {
       this.desktop.layout(windows);
       // The keyboard a view of the desktop's gave back to the screen (a web window has it at the display): on into its iframe.
