@@ -59,12 +59,12 @@
      1. `istanbul-lib-instrument` 生成的插桩代码通过 `var global = new Function('return this')()` 写入 `global.__coverage__`。原 `globalProxy` 直接回落到外层 `globalThis.Function`，构造出的非严格模式函数把空接收者绑定到外层 `globalThis`，导致 Jest 沙箱内的 `global.__coverage__` 始终为空（覆盖率报告全 0%）。
      2. `jest-environment-node` 用 `Object.getOwnPropertyNames(vm.runInContext('this', ctx))` 识别沙箱已有内建属性；原 `globalProxy` 未实现 `ownKeys` / `getOwnPropertyDescriptor`，导致 Jest 把外层 `globalThis.Function` 作为自有属性拷进沙箱，遮蔽了上下文专属的 `Function`。
      3. 若只补 `ownKeys` / `getOwnPropertyDescriptor` 而不配 `set` / `defineProperty` / `deleteProperty`，JS 引擎的 `OrdinarySetWithOwnDescriptor` 在赋值虚拟内建属性（如 `@sinonjs/fake-timers` 的 `g.Date = FakeDate`）时会触发 `defineProperty({ value })` 丢失 `writable`/`configurable`，进而使 `jest.useRealTimers()` 报 `Cannot assign to read only property 'Date'`。
-   - 修复：在 `modules.ts` 新增 `contextFunction(context, proxy)`（先以 `NativeFunction` 校验语法不执行、经 `imports()` 重写动态 `import()`，非严格模式函数用 `NativeProxy` 将 `undefined`/`null` 接收者绑定到 `proxy`，严格模式直接返回，且 `util.types.isProxy` 保持 `false`）；将 `evalInScope` 形参改名为 `__h5box_s`/`__h5box_c` 避免 `scope`/`code` 泄漏进上下文；为 `globalProxy` 补齐 `ownKeys`、`getOwnPropertyDescriptor`、`set`、`defineProperty`、`deleteProperty` 及 `deleted` 追踪，并保持 `Infinity`/`NaN`/`undefined` 只读不可删，与原生 Node 的 7 项属性操作完全对齐。
+   - 修复：在 `modules.ts` 新增 `contextFunction(context, proxy)`（经无命名形参的 `compileInScope` 编译避免包装变量泄漏；仅在源码含 `import(`/ `eval(`/ `await` 时调 `callerFile` 与重写，简单 ASCII 参数且函数体不含 `}` 时免二次编译，其余先以 `NativeFunction` 校验语法不执行；仅当参数或函数体出现 `this`/`eval` 且为非严格模式时才包 `NativeProxy` 将 `undefined`/`null` 接收者绑定到 `proxy`，并通过 `Function.prototype.toString` 解包保持返回源码，且 `util.types.isProxy` 仍为 `false`）；为 `globalProxy` 预计算 `REALM_LANGUAGE_GLOBALS` 补齐 `ownKeys`、`getOwnPropertyDescriptor`、`set`、`deleteProperty` 及 `deleted` 追踪，保持 `Infinity`/`NaN`/`undefined` 只读不可删，且普通全局访问/赋值零回退。
    - 救回：**Jest 30** 全系默认 Babel/Istanbul 覆盖率（`--runInBand`、子进程池、`--workerThreads`、`jest-environment-jsdom`、`ts-jest`、`babel-jest`、原生 ESM）与 `@sinonjs/fake-timers`，以及所有在 `vm` 沙箱里用 `new Function('return this')()` 访问全局对象的库（Istanbul、lodash、core-js 等）。
 
 2. **`fs.watch`（`FSEvent`）改为每事件循环共享单个 `inotify` 文件描述符**（`src/nodejs/bindings/fs.ts`，`运行时缺口`）
    - 根因：原 `createFsEventBinding` 在每次 `FSEvent.start()` 时各开一个 `inotify_init1` 描述符。默认 `RLIMIT_NOFILE` 为 1024，任何同时监视超过 ~1020 个文件或子目录的工具都会报 `EMFILE: too many open files`。libuv 的 `uv_fs_event` 在 Linux 上按事件循环共享同一个 `inotify` 实例并按 `wd` 分发事件。
-   - 修复：同一事件循环内仅开一个 `inotifyFd`（按 `byWd: Map<number, Set<FSEvent>>` 路由事件，且以 `withFrame(undefined, ...)` 注册 epoll 监听避免钉住首个 watcher 的异步上下文）；每个 watcher 单独记录 `currentFrame()` 并在派发时 `withFrame` 恢复各自的 `AsyncLocalStorage` 上下文，派发前拷贝快照防止回调内 `close()` 引发迭代错乱；同一 `wd` 最后一个 watcher 关闭时才调 `inotify_rm_watch`，全部 watcher 关闭后回收 `inotifyFd`。
+   - 修复：同一事件循环内仅开一个 `inotifyFd`（按 `byWd: Map<number, Set<FSEvent>>` 路由事件，且以 `withFrame(undefined, ...)` 注册 epoll 监听避免钉住首个 watcher 的异步上下文）；每个 watcher 单独记录 `currentFrame()` 并在派发时 `withFrame` 恢复各自的 `AsyncLocalStorage` 上下文，派发前拷贝快照防止回调内 `close()` 引发迭代错乱；同一 `wd` 最后一个 watcher 关闭时调 `inotify_rm_watch`，全部 watcher 关闭后回收 `inotifyFd` 并递增 `inotifyGen`，`drain()` 检测到代次变化立即退出，防止回调关闭最后一个 watcher 并立刻重建新 watcher（`wd` 重回 1）时把旧缓冲区剩余事件误派给新 watcher。
    - 救回：**TypeScript `tsc --watch` / `tsc -b --watch`** 在 >1024 文件工程上的增量监听，以及 **Jest `--watch` / `--watchAll`**（经 `@parcel/watcher-wasm` 递归监视 >1024 个子目录）与所有大目录 `fs.watch({ recursive: true })` 负载。
 
 ## C 侧问题、上游原生二进制与已知限制
@@ -75,9 +75,31 @@
   - **V8 覆盖率（`jest --coverageProvider=v8`、`@vitest/coverage-v8`）**：依赖 `node:inspector` 的 V8 Profiler CDP 接口，浏览器 JS 引擎与盒内运行时均不提供该接口，调用时以 `ERR_INSPECTOR_COMMAND` 明确拒绝；两家测试框架均可通过 Babel/Istanbul 覆盖率得到与原生完全一致的结果。
   - **`typescript-eslint@8.74.0` 与 `typescript@7.0.2`**：上游 TS 7 尚未导出供 `typescript-eslint` 使用的 JS 编译器 API，原生与盒内同样报错；启用类型规则时使用 `typescript@6.x`。
   - **`typescript@7.0.2` 替身的信号清理**：因盒内不提供 `process.execve`，`typescript@7` 启动器回退到 `execFileSync` 拉起 TS 6；外部若仅向父 PID 发送单进程 `SIGTERM` 而非按进程组终止，子进程会残留。`box.exec` 的超时 / `AbortSignal` 及交互 shell 均按进程组清理，不受影响。
+  - **模拟 `vm` 上下文与共享 `inotify` 的已知差异（单 realm 模拟 / Proxy 不变式约束）**：
+    - `Function.prototype.constructor === Function` 在 `vm` 上下文内为 `false`：`ContextFunction.prototype` 必须沿用外层 `NativeFunction.prototype` 才能保证 `(() => {}) instanceof Function === true`，而修改 `NativeFunction.prototype.constructor` 会污染外层 realm；`fn.toString()` 与 `Function.prototype.toString.call(fn)` 均正常返回源码。
+    - 虚拟的 `NaN`、`Infinity`、`undefined` 描述符因 Proxy 不变式只能报 `configurable: true`，`Object.defineProperty(this, 'NaN', …)` 会成功（原生 Node 抛 `TypeError`，与基线一致）。
+    - `Object.freeze(this)` 不抛错；`delete Math` 之后 `typeof Math` 仍落到外层 realm（与基线一致）。
+    - `fs.watch` 收到 `IN_IGNORED` 之后 `byWd` 中该项待 watcher `close()` 时再清（内核 `wd` 单调递增，实际不会碰撞）。
+    - 上下文 `Function` 目前在 Node（V8）中完整验证，WebKit（JSC）尚未实测。
   - **上游版本行为备忘（与原生 Node 一致）**：TypeScript 6.0 默认 `types: []`（`ts-jest` 需在 `tsconfig.json` 显式写 `"types": ["jest"]`）、默认启用 `noUncheckedSideEffectImports`、使用 `outDir` 需配 `rootDir`；`webpack-dev-server@6.1.0` 默认校验 WebSocket `Origin` 头。
 
 ## 离线回归夹具与测试
 
 - 夹具：`tests/fixtures/tools/`（`jest@30.5.2`、`ts-jest@29.4.15`、`@types/jest@30.0.0`、`typescript@6.0.3`，展开后含 1039 个子目录，天然超过 1024 fd 上限）与 `tests/fixtures/tools-standins/`（`@unrs/resolver-binding-wasm32-wasi@1.13.0`），仅入库 `package.json` 与 `package-lock.json`；与既有 `addons-standins`（提供 `@parcel/watcher-wasm@2.5.1`）一起由盒内离线 registry 提供。
-- 集成测试 `tests/integration/nodejs-tools.test.ts`（5 例，本机约 57 s，完全离线）：覆盖本次两项修复的原语（`vm` 上下文语言内建属性、`Function` 绑定、`Date` 可写可删恢复、只读全局拒绝修改、`util.types.isProxy`；`fs.watch` 1200 并发 watcher 不触发 `EMFILE`、同路径多 watcher 各自保留 `AsyncLocalStorage` 上下文与单侧关闭/全部重开），以及端到端离线回归（Jest 30 在 `--runInBand` / 子进程池 / `--workerThreads` / `ts-jest` / 原生 ESM 下的真实非零覆盖率与 fake timers；Jest `--watchAll` 在 >1024 子目录工程上经 `@parcel/watcher-wasm` 增量重跑；`tsc --watch` 1100 个 `.ts` 文件与 `tsc -b --watch` Project References 增量联动）。修前即通过的 webpack、Vitest、ESLint、Prettier 只记在矩阵里。
+- 集成测试 `tests/integration/nodejs-tools.test.ts`（6 例，本机约 57 s，完全离线）：覆盖本次修复的原语（`vm` 上下文语言内建属性、`Function` 绑定、`toString()` 源码保真、语法注入拒绝、包装变量隔离、`Date` 可写可删恢复、只读全局拒绝修改、`util.types.isProxy`；`fs.watch` 1200 并发 watcher 不触发 `EMFILE`、同路径多 watcher 各自保留 `AsyncLocalStorage` 上下文、以及回调内关闭最后一个 watcher 并改监视另一文件时不派发旧事件），以及端到端离线回归（Jest 30 在 `--runInBand` / 子进程池 / `--workerThreads` / `ts-jest` / 原生 ESM 下的真实非零覆盖率与 fake timers；Jest `--watchAll` 在 >1024 子目录工程上经 `@parcel/watcher-wasm` 增量重跑；`tsc --watch` 1100 个 `.ts` 文件与 `tsc -b --watch` Project References 增量联动）。修前即通过的 webpack、Vitest、ESLint、Prettier 只记在矩阵里。
+
+## 热路径性能对照
+
+在合并最新 `origin/main`（`58dc7ca`）后的同一台机器上重编 `node.jsexe`，微基准交替 7 轮取中位数，端到端 12 文件 Jest `--runInBand` 交替 9 轮取中位数（对比 `origin/main` 基线、优化前 `aaa0fe8`、最终实现）：
+
+| 基准项 | `origin/main` 基线 | 优化前（`aaa0fe8`） | 优化后（最终） | 相对基线 |
+|---|--:|--:|--:|--:|
+| 全局标识符查找 30 万次 × 4 个 | 1038.1 ms | 1393.1 ms（+27.4%） | 970.3 ms | -6.5% |
+| 按 `jest-environment-node` 方式建上下文 × 1000 | 232.4 ms | 280.1 ms（+16.1%） | 218.8 ms | -5.9% |
+| 上下文全局赋值 30 万次 | 284.4 ms | 634.7 ms（+106.0%） | 219.3 ms | -22.9% |
+| 上下文非严格 `new Function` 调用 100 万次（无 `this`/`eval`） | 4.8 ms | 65.8 ms（+1279.2%） | 4.7 ms | -3.0% |
+| 上下文创建 3000 个 `new Function` | 61.1 ms | 185.9 ms（+195.9%） | 63.7 ms | +4.3% |
+| 端到端：12 个 Jest 测试文件 `--runInBand`（9 轮） | 3709 ms | 评审基线 +20% | 3780 ms | +1.9% |
+
+注：含 `this`/`eval` 的非严格 `new Function`（如 `new Function('return this')`）仍需经 `NativeProxy` 绑定空接收者，100 万次调用为 67.0 ms，仅影响显式使用 `this`/`eval` 的动态构造函数。
+
