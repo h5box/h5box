@@ -1207,13 +1207,15 @@ describe("volumes of the page's store (box.mount, the kernel behind a port)", ()
   /**
    * A box whose kernel is behind a port, as in a browser: its calls are structured clones, this page serves the volumes' stores.
    * `older`: a kernel older than h5box.js (a frame's), which knows no localVolume and keeps a directory's local subdirectories in memory.
+   * `watches` false: one that knows no watchVolumes.
    */
-  const workerBox = (older = false, framed = false): { box: H5Box; k: Kernel; served: Set<unknown>; volumes: Set<unknown> } => {
+  const workerBox = (older = false, framed = false, watches = true): { box: H5Box; k: Kernel; served: Set<unknown>; volumes: Set<unknown> } => {
     const k = kernel();
     const [port1, port2] = channel();
     const service = new KernelService(k, (event) => port2.postMessage({ type: 'event', event }));
     port2.onmessage = (ev: MessageEvent) => {
       const { id, method, args } = ev.data as { id: number; method: string; args: unknown[] };
+      if (!watches && method === 'watchVolumes') return port2.postMessage({ type: 'result', id, error: serializeError(new TypeError('service.watchVolumes is not a function')) });
       const spec = args[1] as { localVolume?: { store: MessagePort } } | undefined;
       if (older && method === 'mount' && spec?.localVolume) {
         spec.localVolume.store.close();
@@ -1360,6 +1362,21 @@ describe("volumes of the page's store (box.mount, the kernel behind a port)", ()
       await box.unmount('/vol');
       await told(false);
       assert.equal(box.volumesPending, false, 'unmounted, all of it committed');
+      await box.shutdown();
+    }
+  });
+
+  it('a kernel that knows no watchVolumes (an older frame): volumesPending is true while a volume is mounted, not a false "all committed"', async () => {
+    for (const framed of [false, true]) {
+      const { box, volumes: vols } = workerBox(false, framed, false);
+      assert.equal(box.volumesPending, false, 'no volume');
+      await box.mount('/vol', { type: 'volume', store: new MemoryStore(), key: key(), compress: false });
+      assert.equal(box.volumesPending, true, `mounted (framed: ${framed})`);
+      await box.sync();
+      assert.equal(box.volumesPending, true, 'committed, but nothing says so');
+      await box.unmount('/vol');
+      await until(() => vols.size === 0, 'the page to let go of the store');
+      assert.equal(box.volumesPending, false, 'unmounted');
       await box.shutdown();
     }
   });
