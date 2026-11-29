@@ -30,7 +30,7 @@ import { parseClientHello, type Hello } from '../../shared/tls-hello.ts';
 import { decodeBytes, encodeString } from './buffer.ts';
 import { concat } from './core.ts';
 import * as D from './der.ts';
-import { type AsymKey, pkcs8 } from './keys.ts';
+import { type AsymKey, pkcs8, spki } from './keys.ts';
 import { SSL, mbedtls, strerror } from './mbedtls.ts';
 import type { Lib } from './native.ts';
 import { type StreamContext, WriteWrap, complete } from './stream.ts';
@@ -197,6 +197,7 @@ function rootStore(rt: Runtime): Anchors {
 class Context {
   min = TLS1_2;
   max = TLS1_3;
+  seclevel = 1;
   anchors: Anchors | null = null;
   ownAnchors: Uint8Array[] = [];
   useRoots = false;
@@ -309,18 +310,86 @@ function contextOf(x: unknown): Context {
   return c;
 }
 
+const CIPHER_KEYWORDS = new Set([
+  'DEFAULT', 'ALL', 'COMPLEMENTOFDEFAULT', 'COMPLEMENTOFALL', 'HIGH', 'MEDIUM', 'LOW',
+  'NULL', 'eNULL', 'aNULL', 'kRSA', 'aRSA', 'RSA', 'kDHr', 'kDHd', 'kDH', 'kDHE', 'kEDH', 'DH', 'DHE', 'EDH', 'ADH', 'AECDH',
+  'kECDHe', 'kECDHr', 'kECDH', 'ECDH', 'kEECDH', 'kECDHE', 'ECDHE', 'EECDH', 'aDSS', 'DSS', 'aDH', 'aECDH', 'aECDSA', 'ECDSA',
+  'TLSv1.2', 'TLSv1', 'SSLv3', 'AES128', 'AES256', 'AES', 'AESGCM', 'AESCCM', 'AESCCM8', 'ARIA128', 'ARIA256', 'ARIA',
+  'CAMELLIA128', 'CAMELLIA256', 'CAMELLIA', 'CHACHA20', '3DES', 'DES', 'RC4', 'RC2', 'IDEA', 'SEED', 'MD5', 'SHA1', 'SHA',
+  'SHA256', 'SHA384', 'PSK', 'kPSK', 'kECDHEPSK', 'kDHEPSK', 'kRSAPSK', 'aPSK', 'SUITEB128', 'SUITEB128ONLY', 'SUITEB192',
+  'CBC', 'GCM', 'CCM',
+]);
+const KNOWN_TLS12_SUITE =
+  /^(?:(?:ECDHE|DHE|EDH|ADH|AECDH|PSK|ECDHE-PSK|DHE-PSK)-(?:RSA-|ECDSA-)?)?(?:AES(?:128|256)-(?:GCM-SHA(?:256|384)|CCM(?:8)?|SHA(?:256|384)?)|CHACHA20-POLY1305|NULL-SHA(?:256)?)$/;
+
 /**
  * The suites a cipher list names, or null for Mbed TLS's defaults: lists with
- * OpenSSL's keywords (HIGH, !aNULL, ...) and lists of suites Mbed TLS 4 does
- * not have (static RSA, DHE, 3DES) get the defaults; a list of names that are
- * no suites at all is an error, as in OpenSSL.
+ * OpenSSL's keywords (HIGH, !aNULL, ...) and lists of modern TLS 1.2 suites
+ * Mbed TLS 4 does not have (static RSA, DHE) get the defaults; unknown names or
+ * disabled legacy suites (DES, lowercase) throw ERR_SSL_NO_CIPHER_MATCH.
  */
-function parseCiphers(list: string, tls13: boolean): number[] | null {
+function parseCiphers(list: string, tls13: boolean, ctx?: Context): number[] | null {
+  if (!list) return null;
   const items = list.split(/[:, ]+/).filter(Boolean);
-  if (items.some((i) => /[@=+!]|^-|^[A-Z0-9]+$|^[ak][A-Z]/.test(i))) return null;
-  if (items.some((i) => !/^[A-Za-z0-9]+(-[A-Za-z0-9]+)+$|^TLS_\w+$/.test(i))) throw err(Error, 'No cipher match', 'ERR_SSL_NO_CIPHER_MATCH');
-  const ids = items.map((i) => SUITES.find(([name, std]) => name === i || std === i)?.[2]).filter((id): id is number => id !== undefined && (id < 0x1400) === tls13);
-  return ids.length ? ids : null;
+  if (!items.length) return null;
+  if (tls13) {
+    const excluded = new Set<number>();
+    const included: number[] = [];
+    for (const raw of items) {
+      const neg = raw.startsWith('!');
+      const name = neg ? raw.slice(1) : raw;
+      const found = SUITES.find(([n, std, id]) => id < 0x1400 && (n === name || std === name));
+      if (!found) {
+        if (!neg) throw err(Error, 'No cipher match', 'ERR_SSL_NO_CIPHER_MATCH');
+        continue;
+      }
+      if (neg) excluded.add(found[2]);
+      else included.push(found[2]);
+    }
+    const ids = (included.length ? included : SUITES.filter(([, , id]) => id < 0x1400).map(([, , id]) => id)).filter((id) => !excluded.has(id));
+    if (!ids.length) throw err(Error, 'No cipher match', 'ERR_SSL_NO_CIPHER_MATCH');
+    return ids;
+  }
+  const ids: number[] = [];
+  let hasKeywordOrLegacy = false;
+  for (const item of items) {
+    const sec = /@SECLEVEL=(\d+)/i.exec(item);
+    if (sec && ctx) ctx.seclevel = Number(sec[1]);
+    const base = item.replace(/@.*/, '');
+    if (!base) {
+      hasKeywordOrLegacy = true;
+      continue;
+    }
+    if (/^[!+-]/.test(base) || base.includes('+')) {
+      hasKeywordOrLegacy = true;
+      continue;
+    }
+    if (CIPHER_KEYWORDS.has(base)) {
+      hasKeywordOrLegacy = true;
+      continue;
+    }
+    const found = SUITES.find(([name, std, id]) => id >= 0x1400 && (name === base || std === base));
+    if (found) {
+      ids.push(found[2]);
+    } else if (KNOWN_TLS12_SUITE.test(base)) {
+      hasKeywordOrLegacy = true;
+    }
+  }
+  if (ids.length) return ids;
+  if (hasKeywordOrLegacy) return null;
+  throw err(Error, 'No cipher match', 'ERR_SSL_NO_CIPHER_MATCH');
+}
+
+function checkKeySecurityLevel(key: AsymKey, seclevel: number): void {
+  if (seclevel <= 0 || !key.rsa) return;
+  const minBits = seclevel >= 2 ? 2048 : 1024;
+  if (key.modulusBits() < minBits) {
+    throw Object.assign(new Error('error:0A00018F:SSL routines::ee key too small'), {
+      code: 'ERR_SSL_EE_KEY_TOO_SMALL',
+      library: 'SSL routines',
+      reason: 'ee key too small',
+    });
+  }
 }
 
 export interface TlsHelpers {
@@ -337,6 +406,10 @@ export function createTlsCrypto(rt: Runtime, h: TlsHelpers): Binding {
       const c = new Context(rt);
       contexts.set(this, c);
       finalize.register(this, c);
+    }
+    get _external(): unknown {
+      if (!contexts.has(this)) throw err(TypeError, 'Illegal invocation', 'ERR_INVALID_THIS');
+      return null;
     }
     init(secureProtocol: string | undefined, min: number, max: number): void {
       const c = contextOf(this);
@@ -358,10 +431,12 @@ export function createTlsCrypto(rt: Runtime, h: TlsHelpers): Binding {
       if (Number(options) & 0x4000) contextOf(this).noTickets = true;
     }
     setCiphers(list: string): void {
-      contextOf(this).suites = parseCiphers(String(list), false);
+      const c = contextOf(this);
+      c.suites = parseCiphers(String(list), false, c);
     }
     setCipherSuites(list: string): void {
-      contextOf(this).suites13 = parseCiphers(String(list), true);
+      const c = contextOf(this);
+      c.suites13 = parseCiphers(String(list), true, c);
     }
     setECDHCurve(curve: string): void {
       if (curve === 'auto') return;
@@ -383,10 +458,36 @@ export function createTlsCrypto(rt: Runtime, h: TlsHelpers): Binding {
     setCert(cert: unknown): void {
       const all = certificates(cert);
       if (!all.length) throw err(Error, 'error:0480006C:PEM routines::no start line', 'ERR_OSSL_PEM_NO_START_LINE');
-      contextOf(this).chain = all;
+      const c = contextOf(this);
+      try {
+        checkKeySecurityLevel(new Certificate(all[0]).publicKey(), c.seclevel);
+      } catch (e) {
+        if ((e as { code?: string }).code === 'ERR_SSL_EE_KEY_TOO_SMALL') throw e;
+      }
+      c.chain = all;
     }
     setKey(key: unknown, passphrase: unknown): void {
-      contextOf(this).key = h.keyArg(key, passphrase === undefined || passphrase === null ? null : passphrase);
+      const c = contextOf(this);
+      // TLS supplies an empty password when passphrase is omitted (matching OpenSSL/Node).
+      const parsed = h.keyArg(key, passphrase === undefined || passphrase === null ? '' : passphrase);
+      checkKeySecurityLevel(parsed, c.seclevel);
+      if (c.chain.length > 0) {
+        let certSpki: Uint8Array | null = null;
+        try {
+          certSpki = new Certificate(c.chain[0]).spki;
+        } catch {
+          certSpki = null;
+        }
+        if (certSpki && !same(certSpki, spki(parsed.publicKey(rt), rt))) {
+          throw Object.assign(new Error('error:0B080074:x509 certificate routines:X509_check_private_key:key values mismatch'), {
+            code: 'ERR_OSSL_X509_KEY_VALUES_MISMATCH',
+            library: 'x509 certificate routines',
+            function: 'X509_check_private_key',
+            reason: 'key values mismatch',
+          });
+        }
+      }
+      c.key = parsed;
     }
     setSessionIdContext(): void {}
     setSessionTimeout(seconds: number): void {
@@ -627,26 +728,22 @@ class Conn {
     return this.lib.x.nt_conn_handshake(this.ptr);
   }
   /**
-   * Plaintext of as many records as are there, up to READ_SIZE bytes (as
-   * OpenSSL's SSL_read gives Node: streams read one chunk per 'readable');
-   * else WANT_READ, PEER_CLOSE_NOTIFY or an error, which a read after the
-   * data returns again.
+   * Plaintext of one TLS record (up to READ_SIZE bytes), matching OpenSSL's
+   * SSL_read so a listener that hands the socket to a nested TLSWrap sees the
+   * next record on the new wrapper; else WANT_READ, PEER_CLOSE_NOTIFY or error.
    */
   read(): Uint8Array | number {
-    let n = 0;
-    for (;;) {
-      const r = this.lib.x.nt_conn_read(this.ptr, this.buf + n, READ_SIZE - n);
-      if (r > 0 && (n += r) < READ_SIZE) continue;
-      if (n > 0) return this.lib.take(this.buf, n);
-      return r === 0 ? SSL.PEER_CLOSE_NOTIFY : r;
-    }
+    const r = this.lib.x.nt_conn_read(this.ptr, this.buf, READ_SIZE);
+    if (r > 0) return this.lib.take(this.buf, r);
+    return r === 0 ? SSL.PEER_CLOSE_NOTIFY : r;
   }
-  /** Encrypts data; returns 0 or an error. */
-  write(data: Uint8Array): number {
+  /** Encrypts data in records of at most `maxFragment` bytes; returns 0 or an error. */
+  write(data: Uint8Array, maxFragment = READ_SIZE): number {
     const p = this.lib.put(data);
     try {
       for (let at = 0; at < data.length; ) {
-        const r = this.lib.x.nt_conn_write(this.ptr, p + at, data.length - at);
+        const len = Math.min(data.length - at, maxFragment);
+        const r = this.lib.x.nt_conn_write(this.ptr, p + at, len);
         if (r < 0) return r;
         at += r;
       }
@@ -730,7 +827,7 @@ export function createTlsWrapBinding(streams: StreamContext): Binding {
   const toBuffer = (u: Uint8Array): Uint8Array => rt.require('buffer').Buffer.from(u.buffer, u.byteOffset, u.byteLength);
 
   class TLSWrap {
-    _parent: AnyObject;
+    _parent: AnyObject | null;
     _parentWrap: unknown = null;
     _secureContext: unknown = null;
     onread: ((ab?: ArrayBuffer) => unknown) | null = null;
@@ -740,7 +837,11 @@ export function createTlsWrapBinding(streams: StreamContext): Binding {
     sni_context: unknown = null;
     [key: string | symbol]: any;
 
-    private ctx: Context;
+    private ctx: Context | null;
+    private keyCertCtx: Context | null = null;
+    private idCtx: Context | null = null;
+    private trustCtx: Context | null = null;
+    private acquiredCtxs: Context[] = [];
     private readonly server: boolean;
     private conn: Conn | null = null;
     private lib: Lib | null = null;
@@ -749,14 +850,27 @@ export function createTlsWrapBinding(streams: StreamContext): Binding {
     private waiting: 'hello' | 'cert' | null = null;
     private established = false;
     private failed = false;
+    private destroyed = false;
     private eof = false;
     private ended = false;
+    private wantRead = true;
+    private inParentRead = false;
+    private inDrainFlush = false;
+    private hasServerCert = true;
     private requestCert = false;
     private servername: string | null = null;
     private alpnList: Uint8Array | null = null;
     private sessionCallbacks = false;
     private certCb = false;
     private alpnCb = false;
+    private newSessionWait = 0;
+    private maxSendFragment = READ_SIZE;
+    private waitingPrevWrites = false;
+    private pendingOut: Uint8Array[] = [];
+    private pendingOutReqs: AnyObject[] = [];
+    private pendingPlain: Uint8Array | null = null;
+    private peeked: Uint8Array | number | null = null;
+    private checkedTickets = false;
     private queue: { data: Uint8Array; req: AnyObject }[] = [];
     private shutdownReq: AnyObject | null = null;
     private userBuffer: Uint8Array | null = null;
@@ -767,20 +881,21 @@ export function createTlsWrapBinding(streams: StreamContext): Binding {
     /** The session this connection can be resumed with (getSession()), in its envelope. */
     private session: Uint8Array | null = null;
 
-    constructor(parent: AnyObject, context: unknown, server: boolean) {
-      this._parent = parent;
-      this.ctx = contextOf(context);
+    constructor(parent?: AnyObject, context?: unknown, server = false, hasActiveWriteFromPrevOwner = false) {
+      this._parent = parent ?? null;
+      this.ctx = context !== undefined ? contextOf(context) : null;
       this.server = server;
+      this.waitingPrevWrites = !!hasActiveWriteFromPrevOwner;
       // The stream's reads come here now (Node's TLSWrap pushes itself as the stream's listener).
-      parent.onread = (ab?: ArrayBuffer) => this.onParentRead(ab);
+      if (parent) parent.onread = (ab?: ArrayBuffer) => this.onParentRead(ab);
     }
 
     get writeQueueSize(): number {
-      return (this._parent.writeQueueSize ?? 0) + this.queue.reduce((n, w) => n + w.data.length, 0);
+      return (this._parent?.writeQueueSize ?? 0) + this.queue.reduce((n, w) => n + w.data.length, 0);
     }
 
     get fd(): number {
-      return this._parent.fd;
+      return this._parent?.fd ?? -1;
     }
 
     getAsyncId(): number {
@@ -830,27 +945,66 @@ export function createTlsWrapBinding(streams: StreamContext): Binding {
       if (!(session instanceof Uint8Array)) return;
       this.offered = openSession(new Uint8Array(session.buffer, session.byteOffset, session.byteLength));
     }
-    newSessionDone(): void {}
+    newSessionDone(): void {
+      if (this.newSessionWait > 0) this.newSessionWait--;
+      if (this.newSessionWait === 0 && this.established && this.conn && !this.failed && !this.destroyed && !this.waitingPrevWrites) {
+        if (this.shutdownReq) this.doShutdown(this.shutdownReq);
+      }
+    }
     setOCSPResponse(): void {}
     requestOCSP(): void {}
-    setMaxSendFragment(): number {
+    setMaxSendFragment(size: number): number {
+      const n = Number(size) | 0;
+      if (n < 512 || n > READ_SIZE) return 0;
+      this.maxSendFragment = n;
       return 1;
     }
-    writesIssuedByPrevListenerDone(): void {}
+    writesIssuedByPrevListenerDone(): void {
+      if (!this.waitingPrevWrites) return;
+      this.waitingPrevWrites = false;
+      const chunks = this.pendingOut.splice(0);
+      const reqs = this.pendingOutReqs.splice(0);
+      if (this.failed || this.destroyed) {
+        for (const req of reqs) complete(rt, req, ECANCELED);
+        return;
+      }
+      if (chunks.length && this._parent) {
+        const out = chunks.length === 1 ? chunks[0] : concat(chunks);
+        const w = this._parent.writeBuffer(null, out);
+        if (typeof w === 'number') {
+          for (const req of reqs) complete(rt, req, w);
+        } else if (reqs.length) {
+          w.oncomplete = (status: number) => {
+            for (const req of reqs) complete(rt, req, status);
+          };
+        }
+      } else {
+        for (const req of reqs) complete(rt, req, 0);
+      }
+      if (this.shutdownReq && this.established && this.newSessionWait === 0) {
+        this.doShutdown(this.shutdownReq);
+      }
+    }
     setKeyCert(context: unknown): void {
-      this.ctx = contextOf(context);
+      this.keyCertCtx = contextOf(context);
     }
 
     /** Client: sends the ClientHello. */
     start(): void {
-      if (this.conn || this.server) return;
+      if (this.conn || this.server || !this.ctx || this.destroyed || this.failed) return;
       try {
-        this.setup(this.ctx, this.alpnList);
+        this.setup(this.ctx, null, this.alpnList);
       } catch (e) {
         this.fail(e as Error);
         return;
       }
       this.cycle();
+    }
+
+    private maybeAutoStart(): void {
+      if (this.conn || this.server || !this.ctx || this.destroyed || this.failed) return;
+      if (this._parent && typeof this._parent.fd === 'number' && this._parent.fd < 0) return;
+      this.start();
     }
 
     /** Ciphertext that came with the socket (bytes it had read before the TLSSocket took over). */
@@ -870,28 +1024,41 @@ export function createTlsWrapBinding(streams: StreamContext): Binding {
       this.serverSetup();
     }
 
-    private setup(ctx: Context, alpn: Uint8Array | null): void {
+    private setup(baseCtx: Context, sniCtx: Context | null, alpn: Uint8Array | null): void {
+      const cfgCtx = sniCtx ?? baseCtx;
+      const min = sniCtx && (sniCtx.min !== TLS1_2 || sniCtx.max !== TLS1_3) ? sniCtx.min : baseCtx.min;
+      const max = sniCtx && (sniCtx.min !== TLS1_2 || sniCtx.max !== TLS1_3) ? sniCtx.max : baseCtx.max;
       // Mbed TLS 4 speaks TLS 1.2 and 1.3 only.
-      if (ctx.max < TLS1_2 || ctx.min > ctx.max) throw tlsReason('no protocols available');
+      if (max < TLS1_2 || min > max) throw tlsReason('no protocols available');
       const lib = (this.lib = mbedtls(rt));
-      const [chain, key] = ctx.identity(lib);
+      const idCtx = this.keyCertCtx ?? (cfgCtx.chain.length && cfgCtx.key ? cfgCtx : baseCtx);
+      const trustCtx = cfgCtx.ownAnchors.length > 0 ? cfgCtx : baseCtx;
+      const [chain, key] = idCtx.identity(lib);
+      this.hasServerCert = !this.server || (chain !== 0 && key !== 0);
       const client = !this.server;
       const authmode = client || this.requestCert ? SSL.VERIFY_OPTIONAL : SSL.VERIFY_NONE;
       // WebAssembly has no AES instructions: ChaCha20-Poly1305 is a few times faster than AES-GCM here,
-      // so it goes first (as OpenSSL's ChaCha prioritization does for peers without AES-NI).
+      // so it goes first when using defaults (explicit user cipher order is preserved).
       const all = (tls13: boolean): number[] => SUITES.map(([, , id]) => id).filter((id) => id < 0x1400 === tls13);
       const chachaFirst = (ids: number[]): number[] => [...ids.filter((id) => CHACHA.has(id)), ...ids.filter((id) => !CHACHA.has(id))];
-      const suites = [...chachaFirst(ctx.suites13 ?? all(true)), ...chachaFirst(ctx.suites ?? all(false)), 0];
+      const s13 = cfgCtx.suites13 ?? baseCtx.suites13;
+      const s12 = cfgCtx.suites ?? baseCtx.suites;
+      const suites = [...(s13 ?? chachaFirst(all(true))), ...(s12 ?? chachaFirst(all(false))), 0];
+      const groups = cfgCtx.groups ?? baseCtx.groups;
       const host = client && this.servername && !isIp(this.servername) ? this.servername : null;
-      const args = [alpn, host, new Uint8Array(new Int32Array(suites).buffer), ctx.groups ? new Uint8Array(new Uint16Array([...ctx.groups, 0]).buffer) : null];
+      const args = [alpn, host, new Uint8Array(new Int32Array(suites).buffer), groups ? new Uint8Array(new Uint16Array([...groups, 0]).buffer) : null];
       const ptrs = args.map((a) => lib.put(a));
       // A server's TLS 1.2 sessions go to the application's store when it listens for them.
       const flags = this.server && this.sessionCallbacks ? CONN_SESSION_CACHE : 0;
-      const ptr = lib.x.nt_conn_new(this.server ? 1 : 0, authmode, ctx.min, ctx.max, ctx.trust(lib), chain, key, ptrs[0], alpn ? alpn.length : 0, ptrs[1], ptrs[2], ptrs[3], this.server ? ctx.tickets(lib) : 0, flags);
+      const ptr = lib.x.nt_conn_new(this.server ? 1 : 0, authmode, min, max, trustCtx.trust(lib), chain, key, ptrs[0], alpn ? alpn.length : 0, ptrs[1], ptrs[2], ptrs[3], this.server ? baseCtx.tickets(lib) : 0, flags);
       lib.free(...ptrs);
       if (!ptr) throw tlsError(lib, lib.x.nt_status(), 0);
-      this.ctx = ctx;
-      ctx.acquire();
+      this.ctx = cfgCtx;
+      this.idCtx = idCtx;
+      this.trustCtx = trustCtx;
+      const uniq = new Set([baseCtx, cfgCtx, idCtx, trustCtx]);
+      this.acquiredCtxs = [...uniq];
+      for (const c of this.acquiredCtxs) c.acquire();
       this.conn = new Conn(lib, ptr);
       // A session Mbed TLS cannot take is not offered: the handshake is a full one, as with OpenSSL.
       if (this.offered && !this.server) this.conn.setSession(this.offered.saved);
@@ -911,7 +1078,11 @@ export function createTlsWrapBinding(streams: StreamContext): Binding {
         if (i >= saved.length) break;
         const envelope = toBuffer(sessionEnvelope({ verify: this.verifyFlags, chain, saved: saved[i] }));
         this.session = envelope;
-        if (this.sessionCallbacks && typeof this.onnewsession === 'function') this.onnewsession(toBuffer(id), envelope);
+        if (this.sessionCallbacks && typeof this.onnewsession === 'function') {
+          const trackWait = this.server && !!(this[rt.symbols.owner_symbol] as AnyObject | undefined)?.server;
+          if (trackWait) this.newSessionWait++;
+          this.onnewsession(toBuffer(id), envelope);
+        }
       }
     }
 
@@ -922,45 +1093,60 @@ export function createTlsWrapBinding(streams: StreamContext): Binding {
       if (hello === 'more') return;
       this.helloInfo = hello;
       this.servername = hello?.servername ?? null;
+      if (hello?.servername) {
+        const owner = this[rt.symbols.owner_symbol] as AnyObject | undefined;
+        if (owner && owner.servername === null) owner.servername = hello.servername;
+      }
       if (hello && this.sessionCallbacks && typeof this.onclienthello === 'function') {
         this.waiting = 'hello';
-        this.onclienthello({ sessionId: toBuffer(hello.sessionId), servername: hello.servername ?? '', tlsTicket: hello.ticket });
+        const info = { sessionId: toBuffer(hello.sessionId), servername: hello.servername ?? '', tlsTicket: hello.ticket };
+        rt.loop.setImmediate(() => {
+          if (this.waiting !== 'hello' || this.destroyed || this.failed) return;
+          this.onclienthello?.(info);
+        });
         return;
       }
       this.afterHello();
     }
 
     private afterHello(): void {
+      if (this.destroyed || this.failed) return;
       if (this.certCb && typeof this.oncertcb === 'function') {
         this.waiting = 'cert';
-        this.oncertcb({ servername: this.servername ?? '', OCSPRequest: !!this.helloInfo?.ocsp });
+        const info = { servername: this.servername ?? '', OCSPRequest: !!this.helloInfo?.ocsp };
+        rt.loop.setImmediate(() => {
+          if (this.waiting !== 'cert' || this.destroyed || this.failed) return;
+          this.oncertcb?.(info);
+        });
         return;
       }
       this.serverSetup();
     }
 
     private serverSetup(): void {
-      if (this.conn || this.failed) return;
+      if (this.conn || this.failed || this.destroyed || !this.ctx) return;
       const sni = this.sni_context;
       if (sni && !contexts.has(sni as object)) {
         this.fail(err(TypeError, 'Invalid SNI context', 'ERR_TLS_INVALID_CONTEXT'));
         return;
       }
-      const ctx = sni ? contextOf(sni) : this.ctx;
+      const sniCtx = sni ? contextOf(sni) : null;
       let alpn = this.alpnList;
       if (this.alpnCb && this.helloInfo?.alpn) {
         const offered = this.helloInfo.alpn;
         const at = this.ALPNCallback(toBuffer(offered));
+        if (this.destroyed || this.failed) return;
         // Nothing chosen: a list the client cannot match, so the handshake fails with no_application_protocol.
         alpn = at === undefined ? wireList(['\u0000']) : offered.slice(at, at + 1 + offered[at]);
       }
       try {
-        this.setup(ctx, alpn);
+        this.setup(this.ctx, sniCtx, alpn);
       } catch (e) {
         this.fail(e as Error);
         return;
       }
       this.onhandshakestart?.(rt.host.now());
+      if (this.destroyed || this.failed) return;
       const buffered = concat(this.hello);
       this.hello = [];
       this.onCipher(buffered);
@@ -970,24 +1156,30 @@ export function createTlsWrapBinding(streams: StreamContext): Binding {
 
     private onParentRead(ab?: ArrayBuffer): void {
       const n = state[kReadBytesOrError];
-      if (n > 0) {
-        this.onCipher(new Uint8Array(ab!, state[kArrayBufferOffset], n).slice());
-        return;
-      }
-      if (n === UV_EOF) {
-        this.eof = true;
-        if (this.established) this.readClear();
-        else this.end();
-        return;
-      }
-      if (n < 0) {
-        state[kReadBytesOrError] = n;
-        this.onread?.call(this, undefined);
+      const prev = this.inParentRead;
+      this.inParentRead = true;
+      try {
+        if (n > 0) {
+          this.onCipher(new Uint8Array(ab!, state[kArrayBufferOffset], n).slice());
+          return;
+        }
+        if (n === UV_EOF) {
+          this.eof = true;
+          if (this.established) this.readClear();
+          else this.end();
+          return;
+        }
+        if (n < 0) {
+          state[kReadBytesOrError] = n;
+          this.onread?.call(this, undefined);
+        }
+      } finally {
+        this.inParentRead = prev;
       }
     }
 
     private onCipher(data: Uint8Array): void {
-      if (this.failed || data.length === 0) return;
+      if (this.failed || this.destroyed || data.length === 0) return;
       if (!this.conn) {
         if (!this.server) return;
         this.hello.push(data);
@@ -1000,13 +1192,19 @@ export function createTlsWrapBinding(streams: StreamContext): Binding {
 
     private cycle(): void {
       const conn = this.conn;
-      if (!conn || this.failed) return;
+      if (!conn || this.failed || this.destroyed) return;
       if (!this.established) {
         const r = conn.handshake();
-        this.flush();
-        if (r === SSL.WANT_READ || r === SSL.WANT_WRITE) return;
+        if (r === SSL.WANT_READ || r === SSL.WANT_WRITE) {
+          this.flush();
+          return;
+        }
         if (r !== 0) {
-          this.fail(tlsError(this.lib!, r, conn.alert()));
+          this.flush();
+          const e = this.server && !this.hasServerCert && r === -0x6e00
+            ? tlsReason('no suitable signature algorithm')
+            : tlsError(this.lib!, r, conn.alert());
+          this.fail(e);
           return;
         }
         this.established = true;
@@ -1020,26 +1218,53 @@ export function createTlsWrapBinding(streams: StreamContext): Binding {
           this.chain = conn.peer().map((d) => new Certificate(d));
         }
         this.takeSessions();
+        // Run onhandshakedone before flushing Finished, matching OpenSSL/Node: if certificate
+        // verification destroys the socket synchronously, Finished is not sent to the peer.
         this.onhandshakedone?.();
-        if (!this.conn) return;
+        if (!this.conn || this.failed || this.destroyed) return;
+        this.flush();
         for (const w of this.queue.splice(0)) this.send(w.data, w.req);
-        if (this.shutdownReq) this.doShutdown(this.shutdownReq);
+        if (this.shutdownReq && this.newSessionWait === 0 && !this.waitingPrevWrites) {
+          this.doShutdown(this.shutdownReq);
+        }
       }
       this.readClear();
     }
 
     /**
-     * Plaintext to the TLSSocket as it is decrypted, then the end once the
-     * peer said so (or the socket ended). As in Node, this does not wait for
-     * the TLSSocket to read: it stops the socket under it when it has enough.
+     * Plaintext to the TLSSocket as it is decrypted, respecting readStart/readStop
+     * backpressure so 'readable' and pause() do not overrun highWaterMark.
      */
     private readClear(): void {
-      while (this.conn && !this.ended && !this.failed) {
-        const r = this.conn.read();
-        // TLS 1.3 tickets arrive after the handshake, before or with the data.
-        if (this.established) this.takeSessions();
+      if (this.pendingPlain && this.wantRead && !this.ended && !this.failed && !this.destroyed) {
+        const p = this.pendingPlain;
+        this.pendingPlain = null;
+        this.emit(p);
+        if (this.inParentRead && rt.loop.hooks.ticksPending()) rt.call(rt.loop.hooks.ticks);
+      }
+      while (this.conn && !this.ended && !this.failed && !this.destroyed && this.wantRead && !this.pendingPlain) {
+        let r: Uint8Array | number;
+        if (this.peeked !== null) {
+          r = this.peeked;
+          this.peeked = null;
+        } else {
+          r = this.conn.read();
+        }
+        // TLS 1.3 tickets arrive after the handshake, before or immediately after the first data record.
+        if (this.established) {
+          this.takeSessions();
+          if (typeof r !== 'number' && !this.server && !this.session && !this.checkedTickets && this.conn && !this.destroyed) {
+            this.checkedTickets = true;
+            const next = this.conn.read();
+            this.takeSessions();
+            if (next !== SSL.WANT_READ) this.peeked = next;
+          }
+        }
         if (typeof r !== 'number') {
           this.emit(r);
+          // Match StreamBase::CallJSOnreadMethod (MakeCallback): drain nextTick between records so
+          // 'readable' listeners calling read() once per event keep the buffer below highWaterMark.
+          if (this.inParentRead && rt.loop.hooks.ticksPending()) rt.call(rt.loop.hooks.ticks);
           continue;
         }
         if (r === SSL.WANT_READ) {
@@ -1053,23 +1278,39 @@ export function createTlsWrapBinding(streams: StreamContext): Binding {
         this.fail(tlsError(this.lib!, r, this.conn.alert()));
         break;
       }
-      this.flush();
+      if (this.conn && !this.destroyed) this.flush();
     }
 
     private emit(data: Uint8Array): void {
-      this.bytesRead += data.length;
       if (!this.userBuffer) {
+        this.bytesRead += data.length;
         state[kReadBytesOrError] = data.length;
         state[kArrayBufferOffset] = 0;
         this.onread?.call(this, data.buffer as ArrayBuffer);
         return;
       }
-      for (let at = 0; at < data.length; at += this.userBuffer.length) {
-        const part = data.subarray(at, at + this.userBuffer.length);
-        this.userBuffer.set(part);
-        state[kReadBytesOrError] = part.length;
-        state[kArrayBufferOffset] = 0;
-        this.onread?.call(this, this.userBuffer.buffer as ArrayBuffer);
+      for (let at = 0; at < data.length; ) {
+        if (!this.wantRead || this.destroyed || this.failed || this.ended) {
+          this.pendingPlain = data.subarray(at);
+          return;
+        }
+        const ub: Uint8Array | null = this.userBuffer;
+        if (!ub) {
+          const rest = data.slice(at);
+          this.bytesRead += rest.length;
+          state[kReadBytesOrError] = rest.length;
+          state[kArrayBufferOffset] = 0;
+          this.onread?.call(this, rest.buffer as ArrayBuffer);
+          return;
+        }
+        const n = Math.min(data.length - at, ub.length);
+        ub.set(data.subarray(at, at + n));
+        at += n;
+        this.bytesRead += n;
+        state[kReadBytesOrError] = n;
+        state[kArrayBufferOffset] = ub.byteOffset;
+        const next: unknown = this.onread?.call(this, ub.buffer as ArrayBuffer);
+        if (ArrayBuffer.isView(next)) this.userBuffer = new Uint8Array(next.buffer, next.byteOffset, next.byteLength);
       }
     }
 
@@ -1090,7 +1331,12 @@ export function createTlsWrapBinding(streams: StreamContext): Binding {
     /** Sends what Mbed TLS produced (handshake records, alerts). */
     private flush(): void {
       const out = this.conn?.out();
-      if (out) this._parent.writeBuffer(null, out);
+      if (!out || !this._parent) return;
+      if (this.waitingPrevWrites) {
+        this.pendingOut.push(out);
+        return;
+      }
+      this._parent.writeBuffer(null, out);
     }
 
     // --- writes from the TLSSocket ---
@@ -1099,6 +1345,7 @@ export function createTlsWrapBinding(streams: StreamContext): Binding {
       state[kBytesWritten] = data.length;
       state[kLastWriteErr] = 0;
       if (!this.established) {
+        this.maybeAutoStart();
         const req = new WriteWrap();
         this.queue.push({ data, req });
         state[kLastWriteWasAsync] = 1;
@@ -1107,30 +1354,55 @@ export function createTlsWrapBinding(streams: StreamContext): Binding {
       return this.send(data, null);
     }
 
-    /** Encrypts and writes; `req` completes when the socket has written it. */
+    /** Completes a TLS write request in the next pending phase, marking drain-flush re-entry. */
+    private finishWrite(req: AnyObject, status: number): void {
+      rt.loop.defer(() => {
+        const prev = this.inDrainFlush;
+        this.inDrainFlush = true;
+        try {
+          if (typeof req.oncomplete === 'function') req.oncomplete(status);
+          else req.writeStatus = status;
+        } finally {
+          this.inDrainFlush = prev;
+        }
+      });
+    }
+
+    /** Encrypts and writes; `req` completes asynchronously as in Node's TLSWrap::DoWrite. */
     private send(data: Uint8Array, req: AnyObject | null): number | AnyObject {
       const conn = this.conn;
-      const r = conn ? conn.write(data) : ECANCELED;
+      const r = conn ? conn.write(data, this.maxSendFragment) : ECANCELED;
       if (r < 0) {
         const error = r === ECANCELED ? r : -32; /* EPIPE */
-        if (req) complete(rt, req, error);
+        if (req) this.finishWrite(req, error);
         return req ?? error;
       }
       this.bytesWritten += data.length;
       this.takeSessions();
       const out = conn!.out();
-      const w = out ? this._parent.writeBuffer(null, out) : 0;
       state[kBytesWritten] = data.length;
       state[kLastWriteErr] = 0;
+      if (this.waitingPrevWrites) {
+        const mine = req ?? new WriteWrap();
+        state[kLastWriteWasAsync] = 1;
+        if (out) this.pendingOut.push(out);
+        this.pendingOutReqs.push(mine);
+        return mine;
+      }
+      const w = out && this._parent ? this._parent.writeBuffer(null, out) : 0;
       if (typeof w === 'number') {
-        state[kLastWriteWasAsync] = 0;
-        if (!req) return w;
-        complete(rt, req, w);
-        return req;
+        if (!req && this.inDrainFlush) {
+          state[kLastWriteWasAsync] = 0;
+          return w;
+        }
+        const mine = req ?? new WriteWrap();
+        state[kLastWriteWasAsync] = 1;
+        this.finishWrite(mine, w);
+        return mine;
       }
       const mine = req ?? new WriteWrap();
-      w.oncomplete = (status: number) => complete(rt, mine, status);
       state[kLastWriteWasAsync] = 1;
+      w.oncomplete = (status: number) => this.finishWrite(mine, status);
       return mine;
     }
 
@@ -1165,7 +1437,12 @@ export function createTlsWrapBinding(streams: StreamContext): Binding {
     }
 
     shutdown(req: AnyObject): number {
-      if (!this.established && this.conn && !this.failed) {
+      if (!this.established && !this.eof && !this.failed && !this.destroyed) {
+        this.maybeAutoStart();
+        this.shutdownReq = req;
+        return 0;
+      }
+      if ((this.newSessionWait > 0 || this.waitingPrevWrites) && !this.failed && !this.destroyed) {
         this.shutdownReq = req;
         return 0;
       }
@@ -1178,29 +1455,44 @@ export function createTlsWrapBinding(streams: StreamContext): Binding {
         this.conn.closeNotify();
         this.flush();
       }
-      return this._parent.shutdown(req);
+      return this._parent ? this._parent.shutdown(req) : 0;
     }
 
     // `reading` is lib/'s (an accessor on the handles that goes away with the socket's TLS state), as in Node.
     readStart(): number {
-      return this._parent.readStart();
+      this.wantRead = true;
+      this.maybeAutoStart();
+      if (this.established) this.readClear();
+      return this._parent ? this._parent.readStart() : 0;
     }
 
     readStop(): number {
+      this.wantRead = false;
       // The handshake goes on whether the TLSSocket reads or not.
-      return this.established ? this._parent.readStop() : 0;
+      return this.established && this._parent ? this._parent.readStop() : 0;
     }
 
     reset(cb?: () => void): number {
-      return this._parent.reset ? this._parent.reset(cb) : 0;
+      return this._parent?.reset ? this._parent.reset(cb) : 0;
     }
 
     destroySSL(): void {
+      this.destroyed = true;
+      this.waiting = null;
+      this.pendingPlain = null;
+      this.peeked = null;
+      this.pendingOut = [];
       for (const w of this.queue.splice(0)) complete(rt, w.req, ECANCELED);
+      for (const req of this.pendingOutReqs.splice(0)) complete(rt, req, ECANCELED);
+      if (this.shutdownReq) {
+        const req = this.shutdownReq;
+        this.shutdownReq = null;
+        complete(rt, req, ECANCELED, this, req);
+      }
       if (this.conn) {
         this.conn.free();
         this.conn = null;
-        this.ctx.release();
+        for (const c of this.acquiredCtxs.splice(0)) c.release();
       }
     }
 
@@ -1217,8 +1509,9 @@ export function createTlsWrapBinding(streams: StreamContext): Binding {
       const objects = this.chain.map((c) => legacyObject(rt, c, toBuffer));
       if (!detailed) return objects[0];
       // The chain the peer sent, completed from the trust anchors; a self-signed root is its own issuer.
+      const trust = this.trustCtx ?? this.ctx;
       let last = this.chain[this.chain.length - 1];
-      for (let anchor = last.selfIssued ? undefined : this.ctx.issuerOf(last); anchor && objects.length < 10; anchor = last.selfIssued ? undefined : this.ctx.issuerOf(last)) {
+      for (let anchor = last.selfIssued ? undefined : trust?.issuerOf(last); anchor && objects.length < 10; anchor = last.selfIssued ? undefined : trust?.issuerOf(last)) {
         objects.push(legacyObject(rt, anchor, toBuffer));
         last = anchor;
       }
@@ -1227,14 +1520,16 @@ export function createTlsWrapBinding(streams: StreamContext): Binding {
       return objects[0];
     }
     getCertificate(): AnyObject | null {
-      return this.ctx.chain.length ? legacyObject(rt, new Certificate(this.ctx.chain[0]), toBuffer) : null;
+      const c = this.idCtx ?? this.keyCertCtx ?? this.ctx;
+      return c?.chain.length ? legacyObject(rt, new Certificate(c.chain[0]), toBuffer) : null;
     }
     /** What InternalX509Certificate takes (x509.ts). */
     getPeerX509Certificate(): Certificate | undefined {
       return this.chain[0];
     }
     getX509Certificate(): Certificate | undefined {
-      return this.ctx.chain.length ? new Certificate(this.ctx.chain[0]) : undefined;
+      const c = this.idCtx ?? this.keyCertCtx ?? this.ctx;
+      return c?.chain.length ? new Certificate(c.chain[0]) : undefined;
     }
     getProtocol(): string | null {
       return this.conn && this.established ? this.conn.version() : null;
@@ -1274,13 +1569,18 @@ export function createTlsWrapBinding(streams: StreamContext): Binding {
       throw err(Error, 'exportKeyingMaterial is not supported by this runtime', 'ERR_FEATURE_UNAVAILABLE_ON_PLATFORM');
     }
     renegotiate(): never {
-      throw err(Error, 'error:0A00010A:SSL routines::wrong ssl version', 'ERR_SSL_WRONG_SSL_VERSION');
+      throw Object.assign(new Error('error:1420410A:SSL routines:SSL_renegotiate:wrong ssl version'), {
+        code: 'ERR_SSL_WRONG_SSL_VERSION',
+        library: 'SSL routines',
+        reason: 'wrong ssl version',
+      });
     }
   }
 
   return {
     TLSWrap,
-    wrap: (handle: AnyObject, context: unknown, isServer: boolean) => new TLSWrap(handle, context, isServer),
+    wrap: (handle: AnyObject, context: unknown, isServer: boolean, hasActiveWriteFromPrevOwner?: boolean) =>
+      new TLSWrap(handle, context, isServer, hasActiveWriteFromPrevOwner),
     HAVE_SSL_TRACE: 0,
   };
 }

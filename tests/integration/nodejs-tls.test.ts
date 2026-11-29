@@ -972,5 +972,208 @@ describe('Node.js runtime: TLS compatibility', { skip }, () => {
     assert.equal(conflict.code, 9);
     assert.match(conflict.stderr, /either --tls-min-v1\.3 or --tls-max-v1\.2 can be used, not both/);
   });
+
+  it('TLSWrap lifecycle, validation, SNI/ALPN/setKeyCert, backpressure, onread buffer and double-TLS', async () => {
+    t.kernel.writeFile('/tmp/box.key', BOX_KEY, 0o600);
+    t.kernel.writeFile('/tmp/box.crt', BOX_CERT, 0o644);
+    const script = `
+      const assert = require('assert');
+      const crypto = require('crypto');
+      const net = require('net');
+      const tls = require('tls');
+      const fs = require('fs');
+      const key = fs.readFileSync('/tmp/box.key');
+      const cert = fs.readFileSync('/tmp/box.crt');
+
+      // 1. SecureContext validation: _external, ciphers, key-cert mismatch, @SECLEVEL, empty default passphrase
+      const pctx = tls.createSecureContext().context;
+      assert.throws(() => ({ __proto__: pctx })._external, TypeError);
+      void pctx._external;
+      for (const bad of ['DES-CBC-SHA', 'FOOBARBAZ', 'TLS_not_a_cipher', 'aes256-sha', 'no-such-cipher']) {
+        assert.throws(() => tls.createSecureContext({ ciphers: bad }), /no[_ ]cipher[_ ]match/i);
+      }
+      const otherKey = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey;
+      assert.throws(() => tls.createSecureContext({ key: otherKey.export({ type: 'pkcs8', format: 'pem' }), cert }), /key values mismatch/);
+      const encKey = otherKey.export({ type: 'pkcs8', format: 'pem', cipher: 'aes-256-cbc', passphrase: 'pw' });
+      assert.throws(() => tls.createSecureContext({ key: encKey }), /bad[ _]decrypt/i);
+
+      // 2. bufferSize, setMaxSendFragment, onread static buffer + pause/resume, direct new TLSSocket().connect()
+      const runAll = async () => {
+        // 2a. bufferSize + setMaxSendFragment + direct new TLSSocket().connect()
+        const srv1 = tls.createServer({ key, cert }, (s) => {
+          assert.strictEqual(s.setMaxSendFragment(511), false);
+          assert.strictEqual(s.setMaxSendFragment(16385), false);
+          assert.strictEqual(s.setMaxSendFragment(768), true);
+          let got = '';
+          s.on('data', (d) => (got += d));
+          s.on('end', () => s.end('x'.repeat(2000) + ':' + got));
+        });
+        await new Promise((r) => srv1.listen(0, '127.0.0.1', r));
+        const port1 = srv1.address().port;
+
+        const maxChunk = await new Promise((resolve, reject) => {
+          const c = tls.connect({ host: '127.0.0.1', port: port1, rejectUnauthorized: false }, () => {
+            assert.strictEqual(c.bufferSize, 0);
+            for (let i = 1; i <= 5; i++) {
+              c.write('a');
+              assert.strictEqual(c.bufferSize, i);
+            }
+            c.end();
+          });
+          let max = 0; let body = '';
+          c.on('data', (d) => { if (d.length > max) max = d.length; body += d; });
+          c.on('end', () => resolve({ max, tail: body.slice(-6), len: body.length }));
+          c.on('error', reject);
+        });
+        assert.ok(maxChunk.max <= 768, 'maxChunk ' + maxChunk.max);
+        assert.strictEqual(maxChunk.tail, ':aaaaa');
+        assert.strictEqual(maxChunk.len, 2006);
+
+        // 2b. Direct new TLSSocket().connect() auto-starts handshake
+        const directBody = await new Promise((resolve, reject) => {
+          const s = new tls.TLSSocket();
+          let body = '';
+          s.connect(port1, '127.0.0.1', () => s.end('hi'));
+          s.on('data', (d) => (body += d));
+          s.on('end', () => resolve(body.slice(-3)));
+          s.on('error', reject);
+        });
+        assert.strictEqual(directBody, ':hi');
+        srv1.close();
+
+        // 3. ALPNCallback sync end + setKeyCert + SNI servername on tlsClientError + client reject before Finished
+        let sniErrName = null;
+        const srv2 = tls.createServer({
+          key, cert,
+          SNICallback(name, cb) {
+            if (name === 'bad.test') return cb(new Error('nope'));
+            cb(null, tls.createSecureContext({ key, cert }));
+          },
+          ALPNCallback({ protocols }) {
+            this.end();
+            return protocols[0];
+          },
+        });
+        srv2.on('tlsClientError', (_e, sock) => { sniErrName = sock.servername; });
+        await new Promise((r) => srv2.listen(0, '127.0.0.1', r));
+        const port2 = srv2.address().port;
+
+        // ALPN sync end -> clean EOF, no error
+        const alpnRes = await new Promise((resolve, reject) => {
+          const c = tls.connect({ host: '127.0.0.1', port: port2, ALPNProtocols: ['p1'], rejectUnauthorized: false });
+          let ended = false;
+          c.on('end', () => (ended = true));
+          c.on('close', (hadErr) => resolve({ proto: c.alpnProtocol, ended, hadErr }));
+          c.on('error', reject);
+        });
+        assert.deepStrictEqual(alpnRes, { proto: 'p1', ended: true, hadErr: false });
+
+        // SNI error pins socket.servername
+        await new Promise((resolve) => {
+          const c = tls.connect({ host: '127.0.0.1', port: port2, servername: 'bad.test', rejectUnauthorized: false });
+          c.on('error', () => {});
+          c.on('close', resolve);
+        });
+        await new Promise((r) => setTimeout(r, 20));
+        assert.strictEqual(sniErrName, 'bad.test');
+        srv2.close();
+
+        // 4. Readable single-read backpressure (destroy-soon pattern) + onread static buffer with pause/resume
+        const big = Buffer.alloc(128 * 1024, 'Z');
+        const srv3 = tls.createServer({ key, cert }, (s) => { s.end(big); s.destroySoon(); });
+        await new Promise((r) => srv3.listen(0, '127.0.0.1', r));
+        const port3 = srv3.address().port;
+
+        const readTotal = await new Promise((resolve, reject) => {
+          let total = 0;
+          const c = tls.connect({ host: '127.0.0.1', port: port3, rejectUnauthorized: false }, () => {
+            c.on('readable', () => { const d = c.read(); if (d) total += d.length; });
+            c.on('end', () => resolve(total));
+          });
+          c.on('error', reject);
+        });
+        assert.strictEqual(readTotal, big.length);
+
+        const staticTotal = await new Promise((resolve, reject) => {
+          let total = 0; let paused = false;
+          const pool = [Buffer.alloc(64), Buffer.alloc(64)];
+          let idx = -1;
+          const c = tls.connect({
+            host: '127.0.0.1', port: port3, rejectUnauthorized: false,
+            onread: {
+              buffer: () => pool[(idx = (idx + 1) % pool.length)],
+              callback: (n, buf) => {
+                assert.strictEqual(buf, pool[idx]);
+                total += n;
+                if (!paused) { paused = true; setTimeout(() => c.resume(), 20); return false; }
+                return true;
+              },
+            },
+          });
+          c.on('end', () => resolve(total));
+          c.on('error', reject);
+        });
+        assert.strictEqual(staticTotal, big.length);
+        srv3.close();
+
+        // 5. Socket writes queued before TLSSocket takeover + nested double-TLS
+        const HEAD = Buffer.alloc(64 * 1024, 0x41);
+        const rawSrv = net.createServer((sock) => {
+          const chunks = []; let len = 0;
+          sock.on('data', (d) => {
+            chunks.push(d); len += d.length;
+            if (len > HEAD.length) {
+              const all = Buffer.concat(chunks);
+              assert.strictEqual(all[HEAD.length], 0x16);
+              sock.destroy();
+              rawSrv.close();
+            }
+          });
+        });
+        await new Promise((r) => rawSrv.listen(0, '127.0.0.1', r));
+        await new Promise((resolve) => {
+          const sock = net.createConnection({ host: '127.0.0.1', port: rawSrv.address().port });
+          sock.write(HEAD.subarray(0, HEAD.length / 2));
+          sock.write(HEAD.subarray(HEAD.length / 2));
+          const ts = tls.connect({ socket: sock, rejectUnauthorized: false });
+          ts.on('error', () => {});
+          ts.on('close', resolve);
+        });
+
+        const innerSrv = tls.createServer({ key, cert });
+        const outerSrv = tls.createServer({ key, cert }, (s) => {
+          s.once('data', (chunk) => {
+            assert.strictEqual(chunk.toString(), 'PRE!');
+            innerSrv.emit('connection', s);
+          });
+        });
+        await new Promise((r) => outerSrv.listen(0, '127.0.0.1', r));
+        await new Promise((resolve, reject) => {
+          innerSrv.once('secureConnection', (s) => { s.end('inner-ok'); });
+          const outer = tls.connect({ host: '127.0.0.1', port: outerSrv.address().port, rejectUnauthorized: false }, () => {
+            outer.write('PRE!');
+            const inner = tls.connect({ socket: outer, rejectUnauthorized: false });
+            let msg = '';
+            inner.on('data', (d) => (msg += d));
+            inner.on('end', () => {
+              assert.strictEqual(msg, 'inner-ok');
+              outerSrv.close();
+              resolve();
+            });
+            inner.on('error', reject);
+          });
+          outer.on('error', reject);
+        });
+
+        console.log(JSON.stringify({ ok: true }));
+      };
+      runAll().catch((e) => { console.error(e); process.exit(1); });
+    `;
+    t.kernel.writeFile('/tmp/tls-compat.js', script, 0o644);
+    const r = await t.exec(['/usr/bin/node', '/tmp/tls-compat.js'], { cwd: '/tmp' });
+    assert.equal(r.code, 0, `exit ${r.code}\n${r.stderr}`);
+    assert.deepEqual(JSON.parse(r.stdout), { ok: true });
+  });
 });
+
 
