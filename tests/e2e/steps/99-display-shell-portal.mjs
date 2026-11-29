@@ -158,6 +158,9 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
         await box.writeFile(`/root/Documents/${name}`, 'one\n');
         await box.writeFile('/root/Documents/b.md', 'B\n');
         await box.writeFile('/tmp/dbus.py', client);
+        // Each chooser's title as windows() first had it.
+        window.firstTitle = {};
+        box.display.onWindows((all) => all.forEach((x) => x.kind === 'picker' && !(x.id in window.firstTitle) && (window.firstTitle[x.id] = x.title)));
         await box.display.attach(container, { desktop: { lang } });
       },
       [frame ? frameUrl : null, movable, W, H, lang, DBUS_CLIENT_PY, NAME],
@@ -244,10 +247,10 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await p.mouse.dblclick(row(s, 'b.md').x, row(s, 'b.md').y);
     assert.deepEqual(await response(p, 'filter'), { current_filter: ['All', [[0, '*']]], uris: [uri('/root/Documents/b.md')] });
 
-    // No title: the chooser's own, in windows() as on its title bar; Cancel (the button): 1.
+    // No title: the chooser's own, in windows() as on its title bar from the first time it is there; Cancel (the button): 1.
     await client(p, 'cancel', ['title=', DOCS]);
     ({ c, w } = await chooser(p, frame, 'to cancel'));
-    assert.deepEqual([c.label, w.title], [t.open, t.open]);
+    assert.deepEqual([c.label, await p.evaluate((id) => window.firstTitle[id], w.id), w.title], [t.open, t.open, t.open]);
     await click(p, c.cancel);
     assert.equal(await code(p, 'cancel'), 1);
 

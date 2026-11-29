@@ -4838,6 +4838,27 @@ describe('display: file windows (docs/desktop.md 文件窗口)', () => {
     });
   });
   describe('the file chooser (docs/desktop.md 选择框)', () => {
+    it("pick(): in windows() from the first moment with the title on its title bar: the one asked, else the desktop's language's", async () => {
+      const { display } = await setup();
+      for (const [lang, titles] of [['zh-CN', ['打开', '另存为', '选择文件夹']], ['en', ['Open', 'Save As', 'Select Folder']]] as const) {
+        const page = new MessageChannel();
+        const painter = new MessageChannel();
+        page.port1.onmessage = () => {};
+        painter.port1.onmessage = () => {};
+        try {
+          display.attach({ page: page.port2, painter: painter.port2, width: 400, height: 300, scale: 1, visible: true, shell: SHELL, clipboard: false, desktop: true, lang });
+          const asked = (['open', 'save', 'folder'] as const).map((kind) => (display.pick({ kind }), display.windowList().at(-1)!.title));
+          assert.deepEqual(asked, titles, lang);
+          void display.pick({ kind: 'open', title: 'Mine' });
+          assert.equal(display.windowList().at(-1)!.title, 'Mine');
+        } finally {
+          display.detach();
+          page.port1.close();
+          painter.port1.close();
+        }
+      }
+    });
+
     it("pick(): only on a page with a desktop; each part checked, naming the one that is wrong; kind 'picker'; the page's answer (checked), or nothing chosen where it goes unanswered", async () => {
       const { display } = await setup();
       await assert.rejects(display.pick({ kind: 'open' }), errno(95, /no page with one/));
@@ -4860,13 +4881,12 @@ describe('display: file windows (docs/desktop.md 文件窗口)', () => {
         assert.equal(display.windowList().length, 1, 'none opened');
         // Answered: what the page says, checked (one path but where several are asked for; a filter of its own).
         const asked = display.pick({ kind: 'open', filters: [{ name: 'Text', patterns: ['*.txt'], mimes: [] }] });
-        await until(() => layoutOf(p).length === 2, 'the layout with it');
+        // From the first moment, titled as its title bar is: in the desktop's words where it was asked for none.
         const w = display.windowList()[1];
-        assert.deepEqual([w.kind, w.title, w.pid, w.focused], ['picker', '', 0, true], 'untitled until the page titles it in its words');
+        assert.deepEqual([w.kind, w.title, w.pid, w.focused], ['picker', 'Open', 0, true]);
+        await until(() => layoutOf(p).length === 2, 'the layout with it');
         const sw = layoutOf(p)[1];
-        assert.deepEqual([sw.picker?.kind, sw.modal, sw.blocked], ['open', { owner: null, flash: 0 }, undefined]);
-        p.fromPage({ type: 'title', window: w.id, title: '打开' });
-        await until(() => display.windowList()[1]?.title === '打开', 'titled in the desktop\'s words');
+        assert.deepEqual([sw.picker?.kind, sw.modal, sw.blocked, sw.info.title], ['open', { owner: null, flash: 0 }, undefined, 'Open']);
         await assert.rejects(display.screenshot({ window: w.id }), errno(95, /a file chooser/));
         p.fromPage({ type: 'picked', window: w.id, answer: { paths: ['/root/a.txt'], filter: 0 } });
         assert.deepEqual(await asked, { paths: ['/root/a.txt'], filter: 0 });

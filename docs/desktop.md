@@ -1104,7 +1104,9 @@ frame 模式下外壳收不到内核给嵌入方的事件，像“启动中”�
 页面中文、frame 英文，`SHOTS=<目录>` 时截“打开”“另存为”两张）：打开（标题与按钮字是程序给的、盖在发起窗口正中、选中文名的文件得对的 URI）、
 同窗口第二个立即 2、Esc 取消、杀掉客户框消失、`Request.Close` 框消失且没有 `Response`、另存为（带名字、替换前问）、选文件夹、多选、换筛选器
 （`current_filter` 对）、取消按钮、处理函数先答与停掉后回到框；`H5BOX_PORTAL_DEMO` 给了时 `portal-demo` 的 `open`（rfd 经 libdbus）与 `craft-save`（zbus）各选一次、取消一次。
-`box.display.windows()` 里框的标题就是标题栏上的字（程序给的，或桌面语言的默认；本机复现不出空标题，步骤里框一出现就核对）。
+`box.display.windows()` 里框的标题就是标题栏上的字（程序给的，或桌面语言的默认），从它第一次出现起：没给标题时显示自己按桌面语言（`ScreenInit.lang`）
+取 `words.ts` 的 `PICK_TITLES_ZH`／`PICK_TITLES_EN`，与框的标题栏同一份（以前要等页面回一条 `title`，刚出现那一刻是空的）；单元测试在 `pick()` 返回前核，
+步骤里由 `onWindows` 记下每个框第一次的标题，页面与 frame 都核。
 本机（11-29）：Chromium 153 页面与 frame 各 1 步过（`99-display-shell-picker.mjs`、`89-display-portal.mjs` 照旧过），Firefox 155 页面过（frame 跳过：Playwright 进不去跨源 frame）；`portal-demo` 选一个文件得
 `Some("/tmp/中文 文件#1 %?.txt")`（83 ms），取消得 `None`，`craft-save` 选与取消得响应码 0、1。
 

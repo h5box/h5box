@@ -37,6 +37,7 @@ import { BusGate } from './bus-gate.ts';
 import { keymapText, MOD, Modifiers } from './keymap.ts';
 import { BUTTON_CODES, KEY_CODES, keyFor, typedKeys, VISIBLE_ASCII } from './keys.ts';
 import { checkAnswer, checkPick, filesPath, type PickAnswer, type PickOptions } from './pick.ts';
+import { PICK_TITLES_EN, PICK_TITLES_ZH } from './files/words.ts';
 import { encodePng } from './png.ts';
 import type { Tell } from './portal.ts';
 import { convert, fitWithin } from './pixels.ts';
@@ -2851,11 +2852,11 @@ export class Display implements ClientHost {
           this.refresh();
         }
       } else if (m.type === 'title') {
-        // A notepad's title (with the mark of changes not saved), and its file where it was saved as another; a file chooser's title in the desktop's words.
+        // A notepad's title (with the mark of changes not saved), and its file where it was saved as another.
         const w = this.stack.find((x) => x.id === m.window);
-        if (w && isPage(w) && (w.notepad || w.picker) && typeof m.title === 'string') {
+        if (w && isPage(w) && w.notepad && typeof m.title === 'string') {
           w.title = m.title.slice(0, MAX_TITLE);
-          if (w.notepad && filesPath(m.path)) w.notepad = { path: plainPath(m.path) };
+          if (filesPath(m.path)) w.notepad = { path: plainPath(m.path) };
           this.refresh();
         }
       } else if (m.type === 'picked') {
@@ -3400,7 +3401,7 @@ export class Display implements ClientHost {
     const owner = o.window === null ? undefined : this.stack.find((w) => w.id === o.window);
     if (o.window !== null && !owner) throw new DisplayError(ENOENT, `pick: no window ${o.window}`);
     if (owner && this.modalOf(owner)) throw new DisplayError(EBUSY, `pick: window ${o.window} has a modal window over it already`);
-    const id = this.openPage({ picker: o, address: '', title: o.title }, 'pick', PICK_WIDTH, PICK_HEIGHT, false);
+    const id = this.openPage({ picker: o, address: '', title: o.title || (/^zh(?![a-z])/i.test(this.screen.lang ?? '') ? PICK_TITLES_ZH : PICK_TITLES_EN)[o.kind] }, 'pick', PICK_WIDTH, PICK_HEIGHT, false);
     const w = this.stack.find((x): x is PageWindow => x.id === id)!;
     shown?.(id);
     if (owner) {

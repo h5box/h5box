@@ -201,7 +201,7 @@ export interface PickerHost {
   /** Its window, with what was asked (ScreenWindow.picker). */
   window: ScreenWindow;
   whole: boolean;
-  /** Tells the display (FromPage picked: the answer; notepad: its title in the desktop's words). */
+  /** Tells the display (FromPage picked: the answer). */
   send(m: FromPage): void;
   activate(): void;
 }
@@ -225,8 +225,6 @@ export function createPicker(h: PickerHost) {
     return b;
   };
   const title = o.title || w.titles[o.kind];
-  // Its title in the desktop's words where it was asked for none (the display has none for it then).
-  if (title !== h.window.info.title) h.send({ type: 'title', window: id, title });
   let filter = o.filters.length ? (o.currentFilter ?? 0) : -1;
   let keeps = filterOf(o.filters[filter], shell);
   const folders = o.kind === 'folder';
