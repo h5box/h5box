@@ -24,7 +24,7 @@ import {
   withHandlers,
   withInjection,
 } from '../../src/kernel/net/fetch-rules.ts';
-import { closestPattern, patternsOverlap } from '../../src/shared/hosts.ts';
+import { canonicalHost, closestPattern, patternsOverlap } from '../../src/shared/hosts.ts';
 import { AllowedBackend, RouteBackend, outboundBackend } from '../../src/kernel/net/route.ts';
 import { fetchSources, framePolicy } from '../../src/frame/protocol.ts';
 import { OP_BINARY, OP_TEXT, encodeFrame, parseClientFrame } from '../../src/shared/wsframe.ts';
@@ -420,6 +420,44 @@ describe('fetch network: the bridge', () => {
     assert.match(manual.sink.text(), /403 Forbidden[^]*answered with fetch\(\)'s opaque redirect \(redirect: 'manual'\), which shows no target/);
   });
 
+  it("follows redirects hop by hop where fetch() shows them (Node's): a host not in the allowlist is never asked (K2)", async () => {
+    const asked: { url: string; method: string; headers: [string, string][]; body: unknown }[] = [];
+    // A server whose redirects lead on, and a fetch() that follows them itself unless told 'manual' (as fetch() does).
+    const hops: Record<string, [number, string]> = {
+      'http://example.test/away?secret=1': [302, 'http://outside.test/got'],
+      'http://example.test/post': [302, '/landed'],
+      'http://example.test/see': [303, 'http://api.example.test/seen'],
+      'http://example.test/keep': [307, 'http://api.example.test/kept'],
+      'http://example.test/loop': [302, '/loop'],
+    };
+    const fetch: FetchFunction = async (url, init) => {
+      for (let n = 0; ; n++) {
+        asked.push({ url, method: init.method ?? 'GET', headers: init.headers as [string, string][], body: init.body });
+        const hop = hops[url];
+        if (!hop) return respond(`at ${url}`, { url, redirected: n > 0 });
+        if (init.redirect === 'manual') return respond('', { status: hop[0], headers: { Location: hop[1] } });
+        url = new URL(hop[1], url).href;
+      }
+    };
+    const run = async (request: string) => {
+      asked.length = 0;
+      const { sink, conn } = await bridge(fetch, { allow: ['example.test', 'api.example.test'], hops: true });
+      conn.write(enc(request));
+      await sink.until(() => sink.closed !== undefined || sink.text().includes('0\r\n\r\n'));
+      return sink.text();
+    };
+    assert.match(await run('GET /away?secret=1 HTTP/1.1\r\n\r\n'), /^HTTP\/1\.1 403 Forbidden\r\n[^]*outside\.test, which is not in the allowlist/);
+    assert.deepEqual(asked.map((a) => a.url), ['http://example.test/away?secret=1']);
+    assert.match(await run('POST /post HTTP/1.1\r\nContent-Length: 1\r\nContent-Type: text/plain\r\n\r\nx'), /200 OK[^]*at http:\/\/example\.test\/landed/);
+    assert.deepEqual(asked.map((a) => [a.method, a.body === undefined, a.headers.some(([n]) => /content-type/i.test(n))]), [['POST', false, true], ['GET', true, false]]);
+    assert.match(await run('PUT /see HTTP/1.1\r\nAuthorization: Bearer t\r\nContent-Length: 1\r\n\r\nx'), /200 OK[^]*at http:\/\/api\.example\.test\/seen/);
+    assert.deepEqual(asked.map((a) => [a.method, a.headers.some(([n]) => /authorization/i.test(n))]), [['PUT', true], ['GET', false]]);
+    assert.match(await run('PUT /keep HTTP/1.1\r\nContent-Length: 1\r\n\r\nx'), /200 OK[^]*at http:\/\/api\.example\.test\/kept/);
+    assert.deepEqual(asked.map((a) => [a.method, dec(a.body as Uint8Array)]), [['PUT', 'x'], ['PUT', 'x']]);
+    assert.match(await run('GET /loop HTTP/1.1\r\n\r\n'), /403 Forbidden[^]*more than 20 redirects/);
+    assert.equal(asked.length, 21);
+  });
+
   it('goes through the proxy when the browser refuses, and remembers it', async () => {
     const calls: string[] = [];
     const fetch: FetchFunction = async (url) => {
@@ -613,6 +651,61 @@ describe('fetch network: in a frame', () => {
       'https://proxy.example/',
     ]);
     assert.match(framePolicy('https://f/portal.sw.js', ['wss://g/t/'], ['ws://a.example:*']), /connect-src 'self' wss:\/\/g\/t\/ ws:\/\/a\.example:\*;/);
+  });
+});
+
+describe('fetch network: what is not a host name reaches no host (K2)', () => {
+  const tricks = ['evil.test/x.example.com', 'evil.test?x.example.com', 'evil.test#x.example.com', 'evil.test\\x.example.com', 'evil.test@x.example.com', 'x.example.com:443', 'x.example.com/', 'x.example.com x'];
+
+  it('a pattern matches host names only, by whole labels; case, a dot at the end, punycode and IPv6 literals as a URL names them', () => {
+    for (const host of tricks) {
+      assert.ok(!hostMatches('*.example.com', host), host);
+      assert.ok(!hostMatches('*', host), host);
+    }
+    assert.ok(hostMatches('*.example.com', 'A.Example.COM.'));
+    assert.ok(!hostMatches('*.example.com', 'xexample.com'));
+    assert.ok(hostMatches('*.example.com', 'xn--bcher-kva.example.com'));
+    assert.ok(!hostMatches('*.example.com', 'b\u00fccher.example.com'), 'non-ASCII: only as punycode');
+    assert.ok(hostMatches('::1', '[::1]') && hostMatches('[::1]', '0:0::1') && !hostMatches('::1', '::2'));
+    assert.ok(hostMatches('192.0.2.1', '192.0.2.1') && !hostMatches('192.0.2.1', '192.0.2.1:80'));
+  });
+
+  it('a pattern, wildcard or not, ignores case and a dot at the end as a host does', () => {
+    assert.ok(hostMatches('*.Example.com.', 'a.example.com') && hostMatches('*.example.com.', 'A.EXAMPLE.COM.'));
+    assert.ok(hostMatches('Api.Example.com.', 'api.example.com'));
+    assert.ok(!hostMatches('*.example.com.', 'example.com') && !hostMatches('*.example.com.', 'xexample.com'));
+    assert.equal(closestPattern(['*', '*.example.com.'], 'a.example.com'), '*.example.com.');
+    assert.ok(patternsOverlap('*.Example.com.', 'a.example.com') && patternsOverlap('*.example.com.', '*.a.example.com'));
+  });
+
+  it('a name that ends in a number is a host only as a dotted IPv4 address', () => {
+    // URL parsing takes these for IPv4 addresses (WHATWG "ends in a number"): 127.0.0.1, 1.2.0.3, 1.2.3.4.
+    for (const host of ['0x7f.1', '2130706433', '1.2.3', '1.2.3.4.5', '0x7f000001', 'a.0x', 'x.1', '01.2.3.4', '1.2.3.04']) {
+      assert.equal(canonicalHost(host), null, host);
+      assert.ok(!hostMatches('*', host), host);
+    }
+    for (const host of ['1.2.3.4', '1.2.3.4.', 'a.b1', 'a.1b', 'a.0xg', '0x7f.a']) assert.notEqual(canonicalHost(host), null, host);
+  });
+
+  it('refuses to connect to them, with or without an allowlist, and asks fetch() for the very host it let through', async () => {
+    for (const allow of [['*.example.com'], undefined]) {
+      const records: string[] = [];
+      const net = new FetchBackend({ fetch: async () => respond('x'), allow });
+      net.attach({ record: (r: NetRecord) => records.push(`${r.host} ${r.route}`) } as unknown as BackendKernel);
+      for (const host of tricks) await assert.rejects(net.connect(host, 80, new FakeSink(), 1024), { code: 'EPERM' }, host);
+      assert.deepEqual(records, tricks.map((h) => `${h} refused`));
+    }
+    const asked: string[] = [];
+    for (const [host, port, url] of [
+      ['A.Example.COM.', 80, 'http://a.example.com/p?q'],
+      ['xn--bcher-kva.example.com', 8080, 'http://xn--bcher-kva.example.com:8080/p?q'],
+      ['::1', 80, 'http://[::1]/p?q'],
+    ] as const) {
+      const { sink, conn } = await bridge(async (u) => (asked.push(u), respond('ok')), { allow: ['*.example.com', '::1'] }, host, port);
+      conn.write(enc('GET /p?q HTTP/1.1\r\n\r\n'));
+      await sink.until(() => sink.text().includes('ok'));
+      assert.equal(asked.pop(), url);
+    }
   });
 });
 

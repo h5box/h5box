@@ -301,8 +301,9 @@ export class ProcessRuntime implements WaliHost {
 
   private buildImports(msg: StartMessage): WebAssembly.Imports {
     const image = msg.image;
-    const imports: Record<string, Record<string, any>> = {};
-    const slot = (module: string): Record<string, any> => (imports[module] ??= {});
+    // Keyed by the module's names (parseWasm() refuses __proto__ and the like): no prototype to reach through.
+    const imports: Record<string, Record<string, any>> = Object.create(null);
+    const slot = (module: string): Record<string, any> => (imports[module] ??= Object.create(null));
     slot(image.memoryImport.module)[image.memoryImport.name] = msg.memory;
 
     const wali = createWaliSyscalls(this);

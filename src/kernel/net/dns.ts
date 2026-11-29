@@ -31,6 +31,7 @@
 
 import { MSG_NOSIGNAL } from '../../shared/abi.ts';
 import { E, KError } from '../../shared/errno.ts';
+import { canonicalHost } from '../../shared/hosts.ts';
 import { HOST_ADDRESS, HOST_LOOPBACK } from './addr.ts';
 import { NET_WINDOW, type NetBackend, type NetConnection } from './backend.ts';
 import type { Socket } from './socket.ts';
@@ -96,7 +97,7 @@ export function parseQuery(msg: Uint8Array): DnsQuery | null {
     let label = '';
     for (let i = 0; i < len; i++) {
       const c = msg[pos + i];
-      // Printable ASCII other than the dot and space: names arrive in punycode.
+      // Printable ASCII other than the dot and space: names arrive in punycode (answer() takes host names only).
       if (c <= 0x20 || c >= 0x7f || c === 0x2e) return { ...q, rcode: RCODE_FORMERR };
       label += String.fromCharCode(c);
     }
@@ -350,6 +351,9 @@ export class DnsServer {
     // ANY is the upstream's to answer when there is one (its A records are real addresses).
     if (q.type === TYPE_ANY && this.upstream) return this.forward(msg, q, limit, RCODE_NOTIMP);
     if (q.type !== TYPE_A && q.type !== TYPE_AAAA && q.type !== TYPE_ANY) return this.forward(msg, q, limit, RCODE_NOTIMP);
+    // Only a host name gets a stand-in: what else it would stand for ("evil.test/x.example.com") is no host, and
+    // would not be the one a URL made of it names (fetch.ts).
+    if (name !== '' && (name.includes(':') || canonicalHost(name) !== name)) return buildResponse(q, RCODE_NXDOMAIN, [], limit);
     if (name === '' || q.type === TYPE_AAAA) return buildResponse(q, RCODE_NOERROR, [], limit);
     let addr: string;
     // RFC 6761: localhost names are the box's loopback. An address is itself.

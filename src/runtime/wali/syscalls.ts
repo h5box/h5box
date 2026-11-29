@@ -12,6 +12,7 @@ import { E } from '../../shared/errno.ts';
 import { K, unpackStat, type KDirent, type KFlock, type KStat } from '../../shared/kcalls.ts';
 import type { Mem } from '../mem.ts';
 import { createAdminSyscalls } from './admin.ts';
+import { createFileLeases, type LeaseSys } from './lease.ts';
 // --- kernel gaps (begin) ---
 import { createSocketSyscalls } from './sockets.ts';
 // --- kernel gaps (end) ---
@@ -35,7 +36,9 @@ type Rusage = {
  * What the syscall layer uses of the thread's syscall client: not the channel under it, which a caller may not have
  * (the Node.js runtime's native library: nodejs/bindings/native.ts).
  */
-export type WaliSys = Pick<SyscallClient, 'call' | 'realtime' | 'signalPending' | 'sleep' | 'enterWait' | 'leaveWait'>;
+export type WaliSys = Pick<SyscallClient, 'call' | 'realtime' | 'signalPending' | 'sleep' | 'enterWait' | 'leaveWait'> &
+  /** The channel's lease words and its hooks, where the caller has them: files are then read without the kernel (lease.ts). */
+  Partial<Pick<SyscallClient, 'leases' | 'beforeCall' | 'beforeWait'>>;
 
 export interface WaliHost {
   readonly mem: Mem;
@@ -103,11 +106,24 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
 
   const ids = (): Record<string, number> => call(K.getids) as Record<string, number>;
 
+  /** The files this thread reads without the kernel (lease.ts): what it answers itself comes back non-null. */
+  const leases = sys.leases ? createFileLeases(sys as LeaseSys, mem) : null;
+
+  const open = (dirfd: number, path: number, flags: number, mode: number): number =>
+    leases !== null ? leases.opened(call(K.openat, dirfd, str(path), flags, mode, true)) : n(K.openat, dirfd, str(path), flags, mode);
+
+  /** fstat() of a descriptor as the thread itself knows it, if it does. */
+  const leasedStat = (fd: number): number[] | null => (leases !== null ? leases.fstat(fd) : null);
+
   // --- reading and writing ---------------------------------------------------
 
   const read = (fd: number, buf: number, count: number): number => {
     buf >>>= 0;
     count >>>= 0;
+    if (leases !== null) {
+      const r = leases.read(fd, buf, count);
+      if (r !== null) return r;
+    }
     let done = 0;
     while (done < count) {
       const want = Math.min(count - done, MAX_IO_BYTES);
@@ -139,6 +155,10 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
   const pread = (fd: number, buf: number, count: number, offset: number): number => {
     buf >>>= 0;
     count >>>= 0;
+    if (leases !== null) {
+      const r = leases.pread(fd, buf, count, offset);
+      if (r !== null) return r;
+    }
     let done = 0;
     while (done < count) {
       const want = Math.min(count - done, MAX_IO_BYTES);
@@ -209,6 +229,10 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
     if (!parsed) return -E.INVAL;
     const { vecs, total } = parsed;
     if (total === 0) return checkFdAccess(fd, false);
+    if (leases !== null) {
+      const got = leases.readv(fd, vecs);
+      if (got !== null) return got;
+    }
     const r = call(K.read, fd, Math.min(total, MAX_IO_BYTES));
     if (typeof r === 'number') return r;
     const data = r as Uint8Array;
@@ -701,17 +725,21 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
       }
       return done;
     },
-    SYS_open: (path, flags, mode) => n(K.openat, A.AT_FDCWD, str(path), flags, mode),
-    SYS_openat: (dirfd, path, flags, mode) => n(K.openat, dirfd, str(path), flags, mode),
-    SYS_creat: (path, mode) => n(K.openat, A.AT_FDCWD, str(path), A.O_CREAT | A.O_WRONLY | A.O_TRUNC, mode),
-    SYS_close: (fd) => n(K.close, fd),
-    SYS_lseek: (fd, offset, whence) => n(K.lseek, fd, offset, whence),
+    SYS_open: (path, flags, mode) => open(A.AT_FDCWD, path, flags, mode),
+    SYS_openat: open,
+    SYS_creat: (path, mode) => open(A.AT_FDCWD, path, A.O_CREAT | A.O_WRONLY | A.O_TRUNC, mode),
+    SYS_close: (fd) => (leases !== null ? leases.close(fd) : null) ?? n(K.close, fd),
+    SYS_lseek: (fd, offset, whence) => (leases !== null ? leases.lseek(fd, offset, whence) : null) ?? n(K.lseek, fd, offset, whence),
     SYS_stat: (path, buf) => statTo(call(K.fstatat_fixed, A.AT_FDCWD, str(path), 0), buf),
     SYS_lstat: (path, buf) => statTo(call(K.fstatat_fixed, A.AT_FDCWD, str(path), A.AT_SYMLINK_NOFOLLOW), buf),
-    SYS_fstat: (fd, buf) => statTo(call(K.fstat_fixed, fd), buf),
-    SYS_newfstatat: (dirfd, path, buf, flags) => statTo(call(K.fstatat_fixed, dirfd, str(path), flags), buf),
+    SYS_fstat: (fd, buf) => statTo(leasedStat(fd) ?? call(K.fstat_fixed, fd), buf),
+    SYS_newfstatat: (dirfd, path, buf, flags) => {
+      const p = str(path);
+      return statTo((p === '' && flags & A.AT_EMPTY_PATH ? leasedStat(dirfd) : null) ?? call(K.fstatat_fixed, dirfd, p, flags), buf);
+    },
     SYS_statx: (dirfd, path, flags, _mask, buf) => {
-      const r = call(K.fstatat_fixed, dirfd, str(path), flags & (A.AT_SYMLINK_NOFOLLOW | A.AT_EMPTY_PATH));
+      const p = str(path);
+      const r = (p === '' && flags & A.AT_EMPTY_PATH ? leasedStat(dirfd) : null) ?? call(K.fstatat_fixed, dirfd, p, flags & (A.AT_SYMLINK_NOFOLLOW | A.AT_EMPTY_PATH));
       if (typeof r === 'number') return r;
       S.writeStatx(mem, buf >>> 0, unpackStat(r as number[], stat));
       return 0;
@@ -1229,7 +1257,7 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
   }
 
   // --- administration, kernel log, SysV IPC, signalfd, sendfile (begin) ---
-  Object.assign(impl, createAdminSyscalls({ mem, call, n, now, euid: () => ids().euid }));
+  Object.assign(impl, createAdminSyscalls({ mem, call, n, now, euid: () => ids().euid, leasedStat }));
   // --- administration, kernel log, SysV IPC, signalfd, sendfile (end) ---
   // --- python (begin) ---
   // waitid(type, id, siginfo_t *info, options, struct rusage *ru): the kernel
@@ -1335,7 +1363,8 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
   };
   // --- dynamic loading (end) ---
 
-  return impl;
+  // Looked up by the names a module imports (any string): nothing comes from Object.prototype.
+  return Object.assign(Object.create(null) as Record<string, WaliImpl>, impl);
 }
 
 /** Syscalls that are transparently restarted after a SA_RESTART handler. */

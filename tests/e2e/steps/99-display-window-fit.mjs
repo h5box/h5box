@@ -104,7 +104,22 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         }
         throw new Error(`${label}: ${what}: still changing`);
       };
-      const click = async (b) => p.mouse.click(offset.x + b.x + b.width / 2, offset.y + b.y + b.height / 2);
+      // In a frame, Chromium sends the mouse into the iframe by the compositor's hit-test data, which a page screenshot
+      // (settled) leaves stale for a moment: a press then goes to the embedder's page, the iframe hears nothing. Pressed
+      // once the screen's document has had the pointer at the point (moved there, by a pixel each time, until it has).
+      if (frame) await screen.evaluate(() => addEventListener('pointermove', (ev) => (window.pointerAt = [ev.clientX, ev.clientY]), true));
+      const click = async (b) => {
+        const [x, y] = [Math.round(offset.x + b.x + b.width / 2), Math.round(offset.y + b.y + b.height / 2)];
+        if (frame) await screen.evaluate(() => (window.pointerAt = null));
+        for (let n = 0, end = performance.now() + 10000; frame; n++, await p.waitForTimeout(20)) {
+          const at = [x - (n % 2), y];
+          await p.mouse.move(...at);
+          const got = await screen.evaluate(() => window.pointerAt);
+          if (got && Math.abs(got[0] + offset.x - at[0]) < 0.5 && Math.abs(got[1] + offset.y - at[1]) < 0.5) break;
+          assert.ok(performance.now() < end, `${label}: the pointer never reached the screen's document at ${at}`);
+        }
+        await p.mouse.click(x, y);
+      };
       /** Window `id` has a picture of more than `least` bytes (waitForFunction does not wait on an async predicate). */
       const drawn = async (id, least, what) => {
         for (const end = performance.now() + 60000; performance.now() < end; await p.waitForTimeout(100)) {

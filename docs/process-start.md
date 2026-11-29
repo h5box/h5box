@@ -360,6 +360,18 @@ sleep）结束时用 CAS 回到 IDLE 才会重入用户代码，CAS 失败就停
 
 其余按 isolate 缓存的（V8 的导入、导出包装）随模块数有界，这正是复用后实例化快一个量级的原因。
 
+**一个进程不能在 Worker 的全局里留下东西给下一个**：运行时按程序给的名字建导入对象，这些对象（`process.ts` 的
+`buildImports`、`dl.ts` 给库的、`wali` 调用表）都没有原型；`parseWasm` 拒绝模块名或字段名是 `__proto__`、`constructor`、
+`prototype` 的导入，和不止一个内存的映像（`ENOEXEC`）。修之前导入 `"__proto__"."leak"` 当内存的程序把这块内存挂在 Worker 的
+`Object.prototype` 上，内存回池后给了下一个进程，同一 Worker 里后来的程序以第二个内存导入 `env.leak` 就读写它（kernel-review.md
+K3；`tests/integration/reuse.test.ts`）。程序包与测试程序里的 141 个模块没有一个因此被拒。
+
+**内核在 `await` 之后不再碰已经不是那个进程的内存**：一个系统调用等待期间（存储慢慢读一段要映射的文件），调用的线程可能被杀、
+进程可能退出或换了映像，在内核调用里的线程算“安静”，它的内存回池给了下一个进程。所以异步的 `mmap` 回来时先看
+`task.exited`、`proc.mm` 是不是还是那一个，不是就什么都不写、不回答（`NO_REPLY`）。别的在等待之后用进程内存的地方都持有
+它（`Mm.hold()`：显示、GPU、WebCodecs），持有着的内存不回池；fork 在等待之后看 `task.exited`（kernel-review.md K14；
+`tests/integration/reuse.test.ts`）。
+
 ### 与缺口 2（WebKit）、缺口 9（Firefox）的关系
 
 - 两处崩溃都和“Worker 被 terminate 的时机”有关：缺口 2 是共享内存增长时恰好有用过它的 Worker 被结束（多线程 git），缺口 9 是
@@ -385,7 +397,10 @@ bash 循环里平均每次 4.3 MiB、1.6 ms，占内核 `execve` 的九成。现
   全摸一遍（真占内存）；见下面 ^40- 的量法。所以先复制、后实例化：实例化会跑模块的 start 函数，被动数据段的
   `__wasm_init_memory` 看到内存里那个字是 1（“别的线程正在初始化”）就永远等下去，旧内容里恰好是 1 时子进程就卡在
   `new WebAssembly.Instance` 里（ps 用例约十几轮一次）；先复制则它看到父进程已初始化，什么也不写。只有带主动数据段的模块
-  （每次实例化都写一遍）仍是先实例化、后复制（`Kernel.fork`；`reuse.test.ts` 把子进程的内存先写满 1 再 fork）。
+  （每次实例化都写一遍）仍是先实例化、后复制（`Kernel.fork`；`reuse.test.ts` 把子进程的内存先写满 1 再 fork），实例化之前
+  先把上一个主人写过的部分（`Pooled.dirty`）清零：不然 start 函数在别的进程留下的字节上跑（kernel-review.md K21）。程序包与
+  测试程序里没有带主动数据段的（都是被动段），所以只有特制的映像付这笔：`reuse fork` 加一个主动段，本机负载约 10 时轮流各
+  8 轮的中位数 8.3 → 9.6 ms，不带的 10.1 → 9.2 ms（噪声之内）。
 - **exec/spawn 的清零在空闲时间做**：内存放回池子后，每次宏任务清 256 KiB（`later`，内核给的是 `Platform.yieldMacrotask`），
   一块清完再清下一块，系统调用与消息照常插进来。取用时还没清完的，挑剩得最少的那块，把剩下的当场清掉（`stats.wipedOnTake`）。
   从不把清了一半的交出去。

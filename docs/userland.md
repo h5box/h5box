@@ -181,6 +181,12 @@ node 时不提 pip、npm；node 一项注明只在宿主开了 JS 可执行文�
 - 内存文件系统的 `st_blocks` 按整 4 KiB 页算（同 tmpfs、ext4），`du -h`、`ls -s`、`stat %b` 与 Linux 一致；目录大小 4096、8 块（同 ext4）。
 - `/proc/<pid>/status` 只有 10 个字段（Linux 有 55 个左右：信号掩码、能力、命名空间的号等没有），`ps -o sig*` 一类的列为 0；`ps`、
   `pgrep`、`free`、`uptime` 用到的都有。`/proc/sys/kernel/pid_max` 是 4194304，`ps` 的 PID 列因此与这个值相同的机器一样宽。
+- `/proc/<pid>/` 下的项属于那个进程的有效用户与组（同 Linux）；`environ`、`environ.wali` 是 0400，`fd/` 是 0500；`cwd`、`root`、`exe`
+  与 `fd/<n>` 的链接只有 root 与三个 uid、三个 gid 都等于自己的进程读得了、跟得过去（Linux 的 ptrace 检查），别的 `EACCES`。经
+  `fd/<n>` 打开（带不带 `O_CREAT`）拿到的绝不多于这次请求的（kernel-review.md K19）：有路径的照路径重新打开；没有路径的，
+  memfd 按请求者的身份查模式后在同一个 inode 上新开一份，管道在同一根管道上按请求的方向新开一端（同 Linux 当 FIFO）；`O_PATH` 只给路径。
+  其余没有 inode 的（套接字、宿主收的标准输出等）交回原来那一份，只在请求的读写不超出它本来的时候，否则 `EACCES`——Linux 对套接字
+  是 `ENXIO`，这里放宽，因为 Node 起的子进程的标准流是套接字对，`/dev/stdout` 要照常能写。
 - `who`、`users`、`pinky` 没有输出（没有 utmp）；`uname -m` 是 `wasm32`；ssh 的域名解析失败时说 `Try again`（musl）。
 
 ## 测试

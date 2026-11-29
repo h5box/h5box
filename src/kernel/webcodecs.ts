@@ -158,7 +158,8 @@ const SAMPLE_BYTES: Record<string, number> = { u8: 1, s16: 2, s32: 4, f32: 4 };
 /** The planes of audio in a WebCodecs AudioSampleFormat; null for a format it does not have. */
 export function audioPlanes(format: string, channels: number, frames: number): PlaneShape[] | null {
   const planar = format.endsWith('-planar');
-  const bps = SAMPLE_BYTES[planar ? format.slice(0, -7) : format];
+  const base = planar ? format.slice(0, -7) : format;
+  const bps = Object.hasOwn(SAMPLE_BYTES, base) ? SAMPLE_BYTES[base] : 0;
   if (!bps) return null;
   if (!planar) return [{ bytes: frames * channels * bps, rows: 1 }];
   return Array.from({ length: channels }, () => ({ bytes: frames * bps, rows: 1 }));
@@ -207,7 +208,7 @@ export function parseConfig(kind: CodecKind, text: string): CodecConfig {
     const eq = item.indexOf('=');
     const key = eq > 0 ? item.slice(0, eq) : '';
     const raw = item.slice(eq + 1);
-    const type = keys[key];
+    const type = Object.hasOwn(keys, key) ? keys[key] : undefined;
     if (!type || !raw) throw new KError(E.INVAL, `webcodecs: ${item}`);
     let value: KValue = raw;
     if (type === 'n') {

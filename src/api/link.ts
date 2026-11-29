@@ -139,6 +139,8 @@ export interface BootMessage {
   jsExecutables?: boolean;
   /** Reuse of process workers (BootOptions.workerReuse). */
   workerReuse?: boolean | WorkerReuse;
+  /** Files read without the kernel (BootOptions.fileLeases). */
+  fileLeases?: boolean;
   /**
    * In a frame (src/frame): the embedding page's end of a channel. The kernel
    * takes calls on it too, sends its events there, and tells it how booting went.

@@ -378,7 +378,16 @@ export class Vfs {
 
   // --- operations -----------------------------------------------------------
 
-  async open(
+  async open(ctx: FsContext, cred: Cred, base: Path, path: string, flags: number, mode: number, task: Task | null): Promise<File> {
+    return this.openSoon(ctx, cred, base, path, flags, mode, task);
+  }
+
+  /**
+   * open(), at once where nothing has to be waited for: the file, or a promise of it where its contents are
+   * loaded first or the open itself waits (a FIFO for its other end). For a caller that can use the difference
+   * (the openat call: most opens then cost no turn of the kernel's loop); its errors are thrown, or the promise's.
+   */
+  openSoon(
     ctx: FsContext,
     cred: Cred,
     base: Path,
@@ -386,7 +395,7 @@ export class Vfs {
     flags: number,
     mode: number,
     task: Task | null,
-  ): Promise<File> {
+  ): File | Promise<File> {
     let lookup: Lookup;
     let created = false;
     if (flags & O_CREAT) {
@@ -416,7 +425,7 @@ export class Vfs {
     return this.openResolved(lookup, cred, flags, task, created);
   }
 
-  private async openThroughSymlink(
+  private openThroughSymlink(
     ctx: FsContext,
     cred: Cred,
     dir: Path,
@@ -425,10 +434,11 @@ export class Vfs {
     mode: number,
     task: Task | null,
     depth: number,
-  ): Promise<File> {
+  ): File | Promise<File> {
     if (depth > MAX_SYMLINK_DEPTH) throw new KError(E.LOOP);
+    // A magic link (/proc/<pid>/fd/<n>) is opened as walk() takes it, checked as any open is (openResolved()).
     const magic = link.followToFile(task);
-    if (magic) return magic;
+    if (magic) return this.openResolved(magic.path ? { path: magic.path.slice(), file: null } : { path: [...dir, { name: '', inode: link }], file: magic }, cred, flags, task, false);
     const target = link.readlink(task);
     const { dir: tdir, name, mustBeDir } = this.walkParent(ctx, dir, target, task);
     if (Vfs.specialName(name)) {
@@ -448,17 +458,11 @@ export class Vfs {
     return this.openResolved({ path: [...tdir, { name, inode: child }], file: null }, cred, flags, task, created);
   }
 
-  private async openResolved(
-    lookup: Lookup,
-    cred: Cred,
-    flags: number,
-    task: Task | null,
-    created: boolean,
-  ): Promise<File> {
-    if (lookup.file) return lookup.file;
+  private openResolved(lookup: Lookup, cred: Cred, flags: number, task: Task | null, created: boolean): File | Promise<File> {
+    if (lookup.file) return this.reopen(lookup.file, lookup.path, cred, flags, task);
+    const acc = flags & O_ACCMODE;
     const path = lookup.path;
     const inode = path[path.length - 1].inode;
-    const acc = flags & O_ACCMODE;
 
     if (inode.isSymlink) {
       if (flags & O_PATH) return this.attach(new PathFile(inode, flags), path);
@@ -488,14 +492,47 @@ export class Vfs {
         truncated = inode.size > 0;
         inode.truncate(0);
       }
-      // Loaded, then opened at once: contents that went again meanwhile (MemFile.drop) are loaded again.
-      for (let pending = inode.load(); pending; pending = inode.load()) await pending;
+      const pending = inode.load();
+      if (pending) return this.openLoaded(pending, inode, path, flags, task, created, truncated);
     }
-    const file = await inode.open(flags, task);
-    this.attach(file, path);
-    fsnotify(inode, IN_OPEN);
-    if (this.audit && inode.isRegular && (created || acc !== O_RDONLY)) this.audit.opened(file, path, task, created, truncated);
+    return this.openInode(inode, path, flags, task, created, truncated);
+  }
+
+  /**
+   * An open through a magic link (/proc/<pid>/fd/<n>, whose directory decided whose files can be reached at all)
+   * of a file with no path: never more than this open asks for. One with an inode is opened anew on it, checked as
+   * any open is (O_PATH: the path alone); a pipe gets a new end. Anything else is given back as it is, only for what
+   * it was opened for: Linux refuses a socket (ENXIO), which may be what a program's standard streams are here.
+   */
+  private reopen(file: File, link: Path, cred: Cred, flags: number, task: Task | null): File | Promise<File> {
+    const inode = file.inode;
+    if (flags & O_PATH) return new PathFile(inode ?? link[link.length - 1].inode, flags);
+    const acc = flags & O_ACCMODE;
+    const want = (acc !== O_WRONLY ? R_OK : 0) | (acc !== O_RDONLY ? W_OK : 0);
+    if (inode) this.mayAccess(inode, cred, want);
+    const fresh = file.reopen(flags);
+    if (fresh) return fresh;
+    if (inode) return inode.open(flags, task);
+    if ((want & R_OK && !file.readable) || (want & W_OK && !file.writable)) throw new KError(E.ACCES);
     return file;
+  }
+
+  /** openInode() once the contents are in memory. */
+  private async openLoaded(loading: Promise<void>, inode: Inode, path: Path, flags: number, task: Task | null, created: boolean, truncated: boolean): Promise<File> {
+    // Loaded, then opened at once: contents that went again meanwhile (MemFile.drop) are loaded again.
+    for (let pending: void | Promise<void> = loading; pending; pending = inode.load()) await pending;
+    return this.openInode(inode, path, flags, task, created, truncated);
+  }
+
+  private openInode(inode: Inode, path: Path, flags: number, task: Task | null, created: boolean, truncated: boolean): File | Promise<File> {
+    const opened = (file: File): File => {
+      this.attach(file, path);
+      fsnotify(inode, IN_OPEN);
+      if (this.audit && inode.isRegular && (created || (flags & O_ACCMODE) !== O_RDONLY)) this.audit.opened(file, path, task, created, truncated);
+      return file;
+    };
+    const file = inode.open(flags, task);
+    return file instanceof Promise ? file.then(opened) : opened(file);
   }
 
   private attach(file: File, path: Path): File {

@@ -118,6 +118,11 @@ export class PipeEnd extends File {
     return S_IFIFO | 0o600;
   }
 
+  /** Another end of the same pipe, as Linux opens a pipe's /proc/<pid>/fd/<n> as a FIFO (without waiting for the other end). */
+  reopen(flags: number): PipeEnd {
+    return new PipeEnd(this.pipe, flags, this.kill);
+  }
+
   async read(task: Task | null, len: number): Promise<Uint8Array> {
     if (!this.canRead) throw new KError(E.BADF);
     const pipe = this.pipe;

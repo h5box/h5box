@@ -26,6 +26,7 @@ import { E, KError } from '../../shared/errno.ts';
 import type { KDirent, KStat } from '../../shared/kcalls.ts';
 import type { OpenWrite } from '../audit.ts';
 import { fsnotify } from '../inotify.ts';
+import type { Lease } from '../lease.ts';
 import type { Task } from '../task.ts';
 import type { WaitQueue } from '../wait.ts';
 import type { Inode } from './inode.ts';
@@ -57,6 +58,8 @@ export abstract class File {
   inode: Inode | null = null;
   /** Opened for writing while the audit record is on: reported at the last close (audit.ts). */
   audit: OpenWrite | null = null;
+  /** While a thread reads it without the kernel (lease.ts): `pos` is then in the thread's channel, not here. */
+  lease: Lease | null = null;
   private anonIno = 0;
 
   constructor(flags: number) {
@@ -75,6 +78,14 @@ export abstract class File {
     if (this.flags & O_PATH) return false;
     const acc = this.flags & O_ACCMODE;
     return acc === O_WRONLY || acc === O_RDWR;
+  }
+  /** Whether a thread may read it without the kernel (lease.ts): a regular file whose every change the kernel sees (fs/memfs.ts). */
+  get leasable(): boolean {
+    return false;
+  }
+  /** A new open file description of what this one is of, with `flags` (an open of /proc/<pid>/fd/<n>); null: none. */
+  reopen(_flags: number): File | null {
+    return null;
   }
 
   ref(): this {

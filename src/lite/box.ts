@@ -104,9 +104,10 @@ export function ignoredOptions(options: BootOptions): string[] {
   return [...given, ...limits];
 }
 
+/** Variables by name, as the full box's (api/hostcmd.ts): any name is the variable itself (no prototype). */
 function envRecord(env: ExecOptions['env']): Record<string, string> {
-  if (!Array.isArray(env)) return { ...env };
-  const out: Record<string, string> = {};
+  const out: Record<string, string> = Object.create(null);
+  if (!Array.isArray(env)) return Object.assign(out, env);
   for (const entry of env) {
     const eq = entry.indexOf('=');
     if (eq > 0) out[entry.slice(0, eq)] = entry.slice(eq + 1);

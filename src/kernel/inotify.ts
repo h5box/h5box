@@ -17,6 +17,7 @@ import * as A from '../shared/abi.ts';
 import { encodeOsBytes } from '../shared/codec.ts';
 import { E, KError } from '../shared/errno.ts';
 import type { Inode } from './fs/inode.ts';
+import { leasesWatched } from './lease.ts';
 import { WaitQueue } from './wait.ts';
 
 /** Default of /proc/sys/fs/inotify/max_queued_events. */
@@ -91,6 +92,9 @@ export class InotifyGroup {
     do {
       this.lastWd = this.lastWd >= 0x7fffffff ? 1 : this.lastWd + 1;
     } while (this.watches.has(this.lastWd));
+    // Reads and closes are events from here on: the threads that read it without the kernel stop (lease.ts),
+    // and a file one of them has closed is closed before the watch could hear of it.
+    leasesWatched(inode);
     const watch: Watch = { group: this, inode, wd: this.lastWd, mask: bits };
     this.watches.set(watch.wd, watch);
     (inode.watches ??= []).push(watch);

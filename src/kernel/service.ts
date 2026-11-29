@@ -1089,9 +1089,10 @@ export class KernelService {
   }
 
   /**
-   * A file of the box as a File: on external storage, without reading it
-   * (the page can hand it to URL.createObjectURL() or a <video>); otherwise a
-   * copy of its contents.
+   * A file of the box as a File: on external storage, without reading it where
+   * the storage can (OPFS, a Blob; a host directory's file over 64 MiB), the
+   * page can hand it to URL.createObjectURL() or a <video>; otherwise (memfs,
+   * a host directory's smaller file) a copy of its contents.
    */
   async getFile(path: string): Promise<globalThis.File> {
     const r = this.kernel.vfs.walk(this.ctx, this.root, path, true, null);

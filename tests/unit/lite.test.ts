@@ -148,6 +148,9 @@ describe('lite box: command lines', () => {
     assert.equal((await box.exec('wc -c', { stdin: new TextEncoder().encode('héllo') })).stdout.trim(), '6');
     assert.equal((await box.exec('echo "$GREETING $HOME"; pwd', { env: { GREETING: 'hi' }, cwd: '/tmp' })).stdout, 'hi /root\n/tmp\n');
     assert.equal((await box.exec(['sh', '-c', 'echo $0 $1', 'zero', 'one'])).stdout, 'zero one\n');
+    // A variable is the box's whatever its name, as in the full box (K3): not dropped as an object's prototype.
+    assert.equal((await box.exec('echo "$__proto__ $constructor"', { env: ['__proto__=p', 'constructor=c'] })).stdout, 'p c\n');
+    assert.equal((await box.exec('echo "$__proto__"', { env: JSON.parse('{"__proto__": "q"}') })).stdout, 'q\n');
     const bytes = await box.exec('printf hi', { encoding: 'buffer' });
     assert.ok(bytes.stdout instanceof Uint8Array);
     assert.deepEqual([...bytes.stdout], [104, 105]);

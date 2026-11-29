@@ -60,6 +60,17 @@ export const PY_CASES: PyCase[] = [
     ),
   },
   {
+    name: 'the standard streams opened again by /dev/stdin, /dev/stdout, /dev/stderr (host, pipe, file)',
+    script: `
+      python3 -c "open('/dev/stdout', 'w').write('to stdout\\n')"
+      echo piped | python3 -c "print(open('/dev/stdin').read().strip())"
+      python3 -c "open('/dev/stdout', 'w').write('through a pipe\\n')" | cat
+      python3 -c "open('/dev/stdout', 'w').write('to a file\\n')" > out.txt; cat out.txt
+      python3 -c "open('/dev/stderr', 'w').write('to stderr\\n')" 2>&1
+    `,
+    expected: lines('to stdout', 'piped', 'through a pipe', 'to a file', 'to stderr'),
+  },
+  {
     name: 'the standard library: json, re, hashlib, zlib, struct, datetime, decimal, unicodedata, numbers',
     script: `
       python3 - <<'EOF'
