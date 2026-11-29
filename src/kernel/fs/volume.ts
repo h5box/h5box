@@ -197,6 +197,24 @@ export function volumesOf(k: Kernel): Volume[] {
   return [...(mounted.get(k) ?? [])];
 }
 
+/** Who hears, by kernel, whether a volume has changes not committed (KernelService.watchVolumes), and what it heard last. */
+const pendingWatch = new WeakMap<Kernel, { tell: (pending: boolean) => void; told: boolean }>();
+
+/** Tells `tell` whether any volume of `k` has changes not committed (status().pending): now, and each time that changes. */
+export function watchPending(k: Kernel, tell: (pending: boolean) => void): void {
+  const w = { tell, told: false };
+  pendingWatch.set(k, w);
+  tell(false);
+  notePending(k);
+}
+
+function notePending(k: Kernel): void {
+  const w = pendingWatch.get(k);
+  if (!w) return;
+  const pending = volumesOf(k).some((v) => v.status().pending);
+  if (pending !== w.told) w.tell((w.told = pending));
+}
+
 /**
  * Holds the Web Lock `name` until the release this resolves with is called,
  * waiting up to `waitMs` for it (after a reload, the previous page may not be
@@ -531,6 +549,7 @@ export class Volume {
     let set = mounted.get(this.kernel);
     if (!set) mounted.set(this.kernel, (set = new Set()));
     set.add(this);
+    notePending(this.kernel);
     this.arm();
   }
 
@@ -578,9 +597,11 @@ export class Volume {
 
   private changed(inode: Inode): void {
     const now = this.timers.now();
+    const was = this.dirty.size > 0 || this.committing;
     if (this.dirty.size === 0) this.firstDirty = now;
     this.dirty.add(inode);
     this.lastChange = now;
+    if (!was && this.mount) notePending(this.kernel);
     this.arm();
   }
 
@@ -683,6 +704,7 @@ export class Volume {
       throw err instanceof KError ? err : new KError(E.IO, `volume "${this.key}": ${this.error}`);
     } finally {
       this.committing = false;
+      notePending(this.kernel);
       // What only this commit held of the files written is given back (as a snapshot's export does).
       for (const f of frozen) f.unshare();
       this.fs.charge(-this.fs.retained, true);
@@ -1022,6 +1044,7 @@ export class Volume {
       if (!this.stopped) await this.turn(() => this.commit()).catch((err) => this.warn(`not written: ${detail(err)}`));
       this.fs.onChange = null;
       mounted.get(this.kernel)?.delete(this);
+      notePending(this.kernel);
       this.unlock();
       keysInUse.delete(this.key);
       this.fs.releaseCharges();

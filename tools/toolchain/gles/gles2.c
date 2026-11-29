@@ -76,6 +76,7 @@ static void put(int op, int n, const uint32_t *args) {
 static _Thread_local uint64_t queries;
 /* The count of commands that may have changed state, as the thread put them. */
 static uint64_t changes(void) { return h5_puts - queries; }
+uint64_t h5_gl_changes(void) { return changes(); }
 
 /* A query (it changes no state) that answers: its first RESULT word (0 if the ring is lost). */
 static uint32_t ask(int op, int n, const uint32_t *args) {

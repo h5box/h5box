@@ -48,7 +48,8 @@ for (const name of picked ?? []) {
 const ownSteps = picked === null || picked.has('run.mjs');
 const server = createServer(path.join(root, 'demo'));
 await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-const url = `http://127.0.0.1:${server.address().port}/`;
+// The developer view: the page the steps run on (the site's front page is the desktop, 99-desktop-page.mjs).
+const url = `http://127.0.0.1:${server.address().port}/dev.html`;
 // WORKER_REUSE=<JSON> opens the demo with ?reuse=: its box and those the steps boot with window.boot get
 // that BootOptions.workerReuse (false, or e.g. {"shareHeld":false,"pinned":2}; docs/process-start.md).
 // Steps that open the page with parameters of their own (a gateway, a frame) keep the default.

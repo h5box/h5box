@@ -75,6 +75,9 @@ struct surface {
   int bw, bh;
   struct wl_callback *throttle;
   int interval;
+  /* h5_gl_changes() when its frame was begun (eglMakeCurrent, the swap before): while it is the same, the frame is
+   * not drawn into yet. */
+  uint64_t begun;
   /* The wl_egl_window went (destroyed before the surface). */
   int orphan;
 };
@@ -429,12 +432,6 @@ static void put_surface(int op, int n, const uint32_t *args) {
   h5_end();
 }
 
-/* The wl_egl_window changed its size: the frames from the next on are that size. */
-static void resized(struct wl_egl_window *win, void *data) {
-  (void)win;
-  (void)data;
-}
-
 static void window_gone(void *data) {
   struct surface *s = data;
   s->window = NULL;
@@ -447,6 +444,19 @@ static void follow_size(struct surface *s) {
   s->width = s->window->width > 0 ? s->window->width : 1;
   s->height = s->window->height > 0 ? s->window->height : 1;
   put_surface(H5_OP_h5ResizeSurface, 3, (uint32_t[]){(uint32_t)s->id, (uint32_t)s->width, (uint32_t)s->height});
+}
+
+/* The wl_egl_window changed its size. As with Mesa (resize_callback in platform_wayland.c), a frame not drawn into
+ * yet is that size at once: a program that resizes and then draws one frame, with no eglMakeCurrent between (eframe's
+ * Glow, idle after it), draws it at the new size, not into the old one shown scaled into the new. A frame begun
+ * keeps its size (resizing the canvas now would lose what is drawn), and the size is the next frame's, after the swap;
+ * as is the size of a surface not current on this thread, at eglMakeCurrent. */
+static void resized(struct wl_egl_window *win, void *data) {
+  (void)win;
+  struct surface *s = data;
+  if (s != current_draw || h5_gl_changes() != s->begun) return;
+  follow_size(s);
+  s->begun = h5_gl_changes();
 }
 
 static EGLSurface window_surface(struct display *d, const struct config *c, struct wl_egl_window *win) {
@@ -691,6 +701,7 @@ EGLAPI EGLBoolean EGLAPIENTRY eglMakeCurrent(EGLDisplay dpy, EGLSurface draw, EG
   current_draw = s;
   h5_current = &ctx->gl;
   h5_gl_current(h5_current);
+  if (s) s->begun = h5_gl_changes();
   return ok();
 }
 
@@ -786,6 +797,7 @@ EGLAPI EGLBoolean EGLAPIENTRY eglSwapBuffers(EGLDisplay dpy, EGLSurface surface)
   wl_display_flush(sd->wl);
   /* A size the window was given meanwhile is the next frame's. */
   follow_size(s);
+  s->begun = h5_gl_changes();
   return ok();
 }
 
