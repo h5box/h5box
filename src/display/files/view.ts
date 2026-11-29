@@ -37,9 +37,16 @@ export interface ViewHost {
   menu?(): MenuItem[];
   /** A file chooser's (picker.ts): what can be chosen (the rest is dimmed), one at most but `many`; it takes no drops and gives no drags. */
   pick?: { can(item: Item): boolean; many: boolean };
+  /** The desktop's: the cell of each of `items` (down the columns: column × rows + row) in a grid of `cols` × `rows` that has room for all. */
+  spots?(items: Item[], cols: number, rows: number): number[];
+  /** The desktop's: `items` dragged onto its blank, the one held let go at (`x`, `y`) of the grid `at` (its cells' size, the room around and between them). */
+  put?(items: Item[], held: Item, x: number, y: number, at: Grid): void;
   /** Lays `items` out itself in a view `width` wide, and draws each (This PC's tiles in groups): null, the usual grid. */
   plan?(items: Item[], width: number, layout: ViewLayout): Plan | null;
 }
+
+/** A view's grid: how many cells across and down, their size, the room around them and between them, the pictures' size. */
+export type Grid = { cols: number; rows: number; cw: number; ch: number; padX: number; padY: number; gap: number; icon: number };
 
 /** Items laid out by their host (ViewHost.plan): all of them in the document, where it puts them. */
 export interface Plan {
@@ -116,6 +123,8 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
   let all: Item[] = [];
   let list: Item[] = [];
   let at = new Map<string, number>();
+  /** The desktop's: the cell of each item laid out (where its host puts them; null: in their order). */
+  let cells: number[] | null = null;
   let layout: ViewLayout = desk ? 'icons' : 'details';
   const chosen = new Set<string>();
   /** The item the keyboard is at (the one Tab comes to), and where a range chosen with Shift starts. */
@@ -126,7 +135,7 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
   let renameWhenShown: string | null = null;
   const drawn = new Map<string, { el: HTMLButtonElement; sig: string }>();
   const itemOf = new WeakMap<Element, Item>();
-  let geo = { cols: 1, rows: 1, cw: 0, ch: 0, padX: 0, padY: 0, gap: 0, icon: 48 };
+  let geo: Grid = { cols: 1, rows: 1, cw: 0, ch: 0, padX: 0, padY: 0, gap: 0, icon: 48 };
   /** The host's layout of the items (ViewHost.plan), where it has one. */
   let plan: Plan | null = null;
 
@@ -140,6 +149,7 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
     const w = el.clientWidth;
     const h = el.clientHeight;
     list = all;
+    cells = null;
     if (desk) {
       const icon = parseFloat(getComputedStyle(el).getPropertyValue('--h5box-icon-size')) || 48;
       const [cw, ch, gap, pad] = [icon + 42, icon + 46, 4, 10];
@@ -149,6 +159,12 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
       if (all.length > room) {
         const n = all.length - (room - 1);
         list = [...all.slice(0, Math.max(0, room - 1)), { path: `${host.dir()}/\0more`, name: fill(words.more, { n }), dir: false, more: n }];
+      } else if (host.spots) {
+        // Where the host puts each, in that order (what reads the page aloud, the keys go by it).
+        const c = host.spots(all, geo.cols, geo.rows);
+        const order = all.map((_, i) => i).sort((a, b) => c[a] - c[b]);
+        list = order.map((i) => all[i]);
+        cells = order.map((i) => c[i]);
       }
     } else if (details()) {
       geo = { cols: 1, rows: list.length, cw: Math.max(0, w - 8), ch: 30, padX: 4, padY: 2, gap: 0, icon: 20 };
@@ -165,7 +181,8 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
   /** Where item `i` goes, in the items' box. */
   const place = (i: number): { x: number; y: number } => {
     if (plan) return plan.at[i];
-    const [col, row] = desk ? [Math.floor(i / geo.rows), i % geo.rows] : [i % geo.cols, Math.floor(i / geo.cols)];
+    const k = cells?.[i] ?? i;
+    const [col, row] = desk ? [Math.floor(k / geo.rows), k % geo.rows] : [i % geo.cols, Math.floor(i / geo.cols)];
     return { x: geo.padX + col * (geo.cw + geo.gap), y: geo.padY + row * (geo.ch + geo.gap) };
   };
 
@@ -526,7 +543,7 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
     const out: string[] = [];
     const [l, t, r, b] = [Math.min(x0, x1), Math.min(y0, y1), Math.max(x0, x1), Math.max(y0, y1)];
     // Placed by the host: each that the band reaches a little inside of.
-    if (plan) return list.filter((_, i) => ((p) => p.x + 8 <= r && p.x + geo.cw - 8 >= l && p.y + 8 <= b && p.y + geo.ch - 8 >= t)(plan!.at[i])).map((i) => i.path);
+    if (plan || cells) return list.filter((_, i) => ((p) => p.x + 8 <= r && p.x + geo.cw - 8 >= l && p.y + 8 <= b && p.y + geo.ch - 8 >= t)(place(i))).map((i) => i.path);
     const stepX = geo.cw + geo.gap;
     const stepY = geo.ch + geo.gap;
     // A little inside each cell: the band has to reach the picture or the name.
@@ -599,9 +616,12 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
     if (p.item && p.grab && !host.pick) {
       // A drag of what is chosen: the shell's from here on (it finds where it goes, in whichever view).
       press = null;
-      const items = selection().filter((i) => i.entry);
+      // On the desktop, laid out by its host, anything chosen (to be put elsewhere on it; only files go elsewhere).
+      const item = p.item;
+      const items = selection().filter((i) => cells || i.entry);
+      const put = cells && host.put ? (x: number, y: number) => host.put!(items, item, x - b.left, y - b.top, geo) : undefined;
       // What is dragged is the item pressed, held where it was pressed.
-      if (items.length && p.held) shell.drag(ev, el, items, { el: p.held, x: p.x, y: p.y, width: p.edge && p.edge - p.held.getBoundingClientRect().left + 10 });
+      if (items.length && p.held) shell.drag(ev, el, items, { el: p.held, x: p.x, y: p.y, width: p.edge && p.edge - p.held.getBoundingClientRect().left + 10, put });
       else el.releasePointerCapture(ev.pointerId);
       return;
     }
@@ -660,7 +680,20 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
     const [next, across] = desk ? [1, geo.rows] : [geo.cols, 1];
     const moves: Record<string, number> = { ArrowDown: i + next, ArrowUp: i - next, ArrowRight: i + across, ArrowLeft: i - across, Home: 0, End: n - 1, PageDown: Math.min(n - 1, i + page), PageUp: Math.max(0, i - page) };
     let go = ev.altKey ? undefined : moves[ev.key];
-    if (go !== undefined) {
+    if (go !== undefined && cells && i >= 0 && ev.key.startsWith('Arrow')) {
+      // On the desktop, by where they are: the nearest that way, in its column (its row) first, else the nearest column (row) with one that way.
+      const [dx, dy] = ({ ArrowDown: [0, 1], ArrowUp: [0, -1], ArrowRight: [1, 0], ArrowLeft: [-1, 0] } as Record<string, number[]>)[ev.key];
+      const me = place(i);
+      let best = Infinity;
+      go = n;
+      for (let j = 0; j < n; j++) {
+        const q = place(j);
+        const [x, y] = [q.x - me.x, q.y - me.y];
+        const ahead = x * dx + y * dy;
+        const d = ahead + 1e4 * Math.abs(x * dy + y * dx);
+        if (ahead > 0 && d < best) [best, go] = [d, j];
+      }
+    } else if (go !== undefined) {
       // Down from the row before the last, under which nothing is: to the last item.
       if (ev.key === 'ArrowDown' && !desk && go >= n && Math.floor(i / geo.cols) < Math.floor((n - 1) / geo.cols)) go = n - 1;
       if (details() && across === 1 && (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight')) go = undefined;

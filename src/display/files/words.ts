@@ -5,7 +5,12 @@
 
 import type { FileKind } from './open.ts';
 
+/** What a file window's columns sort by, and the desktop's menu that orders its icons so (one set of words for both). */
+const SORT_ZH = { sortBy: '排序方式', name: '名称', time: '修改日期', type: '类型', size: '大小' };
+const SORT_EN: typeof SORT_ZH = { sortBy: 'Sort by', name: 'Name', time: 'Date modified', type: 'Type', size: 'Size' };
+
 const ZH = {
+  sort: SORT_ZH,
   tooMany: '外壳的窗口已经开了 16 个：先关掉一个。',
   home: '主文件夹',
   desktop: '桌面',
@@ -55,6 +60,7 @@ const ZH = {
 export type FileWords = typeof ZH;
 
 const EN: FileWords = {
+  sort: SORT_EN,
   tooMany: 'The desktop has 16 windows of its own open already: close one first.',
   home: 'Home',
   desktop: 'Desktop',
@@ -116,10 +122,6 @@ const WINDOW_ZH = {
   up: '上移',
   address: '地址',
   search: '在 {name} 中搜索',
-  name: '名称',
-  time: '修改日期',
-  type: '类型',
-  size: '大小',
   ascending: '递增',
   descending: '递减',
   items: '{n} 个项目',
@@ -177,9 +179,9 @@ const WINDOW_ZH = {
   },
 };
 
-export type WindowWords = typeof WINDOW_ZH;
+export type WindowWords = typeof WINDOW_ZH & typeof SORT_ZH;
 
-const WINDOW_EN: WindowWords = {
+const WINDOW_EN: typeof WINDOW_ZH = {
   close: 'Close',
   empty: 'This folder is empty.',
   gone: '“{name}” is no longer where it was: this is “{dir}”, above it.',
@@ -194,10 +196,6 @@ const WINDOW_EN: WindowWords = {
   up: 'Up',
   address: 'Address',
   search: 'Search {name}',
-  name: 'Name',
-  time: 'Date modified',
-  type: 'Type',
-  size: 'Size',
   ascending: 'Ascending',
   descending: 'Descending',
   items: '{n} {n?item|items}',
@@ -343,7 +341,7 @@ const OP_EN: OpWords = {
 
 const zh = (lang: string): boolean => /^zh\b/i.test(lang);
 export const fileWords = (lang: string): FileWords => (zh(lang) ? ZH : EN);
-export const windowWords = (lang: string): WindowWords => (zh(lang) ? WINDOW_ZH : WINDOW_EN);
+export const windowWords = (lang: string): WindowWords => (zh(lang) ? { ...SORT_ZH, ...WINDOW_ZH } : { ...SORT_EN, ...WINDOW_EN });
 export const opWords = (lang: string): OpWords => (zh(lang) ? OP_ZH : OP_EN);
 
 /** `text` with its {keys} filled in from `values`; `{n?one|other}`: the first where n is 1, else the second (which may hold `{n}`). */

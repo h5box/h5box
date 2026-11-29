@@ -1068,7 +1068,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     s = await shows(p, frame, 'again: beside it', (x) => row(x, 'memo (2).txt')?.selected);
     await click(p, DESK, { button: 'right' });
     s = await shows(p, frame, "the desktop's menu", (x) => x.menu.length === 1);
-    assert.deepEqual(s.menu[0].map((m) => [m.text, m.disabled]), [['Undo Move', false], ['Refresh', false], ['Paste', false], ['New folder', false], ['New text document', false], ['Upload files…', false], ['Open in File Explorer', false]]);
+    assert.deepEqual(s.menu[0].map((m) => [m.text, m.disabled]), [['Undo Move', false], ['Sort by', false], ['Refresh', false], ['Paste', false], ['New folder', false], ['New text document', false], ['Upload files…', false], ['Open in File Explorer', false]]);
     await click(p, entryOf(s, 'Paste'));
     s = await shows(p, frame, 'on the desktop: beside the one copied', (x) => icon(x, 'memo (2).txt')?.selected && x.menu.length === 0);
     assert.deepEqual(await dirNames(p, '/root/Desktop'), ['a.txt', 'folder', 'memo (2).txt', 'memo.txt', 'term.desktop']);

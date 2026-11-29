@@ -12,6 +12,7 @@ import type { AppIcon, AppInfo } from './apps.ts';
 import { FOLDER, NO_ICON } from './files/icons.ts';
 import type { Item, Listing } from './files/model.ts';
 import { createFileShell, FILES_STYLE } from './files/shell.ts';
+import { cellsOf, keyOf, SPOTS, SPOTS_MAX, spotsOf, type Spots } from './files/spots.ts';
 import type { FileWindow } from './files/window.ts';
 import { fill, notepadWords, taskWords } from './files/words.ts';
 import { BIN, DESKTOP as DESKTOP_DIR, HOME } from './home.ts';
@@ -311,6 +312,22 @@ export function createDesktop(h: DesktopHost): Desktop {
   desk.className = 'desk';
   h.screen.prepend(desk);
   let listing: Listing | null = null;
+  // Where the user put the icons (files/spots.ts; null: not read yet, and nothing is shown until it is), what is shown
+  // (place.ts Shown), what the file was last given, the files' names by what they are (a rename takes its cell along).
+  let spots: Spots | null = null;
+  let shown = { items: [] as Item[], keys: [] as string[], cells: [] as number[], cols: 1, rows: 1 };
+  let names = new Map<string, string>();
+  /** Something was put or renamed: the file is to say so; what it was last given. */
+  let dirty = false;
+  const last = {};
+  /** The module that moves, orders and writes them (desktop.files.js); the desktop drawn again after. */
+  const place = (f: (m: typeof import('./files/place.ts'), spots: Spots) => void): void =>
+    void fs.windows().then((m) => {
+      f(m.place, (spots ??= new Map()));
+      dirty = true;
+      drawDesk();
+    }, fs.fail);
+  const sort = fs.words.sort;
   const deskView = fs.createView(
     {
       desktop: true,
@@ -318,11 +335,39 @@ export function createDesktop(h: DesktopHost): Desktop {
       label: () => words.desktop,
       open: (items) => fs.open(items),
       busy: (item) => item.app !== undefined && busy.has(item.app.id),
+      spots(items, cols, rows) {
+        const keys = items.map(keyOf);
+        const s = spots ?? new Map();
+        const cells = cellsOf(keys.map((k) => s.get(k)), cols, rows);
+        shown = { items, keys, cells, cols, rows };
+        // Once some are where the user put them, one shown where it was not put (new, or its cell another's) is kept there, and
+        // the file says so (only once ~/Desktop is read: else its files would be taken for gone).
+        if (s.size && listing?.state === 'ready' && (dirty || keys.some((k, i) => ((c) => !c || (c[0] < cols && c[1] < rows && c[0] * rows + c[1] !== cells[i]))(s.get(k))))) {
+          dirty = false;
+          const now = shown;
+          void fs.windows().then((m) => m.place.keep(s, now, fs.files, last), fs.fail);
+        }
+        return cells;
+      },
+      put: (items, held, x, y, grid) => place((m, s) => m.put(s, shown, items, held, x, y, grid)),
+      menu: () => [{ label: sort.sortBy, items: (['name', 'time', 'type', 'size'] as const).map((k) => ({ label: sort[k], run: () => place((m, s) => m.arrange(s, shown, fs.sort(shown.items, false, m.BY[k]))) })) }],
     },
     desk,
   );
   const drawDesk = (): void => {
+    if (!spots) return;
     const listed = listing?.state === 'ready' ? fs.items(listing) : [];
+    // A file of ~/Desktop by another name, the same thing (renamed: here, in a file window, by a program): its cell goes with it.
+    const now = new Map(listed.map((i) => [`${i.entry!.dev}:${i.entry!.ino}`, keyOf(i)]));
+    for (const [id, k] of now) {
+      const was = names.get(id);
+      if (was && was !== k && spots.has(was) && !spots.has(k)) {
+        spots.set(k, spots.get(was)!);
+        spots.delete(was);
+        dirty = true;
+      }
+    }
+    names = now;
     const have = new Set(listed.map((i) => i.path));
     // The launchers the registry has read and the listing has not (yet): as themselves.
     const rest = apps.filter((a) => a.desktop && !have.has(a.id)).map((a): Item => ({ path: a.id, name: a.name, dir: false, app: a }));
@@ -698,6 +743,14 @@ export function createDesktop(h: DesktopHost): Desktop {
     left: () => Math.round(20 + (parseFloat(getComputedStyle(desk).getPropertyValue('--h5box-icon-size')) || DESK_ICON) + 42),
     lang: () => lang,
     attached() {
+      // Where the icons are, before they are shown (a second at most: else as if nowhere, until it comes, if nothing was put meanwhile).
+      const got = (s: Spots): void => {
+        if (spots?.size || (spots && !s.size)) return;
+        spots = s;
+        drawDesk();
+      };
+      void fs.files.load(SPOTS, SPOTS_MAX).then((f) => got(spotsOf(f.data)), () => got(new Map()));
+      setTimeout(() => got(new Map()), 1000);
       offDesk = fs.dirs.watch(DESKTOP_DIR, (l) => {
         listing = l;
         drawDesk();

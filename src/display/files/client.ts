@@ -67,10 +67,10 @@ export interface Files {
   /** EEXIST where anything is there; `parents`: those not there made on the way (0755), and none where it is a directory. `mode`: its permission bits (0755). */
   mkdir(path: string, how?: { parents?: boolean; mode?: number }): Promise<void>;
   /**
-   * Nothing is replaced: EEXIST where `to` is there. `whole`: EBUSY where something is mounted in what `from` holds (it
+   * Nothing is replaced: EEXIST where `to` is there (`exclusive: false`: replaced, a link itself, as rename(2)). `whole`: EBUSY where something is mounted in what `from` holds (it
    * would go with it); `expect`: ESTALE unless `from` is still that thing. Looked at in the step that renames.
    */
-  rename(from: string, to: string, how?: { whole?: boolean; expect?: Id }): Promise<void>;
+  rename(from: string, to: string, how?: { whole?: boolean; expect?: Id; exclusive?: false }): Promise<void>;
   /**
    * A directory with all it holds (EBUSY where something is mounted on it or in it: nothing removed); with `expect`, only what is still as it says: a directory that is empty (ENOTEMPTY
    * otherwise), anything else as it was when copied (ESTALE otherwise).
