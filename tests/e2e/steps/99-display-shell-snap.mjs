@@ -62,7 +62,7 @@ function look() {
       radius: getComputedStyle(f.querySelector('.edge')).borderTopLeftRadius,
       shown: f.style.display !== 'none',
     })),
-    snap: snap && { ...rect(snap), z: Number(snap.style.zIndex), before: Number(snap.nextElementSibling?.dataset.window), animation: `${getComputedStyle(snap).animationName} ${getComputedStyle(snap).animationDuration}`, events: getComputedStyle(snap).pointerEvents },
+    snap: snap && { ...rect(snap), z: Number(snap.style.zIndex), before: Number(snap.nextElementSibling?.dataset.window), animation: `${getComputedStyle(snap).animationName} ${getComputedStyle(snap).animationDuration}`, events: getComputedStyle(snap).pointerEvents, fading: snap.getAnimations().length > 0 },
     switcher: sw && {
       ...rect(sw),
       over: sw.scrollHeight > sw.clientHeight,
@@ -226,7 +226,8 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     assert.deepEqual([s.snap.z, s.snap.before, s.snap.events], [frameOf(s, term).z, term, 'none']);
     assert.match(s.snap.animation, /^h5box-snap 0\.12s$/);
     const preview = s.snap;
-    if (!frame) await shot(p, 'snap-preview');
+    // (Pictures once faded in.)
+    if (!frame && shots) await shows(p, frame, 'faded in', (x) => x.snap && !x.snap.fading).then(() => shot(p, 'snap-preview'));
     await p.mouse.up();
     await settled(p, 'tiled to the left', (ws) => of(ws, term).state === 'tiled-left');
     s = await shows(p, frame, 'the preview gone, the frame tiled', (x) => !x.snap && frameOf(x, term).max);
@@ -341,6 +342,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await p.mouse.down();
     await p.mouse.move(W - 2, 300, { steps: 8 });
     s = await shows(p, frame, "the notepad's preview at the right", (x) => x.snap?.x === W / 2);
+    if (!frame && shots) await shows(p, frame, 'faded in', (x) => x.snap && !x.snap.fading).then(() => shot(p, 'snap-preview-right'));
     await p.mouse.up();
     await settled(p, 'the notepad tiled to the right', (ws) => of(ws, note).state === 'tiled-right');
     s = await shows(p, frame, 'its frame there', (x) => !x.snap && frameOf(x, note)?.x === W / 2 && frameOf(x, note).max);

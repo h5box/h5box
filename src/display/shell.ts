@@ -64,7 +64,7 @@ const STYLE = `
 .frame { position: absolute; box-sizing: border-box; }
 .frame .edge { position: absolute; inset: var(--b); border-radius: 7px 7px 0 0; box-shadow: 0 0 0 1px rgb(0 0 0 / 60%), 0 6px 18px rgb(0 0 0 / 40%); pointer-events: none; }
 .frame.max .edge { border-radius: 0; box-shadow: none; }
-.snap { position: absolute; box-sizing: border-box; border: 1px solid rgb(255 255 255 / 55%); border-radius: 8px; background: rgb(150 190 255 / 22%); pointer-events: none;
+.snap { position: absolute; box-sizing: border-box; border: 1px solid rgb(255 255 255 / 60%); border-radius: 8px; background: rgb(96 160 255 / 26%); box-shadow: inset 0 0 0 1px rgb(0 0 0 / 25%); pointer-events: none;
   -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); animation: h5box-snap 0.12s ease-out; }
 @keyframes h5box-snap { from { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .snap { animation: none; } }
