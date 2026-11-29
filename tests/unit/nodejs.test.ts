@@ -5,15 +5,18 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import v8 from 'node:v8';
+import { Worker } from 'node:worker_threads';
 import { createBufferBinding, createStringDecoderBinding, decodeBytes, encodeString } from '../../src/nodejs/bindings/buffer.ts';
 import { ipv6Bytes } from '../../src/nodejs/bindings/cares.ts';
 import { parseEnv } from '../../src/nodejs/bindings/core.ts';
+import { createRewriteCache, mayContainCodeEval } from '../../src/nodejs/bindings/esm.ts';
 import { cjsExports } from '../../src/nodejs/bindings/modules.ts';
 import { ValueDeserializer, ValueSerializer } from '../../src/nodejs/bindings/serdes.ts';
 import { createUrlBinding } from '../../src/nodejs/bindings/url.ts';
 import { normalizePath } from '../../src/nodejs/bindings/wasi.ts';
 import { parseCommandLine } from '../../src/nodejs/cli.ts';
 import type { Runtime } from '../../src/nodejs/runtime.ts';
+import { SharedEnv } from '../../src/nodejs/shared-env.ts';
 import { errmessage, errname } from '../../src/nodejs/uv.ts';
 import { NATIVE_ENTRY, haveNative, libNative, libSources, loadLib } from '../../src/nodejs/lib.ts';
 import { nativeEntry } from '../../tools/nodejs/build.mjs';
@@ -266,3 +269,209 @@ describe('Node.js runtime: WASI paths and IPv6 addresses', () => {
     assert.equal(parseCommandLine(['node', 'app.js'], []).options['--eval'], '');
   });
 });
+
+describe('Node.js runtime: lexical eval pre-filter and bounded rewrite cache', () => {
+  it('skips eval in comments, strings, templates, regexes, and property accesses without false negatives', () => {
+    const skipCases = [
+      '// eval\nvar x = 1;',
+      '/* eval */ var x = 1;',
+      'const s = "eval"; const t = \'eval\';',
+      'const t = `hello eval world`;',
+      'const t = `hello ${1 + 2} eval world`;',
+      'const t = `hello ${{ a: 1 }} eval world`;',
+      'const r = /eval/g;',
+      'obj.eval(1); obj?.eval; obj\n  .eval;',
+      '#!/usr/bin/env node\n// eval\nconst y = (a + b) / 2;\n',
+      'const x = (a + b) / c / d;\n/* eval */',
+    ];
+    for (const src of skipCases) assert.equal(mayContainCodeEval(src), false, src);
+
+    const hitCases = [
+      'eval("1")',
+      '(0, eval)("1")',
+      'eval ||= 0',
+      'const t = `hello ${eval}`;',
+      'const t = `hello ${{ a: `${(0, eval)("1")}` }}`;',
+      'const r = /\'/; (0, eval)("1");',
+      'if (x) /\'/.test(y); (0, eval)("1");',
+      'if (x) /foo/*/; \n(0, eval)("1");',
+      'a /* c */ /\'/; (0, eval)("1");',
+      'function f() { return /\'/; }\n(0, eval)("1");',
+      'const a = [...eval];',
+    ];
+    for (const src of hitCases) assert.equal(mayContainCodeEval(src), true, src);
+  });
+
+  it('finds every eval reference acorn finds: keyword-named properties and yield/of before /, templates, \\u escapes', () => {
+    // Each source references the identifier eval (as acorn parses it); the pre-filter may over-report, never miss.
+    const refs = [
+      "eval",
+      "\\u{65}val(\"x\")",
+      "\\u0065val",
+      "ev\\u0061l",
+      "eval?.(\"1\")",
+      "(0, eval)(\"1\")",
+      "[eval][0](\"1\")",
+      "({eval})",
+      "var {a = eval} = {}",
+      "f(...eval)",
+      "tag`x` ; eval",
+      "`${ {a: \"}\"} }` + eval",
+      "`${ `${ \"}\" }` }`; eval",
+      "`a${/}/.source}b`; eval",
+      "`${ '`' }`; eval",
+      "x = a / 2 / eval",
+      "f() / eval",
+      "({}) / eval",
+      "a[0] / eval",
+      "o.in / (0, eval)(\"1\")",
+      "o.of / eval",
+      "o.return / eval",
+      "o.typeof / eval",
+      "o.do / 2; eval",
+      "var yield = 4; yield / (0,eval)(\"1\")",
+      "x = y\n/eval/g",
+      "if (a) /'/.test(s); eval",
+      "if (a) /\"/.test(s)\neval",
+      "<!-- c\neval",
+      "--> c\neval",
+      "#!/usr/bin/env node\neval",
+      "// c\reval",
+      "// c eval",
+      "// c eval",
+      "class A { #eval = 1; m(){ return eval } }",
+      "x = a++ / eval",
+      "x = b ? /a/ : eval",
+      "a = 1 //*\neval",
+      "export default /'/; (0,eval)(\"1\")",
+      "x = y.default / eval",
+      "x = a.new / (0,eval)(\"1\")",
+      "x = a.case / eval",
+      "x = a.else / eval",
+      "x = a.void / eval",
+      "x = a.delete / eval",
+      "x = a.await / eval",
+      "x = a.yield / eval",
+      "x = a.instanceof / eval",
+      "x = a.throw / eval",
+      "x = this / eval",
+      "x = a.this / (0, eval)(\"1\")",
+      "x = `${a.in / 1}`; eval",
+      "x = `${a}`/eval",
+      "x = (a) /*a*/ / eval",
+      "x = a / /`/; eval",
+      "(0, ev\\u0061l)(\"1\")",
+      "var of = 2; of / (0, eval)(\"1\")",
+      "class A { delete() { return 1 } }\nx = a.delete / (0, eval)(\"1\")",
+      "({}) / (0, eval)(\"1\") / 1",
+      "x = a.typeof/(0,eval)(\"1\")",
+      "x = `${`${a.in / 1}`}`; (0, eval)(\"1\")",
+      "x = a . in / (0, eval)(\"1\")",
+      "x = a.in / (0, eval)(\"1\")",
+    ];
+    assert.deepEqual(refs.filter((src) => !mayContainCodeEval(src)), []);
+  });
+
+  it('finds eval after a keyword spread or private name before /, after extends, and past HTML-like comments', () => {
+    const refs = [
+      "function* g() { return [...yield /'/, (0, eval)('Math=1;2')] }",
+      "async function f() { return [...await /'/, (0, eval)('Math=1;2')] }",
+      "x = [...typeof /'/, (0, eval)('Math=1;2')]",
+      "x = [...void /'/, (0, eval)('Math=1;2')]",
+      "class C { #in = 1; m() { return this.#in / (0, eval)('Math=1;2') / 1 } }",
+      "class C { #new = 1; m() { return this.#new / (0, eval)('Math=1;2') / 1 } }",
+      "class C { #delete = 1; m() { return this.#delete/(0, eval)('Math=1;2')/1 } }",
+      "class A extends /'/ { m() { return (0, eval)('Math=1;2') } }",
+      "x <!-- `\n(0, eval)('Math=1;2'); var t = `a`;",
+      "x = 1\n--> `\n(0, eval)('Math=1;2'); var t = `a`;",
+    ];
+    assert.deepEqual(refs.filter((src) => !mayContainCodeEval(src)), []);
+  });
+
+  it('caches rewrites with LRU eviction and caps entry and total bytes', () => {
+    const cache = createRewriteCache(3, 100, 40);
+    const k = (inVm: boolean) => ({ inVm, awaits: false, opt: 0, referrer: 'a.js' });
+
+    cache.set('s1', { ...k(true), edits: [], out: 's1' });
+    cache.set('s2', { ...k(true), edits: [], out: 's2' });
+    cache.set('s3', { ...k(true), edits: [], out: 's3' });
+    // Touch s1 so s2 becomes the LRU entry.
+    assert.ok(cache.get('s1', true, false, 0, 'a.js'));
+    assert.equal(cache.get('s1', false, false, 0, 'a.js'), null);
+    cache.set('s4', { ...k(true), edits: [], out: 's4' });
+    assert.equal(cache.get('s2', true, false, 0, 'a.js'), null);
+    assert.ok(cache.get('s1', true, false, 0, 'a.js'));
+    assert.ok(cache.get('s3', true, false, 0, 'a.js'));
+    assert.ok(cache.get('s4', true, false, 0, 'a.js'));
+
+    // Single entry exceeding maxEntryBytes is skipped without evicting existing entries.
+    const big = 'x'.repeat(50);
+    cache.set(big, { ...k(true), edits: [], out: big });
+    assert.equal(cache.get(big, true, false, 0, 'a.js'), null);
+    assert.ok(cache.get('s4', true, false, 0, 'a.js'));
+
+    // Total byte budget evicts older entries even before maxEntries is hit.
+    const cache2 = createRewriteCache(10, 50, 40);
+    const a = 'a'.repeat(30);
+    const b = 'b'.repeat(30);
+    cache2.set(a, { ...k(true), edits: [], out: a });
+    cache2.set(b, { ...k(true), edits: [], out: b });
+    assert.equal(cache2.get(a, true, false, 0, 'a.js'), null);
+    assert.ok(cache2.get(b, true, false, 0, 'a.js'));
+  });
+});
+
+describe('Node.js runtime: SharedEnv killed-thread recovery', () => {
+  it('releases H_LOCK via CAS so a stale owner cannot clear another thread lock', () => {
+    const env = SharedEnv.create({ A: '1' }, () => true, 10);
+    const hdr = new Int32Array(env.sab, 0, 8);
+    // Simulate tid 20 owning H_LOCK while stale tid 10 runs unlock().
+    Atomics.store(hdr, 0, 20);
+    (env as unknown as { unlock(): void }).unlock();
+    assert.equal(Atomics.load(hdr, 0), 20, 'stale owner must not clear H_LOCK held by another tid');
+    // The real owner releasing via CAS clears H_LOCK to 0.
+    const env20 = new SharedEnv(env.sab, () => true, 20);
+    (env20 as unknown as { unlock(): void }).unlock();
+    assert.equal(Atomics.load(hdr, 0), 0);
+  });
+
+  it('recovers when a killed writer leaves H_SEQ odd with H_LOCK === 0 instead of spinning forever', async () => {
+    const env = SharedEnv.create({ A: '1', B: 'two' }, () => true, 10);
+    const hdr = new Int32Array(env.sab, 0, 8);
+    // Leave H_LOCK unlocked (0) while H_SEQ is odd (simulating a zombie writer after lock reclamation).
+    Atomics.store(hdr, 0, 0);
+    Atomics.store(hdr, 1, Atomics.load(hdr, 1) | 1);
+
+    const sharedEnvUrl = new URL('../../src/nodejs/shared-env.ts', import.meta.url).href;
+    const result = await new Promise<{ ok: boolean; store?: Record<string, string>; seq?: number; lock?: number }>((resolve, reject) => {
+      const w = new Worker(
+        `import { parentPort, workerData } from 'node:worker_threads';
+         const { SharedEnv } = await import(workerData.url);
+         const reader = new SharedEnv(workerData.sab, () => true, 20);
+         const store = Object.create(null);
+         reader.sync(store);
+         const hdr = new Int32Array(workerData.sab, 0, 8);
+         parentPort.postMessage({ ok: true, store: { ...store }, seq: Atomics.load(hdr, 1), lock: Atomics.load(hdr, 0) });`,
+        { eval: true, workerData: { sab: env.sab, url: sharedEnvUrl } },
+      );
+      const timer = setTimeout(() => {
+        void w.terminate();
+        resolve({ ok: false });
+      }, 1500);
+      w.once('message', (msg) => {
+        clearTimeout(timer);
+        resolve(msg);
+      });
+      w.once('error', (err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+    });
+
+    assert.equal(result.ok, true, 'sync() spun forever on odd H_SEQ with H_LOCK === 0');
+    assert.deepEqual(result.store, { A: '1', B: 'two' });
+    assert.equal((result.seq! & 1), 0, 'H_SEQ should be restored to even');
+    assert.equal(result.lock, 0, 'H_LOCK should be released');
+  });
+});
+

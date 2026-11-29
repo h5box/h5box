@@ -23,7 +23,7 @@ export interface Host {
   now(): number;
   /** performance.timeOrigin, moved to the kernel's clock when the runtime starts (bootstrap.ts). */
   timeOrigin: number;
-  /** The JavaScript heap, where the host tells (Chromium's performance.memory); null elsewhere. */
+  /** The JavaScript heap of this worker isolate (Chromium's performance.memory or Node worker's own heap); null elsewhere. */
   heap(): { used: number; total: number; limit: number } | null;
   getRandomValues<T extends ArrayBufferView>(array: T): T;
   queueMicrotask(cb: () => void): void;
@@ -47,6 +47,7 @@ export interface Host {
 
 interface NodeHostProcess {
   on(event: string, listener: (...args: unknown[]) => void): void;
+  memoryUsage?(): { heapTotal: number; heapUsed: number };
 }
 
 /** One channel, one queue of callbacks: a hop costs one message. */
@@ -80,7 +81,9 @@ export function takeHost(): Host {
     timeOrigin: perf.timeOrigin,
     heap() {
       const m = (perf as unknown as { memory?: { usedJSHeapSize: number; totalJSHeapSize: number; jsHeapSizeLimit: number } }).memory;
-      return m ? { used: m.usedJSHeapSize, total: m.totalJSHeapSize, limit: m.jsHeapSizeLimit } : null;
+      if (m) return { used: m.usedJSHeapSize, total: m.totalJSHeapSize, limit: m.jsHeapSizeLimit };
+      const nm = hostProcess?.memoryUsage?.();
+      return nm ? { used: nm.heapUsed, total: nm.heapTotal, limit: 4 * 2 ** 30 } : null;
     },
     getRandomValues: (array) => crypto.getRandomValues(array as unknown as Uint8Array<ArrayBuffer>) as unknown as typeof array,
     queueMicrotask: (cb) => hostQueueMicrotask(cb),

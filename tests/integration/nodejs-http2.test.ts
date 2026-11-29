@@ -486,6 +486,136 @@ describe('Node.js runtime: http2 against native Node', { skip }, () => {
     );
     assert.deepEqual(out, ['http h2c', 'https h2']);
   });
+
+  it('runs HTTP/2 (with backpressure and aligned padding) and TLS over JS Duplex streams (JSStream)', async () => {
+    const out = await nodeJson(
+      t,
+      `
+      const assert = require('assert');
+      const fs = require('fs');
+      const http2 = require('http2');
+      const tls = require('tls');
+      const { duplexPair } = require('stream');
+      (async () => {
+        // 1. HTTP/2 over duplexPair with backpressure and drain.
+        await new Promise((resolve, reject) => {
+          let req;
+          const srv = http2.createServer();
+          srv.on('stream', async (stream) => {
+            try {
+              stream.respond({ ':status': 200 });
+              req._readableState.highWaterMark = 20;
+              stream._writableState.highWaterMark = 20;
+              assert.strictEqual(stream.write('A'.repeat(5)), true);
+              assert.strictEqual(stream.write('A'.repeat(40)), false);
+              const d1 = await new Promise((r) => req.once('data', r));
+              const d2 = await new Promise((r) => req.once('data', r));
+              assert.strictEqual(d1.length, 5);
+              assert.strictEqual(d2.length, 40);
+              await new Promise((r) => stream.once('drain', r));
+              stream.end('ok');
+              const d3 = await new Promise((r) => req.once('data', r));
+              assert.strictEqual(d3, 'ok');
+              client.close();
+              srv.close();
+              resolve();
+            } catch (e) { reject(e); }
+          });
+          const [clientSide, serverSide] = duplexPair();
+          srv.emit('connection', serverSide);
+          const client = http2.connect('http://localhost:80', { createConnection: () => clientSide });
+          req = client.request({ ':path': '/' });
+          req.setEncoding('utf8');
+          req.end();
+        });
+
+        // 2. HTTP/2 over duplexPair with PADDING_STRATEGY_ALIGNED preserves chunk boundaries.
+        const firstChunkLen = await new Promise((resolve, reject) => {
+          const srv = http2.createServer({ paddingStrategy: http2.constants.PADDING_STRATEGY_ALIGNED });
+          srv.on('stream', (stream) => { stream.respond({ ':status': 200 }); stream.end('hello'); });
+          const [clientSide, serverSide] = duplexPair();
+          let first = 0;
+          serverSide.once('data', (chunk) => { first = chunk.length; });
+          srv.emit('connection', serverSide);
+          const client = http2.connect('http://localhost:80', {
+            paddingStrategy: http2.constants.PADDING_STRATEGY_ALIGNED,
+            createConnection: () => clientSide,
+          });
+          const req = client.request({ ':path': '/' });
+          req.resume();
+          req.on('end', () => { client.close(); srv.close(); resolve(first); });
+          req.on('error', reject);
+          req.end();
+        });
+
+        // 3. TLS over duplexPair (JSStreamSocket).
+        const tlsEcho = await new Promise((resolve, reject) => {
+          const creds = { key: fs.readFileSync('/tmp/key.pem'), cert: fs.readFileSync('/tmp/cert.pem') };
+          const [clientSide, serverSide] = duplexPair();
+          const s = new tls.TLSSocket(serverSide, { isServer: true, ...creds });
+          const c = tls.connect({ socket: clientSide, ca: creds.cert, servername: 'box.test' });
+          s.on('data', (d) => s.end('echo:' + d.toString()));
+          let got = '';
+          c.setEncoding('utf8');
+          c.on('data', (d) => (got += d));
+          c.on('end', () => resolve(got));
+          c.on('error', reject);
+          s.on('error', reject);
+          c.write('jsstream');
+        });
+
+        console.log(JSON.stringify({ firstChunkLen, tlsEcho }));
+      })();`,
+    );
+    assert.deepEqual(out, { firstChunkLen: 24, tlsEcho: 'echo:jsstream' });
+  });
+
+  it('completes graceful close when a frame submitted after GOAWAY is dropped by nghttp2', async () => {
+    const out = await nodeJson(
+      t,
+      `
+      const http2 = require('http2');
+      const fs = require('fs');
+      const creds = { key: fs.readFileSync('/tmp/key.pem'), cert: fs.readFileSync('/tmp/cert.pem') };
+      const srv = http2.createSecureServer(creds);
+      let client;
+      const sessClosed = new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('server session hung waiting for graceful close')), 3000);
+        srv.on('session', (sess) => {
+          sess.once('remoteSettings', () => {
+            // sess.close() queues GOAWAY + setGracefulClose() and schedules sendPendingData()
+            // on the first immediate; our setImmediate runs right after GOAWAY enters TLSWrap's
+            // async write (WRITE_IN_PROGRESS), so ORIGIN stays queued in nghttp2 until the next
+            // sendPendingData(), where nghttp2 drops it leaving outgoing.length === 0.
+            sess.close();
+            setImmediate(() => {
+              try { sess.origin('https://late.example.com'); } catch {}
+            });
+          });
+          sess.on('close', () => {
+            clearTimeout(timer);
+            resolve(true);
+          });
+        });
+      });
+      srv.listen(0, '127.0.0.1', async () => {
+        client = http2.connect('https://127.0.0.1:' + srv.address().port, { ca: creds.cert, servername: 'box.test' });
+        client.on('goaway', () => {});
+        try {
+          const serverClosed = await sessClosed;
+          client.destroy();
+          await new Promise((r) => srv.close(r));
+          console.log(JSON.stringify({ serverClosed }));
+        } catch (err) {
+          client.destroy();
+          srv.close();
+          console.error(err.message);
+          process.exit(1);
+        }
+      });`,
+    );
+    assert.deepEqual(out, { serverClosed: true });
+  });
 });
 
 const grpcDir = fixtureDir('grpc');

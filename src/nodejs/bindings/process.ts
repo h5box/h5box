@@ -103,12 +103,18 @@ function stdioFds(rt: Runtime, stdio: StdioOption[], sync: boolean): { fds: numb
         break;
       }
       case 'inherit':
-      case 'fd':
-        fds.push(s.fd ?? i);
+      case 'fd': {
+        const fd = s.fd ?? i;
+        if (s.type === 'fd' && fd > 2) sys.call(K.ioctl, fd, A.FIONBIO, 0);
+        fds.push(fd);
         break;
-      case 'wrap':
-        fds.push(s.handle ? s.handle.fd : -1);
+      }
+      case 'wrap': {
+        const fd = s.handle ? s.handle.fd : -1;
+        if (fd >= 0) sys.call(K.ioctl, fd, A.FIONBIO, 0);
+        fds.push(fd);
         break;
+      }
       default:
         fds.push(-1);
     }

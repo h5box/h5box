@@ -164,6 +164,18 @@ describe('Node.js util, types and introspection bindings', { skip }, () => {
       Object.defineProperty(o, 'c', { value: 2, writable: false, enumerable: false, configurable: true });
       assert.deepStrictEqual(getOwnNonIndexProperties(o, C.ONLY_WRITABLE), ['w']);
       assert.deepStrictEqual(getOwnNonIndexProperties(o, C.ONLY_CONFIGURABLE), ['c']);
+
+      const sym = Symbol('s');
+      const ta = new Uint8Array(4);
+      ta.extra = 1;
+      ta[sym] = 2;
+      Object.defineProperty(ta, 'hidden', { value: 3, enumerable: false });
+      assert.deepStrictEqual(getOwnNonIndexProperties(ta, C.ONLY_ENUMERABLE), ['extra', sym]);
+      assert.deepStrictEqual(getOwnNonIndexProperties(ta, C.ONLY_ENUMERABLE | C.SKIP_SYMBOLS), ['extra']);
+      assert.deepStrictEqual(getOwnNonIndexProperties(ta, C.SKIP_STRINGS), [sym]);
+      assert.deepStrictEqual(getOwnNonIndexProperties(ta, C.ALL_PROPERTIES), ['extra', 'hidden', sym]);
+      structuredClone(ta, { transfer: [ta.buffer] });
+      assert.deepStrictEqual(getOwnNonIndexProperties(ta, C.ONLY_ENUMERABLE), ['extra', sym]);
       console.log('ok');
     `;
     assert.equal(await run(['--expose-internals', '-e', code]), 'ok\n');

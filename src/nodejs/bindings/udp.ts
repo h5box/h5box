@@ -69,6 +69,9 @@ export function parseIPv6(s: string): string | null {
 /** The kernel's eight groups as Node writes an IPv6 address (RFC 5952: the longest run of zeros as ::). */
 export function formatIPv6(addr: string): string {
   const g = addr.split(':').map((x) => parseInt(x, 16) || 0);
+  if (g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0xffff) {
+    return `::ffff:${g[6] >> 8}.${g[6] & 0xff}.${g[7] >> 8}.${g[7] & 0xff}`;
+  }
   let best = -1;
   let len = 0;
   for (let i = 0; i < 8; ) {
@@ -101,9 +104,42 @@ export function createUdpBinding(ctx: StreamContext): Binding {
     private bound = false;
     private connected = false;
     private receiving = false;
+    private watching = 0;
+    private sendQueue: { req: AnyObject; data: Uint8Array; to: Addr | null; hasCallback: boolean }[] = [];
+    private sendQueueBytes = 0;
 
     constructor() {
       super(rt, PROVIDER.UDPWRAP);
+    }
+
+    private updateWatch(): void {
+      if (this.closed || this.fd < 0) return;
+      const events = (this.receiving ? A.EPOLLIN : 0) | (this.sendQueue.length > 0 ? A.EPOLLOUT : 0);
+      if (events === this.watching) return;
+      this.watching = events;
+      rt.loop.watch(this.fd, events, (revents) => this.onReady(revents));
+      this.setActive(events !== 0);
+    }
+
+    private onReady(revents: number): void {
+      if (revents & (A.EPOLLOUT | A.EPOLLERR | A.EPOLLHUP) && this.sendQueue.length > 0) this.flushSend();
+      if (revents & (A.EPOLLIN | A.EPOLLHUP | A.EPOLLERR) && this.receiving) this.receive();
+    }
+
+    private flushSend(): void {
+      while (this.sendQueue.length > 0 && !this.closed) {
+        const item = this.sendQueue[0];
+        const r = sys.n(K.sendto, this.fd, item.data, A.MSG_DONTWAIT, item.to);
+        if (r === EAGAIN) break;
+        this.sendQueue.shift();
+        this.sendQueueBytes -= item.data.length;
+        if (item.hasCallback) {
+          const status = r < 0 ? r : 0;
+          const sent = r < 0 ? 0 : item.data.length;
+          rt.loop.defer(() => item.req.oncomplete?.(status, sent));
+        }
+      }
+      this.updateWatch();
     }
 
     /** The socket, made for `family` when first needed (uv__udp_maybe_deferred_bind's first half). */
@@ -143,7 +179,7 @@ export function createUdpBinding(ctx: StreamContext): Binding {
     }
 
     open(fd: number): number {
-      if (this.fd >= 0) return -17; /* EEXIST */
+      if (this.fd >= 0 || rt.loop.hasWatch(fd)) return -17; /* EEXIST */
       const name = sys.call(K.getsockname, fd) as Addr | number;
       if (typeof name === 'number') return name;
       this.fd = fd;
@@ -187,10 +223,11 @@ export function createUdpBinding(ctx: StreamContext): Binding {
       return 0;
     }
 
-    /** send(req, list, count[, port, address], hasCallback): the length plus one when it went right away, or an error. */
+    /** send(req, list, count[, port, address], hasCallback): the length plus one when it went right away, 0 when queued, or an error. */
     private doSend(family: number, args: unknown[]): number {
-      const [, list, count] = args as [AnyObject, Uint8Array[], number];
+      const [req, list, count] = args as [AnyObject, Uint8Array[], number];
       const sendto = args.length === 6;
+      const hasCallback = Boolean(args[sendto ? 5 : 3]);
       let to: Addr | null = null;
       if (sendto) {
         to = this.address(family, String(args[4]), (args[3] as number) >>> 0);
@@ -199,8 +236,14 @@ export function createUdpBinding(ctx: StreamContext): Binding {
       const err = this.ensureBound(family);
       if (err) return err;
       const data = concat(list.slice(0, count).map((b) => new Uint8Array(b.buffer, b.byteOffset, b.byteLength)));
-      const r = sys.n(K.sendto, this.fd, data, A.MSG_DONTWAIT, to);
-      return r < 0 ? r : data.length + 1;
+      if (!rt.options['--test-udp-no-try-send'] && this.sendQueue.length === 0) {
+        const r = sys.n(K.sendto, this.fd, data, A.MSG_DONTWAIT, to);
+        if (r !== EAGAIN) return r < 0 ? r : data.length + 1;
+      }
+      this.sendQueue.push({ req, data, to, hasCallback });
+      this.sendQueueBytes += data.length;
+      this.updateWatch();
+      return 0;
     }
 
     send(...args: unknown[]): number {
@@ -216,16 +259,14 @@ export function createUdpBinding(ctx: StreamContext): Binding {
       if (err) return err;
       if (this.receiving) return 0;
       this.receiving = true;
-      rt.loop.watch(this.fd, A.EPOLLIN, () => this.receive());
-      this.setActive(true);
+      this.updateWatch();
       return 0;
     }
 
     recvStop(): number {
       if (!this.receiving) return 0;
       this.receiving = false;
-      if (this.fd >= 0) rt.loop.watch(this.fd, 0, () => {});
-      this.setActive(false);
+      this.updateWatch();
       return 0;
     }
 
@@ -365,17 +406,25 @@ export function createUdpBinding(ctx: StreamContext): Binding {
     }
 
     getSendQueueSize(): number {
-      return 0;
+      return this.sendQueueBytes;
     }
 
     getSendQueueCount(): number {
-      return 0;
+      return this.sendQueue.length;
     }
 
     protected release(): void {
-      this.recvStop();
-      if (this.fd >= 0) sys.call(K.close, this.fd);
-      this.fd = -1;
+      this.receiving = false;
+      for (const item of this.sendQueue.splice(0)) {
+        if (item.hasCallback) rt.loop.defer(() => item.req.oncomplete?.(-125 /* ECANCELED */, 0));
+      }
+      this.sendQueueBytes = 0;
+      if (this.fd >= 0) {
+        if (this.watching) rt.loop.watch(this.fd, 0, () => {});
+        this.watching = 0;
+        sys.call(K.close, this.fd);
+        this.fd = -1;
+      }
     }
   }
   class SendWrap {

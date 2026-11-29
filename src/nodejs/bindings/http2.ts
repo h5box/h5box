@@ -1234,12 +1234,16 @@ export function createHttp2Bindings(streams: StreamContext): { http2: Binding; s
       }
       if (this.outgoing.length === 0) {
         this.clearOutgoing(0);
+        this.maybeNotifyGracefulCloseComplete();
         return 0;
       }
       for (const w of this.outgoing) this.stats.dataSent += w.data.length;
       this.chunksSentSinceLastWrite++;
       this.flags |= WRITE_IN_PROGRESS;
-      const r = socket.writeBuffer(null, concat(this.outgoing.map((w) => w.data)));
+      const r =
+        this.outgoing.length === 1
+          ? socket.writeBuffer(null, this.outgoing[0].data)
+          : socket.writev(null, this.outgoing.map((w) => w.data), true);
       if (typeof r === 'number') {
         this.flags &= ~WRITE_IN_PROGRESS;
         this.clearOutgoing(r);

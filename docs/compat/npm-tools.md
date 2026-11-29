@@ -80,6 +80,10 @@
     - 虚拟的 `NaN`、`Infinity`、`undefined` 描述符因 Proxy 不变式只能报 `configurable: true`，`Object.defineProperty(this, 'NaN', …)` 会成功（原生 Node 抛 `TypeError`，与基线一致）。
     - `Object.freeze(this)` 不抛错（与基线一致）；`delete this.Math` / `delete Math` 之后 `'Math' in this` 为 `false`、`this.Math` 为 `undefined`、`typeof Math` 为 `'undefined'`、再赋值 `Math = 5` 落回上下文且不污染外层 realm，但裸读 `Math` 返回 `undefined` 而非抛 `ReferenceError`（`with (scope)` 下 `typeof Math` 与裸读 `Math` 触发完全相同的 `has`/`get` 陷阱，不能在不破坏 `typeof` 特性探测的前提下单独抛错；严格模式裸赋值 `Math = 5` 同理）。
     - `Function.prototype.toString.call({})` 的报错栈里多一帧运行时的 `Object.toString` 包装帧；上下文的 `Object.getOwnPropertyNames(this)` 次序与真 Node 不同（真 Node 先按引擎内建顺序，盒内按自有属性与 `LANGUAGE_GLOBALS` 顺序）。
+    - 含 `eval` 的函数在 `Function.prototype.toString()` 中会露出编译期改写：直接 `eval(x)` 维持主干原有的 `eval(__h5box_eval(x, …))`（不加 `__h5box_deval`），`vm` 上下文内的间接 `eval` 引用（如 `(0, eval)`）会露出不带编号的 `__h5box_ie(eval)`。
+    - `__h5box_ie` 由上下文的作用域代理提供：`'__h5box_ie' in this`、`this.__h5box_ie`、`Object.getOwnPropertyNames(this)` 都看不到它，但裸写的 `typeof __h5box_ie` 得 `'function'`（真 Node 为 `'undefined'`）；用户自己 `var __h5box_ie = 1` 或赋值之后，裸读这个名字得到的仍是钩子（真 Node 得 `1`），间接 `eval` 照旧留在上下文里。
+    - 上下文里真正用到间接 `eval` 的每份不同源码都要经 `acorn` 解析一次（同一份源码按源码缓存，只解析一次）：同一上下文里 2 万段各不相同的 `(0, eval)("i")`，不做隔离的主干约 558 [548–656] ms，本分支约 775 [728–833] ms（+39%，3 轮交替）。
+    - `mayContainCodeEval` 只在确定 `eval` 都在注释、字符串、正则或属性名里时才跳过解析；`)`、`}`、注释之后与 `of`／`yield`／`await` 之后的 `/`，以及代码里拼出 e、v、a、l 的 `\u` 转义，一律回落 `acorn`。
     - `fs.watch` 收到 `IN_IGNORED` 之后 `byWd` 中该项待 watcher `close()` 时再清（内核 `wd` 单调递增，实际不会碰撞）。
     - 上下文 `Function` 目前在 Node（V8）中完整验证，WebKit（JSC）尚未实测。
   - **上游版本行为备忘（与原生 Node 一致）**：TypeScript 6.0 默认 `types: []`（`ts-jest` 需在 `tsconfig.json` 显式写 `"types": ["jest"]`）、默认启用 `noUncheckedSideEffectImports`、使用 `outDir` 需配 `rootDir`；`webpack-dev-server@6.1.0` 默认校验 WebSocket `Origin` 头。
@@ -87,13 +91,15 @@
 ## 离线回归夹具与测试
 
 - 夹具：`tests/fixtures/tools/`（`jest@30.5.2`、`ts-jest@29.4.15`、`@types/jest@30.0.0`、`typescript@6.0.3`，展开后含 1039 个子目录，天然超过 1024 fd 上限）与 `tests/fixtures/tools-standins/`（`@unrs/resolver-binding-wasm32-wasi@1.13.0`），仅入库 `package.json` 与 `package-lock.json`；与既有 `addons-standins`（提供 `@parcel/watcher-wasm@2.5.1`）一起由盒内离线 registry 提供。
-- 集成测试 `tests/integration/nodejs-tools.test.ts`（6 例，本机约 57 s，完全离线）：覆盖本次修复的原语（`vm` 上下文语言内建属性、`Function` 绑定、`toString()` 源码保真、语法注入拒绝、包装变量隔离、`Date` 可写可删恢复、只读全局拒绝修改、`util.types.isProxy`；`fs.watch` 1200 并发 watcher 不触发 `EMFILE`、同路径多 watcher 各自保留 `AsyncLocalStorage` 上下文、以及回调内关闭最后一个 watcher 并改监视另一文件时不派发旧事件），以及端到端离线回归（Jest 30 在 `--runInBand` / 子进程池 / `--workerThreads` / `ts-jest` / 原生 ESM 下的真实非零覆盖率与 fake timers；Jest `--watchAll` 在 >1024 子目录工程上经 `@parcel/watcher-wasm` 增量重跑；`tsc --watch` 1100 个 `.ts` 文件与 `tsc -b --watch` Project References 增量联动）。修前即通过的 webpack、Vitest、ESLint、Prettier 只记在矩阵里。
+- 集成测试 `tests/integration/nodejs-tools.test.ts`（16 例，完全离线）：覆盖本次修复的原语（`vm` 上下文语言内建属性、`Function` 绑定、`toString()` 源码保真、语法注入拒绝、包装变量隔离、`Date` 可写可删恢复、只读全局拒绝修改、`util.types.isProxy`；`vm` 间接 `eval` 隔离、省略分号 ASI、无状态防重入与同步循环不泄漏内存、逻辑赋值 `||=`/`??=`/`&&=`、`new eval` 原报错与局部同名 `eval`、`vm` 内动态 `import()`、函数提升 `finally` 复位与不可配置 `Symbol.unscopables`、`compileFunction` 屏蔽；`fs.watch` 1200 并发 watcher 不触发 `EMFILE`、同路径多 watcher 各自保留 `AsyncLocalStorage` 上下文、以及回调内关闭最后一个 watcher 并改监视另一文件时不派发旧事件），以及端到端离线回归（Jest 30 在 `--runInBand` / 子进程池 / `--workerThreads` / `ts-jest` / 原生 ESM 下的真实非零覆盖率与 fake timers；Jest `--watchAll` 在 >1024 子目录工程上经 `@parcel/watcher-wasm` 增量重跑；`tsc --watch` 1100 个 `.ts` 文件与 `tsc -b --watch` Project References 增量联动）。修前即通过的 webpack、Vitest、ESLint、Prettier 只记在矩阵里。
 
 ## 热路径性能对照
 
-在合并最新 `origin/main`（`58dc7ca`）后的同一台机器上重编 `node.jsexe`，微基准交替 7 轮取中位数，端到端 12 文件 Jest `--runInBand` 交替 9 轮取中位数（对比 `origin/main` 基线、优化前 `aaa0fe8`、最终实现）：
+### 第一轮优化（对比 `origin/main` `58dc7ca` 与 `aaa0fe8`）
 
-| 基准项 | `origin/main` 基线 | 优化前（`aaa0fe8`） | 优化后（最终） | 相对基线 |
+在合并 `origin/main`（`58dc7ca`）后的同一台机器上重编 `node.jsexe`，微基准交替 7 轮取中位数，端到端 12 文件 Jest `--runInBand` 交替 9 轮取中位数：
+
+| 基准项 | `origin/main` 基线 | 优化前（`aaa0fe8`） | 第一轮优化后 | 相对基线 |
 |---|--:|--:|--:|--:|
 | 全局标识符查找 30 万次 × 4 个 | 1038.1 ms | 1393.1 ms（+27.4%） | 970.3 ms | -6.5% |
 | 按 `jest-environment-node` 方式建上下文 × 1000 | 232.4 ms | 280.1 ms（+16.1%） | 218.8 ms | -5.9% |
@@ -103,4 +109,30 @@
 | 端到端：12 个 Jest 测试文件 `--runInBand`（9 轮） | 3709 ms | 评审基线 +20% | 3780 ms | +1.9% |
 
 注：含 `this`/`eval` 的非严格 `new Function`（如 `new Function('return this')`）仍需经 `NativeProxy` 绑定空接收者，100 万次调用为 67.0 ms，仅影响显式使用 `this`/`eval` 的动态构造函数。
+
+### `vm` `eval` 改写、词法预筛与按源码缓存（对比已合入主干的 `a59db31` 与 `07c2e78`）
+
+同一台机器上两棵树各自重编 `node.jsexe`（均嵌入同一份 `node-native.wasmlib`，8016 KiB 对 8025 KiB），交替 7 轮（Jest 12 文件为 3×3 共 9 轮）取中位数，方括号为 `[最小–最大]` 范围；范围重叠者记为噪声内：
+
+| 基准项 | `a59db31`（主干基线） | `07c2e78`（候选） | 变化 / 结论 |
+|---|--:|--:|---|
+| 全局标识符查找 30 万次 × 4 个 | 1003.4 [955.8–1287.9] ms | 1047.2 [1043.3–1482.1] ms | +4.4%（区间重叠，噪声内） |
+| 按 `jest-environment-node` 查全局 30 万次 × 4 个 | 1421.0 [1392.4–1700.2] ms | 1219.4 [1187.8–1751.1] ms | -14.2%（区间重叠，噪声内） |
+| 按 `jest-environment-node` 建上下文 × 1000 | 214.2 [207.2–231.0] ms | 209.0 [190.9–299.6] ms | -2.4%（区间重叠，噪声内） |
+| 上下文全局赋值 30 万次 | 230.9 [225.3–250.6] ms | 227.9 [223.2–336.0] ms | -1.3%（区间重叠，噪声内） |
+| 上下文非严格 `new Function` 调用 100 万次（无 `this`/`eval`） | 10.0 [2.3–12.7] ms | 4.6 [4.3–9.2] ms | 区间重叠，噪声内 |
+| 上下文非严格 `new Function` 调用 100 万次（含 `this`） | 65.5 [60.7–67.8] ms | 66.6 [61.9–128.5] ms | +1.7%（区间重叠，噪声内） |
+| 上下文创建 3000 个 `new Function` | 65.4 [61.7–66.1] ms | 64.6 [62.6–120.6] ms | -1.2%（区间重叠，噪声内） |
+| `vm.runInContext('x + 1')` × 10000 | 385.3 [369.1–400.6] ms | 292.9 [288.5–507.8] ms | -24.0%（`MAY_DECLARE` 免解析；含偶发尖峰） |
+| `vm.runInContext` 含函数提升 × 1000 | 58.6 [55.1–65.0] ms | 61.8 [60.6–137.4] ms | +5.5%（区间重叠，噪声内） |
+| `vm` 上下文内直接 `eval` × 10 万次 | 227.9 [207.4–235.8] ms | 205.0 [199.5–331.1] ms | -10.1%（区间重叠，噪声内） |
+| 非 `vm` 直接 `eval` × 10 万次 | 55.7 [53.1–60.7] ms | 56.3 [53.4–92.3] ms | +1.1%（区间重叠，噪声内） |
+| 同一个 ~28.5 KB CJS `vm.Script` 跑 1000 个新上下文（不含 `eval`，对照） | 4174.7 [4115.9–5353.5] ms | 4169.4 [4072.5–4339.9] ms | -0.1%（区间重叠，噪声内） |
+| 同一个 ~28.6 KB CJS `vm.Script` 跑 1000 个新上下文（仅注释含 `eval`） | 4040.4 [4005.1–4112.2] ms | 4119.9 [4025.6–4240.4] ms | +2.0%（区间重叠，噪声内） |
+| 同一个 ~28.5 KB CJS `vm.Script` 跑 1000 个新上下文（含 1 处 `eval('1')`） | 9672.8 [9449.4–11095.6] ms | 4144.0 [3985.2–4362.4] ms | **-57.2%**（区间不重叠；源码缓存省去 999 次 `acorn` 解析） |
+| ~1.14 MB CJS 包进 `vm.runInContext`（仅注释含 `eval`） | 537.2 [507.3–546.8] ms | 533.7 [516.9–624.2] ms | -0.7%（区间重叠，噪声内；词法预筛跳过 `acorn`） |
+| 端到端：12 个 Jest 测试文件 `--runInBand`（9 轮） | 3735 [3612–3949] ms | 3634 [3490–4047] ms | -2.7%（区间重叠，噪声内） |
+
+注：对真实 `tools` 夹具中 160 个 >20 KB 的 JS 文件实测词法预筛 `mayContainCodeEval`，12 个含 `eval` 字样的文件中有 9 个直接跳过 `acorn`（含 8.9 MB `typescript.js` 42.1 ms、6.1 MB `_tsc.js` 29.9 ms、519 KB `@babel/parser` 3.2 ms）。
+
 
