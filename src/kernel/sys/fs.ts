@@ -169,8 +169,9 @@ export function installFsSyscalls(k: Kernel): void {
   h[K.mkdirat] = (task, dirfd: number, path: string, mode: number) =>
     settle(() => vfs.mkdir(task.proc.fs, task.proc.cred, k.baseFor(task, dirfd, path), path, mode, task));
 
+  // Linux takes the device number as an unsigned int (musl masks it so too): the rest is dropped, and an image holds it (K15).
   h[K.mknodat] = (task, dirfd: number, path: string, mode: number, dev: number) =>
-    settle(() => vfs.mknod(task.proc.fs, task.proc.cred, k.baseFor(task, dirfd, path), path, mode, dev, task));
+    settle(() => vfs.mknod(task.proc.fs, task.proc.cred, k.baseFor(task, dirfd, path), path, mode, Number(dev) >>> 0, task));
 
   h[K.unlinkat] = (task, dirfd: number, path: string, flags: number) => {
     const base = k.baseFor(task, dirfd, path);

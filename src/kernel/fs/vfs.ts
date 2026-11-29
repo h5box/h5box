@@ -27,6 +27,7 @@ import {
   W_OK,
   X_OK,
 } from '../../shared/abi.ts';
+import { osBytesLength } from '../../shared/codec.ts';
 import { E, KError } from '../../shared/errno.ts';
 import type { KStat } from '../../shared/kcalls.ts';
 import type { Audit } from '../audit.ts';
@@ -260,10 +261,9 @@ export class Vfs {
    * Resolves `path` starting from `base` (ignored for absolute paths).
    * Throws ENOENT etc. when any component, including the last, is missing.
    */
-  walk(ctx: FsContext, base: Path, path: string, followLast: boolean, task: Task | null): Lookup {
+  walk(ctx: FsContext, base: Path, path: string, followLast: boolean, task: Task | null, depth = { n: 0 }): Lookup {
     if (path.length === 0) throw new KError(E.NOENT);
     if (path.length >= PATH_MAX) throw new KError(E.NAMETOOLONG);
-    const depth = { n: 0 };
     return this.doWalk(ctx, base, path, followLast, task, depth);
   }
 
@@ -335,7 +335,7 @@ export class Vfs {
    * Resolves everything but the final component, for operations that create
    * or remove a name.
    */
-  walkParent(ctx: FsContext, base: Path, path: string, task: Task | null): ParentLookup {
+  walkParent(ctx: FsContext, base: Path, path: string, task: Task | null, depth?: { n: number }): ParentLookup {
     if (path.length === 0) throw new KError(E.NOENT);
     if (path.length >= PATH_MAX) throw new KError(E.NAMETOOLONG);
     let end = path.length;
@@ -353,7 +353,7 @@ export class Vfs {
       name = trimmed.slice(slash + 1);
     }
     if (name.length > NAME_MAX) throw new KError(E.NAMETOOLONG);
-    const dir = this.walk(ctx, base, dirPart, true, task).path;
+    const dir = this.walk(ctx, base, dirPart, true, task, depth).path;
     if (!dir[dir.length - 1].inode.isDir) throw new KError(E.NOTDIR);
     return { dir, name, mustBeDir };
   }
@@ -400,7 +400,9 @@ export class Vfs {
     let lookup: Lookup;
     let created = false;
     if (flags & O_CREAT) {
-      const { dir, name, mustBeDir } = this.walkParent(ctx, base, path, task);
+      // The links on the way and those to the file to create: 40 in all, as Linux (K11).
+      const depth = { n: 0 };
+      const { dir, name, mustBeDir } = this.walkParent(ctx, base, path, task, depth);
       if (Vfs.specialName(name)) {
         lookup = this.walk(ctx, base, path, true, task);
       } else {
@@ -408,7 +410,7 @@ export class Vfs {
         if (child && child.isSymlink && !(flags & O_NOFOLLOW)) {
           if (flags & O_EXCL) throw new KError(E.EXIST);
           // open(O_CREAT) through a symlink creates the link's target.
-          return this.openThroughSymlink(ctx, cred, dir, child, flags, mode, task, 0);
+          return this.openThroughSymlink(ctx, cred, dir, child, flags, mode, task, depth);
         }
         if (child) {
           if (flags & O_EXCL) throw new KError(E.EXIST);
@@ -434,21 +436,21 @@ export class Vfs {
     flags: number,
     mode: number,
     task: Task | null,
-    depth: number,
+    depth: { n: number },
   ): File | Promise<File> {
-    if (depth > MAX_SYMLINK_DEPTH) throw new KError(E.LOOP);
+    if (++depth.n > MAX_SYMLINK_DEPTH) throw new KError(E.LOOP);
     // A magic link (/proc/<pid>/fd/<n>) is opened as walk() takes it, checked as any open is (openResolved()).
     const magic = link.followToFile(task);
     if (magic) return this.openResolved(magic.path ? { path: magic.path.slice(), file: null } : { path: [...dir, { name: '', inode: link }], file: magic }, cred, flags, task, false);
     const target = link.readlink(task);
-    const { dir: tdir, name, mustBeDir } = this.walkParent(ctx, dir, target, task);
+    const { dir: tdir, name, mustBeDir } = this.walkParent(ctx, dir, target, task, depth);
     if (Vfs.specialName(name)) {
-      return this.openResolved(this.walk(ctx, dir, target, true, task), cred, flags, task, false);
+      return this.openResolved(this.walk(ctx, dir, target, true, task, depth), cred, flags, task, false);
     }
     let child = this.child(tdir, name, task);
     let created = false;
     if (child && child.isSymlink) {
-      return this.openThroughSymlink(ctx, cred, tdir, child, flags, mode, task, depth + 1);
+      return this.openThroughSymlink(ctx, cred, tdir, child, flags, mode, task, depth);
     }
     if (!child) {
       if (mustBeDir) throw new KError(E.ISDIR);
@@ -589,6 +591,8 @@ export class Vfs {
 
   symlink(ctx: FsContext, cred: Cred, target: string, base: Path, path: string, task: Task | null): Inode {
     if (target.length === 0) throw new KError(E.NOENT);
+    // Linux: a target of PATH_MAX bytes or more (getname()); an image cannot hold one either (K11, K15).
+    if (osBytesLength(target) >= PATH_MAX) throw new KError(E.NAMETOOLONG);
     const { dir, name, mustBeDir } = this.walkParent(ctx, base, path, task);
     if (Vfs.specialName(name) || this.child(dir, name, task)) throw new KError(E.EXIST);
     if (mustBeDir) throw new KError(E.NOENT);

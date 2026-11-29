@@ -264,6 +264,8 @@ root 进程随后报 `my memory was written by someone else: "PWWNED!!"`（前�
 **修法**：符号链接目标到 `PATH_MAX` 回 `ENAMETOOLONG`，展开后的路径同样限长，`O_CREAT` 的各层共用一份 40 次的预算，展开用分量栈；改写器按全局号建导出的索引，
 并在改写前限制各段的项数（或挪出内核线程）；epoll 照 Linux 维护就绪链表、限制嵌套的路径数。
 
+处理：长符号链接一路已修（tests/integration/syscalls.test.ts 的“K11, K15”一条：目标 4096 字节起 `ENAMETOOLONG`，`O_CREAT` 的各层共用 40 次；展开后的路径不另限长，Linux 也不限，r7b 那种 Linux 收的 4 KB × 38 层一次约 46 毫秒，原来 1.5 秒）；特制的 wasm 与嵌套 epoll 没修，以后做。
+
 ### K12 子表面嵌套过深：合成器此后对所有图形程序失灵（中，复现）
 
 **位置**：`src/display/display.ts:1348-1357`：`get_subsurface` 不限深度；`:1468-1474`：`tree()` 递归；`src/display/client.ts:117-121`、`:261-270`：`drop()` 不防异常，
@@ -319,6 +321,8 @@ root 进程报 `my memory at 0x171000 changed under me: "ATTACKER-CONTROLLED-BYT
 `mknod-vol.test.ts`：`sync: EINVAL … bad device number of node`；`mknod-vol2.test.ts`（4 MiB 待提交）：`5.6 s: 3 layers, 8.0 MiB` → `11.2 s: 4 layers, 12.0 MiB` → `16.8 s: 5 layers, 16.0 MiB`。
 
 **修法**：在系统调用处照 Linux 的上限拒（目标 ≥ 4096 字节 `ENAMETOOLONG`，解码器存不下的设备号拒）；存层之前就核对索引；提交失败时删掉已经存下的层。
+
+处理：系统调用处的一半已修（同上那条测试：符号链接目标照 Linux 按字节数到 4096 拒；`mknod` 的设备号照 Linux 取低 32 位——Linux 的参数是 `unsigned int`，不拒——镜像总存得下）；存层之前核对索引、提交失败删层没做，以后做。
 
 ### K16 镜像、层、卷里的大小不设上限（中，复现）
 

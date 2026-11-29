@@ -235,6 +235,50 @@ describe('syscall behaviour', () => {
     assert.equal(vfs.resolveInode(ctx, vfs.root, '/tmp/k28/a', false, null), d);
   });
 
+  it('takes what Linux takes of links and device numbers: a target under PATH_MAX bytes, 40 links in an open(O_CREAT), a 32-bit device number (K11, K15)', async () => {
+    const k = t.kernel;
+    const { vfs } = k;
+    const ctx = vfs.rootContext();
+    const p = await k.spawn({ path: '/bin/sleep', argv: ['sleep', '100'], env: [], uid: 0, gid: 0 });
+    const task = k.tasks.get(p.pid)!;
+    const fails = (f: () => unknown) => {
+      try {
+        f();
+        return 'ok';
+      } catch (err) {
+        return String((err as Error).message).split(':')[0];
+      }
+    };
+    try {
+      vfs.mkdir(ctx, root, vfs.root, '/tmp/k11', 0o755, null);
+      const symlink = (target: string, path: string) => fails(() => vfs.symlink(ctx, root, target, vfs.root, path, null));
+      // Linux: ENAMETOOLONG from 4096 bytes (PATH_MAX, with its NUL), counted in bytes.
+      assert.equal(symlink('a'.repeat(4095), '/tmp/k11/l4095'), 'ok');
+      assert.equal(symlink('a'.repeat(4096), '/tmp/k11/l4096'), 'ENAMETOOLONG');
+      assert.equal(symlink('\u20ac'.repeat(1366), '/tmp/k11/euro'), 'ENAMETOOLONG');
+      // open(O_CREAT): 20 links to the directory and 20 to the file to create are 40, as Linux allows; 41 are ELOOP.
+      vfs.mkdir(ctx, root, vfs.root, '/tmp/k11/real', 0o755, null);
+      for (let i = 0; i < 21; i++) symlink(i === 20 ? 'real' : `d${i + 1}`, `/tmp/k11/d${i}`);
+      for (let i = 0; i < 21; i++) symlink(i === 20 ? 'made' : `f${i + 1}`, `/tmp/k11/real/f${i}`);
+      const create = async (path: string) => {
+        try {
+          (await vfs.open(p.fs, p.cred, vfs.root, path, A.O_CREAT | A.O_WRONLY, 0o644, task)).ref().unref();
+          return 'ok';
+        } catch (err) {
+          return String((err as Error).message).split(':')[0];
+        }
+      };
+      assert.equal(await create('/tmp/k11/d1/f1'), 'ok');
+      assert.equal(await create('/tmp/k11/d0/f1'), 'ELOOP');
+      assert.equal(await create('/tmp/k11/d1/f0'), 'ELOOP');
+      // mknod(2) takes the device number as an unsigned int: 2^64 - 1 is 2^32 - 1, which an image holds.
+      assert.equal(k.handlers[K.mknodat](task, A.AT_FDCWD, '/tmp/k11/dev', 0o20644, -1), 0);
+      assert.equal(vfs.resolveInode(ctx, vfs.root, '/tmp/k11/dev', false, null).rdev, 0xffffffff);
+    } finally {
+      k.sendSignal(p, A.SIG.KILL);
+    }
+  });
+
   it('an open through /proc/<pid>/fd/<n> of a file with no path gets no more than it asks for (K19)', async () => {
     const k = t.kernel;
     const { vfs } = k;
