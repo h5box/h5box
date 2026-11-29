@@ -45,7 +45,7 @@
 | http2 | 266 / 22 / 1 | 92.4% | 278 / 10 / 1 | 96.5% | +12 |
 | **总计** | **1,089 / 178 / 29** | **86.0%** | **1,196 / 71 / 29** | **94.4%** | **+107** |
 
-通过率按实际运行数（不含跳过）计算。改后 **0 回退**（0 个原通过用例转失败，0 个跳过状态变化）。`demo/apps/node.jsexe` 体积由 `8,042 KiB` 增至 `8,054 KiB`（`+12 KiB`）；新增的 `js_stream` 绑定登记在 `LAZY_MODULES` 按需加载，常规 JS 进程零额外启动开销与零额外常驻模块。本道未改动 `src/kernel/` 任何文件。
+通过率按实际运行数（不含跳过）计算。改后 **0 回退**（0 个原通过用例转失败，0 个跳过状态变化）。`demo/apps/node.jsexe` 体积由 `36b0207` 的 `8,224,594` B（`8,032 KiB`）在 `68a5bce`/`5627ee5` 增至 `8,247,907` B（`8,055 KiB`，`+23 KiB`），经本轮评审修订后为 `8,257,892` B（`8,064 KiB`，相对 `36b0207` `+32.5 KiB`、相对 `5627ee5` `+9.8 KiB`）；新增的 `js_stream` 绑定登记在 `LAZY_MODULES` 按需加载，常规 JS 进程零额外启动开销与零额外常驻模块。本道（含评审修订）未改动 `src/kernel/` 任何文件。
 
 ### 任务书 `misc` 道转交跨道测试（7 / 7 全通过）
 
@@ -65,10 +65,10 @@
 
 | 分类 | 改前 | 改后 | 说明 |
 | --- | --- | --- | --- |
-| 运行时缺口 | 110 | 3 | 救回 107 条（另解决 7/7 跨道测试）；剩余 3 条均在 `http2`：`HTTP2PING` 未接 `async_hooks`（1）、无 libuv 文件线程池导致同进程同步 `open(FIFO, O_WRONLY)` 阻塞（2） |
-| C 侧 | 43 | 43 | Mbed TLS 4 / `tools/toolchain/node-native/tls.c` 缺失能力或行为差异（41：`https` 6 + `tls` 35）；undici 内嵌 `llhttp-wasm.js` 缺失导出/回调（2：`http` 2），详见下方“C 侧问题清单” |
-| 不支持且不打算 | 23 | 23 | `--expose-gc`（17：`net` 3、`https` 1、`tls` 2、`http` 6、`http2` 5）；V8 `--allow-natives-syntax` `%` 内建（2：`http`）；OpenSSL 后台线程加载根证书日志（2：`tls`）；V8 堆快照 `createHeapSnapshotStream`（1：`http2`）；C++ 原生 `NODE_DEBUG_NATIVE=http2` 日志（1：`http2`） |
-| 测试不适用 | 2 | 2 | `test-tls-alert-handling.js`（因 `process.versions.openssl = '0.0.0-h5box'` 走 OpenSSL 1.1.1 遗留断言）；`test-tls-connect-abort-controller.js`（盒内仅 IPv4 单地址触发上游 `lib/net.js:1953` 单地址回退漏检 `self._aborted`） |
+| 运行时缺口 | 118 | 11 | 救回 107 条（另解决 7/7 跨道测试）；剩余 11 条为：PKCS#12（`pfx`）解析 8 条（`tls` 6 + `https` 2，盒内已有 DER 解析与 PBE/PBES2 原语，可在 TS 侧实现）；`http2` 3 条（`HTTP2PING` 未接 `async_hooks` 1 条、无 libuv 文件线程池导致同进程同步 `open(FIFO, O_WRONLY)` 阻塞 2 条） |
+| C 侧 | 21 | 21 | Mbed TLS 4 / `tools/toolchain/node-native/tls.c` 缺失能力或行为差异（19：`https` 2 + `tls` 17）；undici 内嵌 `llhttp-wasm.js` 缺失导出/回调（2：`http` 2），详见下方“C 侧问题清单” |
+| 不支持且不打算 | 37 | 37 | Mbed TLS 4 上游已移除的 TLS 1.0/1.1 与静态 RSA / DHE 套件（14：`tls` 12 + `https` 2）；`--expose-gc`（17：`net` 3、`https` 1、`tls` 2、`http` 6、`http2` 5）；V8 `--allow-natives-syntax` `%` 内建（2：`http`）；OpenSSL 后台线程加载根证书日志（2：`tls`）；V8 堆快照 `createHeapSnapshotStream`（1：`http2`）；C++ 原生 `NODE_DEBUG_NATIVE=http2` 日志（1：`http2`） |
+| 测试不适用 | 2 | 2 | `test-tls-alert-handling.js`（因 `process.versions.openssl = '0.0.0-h5box'` 走 OpenSSL 1.1.1 遗留断言）；`test-tls-connect-abort-controller.js`（盒内 `localhost` 仅解析出单条 IPv4 地址 `127.0.0.1`、无 `::1`，绕过多地址 `autoSelectFamily` 而在构造器中止用例中实际连上服务端，服务端残留一条未关连接致 `server.close` 超时） |
 | 内核缺口 | 0 | 0 | 无 |
 | 测试宿主 | 0 | 0 | 无 |
 
@@ -87,8 +87,9 @@
    - `StreamWrap` 修复 `onread` 静态缓冲偏移与轮换、`bytesWritten` 派发即计、`finishShutdown` 传入 handle 参数、`startConnect` 失败统一经 `oncomplete` 异步回报；`Pipe` 校验 `sun_path` 长度、`ENOENT` 映射为 `EACCES`、`fchmod`。
    - **救回 11 条 `net` + 1 条跨道**：`test-net-autoselectfamily-attempt-timeout-default-value.js`、`test-net-autoselectfamily.js`、`test-net-better-error-messages-path.js`、`test-net-boundsocket.js`、`test-net-bytes-written-large.js`、`test-net-onread-static-buffer.js`、`test-net-pipe-with-long-path.js`、`test-net-server-listen-path.js`、`test-net-socket-tos.js`、`test-net-throttle.js`、`test-net-write-slow.js`（及跨道 `test-tcp-wrap-connect.js`）。
 
-3. **经 `MessagePort` 跨 Worker 线程转移 TCP 句柄**（`db8da86`；`src/nodejs/bindings/{stream,messaging}.ts`；回归测试：`tests/integration/nodejs-net.test.ts`）：
-   - `TCP` 实现 `detachForTransfer()` 与 `[NATIVE_TRANSFER]`，通过 `F_DUPFD_CLOEXEC` 复制并转移 `BoundSocket`、`net.Server`、`net.Socket` 的内核 fd；`messaging.ts` 关闭未被接收而丢弃的已转移 TCP fd 防泄漏。
+3. **经 `MessagePort` 跨 Worker 线程转移 TCP 句柄**（`db8da86`，评审修订 `c11d6d5`；`src/nodejs/bindings/{stream,messaging,fs,worker}.ts`、`src/nodejs/index.ts`；回归测试：`tests/integration/nodejs-net.test.ts`）：
+   - `TCP` 实现 `detachForTransfer()` 与 `[NATIVE_TRANSFER]`，直接移交并解绑原 `BoundSocket`、`net.Server`、`net.Socket` 的内核 fd（不经 `F_DUPFD_CLOEXEC` 复制）。
+   - 评审修订（`c11d6d5`）改为 Node 式两阶段序列化提交（整条消息克隆成功后再解绑原 TCP/`FileHandle` 句柄，克隆失败时原句柄保持可用且零 fd 泄漏），并新增跨线程共享 `FdLedger` 与端口 `FinalizationRegistry`，在端口关闭、GC 回收、已关端口投递、线程退出或被 `Worker.terminate()` 终止时关闭所有未读的已转移 TCP/`FileHandle` 描述符。
    - **救回 4 条**（`net` 达 98.1%，仅余 3 条 `--expose-gc`）：`test-net-boundsocket-transfer-worker.js`、`test-net-server-transfer-worker.js`、`test-net-socket-transfer-worker-http.js`、`test-net-socket-transfer-worker.js`。
 
 4. **`http` 解析器、连接表、Agent 待读守卫与 WebSocket 掩码**（`c825fd6`、`976519d`；`src/nodejs/bindings/{buffer,stream,http_parser}.ts`、`src/nodejs/index.ts`；新建回归测试：`tests/integration/nodejs-http.test.ts`）：
@@ -130,27 +131,11 @@
      （返回总字节数而非 `Parse Error`。）
    - **判断**：同上，undici 内嵌的 `llhttp` Wasm 未编译 chunk extension 回调表项，JS 侧无法获知扩展字节数。
 
-### 2. Mbed TLS 4 与 `tools/toolchain/node-native/tls.c` 能力缺口（影响 `tls` 35 条 + `https` 6 条 = 41 条）
+### 2. Mbed TLS 4 与 `tools/toolchain/node-native/tls.c` 能力缺口（影响 `tls` 17 条 + `https` 2 条 = 19 条）
 
-1. **无 TLS 1.0/1.1 与静态 RSA / DHE 套件（14 条：`tls` 12 + `https` 2）**
-   - 影响：`test-tls-min-max-version.js`、`test-tls-cli-{max,min}-version-*.js`（6）、`test-tls-getprotocol.js`、`test-tls-getcipher.js`、`test-tls-honorcipherorder.js`、`test-tls-client-mindhsize.js`、`test-tls-write-error.js`、`test-https-agent-additional-options.js`、`test-https-agent-session-eviction.js`。
-   - **现象**：指定 `TLSv1_method`/`TLSv1_1_method` 或仅提供静态 RSA/DHE 套件时握手失败（`ERR_SSL_NO_PROTOCOLS_AVAILABLE` 或无法协商非 ECDHE 套件）。
-   - **盒内最小复现**：
-     ```sh
-     /usr/bin/node -e "const tls=require('tls'); const s=tls.createServer({secureProtocol:'TLSv1_method'}); s.listen(0,()=>{ const c=tls.connect({port:s.address().port,secureProtocol:'TLSv1_method',rejectUnauthorized:false}); c.on('error',e=>{ console.log(e.code); s.close(); }); })"
-     ```
-   - **判断**：Mbed TLS 4 上游已移除 TLS 1.0/1.1 与静态 RSA/DHE，仅保留 TLS 1.2（ECDHE）/1.3；属底层库设计取舍，建议作为已知限制而非回退旧协议。
+> 注：另有 14 条测试依赖 TLS 1.0/1.1 或静态 RSA / DHE（Mbed TLS 4 上游已移除，归入“不支持且不打算”）；8 条测试依赖 PKCS#12（`pfx`，盒内已有 DER 解析与 PBE/PBES2 原语，可在 TS 侧实现，归入“运行时缺口”）。
 
-2. **无 PKCS#12（`pfx`）解析（8 条：`tls` 6 + `https` 2）**
-   - 影响：`test-tls-{env-extra-ca-with-options,invalid-pfx,multi-key,multi-pfx,ocsp-callback,pfx-authorizationerror}.js`、`test-https-{agent-pfx-object-array-reuse,pfx}.js`。
-   - **现象**：传入 `pfx` 选项直接抛 `ERR_FEATURE_UNAVAILABLE_ON_PLATFORM`。
-   - **盒内最小复现**：
-     ```sh
-     /usr/bin/node -e "const tls=require('tls'); try{ tls.createSecureContext({pfx:Buffer.from('x')}); }catch(e){ console.log(e.code, e.message); }"
-     ```
-   - **判断**：Mbed TLS 4 不自带 PKCS#12 解析器，`SecureContext.loadPKCS12` 明确报错；如需支持需在原生侧或纯 JS 实现 PKCS#12 解包（含 PBE/PBES2）。
-
-3. **未导出密钥日志回调 `keylog`（4 条：`tls` 3 + `https` 1）**
+1. **未导出密钥日志回调 `keylog`（4 条：`tls` 3 + `https` 1）**
    - 影响：`test-tls-enable-keylog-cli.js`、`test-tls-keylog-sync-write.js`、`test-tls-keylog-tlsv13.js`、`test-https-agent-keylog.js`。
    - **现象**：`--tls-keylog` 或 `socket.on('keylog', ...)` 不触发任何回调，日志为空/不生成文件。
    - **盒内最小复现**：
@@ -159,7 +144,7 @@
      ```
    - **判断**：`tls.c` 未通过 `mbedtls_ssl_set_export_keys_cb` 将流量密钥导出到 JS，属较易补齐的 C 侧增强。
 
-4. **未导出 TLS 扩展与连接信息 API（4 条：`tls`）**
+2. **未导出 TLS 扩展与连接信息 API（4 条：`tls`）**
    - 影响：`test-tls-exportkeyingmaterial.js`、`test-tls-finished.js`、`test-tls-client-getephemeralkeyinfo.js`、`test-tls-set-sigalgs.js`。
    - **现象**：`exportKeyingMaterial()` 抛 `ERR_FEATURE_UNAVAILABLE_ON_PLATFORM`；`getFinished()`/`getPeerFinished()` 返回 `undefined`；`getEphemeralKeyInfo()` 返回 `{}`；`setSigalgs()`/`getSharedSigalgs()` 为空桩。
    - **盒内最小复现**：
@@ -168,12 +153,12 @@
      ```
    - **判断**：需在 `tls.c` 中导出 `mbedtls_ssl_export_keying_material`、Finished verify_data、ECDHE 协商曲线及签名算法配置接口。
 
-5. **无 TLS 1.2 重协商与 PSK 预共享密钥（6 条：`tls` 5 + `https` 1）**
+3. **无 TLS 1.2 重协商与 PSK 预共享密钥（6 条：`tls` 5 + `https` 1）**
    - 影响：重协商 3 条（`test-tls-disable-renegotiation.js`、`test-tls-sni-context-renegotiate.js`、`test-https-client-renegotiation-limit.js`）；PSK 3 条（`test-tls-psk-{circuit,errors,alpn-callback-exception-handling}.js`）。
    - **现象**：`renegotiate()` 始终返回 `ERR_SSL_WRONG_SSL_VERSION`；配置 `pskCallback` 时握手报 `sslv3 alert handshake failure` 或超时。
    - **判断**：`tls.c` 未启用 `MBEDTLS_SSL_RENEGOTIATION` 与 PSK 回调接口；如需补齐须在 `tools/toolchain/node-native/tls.c` 重编。
 
-6. **Mbed TLS 4 握手验证、证书扩展与票据元数据差异（5 条：`tls`）**
+4. **Mbed TLS 4 握手验证、证书扩展与票据元数据差异（5 条：`tls`）**
    - 影响：`test-tls-client-auth.js`（缺少 `SSL_VERIFY_FAIL_IF_NO_PEER_CERT` 仅在无客户端证书时发 alert 的模式）、`test-tls-name-constraints-cn.js`（Mbed TLS 4 拒识 critical `Name Constraints` `2.5.29.30`）、`test-tls-peer-certificate-encoding.js`（Mbed TLS 4 拒收 EKU 仅含 `clientAuth` 的服务端证书 `agent5-cert.pem`）、`test-tls-client-cert-resumption.js`（TLS 1.3 服务端票据未嵌入对端客户端证书）、`test-tls-resume-servername.js`（服务端票据未绑定 SNI `servername`，且后半段用 PSK）。
    - **判断**：均属 Mbed TLS 4 内部状态机或 `tls.c` 票据打包逻辑差异，需在 C 侧适配（如在 `nt_conn_new` 暴露自定义验证回调或在票据辅助数据中附带 SNI / 客户端证书摘要）。
 
@@ -184,46 +169,46 @@
 | `parallel/test-net-connect-memleak.js` | 依赖 V8 `--expose-gc`（`TypeError: globalThis.gc is not a function`） | 不支持且不打算 |
 | `parallel/test-net-write-fully-async-buffer.js` | 依赖 V8 `--expose-gc`（`TypeError: globalThis.gc is not a function`） | 不支持且不打算 |
 | `parallel/test-net-write-fully-async-hex-string.js` | 依赖 V8 `--expose-gc`（`TypeError: globalThis.gc is not a function`） | 不支持且不打算 |
-| `parallel/test-https-agent-additional-options.js` | 依赖旧版 `TLSv1_method`（Mbed TLS 4 仅支持 TLS 1.2/1.3，`ERR_SSL_NO_PROTOCOLS_AVAILABLE`） | C 侧 |
+| `parallel/test-https-agent-additional-options.js` | 依赖旧版 `TLSv1_method`（Mbed TLS 4 仅支持 TLS 1.2/1.3，`ERR_SSL_NO_PROTOCOLS_AVAILABLE`） | 不支持且不打算 |
 | `parallel/test-https-agent-keylog.js` | 依赖 `keylog` 事件（`tls.c` 未导出 Mbed TLS 密钥日志回调） | C 侧 |
-| `parallel/test-https-agent-pfx-object-array-reuse.js` | 依赖 PKCS#12（`pfx`，`tls.c` 未支持） | C 侧 |
-| `parallel/test-https-agent-session-eviction.js` | 依赖旧版 `TLSv1_method`（Mbed TLS 4 不支持 TLS 1.0） | C 侧 |
+| `parallel/test-https-agent-pfx-object-array-reuse.js` | 依赖 PKCS#12（`pfx`，未实现；可用盒内 DER 与 PBE/PBES2 原语在 TS 侧实现） | 运行时缺口 |
+| `parallel/test-https-agent-session-eviction.js` | 依赖旧版 `TLSv1_method`（Mbed TLS 4 不支持 TLS 1.0） | 不支持且不打算 |
 | `parallel/test-https-client-renegotiation-limit.js` | 依赖 TLS 1.2 重协商（`tls.c` 未实现重协商） | C 侧 |
-| `parallel/test-https-pfx.js` | 依赖 PKCS#12（`pfx`，`tls.c` 未支持） | C 侧 |
+| `parallel/test-https-pfx.js` | 依赖 PKCS#12（`pfx`，未实现；可在 TS 侧实现） | 运行时缺口 |
 | `parallel/test-https-server-connections-checking-leak.js` | 依赖 V8 `--expose-gc`（`TypeError: globalThis.gc is not a function`） | 不支持且不打算 |
 | `parallel/test-tls-alert-handling.js` | `process.versions.openssl = '0.0.0-h5box'` 使 `hasOpenSSL(3)` 为 `false`，测试转而断言 OpenSSL 1.1.1 遗留字段 `err.function === 'ssl3_get_record'` | 测试不适用 |
-| `parallel/test-tls-cli-max-version-1.2.js` | 测试含 TLS 1.0/1.1 的版本协商矩阵（Mbed TLS 4 仅支持 TLS 1.2/1.3） | C 侧 |
-| `parallel/test-tls-cli-max-version-1.3.js` | 同上，含 TLS 1.0/1.1 版本矩阵 | C 侧 |
-| `parallel/test-tls-cli-min-version-1.0.js` | 依赖 TLS 1.0（Mbed TLS 4 不支持） | C 侧 |
-| `parallel/test-tls-cli-min-version-1.1.js` | 依赖 TLS 1.1（Mbed TLS 4 不支持） | C 侧 |
-| `parallel/test-tls-cli-min-version-1.2.js` | 含 TLS 1.0/1.1 版本矩阵（Mbed TLS 4 不支持） | C 侧 |
-| `parallel/test-tls-cli-min-version-1.3.js` | 含 TLS 1.0/1.1 版本矩阵（Mbed TLS 4 不支持） | C 侧 |
+| `parallel/test-tls-cli-max-version-1.2.js` | 测试含 TLS 1.0/1.1 的版本协商矩阵（Mbed TLS 4 仅支持 TLS 1.2/1.3） | 不支持且不打算 |
+| `parallel/test-tls-cli-max-version-1.3.js` | 同上，含 TLS 1.0/1.1 版本矩阵 | 不支持且不打算 |
+| `parallel/test-tls-cli-min-version-1.0.js` | 依赖 TLS 1.0（Mbed TLS 4 不支持） | 不支持且不打算 |
+| `parallel/test-tls-cli-min-version-1.1.js` | 依赖 TLS 1.1（Mbed TLS 4 不支持） | 不支持且不打算 |
+| `parallel/test-tls-cli-min-version-1.2.js` | 含 TLS 1.0/1.1 版本矩阵（Mbed TLS 4 不支持） | 不支持且不打算 |
+| `parallel/test-tls-cli-min-version-1.3.js` | 含 TLS 1.0/1.1 版本矩阵（Mbed TLS 4 不支持） | 不支持且不打算 |
 | `parallel/test-tls-client-auth.js` | 缺少 `SSL_VERIFY_FAIL_IF_NO_PEER_CERT`（空客户端证书须在握手层发 alert，而非由 JS `verifyError` 事后报错） | C 侧 |
 | `parallel/test-tls-client-cert-resumption.js` | Mbed TLS 4 的 TLS 1.3 服务端会话票据未嵌入对端客户端证书 | C 侧 |
 | `parallel/test-tls-client-getephemeralkeyinfo.js` | `tls.c` 未导出协商 ECDHE 临时密钥信息（`getEphemeralKeyInfo()` 返回 `{}`） | C 侧 |
-| `parallel/test-tls-client-mindhsize.js` | 测试 DHE 最小模长（Mbed TLS 4 不含 DHE 密码套件） | C 侧 |
-| `parallel/test-tls-connect-abort-controller.js` | 盒内 `localhost` 仅返回单条 IPv4 地址，触发上游 `lib/net.js:1953` 单地址回退 `internalConnect` 漏检 `self._aborted` 导致连接不中止超时 | 测试不适用 |
+| `parallel/test-tls-client-mindhsize.js` | 测试 DHE 最小模长（Mbed TLS 4 不含 DHE 密码套件） | 不支持且不打算 |
+| `parallel/test-tls-connect-abort-controller.js` | 盒内 `localhost` 仅解析单条 IPv4 地址 `127.0.0.1`（无 `::1`），绕过多地址 `autoSelectFamily` 而在构造器中止用例中实际连上服务端，服务端残留一条未关连接致 `server.close` 超时 | 测试不适用 |
 | `parallel/test-tls-connect-memleak.js` | 依赖 V8 `--expose-gc`（`TypeError: globalThis.gc is not a function`） | 不支持且不打算 |
 | `parallel/test-tls-disable-renegotiation.js` | 依赖 TLS 1.2 重协商（`tls.c` 未实现） | C 侧 |
 | `parallel/test-tls-enable-keylog-cli.js` | 依赖 `--tls-keylog` 写出密钥日志（`tls.c` 未导出 keylog 回调） | C 侧 |
-| `parallel/test-tls-env-extra-ca-with-options.js` | 含 PKCS#12（`pfx`）子用例（`tls.c` 未支持） | C 侧 |
+| `parallel/test-tls-env-extra-ca-with-options.js` | 含 PKCS#12（`pfx`）子用例（未实现；可在 TS 侧实现） | 运行时缺口 |
 | `parallel/test-tls-exportkeyingmaterial.js` | `tls.c` 未导出 `mbedtls_ssl_export_keying_material` | C 侧 |
 | `parallel/test-tls-finished.js` | `tls.c` 未导出 Finished verify_data（`getFinished()`/`getPeerFinished()` 返回 `undefined`） | C 侧 |
-| `parallel/test-tls-getcipher.js` | 强制协商静态 RSA 套件 `AES256-SHA256`（Mbed TLS 4 仅支持 ECDHE） | C 侧 |
-| `parallel/test-tls-getprotocol.js` | 测 `TLSv1_method`/`TLSv1_1_method`（Mbed TLS 4 不支持 TLS 1.0/1.1） | C 侧 |
-| `parallel/test-tls-honorcipherorder.js` | 客户端限定静态 RSA 套件 `AES128-GCM-SHA256:AES256-SHA256:AES128-SHA256`（Mbed TLS 4 不支持静态 RSA） | C 侧 |
-| `parallel/test-tls-invalid-pfx.js` | 断言 OpenSSL PKCS#12（`pfx`）解析错误码（`tls.c` 未支持） | C 侧 |
+| `parallel/test-tls-getcipher.js` | 强制协商静态 RSA 套件 `AES256-SHA256`（Mbed TLS 4 仅支持 ECDHE） | 不支持且不打算 |
+| `parallel/test-tls-getprotocol.js` | 测 `TLSv1_method`/`TLSv1_1_method`（Mbed TLS 4 不支持 TLS 1.0/1.1） | 不支持且不打算 |
+| `parallel/test-tls-honorcipherorder.js` | 客户端限定静态 RSA 套件 `AES128-GCM-SHA256:AES256-SHA256:AES128-SHA256`（Mbed TLS 4 不支持静态 RSA） | 不支持且不打算 |
+| `parallel/test-tls-invalid-pfx.js` | 断言 PKCS#12（`pfx`）解析错误码（未实现；可在 TS 侧实现） | 运行时缺口 |
 | `parallel/test-tls-keylog-sync-write.js` | 依赖 `keylog` 事件同步落盘（`tls.c` 未导出 keylog 回调，等待事件超时） | C 侧 |
 | `parallel/test-tls-keylog-tlsv13.js` | 依赖 TLS 1.3 `keylog` 事件（`tls.c` 未导出 keylog 回调） | C 侧 |
-| `parallel/test-tls-min-max-version.js` | 完整 TLS 1.0–1.3 协议版本矩阵（Mbed TLS 4 不支持 TLS 1.0/1.1） | C 侧 |
-| `parallel/test-tls-multi-key.js` | 前两组多身份 RSA/EC 均通过，第 3 组混用 PKCS#12（`pfx`）报错 | C 侧 |
-| `parallel/test-tls-multi-pfx.js` | 依赖 PKCS#12（`pfx`，`tls.c` 未支持） | C 侧 |
+| `parallel/test-tls-min-max-version.js` | 完整 TLS 1.0–1.3 协议版本矩阵（Mbed TLS 4 不支持 TLS 1.0/1.1） | 不支持且不打算 |
+| `parallel/test-tls-multi-key.js` | 前两组多身份 RSA/EC 均通过，第 3 组混用 PKCS#12（`pfx`，未实现；可在 TS 侧实现）报错 | 运行时缺口 |
+| `parallel/test-tls-multi-pfx.js` | 依赖 PKCS#12（`pfx`，未实现；可在 TS 侧实现） | 运行时缺口 |
 | `parallel/test-tls-name-constraints-cn.js` | Mbed TLS 4 拒识 critical `Name Constraints` 扩展（`2.5.29.30`） | C 侧 |
-| `parallel/test-tls-ocsp-callback.js` | 测试夹具使用 PKCS#12（`pfx`）加载服务端证书 | C 侧 |
+| `parallel/test-tls-ocsp-callback.js` | 测试夹具使用 PKCS#12（`pfx`，未实现；可在 TS 侧实现）加载服务端证书 | 运行时缺口 |
 | `parallel/test-tls-off-thread-cert-loading-system.js` | 断言 OpenSSL 后台线程加载根证书的 stderr 调试日志（盒内同步加载） | 不支持且不打算 |
 | `parallel/test-tls-off-thread-cert-loading.js` | 同上，断言 OpenSSL 后台线程加载根证书日志 | 不支持且不打算 |
 | `parallel/test-tls-peer-certificate-encoding.js` | Mbed TLS 4 拒收 EKU 仅含 `clientAuth` 的服务端夹具证书 `agent5-cert.pem` | C 侧 |
-| `parallel/test-tls-pfx-authorizationerror.js` | 依赖 PKCS#12（`pfx`，`tls.c` 未支持） | C 侧 |
+| `parallel/test-tls-pfx-authorizationerror.js` | 依赖 PKCS#12（`pfx`，未实现；可在 TS 侧实现） | 运行时缺口 |
 | `parallel/test-tls-psk-alpn-callback-exception-handling.js` | 依赖 PSK 预共享密钥回调（`tls.c` 未实现 PSK，握手超时） | C 侧 |
 | `parallel/test-tls-psk-circuit.js` | 依赖 PSK 预共享密钥（`tls.c` 未实现 PSK） | C 侧 |
 | `parallel/test-tls-psk-errors.js` | 依赖 PSK 预共享密钥错误处理（`tls.c` 未实现 PSK） | C 侧 |
@@ -231,20 +216,20 @@
 | `parallel/test-tls-set-sigalgs.js` | `tls.c` 未导出签名算法设置/查询接口（`setSigalgs`/`getSharedSigalgs`） | C 侧 |
 | `parallel/test-tls-sni-context-renegotiate.js` | 依赖 TLS 1.2 重协商（`tls.c` 未实现） | C 侧 |
 | `parallel/test-tls-transport-destroy-after-own-gc.js` | 依赖 V8 `--expose-gc`（`TypeError: globalThis.gc is not a function`） | 不支持且不打算 |
-| `parallel/test-tls-write-error.js` | 手写 `TestTLSSocket` 仅提供静态 RSA 套件 `TLS_RSA_WITH_AES_256_CBC_SHA`（Mbed TLS 4 拒收静态 RSA 导致未收到服务端证书） | C 侧 |
+| `parallel/test-tls-write-error.js` | 手写 `TestTLSSocket` 仅提供静态 RSA 套件 `TLS_RSA_WITH_AES_256_CBC_SHA`（Mbed TLS 4 拒收静态 RSA 导致未收到服务端证书） | 不支持且不打算 |
 | `parallel/test-http-agent-domain-reused-gc.js` | 子进程以 `--expose-gc` 触发 GC 回收验证（盒内不支持 `--expose-gc`） | 不支持且不打算 |
 | `parallel/test-http-chunk-extensions-limit.js` | undici 内嵌 `llhttp-wasm.js` 缺少 `wasm_on_chunk_extension_*` 回调，无法计量 chunk extension 字节数 | C 侧 |
 | `parallel/test-http-client-leaky-with-double-response.js` | 依赖 `--expose-gc`（`setInterval(global.gc, 300)` 收到 `undefined`） | 不支持且不打算 |
 | `parallel/test-http-header-value-relaxed.js` | undici 内嵌 `llhttp-wasm.js` 缺少 `llhttp_set_lenient_header_value_relaxed` 导出 | C 侧 |
 | `parallel/test-http-parser-bad-ref.js` | 依赖 V8 `--expose-gc`（`TypeError: globalThis.gc is not a function`） | 不支持且不打算 |
-| `parallel/test-http-parser-cached-callbacks.js` | 依赖 V8 `--expose-gc`（`TypeError: global.gc is not a function`） | 不支持且不打算 |
+| `parallel/test-http-parser-cached-callbacks.js` | 依赖 V8 `--expose-gc`（`TypeError: globalThis.gc is not a function`） | 不支持且不打算 |
 | `parallel/test-http-same-map.js` | 使用 `--allow-natives-syntax` 的 V8 `%` 内建语法（`SyntaxError: Unexpected token '%'`） | 不支持且不打算 |
 | `parallel/test-http-server-connections-checking-leak.js` | 依赖 V8 `--expose-gc`（`TypeError: globalThis.gc is not a function`） | 不支持且不打算 |
 | `parallel/test-http-server-keepalive-req-gc.js` | 依赖 V8 `--expose-gc`（`TypeError: globalThis.gc is not a function`） | 不支持且不打算 |
 | `parallel/test-http-websocket-mask-fast.js` | 使用 `--allow-natives-syntax` 的 V8 `%` 内建语法（`SyntaxError: Unexpected token '%'`） | 不支持且不打算 |
 | `parallel/test-http2-createwritereq.js` | 依赖 `--expose-gc`（`process.nextTick(globalThis.gc)` 收到 `undefined`） | 不支持且不打算 |
 | `parallel/test-http2-debug.js` | 启动 `test-http2-ping.js` 并断言 C++ 原生 `NODE_DEBUG_NATIVE=http2` 日志格式 | 不支持且不打算 |
-| `parallel/test-http2-file-reset-pending-write.js` | 依赖 V8 `--expose-gc`（`TypeError: global.gc is not a function`） | 不支持且不打算 |
+| `parallel/test-http2-file-reset-pending-write.js` | 依赖 V8 `--expose-gc`（`TypeError: globalThis.gc is not a function`） | 不支持且不打算 |
 | `parallel/test-http2-ping-settings-heapdump.js` | 依赖 V8 堆快照 API（`TypeError: createHeapSnapshotStream is not a function`） | 不支持且不打算 |
 | `parallel/test-http2-ping.js` | `http2.ts` 未接入 `HTTP2PING` 的 `async_hooks` `init`/`before`/`after`/`destroy` 回调 | 运行时缺口 |
 | `parallel/test-http2-removed-stream-headers-outlive-session.js` | 依赖 V8 `--expose-gc`（`TypeError: globalThis.gc is not a function`） | 不支持且不打算 |
@@ -253,8 +238,22 @@
 | `parallel/test-http2-session-gc-while-write-scheduled.js` | 依赖 V8 `--expose-gc`（`TypeError: globalThis.gc is not a function`） | 不支持且不打算 |
 | `parallel/test-http2-write-finishes-after-stream-destroy.js` | 依赖 `--expose-gc`（`process.on('exit', globalThis.gc)` 收到 `undefined`） | 不支持且不打算 |
 
+## 评审修订（接续 `5627ee5`）
+
+独立评审后逐项修清（每项独立提交，均先在父提交跑败回归测试再修复）：
+
+1. **恢复默认密码套件列表优先 ChaCha20**（`6b534a2`）：识别 Node 默认 TLS 1.3 / TLS 1.2 列表时照旧将 ChaCha20 排在首位，用户显式指定非默认套件列表时保序。盒内回环 TLS 下载 16 MiB（7 次中位数）：改前（`5627ee5`，`TLS_AES_256_GCM_SHA384`）`1437.1 ms` `[1375.5–1659.8 ms]`（`11.1 MB/s`），改后（`TLS_CHACHA20_POLY1305_SHA256`）`598.6–632.4 ms` `[498.9–744.1 ms]`（`25.3–26.7 MB/s`，提升约 2.3–2.4×）。
+2. **服务端 SNI 上下文 CA 隔离**（`c35a44a`）：SNI 上下文自带 `key`/`cert` 或 `ca` 时不再回退基础上下文 CA（仅在 SNI 上下文既无 `ca` 又无 `key`/`cert`、如仅设 `ciphers` 时保留基础 CA），与真 Node 对齐。
+3. **修复部分信任链校验绕过**（`1296fb1`）：`Anchors`/`Context` 按签发者签名补链并校验链顶必须为信任库内的自签锚点，拒收对端伪造自签根绕过 `allowPartialTrustChain: false`。
+4. **CRL 签名与 `thisUpdate`/`nextUpdate` 校验**（`23b373f`、`3ad02f7`）：`x509.ts` 提取共用 `verifySigned` 校验 CRL 签名算法一致性与签名、`thisUpdate`/`nextUpdate` 时间窗，`verifyError()` 依次报 `CRL_SIGNATURE_FAILURE` → `CRL_HAS_EXPIRED` → `CRL_NOT_YET_VALID` → `CERT_REVOKED`。
+5. **跨线程转移 TCP/`FileHandle` 防描述符泄漏**（`c11d6d5`）：改为两阶段序列化提交（整条消息序列化成功后再解绑原句柄，失败时原句柄保持可用且 0 泄漏），新增共享 `FdLedger` 与端口 `FinalizationRegistry` 回收未读/关闭端口/终止线程的描述符。
+6. **加固 HTTP 与 HTTP/2 弱回归测试**（`346a2ee`）：HTTP 补 `req.socket.emit('error')` 在 headers+body 同块场景（在 `976519d^` 上确认失败）；HTTP/2 改为客户端保持打开、服务端先 `sess.close()` 再 `setImmediate(() => sess.origin(...))`（在 `ecd5eb8^` 上确认挂死）。
+7. **换 CA 复用 TLS 会话沿用原校验结果**（`876d4fd`）：完整握手阶段即将部分信任链判定写入 `verifyFlags`（`VERIFY_PARTIAL_CHAIN`）随会话封包保存，复用会话时沿用原 `verifyFlags` 并跳过新上下文的部分信任链与 CRL 重检，与真 Node 一致。
+
 ## 已知差异与说明
 
 - **`TLSWrap` 预票据 `getSession()`**：TLS 1.3 客户端在握手刚完成但服务端 `NewSessionTicket` 尚未到达前，`getSession()` 返回 4 字节不可复用占位 `Buffer`（与 OpenSSL 暴露不可复用的初始 `SSL_SESSION` 一致，`openSession()` 会安全忽略它并走完整握手）；票据到达后切换为可复用会话包，已复用连接保持原会话且不再重发 `'session'` 事件。
 - **多身份 `key`/`cert` 数组**：`SecureContext` 保留全部 `setCert` 链用于 `setKey` 公钥匹配与配对，但受限于 Mbed TLS 4 `nt_conn_new` 仅接单个自有证书链参数，实际握手时使用最后匹配的一组身份。
+- **非 CA 中间证书与畸形 SAN 标签的错误码**：未置 `CA:TRUE` 的中间证书在真 Node 报 `INVALID_PURPOSE`，盒内（Mbed TLS 4）报 `UNABLE_TO_GET_ISSUER_CERT_LOCALLY`；含畸形 SAN 标签的证书在真 Node 报 `UNABLE_TO_VERIFY_LEAF_SIGNATURE`，盒内报 `ALTNAME_INVALID`。
+- **`http2.ts` `sendPendingData()` 的 `!socket` 分支**：逐路径核查确认 `this.socket` 仅在 `consume()` 之前或 `finishClose(..., socketClosed = true)` 之后为 `null`，后者已置 `CLOSED`（`destroyed === true`，函数入口即返回），不会漏调优雅关闭完成通知。
 - **偶发项核验**：本道 1,296 条中最初在 2 路并发下偶发超时的 `parallel/test-http2-origin-set-max-size.mjs` 已定位并修复根因（`ecd5eb8`），修后 2 路并发连续 20/20 次全过（均约 1.28 s）；其余 1,196 条通过项未见偶发失败。
