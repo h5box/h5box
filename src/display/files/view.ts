@@ -184,6 +184,7 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
 
   /** Each drawn item's marks: chosen, cut, starting; the one the keyboard is at. */
   const mark = (): void => {
+    if (chosen.size) shell.warm();
     const stop = cursor !== null && at.has(cursor) ? cursor : (list[0]?.path ?? null);
     for (const [path, d] of drawn) {
       const b = d.el;

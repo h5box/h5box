@@ -86,6 +86,8 @@ function look() {
     desk: [...root.querySelectorAll('.desk .icon')].map(item),
     deskSaid: ((d) => `${d.getAttribute('role')} ${d.getAttribute('aria-multiselectable')} ${d.getAttribute('aria-label')}`)(root.querySelector('.desk')),
     deskRect: (({ left, top, width, height }) => [left, top, width, height])(root.querySelector('.desk').getBoundingClientRect()),
+    // The pointer over the desktop's first icon (progress while an operation waits for its script).
+    deskCursor: getComputedStyle(root.querySelector('.desk .icon') ?? root.querySelector('.desk')).cursor,
     windows: [...root.querySelectorAll('.fwin')].map((w) => {
       const r = w.getBoundingClientRect();
       const fv = w.querySelector('.fv');
@@ -1176,6 +1178,72 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
   };
 
   /** More than there is room for: the desktop's last tile; a directory of ten thousand, of which only what is in sight is in the page. */
+  /**
+   * The file windows' script, which the operations' engine comes with (desktop.files.js): one that failed is asked for
+   * again by the next operation, its failure said in the desktop's words (not when it was only asked for ahead); while
+   * an operation waits for it the pointer says so. What was replaced after it was listed is not put into the trash; a
+   * Ctrl+Z while a question is open undoes nothing, then or later.
+   */
+  const late = async (p, frame, label) => {
+    const asked = [];
+    let failed = 0;
+    let letGo = null;
+    await p.context().route(/\/desktop\.files\.js(\?[^/]*)?$/, async (route) => {
+      const n = asked.push(route.request().url());
+      if (n <= 2) return route.abort('failed');
+      if (n === 3) await new Promise((r) => (letGo = r));
+      return route.continue();
+    });
+    p.on('requestfailed', (r) => /\/desktop\.files\.js/.test(r.url()) && failed++);
+    await start(p, frame, {}, async (box) => {
+      for (const n of ['w.txt', 'x.txt', 'y.txt', 'z.txt']) await box.writeFile(`/root/Desktop/${n}`, n);
+    });
+    if (!reachable(p, frame)) return skip(`file windows (${label}): the file windows' script failed, then late`, UNREACHABLE);
+    const icon = (x, name) => x.desk.find((i) => i.name === name);
+    const settled = () => screenOf(p, frame).evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    let s = await shows(p, frame, 'the desktop', (x) => icon(x, 'z.txt'));
+    const normal = s.deskCursor;
+    assert.notEqual(normal, 'progress');
+    // 1. Chosen: the script asked for ahead; that it failed is not said, nor does the pointer wait for it.
+    await click(p, icon(s, 'x.txt'));
+    await until(p, 'the first request failed', async () => failed === 1);
+    await settled();
+    s = await state(p, frame);
+    assert.deepEqual([s.toast, s.deskCursor], [null, normal]);
+    // 2. Delete: asked for again (the browser keeps the address that failed as failed), failed again: said so, nothing gone.
+    await press(p, 'Delete');
+    s = await shows(p, frame, 'said that it was not loaded', (x) => x.toast);
+    assert.deepEqual([s.toast, asked.length, s.deskCursor, await exists(p, '/root/Desktop/x.txt')], ['The file operations could not be loaded. Try again.', 2, normal, true]);
+    // 3. Delete again: asked for a third time, late; the pointer says that it waits. Meanwhile x.txt is replaced by another.
+    await press(p, 'Delete');
+    await until(p, 'the third request', async () => letGo);
+    s = await shows(p, frame, 'the pointer waits', (x) => x.deskCursor === 'progress');
+    await p.evaluate(() => window.box.exec('mv /root/Desktop/x.txt /root/x-old.txt && echo -n other > /root/Desktop/x.txt'));
+    letGo();
+    s = await shows(p, frame, 'not put into the trash: said why', (x) => x.tasks.some((t) => t.failed && !t.hidden));
+    assert.match(s.tasks.find((t) => t.failed).text, /^Could not move to the Recycle BinIt was replaced by another item after it was listed: it was left alone\. \(ESTALE: /);
+    assert.deepEqual([s.deskCursor, await read(p, '/root/Desktop/x.txt'), asked.length], [normal, 'other', 3]);
+    // 4. Into the trash (a step), then a question: Ctrl+Z while it is open undoes nothing, nor once it is answered.
+    s = await shows(p, frame, 'y.txt', (x) => icon(x, 'y.txt'));
+    await click(p, icon(s, 'y.txt'));
+    await press(p, 'Delete');
+    s = await shows(p, frame, 'y.txt in the trash', (x) => !icon(x, 'y.txt'));
+    await click(p, icon(s, 'z.txt'));
+    await press(p, 'Shift+Delete');
+    await shows(p, frame, 'asked', (x) => x.dialog);
+    await press(p, 'Control+z');
+    await settled();
+    assert.ok((await state(p, frame)).dialog, 'still asked');
+    await press(p, 'Escape');
+    await p.evaluate(() => window.box.writeFile('/root/Desktop/q.txt', 'q'));
+    s = await shows(p, frame, 'a file made after it', (x) => icon(x, 'q.txt') && !x.dialog);
+    assert.deepEqual([!!icon(s, 'y.txt'), !!icon(s, 'z.txt')], [false, true], 'y.txt still in the trash, z.txt where it was');
+    // Asked for now: that step is undone.
+    await press(p, 'Control+z');
+    await shows(p, frame, 'y.txt back', (x) => icon(x, 'y.txt'));
+    assert.deepEqual((await state(p, frame)).violations, [], "nothing the document's policy stopped");
+  };
+
   const large = async (p, frame, label) => {
     await start(p, frame);
     if (!reachable(p, frame)) return skip(`file windows (${label}): the desktop full, a directory of ten thousand`, UNREACHABLE);
@@ -1284,7 +1352,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     const fid = await call(p, 'openFiles', '/root/docs');
     await call(p, 'update', fid, { x: 300, y: 40, width: 780, height: 500 });
     const icon = (x) => x.desk.find((i) => i.name === 'Recycle Bin');
-    let s = await shows(p, frame, 'the window and the icon', (x) => x.windows[0]?.rows.length === 5 && icon(x));
+    let s = await shows(p, frame, 'the window where it was put, and the icon', (x) => x.windows[0]?.rows.length === 5 && x.windows[0].rect.join() === '300,40,780,500' && icon(x));
     const empty = icon(s).icon;
     assert.deepEqual(s.desk.slice(0, 2).map((i) => i.name), ['This PC', 'Recycle Bin'], 'the system icons first');
     assert.equal(await exists(p, T), false, 'not made to show its icon');
@@ -1355,7 +1423,9 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await dbl(p, icon(s));
     const bid = (await until(p, 'a window on the trash', async () => (await windows(p)).find((w) => w.kind === 'files' && w.path === `${T}/files`))).id;
     await call(p, 'update', bid, { x: 200, y: 120, width: 820, height: 420 });
-    s = await shows(p, frame, 'the trash shown', (x) => x.windows.some((w) => w.rows.length === 3 && w.crumbs.length === 1));
+    // Where it was put before its rows are pressed, and its taskbar button named: each comes in a layout of the screen's
+    // own (after update() answered; after the window told the display its title), not with its rows.
+    s = await shows(p, frame, 'the trash shown where it was put, its button named', (x) => x.windows.some((w) => w.rows.length === 3 && w.crumbs.length === 1 && w.rect.join() === '200,120,820,420') && x.panel.some((t) => t.text === 'Recycle Bin'));
     let b = s.windows.findIndex((w) => w.crumbs.length === 1);
     const bw = () => b;
     assert.equal((await windows(p)).find((w) => w.id === bid).title, 'Recycle Bin');
@@ -1722,6 +1792,10 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
       await step(`file windows (${label}): This PC (its icon, its window of places and their room, read again while in sight) and properties`, async () => {
         const p = await open(true);
         await computer(p, frame, label);
+      });
+      await step(`file windows (${label}): the file windows' script not loaded is asked for again by the next operation; one late shows the wait`, async () => {
+        const p = await open();
+        await late(p, frame, label);
       });
       await step(`file windows (${label}): the desktop full (its last tile), a directory of ten thousand (only the rows in sight in the page)`, async () => {
         const p = await open();

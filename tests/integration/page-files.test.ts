@@ -353,6 +353,9 @@ describe("a page's files (kernel/page-files.ts, Node)", () => {
     await call('write', '/root/t/mnt/side/deep/f', enc.encode('f'));
     await call('write', '/root/t/mnt/sibling', enc.encode('s'));
     await assert.rejects(call('remove', '/root/t/mnt', { recursive: true }), (err: Error) => err.message === 'EBUSY: /root/t/mnt holds a mount at /root/t/mnt/granted');
+    // Asked alone first (a deletion for good, before the user is asked): the same answer, nothing done; none where nothing is mounted.
+    await assert.rejects(call('unmounted', '/root/t/mnt'), (err: Error) => err.message === 'EBUSY: /root/t/mnt holds a mount at /root/t/mnt/granted');
+    assert.equal(await call('unmounted', '/root/t/mnt/side'), undefined);
     assert.deepEqual(stored(), { 'kept.txt': 'kept' }, 'nothing reached the storage');
     assert.ok(await box.exists('/root/t/mnt/sibling'));
     assert.ok(await box.exists('/root/t/mnt/side/deep/f'));
