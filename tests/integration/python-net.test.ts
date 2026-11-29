@@ -351,9 +351,19 @@ for fam, typ, proto, want in (
     (socket.AF_INET6, socket.SOCK_DGRAM, 0, socket.IPPROTO_UDP),
     (socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP, socket.IPPROTO_UDP),
     (socket.AF_UNIX, socket.SOCK_STREAM, 0, 0),
+    (socket.AF_UNIX, socket.SOCK_STREAM, 1, 0),
+    (socket.AF_UNIX, socket.SOCK_DGRAM, 1, 0),
 ):
     with socket.socket(fam, typ, proto) as s:
         assert s.getsockopt(socket.SOL_SOCKET, socket.SO_PROTOCOL) == want
+
+for typ in (socket.SOCK_STREAM, socket.SOCK_DGRAM):
+    a, b = socket.socketpair(socket.AF_UNIX, typ, 1)
+    try:
+        assert a.getsockopt(socket.SOL_SOCKET, socket.SO_PROTOCOL) == 0
+        assert b.getsockopt(socket.SOL_SOCKET, socket.SO_PROTOCOL) == 0
+    finally:
+        a.close(); b.close()
 
 for args, want in (
     ((socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_UDP), errno.EPROTONOSUPPORT),
@@ -361,6 +371,7 @@ for args, want in (
     ((socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_TCP), errno.EPROTONOSUPPORT),
     ((socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDPLITE), errno.EPROTONOSUPPORT),
     ((socket.AF_INET6, socket.SOCK_DGRAM, socket.IPPROTO_UDPLITE), errno.EPROTONOSUPPORT),
+    ((socket.AF_UNIX, socket.SOCK_STREAM, 2), errno.EPROTONOSUPPORT),
     ((socket.AF_UNIX, socket.SOCK_STREAM, socket.IPPROTO_TCP), errno.EPROTONOSUPPORT),
     ((socket.AF_INET, socket.SOCK_SEQPACKET, 0), errno.ESOCKTNOSUPPORT),
 ):

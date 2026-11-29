@@ -44,7 +44,7 @@ export function installNetSyscalls(k: Kernel): void {
       throw new KError(E.INVAL);
     }
     if (domain === A.AF_UNIX) {
-      if (protocol !== 0) throw new KError(E.PROTONOSUPPORT);
+      if (protocol !== 0 && protocol !== A.AF_UNIX) throw new KError(E.PROTONOSUPPORT);
       return 0;
     }
     const want = type === A.SOCK_STREAM ? A.IPPROTO_TCP : A.IPPROTO_UDP;
