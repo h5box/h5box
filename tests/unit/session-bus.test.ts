@@ -1080,10 +1080,10 @@ describe('session bus: the file chooser portal (portal.ts)', () => {
 // (bus-gate.ts): display.js, which the kernel loads with the display, has none of it.
 describe('session bus: display.js without the bus (scripts/build.mjs)', () => {
   /**
-   * display.js gzipped (-9), bundled as below: 45 882 on this line merged with main (11-29, the shell's chooser answering
-   * the portal), up to the hundred, and 100 bytes.
+   * display.js gzipped (-9), bundled as below: 46 051 on this line merged with main (11-29, the shell's chooser answering
+   * the portal, its title in windows() from the first moment), up to the hundred, and 100 bytes.
    */
-  const DISPLAY_GZ = 46_000;
+  const DISPLAY_GZ = 46_200;
   it(`display.js has no code of the bus or the portal, and is at most ${DISPLAY_GZ} bytes gzipped; display.bus.js has it`, async () => {
     const { build } = await import('esbuild');
     const { gzipSync } = await import('node:zlib');
