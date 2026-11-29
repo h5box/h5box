@@ -748,7 +748,7 @@ RELEASE_OUT=<出附件的目录> RELEASE_PREV=<上一个带程序包的 release 
   的每个文件在 `THIRD-PARTY.md` 的“文件”里有行，“组件”的每一行指得到不空的 `LICENSES/`，wheel 的各组件的许可文件与源码包里的逐字节相同，
   重编的程序的脚本与 wheel 的配方钉的源码包在 `upstream/` 里、sha256 对，配方打的补丁与 `patches/` 里的相同，纯 Python 的 wheel 是发布的那份
   或它加 `.pyc`，Rust 扩展链接的每个 crate 在 `rust/crates/` 里、sha256 是 `Cargo.lock` 的、两份 `crates.tsv` 有行、许可文件在；有问题逐条打印
-  `FAIL` 并失败）。不上传；要 GNU tar、gzip、xz、sha256sum、unzip。
+  `FAIL` 并失败）。不上传；要 GNU tar、gzip、xz、sha256sum、unzip、patch，`check.sh` 另要 python3 与 node。
 - `RELEASE_INPUTS`：`node/`（这一版回归生成并用过的 `node.jsexe`、`node-amaro.js`、`npm.tar.gz`，在 `regress:docker` 的缓存里）、`h5box-src/`（`components.tsv`
   与 `stage.sh` 提到的每个提交的 `git archive --format=tar.gz --prefix=toolchain-<提交>/ <提交> tools/toolchain`，与 `node.jsexe` 那棵树的
   `git archive --format=tar.gz --prefix=h5box-<提交>/ <提交>`）、`dl/`（上一个源码附件里没有的上游文件，用原来的文件名：源码包、配方钉的 wheel、
@@ -763,9 +763,12 @@ RELEASE_OUT=<出附件的目录> RELEASE_PREV=<上一个带程序包的 release 
   （名字、提交、`Cargo.lock` 的路径；`wheels/<名字>.crates.txt` 是构建输出的链接清单），包里没有许可文件的 crate 要有 `crate-licence` 行（从它仓库里
   `.cargo_vcs_info.json` 所记的那个提交取的许可文件与 sha256，放在 `dl/<crate>-<版本>/`；没点名的照旧让 `stage.sh` 失败）；`THIRD-PARTY.md.in` 加“文件”“组件”“构建记录”的行
   （`check.sh` 也核对“组件”里写的每个 `upstream/` 路径与 sha256 在源码附件里）。
-- 现在的内容是 v0.6.0 的：在 v0.5.0 的 `stage/` 与它旁边的 `archive/` 上（`RELEASE_PREV_VERSION` 默认 0.5.0；上一版
-  omit 行略去的源码在它的 `archive/`，`stage.sh` 同样硬链接进来再按 omit 行移进这一版的 `archive/`），程序包 `w10/apps-sc1g.tgz`；
-  `node.jsexe` 取 b349dd4 的发版回归生成的那份；附件在工作站 `w48-rel060/out-1`（日期 2026-11-27，出两遍逐字节相同）。v0.5.0 的两个附件由 ab224a2 的这几个脚本出（在 v0.4.0 的 `stage/` 上，
+- 现在的内容是 v0.7.0 的：在 v0.6.0 的 `stage/` 与它旁边的 `archive/` 上（`RELEASE_PREV_VERSION` 默认 0.6.0；上一版
+  omit 行略去的源码在它的 `archive/`，`stage.sh` 同样硬链接进来再按 omit 行移进这一版的 `archive/`），程序包 `w10/apps-sc1j.tgz`；
+  `components.tsv` 与三个模板已改到 c65221e、cfe29cd（`PATCHES_COMMIT=cfe29cd`），`DROPPED` 是 v0.6.0 的 node、WordCraft、GridCraft 三棵树；
+  `node.jsexe` 的提交与 sha256（`NODE_COMMIT`、`NODE_SHA256`）发版回归之后钉，钉之前仍是 v0.6.0 的 b349dd4。
+  v0.6.0 的两个附件由 099a60e 的这几个脚本出（在 v0.5.0 的 `stage/` 上，程序包 `w10/apps-sc1g.tgz`，`node.jsexe` 取 b349dd4 的发版回归生成的那份），
+  在工作站 `w48-rel060/out-1`（日期 2026-11-27，出两遍逐字节相同）。v0.5.0 的两个附件由 ab224a2 的这几个脚本出（在 v0.4.0 的 `stage/` 上，
   程序包 `apps-dk1b.tgz`），v0.4.0 的由 0b24a77 的，v0.3.0 的由 ebf2525 的（拿 v0.1.0 的 `stage/` 重跑与 release 上的逐字节相同）。
 - 预演（工作站 `w48-rel-dry-1/`，2026-11-28，版本号 0.6.0 只作标记；`RELEASE_PREV` 是 v0.5.0 的 `stage/`，程序包 `apps-sc1g.tgz`，`node/` 取
   9a55f01 那轮回归缓存的三个文件）：按 v0.5.0 时的脚本，`stage.sh` 先停在上一版 `archive/` 里的源码（numpy 等）、再停在 GridCraft 的
