@@ -164,14 +164,20 @@ describe('session bus: match rules', () => {
       ["arg2='z',eavesdrop='true'", true],
       ["arg3='z'", false],
     ] as [string, boolean][]) {
-      assert.equal(matches(parseRule(rule), m, owner), yes, rule);
+      let asked = 0;
+      const args = () => (asked++, { types: splitSignature(m.sig), body: m.body });
+      const r = parseRule(rule);
+      assert.equal(matches(r, m, owner, args), yes, rule);
+      // The arguments only for a rule with argN keys, and once however many it has.
+      assert.equal(asked, r.args.length ? 1 : 0, rule);
     }
   });
 
   it('quoting, and what is refused', () => {
     assert.equal(parseRule("arg0='it'\\''s'").args[0].value, "it's");
+    assert.equal(parseRule(Array.from({ length: LIMITS.ruleArgs }, (_, i) => `arg${i}='x'`).join(',')).args.length, 8);
     assert.equal(parseRule("member='M',type='signal'").text, parseRule("type='signal',member='M'").text);
-    for (const bad of ["type='x'", "foo='1'", "arg64='x'", "arg1namespace='a'", "member='M',member='N'", "path='/a',path_namespace='/b'", "interface='x'", "path='a'", "sender='a'", "member='unclosed", 'member', `member='${'M'.repeat(LIMITS.ruleText)}'`]) {
+    for (const bad of ["type='x'", "foo='1'", "arg64='x'", "arg1namespace='a'", "member='M',member='N'", "path='/a',path_namespace='/b'", "interface='x'", "path='a'", "sender='a'", "member='unclosed", 'member', `member='${'M'.repeat(LIMITS.ruleText)}'`, Array.from({ length: LIMITS.ruleArgs + 1 }, (_, i) => `arg${i}='x'`).join(',')]) {
       assert.throws(() => parseRule(bad), WireError, bad);
     }
   });
@@ -396,6 +402,31 @@ describe('session bus: connections (bus.ts)', () => {
     await until(() => slow.closed, 'the slow one closed');
     assert.match(logs.join('\n'), /process 66 \(:1\.\d+\) does not read what it is sent \(.*\): its connection is closed/);
     assert.equal((await c.bus('GetId')).type, RETURN);
+  });
+
+  it('match rules: 2048 on the bus, LimitsExceeded past them; a signal to all of them takes little time', async () => {
+    assert.deepEqual([LIMITS.allRules, LIMITS.ruleArgs], [2048, 8]);
+    const { bus, c } = await setup();
+    const peers: Peer[] = [c];
+    for (let i = 1; i < 128; i++) peers.push(await join(bus, 200 + i));
+    // 16 rules each, each with 8 argN keys that match a signal's first 7 arguments and not its 8th: the most work a rule takes.
+    const rule = (k: number): string => `type='signal',interface='a.b',member='S',${Array.from({ length: 7 }, (_, i) => `arg${i}='v${i}'`).join(',')},arg7='no${k}'`;
+    for (const p of peers) for (let k = 0; k < 16; k++) p.call('org.freedesktop.DBus', '/', 'org.freedesktop.DBus', 'AddMatch', 's', [rule(k)], 1);
+    await Promise.all(peers.map((p) => p.bus('GetId')));
+    assert.equal((await c.bus('AddMatch', 's', ["member='X'"])).error, 'org.freedesktop.DBus.Error.LimitsExceeded');
+    // A connection that goes gives its back.
+    const gone = peers.pop()!;
+    gone.hangUp();
+    await until(() => gone.closed, 'the one gone');
+    assert.equal((await c.bus('AddMatch', 's', ["member='X'"])).type, RETURN);
+    const body = Array.from({ length: 8 }, (_, i) => `v${i}${'.'.repeat(70)}`.slice(0, i < 7 ? 2 : 72));
+    const n = 200;
+    const t = performance.now();
+    for (let i = 0; i < n; i++) c.write(c.encode({ type: SIGNAL, path: '/', iface: 'a.b', member: 'S', sig: 'ssssssss', body }));
+    await c.bus('GetId');
+    const ms = (performance.now() - t) / n;
+    console.log(`a signal matched against 2048 rules of 8 argN: ${ms.toFixed(3)} ms`);
+    assert.ok(ms < 20, `${ms} ms a signal`);
   });
 
   it('a message in single bytes: what the bus holds is in proportion to them, and it takes little time', async () => {

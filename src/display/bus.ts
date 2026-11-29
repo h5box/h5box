@@ -24,9 +24,11 @@ export const LIMITS = {
   /** A SASL line's bytes, and the commands before BEGIN. */
   saslLine: 1024,
   saslCommands: 16,
-  /** Match rules of a connection, and a rule's characters. */
+  /** Match rules of a connection, of all connections; a rule's characters, its argN keys. */
   rules: 512,
+  allRules: 2048,
   ruleText: 1024,
+  ruleArgs: 8,
   /** Well-known names a connection owns. */
   names: 64,
   /** Calls a connection made that wait for their replies. */
@@ -116,6 +118,7 @@ export function parseRule(text: string): Rule {
         const m = /^arg(\d{1,2})(path|namespace)?$/.exec(key);
         const n = m ? Number(m[1]) : -1;
         if (!m || n > 63 || (m[2] === 'namespace' && n !== 0)) throw new WireError(`key ${key}`);
+        if (rule.args.length >= LIMITS.ruleArgs) throw new WireError(`more than ${LIMITS.ruleArgs} argN keys`);
         rule.args.push({ n, kind: (m[2] ?? '') as Rule['args'][number]['kind'], value });
       }
     }
@@ -125,8 +128,17 @@ export function parseRule(text: string): Rule {
   return rule;
 }
 
-/** Whether `rule` matches `msg`; `owner` gives a well-known name's owner. */
-export function matches(rule: Rule, msg: Outgoing, owner: (name: string) => string | null): boolean {
+/** A message's arguments as match rules see them: the types of its signature, and its body. */
+export interface Args {
+  types: string[];
+  body: Value[];
+}
+
+/**
+ * Whether `rule` matches `msg`; `owner` gives a well-known name's owner, `args` the message's arguments (asked for only
+ * by a rule with argN keys, and then once for all the rules a message is matched against).
+ */
+export function matches(rule: Rule, msg: Outgoing, owner: (name: string) => string | null, args: () => Args): boolean {
   if (rule.type !== undefined && rule.type !== msg.type) return false;
   if (rule.sender !== undefined && msg.sender !== (rule.sender.startsWith(':') || rule.sender === DRIVER ? rule.sender : owner(rule.sender))) return false;
   if (rule.iface !== undefined && rule.iface !== msg.iface) return false;
@@ -137,9 +149,10 @@ export function matches(rule: Rule, msg: Outgoing, owner: (name: string) => stri
     if (!msg.path || !(ns === '/' || msg.path === ns || msg.path.startsWith(`${ns}/`))) return false;
   }
   if (rule.dest !== undefined && rule.dest !== msg.dest) return false;
+  if (!rule.args.length) return true;
+  const { types, body } = args();
   for (const { n, kind, value } of rule.args) {
-    const types = splitSignature(msg.sig ?? '');
-    const arg = msg.body?.[n];
+    const arg = body[n];
     if (typeof arg !== 'string') return false;
     if (kind === '') {
       if (types[n] !== 's' || arg !== value) return false;
@@ -239,8 +252,9 @@ export class Bus {
   /** Calls waiting for replies: `${caller} ${serial}` → the callee's unique name. */
   private readonly calls = new Map<string, string>();
   private connections = 0;
-  /** The bytes of all connections that wait to be read (LIMITS.allQueued). */
+  /** The bytes of all connections that wait to be read (LIMITS.allQueued); the match rules of all (LIMITS.allRules). */
   queued = 0;
+  private rules = 0;
   /** Calls when a unique name leaves the bus. */
   onGone: ((name: string) => void) | null = null;
 
@@ -387,6 +401,7 @@ export class Bus {
     peer.closed = true;
     this.queued -= peer.queued;
     peer.queued = 0;
+    this.rules -= peer.rules.length;
     peer.conn?.close();
     const name = peer.name;
     if (!name) return;
@@ -520,8 +535,10 @@ export class Bus {
   private broadcast(msg: Outgoing): void {
     let bytes: Uint8Array | undefined;
     const owner = (n: string) => this.owner(n);
+    let parsed: Args | undefined;
+    const args = (): Args => (parsed ??= { types: splitSignature(msg.sig ?? ''), body: msg.body ?? [] });
     for (const peer of this.peers.values()) {
-      if (!peer.rules.some((r) => matches(r, msg, owner))) continue;
+      if (!peer.rules.some((r) => matches(r, msg, owner, args))) continue;
       if (!peer.deliver) bytes ??= encodeMessage(msg);
       this.deliver(peer, msg, bytes);
     }
@@ -561,6 +578,7 @@ export class Bus {
       case 'org.freedesktop.DBus.AddMatch': {
         if (!takes('s')) return;
         if (peer.rules.length >= LIMITS.rules) return this.fail(peer, msg, 'LimitsExceeded', `more than ${LIMITS.rules} match rules`);
+        if (this.rules >= LIMITS.allRules) return this.fail(peer, msg, 'LimitsExceeded', `more than ${LIMITS.allRules} match rules on the bus`);
         let rule: Rule;
         try {
           rule = parseRule(arg as string);
@@ -568,6 +586,7 @@ export class Bus {
           return this.fail(peer, msg, 'MatchRuleInvalid', (err as Error).message);
         }
         peer.rules.push(rule);
+        this.rules++;
         return this.reply(peer, msg, '', []);
       }
       case 'org.freedesktop.DBus.RemoveMatch': {
@@ -581,6 +600,7 @@ export class Bus {
         const i = peer.rules.findIndex((r) => r.text === text);
         if (i < 0) return this.fail(peer, msg, 'MatchRuleNotFound', "The given match rule wasn't found and can't be removed");
         peer.rules.splice(i, 1);
+        this.rules--;
         return this.reply(peer, msg, '', []);
       }
       case 'org.freedesktop.DBus.GetNameOwner': {
