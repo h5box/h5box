@@ -64,6 +64,8 @@ export interface FileShellHost {
   desktop: string;
   /** What each kind of storage is said to be (This PC, properties), where the embedder gave its own words (windowWords' otherwise). */
   storage: Partial<Record<Storage, string>>;
+  /** The file windows' module is there, whatever asked for it first. */
+  loaded(m: typeof import('./window.ts')): void;
 }
 
 /** The item's element a drag is of, pressed at (x, y) of the page: drawn under the pointer, so far across (`width`: all of it). */
@@ -517,7 +519,11 @@ export function createFileShell(h: FileShellHost): FileShell {
       if (dragging !== me) return;
       end();
       m.drag({ shell, layer, destOf, dropOver, devs, set: (d) => (dragging = d) }, ev, from, items, held);
-    }, fail);
+    }, (err) => {
+      // Not there: no drag to wait for.
+      if (dragging === me) end();
+      fail(err);
+    });
   };
   const undrag = (from: HTMLElement): void => {
     if (dragging?.from === from) dragging.end();
@@ -589,7 +595,7 @@ export function createFileShell(h: FileShellHost): FileShell {
   let ready = false;
   const windows = (): Promise<typeof import('./window.ts')> =>
     loadWindows().then(
-      (m) => ((ready = true), m),
+      (m) => (ready || h.loaded(m), (ready = true), m),
       (err) => {
         throw new Error(`${UNLOADED}: ${(err as Error)?.message ?? err}`);
       },

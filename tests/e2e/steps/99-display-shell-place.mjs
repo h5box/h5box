@@ -60,6 +60,7 @@ function look() {
     files: root.adoptedStyleSheets.some((sh) => [...sh.cssRules].some((r) => r.selectorText === '.fwin')),
     menu: [...root.querySelectorAll('.f-menu:not(.start)')].map((m) => [...m.querySelectorAll('button')].map((b) => ({ text: b.querySelector('span').textContent, ...middle(b) }))),
     rename: root.querySelector('.desk .fv-rename')?.value ?? null,
+    toast: ((e) => (e && !e.hidden ? e.textContent : null))(root.querySelector('.toast')),
     active: root.activeElement ? `${root.activeElement.localName}.${root.activeElement.className}` : null,
   };
 }
@@ -395,6 +396,52 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
       await p.mouse.up();
     });
 
+    await step("desktop icons where put (page): the drag's script not loaded: said, and the drag no longer listens, though the button is still down", async () => {
+      const p = await open();
+      await p.context().route(/\/desktop\.files\.js(\?[^/]*)?$/, (route) => route.abort('failed'));
+      // The listeners for a drag that waits (pointermove, lostpointercapture, keydown, in the capture phase) added and not removed since `mark`.
+      await p.evaluate(() => {
+        const [add, remove] = [EventTarget.prototype.addEventListener, EventTarget.prototype.removeEventListener];
+        const live = (window.live = new Set());
+        const key = (type, o) => ['pointermove', 'lostpointercapture', 'keydown'].includes(type) && (o === true || o?.capture) && window.marked;
+        const ids = new WeakMap();
+        let next = 0;
+        const id = (x) => ids.get(x) ?? (ids.set(x, ++next), next);
+        EventTarget.prototype.addEventListener = function (type, f, o) {
+          if (key(type, o)) live.add(`${id(this)} ${type} ${id(f)}`);
+          return add.call(this, type, f, o);
+        };
+        EventTarget.prototype.removeEventListener = function (type, f, o) {
+          if (key(type, o)) live.delete(`${id(this)} ${type} ${id(f)}`);
+          return remove.call(this, type, f, o);
+        };
+      });
+      await start(p, false);
+      const s = await shows(p, false, 'the desktop', (x) => x.desk.length === 6);
+      const from = icon(s, 'note.txt');
+      await p.mouse.move(from.x, from.y);
+      await p.evaluate(() => (window.marked = true));
+      await p.mouse.down();
+      await p.mouse.move(from.x + 10, from.y + 8, { steps: 2 });
+      await shows(p, false, 'said that it was not loaded', (x) => x.toast === 'The file operations could not be loaded. Try again.');
+      assert.deepEqual(await p.evaluate(() => [...window.live]), [], 'no listener of the drag left while the button is down');
+      await p.mouse.up();
+    });
+    await step('desktop icons where put (page): the script loaded first by what is not the desktop (an operation): 排序方式 in the first menu of the desktop', async () => {
+      const p = await open();
+      let n = 0;
+      // The desktop's own ask for it, ahead, fails; an operation's (Delete: into the trash) then has it.
+      await p.context().route(/\/desktop\.files\.js(\?[^/]*)?$/, (route) => (n++ ? route.continue() : route.abort('failed')));
+      await start(p, false);
+      const d = await shows(p, false, 'the desktop', (x) => x.desk.length === 6);
+      await until(p, 'the ask ahead failed', async () => n === 1);
+      await click(p, icon(d, 'note.txt'));
+      await press(p, 'Delete');
+      await shows(p, false, 'the script there, by the operation', (x) => x.files && !icon(x, 'note.txt'));
+      await click(p, middleOf(10, 5), { button: 'right' });
+      const s = await shows(p, false, 'the menu of the desktop', (x) => x.menu.length === 1);
+      assert.ok(s.menu[0].some((m) => m.text === 'Sort by'), `Sort by in it: ${JSON.stringify(s.menu[0].map((m) => m.text))}`);
+    });
     await step('desktop icons where put (page): detached, the desktop waits no more for the file (its second at most)', async () => {
       const p = await open();
       // The timers of a second set from here on that neither ran nor were cleared.
