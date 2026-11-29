@@ -506,7 +506,7 @@ export class Desktop {
 
   // --- manage ---------------------------------------------------------------------------
 
-  /** A window operation, as the user's shell would do it: activate, close, maximize, minimize, restore, fullscreen, move, resize. */
+  /** A window operation, as the user's shell would do it: activate, close, maximize, tile to a half, minimize, restore, fullscreen, move, resize. */
   async manage(action: string, window: number, change: { x?: number; y?: number; width?: number; height?: number } = {}, signal?: AbortSignal): Promise<ToolOutput> {
     if (!Number.isInteger(window)) throw new ToolError(`${action} needs window: the number of a window (list the windows)`);
     const v = this.screen ?? (await this.look());
@@ -521,6 +521,8 @@ export class Desktop {
       activate: () => this.display.update(window, { focused: true }, { source: 'agent' }),
       close: () => this.display.close(window, { source: 'agent' }),
       maximize: () => this.display.update(window, { state: 'maximized' }, { source: 'agent' }),
+      tile_left: () => this.display.update(window, { state: 'tiled-left' }, { source: 'agent' }),
+      tile_right: () => this.display.update(window, { state: 'tiled-right' }, { source: 'agent' }),
       minimize: () => this.display.update(window, { state: 'minimized' }, { source: 'agent' }),
       restore: () => this.display.update(window, { state: 'normal' }, { source: 'agent' }),
       fullscreen: () => this.display.update(window, { state: 'fullscreen' }, { source: 'agent' }),

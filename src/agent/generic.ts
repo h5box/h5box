@@ -211,11 +211,12 @@ export const DESKTOP_TOOLS: readonly FunctionTool[] = [
       'Manage the desktop: start a graphical program (launch one of the programs desktop_look lists by its id, or run a ' +
       'command line; either says which window opened; use them rather than bash, whose shell may not know the display), ' +
       'and act on a window as its title bar would: activate (raise it and give it the keyboard), close (its program may ' +
-      'ask first, such as to save), maximize, minimize, restore, fullscreen, move, ' +
+      'ask first, such as to save), maximize, tile_left or tile_right (the left or right half of the screen), minimize, ' +
+      'restore, fullscreen, move, ' +
       "resize (positions and sizes in the screen's screenshot pixels); or put text on the clipboard.",
     parameters: obj(
       {
-        action: oneOf(['launch', 'run', 'activate', 'close', 'maximize', 'minimize', 'restore', 'fullscreen', 'move', 'resize', 'write_clipboard'], 'What to do.'),
+        action: oneOf(['launch', 'run', 'activate', 'close', 'maximize', 'tile_left', 'tile_right', 'minimize', 'restore', 'fullscreen', 'move', 'resize', 'write_clipboard'], 'What to do.'),
         window: int('The window (its number in the list).'),
         app: s('launch: the id of the program, as desktop_look (action apps) lists it, such as "foot.desktop".'),
         command: s('run: the command line of the program, such as "foot" or "python3 /root/app.py".'),

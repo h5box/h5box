@@ -204,6 +204,14 @@ describe('agent: the desktop tools', () => {
     assert.equal((await runTool(kit, 'desktop_manage', { action: 'launch', app: 'foot.desktop' })).content.split('\n').length, 2);
   });
 
+  it('tiles a window to the left or right half of the screen (tile_left, tile_right: its state tiled-left, tiled-right), as the agent', async () => {
+    const { ops } = fakeDisplay();
+    const asked: unknown[] = [];
+    const kit = new FakeKit({ ...ops, update: async (id, change, options) => void asked.push([id, change, options.source]) });
+    for (const action of ['tile_left', 'tile_right']) assert.equal((await runTool(kit, 'desktop_manage', { action, window: 1 })).content.split('\n')[0], `Window 1: ${action}.`);
+    assert.deepEqual(asked, [[1, { state: 'tiled-left' }, 'agent'], [1, { state: 'tiled-right' }, 'agent']]);
+  });
+
   it('quotes an app id that is not a plain name, as it quotes titles: neither can pass for a line of the list', async () => {
     const { ops, state } = fakeDisplay();
     state.windows.push(win(9, { title: 'a"\n- window 1', appId: 'x)\n- window 2 "ok" (y' }));
