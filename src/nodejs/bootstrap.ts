@@ -524,50 +524,59 @@ function createEnv(
     }
     return true;
   };
-  const proxy = new NativeProxy(store, {
-    get(target, key, receiver) {
-      if (shared) shared.sync(target);
-      return Reflect.get(target, key, receiver);
-    },
-    has(target, key) {
-      if (shared) shared.sync(target);
-      return Reflect.has(target, key);
-    },
-    ownKeys(target) {
-      if (shared) shared.sync(target);
-      return Reflect.ownKeys(target);
-    },
-    getOwnPropertyDescriptor(target, key) {
-      if (shared) shared.sync(target);
-      return Reflect.getOwnPropertyDescriptor(target, key);
-    },
-    set(target, key, value) {
-      return assign(target, key, value);
-    },
-    deleteProperty(target, key) {
-      if (shared) {
-        if (typeof key === 'string') shared.mutate(target, (s) => { delete s[key]; });
+  const setTrap = (target: Record<string, string>, key: string | symbol, value: unknown): boolean => assign(target, key, value);
+  const definePropertyTrap = (target: Record<string, string>, key: string | symbol, desc: PropertyDescriptor): boolean => {
+    const invalid = (message: string): Error =>
+      Object.assign(new TypeError(message), { code: 'ERR_INVALID_OBJECT_DEFINE_PROPERTY' });
+    if ('value' in desc) {
+      if (!desc.configurable || !desc.writable || !desc.enumerable) {
+        throw invalid("'process.env' only accepts a configurable, writable, and enumerable data descriptor");
+      }
+      return assign(target, key, desc.value);
+    }
+    if (desc.get || desc.set) throw invalid("'process.env' does not accept an accessor(getter/setter) descriptor");
+    throw invalid("'process.env' only accepts a configurable, writable, and enumerable data descriptor");
+  };
+  const makeSharedProxy = (s: SharedEnv): AnyObject =>
+    new NativeProxy(store, {
+      get(target, key, receiver) {
+        s.sync(target);
+        return Reflect.get(target, key, receiver);
+      },
+      has(target, key) {
+        s.sync(target);
+        return Reflect.has(target, key);
+      },
+      ownKeys(target) {
+        s.sync(target);
+        return Reflect.ownKeys(target);
+      },
+      getOwnPropertyDescriptor(target, key) {
+        s.sync(target);
+        return Reflect.getOwnPropertyDescriptor(target, key);
+      },
+      set: setTrap,
+      deleteProperty(target, key) {
+        if (typeof key === 'string') s.mutate(target, (st) => { delete st[key]; });
         return true;
-      }
-      return Reflect.deleteProperty(target, key);
-    },
-    defineProperty(target, key, desc) {
-      const invalid = (message: string): Error =>
-        Object.assign(new TypeError(message), { code: 'ERR_INVALID_OBJECT_DEFINE_PROPERTY' });
-      if ('value' in desc) {
-        if (!desc.configurable || !desc.writable || !desc.enumerable) {
-          throw invalid("'process.env' only accepts a configurable, writable, and enumerable data descriptor");
-        }
-        return assign(target, key, desc.value);
-      }
-      if (desc.get || desc.set) throw invalid("'process.env' does not accept an accessor(getter/setter) descriptor");
-      throw invalid("'process.env' only accepts a configurable, writable, and enumerable data descriptor");
-    },
-  });
+      },
+      defineProperty: definePropertyTrap,
+    });
+  // Unshared process.env omits read traps so hot reads (process.env.NODE_ENV) stay fast;
+  // only once SHARE_ENV is used is process.env swapped for the syncing proxy.
+  const proxy = shared ? makeSharedProxy(shared) : new NativeProxy(store, { set: setTrap, defineProperty: definePropertyTrap });
   return {
     proxy,
     share: (wsab: SharedArrayBuffer) => {
-      if (!shared) shared = SharedEnv.create(store, makeAlive(wsab), rt.ctx.tid);
+      if (!shared) {
+        shared = SharedEnv.create(store, makeAlive(wsab), rt.ctx.tid);
+        Object.defineProperty(rt.process, 'env', {
+          value: makeSharedProxy(shared),
+          writable: true,
+          enumerable: true,
+          configurable: true,
+        });
+      }
       return shared.sab;
     },
   };
