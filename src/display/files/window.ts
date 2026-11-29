@@ -572,7 +572,8 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
       key,
       // An entry the box could say nothing of: why, in place of a time and a size it has none of.
       cells: (item) => {
-        if (pc) return [kindText(item), ...(!folder(item) && item.place?.free !== undefined && item.place.total ? [sizeText(item.place.free), sizeText(item.place.total)] : ['', ''])];
+        // Read-only: no free space (as its tile, roomOf()).
+        if (pc) return [kindText(item), ...(!folder(item) && item.place?.free !== undefined && item.place.total ? [item.place.readOnly ? '' : sizeText(item.place.free), sizeText(item.place.total)] : ['', ''])];
         const size = item.entry && !item.dir ? sizeText(item.entry.size) : '';
         // One in the trash: where it was and when it went, in place of when it was changed.
         if (item.trashed) return [item.trashed.origin ? dirOf(item.trashed.origin) : own.unknown, item.trashed.date === null ? '' : timeText(time, item.trashed.date), typeText(item), size];

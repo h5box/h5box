@@ -1922,7 +1922,8 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await click(p, entryOf(s, 'Details'));
     s = await shows(p, frame, 'the details', (x) => x.windows[0].layout === 'details');
     assert.deepEqual(s.windows[0].heads.map((h) => h.text), ['Name', 'Kind', 'Free space', 'Total size']);
-    assert.deepEqual([row(s, 'given').cells, row(s, 'Home').cells], [['Read-only · Read-only files', '0 B', '5 B'], ['File folder', '', '']], 'a folder: no room of its own');
+    // Read-only: no free space, as its tile says none; its size as the total. A folder: no room of its own.
+    assert.deepEqual([row(s, 'given').cells, row(s, 'Home').cells], [['Read-only · Read-only files', '', '5 B'], ['File folder', '', '']]);
     await click(p, s.windows[0].search);
     await p.keyboard.type('file');
     s = await shows(p, frame, 'searched', (x) => x.windows[0].rows.length === 1);
