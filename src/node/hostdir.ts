@@ -1,12 +1,16 @@
 // A directory of the host as external storage (kernel/fs/extfs.ts), under
 // Node: what OPFS is in a browser, with the same semantics in the box, so the
-// same tests run on both. The box sees regular files and directories only:
-// symbolic links (which could lead out of the directory), devices, FIFOs and
-// sockets of the host are left out.
+// same tests run on both. The box sees regular files, directories and symbolic
+// links; devices, FIFOs and sockets of the host are left out. A link is shown
+// as itself (its target's text), which the kernel follows in the box's own
+// tree: the driver follows none, at any level of any path it is given, so
+// nothing it does reaches outside the directory (each path is checked and used
+// in one synchronous step, which nothing of the box can come between).
 
 import { randomBytes } from 'node:crypto';
 import {
   closeSync,
+  constants,
   fchmodSync,
   fchownSync,
   fstatSync,
@@ -18,6 +22,7 @@ import {
   openSync,
   readSync,
   readdirSync,
+  readlinkSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -87,9 +92,29 @@ export function hostDirDriver(root: string, readOnly = false): ExtDriver {
   const st = lstatSync(root, { throwIfNoEntry: false });
   if (!st?.isDirectory()) throw new KError(E.NOTDIR, `not a directory: ${root}`);
   // Paths go as bytes: a name that is not UTF-8 stays itself (rawNames: Linux keeps names as bytes).
-  const at = (path: string[]): Buffer => {
+  const bytesOf = (path: string[]): Buffer => {
     const bytes = encodeOsBytes(join(root, ...path));
     return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  };
+  /**
+   * `path` on the host, where each directory on the way is one, not a link (ELOOP) nor anything else (ENOTDIR):
+   * the last name is the caller's to use without following it (lstat, O_NOFOLLOW, O_EXCL, rename, unlink, mkdir).
+   */
+  const at = (path: string[]): Buffer => {
+    for (let i = 1; i < path.length; i++) {
+      const s = lstatSync(bytesOf(path.slice(0, i)));
+      if (!s.isDirectory()) throw new KError(s.isSymbolicLink() ? E.LOOP : E.NOTDIR, `${path.slice(0, i).join('/')} is not a directory of the host`);
+    }
+    return bytesOf(path);
+  };
+  /** at(), with what is at `path` a `kind` itself (no link to one), or KError (ELOOP for a link). */
+  const own = (path: string[], kind: 'dir' | 'file'): Buffer => {
+    const p = at(path);
+    const s = lstatSync(p);
+    if (kind === 'dir' ? !s.isDirectory() : !s.isFile()) {
+      throw new KError(s.isSymbolicLink() ? E.LOOP : kind === 'dir' ? E.NOTDIR : E.INVAL, `${path.join('/')} is not a ${kind === 'dir' ? 'directory' : 'regular file'} of the host`);
+    }
+    return p;
   };
   return {
     fstype: 'hostfs',
@@ -101,17 +126,28 @@ export function hostDirDriver(root: string, readOnly = false): ExtDriver {
     list: (path) =>
       call(() => {
         const out: ExtEntry[] = [];
-        for (const d of readdirSync(at(path), { withFileTypes: true, encoding: 'buffer' })) {
+        const dir = path.length === 0 ? bytesOf(path) : own(path, 'dir');
+        for (const d of readdirSync(dir, { withFileTypes: true, encoding: 'buffer' })) {
           const name = decodeOsBytes(d.name);
           if (d.isDirectory()) out.push({ name, dir: true, size: 0, mtime: 0 });
-          else if (d.isFile()) {
-            const s = lstatSync(at([...path, name]));
-            out.push({ name, dir: false, size: s.size, mtime: s.mtimeMs });
+          else if (d.isFile() || d.isSymbolicLink()) {
+            const p = bytesOf([...path, name]);
+            const s = lstatSync(p);
+            const link = d.isSymbolicLink() ? decodeOsBytes(readlinkSync(p, { encoding: 'buffer' })) : undefined;
+            out.push({ name, dir: false, size: s.size, mtime: s.mtimeMs, ...(link === undefined ? {} : { link }) });
           }
         }
         return out;
       }),
-    open: (path) => call(() => handle(openSync(at(path), readOnly ? 'r' : 'r+'))),
+    // Not a link (ELOOP), and a regular file: a FIFO or a device of the host is not opened for the box (O_NONBLOCK).
+    open: (path) =>
+      call(() => {
+        const fd = openSync(at(path), (readOnly ? constants.O_RDONLY : constants.O_RDWR) | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+        if (fstatSync(fd).isFile()) return handle(fd);
+        closeSync(fd);
+        throw new KError(E.INVAL, `${path.join('/')} is not a regular file of the host`);
+      }),
+    // O_EXCL: a link already there is not followed (EEXIST).
     create: (path) => call(() => closeSync(openSync(at(path), 'wx'))),
     mkdir: (path) => call(() => mkdirSync(at(path))),
     remove: (path, recursive) =>
@@ -125,9 +161,8 @@ export function hostDirDriver(root: string, readOnly = false): ExtDriver {
     // written, made durable and renamed over it (rename(2) replaces it in one step); what fails takes the new file away.
     replace: (path, data) =>
       call(() => {
-        const target = at(path);
+        const target = own(path, 'file');
         const was = lstatSync(target);
-        if (!was.isFile()) throw new KError(E.INVAL, `${path.join('/')} is not a regular file`);
         const temp = at([...path.slice(0, -1), `.${path[path.length - 1]}.h5box-${randomBytes(6).toString('hex')}`]);
         const fd = openSync(temp, 'wx', was.mode & 0o7777);
         try {
@@ -162,7 +197,7 @@ export function hostDirDriver(root: string, readOnly = false): ExtDriver {
         const s = statfsSync(root);
         return { total: s.blocks * s.bsize, free: s.bavail * s.bsize };
       }),
-    blob: (path) => openAsBlob(at(path)).catch((err) => Promise.reject(hostError(err))),
+    blob: (path) => call(() => own(path, 'file')).then((p) => openAsBlob(p).catch((err) => Promise.reject(hostError(err)))),
     close() {},
   };
 }
