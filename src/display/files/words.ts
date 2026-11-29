@@ -92,8 +92,6 @@ const EN: FileWords = {
 };
 
 const WINDOW_ZH = {
-  // The panel of Alt+PageDown (winkeys.ts).
-  switchWindows: '切换窗口',
   // Where a drag would put what it holds (drag.ts), and a folder chosen to download.
   moveTo: '移动到 {dir}',
   copyTo: '复制到 {dir}',
@@ -181,7 +179,6 @@ const WINDOW_ZH = {
 export type WindowWords = typeof WINDOW_ZH;
 
 const WINDOW_EN: WindowWords = {
-  switchWindows: 'Switch windows',
   moveTo: 'Move to {dir}',
   copyTo: 'Copy to {dir}',
   noFolderDownload: 'Folders cannot be downloaded: download the files in them.',

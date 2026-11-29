@@ -281,6 +281,17 @@ class PageScreen implements Screen {
   /** The seq of the last FromPage keyboard sent; of the last the display had before its last layout. */
   private said = 0;
   private heard = 0;
+  /** The window of the last FromPage keyboard sent (null: none). */
+  private word: number | null = null;
+  /**
+   * The desktop's calls, at once; a keyboard word the display has not answered yet (said > heard) goes ahead of each on
+   * the calls' way too, and the display takes each word once (its seq). The screen's port and the calls are two ways in
+   * no order between them: a window a call opened or raised would otherwise lose the keyboard to the word after it.
+   */
+  private ordered: DisplayCall = (...a) => {
+    if (this.heard < this.said) this.call('keyboard', this.word, this.said).catch(() => {});
+    return this.call(...a);
+  };
   /** The keys (KeyboardEvent.code) and buttons this screen pressed and has not released. */
   private readonly keys = new Set<string>();
   private readonly buttons = new Set<number>();
@@ -393,7 +404,7 @@ class PageScreen implements Screen {
       root: this.shadow,
       screen: this.root,
       shell: this.shell!,
-      call: this.call,
+      call: this.ordered,
       options,
       focus: () => this.takeKeyboard(),
       keyboard: (window) => this.send({ type: 'keyboard', window }),
@@ -469,7 +480,7 @@ class PageScreen implements Screen {
   }
 
   private send(m: FromPage): void {
-    if (m.type === 'keyboard') m.seq = ++this.said;
+    if (m.type === 'keyboard') (m.seq = ++this.said), (this.word = m.window);
     if (!this.gone) this.page.port1.postMessage(m);
   }
 

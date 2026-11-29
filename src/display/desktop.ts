@@ -710,9 +710,9 @@ export function createDesktop(h: DesktopHost): Desktop {
 
   // --- the keys for windows (winkeys.ts, in desktop.files.js): here a look at the modifiers; nothing until that script is here ---
   let wk: import('./winkeys.ts').WinKeys | undefined;
-  const winKeys = (m: typeof import('./files/window.ts')) => (wk ??= m.createWinKeys({ root: h.root, lang, shell, call: h.call, windows: () => windows, focus: h.focus, desk: () => deskView.focus(), hold: () => claim(null), behind: h.behind }));
+  const winKeys = (m: typeof import('./files/window.ts')) => (wk ??= m.createWinKeys({ call: h.call, windows: () => windows, focus: h.focus, desk: () => deskView.focus() }));
   // Before it is here, such a key asks for it (the key itself is not done afterwards).
-  const onKey = (ev: KeyboardEvent): void => void ((ev.altKey || ev.metaKey) && (mod ? winKeys(mod).key(ev) : load().catch(() => {})));
+  const onKey = (ev: KeyboardEvent): void => void (ev.metaKey && (mod ? winKeys(mod).key(ev) : load().catch(() => {})));
   h.root.addEventListener('keydown', onKey as EventListener, true);
   show.addEventListener('click', () => void load().then((m) => winKeys(m).showDesktop(), fs.fail));
 
@@ -832,7 +832,6 @@ export function createDesktop(h: DesktopHost): Desktop {
       doc.removeEventListener('visibilitychange', showTime);
       h.root.removeEventListener('pointerdown', onPress as EventListener, true);
       h.root.removeEventListener('keydown', onKey as EventListener, true);
-      wk?.remove();
       shell.decorate = null;
       panel.removeEventListener('contextmenu', onPanelMenu);
       for (const n of notices.values()) clearTimeout(n);

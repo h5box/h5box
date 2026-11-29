@@ -2883,6 +2883,8 @@ export class Display implements ClientHost {
       // Each word of where the keyboard is is answered by a layout (one that changes nothing too), saying it was had: first,
       // so that the page never waits on one this task failed in (desktop.ts keyboard()).
       if (m.type === 'keyboard') {
+        // Each once: the page sends one ahead of its next call too (page.ts ordered), and the other comes after.
+        if (Number(m.seq) <= screen.heard) return;
         screen.heard = Number(m.seq) || 0;
         screen.layout = '';
         this.refresh();
@@ -3374,6 +3376,11 @@ export class Display implements ClientHost {
       return there.id;
     }
     return this.openPage({ tasks: true, address: '', title: typeof title === 'string' && title ? title : 'Task Manager' }, 'openTasks', TASKS_WIDTH, TASKS_HEIGHT, false);
+  }
+
+  /** The page's word of where the keyboard is (FromPage keyboard), sent ahead of a call of its desktop (page.ts ordered). */
+  keyboardWord(window: unknown, seq: unknown): void {
+    if (this.screen && (window === null || Number.isInteger(window)) && Number.isInteger(seq)) this.fromPage(this.screen, { type: 'keyboard', window: window as number | null, seq: seq as number });
   }
 
   /**

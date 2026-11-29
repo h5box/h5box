@@ -1,5 +1,5 @@
 // Where the keyboard goes as the user and the display move it among the desktop's own windows and the programs'
-// (docs/desktop.md 键盘归谁, 贴边、切换窗口与显示桌面), in an empty embedding page (../embedders.mjs), in the page and in a
+// (docs/desktop.md 键盘归谁, 贴边与显示桌面), in an empty embedding page (../embedders.mjs), in the page and in a
 // frame on another origin. Its image is its own (the shared test image cache): the bundled toolbox and wlwin
 // (tests/programs/wlwin.c) registered as an application, whose log says which keys it was given.
 //
@@ -9,9 +9,7 @@
 // keyboard follows the display to the program. The taskbar's button of the window with the keyboard minimizes it (a
 // file window's as a program's), the keyboard to the one the display gives it next. A notepad, the task manager or a
 // file window with the keyboard closed (close(), its frame's button): the keyboard where the display puts it next, a
-// program, another file window or the desktop, never on nothing. The switcher (the page): twenty in a row, its word to
-// the display late, a window that comes while it is up, a key while an input method composes, a text's selection kept.
-// Playwright's Firefox can neither evaluate in nor send input into a cross-origin frame: there the frame's step is skipped.
+// program, another file window or the desktop, never on nothing. Playwright's Firefox can neither evaluate in nor send input into a cross-origin frame: there the frame's step is skipped.
 import { linkCachedImage } from '../../integration/image-cache.ts';
 import { serveEmbedders } from '../embedders.mjs';
 import { clickIn, pressesReach } from '../frame-focus.mjs';
@@ -51,13 +49,11 @@ function counting() {
   const post = MessagePort.prototype.postMessage;
   MessagePort.prototype.postMessage = function (m, ...rest) {
     if (m?.type === 'keyboard') n.keyboard++;
-    // The word that no window has the keyboard held back `window.lateHold` ms: the calls, another way to the display, get there first.
-    if (m?.type === 'keyboard' && m.window === null && window.lateHold) return void setTimeout(() => post.call(this, m, ...rest), window.lateHold);
     return post.call(this, m, ...rest);
   };
 }
 
-/** In the document the screen is in: where its focus is, the frames' buttons, the taskbar's, the switcher, the counts. */
+/** In the document the screen is in: where its focus is, the frames' buttons, the taskbar's, the counts. */
 function look() {
   const host = document.querySelector('#screen > div') ?? document.body.lastElementChild;
   const root = host?.shadowRoot;
@@ -68,17 +64,13 @@ function look() {
   };
   const a = root.activeElement;
   // What has the page's focus: a kind of the desktop's own windows, the desktop, the screen's element, a frame's button, or nothing.
-  const kind = !a ? 'nothing' : a.closest('.np') ? 'notepad' : a.closest('.tm') ? 'tasks' : a.closest('.fwin') ? 'files' : a.closest('.desk') ? 'desk' : a.closest('.frame') ? `frame ${a.closest('.frame').dataset.window} ${a.className}` : a.closest('.switch') ? 'switch' : a.className === 'screen' ? 'screen' : a.localName;
-  const sw = root.querySelector('.switch');
-  const ta = root.querySelector('.np textarea');
+  const kind = !a ? 'nothing' : a.closest('.np') ? 'notepad' : a.closest('.tm') ? 'tasks' : a.closest('.fwin') ? 'files' : a.closest('.desk') ? 'desk' : a.closest('.frame') ? `frame ${a.closest('.frame').dataset.window} ${a.className}` : a.className === 'screen' ? 'screen' : a.localName;
   return {
     focus: kind,
     counts: { ...window.counts },
     files: performance.getEntriesByType('resource').some((e) => e.name.endsWith('/desktop.files.js')),
     frames: [...root.querySelectorAll('.frame')].map((f) => ({ id: Number(f.dataset.window), shown: f.style.display !== 'none', close: middle(f.querySelector('button.close')) })),
     panel: [...root.querySelectorAll('.panel .tasks button')].map((b) => ({ pressed: b.getAttribute('aria-pressed'), ...middle(b) })),
-    switcher: sw && [...sw.children].map((b) => [b.textContent, b.getAttribute('aria-selected') === 'true']),
-    text: ta && { at: [ta.selectionStart, ta.selectionEnd], focused: root.activeElement === ta },
   };
 }
 
@@ -311,78 +303,6 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
         assert.deepEqual(errors.splice(0), []);
       });
     }
-
-    await step('keys (page): the switcher twenty times in a row, a window that comes while it is up, a key while composing, a selection kept', async () => {
-      const p = await open();
-      const { term, files } = await start(p, false);
-      const note = await own(p, 'openNotepad', '/root/a.txt', 'a.txt');
-      await place(p, note, 120, 60);
-      await until(p, 'the notepad drawn', async () => (await state(p, false)).text);
-      await into(p, note);
-      await at(p, false, 'the notepad with the keyboard', note, 'notepad');
-      const order = async () => (await windows(p)).map((w) => w.id);
-      assert.deepEqual(await order(), [term, files, note]);
-      // Twenty in a row, each as a person's, after the last has landed: back to the one before each time (the file window,
-      // the notepad, in turn), the order of the windows with it; twenty, to where it began. (Quicker than the display's
-      // answers, docs/desktop.md 切换窗口: see there.)
-      for (let i = 0; i < 20; i++) {
-        const want = i % 2 ? note : files;
-        await p.keyboard.down('Alt');
-        await p.keyboard.press('PageDown');
-        await p.keyboard.up('Alt');
-        await at(p, false, `switch ${i + 1}: ${want}`, want, want === note ? 'notepad' : 'files');
-        assert.deepEqual(await order(), want === note ? [term, files, note] : [term, note, files]);
-      }
-      assert.equal((await state(p, false)).switcher, null);
-      // The panel's word to the display (no window has the keyboard) later than the choice, as Firefox, loaded, has it
-      // sometimes: the one chosen has the keyboard all the same, not none of them (the desktop's view the page's focus).
-      await p.evaluate(() => (window.lateHold = 60));
-      for (const want of [files, note]) {
-        await p.keyboard.down('Alt');
-        await p.keyboard.press('PageDown');
-        await p.keyboard.up('Alt');
-        await at(p, false, `the word late: ${want}`, want, want === note ? 'notepad' : 'files');
-      }
-      await p.evaluate(() => (window.lateHold = 0));
-      // A selection in the text: away and back, it is there still.
-      await screenOf(p, false).evaluate(() => {
-        const ta = document.querySelector('#screen > div').shadowRoot.querySelector('.np textarea');
-        ta.setSelectionRange(2, 7);
-      });
-      for (const want of [files, note]) {
-        await p.keyboard.down('Alt');
-        await p.keyboard.press('PageDown');
-        await p.keyboard.up('Alt');
-        await at(p, false, `switched to ${want}`, want, want === note ? 'notepad' : 'files');
-      }
-      assert.deepEqual((await state(p, false)).text, { at: [2, 7], focused: true });
-      // A key while an input method composes is not the switcher's; the same key otherwise is (Esc: back).
-      const composing = (isComposing) =>
-        screenOf(p, false).evaluate((isComposing) => {
-          const root = document.querySelector('#screen > div').shadowRoot;
-          root.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'PageDown', code: 'PageDown', altKey: true, isComposing, bubbles: true, composed: true, cancelable: true }));
-          return !!root.querySelector('.switch');
-        }, isComposing);
-      assert.equal(await composing(true), false, 'composing: no panel');
-      assert.equal(await composing(false), true, 'the same key not composing: the panel');
-      // (Alt is held while the panel is up: Esc comes with it.)
-      await p.keyboard.press('Alt+Escape');
-      await at(p, false, 'Esc: the notepad again', note, 'notepad');
-      // A window comes while the panel is up (a second Term): the panel as it came up, its choice made as Alt goes up.
-      await p.keyboard.down('Alt');
-      await p.keyboard.press('PageDown');
-      let s = await until(p, 'the panel', async () => ((x) => x.switcher && x)(await state(p, false)));
-      const cells = s.switcher;
-      assert.deepEqual(cells.map(([, on]) => on), [false, true, false]);
-      await p.evaluate(() => window.box.display.launch('term.desktop'));
-      await until(p, 'a second Term', async () => (await windows(p)).length === 4);
-      s = await until(p, 'the second Term in the layout', async () => ((x) => x.panel.length === 4 && x)(await state(p, false)));
-      assert.deepEqual(s.switcher, cells, 'the panel as it came up');
-      await p.keyboard.up('Alt');
-      await at(p, false, 'Alt up: the one chosen, the file window', files, 'files');
-      assert.equal((await state(p, false)).switcher, null);
-      assert.deepEqual(errors.splice(0), []);
-    });
   } finally {
     for (const c of opened) await c.close().catch(() => {});
     await pages.close();

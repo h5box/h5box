@@ -554,6 +554,10 @@ export async function displayCall(
         return d.openTasks(args[0]);
       case 'openNotepad':
         return await d.openNotepad(args[0], args[1]);
+      case 'keyboard':
+        // The page's word of where the keyboard is, ahead of its next call (page.ts ordered): once, by its seq.
+        d.keyboardWord(args[0], args[1]);
+        return undefined;
       case 'pick':
         return await d.pick(args[0]);
       case 'tasks':

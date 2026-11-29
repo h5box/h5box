@@ -11,7 +11,7 @@
 // evaluate in nor send input into a cross-origin frame: there the steps check what box.display says and skip the rest.
 import { linkCachedImage } from '../../integration/image-cache.ts';
 import { serveEmbedders } from '../embedders.mjs';
-import { clickIn, pressesReach } from '../frame-focus.mjs';
+import { clickIn, lateKeyboard, pressesReach } from '../frame-focus.mjs';
 
 const W = 1000;
 const H = 680;
@@ -232,7 +232,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
   /**
    * In the page, on the page's clock, the test between the screen and the kernel (it counts the display calls, holds back
    * a SIGTERM, holds a read or a SIGTERM's answer until it lets it go): when it reads; the rows kept as they are read
-   * again; SIGKILL after SIGTERM; one press, one SIGTERM; a process gone; narrow; too many windows; a limit's notice; detach.
+   * again; SIGKILL after SIGTERM; one press, one SIGTERM; a process gone; narrow; too many windows; a limit's notice; detach (a keyboard word on its way).
    */
   const timing = async (p) => {
     await start(p, false, { processes: 40 });
@@ -485,11 +485,15 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await p.evaluate((e) => (window.hold = `kill ${e} 15`), e);
     await p.keyboard.press('Delete');
     await until(p, 'its SIGTERM not answered', async () => p.evaluate(() => !!window.held));
+    // A word of where the keyboard is on its way as it goes (a press on the desktop, the word late): the kills made
+    // meanwhile go all the same, ahead of the detach (none held back behind the word).
+    await p.evaluate(lateKeyboard, [60, true]);
     st = await p.evaluate(async (pids) => {
       const gone = new Promise((r) => {
         const check = () => window.box.processes().then((ps) => (ps.some((q) => pids.includes(q.pid) && q.state !== 'zombie') ? setTimeout(check, 20) : r('gone')));
         check();
       });
+      document.querySelector('#screen > div').shadowRoot.querySelector('.desk').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, composed: true }));
       await window.box.display.detach();
       // The answer to the SIGTERM comes after the detach.
       window.held();
