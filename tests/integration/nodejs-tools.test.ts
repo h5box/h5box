@@ -669,14 +669,14 @@ EOF`);
       const assert = require('node:assert/strict');
       const vm = require('node:vm');
 
-      // Synchronous loop: 3000 contexts x ~1 MiB V8-heap payload each with eval in comments and in indirect eval.
-      // Retaining contexts with WeakRef pins ~3 GiB until the end of the turn and OOMs the worker.
+      // Synchronous loop: 3000 contexts x 1 MiB on the V8 heap (an array, not an ArrayBuffer's off-heap store),
+      // eval in a comment and in an indirect eval. Retaining the contexts until the end of the turn OOMs the worker.
       for (let i = 0; i < 3000; i++) {
-        const ctx = vm.createContext({ buf: new Float64Array(131072), arr: new Array(16384).fill(i) });
+        const ctx = vm.createContext({ big: new Array(131072).fill(i) });
         assert.equal(vm.runInContext('// eval\\n1', ctx), 1);
       }
       for (let i = 0; i < 500; i++) {
-        const ctx = vm.createContext({ buf: new Float64Array(131072), v: i });
+        const ctx = vm.createContext({ big: new Array(131072).fill(i), v: i });
         assert.equal(vm.runInContext('(0, eval)("v")', ctx), i);
       }
 
