@@ -795,6 +795,40 @@ describe('Node.js runtime: worker_threads', { skip }, () => {
       const { Worker, SHARE_ENV } = require('node:worker_threads');
 
       (async () => {
+        // 0. Enabling SHARE_ENV must preserve process.env identity and keep prior references synced on write/delete/read.
+        const { env } = process;
+        env.H5_REF_KEEP = 'before';
+        env.H5_REF_DEL = 'gone';
+        const wRef = new Worker(\`
+          const { parentPort } = require('node:worker_threads');
+          parentPort.on('message', (step) => {
+            if (step === 'check1') {
+              process.env.H5_FROM_WORKER = 'w1';
+              parentPort.postMessage({
+                keep: process.env.H5_REF_KEEP,
+                added: process.env.H5_REF_ADDED,
+                del: process.env.H5_REF_DEL,
+                hasDel: 'H5_REF_DEL' in process.env,
+              });
+            }
+          });
+        \`, { eval: true, env: SHARE_ENV });
+        assert.strictEqual(env, process.env);
+        env.H5_REF_ADDED = 'after';
+        delete env.H5_REF_DEL;
+        const seen = await new Promise((resolve, reject) => {
+          wRef.once('message', resolve);
+          wRef.once('error', reject);
+          wRef.postMessage('check1');
+        });
+        assert.deepStrictEqual(seen, { keep: 'before', added: 'after', del: undefined, hasDel: false });
+        assert.strictEqual(env.H5_FROM_WORKER, 'w1');
+        assert.strictEqual(env, process.env);
+        await wRef.terminate();
+        delete env.H5_REF_KEEP;
+        delete env.H5_REF_ADDED;
+        delete env.H5_FROM_WORKER;
+
         // 1. Terminate a worker spinning tightly on process.env writes (multiple rounds).
         for (let round = 0; round < 5; round++) {
           process.env.H5_SPIN = '0';

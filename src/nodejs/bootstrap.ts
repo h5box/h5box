@@ -621,45 +621,43 @@ function createEnv(
     if (desc.get || desc.set) throw invalid("'process.env' does not accept an accessor(getter/setter) descriptor");
     throw invalid("'process.env' only accepts a configurable, writable, and enumerable data descriptor");
   };
-  const makeSharedProxy = (s: SharedEnv): AnyObject =>
-    new NativeProxy(store, {
-      get(target, key, receiver) {
-        s.sync(target);
-        return Reflect.get(target, key, receiver);
-      },
-      has(target, key) {
-        s.sync(target);
-        return Reflect.has(target, key);
-      },
-      ownKeys(target) {
-        s.sync(target);
-        return Reflect.ownKeys(target);
-      },
-      getOwnPropertyDescriptor(target, key) {
-        s.sync(target);
-        return Reflect.getOwnPropertyDescriptor(target, key);
-      },
-      set: setTrap,
-      deleteProperty(target, key) {
-        if (typeof key === 'string') s.mutate(target, (st) => { delete st[key]; });
-        return true;
-      },
-      defineProperty: definePropertyTrap,
-    });
+  const handler: ProxyHandler<Record<string, string>> = {
+    set: setTrap,
+    defineProperty: definePropertyTrap,
+  };
+  const attachSharedTraps = (s: SharedEnv): void => {
+    handler.get = (target, key, receiver) => {
+      s.sync(target);
+      return Reflect.get(target, key, receiver);
+    };
+    handler.has = (target, key) => {
+      s.sync(target);
+      return Reflect.has(target, key);
+    };
+    handler.ownKeys = (target) => {
+      s.sync(target);
+      return Reflect.ownKeys(target);
+    };
+    handler.getOwnPropertyDescriptor = (target, key) => {
+      s.sync(target);
+      return Reflect.getOwnPropertyDescriptor(target, key);
+    };
+    handler.deleteProperty = (target, key) => {
+      if (typeof key === 'string') s.mutate(target, (st) => { delete st[key]; });
+      return true;
+    };
+  };
+  if (shared) attachSharedTraps(shared);
   // Unshared process.env omits read traps so hot reads (process.env.NODE_ENV) stay fast;
-  // only once SHARE_ENV is used is process.env swapped for the syncing proxy.
-  const proxy = shared ? makeSharedProxy(shared) : new NativeProxy(store, { set: setTrap, defineProperty: definePropertyTrap });
+  // once SHARE_ENV is used, the same Proxy's handler gains syncing traps in place so
+  // previously captured references (const { env } = process) keep identity and stay in sync.
+  const proxy = new NativeProxy(store, handler);
   return {
     proxy,
     share: (wsab: SharedArrayBuffer) => {
       if (!shared) {
         shared = SharedEnv.create(store, makeAlive(wsab), rt.ctx.tid);
-        Object.defineProperty(rt.process, 'env', {
-          value: makeSharedProxy(shared),
-          writable: true,
-          enumerable: true,
-          configurable: true,
-        });
+        attachSharedTraps(shared);
       }
       return shared.sab;
     },
