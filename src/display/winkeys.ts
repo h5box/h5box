@@ -15,7 +15,7 @@ import type { Shell } from './shell.ts';
 
 export const SWITCH_STYLE = `
 .switch { position: absolute; left: 50%; top: 45%; transform: translate(-50%, -50%); z-index: 3; display: flex; flex-wrap: wrap; justify-content: center; gap: 6px;
-  max-width: min(720px, 90%); padding: 12px; border-radius: 10px; background: var(--h5box-taskbar-background, rgb(18 22 32 / 88%)); color: var(--h5box-taskbar-color, #e8e8e8);
+  max-width: min(720px, 90%); outline: none; padding: 12px; border-radius: 10px; background: var(--h5box-taskbar-background, rgb(18 22 32 / 88%)); color: var(--h5box-taskbar-color, #e8e8e8);
   box-shadow: 0 10px 34px rgb(0 0 0 / 50%); -webkit-backdrop-filter: blur(22px); backdrop-filter: blur(22px); font: 13px/1.3 var(--h5box-font, system-ui, sans-serif); }
 .switch button { all: unset; box-sizing: border-box; width: 128px; height: 92px; padding: 10px 8px 6px; display: flex; flex-direction: column; align-items: center; gap: 8px;
   border: 2px solid transparent; border-radius: 7px; cursor: default; }
@@ -38,6 +38,8 @@ export interface WinKeysHost {
   focus(): void;
   /** The desktop's view takes the keyboard (no window has it). */
   desk(): void;
+  /** The display is told no window has the keyboard (the one that had it hears leave): the panel's, while it is up. */
+  hold(): void;
 }
 
 export interface WinKeys {
@@ -62,8 +64,10 @@ export function createWinKeys(h: WinKeysHost): WinKeys {
   const doc = h.root.ownerDocument;
   const label = windowWords(h.lang).switchWindows;
   const update = (id: number, change: WindowChange): void => void (h.call('update', id, change) as Promise<void>).catch(() => {});
+  /** The window given the keyboard here (null: the desktop), until a layout has it there: the layouts on their way say otherwise. */
+  let gave: number | null | undefined;
   const activate = (id: number): void => {
-    update(id, { focused: true });
+    update((gave = id), { focused: true });
     h.focus();
   };
 
@@ -71,20 +75,33 @@ export function createWinKeys(h: WinKeysHost): WinKeys {
   let panel: HTMLElement | null = null;
   let list: ScreenWindow[] = [];
   let at = 0;
+  /** The window that had the keyboard as the panel came up (null: the desktop, or none): Esc gives it back. */
+  let was: number | null = null;
   const choose = (i: number): void => {
     at = (i + list.length) % list.length;
     [...panel!.children].forEach((b, j) => b.setAttribute('aria-selected', String(j === at)));
+    const b = panel!.children[at] as HTMLElement;
+    panel!.setAttribute('aria-activedescendant', b.id);
   };
   const close = (): void => {
-    panel?.remove();
+    const p = panel;
     panel = null;
+    p?.remove();
     h.root.removeEventListener('keyup', onUp, true);
-    doc.defaultView?.removeEventListener('blur', close);
   };
   const pick = (i: number): void => {
     const w = list[i];
     close();
     if (w) activate(w.id);
+  };
+  /** Esc, or a window of the panel's gone: the keyboard back where it was (the desktop where that window is gone too). */
+  const cancel = (): void => {
+    close();
+    if (was !== null && h.windows().some((w) => w.id === was)) activate(was);
+    else {
+      gave = null;
+      h.desk();
+    }
   };
   // Alt let go: the one chosen. Other keys' ups are the screen's to ignore (it had none of their downs).
   function onUp(ev: Event): void {
@@ -92,16 +109,20 @@ export function createWinKeys(h: WinKeysHost): WinKeys {
   }
   const step = (back: boolean): void => {
     if (panel) return choose(at + (back ? -1 : 1));
-    list = h.windows().filter((w) => w.modal?.owner == null).reverse();
-    if (list.length < 2) return void (list[0] && activate(list[0].id));
+    const ws = h.windows();
+    list = ws.filter((w) => w.modal?.owner == null).reverse();
+    if (!list.length) return;
+    was = gave !== undefined ? gave : (ws.find((w) => w.info.focused)?.id ?? null);
     panel = doc.createElement('div');
     panel.className = 'switch';
+    panel.tabIndex = -1;
     panel.setAttribute('role', 'listbox');
     panel.setAttribute('aria-label', label);
     list.forEach((w, i) => {
       const b = doc.createElement('button');
       b.type = 'button';
       b.setAttribute('role', 'option');
+      b.id = `h5box-switch-${i}`;
       h.shell.decorate?.(b, w);
       // The window's own title (the taskbar's is its application's name).
       const title = w.info.title || w.info.appId || b.textContent || `window ${w.id}`;
@@ -113,8 +134,17 @@ export function createWinKeys(h: WinKeysHost): WinKeys {
       panel!.append(b);
     });
     h.root.append(panel);
+    // The keyboard is the panel's: the display first (the window that had it hears leave), then the page's focus.
+    h.hold();
+    panel.focus({ preventScroll: true });
+    // The focus gone elsewhere: to something of the screen's (a press there), that decides; else (another window of the
+    // browser, the embedder's page) the display gives it back.
+    panel.addEventListener('focusout', (ev) => {
+      if (!panel) return;
+      close();
+      if (!h.root.contains(ev.relatedTarget as Node | null) && was !== null) update(was, { focused: true });
+    });
     h.root.addEventListener('keyup', onUp, true);
-    doc.defaultView?.addEventListener('blur', close);
     choose(back ? -1 : 1);
   };
 
@@ -140,13 +170,17 @@ export function createWinKeys(h: WinKeysHost): WinKeys {
 
   return {
     key(ev) {
-      if (ev.isComposing || ev.keyCode === 229 || ev.ctrlKey) return;
+      if (ev.isComposing || ev.keyCode === 229) return;
       const { code } = ev;
-      if (ev.altKey && !ev.metaKey) {
-        // While the panel is up every key is its: none goes to the program.
-        if (code === 'PageDown' || code === 'PageUp' || code === 'Tab') step(code === 'PageUp' || (code === 'Tab' && ev.shiftKey));
-        else if (code === 'Escape' && panel) close();
-        else if (!panel) return;
+      const go = code === 'PageDown' || code === 'PageUp' || code === 'Tab';
+      // While the panel is up every key is its (Ctrl, Meta with Alt too): none goes to the program.
+      if (panel) {
+        if (code === 'Escape') cancel();
+        else if (go) step(code === 'PageUp' || ev.shiftKey);
+      } else if (ev.ctrlKey) return;
+      else if (ev.altKey && !ev.metaKey) {
+        if (!go) return;
+        step(code === 'PageUp' || ev.shiftKey);
       } else if (ev.metaKey && !ev.altKey && (code === 'KeyD' || Object.hasOwn(META, code))) {
         const w = h.windows().find((x) => x.info.focused);
         if (code === 'KeyD') showDesktop();
@@ -159,7 +193,8 @@ export function createWinKeys(h: WinKeysHost): WinKeys {
       // Shown again (opened, raised, restored) once all were down: the next press minimizes again.
       if (saved && !armed) armed = saved.ids.every((id) => ws.find((w) => w.id === id)?.hidden !== false);
       else if (saved && ws.some((w) => !w.hidden)) saved = null;
-      if (panel && list.some((w) => !ws.some((x) => x.id === w.id))) close();
+      if (gave === null ? !ws.some((w) => w.info.focused) : !ws.some((w) => w.id === gave && !w.info.focused)) gave = undefined;
+      if (panel && list.some((w) => !ws.some((x) => x.id === w.id))) cancel();
     },
     showDesktop,
     remove: close,

@@ -8,7 +8,9 @@
 // top, maximized; two presses on a tiled one maximize it. Three windows (the program, a file window, a notepad):
 // Alt+PageDown let go at once goes back to the one before, held goes on, Esc cancels, a cell pressed is chosen, the program
 // hears none of these keys; the notepad to the right edge and off. Show desktop and back as they were; once a window was opened meanwhile, all down again.
-// Meta+arrows. The words in Chinese (the page) and English (the frame); at a devicePixelRatio of 1.25 the preview and the
+// Meta+arrows. Before any file window (the image has no ~/Desktop) the windows' script comes by itself; with one window,
+// a panel of one; while the panel is up the program has no keyboard (it hears Alt down, leave, enter). Many windows in a
+// small screen: the panel scrolls to the cell chosen. The words in Chinese (the page) and English (the frame); at a devicePixelRatio of 1.25 the preview and the
 // frame let go agree (the page's pass). Playwright's Firefox can neither evaluate in nor send input into a cross-origin frame: there the
 // steps are skipped.
 import { linkCachedImage } from '../../integration/image-cache.ts';
@@ -163,14 +165,31 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     return id;
   };
 
-  /** Before any file window (the box has no ~/Desktop): the windows' script comes by itself, and its keys work. */
+  /**
+   * Before any file window (the box has no ~/Desktop): the windows' script comes by itself and its keys work. One window: a
+   * panel of one cell all the same. The keyboard is the panel's while it is up: Term hears Alt go down, then leave, then
+   * nothing (not Ctrl+Alt+Q, not Esc) until enter (Esc: back to it; Alt let go: it, chosen).
+   */
   const alone = async (p, frame, term) => {
     await shows(p, frame, 'desktop.files.js, no file window opened', (x) => x.scripts.includes('desktop.files.js'));
     await clickIn(p, ...(({ x, y }) => [x, y])(titleOf(frameOf(await state(p, frame), term))));
-    await p.keyboard.press('Meta+KeyD');
-    await settled(p, 'Meta+D: minimized', (ws) => of(ws, term).state === 'minimized');
-    await p.keyboard.press('Meta+KeyD');
-    await settled(p, 'Meta+D: back', (ws) => of(ws, term).focused);
+    for (const end of ['Escape', 'Alt']) {
+      const from = (await termLog(p)).length;
+      const heard = async () => (await termLog(p)).slice(from).split('\n').filter((l) => /^(key|enter|leave)\b/.test(l));
+      await p.keyboard.down('Alt');
+      await p.keyboard.press('PageDown');
+      const s = await shows(p, frame, 'a panel of one', (x) => x.switcher);
+      assert.deepEqual(s.switcher.cells.map((c) => [c.text, c.selected]), [['Term', true]]);
+      await until(p, 'Term left', async () => (await heard()).includes('leave'));
+      await p.keyboard.press('Control+KeyQ');
+      await p.keyboard.press('KeyQ');
+      if (end === 'Escape') await p.keyboard.press('Escape');
+      await p.keyboard.up('Alt');
+      await shows(p, frame, `${end}: no panel`, (x) => !x.switcher);
+      await until(p, 'Term entered again', async () => (await heard()).includes('enter'));
+      assert.deepEqual(await heard(), ['key 56 1', 'leave', 'enter'], end);
+      await settled(p, 'Term with the keyboard', (ws) => of(ws, term).focused);
+    }
   };
 
   /** Dragged to the left edge, off it, to the top; two presses on a tiled window. */

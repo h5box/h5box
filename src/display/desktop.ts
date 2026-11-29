@@ -690,7 +690,7 @@ export function createDesktop(h: DesktopHost): Desktop {
 
   // --- the keys for windows (winkeys.ts, in desktop.files.js): here a look at the modifiers; nothing until that script is here ---
   let wk: import('./winkeys.ts').WinKeys | undefined;
-  const winKeys = (m: typeof import('./files/window.ts')) => (wk ??= m.createWinKeys({ root: h.root, lang, shell, call: h.call, windows: () => windows, focus: h.focus, desk: () => deskView.focus() }));
+  const winKeys = (m: typeof import('./files/window.ts')) => (wk ??= m.createWinKeys({ root: h.root, lang, shell, call: h.call, windows: () => windows, focus: h.focus, desk: () => deskView.focus(), hold: () => claim(null) }));
   // Before it is here, such a key asks for it (the key itself is not done afterwards).
   const onKey = (ev: KeyboardEvent): void => void ((ev.altKey || ev.metaKey) && (mod ? winKeys(mod).key(ev) : load().catch(() => {})));
   h.root.addEventListener('keydown', onKey as EventListener, true);
