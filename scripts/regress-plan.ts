@@ -57,6 +57,8 @@ export const USES: Record<string, { bundles: string[]; source: RegExp }> = {
   // name or its step), and its WebGPU.
   gpu: { bundles: ['gpu.worker.js'], source: /gpu|gles|opengl|\begl\b|webgl|es2gears|raylib|imgui|egui|sdl3-gl|wordcraft|gridcraft/i },
   webgpu: { bundles: ['gpu.webgpu.js'], source: /webgpu|wgpu/i },
+  // The display's session bus, which the kernel's worker loads when a program first connects to it.
+  bus: { bundles: ['display.bus.js'], source: /\bdisplay\.bus\.js\b|DBUS_SESSION_BUS_ADDRESS|session-bus-cases/ },
   audio: { bundles: ['audio.js', 'audio.worklet.js'], source: /\.audio\.\w|\baudio\.js\b|\/dev\/dsp\b/ },
   // The site's front page, the desktop (demo/index.html, demo/desktop.ts): the steps that open it name its script.
   'desktop-page': { bundles: ['computer.js'], source: /\bcomputer\.js\b/ },

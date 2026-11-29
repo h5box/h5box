@@ -523,9 +523,12 @@ const NOTEPAD_WINDOW_EN: NotepadWindowWords = {
 export const notepadWords = (lang: string): NotepadWords => (zh(lang) ? NOTEPAD_ZH : NOTEPAD_EN);
 export const notepadWindowWords = (lang: string): NotepadWindowWords => (zh(lang) ? NOTEPAD_WINDOW_ZH : NOTEPAD_WINDOW_EN);
 
-// The file chooser's (docs/desktop.md 选择框), in desktop.files.js with the file windows.
+// The file chooser's (docs/desktop.md 选择框), in desktop.files.js with the file windows. Its titles where none was asked
+// for are the display's too (windows(), display.ts pick()).
+export const PICK_TITLES_ZH = { open: '打开', save: '另存为', folder: '选择文件夹' };
+export const PICK_TITLES_EN = { open: 'Open', save: 'Save As', folder: 'Select Folder' };
 const PICKER_ZH = {
-  titles: { open: '打开', save: '另存为', folder: '选择文件夹' },
+  titles: PICK_TITLES_ZH,
   accept: { open: '打开', save: '保存', folder: '选择文件夹' },
   cancel: '取消',
   fileName: '文件名：',
@@ -549,7 +552,7 @@ const PICKER_ZH = {
 export type PickerWords = typeof PICKER_ZH;
 
 const PICKER_EN: PickerWords = {
-  titles: { open: 'Open', save: 'Save As', folder: 'Select Folder' },
+  titles: PICK_TITLES_EN,
   accept: { open: 'Open', save: 'Save', folder: 'Select Folder' },
   cancel: 'Cancel',
   fileName: 'File name:',

@@ -5,7 +5,7 @@
 //   h5box-dist-<version>.tar.gz   one directory, h5box-dist-<version>/: every file the build wrote to
 //                                 dist/ (h5box.js, agent.js, agent.desktop.js, lite.js, kernel.worker.js,
 //                                 process.worker.js, lite.worker.js, frame.html, frame.js, portal.sw.js,
-//                                 portal.capture.js, display.js, screen.js, shell.js, desktop.js, webwin.js,
+//                                 portal.capture.js, display.js, display.bus.js, screen.js, shell.js, desktop.js, webwin.js,
 //                                 display.worker.js, gpu.worker.js, gpu.webgpu.js, audio.js, audio.worklet.js
 //                                 and their source maps), LICENSE, NOTICE, LICENSES/ (the licence texts
 //                                 NOTICE points to, whole), THIRD-PARTY-LICENSES.txt (the licences of

@@ -7,6 +7,7 @@ import { E, KError } from '../../shared/errno.ts';
 import type { File } from '../fs/file.ts';
 import type { MemNode } from '../fs/memfs.ts';
 import type { Kernel } from '../kernel.ts';
+import { WaitQueue, sleepOn } from '../wait.ts';
 import { Socket } from './socket.ts';
 
 /** How many connections may wait to be accepted (SOMAXCONN). */
@@ -25,9 +26,13 @@ export class HostUnixConnection {
     this.sock = sock;
   }
 
-  /** The process that connected. */
+  /** The process that connected, and its user when it connected. */
   get pid(): number {
     return this.sock.peerCred?.pid ?? 0;
+  }
+
+  get uid(): number | undefined {
+    return this.sock.peerCred?.uid;
   }
 
   /** The bytes that came next and the files that came with them (references of the caller's); no bytes at the end. */
@@ -60,6 +65,29 @@ export class HostUnixConnection {
     this.closed = true;
     this.interrupt?.();
     this.sock.closeFromHost();
+  }
+
+  /**
+   * Resolves once the process, having read all that was sent so far, looks for more (a read that finds nothing, or
+   * waits; a poll without input), or `ms` after it read it all without looking (which counts as a look from then on);
+   * or once it no longer reads (it closed, or the host did).
+   */
+  async idle(ms: number): Promise<void> {
+    let readAt = 0;
+    for (;;) {
+      const peer = this.sock.peer;
+      const rx = peer?.rx;
+      if (this.closed || !peer || !rx || rx.readers === 0 || peer.lookedSinceSent) return;
+      let left: number | undefined;
+      if (rx.available === 0) {
+        readAt ||= performance.now();
+        left = readAt + ms - performance.now();
+        // Taken as a look, so that asking again with nothing sent since does not wait again.
+        if (left <= 0) return peer.lookedEmpty();
+      }
+      const look = (peer.lookWait ??= new WaitQueue());
+      await sleepOn(null, [rx.writeWait, look], left);
+    }
   }
 }
 

@@ -23,9 +23,12 @@ export default async function ({ page, url, step, assert, has, requested }) {
   try {
     for (const where of ['page', 'frame']) {
       await step(`display (${where}): a Python client's window, its picture decoded in the page, input there and back, close${sdl ? '; the same for SDL3' : ''}`, async () => {
+        const before = requested.length;
         const r = await page.evaluate(run, { frameUrl: where === 'frame' ? frameUrl : null, client: WAYLAND_CLIENT_PY, w: W, h: H, sdl: sdl ? SDL : null });
+        // No program connected to the session bus: its script is not fetched (89-display-portal.mjs: once when one does).
+        assert.equal(requested.slice(before).filter((u) => u.endsWith('/display.bus.js')).length, 0);
         assert.equal(r.error, undefined, `${r.error}\n${r.out}\n${r.sdl?.out ?? ''}`);
-        assert.deepEqual(r.env, { XDG_RUNTIME_DIR: '/run/user/0', WAYLAND_DISPLAY: 'wayland-0' });
+        assert.deepEqual(r.env, { XDG_RUNTIME_DIR: '/run/user/0', WAYLAND_DISPLAY: 'wayland-0', DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/0/bus' });
         assert.deepEqual(r.windows.map((w) => [w.title, w.appId, w.x, w.y, w.width, w.height, w.focused]), [['web', 'org.example.web', 0, 0, W, H, true]]);
         assert.deepEqual(r.size, [1280, 800]);
         for (const [x, y] of corners(W, H)) assert.deepEqual(r.pixels[`${x},${y}`], [...quadrant(x, y, W, H, 'ffff00'), 255], `pixel ${x}, ${y}`);
@@ -76,7 +79,7 @@ async function run({ frameUrl, client, w, h, sdl }) {
     let t0 = performance.now();
     await box.display.enable();
     r.enableMs = Math.round(performance.now() - t0);
-    r.env = { XDG_RUNTIME_DIR: box.env.XDG_RUNTIME_DIR, WAYLAND_DISPLAY: box.env.WAYLAND_DISPLAY };
+    r.env = { XDG_RUNTIME_DIR: box.env.XDG_RUNTIME_DIR, WAYLAND_DISPLAY: box.env.WAYLAND_DISPLAY, DBUS_SESSION_BUS_ADDRESS: box.env.DBUS_SESSION_BUS_ADDRESS };
     await box.writeFile('/tmp/wl.py', client);
     const proc = box.run('/usr/bin/python3', ['/tmp/wl.py', 'web', 'org.example.web', String(w), String(h), 'ffff00'], {
       onStdout: (d) => (r.out += decoder.decode(d)),

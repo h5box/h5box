@@ -32,11 +32,14 @@ import { Client, type ClientHost, type Resource } from './client.ts';
 import { Clipboard, type HostData, hostData, MAX_DATA, textData } from './clipboard.ts';
 import { posixLocale } from './desktop-entry.ts';
 import { DECIDE_MS, type DropData, dropData, Drags } from './dnd.ts';
-import type { BoxFiles, DisplayHost, FileHandle, FilePlace, GpuLink } from './host.ts';
+import type { BoxFiles, DisplayHost, FileHandle, FilePlace, GpuLink, Listener } from './host.ts';
+import { BusGate } from './bus-gate.ts';
 import { keymapText, MOD, Modifiers } from './keymap.ts';
 import { BUTTON_CODES, KEY_CODES, keyFor, typedKeys, VISIBLE_ASCII } from './keys.ts';
 import { checkAnswer, checkPick, filesPath, type PickAnswer, type PickOptions } from './pick.ts';
+import { PICK_TITLES_EN, PICK_TITLES_ZH } from './files/words.ts';
 import { encodePng } from './png.ts';
+import type { Tell } from './portal.ts';
 import { convert, fitWithin } from './pixels.ts';
 import { ADJUST_BITS, complete, MAX_ANCHOR, newRules, place as placePopup, type Rect, type Rules } from './positioner.ts';
 import { CURSOR_SHAPES, ERR, GLOBALS } from './protocol.ts';
@@ -248,6 +251,8 @@ const WEB_PLACEHOLDER = [0x3c, 0x44, 0x52, 0xff];
 
 const RUNTIME_DIR = '/run/user/0';
 const SOCKET = 'wayland-0';
+/** The session bus's socket (portal.ts). */
+const BUS = 'bus';
 const MAX_CLIENTS = 64;
 /** Sub-surfaces in sub-surfaces: toolkits nest a few; deeper only exhausts the stack of what walks the tree (K12). */
 const MAX_SUBSURFACE_DEPTH = 64;
@@ -779,6 +784,10 @@ export class Display implements ClientHost {
   asker: ((ask: WebAsk) => void) | null = null;
   private readonly asks = new Map<number, { resolve(reply: unknown): void; timer: ReturnType<typeof setTimeout> }>();
   private nextAsk = 1;
+  /** The session bus and its file chooser portal (bus-gate.ts, portal.ts), from start(); when each window last got the keyboard. */
+  private portal: BusGate | null = null;
+  private readonly focusedAt = new WeakMap<Window, number>();
+  private focusCount = 0;
   private nextWindow = 1;
   private nextCanvas = 1;
   /** The cursor the client under the pointer set since the pointer came to it (null: none yet, the default). */
@@ -872,11 +881,14 @@ export class Display implements ClientHost {
 
   /** Starts listening; clients may connect from now on. */
   start(): DisplayInfo {
-    this.host.listen(`${RUNTIME_DIR}/${SOCKET}`);
+    const wayland = this.host.listen(`${RUNTIME_DIR}/${SOCKET}`);
+    // The windows as the portal looks for a caller's (portal.ts Windows).
+    const windows = () => this.windows.map((w) => [w.top.res.client.pid, w.id, this.focusedAt.get(w) ?? 0, this.appOf(w.top).app || w.top.appId] as const);
+    this.portal = new BusGate(this.host.listen(`${RUNTIME_DIR}/${BUS}`), this.host, windows, this.log_, this);
     const keymap = new TextEncoder().encode(`${keymapText()}\0`);
     this.keymap = this.host.createFile(keymap);
     this.keymapSize = keymap.byteLength;
-    void this.acceptLoop();
+    void this.acceptLoop(wayland);
     return this.info();
   }
 
@@ -887,7 +899,7 @@ export class Display implements ClientHost {
       scale: this.scale,
       frameRate: this.frameRate,
       socket: `${RUNTIME_DIR}/${SOCKET}`,
-      env: { XDG_RUNTIME_DIR: RUNTIME_DIR, WAYLAND_DISPLAY: SOCKET },
+      env: { XDG_RUNTIME_DIR: RUNTIME_DIR, WAYLAND_DISPLAY: SOCKET, DBUS_SESSION_BUS_ADDRESS: `unix:path=${RUNTIME_DIR}/${BUS}` },
     };
   }
 
@@ -898,9 +910,9 @@ export class Display implements ClientHost {
     return o.width === h.width && o.height === h.height && o.scale === h.scale && o.frameRate === this.frameRate;
   }
 
-  private async acceptLoop(): Promise<void> {
+  private async acceptLoop(wayland: Listener): Promise<void> {
     for (;;) {
-      const conn = await this.host.accept();
+      const conn = await wayland.accept();
       if (this.clients.size >= MAX_CLIENTS) {
         this.log_(`display: more than ${MAX_CLIENTS} clients: the connection of process ${conn.pid} is closed`);
         conn.close();
@@ -2433,6 +2445,7 @@ export class Display implements ClientHost {
     if (old === w) return;
     if (this.grabs.length && this.grabs[0].window !== w) this.dismissGrabs();
     this.focus = w;
+    if (w) this.focusedAt.set(w, ++this.focusCount);
     this.keyboardTo(null);
     if (old?.top.window) this.configure(old.top);
     if (w) {
@@ -2718,6 +2731,7 @@ export class Display implements ClientHost {
     this.reschedule();
     if (screen.desktop) screen.page.postMessage({ type: 'launches', launches: this.appRegistry!.launching() });
     this.tellOperator();
+    this.portal?.set(true, this.portal.tell);
     return this.info();
   }
 
@@ -2746,6 +2760,7 @@ export class Display implements ClientHost {
     this.watchFiles([]);
     this.arbiter.detach();
     this.tellOperator();
+    this.portal?.set(false, this.portal.tell);
   }
 
   /** Frame callbacks that wait are asked for again, the way they come now (the page's frames, or the timer). */
@@ -2852,11 +2867,11 @@ export class Display implements ClientHost {
           this.refresh();
         }
       } else if (m.type === 'title') {
-        // A notepad's title (with the mark of changes not saved), and its file where it was saved as another; a file chooser's title in the desktop's words.
+        // A notepad's title (with the mark of changes not saved), and its file where it was saved as another.
         const w = this.stack.find((x) => x.id === m.window);
-        if (w && isPage(w) && (w.notepad || w.picker) && typeof m.title === 'string') {
+        if (w && isPage(w) && w.notepad && typeof m.title === 'string') {
           w.title = m.title.slice(0, MAX_TITLE);
-          if (w.notepad && filesPath(m.path)) w.notepad = { path: plainPath(m.path) };
+          if (filesPath(m.path)) w.notepad = { path: plainPath(m.path) };
           this.refresh();
         }
       } else if (m.type === 'picked') {
@@ -3164,6 +3179,16 @@ export class Display implements ClientHost {
     a.resolve(reply);
   }
 
+  /** Who hears of the programs' file chooser requests (portal.ts), and that one is void; null: no one (they are answered 2). */
+  watchFileAsks(tell: Tell | null): void {
+    this.portal?.set(this.portal.page, tell);
+  }
+
+  /** The embedder's answer to file ask `ask` (FileAnswer; anything else is a cancel). */
+  fileAnswer(ask: number, reply: unknown): void {
+    this.portal?.answer(ask, reply);
+  }
+
   /**
    * A web window showing `web` (`address` in the box), titled `title`, WEB_WIDTH × WEB_HEIGHT units (within the output's
    * work area), placed as new windows are, on top with the keyboard (an agent's, as add() says); its id. EAGAIN past
@@ -3378,9 +3403,9 @@ export class Display implements ClientHost {
    * one that is wrong), modal over window `options.window` where it is given (ENOENT for no such window, EBUSY for one
    * that has a modal one already); a window of its own otherwise. Resolves with the paths chosen, or { cancel: true }
    * when it goes unanswered: closed, its owner gone, the display taken off the page. EOPNOTSUPP unless the display is
-   * on a page with a desktop; EAGAIN past MAX_PAGE_WINDOWS.
+   * on a page with a desktop; EAGAIN past MAX_PAGE_WINDOWS. `shown` (the portal's, portal.ts Chooser) hears its window's id.
    */
-  async pick(options: unknown): Promise<PickAnswer> {
+  async pick(options: unknown, shown?: (id: number) => void): Promise<PickAnswer> {
     if (!this.screen?.desktop) throw new DisplayError(EOPNOTSUPP, "the file chooser is the desktop's: the display is on no page with one (box.display.attach(el, { desktop: true }))");
     let o: PickOptions;
     try {
@@ -3391,8 +3416,9 @@ export class Display implements ClientHost {
     const owner = o.window === null ? undefined : this.stack.find((w) => w.id === o.window);
     if (o.window !== null && !owner) throw new DisplayError(ENOENT, `pick: no window ${o.window}`);
     if (owner && this.modalOf(owner)) throw new DisplayError(EBUSY, `pick: window ${o.window} has a modal window over it already`);
-    const id = this.openPage({ picker: o, address: '', title: o.title }, 'pick', PICK_WIDTH, PICK_HEIGHT, false);
+    const id = this.openPage({ picker: o, address: '', title: o.title || (/^zh(?![a-z])/i.test(this.screen.lang ?? '') ? PICK_TITLES_ZH : PICK_TITLES_EN)[o.kind] }, 'pick', PICK_WIDTH, PICK_HEIGHT, false);
     const w = this.stack.find((x): x is PageWindow => x.id === id)!;
+    shown?.(id);
     if (owner) {
       // In the middle of its owner, within the work area.
       w.over = owner;

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Builds h5box.
 //
-//   dist/                the library: h5box.js (+ agent.js, with agent.desktop.js) + kernel.worker.js + process.worker.js (+ display.js,
+//   dist/                the library: h5box.js (+ agent.js, with agent.desktop.js) + kernel.worker.js + process.worker.js (+ display.js with display.bus.js,
 //                        and screen.js + display.worker.js + shell.js + desktop.js + desktop.files.js + desktop.tasks.js + desktop.notepad.js + webwin.js, which show the display on a page,
 //                        and gpu.worker.js, a process's OpenGL ES on WebGL, with gpu.webgpu.js, its webgpu.h on WebGPU),
 //                        portal.sw.js with portal.capture.js (what a portal document loads to
@@ -99,6 +99,9 @@ function targets(outdir, entry) {
     },
     // display.js: the display (src/display, docs/display.md), which the kernel's worker loads (importScripts) when it is enabled.
     { ...common, entryPoints: { display: 'src/display/index.ts' }, outdir, format: 'iife', globalName: 'h5boxDisplay' },
+    // display.bus.js: the display's session bus with its file chooser portal (src/display/portal.ts), which the kernel's
+    // worker loads (importScripts) when a process first connects to the bus.
+    { ...common, entryPoints: { 'display.bus': 'src/display/portal.ts' }, outdir, format: 'iife', globalName: 'h5boxBus' },
     // gpu.webgpu.js: a GPU worker's webgpu.h (src/gpu/webgpu.ts, docs/webgpu.md), which it loads (importScripts) when a process first asks.
     { ...common, entryPoints: { 'gpu.webgpu': 'src/gpu/webgpu.ts' }, outdir, format: 'iife', globalName: 'h5boxWebGpu' },
     // A lite box's worker: just-bash, whose browser build imports node:zlib for commands it leaves out, with h5box's patches.

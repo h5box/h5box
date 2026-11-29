@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { Client, MAX_OBJECTS } from '../../src/display/client.ts';
 import { Display, type DisplayOptions, type WebAsk } from '../../src/display/display.ts';
-import type { ClientConnection, DisplayHost, FileHandle, GpuLink } from '../../src/display/host.ts';
+import type { ClientConnection, DisplayHost, FileHandle, GpuLink, Listener } from '../../src/display/host.ts';
 import { KEYMAP_CODES, keymapText, MOD, Modifiers } from '../../src/display/keymap.ts';
 import { KEY_CODES } from '../../src/display/keys.ts';
 import { convert } from '../../src/display/pixels.ts';
@@ -17,6 +17,8 @@ import type { FromPage, FromPainter, ScreenCursor, ScreenFrame, ToPage, ToPainte
 import { utf8Length, utf8Pieces } from '../../src/display/textinput.ts';
 import { decodeArgs, encodeMessage, INTERFACES, MAX_MESSAGE, ProtocolError, type Value } from '../../src/display/wire.ts';
 import { decodePng } from '../integration/display-cases.ts';
+import { Peer, until as untilGot } from './dbus-peer.ts';
+import type { FileAskEvent } from '../../src/display/portal.ts';
 
 const tick = (): Promise<void> => new Promise((r) => setImmediate(r));
 
@@ -71,12 +73,32 @@ class FakeHost implements DisplayHost {
   private conns: FakeConn[] = [];
   private accepting: ((c: FakeConn) => void) | null = null;
 
-  listen(path: string): void {
+  listen(path: string): Listener {
+    // The session bus's socket: its clients come from busConnect().
+    if (path.endsWith('/bus')) {
+      this.busPath = path;
+      return { accept: () => new Promise((r) => (this.busAccepting = r)) };
+    }
     this.path = path;
+    return { accept: () => this.accept() };
   }
   accept(): Promise<ClientConnection> {
     const c = this.conns.shift();
     return c ? Promise.resolve(c) : new Promise((r) => (this.accepting = r));
+  }
+  busPath = '';
+  /** The session bus's module (DisplayHost.loadBus), and how many times it was asked for. */
+  busLoads = 0;
+  loadBus(): Promise<typeof import('../../src/display/portal.ts')> {
+    this.busLoads++;
+    return import('../../src/display/portal.ts');
+  }
+  private busAccepting: ((c: ClientConnection) => void) | null = null;
+  /** A client of the session bus (one at a time, accepted before the next). */
+  busConnect(peer: Peer): void {
+    const a = this.busAccepting!;
+    this.busAccepting = null;
+    a(peer);
   }
   connect(pid: number): FakeConn {
     const c = new FakeConn(pid, this);
@@ -115,8 +137,8 @@ class FakeHost implements DisplayHost {
     return this.file(data.slice());
   }
   /** The processes the test says what they are (DisplayHost.process): by default none is known. */
-  readonly procs = new Map<number, { group: object; terminal: boolean }>();
-  process(pid: number): { group: object | null; terminal: boolean } | null {
+  readonly procs = new Map<number, { group: object; terminal: boolean; parent?: number; name?: string }>();
+  process(pid: number): { group: object | null; terminal: boolean; parent?: number; name?: string } | null {
     return this.procs.get(pid) ?? null;
   }
   release(h: FileHandle): void {
@@ -4924,6 +4946,27 @@ describe('display: file windows (docs/desktop.md 文件窗口)', () => {
     });
   });
   describe('the file chooser (docs/desktop.md 选择框)', () => {
+    it("pick(): in windows() from the first moment with the title on its title bar: the one asked, else the desktop's language's", async () => {
+      const { display } = await setup();
+      for (const [lang, titles] of [['zh-CN', ['打开', '另存为', '选择文件夹']], ['en', ['Open', 'Save As', 'Select Folder']]] as const) {
+        const page = new MessageChannel();
+        const painter = new MessageChannel();
+        page.port1.onmessage = () => {};
+        painter.port1.onmessage = () => {};
+        try {
+          display.attach({ page: page.port2, painter: painter.port2, width: 400, height: 300, scale: 1, visible: true, shell: SHELL, clipboard: false, desktop: true, lang });
+          const asked = (['open', 'save', 'folder'] as const).map((kind) => (display.pick({ kind }), display.windowList().at(-1)!.title));
+          assert.deepEqual(asked, titles, lang);
+          void display.pick({ kind: 'open', title: 'Mine' });
+          assert.equal(display.windowList().at(-1)!.title, 'Mine');
+        } finally {
+          display.detach();
+          page.port1.close();
+          painter.port1.close();
+        }
+      }
+    });
+
     it("pick(): only on a page with a desktop; each part checked, naming the one that is wrong; kind 'picker'; the page's answer (checked), or nothing chosen where it goes unanswered", async () => {
       const { display } = await setup();
       await assert.rejects(display.pick({ kind: 'open' }), errno(95, /no page with one/));
@@ -4946,13 +4989,12 @@ describe('display: file windows (docs/desktop.md 文件窗口)', () => {
         assert.equal(display.windowList().length, 1, 'none opened');
         // Answered: what the page says, checked (one path but where several are asked for; a filter of its own).
         const asked = display.pick({ kind: 'open', filters: [{ name: 'Text', patterns: ['*.txt'], mimes: [] }] });
-        await until(() => layoutOf(p).length === 2, 'the layout with it');
+        // From the first moment, titled as its title bar is: in the desktop's words where it was asked for none.
         const w = display.windowList()[1];
-        assert.deepEqual([w.kind, w.title, w.pid, w.focused], ['picker', '', 0, true], 'untitled until the page titles it in its words');
+        assert.deepEqual([w.kind, w.title, w.pid, w.focused], ['picker', 'Open', 0, true]);
+        await until(() => layoutOf(p).length === 2, 'the layout with it');
         const sw = layoutOf(p)[1];
-        assert.deepEqual([sw.picker?.kind, sw.modal, sw.blocked], ['open', { owner: null, flash: 0 }, undefined]);
-        p.fromPage({ type: 'title', window: w.id, title: '打开' });
-        await until(() => display.windowList()[1]?.title === '打开', 'titled in the desktop\'s words');
+        assert.deepEqual([sw.picker?.kind, sw.modal, sw.blocked, sw.info.title], ['open', { owner: null, flash: 0 }, undefined, 'Open']);
         await assert.rejects(display.screenshot({ window: w.id }), errno(95, /a file chooser/));
         p.fromPage({ type: 'picked', window: w.id, answer: { paths: ['/root/a.txt'], filter: 0 } });
         assert.deepEqual(await asked, { paths: ['/root/a.txt'], filter: 0 });
@@ -5170,6 +5212,133 @@ describe('display: file windows (docs/desktop.md 文件窗口)', () => {
         display.detach();
       }
     });
+
+    it("on a desktop with no handler the desktop's chooser answers, modal over the caller's window; a handler first; Close closes it; a second for the window 2", async () => {
+      const host = new FilesHost();
+        const logs: string[] = [];
+        const display = new Display(host, { width: 1200, height: 900 }, (m) => logs.push(m));
+        display.start();
+        const PORTAL = 'org.freedesktop.portal.Desktop';
+        const open = (c: Peer) => c.ask(PORTAL, '/org/freedesktop/portal/desktop', 'org.freedesktop.portal.FileChooser', 'OpenFile', 'ssa{sv}', ['', 'Open', new Map()]);
+        const response = (c: Peer, path: string) => untilGot(() => c.messages.find((m) => m.member === 'Response' && m.path === path), 'Response');
+      const p = attachPage(display, { width: 1200, height: 900, scale: 1 }, true, SHELL, false, true);
+      try {
+        const w = await connect(host, 7);
+        const ids = await w.setup();
+        await w.window(host, ids, 300, 200, solid(300, 200, [0, 0, 255, 255]));
+        const owner = display.windowList()[0].id;
+        const c = new Peer(7);
+        host.busConnect(c);
+        await c.hello();
+        const path = (await open(c)).body[0] as string;
+        await until(() => display.windowList().length === 2, 'the chooser');
+        const chooser = display.windowList()[1];
+        assert.deepEqual([chooser.kind, chooser.focused], ['picker', true]);
+        await until(() => layoutOf(p).find((x) => x.id === chooser.id)?.modal?.owner === owner, 'modal over the caller\'s window');
+        assert.deepEqual(layoutOf(p).find((x) => x.id === chooser.id)?.picker, { kind: 'open', multiple: false, title: 'Open', acceptLabel: '', filters: [], currentFilter: null, currentName: '', currentFolder: '', window: owner, app: '' });
+        // Another for the same window: 2 at once, logged; the page's answer is the program's.
+        assert.deepEqual((await response(c, (await open(c)).body[0] as string)).body, [2, new Map()]);
+        assert.ok(logs.some((l) => /a file chooser is open for its window already/.test(l)), logs.join('\n'));
+        p.fromPage({ type: 'picked', window: chooser.id, answer: { paths: ['/root/新 a.txt'] } });
+        assert.deepEqual((await response(c, path)).body, [0, new Map([['uris', { sig: 'as', value: ['file:///root/%E6%96%B0%20a.txt'] }]])]);
+        assert.equal(display.windowList().length, 1);
+        // Close: the chooser goes, no Response.
+        const closing = (await open(c)).body[0] as string;
+        await until(() => display.windowList().length === 2, 'another chooser');
+        await c.ask(PORTAL, closing, 'org.freedesktop.portal.Request', 'Close');
+        await until(() => display.windowList().length === 1, 'closed with its request');
+        // A handler: it is asked, no chooser opens.
+        const events: FileAskEvent[] = [];
+        display.watchFileAsks((e) => events.push(e));
+        await open(c);
+        await untilGot(() => events.find((e) => e.type === 'fileAsk'), 'the handler asked');
+        await tick();
+        assert.equal(display.windowList().length, 1);
+        assert.equal(c.messages.filter((m) => m.member === 'Response' && m.path === closing).length, 0);
+        // The handler gone: the chooser again; the page going, it goes and the program hears 2.
+        display.watchFileAsks(null);
+        const left = (await open(c)).body[0] as string;
+        await until(() => display.windowList().some((x) => x.kind === 'picker'), 'the chooser again');
+        display.detach();
+        assert.deepEqual((await response(c, left)).body, [2, new Map()]);
+        assert.ok(!display.windowList().some((x) => x.kind === 'picker'));
+      } finally {
+        p.close();
+        display.detach();
+      }
+    });
+
+  });
+});
+
+describe('display: the session bus and its file chooser portal (portal.ts)', () => {
+  const RED = [0, 0, 255, 255];
+  const PORTAL = 'org.freedesktop.portal.Desktop';
+  const open = (c: Peer) => c.ask(PORTAL, '/org/freedesktop/portal/desktop', 'org.freedesktop.portal.FileChooser', 'OpenFile', 'ssa{sv}', ['', 'Open', new Map()]);
+  const response = (c: Peer, path: string) => untilGot(() => c.messages.find((m) => m.member === 'Response' && m.path === path), 'Response');
+
+  it("listens at $XDG_RUNTIME_DIR/bus; its address in info().env; the portal's name only while a page is attached", async () => {
+    const { host, display } = start();
+    assert.equal(host.busPath, '/run/user/0/bus');
+    // The bus is loaded when the first process connects (bus-gate.ts), once.
+    assert.equal(host.busLoads, 0);
+    assert.deepEqual(display.info().env, { XDG_RUNTIME_DIR: '/run/user/0', WAYLAND_DISPLAY: 'wayland-0', DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/0/bus' });
+    const c = new Peer(5);
+    host.busConnect(c);
+    await c.hello();
+    assert.equal((await open(c)).error, 'org.freedesktop.DBus.Error.ServiceUnknown');
+    assert.equal(host.busLoads, 1);
+    const page = attachPage(display);
+    try {
+      assert.deepEqual((await c.bus('NameHasOwner', 's', [PORTAL])).body, [true]);
+      // Attached, and no one asked: 2 at once.
+      assert.deepEqual((await response(c, (await open(c)).body[0] as string)).body, [2, new Map()]);
+      display.detach();
+    } finally {
+      page.close();
+    }
+    assert.deepEqual((await c.bus('NameHasOwner', 's', [PORTAL])).body, [false]);
+  });
+
+  it("the caller's window: of its windows the one focused last, else its parent's; else none and its program's name", async () => {
+    const { host, display } = start({ width: 200, height: 200 });
+    const page = attachPage(display);
+    const events: FileAskEvent[] = [];
+    display.watchFileAsks((e) => events.push(e));
+    try {
+      const w = await connect(host, 7);
+      const ids = await w.setup();
+      await w.window(host, ids, 10, 10, solid(10, 10, RED));
+      await w.window(host, ids, 10, 10, solid(10, 10, RED));
+      const second = display.windowList().find((x) => x.focused)!.id;
+      const first = display.windowList().find((x) => !x.focused)!.id;
+      // The second minimized: the first gets the keyboard, and is below it in the stack.
+      display.update(second, { state: 'minimized' });
+      assert.deepEqual(display.windowList().map((x) => [x.id, x.focused]), [[first, true], [second, false]]);
+      host.procs.set(8, { group: {}, terminal: false, parent: 7, name: 'child' });
+      host.procs.set(9, { group: {}, terminal: false, parent: 1, name: 'tool' });
+      const asked: { window: number | null; app: string }[] = [];
+      for (const pid of [7, 8, 9]) {
+        const c = new Peer(pid);
+        host.busConnect(c);
+        await c.hello();
+        await open(c);
+        const e = await untilGot(() => events.find((x) => x.type === 'fileAsk' && x.pid === pid), `the ask of ${pid}`);
+        asked.push({ window: (e as { window: number | null }).window, app: (e as { app: string }).app });
+      }
+      assert.deepEqual(asked, [{ window: first, app: '' }, { window: first, app: 'child' }, { window: null, app: 'tool' }]);
+      display.update(second, { focused: true });
+      const c = new Peer(7);
+      host.busConnect(c);
+      await c.hello();
+      const path = (await open(c)).body[0] as string;
+      const e = await untilGot(() => events.filter((x) => x.type === 'fileAsk').at(3) as { ask: number; window: number } | undefined, 'the fourth ask');
+      assert.equal(e.window, second);
+      display.fileAnswer(e.ask, { paths: ['/root/a'] });
+      assert.deepEqual((await response(c, path)).body[1], new Map([['uris', { sig: 'as', value: ['file:///root/a'] }]]));
+    } finally {
+      page.close();
+    }
   });
 });
 

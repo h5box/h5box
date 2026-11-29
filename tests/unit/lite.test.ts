@@ -632,7 +632,7 @@ describe('lite box: box.display (src/lite/display.ts)', () => {
     const lite = liteDisplay() as unknown as Record<string, (...args: unknown[]) => unknown>;
     const full = new BoxDisplay(null, () => ({})) as unknown as Record<string, (...args: unknown[]) => unknown>;
     // Every public method of BoxDisplay's (the private ones are its own business).
-    const own = new Set(['constructor', 'call', 'watch', 'watchApps', 'watchOperator', 'change']);
+    const own = new Set(['constructor', 'call', 'watch', 'watchApps', 'watchOperator', 'watchFileAsks', 'change']);
     assert.deepEqual(Object.keys(lite).sort(), Object.getOwnPropertyNames(BoxDisplay.prototype).filter((n) => !own.has(n)).sort());
     const outcome = async (f: (...args: unknown[]) => unknown, args: unknown[]) => {
       const r = f(...args);
@@ -643,10 +643,10 @@ describe('lite box: box.display (src/lite/display.ts)', () => {
       );
     };
     for (const name of Object.keys(lite)) {
-      const args = name.startsWith('on') ? [() => {}] : [];
+      const args = name.startsWith('on') ? [() => {}] : name === 'answerFile' ? [{ ask: 1 }] : name === 'fileAskGone' ? [1] : [];
       const got = await outcome(lite[name], args);
       assert.deepEqual(got, await outcome(full[name].bind(full), args), name);
-      if (!name.startsWith('on') && !['answerLink', 'deliver', 'deliverApps', 'deliverOperator', 'remove'].includes(name)) {
+      if (!name.startsWith('on') && !['answerLink', 'answerFile', 'fileAskGone', 'deliver', 'deliverApps', 'deliverOperator', 'remove'].includes(name)) {
         assert.deepEqual([(got as { code: string }).code, (got as { h5box: boolean }).h5box], ['EOPNOTSUPP', true], name);
       }
     }

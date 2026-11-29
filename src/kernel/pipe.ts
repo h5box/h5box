@@ -57,6 +57,12 @@ export class Pipe {
     this.head = 0;
   }
 
+  /** Lets go of the bytes and the buffer, for good (no one reads it any more). */
+  drop(): void {
+    this.buf = new Uint8Array(0);
+    this.head = this.len = 0;
+  }
+
   private peekInto(out: Uint8Array): void {
     const cap = this.buf.byteLength;
     const first = Math.min(out.byteLength, cap - this.head);

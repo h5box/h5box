@@ -7,21 +7,32 @@
 export type FileHandle = number;
 
 export interface ClientConnection {
-  /** The process that connected. */
+  /** The process that connected, and its user (the session bus says it; none: unknown). */
   readonly pid: number;
+  readonly uid?: number;
   /** The bytes that came next, with the descriptors that came with them (the display's to release); no bytes at the end. */
   receive(): Promise<{ data: Uint8Array; files: FileHandle[] }>;
   /** Sends `data` and `files` (the handles stay the display's); resolves once the client's side took it all, rejects once it is gone. */
   send(data: Uint8Array, files: FileHandle[]): Promise<void>;
   /** Ends the connection. */
   close(): void;
+  /**
+   * Resolves once the client, having read all that was sent (send() resolved) so far, looks for more (a read finds
+   * nothing or waits, a poll finds no input), or `ms` after it read it all without looking, or is gone; a host
+   * without it: at once.
+   */
+  idle?(ms: number): Promise<void>;
+}
+
+/** A socket the host listens at. */
+export interface Listener {
+  /** The next client that connects. */
+  accept(): Promise<ClientConnection>;
 }
 
 export interface DisplayHost {
   /** Listens at `path` in the box (missing directories are made, the last one only its owner may enter). */
-  listen(path: string): void;
-  /** The next client that connects. */
-  accept(): Promise<ClientConnection>;
+  listen(path: string): Listener;
   /**
    * `length` bytes from `offset` of `file`, as the client sees them: where a process maps that range writable and
    * shared, a view of that process's memory (the file has them only once it writes back), else the file's
@@ -66,9 +77,14 @@ export interface DisplayHost {
   /**
    * Process `pid`, as far as whose its windows are goes (an agent's, docs/display.md 输入的来源与仲裁): its group (what
    * the host started it, or the process it came of, as: one object for all of them while any is left) and whether it
-   * is on a terminal; null if there is no such process. A host without it: no window is told to be an agent's.
+   * is on a terminal; its parent's process id and its program's name; null if there is no such process. A host without it: no window is told to be an agent's.
    */
-  process?(pid: number): { group: object | null; terminal: boolean } | null;
+  process?(pid: number): { group: object | null; terminal: boolean; parent?: number; name?: string } | null;
+  /**
+   * Loads the session bus (display.bus.js: portal.ts and what it needs), when the first process connects to it
+   * (bus-gate.ts); a host that has none rejects (each connection is closed, logged).
+   */
+  loadBus(): Promise<typeof import('./portal.ts')>;
 }
 
 /** The box's files, paths absolute, symbolic links followed (but by copyDir()). */

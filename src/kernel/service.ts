@@ -20,7 +20,7 @@ import { mountVolume, openVolume, volumesOf, watchPending, type Volume, type Vol
 import { isVolumeStore, localVolumeError, portStore, type LocalVolume, type VolumeStore } from '../shared/volume-store.ts';
 import type { Audit, AuditBatch, AuditEvent, NoteSource } from './audit.ts';
 import { displayCall, limitTaken, type DropStorage } from './display.ts';
-import type { Operator, WebAsk, WindowInfo } from '../display/index.ts';
+import type { FileAskEvent, Operator, WebAsk, WindowInfo } from '../display/index.ts';
 // --- sound (begin) ---
 import type { AudioInfo, AudioState } from './dsp.ts';
 // --- sound (end) ---
@@ -389,6 +389,11 @@ export type ServiceEvent =
   | { type: 'operator'; operator: Operator }
   /** Does a Link entry's page of the box's own server open in a web window, and where? The embedder answers ask `ask` (display call webAnswer). */
   | ({ type: 'webAsk' } & WebAsk)
+  /**
+   * A program asks for a file chooser (the session bus's portal), while the embedder answers them (box.display.onFileAsk):
+   * the embedder answers ask `ask` (display call fileAnswer); or that ask is void (fileAskGone).
+   */
+  | FileAskEvent
   // --- sound (begin) ---
   /** The box's sound changed state (box.audio, docs/audio.md). */
   | { type: 'audio'; state: AudioState }

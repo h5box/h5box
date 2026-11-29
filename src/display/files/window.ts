@@ -169,8 +169,8 @@ export const WINDOW_STYLE = `
 .fp-foot select option { background: var(--f-bg); color: var(--f-fg); }
 .fp-foot select[hidden] { display: none; }
 .fp-note { grid-column: 1 / 3; min-height: 1.3em; color: #ff8b8e; font-size: 12px; }
-.fp-buttons { display: flex; gap: 8px; justify-content: end; }
-.fp-buttons .f-btn { min-width: 96px; }
+.fp-buttons { display: flex; gap: 8px; justify-content: end; min-width: 0; }
+.fp-buttons .f-btn { min-width: 96px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .fp-buttons .f-btn.primary { background: var(--f-accent); color: #0b1020; }
 .fp-buttons .f-btn[disabled] { opacity: 0.45; pointer-events: none; }
 ${CARDS_STYLE}`;
@@ -244,6 +244,7 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
   let path = h.path;
   let listing: Listing | null = null;
   let stop: (() => void) | null = null;
+  let gone = false;
   const history: string[] = [];
   let here = -1;
   let sort: { key: SortKey; desc: boolean } = { key: 'name', desc: false };
@@ -674,8 +675,9 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
   };
   const said: InfoCache = new Map();
 
-  /** Shows directory `to` from now on (the way back is the caller's). */
+  /** Shows directory `to` from now on (the way back is the caller's); nothing once the window is gone (what comes late watches nothing). */
   const show = (to: string): void => {
+    if (gone) return;
     stop?.();
     stop = null;
     // Into the trash or This PC or out of them: its columns, its commands, its order (the newest gone first), its layout.
@@ -782,6 +784,7 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
     layout,
     focus: () => view.focus(),
     remove() {
+      gone = true;
       stop?.();
       roomAgain.set(false);
       doc.removeEventListener('visibilitychange', sight);

@@ -197,6 +197,12 @@ function boot(msg: BootMessage): void {
       importScripts(displayUrl);
       return (self as unknown as { h5boxDisplay: Awaited<ReturnType<NonNullable<Platform['loadDisplay']>>> }).h5boxDisplay;
     };
+    // Its session bus, next to it too (an IIFE that sets h5boxBus), when a process first connects to the bus.
+    const busUrl = new URL('display.bus.js', msg.processWorkerUrl).href;
+    platform.loadBus = async () => {
+      importScripts(busUrl);
+      return (self as unknown as { h5boxBus: Awaited<ReturnType<NonNullable<Platform['loadBus']>>> }).h5boxBus;
+    };
     // GPU workers come from the document that started this worker (a nested worker has no requestAnimationFrame in Chromium).
     platform.requestGpu = (port) => self.postMessage({ type: 'gpu', port } satisfies FromKernelWorker, [port]);
     // --- sound (begin) ---

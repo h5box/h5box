@@ -20,7 +20,7 @@ const H = 720;
 const SHOTS = process.env.SHOTS || '';
 
 /** In the page: boot() with `image`, from the origin the kernel is on (the frame's, in a frame), and a fixed container. */
-async function setup(image) {
+export async function setup(image) {
   const { boot } = await import('/dist/h5box.js');
   document.body.style.margin = '0';
   window.g = {
@@ -39,7 +39,7 @@ async function setup(image) {
 }
 
 /** In the document the screen is in: the desktop's icons, the choosers, the notepads, the frames, the questions. */
-function look() {
+export function look() {
   const host = document.querySelector('#screen > div') ?? document.body.lastElementChild;
   const root = host?.shadowRoot;
   if (!root) return null;
@@ -56,6 +56,7 @@ function look() {
       const [accept, cancel] = p.querySelectorAll('.fp-buttons button');
       const r = p.getBoundingClientRect();
       return {
+        window: Number(name.id.slice('fp-name-'.length)),
         role: p.getAttribute('role'),
         modal: p.getAttribute('aria-modal'),
         label: p.getAttribute('aria-label'),

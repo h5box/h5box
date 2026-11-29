@@ -4,7 +4,7 @@
 // the clients keep them (their shared mappings, mm.ts), memfd files of its own (fs/memfd.ts), and pipes, through
 // which it reads the clipboard of a client and gives a client the host's (pipe.ts).
 
-import type { BoxFiles, ClientConnection, Display, DisplayHost, FileHandle, FilePlace, GpuLink, Operator, PlaceSpace, ScreenInit, WebAsk, WindowInfo } from '../display/index.ts';
+import type { BoxFiles, ClientConnection, Display, DisplayHost, FileAskEvent, FileHandle, FilePlace, GpuLink, Listener, Operator, PlaceSpace, ScreenInit, WebAsk, WindowInfo } from '../display/index.ts';
 import * as A from '../shared/abi.ts';
 import { E, KError, Restart, restarting } from '../shared/errno.ts';
 import { ExtFs } from './fs/extfs.ts';
@@ -250,7 +250,6 @@ const STORAGE: Record<string, PlaceSpace['storage']> = { volume: 'volume', opfs:
 export class KernelDisplayHost implements DisplayHost {
   private readonly k: Kernel;
   private readonly storage: DropStorage;
-  private listener: HostUnixListener | null = null;
   private readonly handles = new Map<FileHandle, File>();
   private next = 1;
   readonly boxFiles: BoxFiles;
@@ -261,6 +260,11 @@ export class KernelDisplayHost implements DisplayHost {
     this.boxFiles = new KernelFiles(k);
   }
 
+  async loadBus(): Promise<typeof import('../display/portal.ts')> {
+    if (!this.k.platform.loadBus) throw new Error('this host has no session bus');
+    return this.k.platform.loadBus();
+  }
+
   async spawn(path: string, argv: string[], env: Record<string, string>, cwd: string): Promise<{ pid: number; exited: Promise<{ status: number; stderr: string }> }> {
     let stderr = '';
     const decoder = new TextDecoder();
@@ -269,9 +273,9 @@ export class KernelDisplayHost implements DisplayHost {
     return { pid: proc.pid, exited: this.k.waitExit(proc).then((status) => ({ status, stderr })) };
   }
 
-  process(pid: number): { group: object | null; terminal: boolean } | null {
+  process(pid: number): { group: object | null; terminal: boolean; parent: number; name: string } | null {
     const p = this.k.procs.get(pid);
-    return p ? { group: p.group, terminal: p.ctty !== null } : null;
+    return p ? { group: p.group, terminal: p.ctty !== null, parent: p.parent?.pid ?? 0, name: p.exe.slice(p.exe.lastIndexOf('/') + 1) } : null;
   }
 
   async mountFiles(path: string, files: { path: string; blob: Blob | null }[]): Promise<void> {
@@ -307,20 +311,23 @@ export class KernelDisplayHost implements DisplayHost {
     return f;
   }
 
-  listen(path: string): void {
-    this.listener = new HostUnixListener(this.k, path);
+  listen(path: string): Listener {
+    const listener = new HostUnixListener(this.k, path);
+    return { accept: () => this.accept(listener) };
   }
 
-  async accept(): Promise<ClientConnection> {
-    const conn = await this.listener!.accept();
+  private async accept(listener: HostUnixListener): Promise<ClientConnection> {
+    const conn = await listener.accept();
     return {
       pid: conn.pid,
+      uid: conn.uid,
       receive: async () => {
         const { data, files } = await conn.receive();
         return { data, files: files.map((f) => this.handle(f)) };
       },
       send: (data, files) => conn.send(data, files.map((h) => this.file(h))),
       close: () => conn.close(),
+      idle: (ms) => conn.idle(ms),
     };
   }
 
@@ -443,7 +450,7 @@ export async function displayCall(
   k: Kernel,
   op: string,
   args: unknown[],
-  tell: (event: { type: 'windows'; windows: WindowInfo[] } | { type: 'apps' } | { type: 'operator'; operator: Operator } | ({ type: 'webAsk' } & WebAsk)) => void,
+  tell: (event: { type: 'windows'; windows: WindowInfo[] } | { type: 'apps' } | { type: 'operator'; operator: Operator } | ({ type: 'webAsk' } & WebAsk) | FileAskEvent) => void,
   storage: DropStorage,
   box?: DisplayBox,
 ): Promise<unknown> {
@@ -513,6 +520,12 @@ export async function displayCall(
         return d.operator();
       case 'webAnswer':
         d.webAnswer(args[0] as number, args[1]);
+        return undefined;
+      case 'watchFileAsks':
+        d.watchFileAsks(args[0] ? tell : null);
+        return undefined;
+      case 'fileAnswer':
+        d.fileAnswer(args[0] as number, args[1]);
         return undefined;
       case 'files':
         // The desktop's own views (the file windows, the desktop): the display says whether a desktop is shown.

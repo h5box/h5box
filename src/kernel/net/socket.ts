@@ -237,6 +237,17 @@ export class Socket extends File implements ScmHolder {
   readonly rx = new Pipe(RX_CAPACITY);
   peer: Socket | null = null;
   private shutWrite = false;
+  /**
+   * Sends that wait for room end (sendData): after shutdown(SHUT_WR) and the host's close. A close from the box leaves
+   * them waiting, as Linux, where the send holds the file.
+   */
+  private endSends = false;
+  /**
+   * Sends that wait for room at the peer. A close from the box while there are any leaves the peer's end open until the
+   * last one is done (it holds the file, as on Linux): the peer reads all of it before EOF.
+   */
+  private sending = 0;
+  private closeAfterSends = false;
 
   private backlog: Socket[] = [];
   private backlogLimit = 0;
@@ -262,6 +273,13 @@ export class Socket extends File implements ScmHolder {
   private marks: Mark[] = [];
   private rxIn = 0;
   private rxOut = 0;
+  /**
+   * `rxIn` when a reader last found nothing to read (a recv() that would wait, or waits; a poll() without input): all
+   * that was sent up to there was read, and what came after comes in a read of its own. `lookWait` (made by whoever
+   * waits for it: unix-host.ts) is woken then.
+   */
+  private lookedAt = -1;
+  lookWait: WaitQueue | null = null;
   /** Reset the connection when closed (a connection nobody accepted). */
   private abort = false;
 
@@ -641,6 +659,7 @@ export class Socket extends File implements ScmHolder {
       // A reset connection reports its error once, then reads EOF.
       if (this.soError) throw new KError(this.takeError());
       if (rx.writers === 0) return { data: EMPTY, from: null, anc: null };
+      this.lookedEmpty();
       if (dontWait) throw new KError(E.AGAIN);
       await this.block(task, rx.readWait, deadline);
     }
@@ -745,38 +764,63 @@ export class Socket extends File implements ScmHolder {
     let written = 0;
     let own: Uint8Array | null = null;
     let mark: Mark | null = null;
-    for (;;) {
-      const prx = peer.rx;
-      if (prx.readers === 0) {
-        if (written > 0) return written;
-        // The peer closed. TCP finds out that nobody wants the data from the reset the peer's host
-        // answers it with: the write that brings it about succeeds (Linux), the next ones fail.
-        // UNIX-domain sockets fail at once, and so does TCP after a reset from the peer.
-        // A zero-length TCP send transmits no segment and therefore does not elicit a reset.
-        if (this.domain === A.AF_UNIX || this.pipeBroken) throw broken();
-        if (total > 0) this.pipeBroken = true;
-        return total;
+    try {
+      for (;;) {
+        const prx = peer.rx;
+        if (prx.readers === 0) {
+          if (written > 0) return written;
+          // The peer closed. TCP finds out that nobody wants the data from the reset the peer's host
+          // answers it with: the write that brings it about succeeds (Linux), the next ones fail.
+          // UNIX-domain sockets fail at once, and so does TCP after a reset from the peer.
+          // A zero-length TCP send transmits no segment and therefore does not elicit a reset.
+          if (this.domain === A.AF_UNIX || this.pipeBroken) throw broken();
+          if (total > 0) this.pipeBroken = true;
+          return total;
+        }
+        const n = prx.put((own ?? data).subarray(written));
+        if (n > 0) {
+          written += n;
+          mark = peer.queued(n, anc, mark);
+          prx.readWait.wake();
+        }
+        if (written === total) return written;
+        if (dontWait) {
+          if (written > 0) return written;
+          throw new KError(E.AGAIN);
+        }
+        // The caller's buffer is only valid until we sleep: keep a copy.
+        if (!own) {
+          own = data.slice();
+          this.sending++;
+        }
+        try {
+          await this.block(task, prx.writeWait, deadline);
+        } catch (err) {
+          if (written > 0) return written;
+          throw err;
+        }
+        // What it had not queued is let go. Linux: EPIPE, with SIGPIPE on TCP but not on a UNIX-domain socket.
+        if (this.endSends) {
+          if (written > 0) return written;
+          throw this.domain === A.AF_UNIX ? new KError(E.PIPE) : broken();
+        }
       }
-      const n = prx.put((own ?? data).subarray(written));
-      if (n > 0) {
-        written += n;
-        mark = peer.queued(n, anc, mark);
-        prx.readWait.wake();
-      }
-      if (written === total) return written;
-      if (dontWait) {
-        if (written > 0) return written;
-        throw new KError(E.AGAIN);
-      }
-      // The caller's buffer is only valid until we sleep: keep a copy.
-      if (!own) own = data.slice();
-      try {
-        await this.block(task, prx.writeWait, deadline);
-      } catch (err) {
-        if (written > 0) return written;
-        throw err;
-      }
+    } finally {
+      // The last send that waited, after a close from the box: now the peer reads EOF.
+      if (own && --this.sending === 0 && this.closeAfterSends) this.closeWriteSide();
     }
+  }
+
+  /** A reader found nothing to read (or the host takes it so: HostUnixConnection.idle). */
+  lookedEmpty(): void {
+    if (this.lookedAt === this.rxIn) return;
+    this.lookedAt = this.rxIn;
+    this.lookWait?.wake();
+  }
+
+  /** Whether a reader found nothing to read since the last byte queued in `rx` (lookedAt). */
+  get lookedSinceSent(): boolean {
+    return this.lookedAt === this.rxIn;
   }
 
   /** Counts `n` bytes a sender queued in `rx`, marked when they came with `anc` (`mark`: that send's so far). */
@@ -1015,7 +1059,10 @@ export class Socket extends File implements ScmHolder {
         this.rx.readWait.wake();
       }
     }
-    if (how === A.SHUT_WR || how === A.SHUT_RDWR) this.closeWriteSide();
+    if (how === A.SHUT_WR || how === A.SHUT_RDWR) {
+      this.endSends = true;
+      this.closeWriteSide();
+    }
     this.changeWait.wake();
   }
 
@@ -1027,6 +1074,8 @@ export class Socket extends File implements ScmHolder {
     if (peer) {
       peer.rx.writers = 0;
       peer.rx.readWait.wake();
+      // A send of ours that waits for room there ends (sendData).
+      if (this.endSends) peer.rx.writeWait.wake();
     }
   }
 
@@ -1132,6 +1181,7 @@ export class Socket extends File implements ScmHolder {
     // A failed connection attempt: readable and writable, so that the error is noticed.
     if (this.state !== 'connected') return A.POLLOUT | A.POLLHUP | (this.soError ? A.POLLIN | A.POLLERR : 0);
     if (this.rx.available > 0) mask |= A.POLLIN;
+    else this.lookedEmpty();
     if (this.rx.writers === 0) mask |= A.POLLIN | A.POLLRDHUP;
     if (this.soError) mask |= A.POLLERR;
     const out = this.out;
@@ -1212,7 +1262,9 @@ export class Socket extends File implements ScmHolder {
       }
       this.out = null;
     }
-    this.closeWriteSide();
+    // A send another thread still has waiting goes on (sendData closes this side once the last one is done).
+    if (!this.sending || this.endSends || reset) this.closeWriteSide();
+    else this.closeAfterSends = true;
     // A connection outside the box still sends what it holds, then closes.
     this.out?.close();
     this.out = null;
@@ -1220,9 +1272,14 @@ export class Socket extends File implements ScmHolder {
     this.outUdp = null;
     this.changeWait.wake();
   }
-  /** Closes a socket that is not owned by any fd table (host-side use). */
+  /**
+   * Closes a socket that is not owned by any fd table (host-side use): its sends that wait end, and what it had not
+   * read goes with its buffer (the box's end, which may stay open, still refers to it).
+   */
   closeFromHost(): void {
+    this.endSends = true;
     this.unref();
+    if (this.state === 'closed') this.rx.drop();
   }
 
   describe(): string {

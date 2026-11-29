@@ -810,6 +810,12 @@ describe("the desktop's file chooser: what it lists, what a name becomes, where 
     for (const f of [undefined, {}, { patterns: [''], mimes: ['x-unknown/thing'] }, { patterns: ['[z-a]'] }]) assert.ok(keeps(f, 'anything.bin'), JSON.stringify(f));
   });
 
+  it('the name a save starts with: the last part of what was asked; none where that is empty, . or ..', async () => {
+    const { startName } = await import('../../src/display/files/picker.ts');
+    const asked = ['新 #1.txt', '../../etc/passwd', '/root/.profile', 'a/b/', 'x/..', '.', '..', '', '/'];
+    assert.deepEqual(asked.map(startName), ['新 #1.txt', 'passwd', '.profile', '', '', '', '', '', '']);
+  });
+
   it("a name to save as: the filter's extension where it has none and the filter's first glob is *.<extension>; checked as a name is (empty, . and .., a slash, past 255 bytes), each said in both languages", async () => {
     const { withExtension } = await import('../../src/display/files/picker.ts');
     const f = (...patterns: string[]) => ({ name: '', patterns, mimes: [] });
