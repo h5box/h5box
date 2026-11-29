@@ -217,7 +217,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     s = await shows(p, frame, 'the Recycle Bin moved', (x) => cellAt(x, t.bin)[0] === 2);
     j = await file(p, 'the file', (x) => x.system?.trash?.[0] === 2 && x.files?.folder?.[0] === 4);
     assert.deepEqual(j.system, { computer: [0, 0], trash: [2, 0] });
-    await shot(p, 'placed');
+    if (lang === 'zh') await shot(p, 'zh-placed');
 
     // 5. What reads the page aloud, and the keys, go down the columns: This PC, the Recycle Bin, folder, note.txt, a.txt, b.txt.
     assert.deepEqual(s.desk.map((i) => i.name), [t.pc, t.bin, 'folder', 'note.txt', 'a.txt', 'b.txt']);
@@ -265,7 +265,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     // 10. Attached again (as the page loaded again, the home directory kept): where they were.
     s = await reattach(p, frame);
     await shows(p, frame, 'where they were', (x) => JSON.stringify(where(x)) === JSON.stringify(all));
-    await shot(p, 'again');
+    if (lang === 'zh') await shot(p, 'zh-again');
 
     // 11. 排序方式: by name, down the first column again, the system icons first; the file says so.
     await click(p, middleOf(10, 5), { button: 'right' });
@@ -278,7 +278,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     s = await shows(p, frame, 'by name', (x) => x.menu.length === 0 && cellAt(x, 'a.txt')[0] === 0);
     assert.deepEqual(s.desk.map((i) => [i.name, ...cellAt(s, i.name)]), [[t.pc, 0, 0], [t.bin, 0, 1], ['folder', 0, 2], ['a.txt', 0, 3], ['b.txt', 0, 4], ['memo.txt', 0, 5], ['new.txt', 1, 0]]);
     await file(p, 'the file in that order', (x) => x.files?.['new.txt']?.[0] === 1 && x.system.trash[1] === 1);
-    await shot(p, 'sorted');
+    if (lang === 'zh') await shot(p, 'zh-sorted');
   };
 
   /** Files a program of the box wrote there, each of a kind of bad: the desktop as if there were none (and only what is good of one that is partly so). */
