@@ -247,6 +247,8 @@ root 进程随后报 `my memory was written by someone else: "PWWNED!!"`（前�
 
 **修法**：一条流一直算到页面报 `ended`（或 `forget()`），而不是到文件关闭。
 
+处理：已修（tests/integration/audio.test.ts 的 K10 一条：开着的文件加上关了还在放完的流合计至多 8；一个文件反复改设置重开流也数；页面那边超时之后还不关的 AudioContext 不在内核的数里，没在浏览器里验）。
+
 ### K11 一次调用卡住整个内核几秒到几十秒（中，复现）
 
 三条路，都是任何 uid、可以循环做；Node 宿主上内核跑在宿主的主线程，同一进程里的服务器跟着停：

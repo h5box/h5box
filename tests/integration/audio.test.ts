@@ -300,6 +300,52 @@ describe('/dev/dsp', () => {
     }
   });
 
+  it('counts a stream until the host lets go of it: closing a full one, or changing a setting under it, makes no ninth (K10)', async () => {
+    const sink = createSink();
+    const { kernel } = withSink(sink);
+    const { vfs } = kernel;
+    // As a program: 8 kHz u8 mono with the largest buffer (about 131 s of sound), filled.
+    const open = async () => {
+      const f = await vfs.open(kernel.hostCtx, kernel.hostCred, vfs.root, '/dev/dsp', 0o1 /* O_WRONLY */, 0, null);
+      await f.ioctl(null, SNDCTL.DSP_SETFRAGMENT, (0x7ffe << 16) | 15);
+      return f.ref();
+    };
+    const fill = (f: Awaited<ReturnType<typeof open>>) => f.write(null, new Uint8Array(1 << 20).fill(0x80));
+    const code = (err: unknown) => String((err as Error).message).split(':')[0];
+    try {
+      for (let i = 0; i < 8; i++) {
+        const f = await open();
+        await fill(f);
+        f.unref();
+      }
+      // Linux's OSS emulation allows one open of a device at a time (EBUSY); here 8, playing out or not.
+      await assert.rejects(open(), (err) => code(err) === 'EBUSY');
+      assert.equal(kernel.audio.streams.size, 8);
+    } finally {
+      sink.close();
+      kernel.stop();
+    }
+    const sink2 = createSink();
+    const again = withSink(sink2);
+    try {
+      const f = await again.kernel.vfs.open(again.kernel.hostCtx, again.kernel.hostCred, again.kernel.vfs.root, '/dev/dsp', 0o1, 0, null);
+      let refused = '';
+      for (let i = 0; i < 20 && !refused; i++) {
+        await f.ioctl(null, SNDCTL.DSP_SETFMT, i % 2 ? 0x08 : 0x10);
+        try {
+          await f.write(null, new Uint8Array(1024));
+        } catch (err) {
+          refused = `${i} ${code(err)}`;
+        }
+      }
+      assert.equal(refused, '8 EBUSY');
+      assert.ok(again.kernel.audio.streams.size <= 8);
+    } finally {
+      sink2.close();
+      again.kernel.stop();
+    }
+  });
+
   it('what a write() costs: to /dev/dsp as to /dev/null and a pipe', async () => {
     const sink = createSink({ running: false });
     const { kernel, exec } = withSink(sink);

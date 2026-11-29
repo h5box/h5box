@@ -260,6 +260,16 @@ export class Audio {
   muted = false;
   /** Files open for writing. */
   open = 0;
+
+  /**
+   * What MAX_STREAMS bounds: the open files, and the streams that ended but still play out (each an AudioContext
+   * on the page until it says so, or END_MS after it should have; K10). A file has at most one stream that has not ended.
+   */
+  live(): number {
+    let n = this.open;
+    for (const s of this.streams) if (s.ended) n++;
+    return n;
+  }
   /** Hears each new state (KernelService: ServiceEvent 'audio'). */
   onChange: ((state: AudioState) => void) | null = null;
   private last: AudioState;
@@ -352,6 +362,8 @@ class DspFile extends File {
   /** The stream, started at the first write. */
   private playing(task: Task | null): Stream {
     if (this.stream && !this.stream.ended) return this.stream;
+    // A setting changed under a stream, again and again: the ones it ended are still there.
+    if (this.audio.streams.size >= MAX_STREAMS) throw new KError(E.BUSY, `dsp: ${MAX_STREAMS} streams play already`);
     this.stream = this.audio.start(this.layout(), task?.proc.pid ?? 0, this.waiters);
     if (!this.trigger) Atomics.store(this.stream.ring.h, STATE, PAUSE);
     return this.stream;
@@ -544,7 +556,7 @@ export function installDsp(k: Kernel): Audio {
     if (!audio.request) throw new KError(E.NODEV, 'dsp: no sound here (the host plays none)');
     // No recording: docs/audio.md.
     if ((flags & O_ACCMODE) === O_RDONLY) throw new KError(E.NODEV, 'dsp: playback only');
-    if (audio.open >= MAX_STREAMS) throw new KError(E.BUSY, `dsp: ${MAX_STREAMS} open already`);
+    if (audio.live() >= MAX_STREAMS) throw new KError(E.BUSY, `dsp: ${MAX_STREAMS} open or playing out already`);
     return new DspFile(audio, flags, task);
   });
   return audio;
