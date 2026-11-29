@@ -395,17 +395,34 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await clickIn(p, ...(({ x, y }) => [x, y])(titleOf(frameOf(await state(p, frame), term))));
     await p.keyboard.press('Meta+KeyD');
     await settled(p, 'Meta+D: all minimized', (ws) => ws.every((w) => w.state === 'minimized'));
+    await shows(p, frame, 'all minimized on the page', (x) => x.frames.every((f) => !f.shown));
+    // Back, and Meta+← at once, before the layouts come (held): on Term, given the keyboard back, not on what the last
+    // layout here says (none, or the first of those brought back).
+    await layouts(p, frame, 'hold');
     await p.keyboard.press('Meta+KeyD');
-    await settled(p, 'Meta+D: back', (ws) => ws.every((w) => w.state !== 'minimized') && of(ws, term).focused);
-    // The page has heard it too (the keys act on the window its last layout has the keyboard in): all shown again, as a
-    // minimized frame keeps its look (Term's said "focused" while the layouts that bring the others back were on their way).
-    await shows(p, frame, 'Term focused on the page', (x) => frameOf(x, term)?.focused && x.frames.every((f) => f.shown));
-    // Meta+arrows: left, right, up, down (restored), down (minimized).
-    for (const [key, want] of [['ArrowLeft', 'tiled-left'], ['ArrowRight', 'tiled-right'], ['ArrowUp', 'maximized'], ['ArrowDown', 'normal'], ['ArrowDown', 'minimized']]) {
+    await p.keyboard.press('Meta+ArrowLeft');
+    await layouts(p, frame, 'give');
+    let ws = await settled(p, 'Meta+D: back, Term tiled to the left', (ws) => ws.every((w) => w.state !== 'minimized') && of(ws, term).focused && of(ws, term).state === 'tiled-left');
+    assert.deepEqual(ws.filter((w) => w.state !== 'normal').map((w) => w.id), [term]);
+    await shows(p, frame, 'Meta+ArrowLeft on the page', (x) => frameOf(x, term)?.max);
+    // Meta+arrows: right, up, down (restored), down (minimized).
+    for (const [key, want] of [['ArrowRight', 'tiled-right'], ['ArrowUp', 'maximized'], ['ArrowDown', 'normal'], ['ArrowDown', 'minimized']]) {
       await p.keyboard.press(`Meta+${key}`);
       await settled(p, `Meta+${key}: ${want}`, (ws) => of(ws, term).state === want);
       if (want !== 'minimized') await shows(p, frame, `Meta+${key} on the page`, (x) => frameOf(x, term)?.max === (want !== 'normal'));
     }
+    // Alt+PageDown let go and Meta+← at once, before the layouts come: on the window chosen (the last layout here, the
+    // panel's, has the keyboard in none).
+    await shows(p, frame, 'Term minimized on the page', (x) => !frameOf(x, term)?.shown);
+    await p.keyboard.down('Alt');
+    await p.keyboard.press('PageDown');
+    const chosen = (await shows(p, frame, 'the panel, the keyboard in no window', (x) => x.switcher && x.frames.every((f) => !f.focused))).switcher.cells.find((c) => c.selected).text;
+    await layouts(p, frame, 'hold');
+    await p.keyboard.up('Alt');
+    await p.keyboard.press('Meta+ArrowLeft');
+    await layouts(p, frame, 'give');
+    ws = await settled(p, `${chosen} tiled to the left`, (ws) => ws.some((w) => w.title === chosen && w.focused && w.state === 'tiled-left'));
+    assert.deepEqual(ws.filter((w) => w.state === 'tiled-left').map((w) => w.title), [chosen]);
   };
 
   try {

@@ -168,9 +168,11 @@ export function createWinKeys(h: WinKeysHost): WinKeys {
     // Back (once all are down, or on their way: a second press before the layouts came).
     if (was) {
       for (const id of was.ids) update(id, { focused: true });
+      gave = was.focused;
       return was.focused === null ? h.desk() : h.focus();
     }
     const shown = ws.filter((w) => !w.hidden && w.modal?.owner == null);
+    gave = null;
     h.desk();
     if (!shown.length) return;
     saved = { ids: shown.map((w) => w.id), focused: ws.find((w) => w.info.focused)?.id ?? null };
@@ -192,7 +194,9 @@ export function createWinKeys(h: WinKeysHost): WinKeys {
         if (!go) return;
         step(code === 'PageUp' || ev.shiftKey);
       } else if (ev.metaKey && !ev.altKey && (code === 'KeyD' || Object.hasOwn(META, code))) {
-        const w = h.windows().find((x) => x.info.focused);
+        // The window with the keyboard as given here (none: the desktop's), until a layout has it: the layouts on their way say otherwise.
+        const id = gave !== undefined ? gave : h.windows().find((x) => x.info.focused)?.id;
+        const w = h.windows().find((x) => x.id === id);
         if (code === 'KeyD') showDesktop();
         else if (w) update(w.id, { state: META[code](w.info.state) });
       } else return;
