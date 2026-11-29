@@ -643,7 +643,8 @@ export class Socket extends File implements ScmHolder {
     }
   }
 
-  private lookedEmpty(): void {
+  /** A reader found nothing to read (or the host takes it so: HostUnixConnection.idle). */
+  lookedEmpty(): void {
     if (this.lookedAt === this.rxIn) return;
     this.lookedAt = this.rxIn;
     this.lookWait?.wake();

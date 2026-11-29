@@ -69,8 +69,8 @@ export class HostUnixConnection {
 
   /**
    * Resolves once the process, having read all that was sent so far, looks for more (a read that finds nothing, or
-   * waits; a poll without input), or `ms` after it read it all without looking; or once it no longer reads (it
-   * closed, or the host did).
+   * waits; a poll without input), or `ms` after it read it all without looking (which counts as a look from then on);
+   * or once it no longer reads (it closed, or the host did).
    */
   async idle(ms: number): Promise<void> {
     let readAt = 0;
@@ -82,7 +82,8 @@ export class HostUnixConnection {
       if (rx.available === 0) {
         readAt ||= performance.now();
         left = readAt + ms - performance.now();
-        if (left <= 0) return;
+        // Taken as a look, so that asking again with nothing sent since does not wait again.
+        if (left <= 0) return peer.lookedEmpty();
       }
       const look = (peer.lookWait ??= new WaitQueue());
       await sleepOn(null, [rx.writeWait, look], left);

@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { createSocketPair, NetStack, type NetHost, type Socket } from '../../src/kernel/net/socket.ts';
+import { HostUnixConnection } from '../../src/kernel/net/unix-host.ts';
 import type { Task } from '../../src/kernel/task.ts';
 import * as A from '../../src/shared/abi.ts';
 import { E, KError } from '../../src/shared/errno.ts';
@@ -19,6 +20,10 @@ const pair = (domain = A.AF_UNIX): [Socket, Socket] => {
 const thread = { waiter: null, hasInterruptingSignal: () => false } as unknown as Task;
 /** Lets every wake-up so far run its course (no timer: what is still pending after it waits for something else). */
 const settle = (): Promise<void> => new Promise((r) => setImmediate(r));
+/** Resolves once `cond()` holds (looked at on each turn of the event loop). */
+const until = async (cond: () => boolean): Promise<void> => {
+  while (!cond()) await settle();
+};
 
 /** `a`'s receive buffer at `b` full (without waiting), then a send of 1 MiB more (`flags`) that waits: its outcome once it ends. */
 async function waitingSend(a: Socket, flags = A.MSG_NOSIGNAL): Promise<{ ended: () => number | string | undefined; end: Promise<number | string> }> {
@@ -104,6 +109,35 @@ describe('a UNIX-domain stream socket the host closes while the process holds it
     await assert.rejects(box.send(null, new Uint8Array(1), A.MSG_NOSIGNAL, null), (e: KError) => e.errno === E.PIPE);
     assert.equal((await box.recv(null, 1 << 20, 0)).data.byteLength, 3000);
     assert.equal((await box.recv(null, 1 << 20, 0)).data.byteLength, 0);
+    box.closeFromHost();
+  });
+});
+
+describe('a host connection: idle() for a process that reads exactly what it was sent and never looks for more', () => {
+  it('waits `ms` once after the read; asked again with nothing sent since, at once; after more is sent, `ms` again', async () => {
+    const [box, bus] = pair();
+    const conn = new HostUnixConnection(bus);
+    const done = (p: Promise<void>): (() => boolean) => {
+      let ended = false;
+      void p.then(() => (ended = true));
+      return () => ended;
+    };
+    await conn.send(new Uint8Array(10), []);
+    await box.recv(null, 10, 0);
+    const first = done(conn.idle(30));
+    await settle();
+    assert.equal(first(), false, 'it waits');
+    await until(first);
+    const again = done(conn.idle(30));
+    await settle();
+    assert.equal(again(), true, 'nothing sent since: (a) still holds');
+    await conn.send(new Uint8Array(10), []);
+    await box.recv(null, 10, 0);
+    const later = done(conn.idle(30));
+    await settle();
+    assert.equal(later(), false, 'sent since: it waits again');
+    await until(later);
+    conn.close();
     box.closeFromHost();
   });
 });
