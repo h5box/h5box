@@ -838,18 +838,26 @@ describe('session bus: the file chooser portal (portal.ts)', () => {
     const bus = new Bus((m) => logs.push(m));
     const choosers: { o: PickOptions; answer: (a: unknown) => void; closed: boolean }[] = [];
     const refuse: number[] = [];
+    let ids = 100;
+    const byId = new Map<number, (typeof choosers)[number]>();
     const chooser: Chooser = {
       pick: (o, shown) => {
         const errno = o.window === 4 ? 2 : refuse.shift();
         if (errno) return Promise.reject(Object.assign(new Error(`E${errno}`), { errno }));
         return new Promise<PickAnswer>((resolve) => {
-          const e = { o, answer: resolve as (a: unknown) => void, closed: false };
+          const e = { o, answer: (a: unknown) => (byId.delete(id), resolve(a as PickAnswer)), closed: false };
+          const id = ids++;
+          byId.set(id, e);
           choosers.push(e);
-          shown(() => {
-            e.closed = true;
-            resolve({ cancel: true });
-          });
+          shown(id);
         });
+      },
+      // As the display's close(): ENOENT for a window gone.
+      close: (id) => {
+        const e = byId.get(id);
+        if (!e) throw Object.assign(new Error(`ENOENT: no window ${id}`), { errno: 2 });
+        e.closed = true;
+        e.answer({ cancel: true });
       },
     };
     const windows: Record<number, number> = { 7: 3, 8: 4 };

@@ -76,11 +76,13 @@ export type FileAskEvent = ({ type: 'fileAsk' } & FileAsk) | { type: 'fileAskGon
 export type Tell = (event: FileAskEvent) => void;
 
 /**
- * The desktop's file chooser (display.ts pick()): it answers when the embedder does not; it rejects where there is none
- * (EOPNOTSUPP), ENOENT for no window `o.window`, EBUSY for one with a modal window over it. `shown` has what closes it.
+ * The desktop's file chooser (display.ts pick(), close()): it answers when the embedder does not; it rejects where there
+ * is none (EOPNOTSUPP), ENOENT for no window `o.window`, EBUSY for one with a modal window over it. `shown` hears the id
+ * of its window, which close() closes (nothing chosen; ENOENT where it is gone).
  */
 export interface Chooser {
-  pick(o: PickOptions, shown: (close: () => void) => void): Promise<PickAnswer>;
+  pick(o: PickOptions, shown: (id: number) => void): Promise<PickAnswer>;
+  close(id: number): void;
 }
 
 /** What the portal knows of a process from the display: its application and window, if any. */
@@ -417,7 +419,14 @@ export class FilePortal {
       this.log(`portal: process ${pid} (${r.caller}): file ask ${id}: ${mine ? 'a file chooser is open for its window already' : `${open} file choosers are open`}: the request ends (2)`);
       return this.end(r, ENDED);
     }
-    const shown = (close: () => void): void => void (r.close = close);
+    const shown = (window: number): void => {
+      r.close = () => {
+        // Gone already (answered, its owner gone, the page gone): ENOENT.
+        try {
+          chooser.close(window);
+        } catch {}
+      };
+    };
     r.close = () => {};
     const pick = (window: number | null): Promise<PickAnswer> => chooser.pick({ ...o, window }, shown);
     pick(o.window)

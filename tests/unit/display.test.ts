@@ -5127,6 +5127,13 @@ describe('display: file windows (docs/desktop.md 文件窗口)', () => {
         await tick();
         assert.equal(display.windowList().length, 1);
         assert.equal(c.messages.filter((m) => m.member === 'Response' && m.path === closing).length, 0);
+        // The handler gone: the chooser again; the page going, it goes and the program hears 2.
+        display.watchFileAsks(null);
+        const left = (await open(c)).body[0] as string;
+        await until(() => display.windowList().some((x) => x.kind === 'picker'), 'the chooser again');
+        display.detach();
+        assert.deepEqual((await response(c, left)).body, [2, new Map()]);
+        assert.ok(!display.windowList().some((x) => x.kind === 'picker'));
       } finally {
         p.close();
         display.detach();

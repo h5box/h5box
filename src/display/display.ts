@@ -3387,9 +3387,9 @@ export class Display implements ClientHost {
    * one that is wrong), modal over window `options.window` where it is given (ENOENT for no such window, EBUSY for one
    * that has a modal one already); a window of its own otherwise. Resolves with the paths chosen, or { cancel: true }
    * when it goes unanswered: closed, its owner gone, the display taken off the page. EOPNOTSUPP unless the display is
-   * on a page with a desktop; EAGAIN past MAX_PAGE_WINDOWS. `shown` (the portal's, portal.ts Chooser) has what closes it.
+   * on a page with a desktop; EAGAIN past MAX_PAGE_WINDOWS. `shown` (the portal's, portal.ts Chooser) hears its window's id.
    */
-  async pick(options: unknown, shown?: (close: () => void) => void): Promise<PickAnswer> {
+  async pick(options: unknown, shown?: (id: number) => void): Promise<PickAnswer> {
     if (!this.screen?.desktop) throw new DisplayError(EOPNOTSUPP, "the file chooser is the desktop's: the display is on no page with one (box.display.attach(el, { desktop: true }))");
     let o: PickOptions;
     try {
@@ -3402,7 +3402,7 @@ export class Display implements ClientHost {
     if (owner && this.modalOf(owner)) throw new DisplayError(EBUSY, `pick: window ${o.window} has a modal window over it already`);
     const id = this.openPage({ picker: o, address: '', title: o.title }, 'pick', PICK_WIDTH, PICK_HEIGHT, false);
     const w = this.stack.find((x): x is PageWindow => x.id === id)!;
-    shown?.(() => this.closePage(w));
+    shown?.(id);
     if (owner) {
       // In the middle of its owner, within the work area.
       w.over = owner;
