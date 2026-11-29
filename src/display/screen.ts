@@ -251,6 +251,9 @@ export type FromPage =
   /** Notepad `window` goes (its user said so, asked as it closed). */
   | { type: 'close'; window: number };
 
+/** What the desktop and its windows may send: not `keyboard`, which only DesktopHost.keyboard() says (its seq, the desktop's account of it). */
+export type PageWord = Exclude<FromPage, { type: 'keyboard' }>;
+
 export type ToPainter =
   /**
    * Draw `pixels` (rows of `stride` bytes, B G R A, premultiplied; A unused for XRGB8888) into surface `surface`'s

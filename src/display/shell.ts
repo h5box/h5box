@@ -232,6 +232,8 @@ export function createShell(host: ShellHost): Shell {
   panel.append(tasks);
   host.root.append(panel);
   const buttons = new Map<number, HTMLButtonElement>();
+  /** The window with the keyboard in the last layout. */
+  let focused: number | undefined;
   // Where a window moved would go (ToPage layout's snap): under it, over the others.
   const preview = document.createElement('div');
   preview.className = 'snap';
@@ -243,6 +245,7 @@ export function createShell(host: ShellHost): Shell {
     decorate: null,
     layout(windows, snap) {
       const seen = new Set<number>();
+      focused = windows.find((w) => w.info.focused)?.id;
       windows.forEach((w, i) => {
         let f = frames.get(w.id);
         if (w.frame) {
@@ -262,9 +265,11 @@ export function createShell(host: ShellHost): Shell {
         if (!b) {
           b = document.createElement('button');
           b.type = 'button';
-          // Raised, shown again if minimized, given the keyboard; the screen has it from then on.
+          // Raised, shown again if minimized, given the keyboard; the screen has it from then on. The one with the
+          // keyboard (as the last layout has it): minimized, the keyboard to the one the display gives it next.
+          const id = w.id;
           b.addEventListener('click', () => {
-            void host.ops.update(w.id, { focused: true }).catch(() => {});
+            void host.ops.update(id, id === focused ? { state: 'minimized' } : { focused: true }).catch(() => {});
             host.focus();
           });
           buttons.set(w.id, b);

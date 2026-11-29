@@ -12,7 +12,7 @@ import type { PageOwner } from '../kernel/page-files.ts';
 import { fill, notepadWindowWords, notepadWords, type NotepadWindowWords } from './files/words.ts';
 import type { DisplayCall } from './page.ts';
 import type { PickAnswer, PickFilter, PickOptions } from './pick.ts';
-import type { FromPage, ScreenWindow } from './screen.ts';
+import type { PageWord, ScreenWindow } from './screen.ts';
 
 type Loaded = Awaited<ReturnType<FileShell['files']['load']>>;
 
@@ -144,13 +144,13 @@ export interface NotepadHost {
   window: ScreenWindow;
   whole: boolean;
   /** Tells the display (FromPage notepad: its title, and its file once saved as another; close: it goes). */
-  send(m: FromPage): void;
+  send(m: PageWord): void;
   /** The display's calls: its file chooser's (`pick`), to open and to save as. */
   call: DisplayCall;
   /** The windows (the desktop's last layout): another notepad on the file chosen is raised, not opened twice. */
   windows(): readonly ScreenWindow[];
-  /** A press in it: it is raised and has the keyboard. */
-  activate(): void;
+  /** A press in it: it is raised and has the keyboard; another notepad (`id`) where that one has the file chosen. */
+  activate(id?: number): void;
 }
 
 export interface Notepad {
@@ -408,7 +408,7 @@ export function createNotepad(h: NotepadHost): Notepad {
   /** Another notepad on file `to`: raised (each file has one window), and true. */
   const elsewhere = (to: string): boolean => {
     const other = h.windows().find((x) => x.id !== id && x.notepad?.path === to);
-    if (other) h.send({ type: 'keyboard', window: other.id });
+    if (other) h.activate(other.id);
     return !!other;
   };
   /**

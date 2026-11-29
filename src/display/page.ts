@@ -396,6 +396,7 @@ class PageScreen implements Screen {
       call: this.call,
       options,
       focus: () => this.takeKeyboard(),
+      keyboard: (window) => this.send({ type: 'keyboard', window }),
       focusOn: (el) => this.takeKeyboard(el),
       own: (el) => this.own(el),
       box: (id) => this.boxes.get(id),
