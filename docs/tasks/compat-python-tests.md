@@ -33,7 +33,7 @@ AGENTS.md、toolchain.md“Python”、`build-python.sh` 文件头、[limits.md]
 | --- | --- |
 | fs（做完，11-27，[compat/python-fs.md](../compat/python-fs.md)） | test_os、test_posix、test_shutil、test_pathlib、test_tempfile、test_glob、test_stat、test_mmap、test_fcntl、test_zipfile |
 | proc | test_subprocess、test_signal、test_threading、test_multiprocessing_*、test_concurrent_futures、test_pty |
-| net | test_socket、test_ssl、test_asyncio、test_socketserver、test_httpservers、test_urllib2_localnet、test_select* |
+| net（做完，随 v0.7.0：[compat/python-net.md](../compat/python-net.md)） | test_socket、test_ssl、test_asyncio、test_socketserver、test_httpservers、test_urllib2_localnet、test_select* |
 | rest | 其余全部（`--list-tests` 减去上面三道），多为纯计算，主要找 libc 与解释器构建的问题 |
 
 ## 要做的（每道）

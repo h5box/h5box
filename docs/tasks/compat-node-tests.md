@@ -32,8 +32,8 @@ AGENTS.md、`src/nodejs/AGENTS.md`、architecture.md“Node.js（原型）”、
 | 道 | 领域（`--areas`） | 主要改的地方 |
 | --- | --- | --- |
 | fs（做完，11-27：[compat/node-fs.md](../compat/node-fs.md)） | fs、path、readline、url | fs 的绑定；内核 `fs/`、`sys/fs` |
-| net | net、http、https、tls、http2、dgram、dns | 套接字、TLS、http2 的绑定；内核 `net/` |
-| proc | child-process、worker、cluster、process | spawn、worker、管道、信号；内核 `sys/process`、`sys/spawn` |
+| net（做完，11-30：[compat/node-net.md](../compat/node-net.md)） | net、http、https、tls、http2、dgram、dns | 套接字、TLS、http2 的绑定；内核 `net/` |
+| proc（做完，11-30：[compat/node-proc.md](../compat/node-proc.md)） | child-process、worker、cluster、process | spawn、worker、管道、信号；内核 `sys/process`、`sys/spawn` |
 | data | stream、zlib、crypto、buffer、string-decoder、blob | 流、zlib、crypto 的绑定 |
 | misc（做完，11-28：[compat/node-misc.md](../compat/node-misc.md)） | events、util、timers、module、vm、sqlite、wasi 与上面没列的领域 | 其余绑定；`run-node-tests.mjs` 只归这一道改 |
 

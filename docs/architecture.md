@@ -1537,7 +1537,7 @@ Node 自己的测试（`run-node-tests.mjs --areas crypto,tls,https`，v26.13.1 
 | 领域 | 通过 | 失败 | 跳过 | 通过率 | 主要失败原因 |
 |---|---|---|---|---|---|
 | crypto | 57 | 85 | 25 | 40% | `process.versions.openssl` 是 `0.0.0-h5box`，测试于是按 OpenSSL 1.1 的错误文本断言（绑定给的是 OpenSSL 3 的）；C++ 里做的参数校验没做全（约 17）；没实现的：经典 DH（11）、DSA、Ed448/X448、ML-DSA/ML-KEM/SLH-DSA、PKCS#12、素数、3DES；经 worker_threads 传 KeyObject |
-| tls | 107 | 114 | 19 | 48% | JS 流上的 TLS（`JSStream`，16）；会话复用与 ticket；TLS 1.0/1.1 和静态 RSA 套件（Mbed TLS 4 没有）；PKCS#12；keylog、trace、OCSP、PSK；超时（12，其中一些是 HTTP 解析器不把 ClientHello 当作非法请求） |
+| tls | 107 | 114 | 19 | 48% | JS 流上的 TLS（`JSStream`，16；net 道已补上，现状见 [compat/node-net.md](compat/node-net.md)）；会话复用与 ticket；TLS 1.0/1.1 和静态 RSA 套件（Mbed TLS 4 没有）；PKCS#12；keylog、trace、OCSP、PSK；超时（12，其中一些是 HTTP 解析器不把 ClientHello 当作非法请求） |
 | https | 51 | 17 | 2 | 75% | `pfx`；会话复用；`--expose-gc` |
 | 合计 | 215 | 216 | 46 | 50% | 477 个测试 2 路并行共 5.5 分钟 |
 
@@ -1725,7 +1725,7 @@ JavaScriptCore 另有两处：
 | 领域 | 现状 | 办法与库 | 风险 | 估算 |
 |---|---|---|---|---|
 | crypto | 大部分可用（见上文“TLS、HTTPS 与 crypto”）；缺经典 DH、DSA、Ed448/X448、PQC、PKCS#12、素数 | DH 与素数用 Mbed TLS 的 bignum 导出；Ed448/X448 用 noble-curves；PKCS#12 在 JS 里解析、PBE 交给 PSA | 低中：剩下的多是少用的算法和 OpenSSL 的错误细节 | 0.1 |
-| tls / https | 可用（客户端与服务器、TLS 1.2/1.3、SNI、ALPN、验证、会话复用与票据；npm 可经 HTTPS 安装） | JS 流上的 TLS（`JSStream`）、`exportKeyingMaterial`、跨进程的 TLS 1.3 会话（票据时间用进程的单调钟） | 低中 | 0.03 |
+| tls / https | 可用（客户端与服务器、TLS 1.2/1.3、SNI、ALPN、验证、会话复用与票据；npm 可经 HTTPS 安装），Node 测试 tls 81.4%、https 89.7%（[compat/node-net.md](compat/node-net.md)） | `exportKeyingMaterial`、keylog、重协商与 PSK（要改原生库）、PKCS#12、跨进程的 TLS 1.3 会话（票据时间用进程的单调钟） | 低中 | 0.03 |
 | zlib | deflate/gzip（pako）、Brotli 与 Zstandard（原生库）可用，fetch 声明的四种编码都能解 | 剩下的多是测试文件里的 `using`（宿主 V8）、`zlib.zip` 的实验语法、`--expose-gc` 与 pako 的细节 | 低 | 0.01 |
 | worker_threads | 可用（见上），Node 测试 76% | 剩下的多是 V8 内部（堆快照、profile、`--expose-gc`）、http2、JSStream；`SHARE_ENV` 可用共享内存里的环境表做 | 低 | 0.03 |
 | vm | `runInThisContext` 可用；新上下文用 `with` 近似；`vm.SourceTextModule` 没有 | 真正的独立 realm 只有 ShadowRealm（未发布）或 iframe（只在页面里，Worker 中没有） | 高：做不完全，只能近似 | 0.1 |
@@ -1734,7 +1734,7 @@ JavaScriptCore 另有两处：
 | ICU | `hasIntl` 为 true，`internalBinding('icu')` 经宿主（`bindings/icu.ts`）：TextDecoder 有 WHATWG 的全部编码（含 fatal），`buffer.transcode` 支持 ascii、latin1、ucs2、utf8；`process.versions` 没有 icu | 字符宽度的东亚宽度用 lib 不带 ICU 时的区间近似，要精确得带一张 EastAsianWidth 的表 | 低 | 0.01 |
 | wasi | 可用：preview1 全部 46 个函数，Node 自带的 wasi 测试 26/26；rolldown（Vite 8）的 Wasm 绑定在多个线程里工作 | 剩下：uvwasi 的预打开套接字（Node 不开放）、`poll_oneoff` 与 uvwasi 的细微差别（见下文） | 低 | 0.01 |
 | dgram | 可用：box 内同 Linux 一台主机（单播、多播、广播、IPv6 回环）；发往 box 外的 IPv4 经网络后端（直连后端；Wisp 网关开了 `--allow-udp` 时），错误照 ICMP 的规矩在已连接的套接字上报（见“出站网络”的“出站 UDP”） | cluster 里共享 UDP 句柄要传递句柄；`--test-udp-no-try-send` 的排队发送；box 外的多播、IPv6 不做 | 低 | 0.01 |
-| http2 | 可用（nghttp2 进原生库，见上文“HTTP/2（node:http2）”），Node 测试 92%，`@grpc/grpc-js` 能跑 | 剩下的多是 JS 流上的 HTTP/2（`JSStream`，14）、V8 内部（`--expose-gc`、堆快照，4）、async_hooks 与异步上下文（3）、FIFO 的同步 `fs.open`（2） | 低 | 0.03 |
+| http2 | 可用（nghttp2 进原生库，见上文“HTTP/2（node:http2）”），Node 测试 96.5%，`@grpc/grpc-js` 能跑 | 剩下的多是 V8 内部（`--expose-gc`、堆快照）、原生调试日志、`HTTP2PING` 的 async_hooks（1）、FIFO 的同步 `fs.open`（2），见 [compat/node-net.md](compat/node-net.md) | 低 | 0.03 |
 | HTTP/1 | llhttp，Node 测试 93% | 剩下的是 TLS、`--expose-gc`、chunk 扩展回调（llhttp 自己编 Wasm 可补） | 低 | 0.02 |
 | cluster | 72%：多为传递句柄和 dgram | 内核已有 SCM_RIGHTS（见“进程之间”），绑定接上 `sendto` 的 `rights` 后做 `cluster` 的 round-robin | 低中 | 0.03 |
 | 原生插件 | Wasm 版可用：npm 自选的 wasm32 包、替身、`process.dlopen` 经 emnapi 加载 Wasm 的 Node-API 插件；机器码的 `.node` 报原因与替代（[node-addons.md](node-addons.md)） | 剩下的是只发原生二进制的包（oxlint、turbo、biome 等），要上游发 Wasm 构建 | 中 | — |
