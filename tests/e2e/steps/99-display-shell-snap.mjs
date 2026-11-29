@@ -163,6 +163,16 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     return id;
   };
 
+  /** Before any file window (the box has no ~/Desktop): the windows' script comes by itself, and its keys work. */
+  const alone = async (p, frame, term) => {
+    await shows(p, frame, 'desktop.files.js, no file window opened', (x) => x.scripts.includes('desktop.files.js'));
+    await clickIn(p, ...(({ x, y }) => [x, y])(titleOf(frameOf(await state(p, frame), term))));
+    await p.keyboard.press('Meta+KeyD');
+    await settled(p, 'Meta+D: minimized', (ws) => of(ws, term).state === 'minimized');
+    await p.keyboard.press('Meta+KeyD');
+    await settled(p, 'Meta+D: back', (ws) => of(ws, term).focused);
+  };
+
   /** Dragged to the left edge, off it, to the top; two presses on a tiled window. */
   const drags = async (p, frame) => {
     const term = await fileWindow(p, frame);
@@ -328,8 +338,9 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await settled(p, 'Meta+D: all minimized', (ws) => ws.every((w) => w.state === 'minimized'));
     await p.keyboard.press('Meta+KeyD');
     await settled(p, 'Meta+D: back', (ws) => ws.every((w) => w.state !== 'minimized') && of(ws, term).focused);
-    // The page has heard it too (the keys act on the window its last layout has the keyboard in).
-    await shows(p, frame, 'Term focused on the page', (x) => frameOf(x, term)?.focused);
+    // The page has heard it too (the keys act on the window its last layout has the keyboard in): all shown again, as a
+    // minimized frame keeps its look (Term's said "focused" while the layouts that bring the others back were on their way).
+    await shows(p, frame, 'Term focused on the page', (x) => frameOf(x, term)?.focused && x.frames.every((f) => f.shown));
     // Meta+arrows: left, right, up, down (restored), down (minimized).
     for (const [key, want] of [['ArrowLeft', 'tiled-left'], ['ArrowRight', 'tiled-right'], ['ArrowUp', 'maximized'], ['ArrowDown', 'normal'], ['ArrowDown', 'minimized']]) {
       await p.keyboard.press(`Meta+${key}`);
@@ -350,6 +361,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
           skip(`snap (${label}): its frames, its keys`, "Playwright's Firefox cannot reach into a cross-origin iframe (no evaluation, no input)");
           return;
         }
+        await alone(p, frame, term);
         const files = await drags(p, frame);
         await switching(p, frame, term, files, lang);
         await showDesktop(p, frame, term, lang);
