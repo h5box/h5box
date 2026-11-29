@@ -434,6 +434,8 @@ architecture.md 把塞满缓存只算作“多读几次”。修法：读正文�
 `src/kernel/fs/memfs.ts:385-392` 交换分支不查祖先关系，`src/kernel/fs/vfs.ts:647` 只查一个方向。`renameat2(/tmp/a/b/c, /tmp/a, RENAME_EXCHANGE)` 成功，`/tmp/a` 成了空的 `c`、`/tmp/a/b` 没了，
 那棵子树的节点与字节一直计着（Linux `EINVAL`）。证据：`kernel-repro/fs/r4-vfs.test.ts`、`r4b.test.ts`。修法：任一方是另一方的祖先就拒。
 
+处理：已修（tests/integration/syscalls.test.ts 的 K28 一条；在 `Vfs.rename` 补上交换时另一个方向的祖先检查，各文件系统共用）。
+
 ### K29 `getdents64` 给大缓冲时目录读成空（低，复现）
 
 `src/kernel/fs/file.ts:288-321` 边编答复边推进目录位置；答复超过 1 MiB 的通道时 `kernel.ts:800-802` 把编码溢出变成 `EINVAL`；适配层不截 `count`（`src/runtime/wali/syscalls.ts:719-722`）。

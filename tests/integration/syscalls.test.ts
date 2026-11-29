@@ -218,6 +218,23 @@ describe('syscall behaviour', () => {
     }
   });
 
+  it('renameat2(RENAME_EXCHANGE) of a directory with one of its ancestors is EINVAL, either way round (K28)', () => {
+    const { vfs } = t.kernel;
+    const ctx = vfs.rootContext();
+    for (const p of ['/tmp/k28', '/tmp/k28/a', '/tmp/k28/a/b', '/tmp/k28/a/b/c']) vfs.mkdir(ctx, root, vfs.root, p, 0o755, null);
+    const exchange = (a: string, b: string) => () => vfs.rename(ctx, root, vfs.root, a, vfs.root, b, A.RENAME_EXCHANGE, null);
+    // Linux: EINVAL whichever of the two is the ancestor (lock_rename's trap).
+    assert.throws(exchange('/tmp/k28/a/b/c', '/tmp/k28/a'), /EINVAL/);
+    assert.throws(exchange('/tmp/k28/a', '/tmp/k28/a/b/c'), /EINVAL/);
+    assert.ok(vfs.resolveInode(ctx, vfs.root, '/tmp/k28/a/b/c', false, null).isDir);
+    // Two directories side by side still trade places.
+    vfs.mkdir(ctx, root, vfs.root, '/tmp/k28/d', 0o755, null);
+    const [a, d] = ['/tmp/k28/a', '/tmp/k28/d'].map((p) => vfs.resolveInode(ctx, vfs.root, p, false, null));
+    exchange('/tmp/k28/a', '/tmp/k28/d')();
+    assert.equal(vfs.resolveInode(ctx, vfs.root, '/tmp/k28/d', false, null), a);
+    assert.equal(vfs.resolveInode(ctx, vfs.root, '/tmp/k28/a', false, null), d);
+  });
+
   it('an open through /proc/<pid>/fd/<n> of a file with no path gets no more than it asks for (K19)', async () => {
     const k = t.kernel;
     const { vfs } = k;

@@ -17,6 +17,7 @@ import {
   O_RDONLY,
   O_TRUNC,
   O_WRONLY,
+  RENAME_EXCHANGE,
   RENAME_NOREPLACE,
   R_OK,
   S_IFMT,
@@ -682,6 +683,8 @@ export class Vfs {
     this.checkWritableDir(to.dir, cred, task);
     // Moving a directory into one of its own descendants is not allowed.
     if (src.isDir && to.dir.some((n) => n.inode === src)) throw new KError(E.INVAL);
+    // Nor, in an exchange, the other way round (Linux: EINVAL; K28).
+    if (flags & RENAME_EXCHANGE && dst?.isDir && from.dir.some((n) => n.inode === dst)) throw new KError(E.INVAL);
     fromDir.rename(from.name, toDir, to.name, flags);
     this.audit?.changed(task, 'rename', from.dir, from.name, { to: to.dir, toName: to.name });
   }
