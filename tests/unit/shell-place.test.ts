@@ -67,6 +67,25 @@ describe("the desktop's icons where the user put them (files/spots.ts, place.ts)
     assert.ok(spotsText(new Map(Array.from({ length: 256 }, (_, i) => [`${i}${'\u0001'.repeat(252)}`, [999, 999]])), Array.from({ length: 256 }, (_, i) => `${i}${'\u0001'.repeat(252)}`)).length < SPOTS_MAX);
   });
 
+  it('a group that is an array gives nothing (not items named 0, 1, …)', () => {
+    assert.deepEqual(spotsOf(enc({ version: 1, files: [[7, 3]], system: [[1, 1]], places: [[2, 2]] })), new Map());
+  });
+
+  it('files: names of ~/Desktop only (no / or NUL, not . or ..): none of them a system icon or a place', () => {
+    const s = spotsOf(enc({ version: 1, files: { '\0trash': [7, 3], '/mnt/x': [1, 1], 'a/b': [2, 2], '.': [3, 3], '..': [4, 4], 'a\0b': [5, 5], '.hidden': [6, 6], '..x': [6, 5], 'a\nb': [6, 4] } }));
+    assert.deepEqual(Object.fromEntries(s), { '.hidden': [6, 6], '..x': [6, 5], 'a\nb': [6, 4] });
+  });
+
+  it('system: the ids of the system icons only (computer, trash)', () => {
+    const s = spotsOf(enc({ version: 1, system: { computer: [1, 0], trash: [2, 0], 'a.txt': [3, 0], '/mnt/x': [4, 0], '': [5, 0], toString: [6, 0] } }));
+    assert.deepEqual(Object.fromEntries(s), { '\0computer': [1, 0], '\0trash': [2, 0] });
+  });
+
+  it('places: absolute paths only', () => {
+    const s = spotsOf(enc({ version: 1, places: { '/mnt/x': [1, 0], 'mnt/x': [2, 0], 'a.txt': [3, 0], '\0trash': [4, 0], '': [5, 0] } }));
+    assert.deepEqual(Object.fromEntries(s), { '/mnt/x': [1, 0] });
+  });
+
   it('the largest file read (SPOTS_MAX) is read in milliseconds', () => {
     const many = Object.fromEntries(Array.from({ length: 30_000 }, (_, i) => [`n${i}`, [1, 1]]));
     const bytes = enc({ version: 1, files: many });

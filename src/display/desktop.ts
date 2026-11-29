@@ -366,8 +366,8 @@ export function createDesktop(h: DesktopHost): Desktop {
     // A file of ~/Desktop by another name, the same thing (renamed: here, in a file window, by a program): its cell goes with it.
     const now = new Map(listed.map((i) => [`${i.entry!.dev}:${i.entry!.ino}`, keyOf(i)]));
     for (const [id, k] of now) {
-      const was = names.get(id);
-      if (was && was !== k && spots.has(was) && !spots.has(k)) {
+      const was = names.get(id)!;
+      if (spots.has(was) && !spots.has(k)) {
         spots.set(k, spots.get(was)!);
         spots.delete(was);
         dirty = true;

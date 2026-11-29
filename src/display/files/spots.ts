@@ -20,8 +20,8 @@ export type Cell = [number, number];
 /** By key (keyOf): files by their names, the system icons' ids after a NUL, places by their paths. */
 export type Spots = Map<string, Cell>;
 
-/** The file's groups: what a key starts with in each. */
-export const GROUPS = { files: '', system: '\0', places: '' } as const;
+/** The file's groups: what a key starts with in each, what a key of it is (a name of ~/Desktop; a system icon's id; an absolute path), its most bytes. */
+const GROUPS = [['files', '', /^(?!\.\.?$)[^/\0]+$/, 255], ['system', '\0', /^(computer|trash)$/, 255], ['places', '', /^\//, 4096]] as const;
 
 /** What an item of the desktop is known by in the file: a file of ~/Desktop by its name, a system icon by its id, a place by its path. */
 export const keyOf = (i: Item): string => (i.system ? `\0${i.system.id}` : i.path.startsWith(`${DESKTOP}/`) ? i.path.slice(DESKTOP.length + 1) : i.path);
@@ -32,11 +32,11 @@ export function spotsOf(data: Uint8Array): Spots {
   try {
     const j = JSON.parse(new TextDecoder().decode(data));
     if (j.version === 1) {
-      for (const [g, pre] of Object.entries(GROUPS)) {
-        for (const [k, v] of Object.entries(j[g] ?? {})) {
-          // A name or an id of at most 255 bytes, a path of at most 4096 (one that names nothing here is no use, and harmless:
-          // it is never written back); two whole numbers in bounds.
-          if (out.size < SPOTS_COUNT && new TextEncoder().encode(k).length <= (g === 'places' ? 4096 : 255) && Array.isArray(v) && v.length === 2 && v.every((n) => Number.isInteger(n) && n >= 0 && n < SPOT_END)) out.set(pre + k, [v[0], v[1]]);
+      // A group is an object (an array is none); in it, what is of it, of at most its bytes (a path that names nothing here
+      // is no use, and harmless: it is never written back), two whole numbers in bounds.
+      for (const [g, pre, key, most] of GROUPS) {
+        for (const [k, v] of Object.entries(Array.isArray(j[g]) ? {} : (j[g] ?? {}))) {
+          if (out.size < SPOTS_COUNT && key.test(k) && new TextEncoder().encode(k).length <= most && Array.isArray(v) && v.length === 2 && v.every((n) => Number.isInteger(n) && n >= 0 && n < SPOT_END)) out.set(pre + k, [v[0], v[1]]);
         }
       }
     }
