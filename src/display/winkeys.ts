@@ -77,6 +77,9 @@ export function createWinKeys(h: WinKeysHost): WinKeys {
   let at = 0;
   /** The window that had the keyboard as the panel came up (null: the desktop, or none): Esc gives it back. */
   let was: number | null = null;
+  /** The one last chosen and the top it was chosen over, until a layout's top is another: a press quicker than the layouts goes on from it. */
+  let first: [number, number | undefined] | null = null;
+  const top = (ws: ScreenWindow[]): number | undefined => ws.filter((w) => w.modal?.owner == null).at(-1)?.id;
   const choose = (i: number): void => {
     at = (i + list.length) % list.length;
     [...panel!.children].forEach((b, j) => b.setAttribute('aria-selected', String(j === at)));
@@ -94,7 +97,10 @@ export function createWinKeys(h: WinKeysHost): WinKeys {
   const pick = (i: number): void => {
     const w = list[i];
     close();
-    if (w) activate(w.id);
+    if (!w) return;
+    const t = top(h.windows());
+    first = w.id === t ? null : [w.id, t];
+    activate(w.id);
   };
   /** Esc, or a window of the panel's gone: the keyboard back where it was (the desktop where that window is gone too). */
   const cancel = (): void => {
@@ -113,6 +119,8 @@ export function createWinKeys(h: WinKeysHost): WinKeys {
     if (panel) return choose(at + (back ? -1 : 1));
     const ws = h.windows();
     list = ws.filter((w) => w.modal?.owner == null).reverse();
+    const i = list.findIndex((w) => w.id === first?.[0]);
+    if (i > 0) list.unshift(...list.splice(i, 1));
     if (!list.length) return;
     was = gave !== undefined ? gave : (ws.find((w) => w.info.focused)?.id ?? null);
     panel = doc.createElement('div');
@@ -195,6 +203,7 @@ export function createWinKeys(h: WinKeysHost): WinKeys {
       // Shown again (opened, raised, restored) once all were down: the next press minimizes again.
       if (saved && !armed) armed = saved.ids.every((id) => ws.find((w) => w.id === id)?.hidden !== false);
       else if (saved && ws.some((w) => !w.hidden)) saved = null;
+      if (first && top(ws) !== first[1]) first = null;
       if (gave === null ? !ws.some((w) => w.info.focused) : !ws.some((w) => w.id === gave && !w.info.focused)) gave = undefined;
       if (panel && list.some((w) => !ws.some((x) => x.id === w.id))) cancel();
     },

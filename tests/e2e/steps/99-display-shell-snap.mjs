@@ -95,9 +95,24 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
       for (const c of opened.splice(0)) await c.close().catch(() => {});
     }
   };
+  /**
+   * The layouts the screen's document gets from the display, held while `layouts.held` is set there (in the order they
+   * came, the other messages not), and given on by `layouts.give()`: what arrives late in the page, made so.
+   */
+  const holdLayouts = () => {
+    const d = Object.getOwnPropertyDescriptor(MessagePort.prototype, 'onmessage');
+    const layouts = (window.layouts = { held: false, queue: [], give: () => ((layouts.held = false), layouts.queue.splice(0).forEach((f) => f())) });
+    Object.defineProperty(MessagePort.prototype, 'onmessage', {
+      ...d,
+      set(f) {
+        d.set.call(this, f && ((ev) => (layouts.held && ev.data?.type === 'layout' ? layouts.queue.push(() => f(ev)) : f(ev))));
+      },
+    });
+  };
   const open = async (scale = 1) => {
     const context = await browser.newContext({ viewport: { width: W, height: H + 40 }, locale: 'en-US', ...(scale !== 1 && { deviceScaleFactor: scale }) });
     opened.push(context);
+    await context.addInitScript(holdLayouts);
     const p = await context.newPage();
     p.on('pageerror', (e) => console.log(`    page error: ${e}`));
     await p.goto(pages.pageAt());
@@ -131,6 +146,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     });
   const of = (ws, id) => ws.find((w) => w.id === id);
   const call = (p, op, ...args) => p.evaluate(([op, args]) => window.box.display[op](...args), [op, args]);
+  const layouts = (p, frame, what) => screenOf(p, frame).evaluate((what) => (what === 'hold' ? (window.layouts.held = true) : window.layouts.give()), what);
   const termLog = (p) => p.evaluate(() => window.box.readFile('/tmp/term.log', 'utf-8').catch(() => ''));
   const shot = async (p, name) => shots && (await p.screenshot({ path: `${shots}/${name}.png` }));
 
@@ -303,6 +319,18 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     ws = await settled(p, 'the notepad pressed', (ws) => focused(ws) === note);
     await p.keyboard.up('Alt');
     await shows(p, frame, 'no panel', (x) => !x.switcher);
+    // Twice at once, quicker than the layouts come back: the second goes back to where the first started.
+    await shows(p, frame, 'the notepad on the page', (x) => frameOf(x, note)?.focused);
+    await layouts(p, frame, 'hold');
+    for (let i = 0; i < 2; i++) {
+      await p.keyboard.down('Alt');
+      await p.keyboard.press('PageDown');
+      await shows(p, frame, 'a panel', (x) => x.switcher);
+      await p.keyboard.up('Alt');
+      await shows(p, frame, 'and gone', (x) => !x.switcher);
+    }
+    await layouts(p, frame, 'give');
+    ws = await settled(p, 'twice at once: the notepad again', (ws) => focused(ws) === note && order(ws).at(-1) === note);
     // Term had the keyboard through all of it: it heard Alt, not PageDown (109), PageUp (104) or Esc (1).
     const log = await termLog(p);
     assert.ok(/^key 56 1$/m.test(log), `Term heard Alt: ${log}`);
