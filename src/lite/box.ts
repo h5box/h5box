@@ -259,6 +259,8 @@ export class LiteBox {
   // --- sound (end) ---
   /** A lite box has no portals. */
   readonly portalUrl: null = null;
+  /** A lite box mounts no volume: none has changes not committed. */
+  readonly volumesPending = false;
   /** Default environment of command lines; merged under the caller's variables. */
   env: Record<string, string> = { ...LITE_ENV };
   /** @internal */

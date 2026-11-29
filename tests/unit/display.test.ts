@@ -13,7 +13,7 @@ import { convert } from '../../src/display/pixels.ts';
 import { encodePng } from '../../src/display/png.ts';
 import { ADJUST, newRules, place, type Rules } from '../../src/display/positioner.ts';
 import { GLOBALS } from '../../src/display/protocol.ts';
-import type { FromPage, FromPainter, ScreenCursor, ToPage, ToPainter } from '../../src/display/screen.ts';
+import type { FromPage, FromPainter, ScreenCursor, ScreenFrame, ToPage, ToPainter } from '../../src/display/screen.ts';
 import { utf8Length, utf8Pieces } from '../../src/display/textinput.ts';
 import { decodeArgs, encodeMessage, INTERFACES, MAX_MESSAGE, ProtocolError, type Value } from '../../src/display/wire.ts';
 import { decodePng } from '../integration/display-cases.ts';
@@ -293,7 +293,7 @@ class TestClient {
   }
 
   /** A toplevel showing `pixels` (BGRA rows) of `w` × `h`, mapped. */
-  async window(host: FakeHost, ids: Awaited<ReturnType<TestClient['setup']>>, w: number, h: number, pixels: Uint8Array, opts: { format?: number; scale?: number } = {}): Promise<{ surface: number; xdg: number; top: number; buffer: number; pool: number; file: FileHandle }> {
+  async window(host: FakeHost, ids: Awaited<ReturnType<TestClient['setup']>>, w: number, h: number, pixels: Uint8Array, opts: { format?: number; scale?: number; fixed?: boolean } = {}): Promise<{ surface: number; xdg: number; top: number; buffer: number; pool: number; file: FileHandle }> {
     const surface = this.id('wl_surface');
     const xdg = this.id('xdg_surface');
     const top = this.id('xdg_toplevel');
@@ -301,6 +301,8 @@ class TestClient {
     this.request(ids.wm, 'get_xdg_surface', [xdg, surface]);
     this.request(xdg, 'get_toplevel', [top]);
     this.request(top, 'set_title', ['t']);
+    // fixed: a size it cannot change (the same minimum and maximum).
+    if (opts.fixed) for (const r of ['set_min_size', 'set_max_size']) this.request(top, r, [w, h]);
     this.request(surface, 'commit');
     await tick();
     const serial = this.events().find((e) => e.name === 'configure' && e.id === xdg)!.args[0];
@@ -3850,8 +3852,8 @@ class AppsHost extends FakeHost {
     return p.startsWith(`${this.dir}/`) ? this.entries.get(p.slice(this.dir.length + 1)) : undefined;
   }
   readonly boxFiles: NonNullable<DisplayHost['boxFiles']> = {
-    list: (p) => (p === this.dir ? [...this.entries.keys()].map((name) => ({ name, dir: false })) : null),
-    stat: (p) =>
+    list: async (p) => (p === this.dir ? [...this.entries.keys()].map((name) => ({ name, dir: false })) : null),
+    stat: async (p) =>
       p === this.dir ? { dir: true, mode: 0o755, size: 0 } : this.programs.has(p) ? { dir: false, mode: 0o755, size: 1 } : this.entry(p) !== undefined ? { dir: false, mode: 0o644, size: this.entry(p)!.length } : null,
     read: async (p) => (this.entry(p) !== undefined ? new TextEncoder().encode(this.entry(p)) : null),
     copyDir: async () => {},
@@ -3902,7 +3904,7 @@ describe('display: web windows (docs/desktop.md 网页窗口)', () => {
       assert.equal(await display.launch('notes.desktop'), 2);
       // Placed as the second new window is (32 on, and its frame); its size within the work area: the output less the panel and a title bar.
       const [first, web] = display.windowList();
-      assert.deepEqual(web, { id: 2, title: 'Notes', appId: '', x: 37, y: 67, width: 400, height: 234, focused: true, pid: 0, state: 'normal', decorated: true, resizable: true, app: 'notes.desktop', kind: 'web', url: 'http://localhost:8123/index.html' });
+      assert.deepEqual(web, { id: 2, title: 'Notes', appId: '', x: 5, y: 35, width: 390, height: 224, focused: true, pid: 0, state: 'normal', decorated: true, resizable: true, app: 'notes.desktop', kind: 'web', url: 'http://localhost:8123/index.html' });
       assert.deepEqual([first.id, first.focused, first.kind], [1, false, undefined]);
       await tick();
       assert.deepEqual(names(c, keyboard), ['leave']);
@@ -3910,7 +3912,7 @@ describe('display: web windows (docs/desktop.md 网页窗口)', () => {
       const [w1, w2] = layoutOf(p);
       assert.deepEqual([w1.id, w2.id, w2.surfaces, w2.hidden], [1, 2, [], false]);
       assert.deepEqual(w2.web, { app: 'notes.desktop', url: 'http://127.0.0.1:8080/__portal__/b/8123/index.html' });
-      assert.deepEqual(w2.frame, { x: 32, y: 32, width: 410, height: 274, title: 30, border: 5 });
+      assert.deepEqual(w2.frame, { x: 0, y: 0, width: 400, height: 264, title: 30, border: 5 });
       // The client's window again: it has the keyboard back and is raised over the web window.
       display.update(1, { focused: true });
       await tick();
@@ -3981,22 +3983,22 @@ describe('display: web windows (docs/desktop.md 网页窗口)', () => {
       c.events();
       // The title bar, over the client's window (0, 0, 200 × 200): dragged by (50, 30).
       await press(16, 100, 50, [[120, 60], [150, 80]]);
-      assert.deepEqual([web().x, web().y, web().width], [87, 97, 150]);
+      assert.deepEqual([web().x, web().y, web().width], [55, 65, 150]);
       // Twice in a row: maximized; twice again: back.
       await press(16, 100, 80, []);
       await press(16, 100, 80, []);
       assert.equal(web().state, 'maximized');
       await press(16, 100, 10, [[150, 150]]);
       await press(16, 100, 10, []);
-      assert.deepEqual([web().state, web().x, web().y], ['normal', 87, 97]);
+      assert.deepEqual([web().state, web().x, web().y], ['normal', 55, 65]);
       // The left border: 20 wider to the left, its right edge where it was.
       await press(4, 84, 150, [[64, 150]]);
-      assert.deepEqual([web().x, web().width, web().x + web().width], [67, 170, 237]);
+      assert.deepEqual([web().x, web().width, web().x + web().width], [35, 170, 205]);
       // Another button (part 0): raised over the client's window, nothing more.
       display.update(1, { focused: true });
       await press(0, 100, 90, [[150, 150]], 'right');
       assert.deepEqual(display.windowList().map((w) => [w.id, w.focused]), [[1, false], [id, true]]);
-      assert.deepEqual([web().x, web().y], [67, 97]);
+      assert.deepEqual([web().x, web().y], [35, 65]);
       // (The pointer's coming and going over the frame is the page's to tell: webwin.ts says it left the clients' windows.)
       const got = names(c, pointer);
       assert.ok(!got.includes('button'), `the client under the frame heard of no press: ${got.join(' ')}`);
@@ -4019,7 +4021,7 @@ describe('display: web windows (docs/desktop.md 网页窗口)', () => {
       p.fromPage({ type: 'input', events: [{ type: 'pointer', x: 150, y: 80 }] });
       p.fromPage({ type: 'input', events: [{ type: 'button', button: 'left', pressed: false }] });
       await new Promise((r) => setTimeout(r, 20));
-      assert.deepEqual([web().x, web().y], [87, 97]);
+      assert.deepEqual([web().x, web().y], [55, 65]);
       assert.equal(display.operator().who, 'user');
     } finally {
       p.close();
@@ -4084,10 +4086,11 @@ describe('display: web windows (docs/desktop.md 网页窗口)', () => {
   it("a desktop's shell (ShellMetrics.left): new windows start right of its icons, of both kinds; without one as before", async () => {
     const host = new AppsHost();
     host.entries.set('notes.desktop', link('Notes'));
-    const display = new Display(host, { width: 400, height: 300 });
+    // Room for the web window (800 × 600) 32 on: else it would start the cascade over (where a new window goes, below).
+    const display = new Display(host, { width: 1280, height: 800 });
     display.asker = (a) => queueMicrotask(() => display.webAnswer(a.ask, { url: portalOf(a) }));
     display.start();
-    const p = attachPage(display, { width: 400, height: 300, scale: 1 }, true, { ...SHELL, left: 110 } as typeof SHELL);
+    const p = attachPage(display, { width: 1280, height: 800, scale: 1 }, true, { ...SHELL, left: 110 } as typeof SHELL);
     try {
       const c = await connect(host);
       const ids = await c.setup();
@@ -4431,7 +4434,7 @@ describe('display: file windows (docs/desktop.md 文件窗口)', () => {
     constructor() {
       super();
       const stat = this.boxFiles.stat;
-      this.boxFiles.stat = (p) => (this.dirs.has(p) ? { dir: true, mode: 0o755, size: 0 } : p === '/root/a.txt' ? { dir: false, mode: 0o644, size: 1 } : stat(p));
+      this.boxFiles.stat = async (p) => (this.dirs.has(p) ? { dir: true, mode: 0o755, size: 0 } : p === '/root/a.txt' ? { dir: false, mode: 0o644, size: 1 } : stat(p));
       this.boxFiles.watchDir = (path, changed) => {
         const set = this.watched.get(path) ?? new Set();
         this.watched.set(path, set);
@@ -4471,43 +4474,43 @@ describe('display: file windows (docs/desktop.md 文件窗口)', () => {
 
   it("opens only on a page with a desktop; is in the stack with the clients' windows, on top with the keyboard; kind 'files' with its directory; pictures show a placeholder", async () => {
     const { display, c, keyboard } = await setup();
-    assert.throws(() => display.openFiles(), errno(95, /no page with one/));
+    await assert.rejects(display.openFiles(), errno(95, /no page with one/));
     const bare = attachPage(display, { width: 400, height: 300, scale: 1 }, true, SHELL);
-    assert.throws(() => display.openFiles(), errno(95, /desktop: true/));
+    await assert.rejects(display.openFiles(), errno(95, /desktop: true/));
     bare.close();
     display.detach();
     const p = desktop(display);
     try {
       c.events();
       // The home directory by default; titled by the directory's name until the page says how it calls it.
-      assert.equal(display.openFiles(), 2);
+      assert.equal(await display.openFiles(), 2);
       const [first, files] = display.windowList();
-      assert.deepEqual(files, { id: 2, title: 'root', appId: '', x: 37, y: 67, width: 400, height: 234, focused: true, pid: 0, state: 'normal', decorated: true, resizable: true, kind: 'files', path: '/root' });
+      assert.deepEqual(files, { id: 2, title: 'root', appId: '', x: 5, y: 35, width: 390, height: 224, focused: true, pid: 0, state: 'normal', decorated: true, resizable: true, kind: 'files', path: '/root' });
       assert.deepEqual([first.id, first.focused, first.kind], [1, false, undefined]);
       await tick();
       assert.deepEqual(names(c, keyboard), ['leave'], 'the client is told the keyboard left');
       await until(() => layoutOf(p).length === 2, 'the layout with the file window');
       const w = layoutOf(p)[1];
       assert.deepEqual([w.id, w.surfaces, w.hidden, w.files, w.web], [2, [], false, { path: '/root' }, undefined]);
-      assert.deepEqual(w.frame, { x: 32, y: 32, width: 410, height: 274, title: 30, border: 5 });
+      assert.deepEqual(w.frame, { x: 0, y: 0, width: 400, height: 264, title: 30, border: 5 });
       // A directory given; what is none, or not there, or no directory.
-      assert.equal(display.openFiles('/root/docs'), 3);
+      assert.equal(await display.openFiles('/root/docs'), 3);
       assert.deepEqual([display.windowList()[2].path, display.windowList()[2].title], ['/root/docs', 'docs']);
-      assert.equal(display.openFiles('/'), 4);
+      assert.equal(await display.openFiles('/'), 4);
       assert.equal(display.windowList().at(-1)!.title, '/');
       // A path is kept as its names say (found in review: "/root/../etc" stayed so).
       for (const [given, kept, title] of [['/root/../root/./docs//', '/root/docs', 'docs'], ['/root/..', '/', '/'], ['/../../root/', '/root', 'root']]) {
-        const odd = display.openFiles(given);
+        const odd = await display.openFiles(given);
         assert.deepEqual([display.windowList().at(-1)!.path, display.windowList().at(-1)!.title], [kept, title], given);
         display.close(odd);
       }
       // This PC (docs/desktop.md 此电脑): the page's overview of the box's storage, no directory: its path ''.
-      const pc = display.openFiles('');
+      const pc = await display.openFiles('');
       assert.deepEqual([display.windowList().at(-1)!.path, display.windowList().at(-1)!.title], ['', 'This PC']);
       display.close(pc);
-      for (const bad of ['docs', ' ', 7, '/a\0b', `/${'x'.repeat(4096)}`]) assert.throws(() => display.openFiles(bad), errno(22, /not an absolute path/), String(bad).slice(0, 20));
-      assert.throws(() => display.openFiles('/nowhere'), errno(2));
-      assert.throws(() => display.openFiles('/root/a.txt'), errno(20, /not a directory/));
+      for (const bad of ['docs', ' ', 7, '/a\0b', `/${'x'.repeat(4096)}`]) await assert.rejects(display.openFiles(bad), errno(22, /not an absolute path/), String(bad).slice(0, 20));
+      await assert.rejects(display.openFiles('/nowhere'), errno(2));
+      await assert.rejects(display.openFiles('/root/a.txt'), errno(20, /not a directory/));
       // The output's picture: a placeholder where it is (what it shows is the page's); none of it alone.
       display.update(3, { state: 'minimized' });
       display.update(4, { state: 'minimized' });
@@ -4543,12 +4546,12 @@ describe('display: file windows (docs/desktop.md 文件窗口)', () => {
     display.asker = (a) => queueMicrotask(() => display.webAnswer(a.ask, { url: `http://127.0.0.1:8080/__portal__/b/${a.port}${a.path}` }));
     const p = desktop(display);
     try {
-      for (let i = 0; i < 8; i++) display.openFiles();
+      for (let i = 0; i < 8; i++) await display.openFiles();
       for (let i = 0; i < 8; i++) await display.launch('notes.desktop');
-      assert.throws(() => display.openFiles(), errno(11, /16 windows of the page's own .* are open already/));
+      await assert.rejects(display.openFiles(), errno(11, /16 windows of the page's own .* are open already/));
       await assert.rejects(display.launch('notes.desktop'), errno(11));
       display.close(display.windowList().find((w) => w.kind === 'web')!.id);
-      display.openFiles();
+      await display.openFiles();
     } finally {
       p.close();
       display.detach();
@@ -4559,7 +4562,7 @@ describe('display: file windows (docs/desktop.md 文件窗口)', () => {
     const { display, c, keyboard, pointer } = await setup();
     const p = desktop(display);
     try {
-      const id = display.openFiles('/root');
+      const id = await display.openFiles('/root');
       display.update(id, { x: 100, y: 100, width: 200, height: 150 });
       const w = () => display.windowList().find((x) => x.id === id)!;
       const client = display.windowList()[0].title;
@@ -4688,7 +4691,7 @@ describe('display: file windows (docs/desktop.md 文件窗口)', () => {
       try {
         assert.equal(display.openTasks('任务管理器'), 2);
         const at = () => display.windowList().find((x) => x.id === 2)!;
-        assert.deepEqual(at(), { id: 2, title: '任务管理器', appId: '', x: 37, y: 67, width: 400, height: 234, focused: true, pid: 0, state: 'normal', decorated: true, resizable: true, kind: 'tasks' });
+        assert.deepEqual(at(), { id: 2, title: '任务管理器', appId: '', x: 5, y: 35, width: 390, height: 224, focused: true, pid: 0, state: 'normal', decorated: true, resizable: true, kind: 'tasks' });
         await until(() => layoutOf(p).length === 2, 'the layout with it');
         const w = layoutOf(p)[1];
         assert.deepEqual([w.tasks, w.files, w.web, w.surfaces], [true, undefined, undefined, []]);
@@ -4725,11 +4728,11 @@ describe('display: file windows (docs/desktop.md 文件窗口)', () => {
       const p = desktop(display);
       try {
         display.shellTasks();
-        for (let i = 0; i < 16; i++) display.openFiles();
+        for (let i = 0; i < 16; i++) await display.openFiles();
         assert.throws(() => display.openTasks(), errno(11, /16 windows of the page's own/));
         display.close(display.windowList().find((w) => w.kind === 'files')!.id);
         display.openTasks();
-        assert.throws(() => display.openFiles(), errno(11));
+        await assert.rejects(display.openFiles(), errno(11));
         display.limit('memory');
         await until(() => p.toPage.some((m) => m.type === 'limit'), 'the limit told');
         assert.deepEqual(p.toPage.filter((m) => m.type === 'limit'), [{ type: 'limit', kind: 'memory' }]);
@@ -4743,20 +4746,20 @@ describe('display: file windows (docs/desktop.md 文件窗口)', () => {
   describe('the notepad (docs/desktop.md 记事本)', () => {
     it("opens only on a page with a desktop, on a file; one window a file: again, the one there is raised with the keyboard; kind 'notepad' with its path; the page titles it", async () => {
       const { display } = await setup();
-      assert.throws(() => display.openNotepad('/root/a.txt'), errno(95, /no page with one/));
+      await assert.rejects(display.openNotepad('/root/a.txt'), errno(95, /no page with one/));
       const p = desktop(display);
       try {
-        assert.throws(() => display.openNotepad('a.txt'), errno(22));
-        assert.throws(() => display.openNotepad('/root/none.txt'), errno(2));
-        assert.throws(() => display.openNotepad('/root/docs'), errno(21));
-        assert.equal(display.openNotepad('/root/./a.txt', 'a.txt - 记事本'), 2);
+        await assert.rejects(display.openNotepad('a.txt'), errno(22));
+        await assert.rejects(display.openNotepad('/root/none.txt'), errno(2));
+        await assert.rejects(display.openNotepad('/root/docs'), errno(21));
+        assert.equal(await display.openNotepad('/root/./a.txt', 'a.txt - 记事本'), 2);
         const at = () => display.windowList().find((x) => x.id === 2)!;
         assert.deepEqual([at().kind, at().path, at().title, at().pid, at().appId, at().focused], ['notepad', '/root/a.txt', 'a.txt - 记事本', 0, '', true]);
         await until(() => layoutOf(p).length === 2, 'the layout with it');
         assert.deepEqual([layoutOf(p)[1].notepad, layoutOf(p)[1].tasks, layoutOf(p)[1].files], [{ path: '/root/a.txt' }, undefined, undefined]);
         display.update(2, { state: 'minimized' });
         display.update(1, { focused: true });
-        assert.equal(display.openNotepad('/root/a.txt'), 2);
+        assert.equal(await display.openNotepad('/root/a.txt'), 2);
         assert.deepEqual([at().state, at().focused, display.windowList().filter((x) => x.kind === 'notepad').length], ['normal', true, 1]);
         p.fromPage({ type: 'notepad', window: 2, title: '● a.txt - 记事本' });
         await until(() => at().title === '● a.txt - 记事本', 'the title the page gave');
@@ -4772,18 +4775,18 @@ describe('display: file windows (docs/desktop.md 文件窗口)', () => {
       const p = desktop(display);
       try {
         // No word from the page of any change: asked all the same.
-        const id = display.openNotepad('/root/a.txt');
+        const id = await display.openNotepad('/root/a.txt');
         display.close(id);
         await until(() => p.toPage.some((m) => m.type === 'closing'), 'asked');
         assert.deepEqual(p.toPage.filter((m) => m.type === 'closing'), [{ type: 'closing', window: id }]);
         assert.ok(display.windowList().some((w) => w.id === id), 'still there while asked');
         // Only a notepad goes by the page's word.
-        const files = display.openFiles();
+        const files = await display.openFiles();
         p.fromPage({ type: 'close', window: files });
         p.fromPage({ type: 'close', window: id });
         await until(() => !display.windowList().some((w) => w.id === id), 'gone once answered');
         assert.ok(display.windowList().some((w) => w.id === files));
-        display.openNotepad('/root/a.txt');
+        await display.openNotepad('/root/a.txt');
         p.close();
         display.detach();
         assert.deepEqual(display.windowList().map((x) => x.kind ?? 'wayland'), ['wayland']);
@@ -4797,18 +4800,18 @@ describe('display: file windows (docs/desktop.md 文件窗口)', () => {
       const { host, display } = await setup();
       const ids = new Map([['/root/a.txt', 5], ['/root/also-a', 5], ['/root/b.txt', 6]]);
       const stat = host.boxFiles.stat;
-      host.boxFiles.stat = (path) => (ids.has(path) ? { dir: false, mode: 0o644, size: 1, dev: 3, ino: ids.get(path)! } : stat(path));
+      host.boxFiles.stat = async (path) => (ids.has(path) ? { dir: false, mode: 0o644, size: 1, dev: 3, ino: ids.get(path)! } : stat(path));
       const p = desktop(display);
       try {
-        const a = display.openNotepad('/root/a.txt');
+        const a = await display.openNotepad('/root/a.txt');
         display.update(1, { focused: true });
-        assert.equal(display.openNotepad('/root/also-a'), a);
+        assert.equal(await display.openNotepad('/root/also-a'), a);
         assert.equal(display.windowList().find((w) => w.id === a)!.focused, true);
-        const b = display.openNotepad('/root/b.txt');
+        const b = await display.openNotepad('/root/b.txt');
         assert.notEqual(b, a);
         // a.txt saved back where it was (another inode now): also-a is another file, a window of its own.
         ids.set('/root/a.txt', 7);
-        assert.notEqual(display.openNotepad('/root/also-a'), a);
+        assert.notEqual(await display.openNotepad('/root/also-a'), a);
         assert.equal(display.windowList().filter((w) => w.kind === 'notepad').length, 3);
       } finally {
         p.close();
@@ -4820,8 +4823,8 @@ describe('display: file windows (docs/desktop.md 文件窗口)', () => {
       const { display } = await setup();
       const p = desktop(display);
       try {
-        for (let i = 0; i < 16; i++) display.openFiles();
-        assert.throws(() => display.openNotepad('/root/a.txt'), errno(11, /16 windows of the page's own/));
+        for (let i = 0; i < 16; i++) await display.openFiles();
+        await assert.rejects(display.openNotepad('/root/a.txt'), errno(11, /16 windows of the page's own/));
       } finally {
         p.close();
         display.detach();
@@ -4894,6 +4897,189 @@ describe('display: the session bus and its file chooser portal (portal.ts)', () 
       assert.deepEqual((await response(c, path)).body[1], new Map([['uris', { sig: 'as', value: ['file:///root/a'] }]]));
     } finally {
       page.close();
+    }
+  });
+});
+
+describe('display: where a new window goes on a page with a shell (docs/display.md 窗口管理)', () => {
+  // 400 × 300 with a desktop's icons (left 110): the work area is 400 × 264 (less the panel).
+  const DESK = { ...SHELL, left: 110 } as typeof SHELL;
+  const WORK = { width: 400, height: 300 - SHELL.panel };
+
+  async function setup() {
+    const { host, display } = start({ width: 400, height: 300 });
+    const p = attachPage(display, { width: 400, height: 300, scale: 1 }, true, DESK);
+    const c = await connect(host);
+    return { host, display, p, c, ids: await c.setup() };
+  }
+
+  /** The frames the page was last told of: each wholly within the work area. */
+  function framesInWork(p: ReturnType<typeof attachPage>, work = WORK): ScreenFrame[] {
+    const layout = p.toPage.filter((m): m is Extract<ToPage, { type: 'layout' }> => m.type === 'layout').at(-1)!;
+    const frames = layout.windows.map((w) => w.frame!);
+    for (const f of frames) assert.ok(f.x >= 0 && f.y >= 0 && f.x + f.width <= work.width && f.y + f.height <= work.height, `a frame past the work area: ${JSON.stringify(f)}`);
+    return frames;
+  }
+
+  /** A toplevel whose client makes requests `before` its first commit: mapped by a buffer of the size its last configure asks (else `w` × `h`). */
+  async function early(c: TestClient, host: FakeHost, ids: Ids, before: (top: number) => void, w = 0, h = 0): Promise<Win> {
+    const surface = c.id('wl_surface');
+    const xdg = c.id('xdg_surface');
+    const top = c.id('xdg_toplevel');
+    c.request(ids.compositor, 'create_surface', [surface]);
+    c.request(ids.wm, 'get_xdg_surface', [xdg, surface]);
+    c.request(xdg, 'get_toplevel', [top]);
+    before(top);
+    c.request(surface, 'commit');
+    await tick();
+    const cf = configures(c.events(), top, xdg).at(-1)!;
+    const win = { surface, xdg, top } as Win;
+    await redraw(c, host, ids, win, cf.serial, w || cf.width, h || cf.height);
+    return win;
+  }
+
+  it('one larger than the work area starts maximized; restored, it is smaller than the work area and wholly in it', async () => {
+    const { host, display, p, c, ids } = await setup();
+    try {
+      const w = await c.window(host, ids, 400, 300, solid(400, 300, RED));
+      let cf = configures(c.events(), w.top, w.xdg).at(-1)!;
+      assert.deepEqual([cf.width, cf.height, cf.states.includes(STATE.maximized)], [400, WORK.height - SHELL.title, true]);
+      await redraw(c, host, ids, w, cf.serial, cf.width, cf.height);
+      assert.deepEqual(display.windowList().map((x) => [x.state, x.x, x.y, x.width, x.height]), [['maximized', 0, SHELL.title, 400, WORK.height - SHELL.title]]);
+      await until(() => framesInWork(p).length === 1, 'the layout');
+      display.update(1, { state: 'normal' });
+      await tick();
+      cf = configures(c.events(), w.top, w.xdg).at(-1)!;
+      // Three quarters of the work area within the frame.
+      assert.deepEqual([cf.width, cf.height, cf.states.includes(STATE.maximized)], [292, 168, false]);
+      await redraw(c, host, ids, w, cf.serial, cf.width, cf.height);
+      assert.equal(display.windowList()[0].state, 'normal');
+      await until(() => framesInWork(p)[0].width === 292 + 2 * SHELL.border, 'the layout restored');
+    } finally {
+      p.close();
+      display.detach();
+    }
+  });
+
+  it('one that fits but takes 80% of the work area or more starts maximized', async () => {
+    const { host, display, p, c, ids } = await setup();
+    try {
+      // Its frame: 370 × 240 of 400 × 264, 84%.
+      const w = await c.window(host, ids, 360, 200, solid(360, 200, RED));
+      const cf = configures(c.events(), w.top, w.xdg).at(-1)!;
+      assert.ok(cf.states.includes(STATE.maximized));
+      await redraw(c, host, ids, w, cf.serial, cf.width, cf.height);
+      assert.equal(display.windowList()[0].state, 'maximized');
+    } finally {
+      p.close();
+      display.detach();
+    }
+  });
+
+  it('smaller ones cascade from right of the icons, 32 apart, starting over where the next would go past the work area', async () => {
+    const { host, display, p, c, ids } = await setup();
+    try {
+      // Frames of 160 × 140: the fifth would reach 268, past 264; it starts over half a step on, not over the first.
+      for (let i = 0; i < 5; i++) await c.window(host, ids, 150, 100, solid(150, 100, RED));
+      assert.deepEqual(display.windowList().map((x) => [x.state, x.x, x.y]), [['normal', 115, 35], ['normal', 147, 67], ['normal', 179, 99], ['normal', 211, 131], ['normal', 131, 51]]);
+      await until(() => framesInWork(p).length === 5, 'the layout');
+      // One that would go past on the right: the cascade starts over, and it is moved left to fit.
+      await c.window(host, ids, 300, 100, solid(300, 100, RED));
+      assert.deepEqual(display.windowList().slice(-1).map((x) => [x.state, x.x, x.y]), [['normal', 400 - 300 - SHELL.border, 35]]);
+      await until(() => framesInWork(p).length === 6, 'the layout');
+    } finally {
+      p.close();
+      display.detach();
+    }
+  });
+
+  it('one of a size it cannot change, larger than the work area, is not maximized: at the top left, its title bar on the output', async () => {
+    const { host, display, p, c, ids } = await setup();
+    try {
+      const w = await c.window(host, ids, 500, 400, solid(500, 400, RED), { fixed: true });
+      assert.ok(!configures(c.events(), w.top, w.xdg).some((cf) => cf.states.includes(STATE.maximized)));
+      assert.deepEqual(display.windowList().map((x) => [x.state, x.x, x.y]), [['normal', SHELL.border, SHELL.title + SHELL.border]]);
+    } finally {
+      p.close();
+      display.detach();
+    }
+  });
+
+  it('a client fullscreen before its first frame stays so: its configures and the window list agree', async () => {
+    const { host, display, p, c, ids } = await setup();
+    try {
+      const w = await early(c, host, ids, (top) => c.request(top, 'set_fullscreen', [0]));
+      const all = configures(c.events(), w.top, w.xdg);
+      assert.ok(all.every((cf) => cf.states.includes(STATE.fullscreen) && !cf.states.includes(STATE.maximized)), JSON.stringify(all));
+      assert.deepEqual(display.windowList().map((x) => [x.state, x.x, x.y, x.width, x.height]), [['fullscreen', 0, 0, 400, 300]]);
+      // Leaving it: a size whose frame is wholly in the work area.
+      c.request(w.top, 'unset_fullscreen');
+      await tick();
+      const cf = configures(c.events(), w.top, w.xdg).at(-1)!;
+      assert.deepEqual([cf.width, cf.height, cf.states.includes(STATE.fullscreen)], [292, 168, false]);
+      await redraw(c, host, ids, w, cf.serial, cf.width, cf.height);
+      assert.equal(display.windowList()[0].state, 'normal');
+      await until(() => framesInWork(p)[0]?.width === 292 + 2 * SHELL.border, 'the layout out of fullscreen');
+    } finally {
+      p.close();
+      display.detach();
+    }
+  });
+
+  it('a client maximized before its first frame: maximized in its configures and the window list; restored within the work area', async () => {
+    const { host, display, p, c, ids } = await setup();
+    try {
+      const w = await early(c, host, ids, (top) => c.request(top, 'set_maximized'));
+      const all = configures(c.events(), w.top, w.xdg);
+      assert.ok(all.every((cf) => cf.states.includes(STATE.maximized) && !cf.states.includes(STATE.fullscreen)), JSON.stringify(all));
+      assert.deepEqual(display.windowList().map((x) => [x.state, x.x, x.y, x.width, x.height]), [['maximized', 0, SHELL.title, 400, WORK.height - SHELL.title]]);
+      c.request(w.top, 'unset_maximized');
+      await tick();
+      const cf = configures(c.events(), w.top, w.xdg).at(-1)!;
+      assert.deepEqual([cf.width, cf.height, cf.states.includes(STATE.maximized)], [292, 168, false]);
+      await redraw(c, host, ids, w, cf.serial, cf.width, cf.height);
+      await until(() => framesInWork(p)[0]?.width === 292 + 2 * SHELL.border, 'the layout restored');
+    } finally {
+      p.close();
+      display.detach();
+    }
+  });
+
+  it('restored after the output got smaller: smaller again, its frame wholly in the work area then', async () => {
+    const { host, display, p, c, ids } = await setup();
+    try {
+      const w = await c.window(host, ids, 400, 300, solid(400, 300, RED));
+      const seen = c.events();
+      let cf = configures(seen, w.top, w.xdg).at(-1)!;
+      await redraw(c, host, ids, w, cf.serial, cf.width, cf.height);
+      // 250 × 200: a work area of 250 × 164; the size it went back to (292 × 168) is past it.
+      p.fromPage({ type: 'output', width: 250, height: 200, scale: 1 });
+      await until(() => (seen.push(...c.events()), configures(seen, w.top, w.xdg).at(-1)!.width === 250), 'maximized to the smaller output');
+      cf = configures(seen, w.top, w.xdg).at(-1)!;
+      await redraw(c, host, ids, w, cf.serial, cf.width, cf.height);
+      display.update(1, { state: 'normal' });
+      await tick();
+      cf = configures(c.events(), w.top, w.xdg).at(-1)!;
+      // Three quarters of the work area within the frame (240 × 124).
+      assert.deepEqual([cf.width, cf.height, cf.states.includes(STATE.maximized)], [180, 93, false]);
+      await redraw(c, host, ids, w, cf.serial, cf.width, cf.height);
+      assert.deepEqual(display.windowList().map((x) => [x.state, x.width, x.height]), [['normal', 180, 93]]);
+      await until(() => framesInWork(p, { width: 250, height: 164 })[0]?.width === 190, 'the layout restored');
+    } finally {
+      p.close();
+      display.detach();
+    }
+  });
+
+  it('one whose minimum size is past the work area is not maximized (it could not take that size): at the top left', async () => {
+    const { host, display, p, c, ids } = await setup();
+    try {
+      const w = await early(c, host, ids, (top) => c.request(top, 'set_min_size', [450, 280]), 450, 280);
+      assert.ok(!configures(c.events(), w.top, w.xdg).some((cf) => cf.states.includes(STATE.maximized)));
+      assert.deepEqual(display.windowList().map((x) => [x.state, x.x, x.y]), [['normal', SHELL.border, SHELL.title + SHELL.border]]);
+    } finally {
+      p.close();
+      display.detach();
     }
   });
 });

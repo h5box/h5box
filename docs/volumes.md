@@ -32,6 +32,7 @@ const box = await boot({ … });
 const info = await box.mount('/root', { type: 'volume', store: indexedDbVolumeStore('my-app-home'), key: 'home' });
 // info: { path: '/root', fstype: 'volume', writable: 'always', files, directories, bytes }：卷里的全部（bytes 是内容，读没读进来都算）
 await box.volumeStatus('/root'); // { pending, gen, committedAt, layers, error }，见“语义”的“落盘失败”
+box.volumesPending;               // 同步可读：这只 box 的卷（含 localVolume）有没有还没落盘的改动，见“页面的生命周期”
 await box.sync();                // 连卷一起落盘，存好才返回；失败则拒绝（状态里有原因）
 await box.unmount('/root');      // 先落盘再卸；返回时存放处已有全部改动、key 已放开
 ```
@@ -99,6 +100,11 @@ Node 下的存放实现是 `hostDirVolumeStore(dir)`（`src/node/volume-store.ts
 - **嵌入方自己**要跳转、关 box 之前：`await box.sync()`（或 `await box.unmount(path)`）。`box.shutdown()` 也先等各卷落盘：
   有卷挂着时它等内核对关停的应答（内核先落盘再停），至多 10 秒，到时仍没答就照旧结束 Worker，并以 `warn` 记一条日志
   （`box.onLog` 收得到，控制台也有）；没有卷时同以前，发出关停后 300 ms 结束。
+- **`box.volumesPending`**（只读的布尔值）：这只 box 挂着的卷里有没有还没落盘的改动（各卷 `volumeStatus().pending` 的“或”；
+  没有卷时 false），当场读、不问内核，`beforeunload` 里也读得到：有就请浏览器提醒（`event.preventDefault()`），没有就不拦。
+  内核在卷变脏时置上、提交完清掉，写在与页面共享的一个 `Int32Array` 里（第一次挂卷前给内核，内核调用 `watchVolumes`）；frame 模式下
+  内核在别的源、不共享内存，改由内核在它变化时发事件（`volumes-pending`），读的是最近收到的那个。精简 box 总是 false。
+  比内核旧的 frame 不认 `watchVolumes`：挂着卷时总是 true（宁可多问一次），没有卷时 false。
 - 自动的那次不报结果：要知道存上没有，嵌入方自己 `await box.sync()`，失败时 `volumeStatus().error` 说原因（如配额满）。
 - **存放处会被浏览器清掉**：IndexedDB 的存放处在嵌入方页面的源上。磁盘紧张时，没得到持久授权的源可能被整个清掉，Safari 还会清
   七天没有交互的源。嵌入方可在自己页面上调 `navigator.storage.persist()` 申请免于前一种（浏览器可以不给，Firefox 会弹窗），h5box
@@ -157,7 +163,7 @@ await box.unmount('/mnt/project');      // 先落盘再卸，放开 key
   第一次提交时经加载器读出写进层），之后就是卷自己的。以后换了基础镜像，卷里的那几个文件不跟着变（同 Docker 的卷）。
   只复制内存文件系统上的挂载点（根文件系统、tmpfs）；挂载点下别的挂载不复制，卷挂上后被盖住（同 Linux）。
 - **只有一个写的**（用户决定）：同一个 `key` 已经被另一个 box 挂着，`mount()` 以 `EBUSY` 失败（“volume "<key>" is in use by
-  another box”），不给只读的视图。浏览器里靠 Web Lock（同一个浏览器配置的各标签页；重载时等前一页最多 3 秒），同一个 JS
+  another box”），不给只读的视图。浏览器里靠 Web Lock（名为 `h5box-volume:<key>`，挂着时一直拿着：嵌入方删存放处之前可以先拿它，拿不到就是有页面挂着；同一个浏览器配置的各标签页；重载时等前一页最多 3 秒），同一个 JS
   环境里（Node 的多个内核）另有一张登记表，立即拒绝；之外的并发（另一台设备写同一个存放处）靠提交前核对清单发现：发现后
   这个卷不再落盘（`sync()` 以 `EBUSY` 失败，状态里的错误说明是哪一代清单），这次写进去的层删掉，记内核日志，内存里的照常可用。
 - **何时落盘**：有改动后安静 1 秒，或者距第一处未落盘的改动满 5 秒；`box.sync()`、卸载时立即落盘并等它完成，内核关停

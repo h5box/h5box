@@ -11,15 +11,19 @@ import { after, before, describe, it } from 'node:test';
 import { boxFiles, idOf, nameOf } from '../../src/display/files/client.ts';
 import { Dirs, type Item } from '../../src/display/files/model.ts';
 import { Ops } from '../../src/display/files/ops.ts';
+import * as engineModule from '../../src/display/files/engine.ts';
 import { Trash } from '../../src/display/files/trash.ts';
 import { readBin } from '../../src/display/files/trashinfo.ts';
 import { fileWords } from '../../src/display/files/words.ts';
-import { displayCall } from '../../src/kernel/display.ts';
+import { displayCall, KernelDisplayHost } from '../../src/kernel/display.ts';
 import { dropStorage } from '../../src/kernel/service.ts';
 import { bootH5Box, mountImage, type H5Box, type Kernel } from '../../src/node/index.ts';
 import { restarting } from '../../src/shared/errno.ts';
 import { fakeDirHandle } from './dir-handle.ts';
 import { rootfsImage } from './helpers.ts';
+
+/** The engine of the operations (desktop.files.js in the build), at once. */
+const engine = async (): Promise<typeof engineModule> => engineModule;
 
 const T = '/root/.local/share/Trash';
 
@@ -38,15 +42,27 @@ describe("the desktop's Recycle Bin (files/trash.ts), Node", () => {
     host = mkdtempSync(join(tmpdir(), 'h5box-shelltrash-'));
     mkdirSync(join(host, 'open'));
     writeFileSync(join(host, 'open', 'far.txt'), 'far');
+    // Directories of a handle nothing reads before the test of them (each a Restart there first).
+    mkdirSync(join(host, 'late', 'unread', 'deep'), { recursive: true });
+    mkdirSync(join(host, 'late', 'unread2'));
+    writeFileSync(join(host, 'late', 'unread2', 'note.txt'), 'note');
+    // Applications in a directory of the handle (a link to it from the box's), one of them in a directory there; one to watch.
+    mkdirSync(join(host, 'late', 'apps', 'sub'), { recursive: true });
+    mkdirSync(join(host, 'late', 'unwatched', 'deep'), { recursive: true });
+    const link = (name: string): string => `[Desktop Entry]\nType=Link\nName=${name}\nURL=https://example.com/\n`;
+    writeFileSync(join(host, 'late', 'apps', 'hello.desktop'), link('Hello'));
+    writeFileSync(join(host, 'late', 'apps', 'sub', 'inner.desktop'), link('Inner'));
     mkdirSync(join(host, 'data'));
     writeFileSync(join(host, 'data', 'precious.txt'), 'real');
     await box.createDirectory('/root/Desktop', { recursive: true });
     await box.createDirectory('/mnt', { recursive: true });
     await box.mount('/mnt/open', { type: 'directory', handle: fakeDirHandle(join(host, 'open')) }, { writable: 'always', git: false });
+    await box.mount('/mnt/late', { type: 'directory', handle: fakeDirHandle(join(host, 'late')) }, { writable: 'always', git: false });
     // A folder of the home directory with the user's own folder mounted in it.
     await box.createDirectory('/root/work/data', { recursive: true });
     await box.writeFile('/root/work/w.txt', 'w');
     await box.mount('/root/work/data', { type: 'directory', handle: fakeDirHandle(join(host, 'data')) }, { writable: 'always', git: false });
+    await box.exec('mkdir -p /usr/local/share && ln -s /mnt/late/apps /usr/local/share/applications');
     await box.display.enable();
     page = new MessageChannel();
     painter = new MessageChannel();
@@ -71,6 +87,26 @@ describe("the desktop's Recycle Bin (files/trash.ts), Node", () => {
     assert.equal(await box.exists(T), false, 'not made for it');
   });
 
+  it("a window on a directory of a handle not read yet, and a notepad on a file there, open: the storage asked, not taken for nothing", async () => {
+    const id = (await call('openFiles', '/mnt/late/unread/deep')) as number;
+    const notepad = (await call('openNotepad', '/mnt/late/unread2/note.txt')) as number;
+    const windows = await box.display.windows();
+    assert.deepEqual([id, notepad].map((n) => (windows.find((w) => w.id === n) as { path?: string } | undefined)?.path), ['/mnt/late/unread/deep', '/mnt/late/unread2/note.txt']);
+    for (const n of [id, notepad]) await call('close', n);
+  });
+
+  it('finds the applications in a directory of a handle not read yet (the storage asked), a directory there as one', async () => {
+    const ids = ((await call('apps', {})) as { id: string }[]).map((a) => a.id);
+    assert.deepEqual([ids.includes('hello.desktop'), ids.includes('sub-inner.desktop')], [true, true], JSON.stringify(ids));
+  });
+
+  it('a watch on a directory in one of a handle not read yet tells once that is read (what is there is news to whoever watches)', { timeout: 20_000 }, async () => {
+    const files = new KernelDisplayHost(kernel, dropStorage(kernel)).boxFiles;
+    await new Promise<void>((told) => {
+      const stop = files.watch(['/mnt/late/unwatched/deep'], () => (stop(), told()));
+    });
+  });
+
   it('removes nothing where something is mounted on it or in it (EBUSY, saying where); a rename `whole` neither; a rename `expect` only of that thing', async () => {
     const kept = async (): Promise<void> => assert.deepEqual([existsSync(join(host, 'data', 'precious.txt')), await box.exists('/root/work/w.txt'), await box.exists('/root/work/data/precious.txt')], [true, true, true]);
     await assert.rejects(files.remove('/root/work'), (err: Error) => err.message === 'EBUSY: /root/work holds a mount at /root/work/data');
@@ -92,9 +128,9 @@ describe("the desktop's Recycle Bin (files/trash.ts), Node", () => {
   });
 
   it("a folder with a mount in it goes neither into the trash nor, moved, to another file system: the task fails saying where, nothing asked, copied or removed", async () => {
-    const ops = new Ops(files, () => {});
+    const ops = new Ops(files, () => {}, engine);
     const asked: string[] = [];
-    const trash = new Trash({ files, ops, dirs: new Dirs(files, () => {}), words: fileWords('en'), confirm: async (text) => (asked.push(text), true), say: () => {}, open: () => {}, changed: () => {} });
+    const trash = new Trash({ files, ops, dirs: new Dirs(files, () => {}), words: fileWords('en'), lang: 'en', confirm: async (text) => (asked.push(text), true), say: () => {}, open: () => {}, changed: () => {} });
     const work = (await files.list('/root')).filter((e) => e.name === 'work').map((e): Item => ({ path: '/root/work', name: 'work', dir: true, entry: e }));
     await trash.remove(work);
     await Promise.all(ops.tasks.map((t) => t.over));
@@ -118,9 +154,9 @@ describe("the desktop's Recycle Bin (files/trash.ts), Node", () => {
   });
 
   it("what is on the trash's file system goes in as the specification says (the box's tools read it); a mount's is asked for, and goes for good", async () => {
-    const ops = new Ops(files, () => {});
+    const ops = new Ops(files, () => {}, engine);
     const asked: string[] = [];
-    const trash = new Trash({ files, ops, dirs: new Dirs(files, () => {}), words: fileWords('en'), confirm: async (text) => (asked.push(text), true), say: () => {}, open: () => {}, changed: () => {} });
+    const trash = new Trash({ files, ops, dirs: new Dirs(files, () => {}), words: fileWords('en'), lang: 'en', confirm: async (text) => (asked.push(text), true), say: () => {}, open: () => {}, changed: () => {} });
     await box.writeFile('/root/a b.txt', 'A');
     await box.createDirectory('/root/dir/sub', { recursive: true });
     const items = async (dir: string, names: string[]): Promise<Item[]> => (await files.list(dir)).filter((e) => names.includes(e.name)).map((e) => ({ path: `${dir === '/' ? '' : dir}/${e.name}`, name: e.name, dir: e.type === 'directory', entry: e }));
@@ -147,5 +183,33 @@ describe("the desktop's Recycle Bin (files/trash.ts), Node", () => {
     await Promise.all(ops.tasks.map((t) => t.over));
     assert.deepEqual([asked, await box.exists('/mnt/open/far.txt'), await sh(`ls -A ${T}/files`)], [['Are you sure you want to permanently delete “far.txt”?'], false, '']);
     assert.equal(nameOf(listed[0].path), 'a b.txt');
+  });
+});
+
+describe("the desktop's look at the box's files (kernel/display.ts KernelFiles), Node", () => {
+  it('a stat or a listing that waits for the storage ends (none) once the box is shut down, not when the storage answers', { timeout: 20_000 }, async () => {
+    const { box, kernel } = bootH5Box();
+    await mountImage(kernel, await rootfsImage(false));
+    const host = mkdtempSync(join(tmpdir(), 'h5box-shellstop-'));
+    mkdirSync(join(host, 'a', 'b'), { recursive: true });
+    let letGo!: () => void;
+    const held = new Promise<void>((r) => (letGo = r));
+    let holding!: () => void;
+    const asked = new Promise<void>((r) => (holding = r));
+    try {
+      await box.createDirectory('/mnt', { recursive: true });
+      const listed = async (at: string): Promise<void> => {
+        if (at === join(host, 'a')) holding(), await held;
+      };
+      await box.mount('/mnt/h', { type: 'directory', handle: fakeDirHandle(host, { listed }) }, { writable: 'always', git: false });
+      const files = new KernelDisplayHost(kernel, dropStorage(kernel)).boxFiles;
+      const waiting = Promise.all([files.stat('/mnt/h/a/b'), files.list('/mnt/h/a')]);
+      await asked;
+      await box.shutdown();
+      assert.deepEqual(await waiting, [null, null]);
+    } finally {
+      letGo();
+      rmSync(host, { recursive: true, force: true });
+    }
   });
 });

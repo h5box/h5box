@@ -5,6 +5,9 @@
 // places at the side, the details' columns to sort by, and a line of how many there are. And the preview of a picture
 // or a text no application opens, which the desktop shows the same way.
 
+// The engine of the operations (files/ops.ts starts them) comes with this script, as `engine`.
+export * as engine from './engine.ts';
+export { trackTasks } from './cards.ts';
 import { BIN, COMPUTER, plainPath } from '../home.ts';
 import type { ScreenWindow } from '../screen.ts';
 import { dirOf, join } from './client.ts';

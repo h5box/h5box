@@ -1,0 +1,21 @@
+import { workdir } from '../lib.ts';
+import { boot } from '../../../../tests/integration/helpers.ts';
+import { installFile, run } from '../../../../src/node/index.ts';
+const HERE = await workdir(import.meta.dirname);
+const N = process.env.N ?? '5', KIB = process.env.KIB ?? '8';
+const t = boot({ kernel: { limits: { processes: 16, tasks: 32 } } });
+installFile(t.kernel, HERE + '/zomb.wasm', '/bin/zomb');
+(globalThis as any).gc?.();
+const h0 = process.memoryUsage().heapUsed;
+const t0 = performance.now();
+const p = run(t.kernel, { path: '/bin/zomb', argv: ['zomb', N, KIB], timeoutMs: 120000 });
+const timer = setInterval(() => {
+  const procs = [...t.kernel.procs.values()];
+  console.log(`${Math.round(performance.now() - t0)} ms: table ${procs.length} (limit 16), zombies ${procs.filter((q) => q.state === 'zombie').length}, running ${procs.filter((q) => q.state === 'running').length}, heap +${Math.round((process.memoryUsage().heapUsed - h0) / 2 ** 20)} MiB; a zombie: ${JSON.stringify(procs.filter((q) => q.state === 'zombie').slice(0, 1).map((q) => ({ status: q.exitStatus, env: q.env.join('').length, comm: q.comm })))}`);
+}, 1000);
+const r = await p;
+clearInterval(timer);
+(globalThis as any).gc?.();
+const procs = [...t.kernel.procs.values()];
+console.log(`done after ${Math.round(performance.now() - t0)} ms: table ${procs.length}, zombies ${procs.filter((q) => q.state === 'zombie').length}; heap +${Math.round((process.memoryUsage().heapUsed - h0) / 2 ** 20)} MiB;`, JSON.stringify(r));
+t.stop();

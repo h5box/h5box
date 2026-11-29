@@ -13,7 +13,8 @@ import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { boxFiles, nameOf, type FileEntry } from '../../src/display/files/client.ts';
 import { Ops, type Incoming, type Task } from '../../src/display/files/ops.ts';
-import { fileWords, fill as fillWords } from '../../src/display/files/words.ts';
+import * as engineModule from '../../src/display/files/engine.ts';
+import { fill as fillWords, opWords } from '../../src/display/files/words.ts';
 import type { FilePlace } from '../../src/display/host.ts';
 import type { ToPage } from '../../src/display/screen.ts';
 import { displayCall } from '../../src/kernel/display.ts';
@@ -24,6 +25,9 @@ import { bootH5Box, hostDirVolumeStore, mountImage, type H5Box, type Kernel } fr
 import { restarting } from '../../src/shared/errno.ts';
 import { fakeDirHandle } from './dir-handle.ts';
 import { rootfsImage } from './helpers.ts';
+
+/** The engine of the operations (desktop.files.js in the build), at once. */
+const engine = async (): Promise<typeof engineModule> => engineModule;
 
 const code = (name: string) => (err: unknown): boolean => new RegExp(`^${name}(:|$)`).test(String((err as Error)?.message));
 const until = async (cond: () => boolean | Promise<boolean>, what: string, ms = 5000): Promise<void> => {
@@ -307,7 +311,7 @@ describe("the desktop's files (display calls files, places, watchFiles, openFile
       await box.mount(mnt, { type: 'directory', handle: fakeDirHandle(disk) }, { writable: 'always', git: false });
       await box.exec(`mkdir -p ${src}/tree/sub/empty ${src}/out && echo one > ${src}/tree/one.txt && echo two > ${src}/tree/sub/two.txt && ln -s one.txt ${src}/tree/link && echo solo > ${src}/solo.txt`);
       const changed: string[] = [];
-      const ops = new Ops(direct(), (dirs) => changed.push(...dirs));
+      const ops = new Ops(direct(), (dirs) => changed.push(...dirs), engine);
       const counts = injectRestarts.count;
       injectRestarts.on = inject;
       const result: Record<string, unknown> = {};
@@ -348,7 +352,7 @@ describe("the desktop's files (display calls files, places, watchFiles, openFile
         assert.deepEqual([t.state, saved], ['done', [['big.bin', big.byteLength], ['a.txt', 1]]]);
         // A large file a piece at a time (the pieces are small here), in the box and to and from the mount: the same bytes,
         // the permission bits in the box; stopped between two pieces, the copy so far goes.
-        const pieces = new Ops(direct(), () => {}, 64 << 10);
+        const pieces = new Ops(direct(), () => {}, engine, 64 << 10);
         const large = new Uint8Array(300_000).map((_, i) => i % 253);
         await box.writeFile(`${src}/large.bin`, large);
         await box.chmod(`${src}/large.bin`, 0o700);
@@ -360,7 +364,7 @@ describe("the desktop's files (display calls files, places, watchFiles, openFile
         t = await ended(pieces.transfer([{ path: `${src}/out/large.bin`, tree: false }], mnt, 'move'));
         assert.deepEqual([t.state, t.error, Buffer.compare(readFileSync(join(disk, 'large.bin')), large)], ['done', undefined, 0]);
         await assert.rejects(files.stat(`${src}/out/large.bin`), code('ENOENT'));
-        const stopper = new Ops(direct(), () => {}, 64 << 10);
+        const stopper = new Ops(direct(), () => {}, engine, 64 << 10);
         stopper.on((task) => task.part > 0.3 && task.stop());
         t = await ended(stopper.transfer([{ path: `${mnt}/large.bin`, tree: false }], src, 'copy'));
         assert.deepEqual([t.state, (await files.list(src)).filter((e) => e.name.startsWith('large')).map((e) => e.name)], ['stopped', ['large.bin']], 'the copy so far is gone, its free name too');
@@ -403,7 +407,7 @@ describe("the desktop's files (display calls files, places, watchFiles, openFile
       ].sort());
 
       // A mount whose changes need a grant: nothing goes in (EROFS), and the task says so; one that is read-only likewise.
-      const ops = new Ops(files, () => {});
+      const ops = new Ops(files, () => {}, engine);
       for (const dest of ['/mnt/granted', '/mnt/ro']) {
         const t = await ended(ops.transfer([{ path: '/root/Desktop/a.txt', tree: false }], dest, 'copy'));
         assert.deepEqual([t.state, t.code, t.made], ['failed', 'EROFS', []], dest);
@@ -416,7 +420,7 @@ describe("the desktop's files (display calls files, places, watchFiles, openFile
       await box.exec('mkdir -p /root/many /root/many-out');
       for (let i = 0; i < 10; i++) await box.writeFile(`/root/many/f${i}`, String(i));
       const seen: number[] = [];
-      const stopping = new Ops(files, () => {});
+      const stopping = new Ops(files, () => {}, engine);
       stopping.on((t) => {
         seen.push(t.done);
         if (t.done === 4) t.stop();
@@ -426,7 +430,7 @@ describe("the desktop's files (display calls files, places, watchFiles, openFile
       const copied = (await files.list('/root/many-out/many')).length;
       assert.ok(copied >= 3 && copied < 10, `stopped after ${copied} files`);
       let pieces = 0;
-      const half = new Ops(files, () => {});
+      const half = new Ops(files, () => {}, engine);
       half.on((task) => task.part > 0 && ++pieces === 1 && task.stop());
       const u = await ended(half.upload([{ name: 'half.bin', file: async () => new Blob([new Uint8Array(3 << 20)]) }], '/root/many-out'));
       assert.equal(u.state, 'stopped');
@@ -454,7 +458,7 @@ describe("the desktop's files (display calls files, places, watchFiles, openFile
       assert.notEqual((await files.stat('/mnt/open')).dev, (await files.stat('/root/over/in')).dev, 'the mount is another file system');
       const few = paged(4);
       assert.deepEqual((await few.list('/root/over/in')).map((e) => e.name), ['f0', 'f1', 'f2', 'f3']);
-      const ops = new Ops(few, () => {});
+      const ops = new Ops(few, () => {}, engine);
       // Moved in, within one file system (a rename) and from another (a copy and the removal); copied in; dropped in.
       let t = await ended(ops.transfer([{ path: '/root/over/from/f8', tree: false }], '/root/over/in', 'move'));
       assert.deepEqual([t.state, t.error, t.made], ['done', undefined, ['/root/over/in/f8 (2)']]);
@@ -497,7 +501,7 @@ describe("the desktop's files (display calls files, places, watchFiles, openFile
       const whole = [...Array.from({ length: 10 }, (_, i) => `f${i} f${i}`), 'sub/', ...Array.from({ length: 6 }, (_, i) => `sub/g${i} g${i}`)];
       await fill('/root/wide');
       assert.notEqual((await files.stat('/mnt/open')).dev, (await files.stat('/root/wide')).dev, 'the mount is another file system');
-      const ops = new Ops(paged(4), () => {});
+      const ops = new Ops(paged(4), () => {}, engine);
       let t = await ended(ops.transfer([{ path: '/root/wide', tree: true }], '/mnt/open', 'copy'));
       assert.deepEqual([t.state, t.error, t.done, t.total], ['done', undefined, 18, 18]);
       assert.deepEqual(walk(join(disk, 'wide')), whole);
@@ -508,7 +512,7 @@ describe("the desktop's files (display calls files, places, watchFiles, openFile
       // And back, out of the mount (a Restart at every check of the storage).
       injectRestarts.on = true;
       try {
-        t = await ended(new Ops(boxFiles((_files, op, ...args) => Promise.resolve(restarting(() => new PageFiles(kernel).call(op, args))), 4), () => {}).transfer([{ path: '/mnt/open/wide (2)', tree: true }], '/root', 'move'));
+        t = await ended(new Ops(boxFiles((_files, op, ...args) => Promise.resolve(restarting(() => new PageFiles(kernel).call(op, args))), 4), () => {}, engine).transfer([{ path: '/mnt/open/wide (2)', tree: true }], '/root', 'move'));
       } finally {
         injectRestarts.on = false;
       }
@@ -523,7 +527,7 @@ describe("the desktop's files (display calls files, places, watchFiles, openFile
       assert.ok(readdirSync(join(disk, 'stays')).length < 11, 'what was copied before it stays, and is not all');
       // Said: the source is whole, and where the unfinished copy is, with how much of it there is (left, not removed).
       assert.deepEqual(t.unfinished, { from: '/root/stays', path: '/mnt/open/stays', items: walk(join(disk, 'stays')).length });
-      const said = (lang: string): string => fillWords(fileWords(lang).unfinished, { name: nameOf(t.unfinished!.from), dir: t.unfinished!.path, n: t.unfinished!.items });
+      const said = (lang: string): string => fillWords(opWords(lang).unfinished, { name: nameOf(t.unfinished!.from), dir: t.unfinished!.path, n: t.unfinished!.items });
       assert.deepEqual([said('zh'), said('en')], ['“stays”原样留在原处；/mnt/open/stays 里是没做完的一份（已复制 6 项）。', '“stays” is whole where it was; /mnt/open/stays holds an unfinished copy of it (6 items copied).']);
     } finally {
       await detach();
@@ -544,7 +548,7 @@ describe("the desktop's files (display calls files, places, watchFiles, openFile
       await box.mount('/mnt/cut-ro', { type: 'directory', handle: fakeDirHandle(disks[0]) }, { readOnly: true, git: false });
       await box.mount('/mnt/cut-grant', { type: 'directory', handle: fakeDirHandle(disks[1]) }, { writable: 'granted', git: false });
       assert.deepEqual(await Promise.all(['/mnt/cut-ro', '/mnt/cut-grant', '/mnt/open', '/root'].map((d) => files.writable(d))), [false, false, true, true]);
-      const ops = new Ops(files, () => {});
+      const ops = new Ops(files, () => {}, engine);
       for (const [i, mnt] of ['/mnt/cut-ro', '/mnt/cut-grant'].entries()) {
         const to = `/root/pasted-${i}`;
         await box.createDirectory(to);
@@ -576,7 +580,7 @@ describe("the desktop's files (display calls files, places, watchFiles, openFile
     try {
       await box.exec('mkdir -p /root/self/tree/sub/deeper /root/self/other && echo f > /root/self/tree/f && ln -s tree /root/self/treelink && ln -s /root/self/treelink/sub /root/self/other/abs && ln -s ../tree/sub/deeper /root/self/other/rel');
       const before = await tree('/root/self');
-      const ops = new Ops(files, () => {});
+      const ops = new Ops(files, () => {}, engine);
       for (const dest of ['/root/self/treelink', '/root/self/treelink/sub', '/root/self/other/abs', '/root/self/other/rel', '/root/self/other/abs/deeper/../..']) {
         for (const how of ['copy', 'move'] as const) {
           const t = await ended(ops.transfer([{ path: '/root/self/tree', tree: true }], dest, how));
@@ -609,7 +613,7 @@ describe("the desktop's files (display calls files, places, watchFiles, openFile
       await small.box.createDirectory('/root/full', { recursive: true });
       const pf = new PageFiles(small.kernel);
       const sf = boxFiles((_files, op, ...args) => Promise.resolve(restarting(() => pf.call(op, args))));
-      const ops = new Ops(sf, () => {});
+      const ops = new Ops(sf, () => {}, engine);
       for (let i = 0; i < 2; i++) {
         const t = await ended(ops.transfer([{ path: '/mnt/src/big.bin', tree: false }], '/root/full', 'copy'));
         assert.deepEqual([t.state, t.code, t.made, await sf.list('/root/full')], ['failed', 'ENOSPC', [], []], `copy ${i}`);
@@ -634,7 +638,7 @@ describe("the desktop's files (display calls files, places, watchFiles, openFile
     const list = await files.list(deep);
     assert.deepEqual(list.map((e) => [e.name.slice(0, 5), e.error]), [['LLLLL', 'ENAMETOOLONG'], ['short', undefined]]);
     await box.createDirectory('/root/deep-copy');
-    const t = await ended(new Ops(files, () => {}).transfer([{ path: deep, tree: true }], '/root/deep-copy', 'copy'));
+    const t = await ended(new Ops(files, () => {}, engine).transfer([{ path: deep, tree: true }], '/root/deep-copy', 'copy'));
     assert.deepEqual([t.state, t.code], ['failed', 'ENAMETOOLONG']);
     assert.ok(String(t.error).includes(long), String(t.error));
     await box.exec('rm -rf /root/deep /root/deep-copy');
@@ -655,7 +659,7 @@ describe("the desktop's files (display calls files, places, watchFiles, openFile
       await box.mount(mounts[1], { type: 'directory', handle: fakeDirHandle(disk) }, { writable: 'always', git: false });
       await box.mount(mounts[2], { type: 'directory', handle: fakeDirHandle(join(disk, 'proj')) }, { writable: 'always', git: false });
       const files = direct();
-      const ops = new Ops(files, () => {});
+      const ops = new Ops(files, () => {}, engine);
       for (const dest of ['/mnt/twice-b/proj', '/mnt/twice-b/proj/sub', '/mnt/twice-proj', '/mnt/twice-proj/sub']) {
         for (const how of ['move', 'copy'] as const) {
           const t = await ended(ops.transfer([{ path: '/mnt/twice-a/proj', tree: true }], dest, how));
@@ -699,7 +703,7 @@ describe("the desktop's files (display calls files, places, watchFiles, openFile
         return r;
       },
     };
-    const t = await ended(new Ops(hooked, () => {}).transfer([{ path: '/root/live', tree: true }], '/mnt/open', 'move'));
+    const t = await ended(new Ops(hooked, () => {}, engine).transfer([{ path: '/root/live', tree: true }], '/mnt/open', 'move'));
     assert.equal(t.state, 'failed');
     assert.ok(String(t.error).includes('/root/live/f0') && String(t.error).includes('/root/live/late.txt'), String(t.error));
     assert.deepEqual(await tree('/root/live'), ['f0 f0\nagain\n', 'late.txt late\n'], 'what changed or came stays where it was');
@@ -726,7 +730,7 @@ describe("the desktop's files (display calls files, places, watchFiles, openFile
         // The move's copy of it begins while the append is written back (what it takes of the file is taken as it
         // begins), and the writing back ends then.
         const plain = files.copy;
-        const t = await ended(new Ops({ ...files, copy: (...a) => { const r = plain(...a); release(); return r; } }, () => {}).transfer([{ path: `/mnt/fresh/d${i}`, tree: true }], '/root', 'move'));
+        const t = await ended(new Ops({ ...files, copy: (...a) => { const r = plain(...a); release(); return r; } }, () => {}, engine).transfer([{ path: `/mnt/fresh/d${i}`, tree: true }], '/root', 'move'));
         assert.deepEqual([t.state, t.error, readdirSync(disk).includes(`d${i}`), await box.readFile(`/root/d${i}/f`, 'utf-8')], ['done', undefined, false, 'one\ntwo\n'], `move ${i}`);
         await box.exec(`rm -rf /root/d${i}`);
       }
@@ -749,7 +753,7 @@ describe("the desktop's files (display calls files, places, watchFiles, openFile
       await box.mount('/mnt/unknown-b', { type: 'directory', handle: fakeDirHandle(disk, { noSame: true }) }, { writable: 'always', git: false });
       const files = direct();
       assert.notEqual((await files.stat('/mnt/unknown-a')).dev, (await files.stat('/mnt/unknown-b')).dev, 'two file systems to the box');
-      const t = await ended(new Ops(files, () => {}).transfer([{ path: '/mnt/unknown-a/proj', tree: true }], '/mnt/unknown-b/proj/sub', 'move'));
+      const t = await ended(new Ops(files, () => {}, engine).transfer([{ path: '/mnt/unknown-a/proj', tree: true }], '/mnt/unknown-b/proj/sub', 'move'));
       assert.equal(t.state, 'failed');
       const left = walk(disk).sort();
       for (const f of ['a.txt a', 'b.txt b']) assert.ok(left.includes(f), `${f} is somewhere: ${JSON.stringify(left)}`);

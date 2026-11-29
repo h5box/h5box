@@ -280,6 +280,8 @@ const DOUBLE_PRESS_MS = 400;
 const DOUBLE_PRESS_SLOP = 4;
 /** Moved, a window keeps this much of it on the output (units), its title bar below the top. */
 const REACH = 32;
+/** On a page with a shell, a new window whose frame takes this much of the work area or more starts maximized (as GNOME's auto-maximize). */
+const BIG_SHARE = 0.8;
 const BTN_LEFT = 0x110;
 /** What a wheel step moves (as Weston). */
 const STEP = 10;
@@ -778,6 +780,8 @@ export class Display implements ClientHost {
   /** The cursor the client under the pointer set since the pointer came to it (null: none yet, the default). */
   private cursor: Cursor | null = null;
   private placed = 0;
+  /** With a shell, where the cascade starts (units on from its first place): it goes half a step on each time it starts over. */
+  private half = 0;
   private serial = 0;
   private focus: Window | null = null;
   /** The popups that grab, bottom to top (each the parent of the next); the surface with the keyboard. */
@@ -2045,8 +2049,29 @@ export class Display implements ClientHost {
     if (this.moving?.w === t.window) this.endGrab();
     t.maximized = maximized;
     t.fullscreen = fullscreen;
-    if (!normal && !maximized && !fullscreen) t.size = t.normalSize;
+    if (!normal && !maximized && !fullscreen) {
+      if (t.window) this.within(t.window);
+      t.size = t.normalSize;
+    }
     if (t.xdg.started) this.configure(t);
+  }
+
+  /**
+   * Going back to the normal state on a page with a shell: its frame wholly in the work area as it is now (the output
+   * may have got smaller), the size to go back to cut to three quarters of it where it is past it, the place moved in.
+   */
+  private within(w: Window): void {
+    const t = w.top;
+    const shell = this.screen?.shell;
+    if (!shell || !t.normalSize) return;
+    const [title, border] = this.framed(t) ? [shell.title, shell.border] : [0, 0];
+    const u = this.units();
+    const work = { width: u.width - 2 * border, height: u.height - shell.panel - title - 2 * border };
+    const [width, height] = t.normalSize;
+    if (width > work.width || height > work.height) t.normalSize = this.bounded(t, Math.min(width, Math.floor((work.width * 3) / 4)), Math.min(height, Math.floor((work.height * 3) / 4)));
+    const [fw, fh] = [t.normalSize[0] + 2 * border, t.normalSize[1] + title + 2 * border];
+    w.x = Math.max(0, Math.min(w.x - border, u.width - fw)) + border;
+    w.y = Math.max(0, Math.min(w.y - title - border, u.height - shell.panel - fh)) + title + border;
   }
 
   /** The client's own set_fullscreen, unset_fullscreen (and the browser leaving the fullscreen the page went to for it). */
@@ -2069,10 +2094,9 @@ export class Display implements ClientHost {
   }
 
   private map(t: Toplevel): void {
-    const step = 32 * (this.placed++ % 8);
-    const f = this.framed(t) ? this.screen!.shell! : null;
-    const w: Window = { id: this.nextWindow++, top: t, x: step + (f?.border ?? 0) + (this.screen?.shell?.left ?? 0), y: step + (f ? f.title + f.border : 0), popups: [] };
+    const w: Window = { id: this.nextWindow++, top: t, x: 0, y: 0, popups: [] };
     t.window = w;
+    Object.assign(w, this.arrange(t, this.geometry(w)));
     this.appRegistry?.mapped(t.res.client.pid, t.appId);
     const s = t.xdg.surface;
     for (const out of this.seats.get(s.client)?.outputs ?? []) s.res.post('enter', out.id);
@@ -2181,6 +2205,49 @@ export class Display implements ClientHost {
     if (this.focus === w || this.pageFocus === w) this.focusOn(this.topmost());
     this.updatePointer();
     this.refresh();
+  }
+
+  /**
+   * Where a new client's window goes, its geometry `g` (docs/display.md 窗口管理): with a shell, one that does not fit
+   * the work area (or takes BIG_SHARE of it) is maximized, going back to three quarters of the work area; one of a size
+   * it cannot change goes to the top left. The others, and the restored size, cascade().
+   */
+  private arrange(t: Toplevel, g: { width: number; height: number }): { x: number; y: number } {
+    const shell = this.screen?.shell;
+    const [title, border] = this.framed(t) ? [shell!.title, shell!.border] : [0, 0];
+    if (!shell) return this.cascade(g.width, g.height, title, border);
+    const u = this.units();
+    const work = { width: u.width, height: u.height - shell.panel };
+    const [fw, fh] = [g.width + 2 * border, g.height + title + 2 * border];
+    if (fw <= work.width && fh <= work.height && fw * fh < BIG_SHARE * work.width * work.height) return this.cascade(fw, fh, title, border);
+    // A size it cannot change, or not to one that fits (its minimum is past the work area): not maximized.
+    if (!this.resizable(t) || t.min[0] + 2 * border > work.width || t.min[1] + title + 2 * border > work.height) return { x: border, y: title + border };
+    // Maximized or fullscreen as its client asked before its first frame: so it stays.
+    if (!t.maximized && !t.fullscreen) this.ask(t, true, false);
+    const size = this.bounded(t, Math.min(g.width, Math.floor(((work.width - 2 * border) * 3) / 4)), Math.min(g.height, Math.floor(((work.height - title - 2 * border) * 3) / 4)));
+    t.normalSize = size;
+    return this.cascade(size[0] + 2 * border, size[1] + title + 2 * border, title, border);
+  }
+
+  /**
+   * Where a new window's geometry goes (units), its frame `fw` × `fh` with a title bar and borders of `title`, `border`:
+   * right of the desktop's icons (ShellMetrics.left), each 32 on from the last. With a shell, its frame within the work
+   * area: where the next step would go past it, the cascade starts over, and a frame still past it moves left and up.
+   */
+  private cascade(fw: number, fh: number, title: number, border: number): { x: number; y: number } {
+    const shell = this.screen?.shell;
+    let step = 32 * (this.placed++ % 8);
+    if (!shell) return { x: step + border, y: step + title + border };
+    const u = this.units();
+    const [left, bottom] = [shell.left ?? 0, u.height - shell.panel];
+    if (step && (left + step + this.half + fw > u.width || step + this.half + fh > bottom)) {
+      step = 0;
+      this.placed = 1;
+      // Each time over, half a step on from the last time: not right over the first window of the round before.
+      this.half = this.half ? 0 : 16;
+    }
+    step += this.half;
+    return { x: Math.max(0, Math.min(left + step, u.width - fw)) + border, y: Math.max(0, Math.min(step, bottom - fh)) + title + border };
   }
 
   /** The place of a maximized window's geometry (units): the output, less the panel and its title bar. */
@@ -3086,15 +3153,14 @@ export class Display implements ClientHost {
     if (this.stack.filter(isPage).length >= MAX_PAGE_WINDOWS) throw new DisplayError(EAGAIN, `${what}: ${MAX_PAGE_WINDOWS} windows of the page's own (web windows, file windows, the task manager, notepads) are open already`);
     const f = this.screen!.shell;
     const area = this.areaFor(!!f);
-    const step = 32 * (this.placed++ % 8);
+    const [title, border] = f ? [f.title, f.border] : [0, 0];
+    const size = { width: Math.max(1, Math.min(width, area.width - 2 * border)), height: Math.max(1, Math.min(height, area.height - 2 * border)) };
     const w: PageWindow = {
       id: this.nextWindow++,
       ...shows,
       title: shows.title.slice(0, MAX_TITLE),
-      x: step + (f?.border ?? 0) + (f?.left ?? 0),
-      y: step + (f ? f.title + f.border : 0),
-      width: Math.max(1, Math.min(width, area.width)),
-      height: Math.max(1, Math.min(height, area.height)),
+      ...this.cascade(size.width + 2 * border, size.height + title + 2 * border, title, border),
+      ...size,
       state: 'normal',
       minimized: false,
     };
@@ -3110,13 +3176,18 @@ export class Display implements ClientHost {
    * files). EOPNOTSUPP unless the display is on a page with a desktop; EINVAL for a path that is none; ENOENT (not for the
    * trash's BIN, which shows as the Recycle Bin, empty), ENOTDIR. '' (COMPUTER): This PC, the page's overview of the box's storage.
    */
-  openFiles(path?: unknown): number {
-    if (!this.screen?.desktop) throw new DisplayError(EOPNOTSUPP, "file windows are the desktop's: the display is on no page with one (box.display.attach(el, { desktop: true }))");
+  async openFiles(path?: unknown): Promise<number> {
+    const desktop = (): void => {
+      if (!this.screen?.desktop) throw new DisplayError(EOPNOTSUPP, "file windows are the desktop's: the display is on no page with one (box.display.attach(el, { desktop: true }))");
+    };
+    desktop();
     // This PC: no directory, titled as such until the page says how it calls it.
     if (path === COMPUTER) return this.openPage({ files: { path }, address: '', title: 'This PC' }, 'openFiles', FILES_WIDTH, FILES_HEIGHT, false);
     if (path !== undefined && path !== null && !filesPath(path)) throw new DisplayError(EINVAL, `openFiles: not an absolute path in the box: ${String(path).slice(0, 80)}`);
     const dir = plainPath(path ?? HOME);
-    const st = this.host.boxFiles?.stat(dir);
+    const st = await this.host.boxFiles?.stat(dir);
+    // Still on a page with a desktop once the storage has said.
+    desktop();
     // The Recycle Bin is there before its directory is (made when something is first deleted).
     if (!st && dir !== BIN) throw new DisplayError(ENOENT, `openFiles: no ${dir}`);
     if (st && !st.dir) throw new DisplayError(ENOTDIR, `openFiles: ${dir} is not a directory`);
@@ -3145,24 +3216,28 @@ export class Display implements ClientHost {
    * it (ScreenWindow.notepad), reads and saves the file (display call files). EOPNOTSUPP unless the display is on a page
    * with a desktop; EINVAL for a path that is none; ENOENT, EISDIR; EAGAIN past MAX_PAGE_WINDOWS.
    */
-  openNotepad(path: unknown, title?: unknown): number {
-    if (!this.screen?.desktop) throw new DisplayError(EOPNOTSUPP, "the notepad is the desktop's: the display is on no page with one (box.display.attach(el, { desktop: true }))");
+  async openNotepad(path: unknown, title?: unknown): Promise<number> {
+    const desktop = (): void => {
+      if (!this.screen?.desktop) throw new DisplayError(EOPNOTSUPP, "the notepad is the desktop's: the display is on no page with one (box.display.attach(el, { desktop: true }))");
+    };
+    desktop();
     if (!filesPath(path)) throw new DisplayError(EINVAL, `openNotepad: not an absolute path in the box: ${String(path).slice(0, 80)}`);
     const file = plainPath(path);
-    const notepads = this.stack.filter((w): w is PageWindow & { notepad: { path: string } } => isPage(w) && !!w.notepad);
+    const notepads = (): (PageWindow & { notepad: { path: string } })[] => this.stack.filter((w): w is PageWindow & { notepad: { path: string } } => isPage(w) && !!w.notepad);
     const raise = (w: PageWindow): number => (this.activate(w), w.id);
-    const there = notepads.find((w) => w.notepad.path === file);
-    if (there) return raise(there);
+    const there = (): PageWindow | undefined => notepads().find((w) => w.notepad.path === file);
+    if (there()) return raise(there()!);
     const files = this.host.boxFiles;
-    const st = files?.stat(file);
+    const st = await files?.stat(file);
     if (!st) throw new DisplayError(ENOENT, `openNotepad: no ${file}`);
     if (st.dir) throw new DisplayError(EISDIR, `openNotepad: ${file} is a directory`);
     // The same file by another name (a link, a hard link): by what each window's name leads to now (one saved back where
     // it was is another file then).
-    const same = st.ino === undefined ? undefined : notepads.find((w) => {
-      const o = files!.stat(w.notepad.path);
-      return o?.ino === st.ino && o!.dev === st.dev;
-    });
+    const others = st.ino === undefined ? [] : await Promise.all(notepads().map(async (w) => ({ w, o: await files!.stat(w.notepad.path) })));
+    // As things are once the storage has said: a window on it may have opened meanwhile, or the desktop gone.
+    desktop();
+    if (there()) return raise(there()!);
+    const same = others.find(({ w, o }) => this.stack.includes(w) && o?.ino === st.ino && o?.dev === st.dev)?.w;
     if (same) return raise(same);
     const name = typeof title === 'string' && title ? title : file.slice(file.lastIndexOf('/') + 1);
     return this.openPage({ notepad: { path: file }, address: '', title: name }, 'openNotepad', NOTEPAD_WIDTH, NOTEPAD_HEIGHT, false);

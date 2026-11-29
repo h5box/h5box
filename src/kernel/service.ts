@@ -16,7 +16,7 @@ import type { File } from './fs/file.ts';
 import { baseImageSources, mountImage, savedLocalDirs, type ImageInfo, type ImageSource, type MountedImage } from './fs/imagefs.ts';
 import { MemDir, MemFile, MemFs } from './fs/memfs.ts';
 import type { Inode } from './fs/inode.ts';
-import { mountVolume, openVolume, volumesOf, type Volume, type VolumeOptions, type VolumeStatus } from './fs/volume.ts';
+import { mountVolume, openVolume, volumesOf, watchPending, type Volume, type VolumeOptions, type VolumeStatus } from './fs/volume.ts';
 import { isVolumeStore, localVolumeError, portStore, type LocalVolume, type VolumeStore } from '../shared/volume-store.ts';
 import type { Audit, AuditBatch, AuditEvent, NoteSource } from './audit.ts';
 import { displayCall, limitTaken, type DropStorage } from './display.ts';
@@ -402,7 +402,9 @@ export type ServiceEvent =
   // --- host commands (begin) ---
   | HostCommandEvent
   // --- host commands (end) ---
-  | { type: 'net'; record: NetRecord };
+  | { type: 'net'; record: NetRecord }
+  /** Whether a volume has changes not committed, now: to a page that shares no memory with the kernel (watchVolumes). */
+  | { type: 'volumes-pending'; pending: boolean };
 
 export class KernelService {
   readonly kernel: Kernel;
@@ -766,6 +768,14 @@ export class KernelService {
 
   volumeStatus(path: string): VolumeStatus {
     return this.volume(path).status();
+  }
+
+  /**
+   * Keeps the page told whether a volume has changes not committed (H5Box.volumesPending): `flag[0]` is 1 while one
+   * has, in memory the page shares; without a flag (the page is on another origin), as ServiceEvent 'volumes-pending'.
+   */
+  watchVolumes(flag: Int32Array | null): void {
+    watchPending(this.kernel, flag ? (pending) => Atomics.store(flag, 0, pending ? 1 : 0) : (pending) => this.emit({ type: 'volumes-pending', pending }));
   }
 
   /** Commits what is left and unmounts the volume on `path`; EBUSY, saying why, while something in the box uses it. */
