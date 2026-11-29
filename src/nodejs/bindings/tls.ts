@@ -1684,10 +1684,27 @@ export function createTlsWrapBinding(streams: StreamContext): Binding {
         }
       }
       if (!base && trust && trust.crls.length > 0) {
-        for (const c of verifiedChain) {
+        const now = Date.now();
+        for (let i = 0; i < verifiedChain.length; i++) {
+          const c = verifiedChain[i];
+          if (i > 0 && i === verifiedChain.length - 1 && c.selfIssued) continue;
+          const matching = trust.crls.filter((crl) => same(crl.issuerRaw, c.issuerRaw));
+          if (!matching.length) continue;
+          const issuer = i + 1 < verifiedChain.length ? verifiedChain[i + 1] : c.selfIssued ? c : trust.issuerOf(c, rt);
           const serial = hexUpper(c.serial);
-          if (trust.crls.some((crl) => same(crl.issuerRaw, c.issuerRaw) && crl.revokedSerials.has(serial))) {
-            return Object.assign(new Error('certificate revoked'), { code: 'CERT_REVOKED' });
+          for (const crl of matching) {
+            if (!issuer || !crl.verifyWith(rt, issuer.publicKey())) {
+              return Object.assign(new Error('CRL signature failure'), { code: 'CRL_SIGNATURE_FAILURE' });
+            }
+            if (crl.nextUpdate && now > crl.nextUpdate.getTime()) {
+              return Object.assign(new Error('CRL has expired'), { code: 'CRL_HAS_EXPIRED' });
+            }
+            if (now < crl.thisUpdate.getTime()) {
+              return Object.assign(new Error('CRL is not yet valid'), { code: 'CRL_NOT_YET_VALID' });
+            }
+            if (crl.revokedSerials.has(serial)) {
+              return Object.assign(new Error('certificate revoked'), { code: 'CERT_REVOKED' });
+            }
           }
         }
       }

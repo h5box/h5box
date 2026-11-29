@@ -1675,4 +1675,102 @@ describe('Node.js runtime: TLS compatibility', { skip }, () => {
     assert.equal(r.code, 0, `exit ${r.code}\n${r.stderr}`);
     assert.deepEqual(JSON.parse(r.stdout), { ok: true });
   });
+
+  it('checks CRL nextUpdate/thisUpdate validity and verifies CRL signatures', async () => {
+    const script = `
+      const assert = require('assert');
+      const crypto = require('crypto');
+      const tls = require('tls');
+
+      const derLen = (n) => {
+        if (n < 128) return Buffer.from([n]);
+        const b = [];
+        for (let v = n; v > 0; v >>= 8) b.unshift(v & 0xff);
+        return Buffer.from([0x80 | b.length, ...b]);
+      };
+      const tlv = (tag, body) => Buffer.concat([Buffer.from([tag]), derLen(body.length), body]);
+      const seq = (...p) => tlv(0x30, Buffer.concat(p));
+      const set = (...p) => tlv(0x31, Buffer.concat(p));
+      const int = (n) => tlv(0x02, Buffer.from([n]));
+      const oid = (b) => tlv(0x06, Buffer.from(b));
+      const bits = (b) => tlv(0x03, Buffer.concat([Buffer.from([0]), b]));
+      const cn = (s) => seq(set(seq(oid([0x55, 0x04, 0x03]), tlv(0x0c, Buffer.from(s)))));
+      const alg = seq(oid([0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02]));
+      const pem = (label, der) =>
+        '-----BEGIN ' + label + '-----\\n' + der.toString('base64').match(/.{1,64}/g).join('\\n') + '\\n-----END ' + label + '-----\\n';
+      const kp = () => crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
+      const makeCert = (serial, subject, issuer, pubKey, signKey, isCa, sanDns) => {
+        const spki = pubKey.export({ type: 'spki', format: 'der' });
+        const exts = [seq(oid([0x55, 0x1d, 0x13]), tlv(0x01, Buffer.from([0xff])), tlv(0x04, seq(tlv(0x01, Buffer.from([isCa ? 0xff : 0x00])))))];
+        if (sanDns) exts.push(seq(oid([0x55, 0x1d, 0x11]), tlv(0x04, seq(tlv(0x82, Buffer.from(sanDns))))));
+        const tbs = seq(
+          tlv(0xa0, int(2)), int(serial), alg, cn(issuer),
+          seq(tlv(0x17, Buffer.from('240101000000Z')), tlv(0x17, Buffer.from('350101000000Z'))),
+          cn(subject), spki, tlv(0xa3, seq(...exts)),
+        );
+        return pem('CERTIFICATE', seq(tbs, alg, bits(crypto.sign('sha256', tbs, signKey))));
+      };
+      const makeCrl = (issuer, signKey, thisUpd, nextUpd, revokedSerials, corruptSig = false) => {
+        const parts = [int(1), alg, cn(issuer), tlv(0x17, Buffer.from(thisUpd))];
+        if (nextUpd) parts.push(tlv(0x17, Buffer.from(nextUpd)));
+        if (revokedSerials.length) parts.push(seq(...revokedSerials.map((s) => seq(int(s), tlv(0x17, Buffer.from('240102000000Z'))))));
+        const tbs = seq(...parts);
+        const sig = crypto.sign('sha256', tbs, signKey);
+        if (corruptSig) sig[sig.length - 1] ^= 0xff;
+        return pem('X509 CRL', seq(tbs, alg, bits(sig)));
+      };
+
+      const rootKP = kp(), otherKP = kp(), leafKP = kp();
+      const rootPem = makeCert(1, 'CrlRoot', 'CrlRoot', rootKP.publicKey, rootKP.privateKey, true);
+      const leafPem = makeCert(2, 'leaf.test', 'CrlRoot', leafKP.publicKey, rootKP.privateKey, false, 'leaf.test');
+      const leafKey = leafKP.privateKey.export({ type: 'pkcs8', format: 'pem' });
+
+      const srv = tls.createServer({ key: leafKey, cert: leafPem }, (s) => s.end('ok'));
+      const dial = (port, crl) => new Promise((resolve) => {
+        let err = null, authorized = false;
+        const c = tls.connect({ host: '127.0.0.1', port, ca: rootPem, crl, servername: 'leaf.test' }, () => {
+          authorized = c.authorized;
+        });
+        c.resume();
+        c.on('error', (e) => { err = e.code; });
+        c.on('close', () => resolve({ authorized, err }));
+      });
+
+      (async () => {
+        await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+        const { port } = srv.address();
+
+        // 1. Valid CRL not revoking leaf -> accepted.
+        const ok = await dial(port, makeCrl('CrlRoot', rootKP.privateKey, '240101000000Z', '350101000000Z', [99]));
+        assert.deepStrictEqual(ok, { authorized: true, err: null });
+
+        // 2. Valid CRL revoking leaf -> CERT_REVOKED.
+        const rev = await dial(port, makeCrl('CrlRoot', rootKP.privateKey, '240101000000Z', '350101000000Z', [2]));
+        assert.deepStrictEqual(rev, { authorized: false, err: 'CERT_REVOKED' });
+
+        // 3. Expired CRL (nextUpdate in the past) -> CRL_HAS_EXPIRED.
+        const exp = await dial(port, makeCrl('CrlRoot', rootKP.privateKey, '200101000000Z', '210101000000Z', [99]));
+        assert.deepStrictEqual(exp, { authorized: false, err: 'CRL_HAS_EXPIRED' });
+
+        // 4. Not-yet-valid CRL (thisUpdate in the future) -> CRL_NOT_YET_VALID.
+        const fut = await dial(port, makeCrl('CrlRoot', rootKP.privateKey, '340101000000Z', '350101000000Z', [99]));
+        assert.deepStrictEqual(fut, { authorized: false, err: 'CRL_NOT_YET_VALID' });
+
+        // 5. CRL signed by wrong key -> CRL_SIGNATURE_FAILURE.
+        const wrongKey = await dial(port, makeCrl('CrlRoot', otherKP.privateKey, '240101000000Z', '350101000000Z', [99]));
+        assert.deepStrictEqual(wrongKey, { authorized: false, err: 'CRL_SIGNATURE_FAILURE' });
+
+        // 6. CRL with tampered signature -> CRL_SIGNATURE_FAILURE.
+        const badSig = await dial(port, makeCrl('CrlRoot', rootKP.privateKey, '240101000000Z', '350101000000Z', [2], true));
+        assert.deepStrictEqual(badSig, { authorized: false, err: 'CRL_SIGNATURE_FAILURE' });
+
+        srv.close();
+        console.log(JSON.stringify({ ok: true }));
+      })().catch((e) => { srv.close(); console.error(e); process.exit(1); });
+    `;
+    t.kernel.writeFile('/tmp/tls-crl-validate.js', script, 0o644);
+    const r = await t.exec(['/usr/bin/node', '/tmp/tls-crl-validate.js'], { cwd: '/tmp' });
+    assert.equal(r.code, 0, `exit ${r.code}\n${r.stderr}`);
+    assert.deepEqual(JSON.parse(r.stdout), { ok: true });
+  });
 });

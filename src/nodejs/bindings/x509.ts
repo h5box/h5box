@@ -177,29 +177,40 @@ export class Certificate {
   }
 
   verifyWith(rt: Runtime, key: AsymKey): boolean {
-    const s = SIGNATURES[this.sigOid];
-    if (!s) return false;
-    const opts: { padding?: number; saltLength?: number } = {};
-    let hash = s.hash;
-    if (s.pss) {
-      const params = this.sigParams ? D.items(this.sigParams) : [];
-      hash = 'sha1';
-      for (const p of params) {
-        if (p.tag === 0xa0) hash = HASH_OIDS[D.oidString(D.items(D.items(p)[0])[0])] ?? hash;
-        if (p.tag === 0xa2) opts.saltLength = D.small(D.items(p)[0]);
-      }
-      opts.padding = 6;
-    }
-    try {
-      const digest = hash ? { name: hash, digest: HASHES[hash](this.tbs) } : null;
-      return verify(rt, key, digest, this.tbs, this.signature, opts);
-    } catch {
-      return false;
-    }
+    return verifySigned(rt, key, this.tbs, this.sigOid, this.sigParams, this.signature);
   }
 }
 
 const HASHES: Record<string, (data: Uint8Array) => Uint8Array> = { sha1, sha224, sha256, sha384, sha512 };
+
+function verifySigned(
+  rt: Runtime,
+  key: AsymKey,
+  tbs: Uint8Array,
+  sigOid: string,
+  sigParams: D.Der | null,
+  signature: Uint8Array,
+): boolean {
+  const s = SIGNATURES[sigOid];
+  if (!s) return false;
+  const opts: { padding?: number; saltLength?: number } = {};
+  let hash = s.hash;
+  if (s.pss) {
+    const params = sigParams ? D.items(sigParams) : [];
+    hash = 'sha1';
+    for (const p of params) {
+      if (p.tag === 0xa0) hash = HASH_OIDS[D.oidString(D.items(D.items(p)[0])[0])] ?? hash;
+      if (p.tag === 0xa2) opts.saltLength = D.small(D.items(p)[0]);
+    }
+    opts.padding = 6;
+  }
+  try {
+    const digest = hash ? { name: hash, digest: HASHES[hash](tbs) } : null;
+    return verify(rt, key, digest, tbs, signature, opts);
+  } catch {
+    return false;
+  }
+}
 
 export function same(a: Uint8Array, b: Uint8Array): boolean {
   return a.length === b.length && a.every((x, i) => x === b[i]);
@@ -261,7 +272,10 @@ export const hexUpper = (b: Uint8Array): string => decodeBytes(b, 5).toUpperCase
 
 export interface ParsedCrl {
   issuerRaw: Uint8Array;
+  thisUpdate: Date;
+  nextUpdate: Date | null;
   revokedSerials: Set<string>;
+  verifyWith(rt: Runtime, key: AsymKey): boolean;
 }
 
 /** Parses one DER-encoded X.509 CRL (CertificateList). */
@@ -270,10 +284,12 @@ export function parseCrl(der: Uint8Array): ParsedCrl {
   if (top.length !== 3 || top[0].tag !== D.TAG.SEQUENCE || top[1].tag !== D.TAG.SEQUENCE || top[2].tag !== D.TAG.BIT_STRING) {
     throw new D.DerError('invalid CRL');
   }
+  const tbs = top[0].raw;
   const outerAlg = D.items(top[1]);
   if (outerAlg.length < 1) throw new D.DerError('invalid CRL signatureAlgorithm');
-  D.oidString(outerAlg[0]);
-  D.bits(top[2]);
+  const sigOid = D.oidString(outerAlg[0]);
+  const sigParams = outerAlg[1] ?? null;
+  const signature = D.bits(top[2]);
   const f = D.items(top[0]);
   let at = 0;
   if (f[at]?.tag === D.TAG.INTEGER) at++;
@@ -282,7 +298,7 @@ export function parseCrl(der: Uint8Array): ParsedCrl {
   }
   const tbsAlg = D.items(f[at]);
   if (tbsAlg.length < 1) throw new D.DerError('invalid TBSCertList signature');
-  D.oidString(tbsAlg[0]);
+  if (D.oidString(tbsAlg[0]) !== sigOid) throw new D.DerError('mismatched CRL signatureAlgorithm');
   for (const rdn of D.items(f[at + 1])) {
     if (rdn.tag !== D.TAG.SET) throw new D.DerError('invalid CRL issuer RDN');
     for (const atv of D.items(rdn)) {
@@ -293,10 +309,11 @@ export function parseCrl(der: Uint8Array): ParsedCrl {
     }
   }
   const issuerRaw = f[at + 1].raw;
-  time(f[at + 2]);
+  const thisUpdate = time(f[at + 2]);
+  let nextUpdate: Date | null = null;
   let next = at + 3;
   if (f[next] && (f[next].tag === D.TAG.UTC_TIME || f[next].tag === D.TAG.GENERALIZED_TIME)) {
-    time(f[next]);
+    nextUpdate = time(f[next]);
     next++;
   }
   const revokedSerials = new Set<string>();
@@ -318,7 +335,13 @@ export function parseCrl(der: Uint8Array): ParsedCrl {
     next++;
   }
   if (next !== f.length) throw new D.DerError('invalid TBSCertList trailing fields');
-  return { issuerRaw, revokedSerials };
+  return {
+    issuerRaw,
+    thisUpdate,
+    nextUpdate,
+    revokedSerials,
+    verifyWith: (rt, key) => verifySigned(rt, key, tbs, sigOid, sigParams, signature),
+  };
 }
 
 export function fingerprints(raw: Uint8Array): { fingerprint: string; fingerprint256: string; fingerprint512: string } {
