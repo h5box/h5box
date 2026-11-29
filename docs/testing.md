@@ -557,10 +557,13 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
   `/dev/webcodecs` 协议检查靠假编解码器每帧 5 ms 让 FLUSH 之后的 send 碰上排空（改成排空要等程序再收一次才结束，`holdflush`）、
   `workers.test.ts` 的 fork 炸弹在 1.5 秒后断言忙着的 Worker 多于 16 个（一批的门槛里见过 15 个；改成之后等到条件成立）、
   Python 的 `http.server` 用例在后台任务自己打开 `server.log` 之前就 `grep` 它（stderr 多一行 No such file，集成整套 1 次；先建好文件）。
-- 没查清（11-28）：启动时镜像按区间下载一步（`run.mjs`，断言至多 3 个请求）在 660e619 的 Firefox 复跑里见过 4 个。工作站结果里约 600 次
-  启动都是 3 个请求、同一镜像字节数不变；那一次多出的 `bytes=1317558-1423813` 是第 13 块（内容 3,407,872–3,670,015：`/opt/tests/sysmisc`
-  的尾、`threads`，`/root` 的 `.bashrc`、`.vimrc`、`README.txt`、`demo.sh`，`/srv/www/*`，`apk`、`apt` 一类的桩，`/usr/bin/bash` 的开头），
-  是谁在断言前读的没查清；不是同一批块拆成几次请求，断言不放宽。
+- 查清（测试自己的时序，已改，11-29）：启动时镜像按区间下载一步（`run.mjs`，原先断言至多 3 个请求）在 660e619 与 d23c0a2 的 Firefox
+  门槛里各见过一次 4 个（工作站约 700 次启动里 2 次）。多出的是第 13 块，里面有 `/root` 的 `.bashrc`、`.vimrc`、`README.txt`、`demo.sh`：
+  演示页把 `/root` 挂成卷，存放处是空的时候把镜像里 `/root` 的文件拷进卷，挂载后静 1 秒做第一次提交，提交要读这些文件的内容。
+  机器一挤，这次提交就赶在断言之前。断言前等 1.5 秒两棵树都必现。改法：这一步先 `sync()` 把这次提交做掉，再数——至多 4 个请求。
+- 查清（测试自己的时序，已改，11-29）：`77-volumes` 第一步的 `layers === gen` 在 d23c0a2 的 Firefox 门槛里败过一次（482 次里 1 次）。
+  挂载后一秒内 shell 还没写东西时，“拷贝”的那次提交先落成第 1 代、1 层，shell 的提交再把这一小层并进自己的（`Volume.keep()`），
+  成了第 2 代、1 层。挂载后等 1.5 秒两棵树都必现。断言改成 `1 ≤ layers ≤ gen`。
 - 测试设施的竞争，已修（11-28）：浏览器步骤读测试镜像里的文件偶发 `EIO`（bb54403 的 Chromium、2472b7e 的 Firefox，都在 `46-wheels`）。
   盒里读块时 `HttpSource` 见镜像的 ETag 变了就报“changed on the server”，读文件的程序只得到 `EIO`；`serve.mjs` 的 ETag 是大小加
   毫秒的 mtime。`image-cache.ts` 有两处让同一份镜像的 ETag 中途变：(1) 两个进程同时未命中同一个键（一轮里 Chromium 与 Firefox 的
