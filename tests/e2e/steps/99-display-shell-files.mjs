@@ -1040,6 +1040,31 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
       await press(p, 'Enter');
       await shows(p, frame, `${where}: renamed, its label back`, (x) => !x.edit && find(x, to)?.shown && !find(x, name));
     };
+    // An input method's Enter and Esc are its own: while it composes, and Safari's Enter that ends it (keyCode 229, no
+    // longer composing). Chromium: a composition of the browser's (CDP); elsewhere, the keys made in the page with isComposing.
+    const d = await shows(p, frame, 'the desktop: the file', (x) => icon(x, file));
+    await click(p, icon(d, file));
+    await press(p, 'F2');
+    await shows(p, frame, 'the desktop: to change', (x) => x.edit?.value === file);
+    const cdp = browserName === 'chromium' ? await p.context().newCDPSession(p) : null;
+    const imeKey = async (key, keyCode, composing) => {
+      if (!cdp) return screenOf(p, frame).evaluate(([key, composing]) => {
+        const t = document.querySelector('#screen > div')?.shadowRoot?.activeElement ?? document.body.lastElementChild.shadowRoot.activeElement;
+        t.dispatchEvent(new KeyboardEvent('keydown', { key, code: key, isComposing: composing, bubbles: true, cancelable: true, composed: true }));
+      }, [key, composing]);
+      if (composing) await cdp.send('Input.imeSetComposition', { text: 'ni', selectionStart: 2, selectionEnd: 2 });
+      await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key, code: key, windowsVirtualKeyCode: keyCode });
+      await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key, code: key, windowsVirtualKeyCode: keyCode });
+      if (composing) await cdp.send('Input.insertText', { text: '' });
+    };
+    for (const [key, keyCode, composing] of [['Enter', 13, true], ['Escape', 27, true], ...(cdp ? [['Enter', 229, false]] : [])]) {
+      await imeKey(key, keyCode, composing);
+      assert.ok((await state(p, frame)).edit, `the desktop: ${key} (${composing ? 'composing' : `keyCode ${keyCode}`}) left the box open`);
+    }
+    await cdp?.detach();
+    await press(p, 'Escape');
+    await shows(p, frame, 'the desktop: not renamed', (x) => !x.edit && icon(x, file)?.shown);
+    assert.ok(await exists(p, `/root/Desktop/${file}`), 'the desktop: the file as it was');
     await once('the desktop', icon, file, true);
     await once('the details', row, folder, false);
     await once('the details', row, file, false);
