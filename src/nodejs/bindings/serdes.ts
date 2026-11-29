@@ -944,25 +944,39 @@ const IPC_VIEWS = [
 ];
 const IPC_BUFFER = 10;
 
+const IPC_TAG_VIEW = 0;
+const IPC_TAG_OBJECT = 1;
+
 /**
  * Messages between a process and its child (lib/internal/child_process/
  * serialization.js): a big-endian length, then V8's format with views and
- * Buffers written as Node's v8.DefaultSerializer writes them.
+ * Buffers written as Node's node_ipc_serdes.cc writes them (tagged 0 for views,
+ * 1 for non-view host objects).
  */
 export function createIpcSerdesBinding(rt: Runtime): Binding {
   const cloneError = (message: string): Error =>
     new (rt.binding('messaging').DOMException as new (m: string, n: string) => Error)(message, 'DataCloneError');
+  const invalidState = (message: string): Error => new (rt.require('internal/errors').codes.ERR_INVALID_STATE)(message);
   return {
     serialize(value: unknown, Buffer: AnyObject): Uint8Array {
       const ser = new ValueSerializer({
         isHostObject: () => false,
         writeHostObject(s, obj) {
-          const view = obj as ArrayBufferView;
-          const index = view.constructor === Buffer ? IPC_BUFFER : IPC_VIEWS.indexOf(toTag(view));
-          if (index < 0) throw cloneError(`Unserializable host object: ${describe(view)}`);
-          s.writeUint32(index);
-          s.writeUint32(view.byteLength);
-          s.writeRawBytes(new Uint8Array(view.buffer, view.byteOffset, view.byteLength));
+          if (ArrayBuffer.isView(obj)) {
+            const index = obj.constructor === Buffer ? IPC_BUFFER : IPC_VIEWS.indexOf(toTag(obj));
+            if (index < 0) throw invalidState(`Unserializable host object: ${describe(obj)}`);
+            s.writeUint32(IPC_TAG_VIEW);
+            s.writeUint32(index);
+            s.writeUint32(obj.byteLength);
+            s.writeRawBytes(new Uint8Array(obj.buffer, obj.byteOffset, obj.byteLength));
+            return;
+          }
+          s.writeUint32(IPC_TAG_OBJECT);
+          const copy: AnyObject = {};
+          for (const key of Object.keys(obj)) {
+            Object.defineProperty(copy, key, { value: (obj as AnyObject)[key], writable: true, enumerable: true, configurable: true });
+          }
+          s.writeValue(copy);
         },
         sharedArrayBufferId: (sab) => {
           throw cloneError(`${describe(sab)} could not be cloned.`);
@@ -981,6 +995,13 @@ export function createIpcSerdesBinding(rt: Runtime): Binding {
     deserialize(data: Uint8Array): unknown {
       const des = new ValueDeserializer(data, {
         readHostObject(d) {
+          const tag = d.readUint32();
+          if (tag === IPC_TAG_OBJECT) {
+            const val = d.readValue();
+            if (val === null || typeof val !== 'object') throw invalidState('Host object must be an object');
+            return val;
+          }
+          if (tag !== IPC_TAG_VIEW) throw invalidState('Invalid host object tag');
           const index = d.readUint32();
           const length = d.readUint32();
           const at = d.readRawBytes(length);

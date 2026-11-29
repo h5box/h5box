@@ -374,6 +374,7 @@ export function createTypesBinding(): Binding {
 /** handleTypes in internal/util.js. */
 const HANDLE_TCP = 0;
 const HANDLE_TTY = 1;
+const HANDLE_UDP = 2;
 const HANDLE_FILE = 3;
 const HANDLE_PIPE = 4;
 const HANDLE_UNKNOWN = 5;
@@ -388,7 +389,9 @@ export function guessHandleType(rt: Runtime, fd: number): number {
   if (type === A.S_IFIFO) return HANDLE_PIPE;
   if (type === A.S_IFSOCK) {
     const domain = rt.sys.call(K.getsockname, fd) as { family?: number } | number;
-    return typeof domain === 'object' && domain.family === A.AF_UNIX ? HANDLE_PIPE : HANDLE_TCP;
+    if (typeof domain === 'object' && domain.family === A.AF_UNIX) return HANDLE_PIPE;
+    if (rt.sys.n(K.getsockopt, fd, A.SOL_SOCKET, A.SO_TYPE) === A.SOCK_DGRAM) return HANDLE_UDP;
+    return HANDLE_TCP;
   }
   return HANDLE_UNKNOWN;
 }
@@ -590,20 +593,61 @@ export function createUtilBinding(rt: Runtime): Binding {
       return '';
     },
     getOwnNonIndexProperties(obj: object, filter: number): (string | symbol)[] {
-      const keys = Reflect.ownKeys(obj).filter((k) => typeof k !== 'string' || !/^(0|[1-9]\d*)$/.test(k) || Number(k) >= 2 ** 32 - 1);
-      if (!filter) return keys;
-      return keys.filter((k) => {
-        if (filter & 8 && typeof k === 'string') return false;
-        if (filter & 16 && typeof k === 'symbol') return false;
-        if (filter & 7) {
-          const d = Object.getOwnPropertyDescriptor(obj, k);
-          if (!d) return false;
-          if (filter & 1 && !d.writable) return false;
-          if (filter & 2 && !d.enumerable) return false;
-          if (filter & 4 && !d.configurable) return false;
+      const out: (string | symbol)[] = [];
+      const attrMask = filter & 7;
+      if (!(filter & 8)) {
+        const onlyEnum = attrMask === 2;
+        const names = onlyEnum ? Object.keys(obj) : Object.getOwnPropertyNames(obj);
+        let nonIndex: string[];
+        if (ArrayBuffer.isView(obj) && !(obj instanceof DataView)) {
+          const len = (obj as Uint8Array).length;
+          nonIndex = names.length <= len ? [] : names.slice(len);
+        } else {
+          nonIndex = [];
+          for (let i = 0; i < names.length; i++) {
+            const k = names[i];
+            if (k.length === 0) {
+              nonIndex.push(k);
+              continue;
+            }
+            const c0 = k.charCodeAt(0);
+            if (c0 < 48 || c0 > 57 || (c0 === 48 && k.length > 1)) {
+              nonIndex.push(k);
+              continue;
+            }
+            const n = Number(k);
+            if (!Number.isInteger(n) || n >= 0xffffffff || String(n) !== k) nonIndex.push(k);
+          }
         }
-        return true;
-      });
+        if (attrMask === 0 || onlyEnum) {
+          for (let i = 0; i < nonIndex.length; i++) out.push(nonIndex[i]);
+        } else {
+          for (let i = 0; i < nonIndex.length; i++) {
+            const k = nonIndex[i];
+            const d = Object.getOwnPropertyDescriptor(obj, k);
+            if (!d) continue;
+            if (attrMask & 1 && !d.writable) continue;
+            if (attrMask & 2 && !d.enumerable) continue;
+            if (attrMask & 4 && !d.configurable) continue;
+            out.push(k);
+          }
+        }
+      }
+      if (!(filter & 16)) {
+        const syms = Object.getOwnPropertySymbols(obj);
+        for (let i = 0; i < syms.length; i++) {
+          const s = syms[i];
+          if (attrMask) {
+            const d = Object.getOwnPropertyDescriptor(obj, s);
+            if (!d) continue;
+            if (attrMask & 1 && !d.writable) continue;
+            if (attrMask & 2 && !d.enumerable) continue;
+            if (attrMask & 4 && !d.configurable) continue;
+          }
+          out.push(s);
+        }
+      }
+      return out;
     },
     defineLazyProperties(target: AnyObject, id: string, keys: string[], enumerable = true) {
       for (const key of keys) {

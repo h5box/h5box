@@ -427,14 +427,30 @@ export class Loop {
       if (notified) Atomics.notify(wake!.words, wake!.slot);
     }
     this.updateTime();
-    if (r === -E.INTR || this.sys.signalPending()) this.dispatchSignals();
-    const ready = Array.isArray(r) ? (r as { events: number; data: bigint }[]) : [];
+    let ready = Array.isArray(r) ? (r as { events: number; data: bigint }[]) : [];
+    if (r === -E.INTR) {
+      const polled = this.sys.call(K.epoll_wait, this.epfd, MAX_EVENTS, 0, null);
+      if (Array.isArray(polled)) ready = polled as { events: number; data: bigint }[];
+    }
     this.events += ready.length;
     for (let i = 0; i < ready.length; i++) {
       const ev = ready[i];
       const w = this.watches.get(Number(ev.data));
       if (w) this.invoke(() => w.cb(ev.events));
     }
+    if (ready.length > 0 && (this.sys.signalPending() || this.takenSignals.length > 0)) {
+      const more = this.sys.call(K.epoll_wait, this.epfd, MAX_EVENTS, 0, null);
+      if (Array.isArray(more) && more.length > 0) {
+        const extra = more as { events: number; data: bigint }[];
+        this.events += extra.length;
+        for (let i = 0; i < extra.length; i++) {
+          const ev = extra[i];
+          const w = this.watches.get(Number(ev.data));
+          if (w) this.invoke(() => w.cb(ev.events));
+        }
+      }
+    }
+    if (r === -E.INTR || this.sys.signalPending() || this.takenSignals.length > 0) this.dispatchSignals();
     this.runAll(this.poolDone);
     const messages = this.messages;
     if (messages?.pending()) this.invoke(() => messages.deliver());

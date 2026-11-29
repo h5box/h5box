@@ -13,7 +13,7 @@ import { K } from '../../shared/kcalls.ts';
 import type { AnyObject, Binding, Runtime } from '../runtime.ts';
 import { UV_EOF } from '../uv.ts';
 import { encodeString, encodingNumber } from './buffer.ts';
-import { PROVIDER, RESOURCE_NAME, concat } from './core.ts';
+import { PROVIDER, RESOURCE_NAME, concat, guessHandleType } from './core.ts';
 
 const READ_SIZE = 64 * 1024;
 /** Largest write per call: well within the syscall channel (MAX_IO_BYTES). */
@@ -109,6 +109,7 @@ export class HandleWrap {
 interface PendingWrite {
   req: AnyObject;
   data: Uint8Array;
+  sendFd: number;
 }
 
 /** A descriptor that reads and writes bytes (LibuvStreamWrap). */
@@ -120,16 +121,20 @@ export class StreamWrap extends HandleWrap {
   bytesWritten = 0;
   readonly isStreamBase = true;
   onread: ((ab?: ArrayBuffer) => unknown) | null = null;
-  private readonly state: Int32Array;
+  protected readonly state: Int32Array;
   private queue: PendingWrite[] = [];
   private shutdownReq: AnyObject | null = null;
   private watching = 0;
-  private userBuffer: Uint8Array | null = null;
+  protected userBuffer: Uint8Array | null = null;
 
   constructor(ctx: StreamContext, provider: number, fd = -1) {
     super(ctx.rt, provider);
     this.state = ctx.state;
     this.fd = fd;
+  }
+
+  protected get isIpc(): boolean {
+    return false;
   }
 
   get writeQueueSize(): number {
@@ -173,26 +178,22 @@ export class StreamWrap extends HandleWrap {
     return 0;
   }
 
-  protected doRead(): void {
-    const r = this.rt.sys.call(K.read, this.fd, this.userBuffer ? this.userBuffer.length : READ_SIZE);
-    if (r === EAGAIN) return;
-    const state = this.state;
-    if (typeof r === 'number') {
-      state[kReadBytesOrError] = r;
-      this.readStop();
-      this.onread?.call(this, undefined);
-      return;
-    }
-    const data = r as Uint8Array;
-    if (data.length === 0) {
-      state[kReadBytesOrError] = UV_EOF;
-      this.readStop();
-      this.onread?.call(this, undefined);
-      return;
-    }
+  protected finishReadError(err: number): void {
+    this.state[kReadBytesOrError] = err;
+    this.readStop();
+    this.onread?.call(this, undefined);
+  }
+
+  protected finishReadEof(): void {
+    this.state[kReadBytesOrError] = UV_EOF;
+    this.readStop();
+    this.onread?.call(this, undefined);
+  }
+
+  protected finishReadData(data: Uint8Array): void {
     this.bytesRead += data.length;
-    state[kReadBytesOrError] = data.length;
-    state[kArrayBufferOffset] = 0;
+    this.state[kReadBytesOrError] = data.length;
+    this.state[kArrayBufferOffset] = 0;
     if (this.userBuffer) {
       this.userBuffer.set(data);
       this.onread?.call(this, this.userBuffer.buffer as ArrayBuffer);
@@ -201,46 +202,96 @@ export class StreamWrap extends HandleWrap {
     }
   }
 
-  /** Writes what it can now; returns the error, or how many bytes are left. */
-  private writeNow(data: Uint8Array): { err: number; rest: Uint8Array } {
+  protected doRead(): void {
+    const r = this.rt.sys.call(K.read, this.fd, this.userBuffer ? this.userBuffer.length : READ_SIZE);
+    if (r === EAGAIN) return;
+    if (typeof r === 'number') {
+      this.finishReadError(r);
+      return;
+    }
+    const data = r as Uint8Array;
+    if (data.length === 0) {
+      this.finishReadEof();
+      return;
+    }
+    this.finishReadData(data);
+  }
+
+  /** Writes what it can now; returns the error, how many bytes are left, and whether `sendFd` was sent. */
+  private writeNow(data: Uint8Array, sendFd = -1): { err: number; rest: Uint8Array; sentHandle: boolean } {
     let done = 0;
+    let sentHandle = false;
     while (done < data.length) {
-      const r = this.rt.sys.n(K.write, this.fd, data.subarray(done, done + WRITE_CHUNK));
+      const chunk = data.subarray(done, done + WRITE_CHUNK);
+      const r =
+        sendFd >= 0 && !sentHandle
+          ? this.rt.sys.n(K.sendto, this.fd, chunk, 0, null, { rights: [sendFd] })
+          : this.rt.sys.n(K.write, this.fd, chunk);
       if (r === EAGAIN) break;
-      if (r < 0) return { err: r, rest: data.subarray(done) };
+      if (r < 0) return { err: r, rest: data.subarray(done), sentHandle };
+      if (sendFd >= 0 && !sentHandle) sentHandle = true;
       done += r;
       this.bytesWritten += r;
     }
-    return { err: 0, rest: data.subarray(done) };
+    return { err: 0, rest: data.subarray(done), sentHandle };
   }
 
-  private write(data: Uint8Array): number | AnyObject {
+  private write(callerReq: unknown, data: Uint8Array, sendHandle?: unknown): number | AnyObject {
     const state = this.state;
+    const reqObj = callerReq !== null && typeof callerReq === 'object' ? (callerReq as AnyObject) : null;
+    let handleFd = -1;
+    if (sendHandle !== undefined && sendHandle !== null) {
+      if (!this.isIpc || typeof sendHandle !== 'object') return -22 /* EINVAL */;
+      const fd = (sendHandle as { fd?: unknown }).fd;
+      if (typeof fd !== 'number' || fd < 0) return -9 /* EBADF */;
+      handleFd = fd;
+    }
     state[kBytesWritten] = data.length;
     state[kLastWriteErr] = 0;
+    let queuedFd = handleFd;
     if (this.queue.length === 0) {
-      const { err, rest } = this.writeNow(data);
-      if (err) return err;
+      const { err, rest, sentHandle } = this.writeNow(data, handleFd);
+      if (err) {
+        state[kLastWriteWasAsync] = 0;
+        return err;
+      }
       if (rest.length === 0) {
         state[kLastWriteWasAsync] = 0;
         return 0;
       }
       data = rest;
+      if (sentHandle) queuedFd = -1;
     }
-    const req: AnyObject = new WriteWrap();
-    this.queue.push({ req, data });
+    if (queuedFd >= 0) {
+      const dup = this.rt.sys.n(K.fcntl, queuedFd, A.F_DUPFD_CLOEXEC, 0);
+      if (dup < 0) {
+        state[kLastWriteWasAsync] = 0;
+        return dup;
+      }
+      queuedFd = dup;
+    }
+    const req: AnyObject = reqObj ?? new WriteWrap();
+    this.queue.push({ req, data, sendFd: queuedFd });
     state[kLastWriteWasAsync] = 1;
     this.updateWatch();
-    return req;
+    return reqObj ? 0 : req;
   }
 
   private flush(): void {
     while (this.queue.length > 0) {
       const w = this.queue[0];
-      const { err, rest } = this.writeNow(w.data);
+      const { err, rest, sentHandle } = this.writeNow(w.data, w.sendFd);
+      if (sentHandle && w.sendFd >= 0) {
+        this.rt.sys.call(K.close, w.sendFd);
+        w.sendFd = -1;
+      }
       if (!err && rest.length > 0) {
         w.data = rest;
         break;
+      }
+      if (w.sendFd >= 0) {
+        this.rt.sys.call(K.close, w.sendFd);
+        w.sendFd = -1;
       }
       this.queue.shift();
       complete(this.rt, w.req, err);
@@ -249,11 +300,11 @@ export class StreamWrap extends HandleWrap {
     this.updateWatch();
   }
 
-  writeBuffer(_req: unknown, buf: Uint8Array): number | AnyObject {
-    return this.write(new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength).slice());
+  writeBuffer(req: unknown, buf: Uint8Array, sendHandle?: unknown): number | AnyObject {
+    return this.write(req, new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength).slice(), sendHandle);
   }
 
-  writev(_req: unknown, chunks: unknown[], allBuffers: boolean): number | AnyObject {
+  writev(req: unknown, chunks: unknown[], allBuffers: boolean): number | AnyObject {
     const parts: Uint8Array[] = [];
     if (allBuffers) {
       for (const c of chunks as Uint8Array[]) parts.push(new Uint8Array(c.buffer, c.byteOffset, c.byteLength));
@@ -263,23 +314,23 @@ export class StreamWrap extends HandleWrap {
         parts.push(typeof c === 'string' ? encodeString(c, encodingNumber(chunks[i + 1])) : new Uint8Array((c as Uint8Array).buffer, (c as Uint8Array).byteOffset, (c as Uint8Array).byteLength));
       }
     }
-    return this.write(concat(parts).slice());
+    return this.write(req, concat(parts).slice());
   }
 
-  writeUtf8String(_req: unknown, s: string): number | AnyObject {
-    return this.write(encodeString(s, 1));
+  writeUtf8String(req: unknown, s: string, sendHandle?: unknown): number | AnyObject {
+    return this.write(req, encodeString(s, 1), sendHandle);
   }
 
-  writeAsciiString(_req: unknown, s: string): number | AnyObject {
-    return this.write(encodeString(s, 4));
+  writeAsciiString(req: unknown, s: string, sendHandle?: unknown): number | AnyObject {
+    return this.write(req, encodeString(s, 4), sendHandle);
   }
 
-  writeLatin1String(_req: unknown, s: string): number | AnyObject {
-    return this.write(encodeString(s, 4));
+  writeLatin1String(req: unknown, s: string, sendHandle?: unknown): number | AnyObject {
+    return this.write(req, encodeString(s, 4), sendHandle);
   }
 
-  writeUcs2String(_req: unknown, s: string): number | AnyObject {
-    return this.write(encodeString(s, 3));
+  writeUcs2String(req: unknown, s: string, sendHandle?: unknown): number | AnyObject {
+    return this.write(req, encodeString(s, 3), sendHandle);
   }
 
   shutdown(req: AnyObject): number {
@@ -309,7 +360,10 @@ export class StreamWrap extends HandleWrap {
     if (this.fd >= 0) {
       if (this.watching) this.rt.loop.watch(this.fd, 0, () => {});
       this.watching = 0;
-      for (const w of this.queue.splice(0)) complete(this.rt, w.req, -125 /* ECANCELED */);
+      for (const w of this.queue.splice(0)) {
+        if (w.sendFd >= 0) this.rt.sys.call(K.close, w.sendFd);
+        complete(this.rt, w.req, -125 /* ECANCELED */);
+      }
       if (this.fd > 2) this.rt.sys.call(K.close, this.fd);
       // Whatever still writes to the handle (an http2 session) gets EBADF, not the descriptor's next owner.
       this.fd = -1;
@@ -466,8 +520,14 @@ export function createTcpBinding(ctx: StreamContext): Binding {
       client.fd = fd;
       return client;
     }
-    bind(address: string, port: number): number {
-      return this.bindAddress({ family: A.AF_INET, addr: address, port });
+    bind(address: string, port: number, flags = 0): number {
+      const err = this.ensureSocket();
+      if (err) return err;
+      if (flags & 2 /* UV_TCP_REUSEPORT */) {
+        const r = this.rt.sys.n(K.setsockopt, this.fd, A.SOL_SOCKET, A.SO_REUSEPORT, 1);
+        if (r < 0) return r;
+      }
+      return Math.min(0, this.rt.sys.n(K.bind, this.fd, { family: A.AF_INET, addr: address, port }));
     }
     bind6(): number {
       return EAFNOSUPPORT;
@@ -508,8 +568,17 @@ export function createTcpBinding(ctx: StreamContext): Binding {
 
 export function createPipeBinding(ctx: StreamContext): Binding {
   class Pipe extends SocketWrap {
+    private readonly ipc: boolean;
+    private pipeFname: string | null = null;
+    private pendingFds: number[] = [];
+    pendingHandle: AnyObject | null = null;
+
     constructor(type: number) {
       super(ctx, type === 1 ? PROVIDER.PIPESERVERWRAP : PROVIDER.PIPEWRAP, A.AF_UNIX);
+      this.ipc = type === 2;
+    }
+    protected get isIpc(): boolean {
+      return this.ipc;
     }
     protected accepted(fd: number): SocketWrap {
       const client = new Pipe(0);
@@ -517,7 +586,16 @@ export function createPipeBinding(ctx: StreamContext): Binding {
       return client;
     }
     bind(path: string): number {
-      return this.bindAddress({ family: A.AF_UNIX, path });
+      const r = this.bindAddress({ family: A.AF_UNIX, path });
+      if (r === 0 && path.length > 0 && path[0] !== '\0') {
+        if (path[0] === '/') {
+          this.pipeFname = path;
+        } else {
+          const cwd = this.rt.sys.call(K.getcwd);
+          this.pipeFname = typeof cwd === 'string' ? (cwd.endsWith('/') ? `${cwd}${path}` : `${cwd}/${path}`) : path;
+        }
+      }
+      return r;
     }
     connect(req: AnyObject, path: string): number {
       return this.startConnect(req, { family: A.AF_UNIX, path });
@@ -525,6 +603,56 @@ export function createPipeBinding(ctx: StreamContext): Binding {
     setPendingInstances(): void {}
     fchmod(): number {
       return 0;
+    }
+    private wrapReceivedFd(fd: number): AnyObject | null {
+      this.rt.sys.n(K.ioctl, fd, A.FIONBIO, 1);
+      const kind = guessHandleType(this.rt, fd);
+      let handle: AnyObject;
+      if (kind === 0 /* HANDLE_TCP */) handle = new (this.rt.binding('tcp_wrap').TCP)(0);
+      else if (kind === 4 /* HANDLE_PIPE */) handle = new Pipe(0);
+      else if (kind === 2 /* HANDLE_UDP */) handle = new (this.rt.binding('udp_wrap').UDP)();
+      else {
+        this.rt.sys.call(K.close, fd);
+        return null;
+      }
+      const err = handle.open(fd);
+      if (err < 0) {
+        this.rt.sys.call(K.close, fd);
+        return null;
+      }
+      return handle;
+    }
+    protected doRead(): void {
+      if (!this.ipc) {
+        super.doRead();
+        return;
+      }
+      const r = this.rt.sys.call(K.recvfrom, this.fd, this.userBuffer ? this.userBuffer.length : READ_SIZE, A.MSG_CMSG_CLOEXEC, 16);
+      if (r === EAGAIN) return;
+      if (typeof r === 'number') {
+        this.finishReadError(r);
+        return;
+      }
+      const { data, rights } = r as { data: Uint8Array; rights?: number[] };
+      if (rights && rights.length > 0) {
+        for (let i = 0; i < rights.length; i++) this.pendingFds.push(rights[i]);
+      }
+      if (data.length === 0) {
+        this.finishReadEof();
+        return;
+      }
+      if (this.pendingFds.length > 0) {
+        this.pendingHandle = this.wrapReceivedFd(this.pendingFds.shift()!);
+      }
+      this.finishReadData(data);
+    }
+    protected release(): void {
+      if (this.pipeFname) {
+        this.rt.sys.call(K.unlinkat, A.AT_FDCWD, this.pipeFname, 0);
+        this.pipeFname = null;
+      }
+      for (const fd of this.pendingFds.splice(0)) this.rt.sys.call(K.close, fd);
+      super.release();
     }
   }
   class PipeConnectWrap {
