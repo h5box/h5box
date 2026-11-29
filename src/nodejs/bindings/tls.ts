@@ -1694,7 +1694,7 @@ export function createTlsWrapBinding(streams: StreamContext): Binding {
         }
       }
       if (!base && !this.resumedSession && trust && trust.crls.length > 0) {
-        const now = Date.now();
+        const now = Date.now(); // wall clock: compare against CRL thisUpdate/nextUpdate timestamps
         for (let i = 0; i < verifiedChain.length; i++) {
           const c = verifiedChain[i];
           if (i > 0 && i === verifiedChain.length - 1 && c.selfIssued) continue;
