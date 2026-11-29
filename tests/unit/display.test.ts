@@ -5750,7 +5750,7 @@ describe('display: tiled to half the work area, maximized by the top, dragged of
       const cf = configures(c.events(), w.top, w.xdg).at(-1)!;
       c.request(w.xdg, 'set_window_geometry', [0, 0, 100, 80]);
       await redraw(c, host, ids, w, cf.serial, 100, 80);
-      const [state, x, , width] = box(display);
+      const { state, x, width } = info(display);
       assert.ok(state === 'normal' && x <= 170 && 170 <= x + width, `under the pointer: ${JSON.stringify(box(display))}`);
       display.input([{ type: 'button', pressed: false }]);
     } finally {
