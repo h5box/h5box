@@ -230,7 +230,8 @@ boot({ network: { wisp: 'wss://gw/t/', allow: ['github.com', '*.githubuserconten
 ## 安全边界
 
 - 证书颁发机构的私钥只在本次启动的内核 Worker 的内存里，不可导出，也不写进任何存储；它只被这个 box 信任，浏览器和别的 box 都不认。box 里的程序能读叶证书的私钥（`/run`），也能往自己的信任库里加 CA——它们本来是 root，这不扩大它们的能力。
-- 浏览器不带 cookie（`credentials: 'omit'`；`handler` 自己决定的除外），程序以页面的源（frame 模式下是 frame 的源）发请求：能读到的只有服务器允许任意源读取的内容，与页面里的脚本对这些服务器的能力相同；打不开用户在别处登录的会话。
+- `fetch()` 不带 cookie（`credentials: 'omit'`；`handler` 自己决定的除外），程序以页面的源（frame 模式下是 frame 的源）发请求：能读到的只有服务器允许任意源读取的内容，与页面里的脚本对这些服务器的能力相同；打不开用户在别处登录的会话。这一条只对 fetch 成立。
+- WebSocket 的握手由浏览器的 `WebSocket` 发，它没有不带 cookie 的选项：带不带、带哪些由浏览器定（目标站点 cookie 的 `SameSite`、浏览器的第三方 cookie 策略）。所以 box 里的程序经 WebSocket 可能以用户在那个站点的身份连上去，读写那条连接上的消息（服务器不查 `Origin` 时就是跨站 WebSocket 劫持）。页面模式下 box 与嵌入页同源，嵌入页与同站的 cookie 照浏览器的规则随握手去；frame 模式下内核在专用的源上，对多数站点是第三方，常被浏览器挡掉，但不该指望。嵌入方应当把 WebSocket 当作“可能带着用户 cookie”的出口：不能接受时用 `allow` 只放行不靠 cookie 认人的主机，或让出站走网关（连接从网关出去，不带浏览器的 cookie）。哪些浏览器在什么条件下带上，没有在浏览器里验过。
 - 本机与内网：box 能请求浏览器够得着、又允许跨域的内网地址（浏览器的 Private Network Access 规则仍然适用）。不想要就用 `allow`。
 
 ## 密钥注入与白名单

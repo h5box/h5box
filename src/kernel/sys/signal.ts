@@ -10,7 +10,7 @@ import { SignalFile, sigtimedwait } from '../signalfd.ts';
 import { inheritPollPages } from '../sigpoll.ts';
 // --- signal poll (end) ---
 import type { Process } from '../task.ts';
-import { sleepOn } from '../wait.ts';
+import { MAX_TIMER_MS, sleepOn } from '../wait.ts';
 
 const bit = (sig: number): bigint => 1n << BigInt(sig - 1);
 
@@ -106,13 +106,21 @@ export function installSignalSyscalls(k: Kernel): void {
       return;
     }
     t.deadline = performance.now() + valueMs;
-    t.timer = setTimeout(() => {
+    const fire = (): void => {
       t.timer = null;
       t.deadline = 0;
       if (proc.state !== 'running') return;
       if (t.intervalMs > 0) armTimer(proc, t.intervalMs, t.intervalMs);
       k.sendSignal(proc, A.SIG.ALRM);
-    }, valueMs);
+    };
+    // In stages: one host timer cannot cover more than MAX_TIMER_MS, and fires at once above it (K31).
+    let rest = valueMs;
+    const stage = (): void => {
+      const step = Math.min(rest, MAX_TIMER_MS);
+      rest -= step;
+      t.timer = setTimeout(rest > 0 ? stage : fire, step);
+    };
+    stage();
   };
 
   // Times are in milliseconds. Only ITIMER_REAL is backed by a real clock.

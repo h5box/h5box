@@ -9,6 +9,7 @@ import path from 'node:path';
 import * as A from '../../src/shared/abi.ts';
 import { BytesSource, openImage } from '../../src/kernel/fs/image.ts';
 import { InotifyGroup } from '../../src/kernel/inotify.ts';
+import { Mem } from '../../src/runtime/mem.ts';
 import { buildImage, entriesFromDirectory } from '../../tools/mkimage.mjs';
 
 function roundTrip(value: KValue, shared = true): KValue {
@@ -31,6 +32,19 @@ describe('syscall message codec', () => {
     const s = '路径/файл/αβγ/😀 — mixed with ascii';
     assert.equal(roundTrip(s), s);
     assert.equal(roundTrip('x'.repeat(300)), 'x'.repeat(300));
+  });
+
+  it('takes an ASCII string of any length: past the arguments V8 lets apply() take (K30)', () => {
+    // Linux: execve takes an argument of up to 128 KiB (MAX_ARG_STRLEN); here 125 K and more failed with EIO.
+    for (const n of [0x10000, 0x10001, 200_000]) {
+      const s = 'a'.repeat(n);
+      const buf = new Uint8Array(new SharedArrayBuffer(n + 64));
+      new Encoder(buf).value(s);
+      assert.equal(new Decoder(buf).value(), s);
+      const memory = new WebAssembly.Memory({ initial: 4, maximum: 4, shared: true });
+      new Uint8Array(memory.buffer).fill(0x61, 8, 8 + n);
+      assert.equal(new Mem(memory).cstr(8), s);
+    }
   });
 
   it('round-trips arbitrary non-UTF-8 OS byte sequences with PEP 383 surrogateescape', () => {

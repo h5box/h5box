@@ -198,6 +198,21 @@ export interface ExtDriver {
   close(): void;
 }
 
+const refuse = (): never => {
+  throw new KError(E.ROFS);
+};
+const refused = (): Promise<never> => Promise.reject(new KError(E.ROFS));
+
+/**
+ * A driver of storage the embedder made read-only, refusing every change itself: the kernel's flags are the
+ * box's to set (a remount), the driver's are not (K4). For drivers whose handles are plain objects.
+ */
+export function keepReadOnly(d: ExtDriver): ExtDriver {
+  if (!d.readOnly) return d;
+  const open = async (path: string[]): Promise<ExtHandle> => ({ ...(await d.open(path)), write: refuse, truncate: refuse });
+  return { ...d, open, create: refused, mkdir: refused, remove: refused, move: refused, replace: refused };
+}
+
 /**
  * Subdirectories of a shared storage that stay in the box's memory instead
  * (node_modules and the like): "a/b" from the storage's root, or a name after
@@ -382,7 +397,7 @@ export class ExtFs extends SuperBlock {
     super();
     this.driver = driver;
     this.fstype = driver.fstype;
-    this.readOnly = driver.readOnly;
+    this.readOnly = this.writeProtected = driver.readOnly;
     this.shared = driver.shared ?? false;
     this.foldsCase = driver.foldsCase ?? false;
     this.caseUnknown = driver.foldsCase === null;

@@ -545,6 +545,27 @@ describe('a snapshot from a URL', () => {
     await assert.rejects(mountSource(other, url()), /EINVAL: the snapshot goes over image [0-9a-f]+, which is not mounted/);
   });
 
+  it('takes a further name of a hard-linked node as its name and key only, and lays none whose first name stays unlaid (K25)', async () => {
+    const DIR = 0o40755;
+    const REG = 0o100644;
+    const pinned = async (c: unknown[]): Promise<Kernel> => {
+      const image = reindex(base, (index) => ({ ...index, root: { n: '', m: DIR, t: 0, c } as ImageEntry }));
+      const k = kernel();
+      await mountImage(k, image, { sha256: digestOf(image) });
+      return k;
+    };
+    // The first name of key 1 is under /dev, whose mount point stays: it is not laid.
+    const dev = { n: 'dev', m: DIR, t: 0, c: [{ n: 'x', m: REG, t: 0, s: 0, o: 0, i: 1 }] };
+    const evil = { n: 'evil', i: 1, m: DIR, t: 0, c: [{ n: '..', m: REG, t: 0, s: 0, o: 0 }, { n: 'w', m: '33261', t: 'yesterday', u: -7 }] };
+    await assert.rejects(pinned([dev, evil]), /not a valid h5img image: bad further name evil/);
+    await assert.rejects(pinned([{ n: 'a', m: REG, t: 0, s: 0, o: 0, i: 2 }, { n: 'b', i: 2, m: REG, t: 0, s: 0, o: 0 }]), /bad further name b/);
+    const k = await pinned([dev, { n: 'evil', i: 1 }, { n: 'a', m: REG, t: 0, s: 0, o: 0, i: 2 }, { n: 'b', i: 2 }]);
+    assert.throws(() => k.vfs.resolveInode(k.hostCtx, k.vfs.root, '/evil', false, null), /ENOENT/);
+    const ino = (p: string) => k.vfs.resolveInode(k.hostCtx, k.vfs.root, p, false, null);
+    assert.equal(ino('/a'), ino('/b'));
+    assert.equal(ino('/a').nlink, 2);
+  });
+
   it('is pinned by its SHA-256, and pins the images below by theirs: another image below of the same id, one of version 1, a layer changed on the server are refused', async () => {
     seed = 4242;
     const baseSha = digestOf(base);

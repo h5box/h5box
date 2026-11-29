@@ -264,6 +264,8 @@ export function installMountSyscalls(k: Kernel): void {
     if (flags & A.MS_REMOUNT) {
       const m = vfs.mountRootedAt(at);
       if (!m) throw new KError(E.INVAL);
+      // Linux: EACCES for a read-write remount of a filesystem on a write-protected device (reconfigure_super).
+      if (!(flags & (A.MS_BIND | A.MS_RDONLY)) && m.sb.writeProtected) throw new KError(E.ACCES);
       const keep = m.flags & ~PER_MOUNT;
       m.flags = keep | mountFlags(flags);
       if (!(flags & A.MS_BIND)) {

@@ -1312,6 +1312,13 @@ export class Kernel implements FsHost, TtyHost, NetHost {
       giveBack();
       return NO_REPLY;
     }
+    // Past the caller's RLIMIT_NOFILE as it is now, after the awaits (prlimit may have lowered it meanwhile), as
+    // posix_spawn's dup2 on Linux. Nothing below can then throw while the reservation is held (K32).
+    const fdLimit = parent.fds.limit;
+    if (files.some((file, fd) => file && fd >= fdLimit)) {
+      giveBack();
+      throw new KError(E.BADF);
+    }
     const channel = this.newChannel(giveBack);
     const child = new Process(this.allocPid(), fs, cred);
     child.parent = parent;
@@ -1323,7 +1330,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
       child.ctty = null;
     }
     child.rlimits = new Map(parent.rlimits);
-    child.fds.limit = parent.fds.limit;
+    child.fds.limit = fdLimit;
     files.forEach((file, fd) => file && child.fds.install(fd, file));
     this.procs.set(child.pid, child);
     parent.children.add(child);

@@ -42,7 +42,7 @@ import { ADJUST_BITS, complete, MAX_ANCHOR, newRules, place as placePopup, type 
 import { CURSOR_SHAPES, ERR, GLOBALS } from './protocol.ts';
 import { ARGB8888, BOTTOM, framePart, LEFT, RIGHT, SCALE_STEPS, scaleOf, span, TITLE, toPixels, TOP, XRGB8888, type FromPage, type FromPainter, type ScreenCursor, type ScreenField, type ScreenFrame, type FilesContent, type ScreenInit, type ScreenWindow, type ShellMetrics, type ToPage, type ToPainter, type WebContent } from './screen.ts';
 import { MAX_PIECE, TextInputs, utf8Length } from './textinput.ts';
-import { INTERFACES } from './wire.ts';
+import { INTERFACES, ProtocolError } from './wire.ts';
 
 export interface DisplayOptions {
   /** The output's size in pixels: 1280 × 800 by default. */
@@ -249,6 +249,8 @@ const WEB_PLACEHOLDER = [0x3c, 0x44, 0x52, 0xff];
 const RUNTIME_DIR = '/run/user/0';
 const SOCKET = 'wayland-0';
 const MAX_CLIENTS = 64;
+/** Sub-surfaces in sub-surfaces: toolkits nest a few; deeper only exhausts the stack of what walks the tree (K12). */
+const MAX_SUBSURFACE_DEPTH = 64;
 /** The largest shared-memory pool, buffer side and output side. */
 const MAX_POOL = 256 << 20;
 const MAX_SIDE = 8192;
@@ -1358,10 +1360,14 @@ export class Display implements ClientHost {
   /** wl_subcompositor.get_subsurface: `s` a sub-surface of `parent`, on top of its siblings once the parent commits. */
   private newSubsurface(compositor: Resource, r: Resource, s: Surface, parent: Surface): void {
     if ((s.role && s.role !== 'subsurface') || s.sub) compositor.fail(ERR.subcompositor.badSurface, 'the surface already has a role');
-    let p: Surface | null = parent;
-    while (p) {
+    let depth = 1;
+    for (let p: Surface | null = parent; p; p = p.sub?.parent ?? null, depth++) {
       if (p === s) compositor.fail(ERR.subcompositor.badParent, 'the parent is the surface or one of its sub-surfaces');
-      p = p.sub?.parent ?? null;
+    }
+    // What is below `s` counts too: a chain may be built from the bottom up.
+    for (let level = [s]; level.length > 0; depth++) {
+      if (depth > MAX_SUBSURFACE_DEPTH) throw new ProtocolError(1, ERR.display.noMemory, `sub-surfaces nested deeper than ${MAX_SUBSURFACE_DEPTH}`);
+      level = level.flatMap((x) => (x.pendingStack ?? x.stack).filter((t) => t !== x));
     }
     s.role = 'subsurface';
     const sub: Subsurface = { res: r, parent, x: 0, y: 0, at: null, sync: true };

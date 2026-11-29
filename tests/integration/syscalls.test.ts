@@ -8,6 +8,12 @@ import { Pipe, PipeEnd } from '../../src/kernel/pipe.ts';
 import { rootCred, type Process } from '../../src/kernel/task.ts';
 import type { File } from '../../src/kernel/fs/file.ts';
 import { createMemfd } from '../../src/kernel/fs/memfd.ts';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { mount, unmount } from '../../src/node/index.ts';
+import { MAX_IO_BYTES } from '../../src/shared/channel.ts';
+import { Encoder, type KValue } from '../../src/shared/codec.ts';
 
 const root = rootCred();
 
@@ -132,6 +138,224 @@ describe('syscall behaviour', () => {
       ]);
     } finally {
       for (const p of [root, mine, other]) k.sendSignal(p, A.SIG.KILL);
+    }
+  });
+
+  it("a mount the embedder made read-only stays so: the box's root cannot remount it writable (K4)", async () => {
+    const k = t.kernel;
+    const dir = mkdtempSync(join(tmpdir(), 'h5box-k4-'));
+    writeFileSync(join(dir, 'a.txt'), 'A');
+    await mount(k, '/mnt/k4', { type: 'host', directory: dir }, { readOnly: true });
+    const p = await k.spawn({ path: '/bin/sleep', argv: ['sleep', '100'], env: [], uid: 0, gid: 0 });
+    const task = k.tasks.get(p.pid)!;
+    const call = (flags: number) => {
+      try {
+        return k.handlers[K.mount](task, null, '/mnt/k4', null, flags, null);
+      } catch (err) {
+        return String((err as Error).message).split(':')[0];
+      }
+    };
+    try {
+      // Linux: a read-write remount of a filesystem on a write-protected device is EACCES (reconfigure_super);
+      // a read-only remount, and a bind remount (the mount's own flags), succeed and leave it read-only.
+      assert.equal(call(A.MS_REMOUNT), 'EACCES');
+      assert.equal(call(A.MS_REMOUNT | A.MS_RDONLY), 0);
+      assert.equal(call(A.MS_REMOUNT | A.MS_BIND), 0);
+      assert.equal(call(A.MS_REMOUNT), 'EACCES');
+      assert.throws(() => k.vfs.unlink(p.fs, p.cred, k.vfs.root, '/mnt/k4/a.txt', task), /EROFS/);
+      assert.throws(() => k.vfs.mkdir(p.fs, p.cred, k.vfs.root, '/mnt/k4/new', 0o755, task), /EROFS/);
+      assert.deepEqual(readdirSync(dir), ['a.txt']);
+    } finally {
+      k.sendSignal(p, A.SIG.KILL);
+      await unmount(k, '/mnt/k4');
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('on a read-only mount, open with O_TRUNC, chown and utimensat are EROFS, as on Linux', async () => {
+    const k = t.kernel;
+    const dir = mkdtempSync(join(tmpdir(), 'h5box-ro-'));
+    writeFileSync(join(dir, 'a.txt'), 'A');
+    await mount(k, '/mnt/ro', { type: 'host', directory: dir }, { readOnly: true });
+    const p = await k.spawn({ path: '/bin/sleep', argv: ['sleep', '100'], env: [], uid: 0, gid: 0 });
+    const task = k.tasks.get(p.pid)!;
+    const code = async (f: () => unknown) => {
+      try {
+        const r = await f();
+        if (typeof r === 'number') return r;
+        (r as File).ref().unref();
+        return 'ok';
+      } catch (err) {
+        return String((err as Error).message).split(':')[0];
+      }
+    };
+    const omit = [0, A.UTIME_OMIT, 0, A.UTIME_OMIT];
+    try {
+      // Linux, as root on a read-only tmpfs: each is EROFS; utimensat with both times UTIME_OMIT is 0 (before
+      // the path is even looked up), and opening only to read is fine.
+      assert.equal(await code(() => k.vfs.open(p.fs, p.cred, k.vfs.root, '/mnt/ro/a.txt', A.O_RDONLY | A.O_TRUNC, 0, task)), 'EROFS');
+      assert.equal(await code(() => k.handlers[K.fchownat](task, A.AT_FDCWD, '/mnt/ro/a.txt', 0, 0, 0)), 'EROFS');
+      assert.equal(await code(() => k.handlers[K.fchownat](task, A.AT_FDCWD, '/mnt/ro/a.txt', -1, -1, 0)), 'EROFS');
+      assert.equal(await code(() => k.handlers[K.utimensat](task, A.AT_FDCWD, '/mnt/ro/a.txt', null, 0)), 'EROFS');
+      assert.equal(await code(() => k.handlers[K.utimensat](task, A.AT_FDCWD, '/mnt/ro/a.txt', [0, A.UTIME_NOW, 0, A.UTIME_OMIT], 0)), 'EROFS');
+      assert.equal(await code(() => k.handlers[K.utimensat](task, A.AT_FDCWD, '/mnt/ro/a.txt', omit, 0)), 0);
+      assert.equal(await code(() => k.handlers[K.utimensat](task, A.AT_FDCWD, '/mnt/ro/missing', omit, 0)), 0);
+      assert.equal(await code(() => k.vfs.open(p.fs, p.cred, k.vfs.root, '/mnt/ro/a.txt', A.O_RDONLY, 0, task)), 'ok');
+      assert.equal(readFileSync(join(dir, 'a.txt'), 'utf8'), 'A');
+    } finally {
+      k.sendSignal(p, A.SIG.KILL);
+      await unmount(k, '/mnt/ro');
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('a real-time timer past 2^31 ms waits as long as it says, in stages (K31)', async () => {
+    const k = t.kernel;
+    const p = await k.spawn({ path: '/bin/sleep', argv: ['sleep', '100'], env: [], uid: 0, gid: 0 });
+    const task = k.tasks.get(p.pid)!;
+    const warnings: string[] = [];
+    const warned = (w: Error) => warnings.push(w.name);
+    process.on('warning', warned);
+    try {
+      // Linux: alarm(3000000) rings after 3000000 s; here it rang at once (Node caps a timer at 2^31 - 1 ms).
+      const days35 = 3_000_000_000;
+      k.handlers[K.setitimer](task, A.ITIMER_REAL, days35, 0);
+      await new Promise((r) => setTimeout(r, 100));
+      assert.equal(p.state, 'running');
+      const left = (k.handlers[K.getitimer](task, A.ITIMER_REAL) as { value: number }).value;
+      assert.ok(left > days35 - 10_000 && left <= days35, `${left} ms left`);
+      assert.deepEqual(warnings, []);
+    } finally {
+      process.off('warning', warned);
+      k.sendSignal(p, A.SIG.KILL);
+    }
+  });
+
+  it('getdents64 with a buffer larger than a reply holds gives what fits, and the rest at the next call (K29)', async () => {
+    const k = t.kernel;
+    const { vfs } = k;
+    // Linux fills as much of the buffer as it can; a program reads until it gets 0.
+    vfs.mkdir(vfs.rootContext(), root, vfs.root, '/tmp/k29', 0o755, null);
+    for (let i = 0; i < 20000; i++) k.writeFile(`/tmp/k29/f${i}`, '');
+    const p = await k.spawn({ path: '/bin/sleep', argv: ['sleep', '100'], env: [], uid: 0, gid: 0 });
+    const task = k.tasks.get(p.pid)!;
+    try {
+      const fd = p.fds.alloc(await vfs.open(p.fs, p.cred, vfs.root, '/tmp/k29', A.O_RDONLY | A.O_DIRECTORY, 0, task));
+      const reply = new Uint8Array(new SharedArrayBuffer(MAX_IO_BYTES));
+      let seen = 0;
+      for (;;) {
+        const got = k.handlers[K.getdents](task, fd, 900 << 10) as unknown as unknown[];
+        new Encoder(reply).value(got as KValue);
+        if (got.length === 0) break;
+        seen += got.length;
+      }
+      assert.equal(seen, 20002);
+    } finally {
+      k.sendSignal(p, A.SIG.KILL);
+    }
+  });
+
+  it('renameat2(RENAME_EXCHANGE) of a directory with one of its ancestors is EINVAL, either way round (K28)', () => {
+    const { vfs } = t.kernel;
+    const ctx = vfs.rootContext();
+    for (const p of ['/tmp/k28', '/tmp/k28/a', '/tmp/k28/a/b', '/tmp/k28/a/b/c']) vfs.mkdir(ctx, root, vfs.root, p, 0o755, null);
+    const exchange = (a: string, b: string) => () => vfs.rename(ctx, root, vfs.root, a, vfs.root, b, A.RENAME_EXCHANGE, null);
+    // Linux: EINVAL whichever of the two is the ancestor (lock_rename's trap).
+    assert.throws(exchange('/tmp/k28/a/b/c', '/tmp/k28/a'), /EINVAL/);
+    assert.throws(exchange('/tmp/k28/a', '/tmp/k28/a/b/c'), /EINVAL/);
+    assert.ok(vfs.resolveInode(ctx, vfs.root, '/tmp/k28/a/b/c', false, null).isDir);
+    // Two directories side by side still trade places.
+    vfs.mkdir(ctx, root, vfs.root, '/tmp/k28/d', 0o755, null);
+    const [a, d] = ['/tmp/k28/a', '/tmp/k28/d'].map((p) => vfs.resolveInode(ctx, vfs.root, p, false, null));
+    exchange('/tmp/k28/a', '/tmp/k28/d')();
+    assert.equal(vfs.resolveInode(ctx, vfs.root, '/tmp/k28/d', false, null), a);
+    assert.equal(vfs.resolveInode(ctx, vfs.root, '/tmp/k28/a', false, null), d);
+  });
+
+  it('takes what Linux takes of links and device numbers: a target under PATH_MAX bytes, 40 links in an open(O_CREAT), a 32-bit device number (K11, K15)', async () => {
+    const k = t.kernel;
+    const { vfs } = k;
+    const ctx = vfs.rootContext();
+    const p = await k.spawn({ path: '/bin/sleep', argv: ['sleep', '100'], env: [], uid: 0, gid: 0 });
+    const task = k.tasks.get(p.pid)!;
+    const fails = (f: () => unknown) => {
+      try {
+        f();
+        return 'ok';
+      } catch (err) {
+        return String((err as Error).message).split(':')[0];
+      }
+    };
+    try {
+      vfs.mkdir(ctx, root, vfs.root, '/tmp/k11', 0o755, null);
+      const symlink = (target: string, path: string) => fails(() => vfs.symlink(ctx, root, target, vfs.root, path, null));
+      // Linux: ENAMETOOLONG from 4096 bytes (PATH_MAX, with its NUL), counted in bytes.
+      assert.equal(symlink('a'.repeat(4095), '/tmp/k11/l4095'), 'ok');
+      assert.equal(symlink('a'.repeat(4096), '/tmp/k11/l4096'), 'ENAMETOOLONG');
+      assert.equal(symlink('\u20ac'.repeat(1366), '/tmp/k11/euro'), 'ENAMETOOLONG');
+      // open(O_CREAT): 20 links to the directory and 20 to the file to create are 40, as Linux allows; 41 are ELOOP.
+      vfs.mkdir(ctx, root, vfs.root, '/tmp/k11/real', 0o755, null);
+      for (let i = 0; i < 21; i++) symlink(i === 20 ? 'real' : `d${i + 1}`, `/tmp/k11/d${i}`);
+      for (let i = 0; i < 21; i++) symlink(i === 20 ? 'made' : `f${i + 1}`, `/tmp/k11/real/f${i}`);
+      const create = async (path: string) => {
+        try {
+          (await vfs.open(p.fs, p.cred, vfs.root, path, A.O_CREAT | A.O_WRONLY, 0o644, task)).ref().unref();
+          return 'ok';
+        } catch (err) {
+          return String((err as Error).message).split(':')[0];
+        }
+      };
+      assert.equal(await create('/tmp/k11/d1/f1'), 'ok');
+      assert.equal(await create('/tmp/k11/d0/f1'), 'ELOOP');
+      assert.equal(await create('/tmp/k11/d1/f0'), 'ELOOP');
+      // mknod(2) takes the device number as an unsigned int: 2^64 - 1 is 2^32 - 1, which an image holds.
+      assert.equal(k.handlers[K.mknodat](task, A.AT_FDCWD, '/tmp/k11/dev', 0o20644, -1), 0);
+      assert.equal(vfs.resolveInode(ctx, vfs.root, '/tmp/k11/dev', false, null).rdev, 0xffffffff);
+    } finally {
+      k.sendSignal(p, A.SIG.KILL);
+    }
+  });
+
+  it('a spawn that would put a descriptor past RLIMIT_NOFILE is EBADF and holds nothing back (K32)', async () => {
+    const k = t.kernel;
+    const p = await k.spawn({ path: '/bin/sleep', argv: ['sleep', '100'], env: [], uid: 0, gid: 0 });
+    const task = k.tasks.get(p.pid)!;
+    const limits = k.limits as unknown as { starting: number; startingBytes: number };
+    try {
+      p.fds.limit = 8;
+      const fds = [0, 1, 2, ...new Array(7).fill(-1), 1];
+      const before = [k.tasks.size, k.procs.size, limits.starting, limits.startingBytes];
+      for (let i = 0; i < 3; i++) {
+        // Linux: posix_spawn's dup2 to a descriptor at or past RLIMIT_NOFILE fails with EBADF.
+        await assert.rejects(k.spawnChild(task, { path: '/bin/true', argv: ['true'], env: [], cwd: null, fds, pgid: -1, setsid: false, uid: -1, gid: -1 }), /EBADF/);
+      }
+      assert.deepEqual([k.tasks.size, k.procs.size, limits.starting, limits.startingBytes], before);
+    } finally {
+      k.sendSignal(p, A.SIG.KILL);
+    }
+  });
+
+  it('a spawn whose RLIMIT_NOFILE is lowered while it loads is EBADF and holds nothing back (K32)', async () => {
+    const k = t.kernel;
+    const p = await k.spawn({ path: '/bin/sleep', argv: ['sleep', '100'], env: [], uid: 0, gid: 0 });
+    const task = k.tasks.get(p.pid)!;
+    const limits = k.limits as unknown as { starting: number; startingBytes: number };
+    const req = (fds: number[]) => ({ path: '/bin/true', argv: ['true'], env: [], cwd: null, fds, pgid: -1, setsid: false, uid: -1, gid: -1 });
+    try {
+      const before = [k.tasks.size, k.procs.size, limits.starting, limits.startingBytes];
+      for (let i = 0; i < 200; i++) {
+        p.fds.limit = 16;
+        const spawned = k.spawnChild(task, req([0, 1, 2, ...new Array(7).fill(-1), 1]));
+        // Another process's prlimit(pid), or another thread's setrlimit, while the program loads. Linux: posix_spawn's
+        // dup2 runs in the child against the limit it has then, so a descriptor at or past it fails with EBADF.
+        p.fds.limit = 8;
+        await assert.rejects(spawned, /EBADF/);
+      }
+      assert.deepEqual([k.tasks.size, k.procs.size, limits.starting, limits.startingBytes], before);
+      const child = (await k.spawnChild(task, req([0, 1, 2]))) as number;
+      assert.ok(child > 0);
+    } finally {
+      k.sendSignal(p, A.SIG.KILL);
     }
   });
 

@@ -156,8 +156,10 @@ export function installFsSyscalls(k: Kernel): void {
   h[K.fstat_fixed] = (task, fd: number) => packStat(task.proc.fds.held(fd).file.stat());
   h[K.fstatat_fixed] = (task, dirfd: number, path: string, flags: number) => packStat(statAt(task, dirfd, path, flags));
 
+  // At most what the reply holds: an entry encodes in under 3 times its record (59 bytes and its name against at
+  // least 24, or 20 and its name). Linux fills less than the buffer too; a larger one moved past what could not be sent (K29).
   h[K.getdents] = (task, fd: number, maxBytes: number) => {
-    return task.proc.fds.get(fd).readdir(maxBytes) as unknown as KValue;
+    return task.proc.fds.get(fd).readdir(Math.min(maxBytes >>> 0, MAX_IO_BYTES >>> 2)) as unknown as KValue;
   };
 
   h[K.readlinkat] = (task, dirfd: number, path: string) => {
@@ -167,8 +169,9 @@ export function installFsSyscalls(k: Kernel): void {
   h[K.mkdirat] = (task, dirfd: number, path: string, mode: number) =>
     settle(() => vfs.mkdir(task.proc.fs, task.proc.cred, k.baseFor(task, dirfd, path), path, mode, task));
 
+  // Linux takes the device number as an unsigned int (musl masks it so too): the rest is dropped, and an image holds it (K15).
   h[K.mknodat] = (task, dirfd: number, path: string, mode: number, dev: number) =>
-    settle(() => vfs.mknod(task.proc.fs, task.proc.cred, k.baseFor(task, dirfd, path), path, mode, dev, task));
+    settle(() => vfs.mknod(task.proc.fs, task.proc.cred, k.baseFor(task, dirfd, path), path, mode, Number(dev) >>> 0, task));
 
   h[K.unlinkat] = (task, dirfd: number, path: string, flags: number) => {
     const base = k.baseFor(task, dirfd, path);
@@ -242,6 +245,8 @@ export function installFsSyscalls(k: Kernel): void {
 
   // times: [atimeMs, atimeFlag, mtimeMs, mtimeFlag] or null for "now".
   h[K.utimensat] = (task, dirfd: number, path: string | null, times: number[] | null, flags: number) => {
+    // Linux: both UTIME_OMIT is 0 before anything is looked up.
+    if (times && times[1] === A.UTIME_OMIT && times[3] === A.UTIME_OMIT) return 0;
     let inode: Inode;
     if (path === null) {
       const f = task.proc.fds.get(dirfd);

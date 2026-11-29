@@ -36,7 +36,7 @@ import {
 import { join } from 'node:path';
 import { decodeOsBytes, encodeOsBytes } from '../shared/codec.ts';
 import { E, KError } from '../shared/errno.ts';
-import type { ExtDriver, ExtEntry, ExtHandle } from '../kernel/fs/extfs.ts';
+import { keepReadOnly, type ExtDriver, type ExtEntry, type ExtHandle } from '../kernel/fs/extfs.ts';
 
 /** A Node.js error as the kernel reports it: its code is an errno's name. */
 function hostError(err: unknown): KError {
@@ -121,7 +121,7 @@ export function hostDirDriver(root: string, readOnly = false): ExtDriver {
     }
     return p;
   };
-  return {
+  return keepReadOnly({
     fstype: 'hostfs',
     readOnly,
     movesDirectories: true,
@@ -220,5 +220,5 @@ export function hostDirDriver(root: string, readOnly = false): ExtDriver {
         return openAsBlob(own(path, 'file'));
       }).then((b) => b, (err) => Promise.reject(hostError(err))),
     close() {},
-  };
+  });
 }

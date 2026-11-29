@@ -40,7 +40,7 @@ sdl3-demo --beep                                      # SDL3 不设环境变量�
 | `O_WRONLY`（可带 `O_NONBLOCK`） | 播放 |
 | `O_RDWR` | 播放；`read()` 得 `EINVAL`（有的老程序用 `O_RDWR` 只为放，未逐个核实） |
 | `O_RDONLY` | `ENODEV`：没有录音（SDL 枚举时以 `O_RDONLY \| O_NONBLOCK` 试开，失败就不列录音设备，核实：SDL 3.4.20 的 `SDL_audiodev.c`） |
-| 已有 8 个打开的 | `EBUSY` |
+| 已有 8 个打开的、或关了还在放完的（合计） | `EBUSY`；一个打开的文件反复改设置、每次重开流，同样数到 8 就 `write()` 得 `EBUSY` |
 | 宿主不放声音（Node 不给接收端） | `ENODEV` |
 
 ioctl（编号是 Linux 的，`src/shared/oss.ts` 的表；参数按值进出内核，WALI 的结构体在 `src/runtime/wali/oss.ts`）：
@@ -80,7 +80,7 @@ SETTRIGGER、GETOPTR、GETIPTR、GETODELAY、POST）里录音那两个与 SETDUP
 **关**：`close()` 不等，已写的放完（OSS 的约定是 `close` 等放完，这里程序先走、声音照样放完；Linux 的实现未核实）；进程被信号杀掉、
 box 关停时马上停：Worklet 在 4 ms 里淡出，页面关掉 AudioContext（实测 Chromium 里从 `kill` 到 AudioContext 关上 20 ms）。
 
-**同时打开**：每个流各一个 AudioContext，由浏览器混；最多 8 个（`EBUSY`）。
+**同时打开**：每个流各一个 AudioContext，由浏览器混；最多 8 个（`EBUSY`）。关闭后还在放完的流一直算到页面说放完（或比该放完的晚 5 秒，只作兜底），所以“开、填满、关”循环不出第 9 个；页面在 worklet 载完之前收到结束，当场关掉那个 AudioContext，不等它载完。
 
 ## 采样率与缓冲
 

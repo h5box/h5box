@@ -162,6 +162,8 @@ root 进程随后报 `my memory was written by someone else: "PWWNED!!"`（前�
 
 **修法**：嵌入方给的只读放在 box 改不了的地方（`ExtFs` 上一个只有宿主能设的标志），可写的重新挂载对它 `EPERM`；hostdir 与 OPFS 驱动自己再守一次只读。
 
+处理：已修（tests/integration/syscalls.test.ts 的 K4 一条、tests/unit/hostdir.test.ts 的“refuses every change itself”；照 Linux 对写保护设备回 `EACCES`，不是 `EPERM`；驱动的守法在 `keepReadOnly`，OPFS 的没在浏览器里跑；只读文件系统上 `open(O_RDONLY | O_TRUNC)`、`chown`、`utimensat` 原来回 0，改成照 Linux 回 `EROFS`，两个时间都 `UTIME_OMIT` 照 Linux 回 0：syscalls.test.ts 的“on a read-only mount”一条）。
+
 ### K5 写授权被 bind/move 挂载转到另一个要授权的挂载（中，复现）
 
 **位置**：`src/kernel/service.ts:194-210`：`grantsFor` 按路径 `vfs.walk` 加 `mountRootedAt` 找“此刻”在那里的挂载；`src/kernel/sys/mount.ts:282-308`：`MS_BIND`、`MS_MOVE`
@@ -245,6 +247,8 @@ root 进程随后报 `my memory was written by someone else: "PWWNED!!"`（前�
 
 **修法**：一条流一直算到页面报 `ended`（或 `forget()`），而不是到文件关闭。
 
+处理：已修（tests/integration/audio.test.ts 的 K10 一条：开着的文件加上关了还在放完的流合计至多 8；一个文件反复改设置重开流也数。页面一侧补上（tests/unit/audio.test.ts 的 K10 一条：`addModule` 不回的假 AudioContext 连开连关 300 次，同时开着的至多 8）：流在 worklet 载完之前收到 `end` 当场关掉 AudioContext、回 `ended`，于是内核的 5 秒只作兜底；worklet 载得慢的情形没在浏览器里造出来）。
+
 ### K11 一次调用卡住整个内核几秒到几十秒（中，复现）
 
 三条路，都是任何 uid、可以循环做；Node 宿主上内核跑在宿主的主线程，同一进程里的服务器跟着停：
@@ -260,6 +264,8 @@ root 进程随后报 `my memory was written by someone else: "PWWNED!!"`（前�
 **修法**：符号链接目标到 `PATH_MAX` 回 `ENAMETOOLONG`，展开后的路径同样限长，`O_CREAT` 的各层共用一份 40 次的预算，展开用分量栈；改写器按全局号建导出的索引，
 并在改写前限制各段的项数（或挪出内核线程）；epoll 照 Linux 维护就绪链表、限制嵌套的路径数。
 
+处理：长符号链接一路已修（tests/integration/syscalls.test.ts 的“K11, K15”一条：目标 4096 字节起 `ENAMETOOLONG`，`O_CREAT` 的各层共用 40 次；展开后的路径不另限长，Linux 也不限，r7b 那种 Linux 收的 4 KB × 38 层一次约 46 毫秒，原来 1.5 秒）；特制的 wasm 与嵌套 epoll 没修，以后做。
+
 ### K12 子表面嵌套过深：合成器此后对所有图形程序失灵（中，复现）
 
 **位置**：`src/display/display.ts:1348-1357`：`get_subsurface` 不限深度；`:1468-1474`：`tree()` 递归；`src/display/client.ts:117-121`、`:261-270`：`drop()` 不防异常，
@@ -272,6 +278,8 @@ root 进程随后报 `my memory was written by someone else: "PWWNED!!"`（前�
 都是 `configure 0 0 | mapped | enter | configure 0 0 | error 1 3`；日志里 `unhandledRejection: RangeError at Display.tree`。
 
 **修法**：限制子表面嵌套（如 64–128 层）；`tree()` 改成迭代；`drop()` 里每个 `onDestroy`、`close`、`gone` 都包在 `try/finally` 里。
+
+处理：已修（tests/unit/display.test.ts 的两条 K12：一条链上至多 64 个表面，从上往下建、先建下面再挂上去都拒，`no_memory` 断开那个客户；`drop()` 里一个对象收尾出错，其余照样销毁、`gone` 照样到。嵌套有了上限，`tree()` 不改成迭代）。
 
 ### K13 在 start 函数里跑的 CPU 不计（中，复现）
 
@@ -313,6 +321,8 @@ root 进程报 `my memory at 0x171000 changed under me: "ATTACKER-CONTROLLED-BYT
 `mknod-vol.test.ts`：`sync: EINVAL … bad device number of node`；`mknod-vol2.test.ts`（4 MiB 待提交）：`5.6 s: 3 layers, 8.0 MiB` → `11.2 s: 4 layers, 12.0 MiB` → `16.8 s: 5 layers, 16.0 MiB`。
 
 **修法**：在系统调用处照 Linux 的上限拒（目标 ≥ 4096 字节 `ENAMETOOLONG`，解码器存不下的设备号拒）；存层之前就核对索引；提交失败时删掉已经存下的层。
+
+处理：系统调用处的一半已修（同上那条测试：符号链接目标照 Linux 按字节数到 4096 拒；`mknod` 的设备号照 Linux 取低 32 位——Linux 的参数是 `unsigned int`，不拒——镜像总存得下）；存层之前核对索引、提交失败删层没做，以后做。
 
 ### K16 镜像、层、卷里的大小不设上限（中，复现）
 
@@ -409,6 +419,8 @@ Chromium 活着的 WebGL 上下文约 16 个，再多嵌入页自己的上下文
 违背 [snapshots.md](../snapshots.md)“安全边界”里格式检查挡住坏索引的说法。证据：`kernel-repro/img/hardlink-bypass.test.ts`。
 修法：后续名字必须恰是 `{n, i}`（同空白项）；第一个名字被跳过的键不铺。
 
+处理：已修（tests/unit/snapshot.test.ts 的 K25 一条：后续名字多一个键就 `EINVAL`；第一个名字没铺的键，后续名字本来就落到铺树的 `default` 分支不铺，没另加代码）。
+
 ### K26 镜像缓存里的块先整份读进来再校验（低，代码）
 
 `src/kernel/fs/image.ts:541-548`（`res.arrayBuffer()`）、`:678`（一次请求的块同时读）、`:683-691`（先验、再丢）。同源的脚本（页面模式下也包括盒里的 Portal 页面）能在
@@ -428,10 +440,14 @@ architecture.md 把塞满缓存只算作“多读几次”。修法：读正文�
 `src/kernel/fs/memfs.ts:385-392` 交换分支不查祖先关系，`src/kernel/fs/vfs.ts:647` 只查一个方向。`renameat2(/tmp/a/b/c, /tmp/a, RENAME_EXCHANGE)` 成功，`/tmp/a` 成了空的 `c`、`/tmp/a/b` 没了，
 那棵子树的节点与字节一直计着（Linux `EINVAL`）。证据：`kernel-repro/fs/r4-vfs.test.ts`、`r4b.test.ts`。修法：任一方是另一方的祖先就拒。
 
+处理：已修（tests/integration/syscalls.test.ts 的 K28 一条；在 `Vfs.rename` 补上交换时另一个方向的祖先检查，各文件系统共用）。
+
 ### K29 `getdents64` 给大缓冲时目录读成空（低，复现）
 
 `src/kernel/fs/file.ts:288-321` 边编答复边推进目录位置；答复超过 1 MiB 的通道时 `kernel.ts:800-802` 把编码溢出变成 `EINVAL`；适配层不截 `count`（`src/runtime/wali/syscalls.ts:719-722`）。
 20000 个文件的目录、900 KiB 的缓冲：`-22`，之后一项也读不到。证据：`kernel-repro/fs/r8-dents.test.ts`。修法：按通道能装下的截 `count`（或像 inotify 那样按字节打包），答复装得下才推进位置。
+
+处理：已修（tests/integration/syscalls.test.ts 的 K29 一条；内核把 `count` 截到 `MAX_IO_BYTES` 的四分之一，一项编码不到记录的 3 倍，答复总装得下，于是位置也不会越过没送出的项）。
 
 ### K30 长字符串参数得 `EIO` 并刷内核日志（低，复现）
 
@@ -439,10 +455,14 @@ architecture.md 把塞满缓存只算作“多读几次”。修法：读正文�
 整个调用成了 `EIO`，日志里一段 “kernel bug” 的栈。`execve` 一个 125–128 KiB 的参数（Linux 允许到 128 KiB）因此失败；任何程序每调用一次就在嵌入方的日志里留一段栈。
 证据：`kernel-repro/fs/r2b.test.ts`（`symlink #0 -> -5` 与日志）。修法：分段解码。
 
+处理：已修（tests/unit/codec.test.ts 的 K30 一条；长于 64 K 的 ASCII 走 UTF-8 解码，内核的消息解码与进程一侧的 `Mem.cstr` 同修；短串的路径不变，解码 100 万条消息前后都在 0.7–0.8 秒的噪声里）。
+
 ### K31 `alarm`/`setitimer` 超过 2^31 毫秒当场触发（低，复现）
 
 `src/kernel/sys/signal.ts:99-116` 直接 `setTimeout(valueMs)`，不像 `wait.ts`、`timerfd.ts` 那样截断。`alarm(3000000)`（35 天）当即 `SIGALRM` 结束进程；带间隔时每 1 毫秒一次。
 证据：`kernel-repro/proc-alarm/alarm.test.ts`（Node 报 `TimeoutOverflowWarning … set to 1`）。修法：照 `wait.ts` 分段（`MAX_TIMER_MS`）。
+
+处理：已修（tests/integration/syscalls.test.ts 的 K31 一条；`armTimer` 照 `wait.ts` 分段，2^31 毫秒以内的计时器照旧一段）。
 
 ### K32 `prctl` 一律成功；spawn 的预留泄漏（低，代码）
 
@@ -450,6 +470,8 @@ architecture.md 把塞满缓存只算作“多读几次”。修法：读正文�
   `PR_SET_PDEATHSIG` 收下但不起作用。修法：没做的选项回 `EINVAL`。
 - `src/kernel/kernel.ts:1282-1316`：`spawnChild` 在 `startTask` 之后 `child.fds.install`（`:1310`）可能抛 `EBADF`（描述符号超过父进程的 `RLIMIT_NOFILE` 软限），这时任务、进程与字节的预留和装上的文件引用都永久泄漏，
   反复做会耗尽任务上限。只有 JS 可执行文件走得到 `K.spawn`。修法：`startTask` 之前验 `fds`，或任何抛出都 `giveBack`。
+
+处理：spawn 的预留泄漏已修（tests/integration/syscalls.test.ts 的两条 K32：越过 `RLIMIT_NOFILE` 的描述符 `EBADF`，同 Linux 的 posix_spawn；检查挪到载入程序等各个 `await` 之后、按那时的上限，载入期间被 `prlimit` 调低也把预留还回去，此后的步骤不再抛；fork、exec、线程与宿主的 spawn 没有“预留之后会抛”的路）。`prctl` 不认识的选项一律成功**不改**：改成 `EINVAL` 可能弄坏现在能跑的程序，兼容优先；代价是 `PR_SET_NO_NEW_PRIVS`、`PR_SET_SECCOMP` 这类自我收窄只是假装生效，属盒内之事，不碰盒子的边界。
 
 ### K33 DNS 转发不限并发（低，代码）
 
@@ -461,6 +483,8 @@ architecture.md 把塞满缓存只算作“多读几次”。修法：读正文�
 `fetch()` 一律 `credentials: 'omit'`（`src/kernel/net/fetch.ts:917`），但 `WebSocket` 没有这个选项（`fetch.ts:390-395`、`:1016-1018`），握手带上浏览器给目标源的 cookie。
 [fetch-network.md](../fetch-network.md)“安全边界”第一条“浏览器不带 cookie……打不开用户在别处登录的会话”对 WebSocket 不成立。frame 模式下内核在 h5box 的专用源上，第三方 cookie 多被浏览器挡掉；
 页面模式下 box 本来与嵌入页同源（已知）。剩下的是用户登录了的第三方站点，取决于浏览器的第三方 cookie 策略，没在浏览器里验。修法：文档写明只对 fetch 成立；要不带 cookie 就要求有 `allow`，或经网关。
+
+处理：只改文档（fetch-network.md“安全边界”：不带 cookie 只对 fetch 成立，WebSocket 由浏览器定，嵌入方用 `allow` 或网关；代码不变）。
 
 ### 提示
 

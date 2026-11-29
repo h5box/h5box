@@ -41,12 +41,12 @@ function tree(dir: string, rel = '', out: Record<string, string> = {}): Record<s
   return out;
 }
 
-async function setup(root: string) {
+async function setup(root: string, readOnly = false) {
   const vfs = new Vfs(new MemFs(host));
   const ctx = vfs.rootContext();
   const cred = rootCred();
   vfs.mkdir(ctx, cred, vfs.root, '/mnt', 0o755, null);
-  const fs = await ExtFs.mount(hostDirDriver(root));
+  const fs = await ExtFs.mount(hostDirDriver(root, readOnly));
   fs.log = () => {};
   vfs.mount('/mnt', fs, { source: 'test', fstype: fs.fstype });
   const settle = async (change: () => unknown): Promise<void> => {
@@ -238,5 +238,38 @@ describe('a directory of the host does not lead out of itself (node/hostdir.ts)'
     assert.deepEqual(tree(outside), { 'secret.txt': 'TOP SECRET OUTSIDE THE MOUNT\n' });
     assert.deepEqual(readdirSync(root).sort(), ['fifo', 'file.txt']);
     assert.equal(readFileSync(join(root, 'file.txt'), 'utf8'), 'mine');
+  });
+
+  it('a read-only one refuses every change itself, whatever the kernel thinks of the mount (K4)', async () => {
+    fresh();
+    writeFileSync(join(root, 'a.txt'), 'A\n');
+    mkdirSync(join(root, 'd'));
+    const before = tree(root);
+    const t = await setup(root, true);
+    // What a remount in the box used to do: the kernel's flag says writable.
+    t.fs.readOnly = false;
+    // Through the kernel (unlink, rename, mkdir, rmdir, create, write), then the driver's own calls.
+    for (const attempt of [
+      () => t.unlink('/mnt/a.txt'),
+      () => t.rename('/mnt/a.txt', '/mnt/b.txt'),
+      () => t.mkdir('/mnt/new'),
+      () => t.unlink('/mnt/d'),
+      () => t.write('/mnt/new.txt', 'x'),
+      () => t.write('/mnt/a.txt', 'changed'),
+    ]) {
+      await attempt().catch(() => {});
+    }
+    for (const [what, call] of [
+      ['create', (d: ExtDriver) => d.create(['x'])],
+      ['mkdir', (d: ExtDriver) => d.mkdir(['x'])],
+      ['remove', (d: ExtDriver) => d.remove(['a.txt'], false)],
+      ['move', (d: ExtDriver) => d.move(['a.txt'], ['b.txt'])],
+      ['replace', (d: ExtDriver) => d.replace!(['a.txt'], text('B'))],
+      ['write', async (d: ExtDriver) => (await d.open(['a.txt'])).write(0, text('B'))],
+      ['truncate', async (d: ExtDriver) => (await d.open(['a.txt'])).truncate(0)],
+    ] as const) {
+      await assert.rejects(async () => call(t.fs.driver), code('EROFS'), what);
+    }
+    assert.deepEqual(tree(root), before);
   });
 });
