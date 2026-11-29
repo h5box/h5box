@@ -5,7 +5,7 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
@@ -179,6 +179,28 @@ describe('a directory of the host does not lead out of itself (node/hostdir.ts)'
     await d.move(['d'], ['d2']);
     await d.move(['evil'], ['d']);
     assert.equal(await blob.text(), 'innocent file inside mount!!\n');
+  });
+
+  it("a large file's Blob is read when it is read, and then only if it is still the file that was checked", async () => {
+    fresh();
+    mkdirSync(join(root, 'd'));
+    // Sparse, 65 MiB, over what is read at once: the same size outside, with a time of its own (the box sets none).
+    const size = 65 << 20;
+    for (const [f, head] of [[join(root, 'd', 'big.bin'), 'INSIDE'], [join(outside, 'big.bin'), 'OUTSIDE']]) {
+      writeFileSync(f, head);
+      truncateSync(f, size);
+    }
+    const past = new Date(1_600_000_000_000);
+    utimesSync(join(outside, 'big.bin'), past, past);
+    const d = hostDirDriver(root);
+    const blob = await d.blob(['d', 'big.bin']);
+    assert.equal(blob.size, size);
+    assert.equal(await blob.slice(0, 6).text(), 'INSIDE');
+    const again = await d.blob(['d', 'big.bin']);
+    await d.move(['d'], ['d2']);
+    await d.move(['evil'], ['d']);
+    const read = await again.slice(0, 7).text().catch((err: Error) => err.name);
+    assert.notEqual(read, 'OUTSIDE');
   });
 
   it('the driver follows no link, at any level, in any call; a FIFO is not opened', async () => {

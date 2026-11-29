@@ -188,7 +188,11 @@ export interface ExtDriver {
   move(from: string[], to: string[]): Promise<void>;
   /** Bytes the storage holds in all and has free (statfs). */
   usage(): Promise<{ total: number; free: number }>;
-  /** A file's contents as a Blob: without reading them where the storage can (OPFS); a host directory reads them now. */
+  /**
+   * A file's contents as a Blob: without reading them where the storage can (OPFS); a host directory reads a small
+   * file now, a large one when the Blob is read, by its path (node/hostdir.ts blob()). That holds only while the box
+   * cannot set a host file's times: before an entry that sets them (utimensat) is added here, see blob()'s premise.
+   */
   blob(path: string[]): Promise<Blob>;
   /** The storage is unmounted: let go of it. */
   close(): void;
