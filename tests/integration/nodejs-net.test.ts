@@ -271,4 +271,125 @@ describe('Node.js runtime: net', { skip }, () => {
       })();`);
     assert.equal(out.trim(), 'ok');
   });
+
+  it('does not leak fds on unread port close, terminated worker, or failed postMessage clone (TCP & FileHandle)', async () => {
+    const out = await node(`
+      const assert = require('assert');
+      const fs = require('fs');
+      const fsp = require('fs/promises');
+      const net = require('net');
+      const { MessageChannel, Worker } = require('worker_threads');
+
+      const openFds = () => fs.readdirSync('/proc/self/fd').length;
+      const openTransferFds = () =>
+        fs.readdirSync('/proc/self/fd').filter((f) => {
+          try {
+            const target = fs.readlinkSync('/proc/self/fd/' + f);
+            return target.startsWith('socket:') || target === '/tmp/fd-leak-test.txt';
+          } catch {
+            return false;
+          }
+        });
+
+      (async () => {
+        fs.writeFileSync('/tmp/fd-leak-test.txt', 'hello-fh');
+        // Warm up messaging so baseline fd count includes any lazy handles.
+        const warm = new MessageChannel();
+        warm.port1.close();
+        warm.port2.close();
+        await new Promise((r) => setImmediate(r));
+        const base = openFds();
+        assert.deepStrictEqual(openTransferFds(), []);
+
+        // 1. Unread messages when receiving port closes (TCP BoundSocket + FileHandle).
+        const mc1 = new MessageChannel();
+        for (let i = 0; i < 60; i++) {
+          const b = new net.BoundSocket({ host: '127.0.0.1', port: 0 });
+          mc1.port1.postMessage(b, [b]);
+        }
+        for (let i = 0; i < 30; i++) {
+          const fh = await fsp.open('/tmp/fd-leak-test.txt', 'r');
+          mc1.port1.postMessage(fh, [fh]);
+        }
+        mc1.port2.close();
+        mc1.port1.close();
+        await new Promise((r) => setImmediate(r));
+        assert.strictEqual(openFds(), base, 'unread port close leaked fds');
+
+        // 2. Posting to an already-closed port must not leak.
+        const bClosed = new net.BoundSocket({ host: '127.0.0.1', port: 0 });
+        mc1.port1.postMessage(bClosed, [bClosed]);
+        assert.strictEqual(openFds(), base, 'post to closed port leaked fd');
+
+        // 3. Worker terminated before reading queued TCP & FileHandle messages (both immediate and post-online).
+        for (const waitOnline of [false, true]) {
+          const w = new Worker('setInterval(() => {}, 1000);', { eval: true });
+          if (waitOnline) await new Promise((r) => w.once('online', r));
+          for (let i = 0; i < 40; i++) {
+            const b = new net.BoundSocket({ host: '127.0.0.1', port: 0 });
+            w.postMessage(b, [b]);
+          }
+          for (let i = 0; i < 15; i++) {
+            const fh = await fsp.open('/tmp/fd-leak-test.txt', 'r');
+            w.postMessage(fh, [fh]);
+          }
+          const mcNested = new MessageChannel();
+          for (let i = 0; i < 10; i++) {
+            const b = new net.BoundSocket({ host: '127.0.0.1', port: 0 });
+            mcNested.port1.postMessage(b, [b]);
+          }
+          w.postMessage(mcNested.port2, [mcNested.port2]);
+          mcNested.port1.close();
+          await w.terminate();
+          await new Promise((r) => setImmediate(r));
+          assert.deepStrictEqual(openTransferFds(), [], 'terminated worker leaked fds (waitOnline=' + waitOnline + ')');
+        }
+
+        // 4. Failed postMessage clone leaves BoundSocket, Socket, and FileHandle intact and leaks 0 fds.
+        const base4 = openFds();
+        const mc4 = new MessageChannel();
+        const b4 = new net.BoundSocket({ host: '127.0.0.1', port: 0 });
+        const b4Port = b4.address().port;
+        assert.throws(() => mc4.port1.postMessage([b4, () => {}], [b4]), { name: 'DataCloneError' });
+        assert.strictEqual(b4.address().port, b4Port, 'BoundSocket must stay usable after failed clone');
+        b4.close();
+
+        const fh4 = await fsp.open('/tmp/fd-leak-test.txt', 'r');
+        assert.throws(() => mc4.port1.postMessage([fh4, () => {}], [fh4]), { name: 'DataCloneError' });
+        assert.ok(fh4.fd >= 0, 'FileHandle must stay open after failed clone');
+        assert.strictEqual(await fh4.readFile('utf8'), 'hello-fh');
+        await fh4.close();
+
+        await new Promise((resolve, reject) => {
+          const srv = net.createServer((sock) => {
+            try {
+              assert.throws(() => mc4.port1.postMessage([sock, () => {}], [sock]), { name: 'DataCloneError' });
+              assert.ok(sock._handle !== null && !sock.destroyed, 'Socket must stay usable after failed clone');
+              sock.end('still-alive');
+            } catch (e) {
+              reject(e);
+            }
+          });
+          srv.listen(0, '127.0.0.1', () => {
+            const c = net.connect(srv.address().port, '127.0.0.1');
+            let data = '';
+            c.setEncoding('utf8');
+            c.on('data', (d) => (data += d));
+            c.on('end', () => {
+              assert.strictEqual(data, 'still-alive');
+              srv.close(resolve);
+            });
+            c.on('error', reject);
+          });
+        });
+        mc4.port1.close();
+        mc4.port2.close();
+        await new Promise((r) => setImmediate(r));
+        assert.strictEqual(openFds(), base4, 'failed clone test leaked fds');
+        assert.deepStrictEqual(openTransferFds(), []);
+
+        console.log('ok');
+      })().catch((e) => { console.error(e); process.exit(1); });`);
+    assert.equal(out.trim(), 'ok');
+  });
 });

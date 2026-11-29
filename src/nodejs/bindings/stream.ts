@@ -581,8 +581,16 @@ export function createTcpBinding(ctx: StreamContext): Binding {
       if (this.closed || this.fd < 0 || this.writeQueueSize > 0) {
         throw Object.assign(new Error('Cannot transfer TCP handle'), { code: 'ERR_WORKER_HANDLE_NOT_TRANSFERABLE' });
       }
-      const fd = this.detachForTransfer();
-      return { binding: 'tcp_wrap', ctor: 'TCP', args: [this.provider === PROVIDER.TCPSERVERWRAP ? 1 : 0, fd] };
+      const fd = this.fd;
+      return {
+        binding: 'tcp_wrap',
+        ctor: 'TCP',
+        args: [this.provider === PROVIDER.TCPSERVERWRAP ? 1 : 0, fd],
+        fds: [fd],
+        commit: () => {
+          this.detachForTransfer();
+        },
+      };
     }
     protected accepted(fd: number): SocketWrap {
       const client = new TCP(0);

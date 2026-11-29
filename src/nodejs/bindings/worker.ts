@@ -20,6 +20,8 @@ export interface ThreadStart {
   isInternal: boolean;
   /** The program's wake table (bindings/messaging.ts), and the new thread's word in it. */
   wake: SharedArrayBuffer;
+  /** Shared in-flight transferred fd ledger (bindings/messaging.ts). */
+  fdLedger: SharedArrayBuffer;
   slot: number;
   /** Its end of the channel to the Worker object (getEnvMessagePort()). */
   port: PortDescriptor;
@@ -140,7 +142,7 @@ export function createWorkerBinding(rt: Runtime, messaging: () => Messaging): Bi
       this.tid = tid;
       this.fd = fd;
       this.slot = slot;
-      const port = ms.transfer(this.child);
+      const port = ms.transfer(this.child, slot);
       const sharedEnv = this.shareEnv ? rt.shareEnv(ms.table.sab) : undefined;
       const env = this.env ?? Object.entries(rt.process.env as Record<string, string>).map(([k, v]) => `${k}=${v}`);
       const start: ThreadStart = {
@@ -148,6 +150,7 @@ export function createWorkerBinding(rt: Runtime, messaging: () => Messaging): Bi
         name: this.threadName,
         isInternal: this.isInternal,
         wake: ms.table.sab,
+        fdLedger: ms.ledger.sab,
         slot,
         port,
         control: this.control,
@@ -167,7 +170,11 @@ export function createWorkerBinding(rt: Runtime, messaging: () => Messaging): Bi
     stopThread(): void {
       if (this.running) {
         rt.sys.call(K.thread_kill, this.tid);
-        if (this.slot >= 0) messaging().table.markDead(this.slot);
+        if (this.slot >= 0) {
+          const ms = messaging();
+          ms.table.markDead(this.slot);
+          ms.reclaimSlot(this.slot);
+        }
       }
     }
 
@@ -188,6 +195,7 @@ export function createWorkerBinding(rt: Runtime, messaging: () => Messaging): Bi
       rt.sys.call(K.close, this.fd);
       const ms = messaging();
       ms.table.markDead(this.slot);
+      ms.reclaimSlot(this.slot);
       ms.orphan(this.slot);
       const deadline = rt.loop.now + 1000;
       const exit = (): void => {

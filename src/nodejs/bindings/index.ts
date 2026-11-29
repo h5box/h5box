@@ -95,7 +95,13 @@ export function createBindings(rt: Runtime, hooks: BuiltinsHooks): Bindings {
   const http2 = (): ReturnType<typeof Http2.createHttp2Bindings> => (h2 ??= lazy<typeof Http2>('http2').createHttp2Bindings(streams));
   let ms: Messaging | null = null;
   const messaging = (): Messaging =>
-    (ms ??= new Messaging(rt, () => perContext, new WakeTable(rt.thread?.wake, rt.ctx.tid), rt.thread?.slot ?? 0));
+    (ms ??= new Messaging(
+      rt,
+      () => perContext,
+      new WakeTable(rt.thread?.wake, rt.ctx.tid),
+      rt.thread?.slot ?? 0,
+      rt.thread?.fdLedger,
+    ));
   const channels = createDiagnosticsChannels();
 
 

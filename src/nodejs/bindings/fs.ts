@@ -801,7 +801,16 @@ export function createFsBinding(rt: Runtime): Binding {
     }
     /** To another thread of the program, which has the same descriptors. */
     [NATIVE_TRANSFER](): NativeTransfer {
-      return { binding: 'fs', ctor: 'FileHandle', args: [this.releaseFD()] };
+      const fd = this.fd;
+      return {
+        binding: 'fs',
+        ctor: 'FileHandle',
+        args: [fd],
+        fds: fd >= 0 ? [fd] : undefined,
+        commit: () => {
+          this.releaseFD();
+        },
+      };
     }
   }
 
