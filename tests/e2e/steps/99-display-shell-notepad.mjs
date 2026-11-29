@@ -189,7 +189,8 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     }
     const FILE = '/root/Desktop/note.txt';
     let s = await shows(p, frame, 'the files on the desktop', (x) => icon(x, 'note.txt') && icon(x, 'big.log'));
-    assert.deepEqual(s.scripts, ['desktop.js'], 'no notepad before one opens');
+    // (That a text opens without the file windows' script, which is asked for ahead at idle: 99-display-shell-files.mjs held().)
+    assert.ok(!s.scripts.includes('desktop.notepad.js'), `no notepad before one opens: ${s.scripts}`);
     // The menu of a text: its first entry.
     await click(p, icon(s, 'note.txt'), { button: 'right' });
     s = await shows(p, frame, 'the menu of a text', (x) => x.menu.length === 1);
