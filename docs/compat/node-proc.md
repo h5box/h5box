@@ -175,7 +175,12 @@
 二次复核补修 2 处（接续 `5627ee5`，各自单独提交）：
 
 1. **构建期改写 `DOMException` 取代构造器 Proxy 包装**（`1e419d1`）：`tools/nodejs/build.mjs` 编译 `internal/per_context/domexception` 时移除两处 `transfer_mode_private_symbol` 赋值并登记其自身 `internalsMap`（同时提升内建缓存版本避免复用旧缓存），`bootstrap.ts` 移除 `DOMException`/`QuotaExceededError` 的 `NativeProxy` 包装并由 `rt.getTransferMode` 直接查询 `internalsMap`（仍支持 `markAsUncloneable` 覆盖）。消除额外 `Object.construct`/`h5box:node` 栈帧，`Error.stackTraceLimit` 与 `String(DOMException)`（`class DOMException...`）恢复与真 Node 一致；盒内 7 次中位数（预热后）：10 万次 `new DOMException` 由 `865.5 ms` `[827.0–1025.2 ms]` 降至 `640.8 ms` `[597.6–686.1 ms]`（−26%，贴近宿主 Node `629.3 ms`），10 万次 `AbortSignal.abort()` 由 `998.0 ms` `[963.6–1020.7 ms]` 降至 `742.8 ms` `[689.2–755.8 ms]`（−26%）。
-2. **堵住 `SHARE_ENV` 被杀线程窗口**（`17fdfa6`）：`SharedEnv.unlock()` 改为 `Atomics.compareExchange(H_LOCK, tid, 0)` 防过时持有者误清他线程锁，`writeStore()` 提交前复核锁归属，`reclaimIfDead()` 在 `H_LOCK === 0` 且 `H_SEQ` 为奇数时抢锁修复偶序列避免读端死循环；内核侧 `WorkerLike.terminate()` 返回宿主停止 Promise（Node 返回 `worker.terminate()`，浏览器保留 Firefox `TERMINATE_DELAY_MS = 100` ms 缓解并在 `this.worker.terminate()` 执行后兑现），`K.thread_kill` 异步等待目标宿主 Worker 真正停止并在等待期间以 `Kernel.dyingTids` 保持 `tkill(tid, 0)` 报存活、延后 `ended()` 通知。附单元测试覆盖 CAS 解锁与孤立奇数 `H_SEQ` 恢复，及模拟浏览器 100 ms 延迟终止的 40×3 KB 并发回归测试。
+2. **收窄 `SHARE_ENV` 被杀线程窗口**（`17fdfa6`，内核部分已由 `1a227fd` 退回）：`SharedEnv.unlock()` 改为 `Atomics.compareExchange(H_LOCK, tid, 0)`，过时持有者不再清掉他线程的锁；`writeStore()` 提交前复核锁归属；`reclaimIfDead()` 在 `H_LOCK === 0` 且 `H_SEQ` 为奇数时抢锁修复成偶数，读端不再无限自旋。`17fdfa6` 同时让 `K.thread_kill` 等宿主 Worker 真正停下（浏览器多等 `TERMINATE_DELAY_MS`），三次复核实测它使 `worker.terminate()` 同步阻塞调用线程、每个 Worker 约 100 ms 且逐个串行，丢写次数却与不等时相同，故退回（见下）。
+
+三次复核补修 2 处（接续 `a040531`，各自单独提交）：
+
+1. **退回 `thread_kill` 等宿主 Worker 停下的内核改动**（`1a227fd`）：`src/kernel/{kernel,platform,worker.web}.ts`、`src/kernel/sys/{process,spawn}.ts`、`src/node/platform.ts` 取回 `5627ee5` 的样子，删去模拟 100 ms 延迟终止的集成测试。循环里依次 `terminate()` 空闲 Worker 的阻塞时间（1／8／32 个，ms）：Chromium 退回前 101／807／3250、退回后 1／2／2；Firefox 104／824／3246 → 0／1／5；Node 宿主 idle32 114–160 → 25（主干 11–94）。
+2. **未共享时写 `process.env` 不再每次走 `defineProperty`**（`0f0a483`）：`fa4e29b` 让 `process.env` 继承 `Object.prototype` 后，每次写都经 `Object.defineProperty`，只为 `__proto__` 键不撞上原型的访问器；现在只有 `__proto__` 走它。Node 宿主 10 万次写 19.1–20.5 → 3.9–6.8 ms（主干 4–6 ms）。
 
 盒内微基准（同机 Node 宿主；前四项 5 次/3 次中位数，后两项 7 次中位数）：
 
@@ -196,7 +201,9 @@
 ## 已知差异
 
 - **`process.ts` 清除继承 stdio 的 `O_NONBLOCK`**：对 `'wrap'` 传入的父进程已打开句柄清 `O_NONBLOCK` 会修改同一个内核打开文件描述（open file description），因而会连带影响父进程同一句柄的阻塞标志；这与 libuv 在 POSIX 下的已知行为一致。
-- **`SHARE_ENV` 容量上限、终止窗口与跨浏览器读开销**：双缓冲单槽上限为 4 MiB（总 `maxByteLength` 8 MiB + 32 B），超限时先回滚本地表再抛 `RangeError` 以保持本地与共享一致；可增长 `SharedArrayBuffer` 已在 Chromium 与 Firefox（页面与 frame 两种模式）实测通过。此前在浏览器下因 `TERMINATE_DELAY_MS = 100` ms 导致的被杀线程续写窗口已在 Chromium、Firefox 及 Node 100 ms 延迟终止平台复现（Node 宿主默认即时终止 500 轮未复现），并已由 `17fdfa6` 通过 `K.thread_kill` 等待宿主 Worker 停止 + `SharedEnv` CAS 解锁与孤立奇数 `H_SEQ` 恢复一并封堵。启用 `SHARE_ENV` 后百万次 `process.env` 读取耗时：Chromium 约 35 ms、Firefox 约 12 ms、Node 宿主约 58 ms（与 `68a5bce` 一致，前版所记 700/97 ms 属误记）。
+- **`SHARE_ENV` 容量上限与跨浏览器读开销**：双缓冲单槽上限为 4 MiB（总 `maxByteLength` 8 MiB + 32 B），超限时先回滚本地表再抛 `RangeError` 以保持本地与共享一致；可增长 `SharedArrayBuffer` 已在 Chromium 与 Firefox（页面与 frame 两种模式）实测通过。启用 `SHARE_ENV` 后百万次 `process.env` 读取：Chromium 约 35–40 ms、Firefox 约 12 ms、Node 宿主约 40–70 ms（与 `68a5bce` 一致，早先所记 700/97 ms 属误记）。
+- **被杀线程的窗口只是收窄、没有封堵**：浏览器里被 `terminate()` 的 Worker 还会再跑约 100 ms（`TERMINATE_DELAY_MS`，宿主 `Worker.terminate()` 本身也是异步的），这期间它照样写共享表。量法：`SHARE_ENV` 的 Worker 紧循环写 40 个各约 3 KB 的键，主线程不 `await` 就 `w.terminate()`、随即 `process.env.M = 'r' + 轮次`，等 `'exit'` 后再读，每种 60 轮。修前（`5627ee5`）Chromium 丢 113 次、Firefox 83 次（读到 `undefined`）；现在 Chromium 11–18 次、Firefox 1–3 次，读到的是前几轮的旧值（如第 2 轮读到 `r1`）。改成 `terminate()` 后在约 150 ms 窗口里边写边查的写法，修前 Chromium 102 次，现在两种浏览器都是 0。Node 宿主即时终止，500 轮未复现。
+- **“提交前复核持锁”是先查后做**：被判死但还在跑的写者先把序号写成奇数（用它读到的旧值）、把整份表写进它眼里的非活动缓冲区，最后才复核持锁；新持锁者若已把那块缓冲区翻成活动的，活动数据就被旧内容盖掉。这是读代码的推断，与上一条 Chromium 读到旧轮次值的实测相符。彻底的做法（写到写者独占的区域，再用一次 `compareExchange` 连同缓冲区号与序号一起提交）没有做。
 - **终止父 Worker 不会级联终止其子（孙）Worker**：对父 Worker 调用 `terminate()` 仅终止该线程本身，若其此前又创建了嵌套子 Worker，孙线程会继续运行与写入（真 Node 会连带终止所有子孙 Worker；自 `68a5bce` 起即如此，留待后续补齐）。
 - **`process.memoryUsage().rss`**：为守住盒内外边界，Node/浏览器/frame 三种宿主均不上报宿主进程 RSS，统一返回当前隔离堆的 `heap.total`（无 `performance.memory` 的引擎上为 `0`）。
 - **私有符号包装导出的函数形态**：`markAsUntransferable`、`isMarkedAsUntransferable`、`markTransferMode`、`markAsUncloneable` 等包装函数为压缩后的箭头函数，`Function.prototype.toString()` 形态不同于真 Node 的 `function markAsUntransferable(obj) {…}` 且不可 `new`。
@@ -208,6 +215,6 @@
 
 ## 附注
 
-- 共用内核文件改动共 2 处：① 默认 `/etc/passwd` 与 `/etc/group` 补 `nobody`/`nogroup`（`src/kernel/kernel.ts`，镜像自带时镜像优先）；② `17fdfa6` 为 `K.thread_kill` 等待宿主 Worker 停止改动 `src/kernel/{kernel,platform,worker.web}.ts`、`src/kernel/sys/{process,spawn}.ts` 与 `src/node/platform.ts`（均与 `origin/main` 近期改动无交集）。
+- 共用内核文件改动仅 1 处：默认 `/etc/passwd` 与 `/etc/group` 补 `nobody`/`nogroup`（`src/kernel/kernel.ts`，镜像自带时镜像优先）。`17fdfa6` 对 `src/kernel` 与 `src/node/platform.ts` 的改动已由 `1a227fd` 全部退回。
 - `tools/nodejs/run-node-tests.mjs` 的 `MJS_AREAS` 当前不含本道领域；本道共 10 个 `.mjs` 测试（`child-process` 3/0/0、`process` 2/1/0、`worker` 3/1/0，合计 8/2/0 = 80%），按任务书约定本道不改运行器，可由主会话后续统一纳入。
 
