@@ -4927,6 +4927,34 @@ describe('display: file windows (docs/desktop.md 文件窗口)', () => {
       }
     });
 
+    it("a window a modal one is over never has the keyboard: given it (the window shown again, the one on top gone), the modal one has it", async () => {
+      const host = new FilesHost();
+      const display = new Display(host, { width: 1200, height: 900 });
+      display.start();
+      const c = await connect(host);
+      const ids = await c.setup();
+      await c.window(host, ids, 800, 600, solid(800, 600, [0, 0, 255, 255]));
+      const p = attachPage(display, { width: 1200, height: 900, scale: 1 }, true, SHELL, false, true);
+      try {
+        const asked = display.pick({ kind: 'open', window: 1 });
+        await until(() => display.windowList().length === 2, 'the chooser');
+        const chooser = display.windowList()[1].id;
+        const other = await c.window(host, ids, 300, 200, solid(300, 200, RED));
+        await until(() => display.windowList().length === 3, 'another window, on top');
+        display.update(1, { state: 'minimized' });
+        // The owner shown again by the embedder: not raised, and its chooser still minimized; the window on top goes.
+        display.update(1, { state: 'normal' });
+        c.request(other.top, 'destroy');
+        await until(() => display.windowList().length === 2, 'the other window gone');
+        assert.deepEqual(display.windowList().map((x) => [x.id, x.focused]), [[1, false], [chooser, true]]);
+        display.close(chooser);
+        assert.deepEqual(await asked, { cancel: true });
+      } finally {
+        p.close();
+        display.detach();
+      }
+    });
+
     it("a drop on a window a modal one is over is not that window's: none (the chooser takes none)", async () => {
       const host = new FilesHost();
       const display = new Display(host, { width: 1200, height: 900 });
