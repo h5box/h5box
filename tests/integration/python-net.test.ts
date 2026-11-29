@@ -531,6 +531,97 @@ print("ok")
     assert.equal(out, 'ok\n');
   });
 
+  it('enforces AF_NETLINK nlmsg_len, multi-message, NLM_F_DUMP, unique nl_pid and kernel-only replies', async () => {
+    const out = await py(
+      t,
+      `
+import errno, socket, struct
+
+s1 = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, socket.NETLINK_ROUTE)
+s2 = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, socket.NETLINK_ROUTE)
+s3 = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, socket.NETLINK_ROUTE)
+try:
+    # 1. Two autobind sockets in the same process get distinct nl_pids; explicit collision -> EADDRINUSE.
+    s1.bind((0, 0))
+    s2.bind((0, 0))
+    p1 = s1.getsockname()[0]
+    p2 = s2.getsockname()[0]
+    assert p1 != 0 and p2 != 0 and p1 != p2, (p1, p2)
+    try:
+        s3.bind((p1, 0))
+    except OSError as e:
+        assert e.errno == errno.EADDRINUSE, e
+    else:
+        raise AssertionError("expected EADDRINUSE on duplicate nl_pid")
+
+    # Closing s1 frees its nl_pid for re-binding.
+    s1.close()
+    s3.bind((p1, 0))
+    assert s3.getsockname()[0] == p1
+
+    s3.setblocking(False)
+    # 2. Invalid nlmsg_len (0xffffffff or < 16) stops processing without replying.
+    for bad_len in (0xffffffff, 8, 100):
+        bad = struct.pack("=IHHII", bad_len, 18, 0x301, 7, 0) + b"\\x00" * 16
+        s3.sendto(bad, (0, 0))
+        try:
+            pkt = s3.recv(65536)
+        except OSError as e:
+            assert e.errno == errno.EAGAIN, e
+        else:
+            raise AssertionError(f"unexpected reply for bad nlmsg_len={bad_len}: {len(pkt)} bytes")
+
+    # 3. RTM_GETLINK without NLM_F_DUMP returns only the requested interface (no NLMSG_DONE), or NLMSG_ERROR(-ENODEV).
+    req_lo = struct.pack("=IHHII", 32, 18, 0x0001, 42, 0) + struct.pack("=BBHiII", 0, 0, 0, 1, 0, 0)
+    s3.sendto(req_lo, (0, 0))
+    rep = s3.recv(65536)
+    mlen, mtype, mflags, mseq, mpid = struct.unpack_from("=IHHII", rep, 0)
+    assert mtype == 16 and mflags == 0 and mseq == 42 and mpid == p1 and mlen == len(rep), (mlen, mtype, mflags, mseq, mpid, len(rep))
+    ifi_index = struct.unpack_from("=i", rep, 20)[0]
+    assert ifi_index == 1, ifi_index
+    try:
+        extra = s3.recv(65536)
+    except OSError as e:
+        assert e.errno == errno.EAGAIN, e
+    else:
+        raise AssertionError(f"unexpected second packet for single RTM_GETLINK: {len(extra)}")
+
+    req_bad = struct.pack("=IHHII", 32, 18, 0x0001, 43, 0) + struct.pack("=BBHiII", 0, 0, 0, 999, 0, 0)
+    s3.sendto(req_bad, (0, 0))
+    rep = s3.recv(65536)
+    mlen, mtype, mflags, mseq, mpid = struct.unpack_from("=IHHII", rep, 0)
+    err = struct.unpack_from("=i", rep, 16)[0]
+    assert mtype == 2 and mseq == 43 and err == -errno.ENODEV, (mtype, mseq, err)
+
+    # 4. Multiple messages in a single buffer are processed sequentially.
+    m1 = struct.pack("=IHHII", 32, 18, 0x0001, 101, 0) + struct.pack("=BBHiII", 0, 0, 0, 1, 0, 0)
+    m2 = struct.pack("=IHHII", 32, 18, 0x0001, 102, 0) + struct.pack("=BBHiII", 0, 0, 0, 2, 0, 0)
+    s3.sendto(m1 + m2, (0, 0))
+    r1 = s3.recv(65536)
+    r2 = s3.recv(65536)
+    assert struct.unpack_from("=HHI", r1, 4) == (16, 0, 101) and struct.unpack_from("=i", r1, 20)[0] == 1
+    assert struct.unpack_from("=HHI", r2, 4) == (16, 0, 102) and struct.unpack_from("=i", r2, 20)[0] == 2
+
+    # 5. sendto() with non-zero destination pid does not trigger a kernel reply.
+    try:
+        s3.sendto(req_lo, (999999, 0))
+    except OSError as e:
+        assert e.errno in (errno.ECONNREFUSED, errno.EPERM), e
+    else:
+        try:
+            pkt = s3.recv(65536)
+        except OSError as e:
+            assert e.errno == errno.EAGAIN, e
+        else:
+            raise AssertionError(f"kernel replied to non-zero nl_pid: {len(pkt)}")
+finally:
+    s1.close(); s2.close(); s3.close()
+print("ok")
+`,
+    );
+    assert.equal(out, 'ok\n');
+  });
+
   it('no process faulted or called an unimplemented system call', () => {
     assert.deepEqual(problems(t), []);
   });

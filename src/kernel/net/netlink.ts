@@ -3,7 +3,7 @@
 // The box exposes lo (index 1) and eth0 (index 2), matching kernel/net/udp.ts.
 
 import { AF_INET, AF_INET6 } from '../../shared/abi.ts';
-import { utf8Encode } from '../../shared/codec.ts';
+import { utf8Decode, utf8Encode } from '../../shared/codec.ts';
 import { E } from '../../shared/errno.ts';
 import { BOX_ADDRESS } from './addr.ts';
 
@@ -37,6 +37,7 @@ const RTM_GETLINK = 18;
 const RTM_NEWADDR = 20;
 const RTM_GETADDR = 22;
 const NLM_F_MULTI = 0x0002;
+const NLM_F_DUMP = 0x0300;
 const IFLA_IFNAME = 3;
 const IFA_ADDRESS = 1;
 const IFA_LOCAL = 2;
@@ -83,7 +84,27 @@ function concat(parts: Uint8Array[]): Uint8Array {
   return out;
 }
 
-function newlinkMsg(iface: NetInterface, seq: number, pid: number): Uint8Array {
+/** Extracts an IFLA_IFNAME string from rtattr entries starting at `start`, if present. */
+function readIfnameAttr(msg: Uint8Array, start: number): string | undefined {
+  const dv = new DataView(msg.buffer, msg.byteOffset, msg.byteLength);
+  let off = start;
+  while (off + 4 <= msg.byteLength) {
+    const rtaLen = dv.getUint16(off, true);
+    const rtaType = dv.getUint16(off + 2, true);
+    if (rtaLen < 4 || rtaLen > msg.byteLength - off) break;
+    if (rtaType === IFLA_IFNAME) {
+      const val = msg.subarray(off + 4, off + rtaLen);
+      const nul = val.indexOf(0);
+      return utf8Decode(nul >= 0 ? val.subarray(0, nul) : val);
+    }
+    const step = align4(rtaLen);
+    if (step > msg.byteLength - off) break;
+    off += step;
+  }
+  return undefined;
+}
+
+function newlinkMsg(iface: NetInterface, seq: number, pid: number, flags: number): Uint8Array {
   const nameBytes = utf8Encode(iface.name);
   const nameCstr = new Uint8Array(nameBytes.byteLength + 1);
   nameCstr.set(nameBytes, 0);
@@ -95,7 +116,7 @@ function newlinkMsg(iface: NetInterface, seq: number, pid: number): Uint8Array {
   dv.setInt32(4, iface.index, true);
   dv.setUint32(8, iface.flags, true);
   body.set(attr, 16);
-  return nlmsg(RTM_NEWLINK, NLM_F_MULTI, seq, pid, body);
+  return nlmsg(RTM_NEWLINK, flags, seq, pid, body);
 }
 
 function newaddrMsg(
@@ -134,30 +155,58 @@ function errorMsg(seq: number, pid: number, err: number, origHdr: Uint8Array): U
   return nlmsg(NLMSG_ERROR, 0, seq, pid, payload);
 }
 
-/** Handles a NETLINK_ROUTE request packet and returns the reply datagram(s) to queue. */
+/**
+ * Handles a NETLINK_ROUTE request buffer (which may contain multiple 4-byte-aligned
+ * netlink messages, as in Linux netlink_rcv_skb) and returns reply datagram(s).
+ */
 export function netlinkReply(req: Uint8Array, pid: number): Uint8Array[] {
-  if (req.byteLength < 16) return [];
+  const out: Uint8Array[] = [];
   const dv = new DataView(req.buffer, req.byteOffset, req.byteLength);
-  const type = dv.getUint16(4, true);
-  const seq = dv.getUint32(8, true);
-  if (type === RTM_GETLINK) {
-    const links = concat(INTERFACES.map((i) => newlinkMsg(i, seq, pid)));
-    return [links, doneMsg(seq, pid)];
-  }
-  if (type === RTM_GETADDR) {
-    const reqFamily = req.byteLength >= 17 ? req[16] : 0;
-    const msgs: Uint8Array[] = [];
-    if (reqFamily === 0 || reqFamily === AF_INET) {
-      msgs.push(newaddrMsg(AF_INET, 8, RT_SCOPE_HOST, 1, new Uint8Array([127, 0, 0, 1]), seq, pid));
-      const box = BOX_ADDRESS.split('.').map(Number);
-      msgs.push(newaddrMsg(AF_INET, 24, RT_SCOPE_UNIVERSE, 2, new Uint8Array(box), seq, pid));
+  let off = 0;
+  while (off + 16 <= req.byteLength) {
+    const nlmsgLen = dv.getUint32(off, true);
+    if (nlmsgLen < 16 || nlmsgLen > req.byteLength - off) break;
+    const msg = req.subarray(off, off + nlmsgLen);
+    const type = dv.getUint16(off + 4, true);
+    const flags = dv.getUint16(off + 6, true);
+    const seq = dv.getUint32(off + 8, true);
+    if (type === RTM_GETLINK) {
+      if ((flags & NLM_F_DUMP) === NLM_F_DUMP) {
+        out.push(concat(INTERFACES.map((i) => newlinkMsg(i, seq, pid, NLM_F_MULTI))), doneMsg(seq, pid));
+      } else {
+        const ifiIndex = nlmsgLen >= 32 ? dv.getInt32(off + 20, true) : 0;
+        let iface = ifiIndex > 0 ? interfaceByIndex(ifiIndex) : undefined;
+        if (!iface && ifiIndex === 0 && nlmsgLen > 32) {
+          const name = readIfnameAttr(msg, 32);
+          if (name) iface = interfaceByName(name);
+        }
+        out.push(iface ? newlinkMsg(iface, seq, pid, 0) : errorMsg(seq, pid, E.NODEV, msg));
+      }
+    } else if (type === RTM_GETADDR) {
+      if ((flags & NLM_F_DUMP) === NLM_F_DUMP) {
+        const reqFamily = nlmsgLen >= 17 ? msg[16] : 0;
+        const msgs: Uint8Array[] = [];
+        if (reqFamily === 0 || reqFamily === AF_INET) {
+          msgs.push(newaddrMsg(AF_INET, 8, RT_SCOPE_HOST, 1, new Uint8Array([127, 0, 0, 1]), seq, pid));
+          const box = BOX_ADDRESS.split('.').map(Number);
+          msgs.push(newaddrMsg(AF_INET, 24, RT_SCOPE_UNIVERSE, 2, new Uint8Array(box), seq, pid));
+        }
+        if (reqFamily === 0 || reqFamily === AF_INET6) {
+          const lo6 = new Uint8Array(16);
+          lo6[15] = 1;
+          msgs.push(newaddrMsg(AF_INET6, 128, RT_SCOPE_HOST, 1, lo6, seq, pid));
+        }
+        if (msgs.length > 0) out.push(concat(msgs));
+        out.push(doneMsg(seq, pid));
+      } else {
+        out.push(errorMsg(seq, pid, E.OPNOTSUPP, msg));
+      }
+    } else {
+      out.push(errorMsg(seq, pid, E.OPNOTSUPP, msg));
     }
-    if (reqFamily === 0 || reqFamily === AF_INET6) {
-      const lo6 = new Uint8Array(16);
-      lo6[15] = 1;
-      msgs.push(newaddrMsg(AF_INET6, 128, RT_SCOPE_HOST, 1, lo6, seq, pid));
-    }
-    return msgs.length > 0 ? [concat(msgs), doneMsg(seq, pid)] : [doneMsg(seq, pid)];
+    const step = align4(nlmsgLen);
+    if (step > req.byteLength - off) break;
+    off += step;
   }
-  return [errorMsg(seq, pid, E.OPNOTSUPP, req)];
+  return out;
 }

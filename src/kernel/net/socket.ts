@@ -77,10 +77,13 @@ export class NetStack {
   readonly tcp = new PortTable<Socket>(true);
   readonly udp = new PortTable<Socket>(false);
   readonly abstractUnix = new Map<string, Socket>();
+  /** Bound AF_NETLINK port IDs (nl_pid) in use. */
+  readonly netlinkPids = new Set<number>();
   /** Every socket not yet closed, for /proc/net. */
   readonly sockets = new Set<Socket>();
   private nextEphemeral = 49152;
   private nextAutobind = 1;
+  private nextNetlinkPid = 0x80000001;
   /** Reaches hosts outside the box; null: only the box's own addresses are reachable. */
   readonly backend: NetBackend | null;
   /** The DNS server at 10.0.2.3, present with a backend. */
@@ -151,6 +154,24 @@ export class NetStack {
       if (!this.abstractUnix.has(name)) return name;
     }
     throw new KError(E.NOSPC);
+  }
+
+  /** Allocates a unique AF_NETLINK port ID, preferring `preferred` (normally the process pid). */
+  allocNetlinkPid(preferred: number): number {
+    const p = preferred >>> 0;
+    if (p !== 0 && !this.netlinkPids.has(p)) {
+      this.netlinkPids.add(p);
+      return p;
+    }
+    for (let i = 0; i < 0x10000; i++) {
+      const id = this.nextNetlinkPid >>> 0;
+      this.nextNetlinkPid = id >= 0xfffffffe ? 0x80000001 : id + 1;
+      if (!this.netlinkPids.has(id)) {
+        this.netlinkPids.add(id);
+        return id;
+      }
+    }
+    throw new KError(E.NOMEM);
   }
 
   /**
@@ -337,7 +358,15 @@ export class Socket extends File implements ScmHolder {
     if (this.state !== 'new') throw new KError(E.INVAL);
     if (addr.family !== this.domain) throw new KError(E.AFNOSUPPORT);
     if (this.domain === A.AF_NETLINK) {
-      this.local = { family: A.AF_NETLINK, pid: addr.pid || task.proc.pid, groups: addr.groups ?? 0 };
+      let pid: number;
+      if (addr.pid) {
+        pid = addr.pid >>> 0;
+        if (this.net.netlinkPids.has(pid)) throw new KError(E.ADDRINUSE);
+        this.net.netlinkPids.add(pid);
+      } else {
+        pid = this.net.allocNetlinkPid(task.proc.pid);
+      }
+      this.local = { family: A.AF_NETLINK, pid, groups: (addr.groups ?? 0) >>> 0 };
     } else if (this.domain === A.AF_UNIX) {
       let path = addr.path ?? '';
       if (path.length === 0) {
@@ -456,10 +485,10 @@ export class Socket extends File implements ScmHolder {
       if (this.domain === A.AF_NETLINK) {
         if (addr.family !== A.AF_NETLINK) throw new KError(E.AFNOSUPPORT);
         if (!this.local) {
-          this.local = { family: A.AF_NETLINK, pid: task.proc.pid, groups: 0 };
+          this.local = { family: A.AF_NETLINK, pid: this.net.allocNetlinkPid(task.proc.pid), groups: 0 };
           if (this.state === 'new') this.state = 'bound';
         }
-        this.remote = { family: A.AF_NETLINK, pid: addr.pid ?? 0, groups: addr.groups ?? 0 };
+        this.remote = { family: A.AF_NETLINK, pid: (addr.pid ?? 0) >>> 0, groups: (addr.groups ?? 0) >>> 0 };
         return;
       }
       if (this.domain === A.AF_UNIX) {
@@ -664,10 +693,15 @@ export class Socket extends File implements ScmHolder {
   ): Promise<number> {
     if (!this.isStream) {
       if (this.domain === A.AF_NETLINK) {
+        const dest = to ?? this.remote;
+        if (dest && dest.family !== A.AF_NETLINK) throw new KError(E.AFNOSUPPORT);
         if (!this.local) {
-          this.local = { family: A.AF_NETLINK, pid: task?.proc.pid ?? 1, groups: 0 };
+          this.local = { family: A.AF_NETLINK, pid: this.net.allocNetlinkPid(task?.proc.pid ?? 1), groups: 0 };
           if (this.state === 'new') this.state = 'bound';
         }
+        // Only kernel-addressed messages (nl_pid === 0) are handled by the kernel.
+        if ((dest?.pid ?? 0) !== 0) throw new KError(E.CONNREFUSED);
+        if ((dest?.groups ?? 0) !== 0) return data.byteLength;
         if (this.datagrams.length >= DGRAM_QUEUE || this.datagramBytes >= RX_CAPACITY) {
           this.soError = E.NOBUFS;
           this.rx.readWait.wake();
@@ -1146,7 +1180,9 @@ export class Socket extends File implements ScmHolder {
     this.state = 'closed';
     if (this.domain === A.AF_UNIX) {
       if (this.unixPath?.startsWith('\0')) this.net.abstractUnix.delete(this.unixPath);
-    } else if (this.domain !== A.AF_NETLINK && this.local?.port) {
+    } else if (this.domain === A.AF_NETLINK) {
+      if (this.local?.pid) this.net.netlinkPids.delete(this.local.pid);
+    } else if (this.local?.port) {
       const port = this.local.port;
       const table = stream ? this.net.tcp : this.net.udp;
       if (table.remove(port, this) && wasListening && !table.hasListener(port)) this.net.announce(port, false);
