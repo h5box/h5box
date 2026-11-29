@@ -168,8 +168,6 @@ export interface FileShell {
   readonly tray: HTMLElement;
   /** The module of the file windows (dist/desktop.files.js), loaded when first asked for. */
   windows(): Promise<typeof import('./window.ts')>;
-  /** Loads that module now, without waiting for it (something is chosen: an operation may follow, and does not wait then). */
-  warm(): void;
   remove(): void;
 }
 
@@ -538,15 +536,26 @@ export function createFileShell(h: FileShellHost): FileShell {
   const devs = new Map<string, number>();
   /** The drag under way: from which view's element, and how it ends. */
   let dragging: { from: HTMLElement; end: () => void } | null = null;
-  // The drag itself is the file windows' script's (drag.ts), loaded as soon as something is chosen: where it is not there
-  // yet, the drag starts once it is, unless the pointer was let go meanwhile.
+  // The drag itself is the file windows' script's (drag.ts), loaded once the desktop is drawn: where it is not there yet,
+  // the drag starts once it is, where the pointer is then; let go, cancelled, the pointer taken (each ends the view's
+  // capture of it: lostpointercapture) or Esc meanwhile, it never does.
   const drag = (ev: PointerEvent, from: HTMLElement, items: Item[], held: Held): void => {
-    const off = (): void => void (dragging = null);
-    from.addEventListener('pointerup', off, { once: true });
-    dragging = { from, end: off };
+    const wait = (e: Event): void => {
+      if ('key' in e ? e.key !== 'Escape' : (e as PointerEvent).pointerId !== ev.pointerId) return;
+      if (e.type === 'pointermove') return void (ev = e as PointerEvent);
+      if ('key' in e) e.preventDefault(), e.stopPropagation();
+      end();
+    };
+    const end = (): void => {
+      dragging = null;
+      for (const t of ['pointermove', 'lostpointercapture', 'keydown']) (t === 'keydown' ? doc : from).removeEventListener(t, wait, true);
+    };
+    for (const t of ['pointermove', 'lostpointercapture', 'keydown']) (t === 'keydown' ? doc : from).addEventListener(t, wait, true);
+    const me = (dragging = { from, end });
     void windows().then((m) => {
-      from.removeEventListener('pointerup', off);
-      if (dragging?.from === from) m.drag({ shell, layer, destOf, dropOver, devs, set: (d) => (dragging = d) }, ev, from, items, held);
+      if (dragging !== me) return;
+      end();
+      m.drag({ shell, layer, destOf, dropOver, devs, set: (d) => (dragging = d) }, ev, from, items, held);
     }, fail);
   };
   const undrag = (from: HTMLElement): void => {
@@ -701,7 +710,6 @@ export function createFileShell(h: FileShellHost): FileShell {
     notices: panel,
     tray,
     windows,
-    warm: () => void windows().catch(() => {}),
     remove() {
       closeMenu();
       offOps();

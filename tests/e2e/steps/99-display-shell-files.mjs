@@ -1349,8 +1349,8 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     let letGo = null;
     await p.context().route(/\/desktop\.files\.js(\?[^/]*)?$/, async (route) => {
       const n = asked.push(route.request().url());
-      if (n <= 3) return route.abort('failed');
-      if (n === 4) await new Promise((r) => (letGo = r));
+      if (n <= 2) return route.abort('failed');
+      if (n === 3) await new Promise((r) => (letGo = r));
       return route.continue();
     });
     p.on('requestfailed', (r) => /\/desktop\.files\.js/.test(r.url()) && failed++);
@@ -1368,25 +1368,23 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await settled();
     s = await state(p, frame);
     assert.deepEqual([s.toast, s.deskCursor, asked.length], [null, normal, 1]);
-    // Chosen: asked for again ahead (the browser keeps the address that failed as failed), failed again, not said either.
+    // 2. Chosen, nothing asked for; Delete: asked for again (the browser keeps the address that failed as failed), failed
+    // again: said so, nothing gone.
     await click(p, icon(s, 'x.txt'));
-    await until(p, 'the second request failed', async () => failed === 2);
     await settled();
-    s = await state(p, frame);
-    assert.deepEqual([s.toast, s.deskCursor], [null, normal]);
-    // 2. Delete: asked for again, failed again: said so, nothing gone.
+    assert.equal(asked.length, 1);
     await press(p, 'Delete');
     s = await shows(p, frame, 'said that it was not loaded', (x) => x.toast);
-    assert.deepEqual([s.toast, asked.length, s.deskCursor, await exists(p, '/root/Desktop/x.txt')], ['The file operations could not be loaded. Try again.', 3, normal, true]);
-    // 3. Delete again: asked for a fourth time, late; the pointer says that it waits. Meanwhile x.txt is replaced by another.
+    assert.deepEqual([s.toast, asked.length, s.deskCursor, await exists(p, '/root/Desktop/x.txt')], ['The file operations could not be loaded. Try again.', 2, normal, true]);
+    // 3. Delete again: asked for a third time, late; the pointer says that it waits. Meanwhile x.txt is replaced by another.
     await press(p, 'Delete');
-    await until(p, 'the fourth request', async () => letGo);
+    await until(p, 'the third request', async () => letGo);
     s = await shows(p, frame, 'the pointer waits', (x) => x.deskCursor === 'progress');
     await p.evaluate(() => window.box.exec('mv /root/Desktop/x.txt /root/x-old.txt && echo -n other > /root/Desktop/x.txt'));
     letGo();
     s = await shows(p, frame, 'not put into the trash: said why', (x) => x.tasks.some((t) => t.failed && !t.hidden));
     assert.match(s.tasks.find((t) => t.failed).text, /^Could not move to the Recycle BinIt was replaced by another item after it was listed: it was left alone\. \(ESTALE: /);
-    assert.deepEqual([s.deskCursor, await read(p, '/root/Desktop/x.txt'), asked.length], [normal, 'other', 4]);
+    assert.deepEqual([s.deskCursor, await read(p, '/root/Desktop/x.txt'), asked.length], [normal, 'other', 3]);
     // 4. Into the trash (a step), then a question: Ctrl+Z while it is open undoes nothing, nor once it is answered.
     s = await shows(p, frame, 'y.txt', (x) => icon(x, 'y.txt'));
     await click(p, icon(s, 'y.txt'));

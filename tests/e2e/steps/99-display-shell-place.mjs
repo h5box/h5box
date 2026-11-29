@@ -54,6 +54,8 @@ function look() {
     desk: [...desk.querySelectorAll('.icon')].map((b) => ({ name: b.querySelector('span').textContent, selected: b.classList.contains('selected'), current: b.getAttribute('aria-current') === 'true', at: [Math.round(b.getBoundingClientRect().left), Math.round(b.getBoundingClientRect().top)], ...middle(b) })),
     drop: desk.classList.contains('drop'),
     ghost: root.querySelector('.f-ghost') ? [...root.querySelectorAll('.f-ghost > b, .f-ghost > span')].map((e) => e.textContent).join('') : null,
+    // What is dragged, as drawn: its rect (left, top, right, bottom).
+    ghostAt: ((c) => c && (({ left, top, right, bottom }) => [left, top, right, bottom])(c.getBoundingClientRect()))(root.querySelector('.f-ghost > :first-child')),
     // The file windows' script (desktop.files.js) is there: its styles are on the screen (shell.ts, as it comes).
     files: root.adoptedStyleSheets.some((sh) => [...sh.cssRules].some((r) => r.selectorText === '.fwin')),
     menu: [...root.querySelectorAll('.f-menu:not(.start)')].map((m) => [...m.querySelectorAll('button')].map((b) => ({ text: b.querySelector('span').textContent, ...middle(b) }))),
@@ -306,7 +308,73 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     }
   };
 
+  /**
+   * A drag begun before the file windows' script (desktop.files.js, which does the drag) is there: note.txt pressed and
+   * moved over cell (5, 2), `meanwhile` done, then the script let come (it is held back until then).
+   */
+  const early = async (meanwhile) => {
+    const p = await open();
+    let come;
+    const gate = new Promise((r) => (come = r));
+    await p.context().route(/\/desktop\.files\.js(\?[^/]*)?$/, (route) => gate.then(() => route.continue()).catch(() => {}));
+    await start(p, false);
+    let s = await shows(p, false, 'the desktop', (x) => x.desk.length === 6);
+    await p.evaluate(() => document.querySelector('#screen > div').shadowRoot.addEventListener('gotpointercapture', (e) => (window.captured = { el: e.composedPath()[0], id: e.pointerId }), true));
+    const from = icon(s, 'note.txt');
+    await p.mouse.move(from.x, from.y);
+    await p.mouse.down();
+    await p.mouse.move(from.x + 10, from.y + 8, { steps: 2 });
+    await p.mouse.move(middleOf(5, 2).x, middleOf(5, 2).y, { steps: 6 });
+    s = await state(p, false);
+    assert.equal(s.ghost, null, 'nothing dragged while its script is not there');
+    assert.equal(s.files, false);
+    await meanwhile(p);
+    come();
+    // Once its styles are on the screen, what was waiting for it has been done (in the same task).
+    return [p, await shows(p, false, 'the script there', (x) => x.files)];
+  };
+  const settled = (p) => p.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  /** Nothing dragged, nothing put: the pointer moved over the blank and pressed there, note.txt where it was, no file. */
+  const nothing = async (p, s, what) => {
+    assert.equal(s.ghost, null, `${what}: nothing dragged once the script is there`);
+    await p.mouse.move(middleOf(6, 3).x, middleOf(6, 3).y, { steps: 3 });
+    await p.mouse.click(middleOf(5, 2).x, middleOf(5, 2).y);
+    await settled(p);
+    s = await state(p, false);
+    assert.deepEqual([s.ghost, s.drop, cellAt(s, 'note.txt')], [null, false, [0, 5]], `${what}: nothing put`);
+    assert.equal(await exists(p, SPOTS), false, `${what}: nothing written`);
+  };
+
   try {
+    // The drag before its script is there (docs/desktop.md 桌面图标的位置): what ends it meanwhile ends it for good.
+    await step('desktop icons where put (page): Esc while the drag waits for its script: no drag once it comes', async () => {
+      const [p, s] = await early((p) => press(p, 'Escape'));
+      assert.equal(s.ghost, null, 'nothing dragged once the script is there');
+      await p.mouse.up();
+      await nothing(p, await state(p, false), 'Esc');
+    });
+    await step('desktop icons where put (page): the pointer taken while the drag waits, let go off the desktop: no drag once it comes', async () => {
+      const [p, s] = await early(async (p) => {
+        await p.evaluate(() => window.captured.el.releasePointerCapture(window.captured.id));
+        await p.mouse.move(W / 2, H + 20, { steps: 3 });
+        await p.mouse.up();
+      });
+      await nothing(p, s, 'the pointer taken');
+    });
+    await step('desktop icons where put (page): let go while the drag waits: no drag, nothing put once its script comes', async () => {
+      const [p, s] = await early((p) => p.mouse.up());
+      await nothing(p, s, 'let go');
+    });
+    await step('desktop icons where put (page): held still while the drag waits: it starts where the pointer is once its script comes', async () => {
+      const [p] = await early(async () => {});
+      const s = await shows(p, false, 'dragged', (x) => x.ghost !== null);
+      const [l, t, r, b] = s.ghostAt;
+      const at = middleOf(5, 2);
+      assert.ok(l < at.x && at.x < r && t < at.y && at.y < b, `under the pointer (${at.x}, ${at.y}): ${s.ghostAt}`);
+      await p.mouse.up();
+      await shows(p, false, 'note.txt in cell (5, 2)', (x) => x.ghost === null && cellAt(x, 'note.txt')[0] === 5);
+      assert.deepEqual(cellAt(await state(p, false), 'note.txt'), [5, 2]);
+    });
     await step('desktop icons where put (page): the drag\'s script is loaded once the desktop is drawn and idle: the first drag at once', async () => {
       const p = await open();
       let drawn = null;

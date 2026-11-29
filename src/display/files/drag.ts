@@ -1,5 +1,5 @@
 // A drag of items from one of the desktop's views (docs/desktop.md 文件窗口, 拖), in the file windows' script
-// (desktop.files.js), which the desktop loads as soon as something is chosen (FileShell.drag waits for it otherwise):
+// (desktop.files.js), which the desktop loads once it is drawn (FileShell.drag waits for it otherwise):
 // what is dragged under the pointer, where it would go said beside it, and what is done when it is let go there.
 
 import { dirOf } from "./client.ts";
