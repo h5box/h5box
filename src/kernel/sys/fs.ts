@@ -156,8 +156,10 @@ export function installFsSyscalls(k: Kernel): void {
   h[K.fstat_fixed] = (task, fd: number) => packStat(task.proc.fds.held(fd).file.stat());
   h[K.fstatat_fixed] = (task, dirfd: number, path: string, flags: number) => packStat(statAt(task, dirfd, path, flags));
 
+  // At most what the reply holds: an entry encodes in under 3 times its record (59 bytes and its name against at
+  // least 24, or 20 and its name). Linux fills less than the buffer too; a larger one moved past what could not be sent (K29).
   h[K.getdents] = (task, fd: number, maxBytes: number) => {
-    return task.proc.fds.get(fd).readdir(maxBytes) as unknown as KValue;
+    return task.proc.fds.get(fd).readdir(Math.min(maxBytes >>> 0, MAX_IO_BYTES >>> 2)) as unknown as KValue;
   };
 
   h[K.readlinkat] = (task, dirfd: number, path: string) => {

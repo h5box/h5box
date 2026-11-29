@@ -439,6 +439,8 @@ architecture.md 把塞满缓存只算作“多读几次”。修法：读正文�
 `src/kernel/fs/file.ts:288-321` 边编答复边推进目录位置；答复超过 1 MiB 的通道时 `kernel.ts:800-802` 把编码溢出变成 `EINVAL`；适配层不截 `count`（`src/runtime/wali/syscalls.ts:719-722`）。
 20000 个文件的目录、900 KiB 的缓冲：`-22`，之后一项也读不到。证据：`kernel-repro/fs/r8-dents.test.ts`。修法：按通道能装下的截 `count`（或像 inotify 那样按字节打包），答复装得下才推进位置。
 
+处理：已修（tests/integration/syscalls.test.ts 的 K29 一条；内核把 `count` 截到 `MAX_IO_BYTES` 的四分之一，一项编码不到记录的 3 倍，答复总装得下，于是位置也不会越过没送出的项）。
+
 ### K30 长字符串参数得 `EIO` 并刷内核日志（低，复现）
 
 `src/shared/codec.ts:254`：全 ASCII 的字符串用 `String.fromCharCode.apply`，约 125 K 字符以上超过 V8 的参数个数上限抛 `RangeError`（本机 Node 22：130000 抛、100000 不抛），

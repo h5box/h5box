@@ -12,6 +12,8 @@ import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { mount, unmount } from '../../src/node/index.ts';
+import { MAX_IO_BYTES } from '../../src/shared/channel.ts';
+import { Encoder, type KValue } from '../../src/shared/codec.ts';
 
 const root = rootCred();
 
@@ -188,6 +190,30 @@ describe('syscall behaviour', () => {
       assert.deepEqual(warnings, []);
     } finally {
       process.off('warning', warned);
+      k.sendSignal(p, A.SIG.KILL);
+    }
+  });
+
+  it('getdents64 with a buffer larger than a reply holds gives what fits, and the rest at the next call (K29)', async () => {
+    const k = t.kernel;
+    const { vfs } = k;
+    // Linux fills as much of the buffer as it can; a program reads until it gets 0.
+    vfs.mkdir(vfs.rootContext(), root, vfs.root, '/tmp/k29', 0o755, null);
+    for (let i = 0; i < 20000; i++) k.writeFile(`/tmp/k29/f${i}`, '');
+    const p = await k.spawn({ path: '/bin/sleep', argv: ['sleep', '100'], env: [], uid: 0, gid: 0 });
+    const task = k.tasks.get(p.pid)!;
+    try {
+      const fd = p.fds.alloc(await vfs.open(p.fs, p.cred, vfs.root, '/tmp/k29', A.O_RDONLY | A.O_DIRECTORY, 0, task));
+      const reply = new Uint8Array(new SharedArrayBuffer(MAX_IO_BYTES));
+      let seen = 0;
+      for (;;) {
+        const got = k.handlers[K.getdents](task, fd, 900 << 10) as unknown as unknown[];
+        new Encoder(reply).value(got as KValue);
+        if (got.length === 0) break;
+        seen += got.length;
+      }
+      assert.equal(seen, 20002);
+    } finally {
       k.sendSignal(p, A.SIG.KILL);
     }
   });
