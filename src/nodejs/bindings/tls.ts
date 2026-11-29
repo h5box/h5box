@@ -214,6 +214,8 @@ class Context {
   sessionTimeout = 300;
   /** SSL_OP_NO_TICKET: no session tickets. */
   noTickets = false;
+  /** Whether setSessionIdContext() was called on this SecureContext. */
+  hasSessionIdContext = false;
   /** Library objects, built for the first connection (in `lib`, once there is one). */
   private lib: Lib | null = null;
   private chainPtr = 0;
@@ -526,7 +528,9 @@ export function createTlsCrypto(rt: Runtime, h: TlsHelpers): Binding {
       }
       c.key = parsed;
     }
-    setSessionIdContext(): void {}
+    setSessionIdContext(): void {
+      contextOf(this).hasSessionIdContext = true;
+    }
     setSessionTimeout(seconds: number): void {
       const c = contextOf(this);
       c.sessionTimeout = Math.max(0, Number(seconds) | 0);
@@ -815,6 +819,10 @@ class Conn {
     this.lib.x.nt_conn_out_clear(this.ptr);
     return data;
   }
+  /** Flushes pending TLS 1.3 post-handshake messages (e.g. NewSessionTicket) before close_notify. */
+  flushTickets(): void {
+    this.lib.x.nt_conn_write(this.ptr, this.buf, 0);
+  }
   closeNotify(): void {
     this.lib.x.nt_conn_close_notify(this.ptr);
   }
@@ -936,6 +944,8 @@ export function createTlsWrapBinding(streams: StreamContext): Binding {
     private offered: Session | null = null;
     /** The session this connection can be resumed with (getSession()), in its envelope. */
     private session: Uint8Array | null = null;
+    /** Ticket matching the session currently being delivered to client onnewsession. */
+    private currentTicket: Uint8Array | null = null;
 
     constructor(parent?: AnyObject, context?: unknown, server = false, hasActiveWriteFromPrevOwner = false) {
       this._parent = parent ?? null;
@@ -1104,9 +1114,11 @@ export function createTlsWrapBinding(streams: StreamContext): Binding {
       const host = client && this.servername && !isIp(this.servername) ? this.servername : null;
       const args = [alpn, host, new Uint8Array(new Int32Array(suites).buffer), groups ? new Uint8Array(new Uint16Array([...groups, 0]).buffer) : null];
       const ptrs = args.map((a) => lib.put(a));
+      // A server requesting client certs without a sessionIdContext cannot safely resume sessions.
+      const allowResume = !this.server || !this.requestCert || baseCtx.hasSessionIdContext || !!sniCtx?.hasSessionIdContext;
       // A server's TLS 1.2 sessions go to the application's store when it listens for them.
       const flags = this.server && this.sessionCallbacks ? CONN_SESSION_CACHE : 0;
-      const ptr = lib.x.nt_conn_new(this.server ? 1 : 0, authmode, min, max, trustCtx.trust(lib), chain, key, ptrs[0], alpn ? alpn.length : 0, ptrs[1], ptrs[2], ptrs[3], this.server ? baseCtx.tickets(lib) : 0, flags);
+      const ptr = lib.x.nt_conn_new(this.server ? 1 : 0, authmode, min, max, trustCtx.trust(lib), chain, key, ptrs[0], alpn ? alpn.length : 0, ptrs[1], ptrs[2], ptrs[3], this.server && allowResume ? baseCtx.tickets(lib) : 0, flags);
       lib.free(...ptrs);
       if (!ptr) throw tlsError(lib, lib.x.nt_status(), 0);
       this.ctx = cfgCtx;
@@ -1118,7 +1130,7 @@ export function createTlsWrapBinding(streams: StreamContext): Binding {
       this.conn = new Conn(lib, ptr);
       // A session Mbed TLS cannot take is not offered: the handshake is a full one, as with OpenSSL.
       if (this.offered && !this.server) this.conn.setSession(this.offered.saved);
-      if (this.offered && this.server) this.conn.resume(this.offered.saved);
+      if (this.offered && this.server && allowResume) this.conn.resume(this.offered.saved);
     }
 
     /**
@@ -1128,17 +1140,41 @@ export function createTlsWrapBinding(streams: StreamContext): Binding {
      */
     private takeSessions(): void {
       const saved = this.conn?.sessions() ?? [];
+      // Mbed TLS 4 issues a TLS 1.3 NewSessionTicket on resumed handshakes too; OpenSSL/Node does not
+      // fire 'session' or overwrite getSession() on an already-resumed client connection.
+      if (!this.server && this.conn?.resumed()) return;
       const chain = this.chain.map((c) => c.raw);
-      for (let i = 0; i < saved.length; i++) {
-        const id = this.server ? saved[i++] : new Uint8Array(0);
-        if (i >= saved.length) break;
-        const envelope = toBuffer(sessionEnvelope({ verify: this.verifyFlags, chain, saved: saved[i] }));
-        this.session = envelope;
-        if (this.sessionCallbacks && typeof this.onnewsession === 'function') {
-          const trackWait = this.server && !!(this[rt.symbols.owner_symbol] as AnyObject | undefined)?.server;
-          if (trackWait) this.newSessionWait++;
-          this.onnewsession(toBuffer(id), envelope);
+      // When multiple TLS 1.3 tickets arrive in one read, nt_conn_ticket() only keeps the last;
+      // align getTLSTicket() with each saved session as its 'session' callback runs.
+      const lastTicket = !this.server && saved.length > 1 ? this.conn?.ticket() ?? null : null;
+      const lastSaved = lastTicket ? saved[saved.length - 1] : null;
+      const prefixLen =
+        lastTicket && lastSaved && lastSaved.length >= lastTicket.length + 2 &&
+        same(lastSaved.subarray(lastSaved.length - lastTicket.length), lastTicket) &&
+        ((lastSaved[lastSaved.length - lastTicket.length - 2] << 8) | lastSaved[lastSaved.length - lastTicket.length - 1]) === lastTicket.length
+          ? lastSaved.length - lastTicket.length
+          : -1;
+      try {
+        for (let i = 0; i < saved.length; i++) {
+          const id = this.server ? saved[i++] : new Uint8Array(0);
+          if (i >= saved.length) break;
+          const entry = saved[i];
+          if (prefixLen >= 2 && entry.length >= prefixLen) {
+            const len = (entry[prefixLen - 2] << 8) | entry[prefixLen - 1];
+            this.currentTicket = prefixLen + len === entry.length ? entry.subarray(prefixLen) : null;
+          } else {
+            this.currentTicket = null;
+          }
+          const envelope = toBuffer(sessionEnvelope({ verify: this.verifyFlags, chain, saved: entry }));
+          this.session = envelope;
+          if (this.sessionCallbacks && typeof this.onnewsession === 'function') {
+            const trackWait = this.server && !!(this[rt.symbols.owner_symbol] as AnyObject | undefined)?.server;
+            if (trackWait) this.newSessionWait++;
+            this.onnewsession(toBuffer(id), envelope);
+          }
         }
+      } finally {
+        this.currentTicket = null;
       }
     }
 
@@ -1510,6 +1546,10 @@ export function createTlsWrapBinding(streams: StreamContext): Binding {
     private doShutdown(req: AnyObject): number {
       this.shutdownReq = null;
       if (this.conn && this.established) {
+        if (this.server) {
+          this.conn.flushTickets();
+          this.flush();
+        }
         this.conn.closeNotify();
         this.flush();
       }
@@ -1639,13 +1679,19 @@ export function createTlsWrapBinding(streams: StreamContext): Binding {
       return this.conn?.alpn() ?? false;
     }
     getSession(): Uint8Array | undefined {
-      return this.session ?? undefined;
+      if (this.session) return this.session;
+      // In TLS 1.3, OpenSSL exposes a dummy, unresumable session immediately after the handshake
+      // until NewSessionTicket arrives (openSession() ignores it, so passing it does a full handshake).
+      if (!this.server && this.established && this.conn?.version() === 'TLSv1.3') {
+        return toBuffer(new Uint8Array(SESSION_MAGIC));
+      }
+      return undefined;
     }
     isSessionReused(): boolean {
       return !!this.conn && this.established && this.conn.resumed();
     }
     getTLSTicket(): Uint8Array | undefined {
-      const t = this.server || !this.established ? null : this.conn?.ticket();
+      const t = this.server || !this.established ? null : (this.currentTicket ?? this.conn?.ticket());
       return t ? toBuffer(t) : undefined;
     }
     getFinished(): undefined {

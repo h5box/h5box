@@ -1352,4 +1352,85 @@ describe('Node.js runtime: TLS compatibility', { skip }, () => {
     assert.equal(r.code, 0, `exit ${r.code}\n${r.stderr}`);
     assert.deepEqual(JSON.parse(r.stdout), { ok: true });
   });
+
+  it('session tickets: sessionIdContext gating, flush before close_notify, per-ticket getTLSTicket and no duplicate resumed session events', async () => {
+    t.kernel.writeFile('/tmp/box.key', BOX_KEY, 0o600);
+    t.kernel.writeFile('/tmp/box.crt', BOX_CERT, 0o644);
+    const script = `
+      const assert = require('assert');
+      const net = require('net');
+      const tls = require('tls');
+      const fs = require('fs');
+      const key = fs.readFileSync('/tmp/box.key');
+      const cert = fs.readFileSync('/tmp/box.crt');
+
+      const run = async () => {
+        // 1. Server with requestCert and no sessionIdContext refuses resumption (TLS 1.2 & 1.3)
+        //    and immediate end() on 'secure' still delivers TLS 1.3 NewSessionTicket before close_notify.
+        const sc = tls.createSecureContext({ key, cert });
+        const reused = [];
+        const listenRaw = (requestCert) => new Promise((resolve) => {
+          const srv = net.createServer((sock) => {
+            const ts = new tls.TLSSocket(sock, { isServer: true, secureContext: sc, requestCert });
+            ts.on('secure', () => { reused.push(ts.isSessionReused()); ts.end(); });
+          });
+          srv.listen(0, '127.0.0.1', () => resolve(srv));
+        });
+        const open = await listenRaw(false);
+        const verifying = await listenRaw(true);
+        const dial = (srv, opts) => new Promise((resolve, reject) => {
+          let firstSession, preTicket, firstTicket, reusedTicket, finalSession;
+          let sessionCount = 0;
+          const c = tls.connect({ host: '127.0.0.1', port: srv.address().port, rejectUnauthorized: false, ...opts }, () => {
+            preTicket = c.getSession();
+            if (c.isSessionReused()) reusedTicket = c.getTLSTicket();
+          });
+          c.on('session', (s) => {
+            sessionCount++;
+            if (!firstSession) {
+              firstSession = s;
+              firstTicket = c.getTLSTicket();
+            }
+          });
+          c.on('end', () => { finalSession = c.getSession(); });
+          c.on('error', reject);
+          c.on('close', () => resolve({ firstSession, preTicket, firstTicket, reusedTicket, sessionCount, finalSession }));
+          c.resume();
+        });
+
+        for (const maxVersion of ['TLSv1.2', 'TLSv1.3']) {
+          reused.length = 0;
+          const r1 = await dial(open, { maxVersion });
+          assert.ok(r1.firstSession, maxVersion + ' firstSession');
+          assert.ok(r1.preTicket, maxVersion + ' preTicket');
+          if (maxVersion === 'TLSv1.3') {
+            assert.notStrictEqual(r1.preTicket.compare(r1.firstSession), 0);
+            assert.strictEqual(r1.sessionCount, 2);
+          } else {
+            assert.strictEqual(r1.preTicket.compare(r1.firstSession), 0);
+            assert.strictEqual(r1.sessionCount, 1);
+          }
+          // Resuming with firstSession must reuse, keep getSession() equal, match firstTicket, and fire 0 'session' events.
+          const r2 = await dial(open, { maxVersion, session: r1.firstSession });
+          assert.strictEqual(r2.sessionCount, 0, maxVersion + ' resumed session events');
+          assert.strictEqual(r2.finalSession.compare(r1.firstSession), 0, maxVersion + ' resumed getSession');
+          if (maxVersion === 'TLSv1.3') {
+            assert.strictEqual(r2.reusedTicket.compare(r1.firstTicket), 0, 'first ticket matches resumed ticket');
+          }
+          // Verifying server without sessionIdContext must NOT resume.
+          await dial(verifying, { maxVersion, session: r1.firstSession });
+          assert.deepStrictEqual(reused, [false, true, false], maxVersion);
+        }
+
+        open.close();
+        verifying.close();
+        console.log(JSON.stringify({ ok: true }));
+      };
+      run().catch((e) => { console.error(e); process.exit(1); });
+    `;
+    t.kernel.writeFile('/tmp/tls-tickets.js', script, 0o644);
+    const r = await t.exec(['/usr/bin/node', '/tmp/tls-tickets.js'], { cwd: '/tmp' });
+    assert.equal(r.code, 0, `exit ${r.code}\n${r.stderr}`);
+    assert.deepEqual(JSON.parse(r.stdout), { ok: true });
+  });
 });
