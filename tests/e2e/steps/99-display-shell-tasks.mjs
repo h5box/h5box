@@ -168,7 +168,8 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
       return;
     }
     let s = await state(p, frame);
-    assert.deepEqual(s.scripts, ['desktop.js'], 'no task manager before it is opened');
+    // (desktop.files.js may be there: it is preloaded once the desktop is drawn.)
+    assert.ok(s.scripts.includes('desktop.js') && !s.scripts.includes('desktop.tasks.js'), `no task manager before it is opened: ${s.scripts}`);
     // The launcher: the task manager, a line, the applications.
     await click(p, s.launcher);
     s = await shows(p, frame, "the launcher's menu", (x) => x.menu.length === 1);
@@ -176,7 +177,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await click(p, s.menu[0].items[0]);
     const id = (await until(p, 'its window', async () => (await windows(p)).find((w) => w.kind === 'tasks'))).id;
     s = await shows(p, frame, 'its table read', (x) => x.tm && rows(x, 'Apps').length === 1 && rows(x, 'Background').some((r) => r.name === 'sleep'));
-    assert.deepEqual(s.scripts, ['desktop.js', 'desktop.tasks.js']);
+    assert.deepEqual(s.scripts.filter((n) => n === 'desktop.tasks.js'), ['desktop.tasks.js']);
     assert.ok(s.buttons.includes('Task Manager'), `its taskbar button: ${s.buttons}`);
     // As a screen reader is told: a grid named as the window, its columns, the name sorted from A.
     assert.equal(s.tm.said, 'grid Task Manager');

@@ -316,8 +316,12 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await p.keyboard.down('Alt');
     await p.keyboard.press('PageDown');
     s = await shows(p, frame, 'the panel again', (x) => x.switcher);
-    await clickIn(p, s.switcher.cells[2].x + 20, s.switcher.cells[2].y + 20);
-    ws = await settled(p, 'the notepad pressed', (ws) => focused(ws) === note);
+    // (By its name: the panel lists the page's last layout, which may still be on its way here.)
+    const cell = s.switcher.cells.find((c) => c.text === 'a.txt');
+    await clickIn(p, cell.x + 20, cell.y + 20);
+    ws = await settled(p, 'the notepad pressed', (ws) => focused(ws) === note).catch((err) => {
+      throw new Error(`${err.message}; the panel: ${JSON.stringify(s.switcher.cells.map((c) => [c.text, c.selected]))}`);
+    });
     await p.keyboard.up('Alt');
     await shows(p, frame, 'no panel', (x) => !x.switcher);
     // Twice at once, quicker than the layouts come back: the second goes back to where the first started.
