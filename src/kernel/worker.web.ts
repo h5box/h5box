@@ -213,6 +213,7 @@ function boot(msg: BootMessage): void {
       dns: msg.network?.dns,
       jsExecutables: msg.jsExecutables,
       workerReuse: msg.workerReuse,
+      fileLeases: msg.fileLeases,
       // --- kernel gaps (begin) ---
       memory: msg.memory,
       // --- kernel gaps (end) ---

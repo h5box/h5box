@@ -1,7 +1,7 @@
 // File and filesystem syscalls.
 
 import * as A from '../../shared/abi.ts';
-import { MAX_IO_BYTES } from '../../shared/channel.ts';
+import { LEASE_INLINE_BYTES, MAX_IO_BYTES } from '../../shared/channel.ts';
 import type { KValue } from '../../shared/codec.ts';
 import { E, KError } from '../../shared/errno.ts';
 import { K, packStat, type KFlock, type KStat } from '../../shared/kcalls.ts';
@@ -11,6 +11,7 @@ import { addSeals, createMemfd, getSeals } from '../fs/memfd.ts';
 import type { File, Path } from '../fs/file.ts';
 import type { Inode } from '../fs/inode.ts';
 import type { Kernel } from '../kernel.ts';
+import { breakLeases, grantLease } from '../lease.ts';
 import { Pipe, PipeEnd } from '../pipe.ts';
 import type { Task } from '../task.ts';
 import { sleepOn, type WaitQueue } from '../wait.ts';
@@ -21,6 +22,7 @@ import { withSigmask } from './sigmask.ts';
 const CREATION_FLAGS = A.O_CREAT | A.O_EXCL | A.O_NOCTTY | A.O_TRUNC | A.O_CLOEXEC | A.O_DIRECTORY | A.O_NOFOLLOW;
 /** Flags F_SETFL may change. */
 const SETTABLE_FLAGS = A.O_APPEND | A.O_NONBLOCK | A.O_ASYNC | A.O_DIRECT | A.O_NOATIME;
+const NO_BYTES = new Uint8Array(0);
 
 export function installFsSyscalls(k: Kernel): void {
   const h = k.handlers;
@@ -62,18 +64,44 @@ export function installFsSyscalls(k: Kernel): void {
     return vfs.walk(task.proc.fs, k.baseFor(task, dirfd, path), path, !(flags & A.AT_SYMLINK_NOFOLLOW), task).path;
   };
 
-  h[K.openat] = async (task, dirfd: number, path: string, flags: number, mode: number) => {
-    const proc = task.proc;
-    const file = await vfs.open(proc.fs, proc.cred, k.baseFor(task, dirfd, path), path, flags, mode, task);
+  /** openat(), once the file is open: its descriptor, with a lease on the file where the caller can have one (`leases`). */
+  const opened = (task: Task, file: File, flags: number, leases: boolean | undefined): KValue => {
+    let fd: number;
     try {
-      return proc.fds.alloc(file, (flags & A.O_CLOEXEC) !== 0);
+      fd = task.proc.fds.alloc(file, (flags & A.O_CLOEXEC) !== 0);
     } catch (err) {
       // Balance the reference so a failed open releases the file.
       file.ref();
       file.unref();
       throw err;
     }
+    const inode = file.inode;
+    // (A close gives up the process's record locks on the inode: every close of a locked file is the kernel's.)
+    if (leases !== true || !k.fileLeases || !inode || recordLocks.any(inode)) return fd;
+    const lease = grantLease(task, fd, file);
+    if (!lease) return fd;
+    return [fd, lease.slot, packStat(file.stat()), inode.size <= LEASE_INLINE_BYTES ? inode.read(0, LEASE_INLINE_BYTES) : NO_BYTES];
   };
+
+  // The descriptor; or, for a caller that can read files without the kernel (`leases`: the WALI runtime's threads,
+  // lease.ts) and a file it may read so, [descriptor, lease word, the file's attributes (packStat), its bytes if it is small].
+  // Answered at once unless the open has something to wait for (Vfs.openSoon).
+  h[K.openat] = (task, dirfd: number, path: string, flags: number, mode: number, leases?: boolean) => {
+    const proc = task.proc;
+    const file = vfs.openSoon(proc.fs, proc.cred, k.baseFor(task, dirfd, path), path, flags, mode, task);
+    return file instanceof Promise ? file.then((f) => opened(task, f, flags, leases)) : opened(task, file, flags, leases);
+  };
+
+  // The bytes of a file for the thread that reads it without the kernel: nothing of the open file description
+  // moves. ESTALE once the file is the kernel's again (the thread then reads as any other does).
+  h[K.lease_pread] = (task, fd: number, len: number, pos: number) => {
+    const file = task.proc.fds.held(fd).file;
+    if (file.lease === null || file.lease.task !== task) return -E.STALE;
+    return file.inode!.read(pos, Math.min(len >>> 0, MAX_IO_BYTES));
+  };
+
+  // What the thread closed without the kernel is closed by now (Kernel.dispatch): nothing left to do.
+  h[K.lease_sync] = () => 0;
 
   h[K.memfd_create] = (task, name: string, flags: number) => {
     const file = createMemfd(k, name, flags, task.proc.cred);
@@ -122,9 +150,10 @@ export function installFsSyscalls(k: Kernel): void {
     return vfs.stat(task.proc.fs, k.baseFor(task, dirfd, path), path, flags, task);
   };
 
-  h[K.fstat] = (task, fd: number) => task.proc.fds.get(fd).stat() as unknown as KValue;
+  // (fstat reads no offset: a thread that reads the file without the kernel goes on, FdTable.held.)
+  h[K.fstat] = (task, fd: number) => task.proc.fds.held(fd).file.stat() as unknown as KValue;
   h[K.fstatat] = (task, dirfd: number, path: string, flags: number) => statAt(task, dirfd, path, flags) as unknown as KValue;
-  h[K.fstat_fixed] = (task, fd: number) => packStat(task.proc.fds.get(fd).stat());
+  h[K.fstat_fixed] = (task, fd: number) => packStat(task.proc.fds.held(fd).file.stat());
   h[K.fstatat_fixed] = (task, dirfd: number, path: string, flags: number) => packStat(statAt(task, dirfd, path, flags));
 
   h[K.getdents] = (task, fd: number, maxBytes: number) => {
@@ -334,6 +363,9 @@ export function installFsSyscalls(k: Kernel): void {
     }
     if (start < 0) throw new KError(E.INVAL);
     const owner = ofd ? file : lk.thread ? task : task.proc.fds;
+    // A close of any descriptor of the inode gives up the process's locks on it: every close of it is the kernel's
+    // from here on (lease.ts). (A lock of the open file itself, F_OFD_* and flock, came through its descriptor.)
+    if (!get && !ofd) breakLeases(inode);
     if (get) {
       const c = recordLocks.conflicting(inode, owner, type, start, end);
       return c ? { type: c.type, start: c.start, len: c.end === Infinity ? 0 : c.end - c.start + 1, pid: c.pid } : { type: A.F_UNLCK };
@@ -347,7 +379,8 @@ export function installFsSyscalls(k: Kernel): void {
 
   h[K.fcntl] = (task, fd: number, cmd: number, arg: number | KFlock) => {
     const fds = task.proc.fds;
-    const entry = fds.entry(fd);
+    // The descriptor's own flag and the file's flags are neither its offset nor a second reference to it.
+    const entry = cmd === A.F_GETFD || cmd === A.F_SETFD || cmd === A.F_GETFL ? fds.held(fd) : fds.entry(fd);
     const file = entry.file;
     switch (cmd) {
       case A.F_GETLK:
@@ -400,7 +433,8 @@ export function installFsSyscalls(k: Kernel): void {
   };
 
   h[K.ioctl] = (task, fd: number, request: number, arg: KValue) => {
-    const entry = task.proc.fds.entry(fd);
+    // FIONREAD alone reads the file's offset (isatty() of a regular file is ENOTTY either way).
+    const entry = request >>> 0 === A.FIONREAD ? task.proc.fds.entry(fd) : task.proc.fds.held(fd);
     const file = entry.file;
     switch (request >>> 0) {
       case A.FIONBIO:

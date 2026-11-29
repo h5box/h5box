@@ -56,7 +56,8 @@ npm run regress:docker -- full               # 有 Docker 的机器：备好树�
   `node tests/e2e/display-bench.mjs`（显示、外壳、foot、弹窗、LVGL、GL、WebGPU、wgpu-rs、egui 帧率与体积）、
   `node tests/e2e/net-bench.mjs`（HTTP/2 20 请求与 32 MiB 下载、WebCodecs VP9 帧率/延迟、FFmpeg 软硬编解码对比）、
   `node tests/e2e/misc-bench.mjs`（frame 开销、宿主命令 50 次循环、localdir 300 文件 git 与 npm ci 对比、Git 1000 文件 50 提交），
-  以及原有的 `*-bench.mjs`（`image`、`integrity`、`agent`、`snapshot`、`volume`、`procstart`、`nodejs`、`node-http2`、`ffmpeg`）。
+  以及原有的 `*-bench.mjs`（`image`、`integrity`、`agent`、`snapshot`、`volume`、`procstart`、`nodejs`、`node-http2`、`ffmpeg`、
+  `lease`：开、关只读文件的租约各起一个 box 交替跑 `filescan`，`docs/compat.md`）。
 
 ### 和工作站一样
 
@@ -232,6 +233,10 @@ Node 与 Chromium 的道在云端容器里跑，Firefox 在工作站（`regress:
   `['spin']`、`spin.wasm`），用镜像里的程序写它的名字；画 GL、WebGPU 的程序名里或步骤里要有 GL、GPU、WebGPU 字样。
   藏在 `src/` 或别的目录里的写法认不出，那样的测试只在全跑时跑。
 - 新目录、新种类的文件：`regress.test.ts` 的一致性测试要求树里每个文件都落在导入、名字、规则或文档之一，否则失败并列出来。
+- 比较内核里的对象（文件、inode、进程、租约）只断言布尔值（`assert.ok(a === b)`）：`assert.equal`、`deepEqual` 失败时要把
+  两边连同背后的整个内核打印出来，见过一次吃到 13.5 GB 被杀，连哪条失败都看不到。字节按长度加 `Buffer.compare` 比
+  （`tests/unit/lease.test.ts` 的 `is`、`bytesAre`）。
+- 新机制写完，把它拆掉跑一遍它的测试，确认有一条失败、而且失败得干净；没有就是测试没守住它（租约那一批：评审这样查出四处，改完再查又有五处）。
 
 ## 宿主时钟被拨
 
