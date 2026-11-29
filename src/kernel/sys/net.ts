@@ -18,6 +18,7 @@ interface Control {
   cred?: UCred;
   hoplimit?: number;
   tclass?: number;
+  v6Invalid?: boolean;
 }
 
 export function installNetSyscalls(k: Kernel): void {
@@ -104,11 +105,13 @@ export function installNetSyscalls(k: Kernel): void {
     const s = sock(task, fd);
     if (!control) return s.send(task, data, flags, addr);
     const hasUnix = (control.rights !== undefined && control.rights.length > 0) || control.cred != null;
-    const hasV6 = control.hoplimit !== undefined || control.tclass !== undefined;
     if (hasUnix && s.domain !== A.AF_UNIX) throw new KError(E.INVAL);
-    if (hasV6 && s.domain !== A.AF_INET6) throw new KError(E.INVAL);
     const anc = hasUnix ? k.net.scm.attach(task, control.rights ?? [], control.cred ?? null) : null;
-    const ipMeta = hasV6 ? { hoplimit: control.hoplimit, tclass: control.tclass } : null;
+    if (s.domain === A.AF_INET6 && control.v6Invalid) throw new KError(E.INVAL);
+    const ipMeta =
+      s.domain === A.AF_INET6 && (control.hoplimit !== undefined || control.tclass !== undefined)
+        ? { hoplimit: control.hoplimit, tclass: control.tclass }
+        : null;
     return s.send(task, data, flags, addr, anc, ipMeta);
   };
 

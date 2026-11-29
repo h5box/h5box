@@ -58,6 +58,7 @@ export function createSocketSyscalls(ctx: SocketContext): Record<string, WaliImp
     let cred: KValue = null;
     let hoplimit: number | undefined;
     let tclass: number | undefined;
+    let v6Invalid = false;
     for (let p = ptr; p + CMSG_HDR <= end; ) {
       const clen = mem.u32(p);
       if (clen < CMSG_HDR || clen > end - p) return -E.INVAL;
@@ -73,22 +74,26 @@ export function createSocketSyscalls(ctx: SocketContext): Record<string, WaliImp
         }
       } else if (level === A.IPPROTO_IPV6) {
         if (type === A.IPV6_HOPLIMIT || type === A.IPV6_TCLASS) {
-          if (clen !== CMSG_HDR + 4) return -E.INVAL;
-          const v = mem.i32at(p + CMSG_HDR);
-          if (v < -1 || v > 255) return -E.INVAL;
-          if (type === A.IPV6_HOPLIMIT) hoplimit = v;
-          else tclass = v;
+          if (clen !== CMSG_HDR + 4) {
+            v6Invalid = true;
+          } else {
+            const v = mem.i32at(p + CMSG_HDR);
+            if (v < -1 || v > 255) v6Invalid = true;
+            else if (type === A.IPV6_HOPLIMIT) hoplimit = v;
+            else tclass = v;
+          }
         }
       }
       // Other levels (IP_PKTINFO and the like) are not supported, and ignored.
       p += cmsgAlign(clen);
     }
-    if (rights.length === 0 && !cred && hoplimit === undefined && tclass === undefined) return null;
+    if (rights.length === 0 && !cred && hoplimit === undefined && tclass === undefined && !v6Invalid) return null;
     const out: Record<string, KValue> = {};
     if (rights.length > 0) out.rights = rights;
     if (cred) out.cred = cred;
     if (hoplimit !== undefined) out.hoplimit = hoplimit;
     if (tclass !== undefined) out.tclass = tclass;
+    if (v6Invalid) out.v6Invalid = true;
     return out;
   };
 

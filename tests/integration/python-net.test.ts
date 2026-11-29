@@ -436,13 +436,26 @@ try:
     data, anc, flags, _ = srv.recvmsg(16, socket.CMSG_SPACE(4))
     assert data == b"tr" and len(anc) == 1 and (flags & socket.MSG_CTRUNC)
 
-    # Malformed cmsg payload size (5 bytes instead of 4) fails with EINVAL
+    # Malformed cmsg payload size (5 bytes instead of 4) fails with EINVAL on AF_INET6
     try:
         cli.sendmsg([b"bad"], [(socket.IPPROTO_IPV6, socket.IPV6_TCLASS, b"\\x00" * 5)], 0, ("::1", port))
     except OSError as e:
         assert e.errno == errno.EINVAL, e
     else:
         raise AssertionError("expected EINVAL on odd cmsg size")
+
+    # Foreign IPPROTO_IPV6 cmsgs on AF_INET are skipped (Linux ip_cmsg_send), even with odd length
+    s4 = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    c4 = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s4.bind(("127.0.0.1", 0))
+        c4.sendmsg([b"v4a"], [(socket.IPPROTO_IPV6, socket.IPV6_HOPLIMIT, array.array("i", [10]))], 0, s4.getsockname())
+        assert s4.recv(16) == b"v4a"
+        c4.sendmsg([b"v4b"], [(socket.IPPROTO_IPV6, socket.IPV6_TCLASS, b"\\x00" * 5)], 0, s4.getsockname())
+        assert s4.recv(16) == b"v4b"
+    finally:
+        c4.close()
+        s4.close()
 finally:
     cli.close()
     srv.close()
