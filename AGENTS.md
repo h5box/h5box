@@ -7,8 +7,8 @@
 - ABI：WALI。每个 Linux 系统调用是一个 Wasm import `wali.SYS_*`，结构体布局同 x86-64。
 - 入口：浏览器 `src/index.ts` 的 `boot()` → `src/api/h5box.ts` 的 `H5Box`；Node `src/node/index.ts`
   （`bootH5Box`、`createKernel`）、命令行 `bin/h5box.mjs`；内核 `kernel/kernel.ts`，进程 `runtime/process.ts`。
-- 系统调用链：`shared/kcalls.ts` 编号 → `kernel/sys/*.ts` → `runtime/wali/syscalls.ts`（WALI 布局；套接字 `sockets.ts`）；信号在调用
-  边界和循环头取（`kernel/sigpoll.ts`）。只读打开的 memfs 文件由线程自己读（租约：`kernel/lease.ts`，`docs/compat.md`）。
+- 系统调用链：`shared/kcalls.ts` 编号 → `kernel/sys/*.ts` → `runtime/wali/syscalls.ts`（套接字 `sockets.ts`）；
+  信号在调用边界和循环头取（`kernel/sigpoll.ts`）。只读打开的 memfs 文件由线程自己读（租约：`kernel/lease.ts`，`docs/compat.md`）。
 - 进程启动（`docs/process-start.md`）：进程或线程干净结束后 Worker 回池子（`kernel/workerpool.ts`），`workerReuse` 默认开；
   内存池空闲时只清写过的；Node 宿主：新 Worker 经 load 钩子取擦好的 JS，node 用宿主留的 V8 代码（`runtime/codecache.node.ts`）。
 - 进程间不共享内存：描述符 `net/scm.ts`、命名信号量 `sys/psem.ts`、文件锁 `fs/locks.ts`；`MAP_SHARED` 是副本，冲突得 `ENODEV`。
@@ -60,8 +60,8 @@ h5box/
 │   ├── agent/        给外部 agent 的工具（子项目，有 AGENTS.md）：会话、文件工具、适配、MCP、remote/（远程通道）
 │   ├── kernel/       内核：进程、信号、内存、管道、tty、设备、加载器、IPC、上限与计量、快照、审计
 │   │                 禁：import Node 模块；浏览器专有的 API 出 *.web.ts
-│   │   ├── *.ts      kernel、service、workerpool（Worker 复用池）、mempool 与 mm（内存池、写过的范围）、
-│   │   │             audit、hostcmd（/dev/hostcmd）、snapshot、limits、acct、sigpoll、webcodecs、dsp、dl（装库）、lease（租约）
+│   │   ├── *.ts      kernel、service、lease（租约）、workerpool（Worker 复用池）、mempool 与 mm（内存池、写过的范围）、
+│   │   │             audit、hostcmd（/dev/hostcmd）、snapshot、limits、acct、sigpoll、webcodecs、dsp、dl（装库）
 │   │   ├── fs/       VFS、memfs、procfs、镜像与层（image、imagefs）、外部存储（extfs、blobs、localdir）、locks
 │   │   ├── sys/      系统调用实现（fs / process / signal / net / misc / spawn / psem / dl）
 │   │   └── net/      套接字、UDP、端口表、scm、出站网络（后端、Wisp、DNS、fetch 网络与证书、路由）
@@ -195,7 +195,7 @@ flowchart TB
 - 内核的宿主差异经 `platform.ts` 注入；包装或转发对象时用展开保留未知成员；嵌入方的 Blob 一律经 `shared/handoff.ts` 进内核。
 - 新增系统调用四处同步：`kcalls.ts` 编号、`kernel/sys/*` 实现、`wali/syscalls.ts` 适配、测试；并行开发时号段先分好再用（已用 124–126、
   140–142、150–178、180–184、190–200、215、230–231、240–241）；通道头第 15 字 `CH_CANCEL`，末尾 64 个字是租约字。
-- 租约（`kernel/lease.ts`）：内核拿描述符只经 `FdTable`（`held` 只给不读偏移、不共享文件的调用）；改 memfs 文件内容或 stat 可见属性过 `MemFs.changed` 或 `breakLeases`。
+- 租约（`kernel/lease.ts`）：描述符只经 `FdTable` 取（只看用 `held`、`entries`）；`MemFile` 的字节只在 `reserve()` 给的缓冲区改。
 - 进程之间不共享内存：跨进程的状态放进内核，做不到的明确失败（`ENODEV`）；三个 SQLite 共用 `tools/toolchain/sqlite-noshm.c`。
 - 程序与共享库都过 `tools/prepare-wasm.mjs`（Asyncify、循环头与 wait 后的信号检查；可重跑，没过的库不装）；Binaryen 不开
   `Features.All`。无 libc 用线程要定义 `WALI_THREADS`；信号按 WALI（SIG_DFL 0，SIG_IGN -2，处理函数 1 且表里没有 1 号项当忽略）。
@@ -228,7 +228,7 @@ flowchart TB
   `stale`、`doubted`、`RECHECK_MS`。句柄是谁的只用 `browserHandle()` 判；页面代做的目录登记在 `served`。文件的样子只经
   `ExtFs.saw()` 记；目录报“新增”即作废读过的子树，自建的靠 `made` 消一次。重叠的挂载成组（`shared/dir-overlap.ts`）：号只由
   `DirGroup` 给，改动入口把动过的路径交给 `change()` 才告知别的挂载。写要授予：能不能改只问 `ungranted()`，收回走 `Limits.revoke`。
-- 快照的易失文件只经 `isVolatile` 判断；改 `/dev/hostcmd` 的记录同时改 `toolbox.c`；just-bash 版本钉死，原生可选依赖经 overrides 指空包。
+- 易失文件只经 `isVolatile` 判断；改 `/dev/hostcmd` 的记录同时改 `toolbox.c`；just-bash 版本钉死，原生可选依赖经 overrides 指空包。
 - 镜像只写版本 3（块表 `[长度, SHA-256]`，CRC 只为读旧版），改格式时 `tools/mkimage.mjs` 与 `encodeImage` 同改；嵌入方给的摘要
   是唯一的信任根、不存 box 的源上；启动时读这个源上存储的东西列在 architecture.md 的表里。
 - 资源上限的检查只放在增长入口（`Mm.limit`、`limits.startTask`、`MemFs.charge`/`chargeNode`），计量只读通道状态字、不进系统调用路径。
@@ -246,7 +246,7 @@ flowchart TB
   会话并行；19:25 起后续任务由主会话主动推进、不必逐波确认，合入 main 或遇到要拍板的取舍时汇报；11-20 05:00 最多三批并行。
 - 11-21 用户决定：00:17 Python 的原生包预装进镜像、由嵌入方按清单挑（不发索引、不改 pip 配置）；08:43 lxml 写 GBK 不做，
   pip 能装的纯 Python 包不进程序包；19:25 下一个带程序包的版本起源码附件不放宽松许可组件的源码；11-24 19:08 范围：只略去只进宽松许可程序的那一类。
-- 11-29 08:10 用户决定：只读文件的租约（进程一侧从共享缓存读，远端分支 `claude/optimistic-bohr-8u893c`）放弃，不审不合。
+- 11-29 用户决定：08:10 租约的共享缓存版（远端分支 `claude/optimistic-bohr-8u893c`）放弃，不审不合；08:15 改由主会话做（内容经通道，不共享内存）。
 - 11-27 用户决定：20:55 先做兼容与稳定，盒内 C 编译器探索后先不做；只给 Gemini 派活，工作站的活用子代理或另开会话。
 - 11-27 19:15 用户决定：盒里页面（端口预览、网页窗口）与控制面分源往后放：要单独的源，部署要求太高；21:47 frame 默认放行下载（不做开关）。
 - 11-28 用户决定：01:35 提交作者栏不留助手工具的名字，合入前本地改统一身份，不动远端；08:23 v0.6.0 说明不改、安全修复先不发版，下版说明写清复制问题。
@@ -256,8 +256,7 @@ flowchart TB
 - 11-17 用户决定：21:47 已发布的 C 程序（BusyBox、bash、git、curl 等）暂不在 w10 工具链上重编，libc 的修复随下次重编带上；
   22:02 “网关解密注入”暂不做，优先考虑不部署网关的场景；22:38 上游的问题统一不上报（文档里只记“已知的上游问题与绕法”）；
   11-18 00:42 需要 git 时用户自己搭跨域代理（无网关时 git 走 `tools/cors-proxy.mjs`；REST 的远程助手、快照加 API 提交都不做）。
-- 11-18 04:37 用户决定：WebKit 能修就修，工程量大或影响别的浏览器性能的延后，不拦合并。11-29 08:15：系统调用往返的延迟先做
-  只读文件在进程一侧读，主会话自己做（已做；真实程序与浏览器里的画像云端容器量不了，待工作站补）。
+- 11-18 04:37 用户决定：WebKit 能修就修，工程量大或影响别的浏览器性能的延后，不拦合并。
 - 11-18 06:43 用户决定：没有共享内存时回退到纯 JS 的模拟 shell（`boot({ fallback: 'lite' })`，已合入：just-bash、按需加载，frame 时
   Worker 在 frame 的源上，卡死即 `EIO`、不悄悄换新的）；用 Service Worker 补隔离响应头不做；“同线程内核”先不做（等 Wasm 栈切换）。
 - 11-18 用户决定（发布）：17:20 不发 npm，先发 GitHub release v0.1.0；17:35 带预编译的第三方程序包（附许可文本与清单，对应源码与
