@@ -662,7 +662,7 @@ export class UsageError extends Error {
 const PER_PROCESS_OPTIONS = new Set([
   '--title', '--v8-pool-size', '--icu-data-dir', '--openssl-config', '--openssl-shared-config',
   '--openssl-legacy-provider', '--use-openssl-ca', '--use-bundled-ca', '--use-system-ca',
-  '--secure-heap', '--secure-heap-min', '--force-fips', '--disable-sigusr1', '--redirect-warnings',
+  '--secure-heap', '--secure-heap-min', '--force-fips', '--disable-sigusr1',
   '--diagnostic-dir', '--report-directory', '--report-filename', '--report-on-fatalerror',
   '--report-on-signal', '--report-signal', '--report-uncaught-exception', '--report-compact',
   '--report-exclude-env', '--report-exclude-network', '--max-http-header-size', '--dns-result-order',
@@ -683,7 +683,7 @@ function validateWorkerTokenList(tokens: string[], isNodeOptions: boolean): stri
       continue;
     }
     if (!raw.startsWith('-') || raw === '-') {
-      errors.push(`bad option: ${raw}`);
+      errors.push(isNodeOptions ? `${raw} is not allowed in NODE_OPTIONS` : raw);
       continue;
     }
     let rawOpt = raw;
@@ -710,7 +710,7 @@ function validateWorkerTokenList(tokens: string[], isNodeOptions: boolean): stri
       } else if (isNodeOptions && (IGNORED.test(name) || IGNORED.test(base) || INSPECT.test(base))) {
         continue;
       } else {
-        errors.push(`bad option: ${rawOpt}`);
+        errors.push(isNodeOptions ? `${rawOpt} is not allowed in NODE_OPTIONS` : raw);
         continue;
       }
     }
@@ -725,7 +725,7 @@ function validateWorkerTokenList(tokens: string[], isNodeOptions: boolean): stri
       }
       if (name in options) {
         if (typeof options[name] === 'boolean') {
-          if (value !== undefined) errors.push(`bad option: ${raw}`);
+          if (value !== undefined) errors.push(`${raw} is not allowed in NODE_OPTIONS`);
         } else if (value === undefined) {
           if (i >= tokens.length) errors.push(`${rawOpt} requires an argument`);
           else i++;
@@ -733,18 +733,14 @@ function validateWorkerTokenList(tokens: string[], isNodeOptions: boolean): stri
         continue;
       }
       if (IGNORED.test(normalized) || IGNORED.test(name)) continue;
-      errors.push(`bad option: ${rawOpt}`);
+      errors.push(`${rawOpt} is not allowed in NODE_OPTIONS`);
     } else {
-      if (PER_PROCESS_OPTIONS.has(name)) {
-        errors.push(`${rawOpt} is not allowed in Worker execArgv`);
-        continue;
-      }
-      if (!(name in options)) {
-        errors.push(`bad option: ${rawOpt}`);
+      if (PER_PROCESS_OPTIONS.has(name) || !(name in options)) {
+        errors.push(raw);
         continue;
       }
       if (typeof options[name] === 'boolean') {
-        if (value !== undefined) errors.push(`bad option: ${raw}`);
+        if (value !== undefined) errors.push(raw);
       } else if (value === undefined) {
         if (i >= tokens.length) errors.push(`${rawOpt} requires an argument`);
         else i++;

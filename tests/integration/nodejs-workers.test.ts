@@ -621,13 +621,24 @@ describe('Node.js runtime: worker_threads', { skip }, () => {
         assert.strictEqual(process.env.H5_SHARED_KEY, undefined);
         delete process.env.H5_SHARED_CHILD;
 
-        // 2. Worker execArgv & NODE_OPTIONS validation + --trace-exit.
-        for (const bad of [['--unknown-h5-flag'], ['--title=nope'], ['--expose-gc'], ['--redirect-warnings']]) {
-          assert.throws(() => new Worker('', { eval: true, execArgv: bad }), { code: 'ERR_WORKER_INVALID_EXEC_ARGV' });
+        // 2. Worker execArgv & NODE_OPTIONS validation (exact Node message wording) + --trace-exit.
+        for (const [bad, expected] of [
+          [['--unknown-h5-flag'], 'Initiated Worker with invalid execArgv flags: --unknown-h5-flag'],
+          [['--title=nope'], 'Initiated Worker with invalid execArgv flags: --title=nope'],
+          [['--expose-gc'], 'Initiated Worker with invalid execArgv flags: --expose-gc'],
+          [['--redirect-warnings'], 'Initiated Worker with invalid execArgv flags: --redirect-warnings requires an argument'],
+        ]) {
+          assert.throws(() => new Worker('', { eval: true, execArgv: bad }), {
+            code: 'ERR_WORKER_INVALID_EXEC_ARGV',
+            message: expected,
+          });
         }
         assert.throws(
           () => new Worker('', { eval: true, env: { ...process.env, NODE_OPTIONS: '--unknown-h5-flag' } }),
-          { code: 'ERR_WORKER_INVALID_EXEC_ARGV' },
+          {
+            code: 'ERR_WORKER_INVALID_EXEC_ARGV',
+            message: 'Initiated Worker with invalid NODE_OPTIONS env variable: --unknown-h5-flag is not allowed in NODE_OPTIONS',
+          },
         );
         // Per-process flag in NODE_OPTIONS is allowed, and --trace-exit logs stack trace on process stderr.
         const traceRes = spawnSync(process.execPath, [
