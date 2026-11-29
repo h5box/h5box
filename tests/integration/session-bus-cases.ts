@@ -2,12 +2,13 @@
 
 /**
  * A D-Bus client in Python that speaks the protocol itself (struct, socket), at $DBUS_SESSION_BUS_ADDRESS:
- * `request [method=SaveFile] [multiple] [directory] [filters] [current=N] [name=X] [folder=X] [close=MS]` asks the file
- * chooser portal once (`rule=before|never|after:MS`: when it adds its match rule for the Response) and prints "asked",
- * how the Response came after the handle (whether in the same round of reads: each round reads, as libdbus does, until a
- * read would wait), then "response <code> <results as JSON> in <ms> ms" (or "error <name> in <ms>
- * ms (<ms> ms from connecting)"; with close=, "closed: ok" and whether a Response came); `malformed` sends what breaks the protocol on three
- * connections and prints what came back before each was closed, then whether another connection still works and its user;
+ * `request [method=SaveFile] [multiple] [directory] [filters] [current=N] [name=X] [folder=X] [title=X] [label=X]
+ * [close=MS | closeon=PATH]` asks the file chooser portal once (`rule=before|never|after:MS`: when it adds its match
+ * rule for the Response) and prints "asked", how the Response came after the handle (whether in the same round of
+ * reads: each round reads, as libdbus does, until a read would wait), then "response <code> <results as JSON> in <ms>
+ * ms" (or "error <name> in <ms> ms (<ms> ms from connecting)"; with close=, or once PATH is there with closeon=,
+ * "closed: ok" and whether a Response came); `malformed` sends what breaks the protocol on three connections and
+ * prints what came back before each was closed, then whether another connection still works and its user;
  * `flood N PER SIZE` opens N connections that do not read, sends each PER calls (no reply asked) of SIZE bytes from
  * another, and prints "flooded" and then whether that one still gets the bus's answer (`flood N PER SIZE HOLD`: then holds
  * the connections open HOLD ms).
@@ -163,7 +164,7 @@ class Conn:
 def request(args):
     t0 = ms()
     c = Conn()
-    method, opts, close, rule = 'OpenFile', {}, None, 'before'
+    method, opts, close, rule, title, closeon = 'OpenFile', {}, None, 'before', 'Pick', None
     filters = [['Text', [[0, '*.txt'], [1, 'text/plain']]], ['All', [[0, '*']]]]
     token = 'py%d' % os.getpid()
     opts['handle_token'] = ('s', token)
@@ -177,19 +178,24 @@ def request(args):
         elif k == 'name': opts['current_name'] = ('s', v)
         elif k == 'folder': opts['current_folder'] = ('ay', list(v.encode() + b'\0'))
         elif k == 'close': close = int(v)
+        elif k == 'closeon': closeon = v
+        elif k == 'title': title = v
+        elif k == 'label': opts['accept_label'] = ('s', v)
         elif k == 'rule': rule = v
     path = '/org/freedesktop/portal/desktop/request/%s/%s' % (c.name[1:].replace('.', '_'), token)
     match = lambda: c.call('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus', 'AddMatch', 's', ["type='signal',sender='org.freedesktop.portal.Desktop',interface='org.freedesktop.portal.Request',member='Response',path='%s'" % path])
     if rule == 'before': match()
     t = ms()
-    r = c.call('org.freedesktop.portal.Desktop', '/org/freedesktop/portal/desktop', 'org.freedesktop.portal.FileChooser', method, 'ssa{sv}', ['', 'Pick', opts])
+    r = c.call('org.freedesktop.portal.Desktop', '/org/freedesktop/portal/desktop', 'org.freedesktop.portal.FileChooser', method, 'ssa{sv}', ['', title, opts])
     if r['error']:
         print('error %s in %d ms (%d ms from connecting)' % (r['error'], ms() - t, ms() - t0), flush=True)
         return
     assert r['body'][0] == path, r
     print('asked', flush=True)
-    if close is not None:
-        time.sleep(close / 1000)
+    if close is not None or closeon:
+        if closeon:
+            while not os.path.exists(closeon): time.sleep(0.02)
+        else: time.sleep(close / 1000)
         print('closed: %s' % (c.call('org.freedesktop.portal.Desktop', path, 'org.freedesktop.portal.Request', 'Close')['error'] or 'ok'), flush=True)
         c.call('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus', 'GetId')
         print('no Response: %s' % (not any(m['member'] == 'Response' for m in c.queue)), flush=True)
