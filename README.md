@@ -62,8 +62,9 @@ await box.run('/bin/sh', [], { terminal: term, cwd: '/root' });
 - `rootfs` 是根文件系统镜像，`npm run build` 生成 `demo/rootfs.h5img`。
 - 页面必须跨源隔离，响应头要带 `Cross-Origin-Opener-Policy: same-origin` 和 `Cross-Origin-Embedder-Policy: require-corp`。
   用 `boot({ frame })` 且 frame 页面带 `Document-Isolation-Policy` 时，Chromium 137 起嵌入页面可以不隔离；不满足时 `boot()` 以 `code === 'EOPNOTSUPP'` 拒绝。
+  `boot({ frame })` 时镜像由 frame 去取：`rootfs` 的相对地址按嵌入页面解析，frame 跨源取不到会报 `EIO`，镜像要放在 frame 那个源上、写完整地址。
 - `dist/` 里的文件放在同一目录（`lite.*` 只在回退时加载，`frame.*` 只在 `boot({ frame })` 时用，`display.bus.js` 只在盒里程序连会话总线时加载）；`portal.sw.js` 放在站点根路径。
-- 部署建议：`.js` 用 brotli（或 gzip）发，启动要的三个脚本 678 KB 压成约 204 KB；镜像的 Range 响应不要再压缩（块本身已压缩）。
+- 部署建议：`.js` 用 brotli（或 gzip）发，启动要的三个脚本 718 KB，brotli 压成约 215 KB；镜像的 Range 响应不要再压缩（块本身已压缩）。
   `dist/` 放在带版本号的路径下、发长缓存（`immutable`），第二次访问就不用逐个重新验证；`portal.sw.js` 与镜像不要这样缓存（镜像同一地址换内容时，启动要向服务器核对头和索引）。
   启动的体积与耗时见 [`docs/status.md`](docs/status.md) 的“嵌入方启动成本”。
 - 站点的 Content-Security-Policy 如果不允许 `blob:` worker，给 `boot()` 传 `cacheWorkerScript: false`。
