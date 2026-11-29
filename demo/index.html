@@ -3,303 +3,174 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>h5box demo</title>
-    <link rel="stylesheet" href="dist/xterm.css" />
+    <title>h5box</title>
+    <meta name="color-scheme" content="dark" />
     <style>
-      :root {
-        --bg: #0d1117;
-        --panel: #161b22;
-        --border: #30363d;
-        --text: #e6edf3;
-        --muted: #8b949e;
-        --accent: #3fb950;
-        --warn: #d29922;
-        --error: #f85149;
-        --mono: ui-monospace, 'SF Mono', 'Cascadia Code', Menlo, Consolas, 'Liberation Mono', monospace;
-      }
-      * {
-        box-sizing: border-box;
-      }
       html,
       body {
+        margin: 0;
         height: 100%;
-        margin: 0;
+        overflow: hidden;
+        background: #0a1024;
       }
-      body {
-        background: var(--bg);
-        color: var(--text);
-        font: 14px/1.5 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-        display: flex;
-        flex-direction: column;
+      #screen {
+        position: fixed;
+        inset: 0;
       }
-      header {
-        display: flex;
-        align-items: baseline;
-        gap: 12px;
-        padding: 10px 16px;
-        border-bottom: 1px solid var(--border);
-        flex-wrap: wrap;
-      }
-      header h1 {
-        font: 600 16px var(--mono);
-        margin: 0;
-      }
-      header .tagline {
-        color: var(--muted);
-        flex: 1;
-        min-width: 12ch;
-      }
-      #status {
-        font: 12px var(--mono);
-        padding: 2px 10px;
-        border: 1px solid var(--border);
-        border-radius: 999px;
-        color: var(--warn);
-        white-space: nowrap;
-      }
-      #status[data-state='ready'] {
-        color: var(--accent);
-      }
-      #status[data-state='error'] {
-        color: var(--error);
-      }
-      #activity-toggle[aria-pressed='true'] {
-        border-color: var(--accent);
-      }
-      #activity {
-        list-style: none;
-        margin: 0 0 8px;
-        padding: 0;
-        max-height: 260px;
-        overflow: auto;
-        font: 11px/1.45 var(--mono);
-        color: var(--muted);
-      }
-      #activity li {
-        overflow-wrap: anywhere;
-      }
-      #activity [data-type='exec'] {
-        color: var(--text);
-      }
-      #activity [data-type^='file'] {
-        color: #d2a8ff;
-      }
-      #activity [data-type='net'],
-      #activity [data-type='listen'] {
-        color: #58a6ff;
-      }
-      #activity [data-type='limit'] {
-        color: var(--error);
-      }
-      #activity [data-type^='tool'] {
-        color: var(--warn);
-      }
-      main {
-        flex: 1;
-        min-height: 0;
+      #splash {
+        position: fixed;
+        inset: 0;
         display: grid;
-        grid-template-columns: minmax(0, 1fr) 300px;
+        place-items: center;
+        background: radial-gradient(ellipse at 50% 40%, #16224a 0%, #0a1024 60%, #070b18 100%);
+        color: #e8ecf8;
+        font: 15px/1.5 system-ui, -apple-system, 'Segoe UI', Roboto, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+        transition: opacity 0.45s ease;
+        z-index: 1;
       }
-      #terminal {
-        min-width: 0;
-        min-height: 0;
-        padding: 10px 6px 10px 12px;
+      #splash.gone {
+        opacity: 0;
+        pointer-events: none;
+      }
+      .card {
+        width: min(440px, calc(100vw - 48px));
+        text-align: center;
+      }
+      .name {
+        font: 300 44px/1 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+        letter-spacing: 0.06em;
+        margin: 0 0 6px;
+      }
+      .tagline {
+        color: #8e9abd;
+        margin: 0 0 40px;
+        font-size: 14px;
+      }
+      .bar {
+        height: 4px;
+        border-radius: 2px;
+        background: rgba(255, 255, 255, 0.1);
         overflow: hidden;
       }
-      aside {
-        border-left: 1px solid var(--border);
-        background: var(--panel);
-        padding: 12px 14px;
-        overflow: auto;
-        font-size: 13px;
+      /* Something moves while a step goes on: how far it is, no one knows. */
+      .bar {
+        background-image: linear-gradient(90deg, transparent, rgba(106, 168, 255, 0.35), transparent);
+        background-size: 40% 100%;
+        background-repeat: no-repeat;
+        animation: sweep 1.6s ease-in-out infinite;
       }
-      aside h2 {
-        font: 600 11px system-ui, sans-serif;
-        letter-spacing: 0.08em;
-        text-transform: uppercase;
-        color: var(--muted);
-        margin: 0 0 8px;
+      @keyframes sweep {
+        from {
+          background-position: -60% 0;
+        }
+        to {
+          background-position: 160% 0;
+        }
       }
-      aside section + section {
-        margin-top: 20px;
+      #splash:not([data-state='booting']) .bar {
+        visibility: hidden;
       }
-      table {
-        width: 100%;
-        border-collapse: collapse;
-        font: 12px var(--mono);
-      }
-      th {
-        text-align: left;
-        color: var(--muted);
-        font-weight: normal;
-        padding: 0 6px 4px 0;
-      }
-      td {
-        padding: 2px 6px 2px 0;
-        vertical-align: top;
-        overflow-wrap: anywhere;
-      }
-      td.pid {
-        color: var(--accent);
-        white-space: nowrap;
-      }
-      .buttons {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 6px;
-      }
-      button {
-        font: 12px var(--mono);
-        color: var(--text);
-        background: #21262d;
-        border: 1px solid var(--border);
-        border-radius: 6px;
-        padding: 4px 10px;
-        cursor: pointer;
-      }
-      button:hover {
-        border-color: var(--muted);
-      }
-      button:disabled {
-        opacity: 0.5;
-        cursor: default;
-      }
-      aside p {
-        color: var(--muted);
-        margin: 0 0 8px;
-      }
-      #portals a {
+      .bar i {
         display: block;
-        font: 12px var(--mono);
-        color: #58a6ff;
+        height: 100%;
+        width: 0;
+        background: #6aa8ff;
+        border-radius: 2px;
+        transition: width 0.3s ease;
+      }
+      #step {
+        margin: 14px 0 0;
+        min-height: 1.5em;
+        /* Lines of about the same length: none left with a word or two. */
+        text-wrap: balance;
+      }
+      #detail {
+        margin: 4px 0 0;
+        text-wrap: balance;
+        color: #8e9abd;
+        font-size: 13px;
+        min-height: 1.5em;
         overflow-wrap: anywhere;
-        margin-bottom: 6px;
       }
-      #portals button[data-share] {
-        margin: -2px 0 8px;
+      #splash[data-state='failed'] #step {
+        font-weight: 600;
       }
-      #portals a.public.offline {
-        color: var(--muted);
+      #detail code {
+        font: 12px ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+        color: #b7c0dc;
       }
-      #portals [hidden] {
+      .actions {
+        margin-top: 24px;
+        display: flex;
+        gap: 12px;
+        justify-content: center;
+      }
+      .actions[hidden] {
         display: none;
       }
-      #preview {
-        width: 100%;
-        height: 220px;
-        border: 1px solid var(--border);
+      .actions button {
+        font: inherit;
+        padding: 7px 18px;
         border-radius: 6px;
-        background: #fff;
-        margin-top: 4px;
+        border: 1px solid rgba(255, 255, 255, 0.2);
+        background: rgba(255, 255, 255, 0.06);
+        color: inherit;
+        cursor: pointer;
       }
-      aside code {
-        font: 12px var(--mono);
-        color: var(--text);
+      .actions button.primary {
+        background: #6aa8ff;
+        border-color: #6aa8ff;
+        color: #0a1024;
       }
-      #download {
-        margin-top: 8px;
+      .actions button:focus-visible {
+        outline: 2px solid #fff;
+        outline-offset: 2px;
       }
-      #download input {
-        flex: 1;
-        min-width: 0;
-        font: 12px var(--mono);
-        color: var(--text);
-        background: var(--bg);
-        border: 1px solid var(--border);
-        border-radius: 6px;
-        padding: 4px 8px;
+      #notice {
+        position: fixed;
+        top: 12px;
+        left: 50%;
+        transform: translateX(-50%);
+        max-width: calc(100vw - 32px);
+        padding: 8px 14px;
+        border-radius: 8px;
+        background: rgba(20, 24, 40, 0.92);
+        color: #f2d48a;
+        font: 13px system-ui, -apple-system, 'Segoe UI', Roboto, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
+        cursor: pointer;
+        text-wrap: balance;
+        z-index: 2;
       }
-      #files-status,
-      #work-status,
-      #folder-status {
-        margin-top: 8px;
-        font: 12px var(--mono);
-        overflow-wrap: anywhere;
-      }
-      @media (max-width: 760px) {
-        main {
-          grid-template-columns: minmax(0, 1fr);
-          grid-template-rows: minmax(260px, 1fr) auto;
+      @media (prefers-reduced-motion: reduce) {
+        #splash,
+        .bar i {
+          transition: none;
         }
-        aside {
-          border-left: 0;
-          border-top: 1px solid var(--border);
-          max-height: 40vh;
+        .bar {
+          animation: none;
         }
       }
     </style>
   </head>
   <body>
-    <header>
-      <h1>h5box</h1>
-      <span class="tagline">A Linux-compatible kernel in your browser tab</span>
-      <span id="status" data-state="booting">booting…</span>
-      <button type="button" id="activity-toggle" aria-pressed="false" hidden>activity</button>
-    </header>
-    <main>
-      <div id="terminal"></div>
-      <aside>
-        <section id="activity-section" hidden>
-          <h2>Activity</h2>
-          <ol id="activity"></ol>
-          <div class="buttons"><button type="button" id="activity-export">export JSON Lines</button></div>
-        </section>
-        <section>
-          <h2>Processes</h2>
-          <table>
-            <thead>
-              <tr>
-                <th>pid</th>
-                <th>command</th>
-              </tr>
-            </thead>
-            <tbody id="processes"></tbody>
-          </table>
-        </section>
-        <section>
-          <h2>Try</h2>
-          <div class="buttons" id="snippets"></div>
-        </section>
-        <section>
-          <h2>Portals</h2>
-          <p id="portals-empty">Servers listening inside the box appear here. Try the <code>httpd</code> command above.</p>
-          <div id="portals"></div>
-          <iframe id="preview" name="preview" title="Portal preview" hidden></iframe>
-        </section>
-        <section>
-          <h2>Files</h2>
-          <p>
-            Files you pick or drop show up in <code>/mnt/files</code>, read in place, never copied.
-            <code>/mnt/work</code> is kept in the browser's storage.
-          </p>
-          <div class="buttons">
-            <button type="button" id="files-pick">pick files</button>
-            <input type="file" id="files-input" multiple hidden />
-            <button type="button" id="folder-pick" hidden>open a folder</button>
-          </div>
-          <form id="download" class="buttons">
-            <input name="path" placeholder="/mnt/work/out.mp4" aria-label="path of a file to download" />
-            <button>download</button>
-          </form>
-          <p id="files-status"></p>
-          <p id="work-status"></p>
-          <p id="folder-status"></p>
-        </section>
-        <section>
-          <h2>What is running here</h2>
-          <p>
-            A kernel written in TypeScript runs in a worker. Each command is a WebAssembly program in its own
-            worker, making Linux system calls (<code>fork</code>, <code>execve</code>, <code>pipe</code>,
-            <code>mmap</code>, signals…) through shared memory.
-          </p>
-          <p>
-            Files live in this tab's memory; <code>/root</code> is a volume, saved in the browser and
-            mounted again on reload, and the rest starts afresh. Programs in the box reach the
-            network only as the status bar says (by default HTTP(S) to sites that allow cross-origin requests).
-          </p>
-        </section>
-      </aside>
-    </main>
-    <script type="module" src="dist/main.js"></script>
+    <div id="screen"></div>
+    <div id="splash" data-state="booting">
+      <div class="card">
+        <p class="name">h5box</p>
+        <p class="tagline" id="tagline"></p>
+        <div class="bar" aria-hidden="true"><i id="bar"></i></div>
+        <p id="step" role="status"></p>
+        <p id="detail"></p>
+        <div class="actions" id="actions" hidden></div>
+      </div>
+    </div>
+    <div id="notice" role="status" hidden></div>
+    <!-- Without the page's own script there is nothing to say why: say it here. -->
+    <script
+      type="module"
+      src="dist/computer.js"
+      onerror="document.getElementById('splash').dataset.state = 'failed'; document.getElementById('step').textContent = /^zh/i.test(new URLSearchParams(location.search).get('lang') || navigator.language) ? '有个文件没下载下来（computer.js）。检查一下网络，再刷新页面。' : 'A file did not download (computer.js). Check your network, then reload the page.'"
+    ></script>
   </body>
 </html>

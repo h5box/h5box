@@ -42,6 +42,8 @@ export interface Files {
   stat(path: string, link?: boolean): Promise<FileEntry>;
   /** How far below directory `dir` the directory `path` is (0: it is `dir`, -1: not below it): by what they are, whatever the paths to them. */
   within(path: string, dir: string): Promise<number>;
+  /** EBUSY where something is mounted on `path` or anywhere in what it holds (what remove() refuses, asked first). */
+  unmounted(path: string): Promise<void>;
   /** Whether what is in directory `path` can be changed (not on a read-only file system, nor a mount that needs a grant). */
   writable(path: string): Promise<boolean>;
   /** At most `length` bytes (CHUNK at most) from `offset`. */
@@ -92,6 +94,7 @@ export function boxFiles(call: DisplayCall, page = LIST_MAX): Files {
     list: (path, after) => files('list', path, { after, limit: page }),
     stat: (path, link) => files('stat', path, link ? { link } : undefined),
     within: (path, dir) => files('within', path, dir),
+    unmounted: (path) => files('unmounted', path),
     writable: (path) => files('writable', path),
     read: (path, offset, length) => files('read', path, { offset, length }),
     async blob(path, type = '', progress) {

@@ -213,6 +213,10 @@ export class PageFiles {
       }
       case 'within':
         return this.within(pathArg('path', args[0]), pathArg('dir', args[1]));
+      case 'unmounted':
+        // Asked before a deletion for good: what remove() would refuse, found before the user is asked.
+        this.unmounted(pathArg('path', args[0]), true);
+        return undefined;
       case 'writable':
         return !this.vfs.readOnlyAt(this.resolved(pathArg('path', args[0])), this.cred, null);
       default:

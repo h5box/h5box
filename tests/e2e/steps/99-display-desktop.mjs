@@ -2,7 +2,7 @@
 // an image of its own (foot and sdl3-demo with their desktop entries, from the program package apps-dk1 on; a launcher
 // that quits at once): the launchers of ~/Desktop (from /etc/skel) drawn with their icons and localized names; a double
 // click on foot starts it, a taskbar button with its icon comes for its window, "starting" shows meanwhile; the
-// launcher (the file explorer first) opens by click and by keyboard and starts sdl3-demo; the desktop's icons by keyboard; a launch that quits
+// launcher (the task manager first) opens by click and by keyboard and starts sdl3-demo; the desktop's icons by keyboard; a launch that quits
 // says so; buttons with roles and names; at devicePixelRatio 2 the icons are drawn at twice the pixels. Without
 // desktop, attach() is as before: no desktop.js, the panel as it was. In a frame on another origin the same, the
 // desktop in the frame's document (Playwright's Firefox delivers no input into a cross-origin iframe: there the
@@ -63,7 +63,8 @@ function look() {
     launcher: launcher && { label: launcher.getAttribute('aria-label'), popup: launcher.getAttribute('aria-haspopup'), expanded: launcher.getAttribute('aria-expanded'), x: lr.left + lr.width / 2, y: lr.top + lr.height / 2, size: [lr.width, lr.height], off: ((g) => [g.left + g.width / 2 - lr.left - lr.width / 2, g.top + g.height / 2 - lr.top - lr.height / 2])(launcher.querySelector('svg').getBoundingClientRect()) },
     menu: launcher ? { hidden: !menu, role: menu?.getAttribute('role') ?? null, items: [...(menu?.querySelectorAll('[role="menuitem"]') ?? [])].map((b) => b.textContent) } : null,
     clock: root.querySelector('.clock')?.textContent ?? null,
-    pin: root.querySelector('.panel .pin')?.getAttribute('aria-label') ?? null,
+    // The taskbar's own buttons beside the windows' (the launcher, the failed operations' tray).
+    own: [...root.querySelectorAll('.panel > button')].map((b) => b.className),
     launching: [...root.querySelectorAll('.launching')].map((d) => d.textContent),
     toast: root.querySelector('.toast:not([hidden])')?.textContent ?? null,
     focus: active ? `${active.tagName.toLowerCase()}.${active.className}:${active.getAttribute('role') ?? ''}:${active.textContent}` : null,
@@ -206,8 +207,8 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
     // Its button is a square (as high as the taskbar within its padding), its picture in the middle of it.
     assert.ok(s.launcher.size[0] === s.launcher.size[1] && s.launcher.size[1] >= 30 && s.launcher.off.every((d) => Math.abs(d) <= 0.5), JSON.stringify(s.launcher));
     assert.match(s.clock, /\d{1,2}:\d{2}/);
-    // The file explorer, pinned beside the launcher (the file windows: 99-display-shell-files.mjs).
-    assert.equal(s.pin, '文件资源管理器');
+    // Nothing pinned beside the launcher (the file windows open from This PC: 99-display-shell-files.mjs).
+    assert.deepEqual(s.own, ['launcher', 'f-tray']);
     assert.ok(s.scripts.includes('desktop.js'), JSON.stringify(s.scripts));
     numbers.push(`${label}: attach() to the desktop drawn ${Math.round(s.timings.drawn - t0)} ms (listed ${Math.round(s.timings.listed - t0)} ms)`);
     await shot(p, `${label}-desktop`);
@@ -234,8 +235,8 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
     if (input) {
       await clickIn(p, s.launcher.x, s.launcher.y);
       s = await until(p, frame, (x) => x.menu && !x.menu.hidden, 'the launcher open');
-      // The desktop's own file explorer first; then the applications by name, as the language sorts them.
-      const order = ['文件资源管理器', '任务管理器', ...(await p.evaluate(() => ['终端', 'SDL3 演示', '马上退出'].sort(new Intl.Collator('zh-CN').compare)))];
+      // The desktop's own task manager first (no file explorer); then the applications by name, as the language sorts them.
+      const order = ['任务管理器', ...(await p.evaluate(() => ['终端', 'SDL3 演示', '马上退出'].sort(new Intl.Collator('zh-CN').compare)))];
       assert.deepEqual([s.menu.role, s.menu.items, s.launcher.expanded], ['menu', order, 'true']);
       assert.equal(s.focus, `button.:menuitem:${order[0]}`);
       await shot(p, `${label}-launcher`);
@@ -382,7 +383,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
       const p = await open({ viewport: { width: 1000, height: 700 } });
       await start(p, false, {});
       const s = await until(p, false, (x) => x.panel.label, 'the shell');
-      assert.deepEqual([s.desk, s.launcher, s.pin, s.menu, s.clock, s.panel.label, s.panel.height], [null, null, null, null, null, 'Windows', 36]);
+      assert.deepEqual([s.desk, s.launcher, s.own, s.menu, s.clock, s.panel.label, s.panel.height], [null, null, [], null, null, 'Windows', 36]);
       assert.deepEqual(s.scripts.sort(), ['screen.js', 'shell.js']);
       await p.evaluate(() => window.box.shutdown());
     });
@@ -409,7 +410,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
       await clickIn(p, s.launcher.x, s.launcher.y);
       s = await until(p, false, (x) => x.menu && !x.menu.hidden, 'the launcher open');
       // Listed though NoDisplay (the embedder named it); its name as text, no element of it.
-      assert.deepEqual([s.menu.items, s.markup], [['File Explorer', 'Task Manager', 'Quits', MARKUP, 'Terminal'], 0]);
+      assert.deepEqual([s.menu.items, s.markup], [['Task Manager', 'Quits', MARKUP, 'Terminal'], 0]);
       await p.keyboard.press('Escape');
       // And so in the word that it quit, with its stderr.
       await p.evaluate(() => window.box.display.launch('markup.desktop'));

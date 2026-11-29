@@ -25,6 +25,7 @@ export interface FrameBoot {
   network?: NetworkBoot;
   jsExecutables?: boolean;
   workerReuse?: boolean | WorkerReuse;
+  fileLeases?: boolean;
   memory?: number;
   limits?: BoxLimits;
   audit?: boolean | AuditOptions;

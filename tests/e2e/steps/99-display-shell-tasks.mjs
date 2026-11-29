@@ -2,7 +2,7 @@
 // and in a frame on another origin. Its image is its own (the shared test image cache): the bundled toolbox and wlwin
 // (tests/programs/wlwin.c) registered as an application, whose window makes its process an application's.
 //
-// Opened from the launcher (its second entry) and from the taskbar's menu: one window at most, the one there raised with
+// Opened from the launcher (its first entry) and from the taskbar's menu: one window at most, the one there raised with
 // the keyboard. A table as a screen reader is told of it (a grid, its column headers sorted or not, rows chosen or not)
 // in two groups; the keys choose, sort is by the headers; Delete ends a process. In the page (where the test can stand
 // between the screen and the kernel, and runs the page's clock): it reads the processes only while it can be seen;
@@ -167,11 +167,11 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     }
     let s = await state(p, frame);
     assert.deepEqual(s.scripts, ['desktop.js'], 'no task manager before it is opened');
-    // The launcher: the file explorer, the task manager, a line, the applications.
+    // The launcher: the task manager, a line, the applications.
     await click(p, s.launcher);
     s = await shows(p, frame, "the launcher's menu", (x) => x.menu.length === 1);
-    assert.deepEqual([s.menu[0].items.map((i) => i.text), s.menu[0].lines], [['File Explorer', 'Task Manager', 'Term'], 1]);
-    await click(p, s.menu[0].items[1]);
+    assert.deepEqual([s.menu[0].items.map((i) => i.text), s.menu[0].lines], [['Task Manager', 'Term'], 1]);
+    await click(p, s.menu[0].items[0]);
     const id = (await until(p, 'its window', async () => (await windows(p)).find((w) => w.kind === 'tasks'))).id;
     s = await shows(p, frame, 'its table read', (x) => x.tm && rows(x, 'Apps').length === 1 && rows(x, 'Background').some((r) => r.name === 'sleep'));
     assert.deepEqual(s.scripts, ['desktop.js', 'desktop.tasks.js']);
@@ -260,7 +260,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     let s = await state(p, false);
     await click(p, s.launcher);
     s = await shows(p, false, "the launcher's menu", (x) => x.menu.length === 1);
-    await click(p, s.menu[0].items[1]);
+    await click(p, s.menu[0].items[0]);
     s = await shows(p, false, 'its table read', (x) => named(x, 'sleep'));
     assert.equal(s.tm.outer, 'null null', 'the grid is named once');
     const tid = (await windows(p)).find((w) => w.kind === 'tasks').id;
@@ -404,12 +404,20 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     s = await state(p, false);
     await click(p, s.launcher);
     s = await shows(p, false, "the launcher's menu", (x) => x.menu.length === 1);
-    await click(p, s.menu[0].items[1]);
-    s = await shows(p, false, 'too many', (x) => x.toast === 'The desktop has 16 windows of its own open already: close one first.');
-    await click(p, s.launcher);
-    s = await shows(p, false, "the launcher's menu", (x) => x.menu.length === 1);
-    await p.evaluate(() => document.querySelector('#screen > div').shadowRoot.querySelector('.toast').setAttribute('hidden', ''));
     await click(p, s.menu[0].items[0]);
+    s = await shows(p, false, 'too many', (x) => x.toast === 'The desktop has 16 windows of its own open already: close one first.');
+    // A file window from This PC on the desktop (the windows minimized off it).
+    await p.evaluate(() => window.box.display.windows().then((ws) => Promise.all(ws.map((w) => window.box.display.update(w.id, { state: 'minimized' })))));
+    await p.evaluate(() => document.querySelector('#screen > div').shadowRoot.querySelector('.toast').setAttribute('hidden', ''));
+    const pc = await until(p, 'This PC in sight', () =>
+      p.evaluate(() => {
+        const root = document.querySelector('#screen > div').shadowRoot;
+        const icon = [...root.querySelectorAll('.desk .icon')].find((b) => b.querySelector('span')?.textContent === 'This PC');
+        const r = icon?.getBoundingClientRect();
+        return r && root.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)?.closest('.icon') === icon ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : null;
+      }),
+    );
+    await p.mouse.dblclick(pc.x, pc.y);
     s = await shows(p, false, 'too many, for a file window', (x) => x.toast === 'The desktop has 16 windows of its own open already: close one first.');
     assert.equal((await windows(p)).filter((w) => w.kind).length, 16);
 

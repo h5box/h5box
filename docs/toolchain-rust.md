@@ -388,7 +388,8 @@ egui 自己的 AccessKit 树。构建去掉平台读屏器、自动更新和 X11
 
 FreeType、Expat 和 fontconfig 与 foot 共用 `build-font-libs.sh` 的配方。静态表也提供
 `FcFreeTypeQuery`、`FcPatternGetFTFace`。翻译只取 `craft-i18n.rev` 对应的 `locales/zh-hans`，
-经 `CRAFT_I18N_PATCHES` 打上 `wordcraft-i18n-brand.patch`，不取字典或断字表。配方从 craft-fonts 取
+经 `CRAFT_I18N_PATCHES` 打上 `wordcraft-i18n-brand.patch` 与 `wordcraft-i18n-start-screen.patch`（补上首页“最近”为空时的
+提示 `Files you open show here.`），不取字典或断字表。配方从 craft-fonts 取
 Noto Sans CJK SC，按翻译裁出界面用字，文档字体仍由 fontconfig 查找。工作区末尾另打不分平台的
 `wordcraft-brand.patch`，把界面可见名称与窗口标题改为简中“文档”/其余语言 `Documents`、去掉标题栏/侧栏/功能区/按键提示/偏好设置里的所有
 Discord 入口及“关于”里的官网与源码外链（示例文档的社区链接、`wordcraft-cli` 的 MCP 说明里的社区一句也去掉，`websiteUrl` 改为上游源码地址），并重写“关于”首屏（保留上游版本与版权行、说明基于开源项目 WordCraft）加程序内“许可”页（纯文本上游源码地址与

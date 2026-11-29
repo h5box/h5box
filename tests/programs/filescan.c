@@ -2,9 +2,12 @@
 // tests/compat/profile.mjs (where the time of concurrent system calls goes,
 // docs/compat.md), not a test.
 //
-//   filescan setup N        creates N files of 1 KiB in /tmp/filescan
-//   filescan threads T N    T threads open, fstat, read to the end and close their share of the N files
-//   filescan procs T N      the same with T processes
+//   filescan setup N [BYTES]      creates N files of 1 KiB (or BYTES) in /tmp/filescan
+//   filescan threads T N [THINK]  T threads open, fstat, read to the end (4 KiB at a time) and close their share of the N files
+//   filescan procs T N [THINK]    the same with T processes
+//
+// THINK: microseconds each spends computing after a file, as a program that does something with what it read
+// (the kernel has gone to sleep by its next call, where the host lets it: docs/compat.md).
 //
 // The clock starts once every thread or process is up and waiting, so starting
 // them is not counted. Prints the wall time and the time per file.
@@ -38,6 +41,9 @@ static const char *path_of(int i, char *buf) {
   return buf;
 }
 
+/* Microseconds of computing after each file. */
+static int think_us;
+
 /* Reads files first, first + step, ... below count: open, fstat, read to the end, close. */
 static void scan(int first, int step, int count) {
   char p[64];
@@ -51,6 +57,10 @@ static void scan(int first, int step, int count) {
     while ((n = sys_read(fd, buf, sizeof buf)) > 0) total += n;
     CHECK(n == 0 && total == st.size);
     sys_close(fd);
+    // (The clock is read without the kernel.)
+    if (think_us)
+      for (i64 until = now_us() + think_us; now_us() < until;) {
+      }
   }
 }
 
@@ -121,26 +131,32 @@ static i64 run_procs(int t, int count) {
 }
 
 int app_main(int argc, char **argv) {
-  if (argc == 3 && !strcmp(argv[1], "setup")) {
+  if ((argc == 3 || argc == 4) && !strcmp(argv[1], "setup")) {
     int count = atoi(argv[2]);
+    int bytes = argc == 4 ? atoi(argv[3]) : 1024;
     sys_mkdir(DIR, 0755);
     static char data[1024];
     for (int i = 0; i < (int)sizeof data; i++) data[i] = 'a' + i % 26;
     char p[64];
     for (int i = 0; i < count; i++) {
       int fd = (int)sys_open(path_of(i, p), O_CREAT | O_WRONLY | O_TRUNC, 0644);
-      CHECK(fd >= 0 && sys_write(fd, data, sizeof data) == sizeof data);
+      CHECK(fd >= 0);
+      for (int left = bytes; left > 0; left -= (int)sizeof data) {
+        usize n = left < (int)sizeof data ? (usize)left : sizeof data;
+        CHECK(sys_write(fd, data, n) == (i64)n);
+      }
       sys_close(fd);
     }
     print("setup %d files\n", count);
     return 0;
   }
-  if (argc != 4) {
-    eprint("usage: filescan setup N | threads T N | procs T N\n");
+  if (argc != 4 && argc != 5) {
+    eprint("usage: filescan setup N [BYTES] | threads T N [THINK] | procs T N [THINK]\n");
     return 2;
   }
   int t = atoi(argv[2]);
   int count = atoi(argv[3]);
+  think_us = argc == 5 ? atoi(argv[4]) : 0;
   CHECK(t >= 1 && t <= 64);
   int threads = !strcmp(argv[1], "threads");
   i64 us = threads ? run_threads(t, count) : run_procs(t, count);

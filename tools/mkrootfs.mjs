@@ -103,7 +103,7 @@ const WHY = {
   'fonts-office.tar.gz': 'documents lack the metrics-compatible office fonts',
 };
 
-const programName = (file) => APP_FILE.exec(file)[1];
+export const programName = (file) => APP_FILE.exec(file)[1];
 
 /**
  * The files of `appsDir` an image is made of (file name -> host path, in name order) and warnings about

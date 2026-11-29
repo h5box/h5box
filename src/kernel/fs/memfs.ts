@@ -458,8 +458,13 @@ export class MemFile extends Inode {
    * into it (cp over it, O_TRUNC) is an ordinary file, in snapshots. See touchModified().
    */
   volatileUntilChanged = false;
+  /**
+   * The contents: the first `len` bytes of `data`. A thread may be reading them without the kernel (lease.ts),
+   * which ends before they change: the length is set through `len` alone, and bytes are changed in place only in
+   * the buffer reserve() returns, both of which see to it (Inode.leasesEnd).
+   */
   private data: Uint8Array = EMPTY;
-  private len = 0;
+  #len = 0;
   private lazy: LazyContent | null = null;
   private loading: Promise<void> | null = null;
   /** What the contents are, unchanged (a loader, or a mark the kernel set): forgotten at the first change. */
@@ -484,7 +489,15 @@ export class MemFile extends Inode {
   }
 
   get size(): number {
-    return this.len;
+    return this.#len;
+  }
+
+  private get len(): number {
+    return this.#len;
+  }
+  private set len(bytes: number) {
+    this.leasesEnd();
+    this.#len = bytes;
   }
 
   /** Attaches contents that are fetched on first use. */
@@ -702,15 +715,20 @@ export class MemFile extends Inode {
     this.source = null;
   }
 
-  /** Makes room for `capacity` bytes in a buffer of the file's own (a snapshot's is copied first). */
-  private reserve(capacity: number): void {
-    if (capacity <= this.data.byteLength && !this.shared) return;
+  /**
+   * The buffer to change the contents in, with room for `capacity` bytes: the file's own (a snapshot's is copied
+   * first). The caller is about to change bytes in place, so nobody reads the file without the kernel from here on.
+   */
+  private reserve(capacity: number): Uint8Array {
+    this.leasesEnd();
+    if (capacity <= this.data.byteLength && !this.shared) return this.data;
     let cap = Math.max(256, this.shared ? this.len : this.data.byteLength);
     while (cap < capacity) cap = cap < 1 << 20 ? cap * 2 : Math.ceil(cap * 1.5);
     const next = new Uint8Array(cap);
     next.set(this.data.subarray(0, this.len));
     this.data = next;
     this.shared = false;
+    return next;
   }
 
   /** Bytes a change keeps charged although the file lets go of them: its buffer, if a snapshot holds it. */
@@ -749,8 +767,7 @@ export class MemFile extends Inode {
     }
     // Past the end, what comes between is zeros, as new as what is written.
     this.changing(Math.min(pos, this.len), end);
-    this.reserve(end);
-    this.data.set(bytes, pos);
+    this.reserve(end).set(bytes, pos);
     if (end > this.len) this.len = end;
     this.touchModified();
     this.sb.changed(this);
@@ -770,9 +787,8 @@ export class MemFile extends Inode {
     } else if (size < this.len) {
       this.chargeTo(size);
       this.changing(size, this.len);
-      this.reserve(size);
       // Zero the tail so that growing the file again exposes zeros.
-      this.data.fill(0, size, this.len);
+      this.reserve(size).fill(0, size, this.len);
       this.len = size;
       if (size === 0) this.data = EMPTY;
     } else if (size > this.len) {
@@ -808,6 +824,11 @@ export class MemFile extends Inode {
 /** An open file of a MemFile: counted in its `opens` until its last reference goes. */
 class MemFileOpen extends RegularFile {
   declare inode: MemFile;
+
+  /** What stat() tells of a MemFile, and its bytes, change only where its leases end first (Inode's setters, MemFile.len and reserve()). */
+  get leasable(): boolean {
+    return true;
+  }
 
   protected release(): void {
     this.inode.opens--;
