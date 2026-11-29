@@ -2752,6 +2752,13 @@ export class Display implements ClientHost {
 
   private fromPage(screen: Screen, m: FromPage): void {
     try {
+      // Each word of where the keyboard is is answered by a layout (one that changes nothing too), saying it was had: first,
+      // so that the page never waits on one this task failed in (desktop.ts keyboard()).
+      if (m.type === 'keyboard') {
+        screen.heard = Number(m.seq) || 0;
+        screen.layout = '';
+        this.refresh();
+      }
       if (m.type === 'input' || m.type === 'press' || m.type === 'drag' || m.type === 'drop' || m.type === 'paste' || m.type === 'keyboard') this.fromUser(m.type === 'input' ? m.events : []);
       if (m.type === 'input') this.feed(m.events, true);
       else if (m.type === 'leave') {
@@ -2826,10 +2833,6 @@ export class Display implements ClientHost {
       } else if (m.type === 'keyboard') {
         // The user gave the keyboard to the desktop itself: no window has it (the client that had it hears it leave);
         // or to a file window: raised, with the keyboard, as by a press on its frame.
-        // A layout follows each (one that changes nothing too), saying it was had.
-        screen.heard = Number(m.seq) || 0;
-        screen.layout = '';
-        this.refresh();
         const w = m.window === null ? null : this.stack.find((x) => x.id === m.window);
         if (screen.desktop && m.window === null) {
           if (this.focus || this.pageFocus) this.focusOn(null);

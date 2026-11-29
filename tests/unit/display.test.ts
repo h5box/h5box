@@ -4625,6 +4625,40 @@ describe('display: file windows (docs/desktop.md 文件窗口)', () => {
     }
   });
 
+  it("says in its layouts the last word of the page's of where the keyboard is that it had: of this page only, from 0 on each attach; a word sent before it is attached is had", async () => {
+    const { display } = await setup();
+    const heard = (p: ReturnType<typeof attachPage>) => p.toPage.filter((m): m is Extract<ToPage, { type: 'layout' }> => m.type === 'layout').at(-1)?.heard;
+    // A word on its way as the page attaches (the desktop's focus moved before the display had the port): had, answered.
+    const early = new MessageChannel();
+    const painter = new MessageChannel();
+    const toPage: ToPage[] = [];
+    early.port1.onmessage = (ev) => toPage.push(ev.data);
+    early.port1.postMessage({ type: 'keyboard', window: null, seq: 1 } satisfies FromPage);
+    display.attach({ page: early.port2, painter: painter.port2, width: 400, height: 300, scale: 1, visible: true, shell: SHELL, clipboard: false, desktop: true });
+    await until(() => toPage.some((m) => m.type === 'layout' && m.heard === 1), 'the word sent before the attach, had');
+    // The notepad's raise and the desktop's words are one count on one port: had in the order sent, the last one stands.
+    early.port1.postMessage({ type: 'keyboard', window: 99, seq: 2 } satisfies FromPage);
+    early.port1.postMessage({ type: 'keyboard', window: null, seq: 3 } satisfies FromPage);
+    await until(() => toPage.filter((m) => m.type === 'layout').at(-1)?.heard === 3, 'the last word');
+    assert.deepEqual(toPage.flatMap((m) => (m.type === 'layout' && m.heard ? [m.heard] : [])).filter((h, i, a) => i === 0 || h !== a[i - 1]), [1, 2, 3]);
+    early.port1.close();
+    painter.port1.close();
+    // Detached and attached again (the frame loaded anew, the page's screen made anew: its count from 1 again): the
+    // display's from 0, its first layout says so, the new page's first word is had (never one of the old page's).
+    display.detach();
+    const p = desktop(display);
+    try {
+      await until(() => p.toPage.some((m) => m.type === 'layout'), 'a layout');
+      assert.equal(heard(p), 0);
+      p.fromPage({ type: 'keyboard', window: null, seq: 1 });
+      await until(() => heard(p) === 1, 'the new page heard from its first word');
+      // A page's word after the display left it is had by no one: nor is that page's screen there any more to wait on it.
+    } finally {
+      p.close();
+      display.detach();
+    }
+  });
+
   it("tells the page of changes in the directories its views show, settled; of the mounts' changes; the places; none of it without a desktop", async () => {
     const { host, display } = await setup();
     assert.throws(() => display.places(), errno(1, /the desktop's to ask for/));
