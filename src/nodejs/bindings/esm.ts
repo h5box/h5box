@@ -56,7 +56,7 @@ export const IMPORT_HOOK = '__h5box_import';
 /** A direct eval's code: `eval(x)` becomes `eval(__h5box_eval(x, referrer, option))`, still a direct eval. */
 const DIRECT_EVAL = /\beval(?:\s|\)|\/\*[\s\S]*?\*\/)*\(/;
 /** The word eval, or an escaped e, v, a or l that may spell it (`\\u0065val`, `ev\\u{61}l`). */
-export const HAS_EVAL = /\beval\b|\\u(?:00|\{0*)(?:6[15cC]|76)/;
+const HAS_EVAL = /\beval\b|\\u(?:00|\{0*)(?:6[15cC]|76)/;
 const EVAL_HOOK = '__h5box_eval';
 export const INDIRECT_EVAL_HOOK = '__h5box_ie';
 
@@ -1200,8 +1200,8 @@ function indirectEvalEdits(ast: AnyObject, edits: Edit[]): void {
   walk(ast);
 }
 
-const EVAL_SCAN_TOP = /\\u|\/\/[^\r\n\u2028\u2029]*|\/\*[\s\S]*?\*\/|'(?:\\[\s\S]|[^'\\\r\n])*'|"(?:\\[\s\S]|[^"\\\r\n])*"|`|\beval\b|\//g;
-const EVAL_SCAN_TPL = /\\u|\/\/[^\r\n\u2028\u2029]*|\/\*[\s\S]*?\*\/|'(?:\\[\s\S]|[^'\\\r\n])*'|"(?:\\[\s\S]|[^"\\\r\n])*"|`|\beval\b|\/|[{}]/g;
+const EVAL_SCAN_TOP = /\/\/[^\r\n\u2028\u2029]*|\/\*[\s\S]*?\*\/|'(?:\\[\s\S]|[^'\\\r\n])*'|"(?:\\[\s\S]|[^"\\\r\n])*"|`|\beval\b|\/|\\u/g;
+const EVAL_SCAN_TPL = /\/\/[^\r\n\u2028\u2029]*|\/\*[\s\S]*?\*\/|'(?:\\[\s\S]|[^'\\\r\n])*'|"(?:\\[\s\S]|[^"\\\r\n])*"|`|\beval\b|\/|[{}]|\\u/g;
 const TPL_CHUNK = /\\[\s\S]|`|\$\{/g;
 const REGEX_PREV = new Set(['(', '[', '{', ',', ';', ':', '=', '!', '&', '|', '?', '*', '%', '^', '~', '<', '>']);
 const REGEX_KW = new Set(['return', 'case', 'throw', 'in', 'of', 'instanceof', 'typeof', 'void', 'delete', 'new', 'yield', 'await', 'else', 'do']);

@@ -14,7 +14,7 @@ import { LANGUAGE_GLOBALS } from '../host.ts';
 import { utf8Decode } from './buffer.ts';
 import { concat } from './core.ts';
 import { shiftFirstLine } from '../edits.ts';
-import { callerFile, createModuleWrapBinding, HAS_EVAL, INDIRECT_EVAL_HOOK } from './esm.ts';
+import { callerFile, createModuleWrapBinding, INDIRECT_EVAL_HOOK } from './esm.ts';
 import { pausable } from './inspector.ts';
 
 const indirectEval = eval;
@@ -40,7 +40,8 @@ const CLEAN_GLOBAL_PROTO =
     ? globalProtoCandidate
     : null;
 const SIMPLE_PARAM_LIST = /^\s*[A-Za-z_$][\w$]*(?:\s*,\s*[A-Za-z_$][\w$]*)*\s*$/;
-const NEEDS_VM_REWRITE = new RegExp(`\\b(?:import\\s*\\(|await\\b)|${HAS_EVAL.source}`);
+// With esm.ts HAS_EVAL's escapes that may spell eval.
+const NEEDS_VM_REWRITE = /\b(?:import\s*\(|eval\b|await\b)|\\u(?:00|\{0*)(?:6[15cC]|76)/;
 const MAY_DECLARE = /\b(?:var|function)\b/;
 const NEEDS_THIS_BIND = /\b(?:this|eval)\b/;
 const COMPILE_UNSCOPABLES = Object.freeze(Object.assign(Object.create(null), { eval: true, arguments: true }));
