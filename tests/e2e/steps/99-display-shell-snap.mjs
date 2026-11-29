@@ -62,7 +62,7 @@ function look() {
       radius: getComputedStyle(f.querySelector('.edge')).borderTopLeftRadius,
       shown: f.style.display !== 'none',
     })),
-    snap: snap && { ...rect(snap), z: Number(snap.style.zIndex), before: Number(snap.nextElementSibling?.dataset.window), animation: `${getComputedStyle(snap).animationName} ${getComputedStyle(snap).animationDuration}`, events: getComputedStyle(snap).pointerEvents, fading: snap.getAnimations().length > 0 },
+    snap: snap && { ...rect(snap), z: Number(snap.style.zIndex), before: Number(snap.nextElementSibling?.dataset.window), animation: `${getComputedStyle(snap).animationName} ${getComputedStyle(snap).animationDuration}`, events: getComputedStyle(snap).pointerEvents, blur: getComputedStyle(snap).backdropFilter, fading: snap.getAnimations().length > 0 },
     switcher: sw && {
       ...rect(sw),
       over: sw.scrollHeight > sw.clientHeight,
@@ -225,6 +225,8 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     // Under the window moved, over the others; faded in, out of the pointer's way.
     assert.deepEqual([s.snap.z, s.snap.before, s.snap.events], [frameOf(s, term).z, term, 'none']);
     assert.match(s.snap.animation, /^h5box-snap 0\.12s$/);
+    // No blur behind it: redrawn on every move while a window is dragged (frames of 33 ms at 1440 × 900 with it).
+    assert.equal(s.snap.blur, 'none');
     const preview = s.snap;
     // (Pictures once faded in.)
     if (!frame && shots) await shows(p, frame, 'faded in', (x) => x.snap && !x.snap.fading).then(() => shot(p, 'snap-preview'));
