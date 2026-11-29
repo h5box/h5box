@@ -1,0 +1,167 @@
+# Node.js 测试兼容结果：proc 道（child-process / cluster / process / worker）
+
+> 对应任务书：`docs/tasks/compat-node-tests.md`（proc 道）。
+> 测试版本：Node.js v26.13.1 `test/parallel`（含 `.js` 与 `--mjs`），默认参数（2 路并行、30 秒超时、1 GiB 堆上限、BusyBox 根文件系统），宿主 Node v22.23.5（V8 12.4）。
+> 基线采自开分支时的 `main`（`cae0cb3`），复测采自 rebase 到 `origin/main`（`d3de666`）并重编 `node.jsexe` 后。本道无 `TOO_BIG` 跳过项，合计 449 个测试（`.js` 439 个，`.mjs` 10 个）。
+
+## 前后通过率
+
+### 正式 `.js` 测试（`node tools/nodejs/run-node-tests.mjs --areas child-process,cluster,process,worker`）
+
+| 领域 | 改前 通过/失败/跳过 | 改前通过率 | 改后 通过/失败/跳过 | 改后通过率 | 救回 |
+| --- | --- | --- | --- | --- | --- |
+| child-process | 98 / 14 / 2 | 87.5% | 110 / 2 / 2 | 98.2% | +12 |
+| cluster | 57 / 22 / 4 | 72.2% | 79 / 0 / 4 | 100.0% | +22 |
+| process | 61 / 36 / 2 | 62.9% | 77 / 20 / 2 | 79.4% | +16 |
+| worker | 103 / 40 / 0 | 72.0% | 124 / 19 / 0 | 86.7% | +21 |
+| **合计（`.js`）** | **319 / 112 / 8** | **74.0%** | **390 / 41 / 8** | **90.5%** | **+71** |
+
+### 补充 `.mjs` 测试（同参数加 `--mjs`）
+
+| 领域 | 改前 通过/失败/跳过 | 改前通过率 | 改后 通过/失败/跳过 | 改后通过率 | 救回 |
+| --- | --- | --- | --- | --- | --- |
+| child-process (`.mjs`) | 3 / 0 / 0 | 100.0% | 3 / 0 / 0 | 100.0% | 0 |
+| cluster (`.mjs`) | 0 / 0 / 0 | — | 0 / 0 / 0 | — | 0 |
+| process (`.mjs`) | 2 / 1 / 0 | 66.7% | 2 / 1 / 0 | 66.7% | 0 |
+| worker (`.mjs`) | 3 / 1 / 0 | 75.0% | 3 / 1 / 0 | 75.0% | 0 |
+| **合计（`.mjs`）** | **8 / 2 / 0** | **80.0%** | **8 / 2 / 0** | **80.0%** | **0** |
+
+### 合并总计（`.js` + `.mjs`，共 449 个）
+
+| 领域 | 改前 通过/失败/跳过 | 改前通过率 | 改后 通过/失败/跳过 | 改后通过率 | 救回 |
+| --- | --- | --- | --- | --- | --- |
+| child-process | 101 / 14 / 2 | 87.8% | 113 / 2 / 2 | 98.3% | +12 |
+| cluster | 57 / 22 / 4 | 72.2% | 79 / 0 / 4 | 100.0% | +22 |
+| process | 63 / 37 / 2 | 63.0% | 79 / 21 / 2 | 79.0% | +16 |
+| worker | 106 / 41 / 0 | 72.1% | 127 / 20 / 0 | 86.4% | +21 |
+| **总计** | **327 / 114 / 8** | **74.1%** | **398 / 43 / 8** | **90.2%** | **+71** |
+
+通过率按实际运行数（不含跳过）计算。改后 **0 回退**（0 个原通过用例转失败）。注：`child-process` 的 `test-child-process-fork-net-socket.js` 基线因缺 IPC 句柄传递而超时，修后单跑通过、压力 33–37/40 通过，偶发撞上游 Node `lib/net.js` 竞争（本轮全跑撞到一次，故 `child-process` 记 113/2/2，未撞竞争时为 114/1/2 = 99.1%）。
+
+## 失败分类计数
+
+### 正式 `.js` 测试（改前 112 → 改后 41）
+
+| 分类 | 改前 | 改后 | 说明 |
+| --- | --- | --- | --- |
+| 运行时缺口 | 75 | 3 | 救回 71 条（其中 4 条 `process` 凭据测试同时依赖内核默认 `/etc/passwd` 与 `/etc/group` 补 `nobody`/`nogroup`）；1 条（`test-child-process-fork-net-socket.js`）解除超时后暴露上游 `lib/net.js` 竞争，改后计入测试不适用；剩余 3 条为引擎/解析器边界（8 MiB `Uint8Array` 的 `Object.keys` 开销、`eval` 栈帧函数名、acorn 报错文本） |
+| 内核缺口 | 0 | 0 | 独立内核提交补齐 `/etc/passwd` 与 `/etc/group` 的 `nobody`/`nogroup`，与 `credentials` 绑定一同归入上行救回的 4 条凭据测试 |
+| 测试宿主 | 0 | 0 | `.js` 无宿主版本缺口 |
+| 不支持且不打算 | 33 | 33 | `process.execve`（8）、`--process-timeout`（5）、V8 堆/CPU 剖析与快照（4）、`JSStream`（4）、`inspector` 协议（3）、`--expose-gc`（3）、V8 内部选项/`%` 内建（5）、动态改 `process.env.TZ` 切宿主 ICU 时区（1） |
+| 测试不适用 | 4 | 5 | 4 条缺源码树 `doc/`、`lib/`、`deps/` 或已编译 C++ 插件；1 条（`test-child-process-fork-net-socket.js`）为上游 `lib/net.js` `_usingWorkers` 竞争（已在原生 Linux Node 复现） |
+| C 侧 | 0 | 0 | 无 |
+
+### 补充 `.mjs` 测试（改前 2 → 改后 2）
+
+| 分类 | 改前 | 改后 | 说明 |
+| --- | --- | --- | --- |
+| 测试宿主 | 1 | 1 | `test-worker-dispose.mjs`（宿主 Node 22 / V8 12.4 不支持 `await using` 语法） |
+| 不支持且不打算 | 1 | 1 | `test-process-finalization.mjs`（依赖 `--expose-gc`） |
+| 其余类别 | 0 | 0 | 无 |
+
+## 本道修复与救回明细
+
+1. **`child_process` 与 `cluster` 的 IPC 句柄传递与流/信号时序**（`src/nodejs/bindings/{core,process,serdes,stream}.ts`、`src/nodejs/loop.ts`；回归测试：`tests/integration/nodejs-child-process.test.ts`、`tests/integration/nodejs-util.test.ts`）：
+   - IPC `Pipe` 经 `sendto`/`recvfrom` 的 `SCM_RIGHTS` 传递 TCP、Pipe、UDP 句柄，`guessHandleType` 识别 `SOCK_DGRAM`，`StreamWrap.write` 遵守调用方传入的 `WriteWrap`。
+   - `TCP.bind` 响应 `UV_TCP_REUSEPORT`（`SO_REUSEPORT`）；`Pipe` 关闭时按绑定时规范化的路径 `unlink` Unix 套接字；`spawn` 继承的 stdio 清除 `O_NONBLOCK`。
+   - `Loop.poll` 先派发就绪 fd 事件，若有新信号先再做一次非阻塞 `epoll_wait(..., 0)` 排空就绪 fd 后再派发信号，避免 `SIGKILL` 下 `SIGCHLD` 先于 IPC `EPOLLHUP`。
+   - `ipc_serdes` 读写并校验 Node v26 宿主对象标签（无效标签抛 `ERR_INVALID_STATE`）；优化 `getOwnNonIndexProperties` 对 `TypedArray`、`ONLY_ENUMERABLE` 与 `SKIP_STRINGS` 的开销。
+   - **救回 34 条**（稳定）：
+     - `child-process`（+12，另 1 条偶发）：`test-child-process-advanced-serialization-host-objects.js`、`test-child-process-fork-closed-channel-segfault.js`、`test-child-process-fork-dgram.js`、`test-child-process-fork-getconnections.js`、`test-child-process-fork-net-server.js`、`test-child-process-fork-net.js`、`test-child-process-http-socket-leak.js`、`test-child-process-net-reuseport.js`、`test-child-process-pipe-dataflow.js`、`test-child-process-send-boundsocket.js`、`test-child-process-send-keep-open.js`、`test-child-process-stdio-reuse-readable-stdio.js`（另 `test-child-process-fork-net-socket.js` 解除基线超时，详见下方“偶发失败”）。
+     - `cluster`（+22，达 100%）：`test-cluster-child-index-dgram.js`、`test-cluster-dgram-1.js`、`test-cluster-dgram-2.js`、`test-cluster-dgram-bind-fd.js`、`test-cluster-dgram-reuse.js`、`test-cluster-disconnect-race.js`、`test-cluster-disconnect-unshared-tcp.js`、`test-cluster-disconnect-unshared-udp.js`、`test-cluster-disconnect.js`、`test-cluster-http-pipe.js`、`test-cluster-message.js`、`test-cluster-net-listen-relative-path.js`、`test-cluster-net-reuseport.js`、`test-cluster-net-send.js`、`test-cluster-net-server-drop-connection.js`、`test-cluster-send-handle-twice.js`、`test-cluster-send-socket-to-worker-http-server.js`、`test-cluster-server-restart-none.js`、`test-cluster-shared-leak.js`、`test-cluster-worker-handle-close.js`、`test-cluster-worker-kill-signal.js`、`test-cluster-worker-wait-server-close.js`。
+
+2. **内核默认用户/组表（独立内核提交，改动共用内核文件 `src/kernel/kernel.ts`）**：
+   - 在默认 `/etc/passwd` 与 `/etc/group` 中补入 `nobody:x:65534:65534:nobody:/nonexistent:/bin/false` 与 `nogroup:x:65534:`，与下方 `credentials` 绑定配合救回 4 条凭据测试。
+
+3. **`process` 环境、退出码、凭据、活跃句柄与 CLI 选项**（`src/nodejs/{bootstrap,cli,loop}.ts`、`src/nodejs/bindings/{core,fs,stream}.ts`；回归测试：`tests/integration/nodejs-process.test.ts`）：
+   - `process.env` 继承 `Object.prototype`，拒绝 symbol 键值，忽略空键，`--pending-deprecation` 下首次赋非原始值发 `DEP0104`。
+   - `process` 构造器名经属性字面量保留 `#<process>` 不被压缩；`--title` 初始化 `process.title`；`chdir` 报错带 `path=cwd` 与 `dest=dir`；补齐 `--perf-basic-prof` 等选项元数据。
+   - `fatalException` 尊重 `'exit'` 监听器里改设的 `process.exitCode = 0`；`workerCommandLine` 取解析后的 `cli.execArgv` 去掉末尾 `--`。
+   - `Loop` 区分存活 `HandleWrap` 登记表（`handleWraps`）与引用计数（`refs`），`_getActiveHandles` 返回 `owner_symbol` 对应包装对象，`FSEvent` 仅在 `start()` 成功后登记。
+   - `credentials` 绑定按 `/etc/passwd` 与 `/etc/group` 解析用户/组名，照 `node_credentials.cc` 返回 `0`/`1`/`2`/`i+1` 状态码、`getgroups` 补 `egid`、权限错按 `CODE, Message` 与正数 `errno` 抛出。
+   - **救回 16 条**（`process`）：`test-process-beforeexit-throw-exit.js`、`test-process-chdir-errormessage.js`、`test-process-env-allowed-flags.js`、`test-process-env-deprecation.js`、`test-process-env-symbols.js`、`test-process-env.js`、`test-process-euid-egid.js`、`test-process-exec-argv.js`、`test-process-exit-code-validation.js`、`test-process-exit-code.js`、`test-process-getactivehandles.js`、`test-process-getactiveresources-track-active-handles.js`（同时解决任务书中 `misc` 道转交的该条阻塞）、`test-process-initgroups.js`、`test-process-setgroups.js`、`test-process-title-cli.js`、`test-process-uid-gid.js`。
+
+4. **`MessagePort` 生命周期、私有传递标记与 `moveMessagePortToContext`**（`src/nodejs/bootstrap.ts`、`src/nodejs/bindings/{core,messaging}.ts`；回归测试：`tests/integration/nodejs-workers.test.ts`）：
+   - 用 `WeakMap` 在 `Object.prototype` 定义不可枚举、不继承的访问器模拟 `transfer_mode_private_symbol` 与 `untransferable_object_private_symbol`（不影响 `ArrayBuffer`，`getOwnNonIndexProperties` 过滤内部私有符号）。
+   - `MessagePort.prototype` 去掉多余的 `getAsyncId`/`getProviderType`；端口创建默认不引用（`refed = false`），且先于 `oninit()` 触发 `MESSAGEPORT` `async_hooks` `init`。
+   - 修复关闭与投递时序：`closing(st)` 须待 `!this.outstanding(st)` 才关闭本端（解决 `once()` 连续收信间的停读竞态，10,000 轮通过）；接收回调中调 `close()` 仍投递已排队消息；目标端口发给自己时同步拆离被传端口；嵌套 `kTransferList` 延后校验已拆离端口以便先跑 `kTransfer`。
+   - 实现 `moveMessagePortToContext`：独立原型避免 `EventTarget` getter 报 `ERR_INVALID_THIS`，拒绝关闭中端口（`ERR_CLOSED_MESSAGE_PORT`），跨上下文收到 `FileHandle` 等原生/可转移对象时关闭其 fd（含 fd 0）并派发 `ERR_MESSAGE_TARGET_CONTEXT_UNAVAILABLE`。
+   - **救回 11 条**（`worker`）：`test-worker-message-mark-as-uncloneable.js`、`test-worker-message-port-close-while-receiving.js`、`test-worker-message-port-close.js`、`test-worker-message-port-inspect-during-init-hook.js`、`test-worker-message-port-jstransferable-nested-untransferable.js`、`test-worker-message-port-message-before-close.js`、`test-worker-message-port-move.js`、`test-worker-message-port-transfer-filehandle-fd0.js`、`test-worker-message-port-transfer-filehandle.js`、`test-worker-message-port.js`、`test-worker-message-transfer-port-mark-as-untransferable.js`。
+
+5. **Worker 共享环境、选项校验、句柄追踪、TLA 退出码、RSS 与原型安全**（`src/nodejs/{shared-env,host,runtime,cli,bootstrap,sys,loop}.ts`、`src/nodejs/bindings/{core,fs,messaging,serdes,worker}.ts`；回归测试：`tests/integration/nodejs-workers.test.ts`）：
+   - 新增基于 `SharedArrayBuffer` 的 `SharedEnv`（自旋锁 + 版本号）实现 `worker_threads.SHARE_ENV`，线程间读写与删除 `process.env` 实时同步。
+   - `Worker` 构造器校验显式 `execArgv` 与 `NODE_OPTIONS`（拒绝未知/进程级/V8 选项并设 `invalidExecArgv`/`invalidNodeOptions`，同时允许 `NODE_OPTIONS` 中的进程级选项如 `--title`），`reallyExit` 响应 `--trace-exit` 输出退出堆栈。
+   - 启用 `trackUnmanagedFds` 时追踪 `fs.open`/`fs.close` 与 `ReadFileJob` 移交，线程退出自动关闭泄漏 fd，重复打开或意外关闭时告警。
+   - 补齐 `WORKER` 类型的 `async_hooks` `init`/`destroy`；`Worker` 句柄的 `hasRef()` 在 `onexit` 期间保持引用状态、结束后返回 `undefined`。
+   - 追踪 ESM 入口 promise 解决状态，未决顶层 `await` 以退出码 `13`（`kUnsettledTopLevelAwait`）结束；`--abort-on-uncaught-exception` 仅作用于主线程；`Host.heap()` 与 `memoryUsage`/`rss` 在 Node 宿主上报真实 `rss`。
+   - 消息投递、序列化与循环关闭路径缓存 `Object.keys` 并以 `forEach`/下标循环取代集合迭代器，免疫用户篡改原型与迭代器。
+   - **救回 10 条**（`worker`）：`test-worker-abort-on-uncaught-exception.js`、`test-worker-data-url.js`、`test-worker-execargv-invalid.js`、`test-worker-hasref.js`、`test-worker-memory.js`、`test-worker-messageport-hasref.js`、`test-worker-node-options.js`、`test-worker-process-env-shared.js`、`test-worker-terminate-source-map.js`、`test-worker-track-unmanaged-fds.js`。
+
+## 剩余失败清单（逐条）
+
+### 正式 `.js` 剩余 41 条
+
+| 测试 | 原因 | 分类 |
+| --- | --- | --- |
+| `parallel/test-child-process-advanced-serialization-largebuffer.js` | 8 次发送 8 MiB `Uint8Array`（IPC 通道 < 1 s），`getOwnNonIndexProperties` 受 ECMAScript 无原生跳过下标键 API 所限，`Object.keys` 仍为每个 8 MiB 数组生成 8.4M 字符串键；单跑约 25 s 可过，2 路并行下撞 30 s 超时 | 运行时缺口 |
+| `parallel/test-child-process-fork-net-socket.js` | 偶发 `exit 1`（单跑及 33–37/40 压力通过）：上游 `lib/net.js` 的 `Server.prototype._setupWorker` 在子进程退出时只删 `_workers` 不清 `_usingWorkers`，子进程退出早于父客户端 `'close'` 调 `server.close()` 时 `_connections` 滞留 1 不触发 `'close'`（已在原生 Linux Node v22.23.5 复现） | 测试不适用 |
+| `parallel/test-process-dlopen-error-message-crash.js` | 依赖编译产出的 `test/addons/not-a-binding`（盒内未编译 C++ 测试插件，`ENOENT`） | 测试不适用 |
+| `parallel/test-process-env-allowed-flags-are-documented.js` | 读取仓库文档 `/node/doc/api/cli.md`（盒内仅装 `test/`，不含 `doc/`，`ENOENT`） | 测试不适用 |
+| `parallel/test-process-env-tz.js` | 运行时动态修改 `process.env.TZ` 期望切换 `Date.prototype.toString()` 时区；浏览器/Worker 宿主引擎不支持 JS 动态改进程 ICU 时区 | 不支持且不打算 |
+| `parallel/test-process-execve-on-exit.js` | 依赖 `process.execve()`（Node 26 实验性原地替换 OS 进程 API，盒内 Worker 运行时不支持） | 不支持且不打算 |
+| `parallel/test-process-execve-permission-fail.js` | 同上，依赖 `process.execve()` 与 `--permission` | 不支持且不打算 |
+| `parallel/test-process-execve-permission-granted.js` | 同上，依赖 `process.execve()` 与 `--permission` | 不支持且不打算 |
+| `parallel/test-process-execve-socket.js` | 同上，依赖 `process.execve()` | 不支持且不打算 |
+| `parallel/test-process-execve-throws.js` | 同上，依赖 `process.execve()` | 不支持且不打算 |
+| `parallel/test-process-execve-validation.js` | 同上，依赖 `process.execve()` | 不支持且不打算 |
+| `parallel/test-process-execve-worker-threads.js` | 同上，依赖 `process.execve()` | 不支持且不打算 |
+| `parallel/test-process-execve.js` | 同上，依赖 `process.execve()` | 不支持且不打算 |
+| `parallel/test-process-hrtime-bigint.js` | 使用 `--allow-natives-syntax` 的 V8 `%` 内建语法（`SyntaxError: Unexpected token '%'`） | 不支持且不打算 |
+| `parallel/test-process-hrtime.js` | 使用 `--allow-natives-syntax` 的 V8 `%` 内建语法（`SyntaxError: Unexpected token '%'`） | 不支持且不打算 |
+| `parallel/test-process-load-env-file.js` | 执行 `process.chdir('/node/lib')`（盒内仅装 `test/`，不含源码树 `lib/`，`ENOENT`） | 测试不适用 |
+| `parallel/test-process-timeout-blocked.js` | 依赖未实现的 `--process-timeout` 看门狗强杀选项（`bad option: --process-timeout`） | 不支持且不打算 |
+| `parallel/test-process-timeout-coverage.js` | 同上，依赖 `--process-timeout` 与 V8 覆盖率交互（子进程非预期终止） | 不支持且不打算 |
+| `parallel/test-process-timeout-inspector.js` | 同上，依赖 `--process-timeout` 与 inspector 交互 | 不支持且不打算 |
+| `parallel/test-process-timeout-options.js` | 同上，依赖 `--process-timeout` CLI 选项行为 | 不支持且不打算 |
+| `parallel/test-process-timeout.js` | 同上，依赖 `--process-timeout`（`bad option: --process-timeout`） | 不支持且不打算 |
+| `parallel/test-process-versions.js` | `require('../../deps/acorn/acorn/package.json')`（盒内不含源码树 `deps/`） | 测试不适用 |
+| `parallel/test-worker-cli-options.js` | 依赖 V8 `--expose-gc`（`globalThis.gc is not a function`） | 不支持且不打算 |
+| `parallel/test-worker-cpu-profile.js` | 依赖 V8 CPU Profiler（`this[kHandle]?.startCpuProfile is not a function`） | 不支持且不打算 |
+| `parallel/test-worker-debug.js` | 依赖内置 V8 `inspector` 协议（`ERR_INSPECTOR_COMMAND`） | 不支持且不打算 |
+| `parallel/test-worker-eval-typescript.js` | 7 个子用例过 6 个；1 条测 `--input-type=module` 解析含 TS 类型的 ESM，期望 V8 报 `Missing initializer in const declaration`，盒内 acorn 报 `Unexpected token (3:13)` | 运行时缺口 |
+| `parallel/test-worker-execargv.js` | `--trace-warnings` 与 `process.execArgv` 均正常，但 `eval` 包装执行使 V8 栈帧为 `at Object.eval`，测试断言 `/at Object\.<anonymous>/`（同 `node-misc.md` 的 `test-runner-cli.js`） | 运行时缺口 |
+| `parallel/test-worker-exit-heapsnapshot.js` | 依赖 V8 堆快照 API（`createHeapSnapshotStream is not a function`） | 不支持且不打算 |
+| `parallel/test-worker-heap-profile.js` | 依赖 V8 堆剖析 API（`this[kHandle]?.startHeapProfile is not a function`） | 不支持且不打算 |
+| `parallel/test-worker-heap-snapshot.js` | 依赖 V8 堆快照 API（`this[kHandle]?.takeHeapSnapshot is not a function`） | 不支持且不打算 |
+| `parallel/test-worker-heap-statistics.js` | 夹具 `fixtures/worker-name.js` 依赖 `inspector` 的 `NodeWorker.enable` 事件（超时），且依赖 `worker.getHeapStatistics()` | 不支持且不打算 |
+| `parallel/test-worker-http2-generic-streams-terminate.js` | 依赖 `JSStream`（纯 JS 流包装为底层 `StreamBase`，盒内明确报错不支持） | 不支持且不打算 |
+| `parallel/test-worker-http2-stream-terminate.js` | 同上，依赖 `JSStream` | 不支持且不打算 |
+| `parallel/test-worker-message-channel-sharedarraybuffer.js` | 依赖 V8 `--expose-gc`（`globalThis.gc is not a function`） | 不支持且不打算 |
+| `parallel/test-worker-message-port-transfer-native.js` | 依赖 `JSStream`（通过 `MessagePort` 传递原生 `JSStream` 包装） | 不支持且不打算 |
+| `parallel/test-worker-name.js` | 夹具 `fixtures/worker-name.js` 依赖 `inspector` 的 `NodeWorker.enable` 事件获取 worker 标题（超时） | 不支持且不打算 |
+| `parallel/test-worker-nearheaplimit-deadlock.js` | 依赖 V8 内部选项 `--no-maglev`（`bad option: --no-maglev`）与近堆上限 V8 钩子 | 不支持且不打算 |
+| `parallel/test-worker-sharedarraybuffer-from-worker-thread.js` | 依赖 V8 内部选项 `--debug-arraybuffer-allocations` | 不支持且不打算 |
+| `parallel/test-worker-stack-overflow-stack-size.js` | 调用 `v8.setFlagsFromString('--allow-natives-syntax')` 并使用 `%NeverOptimizeFunction` | 不支持且不打算 |
+| `parallel/test-worker-terminate-http2-respond-with-file.js` | 依赖 `JSStream` | 不支持且不打算 |
+| `parallel/test-worker-workerdata-sharedarraybuffer.js` | 依赖 V8 `--expose-gc`（`globalThis.gc is not a function`） | 不支持且不打算 |
+
+### 补充 `.mjs` 剩余 2 条
+
+| 测试 | 原因 | 分类 |
+| --- | --- | --- |
+| `parallel/test-process-finalization.mjs` | 依赖 V8 `--expose-gc`（`ReferenceError: gc is not defined`） | 不支持且不打算 |
+| `parallel/test-worker-dispose.mjs` | 宿主 Node 22（V8 12.4）不支持 `await using` 显式资源管理语法 | 测试宿主 |
+
+## 偶发失败说明
+
+- `parallel/test-child-process-fork-net-socket.js`：IPC 句柄传递修复后单跑通过，2 路并发 40 轮复测中通过 33–37 次（失败 3–7 次，约 85%–92% 通过率）。排查确认并非盒内实现缺陷，而是上游 Node.js `lib/net.js` 自身竞争：`Server.prototype._setupWorker` 在 `socketList` 触发 `'exit'` 时仅从 `this._workers` 删去该项而保留 `this._usingWorkers = true`；当子进程发完 `'echo'` 后退出并断开 IPC 早于父进程客户端 `'close'` 回调调用 `server.close()` 时，`Server.prototype.close` 看到 `_usingWorkers === true` 且 `_workers.length === 0`，把 `_connections` 自增为 `1` 后循环 0 次，`_emitCloseIfDrained()` 永不触发。使用原生 Linux Node v22.23.5 在父客户端 `'close'` 延迟 200 ms 调用 `server.close()` 时复现了完全一致的现象（`_usingWorkers=true, _workers.length=0, _connections=1, serverClosed=false`）。
+- `parallel/test-child-process-advanced-serialization-largebuffer.js`：受 `Object.keys` 扫描 8 MiB `Uint8Array` 耗时（单跑 ~25 s）影响，在默认 30 s 超时与 2 路并行负载下超时。
+
+## C 侧问题
+
+无（本道 4 个领域全部 449 个测试未发现需重编 C 程序、原生库或 BusyBox 才能修复的问题）。
+
+## 附注
+
+- 共用内核文件改动仅 1 处（`src/kernel/kernel.ts` 补 `nobody`/`nogroup`），已单独成提交，合入时与别的道无冲突。
+- `tools/nodejs/run-node-tests.mjs` 的 `MJS_AREAS` 当前不含本道领域；本道共 10 个 `.mjs` 测试（`child-process` 3/0/0、`process` 2/1/0、`worker` 3/1/0，合计 8/2/0 = 80%），按任务书约定本道不改运行器，可由主会话后续统一纳入。
