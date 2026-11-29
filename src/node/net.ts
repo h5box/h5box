@@ -21,6 +21,7 @@ import { withHandlers, withInjection, type FetchHandlers, type InjectRules } fro
 import type { NetRecord } from '../kernel/net/backend.ts';
 import { outboundBackend, type FetchConfig } from '../kernel/net/route.ts';
 import { addressAllowed, type DestinationPolicy } from './netpolicy.ts';
+import { canonicalHost } from '../shared/hosts.ts';
 
 export { NetSet, PortSet } from './netpolicy.ts';
 
@@ -58,7 +59,7 @@ export class DirectBackend implements NetBackend {
       all = [host];
     } else {
       // A name that cannot be resolved is a host that cannot be reached.
-      if (host.length > 253 || !/^[a-z0-9_.-]+$/i.test(host)) throw new NetError('EHOSTUNREACH', 'not a host name');
+      if (canonicalHost(host) === null) throw new NetError('EHOSTUNREACH', 'not a host name');
       try {
         all = (await this.lookupFn(host)).map((a) => a.address);
       } catch (err) {

@@ -210,6 +210,41 @@ export default async function ({ page, step, assert, root, url, requested }) {
       assert.ok(r.records.includes('connect example.org - - refused'), r.records.join('\n'));
     });
 
+    await step('fetch network: a name that is no host name gets no address, and the browser is asked for no other host (K2)', async () => {
+      // A wildcard entry once let "evil.test/x.example.com" through, and fetch() was asked for http://evil.test/x.example.com/...
+      const name = 'evil.test/x.example.com';
+      const query = ['\\x12\\x34\\x01\\x00\\x00\\x01\\x00\\x00\\x00\\x00\\x00\\x00', ...name.split('.').map((l) => `\\x${l.length.toString(16).padStart(2, '0')}${l}`), '\\x00\\x00\\x01\\x00\\x01'].join('');
+      const asked = [];
+      const onRequest = (req) => {
+        if (new URL(req.url()).hostname === 'evil.test') asked.push(req.url());
+      };
+      context.on('request', onRequest);
+      try {
+        const r = await p.evaluate(async (script) => {
+          const records = [];
+          const box = await window.boot({
+            rootfs: new URL('rootfs.h5img', location.href).href,
+            network: { fetch: {}, allow: ['*.example.com'], onRequest: (r) => records.push(`${r.kind} ${r.host} ${r.route}`) },
+          });
+          let out = '';
+          await box.run('/bin/sh', ['-c', script], { onStdout: (d) => (out += new TextDecoder().decode(d)), onStderr: (d) => (out += new TextDecoder().decode(d)) });
+          await box.shutdown();
+          return { out, records };
+        }, [
+          `printf '${query}' | busybox nc -u -w 2 10.0.2.3 53 > /tmp/a`,
+          "od -An -tu1 /tmp/a | tr -s ' ' '\\n' | grep . > /tmp/b",
+          'echo rcode=$(( $(sed -n 4p /tmp/b) % 16 ))',
+          // The address it would have had (the first stand-in), connected to all the same.
+          "printf 'GET /k2 HTTP/1.1\\r\\nHost: x\\r\\nConnection: close\\r\\n\\r\\n' | nc -w 3 198.18.0.1 80; echo nc=$?",
+        ].join('; '));
+        assert.match(r.out, /^rcode=3\n[^]*nc=1\n$/, r.out);
+        assert.deepEqual(r.records.filter((x) => x.startsWith('http')), [], r.records.join('\n'));
+        assert.deepEqual(asked, []);
+      } finally {
+        context.off('request', onRequest);
+      }
+    });
+
     await step('fetch network: in a frame on another origin, its policy lets the kernel reach the servers', async () => {
       const frameUrl = `http://localhost:${new URL(url).port}/dist/frame.html`;
       const f = await context.newPage();

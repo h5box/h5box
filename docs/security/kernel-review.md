@@ -14,7 +14,7 @@
 | # | 标题 | 严重度 | 核实 | 处理 |
 | --- | --- | --- | --- | --- |
 | K1 | Node 宿主目录挂载：一次失败的改名之后，经宿主上藏起来的符号链接读写挂载目录之外的文件 | 高 | 复现 | 已修 |
-| K2 | fetch 网络的白名单有通配项时，名字里带 `/`、`?`、`#`、`\` 就能连到名单外的任何主机 | 高 | 复现 |  |
+| K2 | fetch 网络的白名单有通配项时，名字里带 `/`、`?`、`#`、`\` 就能连到名单外的任何主机 | 高 | 复现 | 已修 |
 | K3 | 导入模块名 `__proto__` 污染进程 Worker 的 `Object.prototype`，之后的进程读写别的进程（root 的）内存 | 中 | 复现 |  |
 | K4 | 盒里的 root 把嵌入方给的只读外部挂载重新挂成可写 | 中 | 复现（宿主目录）；代码（OPFS） |  |
 | K5 | 按挂载点给的写授权被 bind/move 挂载转到另一个要授权的挂载 | 中 | 复现 |  |
@@ -125,6 +125,8 @@ box 就能把数据送到任何主机、从任何主机取东西。记录（`onR
 
 **修法**：解析器只收合法的主机名（字母、数字、`-`、`_`，标签长度与总长按 RFC），别的回 `NXDOMAIN`；`url()` 用 `URL` 构造并核对
 `new URL(url).hostname` 等于检查过的名字，不等就拒；`allowed()`、`route()` 与记录都用这个规范化后的主机。
+
+处理：已修（tests/unit/fetchnet.test.ts 的“what is not a host name reaches no host”两条、tests/unit/dns.test.ts 的“gives stand-ins to host names only”、tests/e2e/steps/44-fetch-net.mjs 的 K2 一步）。
 
 ### K3 导入模块名 `__proto__` 污染进程 Worker，之后的进程读写别的进程的内存（中，复现）
 

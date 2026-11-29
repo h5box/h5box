@@ -616,6 +616,44 @@ describe('fetch network: in a frame', () => {
   });
 });
 
+describe('fetch network: what is not a host name reaches no host (K2)', () => {
+  const tricks = ['evil.test/x.example.com', 'evil.test?x.example.com', 'evil.test#x.example.com', 'evil.test\\x.example.com', 'evil.test@x.example.com', 'x.example.com:443', 'x.example.com/', 'x.example.com x'];
+
+  it('a pattern matches host names only, by whole labels; case, a dot at the end, punycode and IPv6 literals as a URL names them', () => {
+    for (const host of tricks) {
+      assert.ok(!hostMatches('*.example.com', host), host);
+      assert.ok(!hostMatches('*', host), host);
+    }
+    assert.ok(hostMatches('*.example.com', 'A.Example.COM.'));
+    assert.ok(!hostMatches('*.example.com', 'xexample.com'));
+    assert.ok(hostMatches('*.example.com', 'xn--bcher-kva.example.com'));
+    assert.ok(!hostMatches('*.example.com', 'b\u00fccher.example.com'), 'non-ASCII: only as punycode');
+    assert.ok(hostMatches('::1', '[::1]') && hostMatches('[::1]', '0:0::1') && !hostMatches('::1', '::2'));
+    assert.ok(hostMatches('192.0.2.1', '192.0.2.1') && !hostMatches('192.0.2.1', '192.0.2.1:80'));
+  });
+
+  it('refuses to connect to them, with or without an allowlist, and asks fetch() for the very host it let through', async () => {
+    for (const allow of [['*.example.com'], undefined]) {
+      const records: string[] = [];
+      const net = new FetchBackend({ fetch: async () => respond('x'), allow });
+      net.attach({ record: (r: NetRecord) => records.push(`${r.host} ${r.route}`) } as unknown as BackendKernel);
+      for (const host of tricks) await assert.rejects(net.connect(host, 80, new FakeSink(), 1024), { code: 'EPERM' }, host);
+      assert.deepEqual(records, tricks.map((h) => `${h} refused`));
+    }
+    const asked: string[] = [];
+    for (const [host, port, url] of [
+      ['A.Example.COM.', 80, 'http://a.example.com/p?q'],
+      ['xn--bcher-kva.example.com', 8080, 'http://xn--bcher-kva.example.com:8080/p?q'],
+      ['::1', 80, 'http://[::1]/p?q'],
+    ] as const) {
+      const { sink, conn } = await bridge(async (u) => (asked.push(u), respond('ok')), { allow: ['*.example.com', '::1'] }, host, port);
+      conn.write(enc('GET /p?q HTTP/1.1\r\n\r\n'));
+      await sink.until(() => sink.text().includes('ok'));
+      assert.equal(asked.pop(), url);
+    }
+  });
+});
+
 describe('fetch network: the allowlist on both ways', () => {
   it('refuses connections and datagrams a gateway would carry to hosts not listed', async () => {
     const used: string[] = [];

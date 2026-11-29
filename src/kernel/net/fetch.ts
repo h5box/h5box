@@ -45,6 +45,7 @@ import {
   type Parsed,
   type RequestHead,
 } from './fetch-http.ts';
+import { canonicalHost } from '../../shared/hosts.ts';
 import { anyHostMatches, checkEmbedderHosts, needsPreflight, proxied, refusalHint, requestHeaders, responseHeaders, unproxied } from './fetch-rules.ts';
 import type { HostConnection } from './http.ts';
 
@@ -332,9 +333,11 @@ export class FetchBackend implements NetBackend {
       if (!origin) throw new NetError('ECONNREFUSED');
       conn = new HttpBridge(this, sink, window, origin);
     } else {
-      if (!this.allowed(host)) {
+      // A URL is made of the name (url()): only a host name or address, as the URL will name it, is one.
+      const name = canonicalHost(host);
+      if (name === null || !this.allowed(name)) {
         this.record({ kind: 'connect', time: Date.now(), host, port, route: 'refused' }, sink); // wall clock: a record's time
-        throw new NetError('EPERM', `${host} is not in the fetch network's allowlist`);
+        throw new NetError('EPERM', name === null ? `${JSON.stringify(host)} is not a host name` : `${host} is not in the fetch network's allowlist`);
       }
       conn = new Sniffer(this, sink, window, host, port);
     }
@@ -856,9 +859,18 @@ class HttpBridge implements NetConnection {
     // A secure page cannot request plain HTTP (mixed content): the default port is asked over HTTPS instead.
     const upgrade = this.mixed() && port === 80;
     const s = upgrade ? 'https' : scheme;
-    const name = host.includes(':') ? `[${host}]` : host;
+    // What is asked for is the host the allowlist let through, and no other (connect() took host names only).
+    const name = canonicalHost(host);
+    if (name === null) return null;
     const deflt = (scheme === 'http' && port === 80) || (scheme === 'https' && port === 443);
     const base = `${ws ? (s === 'https' ? 'wss' : 'ws') : s}://${name}${deflt ? '' : `:${port}`}`;
+    let url: URL;
+    try {
+      url = new URL(base + path);
+    } catch {
+      return null;
+    }
+    if (url.hostname !== name || url.username !== '' || url.password !== '' || url.port !== (deflt ? '' : String(port))) return null;
     return base + path;
   }
 
