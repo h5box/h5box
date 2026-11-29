@@ -8,9 +8,51 @@ import { CHUNK, codeOf, dirOf, idOf, join, nameOf, within, type Stamp } from './
 import { badName, freeName } from './open.ts';
 import { entriesOf } from '../page-drop.ts';
 import { STOPPED, TRIES, failure, type Incoming, type Moved, type Ops, type Outside, type Source, type Task } from './ops.ts';
+import type { Item } from './model.ts';
 import type { Doomed, InBin, Trash } from './trash.ts';
 import { INFO, SUFFIX, binName, infoText } from './trashinfo.ts';
 import { fill, mountedText, opWords } from './words.ts';
+
+/** The names directory `dir` has, as far as one listing says: which to try first, no more (fresh()). */
+async function names(ops: Ops, dir: string): Promise<Set<string>> {
+  return new Set((await ops.files.list(dir)).map((e) => e.name));
+}
+
+/**
+ * Makes something in `dir` by a name that is free there: `name`, or where that is taken "name (2)", "name (3)", …
+ * (before a file's extension; `tree`: a directory's whole name). `make` makes it at the path it is given, or throws
+ * EEXIST: the name is taken, and the next is tried, `most` names in all (1: that name or none). `taken`: the names known to be taken (it
+ * learns those found so). The path it was made at.
+ */
+async function fresh(dir: string, name: string, tree: boolean, taken: Set<string>, make: (path: string) => Promise<void>, most = TRIES): Promise<string> {
+  for (let tries = 1; ; tries++) {
+    const free = most === 1 ? name : freeName(name, taken, tree);
+    taken.add(free);
+    try {
+      await make(join(dir, free));
+      return join(dir, free);
+    } catch (err) {
+      if (codeOf(err) === 'EEXIST' && tries < most) continue;
+      // Not made, and not for its name: the name is as free as it was.
+      if (codeOf(err) !== 'EEXIST') taken.delete(free);
+      throw err;
+    }
+  }
+}
+
+/** A new directory in `dir` named `name`, or by a free name made of it: its path (Ops.mkdir). */
+export async function mkdir(ops: Ops, dir: string, name: string): Promise<string> {
+  const path = await fresh(dir, name, true, await names(ops, dir), (to) => ops.files.mkdir(to));
+  ops.changed([dir]);
+  return path;
+}
+
+/** A new empty file in `dir` named `name`, or by a free name made of it: its path (Ops.create). */
+export async function create(ops: Ops, dir: string, name: string): Promise<string> {
+  const path = await fresh(dir, name, false, await names(ops, dir), (to) => ops.files.write(to, new Uint8Array(0), 'new'));
+  ops.changed([dir]);
+  return path;
+}
 
 /**
  * One thing a copy or an upload makes: a directory, or a file (a copy's from `from`, an upload's of `file`'s bytes),
@@ -73,7 +115,7 @@ async function carry(ops: Ops, t: Task, check: () => void, dest: string, taken: 
       };
       if (step.up < 0) {
         first = i;
-        t.made.push((made[i] = await ops.fresh(dest, step.name, step.dir, taken, make, most)));
+        t.made.push((made[i] = await fresh(dest, step.name, step.dir, taken, make, most)));
       } else await make((made[i] = join(made[step.up], step.name)));
     } catch (err) {
       if (step.up >= 0) t.unfinished = { from: steps[first].from ?? steps[first].name, path: made[first], items: i - first - 1 };
@@ -134,7 +176,7 @@ export async function transfer(ops: Ops, t: Task, check: () => void, sources: So
     const depth = async (dir: string): Promise<number> => below.get(dir) ?? (below.set(dir, await ops.files.within(dest, dir)), below.get(dir)!);
     // (One no longer there goes nowhere: an undo says so of it, and puts back the others.)
     for (const s of sources) if (s.tree && (await depth(s.path).catch((err) => (exact && codeOf(err) === 'ENOENT' ? -1 : Promise.reject(err)))) >= 0) throw failure('EINVAL', `${dest} is inside ${s.path}`);
-    const taken = await ops.names(dest);
+    const taken = await names(ops, dest);
     const removable = new Map<string, boolean>();
     // What a move cannot rename is copied (planned first, so that the count is there before the first file).
     const steps: Step[] = [];
@@ -145,7 +187,7 @@ export async function transfer(ops: Ops, t: Task, check: () => void, sources: So
         touched.add(from);
         try {
           if ((await depth(from)) !== 0) {
-            const to = await ops.fresh(dest, s.as ?? nameOf(s.path), s.tree, taken, (to) => ops.files.rename(s.path, to, s.expect && { expect: s.expect }), most);
+            const to = await fresh(dest, s.as ?? nameOf(s.path), s.tree, taken, (to) => ops.files.rename(s.path, to, s.expect && { expect: s.expect }), most);
             t.made.push(to);
             t.moved.push({ from: s.path, to, tree: s.tree, id: await ops.id(to) });
             await out(s.path);
@@ -254,7 +296,7 @@ const incoming = (e: Outside): Incoming =>
 
 /** Puts `outside` into directory `dest` (Ops.upload()). */
 export async function upload(ops: Ops, t: Task, check: () => void, outside: Outside[], dest: string): Promise<void> {
-  const taken = await ops.names(dest);
+  const taken = await names(ops, dest);
   const steps: Step[] = [];
   const walk = async (list: Incoming[], up: number): Promise<void> => {
     for (const i of list) {
@@ -412,16 +454,32 @@ export async function deleteItems(trash: Trash, items: Doomed[], forGood: boolea
     if (!(await trash.h.confirm(text, why ? `${why}${w.deleteNote}` : w.deleteNote, trash.h.words.remove))) return;
   }
   // Each as it was listed: what its undo takes back (no stat of each once it is in: the listing gave which it is).
-  if (bin.length) trash.put(bin.map((i) => ({ path: i.path, tree: i.entry!.type === 'directory', expect: idOf(i.entry!) })), at);
+  if (bin.length) putAll(trash, bin.map((i) => ({ path: i.path, tree: i.entry!.type === 'directory', expect: idOf(i.entry!) })), at);
   if (!rest.length) return;
   const own = rest.filter((i) => within(i.path, BIN) && dirOf(i.path) === BIN);
-  if (own.length) trash.purge(own.map((i) => nameOf(i.path)));
+  if (own.length) purgeAll(trash, own.map((i) => nameOf(i.path)));
   const others = rest.filter((i) => !own.includes(i));
   if (others.length) trash.h.ops.remove(others.map((i) => i.path));
 }
 
-/** The work of Trash.put(): each of `sources` in, by a free name; what went in, in `done`. */
-export async function put(trash: Trash, t: Task, check: () => void, sources: Source[], done: InBin[]): Promise<void> {
+/**
+ * Puts `sources` into the trash, one after another, each by a rename that replaces nothing: its info first (a name
+ * free in both directories: "name (2)" where it is taken), then itself. Where the rename fails (another file system
+ * after all: EXDEV), its info goes and the task fails, the thing where it was. Can be undone (it is restored).
+ */
+function putAll(trash: Trash, sources: Source[], at?: number): Task {
+  const done: InBin[] = [];
+  const { ops } = trash.h;
+  const t = ops.run('trash', nameOf(sources[0].path), sources.length, undefined, new Set([...sources.map((s) => dirOf(s.path)), BIN]), (t, check) => put(trash, t, check, sources, done));
+  t.undoable = true;
+  void t.over.then(() => {
+    if (done.length) ops.did({ kind: 'trash', count: done.length, undo: () => restoreAll(trash, done, true).over, bin: done.map((d) => d.name) }, at ?? t.id);
+  });
+  return t;
+}
+
+/** The work of putAll(): each of `sources` in, by a free name; what went in, in `done`. */
+async function put(trash: Trash, t: Task, check: () => void, sources: Source[], done: InBin[]): Promise<void> {
   const { ops, files } = trash.h;
   t.total = sources.length;
   const taken = new Set([...(await namesIn(trash, BIN)), ...(await namesIn(trash, INFO, SUFFIX))]);
@@ -457,8 +515,37 @@ export async function put(trash: Trash, t: Task, check: () => void, sources: Sou
   }
 }
 
-/** The work of Trash.restore(): each back where it was (`exact`: by its own name or not at all); those renamed, said. */
-export async function restore(trash: Trash, t: Task, check: () => void, list: InBin[], exact: boolean): Promise<void> {
+/**
+ * Puts things of the trash (by their names there) back where they were, making the directories that are no longer
+ * there; by a rename that replaces nothing: where the name is taken, "name (2)" (said once it is done), or, `exact`
+ * (an undo), a failure. Their info files go after them.
+ */
+export function restoreAll(trash: Trash, list: InBin[], exact = false): Task {
+  const { ops } = trash.h;
+  const t = ops.run('restore', nameOf(list[0]?.origin ?? ''), list.length, undefined, new Set([BIN, ...list.map((x) => dirOf(x.origin))]), (t, check) => restore(trash, t, check, list, exact));
+  t.undo = exact;
+  return t;
+}
+
+/** Restores those of `items` (of the trash, which only a file window shows) whose place is known; of the others, says how many could not be. */
+export function restoreItems(trash: Trash, items: Item[]): void {
+  const known = items.filter((i) => i.trashed?.origin);
+  if (known.length) restoreAll(trash, known.map((i) => ({ name: nameOf(i.path), origin: i.trashed!.origin!, tree: i.entry?.type === 'directory' })));
+  if (known.length < items.length) trash.h.say(fill(opWords(trash.h.lang).trash.unknownLeft, { n: items.length - known.length }));
+}
+
+/** Removes things of the trash for good, by their names there: each, then its info; one that is no longer there is passed over (its info too). */
+export function purgeAll(trash: Trash, names: string[]): Task {
+  const purged = new Set<string>();
+  const { ops } = trash.h;
+  const t = ops.run('delete', names[0] ?? '', names.length, undefined, new Set([BIN]), (t, check) => purge(trash, t, check, names, purged));
+  // What went for good can no longer be restored: the steps that put only that in are no steps.
+  void t.over.then(() => ops.forget(purged));
+  return t;
+}
+
+/** The work of restoreAll(): each back where it was (`exact`: by its own name or not at all); those renamed, said. */
+async function restore(trash: Trash, t: Task, check: () => void, list: InBin[], exact: boolean): Promise<void> {
   const renamed: { name: string; to: string }[] = [];
   const { ops, files } = trash.h;
   t.total = list.length;
@@ -469,7 +556,7 @@ export async function restore(trash: Trash, t: Task, check: () => void, list: In
     try {
       const dir = dirOf(x.origin);
       await files.mkdir(dir, { parents: true });
-      const to = await ops.fresh(dir, nameOf(x.origin), x.tree, new Set(), (to) => files.rename(join(BIN, x.name), to, x.id && { expect: x.id }), exact ? 1 : TRIES);
+      const to = await fresh(dir, nameOf(x.origin), x.tree, new Set(), (to) => files.rename(join(BIN, x.name), to, x.id && { expect: x.id }), exact ? 1 : TRIES);
       t.made.push(to);
       if (to !== x.origin) renamed.push({ name: nameOf(x.origin), to: nameOf(to) });
       await files.unlink(join(INFO, x.name + SUFFIX)).catch(() => {});
@@ -485,8 +572,8 @@ export async function restore(trash: Trash, t: Task, check: () => void, list: In
   if (t.left.length) throw new Error(`${t.left[0].code}: not restored: ${t.left.map((l) => l.name).join(', ')}`);
 }
 
-/** The work of Trash.purge(): each for good, then its info; those done, in `purged`. */
-export async function purge(trash: Trash, t: Task, check: () => void, names: string[], purged: Set<string>): Promise<void> {
+/** The work of purgeAll(): each for good, then its info; those done, in `purged`. */
+async function purge(trash: Trash, t: Task, check: () => void, names: string[], purged: Set<string>): Promise<void> {
   t.total = names.length;
   for (const name of names) {
     check();
@@ -518,5 +605,5 @@ export async function empty(trash: Trash): Promise<Task | null> {
     return null;
   }
   if (!names.length || !(await trash.h.confirm(names.length === 1 ? w.trash.emptyAskOne : fill(w.trash.emptyAsk, { n: names.length }), w.deleteNote, trash.h.words.remove))) return null;
-  return trash.purge(names);
+  return purgeAll(trash, names);
 }

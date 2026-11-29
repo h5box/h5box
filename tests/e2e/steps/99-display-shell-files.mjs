@@ -1450,6 +1450,56 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     assert.deepEqual((await state(p, frame)).violations, [], "nothing the document's policy stopped");
   };
 
+  /**
+   * What waits for the file windows' script (desktop.files.js) while it comes, held here: a new folder (the pointer says
+   * that it waits; once it is there, the folder is made and its name is to be changed), a text opened (in the notepad
+   * once it is there). Nothing is lost, nothing done twice.
+   */
+  const waits = async (p, frame, label) => {
+    const hold = async (q) => {
+      let letGo = null;
+      const held = new Promise((r) => (letGo = r));
+      const asked = [];
+      await q.context().route(/\/desktop\.files\.js(\?[^/]*)?$/, async (route) => {
+        asked.push(route.request().url());
+        await held;
+        return route.continue();
+      });
+      return { asked, letGo: () => letGo() };
+    };
+    const icon = (x, name) => x.desk.find((i) => i.name === name);
+    const settled = (q) => screenOf(q, frame).evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    // 1. A new folder on the desktop (Ctrl+Shift+N): the pointer waits, nothing is made; then made, its name to change.
+    let h = await hold(p);
+    await start(p, frame);
+    if (!reachable(p, frame)) return skip(`file windows (${label}): a new folder and a text opened while the file windows' script comes`, UNREACHABLE);
+    let s = await shows(p, frame, 'the desktop', (x) => icon(x, 'note.txt'));
+    const normal = s.deskCursor;
+    await until(p, 'the script asked for ahead (held)', async () => h.asked.length === 1);
+    const [l, t, w, ht] = s.deskRect;
+    await click(p, { x: l + w - 30, y: t + ht - 30 });
+    await press(p, 'Control+Shift+N');
+    s = await shows(p, frame, 'the pointer waits', (x) => x.deskCursor === 'progress');
+    assert.deepEqual([await exists(p, '/root/Desktop/New folder'), s.rename], [false, null]);
+    h.letGo();
+    s = await shows(p, frame, 'the folder made, its name to change', (x) => x.rename === 'New folder' && icon(x, 'New folder'));
+    assert.deepEqual([s.deskCursor, h.asked.length, (await dirNames(p, '/root/Desktop')).filter((n) => n.startsWith('New'))], [normal, 1, ['New folder']], 'made once');
+    await press(p, 'Escape');
+    // 2. A text opened (Enter on note.txt) before the script is there: in the notepad once it is.
+    const q = await open();
+    h = await hold(q);
+    await start(q, frame);
+    s = await shows(q, frame, 'the desktop', (x) => icon(x, 'note.txt'));
+    await until(q, 'the script asked for ahead (held)', async () => h.asked.length === 1);
+    await click(q, icon(s, 'note.txt'));
+    await press(q, 'Enter');
+    await settled(q);
+    assert.deepEqual((await state(q, frame)).notepads, []);
+    h.letGo();
+    s = await shows(q, frame, 'the text in the notepad', (x) => x.notepads.length === 1 && x.notepads[0] === 'note');
+    assert.deepEqual([(await windows(q)).filter((x) => x.kind === 'notepad').length, s.violations], [1, []]);
+  };
+
   const large = async (p, frame, label) => {
     await start(p, frame);
     if (!reachable(p, frame)) return skip(`file windows (${label}): the desktop full, a directory of ten thousand`, UNREACHABLE);
@@ -2010,6 +2060,10 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
       await step(`file windows (${label}): the file windows' script not loaded is asked for again by the next operation; one late shows the wait`, async () => {
         const p = await open();
         await late(p, frame, label);
+      });
+      await step(`file windows (${label}): a new folder and a text opened while the file windows' script comes: done once it is there`, async () => {
+        const p = await open();
+        await waits(p, frame, label);
       });
       await step(`file windows (${label}): the desktop full (its last tile), a directory of ten thousand (only the rows in sight in the page)`, async () => {
         const p = await open();
