@@ -399,9 +399,11 @@ async function start(options: BootOptions, images: BootImage[]): Promise<H5Box |
     const { hostname, trace, jsExecutables, workerReuse, memory, limits, audit, webcodecs, fallback } = options;
     ({ link, portals, screens } = await openFrame(frame, { hostname, trace, network, jsExecutables, workerReuse, memory, limits, audit, webcodecs, connect, fallback }));
   } else {
-    const worker = new Worker(new URL('kernel.worker.js', base), { name: 'h5box-kernel' });
+    const script = new URL('kernel.worker.js', base);
+    const worker = new Worker(script, { name: 'h5box-kernel' });
     link = new WorkerLink(worker, bootMessage(new URL('process.worker.js', base), network, options), () => worker.terminate());
-    worker.onerror = (ev: ErrorEvent) => link.fail(ev.message);
+    // A script that did not load is a plain Event, with no message: the boot then says which script it was.
+    worker.onerror = (ev: ErrorEvent) => link.fail(ev.message || `could not load ${script.href}`);
     screens = pageScreens(link, base);
     playAudio(link, base); // sound
   }
