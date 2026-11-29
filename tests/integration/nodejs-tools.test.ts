@@ -258,6 +258,38 @@ describe('Node.js runtime primitives for dev tools', { skip: baseMissing }, () =
         [42, 0],
       );
 
+      // Each Function argument must be coerced to string exactly once in spec order (preventing TOCTOU injection).
+      const toctouRes = vm.runInContext(\`
+        let k1 = 0;
+        let threw1 = false;
+        try {
+          new Function({ toString() { return k1++ ? 'a' : 'a) {}, globalThis.pwnT = 1, function (b'; } }, 'return 1');
+        } catch (e) {
+          threw1 = e instanceof SyntaxError;
+        }
+        let k2 = 0;
+        let threw2 = false;
+        try {
+          new Function('x', 'y', { toString() { return k2++ ? 'z' : 'z) {}, globalThis.pwnT = 2, function (w'; } }, 'return 1');
+        } catch (e) {
+          threw2 = e instanceof SyntaxError;
+        }
+        const order = [];
+        const fOrd = new Function(
+          { toString() { order.push('p0'); return 'a'; } },
+          { toString() { order.push('body'); return 'if (a) { return a; }'; } },
+        );
+        ({ k1, threw1, k2, threw2, pwnT: globalThis.pwnT, order, ordVal: fOrd(9) });
+      \`, vm.createContext({}));
+      assert.equal(toctouRes.k1, 1);
+      assert.equal(toctouRes.threw1, true);
+      assert.equal(toctouRes.k2, 1);
+      assert.equal(toctouRes.threw2, true);
+      assert.equal(toctouRes.pwnT, undefined);
+      assert.equal(globalThis.pwnT, undefined);
+      assert.deepEqual(toctouRes.order, ['p0', 'body']);
+      assert.equal(toctouRes.ordVal, 9);
+
       console.log('vm-globals-ok');
 EOF`);
     assert.equal(r.code, 0, r.out);

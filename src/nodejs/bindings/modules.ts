@@ -278,19 +278,22 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
     const { global: proxy, scope } = env;
     const ContextFunction = function Function(this: unknown, ...args: unknown[]) {
       const n = args.length;
-      const raw = n ? String(args[n - 1]) : '';
       let params = '';
       let simpleParams = true;
+      let p0 = '';
+      let p1 = '';
+      let parts: string[] | null = null;
       if (n === 2) {
-        params = String(args[0]);
-        simpleParams = SIMPLE_PARAM_LIST.test(params);
+        p0 = String(args[0]);
+        params = p0;
+        simpleParams = SIMPLE_PARAM_LIST.test(p0);
       } else if (n === 3) {
-        const p0 = String(args[0]);
-        const p1 = String(args[1]);
+        p0 = String(args[0]);
+        p1 = String(args[1]);
         simpleParams = SIMPLE_PARAM_LIST.test(p0) && SIMPLE_PARAM_LIST.test(p1);
         params = `${p0},${p1}`;
       } else if (n > 3) {
-        const parts: string[] = new Array(n - 1);
+        parts = new Array(n - 1);
         for (let i = 0; i < n - 1; i++) {
           const p = String(args[i]);
           parts[i] = p;
@@ -298,12 +301,16 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
         }
         params = parts.join(',');
       }
+      const raw = n ? String(args[n - 1]) : '';
       const needsRewrite = raw.length > 0 && NEEDS_REWRITE.test(raw);
       // Simple ASCII parameter lists + a body with no `}` cannot break out of the function wrapper;
-      // anything else is syntax-checked by the engine's Function parser first without executing.
+      // anything else is syntax-checked by the engine's Function parser first without executing, reusing
+      // the already-coerced strings so hostile toString() methods cannot cause TOCTOU mismatches.
       if (!simpleParams || needsRewrite || raw.includes('}')) {
-        const strs = n > 1 ? [...args.slice(0, n - 1).map(String), raw] : n ? [raw] : [];
-        NativeFunction(...strs);
+        if (n === 1) NativeFunction(raw);
+        else if (n === 2) NativeFunction(p0, raw);
+        else if (n === 3) NativeFunction(p0, p1, raw);
+        else if (parts) NativeFunction(...parts, raw);
       }
       const body = needsRewrite
         ? imports(raw, callerFile(ContextFunction) ?? 'anonymous', context[rt.privateSymbols.host_defined_option_symbol])
