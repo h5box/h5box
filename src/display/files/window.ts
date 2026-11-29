@@ -14,6 +14,7 @@ export { createPicker } from './picker.ts';
 import { BIN, COMPUTER, plainPath } from '../home.ts';
 import type { ScreenWindow } from '../screen.ts';
 import { CARDS_STYLE } from './cards.ts';
+import { restoreItems } from './engine.ts';
 import { dirOf, join } from './client.ts';
 import type { Item, Listing } from './model.ts';
 import { jpegSize, NOTEPAD_MAX, pictureSize, sizeText, textOf, timeText } from './open.ts';
@@ -410,7 +411,7 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
   const download = button('download', words.download, act('download'));
   // The trash's: restore, delete (for good), empty it, cut (out of it), sort, view.
   const chosen = (): Item[] => view.selection().filter((i) => i.trashed);
-  const restore = button('restore', words.trash.restore, () => shell.trash.restoreItems(chosen()), true);
+  const restore = button('restore', words.trash.restore, () => restoreItems(shell.trash, chosen()), true);
   const erase = button('remove', words.remove, act('erase'));
   const empty = button('empty', words.trash.empty, () => void shell.trash.empty(), true);
   const props = button('properties', words.properties, act('properties'), true);

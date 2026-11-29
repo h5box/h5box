@@ -8,6 +8,7 @@ import { CHUNK, codeOf, dirOf, idOf, join, nameOf, within, type Stamp } from './
 import { badName, freeName } from './open.ts';
 import { entriesOf } from '../page-drop.ts';
 import { STOPPED, TRIES, failure, type Incoming, type Moved, type Ops, type Outside, type Source, type Task } from './ops.ts';
+import type { Item } from './model.ts';
 import type { Doomed, InBin, Trash } from './trash.ts';
 import { INFO, SUFFIX, binName, infoText } from './trashinfo.ts';
 import { fill, mountedText, opWords } from './words.ts';
@@ -456,7 +457,7 @@ export async function deleteItems(trash: Trash, items: Doomed[], forGood: boolea
   if (bin.length) putAll(trash, bin.map((i) => ({ path: i.path, tree: i.entry!.type === 'directory', expect: idOf(i.entry!) })), at);
   if (!rest.length) return;
   const own = rest.filter((i) => within(i.path, BIN) && dirOf(i.path) === BIN);
-  if (own.length) trash.purge(own.map((i) => nameOf(i.path)));
+  if (own.length) purgeAll(trash, own.map((i) => nameOf(i.path)));
   const others = rest.filter((i) => !own.includes(i));
   if (others.length) trash.h.ops.remove(others.map((i) => i.path));
 }
@@ -472,7 +473,7 @@ function putAll(trash: Trash, sources: Source[], at?: number): Task {
   const t = ops.run('trash', nameOf(sources[0].path), sources.length, undefined, new Set([...sources.map((s) => dirOf(s.path)), BIN]), (t, check) => put(trash, t, check, sources, done));
   t.undoable = true;
   void t.over.then(() => {
-    if (done.length) ops.did({ kind: 'trash', count: done.length, undo: () => trash.restore(done, true).over, bin: done.map((d) => d.name) }, at ?? t.id);
+    if (done.length) ops.did({ kind: 'trash', count: done.length, undo: () => restoreAll(trash, done, true).over, bin: done.map((d) => d.name) }, at ?? t.id);
   });
   return t;
 }
@@ -514,8 +515,37 @@ async function put(trash: Trash, t: Task, check: () => void, sources: Source[], 
   }
 }
 
-/** The work of Trash.restore(): each back where it was (`exact`: by its own name or not at all); those renamed, said. */
-export async function restore(trash: Trash, t: Task, check: () => void, list: InBin[], exact: boolean): Promise<void> {
+/**
+ * Puts things of the trash (by their names there) back where they were, making the directories that are no longer
+ * there; by a rename that replaces nothing: where the name is taken, "name (2)" (said once it is done), or, `exact`
+ * (an undo), a failure. Their info files go after them.
+ */
+export function restoreAll(trash: Trash, list: InBin[], exact = false): Task {
+  const { ops } = trash.h;
+  const t = ops.run('restore', nameOf(list[0]?.origin ?? ''), list.length, undefined, new Set([BIN, ...list.map((x) => dirOf(x.origin))]), (t, check) => restore(trash, t, check, list, exact));
+  t.undo = exact;
+  return t;
+}
+
+/** Restores those of `items` (of the trash, which only a file window shows) whose place is known; of the others, says how many could not be. */
+export function restoreItems(trash: Trash, items: Item[]): void {
+  const known = items.filter((i) => i.trashed?.origin);
+  if (known.length) restoreAll(trash, known.map((i) => ({ name: nameOf(i.path), origin: i.trashed!.origin!, tree: i.entry?.type === 'directory' })));
+  if (known.length < items.length) trash.h.say(fill(opWords(trash.h.lang).trash.unknownLeft, { n: items.length - known.length }));
+}
+
+/** Removes things of the trash for good, by their names there: each, then its info; one that is no longer there is passed over (its info too). */
+export function purgeAll(trash: Trash, names: string[]): Task {
+  const purged = new Set<string>();
+  const { ops } = trash.h;
+  const t = ops.run('delete', names[0] ?? '', names.length, undefined, new Set([BIN]), (t, check) => purge(trash, t, check, names, purged));
+  // What went for good can no longer be restored: the steps that put only that in are no steps.
+  void t.over.then(() => ops.forget(purged));
+  return t;
+}
+
+/** The work of restoreAll(): each back where it was (`exact`: by its own name or not at all); those renamed, said. */
+async function restore(trash: Trash, t: Task, check: () => void, list: InBin[], exact: boolean): Promise<void> {
   const renamed: { name: string; to: string }[] = [];
   const { ops, files } = trash.h;
   t.total = list.length;
@@ -542,8 +572,8 @@ export async function restore(trash: Trash, t: Task, check: () => void, list: In
   if (t.left.length) throw new Error(`${t.left[0].code}: not restored: ${t.left.map((l) => l.name).join(', ')}`);
 }
 
-/** The work of Trash.purge(): each for good, then its info; those done, in `purged`. */
-export async function purge(trash: Trash, t: Task, check: () => void, names: string[], purged: Set<string>): Promise<void> {
+/** The work of purgeAll(): each for good, then its info; those done, in `purged`. */
+async function purge(trash: Trash, t: Task, check: () => void, names: string[], purged: Set<string>): Promise<void> {
   t.total = names.length;
   for (const name of names) {
     check();
@@ -575,5 +605,5 @@ export async function empty(trash: Trash): Promise<Task | null> {
     return null;
   }
   if (!names.length || !(await trash.h.confirm(names.length === 1 ? w.trash.emptyAskOne : fill(w.trash.emptyAsk, { n: names.length }), w.deleteNote, trash.h.words.remove))) return null;
-  return trash.purge(names);
+  return purgeAll(trash, names);
 }

@@ -44,7 +44,6 @@ const ZH = {
     name: '回收站',
     empty: '清空回收站',
     restore: '还原',
-    unknownLeft: '有 {n} 项的原位置未知，没有还原。',
   },
 };
 
@@ -89,7 +88,6 @@ const EN: FileWords = {
     name: 'Recycle Bin',
     empty: 'Empty Recycle Bin',
     restore: 'Restore',
-    unknownLeft: '{n} {n?item has|items have} no known original location and {n?was|were} not restored.',
   },
 };
 
@@ -288,6 +286,7 @@ const OP_ZH = {
   putting: '正在将 {n} 个项目移到回收站',
   restoredAs: '“{name}”的原处已有同名的项：还原成了“{to}”。',
   restoredMany: '有 {n} 项的原处已有同名的项：还原成了带编号的名字。',
+  unknownLeft: '有 {n} 项的原位置未知，没有还原。',
   emptyAsk: '确实要永久删除回收站里的 {n} 个项目吗？',
   emptyAskOne: '确实要永久删除回收站里的这 1 个项目吗？',
   notHere: '这个位置不经回收站，删除就是永久删除。',
@@ -332,6 +331,7 @@ const OP_EN: OpWords = {
   putting: 'Moving to the Recycle Bin: {n}',
   restoredAs: 'Where “{name}” was, its name is taken: it was restored as “{to}”.',
   restoredMany: '{n} {n?item|items} had one of the same name where {n?it was|they were}: {n?it was|they were} restored with a number in {n?its name|their names}.',
+  unknownLeft: '{n} {n?item has|items have} no known original location and {n?was|were} not restored.',
   emptyAsk: 'Are you sure you want to permanently delete the {n} {n?item|items} in the Recycle Bin?',
   emptyAskOne: 'Are you sure you want to permanently delete the item in the Recycle Bin?',
   notHere: 'This location does not go through the Recycle Bin: deleting is for good.',

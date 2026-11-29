@@ -713,7 +713,7 @@ describe("the desktop's files: what each of its two scripts holds (scripts/build
     // Of the modules it shares with the desktop's script, little: no table of types, none of the layer's own words.
     const bytes = (n: string): number => inputs[`src/display/files/${n}`] ?? inputs[`src/display/${n}`];
     assert.ok(bytes('client.ts') < 400 && bytes('open.ts') < 2500 && bytes('home.ts') < 300 && bytes('ops.ts') < 200 && bytes('page-drop.ts') < 300 && bytes('model.ts') < 200 && bytes('spots.ts') < 300, JSON.stringify(inputs));
-    for (const word of ['wordprocessingml', fileWords('zh').newFileName, fileWords('en').trash.unknownLeft]) assert.ok(!code.includes(word), word);
+    for (const word of ['wordprocessingml', fileWords('zh').newFileName, fileWords('en').notLoaded]) assert.ok(!code.includes(word), word);
     assert.ok(code.includes(opWords('en').deleteNote) && code.includes(opWords('en').trash.notHere));
   });
 
@@ -728,6 +728,8 @@ describe("the desktop's files: what each of its two scripts holds (scripts/build
     assert.ok(code.includes('.f-task strong') && !code.includes('.f-task progress') && !code.includes('toast limit') && !code.includes('.f-task .x') && !code.includes('createObjectURL') && !('src/display/page-drop.ts' in inputs), JSON.stringify(inputs));
     // Nor the desktop's 排序方式 (its menu comes with what orders the icons).
     for (const word of [opWords('en').deleteNote, opWords('en').copying, opWords('en').trash.emptyFailed, pickerWords('en').replace, pickerWords('zh').readOnly, 'Sort by', 'Date modified']) assert.ok(!code.includes(word), word);
+    // Nor the question before something goes (window.ts ask()), what a drag draws and says, the details' cells, a download's word, what tells a text by its bytes (window.ts edit()), the trash's restore.
+    for (const word of ['alertdialog', '.f-dialog', '.f-ghost', '.fv .icon i {', windowWords('en').moveTo, windowWords('en').noFolderDownload, opWords('en').trash.unknownLeft, 'utf-16le']) assert.ok(!code.includes(word), word);
     const { gzipSync } = await import('node:zlib');
     const gz = gzipSync(bytes, { level: 9 }).byteLength;
     assert.ok(gz <= DESKTOP_GZ, `desktop.js: ${gz} bytes gzipped, over ${DESKTOP_GZ}: ${JSON.stringify(inputs)}`);
@@ -1003,8 +1005,8 @@ describe("the desktop's files: its words (files/words.ts)", () => {
     }
     assert.equal(fill(windowWords('en').items, { n: 1 }), '1 item');
     assert.equal(fill(windowWords('en').items, { n: 2 }), '2 items');
-    assert.equal(fill(fileWords('en').trash.unknownLeft, { n: 1 }), '1 item has no known original location and was not restored.');
-    assert.equal(fill(fileWords('en').trash.unknownLeft, { n: 3 }), '3 items have no known original location and were not restored.');
+    assert.equal(fill(opWords('en').trash.unknownLeft, { n: 1 }), '1 item has no known original location and was not restored.');
+    assert.equal(fill(opWords('en').trash.unknownLeft, { n: 3 }), '3 items have no known original location and were not restored.');
     assert.equal(fill(windowWords('zh').items, { n: 1 }), '1 个项目');
   });
 
@@ -1147,12 +1149,13 @@ describe("the desktop's files: the Recycle Bin and undo (files/trash.ts, files/o
   it('restores where it was, the directory made again; a name taken there becomes a free one, said; its info goes after it; for good: the thing, then its info', async () => {
     const s = setup({ [`${T}/files`]: null, [`${T}/info`]: null, [`${T}/files/a.txt`]: 'A', [`${T}/info/a.txt.trashinfo`]: infoText('/root/docs/a.txt', new Date()), [`${T}/files/d`]: null, [`${T}/info/d.trashinfo`]: infoText('/root/gone/deep/d', new Date()), [`${T}/files/p`]: 'P', [`${T}/info/p.trashinfo`]: '' }); // wall clock: a deletion date, any will do
     s.log.splice(0);
-    let t = await ended(s.trash.restore([{ name: 'a.txt', origin: '/root/docs/a.txt', tree: false }, { name: 'd', origin: '/root/gone/deep/d', tree: true }]));
+    const e = await engine();
+    let t = await ended(e.restoreAll(s.trash, [{ name: 'a.txt', origin: '/root/docs/a.txt', tree: false }, { name: 'd', origin: '/root/gone/deep/d', tree: true }]));
     assert.deepEqual([t.state, t.made], ['done', ['/root/docs/a (2).txt', '/root/gone/deep/d']]);
     assert.deepEqual(s.log.splice(0), [`rename ${T}/files/a.txt /root/docs/a (2).txt`, `unlink ${T}/info/a.txt.trashinfo`, 'mkdir /root/gone', 'mkdir /root/gone/deep', `rename ${T}/files/d /root/gone/deep/d`, `unlink ${T}/info/d.trashinfo`], 'each renamed back before its info goes');
     await tick();
     assert.deepEqual([s.text('/root/docs/a.txt'), s.text('/root/docs/a (2).txt'), s.said], ['A', 'A', [fill(opWords('en').trash.restoredAs, { name: 'a.txt', to: 'a (2).txt' })]]);
-    t = await ended(s.trash.purge(['p']));
+    t = await ended(e.purgeAll(s.trash, ['p']));
     assert.deepEqual([t.state, s.log.splice(0)], ['done', [`remove ${T}/files/p`, `unlink ${T}/info/p.trashinfo`]]);
   });
 
@@ -1266,9 +1269,9 @@ describe("the desktop's files: the Recycle Bin and undo (files/trash.ts, files/o
     const known = { path: `${T}/files/a.txt`, name: 'a.txt', dir: false, entry: s.item(`${T}/files/a.txt`).entry, trashed: { origin: '/root/docs/a.txt', date: null } };
     const unknown = (n: string): Item => ({ path: `${T}/files/${n}`, name: n, dir: false, entry: s.item(`${T}/files/${n}`).entry, trashed: { origin: null, date: null } });
     s.nodes.delete('/root/docs/a.txt');
-    s.trash.restoreItems([known, unknown('u'), unknown('v')]);
+    (await engine()).restoreItems(s.trash, [known, unknown('u'), unknown('v')]);
     await s.settled();
-    assert.deepEqual([s.text('/root/docs/a.txt'), s.nodes.has(`${T}/files/u`), s.said], ['A', true, [fill(fileWords('en').trash.unknownLeft, { n: 2 })]]);
+    assert.deepEqual([s.text('/root/docs/a.txt'), s.nodes.has(`${T}/files/u`), s.said], ['A', true, [fill(opWords('en').trash.unknownLeft, { n: 2 })]]);
   });
 
   it('undoes only the thing it did: where another of that name is there by now, it fails (ESTALE) and moves nothing; a delete, a rename, a move on one file system and across', async () => {
@@ -1398,7 +1401,7 @@ describe("the desktop's files: the Recycle Bin and undo (files/trash.ts, files/o
     s.nodes.set('/root/docs/d.txt', new TextEncoder().encode('D'));
     await s.trash.remove([s.item('/root/docs/a.txt'), s.item('/root/docs/b.txt'), s.item('/root/docs/d.txt')]);
     await s.settled();
-    await ended(s.trash.restore([{ name: 'a.txt', origin: '/root/docs/a.txt', tree: false }]));
+    await ended((await engine()).restoreAll(s.trash, [{ name: 'a.txt', origin: '/root/docs/a.txt', tree: false }]));
     s.nodes.set('/root/docs/b.txt', new TextEncoder().encode('new'));
     await s.ops.undo();
     await s.settled();
