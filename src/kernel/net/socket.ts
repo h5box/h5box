@@ -751,8 +751,9 @@ export class Socket extends File implements ScmHolder {
         // The peer closed. TCP finds out that nobody wants the data from the reset the peer's host
         // answers it with: the write that brings it about succeeds (Linux), the next ones fail.
         // UNIX-domain sockets fail at once, and so does TCP after a reset from the peer.
+        // A zero-length TCP send transmits no segment and therefore does not elicit a reset.
         if (this.domain === A.AF_UNIX || this.pipeBroken) throw broken();
-        this.pipeBroken = true;
+        if (total > 0) this.pipeBroken = true;
         return total;
       }
       const n = prx.put((own ?? data).subarray(written));

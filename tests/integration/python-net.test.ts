@@ -821,6 +821,40 @@ print("ok")
     assert.equal(out, 'ok\n');
   });
 
+  it('does not mark a peer-closed TCP socket broken on zero-length send', async () => {
+    const out = await py(
+      t,
+      `
+import socket
+
+srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+srv.bind(("127.0.0.1", 0))
+srv.listen(1)
+try:
+    c = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    c.connect(srv.getsockname())
+    a, _ = srv.accept()
+    a.close()
+    # Zero-length sends emit no TCP segment, so none of them trigger RST/EPIPE.
+    for _ in range(5):
+        assert c.send(b"") == 0
+    # First non-empty write triggers the peer's RST; subsequent sends (even 0-byte) raise EPIPE.
+    assert c.send(b"x") == 1
+    try:
+        c.send(b"")
+    except BrokenPipeError:
+        pass
+    else:
+        raise AssertionError("expected BrokenPipeError after non-empty write to closed peer")
+    c.close()
+finally:
+    srv.close()
+print("ok")
+`,
+    );
+    assert.equal(out, 'ok\n');
+  });
+
   it('no process faulted or called an unimplemented system call', () => {
     assert.deepEqual(problems(t), []);
   });
