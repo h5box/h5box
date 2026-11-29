@@ -1,8 +1,8 @@
 # release 附带的程序包：组件清单
 
-程序包随 v0.6.0 的 release 附带（2026-11-28 07:43 发布，东八）：相对 v0.5.0 换了 `busybox.wasm`（显示中文）、`bash.wasm`（多打 `bash-wait-for-sigint.patch`）、`wgpu-rs-triangle.wasm`（sc1 上重编）与 `node.jsexe`（发版回归在 b349dd4 的树上生成的那份），加了 31 个文件：WordCraft、GridCraft（各两个程序、桌面条目与图标）、办公字体层 `fonts-office.tar.gz`、eframe 的四个示例（带桌面条目与图标）、wgpu 的三个新示例（其中两个带桌面条目与图标）、`wl-copy`、`wl-paste` 与 `node-amaro.js`，共 146 个文件（见“v0.6.0 相对 v0.5.0 的改动”），别的逐字节相同。v0.5.0 的相对 v0.4.0 换了 `ffmpeg.wasm`（加 OSS 输出）与 `node.jsexe`（发版回归在 070b214 的树上生成的那份），加了图形界面的 17 个程序与数据包、21 个桌面文件（见“v0.5.0 相对 v0.4.0 的改动”）。v0.4.0 的相对 v0.3.0 换了 `python3.wasm`、`python3-lib.tar.gz`、`tzdata.tar.gz`、`zip.wasm`、`unzip.wasm`（重编）与 `node.jsexe`（发版回归在 6aa95a0 的树上生成的那份），加了 `wheels/` 的 23 个 wheel，别的文件逐字节相同（v0.3.0 的相对 v0.1.0 换了 `unzip.wasm`、`ffmpeg.wasm` 与 `node.jsexe`；0.2.0 沿用 0.1.0 的，没有重编）。
+程序包随 v0.7.0 的 release 附带（2026-11-30 04:36 发布，东八）：相对 v0.6.0 换了 `wordcraft.wasm`、`wordcraft-cli.wasm`、`gridcraft.wasm`、`gridcraft-cli.wasm` 与 `wordcraft.desktop`、`wordcraft.svg`、`gridcraft.desktop`、`gridcraft.svg`（界面名“文档”“表格”、h5box 的图标；两个桌面版另带 EGL 改大小的修复）、`egui-glow-demo.wasm`（同一修复）、`foot.desktop`（换成 h5box 自己的条目）与 `node.jsexe`（发版回归在 d40ff8a 的树上生成的那份），`LICENSES/wordcraft/` 补上内嵌字体的 OFL 文本，仍是 146 个文件（见“v0.7.0 相对 v0.6.0 的改动”），别的逐字节相同。v0.6.0 的相对 v0.5.0 换了 `busybox.wasm`（显示中文）、`bash.wasm`（多打 `bash-wait-for-sigint.patch`）、`wgpu-rs-triangle.wasm`（sc1 上重编）与 `node.jsexe`（发版回归在 b349dd4 的树上生成的那份），加了 31 个文件：WordCraft、GridCraft（各两个程序、桌面条目与图标）、办公字体层 `fonts-office.tar.gz`、eframe 的四个示例（带桌面条目与图标）、wgpu 的三个新示例（其中两个带桌面条目与图标）、`wl-copy`、`wl-paste` 与 `node-amaro.js`，共 146 个文件（见“v0.6.0 相对 v0.5.0 的改动”），别的逐字节相同。v0.5.0 的相对 v0.4.0 换了 `ffmpeg.wasm`（加 OSS 输出）与 `node.jsexe`（发版回归在 070b214 的树上生成的那份），加了图形界面的 17 个程序与数据包、21 个桌面文件（见“v0.5.0 相对 v0.4.0 的改动”）。v0.4.0 的相对 v0.3.0 换了 `python3.wasm`、`python3-lib.tar.gz`、`tzdata.tar.gz`、`zip.wasm`、`unzip.wasm`（重编）与 `node.jsexe`（发版回归在 6aa95a0 的树上生成的那份），加了 `wheels/` 的 23 个 wheel，别的文件逐字节相同（v0.3.0 的相对 v0.1.0 换了 `unzip.wasm`、`ffmpeg.wasm` 与 `node.jsexe`；0.2.0 沿用 0.1.0 的，没有重编）。
 
-v0.5.0 的 GitHub release 只带程序包；它的对应源码附件 `h5box-apps-0.5.0-source.tar` 目前不随 release 发布，留在出附件的机器上（所有者 2026-11-25 定，仍是内部版本）。v0.6.0 照此：GitHub release 带 dist 发布件与程序包，对应源码附件 `h5box-apps-0.6.0-source.tar` 没有上传，留在工作站 `w48-rel060/out-1`。v0.4.0 的 GitHub release 带两个附件：`h5box-apps-<版本>.tar.gz`（`demo/apps/` 的预编译程序，装法见 [README](../README.md)）与 `h5box-apps-<版本>-source.tar`（对应源码；v0.1.0、v0.3.0 的附件仍在各自的 release 里）。下表由 0.6.0 附件里的 `THIRD-PARTY.md` 生成（图形界面的程序见后面各节）；完整的组件表（上游地址、源码包与 sha256、补丁、许可文件）和构建记录以附件为准。这些程序不入库，也不在浏览器 bundle 里（见 [NOTICE](../NOTICE)）。
+v0.5.0 的 GitHub release 只带程序包；它的对应源码附件 `h5box-apps-0.5.0-source.tar` 目前不随 release 发布，留在出附件的机器上（所有者 2026-11-25 定，仍是内部版本）。v0.6.0 照此：GitHub release 带 dist 发布件与程序包，对应源码附件 `h5box-apps-0.6.0-source.tar` 没有上传，留在工作站 `w48-rel060/out-1`。v0.7.0 同样：release 带 dist 发布件、程序包与 `SHA256SUMS`，对应源码附件 `h5box-apps-0.7.0-source.tar`（1,205,053,440 字节，sha256 `f96f598a70fb267c3ad3e88a87b6ccbabc4b63edf98b25415daeb9dd8b4f7b6f`）没有上传（所有者 2026-11-30 定暂不上传），留在工作站 `w50-rel070/out-1`。v0.4.0 的 GitHub release 带两个附件：`h5box-apps-<版本>.tar.gz`（`demo/apps/` 的预编译程序，装法见 [README](../README.md)）与 `h5box-apps-<版本>-source.tar`（对应源码；v0.1.0、v0.3.0 的附件仍在各自的 release 里）。下表由 0.7.0 附件里的 `THIRD-PARTY.md` 生成（图形界面的程序见后面各节）；完整的组件表（上游地址、源码包与 sha256、补丁、许可文件）和构建记录以附件为准。这些程序不入库，也不在浏览器 bundle 里（见 [NOTICE](../NOTICE)）。
 
 | 文件 | 组件与版本 | 许可 | 构建时的提交 |
 | --- | --- | --- | --- |
@@ -16,9 +16,9 @@ v0.5.0 的 GitHub release 只带程序包；它的对应源码附件 `h5box-apps
 | `python3.wasm`、`python3-lib.tar.gz` | CPython 3.14.10；链 OpenSSL、SQLite、zlib、bzip2 的 libbz2、XZ Utils 的 liblzma、Zstandard 的 libzstd | PSF-2.0 | 25fccdd |
 | `sqlite3.wasm` | SQLite 3.54.1；链 linenoise | blessing | 1578a8d |
 | `node-native.wasmlib` | h5box 的原生库；链 Mbed TLS、Brotli、Zstandard、nghttp2、SQLite | Apache-2.0 | 1578a8d |
-| `node.jsexe` | h5box 的 Node.js 运行时；含 Node.js 26.13.1 的 lib/ 与 acorn、minimatch、undici，emnapi、@noble、pako | Apache-2.0（所含部分 MIT 等） | b349dd4 |
-| `node-amaro.js` | Node.js 运行时擦 TypeScript 类型的内置模块（0.6.0 起，可选，只有直接跑 `.ts` 才要）：Node.js 26.13.1 的 amaro 1.1.11（MIT），内含 swc 的 `@swc/wasm-typescript` 1.15.43（Apache-2.0）；两者的许可原文在文件头 | MIT、Apache-2.0 | b349dd4 |
-| `npm.tar.gz` | npm 11.20.0 | Artistic-2.0 | b349dd4 |
+| `node.jsexe` | h5box 的 Node.js 运行时；含 Node.js 26.13.1 的 lib/ 与 acorn、minimatch、undici，emnapi、@noble、pako | Apache-2.0（所含部分 MIT 等） | d40ff8a |
+| `node-amaro.js` | Node.js 运行时擦 TypeScript 类型的内置模块（0.6.0 起，可选，只有直接跑 `.ts` 才要）：Node.js 26.13.1 的 amaro 1.1.11（MIT），内含 swc 的 `@swc/wasm-typescript` 1.15.43（Apache-2.0）；两者的许可原文在文件头 | MIT、Apache-2.0 | d40ff8a |
+| `npm.tar.gz` | npm 11.20.0 | Artistic-2.0 | d40ff8a |
 | `ffmpeg.wasm` | FFmpeg 9.0.2；链 OpenH264、libvpx、Opus、libogg、libvorbis、LAME、libwebp、dav1d、zlib、LLVM 的 libc++、libc++abi | LGPL-2.1-or-later | 3582087（见下） |
 | `coreutils.wasm` | GNU coreutils 9.12 | GPL-3.0-or-later | ff4f2ae |
 | `grep.wasm` | GNU grep 3.12；链 PCRE2 | GPL-3.0-or-later | ff4f2ae |
@@ -613,54 +613,6 @@ sha256 `7bda21b872aa95a1e449284f9e5b0e1c1cb6d47416b0792f92046c57456bc059`。条�
   craft-libs b436ae99、storytold-egui f5025284、storytold-winit、winprint、harfbuzz-subset），wordcraft、craft-i18n、craft-fonts、vectorcraft
   四个不同，`gzip -n -9`、git 自带的 gzip、`tar.umask=0022`、`core.autocrlf=true`、完整克隆都对不上：发版要用 WordCraft 发版输入里原来那四份。
 
-办公程序改名（界面名“文档”“表格”、h5box 的图标、去掉社区入口、GridCraft 语言不再写死）：工作站的 `w10/apps-sc1i.tgz` = `apps-sc1h.tgz`
-（175,544,548 字节，sha256 `e2a335cc06e58cdf8019a6960da2f6b1c9fb9491926e5c4db19632a1fce32c37`）换下表 8 个文件，144 个文件里别的 136 个逐字节相同。
-打法与 sc1h 相同（`tar --sort=name --format=gnu --owner=admin:1000 --group=admin:115 --mtime=@0`，`gzip -n`；同法重打 sc1h 逐字节复现），
-次序、属主、权限与时间同底包。整包 175,548,945 字节，sha256 `8c60ad78e165209b223e822c135f724ab39e65004b83c785792a9c38fc063f53`。
-门槛 22900ce 全过后回归默认改用它（工作站 `w11-regress/regress.sh`，改前的脚本留在 `regress.sh.bak-apps-sc1h`）。
-四个程序用 `c65221e` 在 `h5box-toolchain-rust:sc1` 上编（工作站 `w48-brand/`，两份配方同前，`prepare-wasm.mjs` 不加 `-O`），
-链接体积 78,189,750、33,889,540、32,764,021、12,991,118；条目与图标是 `c65221e` 的 `desktop.mjs` 对底包放出的（foot 的三个不变），没有 CR。
-`crates.txt`：GridCraft 与之前逐字节相同，WordCraft 与发版输入的 `wheels/wordcraft*.crates.txt` 同一组 crate，许可不变。
-
-| 换下的文件 | 字节（之前） | sha256（之前 → 之后） |
-| --- | ---: | --- |
-| `wordcraft.wasm` | 58,750,015（58,726,761） | `656d7226…` → `6c0783236d78457d5c95ad03b7bff2164cc57e904b668146b361b67c11ef2f5c` |
-| `wordcraft-cli.wasm` | 27,705,366（27,706,595） | `7e31b4cf…` → `7432202f01be957bfd9ebf2176fd5fceb34263facc36360592075c0b22d33cc1` |
-| `gridcraft.wasm` | 25,123,035（25,088,914） | `e5fc5223…` → `c2446af21880dd2ed55c524c38745f8a4f7f206cb5d62b6e46811fc7ac25c9da` |
-| `gridcraft-cli.wasm` | 10,121,127（10,121,063） | `57ead133…` → `c6a25e2662dfb74df9ee21486a0ce7e60c7aa71bdbeaa23fdc79deb2d9a54f76` |
-| `wordcraft.desktop` | 503（484） | `e1431604…` → `d7174ea6960271344bcec2399bc4058fcf9e4ec69f004ee1e9103d5eaaad2a6b` |
-| `wordcraft.svg` | 747（961） | `9a68cb7f…` → `7884dba36daa114b094b9fe05d669a091cff323761d1dc7f559c66192fb24893` |
-| `gridcraft.desktop` | 735（713） | `09751d30…` → `af79d23ecbe1fb6e764c75d694db54451747a77fb1a137e3c9c5f013cc0a0b59` |
-| `gridcraft.svg` | 912（1,652） | `a4c55f2f…` → `6b4049ffe47eb2247e5ea2d26f83ec9b2447bf356b4347114d71cae979536b28` |
-
-- 产物核对（预处理前后都查）：四个程序 `strings | grep -ic discord` 为 0；`getartcraft` 只在两个 WordCraft 程序各命中 1 处，是 craft-libs
-  `craft-latex` 导出 LaTeX 时写进文件头的注释 `% Written by WordCraft (https://getartcraft.com/apps/wordcraft).`（写进文档的内容，不是许可或署名原文，
-  照补丁的约定不动）；`check-upstream-icons.py` 对 `wordcraft.wasm`、`gridcraft.wasm` 都是“0 个上游图标、含 h5box 的 256 像素图标”；
-  版权行 “ArtCraft Team and the WordCraft/GridCraft contributors” 在两个桌面版里各 3 处。
-- 已改好：`components.tsv` 四行 `cargo` 改成 c65221e，`stage.sh` 的 `PATCHES_COMMIT=c65221e`（含两边的改名补丁）；`check.sh` 另用 `desktop.mjs`
-  核对包里全部条目与图标。发版输入要多一份 `h5box-src/{toolchain,h5box}-c65221e.tar.gz`。wordcraft 的许可行用发版脚本的 `licfiles` 对钉住的
-  归档展开，`assets/fonts/OFL-*.txt` 得 4 个（Inter、JetBrainsMono、SourceSans3、SourceSerif4）。
-
-EGL 改大小那一帧画错的修复（[toolchain.md](toolchain.md)“OpenGL ES”的“窗口改大小”，`libEGL.a` 静态链进程序）：工作站的 `w10/apps-sc1j.tgz` =
-`apps-sc1i.tgz` 只换下表 3 个程序，144 个文件里别的 141 个逐字节相同；打法同 sc1i（同法重打 sc1i 逐字节复现），文件名、次序、属主、权限与时间
-同底包。整包 175,548,451 字节，sha256 `64e62d5729925cfdc795a6ecc2d586c8b8907c1a2cd10288dd19955e8771133b`。三个程序用 `cfe29cd` 在
-`h5box-toolchain-rust:sc1` 上编（工作站 `w49-egl/`，16 个任务、0–15 号核）：`build-wayland.sh`、`build-gles.sh`、`build-webgpu.sh` 之后
-`rust/build-egui.sh`（四个示例一起编，只换 glow 这一个）与两份 `rust/build-craft.sh`；`prepare-wasm.mjs` 预处理（egui 加 `-O`，两个办公程序不加）。
-同一次编出的 `wordcraft-cli`、`gridcraft-cli` 与 egui 的另三个不换。三份 `crates.txt` 与上次的逐字节相同，许可不变；条目与图标不变。
-WordCraft 另多打一条翻译补丁 `wordcraft-i18n-start-screen.patch`（首页“最近”为空时的提示跟界面语言走）。
-
-| 换下的文件 | 字节（之前） | sha256（之前 → 之后） |
-| --- | ---: | --- |
-| `wordcraft.wasm` | 58,750,302（58,750,015） | `6c078323…` → `5e8d6b062262b11730fed4755586bb17ee8f4f637ac46c68934fdc8ba3509eb6` |
-| `gridcraft.wasm` | 25,123,258（25,123,035） | `c2446af2…` → `ea64f3db41451fc7d994222e8c1f37d30fe1cce65f375b3a249aa473c298af8a` |
-| `egui-glow-demo.wasm` | 5,992,245（5,992,028） | `aed98d56…` → `5183608e469fecc18a0ea2d262a719de61f47b919e74fdbb2e74aea393093631` |
-
-- 编译耗时：取源码到两个程序链完 WordCraft 811 秒、GridCraft 394 秒，`build-egui.sh` 四个示例 357 秒；预处理 26、18、8 秒。链接体积
-  78,190,083、32,764,290、6,734,787。
-- 已改好：`components.tsv` 的 `cargo wordcraft`、`cargo gridcraft`、`cargo egui-glow-demo` 三行改成 cfe29cd（两个 CLI 与 egui 的另三个仍是原提交），
-  `stage.sh` 的 `PATCHES_COMMIT=cfe29cd`（含新补丁），`THIRD-PARTY.md.in` 的 egui 一行注明 glow 版的提交。发版输入要多一份
-  `h5box-src/{toolchain,h5box}-cfe29cd.tar.gz`。
-
 根 `Cargo.toml` 声明 `license = "MIT OR Apache-2.0"`，不带 `docs/brand/` 商标文件；`apps-sc1i.tgz` 起桌面图标与内嵌窗口图标改用 h5box 自绘的 `tools/toolchain/desktop/gridcraft.svg` 与 `gridcraft-256.png`（Apache-2.0），上表是历史包 `apps-sc1g.tgz` 的。以下许可均引自上游 `296a4bf9a64a738c255877b546548a8594264092` 原文：
 
 - `LICENSE-MIT` 原文：
@@ -729,6 +681,62 @@ at your option.
 Regenerate the derived files with packaging/icons.sh.
 ```
 
+## v0.7.0 相对 v0.6.0 的改动
+
+v0.7.0（2026-11-30 04:36 发布，东八）的程序包是它的发版回归所用的那份（`w10/apps-sc1j.tgz`，144 个文件）加那一轮回归（d40ff8a 的树）编出的 `node.jsexe`、`node-amaro.js`，共 146 个文件；`node-amaro.js` 与 v0.6.0 的逐字节相同，`npm.tar.gz` 与程序包里的相同，发版时没有重编程序。下面三段按做的先后写，当时说的工作站上的包都已随 v0.7.0 发出。
+
+终端的桌面条目改由 h5box 出（a6a2d40 那一轮，见 [testing.md](testing.md) 的门槛表）：工作站的 `w10/apps-sc1h.tgz` = `apps-sc1g.tgz` 只换 `foot.desktop`（由那棵树的 `desktop.mjs` 对 sc1g 跑出，其余 143 个逐字节相同）；新的条目是 `tools/toolchain/desktop/foot.desktop`（h5box 自己的，Apache-2.0），名字与标题跟随桌面语言（[desktop.md](desktop.md)）。
+
+办公程序改名（界面名“文档”“表格”、h5box 的图标、去掉社区入口、GridCraft 语言不再写死）：工作站的 `w10/apps-sc1i.tgz` = `apps-sc1h.tgz`
+（175,544,548 字节，sha256 `e2a335cc06e58cdf8019a6960da2f6b1c9fb9491926e5c4db19632a1fce32c37`）换下表 8 个文件，144 个文件里别的 136 个逐字节相同。
+打法与 sc1h 相同（`tar --sort=name --format=gnu --owner=admin:1000 --group=admin:115 --mtime=@0`，`gzip -n`；同法重打 sc1h 逐字节复现），
+次序、属主、权限与时间同底包。整包 175,548,945 字节，sha256 `8c60ad78e165209b223e822c135f724ab39e65004b83c785792a9c38fc063f53`。
+门槛 22900ce 全过后回归默认改用它（工作站 `w11-regress/regress.sh`，改前的脚本留在 `regress.sh.bak-apps-sc1h`）。
+四个程序用 `c65221e` 在 `h5box-toolchain-rust:sc1` 上编（工作站 `w48-brand/`，两份配方同前，`prepare-wasm.mjs` 不加 `-O`），
+链接体积 78,189,750、33,889,540、32,764,021、12,991,118；条目与图标是 `c65221e` 的 `desktop.mjs` 对底包放出的（foot 的三个不变），没有 CR。
+`crates.txt`：GridCraft 与之前逐字节相同，WordCraft 与发版输入的 `wheels/wordcraft*.crates.txt` 同一组 crate，许可不变。
+
+| 换下的文件 | 字节（之前） | sha256（之前 → 之后） |
+| --- | ---: | --- |
+| `wordcraft.wasm` | 58,750,015（58,726,761） | `656d7226…` → `6c0783236d78457d5c95ad03b7bff2164cc57e904b668146b361b67c11ef2f5c` |
+| `wordcraft-cli.wasm` | 27,705,366（27,706,595） | `7e31b4cf…` → `7432202f01be957bfd9ebf2176fd5fceb34263facc36360592075c0b22d33cc1` |
+| `gridcraft.wasm` | 25,123,035（25,088,914） | `e5fc5223…` → `c2446af21880dd2ed55c524c38745f8a4f7f206cb5d62b6e46811fc7ac25c9da` |
+| `gridcraft-cli.wasm` | 10,121,127（10,121,063） | `57ead133…` → `c6a25e2662dfb74df9ee21486a0ce7e60c7aa71bdbeaa23fdc79deb2d9a54f76` |
+| `wordcraft.desktop` | 503（484） | `e1431604…` → `d7174ea6960271344bcec2399bc4058fcf9e4ec69f004ee1e9103d5eaaad2a6b` |
+| `wordcraft.svg` | 747（961） | `9a68cb7f…` → `7884dba36daa114b094b9fe05d669a091cff323761d1dc7f559c66192fb24893` |
+| `gridcraft.desktop` | 735（713） | `09751d30…` → `af79d23ecbe1fb6e764c75d694db54451747a77fb1a137e3c9c5f013cc0a0b59` |
+| `gridcraft.svg` | 912（1,652） | `a4c55f2f…` → `6b4049ffe47eb2247e5ea2d26f83ec9b2447bf356b4347114d71cae979536b28` |
+
+- 产物核对（预处理前后都查）：四个程序 `strings | grep -ic discord` 为 0；`getartcraft` 只在两个 WordCraft 程序各命中 1 处，是 craft-libs
+  `craft-latex` 导出 LaTeX 时写进文件头的注释 `% Written by WordCraft (https://getartcraft.com/apps/wordcraft).`（写进文档的内容，不是许可或署名原文，
+  照补丁的约定不动）；`check-upstream-icons.py` 对 `wordcraft.wasm`、`gridcraft.wasm` 都是“0 个上游图标、含 h5box 的 256 像素图标”；
+  版权行 “ArtCraft Team and the WordCraft/GridCraft contributors” 在两个桌面版里各 3 处。
+- 已改好：`components.tsv` 四行 `cargo` 改成 c65221e，`stage.sh` 的 `PATCHES_COMMIT=c65221e`（含两边的改名补丁）；`check.sh` 另用 `desktop.mjs`
+  核对包里全部条目与图标。发版输入要多一份 `h5box-src/{toolchain,h5box}-c65221e.tar.gz`。wordcraft 的许可行用发版脚本的 `licfiles` 对钉住的
+  归档展开，`assets/fonts/OFL-*.txt` 得 4 个（Inter、JetBrainsMono、SourceSans3、SourceSerif4）。
+
+EGL 改大小那一帧画错的修复（[toolchain.md](toolchain.md)“OpenGL ES”的“窗口改大小”，`libEGL.a` 静态链进程序）：工作站的 `w10/apps-sc1j.tgz` =
+`apps-sc1i.tgz` 只换下表 3 个程序，144 个文件里别的 141 个逐字节相同；打法同 sc1i（同法重打 sc1i 逐字节复现），文件名、次序、属主、权限与时间
+同底包。整包 175,548,451 字节，sha256 `64e62d5729925cfdc795a6ecc2d586c8b8907c1a2cd10288dd19955e8771133b`。三个程序用 `cfe29cd` 在
+`h5box-toolchain-rust:sc1` 上编（工作站 `w49-egl/`，16 个任务、0–15 号核）：`build-wayland.sh`、`build-gles.sh`、`build-webgpu.sh` 之后
+`rust/build-egui.sh`（四个示例一起编，只换 glow 这一个）与两份 `rust/build-craft.sh`；`prepare-wasm.mjs` 预处理（egui 加 `-O`，两个办公程序不加）。
+同一次编出的 `wordcraft-cli`、`gridcraft-cli` 与 egui 的另三个不换。三份 `crates.txt` 与上次的逐字节相同，许可不变；条目与图标不变。
+WordCraft 另多打一条翻译补丁 `wordcraft-i18n-start-screen.patch`（首页“最近”为空时的提示跟界面语言走）。
+
+| 换下的文件 | 字节（之前） | sha256（之前 → 之后） |
+| --- | ---: | --- |
+| `wordcraft.wasm` | 58,750,302（58,750,015） | `6c078323…` → `5e8d6b062262b11730fed4755586bb17ee8f4f637ac46c68934fdc8ba3509eb6` |
+| `gridcraft.wasm` | 25,123,258（25,123,035） | `c2446af2…` → `ea64f3db41451fc7d994222e8c1f37d30fe1cce65f375b3a249aa473c298af8a` |
+| `egui-glow-demo.wasm` | 5,992,245（5,992,028） | `aed98d56…` → `5183608e469fecc18a0ea2d262a719de61f47b919e74fdbb2e74aea393093631` |
+
+- 编译耗时：取源码到两个程序链完 WordCraft 811 秒、GridCraft 394 秒，`build-egui.sh` 四个示例 357 秒；预处理 26、18、8 秒。链接体积
+  78,190,083、32,764,290、6,734,787。
+- 已改好：`components.tsv` 的 `cargo wordcraft`、`cargo gridcraft`、`cargo egui-glow-demo` 三行改成 cfe29cd（两个 CLI 与 egui 的另三个仍是原提交），
+  `stage.sh` 的 `PATCHES_COMMIT=cfe29cd`（含新补丁），`THIRD-PARTY.md.in` 的 egui 一行注明 glow 版的提交。发版输入要多一份
+  `h5box-src/{toolchain,h5box}-cfe29cd.tar.gz`。
+
+源码附件 `h5box-apps-0.7.0-source.tar`（1,205,053,440 字节，sha256 `f96f598a70fb267c3ad3e88a87b6ccbabc4b63edf98b25415daeb9dd8b4f7b6f`）照常出、核对（核对脚本 106 项全过，出两遍逐字节相同），没有随 release 上传，与 `archive/` 一起留在工作站 `w50-rel070/out-1`。
+
 ## 出附件：`tools/release/`
 
 程序包以及要在盒内使用的桌面条目、图标、fontconfig 配置和脚本，都从 WSL 检出或提交归档生成。
@@ -767,6 +775,7 @@ RELEASE_OUT=<出附件的目录> RELEASE_PREV=<上一个带程序包的 release 
   omit 行略去的源码在它的 `archive/`，`stage.sh` 同样硬链接进来再按 omit 行移进这一版的 `archive/`），程序包 `w10/apps-sc1j.tgz`；
   `components.tsv` 与三个模板已改到 c65221e、cfe29cd（`PATCHES_COMMIT=cfe29cd`），`DROPPED` 是 v0.6.0 的 node、WordCraft、GridCraft 三棵树；
   `node.jsexe` 取 0.7.0 发版回归编出的那一份：`NODE_COMMIT` 是那一轮的树 d40ff8a，`NODE_SHA256` 是它的 sha256。
+  v0.7.0 的两个附件由定版的树（标签在 c59c531）的这几个脚本出，在工作站 `w50-rel070/out-1`（日期 2026-11-29，出两遍逐字节相同）。
   v0.6.0 的两个附件由 099a60e 的这几个脚本出（在 v0.5.0 的 `stage/` 上，程序包 `w10/apps-sc1g.tgz`，`node.jsexe` 取 b349dd4 的发版回归生成的那份），
   在工作站 `w48-rel060/out-1`（日期 2026-11-27，出两遍逐字节相同）。v0.5.0 的两个附件由 ab224a2 的这几个脚本出（在 v0.4.0 的 `stage/` 上，
   程序包 `apps-dk1b.tgz`），v0.4.0 的由 0b24a77 的，v0.3.0 的由 ebf2525 的（拿 v0.1.0 的 `stage/` 重跑与 release 上的逐字节相同）。
