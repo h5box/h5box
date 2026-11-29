@@ -180,6 +180,11 @@ export class Socket extends File implements ScmHolder {
   readonly rx = new Pipe(RX_CAPACITY);
   peer: Socket | null = null;
   private shutWrite = false;
+  /**
+   * Sends that wait for room end (sendData): after shutdown(SHUT_WR) and the host's close. A close from the box leaves
+   * them waiting, as Linux, where the send holds the file.
+   */
+  private endSends = false;
 
   private backlog: Socket[] = [];
   private backlogLimit = 0;
@@ -630,15 +635,16 @@ export class Socket extends File implements ScmHolder {
         if (written > 0) return written;
         throw err;
       }
-      // Shut down or closed while it waited (Linux: EPIPE): what it had not queued is let go.
-      if (this.shutWrite) {
+      // What it had not queued is let go. Linux: EPIPE, with SIGPIPE on TCP but not on a UNIX-domain socket.
+      if (this.endSends) {
         if (written > 0) return written;
-        throw broken();
+        throw this.domain === A.AF_UNIX ? new KError(E.PIPE) : broken();
       }
     }
   }
 
-  private lookedEmpty(): void {
+  /** A reader found nothing to read (or the host takes it so: HostUnixConnection.idle). */
+  lookedEmpty(): void {
     if (this.lookedAt === this.rxIn) return;
     this.lookedAt = this.rxIn;
     this.lookWait?.wake();
@@ -858,7 +864,10 @@ export class Socket extends File implements ScmHolder {
         this.rx.readWait.wake();
       }
     }
-    if (how === A.SHUT_WR || how === A.SHUT_RDWR) this.closeWriteSide();
+    if (how === A.SHUT_WR || how === A.SHUT_RDWR) {
+      this.endSends = true;
+      this.closeWriteSide();
+    }
     this.changeWait.wake();
   }
 
@@ -871,7 +880,7 @@ export class Socket extends File implements ScmHolder {
       peer.rx.writers = 0;
       peer.rx.readWait.wake();
       // A send of ours that waits for room there ends (sendData).
-      peer.rx.writeWait.wake();
+      if (this.endSends) peer.rx.writeWait.wake();
     }
   }
 
@@ -1040,9 +1049,14 @@ export class Socket extends File implements ScmHolder {
     this.outUdp = null;
     this.changeWait.wake();
   }
-  /** Closes a socket that is not owned by any fd table (host-side use). */
+  /**
+   * Closes a socket that is not owned by any fd table (host-side use): its sends that wait end, and what it had not
+   * read goes with its buffer (the box's end, which may stay open, still refers to it).
+   */
   closeFromHost(): void {
+    this.endSends = true;
     this.unref();
+    if (this.state === 'closed') this.rx.drop();
   }
 
   describe(): string {
