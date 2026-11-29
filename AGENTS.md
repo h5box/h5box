@@ -265,7 +265,7 @@ flowchart TB
 - 11-18 用户决定（发布）：17:20 不发 npm，先发 GitHub release v0.1.0；17:35 带预编译的第三方程序包（附许可文本与清单，对应源码与
   构建脚本同放一个 release，旧程序不重编）；17:45 链进第三方程序的自有源文件 `Apache-2.0 OR MIT`；18:05 带上 WALI 预编译的 vim。
 - 已发布到 v0.6.0（11-28 07:43，099a60e：dist、程序包、SHA256SUMS；源码附件与 `archive/` 在工作站 `w48-rel060/out-1`；
-  更早的见各标签）。演示仍是 v0.3.0（`w48-main/demo030/`，回滚副本 `w11-regress/demo-w8-src-f678d45`）。
+  更早的见各标签）。演示站 11-29 换成 658bf57（首页桌面）；预览站 `w48-preview/`（8180）：`preview.sh` 换版、`replace.sh` 换演示与回退。
   发版附件：`tools/release/release.sh`
   （`<版本> [日期]`，四个 `RELEASE_*` 给位置）出程序包与源码两个附件，wheel 与源码、许可的对应在 `components.tsv`，`node.jsexe` 取发版
   回归的；11-25 01:52 用户定源码附件先不传、留在用户电脑（内部版本）；release 的 `SHA256SUMS` = `pack:dist` 的加程序包一行；
