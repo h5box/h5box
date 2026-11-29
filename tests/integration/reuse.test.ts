@@ -7,6 +7,11 @@ import { CH_STATE, ST_IDLE, ST_REQUEST, ST_WAITING } from '../../src/shared/chan
 import type { Process } from '../../src/kernel/task.ts';
 import binaryen from 'binaryen';
 import { run } from '../../src/node/index.ts';
+import { mountStorage, unmountStorage } from '../../src/kernel/service.ts';
+import { NO_REPLY } from '../../src/kernel/kernel.ts';
+import { rootCred } from '../../src/kernel/task.ts';
+import { K } from '../../src/shared/kcalls.ts';
+import * as A from '../../src/shared/abi.ts';
 import { audioPlanes, parseConfig } from '../../src/kernel/webcodecs.ts';
 import { boot, type TestKernel } from './helpers.ts';
 
@@ -135,6 +140,31 @@ describe('memory reuse', () => {
     // still in user code when its process exited (threads, now and then).
     const created = s.created - before.created;
     assert.ok(created <= 8 + s.unsafe - before.unsafe, `${created} new memories`);
+  });
+
+  it('a mapping its storage reads late is not made once the process is gone: its memory may serve another by then (K14)', async () => {
+    // A Blob whose reads answer when the test says (a File on disk, a directory handle's file in a browser).
+    let answer!: () => void;
+    const later = new Promise<void>((resolve) => (answer = resolve));
+    const bytes = new Uint8Array(65536).fill(0x41);
+    const blob = { size: bytes.byteLength, slice: (a = 0, b = bytes.byteLength) => ({ size: b - a, arrayBuffer: () => later.then(() => bytes.slice(a, b).buffer) }) } as unknown as Blob;
+    await mountStorage(t.kernel, '/tmp/k14', { type: 'blobs', files: [{ path: 'data.bin', blob }] });
+    // A process waiting in the kernel (quiet: its memory goes back to the pool when it is killed).
+    const proc = await startAndWait(['sleep', '100'], ST_WAITING);
+    const task = t.kernel.tasks.get(proc.pid)!;
+    const memory = proc.memory!;
+    const { vfs, hostCtx } = t.kernel;
+    const file = await vfs.open(hostCtx, rootCred(), vfs.root, '/tmp/k14/data.bin', A.O_RDONLY, 0, null);
+    const fd = proc.fds.alloc(file);
+    const addr = 0x100000;
+    const mapped = t.kernel.handlers[K.mmap](task, addr, bytes.byteLength, A.PROT_READ, A.MAP_PRIVATE | A.MAP_FIXED, fd, 0);
+    assert.ok(mapped instanceof Promise, 'the storage answers later');
+    t.kernel.sendSignal(proc, A.SIG.KILL);
+    await t.kernel.waitExit(proc);
+    answer();
+    assert.equal(await mapped, NO_REPLY);
+    assert.ok(new Uint8Array(memory.buffer, addr, bytes.byteLength).every((b) => b !== 0x41), 'nothing of the file in the memory it had');
+    await unmountStorage(t.kernel, '/tmp/k14');
   });
 
   it('names that would reach Object.prototype in a Worker are no imports: such a program is refused, a system call by such a name does not exist (K3)', async () => {

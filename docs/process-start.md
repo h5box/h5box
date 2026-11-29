@@ -366,6 +366,12 @@ sleep）结束时用 CAS 回到 IDLE 才会重入用户代码，CAS 失败就停
 `Object.prototype` 上，内存回池后给了下一个进程，同一 Worker 里后来的程序以第二个内存导入 `env.leak` 就读写它（kernel-review.md
 K3；`tests/integration/reuse.test.ts`）。程序包与测试程序里的 141 个模块没有一个因此被拒。
 
+**内核在 `await` 之后不再碰已经不是那个进程的内存**：一个系统调用等待期间（存储慢慢读一段要映射的文件），调用的线程可能被杀、
+进程可能退出或换了映像，在内核调用里的线程算“安静”，它的内存回池给了下一个进程。所以异步的 `mmap` 回来时先看
+`task.exited`、`proc.mm` 是不是还是那一个，不是就什么都不写、不回答（`NO_REPLY`）。别的在等待之后用进程内存的地方都持有
+它（`Mm.hold()`：显示、GPU、WebCodecs），持有着的内存不回池；fork 在等待之后看 `task.exited`（kernel-review.md K14；
+`tests/integration/reuse.test.ts`）。
+
 ### 与缺口 2（WebKit）、缺口 9（Firefox）的关系
 
 - 两处崩溃都和“Worker 被 terminate 的时机”有关：缺口 2 是共享内存增长时恰好有用过它的 Worker 被结束（多线程 git），缺口 9 是

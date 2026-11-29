@@ -26,7 +26,7 @@
 | K11 | 一次调用卡住整个内核几秒到几十秒：长符号链接、特制 wasm 的 exec、嵌套 epoll | 中 | 复现 |  |
 | K12 | 子表面嵌套过深：合成器此后对所有图形程序失灵，直到 box 重启 | 中 | 复现 |  |
 | K13 | 在 start 函数里跑的 CPU 不计：命令的 `cpuMs` 与 `RLIMIT_CPU` 管不住 | 中 | 复现 |  |
-| K14 | 异步 mmap 在进程死后完成，写进下一个进程的内存 | 中 | 复现 |  |
+| K14 | 异步 mmap 在进程死后完成，写进下一个进程的内存 | 中 | 复现 | 已修 |
 | K15 | 内核收下自己的镜像解码器不收的东西：导出起不来，卷提交不了、存放处每 5 秒涨一层 | 中 | 复现 |  |
 | K16 | 镜像、层、卷里的大小不设上限：255 KiB 的层挂载时占 560 MiB | 中 | 复现 |  |
 | K17 | 两处写同一个卷存放处：挂载时的清扫删掉对方正在提交的层，整个卷再也挂不上；或一边的提交无声丢失 | 中 | 复现 |  |
@@ -295,6 +295,8 @@ root 进程随后报 `my memory was written by someone else: "PWWNED!!"`（前�
 root 进程报 `my memory at 0x171000 changed under me: "ATTACKER-CONTROLLED-BYTES-FROM-A"`。
 
 **修法**：`await` 之后若 `task.exited` 或 `proc.mm !== mm` 就 `NO_REPLY`；或者有异步映射在途时置 `mm.reusable = false`。
+
+处理：已修（tests/integration/reuse.test.ts 的 K14 一条）。
 
 ### K15 内核收下自己的镜像解码器不收的东西（中，复现）
 
