@@ -698,8 +698,6 @@ interface Grab {
 
 const now32 = (): number => Math.floor(performance.now()) >>> 0;
 
-/** Whether `path` is one a file window may show: absolute, without NUL, not too long (what the kernel's files take). */
-
 function positive(name: string, v: unknown, fallback: number, max: number, integer = true): number {
   if (v === undefined) return fallback;
   if (typeof v !== 'number' || !(v > 0) || v > max || (integer && !Number.isInteger(v))) throw new DisplayError(EINVAL, `${name}: not ${integer ? 'an integer' : 'a number'} from 1 to ${max}: ${String(v)}`);

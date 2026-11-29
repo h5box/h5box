@@ -838,12 +838,6 @@ export function overlay(shell: FileShell, layer: HTMLElement, cls: string, label
   return { dialog, close, open: () => open };
 }
 
-/**
- * Shows `item` (a file no application opens) over everything, in `layer`: a picture drawn from its bytes (a canvas,
- * no larger than it is shown; an SVG as an image of a data: URL, which runs nothing; one too large to decode is only
- * said to be), a text as text (its first TEXT_MAX bytes); a file named as a text that is none, or one whose name does
- * not say what it is and whose start is no text, is downloaded. Escape, a press beside it or its button closes it.
- */
 /** Downloads the files of `items` (FileShell.download()); a folder is said to be none to download. */
 export function download(shell: FileShell, layer: HTMLElement, items: Item[]): void {
   const list = items.filter((i) => i.entry && !i.dir).map((i) => ({ path: i.path, size: i.entry!.size }));
@@ -851,6 +845,12 @@ export function download(shell: FileShell, layer: HTMLElement, items: Item[]): v
   if (list.length) shell.ops.download(list, layer);
 }
 
+/**
+ * Shows `item` (a file no application opens) over everything, in `layer`: a picture drawn from its bytes (a canvas,
+ * no larger than it is shown; an SVG as an image of a data: URL, which runs nothing; one too large to decode is only
+ * said to be), a text as text (its first TEXT_MAX bytes); a file named as a text that is none, or one whose name does
+ * not say what it is and whose start is no text, is downloaded. Escape, a press beside it or its button closes it.
+ */
 export function preview(shell: FileShell, layer: HTMLElement, item: Item): void {
   const doc = layer.ownerDocument;
   const words = shell.words;
