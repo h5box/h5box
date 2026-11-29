@@ -362,6 +362,14 @@ describe('regress plan: the rules against the tree', () => {
     assert.deepEqual(unchecked, []);
   });
 
+  // The tests run as root here and not where the gate runs them: one that gives a host file another owner (or takes
+  // another uid) passes here only. Each such file says what it does when not root, by process.getuid().
+  it('a test that does what only root may (another owner for a host file, another uid) branches on process.getuid()', () => {
+    const ROOT_ONLY = /\b[lf]?chownSync\s*\(|\b(?:fs|fsp|promises)\.[lf]?chown\s*\(|\bprocess\.(?:set(?:e?[ug]id|groups))\s*\(/;
+    const bare = [...graph.files].filter((f) => f.startsWith('tests/') && /\.(?:[cm]?[jt]s)$/.test(f) && ((text) => ROOT_ONLY.test(text) && !/\bprocess\.getuid\b/.test(text))(fs.readFileSync(path.join(root, f), 'utf8')));
+    assert.deepEqual(bare, [], 'branch these on process.getuid() (or skip where it is not 0)');
+  });
+
   it('every step file can be selected, in both browser lanes', () => {
     const files = fs.readdirSync(path.join(root, STEPS_DIR)).filter((f) => f.endsWith('.mjs'));
     assert.deepEqual(graph.steps, [...files, OWN_STEPS].sort());
