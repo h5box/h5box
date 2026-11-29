@@ -545,11 +545,11 @@ export class Messaging {
 
   /** Sorts a transfer list out, with what transferables bring along (a stream's port). */
   private classify(list: unknown[], source: PortState | null): Transfer {
-    const { privateSymbols, symbols } = this.rt;
+    const { symbols } = this.rt;
     const out: Transfer = { ports: [], buffers: [], transferables: new Set() };
     const add = (entry: unknown, nested: boolean): void => {
       if ((typeof entry !== 'object' && typeof entry !== 'function') || entry === null) throw this.cloneError(UNTRANSFERABLE);
-      if ((entry as AnyObject)[privateSymbols.untransferable_object_private_symbol] !== undefined) {
+      if (this.rt.isUntransferable(entry)) {
         throw this.cloneError(TRANSFER_UNSUPPORTED);
       }
       if (isArrayBuffer(entry)) {
@@ -567,7 +567,7 @@ export class Messaging {
         return;
       }
       const native = typeof (entry as AnyObject)[NATIVE_TRANSFER] === 'function';
-      if (!native && (((entry as AnyObject)[privateSymbols.transfer_mode_private_symbol] as number) & TRANSFERABLE) === 0) {
+      if (!native && ((this.rt.getTransferMode(entry) as number) & TRANSFERABLE) === 0) {
         throw this.cloneError(UNTRANSFERABLE);
       }
       if (out.transferables.has(entry)) throw this.cloneError(`Transfer list contains duplicate ${(entry as AnyObject).constructor?.name}`);
@@ -1001,10 +1001,10 @@ class Outgoing implements SerializeDelegate {
 
   isHostObject(obj: object): boolean {
     if (this.states.has(obj)) return true;
-    const o = obj as AnyObject;
-    if (o[this.rt.privateSymbols.transfer_mode_private_symbol] !== undefined) {
+    if (this.rt.getTransferMode(obj) !== undefined) {
       return !(obj instanceof ArrayBuffer) && !isArrayBuffer(obj);
     }
+    const o = obj as AnyObject;
     return typeof o[NATIVE_TRANSFER] === 'function' || typeof o[NATIVE_CLONE] === 'function';
   }
 
@@ -1018,9 +1018,9 @@ class Outgoing implements SerializeDelegate {
       ser.writeUint32(i);
       return;
     }
-    const { symbols, privateSymbols } = this.rt;
+    const { symbols } = this.rt;
     const o = obj as AnyObject;
-    const rawMode = o[privateSymbols.transfer_mode_private_symbol];
+    const rawMode = this.rt.getTransferMode(obj);
     if (typeof o[NATIVE_CLONE] === 'function') {
       if (rawMode !== undefined && (rawMode & CLONEABLE) === 0) throw this.cloneError(CLONE_UNSUPPORTED);
       ser.writeUint32(KIND_NATIVE);
@@ -1033,7 +1033,7 @@ class Outgoing implements SerializeDelegate {
       ser.writeValue(o[NATIVE_TRANSFER]());
       return;
     }
-    const mode = rawMode | 0;
+    const mode = (rawMode ?? 0) | 0;
     let r: { data: unknown; deserializeInfo: string };
     if (this.transferables.has(obj)) r = o[symbols.messaging_transfer_symbol]();
     else if (mode & CLONEABLE) r = o[symbols.messaging_clone_symbol]();

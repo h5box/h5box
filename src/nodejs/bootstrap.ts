@@ -203,6 +203,36 @@ function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void 
   let internalBinding: ((name: string) => AnyObject) | null = null;
 
   const unmanagedFds = thread?.trackUnmanagedFds ? new Set<number>() : null;
+  const transferModes = new WeakMap<object, number>();
+  const untransferables = new WeakSet<object>();
+  const privateSymbols = symbolTable(PRIVATE_SYMBOLS);
+  const transferModeSym = privateSymbols.transfer_mode_private_symbol;
+  const entryPointSym = privateSymbols.entry_point_promise_private_symbol;
+  const hasOwn = (o: object, k: PropertyKey): boolean => Object.prototype.hasOwnProperty.call(o, k);
+  let entryPointPromise: Promise<unknown> | undefined;
+  let entryPointSettled = false;
+  const trackEntryPointPromise = (p: unknown): void => {
+    entryPointPromise = p as Promise<unknown> | undefined;
+    entryPointSettled = false;
+    if (p && typeof (p as Promise<unknown>).then === 'function') {
+      (p as Promise<unknown>).then(
+        () => {
+          if (entryPointPromise === p) entryPointSettled = true;
+        },
+        () => {
+          if (entryPointPromise === p) entryPointSettled = true;
+        },
+      );
+    }
+  };
+  const takeGlobalEntryPromise = (): void => {
+    if (hasOwn(globalThis, entryPointSym)) {
+      const p = (globalThis as AnyObject)[entryPointSym];
+      delete (globalThis as AnyObject)[entryPointSym];
+      trackEntryPointPromise(p);
+    }
+  };
+
   let promoteEnv: ((wakeSab: SharedArrayBuffer) => SharedArrayBuffer) | null = null;
   const rt: Runtime = {
     ctx,
@@ -216,7 +246,7 @@ function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void 
     },
     binding: (name) => getInternalBinding(name),
     symbols: symbolTable(PER_ISOLATE_SYMBOLS),
-    privateSymbols: symbolTable(PRIVATE_SYMBOLS),
+    privateSymbols,
     options: cli.options,
     execPath: exe,
     thread,
@@ -224,6 +254,21 @@ function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void 
     shareEnv: (wakeSab) => {
       if (!promoteEnv) throw new Error('process.env is not initialized');
       return promoteEnv(wakeSab);
+    },
+    getTransferMode(obj) {
+      const m = transferModes.get(obj);
+      if (m !== undefined) return m;
+      const v = (obj as AnyObject)[transferModeSym];
+      return v !== undefined && hasOwn(obj, transferModeSym) ? (v as number) : undefined;
+    },
+    setTransferMode(obj, mode) {
+      transferModes.set(obj, mode);
+    },
+    isUntransferable(obj) {
+      return untransferables.has(obj);
+    },
+    markUntransferable(obj) {
+      untransferables.add(obj);
     },
     exit(code) {
       if (!thread) {
@@ -260,10 +305,79 @@ function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void 
     },
   };
 
+  const wrapBuiltin = (id: string, fn: Compiled): Compiled => {
+    if (id === 'wasi') return quietForWasmBindings(fn, !!thread, () => processObject.argv);
+    if (id === 'internal/buffer') {
+      return function (this: unknown, ...args: unknown[]) {
+        const res = fn.apply(this, args);
+        const exp = (args[2] as AnyObject).exports as AnyObject;
+        const markAsUntransferable = (obj: unknown): void => {
+          if ((typeof obj !== 'object' && typeof obj !== 'function') || obj === null) return;
+          rt.markUntransferable(obj);
+        };
+        const isMarkedAsUntransferable = (obj: unknown): boolean =>
+          ((typeof obj === 'object' && obj !== null) || typeof obj === 'function') && rt.isUntransferable(obj);
+        Object.defineProperty(markAsUntransferable, 'name', { value: 'markAsUntransferable', configurable: true });
+        Object.defineProperty(isMarkedAsUntransferable, 'name', { value: 'isMarkedAsUntransferable', configurable: true });
+        exp.markAsUntransferable = markAsUntransferable;
+        exp.isMarkedAsUntransferable = isMarkedAsUntransferable;
+        return res;
+      };
+    }
+    if (id === 'internal/worker/js_transferable') {
+      return function (this: unknown, ...args: unknown[]) {
+        const res = fn.apply(this, args);
+        const exp = (args[2] as AnyObject).exports as AnyObject;
+        const markTransferMode = (obj: unknown, cloneable = false, transferable = false): void => {
+          if ((typeof obj !== 'object' && typeof obj !== 'function') || obj === null) return;
+          let mode = 0;
+          if (cloneable) mode |= 2;
+          if (transferable) mode |= 1;
+          rt.setTransferMode(obj, mode);
+        };
+        Object.defineProperty(markTransferMode, 'name', { value: 'markTransferMode', configurable: true });
+        exp.markTransferMode = markTransferMode;
+        return res;
+      };
+    }
+    if (id === 'internal/worker/io') {
+      return function (this: unknown, ...args: unknown[]) {
+        const res = fn.apply(this, args);
+        const exp = (args[2] as AnyObject).exports as AnyObject;
+        const markAsUncloneable = (obj: unknown): void => {
+          if ((typeof obj !== 'object' && typeof obj !== 'function') || obj === null) return;
+          rt.setTransferMode(obj, (rt.getTransferMode(obj) ?? 0) & ~2);
+        };
+        Object.defineProperty(markAsUncloneable, 'name', { value: 'markAsUncloneable', configurable: true });
+        exp.markAsUncloneable = markAsUncloneable;
+        return res;
+      };
+    }
+    if (id === 'internal/modules/run_main') {
+      return function (this: unknown, ...args: unknown[]) {
+        const res = fn.apply(this, args);
+        const exp = (args[2] as AnyObject).exports as AnyObject;
+        const origRun = exp.runEntryPointWithESMLoader as (...a: unknown[]) => unknown;
+        const origExec = exp.executeUserEntryPoint as (...a: unknown[]) => unknown;
+        exp.runEntryPointWithESMLoader = function runEntryPointWithESMLoader(this: unknown, ...a: unknown[]) {
+          const p = origRun.apply(this, a);
+          takeGlobalEntryPromise();
+          return p;
+        };
+        exp.executeUserEntryPoint = function executeUserEntryPoint(this: unknown, ...a: unknown[]) {
+          const r = origExec.apply(this, a);
+          takeGlobalEntryPromise();
+          return r;
+        };
+        return res;
+      };
+    }
+    return fn;
+  };
+
   const bindings = createBindings(rt, {
     builtinIds: libIds(),
-    compileFunction: (id: string) =>
-      id === 'wasi' ? quietForWasmBindings(compileBuiltin(ctx.compile, id), !!thread, () => processObject.argv) : compileBuiltin(ctx.compile, id),
+    compileFunction: (id: string) => wrapBuiltin(id, compileBuiltin(ctx.compile, id)),
     setInternalLoaders: (ib: (name: string) => AnyObject, require: (id: string) => any) => {
       internalBinding = ib;
       requireBuiltin = require;
@@ -305,43 +419,6 @@ function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void 
     env: envState.proxy,
   });
   processObject[rt.privateSymbols.exit_info_private_symbol] = new Int32Array(3);
-  // Track ESM entry-point promise settlement so unsettled top-level await exits with code 13.
-  let entryPointPromise: Promise<unknown> | undefined;
-  let entryPointSettled = false;
-  Object.defineProperty(globalThis, rt.privateSymbols.entry_point_promise_private_symbol, {
-    configurable: true,
-    enumerable: false,
-    get: () => entryPointPromise,
-    set: (p: unknown) => {
-      entryPointPromise = p as Promise<unknown> | undefined;
-      entryPointSettled = false;
-      if (p && typeof (p as Promise<unknown>).then === 'function') {
-        (p as Promise<unknown>).then(
-          () => {
-            if (entryPointPromise === p) entryPointSettled = true;
-          },
-          () => {
-            if (entryPointPromise === p) entryPointSettled = true;
-          },
-        );
-      }
-    },
-  });
-  // V8 Private symbols are neither enumerable nor inherited; back the messaging flags
-  // with WeakMaps on Object.prototype so setting them never pollutes own symbol keys.
-  for (const sym of [rt.privateSymbols.transfer_mode_private_symbol, rt.privateSymbols.untransferable_object_private_symbol]) {
-    const store = new WeakMap<object, unknown>();
-    Object.defineProperty(Object.prototype, sym, {
-      configurable: true,
-      enumerable: false,
-      get(this: unknown) {
-        return (typeof this === 'object' && this !== null) || typeof this === 'function' ? store.get(this) : undefined;
-      },
-      set(this: unknown, v: unknown) {
-        if ((typeof this === 'object' && this !== null) || typeof this === 'function') store.set(this, v);
-      },
-    });
-  }
 
   // Engines older than lib/ expects (Node 22's V8, which runs the tests) lack
   // Float16Array, which primordials copy: a stand-in, never used for real.

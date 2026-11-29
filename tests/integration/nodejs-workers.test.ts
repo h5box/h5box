@@ -511,11 +511,17 @@ describe('Node.js runtime: worker_threads', { skip }, () => {
       chInit.port1.close();
       chInit.port2.close();
 
-      // 3. markAsUncloneable / markAsUntransferable: non-inherited, non-enumerable, ArrayBuffer unaffected.
+      // 3. markAsUncloneable / markAsUntransferable: non-inherited, non-enumerable, no Object.prototype/globalThis symbols.
+      assert.deepStrictEqual(Object.getOwnPropertySymbols(Object.prototype), []);
+      assert.strictEqual(
+        Object.getOwnPropertySymbols(globalThis).some((s) => String(s).includes('entry_point_promise')),
+        false,
+      );
       class ProtoCheck {}
       markAsUntransferable(ProtoCheck.prototype);
       assert.strictEqual(isMarkedAsUntransferable(ProtoCheck.prototype), true);
       assert.strictEqual(isMarkedAsUntransferable(new ProtoCheck()), false);
+      assert.strictEqual(Object.getOwnPropertySymbols(ProtoCheck.prototype).length, 0);
 
       const ab = new ArrayBuffer(8);
       markAsUncloneable(ab);

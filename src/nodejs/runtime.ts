@@ -54,6 +54,11 @@ export interface Runtime {
   shareEnv(wakeSab: SharedArrayBuffer): SharedArrayBuffer;
   /** Unmanaged fds opened by fs.open() in a worker thread when trackUnmanagedFds is enabled; null otherwise. */
   readonly unmanagedFds: Set<number> | null;
+  /** WeakMap-backed private transfer flags (replaces Object.prototype symbol accessors). */
+  getTransferMode(obj: object): number | undefined;
+  setTransferMode(obj: object, mode: number): void;
+  isUntransferable(obj: object): boolean;
+  markUntransferable(obj: object): void;
   /** Ends with `code`: the whole program from the main thread, only the thread from a worker thread. */
   exit(code: number): void;
   /** Calls into JavaScript from the loop and reports what is thrown (Node's MakeCallback). */
