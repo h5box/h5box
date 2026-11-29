@@ -441,6 +441,58 @@ EOF`);
     assert.match(r.out, /indirect-eval-ok/);
   });
 
+  it('resets vm function-hoisting guard in finally when a context setter throws', async () => {
+    const r = await sh(`node - <<'EOF'
+      const assert = require('node:assert/strict');
+      const vm = require('node:vm');
+
+      const origMath = globalThis.Math;
+      const origSet = globalThis.Set;
+      const writes = [];
+      let shouldThrow = true;
+      const ctx = vm.createContext({});
+      Object.defineProperty(ctx, 'Math', {
+        get() { return 'ctx-math'; },
+        set(v) {
+          if (shouldThrow) throw new Error('setter-boom');
+          writes.push(v);
+        },
+        configurable: true,
+        enumerable: true,
+      });
+
+      assert.throws(() => vm.runInContext('function Math() {}', ctx), /setter-boom/);
+      shouldThrow = false;
+      vm.runInContext('Math = 5', ctx);
+
+      assert.equal(globalThis.Math, origMath, 'outer Math must not be corrupted after aborted hoist');
+      assert.equal(Math.min(4, 2), 2);
+      assert.deepEqual(writes, [5]);
+
+      // Multi-function hoist where the second setter throws also resets the guard cleanly.
+      const ctx2 = vm.createContext({});
+      Object.defineProperty(ctx2, 'Set', {
+        get() { return 'ctx-set'; },
+        set() { throw new Error('set-boom'); },
+        configurable: true,
+      });
+      assert.throws(() => vm.runInContext('function a() {} function Set() {}', ctx2), /set-boom/);
+      assert.throws(() => vm.runInContext('Set = 9', ctx2), /set-boom/);
+      assert.equal(globalThis.Set, origSet, 'outer Set must not be corrupted');
+
+      // Hoisting wrapper preserves undefined completion value of standalone function declarations.
+      const ctx3 = vm.createContext({});
+      assert.equal(vm.runInContext('function f() { return 1; }', ctx3), undefined);
+      assert.equal(vm.runInContext('function g() { return 2; } 42', ctx3), 42);
+      assert.equal(ctx3.f(), 1);
+      assert.equal(ctx3.g(), 2);
+
+      console.log('hoist-finally-ok');
+EOF`);
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /hoist-finally-ok/);
+  });
+
   it('shares one inotify descriptor across >1024 fs.watch handles and preserves per-watcher AsyncLocalStorage frames', async () => {
     const r = await sh(`node - <<'EOF'
       const assert = require('node:assert/strict');

@@ -626,7 +626,7 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
     if (fns.length === 0) return code;
     const list = JSON.stringify(fns);
     const assigns = fns.map((n) => `this[${JSON.stringify(n)}]=${n}`).join(',');
-    const insert = `void(__h5box_vm_hoist(this,${list},true),${assigns},__h5box_vm_hoist(this,${list},false));`;
+    const insert = `try{void(__h5box_vm_hoist(this,${list},true),${assigns});}finally{__h5box_vm_hoist(this,${list},false);}`;
     return `${code.slice(0, afterDirectives)}${insert}${code.slice(afterDirectives)}`;
   };
 
