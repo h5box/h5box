@@ -1208,7 +1208,7 @@ describe("volumes of the page's store (box.mount, the kernel behind a port)", ()
    * A box whose kernel is behind a port, as in a browser: its calls are structured clones, this page serves the volumes' stores.
    * `older`: a kernel older than h5box.js (a frame's), which knows no localVolume and keeps a directory's local subdirectories in memory.
    */
-  const workerBox = (older = false): { box: H5Box; k: Kernel; served: Set<unknown>; volumes: Set<unknown> } => {
+  const workerBox = (older = false, framed = false): { box: H5Box; k: Kernel; served: Set<unknown>; volumes: Set<unknown> } => {
     const k = kernel();
     const [port1, port2] = channel();
     const service = new KernelService(k, (event) => port2.postMessage({ type: 'event', event }));
@@ -1226,7 +1226,8 @@ describe("volumes of the page's store (box.mount, the kernel behind a port)", ()
           (err) => port2.postMessage({ type: 'result', id, error: serializeError(err) }),
         );
     };
-    const box = new H5Box(new WorkerLink(port1 as never, null, () => port1.close()));
+    // In a frame (its portals served by the frame's page), the kernel is on another origin and shares no memory with this page.
+    const box = new H5Box(new WorkerLink(port1 as never, null, () => port1.close()), framed ? ({} as never) : undefined);
     boxes.push(box);
     const inner = box as unknown as { served: Set<unknown>; volumes: Set<unknown> };
     return { box, k, served: inner.served, volumes: inner.volumes };
@@ -1320,6 +1321,47 @@ describe("volumes of the page's store (box.mount, the kernel behind a port)", ()
     await box.shutdown();
     assert.equal(served.size, 0);
     assert.equal(await read(store, 'c'), 'shut down');
+  });
+
+  it('says at once, with no call to the kernel, whether a volume has changes not committed (volumesPending); in a frame, as the kernel tells', async () => {
+    for (const framed of [false, true]) {
+      const { box } = workerBox(false, framed);
+      const told = framed ? (want: boolean) => until(() => box.volumesPending === want, `told ${want}`) : async () => {};
+      assert.equal(box.volumesPending, false, 'no volume');
+      const store = new MemoryStore();
+      let full = false;
+      const put = store.put.bind(store);
+      store.put = (name, data) => (full ? Promise.reject(new DOMException('full', 'QuotaExceededError')) : put(name, data));
+      await box.mount('/vol', { type: 'volume', store, key: key(), compress: false });
+      await told(true);
+      assert.equal(box.volumesPending, true, 'a new volume: what it copied is not committed');
+      await box.sync();
+      await told(false);
+      assert.equal(box.volumesPending, false);
+      await box.writeFile('/vol/a', 'a');
+      await told(true);
+      assert.equal(box.volumesPending, true, 'written, not committed');
+      // A second volume: pending while either is.
+      const dir = await box.mount('/dir', { type: 'volume', store: new MemoryStore(), key: key(), compress: false });
+      assert.equal(dir.path, '/dir');
+      await box.sync();
+      await told(false);
+      assert.equal(box.volumesPending, false, 'both committed');
+      await box.writeFile('/dir/b', 'b');
+      await told(true);
+      // The commit on its own, a quiet second later.
+      await until(() => !box.volumesPending, 'the commit of the quiet second');
+      // A commit that fails leaves it pending.
+      full = true;
+      await box.writeFile('/vol/c', 'c');
+      await assert.rejects(box.sync());
+      assert.equal(box.volumesPending, true, 'the commit failed');
+      full = false;
+      await box.unmount('/vol');
+      await told(false);
+      assert.equal(box.volumesPending, false, 'unmounted, all of it committed');
+      await box.shutdown();
+    }
   });
 
   it("serves the store of a directory's local subdirectories as a volume's; refuses a localVolume of another shape, and a kernel that would keep them in memory", async () => {
