@@ -230,7 +230,7 @@ S: (o) 路径；…  S: Response [0, {uris:<as>[…], current_filter:<(sa(us))>[
   桩）。这是 ③ 要先定的。
 - **25 秒与无限等待**：libdbus 的阻塞调用默认 25 秒、`Response` 没有时限，zbus 的调用没有时限：总线一侧任何一步不答，程序就挂住
   （界面不一定卡，WordCraft 在工作线程里等）。总线必须对每个调用都答，页面断开要放名字。
-- **libdbus 的许可**：AFL-2.1 或 GPL-2.0-or-later 两选一，按 AFL 链进程序；随程序包发时要附许可文本（照 `third-party-programs.md`）。
+- **libdbus 的许可**：③ 动手之前先读它源码包里的 COPYING 原文，再定按哪一种许可链进程序、随程序包附什么（照 `third-party-programs.md` 的做法）；这里不先下结论。
 - **多个盒共一个页面**：每个盒一条总线、各问各的；问答带盒的身份由现有的 `ServiceEvent` 管。
 
 ## 9. 实测记录与没验证的
