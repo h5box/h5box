@@ -300,6 +300,76 @@ describe('Node.js runtime: lexical eval pre-filter and bounded rewrite cache', (
     for (const src of hitCases) assert.equal(mayContainCodeEval(src), true, src);
   });
 
+  it('finds every eval reference acorn finds: keyword-named properties and yield/of before /, templates, \\u escapes', () => {
+    // Each source references the identifier eval (as acorn parses it); the pre-filter may over-report, never miss.
+    const refs = [
+      "eval",
+      "\\u{65}val(\"x\")",
+      "\\u0065val",
+      "ev\\u0061l",
+      "eval?.(\"1\")",
+      "(0, eval)(\"1\")",
+      "[eval][0](\"1\")",
+      "({eval})",
+      "var {a = eval} = {}",
+      "f(...eval)",
+      "tag`x` ; eval",
+      "`${ {a: \"}\"} }` + eval",
+      "`${ `${ \"}\" }` }`; eval",
+      "`a${/}/.source}b`; eval",
+      "`${ '`' }`; eval",
+      "x = a / 2 / eval",
+      "f() / eval",
+      "({}) / eval",
+      "a[0] / eval",
+      "o.in / (0, eval)(\"1\")",
+      "o.of / eval",
+      "o.return / eval",
+      "o.typeof / eval",
+      "o.do / 2; eval",
+      "var yield = 4; yield / (0,eval)(\"1\")",
+      "x = y\n/eval/g",
+      "if (a) /'/.test(s); eval",
+      "if (a) /\"/.test(s)\neval",
+      "<!-- c\neval",
+      "--> c\neval",
+      "#!/usr/bin/env node\neval",
+      "// c\reval",
+      "// c eval",
+      "// c eval",
+      "class A { #eval = 1; m(){ return eval } }",
+      "x = a++ / eval",
+      "x = b ? /a/ : eval",
+      "a = 1 //*\neval",
+      "export default /'/; (0,eval)(\"1\")",
+      "x = y.default / eval",
+      "x = a.new / (0,eval)(\"1\")",
+      "x = a.case / eval",
+      "x = a.else / eval",
+      "x = a.void / eval",
+      "x = a.delete / eval",
+      "x = a.await / eval",
+      "x = a.yield / eval",
+      "x = a.instanceof / eval",
+      "x = a.throw / eval",
+      "x = this / eval",
+      "x = a.this / (0, eval)(\"1\")",
+      "x = `${a.in / 1}`; eval",
+      "x = `${a}`/eval",
+      "x = (a) /*a*/ / eval",
+      "x = a / /`/; eval",
+      "(0, ev\\u0061l)(\"1\")",
+      "var of = 2; of / (0, eval)(\"1\")",
+      "class A { delete() { return 1 } }\nx = a.delete / (0, eval)(\"1\")",
+      "({}) / (0, eval)(\"1\") / 1",
+      "x = a.typeof/(0,eval)(\"1\")",
+      "x = `${`${a.in / 1}`}`; (0, eval)(\"1\")",
+      "x = a . in / (0, eval)(\"1\")",
+      "x = a.in / (0, eval)(\"1\")",
+    ];
+    assert.deepEqual(refs.filter((src) => !mayContainCodeEval(src)), []);
+  });
+
   it('caches rewrites with LRU eviction and caps entry and total bytes', () => {
     const cache = createRewriteCache(3, 100, 40);
     const k = (inVm: boolean) => ({ inVm, awaits: false, opt: 0, referrer: 'a.js' });

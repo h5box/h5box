@@ -702,6 +702,30 @@ EOF`);
     assert.match(r.out, /vm-eval-no-retain-ok/);
   });
 
+  it('rewrites indirect eval behind a keyword-named property, yield, or a \\u escape before a slash', async () => {
+    const r = await sh(`node - <<'EOF'
+      const assert = require('node:assert/strict');
+      const vm = require('node:vm');
+      const origMath = globalThis.Math;
+      const sources = [
+        'var o = { in: 2 }; o.in / (0, eval)("Math = 1; 2")',
+        'var a = { new: 4 }; a.new / (0, eval)("Math = 1; 2")',
+        'var yield = 4; yield / (0, eval)("Math = 1; 2")',
+        'var a = { in: 3 }; var s = \\\`\\\${a.in / 1}\\\`; (0, eval)("Math = 1; 2")',
+        '(0, \\\\u0065val)("Math = 1; 2")',
+      ];
+      for (const src of sources) {
+        const ctx = vm.createContext({});
+        vm.runInContext(src, ctx);
+        assert.equal(globalThis.Math, origMath, src);
+        assert.equal(vm.runInContext('Math', ctx), 1, src);
+      }
+      console.log('vm-eval-prefilter-ok');
+EOF`);
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /vm-eval-prefilter-ok/);
+  });
+
   it('keeps logical assignment on eval (||=, ??=, &&=) sandboxed inside the vm context', async () => {
     const r = await sh(`node - <<'EOF'
       const assert = require('node:assert/strict');

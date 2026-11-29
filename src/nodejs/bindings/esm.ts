@@ -55,7 +55,8 @@ const DYNAMIC_IMPORT = /\bimport\s*\(/;
 export const IMPORT_HOOK = '__h5box_import';
 /** A direct eval's code: `eval(x)` becomes `eval(__h5box_eval(x, referrer, option))`, still a direct eval. */
 const DIRECT_EVAL = /\beval(?:\s|\)|\/\*[\s\S]*?\*\/)*\(/;
-const HAS_EVAL = /\beval\b/;
+/** The word eval, or an escaped e, v, a or l that may spell it (`\\u0065val`, `ev\\u{61}l`). */
+export const HAS_EVAL = /\beval\b|\\u(?:00|\{0*)(?:6[15cC]|76)/;
 const EVAL_HOOK = '__h5box_eval';
 export const INDIRECT_EVAL_HOOK = '__h5box_ie';
 
@@ -1199,11 +1200,12 @@ function indirectEvalEdits(ast: AnyObject, edits: Edit[]): void {
   walk(ast);
 }
 
-const EVAL_SCAN_TOP = /\/\/[^\r\n\u2028\u2029]*|\/\*[\s\S]*?\*\/|'(?:\\[\s\S]|[^'\\\r\n])*'|"(?:\\[\s\S]|[^"\\\r\n])*"|`|\beval\b|\//g;
-const EVAL_SCAN_TPL = /\/\/[^\r\n\u2028\u2029]*|\/\*[\s\S]*?\*\/|'(?:\\[\s\S]|[^'\\\r\n])*'|"(?:\\[\s\S]|[^"\\\r\n])*"|`|\beval\b|\/|[{}]/g;
+const EVAL_SCAN_TOP = /\\u|\/\/[^\r\n\u2028\u2029]*|\/\*[\s\S]*?\*\/|'(?:\\[\s\S]|[^'\\\r\n])*'|"(?:\\[\s\S]|[^"\\\r\n])*"|`|\beval\b|\//g;
+const EVAL_SCAN_TPL = /\\u|\/\/[^\r\n\u2028\u2029]*|\/\*[\s\S]*?\*\/|'(?:\\[\s\S]|[^'\\\r\n])*'|"(?:\\[\s\S]|[^"\\\r\n])*"|`|\beval\b|\/|[{}]/g;
 const TPL_CHUNK = /\\[\s\S]|`|\$\{/g;
 const REGEX_PREV = new Set(['(', '[', '{', ',', ';', ':', '=', '!', '&', '|', '?', '*', '%', '^', '~', '<', '>']);
 const REGEX_KW = new Set(['return', 'case', 'throw', 'in', 'of', 'instanceof', 'typeof', 'void', 'delete', 'new', 'yield', 'await', 'else', 'do']);
+const REGEX_OR_NAME = new Set(['of', 'yield', 'await']);
 const isIdentCont = (c: number): boolean =>
   (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 95 || c === 36 || c >= 128;
 
@@ -1246,6 +1248,7 @@ export function mayContainCodeEval(src: string): boolean {
     const at = m.index;
     pos = re.lastIndex;
 
+    if (tok === '\\u') return true; // An escaped identifier may spell eval.
     if (tok === 'eval') {
       let j = at - 1;
       while (j >= 0 && (src.charCodeAt(j) <= 32 || src.charCodeAt(j) === 0x2028 || src.charCodeAt(j) === 0x2029)) j--;
@@ -1284,7 +1287,13 @@ export function mayContainCodeEval(src: string): boolean {
           let k = j;
           while (k > 0 && isIdentCont(src.charCodeAt(k - 1))) k--;
           const len = j - k + 1;
-          kind = len <= 10 && REGEX_KW.has(src.slice(k, j + 1)) ? 0 : 1;
+          const word = src.slice(k, j + 1);
+          let d = k - 1;
+          while (d >= 0 && (src.charCodeAt(d) <= 32 || src.charCodeAt(d) === 0x2028 || src.charCodeAt(d) === 0x2029)) d--;
+          // A property name (`o.in /`) divides; after a comment, or for `of`, `yield`, `await`, it may not.
+          if (!(len <= 10 && REGEX_KW.has(word))) kind = 1;
+          else if (d >= 0 && src[d] === '.') kind = 1;
+          else kind = (d >= 0 && src[d] === '/') || REGEX_OR_NAME.has(word) ? 2 : 0;
         } else {
           kind = 2;
         }
