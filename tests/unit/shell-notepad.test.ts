@@ -120,29 +120,30 @@ class El {
 }
 Object.assign(globalThis, { requestAnimationFrame: (f: () => void) => setImmediate(f), cancelAnimationFrame: () => {} });
 
-type Gate = { data: string; expect: unknown; done: (err?: Error) => void };
+type Gate = { path: string; data: string; expect: unknown; done: (err?: Error) => void };
 const stampOf = (n: number) => ({ type: 'file', size: n, dev: 1, ino: 2, changes: n });
 /** A notepad on '/d/f.txt' (holding `text`): its saves wait in `saves` until done; `stat` and `ask` as given. */
-async function notepadOn(text: string, how: { stat?: () => Promise<unknown>; ask?: () => Promise<number> } = {}) {
+async function notepadOn(text: string, how: { stat?: (path: string) => Promise<unknown>; ask?: () => Promise<number>; pick?: unknown; load?: (path: string) => string } = {}) {
   const { createNotepad } = await import('../../src/display/notepad.ts');
   const saves: Gate[] = [];
   const asked: string[] = [];
-  const sent: { type: string; title?: string }[] = [];
+  const sent: { type: string; title?: string; path?: string }[] = [];
   let n = 0;
   const box = new El();
   box.ownerDocument = { createElement: () => new El() };
   const files = {
-    load: async () => ({ data: new TextEncoder().encode(text), stamp: stampOf(0), owner: { mode: 0o644, uid: 0, gid: 0 }, readOnly: false }),
-    save: (_path: string, data: Uint8Array, expect: unknown) =>
-      new Promise((resolve, reject) => saves.push({ data: new TextDecoder().decode(data), expect, done: (err) => (err ? reject(err) : resolve(stampOf(++n))) })),
+    load: async (path: string) => ({ data: new TextEncoder().encode(how.load?.(path) ?? text), stamp: stampOf(0), owner: { mode: 0o644, uid: 0, gid: 0 }, readOnly: false }),
+    save: (path: string, data: Uint8Array, expect: unknown) =>
+      new Promise((resolve, reject) => saves.push({ path, data: new TextDecoder().decode(data), expect, done: (err) => (err ? reject(err) : resolve(stampOf(++n))) })),
     stat: async (...args: unknown[]) => {
       stats.push(String(args[0]));
-      return (how.stat ?? (async () => ({ type: 'directory' })))();
+      return (how.stat ?? (async () => ({ type: 'directory' })))(String(args[0]));
     },
   };
   const stats: string[] = [];
   const shell = {
     lang: 'en',
+    words: fileWords('en'),
     files,
     root: { activeElement: null },
     dirs: { watch: () => () => {} },
@@ -155,7 +156,9 @@ async function notepadOn(text: string, how: { stat?: () => Promise<unknown>; ask
     },
   };
   const win = { id: 7, x: 0, y: 0, width: 1, height: 1, notepad: { path: '/d/f.txt' }, info: { focused: true } };
-  const pad = createNotepad({ shell, box, window: win, whole: false, send: (m: { type: string }) => sent.push(m), activate: () => {} } as never);
+  const picks: Record<string, unknown>[] = [];
+  const call = async (op: string, o: Record<string, unknown>) => (op === 'pick' ? (picks.push(o), typeof how.pick === 'function' ? how.pick() : (how.pick ?? { cancel: true })) : undefined);
+  const pad = createNotepad({ shell, box, window: win, whole: false, send: (m: { type: string }) => sent.push(m), call, windows: () => [], activate: () => {} } as never);
   const root = pad.el as unknown as El;
   const ta = root.find('np-text')!;
   const note = root.find('np-note')!;
@@ -166,13 +169,16 @@ async function notepadOn(text: string, how: { stat?: () => Promise<unknown>; ask
     asked,
     sent,
     stats,
+    picks,
+    text: () => ta.value,
     note: () => note.textContent,
-    title: () => sent.filter((m) => m.type === 'notepad').at(-1)?.title ?? 'f.txt - Notepad',
+    title: () => sent.filter((m) => m.type === 'title').at(-1)?.title ?? 'f.txt - Notepad',
     type: (to: string) => {
       ta.value = to;
       ta.dispatchEvent({ type: 'input' });
     },
-    ctrlS: () => root.dispatchEvent({ type: 'keydown', key: 's', ctrlKey: true, preventDefault() {}, stopPropagation() {} }),
+    ctrlS: (shiftKey = false) => root.dispatchEvent({ type: 'keydown', key: shiftKey ? 'S' : 's', ctrlKey: true, shiftKey, preventDefault() {}, stopPropagation() {} }),
+    ctrlO: () => root.dispatchEvent({ type: 'keydown', key: 'o', ctrlKey: true, preventDefault() {}, stopPropagation() {} }),
   };
 }
 /** Turns of the event loop until `test` holds (at most 1000). */
@@ -268,6 +274,9 @@ describe("the desktop's notepad: its saves (notepad.ts, on fake files)", () => {
     gone.saves[0].done(new Error('ENOENT: gone'));
     await until(() => gone.note().startsWith('Could not save'));
     assert.deepEqual([gone.note(), gone.asked, gone.stats], [fill(pw.failed, { why: pw.noFolder }), [], ['/d']]);
+    // No file and no folder for it: saved as another, the chooser over this window asking where (here: cancelled).
+    await until(() => gone.picks.length === 1);
+    assert.deepEqual([gone.picks[0].kind, gone.picks[0].window, gone.picks[0].currentName, gone.picks[0].currentFolder, gone.saves.length], ['save', 7, 'f.txt', '/d', 1]);
     const there = await notepadOn('one\n');
     there.type('one\nG');
     there.ctrlS();
@@ -282,6 +291,67 @@ describe("the desktop's notepad: its saves (notepad.ts, on fake files)", () => {
     fine.saves[0].done();
     await until(() => fine.note() === pw.saved);
     assert.deepEqual(fine.stats, []);
+  });
+
+  it('Save As…: the chooser over this window; made where nothing is (replaced where the chooser asked), this window on that file from then on: its title, its path, its saves', async () => {
+    const np = await notepadOn('one\n', { pick: { paths: ['/e/g.txt'], filter: 0 }, stat: (p) => (p === '/e/g.txt' ? Promise.reject(new Error('ENOENT: no')) : Promise.resolve({ type: 'directory' })) });
+    np.type('one\nA');
+    np.ctrlS(true);
+    await until(() => np.saves.length === 1);
+    assert.deepEqual([np.picks[0].kind, np.picks[0].window, np.picks[0].currentName, np.picks[0].currentFolder, np.picks[0].app, np.picks[0].currentFilter], ['save', 7, 'f.txt', '/d', 'notepad', 0]);
+    assert.deepEqual([np.saves[0].path, np.saves[0].data, np.saves[0].expect], ['/e/g.txt', 'one\nA', 'new']);
+    np.saves[0].done();
+    await until(() => np.note() === pw.saved);
+    const last = np.sent.filter((m) => m.type === 'title').at(-1)!;
+    assert.deepEqual([last.title, last.path], ['g.txt - Notepad', '/e/g.txt']);
+    // Saved again: to the new file, as it was saved (its stamp).
+    np.type('one\nAB');
+    np.ctrlS();
+    await until(() => np.saves.length === 2);
+    assert.deepEqual([np.saves[1].path, (np.saves[1].expect as { size: number }).size], ['/e/g.txt', 1]);
+  });
+
+  it('Open…: changes asked about first (cancel: nothing chosen); the file chosen read into this window; one that is no text said, this one kept', async () => {
+    const np = await notepadOn('one\n', { pick: { paths: ['/e/h.txt'] }, ask: async () => -1, load: (p) => (p === '/e/h.txt' ? 'h\n' : p === '/e/n.txt' ? 'a\0b' : 'one\n') });
+    np.type('one\nX');
+    np.ctrlO();
+    await until(() => np.asked.length === 1);
+    await turns();
+    assert.equal(np.picks.length, 0, 'cancelled at the question: nothing chosen');
+    np.type('one\n');
+    np.ctrlO();
+    await until(() => np.text() === 'h\n');
+    assert.deepEqual([np.picks[0].kind, np.picks[0].window, np.picks[0].currentFolder], ['open', 7, '/d']);
+    assert.equal(np.sent.filter((m) => m.type === 'title').at(-1)!.path, '/e/h.txt');
+    const other = await notepadOn('one\n', { pick: { paths: ['/e/n.txt'] }, load: (p) => (p === '/e/n.txt' ? 'a\0b' : 'one\n') });
+    other.ctrlO();
+    await until(() => other.note() !== '' && other.note() !== pw.loading);
+    assert.deepEqual([other.note(), other.text()], ['“n.txt” is not a text file: it was not opened.', 'one\n']);
+  });
+
+  it("Open… again while the last chooser's answer is still on its way (the chooser gone, this window with the keyboard): asked again, not lost; one over it already (EBUSY) said by nothing", async () => {
+    const answers: ((a: unknown) => void)[] = [];
+    let busy = false;
+    const np = await notepadOn('one\n', {
+      pick: () => (busy ? Promise.reject(Object.assign(new Error('pick: window 7 has a modal window over it already'), { code: 'EBUSY' })) : new Promise((resolve) => answers.push(resolve))),
+    });
+    np.ctrlO();
+    await until(() => np.picks.length === 1);
+    np.ctrlO();
+    await until(() => np.picks.length === 2);
+    answers[0]({ cancel: true });
+    busy = true;
+    np.ctrlO();
+    await until(() => np.picks.length === 3);
+    await turns();
+    assert.equal(np.note(), '');
+    answers[1]({ cancel: true });
+  });
+
+  it("the chooser's filters are options the display takes (each part within its limits)", async () => {
+    const { notepadFilters } = await import('../../src/display/notepad.ts');
+    const { checkPick } = await import('../../src/display/pick.ts');
+    for (const lang of ['en', 'zh']) assert.equal(checkPick({ kind: 'open', filters: notepadFilters(notepadWindowWords(lang)) }).filters.length, 2);
   });
 });
 

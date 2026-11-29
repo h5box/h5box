@@ -8,15 +8,17 @@
 // The engine of the operations (files/ops.ts starts them) comes with this script, as `engine`.
 export * as engine from './engine.ts';
 export { trackTasks } from './cards.ts';
+export { createPicker } from './picker.ts';
 import { BIN, COMPUTER, plainPath } from '../home.ts';
 import type { ScreenWindow } from '../screen.ts';
+import { CARDS_STYLE } from './cards.ts';
 import { dirOf, join } from './client.ts';
 import type { Item, Listing } from './model.ts';
 import { extOf, jpegSize, pictureSize, sizeText, textOf, timeText } from './open.ts';
 import { Every, meter, ROOM_MS, roomOf, showProperties, storageText, typeText as typeOfItem } from './props.ts';
 import type { FileShell, MenuItem } from './shell.ts';
 import { readBin, type InfoCache } from './trashinfo.ts';
-import type { Plan, View, ViewAct, ViewLayout } from './view.ts';
+import type { Plan, View, ViewAct, ViewHost, ViewLayout } from './view.ts';
 import { fill, windowWords } from './words.ts';
 
 /** What a window's items are in order by: their names, or one of the details' other columns (the trash's are its own). */
@@ -39,13 +41,22 @@ export interface FileWindowHost {
   went(path: string, title: string): void;
   /** A press in it: it is raised and has the keyboard. */
   activate(): void;
+  /**
+   * A file chooser's (picker.ts): what it lets be chosen and lists (the view's ViewHost.pick; `shows`: for a pass over a
+   * listing, a file the filter leaves in), what opening does (a double press, Enter), what is told when what is shown or chosen changes; its
+   * commands in place of the window's, and what goes under it. It makes no file window's way into the box's files: no
+   * drops, no drags out, no Recycle Bin; and it goes to no directory until told (FileWindow.go).
+   */
+  pick?: ViewHost['pick'] & { shows(): (item: Item) => boolean; open(items: Item[]): void; changed(): void; commands: HTMLElement[]; foot: HTMLElement };
 }
 
 export interface FileWindow {
   readonly el: HTMLElement;
   readonly view: View;
-  /** The directory it shows. */
+  /** The directory it shows; goes to directory `to` (or This PC); shows what it lists again (a chooser's filter changed). */
   path(): string;
+  go(to: string): void;
+  render(): void;
   /** Its place and size as the display has them now (`whole`: the scale is whole, its element is at the window's place). */
   layout(w: ScreenWindow, whole: boolean): void;
   /** Gives it the keyboard: its view. */
@@ -145,7 +156,21 @@ export const WINDOW_STYLE = `
 .fw-props dt { color: var(--f-dim); }
 .fw-props dd { margin: 0; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; cursor: text; }
 .fw-props .fw-bar { margin: 3px 0 5px; }
-`;
+.fwin.pick { grid-template-rows: auto auto minmax(0, 1fr) auto auto; }
+.fv .icon[aria-disabled="true"] { opacity: 0.45; }
+.fp-foot { display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(0, 220px); gap: 8px 10px; align-items: center; padding: 10px 12px 12px; background: var(--f-bar); border-top: 1px solid var(--f-line); }
+.fp-foot label { color: var(--f-dim); white-space: nowrap; }
+.fp-foot input, .fp-foot select { box-sizing: border-box; height: 28px; min-width: 0; padding: 0 8px; border-radius: 4px; border: 1px solid rgb(255 255 255 / 12%); background: rgb(0 0 0 / 24%); color: var(--f-fg); font: inherit; outline: none; }
+.fp-foot input { user-select: text; -webkit-user-select: text; cursor: text; }
+.fp-foot input:focus, .fp-foot select:focus { border-color: var(--f-accent); }
+.fp-foot select option { background: var(--f-bg); color: var(--f-fg); }
+.fp-foot select[hidden] { display: none; }
+.fp-note { grid-column: 1 / 3; min-height: 1.3em; color: #ff8b8e; font-size: 12px; }
+.fp-buttons { display: flex; gap: 8px; justify-content: end; }
+.fp-buttons .f-btn { min-width: 96px; }
+.fp-buttons .f-btn.primary { background: var(--f-accent); color: #0b1020; }
+.fp-buttons .f-btn[disabled] { opacity: 0.45; pointer-events: none; }
+${CARDS_STYLE}`;
 
 /** The shell's own small pictures, stroked (16 × 16), as the frames' buttons are (shell.ts). */
 export const GLYPHS = {
@@ -188,7 +213,7 @@ export function glyph(doc: Document, name: keyof typeof GLYPHS): SVGSVGElement {
 
 /** A file window in `h.box`. */
 export function createFileWindow(h: FileWindowHost): FileWindow {
-  const { shell } = h;
+  const { shell, pick } = h;
   const words = shell.words;
   const own = windowWords(shell.lang);
   const doc = h.box.ownerDocument;
@@ -263,7 +288,7 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
       const b = el('button', '', shell.name(to));
       b.type = 'button';
       b.tabIndex = -1;
-      if (to !== COMPUTER) b.dataset.drop = to;
+      if (to !== COMPUTER && !pick) b.dataset.drop = to;
       b.addEventListener('mousedown', (ev) => ev.preventDefault());
       b.addEventListener('click', (ev) => {
         ev.stopPropagation();
@@ -379,7 +404,7 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
   /** The commands of a directory, of the trash, or of This PC (nothing is made or changed there). */
   const commands = (): void =>
     cmd.replaceChildren(
-      ...(bin ? [restore, erase, empty, el('hr'), cut, el('hr'), sorting, viewing] : pc ? [props, el('hr'), sorting, viewing] : [create, el('hr'), cut, copy, paste, rename, remove, el('hr'), sorting, viewing, el('span', 'gap'), upload, download]),
+      ...(pick ? [...(pc ? [] : pick.commands), sorting, viewing] : bin ? [restore, erase, empty, el('hr'), cut, el('hr'), sorting, viewing] : pc ? [props, el('hr'), sorting, viewing] : [create, el('hr'), cut, copy, paste, rename, remove, el('hr'), sorting, viewing, el('span', 'gap'), upload, download]),
     );
 
   // --- the places ---
@@ -390,7 +415,7 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
       const b = el('button', cls);
       b.type = 'button';
       b.dataset.path = item.path;
-      if (item.dir) b.dataset.drop = item.path;
+      if (item.dir && !pick) b.dataset.drop = item.path;
       b.title = item.path || item.name;
       b.append(shell.picture(item, 18), el('span', '', item.name));
       b.addEventListener('mousedown', (ev) => ev.preventDefault());
@@ -415,7 +440,8 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
     const [computer, ...system] = shell.system();
     side.replaceChildren(
       ...all.filter((p) => p.kind === 'home' || p.kind === 'desktop').map((p) => entry({ path: p.path, name: shell.name(p.path), dir: true, place: p })),
-      ...system.map((i) => entry(i)),
+      // A chooser's: no Recycle Bin, whose items are no files to open or save over.
+      ...(pick ? [] : system.map((i) => entry(i))),
       // This PC, a place of its own, and under it the box's file system and what is mounted.
       entry(computer, 'group'),
       ...all.filter((p) => p.kind === 'root' || (p.kind === 'mount' && p.path !== shell.home)).map((p) => entry({ path: p.path, name: shell.name(p.path), dir: true, place: p }, 'sub')),
@@ -511,8 +537,9 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
   const view = shell.createView(
     {
       dir: () => path,
-      open: (items) => shell.open(items, go),
-      changed: () => state(),
+      open: pick ? pick.open : (items) => shell.open(items, go),
+      changed: () => (state(), pick?.changed()),
+      pick,
       key,
       // An entry the box could say nothing of: why, in place of a time and a size it has none of.
       cells: (item) => {
@@ -576,6 +603,8 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
       lost = null;
     }
     let items = shell.items(l, hidden);
+    const shows = pick?.shows();
+    if (shows) items = items.filter((i) => i.dir || shows(i));
     if (query) items = items.filter((i) => i.name.toLowerCase().includes(query));
     const note = l.state === 'loading' ? own.loading : l.state === 'error' ? [shell.why(l.code), l.error].filter(Boolean).join(' ') : query ? own.noMatch : own.empty;
     view.show(order(items), note);
@@ -699,7 +728,7 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
     show(to);
   };
 
-  root.append(nav, cmd, body, status);
+  root.append(nav, cmd, body, status, ...(pick ? [pick.foot] : []));
   shell.own(root);
   // A press anywhere in it: the window's, which is raised and has the keyboard; one on nothing of its own (the bars' gaps) gives the view the keyboard.
   root.addEventListener(
@@ -707,7 +736,7 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
     (ev) => {
       h.activate();
       const on = ev.target as Element;
-      if (!on.closest('button, input, .fv')) {
+      if (!on.closest('button, input, select, .fv')) {
         ev.preventDefault();
         view.focus();
       }
@@ -739,12 +768,14 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
   places();
   setLayout('details');
   path = '';
-  go(h.path);
+  if (!pick) go(h.path);
 
   return {
     el: root,
     view,
     path: () => path,
+    go,
+    render,
     layout,
     focus: () => view.focus(),
     remove() {
@@ -805,6 +836,13 @@ export function overlay(shell: FileShell, layer: HTMLElement, cls: string, label
   // The keyboard on the dialog itself (Escape closes it), no button of it marked.
   dialog.focus({ preventScroll: true });
   return { dialog, close, open: () => open };
+}
+
+/** Downloads the files of `items` (FileShell.download()); a folder is said to be none to download. */
+export function download(shell: FileShell, layer: HTMLElement, items: Item[]): void {
+  const list = items.filter((i) => i.entry && !i.dir).map((i) => ({ path: i.path, size: i.entry!.size }));
+  if (items.some((i) => i.dir)) shell.say(shell.words.noFolderDownload);
+  if (list.length) shell.ops.download(list, layer);
 }
 
 /**

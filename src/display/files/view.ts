@@ -35,6 +35,8 @@ export interface ViewHost {
   busy?(item: Item): boolean;
   /** More of the menu on the view itself (not on an item): before the view's own entries. */
   menu?(): MenuItem[];
+  /** A file chooser's (picker.ts): what can be chosen (the rest is dimmed), one at most but `many`; it takes no drops and gives no drags. */
+  pick?: { can(item: Item): boolean; many: boolean };
   /** Lays `items` out itself in a view `width` wide, and draws each (This PC's tiles in groups): null, the usual grid. */
   plan?(items: Item[], width: number, layout: ViewLayout): Plan | null;
 }
@@ -178,7 +180,7 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
     b.replaceChildren(shell.picture(item, geo.icon), ...(own ? own.parts : [name, ...cells.map((text) => Object.assign(doc.createElement('i'), { textContent: text }))]));
     b.title = own?.title ?? item.app?.comment ?? item.name;
     // A directory takes what is dropped on it (not one in the trash).
-    if (item.dir && !item.trashed) b.dataset.drop = item.place?.path ?? item.path;
+    if (item.dir && !item.trashed && !host.pick) b.dataset.drop = item.place?.path ?? item.path;
     else delete b.dataset.drop;
   };
 
@@ -196,6 +198,7 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
       b.classList.toggle('starting', busy);
       if (busy) b.setAttribute('aria-busy', 'true');
       else b.removeAttribute('aria-busy');
+      if (host.pick) b.setAttribute('aria-disabled', String(!host.pick.can(item)));
       if (path === cursor) b.setAttribute('aria-current', 'true');
       else b.removeAttribute('aria-current');
       b.tabIndex = path === stop ? 0 : -1;
@@ -272,6 +275,9 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
   const later = (): void => void (drawing ||= requestAnimationFrame(draw));
 
   const tell = (): void => {
+    // A chooser's: only what it can choose, and one but where it chooses many (the one with the keyboard's mark, else the last).
+    const p = host.pick;
+    if (p) for (const path of chosen) if (!p.can(list[at.get(path)!]) || (!p.many && chosen.size > 1 && path !== cursor)) chosen.delete(path);
     mark();
     host.changed?.();
   };
@@ -330,17 +336,40 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
     choose([path], path);
     reveal(at.get(path)!);
     draw();
-    const label = drawn.get(path)!.el.querySelector('span')!;
-    const input = doc.createElement('input');
+    const it = drawn.get(path)!.el;
+    const label = it.querySelector('span')!;
+    const input = doc.createElement('textarea');
     input.className = 'fv-rename';
     input.value = item.name;
     input.spellcheck = false;
     input.setAttribute('aria-label', words.rename);
-    const r = label.getBoundingClientRect();
-    const b = box.getBoundingClientRect();
-    const wide = details() ? r.width : geo.cw - 4;
-    Object.assign(input.style, { left: `${details() ? r.left - b.left - 4 : place(at.get(path)!).x + 2}px`, top: `${r.top - b.top - 3}px`, width: `${wide}px` });
+    // In the details: from the name on, as wide as it (to the row's end), one line. An icon's: over its label, as wide
+    // and wrapped as that (its text where the label's is), as many lines as it takes.
+    const row = details();
+    const [r, t, b] = [label, it, box].map((e) => e.getBoundingClientRect());
+    const left = row ? r.left - b.left - 5 : t.left - b.left - 1;
+    const s = input.style;
+    Object.assign(s, { left: `${left}px`, top: `${r.top - b.top - 3}px`, width: `${t.width + 2}px`, whiteSpace: row ? 'pre' : '' });
+    const fit = (): void => {
+      if (row) {
+        s.width = '0';
+        s.width = `${Math.min(input.scrollWidth + 12, t.right - b.left - left)}px`;
+      }
+      s.height = '0';
+      s.height = `${input.scrollHeight + 2}px`;
+    };
+    input.addEventListener('input', () => {
+      // A name is one line: what is pasted in lines, with spaces.
+      const c = input.selectionStart;
+      if (input.value.includes('\n')) {
+        input.value = input.value.replace(/\n/g, ' ');
+        input.setSelectionRange(c, c);
+      }
+      fit();
+    });
+    label.style.visibility = 'hidden';
     box.append(input);
+    fit();
     let over = false;
     const end = (commit: boolean): void => {
       if (over) return;
@@ -349,6 +378,7 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
       const name = input.value.trim();
       const had = input === shell.root.activeElement;
       input.remove();
+      label.style.visibility = '';
       if (had) focusAt(path);
       if (!commit || name === item.name) return;
       shell.ops.rename(path, name).then((to) => select([to]), (err) => shell.fail(err));
@@ -374,7 +404,7 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
     if (paths[0] === undefined) return later();
     // Where the view has the keyboard (on itself: the item that had it went, renamed or moved), it goes to the first chosen.
     const active = shell.root.activeElement;
-    if (active && el.contains(active) && !(active instanceof HTMLInputElement)) return focusAt(paths[0]);
+    if (active && el.contains(active) && !(active instanceof HTMLTextAreaElement)) return focusAt(paths[0]);
     reveal(at.get(paths[0])!);
     later();
   };
@@ -515,7 +545,7 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
   };
 
   const onDown = (ev: PointerEvent): void => {
-    if (!ev.isPrimary || ev.target instanceof HTMLInputElement) return;
+    if (!ev.isPrimary || ev.target instanceof HTMLTextAreaElement) return;
     renaming?.end(true);
     const item = itemAt(ev.target);
     const ctrl = ev.ctrlKey || ev.metaKey;
@@ -566,7 +596,7 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
     // A press that moved is no half of a double press.
     last = null;
     const b = box.getBoundingClientRect();
-    if (p.item && p.grab) {
+    if (p.item && p.grab && !host.pick) {
       // A drag of what is chosen: the shell's from here on (it finds where it goes, in whichever view).
       press = null;
       const items = selection().filter((i) => i.entry);
@@ -613,7 +643,7 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
   };
   const onMenu = (ev: MouseEvent): void => {
     ev.preventDefault();
-    if (!(ev.target instanceof HTMLInputElement)) openMenu(itemAt(ev.target), ev.clientX, ev.clientY);
+    if (!(ev.target instanceof HTMLTextAreaElement)) openMenu(itemAt(ev.target), ev.clientX, ev.clientY);
   };
 
   // --- the keyboard ---
@@ -622,7 +652,7 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
   const onKey = (ev: KeyboardEvent): void => {
     // A key between two presses: they are no double press.
     last = null;
-    if (ev.target instanceof HTMLInputElement || ev.isComposing) return;
+    if (ev.target instanceof HTMLTextAreaElement || ev.isComposing) return;
     const ctrl = ev.ctrlKey || ev.metaKey;
     const n = list.length;
     const i = cursor !== null ? (at.get(cursor) ?? -1) : -1;
@@ -709,7 +739,7 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
       noteEl.textContent = note;
       noteEl.hidden = items.length > 0 || !note;
       // This PC is no directory: nothing is dropped on it (but on its places).
-      if (host.dir() !== COMPUTER) el.dataset.drop = host.dir();
+      if (host.dir() !== COMPUTER && !host.pick) el.dataset.drop = host.dir();
       else delete el.dataset.drop;
       el.setAttribute('aria-label', host.label?.() ?? shell.name(host.dir()));
       draw();

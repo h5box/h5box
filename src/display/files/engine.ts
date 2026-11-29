@@ -6,7 +6,8 @@
 import { BIN, TRASH } from '../home.ts';
 import { CHUNK, codeOf, dirOf, idOf, join, nameOf, within, type Stamp } from './client.ts';
 import { badName, freeName } from './open.ts';
-import { STOPPED, TRIES, failure, type Incoming, type Moved, type Ops, type Source, type Task } from './ops.ts';
+import { entriesOf } from '../page-drop.ts';
+import { STOPPED, TRIES, failure, type Incoming, type Moved, type Ops, type Outside, type Source, type Task } from './ops.ts';
 import type { Doomed, InBin, Trash } from './trash.ts';
 import { INFO, SUFFIX, binName, infoText } from './trashinfo.ts';
 import { fill, mountedText, opWords } from './words.ts';
@@ -241,8 +242,18 @@ export async function removeAll(ops: Ops, t: Task, check: () => void, paths: str
   }
 }
 
-/** Puts `incoming` into directory `dest` (Ops.upload()). */
-export async function upload(ops: Ops, t: Task, check: () => void, incoming: Incoming[], dest: string): Promise<void> {
+/** What comes from outside as what is read of it as it goes in: a file's bytes, a folder's entries. */
+const incoming = (e: Outside): Incoming =>
+  e instanceof Blob
+    ? { name: e.name, file: async () => e }
+    : !('isDirectory' in e)
+      ? e
+      : e.isDirectory
+        ? { name: e.name, children: async () => (await entriesOf(e as FileSystemDirectoryEntry)).map(incoming) }
+        : { name: e.name, file: () => new Promise<Blob>((resolve, reject) => (e as FileSystemFileEntry).file(resolve, reject)) };
+
+/** Puts `outside` into directory `dest` (Ops.upload()). */
+export async function upload(ops: Ops, t: Task, check: () => void, outside: Outside[], dest: string): Promise<void> {
   const taken = await ops.names(dest);
   const steps: Step[] = [];
   const walk = async (list: Incoming[], up: number): Promise<void> => {
@@ -253,7 +264,7 @@ export async function upload(ops: Ops, t: Task, check: () => void, incoming: Inc
       if (!i.file) await walk((await i.children?.()) ?? [], at);
     }
   };
-  await walk(incoming, -1);
+  await walk(outside.map(incoming), -1);
   await carry(ops, t, check, dest, taken, steps, async (step, to) => writeNew(ops, to, await step.file!(), t, check));
 }
 
@@ -275,7 +286,20 @@ async function writeNew(ops: Ops, path: string, blob: Blob, t: Task, check: () =
 }
 
 /** Reads `sources` out of the box, one after another (Ops.download()). */
-export async function download(ops: Ops, t: Task, check: () => void, sources: { path: string; size: number }[], save: (blob: Blob, name: string) => void): Promise<void> {
+export async function download(ops: Ops, t: Task, check: () => void, sources: { path: string; size: number }[], to: ((blob: Blob, name: string) => void) | HTMLElement): Promise<void> {
+  const save =
+    typeof to === 'function'
+      ? to
+      : (blob: Blob, as: string): void => {
+          const url = URL.createObjectURL(blob);
+          const a = to.ownerDocument.createElement('a');
+          a.href = url;
+          a.download = as;
+          to.append(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 60_000);
+        };
   t.total = sources.length;
   for (const s of sources) {
     check();

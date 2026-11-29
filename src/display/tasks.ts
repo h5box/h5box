@@ -161,6 +161,26 @@ export function limitText(lang: string, kind: string): { title: string; note: st
   return { title: words.limit[kind] ?? kind, note: words.limitNote };
 }
 
+/**
+ * The desktop's notice of a limit that took effect (limitText()), with its cards (`into`) for `ms`: the task manager a
+ * press away (`open`: whether it opened; the notice goes then), a press beside its button takes it away.
+ */
+export function limitNotice(into: HTMLElement, lang: string, kind: string, open: () => Promise<boolean>, ms: number): void {
+  const doc = into.ownerDocument;
+  const el = <K extends keyof HTMLElementTagNameMap>(tag: K, text = ''): HTMLElementTagNameMap[K] => Object.assign(doc.createElement(tag), { textContent: text });
+  const { title, note } = limitText(lang, kind);
+  const card = el('div');
+  card.className = 'f-task toast limit';
+  card.setAttribute('role', 'alert');
+  const b = Object.assign(el('button', taskWords(lang).taskManager), { type: 'button', className: 'f-btn' });
+  b.style.marginTop = '9px';
+  b.addEventListener('click', () => void open().then((done) => done && card.remove()));
+  card.append(el('strong', title), el('small', note), b);
+  card.addEventListener('click', (ev) => ev.target === card && card.remove());
+  into.append(card);
+  setTimeout(() => card.remove(), ms);
+}
+
 const COLUMNS: TaskKey[] = ['name', 'pid', 'cpu', 'memory'];
 /** Narrower than this (CSS pixels), the PID column goes: the others' least widths fit then. */
 const NARROW = 360;

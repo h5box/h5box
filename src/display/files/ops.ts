@@ -34,6 +34,8 @@ export interface Incoming {
   /** A folder's own files and folders. */
   children?: () => Promise<Incoming[]>;
 }
+/** What is put into the box from outside: as the browser gave it (a chosen or dropped file, a dropped folder's entry), or so. */
+export type Outside = Incoming | File | FileSystemEntry;
 
 export interface Task {
   readonly id: number;
@@ -337,15 +339,15 @@ export class Ops {
    * one there (a free name where its own is taken); a folder with all it holds. Stopped or failed in the middle of a
    * file, what was written of that file goes.
    */
-  upload(incoming: Incoming[], dest: string): Task {
+  upload(incoming: Outside[], dest: string): Task {
     return this.run('upload', incoming[0]?.name ?? '', incoming.length, dest, new Set([dest]), async (t, check) => (await this.engine()).upload(this, t, check, incoming, dest));
   }
 
   /**
-   * Reads `sources` (files) out of the box, one after another: `save` is given each as a Blob with its name (the page
-   * hands it to the browser as a download).
+   * Reads `sources` (files) out of the box, one after another: `save` is given each as a Blob with its name; an element
+   * is where the engine clicks a link to it, the browser's download.
    */
-  download(sources: { path: string; size: number }[], save: (blob: Blob, name: string) => void): Task {
+  download(sources: { path: string; size: number }[], save: ((blob: Blob, name: string) => void) | HTMLElement): Task {
     return this.run('download', nameOf(sources[0]?.path ?? ''), sources.length, undefined, new Set(), async (t, check) => (await this.engine()).download(this, t, check, sources, save));
   }
 

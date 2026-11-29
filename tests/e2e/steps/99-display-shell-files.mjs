@@ -79,6 +79,8 @@ function look() {
     grip: middle(b.querySelector('span')),
     rect: (({ left, top, width, height }) => [left, top, width, height])(b.getBoundingClientRect()),
     nameRight: b.querySelector('span')?.getBoundingClientRect().right ?? null,
+    // Its name shown (not while it is being changed, under the box it is changed in).
+    shown: getComputedStyle(b.querySelector('span')).visibility !== 'hidden',
     icon: (b.querySelector('img')?.src ?? '').split('').reduce((h, c) => (h * 31 + c.charCodeAt(0)) | 0, 7),
     ...middle(b),
   });
@@ -119,6 +121,8 @@ function look() {
     }),
     active: active ? `${active.localName}.${active.className}` : null,
     rename: root.querySelector('.desk .fv-rename')?.value ?? null,
+    // The box a name is changed in (on the desktop or in a window): what it holds, how far that goes past its edges, its size.
+    edit: ((t) => t && { value: t.value, over: [t.scrollWidth - t.clientWidth, t.scrollHeight - t.clientHeight], size: [t.clientWidth, t.clientHeight] })(root.querySelector('.fv-rename')),
     dialog: root.querySelector('.f-dialog:not(.fw-pre .f-dialog)')?.textContent ?? null,
     answers: [...root.querySelectorAll('.f-dialog footer button')].map((b) => ({ text: b.textContent, ...middle(b) })),
     props: (() => {
@@ -204,8 +208,8 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
   };
   /** `timers`: the page's timers are the test's to run on (Playwright's clock, where it has one), for what takes seconds to happen. */
   let clock = null;
-  const open = async (timers = false) => {
-    const context = await browser.newContext({ viewport: { width: W, height: H + 40 }, locale: 'en-US', acceptDownloads: true });
+  const open = async (timers = false, deviceScaleFactor = 1) => {
+    const context = await browser.newContext({ viewport: { width: W, height: H + 40 }, deviceScaleFactor, locale: 'en-US', acceptDownloads: true });
     opened.push(context);
     clock = timers && context.clock ? context.clock : null;
     await clock?.install();
@@ -564,6 +568,8 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
   };
   const cmd = (s, label, w = 0) => s.windows[w].buttons.find((b) => b.label === label);
   const entryOf = (s, text) => s.menu.flat().find((m) => m.text === text);
+  /** The box a name is changed in holds all of it (a pixel of rounding). */
+  const fits = (x) => x.edit && x.edit.over[0] <= 1 && x.edit.over[1] <= 1;
   const rowsOf = (s, w = 0) => s.windows[w].rows.map((r) => r.name);
   const dirNames = (p, d) => p.evaluate((d) => window.box.readDirectory(d).then((list) => list.map((e) => e.name).sort()), d);
   /** An empty place of the view of window `w`: near its bottom. */
@@ -663,7 +669,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     s = await shows(p, frame, 'the menu of New', (x) => x.menu.length === 1);
     assert.deepEqual(s.menu[0].map((m) => [m.text, m.hint]), [['New folder', 'Ctrl+Shift+N'], ['New text document', null]]);
     await click(p, entryOf(s, 'New folder'));
-    await shows(p, frame, 'the new folder, its name to type', (x) => x.windows[0].rename === 'New folder' && /^input\.fv-rename/.test(x.active ?? ''));
+    await shows(p, frame, 'the new folder, its name to type', (x) => x.windows[0].rename === 'New folder' && fits(x) && /^textarea\.fv-rename/.test(x.active ?? ''));
     await p.keyboard.type('proj');
     await press(p, 'Enter');
     s = await shows(p, frame, 'the folder by the name typed, chosen, with the keyboard', (x) => row(x, 'proj')?.selected && x.windows[0].rename === null && /^button\.icon/.test(x.active ?? ''));
@@ -949,6 +955,55 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     assert.deepEqual((await state(p, frame)).violations, [], "nothing the document's policy stopped");
   };
 
+  /**
+   * Renaming in place (docs/desktop.md 文件窗口), in the words and at the device pixels given: the box holds the whole name,
+   * its label not shown under it; it grows as it is typed into (an icon's down, by lines; a row's to the right); Enter gives
+   * the name and the label back. On the desktop, in a window's icons and its details (a folder, a file).
+   */
+  const renames = async (p, frame, label, lang, scale) => {
+    const zh = lang === 'zh';
+    const [folder, file, file2] = zh ? ['新建文件夹', '新建文本文档.txt', '新建文本文档 (2).txt'] : ['New folder', 'New Text Document.txt', 'New Text Document (2).txt'];
+    await start(p, frame, { desktop: { lang } }, `async (box) => {
+      await box.exec('mkdir -p "/root/docs/${folder}"');
+      for (const f of ['/root/Desktop/${file}', '/root/docs/${file}', '/root/docs/${file2}']) await box.writeFile(f, '');
+    }`);
+    if (!reachable(p, frame)) return skip(`file windows (${label}): renaming in place`, UNREACHABLE);
+    const fid = await call(p, 'openFiles', '/root/docs');
+    await call(p, 'update', fid, { x: 300, y: 40, width: 760, height: 560 });
+    // Where it was put (as wide as asked in the frame; in the page, a scale's less: what update() is given is not the page's pixels there).
+    await shows(p, frame, 'the window where it was put', (x) => [760, 760 / scale].some((w) => Math.abs(x.windows[0]?.rect[2] - w) < 1));
+    const icon = (x, name) => x.desk.find((i) => i.name === name);
+    const MORE = '一二三四五六七八九十百千';
+    const once = async (where, find, name, down) => {
+      let s = await shows(p, frame, `${where}: ${name} shown`, (x) => find(x, name));
+      await click(p, find(s, name));
+      await press(p, 'F2');
+      s = await shows(p, frame, `${where}: ${name} to change`, (x) => x.edit?.value === name);
+      assert.ok(fits(s), `${where}: all of ${name} in the box: ${JSON.stringify(s.edit)}`);
+      assert.equal(find(s, name).shown, false, `${where}: its label not shown under the box`);
+      // After what was chosen of it (the name without its extension): more than the box had room for; into a row's, pasted
+      // in two lines (one, with a space).
+      await press(p, 'ArrowRight');
+      if (down) await p.keyboard.type(MORE);
+      else await p.keyboard.insertText(`${MORE.slice(0, 6)}\n${MORE.slice(6)}`);
+      const more = down ? MORE : `${MORE.slice(0, 6)} ${MORE.slice(6)}`;
+      const dot = name.lastIndexOf('.');
+      const to = dot > 0 ? `${name.slice(0, dot)}${more}${name.slice(dot)}` : `${name}${more}`;
+      const t = await shows(p, frame, `${where}: typed into`, (x) => x.edit?.value === to);
+      assert.ok(fits(t), `${where}: all of ${to} in the box: ${JSON.stringify(t.edit)}`);
+      assert.ok(t.edit.size[down ? 1 : 0] > s.edit.size[down ? 1 : 0], `${where}: it grew ${down ? 'down' : 'to the right'}: ${s.edit.size} to ${t.edit.size}`);
+      await press(p, 'Enter');
+      await shows(p, frame, `${where}: renamed, its label back`, (x) => !x.edit && find(x, to)?.shown && !find(x, name));
+    };
+    await once('the desktop', icon, file, true);
+    await once('the details', row, folder, false);
+    await once('the details', row, file, false);
+    const s = await shows(p, frame, 'the window', (x) => x.windows[0]?.layout === 'details');
+    await click(p, cmd(s, zh ? '图标' : 'Icons'));
+    await shows(p, frame, 'as icons', (x) => x.windows[0].layout === 'icons');
+    await once("the window's icons", row, file2, true);
+  };
+
   /** The desktop and a file window are one view: the same items, presses and keys, one clipboard, drags between them, both as the files are now. */
   const unity = async (p, frame, label) => {
     await start(p, frame);
@@ -981,7 +1036,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     // 3. The same keys: F2 on the desktop renames in place; the window shows the new name as it is given.
     await click(p, icon(s, 'note.txt'));
     await press(p, 'F2');
-    await shows(p, frame, 'its name to change, on the desktop', (x) => x.rename === 'note.txt' && /^input\.fv-rename/.test(x.active ?? ''));
+    await shows(p, frame, 'its name to change, on the desktop', (x) => x.rename === 'note.txt' && fits(x) && /^textarea\.fv-rename/.test(x.active ?? ''));
     await p.keyboard.type('memo');
     await press(p, 'Enter');
     s = await shows(p, frame, 'renamed, in both', (x) => icon(x, 'memo.txt')?.selected && row(x, 'memo.txt') && !row(x, 'note.txt') && /^button\.icon/.test(x.active ?? ''));
@@ -1874,6 +1929,10 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
       await step(`file windows (${label}): the commands of a file window (new, rename, clipboard, delete, menus, sorting, layouts, search, address, previews), a file opened by its type`, async () => {
         const p = await open();
         await commands(p, frame, label);
+      });
+      await step(`file windows (${label}): renaming in place, ${frame ? 'in English at 1.5' : 'in Chinese at 1.25'} device pixels a pixel: the box holds the whole name, over its label`, async () => {
+        const scale = frame ? 1.5 : 1.25;
+        await renames(await open(false, scale), frame, label, frame ? 'en' : 'zh', scale);
       });
       await step(`file windows (${label}): the desktop and a file window are one (items, keys, one clipboard, drags between them, both live), no file explorer on the taskbar or in the launcher`, async () => {
         const p = await open(true);

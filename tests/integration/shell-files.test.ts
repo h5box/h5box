@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { boxFiles, nameOf, type FileEntry } from '../../src/display/files/client.ts';
-import { Ops, type Incoming, type Task } from '../../src/display/files/ops.ts';
+import { Ops, type Outside, type Task } from '../../src/display/files/ops.ts';
 import * as engineModule from '../../src/display/files/engine.ts';
 import { fill as fillWords, opWords } from '../../src/display/files/words.ts';
 import type { FilePlace } from '../../src/display/host.ts';
@@ -334,12 +334,12 @@ describe("the desktop's files (display calls files, places, watchFiles, openFile
         assert.deepEqual([t.state, t.error, t.total, t.made], ['done', undefined, 0, [`${mnt}/pre/tree (2)`]]);
         t = await ended(ops.transfer([{ path: `${mnt}/pre`, tree: true }, { path: `${mnt}/solo (2).txt`, tree: false }], `${src}/out`, 'move'));
         assert.deepEqual([t.state, t.error, t.kind, t.made], ['done', undefined, 'move', [`${src}/out/pre (2)`, `${src}/out/solo (2).txt`]]);
-        // From outside the box: a folder with what it holds (an empty one too) and a file of three pieces; a name taken: a free one.
+        // From outside the box: a folder with what it holds (an empty one too), a file of three pieces and one as the browser gives it (a File); a name taken: a free one.
         const big = new Uint8Array((2 << 20) + 5).fill(7);
-        const incoming: Incoming[] = [
+        const incoming: Outside[] = [
           { name: 'album', children: async () => [{ name: 'a.txt', file: async () => new Blob(['A']) }, { name: 'nested', children: async () => [{ name: 'empty', children: async () => [] }, { name: 'b.txt', file: async () => new Blob(['B']) }] }] },
           { name: 'big.bin', file: async () => new Blob([big]) },
-          { name: 'solo.txt', file: async () => new Blob(['from outside']) },
+          new File(['from outside'], 'solo.txt'),
         ];
         t = await ended(ops.upload(incoming, mnt));
         assert.deepEqual([t.state, t.error, t.done, t.total, t.made], ['done', undefined, 7, 7, [`${mnt}/album`, `${mnt}/big.bin`, `${mnt}/solo (2).txt`]]);

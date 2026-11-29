@@ -8,13 +8,12 @@
 
 import type { AppInfo } from '../apps.ts';
 import type { FilePlace, PlaceSpace } from '../host.ts';
-import { entriesOf } from '../page-drop.ts';
 import type { DisplayCall } from '../page.ts';
 import { boxFiles, codeOf, dirOf, nameOf, within, type Files } from './client.ts';
 import { COMPUTER as COMPUTER_ICON, DESKTOP as DESKTOP_ICON, DRIVE, FOLDER, HOME as HOME_ICON, KIND_ICONS, MORE, ROOT } from './icons.ts';
 import { Dirs, itemsOf, sorted, sourceOf, type Item, type Listing, type SystemIcon } from './model.ts';
-import { appFor, NOTEPAD_MAX, previewOf, textOf, typeOf } from './open.ts';
-import { Ops, type Clip, type Engine, type Incoming, type Source } from './ops.ts';
+import { appFor, knownMime, NOTEPAD_MAX, previewOf, textOf, typeOf } from './open.ts';
+import { Ops, type Clip, type Engine, type Source } from './ops.ts';
 import { BIN, COMPUTER } from '../home.ts';
 import { Trash } from './trash.ts';
 import { createView, type View, type ViewHost } from './view.ts';
@@ -111,6 +110,8 @@ export interface FileShell {
   appFor(name: string): AppInfo | undefined;
   /** What a file is by its name, and how the desktop itself shows one no application opens (open.ts: its table is here once). */
   typeOf: typeof typeOf;
+  /** Whether the table knows a MIME type (a file chooser's filters: one it does not is left out). */
+  knownMime: typeof knownMime;
   previewOf: typeof previewOf;
   /**
    * The items of a listing (launchers as their applications; with those whose names start with a dot: `hidden`), and
@@ -190,7 +191,7 @@ export const FILES_STYLE = `
 .fv-note[hidden] { display: none; }
 .fv-band { position: absolute; z-index: 1; box-sizing: border-box; border: 1px solid color-mix(in srgb, var(--f-accent) 85%, transparent); background: color-mix(in srgb, var(--f-accent) 22%, transparent); pointer-events: none; }
 .fv-rename { all: unset; position: absolute; z-index: 2; box-sizing: border-box; padding: 2px 4px; border: 1px solid var(--f-accent); border-radius: 3px; background: #15171a; color: #fff;
-  font: inherit; text-align: center; user-select: text; -webkit-user-select: text; cursor: text; }
+  font: inherit; text-align: center; white-space: pre-wrap; overflow-wrap: anywhere; overflow: hidden; user-select: text; -webkit-user-select: text; cursor: text; }
 .desk { position: absolute; inset: 0 0 var(--tb) 0; z-index: 0; overflow: hidden; font-size: 12px; line-height: 1.25; color: var(--h5box-desktop-color, #fff); }
 .desk .fv-items { position: absolute; inset: 0; min-height: 0; }
 .desk .icon { text-shadow: 0 1px 2px rgb(0 0 0 / 80%); }
@@ -233,23 +234,8 @@ export const FILES_STYLE = `
 .f-task[hidden] { display: none; }
 .f-task strong { display: block; font-weight: 600; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .f-task small { display: block; margin-top: 3px; color: var(--f-dim); font-size: 12px; overflow-wrap: anywhere; }
-.f-task progress { all: unset; display: block; height: 4px; margin-top: 9px; border-radius: 2px; background: rgb(255 255 255 / 12%); overflow: hidden; }
-.f-task progress::-webkit-progress-bar { background: transparent; }
-.f-task progress::-webkit-progress-value { background: var(--f-accent); border-radius: 2px; }
-.f-task progress::-moz-progress-bar { background: var(--f-accent); border-radius: 2px; }
-.f-task progress:indeterminate::-moz-progress-bar { background: transparent; }
-.f-task.failed { border-color: #e5484d; }
-.taskbar button.f-tray { flex: none; min-width: 0; display: inline-flex; align-items: center; gap: 5px; padding: 0 8px; background: transparent; font-size: 12px; }
+.f-task.toast strong { white-space: normal; overflow-wrap: anywhere; }
 .taskbar button.f-tray[hidden] { display: none; }
-.taskbar button.f-tray:hover, .taskbar button.f-tray[aria-expanded="true"] { background: rgb(255 255 255 / 14%); }
-.f-tray b { width: 16px; height: 16px; border-radius: 50%; background: #e5484d; color: #fff; font: 700 11px/16px var(--f-font); text-align: center; }
-.f-task.failed strong { color: #ff8589; }
-.f-task.failed strong, .f-task.toast strong { white-space: normal; overflow-wrap: anywhere; }
-.f-task.failed progress, .f-task.over progress { display: none; }
-.f-task .x { position: absolute; right: 8px; top: 8px; width: 24px; height: 24px; }
-.f-task .x:hover { background: rgb(255 255 255 / 12%); }
-.f-task .x::before, .f-task .x::after { content: ''; position: absolute; left: 6px; top: 11.25px; width: 12px; height: 1.5px; background: currentColor; transform: rotate(45deg); }
-.f-task .x::after { transform: rotate(-45deg); }
 `;
 
 /** The file layer of a desktop (`h`). */
@@ -657,21 +643,16 @@ export function createFileShell(h: FileShellHost): FileShell {
   };
 
   // --- from and to the user's computer ---
-  const incoming = (e: FileSystemEntry): Incoming =>
-    e.isDirectory
-      ? { name: e.name, children: async () => (await entriesOf(e as FileSystemDirectoryEntry)).map(incoming) }
-      : { name: e.name, file: () => new Promise<Blob>((resolve, reject) => (e as FileSystemFileEntry).file(resolve, reject)) };
   const dropInto = (zone: HTMLElement, data: DataTransfer): void => {
     const dir = zone.dataset.drop;
     if (dir === undefined) return;
-    // Only now are the files there, and their entries only while the event lasts: taken now, read as they go in.
-    const list: Incoming[] = [];
+    // Only now are the files there, and their entries only while the event lasts: taken now, read as they go in (the engine).
+    const list: (File | FileSystemEntry)[] = [];
     for (const item of Array.from(data.items)) {
       if (item.kind !== 'file') continue;
-      const entry = item.webkitGetAsEntry?.() ?? null;
-      const file = item.getAsFile();
-      if (entry?.isDirectory) list.push(incoming(entry));
-      else if (file) list.push({ name: file.name, file: async () => file });
+      const entry = item.webkitGetAsEntry?.();
+      const file = entry?.isDirectory ? entry : item.getAsFile();
+      if (file) list.push(file);
     }
     if (!list.length) return;
     const task = ops.upload(list, dir);
@@ -679,29 +660,19 @@ export function createFileShell(h: FileShellHost): FileShell {
       for (const v of views) if (v.host.dir() === dir && task.made.length) v.select(task.made);
     });
   };
-  const save = (blob: Blob, as: string): void => {
-    const url = URL.createObjectURL(blob);
-    const a = el('a');
-    a.href = url;
-    a.download = as;
-    layer.append(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 60_000);
-  };
-  const download = (items: Item[]): void => {
-    const list = items.filter((i) => i.entry && !i.dir).map((i) => ({ path: i.path, size: i.entry!.size }));
-    if (items.some((i) => i.dir)) h.say(words.noFolderDownload);
-    if (list.length) ops.download(list, save);
-  };
-  /** The browser's dialog for files of the user's computer: one input, asked again each time (no browser need say that a dialog was closed with nothing chosen). */
+  // Read and saved by the file windows' script (a link clicked in the layer): the browser asks no gesture of a download.
+  const download = (items: Item[]): void => void windows().then((m) => m.download(shell, layer, items), fail);
+  /**
+   * The browser's dialog for files of the user's computer: one input, asked again each time (no browser need say that a
+   * dialog was closed with nothing chosen). Clicked in the gesture itself (never after an await: it would do nothing).
+   */
   const picker = el('input');
   picker.type = 'file';
   picker.multiple = true;
   picker.hidden = true;
   let pickedFor = '';
   picker.addEventListener('change', () => {
-    const list = Array.from(picker.files ?? []).map((f): Incoming => ({ name: f.name, file: async () => f }));
+    const list = Array.from(picker.files ?? []);
     picker.value = '';
     if (list.length) ops.upload(list, pickedFor);
   });
@@ -773,6 +744,7 @@ export function createFileShell(h: FileShellHost): FileShell {
     name,
     appFor: (file) => appFor(h.apps(), file),
     typeOf,
+    knownMime,
     previewOf,
     items: (l, hidden) => itemsOf(l, byFile, hidden),
     sort: (items, desc, by) => sorted(items, collator, desc, by),

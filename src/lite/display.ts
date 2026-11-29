@@ -28,6 +28,7 @@ export function liteDisplay(): LiteDisplay {
     icon: no('icon'),
     launch: no('launch'),
     openFiles: no('openFiles'),
+    pick: no('pick'),
     started: no('started'),
     attach: no('attach'),
     detach: no('detach'),

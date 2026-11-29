@@ -36,6 +36,7 @@ import type { BoxFiles, DisplayHost, FileHandle, FilePlace, GpuLink, Listener } 
 import { BusGate } from './bus-gate.ts';
 import { keymapText, MOD, Modifiers } from './keymap.ts';
 import { BUTTON_CODES, KEY_CODES, keyFor, typedKeys, VISIBLE_ASCII } from './keys.ts';
+import { checkAnswer, checkPick, filesPath, type PickAnswer, type PickOptions } from './pick.ts';
 import { encodePng } from './png.ts';
 import type { FileAskEvent } from './portal.ts';
 import { convert, fitWithin } from './pixels.ts';
@@ -106,9 +107,10 @@ export interface WindowInfo {
    * 'files' for a file window of the desktop's (docs/desktop.md 文件窗口): the shell's own, no process (pid 0, appId ''),
    * no application; what it shows is drawn by the page, not in pictures; 'tasks' for the desktop's task manager
    * (docs/desktop.md 任务管理器), the same but for what it shows (the box's processes), and only one of it; 'notepad' for
-   * the desktop's notepad (docs/desktop.md 记事本) on one file (`path`), one window a file.
+   * the desktop's notepad (docs/desktop.md 记事本) on one file (`path`), one window a file; 'picker' for the desktop's file
+   * chooser (docs/desktop.md 选择框, box.display.pick()), modal over the window it was asked for.
    */
-  kind?: 'web' | 'files' | 'tasks' | 'notepad';
+  kind?: 'web' | 'files' | 'tasks' | 'notepad' | 'picker';
   /** A web window's address in the box (its Link's URL: a page of the box's own server). */
   url?: string;
   /** A file window's directory in the box, as it is now (the user goes from one to another in it), '' while it shows This PC (docs/desktop.md 此电脑), no directory; the notepad's file. */
@@ -233,9 +235,10 @@ const TASKS_WIDTH = 640;
 const TASKS_HEIGHT = 460;
 const NOTEPAD_WIDTH = 640;
 const NOTEPAD_HEIGHT = 480;
+const PICK_WIDTH = 720;
+const PICK_HEIGHT = 460;
 const MAX_TITLE = 256;
-/** The longest path a file window takes (PATH_MAX); the directories the shell's views are told about, at most. */
-const MAX_PATH = 4096;
+/** The directories the shell's views are told about, at most (a path is pick.ts's filesPath). */
 const MAX_WATCHED = 32;
 /** How long a watched directory's changes are to be quiet before the page hears of them, and how long it waits at most while they go on. */
 const DIR_SETTLE_MS = 100;
@@ -600,6 +603,11 @@ interface PageWindow {
   tasks?: true;
   /** The desktop's notepad (docs/desktop.md 记事本) on file `path` (closing it asks its page first). */
   notepad?: { path: string };
+  /** The desktop's file chooser (docs/desktop.md 选择框), what it was asked. */
+  picker?: PickOptions;
+  /** The window it is modal over (docs/desktop.md 选择框 模态): kept above it, which takes no input while it is there; `flash`: how many times a press on that one brought it forward. */
+  over?: Shown;
+  flash?: number;
   /** A web window's address in the box (WindowInfo.url); '' for a file window. */
   address: string;
   title: string;
@@ -620,7 +628,7 @@ const isPage = (w: Shown): w is PageWindow => !('top' in w);
  * task manager), which takes the keyboard from the page as the desktop gives it (FromPage keyboard). Another kind of the
  * desktop's own: a flag here and in ScreenWindow, its open call (openPage), its name in kindOf().
  */
-const kindOf = (w: PageWindow): NonNullable<WindowInfo['kind']> => (w.web ? 'web' : w.files ? 'files' : w.notepad ? 'notepad' : 'tasks');
+const kindOf = (w: PageWindow): NonNullable<WindowInfo['kind']> => (w.web ? 'web' : w.files ? 'files' : w.notepad ? 'notepad' : w.picker ? 'picker' : 'tasks');
 
 /** A surface shown as part of a window, where it starts relative to the window's surface (units). */
 interface Placed {
@@ -694,9 +702,6 @@ interface Grab {
 
 const now32 = (): number => Math.floor(performance.now()) >>> 0;
 
-/** Whether `path` is one a file window may show: absolute, without NUL, not too long (what the kernel's files take). */
-const filesPath = (path: unknown): path is string => typeof path === 'string' && path.startsWith('/') && !path.includes('\0') && path.length <= MAX_PATH;
-
 function positive(name: string, v: unknown, fallback: number, max: number, integer = true): number {
   if (v === undefined) return fallback;
   if (typeof v !== 'number' || !(v > 0) || v > max || (integer && !Number.isInteger(v))) throw new DisplayError(EINVAL, `${name}: not ${integer ? 'an integer' : 'a number'} from 1 to ${max}: ${String(v)}`);
@@ -762,6 +767,8 @@ export class Display implements ClientHost {
   }
   /** The window of the page's own with the keyboard (then no client has it: focus is null). */
   private pageFocus: PageWindow | null = null;
+  /** The file choosers open, each with its asker's resolve (pick()). */
+  private readonly picks = new Map<PageWindow, (answer: PickAnswer) => void>();
   /** The directories the page's views show (watchFiles()), each with what stops its watch; those changed and not told yet. */
   private readonly watchedDirs = new Map<string, () => void>();
   private readonly changedDirs = new Set<string>();
@@ -2153,8 +2160,20 @@ export class Display implements ClientHost {
     t.window = null;
     this.stack.splice(this.stack.indexOf(w), 1);
     if (this.focus === w) this.focusOn(this.topmost());
+    this.unblock(w);
     this.updatePointer();
     this.refresh();
+  }
+
+  /** The window modal over `w` (docs/desktop.md 选择框), if there is one. */
+  private modalOf(w: Shown): PageWindow | undefined {
+    return this.stack.find((x): x is PageWindow => isPage(x) && x.over === w);
+  }
+
+  /** Window `w` is gone: the one modal over it goes with it (a file chooser answers that nothing was chosen). */
+  private unblock(w: Shown): void {
+    const m = this.modalOf(w);
+    if (m) this.closePage(m);
   }
 
   /** The topmost window shown (not minimized), of either kind. */
@@ -2173,6 +2192,8 @@ export class Display implements ClientHost {
    * then: the one that had it is told it left).
    */
   private focusOn(w: Shown | null): void {
+    // Not a window under a modal one: that one has the keyboard.
+    for (let m = w && this.modalOf(w); m; m = this.modalOf(m)) w = m;
     if (w && isPage(w)) {
       this.setFocus(null);
       this.pageFocus = w;
@@ -2188,10 +2209,19 @@ export class Display implements ClientHost {
 
   /** Raises a window, shows it if minimized and gives it the keyboard. */
   private activate(w: Shown): void {
-    if (isPage(w)) w.minimized = false;
-    else w.top.minimized = false;
-    const i = this.stack.indexOf(w);
-    if (i !== this.stack.length - 1) this.stack.push(...this.stack.splice(i, 1));
+    // Shown and on top; a modal one's owner first, under it.
+    for (const x of [isPage(w) ? w.over : undefined, w]) {
+      if (!x) continue;
+      if (isPage(x)) x.minimized = false;
+      else x.top.minimized = false;
+      this.stack.push(...this.stack.splice(this.stack.indexOf(x), 1));
+    }
+    // Under a modal one: that one comes forward over it, has the keyboard, and its title bar flashes.
+    const m = this.modalOf(w);
+    if (m) {
+      m.flash = (m.flash ?? 0) + 1;
+      return this.activate(m);
+    }
     this.focusOn(w);
     this.updatePointer();
     this.refresh();
@@ -2199,13 +2229,18 @@ export class Display implements ClientHost {
 
   /** Hides a window (its client is not told: xdg-shell has no such state); the keyboard goes to the topmost one shown. */
   private minimize(w: Shown): void {
+    // A modal one and its owner go together.
+    if (isPage(w) && w.over) return this.minimize(w.over);
+    for (let m = this.modalOf(w); m; m = this.modalOf(m)) m.minimized = true;
     if (this.moving?.w === w) this.endGrab();
     if (isPage(w)) w.minimized = true;
     else {
       this.dismissPopups(w.top);
       w.top.minimized = true;
     }
-    if (this.focus === w || this.pageFocus === w) this.focusOn(this.topmost());
+    // A window hidden has not the keyboard, nor has the modal one over it.
+    const had = this.pageFocus ?? this.focus;
+    if (had && this.hidden(had)) this.focusOn(this.topmost());
     this.updatePointer();
     this.refresh();
   }
@@ -2445,6 +2480,8 @@ export class Display implements ClientHost {
     if (this.moving || this.swallowed.size || this.drags.active) return null;
     if (this.grab && this.shown(this.grab)) return this.grab;
     const s = this.under()?.s ?? null;
+    // A window under a modal one has no pointer: a press on it brings that one forward (activate()).
+    if (s && this.modalOf(this.windowOf(s)!)) return null;
     // While popups grab, the pointer is their client's alone (its own surfaces get it as usual).
     return s && this.grabs.length && s.client !== this.grabs[0].res.client ? null : s;
   }
@@ -2524,6 +2561,7 @@ export class Display implements ClientHost {
   /** A press of the left button on a window's frame: on the title bar a move, or (twice) maximized or restored; on the border a resize. */
   private framePress(w: Window, part: number): void {
     const t = w.top;
+    if (this.modalOf(w)) return;
     if (part === TITLE) {
       const last = this.titlePress;
       const now = performance.now();
@@ -2546,6 +2584,8 @@ export class Display implements ClientHost {
   private pagePress(w: PageWindow, part: number, x: number, y: number): void {
     if (this.moving) return;
     this.activate(w);
+    // A window under a modal one is not moved: the press brought that one forward.
+    if (this.modalOf(w)) return;
     let hold = part === 0;
     if (part === TITLE) {
       const last = this.titlePress;
@@ -2553,7 +2593,8 @@ export class Display implements ClientHost {
       this.titlePress = { w, at: now, x, y };
       if (last?.w === w && now - last.at < DOUBLE_PRESS_MS && Math.abs(last.x - x) <= DOUBLE_PRESS_SLOP && Math.abs(last.y - y) <= DOUBLE_PRESS_SLOP) {
         this.titlePress = null;
-        this.pageState(w, w.state === 'maximized' ? 'normal' : 'maximized');
+        // A file chooser is not maximized: it has no button for it either.
+        if (!w.picker) this.pageState(w, w.state === 'maximized' ? 'normal' : 'maximized');
         hold = true;
       }
     }
@@ -2809,12 +2850,22 @@ export class Display implements ClientHost {
           w.title = m.title.slice(0, MAX_TITLE);
           this.refresh();
         }
-      } else if (m.type === 'notepad') {
-        // A notepad's title (with the mark of changes not saved).
+      } else if (m.type === 'title') {
+        // A notepad's title (with the mark of changes not saved), and its file where it was saved as another; a file chooser's title in the desktop's words.
         const w = this.stack.find((x) => x.id === m.window);
-        if (w && isPage(w) && w.notepad && typeof m.title === 'string') {
+        if (w && isPage(w) && (w.notepad || w.picker) && typeof m.title === 'string') {
           w.title = m.title.slice(0, MAX_TITLE);
+          if (w.notepad && filesPath(m.path)) w.notepad = { path: plainPath(m.path) };
           this.refresh();
+        }
+      } else if (m.type === 'picked') {
+        // A file chooser answered: its asker has the answer (one that is none: nothing chosen), and it goes.
+        const w = this.stack.find((x) => x.id === m.window);
+        const resolve = w && isPage(w) && w.picker && this.picks.get(w);
+        if (resolve) {
+          this.picks.delete(w);
+          resolve(checkAnswer(m.answer, w.picker!) ?? { cancel: true });
+          this.closePage(w);
         }
       } else if (m.type === 'close') {
         // The user answered a notepad's question as it closed (saved, or not to): it goes.
@@ -2889,14 +2940,15 @@ export class Display implements ClientHost {
         const o = this.origin(w);
         if (isPage(w)) {
           const g = this.geometry(w);
-          return { id: w.id, x: o.x, y: o.y, width: g.width, height: g.height, hidden: w.minimized, frame: this.frameOf(w), surfaces: [], info: list[i], ...(w.web ? { web: w.web } : w.files ? { files: w.files } : w.notepad ? { notepad: { path: w.notepad.path } } : { tasks: true as const }) };
+          const shows = w.web ? { web: w.web } : w.files ? { files: w.files } : w.notepad ? { notepad: { path: w.notepad.path } } : w.picker ? { picker: w.picker, modal: { owner: w.over?.id ?? null, flash: w.flash ?? 0 } } : { tasks: true as const };
+          return { id: w.id, x: o.x, y: o.y, width: g.width, height: g.height, hidden: w.minimized, frame: this.frameOf(w), surfaces: [], info: list[i], ...shows, ...(this.modalOf(w) && { blocked: true as const }) };
         }
         const s = w.top.xdg.surface;
         const surfaces = this.layers(w).map((p) => {
           const px = this.contentSize(p.s);
           return { id: this.canvasOf(p.s), x: p.x, y: p.y, width: p.s.width, height: p.s.height, pw: px.width, ph: px.height, ...(p.s.gpu && p.s.buffer?.gpu && { gpu: true as const }) };
         });
-        return { id: w.id, x: o.x, y: o.y, width: s.width, height: s.height, hidden: w.top.minimized, frame: this.frameOf(w), surfaces, info: list[i] };
+        return { id: w.id, x: o.x, y: o.y, width: s.width, height: s.height, hidden: w.top.minimized, frame: this.frameOf(w), surfaces, info: list[i], ...(this.modalOf(w) && { blocked: true as const }) };
       });
       const layout = JSON.stringify(windows);
       if (layout === screen.layout) return;
@@ -3136,8 +3188,8 @@ export class Display implements ClientHost {
    * windows are, on top with the keyboard (an agent's, as add() says); its id. EAGAIN past MAX_PAGE_WINDOWS (`what`: for
    * the error).
    */
-  private openPage(shows: Pick<PageWindow, 'web' | 'files' | 'tasks' | 'notepad' | 'address' | 'title'>, what: string, width: number, height: number, agent: boolean): number {
-    if (this.stack.filter(isPage).length >= MAX_PAGE_WINDOWS) throw new DisplayError(EAGAIN, `${what}: ${MAX_PAGE_WINDOWS} windows of the page's own (web windows, file windows, the task manager, notepads) are open already`);
+  private openPage(shows: Pick<PageWindow, 'web' | 'files' | 'tasks' | 'notepad' | 'picker' | 'address' | 'title'>, what: string, width: number, height: number, agent: boolean): number {
+    if (this.stack.filter(isPage).length >= MAX_PAGE_WINDOWS) throw new DisplayError(EAGAIN, `${what}: ${MAX_PAGE_WINDOWS} windows of the page's own (web windows, file windows, the task manager, notepads, file choosers) are open already`);
     const f = this.screen!.shell;
     const area = this.areaFor(!!f);
     const [title, border] = f ? [f.title, f.border] : [0, 0];
@@ -3319,14 +3371,61 @@ export class Display implements ClientHost {
     if (i < 0) return;
     if (this.moving?.w === w) this.moving = null;
     this.stack.splice(i, 1);
-    if (this.pageFocus === w) this.focusOn(this.topmost());
+    // A file chooser that goes unanswered (closed, its owner gone, the page gone): nothing was chosen.
+    this.picks.get(w)?.({ cancel: true });
+    this.picks.delete(w);
+    this.unblock(w);
+    // A modal one gives the keyboard back to the window it was over.
+    if (w.over && this.screen && this.stack.includes(w.over)) this.activate(w.over);
+    else if (this.pageFocus === w) this.focusOn(this.topmost());
     this.updatePointer();
     this.refresh();
   }
 
+  /**
+   * The desktop's file chooser (docs/desktop.md 选择框) for `options` (PickOptions, each part checked: EINVAL naming the
+   * one that is wrong), modal over window `options.window` where it is given (ENOENT for no such window, EBUSY for one
+   * that has a modal one already); a window of its own otherwise. Resolves with the paths chosen, or { cancel: true }
+   * when it goes unanswered: closed, its owner gone, the display taken off the page. EOPNOTSUPP unless the display is
+   * on a page with a desktop; EAGAIN past MAX_PAGE_WINDOWS.
+   */
+  async pick(options: unknown): Promise<PickAnswer> {
+    if (!this.screen?.desktop) throw new DisplayError(EOPNOTSUPP, "the file chooser is the desktop's: the display is on no page with one (box.display.attach(el, { desktop: true }))");
+    let o: PickOptions;
+    try {
+      o = checkPick(options);
+    } catch (err) {
+      throw new DisplayError(EINVAL, (err as Error).message);
+    }
+    const owner = o.window === null ? undefined : this.stack.find((w) => w.id === o.window);
+    if (o.window !== null && !owner) throw new DisplayError(ENOENT, `pick: no window ${o.window}`);
+    if (owner && this.modalOf(owner)) throw new DisplayError(EBUSY, `pick: window ${o.window} has a modal window over it already`);
+    const id = this.openPage({ picker: o, address: '', title: o.title }, 'pick', PICK_WIDTH, PICK_HEIGHT, false);
+    const w = this.stack.find((x): x is PageWindow => x.id === id)!;
+    if (owner) {
+      // In the middle of its owner, within the work area.
+      w.over = owner;
+      const p = this.place(owner);
+      const g = this.geometry(owner);
+      const a = this.areaFor(true);
+      const border = this.screen.shell?.border ?? 0;
+      w.x = Math.round(Math.max(a.x + border, Math.min(p.x + (g.width - w.width) / 2, a.x + a.width - w.width - border)));
+      w.y = Math.round(Math.max(a.y + border, Math.min(p.y + (g.height - w.height) / 2, a.y + a.height - w.height - border)));
+      this.refresh();
+    }
+    return await new Promise((resolve) => this.picks.set(w, resolve));
+  }
+
+  /** Shown again with the modal ones over it and, a modal one, its owner: they go together (docs/desktop.md 选择框). */
+  private unminimize(w: Shown): void {
+    while (isPage(w) && w.over) w = w.over;
+    if (!isPage(w)) w.top.minimized = false;
+    for (let x: Shown | undefined = w; x; x = this.modalOf(x)) if (isPage(x)) x.minimized = false;
+  }
+
   /** A page window's state (not minimized: shown in it). */
   private pageState(w: PageWindow, state: PageWindow['state']): void {
-    w.minimized = false;
+    this.unminimize(w);
     w.state = state;
     this.refresh();
   }
@@ -3370,7 +3469,7 @@ export class Display implements ClientHost {
     if (state && state !== 'minimized') t.ownFullscreen = false;
     if (state === 'minimized') this.minimize(w);
     else if (state) {
-      t.minimized = false;
+      this.unminimize(w);
       this.ask(t, state === 'maximized' || (state === 'fullscreen' && t.maximized), state === 'fullscreen');
     }
     const normal = !t.maximized && !t.fullscreen;
@@ -3422,6 +3521,8 @@ export class Display implements ClientHost {
   close(id: number, options?: InputOptions): void {
     const agent = this.fromAgent(options);
     const w = this.window(id);
+    // One a modal one is over: that one goes first (a file chooser answers that nothing was chosen).
+    this.unblock(w);
     // A notepad: its page knows whether it has changes not saved, and asks its user first (ToPage closing); it closes it (FromPage close).
     if (isPage(w) && w.notepad && this.screen?.desktop) this.screen.page.postMessage({ type: 'closing', window: w.id });
     else if (isPage(w)) this.closePage(w);
@@ -3759,7 +3860,9 @@ export class Display implements ClientHost {
     this.pointerY = y;
     this.away = false;
     this.updatePointer();
-    const s = this.under()?.s;
+    // A window under a modal one takes no drop: that one is over it, and a file chooser takes none.
+    const u = this.under();
+    const s = u && !this.modalOf(u.w) ? u.s : null;
     this.drags.over(s ? { surface: s.res, ...this.local(s) } : null);
   }
 
@@ -3841,7 +3944,7 @@ export class Display implements ClientHost {
     let windows: WindowInfo[];
     if (window !== undefined) {
       const w = this.window(window);
-      if (isPage(w)) throw new DisplayError(EOPNOTSUPP, `window ${w.id} is ${{ web: 'a web window', files: 'a file window', tasks: 'the task manager', notepad: 'a notepad' }[kindOf(w)]}: its content is not in pictures`);
+      if (isPage(w)) throw new DisplayError(EOPNOTSUPP, `window ${w.id} is ${{ web: 'a web window', files: 'a file window', tasks: 'the task manager', notepad: 'a notepad', picker: 'a file chooser' }[kindOf(w)]}: its content is not in pictures`);
       const g = this.geometry(w);
       const width = toPixels(g.width, k);
       const height = toPixels(g.height, k);
