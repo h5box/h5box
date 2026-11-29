@@ -64,11 +64,11 @@ h5box/
 │   │   │             audit、hostcmd（/dev/hostcmd）、snapshot、limits、acct、sigpoll、webcodecs、dsp、dl（装库）
 │   │   ├── fs/       VFS、memfs、procfs、镜像与层（image、imagefs）、外部存储（extfs、blobs、localdir）、locks
 │   │   ├── sys/      系统调用实现（fs / process / signal / net / misc / spawn / psem / dl）
-│   │   └── net/      套接字、UDP、端口表、scm、出站网络（后端、Wisp、DNS、fetch 网络与证书、路由）
+│   │   └── net/      套接字、UDP、端口表、scm、netlink（最小）、出站网络（后端、Wisp、DNS、fetch 网络与证书、路由）
 │   │                 禁：box 的连接绕过 NetBackend（backend.ts）直接用宿主的 fetch、WebSocket
 │   ├── runtime/      进程 Worker（worker-main：复用时依次跑多个进程）：WALI 适配、fork / setjmp、信号、JS 程序、装库（dl）
 │   │   └── wali/     WALI 适配。禁：指针与结构体布局出这里（例外：内核打包 read 的定长记录流、直接读写 /dev/webcodecs 帧区段）
-│   ├── shared/       内核与进程共用：errno、ABI、编解码、SAB 通道、kcall 编号、目录句柄访问与重叠分组、统计、hosts；
+│   ├── shared/       内核与进程共用：errno、ABI、编解码、SAB 通道、kcall 编号、目录句柄访问与重叠分组、统计、hosts、netif（接口表）；
 │   │                 wisp、tls-hello（ClientHello）、wsframe（WebSocket 帧）。禁：别处另写这三样的编解码
 │   ├── wasm/         加载时改写 Wasm：内存改为共享导入，导出函数表和全局
 │   ├── portal/       Service Worker、页面侧 client、WebSocket 垫片、前端路由、截图、公网分享
@@ -173,7 +173,7 @@ flowchart TB
 - `docs/security/`：三份安全审查（网关与中继；盒里页面到内核的边界；内核，附复现脚本 `kernel-repro/`），文首是结论与各条现状。
 - `docs/tasks/`：交出去做的任务书（自包含：目标、先读、要做、不做、验收、交付），做完并进手册后删。
 - `docs/display.md`：显示：`box.display` 的用法、窗口与屏幕、外壳、剪贴板、键盘、输入法、指针锁与全屏、拖入、常亮、agent 与用户的仲裁、协议。
-- `docs/desktop.md`：桌面：程序的登记、图标与启动，桌面模式，网页窗口及安全，文件窗口，回收站与撤销，任务管理器，记事本，此电脑与属性，分步与待定项。
+- `docs/desktop.md`：桌面：程序的登记、图标与启动，桌面模式，网页窗口及安全，文件窗口，回收站与撤销，任务管理器，记事本，此电脑与属性，选择框，分步与待定项。
 - `docs/browser-capabilities.md`：浏览器轻量能力的核实、实测与取舍；已做：指针锁全屏、frame 的 `allow`、存储、声音、输入法、拖入、常亮
 - `docs/audio.md`：声音（只播放）：`box.audio` 的用法、`/dev/dsp` 与 ioctl 表、采样率与缓冲、手势、frame、数字、要人测、以后。
 - `docs/audit.md`：审计记录：事件与字段、归属（含 HTTPS）、汇总、note 的来源、远程读取的开关、检查点与回滚、开销。
@@ -182,6 +182,7 @@ flowchart TB
 - `docs/third-party-programs.md`：release 附带程序包（两个附件）的组件、许可与构建提交，出附件用 `tools/release/`；发版时更新。
 - `docs/process-start.md`：进程启动与 Worker 复用：做法、开关、内存池与预留、数字、各浏览器的复验清单。
 - `docs/compat.md`：agent 常用命令与真实 Linux 的比对基线、系统调用与进程启动的画像、搬系统调用的判断、只读文件的租约。
+- `docs/compat/`：各条兼容道的记录（过了多少、修了什么、已知差异）：node-fs、node-misc、npm-pm、python-fs、python-net。
 - `docs/dynamic-loading.md`：dlopen 与 Python 原生扩展的方案、证据与分步计划（第 1–7 步已做：wheel、C++ 异常、Rust 扩展、255 个库）。
 - `docs/jspi-threads.md`：把所有线程放进内核线程（每线程一条 JSPI 栈）的调研与原型：做得成、不能取代现有模型；11-29 定不立项。
 - `docs/portal-chooser.md`：盒里的会话总线与 FileChooser portal 的调研与原型（客户要什么、协议子集、放在显示模块、分步）。
@@ -266,7 +267,7 @@ flowchart TB
 - 11-18 用户决定（发布）：17:20 不发 npm，先发 GitHub release v0.1.0；17:35 带预编译的第三方程序包（附许可文本与清单，对应源码与
   构建脚本同放一个 release，旧程序不重编）；17:45 链进第三方程序的自有源文件 `Apache-2.0 OR MIT`；18:05 带上 WALI 预编译的 vim。
 - 已发布到 v0.6.0（11-28 07:43，099a60e：dist、程序包、SHA256SUMS；源码附件与 `archive/` 在工作站 `w48-rel060/out-1`；
-  更早的见各标签）。演示站首页是桌面，候选进主干后跟着换；预览站 `w48-preview/`（8180）：`preview.sh` 换版、`replace.sh` 换演示与回退。
+  更早的见各标签）。演示站首页是桌面，候选进主干后跟着换；预览站 `w48-preview/`（8180）：`preview.sh` 换版，`replace.sh` 换演示（回退位只留上一版）。
   发版：`tools/release/release.sh <版本> [日期]`（四个 `RELEASE_*` 给位置）出程序包与源码两个附件，对应关系在 `components.tsv`；
   `node.jsexe` 取发版回归的；11-25 用户定源码附件不传、留在用户电脑；release 的 `SHA256SUMS` = `pack:dist` 的加程序包一行；
   用户 Windows 主机的 `gh` 建草稿（`--target <全哈希>`，公开时打轻量标签；容器推标签 403）、核对再发（每次单独授权，删临时文件）。
