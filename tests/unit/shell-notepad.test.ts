@@ -123,11 +123,12 @@ Object.assign(globalThis, { requestAnimationFrame: (f: () => void) => setImmedia
 type Gate = { path: string; data: string; expect: unknown; done: (err?: Error) => void };
 const stampOf = (n: number) => ({ type: 'file', size: n, dev: 1, ino: 2, changes: n });
 /** A notepad on '/d/f.txt' (holding `text`): its saves wait in `saves` until done; `stat` and `ask` as given. */
-async function notepadOn(text: string, how: { stat?: (path: string) => Promise<unknown>; ask?: () => Promise<number>; pick?: unknown; load?: (path: string) => string } = {}) {
+async function notepadOn(text: string, how: { stat?: (path: string) => Promise<unknown>; ask?: () => Promise<number>; pick?: unknown; load?: (path: string) => string; windows?: unknown[] } = {}) {
   const { createNotepad } = await import('../../src/display/notepad.ts');
   const saves: Gate[] = [];
   const asked: string[] = [];
   const sent: { type: string; title?: string; path?: string }[] = [];
+  const activated: (number | undefined)[] = [];
   let n = 0;
   const box = new El();
   box.ownerDocument = { createElement: () => new El() };
@@ -158,7 +159,7 @@ async function notepadOn(text: string, how: { stat?: (path: string) => Promise<u
   const win = { id: 7, x: 0, y: 0, width: 1, height: 1, notepad: { path: '/d/f.txt' }, info: { focused: true } };
   const picks: Record<string, unknown>[] = [];
   const call = async (op: string, o: Record<string, unknown>) => (op === 'pick' ? (picks.push(o), typeof how.pick === 'function' ? how.pick() : (how.pick ?? { cancel: true })) : undefined);
-  const pad = createNotepad({ shell, box, window: win, whole: false, send: (m: { type: string }) => sent.push(m), call, windows: () => [], activate: () => {} } as never);
+  const pad = createNotepad({ shell, box, window: win, whole: false, send: (m: { type: string }) => sent.push(m), call, windows: () => how.windows ?? [], activate: (id?: number) => activated.push(id) } as never);
   const root = pad.el as unknown as El;
   const ta = root.find('np-text')!;
   const note = root.find('np-note')!;
@@ -168,6 +169,7 @@ async function notepadOn(text: string, how: { stat?: (path: string) => Promise<u
     saves,
     asked,
     sent,
+    activated,
     stats,
     picks,
     text: () => ta.value,
@@ -327,6 +329,26 @@ describe("the desktop's notepad: its saves (notepad.ts, on fake files)", () => {
     other.ctrlO();
     await until(() => other.note() !== '' && other.note() !== pw.loading);
     assert.deepEqual([other.note(), other.text()], ['“n.txt” is not a text file: it was not opened.', 'one\n']);
+  });
+
+  // The keyboard is told through the desktop's one way (desktop.ts claim(), its seq and its account of the last word):
+  // the notepad asks it to raise the other one; it sends nothing of the keyboard itself (docs/desktop.md 键盘归谁).
+  it('Open… of a file another notepad has: that one raised by the desktop (activate), this one kept, nothing of the keyboard sent', async () => {
+    const np = await notepadOn('one\n', { pick: { paths: ['/e/h.txt'] }, windows: [{ id: 9, notepad: { path: '/e/h.txt' } }] });
+    np.ctrlO();
+    await until(() => np.activated.length === 1);
+    await turns();
+    assert.deepEqual(np.activated, [9]);
+    assert.deepEqual([np.text(), np.sent.filter((m) => m.type !== 'title')], ['one\n', []]);
+  });
+
+  it("the display is told of the keyboard in one place: the page's DesktopHost.keyboard() (none of the desktop's scripts makes that message)", async () => {
+    const { readdir, readFile } = await import('node:fs/promises');
+    const dir = new URL('../../src/display/', import.meta.url);
+    const files = (await readdir(dir, { recursive: true })).filter((f) => f.endsWith('.ts'));
+    const makers = [];
+    for (const f of files) if (/type: 'keyboard',/.test(await readFile(new URL(f, dir), 'utf8'))) makers.push(f);
+    assert.deepEqual(makers, ['page.ts']);
   });
 
   it("Open… again while the last chooser's answer is still on its way (the chooser gone, this window with the keyboard): asked again, not lost; one over it already (EBUSY) said by nothing", async () => {

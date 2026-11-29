@@ -17,7 +17,7 @@ import type { FileWindow } from './files/window.ts';
 import { fill, notepadWords, taskWords } from './files/words.ts';
 import { BIN, DESKTOP as DESKTOP_DIR, HOME } from './home.ts';
 import type { DisplayCall } from './page.ts';
-import { framePart, type FromPage, type ScreenWindow, type ToPage } from './screen.ts';
+import { framePart, type PageWord, type ScreenWindow, type ToPage } from './screen.ts';
 import type { Shell } from './shell.ts';
 
 /** The desktop's own words; the built-in ones are Chinese or English, by the language. `{name}`, `{status}` are filled in. */
@@ -85,13 +85,15 @@ export interface DesktopHost {
   options: DesktopOptions;
   /** Gives the screen the keyboard (a window it raised has it from then on). */
   focus(): void;
+  /** Tells the display who has the keyboard (FromPage keyboard, numbered): the one way to; claim() below is its one caller. */
+  keyboard(window: number | null): void;
   /** Gives element `el` of the desktop's own the keyboard, as the screen takes it. */
   focusOn(el: HTMLElement): void;
   /** `el` is the desktop's own (its icons' view, a file window): the screen takes no presses, moves or wheels on it. */
   own(el: HTMLElement): void;
   /** The element the screen made for window `id`. */
   box(id: number): HTMLElement | undefined;
-  send(m: FromPage): void;
+  send(m: PageWord): void;
   /** Where an event is, in output pixels; units per pixel. */
   where(ev: { clientX: number; clientY: number }): { x: number; y: number };
   scale(): number;
@@ -599,7 +601,7 @@ export function createDesktop(h: DesktopHost): Desktop {
       m.createTaskWindow({ shell: fs, call: h.call, box, window: w, whole, windows: () => windows, app: (id) => byId.get(id), icon: (id, css) => img(id, css), activate: () => claim(w.id) }),
     ),
     // A notepad (notepad.ts, desktop.notepad.js).
-    notepad: ownKind('the notepad', loadNotepad, (m, w, box, whole) => m.createNotepad({ shell: fs, box, window: w, whole, send: h.send, call: h.call, windows: () => windows, activate: () => claim(w.id) })),
+    notepad: ownKind('the notepad', loadNotepad, (m, w, box, whole) => m.createNotepad({ shell: fs, box, window: w, whole, send: h.send, call: h.call, windows: () => windows, activate: (id = w.id) => claim(id) })),
     // A file chooser (files/picker.ts, desktop.files.js).
     picker: ownKind('the file chooser', load, (m, w, box, whole) => m.createPicker({ shell: fs, box, window: w, whole, send: h.send, activate: () => claim(w.id) })),
   };
@@ -623,7 +625,7 @@ export function createDesktop(h: DesktopHost): Desktop {
   const claim = (id: number | null, focus?: boolean): void => {
     if (focus && (h.behind() ? said : (windows.find((w) => w.info.focused)?.id ?? null)) === id) return;
     said = id;
-    h.send({ type: 'keyboard', window: id });
+    h.keyboard(id);
   };
   // The keyboard comes into the desktop's view (a press, Tab): no window has it from then on.
   desk.addEventListener('pointerdown', () => claim(null), true);
@@ -665,11 +667,15 @@ export function createDesktop(h: DesktopHost): Desktop {
     if (drawn(focused) && !fw && !h.away()) return;
     moved = false;
     if (h.away()) return;
+    // Only from within the screen: the page's focus outside it (on the embedder's page, its body too) is never taken by
+    // what the box does (a window opened or closed). A window going with the focus in it gave it to the screen (page.ts).
     const active = h.root.activeElement;
     const own = active !== null && (desk.contains(active) || [...wins.values()].some((w) => w.el.contains(active)));
     if (fw) {
-      if (!fw.el.contains(active) && (own || active === null || h.focused() || h.screen.contains(active))) fw.focus();
-    } else if (focused && own) h.focus();
+      if (!fw.el.contains(active) && (own || h.focused() || h.screen.contains(active))) fw.focus();
+    } else if (focused) own && h.focus();
+    // No window has it: the desktop's view, from the screen's element (where no key would reach anyone).
+    else if (h.focused()) deskView.focus();
   };
   /** The file window whose frame (the shell's, data-window) an event is on. */
   const frameOf = (ev: Event): ScreenWindow | undefined => {

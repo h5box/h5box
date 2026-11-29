@@ -6,7 +6,7 @@
 
 import { COMPUTER, plainPath } from '../home.ts';
 import type { PickAnswer, PickFilter, PickOptions } from '../pick.ts';
-import type { FromPage, ScreenWindow } from '../screen.ts';
+import type { PageWord, ScreenWindow } from '../screen.ts';
 import { codeOf, dirOf, isDir, join, nameOf, type Files } from './client.ts';
 import type { Item } from './model.ts';
 import { badName, extOf } from './open.ts';
@@ -208,7 +208,7 @@ export interface PickerHost {
   window: ScreenWindow;
   whole: boolean;
   /** Tells the display (FromPage picked: the answer). */
-  send(m: FromPage): void;
+  send(m: PageWord): void;
   activate(): void;
 }
 
