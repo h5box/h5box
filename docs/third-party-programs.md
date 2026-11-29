@@ -770,6 +770,11 @@ RELEASE_OUT=<出附件的目录> RELEASE_PREV=<上一个带程序包的 release 
   v0.6.0 的两个附件由 099a60e 的这几个脚本出（在 v0.5.0 的 `stage/` 上，程序包 `w10/apps-sc1g.tgz`，`node.jsexe` 取 b349dd4 的发版回归生成的那份），
   在工作站 `w48-rel060/out-1`（日期 2026-11-27，出两遍逐字节相同）。v0.5.0 的两个附件由 ab224a2 的这几个脚本出（在 v0.4.0 的 `stage/` 上，
   程序包 `apps-dk1b.tgz`），v0.4.0 的由 0b24a77 的，v0.3.0 的由 ebf2525 的（拿 v0.1.0 的 `stage/` 重跑与 release 上的逐字节相同）。
+- 预演 0.7.0（工作站 `w50-rel070/`，2026-11-29，21e859c 的脚本，只在工作站那份上把 `NODE_*` 临时指向 1d723b2 那轮回归缓存的 `node.jsexe`；
+  `RELEASE_PREV` 是 `w48-rel060/out-1/stage`，程序包 `apps-sc1j.tgz`）：输入只需新的 `toolchain-c65221e`、`toolchain-cfe29cd`、`h5box-cfe29cd`、
+  node 那棵树与 `node/` 三件，其余照 v0.6.0 的输入（`dl/` 只要 llvm 源码包与 `crate-licence` 的许可文件；新编的 WordCraft、GridCraft 清单与
+  v0.6.0 的两份合起来是同一组 crate）。三步一次过：stage 51、finalize 28、check 148 s；`apps/` 146 个文件（`apps-sc1j.tgz` 的 144 个逐字节相同），
+  程序包附件 179,895,574 字节，源码附件 1,205,022,720 字节，`archive/` 175 个文件，出两遍逐字节相同；`w48-rel060/` 的附件与 `stage/` 预演后照旧。
 - 预演（工作站 `w48-rel-dry-1/`，2026-11-28，版本号 0.6.0 只作标记；`RELEASE_PREV` 是 v0.5.0 的 `stage/`，程序包 `apps-sc1g.tgz`，`node/` 取
   9a55f01 那轮回归缓存的三个文件）：按 v0.5.0 时的脚本，`stage.sh` 先停在上一版 `archive/` 里的源码（numpy 等）、再停在 GridCraft 的
   `Cargo.lock`（取依赖前的补丁加的 craft-browse、craft-dialogs），`check.sh` 查出源码附件 `README.md` 仍指 8cf1947、5a0deae、6ea9ca7 的工具链，
