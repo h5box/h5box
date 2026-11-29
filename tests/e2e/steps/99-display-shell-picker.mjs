@@ -330,7 +330,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     };
     assert.match(await refused({ kind: 'any' }), /^EINVAL.*kind/);
     assert.match(await refused({ kind: 'open', title: 'x'.repeat(1025) }), /^EINVAL.*title is longer than 1024 bytes/);
-    assert.match(await refused({ kind: 'open', filters: Array.from({ length: 33 }, () => ({ name: 'f', patterns: ['*'] })) }), /^EINVAL.*filters has more than 32/);
+    assert.match(await refused({ kind: 'open', filters: Array.from({ length: 257 }, () => ({ name: 'f', patterns: ['*'] })) }), /^EINVAL.*filters has more than 256/);
     assert.match(await refused({ kind: 'open', filters: [{ name: 'f', patterns: [7] }] }), /^EINVAL.*filters\[0\]\.patterns\[0\] is not a string/);
     assert.match(await refused({ kind: 'open', window: 9999 }), /^ENOENT/);
     assert.equal((await choosers(p)).length, 0);

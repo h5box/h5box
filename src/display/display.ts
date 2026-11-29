@@ -35,7 +35,7 @@ import { DECIDE_MS, type DropData, dropData, Drags } from './dnd.ts';
 import type { BoxFiles, DisplayHost, FileHandle, FilePlace, GpuLink } from './host.ts';
 import { keymapText, MOD, Modifiers } from './keymap.ts';
 import { BUTTON_CODES, KEY_CODES, keyFor, typedKeys, VISIBLE_ASCII } from './keys.ts';
-import { checkAnswer, checkPick, type PickAnswer, type PickOptions } from './pick.ts';
+import { checkAnswer, checkPick, filesPath, type PickAnswer, type PickOptions } from './pick.ts';
 import { encodePng } from './png.ts';
 import { convert, fitWithin } from './pixels.ts';
 import { ADJUST_BITS, complete, MAX_ANCHOR, newRules, place as placePopup, type Rect, type Rules } from './positioner.ts';
@@ -238,8 +238,7 @@ const PICK_HEIGHT = 460;
 /** A file chooser's title where none is asked for (the desktop gives one in its words). */
 const PICK_TITLES = { open: 'Open', save: 'Save As', folder: 'Select Folder' };
 const MAX_TITLE = 256;
-/** The longest path a file window takes (PATH_MAX); the directories the shell's views are told about, at most. */
-const MAX_PATH = 4096;
+/** The directories the shell's views are told about, at most (a path is pick.ts's filesPath). */
 const MAX_WATCHED = 32;
 /** How long a watched directory's changes are to be quiet before the page hears of them, and how long it waits at most while they go on. */
 const DIR_SETTLE_MS = 100;
@@ -702,7 +701,6 @@ interface Grab {
 const now32 = (): number => Math.floor(performance.now()) >>> 0;
 
 /** Whether `path` is one a file window may show: absolute, without NUL, not too long (what the kernel's files take). */
-const filesPath = (path: unknown): path is string => typeof path === 'string' && path.startsWith('/') && !path.includes('\0') && path.length <= MAX_PATH;
 
 function positive(name: string, v: unknown, fallback: number, max: number, integer = true): number {
   if (v === undefined) return fallback;

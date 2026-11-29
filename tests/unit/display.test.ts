@@ -4827,9 +4827,9 @@ describe('display: file windows (docs/desktop.md 文件窗口)', () => {
           [{ kind: 'open', multiple: 1 }, /multiple/],
           [{ kind: 'open', title: 'é'.repeat(513) }, /title is longer than 1024 bytes/],
           [{ kind: 'save', currentName: 7 }, /currentName is not a string/],
-          [{ kind: 'open', filters: Array.from({ length: 33 }, () => ({})) }, /filters has more than 32/],
-          [{ kind: 'open', filters: [{ name: 'a', patterns: Array.from({ length: 33 }, () => '*') }] }, /filters\[0\]\.patterns has more than 32/],
-          [{ kind: 'open', filters: [{ name: 'a', mimes: ['x'.repeat(1025)] }] }, /filters\[0\]\.mimes\[0\] is longer/],
+          [{ kind: 'open', filters: Array.from({ length: 257 }, () => ({})) }, /filters has more than 256/],
+          [{ kind: 'open', filters: [{ name: 'a', patterns: Array.from({ length: 257 }, () => '*') }] }, /filters\[0\]\.patterns has more than 256/],
+          [{ kind: 'open', filters: [{ name: 'a', mimes: ['x'.repeat(256)] }] }, /filters\[0\]\.mimes\[0\] is longer/],
           [{ kind: 'open', filters: [{ name: 'a' }], currentFilter: 1 }, /currentFilter/],
           [{ kind: 'open', window: 1.5 }, /window/],
         ] as const)

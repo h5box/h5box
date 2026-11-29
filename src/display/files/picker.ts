@@ -19,27 +19,29 @@ import { fill, pickerWords } from './words.ts';
 /** One character of a glob: any (`?`), a set (`[...]`, `[!...]`: ranges of code points), or itself (lower-cased). */
 type Glyph = null | { not: boolean; ranges: number[] } | string;
 const STAR = 0;
+/** A glob's characters and `*`s (in a row: one), and where its first and last `*` are (-1: none). */
+interface Glob {
+  t: (Glyph | typeof STAR)[];
+  first: number;
+  last: number;
+}
 
-/**
- * A glob (`*`, `?`, `[...]`, `[!...]` or `[^...]`; a `]` first in a set is one of it, an unclosed `[` is itself) as a test of
- * a whole name, not minding case; null for one that is none (empty, or a range backwards). It never backtracks past the
- * last `*`: O(name × glob), whatever it is given.
- */
-export function globOf(pattern: string): ((name: string) => boolean) | null {
+/** `pattern` as a Glob, or null for one that is none (empty, or a range backwards). */
+function parse(pattern: string): Glob | null {
   const p = Array.from(pattern);
   if (!p.length) return null;
-  const glob: (Glyph | typeof STAR)[] = [];
+  const t: Glob['t'] = [];
   for (let i = 0; i < p.length; i++) {
     const c = p[i];
     if (c === '*') {
-      if (glob.at(-1) !== STAR) glob.push(STAR);
-    } else if (c === '?') glob.push(null);
+      if (t.at(-1) !== STAR) t.push(STAR);
+    } else if (c === '?') t.push(null);
     else if (c === '[') {
       const not = p[i + 1] === '!' || p[i + 1] === '^';
       const from = i + (not ? 2 : 1);
       const end = p.indexOf(']', from + 1);
       if (end < 0) {
-        glob.push('[');
+        t.push('[');
         continue;
       }
       const ranges: number[] = [];
@@ -49,35 +51,19 @@ export function globOf(pattern: string): ((name: string) => boolean) | null {
         if (hi < lo) return null;
         ranges.push(lo, hi);
       }
-      glob.push({ not, ranges });
+      t.push({ not, ranges });
       i = end;
-    } else glob.push(c.toLowerCase());
+    } else t.push(c.toLowerCase());
   }
-  return (name) => {
-    const s = Array.from(name);
-    const low = s.map((c) => c.toLowerCase());
-    let g = 0;
-    let n = 0;
-    let star = -1;
-    let mark = 0;
-    while (n < s.length) {
-      const t = glob[g];
-      if (t === STAR) {
-        star = ++g;
-        mark = n;
-      } else if (g < glob.length && fits(t, s[n], low[n])) {
-        g++;
-        n++;
-      } else if (star >= 0) {
-        g = star;
-        n = ++mark;
-      } else return false;
-    }
-    return g === glob.length || (g === glob.length - 1 && glob[g] === STAR);
-  };
+  return { t, first: t.indexOf(STAR), last: t.lastIndexOf(STAR) };
 }
 
-function fits(t: Glyph, c: string, low: string): boolean {
+/**
+ * Whether glyph `t` is character `c` (`low`: lower-cased), not minding case; null where the pass's steps (`left`) are
+ * spent: a character tried is one, and a set one more for each of its ranges.
+ */
+function fits(t: Glyph, c: string, low: string, left: { steps: number }): boolean | null {
+  if ((left.steps -= t !== null && typeof t === 'object' ? 1 + t.ranges.length / 2 : 1) < 0) return null;
   if (t === null) return true;
   if (typeof t === 'string') return t === low;
   const has = (x: string): boolean => {
@@ -89,18 +75,84 @@ function fits(t: Glyph, c: string, low: string): boolean {
 }
 
 /**
- * Whether filter `f` keeps a file named so: one of its globs matches it, or its type (by its extension, open.ts) is one
- * of its types (by `table`: the file layer's, which has open.ts's table). Patterns that are none and types the table does not know are left out; a filter left with neither keeps all.
+ * Whether a glob matches the whole name of characters `s` (`low`: lower-cased), not minding case. What is before its
+ * first `*` and after its last is of fixed length: matched at the name's two ends first. Between them it never
+ * backtracks past the last `*` met: O(name × glob). Its steps spent (fits()), the answer is yes: a name is listed
+ * rather than the page held.
  */
-export function filterOf(f: PickFilter | undefined, table: Pick<FileShell, 'typeOf' | 'knownMime'>): (name: string) => boolean {
+function matches({ t: glob, first, last }: Glob, s: string[], low: string[], left: { steps: number }): boolean {
+  const head = first < 0 ? s.length : first;
+  const tail = first < 0 ? 0 : glob.length - 1 - last;
+  const end = s.length - tail;
+  if (first < 0 ? glob.length !== s.length : head + tail > s.length) return false;
+  for (let i = 0; i < head || i < tail; i++) {
+    const ok = (i >= head || fits(glob[i] as Glyph, s[i], low[i], left)) && (i >= tail || fits(glob[last + 1 + i] as Glyph, s[end + i], low[end + i], left));
+    if (ok !== true) return ok === null;
+  }
+  if (first < 0) return true;
+  let g = first;
+  let n = first;
+  let star = -1;
+  let mark = 0;
+  while (g < last) {
+    const t = glob[g];
+    if (t === STAR) {
+      star = ++g;
+      mark = n;
+      continue;
+    }
+    const ok = n < end && fits(t, s[n], low[n], left);
+    if (ok === null) return true;
+    if (ok) {
+      g++;
+      n++;
+    } else if (star >= 0 && mark < end) {
+      g = star;
+      n = ++mark;
+    } else return false;
+  }
+  return true;
+}
+
+const chars = (name: string): [string[], string[]] => {
+  const s = Array.from(name);
+  return [s, s.map((c) => c.toLowerCase())];
+};
+
+/**
+ * A glob (`*`, `?`, `[...]`, `[!...]` or `[^...]`; a `]` first in a set is one of it, an unclosed `[` is itself) as a test of
+ * a whole name, not minding case; null for one that is none (empty, or a range backwards).
+ */
+export function globOf(pattern: string): ((name: string) => boolean) | null {
+  const glob = parse(pattern);
+  return glob && ((name) => matches(glob, ...chars(name), { steps: Infinity }));
+}
+
+/**
+ * The steps (characters tried, matches()) one pass of a filter over a listing may take: what a program asks cannot hold
+ * the page (the worst, 256 globs made to be slow over 2000 names made to be, ends near 50 ms); past it the rest are listed.
+ */
+export const FILTER_STEPS = 5_000_000;
+
+/**
+ * Filter `f` for one pass over a listing (each call: a pass, with FILTER_STEPS of its own): whether it keeps a file named
+ * so: one of its globs matches it, or its type (by its extension, open.ts) is one of its types (by `table`: the file
+ * layer's, which has open.ts's table). Patterns that are none and types the table does not know are left out; a filter
+ * left with neither keeps all. The pass's steps spent, it keeps the rest.
+ */
+export function filterOf(f: PickFilter | undefined, table: Pick<FileShell, 'typeOf' | 'knownMime'>, steps = FILTER_STEPS): () => (name: string) => boolean {
   const { typeOf } = table;
-  const globs = (f?.patterns ?? []).map(globOf).filter((g) => g !== null);
+  const globs = (f?.patterns ?? []).map(parse).filter((g) => g !== null);
   const mimes = (f?.mimes ?? []).filter(table.knownMime).map((m) => m.toLowerCase());
-  if (!globs.length && !mimes.length) return () => true;
-  return (name) => {
-    if (globs.some((g) => g(name))) return true;
-    const mime = typeOf(name).mime;
-    return mime !== null && mimes.some((m) => m === mime || (m.endsWith('/*') && mime.startsWith(m.slice(0, -1))));
+  return () => {
+    const left = { steps };
+    return (name) => {
+      if ((!globs.length && !mimes.length) || (left.steps -= name.length) < 0) return true;
+      const [s, low] = chars(name);
+      if (globs.some((g) => matches(g, s, low, left))) return true;
+      const mime = typeOf(name).mime;
+      return mime !== null && mimes.some((m) => m === mime || (m.endsWith('/*') && mime.startsWith(m.slice(0, -1))));
+    };
   };
 }
 
@@ -300,7 +352,10 @@ export function createPicker(h: PickerHost) {
     pick: {
       many: o.multiple,
       can: (i) => !folders || i.dir,
-      shows: (i) => keeps(i.name),
+      shows: () => {
+        const pass = keeps();
+        return (i) => pass(i.name);
+      },
       // A folder: into it; files: accepted (to save as: the name is theirs).
       open: (items) => {
         if (items.length === 1 && items[0].dir) return go(pathOf(items[0]));

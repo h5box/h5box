@@ -765,9 +765,25 @@ describe("the desktop's file chooser: what it lists, what a name becomes, where 
     assert.equal(globOf(''), null, 'the empty pattern is none');
   });
 
+  it("a pass of a filter over a listing has a budget of steps: 256 globs made to be slow over 2000 names made to be end in bounded time (the rest listed); a filter of 200 *.ext over 5000 files is far from it, each answer right", async () => {
+    const { filterOf, FILTER_STEPS } = await import('../../src/display/files/picker.ts');
+    const slow = Array.from({ length: 256 }, (_, i) => `*${'a'.repeat(250)}${String.fromCharCode(98 + (i % 20))}*`);
+    const names = Array.from({ length: 2000 }, (_, i) => `${'a'.repeat(251)}${String(i).padStart(4, '0')}`);
+    const t0 = performance.now();
+    const pass = filterOf({ name: '', patterns: slow, mimes: [] }, table)();
+    assert.ok(names.map(pass).every(Boolean), 'what the budget did not reach is listed');
+    assert.ok(performance.now() - t0 < 1000, `${performance.now() - t0} ms`);
+    const exts = ['txt', 'md', 'c', 'js', 'py', 'png', 'odt', 'docx', 'xlsx', 'pdf'];
+    const patterns = Array.from({ length: 200 }, (_, i) => `*.${exts[i % exts.length]}${i < exts.length ? '' : i}`);
+    const files = Array.from({ length: 5000 }, (_, i) => `Some file ${i}.${['txt', 'bin', 'PNG', 'md', 'tar.gz', 'pdf5'][i % 6]}`);
+    const want = files.map((f) => /\.(txt|png|md)$/i.test(f));
+    // A fifth of the budget gives the same answers: the whole is far from spent.
+    for (const steps of [FILTER_STEPS, FILTER_STEPS / 5]) assert.deepEqual(files.map(filterOf({ name: '', patterns, mimes: [] }, table, steps)()), want, String(steps));
+  });
+
   it('a filter keeps a name one of its globs matches, or whose type (by its extension) is one of its types (type/* too); types not known, globs that are none left out; none left: all', async () => {
     const { filterOf } = await import('../../src/display/files/picker.ts');
-    const keeps = (f: { patterns?: string[]; mimes?: string[] } | undefined, name: string) => filterOf(f && { name: '', patterns: f.patterns ?? [], mimes: f.mimes ?? [] }, table)(name);
+    const keeps = (f: { patterns?: string[]; mimes?: string[] } | undefined, name: string) => filterOf(f && { name: '', patterns: f.patterns ?? [], mimes: f.mimes ?? [] }, table)()(name);
     assert.ok(keeps({ patterns: ['*.md'] }, 'R.MD') && !keeps({ patterns: ['*.md'] }, 'a.txt'));
     assert.ok(keeps({ mimes: ['image/png'] }, 'p.PNG') && !keeps({ mimes: ['image/png'] }, 'p.jpg'));
     assert.ok(keeps({ mimes: ['IMAGE/*'] }, 'p.jpg') && !keeps({ mimes: ['image/*'] }, 'a.txt'));
@@ -806,12 +822,21 @@ describe("the desktop's file chooser: what it lists, what a name becomes, where 
     assert.deepEqual(await Promise.all([from(''), from('relative')]), ['/root', '/root']);
   });
 
-  it('the options are checked part by part (what is left out its default; each string 1 KiB at most, 32 filters of 32); the answer is checked against them', async () => {
+  it('the options are checked part by part (what is left out its default; UTF-8 bytes: texts 1024, a name 255, a pattern 255, a folder 4096; 256 filters of 256), the answer against them (4096 paths of 4096 bytes)', async () => {
     const { checkAnswer, checkPick } = await import('../../src/display/pick.ts');
     assert.deepEqual(checkPick({ kind: 'save', multiple: true }), { kind: 'save', multiple: false, title: '', acceptLabel: '', filters: [], currentFilter: null, currentName: '', currentFolder: '', window: null, app: '' });
-    assert.doesNotThrow(() => checkPick({ kind: 'open', title: 'x'.repeat(1024), filters: Array.from({ length: 32 }, () => ({ name: 'n', patterns: Array(32).fill('*'), mimes: Array(32).fill('a/b') })) }));
+    const filters = (n: number, m: number, pattern = '*') => Array.from({ length: n }, () => ({ name: 'n', patterns: Array(m).fill(pattern), mimes: Array(m).fill('a/b') }));
+    assert.doesNotThrow(() =>
+      checkPick({ kind: 'open', title: '中'.repeat(341), app: 'x'.repeat(1024), currentName: 'é'.repeat(127), currentFolder: `/${'é'.repeat(2047)}x`, filters: filters(256, 256, `*.${'x'.repeat(253)}`) }),
+    );
     for (const [bad, re] of [
-      [{ kind: 'open', acceptLabel: 'x'.repeat(1025) }, /acceptLabel is longer/],
+      [{ kind: 'open', acceptLabel: 'x'.repeat(1025) }, /acceptLabel is longer than 1024/],
+      [{ kind: 'open', title: '中'.repeat(342) }, /title is longer than 1024 bytes/],
+      [{ kind: 'save', currentName: 'é'.repeat(128) }, /currentName is longer than 255/],
+      [{ kind: 'open', currentFolder: `/${'x'.repeat(4096)}` }, /currentFolder is longer than 4096/],
+      [{ kind: 'open', filters: filters(257, 1) }, /filters has more than 256/],
+      [{ kind: 'open', filters: filters(1, 257) }, /filters\[0\]\.patterns has more than 256/],
+      [{ kind: 'open', filters: filters(1, 1, `*.${'é'.repeat(127)}`) }, /filters\[0\]\.patterns\[0\] is longer than 255/],
       [{ kind: 'open', filters: [{ name: 'n', patterns: '*.txt' }] }, /filters\[0\]\.patterns is not an array/],
       [{ kind: 'open', filters: [7] }, /filters\[0\] is not an object/],
       [{ kind: 'open', app: {} }, /app is not a string/],
@@ -821,7 +846,12 @@ describe("the desktop's file chooser: what it lists, what a name becomes, where 
       assert.throws(() => checkPick(bad), re);
     const o = checkPick({ kind: 'open', filters: [{ name: 'a' }] });
     assert.deepEqual([checkAnswer({ paths: ['/a'], filter: 0 }, o), checkAnswer({ cancel: true }, o), checkAnswer({ paths: ['/a', '/b'] }, o), checkAnswer({ paths: ['/a'], filter: 1 }, o), checkAnswer({ paths: ['rel'] }, o)], [{ paths: ['/a'], filter: 0 }, { cancel: true }, null, null, null]);
-    assert.deepEqual(checkAnswer({ paths: ['/a', '/b'] }, checkPick({ kind: 'open', multiple: true })), { paths: ['/a', '/b'] });
+    const many = checkPick({ kind: 'open', multiple: true });
+    assert.deepEqual(checkAnswer({ paths: ['/a', '/b'] }, many), { paths: ['/a', '/b'] });
+    const long = `/${'é'.repeat(2047)}x`;
+    assert.deepEqual([checkAnswer({ paths: [long] }, many), checkAnswer({ paths: [`${long}x`] }, many), checkAnswer({ paths: ['/a\0'] }, many)], [{ paths: [long] }, null, null], 'a path: 4096 bytes at most');
+    assert.equal((checkAnswer({ paths: Array(4096).fill('/a') }, many) as { paths: string[] }).paths.length, 4096);
+    assert.equal(checkAnswer({ paths: Array(4097).fill('/a') }, many), null);
   });
 
   it('its words in both languages, each one there', () => {

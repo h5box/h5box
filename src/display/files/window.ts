@@ -42,12 +42,12 @@ export interface FileWindowHost {
   /** A press in it: it is raised and has the keyboard. */
   activate(): void;
   /**
-   * A file chooser's (picker.ts): what it lets be chosen and lists (the view's ViewHost.pick; `shows`: a file the filter
-   * leaves in), what opening does (a double press, Enter), what is told when what is shown or chosen changes; its
+   * A file chooser's (picker.ts): what it lets be chosen and lists (the view's ViewHost.pick; `shows`: for a pass over a
+   * listing, a file the filter leaves in), what opening does (a double press, Enter), what is told when what is shown or chosen changes; its
    * commands in place of the window's, and what goes under it. It makes no file window's way into the box's files: no
    * drops, no drags out, no Recycle Bin; and it goes to no directory until told (FileWindow.go).
    */
-  pick?: ViewHost['pick'] & { shows(item: Item): boolean; open(items: Item[]): void; changed(): void; commands: HTMLElement[]; foot: HTMLElement };
+  pick?: ViewHost['pick'] & { shows(): (item: Item) => boolean; open(items: Item[]): void; changed(): void; commands: HTMLElement[]; foot: HTMLElement };
 }
 
 export interface FileWindow {
@@ -603,7 +603,8 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
       lost = null;
     }
     let items = shell.items(l, hidden);
-    if (pick) items = items.filter((i) => i.dir || pick.shows(i));
+    const shows = pick?.shows();
+    if (shows) items = items.filter((i) => i.dir || shows(i));
     if (query) items = items.filter((i) => i.name.toLowerCase().includes(query));
     const note = l.state === 'loading' ? own.loading : l.state === 'error' ? [shell.why(l.code), l.error].filter(Boolean).join(' ') : query ? own.noMatch : own.empty;
     view.show(order(items), note);
