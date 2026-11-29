@@ -22,8 +22,8 @@ const engine = async (): Promise<typeof engineModule> => engineModule;
 const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
 const app = (id: string, over: Partial<AppInfo> = {}): AppInfo => ({ id, type: 'Application', name: id.replace('.desktop', ''), categories: [], mimeTypes: [], file: `/usr/share/applications/${id}`, ...over });
 const failure = (code: string, text = 'no'): Error => new Error(`${code}: ${text}`);
-/** The bound of desktop.js gzipped (-9), what it was once slimmed (27 266 with the engine and the cards moved out) and a little. */
-const DESKTOP_GZ = 27_800;
+/** The bound of desktop.js gzipped (-9), what it was once slimmed (27 266 with the engine and the cards moved out), the drag's own picture and its ends (27 928), and a little. */
+const DESKTOP_GZ = 28_000;
 
 /**
  * Files in memory: paths to bytes, a directory's null, a symbolic link's target (absolute, or from its directory); `dev`

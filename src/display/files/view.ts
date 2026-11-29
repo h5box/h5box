@@ -743,6 +743,7 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
       resized.disconnect();
       offClip();
       if (drawing) cancelAnimationFrame(drawing);
+      shell.undrag(el);
       shell.views.delete(view);
       el.replaceChildren();
     },

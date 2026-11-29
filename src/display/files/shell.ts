@@ -148,6 +148,8 @@ export interface FileShell {
   why(code: string | undefined): string;
   /** Drags `items` (files of the box) from the view whose element `from` holds the pointer, until it is let go; `held` goes under the pointer. */
   drag(ev: PointerEvent, from: HTMLElement, items: Item[], held: Held): void;
+  /** The view whose element is `from` goes: a drag from it under way ends. */
+  undrag(from: HTMLElement): void;
   /** Where a drag from the system would go if dropped at `ev`: the element that takes it (its dataset.drop is the directory), or null. */
   dropZone(ev: Event): HTMLElement | null;
   /** Shows `zone` as where a drop goes (null: nowhere). */
@@ -546,6 +548,8 @@ export function createFileShell(h: FileShellHost): FileShell {
     zone?.classList.add('drop');
   };
   const devs = new Map<string, number>();
+  /** The drag under way: from which view's element, and how it ends. */
+  let dragging: { from: HTMLElement; end: () => void } | null = null;
   const drag = (ev: PointerEvent, from: HTMLElement, items: Item[], held: Held): void => {
     const sources: Source[] = items.map(sourceOf);
     const dev = items[0].entry!.dev;
@@ -559,11 +563,15 @@ export function createFileShell(h: FileShellHost): FileShell {
       for (const p of cs) b.style.setProperty(p, cs.getPropertyValue(p));
       // Nothing of it is under the pointer: where it goes is what is under the copy.
       b.style.pointerEvents = 'none';
+      // Nor anything to a screen reader or the keyboard (the item is in its list still): no role, tab stop, title of it.
+      for (const n of ['role', 'tabindex', 'title']) b.removeAttribute(n);
       [...a.children].forEach((c, i) => write(c, b.children[i] as HTMLElement));
     };
     write(held.el, copy);
     Object.assign(copy.style, { position: 'static', transform: 'none', opacity: '.75', ...(held.width && { width: `${held.width}px` }) });
     const ghost = el('div', 'f-ghost');
+    ghost.setAttribute('aria-hidden', 'true');
+    ghost.inert = true;
     const tip = el('span');
     ghost.append(copy, el('b', '', items.length > 1 ? String(items.length) : ''), tip);
     layer.append(ghost);
@@ -592,11 +600,13 @@ export function createFileShell(h: FileShellHost): FileShell {
       tip.textContent = !target ? '' : target.dir === BIN && shift ? words.trash.erase : fill(target.how === 'move' ? words.moveTo : words.copyTo, { dir: name(target.dir) });
     };
     const end = (): void => {
+      dragging = null;
       ghost.remove();
       dropOver(null);
       from.removeEventListener('pointermove', move);
       from.removeEventListener('pointerup', up);
       from.removeEventListener('pointercancel', end);
+      from.removeEventListener('lostpointercapture', lost);
       doc.removeEventListener('keydown', key, true);
       doc.removeEventListener('keyup', key, true);
       if (from.hasPointerCapture(ev.pointerId)) from.releasePointerCapture(ev.pointerId);
@@ -618,6 +628,10 @@ export function createFileShell(h: FileShellHost): FileShell {
         for (const v of views) if (v.host.dir() === t.dir && task.made.length) v.select(task.made);
       });
     };
+    // The pointer taken from it on the way (not by its letting go, which waits for where it goes): the drag ends.
+    const lost = (e: PointerEvent): void => {
+      if (e.pointerId === ev.pointerId && !let_go) end();
+    };
     const key = (e: KeyboardEvent): void => {
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -631,9 +645,14 @@ export function createFileShell(h: FileShellHost): FileShell {
     from.addEventListener('pointermove', move);
     from.addEventListener('pointerup', up);
     from.addEventListener('pointercancel', end);
+    from.addEventListener('lostpointercapture', lost);
     doc.addEventListener('keydown', key, true);
     doc.addEventListener('keyup', key, true);
+    dragging = { from, end };
     update();
+  };
+  const undrag = (from: HTMLElement): void => {
+    if (dragging?.from === from) dragging.end();
   };
 
   // --- from and to the user's computer ---
@@ -788,6 +807,7 @@ export function createFileShell(h: FileShellHost): FileShell {
     presses: () => presses,
     why,
     drag,
+    undrag,
     // Nothing from the system goes into the trash.
     dropZone: (ev) => ((d) => (d && d.dir !== BIN ? d.zone : null))(destOf(ev.composedPath()[0])),
     dropOver,

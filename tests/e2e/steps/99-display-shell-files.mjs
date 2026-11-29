@@ -152,7 +152,9 @@ function look() {
       if (!c) return null;
       const b = g.querySelector(':scope > b');
       const box = (e) => (({ left, top, right, bottom }) => [left, top, right, bottom])(e.getBoundingClientRect());
-      return { rect: box(c), opacity: Number(getComputedStyle(c).opacity), name: c.querySelector('span')?.textContent ?? null, count: b?.textContent ? { text: b.textContent, rect: box(b) } : null };
+      // Nothing of it for a screen reader or the keyboard: hidden, inert, and the item's role, tab stop and title not copied.
+      const kept = [c, ...c.querySelectorAll('*')].flatMap((e) => ['role', 'tabindex', 'title'].filter((a) => e.hasAttribute(a)));
+      return { rect: box(c), opacity: Number(getComputedStyle(c).opacity), name: c.querySelector('span')?.textContent ?? null, count: b?.textContent ? { text: b.textContent, rect: box(b) } : null, hidden: g.getAttribute('aria-hidden'), inert: g.inert, kept };
     })(root.querySelector('.f-ghost')),
     tasks: [...root.querySelectorAll('.f-task:not(.toast)')].map((t) => ({ text: t.textContent, hidden: t.hidden, failed: t.classList.contains('failed'), close: middle(t.querySelector('.x')) })),
     toast: root.querySelector('.toast:not([hidden])')?.textContent ?? null,
@@ -1210,6 +1212,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
       const d = (await shows(p, frame, `${item.name} dragged`, (x) => x.drag)).drag;
       const off = [d.rect[0] - (x0 + mx), d.rect[1] - (y0 + my)];
       assert.ok(Math.abs(off[0] + dx) <= 1 && Math.abs(off[1] + dy) <= 1, `${item.name}: held at (${dx}, ${dy}) of it, as pressed; it is at ${off.map((v) => -v)}`);
+      assert.deepEqual([d.hidden, d.inert, d.kept], ['true', true, []], `${item.name}: what is dragged is nothing to a screen reader or the keyboard`);
       // Its count and what is said below it as well (the frame is at the page's top left).
       if (process.env.SHOTS) await p.screenshot({ path: path.join(process.env.SHOTS, `ghost-${label}-${shot}.png`), clip: { x: d.rect[0] - 16, y: d.rect[1] - 16, width: Math.max(d.rect[2] - d.rect[0], 220) + 32, height: d.rect[3] - d.rect[1] + 60 } });
       // Let go where it was: nothing to do.
@@ -1252,6 +1255,30 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     assert.ok(Math.abs(d.rect[2] - d.rect[0] - b.rect[2]) <= 1 && Math.abs(d.rect[3] - d.rect[1] - b.rect[3]) <= 1, `the size of the icon: ${d.rect}, ${b.rect}`);
     assert.equal(d.name, 'b.txt');
     assert.deepEqual([await dirNames(p, '/root/docs'), await dirNames(p, '/root/Desktop')], [['a.txt', 'b.txt', 'c.md', 'sub'], ['folder', 'note.txt', 'term.desktop']], 'each let go where it was: nothing moved');
+
+    // The pointer's capture lost on the way (taken by the page), and the window dragged from closed on the way: the drag ends there.
+    const screen = screenOf(p, frame);
+    await screen.evaluate(() => {
+      const root = (document.querySelector('#screen > div') ?? document.body.lastElementChild).shadowRoot;
+      root.addEventListener('gotpointercapture', (e) => (window.captured = { el: e.composedPath()[0], id: e.pointerId }), true);
+    });
+    const away = async (item, what, how) => {
+      await p.mouse.move(item.x, item.y);
+      await p.mouse.down();
+      await p.mouse.move(item.x + 40, item.y + 30, { steps: 4 });
+      await shows(p, frame, `${item.name} dragged`, (x) => x.drag);
+      await how();
+      // The browser tells of a capture lost as the pointer next moves.
+      await p.mouse.move(item.x + 60, item.y + 40, { steps: 2 });
+      await shows(p, frame, `${what}: nothing dragged any more`, (x) => x.drag === null && x.ghost === null);
+      // Let go over the desktop: nothing moved.
+      await p.mouse.move(200, 400, { steps: 2 });
+      await p.mouse.up();
+    };
+    s = await state(p, frame);
+    await away(row(s, 'a.txt'), 'the capture lost', () => screen.evaluate(() => window.captured.el.releasePointerCapture(window.captured.id)));
+    await away(row(s, 'b.txt'), 'its window closed', () => call(p, 'close', fid));
+    assert.deepEqual([await dirNames(p, '/root/docs'), await dirNames(p, '/root/Desktop')], [['a.txt', 'b.txt', 'c.md', 'sub'], ['folder', 'note.txt', 'term.desktop']], 'nothing moved');
     assert.deepEqual((await state(p, frame)).violations, [], "nothing the document's policy stopped");
   };
 
