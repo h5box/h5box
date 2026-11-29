@@ -190,6 +190,7 @@ export class Socket extends File implements ScmHolder {
    * last one is done (it holds the file, as on Linux): the peer reads all of it before EOF.
    */
   private sending = 0;
+  private closeAfterSends = false;
 
   private backlog: Socket[] = [];
   private backlogLimit = 0;
@@ -652,7 +653,7 @@ export class Socket extends File implements ScmHolder {
       }
     } finally {
       // The last send that waited, after a close from the box: now the peer reads EOF.
-      if (own && --this.sending === 0 && this.state === 'closed') this.closeWriteSide();
+      if (own && --this.sending === 0 && this.closeAfterSends) this.closeWriteSide();
     }
   }
 
@@ -1056,6 +1057,7 @@ export class Socket extends File implements ScmHolder {
     }
     // A send another thread still has waiting goes on (sendData closes this side once the last one is done).
     if (!this.sending || this.endSends || reset) this.closeWriteSide();
+    else this.closeAfterSends = true;
     // A connection outside the box still sends what it holds, then closes.
     this.out?.close();
     this.out = null;
