@@ -189,10 +189,16 @@ export default async function ({ page, step, assert, has, root, browserName }) {
       }, [quietMs, idleMs]);
       const { job } = await desktop(p, 'page', true);
       // The shell's buttons are the user's too: a click on the panel starts the quiet time.
-      await p.locator('.panel button').first().click();
+      const task = p.locator('.panel button').first();
+      await task.click();
       await untilHeard(p, (o) => o.who === 'user', "the panel's button is the user's");
       const panel = await tool(p, 'desktop_input', { actions: [{ type: 'key', keys: 'a' }] });
       assert.match(panel.content, /used it just now/, 'after the panel\'s button');
+      // The button of the window that has the keyboard minimizes it (99-display-shell-keys): a second click shows it again, where it was.
+      const shown = async () => (await p.evaluate(() => window.box.display.windows()))[0]?.state !== 'minimized';
+      if (!(await shown())) await task.click();
+      for (const end = performance.now() + 10000; !(await shown()) && performance.now() < end; ) await p.waitForTimeout(50);
+      assert.ok(await shown(), "the window's button shows it again");
       await p.waitForTimeout(quietMs + 100);
       // The output changes under the agent's picture (the container is resized): its click is refused, not made elsewhere.
       await p.evaluate(() => window.g.container(1500, 1000));
