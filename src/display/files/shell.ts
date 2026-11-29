@@ -12,7 +12,7 @@ import type { DisplayCall } from '../page.ts';
 import { boxFiles, codeOf, dirOf, nameOf, within, type Files } from './client.ts';
 import { COMPUTER as COMPUTER_ICON, DESKTOP as DESKTOP_ICON, DRIVE, FOLDER, HOME as HOME_ICON, KIND_ICONS, MORE, ROOT } from './icons.ts';
 import { Dirs, itemsOf, sorted, sourceOf, type Item, type Listing, type SystemIcon } from './model.ts';
-import { appFor, knownMime, previewOf, typeOf } from './open.ts';
+import { appFor, knownMime, NOTEPAD_MAX, previewOf, textOf, typeOf } from './open.ts';
 import { Ops, type Clip, type Engine, type Source } from './ops.ts';
 import { BIN, COMPUTER } from '../home.ts';
 import { Trash } from './trash.ts';
@@ -143,8 +143,6 @@ export interface FileShell {
   ask(text: string, detail: string, answers: string[]): Promise<number>;
   /** A word of the desktop's (its toast). */
   say(text: string): void;
-  /** Opens text file `path` in the notepad (FileShellHost.notepad). */
-  notepad(path: string): void;
   /** Says why something did not work (a failure of the box's files, in the desktop's words where it has them). */
   fail(err: unknown): void;
   /** How many presses there were on the screen so far, wherever: two on one item with another between them are no double press. */
@@ -597,6 +595,19 @@ export function createFileShell(h: FileShellHost): FileShell {
       },
     );
 
+  /**
+   * A file no application opens that may be a text: in the notepad where it is one (what its name says is text and is
+   * none is said so; one whose name does not say and whose bytes are none is downloaded); one too large previewed, its start.
+   */
+  const edit = async (item: Item): Promise<void> => {
+    const kind = previewOf(item.name);
+    if (kind === 'download') return download([item]);
+    if ((await files.stat(item.path)).size > NOTEPAD_MAX) return void windows().then((m) => m.preview(shell, layer, item), fail);
+    // Named a text and none: said so (the menu said Notepad), not downloaded unasked; one whose name does not say is downloaded.
+    if (textOf(await files.read(item.path, 0, NOTEPAD_MAX), h.lang, kind === 'sniff') === null) return kind === 'sniff' ? download([item]) : h.say(fill(words.notTextFile, { name: item.name }));
+    h.notepad(item.path);
+  };
+
   const shell: FileShell = {
     root: h.root,
     words,
@@ -645,8 +656,7 @@ export function createFileShell(h: FileShellHost): FileShell {
           const app = appFor(h.apps(), item.name);
           if (app) h.launch(app.id, [item.path]);
           else if (previewOf(item.name) === 'image') void windows().then((m) => m.preview(shell, layer, item), fail);
-          // One that may be a text: the file windows' script reads it (window.ts edit()).
-          else void windows().then((m) => m.edit(shell, layer, item)).catch(fail);
+          else void edit(item).catch(fail);
         }
       }
     },
@@ -656,7 +666,6 @@ export function createFileShell(h: FileShellHost): FileShell {
     confirm,
     ask,
     say: (text) => h.say(text),
-    notepad: (path) => h.notepad(path),
     fail,
     presses: () => presses,
     why,
