@@ -1,0 +1,8 @@
+{
+  "name": "tools-standins",
+  "version": "0.0.0",
+  "private": true,
+  "dependencies": {
+    "@unrs/resolver-binding-wasm32-wasi": "1.13.0"
+  }
+}
