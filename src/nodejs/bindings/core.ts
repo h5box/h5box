@@ -1008,16 +1008,13 @@ export function createProcessMethodsBinding(rt: Runtime, argv: string[], execArg
     },
     memoryUsage(out: Float64Array) {
       const heap = host.heap();
-      out[0] = heap?.rss ?? heap?.total ?? 0;
+      out[0] = heap?.total ?? 0;
       out[1] = heap?.total ?? 0;
       out[2] = heap?.used ?? 0;
       out[3] = 0;
       out[4] = 0;
     },
-    rss: () => {
-      const heap = host.heap();
-      return heap?.rss ?? heap?.total ?? 0;
-    },
+    rss: () => host.heap()?.total ?? 0,
     constrainedMemory: () => 0,
     availableMemory: () => {
       const info = sys.call(K.sysinfo) as { freeram?: number } | number;

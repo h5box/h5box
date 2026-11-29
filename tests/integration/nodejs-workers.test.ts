@@ -719,9 +719,12 @@ describe('Node.js runtime: worker_threads', { skip }, () => {
         ], { encoding: 'utf8' });
         assert.strictEqual(outAbort.trim(), 'caught:worker-boom');
 
-        // 6. process.memoryUsage().rss and process.memoryUsage.rss() report non-zero rss.
-        assert.ok(process.memoryUsage().rss > 0);
+        // 6. process.memoryUsage().rss reports this worker's heapTotal (never the host process's rss).
+        const mem = process.memoryUsage();
+        assert.ok(mem.rss > 0);
+        assert.strictEqual(mem.rss, mem.heapTotal);
         assert.ok(process.memoryUsage.rss() > 0);
+        assert.ok(mem.rss < ${process.memoryUsage().rss}, 'box rss must not leak host process rss');
 
         // 7. Tampering with Object.keys and collection iterators in a worker does not break postMessage/terminate.
         const wProto = new Worker(\`
