@@ -4,6 +4,7 @@
 
 import * as A from '../../shared/abi.ts';
 import { K } from '../../shared/kcalls.ts';
+import { NET_INTERFACES, formatMac } from '../../shared/netif.ts';
 import { setPrimordialThen } from '../asynccontext.ts';
 import { originalColumn } from '../edits.ts';
 import { CJS_WRAPPER, EXIT, NODE_VERSION_STRING, type AnyObject, type Binding, type Runtime } from '../runtime.ts';
@@ -1156,10 +1157,17 @@ export function createOsBinding(rt: Runtime): Binding {
       for (let i = 0; i < rt.ctx.cpuCount; i++) out.push('WebAssembly (h5box)', 0, 0, 0, 0, 0, 0);
       return out;
     },
-    getInterfaceAddresses: () => [
-      'lo', '127.0.0.1', '255.0.0.0', 'IPv4', '00:00:00:00:00:00', true, -1,
-      'eth0', '10.0.2.15', '255.255.255.0', 'IPv4', '52:54:00:12:34:56', false, -1,
-    ],
+    getInterfaceAddresses: () => {
+      const out: (string | number | boolean)[] = [];
+      for (const iface of NET_INTERFACES) {
+        const mac = formatMac(iface.mac);
+        for (const a of iface.addrs) {
+          const v6 = a.family === A.AF_INET6;
+          out.push(iface.name, a.address, a.netmask, v6 ? 'IPv6' : 'IPv4', mac, iface.internal, v6 ? 0 : -1);
+        }
+      }
+      return out;
+    },
     getLoadAvg: (out: Float64Array) => out.fill(0),
     getAvailableParallelism: () => rt.ctx.cpuCount,
     getUserInfo(options: unknown, ctx: AnyObject) {

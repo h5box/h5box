@@ -41,6 +41,8 @@ interface Received {
   addr: S.SockAddr | null;
   rights?: number[];
   cred?: { pid: number; uid: number; gid: number };
+  hoplimit?: number;
+  tclass?: number;
   ctrunc?: boolean;
   truncated?: boolean;
 }
@@ -54,6 +56,9 @@ export function createSocketSyscalls(ctx: SocketContext): Record<string, WaliImp
     const end = ptr + len;
     const rights: number[] = [];
     let cred: KValue = null;
+    let hoplimit: number | undefined;
+    let tclass: number | undefined;
+    let v6Invalid = false;
     for (let p = ptr; p + CMSG_HDR <= end; ) {
       const clen = mem.u32(p);
       if (clen < CMSG_HDR || clen > end - p) return -E.INVAL;
@@ -67,12 +72,29 @@ export function createSocketSyscalls(ctx: SocketContext): Record<string, WaliImp
         } else {
           return -E.INVAL;
         }
+      } else if (level === A.IPPROTO_IPV6) {
+        if (type === A.IPV6_HOPLIMIT || type === A.IPV6_TCLASS) {
+          if (clen !== CMSG_HDR + 4) {
+            v6Invalid = true;
+          } else {
+            const v = mem.i32at(p + CMSG_HDR);
+            if (v < -1 || v > 255) v6Invalid = true;
+            else if (type === A.IPV6_HOPLIMIT) hoplimit = v;
+            else tclass = v;
+          }
+        }
       }
       // Other levels (IP_PKTINFO and the like) are not supported, and ignored.
       p += cmsgAlign(clen);
     }
-    if (rights.length === 0 && !cred) return null;
-    return cred ? { rights, cred } : { rights };
+    if (rights.length === 0 && !cred && hoplimit === undefined && tclass === undefined && !v6Invalid) return null;
+    const out: Record<string, KValue> = {};
+    if (rights.length > 0) out.rights = rights;
+    if (cred) out.cred = cred;
+    if (hoplimit !== undefined) out.hoplimit = hoplimit;
+    if (tclass !== undefined) out.tclass = tclass;
+    if (v6Invalid) out.v6Invalid = true;
+    return out;
   };
 
   const sendmsg = (fd: number, msg: number, flags: number): number => {
@@ -117,7 +139,7 @@ export function createSocketSyscalls(ctx: SocketContext): Record<string, WaliImp
     if (mem.u32(msg + MSG_NAME) !== 0) S.writeSockaddr(mem, mem.u32(msg + MSG_NAME), msg + MSG_NAMELEN, res.addr);
     let used = 0;
     let mflags = (res.ctrunc ? A.MSG_CTRUNC : 0) | (res.truncated ? A.MSG_TRUNC : 0);
-    const put = (type: number, size: number, write: (p: number) => void): void => {
+    const put = (level: number, type: number, size: number, write: (p: number) => void): void => {
       const len = CMSG_HDR + size;
       if (used + len > room) {
         mflags |= A.MSG_CTRUNC;
@@ -125,21 +147,23 @@ export function createSocketSyscalls(ctx: SocketContext): Record<string, WaliImp
       }
       const p = control + used;
       mem.setU64(p, len);
-      mem.setI32(p + 8, A.SOL_SOCKET);
+      mem.setI32(p + 8, level);
       mem.setI32(p + 12, type);
       write(p + CMSG_HDR);
       used = Math.min(room, used + cmsgAlign(len));
     };
     const rights = res.rights ?? [];
-    if (rights.length > 0) put(A.SCM_RIGHTS, rights.length * 4, (p) => rights.forEach((fd, i) => mem.setI32(p + i * 4, fd)));
+    if (rights.length > 0) put(A.SOL_SOCKET, A.SCM_RIGHTS, rights.length * 4, (p) => rights.forEach((fd, i) => mem.setI32(p + i * 4, fd)));
     const cred = res.cred;
     if (cred) {
-      put(A.SCM_CREDENTIALS, SIZEOF_UCRED, (p) => {
+      put(A.SOL_SOCKET, A.SCM_CREDENTIALS, SIZEOF_UCRED, (p) => {
         mem.setI32(p, cred.pid);
         mem.setU32(p + 4, cred.uid);
         mem.setU32(p + 8, cred.gid);
       });
     }
+    if (res.hoplimit !== undefined) put(A.IPPROTO_IPV6, A.IPV6_HOPLIMIT, 4, (p) => mem.setI32(p, res.hoplimit!));
+    if (res.tclass !== undefined) put(A.IPPROTO_IPV6, A.IPV6_TCLASS, 4, (p) => mem.setI32(p, res.tclass!));
     mem.setU32(msg + MSG_CONTROLLEN, used);
     mem.setI32(msg + MSG_FLAGS, mflags);
     return res.data.byteLength;

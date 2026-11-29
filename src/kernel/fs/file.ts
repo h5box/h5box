@@ -283,6 +283,12 @@ export class DirFile extends File {
   write(): number {
     throw new KError(E.BADF);
   }
+  pread(): Uint8Array {
+    throw new KError(E.ISDIR);
+  }
+  pwrite(): number {
+    throw new KError(E.BADF);
+  }
 
   seek(offset: number, whence: number): number {
     let pos: number;

@@ -18,6 +18,7 @@
 import * as A from '../../shared/abi.ts';
 import type { KValue } from '../../shared/codec.ts';
 import { E, KError } from '../../shared/errno.ts';
+import { interfaceByIndex } from '../../shared/netif.ts';
 import { BOX_ADDRESS, isLocalAddress } from './addr.ts';
 import type { DatagramEndpoint, DatagramSink, NetBackend } from './backend.ts';
 import { backendHost, boxAddress, type NameTable } from './dns.ts';
@@ -50,10 +51,10 @@ function ownAddress(addr: unknown, err: number): string {
   return a;
 }
 
-/** Interface indexes: 0 (any), 1 (lo), 2 (eth0), as the box's /proc/net shows them. */
+/** Interface index: 0 (any) or one of the box's interfaces (shared/netif.ts). */
 function ownIndex(index: unknown): number {
   const i = typeof index === 'number' ? index : 0;
-  if (i < 0 || i > 2) throw new KError(E.NODEV);
+  if (i !== 0 && !interfaceByIndex(i)) throw new KError(E.NODEV);
   return i;
 }
 
@@ -91,6 +92,14 @@ export class UdpOptions {
       case -A.IPV6_MULTICAST_LOOP:
         if (v !== 0 && v !== 1) throw new KError(E.INVAL);
         this.values.set(key, v);
+        return true;
+      case -A.IPV6_RECVHOPLIMIT:
+      case -A.IPV6_RECVTCLASS:
+        this.values.set(key, v ? 1 : 0);
+        return true;
+      case -A.IPV6_TCLASS:
+        if (v < -1 || v > 255) throw new KError(E.INVAL);
+        this.values.set(key, v === -1 ? 0 : v);
         return true;
       case A.IP_MULTICAST_LOOP:
         this.values.set(key, v ? 1 : 0);
@@ -161,6 +170,9 @@ export class UdpOptions {
       case A.IP_MULTICAST_IF:
         return '0.0.0.0';
       case -A.IPV6_MULTICAST_IF:
+      case -A.IPV6_RECVHOPLIMIT:
+      case -A.IPV6_RECVTCLASS:
+      case -A.IPV6_TCLASS:
         return 0;
       default:
         return undefined;
@@ -170,6 +182,26 @@ export class UdpOptions {
   /** Whether multicast this socket sends comes back to the box's sockets. */
   get loop(): boolean {
     return this.get(this.family === A.AF_INET6 ? A.IPPROTO_IPV6 : A.IPPROTO_IP, this.family === A.AF_INET6 ? A.IPV6_MULTICAST_LOOP : A.IP_MULTICAST_LOOP) !== 0;
+  }
+
+  get recvHopLimit(): boolean {
+    return this.family === A.AF_INET6 && this.get(A.IPPROTO_IPV6, A.IPV6_RECVHOPLIMIT) !== 0;
+  }
+
+  get recvTclass(): boolean {
+    return this.family === A.AF_INET6 && this.get(A.IPPROTO_IPV6, A.IPV6_RECVTCLASS) !== 0;
+  }
+
+  get unicastHops(): number {
+    return this.get(A.IPPROTO_IPV6, A.IPV6_UNICAST_HOPS) as number;
+  }
+
+  get multicastHops(): number {
+    return this.get(A.IPPROTO_IPV6, A.IPV6_MULTICAST_HOPS) as number;
+  }
+
+  get tclass(): number {
+    return this.get(A.IPPROTO_IPV6, A.IPV6_TCLASS) as number;
   }
 
   /** The address multicast this socket sends comes from, when it is bound to any address. */

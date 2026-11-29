@@ -162,6 +162,7 @@ export class KernelLog {
 
   /** SYSLOG_ACTION_READ: takes up to `len` unread bytes, waiting for some if there are none. */
   async read(task: Task | null, len: number, nonblock: boolean): Promise<Uint8Array> {
+    if (len <= 0) return new Uint8Array(0);
     for (;;) {
       this.skipLost();
       if (this.readSeq < this.nextSeq) break;

@@ -16,6 +16,9 @@ const TYPE_MASK = 0xf;
 interface Control {
   rights?: number[];
   cred?: UCred;
+  hoplimit?: number;
+  tclass?: number;
+  v6Invalid?: boolean;
 }
 
 export function installNetSyscalls(k: Kernel): void {
@@ -27,23 +30,41 @@ export function installNetSyscalls(k: Kernel): void {
     return f;
   };
 
-  const checkDomain = (domain: number, type: number): void => {
+  const checkDomainAndProtocol = (domain: number, type: number, protocol: number): number => {
+    if (domain === A.AF_NETLINK) {
+      if (type !== A.SOCK_RAW && type !== A.SOCK_DGRAM) {
+        if (type === A.SOCK_STREAM || type === A.SOCK_RDM || type === A.SOCK_SEQPACKET) throw new KError(E.SOCKTNOSUPPORT);
+        throw new KError(E.INVAL);
+      }
+      if (protocol !== A.NETLINK_ROUTE) throw new KError(E.PROTONOSUPPORT);
+      return protocol;
+    }
     if (domain !== A.AF_INET && domain !== A.AF_INET6 && domain !== A.AF_UNIX) throw new KError(E.AFNOSUPPORT);
-    if (type !== A.SOCK_STREAM && type !== A.SOCK_DGRAM) throw new KError(E.PROTONOSUPPORT);
+    if (type !== A.SOCK_STREAM && type !== A.SOCK_DGRAM) {
+      if (type === A.SOCK_RAW || type === A.SOCK_RDM || type === A.SOCK_SEQPACKET) throw new KError(E.SOCKTNOSUPPORT);
+      throw new KError(E.INVAL);
+    }
+    if (domain === A.AF_UNIX) {
+      if (protocol !== 0 && protocol !== A.AF_UNIX) throw new KError(E.PROTONOSUPPORT);
+      return 0;
+    }
+    const want = type === A.SOCK_STREAM ? A.IPPROTO_TCP : A.IPPROTO_UDP;
+    if (protocol !== 0 && protocol !== want) throw new KError(E.PROTONOSUPPORT);
+    return want;
   };
 
   h[K.socket] = (task, domain: number, type: number, protocol: number) => {
     const kind = type & TYPE_MASK;
-    checkDomain(domain, kind);
-    const s = new Socket(k.net, domain, kind, protocol, type & A.SOCK_NONBLOCK);
+    const proto = checkDomainAndProtocol(domain, kind, protocol);
+    const s = new Socket(k.net, domain, kind, proto, type & A.SOCK_NONBLOCK);
     s.uid = task.proc.cred.euid;
     return task.proc.fds.alloc(s, (type & A.SOCK_CLOEXEC) !== 0);
   };
 
-  h[K.socketpair] = (task, domain: number, type: number, _protocol: number) => {
+  h[K.socketpair] = (task, domain: number, type: number, protocol: number) => {
     const kind = type & TYPE_MASK;
     if (domain !== A.AF_UNIX) throw new KError(E.OPNOTSUPP);
-    checkDomain(domain, kind);
+    checkDomainAndProtocol(domain, kind, protocol);
     const [a, b] = createSocketPair(k.net, domain, kind, type & A.SOCK_NONBLOCK);
     a.uid = b.uid = task.proc.cred.euid;
     const cloexec = (type & A.SOCK_CLOEXEC) !== 0;
@@ -78,18 +99,26 @@ export function installNetSyscalls(k: Kernel): void {
     return 0;
   };
 
-  // sendto, and sendmsg with `control`: descriptors (SCM_RIGHTS) and
-  // credentials (SCM_CREDENTIALS), for UNIX-domain sockets only.
+  // sendto, and sendmsg with `control`: UNIX-domain descriptors/credentials
+  // (SCM_RIGHTS, SCM_CREDENTIALS) and IPv6 RFC 3542 hoplimit/tclass.
   h[K.sendto] = (task, fd: number, data: Uint8Array, flags: number, addr: SockAddr | null, control: Control | null = null) => {
     const s = sock(task, fd);
     if (!control) return s.send(task, data, flags, addr);
-    if (s.domain !== A.AF_UNIX) throw new KError(E.INVAL);
-    return s.send(task, data, flags, addr, k.net.scm.attach(task, control.rights ?? [], control.cred ?? null));
+    const hasUnix = (control.rights !== undefined && control.rights.length > 0) || control.cred != null;
+    if (hasUnix && s.domain !== A.AF_UNIX) throw new KError(E.INVAL);
+    const anc = hasUnix ? k.net.scm.attach(task, control.rights ?? [], control.cred ?? null) : null;
+    if (s.domain === A.AF_INET6 && control.v6Invalid) throw new KError(E.INVAL);
+    const ipMeta =
+      s.domain === A.AF_INET6 && (control.hoplimit !== undefined || control.tclass !== undefined)
+        ? { hoplimit: control.hoplimit, tclass: control.tclass }
+        : null;
+    return s.send(task, data, flags, addr, anc, ipMeta);
   };
 
   // recvfrom, and recvmsg with room for `maxFds` descriptors (-1: no control
   // buffer). Descriptors that came along are installed, the rest closed
-  // (`ctrunc`); `cred` is there when the socket has SO_PASSCRED.
+  // (`ctrunc`); `cred` is there when the socket has SO_PASSCRED; `hoplimit`
+  // and `tclass` are there when IPV6_RECVHOPLIMIT / IPV6_RECVTCLASS are set.
   h[K.recvfrom] = async (task, fd: number, len: number, flags: number, maxFds = -1) => {
     const s = sock(task, fd);
     const r = await s.recv(task, Math.min(len >>> 0, MAX_IO_BYTES), flags);
@@ -102,6 +131,8 @@ export function installNetSyscalls(k: Kernel): void {
       if (got.truncated) out.ctrunc = true;
     }
     if (s.passCred) out.cred = { ...(r.anc?.cred ?? NO_CRED) };
+    if (s.recvHopLimit) out.hoplimit = r.ipMeta?.hoplimit ?? 64;
+    if (s.recvTclass) out.tclass = r.ipMeta?.tclass ?? 0;
     return out;
   };
 

@@ -456,6 +456,15 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     this.writeFile('/etc/group', 'root:x:0:\nuser:x:1000:\n');
     this.writeFile('/etc/hostname', this.hostname + '\n');
     this.writeFile('/etc/hosts', `127.0.0.1\tlocalhost ${this.hostname}\n::1\tlocalhost\n`);
+    this.writeFile(
+      '/etc/services',
+      'echo\t\t7/tcp\necho\t\t7/udp\ndiscard\t\t9/tcp\ndiscard\t\t9/udp\ndaytime\t\t13/tcp\ndaytime\t\t13/udp\n' +
+        'qotd\t\t17/tcp\nqotd\t\t17/udp\nchargen\t\t19/tcp\nchargen\t\t19/udp\nftp-data\t20/tcp\nftp\t\t21/tcp\n' +
+        'ssh\t\t22/tcp\ntelnet\t\t23/tcp\nsmtp\t\t25/tcp\ntime\t\t37/tcp\ntime\t\t37/udp\ndomain\t\t53/tcp\ndomain\t\t53/udp\n' +
+        'http\t\t80/tcp\t\twww\nhttp\t\t80/udp\npop3\t\t110/tcp\nntp\t\t123/udp\nimap\t\t143/tcp\nsnmp\t\t161/udp\n' +
+        'ldap\t\t389/tcp\nhttps\t\t443/tcp\nhttps\t\t443/udp\nsmtps\t\t465/tcp\nsyslog\t\t514/udp\n' +
+        'submission\t587/tcp\nldaps\t\t636/tcp\nimaps\t\t993/tcp\npop3s\t\t995/tcp\n',
+    );
     // --- outbound networking (begin) ---
     // With a network backend the box's DNS server answers (net/dns.ts).
     this.writeFile('/etc/resolv.conf', `nameserver ${this.net.backend ? DNS_ADDRESS : '127.0.0.53'}\n`);

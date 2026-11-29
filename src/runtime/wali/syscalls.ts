@@ -7,7 +7,7 @@
 import * as A from '../../shared/abi.ts';
 import { MAX_IO_BYTES, hostNow, type SyscallClient } from '../../shared/channel.ts';
 import type { KValue } from '../../shared/codec.ts';
-import { encodeOsBytes, utf8Encode } from '../../shared/codec.ts';
+import { encodeOsBytes, utf8Decode, utf8Encode } from '../../shared/codec.ts';
 import { E } from '../../shared/errno.ts';
 import { K, unpackStat, type KDirent, type KFlock, type KStat } from '../../shared/kcalls.ts';
 import type { Mem } from '../mem.ts';
@@ -124,6 +124,10 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
       const r = leases.read(fd, buf, count);
       if (r !== null) return r;
     }
+    if (count === 0) {
+      const r = call(K.read, fd, 0);
+      return typeof r === 'number' ? r : 0;
+    }
     let done = 0;
     while (done < count) {
       const want = Math.min(count - done, MAX_IO_BYTES);
@@ -159,6 +163,10 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
       const r = leases.pread(fd, buf, count, offset);
       if (r !== null) return r;
     }
+    if (count === 0) {
+      const r = call(K.pread, fd, 0, offset);
+      return typeof r === 'number' ? r : 0;
+    }
     let done = 0;
     while (done < count) {
       const want = Math.min(count - done, MAX_IO_BYTES);
@@ -175,6 +183,7 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
   const pwrite = (fd: number, buf: number, count: number, offset: number): number => {
     buf >>>= 0;
     count >>>= 0;
+    if (count === 0) return n(K.pwrite, fd, mem.bytes(buf, 0), offset);
     let done = 0;
     while (done < count) {
       const want = Math.min(count - done, MAX_IO_BYTES);
@@ -504,6 +513,27 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
       case A.TIOCSPTLCK: // pty
       case A.FIONBIO:
         return n(K.ioctl, fd, req, mem.i32at(argp));
+      case A.SIOCGIFINDEX:
+      case A.SIOCGIFTXQLEN: {
+        // struct ifreq: char ifr_name[16] at 0, int ifr_ifindex / ifr_qlen at 16.
+        if (argp === 0 || argp + 20 > mem.u8.byteLength) return -E.FAULT;
+        const raw = mem.u8.subarray(argp, argp + 16);
+        const nul = raw.indexOf(0);
+        const name = utf8Decode(nul >= 0 ? raw.subarray(0, nul) : raw);
+        const r = n(K.ioctl, fd, req, name);
+        if (r < 0) return r;
+        mem.setI32(argp + 16, r);
+        return 0;
+      }
+      case A.SIOCGIFNAME: {
+        if (argp === 0 || argp + 20 > mem.u8.byteLength) return -E.FAULT;
+        const r = call(K.ioctl, fd, req, mem.i32at(argp + 16));
+        if (typeof r === 'number') return r;
+        const bytes = utf8Encode(r as string);
+        mem.u8.fill(0, argp, argp + 16);
+        mem.u8.set(bytes.subarray(0, 15), argp);
+        return 0;
+      }
       default:
         return webcodecsIoctl(fd, req, argp) ?? ossIoctl(fd, req, argp) ?? n(K.ioctl, fd, req, argp);
     }
