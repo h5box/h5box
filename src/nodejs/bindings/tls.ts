@@ -116,6 +116,18 @@ function crtList(lib: Lib, ders: Uint8Array[]): number {
 }
 
 /** Trust anchors: DER certificates, their library form (built on first use) and parsed ones (on demand). */
+/** Whether `issuer`'s key signed `c`, remembered by both certificates' bytes: a peer sends the same chain each time. */
+const signatures = new Map<string, boolean>();
+function signedBy(rt: Runtime, c: Certificate, issuer: Certificate): boolean {
+  const key = hexUpper(sha256(c.raw)) + hexUpper(sha256(issuer.raw));
+  let ok = signatures.get(key);
+  if (ok === undefined) {
+    if (signatures.size >= 256) signatures.clear();
+    signatures.set(key, (ok = c.verifyWith(rt, issuer.publicKey())));
+  }
+  return ok;
+}
+
 class Anchors {
   readonly ders: Uint8Array[];
   private crt = 0;
@@ -138,7 +150,7 @@ class Anchors {
   }
   /** The anchor that issued `c`, if any (verified by signature when `rt` is given). */
   issuerOf(c: Certificate, rt?: Runtime): Certificate | undefined {
-    const matches = this.parse().filter((a) => same(a.subjectRaw, c.issuerRaw) && (!rt || c.verifyWith(rt, a.publicKey())));
+    const matches = this.parse().filter((a) => same(a.subjectRaw, c.issuerRaw) && (!rt || signedBy(rt, c, a)));
     return matches.find((a) => a.selfIssued) ?? matches[0];
   }
   /** Whether `c` matches a self-issued root anchor in this trust store. */
@@ -989,6 +1001,7 @@ export function createTlsWrapBinding(streams: StreamContext): Binding {
     private chain: Certificate[] = [];
     private verifyFlags = 0;
     private resumedSession = false;
+    private trusted: Certificate[] | null = null;
     /** A client's session to offer (setSession), or a server's to resume (loadSession). */
     private offered: Session | null = null;
     /** The session this connection can be resumed with (getSession()), in its envelope. */
@@ -1354,14 +1367,16 @@ export function createTlsWrapBinding(streams: StreamContext): Binding {
           this.resumedSession = true;
           this.verifyFlags = this.offered.verify;
           this.chain = this.offered.chain.map((d) => new Certificate(d));
+          this.trusted = null;
           this.session = toBuffer(sessionEnvelope(this.offered));
         } else {
           this.resumedSession = false;
           this.verifyFlags = conn.verify();
           this.chain = conn.peer().map((d) => new Certificate(d));
+          this.trusted = null;
           const trust = this.trustCtx ?? this.ctx;
           if (((this.verifyFlags & ~0x04) >>> 0) === 0 && this.chain.length && !trust?.allowPartialTrustChain) {
-            const verified = this.orderedChain(true);
+            const verified = this.trustedChain();
             const top = verified[verified.length - 1];
             if (!top.selfIssued || !trust?.hasSelfSignedAnchor(top)) {
               this.verifyFlags = (this.verifyFlags | VERIFY_PARTIAL_CHAIN) >>> 0;
@@ -1655,6 +1670,11 @@ export function createTlsWrapBinding(streams: StreamContext): Binding {
 
     // --- after the handshake ---
 
+    /** The peer's chain completed from the trust anchors, walked once per chain this connection received. */
+    private trustedChain(): Certificate[] {
+      return (this.trusted ??= this.orderedChain(true));
+    }
+
     /** Walks from the leaf along issuer links, deduplicating repeated certificates. */
     private orderedChain(completeFromTrust: boolean): Certificate[] {
       if (!this.chain.length) return [];
@@ -1667,7 +1687,7 @@ export function createTlsWrapBinding(streams: StreamContext): Binding {
           next = trust.issuerOf(cur, rt);
           if (!next) {
             const peerCandidates = this.chain.filter((c) => !out.some((x) => same(x.raw, c.raw)) && same(c.subjectRaw, cur.issuerRaw));
-            next = peerCandidates.find((c) => cur.verifyWith(rt, c.publicKey())) ?? peerCandidates[0];
+            next = peerCandidates.find((c) => signedBy(rt, cur, c)) ?? peerCandidates[0];
           }
         } else {
           next = this.chain.find((c) => !out.some((x) => same(x.raw, c.raw)) && same(c.subjectRaw, cur.issuerRaw));
@@ -1683,7 +1703,7 @@ export function createTlsWrapBinding(streams: StreamContext): Binding {
       const base = verifyError(this.verifyFlags, this.chain);
       if (!this.chain.length) return base;
       const trust = this.trustCtx ?? this.ctx;
-      const verifiedChain = this.resumedSession ? this.orderedChain(false) : this.orderedChain(true);
+      const verifiedChain = this.resumedSession ? this.orderedChain(false) : this.trustedChain();
       const blocked = blockedSpkis.get(rt);
       if (blocked && blocked.size > 0) {
         const toCheck = base ? new Set<Certificate>([...this.chain, ...verifiedChain]) : verifiedChain;
@@ -1727,7 +1747,7 @@ export function createTlsWrapBinding(streams: StreamContext): Binding {
       if (!this.chain.length) return null;
       if (!detailed) return legacyObject(rt, this.chain[0], toBuffer);
       // The chain the peer sent, completed from the trust anchors; a self-signed root is its own issuer.
-      const full = this.orderedChain(true);
+      const full = this.trustedChain();
       const objects = full.map((c) => legacyObject(rt, c, toBuffer));
       for (let i = 0; i < objects.length - 1; i++) objects[i].issuerCertificate = objects[i + 1];
       if (full[full.length - 1].selfIssued) objects[objects.length - 1].issuerCertificate = objects[objects.length - 1];
