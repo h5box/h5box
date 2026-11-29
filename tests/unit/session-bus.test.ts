@@ -604,7 +604,7 @@ describe('session bus: the file chooser portal (portal.ts)', () => {
     portal.attach();
     portal.watch(tell);
     const c = await join(bus, 7);
-    const replies: unknown[] = [{ cancel: true }, null, 'x', { paths: [] }, { paths: ['rel'] }, { paths: ['/a\0b'] }, { paths: ['/a', '/b'] }, { paths: ['/a'], filter: 5 }];
+    const replies: unknown[] = [{ cancel: true }, null, 'x', { paths: [] }, { paths: ['rel'] }, { paths: ['/a\0b'] }, { paths: ['/a', '/b'] }, { paths: ['/a'], filter: 5 }, { paths: ['/tmp/\uD800x'] }];
     for (const [i, reply] of replies.entries()) {
       const r = await open(c);
       await until(() => events.length === i + 1, 'asked');

@@ -465,7 +465,7 @@ function parseOptions(method: string, options: Map<string, Variant>): Options {
   };
 }
 
-/** The embedder's answer to `r`, checked: absolute paths without NUL, as many as asked for; an index of the filters. */
+/** The embedder's answer to `r`, checked: absolute paths without NUL, of Unicode, as many as asked for; an index of the filters. */
 function checkAnswer(r: Request, reply: unknown): { paths: string[]; filter?: number } {
   if (!reply || typeof reply !== 'object') throw new Invalid('not an object');
   if ((reply as { cancel?: unknown }).cancel === true) return { paths: [] };
@@ -476,7 +476,8 @@ function checkAnswer(r: Request, reply: unknown): { paths: string[]; filter?: nu
     throw new Invalid(`${paths.length} paths, for a request of ${r.multiple ? 'one or more' : 'one'}`);
   }
   for (const p of paths) {
-    if (typeof p !== 'string' || !p.startsWith('/') || p.includes('\0')) throw new Invalid('a path that is not absolute, or has NUL');
+    // A lone surrogate has no UTF-8 (nor a file:// URI).
+    if (typeof p !== 'string' || !p.startsWith('/') || p.includes('\0') || !p.isWellFormed()) throw new Invalid('a path that is not absolute, has NUL or a lone surrogate');
     if (bytesOf(p) > FILE_ASK_LIMITS.path) throw new TooBig(`a path of more than ${FILE_ASK_LIMITS.path} bytes`);
   }
   if (filter !== undefined && !(Number.isInteger(filter) && (filter as number) >= 0 && (filter as number) < r.filters.length)) throw new Invalid(`filter ${String(filter)} is none of the ${r.filters.length}`);
