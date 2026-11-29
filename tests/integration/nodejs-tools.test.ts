@@ -664,6 +664,44 @@ EOF`);
     assert.match(r.out, /eval-isolated-ok/);
   });
 
+  it('does not retain vm contexts in a synchronous loop when scripts mention eval', async () => {
+    const r = await sh(`node - <<'EOF'
+      const assert = require('node:assert/strict');
+      const vm = require('node:vm');
+
+      // Synchronous loop: 3000 contexts x ~1 MiB V8-heap payload each with eval in comments and in indirect eval.
+      // Retaining contexts with WeakRef pins ~3 GiB until the end of the turn and OOMs the worker.
+      for (let i = 0; i < 3000; i++) {
+        const ctx = vm.createContext({ buf: new Float64Array(131072), arr: new Array(16384).fill(i) });
+        assert.equal(vm.runInContext('// eval\\n1', ctx), 1);
+      }
+      for (let i = 0; i < 500; i++) {
+        const ctx = vm.createContext({ buf: new Float64Array(131072), v: i });
+        assert.equal(vm.runInContext('(0, eval)("v")', ctx), i);
+      }
+
+      // Rewritten indirect eval must be context-independent (no numeric ctxId) and must not leak __h5box_ie on this.
+      const ctx = vm.createContext({});
+      const info = vm.runInContext(\`
+        function f() { return (0, eval)('1'); }
+        ({
+          src: f.toString(),
+          hasOnThis: '__h5box_ie' in this,
+          onThis: this.__h5box_ie,
+          inOwnNames: Object.getOwnPropertyNames(this).includes('__h5box_ie'),
+        });
+      \`, ctx);
+      assert.ok(!/__h5box_ie\\(eval\\s*,/.test(info.src), 'indirect eval rewrite must not embed ctxId: ' + info.src);
+      assert.equal(info.hasOnThis, false);
+      assert.equal(info.onThis, undefined);
+      assert.equal(info.inOwnNames, false);
+
+      console.log('vm-eval-no-retain-ok');
+EOF`);
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /vm-eval-no-retain-ok/);
+  });
+
   it('resets vm function-hoisting guard in finally when a context setter throws', async () => {
     const r = await sh(`node - <<'EOF'
       const assert = require('node:assert/strict');

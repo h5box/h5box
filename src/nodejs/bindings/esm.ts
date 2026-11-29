@@ -76,7 +76,6 @@ export function callerFile(fn: Function): string | undefined {
 export function createModuleWrapBinding(
   rt: Runtime,
   evalInContext?: (context: AnyObject, code: string) => unknown,
-  contextIdOf?: (context: AnyObject) => number,
 ): Binding {
   let importDynamically: ((symbol: unknown, specifier: string, phase: number, attributes: AnyObject, referrer: string) => Promise<unknown>) | null = null;
   let initImportMeta: ((symbol: unknown, meta: AnyObject, wrap: ModuleWrap) => void) | null = null;
@@ -116,18 +115,19 @@ export function createModuleWrapBinding(
     },
   });
   // The code a direct eval runs, rewritten as the calling script is (its import() calls against the same
-  // referrer, as V8 gives eval code its caller's host-defined options; its awaits; its vm context id), with its own sourceURL.
+  // referrer, as V8 gives eval code its caller's host-defined options; its awaits; whether it runs in a vm
+  // context), with its own sourceURL.
   Object.defineProperty(globalThis, EVAL_HOOK, {
-    value: (code: unknown, referrer: string | undefined, option: number, ctxId = 0): unknown =>
-      typeof code === 'string' ? rewriteScript(code, referrer, options[option], /.*\/\/[#@] sourceURL=(\S+)/s.exec(code)?.[1], ctxId) : code,
+    value: (code: unknown, referrer: string | undefined, option: number, inVm = 0): unknown =>
+      typeof code === 'string' ? rewriteScript(code, referrer, options[option], /.*\/\/[#@] sourceURL=(\S+)/s.exec(code)?.[1], inVm !== 0) : code,
   });
 
   /**
    * A script's or CommonJS module's source with its import() calls, direct evals (and vm indirect evals) and awaits
    * rewritten; `file` (its sourceURL) gets its moved columns noted (edits.ts).
    */
-  function rewriteScript(src: string, referrer: string | undefined, symbol: unknown, file?: string, ctxId = 0): string {
-    const imports = DYNAMIC_IMPORT.test(src) || (ctxId ? HAS_EVAL.test(src) : DIRECT_EVAL.test(src));
+  function rewriteScript(src: string, referrer: string | undefined, symbol: unknown, file?: string, inVm = false): string {
+    const imports = DYNAMIC_IMPORT.test(src) || (inVm ? HAS_EVAL.test(src) : DIRECT_EVAL.test(src));
     const awaits = !file?.startsWith(npmDir) && MAY_AWAIT.test(src);
     if (!imports && !awaits) return applyEdits(src, [], '', file);
     // Only awaits to rewrite: their edits may be in the cache, and acorn need not even load.
@@ -139,7 +139,7 @@ export function createModuleWrapBinding(
     } catch {
       return applyEdits(src, [], '', file); // The engine reports the syntax error.
     }
-    const edits = imports ? importEdits(ast, referrer, symbol ?? rt.symbols.vm_dynamic_import_default_internal, ctxId).filter((e) => e.text !== '__h5box_meta()') : [];
+    const edits = imports ? importEdits(ast, referrer, symbol ?? rt.symbols.vm_dynamic_import_default_internal, inVm).filter((e) => e.text !== '__h5box_meta()') : [];
     if (!awaits) return applyEdits(src, edits, '', file);
     const rewritten = awaitEdits(src, ast, walk());
     if (!imports) awaitCache.set(src, rewritten);
@@ -190,10 +190,10 @@ export function createModuleWrapBinding(
   };
 
   /** Rewrites the dynamic import() calls in `ast` (and import.meta, for a module), direct evals' code, and vm indirect evals. */
-  const importEdits = (ast: AnyObject, referrer: string | undefined, symbol: unknown, ctxId = 0): Edit[] => {
+  const importEdits = (ast: AnyObject, referrer: string | undefined, symbol: unknown, inVm = false): Edit[] => {
     const edits: Edit[] = [];
     const where = `${JSON.stringify(referrer)}, ${optionIndex(symbol)}`;
-    const evalTail = ctxId ? `, ${where}, ${ctxId})` : `, ${where})`;
+    const evalTail = inVm ? `, ${where}, 1)` : `, ${where})`;
     walk().full(ast, (n: AnyObject) => {
       if (n.type === 'ImportExpression') edits.push({ start: n.start, end: n.source.start, text: `${IMPORT_HOOK}(${where}, ` });
       if (n.type === 'MetaProperty' && n.meta.name === 'import') edits.push({ start: n.start, end: n.end, text: '__h5box_meta()' });
@@ -206,11 +206,11 @@ export function createModuleWrapBinding(
         );
       }
     });
-    if (ctxId) indirectEvalEdits(ast, ctxId, edits);
+    if (inVm) indirectEvalEdits(ast, edits);
     return edits;
   };
 
-  function transform(src: string, url: string, symbol: unknown, ctxId = 0): ModuleShape {
+  function transform(src: string, url: string, symbol: unknown, inVm = false): ModuleShape {
     let ast: AnyObject;
     try {
       ast = acorn().parse(src, { ecmaVersion: 'latest', sourceType: 'module', allowHashBang: true, locations: false });
@@ -233,7 +233,7 @@ export function createModuleWrapBinding(
       if (i < 0) i = requests.push({ specifier, attributes, phase: kEvaluationPhase }) - 1;
       return i;
     };
-    const edits: Edit[] = importEdits(ast, url, symbol, ctxId);
+    const edits: Edit[] = importEdits(ast, url, symbol, inVm);
     /** Locals that the module's top-level awaits need (bindings/awaits.ts), declared in its prologue. */
     const awaitLocals = new Set<string>();
     edits.push(...awaitEdits(src, ast, walk(), awaitLocals));
@@ -395,8 +395,7 @@ export function createModuleWrapBinding(
           if (typeof replacement === 'string') source = replacement;
         }
       }
-      const ctxId = this.context && contextIdOf && HAS_EVAL.test(source) ? contextIdOf(this.context) : 0;
-      this.shape = transform(source, url, hdo, ctxId);
+      this.shape = transform(source, url, hdo, Boolean(this.context && HAS_EVAL.test(source)));
       this.hasTopLevelAwait = this.shape.hasTopLevelAwait;
       this.sourceMapURL = /\/\/[#@] sourceMappingURL=(\S+)\s*$/.exec(source)?.[1];
       const kind = this.hasTopLevelAwait ? 'async function*' : 'function*';
@@ -930,9 +929,9 @@ function liveImports(ast: AnyObject, imported: Map<string, string>, edits: Edit[
   ast.body.forEach(walk);
 }
 
-/** Rewrites non-direct-call `eval` identifier reads in a vm-context AST to `__h5box_ie(eval,ctxId)`. */
-function indirectEvalEdits(ast: AnyObject, ctxId: number, edits: Edit[]): void {
-  const wrapped = `${INDIRECT_EVAL_HOOK}(eval,${ctxId})`;
+/** Rewrites non-direct-call `eval` identifier reads in a vm-context AST to `__h5box_ie(eval)`. */
+function indirectEvalEdits(ast: AnyObject, edits: Edit[]): void {
+  const wrapped = `${INDIRECT_EVAL_HOOK}(eval)`;
   const isDirectEvalCall = (n: AnyObject): boolean =>
     n.type === 'CallExpression' &&
     !n.optional &&

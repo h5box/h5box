@@ -41,7 +41,6 @@ const CLEAN_GLOBAL_PROTO =
     : null;
 const SIMPLE_PARAM_LIST = /^\s*[A-Za-z_$][\w$]*(?:\s*,\s*[A-Za-z_$][\w$]*)*\s*$/;
 const NEEDS_VM_REWRITE = /\b(?:import\s*\(|eval\b|await\b)/;
-const HAS_EVAL = /\beval\b/;
 const MAY_DECLARE = /\b(?:var|function)\b/;
 const NEEDS_THIS_BIND = /\b(?:this|eval)\b/;
 const COMPILE_UNSCOPABLES = Object.freeze(Object.assign(Object.create(null), { eval: true, arguments: true }));
@@ -247,8 +246,8 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
    * Source with its dynamic import() calls going to the box's loader and its awaits carrying the async context
    * frame (esm.ts, awaits.ts); `file` gets its moved columns noted (edits.ts).
    */
-  const imports = (code: string, referrer: string, symbol?: unknown, file?: string, ctxId = 0): string =>
-    rt.binding('module_wrap').rewriteDynamicImport(code, referrer, symbol, file, ctxId);
+  const imports = (code: string, referrer: string, symbol?: unknown, file?: string, inVm = false): string =>
+    rt.binding('module_wrap').rewriteDynamicImport(code, referrer, symbol, file, inVm);
 
   /** Attaches Node's arrow_message_private_symbol (file:line + source line + caret) to a SyntaxError. */
   const attachArrowMessage = (err: unknown, raw: string, filename: string, allowReturn: boolean): void => {
@@ -317,13 +316,12 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
       }
       let expr: string;
       if (paramsNeedRewrite) {
-        const ctxId = HAS_EVAL.test(params) || HAS_EVAL.test(raw) ? env.getId() : 0;
         expr = imports(
           `(function anonymous(${params}\n) {\n${raw}\n})`,
           callerFile(ContextFunction) ?? 'anonymous',
           context[rt.privateSymbols.host_defined_option_symbol],
           undefined,
-          ctxId,
+          true,
         );
       } else {
         const body = needsRewrite
@@ -332,7 +330,7 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
               callerFile(ContextFunction) ?? 'anonymous',
               context[rt.privateSymbols.host_defined_option_symbol],
               undefined,
-              HAS_EVAL.test(raw) ? env.getId() : 0,
+              true,
             )
           : raw;
         expr = `(function anonymous(${params}\n) {\n${body}\n})`;
@@ -365,7 +363,7 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
   };
 
   /** Indirect eval for an emulated vm context: evaluates in the context's global scope (`this === globalProxy`). */
-  const contextEval = (context: AnyObject, env: ContextEnv): ((code: unknown) => unknown) => {
+  const contextEval = (context: AnyObject): ((code: unknown) => unknown) => {
     const ctxEval = {
       eval(code: unknown): unknown {
         if (typeof code !== 'string') return code;
@@ -376,7 +374,7 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
               callerFile(ctxEval) ?? 'evalmachine.<anonymous>',
               context[rt.privateSymbols.host_defined_option_symbol],
               /.*\/\/[#@] sourceURL=(\S+)/s.exec(clean)?.[1],
-              HAS_EVAL.test(clean) ? env.getId() : 0,
+              true,
             )
           : clean;
         const prepared = prepareContextScript(rewritten, context, true);
@@ -396,18 +394,12 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
    * `'Math' in this` remains false.
    */
   interface ContextEnv {
-    context: AnyObject;
     global: AnyObject;
     scope: AnyObject;
-    getId(): number;
-    getEval(): (code: unknown) => unknown;
     setHoist(names: string[], on: boolean): void;
     evalWith<T>(fn: () => T): T;
     compile<T>(fn: () => T): T;
   }
-  let nextContextId = 0;
-  const contextsById = new Map<number, WeakRef<ContextEnv>>();
-  const contextCleanup = new FinalizationRegistry<number>((id) => contextsById.delete(id));
   const contextEnvs = new WeakMap<AnyObject, ContextEnv>();
   const contextEnv = (context: AnyObject): ContextEnv => {
     let env = contextEnvs.get(context);
@@ -417,9 +409,9 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
       let hoistStack: AnyObject[] | null = null;
       // Bit 1: hoist unscopables active; bit 2: one-shot hide `eval` for evalInScope; bit 4: hide `eval`/`arguments` in compileInScope.
       let scopeGuard = 0;
-      let id = 0;
       let contextFn: AnyObject | null = null;
       let contextEvalFn: ((code: unknown) => unknown) | null = null;
+      let contextIeFn: ((v: unknown) => unknown) | null = null;
       let global!: AnyObject;
       let scope!: AnyObject;
       const getTrap = (t: AnyObject, k: string | symbol): unknown => {
@@ -429,7 +421,7 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
             : k === 'Function'
               ? (contextFn ??= contextFunction(context, env!))
               : k === 'eval'
-                ? (contextEvalFn ??= contextEval(context, env!))
+                ? (contextEvalFn ??= contextEval(context))
                 : (globalThis as AnyObject)[k as string];
         }
         return t[k as string];
@@ -487,7 +479,7 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
                 : k === 'Function'
                   ? (contextFn ??= contextFunction(context, env!))
                   : k === 'eval'
-                    ? (contextEvalFn ??= contextEval(context, env!))
+                    ? (contextEvalFn ??= contextEval(context))
                     : (globalThis as AnyObject)[k as string],
             writable: !READONLY_GLOBALS.has(k as string),
             enumerable: false,
@@ -514,31 +506,27 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
               }
               return deleted.size > 0 && deleted.has('eval') ? undefined : indirectEval;
             }
+            if (k === INDIRECT_EVAL_HOOK) {
+              return (contextIeFn ??= (v: unknown) => {
+                if (v !== indirectEval) return v;
+                const d = Reflect.getOwnPropertyDescriptor(context, 'eval');
+                if (d && 'value' in d && d.value === indirectEval) return v;
+                return (contextEvalFn ??= contextEval(context));
+              });
+            }
             return getTrap(context, k);
           },
           set: (_t, k, v, receiver) => setTrap(context, k, v, receiver),
           deleteProperty: (_t, k) => deleteTrap(context, k),
           has: (_t, k) => {
             if (REALM_LANGUAGE_GLOBALS.has(k as string)) return true;
-            return k in context;
+            return k in context || k === INDIRECT_EVAL_HOOK;
           },
         },
       );
       env = {
-        context,
         global,
         scope,
-        getId() {
-          if (id === 0) {
-            id = ++nextContextId;
-            contextsById.set(id, new WeakRef(env!));
-            contextCleanup.register(env!, id);
-          }
-          return id;
-        },
-        getEval() {
-          return (contextEvalFn ??= contextEval(context, env!));
-        },
         setHoist(names: string[], on: boolean) {
           if (on) {
             if (hoistUnscopables !== null) (hoistStack ??= []).push(hoistUnscopables);
@@ -580,17 +568,9 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
     const env = contextEnv(context);
     return env.evalWith(() => evalInScope.call(env.global, env.scope, code));
   };
-  // Stateless indirect-eval substitution for vm-context code: calling it directly from user code is harmless
-  // (only swaps intrinsic %eval% for the context's sandboxed eval, returning every other value unchanged).
+  // Fallback identity on outer globalThis (vm contexts shadow it via scopeProxy with their own bound helper).
   Object.defineProperty(globalThis, INDIRECT_EVAL_HOOK, {
-    value: (v: unknown, ctxId: number) => {
-      if (v !== indirectEval) return v;
-      const e = contextsById.get(ctxId)?.deref();
-      if (!e) return v;
-      const d = Reflect.getOwnPropertyDescriptor(e.context, 'eval');
-      if (d && 'value' in d && d.value === indirectEval) return v;
-      return e.getEval();
-    },
+    value: (v: unknown) => v,
   });
   Object.defineProperty(globalThis, '__h5box_vm_hoist', {
     value: (context: AnyObject, names: string[], on: boolean) => {
@@ -716,8 +696,7 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
         const named = this.filename !== 'evalmachine.<anonymous>' ? this.filename : undefined;
         const raw = stripHashbang(this.code);
         if (sandbox === null || sandbox === undefined) return compile(imports(raw, this.filename, this[hostDefinedOption], named), this.filename);
-        const ctxId = HAS_EVAL.test(raw) ? contextEnv(sandbox).getId() : 0;
-        const code = imports(raw, this.filename, this[hostDefinedOption], named, ctxId);
+        const code = imports(raw, this.filename, this[hostDefinedOption], named, true);
         const prepared = prepareContextScript(code, sandbox);
         // Names resolve through the global proxy too: `globalThis.x = …` lands on the context (Next.js's manifests).
         return evalInContext(sandbox, `${prepared}\n//# sourceURL=${this.filename}`);
@@ -757,8 +736,7 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
       compileFunction(code: string, filename: string, _line: number, _col: number, _cached: unknown, _produce: boolean, parsingContext: unknown, extensions: AnyObject[] | undefined, params: string[] | undefined, hostDefinedOptionId?: symbol) {
         const names = params ?? [];
         const env = parsingContext && typeof parsingContext === 'object' ? contextEnv(parsingContext as AnyObject) : null;
-        const ctxId = env && HAS_EVAL.test(code) ? env.getId() : 0;
-        const rewritten = imports(code, filename, hostDefinedOptionId, undefined, ctxId);
+        const rewritten = imports(code, filename, hostDefinedOptionId, undefined, env !== null);
         const expr = `(function (${names.join(', ')}) {\n${rewritten}\n})\n//# sourceURL=${filename}`;
         let fn: unknown;
         try {
@@ -902,7 +880,7 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
   return {
     contextify,
     modules,
-    module_wrap: () => createModuleWrapBinding(rt, evalInContext, (ctx) => contextEnv(ctx).getId()),
+    module_wrap: () => createModuleWrapBinding(rt, evalInContext),
     cjs_lexer: () => ({ parse: cjsExports }),
   };
 }
