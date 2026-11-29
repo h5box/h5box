@@ -1079,13 +1079,34 @@ frame 模式下外壳收不到内核给嵌入方的事件，像“启动中”�
   只读挂上的一开就只读；没空间时写“空间不够”、文件原样；文件连同文件夹没了时直接写明文件夹已不在、不问（改之前败：先问）；1 MiB 的耗时。OPFS 上存失败（配额）没能在浏览器里注入，没测到。
   `99-display-shell-files.mjs` 里文本改为进记事本。本机 Chromium 153 五步合计约 7 秒；Firefox、WebKit 没在本机跑。
 
+**盒里程序经 portal 来的**（第 2b 步，11-29）：盒里程序调 `org.freedesktop.portal.FileChooser` 的 `OpenFile`、`SaveFile`、`SaveFiles`
+（[display.md](display.md)“会话总线与 portal”），出来的就是这个框。**谁来答**按先后：嵌入方用 `box.display.onFileAsk()` 登记了处理函数就是它
+（框不出现）；否则外壳开着（`desktop`）就是这个框；都没有时立即答响应码 2，程序退回自己的对话框。登记与取消登记只管之后来的请求：开着的框照旧，
+答案照样回给程序；取消登记时处理函数手上的请求答 2。frame 模式同样。选项照搬（`FileAsk` 就是 `PickOptions` 加 `ask`、`pid`）：`title` 空时用框
+自己的标题，`accept_label` 去掉助记的下划线；发起程序最近得到键盘的顶层窗口（它没有就找父进程的）是框的属主，框盖在它上面、对它模态；那扇窗口已经
+没了就居中、不属于谁。选了：路径（与筛选器下标）经 portal 变成 `file://` URI 回给程序；取消（按钮、Esc、关窗口、属主没了）答 1；保存时“已存在，
+是否替换”框自己问。**作废**：程序发 `Request.Close`、退出或断开连接时框关掉，不再回任何东西；页面断开时在等的答 2。**上限**（`PORTAL_LIMITS.choosers`）：
+同一发起窗口同时至多一个框（找不到窗口的按总线连接算），portal 引出的框全局同时至多 8 个；超出的、以及框开不出来的（窗口上已有别的模态框 `EBUSY`、
+页面自己的窗口满 16 个 `EAGAIN`）立即答 2 并记一条内核日志（没有外壳的 `EOPNOTSUPP` 不记）。盒里的程序因此在页面上至多堆出 8 个框。答案走同一个
+`checkAnswer`（`pick.ts`），处理函数的答案也一样。接线在内核一侧：显示把自己（`pick(o, shown)`，`shown` 交回关掉这个框的函数）经 `bus-gate.ts`
+交给 `portal.ts`，`display.js` 只多这一个挂钩（gzip +42），`desktop.js` 一字节不变。
+测试：单元 `session-bus.test.ts` 4 例（选项到 `PickOptions`、答案检查共用、作废与窗口没了与没有外壳、上限、谁来答的先后与切换，各自去掉实现时败过）、
+`display.test.ts` 1 例（真显示接上桌面页面：盖在发起窗口上、同窗口第二个 2、页面的答案成为 URI、`Close` 关框、有处理函数时不出框）；
+浏览器 `tests/e2e/steps/99-display-shell-portal.mjs`（89 那个 Python 客户，要框有属主时由 `sh -c 'python3 … & exec wlwin …'` 让 wlwin 当它的父进程；
+页面中文、frame 英文，`SHOTS=<目录>` 时截“打开”“另存为”两张）：打开（标题与按钮字是程序给的、盖在发起窗口正中、选中文名的文件得对的 URI）、
+同窗口第二个立即 2、Esc 取消、杀掉客户框消失、`Request.Close` 框消失且没有 `Response`、另存为（带名字、替换前问）、选文件夹、多选、换筛选器
+（`current_filter` 对）、取消按钮、处理函数先答与停掉后回到框；`H5BOX_PORTAL_DEMO` 给了时 `portal-demo` 的 `open`（rfd 经 libdbus）与 `craft-save`（zbus）各选一次、取消一次。
+`box.display.windows()` 里框的标题就是标题栏上的字（程序给的，或桌面语言的默认；本机复现不出空标题，步骤里框一出现就核对）。
+本机（11-29）：Chromium 153 页面与 frame 各 1 步过，Firefox 155 页面过（frame 跳过：Playwright 进不去跨源 frame）；`portal-demo` 选一个文件得
+`Some("/tmp/中文 文件#1 %?.txt")`（83 ms），取消得 `None`，`craft-save` 选与取消得响应码 0、1。
+
 以后可加的（这一步不做）：~~另存为、打开对话框~~（11-29 做了，见“选择框”）、多标签、语法高亮、替换、打印、最近文件、给 agent 的接口、编码与换行的切换、改旧编码的文件
 （要先问存成什么）、字号、跟着改名或移动的文件走（现在路径固定，改名后当作被删了）、没有 `createWritable()` 的浏览器里 OPFS 上的保存。
 
 ## 选择框
 
-程序的“打开／保存／选择文件夹”框归桌面外壳提供，长得和文件资源管理器一个样（11-29 项目所有者定；三步里的第 1 步，第 2 步把盒里程序经 portal 的请求接到它上，
-见 [portal-chooser.md](portal-chooser.md)）。又一种**页面自己的窗口**（`kind: 'picker'`，同文件窗口：屏幕文档里的 DOM、截图里是占位色、计入 16 个），
+程序的“打开／保存／选择文件夹”框归桌面外壳提供，长得和文件资源管理器一个样（11-29 项目所有者定；三步里的第 1 步，第 2b 步把盒里程序经 portal 的请求接到它上，见下面“盒里程序经 portal 来的”与
+[portal-chooser.md](portal-chooser.md)）。又一种**页面自己的窗口**（`kind: 'picker'`，同文件窗口：屏幕文档里的 DOM、截图里是占位色、计入 16 个），
 内容是文件窗口（`files/window.ts`）带着 `pick` 的用法，代码在 `desktop.files.js`（`files/picker.ts`），第一个框开时载入；`desktop.js` 只多一个窗口种类的入口与视图的
 `ViewHost.pick`。
 
@@ -1138,8 +1159,8 @@ const a = await box.display.pick({ kind: 'save', currentName: 'a.md', filters: [
 **键盘与读屏**：框是 `role="dialog"`、`aria-modal="true"`、名字是标题；Tab 在框里转圈（后退、前进、向上、刷新、搜索、新建、排序、查看、列表、两种排法、文件名、
 类型、确定、取消），回车在文件名框里是确定，Esc 取消；文件名框有 `<label>`。颜色、圆角、间距用文件窗口的变量与类（`--f-*`、`.f-btn`）。
 
-**接口与安全**：`box.display.pick(options)`（`api/display.ts`）经内核的 `display pick` 到显示，外壳内部（记事本、以后第 2 步的接线）走同一个调用；frame 模式进
-`FRAME_DISPLAY_OPS`。页面答 `FromPage picked`，没给标题时显示一侧不起名，页面用桌面语言的字经 `FromPage title`（记事本也用它）起。选项当作不可信的输入（第 2 步里它来自盒里任何程序）：
+**接口与安全**：`box.display.pick(options)`（`api/display.ts`）经内核的 `display pick` 到显示，外壳内部（记事本）走同一个调用，portal 直接调显示的 `pick()`；frame 模式进
+`FRAME_DISPLAY_OPS`。页面答 `FromPage picked`，没给标题时显示一侧不起名，页面用桌面语言的字经 `FromPage title`（记事本也用它）起。选项当作不可信的输入（经 portal 它来自盒里任何程序）：
 
 | 项 | 上限 | 超了或不对 |
 | --- | --- | --- |
@@ -1149,7 +1170,7 @@ const a = await box.display.pick({ kind: 'save', currentName: 'a.md', filters: [
 | 页面的答案 | 绝对路径、不含 NUL、至多 4096 字节（与 `openFiles` 等同一个 `filesPath`）；至多 4096 条，非 `multiple` 一条；`filter` 在范围内 | 不对就当取消 |
 
 标题、按钮字、筛选器名只当文字放（`textContent`、`aria-label`、`<option>` 的文字）。Firefox、WebKit 的 frame 模式下够得着 frame 的盒里页面因此多了：弹出一个
-选择框（它本来就能经 `files` 读写整个盒子，框只回路径，不多给权限），以及替用户回答一个框（`picked`）——第 2 步里那就是替用户给另一个程序选了路径；盒里的页面
+选择框（它本来就能经 `files` 读写整个盒子，框只回路径，不多给权限），以及替用户回答一个框（`picked`）——经 portal 来的框那就是替用户给另一个程序选了路径；盒里的页面
 等同盒里的程序，信任边界是盒子，没有新的边界。`WindowInfo.kind` 多一个值 `'picker'`；agent 的窗口清单里是 `File chooser window`。
 
 **测试**：
@@ -1189,7 +1210,7 @@ const a = await box.display.pick({ kind: 'save', currentName: 'a.md', filters: [
   比上一个框的答案早到约 11 ms；改后页面与 frame 各 60 遍不丢。`gzip -9`：`dist/desktop.js` 27 218，测试自己打的包 27 477（上限 28 000 没动），
   `desktop.files.js` 27 327，`display.js` 45 047。
 
-以后可加的（这一步不做）：接盒里程序的请求（portal，第 2 步）、“文档”“表格”改回走它（第 3 步）、缩略图、搜索之外的过滤、收藏夹、最近位置、
+以后可加的（这一步不做）：~~接盒里程序的请求（portal，第 2 步）~~（第 2b 步做了，见上）、“文档”“表格”改回走它（第 3 步）、缩略图、搜索之外的过滤、收藏夹、最近位置、
 框里的复制移动删除重命名、预览栏、在框里按类型下拉改名字的扩展名。
 
 ## 上限与安全
@@ -1352,7 +1373,7 @@ WebKit 26.6 的记录轮（工作站，八个步骤文件同时跑）：`attach(
    盒子优先的用户是 AI，agent 看不进跨源的页面。曾在它之上做过应用包（v0.5.0、v0.6.0），文件管理改由外壳自己做之后连同包版的文件管理器删掉。
 3. **文件管理由外壳自己做**（2026-11-28，见“文件窗口”）：`~/Desktop` 里的普通文件与文件夹上了桌面、双击按 `MimeType` 选程序打开、桌面与文件窗口
    共用一个视图。拖动排列与记住位置仍没做。回收站与撤销、任务管理器、记事本、此电脑与属性（11-29）已做；程序的“打开／保存”框归外壳
-   （11-29 定，三步，见 [portal-chooser.md](portal-chooser.md)）：第 1 步外壳的选择框与记事本的打开、另存为已做（见“选择框”）。
+   （11-29 定，三步，见 [portal-chooser.md](portal-chooser.md)）：第 1 步外壳的选择框与记事本的打开、另存为已做；第 2b 步盒里程序经 portal 的请求由它来答也已做（见“选择框”）。
 4. **第一批盒里的图形程序**：编辑器、看图、浏览文件等真正的程序（GTK、Qt 不在盒里）带它们自己的条目。
 5. **给 agent 的工具**（已做，与网页窗口并行）：桌面工具（窗口、截图、键鼠、窗口操作、列程序、按 id 启动）、输入的来源与仲裁、页面上“agent 在操作”的
    提示（见“agent 怎样用桌面”）。

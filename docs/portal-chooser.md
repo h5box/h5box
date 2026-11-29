@@ -216,7 +216,8 @@ S: (o) 路径；…  S: Response [0, {uris:<as>[…], current_filter:<(sa(us))>[
    没接页面时不占 portal 的名字。验收：单元测试（编解码两种字节序、全部类型、匹配规则）；集成测试在 Node 宿主里用**不是自家实现的
    客户**（项目约束）：`portal-demo.wasm` 进程序包，或用 wali-cc 编的 libdbus 加一个小的 C 客户进 `tests/programs`，嵌入方用 Node 一侧
    的接口按脚本回答；没接页面时 `open` 10 ms 内 `None`、`probe` 得 `Some(false)`。
-2. **②b 接页面**：`fileAsk`／`fileAnswer`，frame 模式进 `FRAME_DISPLAY_OPS`；接 ① 的选择框。验收：Chromium 一个步骤文件，盒里程序要
+2. ~~**②b 接页面**~~ **已做**（11-29，[desktop.md](desktop.md)“选择框”里“盒里程序经 portal 来的”）：没有嵌入方的处理函数时外壳的选择框答，
+   发起窗口是属主，同窗口至多一个、全局至多 8 个；`fileAnswer` 留在 `FRAME_DISPLAY_OPS` 给嵌入方的处理函数。原来的验收：Chromium 一个步骤文件，盒里程序要
    打开、外壳出选择框、键盘选中确认、程序拿到路径；`detach()` 时在等的保存退回程序自己的选择框。
 3. **③ 程序回到上游路径**：
    - 工具链：`static-dl.sh` 加 `dbus` 一项、C 工具链加 `build-dbus.sh`（libdbus 1.14.10 只编客户库，原型的 `build-box.sh` 做法）；
