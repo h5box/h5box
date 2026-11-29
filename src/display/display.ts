@@ -2222,8 +2222,7 @@ export class Display implements ClientHost {
   private minimize(w: Shown): void {
     // A modal one and its owner go together.
     if (isPage(w) && w.over) return this.minimize(w.over);
-    const m = this.modalOf(w);
-    if (m) m.minimized = true;
+    for (let m = this.modalOf(w); m; m = this.modalOf(m)) m.minimized = true;
     if (this.moving?.w === w) this.endGrab();
     if (isPage(w)) w.minimized = true;
     else {
@@ -3393,9 +3392,16 @@ export class Display implements ClientHost {
     return await new Promise((resolve) => this.picks.set(w, resolve));
   }
 
+  /** Shown again with the modal ones over it and, a modal one, its owner: they go together (docs/desktop.md 选择框). */
+  private unminimize(w: Shown): void {
+    while (isPage(w) && w.over) w = w.over;
+    if (!isPage(w)) w.top.minimized = false;
+    for (let x: Shown | undefined = w; x; x = this.modalOf(x)) if (isPage(x)) x.minimized = false;
+  }
+
   /** A page window's state (not minimized: shown in it). */
   private pageState(w: PageWindow, state: PageWindow['state']): void {
-    w.minimized = false;
+    this.unminimize(w);
     w.state = state;
     this.refresh();
   }
@@ -3439,7 +3445,7 @@ export class Display implements ClientHost {
     if (state && state !== 'minimized') t.ownFullscreen = false;
     if (state === 'minimized') this.minimize(w);
     else if (state) {
-      t.minimized = false;
+      this.unminimize(w);
       this.ask(t, state === 'maximized' || (state === 'fullscreen' && t.maximized), state === 'fullscreen');
     }
     const normal = !t.maximized && !t.fullscreen;

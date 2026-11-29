@@ -4942,13 +4942,40 @@ describe('display: file windows (docs/desktop.md 文件窗口)', () => {
         const other = await c.window(host, ids, 300, 200, solid(300, 200, RED));
         await until(() => display.windowList().length === 3, 'another window, on top');
         display.update(1, { state: 'minimized' });
-        // The owner shown again by the embedder: not raised, and its chooser still minimized; the window on top goes.
+        // The owner shown again by the embedder: not raised, its chooser shown with it; the window on top goes.
         display.update(1, { state: 'normal' });
         c.request(other.top, 'destroy');
         await until(() => display.windowList().length === 2, 'the other window gone');
         assert.deepEqual(display.windowList().map((x) => [x.id, x.focused]), [[1, false], [chooser, true]]);
         display.close(chooser);
         assert.deepEqual(await asked, { cancel: true });
+      } finally {
+        p.close();
+        display.detach();
+      }
+    });
+
+    it("minimized and shown again with its owner either way (the owner a client's or a notepad), by the embedder or an agent", async () => {
+      const { display } = await setup();
+      const p = desktop(display);
+      try {
+        const np = await display.openNotepad('/root/a.txt');
+        for (const owner of [1, np]) {
+          const asked = display.pick({ kind: 'open', window: owner });
+          await until(() => display.windowList().length === 3, 'the chooser');
+          const chooser = display.windowList()[2].id;
+          const states = () => display.windowList().filter((x) => x.id === owner || x.id === chooser).map((x) => x.state);
+          display.update(owner, { state: 'minimized' });
+          assert.deepEqual(states(), ['minimized', 'minimized']);
+          display.update(owner, { state: 'normal' });
+          assert.deepEqual(states(), ['normal', 'normal'], `owner ${owner} shown again`);
+          display.update(chooser, { state: 'minimized' });
+          assert.deepEqual(states(), ['minimized', 'minimized']);
+          display.update(chooser, { state: 'normal' }, { source: 'agent' });
+          assert.deepEqual(states(), ['normal', 'normal'], `chooser over ${owner} shown again`);
+          display.close(chooser);
+          assert.deepEqual(await asked, { cancel: true });
+        }
       } finally {
         p.close();
         display.detach();

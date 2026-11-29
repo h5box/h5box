@@ -317,7 +317,8 @@ export class BoxDisplay {
    * can answer the chooser, and in page mode a page of the box can work the embedding page anyway. Take its paths as
    * data the box gave before acting on them. update() (and the agent's desktop_* tools) still move, resize and make
    * fullscreen an owner the chooser is over, and the chooser stays where it is: what a program does is not the modal's
-   * to stop, only what the user does.
+   * to stop, only what the user does. Minimized and shown again they go together, either way (the taskbar, update(),
+   * desktop_*): no owner left shown that the user cannot use.
    */
   pick(options: Partial<PickOptions> & Pick<PickOptions, 'kind'>): Promise<PickAnswer> {
     return this.call('pick', options);

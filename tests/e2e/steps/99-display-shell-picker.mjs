@@ -3,11 +3,11 @@
 // (tests/programs/wlwin.c), the Wayland client without a library that stands for a program's window.
 //
 // The notepad's Open… and Save As…: the chooser over the notepad (modal: in its middle, the notepad takes no key and no
-// press, a press on it flashes the chooser), into folders, a file chosen, its text shown; a new name saved, the filter's
+// press, a press on it flashes the chooser; the two minimized and shown again together, either way), into folders, a file chosen, its text shown; a new name saved, the filter's
 // extension given to a name with none, asked before one is replaced; cancelled by Escape, Cancel and the frame's close.
 // box.display.pick(): a folder (files dimmed, not chosen), several files, a filter changed, a path typed, a folder that
 // cannot be written, its owner closed, no desktop, options refused naming the part. Over a program's window: the program
-// gets no press and no key; it gone, nothing chosen. By the keyboard alone. Playwright's Firefox can neither evaluate in
+// gets no press and no key; minimized and shown again together; it gone, nothing chosen. By the keyboard alone. Playwright's Firefox can neither evaluate in
 // nor send input into a cross-origin frame: there the steps check what box.display says and skip the rest.
 // With SHOTS=<directory>: pictures of the chooser in Chinese and English (open, the question to replace, a folder, over the notepad).
 import path from 'node:path';
@@ -162,6 +162,29 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
       assert.equal((await choosers(p))[0]?.focused, true, `the chooser there, with the keyboard, after the owner's ${b}`);
     }
   };
+  /**
+   * Chooser `w` and its owner minimized and shown again together, either way (the embedder's update(); the owner's
+   * taskbar button where `panel` is given). Ends shown, the chooser with the keyboard.
+   */
+  const minimizedTogether = async (p, owner, w, panel) => {
+    const states = async () => {
+      const l = await windows(p);
+      return [owner, w].map((id) => l.find((x) => x.id === id)).map((x) => [x.state, x.focused]);
+    };
+    const both = (what, want) => until(p, what, async () => (await states()).every((x, i) => want[i].every((v, j) => x[j] === v))).catch(async (err) => {
+      throw new Error(`${err.message}: ${JSON.stringify(await states())}`);
+    });
+    await call(p, 'update', owner, { state: 'minimized' });
+    await both('both minimized with the owner', [['minimized'], ['minimized']]);
+    await call(p, 'update', owner, { state: 'normal' });
+    await both('both shown again with the owner', [['normal'], ['normal']]);
+    await call(p, 'update', w, { state: 'minimized' });
+    await both('both minimized with the chooser', [['minimized'], ['minimized']]);
+    if (panel) await click(p, panel);
+    else await call(p, 'update', w, { state: 'normal' });
+    if (!panel) await call(p, 'update', owner, { focused: true });
+    await both('both shown again, the chooser with the keyboard', [['normal', false], ['normal', true]]);
+  };
   const call = (p, fn, ...args) => p.evaluate(([fn, args]) => window.box.display[fn](...args), [fn, args]);
   const click = (p, at, options) => clickIn(p, at.x, at.y, options);
   const dbl = (p, at) => p.mouse.dblclick(at.x, at.y);
@@ -275,6 +298,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     assert.equal(w.focused, true);
     assert.equal((await state(p, frame)).notepads[0].text, 'one\n');
     await ownerButtons(p, frame, np, w.id);
+    await minimizedTogether(p, np, w.id, (await state(p, frame)).panel[0]);
 
     // Into ~/Documents by a path typed in the name; a folder by a double press; a file chosen and opened.
     await click(p, c.nameAt2);
@@ -489,6 +513,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
       assert.equal(s.shields, 0, 'no shield over a program: the display gives it nothing');
       await ownerButtons(p, frame, term, w.id);
     } else skip(`file chooser (${label}): presses on the program`, UNREACHABLE);
+    await minimizedTogether(p, term, w.id);
     // The program gone: nothing chosen.
     await call(p, 'close', term);
     assert.deepEqual(await picked(p, 'cancelled with the program'), { cancel: true });
