@@ -1082,9 +1082,10 @@ describe('session bus: display.js without the bus (scripts/build.mjs)', () => {
   /**
    * display.js gzipped (-9), bundled as below: 46 051 on this line merged with main (11-29, the shell's chooser answering
    * the portal, its title in windows() from the first moment); 46 937 with the windows' snapping, its preview and the
-   * leaving of a snapped window by dragging merged; up to the hundred, and 100 bytes.
+   * leaving of a snapped window by dragging merged; 47 135 with the launches that wait while their program loads, the
+   * taskbar hidden under a fullscreen window and the notepad's least size merged (11-30); up to the hundred, and 100 bytes.
    */
-  const DISPLAY_GZ = 47_100;
+  const DISPLAY_GZ = 47_300;
   it(`display.js has no code of the bus or the portal, and is at most ${DISPLAY_GZ} bytes gzipped; display.bus.js has it`, async () => {
     const { build } = await import('esbuild');
     const { gzipSync } = await import('node:zlib');
