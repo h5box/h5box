@@ -54,8 +54,9 @@ export interface FdEntry {
  * as Linux's files_struct does: closing any descriptor of an inode drops them.
  *
  * A descriptor may be of a file its thread reads without the kernel (lease.ts). Whoever is handed that file here
- * gets it as the kernel's own again, its offset with it (at()); and a descriptor the thread has closed since is
- * closed by the time anyone asks for it, or for a free one (at(), present()): nothing here shows it as open.
+ * to use gets it as the kernel's own again, its offset with it (at()); held() and entries() are for those who
+ * need neither. A descriptor the thread has closed is closed before the process's next call is served
+ * (lease.ts reapClosed): what is found here in between is closed there and then (at()), or not shown (entries()).
  */
 export class FdTable {
   private slots: (FdEntry | undefined)[] = [];
@@ -76,13 +77,6 @@ export class FdTable {
     this.slots[fd] = undefined;
     this.drop(e.file);
     return undefined;
-  }
-
-  /** The entry at `fd` as it is, lease and all, unless its thread closed it: then it is closed, and not there. */
-  private present(fd: number): FdEntry | undefined {
-    const e = this.slots[fd];
-    if (e === undefined || e.file.lease === null || !e.file.lease.closed) return e;
-    return this.at(fd);
   }
 
   /** `file`, at `fd`, was closed by the thread that read it without the kernel (Lease.revoke): the descriptor goes. */
@@ -106,11 +100,12 @@ export class FdTable {
   }
 
   /**
-   * entry() for a call that neither reads nor moves the file's offset, nor shares the file, nor keeps it past
-   * the call: a thread that reads the file without the kernel (lease.ts) goes on doing so.
+   * entry() for a call that neither reads nor moves the file's offset, nor gives the descriptor's file to another
+   * descriptor: a thread that reads the file without the kernel (lease.ts) goes on doing so. (What such a call
+   * keeps of the file past its return, a mapping its reference, reads the file's bytes, not its offset.)
    */
   held(fd: number): FdEntry {
-    const e = this.present(fd);
+    const e = this.slots[fd];
     if (!e) throw new KError(E.BADF);
     return e;
   }
@@ -119,15 +114,10 @@ export class FdTable {
     return this.at(fd) !== undefined;
   }
 
-  /** The file at `fd`, left as it is: for the calls of the thread that reads it without the kernel (lease.ts). */
-  leased(fd: number): File | null {
-    return this.slots[fd]?.file ?? null;
-  }
-
   /** Installs `file` at the lowest free descriptor >= minFd. */
   alloc(file: File, cloexec = false, minFd = 0): number {
     let fd = minFd;
-    while (this.present(fd) !== undefined) fd++;
+    while (this.slots[fd] !== undefined) fd++;
     if (fd >= this.limit) throw new KError(E.MFILE);
     this.slots[fd] = { file: file.ref(), cloexec };
     return fd;
@@ -174,10 +164,14 @@ export class FdTable {
     return t;
   }
 
+  /**
+   * The descriptors, to look at: a file a thread reads without the kernel stays the thread's (whoever goes on
+   * to use one takes it with get()), and a descriptor its thread has closed is not shown.
+   */
   *entries(): IterableIterator<[number, FdEntry]> {
     for (let fd = 0; fd < this.slots.length; fd++) {
-      const e = this.at(fd);
-      if (e) yield [fd, e];
+      const e = this.slots[fd];
+      if (e !== undefined && !(e.file.lease !== null && e.file.lease.closed)) yield [fd, e];
     }
   }
 }

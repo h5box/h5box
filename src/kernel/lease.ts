@@ -12,18 +12,24 @@
 // could not know of:
 //   * the descriptor is used through the kernel, by anyone: another thread of
 //     the process, the thread itself in a call its worker does not answer, a
-//     fork or an exec, /proc/<pid>/fd (FdTable settles the entry it hands out);
-//   * the inode's contents or attributes change (breakLeases: the changes of
-//     fs/memfs.ts, a snapshot restored);
+//     fork, an open of /proc/<pid>/fd/<n> (FdTable takes the file back before
+//     it hands the entry out; its held() and entries() are for those who only
+//     look, and leave it);
+//   * the inode's contents or what stat() tells of it change, by whatever
+//     path: the setters of fs/inode.ts and the two entries to a MemFile's
+//     bytes (fs/memfs.ts: `len`, reserve()) end the leases first
+//     (Inode.leasesEnd);
 //   * someone starts to watch the inode or its directory (inotify: reads and
 //     closes are events there), or takes a record lock on it (a close of any
 //     descriptor of the inode gives up the process's);
-//   * the thread ends.
+//   * the thread ends, or its image is replaced (execve).
 // Taking it back is one swap of the lease word: what was there is the offset,
 // the open file description's again from then on, or says that the thread has
 // closed the file. A thread that closes a leased file only marks the word:
-// the kernel closes the description when it next looks, which is before each
-// call of the process (reapClosed) and wherever the descriptor is looked up.
+// the kernel closes the description before it serves the next call of the
+// process (reapClosed, in Kernel.dispatch), a call the thread makes for the
+// purpose before it waits without the kernel (K.lease_sync). Whoever looks
+// the descriptor up meanwhile finds it closed (FdTable.at, entries()).
 //
 // Only the thread that opened the file reads it this way, and only while the
 // descriptor is the one reference to the open file description. What its

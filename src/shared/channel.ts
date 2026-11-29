@@ -354,6 +354,11 @@ export class SyscallClient {
    * where they lie in the channel (runtime/wali/lease.ts keeps a file's there for as long as it can).
    */
   beforeCall: (() => void) | null = null;
+  /**
+   * Called before the thread waits without the kernel (enterWait), while it has something to tell the kernel
+   * first: it may not call for as long as it likes from there (runtime/wali/lease.ts: the files it closed).
+   */
+  beforeWait: (() => void) | null = null;
   private readonly hdr: Int32Array;
   private readonly doorbell: Int32Array;
   private readonly enc: Encoder;
@@ -391,6 +396,7 @@ export class SyscallClient {
    * the thread must not write to or run code in the process's memory.
    */
   enterWait(): void {
+    if (this.beforeWait !== null) this.beforeWait();
     this.transition(ST_IDLE, ST_WAITING);
   }
 

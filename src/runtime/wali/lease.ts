@@ -3,9 +3,9 @@
 // openat's answer may come with a lease on the file: its attributes, its
 // bytes if it is small, and a word of the thread's channel that holds the
 // file's offset (shared/channel.ts, the lease words). While the lease holds,
-// read, pread, lseek, fstat and close of that descriptor are answered here,
-// from what the kernel sent; bytes not here are fetched as they are read
-// (K.lease_pread), which moves nothing in the kernel.
+// read, readv, pread, lseek, fstat and close of that descriptor are answered
+// here, from what the kernel sent; bytes not here are fetched as they are
+// read (K.lease_pread), which moves nothing in the kernel.
 //
 // The kernel ends a lease by swapping the word for LEASE_NONE, at any moment.
 // So every answer given here ends with a look at the word: a call that moves
@@ -20,7 +20,6 @@
 // its lease unnoticed (the kernel took the file back, another thread closed
 // the descriptor): the word tells, since the kernel hands a word out again
 // only in an answer to this thread, which drops what it knew of it (opened()).
-
 //
 // Bytes of a file come in the kernel's answers (with the lease, and to K.lease_pread). They are read where they
 // lie, in the channel, for as long as they lie there: until this thread's next call, which first has what is
@@ -65,17 +64,17 @@ export interface FileLeases {
   opened(r: KValue): number;
   /** read(): the bytes read; null if the kernel is to answer (as for every call below). */
   read(fd: number, buf: number, count: number): number | null;
+  /** readv(): as one read into the buffers in turn, of bytes that follow one another in the file. */
+  readv(fd: number, vecs: readonly { base: number; len: number }[]): number | null;
   pread(fd: number, buf: number, count: number, offset: number): number | null;
   lseek(fd: number, offset: number, whence: number): number | null;
   /** fstat(): the fields in packStat's order. */
   fstat(fd: number): number[] | null;
   close(fd: number): number | null;
-  /** Before the thread waits without the kernel: lets the kernel see what was closed here since its last call. */
-  flush(): void;
 }
 
-/** What the leases use of the thread's syscall client: its calls, its lease words, and its hook before each call. */
-export type LeaseSys = Pick<SyscallClient, 'call' | 'leases' | 'beforeCall'>;
+/** What the leases use of the thread's syscall client: its calls, its lease words, and its hooks before a call and before a wait. */
+export type LeaseSys = Pick<SyscallClient, 'call' | 'leases' | 'beforeCall' | 'beforeWait'>;
 
 export function createFileLeases(sys: LeaseSys, mem: Mem): FileLeases {
   const words = sys.leases;
@@ -86,8 +85,14 @@ export function createFileLeases(sys: LeaseSys, mem: Mem): FileLeases {
   let resident: Leased | null = null;
   /** The buffer the last file to let go of one had, for the next that needs one. */
   let spare: Uint8Array | null = null;
-  /** A file was closed here and no call of this module has reached the kernel since. */
-  let closedHere = false;
+  /**
+   * A file was closed here, which the kernel learns at the process's next call: before this thread waits without
+   * the kernel, for as long as it may, it makes one (SyscallClient.beforeWait is set for as long).
+   */
+  const tell = (): void => {
+    sys.beforeWait = null;
+    call(K.lease_sync);
+  };
 
   /** `l` has no bytes at hand any more. */
   const drop = (l: Leased): void => {
@@ -146,8 +151,9 @@ export function createFileLeases(sys: LeaseSys, mem: Mem): FileLeases {
     sys.beforeCall = save;
   };
 
-  // A lease table that an earlier image of this thread left behind (execve) left its hook too.
+  // A lease table that an earlier image of this thread left behind (execve) left its hooks too.
   sys.beforeCall = null;
+  sys.beforeWait = null;
 
   /** Copies `n` bytes of the file from `pos` to `dst` (they are within its size); false if the kernel says the lease is over. */
   const copy = (l: Leased, pos: number, n: number, dst: number): boolean => {
@@ -168,7 +174,8 @@ export function createFileLeases(sys: LeaseSys, mem: Mem): FileLeases {
       // (What it has at hand and has read past, or is about to replace, is not worth keeping through the call.)
       if (!through || (l.buf !== null && l.at + l.len <= q)) drop(l);
       const r = call(K.lease_pread, l.fd, want, q);
-      closedHere = false;
+      // (The kernel has seen what was closed here: it looks before it serves a call.)
+      sys.beforeWait = null;
       if (typeof r === 'number') return false;
       const got = r as Uint8Array;
       if (got.byteLength === 0) return false;
@@ -182,7 +189,7 @@ export function createFileLeases(sys: LeaseSys, mem: Mem): FileLeases {
 
   return {
     opened(r) {
-      closedHere = false;
+      sys.beforeWait = null;
       if (typeof r === 'number') {
         // The descriptor is another file's now: a lease this number had is over.
         if (r >= 0 && byFd[r] !== undefined) forget(byFd[r]!);
@@ -210,6 +217,23 @@ export function createFileLeases(sys: LeaseSys, mem: Mem): FileLeases {
       if (n > 0) {
         if (!copy(l, p, n, buf)) return forget(l);
       } else n = 0;
+      if (Atomics.compareExchange(words, l.slot, p + 1, p + n + 1) !== p + 1) return forget(l);
+      l.pos = p + n;
+      return n;
+    },
+
+    readv(fd, vecs) {
+      const l = byFd[fd];
+      if (l === undefined) return null;
+      // One offset to start from and one move of it at the end: no other reader's bytes come in between.
+      const p = l.pos;
+      let n = 0;
+      for (const v of vecs) {
+        const take = Math.min(v.len, l.size - p - n);
+        if (take <= 0) break;
+        if (!copy(l, p + n, take, v.base)) return forget(l);
+        n += take;
+      }
       if (Atomics.compareExchange(words, l.slot, p + 1, p + n + 1) !== p + 1) return forget(l);
       l.pos = p + n;
       return n;
@@ -252,14 +276,8 @@ export function createFileLeases(sys: LeaseSys, mem: Mem): FileLeases {
       if (l === undefined) return null;
       forget(l);
       if (Atomics.compareExchange(words, l.slot, l.pos + 1, LEASE_CLOSED) !== l.pos + 1) return null;
-      closedHere = true;
+      sys.beforeWait = tell;
       return 0;
-    },
-
-    flush() {
-      if (!closedHere) return;
-      closedHere = false;
-      call(K.lease_sync);
     },
   };
 }

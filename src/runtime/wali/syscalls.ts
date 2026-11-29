@@ -37,8 +37,8 @@ type Rusage = {
  * (the Node.js runtime's native library: nodejs/bindings/native.ts).
  */
 export type WaliSys = Pick<SyscallClient, 'call' | 'realtime' | 'signalPending' | 'sleep' | 'enterWait' | 'leaveWait'> &
-  /** The channel's lease words and its hook, where the caller has them: files are then read without the kernel (lease.ts). */
-  Partial<Pick<SyscallClient, 'leases' | 'beforeCall'>>;
+  /** The channel's lease words and its hooks, where the caller has them: files are then read without the kernel (lease.ts). */
+  Partial<Pick<SyscallClient, 'leases' | 'beforeCall' | 'beforeWait'>>;
 
 export interface WaliHost {
   readonly mem: Mem;
@@ -230,24 +230,8 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
     const { vecs, total } = parsed;
     if (total === 0) return checkFdAccess(fd, false);
     if (leases !== null) {
-      let done = 0;
-      for (let i = 0; i < vecs.length; i++) {
-        const v = vecs[i];
-        let got = leases.read(fd, v.base, v.len);
-        if (got === null) {
-          // Not a file the thread reads itself: one read by the kernel, below.
-          if (i === 0) {
-            done = -1;
-            break;
-          }
-          // The lease ended part way: the kernel reads on from where this stopped.
-          got = read(fd, v.base, v.len);
-          if (got < 0) return done > 0 ? done : got;
-        }
-        done += got;
-        if (got < v.len) break;
-      }
-      if (done >= 0) return done;
+      const got = leases.readv(fd, vecs);
+      if (got !== null) return got;
     }
     const r = call(K.read, fd, Math.min(total, MAX_IO_BYTES));
     if (typeof r === 'number') return r;
@@ -339,8 +323,6 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
 
   /** Sleeps until `deadline` (monotonic ms). Returns the ms left if interrupted. */
   const sleepUntil = (deadline: number): number => {
-    // The kernel hears nothing from a thread asleep here: what it closed without the kernel, it closes now.
-    if (leases !== null) leases.flush();
     for (;;) {
       const left = deadline - monotonic();
       if (left <= 0) return 0;
@@ -437,7 +419,6 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
           else deadline = op & A.FUTEX_CLOCK_REALTIME ? monotonic() + (ms - now()) : ms;
         }
         if (!(mem.memory.buffer instanceof SharedArrayBuffer)) return -E.AGAIN;
-        if (leases !== null) leases.flush();
         // Tells the kernel this thread is not running user code (see channel.ts).
         sys.enterWait();
         try {

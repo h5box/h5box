@@ -94,6 +94,7 @@ static i64 raw(long r) {
 #define sys_getppid() raw(syscall(SYS_getppid))
 #define sys_exit(c) raw(syscall(SYS_exit, c))
 #define sys_clock_gettime(c, t) raw(syscall(SYS_clock_gettime, c, t))
+#define sys_nanosleep(req, rem) raw(syscall(SYS_nanosleep, req, rem))
 #define sys_getrlimit(r, l) raw(syscall(SYS_getrlimit, r, l))
 #define sys_setrlimit(r, l) raw(syscall(SYS_setrlimit, r, l))
 #define sys_prlimit(p, r, n, o) raw(syscall(SYS_prlimit64, p, r, n, o))

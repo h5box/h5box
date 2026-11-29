@@ -95,8 +95,8 @@ export function installFsSyscalls(k: Kernel): void {
   // The bytes of a file for the thread that reads it without the kernel: nothing of the open file description
   // moves. ESTALE once the file is the kernel's again (the thread then reads as any other does).
   h[K.lease_pread] = (task, fd: number, len: number, pos: number) => {
-    const file = task.proc.fds.leased(fd);
-    if (!file || file.lease === null || file.lease.task !== task) return -E.STALE;
+    const file = task.proc.fds.held(fd).file;
+    if (file.lease === null || file.lease.task !== task) return -E.STALE;
     return file.inode!.read(pos, Math.min(len >>> 0, MAX_IO_BYTES));
   };
 

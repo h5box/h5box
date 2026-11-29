@@ -19,7 +19,6 @@
 import { S_IFBLK, S_IFCHR, S_IFDIR, S_IFIFO, S_IFLNK, S_IFMT, S_IFREG, S_IFSOCK } from '../../shared/abi.ts';
 import { E, KError } from '../../shared/errno.ts';
 import type { Kernel } from '../kernel.ts';
-import { breakLeases } from '../lease.ts';
 import {
   BlobSource,
   BytesSource,
@@ -319,7 +318,6 @@ export function layEntries(fs: MemFs, top: MemDir, root: ImageEntry, laying: Lay
   let count = 0;
 
   const attributes = (inode: Inode, e: ImageEntry, dir: MemDir, name: string, source: unknown): void => {
-    breakLeases(inode);
     inode.mode = e.m;
     inode.uid = e.u ?? 0;
     inode.gid = e.g ?? 0;
@@ -334,12 +332,9 @@ export function layEntries(fs: MemFs, top: MemDir, root: ImageEntry, laying: Lay
       old.nlink = 0;
       dir.nlink--;
       fs.releaseNode(old);
-    } else {
-      breakLeases(old);
-      if (--old.nlink === 0) {
-        old.evict();
-        fs.releaseNode(old);
-      }
+    } else if (--old.nlink === 0) {
+      old.evict();
+      fs.releaseNode(old);
     }
   };
 
@@ -371,7 +366,6 @@ export function layEntries(fs: MemFs, top: MemDir, root: ImageEntry, laying: Lay
       const linked = e.i !== undefined ? inodes.get(e.i) : undefined;
       if (linked) {
         place(dir, e.n, linked, false);
-        breakLeases(linked);
         linked.nlink++;
         named?.(linked, dir, e.n);
         continue;
