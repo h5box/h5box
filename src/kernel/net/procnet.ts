@@ -1,5 +1,5 @@
 // /proc/net: the box's sockets in the formats netstat and friends parse.
-// There is only the loopback device; nothing is routed.
+// Interfaces come from shared/netif.ts (lo and eth0); no routes or ARP entries are populated.
 
 import { AF_INET, AF_INET6, AF_UNIX, SOCK_DGRAM, SOCK_STREAM } from '../../shared/abi.ts';
 import { NET_INTERFACES } from '../../shared/netif.ts';

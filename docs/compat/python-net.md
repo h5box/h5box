@@ -222,14 +222,25 @@ node bin/h5box.mjs --rootfs demo/rootfs.h5img \
   7. `2a41ea5`：`SIOCGIFINDEX`/`SIOCGIFNAME` 的 `argp` 越界（`argp === 0 || argp + 20 > mem.u8.byteLength`）返回 `-EFAULT`。
   8. `80bba80`：`bindEphemeralUdp` 对非本地 IPv4 映射 IPv6 目标选用映射后的 `BOX_ADDRESS`（`::ffff:10.0.2.15`）作源地址。
   9. `9ac051d`：对端正常关闭后的 TCP 零长度 `send` 不置 `pipeBroken`。
+- **复核后的三处小修**（均先红后绿、独立提交）：
+  1. `4dd1942`：`netlinkReply` 改为按 `emit` 回调逐条发出应答，队列满即停止解析同次 `send` 中剩余消息（1 MiB / 65,000 条 `RTM_GETLINK` 单次 `send` 耗时从 `1348.2 ms` 降至 `5.54 ms`，仅余 1 槽位重发 `1.16 ms`）。
+  2. `f95f654`：`AF_NETLINK` 的 `NLM_F_DUMP` 判定放宽为 `(flags & NLM_F_DUMP) !== 0`，仅置 `NLM_F_ROOT`（`0x100`）或 `NLM_F_MATCH`（`0x200`）任一位即按 Linux 返回整表。
+  3. `06dcc3d`：`src/shared/netif.ts` 补 `txqlen=1000`，`RTM_NEWLINK` 携带 `IFLA_TXQLEN`（13），并支持 `SIOCGIFTXQLEN`（BusyBox 1.36.1 的 `ipaddress.c` 不读 `IFLA_TXQLEN` 而固定调该 ioctl）；BusyBox `ip link` / `ip addr` 现退出 0、stderr 为空且输出 `qlen 1000`。
 
 ### 2. 已知差异与行为变化
 
-- **没有 `/sys/class/net`**：盒内未挂载 sysfs，网络接口信息统一通过 `AF_NETLINK`（`NETLINK_ROUTE`）、`SIOCGIFINDEX`/`SIOCGIFNAME`、`/proc/net/dev` 与 Node `os.networkInterfaces()` 暴露（全部派生自 `src/shared/netif.ts`）。
+- **没有 `/sys/class/net`**：盒内未挂载 sysfs，网络接口信息统一通过 `AF_NETLINK`（`NETLINK_ROUTE`）、`SIOCGIFINDEX`/`SIOCGIFNAME`/`SIOCGIFTXQLEN`、`/proc/net/dev` 与 Node `os.networkInterfaces()` 暴露（全部派生自 `src/shared/netif.ts`）。
 - **UDP 零长度 `recv(2)` 不消费数据报**：原有行为，盒内 `Socket.recv` 对 `len === 0` 在流式与数据报上均不移除队首数据报（Linux 的 `recv(fd, buf, 0, 0)` 会消费一个 UDP 数据报；CPython 的 `sock.recv(0)` 自身会短路返回 `b""`）。
+- **可以以后对齐的细节差异**：
+  - `AF_NETLINK` 未置 `NLM_F_REQUEST` 的消息目前仍会应答（Linux 不应答）。
+  - `RTM_GETLINK` 既未指定 `ifi_index` 也未提供 `IFLA_IFNAME` 时返回 `-ENODEV`（Linux 返回 `-EINVAL`）。
+  - `AF_NETLINK` 发往 `groups !== 0` 的消息目前被静默丢弃。
+  - `AF_NETLINK` 的 `sendto` 目标地址 `family` 不为 `AF_NETLINK` 时返回 `EAFNOSUPPORT`（Linux 返回 `EINVAL`）。
+  - `AF_INET` 套接字附带 `SCM_RIGHTS` 时返回 `EINVAL`（Linux 忽略）。
+  - `readv` 总长度为 0（经 `F_GETFL` 校验描述符权限）与 `read(0)`（走 `K.read`）目前走的是两条路径。
 - **两处与 Linux 对齐的行为变化**（亦记入 [architecture.md](../architecture.md)）：
   - `0.0.0.0` 上的监听不再接受发往 `::1` 的连接（反过来 `::` 在 `IPV6_V6ONLY=1` 时也不再接受 IPv4；默认 `IPV6_V6ONLY=0` 的 `::` 照旧双栈接受）。
   - ICMP 数据报套接字（`socket(AF_INET, SOCK_DGRAM, IPPROTO_ICMP)`，ping 用）现返回 `EPROTONOSUPPORT`（原实现忽略 `protocol` 会按 UDP 建出）。
 - **`/etc/services` 覆盖顺序**：`Kernel` 构造时先执行 `populateBaseSystem()` 写入默认 `/etc/services`，随后 `mountImage()` 挂载镜像并替换同名文件、合并目录；镜像自带 `/etc/services` 时以镜像里的为准（当前 `demo/rootfs.h5img` 不带该文件）。
-- **盒内程序实测**：BusyBox `ip link` / `ip addr` / `ip link show lo|eth0|bad0` 均正常列出接口、MTU、MAC 与 IPv4/IPv6 地址（因 `RTM_NEWLINK` 未带 `IFLA_TXQLEN`，BusyBox 回退调未实现的 `SIOCGIFTXQLEN` 会在 stderr 打印一条无害提示 `ip: SIOCGIFTXQLEN: Not a tty`）；`curl 8.23.0` 可同时经 `127.0.0.1` 与 `[::1]` 访问同端口服务；`git 2.56.1` 与 `OpenSSH 10.6p2`（`ssh` 连接 IPv4/IPv6）工作正常。
+- **盒内程序实测**：BusyBox `ip link` / `ip addr` / `ip link show lo|eth0|bad0` 均正常列出接口、MTU、qlen 1000、MAC 与 IPv4/IPv6 地址且 stderr 为空；`curl 8.23.0` 可同时经 `127.0.0.1` 与 `[::1]` 访问同端口服务；`git 2.56.1` 与 `OpenSSH 10.6p2`（`ssh` 连接 IPv4/IPv6）工作正常。
 
