@@ -913,7 +913,7 @@ iOS、Android 的软键盘（整词提交、退格、`inputmode`）。
 Worker `importScripts`，Node 宿主 `import()`）。显示启动时只监听套接字、给出变量（`bus-gate.ts`）；**第一条连接到了才载入**，显示启动、页面接上、
 嵌入方调 `onFileAsk` 都不载入。载入前记下页面接没接着、有没有 `handler`，载入后先按它接好（页面接着就先占 portal 的名字），再按先后服务等着的连接。
 载入失败时关掉等着的连接、记一条内核日志（`bus: display.bus.js could not be loaded: …`），下一条连接来了再试。体积（gzip -9）：`display.js`
-主干 43 671、这条线第一轮 55 113、按需之后 44 068；`display.bus.js` 11 855。Node 宿主里没接页面时第一条连接从连上到得 `ServiceUnknown`
+主干 43 671、这条线第一轮 55 113、按需之后 44 068；`display.bus.js` 12 587。Node 宿主里没接页面时第一条连接从连上到得 `ServiceUnknown`
 前后都是 13–22 ms（载入前 13–16 ms）。
 
 **总线有的**：SASL 的 `AUTH`（只认 `EXTERNAL`，带或不带初始数据，裸 `AUTH` 答 `REJECTED EXTERNAL`）、`DATA`、`BEGIN`（同一块里紧跟的消息照收）、
