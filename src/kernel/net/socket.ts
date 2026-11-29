@@ -959,7 +959,7 @@ export class Socket extends File implements ScmHolder {
     const addr =
       this.domain === A.AF_INET6
         ? mappedIpv4(dest.addr)
-          ? '0:0:0:0:0:ffff:7f00:1'
+          ? addressIn(A.AF_INET6, isLocalAddress(dest) ? '127.0.0.1' : BOX_ADDRESS)
           : '0:0:0:0:0:0:0:1'
         : isLocalAddress(dest)
           ? '127.0.0.1'

@@ -802,6 +802,25 @@ print("ok")
     assert.equal(calls, 0);
   });
 
+  it('picks mapped BOX_ADDRESS as ephemeral UDP source for external IPv4-mapped IPv6 targets', async () => {
+    const out = await py(
+      t,
+      `
+import socket
+
+with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as s_loc:
+    s_loc.connect(("::ffff:127.0.0.1", 5353))
+    assert s_loc.getsockname()[0] == "::ffff:127.0.0.1", s_loc.getsockname()
+
+with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as s_ext:
+    s_ext.connect(("::ffff:8.8.8.8", 53))
+    assert s_ext.getsockname()[0] == "::ffff:10.0.2.15", s_ext.getsockname()
+print("ok")
+`,
+    );
+    assert.equal(out, 'ok\n');
+  });
+
   it('no process faulted or called an unimplemented system call', () => {
     assert.deepEqual(problems(t), []);
   });
