@@ -228,6 +228,9 @@ Node 与 Chromium 的道在云端容器里跑，Firefox 在工作站（`regress:
   `path.join(root, 'gateway/server.ts')`）；页面一侧用了边缘包就在源码里照常写（`fallback: 'lite'`、`frame`、`agent.js`），
   `USES` 的模式认得出。新的包要在 `CORE_BUNDLES` 或 `USES` 里登记，`regress.test.ts` 会提醒。缺了夹具之类的前提跑不了的步骤，
   用 `ctx.skip(步骤名, 原因)` 登记（结果文件的 `reason`，汇总里列出），不要不声不响地 `return`。
+- frame 模式（屏幕在另一个源的 iframe 里）下用 `page.mouse` 按屏幕里的东西：在 `start` 里装 `tests/e2e/frame-focus.mjs` 的
+  `pressesReach(p, () => 屏幕的 frame)`（或按前调 `pointerReaches()`）：Chromium 按合成器的命中数据送鼠标，截图或层变了之后那一下
+  会落到嵌入页面上；它先把指针挪到那一点、等屏幕的文档收到再按。页面模式不装；按完要键盘的照旧用 `clickIn()`。
 - 跑的东西在自己的代码里写出来（测试或步骤文件，或它导入的 `tests/` 下的辅助文件、用例）：用 JS 可执行文件写
   `jsExecutables: true`（变量也行，只要不是 `false`）、`--js-executables` 或 `?node=1`；用测试程序写它的名字（`/bin/spin`、
   `['spin']`、`spin.wasm`），用镜像里的程序写它的名字；画 GL、WebGPU 的程序名里或步骤里要有 GL、GPU、WebGPU 字样。

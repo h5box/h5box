@@ -1,4 +1,4 @@
-// Clicks for the browser steps that then type into a box's display, which may be in a frame on another origin.
+// Clicks and presses for the browser steps into a box's display, which may be in a frame on another origin.
 //
 // Chromium runs that frame in a process of its own and sends a key to the frame its browser process holds focused. A
 // click moves the focus there asynchronously (the frame's page focuses the screen at once, the browser hears of it
@@ -28,4 +28,63 @@ export async function clickIn(p, x, y, options) {
     .catch((err) => {
       throw new Error(`clickIn(${x}, ${y}): the iframe there did not get the focus: ${err.message}`);
     });
+}
+
+// In a frame, Chromium sends the mouse into the iframe by the compositor's hit-test data, which a page screenshot or a
+// change of the frame's layers leaves stale for a moment: a press then goes to the embedder's page, the iframe hears
+// nothing (99-display-window-fit after its screenshots; 99-display-shell-files under load, a click on a desktop icon
+// that never came). A person's pointer is over the point before they press.
+
+/**
+ * Moves page `p`'s mouse to (x, y) (the page's CSS pixels), a pixel aside and back in turn, until the document of frame
+ * `screen` has had the pointer there; the mouse ends at (x, y). Nothing to wait for where the point is outside that
+ * frame, or on a frame inside it.
+ */
+export async function pointerReaches(p, screen, x, y, ms = 10000) {
+  const box = await (await screen.frameElement()).boundingBox();
+  if (!box || x < box.x || y < box.y || x >= box.x + box.width || y >= box.y + box.height) return;
+  const inner = await screen.evaluate(
+    ([x, y]) => {
+      if (!('pointerHeard' in window)) addEventListener('pointermove', (ev) => (window.pointerHeard = [ev.clientX, ev.clientY]), true);
+      window.pointerHeard = null;
+      let at = document.elementFromPoint(x, y);
+      for (let inner = at?.shadowRoot?.elementFromPoint(x, y); inner && inner !== at; inner = at.shadowRoot?.elementFromPoint(x, y)) at = inner;
+      return at?.tagName === 'IFRAME';
+    },
+    [x - box.x, y - box.y],
+  );
+  if (inner) return;
+  for (let n = 0, end = performance.now() + ms; ; n++, await p.waitForTimeout(20)) {
+    const at = [x - (n % 2), y];
+    await p.mouse.move(...at);
+    const got = await screen.evaluate(() => window.pointerHeard);
+    if (got && Math.abs(got[0] + box.x - at[0]) < 0.5 && Math.abs(got[1] + box.y - at[1]) < 0.5) {
+      if (n % 2) await p.mouse.move(x, y);
+      return;
+    }
+    if (performance.now() >= end) throw new Error(`pointerReaches: the pointer never reached the screen's document at ${at}`);
+  }
+}
+
+/**
+ * From here on, page `p`'s presses (mouse.click, dblclick, down: at the pointer's place) wait for pointerReaches() into
+ * the frame `screen()` gives (none: no wait). Once per page; for the steps whose screen is in a frame.
+ */
+export function pressesReach(p, screen) {
+  const mouse = p.mouse;
+  if (mouse.pressesReach) return;
+  mouse.pressesReach = true;
+  const [move, click, dblclick, down] = [mouse.move, mouse.click, mouse.dblclick, mouse.down].map((f) => f.bind(mouse));
+  let at = [0, 0];
+  const reach = async (x, y) => {
+    const s = screen();
+    if (s) await pointerReaches(p, s, x, y);
+  };
+  mouse.move = async (x, y, options) => {
+    at = [x, y];
+    return move(x, y, options);
+  };
+  mouse.click = async (x, y, options) => (await reach(x, y), click(x, y, options));
+  mouse.dblclick = async (x, y, options) => (await reach(x, y), dblclick(x, y, options));
+  mouse.down = async (options) => (await reach(...at), down(options));
 }

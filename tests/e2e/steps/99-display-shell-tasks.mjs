@@ -11,7 +11,7 @@
 // evaluate in nor send input into a cross-origin frame: there the steps check what box.display says and skip the rest.
 import { linkCachedImage } from '../../integration/image-cache.ts';
 import { serveEmbedders } from '../embedders.mjs';
-import { clickIn } from '../frame-focus.mjs';
+import { clickIn, pressesReach } from '../frame-focus.mjs';
 
 const W = 1000;
 const H = 680;
@@ -150,6 +150,8 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await until(p, 'Term', async () => (await p.evaluate(() => window.box.display.launch('term.desktop').then(() => true, () => false))));
     await until(p, "Term's window", async () => (await windows(p)).find((w) => w.app === 'term.desktop'), 30000);
     const s = screenOf(p, frame);
+    // Every press of the mouse into the frame waits for the frame to have the pointer there (pointerReaches()).
+    if (frame && s && browserName !== 'firefox') pressesReach(p, () => screenOf(p, frame));
     if (s) await s.evaluate(() => {
       window.violations = [];
       document.addEventListener('securitypolicyviolation', (e) => window.violations.push(`${e.violatedDirective} ${e.blockedURI}`));

@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { linkCachedImage } from '../../integration/image-cache.ts';
 import { serveEmbedders } from '../embedders.mjs';
-import { clickIn } from '../frame-focus.mjs';
+import { clickIn, pressesReach } from '../frame-focus.mjs';
 
 const PROGRAMS = ['busybox', 'bash', 'foot', 'sdl3-demo'];
 const NEEDS = ['foot.wasm', 'foot-data.tar.gz', 'foot.desktop', 'foot.svg', 'foot.png', 'sdl3-demo.desktop', 'busybox.wasm', 'bash.wasm', 'sdl3-demo.wasm'];
@@ -138,6 +138,8 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
   /** boot(), enable(), attach() with `options`: in this page, or in a frame on another origin; when attach() was called. */
   const start = async (p, frame, options, w = 900, h = 600) => {
     const movable = await p.evaluate(() => typeof Element.prototype.moveBefore === 'function');
+    // Every press of the mouse into the frame waits for the frame to have the pointer there (pointerReaches()).
+    if (frame && browserName !== 'firefox') pressesReach(p, () => screenOf(p, frame));
     return p.evaluate(
       async ([url, movable, w, h, options, image]) => {
         const container = window.g.container(w, h);
