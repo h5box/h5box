@@ -9,6 +9,7 @@ import * as A from '../../shared/abi.ts';
 import { decodeOsBytes, encodeOsBytes } from '../../shared/codec.ts';
 import type { KDirent, KStat } from '../../shared/kcalls.ts';
 import { K } from '../../shared/kcalls.ts';
+import { currentFrame, withFrame } from '../asynccontext.ts';
 import type { AnyObject, Binding, Runtime } from '../runtime.ts';
 import type { Sys } from '../sys.ts';
 import { UV_ENOTSUP } from '../uv.ts';
@@ -1212,67 +1213,110 @@ function deliver(rt: Runtime, req: unknown, value: unknown, kUsePromises: symbol
 const FS_EVENT_MASK =
   A.IN_ATTRIB | A.IN_CREATE | A.IN_MODIFY | A.IN_DELETE | A.IN_DELETE_SELF | A.IN_MOVE_SELF | A.IN_MOVED_FROM | A.IN_MOVED_TO;
 
-/** fs.watch(): one inotify descriptor per watcher, read when the loop sees it ready (libuv's uv_fs_event). */
+/** fs.watch(): one shared inotify descriptor per loop (as libuv's uv_fs_event), dispatching by watch descriptor. */
 export function createFsEventBinding(rt: Runtime): Binding {
+  let inotifyFd = -1;
+  let inotifyGen = 0;
+  const byWd = new Map<number, Set<FSEvent>>();
+
+  const closeSharedIfUnused = (): void => {
+    if (byWd.size > 0 || inotifyFd < 0) return;
+    rt.loop.watch(inotifyFd, 0, () => {});
+    rt.sys.call(K.close, inotifyFd);
+    inotifyFd = -1;
+    inotifyGen++;
+  };
+
+  const drain = (): void => {
+    for (;;) {
+      if (inotifyFd < 0) return;
+      const gen = inotifyGen;
+      const r = rt.sys.call(K.read, inotifyFd, 64 * 1024);
+      if (!(r instanceof Uint8Array) || r.length === 0) return;
+      const view = new DataView(r.buffer, r.byteOffset, r.byteLength);
+      for (let p = 0; p < r.length; ) {
+        const wd = view.getInt32(p, true);
+        const mask = view.getUint32(p + 4, true);
+        const len = view.getUint32(p + 12, true);
+        const raw = r.subarray(p + 16, p + 16 + len);
+        const end = raw.indexOf(0);
+        const eventName = len > 0 ? raw.subarray(0, end < 0 ? len : end) : null;
+        p += 16 + len;
+        if (mask & A.IN_IGNORED) continue;
+        const watchers = byWd.get(wd);
+        if (!watchers || watchers.size === 0) continue;
+        const eventType = mask & ~(A.IN_ATTRIB | A.IN_MODIFY) ? 'rename' : 'change';
+        // Snapshot: a callback may close this or another watcher on the same wd.
+        for (const w of [...watchers]) {
+          if (w.wd !== wd) continue;
+          w.deliver(eventType, eventName);
+          // A callback may close the last watcher (closing inotifyFd) and open a new one whose wd restarts at 1.
+          if (inotifyGen !== gen) return;
+        }
+      }
+    }
+  };
+
   class FSEvent extends HandleWrap {
     onchange: ((status: number, eventType: string, filename: unknown) => void) | null = null;
-    private fd = -1;
+    wd = -1;
     private name = '';
     private encoding = 'utf8';
+    private frame: unknown = undefined;
 
     constructor() {
       super(rt, PROVIDER.FSEVENTWRAP);
     }
 
     get initialized(): boolean {
-      return this.fd >= 0;
+      return this.wd >= 0;
     }
 
     /** Recursive watches are lib's job on Linux (internal/fs/recursive_watch.js), as with libuv. */
     start(filename: unknown, persistent: boolean, _recursive: boolean, encoding: string): number {
       const path = typeof filename === 'string' ? filename : utf8Decode(bytes(filename as ArrayBufferView));
-      const fd = rt.sys.n(K.inotify_init1, A.IN_NONBLOCK | A.IN_CLOEXEC);
-      if (fd < 0) return fd;
-      const wd = rt.sys.n(K.inotify_add_watch, fd, path, FS_EVENT_MASK);
+      if (inotifyFd < 0) {
+        const fd = rt.sys.n(K.inotify_init1, A.IN_NONBLOCK | A.IN_CLOEXEC);
+        if (fd < 0) return fd;
+        inotifyFd = fd;
+        withFrame(undefined, () => rt.loop.watch(inotifyFd, A.EPOLLIN, drain));
+      }
+      const wd = rt.sys.n(K.inotify_add_watch, inotifyFd, path, FS_EVENT_MASK);
       if (wd < 0) {
-        rt.sys.call(K.close, fd);
+        closeSharedIfUnused();
         return wd;
       }
-      this.fd = fd;
+      this.wd = wd;
       this.name = path.slice(path.lastIndexOf('/') + 1);
       this.encoding = encoding;
-      rt.loop.watch(fd, A.EPOLLIN, () => this.drain());
+      this.frame = currentFrame();
+      let set = byWd.get(wd);
+      if (!set) byWd.set(wd, (set = new Set()));
+      set.add(this);
       this.setActive(true);
       if (!persistent) this.unref();
       return 0;
     }
 
-    private drain(): void {
-      for (;;) {
-        const r = rt.sys.call(K.read, this.fd, 64 * 1024);
-        if (!(r instanceof Uint8Array) || r.length === 0) return;
-        const view = new DataView(r.buffer, r.byteOffset, r.byteLength);
-        for (let p = 0; p < r.length; ) {
-          const mask = view.getUint32(p + 4, true);
-          const len = view.getUint32(p + 12, true);
-          const raw = r.subarray(p + 16, p + 16 + len);
-          const end = raw.indexOf(0);
-          const name = len > 0 ? raw.subarray(0, end < 0 ? len : end) : utf8Encode(this.name);
-          p += 16 + len;
-          if (mask & A.IN_IGNORED) continue;
-          const eventType = mask & ~(A.IN_ATTRIB | A.IN_MODIFY) ? 'rename' : 'change';
-          const filename = this.encoding === 'buffer' ? rt.require('buffer').Buffer.from(name) : decodeBytes(name, encodingNumber(this.encoding));
-          rt.call(() => this.onchange?.(0, eventType, filename));
-          if (this.fd < 0) return;
-        }
-      }
+    deliver(eventType: string, eventName: Uint8Array | null): void {
+      const name = eventName ?? utf8Encode(this.name);
+      const filename = this.encoding === 'buffer' ? rt.require('buffer').Buffer.from(name) : decodeBytes(name, encodingNumber(this.encoding));
+      withFrame(this.frame, () => rt.call(() => this.onchange?.(0, eventType, filename)));
     }
 
     protected release(): void {
-      if (this.fd < 0) return;
-      rt.loop.watch(this.fd, 0, () => {});
-      rt.sys.call(K.close, this.fd);
-      this.fd = -1;
+      if (this.wd < 0) return;
+      const wd = this.wd;
+      this.wd = -1;
+      const set = byWd.get(wd);
+      if (set) {
+        set.delete(this);
+        if (set.size === 0) {
+          byWd.delete(wd);
+          if (inotifyFd >= 0) rt.sys.call(K.inotify_rm_watch, inotifyFd, wd);
+        }
+      }
+      closeSharedIfUnused();
     }
   }
   return { FSEvent };

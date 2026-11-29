@@ -58,7 +58,7 @@ const DIRECT_EVAL = /\beval\s*\(/;
 const EVAL_HOOK = '__h5box_eval';
 
 /** The file of the code that called `fn` (V8's stack trace API, or src/nodejs/stack.ts's; undefined where frames have no file). */
-function callerFile(fn: Function): string | undefined {
+export function callerFile(fn: Function): string | undefined {
   const { prepareStackTrace, stackTraceLimit } = Error as unknown as AnyObject;
   try {
     Object.assign(Error, { stackTraceLimit: 1, prepareStackTrace: (_: unknown, sites: AnyObject[]) => sites[0] });

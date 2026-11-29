@@ -14,15 +14,61 @@ import { LANGUAGE_GLOBALS } from '../host.ts';
 import { utf8Decode } from './buffer.ts';
 import { concat } from './core.ts';
 import { shiftFirstLine } from '../edits.ts';
-import { createModuleWrapBinding } from './esm.ts';
+import { callerFile, createModuleWrapBinding } from './esm.ts';
 import { pausable } from './inspector.ts';
 
 const indirectEval = eval;
 /** The engine's Function constructor: parses a body on its own, without running it (checkScriptSyntax). */
 const NativeFunction = Function;
 const NativeProxy = Proxy;
-/** Runs `code` with `scope`'s properties as the innermost variables (the emulated vm context). */
-const evalInScope = new Function('scope', 'code', 'with (scope) { return eval(code); }') as (scope: object, code: string) => unknown;
+/** Runs code with a context proxy's properties as the innermost variables (the emulated vm context). */
+const evalInScope = new Function('__h5box_s', '__h5box_c', 'with (__h5box_s) { return eval(__h5box_c); }') as (
+  scope: object,
+  code: string,
+) => unknown;
+/** Compiles a function expression inside `this` (the context proxy) with zero named parameters so no wrapper names leak. */
+const compileInScope = new Function('with (this) { return eval(arguments[0]); }') as (this: object, code: string) => unknown;
+/** Language globals present in this realm, precomputed once so globalProxy traps never probe globalThis. */
+const REALM_LANGUAGE_GLOBALS = new Set<string>([...LANGUAGE_GLOBALS].filter((k) => k === 'globalThis' || k in globalThis));
+const REALM_LANGUAGE_GLOBAL_LIST = [...REALM_LANGUAGE_GLOBALS];
+const READONLY_GLOBALS = new Set<string>(['Infinity', 'NaN', 'undefined']);
+const globalProtoCandidate = Object.getPrototypeOf(globalThis);
+const CLEAN_GLOBAL_PROTO =
+  globalProtoCandidate &&
+  globalProtoCandidate !== Object.prototype &&
+  REALM_LANGUAGE_GLOBAL_LIST.every((k) => !(k in globalProtoCandidate))
+    ? globalProtoCandidate
+    : null;
+const SIMPLE_PARAM_LIST = /^\s*[A-Za-z_$][\w$]*(?:\s*,\s*[A-Za-z_$][\w$]*)*\s*$/;
+const NEEDS_REWRITE = /\b(?:import\s*\(|eval\s*\(|await\b)/;
+const NEEDS_THIS_BIND = /\b(?:this|eval)\b/;
+const COMPILE_UNSCOPABLES = Object.freeze(Object.assign(Object.create(null), { eval: true, arguments: true }));
+const EVAL_UNSCOPABLES = Object.freeze(Object.assign(Object.create(null), { eval: true }));
+/** Maps proxied context Functions (and ContextFunction itself) to their underlying function for Function.prototype.toString. */
+const proxiedFunctionTargets = new WeakMap<Function, Function>();
+const nativeFunctionToString = Function.prototype.toString;
+let functionToStringInstalled = false;
+
+/** Unwraps proxied vm context functions in Function.prototype.toString (installed once before --frozen-intrinsics). */
+function installFunctionToStringUnwrap(): void {
+  if (functionToStringInstalled) return;
+  functionToStringInstalled = true;
+  const desc = Reflect.getOwnPropertyDescriptor(Function.prototype, 'toString');
+  if (!desc?.configurable && !desc?.writable) return;
+  const toString = {
+    toString(this: Function): string {
+      const target = typeof this === 'function' ? proxiedFunctionTargets.get(this) : undefined;
+      return nativeFunctionToString.call(target ?? this);
+    },
+  }.toString;
+  proxiedFunctionTargets.set(toString, nativeFunctionToString);
+  Object.defineProperty(Function.prototype, 'toString', {
+    value: toString,
+    writable: true,
+    enumerable: false,
+    configurable: true,
+  });
+}
 
 function sourceMapURL(code: string): string | undefined {
   return /\/\/[#@] sourceMappingURL=(\S+)\s*$/.exec(code)?.[1];
@@ -193,6 +239,7 @@ export function standinFileKey(sys: Sys, filename: string, files: Set<string>): 
 }
 
 export function createModuleBindings(rt: Runtime): Record<string, () => Binding> {
+  installFunctionToStringUnwrap();
   const compile = (code: string, filename: string): unknown => indirectEval(`${code}\n//# sourceURL=${filename}`);
   /**
    * Source with its dynamic import() calls going to the box's loader and its awaits carrying the async context
@@ -222,42 +269,225 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
   };
 
   /**
+   * Function constructor for an emulated vm context: compiles functions inside the context's global proxy and,
+   * when a sloppy-mode function mentions `this` or `eval`, binds an omitted receiver (undefined/null) to that
+   * proxy so idioms like `new Function('return this')()` (Istanbul/Jest coverage, lodash, core-js) see the
+   * sandbox global rather than the outer realm's globalThis.
+   */
+  const contextFunction = (context: AnyObject, env: ContextEnv): AnyObject => {
+    const { global: proxy, scope } = env;
+    const ContextFunction = function Function(this: unknown, ...args: unknown[]) {
+      const n = args.length;
+      let params = '';
+      let simpleParams = true;
+      let p0 = '';
+      let p1 = '';
+      let parts: string[] | null = null;
+      if (n === 2) {
+        p0 = String(args[0]);
+        params = p0;
+        simpleParams = SIMPLE_PARAM_LIST.test(p0);
+      } else if (n === 3) {
+        p0 = String(args[0]);
+        p1 = String(args[1]);
+        simpleParams = SIMPLE_PARAM_LIST.test(p0) && SIMPLE_PARAM_LIST.test(p1);
+        params = `${p0},${p1}`;
+      } else if (n > 3) {
+        parts = new Array(n - 1);
+        for (let i = 0; i < n - 1; i++) {
+          const p = String(args[i]);
+          parts[i] = p;
+          if (simpleParams && !SIMPLE_PARAM_LIST.test(p)) simpleParams = false;
+        }
+        params = parts.join(',');
+      }
+      const raw = n ? String(args[n - 1]) : '';
+      const needsRewrite = raw.length > 0 && NEEDS_REWRITE.test(raw);
+      // Simple ASCII parameter lists + a body with no `}` cannot break out of the function wrapper;
+      // anything else is syntax-checked by the engine's Function parser first without executing, reusing
+      // the already-coerced strings so hostile toString() methods cannot cause TOCTOU mismatches.
+      if (!simpleParams || needsRewrite || raw.includes('}')) {
+        if (n === 1) NativeFunction(raw);
+        else if (n === 2) NativeFunction(p0, raw);
+        else if (n === 3) NativeFunction(p0, p1, raw);
+        else if (parts) NativeFunction(...parts, raw);
+      }
+      const body = needsRewrite
+        ? imports(raw, callerFile(ContextFunction) ?? 'anonymous', context[rt.privateSymbols.host_defined_option_symbol])
+        : raw;
+      const inner = env.compile(() => compileInScope.call(scope, `(function anonymous(${params}\n) {\n${body}\n})`) as Function);
+      let fn: Function = inner;
+      if ((raw.length > 0 && NEEDS_THIS_BIND.test(raw)) || (params.length > 0 && NEEDS_THIS_BIND.test(params))) {
+        let strict = false;
+        try {
+          void inner.caller;
+        } catch {
+          strict = true;
+        }
+        if (!strict) {
+          fn = new NativeProxy(inner, {
+            apply: (target, thisArg, argArray) =>
+              Reflect.apply(target, thisArg === undefined || thisArg === null ? proxy : thisArg, argArray),
+          });
+          proxiedFunctionTargets.set(fn, inner);
+        }
+      }
+      if (new.target && new.target !== ContextFunction) Object.setPrototypeOf(fn, new.target.prototype);
+      return fn;
+    };
+    Object.defineProperty(ContextFunction, 'name', { value: 'Function', configurable: true });
+    Object.defineProperty(ContextFunction, 'length', { value: 1, configurable: true });
+    Object.defineProperty(ContextFunction, 'prototype', { value: NativeFunction.prototype, writable: false });
+    proxiedFunctionTargets.set(ContextFunction, NativeFunction);
+    return ContextFunction;
+  };
+
+  /**
    * The global of a context, `this` and `globalThis` in its scripts: as V8's global proxy, the context's
    * properties, and the language's globals where it has none (this realm's: Node's internal/util takes RegExp
    * from a new context's `this`). Writes go to the context object (jsdom defines its window's properties
-   * through it). Other names a context does not have still resolve to this realm's globals.
+   * through it). A separate `scope` proxy backs `with (...)` so deleted language globals still bind inside
+   * the context (preventing `delete this.Math; Math = 5` from mutating the outer realm's globals) while
+   * `'Math' in this` remains false.
    */
-  const globalProxies = new WeakMap<AnyObject, AnyObject>();
-  const proxyHidden = new WeakMap<AnyObject, Set<string>>();
-  const globalProxy = (context: AnyObject): AnyObject => {
-    let proxy = globalProxies.get(context);
-    if (!proxy) {
+  interface ContextEnv {
+    global: AnyObject;
+    scope: AnyObject;
+    setHoist(names: string[], on: boolean): void;
+    evalWith<T>(fn: () => T): T;
+    compile<T>(fn: () => T): T;
+  }
+  const contextEnvs = new WeakMap<AnyObject, ContextEnv>();
+  const contextEnv = (context: AnyObject): ContextEnv => {
+    let env = contextEnvs.get(context);
+    if (!env) {
       const hidden = new Set<string>();
-      const fallback = (k: string | symbol) => typeof k === 'string' && !(k in context) && LANGUAGE_GLOBALS.has(k);
-      proxy = new NativeProxy(context, {
-        get: (t, k) => (fallback(k) ? (k === 'globalThis' ? proxy : (globalThis as AnyObject)[k as string]) : Reflect.get(t, k)),
+      const deleted = new Set<string>();
+      // Bit 1: hoist `hidden` non-empty; bit 2: one-shot hide `eval` for evalInScope; bit 4: hide `eval`/`arguments` in compileInScope.
+      let scopeGuard = 0;
+      let contextFn: AnyObject | null = null;
+      let global!: AnyObject;
+      let scope!: AnyObject;
+      const getTrap = (t: AnyObject, k: string | symbol): unknown => {
+        if (REALM_LANGUAGE_GLOBALS.has(k as string) && (deleted.size === 0 || !deleted.has(k as string)) && !(k in t)) {
+          return k === 'globalThis' ? global : k === 'Function' ? (contextFn ??= contextFunction(context, env!)) : (globalThis as AnyObject)[k as string];
+        }
+        return t[k as string];
+      };
+      const setTrap = (t: AnyObject, k: string | symbol, v: unknown, receiver: unknown): boolean => {
+        if ((k === 'Infinity' || k === 'NaN' || k === 'undefined') && (deleted.size === 0 || !deleted.has(k)) && !(k in t)) {
+          return false;
+        }
+        return Reflect.set(t, k, v, receiver === global || receiver === scope ? t : receiver);
+      };
+      const deleteTrap = (t: AnyObject, k: string | symbol): boolean => {
+        if (REALM_LANGUAGE_GLOBALS.has(k as string)) {
+          if ((deleted.size === 0 || !deleted.has(k as string)) && !(k in t)) {
+            if (READONLY_GLOBALS.has(k as string)) return false;
+            deleted.add(k as string);
+            return true;
+          }
+          const ok = Reflect.deleteProperty(t, k);
+          if (ok) deleted.add(k as string);
+          return ok;
+        }
+        return Reflect.deleteProperty(t, k);
+      };
+      global = new NativeProxy(context, {
+        get: getTrap,
+        set: setTrap,
+        deleteProperty: deleteTrap,
         has: (t, k) => {
-          if (typeof k === 'string' && hidden.has(k)) return false;
-          return fallback(k) || Reflect.has(t, k);
+          if ((scopeGuard & 1) !== 0 && hidden.has(k as string)) return false;
+          if (REALM_LANGUAGE_GLOBALS.has(k as string) && (deleted.size === 0 || !deleted.has(k as string))) return true;
+          return k in t;
+        },
+        ownKeys: (t) => {
+          const keys = Reflect.ownKeys(t);
+          if (!Object.isExtensible(t)) return keys;
+          const proto = Object.getPrototypeOf(t);
+          const cleanProto = proto === null || proto === Object.prototype || (CLEAN_GLOBAL_PROTO !== null && proto === CLEAN_GLOBAL_PROTO);
+          if (keys.length === 0 && deleted.size === 0 && cleanProto) return REALM_LANGUAGE_GLOBAL_LIST.slice();
+          const own = keys.length > 0 ? new Set(keys) : null;
+          for (let i = 0; i < REALM_LANGUAGE_GLOBAL_LIST.length; i++) {
+            const k = REALM_LANGUAGE_GLOBAL_LIST[i];
+            if ((deleted.size === 0 || !deleted.has(k)) && (!own || !own.has(k)) && (cleanProto || !(k in t))) keys.push(k);
+          }
+          return keys;
+        },
+        getOwnPropertyDescriptor: (t, k) => {
+          const d = Reflect.getOwnPropertyDescriptor(t, k);
+          if (d) return d;
+          if (!REALM_LANGUAGE_GLOBALS.has(k as string) || (deleted.size > 0 && deleted.has(k as string)) || !Object.isExtensible(t) || k in t) {
+            return undefined;
+          }
+          return {
+            value: k === 'globalThis' ? global : k === 'Function' ? (contextFn ??= contextFunction(context, env!)) : (globalThis as AnyObject)[k as string],
+            writable: !READONLY_GLOBALS.has(k as string),
+            enumerable: false,
+            configurable: true,
+          };
         },
       });
-      globalProxies.set(context, proxy);
-      proxyHidden.set(context, hidden);
-      proxyHidden.set(proxy, hidden);
+      scope = new NativeProxy(context, {
+        get: (t, k) => {
+          if ((scopeGuard & 6) !== 0 && k === Symbol.unscopables) {
+            if ((scopeGuard & 4) !== 0) return COMPILE_UNSCOPABLES;
+            scopeGuard &= ~2;
+            return EVAL_UNSCOPABLES;
+          }
+          return getTrap(t, k);
+        },
+        set: setTrap,
+        deleteProperty: deleteTrap,
+        has: (t, k) => {
+          if ((scopeGuard & 1) !== 0 && hidden.has(k as string)) return false;
+          if (REALM_LANGUAGE_GLOBALS.has(k as string)) return true;
+          return k in t;
+        },
+      });
+      env = {
+        global,
+        scope,
+        setHoist(names: string[], on: boolean) {
+          if (on) {
+            for (let i = 0; i < names.length; i++) hidden.add(names[i]);
+            if (hidden.size > 0) scopeGuard |= 1;
+          } else {
+            hidden.clear();
+            scopeGuard &= ~1;
+          }
+        },
+        evalWith<T>(fn: () => T): T {
+          scopeGuard |= 2;
+          try {
+            return fn();
+          } finally {
+            scopeGuard &= ~2;
+          }
+        },
+        compile<T>(fn: () => T): T {
+          const prev = scopeGuard & 4;
+          scopeGuard |= 4;
+          try {
+            return fn();
+          } finally {
+            if (!prev) scopeGuard &= ~4;
+          }
+        },
+      };
+      contextEnvs.set(context, env);
+      contextEnvs.set(global, env);
     }
-    return proxy;
+    return env;
   };
   const evalInContext = (context: AnyObject, code: string): unknown => {
-    const global = globalProxy(context);
-    return evalInScope.call(global, global, code);
+    const env = contextEnv(context);
+    return env.evalWith(() => evalInScope.call(env.global, env.scope, code));
   };
   Object.defineProperty(globalThis, '__h5box_vm_hoist', {
     value: (context: AnyObject, names: string[], on: boolean) => {
-      const hidden = proxyHidden.get(context);
-      if (!hidden) return;
-      if (on) {
-        for (let i = 0; i < names.length; i++) hidden.add(names[i]);
-      } else hidden.clear();
+      contextEnvs.get(context)?.setHoist(names, on);
     },
     configurable: true,
   });
@@ -420,7 +650,7 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
         let fn: unknown;
         try {
           const scopes: AnyObject[] = [];
-          if (parsingContext && typeof parsingContext === 'object') scopes.push(globalProxy(parsingContext as AnyObject));
+          if (parsingContext && typeof parsingContext === 'object') scopes.push(contextEnv(parsingContext as AnyObject).scope);
           if (extensions && extensions.length) scopes.push(...extensions);
           if (scopes.length > 0) {
             const chain = scopes.map((_, idx) => `with(__s[${idx}])`).join(' ');
@@ -442,8 +672,7 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
       makeContext(sandbox: AnyObject | symbol, ...rest: unknown[]) {
         let context = sandbox as AnyObject;
         if (typeof sandbox === 'symbol') {
-          context = globalProxy(Object.create(null));
-          globalProxies.set(context, context);
+          context = contextEnv(Object.create(null)).global;
         }
         Object.defineProperty(context, contextSymbol, { value: context, configurable: true });
         setHdo(context, rest[5]);
