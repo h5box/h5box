@@ -573,8 +573,10 @@ function createEnv(
   wakeSab?: SharedArrayBuffer,
 ): { proxy: AnyObject; share: (wakeSab: SharedArrayBuffer) => SharedArrayBuffer } {
   const store: Record<string, string> = {};
+  // Only '__proto__' would reach Object.prototype's accessor: any other key becomes an own data property either way.
   const setOwn = (target: Record<string, string>, key: string, value: string): void => {
-    Object.defineProperty(target, key, { value, writable: true, enumerable: true, configurable: true });
+    if (key !== '__proto__') target[key] = value;
+    else Object.defineProperty(target, key, { value, writable: true, enumerable: true, configurable: true });
   };
   const makeAlive = (sab: SharedArrayBuffer): ((tid: number) => boolean) => {
     const words = new Int32Array(sab);
@@ -593,10 +595,10 @@ function createEnv(
   let warnedNonPrimitive = false;
   const assign = (target: Record<string, string>, key: string | symbol, value: unknown): boolean => {
     if (
-      rt.options['--pending-deprecation'] &&
       typeof value !== 'string' &&
       typeof value !== 'number' &&
       typeof value !== 'boolean' &&
+      rt.options['--pending-deprecation'] &&
       !warnedNonPrimitive &&
       typeof rt.process.emitWarning === 'function'
     ) {
