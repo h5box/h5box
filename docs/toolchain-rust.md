@@ -349,7 +349,7 @@ done
 
 由镜像通过 `--programs wl-copy,wl-paste` 点名安装。用前启用显示。复制 HTML、PNG 时用
 `--type text/html`、`--type image/png` 指定类型。程序包未带 MIME 识别数据库，自动识别仅区分普通文本与二进制。
-用法和权限见 [剪贴板](display.md#剪贴板)，程序包见 [第三方程序清单](third-party-programs.md#下一个带程序包的版本要加的未发布)。
+用法和权限见 [剪贴板](display.md#剪贴板)，程序包见 [第三方程序清单](third-party-programs.md#v060-相对-v050-的改动)。
 
 ## ArtCraft 应用
 

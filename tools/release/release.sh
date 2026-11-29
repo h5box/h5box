@@ -2,15 +2,16 @@
 # release.sh <version> [<date, YYYY-MM-DD>]: the two attachments of an h5box release that carries the program
 # package (docs/third-party-programs.md: h5box-apps-<version>.tar.gz and h5box-apps-<version>-source.tar), from
 # scratch: stage.sh, finalize.sh, check.sh, one after another. Nothing is uploaded. It needs sh, GNU tar, gzip,
-# xz, sha256sum, unzip and the files named by these variables (absolute paths, or relative to where it is started):
+# xz, sha256sum, unzip, patch, python3 and node (check.sh: check-upstream-icons.py, tools/toolchain/desktop.mjs of the
+# checkout it runs from) and the files named by these variables (absolute paths, or relative to where it is started):
 #
 #   RELEASE_OUT     where the release is made (made if it is not there): stage/ (the attachments laid out), the
 #                   two attachments and their SHA256SUMS, archive/ (the sources that components.tsv's omit lines
 #                   leave out of the source attachment, with their SHA256SUMS: kept here, not released) and work/
 #                   (the documents filled in, apps.sha256, source.sha256, what stage.sh read and wrote)
-#   RELEASE_PREV    the stage/ of the release this one builds on (the one after 0.5.0 on 0.5.0's), with its
+#   RELEASE_PREV    the stage/ of the release this one builds on (0.7.0 on 0.6.0's), with its
 #                   h5box-apps-<previous>/ and h5box-apps-<previous>-source/, and the archive/ next to it (what that
-#                   release's omit lines left out: the previous source too); RELEASE_PREV_VERSION (default 0.5.0)
+#                   release's omit lines left out: the previous source too); RELEASE_PREV_VERSION (default 0.6.0)
 #                   names it. Read only: what is unchanged is a hard link to its file, so it must be on the same
 #                   file system as RELEASE_OUT
 #   RELEASE_APPS    the program package (.tgz) the release's regression ran with
@@ -23,14 +24,15 @@
 #                   names) and wheels/ (<name>.crates.txt of each Rust extension and of each cargo line's
 #                   program, as its build wrote it: wheels/build.sh, rust/build-wgpu-rs.sh in tools/toolchain)
 #
-#   RELEASE_OUT=/data/rel RELEASE_PREV=/data/rel-0.5.0/stage RELEASE_APPS=/data/apps.tgz \
+#   RELEASE_OUT=/data/rel RELEASE_PREV=/data/rel-0.6.0/stage RELEASE_APPS=/data/apps.tgz \
 #     RELEASE_INPUTS=/data/rel-inputs tools/release/release.sh <version> <YYYY-MM-DD>
 #
 # What changed since the previous release is written in stage.sh (node.jsexe's commit, what it adds or drops by
 # name), in components.tsv (the wheels and the commits they were built with, what their recipes' sources are,
 # what the rebuilt programs' scripts pin) and in the documents, THIRD-PARTY.md.in, README-bin.md.in and
 # README-src.md.in here (edited by hand for each release; stage.sh fills in the numbers and the wheels' rows).
-# As they are, they make the attachments of the release after 0.5.0 on 0.5.0's.
+# As they are, they make the attachments of 0.7.0 on 0.6.0's, but for node.jsexe's commit and sha256 in stage.sh
+# (still 0.6.0's until 0.7.0's release regression has run).
 set -eu
 [ $# -ge 1 ] && [ $# -le 2 ] || { echo "usage: release.sh <version> [YYYY-MM-DD]" >&2; exit 2; }
 here=$(cd "$(dirname "$0")" && pwd)

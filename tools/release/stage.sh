@@ -14,9 +14,9 @@
 # files and the wheels' rows filled in. It writes work/apps.sha256 and work/source.sha256; check.sh checks the
 # attachments. Light: links, small copies, sha256sum.
 #
-# As it is, it stages the release after 0.5.0 on 0.5.0 (its stage/, and the archive/ next to it): busybox.wasm and
-# bash.wasm rebuilt, the Rust programs rebuilt on sc1, the wgpu, eframe, clipboard, WordCraft and GridCraft programs
-# added, node.jsexe and node-amaro.js the regression's.
+# As it is, it stages 0.7.0 on 0.6.0 (its stage/, and the archive/ next to it), with the package apps-sc1j.tgz:
+# WordCraft and GridCraft rebuilt (renamed, h5box's icons; wordcraft.wasm and gridcraft.wasm again with the EGL resize
+# fix), egui-glow-demo.wasm rebuilt, foot.desktop changed, node.jsexe and node-amaro.js the regression's.
 set -eu
 [ $# -eq 1 ] || { echo "usage: stage.sh <version>" >&2; exit 2; }
 V=$1
@@ -29,7 +29,7 @@ R=$(cd "$RELEASE_OUT" && pwd)
 PREV=$(cd "$RELEASE_PREV" && pwd)
 IN=$(cd "$RELEASE_INPUTS" && pwd)
 APPS=$(cd "$(dirname "$RELEASE_APPS")" && pwd)/$(basename "$RELEASE_APPS")
-P=${RELEASE_PREV_VERSION:-0.5.0}
+P=${RELEASE_PREV_VERSION:-0.6.0}
 OLD_BIN=$PREV/h5box-apps-$P
 OLD_SRC=$PREV/h5box-apps-$P-source
 OLD_ARC=$(cd "$PREV/.." && pwd)/archive
@@ -44,8 +44,10 @@ NODE_SHA256=3bdf817d2e67d7fa55f029175f251916b5683fb5afd5885e584cb9c1631bba6e
 # patches/ of the source attachment: this commit's tools/toolchain/patches, rust/patches and wheels/*.patch.
 PATCHES_COMMIT=cfe29cd
 # What the previous release's source attachment has that nothing in this package was built from any more: the
-# tree of its node.jsexe. (h5box-6aa95a0.tar.gz stays when NODE_COMMIT moves on: python3.wasm's prepare-wasm.)
-DROPPED='./h5box/h5box-070b214.tar.gz'
+# trees of its node.jsexe, WordCraft and GridCraft (b349dd4, 9d7de04, bfbf718; NODE_COMMIT, WORDCRAFT_COMMIT and
+# GRIDCRAFT_COMMIT add this release's). A name it lacks is no error. (h5box-6aa95a0.tar.gz stays when NODE_COMMIT
+# moves on: python3.wasm's prepare-wasm.)
+DROPPED='./h5box/h5box-b349dd4.tar.gz ./h5box/h5box-9d7de04.tar.gz ./h5box/h5box-bfbf718.tar.gz'
 tab=$(printf '\t')
 mkdir -p "$W"
 cd "$W"
@@ -54,6 +56,8 @@ TMPD=$W/tmp
 . "$here/lib.sh"
 WORDCRAFT_COMMIT=$(rows cargo | awk -F '\t' '$1 == "wordcraft" {print $2}')
 GRIDCRAFT_COMMIT=$(rows cargo | awk -F '\t' '$1 == "gridcraft" {print $2}')
+WORDCRAFT_CLI_COMMIT=$(rows cargo | awk -F '\t' '$1 == "wordcraft-cli" {print $2}')
+GRIDCRAFT_CLI_COMMIT=$(rows cargo | awk -F '\t' '$1 == "gridcraft-cli" {print $2}')
 
 # --- binary: apps/ ---------------------------------------------------------------------------------
 tar -xzf "$APPS" -C tmp/apps
@@ -108,6 +112,10 @@ if [ -f "$OLD_ARC/SHA256SUMS" ]; then
 fi
 cp -al "$OLD_BIN/LICENSES" "$BIN/LICENSES"
 rm -f "$BIN/LICENSES/rust-crates/crates.tsv" "$BIN/LICENSES/rust-crates/git-crates.tsv"
+# Licence files of the previous release that components.tsv no longer names: the upstream app icons' notes.
+rm -f "$BIN/LICENSES/wordcraft/assets/app-icon/README.md" "$BIN/LICENSES/gridcraft/assets/app-icon/README.md" \
+  "$BIN/LICENSES/gridcraft/assets/app-icon/LICENSE.txt"
+find "$BIN/LICENSES/wordcraft" "$BIN/LICENSES/gridcraft" -type d -empty -delete
 
 # The wheels' sources but the build tools, each with its licence files; what the previous release has is its own.
 # A component's licence files are its first source's; check.sh fails when another version's differ. new.tsv:
@@ -302,7 +310,7 @@ done < new.tsv > WHEEL_COMPONENTS.md
 rust=$({ awk -F '\t' '$4 == "rust" { print $1 }' wheels.tsv; rows cargo | cut -f1; } | awk '{ printf "%s%s", sep, $1; sep = "、" }')
 [ -z "$rust" ] || printf '| %s 链接的 crate | 见 rust/crates/crates.tsv | 宽松许可（各 crate 一行，见 LICENSES/rust-crates/crates.tsv） | <https://crates.io/> | rust/crates/*.crate（各自链接的见 `rust/<名字>.crates.txt`）；只进宽松许可程序的不附：<https://static.crates.io/crates/>，名字、版本与 sha256 见 `rust/crates/crates.tsv` | — | `LICENSES/rust-crates/` |\n' "$rust" >> WHEEL_COMPONENTS.md
 for d in THIRD-PARTY README-bin README-src; do
-  sed -e "s/@VERSION@/$V/g" -e "s/@NFILES@/$nfiles/g" -e "s/@NWHEELS@/$nwheels/g" -e "s/@NODE_COMMIT@/$NODE_COMMIT/g" -e "s/@PATCHES_COMMIT@/$PATCHES_COMMIT/g" -e "s/@WORDCRAFT_COMMIT@/$WORDCRAFT_COMMIT/g" -e "s/@GRIDCRAFT_COMMIT@/$GRIDCRAFT_COMMIT/g" "$here/$d.md.in" |
+  sed -e "s/@VERSION@/$V/g" -e "s/@NFILES@/$nfiles/g" -e "s/@NWHEELS@/$nwheels/g" -e "s/@NODE_COMMIT@/$NODE_COMMIT/g" -e "s/@PATCHES_COMMIT@/$PATCHES_COMMIT/g" -e "s/@WORDCRAFT_COMMIT@/$WORDCRAFT_COMMIT/g" -e "s/@GRIDCRAFT_COMMIT@/$GRIDCRAFT_COMMIT/g" -e "s/@WORDCRAFT_CLI_COMMIT@/$WORDCRAFT_CLI_COMMIT/g" -e "s/@GRIDCRAFT_CLI_COMMIT@/$GRIDCRAFT_CLI_COMMIT/g" "$here/$d.md.in" |
     awk '/^@[A-Z_]+@$/ { f = substr($0, 2, length($0) - 2) ".md"; while ((getline l < f) > 0) print l; close(f); next } { print }' > "$d.md"
   ! grep -n '@[A-Z_]*@' "$d.md" || { echo "$d.md: placeholder left" >&2; exit 1; }
 done
