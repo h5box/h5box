@@ -270,7 +270,7 @@ export function installMountSyscalls(k: Kernel): void {
         // A plain remount reconfigures the filesystem itself.
         m.sb.readOnly = (flags & A.MS_RDONLY) !== 0;
         m.flags &= ~A.MS_RDONLY;
-        FILESYSTEMS[m.fstype]?.reconfigure?.(m, options);
+        if (Object.hasOwn(FILESYSTEMS, m.fstype)) FILESYSTEMS[m.fstype].reconfigure?.(m, options);
       }
       return 0;
     }
@@ -308,7 +308,8 @@ export function installMountSyscalls(k: Kernel): void {
       return 0;
     }
     if (fstype === null || fstype === '') throw new KError(E.INVAL);
-    const type = FILESYSTEMS[fstype];
+    // The box names it: none of Object.prototype's members is a filesystem.
+    const type = Object.hasOwn(FILESYSTEMS, fstype) ? FILESYSTEMS[fstype] : undefined;
     if (!type) throw new KError(E.NODEV);
     if (!target_.isDir) throw new KError(E.NOTDIR);
     const spec = type.make(k, options);

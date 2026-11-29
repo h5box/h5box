@@ -7,7 +7,7 @@ import { K } from '../../shared/kcalls.ts';
 import { ExtOpenFile } from '../fs/extfs.ts';
 import type { File } from '../fs/file.ts';
 import { writeSealed } from '../fs/memfd.ts';
-import type { Kernel } from '../kernel.ts';
+import { NO_REPLY, type Kernel } from '../kernel.ts';
 
 export function installMiscSyscalls(k: Kernel): void {
   const h = k.handlers;
@@ -32,6 +32,9 @@ export function installMiscSyscalls(k: Kernel): void {
     if (!ready) return mm.mmap(addr >>> 0, len >>> 0, prot, flags, file, offset);
     return ready.then(() => {
       try {
+        // Meanwhile the thread may have gone, or its process have moved to another image: the memory may serve
+        // another process now (kernel.ts retireMemory). Nothing is written, nothing answered.
+        if (task.exited || proc.mm !== mm) return NO_REPLY;
         return mm.mmap(addr >>> 0, len >>> 0, prot, flags, file, offset);
       } finally {
         ext!.endMap();

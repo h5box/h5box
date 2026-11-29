@@ -43,7 +43,7 @@ Node 里是 `bootH5Box({ commands, maxCommandCalls })`，返回时命令已经�
 |---|---|
 | `name` | 注册的名字 |
 | `argv` | 参数，`argv[0]` 是名字 |
-| `env` | 环境变量（对象） |
+| `env` | 环境变量（对象，不带原型：盒里起什么名字都是变量本身，`__proto__`、`constructor` 也是。`ctx.env.hasOwnProperty(…)` 这类继承来的方法没有，用 `Object.hasOwn(ctx.env, …)`、`name in ctx.env` 或先展开 `{ ...ctx.env }`；kernel-review.md K3） |
 | `cwd` | 进程的工作目录 |
 | `pid` | 进程号 |
 | `cmd` | 所属命令，与审计事件的 `cmd` 同值：`box.exec()`/`box.run()` 返回的 pid；shell 会话里的一条命令是负数；没有时为 `null`。用来把一次调用和审计流、agent 的工具调用对上 |

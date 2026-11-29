@@ -62,6 +62,24 @@ describe('bash', { skip: !hasApp('bash') && 'demo/apps/bash.wasm is not there' }
       );
     });
 
+    it('opens its standard streams again by /dev/std*, /dev/fd/N and process substitution (pipes, files)', async () => {
+      // An open through a descriptor's /proc link gets no more than it asks for (docs/userland.md): what scripts do still works.
+      await expect(
+        [
+          'cat /dev/stdin',
+          'echo out > /dev/stdout; { echo err > /dev/stderr; } 2>&1',
+          'echo tee | tee /dev/stderr 2>/dev/null',
+          'echo piped | cat /dev/stdin | cat /dev/fd/0',
+          'echo filed > /tmp/sin; cat /dev/stdin < /tmp/sin',
+          '{ echo a > /dev/stdout; echo b > /dev/fd/1; } > /tmp/sout; cat /tmp/sout',
+          'exec 3<>/tmp/rw; echo rw >&3; cat /dev/fd/3; exec 3>&-',
+          'echo sub > >(cat > /tmp/ps2); wait $!; cat /tmp/ps2 <(echo sub-in)',
+        ].join('\n'),
+        'stdin text\nout\nerr\ntee\npiped\nfiled\nb\nrw\nsub\nsub-in\n',
+        { stdin: 'stdin text\n' },
+      );
+    });
+
     it('has indexed and associative arrays', async () => {
       await expect(
         [
@@ -216,6 +234,13 @@ describe('bash', { skip: !hasApp('bash') && 'demo/apps/bash.wasm is not there' }
         'login:profile:\ninteractive::bashrc\nplain::\n',
       );
     });
+  });
+
+  it('opens the terminal again by /dev/stdin, /dev/stdout, /dev/stderr', async () => {
+    const s = await t.session([BASH, '-c', 'read -r l < /dev/stdin; echo "got $l"; echo o > /dev/stdout; echo e > /dev/stderr; echo t | tee /dev/stderr >/dev/null'], { cwd: '/root' });
+    s.send('typed\r');
+    await s.waitFor(/^typed\r\ngot typed\r\no\r\ne\r\nt\r\n$/);
+    assert.equal(await s.exit, 0);
   });
 
   describe('on a terminal', () => {
