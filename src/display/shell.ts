@@ -3,8 +3,8 @@
 // buttons to minimize, maximize or restore, and close it; a border to resize it by), and a panel along the bottom
 // with a button for each window. The display does what a press on a frame does (it hit-tests frames by the same
 // metrics, ShellMetrics): this draws them, where the layout says, and shows the cursor for each part. Its buttons
-// act through the window operations box.display has (update, close). A single fullscreen window has neither frame
-// nor panel. Styles are its own, in the screen's shadow root.
+// act through the window operations box.display has (update, close). A fullscreen window has no frame, and no panel
+// over it while it is on top with the keyboard (or the only one). Styles are its own, in the screen's shadow root.
 
 import type { WindowChange, WindowInfo } from './display.ts';
 import type { Rect } from './positioner.ts';
@@ -294,8 +294,9 @@ export function createShell(host: ShellHost): Shell {
         if (f && preview.nextSibling !== f.el) f.el.before(preview);
         else if (!preview.parentNode) host.screen.append(preview);
       } else if (preview.parentNode) preview.remove();
-      // Kiosk: one window, fullscreen.
-      panel.hidden = windows.length === 1 && windows[0].info.state === 'fullscreen';
+      // Nothing over the top window when it is fullscreen and has the keyboard (or is the only one: a kiosk).
+      const top = windows.findLast((w) => !w.hidden);
+      panel.hidden = top?.info.state === 'fullscreen' && (top.info.focused || windows.length === 1);
     },
     remove() {
       for (const f of frames.values()) f.el.remove();
