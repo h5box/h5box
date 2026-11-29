@@ -487,7 +487,7 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
    * A press under way: where, on what, and what it has become (a band over the items; a drag is the shell's). `grab`: it
    * is on what an item is dragged by (its picture and name: the rest of a row of details starts a band, as its blank does).
    */
-  let press: { id: number; x: number; y: number; item: Item | null; grab: boolean; was: boolean; plain: boolean; band: { x: number; y: number; base: Set<string>; el: HTMLElement } | null } | null = null;
+  let press: { id: number; x: number; y: number; item: Item | null; held?: HTMLElement; edge?: number; grab: boolean; was: boolean; plain: boolean; band: { x: number; y: number; base: Set<string>; el: HTMLElement } | null } | null = null;
   /** The last press on an item, to tell a double press: the same item again, soon, at the same place, with no other press on the screen between the two (`n`: which press it was, of all of them). */
   let last: { at: number; x: number; y: number; path: string; n: number } | null = null;
 
@@ -531,9 +531,11 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
     const n = shell.presses();
     const twice = item !== null && last !== null && last.path === item.path && last.n === n - 1 && ev.timeStamp - last.at < DOUBLE_MS && Math.abs(ev.clientX - last.x) <= SLOP && Math.abs(ev.clientY - last.y) <= SLOP;
     last = item && !twice ? { at: ev.timeStamp, x: ev.clientX, y: ev.clientY, path: item.path, n } : null;
-    const name = details() && item ? drawn.get(item.path)?.el.querySelector('span') : null;
-    const grab = item !== null && (!name || ev.clientX <= name.getBoundingClientRect().right + 12);
-    press = { id: ev.pointerId, x: ev.clientX, y: ev.clientY, item, grab, was: item !== null && chosen.has(item.path), plain: !ctrl && !ev.shiftKey, band: null };
+    // What a drag of it is of (of a row of details: its picture and name, up to `edge`).
+    const held = item ? drawn.get(item.path)?.el : undefined;
+    const edge = details() ? held?.querySelector('span')?.getBoundingClientRect().right : undefined;
+    const grab = item !== null && (edge === undefined || ev.clientX <= edge + 12);
+    press = { id: ev.pointerId, x: ev.clientX, y: ev.clientY, item, held, edge, grab, was: item !== null && chosen.has(item.path), plain: !ctrl && !ev.shiftKey, band: null };
     if (item) {
       if (ctrl) {
         if (!chosen.delete(item.path)) chosen.add(item.path);
@@ -568,7 +570,8 @@ export function createView(shell: FileShell, host: ViewHost, el: HTMLElement): V
       // A drag of what is chosen: the shell's from here on (it finds where it goes, in whichever view).
       press = null;
       const items = selection().filter((i) => i.entry);
-      if (items.length) shell.drag(ev, el, items);
+      // What is dragged is the item pressed, held where it was pressed.
+      if (items.length && p.held) shell.drag(ev, el, items, { el: p.held, x: p.x, y: p.y, width: p.edge && p.edge - p.held.getBoundingClientRect().left + 10 });
       else el.releasePointerCapture(ev.pointerId);
       return;
     }
