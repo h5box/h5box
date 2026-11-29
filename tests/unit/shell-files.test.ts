@@ -777,8 +777,16 @@ describe("the desktop's file chooser: what it lists, what a name becomes, where 
     const patterns = Array.from({ length: 200 }, (_, i) => `*.${exts[i % exts.length]}${i < exts.length ? '' : i}`);
     const files = Array.from({ length: 5000 }, (_, i) => `Some file ${i}.${['txt', 'bin', 'PNG', 'md', 'tar.gz', 'pdf5'][i % 6]}`);
     const want = files.map((f) => /\.(txt|png|md)$/i.test(f));
-    // A fifth of the budget gives the same answers: the whole is far from spent.
-    for (const steps of [FILTER_STEPS, FILTER_STEPS / 5]) assert.deepEqual(files.map(filterOf({ name: '', patterns, mimes: [] }, table, steps)()), want, String(steps));
+    // A third of the budget gives the same answers (it takes about a quarter): the whole is far from spent.
+    for (const steps of [FILTER_STEPS, FILTER_STEPS / 3]) assert.deepEqual(files.map(filterOf({ name: '', patterns, mimes: [] }, table, steps)()), want, String(steps));
+  });
+
+  it('the budget counts the cheap ways too: a glob of another length tried, a type compared; each a step at least', async () => {
+    const { filterOf } = await import('../../src/display/files/picker.ts');
+    const names = Array.from({ length: 1000 }, (_, i) => `f${i % 10}.txt`);
+    const kept = (f: { patterns?: string[]; mimes?: string[] }) => names.filter(filterOf({ name: '', patterns: f.patterns ?? [], mimes: f.mimes ?? [] }, table, 256 * 100)()).length;
+    // 256 tries a name, ~100 names within the budget; the rest listed.
+    for (const f of [{ patterns: Array(256).fill('abc') }, { mimes: Array(256).fill('image/png') }]) assert.ok(kept(f) >= 850, `${kept(f)} kept: ${Object.keys(f)}`);
   });
 
   it('a filter keeps a name one of its globs matches, or whose type (by its extension) is one of its types (type/* too); types not known, globs that are none left out; none left: all', async () => {

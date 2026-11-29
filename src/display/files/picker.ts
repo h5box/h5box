@@ -81,6 +81,7 @@ function fits(t: Glyph, c: string, low: string, left: { steps: number }): boolea
  * rather than the page held.
  */
 function matches({ t: glob, first, last }: Glob, s: string[], low: string[], left: { steps: number }): boolean {
+  if (--left.steps < 0) return true;
   const head = first < 0 ? s.length : first;
   const tail = first < 0 ? 0 : glob.length - 1 - last;
   const end = s.length - tail;
@@ -129,8 +130,8 @@ export function globOf(pattern: string): ((name: string) => boolean) | null {
 }
 
 /**
- * The steps (characters tried, matches()) one pass of a filter over a listing may take: what a program asks cannot hold
- * the page (the worst, 256 globs made to be slow over 2000 names made to be, ends near 50 ms); past it the rest are listed.
+ * The steps (a name's length, a glob tried or a type compared, characters tried: matches()) one pass of a filter over a
+ * listing may take: what a program asks cannot hold the page (the worst ends near 50 ms); past it the rest are listed.
  */
 export const FILTER_STEPS = 5_000_000;
 
@@ -151,7 +152,7 @@ export function filterOf(f: PickFilter | undefined, table: Pick<FileShell, 'type
       const [s, low] = chars(name);
       if (globs.some((g) => matches(g, s, low, left))) return true;
       const mime = typeOf(name).mime;
-      return mime !== null && mimes.some((m) => m === mime || (m.endsWith('/*') && mime.startsWith(m.slice(0, -1))));
+      return mime !== null && mimes.some((m) => --left.steps < 0 || m === mime || (m.endsWith('/*') && mime.startsWith(m.slice(0, -1))));
     };
   };
 }
