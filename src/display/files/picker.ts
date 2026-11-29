@@ -16,30 +16,76 @@ import { fill, pickerWords } from './words.ts';
 
 // --- what is listed and what a name becomes (pure: tested on their own) ---
 
-/** A glob (`*`, `?`, `[...]`, `[!...]`) as a regular expression on a whole name, not minding case; null for one that is none. */
-export function globOf(pattern: string): RegExp | null {
-  if (!pattern) return null;
-  let re = '';
-  for (let i = 0; i < pattern.length; i++) {
-    const c = pattern[i];
-    if (c === '*') re += '.*';
-    else if (c === '?') re += '.';
+/** One character of a glob: any (`?`), a set (`[...]`, `[!...]`: ranges of code points), or itself (lower-cased). */
+type Glyph = null | { not: boolean; ranges: number[] } | string;
+const STAR = 0;
+
+/**
+ * A glob (`*`, `?`, `[...]`, `[!...]` or `[^...]`; a `]` first in a set is one of it, an unclosed `[` is itself) as a test of
+ * a whole name, not minding case; null for one that is none (empty, or a range backwards). It never backtracks past the
+ * last `*`: O(name × glob), whatever it is given.
+ */
+export function globOf(pattern: string): ((name: string) => boolean) | null {
+  const p = Array.from(pattern);
+  if (!p.length) return null;
+  const glob: (Glyph | typeof STAR)[] = [];
+  for (let i = 0; i < p.length; i++) {
+    const c = p[i];
+    if (c === '*') {
+      if (glob.at(-1) !== STAR) glob.push(STAR);
+    } else if (c === '?') glob.push(null);
     else if (c === '[') {
-      const not = pattern[i + 1] === '!' || pattern[i + 1] === '^';
-      // A ']' first in the set is one of it.
-      const end = pattern.indexOf(']', i + (not ? 3 : 2));
-      if (end < 0) re += '\\[';
-      else {
-        re += `[${not ? '^' : ''}${pattern.slice(i + (not ? 2 : 1), end).replace(/[\\\]^[]/g, '\\$&')}]`;
-        i = end;
+      const not = p[i + 1] === '!' || p[i + 1] === '^';
+      const from = i + (not ? 2 : 1);
+      const end = p.indexOf(']', from + 1);
+      if (end < 0) {
+        glob.push('[');
+        continue;
       }
-    } else re += c.replace(/[.+^${}()|\\\]]/g, '\\$&');
+      const ranges: number[] = [];
+      for (let k = from; k < end; k++) {
+        const lo = p[k].codePointAt(0)!;
+        const hi = p[k + 1] === '-' && k + 2 < end ? p[(k += 2)].codePointAt(0)! : lo;
+        if (hi < lo) return null;
+        ranges.push(lo, hi);
+      }
+      glob.push({ not, ranges });
+      i = end;
+    } else glob.push(c.toLowerCase());
   }
-  try {
-    return new RegExp(`^${re}$`, 'iu');
-  } catch {
-    return null;
-  }
+  return (name) => {
+    const s = Array.from(name);
+    const low = s.map((c) => c.toLowerCase());
+    let g = 0;
+    let n = 0;
+    let star = -1;
+    let mark = 0;
+    while (n < s.length) {
+      const t = glob[g];
+      if (t === STAR) {
+        star = ++g;
+        mark = n;
+      } else if (g < glob.length && fits(t, s[n], low[n])) {
+        g++;
+        n++;
+      } else if (star >= 0) {
+        g = star;
+        n = ++mark;
+      } else return false;
+    }
+    return g === glob.length || (g === glob.length - 1 && glob[g] === STAR);
+  };
+}
+
+function fits(t: Glyph, c: string, low: string): boolean {
+  if (t === null) return true;
+  if (typeof t === 'string') return t === low;
+  const has = (x: string): boolean => {
+    const cp = x.codePointAt(0)!;
+    for (let k = 0; k < t.ranges.length; k += 2) if (t.ranges[k] <= cp && cp <= t.ranges[k + 1]) return true;
+    return false;
+  };
+  return has(c) || has(low) || has(c.toUpperCase()) ? !t.not : t.not;
 }
 
 /**
@@ -48,11 +94,11 @@ export function globOf(pattern: string): RegExp | null {
  */
 export function filterOf(f: PickFilter | undefined, table: Pick<FileShell, 'typeOf' | 'knownMime'>): (name: string) => boolean {
   const { typeOf } = table;
-  const globs = (f?.patterns ?? []).map(globOf).filter((r): r is RegExp => r !== null);
+  const globs = (f?.patterns ?? []).map(globOf).filter((g) => g !== null);
   const mimes = (f?.mimes ?? []).filter(table.knownMime).map((m) => m.toLowerCase());
   if (!globs.length && !mimes.length) return () => true;
   return (name) => {
-    if (globs.some((r) => r.test(name))) return true;
+    if (globs.some((g) => g(name))) return true;
     const mime = typeOf(name).mime;
     return mime !== null && mimes.some((m) => m === mime || (m.endsWith('/*') && mime.startsWith(m.slice(0, -1))));
   };

@@ -735,7 +735,7 @@ describe("the desktop's file chooser: what it lists, what a name becomes, where 
 
   it('globs match whole names, not minding case: *, ?, [...] and [!...] (a ] first in the set is one of it); what is none of one is left out', async () => {
     const { globOf } = await import('../../src/display/files/picker.ts');
-    const t = (glob: string, name: string): boolean => globOf(glob)!.test(name);
+    const t = (glob: string, name: string): boolean => globOf(glob)!(name);
     assert.ok(t('*.txt', 'A.TXT') && t('*.TXT', 'a.txt') && !t('*.txt', 'a.txt.bak') && !t('*.txt', 'atxt'));
     assert.ok(t('?.c', 'a.c') && !t('?.c', 'ab.c'));
     assert.ok(t('[ab].md', 'B.md') && !t('[ab].md', 'c.md') && t('[!ab].md', 'c.md') && !t('[!ab].md', 'a.md') && t('[a-c]x', 'bx'));
@@ -743,6 +743,24 @@ describe("the desktop's file chooser: what it lists, what a name becomes, where 
     assert.ok(t('a.(b)+$', 'a.(b)+$') && !t('a.b', 'axb'), 'what is not a glob is itself');
     assert.equal(globOf(''), null);
     assert.equal(globOf('[z-a]'), null, 'a set that is none');
+  });
+
+  it('globs never backtrack: *a*a*…*b against 40, 400 and 4000 a answers in milliseconds; the corners of sets and stars', async () => {
+    const { globOf } = await import('../../src/display/files/picker.ts');
+    const g = globOf('*a*a*a*a*a*a*a*a*a*a*b')!;
+    for (const n of [40, 400, 4000]) {
+      const t0 = performance.now();
+      assert.equal(g('a'.repeat(n)), false);
+      assert.ok(performance.now() - t0 < 50, `${n} a: ${performance.now() - t0} ms`);
+    }
+    assert.ok(g(`${'a'.repeat(4000)}b`));
+    const t = (glob: string, name: string): boolean => globOf(glob)!(name);
+    assert.ok(t('[ab', '[AB') && !t('[ab', 'a'), 'an unclosed [ is itself');
+    assert.ok(t('[]]', ']') && !t('[]]', 'a') && t('[]', '[]'), 'a ] first is one of the set; [] is itself');
+    assert.ok(t('[!a-c]', 'd') && !t('[!a-c]', 'B') && t('[^a-c]x', 'zx') && t('[A-C]', 'b') && t('[a-]', '-'), 'not, ranges either case, a - last is itself');
+    assert.ok(t('a**b', 'ab') && t('a***', 'a') && t('***', '') && t('**x', 'yx') && !t('a**b', 'ac'), 'stars in a row are one');
+    assert.ok(t('?', '中') && !t('??', '中') && t('[中]', '中'), 'a character is a code point');
+    assert.equal(globOf(''), null, 'the empty pattern is none');
   });
 
   it('a filter keeps a name one of its globs matches, or whose type (by its extension) is one of its types (type/* too); types not known, globs that are none left out; none left: all', async () => {
