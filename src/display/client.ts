@@ -261,7 +261,14 @@ export class Client {
   drop(close = true): void {
     if (this.dead) return;
     this.dead = true;
-    for (const res of [...this.objects.values()].reverse()) this.remove(res);
+    // One that fails leaves the others to go, and the host to hear of it (K12).
+    for (const res of [...this.objects.values()].reverse()) {
+      try {
+        this.remove(res);
+      } catch (err) {
+        this.host.log(`display: process ${this.pid}: ${(err as Error)?.stack ?? err}`);
+      }
+    }
     for (const f of this.files.splice(0)) this.host.release(f);
     for (const f of this.owned.splice(0)) this.host.release(f);
     this.out = [];

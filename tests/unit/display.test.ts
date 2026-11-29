@@ -4,7 +4,7 @@
 
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { MAX_OBJECTS } from '../../src/display/client.ts';
+import { Client, MAX_OBJECTS } from '../../src/display/client.ts';
 import { Display, type DisplayOptions, type WebAsk } from '../../src/display/display.ts';
 import type { ClientConnection, DisplayHost, FileHandle, GpuLink } from '../../src/display/host.ts';
 import { KEYMAP_CODES, keymapText, MOD, Modifiers } from '../../src/display/keymap.ts';
@@ -1815,6 +1815,71 @@ describe('display: sub-surfaces and cursors', () => {
       assert.equal(c.kinds.get(err.args[0] as number), `wl_${on}`, what);
       assert.ok(c.conn.closed, what);
     }
+  });
+
+  it('refuses sub-surfaces nested deeper than 64 in a chain, built from the top or the bottom; serves others after (K12)', async () => {
+    for (const fromBelow of [false, true]) {
+      const { host, display } = start({ width: 16, height: 16 });
+      const c = await connect(host);
+      const ids = await c.setup();
+      const sc = bindGlobal(c, ids, 'wl_subcompositor');
+      const w = await c.window(host, ids, 4, 4, solid(4, 4, RED));
+      const surface = (): number => {
+        const s = c.id('wl_surface');
+        c.request(ids.compositor, 'create_surface', [s]);
+        return s;
+      };
+      const nest = (s: number, parent: number): void => c.request(sc, 'get_subsurface', [c.id('wl_subsurface'), s, parent]);
+      /** `n` surfaces under `top`, each a sub-surface of the one before: the last. */
+      const chain = (top: number, n: number): number => {
+        for (let i = 0; i < n; i++) {
+          const s = surface();
+          nest(s, top);
+          top = s;
+        }
+        return top;
+      };
+      if (fromBelow) {
+        // 32 surfaces not under anything yet, then put under the window's 33: 65.
+        const loose = surface();
+        chain(loose, 31);
+        const under = chain(w.surface, 32);
+        await tick();
+        assert.ok(!c.conn.closed);
+        nest(loose, under);
+      } else {
+        // The window and 63 below it: as deep as it goes.
+        const last = chain(w.surface, 63);
+        await tick();
+        assert.ok(!c.conn.closed, '64 in a chain');
+        chain(last, 1);
+      }
+      await tick();
+      const err = c.events().find((e) => e.name === 'error');
+      assert.deepEqual([err?.args[0], err?.args[1]], [1, 2], 'wl_display.error no_memory');
+      assert.ok(c.conn.closed);
+      // Another client's window is shown, and listed.
+      const d = await connect(host);
+      await d.window(host, await d.setup(), 4, 4, solid(4, 4, BLUE));
+      assert.equal(display.windowList().length, 1);
+    }
+  });
+
+  it("drops a client whole even when one of its objects fails to go: the others go, the host hears it is gone (K12)", () => {
+    const log: string[] = [];
+    let gone = 0;
+    const conn = { pid: 7, close: () => {}, receive: () => new Promise(() => {}), send: async () => {} } as unknown as ClientConnection;
+    const client = new Client(conn, { release: () => {}, gone: () => gone++, log: (m) => log.push(m) });
+    const surface = INTERFACES.get('wl_surface')!;
+    const destroyed: number[] = [];
+    for (const id of [2, 3, 4]) {
+      client.create(id, surface, 1).onDestroy = () => {
+        destroyed.push(id);
+        if (id === 3) throw new RangeError('Maximum call stack size exceeded');
+      };
+    }
+    client.drop();
+    assert.deepEqual([destroyed, gone, log.length], [[4, 3, 2], 1, 1]);
   });
 
   it('on a page: a canvas for each surface of a window, in their order; each drawn', async () => {

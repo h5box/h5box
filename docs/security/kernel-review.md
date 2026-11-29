@@ -277,6 +277,8 @@ root 进程随后报 `my memory was written by someone else: "PWWNED!!"`（前�
 
 **修法**：限制子表面嵌套（如 64–128 层）；`tree()` 改成迭代；`drop()` 里每个 `onDestroy`、`close`、`gone` 都包在 `try/finally` 里。
 
+处理：已修（tests/unit/display.test.ts 的两条 K12：一条链上至多 64 个表面，从上往下建、先建下面再挂上去都拒，`no_memory` 断开那个客户；`drop()` 里一个对象收尾出错，其余照样销毁、`gone` 照样到。嵌套有了上限，`tree()` 不改成迭代）。
+
 ### K13 在 start 函数里跑的 CPU 不计（中，复现）
 
 **位置**：`src/kernel/acct.ts:79-81` 只在 `t.started` 之后计时间；`started` 在 `'started'`/`'instantiated'` 消息时才置（`kernel.ts:891-900`），
