@@ -220,26 +220,26 @@ flowchart TB
   NOTICE；随 release 分发的程序附许可文本与清单，copyleft 组件的对应源码放同一个 release，链进去的自有源文件 `Apache-2.0 OR MIT`。
   不用 BrowserPod 的代码或资源，只依据公开资料；模型标识和个人信息不进提交、代码、文档。
 - 分工：子代理独立 worktree、子会话独立分支，不改 AGENTS.md、README、NOTICE、status.md；主会话审查合并，回归通过后快进 `main`。
-- fetch 网络：头的取舍只改 `net/fetch-rules.ts` 的表；被拒回 403 加说明；注入的值与按主机的 `handler` 只在页面，按连接的
-  真实主机选路；本次的 CA 只写易失文件；辅助进程端口登记 `internalPorts`、内存走 `rlimits`；请求记录只经 `onRecord`。
+- fetch 网络：头的取舍只改 `net/fetch-rules.ts` 的表；被拒回 403 加说明；注入的值与按主机的 `handler` 只在页面，按连接的真实主机选路；盒里给的主机名只认
+  `shared/hosts.ts` 的 `canonicalHost`；CA 只写易失文件；辅助进程登记 `internalPorts`、`rlimits`；记录只经 `onRecord`。
 - 工具链镜像以 Dockerfile 为准，合并后在工作站重建重编。wasm-ld 的 signature mismatch 当错误查，strip 保留 `target_features`。
 - 自带 C 程序只用 `tools/build-programs.mjs`，改后重跑并提交产物；程序包用 LF 的 `git archive` 构建，`grep -Ic $'\r'` 核对。
 - 浏览器测试：新步骤写成 `tests/e2e/steps/*.mjs`（默认导出 `async (ctx) => {}`），不直接改 run.mjs；不用 `page.route()`
   （放文件走 `host-files.mjs`）；测试程序不开 TCP 监听（演示页会预览每个端口），必须监听的结束时停服务器、确认 Portal 消失。
-- 外部存储（`fs/extfs.ts`）：改动经 `ExtFs.run` 按序交驱动；查找要异步时抛 `Restart`（整个调用重跑），抛前不得改任何东西；核对只用
-  `stale`、`doubted`、`RECHECK_MS`。句柄是谁的只用 `browserHandle()` 判；页面代做的目录登记在 `served`。文件的样子只经
-  `ExtFs.saw()` 记；目录报“新增”即作废读过的子树，自建的靠 `made` 消一次。重叠的挂载成组（`shared/dir-overlap.ts`）：号只由
-  `DirGroup` 给，改动入口把动过的路径交给 `change()` 才告知别的挂载。写要授予：能不能改只问 `ungranted()`，收回走 `Limits.revoke`。
+- 外部存储（`fs/extfs.ts`）：改动经 `ExtFs.run` 按序交驱动；查找要异步时抛 `Restart`（整个调用重跑），抛前不得改任何东西；核对只用 `stale`、
+  `doubted`、`RECHECK_MS`。句柄是谁的只用 `browserHandle()` 判；页面代做的目录登记在 `served`。文件的样子只经 `ExtFs.saw()` 记；
+  目录报“新增”即作废读过的子树，自建的靠 `made` 消一次。重叠的挂载成组（`shared/dir-overlap.ts`）：号只由 `DirGroup` 给，改动入口把动过的路径交给
+  `change()` 才告知别的挂载。写要授予：能不能改只问 `ungranted()`，收回走 `Limits.revoke`。宿主目录驱动逐级 lstat、不跟随宿主上的链接。
 - 易失文件只经 `isVolatile` 判断；改 `/dev/hostcmd` 的记录同时改 `toolbox.c`；just-bash 版本钉死，原生可选依赖经 overrides 指空包。
 - 镜像只写版本 3（块表 `[长度, SHA-256]`，CRC 只为读旧版），改格式时 `tools/mkimage.mjs` 与 `encodeImage` 同改；嵌入方给的摘要
   是唯一的信任根、不存 box 的源上；启动时读这个源上存储的东西列在 architecture.md 的表里。
 - 资源上限的检查只放在增长入口（`Mm.limit`、`limits.startTask`、`MemFs.charge`/`chargeNode`），计量只读通道状态字、不进系统调用路径。
 - 审计只挂 null 判断的字段（`k.audit` 等），不加 kcall、不进分发；内核事件只经 `Audit` 与 `mark()`。
   exec、exit 只在内核的 `setImage`、`exitHooks` 记，宿主命令靠桩关描述符中止：都与 Worker 是否复用无关，别挪进 Worker。
-- Worker 复用（`kernel/workerpool.ts`）：跑过 JS 可执行文件、映像或装过的库带异常标签（段或导入）、在用户代码里被杀的不复用；
-  `release()` 只在池子决定留下之后调（Node 运行时的通道不认 `ST_RELEASED`）；按状态字采样的把 RELEASED 当作不在跑；
-  内核异步写进程内存时置 `Mm.reusable = false`。运行时穿过用户帧的抛出只经 `shared/unwind.ts` 的 `unwind()`、接处先 `unwound()`。
-- 内存池：fork 的子进程内存不清零，先复制父映像（`Mm.dirtyBytes`）再实例化（带主动数据段的除外）；线程预留与按写过的
+- Worker 复用（`kernel/workerpool.ts`）：跑过 JS 可执行文件、映像或装过的库带异常标签（段或导入）、在用户代码里被杀的不复用；`release()`
+  只在池子决定留下之后调（Node 运行时的通道不认 `ST_RELEASED`）；按状态字采样的把 RELEASED 当作不在跑；await 之后用进程内存前核对 `task.exited`、
+  `proc.mm` 没换（或 `Mm.hold`）。穿过用户帧的抛出只经 `shared/unwind.ts` 的 `unwind()`、接处先 `unwound()`。
+- 内存池：fork 的子进程内存不清零，先复制父映像（`Mm.dirtyBytes`）再实例化（带主动数据段的先清 `Pooled.dirty`）；线程预留与按写过的
   部分清零、复制只在 `Platform.threadReserveBytes > 0`（WebKit）时生效，别的平台的行为与复制量不得变。
 
 ## 项目记忆
