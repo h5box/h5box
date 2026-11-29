@@ -220,6 +220,8 @@ export class Socket extends File implements ScmHolder {
   private soError = 0;
   /** TCP: the peer reset the connection, or closed and has been written to since: writes fail (EPIPE). */
   private pipeBroken = false;
+  /** TCP: the peer reset the connection (RST): getpeername() reports ENOTCONN while buffered bytes remain readable. */
+  private peerReset = false;
   /** A connect() that returned EINPROGRESS or EINTR: the next connect() reports its outcome once. */
   private connectPending = false;
 
@@ -490,6 +492,8 @@ export class Socket extends File implements ScmHolder {
         this.state = this.local?.port && this.net.tcp.holds(this.local.port, this) ? 'bound' : 'new';
         this.remote = null;
       }
+    } else if (this.state === 'connected' && out.phase === 'closed' && this.soError === E.CONNRESET) {
+      this.peerReset = true;
     }
     this.changeWait.wake();
   }
@@ -906,7 +910,7 @@ export class Socket extends File implements ScmHolder {
   }
 
   peerName(): SockAddr {
-    if (!this.remote) throw new KError(E.NOTCONN);
+    if (!this.remote || this.peerReset) throw new KError(E.NOTCONN);
     return this.remote;
   }
 
@@ -1003,6 +1007,7 @@ export class Socket extends File implements ScmHolder {
       else if (this.peer) {
         this.peer.soError = E.CONNRESET;
         this.peer.pipeBroken = true;
+        this.peer.peerReset = true;
       }
       this.out = null;
     }

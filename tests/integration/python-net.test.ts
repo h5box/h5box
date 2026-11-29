@@ -93,6 +93,74 @@ print("ok")
     assert.equal(out, 'ok\n');
   });
 
+  it('TCP peer RST makes getpeername fail with ENOTCONN while buffered data stays readable', async () => {
+    const out = await py(
+      t,
+      `
+import errno, socket, ssl, struct
+
+srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+srv.bind(("127.0.0.1", 0))
+srv.listen(2)
+try:
+    # Graceful FIN keeps getpeername() valid.
+    c1 = socket.socket()
+    c1.connect(srv.getsockname())
+    a1, _ = srv.accept()
+    c1.sendall(b"fin")
+    c1.close()
+    assert a1.getpeername()[0] == "127.0.0.1"
+    assert a1.recv(16) == b"fin"
+    assert a1.recv(16) == b""
+    a1.close()
+
+    # RST (SO_LINGER 1,0): getpeername() -> ENOTCONN, buffered data readable, then ECONNRESET once, then EOF.
+    c2 = socket.socket()
+    c2.connect(srv.getsockname())
+    a2, _ = srv.accept()
+    c2.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+    c2.sendall(b"HTTP/1.0 307\\r\\n\\r\\n")
+    c2.close()
+    try:
+        a2.getpeername()
+    except OSError as e:
+        assert e.errno == errno.ENOTCONN, e
+    else:
+        raise AssertionError("expected ENOTCONN after peer RST")
+    assert a2.recv(4) == b"HTTP"
+    assert a2.recv(32) == b"/1.0 307\\r\\n\\r\\n"
+    try:
+        a2.recv(16)
+    except ConnectionResetError:
+        pass
+    else:
+        raise AssertionError("expected ConnectionResetError after draining RST buffer")
+    assert a2.recv(16) == b""
+    a2.close()
+
+    # ssl.wrap_socket on a peer-reset socket with preauth data raises SSLError("...before TLS handshake with data...").
+    c3 = socket.socket()
+    c3.connect(srv.getsockname())
+    a3, _ = srv.accept()
+    c3.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+    c3.sendall(b"DELETE / HTTP/1.0\\r\\n\\r\\n")
+    c3.close()
+    ctx = ssl.create_default_context()
+    try:
+        ctx.wrap_socket(a3, server_hostname="localhost")
+    except ssl.SSLError as e:
+        assert "before TLS handshake with data" in e.reason, e
+    else:
+        raise AssertionError("expected SSLError for preauth data before RST")
+    a3.close()
+finally:
+    srv.close()
+print("ok")
+`,
+    );
+    assert.equal(out, 'ok\n');
+  });
+
   it('no process faulted or called an unimplemented system call', () => {
     assert.deepEqual(problems(t), []);
   });
