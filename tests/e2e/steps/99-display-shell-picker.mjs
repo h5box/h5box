@@ -56,6 +56,7 @@ export function look() {
       const [accept, cancel] = p.querySelectorAll('.fp-buttons button');
       const r = p.getBoundingClientRect();
       return {
+        window: Number(name.id.slice('fp-name-'.length)),
         role: p.getAttribute('role'),
         modal: p.getAttribute('aria-modal'),
         label: p.getAttribute('aria-label'),

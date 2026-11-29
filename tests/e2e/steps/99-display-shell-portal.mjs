@@ -83,8 +83,10 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
    * Client `id` asking (`args` of DBUS_CLIENT_PY's request): alone, or (`owner`) under a wlwin of its own, the window
    * it asks over; `twice`: two clients under the one wlwin. Its output is window.outs[id].
    */
-  const client = (p, id, args, { owner = false, twice = false, program = null } = {}) =>
-    p.evaluate(
+  const client = async (p, id, args, { owner = false, twice = false, program = null } = {}) => {
+    // The chooser of the step before gone first: the one that comes is this request's.
+    await none(p, p.frameMode, `no chooser before ${id}`);
+    await p.evaluate(
       ([id, args, owner, twice, program]) => {
         const q = (s) => `'${s.replace(/'/g, `'\\''`)}'`;
         const py = `/usr/bin/python3 /tmp/dbus.py request ${args.map(q).join(' ')}`;
@@ -103,6 +105,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
       },
       [id, args, owner, twice, program],
     );
+  };
   const out = (p, id, re, what = String(re), ms = 30000) =>
     until(p, `client ${id}: ${what}`, async () => {
       const o = await p.evaluate((id) => window.outs[id], id);
@@ -112,11 +115,19 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     });
   const response = async (p, id) => JSON.parse(/response \d+ (.*) in \d+ ms/.exec(await out(p, id, /response \d+ .* in \d+ ms/, 'its Response'))[1]);
   const code = async (p, id) => Number(/response (\d+)/.exec(await out(p, id, /response \d+ /, 'its Response'))[1]);
-  /** The one chooser, once it shows `test` (and box.display.windows() has it): its window and what it shows. */
+  /**
+   * The chooser the request just made brought, once it shows `test`: the one in box.display.windows() not seen before
+   * (`p.seen`), and on the page that one alone. Its window and what it shows.
+   */
   const chooser = async (p, frame, what, test = (c) => c.rows.length > 0) => {
-    const s = await shows(p, frame, what, (x) => x.pickers.length === 1 && test(x.pickers[0], x));
-    const w = await until(p, `${what} in windows()`, async () => (await windows(p)).find((x) => x.kind === 'picker'));
-    return { s, c: s.pickers[0], w };
+    p.seen ??= new Set();
+    const w = await until(p, `${what} in windows()`, async () => {
+      const all = (await windows(p)).filter((x) => x.kind === 'picker');
+      return all.length === 1 && !p.seen.has(all[0].id) && all[0];
+    });
+    p.seen.add(w.id);
+    const s = await shows(p, frame, what, (x) => x.pickers.length === 1 && x.pickers[0].window === w.id && test(x.pickers[0], x));
+    return { s, c: s.pickers[0], w: (await windows(p)).find((x) => x.id === w.id) ?? w };
   };
   const none = async (p, frame, what) => {
     await until(p, what, async () => !(await windows(p)).some((x) => x.kind === 'picker'));
@@ -135,6 +146,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     });
 
   const start = async (p, frame, lang) => {
+    p.frameMode = frame;
     const movable = await p.evaluate(() => typeof Element.prototype.moveBefore === 'function');
     await p.evaluate(
       async ([url, movable, w, h, lang, client, name]) => {
