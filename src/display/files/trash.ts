@@ -14,7 +14,7 @@ import { freeName } from './open.ts';
 import type { Ops, Source, Task } from './ops.ts';
 import type { MenuItem } from './shell.ts';
 import { INFO, SUFFIX, binName, infoText } from './trashinfo.ts';
-import { fill, type FileWords } from './words.ts';
+import { fill, mountedText, type FileWords } from './words.ts';
 
 /** How many names are tried for one thing (as Ops.fresh). */
 const TRIES = 100;
@@ -131,8 +131,14 @@ export class Trash {
    * Deletes `items`: those on the trash's file system go into it, at once; the rest are removed for good once the user
    * says so, the question saying why they do not go into the trash (another file system, the trash itself or what holds
    * it, a trash that cannot be made). `forGood` (Shift): all of them for good, asked first; so are those in the trash.
+   * One of those for good that holds a mount is said before anything is asked, and none of it goes. An undo asked for
+   * meanwhile waits for it (it may become the last step).
    */
-  async remove(items: Doomed[], forGood = false): Promise<void> {
+  remove(items: Doomed[], forGood = false): Promise<void> {
+    return this.h.ops.pending(this.removing(items, forGood));
+  }
+
+  private async removing(items: Doomed[], forGood: boolean): Promise<void> {
     const w = this.h.words;
     const from = items.filter((i) => i.entry);
     if (!from.length) return;
@@ -158,8 +164,16 @@ export class Trash {
         }
       }
     }
-    // Some for good: asked first, and on no, none of it goes (not even what would have gone into the trash).
+    // Some for good: none of it goes where one holds a mount (the box would refuse it: said now, not after a yes);
+    // else asked first, and on no, none of it goes (not even what would have gone into the trash).
     if (rest.length) {
+      for (const i of rest) {
+        const busy = await this.h.files.unmounted(i.path).then(
+          () => '',
+          (err) => (codeOf(err) === 'EBUSY' ? mountedText(w, String((err as Error).message), 'delete') : ''),
+        );
+        if (busy) return this.h.say(busy);
+      }
       const text = rest.length === 1 ? fill(w.deleteOne, { name: rest[0].name }) : fill(w.deleteMany, { n: rest.length });
       if (why === w.trash.inside && rest.length === 1) why = w.trash.insideOne;
       if (!(await this.h.confirm(text, why ? `${why}${w.deleteNote}` : w.deleteNote, w.remove))) return;

@@ -621,7 +621,11 @@ export class Ops {
 
   /** Gives `path` the name `name` in its directory: the new path. EEXIST where the directory has that name (nothing is replaced: the box says so as it renames). */
   rename(path: string, name: string): Promise<string> {
-    const done = this.renamed(path, name);
+    return this.pending(this.renamed(path, name));
+  }
+
+  /** `done`, which may become a step (an undo waits for it, then takes the last step: Ops.undo()). */
+  pending<T>(done: Promise<T>): Promise<T> {
     this.coming.add(done);
     void done.catch(() => {}).then(() => this.coming.delete(done));
     return done;

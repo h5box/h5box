@@ -133,6 +133,9 @@ function memFiles(tree: Record<string, string | null | { link: string }> = {}, p
       inos.delete(path);
       log.push(`mkdir ${path}${how?.mode === undefined ? '' : ` ${how.mode.toString(8)}`}`);
     },
+    async unmounted(path) {
+      unmounted(at(path), true);
+    },
     async rename(from, to, how) {
       hit('rename');
       [from, to] = [at(from), at(to)];
@@ -1150,6 +1153,25 @@ describe("the desktop's files: the Recycle Bin and undo (files/trash.ts, files/o
     await undone;
     await s.settled();
     assert.deepEqual([s.text('/root/docs/a.txt'), s.text('/root/docs/bee.txt'), s.ops.undos.map((u) => u.kind)], ['A', 'B', ['rename']]);
+  });
+
+  it('an undo asked for in the same turn as a deletion undoes that deletion, once it is in the trash (not the step before it)', async () => {
+    const s = setup({ [`${T}/files`]: null, [`${T}/info`]: null });
+    await s.ops.rename('/root/docs/b.txt', 'bee.txt');
+    const removed = s.trash.remove([s.item('/root/docs/a.txt')]);
+    await s.ops.undo();
+    await removed;
+    await s.settled();
+    assert.deepEqual([s.text('/root/docs/a.txt'), s.text('/root/docs/bee.txt'), s.ops.undos.map((u) => u.kind)], ['A', 'B', ['rename']]);
+  });
+
+  it('a deletion for good of what holds a mount is refused before it is asked, said as what to do; nothing goes', async () => {
+    const s = setup({ '/mnt/work': null, '/mnt/work/data': null, '/mnt/work/x.txt': 'X' });
+    s.mounts.add('/mnt/work/data');
+    for (const forGood of [true, false]) await s.trash.remove([s.item('/root/docs/a.txt'), s.item('/mnt/work')], forGood);
+    await s.settled();
+    const said = mountedText(fileWords('en'), 'EBUSY: /mnt/work holds a mount at /mnt/work/data', 'delete');
+    assert.deepEqual([s.asked, s.said, s.ops.tasks.length, s.text('/mnt/work/x.txt'), s.text('/root/docs/a.txt')], [[], [said, said], 0, 'X', 'A']);
   });
 
   it('undoes what it can of a step: the others are said by name and why; a restore too', async () => {
