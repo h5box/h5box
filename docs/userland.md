@@ -181,6 +181,9 @@ node 时不提 pip、npm；node 一项注明只在宿主开了 JS 可执行文�
 - 内存文件系统的 `st_blocks` 按整 4 KiB 页算（同 tmpfs、ext4），`du -h`、`ls -s`、`stat %b` 与 Linux 一致；目录大小 4096、8 块（同 ext4）。
 - `/proc/<pid>/status` 只有 10 个字段（Linux 有 55 个左右：信号掩码、能力、命名空间的号等没有），`ps -o sig*` 一类的列为 0；`ps`、
   `pgrep`、`free`、`uptime` 用到的都有。`/proc/sys/kernel/pid_max` 是 4194304，`ps` 的 PID 列因此与这个值相同的机器一样宽。
+- `/proc/<pid>/` 下的项属于那个进程的有效用户与组（同 Linux）；`environ`、`environ.wali` 是 0400，`fd/` 是 0500；`cwd`、`root`、`exe`
+  与 `fd/<n>` 的链接只有 root 与三个 uid、三个 gid 都等于自己的进程读得了、跟得过去（Linux 的 ptrace 检查），别的 `EACCES`。经
+  `fd/<n>` 打开（带不带 `O_CREAT`）按这次请求的读写对那个文件重新做权限检查，不再直接交出对方打开的那一份（kernel-review.md K19）。
 - `who`、`users`、`pinky` 没有输出（没有 utmp）；`uname -m` 是 `wasm32`；ssh 的域名解析失败时说 `Try again`（musl）。
 
 ## 测试

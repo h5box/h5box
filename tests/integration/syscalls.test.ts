@@ -3,6 +3,9 @@ import { after, before, describe, it } from 'node:test';
 import type { StartMessage } from '../../src/kernel/platform.ts';
 import { K } from '../../src/shared/kcalls.ts';
 import { boot, type TestKernel } from './helpers.ts';
+import * as A from '../../src/shared/abi.ts';
+import { Pipe, PipeEnd } from '../../src/kernel/pipe.ts';
+import type { Process } from '../../src/kernel/task.ts';
 
 describe('syscall behaviour', () => {
   let t: TestKernel;
@@ -63,6 +66,69 @@ describe('syscall behaviour', () => {
       () => t.kernel.vfs.open(ctx, cred, t.kernel.vfs.root, '/proc/cannot-create', 0o100 | 0o1 /* O_CREAT | O_WRONLY */, 0o644, null),
       /ENOENT/,
     );
+  });
+
+  it("/proc/<pid>: another user's environment, directories and open files are its own and root's to see; an open through an fd link is checked as any open (K19)", async () => {
+    const k = t.kernel;
+    const { vfs } = k;
+    // Processes waiting in the kernel: root's with a secret in its environment, a 0600 file and a pipe open; two of uid 1000.
+    const proc = (uid: number, env: string[]): Promise<Process> => k.spawn({ path: '/bin/sleep', argv: ['sleep', '100'], env, uid, gid: uid });
+    const root = await proc(0, ['SECRET_TOKEN=sk-root-only']);
+    const [mine, other] = [await proc(1000, ['MINE=1']), await proc(1000, [])];
+    const task = (p: Process) => k.tasks.get(p.pid)!;
+    k.writeFile('/tmp/k19-root', 'ROOT ONLY', 0o600);
+    k.writeFile('/tmp/k19-mine', 'MINE', 0o400);
+    const mineInode = vfs.resolveInode(vfs.rootContext(), vfs.root, '/tmp/k19-mine', true, null);
+    mineInode.uid = mineInode.gid = 1000;
+    const open = async (by: Process, path: string, flags = A.O_RDONLY) => {
+      try {
+        const f = await vfs.open(by.fs, by.cred, vfs.root, path, flags, 0o644, task(by));
+        const data = f.readable ? new TextDecoder().decode(await f.read(task(by), 4096)) : '';
+        return `ok ${data}`;
+      } catch (err) {
+        return String((err as Error).message).split(':')[0];
+      }
+    };
+    const readlink = (by: Process, path: string) => {
+      try {
+        return vfs.readlink(by.fs, vfs.root, path, task(by));
+      } catch (err) {
+        return String((err as Error).message).split(':')[0];
+      }
+    };
+    const rootFile = await vfs.open(root.fs, root.cred, vfs.root, '/tmp/k19-root', A.O_RDONLY, 0, task(root));
+    const rootFd = root.fds.alloc(rootFile);
+    const pipe = new Pipe();
+    const [r, w] = [new PipeEnd(pipe, A.O_RDONLY, () => {}), new PipeEnd(pipe, A.O_WRONLY, () => {})];
+    const pipeFd = root.fds.alloc(r);
+    root.fds.alloc(w);
+    const mineFile = await vfs.open(mine.fs, mine.cred, vfs.root, '/tmp/k19-mine', A.O_RDONLY, 0, task(mine));
+    const mineFd = mine.fds.alloc(mineFile);
+    try {
+      // Another user: nothing of root's process.
+      for (const name of ['environ', 'environ.wali', `fd/${rootFd}`, `fd/${pipeFd}`]) assert.equal(await open(other, `/proc/${root.pid}/${name}`), 'EACCES', name);
+      assert.equal(await open(other, `/proc/${root.pid}/fd/${rootFd}`, A.O_RDWR | A.O_CREAT), 'EACCES');
+      for (const name of ['cwd', 'root', 'exe', `fd/${rootFd}`]) assert.equal(readlink(other, `/proc/${root.pid}/${name}`), 'EACCES', name);
+      // The same user: its environment and files; an open through the link asks what any open asks of the file.
+      assert.equal(await open(other, `/proc/${mine.pid}/environ`), 'ok MINE=1\0');
+      assert.equal(await open(other, `/proc/${mine.pid}/fd/${mineFd}`), 'ok MINE');
+      assert.equal(await open(other, `/proc/${mine.pid}/fd/${mineFd}`, A.O_RDWR), 'EACCES');
+      assert.equal(await open(other, `/proc/${mine.pid}/fd/${mineFd}`, A.O_RDWR | A.O_CREAT), 'EACCES');
+      assert.equal(readlink(other, `/proc/${mine.pid}/cwd`), '/');
+      // Root sees all; a process sees its own.
+      assert.equal(await open(root, `/proc/${mine.pid}/environ`), 'ok MINE=1\0');
+      assert.equal(await open(root, `/proc/${root.pid}/fd/${rootFd}`), 'ok ROOT ONLY');
+      assert.equal(await open(mine, '/proc/self/environ.wali'), 'ok MINE=1\n');
+      const st = (path: string) => ((x) => [x.mode & 0o7777, x.uid, x.gid])(vfs.stat(vfs.rootContext(), vfs.root, path, 0, null));
+      assert.deepEqual([st(`/proc/${root.pid}/environ`), st(`/proc/${mine.pid}/environ`), st(`/proc/${mine.pid}/fd`), st(`/proc/${mine.pid}/status`)], [
+        [0o400, 0, 0],
+        [0o400, 1000, 1000],
+        [0o500, 1000, 1000],
+        [0o444, 1000, 1000],
+      ]);
+    } finally {
+      for (const p of [root, mine, other]) k.sendSignal(p, A.SIG.KILL);
+    }
   });
 
   it('directories: reading while entries are removed and added (as on Linux)', async () => {

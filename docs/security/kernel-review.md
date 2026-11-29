@@ -31,7 +31,7 @@
 | K16 | 镜像、层、卷里的大小不设上限：255 KiB 的层挂载时占 560 MiB | 中 | 复现 |  |
 | K17 | 两处写同一个卷存放处：挂载时的清扫删掉对方正在提交的层，整个卷再也挂不上；或一边的提交无声丢失 | 中 | 复现 |  |
 | K18 | GPU Worker 的 8 个上限数的是内核会话，不是活着的 Worker | 中 | 推测 |  |
-| K19 | 跨用户读 `/proc/<pid>/environ`、经 fd 链接拿到别人的打开文件；带 `O_CREAT` 时绕过 DAC | 低 | 复现 |  |
+| K19 | 跨用户读 `/proc/<pid>/environ`、经 fd 链接拿到别人的打开文件；带 `O_CREAT` 时绕过 DAC | 低 | 复现 | 已修 |
 | K20 | 别的 DAC 缺口：粘滞位、非 root 建设备节点、`utimensat`、setgid 目录、unix 套接字 `connect`、`tkill`/`tgkill` | 低 | 复现（unix 套接字为代码） |  |
 | K21 | fork 的子进程在复制父映像之前实例化，start 函数读到池里没擦的、别的进程留下的内存 | 低 | 复现 | 已修 |
 | K22 | 所有已编译的库发给每个映像，按程序自己内存里的登记表取：能实例化读不到的库 | 低 | 代码 |  |
@@ -359,6 +359,8 @@ Chromium 活着的 WebGL 上下文约 16 个，再多嵌入页自己的上下文
 `kernel-repro/proc-cred/environ.test.ts`：`API_TOKEN=sk-live-0123456789`。
 
 **修法**：这些 `/proc` 项要求同 uid 或 root（`environ` 0400）；经链接打开时按请求的方式对 inode 重新做 DAC 检查，不直接交出别的进程的打开文件。
+
+处理：已修（tests/integration/syscalls.test.ts 的 K19 一条）。
 
 ### K20 别的 DAC 缺口（低；复现，unix 套接字为代码）
 

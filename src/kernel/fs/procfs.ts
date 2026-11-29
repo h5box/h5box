@@ -105,6 +105,19 @@ class StatsNode extends Inode {
   truncate(): void {}
 }
 
+/**
+ * Whether the caller may look at what `proc` holds (its environment, files, directories): root, or the same
+ * user as all of the process's user and group ids (Linux's ptrace_may_access, PTRACE_MODE_READ). The kernel
+ * (no task) may.
+ */
+function mayInspect(task: Task | null, proc: Process): boolean {
+  if (!task) return true;
+  const c = task.proc.cred;
+  const t = proc.cred;
+  if (c.euid === 0) return true;
+  return [t.uid, t.euid, t.suid].every((id) => id === c.euid) && [t.gid, t.egid, t.sgid].every((id) => id === c.egid);
+}
+
 class ProcFile extends Inode {
   private readonly gen: (task: Task | null) => Content;
   private readonly sized: boolean;
@@ -132,23 +145,34 @@ class ProcFile extends Inode {
 class ProcLink extends Inode {
   private readonly target: (task: Task | null) => string;
   private readonly fileTarget: ((task: Task | null) => File | null) | null;
+  /** Of a process: read and followed only by whom may look into it (EACCES), as Linux's ptrace check. */
+  private readonly of: Process | null;
 
   constructor(
     sb: ProcFs,
     target: (task: Task | null) => string,
     fileTarget: ((task: Task | null) => File | null) | null = null,
+    of: Process | null = null,
   ) {
     super(sb, S_IFLNK | 0o777);
     this.target = target;
     this.fileTarget = fileTarget;
+    this.of = of;
+  }
+
+  private check(task: Task | null): void {
+    if (this.of && !mayInspect(task, this.of)) throw new KError(E.ACCES);
   }
 
   readlink(task: Task | null): string {
+    this.check(task);
     return this.target(task);
   }
 
   followToFile(task: Task | null): File | null {
-    return this.fileTarget ? this.fileTarget(task) : null;
+    if (!this.fileTarget) return null;
+    this.check(task);
+    return this.fileTarget(task);
   }
 
   open(): File {
@@ -386,13 +410,19 @@ export class ProcFs extends SuperBlock {
     const m = new Map<string, () => Inode>();
     const zero = (strs: string[]): Uint8Array => encodeOsBytes(strs.map((s) => s + '\0').join(''));
     m.set('cmdline', this.file(() => zero(proc.argv)));
-    m.set('environ', this.file(() => zero(proc.env)));
+    // Its owner's only (0400), as Linux's.
+    const own = (make: () => Inode, mode: number): (() => Inode) => () => {
+      const inode = make();
+      inode.mode = (inode.mode & ~0o7777) | mode;
+      return inode;
+    };
+    m.set('environ', own(this.file(() => zero(proc.env)), 0o400));
     // Newline-separated environment, read by WALI's libc at startup.
-    m.set('environ.wali', this.file(() => proc.env.map((e) => e + '\n').join(''), true));
+    m.set('environ.wali', own(this.file(() => proc.env.map((e) => e + '\n').join(''), true), 0o400));
     m.set('comm', this.file(() => proc.comm + '\n'));
-    m.set('exe', () => new ProcLink(this, () => proc.exe));
-    m.set('cwd', () => new ProcLink(this, () => pathToString(proc.fs.cwd)));
-    m.set('root', () => new ProcLink(this, () => pathToString(proc.fs.root)));
+    m.set('exe', () => new ProcLink(this, () => proc.exe, null, proc));
+    m.set('cwd', () => new ProcLink(this, () => pathToString(proc.fs.cwd), null, proc));
+    m.set('root', () => new ProcLink(this, () => pathToString(proc.fs.root), null, proc));
     m.set('mounts', this.file(() => formatMounts(k.vfs, proc)));
     m.set('mountinfo', this.file(() => formatMountinfo(k.vfs, proc)));
     m.set('maps', this.file(() => ''));
@@ -433,14 +463,16 @@ export class ProcFs extends SuperBlock {
       );
     }));
     m.set('limits', this.file(() => formatLimits(k, proc)));
-    m.set('fd', () => new ProcDir(this, () => {
+    // dr-x------: only its owner (and root) lists it or goes through it; each link checks again (another user's
+    // process the same user may not look into), and the open through it checks the file (Vfs.openResolved).
+    m.set('fd', own(() => new ProcDir(this, () => {
       const fds = new Map<string, () => Inode>();
       for (const [fd, entry] of proc.fds.entries()) {
         const file = entry.file;
-        fds.set(String(fd), () => new ProcLink(this, () => file.describe(), () => file));
+        fds.set(String(fd), () => new ProcLink(this, () => file.describe(), () => file, proc));
       }
       return fds;
-    }));
+    }), 0o500));
     m.set('task', () => new ProcDir(this, () => {
       const tasks = new Map<string, () => Inode>();
       // init (pid 1) runs no thread but still shows itself, as its main thread.
@@ -450,6 +482,15 @@ export class ProcFs extends SuperBlock {
       }
       return tasks;
     }));
+    // Everything of it is its (effective) user's and group's, as Linux shows it.
+    for (const [name, make] of m) {
+      m.set(name, () => {
+        const inode = make();
+        inode.uid = proc.cred.euid;
+        inode.gid = proc.cred.egid;
+        return inode;
+      });
+    }
     return m;
   }
 }

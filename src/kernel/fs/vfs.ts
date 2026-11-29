@@ -427,8 +427,9 @@ export class Vfs {
     depth: number,
   ): Promise<File> {
     if (depth > MAX_SYMLINK_DEPTH) throw new KError(E.LOOP);
+    // A magic link (/proc/<pid>/fd/<n>) is opened as walk() takes it, checked as any open is (openResolved()).
     const magic = link.followToFile(task);
-    if (magic) return magic;
+    if (magic) return this.openResolved(magic.path ? { path: magic.path.slice(), file: null } : { path: [...dir, { name: '', inode: link }], file: magic }, cred, flags, task, false);
     const target = link.readlink(task);
     const { dir: tdir, name, mustBeDir } = this.walkParent(ctx, dir, target, task);
     if (Vfs.specialName(name)) {
@@ -455,10 +456,16 @@ export class Vfs {
     task: Task | null,
     created: boolean,
   ): Promise<File> {
-    if (lookup.file) return lookup.file;
+    const acc = flags & O_ACCMODE;
+    if (lookup.file) {
+      // A file with no path, through a magic link: its inode, if it has one, decides as for any open (the link's
+      // directory decided whose files can be reached at all).
+      const inode = lookup.file.inode;
+      if (inode && !(flags & O_PATH)) this.mayAccess(inode, cred, (acc !== O_WRONLY ? R_OK : 0) | (acc !== O_RDONLY ? W_OK : 0));
+      return lookup.file;
+    }
     const path = lookup.path;
     const inode = path[path.length - 1].inode;
-    const acc = flags & O_ACCMODE;
 
     if (inode.isSymlink) {
       if (flags & O_PATH) return this.attach(new PathFile(inode, flags), path);
