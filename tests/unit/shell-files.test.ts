@@ -799,6 +799,12 @@ describe("the desktop's file chooser: what it lists, what a name becomes, where 
       ['a.txt', 'a.md', 'a', 'a', 'a', 'a'],
     );
     for (const lang of ['en', 'zh']) for (const bad of ['', '.', 'a/b', 'é'.repeat(128)]) assert.ok(pickerWords(lang)[badName(bad)!], `${lang}: ${bad.slice(0, 9)}`);
+    // Checked again once it has the extension: 253 bytes and .txt is past 255.
+    const { saveName } = await import('../../src/display/files/picker.ts');
+    assert.deepEqual(
+      [saveName('x'.repeat(253), f('*.txt')), saveName('x'.repeat(251), f('*.txt')), saveName('', f('*.txt')), saveName('..', f('*.txt')), saveName('a.md', f('*.txt'))],
+      [{ bad: 'long' }, `${'x'.repeat(251)}.txt`, { bad: 'empty' }, { bad: 'dots' }, 'a.md'],
+    );
   });
 
   it('what is typed is a path from the folder shown (the home folder on This PC), ~ the home folder, . and .. named away', async () => {

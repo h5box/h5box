@@ -162,6 +162,13 @@ export function withExtension(name: string, f: PickFilter | undefined): string {
   return m && !extOf(name) ? `${name}.${m[1]}` : name;
 }
 
+/** The name to save as (withExtension()), or what is wrong with it (badName()): as typed, or once it has the extension. */
+export function saveName(name: string, f: PickFilter | undefined): string | { bad: NonNullable<ReturnType<typeof badName>> } {
+  const full = withExtension(name, f);
+  const bad = badName(name) ?? badName(full);
+  return bad ? { bad } : full;
+}
+
 /** What is typed as a path: from the directory shown (the home directory on This PC), `~` the home directory, `.` and `..` named away. */
 export function typedPath(text: string, here: string, home: string): string {
   const t = text.trim();
@@ -320,10 +327,10 @@ export function createPicker(h: PickerHost) {
       const d = await stat(folder);
       if (typeof d === 'string' || !isDir(d)) return say(fill(w.noFolder, { name: folder }));
     }
-    const bad = badName(file);
-    if (bad) return say(w[bad]);
+    const named = saveName(file, o.filters[filter]);
+    if (typeof named !== 'string') return say(w[named.bad]);
     if (folder === COMPUTER) return say(w.noPlace);
-    file = withExtension(file, o.filters[filter]);
+    file = named;
     const target = join(folder, file);
     const e = await stat(target);
     if (typeof e !== 'string' && isDir(e)) return go(target);
