@@ -151,39 +151,51 @@ export function matches(rule: Rule, msg: Outgoing, owner: (name: string) => stri
   return true;
 }
 
-/** The bytes that came and are not taken yet. */
-class Bytes {
-  private chunks: Uint8Array[] = [];
-  length = 0;
+/**
+ * The bytes that came and are not taken yet, in one buffer that grows by doubling (to a message's bound and what one
+ * read brings, unless more is needed) and goes back to its first size once empty: what it takes is in proportion to
+ * the bytes, however small the pieces they come in.
+ */
+export class Bytes {
+  private static readonly FIRST = 4096;
+  private buf = new Uint8Array(Bytes.FIRST);
+  private start = 0;
+  private end = 0;
+
+  get length(): number {
+    return this.end - this.start;
+  }
+
+  /** The buffer's bytes (what it takes). */
+  get capacity(): number {
+    return this.buf.length;
+  }
 
   push(data: Uint8Array): void {
     if (!data.length) return;
-    this.chunks.push(data);
-    this.length += data.length;
+    if (this.end + data.length > this.buf.length) {
+      const need = this.length + data.length;
+      const into = need > this.buf.length ? new Uint8Array(Math.max(need, Math.min(this.buf.length * 2, LIMITS.message + 16))) : this.buf;
+      if (into === this.buf) into.copyWithin(0, this.start, this.end);
+      else into.set(this.buf.subarray(this.start, this.end));
+      this.end = this.length;
+      this.start = 0;
+      this.buf = into;
+    }
+    this.buf.set(data, this.end);
+    this.end += data.length;
   }
 
-  /** The first `n` bytes (there are as many), in one piece. */
+  /** The first `n` bytes (there are as many). */
   head(n: number): Uint8Array {
-    if (this.chunks[0].length < n) {
-      const joined = new Uint8Array(this.length);
-      let at = 0;
-      for (const c of this.chunks) joined.set(c, (at += c.length) - c.length);
-      this.chunks = [joined];
-    }
-    return this.chunks[0].subarray(0, n);
+    return this.buf.subarray(this.start, this.start + n);
   }
 
   drop(n: number): void {
-    this.length -= n;
-    while (n > 0) {
-      const c = this.chunks[0];
-      if (c.length > n) {
-        this.chunks[0] = c.subarray(n);
-        return;
-      }
-      n -= c.length;
-      this.chunks.shift();
-    }
+    this.start += n;
+    if (this.start < this.end) return;
+    this.start = this.end = 0;
+    if (this.buf.length > Bytes.FIRST) this.buf = new Uint8Array(Bytes.FIRST);
   }
 }
 

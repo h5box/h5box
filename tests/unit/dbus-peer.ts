@@ -30,7 +30,9 @@ export class Peer implements ClientConnection {
   sendLimit = Infinity;
   private stalled: (() => void)[] = [];
   private pending = new Uint8Array(0);
+  /** What we wrote that the bus did not take yet, from `taken` on. */
   private inbox: { data: Uint8Array; files: FileHandle[] }[] = [];
+  private taken = 0;
   private waiting: ((m: { data: Uint8Array; files: FileHandle[] }) => void) | null = null;
   private serial = 1;
   name = '';
@@ -43,8 +45,12 @@ export class Peer implements ClientConnection {
 
   receive(): Promise<{ data: Uint8Array; files: FileHandle[] }> {
     if (this.closed) return Promise.resolve({ data: new Uint8Array(0), files: [] });
-    const m = this.inbox.shift();
-    if (m) return Promise.resolve(m);
+    const m = this.inbox[this.taken];
+    if (m) {
+      if (++this.taken === this.inbox.length) this.inbox = [];
+      if (!this.inbox.length) this.taken = 0;
+      return Promise.resolve(m);
+    }
     return new Promise((r) => (this.waiting = r));
   }
 

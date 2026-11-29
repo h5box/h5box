@@ -7,7 +7,7 @@
 
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { Bus, LIMITS, matches, parseRule } from '../../src/display/bus.ts';
+import { Bus, Bytes, LIMITS, matches, parseRule } from '../../src/display/bus.ts';
 import { CALL, decodeBody, decodeMessage, encodeBody, encodeMessage, ERROR, messageLength, RETURN, SIGNAL, splitSignature, WireError, type Message, type Value } from '../../src/display/dbus-wire.ts';
 import { FilePortal, fileUri, PORTAL, PORTAL_LIMITS, PORTAL_PATH, RESPONSE_GAP_MS, type FileAskEvent } from '../../src/display/portal.ts';
 import { Peer, until } from './dbus-peer.ts';
@@ -396,6 +396,25 @@ describe('session bus: connections (bus.ts)', () => {
     await until(() => slow.closed, 'the slow one closed');
     assert.match(logs.join('\n'), /process 66 \(:1\.\d+\) does not read what it is sent \(.*\): its connection is closed/);
     assert.equal((await c.bus('GetId')).type, RETURN);
+  });
+
+  it('a message in single bytes: what the bus holds is in proportion to them, and it takes little time', async () => {
+    const b = new Bytes();
+    for (let i = 0; i < 200_000; i++) b.push(Uint8Array.of(i & 0xff));
+    assert.equal(b.length, 200_000);
+    assert.ok(b.capacity <= 2 * 200_000, `${b.capacity} bytes held`);
+    assert.deepEqual([...b.head(3)], [0, 1, 2]);
+    b.drop(200_000);
+    assert.equal(b.capacity, 4096, 'back to its first size once empty');
+    // Through a connection: a call of 200 000 bytes written one byte at a time.
+    const { bus, c } = await setup();
+    const d = await join(bus);
+    const m = c.encode({ type: CALL, flags: 1, path: '/', member: 'Bytes', dest: d.name, sig: 'ay', body: [new Uint8Array(200_000 - 100)] });
+    const t = performance.now();
+    for (const byte of m) c.write(Uint8Array.of(byte));
+    await until(() => d.messages.find((x) => x.member === 'Bytes'), 'the call in single bytes', 20_000);
+    const ms = performance.now() - t;
+    assert.ok(ms < 10_000, `${Math.round(ms)} ms`);
   });
 
   it('bytes not read: 2 MiB a connection, 32 MiB the bus; past those, the one with the most goes first, logged', async () => {
