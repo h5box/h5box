@@ -157,7 +157,7 @@ async function notepadOn(text: string, how: { stat?: (path: string) => Promise<u
   };
   const win = { id: 7, x: 0, y: 0, width: 1, height: 1, notepad: { path: '/d/f.txt' }, info: { focused: true } };
   const picks: Record<string, unknown>[] = [];
-  const call = async (op: string, o: Record<string, unknown>) => (op === 'pick' ? (picks.push(o), how.pick ?? { cancel: true }) : undefined);
+  const call = async (op: string, o: Record<string, unknown>) => (op === 'pick' ? (picks.push(o), typeof how.pick === 'function' ? how.pick() : (how.pick ?? { cancel: true })) : undefined);
   const pad = createNotepad({ shell, box, window: win, whole: false, send: (m: { type: string }) => sent.push(m), call, windows: () => [], activate: () => {} } as never);
   const root = pad.el as unknown as El;
   const ta = root.find('np-text')!;
@@ -327,6 +327,25 @@ describe("the desktop's notepad: its saves (notepad.ts, on fake files)", () => {
     other.ctrlO();
     await until(() => other.note() !== '' && other.note() !== pw.loading);
     assert.deepEqual([other.note(), other.text()], ['“n.txt” is not a text file: it was not opened.', 'one\n']);
+  });
+
+  it("Open… again while the last chooser's answer is still on its way (the chooser gone, this window with the keyboard): asked again, not lost; one over it already (EBUSY) said by nothing", async () => {
+    const answers: ((a: unknown) => void)[] = [];
+    let busy = false;
+    const np = await notepadOn('one\n', {
+      pick: () => (busy ? Promise.reject(Object.assign(new Error('pick: window 7 has a modal window over it already'), { code: 'EBUSY' })) : new Promise((resolve) => answers.push(resolve))),
+    });
+    np.ctrlO();
+    await until(() => np.picks.length === 1);
+    np.ctrlO();
+    await until(() => np.picks.length === 2);
+    answers[0]({ cancel: true });
+    busy = true;
+    np.ctrlO();
+    await until(() => np.picks.length === 3);
+    await turns();
+    assert.equal(np.note(), '');
+    answers[1]({ cancel: true });
   });
 
   it("the chooser's filters are options the display takes (each part within its limits)", async () => {

@@ -236,8 +236,6 @@ export function createNotepad(h: NotepadHost): Notepad {
   let asking = false;
   /** Asked whether to save as it closes: a save asked for before goes on meanwhile. */
   let closing = false;
-  /** The chooser is open over it (to open, to save as): not a second one. */
-  let choosing = false;
 
   const say = (text: string, bad = false): void => {
     note.textContent = text;
@@ -398,16 +396,13 @@ export function createNotepad(h: NotepadHost): Notepad {
   const choose = async (kind: 'open' | 'save'): Promise<string | null> => {
     const filters = notepadFilters(words);
     const options: Partial<PickOptions> = { kind, filters, currentFilter: kind === 'save' && !TEXT_PATTERNS.includes(`*.${extOf(name)}`) ? 1 : 0, currentName: kind === 'save' ? name : '', currentFolder: dirOf(path), window: id, app: 'notepad' };
-    if (choosing) return null;
-    choosing = true;
     try {
       const got = (await h.call('pick', options)) as PickAnswer;
       return 'paths' in got ? got.paths[0] : null;
     } catch (err) {
-      say(why(err), true);
+      // One over it already (asked again before it showed): the display's EBUSY, nothing to say.
+      if ((err as { code?: string }).code !== 'EBUSY') say(why(err), true);
       return null;
-    } finally {
-      choosing = false;
     }
   };
   /** Another notepad on file `to`: raised (each file has one window), and true. */
