@@ -210,7 +210,7 @@ S: (o) 路径；…  S: Response [0, {uris:<as>[…], current_filter:<(sa(us))>[
 ## 7. 分步与验收
 
 1. ~~**②a 内核一侧的总线与 FileChooser（无头）**~~ **已做**（11-29，[display.md](display.md)“会话总线与 portal”；与这里不同的：
-   接口是 `box.display.onFileAsk`，答案里没有 `error`，`Response` 在句柄之后至少 100 ms 才发，`fileAsk` 的形状以 display.md 为准）：`display` 里加 `bus.ts`、`portal.ts`，`/run/user/0/bus`，环境变量进 `info().env`；
+   接口是 `box.display.onFileAsk`，答案里没有 `error`，`Response` 等句柄被读走且有规则配上再发（没有规则时读走后 500 ms），总线按需载入（`display.bus.js`），`fileAsk` 的形状以 display.md 为准）：`display` 里加 `bus.ts`、`portal.ts`，`/run/user/0/bus`，环境变量进 `info().env`；
    没接页面时不占 portal 的名字。验收：单元测试（编解码两种字节序、全部类型、匹配规则）；集成测试在 Node 宿主里用**不是自家实现的
    客户**（项目约束）：`portal-demo.wasm` 进程序包，或用 wali-cc 编的 libdbus 加一个小的 C 客户进 `tests/programs`，嵌入方用 Node 一侧
    的接口按脚本回答；没接页面时 `open` 10 ms 内 `None`、`probe` 得 `Some(false)`。
