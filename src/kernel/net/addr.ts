@@ -5,8 +5,9 @@
 // leave the box.
 
 import { AF_INET, AF_INET6 } from '../../shared/abi.ts';
+import { BOX_ADDRESS } from '../../shared/netif.ts';
 
-export const BOX_ADDRESS = '10.0.2.15';
+export { BOX_ADDRESS };
 /** The backend's host: connections to it go to that machine's loopback (127.0.0.1). */
 export const HOST_ADDRESS = '10.0.2.2';
 export const HOST_LOOPBACK = '127.0.0.1';

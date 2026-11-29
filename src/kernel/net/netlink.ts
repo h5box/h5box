@@ -1,33 +1,10 @@
-// Virtual network interface table and minimal AF_NETLINK (NETLINK_ROUTE)
-// responder for interface and address enumeration (if_nameindex, getifaddrs).
-// The box exposes lo (index 1) and eth0 (index 2), matching kernel/net/udp.ts.
+// Minimal AF_NETLINK (NETLINK_ROUTE) responder for interface and address
+// queries (if_nameindex, getifaddrs, ip link/addr). Interface definitions live
+// in shared/netif.ts.
 
-import { AF_INET, AF_INET6 } from '../../shared/abi.ts';
 import { utf8Decode, utf8Encode } from '../../shared/codec.ts';
 import { E } from '../../shared/errno.ts';
-import { BOX_ADDRESS } from './addr.ts';
-
-export interface NetInterface {
-  readonly index: number;
-  readonly name: string;
-  /** ARP hardware type (ARPHRD_LOOPBACK = 772, ARPHRD_ETHER = 1). */
-  readonly type: number;
-  /** Interface flags (IFF_UP, IFF_LOOPBACK, IFF_BROADCAST, IFF_RUNNING, IFF_MULTICAST). */
-  readonly flags: number;
-}
-
-export const INTERFACES: readonly NetInterface[] = [
-  { index: 1, name: 'lo', type: 772, flags: 0x0049 },
-  { index: 2, name: 'eth0', type: 1, flags: 0x1043 },
-];
-
-export function interfaceByIndex(index: number): NetInterface | undefined {
-  return INTERFACES.find((i) => i.index === index);
-}
-
-export function interfaceByName(name: string): NetInterface | undefined {
-  return INTERFACES.find((i) => i.name === name);
-}
+import { NET_INTERFACES, interfaceByIndex, interfaceByName, type NetInterface } from '../../shared/netif.ts';
 
 // Netlink message types and flags (linux/netlink.h, linux/rtnetlink.h).
 const NLMSG_ERROR = 2;
@@ -38,11 +15,11 @@ const RTM_NEWADDR = 20;
 const RTM_GETADDR = 22;
 const NLM_F_MULTI = 0x0002;
 const NLM_F_DUMP = 0x0300;
+const IFLA_ADDRESS = 1;
 const IFLA_IFNAME = 3;
+const IFLA_MTU = 4;
 const IFA_ADDRESS = 1;
 const IFA_LOCAL = 2;
-const RT_SCOPE_UNIVERSE = 0;
-const RT_SCOPE_HOST = 254;
 const IFA_F_PERMANENT = 0x80;
 
 const align4 = (n: number): number => (n + 3) & ~3;
@@ -108,14 +85,16 @@ function newlinkMsg(iface: NetInterface, seq: number, pid: number, flags: number
   const nameBytes = utf8Encode(iface.name);
   const nameCstr = new Uint8Array(nameBytes.byteLength + 1);
   nameCstr.set(nameBytes, 0);
-  const attr = rtattr(IFLA_IFNAME, nameCstr);
+  const mtuBytes = new Uint8Array(4);
+  new DataView(mtuBytes.buffer).setUint32(0, iface.mtu, true);
+  const attrs = concat([rtattr(IFLA_IFNAME, nameCstr), rtattr(IFLA_ADDRESS, new Uint8Array(iface.mac)), rtattr(IFLA_MTU, mtuBytes)]);
   // struct ifinfomsg: family(u8), pad(u8), type(u16), index(i32), flags(u32), change(u32).
-  const body = new Uint8Array(16 + attr.byteLength);
+  const body = new Uint8Array(16 + attrs.byteLength);
   const dv = new DataView(body.buffer);
   dv.setUint16(2, iface.type, true);
   dv.setInt32(4, iface.index, true);
   dv.setUint32(8, iface.flags, true);
-  body.set(attr, 16);
+  body.set(attrs, 16);
   return nlmsg(RTM_NEWLINK, flags, seq, pid, body);
 }
 
@@ -172,7 +151,7 @@ export function netlinkReply(req: Uint8Array, pid: number): Uint8Array[] {
     const seq = dv.getUint32(off + 8, true);
     if (type === RTM_GETLINK) {
       if ((flags & NLM_F_DUMP) === NLM_F_DUMP) {
-        out.push(concat(INTERFACES.map((i) => newlinkMsg(i, seq, pid, NLM_F_MULTI))), doneMsg(seq, pid));
+        out.push(concat(NET_INTERFACES.map((i) => newlinkMsg(i, seq, pid, NLM_F_MULTI))), doneMsg(seq, pid));
       } else {
         const ifiIndex = nlmsgLen >= 32 ? dv.getInt32(off + 20, true) : 0;
         let iface = ifiIndex > 0 ? interfaceByIndex(ifiIndex) : undefined;
@@ -186,15 +165,12 @@ export function netlinkReply(req: Uint8Array, pid: number): Uint8Array[] {
       if ((flags & NLM_F_DUMP) === NLM_F_DUMP) {
         const reqFamily = nlmsgLen >= 17 ? msg[16] : 0;
         const msgs: Uint8Array[] = [];
-        if (reqFamily === 0 || reqFamily === AF_INET) {
-          msgs.push(newaddrMsg(AF_INET, 8, RT_SCOPE_HOST, 1, new Uint8Array([127, 0, 0, 1]), seq, pid));
-          const box = BOX_ADDRESS.split('.').map(Number);
-          msgs.push(newaddrMsg(AF_INET, 24, RT_SCOPE_UNIVERSE, 2, new Uint8Array(box), seq, pid));
-        }
-        if (reqFamily === 0 || reqFamily === AF_INET6) {
-          const lo6 = new Uint8Array(16);
-          lo6[15] = 1;
-          msgs.push(newaddrMsg(AF_INET6, 128, RT_SCOPE_HOST, 1, lo6, seq, pid));
+        for (const iface of NET_INTERFACES) {
+          for (const a of iface.addrs) {
+            if (reqFamily === 0 || reqFamily === a.family) {
+              msgs.push(newaddrMsg(a.family, a.prefixlen, a.scope, iface.index, new Uint8Array(a.bytes), seq, pid));
+            }
+          }
         }
         if (msgs.length > 0) out.push(concat(msgs));
         out.push(doneMsg(seq, pid));

@@ -15,6 +15,7 @@
 import * as A from '../../shared/abi.ts';
 import type { KValue } from '../../shared/codec.ts';
 import { E, KError } from '../../shared/errno.ts';
+import { interfaceByIndex, interfaceByName } from '../../shared/netif.ts';
 import type { Audit } from '../audit.ts';
 import { File } from '../fs/file.ts';
 import { Pipe } from '../pipe.ts';
@@ -35,7 +36,7 @@ import {
 } from './addr.ts';
 import type { NetBackend, NetRecord, NetSink } from './backend.ts';
 import { DnsServer, backendHost } from './dns.ts';
-import { interfaceByIndex, interfaceByName, netlinkReply } from './netlink.ts';
+import { netlinkReply } from './netlink.ts';
 import { Outbound } from './outbound.ts';
 import { PortTable } from './ports.ts';
 import { Scm, credOf, type Ancillary, type ScmHolder, type UCred } from './scm.ts';

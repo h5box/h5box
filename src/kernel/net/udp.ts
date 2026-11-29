@@ -18,6 +18,7 @@
 import * as A from '../../shared/abi.ts';
 import type { KValue } from '../../shared/codec.ts';
 import { E, KError } from '../../shared/errno.ts';
+import { interfaceByIndex } from '../../shared/netif.ts';
 import { BOX_ADDRESS, isLocalAddress } from './addr.ts';
 import type { DatagramEndpoint, DatagramSink, NetBackend } from './backend.ts';
 import { backendHost, boxAddress, type NameTable } from './dns.ts';
@@ -50,10 +51,10 @@ function ownAddress(addr: unknown, err: number): string {
   return a;
 }
 
-/** Interface indexes: 0 (any), 1 (lo), 2 (eth0), as the box's /proc/net shows them. */
+/** Interface index: 0 (any) or one of the box's interfaces (shared/netif.ts). */
 function ownIndex(index: unknown): number {
   const i = typeof index === 'number' ? index : 0;
-  if (i < 0 || i > 2) throw new KError(E.NODEV);
+  if (i !== 0 && !interfaceByIndex(i)) throw new KError(E.NODEV);
   return i;
 }
 

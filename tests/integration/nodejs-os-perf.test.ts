@@ -41,6 +41,16 @@ describe('Node.js os, performance/histogram, bench, uv, icu and v8 bindings', { 
          assert.strictEqual(Object.getPrototypeOf(c), null);
          assert.strictEqual(Object.getPrototypeOf(c.os), null);
          assert.strictEqual(Object.getPrototypeOf(c.fs), null);
+         const nifs = os.networkInterfaces();
+         assert.deepStrictEqual(Object.keys(nifs), ['lo', 'eth0']);
+         assert.deepStrictEqual(nifs.lo.map((a) => [a.family, a.address, a.mac, a.internal]), [
+           ['IPv4', '127.0.0.1', '00:00:00:00:00:00', true],
+           ['IPv6', '::1', '00:00:00:00:00:00', true],
+         ]);
+         assert.strictEqual(nifs.lo[1].scopeid, 0);
+         assert.deepStrictEqual(nifs.eth0.map((a) => [a.family, a.address, a.mac, a.internal]), [
+           ['IPv4', '10.0.2.15', '52:54:00:12:34:56', false],
+         ]);
          console.log('ok');`,
       ],
       { cwd: '/work' },

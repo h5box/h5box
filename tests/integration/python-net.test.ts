@@ -622,6 +622,67 @@ print("ok")
     assert.equal(out, 'ok\n');
   });
 
+  it('exposes consistent interfaces across netlink (IFLA_ADDRESS, IFLA_MTU, RTM_GETADDR) and /proc/net/dev', async () => {
+    const out = await py(
+      t,
+      `
+import errno, socket, struct
+
+# 1. /proc/net/dev lists the exact same interfaces as if_nameindex().
+with open("/proc/net/dev") as f:
+    dev_names = [line.split(":", 1)[0].strip() for line in f.read().splitlines()[2:] if ":" in line]
+ifaces = socket.if_nameindex()
+assert dev_names == [name for _, name in ifaces], (dev_names, ifaces)
+assert dev_names == ["lo", "eth0"], dev_names
+
+# 2. RTM_NEWLINK includes IFLA_IFNAME, IFLA_ADDRESS (6-byte MAC), and IFLA_MTU.
+nl = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, socket.NETLINK_ROUTE)
+try:
+    nl.bind((0, 0))
+    got = {}
+    for idx in (1, 2):
+        req = struct.pack("=IHHII", 32, 18, 0x0001, idx, 0) + struct.pack("=BBHiII", 0, 0, 0, idx, 0, 0)
+        nl.sendto(req, (0, 0))
+        rep = nl.recv(65536)
+        attrs = {}
+        off = 32
+        while off + 4 <= len(rep):
+            rlen, rtype = struct.unpack_from("=HH", rep, off)
+            if rlen < 4:
+                break
+            attrs[rtype] = rep[off + 4 : off + rlen]
+            off += (rlen + 3) & ~3
+        name = attrs[3].rstrip(b"\\x00").decode()
+        mac = ":".join(f"{b:02x}" for b in attrs[1])
+        mtu = struct.unpack("=I", attrs[4])[0]
+        got[name] = (mac, mtu)
+    assert got == {
+        "lo": ("00:00:00:00:00:00", 65536),
+        "eth0": ("52:54:00:12:34:56", 1500),
+    }, got
+finally:
+    nl.close()
+
+# 3. IPv6 multicast membership validates interface index against the same table.
+u6 = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
+try:
+    mreq_ok = socket.inet_pton(socket.AF_INET6, "ff02::1") + struct.pack("=I", 2)
+    u6.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_JOIN_GROUP, mreq_ok)
+    mreq_bad = socket.inet_pton(socket.AF_INET6, "ff02::1") + struct.pack("=I", 3)
+    try:
+        u6.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_JOIN_GROUP, mreq_bad)
+    except OSError as e:
+        assert e.errno == errno.ENODEV, e
+    else:
+        raise AssertionError("expected ENODEV for invalid interface index 3")
+finally:
+    u6.close()
+print("ok")
+`,
+    );
+    assert.equal(out, 'ok\n');
+  });
+
   it('no process faulted or called an unimplemented system call', () => {
     assert.deepEqual(problems(t), []);
   });

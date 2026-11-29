@@ -2,6 +2,7 @@
 // There is only the loopback device; nothing is routed.
 
 import { AF_INET, AF_INET6, AF_UNIX, SOCK_DGRAM, SOCK_STREAM } from '../../shared/abi.ts';
+import { NET_INTERFACES } from '../../shared/netif.ts';
 import type { NetStack, SockAddr, Socket } from './socket.ts';
 
 // TCP states as /proc/net/tcp numbers them.
@@ -78,7 +79,9 @@ export function procNetFiles(net: NetStack): Record<string, () => string> {
     dev: () =>
       'Inter-|   Receive                                                |  Transmit\n' +
       ' face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n' +
-      '    lo:       0       0    0    0    0     0          0         0        0       0    0    0    0     0       0          0\n',
+      NET_INTERFACES.map(
+        (i) => `${i.name.padStart(6)}:       0       0    0    0    0     0          0         0        0       0    0    0    0     0       0          0\n`,
+      ).join(''),
     route: () => 'Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n',
     arp: () => 'IP address       HW type     Flags       HW address            Mask     Device\n',
   };
