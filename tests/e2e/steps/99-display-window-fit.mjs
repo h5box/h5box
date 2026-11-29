@@ -1,8 +1,9 @@
 // Where a new window goes on the desktop (docs/display.md 窗口管理, docs/desktop.md 新窗口的摆放), with a real program
 // that asks for a window as large as the output (WordCraft, its desktop entry from the program package): it starts
 // maximized, its frame within the screen less the taskbar and its close button where a click finds it; a terminal (foot)
-// opened after it cascades within the work area; restored, WordCraft is smaller than the work area and wholly in it; its
-// close button, measured, closes it. On the page and in a frame on another origin. With H5BOX_FIT_SHOTS=<dir>, the
+// opened after it cascades within the work area; restored, WordCraft is smaller than the work area and wholly in it, and
+// drawn at that size (each window canvas's pixels its box's: EGL's resize, docs/toolchain.md); its close button, measured,
+// closes it. On the page and in a frame on another origin. With H5BOX_FIT_SHOTS=<dir>, the
 // page's screenshots go there at 1280 × 800, 1440 × 900 and 1920 × 1080 (first open, the terminal after it, restored).
 import fs from 'node:fs';
 import path from 'node:path';
@@ -33,6 +34,16 @@ function frameOf(id) {
     return [b.className, { ...r, hit: !!at && b.contains(at), label: b.getAttribute('aria-label') }];
   }));
   return { frame: rect(f), buttons, taskbar: root.querySelector('.panel').getBoundingClientRect().top, screen: [innerWidth, innerHeight] };
+}
+
+/** In the screen's document: the windows' canvases whose pixels are not their box's (drawn at another size, then scaled). */
+function scaled() {
+  const root = (document.querySelector('#screen > div') ?? document.body.lastElementChild)?.shadowRoot;
+  return [...root.querySelectorAll('.window canvas')].flatMap((c) => {
+    const r = c.getBoundingClientRect();
+    const box = [Math.round(r.width * devicePixelRatio), Math.round(r.height * devicePixelRatio)];
+    return c.width === box[0] && c.height === box[1] ? [] : [{ box, pixels: [c.width, c.height] }];
+  });
 }
 
 export default async function ({ page, step, skip, assert, root, browserName }) {
@@ -127,6 +138,10 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
       word = await windowOf('wordcraft.desktop', (w, f) => w.state === 'normal' && f.frame.height === w.height + 40, 'WordCraft restored');
       within(word.f, 'WordCraft restored');
       assert.ok(word.f.frame.width < width && word.f.frame.height < word.f.taskbar, `${label}: restored smaller than the work area: ${JSON.stringify(word.f.frame)}`);
+      // Drawn at its new size, not its maximized frame scaled into the smaller box (the frame it draws right after the resize).
+      let off = await screen.evaluate(scaled);
+      for (const end = performance.now() + 10000; off.length && performance.now() < end; await p.waitForTimeout(100)) off = await screen.evaluate(scaled);
+      assert.deepEqual(off, [], `${label}: WordCraft restored: drawn at the size of its window`);
       await settled(word.f.frame, 'WordCraft restored');
       await shot('3-restored');
 

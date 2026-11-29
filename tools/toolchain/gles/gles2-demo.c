@@ -4,6 +4,7 @@
  * and for measuring:
  *
  *   gles2-demo [--frames N] [--size WxH] [--interval 0|1] [--es 2|3] [--pbuffer] [--bench N] [--compositor 1-4]
+ *              [--resize WxH]
  *
  * Prints a line for each thing that happens: "gl VERSION | RENDERER", "first-frame MS" (from start to the first
  * eglSwapBuffers), "pixel R G B A" (the middle of the first frame, read back), "configure W H", "key CODE",
@@ -14,7 +15,10 @@
  * into the ring and carried out, the ring's round trip (glFinish) and glGetError's, then what the library answers
  * itself ("bench N put NS end-to-end NS round-trip US p90 US glGetError US glGetError-again US glGetIntegerv-local US
  * glGetIntegerv-asked US"). --compositor N binds wl_compositor at version N (default 4), as clients that bind an
- * older one (GLFW: 3) do.
+ * older one (GLFW: 3) do. --resize WxH resizes the wl_egl_window with no eglMakeCurrent after it, as eframe does:
+ * right before the second frame (it is drawn at WxH), then back to the first size once the third is drawn into (it
+ * keeps WxH, the fourth has the first size); after each of the three swaps it prints "resize CASE W H attached AW AH"
+ * (CASE before-drawing, while-drawing, next; W H the window's size, AW AH the buffer's, wl_egl_window_get_attached_size).
  * Without a GPU (eglInitialize fails) it prints "no-gpu" and exits 3.
  *
  * h5box's own (SPDX-License-Identifier: Apache-2.0 OR MIT).
@@ -164,7 +168,7 @@ static void check(const char *where) {
 
 int main(int argc, char **argv) {
   long frames = -1, bench = 0;
-  int interval = 1, es = 2, pbuffer = 0;
+  int interval = 1, es = 2, pbuffer = 0, resize_w = 0, resize_h = 0;
   for (int i = 1; i < argc; i++) {
     if (!strcmp(argv[i], "--frames") && i + 1 < argc) frames = atol(argv[++i]);
     else if (!strcmp(argv[i], "--bench") && i + 1 < argc) bench = atol(argv[++i]);
@@ -172,9 +176,10 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[i], "--interval") && i + 1 < argc) interval = atoi(argv[++i]);
     else if (!strcmp(argv[i], "--es") && i + 1 < argc) es = atoi(argv[++i]);
     else if (!strcmp(argv[i], "--pbuffer")) pbuffer = 1;
+    else if (!strcmp(argv[i], "--resize") && i + 1 < argc && sscanf(argv[i + 1], "%dx%d", &resize_w, &resize_h) == 2 && resize_w > 0 && resize_h > 0) i++;
     else if (!strcmp(argv[i], "--compositor") && i + 1 < argc && atoi(argv[i + 1]) >= 1 && atoi(argv[i + 1]) <= 4) compositor_version = (uint32_t)atoi(argv[++i]);
     else {
-      fprintf(stderr, "usage: gles2-demo [--frames N] [--size WxH] [--interval 0|1] [--es 2|3] [--pbuffer] [--bench N] [--compositor 1-4]\n");
+      fprintf(stderr, "usage: gles2-demo [--frames N] [--size WxH] [--interval 0|1] [--es 2|3] [--pbuffer] [--bench N] [--compositor 1-4] [--resize WxH]\n");
       return 2;
     }
   }
@@ -338,6 +343,7 @@ int main(int argc, char **argv) {
   double last = 0;
   long done = 0;
   int seen_keys = 0;
+  const int first_w = width, first_h = height;
   for (;;) {
     if (display) {
       /* What came on the connection, without waiting for it (the frames are paced by eglSwapBuffers). */
@@ -357,11 +363,23 @@ int main(int argc, char **argv) {
         printf("configure %d %d\n", width, height);
       }
     }
+    const char *resize_case = NULL;
+    if (window && resize_w > 0 && done >= 1 && done <= 3) {
+      resize_case = done == 1 ? "before-drawing" : done == 2 ? "while-drawing" : "next";
+      if (done == 1) {
+        width = resize_w, height = resize_h;
+        wl_egl_window_resize(window, width, height, 0, 0);
+      }
+    }
     int w = width, h = height;
     glViewport(0, 0, w, h);
     const GLfloat *bg = backgrounds[key_count % 3];
     glClearColor(bg[0], bg[1], bg[2], 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
+    if (resize_case && done == 2) {
+      width = first_w, height = first_h;
+      wl_egl_window_resize(window, width, height, 0, 0);
+    }
     double a = done * 0.03;
     GLfloat m[4] = {(GLfloat)cos(a), (GLfloat)sin(a), (GLfloat)-sin(a), (GLfloat)cos(a)};
     glUniformMatrix2fv(turn, 1, GL_FALSE, m);
@@ -379,6 +397,11 @@ int main(int argc, char **argv) {
       return 1;
     }
     double t = now_ms();
+    if (resize_case) {
+      int aw = 0, ah = 0;
+      wl_egl_window_get_attached_size(window, &aw, &ah);
+      printf("resize %s %d %d attached %d %d\n", resize_case, width, height, aw, ah);
+    }
     if (done == 0) printf("first-frame %.1f\n", t - start);
     if (key_at >= 0 && seen_keys != key_count) {
       printf("key-to-frame %.2f\n", t - key_at);
