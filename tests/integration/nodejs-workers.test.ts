@@ -707,14 +707,33 @@ describe('Node.js runtime: worker_threads', { skip }, () => {
         port1.close();
         port2.close();
 
-        // 5. Unsettled top-level await in data: URL worker exits with code 13;
+        // 5. Unsettled top-level await exits with code 13 and prints Node's warning with file:line, source, and caret;
         //    --abort-on-uncaught-exception in main does not abort when a worker throws.
-        const wTla = new Worker(new URL('data:text/javascript,await new Promise(() => {});'));
-        const tlaCode = await new Promise((resolve, reject) => {
-          wTla.once('error', reject);
-          wTla.once('exit', resolve);
-        });
-        assert.strictEqual(tlaCode, 13);
+        const tlaWorkerRes = spawnSync(process.execPath, [
+          '-e',
+          \`const assert = require('node:assert');
+           const { Worker } = require('node:worker_threads');
+           const w = new Worker(new URL('data:text/javascript,await new Promise(() => {});'));
+           w.once('exit', (c) => assert.strictEqual(c, 13));\`,
+        ], { encoding: 'utf8' });
+        assert.strictEqual(tlaWorkerRes.status, 0, tlaWorkerRes.stderr);
+        assert.ok(
+          tlaWorkerRes.stderr.includes(
+            'Warning: Detected unsettled top-level await at data:text/javascript,await new Promise(() => {});:1\\nawait new Promise(() => {});\\n^',
+          ),
+          tlaWorkerRes.stderr,
+        );
+
+        fs.writeFileSync('/tmp/tla-dep.mjs', 'await Promise.resolve();\\n  await new Promise(() => {});\\n');
+        fs.writeFileSync('/tmp/tla-entry.mjs', 'import "./tla-dep.mjs";\\n');
+        const tlaFileRes = spawnSync(process.execPath, ['/tmp/tla-entry.mjs'], { encoding: 'utf8' });
+        assert.strictEqual(tlaFileRes.status, 13);
+        assert.ok(
+          tlaFileRes.stderr.includes(
+            'Warning: Detected unsettled top-level await at file:///tmp/tla-dep.mjs:2\\n  await new Promise(() => {});\\n  ^',
+          ),
+          tlaFileRes.stderr,
+        );
 
         const outAbort = execFileSync(process.execPath, [
           '--abort-on-uncaught-exception',

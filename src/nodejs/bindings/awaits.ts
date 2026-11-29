@@ -98,7 +98,13 @@ function alreadyRewritten(container: AnyObject): boolean {
  * The edits that rewrite the awaits in `ast` (acorn's Program of `src`, with acorn-walk's `walk`). For an ES
  * module, `topLevel` collects the locals its top-level awaits need, which the module's prologue declares.
  */
-export function awaitEdits(src: string, ast: AnyObject, walk: AnyObject, topLevel?: Set<string>): Edit[] {
+export function awaitEdits(
+  src: string,
+  ast: AnyObject,
+  walk: AnyObject,
+  topLevel?: Set<string>,
+  topLevelHook?: string,
+): Edit[] {
   if (alreadyRewritten(ast)) return [];
   const edits: Edit[] = [];
   // Where `await` is in the text: a function without one has nothing to rewrite (most of a big file's functions).
@@ -156,10 +162,13 @@ export function awaitEdits(src: string, ast: AnyObject, walk: AnyObject, topLeve
         } else if (t.node.finalizer) t.restore.add('finalizer');
       }
       st.scope.locals.add(T).add(A);
+      const trackTop = !st.scope.node && topLevelHook;
+      const beforeSuspend = trackTop ? `, ${topLevelHook}(${node.start})` : '';
+      const afterResume = trackTop ? `${topLevelHook}(-1), ` : '';
       edits.push(
         // The keyword only: what follows it (space, a parenthesis) stays.
         { start: node.start, end: node.start + 'await'.length, text: `${AWAIT_HOOK}.r(await (${T} =` },
-        { start: node.end, end: node.end, text: `, ${A} = ${AWAIT_HOOK}.c(), ${T}), ${A}, ${A} = ${T} = void 0)` },
+        { start: node.end, end: node.end, text: `, ${A} = ${AWAIT_HOOK}.c()${beforeSuspend}, ${T}), ${A}, ${afterResume}${A} = ${T} = void 0)` },
       );
     },
     LabeledStatement(node: AnyObject, st: State, c: (n: AnyObject, s: State, type?: string) => void) {
@@ -175,11 +184,19 @@ export function awaitEdits(src: string, ast: AnyObject, walk: AnyObject, topLeve
       const noted = `__h5box_l${++st.scope.loops}`;
       st.scope.locals.add(noted);
       const set = `${AWAIT_HOOK}.s(${noted});`;
+      const trackTop = !st.scope.node && topLevelHook;
+      const mark = trackTop ? `${topLevelHook}(${node.start});` : '';
+      const clear = trackTop ? `${topLevelHook}(-1);` : '';
       const start = st.labelStart ?? node.start;
-      insert(start, `{${noted} = ${AWAIT_HOOK}.c(); `);
-      if (node.body.type === 'BlockStatement') insert(node.body.start + 1, set);
-      else insert(node.body.start, `{${set} `) && insert(node.body.end, '}');
-      insert(node.end, ` ${set}}`);
+      insert(start, `{${noted} = ${AWAIT_HOOK}.c(); ${mark}`);
+      if (node.body.type === 'BlockStatement') {
+        insert(node.body.start + 1, set);
+        if (mark) insert(node.body.end - 1, mark);
+      } else {
+        insert(node.body.start, `{${set} `);
+        insert(node.body.end, ` ${mark}}`);
+      }
+      insert(node.end, ` ${clear}${set}}`);
     },
   });
   return edits;

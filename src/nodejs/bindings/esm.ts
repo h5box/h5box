@@ -20,10 +20,12 @@
 // `__h5box_import(referrer, n, x)`, a global function that hands the request
 // to Node's loader with the referrer's host-defined option n.
 
+import { K } from '../../shared/kcalls.ts';
 import type { AnyObject, Binding, Runtime } from '../runtime.ts';
 import { applyEdits, type Edit } from '../edits.ts';
 import { createAwaitCache } from './awaitcache.ts';
 import { awaitEdits, MAY_AWAIT } from './awaits.ts';
+import { utf8Encode } from './buffer.ts';
 import { pausable } from './inspector.ts';
 import { imageStandins, standinFileKey } from './modules.ts';
 
@@ -227,7 +229,7 @@ export function createModuleWrapBinding(
     const edits: Edit[] = importEdits(ast, url, symbol);
     /** Locals that the module's top-level awaits need (bindings/awaits.ts), declared in its prologue. */
     const awaitLocals = new Set<string>();
-    edits.push(...awaitEdits(src, ast, walk(), awaitLocals));
+    edits.push(...awaitEdits(src, ast, walk(), awaitLocals, '__h5box_tla'));
     const head: string[] = [];
     /** Imported local name -> the namespace read that replaces it. */
     const live = new Map<string, string>();
@@ -334,6 +336,30 @@ export function createModuleWrapBinding(
     get: () => unknown;
   }
 
+  const pendingTlaModules = new Set<ModuleWrap>();
+  const formatOffset = (src: string, pos: number): { line: number; col: number; text: string } => {
+    let line = 1;
+    let lineStart = 0;
+    for (let i = 0; i < pos && i < src.length; i++) {
+      if (src.charCodeAt(i) === 10) {
+        line++;
+        lineStart = i + 1;
+      }
+    }
+    let lineEnd = src.indexOf('\n', lineStart);
+    if (lineEnd < 0) lineEnd = src.length;
+    if (lineEnd > lineStart && src.charCodeAt(lineEnd - 1) === 13) lineEnd--;
+    return { line, col: pos - lineStart, text: src.slice(lineStart, lineEnd) };
+  };
+  rt.reportUnsettledTopLevelAwait = () => {
+    pendingTlaModules.forEach((m) => {
+      if (m.pendingTla < 0 || m.sourceText === null) return;
+      const { line, col, text } = formatOffset(m.sourceText, m.pendingTla);
+      const msg = `Warning: Detected unsettled top-level await at ${m.url}:${line}\n${text}\n${' '.repeat(Math.max(0, col))}^\n`;
+      rt.sys.call(K.write, 2, utf8Encode(msg));
+    });
+  };
+
   class ModuleWrap {
     [key: string | symbol]: any;
     readonly url: string;
@@ -355,6 +381,8 @@ export function createModuleWrapBinding(
     private namespace: AnyObject | null = null;
     private evaluation: Promise<void> | null = null;
     readonly hasTopLevelAwait: boolean;
+    sourceText: string | null = null;
+    pendingTla = -1;
     readonly cachedDataRejected = false;
     sourceMapURL: string | undefined;
     sourceURL: string | undefined;
@@ -388,10 +416,11 @@ export function createModuleWrapBinding(
       }
       this.shape = transform(source, url, hdo);
       this.hasTopLevelAwait = this.shape.hasTopLevelAwait;
+      if (this.hasTopLevelAwait) this.sourceText = source;
       this.sourceMapURL = /\/\/[#@] sourceMappingURL=(\S+)\s*$/.exec(source)?.[1];
       const kind = this.hasTopLevelAwait ? 'async function*' : 'function*';
       const compile = (body: string) => {
-        const expr = `(${kind} (__h5box_deps, __h5box_export, __h5box_meta) {${body}\n})`;
+        const expr = `(${kind} (__h5box_deps, __h5box_export, __h5box_meta, __h5box_tla) {${body}\n})`;
         return (this.context && evalInContext ? evalInContext(this.context, expr) : (0, eval)(expr)) as (...args: unknown[]) => Generator | AsyncGenerator;
       };
       this.run = compile(this.shape.body);
@@ -584,6 +613,9 @@ export function createModuleWrapBinding(
           for (const [name, get] of Object.entries(getters)) this.values.set(name, get);
         },
         () => this.getMeta(),
+        (at: number) => {
+          this.pendingTla = at;
+        },
       );
       void this.generator.next();
     }
@@ -604,7 +636,12 @@ export function createModuleWrapBinding(
         return this.evaluation ?? undefined;
       }
       this.status = kEvaluating;
+      const done = (): void => {
+        pendingTlaModules.delete(this);
+        this.pendingTla = -1;
+      };
       const fail = (err: unknown): never => {
+        done();
         this.status = kErrored;
         this.error = err;
         throw err;
@@ -616,15 +653,18 @@ export function createModuleWrapBinding(
           if (p) pending.push(p);
         }
         const finish = (): Promise<void> | void => {
+          if (this.hasTopLevelAwait) pendingTlaModules.add(this);
           const r = this.body();
           if (r instanceof Promise) {
             return r.then(
               () => {
+                done();
                 this.status = kEvaluated;
               },
               fail,
             );
           }
+          done();
           this.status = kEvaluated;
           return undefined;
         };

@@ -59,6 +59,8 @@ export interface Runtime {
   setTransferMode(obj: object, mode: number): void;
   isUntransferable(obj: object): boolean;
   markUntransferable(obj: object): void;
+  /** Prints Node's unsettled top-level await warning (registered by bindings/esm.ts). */
+  reportUnsettledTopLevelAwait?: () => void;
   /** Ends with `code`: the whole program from the main thread, only the thread from a worker thread. */
   exit(code: number): void;
   /** Calls into JavaScript from the loop and reports what is thrown (Node's MakeCallback). */

@@ -540,7 +540,14 @@ function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void 
   ctx.started();
   markLoopStart(rt);
   void loop.run().then(
-    () => exit(rt, entryPointPromise && !entryPointSettled ? EXIT.kUnsettledTopLevelAwait : EXIT.kNoFailure),
+    () => {
+      if (entryPointPromise && !entryPointSettled) {
+        rt.reportUnsettledTopLevelAwait?.();
+        exit(rt, EXIT.kUnsettledTopLevelAwait);
+      } else {
+        exit(rt, EXIT.kNoFailure);
+      }
+    },
     (err) => {
       rt.fatal(err);
       exit(rt, EXIT.kGenericUserError);
