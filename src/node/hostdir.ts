@@ -5,7 +5,8 @@
 // as itself (its target's text), which the kernel follows in the box's own
 // tree: the driver follows none, at any level of any path it is given, so
 // nothing it does reaches outside the directory (each path is checked and used
-// in one synchronous step, which nothing of the box can come between).
+// in one synchronous step, which nothing of the box can come between; a file's
+// Blob is read then too, from the descriptor so opened, not by its path later).
 
 import { randomBytes } from 'node:crypto';
 import {
@@ -18,9 +19,9 @@ import {
   ftruncateSync,
   lstatSync,
   mkdirSync,
-  openAsBlob,
   openSync,
   readSync,
+  readFileSync,
   readdirSync,
   readlinkSync,
   realpathSync,
@@ -52,6 +53,9 @@ function call<R>(fn: () => R): Promise<R> {
     return Promise.reject(hostError(err));
   }
 }
+
+/** The largest file blob() hands over: it is read into memory (as a file of the box's own memory is, Service.getFile). */
+export const BLOB_MAX = 1 << 30;
 
 /** For tests: the next replace() fails as its new file is written (ENOSPC), or as it is renamed over the old (EIO). */
 export const injectReplaceFailure: { at: 'write' | 'rename' | null } = { at: null };
@@ -197,7 +201,19 @@ export function hostDirDriver(root: string, readOnly = false): ExtDriver {
         const s = statfsSync(root);
         return { total: s.blocks * s.bsize, free: s.bavail * s.bsize };
       }),
-    blob: (path) => call(() => own(path, 'file')).then((p) => openAsBlob(p).catch((err) => Promise.reject(hostError(err)))),
+    // Read whole, at once: a Blob that Node reads by its path later would follow whatever is at that path then.
+    blob: (path) =>
+      call(() => {
+        const fd = openSync(at(path), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+        try {
+          const s = fstatSync(fd);
+          if (!s.isFile()) throw new KError(E.INVAL, `${path.join('/')} is not a regular file of the host`);
+          if (s.size > BLOB_MAX) throw new KError(E.FBIG, `${path.join('/')} is over ${BLOB_MAX} bytes, too big to hand over whole`);
+          return new Blob([readFileSync(fd)]);
+        } finally {
+          closeSync(fd);
+        }
+      }),
     close() {},
   };
 }

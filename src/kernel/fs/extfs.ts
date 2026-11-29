@@ -188,7 +188,7 @@ export interface ExtDriver {
   move(from: string[], to: string[]): Promise<void>;
   /** Bytes the storage holds in all and has free (statfs). */
   usage(): Promise<{ total: number; free: number }>;
-  /** A file's contents as a Blob, without reading them. */
+  /** A file's contents as a Blob: without reading them where the storage can (OPFS); a host directory reads them now. */
   blob(path: string[]): Promise<Blob>;
   /** The storage is unmounted: let go of it. */
   close(): void;

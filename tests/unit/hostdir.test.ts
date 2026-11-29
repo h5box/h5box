@@ -5,7 +5,7 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
@@ -165,6 +165,20 @@ describe('a directory of the host does not lead out of itself (node/hostdir.ts)'
       moved: '-> data/a.txt',
       reldir: '-> data',
     });
+  });
+
+  it("a file's Blob is what was checked: a rename onto the host's link afterwards does not make it read outside", async () => {
+    fresh();
+    mkdirSync(join(root, 'd'));
+    // The same size and time as the secret, which Node would compare had it read the Blob by its path later.
+    writeFileSync(join(root, 'd', 'secret.txt'), 'innocent file inside mount!!\n');
+    const when = new Date(1_700_000_000_000);
+    for (const f of [join(root, 'd', 'secret.txt'), join(outside, 'secret.txt')]) utimesSync(f, when, when);
+    const d = hostDirDriver(root);
+    const blob = await d.blob(['d', 'secret.txt']);
+    await d.move(['d'], ['d2']);
+    await d.move(['evil'], ['d']);
+    assert.equal(await blob.text(), 'innocent file inside mount!!\n');
   });
 
   it('the driver follows no link, at any level, in any call; a FIFO is not opened', async () => {
