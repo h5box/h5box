@@ -24,7 +24,7 @@ import {
   withHandlers,
   withInjection,
 } from '../../src/kernel/net/fetch-rules.ts';
-import { closestPattern, patternsOverlap } from '../../src/shared/hosts.ts';
+import { canonicalHost, closestPattern, patternsOverlap } from '../../src/shared/hosts.ts';
 import { AllowedBackend, RouteBackend, outboundBackend } from '../../src/kernel/net/route.ts';
 import { fetchSources, framePolicy } from '../../src/frame/protocol.ts';
 import { OP_BINARY, OP_TEXT, encodeFrame, parseClientFrame } from '../../src/shared/wsframe.ts';
@@ -668,6 +668,15 @@ describe('fetch network: what is not a host name reaches no host (K2)', () => {
     assert.ok(!hostMatches('*.example.com', 'b\u00fccher.example.com'), 'non-ASCII: only as punycode');
     assert.ok(hostMatches('::1', '[::1]') && hostMatches('[::1]', '0:0::1') && !hostMatches('::1', '::2'));
     assert.ok(hostMatches('192.0.2.1', '192.0.2.1') && !hostMatches('192.0.2.1', '192.0.2.1:80'));
+  });
+
+  it('a name that ends in a number is a host only as a dotted IPv4 address', () => {
+    // URL parsing takes these for IPv4 addresses (WHATWG "ends in a number"): 127.0.0.1, 1.2.0.3, 1.2.3.4.
+    for (const host of ['0x7f.1', '2130706433', '1.2.3', '1.2.3.4.5', '0x7f000001', 'a.0x', 'x.1', '01.2.3.4', '1.2.3.04']) {
+      assert.equal(canonicalHost(host), null, host);
+      assert.ok(!hostMatches('*', host), host);
+    }
+    for (const host of ['1.2.3.4', '1.2.3.4.', 'a.b1', 'a.1b', 'a.0xg', '0x7f.a']) assert.notEqual(canonicalHost(host), null, host);
   });
 
   it('refuses to connect to them, with or without an allowlist, and asks fetch() for the very host it let through', async () => {

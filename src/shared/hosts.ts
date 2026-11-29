@@ -7,7 +7,8 @@ const IPV4 = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]
 
 /**
  * `host` as a URL names it (lower case, no dot at the end), or null where it is not a host: a name of labels
- * (LABEL; punycode, "xn--", is one, other non-ASCII is not), at most 253 long, an IPv4 address, or an IPv6
+ * (LABEL; punycode, "xn--", is one, other non-ASCII is not), at most 253 long, whose last label is not a
+ * number (WHATWG URL's "ends in a number"), an IPv4 address in dotted decimal, or an IPv6
  * address ("::1" or "[::1]", given back as the URL's hostname has it, "[::1]"). A port, a path, "@",
  * a backslash and the like make it none.
  */
@@ -23,7 +24,10 @@ export function canonicalHost(host: string): string | null {
   }
   const h = host.toLowerCase().replace(/\.$/, '');
   if (IPV4.test(h)) return h;
-  if (h.length === 0 || h.length > 253 || !h.split('.').every((l) => LABEL.test(l))) return null;
+  const labels = h.split('.');
+  if (h.length === 0 || h.length > 253 || !labels.every((l) => LABEL.test(l))) return null;
+  // A URL takes a name whose last label is a number ("0x7f.1", "2130706433") for an IPv4 address: none but IPV4's is one here.
+  if (/^(\d+|0x[0-9a-f]*)$/.test(labels[labels.length - 1])) return null;
   return h;
 }
 

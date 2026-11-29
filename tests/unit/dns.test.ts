@@ -149,7 +149,7 @@ describe('DNS server', () => {
 
   it('gives stand-ins to host names only: what a URL made of the name would not name (K2) is NXDOMAIN', () => {
     const s = new DnsServer();
-    for (const name of ['evil.test/x.example.com', 'evil.test?x.example.com', 'evil.test#x.example.com', 'evil.test\\x.example.com', 'x@evil.test', 'evil.test:80', '[::1]', '::1']) {
+    for (const name of ['evil.test/x.example.com', 'evil.test?x.example.com', 'evil.test#x.example.com', 'evil.test\\x.example.com', 'x@evil.test', 'evil.test:80', '[::1]', '::1', '0x7f.1', '2130706433', '1.2.3']) {
       const a = ask(s, name);
       assert.deepEqual([a.rcode, a.records], [RCODE_NXDOMAIN, []], name);
       assert.equal(ask(s, name, TYPE_AAAA).rcode, RCODE_NXDOMAIN, name);
