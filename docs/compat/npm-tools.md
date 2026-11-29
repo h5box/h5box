@@ -80,6 +80,7 @@
     - 虚拟的 `NaN`、`Infinity`、`undefined` 描述符因 Proxy 不变式只能报 `configurable: true`，`Object.defineProperty(this, 'NaN', …)` 会成功（原生 Node 抛 `TypeError`，与基线一致）。
     - `Object.freeze(this)` 不抛错（与基线一致）；`delete this.Math` / `delete Math` 之后 `'Math' in this` 为 `false`、`this.Math` 为 `undefined`、`typeof Math` 为 `'undefined'`、再赋值 `Math = 5` 落回上下文且不污染外层 realm，但裸读 `Math` 返回 `undefined` 而非抛 `ReferenceError`（`with (scope)` 下 `typeof Math` 与裸读 `Math` 触发完全相同的 `has`/`get` 陷阱，不能在不破坏 `typeof` 特性探测的前提下单独抛错；严格模式裸赋值 `Math = 5` 同理）。
     - `Function.prototype.toString.call({})` 的报错栈里多一帧运行时的 `Object.toString` 包装帧；上下文的 `Object.getOwnPropertyNames(this)` 次序与真 Node 不同（真 Node 先按引擎内建顺序，盒内按自有属性与 `LANGUAGE_GLOBALS` 顺序）。
+    - 含 `eval` 的函数在 `Function.prototype.toString()` 中会露出编译期改写：直接 `eval(x)` 维持主干原有的 `eval(__h5box_eval(x, …))`（不加 `__h5box_deval`），`vm` 上下文内的间接 `eval` 引用（如 `(0, eval)`）会露出 `__h5box_ie(eval, …)`。
     - `fs.watch` 收到 `IN_IGNORED` 之后 `byWd` 中该项待 watcher `close()` 时再清（内核 `wd` 单调递增，实际不会碰撞）。
     - 上下文 `Function` 目前在 Node（V8）中完整验证，WebKit（JSC）尚未实测。
   - **上游版本行为备忘（与原生 Node 一致）**：TypeScript 6.0 默认 `types: []`（`ts-jest` 需在 `tsconfig.json` 显式写 `"types": ["jest"]`）、默认启用 `noUncheckedSideEffectImports`、使用 `outDir` 需配 `rootDir`；`webpack-dev-server@6.1.0` 默认校验 WebSocket `Origin` 头。
