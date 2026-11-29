@@ -290,6 +290,11 @@ export class Loop {
 
   // --- descriptors -------------------------------------------------------------------------
 
+  /** Whether `fd` is currently watched on this loop (libuv's uv__fd_exists). */
+  hasWatch(fd: number): boolean {
+    return this.watches.has(fd);
+  }
+
   /** Calls `cb` while `fd` is ready for `events` (level-triggered); events 0 stops watching. */
   watch(fd: number, events: number, cb: ReadyCallback): void {
     cb = inFrame(cb);

@@ -107,4 +107,75 @@ describe('Node.js runtime: dgram', { skip }, () => {
     // Without a network backend, nothing outside the box is reachable over UDP.
     assert.equal(res.outside, 'ENETUNREACH');
   });
+
+  it('rejects already-watched fds with EEXIST, auto-binds TCP.listen, reports queued UDP send info, and exposes UV_UNKNOWN', async () => {
+    const out = await node(`
+      const dgram = require('dgram');
+      const { getSystemErrorName } = require('util');
+      const { execFileSync } = require('child_process');
+      (async () => {
+        const out = {};
+        // 1. bind({ fd }) on an already-listening UDP socket -> EEXIST; unbound TCP.listen() -> valid fd rejected as TCP.
+        const r1 = execFileSync(process.execPath, ['--expose-internals', '-e', \`
+          const dgram = require('dgram');
+          const { kStateSymbol } = require('internal/dgram');
+          const { internalBinding } = require('internal/test/binding');
+          const { TCP, constants } = internalBinding('tcp_wrap');
+          const { UV_UNKNOWN } = internalBinding('uv');
+          const out = { unknown: UV_UNKNOWN, unknownName: getSystemErrorName(UV_UNKNOWN) };
+          function getSystemErrorName(c) { return require('util').getSystemErrorName(c); }
+          const tcp = new TCP(constants.SOCKET);
+          out.tcpListen = tcp.listen();
+          out.tcpFdValid = tcp.fd >= 0;
+          const s2 = dgram.createSocket('udp4');
+          try { s2.bind({ fd: tcp.fd }); } catch (e) { out.tcpErr = e.code; }
+          tcp.close();
+          const s1 = dgram.createSocket('udp4');
+          s1.bind(0, () => {
+            const dup = dgram.createSocket('udp4');
+            try { dup.bind({ fd: s1[kStateSymbol].handle.fd }); } catch (e) { out.dupErr = e.code; }
+            s1.close(() => console.log(JSON.stringify(out)));
+          });
+        \`], { encoding: 'utf8' });
+        out.fdCheck = JSON.parse(r1);
+        // 2. --test-udp-no-try-send queues sends and reports queue size & count, then delivers.
+        const r2 = execFileSync(process.execPath, ['--test-udp-no-try-send', '-e', \`
+          const dgram = require('dgram');
+          const srv = dgram.createSocket('udp4');
+          const cli = dgram.createSocket('udp4');
+          const got = [];
+          srv.on('message', (m) => {
+            got.push(String(m));
+            if (got.length === 2) {
+              cli.close();
+              srv.close();
+              console.log(JSON.stringify({ queued, got }));
+            }
+          });
+          let queued;
+          srv.bind(0, () => {
+            cli.connect(srv.address().port, () => {
+              cli.send('hello');
+              cli.send('world');
+              queued = [cli.getSendQueueSize(), cli.getSendQueueCount()];
+            });
+          });
+        \`], { encoding: 'utf8' });
+        out.queueCheck = JSON.parse(r2);
+        console.log(JSON.stringify(out));
+      })();`);
+    const res = JSON.parse(out);
+    assert.deepEqual(res.fdCheck, {
+      unknown: -4094,
+      unknownName: 'UNKNOWN',
+      tcpListen: 0,
+      tcpFdValid: true,
+      tcpErr: 'ERR_INVALID_FD_TYPE',
+      dupErr: 'EEXIST',
+    });
+    assert.deepEqual(res.queueCheck, {
+      queued: [10, 2],
+      got: ['hello', 'world'],
+    });
+  });
 });

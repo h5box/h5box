@@ -443,7 +443,7 @@ class SocketWrap extends StreamWrap {
     return Math.min(0, this.rt.sys.n(K.bind, this.fd, addr));
   }
 
-  listen(backlog: number): number {
+  listen(backlog = 511): number {
     const r = this.rt.sys.n(K.listen, this.fd, backlog);
     if (r < 0) return r;
     this.listening = true;
@@ -534,6 +534,13 @@ export function createTcpBinding(ctx: StreamContext): Binding {
         if (r < 0) return r;
       }
       return Math.min(0, this.rt.sys.n(K.bind, this.fd, { family: A.AF_INET, addr: address, port }));
+    }
+    listen(backlog = 511): number {
+      if (this.fd < 0) {
+        const err = this.bind('0.0.0.0', 0, 0);
+        if (err < 0) return err;
+      }
+      return super.listen(backlog);
     }
     bind6(): number {
       return EAFNOSUPPORT;
