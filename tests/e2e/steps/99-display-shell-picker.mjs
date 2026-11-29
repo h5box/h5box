@@ -7,7 +7,8 @@
 // extension given to a name with none, asked before one is replaced; cancelled by Escape, Cancel and the frame's close.
 // box.display.pick(): a folder (files dimmed, not chosen), several files, a filter changed, a path typed, a folder that
 // cannot be written, its owner closed, no desktop, options refused naming the part. Over a program's window: the program
-// gets no press and no key; minimized and shown again together; it gone, nothing chosen. By the keyboard alone. Playwright's Firefox can neither evaluate in
+// gets no press and no key; minimized and shown again together; it gone, nothing chosen. By the keyboard alone, the
+// desktop's word that no window has the keyboard to the display late. Playwright's Firefox can neither evaluate in
 // nor send input into a cross-origin frame: there the steps check what box.display says and skip the rest.
 // With SHOTS=<directory>: pictures of the chooser in Chinese and English (open, the question to replace, a folder, over the notepad).
 import path from 'node:path';
@@ -35,6 +36,18 @@ export async function setup(image) {
       document.body.append(d);
       return d;
     },
+  };
+}
+
+/**
+ * In the page: the screen's words that no window has the keyboard (a press on the desktop) held back `ms` ms; the calls,
+ * another way to the display, get there first.
+ */
+function lateHold(ms) {
+  const post = MessagePort.prototype.postMessage;
+  MessagePort.prototype.postMessage = function (m, ...rest) {
+    if (m?.type === 'keyboard' && m.window === null) return void setTimeout(() => post.call(this, m, ...rest), ms);
+    return post.call(this, m, ...rest);
   };
 }
 
@@ -534,6 +547,9 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
   /** All of it by the keyboard: Tab through every control; open a file in a folder; save as a new name. */
   const keyboard = async (p) => {
     await start(p, false);
+    // The double press's word late, after the call that opens the notepad (Firefox, loaded, has it so at times): the
+    // notepad has the keyboard all the same, not taken from it by the word.
+    await p.evaluate(lateHold, 60);
     await notepad(p, false);
     await press(p, 'Control+o');
     let s = await shows(p, false, 'the chooser, the keyboard in its list', (x) => x.pickers[0]?.rows.length && x.active?.startsWith('div.fv'));

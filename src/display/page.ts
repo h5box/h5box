@@ -281,6 +281,17 @@ class PageScreen implements Screen {
   /** The seq of the last FromPage keyboard sent; of the last the display had before its last layout. */
   private said = 0;
   private heard = 0;
+  /**
+   * The desktop's calls made while a keyboard word is on its way (said > heard), each with that seq: sent once a layout
+   * says the display heard it. The screen's port and the calls are two ways to the display, in no order between them: a
+   * window the call opened or raised would otherwise lose the keyboard to the word, which comes after it.
+   */
+  private late: [number, () => void][] = [];
+  private ordered: DisplayCall = (...a) => (this.heard < this.said ? new Promise((go) => this.late.push([this.said, () => go(this.call(...a))])) : this.call(...a));
+  /** Sends the held calls up to seq `upTo` (all of them: the screen going, with no layout to come), in their order. */
+  private release(upTo = Infinity): void {
+    while (this.late.length && this.late[0][0] <= upTo) this.late.shift()![1]();
+  }
   /** The keys (KeyboardEvent.code) and buttons this screen pressed and has not released. */
   private readonly keys = new Set<string>();
   private readonly buttons = new Set<number>();
@@ -393,7 +404,7 @@ class PageScreen implements Screen {
       root: this.shadow,
       screen: this.root,
       shell: this.shell!,
-      call: this.call,
+      call: this.ordered,
       options,
       focus: () => this.takeKeyboard(),
       keyboard: (window) => this.send({ type: 'keyboard', window }),
@@ -433,6 +444,7 @@ class PageScreen implements Screen {
     port.onmessage = (ev: MessageEvent<ToPage>) => {
       if (ev.data.type === 'layout') {
         this.heard = ev.data.heard;
+        this.release(this.heard);
         this.layout(ev.data.windows, ev.data.snap);
       }
       else if (ev.data.type === 'copy') this.copy(ev.data.text);
@@ -1211,6 +1223,7 @@ class PageScreen implements Screen {
     this.releaseAll();
     // Ahead of the detach, on the same way: the desktop's may not be sent once it is done (a process still to be killed).
     this.desktop?.detaching();
+    this.release();
     try {
       await this.call('detach');
     } finally {
@@ -1219,6 +1232,7 @@ class PageScreen implements Screen {
   }
 
   remove(): void {
+    this.release();
     this.gone = true;
     this.kb.stop();
     this.wake.want(false);

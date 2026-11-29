@@ -40,8 +40,6 @@ export interface WinKeysHost {
   desk(): void;
   /** The display is told no window has the keyboard (the one that had it hears leave): the panel's, while it is up. */
   hold(): void;
-  /** The display's last layout is older than that word (DesktopHost.behind()). */
-  behind(): boolean;
 }
 
 export interface WinKeys {
@@ -68,16 +66,9 @@ export function createWinKeys(h: WinKeysHost): WinKeys {
   const update = (id: number, change: WindowChange): void => void (h.call('update', id, change) as Promise<void>).catch(() => {});
   /** The window given the keyboard here (null: the desktop), until a layout has it there: the layouts on their way say otherwise. */
   let gave: number | null | undefined;
-  /**
-   * The window chosen before the display heard the panel's hold(): given the keyboard once a layout says it has. The hold
-   * goes on the screen's port, update() as a call: another way, which may get there first (Firefox, loaded), and the
-   * hold would then take the keyboard from the one chosen, none having it after.
-   */
-  let due: number | null = null;
+  // update() reaches the display after the panel's hold(): page.ts holds calls until its keyboard words are heard (late).
   const activate = (id: number): void => {
-    gave = id;
-    if (h.behind()) due = id;
-    else update(id, { focused: true });
+    update((gave = id), { focused: true });
     h.focus();
   };
 
@@ -214,10 +205,6 @@ export function createWinKeys(h: WinKeysHost): WinKeys {
       ev.stopPropagation();
     },
     layout(ws) {
-      if (due !== null && !h.behind()) {
-        update(due, { focused: true });
-        due = null;
-      }
       // Shown again (opened, raised, restored) once all were down: the next press minimizes again.
       if (saved && !armed) armed = saved.ids.every((id) => ws.find((w) => w.id === id)?.hidden !== false);
       else if (saved && ws.some((w) => !w.hidden)) saved = null;

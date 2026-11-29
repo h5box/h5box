@@ -232,7 +232,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
   /**
    * In the page, on the page's clock, the test between the screen and the kernel (it counts the display calls, holds back
    * a SIGTERM, holds a read or a SIGTERM's answer until it lets it go): when it reads; the rows kept as they are read
-   * again; SIGKILL after SIGTERM; one press, one SIGTERM; a process gone; narrow; too many windows; a limit's notice; detach.
+   * again; SIGKILL after SIGTERM; one press, one SIGTERM; a process gone; narrow; too many windows; a limit's notice; detach (a keyboard word on its way).
    */
   const timing = async (p) => {
     await start(p, false, { processes: 40 });
@@ -490,6 +490,14 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
         const check = () => window.box.processes().then((ps) => (ps.some((q) => pids.includes(q.pid) && q.state !== 'zombie') ? setTimeout(check, 20) : r('gone')));
         check();
       });
+      // A word of where the keyboard is on its way as it goes (a press on the desktop, the word held back 60 ms): the
+      // kills held behind it (page.ts late) go all the same, ahead of the detach.
+      const post = MessagePort.prototype.postMessage;
+      MessagePort.prototype.postMessage = function (m, ...rest) {
+        if (m?.type === 'keyboard') return void setTimeout(() => post.call(this, m, ...rest), 60);
+        return post.call(this, m, ...rest);
+      };
+      document.querySelector('#screen > div').shadowRoot.querySelector('.desk').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, composed: true }));
       await window.box.display.detach();
       // The answer to the SIGTERM comes after the detach.
       window.held();
