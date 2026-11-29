@@ -5604,7 +5604,7 @@ describe('display: tiled to half the work area, maximized by the top, dragged of
     }
   });
 
-  it('not tiled where it cannot be: a fixed size (nor maximized by the top, nor a preview), a minimum or maximum width that does not fit the half (the top maximizes); update() as for maximized; no shell, no tiling by a drag', async () => {
+  it('not tiled where it cannot be: a fixed size (nor maximized by the top, nor a preview), a minimum or maximum width that does not fit the half (the top maximizes); update() refuses them the same (EOPNOTSUPP); no shell, no tiling by a drag nor by update()', async () => {
     const { host, display, p, c, ids } = await setup();
     try {
       const fixed = await c.window(host, ids, 100, 80, solid(100, 80, RED), { fixed: true });
@@ -5620,10 +5620,11 @@ describe('display: tiled to half the work area, maximized by the top, dragged of
       await tick();
       assert.deepEqual(configures(c.events(), fixed.top, fixed.xdg), []);
       assert.equal(info(display).state, 'normal');
-      // update(): as for maximized (asked of the client all the same).
-      display.update(1, { state: 'tiled-left' });
+      // update(): the same refusal (EOPNOTSUPP), nothing asked of the client.
+      assert.throws(() => display.update(1, { state: 'tiled-left' }), { errno: 95 });
       await tick();
-      assert.deepEqual(configures(c.events(), fixed.top, fixed.xdg).map((x) => [x.width, x.height]), [[200, 234]]);
+      assert.deepEqual(configures(c.events(), fixed.top, fixed.xdg), []);
+      assert.equal(info(display).state, 'normal');
     } finally {
       p.close();
       display.detach();
@@ -5655,6 +5656,9 @@ describe('display: tiled to half the work area, maximized by the top, dragged of
         display.input([{ type: 'button', pressed: false }]);
         await tick();
         assert.ok(configures(c.events(), top, xdg).at(-1)!.states.includes(STATE.maximized), `${req}: maximized`);
+        // update(): not a half either, maximized all the same.
+        for (const state of ['tiled-left', 'tiled-right'] as const) assert.throws(() => display.update(1, { state }), { errno: 95 }, `${req}: update ${state}`);
+        display.update(1, { state: 'maximized' });
       } finally {
         p.close();
         display.detach();
@@ -5667,6 +5671,7 @@ describe('display: tiled to half the work area, maximized by the top, dragged of
       const ids = await c.setup();
       c.request(ids.seat, 'get_pointer', [c.id('wl_pointer')]);
       const w = await c.window(host, ids, 100, 80, solid(100, 80, RED));
+      assert.throws(() => display.update(1, { state: 'tiled-left' }), { errno: 95 }, 'no shell: no halves');
       c.request(w.top, 'move', [ids.seat, await pressed(display, c, 10, 10)]);
       await tick();
       display.input([{ type: 'pointer', x: 2, y: 100 }, { type: 'button', pressed: false }]);
@@ -5810,6 +5815,8 @@ describe('display: tiled to half the work area, maximized by the top, dragged of
       assert.equal(layout(p)!.snap, undefined);
       p.fromPage({ type: 'input', events: [{ type: 'button', pressed: false }] });
       await until(() => !display.operator().holding, 'let go');
+      assert.equal(info(display, pk.id).state, 'normal');
+      assert.throws(() => display.update(pk.id, { state: 'tiled-right' }), { errno: 95 });
       assert.equal(info(display, pk.id).state, 'normal');
     } finally {
       p.close();

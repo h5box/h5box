@@ -541,6 +541,7 @@ export class Desktop {
       await op();
     } catch (err) {
       if (isToolError(err)) throw err;
+      if (action.startsWith('tile_') && isH5BoxError(err, 'EOPNOTSUPP')) return { content: `Window ${window} cannot be tiled to a half (its size is fixed or does not fit half the screen, or it is a file chooser). The window was not changed (${action}).`, isError: true };
       return { content: this.refused(err, 0, 1, null).replace(' Action 1 was not done.', ` The window was not ${action === 'activate' ? 'activated' : action === 'close' ? 'asked to close' : `changed (${action})`}.`), isError: true };
     }
     const after = await this.settled(before, signal);

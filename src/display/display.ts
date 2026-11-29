@@ -3551,6 +3551,7 @@ export class Display implements ClientHost {
     if (state !== undefined && !STATES.includes(state)) throw new DisplayError(EINVAL, `update: unknown state ${String(state)}`);
     if (focused !== undefined && focused !== true) throw new DisplayError(EINVAL, 'update: focused can only be true');
     if (focused && state === 'minimized') throw new DisplayError(EINVAL, 'update: a minimized window cannot have the keyboard');
+    if (tiling(state ?? '') && this.snapsOf(w) < 2) throw new DisplayError(EOPNOTSUPP, `window ${id} cannot be tiled`);
     if (isPage(w)) {
       this.updatePage(w, { x, y, width, height, state, focused });
       if (agent) this.agentDid([]);

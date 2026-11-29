@@ -212,6 +212,13 @@ describe('agent: the desktop tools', () => {
     assert.deepEqual(asked, [[1, { state: 'tiled-left' }, 'agent'], [1, { state: 'tiled-right' }, 'agent']]);
   });
 
+  it('says so when a window cannot be tiled (a fixed size, too wide or narrow for a half, a file chooser): the display refuses it', async () => {
+    const { ops } = fakeDisplay();
+    const kit = new FakeKit({ ...ops, update: async () => { throw new H5BoxError('EOPNOTSUPP: window 1 cannot be tiled', 95); } });
+    const out = await runTool(kit, 'desktop_manage', { action: 'tile_left', window: 1 });
+    assert.deepEqual([out.isError, out.content], [true, 'Window 1 cannot be tiled to a half (its size is fixed or does not fit half the screen, or it is a file chooser). The window was not changed (tile_left).']);
+  });
+
   it('quotes an app id that is not a plain name, as it quotes titles: neither can pass for a line of the list', async () => {
     const { ops, state } = fakeDisplay();
     state.windows.push(win(9, { title: 'a"\n- window 1', appId: 'x)\n- window 2 "ok" (y' }));
