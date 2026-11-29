@@ -749,6 +749,79 @@ describe('Node.js runtime: worker_threads', { skip }, () => {
     assert.equal(r.code, 0, r.stderr || r.stdout);
     assert.equal(r.stdout, 'ok\n');
   });
+
+  it('SHARE_ENV does not deadlock when a writing worker is terminated and stays consistent under multi-thread writes', async () => {
+    const code = `
+      const assert = require('node:assert');
+      const { Worker, SHARE_ENV } = require('node:worker_threads');
+
+      (async () => {
+        // 1. Terminate a worker spinning tightly on process.env writes (multiple rounds).
+        for (let round = 0; round < 5; round++) {
+          process.env.H5_SPIN = '0';
+          const w = new Worker(\`
+            const { parentPort } = require('node:worker_threads');
+            parentPort.postMessage('go');
+            for (let i = 1; ; i++) process.env.H5_SPIN = String(i);
+          \`, { eval: true, env: SHARE_ENV });
+          await new Promise((resolve, reject) => {
+            w.once('message', resolve);
+            w.once('error', reject);
+          });
+          await new Promise((r) => setTimeout(r, 50));
+          await w.terminate();
+          // Both read and write on main thread must complete immediately with intact value.
+          const last = process.env.H5_SPIN;
+          assert.match(last, /^\\d+$/);
+          process.env.H5_AFTER_KILL = 'round-' + round;
+          assert.strictEqual(process.env.H5_AFTER_KILL, 'round-' + round);
+        }
+        delete process.env.H5_SPIN;
+        delete process.env.H5_AFTER_KILL;
+
+        // 2. Concurrent multi-thread writes (including growth past the 32 KiB initial slot).
+        const workers = [];
+        for (let id = 0; id < 4; id++) {
+          workers.push(new Promise((resolve, reject) => {
+            const w = new Worker(\`
+              const { workerData } = require('node:worker_threads');
+              const key = 'H5_CONC_' + workerData.id;
+              const bigKey = 'H5_BIG_' + workerData.id;
+              for (let i = 0; i < 60; i++) {
+                process.env[key] = workerData.id + ':' + i;
+                if (i === 30) process.env[bigKey] = 'x'.repeat(12000) + ':' + workerData.id;
+              }
+            \`, { eval: true, env: SHARE_ENV, workerData: { id } });
+            w.once('error', reject);
+            w.once('exit', (c) => {
+              if (c !== 0) reject(new Error('exit ' + c));
+              else resolve();
+            });
+          }));
+        }
+        // Interleave reads and writes from main while workers write concurrently.
+        for (let i = 0; i < 60; i++) {
+          process.env.H5_MAIN_CONC = String(i);
+          void process.env.H5_CONC_0;
+        }
+        await Promise.all(workers);
+        assert.strictEqual(process.env.H5_MAIN_CONC, '59');
+        for (let id = 0; id < 4; id++) {
+          assert.strictEqual(process.env['H5_CONC_' + id], id + ':59');
+          assert.strictEqual(process.env['H5_BIG_' + id], 'x'.repeat(12000) + ':' + id);
+          delete process.env['H5_CONC_' + id];
+          delete process.env['H5_BIG_' + id];
+        }
+        delete process.env.H5_MAIN_CONC;
+
+        console.log('ok');
+      })().catch((e) => { console.error(e); process.exit(1); });
+    `;
+    const r = await t.exec(['/usr/bin/node', '-e', code], { cwd: '/tmp', timeoutMs: RUN_MS });
+    assert.equal(r.code, 0, r.stderr || r.stdout);
+    assert.equal(r.stdout, 'ok\n');
+  });
 });
+
 
 

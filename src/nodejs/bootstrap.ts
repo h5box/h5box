@@ -12,6 +12,7 @@ import { createVersions, installIntrospection, sourceLineAt, untrackUserPromises
 import { createBindings } from './bindings/index.ts';
 import { loadingWasmAddon } from './bindings/addons.ts';
 import { imageStandins, runtimeDataDir } from './bindings/modules.ts';
+import { WakeTable } from './bindings/messaging.ts';
 import { markLoopStart, recordExit, type ThreadStart } from './bindings/worker.ts';
 import { parseCommandLine, UsageError, type CommandLine, type EnvLoader } from './cli.ts';
 import type { Host } from './host.ts';
@@ -202,7 +203,7 @@ function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void 
   let internalBinding: ((name: string) => AnyObject) | null = null;
 
   const unmanagedFds = thread?.trackUnmanagedFds ? new Set<number>() : null;
-  let promoteEnv: (() => SharedArrayBuffer) | null = null;
+  let promoteEnv: ((wakeSab: SharedArrayBuffer) => SharedArrayBuffer) | null = null;
   const rt: Runtime = {
     ctx,
     host,
@@ -220,9 +221,9 @@ function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void 
     execPath: exe,
     thread,
     unmanagedFds,
-    shareEnv: () => {
+    shareEnv: (wakeSab) => {
       if (!promoteEnv) throw new Error('process.env is not initialized');
-      return promoteEnv();
+      return promoteEnv(wakeSab);
     },
     exit(code) {
       if (!thread) {
@@ -291,6 +292,7 @@ function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void 
     thread ? thread.env : [...imageStandins(sys, exe).env, ...extraEnv, ...ctx.env],
     rt,
     thread?.sharedEnv,
+    thread?.wake,
   );
   promoteEnv = envState.share;
   Object.assign(processObject, {
@@ -470,12 +472,21 @@ function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void 
 }
 
 /** process.env: a string-valued view of the environment that children inherit (node_env_var.cc). */
-function createEnv(env: string[], rt: Runtime, sharedSab?: SharedArrayBuffer): { proxy: AnyObject; share: () => SharedArrayBuffer } {
+function createEnv(
+  env: string[],
+  rt: Runtime,
+  sharedSab?: SharedArrayBuffer,
+  wakeSab?: SharedArrayBuffer,
+): { proxy: AnyObject; share: (wakeSab: SharedArrayBuffer) => SharedArrayBuffer } {
   const store: Record<string, string> = {};
   const setOwn = (target: Record<string, string>, key: string, value: string): void => {
     Object.defineProperty(target, key, { value, writable: true, enumerable: true, configurable: true });
   };
-  let shared: SharedEnv | null = sharedSab ? new SharedEnv(sharedSab) : null;
+  const makeAlive = (sab: SharedArrayBuffer): ((tid: number) => boolean) => {
+    const words = new Int32Array(sab);
+    return (tid: number) => WakeTable.hasTidIn(words, tid);
+  };
+  let shared: SharedEnv | null = sharedSab && wakeSab ? new SharedEnv(sharedSab, makeAlive(wakeSab), rt.ctx.tid) : null;
   if (shared) {
     shared.sync(store);
   } else {
@@ -555,8 +566,8 @@ function createEnv(env: string[], rt: Runtime, sharedSab?: SharedArrayBuffer): {
   });
   return {
     proxy,
-    share: () => {
-      if (!shared) shared = SharedEnv.create(store);
+    share: (wsab: SharedArrayBuffer) => {
+      if (!shared) shared = SharedEnv.create(store, makeAlive(wsab), rt.ctx.tid);
       return shared.sab;
     },
   };

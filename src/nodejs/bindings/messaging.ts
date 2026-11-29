@@ -231,8 +231,26 @@ export class WakeTable {
     return out;
   }
 
+  /** Whether kernel thread `tid` is still live in `words` (cleared as soon as the thread ends). */
+  static hasTidIn(words: Int32Array, tid: number): boolean {
+    if (tid <= 0) return false;
+    for (let slot = 0; slot < SLOTS; slot++) {
+      if (Atomics.load(words, TIDS + slot) === tid) return true;
+    }
+    return false;
+  }
+
+  hasTid(tid: number): boolean {
+    return WakeTable.hasTidIn(this.words, tid);
+  }
+
   setTid(slot: number, tid: number): void {
     Atomics.store(this.words, TIDS + slot, tid);
+  }
+
+  /** Marks a thread dead as soon as the kernel reports exit (before slot reuse). */
+  markDead(slot: number): void {
+    this.setTid(slot, 0);
   }
 
   /** A free slot, or -1. */

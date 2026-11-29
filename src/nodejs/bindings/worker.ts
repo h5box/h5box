@@ -141,7 +141,7 @@ export function createWorkerBinding(rt: Runtime, messaging: () => Messaging): Bi
       this.fd = fd;
       this.slot = slot;
       const port = ms.transfer(this.child);
-      const sharedEnv = this.shareEnv ? rt.shareEnv() : undefined;
+      const sharedEnv = this.shareEnv ? rt.shareEnv(ms.table.sab) : undefined;
       const env = this.env ?? Object.entries(rt.process.env as Record<string, string>).map(([k, v]) => `${k}=${v}`);
       const start: ThreadStart = {
         threadId: this.threadId,
@@ -184,6 +184,7 @@ export function createWorkerBinding(rt: Runtime, messaging: () => Messaging): Bi
       rt.loop.watch(this.fd, 0, () => {});
       rt.sys.call(K.close, this.fd);
       const ms = messaging();
+      ms.table.markDead(this.slot);
       ms.orphan(this.slot);
       const deadline = rt.loop.now + 1000;
       const exit = (): void => {
