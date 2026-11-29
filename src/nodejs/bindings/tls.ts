@@ -205,6 +205,7 @@ class Context {
   crls: ParsedCrl[] = [];
   useRoots = false;
   chain: Uint8Array[] = [];
+  chains: Uint8Array[][] = [];
   key: AsymKey | null = null;
   suites: number[] | null = null;
   suites13: number[] | null = null;
@@ -504,20 +505,32 @@ export function createTlsCrypto(rt: Runtime, h: TlsHelpers): Binding {
         if ((e as { code?: string }).code === 'ERR_SSL_EE_KEY_TOO_SMALL') throw e;
       }
       c.chain = all;
+      c.chains.push(all);
     }
     setKey(key: unknown, passphrase: unknown): void {
       const c = contextOf(this);
       // TLS supplies an empty password when passphrase is omitted (matching OpenSSL/Node).
       const parsed = h.keyArg(key, passphrase === undefined || passphrase === null ? '' : passphrase);
       checkKeySecurityLevel(parsed, c.seclevel);
-      if (c.chain.length > 0) {
-        let certSpki: Uint8Array | null = null;
-        try {
-          certSpki = new Certificate(c.chain[0]).spki;
-        } catch {
-          certSpki = null;
+      if (c.chains.length > 0) {
+        const keySpki = spki(parsed.publicKey(rt), rt);
+        let parsedAny = false;
+        let matched: Uint8Array[] | null = null;
+        for (const ch of c.chains) {
+          let certSpki: Uint8Array | null = null;
+          try {
+            certSpki = new Certificate(ch[0]).spki;
+          } catch {
+            certSpki = null;
+          }
+          if (!certSpki) continue;
+          parsedAny = true;
+          if (same(certSpki, keySpki)) {
+            matched = ch;
+            break;
+          }
         }
-        if (certSpki && !same(certSpki, spki(parsed.publicKey(rt), rt))) {
+        if (parsedAny && !matched) {
           throw Object.assign(new Error('error:0B080074:x509 certificate routines:X509_check_private_key:key values mismatch'), {
             code: 'ERR_OSSL_X509_KEY_VALUES_MISMATCH',
             library: 'x509 certificate routines',
@@ -525,6 +538,7 @@ export function createTlsCrypto(rt: Runtime, h: TlsHelpers): Binding {
             reason: 'key values mismatch',
           });
         }
+        if (matched) c.chain = matched;
       }
       c.key = parsed;
     }

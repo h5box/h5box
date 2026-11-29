@@ -120,6 +120,7 @@ export function createHttpParserBinding(rt: Runtime): Binding {
 
     [key: string | symbol | number]: any;
     #ptr = 0;
+    #type = 0;
     #maxHeaderSize = 16 * 1024;
     #headerBytes = 0;
     #maxHeaderPairsCached = false;
@@ -133,6 +134,7 @@ export function createHttpParserBinding(rt: Runtime): Binding {
     #exception: { error: unknown } | null = null;
     #pendingPause = false;
     #freed = false;
+    #freedAbort = false;
     #idle = true;
     #inStreamRead = false;
     /** llhttp parsers freed while they executed. */
@@ -153,12 +155,20 @@ export function createHttpParserBinding(rt: Runtime): Binding {
       this.#headerPairCount = 0;
     }
 
+    #abortIfFreed(): number {
+      if (!this.#freed && this.#ptr) return 0;
+      this.#freedAbort = true;
+      return HPE_USER;
+    }
+
     initialize(type: number, _resource: unknown, maxHeaderSize?: number, lenient?: number, connections?: ConnectionsList): void {
       const ll = instance();
       this.frame = currentFrame();
       this.#free();
       this.#ptr = ll.llhttp_alloc(type);
+      this.#type = type;
       this.#freed = false;
+      this.#freedAbort = false;
       parsers.set(this.#ptr, this);
       LENIENT.forEach((name, i) => (lenient ?? 0) & (1 << i) && ll[`llhttp_set_lenient_${name}`](this.#ptr, 1));
       this.#maxHeaderSize = maxHeaderSize || (rt.options['--max-http-header-size'] as number);
@@ -194,7 +204,10 @@ export function createHttpParserBinding(rt: Runtime): Binding {
      * keep-alive). An exception is kept for execute() to throw.
      */
     callback(name: string, at: number, len: number, keepAlive: number): number {
-      if (this.#freed || !this.#ptr) return HPE_USER;
+      if (this.#freed || !this.#ptr) {
+        this.#freedAbort = true;
+        return HPE_USER;
+      }
       try {
         switch (name) {
           case 'message_begin':
@@ -207,7 +220,7 @@ export function createHttpParserBinding(rt: Runtime): Binding {
             this.#url = this.#statusMessage = '';
             this.messageStart = now();
             this[kOnMessageBegin]?.();
-            return this.#freed ? HPE_USER : 0;
+            return this.#abortIfFreed();
           case 'url':
           case 'status':
           case 'header_field':
@@ -219,14 +232,18 @@ export function createHttpParserBinding(rt: Runtime): Binding {
             else if (name === 'status') this.#statusMessage += text;
             else if (name === 'header_field') {
               if (this.#fields.length === this.#values.length) {
-                if (!this.#maxHeaderPairsCached) {
-                  const raw = this.maxHeaderPairs;
-                  this.#maxHeaderPairsCached = true;
-                  this.#maxHeaderPairsLimit = typeof raw === 'number' && raw > 0 ? Math.floor(raw) : 0;
-                }
-                this.#headerPairCount++;
-                if (this.#maxHeaderPairsLimit > 0 && this.#headerPairCount * 2 > this.#maxHeaderPairsLimit) {
-                  return this.#userError('HPE_HEADER_OVERFLOW:Header overflow');
+                // Node enforces maxHeaderPairs overflow on REQUEST parsers only; RESPONSE parsers
+                // truncate excess headers in JS (_addHeaderLines) without failing the parse.
+                if (this.#type === REQUEST) {
+                  if (!this.#maxHeaderPairsCached) {
+                    const raw = this.maxHeaderPairs;
+                    this.#maxHeaderPairsCached = true;
+                    this.#maxHeaderPairsLimit = typeof raw === 'number' && raw > 0 ? Math.floor(raw) : 0;
+                  }
+                  this.#headerPairCount++;
+                  if (this.#maxHeaderPairsLimit > 0 && this.#headerPairCount * 2 > this.#maxHeaderPairsLimit) {
+                    return this.#userError('HPE_HEADER_OVERFLOW:Header overflow');
+                  }
                 }
                 if (this.#fields.length === MAX_FIELDS - 1) this.#flush();
                 this.#fields.push('');
@@ -236,7 +253,7 @@ export function createHttpParserBinding(rt: Runtime): Binding {
               if (this.#values.length !== this.#fields.length) this.#values.push('');
               this.#values[this.#values.length - 1] += text;
             }
-            return this.#freed ? HPE_USER : 0;
+            return this.#abortIfFreed();
           }
           case 'headers_complete': {
             this.headersDone = true;
@@ -267,7 +284,7 @@ export function createHttpParserBinding(rt: Runtime): Binding {
               keepAlive === 1,
             );
             this.#drainStreamTicks();
-            if (this.#freed || !this.#ptr) return HPE_USER;
+            if (this.#abortIfFreed()) return HPE_USER;
             return typeof ret === 'number' ? ret : 0;
           }
           case 'body':
@@ -275,7 +292,7 @@ export function createHttpParserBinding(rt: Runtime): Binding {
               this[kOnBody]?.(Buffer().from(new Uint8Array(instance().memory.buffer, at, len)));
               this.#drainStreamTicks();
             }
-            return this.#freed || !this.#ptr ? HPE_USER : 0;
+            return this.#abortIfFreed();
           case 'message_complete':
             this.#idle = true;
             this.messageStart = 0;
@@ -283,7 +300,7 @@ export function createHttpParserBinding(rt: Runtime): Binding {
             if (this.#fields.length) this.#flush();
             this[kOnMessageComplete]?.();
             this.#drainStreamTicks();
-            return this.#freed || !this.#ptr ? HPE_USER : 0;
+            return this.#abortIfFreed();
         }
         return 0;
       } catch (error) {
@@ -323,6 +340,7 @@ export function createHttpParserBinding(rt: Runtime): Binding {
     /** Parses a chunk; returns the bytes parsed, or the parse error. */
     execute(buf: Uint8Array): number | Error | undefined {
       if (!this.#ptr) return 0;
+      const prevCurrent = this.#current;
       this.#current = buf;
       const ll = instance();
       const p = ll.malloc(Math.max(1, buf.byteLength));
@@ -332,10 +350,12 @@ export function createHttpParserBinding(rt: Runtime): Binding {
         return this.#run(ptr, ll.llhttp_execute(ptr, p, buf.byteLength), p, buf.byteLength);
       } finally {
         ll.free(p);
-        this.#current = null;
-        for (const q of this.#freeing.splice(0)) {
-          parsers.delete(q);
-          ll.llhttp_free(q);
+        this.#current = prevCurrent;
+        if (!prevCurrent) {
+          for (const q of this.#freeing.splice(0)) {
+            parsers.delete(q);
+            ll.llhttp_free(q);
+          }
         }
       }
     }
@@ -365,7 +385,10 @@ export function createHttpParserBinding(rt: Runtime): Binding {
       const exception = this.#exception;
       this.#exception = null;
       if (exception) throw exception.error;
-      if (this.#freed && err === HPE_USER) return data ? nread : undefined;
+      if (this.#freedAbort) {
+        this.#freedAbort = false;
+        return data ? nread : undefined;
+      }
       if (!ll.llhttp_get_upgrade(ptr) && err !== HPE_OK) {
         const reason = cString(ll, ll.llhttp_get_error_reason(ptr));
         const colon = err === HPE_USER ? reason.indexOf(':') : -1;

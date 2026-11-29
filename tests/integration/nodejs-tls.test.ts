@@ -1270,6 +1270,9 @@ describe('Node.js runtime: TLS compatibility', { skip }, () => {
       badLines[2] = 'AAAA' + badLines[2].slice(4);
       assert.throws(() => tls.createSecureContext({ crl: crl1 + badLines.join('\\n') }), { code: 'ERR_CRYPTO_OPERATION_FAILED' });
 
+      // 2b. Multi-identity key/cert arrays in matching or reversed order do not trigger false key mismatch.
+      tls.createServer({ key: [privPem(leafKP), privPem(rootKP)], cert: [rootPem, leafPem] });
+
       const fp = (pem) => new crypto.X509Certificate(pem).fingerprint256;
       const run = async () => {
         // 3. Duplicate intermediate in peer chain + repeated getPeerCertificate/getPeerX509Certificate + canonical IPv4-mapped IPv6

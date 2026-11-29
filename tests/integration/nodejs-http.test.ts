@@ -209,4 +209,84 @@ describe('Node.js runtime: http', { skip }, () => {
       })();`);
     assert.equal(out.trim(), 'ok');
   });
+
+  it('truncates client response headers on maxHeadersCount, allows re-entrant execute, and preserves destroy error during headers_complete', async () => {
+    const out = await node(`
+      const assert = require('assert');
+      const http = require('http');
+      const { Duplex } = require('stream');
+      (async () => {
+        // 1. Client req.maxHeadersCount truncates response headers instead of throwing HPE_HEADER_OVERFLOW.
+        await new Promise((resolve, reject) => {
+          const headers = {};
+          for (let i = 0; i < 20; i++) headers['x-h' + i] = String(i);
+          const srv = http.createServer((req, res) => {
+            res.writeHead(200, { ...headers, Connection: 'close' });
+            res.end('ok');
+          });
+          srv.listen(0, '127.0.0.1', () => {
+            const req = http.request({ host: '127.0.0.1', port: srv.address().port }, (res) => {
+              assert.strictEqual(Object.keys(res.headers).length, 5);
+              res.resume();
+              res.on('end', () => srv.close(resolve));
+            });
+            req.maxHeadersCount = 5;
+            req.on('error', reject);
+            req.end();
+          });
+        });
+
+        // 2. Re-entrant parser.execute() triggered inside 'information' (100 Continue -> 200 OK).
+        await new Promise((resolve, reject) => {
+          let sock;
+          const createConnection = () => {
+            sock = new Duplex({
+              read() {},
+              write(chunk, _enc, cb) {
+                if (chunk.toString().includes('\\r\\n\\r\\n')) this.push('HTTP/1.1 100 Continue\\r\\n\\r\\n');
+                cb();
+              },
+            });
+            return sock;
+          };
+          const req = http.request('http://127.0.0.1:8080', { createConnection });
+          req.on('information', ({ statusCode }) => {
+            assert.strictEqual(statusCode, 100);
+            sock.push('HTTP/1.1 200 OK\\r\\nContent-Length: 0\\r\\n\\r\\n');
+            sock.push(null);
+          });
+          req.on('response', ({ statusCode }) => {
+            assert.strictEqual(statusCode, 200);
+            resolve();
+          });
+          req.on('error', reject);
+          req.end();
+        });
+
+        // 3. req.destroy(err) inside 'response' preserves original error (no HPE_CB_HEADERS_COMPLETE).
+        await new Promise((resolve, reject) => {
+          const boom = new Error('boom');
+          const srv = http.createServer((req, res) => {
+            res.writeHead(200, { 'Content-Length': 100 });
+            res.write('part');
+          });
+          srv.listen(0, '127.0.0.1', () => {
+            const req = http.get({ host: '127.0.0.1', port: srv.address().port, agent: false }, () => {
+              req.destroy(boom);
+            });
+            req.on('error', (err) => {
+              try {
+                assert.strictEqual(err, boom);
+                srv.close(resolve);
+              } catch (e) {
+                reject(e);
+              }
+            });
+          });
+        });
+
+        console.log('ok');
+      })();`);
+    assert.equal(out.trim(), 'ok');
+  });
 });
