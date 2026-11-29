@@ -159,7 +159,7 @@ export function awaitEdits(src: string, ast: AnyObject, walk: AnyObject, topLeve
       edits.push(
         // The keyword only: what follows it (space, a parenthesis) stays.
         { start: node.start, end: node.start + 'await'.length, text: `${AWAIT_HOOK}.r(await (${T} =` },
-        { start: node.end, end: node.end, text: `, ${A} = ${AWAIT_HOOK}.c(), ${T}), ${A}, ${A} = ${T} = void 0)` },
+        { start: node.end, end: node.end, text: `, ${A} = ${AWAIT_HOOK}.c(), ${T}), ${A}, ${A} = ${T} = void 0)`, order: -(node.start + 1) },
       );
     },
     LabeledStatement(node: AnyObject, st: State, c: (n: AnyObject, s: State, type?: string) => void) {

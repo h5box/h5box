@@ -54,8 +54,11 @@ interface ModuleShape {
 const DYNAMIC_IMPORT = /\bimport\s*\(/;
 export const IMPORT_HOOK = '__h5box_import';
 /** A direct eval's code: `eval(x)` becomes `eval(__h5box_eval(x, referrer, option))`, still a direct eval. */
-const DIRECT_EVAL = /\beval\s*\(/;
+const DIRECT_EVAL = /\beval(?:\s|\)|\/\*[\s\S]*?\*\/)*\(/;
+/** The word eval, or an escaped e, v, a or l that may spell it (`\\u0065val`, `ev\\u{61}l`). */
+const HAS_EVAL = /\beval\b|\\u(?:00|\{0*)(?:6[15cC]|76)/;
 const EVAL_HOOK = '__h5box_eval';
+export const INDIRECT_EVAL_HOOK = '__h5box_ie';
 
 /** The file of the code that called `fn` (V8's stack trace API, or src/nodejs/stack.ts's; undefined where frames have no file). */
 export function callerFile(fn: Function): string | undefined {
@@ -95,6 +98,9 @@ export function createModuleWrapBinding(
    */
   const npmDir = `${rt.execPath.replace(/\/[^/]*\/[^/]*$/, '')}/lib/node_modules/npm/`;
   const awaitCache = createAwaitCache(rt.sys, rt.execPath, () => rt.binding('credentials').getTempDir());
+  const rewriteCache = createRewriteCache();
+  let lastMovedFile: string | undefined;
+  let lastMovedHit: RewriteCacheEntry | null = null;
   const walk = (): AnyObject => rt.require('internal/deps/acorn/acorn-walk/dist/walk');
   /** Host-defined options (symbols) by number, for the rewritten import() calls. */
   const options: unknown[] = [];
@@ -113,34 +119,68 @@ export function createModuleWrapBinding(
     },
   });
   // The code a direct eval runs, rewritten as the calling script is (its import() calls against the same
-  // referrer, as V8 gives eval code its caller's host-defined options; its awaits), with its own sourceURL.
+  // referrer, as V8 gives eval code its caller's host-defined options; its awaits; whether it runs in a vm
+  // context), with its own sourceURL.
   Object.defineProperty(globalThis, EVAL_HOOK, {
-    value: (code: unknown, referrer: string | undefined, option: number): unknown =>
-      typeof code === 'string' ? rewriteScript(code, referrer, options[option], /.*\/\/[#@] sourceURL=(\S+)/s.exec(code)?.[1]) : code,
+    value: (code: unknown, referrer: string | undefined, option: number, inVm = 0): unknown =>
+      typeof code === 'string' ? rewriteScript(code, referrer, options[option], /.*\/\/[#@] sourceURL=(\S+)/s.exec(code)?.[1], inVm !== 0) : code,
   });
 
   /**
-   * A script's or CommonJS module's source with its import() calls, direct evals and awaits rewritten; `file`
-   * (its sourceURL) gets its moved columns noted (edits.ts).
+   * A script's or CommonJS module's source with its import() calls, direct evals (and vm indirect evals) and awaits
+   * rewritten; `file` (its sourceURL) gets its moved columns noted (edits.ts).
    */
-  function rewriteScript(src: string, referrer: string | undefined, symbol: unknown, file?: string): string {
-    const imports = DYNAMIC_IMPORT.test(src) || DIRECT_EVAL.test(src);
+  function rewriteScript(src: string, referrer: string | undefined, symbol: unknown, file?: string, inVm = false): string {
+    const mayImportOrEval = DYNAMIC_IMPORT.test(src) || (inVm ? HAS_EVAL.test(src) : DIRECT_EVAL.test(src));
     const awaits = !file?.startsWith(npmDir) && MAY_AWAIT.test(src);
-    if (!imports && !awaits) return applyEdits(src, [], '', file);
+    if (!mayImportOrEval && !awaits) {
+      if (file !== undefined) (lastMovedFile = undefined), (lastMovedHit = null);
+      return applyEdits(src, [], '', file);
+    }
+    const optSym = symbol ?? rt.symbols.vm_dynamic_import_default_internal;
+    const opt = mayImportOrEval ? optionIndex(optSym) : -1;
+    const hit = rewriteCache.get(src, inVm, awaits, opt, referrer);
+    if (hit) {
+      if (file === undefined) return hit.out;
+      if (hit.edits.length === 0) {
+        (lastMovedFile = undefined), (lastMovedHit = null);
+        return applyEdits(src, [], '', file);
+      }
+      if (lastMovedFile === file && lastMovedHit === hit) return hit.out;
+      lastMovedFile = file;
+      lastMovedHit = hit;
+      return applyEdits(src, hit.edits, '', file);
+    }
+    const imports =
+      DYNAMIC_IMPORT.test(src) ||
+      (inVm ? HAS_EVAL.test(src) && mayContainCodeEval(src) : DIRECT_EVAL.test(src));
+    if (!imports && !awaits) {
+      rewriteCache.set(src, { inVm, awaits, opt, referrer, edits: [], out: src });
+      if (file !== undefined) (lastMovedFile = undefined), (lastMovedHit = null);
+      return applyEdits(src, [], '', file);
+    }
     // Only awaits to rewrite: their edits may be in the cache, and acorn need not even load.
     const cached = imports ? null : awaitCache.get(src);
-    if (cached) return applyEdits(src, cached, '', file);
+    if (cached) {
+      const out = applyEdits(src, cached, '', file);
+      const entry = rewriteCache.set(src, { inVm, awaits, opt, referrer, edits: cached, out });
+      if (file !== undefined) (lastMovedFile = entry ? file : undefined), (lastMovedHit = entry);
+      return out;
+    }
     let ast: AnyObject;
     try {
       ast = acorn().parse(src, { ecmaVersion: 'latest', sourceType: 'script', allowHashBang: true, allowReturnOutsideFunction: true });
     } catch {
+      if (file !== undefined) (lastMovedFile = undefined), (lastMovedHit = null);
       return applyEdits(src, [], '', file); // The engine reports the syntax error.
     }
-    const edits = imports ? importEdits(ast, referrer, symbol ?? rt.symbols.vm_dynamic_import_default_internal).filter((e) => e.text !== '__h5box_meta()') : [];
-    if (!awaits) return applyEdits(src, edits, '', file);
-    const rewritten = awaitEdits(src, ast, walk());
-    if (!imports) awaitCache.set(src, rewritten);
-    return applyEdits(src, [...edits, ...rewritten], '', file);
+    const edits = imports ? importEdits(ast, referrer, optSym, inVm).filter((e) => e.text !== '__h5box_meta()') : [];
+    const allEdits = awaits ? [...edits, ...awaitEdits(src, ast, walk())] : edits;
+    if (awaits && !imports) awaitCache.set(src, allEdits);
+    const out = applyEdits(src, allEdits, '', file);
+    const entry = rewriteCache.set(src, { inVm, awaits, opt, referrer, edits: allEdits, out });
+    if (file !== undefined) (lastMovedFile = entry ? file : undefined), (lastMovedHit = entry);
+    return out;
   }
 
   /**
@@ -186,22 +226,28 @@ export function createModuleWrapBinding(
     return Object.freeze(out);
   };
 
-  /** Rewrites the dynamic import() calls in `ast` (and import.meta, for a module), and direct evals' code. */
-  const importEdits = (ast: AnyObject, referrer: string | undefined, symbol: unknown): Edit[] => {
+  /** Rewrites the dynamic import() calls in `ast` (and import.meta, for a module), direct evals' code, and vm indirect evals. */
+  const importEdits = (ast: AnyObject, referrer: string | undefined, symbol: unknown, inVm = false): Edit[] => {
     const edits: Edit[] = [];
     const where = `${JSON.stringify(referrer)}, ${optionIndex(symbol)}`;
+    const evalTail = inVm ? `, ${where}, 1)` : `, ${where})`;
     walk().full(ast, (n: AnyObject) => {
       if (n.type === 'ImportExpression') edits.push({ start: n.start, end: n.source.start, text: `${IMPORT_HOOK}(${where}, ` });
       if (n.type === 'MetaProperty' && n.meta.name === 'import') edits.push({ start: n.start, end: n.end, text: '__h5box_meta()' });
-      const code = n.type === 'CallExpression' && n.callee.type === 'Identifier' && n.callee.name === 'eval' ? n.arguments[0] : null;
+      const code =
+        n.type === 'CallExpression' && !n.optional && n.callee.type === 'Identifier' && n.callee.name === 'eval' ? n.arguments[0] : null;
       if (code && code.type !== 'SpreadElement') {
-        edits.push({ start: code.start, end: code.start, text: `${EVAL_HOOK}(` }, { start: code.end, end: code.end, text: `, ${where})` });
+        edits.push(
+          { start: code.start, end: code.start, text: `${EVAL_HOOK}(`, order: 1 },
+          { start: code.end, end: code.end, text: evalTail, order: -(n.start + 1) },
+        );
       }
     });
+    if (inVm) indirectEvalEdits(ast, edits);
     return edits;
   };
 
-  function transform(src: string, url: string, symbol: unknown): ModuleShape {
+  function transform(src: string, url: string, symbol: unknown, inVm = false): ModuleShape {
     let ast: AnyObject;
     try {
       ast = acorn().parse(src, { ecmaVersion: 'latest', sourceType: 'module', allowHashBang: true, locations: false });
@@ -224,7 +270,7 @@ export function createModuleWrapBinding(
       if (i < 0) i = requests.push({ specifier, attributes, phase: kEvaluationPhase }) - 1;
       return i;
     };
-    const edits: Edit[] = importEdits(ast, url, symbol);
+    const edits: Edit[] = importEdits(ast, url, symbol, inVm);
     /** Locals that the module's top-level awaits need (bindings/awaits.ts), declared in its prologue. */
     const awaitLocals = new Set<string>();
     edits.push(...awaitEdits(src, ast, walk(), awaitLocals));
@@ -325,6 +371,7 @@ export function createModuleWrapBinding(
     const awaitDecl = awaitLocals.size ? `let ${[...awaitLocals].join(', ')};` : '';
     const prologue = `'use strict';${awaitDecl}${head.join('')}__h5box_export({${getters}});yield;`;
     const body = `${applyEdits(src.startsWith('#!') ? `//${src.slice(2)}` : src, edits, prologue, url)}\n//# sourceURL=${url}`;
+    if (lastMovedFile === url) (lastMovedFile = undefined), (lastMovedHit = null);
     return { body, requests, imports, locals, indirect, stars, hasTopLevelAwait };
   }
 
@@ -386,7 +433,7 @@ export function createModuleWrapBinding(
           if (typeof replacement === 'string') source = replacement;
         }
       }
-      this.shape = transform(source, url, hdo);
+      this.shape = transform(source, url, hdo, Boolean(this.context && HAS_EVAL.test(source) && mayContainCodeEval(source)));
       this.hasTopLevelAwait = this.shape.hasTopLevelAwait;
       this.sourceMapURL = /\/\/[#@] sourceMappingURL=(\S+)\s*$/.exec(source)?.[1];
       const kind = this.hasTopLevelAwait ? 'async function*' : 'function*';
@@ -918,4 +965,422 @@ function liveImports(ast: AnyObject, imported: Map<string, string>, edits: Edit[
     }
   };
   ast.body.forEach(walk);
+}
+
+/** Rewrites non-direct-call `eval` identifier reads in a vm-context AST to `__h5box_ie(eval)`. */
+function indirectEvalEdits(ast: AnyObject, edits: Edit[]): void {
+  const wrapped = `${INDIRECT_EVAL_HOOK}(eval)`;
+  let shadowed = 0;
+  const isDirectEvalCall = (n: AnyObject): boolean =>
+    n.type === 'CallExpression' &&
+    !n.optional &&
+    n.callee.type === 'Identifier' &&
+    n.callee.name === 'eval' &&
+    (n.arguments.length === 0 || n.arguments[0].type !== 'SpreadElement');
+  const patternBindsEval = (p: AnyObject | null | undefined): boolean => {
+    if (!p) return false;
+    switch (p.type) {
+      case 'Identifier':
+        return p.name === 'eval';
+      case 'AssignmentPattern':
+        return patternBindsEval(p.left);
+      case 'RestElement':
+        return patternBindsEval(p.argument);
+      case 'ArrayPattern':
+        return p.elements.some((e: AnyObject | null) => patternBindsEval(e));
+      case 'ObjectPattern':
+        return p.properties.some((prop: AnyObject) => patternBindsEval(prop.type === 'RestElement' ? prop.argument : prop.value));
+      default:
+        return false;
+    }
+  };
+  const blockHasLexicalEval = (stmts: AnyObject[]): boolean => {
+    for (let i = 0; i < stmts.length; i++) {
+      const s = stmts[i];
+      if (s.type === 'VariableDeclaration' && s.kind !== 'var') {
+        if (s.declarations.some((d: AnyObject) => patternBindsEval(d.id))) return true;
+      } else if ((s.type === 'FunctionDeclaration' || s.type === 'ClassDeclaration') && s.id?.name === 'eval') {
+        return true;
+      }
+    }
+    return false;
+  };
+  const bodyHasVarEval = (node: unknown): boolean => {
+    if (Array.isArray(node)) return node.some(bodyHasVarEval);
+    if (typeof node !== 'object' || node === null) return false;
+    const n = node as AnyObject;
+    if (typeof n.type !== 'string' || n.type.includes('Function') || n.type === 'StaticBlock') return false;
+    if (n.type === 'VariableDeclaration' && n.kind === 'var') {
+      return n.declarations.some((d: AnyObject) => patternBindsEval(d.id));
+    }
+    for (const key of Object.keys(n)) if (key !== 'type' && bodyHasVarEval(n[key])) return true;
+    return false;
+  };
+  const pattern = (p: AnyObject | null): void => {
+    if (!p) return;
+    if (p.type === 'AssignmentPattern') {
+      pattern(p.left);
+      walk(p.right);
+    } else if (p.type === 'ObjectPattern') {
+      for (const prop of p.properties) {
+        if (prop.type === 'RestElement') pattern(prop.argument);
+        else {
+          if (prop.computed) walk(prop.key);
+          pattern(prop.value);
+        }
+      }
+    } else if (p.type === 'ArrayPattern') p.elements.forEach(pattern);
+    else if (p.type === 'RestElement') pattern(p.argument);
+    else if (p.type === 'MemberExpression') walk(p);
+  };
+  const children = (n: AnyObject): void => {
+    for (const key of Object.keys(n)) {
+      const v = n[key];
+      if (Array.isArray(v)) for (const c of v) typeof c === 'object' && c !== null && typeof c.type === 'string' && walk(c);
+      else if (typeof v === 'object' && v !== null && typeof v.type === 'string') walk(v);
+    }
+  };
+  const walk = (n: AnyObject | null): void => {
+    if (!n) return;
+    switch (n.type) {
+      case 'Identifier':
+        if (shadowed === 0 && n.name === 'eval') edits.push({ start: n.start, end: n.end, text: wrapped });
+        return;
+      case 'CallExpression':
+        if (!isDirectEvalCall(n)) walk(n.callee);
+        for (const a of n.arguments) walk(a);
+        return;
+      case 'NewExpression':
+        // Leave `new eval(...)` untouched so the engine preserves the native `eval is not a constructor` message.
+        if (n.callee.type !== 'Identifier' || n.callee.name !== 'eval') walk(n.callee);
+        for (const a of n.arguments) walk(a);
+        return;
+      case 'MemberExpression':
+        walk(n.object);
+        if (n.computed) walk(n.property);
+        return;
+      case 'Property':
+        if (n.computed) walk(n.key);
+        if (shadowed === 0 && n.shorthand && n.value.type === 'Identifier' && n.value.name === 'eval') {
+          edits.push({ start: n.value.start, end: n.value.end, text: `eval:${wrapped}` });
+        } else {
+          walk(n.value);
+        }
+        return;
+      case 'MethodDefinition':
+      case 'PropertyDefinition':
+        if (n.computed) walk(n.key);
+        walk(n.value);
+        return;
+      case 'LabeledStatement':
+        walk(n.body);
+        return;
+      case 'BreakStatement':
+      case 'ContinueStatement':
+      case 'ImportDeclaration':
+      case 'ExportAllDeclaration':
+      case 'MetaProperty':
+        return;
+      case 'ExportNamedDeclaration':
+        walk(n.declaration);
+        return;
+      case 'VariableDeclaration':
+        for (const d of n.declarations) {
+          pattern(d.id);
+          walk(d.init);
+        }
+        return;
+      case 'Program':
+      case 'BlockStatement': {
+        const blkShadow = blockHasLexicalEval(n.body);
+        if (blkShadow) shadowed++;
+        for (const s of n.body) walk(s);
+        if (blkShadow) shadowed--;
+        return;
+      }
+      case 'StaticBlock': {
+        const blkShadow = blockHasLexicalEval(n.body) || bodyHasVarEval(n.body);
+        if (blkShadow) shadowed++;
+        for (const s of n.body) walk(s);
+        if (blkShadow) shadowed--;
+        return;
+      }
+      case 'SwitchStatement': {
+        walk(n.discriminant);
+        const swShadow = n.cases.some((c: AnyObject) => blockHasLexicalEval(c.consequent));
+        if (swShadow) shadowed++;
+        for (const c of n.cases) walk(c);
+        if (swShadow) shadowed--;
+        return;
+      }
+      case 'FunctionDeclaration':
+      case 'FunctionExpression':
+      case 'ArrowFunctionExpression': {
+        const fnShadow = (n.type === 'FunctionExpression' && n.id?.name === 'eval') || n.params.some(patternBindsEval);
+        const bodyShadow = n.body.type === 'BlockStatement' && bodyHasVarEval(n.body.body);
+        if (fnShadow) shadowed++;
+        for (const p of n.params) pattern(p);
+        if (bodyShadow) shadowed++;
+        walk(n.body);
+        if (bodyShadow) shadowed--;
+        if (fnShadow) shadowed--;
+        return;
+      }
+      case 'ClassDeclaration':
+      case 'ClassExpression': {
+        walk(n.superClass);
+        const clsShadow = n.type === 'ClassExpression' && n.id?.name === 'eval';
+        if (clsShadow) shadowed++;
+        walk(n.body);
+        if (clsShadow) shadowed--;
+        return;
+      }
+      case 'CatchClause': {
+        const cShadow = patternBindsEval(n.param);
+        if (cShadow) shadowed++;
+        pattern(n.param);
+        walk(n.body);
+        if (cShadow) shadowed--;
+        return;
+      }
+      case 'ForStatement': {
+        const fShadow =
+          n.init?.type === 'VariableDeclaration' &&
+          n.init.kind !== 'var' &&
+          n.init.declarations.some((d: AnyObject) => patternBindsEval(d.id));
+        if (fShadow) shadowed++;
+        walk(n.init);
+        walk(n.test);
+        walk(n.update);
+        walk(n.body);
+        if (fShadow) shadowed--;
+        return;
+      }
+      case 'ForInStatement':
+      case 'ForOfStatement': {
+        const fShadow =
+          n.left?.type === 'VariableDeclaration' &&
+          n.left.kind !== 'var' &&
+          n.left.declarations.some((d: AnyObject) => patternBindsEval(d.id));
+        if (fShadow) shadowed++;
+        if (n.left.type === 'VariableDeclaration') walk(n.left);
+        else pattern(n.left);
+        walk(n.right);
+        walk(n.body);
+        if (fShadow) shadowed--;
+        return;
+      }
+      case 'AssignmentExpression':
+        if (
+          shadowed === 0 &&
+          n.left.type === 'Identifier' &&
+          n.left.name === 'eval' &&
+          (n.operator === '||=' || n.operator === '??=' || n.operator === '&&=')
+        ) {
+          edits.push(
+            { start: n.start, end: n.start, text: `${INDIRECT_EVAL_HOOK}(`, order: 1 },
+            { start: n.end, end: n.end, text: ')', order: -(n.start + 1) },
+          );
+        } else if (n.left.type !== 'Identifier') {
+          pattern(n.left);
+        }
+        walk(n.right);
+        return;
+      case 'UpdateExpression':
+        if (n.argument.type !== 'Identifier') walk(n.argument);
+        return;
+      case 'UnaryExpression':
+        if ((n.operator === 'delete' || n.operator === 'typeof') && n.argument.type === 'Identifier' && n.argument.name === 'eval') return;
+        walk(n.argument);
+        return;
+      default:
+        children(n);
+    }
+  };
+  walk(ast);
+}
+
+const EVAL_SCAN_TOP = /\/\/[^\r\n\u2028\u2029]*|\/\*[\s\S]*?\*\/|'(?:\\[\s\S]|[^'\\\r\n])*'|"(?:\\[\s\S]|[^"\\\r\n])*"|`|\beval\b|\/|\\u/g;
+const EVAL_SCAN_TPL = /\/\/[^\r\n\u2028\u2029]*|\/\*[\s\S]*?\*\/|'(?:\\[\s\S]|[^'\\\r\n])*'|"(?:\\[\s\S]|[^"\\\r\n])*"|`|\beval\b|\/|[{}]|\\u/g;
+const TPL_CHUNK = /\\[\s\S]|`|\$\{/g;
+const REGEX_PREV = new Set(['(', '[', '{', ',', ';', ':', '=', '!', '&', '|', '?', '*', '%', '^', '~', '<', '>']);
+const REGEX_KW = new Set(['return', 'case', 'throw', 'in', 'of', 'instanceof', 'typeof', 'void', 'delete', 'new', 'yield', 'await', 'else', 'do', 'extends']);
+const REGEX_OR_NAME = new Set(['of', 'yield', 'await']);
+const isIdentCont = (c: number): boolean =>
+  (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 95 || c === 36 || c >= 128;
+
+/**
+ * Conservative lexical pre-filter: returns `false` only when every `eval` word in `src` is inside a comment,
+ * string literal, non-interpolated template chunk, regex literal, or `.eval` property access, so large scripts
+ * that merely mention `eval` in comments skip acorn parsing. Ambiguous `/` tokens conservatively return `true`.
+ */
+export function mayContainCodeEval(src: string): boolean {
+  // `<!--` and a line's leading `-->` start a comment in a script but not in a module: acorn decides.
+  if (src.includes('<!--') || src.includes('-->')) return true;
+  const n = src.length;
+  let pos = 0;
+  if (n >= 2 && src.charCodeAt(0) === 35 && src.charCodeAt(1) === 33) {
+    const nl = src.indexOf('\n', 2);
+    pos = nl < 0 ? n : nl + 1;
+  }
+  const tplBraces: number[] = [];
+  let braces = 0;
+
+  const skipTemplate = (from: number): number => {
+    TPL_CHUNK.lastIndex = from;
+    let m: RegExpExecArray | null;
+    while ((m = TPL_CHUNK.exec(src))) {
+      const s = m[0];
+      if (s === '`') return TPL_CHUNK.lastIndex;
+      if (s === '${') {
+        tplBraces.push(braces);
+        braces = 0;
+        return TPL_CHUNK.lastIndex;
+      }
+    }
+    return n;
+  };
+
+  while (pos < n) {
+    const re = tplBraces.length > 0 ? EVAL_SCAN_TPL : EVAL_SCAN_TOP;
+    re.lastIndex = pos;
+    const m = re.exec(src);
+    if (!m) return false;
+    const tok = m[0];
+    const at = m.index;
+    pos = re.lastIndex;
+
+    if (tok === '\\u') return true; // An escaped identifier may spell eval.
+    if (tok === 'eval') {
+      let j = at - 1;
+      while (j >= 0 && (src.charCodeAt(j) <= 32 || src.charCodeAt(j) === 0x2028 || src.charCodeAt(j) === 0x2029)) j--;
+      // `.eval` (not `...eval`) is a property name, not an identifier reference.
+      if (j >= 0 && src.charCodeAt(j) === 46 && !(j > 0 && src.charCodeAt(j - 1) === 46)) continue;
+      return true;
+    }
+    if (tok === '`') {
+      pos = skipTemplate(pos);
+      continue;
+    }
+    if (tok === '{') {
+      braces++;
+      continue;
+    }
+    if (tok === '}') {
+      if (braces === 0 && tplBraces.length > 0) {
+        braces = tplBraces.pop()!;
+        pos = skipTemplate(pos);
+      } else if (braces > 0) {
+        braces--;
+      }
+      continue;
+    }
+    if (tok === '/') {
+      let j = at - 1;
+      while (j >= 0 && (src.charCodeAt(j) <= 32 || src.charCodeAt(j) === 0x2028 || src.charCodeAt(j) === 0x2029)) j--;
+      let kind = 0; // 0 = regex literal, 1 = division, 2 = ambiguous
+      if (j >= 0) {
+        const ch = src[j];
+        if (REGEX_PREV.has(ch)) kind = 0;
+        else if (ch === '+' || ch === '-') kind = j > 0 && src[j - 1] === ch ? 2 : 0;
+        else if (ch === ')' || ch === '}') kind = 2;
+        else if (ch === ']' || ch === "'" || ch === '"' || ch === '`') kind = 1;
+        else if (isIdentCont(src.charCodeAt(j))) {
+          let k = j;
+          while (k > 0 && isIdentCont(src.charCodeAt(k - 1))) k--;
+          const len = j - k + 1;
+          const word = src.slice(k, j + 1);
+          let d = k - 1;
+          while (d >= 0 && (src.charCodeAt(d) <= 32 || src.charCodeAt(d) === 0x2028 || src.charCodeAt(d) === 0x2029)) d--;
+          // A property name (`o.in /`) divides; after a comment, or for `of`, `yield`, `await`, it may not.
+          if (k > 0 && src[k - 1] === '#') kind = 1; // A private name (`this.#in /`) divides.
+          else if (!(len <= 10 && REGEX_KW.has(word))) kind = 1;
+          else if (d >= 0 && src[d] === '.') kind = d > 0 && src[d - 1] === '.' ? 2 : 1; // `...yield /` may be a regex.
+          else kind = (d >= 0 && src[d] === '/') || REGEX_OR_NAME.has(word) ? 2 : 0;
+        } else {
+          kind = 2;
+        }
+      }
+      if (kind === 0) {
+        let inClass = false;
+        while (pos < n) {
+          const c = src.charCodeAt(pos++);
+          if (c === 92) {
+            pos++;
+            continue;
+          }
+          if (c === 91) inClass = true;
+          else if (c === 93) inClass = false;
+          else if (c === 47 && !inClass) break;
+          else if (c === 10 || c === 13) break;
+        }
+      } else if (kind === 2) {
+        if (tplBraces.length > 0) return true;
+        let nl = src.indexOf('\n', pos);
+        if (nl < 0) nl = n;
+        const rest = src.slice(pos, nl);
+        if (rest.includes('/') && (rest.includes("'") || rest.includes('"') || rest.includes('`') || rest.includes('/*') || rest.includes('eval'))) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+export interface RewriteCacheEntry {
+  inVm: boolean;
+  awaits: boolean;
+  opt: number;
+  referrer: string | undefined;
+  edits: Edit[];
+  out: string;
+}
+
+interface StoredRewrite extends RewriteCacheEntry {
+  bytes: number;
+}
+
+export interface RewriteCache {
+  get(src: string, inVm: boolean, awaits: boolean, opt: number, referrer: string | undefined): RewriteCacheEntry | null;
+  set(src: string, entry: RewriteCacheEntry): RewriteCacheEntry | null;
+}
+
+/** Bounded in-memory LRU cache of rewritten scripts, keyed by source string for O(1) multi-context Script reuse. */
+export function createRewriteCache(maxEntries = 128, maxTotalBytes = 4 << 20, maxEntryBytes = 1 << 20): RewriteCache {
+  const entries = new Map<string, StoredRewrite>();
+  let totalBytes = 0;
+  let lastKey: string | undefined;
+  return {
+    get(src, inVm, awaits, opt, referrer) {
+      const hit = entries.get(src);
+      if (!hit || hit.inVm !== inVm || hit.awaits !== awaits || hit.opt !== opt || hit.referrer !== referrer) return null;
+      if (lastKey !== src) {
+        entries.delete(src);
+        entries.set(src, hit);
+        lastKey = src;
+      }
+      return hit;
+    },
+    set(src, entry) {
+      const bytes = src.length + (entry.out === src ? 0 : entry.out.length);
+      if (bytes > maxEntryBytes) return null;
+      const prev = entries.get(src);
+      if (prev) {
+        totalBytes -= prev.bytes;
+        entries.delete(src);
+      }
+      while (entries.size >= maxEntries || (entries.size > 0 && totalBytes + bytes > maxTotalBytes)) {
+        const oldest = entries.keys().next().value as string;
+        totalBytes -= entries.get(oldest)!.bytes;
+        entries.delete(oldest);
+        if (lastKey === oldest) lastKey = undefined;
+      }
+      const stored: StoredRewrite = { ...entry, bytes };
+      entries.set(src, stored);
+      totalBytes += bytes;
+      lastKey = src;
+      return stored;
+    },
+  };
 }

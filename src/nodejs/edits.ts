@@ -15,6 +15,8 @@ export interface Edit {
   start: number;
   end: number;
   text: string;
+  /** Optional tie-breaker for insertions at the same `start`: negative closes inner-first, 0 default, positive opens. */
+  order?: number;
 }
 
 const mapGet = Function.prototype.call.bind(Map.prototype.get) as <K, V>(m: Map<K, V>, k: K) => V | undefined;
@@ -39,7 +41,7 @@ export function applyEdits(src: string, edits: Edit[], prefix = '', file?: strin
     return src;
   }
   // Stable: at one place, insertions keep their order, before a replacement there.
-  edits.sort((a, b) => a.start - b.start || Number(a.end > a.start) - Number(b.end > a.start));
+  edits.sort((a, b) => a.start - b.start || Number(a.end > a.start) - Number(b.end > a.start) || (a.order ?? 0) - (b.order ?? 0));
   const lines = new Map<number, number[]>();
   let out = prefix;
   let col = prefix.length;

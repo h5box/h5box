@@ -8,6 +8,7 @@ import v8 from 'node:v8';
 import { createBufferBinding, createStringDecoderBinding, decodeBytes, encodeString } from '../../src/nodejs/bindings/buffer.ts';
 import { ipv6Bytes } from '../../src/nodejs/bindings/cares.ts';
 import { parseEnv } from '../../src/nodejs/bindings/core.ts';
+import { createRewriteCache, mayContainCodeEval } from '../../src/nodejs/bindings/esm.ts';
 import { cjsExports } from '../../src/nodejs/bindings/modules.ts';
 import { ValueDeserializer, ValueSerializer } from '../../src/nodejs/bindings/serdes.ts';
 import { createUrlBinding } from '../../src/nodejs/bindings/url.ts';
@@ -264,5 +265,156 @@ describe('Node.js runtime: WASI paths and IPv6 addresses', () => {
 
   it('gives --eval a string default: util.parseArgs() tells -e from a script by its length', () => {
     assert.equal(parseCommandLine(['node', 'app.js'], []).options['--eval'], '');
+  });
+});
+
+describe('Node.js runtime: lexical eval pre-filter and bounded rewrite cache', () => {
+  it('skips eval in comments, strings, templates, regexes, and property accesses without false negatives', () => {
+    const skipCases = [
+      '// eval\nvar x = 1;',
+      '/* eval */ var x = 1;',
+      'const s = "eval"; const t = \'eval\';',
+      'const t = `hello eval world`;',
+      'const t = `hello ${1 + 2} eval world`;',
+      'const t = `hello ${{ a: 1 }} eval world`;',
+      'const r = /eval/g;',
+      'obj.eval(1); obj?.eval; obj\n  .eval;',
+      '#!/usr/bin/env node\n// eval\nconst y = (a + b) / 2;\n',
+      'const x = (a + b) / c / d;\n/* eval */',
+    ];
+    for (const src of skipCases) assert.equal(mayContainCodeEval(src), false, src);
+
+    const hitCases = [
+      'eval("1")',
+      '(0, eval)("1")',
+      'eval ||= 0',
+      'const t = `hello ${eval}`;',
+      'const t = `hello ${{ a: `${(0, eval)("1")}` }}`;',
+      'const r = /\'/; (0, eval)("1");',
+      'if (x) /\'/.test(y); (0, eval)("1");',
+      'if (x) /foo/*/; \n(0, eval)("1");',
+      'a /* c */ /\'/; (0, eval)("1");',
+      'function f() { return /\'/; }\n(0, eval)("1");',
+      'const a = [...eval];',
+    ];
+    for (const src of hitCases) assert.equal(mayContainCodeEval(src), true, src);
+  });
+
+  it('finds every eval reference acorn finds: keyword-named properties and yield/of before /, templates, \\u escapes', () => {
+    // Each source references the identifier eval (as acorn parses it); the pre-filter may over-report, never miss.
+    const refs = [
+      "eval",
+      "\\u{65}val(\"x\")",
+      "\\u0065val",
+      "ev\\u0061l",
+      "eval?.(\"1\")",
+      "(0, eval)(\"1\")",
+      "[eval][0](\"1\")",
+      "({eval})",
+      "var {a = eval} = {}",
+      "f(...eval)",
+      "tag`x` ; eval",
+      "`${ {a: \"}\"} }` + eval",
+      "`${ `${ \"}\" }` }`; eval",
+      "`a${/}/.source}b`; eval",
+      "`${ '`' }`; eval",
+      "x = a / 2 / eval",
+      "f() / eval",
+      "({}) / eval",
+      "a[0] / eval",
+      "o.in / (0, eval)(\"1\")",
+      "o.of / eval",
+      "o.return / eval",
+      "o.typeof / eval",
+      "o.do / 2; eval",
+      "var yield = 4; yield / (0,eval)(\"1\")",
+      "x = y\n/eval/g",
+      "if (a) /'/.test(s); eval",
+      "if (a) /\"/.test(s)\neval",
+      "<!-- c\neval",
+      "--> c\neval",
+      "#!/usr/bin/env node\neval",
+      "// c\reval",
+      "// c eval",
+      "// c eval",
+      "class A { #eval = 1; m(){ return eval } }",
+      "x = a++ / eval",
+      "x = b ? /a/ : eval",
+      "a = 1 //*\neval",
+      "export default /'/; (0,eval)(\"1\")",
+      "x = y.default / eval",
+      "x = a.new / (0,eval)(\"1\")",
+      "x = a.case / eval",
+      "x = a.else / eval",
+      "x = a.void / eval",
+      "x = a.delete / eval",
+      "x = a.await / eval",
+      "x = a.yield / eval",
+      "x = a.instanceof / eval",
+      "x = a.throw / eval",
+      "x = this / eval",
+      "x = a.this / (0, eval)(\"1\")",
+      "x = `${a.in / 1}`; eval",
+      "x = `${a}`/eval",
+      "x = (a) /*a*/ / eval",
+      "x = a / /`/; eval",
+      "(0, ev\\u0061l)(\"1\")",
+      "var of = 2; of / (0, eval)(\"1\")",
+      "class A { delete() { return 1 } }\nx = a.delete / (0, eval)(\"1\")",
+      "({}) / (0, eval)(\"1\") / 1",
+      "x = a.typeof/(0,eval)(\"1\")",
+      "x = `${`${a.in / 1}`}`; (0, eval)(\"1\")",
+      "x = a . in / (0, eval)(\"1\")",
+      "x = a.in / (0, eval)(\"1\")",
+    ];
+    assert.deepEqual(refs.filter((src) => !mayContainCodeEval(src)), []);
+  });
+
+  it('finds eval after a keyword spread or private name before /, after extends, and past HTML-like comments', () => {
+    const refs = [
+      "function* g() { return [...yield /'/, (0, eval)('Math=1;2')] }",
+      "async function f() { return [...await /'/, (0, eval)('Math=1;2')] }",
+      "x = [...typeof /'/, (0, eval)('Math=1;2')]",
+      "x = [...void /'/, (0, eval)('Math=1;2')]",
+      "class C { #in = 1; m() { return this.#in / (0, eval)('Math=1;2') / 1 } }",
+      "class C { #new = 1; m() { return this.#new / (0, eval)('Math=1;2') / 1 } }",
+      "class C { #delete = 1; m() { return this.#delete/(0, eval)('Math=1;2')/1 } }",
+      "class A extends /'/ { m() { return (0, eval)('Math=1;2') } }",
+      "x <!-- `\n(0, eval)('Math=1;2'); var t = `a`;",
+      "x = 1\n--> `\n(0, eval)('Math=1;2'); var t = `a`;",
+    ];
+    assert.deepEqual(refs.filter((src) => !mayContainCodeEval(src)), []);
+  });
+
+  it('caches rewrites with LRU eviction and caps entry and total bytes', () => {
+    const cache = createRewriteCache(3, 100, 40);
+    const k = (inVm: boolean) => ({ inVm, awaits: false, opt: 0, referrer: 'a.js' });
+
+    cache.set('s1', { ...k(true), edits: [], out: 's1' });
+    cache.set('s2', { ...k(true), edits: [], out: 's2' });
+    cache.set('s3', { ...k(true), edits: [], out: 's3' });
+    // Touch s1 so s2 becomes the LRU entry.
+    assert.ok(cache.get('s1', true, false, 0, 'a.js'));
+    assert.equal(cache.get('s1', false, false, 0, 'a.js'), null);
+    cache.set('s4', { ...k(true), edits: [], out: 's4' });
+    assert.equal(cache.get('s2', true, false, 0, 'a.js'), null);
+    assert.ok(cache.get('s1', true, false, 0, 'a.js'));
+    assert.ok(cache.get('s3', true, false, 0, 'a.js'));
+    assert.ok(cache.get('s4', true, false, 0, 'a.js'));
+
+    // Single entry exceeding maxEntryBytes is skipped without evicting existing entries.
+    const big = 'x'.repeat(50);
+    cache.set(big, { ...k(true), edits: [], out: big });
+    assert.equal(cache.get(big, true, false, 0, 'a.js'), null);
+    assert.ok(cache.get('s4', true, false, 0, 'a.js'));
+
+    // Total byte budget evicts older entries even before maxEntries is hit.
+    const cache2 = createRewriteCache(10, 50, 40);
+    const a = 'a'.repeat(30);
+    const b = 'b'.repeat(30);
+    cache2.set(a, { ...k(true), edits: [], out: a });
+    cache2.set(b, { ...k(true), edits: [], out: b });
+    assert.equal(cache2.get(a, true, false, 0, 'a.js'), null);
+    assert.ok(cache2.get(b, true, false, 0, 'a.js'));
   });
 });
