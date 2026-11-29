@@ -23,6 +23,12 @@ const VERSION = 4;
 const SUCCESS = 0;
 const CANCELLED = 1;
 const ENDED = 2;
+/**
+ * A Response comes this long after its request's handle at the soonest. libdbus (rfd) reads the handle and then waits on
+ * the socket: a Response that came in the same read stays in its queue unseen, and rfd waits for ever (seen in the box
+ * with an answer of 2 sent right after the handle). WordCraft takes a 2 within 300 ms as no dialog shown: well below that.
+ */
+export const RESPONSE_GAP_MS = 100;
 
 export const PORTAL_LIMITS = {
   /** Requests waiting at once: of one connection, of all. */
@@ -97,6 +103,8 @@ interface Request {
   files: string[] | null;
   /** Told to the embedder (it hears when it is void). */
   told: boolean;
+  /** When its handle was sent (performance.now()). */
+  since: number;
 }
 
 class Invalid extends Error {}
@@ -112,6 +120,10 @@ export class FilePortal {
   private readonly asks = new Map<number, Request>();
   private nextAsk = 1;
   private nextToken = 1;
+  /** Responses held back (RESPONSE_GAP_MS), each with what sends it now. */
+  private readonly held = new Set<() => void>();
+  /** The portal of the page that went, which leaves once its Responses are out (or at once when a page comes). */
+  private leaving: (() => void) | null = null;
 
   constructor(bus: Bus, caller: Caller, log: (message: string) => void) {
     this.bus = bus;
@@ -125,6 +137,7 @@ export class FilePortal {
   /** A page shows the display: the portal takes its name. */
   attach(): void {
     if (this.service) return;
+    this.leaving?.();
     this.service = this.bus.service((msg) => this.receive(msg));
     this.service.requestName(PORTAL);
   }
@@ -135,7 +148,15 @@ export class FilePortal {
     if (!service) return;
     for (const r of [...this.requests.values()]) this.end(r, ENDED);
     this.service = null;
-    service.close();
+    const leave = (): void => {
+      this.leaving = null;
+      clearTimeout(timer);
+      for (const send of [...this.held]) send();
+      service.close();
+    };
+    const timer = this.held.size ? setTimeout(leave, RESPONSE_GAP_MS) : undefined;
+    if (timer === undefined) leave();
+    else this.leaving = leave;
   }
 
   /** Who is asked from now on (null: no one, and the questions waiting are answered 2). */
@@ -176,7 +197,17 @@ export class FilePortal {
     this.requests.delete(r.path);
     this.asks.delete(r.ask);
     if (r.told) this.tell?.({ type: 'fileAskGone', ask: r.ask });
-    if (code !== null) this.service?.send({ type: SIGNAL, path: r.path, iface: REQUEST, member: 'Response', dest: r.caller, sig: 'ua{sv}', body: [code, results] });
+    const service = this.service;
+    if (code === null || !service) return;
+    const send = (): void => {
+      clearTimeout(timer);
+      this.held.delete(send);
+      service.send({ type: SIGNAL, path: r.path, iface: REQUEST, member: 'Response', dest: r.caller, sig: 'ua{sv}', body: [code, results] });
+    };
+    const wait = r.since + RESPONSE_GAP_MS - performance.now();
+    const timer = wait > 0 ? setTimeout(send, wait) : undefined;
+    if (timer === undefined) send();
+    else this.held.add(send);
   }
 
   private reply(call: Message, sig: string, body: Value[]): void {
@@ -263,10 +294,11 @@ export class FilePortal {
     const token = o.token ?? `h5box${this.nextToken++}`;
     const path = `${PORTAL_PATH}/request/${caller.slice(1).replace(/\./g, '_')}/${token}`;
     if (this.requests.has(path)) return this.fail(msg, 'InvalidArgs', `a request with handle_token ${token} waits already`);
-    const r: Request = { ask: this.nextAsk++, path, caller, kind: o.kind, multiple: o.multiple, filters: o.rawFilters, current: o.rawCurrent, files: o.files, told: false };
+    const r: Request = { ask: this.nextAsk++, path, caller, kind: o.kind, multiple: o.multiple, filters: o.rawFilters, current: o.rawCurrent, files: o.files, told: false, since: 0 };
     this.requests.set(path, r);
     this.asks.set(r.ask, r);
     this.reply(msg, 'o', [path]);
+    r.since = performance.now();
     // With a page and no one to ask: 2 at once (a program falls back to its own dialog).
     if (!this.tell) return this.end(r, ENDED);
     const pid = this.bus.pidOf(caller);

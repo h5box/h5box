@@ -23,7 +23,7 @@ static-dl 回答；rfd 与 zbus 的执行器 crate 把 `wasm32` 当网页，要�
 | 5 以后还能接 | Settings（深浅色）约 60 行；OpenURI 约 80 行（要描述符时多一点）；Notification 约 80 行；Print 最贵（要描述符、要外壳的打印界面） | 第 5 节 |
 | 6 zenity 命令 | 值得配一个小的：rfd 的**消息框**在 Linux 上只走 zenity（portal 没有消息框），SDL3、tinyfiledialogs 只认 zenity 一类；但只做选择框的话 portal 已够，zenity 是第二优先 | 第 6 节 |
 
-**建议的分步**（第 7 节有验收）：②a 内核一侧的总线与 FileChooser，先无头（不占名字）；②b 接页面（`fileAsk`／`fileAnswer`），
+**建议的分步**（第 7 节有验收）：②a 内核一侧的总线与 FileChooser，先无头（不占名字）（已做）；②b 接页面（`fileAsk`／`fileAnswer`），
 接上 ① 的选择框；③ WordCraft 去掉 `wordcraft-craft-dialogs.patch` 的桩、带上 libdbus；GridCraft 还回 rfd 与主题轮询（要 Settings）。
 **最大的风险**是 rfd 与 libdbus 都带着起子进程的代码（zenity 回退、autolaunch），程序重新导入 `SYS_fork`，WordCraft 会再过 Asyncify
 （第 8 节）。
@@ -209,7 +209,8 @@ S: (o) 路径；…  S: Response [0, {uris:<as>[…], current_filter:<(sa(us))>[
 
 ## 7. 分步与验收
 
-1. **②a 内核一侧的总线与 FileChooser（无头）**：`display` 里加 `bus.ts`、`portal.ts`，`/run/user/0/bus`，环境变量进 `info().env`；
+1. ~~**②a 内核一侧的总线与 FileChooser（无头）**~~ **已做**（11-29，[display.md](display.md)“会话总线与 portal”；与这里不同的：
+   接口是 `box.display.onFileAsk`，答案里没有 `error`，`Response` 在句柄之后至少 100 ms 才发，`fileAsk` 的形状以 display.md 为准）：`display` 里加 `bus.ts`、`portal.ts`，`/run/user/0/bus`，环境变量进 `info().env`；
    没接页面时不占 portal 的名字。验收：单元测试（编解码两种字节序、全部类型、匹配规则）；集成测试在 Node 宿主里用**不是自家实现的
    客户**（项目约束）：`portal-demo.wasm` 进程序包，或用 wali-cc 编的 libdbus 加一个小的 C 客户进 `tests/programs`，嵌入方用 Node 一侧
    的接口按脚本回答；没接页面时 `open` 10 ms 内 `None`、`probe` 得 `Some(false)`。

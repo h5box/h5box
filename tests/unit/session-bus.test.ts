@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { Bus, LIMITS, matches, parseRule } from '../../src/display/bus.ts';
 import { CALL, decodeBody, decodeMessage, encodeBody, encodeMessage, ERROR, messageLength, RETURN, SIGNAL, splitSignature, WireError, type Message, type Value } from '../../src/display/dbus-wire.ts';
-import { FilePortal, fileUri, PORTAL, PORTAL_LIMITS, PORTAL_PATH, type FileAskEvent } from '../../src/display/portal.ts';
+import { FilePortal, fileUri, PORTAL, PORTAL_LIMITS, PORTAL_PATH, RESPONSE_GAP_MS, type FileAskEvent } from '../../src/display/portal.ts';
 import { Peer, until } from './dbus-peer.ts';
 
 const tick = (): Promise<void> => new Promise((r) => setImmediate(r));
@@ -413,7 +413,7 @@ describe('session bus: the file chooser portal (portal.ts)', () => {
   const TEXT = ['Text', [[0, '*.txt'], [1, 'text/plain']]];
   const ALL_FILES = ['All', [[0, '*']]];
 
-  it('without a page: no portal on the bus (ServiceUnknown at once); with one and no one to ask: 2 at once', async () => {
+  it('without a page: no portal on the bus (ServiceUnknown at once); with one and no one to ask: 2, not in the read of the handle', async () => {
     const { bus, portal } = portalSetup();
     const c = await join(bus, 7);
     const t = performance.now();
@@ -423,7 +423,10 @@ describe('session bus: the file chooser portal (portal.ts)', () => {
     const r = await open(c, 'OpenFile', [['handle_token', { sig: 's', value: 'tok1' }]]);
     const path = `${PORTAL_PATH}/request/${c.name.slice(1).replace('.', '_')}/tok1`;
     assert.deepEqual(r.body, [path]);
+    const handle = performance.now();
+    assert.equal(c.messages.some((m) => m.member === 'Response'), false, 'not with the handle (libdbus would not see it)');
     assert.deepEqual((await response(c, path)).body, [2, new Map()]);
+    assert.ok(performance.now() - handle >= RESPONSE_GAP_MS - 5, 'held back RESPONSE_GAP_MS');
     assert.ok(performance.now() - t < 1000);
   });
 

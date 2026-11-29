@@ -891,6 +891,90 @@ Chromium 的 CDP 组字在跨源 frame 里照常。
 数字键是否只确认、不多送一个键（尤其 Safari）；组字中点一下屏幕、切到别的窗口再回来；表情面板与听写（Windows 的 Win+.、macOS 的 Ctrl+Cmd+空格）；
 iOS、Android 的软键盘（整词提交、退格、`inputmode`）。
 
+## 会话总线与 portal
+
+选择框第 2a 步（2026-11-29；调研与设计见 [portal-chooser.md](portal-chooser.md)）。显示启用后，内核一侧的显示模块在
+`/run/user/0/bus` 提供一条 D-Bus 会话总线（`src/display/dbus-wire.ts` 编解码、`bus.ts` 总线、`portal.ts` 文件选择 portal），
+`info().env` 多了 `DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus`（只设 `XDG_RUNTIME_DIR` 的客户也找得到它）。程序经
+`org.freedesktop.portal.FileChooser` 要打开、保存、选文件夹，问题经显示模块交给嵌入方，答案（盒里的路径）变成 `file://` URI 经
+`Request.Response` 回给程序。没启用显示的盒子里没有这个套接字，环境里也没有这个变量。
+
+**总线有的**：SASL 的 `AUTH`（只认 `EXTERNAL`，带或不带初始数据，裸 `AUTH` 答 `REJECTED EXTERNAL`）、`DATA`、`BEGIN`（同一块里紧跟的消息照收）、
+`CANCEL`、`ERROR`，`NEGOTIATE_UNIX_FD` 答 `ERROR`；四种消息，两种字节序读、小端写，转发时只改头（加 `SENDER`），正文原样；`Hello`、
+`RequestName`（不排队：别人占着答 3）、`ReleaseName`、`GetNameOwner`、`NameHasOwner`、`ListNames`、`ListActivatableNames`、`ListQueuedOwners`、
+`StartServiceByName`（有主人答 2，没有答 `ServiceUnknown`）、`AddMatch`、`RemoveMatch`、`GetId`、`GetConnectionUnixProcessID`、
+`GetConnectionCredentials`（`ProcessID`，内核给的对端进程号）、`ReloadConfig`、`Peer`、`Introspect`、`Properties`；信号 `NameOwnerChanged`、
+`NameAcquired`、`NameLost`。匹配规则的键：`type`、`sender`（知名名字按它当前的主人）、`interface`、`member`、`path`、`path_namespace`、
+`destination`、`argN`、`argNpath`、`arg0namespace`、`eavesdrop`（认，但不偷听）。返回与错误只转给真发过那个调用的连接，被调的一方离开
+时等着的调用得 `NoReply`。**没有的**：描述符传递、激活（`.service` 文件）、名字排队、偷听与监视（`BecomeMonitor`）、策略、`GetConnectionUnixUser`
+（不知道 uid）。`org.freedesktop.DBus` 与 `org.freedesktop.portal.Desktop` 两个名字盒里的连接不能占（`AccessDenied`）。
+
+**portal 有的**：`org.freedesktop.portal.Desktop` 的 `/org/freedesktop/portal/desktop` 上 `FileChooser` 的 `OpenFile`（`directory` 是选文件夹，
+`multiple`）、`SaveFile`（`current_name`、`current_folder`，或由 `current_file` 得出）、`SaveFiles`（选一个文件夹，答案是它下面 `files` 的各个名字）、
+`version` 属性（4）、`Introspect`（沿路径往上每一层给下一层的子节点）、`Properties`、`Peer.Ping`；请求对象的 `Close`（只有发起者能关，关了不发
+`Response`）与 `Response`。认得的选项：`handle_token`、`accept_label`（去掉助记的下划线）、`modal`、`multiple`、`directory`、`filters`、
+`current_filter`（在 `filters` 里就是它的下标；没有 `filters` 时它就是唯一的筛选器）、`current_name`、`current_folder`、`current_file`、`choices`
+（不给嵌入方，不回）、`files`；不认得的选项不管，认得的选项类型不对答 `InvalidArgs`。`parent_window` 不用：发起者的窗口按连接的进程号找。
+**没有的**：Settings、OpenURI、Notification、Print 等别的 portal，`choices` 的界面，结果里的 `writable`。
+
+**给嵌入方的接口**：`box.display.onFileAsk(handler)`（返回停止它的函数；已有一个时 `EBUSY`）。每个请求调一次 `handler(ask, signal)`，`ask` 是
+`FileAsk`：
+
+```
+{ ask, pid, app, window, kind: 'open' | 'save' | 'folder', multiple, title, acceptLabel,
+  filters: [{ name, patterns /* glob */, mimes }], currentFilter /* 下标或 null */, currentName, currentFolder }
+```
+
+`app` 是发起者窗口的应用（`WindowInfo.app`，没有就它的 `appId`），否则是程序名（可执行文件的最后一段）；`window` 是窗口的 `WindowInfo.id`：
+这个进程的顶层窗口里最近得到键盘的那个，它没有就找父进程的（往上至多 64 层），都没有是 `null`。`handler` 答
+`{ paths: string[], filter?: number }`（盒里的绝对路径；`filter` 是 `filters` 的下标，回给程序的 `current_filter`；不给时回程序自己给的
+`current_filter`）或 `{ cancel: true }`（响应码 1）。路径不是绝对的、带 NUL、长过 4096 字节、个数与 `multiple` 不符（`multiple` 为假时恰好一个），
+`filter` 不是下标，或 `handler` 抛出，都当取消并记一条内核日志（`portal: the answer to file ask N is taken as a cancel: …`）。`signal` 在问题作废时
+abort：程序 `Close` 了它或断开了，或页面断开。不设时限替用户取消：用户可能正在选。底下是内核的 `ServiceEvent` 的 `fileAsk`、`fileAskGone` 与
+`display` 调用 `watchFileAsks`、`fileAnswer`；frame 模式下 `fileAnswer` 在 `FRAME_DISPLAY_OPS` 里（给以后外壳的选择框；frame 的文档与 Firefox、
+WebKit 里同一文档的盒内页面因此能答一个还在等的问题，等同盒里的程序：它们本来就能经总线给程序发任何消息，程序拿到路径后自己去开文件，
+不多出权限）。精简 box 的 `onFileAsk` 什么也收不到。
+
+**无头与页面断开**：没接页面（Node 下总是）时 portal 不在总线上，调用得 `ServiceUnknown`：rfd 当场退到 zenity（盒里没有就是 `None`），WordCraft
+的探测得“没有 portal”，退回自己的选择框。`attach()` 时 portal 占名字，`detach()` 时先给每个在等的请求答响应码 2，再放名字。接着页面但没有
+`handler`（这一步里外壳还没有选择框，`desktop: true` 也一样）时答 2；`handler` 停掉时在等的也答 2。**`Response` 至少在请求的句柄发出 100 ms
+之后才发**（`RESPONSE_GAP_MS`）：libdbus（rfd）读到句柄后就在套接字上等，同一次读里跟着来的 `Response` 留在它的队列里没人看，rfd 永远等下去（盒里
+实测：句柄后立刻答 2，rfd 挂住；隔开之后 106–121 ms 得 `None`）。WordCraft 把 300 ms 内的 2 当作“没显示出来”，100 ms 在它之下。
+
+**上限**（总线的 `LIMITS`、portal 的 `PORTAL_LIMITS`；盒里任何程序都连得上，一律当不可信输入）：
+
+| 上限 | 值 | 超过时 |
+| --- | --- | --- |
+| 一条消息（头与正文） | 1 MiB | 断开那个连接 |
+| 连接数 | 128 | 新连接直接关掉（日志） |
+| SASL 一行 / `BEGIN` 前的命令 | 1024 字节 / 16 条 | 断开 |
+| 每个连接的匹配规则 / 一条规则 | 512 条 / 1024 字符 | `LimitsExceeded` / `MatchRuleInvalid` |
+| 每个连接占的知名名字 | 64 | `LimitsExceeded` |
+| 每个连接在等回复的调用 | 128 | `LimitsExceeded` |
+| 发给一个连接、它还没读走的字节 | 8 MiB | 断开它（日志），别的连接照常 |
+| 签名 / 数组 / 容器嵌套 | 255 字符 / 64 MiB / 数组 32、结构 32、合计 64 | 断开 |
+| 在等的选择请求：每个连接 / 全部 | 8 / 64 | `LimitsExceeded` |
+| 标题、标签、名字、筛选器与模式的字符 / 路径的字节 | 1024 / 4096 | `InvalidArgs`（答案里的路径：当取消） |
+| 筛选器 / 每个筛选器的模式 / 答案的路径与 `files` | 64 / 64 / 1024 | `InvalidArgs`（答案：当取消） |
+
+坏的输入照规范逐项查：首字节不是 NUL、SASL 行不是 ASCII、对齐的填充不是 0、字符串没有结尾的 NUL 或中间有 NUL、不是 UTF-8、布尔不是 0 或 1、
+对象路径与签名与各种名字不合法、头字段的类型不对或重复、缺了这种消息必需的头字段、序号为 0、头里说带描述符（`UNIX_FDS`）或连接上来了描述符、
+`h` 类型（没有描述符可指）、第一条消息不是 `Hello`：都断开那一个连接、写一行内核日志（`bus: process N (:1.M): … : its connection is closed`），
+不抛到内核、不拖住别的连接；总线自己的异常也只断开那个连接。不认得的消息类型照规范忽略。每个调用都有答复：被调方的、总线的错误，或被调方离开时的
+`NoReply`；`NO_REPLY_EXPECTED` 的不答。
+
+**测试**：单元 `tests/unit/session-bus.test.ts`（自带的连接，`dbus-peer.ts`）：编解码的两种字节序与全部类型、对齐、签名的界限、14 种坏的正文与
+10 种坏的头、匹配规则的每个键与引号、SASL 四种客户的开场与乱说、8 种断开（各自的日志，别的连接照常）、名字的得失、总线的每个方法、只许答发过的
+调用与 `NoReply`、连接与规则与名字与在等回复的上限、不读的连接被断开；portal 的无头与没人接、问与答（选项原样、URI 的编码、筛选器）、保存与文件夹与
+`SaveFiles`、取消与 9 种不成样的答案、`Close` 与发起者离开与页面断开（先答 2 再放名字）、`version` 与 `Introspect`、选项的检查与在等请求的上限。
+`tests/unit/display.test.ts`：套接字与环境变量、只在接页面时占名字、发起者的窗口（最近得到键盘的、父进程的、都没有时的程序名）。集成
+`tests/integration/session-bus.test.ts`（Node 宿主，嵌入方一侧照内核服务的调用）：一个自己说协议的 Python 客户（`session-bus-cases.ts`）走通
+打开、筛选器、多选、文件夹、保存、取消、不成样的答案、`Close`、页面断开、没接页面（2 ms 内 `ServiceUnknown`）、没人接（约 100 ms 得 2）、坏的输入
+（三个连接被断，另一个照常）；**不是自家实现的客户**：调研的 `portal-demo`（rfd 0.17.2 经 libdbus、zbus 5.19.0，WALI 编的，不入库：
+`H5BOX_PORTAL_DEMO` 给路径，否则认 `demo/apps/portal-demo.wasm`，没有就跳过并写明原因，下次重编程序包时放进包里），无头、没人接、八个命令、
+页面断开逐条与调研的结果相同。浏览器 `tests/e2e/steps/89-display-portal.mjs`（页面与 frame）：没有 `handler` 时 Python 客户马上得 2；
+`onFileAsk` 答一条路径，客户拿到它的 URI。
+
 ## 支持的协议
 
 | 全局 | 版本 | 做了什么 |

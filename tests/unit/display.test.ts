@@ -4845,11 +4845,14 @@ describe('display: the session bus and its file chooser portal (portal.ts)', () 
     await c.hello();
     assert.equal((await open(c)).error, 'org.freedesktop.DBus.Error.ServiceUnknown');
     const page = attachPage(display);
-    assert.deepEqual((await c.bus('NameHasOwner', 's', [PORTAL])).body, [true]);
-    // Attached, and no one asked: 2 at once.
-    assert.deepEqual((await response(c, (await open(c)).body[0] as string)).body, [2, new Map()]);
-    display.detach();
-    page.close();
+    try {
+      assert.deepEqual((await c.bus('NameHasOwner', 's', [PORTAL])).body, [true]);
+      // Attached, and no one asked: 2 at once.
+      assert.deepEqual((await response(c, (await open(c)).body[0] as string)).body, [2, new Map()]);
+      display.detach();
+    } finally {
+      page.close();
+    }
     assert.deepEqual((await c.bus('NameHasOwner', 's', [PORTAL])).body, [false]);
   });
 
@@ -4858,34 +4861,39 @@ describe('display: the session bus and its file chooser portal (portal.ts)', () 
     const page = attachPage(display);
     const events: FileAskEvent[] = [];
     display.watchFileAsks((e) => events.push(e));
-    const w = await connect(host, 7);
-    const ids = await w.setup();
-    await w.window(host, ids, 10, 10, solid(10, 10, RED));
-    await w.window(host, ids, 10, 10, solid(10, 10, RED));
-    const second = display.windowList().find((x) => x.focused)!.id;
-    const first = display.windowList().find((x) => !x.focused)!.id;
-    display.update(first, { focused: true });
-    host.procs.set(8, { group: {}, terminal: false, parent: 7, name: 'child' });
-    host.procs.set(9, { group: {}, terminal: false, parent: 1, name: 'tool' });
-    const asked: { window: number | null; app: string }[] = [];
-    for (const pid of [7, 8, 9]) {
-      const c = new Peer(pid);
+    try {
+      const w = await connect(host, 7);
+      const ids = await w.setup();
+      await w.window(host, ids, 10, 10, solid(10, 10, RED));
+      await w.window(host, ids, 10, 10, solid(10, 10, RED));
+      const second = display.windowList().find((x) => x.focused)!.id;
+      const first = display.windowList().find((x) => !x.focused)!.id;
+      // The second minimized: the first gets the keyboard, and is below it in the stack.
+      display.update(second, { state: 'minimized' });
+      assert.deepEqual(display.windowList().map((x) => [x.id, x.focused]), [[first, true], [second, false]]);
+      host.procs.set(8, { group: {}, terminal: false, parent: 7, name: 'child' });
+      host.procs.set(9, { group: {}, terminal: false, parent: 1, name: 'tool' });
+      const asked: { window: number | null; app: string }[] = [];
+      for (const pid of [7, 8, 9]) {
+        const c = new Peer(pid);
+        host.busConnect(c);
+        await c.hello();
+        await open(c);
+        const e = await untilGot(() => events.find((x) => x.type === 'fileAsk' && x.pid === pid), `the ask of ${pid}`);
+        asked.push({ window: (e as { window: number | null }).window, app: (e as { app: string }).app });
+      }
+      assert.deepEqual(asked, [{ window: first, app: '' }, { window: first, app: 'child' }, { window: null, app: 'tool' }]);
+      display.update(second, { focused: true });
+      const c = new Peer(7);
       host.busConnect(c);
       await c.hello();
-      await open(c);
-      const e = await untilGot(() => events.find((x) => x.type === 'fileAsk' && x.pid === pid), `the ask of ${pid}`);
-      asked.push({ window: (e as { window: number | null }).window, app: (e as { app: string }).app });
+      const path = (await open(c)).body[0] as string;
+      const e = await untilGot(() => events.filter((x) => x.type === 'fileAsk').at(3) as { ask: number; window: number } | undefined, 'the fourth ask');
+      assert.equal(e.window, second);
+      display.fileAnswer(e.ask, { paths: ['/root/a'] });
+      assert.deepEqual((await response(c, path)).body[1], new Map([['uris', { sig: 'as', value: ['file:///root/a'] }]]));
+    } finally {
+      page.close();
     }
-    assert.deepEqual(asked, [{ window: first, app: '' }, { window: first, app: 'child' }, { window: null, app: 'tool' }]);
-    display.update(second, { focused: true });
-    const c = new Peer(7);
-    host.busConnect(c);
-    await c.hello();
-    const path = (await open(c)).body[0] as string;
-    const e = await untilGot(() => events.filter((x) => x.type === 'fileAsk').at(3) as { ask: number; window: number } | undefined, 'the fourth ask');
-    assert.equal(e.window, second);
-    display.fileAnswer(e.ask, { paths: ['/root/a'] });
-    assert.deepEqual((await response(c, path)).body[1], new Map([['uris', { sig: 'as', value: ['file:///root/a'] }]]));
-    page.close();
   });
 });

@@ -1,0 +1,195 @@
+// The box's session bus and its file chooser portal (docs/display.md 会话总线与 portal) in a box under Node, with the
+// embedder's side as the kernel's service gives it (display calls watchFileAsks, fileAnswer; a page of the test's own
+// attached and detached). Clients in the box: a Python script that speaks the protocol raw (ours: open, save, folder,
+// several, filters, cancel, Close, the page going, no page, no one to ask, malformed input), and one that is not ours:
+// the research's portal-demo (rfd 0.17.2 through libdbus, zbus 5.19.0; prototypes/portal-chooser/demo), a WALI
+// program not in the repository: H5BOX_PORTAL_DEMO names it, else demo/apps/portal-demo.wasm; without it, skipped.
+
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { after, before, describe, it } from 'node:test';
+import type { FileAskEvent } from '../../src/display/portal.ts';
+import { displayCall } from '../../src/kernel/display.ts';
+import { dropStorage } from '../../src/kernel/service.ts';
+import { bootH5Box, mountImage, type H5Box, type Kernel } from '../../src/node/index.ts';
+import { APPS_DIR, hasApp, rootfsImage } from './helpers.ts';
+import { DBUS_CLIENT_PY } from './session-bus-cases.ts';
+
+const python = hasApp('python3') && existsSync(join(APPS_DIR, 'python3-lib.tar.gz'));
+const DEMO = process.env.H5BOX_PORTAL_DEMO ?? join(APPS_DIR, 'portal-demo.wasm');
+const demo = existsSync(DEMO);
+
+
+const until = async <T>(cond: () => T | undefined | null | false, what: string, ms = 30000): Promise<T> => {
+  for (const end = performance.now() + ms; ; await new Promise((r) => setTimeout(r, 10))) {
+    const v = cond();
+    if (v) return v;
+    if (performance.now() > end) assert.fail(`timed out: ${what}`);
+  }
+};
+
+describe('the session bus with clients in the box (Node)', { skip: !python && 'demo/apps has no python3 (npm run regress fetches it)' }, () => {
+  let box: H5Box;
+  let kernel: Kernel;
+  const logs: string[] = [];
+  const events: FileAskEvent[] = [];
+  let page: MessageChannel | null = null;
+  let painter: MessageChannel | null = null;
+  const call = (op: string, ...args: unknown[]): Promise<unknown> => displayCall(kernel, op, args, (e) => events.push(e as FileAskEvent), dropStorage(kernel));
+  const attach = (): Promise<unknown> => {
+    page = new MessageChannel();
+    painter = new MessageChannel();
+    page.port1.onmessage = () => {};
+    painter.port1.onmessage = () => {};
+    return call('attach', { page: page.port2, painter: painter.port2, width: 800, height: 600, scale: 1, visible: true, shell: null, clipboard: false });
+  };
+  const detach = async (): Promise<void> => {
+    await call('detach');
+    page?.port1.close();
+    painter?.port1.close();
+  };
+  /** Runs `argv` in the box: its output, as it comes, and its end. */
+  const run = (path: string, argv: string[]) => {
+    let out = '';
+    const proc = box.run(path, argv, { onStdout: (d) => (out += new TextDecoder().decode(d)), onStderr: (d) => (out += new TextDecoder().decode(d)) });
+    return {
+      get out() {
+        return out;
+      },
+      done: proc.then(() => out),
+    };
+  };
+  const py = (...args: string[]) => run('/usr/bin/python3', ['/tmp/dbus.py', 'request', ...args]);
+  const asks = () => events.filter((e): e is Extract<FileAskEvent, { type: 'fileAsk' }> => e.type === 'fileAsk');
+  /** The next ask, answered with `reply` (after `wait` ms). */
+  const answerNext = async (reply: unknown, wait = 0): Promise<Extract<FileAskEvent, { type: 'fileAsk' }>> => {
+    const n = answered++;
+    const ask = await until(() => asks()[n], `ask ${n + 1}`);
+    if (wait) await new Promise((r) => setTimeout(r, wait));
+    await call('fileAnswer', ask.ask, reply);
+    return ask;
+  };
+  let answered = 0;
+
+  before(async () => {
+    ({ box, kernel } = bootH5Box({ log: (level, message) => logs.push(`[${level}] ${message}`) }));
+    await mountImage(kernel, await rootfsImage());
+    await box.writeFile('/tmp/dbus.py', DBUS_CLIENT_PY);
+    if (demo) await box.writeFile('/usr/bin/portal-demo', readFileSync(DEMO), { mode: 0o755 });
+    await box.display.enable();
+  });
+  after(() => box?.shutdown());
+
+  it('no page: no portal, known at once; a page and no one to ask: 2 at once', async () => {
+    const none = await py().done;
+    assert.match(none, /^error org\.freedesktop\.DBus\.Error\.ServiceUnknown in \d+ ms\n$/);
+    console.log(`no page: ${none.trim()}`);
+    await attach();
+    const nobody = await py().done;
+    assert.match(nobody, /^asked\nresponse 2 \{\} in \d+ ms\n$/);
+    console.log(`no one to ask: ${nobody.trim().split('\n')[1]}`);
+  });
+
+  it('asked and answered: open with filters, several, a folder, a save, a cancel', async () => {
+    await call('watchFileAsks', true);
+    const p = py('filters', 'current=1', 'folder=/tmp');
+    const ask = await answerNext({ paths: ['/tmp/a b.txt'], filter: 0 });
+    assert.deepEqual({ ...ask, ask: 0, pid: 0 }, {
+      type: 'fileAsk', ask: 0, pid: 0, app: 'python3', window: null, kind: 'open', multiple: false, title: 'Pick', acceptLabel: '',
+      filters: [{ name: 'Text', patterns: ['*.txt'], mimes: ['text/plain'] }, { name: 'All', patterns: ['*'], mimes: [] }], currentFilter: 1, currentName: '', currentFolder: '/tmp',
+    });
+    assert.match(await p.done, /^asked\nresponse 0 \{"current_filter": \["Text", \[\[0, "\*\.txt"\], \[1, "text\/plain"\]\]\], "uris": \["file:\/\/\/tmp\/a%20b\.txt"\]\} in \d+ ms\n$/);
+    const many = py('multiple');
+    assert.equal((await answerNext({ paths: ['/a', '/b'] })).multiple, true);
+    assert.match(await many.done, /response 0 \{"uris": \["file:\/\/\/a", "file:\/\/\/b"\]\}/);
+    const folder = py('directory');
+    assert.equal((await answerNext({ paths: ['/root'] })).kind, 'folder');
+    assert.match(await folder.done, /response 0 \{"uris": \["file:\/\/\/root"\]\}/);
+    const save = py('method=SaveFile', 'name=out.txt');
+    const s = await answerNext({ paths: ['/root/out.txt'] });
+    assert.deepEqual([s.kind, s.currentName], ['save', 'out.txt']);
+    assert.match(await save.done, /response 0 \{"uris": \["file:\/\/\/root\/out\.txt"\]\}/);
+    const cancel = py();
+    await answerNext({ cancel: true });
+    assert.match(await cancel.done, /response 1 \{\}/);
+    // An answer that is none (a relative path): a cancel, and a line in the kernel's log.
+    const wrong = py();
+    await answerNext({ paths: ['rel'] });
+    assert.match(await wrong.done, /response 1 \{\}/);
+    assert.ok(logs.some((l) => /portal: the answer to file ask \d+ is taken as a cancel/.test(l)));
+  });
+
+  it('Close voids the question; the page going answers 2 to the one waiting', async () => {
+    const closing = py('close=300');
+    const ask = await until(() => asks()[answered], 'the ask to close');
+    answered++;
+    assert.match(await closing.done, /^asked\nclosed: ok\nno Response: True\n$/);
+    assert.ok(events.some((e) => e.type === 'fileAskGone' && e.ask === ask.ask));
+    const waiting = py();
+    await until(() => asks()[answered], 'the ask before detach');
+    answered++;
+    await detach();
+    assert.match(await waiting.done, /response 2 \{\}/);
+    assert.match(await py().done, /ServiceUnknown/);
+  });
+
+  it('malformed input closes that connection alone', async () => {
+    const out = await run('/usr/bin/python3', ['/tmp/dbus.py', 'malformed']).done;
+    assert.equal(out, "closed after b''\nclosed after b'OK'\nclosed after b''\nthe other: True\n");
+    assert.match(logs.join('\n'), /bus: process \d+: the first byte is not NUL: its connection is closed/);
+  });
+
+  it("a client that is not ours: rfd through libdbus, zbus (portal-demo)", { skip: !demo && `no ${DEMO} (the research's WALI program, built on the workstation: set H5BOX_PORTAL_DEMO, or put it in the next package)` }, async () => {
+    const demoRun = (...args: string[]) => run('/usr/bin/portal-demo', args).done;
+    // No page: rfd gets None (no zenity either), the probe says no portal, zbus's save gets ServiceUnknown.
+    const headless = [await demoRun('open'), await demoRun('probe'), await demoRun('craft-save')];
+    console.log(`portal-demo, no page:\n${headless.join('')}`);
+    assert.match(headless[0], /^open: None in \d+ ms/m);
+    assert.match(headless[1], /^probe: Some\(false\)/m);
+    assert.match(headless[2], /ServiceUnknown/);
+    await attach();
+    await call('watchFileAsks', false);
+    const nobody = await demoRun('open');
+    console.log(`portal-demo, no one to ask:\n${nobody}`);
+    assert.match(nobody, /^open: None in \d+ ms/m);
+    await call('watchFileAsks', true);
+    const lines: string[] = [];
+    const answers: [string[], unknown][] = [
+      [['open'], { paths: ['/tmp/a b.txt'] }],
+      [['open-many'], { paths: ['/tmp/x.md', '/tmp/y.txt'] }],
+      [['folder'], { paths: ['/tmp'] }],
+      [['save'], { paths: ['/tmp/out.txt'] }],
+      [['save'], { cancel: true }],
+      [['craft-save'], { paths: ['/tmp/craft.txt'], filter: 0 }],
+    ];
+    for (const [args, reply] of answers) {
+      const out = run('/usr/bin/portal-demo', args);
+      await answerNext(reply, 400);
+      lines.push(await out.done);
+    }
+    lines.push(await demoRun('probe'));
+    const closing = run('/usr/bin/portal-demo', ['craft-save', '--close-after', '100']);
+    const ask = await until(() => asks()[answered], 'the craft-save to close');
+    answered++;
+    lines.push(await closing.done);
+    console.log(`portal-demo, answered:\n${lines.join('')}`);
+    assert.match(lines[0], /^open: Some\("\/tmp\/a b\.txt"\)/);
+    assert.match(lines[1], /^open-many: Some\(\["\/tmp\/x\.md", "\/tmp\/y\.txt"\]\)/);
+    assert.match(lines[2], /^folder: Some\("\/tmp"\)/);
+    assert.match(lines[3], /^save: Some\("\/tmp\/out\.txt"\)/);
+    assert.match(lines[4], /^save: None/);
+    assert.match(lines[5], /^craft-save: response 0 uris=Some\(\["file:\/\/\/tmp\/craft\.txt"\]\) filter=Some\(\("Text", \[\(0, "\*\.txt"\)\]\)\)/m);
+    assert.match(lines[6], /^probe: Some\(true\)/m);
+    assert.match(lines[7], /^craft-save: closed after \d+ ms/m);
+    assert.ok(events.some((e) => e.type === 'fileAskGone' && e.ask === ask.ask));
+    // The page goes while one waits: rfd gets None.
+    const waiting = run('/usr/bin/portal-demo', ['open']);
+    await until(() => asks()[answered], 'the open before detach');
+    answered++;
+    await detach();
+    const left = await waiting.done;
+    console.log(`portal-demo, the page went:\n${left}`);
+    assert.match(left, /^open: None/m);
+  });
+});
