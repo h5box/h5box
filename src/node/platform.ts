@@ -151,8 +151,8 @@ class NodeWorker implements TransferringWorker {
     this.worker.postMessage(message, transfer as never);
   }
 
-  terminate(): Promise<number> {
-    return this.worker.terminate();
+  terminate(): void {
+    void this.worker.terminate();
   }
 }
 

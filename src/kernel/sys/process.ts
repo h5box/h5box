@@ -106,10 +106,7 @@ export function installProcessSyscalls(k: Kernel): void {
   h[K.tkill] = (task, tid: number, sig: number) => {
     if (sig < 0 || sig >= A.NSIG) throw new KError(E.INVAL);
     const target = k.tasks.get(tid);
-    if (!target) {
-      if (sig === 0 && k.dyingTids.has(tid)) return 0;
-      throw new KError(E.SRCH);
-    }
+    if (!target) throw new KError(E.SRCH);
     if (sig !== 0) k.sendSignalToTask(target, sig);
     if (task.proc.state !== 'running' || task.exited) return NO_REPLY;
     return 0;

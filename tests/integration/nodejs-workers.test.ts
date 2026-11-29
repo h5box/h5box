@@ -6,9 +6,8 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import type { LimitingPlatform } from '../../src/kernel/platform.ts';
-import { Kernel, createNodePlatform, installFile, run as runKernel } from '../../src/node/index.ts';
 import { kcallName } from '../../src/shared/kcalls.ts';
-import { NODE_RUNTIME, boot, hasNode, type TestKernel } from './helpers.ts';
+import { boot, hasNode, type TestKernel } from './helpers.ts';
 
 const skip = hasNode() ? false : 'needs demo/apps/node.jsexe (node tools/nodejs/build.mjs)';
 /** How long a script may run (TestKernel.exec), and when one that has not ended is looked at, before it is killed. */
@@ -1015,74 +1014,6 @@ describe('Node.js runtime: worker_threads', { skip }, () => {
     const r = await t.exec(['/usr/bin/node', '-e', code], { cwd: '/tmp', timeoutMs: RUN_MS });
     assert.equal(r.code, 0, r.stderr || r.stdout);
     assert.equal(r.stdout, 'ok\n');
-  });
-
-  it('SHARE_ENV stays intact when host worker termination is delayed (browser TERMINATE_DELAY_MS window)', async () => {
-    const base = createNodePlatform();
-    const create = base.createProcessWorker.bind(base);
-    const delayed: LimitingPlatform = {
-      ...base,
-      createProcessWorker(limits) {
-        const w = create(limits);
-        const origTerminate = w.terminate.bind(w);
-        w.terminate = () =>
-          new Promise<void>((resolve) => {
-            setTimeout(() => {
-              Promise.resolve(origTerminate()).then(
-                () => resolve(),
-                () => resolve(),
-              );
-            }, 100);
-          });
-        return w;
-      },
-    };
-    const kernel = new Kernel({ platform: delayed, jsExecutables: true, workerPool: 0 });
-    kernel.start();
-    try {
-      kernel.mkdirp('/tmp');
-      kernel.mkdirp('/usr/bin');
-      installFile(kernel, NODE_RUNTIME, '/usr/bin/node');
-      const code = `
-        const assert = require('node:assert');
-        const { Worker, SHARE_ENV } = require('node:worker_threads');
-        (async () => {
-          for (let round = 0; round < 6; round++) {
-            const w = new Worker(\`
-              const { parentPort } = require('node:worker_threads');
-              const pad = 'v'.repeat(3072);
-              parentPort.postMessage('go');
-              for (let i = 0; ; i++) {
-                process.env['H5_BIG_' + (i % 40)] = i + ':' + pad;
-              }
-            \`, { eval: true, env: SHARE_ENV });
-            await new Promise((resolve, reject) => {
-              w.once('message', resolve);
-              w.once('error', reject);
-            });
-            await new Promise((r) => setTimeout(r, 30));
-            const done = w.terminate();
-            // After terminate() initiates kill, the killed worker must no longer race on SharedEnv.
-            process.env.H5_MARK = 'r-' + round;
-            await new Promise((r) => setTimeout(r, 40));
-            assert.strictEqual(process.env.H5_MARK, 'r-' + round, 'round ' + round + ' mark overwritten');
-            await done;
-            assert.strictEqual(process.env.H5_MARK, 'r-' + round, 'round ' + round + ' mark after await');
-          }
-          console.log('delayed-ok');
-        })().catch((e) => { console.error(e); process.exit(1); });
-      `;
-      const r = await runKernel(kernel, {
-        path: '/usr/bin/node',
-        argv: ['/usr/bin/node', '-e', code],
-        cwd: '/tmp',
-        timeoutMs: RUN_MS,
-      });
-      assert.equal(r.code, 0, `exit ${r.code}\n${r.stderr || r.stdout}`);
-      assert.equal(r.stdout, 'delayed-ok\n');
-    } finally {
-      kernel.stop();
-    }
   });
 });
 

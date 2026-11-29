@@ -80,10 +80,6 @@ class ProcessWorker implements TransferringWorker {
   task: Task | null = null;
   /** For a thread made by thread_create: tells its creator how it ended. */
   ended: ((how: number) => void) | null = null;
-  /** Set by thread_kill so ended() fires only after the host worker has actually terminated. */
-  delayEnd = false;
-  /** Resolves once the host worker has actually stopped terminating (if inner.terminate() returns a Promise). */
-  terminated: Promise<void> | null = null;
   private readonly k: Kernel;
   private readonly inner: WorkerLike;
 
@@ -108,16 +104,9 @@ class ProcessWorker implements TransferringWorker {
     (this.inner as TransferringWorker).postMessage(message, transfer);
   }
 
-  terminate(): Promise<void> | void {
-    const p = this.inner.terminate();
-    const done = p ? Promise.resolve(p).then(() => undefined, () => undefined) : null;
-    this.terminated = done;
-    if (this.delayEnd && done) {
-      void done.then(() => this.end(THREAD_ENDED));
-    } else {
-      this.end(THREAD_ENDED);
-    }
-    return done ?? undefined;
+  terminate(): void {
+    this.end(THREAD_ENDED);
+    this.inner.terminate();
   }
 
   private end(how: number): void {
@@ -240,19 +229,11 @@ export function installSpawnSyscalls(k: Kernel): void {
     return { tid: t.tid, fd };
   };
 
-  h[K.thread_kill] = async (task, tid: number) => {
+  h[K.thread_kill] = (task, tid: number) => {
     const target = k.tasks.get(tid);
     if (!target || target.proc !== task.proc) throw new KError(E.SRCH);
-    const worker = target.worker as ProcessWorker | null;
-    if (target === task || !worker?.ended) throw new KError(E.INVAL);
-    worker.delayEnd = true;
-    k.dyingTids.add(tid);
-    try {
-      k.exitThread(target, 1);
-      if (worker.terminated) await worker.terminated;
-    } finally {
-      k.dyingTids.delete(tid);
-    }
+    if (target === task || !(target.worker as ProcessWorker | null)?.ended) throw new KError(E.INVAL);
+    k.exitThread(target, 1);
     return 0;
   };
 
