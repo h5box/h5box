@@ -67,6 +67,8 @@ const STYLE = `
   padding: 0 4px 0 10px; border-radius: 7px 7px 0 0; background: #383838; color: #bbb; font: 13px/1.2 system-ui, -apple-system, "Segoe UI", sans-serif; user-select: none; -webkit-user-select: none; }
 .frame.max .bar { border-radius: 0; }
 .frame.focused .bar { background: #464c57; color: #fff; }
+.bar.flash { animation: h5box-flash 0.16s 4 alternate; }
+@keyframes h5box-flash { to { background: var(--h5box-accent, #6aa8ff); color: #fff; } }
 .bar .title { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 button { all: unset; box-sizing: border-box; display: inline-grid; place-items: center; cursor: default; color: inherit; border-radius: 4px; }
 button:focus-visible { outline: 2px solid #6aa8ff; outline-offset: -2px; }
@@ -126,6 +128,10 @@ class Frame {
   readonly el = document.createElement('div');
   private readonly title = document.createElement('span');
   private readonly max = document.createElement('button');
+  private readonly min: HTMLButtonElement;
+  private readonly bar = document.createElement('div');
+  /** How many times a modal window's owner was pressed, as last shown (ScreenWindow.modal): each one more flashes its title bar. */
+  private flashed: number | null = null;
   private frame: ScreenFrame | null = null;
   private info: WindowInfo | null = null;
 
@@ -139,7 +145,7 @@ class Frame {
     this.el.setAttribute('role', 'group');
     const edge = document.createElement('div');
     edge.className = 'edge';
-    const bar = document.createElement('div');
+    const bar = this.bar;
     bar.className = 'bar';
     this.title.className = 'title';
     const button = (name: string, label: string, act: () => void): HTMLButtonElement => {
@@ -152,7 +158,7 @@ class Frame {
       b.addEventListener('click', act);
       return b;
     };
-    const min = button('minimize', labels.minimize, () => void host.ops.update(id, { state: 'minimized' }).catch(() => {}));
+    const min = (this.min = button('minimize', labels.minimize, () => void host.ops.update(id, { state: 'minimized' }).catch(() => {})));
     min.append(icon('minimize'));
     const max = this.max;
     max.className = 'maximize';
@@ -191,7 +197,16 @@ class Frame {
       this.max.title = label;
       this.max.replaceChildren(icon(maximized ? 'restore' : 'maximize'));
     }
-    this.max.hidden = !info.resizable;
+    // A modal window (a file chooser) has neither: it goes and comes with its owner.
+    this.max.hidden = !info.resizable || !!w.modal;
+    this.min.hidden = !!w.modal;
+    const flash = w.modal?.flash ?? 0;
+    if (this.flashed !== null && flash > this.flashed) {
+      this.bar.classList.remove('flash');
+      void this.bar.offsetWidth;
+      this.bar.classList.add('flash');
+    }
+    this.flashed = flash;
   }
 }
 
@@ -220,7 +235,6 @@ export function createShell(host: ShellHost): Shell {
     layout(windows) {
       const seen = new Set<number>();
       windows.forEach((w, i) => {
-        seen.add(w.id);
         let f = frames.get(w.id);
         if (w.frame) {
           if (!f) {
@@ -232,6 +246,9 @@ export function createShell(host: ShellHost): Shell {
           f.el.remove();
           frames.delete(w.id);
         }
+        // A modal window over another has no button of its own: its owner's brings it forward.
+        if (w.modal?.owner != null) return;
+        seen.add(w.id);
         let b = buttons.get(w.id);
         if (!b) {
           b = document.createElement('button');
@@ -249,7 +266,8 @@ export function createShell(host: ShellHost): Shell {
           if (b.textContent !== name) b.textContent = name;
           b.title = name;
         }
-        b.setAttribute('aria-pressed', String(w.info.focused));
+        // Pressed while it, or the modal window over it, has the keyboard.
+        b.setAttribute('aria-pressed', String(w.info.focused || windows.some((x) => x.modal?.owner === w.id && x.info.focused)));
         b.classList.toggle('minimized', w.hidden);
       });
       // The panel in the order the windows came (their stacking changes as they are raised).
@@ -257,7 +275,7 @@ export function createShell(host: ShellHost): Shell {
         const b = buttons.get(id)!;
         if (tasks.children[i] !== b) tasks.insertBefore(b, tasks.children[i] ?? null);
       });
-      for (const [id, f] of frames) if (!seen.has(id)) (f.el.remove(), frames.delete(id));
+      for (const [id, f] of frames) if (!windows.some((w) => w.id === id)) (f.el.remove(), frames.delete(id));
       for (const [id, b] of buttons) if (!seen.has(id)) (b.remove(), buttons.delete(id));
       // Kiosk: one window, fullscreen.
       panel.hidden = windows.length === 1 && windows[0].info.state === 'fullscreen';

@@ -11,6 +11,7 @@
 import type { LaunchFailure } from './apps.ts';
 import type { Operator } from './arbiter.ts';
 import type { InputEvent, WindowInfo } from './display.ts';
+import type { PickAnswer, PickOptions } from './pick.ts';
 import type { Rect } from './positioner.ts';
 
 /**
@@ -88,6 +89,15 @@ export interface ScreenWindow {
   tasks?: true;
   /** The desktop's notepad (docs/desktop.md 记事本) on file `path`, which it draws in its element (notepad.ts): no surfaces. */
   notepad?: { path: string };
+  /** The desktop's file chooser (docs/desktop.md 选择框), asked `picker`, which it draws in its element (files/picker.ts): no surfaces. */
+  picker?: PickOptions;
+  /**
+   * It is modal over window `owner` (null: over none): kept above it, no button of its own in the taskbar, no minimize or
+   * maximize. `flash` counts the presses on the owner that brought it forward instead (its title bar flashes at each).
+   */
+  modal?: { owner: number | null; flash: number };
+  /** A window under a modal one (`modal.owner`): it takes no keyboard and no pointer; a press on it brings that one forward. */
+  blocked?: true;
   /** The page's own: a web window whose content is loading (the desktop shows it as starting). */
   loading?: true;
 }
@@ -226,8 +236,10 @@ export type FromPage =
   | { type: 'keyboard'; window: number | null }
   /** File window `window` shows directory `path` now, titled `title` (the user went there): WindowInfo.path and title. */
   | { type: 'files'; window: number; path: string; title: string }
-  /** Notepad `window` is titled `title` now (marked where it has changes not saved). */
-  | { type: 'notepad'; window: number; title: string }
+  /** Notepad `window` is titled `title` now (marked where it has changes not saved), on file `path` where it changed (saved as another); a file chooser's title in the desktop's words. */
+  | { type: 'notepad'; window: number; title: string; path?: string }
+  /** File chooser `window` is answered: it goes, and its asker has `answer`. */
+  | { type: 'picked'; window: number; answer: PickAnswer }
   /** Notepad `window` goes (its user said so, asked as it closed). */
   | { type: 'close'; window: number };
 

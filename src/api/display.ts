@@ -2,7 +2,7 @@
 
 import type { AppIcon, AppInfo, AppsOptions, IconOptions, LaunchOptions } from '../display/apps.ts';
 import type { DesktopOptions, DesktopStrings } from '../display/desktop.ts';
-import type { Capture, DisplayInfo, DisplayOptions, InputEvent, InputOptions, Operator, WebAsk, WindowChange, WindowInfo, WindowState } from '../display/index.ts';
+import type { Capture, DisplayInfo, DisplayOptions, InputEvent, InputOptions, Operator, PickAnswer, PickFilter, PickKind, PickOptions, WebAsk, WindowChange, WindowInfo, WindowState } from '../display/index.ts';
 import type { Screen, ScreenOptions } from '../display/page.ts';
 import type { GpuStart } from '../gpu/protocol.ts';
 import { E } from '../shared/errno.ts';
@@ -11,6 +11,7 @@ import { H5BoxError, type KernelLink, type WorkerLink } from './link.ts';
 
 export type { Capture as DisplayCapture, DisplayInfo, DisplayOptions, InputEvent as DisplayInput, InputOptions as DisplayInputOptions, Operator as DisplayOperator, WindowChange, WindowInfo, WindowState };
 export type { AppIcon, AppInfo, AppsOptions, DesktopOptions, DesktopStrings, IconOptions, LaunchOptions };
+export type { PickAnswer, PickFilter, PickKind, PickOptions };
 
 /** What box.display.attach() takes: the screen's options, and which of the box's pages open in web windows (`web`). */
 export interface AttachOptions extends ScreenOptions {
@@ -300,6 +301,20 @@ export class BoxDisplay {
    */
   openFiles(path?: string): Promise<number> {
     return this.call('openFiles', ...(path === undefined ? [] : [path]));
+  }
+
+  /**
+   * The desktop's file chooser (docs/desktop.md 选择框): asks the user for files to open (`kind: 'open'`, several with
+   * `multiple`), a file to save as ('save'), or a folder ('folder'), in a window of the shell's own (windows() has it
+   * with kind 'picker'), modal over window `window` where it is given. Resolves with `{ paths, filter }` (paths in the
+   * box; filter: the index of the filter chosen last) or `{ cancel: true }` (closed, Escape, its owner window gone,
+   * detach()). The chooser itself makes and changes nothing. EINVAL naming a part of the options that is wrong (each
+   * string at most 1 KiB, 32 filters of 32 patterns and 32 types); ENOENT for no window `window`, EBUSY for one that
+   * has a modal one already; EOPNOTSUPP unless the display is attached with a desktop; EAGAIN past 16 windows of the
+   * shell's own.
+   */
+  pick(options: Partial<PickOptions> & Pick<PickOptions, 'kind'>): Promise<PickAnswer> {
+    return this.call('pick', options);
   }
 
   /**
