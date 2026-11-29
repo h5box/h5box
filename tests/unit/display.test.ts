@@ -261,7 +261,7 @@ class TestClient {
     return out;
   }
 
-  async setup(): Promise<{ compositor: number; shm: number; wm: number; seat: number; output: number; registry: number }> {
+  async setup(wmVersion = 1): Promise<{ compositor: number; shm: number; wm: number; seat: number; output: number; registry: number }> {
     const registry = this.id('wl_registry');
     this.request(1, 'get_registry', [registry]);
     await tick();
@@ -271,7 +271,7 @@ class TestClient {
       this.request(registry, 'bind', [this.globals.get(iface), iface, version, id]);
       return id;
     };
-    const ids = { compositor: bind('wl_compositor', 4), shm: bind('wl_shm', 1), wm: bind('xdg_wm_base', 1), seat: bind('wl_seat', 5), output: bind('wl_output', 3), registry };
+    const ids = { compositor: bind('wl_compositor', 4), shm: bind('wl_shm', 1), wm: bind('xdg_wm_base', wmVersion), seat: bind('wl_seat', 5), output: bind('wl_output', 3), registry };
     await tick();
     return ids;
   }
@@ -685,7 +685,7 @@ describe('display: drawing and input', () => {
 });
 
 /** xdg_toplevel's states (configure's array of uint32). */
-const STATE = { maximized: 1, fullscreen: 2, resizing: 3, activated: 4 };
+const STATE = { maximized: 1, fullscreen: 2, resizing: 3, activated: 4, tiledLeft: 5, tiledRight: 6, tiledTop: 7, tiledBottom: 8 };
 const statesOf = (a: Value): number[] => {
   const b = a as Uint8Array;
   return [...new Uint32Array(b.slice().buffer)];
@@ -4037,7 +4037,8 @@ describe('display: web windows (docs/desktop.md 网页窗口)', () => {
       await press(16, 100, 80, []);
       await press(16, 100, 80, []);
       assert.equal(web().state, 'maximized');
-      await press(16, 100, 10, [[150, 150]]);
+      // (Moved no further than 8 units: it stays maximized, docs/display.md 窗口管理 拖离还原.)
+      await press(16, 100, 10, [[108, 18]]);
       await press(16, 100, 10, []);
       assert.deepEqual([web().state, web().x, web().y], ['normal', 55, 65]);
       // The left border: 20 wider to the left, its right edge where it was.
@@ -5349,6 +5350,458 @@ describe('display: where a new window goes on a page with a shell (docs/display.
       const w = await early(c, host, ids, (top) => c.request(top, 'set_min_size', [450, 280]), 450, 280);
       assert.ok(!configures(c.events(), w.top, w.xdg).some((cf) => cf.states.includes(STATE.maximized)));
       assert.deepEqual(display.windowList().map((x) => [x.state, x.x, x.y]), [['normal', SHELL.border, SHELL.title + SHELL.border]]);
+    } finally {
+      p.close();
+      display.detach();
+    }
+  });
+});
+
+describe('display: tiled to half the work area, maximized by the top, dragged off (docs/display.md 窗口管理)', () => {
+  // 401 × 300 with the default shell: the work area is 401 × 264, the left half 200 wide and the right 201; a framed
+  // window's geometry starts under its title bar (30). A new 100 × 80 window goes to (5, 35): its title bar is y 5–35.
+  const OUT = { width: 401, height: 300, scale: 1 };
+  const LEFT_HALF = { x: 0, y: 0, width: 200, height: 264 };
+  const RIGHT_HALF = { x: 200, y: 0, width: 201, height: 264 };
+  const WHOLE = { x: 0, y: 0, width: 401, height: 264 };
+  const TILED = (side: number) => [STATE.activated, side, STATE.tiledTop, STATE.tiledBottom].sort();
+
+  async function setup(wm = 1) {
+    const { host, display } = start({ width: 401, height: 300 });
+    const p = attachPage(display, OUT, true, SHELL);
+    const c = await connect(host);
+    const ids = await c.setup(wm);
+    const pointer = c.id('wl_pointer');
+    c.request(ids.seat, 'get_pointer', [pointer]);
+    return { host, display, p, c, ids, pointer };
+  }
+  const layout = (p: ReturnType<typeof attachPage>) => p.toPage.filter((m): m is Extract<ToPage, { type: 'layout' }> => m.type === 'layout').at(-1);
+  /** The page has the layout of the windows as they are now. */
+  const synced = (p: ReturnType<typeof attachPage>, display: Display) => until(() => JSON.stringify(layout(p)?.windows.map((w) => w.info)) === JSON.stringify(display.windowList()), 'the layout as it is');
+  /** The left button down at the first point, the pointer through the others, and (`up`) let go. */
+  const drag = (display: Display, path: [number, number][], up = true): void =>
+    void display.input([{ type: 'pointer', x: path[0][0], y: path[0][1] }, { type: 'button', pressed: true }, ...path.slice(1).map(([x, y]) => ({ type: 'pointer' as const, x, y })), ...(up ? [{ type: 'button' as const, pressed: false }] : [])]);
+  const info = (display: Display, id = 1) => display.windowList().find((x) => x.id === id)!;
+  const box = (display: Display, id = 1) => ((w) => [w.state, w.x, w.y, w.width, w.height])(info(display, id));
+  /** The last configure, drawn at its size (else `w` × `h`). */
+  const drawn = async (c: TestClient, host: FakeHost, ids: Ids, win: Win, w = 0, h = 0) => {
+    await tick();
+    const cf = configures(c.events(), win.top, win.xdg).at(-1)!;
+    await redraw(c, host, ids, win, cf.serial, w || cf.width, h || cf.height);
+    return cf;
+  };
+  /** A press of the client's (its button event's serial), for xdg_toplevel.move. */
+  const pressed = async (display: Display, c: TestClient, x: number, y: number) => {
+    display.input([{ type: 'pointer', x, y }, { type: 'button', pressed: true }]);
+    await tick();
+    return c.events().find((e) => e.name === 'button')!.args[0];
+  };
+
+  it('let go at the left or right edge (past the output too) or at the top: that half, or maximized; xdg_wm_base 1 gets the size alone, 2 and on the tiled states; the frame has no border', async () => {
+    for (const wm of [1, 3]) {
+      const { host, display, p, c, ids } = await setup(wm);
+      try {
+        const w = await c.window(host, ids, 100, 80, solid(100, 80, RED));
+        assert.deepEqual(box(display), ['normal', 5, 35, 100, 80]);
+        c.events();
+        drag(display, [[50, 20], [20, 60], [3, 100]]);
+        await tick();
+        let cf = configures(c.events(), w.top, w.xdg).at(-1)!;
+        assert.deepEqual([cf.width, cf.height, cf.states.sort()], [200, 234, wm >= 2 ? TILED(STATE.tiledLeft) : [STATE.activated]], `xdg_wm_base ${wm}`);
+        assert.equal(info(display).state, 'normal', 'not before the client commits');
+        await redraw(c, host, ids, w, cf.serial, 200, 234);
+        assert.deepEqual(box(display), ['tiled-left', 0, 30, 200, 234]);
+        await synced(p, display);
+        assert.deepEqual(layout(p)!.windows[0].frame, { x: 0, y: 0, width: 200, height: 264, title: 30, border: 0 });
+        // A client's resize is not done (as a maximized window's).
+        const serial = await pressed(display, c, 100, 100);
+        c.request(w.top, 'resize', [ids.seat, serial, 8]);
+        await tick();
+        display.input([{ type: 'pointer', x: 150, y: 100 }, { type: 'button', pressed: false }]);
+        await tick();
+        assert.deepEqual(configures(c.events(), w.top, w.xdg), [], 'no resize');
+        // Back to its size and its place from before the drag; then the right edge, let go past the output: the odd unit is the right half's.
+        display.update(1, { state: 'normal' });
+        cf = await drawn(c, host, ids, w);
+        assert.deepEqual([cf.width, cf.height, cf.states], [100, 80, [STATE.activated]]);
+        assert.deepEqual(box(display), ['normal', 5, 35, 100, 80]);
+        drag(display, [[60, 22], [300, 40], [420, 150]]);
+        cf = await drawn(c, host, ids, w);
+        assert.deepEqual([cf.width, cf.height, cf.states.sort()], [201, 234, wm >= 2 ? TILED(STATE.tiledRight) : [STATE.activated]]);
+        assert.deepEqual(box(display), ['tiled-right', 200, 30, 201, 234]);
+        // The top: maximized, no tiled state.
+        display.update(1, { state: 'normal' });
+        await drawn(c, host, ids, w);
+        drag(display, [[70, 24], [200, -20]]);
+        cf = await drawn(c, host, ids, w);
+        assert.deepEqual([cf.width, cf.height, cf.states.sort()], [401, 234, [STATE.maximized, STATE.activated]]);
+        assert.deepEqual(box(display), ['maximized', 0, 30, 401, 234]);
+      } finally {
+        p.close();
+        display.detach();
+      }
+    }
+  });
+
+  it("while moved, the page is told where letting go puts it (the layout's snap, units) while the pointer is at an edge; never with no move", async () => {
+    const { host, display, p, c, ids } = await setup();
+    try {
+      await c.window(host, ids, 100, 80, solid(100, 80, RED));
+      const goes = async (x: number, y: number, want: unknown) => {
+        display.input([{ type: 'pointer', x, y }]);
+        await synced(p, display);
+        assert.deepEqual(layout(p)!.snap, want, `at ${x}, ${y}`);
+      };
+      await synced(p, display);
+      assert.ok(!('snap' in layout(p)!), 'no snap: not a byte of it');
+      // A press and a release at the edge, the pointer not moved: no tiling.
+      display.update(1, { x: 0 });
+      drag(display, [[4, 20], [4, 20]]);
+      await tick();
+      assert.equal(info(display).state, 'normal');
+      display.update(1, { x: 5 });
+      drag(display, [[50, 20], [150, 100]], false);
+      await goes(8, 100, LEFT_HALF);
+      await goes(9, 100, undefined);
+      await goes(393, 100, RIGHT_HALF);
+      await goes(200, 8, WHOLE);
+      await goes(2, 2, LEFT_HALF);
+      await goes(-50, 500, LEFT_HALF);
+      await goes(200, 100, undefined);
+      assert.ok(!('snap' in layout(p)!));
+      display.input([{ type: 'button', pressed: false }]);
+      assert.equal(info(display).state, 'normal');
+      assert.ok(!('snap' in info(display)), 'not in windows()');
+    } finally {
+      p.close();
+      display.detach();
+    }
+  });
+
+  it("dragged off past 8 units, a tiled or maximized window goes back to its size, under the pointer at the same share of its title bar; a client's once it draws at it, or where it was let go", async () => {
+    const { host, display, p, c, ids } = await setup();
+    try {
+      const w = await c.window(host, ids, 100, 80, solid(100, 80, RED));
+      display.update(1, { state: 'tiled-left' });
+      await drawn(c, host, ids, w);
+      assert.deepEqual(box(display), ['tiled-left', 0, 30, 200, 234]);
+      // 8 units off, and let go: nothing changes.
+      drag(display, [[150, 15], [158, 7], [142, 23]]);
+      await tick();
+      assert.deepEqual(configures(c.events(), w.top, w.xdg), []);
+      assert.deepEqual(box(display), ['tiled-left', 0, 30, 200, 234]);
+      // Pressed at 0.78 of its title bar, 10 above its geometry; 9 off: its size from before asked for at once, and it
+      // stays where it is until its client draws at it, the move going on meanwhile.
+      drag(display, [[156, 20], [165, 20]], false);
+      await tick();
+      const cf = configures(c.events(), w.top, w.xdg).at(-1)!;
+      assert.deepEqual([cf.width, cf.height, cf.states], [100, 80, [STATE.activated]]);
+      display.input([{ type: 'pointer', x: 250, y: 120 }]);
+      assert.deepEqual(box(display), ['tiled-left', 0, 30, 200, 234]);
+      await redraw(c, host, ids, w, cf.serial, 100, 80);
+      assert.deepEqual(box(display), ['normal', 172, 130, 100, 80], 'under the pointer: 78 of 100 to its left, 10 above');
+      display.input([{ type: 'pointer', x: 260, y: 130 }, { type: 'button', pressed: false }]);
+      assert.deepEqual(box(display), ['normal', 182, 140, 100, 80], 'moved on');
+      // Maximized, let go before its client draws at its size: where the pointer was let go, a quarter of 100 left of it, 20 above.
+      display.update(1, { state: 'maximized' });
+      await drawn(c, host, ids, w);
+      drag(display, [[100.25, 10], [300, 100]]);
+      await tick();
+      const cf2 = configures(c.events(), w.top, w.xdg).at(-1)!;
+      assert.deepEqual([cf2.width, cf2.height, cf2.states], [100, 80, [STATE.activated]]);
+      assert.equal(info(display).state, 'maximized');
+      await redraw(c, host, ids, w, cf2.serial, 100, 80);
+      assert.deepEqual(box(display), ['normal', 275, 120, 100, 80]);
+      // Its title bar stays where it can be taken (not under the panel).
+      display.update(1, { state: 'maximized' });
+      await drawn(c, host, ids, w);
+      drag(display, [[200, 1], [210, 20], [210, 250]]);
+      await drawn(c, host, ids, w);
+      assert.deepEqual(box(display), ['normal', 160, 232, 100, 80]);
+      // Dragged off and let go at an edge before its client drew at its size: tiled there, its size to go back to the one from before.
+      display.update(1, { state: 'tiled-left' });
+      await drawn(c, host, ids, w);
+      drag(display, [[120, 12], [200, 100], [420, 100]]);
+      await drawn(c, host, ids, w);
+      assert.deepEqual(box(display), ['tiled-right', 200, 30, 201, 234]);
+      display.update(1, { state: 'normal' });
+      assert.deepEqual(((x) => [x.width, x.height])(await drawn(c, host, ids, w)), [100, 80]);
+      assert.deepEqual(box(display), ['normal', 160, 179, 100, 80], 'where it was, moved up into the work area');
+      // Fullscreen: a client's move does nothing.
+      display.update(1, { state: 'fullscreen' });
+      await drawn(c, host, ids, w);
+      c.request(w.top, 'move', [ids.seat, await pressed(display, c, 200, 100)]);
+      await tick();
+      display.input([{ type: 'pointer', x: 300, y: 200 }, { type: 'button', pressed: false }]);
+      await tick();
+      assert.deepEqual(configures(c.events(), w.top, w.xdg), []);
+      assert.deepEqual(box(display), ['fullscreen', 0, 0, 401, 300]);
+    } finally {
+      p.close();
+      display.detach();
+    }
+  });
+
+  it("two presses: tiled to maximized, maximized to normal; update() in and out; minimized and shown, still tiled; the client's requests; the normal size kept once", async () => {
+    const { host, display, p, c, ids } = await setup(3);
+    try {
+      const w = await c.window(host, ids, 100, 80, solid(100, 80, RED));
+      const next = () => drawn(c, host, ids, w);
+      const twice = () => {
+        for (let i = 0; i < 2; i++) display.input([{ type: 'pointer', x: 100, y: 15 }, { type: 'button', pressed: true }, { type: 'button', pressed: false }]);
+      };
+      display.update(1, { state: 'tiled-right' });
+      assert.deepEqual((await next()).states.sort(), TILED(STATE.tiledRight));
+      display.update(1, { state: 'tiled-left' });
+      await next();
+      assert.deepEqual(box(display), ['tiled-left', 0, 30, 200, 234]);
+      display.update(1, { state: 'minimized' });
+      display.update(1, { focused: true });
+      assert.deepEqual(box(display), ['tiled-left', 0, 30, 200, 234], 'minimized and shown: tiled');
+      // unset_maximized: it is not maximized; fullscreen and back: tiled again.
+      c.request(w.top, 'unset_maximized');
+      assert.deepEqual((await next()).states.sort(), TILED(STATE.tiledLeft));
+      c.request(w.top, 'set_fullscreen', [0]);
+      assert.deepEqual((await next()).states.sort(), [STATE.fullscreen, STATE.activated]);
+      c.request(w.top, 'unset_fullscreen');
+      assert.deepEqual((await next()).states.sort(), TILED(STATE.tiledLeft));
+      assert.deepEqual(box(display), ['tiled-left', 0, 30, 200, 234]);
+      // Two presses on its title bar: maximized; two more: normal, at the size and place it had before any of it.
+      twice();
+      assert.deepEqual((await next()).states.sort(), [STATE.maximized, STATE.activated]);
+      twice();
+      const cf = await next();
+      assert.deepEqual([cf.width, cf.height, cf.states], [100, 80, [STATE.activated]]);
+      assert.deepEqual(box(display), ['normal', 5, 35, 100, 80]);
+      // set_maximized from tiled: maximized; unset: normal.
+      display.update(1, { state: 'tiled-left' });
+      await next();
+      c.request(w.top, 'set_maximized');
+      assert.deepEqual((await next()).states.sort(), [STATE.maximized, STATE.activated]);
+      c.request(w.top, 'unset_maximized');
+      assert.deepEqual((await next()).states, [STATE.activated]);
+      assert.deepEqual(box(display), ['normal', 5, 35, 100, 80]);
+      // A size given while tiled is the one it goes back to.
+      display.update(1, { state: 'tiled-right' });
+      await next();
+      display.update(1, { width: 120, height: 90 });
+      await tick();
+      assert.deepEqual(configures(c.events(), w.top, w.xdg), [], 'tiled, not resized');
+      display.update(1, { state: 'normal' });
+      assert.deepEqual(((x) => [x.width, x.height])(await next()), [120, 90]);
+    } finally {
+      p.close();
+      display.detach();
+    }
+  });
+
+  it('not tiled where it cannot be: a fixed size (nor maximized by the top, nor a preview), a minimum or maximum width that does not fit the half (the top maximizes); update() as for maximized; no shell, no tiling by a drag', async () => {
+    const { host, display, p, c, ids } = await setup();
+    try {
+      const fixed = await c.window(host, ids, 100, 80, solid(100, 80, RED), { fixed: true });
+      c.events();
+      const at = info(display);
+      drag(display, [[at.x + 40, at.y - 10], [100, 100], [2, 100]], false);
+      await synced(p, display);
+      assert.equal(layout(p)!.snap, undefined, 'no preview at the edge');
+      display.input([{ type: 'pointer', x: 200, y: 2 }]);
+      await synced(p, display);
+      assert.equal(layout(p)!.snap, undefined, 'no preview at the top');
+      display.input([{ type: 'button', pressed: false }]);
+      await tick();
+      assert.deepEqual(configures(c.events(), fixed.top, fixed.xdg), []);
+      assert.equal(info(display).state, 'normal');
+      // update(): as for maximized (asked of the client all the same).
+      display.update(1, { state: 'tiled-left' });
+      await tick();
+      assert.deepEqual(configures(c.events(), fixed.top, fixed.xdg).map((x) => [x.width, x.height]), [[200, 234]]);
+    } finally {
+      p.close();
+      display.detach();
+    }
+    // Its minimum 202 wide, or its maximum 199: into neither half; maximized by the top.
+    for (const [req, size, width] of [['set_min_size', [202, 1], 210], ['set_max_size', [199, 2000], 100]] as const) {
+      const { host, display, p, c, ids } = await setup();
+      try {
+        const surface = c.id('wl_surface');
+        const xdg = c.id('xdg_surface');
+        const top = c.id('xdg_toplevel');
+        c.request(ids.compositor, 'create_surface', [surface]);
+        c.request(ids.wm, 'get_xdg_surface', [xdg, surface]);
+        c.request(xdg, 'get_toplevel', [top]);
+        c.request(top, req, [...size]);
+        c.request(surface, 'commit');
+        const win = { surface, xdg, top } as Win;
+        await drawn(c, host, ids, win, width, 80);
+        const a = info(display);
+        drag(display, [[a.x + 20, a.y - 10], [a.x + 100, 100], [2, 100]], false);
+        await synced(p, display);
+        assert.equal(layout(p)!.snap, undefined, `${req}: no preview at the left`);
+        display.input([{ type: 'pointer', x: 399, y: 100 }]);
+        await synced(p, display);
+        assert.equal(layout(p)!.snap, undefined, `${req}: no preview at the right`);
+        display.input([{ type: 'pointer', x: 200, y: 3 }]);
+        await synced(p, display);
+        assert.deepEqual(layout(p)!.snap, WHOLE, `${req}: the top`);
+        display.input([{ type: 'button', pressed: false }]);
+        await tick();
+        assert.ok(configures(c.events(), top, xdg).at(-1)!.states.includes(STATE.maximized), `${req}: maximized`);
+      } finally {
+        p.close();
+        display.detach();
+      }
+    }
+    {
+      // Headless (no shell): a client's move to the edge is a move.
+      const { host, display } = start({ width: 401, height: 300 });
+      const c = await connect(host);
+      const ids = await c.setup();
+      c.request(ids.seat, 'get_pointer', [c.id('wl_pointer')]);
+      const w = await c.window(host, ids, 100, 80, solid(100, 80, RED));
+      c.request(w.top, 'move', [ids.seat, await pressed(display, c, 10, 10)]);
+      await tick();
+      display.input([{ type: 'pointer', x: 2, y: 100 }, { type: 'button', pressed: false }]);
+      await tick();
+      assert.deepEqual(configures(c.events(), w.top, w.xdg), []);
+      assert.deepEqual(box(display), ['normal', -8, 90, 100, 80]);
+    }
+  });
+
+  it('the work area changes (the output; the panel, attached again): a tiled window is configured for its new half', async () => {
+    const { host, display, p, c, ids } = await setup(3);
+    try {
+      const w = await c.window(host, ids, 100, 80, solid(100, 80, RED));
+      display.update(1, { state: 'tiled-right' });
+      await drawn(c, host, ids, w);
+      const seen: Event[] = [];
+      p.fromPage({ type: 'output', width: 301, height: 200, scale: 1 });
+      await until(() => (seen.push(...c.events()), configures(seen, w.top, w.xdg).at(-1)?.width === 151), 'configured for the new half');
+      let cf = configures(seen, w.top, w.xdg).at(-1)!;
+      assert.deepEqual([cf.width, cf.height, cf.states.sort()], [151, 134, TILED(STATE.tiledRight)]);
+      await redraw(c, host, ids, w, cf.serial, 151, 134);
+      assert.deepEqual(box(display), ['tiled-right', 150, 30, 151, 134]);
+      p.close();
+      display.detach();
+      cf = await drawn(c, host, ids, w);
+      assert.deepEqual([cf.width, cf.height], [201, 300], 'headless: half the output, no title bar, no panel');
+      const p2 = attachPage(display, OUT, true, { ...SHELL, panel: 50 });
+      p2.close();
+      cf = await drawn(c, host, ids, w);
+      assert.deepEqual([cf.width, cf.height], [201, 300 - 50 - 30]);
+    } finally {
+      p.close();
+      display.detach();
+    }
+  });
+
+  it("the window goes while it is moved (destroyed, its client gone; dragged off and not drawn yet): the preview goes, the move ends, the pointer is the other client's again", async () => {
+    for (const how of ['destroy', 'disconnect', 'torn']) {
+      const { host, display, p, c, ids } = await setup();
+      try {
+        const other = await connect(host, 8);
+        const oi = await other.setup();
+        const op = other.id('wl_pointer');
+        other.request(oi.seat, 'get_pointer', [op]);
+        await other.window(host, oi, 300, 200, solid(300, 200, GREEN));
+        display.update(1, { x: 5, y: 60 });
+        const w = await c.window(host, ids, 100, 80, solid(100, 80, RED));
+        if (how === 'torn') {
+          display.update(2, { state: 'tiled-left' });
+          await drawn(c, host, ids, w);
+          drag(display, [[100, 10], [150, 60]], false);
+          await tick();
+          assert.equal(info(display, 2).state, 'tiled-left', 'dragged off, not drawn yet');
+        } else {
+          const a = info(display, 2);
+          drag(display, [[a.x + 20, a.y - 10], [150, 100], [3, 100]], false);
+          await synced(p, display);
+          assert.deepEqual(layout(p)!.snap, LEFT_HALF);
+        }
+        if (how === 'disconnect') c.conn.close();
+        else c.request(w.top, 'destroy');
+        await until(() => display.windowList().length === 1, 'gone');
+        await synced(p, display);
+        assert.equal(layout(p)!.snap, undefined, `${how}: no preview`);
+        other.events();
+        display.input([{ type: 'pointer', x: 100, y: 150 }, { type: 'pointer', x: 6, y: 150 }, { type: 'button', pressed: false }]);
+        await tick();
+        const names = other.events().filter((e) => e.id === op).map((e) => e.name);
+        assert.ok(names.includes('button'), `${how}: the other client has the pointer: ${names.join(' ')}`);
+        assert.deepEqual(box(display), ['normal', 5, 60, 300, 200], `${how}: the other window not moved`);
+        await synced(p, display);
+        assert.equal(layout(p)!.snap, undefined);
+      } finally {
+        p.close();
+        display.detach();
+      }
+    }
+  });
+
+  it("a client's move (xdg_toplevel.move) tiles at the edge, and drags a tiled one off", async () => {
+    const { host, display, p, c, ids } = await setup();
+    try {
+      const w = await c.window(host, ids, 100, 80, solid(100, 80, RED));
+      c.request(w.top, 'move', [ids.seat, await pressed(display, c, 30, 55)]);
+      await tick();
+      display.input([{ type: 'pointer', x: 2, y: 120 }, { type: 'button', pressed: false }]);
+      await drawn(c, host, ids, w);
+      assert.deepEqual(box(display), ['tiled-left', 0, 30, 200, 234]);
+      // On its surface a quarter of the way along, 40 down: dragged off, 25 of 100 left of the pointer, 40 above it.
+      c.request(w.top, 'move', [ids.seat, await pressed(display, c, 50, 70)]);
+      await tick();
+      display.input([{ type: 'pointer', x: 250, y: 150 }]);
+      await drawn(c, host, ids, w);
+      display.input([{ type: 'button', pressed: false }]);
+      assert.deepEqual(box(display), ['normal', 225, 110, 100, 80]);
+    } finally {
+      p.close();
+      display.detach();
+    }
+  });
+
+  it("the page's own windows the same, at once; a file chooser is not tiled", async () => {
+    const host = new AppsHost();
+    const display = new Display(host, { width: 401, height: 300 });
+    display.start();
+    const p = attachPage(display, OUT, true, SHELL, false, true);
+    try {
+      const id = display.openTasks('任务管理器');
+      display.update(id, { width: 100, height: 80, x: 50, y: 60 });
+      // The page's press on its frame (FromPage press), then the input: the port keeps them in order.
+      const press = (path: [number, number][], up = true) => {
+        p.fromPage({ type: 'press', window: id, part: 16, x: path[0][0], y: path[0][1] });
+        p.fromPage({ type: 'input', events: [{ type: 'pointer', x: path[0][0], y: path[0][1] }, { type: 'button', pressed: true }, ...path.slice(1).map(([x, y]) => ({ type: 'pointer' as const, x, y })), ...(up ? [{ type: 'button' as const, pressed: false }] : [])] });
+      };
+      const settle = (want: unknown[]) => until(() => JSON.stringify(box(display, id)) === JSON.stringify(want), `${JSON.stringify(want)}`);
+      press([[80, 40], [200, 100], [400, 100]]);
+      await settle(['tiled-right', 200, 30, 201, 234]);
+      // Dragged off: at once, at the same share of its title bar (a half), 10 above; again to the left edge.
+      press([[300, 20], [300, 200]], false);
+      await settle(['normal', 250, 210, 100, 80]);
+      p.fromPage({ type: 'input', events: [{ type: 'pointer', x: 3, y: 210 }] });
+      await until(() => JSON.stringify(layout(p)?.snap) === JSON.stringify(LEFT_HALF), 'the preview');
+      p.fromPage({ type: 'input', events: [{ type: 'button', pressed: false }] });
+      await settle(['tiled-left', 0, 30, 200, 234]);
+      await synced(p, display);
+      assert.deepEqual([layout(p)!.snap, layout(p)!.windows[0].frame?.border], [undefined, 0]);
+      // Two presses: maximized; restored, where it was before the first drag.
+      press([[100, 10]]);
+      press([[100, 10]]);
+      await settle(['maximized', 0, 30, 401, 234]);
+      display.update(id, { state: 'normal' });
+      assert.deepEqual(box(display, id), ['normal', 50, 60, 100, 80]);
+      // A file chooser: no preview, not tiled.
+      void display.pick({ kind: 'open' });
+      await until(() => display.windowList().some((w) => w.kind === 'picker'), 'the chooser');
+      const pk = display.windowList().find((w) => w.kind === 'picker')!;
+      p.fromPage({ type: 'press', window: pk.id, part: 16, x: pk.x + 20, y: pk.y - 10 });
+      p.fromPage({ type: 'input', events: [{ type: 'pointer', x: pk.x + 20, y: pk.y - 10 }, { type: 'button', pressed: true }, { type: 'pointer', x: 2, y: 100 }] });
+      await until(() => info(display, pk.id).x !== pk.x, 'moved');
+      await synced(p, display);
+      assert.equal(layout(p)!.snap, undefined);
+      p.fromPage({ type: 'input', events: [{ type: 'button', pressed: false }] });
+      await until(() => !display.operator().holding, 'let go');
+      assert.equal(info(display, pk.id).state, 'normal');
     } finally {
       p.close();
       display.detach();

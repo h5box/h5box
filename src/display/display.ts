@@ -82,7 +82,7 @@ export interface WindowInfo {
   focused: boolean;
   /** The process that made it. */
   pid: number;
-  /** Maximized or fullscreen once its client has drawn it so; minimized (not shown) at once. */
+  /** Maximized, fullscreen or tiled (to the left or right half of the work area) once its client has drawn it so; minimized (not shown) at once. */
   state: WindowState;
   /** Its frame is the shell's to draw (server-side decoration): its client did not ask to draw its own. */
   decorated: boolean;
@@ -115,7 +115,7 @@ export interface WindowInfo {
   path?: string;
 }
 
-export type WindowState = 'normal' | 'maximized' | 'fullscreen' | 'minimized';
+export type WindowState = 'normal' | 'maximized' | 'fullscreen' | 'minimized' | 'tiled-left' | 'tiled-right';
 
 /** What update() changes of a window, in output pixels; what is left out stays as it is. */
 export interface WindowChange {
@@ -276,7 +276,20 @@ const SERVER_SIDE = 2;
 /** zwp_pointer_constraints_v1's lifetimes. */
 const ONESHOT = 1;
 const PERSISTENT = 2;
-const STATES: readonly WindowState[] = ['normal', 'maximized', 'fullscreen', 'minimized'];
+const STATES: readonly WindowState[] = ['normal', 'maximized', 'fullscreen', 'minimized', 'tiled-left', 'tiled-right'];
+/** xdg_toplevel's tiled states (version 2 on). */
+const TILED_LEFT = 5;
+const TILED_RIGHT = 6;
+const TILED_TOP = 7;
+const TILED_BOTTOM = 8;
+/** The half (LEFT, RIGHT) of a tiled state; 0 for another. */
+const sideOf = (state: WindowState | undefined): number => (state === 'tiled-left' ? LEFT : state === 'tiled-right' ? RIGHT : 0);
+const tiledState = (side: number): 'tiled-left' | 'tiled-right' => (side === LEFT ? 'tiled-left' : 'tiled-right');
+/**
+ * A move let go with the pointer this near the output's left or right edge (units, or past it) tiles the window to that
+ * half of the work area, near its top maximizes it; a tiled or maximized window's title bar dragged further than this goes back to normal.
+ */
+const SNAP = 8;
 /** Two presses on a title bar this soon one after the other and this close together (units) maximize or restore the window. */
 const DOUBLE_PRESS_MS = 400;
 const DOUBLE_PRESS_SLOP = 4;
@@ -480,6 +493,7 @@ interface Configured {
   serial: number;
   maximized: boolean;
   fullscreen: boolean;
+  tiled: number;
   rect?: Rect;
 }
 
@@ -550,7 +564,9 @@ class Toplevel {
   fullscreen = false;
   /** Fullscreen as its client asked (set_fullscreen), which on a page the page goes to with it. */
   ownFullscreen = false;
-  applied = { maximized: false, fullscreen: false };
+  /** Tiled to a half of the work area (LEFT, RIGHT; 0: not), as maximized is: under fullscreen it stays, and comes back after. */
+  tiled = 0;
+  applied = { maximized: false, fullscreen: false, tiled: 0 };
   minimized = false;
   /** Its client's bounds (set_min_size, set_max_size; 0: none), in units, and those its next commit sets. */
   min: [number, number] = [0, 0];
@@ -564,12 +580,15 @@ class Toplevel {
   resizing = false;
   resizeSent = 0;
   resizeWanted = false;
-  /** Its size in the normal state, to go back to from maximized or fullscreen. */
+  /** Its size in the normal state, to go back to from maximized, fullscreen or tiled. */
   normalSize: [number, number] | null = null;
   /** A resize by the left or top edge keeps the right or bottom one where it is, until the client commits after configure `until` (0: going on). */
   anchor: { edges: number; right: number; bottom: number; until: number } | null = null;
-  /** Where its geometry goes once its client commits after configure `serial` (update() with a size and a place). */
-  placeAt: { serial: number; x: number; y: number } | null = null;
+  /**
+   * Where its geometry goes once its client commits after configure `serial` (update() with a size and a place); with
+   * `share`, `x` is the pointer's, `share` of its width to the left of it (dragged off from tiled or maximized).
+   */
+  placeAt: { serial: number; x: number; y: number; share?: number } | null = null;
 
   constructor(res: Resource, xdg: XdgSurface) {
     this.res = res;
@@ -614,7 +633,7 @@ interface PageWindow {
   y: number;
   width: number;
   height: number;
-  state: 'normal' | 'maximized' | 'fullscreen';
+  state: Exclude<WindowState, 'minimized'>;
   minimized: boolean;
 }
 
@@ -691,6 +710,14 @@ interface Grab {
   edges: number;
   /** It takes the buttons and moves nothing (a web window's press that starts no move: a double press, another button). */
   hold?: true;
+  /** A tiled or maximized window's move: nothing moves until the pointer is SNAP away, then it is normal again (dragOff()). */
+  stuck?: true;
+  /** Dragged off: the share of its width left of the pointer, and how far the pointer is below its geometry's top (units). */
+  share?: number;
+  below?: number;
+  /** Where letting go may put it (snapsOf()), and would now: LEFT, RIGHT (that half), TOP (maximized); 0: where it is. */
+  snaps?: number;
+  zone?: number;
   /** Where the pointer and the window's geometry were when it began, in units. */
   px: number;
   py: number;
@@ -1240,7 +1267,7 @@ export class Display implements ClientHost {
     for (const seat of this.seats.values()) for (const out of seat.outputs) this.postOutput(out);
     if (rescaled) for (const f of this.fractionals) f.post('preferred_scale', Math.round(scale * SCALE_STEPS));
     for (const w of this.windows) {
-      if (w.top.maximized || w.top.fullscreen) this.configure(w.top);
+      if (w.top.maximized || w.top.fullscreen || w.top.tiled) this.configure(w.top);
       if (this.screen) Object.assign(w, this.reach(w, w.x, w.y));
     }
     this.updatePointer();
@@ -1648,7 +1675,7 @@ export class Display implements ClientHost {
     t.pendingMin = t.pendingMax = null;
     if ((t.max[0] && t.min[0] > t.max[0]) || (t.max[1] && t.min[1] > t.max[1])) t.res.fail(ERR.toplevel.invalidSize, 'the minimum size is over the maximum size');
     if (x.acked) {
-      t.applied = { maximized: x.acked.maximized, fullscreen: x.acked.fullscreen };
+      t.applied = { maximized: x.acked.maximized, fullscreen: x.acked.fullscreen, tiled: x.acked.tiled };
       x.committed = x.acked.serial;
       x.acked = null;
     }
@@ -1660,7 +1687,7 @@ export class Display implements ClientHost {
       // Unmapped: the client starts over with a first commit, and the toplevel with the states it had at first.
       this.unmap(t);
       x.started = x.configured = false;
-      Object.assign(t, { maximized: false, fullscreen: false, applied: { maximized: false, fullscreen: false }, minimized: false, size: null, normalSize: null, anchor: null, placeAt: null, resizing: false });
+      Object.assign(t, { maximized: false, fullscreen: false, tiled: 0, applied: { maximized: false, fullscreen: false, tiled: 0 }, minimized: false, size: null, normalSize: null, anchor: null, placeAt: null, resizing: false });
     }
     if (t.window) this.settle(t, t.window);
   }
@@ -1699,9 +1726,9 @@ export class Display implements ClientHost {
       if (a.edges & TOP) w.y = a.bottom - g.height;
       if (a.until && done >= a.until) t.anchor = null;
     }
-    if (t.placeAt && done >= t.placeAt.serial) {
-      w.x = t.placeAt.x;
-      w.y = t.placeAt.y;
+    const at = t.placeAt;
+    if (at && done >= at.serial) {
+      Object.assign(w, at.share === undefined ? at : this.reach(w, at.x - at.share * this.geometry(w).width, at.y));
       t.placeAt = null;
     }
   }
@@ -1864,7 +1891,7 @@ export class Display implements ClientHost {
     p.asked = rect;
     p.res.post('configure', rect.x, rect.y, rect.width, rect.height);
     p.xdg.res.post('configure', serial);
-    p.xdg.sent.push({ serial, maximized: false, fullscreen: false, rect });
+    p.xdg.sent.push({ serial, maximized: false, fullscreen: false, tiled: 0, rect });
   }
 
   /**
@@ -1957,7 +1984,7 @@ export class Display implements ClientHost {
       set_min_size: (w: number, h: number) => (t.pendingMin = size(w, h)),
       set_max_size: (w: number, h: number) => (t.pendingMax = size(w, h)),
       set_maximized: () => this.ask(t, true, t.fullscreen),
-      unset_maximized: () => this.ask(t, false, t.fullscreen),
+      unset_maximized: () => this.ask(t, false, t.fullscreen, t.tiled),
       set_fullscreen: () => this.fullscreen(t, true),
       unset_fullscreen: () => this.fullscreen(t, false),
       set_minimized: () => t.window && this.minimize(t.window),
@@ -2027,40 +2054,45 @@ export class Display implements ClientHost {
   private configure(t: Toplevel): number {
     const serial = ++this.serial;
     const states: number[] = [];
+    const tiled = t.fullscreen || t.maximized ? 0 : t.tiled;
     if (t.fullscreen) states.push(FULLSCREEN);
     else if (t.maximized) states.push(MAXIMIZED);
+    else if (tiled && t.res.version > 1) states.push(tiled === LEFT ? TILED_LEFT : TILED_RIGHT, TILED_TOP, TILED_BOTTOM);
     if (t.resizing) states.push(RESIZING);
     if (this.focus?.top === t) states.push(ACTIVATED);
     const u = this.units();
-    const [width, height] = t.fullscreen ? [u.width, u.height] : t.maximized ? [this.area(t).width, this.area(t).height] : (t.size ?? [0, 0]);
+    const a = this.areaFor(this.framed(t), tiled);
+    const [width, height] = t.fullscreen ? [u.width, u.height] : t.maximized || tiled ? [a.width, a.height] : (t.size ?? [0, 0]);
     if (t.size) t.sizeSerial = serial;
     if (t.resizing) t.resizeSent = serial;
     t.resizeWanted = false;
     t.decoration?.post('configure', this.decorated(t) ? SERVER_SIDE : CLIENT_SIDE);
     t.res.post('configure', width, height, new Uint8Array(new Uint32Array(states).buffer));
     t.xdg.res.post('configure', serial);
-    t.xdg.sent.push({ serial, maximized: t.maximized && !t.fullscreen, fullscreen: t.fullscreen });
+    t.xdg.sent.push({ serial, maximized: t.maximized && !t.fullscreen, fullscreen: t.fullscreen, tiled });
     return serial;
   }
 
   /**
-   * Asks the client for states (maximized, fullscreen): configured at once (the client's own requests are answered
-   * even when nothing changes). From the normal state, the size to go back to is kept; back to it, asked for.
+   * Asks the client for states (maximized, fullscreen, tiled to a half: LEFT, RIGHT): configured at once (the client's
+   * own requests are answered even when nothing changes). From the normal state, the size to go back to is kept (the one
+   * asked of it, where it has not drawn at it yet); back to it, asked for. The configure's serial.
    */
-  private ask(t: Toplevel, maximized: boolean, fullscreen: boolean): void {
-    const normal = !t.maximized && !t.fullscreen;
-    if (normal && (maximized || fullscreen) && t.window) {
+  private ask(t: Toplevel, maximized: boolean, fullscreen: boolean, tiled = 0): number {
+    const normal = !t.maximized && !t.fullscreen && !t.tiled;
+    if (normal && (maximized || fullscreen || tiled) && t.window) {
       const g = this.geometry(t.window);
-      t.normalSize = [g.width, g.height];
+      t.normalSize = t.size ?? [g.width, g.height];
     }
     if (this.moving?.w === t.window) this.endGrab();
     t.maximized = maximized;
     t.fullscreen = fullscreen;
-    if (!normal && !maximized && !fullscreen) {
+    t.tiled = tiled;
+    if (!normal && !maximized && !fullscreen && !tiled) {
       if (t.window) this.within(t.window);
       t.size = t.normalSize;
     }
-    if (t.xdg.started) this.configure(t);
+    return t.xdg.started ? this.configure(t) : 0;
   }
 
   /**
@@ -2084,7 +2116,7 @@ export class Display implements ClientHost {
   /** The client's own set_fullscreen, unset_fullscreen (and the browser leaving the fullscreen the page went to for it). */
   private fullscreen(t: Toplevel, on: boolean): void {
     t.ownFullscreen = on;
-    this.ask(t, t.maximized, on);
+    this.ask(t, t.maximized, on, t.tiled);
     this.refresh();
   }
 
@@ -2285,29 +2317,33 @@ export class Display implements ClientHost {
     return { x: Math.max(0, Math.min(left + step, u.width - fw)) + border, y: Math.max(0, Math.min(step, bottom - fh)) + title + border };
   }
 
-  /** The place of a maximized window's geometry (units): the output, less the panel and its title bar. */
-  private area(t: Toplevel): { x: number; y: number; width: number; height: number } {
-    return this.areaFor(this.framed(t));
-  }
-
-  /** The place of a maximized window's geometry (units), with a title bar (`framed`) or none. */
-  private areaFor(framed: boolean): { x: number; y: number; width: number; height: number } {
+  /**
+   * The place of a maximized window's geometry (units): the output, less the panel and (`framed`) its title bar; of a tiled one, the half
+   * `side` (LEFT, RIGHT) of it: the odd unit is the right half's.
+   */
+  private areaFor(framed: boolean, side = 0): { x: number; y: number; width: number; height: number } {
     const u = this.units();
     const top = framed ? this.screen!.shell!.title : 0;
     const panel = this.screen?.shell?.panel ?? 0;
-    return { x: 0, y: top, width: u.width, height: Math.max(1, u.height - panel - top) };
+    const half = Math.max(1, Math.floor(u.width / 2));
+    return { x: side === RIGHT ? half : 0, y: top, width: side === LEFT ? half : side ? Math.max(1, u.width - half) : u.width, height: Math.max(1, u.height - panel - top) };
+  }
+
+  /** The half a window is tiled to as it shows (LEFT, RIGHT); 0: none. */
+  private tiledOf(w: Shown): number {
+    return isPage(w) ? sideOf(w.state) : w.top.applied.tiled;
   }
 
   /** Where a window's geometry starts on the output, in units: maximized at its place, fullscreen in the middle of the output. */
   private place(w: Shown): { x: number; y: number } {
-    if (isPage(w)) return w.state === 'fullscreen' ? { x: 0, y: 0 } : w.state === 'maximized' ? this.areaFor(!!this.screen?.shell) : { x: w.x, y: w.y };
+    if (isPage(w)) return w.state === 'fullscreen' ? { x: 0, y: 0 } : w.state !== 'normal' ? this.areaFor(!!this.screen?.shell, this.tiledOf(w)) : { x: w.x, y: w.y };
     const t = w.top;
     if (t.applied.fullscreen) {
       const u = this.units();
       const g = this.geometry(w);
       return { x: Math.max(0, Math.floor((u.width - g.width) / 2)), y: Math.max(0, Math.floor((u.height - g.height) / 2)) };
     }
-    if (t.applied.maximized) return this.area(t);
+    if (t.applied.maximized || t.applied.tiled) return this.areaFor(this.framed(t), t.applied.tiled);
     return { x: w.x, y: w.y };
   }
 
@@ -2328,7 +2364,7 @@ export class Display implements ClientHost {
     if (!shell || (!isPage(w) && !this.decorated(w.top)) || fullscreen) return null;
     const p = this.place(w);
     const g = this.geometry(w);
-    const border = maximized ? 0 : shell.border;
+    const border = maximized || this.tiledOf(w) ? 0 : shell.border;
     return { x: p.x - border, y: p.y - shell.title - border, width: g.width + 2 * border, height: g.height + shell.title + 2 * border, title: shell.title, border };
   }
 
@@ -2336,7 +2372,7 @@ export class Display implements ClientHost {
   private shape(w: Window): string {
     const o = this.origin(w);
     const tree = this.layers(w).map((p) => `${p.x},${p.y},${p.s.width},${p.s.height}`);
-    return `${o.x} ${o.y} ${w.top.applied.maximized} ${w.top.applied.fullscreen} ${tree.join(' ')}`;
+    return `${o.x} ${o.y} ${w.top.applied.maximized} ${w.top.applied.fullscreen} ${w.top.applied.tiled} ${tree.join(' ')}`;
   }
 
   /**
@@ -2368,7 +2404,7 @@ export class Display implements ClientHost {
    */
   private geometry(w: Shown): Rect {
     if (!isPage(w)) return this.geometryOf(w.top.xdg);
-    const size = w.state === 'fullscreen' ? this.units() : w.state === 'maximized' ? this.areaFor(!!this.screen?.shell) : w;
+    const size = w.state === 'fullscreen' ? this.units() : w.state !== 'normal' ? this.areaFor(!!this.screen?.shell, this.tiledOf(w)) : w;
     return { x: 0, y: 0, width: size.width, height: size.height };
   }
 
@@ -2507,31 +2543,55 @@ export class Display implements ClientHost {
 
   /**
    * Starts moving (`edges` 0) or resizing window `t` as the pointer goes, until the buttons are up: for a press on its
-   * frame, or as its client asks (`client`: only while a button it was sent is down on it). Not maximized or
-   * fullscreen windows, nor resizes of one whose client fixed its size.
+   * frame, or as its client asks (`client`: only while a button it was sent is down on it). Not fullscreen windows, nor
+   * resizes of maximized or tiled ones or of one whose client fixed its size; a maximized or tiled one is moved once
+   * dragged off (dragOff()).
    */
   private beginGrab(t: Toplevel, edges: number, client = false): void {
     const w = t.window;
     if (!w || this.moving || this.buttonsDown.size === 0 || (client && (!this.grab || this.windowOf(this.grab) !== w))) return;
-    if (t.maximized || t.fullscreen || t.applied.maximized || t.applied.fullscreen || (edges && !this.resizable(t))) return;
+    const stuck = t.maximized || t.tiled || t.applied.maximized || t.applied.tiled;
+    if (t.fullscreen || t.applied.fullscreen || (edges && (stuck || !this.resizable(t)))) return;
     const g = this.geometry(w);
-    this.moving = { w, edges, px: this.pointerX, py: this.pointerY, x: w.x, y: w.y, width: g.width, height: g.height };
+    this.moving = { w, edges, px: this.pointerX, py: this.pointerY, x: w.x, y: w.y, width: g.width, height: g.height, ...(stuck && { stuck: true as const }), ...(!edges && { snaps: this.snapsOf(w), zone: 0 }) };
     if (edges) t.anchor = { edges, right: w.x + g.width, bottom: w.y + g.height, until: 0 };
     // The pointer is the display's meanwhile: the surface under it hears it leave.
     this.grab = null;
     this.updatePointer();
   }
 
-  /** The pointer moved during a grab: the window goes with it, or is asked for the size it makes. */
+  /**
+   * The pointer moved during a grab: the window goes with it (and where letting go would tile or maximize it, the page
+   * hears: ToPage layout's snap), or is asked for the size it makes.
+   */
   private drag(): void {
     const m = this.moving!;
-    const dx = this.pointerX - m.px;
-    const dy = this.pointerY - m.py;
-    if (m.hold || (isPage(m.w) && m.w.state !== 'normal')) return;
+    const { pointerX: px, pointerY: py } = this;
+    const dx = px - m.px;
+    const dy = py - m.py;
+    if (m.hold) return;
+    if (m.stuck) {
+      if (Math.abs(dx) <= SNAP && Math.abs(dy) <= SNAP) return;
+      this.dragOff(m);
+    }
+    const w = m.w;
+    if (isPage(w) && w.state !== 'normal') return;
     if (!m.edges) {
-      const at = this.reach(m.w, m.x + dx, m.y + dy);
-      if (at.x === m.w.x && at.y === m.w.y) return;
-      Object.assign(m.w, at);
+      if (m.snaps) {
+        // A side first (a corner is the side's); not where the pointer has not moved (a press on a title bar at the edge).
+        let z = !dx && !dy ? 0 : px <= SNAP ? LEFT : px >= this.units().width - SNAP ? RIGHT : 0;
+        if (!(z & m.snaps)) z = (dx || dy) && py <= SNAP ? m.snaps & TOP : 0;
+        if (z !== m.zone) {
+          m.zone = z;
+          this.refresh();
+        }
+      }
+      // Dragged off: the pointer at the same share of its width (a client's once it has drawn at its size).
+      const t = isPage(w) ? null : w.top;
+      if (t?.placeAt?.share !== undefined) return void Object.assign(t.placeAt, { x: px, y: py - m.below! });
+      const at = m.share === undefined ? this.reach(w, m.x + dx, m.y + dy) : this.reach(w, px - m.share * this.geometry(w).width, py - m.below!);
+      if (at.x === w.x && at.y === w.y) return;
+      Object.assign(w, at);
       this.refresh();
       return;
     }
@@ -2541,12 +2601,50 @@ export class Display implements ClientHost {
     this.resize(t, width, height, true);
   }
 
-  /** Ends a grab: a resize is configured once more without `resizing`, and keeps its anchor until the client commits that. */
-  private endGrab(): void {
+  /**
+   * A tiled or maximized window's move went SNAP off: normal again (a client's asked to be, where it goes once it draws
+   * at its size), the pointer at the share of its width it was pressed at, as far below its top as then.
+   */
+  private dragOff(m: Grab): void {
+    const w = m.w;
+    const p = this.place(w);
+    m.stuck = undefined;
+    m.share = Math.min(Math.max((m.px - p.x) / (this.geometry(w).width || 1), 0), 1);
+    m.below = m.py - p.y;
+    if (isPage(w)) return void (w.state = 'normal');
+    // Not the end of this move, as a state asked for otherwise is.
+    this.moving = null;
+    const serial = this.ask(w.top, false, false);
+    this.moving = m;
+    w.top.placeAt = { serial, x: this.pointerX, y: this.pointerY - m.below, share: m.share };
+  }
+
+  /**
+   * Where a move of window `w` may tile or maximize it as it is let go: LEFT, RIGHT (a half its width may be), TOP; none
+   * without a shell, for a size its client fixed or a window the shell has no maximize for (a file chooser).
+   */
+  private snapsOf(w: Shown): number {
+    if (!this.screen?.shell) return 0;
+    if (isPage(w)) return w.picker ? 0 : LEFT | RIGHT | TOP;
+    const t = w.top;
+    if (!this.resizable(t)) return 0;
+    const fits = (side: number): number => ((h) => (t.min[0] <= h && (!t.max[0] || t.max[0] >= h) ? side : 0))(this.areaFor(false, side).width);
+    return TOP | fits(LEFT) | fits(RIGHT);
+  }
+
+  /**
+   * Ends a grab: a resize is configured once more without `resizing`, and keeps its anchor until the client commits that.
+   * A move let go (`drop`) where it tiles or maximizes the window does so; the place it goes back to is where it began.
+   */
+  private endGrab(drop = false): void {
     const m = this.moving!;
     this.moving = null;
     const t = isPage(m.w) ? null : m.w.top;
-    if (t?.resizing) {
+    if (m.zone) {
+      if (drop && t) t.placeAt = { serial: this.ask(t, m.zone === TOP, false, m.zone & ~TOP), x: m.x, y: m.y };
+      else if (drop) this.pageState(Object.assign(m.w, { x: m.x, y: m.y }) as PageWindow, m.zone === TOP ? 'maximized' : tiledState(m.zone));
+      this.refresh();
+    } else if (t?.resizing) {
       t.resizing = false;
       const serial = this.configure(t);
       if (t.anchor) t.anchor.until = serial;
@@ -2594,7 +2692,8 @@ export class Display implements ClientHost {
         hold = true;
       }
     }
-    this.moving = { w, edges: part === TITLE ? 0 : part, px: x, py: y, x: w.x, y: w.y, width: w.width, height: w.height, ...(hold && { hold: true as const }) };
+    const stuck = !hold && part === TITLE && w.state !== 'normal' && w.state !== 'fullscreen';
+    this.moving = { w, edges: part === TITLE ? 0 : part, px: x, py: y, x: w.x, y: w.y, width: w.width, height: w.height, ...(hold && { hold: true as const }), ...(stuck && { stuck: true as const }), ...(part === TITLE && { snaps: this.snapsOf(w), zone: 0 }) };
     this.updatePointer();
   }
 
@@ -2951,10 +3050,13 @@ export class Display implements ClientHost {
         });
         return { id: w.id, x: o.x, y: o.y, width: s.width, height: s.height, hidden: w.top.minimized, frame: this.frameOf(w), surfaces, info: list[i], ...(this.modalOf(w) && { blocked: true as const }) };
       });
-      const layout = JSON.stringify(windows);
+      // Where letting go of the window moved would tile or maximize it (the frame's place): only while it would.
+      const zone = this.moving?.zone;
+      const snap = zone ? this.areaFor(false, zone & ~TOP) : undefined;
+      const layout = JSON.stringify(windows) + JSON.stringify(snap);
       if (layout === screen.layout) return;
       screen.layout = layout;
-      screen.page.postMessage({ type: 'layout', windows, heard: screen.heard });
+      screen.page.postMessage({ type: 'layout', windows, heard: screen.heard, ...(snap && { snap }) });
     });
   }
 
@@ -3069,7 +3171,7 @@ export class Display implements ClientHost {
         height: toPixels(g.height, k),
         focused: this.focus === w,
         pid: t.res.client.pid,
-        state: t.minimized ? 'minimized' : t.applied.fullscreen ? 'fullscreen' : t.applied.maximized ? 'maximized' : 'normal',
+        state: t.minimized ? 'minimized' : t.applied.fullscreen ? 'fullscreen' : t.applied.maximized ? 'maximized' : t.applied.tiled ? tiledState(t.applied.tiled) : 'normal',
         decorated: this.decorated(t),
         resizable: this.resizable(t),
         ...(this.inhibitors.size > 0 && !t.minimized && this.layers(w).some((p) => this.inhibitors.has(p.s)) && { inhibitsIdle: true as const }),
@@ -3461,9 +3563,9 @@ export class Display implements ClientHost {
     if (state === 'minimized') this.minimize(w);
     else if (state) {
       this.unminimize(w);
-      this.ask(t, state === 'maximized' || (state === 'fullscreen' && t.maximized), state === 'fullscreen');
+      this.ask(t, state === 'maximized' || (state === 'fullscreen' && t.maximized), state === 'fullscreen', state === 'fullscreen' ? t.tiled : sideOf(state));
     }
-    const normal = !t.maximized && !t.fullscreen;
+    const normal = !t.maximized && !t.fullscreen && !t.tiled;
     let sized = 0;
     if (width !== undefined || height !== undefined) {
       const g = this.geometry(w);
@@ -3475,8 +3577,8 @@ export class Display implements ClientHost {
       const at = { x: Math.round(x ?? w.x), y: Math.round(y ?? w.y) };
       t.anchor = null;
       // With a size, where it goes once the client has drawn at it; else at once.
-      if (sized) t.placeAt = { serial: sized, ...at };
-      else Object.assign(w, at);
+      t.placeAt = sized ? { serial: sized, ...at } : null;
+      if (!sized) Object.assign(w, at);
     }
     if (focused) this.activate(w);
     this.updatePointer();
@@ -3699,7 +3801,7 @@ export class Display implements ClientHost {
           } else this.buttonsDown.delete(code);
           // A move or resize takes the buttons until they are all up.
           if (this.moving) {
-            if (this.buttonsDown.size === 0) this.endGrab();
+            if (this.buttonsDown.size === 0) this.endGrab(true);
             return;
           }
           const s = this.pointerOn;

@@ -149,8 +149,11 @@ export interface ScreenField {
 }
 
 export type ToPage =
-  /** `heard`: the seq of the last FromPage keyboard the display had before it (0: none). */
-  | { type: 'layout'; windows: ScreenWindow[]; heard: number }
+  /**
+   * `heard`: the seq of the last FromPage keyboard the display had before it (0: none). `snap`, only while a window is
+   * moved with the pointer where letting go tiles or maximizes it: the place its frame would take (units).
+   */
+  | { type: 'layout'; windows: ScreenWindow[]; heard: number; snap?: Rect }
   /** A text input is enabled, or its field moved or changed (null: none is): the page has its textarea there, or none. */
   | { type: 'field'; field: ScreenField | null }
   /** The client with the keyboard set the selection, whose text this is (with the clipboard on): the page's to put on the system's clipboard, in a user's gesture. */
