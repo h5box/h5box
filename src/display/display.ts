@@ -2350,6 +2350,8 @@ export class Display implements ClientHost {
     const top = (isPage(w) ? this.screen?.shell : this.framed(w.top)) ? this.screen!.shell!.title : 0;
     const bottom = u.height - (this.screen?.shell?.panel ?? 0);
     const keep = Math.min(REACH, g.width);
+    // What a move or a drag-off puts a window at comes here: never a place that is not a number.
+    if (!(x + y > -Infinity)) [x, y] = [w.x, w.y];
     return { x: Math.round(Math.min(Math.max(x, keep - g.width), u.width - keep)), y: Math.round(Math.min(Math.max(y, top), Math.max(top, bottom - REACH))) };
   }
 
@@ -2547,7 +2549,8 @@ export class Display implements ClientHost {
   private beginGrab(t: Toplevel, edges: number, client = false): void {
     const w = t.window;
     if (!w || this.moving || this.buttonsDown.size === 0 || (client && (!this.grab || this.windowOf(this.grab) !== w))) return;
-    const stuck = !!(t.tiled || t.applied.tiled) || t.maximized || t.applied.maximized;
+    // Dragged off and not drawn yet (placeAt.share): still where it was stuck, dragged off once more.
+    const stuck = !!(t.tiled || t.applied.tiled) || t.maximized || t.applied.maximized || t.placeAt?.share !== undefined;
     if (t.fullscreen || t.applied.fullscreen || (edges && (stuck || !this.resizable(t)))) return;
     const g = this.geometry(w);
     this.moving = { w, edges, px: this.pointerX, py: this.pointerY, x: w.x, y: w.y, width: g.width, height: g.height, stuck, snaps: edges ? 0 : this.snapsOf(w), zone: '' };

@@ -5708,6 +5708,28 @@ describe('display: tiled to half the work area, maximized by the top, dragged of
     }
   });
 
+  it('dragged off before its client drew the state asked (two presses, then no answer), and dragged again: its place stays a number', async () => {
+    const { host, display, p, c, ids } = await setup(3);
+    try {
+      const w = await c.window(host, ids, 100, 80, solid(100, 80, RED));
+      // Two presses on the title bar: maximized asked; the client does not draw it.
+      for (let i = 0; i < 2; i++) display.input([{ type: 'pointer', x: 50, y: 20 }, { type: 'button', pressed: true }, { type: 'button', pressed: false }]);
+      await tick();
+      // Dragged off (back to normal asked, where it goes once drawn), then again before the client drew anything.
+      drag(display, [[50, 22], [150, 120]]);
+      await tick();
+      drag(display, [[90, 24], [200, 150], [210, 160]]);
+      await drawn(c, host, ids, w);
+      await synced(p, display);
+      const [state, x, y] = box(display);
+      assert.ok(state === 'normal' && Number.isFinite(x) && Number.isFinite(y), JSON.stringify(box(display)));
+      assert.ok(layout(p)!.windows.every((v) => Number.isFinite(v.x) && Number.isFinite(v.y)), 'the layout too');
+    } finally {
+      p.close();
+      display.detach();
+    }
+  });
+
   it("the window goes while it is moved (destroyed, its client gone; dragged off and not drawn yet): the preview goes, the move ends, the pointer is the other client's again", async () => {
     for (const how of ['destroy', 'disconnect', 'torn']) {
       const { host, display, p, c, ids } = await setup();
