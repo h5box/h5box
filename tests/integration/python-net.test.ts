@@ -161,6 +161,33 @@ print("ok")
     assert.equal(out, 'ok\n');
   });
 
+  it('/etc/services resolves standard service names and ports', async () => {
+    const out = await py(
+      t,
+      `
+import socket
+
+assert socket.getservbyname("http", "tcp") == 80
+assert socket.getservbyname("http") == 80
+assert socket.getservbyport(80, "tcp") == "http"
+assert socket.getservbyname("daytime", "tcp") == 13
+assert socket.getservbyname("daytime", "udp") == 13
+assert socket.getservbyport(13) == "daytime"
+assert socket.getservbyname("domain", "udp") == 53
+infos = socket.getaddrinfo("127.0.0.1", "http", socket.AF_INET, socket.SOCK_STREAM)
+assert infos[0][4] == ("127.0.0.1", 80), infos
+try:
+    socket.getaddrinfo("127.0.0.1", "no-such-service-xyz")
+except socket.gaierror:
+    pass
+else:
+    raise AssertionError("expected gaierror for unknown service")
+print("ok")
+`,
+    );
+    assert.equal(out, 'ok\n');
+  });
+
   it('no process faulted or called an unimplemented system call', () => {
     assert.deepEqual(problems(t), []);
   });
