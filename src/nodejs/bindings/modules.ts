@@ -14,15 +14,18 @@ import { LANGUAGE_GLOBALS } from '../host.ts';
 import { utf8Decode } from './buffer.ts';
 import { concat } from './core.ts';
 import { shiftFirstLine } from '../edits.ts';
-import { createModuleWrapBinding } from './esm.ts';
+import { callerFile, createModuleWrapBinding } from './esm.ts';
 import { pausable } from './inspector.ts';
 
 const indirectEval = eval;
 /** The engine's Function constructor: parses a body on its own, without running it (checkScriptSyntax). */
 const NativeFunction = Function;
 const NativeProxy = Proxy;
-/** Runs `code` with `scope`'s properties as the innermost variables (the emulated vm context). */
-const evalInScope = new Function('scope', 'code', 'with (scope) { return eval(code); }') as (scope: object, code: string) => unknown;
+/** Runs code with a context proxy's properties as the innermost variables (the emulated vm context). */
+const evalInScope = new Function('__h5box_s', '__h5box_c', 'with (__h5box_s) { return eval(__h5box_c); }') as (
+  scope: object,
+  code: string,
+) => unknown;
 
 function sourceMapURL(code: string): string | undefined {
   return /\/\/[#@] sourceMappingURL=(\S+)\s*$/.exec(code)?.[1];
@@ -222,6 +225,44 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
   };
 
   /**
+   * Function constructor for an emulated vm context: compiles functions inside the context's global proxy and,
+   * for sloppy-mode functions, binds an omitted receiver (undefined/null) to that proxy so idioms like
+   * `new Function('return this')()` (Istanbul/Jest coverage, lodash, core-js) see the sandbox global rather than
+   * the outer realm's globalThis.
+   */
+  const contextFunction = (context: AnyObject, proxy: AnyObject): AnyObject => {
+    const ContextFunction = function Function(this: unknown, ...args: unknown[]) {
+      const strs = args.map(String);
+      // Validate parameters and body with the engine's Function parser without running anything.
+      NativeFunction(...strs);
+      const raw = strs.length ? strs[strs.length - 1] : '';
+      const params = strs.slice(0, -1).join(',');
+      const hdo = context[rt.privateSymbols.host_defined_option_symbol];
+      const body = raw ? imports(raw, callerFile(ContextFunction) ?? 'anonymous', hdo) : '';
+      const inner = evalInScope.call(proxy, proxy, `(function anonymous(${params}\n) {\n${body}\n})`) as Function;
+      let strict = false;
+      try {
+        void inner.caller;
+      } catch {
+        strict = true;
+      }
+      const fn = strict
+        ? inner
+        : new NativeProxy(inner, {
+            apply: (target, thisArg, argArray) =>
+              Reflect.apply(target, thisArg === undefined || thisArg === null ? proxy : thisArg, argArray),
+          });
+      if (new.target && new.target !== ContextFunction) Object.setPrototypeOf(fn, new.target.prototype);
+      return fn;
+    };
+    Object.defineProperty(ContextFunction, 'name', { value: 'Function', configurable: true });
+    Object.defineProperty(ContextFunction, 'length', { value: 1, configurable: true });
+    Object.defineProperty(ContextFunction, 'prototype', { value: NativeFunction.prototype, writable: false });
+    Object.defineProperty(ContextFunction, 'toString', { value: () => 'function Function() { [native code] }' });
+    return ContextFunction;
+  };
+
+  /**
    * The global of a context, `this` and `globalThis` in its scripts: as V8's global proxy, the context's
    * properties, and the language's globals where it has none (this realm's: Node's internal/util takes RegExp
    * from a new context's `this`). Writes go to the context object (jsdom defines its window's properties
@@ -233,12 +274,61 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
     let proxy = globalProxies.get(context);
     if (!proxy) {
       const hidden = new Set<string>();
-      const fallback = (k: string | symbol) => typeof k === 'string' && !(k in context) && LANGUAGE_GLOBALS.has(k);
+      const deleted = new Set<string>();
+      let contextFn: AnyObject | null = null;
+      const isReadonlyGlobal = (k: string): boolean => k === 'Infinity' || k === 'NaN' || k === 'undefined';
+      const fallback = (k: string | symbol) =>
+        typeof k === 'string' && !deleted.has(k) && !(k in context) && LANGUAGE_GLOBALS.has(k) && (k === 'globalThis' || k in globalThis);
+      const getFallback = (k: string): unknown =>
+        k === 'globalThis' ? proxy : k === 'Function' ? (contextFn ??= contextFunction(context, proxy!)) : (globalThis as AnyObject)[k];
       proxy = new NativeProxy(context, {
-        get: (t, k) => (fallback(k) ? (k === 'globalThis' ? proxy : (globalThis as AnyObject)[k as string]) : Reflect.get(t, k)),
+        get: (t, k) => (fallback(k) ? getFallback(k as string) : Reflect.get(t, k)),
+        set: (t, k, v, receiver) => {
+          const virtual = fallback(k);
+          if (virtual && isReadonlyGlobal(k as string)) return false;
+          // Materialize virtual/deleted globals directly on target so OrdinarySetWithOwnDescriptor does not see
+          // our virtual descriptor and call defineProperty({ value: v }) without writable/configurable.
+          const ok = Reflect.set(t, k, v, (virtual || (typeof k === 'string' && deleted.has(k))) && receiver === proxy ? t : receiver);
+          if (ok && typeof k === 'string') deleted.delete(k);
+          return ok;
+        },
+        defineProperty: (t, k, desc) => {
+          const ok = Reflect.defineProperty(t, k, desc);
+          if (ok && typeof k === 'string') deleted.delete(k);
+          return ok;
+        },
+        deleteProperty: (t, k) => {
+          if (fallback(k)) {
+            if (isReadonlyGlobal(k as string)) return false;
+            deleted.add(k as string);
+            return true;
+          }
+          const ok = Reflect.deleteProperty(t, k);
+          if (ok && typeof k === 'string' && LANGUAGE_GLOBALS.has(k)) deleted.add(k);
+          return ok;
+        },
         has: (t, k) => {
           if (typeof k === 'string' && hidden.has(k)) return false;
           return fallback(k) || Reflect.has(t, k);
+        },
+        ownKeys: (t) => {
+          const keys = Reflect.ownKeys(t);
+          if (!Object.isExtensible(t)) return keys;
+          for (const k of LANGUAGE_GLOBALS) {
+            if (fallback(k)) keys.push(k);
+          }
+          return keys;
+        },
+        getOwnPropertyDescriptor: (t, k) => {
+          const d = Reflect.getOwnPropertyDescriptor(t, k);
+          if (d) return d;
+          if (!fallback(k) || !Object.isExtensible(t)) return undefined;
+          return {
+            value: getFallback(k as string),
+            writable: !isReadonlyGlobal(k as string),
+            enumerable: false,
+            configurable: true,
+          };
         },
       });
       globalProxies.set(context, proxy);
