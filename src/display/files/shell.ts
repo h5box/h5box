@@ -185,7 +185,6 @@ export const FILES_STYLE = `
   padding: 6px 3px 4px; border: 1px solid transparent; border-radius: 5px; overflow: hidden; text-align: center; color: inherit; }
 .fv .icon img { width: var(--is); height: var(--is); flex: none; pointer-events: none; }
 .fv .icon span { max-width: 100%; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; pointer-events: none; }
-.fv .icon i { font-style: normal; color: var(--f-dim); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; pointer-events: none; }
 .fv .icon:hover { background: var(--f-hover); }
 .fv .icon.selected { background: var(--f-sel); border-color: color-mix(in srgb, var(--f-accent) 60%, transparent); }
 .fv .icon.cut img, .fv .icon.cut span { opacity: 0.45; }
@@ -218,10 +217,6 @@ export const FILES_STYLE = `
 .f-menu button.checked::before { content: ''; position: absolute; left: 10px; top: 9px; width: 9px; height: 5px; border: solid currentColor; border-width: 0 0 1.6px 1.6px; transform: rotate(-45deg); }
 .f-menu button.sub::after { content: ''; width: 6px; height: 6px; border: solid var(--f-dim); border-width: 1.5px 1.5px 0 0; transform: rotate(45deg); }
 .f-menu hr { all: unset; display: block; flex: none; height: 1px; margin: 4px 0; background: var(--f-line); }
-.f-ghost { position: absolute; left: 0; top: 0; pointer-events: none; z-index: 2; }
-.f-ghost > b { position: absolute; top: -7px; right: -7px; min-width: 18px; height: 18px; box-sizing: border-box; padding: 0 5px; border-radius: 9px; background: var(--f-accent); color: #0b1220; font: 600 11px/18px var(--f-font); text-align: center; }
-.f-ghost > span { position: absolute; top: calc(100% + 6px); padding: 4px 9px; border-radius: 5px; background: #2b2d33; border: 1px solid rgb(255 255 255 / 12%); box-shadow: 0 4px 14px rgb(0 0 0 / 40%); white-space: nowrap; }
-.f-ghost > :empty { display: none; }
 .f-btn { min-width: 84px; height: 30px; padding: 0 14px; border-radius: 5px; background: rgb(255 255 255 / 9%); border: 1px solid rgb(255 255 255 / 9%); }
 .f-btn:hover { background: rgb(255 255 255 / 14%); }
 .f-btn.primary { background: var(--f-accent); border-color: transparent; color: #0b1220; font-weight: 600; }

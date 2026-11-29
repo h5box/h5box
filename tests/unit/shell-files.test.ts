@@ -988,7 +988,7 @@ describe("the desktop's files: its words (files/words.ts)", () => {
     assert.deepEqual(keys(zh), keys(en));
     assert.deepEqual(keys(opWords('zh')), keys(opWords('en')));
     for (const w of [zh, en, opWords('zh'), opWords('en')]) for (const v of Object.values(w)) if (typeof v === 'string') assert.ok(v.length > 0);
-    assert.equal(fill(en.moveTo, { dir: 'Desktop' }), 'Move to Desktop');
+    assert.equal(fill(windowWords('fr').moveTo, { dir: 'Desktop' }), 'Move to Desktop');
     assert.equal(fill(opWords('zh').progress, { n: 2, total: 10, name: 'a.txt' }), '2 / 10：a.txt');
     assert.equal(fill('{a} {b} {a}', { a: '$&', b: 0 }), '$& 0 $&');
     assert.equal(fill('{missing}', {}), '{missing}');

@@ -28,15 +28,12 @@ const ZH = {
   newFileName: '新建文本文档.txt',
   refresh: '刷新',
   more: '还有 {n} 项',
-  moveTo: '移动到 {dir}',
-  copyTo: '复制到 {dir}',
   cancel: '取消',
   readOnly: '这个位置是只读的，或者要先授予写入：这里改不了。',
   exists: '已有同名的项。',
   noSpace: '空间不够。',
   notTextFile: '“{name}”不是文本文件，没有打开。',
   badName: '文件名不能为空，也不能含“/”。',
-  noFolderDownload: '文件夹不能下载：请下载里面的文件。',
   tasks: '文件操作',
   undo: '撤销 {what}',
   undoNothing: '撤销',
@@ -47,7 +44,6 @@ const ZH = {
     name: '回收站',
     empty: '清空回收站',
     restore: '还原',
-    erase: '永久删除',
     unknownLeft: '有 {n} 项的原位置未知，没有还原。',
   },
 };
@@ -77,15 +73,12 @@ const EN: FileWords = {
   newFileName: 'New Text Document.txt',
   refresh: 'Refresh',
   more: '{n} more',
-  moveTo: 'Move to {dir}',
-  copyTo: 'Copy to {dir}',
   cancel: 'Cancel',
   readOnly: 'This location is read-only, or writing to it needs a grant first: nothing can be changed here.',
   exists: 'There is already an item with that name.',
   noSpace: 'There is not enough space.',
   notTextFile: '“{name}” is not a text file: it was not opened.',
   badName: 'A file name cannot be empty or contain “/”.',
-  noFolderDownload: 'Folders cannot be downloaded: download the files in them.',
   tasks: 'File operations',
   undo: 'Undo {what}',
   undoNothing: 'Undo',
@@ -96,12 +89,16 @@ const EN: FileWords = {
     name: 'Recycle Bin',
     empty: 'Empty Recycle Bin',
     restore: 'Restore',
-    erase: 'Delete permanently',
     unknownLeft: '{n} {n?item has|items have} no known original location and {n?was|were} not restored.',
   },
 };
 
 const WINDOW_ZH = {
+  // Where a drag would put what it holds (drag.ts), and a folder chosen to download.
+  moveTo: '移动到 {dir}',
+  copyTo: '复制到 {dir}',
+  noFolderDownload: '文件夹不能下载：请下载里面的文件。',
+  erase: '永久删除',
   close: '关闭',
   empty: '此文件夹为空。',
   gone: '“{name}”已经不在原处：这里是它上面的“{dir}”。',
@@ -182,6 +179,10 @@ const WINDOW_ZH = {
 export type WindowWords = typeof WINDOW_ZH;
 
 const WINDOW_EN: WindowWords = {
+  moveTo: 'Move to {dir}',
+  copyTo: 'Copy to {dir}',
+  noFolderDownload: 'Folders cannot be downloaded: download the files in them.',
+  erase: 'Delete permanently',
   close: 'Close',
   empty: 'This folder is empty.',
   gone: '“{name}” is no longer where it was: this is “{dir}”, above it.',

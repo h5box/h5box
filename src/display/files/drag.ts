@@ -7,7 +7,7 @@ import { sourceOf, type Item } from "./model.ts";
 import type { Source } from "./ops.ts";
 import { BIN } from "../home.ts";
 import type { FileShell, Held } from "./shell.ts";
-import { fill } from "./words.ts";
+import { fill, windowWords } from "./words.ts";
 
 /** What the file layer (shell.ts) lends a drag: where it is drawn, where it would go and how that is shown, what is known of file systems, the drag under way. */
 export interface DragHost {
@@ -31,7 +31,8 @@ export function drag(
   held: Held,
 ): void {
   const { shell, layer, destOf, dropOver, devs } = h;
-  const { dirs, files, trash, ops, views, words } = shell;
+  const { dirs, files, trash, ops, views } = shell;
+  const own = windowWords(shell.lang);
   const doc = from.ownerDocument;
   const el = (tag: string, cls = "", text = ""): HTMLElement =>
     Object.assign(doc.createElement(tag), {
@@ -123,8 +124,8 @@ export function drag(
       !target || target.how === "put"
         ? ""
         : target.dir === BIN && shift
-          ? words.trash.erase
-          : fill(target.how === "move" ? words.moveTo : words.copyTo, {
+          ? own.erase
+          : fill(target.how === "move" ? own.moveTo : own.copyTo, {
               dir: shell.name(target.dir),
             });
   };
