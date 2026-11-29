@@ -2,7 +2,7 @@
 
 > 对应任务书：`docs/tasks/compat-node-tests.md`（proc 道）。
 > 测试版本：Node.js v26.13.1 `test/parallel`（含 `.js` 与 `--mjs`），默认参数（2 路并行、30 秒超时、1 GiB 堆上限、BusyBox 根文件系统），宿主 Node v22.23.5（V8 12.4）。
-> 基线采自开分支时的 `main`（`cae0cb3`），复测采自 rebase 到 `origin/main`（`d3de666`）并重编 `node.jsexe` 后。本道无 `TOO_BIG` 跳过项，合计 449 个测试（`.js` 439 个，`.mjs` 10 个）。
+> 基线采自开分支时的 `main`（`cae0cb3`），复测采自 rebase 到 `origin/main`（`58dc7ca`，含只读文件租约）并完成评审修订、重编 `node.jsexe` 后。本道无 `TOO_BIG` 跳过项，合计 449 个测试（`.js` 439 个，`.mjs` 10 个）。
 
 ## 前后通过率
 
@@ -152,10 +152,38 @@
 | `parallel/test-process-finalization.mjs` | 依赖 V8 `--expose-gc`（`ReferenceError: gc is not defined`） | 不支持且不打算 |
 | `parallel/test-worker-dispose.mjs` | 宿主 Node 22（V8 12.4）不支持 `await using` 显式资源管理语法 | 测试宿主 |
 
+## 评审修订与热路径基准（基于 `origin/main` `58dc7ca`）
+
+评审后逐项修清 8 处（每项独立提交）：
+
+1. **`Outgoing.isHostObject` 热路径**（`395a383`）：将 `isArrayBuffer` 判别后移至 `transfer_mode` 标记存在时才执行，并先走 `instanceof ArrayBuffer` 快路，消除普通对象序列化时反复触发 `brand()` 抛错捕获。
+2. **`SHARE_ENV` 终止防死锁与并发一致性**（`2a5012a`）：`SharedEnv` 改为双缓冲 + seqlock 无锁读 + 持有者内核 `tid` 写锁；`Worker.ended()` 收到内核退出即调用 `WakeTable.markDead`，持锁线程被 `terminate()` 杀死时由读端或下一个写端收回锁并保持已提交快照完整；超 4 MiB 上限时先回滚本地表再抛错。
+3. **未共享 `process.env` 零读陷阱**（`56dec80`）：默认仅挂 `set`/`defineProperty` 陷阱，仅首次启用 `SHARE_ENV` 时才将 `process.env` 换为带 seqlock 同步读陷阱的 Proxy。
+4. **`process.memoryUsage().rss` 不暴露宿主内存**（`5cae571`）：`Host.heap()` 在 Node 宿主下仅取当前 Worker 隔离堆的 `heapUsed`/`heapTotal`，不读宿主进程 `rss`；浏览器、frame、Node 三种宿主统一以隔离堆 `heap.total` 作为 `rss`。
+5. **移除 `Object.prototype` 与 `globalThis` 私有符号**（`624ffdc`）：改用运行时内部 `WeakMap`/`WeakSet` 配合 `compileFunction` 包装内建导出，`Object.getOwnPropertySymbols(Object.prototype)` 恢复为 0 个，`globalThis` 不挂 `entry_point_promise`。
+6. **未决顶层 `await` 告警**（`21ec1a0`）：在 `awaits.ts` 与 `esm.ts` 追踪顶层 `await` / `for await` 偏移（不增删换行），退出码 13 前向 stderr 输出与 Node 一致的 `Warning: Detected unsettled top-level await at <url>:<line>`、源码行与 `^`。
+7. **Worker 选项校验报错文字**（`2ae05e2`）：对齐 Node 的 `Initiated Worker with invalid execArgv flags: --expose-gc` 及 `NODE_OPTIONS` 报错格式，并将 `--redirect-warnings` 移出进程级禁用表使其缺参时报 `requires an argument`。
+8. **`wrapReceivedFd` 失败不泄漏句柄**（`462f992`）：`handle.open(fd) < 0` 时调用 `handle.close()` 从 `loop.handleWraps` 摘除再关 fd。
+
+盒内微基准（同机 Node 宿主 5 次中位数，Worker 往返 3 次中位数）：
+
+| 项目 | 评审前 | 评审修订后 | 变化 |
+| --- | --: | --: | --: |
+| 10 万次扁平小对象 `structuredClone({ a: 1, b: 'x' })` | 2231 ms | 641 ms | −71%（3.5×） |
+| 10 万次嵌套小对象 `structuredClone` | 4169 ms | 994 ms | −76%（4.2×） |
+| Worker 5000 次 `postMessage` 往返 | 2454 ms | 1942 ms | −21% |
+| 100 万次未共享 `process.env.NODE_ENV` 读取 | 95 ms | 56 ms | −41% |
+
 ## 偶发失败说明
 
-- `parallel/test-child-process-fork-net-socket.js`：IPC 句柄传递修复后单跑通过，2 路并发 40 轮复测中通过 33–37 次（失败 3–7 次，约 85%–92% 通过率）。排查确认并非盒内实现缺陷，而是上游 Node.js `lib/net.js` 自身竞争：`Server.prototype._setupWorker` 在 `socketList` 触发 `'exit'` 时仅从 `this._workers` 删去该项而保留 `this._usingWorkers = true`；当子进程发完 `'echo'` 后退出并断开 IPC 早于父进程客户端 `'close'` 回调调用 `server.close()` 时，`Server.prototype.close` 看到 `_usingWorkers === true` 且 `_workers.length === 0`，把 `_connections` 自增为 `1` 后循环 0 次，`_emitCloseIfDrained()` 永不触发。使用原生 Linux Node v22.23.5 在父客户端 `'close'` 延迟 200 ms 调用 `server.close()` 时复现了完全一致的现象（`_usingWorkers=true, _workers.length=0, _connections=1, serverClosed=false`）。
-- `parallel/test-child-process-advanced-serialization-largebuffer.js`：受 `Object.keys` 扫描 8 MiB `Uint8Array` 耗时（单跑 ~25 s）影响，在默认 30 s 超时与 2 路并行负载下超时。
+- `parallel/test-child-process-fork-net-socket.js`：IPC 句柄传递修复后单跑 **10/10 通过（100%）**，2 路并发 40 轮压力复测通过 **33–37/40（82.5%–92.5%）**；在 2 核容器上 2 次完整 `--jobs 2` 跑套中均撞到竞争（0/2）。排查确认并非盒内实现缺陷，而是上游 Node.js `lib/net.js` 自身竞争：`Server.prototype._setupWorker` 在 `socketList` 触发 `'exit'` 时仅从 `this._workers` 删去该项而保留 `this._usingWorkers = true`；当子进程发完 `'echo'` 后退出并断开 IPC 早于父进程客户端 `'close'` 回调调用 `server.close()` 时，`Server.prototype.close` 看到 `_usingWorkers === true` 且 `_workers.length === 0`，把 `_connections` 自增为 `1` 后循环 0 次，`_emitCloseIfDrained()` 永不触发。使用原生 Linux Node v22.23.5 在父客户端 `'close'` 延迟 200 ms 调用 `server.close()` 时复现了完全一致的现象（`_usingWorkers=true, _workers.length=0, _connections=1, serverClosed=false`）。
+- `parallel/test-child-process-advanced-serialization-largebuffer.js`：评审修订后单跑 30 s 超时下 **3/3 通过（21.1–21.7 s）**；在 2 核容器上 2 路并行（`--jobs 2`）下因争抢 CPU 超过 30 s（2 次完整跑套均超时，0/2）。根因为 ECMAScript 无原生跳过下标键 API，`Object.keys` 扫描 8 次 8 MiB `Uint8Array` 耗时 ~21 s。
+
+## 已知差异
+
+- **`process.ts` 清除继承 stdio 的 `O_NONBLOCK`**：对 `'wrap'` 传入的父进程已打开句柄清 `O_NONBLOCK` 会修改同一个内核打开文件描述（open file description），因而会连带影响父进程同一句柄的阻塞标志；这与 libuv 在 POSIX 下的已知行为一致。
+- **`SHARE_ENV` 容量上限与跨浏览器说明**：双缓冲单槽上限为 4 MiB（总 `maxByteLength` 8 MiB + 32 B），超限时先回滚本地表再抛 `RangeError` 以保持本地与共享一致；Node 宿主下已通过 4 线程并发写、超 32 KiB 扩容及紧循环写期间 5 轮 `terminate()` 压力测试。本容器无 Playwright 浏览器环境，未直接跑浏览器实测；`SharedEnv` 使用的可增长 `SharedArrayBuffer` 与长度追踪 `Uint8Array` 视图同 `src/nodejs/bindings/messaging.ts` 的 `Ring` 一致，需由主会话在浏览器回归中一并核验。
+- **`process.memoryUsage().rss`**：为守住盒内外边界，Node/浏览器/frame 三种宿主均不上报宿主进程 RSS，统一返回当前隔离堆的 `heap.total`（无 `performance.memory` 的引擎上为 `0`）。
 
 ## C 侧问题
 
@@ -163,5 +191,6 @@
 
 ## 附注
 
-- 共用内核文件改动仅 1 处（`src/kernel/kernel.ts` 补 `nobody`/`nogroup`），已单独成提交，合入时与别的道无冲突。
+- 共用内核文件改动仅 1 处（`src/kernel/kernel.ts` 补 `nobody`/`nogroup`），已单独成提交，合入时与别的道无冲突（镜像自带 `/etc/passwd` 时镜像优先）。
 - `tools/nodejs/run-node-tests.mjs` 的 `MJS_AREAS` 当前不含本道领域；本道共 10 个 `.mjs` 测试（`child-process` 3/0/0、`process` 2/1/0、`worker` 3/1/0，合计 8/2/0 = 80%），按任务书约定本道不改运行器，可由主会话后续统一纳入。
+
