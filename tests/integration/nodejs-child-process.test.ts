@@ -251,4 +251,60 @@ if (cluster.isWorker) {
     );
     assert.equal(await run(['/work/cluster-check.cjs']), 'ok\n');
   });
+
+  it('closes and untracks received IPC handle when handle.open() fails', async () => {
+    t.kernel.writeFile(
+      '/work/ipc-open-fail.cjs',
+      `
+const assert = require('node:assert');
+const { fork } = require('node:child_process');
+const net = require('node:net');
+
+if (process.argv[2] === 'child') {
+  const { internalBinding } = require('internal/test/binding');
+  const { TCP } = internalBinding('tcp_wrap');
+  let failCount = 0;
+  TCP.prototype.open = function() {
+    failCount++;
+    return -22;
+  };
+  process.on('message', (msg) => {
+    if (msg !== 'check') return;
+    assert.ok(failCount >= 1, 'expected wrapReceivedFd open() failure');
+    setImmediate(() => {
+      const resources = process.getActiveResourcesInfo();
+      assert.strictEqual(resources.includes('TCPWrap'), false, 'leaked TCPWrap: ' + JSON.stringify(resources));
+      process.send('clean');
+      process.disconnect();
+    });
+  });
+  process.send('ready');
+} else {
+  const child = fork(__filename, ['child'], { execArgv: ['--expose-internals'] });
+  const srv = net.createServer();
+  let gotClean = false;
+  child.on('message', (m) => {
+    if (m === 'ready') {
+      srv.listen(0, '127.0.0.1', () => {
+        child.send('sock', srv, () => {
+          srv.close();
+          child.send('check');
+        });
+      });
+    } else if (m === 'clean') {
+      gotClean = true;
+    }
+  });
+  child.on('exit', (code) => {
+    assert.strictEqual(code, 0);
+    assert.strictEqual(gotClean, true);
+    console.log('ok');
+  });
+}
+`,
+      0o644,
+    );
+    assert.equal(await run(['/work/ipc-open-fail.cjs']), 'ok\n');
+  });
 });
+

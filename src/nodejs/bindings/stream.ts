@@ -623,6 +623,7 @@ export function createPipeBinding(ctx: StreamContext): Binding {
       }
       const err = handle.open(fd);
       if (err < 0) {
+        handle.close();
         this.rt.sys.call(K.close, fd);
         return null;
       }
