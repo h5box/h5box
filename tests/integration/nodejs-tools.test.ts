@@ -207,14 +207,21 @@ EOF`);
   });
 
   it('shares one inotify descriptor across >1024 fs.watch handles and preserves per-watcher AsyncLocalStorage frames', async () => {
-    const r = await sh(`node -e '
-      const assert = require("node:assert/strict");
-      const { AsyncLocalStorage } = require("node:async_hooks");
-      const fs = require("node:fs");
-      const path = require("node:path");
+    const r = await sh(`node - <<'EOF'
+      const assert = require('node:assert/strict');
+      const { AsyncLocalStorage } = require('node:async_hooks');
+      const fs = require('node:fs');
+      const path = require('node:path');
+      const { performance } = require('node:perf_hooks');
+
+      const waitUntil = async (pred, label) => {
+        const deadline = performance.now() + 5000;
+        while (!pred() && performance.now() < deadline) await new Promise((r) => setTimeout(r, 10));
+        assert.ok(pred(), label);
+      };
 
       (async () => {
-        const dir = "/tmp/watch-many";
+        const dir = '/tmp/watch-many';
         fs.rmSync(dir, { recursive: true, force: true });
         fs.mkdirSync(dir, { recursive: true });
 
@@ -222,44 +229,45 @@ EOF`);
         const watchers = [];
         let lastFired = false;
         for (let i = 0; i < 1200; i++) {
-          const f = path.join(dir, "f" + i);
-          fs.writeFileSync(f, "0");
+          const f = path.join(dir, 'f' + i);
+          fs.writeFileSync(f, '0');
           const idx = i;
           watchers.push(fs.watch(f, () => { if (idx === 1199) lastFired = true; }));
         }
 
         // Regular file I/O must still have plenty of free file descriptors.
-        const probe = path.join(dir, "probe.txt");
-        fs.writeFileSync(probe, "ok");
-        assert.equal(fs.readFileSync(probe, "utf8"), "ok");
+        const probe = path.join(dir, 'probe.txt');
+        fs.writeFileSync(probe, 'ok');
+        assert.equal(fs.readFileSync(probe, 'utf8'), 'ok');
 
         // Multiple watchers on the same file under distinct AsyncLocalStorage frames (and none).
         const als = new AsyncLocalStorage();
-        const shared = path.join(dir, "shared.txt");
-        fs.writeFileSync(shared, "init");
+        const shared = path.join(dir, 'shared.txt');
+        fs.writeFileSync(shared, 'init');
         const seenA = [];
         const seenB = [];
         const seenNone = [];
-        const wA = als.run("frame-a", () => fs.watch(shared, () => seenA.push(als.getStore())));
-        const wB = als.run("frame-b", () => fs.watch(shared, () => seenB.push(als.getStore())));
+        const wA = als.run('frame-a', () => fs.watch(shared, () => seenA.push(als.getStore())));
+        const wB = als.run('frame-b', () => fs.watch(shared, () => seenB.push(als.getStore())));
         const wNone = fs.watch(shared, () => seenNone.push(als.getStore()));
 
-        fs.writeFileSync(path.join(dir, "f1199"), "1");
-        fs.writeFileSync(shared, "v1");
-        await new Promise((r) => setTimeout(r, 100));
-        assert.equal(lastFired, true, "1200th watcher should fire");
-        assert.ok(seenA.length > 0 && seenA.every((s) => s === "frame-a"), "frame-a: " + JSON.stringify(seenA));
-        assert.ok(seenB.length > 0 && seenB.every((s) => s === "frame-b"), "frame-b: " + JSON.stringify(seenB));
-        assert.ok(seenNone.length > 0 && seenNone.every((s) => s === undefined), "none: " + JSON.stringify(seenNone));
+        fs.writeFileSync(path.join(dir, 'f1199'), '1');
+        fs.writeFileSync(shared, 'v1');
+        await waitUntil(
+          () => lastFired && seenA.length > 0 && seenB.length > 0 && seenNone.length > 0,
+          '1200th watcher and shared watchers should fire',
+        );
+        assert.ok(seenA.every((s) => s === 'frame-a'), 'frame-a: ' + JSON.stringify(seenA));
+        assert.ok(seenB.every((s) => s === 'frame-b'), 'frame-b: ' + JSON.stringify(seenB));
+        assert.ok(seenNone.every((s) => s === undefined), 'none: ' + JSON.stringify(seenNone));
 
         // Closing one watcher on a shared wd must keep sibling watchers working.
         wA.close();
         const aCount = seenA.length;
         const bCount = seenB.length;
-        fs.writeFileSync(shared, "v2");
-        await new Promise((r) => setTimeout(r, 100));
-        assert.equal(seenA.length, aCount, "closed watcher should not fire");
-        assert.ok(seenB.length > bCount, "remaining watcher on same wd should still fire");
+        fs.writeFileSync(shared, 'v2');
+        await waitUntil(() => seenB.length > bCount, 'remaining watcher on same wd should still fire');
+        assert.equal(seenA.length, aCount, 'closed watcher should not fire');
 
         // Closing all watchers closes the shared inotify fd; a new watch must reopen cleanly.
         wB.close();
@@ -268,16 +276,15 @@ EOF`);
 
         let reopened = false;
         const wAgain = fs.watch(shared, () => { reopened = true; });
-        fs.writeFileSync(shared, "v3");
-        await new Promise((r) => setTimeout(r, 100));
+        fs.writeFileSync(shared, 'v3');
+        await waitUntil(() => reopened, 'watcher after closing all handles should fire');
         wAgain.close();
-        assert.equal(reopened, true, "watcher after closing all handles should fire");
 
         // Non-persistent watcher must not keep the event loop alive.
         fs.watch(shared, { persistent: false }, () => {});
-        console.log("fswatch-ok");
+        console.log('fswatch-ok');
       })().catch((e) => { console.error(e); process.exit(1); });
-    '`);
+EOF`);
     assert.equal(r.code, 0, r.out);
     assert.match(r.out, /fswatch-ok/);
   });
@@ -288,7 +295,7 @@ EOF`);
       const fs = require('node:fs');
       const { performance } = require('node:perf_hooks');
 
-      const waitFor = async (pred, label) => {
+      const waitUntil = async (pred, label) => {
         const deadline = performance.now() + 5000;
         while (!pred() && performance.now() < deadline) await new Promise((r) => setTimeout(r, 10));
         assert.ok(pred(), label);
@@ -320,21 +327,21 @@ EOF`);
         fs.chmodSync(x, 0o600);
         fs.renameSync(x, dir + '/x2');
 
-        await waitFor(() => switched, 'x callback should have fired and switched to y');
+        await waitUntil(() => switched, 'x callback should have fired and switched to y');
 
         // Synchronize on a sentinel watch on the new inotify descriptor: by the time z fires, any stale events
         // from the old read buffer would already have been dispatched synchronously inside drain().
         let zFired = false;
         const wz = fs.watch(z, () => { zFired = true; });
         fs.writeFileSync(z, 'c2');
-        await waitFor(() => zFired, 'sentinel watch z should fire');
+        await waitUntil(() => zFired, 'sentinel watch z should fire');
         wz.close();
 
         assert.deepEqual(gotY, [], 'y must not receive stale events from x: ' + JSON.stringify(gotY));
 
         // Real events on y must still be delivered on the new descriptor.
         fs.writeFileSync(y, 'b2');
-        await waitFor(() => gotY.length > 0, 'y should receive its own write event');
+        await waitUntil(() => gotY.length > 0, 'y should receive its own write event');
         wy.close();
         assert.ok(gotY.every((e) => e.endsWith(':y')), 'expected y events: ' + JSON.stringify(gotY));
         console.log('reopen-ok');
