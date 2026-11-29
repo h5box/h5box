@@ -413,6 +413,8 @@ Chromium 活着的 WebGL 上下文约 16 个，再多嵌入页自己的上下文
 违背 [snapshots.md](../snapshots.md)“安全边界”里格式检查挡住坏索引的说法。证据：`kernel-repro/img/hardlink-bypass.test.ts`。
 修法：后续名字必须恰是 `{n, i}`（同空白项）；第一个名字被跳过的键不铺。
 
+处理：已修（tests/unit/snapshot.test.ts 的 K25 一条：后续名字多一个键就 `EINVAL`；第一个名字没铺的键，后续名字本来就落到铺树的 `default` 分支不铺，没另加代码）。
+
 ### K26 镜像缓存里的块先整份读进来再校验（低，代码）
 
 `src/kernel/fs/image.ts:541-548`（`res.arrayBuffer()`）、`:678`（一次请求的块同时读）、`:683-691`（先验、再丢）。同源的脚本（页面模式下也包括盒里的 Portal 页面）能在

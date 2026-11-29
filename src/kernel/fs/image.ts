@@ -287,7 +287,11 @@ function checkIndex(raw: unknown, dataLength: number, version: number): ImageInd
     if (e.k !== undefined && (plain || e.k !== 1 || (e.m & S_IFMT) !== S_IFDIR || e.q !== undefined)) throw corrupt(`bad kept directory ${e.n}`);
     if (e.i !== undefined) {
       if (!isUint(e.i) || isRoot) throw corrupt(`bad link key in ${e.n}`);
-      if (links.has(e.i)) return; // a further name for an inode seen before
+      // A further name for an inode seen before: its name and key, nothing else (K25).
+      if (links.has(e.i)) {
+        if (Object.keys(e).length !== 2) throw corrupt(`bad further name ${e.n}`);
+        return;
+      }
       links.add(e.i);
     }
     if (!isUint(e.m) || e.m > 0o177777 || typeof e.t !== 'number' || !Number.isFinite(e.t)) {
