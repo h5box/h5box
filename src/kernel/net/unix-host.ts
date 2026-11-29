@@ -7,7 +7,7 @@ import { E, KError } from '../../shared/errno.ts';
 import type { File } from '../fs/file.ts';
 import type { MemNode } from '../fs/memfs.ts';
 import type { Kernel } from '../kernel.ts';
-import { sleepOn } from '../wait.ts';
+import { WaitQueue, sleepOn } from '../wait.ts';
 import { Socket } from './socket.ts';
 
 /** How many connections may wait to be accepted (SOMAXCONN). */
@@ -67,12 +67,25 @@ export class HostUnixConnection {
     this.sock.closeFromHost();
   }
 
-  /** Resolves once the process has read all that was sent so far (or no longer reads: it closed, or the host did). */
-  async drained(): Promise<void> {
+  /**
+   * Resolves once the process, having read all that was sent so far, looks for more (a read that finds nothing, or
+   * waits; a poll without input), or `ms` after it read it all without looking; or once it no longer reads (it
+   * closed, or the host did).
+   */
+  async idle(ms: number): Promise<void> {
+    let readAt = 0;
     for (;;) {
-      const rx = this.sock.peer?.rx;
-      if (this.closed || !rx || rx.readers === 0 || rx.available === 0) return;
-      await sleepOn(null, rx.writeWait);
+      const peer = this.sock.peer;
+      const rx = peer?.rx;
+      if (this.closed || !peer || !rx || rx.readers === 0 || peer.lookedSinceSent) return;
+      let left: number | undefined;
+      if (rx.available === 0) {
+        readAt ||= performance.now();
+        left = readAt + ms - performance.now();
+        if (left <= 0) return;
+      }
+      const look = (peer.lookWait ??= new WaitQueue());
+      await sleepOn(null, [rx.writeWait, look], left);
     }
   }
 }

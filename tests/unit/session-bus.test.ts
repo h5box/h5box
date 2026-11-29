@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { Bus, Bytes, LIMITS, matches, parseRule } from '../../src/display/bus.ts';
 import { CALL, decodeBody, decodeMessage, encodeBody, encodeMessage, ERROR, messageLength, RETURN, SIGNAL, splitSignature, WireError, type Message, type Value } from '../../src/display/dbus-wire.ts';
-import { FILE_ASK_LIMITS, FilePortal, fileUri, PORTAL, PORTAL_LIMITS, PORTAL_PATH, RULE_WAIT_MS, type FileAskEvent } from '../../src/display/portal.ts';
+import { FILE_ASK_LIMITS, FilePortal, fileUri, LOOK_WAIT_MS, PORTAL, PORTAL_LIMITS, PORTAL_PATH, RULE_WAIT_MS, type FileAskEvent } from '../../src/display/portal.ts';
 import { Peer, until } from './dbus-peer.ts';
 
 const tick = (): Promise<void> => new Promise((r) => setImmediate(r));
@@ -545,20 +545,25 @@ describe('session bus: the file chooser portal (portal.ts)', () => {
     assert.deepEqual((await response(c, path)).body, [2, new Map()]);
   });
 
-  it('a Response goes once its handle is read and a rule matches it, or RULE_WAIT_MS after the read without one', async () => {
+  it('a Response goes once its caller read all it was sent and looked for more, and a rule matches it, or RULE_WAIT_MS after without one', async () => {
     const { bus, portal } = portalSetup();
     portal.attach();
-    // A client that has read nothing yet: the Response waits (the handle unread), then comes after the read.
+    // A client that has not looked for more yet: the Response waits, and comes after it does, each time asked (ms: LOOK_WAIT_MS).
     const c = await join(bus, 7);
-    let read: () => void = () => {};
-    c.drained = () => new Promise<void>((r) => (read = r));
+    const looks: ((v?: void) => void)[] = [];
+    const waits: number[] = [];
+    c.idle = (ms) => new Promise<void>((r) => (waits.push(ms), looks.push(r)));
     const r1 = await open(c);
     await c.bus('GetId');
-    assert.equal(c.messages.some((m) => m.member === 'Response'), false, 'not before the handle is read');
+    assert.equal(c.messages.some((m) => m.member === 'Response'), false, 'not before it looked for more');
+    assert.deepEqual(waits, [LOOK_WAIT_MS]);
+    looks[0]();
+    await until(() => looks.length === 2, '(a) asked again for the Response');
+    assert.equal(c.messages.some((m) => m.member === 'Response'), false, 'not before it looked again');
     const t1 = performance.now();
-    read();
+    looks[1]();
     await response(c, r1.body[0] as string);
-    assert.ok(performance.now() - t1 < 100, 'at once after the read: the rule is there');
+    assert.ok(performance.now() - t1 < 100, 'at once after it looked: the rule is there');
     // A rule added later (as Qt 5 does): the Response comes with it.
     const d = await join(bus, 8);
     const r2 = await open(d, 'OpenFile', [], 'T', false);

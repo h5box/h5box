@@ -16,8 +16,12 @@ export interface ClientConnection {
   send(data: Uint8Array, files: FileHandle[]): Promise<void>;
   /** Ends the connection. */
   close(): void;
-  /** Resolves once the client has read all that was sent (send() resolved) so far, or is gone; a host without it: at once. */
-  drained?(): Promise<void>;
+  /**
+   * Resolves once the client, having read all that was sent (send() resolved) so far, looks for more (a read finds
+   * nothing or waits, a poll finds no input), or `ms` after it read it all without looking, or is gone; a host
+   * without it: at once.
+   */
+  idle?(ms: number): Promise<void>;
 }
 
 /** A socket the host listens at. */

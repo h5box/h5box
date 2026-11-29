@@ -205,6 +205,13 @@ export class Socket extends File implements ScmHolder {
   private marks: Mark[] = [];
   private rxIn = 0;
   private rxOut = 0;
+  /**
+   * `rxIn` when a reader last found nothing to read (a recv() that would wait, or waits; a poll() without input): all
+   * that was sent up to there was read, and what came after comes in a read of its own. `lookWait` (made by whoever
+   * waits for it: unix-host.ts) is woken then.
+   */
+  private lookedAt = -1;
+  lookWait: WaitQueue | null = null;
   /** Reset the connection when closed (a connection nobody accepted). */
   private abort = false;
 
@@ -529,6 +536,7 @@ export class Socket extends File implements ScmHolder {
       // A reset connection reports its error once, then reads EOF.
       if (this.soError) throw new KError(this.takeError());
       if (rx.writers === 0) return { data: EMPTY, from: null, anc: null };
+      this.lookedEmpty();
       if (dontWait) throw new KError(E.AGAIN);
       await this.block(task, rx.readWait, deadline);
     }
@@ -623,6 +631,17 @@ export class Socket extends File implements ScmHolder {
         throw err;
       }
     }
+  }
+
+  private lookedEmpty(): void {
+    if (this.lookedAt === this.rxIn) return;
+    this.lookedAt = this.rxIn;
+    this.lookWait?.wake();
+  }
+
+  /** Whether a reader found nothing to read since the last byte queued in `rx` (lookedAt). */
+  get lookedSinceSent(): boolean {
+    return this.lookedAt === this.rxIn;
   }
 
   /** Counts `n` bytes a sender queued in `rx`, marked when they came with `anc` (`mark`: that send's so far). */
@@ -928,6 +947,7 @@ export class Socket extends File implements ScmHolder {
     // A failed connection attempt: readable and writable, so that the error is noticed.
     if (this.state !== 'connected') return A.POLLOUT | A.POLLHUP | (this.soError ? A.POLLIN | A.POLLERR : 0);
     if (this.rx.available > 0) mask |= A.POLLIN;
+    else this.lookedEmpty();
     if (this.rx.writers === 0) mask |= A.POLLIN | A.POLLRDHUP;
     if (this.soError) mask |= A.POLLERR;
     const out = this.out;

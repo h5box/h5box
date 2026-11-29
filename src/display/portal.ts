@@ -27,13 +27,17 @@ const SUCCESS = 0;
 const CANCELLED = 1;
 const ENDED = 2;
 /**
- * When a Response goes: once (a) the caller has read the reply with its handle and (b) it has a match rule the Response
- * matches (its path the handle); (a) and this long without (b), it goes anyway (a client that adds no rule). (a): libdbus
- * (rfd 0.17) adds its rule before the call, but reads the handle and then waits on the socket, so a Response that came in
- * the same read stays in its queue unseen, and it waits for ever. (b): Qt 5 adds its rule once it has the handle, and
- * drops a Response that came before. An answer that comes late (someone chooses) finds both long true.
+ * When a Response goes (docs/display.md 会话总线与 portal): once (a) the caller, having read all the bus sent it, has
+ * looked for more (a read that found nothing or waits, a poll without input: ClientConnection.idle), and (b) it has a
+ * match rule the Response matches (its path the handle); (a) for the handle and this long without (b), it goes anyway
+ * (a client that adds no rule), still after (a). (a): libdbus (rfd 0.17) reads until the socket is empty in its blocking
+ * call, and then waits on the socket without first taking what that read queued: a Response that came before the
+ * socket was empty stays in its queue unseen, and it waits for ever. (b): Qt 5 adds its rule once it has the handle,
+ * and drops a Response that came before. An answer that comes late (someone chooses) finds both long true.
  */
 export const RULE_WAIT_MS = 500;
+/** (a) for a client that read all it was sent and does not look for more (none that we know): this long after the read. */
+export const LOOK_WAIT_MS = 100;
 
 export const PORTAL_LIMITS = {
   /** Requests waiting at once: of one connection, of all. */
@@ -123,15 +127,16 @@ interface Request {
   files: string[] | null;
   /** Told to the embedder (it hears when it is void). */
   told: boolean;
-  /** When the caller read the reply with its handle (performance.now()), or null while it has not. */
+  /** When the caller had read the reply with its handle and looked for more (performance.now()), or null while not. */
   read: number | null;
 }
 
-/** A Response held back: what sends it now, whether its caller has a rule for it, the time up (RULE_WAIT_MS). */
+/** A Response held back: what sends it (`now`: without waiting for (a) again), whether its caller has a rule for it, the time up (RULE_WAIT_MS). */
 interface Held {
-  send(): void;
+  send(now?: boolean): void;
   ready(): boolean;
   timer?: ReturnType<typeof setTimeout>;
+  going?: boolean;
 }
 
 class Invalid extends Error {}
@@ -186,7 +191,7 @@ export class FilePortal {
     const leave = (): void => {
       this.leaving = null;
       clearTimeout(timer);
-      for (const h of [...this.held.values()]) h.send();
+      for (const h of [...this.held.values()]) h.send(true);
       service.close();
     };
     // Its Responses go as they may, the last within RULE_WAIT_MS.
@@ -248,11 +253,20 @@ export class FilePortal {
     const service = this.service;
     if (code === null || !service) return;
     const response = { type: SIGNAL, path: r.path, iface: REQUEST, member: 'Response', dest: r.caller, sig: 'ua{sv}', body: [code, results] };
+    const go = (): void => {
+      if (this.held.get(r) !== h) return;
+      this.drop(r, h);
+      service.send(response);
+      if (!this.held.size) this.leaving?.();
+    };
     const h: Held = {
-      send: (): void => {
-        this.drop(r, h);
-        service.send(response);
-        if (!this.held.size) this.leaving?.();
+      // (a) again: what the bus sent it since (a rule's reply, a signal) is read, and the Response comes in a read of its own.
+      send: (now): void => {
+        if (now) return go();
+        if (h.going) return;
+        h.going = true;
+        clearTimeout(h.timer);
+        void service.idle(r.caller, LOOK_WAIT_MS).then(go);
       },
       ready: (): boolean => service.watches(r.caller, response),
     };
@@ -260,7 +274,7 @@ export class FilePortal {
     this.release(r);
   }
 
-  /** The Response of `r` goes if it may (RULE_WAIT_MS): its handle read, and a rule for it or the time up. */
+  /** The Response of `r` goes if it may (RULE_WAIT_MS): (a) for its handle, and a rule for it or the time up. */
   private release(r: Request): void {
     const h = this.held.get(r);
     if (!h || r.read === null) return;
@@ -365,7 +379,7 @@ export class FilePortal {
     this.requests.set(path, r);
     this.asks.set(r.ask, r);
     this.reply(msg, 'o', [path]);
-    void this.service!.read(caller).then(() => {
+    void this.service!.idle(caller, LOOK_WAIT_MS).then(() => {
       r.read = performance.now();
       this.release(r);
     });

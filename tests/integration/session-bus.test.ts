@@ -81,7 +81,12 @@ function boxWithBus(prepare?: (kernel: Kernel) => void) {
     painter?.port1.close();
     return box?.shutdown();
   });
-  return { logs, events, call, attach, detach, run, py, asks };
+  /** What the latest process of `argv0` waits in: each thread's kernel call. */
+  const waitsIn = async (argv0: string): Promise<string> => {
+    const p = (await box.processes()).filter((p) => p.argv[0]?.endsWith(argv0) && p.state !== 'zombie').at(-1);
+    return p ? `process ${p.pid}: ${p.threads.map((t) => t.call ?? 'running').join(', ')}` : 'no such process';
+  };
+  return { logs, events, call, attach, detach, run, py, asks, waitsIn };
 }
 
 const skip = !python && 'demo/apps has no python3 (npm run regress fetches it)';
@@ -251,6 +256,39 @@ describe('the session bus with clients in the box (Node)', { skip }, () => {
     const left = await waiting.done;
     console.log(`portal-demo, the page went:\n${left}`);
     assert.match(left, /^open: None/m);
+  });
+});
+
+// The review's hang (11-29): rfd 0.17 (libdbus) waited for ever on a Response that came in the read of its handle.
+describe('a client that is not ours, 20 times over: rfd never waits for ever (portal-demo)', { skip: !demo && `no ${DEMO} (set H5BOX_PORTAL_DEMO)` }, () => {
+  const { call, attach, run, asks, waitsIn } = boxWithBus();
+  const HANG_MS = 5000;
+
+  it('20 opens with no one to ask, 20 answered at once', async () => {
+    await attach();
+    const hung: string[] = [];
+    const times: number[] = [];
+    let answered = 0;
+    for (const answer of [false, true]) {
+      await call('watchFileAsks', answer);
+      for (let i = 1; i <= 20; i++) {
+        const t = performance.now();
+        const p = run('/usr/bin/portal-demo', ['open']);
+        if (answer) {
+          const ask = await until(() => asks()[answered], `the ask of open ${i}`, HANG_MS);
+          answered++;
+          await call('fileAnswer', ask.ask, { paths: ['/tmp/x.txt'] });
+        }
+        const out = await Promise.race([p.done, new Promise<null>((r) => setTimeout(() => r(null), HANG_MS))]);
+        if (out === null) hung.push(`${answer ? 'answered' : 'no one to ask'}, open ${i}: no end in ${HANG_MS} ms; it waits in ${await waitsIn('portal-demo')}`);
+        else {
+          assert.match(out, answer ? /^open: Some\("\/tmp\/x\.txt"\)/m : /^open: None/m);
+          times.push(Math.round(performance.now() - t));
+        }
+      }
+    }
+    console.log(`portal-demo open, 40 times: hung ${hung.length}; ms ${times.join(' ')}`);
+    assert.deepEqual(hung, []);
   });
 });
 

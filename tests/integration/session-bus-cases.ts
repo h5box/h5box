@@ -4,14 +4,15 @@
  * A D-Bus client in Python that speaks the protocol itself (struct, socket), at $DBUS_SESSION_BUS_ADDRESS:
  * `request [method=SaveFile] [multiple] [directory] [filters] [current=N] [name=X] [folder=X] [close=MS]` asks the file
  * chooser portal once (`rule=before|never|after:MS`: when it adds its match rule for the Response) and prints "asked",
- * how the Response came after the handle, then "response <code> <results as JSON> in <ms> ms" (or "error <name> in <ms>
+ * how the Response came after the handle (whether in the same round of reads: each round reads, as libdbus does, until a
+ * read would wait), then "response <code> <results as JSON> in <ms> ms" (or "error <name> in <ms>
  * ms (<ms> ms from connecting)"; with close=, "closed: ok" and whether a Response came); `malformed` sends what breaks the protocol on three
  * connections and prints what came back before each was closed, then whether another connection still works and its user;
  * `flood N PER SIZE` opens N connections that do not read, sends each PER calls (no reply asked) of SIZE bytes from
  * another, and prints "flooded" and then whether that one still gets the bus's answer.
  */
 export const DBUS_CLIENT_PY = String.raw`
-import json, os, socket, struct, sys, time
+import json, os, select, socket, struct, sys, time
 T0 = time.monotonic()
 ms = lambda: int((time.monotonic() - T0) * 1000)
 ALIGN = dict(y=1, b=4, n=2, q=2, i=4, u=4, x=8, t=8, d=8, h=4, s=4, o=4, g=1, v=1, a=4)
@@ -110,9 +111,17 @@ class Conn:
         assert s.lines[0].startswith(b'OK '), s.lines
         s.name = s.call('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus', 'Hello')['body'][0]
     def fill(s):
-        d = s.sock.recv(65536)
-        if not d: raise EOFError('the bus closed the connection')
-        s.buf += d
+        # One round, as libdbus reads: once the socket has input, all there is, until a read would wait.
+        select.select([s.sock], [], [])
+        got = 0
+        while True:
+            try: d = s.sock.recv(65536, socket.MSG_DONTWAIT)
+            except BlockingIOError: break
+            if not d:
+                if got: break
+                raise EOFError('the bus closed the connection')
+            s.buf += d
+            got += len(d)
         s.reads += 1
     def send(s, typ, fields, sig='', body=(), flags=0):
         Conn.serial += 1

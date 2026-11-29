@@ -241,8 +241,11 @@ export interface Service {
   requestName(name: string): boolean;
   /** Leaves the bus: its names go, calls to it are answered NoReply. */
   close(): void;
-  /** Resolves once process `name` has read all it was sent so far (at once for none, or a service). */
-  read(name: string): Promise<void>;
+  /**
+   * Resolves once process `name`, having read all it was sent so far, looks for more (ClientConnection.idle), or `ms`
+   * after it read it all without looking (at once for none, or a service).
+   */
+  idle(name: string, ms: number): Promise<void>;
   /** Whether connection `name` has a match rule that `msg` matches (Bus.onRule: when it adds one). */
   watches(name: string, msg: Omit<Outgoing, 'serial'>): boolean;
 }
@@ -398,12 +401,12 @@ export class Bus {
       },
       requestName: (n) => this.requestName(peer, n) === 1,
       close: () => this.drop(peer),
-      read: (n) => {
+      idle: (n, ms) => {
         const p = this.peers.get(n);
         const conn = p?.conn;
-        if (!p || !conn?.drained) return Promise.resolve();
-        const drained = () => conn.drained!();
-        return p.out.then(drained, drained);
+        if (!p || !conn?.idle) return Promise.resolve();
+        const idle = () => conn.idle!(ms);
+        return p.out.then(idle, idle);
       },
       watches: (n, msg) => {
         const owner = (x: string) => this.owner(x);
