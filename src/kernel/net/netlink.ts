@@ -136,10 +136,10 @@ function errorMsg(seq: number, pid: number, err: number, origHdr: Uint8Array): U
 
 /**
  * Handles a NETLINK_ROUTE request buffer (which may contain multiple 4-byte-aligned
- * netlink messages, as in Linux netlink_rcv_skb) and returns reply datagram(s).
+ * netlink messages, as in Linux netlink_rcv_skb), emitting reply datagrams until
+ * `emit` returns false (e.g. receive queue full).
  */
-export function netlinkReply(req: Uint8Array, pid: number): Uint8Array[] {
-  const out: Uint8Array[] = [];
+export function netlinkReply(req: Uint8Array, pid: number, emit: (pkt: Uint8Array) => boolean): void {
   const dv = new DataView(req.buffer, req.byteOffset, req.byteLength);
   let off = 0;
   while (off + 16 <= req.byteLength) {
@@ -151,7 +151,8 @@ export function netlinkReply(req: Uint8Array, pid: number): Uint8Array[] {
     const seq = dv.getUint32(off + 8, true);
     if (type === RTM_GETLINK) {
       if ((flags & NLM_F_DUMP) === NLM_F_DUMP) {
-        out.push(concat(NET_INTERFACES.map((i) => newlinkMsg(i, seq, pid, NLM_F_MULTI))), doneMsg(seq, pid));
+        if (!emit(concat(NET_INTERFACES.map((i) => newlinkMsg(i, seq, pid, NLM_F_MULTI))))) return;
+        if (!emit(doneMsg(seq, pid))) return;
       } else {
         const ifiIndex = nlmsgLen >= 32 ? dv.getInt32(off + 20, true) : 0;
         let iface = ifiIndex > 0 ? interfaceByIndex(ifiIndex) : undefined;
@@ -159,7 +160,7 @@ export function netlinkReply(req: Uint8Array, pid: number): Uint8Array[] {
           const name = readIfnameAttr(msg, 32);
           if (name) iface = interfaceByName(name);
         }
-        out.push(iface ? newlinkMsg(iface, seq, pid, 0) : errorMsg(seq, pid, E.NODEV, msg));
+        if (!emit(iface ? newlinkMsg(iface, seq, pid, 0) : errorMsg(seq, pid, E.NODEV, msg))) return;
       }
     } else if (type === RTM_GETADDR) {
       if ((flags & NLM_F_DUMP) === NLM_F_DUMP) {
@@ -172,17 +173,16 @@ export function netlinkReply(req: Uint8Array, pid: number): Uint8Array[] {
             }
           }
         }
-        if (msgs.length > 0) out.push(concat(msgs));
-        out.push(doneMsg(seq, pid));
+        if (msgs.length > 0 && !emit(concat(msgs))) return;
+        if (!emit(doneMsg(seq, pid))) return;
       } else {
-        out.push(errorMsg(seq, pid, E.OPNOTSUPP, msg));
+        if (!emit(errorMsg(seq, pid, E.OPNOTSUPP, msg))) return;
       }
     } else {
-      out.push(errorMsg(seq, pid, E.OPNOTSUPP, msg));
+      if (!emit(errorMsg(seq, pid, E.OPNOTSUPP, msg))) return;
     }
     const step = align4(nlmsgLen);
     if (step > req.byteLength - off) break;
     off += step;
   }
-  return out;
 }

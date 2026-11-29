@@ -540,6 +540,40 @@ try:
     assert got_enobufs == 1, f"expected 1 ENOBUFS, got {got_enobufs}"
     assert 0 < got_msgs <= 256, f"queued messages exceeded cap: {got_msgs}"
     assert got_bytes <= 256 * 1024, f"queued bytes exceeded cap: {got_bytes}"
+
+    # Single 1 MiB send containing 65,000 RTM_GETLINK requests must stop once the queue fills (not spin >1s).
+    import time
+    burst = struct.pack("=IHHII", 16, 18, 0x301, 1, 0) * 65000
+    t0 = time.perf_counter()
+    nl.sendto(burst, (0, 0))
+    ms1 = (time.perf_counter() - t0) * 1000
+    assert ms1 < 500, f"65k netlink burst blocked kernel for {ms1:.1f} ms"
+    # Consume ENOBUFS and 1 message, then send the 65k burst again (only 1 slot free).
+    try:
+        nl.recv(65536)
+    except OSError as e:
+        assert e.errno == errno.ENOBUFS, e
+    else:
+        raise AssertionError("expected ENOBUFS after 65k burst")
+    _ = nl.recv(65536)
+    t1 = time.perf_counter()
+    nl.sendto(burst, (0, 0))
+    ms2 = (time.perf_counter() - t1) * 1000
+    assert ms2 < 500, f"second 65k netlink burst blocked kernel for {ms2:.1f} ms"
+    got_enobufs2 = 0
+    got_msgs2 = 0
+    while True:
+        try:
+            nl.recv(65536)
+            got_msgs2 += 1
+        except OSError as e:
+            if e.errno == errno.ENOBUFS:
+                got_enobufs2 += 1
+            elif e.errno == errno.EAGAIN:
+                break
+            else:
+                raise
+    assert got_enobufs2 == 1 and 0 < got_msgs2 <= 256, (got_enobufs2, got_msgs2)
 finally:
     nl.close()
 print("ok")

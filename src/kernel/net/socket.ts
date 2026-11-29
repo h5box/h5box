@@ -709,14 +709,15 @@ export class Socket extends File implements ScmHolder {
           return data.byteLength;
         }
         const from: SockAddr = { family: A.AF_NETLINK, pid: 0, groups: 0 };
-        for (const pkt of netlinkReply(data, this.local.pid ?? 0)) {
+        netlinkReply(data, this.local.pid ?? 0, (pkt) => {
           if (this.datagrams.length >= DGRAM_QUEUE || this.datagramBytes + pkt.byteLength > RX_CAPACITY) {
             this.soError = E.NOBUFS;
             this.rx.readWait.wake();
-            break;
+            return false;
           }
           this.queueDatagram(pkt, from, null);
-        }
+          return true;
+        });
         return data.byteLength;
       }
       if (this.domain === A.AF_UNIX && !this.peer) return this.sendUnixDatagram(task, data, flags, to, anc);
