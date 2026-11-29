@@ -53,9 +53,12 @@ interface ModuleShape {
 
 const DYNAMIC_IMPORT = /\bimport\s*\(/;
 export const IMPORT_HOOK = '__h5box_import';
-/** A direct eval's code: `eval(x)` becomes `eval(__h5box_eval(x, referrer, option))`, still a direct eval. */
-const DIRECT_EVAL = /\beval\s*\(/;
+/** A direct eval's code: `eval(x)` becomes `(__h5box_deval(1),eval(__h5box_eval((__h5box_deval(0),x), referrer, option)))`, still a direct eval. */
+const DIRECT_EVAL = /\beval(?:\s|\)|\/\*[\s\S]*?\*\/)*\(/;
 const EVAL_HOOK = '__h5box_eval';
+const DIRECT_EVAL_HOOK = '__h5box_deval';
+/** True only between `__h5box_deval(1)` and the immediately following `eval` lookup (consumed by vm scopeProxy or cleared by `__h5box_deval(0)`). */
+export const directEvalState = { active: false };
 
 /** The file of the code that called `fn` (V8's stack trace API, or src/nodejs/stack.ts's; undefined where frames have no file). */
 export function callerFile(fn: Function): string | undefined {
@@ -117,6 +120,11 @@ export function createModuleWrapBinding(
   Object.defineProperty(globalThis, EVAL_HOOK, {
     value: (code: unknown, referrer: string | undefined, option: number): unknown =>
       typeof code === 'string' ? rewriteScript(code, referrer, options[option], /.*\/\/[#@] sourceURL=(\S+)/s.exec(code)?.[1]) : code,
+  });
+  Object.defineProperty(globalThis, DIRECT_EVAL_HOOK, {
+    value: (on: number) => {
+      directEvalState.active = on !== 0;
+    },
   });
 
   /**
@@ -188,17 +196,25 @@ export function createModuleWrapBinding(
 
   /** Rewrites the dynamic import() calls in `ast` (and import.meta, for a module), and direct evals' code. */
   const importEdits = (ast: AnyObject, referrer: string | undefined, symbol: unknown): Edit[] => {
-    const edits: Edit[] = [];
+    const replaces: Edit[] = [];
+    const opens: Edit[] = [];
+    const closes: Edit[] = [];
     const where = `${JSON.stringify(referrer)}, ${optionIndex(symbol)}`;
     walk().full(ast, (n: AnyObject) => {
-      if (n.type === 'ImportExpression') edits.push({ start: n.start, end: n.source.start, text: `${IMPORT_HOOK}(${where}, ` });
-      if (n.type === 'MetaProperty' && n.meta.name === 'import') edits.push({ start: n.start, end: n.end, text: '__h5box_meta()' });
-      const code = n.type === 'CallExpression' && n.callee.type === 'Identifier' && n.callee.name === 'eval' ? n.arguments[0] : null;
-      if (code && code.type !== 'SpreadElement') {
-        edits.push({ start: code.start, end: code.start, text: `${EVAL_HOOK}(` }, { start: code.end, end: code.end, text: `, ${where})` });
+      if (n.type === 'ImportExpression') replaces.push({ start: n.start, end: n.source.start, text: `${IMPORT_HOOK}(${where}, ` });
+      if (n.type === 'MetaProperty' && n.meta.name === 'import') replaces.push({ start: n.start, end: n.end, text: '__h5box_meta()' });
+      if (n.type === 'CallExpression' && !n.optional && n.callee.type === 'Identifier' && n.callee.name === 'eval') {
+        const code = n.arguments[0];
+        if (code && code.type !== 'SpreadElement') {
+          const closeOrder = -(n.start + 1);
+          opens.push({ start: code.start, end: code.start, text: `${EVAL_HOOK}((${DIRECT_EVAL_HOOK}(0),`, order: 1 });
+          closes.push({ start: code.end, end: code.end, text: `), ${where})`, order: closeOrder });
+          opens.push({ start: n.start, end: n.start, text: `(${DIRECT_EVAL_HOOK}(1),`, order: 1 });
+          closes.push({ start: n.end, end: n.end, text: ')', order: closeOrder });
+        }
       }
     });
-    return edits;
+    return [...replaces, ...closes, ...opens.reverse()];
   };
 
   function transform(src: string, url: string, symbol: unknown): ModuleShape {

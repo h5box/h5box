@@ -296,6 +296,151 @@ EOF`);
     assert.match(r.out, /vm-globals-ok/);
   });
 
+  it('evaluates indirect eval inside the vm context global scope while keeping direct eval local', async () => {
+    const r = await sh(`node - <<'EOF'
+      const assert = require('node:assert/strict');
+      const vm = require('node:vm');
+
+      const origMath = globalThis.Math;
+      const ctx = vm.createContext({ base: 10 });
+      const res = vm.runInContext(\`
+        (0, eval)('Math = 2');
+        const indirectThis = (0, eval)('this') === this;
+        const strictIndirectThis = (0, eval)('"use strict"; this') === this;
+        (0, eval)('"use strict"; var strictOnly = 99;');
+        const strictLeaked = 'strictOnly' in this;
+        const propThis = globalThis.eval('this') === globalThis;
+        const alias = eval;
+        const aliasThis = alias('this') === this;
+        const callThis = eval.call(null, 'this') === this;
+        const optThis = eval?.('this') === this;
+        const nonStr = (0, eval)(123);
+        const sameRef = eval === this.eval && eval === globalThis.eval;
+        const evalStr = Function.prototype.toString.call(eval);
+        let newEvalThrew = false;
+        try { new eval(); } catch (e) { newEvalThrew = e instanceof TypeError; }
+
+        // Indirect eval sees context globals, not enclosing function locals; sloppy var is configurable on context.
+        const indirectScope = (function () {
+          const secret = 77;
+          (0, eval)('var fromIndirect = 88');
+          return [(0, eval)('typeof secret'), (0, eval)('base')];
+        })();
+        const fromIndirectVal = this.fromIndirect;
+        const delIndirectVar = delete this.fromIndirect;
+
+        // Direct eval still accesses local variables, creates function-local var, and handles nesting/parens/0-arg.
+        // Spread eval(...['...']) is indirect in V8 and must still evaluate inside the context without touching outer realm.
+        const directScope = (function () {
+          const local = 41;
+          eval('var localVar = 1');
+          const nested = eval('eval("local + localVar")');
+          const directNested = eval(eval('"local + 2"'));
+          const directParen = (eval)('local + 3');
+          const spreadCtx = eval(...['base + 5']);
+          eval(...['Map = 6']);
+          const directZero = eval();
+          eval('(0, eval)("Set = 3")');
+          return [eval('local + localVar'), nested, directNested, directParen, spreadCtx, directZero];
+        })();
+
+        // Locally shadowed eval whose argument throws must not leave direct-eval tracking stuck on.
+        const localZeroLen = (function () {
+          const eval = (...a) => a.length;
+          try { eval((() => { throw new Error('arg'); })()); } catch {}
+          return eval();
+        })();
+        (0, eval)('JSON = 4');
+
+        // Direct eval inside new Function in context.
+        const fnDirect = new Function('a', 'return eval("a + base")')(5);
+
+        // Direct eval combined with await in both orders (await eval(...) and eval(await ...)).
+        const asyncEval = (async () => {
+          const a = await eval('Promise.resolve(11)');
+          const b = eval(await Promise.resolve('22'));
+          const arrow = async () => eval(await Promise.resolve('33'));
+          return [a, b, await arrow()];
+        })();
+
+        ({
+          ctxMath: Math,
+          ctxSet: Set,
+          ctxMap: Map,
+          ctxJSON: JSON,
+          fromIndirectVal,
+          delIndirectVar,
+          indirectThis,
+          strictIndirectThis,
+          strictLeaked,
+          propThis,
+          aliasThis,
+          callThis,
+          optThis,
+          nonStr,
+          sameRef,
+          evalStr,
+          newEvalThrew,
+          indirectScope,
+          directScope,
+          localZeroLen,
+          fnDirect,
+          asyncEval,
+        });
+      \`, ctx);
+
+      (async () => {
+        assert.equal(globalThis.Math, origMath, 'outer Math must not be corrupted');
+        assert.equal(Math.min(4, 2), 2);
+        assert.equal(typeof globalThis.Set, 'function', 'outer Set must not be corrupted');
+        assert.equal(typeof globalThis.Map, 'function', 'outer Map must not be corrupted');
+        assert.equal(typeof globalThis.JSON, 'object', 'outer JSON must not be corrupted');
+        assert.equal(globalThis.fromIndirect, undefined, 'indirect eval var must not leak to outer realm');
+        assert.equal(res.ctxMath, 2);
+        assert.equal(res.ctxSet, 3);
+        assert.equal(res.ctxMap, 6);
+        assert.equal(res.ctxJSON, 4);
+        assert.equal(res.fromIndirectVal, 88);
+        assert.equal(res.delIndirectVar, true);
+        assert.equal(res.indirectThis, true);
+        assert.equal(res.strictIndirectThis, true);
+        assert.equal(res.strictLeaked, false);
+        assert.equal(res.propThis, true);
+        assert.equal(res.aliasThis, true);
+        assert.equal(res.callThis, true);
+        assert.equal(res.optThis, true);
+        assert.equal(res.nonStr, 123);
+        assert.equal(res.sameRef, true);
+        assert.equal(res.evalStr, 'function eval() { [native code] }');
+        assert.equal(res.newEvalThrew, true);
+        assert.deepEqual(res.indirectScope, ['undefined', 10]);
+        assert.deepEqual(res.directScope, [42, 42, 43, 44, 15, undefined]);
+        assert.equal(res.localZeroLen, 0);
+        assert.equal(res.fnDirect, 15);
+        assert.deepEqual(await res.asyncEval, [11, 22, 33]);
+
+        // Self-assigned context eval keeps direct-eval semantics.
+        const selfAssigned = vm.runInContext(
+          'this.eval = this.eval; (function () { const k = 9; return eval("k"); })()',
+          vm.createContext({}),
+        );
+        assert.equal(selfAssigned, 9);
+
+        // Deleted eval in context rejects direct eval instead of running outer eval.
+        const delEvalThrew = vm.runInContext(
+          'delete this.eval; let ok = false; try { eval("Math = 99"); } catch (e) { ok = e instanceof TypeError || e instanceof ReferenceError; } ok;',
+          vm.createContext({}),
+        );
+        assert.equal(delEvalThrew, true);
+        assert.equal(globalThis.Math, origMath);
+
+        console.log('indirect-eval-ok');
+      })().catch((e) => { console.error(e); process.exit(1); });
+EOF`);
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /indirect-eval-ok/);
+  });
+
   it('shares one inotify descriptor across >1024 fs.watch handles and preserves per-watcher AsyncLocalStorage frames', async () => {
     const r = await sh(`node - <<'EOF'
       const assert = require('node:assert/strict');
