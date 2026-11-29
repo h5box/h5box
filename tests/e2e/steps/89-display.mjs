@@ -79,7 +79,7 @@ async function run({ frameUrl, client, w, h, sdl }) {
     let t0 = performance.now();
     await box.display.enable();
     r.enableMs = Math.round(performance.now() - t0);
-    r.env = { XDG_RUNTIME_DIR: box.env.XDG_RUNTIME_DIR, WAYLAND_DISPLAY: box.env.WAYLAND_DISPLAY };
+    r.env = { XDG_RUNTIME_DIR: box.env.XDG_RUNTIME_DIR, WAYLAND_DISPLAY: box.env.WAYLAND_DISPLAY, DBUS_SESSION_BUS_ADDRESS: box.env.DBUS_SESSION_BUS_ADDRESS };
     await box.writeFile('/tmp/wl.py', client);
     const proc = box.run('/usr/bin/python3', ['/tmp/wl.py', 'web', 'org.example.web', String(w), String(h), 'ffff00'], {
       onStdout: (d) => (r.out += decoder.decode(d)),
