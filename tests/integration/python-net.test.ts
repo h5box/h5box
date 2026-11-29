@@ -188,6 +188,32 @@ print("ok")
     assert.equal(out, 'ok\n');
   });
 
+  it('AF_UNIX bind("") autobinds a unique abstract address that peers can connect to', async () => {
+    const out = await py(
+      t,
+      `
+import re, socket
+
+with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s1, socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s2:
+    s1.bind("")
+    s2.bind(b"")
+    n1, n2 = s1.getsockname(), s2.getsockname()
+    assert isinstance(n1, bytes) and re.fullmatch(rb"\\x00[0-9a-f]{5}", n1), n1
+    assert isinstance(n2, bytes) and re.fullmatch(rb"\\x00[0-9a-f]{5}", n2), n2
+    assert n1 != n2
+    s1.listen(1)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as c:
+        c.connect(n1)
+        conn, _ = s1.accept()
+        with conn:
+            c.sendall(b"auto")
+            assert conn.recv(8) == b"auto"
+print("ok")
+`,
+    );
+    assert.equal(out, 'ok\n');
+  });
+
   it('no process faulted or called an unimplemented system call', () => {
     assert.deepEqual(problems(t), []);
   });

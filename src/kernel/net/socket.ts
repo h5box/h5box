@@ -65,6 +65,7 @@ export class NetStack {
   /** Every socket not yet closed, for /proc/net. */
   readonly sockets = new Set<Socket>();
   private nextEphemeral = 49152;
+  private nextAutobind = 1;
   /** Reaches hosts outside the box; null: only the box's own addresses are reachable. */
   readonly backend: NetBackend | null;
   /** The DNS server at 10.0.2.3, present with a backend. */
@@ -124,6 +125,17 @@ export class NetStack {
       if (!used.has(port)) return port;
     }
     throw new KError(E.ADDRINUSE);
+  }
+
+  /** Allocates an unused 5-hex-digit abstract UNIX address (unix(7) autobind). */
+  allocAbstractUnix(): string {
+    for (let i = 0; i < 0xfffff; i++) {
+      const id = this.nextAutobind;
+      this.nextAutobind = id >= 0xfffff ? 1 : id + 1;
+      const name = '\0' + id.toString(16).padStart(5, '0');
+      if (!this.abstractUnix.has(name)) return name;
+    }
+    throw new KError(E.NOSPC);
   }
 
   /**
@@ -287,11 +299,14 @@ export class Socket extends File implements ScmHolder {
     if (this.state !== 'new') throw new KError(E.INVAL);
     if (addr.family !== this.domain) throw new KError(E.AFNOSUPPORT);
     if (this.domain === A.AF_UNIX) {
-      const path = addr.path ?? '';
-      if (path.startsWith('\0')) {
+      let path = addr.path ?? '';
+      if (path.length === 0) {
+        path = this.net.allocAbstractUnix();
+        this.net.abstractUnix.set(path, this);
+      } else if (path.startsWith('\0')) {
         if (this.net.abstractUnix.has(path)) throw new KError(E.ADDRINUSE);
         this.net.abstractUnix.set(path, this);
-      } else if (path.length > 0) {
+      } else {
         this.net.host.bindUnixPath(task, path, this);
       }
       this.unixPath = path;
