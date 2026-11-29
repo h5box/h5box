@@ -1212,7 +1212,7 @@ frame 模式下外壳收不到内核给嵌入方的事件，像“启动中”�
 浏览器 RSS 397 → 2366 MB ／ 401 → 741 MB（只起那 8 个 Python 进程各问一次就是 398 → 631 MB），最长任务 127 ／ 64 ms，
 帧 234 帧 14.9 s ／ 293 帧 4.9 s（约 60 帧／秒），页面往返最长 3329 ／ 11 ms。答案走同一个
 `checkAnswer`（`pick.ts`），处理函数的答案也一样。接线在内核一侧：显示把自己（`pick(o, shown)`，`shown` 听到框的窗口号，作废时 portal 用显示的 `close()` 关它）经
-`bus-gate.ts` 交给 `portal.ts`。`gzip -9`：`display.js` 45 462 → 45 499（+37，只这一个挂钩；之后框一出现就带默认标题 → 45 634；并上 6264512 的主干后 46 051，`DISPLAY_GZ` 定为 46 200），
+`bus-gate.ts` 交给 `portal.ts`。`gzip -9`：`display.js` 45 462 → 45 499（+37，只这一个挂钩；之后框一出现就带默认标题 → 45 634；并上 6264512 的主干后 46 051，`DISPLAY_GZ` 定为 46 200；并上窗口贴边之后 46 937，定为 47 100），
 `display.bus.js` 12 873 → 13 158（接线、上限，`pick.ts` 的检查），`desktop.js`、`desktop.files.js`、`desktop.notepad.js`、`desktop.tasks.js` 一字节不变。
 测试：单元 `session-bus.test.ts` 4 例（选项到 `PickOptions`、答案检查共用、作废与窗口没了与没有外壳、上限、谁来答的先后与切换，各自去掉实现时败过）、
 `display.test.ts` 1 例（真显示接上桌面页面：盖在发起窗口上、同窗口第二个 2、页面的答案成为 URI、`Close` 关框、有处理函数时不出框）；
