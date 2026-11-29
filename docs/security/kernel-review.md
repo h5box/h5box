@@ -450,6 +450,8 @@ architecture.md 把塞满缓存只算作“多读几次”。修法：读正文�
 `src/kernel/sys/signal.ts:99-116` 直接 `setTimeout(valueMs)`，不像 `wait.ts`、`timerfd.ts` 那样截断。`alarm(3000000)`（35 天）当即 `SIGALRM` 结束进程；带间隔时每 1 毫秒一次。
 证据：`kernel-repro/proc-alarm/alarm.test.ts`（Node 报 `TimeoutOverflowWarning … set to 1`）。修法：照 `wait.ts` 分段（`MAX_TIMER_MS`）。
 
+处理：已修（tests/integration/syscalls.test.ts 的 K31 一条；`armTimer` 照 `wait.ts` 分段，2^31 毫秒以内的计时器照旧一段）。
+
 ### K32 `prctl` 一律成功；spawn 的预留泄漏（低，代码）
 
 - `src/kernel/sys/process.ts:203-213`：除了 `PR_SET_NAME`/`PR_GET_NAME` 都返回 0。`PR_SET_SECCOMP`、`PR_SET_NO_NEW_PRIVS` 假装生效，以此自我收窄权限的程序（sshd 的 privsep 一类）就在没有收窄的情况下继续；

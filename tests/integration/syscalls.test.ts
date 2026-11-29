@@ -170,6 +170,28 @@ describe('syscall behaviour', () => {
     }
   });
 
+  it('a real-time timer past 2^31 ms waits as long as it says, in stages (K31)', async () => {
+    const k = t.kernel;
+    const p = await k.spawn({ path: '/bin/sleep', argv: ['sleep', '100'], env: [], uid: 0, gid: 0 });
+    const task = k.tasks.get(p.pid)!;
+    const warnings: string[] = [];
+    const warned = (w: Error) => warnings.push(w.name);
+    process.on('warning', warned);
+    try {
+      // Linux: alarm(3000000) rings after 3000000 s; here it rang at once (Node caps a timer at 2^31 - 1 ms).
+      const days35 = 3_000_000_000;
+      k.handlers[K.setitimer](task, A.ITIMER_REAL, days35, 0);
+      await new Promise((r) => setTimeout(r, 100));
+      assert.equal(p.state, 'running');
+      const left = (k.handlers[K.getitimer](task, A.ITIMER_REAL) as { value: number }).value;
+      assert.ok(left > days35 - 10_000 && left <= days35, `${left} ms left`);
+      assert.deepEqual(warnings, []);
+    } finally {
+      process.off('warning', warned);
+      k.sendSignal(p, A.SIG.KILL);
+    }
+  });
+
   it('an open through /proc/<pid>/fd/<n> of a file with no path gets no more than it asks for (K19)', async () => {
     const k = t.kernel;
     const { vfs } = k;

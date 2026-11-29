@@ -14,7 +14,7 @@ export interface Sleeper {
 }
 
 /** The longest delay a host timer takes; anything above it fires immediately. */
-const MAX_TIMER_MS = 0x7fffffff;
+export const MAX_TIMER_MS = 0x7fffffff;
 
 export class Waiter {
   private queues: WaitQueue[] = [];
