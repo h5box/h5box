@@ -1201,8 +1201,14 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     // 7. Both show the files as they are now: what a program in the box makes, writes and removes comes and goes by itself.
     await click(p, s.windows[0].side.find((b) => b.name === 'Desktop'));
     s = await shows(p, frame, 'the window on ~/Desktop again', (x) => x.windows[0].crumbs.at(-1).text === 'Desktop' && row(x, 'memo.txt'));
-    // (The desktop's in the order of where they are: one was put elsewhere on it, above.)
-    assert.deepEqual(rowsOf(s).sort(), s.desk.filter((i) => !['usb', 'Recycle Bin', 'This PC'].includes(i.name)).map((i) => i.name).sort(), 'the same items');
+    // The same items; each in its own order: the window by its column (by name, folders first), the desktop by where they
+    // are (down each column, then the next: one was put elsewhere on it, above), which is the order they are read in.
+    const kinds = await p.evaluate(() => window.box.readDirectory('/root/Desktop'));
+    const folders = new Set(kinds.filter((e) => e.type === 'directory').map((e) => e.name));
+    const byName = new Intl.Collator('en-US', { numeric: true, sensitivity: 'base' });
+    assert.deepEqual([...rowsOf(s)].sort(), s.desk.filter((i) => !['usb', 'Recycle Bin', 'This PC'].includes(i.name)).map((i) => i.name).sort(), 'the same items');
+    assert.deepEqual(rowsOf(s), [...rowsOf(s)].sort((a, b) => folders.has(b) - folders.has(a) || byName.compare(a, b)), 'the window: by name, folders first');
+    assert.deepEqual(s.desk.map((i) => i.name), [...s.desk].sort((a, b) => Math.round(a.x) - Math.round(b.x) || a.y - b.y).map((i) => i.name), 'the desktop: by where they are');
     await p.evaluate(() => window.box.exec('mkdir -p /root/Desktop/made /root/Desktop/up/mid/low && touch /root/Desktop/made.log'));
     s = await shows(p, frame, 'what a program made, in both', (x) => icon(x, 'made') && icon(x, 'made.log') && row(x, 'made') && row(x, 'made.log') && row(x, 'up'), 5000);
     assert.equal(row(s, 'made.log').cells[2], '0 B');
