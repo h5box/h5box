@@ -19,7 +19,7 @@ import { CARDS_STYLE } from './cards.ts';
 import { restoreItems } from './engine.ts';
 import { dirOf, join } from './client.ts';
 import type { Item, Listing } from './model.ts';
-import { jpegSize, NOTEPAD_MAX, pictureSize, sizeText, textOf, timeText } from './open.ts';
+import { jpegSize, pictureSize, sizeText, textOf, timeText } from './open.ts';
 import { BY } from './place.ts';
 import { Every, meter, ROOM_MS, roomOf, showProperties, storageText, typeText as typeOfItem } from './props.ts';
 import type { FileShell, MenuItem } from './shell.ts';
@@ -907,20 +907,6 @@ export function download(shell: FileShell, layer: HTMLElement, items: Item[]): v
   const list = items.filter((i) => i.entry && !i.dir).map((i) => ({ path: i.path, size: i.entry!.size }));
   if (items.some((i) => i.dir)) shell.say(windowWords(shell.lang).noFolderDownload);
   if (list.length) shell.ops.download(list, layer);
-}
-
-/**
- * Opens a file no application opens that may be a text (FileShell.open): in the notepad where it is one (what its name
- * says is text and is none is said so; one whose name does not say and whose bytes are none is downloaded); one too
- * large previewed, its start.
- */
-export async function edit(shell: FileShell, layer: HTMLElement, item: Item): Promise<void> {
-  const kind = shell.previewOf(item.name);
-  if (kind === 'download') return download(shell, layer, [item]);
-  if ((await shell.files.stat(item.path)).size > NOTEPAD_MAX) return preview(shell, layer, item);
-  // Named a text and none: said so (the menu said Notepad), not downloaded unasked; one whose name does not say is downloaded.
-  if (textOf(await shell.files.read(item.path, 0, NOTEPAD_MAX), shell.lang, kind === 'sniff') === null) return kind === 'sniff' ? download(shell, layer, [item]) : shell.say(fill(shell.words.notTextFile, { name: item.name }));
-  shell.notepad(item.path);
 }
 
 /**

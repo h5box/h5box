@@ -9,7 +9,7 @@
 
 import { codeOf, dirOf, idOf, join, nameOf, within, type FileEntry, type Files, type Id } from './client.ts';
 import { TRASH } from '../home.ts';
-import { badName } from './open.ts';
+import { badName, freeName } from './open.ts';
 
 /** The engine of the tasks (engine.ts), which the file windows' script brings (desktop.files.js). */
 export type Engine = typeof import('./engine.ts');
@@ -257,6 +257,33 @@ export class Ops {
     return t;
   }
 
+  /** The names directory `dir` has, as far as one listing says: which to try first, no more (fresh()). */
+  async names(dir: string): Promise<Set<string>> {
+    return new Set((await this.files.list(dir)).map((e) => e.name));
+  }
+
+  /**
+   * Makes something in `dir` by a name that is free there: `name`, or where that is taken "name (2)", "name (3)", …
+   * (before a file's extension; `tree`: a directory's whole name). `make` makes it at the path it is given, or throws
+   * EEXIST: the name is taken, and the next is tried, `most` names in all (1: that name or none). `taken`: the names known to be taken (it
+   * learns those found so). The path it was made at.
+   */
+  async fresh(dir: string, name: string, tree: boolean, taken: Set<string>, make: (path: string) => Promise<void>, most = TRIES): Promise<string> {
+    for (let tries = 1; ; tries++) {
+      const free = most === 1 ? name : freeName(name, taken, tree);
+      taken.add(free);
+      try {
+        await make(join(dir, free));
+        return join(dir, free);
+      } catch (err) {
+        if (codeOf(err) === 'EEXIST' && tries < most) continue;
+        // Not made, and not for its name: the name is as free as it was.
+        if (codeOf(err) !== 'EEXIST') taken.delete(free);
+        throw err;
+      }
+    }
+  }
+
   /**
    * Copies or moves `sources` into directory `dest`, each under its name, or a free one where that is taken (a copy
    * beside itself: "a (2).txt"). A move within one file system is a rename, which replaces nothing; across two, a copy
@@ -324,14 +351,18 @@ export class Ops {
     return this.run('download', nameOf(sources[0]?.path ?? ''), sources.length, undefined, new Set(), async (t, check) => (await this.engine()).download(this, t, check, sources, save));
   }
 
-  /** A new directory in `dir` named `name`, or by a free name made of it: its path (the engine's mkdir()). */
+  /** A new directory in `dir` named `name`, or by a free name made of it: its path. */
   async mkdir(dir: string, name: string): Promise<string> {
-    return (await this.engine()).mkdir(this, dir, name);
+    const path = await this.fresh(dir, name, true, await this.names(dir), (to) => this.files.mkdir(to));
+    this.changed([dir]);
+    return path;
   }
 
-  /** A new empty file in `dir` named `name`, or by a free name made of it: its path (the engine's create()). */
+  /** A new empty file in `dir` named `name`, or by a free name made of it: its path. */
   async create(dir: string, name: string): Promise<string> {
-    return (await this.engine()).create(this, dir, name);
+    const path = await this.fresh(dir, name, false, await this.names(dir), (to) => this.files.write(to, new Uint8Array(0), 'new'));
+    this.changed([dir]);
+    return path;
   }
 
   /** Gives `path` the name `name` in its directory: the new path. EEXIST where the directory has that name (nothing is replaced: the box says so as it renames). */

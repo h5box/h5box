@@ -1451,53 +1451,45 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
   };
 
   /**
-   * What waits for the file windows' script (desktop.files.js) while it comes, held here: a new folder (the pointer says
-   * that it waits; once it is there, the folder is made and its name is to be changed), a text opened (in the notepad
-   * once it is there). Nothing is lost, nothing done twice.
+   * What answers at once does not wait for the file windows' script (desktop.files.js), held here all along: a new
+   * folder made and its name to change (Ctrl+Shift+N), a text opened in the notepad (Enter). Once it comes, nothing is
+   * done twice.
    */
-  const waits = async (p, frame, label) => {
-    const hold = async (q) => {
-      let letGo = null;
-      const held = new Promise((r) => (letGo = r));
-      const asked = [];
-      await q.context().route(/\/desktop\.files\.js(\?[^/]*)?$/, async (route) => {
-        asked.push(route.request().url());
-        await held;
-        return route.continue();
-      });
-      return { asked, letGo: () => letGo() };
-    };
-    const icon = (x, name) => x.desk.find((i) => i.name === name);
-    const settled = (q) => screenOf(q, frame).evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
-    // 1. A new folder on the desktop (Ctrl+Shift+N): the pointer waits, nothing is made; then made, its name to change.
-    let h = await hold(p);
+  const held = async (p, frame, label) => {
+    let letGo = null;
+    const asked = [];
+    const comes = new Promise((r) => (letGo = r));
+    await p.context().route(/\/desktop\.files\.js(\?[^/]*)?$/, async (route) => {
+      asked.push(route.request().url());
+      await comes;
+      return route.continue();
+    });
     await start(p, frame);
-    if (!reachable(p, frame)) return skip(`file windows (${label}): a new folder and a text opened while the file windows' script comes`, UNREACHABLE);
+    if (!reachable(p, frame)) return skip(`file windows (${label}): a new folder and a text opened while the file windows' script is held`, UNREACHABLE);
+    const icon = (x, name) => x.desk.find((i) => i.name === name);
     let s = await shows(p, frame, 'the desktop', (x) => icon(x, 'note.txt'));
     const normal = s.deskCursor;
-    await until(p, 'the script asked for ahead (held)', async () => h.asked.length === 1);
-    const [l, t, w, ht] = s.deskRect;
-    await click(p, { x: l + w - 30, y: t + ht - 30 });
+    // Asked for ahead (PRELOAD_MS), and held from here on.
+    await until(p, 'the script asked for ahead (held)', async () => asked.length === 1);
+    const [l, t, w, h] = s.deskRect;
+    await click(p, { x: l + w - 30, y: t + h - 30 });
     await press(p, 'Control+Shift+N');
-    s = await shows(p, frame, 'the pointer waits', (x) => x.deskCursor === 'progress');
-    assert.deepEqual([await exists(p, '/root/Desktop/New folder'), s.rename], [false, null]);
-    h.letGo();
     s = await shows(p, frame, 'the folder made, its name to change', (x) => x.rename === 'New folder' && icon(x, 'New folder'));
-    assert.deepEqual([s.deskCursor, h.asked.length, (await dirNames(p, '/root/Desktop')).filter((n) => n.startsWith('New'))], [normal, 1, ['New folder']], 'made once');
+    assert.equal(s.deskCursor, normal, 'the pointer does not wait');
     await press(p, 'Escape');
-    // 2. A text opened (Enter on note.txt) before the script is there: in the notepad once it is.
-    const q = await open();
-    h = await hold(q);
-    await start(q, frame);
-    s = await shows(q, frame, 'the desktop', (x) => icon(x, 'note.txt'));
-    await until(q, 'the script asked for ahead (held)', async () => h.asked.length === 1);
-    await click(q, icon(s, 'note.txt'));
-    await press(q, 'Enter');
-    await settled(q);
-    assert.deepEqual((await state(q, frame)).notepads, []);
-    h.letGo();
-    s = await shows(q, frame, 'the text in the notepad', (x) => x.notepads.length === 1 && x.notepads[0] === 'note');
-    assert.deepEqual([(await windows(q)).filter((x) => x.kind === 'notepad').length, s.violations], [1, []]);
+    await click(p, icon(s, 'note.txt'));
+    await press(p, 'Enter');
+    s = await shows(p, frame, 'the text in the notepad', (x) => x.notepads.length === 1 && x.notepads[0] === 'note');
+    assert.equal(asked.length, 1, 'still held');
+    letGo();
+    await until(p, 'the script there', () => screenOf(p, frame).evaluate(() => performance.getEntriesByType('resource').some((e) => /\/desktop\.files\.js/.test(e.name))));
+    await screenOf(p, frame).evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    s = await state(p, frame);
+    assert.deepEqual(
+      [(await dirNames(p, '/root/Desktop')).filter((n) => n.startsWith('New')), (await windows(p)).filter((x) => x.kind === 'notepad').length, s.notepads.length, s.violations],
+      [['New folder'], 1, 1, []],
+      'done once',
+    );
   };
 
   const large = async (p, frame, label) => {
@@ -1988,9 +1980,12 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
       await p.evaluate(() => window.box.exec('true'));
       assert.equal(free(await state(p, frame)), before, 'not read again while minimized');
       // Back in sight: read at once (its last read was long ago), not when the next 5 s of a timer kept all along come due.
+      // The clock moves once the window is shown again: the timer of that read is set as the layout comes, and before it
+      // the stopped clock would move for nothing.
       await call(p, 'update', pc, { state: 'normal' });
+      await shows(p, frame, 'in sight again', (x) => x.windows[0].shown);
       await clock.runFor(100);
-      s = await shows(p, frame, 'read again once in sight', (x) => x.windows[0].shown && free(x) !== before);
+      s = await shows(p, frame, 'read again once in sight', (x) => free(x) !== before);
       await p.evaluate(() => window.box.exec('rm /root/fill'));
       const after = free(s);
       await clock.runFor(3500);
@@ -2061,9 +2056,9 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
         const p = await open();
         await late(p, frame, label);
       });
-      await step(`file windows (${label}): a new folder and a text opened while the file windows' script comes: done once it is there`, async () => {
+      await step(`file windows (${label}): a new folder and a text opened while the file windows' script is held: at once, and once`, async () => {
         const p = await open();
-        await waits(p, frame, label);
+        await held(p, frame, label);
       });
       await step(`file windows (${label}): the desktop full (its last tile), a directory of ten thousand (only the rows in sight in the page)`, async () => {
         const p = await open();

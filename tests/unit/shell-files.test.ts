@@ -728,11 +728,13 @@ describe("the desktop's files: what each of its two scripts holds (scripts/build
     assert.ok(code.includes('.f-task strong') && !code.includes('.f-task progress') && !code.includes('toast limit') && !code.includes('.f-task .x') && !code.includes('createObjectURL') && !('src/display/page-drop.ts' in inputs), JSON.stringify(inputs));
     // Nor the desktop's 排序方式 (its menu comes with what orders the icons).
     for (const word of [opWords('en').deleteNote, opWords('en').copying, opWords('en').trash.emptyFailed, pickerWords('en').replace, pickerWords('zh').readOnly, 'Sort by', 'Date modified']) assert.ok(!code.includes(word), word);
-    // Nor the question before something goes (window.ts ask()), what a drag draws and says, the details' cells, a download's word, what tells a text by its bytes (window.ts edit()), the trash's restore.
-    for (const word of ['alertdialog', '.f-dialog', '.f-ghost', '.fv .icon i {', windowWords('en').moveTo, windowWords('en').noFolderDownload, opWords('en').trash.unknownLeft, 'utf-16le']) assert.ok(!code.includes(word), word);
+    // Nor the question before something goes (window.ts ask()), what a drag draws and says, the details' cells, a download's word, the trash's restore.
+    for (const word of ['alertdialog', '.f-dialog', '.f-ghost', '.fv .icon i {', windowWords('en').moveTo, windowWords('en').noFolderDownload, opWords('en').trash.unknownLeft]) assert.ok(!code.includes(word), word);
     // Nor the keys for windows past a look at the modifiers: the panel, show desktop's account, Meta+arrows (winkeys.ts, docs/desktop.md 切换窗口与显示桌面).
     assert.ok(!('src/display/winkeys.ts' in inputs), 'winkeys');
     for (const word of [windowWords('zh').switchWindows, '.switch {', 'tiled-left']) assert.ok(!code.includes(word), word);
+    // Nor the trash's entries to its tasks, which only the engine calls (engine.ts putAll(), restoreAll(), purgeAll()): what each leaves in the code.
+    for (const word of ['kind:"trash"', '.putting.add(', '"restore"', '.forget(']) assert.ok(!code.includes(word), word);
     const { gzipSync } = await import('node:zlib');
     const gz = gzipSync(bytes, { level: 9 }).byteLength;
     assert.ok(gz <= DESKTOP_GZ, `desktop.js: ${gz} bytes gzipped, over ${DESKTOP_GZ}: ${JSON.stringify(inputs)}`);
