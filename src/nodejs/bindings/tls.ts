@@ -127,6 +127,8 @@ function signedBy(rt: Runtime, c: Certificate, issuer: Certificate): boolean {
   }
   return ok;
 }
+/** A root: issued by itself and signed with its own key (a key-rollover certificate is only the former). */
+const selfSigned = (rt: Runtime, c: Certificate): boolean => c.selfIssued && signedBy(rt, c, c);
 
 class Anchors {
   readonly ders: Uint8Array[];
@@ -153,10 +155,10 @@ class Anchors {
     const matches = this.parse().filter((a) => same(a.subjectRaw, c.issuerRaw) && (!rt || signedBy(rt, c, a)));
     return matches.find((a) => a.selfIssued) ?? matches[0];
   }
-  /** Whether `c` matches a self-issued root anchor in this trust store. */
-  hasSelfSignedAnchor(c: Certificate): boolean {
+  /** Whether `c` matches a self-signed root anchor in this trust store. */
+  hasSelfSignedAnchor(c: Certificate, rt: Runtime): boolean {
     return this.parse().some(
-      (a) => a.selfIssued && (same(a.raw, c.raw) || (same(a.subjectRaw, c.subjectRaw) && same(a.spki, c.spki))),
+      (a) => (same(a.raw, c.raw) || (same(a.subjectRaw, c.subjectRaw) && same(a.spki, c.spki))) && selfSigned(rt, a),
     );
   }
   free(lib: Lib): void {
@@ -276,8 +278,8 @@ class Context {
   }
 
   hasSelfSignedAnchor(c: Certificate): boolean {
-    if (this.ownAnchors.length) return (this.anchors ??= new Anchors(this.ownAnchors)).hasSelfSignedAnchor(c);
-    return this.useRoots ? rootStore(this.rt).hasSelfSignedAnchor(c) : false;
+    if (this.ownAnchors.length) return (this.anchors ??= new Anchors(this.ownAnchors)).hasSelfSignedAnchor(c, this.rt);
+    return this.useRoots ? rootStore(this.rt).hasSelfSignedAnchor(c, this.rt) : false;
   }
 
   identity(lib: Lib): [number, number] {
@@ -1681,7 +1683,7 @@ export function createTlsWrapBinding(streams: StreamContext): Binding {
       const trust = completeFromTrust ? (this.trustCtx ?? this.ctx) : null;
       const out: Certificate[] = [this.chain[0]];
       let cur = this.chain[0];
-      while (!cur.selfIssued && out.length < 10) {
+      while (!selfSigned(rt, cur) && out.length < 10) {
         let next: Certificate | undefined;
         if (trust) {
           next = trust.issuerOf(cur, rt);

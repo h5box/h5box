@@ -1852,4 +1852,81 @@ describe('Node.js runtime: TLS compatibility', { skip }, () => {
     assert.equal(r.code, 0, `exit ${r.code}\n${r.stderr}`);
     assert.deepEqual(JSON.parse(r.stdout), { ok: true });
   });
+
+  it('a key-rollover certificate (self-issued, not self-signed) leads on to the root, and is no root itself', async () => {
+    const out = await pkiCases(t, `
+      const root = kp(), next = kp();
+      const rootPem = makeCert(1, 'RollRoot', 'RollRoot', root.publicKey, root.privateKey, true, null, root.publicKey);
+      const rollPem = makeCert(2, 'RollRoot', 'RollRoot', next.publicKey, root.privateKey, true, null, root.publicKey);
+      const leafPem = makeCert(3, 'leaf.test', 'RollRoot', leafKP.publicKey, next.privateKey, false, 'leaf.test', next.publicKey);
+      return {
+        trustRoot: (await dial(leafPem + rollPem, { ca: rootPem })).result,
+        trustRollover: (await dial(leafPem, { ca: rollPem })).result,
+      };
+    `);
+    // As OpenSSL: the chain goes on past the rollover certificate, which as the only anchor is a partial chain.
+    assert.deepEqual(out, { trustRoot: 'OK', trustRollover: 'UNABLE_TO_GET_ISSUER_CERT' });
+  });
 });
+
+/** In-box helpers for the chain and CRL cases: DER certificates and CRLs signed with P-256, and one TLS dial. */
+const PKI = `
+  const crypto = require('crypto');
+  const tls = require('tls');
+  const derLen = (n) => {
+    if (n < 128) return Buffer.from([n]);
+    const b = [];
+    for (let v = n; v > 0; v >>= 8) b.unshift(v & 0xff);
+    return Buffer.from([0x80 | b.length, ...b]);
+  };
+  const tlv = (tag, body) => Buffer.concat([Buffer.from([tag]), derLen(body.length), body]);
+  const seq = (...p) => tlv(0x30, Buffer.concat(p));
+  const set = (...p) => tlv(0x31, Buffer.concat(p));
+  const int = (n) => tlv(0x02, Buffer.from([n]));
+  const oid = (b) => tlv(0x06, Buffer.from(b));
+  const bits = (b) => tlv(0x03, Buffer.concat([Buffer.from([0]), b]));
+  const cn = (s) => seq(set(seq(oid([0x55, 0x04, 0x03]), tlv(0x0c, Buffer.from(s)))));
+  const alg = seq(oid([0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02]));
+  const utc = (ms) => tlv(0x17, Buffer.from(new Date(ms).toISOString().replace(/^\\d\\d|[-:T]|\\.\\d+/g, '')));
+  const pem = (label, der) =>
+    '-----BEGIN ' + label + '-----\\n' + der.toString('base64').match(/.{1,64}/g).join('\\n') + '\\n-----END ' + label + '-----\\n';
+  const kp = () => crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  const keyId = (pub) => crypto.createHash('sha1').update(pub.export({ type: 'spki', format: 'der' })).digest();
+  // issuerPub: the signer's public key, named in the authority key identifier (as CAs do).
+  const makeCert = (serial, subject, issuer, pubKey, signKey, isCa, sanDns, issuerPub) => {
+    const exts = [seq(oid([0x55, 0x1d, 0x13]), tlv(0x01, Buffer.from([0xff])), tlv(0x04, seq(tlv(0x01, Buffer.from([isCa ? 0xff : 0x00]))))),
+      seq(oid([0x55, 0x1d, 0x0e]), tlv(0x04, tlv(0x04, keyId(pubKey)))),
+      seq(oid([0x55, 0x1d, 0x23]), tlv(0x04, seq(tlv(0x80, keyId(issuerPub)))))];
+    if (sanDns) exts.push(seq(oid([0x55, 0x1d, 0x11]), tlv(0x04, seq(tlv(0x82, Buffer.from(sanDns))))));
+    const tbs = seq(tlv(0xa0, int(2)), int(serial), alg, cn(issuer), seq(utc(Date.now() - 864e5), utc(Date.now() + 864e7)),
+      cn(subject), pubKey.export({ type: 'spki', format: 'der' }), tlv(0xa3, seq(...exts)));
+    return pem('CERTIFICATE', seq(tbs, alg, bits(crypto.sign('sha256', tbs, signKey))));
+  };
+  const makeCrl = (issuer, signKey, thisUpd, nextUpd, revoked) => {
+    const parts = [int(1), alg, cn(issuer), utc(thisUpd), utc(nextUpd)];
+    if (revoked.length) parts.push(seq(...revoked.map((n) => seq(int(n), utc(Date.now() - 864e5)))));
+    const tbs = seq(...parts);
+    return pem('X509 CRL', seq(tbs, alg, bits(crypto.sign('sha256', tbs, signKey))));
+  };
+  const leafKP = kp();
+  const leafKey = leafKP.privateKey.export({ type: 'pkcs8', format: 'pem' });
+  const dial = (cert, opts) => new Promise((resolve) => {
+    const srv = tls.createServer({ key: leafKey, cert }, (s) => s.end('ok'));
+    srv.listen(0, '127.0.0.1', () => {
+      let session = null;
+      const c = tls.connect({ host: '127.0.0.1', port: srv.address().port, servername: 'leaf.test', ...opts });
+      c.on('session', (s) => { session ??= s; });
+      c.on('secureConnect', () => { c.result = c.authorized ? 'OK' : c.authorizationError.code; });
+      c.on('error', (e) => { c.result = e.code; });
+      c.resume();
+      c.on('close', () => { srv.close(); resolve({ result: c.result + (c.isSessionReused() ? ' (resumed)' : ''), session }); });
+    });
+  });
+`;
+
+async function pkiCases(t: TestKernel, body: string): Promise<unknown> {
+  t.kernel.writeFile('/tmp/pki-case.js', `${PKI}\n(async () => { console.log(JSON.stringify(await (async () => { ${body} })())); })();`, 0o644);
+  const r = await t.exec(['/usr/bin/node', '/tmp/pki-case.js'], { cwd: '/tmp' });
+  assert.equal(r.code, 0, `exit ${r.code}\n${r.stderr}`);
+  return JSON.parse(String(r.stdout));
+}
