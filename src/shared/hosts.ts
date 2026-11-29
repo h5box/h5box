@@ -31,6 +31,11 @@ export function canonicalHost(host: string): string | null {
   return h;
 }
 
+/** A pattern in lower case, without a dot at the end: "*.Example.com." is "*.example.com". */
+function normal(pattern: string): string {
+  return pattern.toLowerCase().replace(/\.$/, '');
+}
+
 /**
  * Whether `host` matches a pattern: a name ("registry.npmjs.org", matching
  * that name only), "*.example.com" (any name under example.com, by whole
@@ -41,7 +46,7 @@ export function canonicalHost(host: string): string | null {
 export function hostMatches(pattern: string, host: string): boolean {
   const h = canonicalHost(host);
   if (h === null) return false;
-  const p = pattern.toLowerCase();
+  const p = normal(pattern);
   if (p === '*') return true;
   if (p.startsWith('*.')) return h.endsWith(p.slice(1)) && h.length > p.length - 1;
   return p === h || canonicalHost(p) === h;
@@ -65,7 +70,7 @@ export function closestPattern(patterns: readonly string[], host: string): strin
 
 /** Whether some host matches both patterns. */
 export function patternsOverlap(a: string, b: string): boolean {
-  const [x, y] = [a.toLowerCase(), b.toLowerCase()];
+  const [x, y] = [normal(a), normal(b)];
   if (x === '*' || y === '*' || x === y) return true;
   const [wx, wy] = [x.startsWith('*.'), y.startsWith('*.')];
   if (wx && wy) return x.endsWith(y.slice(1)) || y.endsWith(x.slice(1));

@@ -670,6 +670,14 @@ describe('fetch network: what is not a host name reaches no host (K2)', () => {
     assert.ok(hostMatches('192.0.2.1', '192.0.2.1') && !hostMatches('192.0.2.1', '192.0.2.1:80'));
   });
 
+  it('a pattern, wildcard or not, ignores case and a dot at the end as a host does', () => {
+    assert.ok(hostMatches('*.Example.com.', 'a.example.com') && hostMatches('*.example.com.', 'A.EXAMPLE.COM.'));
+    assert.ok(hostMatches('Api.Example.com.', 'api.example.com'));
+    assert.ok(!hostMatches('*.example.com.', 'example.com') && !hostMatches('*.example.com.', 'xexample.com'));
+    assert.equal(closestPattern(['*', '*.example.com.'], 'a.example.com'), '*.example.com.');
+    assert.ok(patternsOverlap('*.Example.com.', 'a.example.com') && patternsOverlap('*.example.com.', '*.a.example.com'));
+  });
+
   it('a name that ends in a number is a host only as a dotted IPv4 address', () => {
     // URL parsing takes these for IPv4 addresses (WHATWG "ends in a number"): 127.0.0.1, 1.2.0.3, 1.2.3.4.
     for (const host of ['0x7f.1', '2130706433', '1.2.3', '1.2.3.4.5', '0x7f000001', 'a.0x', 'x.1', '01.2.3.4', '1.2.3.04']) {
