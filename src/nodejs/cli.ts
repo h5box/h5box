@@ -143,7 +143,7 @@ function defaults(): Record<string, unknown> {
     '--localstorage-file': '',
     '--max-http-header-size': 16 * 1024,
     '--network-family-autoselection': true,
-    '--network-family-autoselection-attempt-timeout': 250,
+    '--network-family-autoselection-attempt-timeout': 500,
     // Negated forms that lib/ queries directly via getOptionValue('--no-...').
     '--no-addons': false,
     '--no-deprecation': false,

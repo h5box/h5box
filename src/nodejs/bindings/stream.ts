@@ -199,12 +199,17 @@ export class StreamWrap extends HandleWrap {
   protected finishReadData(data: Uint8Array): void {
     this.bytesRead += data.length;
     this.state[kReadBytesOrError] = data.length;
-    this.state[kArrayBufferOffset] = 0;
+    let next: unknown;
     if (this.userBuffer) {
+      this.state[kArrayBufferOffset] = this.userBuffer.byteOffset;
       this.userBuffer.set(data);
-      this.onread?.call(this, this.userBuffer.buffer as ArrayBuffer);
+      next = this.onread?.call(this, this.userBuffer.buffer as ArrayBuffer);
     } else {
-      this.onread?.call(this, data.buffer as ArrayBuffer);
+      this.state[kArrayBufferOffset] = data.byteOffset;
+      next = this.onread?.call(this, data.buffer as ArrayBuffer);
+    }
+    if (ArrayBuffer.isView(next)) {
+      this.userBuffer = new Uint8Array(next.buffer, next.byteOffset, next.byteLength);
     }
   }
 
@@ -223,8 +228,8 @@ export class StreamWrap extends HandleWrap {
     this.finishReadData(data);
   }
 
-  /** Writes what it can now; returns the error, how many bytes are left, and whether `sendFd` was sent. */
-  private writeNow(data: Uint8Array, sendFd = -1): { err: number; rest: Uint8Array; sentHandle: boolean } {
+  /** Writes what it can now; returns the error, how many bytes were written, what is left, and whether `sendFd` was sent. */
+  private writeNow(data: Uint8Array, sendFd = -1): { err: number; done: number; rest: Uint8Array; sentHandle: boolean } {
     let done = 0;
     let sentHandle = false;
     while (done < data.length) {
@@ -234,12 +239,11 @@ export class StreamWrap extends HandleWrap {
           ? this.rt.sys.n(K.sendto, this.fd, chunk, 0, null, { rights: [sendFd] })
           : this.rt.sys.n(K.write, this.fd, chunk);
       if (r === EAGAIN) break;
-      if (r < 0) return { err: r, rest: data.subarray(done), sentHandle };
+      if (r < 0) return { err: r, done, rest: data.subarray(done), sentHandle };
       if (sendFd >= 0 && !sentHandle) sentHandle = true;
       done += r;
-      this.bytesWritten += r;
     }
-    return { err: 0, rest: data.subarray(done), sentHandle };
+    return { err: 0, done, rest: data.subarray(done), sentHandle };
   }
 
   private write(callerReq: unknown, data: Uint8Array, sendHandle?: unknown): number | AnyObject {
@@ -252,16 +256,19 @@ export class StreamWrap extends HandleWrap {
       if (typeof fd !== 'number' || fd < 0) return -9 /* EBADF */;
       handleFd = fd;
     }
-    state[kBytesWritten] = data.length;
+    const totalLen = data.length;
+    state[kBytesWritten] = totalLen;
     state[kLastWriteErr] = 0;
     let queuedFd = handleFd;
     if (this.queue.length === 0) {
-      const { err, rest, sentHandle } = this.writeNow(data, handleFd);
+      const { err, done, rest, sentHandle } = this.writeNow(data, handleFd);
       if (err) {
+        this.bytesWritten += done;
         state[kLastWriteWasAsync] = 0;
         return err;
       }
       if (rest.length === 0) {
+        this.bytesWritten += totalLen;
         state[kLastWriteWasAsync] = 0;
         return 0;
       }
@@ -276,6 +283,8 @@ export class StreamWrap extends HandleWrap {
       }
       queuedFd = dup;
     }
+    // As StreamBase::Write: bytesWritten accounts for both synchronously sent and queued bytes once accepted.
+    this.bytesWritten += totalLen;
     const req: AnyObject = reqObj ?? new WriteWrap();
     this.queue.push({ req, data, sendFd: queuedFd });
     state[kLastWriteWasAsync] = 1;
@@ -350,7 +359,7 @@ export class StreamWrap extends HandleWrap {
     this.shutdownReq = null;
     const r = this.rt.sys.n(K.shutdown, this.fd, A.SHUT_WR);
     // Pipes have no half-close: libuv reports the error, which Node ignores.
-    complete(this.rt, req, r < 0 ? r : 0);
+    complete(this.rt, req, r < 0 ? r : 0, this);
   }
 
   setBlocking(on: boolean): number {
@@ -470,11 +479,25 @@ class SocketWrap extends StreamWrap {
     throw new Error('abstract');
   }
 
+  private static readonly ASYNC_CONNECT_ERRORS = new Set([
+    -2 /* ENOENT */, -13 /* EACCES */, -99 /* EADDRNOTAVAIL */, -101 /* ENETUNREACH */,
+    -104 /* ECONNRESET */, -110 /* ETIMEDOUT */, -111 /* ECONNREFUSED */, -113 /* EHOSTUNREACH */,
+  ]);
+
   protected startConnect(req: AnyObject, addr: AnyObject): number {
     const err = this.ensureSocket();
     if (err) return err;
     const r = this.rt.sys.n(K.connect, this.fd, addr);
-    if (r !== 0 && r !== EINPROGRESS) return r;
+    if (r !== 0 && r !== EINPROGRESS) {
+      // As libuv's uv__stream_connect: connection failures (ENOENT, ECONNREFUSED, ...) arrive via req.oncomplete.
+      if (SocketWrap.ASYNC_CONNECT_ERRORS.has(r)) {
+        this.rt.loop.afterPool(() => {
+          if (!this.closed) req.oncomplete?.(r, this, req, false, false);
+        });
+        return 0;
+      }
+      return r;
+    }
     // Done or not, the callback comes in the poll phase, when the socket is writable, as libuv's: the
     // peer's accept and what it sends are seen in the same round (a connect done at once used to
     // report in the pending phase, before the peer had even accepted).
@@ -491,12 +514,18 @@ class SocketWrap extends StreamWrap {
     return 0;
   }
 
-  setTypeOfService(): number {
-    return 0;
+  setTypeOfService(tos: number): number {
+    if (this.fd < 0) return -9 /* EBADF */;
+    const level = this.family === A.AF_INET6 ? A.IPPROTO_IPV6 : A.IPPROTO_IP;
+    const opt = this.family === A.AF_INET6 ? A.IPV6_TCLASS : A.IP_TOS;
+    return Math.min(0, this.rt.sys.n(K.setsockopt, this.fd, level, opt, tos & 0xff));
   }
 
   getTypeOfService(): number {
-    return 0;
+    if (this.fd < 0) return -9 /* EBADF */;
+    const level = this.family === A.AF_INET6 ? A.IPPROTO_IPV6 : A.IPPROTO_IP;
+    const opt = this.family === A.AF_INET6 ? A.IPV6_TCLASS : A.IP_TOS;
+    return this.rt.sys.n(K.getsockopt, this.fd, level, opt);
   }
 
   /** As uv_tcp_close_reset: SO_LINGER with a zero time, so that closing resets the connection. */
@@ -579,6 +608,12 @@ export function createTcpBinding(ctx: StreamContext): Binding {
   };
 }
 
+/** Linux sizeof(sockaddr_un.sun_path): 108 bytes (107 + NUL for filesystem paths; 108 for abstract). */
+function pipePathTooLong(path: string): boolean {
+  const limit = path.length > 0 && path[0] === '\0' ? 108 : 107;
+  return encodeString(path, 1).length > limit;
+}
+
 export function createPipeBinding(ctx: StreamContext): Binding {
   class Pipe extends SocketWrap {
     private readonly ipc: boolean;
@@ -599,7 +634,9 @@ export function createPipeBinding(ctx: StreamContext): Binding {
       return client;
     }
     bind(path: string): number {
+      if (pipePathTooLong(path)) return -22 /* EINVAL (UV_PIPE_NO_TRUNCATE) */;
       const r = this.bindAddress({ family: A.AF_UNIX, path });
+      if (r === -2 /* ENOENT */) return -13 /* EACCES (uv_pipe_bind2) */;
       if (r === 0 && path.length > 0 && path[0] !== '\0') {
         if (path[0] === '/') {
           this.pipeFname = path;
@@ -611,11 +648,19 @@ export function createPipeBinding(ctx: StreamContext): Binding {
       return r;
     }
     connect(req: AnyObject, path: string): number {
+      if (pipePathTooLong(path)) return -22 /* EINVAL (UV_PIPE_NO_TRUNCATE) */;
       return this.startConnect(req, { family: A.AF_UNIX, path });
     }
     setPendingInstances(): void {}
-    fchmod(): number {
-      return 0;
+    fchmod(mode: number): number {
+      if (!this.pipeFname) return -22 /* EINVAL */;
+      let desired = 0;
+      if (mode & 1 /* UV_READABLE */) desired |= 0o444;
+      if (mode & 2 /* UV_WRITABLE */) desired |= 0o222;
+      if (desired === 0) return -22 /* EINVAL */;
+      const st = this.rt.sys.call(K.fstatat, A.AT_FDCWD, this.pipeFname, 0) as { mode: number } | number;
+      const cur = typeof st === 'object' && st !== null ? st.mode & 0o777 : 0;
+      return Math.min(0, this.rt.sys.n(K.fchmodat, A.AT_FDCWD, this.pipeFname, cur | desired, 0));
     }
     private wrapReceivedFd(fd: number): AnyObject | null {
       this.rt.sys.n(K.ioctl, fd, A.FIONBIO, 1);

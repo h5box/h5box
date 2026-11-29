@@ -244,18 +244,22 @@ export class Loop {
     if (this.timerDue === null || this.timerDue > this.now || !this.processTimers) return;
     this.timerDue = null;
     // As Environment::RunTimers: when a callback throws (reported to 'uncaughtException'), the other due timers still run.
-    let next: number | null = null;
-    while (next === null) {
+    // Apply the next expiry immediately after processTimers returns (before hooks.call runs nextTicks), so timers scheduled
+    // from a nextTick callback (e.g. stream.resume() -> 'data' -> setTimeout) are not overwritten by the stale return value.
+    let done = false;
+    while (!done) {
       this.invoke(() => {
-        next = this.processTimers!(this.now);
+        const next = this.processTimers!(this.now);
+        done = true;
+        // 0: no timers left; otherwise the next expiry, negative when no timer left is referenced.
+        if (next === 0) {
+          this.timerDue = null;
+          this.timerRef = false;
+        } else {
+          this.timerDue = Math.abs(next);
+          this.timerRef = next > 0;
+        }
       });
-    }
-    // 0: no timers left; otherwise the next expiry, negative when no timer left is referenced.
-    if (next === 0) {
-      this.timerRef = false;
-    } else {
-      this.timerDue = Math.abs(next);
-      this.timerRef = next > 0;
     }
   }
 
