@@ -781,6 +781,15 @@ describe("the desktop's file chooser: what it lists, what a name becomes, where 
     for (const steps of [FILTER_STEPS, FILTER_STEPS / 3]) assert.deepEqual(files.map(filterOf({ name: '', patterns, mimes: [] }, table, steps)()), want, String(steps));
   });
 
+  it('a filter with no name is called by its first three patterns in the list, … where there are more', async () => {
+    const { filterLabel } = await import('../../src/display/files/picker.ts');
+    const f = (name: string, patterns: string[]) => filterLabel({ name, patterns, mimes: [] });
+    assert.deepEqual(
+      [f('Text', ['*.txt']), f('', ['*.a', '*.b']), f('', Array.from({ length: 256 }, (_, i) => `*.${'x'.repeat(250)}${i}`)).length, f('', ['*.a', '*.b', '*.c', '*.d']), f('', [])],
+      ['Text', '*.a *.b', 3 * 253 + 3 + 1, '*.a *.b *.c …', '*'],
+    );
+  });
+
   it('the budget counts the cheap ways too: a glob of another length tried, a type compared; each a step at least', async () => {
     const { filterOf } = await import('../../src/display/files/picker.ts');
     const names = Array.from({ length: 1000 }, (_, i) => `f${i % 10}.txt`);

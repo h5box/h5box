@@ -157,6 +157,9 @@ export function filterOf(f: PickFilter | undefined, table: Pick<FileShell, 'type
   };
 }
 
+/** What a filter is called in the list: its name, or its first three patterns (… where there are more). */
+export const filterLabel = (f: PickFilter): string => f.name || [...f.patterns.slice(0, 3), ...(f.patterns.length > 3 ? ['…'] : [])].join(' ') || '*';
+
 /** A name to save as, with the extension of filter `f` where it has none and the filter's first pattern is `*.<extension>`. */
 export function withExtension(name: string, f: PickFilter | undefined): string {
   const m = /^\*\.([^*?[\]/\\]+)$/.exec(f?.patterns[0] ?? '');
@@ -241,7 +244,7 @@ export function createPicker(h: PickerHost) {
   const types = el('select');
   types.setAttribute('aria-label', w.fileType);
   types.hidden = !o.filters.length;
-  o.filters.forEach((f, i) => types.append(Object.assign(el('option', '', f.name || f.patterns.join(' ') || '*'), { value: String(i) })));
+  o.filters.forEach((f, i) => types.append(Object.assign(el('option', '', filterLabel(f)), { value: String(i) })));
   if (filter >= 0) types.value = String(filter);
   const note = el('div', 'fp-note');
   note.setAttribute('role', 'alert');
