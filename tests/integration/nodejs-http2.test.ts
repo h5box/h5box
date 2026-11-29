@@ -569,6 +569,39 @@ describe('Node.js runtime: http2 against native Node', { skip }, () => {
     );
     assert.deepEqual(out, { firstChunkLen: 24, tlsEcho: 'echo:jsstream' });
   });
+
+  it('completes graceful close when a frame submitted after GOAWAY is dropped by nghttp2', async () => {
+    const out = await nodeJson(
+      t,
+      `
+      const http2 = require('http2');
+      const fs = require('fs');
+      const creds = { key: fs.readFileSync('/tmp/key.pem'), cert: fs.readFileSync('/tmp/cert.pem') };
+      const srv = http2.createSecureServer(creds);
+      const sessClosed = new Promise((resolve) => {
+        srv.on('session', (sess) => {
+          sess.on('goaway', () => {
+            // Submit ORIGIN while server GOAWAY write is still in progress on TLSWrap;
+            // nghttp2 drops it on the next h2_send (outgoing.length === 0) and must still
+            // notify graceful close completion.
+            process.nextTick(() => {
+              try { sess.origin('https://late.example.com'); } catch {}
+            });
+          });
+          sess.on('close', () => resolve(true));
+        });
+      });
+      srv.listen(0, '127.0.0.1', () => {
+        const client = http2.connect('https://127.0.0.1:' + srv.address().port, { ca: creds.cert, servername: 'box.test' });
+        client.on('connect', () => client.destroy());
+        client.on('close', async () => {
+          const [serverClosed] = await Promise.all([sessClosed, new Promise((r) => srv.close(r))]);
+          console.log(JSON.stringify({ serverClosed }));
+        });
+      });`,
+    );
+    assert.deepEqual(out, { serverClosed: true });
+  });
 });
 
 const grpcDir = fixtureDir('grpc');

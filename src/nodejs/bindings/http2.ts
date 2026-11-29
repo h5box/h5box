@@ -1234,6 +1234,7 @@ export function createHttp2Bindings(streams: StreamContext): { http2: Binding; s
       }
       if (this.outgoing.length === 0) {
         this.clearOutgoing(0);
+        this.maybeNotifyGracefulCloseComplete();
         return 0;
       }
       for (const w of this.outgoing) this.stats.dataSent += w.data.length;
