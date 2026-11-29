@@ -3931,9 +3931,9 @@ class AppsHost extends FakeHost {
     watch: () => () => {},
   };
   readonly spawned: { argv: string[]; env: Record<string, string> }[] = [];
-  readonly spawn = async (_path: string, argv: string[], env: Record<string, string>): Promise<{ pid: number; exited: Promise<{ status: number; stderr: string }> }> => {
+  readonly spawn = async (_path: string, argv: string[], env: Record<string, string>): Promise<{ pid: number; exited: Promise<{ status: number; stderr: string }>; off(): void }> => {
     this.spawned.push({ argv, env });
-    return { pid: this.nextPid++, exited: new Promise(() => {}) };
+    return { pid: this.nextPid++, exited: new Promise(() => {}), off: () => {} };
   };
 }
 

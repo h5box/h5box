@@ -253,8 +253,8 @@ export class KernelDisplayHost implements DisplayHost {
   private readonly handles = new Map<FileHandle, File>();
   private next = 1;
   readonly boxFiles: BoxFiles;
-  /** Who hears of the loading of the programs of a process spawn() started (and of the processes under it), by its pid. */
-  private readonly loads = new Map<number, (on: boolean, errno?: number) => void>();
+  /** Who hears of the loading of the programs a process spawn() started executes, by its pid: while its launch waits (no longer: none). */
+  private readonly loads = new Map<number, (on: boolean, unfetched?: boolean) => void>();
 
   constructor(k: Kernel, storage: DropStorage) {
     this.k = k;
@@ -272,23 +272,20 @@ export class KernelDisplayHost implements DisplayHost {
     argv: string[],
     env: Record<string, string>,
     cwd: string,
-    loading?: (on: boolean, errno?: number) => void,
-  ): Promise<{ pid: number; exited: Promise<{ status: number; stderr: string }> }> {
+    loading?: (on: boolean, unfetched?: boolean) => void,
+  ): Promise<{ pid: number; exited: Promise<{ status: number; stderr: string }>; off(): void }> {
     let stderr = '';
     const decoder = new TextDecoder();
     // The end of what it says on stderr: why it quit, if it does.
     const proc = await this.k.spawn({ path, argv, env, cwd, stderr: (d) => (stderr = (stderr + decoder.decode(d, { stream: true })).slice(-1024)) });
     if (loading) {
-      // What it and the processes under it load while it lives (the nearest of them that is listened to hears).
+      // What it loads in its place (an exec keeps the pid), until off() or it is gone.
       this.loads.set(proc.pid, loading);
-      this.k.onLoad ??= (p, on, errno) => {
-        for (let q: typeof p | null = p; q && this.loads.size; q = q.parent) {
-          const heard = this.loads.get(q.pid);
-          if (heard) return heard(on, errno);
-        }
-      };
+      this.k.onLoad ??= (p, on, unfetched) => this.loads.get(p.pid)?.(on, unfetched);
     }
-    return { pid: proc.pid, exited: this.k.waitExit(proc).then((status) => (this.loads.delete(proc.pid), { status, stderr })) };
+    // (Its pid maybe another's by then.)
+    const off = (): void => void (this.loads.get(proc.pid) === loading && this.loads.delete(proc.pid));
+    return { pid: proc.pid, exited: this.k.waitExit(proc).then((status) => (off(), { status, stderr })), off };
   }
 
   process(pid: number): { group: object | null; terminal: boolean; parent: number; name: string } | null {

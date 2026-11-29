@@ -13,6 +13,7 @@ import { describe, it, mock } from 'node:test';
 import { Apps, DESKTOP, LAUNCH_MS, MAX_ENTRIES, MAX_ENTRY, MAX_ICON, SKEL, type AppsEvents, type LaunchFailure } from '../../src/display/apps.ts';
 import { expandExec, list, locales, localized, parseEntry, posixLocale, splitExec, unescape } from '../../src/display/desktop-entry.ts';
 import type { BoxFiles } from '../../src/display/host.ts';
+import { KernelDisplayHost } from '../../src/kernel/display.ts';
 
 const enc = new TextEncoder();
 const errno = (n: number) => (err: unknown): boolean => (err as { errno?: number }).errno === n;
@@ -192,8 +193,10 @@ interface Started {
   cwd: string;
   pid: number;
   exit(status: number, stderr?: string): void;
-  /** What the kernel says of its programs (and its children's) loading: an exec begun, or done (`errno`: failed). */
-  loading?: (on: boolean, errno?: number) => void;
+  /** What the kernel says of its program loading: an exec begun, or done (`unfetched`: it could not be fetched). */
+  loading?: (on: boolean, unfetched?: boolean) => void;
+  /** How many times the registry told the host to stop telling it (spawn()'s off()). */
+  offs: number;
 }
 
 /** `hold`: what spawn() waits for before it answers (the program it starts still loading). */
@@ -211,9 +214,9 @@ function registry(files: Files, extraEnv: () => Record<string, string> = () => (
       await hold?.();
       let exit!: (r: { status: number; stderr: string }) => void;
       const exited = new Promise<{ status: number; stderr: string }>((r) => (exit = r));
-      const s = { path, argv, env, cwd, pid: ++pid, exit: (status: number, stderr = '') => exit({ status, stderr }), loading };
+      const s: Started = { path, argv, env, cwd, pid: ++pid, exit: (status: number, stderr = '') => exit({ status, stderr }), loading, offs: 0 };
       started.push(s);
-      return { pid: s.pid, exited };
+      return { pid: s.pid, exited, off: () => s.offs++ };
     },
     () => ({ XDG_RUNTIME_DIR: '/run/user/0', WAYLAND_DISPLAY: 'wayland-0', ...extraEnv() }),
     events,
@@ -451,7 +454,7 @@ describe('the registry', () => {
     started[0].exit(1 << 8, 'foot: warn: x\nfoot: error: no wayland\n\n');
     started[1].exit(0);
     await pause(0);
-    assert.deepEqual(failed, [{ app: 'foot.desktop', pid: a, code: 1, signal: null, stderr: 'foot: error: no wayland', errno: undefined }]);
+    assert.deepEqual(failed, [{ app: 'foot.desktop', pid: a, code: 1, signal: null, stderr: 'foot: error: no wayland', unfetched: undefined }]);
     assert.deepEqual(apps.launching(), []);
     assert.deepEqual(launches, [1, 2, 3, 2, 1, 0]);
     assert.equal(apps.appOf(a, ''), undefined);
@@ -581,53 +584,135 @@ describe('the registry', () => {
     }
   });
 
-  it('a launch is starting while its programs load (a download takes what it takes); LAUNCH_MS counts from when they run', async () => {
+  /** A registry with foot.desktop, on the test's clock; `held`: what spawn() waits for (its program still loading). */
+  const launcher = (): ReturnType<typeof registry> & { hold(p: Promise<void> | null): void } => {
+    const f = new Files();
+    f.nodes.set('/root', 'dir');
+    f.put('/usr/bin/foot', 'x', 0o755);
+    f.put('/usr/share/applications/foot.desktop', entry({ Name: 'Foot', Exec: 'foot' }));
+    let held: Promise<void> | null = null;
+    return { ...registry(f, undefined, () => held ?? Promise.resolve()), hold: (p) => (held = p) };
+  };
+
+  it('a launch is starting while its own program loads (a download takes what it takes), for as long as that takes, then LAUNCH_MS in all', async () => {
     const t = clock();
     try {
-      const f = new Files();
-      f.nodes.set('/root', 'dir');
-      f.put('/usr/bin/foot', 'x', 0o755);
-      f.put('/usr/share/applications/foot.desktop', entry({ Name: 'Foot', Exec: 'foot' }));
+      const { apps, hold, launches } = launcher();
       let letGo!: () => void;
-      let held: Promise<void> | null = new Promise((r) => (letGo = r));
-      const { apps, started, launches, failed } = registry(f, undefined, () => held ?? Promise.resolve());
-      // Its own program still loading (spawn() has not answered): starting from the first moment, and for as long as that takes.
+      hold(new Promise((r) => (letGo = r)));
+      // spawn() has not answered (its program loads): starting from the first moment, for five minutes.
       const first = apps.launch('foot.desktop');
       await t.pass(0);
       assert.deepEqual(apps.launching(), [{ pid: 0, app: 'foot.desktop' }]);
-      await t.pass(LAUNCH_MS * 2);
+      await t.pass(300_000);
       assert.deepEqual(apps.launching(), [{ pid: 0, app: 'foot.desktop' }]);
-      held = null;
+      hold(null);
       letGo();
       const pid = await first;
-      await t.pass(0);
-      assert.deepEqual(apps.launching(), [{ pid, app: 'foot.desktop' }]);
-      // It runs, then executes another program (env wordcraft) that downloads: no time runs out meanwhile.
-      await t.pass(LAUNCH_MS - 10);
-      started[0].loading!(true);
-      await t.pass(LAUNCH_MS * 2);
-      assert.equal(apps.launching().length, 1, 'still starting while the program it executes loads');
-      // Running again: LAUNCH_MS from now on, then given up on.
-      started[0].loading!(false);
+      // Loaded: the whole of LAUNCH_MS from now.
       await t.pass(LAUNCH_MS - 1);
-      assert.equal(apps.launching().length, 1);
+      assert.deepEqual(apps.launching(), [{ pid, app: 'foot.desktop' }]);
       await t.pass(1);
       assert.deepEqual(apps.launching(), []);
       assert.deepEqual(launches, [1, 0]);
-      // One whose program cannot be loaded for want of the network (ENETUNREACH), and quits: the failure says so.
-      const second = await apps.launch('foot.desktop');
+    } finally {
+      t.restore();
+    }
+  });
+
+  it('LAUNCH_MS is the time a launch has in all while its program does not load: what it executes loading pauses it, never starts it again', async () => {
+    const t = clock();
+    try {
+      const { apps, started } = launcher();
+      // A wrapper that executes something every 20 s (each loaded at once), and no window: given up on at 30 s of running.
+      await apps.launch('foot.desktop');
+      for (let i = 0; i < 2; i++) {
+        await t.pass(20_000);
+        if (apps.launching().length) (started[0].loading!(true), started[0].loading!(false));
+      }
+      assert.equal(LAUNCH_MS, 30_000);
+      assert.deepEqual(apps.launching(), [], 'given up on after 30 s of running, the execs every 20 s notwithstanding');
+      // env prog: env runs 10 s, then executes prog, which loads for ten minutes: still starting; then 20 s more, not 30.
+      const pid = await apps.launch('foot.desktop');
+      await t.pass(10_000);
       started[1].loading!(true);
-      started[1].loading!(false, 101);
-      started[1].exit(127 << 8, 'env: cannot execute wordcraft: Network is unreachable');
-      await t.pass(0);
-      assert.deepEqual(failed, [{ app: 'foot.desktop', pid: second, code: 127, signal: null, stderr: 'env: cannot execute wordcraft: Network is unreachable', errno: 101 }]);
-      // One spawn() refuses: no longer starting.
-      held = Promise.reject(Object.assign(new Error('ENETUNREACH: cannot fetch'), { errno: 101 }));
-      held.catch(() => {});
-      await assert.rejects(apps.launch('foot.desktop'), errno(101));
+      await t.pass(600_000);
+      assert.deepEqual(apps.launching(), [{ pid, app: 'foot.desktop' }], 'still starting while what it executes loads');
+      started[1].loading!(false);
+      await t.pass(LAUNCH_MS - 10_000 - 1);
+      assert.equal(apps.launching().length, 1);
+      await t.pass(1);
       assert.deepEqual(apps.launching(), []);
-      started[0].exit(0);
+      // Given up on: the same application launched again starts again.
+      const again = await apps.launch('foot.desktop');
+      assert.deepEqual(apps.launching(), [{ pid: again, app: 'foot.desktop' }]);
+      for (const s of started) s.exit(0);
       await t.pass(0);
+    } finally {
+      t.restore();
+    }
+  });
+
+  it('a launch that is done (its window, given up on, failed, quit) has the host stop telling it of loads, at once', async () => {
+    const t = clock();
+    try {
+      const { apps, started, hold } = launcher();
+      // Its window, by pid; given up on; quit without one; a window of its application before spawn() answered.
+      const a = await apps.launch('foot.desktop');
+      started[0].loading!(true);
+      started[0].loading!(false);
+      assert.equal(started[0].offs, 0);
+      apps.mapped(a, 'foot');
+      await apps.launch('foot.desktop');
+      await t.pass(LAUNCH_MS);
+      await apps.launch('foot.desktop');
+      started[2].exit(1 << 8);
+      await t.pass(0);
+      let letGo!: () => void;
+      hold(new Promise((r) => (letGo = r)));
+      const d = apps.launch('foot.desktop');
+      await t.pass(0);
+      apps.mapped(999, 'foot');
+      hold(null);
+      letGo();
+      await d;
+      assert.deepEqual(started.map((s) => s.offs), [1, 1, 1, 1]);
+      assert.deepEqual(apps.launching(), []);
+      for (const s of started) s.exit(0);
+      await t.pass(0);
+      assert.deepEqual(started.map((s) => s.offs), [1, 1, 1, 1], 'once');
+    } finally {
+      t.restore();
+    }
+  });
+
+  it('a launch that cannot load its program (it could not be fetched) says so: by its last load, cleared by a later one that loaded', async () => {
+    const t = clock();
+    try {
+      const { apps, started, failed, hold } = launcher();
+      // env, which ran, could not execute prog (unfetched), and quits.
+      const a = await apps.launch('foot.desktop');
+      started[0].loading!(true);
+      started[0].loading!(false, true);
+      started[0].exit(127 << 8, 'env: cannot execute prog: Input/output error');
+      // A wrapper that could not execute one, then executed another that loaded, then quit (for another reason).
+      const b = await apps.launch('foot.desktop');
+      started[1].loading!(true);
+      started[1].loading!(false, true);
+      started[1].loading!(true);
+      started[1].loading!(false);
+      started[1].exit(1 << 8, 'prog: no wayland');
+      await t.pass(0);
+      assert.deepEqual(failed, [
+        { app: 'foot.desktop', pid: a, code: 127, signal: null, stderr: 'env: cannot execute prog: Input/output error', unfetched: true },
+        { app: 'foot.desktop', pid: b, code: 1, signal: null, stderr: 'prog: no wayland', unfetched: undefined },
+      ]);
+      // One spawn() refuses (its own program could not be fetched): no longer starting, refused as spawn() was.
+      const refused = Promise.reject(Object.assign(new Error('EIO: cannot fetch'), { errno: 5, unfetched: true }));
+      refused.catch(() => {});
+      hold(refused);
+      await assert.rejects(apps.launch('foot.desktop'), (err: { errno?: number; unfetched?: boolean }) => err.errno === 5 && err.unfetched === true);
+      assert.deepEqual(apps.launching(), []);
     } finally {
       t.restore();
     }
@@ -756,5 +841,36 @@ describe('tools/toolchain/desktop.mjs', () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("the kernel's display host: what a launch hears of its program loading (Kernel.onLoad)", () => {
+  it('hears of the process it started (what it executes in place), not of those under it; after off(), nothing, its entry gone', async () => {
+    type Proc = { pid: number; parent: Proc | null };
+    const k = {
+      onLoad: null as ((p: Proc, on: boolean, unfetched?: boolean) => void) | null,
+      spawn: async () => ({ pid: 7, parent: null }),
+      waitExit: () => new Promise<number>(() => {}),
+    };
+    const host = new KernelDisplayHost(k as never, {} as never);
+    const loads = (host as unknown as { loads: Map<number, unknown> }).loads;
+    const heard: unknown[][] = [];
+    const { pid, off } = await host.spawn('/usr/bin/env', ['env', 'prog'], {}, '/', (...a) => void heard.push(a));
+    const proc: Proc = { pid, parent: null };
+    const child: Proc = { pid: 8, parent: proc };
+    // A child it forks loads what it loads: not the launch's.
+    k.onLoad!(child, true);
+    k.onLoad!(child, false, true);
+    assert.deepEqual(heard, []);
+    // env executes prog in place: heard, with whether it could not be fetched.
+    k.onLoad!(proc, true);
+    k.onLoad!(proc, false, true);
+    assert.deepEqual(heard, [[true, undefined], [false, true]]);
+    // The launch is done: no launch waits, the list is empty, and execs after are heard by none.
+    off();
+    assert.equal(loads.size, 0);
+    for (let i = 0; i < 1000; i++) k.onLoad!(proc, i % 2 === 0);
+    assert.equal(heard.length, 2);
+    assert.equal(loads.size, 0);
   });
 });
