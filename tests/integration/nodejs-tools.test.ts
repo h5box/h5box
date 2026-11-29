@@ -580,6 +580,41 @@ EOF`);
     assert.match(r.out, /hoist-over-var-ok/);
   });
 
+  it('handles non-configurable non-writable Symbol.unscopables on a vm context without Proxy invariant errors', async () => {
+    const r = await sh(`node - <<'EOF'
+      const assert = require('node:assert/strict');
+      const vm = require('node:vm');
+
+      const unscopables = { hiddenProp: true };
+      const ctx = vm.createContext({ base: 10, hiddenProp: 99 });
+      Object.defineProperty(ctx, Symbol.unscopables, {
+        value: unscopables,
+        writable: false,
+        configurable: false,
+      });
+
+      assert.equal(vm.runInContext('base + 1', ctx), 11);
+      assert.equal(vm.runInContext('new Function("return base + 2")()', ctx), 12);
+      assert.equal(vm.runInContext('function f() { return base + 3; } f()', ctx), 13);
+      assert.equal(vm.runInContext('(0, eval)("base + 4")', ctx), 14);
+      assert.equal(vm.compileFunction('return base + 5;', [], { parsingContext: ctx })(), 15);
+      // Reading Symbol.unscopables through this still returns the context's own object and honors it in user code.
+      assert.equal(vm.runInContext('this[Symbol.unscopables]', ctx), unscopables);
+      assert.equal(vm.runInContext('typeof hiddenProp', ctx), 'undefined');
+
+      // Also when defined before createContext.
+      const pre = { x: 7 };
+      Object.defineProperty(pre, Symbol.unscopables, { value: {}, writable: false, configurable: false });
+      vm.createContext(pre);
+      assert.equal(vm.runInContext('x + 1', pre), 8);
+      assert.equal(vm.runInContext('new Function("return x + 2")()', pre), 9);
+
+      console.log('unscopables-invariant-ok');
+EOF`);
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /unscopables-invariant-ok/);
+  });
+
   it('shares one inotify descriptor across >1024 fs.watch handles and preserves per-watcher AsyncLocalStorage frames', async () => {
     const r = await sh(`node - <<'EOF'
       const assert = require('node:assert/strict');

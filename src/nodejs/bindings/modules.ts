@@ -466,33 +466,36 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
           };
         },
       });
-      scope = new NativeProxy(context, {
-        get: (t, k) => {
-          if (scopeGuard !== 0 && k === Symbol.unscopables) {
-            if ((scopeGuard & 4) !== 0) return COMPILE_UNSCOPABLES;
-            if ((scopeGuard & 2) !== 0) {
-              scopeGuard &= ~2;
-              return EVAL_UNSCOPABLES;
+      scope = new NativeProxy(
+        {},
+        {
+          get: (_t, k) => {
+            if (scopeGuard !== 0 && k === Symbol.unscopables) {
+              if ((scopeGuard & 4) !== 0) return COMPILE_UNSCOPABLES;
+              if ((scopeGuard & 2) !== 0) {
+                scopeGuard &= ~2;
+                return EVAL_UNSCOPABLES;
+              }
+              return hoistUnscopables;
             }
-            return hoistUnscopables;
-          }
-          if (directEvalState.active && k === 'eval') {
-            directEvalState.active = false;
-            if (k in t) {
-              const v = t.eval;
-              return contextEvalFn !== null && v === contextEvalFn ? indirectEval : v;
+            if (directEvalState.active && k === 'eval') {
+              directEvalState.active = false;
+              if (k in context) {
+                const v = context.eval;
+                return contextEvalFn !== null && v === contextEvalFn ? indirectEval : v;
+              }
+              return deleted.size > 0 && deleted.has('eval') ? undefined : indirectEval;
             }
-            return deleted.size > 0 && deleted.has('eval') ? undefined : indirectEval;
-          }
-          return getTrap(t, k);
+            return getTrap(context, k);
+          },
+          set: (_t, k, v, receiver) => setTrap(context, k, v, receiver),
+          deleteProperty: (_t, k) => deleteTrap(context, k),
+          has: (_t, k) => {
+            if (REALM_LANGUAGE_GLOBALS.has(k as string)) return true;
+            return k in context;
+          },
         },
-        set: setTrap,
-        deleteProperty: deleteTrap,
-        has: (t, k) => {
-          if (REALM_LANGUAGE_GLOBALS.has(k as string)) return true;
-          return k in t;
-        },
-      });
+      );
       env = {
         global,
         scope,
