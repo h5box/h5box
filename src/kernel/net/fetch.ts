@@ -98,6 +98,12 @@ export interface FetchNetOptions {
   allow?: string[];
   /** The TLS terminator in the box. Default: /usr/bin/tlsproxy. */
   tlsproxy?: string;
+  /**
+   * `fetch` shows where a redirect leads (Node's own fetch(), redirect: 'manual'): the kernel follows redirects
+   * one hop at a time, each hop's host checked against `allow` before it is asked. A browser's fetch() follows them
+   * itself, and the final host is checked after it has been asked.
+   */
+  hops?: boolean;
 }
 
 /**
@@ -157,6 +163,9 @@ function message(err: unknown): string {
 function loopback(host: string): boolean {
   return host === 'localhost' || host.endsWith('.localhost') || host.startsWith('127.') || host === '[::1]';
 }
+
+/** The statuses a redirect has, with a Location to follow (fetch()'s "redirect status"). */
+const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 
 /** A URL as programs in the box name it: this machine's loopback is HOST_ADDRESS there. */
 function boxUrl(url: string): string {
@@ -382,6 +391,39 @@ export class FetchBackend implements NetBackend {
       } catch (again) {
         throw new Error(`${message(err)}; through the proxy: ${message(again)}`);
       }
+    }
+  }
+
+  /**
+   * request(), following redirects one hop at a time where `fetch` shows them (FetchNetOptions.hops) and the host
+   * is fetch()'s own to ask ('direct'): as fetch() would (at most 20 hops; 303, and 301 or 302 after a POST, become a
+   * GET without a body; Authorization stays at its origin), except that a hop's host not in `allow` is not asked.
+   * `final`: the URL that answered; `refused`: the host a redirect led to that is not allowed.
+   */
+  async follow(url: string, init: RequestInit & { headers: [string, string][] }): Promise<{ res: FetchResponse; proxied: boolean; final: string; refused?: string }> {
+    if (!this.opts.hops || this.route(new URL(url).hostname) !== 'direct') {
+      const got = await this.request(url, init);
+      return { ...got, final: got.res.redirected && got.res.url ? this.unproxied(got.res.url) : url };
+    }
+    for (let at = url, req = { ...init, redirect: 'manual' as const }, hop = 0; ; hop++) {
+      const got = await this.request(at, req);
+      const location = REDIRECTS.has(got.res.status) ? new Headers([...got.res.headers]).get('location') : null;
+      if (location === null) return { ...got, final: at };
+      await got.res.body?.cancel().catch(() => {});
+      if (hop === 20) throw new Error(`more than 20 redirects from ${url}`);
+      const next = new URL(this.unproxied(new URL(location, at).href));
+      if (next.protocol !== 'http:' && next.protocol !== 'https:') throw new Error(`${at} redirects to ${next.protocol} URL`);
+      if (!this.allowed(next.hostname) || this.route(next.hostname) !== 'direct') return { ...got, final: next.href, refused: next.hostname };
+      const { status } = got.res;
+      const method = req.method ?? 'GET';
+      let headers = req.headers;
+      if (status === 303 ? method !== 'GET' && method !== 'HEAD' : status <= 302 && method === 'POST') {
+        req = { ...req, method: status === 303 && method === 'HEAD' ? 'HEAD' : 'GET', body: undefined };
+        headers = headers.filter(([name]) => !/^content-(type|encoding|language|location|length)$/i.test(name));
+      }
+      if (next.origin !== new URL(at).origin) headers = headers.filter(([name]) => !/^(proxy-)?authorization$/i.test(name));
+      req = { ...req, headers };
+      at = next.href;
     }
   }
 
@@ -919,9 +961,9 @@ class HttpBridge implements NetConnection {
     const headers = requestHeaders(head.headers);
     const withBody = head.method !== 'GET' && head.method !== 'HEAD';
     this.abort = new AbortController();
-    let got: { res: FetchResponse; proxied: boolean };
+    let got: { res: FetchResponse; proxied: boolean; final: string; refused?: string };
     try {
-      got = await this.net.request(url, {
+      got = await this.net.follow(url, {
         method: head.method,
         headers,
         body: withBody && body ? (body as Uint8Array<ArrayBuffer>) : undefined,
@@ -960,10 +1002,10 @@ class HttpBridge implements NetConnection {
       );
       return false;
     }
-    const final = res.redirected && res.url ? this.net.unproxied(res.url) : url;
+    const { final } = got;
     if (final !== url) {
       const to = new URL(final).hostname;
-      if (!this.net.allowed(to)) {
+      if (got.refused !== undefined || !this.net.allowed(to)) {
         rec.route = 'refused';
         rec.status = 403;
         await res.body?.cancel().catch(() => {});

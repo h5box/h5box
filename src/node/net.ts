@@ -378,7 +378,7 @@ class TcpConnection implements NetConnection {
  * (KernelOptions.dns).
  */
 /** The fetch network under Node (kernel/net/fetch.ts): `fetch` defaults to Node's own, which knows no CORS. */
-export interface NodeFetchOptions extends Omit<FetchConfig, 'injected' | 'handled' | 'page'> {
+export interface NodeFetchOptions extends Omit<FetchConfig, 'injected' | 'handled' | 'page' | 'hops'> {
   /** Request headers added outside the box, by host (FetchOptions.inject in the browser). */
   inject?: InjectRules;
   /** Makes requests instead of `fetch`: for every host, or by host (FetchOptions.handler in the browser). */
@@ -430,6 +430,8 @@ export function networkBackend(opt: NetworkOption | undefined): NetBackend | und
         injected: inject && Object.keys(inject),
         handled: handler && typeof handler === 'object' ? Object.keys(handler) : undefined,
         page: typeof handler === 'function',
+        // Node's own fetch() shows a redirect's Location: followed hop by hop, each host checked first.
+        hops: !f.fetch,
       },
       scope,
     );

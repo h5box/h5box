@@ -420,6 +420,44 @@ describe('fetch network: the bridge', () => {
     assert.match(manual.sink.text(), /403 Forbidden[^]*answered with fetch\(\)'s opaque redirect \(redirect: 'manual'\), which shows no target/);
   });
 
+  it("follows redirects hop by hop where fetch() shows them (Node's): a host not in the allowlist is never asked (K2)", async () => {
+    const asked: { url: string; method: string; headers: [string, string][]; body: unknown }[] = [];
+    // A server whose redirects lead on, and a fetch() that follows them itself unless told 'manual' (as fetch() does).
+    const hops: Record<string, [number, string]> = {
+      'http://example.test/away?secret=1': [302, 'http://outside.test/got'],
+      'http://example.test/post': [302, '/landed'],
+      'http://example.test/see': [303, 'http://api.example.test/seen'],
+      'http://example.test/keep': [307, 'http://api.example.test/kept'],
+      'http://example.test/loop': [302, '/loop'],
+    };
+    const fetch: FetchFunction = async (url, init) => {
+      for (let n = 0; ; n++) {
+        asked.push({ url, method: init.method ?? 'GET', headers: init.headers as [string, string][], body: init.body });
+        const hop = hops[url];
+        if (!hop) return respond(`at ${url}`, { url, redirected: n > 0 });
+        if (init.redirect === 'manual') return respond('', { status: hop[0], headers: { Location: hop[1] } });
+        url = new URL(hop[1], url).href;
+      }
+    };
+    const run = async (request: string) => {
+      asked.length = 0;
+      const { sink, conn } = await bridge(fetch, { allow: ['example.test', 'api.example.test'], hops: true });
+      conn.write(enc(request));
+      await sink.until(() => sink.closed !== undefined || sink.text().includes('0\r\n\r\n'));
+      return sink.text();
+    };
+    assert.match(await run('GET /away?secret=1 HTTP/1.1\r\n\r\n'), /^HTTP\/1\.1 403 Forbidden\r\n[^]*outside\.test, which is not in the allowlist/);
+    assert.deepEqual(asked.map((a) => a.url), ['http://example.test/away?secret=1']);
+    assert.match(await run('POST /post HTTP/1.1\r\nContent-Length: 1\r\nContent-Type: text/plain\r\n\r\nx'), /200 OK[^]*at http:\/\/example\.test\/landed/);
+    assert.deepEqual(asked.map((a) => [a.method, a.body === undefined, a.headers.some(([n]) => /content-type/i.test(n))]), [['POST', false, true], ['GET', true, false]]);
+    assert.match(await run('PUT /see HTTP/1.1\r\nAuthorization: Bearer t\r\nContent-Length: 1\r\n\r\nx'), /200 OK[^]*at http:\/\/api\.example\.test\/seen/);
+    assert.deepEqual(asked.map((a) => [a.method, a.headers.some(([n]) => /authorization/i.test(n))]), [['PUT', true], ['GET', false]]);
+    assert.match(await run('PUT /keep HTTP/1.1\r\nContent-Length: 1\r\n\r\nx'), /200 OK[^]*at http:\/\/api\.example\.test\/kept/);
+    assert.deepEqual(asked.map((a) => [a.method, dec(a.body as Uint8Array)]), [['PUT', 'x'], ['PUT', 'x']]);
+    assert.match(await run('GET /loop HTTP/1.1\r\n\r\n'), /403 Forbidden[^]*more than 20 redirects/);
+    assert.equal(asked.length, 21);
+  });
+
   it('goes through the proxy when the browser refuses, and remembers it', async () => {
     const calls: string[] = [];
     const fetch: FetchFunction = async (url) => {
