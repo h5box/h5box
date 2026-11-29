@@ -164,7 +164,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
   };
   /**
    * Chooser `w` and its owner minimized and shown again together, either way (the embedder's update(); the owner's
-   * taskbar button where `panel` is given). Ends shown, the chooser with the keyboard.
+   * taskbar button where `panel` is given); hidden, the chooser has not the keyboard. Ends shown, the chooser with it.
    */
   const minimizedTogether = async (p, owner, w, panel) => {
     const states = async () => {
@@ -175,11 +175,11 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
       throw new Error(`${err.message}: ${JSON.stringify(await states())}`);
     });
     await call(p, 'update', owner, { state: 'minimized' });
-    await both('both minimized with the owner', [['minimized'], ['minimized']]);
+    await both('both minimized with the owner, the chooser without the keyboard', [['minimized', false], ['minimized', false]]);
     await call(p, 'update', owner, { state: 'normal' });
     await both('both shown again with the owner', [['normal'], ['normal']]);
     await call(p, 'update', w, { state: 'minimized' });
-    await both('both minimized with the chooser', [['minimized'], ['minimized']]);
+    await both('both minimized with the chooser', [['minimized', false], ['minimized', false]]);
     if (panel) await click(p, panel);
     else await call(p, 'update', w, { state: 'normal' });
     if (!panel) await call(p, 'update', owner, { focused: true });
@@ -299,6 +299,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     assert.equal((await state(p, frame)).notepads[0].text, 'one\n');
     await ownerButtons(p, frame, np, w.id);
     await minimizedTogether(p, np, w.id, (await state(p, frame)).panel[0]);
+    await shows(p, frame, 'the keyboard in the chooser again, on the page', (x) => x.active?.startsWith('div.fv'));
 
     // Into ~/Documents by a path typed in the name; a folder by a double press; a file chosen and opened.
     await click(p, c.nameAt2);

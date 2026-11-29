@@ -4982,6 +4982,32 @@ describe('display: file windows (docs/desktop.md 文件窗口)', () => {
       }
     });
 
+    it("hidden with its owner, a chooser has not the keyboard: the window left shown has it (the owner a client's or a notepad)", async () => {
+      const { display } = await setup();
+      const p = desktop(display);
+      try {
+        const np = await display.openNotepad('/root/a.txt');
+        for (const [owner, other] of [[1, np], [np, 1]]) {
+          const asked = display.pick({ kind: 'open', window: owner });
+          await until(() => display.windowList().length === 3, 'the chooser');
+          const chooser = display.windowList()[2].id;
+          display.update(owner, { state: 'minimized' });
+          const focused = () => display.windowList().filter((x) => x.focused).map((x) => x.id);
+          assert.deepEqual(focused(), [other], `owner ${owner} minimized`);
+          display.update(owner, { focused: true });
+          assert.deepEqual(focused(), [chooser]);
+          display.update(chooser, { state: 'minimized' });
+          assert.deepEqual(focused(), [other], `the chooser over ${owner} minimized`);
+          display.close(chooser);
+          assert.deepEqual(await asked, { cancel: true });
+          display.update(other, { focused: true });
+        }
+      } finally {
+        p.close();
+        display.detach();
+      }
+    });
+
     it("a drop on a window a modal one is over is not that window's: none (the chooser takes none)", async () => {
       const host = new FilesHost();
       const display = new Display(host, { width: 1200, height: 900 });

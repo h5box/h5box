@@ -2229,7 +2229,9 @@ export class Display implements ClientHost {
       this.dismissPopups(w.top);
       w.top.minimized = true;
     }
-    if (this.focus === w || this.pageFocus === w) this.focusOn(this.topmost());
+    // A window hidden has not the keyboard, nor has the modal one over it.
+    const had = this.pageFocus ?? this.focus;
+    if (had && this.hidden(had)) this.focusOn(this.topmost());
     this.updatePointer();
     this.refresh();
   }
