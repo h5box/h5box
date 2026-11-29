@@ -13,7 +13,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { linkCachedImage } from '../../integration/image-cache.ts';
 import { serveEmbedders } from '../embedders.mjs';
-import { clickIn } from '../frame-focus.mjs';
+import { clickIn, pressesReach } from '../frame-focus.mjs';
 
 const PROGRAMS = ['busybox', 'bash', 'foot'];
 const NEEDS = ['foot.wasm', 'foot-data.tar.gz', 'foot.desktop', 'busybox.wasm', 'bash.wasm'];
@@ -141,6 +141,8 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
       },
       [frame ? frameUrl : null, movable, IMAGE],
     );
+    // Every press of the mouse into the frame waits for the frame to have the pointer there (pointerReaches()).
+    if (frame && browserName !== 'firefox') pressesReach(p, () => screenOf(p, frame));
     await attach(p, options, links);
   };
   /** The box's web server on PORT with the page, through the Portal (box.enablePortals()). */

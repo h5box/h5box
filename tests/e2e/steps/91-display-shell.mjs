@@ -12,7 +12,7 @@
 // input into a cross-origin iframe and has no devicePixelRatio but 1: those parts are skipped there, with the reason.
 import { quadrant, WAYLAND_CLIENT_PY } from '../../integration/display-cases.ts';
 import { serveEmbedders } from '../embedders.mjs';
-import { clickIn } from '../frame-focus.mjs';
+import { clickIn, pressesReach } from '../frame-focus.mjs';
 
 /** In the page: boot() with the demo's image and the Python client, a fixed container, programs whose output is kept, a textarea. */
 async function setup() {
@@ -145,6 +145,8 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
       },
       [WAYLAND_CLIENT_PY, frame ? frameUrl : null, movable, w, h],
     );
+    // Every press of the mouse into the frame waits for the frame to have the pointer there (pointerReaches()).
+    if (frame && browserName !== 'firefox') pressesReach(p, () => p.frames().find((f) => f.url().startsWith(frameUrl)));
   };
   try {
     await step('default shell: frames and panel; drag, resize, double click, the buttons, the panel by keyboard, kiosk', async () => {

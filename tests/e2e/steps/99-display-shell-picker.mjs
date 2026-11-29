@@ -13,7 +13,7 @@
 import path from 'node:path';
 import { linkCachedImage } from '../../integration/image-cache.ts';
 import { serveEmbedders } from '../embedders.mjs';
-import { clickIn } from '../frame-focus.mjs';
+import { clickIn, pressesReach } from '../frame-focus.mjs';
 
 const W = 1100;
 const H = 720;
@@ -244,6 +244,8 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
       [frame ? frameUrl : null, movable, W, H, lang],
     );
     const s = screenOf(p, frame);
+    // Every press of the mouse into the frame waits for the frame to have the pointer there (pointerReaches()).
+    if (frame && s && browserName !== 'firefox') pressesReach(p, () => screenOf(p, frame));
     if (s) await s.evaluate(() => {
       window.violations = [];
       document.addEventListener('securitypolicyviolation', (e) => window.violations.push(`${e.violatedDirective} ${e.blockedURI}`));

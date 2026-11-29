@@ -20,7 +20,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { linkCachedImage } from '../../integration/image-cache.ts';
 import { serveEmbedders } from '../embedders.mjs';
-import { clickIn } from '../frame-focus.mjs';
+import { clickIn, pressesReach } from '../frame-focus.mjs';
 
 const W = 1100;
 const H = 720;
@@ -269,6 +269,8 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
       [frame ? frameUrl : null, movable, W, H, options, before && String(before), boxOptions],
     );
     const s = screenOf(p, frame);
+    // Every press of the mouse into the frame waits for the frame to have the pointer there (pointerReaches()).
+    if (frame && s && browserName !== 'firefox') pressesReach(p, () => screenOf(p, frame));
     // What the frame's policy stops, if anything (Playwright's Firefox cannot be asked in a frame on another origin).
     if (s) await s.evaluate(() => {
       window.violations = [];
