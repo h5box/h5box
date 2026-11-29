@@ -19,7 +19,7 @@
 
 import { fsError, nameCheck, type DirHandleLike } from '../shared/dir-access.ts';
 import { E, KError } from '../shared/errno.ts';
-import type { ExtDriver, ExtEntry, ExtHandle } from './fs/extfs.ts';
+import { keepReadOnly, type ExtDriver, type ExtEntry, type ExtHandle } from './fs/extfs.ts';
 
 /** An error of the File System API as the kernel reports it. */
 function opfsError(err: unknown): KError {
@@ -159,7 +159,7 @@ export async function opfsDriver(directory: string, readOnly: boolean): Promise<
     (...args: A): Promise<R> => (checked(args)?.then(() => fn(...args)) ?? fn(...args)).catch((err) => Promise.reject(opfsError(err)));
   const movesDirectories = typeof (top as unknown as Partial<Movable>).move === 'function';
 
-  return {
+  return keepReadOnly({
     fstype: 'opfs',
     readOnly,
     movesDirectories,
@@ -211,5 +211,5 @@ export async function opfsDriver(directory: string, readOnly: boolean): Promise<
     }),
     blob: guard(async (path) => (await file(path)).getFile()),
     close: unlock,
-  };
+  });
 }

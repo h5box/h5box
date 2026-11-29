@@ -34,6 +34,8 @@ export abstract class SuperBlock {
   abstract readonly fstype: string;
   abstract readonly root: Inode;
   readOnly = false;
+  /** The embedder made it read-only (box.mount's readOnly): no remount in the box makes it writable. */
+  writeProtected = false;
   /**
    * Modes, owners and times are the filesystem's own and cannot be set:
    * chmod, chown and utimensat succeed without changing them (as vfat's

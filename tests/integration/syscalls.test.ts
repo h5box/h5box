@@ -8,6 +8,10 @@ import { Pipe, PipeEnd } from '../../src/kernel/pipe.ts';
 import { rootCred, type Process } from '../../src/kernel/task.ts';
 import type { File } from '../../src/kernel/fs/file.ts';
 import { createMemfd } from '../../src/kernel/fs/memfd.ts';
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { mount, unmount } from '../../src/node/index.ts';
 
 const root = rootCred();
 
@@ -132,6 +136,37 @@ describe('syscall behaviour', () => {
       ]);
     } finally {
       for (const p of [root, mine, other]) k.sendSignal(p, A.SIG.KILL);
+    }
+  });
+
+  it("a mount the embedder made read-only stays so: the box's root cannot remount it writable (K4)", async () => {
+    const k = t.kernel;
+    const dir = mkdtempSync(join(tmpdir(), 'h5box-k4-'));
+    writeFileSync(join(dir, 'a.txt'), 'A');
+    await mount(k, '/mnt/k4', { type: 'host', directory: dir }, { readOnly: true });
+    const p = await k.spawn({ path: '/bin/sleep', argv: ['sleep', '100'], env: [], uid: 0, gid: 0 });
+    const task = k.tasks.get(p.pid)!;
+    const call = (flags: number) => {
+      try {
+        return k.handlers[K.mount](task, null, '/mnt/k4', null, flags, null);
+      } catch (err) {
+        return String((err as Error).message).split(':')[0];
+      }
+    };
+    try {
+      // Linux: a read-write remount of a filesystem on a write-protected device is EACCES (reconfigure_super);
+      // a read-only remount, and a bind remount (the mount's own flags), succeed and leave it read-only.
+      assert.equal(call(A.MS_REMOUNT), 'EACCES');
+      assert.equal(call(A.MS_REMOUNT | A.MS_RDONLY), 0);
+      assert.equal(call(A.MS_REMOUNT | A.MS_BIND), 0);
+      assert.equal(call(A.MS_REMOUNT), 'EACCES');
+      assert.throws(() => k.vfs.unlink(p.fs, p.cred, k.vfs.root, '/mnt/k4/a.txt', task), /EROFS/);
+      assert.throws(() => k.vfs.mkdir(p.fs, p.cred, k.vfs.root, '/mnt/k4/new', 0o755, task), /EROFS/);
+      assert.deepEqual(readdirSync(dir), ['a.txt']);
+    } finally {
+      k.sendSignal(p, A.SIG.KILL);
+      await unmount(k, '/mnt/k4');
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 

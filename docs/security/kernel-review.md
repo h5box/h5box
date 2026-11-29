@@ -162,6 +162,8 @@ root 进程随后报 `my memory was written by someone else: "PWWNED!!"`（前�
 
 **修法**：嵌入方给的只读放在 box 改不了的地方（`ExtFs` 上一个只有宿主能设的标志），可写的重新挂载对它 `EPERM`；hostdir 与 OPFS 驱动自己再守一次只读。
 
+处理：已修（tests/integration/syscalls.test.ts 的 K4 一条、tests/unit/hostdir.test.ts 的“refuses every change itself”；照 Linux 对写保护设备回 `EACCES`，不是 `EPERM`；驱动的守法在 `keepReadOnly`，OPFS 的没在浏览器里跑）。
+
 ### K5 写授权被 bind/move 挂载转到另一个要授权的挂载（中，复现）
 
 **位置**：`src/kernel/service.ts:194-210`：`grantsFor` 按路径 `vfs.walk` 加 `mountRootedAt` 找“此刻”在那里的挂载；`src/kernel/sys/mount.ts:282-308`：`MS_BIND`、`MS_MOVE`

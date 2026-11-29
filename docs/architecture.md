@@ -329,7 +329,7 @@ box 的文件原来都在内存里（memfs）或来自只读镜像，单个文�
 | 名字 | 含 `\`：`EINVAL`（vfat 也拒绝，Chromium 的 OPFS 拒绝）；超过 255 字节：`ENAMETOOLONG`；根下的 `.h5box-trash` 保留（`EINVAL`）；区分大小写 | 三种浏览器的 OPFS 都区分大小写；macOS 上的 Safari 没测 |
 | `statfs` | `f_type` 0x65735546（FUSE）；OPFS 的总量与剩余取 `navigator.storage.estimate()`（整个源的配额），宿主目录取所在文件系统，Blob 是文件总大小、剩余 0；缓存 2 秒 | |
 | inode 号、链接数 | 每次挂载重新编号；文件 1 | git 的索引因此在重新挂载后重新比对内容 |
-| 只读（Blob，或 `readOnly`） | 写类操作 `EROFS` | |
+| 只读（Blob，或 `readOnly`） | 写类操作 `EROFS`；盒里把它重新挂成可写 `EACCES`（同 Linux 对写保护的设备），只读或 bind 的重新挂载照常；驱动自己也拒一切改动 | |
 | `mmap` | 同 memfs：映射时把范围复制进进程内存；可写的 `MAP_SHARED` 在 `msync`、`munmap`、退出时写回改了的字节。Blob 这类异步的，映射前先把范围读进来（只读，没有可写共享映射） | SQLite 的 WAL（`-shm` 的共享映射）在一个进程里可用；另一个进程同时打开得到 `disk I/O error`（第二个共享映射被拒绝），同 memfs |
 | `inotify` | 同 memfs（创建、删除、改名、修改、打开、关闭） | 只报 box 自己的改动 |
 | 快照 | 挂载点及其下不进检查点、不进导出（[snapshots.md](snapshots.md)） | 有测试 |
