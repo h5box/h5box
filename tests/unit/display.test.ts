@@ -4830,11 +4830,28 @@ describe('display: where a new window goes on a page with a shell (docs/display.
   }
 
   /** The frames the page was last told of: each wholly within the work area. */
-  function framesInWork(p: ReturnType<typeof attachPage>): ScreenFrame[] {
+  function framesInWork(p: ReturnType<typeof attachPage>, work = WORK): ScreenFrame[] {
     const layout = p.toPage.filter((m): m is Extract<ToPage, { type: 'layout' }> => m.type === 'layout').at(-1)!;
     const frames = layout.windows.map((w) => w.frame!);
-    for (const f of frames) assert.ok(f.x >= 0 && f.y >= 0 && f.x + f.width <= WORK.width && f.y + f.height <= WORK.height, `a frame past the work area: ${JSON.stringify(f)}`);
+    for (const f of frames) assert.ok(f.x >= 0 && f.y >= 0 && f.x + f.width <= work.width && f.y + f.height <= work.height, `a frame past the work area: ${JSON.stringify(f)}`);
     return frames;
+  }
+
+  /** A toplevel whose client makes requests `before` its first commit: mapped by a buffer of the size its last configure asks (else `w` × `h`). */
+  async function early(c: TestClient, host: FakeHost, ids: Ids, before: (top: number) => void, w = 0, h = 0): Promise<Win> {
+    const surface = c.id('wl_surface');
+    const xdg = c.id('xdg_surface');
+    const top = c.id('xdg_toplevel');
+    c.request(ids.compositor, 'create_surface', [surface]);
+    c.request(ids.wm, 'get_xdg_surface', [xdg, surface]);
+    c.request(xdg, 'get_toplevel', [top]);
+    before(top);
+    c.request(surface, 'commit');
+    await tick();
+    const cf = configures(c.events(), top, xdg).at(-1)!;
+    const win = { surface, xdg, top } as Win;
+    await redraw(c, host, ids, win, cf.serial, w || cf.width, h || cf.height);
+    return win;
   }
 
   it('one larger than the work area starts maximized; restored, it is smaller than the work area and wholly in it', async () => {
@@ -4878,9 +4895,9 @@ describe('display: where a new window goes on a page with a shell (docs/display.
   it('smaller ones cascade from right of the icons, 32 apart, starting over where the next would go past the work area', async () => {
     const { host, display, p, c, ids } = await setup();
     try {
-      // Frames of 160 × 140: the fifth would reach 268, past 264.
+      // Frames of 160 × 140: the fifth would reach 268, past 264; it starts over half a step on, not over the first.
       for (let i = 0; i < 5; i++) await c.window(host, ids, 150, 100, solid(150, 100, RED));
-      assert.deepEqual(display.windowList().map((x) => [x.state, x.x, x.y]), [['normal', 115, 35], ['normal', 147, 67], ['normal', 179, 99], ['normal', 211, 131], ['normal', 115, 35]]);
+      assert.deepEqual(display.windowList().map((x) => [x.state, x.x, x.y]), [['normal', 115, 35], ['normal', 147, 67], ['normal', 179, 99], ['normal', 211, 131], ['normal', 131, 51]]);
       await until(() => framesInWork(p).length === 5, 'the layout');
       // One that would go past on the right: the cascade starts over, and it is moved left to fit.
       await c.window(host, ids, 300, 100, solid(300, 100, RED));
@@ -4896,6 +4913,84 @@ describe('display: where a new window goes on a page with a shell (docs/display.
     const { host, display, p, c, ids } = await setup();
     try {
       const w = await c.window(host, ids, 500, 400, solid(500, 400, RED), { fixed: true });
+      assert.ok(!configures(c.events(), w.top, w.xdg).some((cf) => cf.states.includes(STATE.maximized)));
+      assert.deepEqual(display.windowList().map((x) => [x.state, x.x, x.y]), [['normal', SHELL.border, SHELL.title + SHELL.border]]);
+    } finally {
+      p.close();
+      display.detach();
+    }
+  });
+
+  it('a client fullscreen before its first frame stays so: its configures and the window list agree', async () => {
+    const { host, display, p, c, ids } = await setup();
+    try {
+      const w = await early(c, host, ids, (top) => c.request(top, 'set_fullscreen', [0]));
+      const all = configures(c.events(), w.top, w.xdg);
+      assert.ok(all.every((cf) => cf.states.includes(STATE.fullscreen) && !cf.states.includes(STATE.maximized)), JSON.stringify(all));
+      assert.deepEqual(display.windowList().map((x) => [x.state, x.x, x.y, x.width, x.height]), [['fullscreen', 0, 0, 400, 300]]);
+      // Leaving it: a size whose frame is wholly in the work area.
+      c.request(w.top, 'unset_fullscreen');
+      await tick();
+      const cf = configures(c.events(), w.top, w.xdg).at(-1)!;
+      assert.deepEqual([cf.width, cf.height, cf.states.includes(STATE.fullscreen)], [292, 168, false]);
+      await redraw(c, host, ids, w, cf.serial, cf.width, cf.height);
+      assert.equal(display.windowList()[0].state, 'normal');
+      await until(() => framesInWork(p)[0]?.width === 292 + 2 * SHELL.border, 'the layout out of fullscreen');
+    } finally {
+      p.close();
+      display.detach();
+    }
+  });
+
+  it('a client maximized before its first frame: maximized in its configures and the window list; restored within the work area', async () => {
+    const { host, display, p, c, ids } = await setup();
+    try {
+      const w = await early(c, host, ids, (top) => c.request(top, 'set_maximized'));
+      const all = configures(c.events(), w.top, w.xdg);
+      assert.ok(all.every((cf) => cf.states.includes(STATE.maximized) && !cf.states.includes(STATE.fullscreen)), JSON.stringify(all));
+      assert.deepEqual(display.windowList().map((x) => [x.state, x.x, x.y, x.width, x.height]), [['maximized', 0, SHELL.title, 400, WORK.height - SHELL.title]]);
+      c.request(w.top, 'unset_maximized');
+      await tick();
+      const cf = configures(c.events(), w.top, w.xdg).at(-1)!;
+      assert.deepEqual([cf.width, cf.height, cf.states.includes(STATE.maximized)], [292, 168, false]);
+      await redraw(c, host, ids, w, cf.serial, cf.width, cf.height);
+      await until(() => framesInWork(p)[0]?.width === 292 + 2 * SHELL.border, 'the layout restored');
+    } finally {
+      p.close();
+      display.detach();
+    }
+  });
+
+  it('restored after the output got smaller: smaller again, its frame wholly in the work area then', async () => {
+    const { host, display, p, c, ids } = await setup();
+    try {
+      const w = await c.window(host, ids, 400, 300, solid(400, 300, RED));
+      const seen = c.events();
+      let cf = configures(seen, w.top, w.xdg).at(-1)!;
+      await redraw(c, host, ids, w, cf.serial, cf.width, cf.height);
+      // 250 × 200: a work area of 250 × 164; the size it went back to (292 × 168) is past it.
+      p.fromPage({ type: 'output', width: 250, height: 200, scale: 1 });
+      await until(() => (seen.push(...c.events()), configures(seen, w.top, w.xdg).at(-1)!.width === 250), 'maximized to the smaller output');
+      cf = configures(seen, w.top, w.xdg).at(-1)!;
+      await redraw(c, host, ids, w, cf.serial, cf.width, cf.height);
+      display.update(1, { state: 'normal' });
+      await tick();
+      cf = configures(c.events(), w.top, w.xdg).at(-1)!;
+      // Three quarters of the work area within the frame (240 × 124).
+      assert.deepEqual([cf.width, cf.height, cf.states.includes(STATE.maximized)], [180, 93, false]);
+      await redraw(c, host, ids, w, cf.serial, cf.width, cf.height);
+      assert.deepEqual(display.windowList().map((x) => [x.state, x.width, x.height]), [['normal', 180, 93]]);
+      await until(() => framesInWork(p, { width: 250, height: 164 })[0]?.width === 190, 'the layout restored');
+    } finally {
+      p.close();
+      display.detach();
+    }
+  });
+
+  it('one whose minimum size is past the work area is not maximized (it could not take that size): at the top left', async () => {
+    const { host, display, p, c, ids } = await setup();
+    try {
+      const w = await early(c, host, ids, (top) => c.request(top, 'set_min_size', [450, 280]), 450, 280);
       assert.ok(!configures(c.events(), w.top, w.xdg).some((cf) => cf.states.includes(STATE.maximized)));
       assert.deepEqual(display.windowList().map((x) => [x.state, x.x, x.y]), [['normal', SHELL.border, SHELL.title + SHELL.border]]);
     } finally {

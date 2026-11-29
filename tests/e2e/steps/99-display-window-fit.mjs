@@ -67,7 +67,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
       const windowOf = async (app, test, what) => {
         let last;
         for (const end = performance.now() + 60000; performance.now() < end; await p.waitForTimeout(50)) {
-          last = (await p.evaluate(() => window.box.display.windows())).find((w) => w.app === app);
+          last = (await p.evaluate(() => window.box.display.windows())).find(typeof app === 'function' ? app : (w) => w.app === app);
           const f = last && (await screen.evaluate(frameOf, last.id));
           if (last && f && test(last, f)) return { w: last, f };
         }
@@ -80,6 +80,16 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
       };
       const shot = async (name) => {
         if (shots && !frame) await p.screenshot({ path: path.join(shots, `${browserName}-${width}x${height}-${name}.png`) });
+      };
+      /** Before a picture: the frame `r` as the page shows it the same twice in a row (its canvas drawn at its size). */
+      const settled = async (r, what) => {
+        let last;
+        for (const end = performance.now() + 30000; performance.now() < end; ) {
+          const png = await p.screenshot({ clip: { x: offset.x + r.x, y: offset.y + r.y, width: r.width, height: r.height } });
+          if (last?.equals(png)) return;
+          last = png;
+        }
+        throw new Error(`${label}: ${what}: still changing`);
       };
       const click = async (b) => p.mouse.click(offset.x + b.x + b.width / 2, offset.y + b.y + b.height / 2);
 
@@ -97,7 +107,8 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
       await p.evaluate(() => window.box.display.launch('foot.desktop'));
       const foot = await windowOf('foot.desktop', (w, f) => w.state === 'normal' && f.frame.width > 100, 'foot');
       within(foot.f, 'foot after WordCraft');
-      await p.waitForTimeout(500);
+      await p.waitForFunction(async (id) => (await window.box.display.screenshot({ window: id }).catch(() => null))?.length > 0, foot.w.id, { timeout: 60000, polling: 200 });
+      await settled(foot.f.frame, 'foot');
       await shot('2-terminal');
 
       // Restored by its frame's button, measured: smaller than the work area, wholly in it.
@@ -106,7 +117,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
       word = await windowOf('wordcraft.desktop', (w, f) => w.state === 'normal' && f.frame.height === w.height + 40, 'WordCraft restored');
       within(word.f, 'WordCraft restored');
       assert.ok(word.f.frame.width < width && word.f.frame.height < word.f.taskbar, `${label}: restored smaller than the work area: ${JSON.stringify(word.f.frame)}`);
-      await p.waitForTimeout(500);
+      await settled(word.f.frame, 'WordCraft restored');
       await shot('3-restored');
 
       // The close button, where it is measured: WordCraft goes.
@@ -115,6 +126,31 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         if (!(await p.evaluate(() => window.box.display.windows())).some((w) => w.app === 'wordcraft.desktop')) break;
       }
       assert.ok(!(await p.evaluate(() => window.box.display.windows())).some((w) => w.app === 'wordcraft.desktop'), `${label}: WordCraft closed by its close button`);
+
+      // A client fullscreen before its first frame (foot --fullscreen): fullscreen, not made maximized; out of it, within.
+      await p.evaluate(() => void window.box.run('/usr/bin/foot', ['--fullscreen', '--', '/bin/sh', '-c', 'sleep 600']));
+      const own = (w) => w.appId === 'foot' && w.id > foot.w.id;
+      // (No frame while fullscreen.)
+      let first;
+      for (const end = performance.now() + 60000; !first && performance.now() < end; await p.waitForTimeout(50)) {
+        first = (await p.evaluate(() => window.box.display.windows())).find((w) => own(w) && w.state !== 'normal');
+      }
+      assert.equal(first?.state, 'fullscreen', `${label}: foot --fullscreen`);
+      if (shots && !frame) await settled({ x: 0, y: 0, width, height }, 'foot fullscreen');
+      await shot('4-fullscreen');
+      await p.evaluate((id) => window.box.display.update(id, { state: 'normal' }), first.id);
+      let full = await windowOf(own, (w, f) => w.state === 'normal' && f.frame.height === w.height + 40, 'foot out of fullscreen');
+      within(full.f, 'foot out of fullscreen');
+      // Maximized, the browser's window smaller (the size it goes back to is past the work area now), restored by its button.
+      await click(full.f.buttons.maximize);
+      await windowOf(own, (w) => w.state === 'maximized', 'foot maximized');
+      await p.setViewportSize({ width: Math.round(width * 0.7), height: Math.round(height * 0.7) });
+      full = await windowOf(own, (w, f) => w.state === 'maximized' && f.frame.width <= Math.round(width * 0.7), 'foot maximized in the smaller window');
+      await click(full.f.buttons.maximize);
+      full = await windowOf(own, (w, f) => w.state === 'normal' && f.frame.height === w.height + 40, 'foot restored in the smaller window');
+      within(full.f, 'foot restored in the smaller window');
+      await settled(full.f.frame, 'foot restored in the smaller window');
+      await shot('5-smaller-restored');
       await p.evaluate(() => window.box.shutdown());
     } finally {
       await context.close();

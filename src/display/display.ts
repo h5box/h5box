@@ -773,6 +773,8 @@ export class Display implements ClientHost {
   /** The cursor the client under the pointer set since the pointer came to it (null: none yet, the default). */
   private cursor: Cursor | null = null;
   private placed = 0;
+  /** With a shell, where the cascade starts (units on from its first place): it goes half a step on each time it starts over. */
+  private half = 0;
   private serial = 0;
   private focus: Window | null = null;
   /** The popups that grab, bottom to top (each the parent of the next); the surface with the keyboard. */
@@ -2039,8 +2041,29 @@ export class Display implements ClientHost {
     if (this.moving?.w === t.window) this.endGrab();
     t.maximized = maximized;
     t.fullscreen = fullscreen;
-    if (!normal && !maximized && !fullscreen) t.size = t.normalSize;
+    if (!normal && !maximized && !fullscreen) {
+      if (t.window) this.within(t.window);
+      t.size = t.normalSize;
+    }
     if (t.xdg.started) this.configure(t);
+  }
+
+  /**
+   * Going back to the normal state on a page with a shell: its frame wholly in the work area as it is now (the output
+   * may have got smaller), the size to go back to cut to three quarters of it where it is past it, the place moved in.
+   */
+  private within(w: Window): void {
+    const t = w.top;
+    const shell = this.screen?.shell;
+    if (!shell || !t.normalSize) return;
+    const [title, border] = this.framed(t) ? [shell.title, shell.border] : [0, 0];
+    const u = this.units();
+    const work = { width: u.width - 2 * border, height: u.height - shell.panel - title - 2 * border };
+    const [width, height] = t.normalSize;
+    if (width > work.width || height > work.height) t.normalSize = this.bounded(t, Math.min(width, Math.floor((work.width * 3) / 4)), Math.min(height, Math.floor((work.height * 3) / 4)));
+    const [fw, fh] = [t.normalSize[0] + 2 * border, t.normalSize[1] + title + 2 * border];
+    w.x = Math.max(0, Math.min(w.x - border, u.width - fw)) + border;
+    w.y = Math.max(0, Math.min(w.y - title - border, u.height - shell.panel - fh)) + title + border;
   }
 
   /** The client's own set_fullscreen, unset_fullscreen (and the browser leaving the fullscreen the page went to for it). */
@@ -2189,8 +2212,10 @@ export class Display implements ClientHost {
     const work = { width: u.width, height: u.height - shell.panel };
     const [fw, fh] = [g.width + 2 * border, g.height + title + 2 * border];
     if (fw <= work.width && fh <= work.height && fw * fh < BIG_SHARE * work.width * work.height) return this.cascade(fw, fh, title, border);
-    if (!this.resizable(t)) return { x: border, y: title + border };
-    this.ask(t, true, false);
+    // A size it cannot change, or not to one that fits (its minimum is past the work area): not maximized.
+    if (!this.resizable(t) || t.min[0] + 2 * border > work.width || t.min[1] + title + 2 * border > work.height) return { x: border, y: title + border };
+    // Maximized or fullscreen as its client asked before its first frame: so it stays.
+    if (!t.maximized && !t.fullscreen) this.ask(t, true, false);
     const size = this.bounded(t, Math.min(g.width, Math.floor(((work.width - 2 * border) * 3) / 4)), Math.min(g.height, Math.floor(((work.height - title - 2 * border) * 3) / 4)));
     t.normalSize = size;
     return this.cascade(size[0] + 2 * border, size[1] + title + 2 * border, title, border);
@@ -2207,10 +2232,13 @@ export class Display implements ClientHost {
     if (!shell) return { x: step + border, y: step + title + border };
     const u = this.units();
     const [left, bottom] = [shell.left ?? 0, u.height - shell.panel];
-    if (step && (left + step + fw > u.width || step + fh > bottom)) {
+    if (step && (left + step + this.half + fw > u.width || step + this.half + fh > bottom)) {
       step = 0;
       this.placed = 1;
+      // Each time over, half a step on from the last time: not right over the first window of the round before.
+      this.half = this.half ? 0 : 16;
     }
+    step += this.half;
     return { x: Math.max(0, Math.min(left + step, u.width - fw)) + border, y: Math.max(0, Math.min(step, bottom - fh)) + title + border };
   }
 
