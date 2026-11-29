@@ -2722,11 +2722,8 @@ export class Display implements ClientHost {
 
   /** A web window resized by its border as the pointer goes (dx, dy from where the grab began, units): its far edges stay. */
   private resizePage(w: PageWindow, m: Grab, dx: number, dy: number): void {
-    const side = Math.floor(MAX_SIDE / this.scale);
-    const least = leastOf(w);
-    const fit = (v: number, i: number): number => Math.min(Math.max(Math.round(v), least[i]), side);
-    const width = fit(m.width + (m.edges & RIGHT ? dx : m.edges & LEFT ? -dx : 0), 0);
-    const height = fit(m.height + (m.edges & BOTTOM ? dy : m.edges & TOP ? -dy : 0), 1);
+    const width = this.fit(w, m.width + (m.edges & RIGHT ? dx : m.edges & LEFT ? -dx : 0), 0);
+    const height = this.fit(w, m.height + (m.edges & BOTTOM ? dy : m.edges & TOP ? -dy : 0), 1);
     Object.assign(w, { width, height, x: m.edges & LEFT ? m.x + m.width - width : m.x, y: m.edges & TOP ? m.y + m.height - height : m.y });
     this.refresh();
   }
@@ -3630,11 +3627,8 @@ export class Display implements ClientHost {
    * side; a size or place given while it is maximized or fullscreen is the one it goes back to.
    */
   private updatePage(w: PageWindow, c: { x?: number; y?: number; width?: number; height?: number; state?: WindowState; focused?: true }): void {
-    const side = Math.floor(MAX_SIDE / this.scale);
-    const least = leastOf(w);
-    const fit = (v: number, i: number): number => Math.min(Math.max(Math.round(v), least[i]), side);
-    if (c.width !== undefined) w.width = fit(c.width, 0);
-    if (c.height !== undefined) w.height = fit(c.height, 1);
+    if (c.width !== undefined) w.width = this.fit(w, c.width, 0);
+    if (c.height !== undefined) w.height = this.fit(w, c.height, 1);
     if (c.x !== undefined) w.x = Math.round(c.x);
     if (c.y !== undefined) w.y = Math.round(c.y);
     if (c.state === 'minimized') this.minimize(w);
@@ -3642,6 +3636,11 @@ export class Display implements ClientHost {
     if (c.focused) this.activate(w);
     this.updatePointer();
     this.refresh();
+  }
+
+  /** Side `i` (0: the width) `v` of web window `w`, units: within its least (leastOf) and the largest side. */
+  private fit(w: PageWindow, v: number, i: number): number {
+    return Math.min(Math.max(Math.round(v), leastOf(w)[i]), Math.floor(MAX_SIDE / this.scale));
   }
 
   private window(id: unknown): Shown {

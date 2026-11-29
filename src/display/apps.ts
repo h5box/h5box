@@ -234,9 +234,8 @@ export class Apps {
   private readonly start: NonNullable<DisplayHost['spawn']>;
   private readonly env: () => Record<string, string>;
   private readonly events: AppsEvents;
-  /** The latest scan (what app_id lookups use: one begun before another ended is not), how many were begun; one that stays current while watched. */
+  /** The latest scan (what app_id lookups use: one begun before another ended is not); the read begun last, current while watched. */
   private last: Scan | null = null;
-  private begun = 0;
   private fresh: Promise<Scan> | null = null;
   /** Who watches (the embedder, the page); the host's watch while anyone does; a read again due. */
   private readonly watchers = new Set<string>();
@@ -277,7 +276,6 @@ export class Apps {
       this.unwatch?.();
       this.unwatch = null;
       this.watched = [];
-      this.fresh = null;
       if (this.settling) clearTimeout(this.settling);
       this.settling = null;
     }
@@ -291,7 +289,7 @@ export class Apps {
     const go = (): void => {
       this.settling = null;
       const before = this.last?.sig;
-      const scan = (this.fresh = this.scan());
+      const scan = this.scan();
       void scan.then((s) => {
         if (!this.watchers.size || this.fresh !== scan) return;
         // Nothing new: a change told again at once (a directory whose storage is never read tells one each time it is watched) waits longer.
@@ -438,8 +436,14 @@ export class Apps {
     return { id, file, keys, type, argv, desktop, app: id };
   }
 
-  private async scan(): Promise<Scan> {
-    const n = ++this.begun;
+  /** A read of the applications, the latest begun (this.fresh, watched or not): what it finds is the last unless a later one began. */
+  private scan(): Promise<Scan> {
+    const s: Promise<Scan> = (this.fresh = this.gather().then((x) => (s === this.fresh && (this.last = x), x)));
+    return s;
+  }
+
+  /** What the applications are now: the entries, the icon theme, the directories read. */
+  private async gather(): Promise<Scan> {
     await this.seed();
     const f = this.files;
     const entries = new Map<string, Entry>();
@@ -489,9 +493,7 @@ export class Apps {
       for (const key of [stem, wm]) if (key && !byLower.has(key.toLowerCase())) byLower.set(key.toLowerCase(), e.id);
     }
     const sig = JSON.stringify([...entries.values()].map((e) => [e.id, e.file, [...e.keys]]));
-    const scan: Scan = { entries, themes, dirs, sig, byAppId, byLower };
-    if (n === this.begun) this.last = scan;
-    return scan;
+    return { entries, themes, dirs, sig, byAppId, byLower };
   }
 
   /** The application a window of process `pid` with `appId` belongs to: what launch() started it as, else by its app_id. */
