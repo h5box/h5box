@@ -982,13 +982,12 @@ class Outgoing implements SerializeDelegate {
   }
 
   isHostObject(obj: object): boolean {
-    if (isArrayBuffer(obj)) return false;
-    return (
-      this.states.has(obj) ||
-      (obj as AnyObject)[this.rt.privateSymbols.transfer_mode_private_symbol] !== undefined ||
-      typeof (obj as AnyObject)[NATIVE_TRANSFER] === 'function' ||
-      typeof (obj as AnyObject)[NATIVE_CLONE] === 'function'
-    );
+    if (this.states.has(obj)) return true;
+    const o = obj as AnyObject;
+    if (o[this.rt.privateSymbols.transfer_mode_private_symbol] !== undefined) {
+      return !(obj instanceof ArrayBuffer) && !isArrayBuffer(obj);
+    }
+    return typeof o[NATIVE_TRANSFER] === 'function' || typeof o[NATIVE_CLONE] === 'function';
   }
 
   writeHostObject(ser: ValueSerializer, obj: object): void {
