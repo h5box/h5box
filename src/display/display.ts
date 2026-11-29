@@ -38,7 +38,7 @@ import { keymapText, MOD, Modifiers } from './keymap.ts';
 import { BUTTON_CODES, KEY_CODES, keyFor, typedKeys, VISIBLE_ASCII } from './keys.ts';
 import { checkAnswer, checkPick, filesPath, type PickAnswer, type PickOptions } from './pick.ts';
 import { encodePng } from './png.ts';
-import type { FileAskEvent } from './portal.ts';
+import type { Tell } from './portal.ts';
 import { convert, fitWithin } from './pixels.ts';
 import { ADJUST_BITS, complete, MAX_ANCHOR, newRules, place as placePopup, type Rect, type Rules } from './positioner.ts';
 import { CURSOR_SHAPES, ERR, GLOBALS } from './protocol.ts';
@@ -879,7 +879,7 @@ export class Display implements ClientHost {
     const wayland = this.host.listen(`${RUNTIME_DIR}/${SOCKET}`);
     // The windows as the portal looks for a caller's (portal.ts Windows).
     const windows = () => this.windows.map((w) => [w.top.res.client.pid, w.id, this.focusedAt.get(w) ?? 0, this.appOf(w.top).app || w.top.appId] as const);
-    this.portal = new BusGate(this.host.listen(`${RUNTIME_DIR}/${BUS}`), this.host, windows, this.log_);
+    this.portal = new BusGate(this.host.listen(`${RUNTIME_DIR}/${BUS}`), this.host, windows, this.log_, this);
     const keymap = new TextEncoder().encode(`${keymapText()}\0`);
     this.keymap = this.host.createFile(keymap);
     this.keymapSize = keymap.byteLength;
@@ -3164,7 +3164,7 @@ export class Display implements ClientHost {
   }
 
   /** Who hears of the programs' file chooser requests (portal.ts), and that one is void; null: no one (they are answered 2). */
-  watchFileAsks(tell: ((event: FileAskEvent) => void) | null): void {
+  watchFileAsks(tell: Tell | null): void {
     this.portal?.set(this.portal.page, tell);
   }
 
@@ -3387,9 +3387,9 @@ export class Display implements ClientHost {
    * one that is wrong), modal over window `options.window` where it is given (ENOENT for no such window, EBUSY for one
    * that has a modal one already); a window of its own otherwise. Resolves with the paths chosen, or { cancel: true }
    * when it goes unanswered: closed, its owner gone, the display taken off the page. EOPNOTSUPP unless the display is
-   * on a page with a desktop; EAGAIN past MAX_PAGE_WINDOWS.
+   * on a page with a desktop; EAGAIN past MAX_PAGE_WINDOWS. `shown` (the portal's, portal.ts Chooser) has what closes it.
    */
-  async pick(options: unknown): Promise<PickAnswer> {
+  async pick(options: unknown, shown?: (close: () => void) => void): Promise<PickAnswer> {
     if (!this.screen?.desktop) throw new DisplayError(EOPNOTSUPP, "the file chooser is the desktop's: the display is on no page with one (box.display.attach(el, { desktop: true }))");
     let o: PickOptions;
     try {
@@ -3402,6 +3402,7 @@ export class Display implements ClientHost {
     if (owner && this.modalOf(owner)) throw new DisplayError(EBUSY, `pick: window ${o.window} has a modal window over it already`);
     const id = this.openPage({ picker: o, address: '', title: o.title }, 'pick', PICK_WIDTH, PICK_HEIGHT, false);
     const w = this.stack.find((x): x is PageWindow => x.id === id)!;
+    shown?.(() => this.closePage(w));
     if (owner) {
       // In the middle of its owner, within the work area.
       w.over = owner;

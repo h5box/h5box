@@ -1,19 +1,21 @@
 // The file chooser portal on the box's session bus (docs/display.md 会话总线与 portal): org.freedesktop.portal.Desktop
 // with org.freedesktop.portal.FileChooser (OpenFile, SaveFile, SaveFiles, the version property, Introspect) and its
-// Request objects (the Response signal, Close). A program's request becomes a question to the embedder (FileAsk, the
-// display's ServiceEvent 'fileAsk'); its answer, paths in the box, goes back as file:// URIs.
+// Request objects (the Response signal, Close). A program's request becomes a question (FileAsk) to the embedder's
+// handler (the display's ServiceEvent 'fileAsk') where there is one, else to the desktop's file chooser (Chooser,
+// display.ts pick()); its answer, paths in the box, goes back as file:// URIs.
 //
 // The portal is on the bus only while a page shows the display (attach()): without one, its name has no owner and a
 // program learns at once that there is none (ServiceUnknown), and falls back to its own dialog. With a page and no one
-// to take the question, it is answered 2 at once; when the page goes, every request waiting is answered 2 before the
+// to take the question (no handler, no desktop), or past the choosers' bounds, it is answered 2 at once; when the page goes, every request waiting is answered 2 before the
 // name goes (rfd waits for Response without a time limit, and does not watch the name). No time limit cancels for the
 // user: they may be choosing.
 
 import { Bus, DRIVER, ERR, LIMITS, type Service } from './bus.ts';
 import { FILE_ASK_LIMITS } from './file-ask-limits.ts';
+import type { ClientConnection, DisplayHost } from './host.ts';
+import { checkAnswer, type PickAnswer, type PickFilter, type PickOptions } from './pick.ts';
 
 export { FILE_ASK_LIMITS };
-import type { ClientConnection, DisplayHost } from './host.ts';
 import { CALL, encodeBody, ERROR, NO_REPLY_EXPECTED, RETURN, SIGNAL, type Message, type Value, type Variant } from './dbus-wire.ts';
 
 export const PORTAL = 'org.freedesktop.portal.Desktop';
@@ -26,6 +28,9 @@ const VERSION = 4;
 const SUCCESS = 0;
 const CANCELLED = 1;
 const ENDED = 2;
+/** The display's errors (DisplayError.errno) the desktop's chooser is let go on: no window, no desktop. */
+const ENOENT = 2;
+const EOPNOTSUPP = 95;
 /**
  * When a Response goes (docs/display.md 会话总线与 portal): once (a) the caller, having read all the bus sent it, has
  * looked for more (a read that found nothing or waits, a poll without input: ClientConnection.idle), and (b) it has a
@@ -43,42 +48,40 @@ export const PORTAL_LIMITS = {
   /** Requests at once, waiting or with their Responses held back: of one connection, of all. */
   requests: 8,
   allRequests: 64,
+  /** The desktop's file choosers open for requests, of all (and one a window, or a connection with no window). */
+  choosers: 8,
 };
 
 /** A filter of a FileAsk: shell globs (`*.txt`) and MIME types (`text/plain`) a file may match. */
-export interface FileFilter {
-  name: string;
-  patterns: string[];
-  mimes: string[];
-}
+export type FileFilter = PickFilter;
 
 /**
  * What the embedder is asked when a program in the box asks for a file chooser (ServiceEvent 'fileAsk', docs/display.md
  * 会话总线与 portal): ask `ask` of process `pid` (`app`: its application, else its program's name; `window`: its window,
- * WindowInfo.id, or null), to open a file (`multiple`: or more), to save one (`currentName` suggested), or to choose a
- * folder; `filters` to offer, `currentFilter` the one first (an index, or null), `currentFolder` where to start ('' for
- * none). It is answered with fileAnswer().
+ * WindowInfo.id, or null), the desktop's file chooser's options (PickOptions). It is answered with fileAnswer().
  */
-export interface FileAsk {
+export interface FileAsk extends PickOptions {
   ask: number;
   pid: number;
   app: string;
-  window: number | null;
-  kind: 'open' | 'save' | 'folder';
-  multiple: boolean;
-  title: string;
-  acceptLabel: string;
-  filters: FileFilter[];
-  currentFilter: number | null;
-  currentName: string;
-  currentFolder: string;
 }
 
 /** fileAnswer()'s answer: the chosen paths in the box (and the filter chosen, an index of FileAsk.filters), or a cancel. */
-export type FileAnswer = { paths: string[]; filter?: number } | { cancel: true };
+export type FileAnswer = PickAnswer;
 
 /** What the embedder hears: a question, or that question `ask` is void (the program closed it or left, or the page went). */
 export type FileAskEvent = ({ type: 'fileAsk' } & FileAsk) | { type: 'fileAskGone'; ask: number };
+
+/** Who is told of a question and that it is void: the embedder's handler (the display's ServiceEvent). */
+export type Tell = (event: FileAskEvent) => void;
+
+/**
+ * The desktop's file chooser (display.ts pick()): it answers when the embedder does not; it rejects where there is none
+ * (EOPNOTSUPP), ENOENT for no window `o.window`, EBUSY for one with a modal window over it. `shown` has what closes it.
+ */
+export interface Chooser {
+  pick(o: PickOptions, shown: (close: () => void) => void): Promise<PickAnswer>;
+}
 
 /** What the portal knows of a process from the display: its application and window, if any. */
 export type Caller = (pid: number) => { app: string; window: number | null };
@@ -93,9 +96,9 @@ export interface SessionBus {
 /** The display's windows: of each, its process, its id, when it last got the keyboard (a count), its application (or app_id). */
 export type Windows = () => (readonly [pid: number, id: number, focused: number, app: string])[];
 
-export function sessionBus(host: Pick<DisplayHost, 'process'>, windows: Windows, log: (message: string) => void): SessionBus {
+export function sessionBus(host: Pick<DisplayHost, 'process'>, windows: Windows, log: (message: string) => void, chooser: Chooser | null = null): SessionBus {
   const bus = new Bus(log);
-  return { serve: (conn) => void bus.serve(conn), portal: new FilePortal(bus, (pid) => callerOf(pid, windows(), host), log) };
+  return { serve: (conn) => void bus.serve(conn), portal: new FilePortal(bus, (pid) => callerOf(pid, windows(), host), log, chooser) };
 }
 
 /**
@@ -125,8 +128,11 @@ interface Request {
   current: Value | null;
   /** SaveFiles: the names of the files to save in the folder chosen. */
   files: string[] | null;
-  /** Told to the embedder (it hears when it is void). */
-  told: boolean;
+  /** Who was told (the embedder: it hears when it is void), or null. */
+  told: Tell | null;
+  /** Its window (FileAsk.window); with the desktop's chooser, what closes it (once open). */
+  window: number | null;
+  close?: () => void;
   /** When the caller had read the reply with its handle and looked for more (performance.now()), or null while not. */
   read: number | null;
 }
@@ -140,17 +146,14 @@ interface Held {
 }
 
 class Invalid extends Error {}
-/** An answer past FILE_ASK_LIMITS: the request ends 2, and the one who answered hears why (E2BIG). */
-class TooBig extends Error {
-  readonly errno = 7;
-}
 
 export class FilePortal {
   private readonly bus: Bus;
   private readonly caller: Caller;
   private readonly log: (message: string) => void;
   private service: Service | null = null;
-  private tell: ((event: FileAskEvent) => void) | null = null;
+  private tell: Tell | null = null;
+  private readonly chooser: Chooser | null;
   /** Requests waiting, by their object path; by their ask. */
   private readonly requests = new Map<string, Request>();
   private readonly asks = new Map<number, Request>();
@@ -163,10 +166,11 @@ export class FilePortal {
   /** The portal of the page that went, which leaves once its Responses are out (or at once when a page comes). */
   private leaving: (() => void) | null = null;
 
-  constructor(bus: Bus, caller: Caller, log: (message: string) => void) {
+  constructor(bus: Bus, caller: Caller, log: (message: string) => void, chooser: Chooser | null = null) {
     this.bus = bus;
     this.caller = caller;
     this.log = log;
+    this.chooser = chooser;
     bus.onGone = (name) => {
       for (const r of [...(this.mine.get(name) ?? [])]) {
         const h = this.held.get(r);
@@ -205,56 +209,44 @@ export class FilePortal {
     else this.leaving = leave;
   }
 
-  /** Who is asked from now on (null: no one, and the questions waiting are answered 2). */
-  watch(tell: ((event: FileAskEvent) => void) | null): void {
+  /**
+   * Who is asked from now on: the embedder's handler, else (null) the desktop's chooser. The questions the handler had
+   * and has no more are answered 2; the choosers open stay.
+   */
+  watch(tell: Tell | null): void {
+    const was = this.tell;
     this.tell = tell;
-    if (!tell) for (const r of [...this.requests.values()]) this.end(r, ENDED);
+    if (was && was !== tell) for (const r of [...this.requests.values()]) if (r.told === was) this.end(r, ENDED);
   }
 
-  /** The embedder's answer to ask `ask`: FileAnswer; anything else is a cancel, logged. Nothing for an ask that is no more. */
+  /** The answer to ask `ask` (checkAnswer: anything else is a cancel, logged). Nothing for an ask that is no more. */
   answer(ask: number, reply: unknown): void {
     const r = this.asks.get(ask);
     if (!r) return;
-    let paths: string[];
-    let filter: number | undefined;
-    try {
-      ({ paths, filter } = checkAnswer(r, reply));
-    } catch (err) {
-      if (err instanceof TooBig) this.tooBig(r, err);
-      if (!(err instanceof Invalid)) throw err;
-      this.log(`portal: the answer to file ask ${ask} is taken as a cancel: ${err.message}`);
-      r.told = false;
-      return this.end(r, CANCELLED);
-    }
-    if (!paths.length) {
-      r.told = false;
-      return this.end(r, CANCELLED);
-    }
+    r.told = null;
+    const a = checkAnswer(reply, r);
+    if (!a) this.log(`portal: the answer to file ask ${ask} is taken as a cancel`);
+    if (!a || 'cancel' in a) return this.end(r, CANCELLED);
+    const { paths, filter } = a;
     const results = new Map<string, Variant>();
     const chosen = r.files ? r.files.map((name) => `${paths[0].replace(/\/+$/, '')}/${name}`) : paths;
     results.set('uris', { sig: 'as', value: chosen.map(fileUri) });
     const current = filter !== undefined ? r.filters[filter] : r.current;
     if (current) results.set('current_filter', { sig: '(sa(us))', value: current });
     // The Response and its header (a path, names: well within 1 KiB) in one message.
-    if (encodeBody('ua{sv}', [SUCCESS, results]).length > LIMITS.message - 1024) this.tooBig(r, new TooBig('its Response is more than a message holds'));
-    r.told = false;
+    if (encodeBody('ua{sv}', [SUCCESS, results]).length > LIMITS.message - 1024) {
+      this.log(`portal: file ask ${ask}: its Response is more than a message holds: the request ends (2)`);
+      return this.end(r, ENDED);
+    }
     this.end(r, SUCCESS, results);
-  }
-
-  /** The answer to `r` is past the bounds (`err`): `r` ends 2, logged, and `err` goes to the one who answered. */
-  private tooBig(r: Request, err: TooBig): never {
-    err.message = `file ask ${r.ask}: an answer of ${err.message}: the request ends (2)`;
-    this.log(`portal: ${err.message}`);
-    r.told = false;
-    this.end(r, ENDED);
-    throw err;
   }
 
   /** Request `r` ends: Response `code` (null: none, its caller left), and the embedder hears it is void if it was asked. */
   private end(r: Request, code: number | null, results = new Map<string, Variant>()): void {
     this.requests.delete(r.path);
     this.asks.delete(r.ask);
-    if (r.told) this.tell?.({ type: 'fileAskGone', ask: r.ask });
+    r.told?.({ type: 'fileAskGone', ask: r.ask });
+    r.close?.();
     const service = this.service;
     if (code === null || !service) return this.forget(r);
     const response = { type: SIGNAL, path: r.path, iface: REQUEST, member: 'Response', dest: r.caller, sig: 'ua{sv}', body: [code, results] };
@@ -385,7 +377,9 @@ export class FilePortal {
     const token = o.token ?? `h5box${this.nextToken++}`;
     const path = `${PORTAL_PATH}/request/${caller.slice(1).replace(/\./g, '_')}/${token}`;
     if (this.requests.has(path)) return this.fail(msg, 'InvalidArgs', `a request with handle_token ${token} waits already`);
-    const r: Request = { ask: this.nextAsk++, path, caller, kind: o.kind, multiple: o.multiple, filters: o.rawFilters, current: o.rawCurrent, files: o.files, told: false, read: null };
+    const pid = this.bus.pidOf(caller);
+    const { app, window } = this.caller(pid);
+    const r: Request = { ask: this.nextAsk++, path, caller, kind: o.kind, multiple: o.multiple, filters: o.rawFilters, current: o.rawCurrent, files: o.files, told: null, window, read: null };
     this.requests.set(path, r);
     this.asks.set(r.ask, r);
     if (!this.mine.has(caller)) this.mine.set(caller, new Set());
@@ -395,13 +389,47 @@ export class FilePortal {
       r.read = performance.now();
       this.release(r);
     });
-    // With a page and no one to ask: 2 at once (a program falls back to its own dialog).
-    if (!this.tell) return this.end(r, ENDED);
-    const pid = this.bus.pidOf(caller);
-    const { app: name, window } = this.caller(pid);
-    const app = cut(name, FILE_ASK_LIMITS.text);
-    r.told = true;
-    this.tell({ type: 'fileAsk', ask: r.ask, pid, app, window, kind: o.kind, multiple: o.multiple, title, acceptLabel: o.acceptLabel, filters: o.filters, currentFilter: o.currentFilter, currentName: o.currentName, currentFolder: o.currentFolder });
+    const ask: FileAsk = { ask: r.ask, pid, app: cut(app, FILE_ASK_LIMITS.text), window, kind: o.kind, multiple: o.multiple, title, acceptLabel: o.acceptLabel, filters: o.filters, currentFilter: o.currentFilter, currentName: o.currentName, currentFolder: o.currentFolder };
+    // Who answers: the embedder's handler; else the desktop's chooser; else no one, 2 at once (a program falls back to its own dialog).
+    if (this.tell) {
+      r.told = this.tell;
+      return this.tell({ type: 'fileAsk', ...ask });
+    }
+    if (this.chooser) this.toChooser(r, ask, this.chooser);
+    else this.end(r, ENDED);
+  }
+
+  /**
+   * The desktop's chooser answers `r` (`ask` its options): over its window, or alone where that is gone. 2 at once where
+   * it cannot open (no desktop, the window has a modal one) and past PORTAL_LIMITS.choosers or one a window (a connection
+   * with none), logged.
+   */
+  private toChooser(r: Request, ask: FileAsk, chooser: Chooser): void {
+    const { ask: id, pid, ...o } = ask;
+    let open = 0;
+    let mine = false;
+    for (const x of this.requests.values()) {
+      if (!x.close) continue;
+      open++;
+      mine ||= x.window === r.window && (r.window !== null || x.caller === r.caller);
+    }
+    if (mine || open >= PORTAL_LIMITS.choosers) {
+      this.log(`portal: process ${pid} (${r.caller}): file ask ${id}: ${mine ? 'a file chooser is open for its window already' : `${open} file choosers are open`}: the request ends (2)`);
+      return this.end(r, ENDED);
+    }
+    const shown = (close: () => void): void => void (r.close = close);
+    r.close = () => {};
+    const pick = (window: number | null): Promise<PickAnswer> => chooser.pick({ ...o, window }, shown);
+    pick(o.window)
+      .catch((err: { errno?: number }) => (err.errno === ENOENT && o.window !== null && this.asks.get(id) === r ? pick(null) : Promise.reject(err)))
+      .then(
+        (a) => this.answer(id, a),
+        (err: Error & { errno?: number }) => {
+          if (this.asks.get(id) !== r) return;
+          if (err.errno !== EOPNOTSUPP) this.log(`portal: file ask ${id}: the desktop's file chooser: ${err.message}: the request ends (2)`);
+          this.end(r, ENDED);
+        },
+      );
   }
 }
 
@@ -538,25 +566,6 @@ function parseOptions(method: string, options: Map<string, Variant>): Options {
     rawCurrent,
     files,
   };
-}
-
-/** The embedder's answer to `r`, checked: absolute paths without NUL, of Unicode, as many as asked for; an index of the filters. */
-function checkAnswer(r: Request, reply: unknown): { paths: string[]; filter?: number } {
-  if (!reply || typeof reply !== 'object') throw new Invalid('not an object');
-  if ((reply as { cancel?: unknown }).cancel === true) return { paths: [] };
-  const { paths, filter } = reply as { paths?: unknown; filter?: unknown };
-  if (!Array.isArray(paths)) throw new Invalid('neither { paths } nor { cancel: true }');
-  if (paths.length > FILE_ASK_LIMITS.paths) throw new TooBig(`more than ${FILE_ASK_LIMITS.paths} paths`);
-  if (paths.length === 0 || (!r.multiple && paths.length !== 1)) {
-    throw new Invalid(`${paths.length} paths, for a request of ${r.multiple ? 'one or more' : 'one'}`);
-  }
-  for (const p of paths) {
-    // A lone surrogate has no UTF-8 (nor a file:// URI).
-    if (typeof p !== 'string' || !p.startsWith('/') || p.includes('\0') || !p.isWellFormed()) throw new Invalid('a path that is not absolute, has NUL or a lone surrogate');
-    if (bytesOf(p) > FILE_ASK_LIMITS.path) throw new TooBig(`a path of more than ${FILE_ASK_LIMITS.path} bytes`);
-  }
-  if (filter !== undefined && !(Number.isInteger(filter) && (filter as number) >= 0 && (filter as number) < r.filters.length)) throw new Invalid(`filter ${String(filter)} is none of the ${r.filters.length}`);
-  return { paths: paths as string[], filter: filter as number | undefined };
 }
 
 /** `file://` URI of absolute path `p`, each segment percent-encoded. */

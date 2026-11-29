@@ -5,7 +5,7 @@
 // fails closes them, logged; the next connection tries again.
 
 import type { ClientConnection, DisplayHost, Listener } from './host.ts';
-import type { FileAskEvent, SessionBus, Windows } from './portal.ts';
+import type { Chooser, SessionBus, Tell, Windows } from './portal.ts';
 
 export class BusGate {
   private bus: SessionBus | null = null;
@@ -13,9 +13,9 @@ export class BusGate {
   private waiting: ClientConnection[] | null = null;
   /** A page attached; who hears the questions. */
   page = false;
-  tell: ((event: FileAskEvent) => void) | null = null;
+  tell: Tell | null = null;
 
-  constructor(listener: Listener, host: DisplayHost, windows: Windows, log: (message: string) => void) {
+  constructor(listener: Listener, host: DisplayHost, windows: Windows, log: (message: string) => void, chooser: Chooser) {
     void (async () => {
       for (;;) {
         const conn = await listener.accept();
@@ -26,7 +26,7 @@ export class BusGate {
           host.loadBus().then(
             (m) => {
               this.waiting = null;
-              this.bus = m.sessionBus(host, windows, log);
+              this.bus = m.sessionBus(host, windows, log, chooser);
               this.set(this.page, this.tell);
               for (const c of waiting) this.bus.serve(c);
             },
@@ -42,7 +42,7 @@ export class BusGate {
   }
 
   /** Whether a page shows the display (the portal takes its name while one does), and who hears the questions. */
-  set(page: boolean, tell: ((event: FileAskEvent) => void) | null): void {
+  set(page: boolean, tell: Tell | null): void {
     this.page = page;
     this.tell = tell;
     const portal = this.bus?.portal;

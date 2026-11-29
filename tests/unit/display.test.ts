@@ -5084,6 +5084,55 @@ describe('display: file windows (docs/desktop.md 文件窗口)', () => {
         display.detach();
       }
     });
+
+    it("on a desktop with no handler the desktop's chooser answers, modal over the caller's window; a handler first; Close closes it; a second for the window 2", async () => {
+      const host = new FilesHost();
+        const logs: string[] = [];
+        const display = new Display(host, { width: 1200, height: 900 }, (m) => logs.push(m));
+        display.start();
+        const PORTAL = 'org.freedesktop.portal.Desktop';
+        const open = (c: Peer) => c.ask(PORTAL, '/org/freedesktop/portal/desktop', 'org.freedesktop.portal.FileChooser', 'OpenFile', 'ssa{sv}', ['', 'Open', new Map()]);
+        const response = (c: Peer, path: string) => untilGot(() => c.messages.find((m) => m.member === 'Response' && m.path === path), 'Response');
+      const p = attachPage(display, { width: 1200, height: 900, scale: 1 }, true, SHELL, false, true);
+      try {
+        const w = await connect(host, 7);
+        const ids = await w.setup();
+        await w.window(host, ids, 300, 200, solid(300, 200, [0, 0, 255, 255]));
+        const owner = display.windowList()[0].id;
+        const c = new Peer(7);
+        host.busConnect(c);
+        await c.hello();
+        const path = (await open(c)).body[0] as string;
+        await until(() => display.windowList().length === 2, 'the chooser');
+        const chooser = display.windowList()[1];
+        assert.deepEqual([chooser.kind, chooser.focused], ['picker', true]);
+        await until(() => layoutOf(p).find((x) => x.id === chooser.id)?.modal?.owner === owner, 'modal over the caller\'s window');
+        assert.deepEqual(layoutOf(p).find((x) => x.id === chooser.id)?.picker, { kind: 'open', multiple: false, title: 'Open', acceptLabel: '', filters: [], currentFilter: null, currentName: '', currentFolder: '', window: owner, app: '' });
+        // Another for the same window: 2 at once, logged; the page's answer is the program's.
+        assert.deepEqual((await response(c, (await open(c)).body[0] as string)).body, [2, new Map()]);
+        assert.ok(logs.some((l) => /a file chooser is open for its window already/.test(l)), logs.join('\n'));
+        p.fromPage({ type: 'picked', window: chooser.id, answer: { paths: ['/root/新 a.txt'] } });
+        assert.deepEqual((await response(c, path)).body, [0, new Map([['uris', { sig: 'as', value: ['file:///root/%E6%96%B0%20a.txt'] }]])]);
+        assert.equal(display.windowList().length, 1);
+        // Close: the chooser goes, no Response.
+        const closing = (await open(c)).body[0] as string;
+        await until(() => display.windowList().length === 2, 'another chooser');
+        await c.ask(PORTAL, closing, 'org.freedesktop.portal.Request', 'Close');
+        await until(() => display.windowList().length === 1, 'closed with its request');
+        // A handler: it is asked, no chooser opens.
+        const events: FileAskEvent[] = [];
+        display.watchFileAsks((e) => events.push(e));
+        await open(c);
+        await untilGot(() => events.find((e) => e.type === 'fileAsk'), 'the handler asked');
+        await tick();
+        assert.equal(display.windowList().length, 1);
+        assert.equal(c.messages.filter((m) => m.member === 'Response' && m.path === closing).length, 0);
+      } finally {
+        p.close();
+        display.detach();
+      }
+    });
+
   });
 });
 

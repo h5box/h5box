@@ -9,7 +9,8 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { Bus, Bytes, LIMITS, matches, parseRule } from '../../src/display/bus.ts';
 import { CALL, decodeBody, decodeMessage, encodeBody, encodeMessage, ERROR, messageLength, RETURN, SIGNAL, splitSignature, WireError, type Message, type Value } from '../../src/display/dbus-wire.ts';
-import { FILE_ASK_LIMITS, FilePortal, fileUri, LOOK_WAIT_MS, PORTAL, PORTAL_LIMITS, PORTAL_PATH, RULE_WAIT_MS, type FileAskEvent } from '../../src/display/portal.ts';
+import type { PickAnswer, PickOptions } from '../../src/display/pick.ts';
+import { FILE_ASK_LIMITS, FilePortal, fileUri, LOOK_WAIT_MS, PORTAL, PORTAL_LIMITS, PORTAL_PATH, RULE_WAIT_MS, type Chooser, type FileAskEvent } from '../../src/display/portal.ts';
 import { Peer, until } from './dbus-peer.ts';
 
 const tick = (): Promise<void> => new Promise((r) => setImmediate(r));
@@ -684,7 +685,7 @@ describe('session bus: the file chooser portal (portal.ts)', () => {
       portal.answer(i + 1, { paths: ['/late'] });
       assert.deepEqual((await response(c, r.body[0] as string)).body, [1, new Map()], JSON.stringify(reply));
     }
-    assert.equal(logs.filter((l) => /^portal: the answer to file ask \d+ is taken as a cancel: /.test(l)).length, replies.length - 1);
+    assert.equal(logs.filter((l) => /^portal: the answer to file ask \d+ is taken as a cancel$/.test(l)).length, replies.length - 1);
     assert.equal(c.messages.filter((m) => m.member === 'Response').length, replies.length);
     assert.equal(events.filter((e) => e.type === 'fileAskGone').length, 0);
   });
@@ -807,24 +808,168 @@ describe('session bus: the file chooser portal (portal.ts)', () => {
     assert.equal(((await response(c, r2.body[0] as string)).body[1] as Map<string, unknown>).has('current_filter'), false);
   });
 
-  it('an answer past the bounds ends the request 2, logged, and whoever answered hears why', async () => {
+  it('an answer past the bounds is a cancel (the chooser\'s check, checkAnswer); one whose Response a message cannot hold ends 2; both logged', async () => {
     const { bus, portal, logs, events, tell } = portalSetup();
     portal.attach();
     portal.watch(tell);
     const c = await join(bus, 7);
     const many = [['multiple', { sig: 'b', value: true }]] as [string, { sig: string; value: Value }][];
-    const cases: [unknown, RegExp][] = [
-      [{ paths: Array.from({ length: FILE_ASK_LIMITS.paths + 1 }, (_, i) => `/${i}`) }, /more than 4096 paths/],
-      [{ paths: [`/${'a'.repeat(FILE_ASK_LIMITS.path)}`] }, /a path of more than 4096 bytes/],
-      [{ paths: Array.from({ length: 300 }, (_, i) => `/${String(i).padEnd(4000, 'x')}`) }, /its Response is more than a message holds/],
+    const cases: [unknown, number, RegExp][] = [
+      [{ paths: Array.from({ length: FILE_ASK_LIMITS.paths + 1 }, (_, i) => `/${i}`) }, 1, /is taken as a cancel$/],
+      [{ paths: [`/${'a'.repeat(FILE_ASK_LIMITS.path)}`] }, 1, /is taken as a cancel$/],
+      [{ paths: Array.from({ length: 300 }, (_, i) => `/${String(i).padEnd(4000, 'x')}`) }, 2, /its Response is more than a message holds: the request ends \(2\)$/],
     ];
-    for (const [i, [reply, why]] of cases.entries()) {
+    for (const [i, [reply, code, why]] of cases.entries()) {
       const r = await open(c, 'OpenFile', many);
       await until(() => events.length === i + 1, 'asked');
-      assert.throws(() => portal.answer(i + 1, reply), (err: Error & { errno?: number }) => why.test(err.message) && err.errno === 7);
-      assert.deepEqual((await response(c, r.body[0] as string)).body, [2, new Map()]);
+      portal.answer(i + 1, reply);
+      assert.deepEqual((await response(c, r.body[0] as string)).body, [code, new Map()]);
       assert.match(logs.at(-1)!, why);
     }
+  });
+
+  /**
+   * A portal whose desktop chooser is the test's: each pick() it makes is in `choosers` (its options, what answers it, whether
+   * the portal closed it); `refuse` makes the next pick() reject with that errno. Process 7 has window 3, 8 window 4
+   * (gone: ENOENT), others none.
+   */
+  function chooserSetup() {
+    const logs: string[] = [];
+    const bus = new Bus((m) => logs.push(m));
+    const choosers: { o: PickOptions; answer: (a: unknown) => void; closed: boolean }[] = [];
+    const refuse: number[] = [];
+    const chooser: Chooser = {
+      pick: (o, shown) => {
+        const errno = o.window === 4 ? 2 : refuse.shift();
+        if (errno) return Promise.reject(Object.assign(new Error(`E${errno}`), { errno }));
+        return new Promise<PickAnswer>((resolve) => {
+          const e = { o, answer: resolve as (a: unknown) => void, closed: false };
+          choosers.push(e);
+          shown(() => {
+            e.closed = true;
+            resolve({ cancel: true });
+          });
+        });
+      },
+    };
+    const windows: Record<number, number> = { 7: 3, 8: 4 };
+    const portal = new FilePortal(bus, (pid) => ({ app: `app${pid}`, window: windows[pid] ?? null }), (m) => logs.push(m), chooser);
+    const events: FileAskEvent[] = [];
+    return { bus, portal, logs, events, choosers, refuse, tell: (e: FileAskEvent) => events.push(e) };
+  }
+
+  it('the desktop\'s chooser answers where no handler does: the options as PickOptions, its answer checked as the embedder\'s', async () => {
+    const { bus, portal, choosers, logs } = chooserSetup();
+    portal.attach();
+    const c = await join(bus, 7);
+    const r = await open(c, 'SaveFile', [
+      ['accept_label', { sig: 's', value: '_Keep' }],
+      ['filters', { sig: 'a(sa(us))', value: [TEXT, ALL_FILES] }],
+      ['current_filter', { sig: '(sa(us))', value: ALL_FILES }],
+      ['current_name', { sig: 's', value: '新 #1.txt' }],
+      ['current_folder', { sig: 'ay', value: bytes('/root/Documents') }],
+    ], 'Keep it');
+    await until(() => choosers.length === 1, 'the chooser');
+    assert.deepEqual(choosers[0].o, {
+      kind: 'save', multiple: false, title: 'Keep it', acceptLabel: 'Keep', window: 3, app: 'app7', currentFilter: 1, currentName: '新 #1.txt', currentFolder: '/root/Documents',
+      filters: [{ name: 'Text', patterns: ['*.txt'], mimes: ['text/plain'] }, { name: 'All', patterns: ['*'], mimes: [] }],
+    });
+    choosers[0].answer({ paths: ['/root/Documents/新 #1 %?.txt'], filter: 0 });
+    const [code, results] = (await response(c, r.body[0] as string)).body as [number, Map<string, { value: Value }>];
+    assert.deepEqual([code, results.get('uris')!.value, results.get('current_filter')!.value], [0, ['file:///root/Documents/%E6%96%B0%20%231%20%25%3F.txt'], TEXT]);
+    // What checkAnswer takes for none (here two paths for one) is a cancel, logged; so is the chooser's own cancel, not logged.
+    for (const [reply, logged] of [[{ paths: ['/a', '/b'] }, 1], [{ cancel: true }, 0]] as const) {
+      const before = logs.length;
+      const r2 = await open(c);
+      await until(() => choosers.at(-1)!.o.kind === 'open' && !choosers.at(-1)!.closed, 'the chooser');
+      choosers.at(-1)!.answer(reply);
+      assert.deepEqual((await response(c, r2.body[0] as string)).body, [1, new Map()]);
+      assert.equal(logs.slice(before).filter((l) => /is taken as a cancel$/.test(l)).length, logged);
+    }
+  });
+
+  it('the chooser goes with its request: Close, the caller leaving, the page going (2); no window: one alone; none at all: 2', async () => {
+    const { bus, portal, choosers, refuse, logs } = chooserSetup();
+    portal.attach();
+    const c = await join(bus, 7);
+    const r1 = (await open(c)).body[0] as string;
+    await until(() => choosers.length === 1, 'chooser 1');
+    assert.equal((await c.ask(PORTAL, r1, 'org.freedesktop.portal.Request', 'Close')).type, RETURN);
+    assert.equal(choosers[0].closed, true);
+    const d = await join(bus, 9);
+    await open(d);
+    await until(() => choosers.length === 2, 'chooser 2');
+    d.hangUp();
+    await until(() => choosers[1].closed, 'closed as its caller left');
+    // Its window gone (ENOENT): alone, in the middle.
+    const e = await join(bus, 8);
+    const r3 = (await open(e)).body[0] as string;
+    await until(() => choosers.length === 3, 'chooser 3');
+    assert.equal(choosers[2].o.window, null);
+    portal.detach();
+    assert.equal(choosers[2].closed, true);
+    assert.deepEqual((await response(e, r3)).body, [2, new Map()]);
+    // No desktop (EOPNOTSUPP): 2 at once, not logged; another failure (EAGAIN): 2, logged.
+    portal.attach();
+    for (const errno of [95, 11]) {
+      const before = logs.length;
+      refuse.push(errno);
+      const r = (await open(c)).body[0] as string;
+      assert.deepEqual((await response(c, r)).body, [2, new Map()]);
+      assert.equal(logs.slice(before).filter((l) => l.includes("the desktop's file chooser")).length, errno === 95 ? 0 : 1);
+    }
+    assert.equal(choosers.length, 3);
+    assert.equal(c.messages.filter((m) => m.member === 'Response' && m.path === r1).length, 0);
+  });
+
+  it('choosers are bounded: one a window (a connection with no window), PORTAL_LIMITS.choosers in all; past them 2 at once, logged', async () => {
+    const { bus, portal, choosers, logs } = chooserSetup();
+    portal.attach();
+    const c = await join(bus, 7);
+    await open(c);
+    await until(() => choosers.length === 1, 'the first');
+    const r = (await open(c)).body[0] as string;
+    assert.deepEqual((await response(c, r)).body, [2, new Map()]);
+    assert.match(logs.at(-1)!, /file ask 2: a file chooser is open for its window already: the request ends \(2\)$/);
+    // No window: one a connection; another connection of the same program has its own.
+    const peers: Peer[] = [];
+    for (let i = 0; i < PORTAL_LIMITS.choosers - 1; i++) peers.push(await join(bus, 20));
+    for (const p of peers) await open(p);
+    await until(() => choosers.length === PORTAL_LIMITS.choosers, 'eight');
+    const again = (await open(peers[0])).body[0] as string;
+    assert.deepEqual((await response(peers[0], again)).body, [2, new Map()]);
+    assert.match(logs.at(-1)!, /a file chooser is open for its window already/);
+    const ninth = await join(bus, 21);
+    const r9 = (await open(ninth)).body[0] as string;
+    assert.deepEqual((await response(ninth, r9)).body, [2, new Map()]);
+    assert.match(logs.at(-1)!, /8 file choosers are open: the request ends \(2\)$/);
+    // One answered: room for another.
+    choosers[1].answer({ cancel: true });
+    await open(ninth);
+    await until(() => choosers.length === PORTAL_LIMITS.choosers + 1, 'the ninth, once one went');
+  });
+
+  it('who answers: a handler first, else the chooser; choosers open stay when a handler comes and goes, its asks end 2', async () => {
+    const { bus, portal, choosers, events, tell } = chooserSetup();
+    portal.attach();
+    const c = await join(bus, 9);
+    const d = await join(bus, 10);
+    const r1 = (await open(c)).body[0] as string;
+    await until(() => choosers.length === 1, 'the chooser');
+    portal.watch(tell);
+    const r2 = (await open(d)).body[0] as string;
+    await until(() => events.length === 1, 'the handler asked');
+    assert.equal(choosers.length, 1);
+    assert.equal(choosers[0].closed, false);
+    portal.watch(null);
+    assert.deepEqual(events[1], { type: 'fileAskGone', ask: 2 });
+    assert.deepEqual((await response(d, r2)).body, [2, new Map()]);
+    // Back to the chooser; the first one still answers its program.
+    await open(d);
+    await until(() => choosers.length === 2, 'the chooser again');
+    choosers[0].answer({ paths: ['/tmp/a'] });
+    assert.deepEqual((await response(c, r1)).body[0], 0);
+    assert.equal(events.length, 2);
   });
 
   it('options checked: the wrong types, past the bounds, a token taken; requests waiting are bounded', async () => {
