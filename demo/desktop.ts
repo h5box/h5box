@@ -226,8 +226,9 @@ function notice(text: string): void {
   n.addEventListener('click', () => (n.hidden = true), { once: true });
 }
 
-/** The welcome file, on the desktop of a new home folder. */
+/** The welcome file, on the desktop of a new home folder (the image's tour for the terminal page left out). */
 async function welcome(box: H5Box, apps: AppInfo[]): Promise<void> {
+  for (const file of ['/root/README.txt', '/root/demo.sh']) await box.remove(file).catch(() => {});
   const name = (id: string): string | undefined => apps.find((a) => a.id === id)?.name;
   await box.createDirectory('/root/Desktop', { recursive: true });
   await box.writeFile(`/root/Desktop/${T.welcomeName}`, T.welcome(name).join('\n'));

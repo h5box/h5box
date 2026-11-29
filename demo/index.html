@@ -52,6 +52,24 @@
         background: rgba(255, 255, 255, 0.1);
         overflow: hidden;
       }
+      /* Something moves while a step goes on: how far it is, no one knows. */
+      .bar {
+        background-image: linear-gradient(90deg, transparent, rgba(106, 168, 255, 0.35), transparent);
+        background-size: 40% 100%;
+        background-repeat: no-repeat;
+        animation: sweep 1.6s ease-in-out infinite;
+      }
+      @keyframes sweep {
+        from {
+          background-position: -60% 0;
+        }
+        to {
+          background-position: 160% 0;
+        }
+      }
+      #splash:not([data-state='booting']) .bar {
+        visibility: hidden;
+      }
       .bar i {
         display: block;
         height: 100%;
@@ -70,9 +88,6 @@
         font-size: 13px;
         min-height: 1.5em;
         overflow-wrap: anywhere;
-      }
-      #splash[data-state='failed'] .bar i {
-        background: #ff7b72;
       }
       #splash[data-state='failed'] #step {
         font-weight: 600;
@@ -127,6 +142,9 @@
         #splash,
         .bar i {
           transition: none;
+        }
+        .bar {
+          animation: none;
         }
       }
     </style>
