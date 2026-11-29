@@ -511,12 +511,34 @@ describe('Node.js runtime: worker_threads', { skip }, () => {
       chInit.port1.close();
       chInit.port2.close();
 
-      // 3. markAsUncloneable / markAsUntransferable: non-inherited, non-enumerable, no Object.prototype/globalThis symbols.
+      // 3. markAsUncloneable / markAsUntransferable / DOMException: no Object.prototype, DOMException, or globalThis private symbols.
       assert.deepStrictEqual(Object.getOwnPropertySymbols(Object.prototype), []);
       assert.strictEqual(
-        Object.getOwnPropertySymbols(globalThis).some((s) => String(s).includes('entry_point_promise')),
+        Object.getOwnPropertySymbols(globalThis).some((s) => /entry_point_(promise|module)/.test(String(s))),
         false,
       );
+      const de = new DOMException('x', 'AbortError');
+      assert.deepStrictEqual(Object.getOwnPropertySymbols(de), []);
+      assert.deepStrictEqual(Object.getOwnPropertySymbols({ ...de }), []);
+      assert.deepStrictEqual(Object.getOwnPropertySymbols(AbortSignal.abort().reason), []);
+      assert.strictEqual(util.types.isProxy(DOMException), false);
+      class SubDomEx extends DOMException {}
+      const subDe = new SubDomEx('sub');
+      assert.ok(subDe instanceof SubDomEx && subDe instanceof DOMException);
+      assert.deepStrictEqual(Object.getOwnPropertySymbols(subDe), []);
+      const clonedDe = structuredClone(de);
+      assert.ok(clonedDe instanceof DOMException);
+      assert.strictEqual(clonedDe.message, 'x');
+      assert.strictEqual(clonedDe.name, 'AbortError');
+      assert.deepStrictEqual(Object.getOwnPropertySymbols(clonedDe), []);
+      if (typeof globalThis.QuotaExceededError === 'function') {
+        const qe = new QuotaExceededError('q', { quota: 1, requested: 2 });
+        assert.deepStrictEqual(Object.getOwnPropertySymbols(qe), []);
+        const clonedQe = structuredClone(qe);
+        assert.strictEqual(clonedQe.quota, 1);
+        assert.strictEqual(clonedQe.requested, 2);
+        assert.deepStrictEqual(Object.getOwnPropertySymbols(clonedQe), []);
+      }
       class ProtoCheck {}
       markAsUntransferable(ProtoCheck.prototype);
       assert.strictEqual(isMarkedAsUntransferable(ProtoCheck.prototype), true);
@@ -591,6 +613,22 @@ describe('Node.js runtime: worker_threads', { skip }, () => {
     const r = await t.exec(['/usr/bin/node', '-e', code], { cwd: '/tmp', timeoutMs: RUN_MS });
     assert.equal(r.code, 0, r.stderr || r.stdout);
     assert.equal(r.stdout, 'ok\n');
+
+    const esmCheck = await t.exec(
+      [
+        '/usr/bin/node',
+        '--input-type=module',
+        '-e',
+        `import assert from 'node:assert';
+         const syms = Object.getOwnPropertySymbols(globalThis).map(String);
+         assert.strictEqual(syms.some((s) => /entry_point_(promise|module)/.test(s)), false, syms.join(','));
+         assert.deepStrictEqual(Object.getOwnPropertySymbols(new DOMException('x')), []);
+         console.log('esm-ok');`,
+      ],
+      { cwd: '/tmp', timeoutMs: RUN_MS },
+    );
+    assert.equal(esmCheck.code, 0, esmCheck.stderr || esmCheck.stdout);
+    assert.equal(esmCheck.stdout, 'esm-ok\n');
   });
 
   it('SHARE_ENV, execArgv/NODE_OPTIONS validation, trackUnmanagedFds, hasRef/async_hooks, TLA, rss, and prototype safety', async () => {

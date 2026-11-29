@@ -680,7 +680,15 @@ export function createModuleWrapBinding(
       }
     }
 
+    private clearEntryModuleSymbol(): void {
+      const sym = rt.privateSymbols.entry_point_module_private_symbol;
+      if (Object.prototype.hasOwnProperty.call(globalThis, sym)) {
+        delete (globalThis as AnyObject)[sym];
+      }
+    }
+
     evaluate(): Promise<void> {
+      this.clearEntryModuleSymbol();
       if (this.status === kEvaluated) return Promise.resolve(undefined);
       if (this.status === kErrored) return Promise.reject(this.error);
       try {
@@ -694,6 +702,7 @@ export function createModuleWrapBinding(
     }
 
     evaluateSync(): AnyObject {
+      this.clearEntryModuleSymbol();
       if (this.hasAsyncGraph) {
         const { ERR_REQUIRE_ASYNC_MODULE } = rt.require('internal/errors').codes;
         throw new ERR_REQUIRE_ASYNC_MODULE(this.url);

@@ -208,6 +208,7 @@ function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void 
   const privateSymbols = symbolTable(PRIVATE_SYMBOLS);
   const transferModeSym = privateSymbols.transfer_mode_private_symbol;
   const entryPointSym = privateSymbols.entry_point_promise_private_symbol;
+  const entryModuleSym = privateSymbols.entry_point_module_private_symbol;
   const hasOwn = (o: object, k: PropertyKey): boolean => Object.prototype.hasOwnProperty.call(o, k);
   let entryPointPromise: Promise<unknown> | undefined;
   let entryPointSettled = false;
@@ -230,6 +231,9 @@ function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void 
       const p = (globalThis as AnyObject)[entryPointSym];
       delete (globalThis as AnyObject)[entryPointSym];
       trackEntryPointPromise(p);
+    }
+    if (hasOwn(globalThis, entryModuleSym)) {
+      delete (globalThis as AnyObject)[entryModuleSym];
     }
   };
 
@@ -461,6 +465,34 @@ function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void 
   for (const id of ['internal/per_context/primordials', 'internal/per_context/domexception', 'internal/per_context/messageport']) {
     compileBuiltin(ctx.compile, id)(exportsObject, primordials, rt.privateSymbols, rt.symbols);
   }
+  // internal/per_context/domexception sets self[transfer_mode_private_symbol] = kCloneable directly;
+  // move that flag into our runtime WeakMap so DOMException / QuotaExceededError instances carry no own symbols.
+  const hideTransferMode = <T extends new (...args: any[]) => any>(Ctor: T): T => {
+    const wrapped: T = new NativeProxy(Ctor, {
+      construct(target, args, newTarget): object {
+        const inst = Reflect.construct(target, args, newTarget === wrapped ? target : newTarget) as object;
+        if (hasOwn(inst, transferModeSym)) {
+          const mode = (inst as AnyObject)[transferModeSym];
+          delete (inst as AnyObject)[transferModeSym];
+          if (typeof mode === 'number') rt.setTransferMode(inst, mode);
+        }
+        return inst;
+      },
+    });
+    Object.defineProperty(Ctor.prototype, 'constructor', {
+      value: wrapped,
+      writable: true,
+      enumerable: false,
+      configurable: true,
+    });
+    return wrapped;
+  };
+  const origDomEx = exportsObject.DOMException as new (...args: any[]) => any;
+  const origQuotaErr = exportsObject.QuotaExceededError as new (...args: any[]) => any;
+  const wrappedDomEx = hideTransferMode(origDomEx);
+  Object.setPrototypeOf(origQuotaErr, wrappedDomEx);
+  exportsObject.DOMException = wrappedDomEx;
+  exportsObject.QuotaExceededError = hideTransferMode(origQuotaErr);
   nativeThenUntilCarrying();
   untrackUserPromises();
   bindings.setPerContextExports(exportsObject);
