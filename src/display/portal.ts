@@ -48,8 +48,13 @@ export const PORTAL_LIMITS = {
   /** Requests at once, waiting or with their Responses held back: of one connection, of all. */
   requests: 8,
   allRequests: 64,
-  /** The desktop's file choosers open for requests, of all (and one a window, or a connection with no window). */
+  /**
+   * The desktop's file choosers open for requests, of all (and one a window, or a connection with no window); each one
+   * opened takes one from a bucket this deep, which gets one back each `chooserMs` (a program that opens and closes
+   * them in a loop cannot hold the page).
+   */
   choosers: 8,
+  chooserMs: 500,
 };
 
 /** A filter of a FileAsk: shell globs (`*.txt`) and MIME types (`text/plain`) a file may match. */
@@ -167,6 +172,14 @@ export class FilePortal {
   private readonly mine = new Map<string, Set<Request>>();
   /** The portal of the page that went, which leaves once its Responses are out (or at once when a page comes). */
   private leaving: (() => void) | null = null;
+  /** The choosers' bucket (PORTAL_LIMITS.chooserMs): what is in it, as of when. */
+  private tokens: number = PORTAL_LIMITS.choosers;
+  private filled = performance.now();
+  /** Requests refused a chooser, logged at most once a second: how many since the last line, the last one's words, when that line went, what writes the next. */
+  private refused = 0;
+  private refusal = '';
+  private refusedAt = -Infinity;
+  private refuseTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(bus: Bus, caller: Caller, log: (message: string) => void, chooser: Chooser | null = null) {
     this.bus = bus;
@@ -401,6 +414,14 @@ export class FilePortal {
     else this.end(r, ENDED);
   }
 
+  /** The line for the requests refused a chooser since the last one: the last one's words, and how many. */
+  private logRefused(): void {
+    this.log(`portal: ${this.refusal}: the request ends (2)${this.refused > 1 ? ` (${this.refused} requests in the last second)` : ''}`);
+    this.refused = 0;
+    this.refusedAt = performance.now();
+    this.refuseTimer = undefined;
+  }
+
   /**
    * The desktop's chooser answers `r` (`ask` its options): over its window, or alone where that is gone. 2 at once where
    * it cannot open (no desktop, the window has a modal one) and past PORTAL_LIMITS.choosers or one a window (a connection
@@ -415,10 +436,19 @@ export class FilePortal {
       open++;
       mine ||= x.window === r.window && (r.window !== null || x.caller === r.caller);
     }
-    if (mine || open >= PORTAL_LIMITS.choosers) {
-      this.log(`portal: process ${pid} (${r.caller}): file ask ${id}: ${mine ? 'a file chooser is open for its window already' : `${open} file choosers are open`}: the request ends (2)`);
+    const now = performance.now();
+    this.tokens = Math.min(PORTAL_LIMITS.choosers, this.tokens + (now - this.filled) / PORTAL_LIMITS.chooserMs);
+    this.filled = now;
+    const why = mine ? 'a file chooser is open for its window already' : open >= PORTAL_LIMITS.choosers ? `${open} file choosers are open` : this.tokens < 1 ? 'file choosers were opened too often' : '';
+    if (why) {
+      this.refused++;
+      this.refusal = `process ${pid} (${r.caller}): file ask ${id}: ${why}`;
+      const wait = this.refusedAt + 1000 - now;
+      if (wait <= 0) this.logRefused();
+      else this.refuseTimer ??= setTimeout(() => this.logRefused(), wait);
       return this.end(r, ENDED);
     }
+    this.tokens--;
     const shown = (window: number): void => {
       r.close = () => {
         // Gone already (answered, its owner gone, the page gone): ENOENT.

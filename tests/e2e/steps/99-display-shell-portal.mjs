@@ -6,7 +6,8 @@
 // open (the program's title and button word, modal over its window, a file with a Chinese name: its URI), save as (its
 // name, asked before replacing), a folder, several files, a filter changed (its index back), cancel, Request.Close and
 // the client killed (the chooser goes), a second request for the window (2 at once), an embedder's handler first (no
-// chooser) and the chooser again once it stops. With H5BOX_PORTAL_DEMO (the research's portal-demo.wasm, executable, rfd through
+// chooser) and the chooser again once it stops. In the page: a chooser closed before its folder was looked up, and
+// a program opening and closing them in a loop, leave no chooser and no watch behind. With H5BOX_PORTAL_DEMO (the research's portal-demo.wasm, executable, rfd through
 // libdbus and zbus): a file chosen and a cancel, each way, printed. With SHOTS=<directory>: the open and the save as.
 // Playwright's Firefox cannot reach into a cross-origin frame: there the frame step is skipped.
 import fs from 'node:fs';
@@ -102,11 +103,11 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
       },
       [id, args, owner, twice, program],
     );
-  const out = (p, id, re, what = String(re)) =>
+  const out = (p, id, re, what = String(re), ms = 30000) =>
     until(p, `client ${id}: ${what}`, async () => {
       const o = await p.evaluate((id) => window.outs[id], id);
       return re.test(o) ? o : null;
-    }).catch(async (err) => {
+    }, ms).catch(async (err) => {
       throw new Error(`${err.message}: ${await p.evaluate((id) => window.outs[id], id)}`);
     });
   const response = async (p, id) => JSON.parse(/response \d+ (.*) in \d+ ms/.exec(await out(p, id, /response \d+ .* in \d+ ms/, 'its Response'))[1]);
@@ -256,6 +257,64 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await endAll(p);
   };
 
+  /**
+   * A chooser closed while what it starts in is still being looked up (the page's stat held back until it is gone): once
+   * the answer comes, nothing of it is left. A program opening and closing choosers in a loop (churn, over 4
+   * connections): the bucket refuses most (2 at once); once it is done, no chooser is left, in windows() or on the page.
+   * Both: the directories the page watches (its display calls watchFiles, as they go to the box) are those of before. The
+   * bucket full again, a request has its chooser.
+   */
+  const churn = async (p) => {
+    await p.evaluate(() => {
+      window.held = [];
+      for (const proto of [Worker.prototype, MessagePort.prototype]) {
+        const post = proto.postMessage;
+        proto.postMessage = function (m, ...rest) {
+          if (m?.type === 'call' && m.method === 'display' && m.args?.[0] === 'watchFiles') window.watched = JSON.stringify(m.args[1]);
+          if (window.hold && m?.type === 'call' && m.method === 'display' && m.args?.[0] === 'files' && m.args[1] === 'stat') return void window.held.push(() => post.call(this, m, ...rest));
+          return post.call(this, m, ...rest);
+        };
+      }
+    });
+    await start(p, false, 'en');
+    const quiet = async (what) => {
+      await none(p, false, what);
+      // Settled: the same list for a while (the views tell it as they go).
+      let last = null;
+      let since = performance.now();
+      return until(p, `${what}: the directories watched settled`, async () => {
+        const w = await p.evaluate(() => window.watched ?? null);
+        if (w !== last) [last, since] = [w, performance.now()];
+        return performance.now() - since > 1000 && w !== null && w;
+      });
+    };
+    const before = await quiet('none before');
+    await p.evaluate(() => (window.hold = true));
+    await client(p, 'held', [DOCS, 'closeon=/tmp/close-held']);
+    await shows(p, false, 'the chooser, its folder not looked up yet', (x) => x.pickers.length === 1);
+    await p.evaluate(() => window.box.writeFile('/tmp/close-held', ''));
+    await out(p, 'held', /closed: ok\n/);
+    await none(p, false, 'the chooser gone with Close');
+    assert.ok(await p.evaluate(() => window.held.length > 0), 'a stat held back');
+    await p.evaluate(() => ((window.hold = false), window.held.splice(0).forEach((f) => f())));
+    assert.equal(await quiet('none once its stat is answered'), before);
+    await client(p, 'churn', [], { program: ['/usr/bin/python3', ['/tmp/dbus.py', 'churn', '300', '4']] });
+    await out(p, 'churn', /churned 300 in \d+ ms \(0 errors\)/, 'the churn', 120000);
+    assert.equal(await quiet('none after the churn'), before);
+    // A request has its chooser again once the bucket has one (2 until then).
+    let id;
+    for (let i = 0; ; i++) {
+      id = `after${i}`;
+      await client(p, id, [DOCS]);
+      const got = await until(p, 'a chooser or 2', async () => ((await windows(p)).some((x) => x.kind === 'picker') ? 'open' : /response 2 /.test(await p.evaluate((id) => window.outs[id], id)) && 'refused'));
+      if (got === 'open') break;
+    }
+    const { c } = await chooser(p, false, 'a chooser after the churn');
+    await click(p, c.cancel);
+    assert.equal(await code(p, id), 1);
+    await endAll(p);
+  };
+
   /** portal-demo (rfd through libdbus: open; zbus: craft-save): a file chosen, and a cancel, each. */
   const realClients = async (p) => {
     await start(p, false, 'en');
@@ -285,6 +344,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
 
   try {
     await step('file chooser through the portal (page, Chinese): open over the program\'s window, save as, a folder, several, a filter, cancel, Close, killed, one a window, the handler first', async () => all(await open('zh-CN'), false, true));
+    await step('file chooser through the portal: opened and closed in a loop, none is left, nor what it watched; a chooser again after', async () => churn(await open('en-US')));
     if (browserName === 'firefox') skip('file chooser through the portal (frame)', "Playwright's Firefox cannot reach into a cross-origin iframe (no evaluation, no input)");
     else await step('file chooser through the portal (frame): the same', async () => all(await open('en-US'), true, false));
     if (demo) await step('file chooser through the portal: portal-demo (rfd through libdbus, zbus), a file and a cancel', async () => realClients(await open('en-US')));

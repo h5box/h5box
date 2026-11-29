@@ -833,6 +833,15 @@ describe('session bus: the file chooser portal (portal.ts)', () => {
    * the portal closed it); `refuse` makes the next pick() reject with that errno. Process 7 has window 3, 8 window 4
    * (gone: ENOENT), others none.
    */
+  /** Asks for a chooser until one opens for `c` (2 meanwhile: no room, or the bucket empty); how many were refused. */
+  const openWhen = async (c: Peer, choosers: unknown[]): Promise<number> => {
+    for (let refused = 0; ; refused++) {
+      const n = choosers.length;
+      const r = (await open(c)).body[0] as string;
+      const got = await until(() => (choosers.length > n ? 'open' : c.messages.some((m) => m.member === 'Response' && m.path === r) && 'refused'), 'a chooser or 2');
+      if (got === 'open') return refused;
+    }
+  };
   function chooserSetup() {
     const logs: string[] = [];
     const bus = new Bus((m) => logs.push(m));
@@ -946,15 +955,42 @@ describe('session bus: the file chooser portal (portal.ts)', () => {
     await until(() => choosers.length === PORTAL_LIMITS.choosers, 'eight');
     const again = (await open(peers[0])).body[0] as string;
     assert.deepEqual((await response(peers[0], again)).body, [2, new Map()]);
-    assert.match(logs.at(-1)!, /a file chooser is open for its window already/);
     const ninth = await join(bus, 21);
     const r9 = (await open(ninth)).body[0] as string;
     assert.deepEqual((await response(ninth, r9)).body, [2, new Map()]);
-    assert.match(logs.at(-1)!, /8 file choosers are open: the request ends \(2\)$/);
-    // One answered: room for another.
+    // Within the second of the first: one line for both, the last's reason, with the count.
+    await until(() => /8 file choosers are open: the request ends \(2\) \(2 requests in the last second\)$/.test(logs.at(-1)!), 'the second\'s line', 3000);
+    // One answered: room for another (once the bucket has one again).
     choosers[1].answer({ cancel: true });
-    await open(ninth);
-    await until(() => choosers.length === PORTAL_LIMITS.choosers + 1, 'the ninth, once one went');
+    await openWhen(ninth, choosers);
+    assert.equal(choosers.length, PORTAL_LIMITS.choosers + 1);
+  });
+
+  it('choosers come out of a bucket of PORTAL_LIMITS.choosers, one back each chooserMs; without one 2 at once, logged at most once a second with the count', async () => {
+    const { bus, portal, choosers, logs } = chooserSetup();
+    portal.attach();
+    const peers: Peer[] = [];
+    for (let i = 0; i <= PORTAL_LIMITS.choosers; i++) peers.push(await join(bus, 30 + i));
+    // Opened and closed at once, as a program in a loop would: none stays open, the bucket empties.
+    const t0 = performance.now();
+    for (const p of peers.slice(0, PORTAL_LIMITS.choosers)) {
+      const r = (await open(p)).body[0] as string;
+      await until(() => choosers.length && !choosers.at(-1)!.closed && choosers.at(-1), 'a chooser');
+      assert.equal((await p.ask(PORTAL, r, 'org.freedesktop.portal.Request', 'Close')).type, RETURN);
+    }
+    assert.equal(choosers.filter((c) => !c.closed).length, 0);
+    const before = logs.length;
+    const refused = await openWhen(peers.at(-1)!, choosers);
+    const took = performance.now() - t0;
+    assert.ok(refused > 0 && took >= PORTAL_LIMITS.chooserMs * 0.9, `${refused} refused in ${took} ms`);
+    assert.equal(choosers.length, PORTAL_LIMITS.choosers + 1);
+    // The first refusal at once; the rest of that second in one line, with their count.
+    const lines = (): string[] => logs.slice(before).filter((l) => l.includes('the request ends (2)'));
+    assert.match(lines()[0], /: file ask \d+: file choosers were opened too often: the request ends \(2\)$/);
+    if (refused > 1) await until(() => lines().length === 2, 'the second\'s line', 3000);
+    assert.ok(lines().length <= Math.ceil(took / 1000) + 1, lines().join('\n'));
+    const counted = lines().slice(1).map((l) => Number(/ \((\d+) requests in the last second\)$/.exec(l)?.[1] ?? 1));
+    assert.equal(counted.reduce((a, b) => a + b, 1), refused, lines().join('\n'));
   });
 
   it('who answers: a handler first, else the chooser; choosers open stay when a handler comes and goes, its asks end 2', async () => {

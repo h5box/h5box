@@ -1087,7 +1087,14 @@ frame 模式下外壳收不到内核给嵌入方的事件，像“启动中”�
 没了就居中、不属于谁。选了：路径（与筛选器下标）经 portal 变成 `file://` URI 回给程序；取消（按钮、Esc、关窗口、属主没了）答 1；保存时“已存在，
 是否替换”框自己问。**作废**：程序发 `Request.Close`、退出或断开连接时框关掉，不再回任何东西；页面断开时在等的答 2。**上限**（`PORTAL_LIMITS.choosers`）：
 同一发起窗口同时至多一个框（找不到窗口的按总线连接算），portal 引出的框全局同时至多 8 个；超出的、以及框开不出来的（窗口上已有别的模态框 `EBUSY`、
-页面自己的窗口满 16 个 `EAGAIN`）立即答 2 并记一条内核日志（没有外壳的 `EOPNOTSUPP` 不记）。盒里的程序因此在页面上至多堆出 8 个框。答案走同一个
+页面自己的窗口满 16 个 `EAGAIN`）立即答 2 并记内核日志（没有外壳的 `EOPNOTSUPP` 不记）。盒里的程序因此在页面上至多堆出 8 个框。
+**令牌桶**（`PORTAL_LIMITS.chooserMs`，`portal.ts`，在 `display.bus.js`）：portal 引出的框每开一个从桶里拿一个令牌，桶深 8，每 500 ms 回一个；
+没有令牌立即答 2。翻来覆去开关框的程序因此每秒至多开 2 个（起头 8 个）。拒掉的请求（没令牌、同窗口第二个、全局第 9 个）的日志每秒至多一行：
+一秒里的第一个当场记，其余到这一秒满时并成一行，带最后一个的原因与“（N requests in the last second）”。嵌入方自己调 `box.display.pick()`
+不过这个桶。框被拿掉之后后到的东西（起始文件夹查完了）什么都不做：文件窗口拿掉后 `show()` 不再登记监视（`window.ts`）。
+评审的压法（8 条连接各 1250 次 `OpenFile`→`Request.Close`，Chromium 页面模式）改前改后：GC 后页面堆 1.3 → 120.0 MB ／ 1.3 → 1.7 MB，
+浏览器 RSS 397 → 2366 MB ／ 401 → 741 MB（只起那 8 个 Python 进程各问一次就是 398 → 631 MB），最长任务 127 ／ 64 ms，
+帧 234 帧 14.9 s ／ 293 帧 4.9 s（约 60 帧／秒），页面往返最长 3329 ／ 11 ms。答案走同一个
 `checkAnswer`（`pick.ts`），处理函数的答案也一样。接线在内核一侧：显示把自己（`pick(o, shown)`，`shown` 听到框的窗口号，作废时 portal 用显示的 `close()` 关它）经
 `bus-gate.ts` 交给 `portal.ts`。`gzip -9`：`display.js` 45 462 → 45 499（+37，只这一个挂钩；并上主干后 45 882，`DISPLAY_GZ` 定为 46 000），
 `display.bus.js` 12 873 → 13 158（接线、上限，`pick.ts` 的检查），`desktop.js`、`desktop.files.js`、`desktop.notepad.js`、`desktop.tasks.js` 一字节不变。

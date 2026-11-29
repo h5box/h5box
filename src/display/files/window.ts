@@ -241,6 +241,7 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
   let path = h.path;
   let listing: Listing | null = null;
   let stop: (() => void) | null = null;
+  let gone = false;
   const history: string[] = [];
   let here = -1;
   let sort: { key: SortKey; desc: boolean } = { key: 'name', desc: false };
@@ -671,8 +672,9 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
   };
   const said: InfoCache = new Map();
 
-  /** Shows directory `to` from now on (the way back is the caller's). */
+  /** Shows directory `to` from now on (the way back is the caller's); nothing once the window is gone (what comes late watches nothing). */
   const show = (to: string): void => {
+    if (gone) return;
     stop?.();
     stop = null;
     // Into the trash or This PC or out of them: its columns, its commands, its order (the newest gone first), its layout.
@@ -779,6 +781,7 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
     layout,
     focus: () => view.focus(),
     remove() {
+      gone = true;
       stop?.();
       roomAgain.set(false);
       doc.removeEventListener('visibilitychange', sight);

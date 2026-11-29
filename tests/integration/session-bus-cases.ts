@@ -11,7 +11,8 @@
  * prints what came back before each was closed, then whether another connection still works and its user;
  * `flood N PER SIZE` opens N connections that do not read, sends each PER calls (no reply asked) of SIZE bytes from
  * another, and prints "flooded" and then whether that one still gets the bus's answer (`flood N PER SIZE HOLD`: then holds
- * the connections open HOLD ms).
+ * the connections open HOLD ms); `churn N K` asks N times in a row, over K connections in turn, each closed (Request.Close)
+ * as soon as it has its handle, and prints "churned N in <ms> ms (<count> errors)".
  */
 export const DBUS_CLIENT_PY = String.raw`
 import json, os, select, socket, struct, sys, time
@@ -237,5 +238,16 @@ def flood(n, per, size, hold=0):
     print('the writer: %s' % (w.call('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus', 'GetId')['body'][0] != ''), flush=True)
     time.sleep(hold / 1000)
 
-{'malformed': lambda: malformed(), 'flood': lambda: flood(*map(int, sys.argv[2:6]))}.get(sys.argv[1], lambda: request(sys.argv[2:]))()
+def churn(n, k):
+    t, conns, errors = ms(), [Conn() for _ in range(k)], 0
+    for c in conns: c.call('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus', 'AddMatch', 's', ["type='signal',interface='org.freedesktop.portal.Request',member='Response'"])
+    for i in range(n):
+        c = conns[i % k]
+        r = c.call('org.freedesktop.portal.Desktop', '/org/freedesktop/portal/desktop', 'org.freedesktop.portal.FileChooser', 'OpenFile', 'ssa{sv}', ['', 'churn', {'handle_token': ('s', 'c%d' % i)}])
+        if r['error']: errors += 1
+        else: c.call('org.freedesktop.portal.Desktop', r['body'][0], 'org.freedesktop.portal.Request', 'Close')
+        c.queue.clear()
+    print('churned %d in %d ms (%d errors)' % (n, ms() - t, errors), flush=True)
+
+{'malformed': lambda: malformed(), 'flood': lambda: flood(*map(int, sys.argv[2:6])), 'churn': lambda: churn(int(sys.argv[2]), int(sys.argv[3]))}.get(sys.argv[1], lambda: request(sys.argv[2:]))()
 `;
