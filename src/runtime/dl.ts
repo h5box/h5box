@@ -923,10 +923,11 @@ export class DynamicLinker {
       tableBase = host.mem.i32[this.l(index, L_TABLE_BASE)];
     }
     const glob = (v: number, mutable = false): WebAssembly.Global => new WebAssembly.Global({ value: 'i32', mutable }, v);
-    const env: Record<string, unknown> = {};
-    const got: Record<string, Record<string, WebAssembly.Global>> = { 'GOT.mem': {}, 'GOT.func': {} };
-    const h5box: Record<string, unknown> = {};
-    const wali: Record<string, unknown> = {};
+    // Keyed by the library's names: no prototype to reach through (as the program's, process.ts buildImports()).
+    const env: Record<string, unknown> = Object.create(null);
+    const got: Record<string, Record<string, WebAssembly.Global>> = { 'GOT.mem': Object.create(null), 'GOT.func': Object.create(null) };
+    const h5box: Record<string, unknown> = Object.create(null);
+    const wali: Record<string, unknown> = Object.create(null);
     const created: WebAssembly.Global[] = [];
     const undefinedSyms: string[] = [];
     const exps = host.exports();

@@ -5,7 +5,21 @@ import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import { CH_STATE, ST_IDLE, ST_REQUEST, ST_WAITING } from '../../src/shared/channel.ts';
 import type { Process } from '../../src/kernel/task.ts';
+import binaryen from 'binaryen';
+import { run } from '../../src/node/index.ts';
+import { audioPlanes, parseConfig } from '../../src/kernel/webcodecs.ts';
 import { boot, type TestKernel } from './helpers.ts';
+
+/** A program written in the text format, assembled (no Asyncify, no loop checks: it makes one call and exits). */
+function wat(text: string): Uint8Array {
+  const m = binaryen.parseText(text);
+  m.setFeatures(binaryen.Features.Atomics | binaryen.Features.BulkMemory | binaryen.Features.MultiMemory);
+  try {
+    return m.emitBinary();
+  } finally {
+    m.dispose();
+  }
+}
 
 const pagesOf = (out: string): number => Number(/pages=(\d+)/.exec(out)?.[1]);
 
@@ -121,6 +135,50 @@ describe('memory reuse', () => {
     // still in user code when its process exited (threads, now and then).
     const created = s.created - before.created;
     assert.ok(created <= 8 + s.unsafe - before.unsafe, `${created} new memories`);
+  });
+
+  it('names that would reach Object.prototype in a Worker are no imports: such a program is refused, a system call by such a name does not exist (K3)', async () => {
+    const exit = '(import "wali" "SYS_exit_group" (func $exit (param i32) (result i64)))';
+    const refused = {
+      // Its memory as Object.prototype.leak in the Worker, there for the next process of the Worker to import as env.leak.
+      pollute: `(module ${exit} (import "__proto__" "leak" (memory 1 32768 shared)) (func (export "_start") (drop (call $exit (i32.const 0)))))`,
+      ctor: `(module ${exit} (import "env" "memory" (memory 1 32768 shared)) (import "constructor" "f" (func $f)) (func (export "_start") (call $f) (drop (call $exit (i32.const 0)))))`,
+      proto: `(module ${exit} (import "env" "memory" (memory 1 32768 shared)) (import "wali" "prototype" (func $f)) (func (export "_start") (call $f) (drop (call $exit (i32.const 0)))))`,
+      // Two memories: the runtime supplies one, the other would come from wherever a name reaches.
+      two: `(module ${exit} (import "env" "memory" (memory 1 32768 shared)) (import "env" "leak" (memory 1 32768 shared)) (func (export "_start") (drop (call $exit (i32.const 0)))))`,
+    };
+    for (const [name, text] of Object.entries(refused)) {
+      t.kernel.writeFile(`/tmp/k3-${name}`, wat(text), 0o755);
+      await assert.rejects(run(t.kernel, { path: `/tmp/k3-${name}`, argv: [name], uid: 1000, gid: 1000, timeoutMs: 10000 }), { message: /^ENOEXEC/ }, name);
+    }
+    // A name Object.prototype has, imported from the runtime's own module: no such call (ENOSYS), as any unknown one.
+    t.kernel.writeFile(
+      '/tmp/k3-valueof',
+      wat(`(module ${exit} (import "env" "memory" (memory 1 32768 shared)) (import "wali" "valueOf" (func $v (result i64))) (func (export "_start") (drop (call $exit (i32.wrap_i64 (i64.sub (i64.const 0) (call $v)))))))`),
+      0o755,
+    );
+    const r = await run(t.kernel, { path: '/tmp/k3-valueof', argv: ['valueof'], uid: 1000, gid: 1000, timeoutMs: 10000 });
+    assert.equal(r.status, 38 << 8, JSON.stringify(r));
+  });
+
+  it("the kernel's tables keyed by what the box names hold none of Object.prototype's members: mount -t, WebCodecs settings and sample formats (K3, X3)", async () => {
+    for (const type of ['__proto__', 'constructor', 'toString']) {
+      const bytes = [...new TextEncoder().encode(type)].map((b) => `\\${b.toString(16).padStart(2, '0')}`).join('');
+      t.kernel.writeFile(
+        '/tmp/k3-mount',
+        wat(`(module
+          (import "wali" "SYS_exit_group" (func $exit (param i32) (result i64)))
+          (import "wali" "SYS_mount" (func $mount (param i32 i32 i32 i32 i32) (result i64)))
+          (import "env" "memory" (memory 1 32768 shared))
+          (data (i32.const 1024) "none\\00/tmp\\00${bytes}\\00")
+          (func (export "_start") (drop (call $exit (i32.wrap_i64 (i64.sub (i64.const 0) (call $mount (i32.const 1024) (i32.const 1029) (i32.const 1034) (i32.const 0) (i32.const 0))))))))`),
+        0o755,
+      );
+      const r = await run(t.kernel, { path: '/tmp/k3-mount', argv: ['mount'], timeoutMs: 10000 });
+      assert.equal(r.status, 19 << 8, `mount -t ${type}: ENODEV, ${JSON.stringify(r)}`);
+    }
+    for (const text of ['codec=vp8 constructor=x', 'codec=vp8 __proto__=x', 'codec=vp8 toString=x']) assert.throws(() => parseConfig('video-decoder', text), { message: /^EINVAL/ }, text);
+    for (const format of ['constructor', 'toString-planar', '__proto__']) assert.equal(audioPlanes(format, 2, 10), null, format);
   });
 
   it('a process killed in user code leaves its memory to the garbage collector', async () => {

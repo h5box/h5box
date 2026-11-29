@@ -290,8 +290,18 @@ describe('host command handlers', () => {
 
   it('get the call: argv, environment, terminals', async () => {
     let seen: unknown;
-    await run({ c: (ctx) => void (seen = [ctx.name, ctx.argv, ctx.env, ctx.cwd, ctx.pid, ctx.cmd, ctx.stdin.isTTY, ctx.stdout.isTTY, ctx.stderr.isTTY]) });
+    await run({ c: (ctx) => void (seen = [ctx.name, ctx.argv, { ...ctx.env }, ctx.cwd, ctx.pid, ctx.cmd, ctx.stdin.isTTY, ctx.stdout.isTTY, ctx.stderr.isTTY]) });
     assert.deepEqual(seen, ['c', ['c', 'x'], { A: '1', B: '2=3' }, '/', 9, 9, false, true, false]);
+    // Whatever the box names its variables, they are its variables: no prototype to shadow or reach (X3).
+    const odd = { type: 'hostcmd', id: 1, name: 'c', argv: ['c'], env: ['__proto__=p', 'constructor=c', 'toString=t'], cwd: '/', pid: 9, cmd: 9, tty: { stdin: false, stdout: false, stderr: false } } as const;
+    const { link } = fakeLink([]);
+    const host = new HostCommandHost(link, {} as H5Box);
+    let env: Record<string, string> | null = null;
+    await host.boot({ c: (ctx) => void (env = ctx.env) });
+    host.event({ ...odd, argv: [...odd.argv], env: [...odd.env], tty: { ...odd.tty } });
+    for (let i = 0; i < 100 && !env; i++) await new Promise((r) => setImmediate(r));
+    assert.equal(Object.getPrototypeOf(env), null);
+    assert.deepEqual(Object.entries(env!), [['__proto__', 'p'], ['constructor', 'c'], ['toString', 't']]);
   });
 
   it('write in order and in pieces of 64 KiB, everything before the exit', async () => {

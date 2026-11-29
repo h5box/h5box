@@ -15,7 +15,7 @@
 | --- | --- | --- | --- | --- |
 | K1 | Node 宿主目录挂载：一次失败的改名之后，经宿主上藏起来的符号链接读写挂载目录之外的文件 | 高 | 复现 | 已修 |
 | K2 | fetch 网络的白名单有通配项时，名字里带 `/`、`?`、`#`、`\` 就能连到名单外的任何主机 | 高 | 复现 | 已修 |
-| K3 | 导入模块名 `__proto__` 污染进程 Worker 的 `Object.prototype`，之后的进程读写别的进程（root 的）内存 | 中 | 复现 |  |
+| K3 | 导入模块名 `__proto__` 污染进程 Worker 的 `Object.prototype`，之后的进程读写别的进程（root 的）内存 | 中 | 复现 | 已修 |
 | K4 | 盒里的 root 把嵌入方给的只读外部挂载重新挂成可写 | 中 | 复现（宿主目录）；代码（OPFS） |  |
 | K5 | 按挂载点给的写授权被 bind/move 挂载转到另一个要授权的挂载 | 中 | 复现 |  |
 | K6 | 替换 `/usr/bin/tlsproxy`：内核把盒里的程序当自己的辅助进程起，不受命令的上限与结束管，审计里没有它 | 中 | 复现 |  |
@@ -145,6 +145,8 @@ box 就能把数据送到任何主机、从任何主机取东西。记录（`onR
 root 进程随后报 `my memory was written by someone else: "PWWNED!!"`（前几次 peek 落在没被污染的 Worker 上，陷入后换一个）。
 
 **修法**：导入对象用 `Object.create(null)`（`runtime/dl.ts` 里同样的地方一起改）；拒绝 `__proto__`、`constructor` 一类的模块名与字段名；拒绝有不止一个内存的映像。
+
+处理：已修（tests/integration/reuse.test.ts 的两条 K3、tests/unit/hostcmd.test.ts 的“get the call”）。
 
 ### K4 盒里的 root 把只读的外部挂载重新挂成可写（中；宿主目录复现，OPFS 代码）
 

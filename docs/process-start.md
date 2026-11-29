@@ -360,6 +360,12 @@ sleep）结束时用 CAS 回到 IDLE 才会重入用户代码，CAS 失败就停
 
 其余按 isolate 缓存的（V8 的导入、导出包装）随模块数有界，这正是复用后实例化快一个量级的原因。
 
+**一个进程不能在 Worker 的全局里留下东西给下一个**：运行时按程序给的名字建导入对象，这些对象（`process.ts` 的
+`buildImports`、`dl.ts` 给库的、`wali` 调用表）都没有原型；`parseWasm` 拒绝模块名或字段名是 `__proto__`、`constructor`、
+`prototype` 的导入，和不止一个内存的映像（`ENOEXEC`）。修之前导入 `"__proto__"."leak"` 当内存的程序把这块内存挂在 Worker 的
+`Object.prototype` 上，内存回池后给了下一个进程，同一 Worker 里后来的程序以第二个内存导入 `env.leak` 就读写它（kernel-review.md
+K3；`tests/integration/reuse.test.ts`）。程序包与测试程序里的 141 个模块没有一个因此被拒。
+
 ### 与缺口 2（WebKit）、缺口 9（Firefox）的关系
 
 - 两处崩溃都和“Worker 被 terminate 的时机”有关：缺口 2 是共享内存增长时恰好有用过它的 Worker 被结束（多线程 git），缺口 9 是

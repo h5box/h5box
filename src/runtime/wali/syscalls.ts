@@ -1335,7 +1335,8 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
   };
   // --- dynamic loading (end) ---
 
-  return impl;
+  // Looked up by the names a module imports (any string): nothing comes from Object.prototype.
+  return Object.assign(Object.create(null) as Record<string, WaliImpl>, impl);
 }
 
 /** Syscalls that are transparently restarted after a SA_RESTART handler. */
