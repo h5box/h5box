@@ -394,8 +394,41 @@ describe('session bus: connections (bus.ts)', () => {
       await tick();
     }
     await until(() => slow.closed, 'the slow one closed');
-    assert.match(logs.join('\n'), /process 66 \(:1\.\d+\) does not read what it is sent: its connection is closed/);
+    assert.match(logs.join('\n'), /process 66 \(:1\.\d+\) does not read what it is sent \(.*\): its connection is closed/);
     assert.equal((await c.bus('GetId')).type, RETURN);
+  });
+
+  it('bytes not read: 2 MiB a connection, 32 MiB the bus; past those, the one with the most goes first, logged', async () => {
+    assert.deepEqual([LIMITS.queued, LIMITS.allQueued], [2 * LIMITS.message, 32 << 20]);
+    const { bus, logs, c: w } = await setup(5);
+    const body = new Uint8Array(LIMITS.message - 1024);
+    const big = (to: Peer): void => w.write(w.encode({ type: CALL, flags: 1, path: '/', member: 'M', dest: to.name, sig: 'ay', body: [body] }));
+    const readers: Peer[] = [];
+    for (let i = 0; i < 32; i++) {
+      const r = await join(bus, 100 + i);
+      r.sendLimit = r.received;
+      readers.push(r);
+    }
+    // One reader is sent two (just below its 2 MiB), each of the others one: past 32 MiB with the last, the first goes.
+    const [most, second] = readers;
+    big(most);
+    big(most);
+    for (const r of readers.slice(1, -1)) big(r);
+    await w.bus('GetId');
+    assert.equal(readers.some((r) => r.closed), false);
+    big(readers.at(-1)!);
+    await until(() => most.closed, 'the one with the most closed');
+    assert.ok(bus.queued <= LIMITS.allQueued, `${bus.queued} bytes wait`);
+    assert.equal(readers.filter((r) => r.closed).length, 1);
+    assert.match(logs.join('\n'), /process 100 \(:1\.\d+\) does not read what it is sent \(it has the most of the \d+ bytes not read on the bus \(at most 33554432\)\)/);
+    // A third to another: past its own 2 MiB, it goes.
+    big(second);
+    big(second);
+    await until(() => second.closed, 'the second closed');
+    assert.match(logs.at(-1)!, /process 101 .* has more than 2097152 bytes it did not read/);
+    // The writer goes on; what waits for those closed no longer counts.
+    assert.equal((await w.bus('GetId')).type, RETURN);
+    assert.ok(bus.queued < 31 * LIMITS.message);
   });
 });
 

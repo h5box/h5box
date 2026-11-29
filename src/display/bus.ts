@@ -31,8 +31,10 @@ export const LIMITS = {
   names: 64,
   /** Calls a connection made that wait for their replies. */
   replies: 128,
-  /** Bytes sent to a connection that it did not read yet: past them, it is closed. */
-  queued: 8 << 20,
+  /** Bytes sent to a connection that it did not read yet: past them, it is closed (twice a message's bound). */
+  queued: 2 << 20,
+  /** Such bytes of all connections: past them, the one with the most is closed. */
+  allQueued: 32 << 20,
 };
 
 /** A name nobody in the box may take: the bus's own, and the portal's (portal.ts takes it while a page is attached). */
@@ -225,6 +227,8 @@ export class Bus {
   /** Calls waiting for replies: `${caller} ${serial}` → the callee's unique name. */
   private readonly calls = new Map<string, string>();
   private connections = 0;
+  /** The bytes of all connections that wait to be read (LIMITS.allQueued). */
+  queued = 0;
   /** Calls when a unique name leaves the bus. */
   onGone: ((name: string) => void) | null = null;
 
@@ -369,6 +373,8 @@ export class Bus {
   private drop(peer: Peer): void {
     if (peer.closed) return;
     peer.closed = true;
+    this.queued -= peer.queued;
+    peer.queued = 0;
     peer.conn?.close();
     const name = peer.name;
     if (!name) return;
@@ -393,19 +399,38 @@ export class Bus {
     this.onGone?.(name);
   }
 
-  /** Sends `bytes` to `peer` (a process's); one that has more than LIMITS.queued not read is closed. */
+  /**
+   * Sends `bytes` to `peer` (a process's). One that has more than LIMITS.queued not read is closed; past LIMITS.allQueued
+   * of all connections, the one with the most not read is.
+   */
   private write(peer: Peer, bytes: Uint8Array): void {
     const conn = peer.conn!;
-    peer.queued += bytes.length;
-    if (peer.queued > LIMITS.queued) {
-      this.log(`bus: process ${peer.pid}${peer.name ? ` (${peer.name})` : ''} does not read what it is sent: its connection is closed`);
-      return this.drop(peer);
+    const n = bytes.length;
+    peer.queued += n;
+    this.queued += n;
+    if (peer.queued > LIMITS.queued) return this.unread(peer, `has more than ${LIMITS.queued} bytes it did not read`);
+    if (this.queued > LIMITS.allQueued) {
+      let most = peer;
+      for (const p of this.peers.values()) if (p.queued > most.queued) most = p;
+      this.unread(most, `has the most of the ${this.queued} bytes not read on the bus (at most ${LIMITS.allQueued})`);
+      if (most === peer) return;
     }
     peer.out = peer.out.then(
-      () => conn.send(bytes, []).then(() => void (peer.queued -= bytes.length)),
+      () =>
+        conn.send(bytes, []).then(() => {
+          if (peer.closed) return;
+          peer.queued -= n;
+          this.queued -= n;
+        }),
       () => {},
     );
     peer.out.catch(() => this.drop(peer));
+  }
+
+  /** `peer` does not read what it is sent (`why`): it is closed, and what waits for it no longer counts. */
+  private unread(peer: Peer, why: string): void {
+    this.log(`bus: process ${peer.pid}${peer.name ? ` (${peer.name})` : ''} does not read what it is sent (it ${why}): its connection is closed`);
+    this.drop(peer);
   }
 
   private deliver(peer: Peer, msg: Outgoing, bytes?: Uint8Array): void {

@@ -5,7 +5,9 @@
  * `request [method=SaveFile] [multiple] [directory] [filters] [current=N] [name=X] [folder=X] [close=MS]` asks the file
  * chooser portal once and prints "asked" then "response <code> <results as JSON> in <ms> ms" (or "error <name> in <ms>
  * ms"; with close=, "closed: ok" and whether a Response came); `malformed` sends what breaks the protocol on three
- * connections and prints what came back before each was closed, then whether another connection still works.
+ * connections and prints what came back before each was closed, then whether another connection still works;
+ * `flood N PER SIZE` opens N connections that do not read, sends each PER calls (no reply asked) of SIZE bytes from
+ * another, and prints "flooded" and then whether that one still gets the bus's answer.
  */
 export const DBUS_CLIENT_PY = String.raw`
 import json, os, socket, struct, sys, time
@@ -59,7 +61,9 @@ class W:
             at, e = len(s.b), sig[1:]
             s.pad(ALIGN[e[0]])
             start = len(s.b)
-            for x in (v.items() if e[0] == '{' else v): s.put(e, x)
+            if e == 'y' and isinstance(v, bytes): s.b += v
+            else:
+                for x in (v.items() if e[0] == '{' else v): s.put(e, x)
             struct.pack_into('<I', s.b, at - 4, len(s.b) - start)
 
 class R:
@@ -108,13 +112,13 @@ class Conn:
         d = s.sock.recv(65536)
         if not d: raise EOFError('the bus closed the connection')
         s.buf += d
-    def send(s, typ, fields, sig='', body=()):
+    def send(s, typ, fields, sig='', body=(), flags=0):
         Conn.serial += 1
         bw = W()
         for t, x in zip(split(sig), body): bw.put(t, x)
         hf = [(c, (t, v)) for c, t, v in fields if v is not None] + ([(8, ('g', sig))] if sig else [])
         w = W()
-        w.b += b'l' + bytes([typ, 0, 1])
+        w.b += b'l' + bytes([typ, flags, 1])
         w.put('u', len(bw.b)); w.put('u', Conn.serial); w.put('a(yv)', hf); w.pad(8)
         s.sock.sendall(bytes(w.b + bw.b))
         return Conn.serial
@@ -192,5 +196,14 @@ def malformed():
         print('closed after %r' % got[:2], flush=True)
     print('the other: %s' % (good.call('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus', 'GetId')['body'][0] != ''), flush=True)
 
-malformed() if sys.argv[1] == 'malformed' else request(sys.argv[2:])
+def flood(n, per, size):
+    idle = [Conn() for _ in range(n)]
+    w = Conn()
+    for c in idle:
+        for _ in range(per):
+            w.send(1, [(1, 'o', '/a'), (3, 's', 'M'), (6, 's', c.name)], 'ay', [b'\1' * size], 1)
+    print('flooded', flush=True)
+    print('the writer: %s' % (w.call('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus', 'GetId')['body'][0] != ''), flush=True)
+
+{'malformed': lambda: malformed(), 'flood': lambda: flood(*map(int, sys.argv[2:5]))}.get(sys.argv[1], lambda: request(sys.argv[2:]))()
 `;

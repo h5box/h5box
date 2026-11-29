@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
+import { Bus, LIMITS } from '../../src/display/bus.ts';
 import type { FileAskEvent } from '../../src/display/portal.ts';
 import { displayCall } from '../../src/kernel/display.ts';
 import { dropStorage } from '../../src/kernel/service.ts';
@@ -138,6 +139,30 @@ describe('the session bus with clients in the box (Node)', { skip: !python && 'd
     const out = await run('/usr/bin/python3', ['/tmp/dbus.py', 'malformed']).done;
     assert.equal(out, "closed after b''\nclosed after b'OK'\nclosed after b''\nthe other: True\n");
     assert.match(logs.join('\n'), /bus: process \d+: the first byte is not NUL: its connection is closed/);
+  });
+
+  it('connections that do not read: what waits on the bus stays within its bound, the writer goes on', async () => {
+    // The review's case made small: 16 connections that do not read, each sent 6 calls of 128 KiB (past the 256 KiB a
+    // socket holds); the bus's bounds 1 MiB a connection, 4 MiB in all.
+    const saved = { ...LIMITS };
+    Object.assign(LIMITS, { queued: 1 << 20, allQueued: 4 << 20 });
+    const proto = Bus.prototype as unknown as { write(this: Bus, ...a: unknown[]): void };
+    const write = proto.write;
+    let most = 0;
+    proto.write = function (...a) {
+      write.apply(this, a);
+      most = Math.max(most, this.queued);
+    };
+    try {
+      const out = await run('/usr/bin/python3', ['/tmp/dbus.py', 'flood', '16', '6', String(128 << 10)]).done;
+      assert.equal(out, 'flooded\nthe writer: True\n');
+      assert.ok(most > 0 && most <= LIMITS.allQueued, `at most ${most} bytes waited`);
+      assert.match(logs.join('\n'), /bus: process \d+ \(:1\.\d+\) does not read what it is sent \(it has the most of the \d+ bytes not read on the bus/);
+      console.log(`flood: at most ${most} bytes waited on the bus`);
+    } finally {
+      proto.write = write;
+      Object.assign(LIMITS, saved);
+    }
   });
 
   it("a client that is not ours: rfd through libdbus, zbus (portal-demo)", { skip: !demo && `no ${DEMO} (the research's WALI program, built on the workstation: set H5BOX_PORTAL_DEMO, or put it in the next package)` }, async () => {
