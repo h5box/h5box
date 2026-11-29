@@ -98,7 +98,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
         const put = (d) => (window.outs[id] += decoder.decode(d));
         window.runs ??= {};
         window.runs[id] = window.box.run(exe, argv, { onStdout: put, onStderr: put });
-        Promise.resolve(window.runs[id]).then((r) => (window.outs[id] += `[exit ${r?.exitCode ?? r?.code ?? ''}]\n`), (e) => (window.outs[id] += `[failed: ${e?.message ?? e}]\n`));
+        Promise.resolve(window.runs[id]).catch((e) => (window.outs[id] += `[failed: ${e?.message ?? e}]\n`));
       },
       [id, args, owner, twice, program],
     );

@@ -1088,8 +1088,9 @@ frame 模式下外壳收不到内核给嵌入方的事件，像“启动中”�
 是否替换”框自己问。**作废**：程序发 `Request.Close`、退出或断开连接时框关掉，不再回任何东西；页面断开时在等的答 2。**上限**（`PORTAL_LIMITS.choosers`）：
 同一发起窗口同时至多一个框（找不到窗口的按总线连接算），portal 引出的框全局同时至多 8 个；超出的、以及框开不出来的（窗口上已有别的模态框 `EBUSY`、
 页面自己的窗口满 16 个 `EAGAIN`）立即答 2 并记一条内核日志（没有外壳的 `EOPNOTSUPP` 不记）。盒里的程序因此在页面上至多堆出 8 个框。答案走同一个
-`checkAnswer`（`pick.ts`），处理函数的答案也一样。接线在内核一侧：显示把自己（`pick(o, shown)`，`shown` 交回关掉这个框的函数）经 `bus-gate.ts`
-交给 `portal.ts`，`display.js` 只多这一个挂钩（gzip +42），`desktop.js` 一字节不变。
+`checkAnswer`（`pick.ts`），处理函数的答案也一样。接线在内核一侧：显示把自己（`pick(o, shown)`，`shown` 听到框的窗口号，作废时 portal 用显示的 `close()` 关它）经
+`bus-gate.ts` 交给 `portal.ts`。`gzip -9`：`display.js` 45 462 → 45 499（+37，只这一个挂钩；并上主干后 45 882，`DISPLAY_GZ` 定为 46 000），
+`display.bus.js` 12 873 → 13 158（接线、上限，`pick.ts` 的检查），`desktop.js`、`desktop.files.js`、`desktop.notepad.js`、`desktop.tasks.js` 一字节不变。
 测试：单元 `session-bus.test.ts` 4 例（选项到 `PickOptions`、答案检查共用、作废与窗口没了与没有外壳、上限、谁来答的先后与切换，各自去掉实现时败过）、
 `display.test.ts` 1 例（真显示接上桌面页面：盖在发起窗口上、同窗口第二个 2、页面的答案成为 URI、`Close` 关框、有处理函数时不出框）；
 浏览器 `tests/e2e/steps/99-display-shell-portal.mjs`（89 那个 Python 客户，要框有属主时由 `sh -c 'python3 … & exec wlwin …'` 让 wlwin 当它的父进程；
@@ -1097,7 +1098,7 @@ frame 模式下外壳收不到内核给嵌入方的事件，像“启动中”�
 同窗口第二个立即 2、Esc 取消、杀掉客户框消失、`Request.Close` 框消失且没有 `Response`、另存为（带名字、替换前问）、选文件夹、多选、换筛选器
 （`current_filter` 对）、取消按钮、处理函数先答与停掉后回到框；`H5BOX_PORTAL_DEMO` 给了时 `portal-demo` 的 `open`（rfd 经 libdbus）与 `craft-save`（zbus）各选一次、取消一次。
 `box.display.windows()` 里框的标题就是标题栏上的字（程序给的，或桌面语言的默认；本机复现不出空标题，步骤里框一出现就核对）。
-本机（11-29）：Chromium 153 页面与 frame 各 1 步过，Firefox 155 页面过（frame 跳过：Playwright 进不去跨源 frame）；`portal-demo` 选一个文件得
+本机（11-29）：Chromium 153 页面与 frame 各 1 步过（`99-display-shell-picker.mjs`、`89-display-portal.mjs` 照旧过），Firefox 155 页面过（frame 跳过：Playwright 进不去跨源 frame）；`portal-demo` 选一个文件得
 `Some("/tmp/中文 文件#1 %?.txt")`（83 ms），取消得 `None`，`craft-save` 选与取消得响应码 0、1。
 
 以后可加的（这一步不做）：~~另存为、打开对话框~~（11-29 做了，见“选择框”）、多标签、语法高亮、替换、打印、最近文件、给 agent 的接口、编码与换行的切换、改旧编码的文件
