@@ -40,6 +40,31 @@ const CLEAN_GLOBAL_PROTO =
 const SIMPLE_PARAM_LIST = /^\s*[A-Za-z_$][\w$]*(?:\s*,\s*[A-Za-z_$][\w$]*)*\s*$/;
 const NEEDS_REWRITE = /\b(?:import\s*\(|eval\s*\(|await\b)/;
 const NEEDS_THIS_BIND = /\b(?:this|eval)\b/;
+/** Maps proxied context Functions (and ContextFunction itself) to their underlying function for Function.prototype.toString. */
+const proxiedFunctionTargets = new WeakMap<Function, Function>();
+const nativeFunctionToString = Function.prototype.toString;
+let functionToStringInstalled = false;
+
+/** Unwraps proxied vm context functions in Function.prototype.toString (installed once before --frozen-intrinsics). */
+function installFunctionToStringUnwrap(): void {
+  if (functionToStringInstalled) return;
+  functionToStringInstalled = true;
+  const desc = Reflect.getOwnPropertyDescriptor(Function.prototype, 'toString');
+  if (!desc?.configurable && !desc?.writable) return;
+  const toString = {
+    toString(this: Function): string {
+      const target = typeof this === 'function' ? proxiedFunctionTargets.get(this) : undefined;
+      return nativeFunctionToString.call(target ?? this);
+    },
+  }.toString;
+  proxiedFunctionTargets.set(toString, nativeFunctionToString);
+  Object.defineProperty(Function.prototype, 'toString', {
+    value: toString,
+    writable: true,
+    enumerable: false,
+    configurable: true,
+  });
+}
 
 function sourceMapURL(code: string): string | undefined {
   return /\/\/[#@] sourceMappingURL=(\S+)\s*$/.exec(code)?.[1];
@@ -210,6 +235,7 @@ export function standinFileKey(sys: Sys, filename: string, files: Set<string>): 
 }
 
 export function createModuleBindings(rt: Runtime): Record<string, () => Binding> {
+  installFunctionToStringUnwrap();
   const compile = (code: string, filename: string): unknown => indirectEval(`${code}\n//# sourceURL=${filename}`);
   /**
    * Source with its dynamic import() calls going to the box's loader and its awaits carrying the async context
@@ -291,6 +317,7 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
             apply: (target, thisArg, argArray) =>
               Reflect.apply(target, thisArg === undefined || thisArg === null ? proxy : thisArg, argArray),
           });
+          proxiedFunctionTargets.set(fn, inner);
         }
       }
       if (new.target && new.target !== ContextFunction) Object.setPrototypeOf(fn, new.target.prototype);
@@ -299,7 +326,7 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
     Object.defineProperty(ContextFunction, 'name', { value: 'Function', configurable: true });
     Object.defineProperty(ContextFunction, 'length', { value: 1, configurable: true });
     Object.defineProperty(ContextFunction, 'prototype', { value: NativeFunction.prototype, writable: false });
-    Object.defineProperty(ContextFunction, 'toString', { value: () => 'function Function() { [native code] }' });
+    proxiedFunctionTargets.set(ContextFunction, NativeFunction);
     return ContextFunction;
   };
 

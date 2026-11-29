@@ -95,9 +95,40 @@ describe('Node.js runtime primitives for dev tools', { skip: baseMissing }, () =
           return setThrew && delThrew;
         });
 
+        const fnThis = new Function('return this');
+        const fnPlain = new Function('a', 'b', 'return a + b');
+        g.pwned = 0;
+        for (const bad of [
+          ['a) { pwned = 1; } (function(', ''],
+          ['a', '}); pwned = 2; (function() {'],
+          ['a /*', '*/ ) { pwned = 3; } (function('],
+          ['a', '/*'],
+          ['a', '*/'],
+        ]) {
+          let threw = false;
+          try { new Function(...bad); } catch (e) { threw = e instanceof SyntaxError; }
+          if (!threw || g.pwned !== 0) throw new Error('injection check failed: ' + JSON.stringify(bad));
+        }
+        const defParam = new Function('a = (pwned = 4)', 'return a');
+        const defParamDeferred = g.pwned === 0 && defParam(10) === 10 && g.pwned === 0 && defParam() === 4 && g.pwned === 4;
+        delete g.pwned;
+
+        let toStringNotCtor = false;
+        try { new Function.prototype.toString(); } catch (e) { toStringNotCtor = e instanceof TypeError; }
+
         ({
           g,
-          fn: new Function('return this'),
+          fn: fnThis,
+          fnThisStr: fnThis.toString(),
+          fnThisCallStr: Function.prototype.toString.call(fnThis),
+          fnPlainStr: fnPlain.toString(),
+          fnPlainCallStr: Function.prototype.toString.call(fnPlain),
+          ctorStr: Function.toString(),
+          ctorCallStr: Function.prototype.toString.call(Function),
+          ctorHasOwnToString: Object.prototype.hasOwnProperty.call(Function, 'toString'),
+          protoToStringStr: Function.prototype.toString.toString(),
+          toStringNotCtor,
+          defParamDeferred,
           ownNames,
           enumKeys,
           sloppyMatches: sloppyThis === g && sloppyThis === globalThis,
@@ -130,6 +161,16 @@ describe('Node.js runtime primitives for dev tools', { skip: baseMissing }, () =
       assert.equal(res.syntaxErr, true);
       assert.equal(res.wrapperLeak, true);
       assert.equal(res.fnIdentity, true);
+      assert.equal(res.defParamDeferred, true);
+      assert.equal(res.fnThisStr, 'function anonymous(\\n) {\\nreturn this\\n}');
+      assert.equal(res.fnThisCallStr, res.fnThisStr);
+      assert.equal(res.fnPlainStr, 'function anonymous(a,b\\n) {\\nreturn a + b\\n}');
+      assert.equal(res.fnPlainCallStr, res.fnPlainStr);
+      assert.equal(res.ctorStr, 'function Function() { [native code] }');
+      assert.equal(res.ctorCallStr, 'function Function() { [native code] }');
+      assert.equal(res.ctorHasOwnToString, false);
+      assert.equal(res.protoToStringStr, 'function toString() { [native code] }');
+      assert.equal(res.toStringNotCtor, true);
       assert.equal(res.descAfterSet.writable, true);
       assert.equal(res.descAfterSet.configurable, true);
       assert.equal(res.deletedOk, true);
