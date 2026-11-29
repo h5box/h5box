@@ -248,9 +248,18 @@
 4. **CRL 签名与 `thisUpdate`/`nextUpdate` 校验**（`23b373f`、`3ad02f7`）：`x509.ts` 提取共用 `verifySigned` 校验 CRL 签名算法一致性与签名、`thisUpdate`/`nextUpdate` 时间窗，`verifyError()` 依次报 `CRL_SIGNATURE_FAILURE` → `CRL_HAS_EXPIRED` → `CRL_NOT_YET_VALID` → `CERT_REVOKED`。
 5. **跨线程转移 TCP/`FileHandle` 防描述符泄漏**（`c11d6d5`）：改为两阶段序列化提交（整条消息序列化成功后再解绑原句柄，失败时原句柄保持可用且 0 泄漏），新增共享 `FdLedger` 与端口 `FinalizationRegistry` 回收未读/关闭端口/终止线程的描述符。
 6. **加固 HTTP 与 HTTP/2 弱回归测试**（`346a2ee`）：HTTP 补 `req.socket.emit('error')` 在 headers+body 同块场景（在 `976519d^` 上确认失败）；HTTP/2 改为客户端保持打开、服务端先 `sess.close()` 再 `setImmediate(() => sess.origin(...))`（在 `ecd5eb8^` 上确认挂死）。
-7. **换 CA 复用 TLS 会话沿用原校验结果**（`876d4fd`）：完整握手阶段即将部分信任链判定写入 `verifyFlags`（`VERIFY_PARTIAL_CHAIN`）随会话封包保存，复用会话时沿用原 `verifyFlags` 并跳过新上下文的部分信任链与 CRL 重检，与真 Node 一致。
+7. **换 CA 复用 TLS 会话沿用原校验结果**（`876d4fd`）：完整握手阶段即将部分信任链判定写入 `verifyFlags`（`VERIFY_PARTIAL_CHAIN`）随会话封包保存，复用会话时沿用原 `verifyFlags` 并跳过新上下文的部分信任链与 CRL 重检，与真 Node 一致（CRL 的结果不随会话保存，见“已知差异”）。
+8. **握手只补一遍信任链**（第二次评审后）：`1296fb1` 起补链逐级验签，且握手时的部分链检查、`verifyError()`、`getPeerCertificate(true)` 各走一遍，盒内回环握手速率降约 40%。现在补全链按连接缓存（收到新链或复用会话时清空），验签结果按两张证书的字节记在有界表里；校验规则不变，回到 `5627ee5` 与主干的噪声之内。
+9. **密钥轮换证书**（第二次评审后）：自签发而非自签名的证书不再当作根，补链越过它；只信任它时按部分链拒绝，两向均与 OpenSSL 一致。
 
 ## 已知差异与说明
+
+- **复用会话不带 CRL 结果**：在 `rejectUnauthorized: false` 的连接上对被 CRL 吊销的证书建立的会话，复用到严格连接时盒内报已认证，真 Node 报 `CERT_REVOKED`（部分链结果随会话保存，CRL 结果没有）。`https.Agent` 的会话缓存按 `rejectUnauthorized` 区分，常规用法碰不到；服务端方向仍报未认证。
+- **同一签发者的多份 CRL**：一份过期、一份有效时真 Node 取有效的那份并放行，盒内逐份检查、报 `CRL_HAS_EXPIRED`；两份都有效、只有一份吊销时真 Node 放行，盒内报 `CERT_REVOKED`。
+- **缺某一级的 CRL**：传了 `crl` 但链上某一级没有对应签发者的 CRL 时，真 Node 报 `UNABLE_TO_GET_CRL`，盒内跳过该级。
+- **补链时同名候选验签不过**：对端发来的候选签发者验签不过时仍取第一个同名候选；当 `ca` 里同时放了中间证书与一张与其真实签发者同名的自签根时盒内接受，真 Node 报 `CERT_SIGNATURE_FAILURE`。
+- **`honorCipherOrder` 与 TLS 1.3**：Mbed TLS 4 的 TLS 1.3 服务端按客户端次序选套件，服务端显式列表加 `honorCipherOrder` 对 TLS 1.3 不生效（TLS 1.2 生效）。
+- **终止线程与在途描述符**（推断，未复现）：`Worker.terminate()` 后父线程立即回收并关闭发往该线程、尚未读取的描述符；若被终止线程在宿主真正停下前仍取到该消息，拿到的是已关闭的描述符号。
 
 - **`TLSWrap` 预票据 `getSession()`**：TLS 1.3 客户端在握手刚完成但服务端 `NewSessionTicket` 尚未到达前，`getSession()` 返回 4 字节不可复用占位 `Buffer`（与 OpenSSL 暴露不可复用的初始 `SSL_SESSION` 一致，`openSession()` 会安全忽略它并走完整握手）；票据到达后切换为可复用会话包，已复用连接保持原会话且不再重发 `'session'` 事件。
 - **多身份 `key`/`cert` 数组**：`SecureContext` 保留全部 `setCert` 链用于 `setKey` 公钥匹配与配对，但受限于 Mbed TLS 4 `nt_conn_new` 仅接单个自有证书链参数，实际握手时使用最后匹配的一组身份。
