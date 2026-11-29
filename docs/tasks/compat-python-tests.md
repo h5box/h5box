@@ -17,8 +17,8 @@ AGENTS.md、toolchain.md“Python”、`build-python.sh` 文件头、[limits.md]
 
 ## 环境（全新云端容器）
 
-1. `npm install`；v0.5.0 release 的程序包放仓库根目录，照 README 解开：
-   `tar -xzf h5box-apps-0.5.0.tar.gz -C demo --strip-components=1 h5box-apps-0.5.0/apps`；`npm run build`。
+1. `npm install`；v0.6.0 release 的程序包放仓库根目录，照 README 解开：
+   `tar -xzf h5box-apps-0.6.0.tar.gz -C demo --strip-components=1 h5box-apps-0.6.0/apps`；`npm run build`。
 2. 盒里：`node bin/h5box.mjs --rootfs demo/rootfs.h5img sh`，先 `python3 -VV`、`python3 -c 'import test.support'`。
 3. 不带时取同版本的源码包（python.org 的 `Python-3.14.10.tar.xz`，核对官方给的校验和），解出 `Lib/test` 放盒外，
    启动时 `--copy <它>:/usr/lib/python3.14/test`；结果写到 `--mount <盒外目录>:/out`。

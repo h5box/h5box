@@ -19,8 +19,8 @@ AGENTS.md、`src/nodejs/AGENTS.md`（替身、原生插件）、node-addons.md�
 
 ## 环境（全新云端容器）
 
-1. `npm install`；v0.5.0 release 的程序包放仓库根目录，照 README 解开：
-   `tar -xzf h5box-apps-0.5.0.tar.gz -C demo --strip-components=1 h5box-apps-0.5.0/apps`。
+1. `npm install`；v0.6.0 release 的程序包放仓库根目录，照 README 解开：
+   `tar -xzf h5box-apps-0.6.0.tar.gz -C demo --strip-components=1 h5box-apps-0.6.0/apps`。
 2. `node tools/nodejs/fetch-fixtures.mjs`；`npm run build:node`（按本树编 `node.jsexe`）；`npm run build`；盒里试
    `node bin/h5box.mjs --rootfs demo/rootfs.h5img --js-executables --net direct sh`（容器出网的 TLS 被代理重签时加
    `--net-allow-private`，把代理的 CA 证书所在目录 `--copy` 进盒，盒里设 `NODE_EXTRA_CA_CERTS`）。
