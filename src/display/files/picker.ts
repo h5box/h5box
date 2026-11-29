@@ -256,6 +256,11 @@ export function createPicker(h: PickerHost) {
   const cancelButton = button(w.cancel, 'f-btn', () => cancel());
   const buttons = el('div', 'fp-buttons');
   buttons.append(accept, cancelButton);
+  // A word cut short (an ellipsis) is whole in the hint of the button the pointer is on.
+  buttons.addEventListener('pointerover', (ev) => {
+    const b = ev.target as HTMLElement;
+    b.title = b.scrollWidth > b.clientWidth ? b.textContent! : '';
+  });
   foot.append(label, name, types, note, buttons);
   const say = (text: string): void => void (note.textContent = text);
 
