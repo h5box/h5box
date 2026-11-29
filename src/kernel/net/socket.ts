@@ -1105,10 +1105,10 @@ export class Socket extends File implements ScmHolder {
   ioctl(_task: Task | null, request: number, arg: KValue): KValue {
     const req = request >>> 0;
     if (req === A.FIONREAD) return this.isStream ? this.rx.available : (this.datagrams[0]?.data.byteLength ?? 0);
-    if (req === A.SIOCGIFINDEX) {
+    if (req === A.SIOCGIFINDEX || req === A.SIOCGIFTXQLEN) {
       const iface = typeof arg === 'string' ? interfaceByName(arg) : undefined;
       if (!iface) throw new KError(E.NODEV);
-      return iface.index;
+      return req === A.SIOCGIFINDEX ? iface.index : iface.txqlen;
     }
     if (req === A.SIOCGIFNAME) {
       const iface = typeof arg === 'number' ? interfaceByIndex(arg) : undefined;

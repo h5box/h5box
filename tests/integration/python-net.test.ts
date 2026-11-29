@@ -684,7 +684,7 @@ print("ok")
     assert.equal(out, 'ok\n');
   });
 
-  it('exposes consistent interfaces across netlink (IFLA_ADDRESS, IFLA_MTU, RTM_GETADDR) and /proc/net/dev', async () => {
+  it('exposes consistent interfaces across netlink (IFLA_ADDRESS, IFLA_MTU, IFLA_TXQLEN, RTM_GETADDR), /proc/net/dev and ip', async () => {
     const out = await py(
       t,
       `
@@ -697,7 +697,7 @@ ifaces = socket.if_nameindex()
 assert dev_names == [name for _, name in ifaces], (dev_names, ifaces)
 assert dev_names == ["lo", "eth0"], dev_names
 
-# 2. RTM_NEWLINK includes IFLA_IFNAME, IFLA_ADDRESS (6-byte MAC), and IFLA_MTU.
+# 2. RTM_NEWLINK includes IFLA_IFNAME, IFLA_ADDRESS (6-byte MAC), IFLA_MTU, and IFLA_TXQLEN.
 nl = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, socket.NETLINK_ROUTE)
 try:
     nl.bind((0, 0))
@@ -717,10 +717,11 @@ try:
         name = attrs[3].rstrip(b"\\x00").decode()
         mac = ":".join(f"{b:02x}" for b in attrs[1])
         mtu = struct.unpack("=I", attrs[4])[0]
-        got[name] = (mac, mtu)
+        txqlen = struct.unpack("=I", attrs[13])[0]
+        got[name] = (mac, mtu, txqlen)
     assert got == {
-        "lo": ("00:00:00:00:00:00", 65536),
-        "eth0": ("52:54:00:12:34:56", 1500),
+        "lo": ("00:00:00:00:00:00", 65536, 1000),
+        "eth0": ("52:54:00:12:34:56", 1500, 1000),
     }, got
 finally:
     nl.close()
@@ -743,6 +744,20 @@ print("ok")
 `,
     );
     assert.equal(out, 'ok\n');
+
+    // 4. BusyBox ip link / ip addr consume IFLA_TXQLEN directly without falling back to SIOCGIFTXQLEN.
+    const link = await run(t.kernel, { path: '/sbin/ip', argv: ['ip', 'link'], env: ENV });
+    assert.equal(link.code, 0, link.stderr);
+    assert.equal(link.stderr, '', `unexpected stderr from ip link: ${link.stderr}`);
+    assert.match(link.stdout, /lo:.*mtu 65536.*qlen 1000/);
+    assert.match(link.stdout, /eth0:.*mtu 1500.*qlen 1000/);
+
+    const addr = await run(t.kernel, { path: '/sbin/ip', argv: ['ip', 'addr'], env: ENV });
+    assert.equal(addr.code, 0, addr.stderr);
+    assert.equal(addr.stderr, '', `unexpected stderr from ip addr: ${addr.stderr}`);
+    assert.match(addr.stdout, /127\.0\.0\.1\/8/);
+    assert.match(addr.stdout, /::1\/128/);
+    assert.match(addr.stdout, /10\.0\.2\.15\/24/);
   });
 
   it('handles zero-length read on /proc/kmsg without blocking and checks SIGTTIN on tty', async () => {
@@ -839,7 +854,7 @@ print("ok")
     } as unknown as WaliHost;
     const wali = createWaliSyscalls(host);
     const size = mem.u8.byteLength;
-    for (const req of [A.SIOCGIFINDEX, A.SIOCGIFNAME]) {
+    for (const req of [A.SIOCGIFINDEX, A.SIOCGIFNAME, A.SIOCGIFTXQLEN]) {
       for (const bad of [0, size - 19, size - 4, size, 0xffffffff]) {
         assert.equal(wali.SYS_ioctl(3, req, bad), -E.FAULT, `req=0x${req.toString(16)} argp=${bad}`);
       }

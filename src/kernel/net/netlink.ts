@@ -18,6 +18,7 @@ const NLM_F_DUMP = 0x0300;
 const IFLA_ADDRESS = 1;
 const IFLA_IFNAME = 3;
 const IFLA_MTU = 4;
+const IFLA_TXQLEN = 13;
 const IFA_ADDRESS = 1;
 const IFA_LOCAL = 2;
 const IFA_F_PERMANENT = 0x80;
@@ -81,13 +82,22 @@ function readIfnameAttr(msg: Uint8Array, start: number): string | undefined {
   return undefined;
 }
 
+function u32(v: number): Uint8Array {
+  const b = new Uint8Array(4);
+  new DataView(b.buffer).setUint32(0, v >>> 0, true);
+  return b;
+}
+
 function newlinkMsg(iface: NetInterface, seq: number, pid: number, flags: number): Uint8Array {
   const nameBytes = utf8Encode(iface.name);
   const nameCstr = new Uint8Array(nameBytes.byteLength + 1);
   nameCstr.set(nameBytes, 0);
-  const mtuBytes = new Uint8Array(4);
-  new DataView(mtuBytes.buffer).setUint32(0, iface.mtu, true);
-  const attrs = concat([rtattr(IFLA_IFNAME, nameCstr), rtattr(IFLA_ADDRESS, new Uint8Array(iface.mac)), rtattr(IFLA_MTU, mtuBytes)]);
+  const attrs = concat([
+    rtattr(IFLA_IFNAME, nameCstr),
+    rtattr(IFLA_ADDRESS, new Uint8Array(iface.mac)),
+    rtattr(IFLA_MTU, u32(iface.mtu)),
+    rtattr(IFLA_TXQLEN, u32(iface.txqlen)),
+  ]);
   // struct ifinfomsg: family(u8), pad(u8), type(u16), index(i32), flags(u32), change(u32).
   const body = new Uint8Array(16 + attrs.byteLength);
   const dv = new DataView(body.buffer);

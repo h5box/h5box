@@ -259,6 +259,7 @@ export const TIOCGPTPEER = 0x5441;
 // Network interface ioctls (linux/sockios.h)
 export const SIOCGIFNAME = 0x8910;
 export const SIOCGIFINDEX = 0x8933;
+export const SIOCGIFTXQLEN = 0x8942;
 // File cloning / deduplication ioctls (linux/fs.h)
 export const FICLONE = 0x40049409;
 export const FICLONERANGE = 0x4020940d;

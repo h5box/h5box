@@ -513,8 +513,9 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
       case A.TIOCSPTLCK: // pty
       case A.FIONBIO:
         return n(K.ioctl, fd, req, mem.i32at(argp));
-      case A.SIOCGIFINDEX: {
-        // struct ifreq: char ifr_name[16] at 0, int ifr_ifindex at 16.
+      case A.SIOCGIFINDEX:
+      case A.SIOCGIFTXQLEN: {
+        // struct ifreq: char ifr_name[16] at 0, int ifr_ifindex / ifr_qlen at 16.
         if (argp === 0 || argp + 20 > mem.u8.byteLength) return -E.FAULT;
         const raw = mem.u8.subarray(argp, argp + 16);
         const nul = raw.indexOf(0);

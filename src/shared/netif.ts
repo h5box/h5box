@@ -24,6 +24,7 @@ export interface NetInterface {
   /** Interface flags (IFF_UP, IFF_LOOPBACK, IFF_BROADCAST, IFF_RUNNING, IFF_MULTICAST). */
   readonly flags: number;
   readonly mtu: number;
+  readonly txqlen: number;
   readonly mac: readonly [number, number, number, number, number, number];
   readonly internal: boolean;
   readonly addrs: readonly NetInterfaceAddr[];
@@ -36,6 +37,7 @@ export const NET_INTERFACES: readonly NetInterface[] = [
     type: 772,
     flags: 0x0049,
     mtu: 65536,
+    txqlen: 1000,
     mac: [0, 0, 0, 0, 0, 0],
     internal: true,
     addrs: [
@@ -56,6 +58,7 @@ export const NET_INTERFACES: readonly NetInterface[] = [
     type: 1,
     flags: 0x1043,
     mtu: 1500,
+    txqlen: 1000,
     mac: [0x52, 0x54, 0x00, 0x12, 0x34, 0x56],
     internal: false,
     addrs: [{ family: AF_INET, address: BOX_ADDRESS, netmask: '255.255.255.0', prefixlen: 24, scope: 0, bytes: [10, 0, 2, 15] }],
