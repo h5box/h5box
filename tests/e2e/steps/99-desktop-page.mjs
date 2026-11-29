@@ -3,11 +3,12 @@
 // the notepad opens (Chinese and English); with demo/apps, the terminal and the word processor on it. A file written on
 // the desktop is there after a reload, the deleted welcome file is not put back; ?reset=1 asks, keeps the home folder on
 // "keep", empties it on "empty"; #reset at the end of an address with ?net= does the same, on the open page with no
-// reload, and leaves the address as it was; a reset while another tab has the computer open deletes nothing. Leaving with
+// reload, and leaves the address as it was (character for character); an address that says it was answered (#reset=yes)
+// asks all the same; a reset while another tab has the computer open deletes nothing ("checking" while it waits). Leaving with
 // changes not stored yet, or a notepad not saved, asks (beforeunload); a store that fails is said on the notice. The
 // desktop follows the window (1024x600, 1920x1080) with no page scroll bar. Failures said as a person would: a page
 // served without the isolation headers (no retry), the kernel's worker and a script of the display that did not come
-// (aborted, or 404), the kernel's worker throwing; then the retry. Prints the times and bytes of a cold start (empty cache) and of a reload.
+// (aborted: a retry; 404: none), the kernel's worker throwing; then the retry. Prints the times and bytes of a cold start (empty cache) and of a reload.
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -156,16 +157,20 @@ export default async function ({ page, step, assert, root, browserName }) {
     });
 
     await step('desktop page: #reset at the end of an address with ?net= asks and keeps the address; added to the open page, asks with no reload', async () => {
-      const net = 'ws://127.0.0.1:9/token/';
+      // As the address is given online: the gateway's address as it is, not encoded.
+      const address = at(server, '?lang=zh&net=ws://127.0.0.1:9/token/');
       const q = await open();
-      await q.goto(`${at(server, `?lang=zh&net=${encodeURIComponent(net)}`)}#reset`);
+      await q.goto(`${address}#reset`);
       await until(q, 'asked', () => document.documentElement.dataset.state === 'asking');
       await q.getByRole('button', { name: '不清空，照常打开' }).click();
       await ready(q);
-      const kept = () => {
-        const u = new URL(q.url());
-        assert.deepEqual([u.searchParams.get('net'), u.searchParams.get('lang'), u.hash], [net, 'zh', ''], q.url());
-      };
+      const kept = () => assert.equal(q.url(), address);
+      kept();
+      // ?reset=1 among the others: only it goes.
+      await q.goto(at(server, '?lang=zh&reset=1&net=ws://127.0.0.1:9/token/'));
+      await until(q, 'asked', () => document.documentElement.dataset.state === 'asking');
+      await q.getByRole('button', { name: '不清空，照常打开' }).click();
+      await ready(q);
       kept();
       await q.evaluate(async () => {
         await window.h5box.writeFile('/root/Desktop/mine.txt', 'mine\n');
@@ -188,6 +193,29 @@ export default async function ({ page, step, assert, root, browserName }) {
       kept();
     });
 
+    await step('desktop page: an address that says the reset was answered (#reset=yes, #reset=1) asks all the same; "keep" keeps the files', async () => {
+      const ctx = (await open()).context();
+      for (const hash of ['#reset=yes', '#reset=1']) {
+        const a = await ctx.newPage();
+        await a.goto(at(server, '?lang=zh'));
+        await ready(a);
+        await a.evaluate(async () => {
+          await window.h5box.writeFile('/root/Desktop/mine.txt', 'mine\n');
+          await window.h5box.sync();
+        });
+        await a.close();
+        const q = await ctx.newPage();
+        await q.goto(at(server, `?lang=zh${hash}`));
+        await until(q, 'asked or started', () => ['asking', 'ready', 'failed'].includes(document.documentElement.dataset.state));
+        assert.equal(await q.evaluate(() => document.documentElement.dataset.state), 'asking', `${hash}: asked first`);
+        await q.getByRole('button', { name: '不清空，照常打开' }).click();
+        await ready(q);
+        assert.equal(await q.evaluate(() => window.h5box.readFile('/root/Desktop/mine.txt', 'utf-8')), 'mine\n', hash);
+        assert.equal(q.url(), at(server, '?lang=zh'));
+        await q.close();
+      }
+    });
+
     await step('desktop page: a reset while another tab has the computer open deletes nothing, says so, and tries again', async () => {
       const a = await open();
       await a.goto(at(server, '?lang=zh'));
@@ -200,6 +228,7 @@ export default async function ({ page, step, assert, root, browserName }) {
       await b.goto(at(server, '?lang=zh&reset=1'));
       await until(b, 'asked', () => document.documentElement.dataset.state === 'asking');
       await b.getByRole('button', { name: '清空，从头开始' }).click();
+      await until(b, 'checking while it waits', () => document.getElementById('step').textContent === '正在检查…', undefined, 2000);
       await until(b, 'refused', () => document.documentElement.dataset.state === 'failed');
       const l = await b.evaluate(look);
       assert.equal(l.step, '这台电脑还在另一个标签页里开着，没有清空。关掉那个标签页，再试一次。', JSON.stringify(l));
@@ -308,20 +337,20 @@ export default async function ({ page, step, assert, root, browserName }) {
 
     await step('desktop page: a file that did not come is named (the kernel worker, the display), and the retry works', async () => {
       const q = await open();
-      // Not downloaded (the network), or not on the server (404: the site's administrator); in lines none of which is a word or two.
+      // Not on the server (404: the site's administrator, no retry), or not downloaded (the network: a retry); in lines none of which is a word or two.
       const cases = [
-        ['kernel.worker.js', (r) => r.abort(), '没能下载 kernel.worker.js，可能是网络的问题。检查一下网络，再点重试。'],
-        ['screen.js', (r) => r.abort(), '没能下载 screen.js，可能是网络的问题。检查一下网络，再点重试。'],
-        ['kernel.worker.js', (r) => r.fulfill({ status: 404, body: 'not found' }), '服务器上没有 kernel.worker.js，这台电脑启动不了。请联系网站的管理员。'],
-        ['screen.js', (r) => r.fulfill({ status: 404, body: 'not found' }), '服务器上没有 screen.js，这台电脑启动不了。请联系网站的管理员。'],
+        ['kernel.worker.js', (r) => r.fulfill({ status: 404, body: 'not found' }), '服务器上没有 kernel.worker.js，这台电脑启动不了。请联系网站的管理员。', []],
+        ['screen.js', (r) => r.fulfill({ status: 404, body: 'not found' }), '服务器上没有 screen.js，这台电脑启动不了。请联系网站的管理员。', []],
+        ['kernel.worker.js', (r) => r.abort(), '没能下载 kernel.worker.js，可能是网络的问题。检查一下网络，再点重试。', ['重试']],
+        ['screen.js', (r) => r.abort(), '没能下载 screen.js，可能是网络的问题。检查一下网络，再点重试。', ['重试']],
       ];
-      for (const [file, how, said] of cases) {
+      for (const [file, how, said, buttons] of cases) {
         await q.route(`**/dist/${file}`, how);
         await q.goto(at(server, '?lang=zh'));
         await until(q, 'failed', () => document.documentElement.dataset.state === 'failed');
         const l = await q.evaluate(look);
         assert.equal(l.step, said, JSON.stringify(l));
-        assert.deepEqual(l.buttons, ['重试']);
+        assert.deepEqual(l.buttons, buttons, said);
         assert.ok(Math.min(...l.lines) >= Math.max(...l.lines) / 4, `lines of ${JSON.stringify(l.lines)}: ${l.step}`);
         await q.unroute(`**/dist/${file}`);
       }

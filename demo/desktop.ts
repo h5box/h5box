@@ -2,8 +2,8 @@
 // volume in this page's IndexedDB; the rest of the system starts afresh each time (docs/volumes.md). Only the public
 // API: boot(), box.mount(), box.display.enable(), apps() and attach(el, { desktop }).
 //
-// ?lang=zh|en (default: the browser's language); #reset at the end of the address (or ?reset=1) asks, then empties the
-// home folder; ?net=, ?relay=, ?fetch=, &proxy=, &dns= as on the developer view (network.ts).
+// ?lang=zh|en (default: the browser's language); #reset at the end of the address (or ?reset=1) asks, always, then empties
+// the home folder; ?net=, ?relay=, ?fetch=, &proxy=, &dns= as on the developer view (network.ts).
 
 import { boot, indexedDbVolumeStore, type AppInfo, type H5Box, type WindowInfo } from '../src/index.ts';
 import { allowRelayHosts, demoNetwork } from './network.ts';
@@ -12,6 +12,8 @@ import { allowRelayHosts, demoNetwork } from './network.ts';
 const HOME = 'h5box-desktop-home';
 /** The Web Lock a box holds while the volume is mounted (docs/volumes.md). */
 const LOCK = `h5box-volume:${HOME}`;
+/** In this tab's sessionStorage, for the load that follows: "clear" was answered on the open page. Never in the address. */
+const ANSWERED = 'h5box-desktop-reset-answered';
 
 const params = new URLSearchParams(location.search);
 const zh = /^zh/i.test(params.get('lang') ?? navigator.language);
@@ -30,7 +32,7 @@ const WORDS = {
     resetDetail: '主文件夹和桌面上的文件都会被删掉，删掉就找不回来了。',
     resetYes: '清空，从头开始',
     resetNo: '不清空，照常打开',
-    resetting: '正在清空…',
+    checking: '正在检查…',
     resetBusy: '这台电脑还在另一个标签页里开着，没有清空。关掉那个标签页，再试一次。',
     again: '再试一次',
     failed: '电脑没能启动，请重试。',
@@ -53,8 +55,8 @@ const WORDS = {
       '这是一台装在浏览器里的 Linux 电脑。里面的程序都在你自己的浏览器里运行，不在服务器上运行；关掉标签页，它就停下来。',
       '',
       '你的文件放在哪',
-      '  · 主文件夹（桌面也在里面）保存在这个浏览器里，改动一两秒内存好，刷新页面、关掉再来都还在。',
-      '    还没存好就要离开时，浏览器会先问一句。',
+      '  · 主文件夹（桌面也在里面）保存在这个浏览器里，改动几秒内会自动存好，刷新页面、关掉再来都还在。',
+      '    离开前如果还没存完，浏览器会先问你。',
       '  · 换一个浏览器、清除网站数据，或者用无痕窗口，看到的就是一台新电脑。',
       '  · 想从头来过：在地址栏的网址末尾加上 #reset，按回车。',
       '',
@@ -78,7 +80,7 @@ const WORDS = {
     resetDetail: 'The home folder and the files on the desktop are deleted, for good.',
     resetYes: 'Clear and start over',
     resetNo: 'Keep my files',
-    resetting: 'Clearing…',
+    checking: 'Checking…',
     resetBusy: 'This computer is still open in another tab, so nothing was cleared. Close that tab, then try again.',
     again: 'Try again',
     failed: 'The computer could not start. Please try again.',
@@ -101,8 +103,8 @@ const WORDS = {
       'This is a Linux computer that lives in your browser. Its programs run in your own browser, not on a server; close the tab and it stops.',
       '',
       'Where your files are',
-      '  · The home folder (the desktop is in it) is kept in this browser: a change is stored within a second or two,',
-      '    and is still here after a reload, or when you come back. Leaving before it is, the browser asks first.',
+      '  · The home folder (the desktop is in it) is kept in this browser: a change is stored on its own within a few seconds,',
+      '    and is still here after a reload, or when you come back. Leaving before it is, the browser asks you first.',
       '  · Another browser, cleared site data or a private window give you a brand-new computer.',
       '  · To start over: add #reset to the end of the address in the address bar and press Enter.',
       '',
@@ -186,7 +188,9 @@ async function explain(err: unknown): Promise<Failure> {
   if (!url) return new Failure(T.failed, true, message, true);
   const file = url.slice(url.lastIndexOf('/') + 1);
   const status = /\bHTTP (\d{3})\b/.exec(message)?.[1] ?? (await fetch(url, { method: 'HEAD', cache: 'no-store' }).then((r) => String(r.status), () => null));
-  return new Failure(status === '404' || status === '410' ? T.missing(file) : T.download(file), true, message, true);
+  const missing = status === '404' || status === '410';
+  // Not on the server: trying again does not help.
+  return new Failure(missing ? T.missing(file) : T.download(file), !missing, message, true);
 }
 
 /** What the browser lacks for a box, before trying. */
@@ -211,19 +215,47 @@ async function fail(err: unknown): Promise<void> {
   if (f.retry) void choose([{ text: T.retry, primary: true }]).then(() => location.reload());
 }
 
-/** Whether the address asks to start over: #reset at its end, or ?reset=1 ('yes': answered on the open page). */
-function resetAsked(): 'ask' | 'yes' | null {
-  if (location.hash === '#reset=yes') return 'yes';
-  return location.hash === '#reset' || new URLSearchParams(location.search).get('reset') === '1' ? 'ask' : null;
+/** #reset, and whatever follows it (#reset=yes, #reset=1): all the same, a question. */
+const RESET_HASH = /^#reset(?:=.*)?$/;
+/** A parameter of the query that is the reset's (reset=1, or reset with another value, which goes with it). */
+const isResetParam = (part: string): boolean => new URLSearchParams(part).has('reset');
+
+/** Whether the address asks to start over: #reset at its end, or ?reset=1. Nothing in it says it was answered. */
+function resetAsked(): boolean {
+  return RESET_HASH.test(location.hash) || new URLSearchParams(location.search).get('reset') === '1';
 }
 
-/** Takes the reset out of the address, so that a reload does not do it again; the rest of it (?net=…) stays. */
+/** Takes the reset out of the address, so that a reload does not do it again; the rest of it (?net=…) stays as it was written. */
 function forgetReset(): void {
-  const url = new URL(location.href);
-  url.searchParams.delete('reset');
-  if (url.hash.startsWith('#reset')) url.hash = '';
-  history.replaceState(history.state, '', url);
+  const parts = location.search.slice(1).split('&');
+  const kept = parts.filter((p) => !isResetParam(p));
+  const hash = RESET_HASH.test(location.hash);
+  if (kept.length === parts.length && !hash) return;
+  const rest = kept.join('&');
+  const search = kept.length === parts.length ? location.search : rest ? `?${rest}` : '';
+  history.replaceState(history.state, '', `${location.pathname}${search}${hash ? '' : location.hash}`);
 }
+
+/**
+ * "Clear" answered on the open page, for the load that follows it: in this tab's sessionStorage, read once. Where that
+ * cannot be used, it is not kept: the load asks again.
+ */
+const answered = {
+  set(): void {
+    try {
+      sessionStorage.setItem(ANSWERED, '1');
+    } catch {}
+  },
+  take(): boolean {
+    try {
+      const yes = sessionStorage.getItem(ANSWERED) === '1';
+      sessionStorage.removeItem(ANSWERED);
+      return yes;
+    } catch {
+      return false;
+    }
+  },
+};
 
 /** Asks whether to clear the computer, on the splash. */
 async function ask(): Promise<boolean> {
@@ -251,12 +283,12 @@ async function empty(): Promise<boolean> {
   });
 }
 
-/** The reset the address asks for, before the box starts: asks (unless answered), then empties the home folder. */
-async function reset(answer: 'ask' | 'yes'): Promise<void> {
-  if (answer === 'yes' || (await ask())) {
+/** The reset the address asks for, before the box starts: asks (unless answered on the page before), then empties the home folder. */
+async function reset(yes: boolean): Promise<void> {
+  if (yes || (await ask())) {
     for (;;) {
       state('booting');
-      el('step').textContent = T.resetting;
+      el('step').textContent = T.checking;
       el('detail').textContent = '';
       if (await empty()) break;
       state('failed');
@@ -289,8 +321,8 @@ async function welcome(box: H5Box, apps: AppInfo[]): Promise<void> {
 /**
  * Keeps what the user has not stored: leaving asks first while the home folder has changes not committed or a notepad
  * window is not saved (its title starts with ●). A commit that fails is said on the notice while it lasts: the status is
- * asked for only while there are changes waiting. #reset added to the address asks, with no reload; then reloads to
- * clear (the box lets go of the volume as the page goes).
+ * asked for only while there are changes waiting. #reset added to the address asks, with no reload; "clear" is kept for
+ * the next load of this tab only (sessionStorage), which reloads to clear (the box lets go of the volume as the page goes).
  */
 function watch(box: H5Box, kept: boolean): void {
   let windows: WindowInfo[] = [];
@@ -309,14 +341,12 @@ function watch(box: H5Box, kept: boolean): void {
     }, 2000);
   }
   const resetNow = async (): Promise<void> => {
-    if (resetAsked() !== 'ask' || (splash.isConnected && !splash.classList.contains('gone'))) return;
+    if (!resetAsked() || (splash.isConnected && !splash.classList.contains('gone'))) return;
     splash.classList.remove('gone');
     document.body.append(splash);
     if (await ask()) {
       leaving = true;
-      const url = new URL(location.href);
-      url.hash = 'reset=yes';
-      history.replaceState(history.state, '', url);
+      answered.set();
       location.reload();
       return;
     }
@@ -329,8 +359,9 @@ function watch(box: H5Box, kept: boolean): void {
 }
 
 async function main(): Promise<void> {
-  const asked = resetAsked();
-  if (asked) await reset(asked);
+  // Taken at every load, so that it is never left for a later one.
+  const yes = answered.take();
+  if (resetAsked()) await reset(yes);
   preflight();
   step(0);
   const { relay, network } = demoNetwork(params, false);
