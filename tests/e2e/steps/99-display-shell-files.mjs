@@ -109,6 +109,8 @@ function look() {
         meters: [...w.querySelectorAll('.fv .icon [role="meter"]')].map((m) => [m.closest('.icon').querySelector('span').textContent, Number(m.getAttribute('aria-valuenow'))]),
         crumbs: [...w.querySelectorAll('.fw-addr button')].map((b) => ({ text: b.textContent, ...middle(b) })),
         address: w.querySelector('.fw-addr input')?.value ?? null,
+        // All of what is typed there chosen (to type over).
+        addressChosen: ((i) => !!i && i.selectionStart === 0 && i.selectionEnd === i.value.length)(w.querySelector('.fw-addr input')),
         addr: middle(w.querySelector('.fw-addr')),
         search: middle(w.querySelector('.fw-search')),
         buttons: [...w.querySelectorAll('.fw-nav .fw-b, .fw-cmd .fw-b, .fw-status .fw-b')].map(button),
@@ -129,7 +131,9 @@ function look() {
       const d = root.querySelector('.fw-props .f-dialog');
       if (!d) return null;
       const dts = [...d.querySelectorAll('dt')];
-      return { title: d.getAttribute('aria-label'), rows: dts.map((t) => [t.textContent, t.nextElementSibling.textContent]), meter: !!d.querySelector('[role="meter"]'), close: middle(d.querySelector('header button')), n: root.querySelectorAll('.fw-props').length };
+      // Modal: said so, and the keyboard in it (in this document: not gone out of a frame).
+      const modal = d.getAttribute('aria-modal') === 'true' && d.contains(root.activeElement) && document.hasFocus();
+      return { title: d.getAttribute('aria-label'), rows: dts.map((t) => [t.textContent, t.nextElementSibling.textContent]), meter: !!d.querySelector('[role="meter"]'), close: middle(d.querySelector('header button')), n: root.querySelectorAll('.fw-props').length, modal };
     })(),
     // The notepads (docs/desktop.md 记事本): what their text holds.
     notepads: [...root.querySelectorAll('.np')].map((n) => n.querySelector('textarea').value),
@@ -927,7 +931,10 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await shows(p, frame, 'the address to type', (x) => x.windows[0].address === '/root/docs');
     await p.keyboard.type('/root/nowhere');
     await press(p, 'Enter');
-    s = await shows(p, frame, 'no such directory: said, and it stays', (x) => /ENOENT/.test(x.toast ?? '') && x.windows[0].crumbs.at(-1).text === 'docs');
+    // In words, the window where it was, what was typed there again and chosen, to change.
+    s = await shows(p, frame, 'no such directory: said, and it stays', (x) => x.toast === 'Cannot find “/root/nowhere”.' && x.windows[0].address === '/root/nowhere' && x.windows[0].addressChosen && /^input\./.test(x.active ?? ''));
+    await press(p, 'Escape');
+    await shows(p, frame, 'where it was', (x) => x.windows[0].crumbs.at(-1)?.text === 'docs');
     await press(p, 'Alt+ArrowLeft');
     await shows(p, frame, 'back', (x) => x.windows[0].crumbs.at(-1).text === 'Desktop' && !cmd(x, 'Forward').disabled);
     await press(p, 'Alt+ArrowRight');
@@ -1040,6 +1047,31 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
       await press(p, 'Enter');
       await shows(p, frame, `${where}: renamed, its label back`, (x) => !x.edit && find(x, to)?.shown && !find(x, name));
     };
+    // An input method's Enter and Esc are its own: while it composes, and Safari's Enter that ends it (keyCode 229, no
+    // longer composing). Chromium: a composition of the browser's (CDP); elsewhere, the keys made in the page with isComposing.
+    const d = await shows(p, frame, 'the desktop: the file', (x) => icon(x, file));
+    await click(p, icon(d, file));
+    await press(p, 'F2');
+    await shows(p, frame, 'the desktop: to change', (x) => x.edit?.value === file);
+    const cdp = browserName === 'chromium' ? await p.context().newCDPSession(p) : null;
+    const imeKey = async (key, keyCode, composing) => {
+      if (!cdp) return screenOf(p, frame).evaluate(([key, composing]) => {
+        const t = document.querySelector('#screen > div')?.shadowRoot?.activeElement ?? document.body.lastElementChild.shadowRoot.activeElement;
+        t.dispatchEvent(new KeyboardEvent('keydown', { key, code: key, isComposing: composing, bubbles: true, cancelable: true, composed: true }));
+      }, [key, composing]);
+      if (composing) await cdp.send('Input.imeSetComposition', { text: 'ni', selectionStart: 2, selectionEnd: 2 });
+      await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key, code: key, windowsVirtualKeyCode: keyCode });
+      await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key, code: key, windowsVirtualKeyCode: keyCode });
+      if (composing) await cdp.send('Input.insertText', { text: '' });
+    };
+    for (const [key, keyCode, composing] of [['Enter', 13, true], ['Escape', 27, true], ...(cdp ? [['Enter', 229, false]] : [])]) {
+      await imeKey(key, keyCode, composing);
+      assert.ok((await state(p, frame)).edit, `the desktop: ${key} (${composing ? 'composing' : `keyCode ${keyCode}`}) left the box open`);
+    }
+    await cdp?.detach();
+    await press(p, 'Escape');
+    await shows(p, frame, 'the desktop: not renamed', (x) => !x.edit && icon(x, file)?.shown);
+    assert.ok(await exists(p, `/root/Desktop/${file}`), 'the desktop: the file as it was');
     await once('the desktop', icon, file, true);
     await once('the details', row, folder, false);
     await once('the details', row, file, false);
@@ -1047,6 +1079,12 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await click(p, cmd(s, zh ? '图标' : 'Icons'));
     await shows(p, frame, 'as icons', (x) => x.windows[0].layout === 'icons');
     await once("the window's icons", row, file2, true);
+    // This PC by its name in the desktop's language (any case), typed into the address.
+    await press(p, 'Control+l');
+    await shows(p, frame, 'the address to type', (x) => x.windows[0].address === '/root/docs');
+    await p.keyboard.insertText(zh ? '此电脑' : 'THIS pc');
+    await press(p, 'Enter');
+    await until(p, 'This PC by its name', async () => (await windows(p)).find((w) => w.id === fid)?.path === '');
   };
 
   /** The desktop and a file window are one view: the same items, presses and keys, one clipboard, drags between them, both as the files are now. */
@@ -1884,7 +1922,8 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await click(p, entryOf(s, 'Details'));
     s = await shows(p, frame, 'the details', (x) => x.windows[0].layout === 'details');
     assert.deepEqual(s.windows[0].heads.map((h) => h.text), ['Name', 'Kind', 'Free space', 'Total size']);
-    assert.deepEqual([row(s, 'given').cells, row(s, 'Home').cells], [['Read-only · Read-only files', '0 B', '5 B'], ['File folder', '', '']], 'a folder: no room of its own');
+    // Read-only: no free space, as its tile says none; its size as the total. A folder: no room of its own.
+    assert.deepEqual([row(s, 'given').cells, row(s, 'Home').cells], [['Read-only · Read-only files', '', '5 B'], ['File folder', '', '']]);
     await click(p, s.windows[0].search);
     await p.keyboard.type('file');
     s = await shows(p, frame, 'searched', (x) => x.windows[0].rows.length === 1);
@@ -1911,6 +1950,15 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     assert.match(rows(s).Modified, /\d{4}/);
     await press(p, 'Escape');
     s = await shows(p, frame, 'closed, the keyboard back', (x) => !x.props && /^button\.icon/.test(x.active ?? ''));
+    // Modal: Tab and Shift+Tab go round in it, not to the windows behind or out of the frame; a press beside it closes it, the keyboard back on the file.
+    await press(p, 'Alt+Enter');
+    s = await shows(p, frame, 'again', (x) => x.props?.modal);
+    for (const key of ['Tab', 'Tab', 'Tab', 'Shift+Tab', 'Shift+Tab', 'Shift+Tab']) {
+      await press(p, key);
+      assert.ok((await state(p, frame)).props.modal, `${key}: the keyboard still in the properties`);
+    }
+    await click(p, { x: 120, y: 650 });
+    s = await shows(p, frame, 'closed by a press beside it, the keyboard back', (x) => !x.props && /^button\.icon/.test(x.active ?? '') && row(x, 'a.txt').selected);
     await click(p, row(s, 'link'), { button: 'right' });
     s = await shows(p, frame, 'the menu of a file', (x) => x.menu.length === 1);
     assert.deepEqual([s.menu[0].at(-1).text, s.menu[0].at(-1).hint], ['Properties', 'Alt+Enter']);

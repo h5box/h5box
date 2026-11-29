@@ -310,6 +310,7 @@ export function createDesktop(h: DesktopHost): Desktop {
     home: HOME,
     desktop: DESKTOP_DIR,
     storage: { memory: words.storageMemory, volume: words.storageVolume, opfs: words.storageOpfs, local: words.storageLocal, files: words.storageFiles },
+    loaded: (m) => (mod = m),
   });
 
   // --- the desktop: the system icons, the embedder's mounts, then what ~/Desktop has (launchers as their applications), down the columns from the top left ---
@@ -325,9 +326,9 @@ export function createDesktop(h: DesktopHost): Desktop {
   /** Something was put or renamed: the file is to say so; what it was last given. */
   let dirty = false;
   const last = {};
-  /** The module that moves, orders and writes them (desktop.files.js), once the desktop has had it; the desktop drawn again after. */
+  /** The module that moves, orders and writes them (desktop.files.js), once it is there (whatever asked for it: FileShellHost.loaded). */
   let mod: typeof import('./files/window.ts') | undefined;
-  const load = (): Promise<typeof import('./files/window.ts')> => fs.windows().then((m) => (mod = m));
+  const load = (): Promise<typeof import('./files/window.ts')> => fs.windows();
   // Loaded once the desktop is drawn and the page idle (where it cannot be, it is said when it is wanted).
   const [idle, unidle] = 'requestIdleCallback' in globalThis ? [requestIdleCallback, cancelIdleCallback] : [setTimeout, clearTimeout];
   let preload = 0;

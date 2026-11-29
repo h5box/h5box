@@ -72,8 +72,8 @@ export function look() {
         nameAt2: middle(name),
         types: types.hidden ? null : { value: types.value, options: [...types.options].map((o) => o.textContent) },
         note: p.querySelector('.fp-note').textContent,
-        accept: { text: accept.textContent, disabled: accept.disabled, ...middle(accept) },
-        cancel: { text: cancel.textContent, ...middle(cancel) },
+        accept: { text: accept.textContent, disabled: accept.disabled, title: accept.title, ...middle(accept) },
+        cancel: { text: cancel.textContent, title: cancel.title, ...middle(cancel) },
         drops: p.querySelectorAll('[data-drop]').length,
       };
     }),
@@ -415,8 +415,15 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     assert.equal(row(s, 'a.txt').selected, false);
     await click(p, s.pickers[0].accept);
     assert.deepEqual(await picked(p, 'the folder'), { paths: ['/root/Documents/sub'] });
-    await ask(p, frame, { kind: 'folder', currentFolder: '/root/Documents/sub' });
+    // A word too long for its button: cut short there, whole where the pointer is on it; a short one has no hint.
+    const LONG = 'Select this folder and everything in it for the project';
+    await ask(p, frame, { kind: 'folder', currentFolder: '/root/Documents/sub', acceptLabel: LONG });
     s = await shows(p, frame, 'the folder chooser in sub', (x) => row(x, 'b.md'));
+    await p.mouse.move(s.pickers[0].accept.x, s.pickers[0].accept.y);
+    await shows(p, frame, 'the long word whole where the pointer is', (x) => x.pickers[0].accept.title === LONG);
+    await p.mouse.move(s.pickers[0].cancel.x, s.pickers[0].cancel.y);
+    await p.mouse.move(s.pickers[0].cancel.x + 1, s.pickers[0].cancel.y);
+    assert.equal((await state(p, frame)).pickers[0].cancel.title, '', 'no hint on a word that is whole');
     await click(p, s.pickers[0].accept);
     assert.deepEqual(await picked(p, 'where it is'), { paths: ['/root/Documents/sub'] });
 

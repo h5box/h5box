@@ -17,7 +17,7 @@ import type { ScreenWindow } from '../screen.ts';
 import { SWITCH_STYLE } from '../winkeys.ts';
 import { CARDS_STYLE } from './cards.ts';
 import { restoreItems } from './engine.ts';
-import { dirOf, join } from './client.ts';
+import { codeOf, dirOf, join } from './client.ts';
 import type { Item, Listing } from './model.ts';
 import { jpegSize, pictureSize, sizeText, textOf, timeText } from './open.ts';
 import { BY } from './place.ts';
@@ -320,11 +320,14 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
     // The end of a long one is what shows.
     addr.scrollLeft = addr.scrollWidth;
   };
-  /** The address as text, to type one: Enter goes there, Escape (or leaving it) puts the buttons back. */
-  const typeAddress = (): void => {
+  /**
+   * The address as text (`text`, chosen), to type one: Enter goes there, Escape (or leaving it) puts the buttons back.
+   * Where there is no such path, said so and back to change it.
+   */
+  const typeAddress = (text = path): void => {
     if (addr.querySelector('input')) return;
     const input = el('input');
-    input.value = path;
+    input.value = text;
     input.spellcheck = false;
     input.setAttribute('aria-label', own.address);
     let over = false;
@@ -334,6 +337,8 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
       crumbs();
       view.focus();
       if (to === null || to === path) return;
+      // This PC by its name in the desktop's language.
+      if (to.toLowerCase() === words.computer.toLowerCase()) return go(COMPUTER);
       // Where there is such a directory; a file's: the directory it is in, the file chosen.
       // As it is written: from the directory shown where it does not start at the root, "~" the home directory.
       const at = plainPath(to.startsWith('/') ? to : to === '~' || to.startsWith('~/') ? shell.home + to.slice(1) : `${path}/${to}`);
@@ -343,7 +348,12 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
           go(dirOf(at));
           view.select([at]);
         },
-        (err) => shell.fail(err),
+        (err) => {
+          const code = codeOf(err);
+          if (code === 'ENOENT' || code === 'ENOTDIR') shell.say(fill(own.noPath, { name: to }));
+          else shell.fail(err);
+          if (addr.isConnected) typeAddress(to);
+        },
       );
     };
     input.addEventListener('keydown', (ev) => {
@@ -562,7 +572,8 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
       key,
       // An entry the box could say nothing of: why, in place of a time and a size it has none of.
       cells: (item) => {
-        if (pc) return [kindText(item), ...(!folder(item) && item.place?.free !== undefined && item.place.total ? [sizeText(item.place.free), sizeText(item.place.total)] : ['', ''])];
+        // Read-only: no free space (as its tile, roomOf()).
+        if (pc) return [kindText(item), ...(!folder(item) && item.place?.free !== undefined && item.place.total ? [item.place.readOnly ? '' : sizeText(item.place.free), sizeText(item.place.total)] : ['', ''])];
         const size = item.entry && !item.dir ? sizeText(item.entry.size) : '';
         // One in the trash: where it was and when it went, in place of when it was changed.
         if (item.trashed) return [item.trashed.origin ? dirOf(item.trashed.origin) : own.unknown, item.trashed.date === null ? '' : timeText(time, item.trashed.date), typeText(item), size];
@@ -859,15 +870,28 @@ export function ask(shell: FileShell, layer: HTMLElement, text: string, detail: 
       // The keys are the question's own while it is asked: Escape is the last answer (cancel); Tab and the arrows go between the buttons.
       ev.stopPropagation();
       const at = buttons.indexOf(shell.root.activeElement as HTMLButtonElement);
-      const back = ev.key === 'ArrowLeft' || (ev.key === 'Tab' && ev.shiftKey);
       if (ev.key === 'Escape') done(-1);
-      else if (ev.key === 'Tab' || ev.key === 'ArrowLeft' || ev.key === 'ArrowRight') buttons[(at + (back ? buttons.length - 1 : 1)) % buttons.length].focus({ preventScroll: true });
+      else if (ev.key === 'Tab') return round(shell, dialog, ev);
+      else if (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight') buttons[(at + (ev.key === 'ArrowLeft' ? buttons.length - 1 : 1)) % buttons.length].focus({ preventScroll: true });
       else return;
       ev.preventDefault();
     });
     layer.append(shade);
     buttons[0].focus({ preventScroll: true });
   });
+}
+
+/**
+ * Tab (Shift+Tab) in the modal `root`: round what takes the keyboard in it, never out of it (to the windows behind, out
+ * of a frame). From `root` itself, or from outside it, to its first (last).
+ */
+export function round(shell: FileShell, root: HTMLElement, ev: KeyboardEvent): void {
+  const all = [...root.querySelectorAll<HTMLElement>('button, input, select, .fv')].filter((e) => !(e as HTMLButtonElement).disabled && e.tabIndex >= 0 && e.getClientRects().length > 0);
+  const [first, last] = ev.shiftKey ? [all.at(-1), all[0]] : [all[0], all.at(-1)];
+  const at = shell.root.activeElement;
+  if (!first || (at !== last && at !== root && root.contains(at))) return;
+  ev.preventDefault();
+  shell.focus(first);
 }
 
 /**
@@ -881,6 +905,7 @@ export function overlay(shell: FileShell, layer: HTMLElement, cls: string, label
   const shade = Object.assign(doc.createElement('div'), { className: `f-shade fw-pre ${cls}`.trim() });
   const dialog = Object.assign(doc.createElement('div'), { className: 'f-dialog', tabIndex: -1 });
   dialog.setAttribute('role', 'dialog');
+  dialog.setAttribute('aria-modal', 'true');
   dialog.setAttribute('aria-label', label);
   let open = true;
   const close = (): void => {
@@ -893,10 +918,12 @@ export function overlay(shell: FileShell, layer: HTMLElement, cls: string, label
   bar.append(...head, tool(doc, 'close', windowWords(shell.lang).close, close));
   dialog.append(bar);
   shade.append(dialog);
-  shade.addEventListener('pointerdown', (ev) => ev.target === shade && close());
+  // The press beside it does not take the keyboard from where it goes back to.
+  shade.addEventListener('pointerdown', (ev) => ev.target === shade && (ev.preventDefault(), close()));
   shade.addEventListener('keydown', (ev) => {
     ev.stopPropagation();
     if (ev.key === 'Escape') close();
+    else if (ev.key === 'Tab') round(shell, dialog, ev);
   });
   shade.addEventListener('contextmenu', (ev) => (ev.target instanceof Element && menu(ev.target)) || ev.preventDefault());
   layer.append(shade);

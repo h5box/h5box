@@ -236,6 +236,9 @@ const TASKS_WIDTH = 640;
 const TASKS_HEIGHT = 460;
 const NOTEPAD_WIDTH = 640;
 const NOTEPAD_HEIGHT = 480;
+/** A notepad's least size: its bars whole (the find bar's too), some text between them; the other windows of the page's, 1. */
+const NOTEPAD_MIN = [360, 200];
+const leastOf = (w: PageWindow): number[] => (w.notepad ? NOTEPAD_MIN : [1, 1]);
 const PICK_WIDTH = 720;
 const PICK_HEIGHT = 460;
 const MAX_TITLE = 256;
@@ -2720,9 +2723,10 @@ export class Display implements ClientHost {
   /** A web window resized by its border as the pointer goes (dx, dy from where the grab began, units): its far edges stay. */
   private resizePage(w: PageWindow, m: Grab, dx: number, dy: number): void {
     const side = Math.floor(MAX_SIDE / this.scale);
-    const fit = (v: number): number => Math.min(Math.max(Math.round(v), 1), side);
-    const width = fit(m.width + (m.edges & RIGHT ? dx : m.edges & LEFT ? -dx : 0));
-    const height = fit(m.height + (m.edges & BOTTOM ? dy : m.edges & TOP ? -dy : 0));
+    const least = leastOf(w);
+    const fit = (v: number, i: number): number => Math.min(Math.max(Math.round(v), least[i]), side);
+    const width = fit(m.width + (m.edges & RIGHT ? dx : m.edges & LEFT ? -dx : 0), 0);
+    const height = fit(m.height + (m.edges & BOTTOM ? dy : m.edges & TOP ? -dy : 0), 1);
     Object.assign(w, { width, height, x: m.edges & LEFT ? m.x + m.width - width : m.x, y: m.edges & TOP ? m.y + m.height - height : m.y });
     this.refresh();
   }
@@ -3622,14 +3626,15 @@ export class Display implements ClientHost {
   }
 
   /**
-   * update() of a web window: in effect at once (no client to ask), units. Its size is kept within 1 and the largest
+   * update() of a web window: in effect at once (no client to ask), units. Its size is kept within its least (leastOf) and the largest
    * side; a size or place given while it is maximized or fullscreen is the one it goes back to.
    */
   private updatePage(w: PageWindow, c: { x?: number; y?: number; width?: number; height?: number; state?: WindowState; focused?: true }): void {
     const side = Math.floor(MAX_SIDE / this.scale);
-    const fit = (v: number): number => Math.min(Math.max(Math.round(v), 1), side);
-    if (c.width !== undefined) w.width = fit(c.width);
-    if (c.height !== undefined) w.height = fit(c.height);
+    const least = leastOf(w);
+    const fit = (v: number, i: number): number => Math.min(Math.max(Math.round(v), least[i]), side);
+    if (c.width !== undefined) w.width = fit(c.width, 0);
+    if (c.height !== undefined) w.height = fit(c.height, 1);
     if (c.x !== undefined) w.x = Math.round(c.x);
     if (c.y !== undefined) w.y = Math.round(c.y);
     if (c.state === 'minimized') this.minimize(w);
