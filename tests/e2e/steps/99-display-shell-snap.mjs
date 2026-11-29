@@ -283,14 +283,16 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await p.keyboard.up('Alt');
     ws = await settled(p, 'Term', (ws) => focused(ws) === term);
     assert.deepEqual(order(ws), [note, files, term]);
-    // Esc: nothing changes. PageUp starts at the last.
+    // Esc: nothing changes, the keyboard back with Term (it hears enter: the display has had the Esc's word).
+    const entered = (log) => log.split('\n').filter((l) => l === 'enter').length;
+    const before = entered(await termLog(p));
     await p.keyboard.down('Alt');
     await p.keyboard.press('PageUp');
     s = await shows(p, frame, 'PageUp: the last', (x) => x.switcher?.cells[2].selected);
     await p.keyboard.press('Escape');
     await shows(p, frame, 'Esc: no panel', (x) => !x.switcher);
     await p.keyboard.up('Alt');
-    await p.waitForTimeout(100);
+    await until(p, 'Term given the keyboard back', async () => entered(await termLog(p)) > before);
     ws = await windows(p);
     assert.deepEqual([order(ws), focused(ws)], [[note, files, term], term]);
     // A cell pressed: that one.
