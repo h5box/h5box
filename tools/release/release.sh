@@ -31,8 +31,7 @@
 # name), in components.tsv (the wheels and the commits they were built with, what their recipes' sources are,
 # what the rebuilt programs' scripts pin) and in the documents, THIRD-PARTY.md.in, README-bin.md.in and
 # README-src.md.in here (edited by hand for each release; stage.sh fills in the numbers and the wheels' rows).
-# As they are, they make the attachments of 0.7.0 on 0.6.0's, but for node.jsexe's commit and sha256 in stage.sh
-# (still 0.6.0's until 0.7.0's release regression has run).
+# As they are, they make the attachments of 0.7.0 on 0.6.0's.
 set -eu
 [ $# -ge 1 ] && [ $# -le 2 ] || { echo "usage: release.sh <version> [YYYY-MM-DD]" >&2; exit 2; }
 here=$(cd "$(dirname "$0")" && pwd)

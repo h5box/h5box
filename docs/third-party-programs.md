@@ -766,7 +766,7 @@ RELEASE_OUT=<出附件的目录> RELEASE_PREV=<上一个带程序包的 release 
 - 现在的内容是 v0.7.0 的：在 v0.6.0 的 `stage/` 与它旁边的 `archive/` 上（`RELEASE_PREV_VERSION` 默认 0.6.0；上一版
   omit 行略去的源码在它的 `archive/`，`stage.sh` 同样硬链接进来再按 omit 行移进这一版的 `archive/`），程序包 `w10/apps-sc1j.tgz`；
   `components.tsv` 与三个模板已改到 c65221e、cfe29cd（`PATCHES_COMMIT=cfe29cd`），`DROPPED` 是 v0.6.0 的 node、WordCraft、GridCraft 三棵树；
-  `node.jsexe` 的提交与 sha256（`NODE_COMMIT`、`NODE_SHA256`）发版回归之后钉，钉之前仍是 v0.6.0 的 b349dd4。
+  `node.jsexe` 取 0.7.0 发版回归编出的那一份：`NODE_COMMIT` 是那一轮的树 d40ff8a，`NODE_SHA256` 是它的 sha256。
   v0.6.0 的两个附件由 099a60e 的这几个脚本出（在 v0.5.0 的 `stage/` 上，程序包 `w10/apps-sc1g.tgz`，`node.jsexe` 取 b349dd4 的发版回归生成的那份），
   在工作站 `w48-rel060/out-1`（日期 2026-11-27，出两遍逐字节相同）。v0.5.0 的两个附件由 ab224a2 的这几个脚本出（在 v0.4.0 的 `stage/` 上，
   程序包 `apps-dk1b.tgz`），v0.4.0 的由 0b24a77 的，v0.3.0 的由 ebf2525 的（拿 v0.1.0 的 `stage/` 重跑与 release 上的逐字节相同）。
