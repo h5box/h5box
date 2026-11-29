@@ -92,6 +92,9 @@ function paintedWindow(p) {
   }), (picture) => picture.colors > 8, 'WordCraft paints the document', 60000, 150).then((picture) => picture.window);
 }
 
+// The embedder's input(): by the kernel worker's own messages. The page's clicks and keys go by the screen's port, and
+// nothing orders the two ways (docs/display.md 输入的来源与仲裁): one stretch of interaction takes one way, all page or
+// all input(), or waits for something visible between them.
 const input = (p, events) => p.evaluate((events) => window.box.display.input(events), events);
 const key = (key, pressed) => ({ type: 'key', key, pressed });
 const press = (name) => [key(name, true), key(name, false)];
@@ -116,16 +119,20 @@ async function composeChinese(p, w, screen, browserName) {
   // Click the first line on the document page. The viewport and scale are fixed below.
   const x = w.x + 330;
   const y = w.y + 295;
-  if (screen) {
-    await clickIn(p, x, y);
-    await screen.waitForFunction(focusedIme, null, { timeout: 10000 });
-  } else {
+  if (!screen) {
     // Playwright's Firefox cannot direct native keyboard input into the cross-origin frame.
     await pointerClick(p, x, y);
     await waitForTextInput(p, 'WordCraft');
+    await input(p, [...press('End'), ...press('KeyX')]);
+    return input(p, [{ type: 'preedit', text: 'hanzi' }, { type: 'text', text: CHINESE_EDIT }]);
   }
-  await input(p, [...press('End'), ...press('KeyX')]);
-  if (!screen) return input(p, [{ type: 'preedit', text: 'hanzi' }, { type: 'text', text: CHINESE_EDIT }]);
+  // The click, the keys and the commit all come from the page, through the screen's one port, in order. input() goes
+  // by the kernel worker's own messages, which a busy worker may take before the click (docs/display.md
+  // 输入的来源与仲裁): the keys then moved the old caret and the commit went where the click put it.
+  await clickIn(p, x, y);
+  await screen.waitForFunction(focusedIme, null, { timeout: 10000 });
+  await p.keyboard.press('End');
+  await p.keyboard.press('x');
   if (browserName === 'chromium') {
     const cdp = await p.context().newCDPSession(p);
     try {
@@ -157,10 +164,12 @@ async function documentText(p, file, assert) {
   return read.stdout.trimEnd();
 }
 
-async function save(p, file, assert) {
+/** Ctrl+S, by the page's keyboard where the input before it was the page's (`byPage`), else by input(). */
+async function save(p, file, assert, byPage = false) {
   const mtime = () => p.evaluate(async (file) => (await window.box.stat(file)).mtimeMs, file);
   const before = await mtime();
-  await ctrl(p, 'KeyS');
+  if (byPage) await p.keyboard.press('Control+KeyS');
+  else await ctrl(p, 'KeyS');
   await waitFor(mtime, (time) => time !== before, 'Ctrl+S writes ' + file, 15000);
   return documentText(p, file, assert);
 }
@@ -235,7 +244,8 @@ async function checkBuiltInFileDialog(p, w, assert) {
   const title = () => windowTitle(p, w.id);
   const savedTitle = 'wordcraft-dialog - 文档';
 
-  await input(p, press('F12'));
+  // The click before this was the page's: the key too, by the same port.
+  await p.keyboard.press('F12');
   // Accepting a path in another folder lists that folder before saving, then remembers it for Open.
   await enterFileName(p, w, 464, SAVE_AS_PATH);
   await waitFor(() => exists(SAVE_AS_PATH), Boolean, 'built-in Save As writes the DOCX in the chosen folder');
@@ -353,7 +363,8 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         if (!(frame && browserName === 'firefox')) assert.ok(screen, 'the WordCraft screen exists');
         await composeChinese(p, w, screen, browserName);
         const edited = OPENING_LINE + 'x' + CHINESE_EDIT;
-        assert.equal(await save(p, DOCUMENT_PATH, assert), edited);
+        // The commit was the page's (but in Firefox's frame): Ctrl+S by the same way, or it may save before the commit.
+        assert.equal(await save(p, DOCUMENT_PATH, assert, Boolean(screen)), edited);
         const pasted = await checkDocumentClipboard(p, w, assert, edited);
         if (!frame && browserName === 'chromium') await checkEguiInterop(p, assert, w, pasted);
         await closeWindow(p, w.id);
