@@ -1005,7 +1005,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
    * its label not shown under it; it grows as it is typed into (an icon's down, by lines; a row's to the right); Enter gives
    * the name and the label back. On the desktop, in a window's icons and its details (a folder, a file).
    */
-  const renames = async (p, frame, label, lang, scale) => {
+  const renames = async (p, frame, label, lang) => {
     const zh = lang === 'zh';
     const [folder, file, file2] = zh ? ['新建文件夹', '新建文本文档.txt', '新建文本文档 (2).txt'] : ['New folder', 'New Text Document.txt', 'New Text Document (2).txt'];
     await start(p, frame, { desktop: { lang } }, `async (box) => {
@@ -1015,8 +1015,11 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     if (!reachable(p, frame)) return skip(`file windows (${label}): renaming in place`, UNREACHABLE);
     const fid = await call(p, 'openFiles', '/root/docs');
     await call(p, 'update', fid, { x: 300, y: 40, width: 760, height: 560 });
-    // Where it was put (as wide as asked in the frame; in the page, a scale's less: what update() is given is not the page's pixels there).
-    await shows(p, frame, 'the window where it was put', (x) => [760, 760 / scale].some((w) => Math.abs(x.windows[0]?.rect[2] - w) < 1));
+    // Where it was put: update() is in output pixels, the screen's document in CSS pixels (units), so 760 / the display's
+    // scale wide. Playwright's deviceScaleFactor does not reach a frame on another origin: there the scale is 1
+    // (99-display-window-scale.mjs has a frame at each scale).
+    const units = Math.round(760 / (await p.evaluate(() => window.box.display.info())).scale);
+    await shows(p, frame, 'the window where it was put', (x) => x.windows[0]?.rect[2] === units);
     const icon = (x, name) => x.desk.find((i) => i.name === name);
     const MORE = '一二三四五六七八九十百千';
     const once = async (where, find, name, down) => {
@@ -2032,9 +2035,9 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
         const p = await open();
         await commands(p, frame, label);
       });
-      await step(`file windows (${label}): renaming in place, ${frame ? 'in English at 1.5' : 'in Chinese at 1.25'} device pixels a pixel: the box holds the whole name, over its label`, async () => {
-        const scale = frame ? 1.5 : 1.25;
-        await renames(await open(false, scale), frame, label, frame ? 'en' : 'zh', scale);
+      // The frame's document is at 1 all the same: Playwright's deviceScaleFactor is the top page's alone.
+      await step(`file windows (${label}): renaming in place, ${frame ? 'in English (the frame at 1)' : 'in Chinese at 1.25'} device pixels a pixel: the box holds the whole name, over its label`, async () => {
+        await renames(await open(false, frame ? 1.5 : 1.25), frame, label, frame ? 'en' : 'zh');
       });
       await step(`file windows (${label}): the desktop and a file window are one (items, keys, one clipboard, drags between them, both live), no file explorer on the taskbar or in the launcher`, async () => {
         const p = await open(true);
