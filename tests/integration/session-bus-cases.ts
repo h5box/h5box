@@ -9,7 +9,8 @@
  * ms (<ms> ms from connecting)"; with close=, "closed: ok" and whether a Response came); `malformed` sends what breaks the protocol on three
  * connections and prints what came back before each was closed, then whether another connection still works and its user;
  * `flood N PER SIZE` opens N connections that do not read, sends each PER calls (no reply asked) of SIZE bytes from
- * another, and prints "flooded" and then whether that one still gets the bus's answer.
+ * another, and prints "flooded" and then whether that one still gets the bus's answer (`flood N PER SIZE HOLD`: then holds
+ * the connections open HOLD ms).
  */
 export const DBUS_CLIENT_PY = String.raw`
 import json, os, select, socket, struct, sys, time
@@ -220,7 +221,7 @@ def malformed():
     print('the other: %s' % (good.call('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus', 'GetId')['body'][0] != ''), flush=True)
     print('its user: %d' % good.call('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus', 'GetConnectionUnixUser', 's', [good.name])['body'][0], flush=True)
 
-def flood(n, per, size):
+def flood(n, per, size, hold=0):
     idle = [Conn() for _ in range(n)]
     w = Conn()
     for c in idle:
@@ -228,6 +229,7 @@ def flood(n, per, size):
             w.send(1, [(1, 'o', '/a'), (3, 's', 'M'), (6, 's', c.name)], 'ay', [b'\1' * size], 1)
     print('flooded', flush=True)
     print('the writer: %s' % (w.call('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus', 'GetId')['body'][0] != ''), flush=True)
+    time.sleep(hold / 1000)
 
-{'malformed': lambda: malformed(), 'flood': lambda: flood(*map(int, sys.argv[2:5]))}.get(sys.argv[1], lambda: request(sys.argv[2:]))()
+{'malformed': lambda: malformed(), 'flood': lambda: flood(*map(int, sys.argv[2:6]))}.get(sys.argv[1], lambda: request(sys.argv[2:]))()
 `;

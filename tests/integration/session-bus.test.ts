@@ -10,6 +10,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { Bus, LIMITS } from '../../src/display/bus.ts';
+import { HostUnixConnection } from '../../src/kernel/net/unix-host.ts';
 import type { FileAskEvent } from '../../src/display/portal.ts';
 import { displayCall } from '../../src/kernel/display.ts';
 import { dropStorage } from '../../src/kernel/service.ts';
@@ -194,11 +195,37 @@ describe('the session bus with clients in the box (Node)', { skip }, () => {
       most = Math.max(most, this.queued);
     };
     try {
-      const out = await run('/usr/bin/python3', ['/tmp/dbus.py', 'flood', '16', '6', String(128 << 10)]).done;
-      assert.equal(out, 'flooded\nthe writer: True\n');
-      assert.ok(most > 0 && most <= LIMITS.allQueued, `at most ${most} bytes waited`);
-      assert.match(logs.join('\n'), /bus: process \d+ \(:1\.\d+\) does not read what it is sent \(it has the most of the \d+ bytes not read on the bus/);
-      console.log(`flood: at most ${most} bytes waited on the bus`);
+      // The kernel's sends to the connections the bus closes end at once (EPIPE), their bytes let go, while the
+      // process still holds those connections open (HOLD ms).
+      const sending = new Map<HostUnixConnection, number>();
+      const closed = new Set<HostUnixConnection>();
+      const host = HostUnixConnection.prototype;
+      const send = host.send;
+      const close = host.close;
+      host.send = function (...a) {
+        sending.set(this, (sending.get(this) ?? 0) + 1);
+        return send.apply(this, a).finally(() => sending.set(this, sending.get(this)! - 1));
+      };
+      host.close = function () {
+        closed.add(this);
+        return close.call(this);
+      };
+      const mb = (): number => Math.round(process.memoryUsage().arrayBuffers / 1e6);
+      const before = mb();
+      try {
+        const flood = run('/usr/bin/python3', ['/tmp/dbus.py', 'flood', '16', '6', String(128 << 10), '20000']);
+        await until(() => flood.out === 'flooded\nthe writer: True\n', 'the flood');
+        assert.ok(most > 0 && most <= LIMITS.allQueued, `at most ${most} bytes waited`);
+        assert.match(logs.join('\n'), /bus: process \d+ \(:1\.\d+\) does not read what it is sent \(it has the most of the \d+ bytes not read on the bus/);
+        const waiting = (): number => [...closed].reduce((n, c) => n + (sending.get(c) ?? 0), 0);
+        assert.ok(closed.size > 0);
+        await until(() => waiting() === 0, `the sends to the ${closed.size} connections closed, still ${waiting()}`, 5000);
+        console.log(`flood: at most ${most} bytes waited on the bus; ${closed.size} connections closed, no send to them waits; arrayBuffers ${before} MB before, ${mb()} MB with them held open`);
+        await flood.done;
+      } finally {
+        host.send = send;
+        host.close = close;
+      }
     } finally {
       proto.write = write;
       Object.assign(LIMITS, saved);

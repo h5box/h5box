@@ -630,6 +630,11 @@ export class Socket extends File implements ScmHolder {
         if (written > 0) return written;
         throw err;
       }
+      // Shut down or closed while it waited (Linux: EPIPE): what it had not queued is let go.
+      if (this.shutWrite) {
+        if (written > 0) return written;
+        throw broken();
+      }
     }
   }
 
@@ -865,6 +870,8 @@ export class Socket extends File implements ScmHolder {
     if (peer) {
       peer.rx.writers = 0;
       peer.rx.readWait.wake();
+      // A send of ours that waits for room there ends (sendData).
+      peer.rx.writeWait.wake();
     }
   }
 
