@@ -9,9 +9,9 @@
 // keyboard follows the display to the program. The taskbar's button of the window with the keyboard minimizes it (a
 // file window's as a program's), the keyboard to the one the display gives it next. A notepad, the task manager or a
 // file window with the keyboard closed (close(), its frame's button): the keyboard where the display puts it next, a
-// program, another file window or the desktop, never on nothing. The switcher (the page): twenty in a row, a window
-// that comes while it is up, a key while an input method composes, a text's selection kept. Playwright's Firefox can
-// neither evaluate in nor send input into a cross-origin frame: there the frame's step is skipped.
+// program, another file window or the desktop, never on nothing. The switcher (the page): twenty in a row, its word to
+// the display late, a window that comes while it is up, a key while an input method composes, a text's selection kept.
+// Playwright's Firefox can neither evaluate in nor send input into a cross-origin frame: there the frame's step is skipped.
 import { linkCachedImage } from '../../integration/image-cache.ts';
 import { serveEmbedders } from '../embedders.mjs';
 import { clickIn, pressesReach } from '../frame-focus.mjs';
@@ -51,6 +51,8 @@ function counting() {
   const post = MessagePort.prototype.postMessage;
   MessagePort.prototype.postMessage = function (m, ...rest) {
     if (m?.type === 'keyboard') n.keyboard++;
+    // The word that no window has the keyboard held back `window.lateHold` ms: the calls, another way to the display, get there first.
+    if (m?.type === 'keyboard' && m.window === null && window.lateHold) return void setTimeout(() => post.call(this, m, ...rest), window.lateHold);
     return post.call(this, m, ...rest);
   };
 }
@@ -332,6 +334,16 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
         assert.deepEqual(await order(), want === note ? [term, files, note] : [term, note, files]);
       }
       assert.equal((await state(p, false)).switcher, null);
+      // The panel's word to the display (no window has the keyboard) later than the choice, as Firefox, loaded, has it
+      // sometimes: the one chosen has the keyboard all the same, not none of them (the desktop's view the page's focus).
+      await p.evaluate(() => (window.lateHold = 60));
+      for (const want of [files, note]) {
+        await p.keyboard.down('Alt');
+        await p.keyboard.press('PageDown');
+        await p.keyboard.up('Alt');
+        await at(p, false, `the word late: ${want}`, want, want === note ? 'notepad' : 'files');
+      }
+      await p.evaluate(() => (window.lateHold = 0));
       // A selection in the text: away and back, it is there still.
       await screenOf(p, false).evaluate(() => {
         const ta = document.querySelector('#screen > div').shadowRoot.querySelector('.np textarea');
