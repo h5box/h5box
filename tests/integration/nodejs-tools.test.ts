@@ -493,6 +493,60 @@ EOF`);
     assert.match(r.out, /hoist-finally-ok/);
   });
 
+  it('shields vm.compileFunction from eval, arguments, and internal wrapper names in context and extensions', async () => {
+    const r = await sh(`node - <<'EOF'
+      const assert = require('node:assert/strict');
+      const vm = require('node:vm');
+
+      // parsingContext with custom eval, arguments, __c, __s.
+      const ctx = vm.createContext({
+        eval: () => 99,
+        arguments: ['bad'],
+        __c: '99',
+        __s: 'bad',
+        x: 5,
+      });
+      const fn1 = vm.compileFunction('return x;', [], { parsingContext: ctx });
+      assert.equal(fn1(), 5);
+      const fn2 = vm.compileFunction('return [typeof __s, __c, eval()];', [], { parsingContext: ctx });
+      assert.deepEqual(Array.from(fn2()), ['string', '99', 99]);
+
+      // Context with only __c (exact review repro): must return function result (5), not eval(ctx.__c) (99).
+      const ctxC = vm.createContext({ __c: '99' });
+      assert.equal(vm.compileFunction('return 5;', [], { parsingContext: ctxC })(), 5);
+
+      // Context with non-function eval (exact review repro): must not throw Object.defineProperty called on non-object.
+      const ctxE = vm.createContext({ eval: () => 123 });
+      assert.equal(vm.compileFunction('return 5;', [], { parsingContext: ctxE })(), 5);
+
+      // parsingContext + contextExtensions both defining eval/arguments/__c/__s (plus non-configurable unscopables on ext).
+      const ext = { b: 20, eval: () => 22, __c: 'ext-c', arguments: ['bad2'] };
+      Object.defineProperty(ext, Symbol.unscopables, { value: {}, writable: false, configurable: false });
+      const fn3 = vm.compileFunction('return [a, b, __c, eval()];', ['a'], {
+        parsingContext: vm.createContext({ eval: () => 11, __c: 'ctx-c', arguments: ['bad'] }),
+        contextExtensions: [ext],
+      });
+      assert.deepEqual(Array.from(fn3(3)), [3, 20, 'ext-c', 22]);
+
+      // contextExtensions without parsingContext.
+      const fn4 = vm.compileFunction('return [b, __c, eval()];', [], {
+        contextExtensions: [{ b: 7, eval: () => 88, __c: '99', arguments: ['bad'] }],
+      });
+      assert.deepEqual(Array.from(fn4()), [7, '99', 88]);
+
+      // Empty context/extension must not leak __s or __c wrapper variables.
+      const fn5 = vm.compileFunction('return [typeof __s, typeof __c];', [], {
+        parsingContext: vm.createContext({}),
+        contextExtensions: [{ a: 1 }],
+      });
+      assert.deepEqual(Array.from(fn5()), ['undefined', 'undefined']);
+
+      console.log('compile-function-shield-ok');
+EOF`);
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /compile-function-shield-ok/);
+  });
+
   it('shares one inotify descriptor across >1024 fs.watch handles and preserves per-watcher AsyncLocalStorage frames', async () => {
     const r = await sh(`node - <<'EOF'
       const assert = require('node:assert/strict');

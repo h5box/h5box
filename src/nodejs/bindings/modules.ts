@@ -696,18 +696,37 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
         const expr = `(function (${names.join(', ')}) {\n${rewritten}\n})\n//# sourceURL=${filename}`;
         let fn: unknown;
         try {
-          const scopes: AnyObject[] = [];
-          if (parsingContext && typeof parsingContext === 'object') scopes.push(contextEnv(parsingContext as AnyObject).scope);
-          if (extensions && extensions.length) scopes.push(...extensions);
-          if (scopes.length > 0) {
-            const chain = scopes.map((_, idx) => `with(__s[${idx}])`).join(' ');
-            const runner = new Function('__s', '__c', `${chain} { return eval(__c); }`) as (s: AnyObject[], c: string) => unknown;
-            directEvalState.active = true;
-            try {
-              fn = runner(scopes, expr);
-            } finally {
-              directEvalState.active = false;
-            }
+          const env = parsingContext && typeof parsingContext === 'object' ? contextEnv(parsingContext as AnyObject) : null;
+          if (extensions && extensions.length) {
+            let compiling = true;
+            const wrapExt = (ext: AnyObject): AnyObject => {
+              if (!('eval' in ext) && !('arguments' in ext)) return ext;
+              let proxy!: AnyObject;
+              proxy = new NativeProxy(Object.create(null), {
+                get: (_t, k, receiver) => {
+                  if (compiling && k === Symbol.unscopables) return COMPILE_UNSCOPABLES;
+                  return Reflect.get(ext, k, receiver === proxy ? ext : receiver);
+                },
+                set: (_t, k, v, receiver) => Reflect.set(ext, k, v, receiver === proxy ? ext : receiver),
+                has: (_t, k) => k in ext,
+                deleteProperty: (_t, k) => Reflect.deleteProperty(ext, k),
+              });
+              return proxy;
+            };
+            const scopes: AnyObject[] = env ? [env.scope] : [];
+            for (let i = 0; i < extensions.length; i++) scopes.push(wrapExt(extensions[i]));
+            const chain = scopes.map((_, idx) => `with(arguments[0][${idx}])`).join(' ');
+            const runner = new NativeFunction(`${chain} { return eval(arguments[1]); }`) as (s: AnyObject[], c: string) => unknown;
+            const run = () => {
+              try {
+                return runner(scopes, expr);
+              } finally {
+                compiling = false;
+              }
+            };
+            fn = env ? env.compile(run) : run();
+          } else if (env) {
+            fn = env.compile(() => compileInScope.call(env.scope, expr));
           } else {
             fn = compile(`(function (${names.join(', ')}) {\n${rewritten}\n})`, filename);
           }
