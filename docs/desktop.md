@@ -329,7 +329,7 @@ interface DesktopOptions {          // 经 postMessage 进 frame：只能是数�
   新窗口再全部最小化；`Meta+D`、`Meta+方向键`。单元 `shell-files.test.ts` 核对 `desktop.js` 里没有 `winkeys.ts`、`desktop.files.js` 里有。
   Playwright 的 Firefox 够不着跨源 frame，那一遍跳过。没自动测的：`Alt+Tab` 与触摸拖动（同一条路，手测）、`prefers-reduced-motion`。
 - **数字**（gzip `-9`，字节，之前是并上瘦身之后的 3e6603b）：测试打的 `desktop.js` 26 444 → 26 690（+246：看键、按钮与它的字和样式、接线）；
-  `desktop.files.js` 30 812 → 32 048（+1 236：面板、显示桌面的记账、`Meta` 键）；`shell.js` 2 866 → 3 120（+254：预览与它的样式）；
+  `desktop.files.js` 30 812 → 32 048（+1 236：面板、显示桌面的记账、`Meta` 键）；`shell.js` 2 866 → 3 123（+257：预览与它的样式）；
   `screen.js` 10 427 → 10 441（+14：把 `snap` 交给外壳）；`desktop.tasks.js` +35（“显示桌面”的字随 `taskWords`）。
 
 ## agent 怎样用桌面
