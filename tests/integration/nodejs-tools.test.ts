@@ -247,6 +247,17 @@ describe('Node.js runtime primitives for dev tools', { skip: baseMissing }, () =
       assert.equal(delRes.jsonTypeBefore, 'undefined');
       assert.equal(delRes.jsonAfter, 7);
 
+      // Context properties named arguments or eval must not shadow compileInScope or evalInScope.
+      assert.equal(vm.runInContext('new Function("return 5")()', vm.createContext({ arguments: ['({x:1})'] })), 5);
+      assert.equal(vm.runInContext('var arguments = ["({x:1})"]; new Function("return 5")()', vm.createContext({})), 5);
+      assert.equal(vm.runInContext('this.eval = () => ({}); new Function("return 5")()', vm.createContext({})), 5);
+      assert.equal(vm.runInContext('Object.defineProperty(this, "eval", { value: () => ({}), configurable: false }); new Function("return 5")()', vm.createContext({})), 5);
+      assert.equal(vm.runInContext('new Function("return 5")()', vm.createContext({ eval: () => ({}) })), 5);
+      assert.deepEqual(
+        vm.runInContext('new Function("return [eval(), arguments.length]")()', vm.createContext({ eval: () => 42, arguments: ['x'] })),
+        [42, 0],
+      );
+
       console.log('vm-globals-ok');
 EOF`);
     assert.equal(r.code, 0, r.out);

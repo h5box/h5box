@@ -42,6 +42,8 @@ const CLEAN_GLOBAL_PROTO =
 const SIMPLE_PARAM_LIST = /^\s*[A-Za-z_$][\w$]*(?:\s*,\s*[A-Za-z_$][\w$]*)*\s*$/;
 const NEEDS_REWRITE = /\b(?:import\s*\(|eval\s*\(|await\b)/;
 const NEEDS_THIS_BIND = /\b(?:this|eval)\b/;
+const COMPILE_UNSCOPABLES = Object.freeze(Object.assign(Object.create(null), { eval: true, arguments: true }));
+const EVAL_UNSCOPABLES = Object.freeze(Object.assign(Object.create(null), { eval: true }));
 /** Maps proxied context Functions (and ContextFunction itself) to their underlying function for Function.prototype.toString. */
 const proxiedFunctionTargets = new WeakMap<Function, Function>();
 const nativeFunctionToString = Function.prototype.toString;
@@ -272,7 +274,8 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
    * proxy so idioms like `new Function('return this')()` (Istanbul/Jest coverage, lodash, core-js) see the
    * sandbox global rather than the outer realm's globalThis.
    */
-  const contextFunction = (context: AnyObject, proxy: AnyObject, scope: AnyObject): AnyObject => {
+  const contextFunction = (context: AnyObject, env: ContextEnv): AnyObject => {
+    const { global: proxy, scope } = env;
     const ContextFunction = function Function(this: unknown, ...args: unknown[]) {
       const n = args.length;
       const raw = n ? String(args[n - 1]) : '';
@@ -305,7 +308,7 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
       const body = needsRewrite
         ? imports(raw, callerFile(ContextFunction) ?? 'anonymous', context[rt.privateSymbols.host_defined_option_symbol])
         : raw;
-      const inner = compileInScope.call(scope, `(function anonymous(${params}\n) {\n${body}\n})`) as Function;
+      const inner = env.compile(() => compileInScope.call(scope, `(function anonymous(${params}\n) {\n${body}\n})`) as Function);
       let fn: Function = inner;
       if ((raw.length > 0 && NEEDS_THIS_BIND.test(raw)) || (params.length > 0 && NEEDS_THIS_BIND.test(params))) {
         let strict = false;
@@ -343,7 +346,9 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
   interface ContextEnv {
     global: AnyObject;
     scope: AnyObject;
-    hidden: Set<string>;
+    setHoist(names: string[], on: boolean): void;
+    evalWith<T>(fn: () => T): T;
+    compile<T>(fn: () => T): T;
   }
   const contextEnvs = new WeakMap<AnyObject, ContextEnv>();
   const contextEnv = (context: AnyObject): ContextEnv => {
@@ -351,12 +356,14 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
     if (!env) {
       const hidden = new Set<string>();
       const deleted = new Set<string>();
+      // Bit 1: hoist `hidden` non-empty; bit 2: one-shot hide `eval` for evalInScope; bit 4: hide `eval`/`arguments` in compileInScope.
+      let scopeGuard = 0;
       let contextFn: AnyObject | null = null;
       let global!: AnyObject;
       let scope!: AnyObject;
       const getTrap = (t: AnyObject, k: string | symbol): unknown => {
         if (REALM_LANGUAGE_GLOBALS.has(k as string) && (deleted.size === 0 || !deleted.has(k as string)) && !(k in t)) {
-          return k === 'globalThis' ? global : k === 'Function' ? (contextFn ??= contextFunction(context, global, scope)) : (globalThis as AnyObject)[k as string];
+          return k === 'globalThis' ? global : k === 'Function' ? (contextFn ??= contextFunction(context, env!)) : (globalThis as AnyObject)[k as string];
         }
         return t[k as string];
       };
@@ -384,7 +391,7 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
         set: setTrap,
         deleteProperty: deleteTrap,
         has: (t, k) => {
-          if (hidden.size > 0 && hidden.has(k as string)) return false;
+          if ((scopeGuard & 1) !== 0 && hidden.has(k as string)) return false;
           if (REALM_LANGUAGE_GLOBALS.has(k as string) && (deleted.size === 0 || !deleted.has(k as string))) return true;
           return k in t;
         },
@@ -408,7 +415,7 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
             return undefined;
           }
           return {
-            value: k === 'globalThis' ? global : k === 'Function' ? (contextFn ??= contextFunction(context, global, scope)) : (globalThis as AnyObject)[k as string],
+            value: k === 'globalThis' ? global : k === 'Function' ? (contextFn ??= contextFunction(context, env!)) : (globalThis as AnyObject)[k as string],
             writable: !READONLY_GLOBALS.has(k as string),
             enumerable: false,
             configurable: true,
@@ -416,16 +423,52 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
         },
       });
       scope = new NativeProxy(context, {
-        get: getTrap,
+        get: (t, k) => {
+          if ((scopeGuard & 6) !== 0 && k === Symbol.unscopables) {
+            if ((scopeGuard & 4) !== 0) return COMPILE_UNSCOPABLES;
+            scopeGuard &= ~2;
+            return EVAL_UNSCOPABLES;
+          }
+          return getTrap(t, k);
+        },
         set: setTrap,
         deleteProperty: deleteTrap,
         has: (t, k) => {
-          if (hidden.size > 0 && hidden.has(k as string)) return false;
+          if ((scopeGuard & 1) !== 0 && hidden.has(k as string)) return false;
           if (REALM_LANGUAGE_GLOBALS.has(k as string)) return true;
           return k in t;
         },
       });
-      env = { global, scope, hidden };
+      env = {
+        global,
+        scope,
+        setHoist(names: string[], on: boolean) {
+          if (on) {
+            for (let i = 0; i < names.length; i++) hidden.add(names[i]);
+            if (hidden.size > 0) scopeGuard |= 1;
+          } else {
+            hidden.clear();
+            scopeGuard &= ~1;
+          }
+        },
+        evalWith<T>(fn: () => T): T {
+          scopeGuard |= 2;
+          try {
+            return fn();
+          } finally {
+            scopeGuard &= ~2;
+          }
+        },
+        compile<T>(fn: () => T): T {
+          const prev = scopeGuard & 4;
+          scopeGuard |= 4;
+          try {
+            return fn();
+          } finally {
+            if (!prev) scopeGuard &= ~4;
+          }
+        },
+      };
       contextEnvs.set(context, env);
       contextEnvs.set(global, env);
     }
@@ -433,15 +476,11 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
   };
   const evalInContext = (context: AnyObject, code: string): unknown => {
     const env = contextEnv(context);
-    return evalInScope.call(env.global, env.scope, code);
+    return env.evalWith(() => evalInScope.call(env.global, env.scope, code));
   };
   Object.defineProperty(globalThis, '__h5box_vm_hoist', {
     value: (context: AnyObject, names: string[], on: boolean) => {
-      const hidden = contextEnvs.get(context)?.hidden;
-      if (!hidden) return;
-      if (on) {
-        for (let i = 0; i < names.length; i++) hidden.add(names[i]);
-      } else hidden.clear();
+      contextEnvs.get(context)?.setHoist(names, on);
     },
     configurable: true,
   });
