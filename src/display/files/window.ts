@@ -859,15 +859,28 @@ export function ask(shell: FileShell, layer: HTMLElement, text: string, detail: 
       // The keys are the question's own while it is asked: Escape is the last answer (cancel); Tab and the arrows go between the buttons.
       ev.stopPropagation();
       const at = buttons.indexOf(shell.root.activeElement as HTMLButtonElement);
-      const back = ev.key === 'ArrowLeft' || (ev.key === 'Tab' && ev.shiftKey);
       if (ev.key === 'Escape') done(-1);
-      else if (ev.key === 'Tab' || ev.key === 'ArrowLeft' || ev.key === 'ArrowRight') buttons[(at + (back ? buttons.length - 1 : 1)) % buttons.length].focus({ preventScroll: true });
+      else if (ev.key === 'Tab') return round(shell, dialog, ev);
+      else if (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight') buttons[(at + (ev.key === 'ArrowLeft' ? buttons.length - 1 : 1)) % buttons.length].focus({ preventScroll: true });
       else return;
       ev.preventDefault();
     });
     layer.append(shade);
     buttons[0].focus({ preventScroll: true });
   });
+}
+
+/**
+ * Tab (Shift+Tab) in the modal `root`: round what takes the keyboard in it, never out of it (to the windows behind, out
+ * of a frame). From `root` itself, or from outside it, to its first (last).
+ */
+export function round(shell: FileShell, root: HTMLElement, ev: KeyboardEvent): void {
+  const all = [...root.querySelectorAll<HTMLElement>('button, input, select, .fv')].filter((e) => !(e as HTMLButtonElement).disabled && e.tabIndex >= 0 && e.getClientRects().length > 0);
+  const [first, last] = ev.shiftKey ? [all.at(-1), all[0]] : [all[0], all.at(-1)];
+  const at = shell.root.activeElement;
+  if (!first || (at !== last && at !== root && root.contains(at))) return;
+  ev.preventDefault();
+  shell.focus(first);
 }
 
 /**
@@ -881,6 +894,7 @@ export function overlay(shell: FileShell, layer: HTMLElement, cls: string, label
   const shade = Object.assign(doc.createElement('div'), { className: `f-shade fw-pre ${cls}`.trim() });
   const dialog = Object.assign(doc.createElement('div'), { className: 'f-dialog', tabIndex: -1 });
   dialog.setAttribute('role', 'dialog');
+  dialog.setAttribute('aria-modal', 'true');
   dialog.setAttribute('aria-label', label);
   let open = true;
   const close = (): void => {
@@ -893,10 +907,12 @@ export function overlay(shell: FileShell, layer: HTMLElement, cls: string, label
   bar.append(...head, tool(doc, 'close', windowWords(shell.lang).close, close));
   dialog.append(bar);
   shade.append(dialog);
-  shade.addEventListener('pointerdown', (ev) => ev.target === shade && close());
+  // The press beside it does not take the keyboard from where it goes back to.
+  shade.addEventListener('pointerdown', (ev) => ev.target === shade && (ev.preventDefault(), close()));
   shade.addEventListener('keydown', (ev) => {
     ev.stopPropagation();
     if (ev.key === 'Escape') close();
+    else if (ev.key === 'Tab') round(shell, dialog, ev);
   });
   shade.addEventListener('contextmenu', (ev) => (ev.target instanceof Element && menu(ev.target)) || ev.preventDefault());
   layer.append(shade);

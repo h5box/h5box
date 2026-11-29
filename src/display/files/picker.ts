@@ -11,7 +11,7 @@ import { codeOf, dirOf, isDir, join, nameOf, type Files } from './client.ts';
 import type { Item } from './model.ts';
 import { badName, extOf } from './open.ts';
 import type { FileShell } from './shell.ts';
-import { createFileWindow, glyph, type FileWindow } from './window.ts';
+import { createFileWindow, glyph, round, type FileWindow } from './window.ts';
 import { fill, pickerWords } from './words.ts';
 
 // --- what is listed and what a name becomes (pure: tested on their own) ---
@@ -402,16 +402,6 @@ export function createPicker(h: PickerHost) {
   root.setAttribute('aria-modal', 'true');
   root.setAttribute('aria-label', title);
 
-  /** Tab goes round what takes the keyboard in it, and not out of it (it is modal). */
-  const round = (ev: KeyboardEvent): void => {
-    const all = [...root.querySelectorAll<HTMLElement>('button, input, select, .fv')].filter((e) => !(e as HTMLButtonElement).disabled && e.tabIndex >= 0 && e.getClientRects().length > 0);
-    const [first, last] = [all[0], all[all.length - 1]];
-    const at = shell.root.activeElement;
-    const to = ev.shiftKey ? (at === first || !root.contains(at) ? last : null) : at === last || !root.contains(at) ? first : null;
-    if (!to) return;
-    ev.preventDefault();
-    shell.focus(to);
-  };
   name.addEventListener('input', () => {
     chosen = false;
     say('');
@@ -433,7 +423,7 @@ export function createPicker(h: PickerHost) {
       const ctrl = ev.ctrlKey || ev.metaKey;
       if (ev.key === 'Escape' && !field) cancel();
       else if (ev.key === 'Enter' && ev.target === name) void done();
-      else if (ev.key === 'Tab') return round(ev);
+      else if (ev.key === 'Tab') return round(shell, root, ev);
       else if (ev.target instanceof HTMLInputElement || ev.target instanceof HTMLSelectElement) {
         // In a field: its own keys (the window's Backspace, Alt+arrows are not for it).
         if (!field) ev.stopPropagation();

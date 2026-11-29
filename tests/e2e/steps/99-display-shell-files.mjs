@@ -129,7 +129,9 @@ function look() {
       const d = root.querySelector('.fw-props .f-dialog');
       if (!d) return null;
       const dts = [...d.querySelectorAll('dt')];
-      return { title: d.getAttribute('aria-label'), rows: dts.map((t) => [t.textContent, t.nextElementSibling.textContent]), meter: !!d.querySelector('[role="meter"]'), close: middle(d.querySelector('header button')), n: root.querySelectorAll('.fw-props').length };
+      // Modal: said so, and the keyboard in it (in this document: not gone out of a frame).
+      const modal = d.getAttribute('aria-modal') === 'true' && d.contains(root.activeElement) && document.hasFocus();
+      return { title: d.getAttribute('aria-label'), rows: dts.map((t) => [t.textContent, t.nextElementSibling.textContent]), meter: !!d.querySelector('[role="meter"]'), close: middle(d.querySelector('header button')), n: root.querySelectorAll('.fw-props').length, modal };
     })(),
     // The notepads (docs/desktop.md 记事本): what their text holds.
     notepads: [...root.querySelectorAll('.np')].map((n) => n.querySelector('textarea').value),
@@ -1936,6 +1938,15 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     assert.match(rows(s).Modified, /\d{4}/);
     await press(p, 'Escape');
     s = await shows(p, frame, 'closed, the keyboard back', (x) => !x.props && /^button\.icon/.test(x.active ?? ''));
+    // Modal: Tab and Shift+Tab go round in it, not to the windows behind or out of the frame; a press beside it closes it, the keyboard back on the file.
+    await press(p, 'Alt+Enter');
+    s = await shows(p, frame, 'again', (x) => x.props?.modal);
+    for (const key of ['Tab', 'Tab', 'Tab', 'Shift+Tab', 'Shift+Tab', 'Shift+Tab']) {
+      await press(p, key);
+      assert.ok((await state(p, frame)).props.modal, `${key}: the keyboard still in the properties`);
+    }
+    await click(p, { x: 120, y: 650 });
+    s = await shows(p, frame, 'closed by a press beside it, the keyboard back', (x) => !x.props && /^button\.icon/.test(x.active ?? '') && row(x, 'a.txt').selected);
     await click(p, row(s, 'link'), { button: 'right' });
     s = await shows(p, frame, 'the menu of a file', (x) => x.menu.length === 1);
     assert.deepEqual([s.menu[0].at(-1).text, s.menu[0].at(-1).hint], ['Properties', 'Alt+Enter']);
