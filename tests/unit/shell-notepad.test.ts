@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { fileWords, fill, notepadWindowWords, notepadWords, windowWords } from '../../src/display/files/words.ts';
-import { decode, encode, endingOf, endingsOf } from '../../src/display/notepad.ts';
+import { decode, encode, endingOf, endingsOf, findKey } from '../../src/display/notepad.ts';
 
 const bytes = (...parts: (number[] | string)[]): Uint8Array => new Uint8Array(parts.flatMap((p) => (typeof p === 'string' ? [...new TextEncoder().encode(p)] : p)));
 /** Through a textarea and back unchanged: every ending LF, saved with the ending it had. */
@@ -282,5 +282,25 @@ describe("the desktop's notepad: its saves (notepad.ts, on fake files)", () => {
     fine.saves[0].done();
     await until(() => fine.note() === pw.saved);
     assert.deepEqual(fine.stats, []);
+  });
+});
+
+describe('notepad: a key and the find bar', () => {
+  const k = (key: string, more: Partial<Parameters<typeof findKey>[0]> = {}) => ({ key, shiftKey: false, ctrlKey: false, altKey: false, metaKey: false, isComposing: false, ...more });
+  it('Enter finds on only while what was found is still selected; Shift+Enter goes back', () => {
+    assert.equal(findKey(k('Enter'), true, true), 'next');
+    assert.equal(findKey(k('Enter', { shiftKey: true }), true, true), 'previous');
+    assert.equal(findKey(k('Enter'), true, false), null);
+    assert.equal(findKey(k('Enter', { ctrlKey: true }), true, true), null);
+  });
+  it('F3 and Shift+F3 whenever the bar is open; Escape closes it', () => {
+    assert.equal(findKey(k('F3'), true, false), 'next');
+    assert.equal(findKey(k('F3', { shiftKey: true }), true, false), 'previous');
+    assert.equal(findKey(k('Escape'), true, false), 'close');
+  });
+  it('nothing with the bar closed, or while an input method composes', () => {
+    for (const key of ['Enter', 'F3', 'Escape']) assert.equal(findKey(k(key), false, true), null);
+    assert.equal(findKey(k('Enter', { isComposing: true }), true, true), null);
+    assert.equal(findKey(k('a'), true, true), null);
   });
 });

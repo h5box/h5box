@@ -59,7 +59,8 @@ function look() {
         status: [...n.querySelectorAll('.np-status span')].map((s) => s.textContent),
         note: n.querySelector('.np-note').textContent,
         bad: n.querySelector('.np-note').classList.contains('bad'),
-        find: n.querySelector('.np-find').hidden ? null : { value: n.querySelector('.np-find input').value, found: n.querySelector('.np-found').textContent },
+        find: ((i) => (n.querySelector('.np-find').hidden ? null : { value: i.value, at: [i.selectionStart, i.selectionEnd], found: n.querySelector('.np-found').textContent }))(n.querySelector('.np-find input')),
+        findButtons: [...n.querySelectorAll('.np-find button')].map(middle),
         buttons: [...n.querySelectorAll('.np-bar button')].map((b) => ({ text: b.textContent, disabled: b.disabled, pressed: b.getAttribute('aria-pressed'), ...middle(b) })),
         said: `${n.querySelector('.np-bar').getAttribute('role')} ${ta.getAttribute('aria-label')}`,
         rects: Object.fromEntries(['np', 'bar', 'find', 'text', 'status'].map((k) => {
@@ -279,20 +280,47 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     s = await shows(p, frame, 'the find box', (x) => x.notepads[0].find && x.active === 'input.');
     laidOut(s.notepads[0], 'the find bar open');
     await p.keyboard.type('beta');
+    // Found: selected in the text, which has the keyboard (so the selection is drawn); Enter there finds on, typing nothing.
+    const FIND = 'alpha beta\nBeta gamma\n';
+    const hit = (what, at, active = 'textarea.np-text') =>
+      shows(p, frame, what, (x) => x.notepads[0].at[0] === at[0] && x.notepads[0].at[1] === at[1] && x.active === active && x.notepads[0].text === FIND);
     await press(p, 'Enter');
-    s = await shows(p, frame, 'the first', (x) => x.notepads[0].at[0] === 6);
+    s = await hit('the first, selected in the text with the keyboard', [6, 10]);
     await press(p, 'Enter');
-    s = await shows(p, frame, 'the next, whatever its case', (x) => x.notepads[0].at[0] === 11 && x.notepads[0].status[1] === 'Ln 2, Col 1');
+    s = await hit('the next, whatever its case, no line typed', [11, 15]);
+    s = await shows(p, frame, 'its line and column', (x) => x.notepads[0].status[1] === 'Ln 2, Col 1');
     await press(p, 'Enter');
-    s = await shows(p, frame, 'round the end', (x) => x.notepads[0].at[0] === 6);
+    s = await hit('round the end', [6, 10]);
     await press(p, 'Shift+Enter');
-    s = await shows(p, frame, 'back round the start', (x) => x.notepads[0].at[0] === 11);
+    s = await hit('back round the start', [11, 15]);
+    await press(p, 'F3');
+    s = await hit('F3: the next', [6, 10]);
+    await press(p, 'Shift+F3');
+    s = await hit('Shift+F3: the one before', [11, 15]);
+    await click(p, s.notepads[0].findButtons[1]);
+    s = await hit('Next pressed, the keyboard left in the text', [6, 10]);
+    // The caret moved: Enter is a new line again.
+    await press(p, 'ArrowRight');
+    await press(p, 'Enter');
+    s = await shows(p, frame, 'a line typed once the caret moved', (x) => x.notepads[0].text === 'alpha beta\n\nBeta gamma\n');
+    await press(p, 'Backspace');
+    s = await shows(p, frame, 'the line taken back', (x) => x.notepads[0].text === FIND);
+    // Ctrl+F with the bar open: back in the box, all of it selected.
+    await press(p, 'Control+f');
+    s = await shows(p, frame, 'the find box again, all selected', (x) => x.active === 'input.' && x.notepads[0].find.value === 'beta' && x.notepads[0].find.at.join() === '0,4');
+    await press(p, 'End');
     await p.keyboard.type('x');
     await press(p, 'Enter');
-    s = await shows(p, frame, 'none found, said', (x) => x.notepads[0].find?.found === 'Cannot find “betax”');
+    s = await shows(p, frame, 'none found, said, the keyboard left in the box', (x) => x.notepads[0].find?.found === 'Cannot find “betax”' && x.active === 'input.');
     await press(p, 'Escape');
     s = await shows(p, frame, 'the find box gone, the keyboard in the text', (x) => !x.notepads[0].find && x.active === 'textarea.np-text');
     laidOut(s.notepads[0], 'the find bar closed again');
+    await press(p, 'Control+f');
+    await p.keyboard.type('gamma');
+    await press(p, 'Enter');
+    s = await hit('found again', [16, 21]);
+    await press(p, 'Escape');
+    s = await shows(p, frame, 'Escape in the text: the find box gone, the found still selected', (x) => !x.notepads[0].find && x.active === 'textarea.np-text' && x.notepads[0].at.join() === '16,21');
     await click(p, s.notepads[0].buttons[1]);
     s = await shows(p, frame, 'no wrap', (x) => !x.notepads[0].wrap && x.notepads[0].buttons[1].pressed === 'false');
 
