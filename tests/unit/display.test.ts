@@ -87,6 +87,12 @@ class FakeHost implements DisplayHost {
     return c ? Promise.resolve(c) : new Promise((r) => (this.accepting = r));
   }
   busPath = '';
+  /** The session bus's module (DisplayHost.loadBus), and how many times it was asked for. */
+  busLoads = 0;
+  loadBus(): Promise<typeof import('../../src/display/portal.ts')> {
+    this.busLoads++;
+    return import('../../src/display/portal.ts');
+  }
   private busAccepting: ((c: ClientConnection) => void) | null = null;
   /** A client of the session bus (one at a time, accepted before the next). */
   busConnect(peer: Peer): void {
@@ -4842,11 +4848,14 @@ describe('display: the session bus and its file chooser portal (portal.ts)', () 
   it("listens at $XDG_RUNTIME_DIR/bus; its address in info().env; the portal's name only while a page is attached", async () => {
     const { host, display } = start();
     assert.equal(host.busPath, '/run/user/0/bus');
+    // The bus is loaded when the first process connects (bus-gate.ts), once.
+    assert.equal(host.busLoads, 0);
     assert.deepEqual(display.info().env, { XDG_RUNTIME_DIR: '/run/user/0', WAYLAND_DISPLAY: 'wayland-0', DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/0/bus' });
     const c = new Peer(5);
     host.busConnect(c);
     await c.hello();
     assert.equal((await open(c)).error, 'org.freedesktop.DBus.Error.ServiceUnknown');
+    assert.equal(host.busLoads, 1);
     const page = attachPage(display);
     try {
       assert.deepEqual((await c.bus('NameHasOwner', 's', [PORTAL])).body, [true]);

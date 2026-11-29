@@ -33,10 +33,11 @@ import { Clipboard, type HostData, hostData, MAX_DATA, textData } from './clipbo
 import { posixLocale } from './desktop-entry.ts';
 import { DECIDE_MS, type DropData, dropData, Drags } from './dnd.ts';
 import type { BoxFiles, DisplayHost, FileHandle, FilePlace, GpuLink, Listener } from './host.ts';
+import { BusGate } from './bus-gate.ts';
 import { keymapText, MOD, Modifiers } from './keymap.ts';
 import { BUTTON_CODES, KEY_CODES, keyFor, typedKeys, VISIBLE_ASCII } from './keys.ts';
 import { encodePng } from './png.ts';
-import { type FileAskEvent, type FilePortal, startBus } from './portal.ts';
+import type { FileAskEvent } from './portal.ts';
 import { convert, fitWithin } from './pixels.ts';
 import { ADJUST_BITS, complete, MAX_ANCHOR, newRules, place as placePopup, type Rect, type Rules } from './positioner.ts';
 import { CURSOR_SHAPES, ERR, GLOBALS } from './protocol.ts';
@@ -771,8 +772,8 @@ export class Display implements ClientHost {
   asker: ((ask: WebAsk) => void) | null = null;
   private readonly asks = new Map<number, { resolve(reply: unknown): void; timer: ReturnType<typeof setTimeout> }>();
   private nextAsk = 1;
-  /** The session bus's file chooser portal (portal.ts), from start(); when each window last got the keyboard. */
-  private portal: FilePortal | null = null;
+  /** The session bus and its file chooser portal (bus-gate.ts, portal.ts), from start(); when each window last got the keyboard. */
+  private portal: BusGate | null = null;
   private readonly focusedAt = new WeakMap<Window, number>();
   private focusCount = 0;
   private nextWindow = 1;
@@ -869,7 +870,9 @@ export class Display implements ClientHost {
   /** Starts listening; clients may connect from now on. */
   start(): DisplayInfo {
     const wayland = this.host.listen(`${RUNTIME_DIR}/${SOCKET}`);
-    this.portal = startBus(this.host.listen(`${RUNTIME_DIR}/${BUS}`), (pid) => this.caller(pid), this.log_);
+    // The windows as the portal looks for a caller's (portal.ts Windows).
+    const windows = () => this.windows.map((w) => [w.top.res.client.pid, w.id, this.focusedAt.get(w) ?? 0, this.appOf(w.top).app || w.top.appId] as const);
+    this.portal = new BusGate(this.host.listen(`${RUNTIME_DIR}/${BUS}`), this.host, windows, this.log_);
     const keymap = new TextEncoder().encode(`${keymapText()}\0`);
     this.keymap = this.host.createFile(keymap);
     this.keymapSize = keymap.byteLength;
@@ -2678,7 +2681,7 @@ export class Display implements ClientHost {
     this.reschedule();
     if (screen.desktop) screen.page.postMessage({ type: 'launches', launches: this.appRegistry!.launching() });
     this.tellOperator();
-    this.portal?.attach();
+    this.portal?.set(true, this.portal.tell);
     return this.info();
   }
 
@@ -2707,7 +2710,7 @@ export class Display implements ClientHost {
     this.watchFiles([]);
     this.arbiter.detach();
     this.tellOperator();
-    this.portal?.detach();
+    this.portal?.set(false, this.portal.tell);
   }
 
   /** Frame callbacks that wait are asked for again, the way they come now (the page's frames, or the timer). */
@@ -3110,28 +3113,12 @@ export class Display implements ClientHost {
 
   /** Who hears of the programs' file chooser requests (portal.ts), and that one is void; null: no one (they are answered 2). */
   watchFileAsks(tell: ((event: FileAskEvent) => void) | null): void {
-    this.portal?.watch(tell);
+    this.portal?.set(this.portal.page, tell);
   }
 
   /** The embedder's answer to file ask `ask` (FileAnswer; anything else is a cancel). */
   fileAnswer(ask: number, reply: unknown): void {
     this.portal?.answer(ask, reply);
-  }
-
-  /**
-   * The application and window of process `pid`, for its file chooser: of the windows of the process (else of its
-   * parent's, and so on up) the one that had the keyboard last, with its application (else its app_id); the program's
-   * name where there is no application, and no window where there is none.
-   */
-  private caller(pid: number): { app: string; window: number | null } {
-    const name = this.host.process?.(pid)?.name ?? '';
-    for (let p = pid, hops = 0; p > 0 && hops < 64; hops++) {
-      let best: Window | null = null;
-      for (const w of this.windows) if (w.top.res.client.pid === p && (!best || (this.focusedAt.get(w) ?? 0) >= (this.focusedAt.get(best) ?? 0))) best = w;
-      if (best) return { app: this.appOf(best.top).app || best.top.appId || name, window: best.id };
-      p = this.host.process?.(p)?.parent ?? 0;
-    }
-    return { app: name, window: null };
   }
 
   /**

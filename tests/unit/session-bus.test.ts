@@ -679,3 +679,26 @@ describe('session bus: the file chooser portal (portal.ts)', () => {
     assert.equal(fileUri('/a b/#?%/ü'), 'file:///a%20b/%23%3F%25/%C3%BC');
   });
 });
+
+// The bus is a script of its own (display.bus.js, scripts/build.mjs), loaded when a process first connects to it
+// (bus-gate.ts): display.js, which the kernel loads with the display, has none of it.
+describe('session bus: display.js without the bus (scripts/build.mjs)', () => {
+  /** display.js gzipped (-9), bundled as below: what it was before the bus (43 939), and 500 bytes. */
+  const DISPLAY_GZ = 44_439;
+  it(`display.js has no code of the bus or the portal, and is at most ${DISPLAY_GZ} bytes gzipped; display.bus.js has it`, async () => {
+    const { build } = await import('esbuild');
+    const { gzipSync } = await import('node:zlib');
+    const bundle = async (entry: string) => {
+      const r = await build({ entryPoints: [entry], absWorkingDir: new URL('../..', import.meta.url).pathname, bundle: true, minify: true, format: 'iife', globalName: 'x', target: 'es2022', write: false, metafile: true, outfile: 'out.js', logLevel: 'silent' });
+      const inputs = Object.entries(Object.values(r.metafile.outputs)[0].inputs).filter(([, v]) => v.bytesInOutput > 0).map(([f]) => f);
+      return { inputs, gz: gzipSync(r.outputFiles[0].contents, { level: 9 }).byteLength };
+    };
+    const bus = ['src/display/bus.ts', 'src/display/dbus-wire.ts', 'src/display/portal.ts'];
+    const display = await bundle('src/display/index.ts');
+    for (const f of bus) assert.ok(!display.inputs.includes(f), f);
+    assert.ok(display.inputs.includes('src/display/bus-gate.ts'));
+    assert.ok(display.gz <= DISPLAY_GZ, `display.js: ${display.gz} bytes gzipped, over ${DISPLAY_GZ}`);
+    const loaded = await bundle('src/display/portal.ts');
+    for (const f of bus) assert.ok(loaded.inputs.includes(f), f);
+  });
+});

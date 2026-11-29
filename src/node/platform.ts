@@ -182,6 +182,7 @@ export function createNodePlatform(opts: NodePlatformOptions = {}): LimitingPlat
       return hostDirDriver(location, readOnly);
     },
     loadDisplay: () => import('../display/index.ts'),
+    loadBus: () => import('../display/portal.ts'),
     requestAudio: opts.audio,
     // zlib's own threads (libuv's pool), not this one.
     packChunk: (raw) =>

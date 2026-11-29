@@ -30,7 +30,11 @@ const until = async <T>(cond: () => T | undefined | null | false, what: string, 
   }
 };
 
-describe('the session bus with clients in the box (Node)', { skip: !python && 'demo/apps has no python3 (npm run regress fetches it)' }, () => {
+/**
+ * A box under Node with the display enabled (before the tests of the describe that calls this; `prepare` first) and the
+ * embedder's side of the portal as the kernel's service gives it: display calls, a page of the test's own, events.
+ */
+function boxWithBus(prepare?: (kernel: Kernel) => void) {
   let box: H5Box;
   let kernel: Kernel;
   const logs: string[] = [];
@@ -63,6 +67,27 @@ describe('the session bus with clients in the box (Node)', { skip: !python && 'd
   };
   const py = (...args: string[]) => run('/usr/bin/python3', ['/tmp/dbus.py', 'request', ...args]);
   const asks = () => events.filter((e): e is Extract<FileAskEvent, { type: 'fileAsk' }> => e.type === 'fileAsk');
+  before(async () => {
+    ({ box, kernel } = bootH5Box({ log: (level, message) => logs.push(`[${level}] ${message}`) }));
+    await mountImage(kernel, await rootfsImage());
+    await box.writeFile('/tmp/dbus.py', DBUS_CLIENT_PY);
+    if (demo) await box.writeFile('/usr/bin/portal-demo', readFileSync(DEMO), { mode: 0o755 });
+    prepare?.(kernel);
+    await box.display.enable();
+  });
+  after(() => {
+    // A page left attached holds its ports open (and Node with them).
+    page?.port1.close();
+    painter?.port1.close();
+    return box?.shutdown();
+  });
+  return { logs, events, call, attach, detach, run, py, asks };
+}
+
+const skip = !python && 'demo/apps has no python3 (npm run regress fetches it)';
+
+describe('the session bus with clients in the box (Node)', { skip }, () => {
+  const { logs, events, call, attach, detach, run, py, asks } = boxWithBus();
   /** The next ask, answered with `reply` (after `wait` ms). */
   const answerNext = async (reply: unknown, wait = 0): Promise<Extract<FileAskEvent, { type: 'fileAsk' }>> => {
     const n = answered++;
@@ -73,18 +98,9 @@ describe('the session bus with clients in the box (Node)', { skip: !python && 'd
   };
   let answered = 0;
 
-  before(async () => {
-    ({ box, kernel } = bootH5Box({ log: (level, message) => logs.push(`[${level}] ${message}`) }));
-    await mountImage(kernel, await rootfsImage());
-    await box.writeFile('/tmp/dbus.py', DBUS_CLIENT_PY);
-    if (demo) await box.writeFile('/usr/bin/portal-demo', readFileSync(DEMO), { mode: 0o755 });
-    await box.display.enable();
-  });
-  after(() => box?.shutdown());
-
   it('no page: no portal, known at once; a page and no one to ask: 2 at once', async () => {
     const none = await py().done;
-    assert.match(none, /^error org\.freedesktop\.DBus\.Error\.ServiceUnknown in \d+ ms\n$/);
+    assert.match(none, /^error org\.freedesktop\.DBus\.Error\.ServiceUnknown in \d+ ms \(\d+ ms from connecting\)\n$/);
     console.log(`no page: ${none.trim()}`);
     await attach();
     const nobody = await py().done;
@@ -216,5 +232,42 @@ describe('the session bus with clients in the box (Node)', { skip: !python && 'd
     const left = await waiting.done;
     console.log(`portal-demo, the page went:\n${left}`);
     assert.match(left, /^open: None/m);
+  });
+});
+
+// The bus is loaded (Platform.loadBus: display.bus.js in the browser) when the first process connects, not before:
+// what the display was told by then (a page attached, a handler of the questions) holds for the first client. A load
+// that fails closes the connections that waited for it, logged, and the next connection tries again.
+describe('the session bus loaded when the first process connects (Node)', { skip }, () => {
+  let loads = 0;
+  let fail = true;
+  const { logs, events, call, attach, py, asks } = boxWithBus((kernel) => {
+    const load = kernel.platform.loadBus!;
+    kernel.platform.loadBus = () => {
+      loads++;
+      if (!fail) return load();
+      fail = false;
+      return Promise.reject(new Error('a load that fails (the test)'));
+    };
+  });
+
+  it('not loaded with the display, a page or a handler; a load that fails closes the connection and the next tries again', async () => {
+    await attach();
+    await call('watchFileAsks', true);
+    assert.equal(loads, 0);
+    assert.match(await py().done, /EOFError: the bus closed the connection|BrokenPipeError|ConnectionResetError/);
+    assert.equal(loads, 1);
+    assert.ok(logs.some((l) => /bus: display\.bus\.js could not be loaded: Error: a load that fails \(the test\)/.test(l)), logs.join('\n'));
+    // The next connection: loaded, the page's portal on the bus and the handler asked, for the first client.
+    const p = py();
+    const ask = await until(() => asks()[0], 'the first ask');
+    await call('fileAnswer', ask.ask, { paths: ['/tmp/x'] });
+    assert.match(await p.done, /^asked\nresponse 0 \{"uris": \["file:\/\/\/tmp\/x"\]\} in \d+ ms\n$/);
+    assert.equal(loads, 2);
+    const again = py();
+    await call('fileAnswer', (await until(() => asks()[1], 'the second ask')).ask, { cancel: true });
+    assert.match(await again.done, /response 1/);
+    assert.equal(loads, 2, 'loaded once');
+    assert.equal(events.filter((e) => e.type === 'fileAskGone').length, 0);
   });
 });

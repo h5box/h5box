@@ -10,7 +10,7 @@
 // user: they may be choosing.
 
 import { Bus, DRIVER, ERR, type Service } from './bus.ts';
-import type { Listener } from './host.ts';
+import type { ClientConnection, DisplayHost } from './host.ts';
 import { CALL, ERROR, NO_REPLY_EXPECTED, RETURN, SIGNAL, type Message, type Value, type Variant } from './dbus-wire.ts';
 
 export const PORTAL = 'org.freedesktop.portal.Desktop';
@@ -81,13 +81,35 @@ export type FileAskEvent = ({ type: 'fileAsk' } & FileAsk) | { type: 'fileAskGon
 /** What the portal knows of a process from the display: its application and window, if any. */
 export type Caller = (pid: number) => { app: string; window: number | null };
 
-/** Serves the session bus at `listener`, with the portal on it (off the bus until a page attaches): the portal. */
-export function startBus(listener: Listener, caller: Caller, log: (message: string) => void): FilePortal {
+/** The session bus with the portal on it (off the bus until a page attaches): display.bus.js, loaded by bus-gate.ts. */
+export interface SessionBus {
+  /** Serves a process's connection until it ends. */
+  serve(conn: ClientConnection): void;
+  portal: FilePortal;
+}
+
+/** The display's windows: of each, its process, its id, when it last got the keyboard (a count), its application (or app_id). */
+export type Windows = () => (readonly [pid: number, id: number, focused: number, app: string])[];
+
+export function sessionBus(host: Pick<DisplayHost, 'process'>, windows: Windows, log: (message: string) => void): SessionBus {
   const bus = new Bus(log);
-  void (async () => {
-    for (;;) void bus.serve(await listener.accept());
-  })();
-  return new FilePortal(bus, caller, log);
+  return { serve: (conn) => void bus.serve(conn), portal: new FilePortal(bus, (pid) => callerOf(pid, windows(), host), log) };
+}
+
+/**
+ * The application and window of process `pid`, for its file chooser: of the windows of the process (else of its
+ * parent's, and so on up) the one that had the keyboard last, with its application; the program's name where there is
+ * no application, and no window where there is none.
+ */
+export function callerOf(pid: number, windows: ReturnType<Windows>, host: Pick<DisplayHost, 'process'>): { app: string; window: number | null } {
+  const name = host.process?.(pid)?.name ?? '';
+  for (let p = pid, hops = 0; p > 0 && hops < 64; hops++) {
+    let best: ReturnType<Windows>[number] | null = null;
+    for (const w of windows) if (w[0] === p && (!best || w[2] >= best[2])) best = w;
+    if (best) return { app: best[3] || name, window: best[1] };
+    p = host.process?.(p)?.parent ?? 0;
+  }
+  return { app: name, window: null };
 }
 
 interface Request {

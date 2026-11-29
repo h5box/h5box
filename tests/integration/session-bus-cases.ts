@@ -4,7 +4,7 @@
  * A D-Bus client in Python that speaks the protocol itself (struct, socket), at $DBUS_SESSION_BUS_ADDRESS:
  * `request [method=SaveFile] [multiple] [directory] [filters] [current=N] [name=X] [folder=X] [close=MS]` asks the file
  * chooser portal once and prints "asked" then "response <code> <results as JSON> in <ms> ms" (or "error <name> in <ms>
- * ms"; with close=, "closed: ok" and whether a Response came); `malformed` sends what breaks the protocol on three
+ * ms (<ms> ms from connecting)"; with close=, "closed: ok" and whether a Response came); `malformed` sends what breaks the protocol on three
  * connections and prints what came back before each was closed, then whether another connection still works;
  * `flood N PER SIZE` opens N connections that do not read, sends each PER calls (no reply asked) of SIZE bytes from
  * another, and prints "flooded" and then whether that one still gets the bus's answer.
@@ -148,6 +148,7 @@ class Conn:
         return s.wait(lambda m: m['reply'] == n)
 
 def request(args):
+    t0 = ms()
     c = Conn()
     method, opts, close = 'OpenFile', {}, None
     filters = [['Text', [[0, '*.txt'], [1, 'text/plain']]], ['All', [[0, '*']]]]
@@ -168,7 +169,7 @@ def request(args):
     t = ms()
     r = c.call('org.freedesktop.portal.Desktop', '/org/freedesktop/portal/desktop', 'org.freedesktop.portal.FileChooser', method, 'ssa{sv}', ['', 'Pick', opts])
     if r['error']:
-        print('error %s in %d ms' % (r['error'], ms() - t), flush=True)
+        print('error %s in %d ms (%d ms from connecting)' % (r['error'], ms() - t, ms() - t0), flush=True)
         return
     assert r['body'][0] == path, r
     print('asked', flush=True)

@@ -260,6 +260,11 @@ export class KernelDisplayHost implements DisplayHost {
     this.boxFiles = new KernelFiles(k);
   }
 
+  async loadBus(): Promise<typeof import('../display/portal.ts')> {
+    if (!this.k.platform.loadBus) throw new Error('this host has no session bus');
+    return this.k.platform.loadBus();
+  }
+
   async spawn(path: string, argv: string[], env: Record<string, string>, cwd: string): Promise<{ pid: number; exited: Promise<{ status: number; stderr: string }> }> {
     let stderr = '';
     const decoder = new TextDecoder();

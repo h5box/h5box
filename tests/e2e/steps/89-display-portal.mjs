@@ -13,7 +13,10 @@ export default async function ({ page, url, step, assert, has, requested }) {
   try {
     for (const where of ['page', 'frame']) {
       await step(`session bus (${where}): no handler, 2 at once; box.display.onFileAsk() answers a path the program gets`, async () => {
+        const before = requested.length;
         const r = await page.evaluate(run, { frameUrl: where === 'frame' ? frameUrl : null, client: DBUS_CLIENT_PY });
+        // The bus's script, fetched once: when the client first connected (89-display.mjs: not without a client).
+        assert.equal(requested.slice(before).filter((u) => u.endsWith('/display.bus.js')).length, 1);
         assert.equal(r.error, undefined, `${r.error}\n${r.nobody ?? ''}\n${r.answered ?? ''}`);
         assert.match(r.nobody, /^asked\nresponse 2 \{\} in (\d+) ms\n$/);
         assert.ok(Number(/in (\d+) ms/.exec(r.nobody)[1]) < 1000, r.nobody);

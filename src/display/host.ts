@@ -73,6 +73,11 @@ export interface DisplayHost {
    * is on a terminal; its parent's process id and its program's name; null if there is no such process. A host without it: no window is told to be an agent's.
    */
   process?(pid: number): { group: object | null; terminal: boolean; parent?: number; name?: string } | null;
+  /**
+   * Loads the session bus (display.bus.js: portal.ts and what it needs), when the first process connects to it
+   * (bus-gate.ts); a host that has none rejects (each connection is closed, logged).
+   */
+  loadBus(): Promise<typeof import('./portal.ts')>;
 }
 
 /** The box's files, paths absolute, symbolic links followed (but by copyDir()). */
