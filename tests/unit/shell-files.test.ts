@@ -826,7 +826,7 @@ describe("the desktop's files: its words (files/words.ts)", () => {
   it('Chinese for a zh language, else English; each has every word the other has; the blanks are filled in', () => {
     const zh = fileWords('zh-CN');
     const en = fileWords('fr');
-    assert.deepEqual([zh.explorer, en.explorer, fileWords('zh').explorer, fileWords('en-US').explorer], ['文件资源管理器', 'File Explorer', '文件资源管理器', 'File Explorer']);
+    assert.deepEqual([zh.home, en.home, fileWords('zh').home, fileWords('en-US').home], ['主文件夹', 'Home', '主文件夹', 'Home']);
     const keys = (o: object): string[] => Object.entries(o).flatMap(([k, v]) => (typeof v === 'object' ? keys(v).map((x) => `${k}.${x}`) : [k])).sort();
     assert.deepEqual(keys(zh), keys(en));
     assert.deepEqual(keys(opWords('zh')), keys(opWords('en')));

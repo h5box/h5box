@@ -6,7 +6,6 @@
 import type { FileKind } from './open.ts';
 
 const ZH = {
-  explorer: '文件资源管理器',
   tooMany: '外壳的窗口已经开了 16 个：先关掉一个。',
   home: '主文件夹',
   desktop: '桌面',
@@ -56,7 +55,6 @@ const ZH = {
 export type FileWords = typeof ZH;
 
 const EN: FileWords = {
-  explorer: 'File Explorer',
   tooMany: 'The desktop has 16 windows of its own open already: close one first.',
   home: 'Home',
   desktop: 'Desktop',

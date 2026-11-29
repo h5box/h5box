@@ -162,7 +162,8 @@ function look() {
     clipped: [...root.querySelectorAll('.f-task:not([hidden]) :is(strong, small)')].filter((e) => e.scrollWidth > e.clientWidth + 1 || e.scrollHeight > e.clientHeight + 1).map((e) => e.textContent),
     toastAt: root.querySelector('.toast:not([hidden])') ? middle(root.querySelector('.toast:not([hidden])')) : null,
     panel: [...root.querySelectorAll('.panel .tasks button')].map((b) => ({ text: b.textContent, pressed: b.getAttribute('aria-pressed'), icon: (b.querySelector('img')?.src ?? '').split('').reduce((h, c) => (h * 31 + c.charCodeAt(0)) | 0, 7), ...middle(b) })),
-    pin: root.querySelector('.panel .pin') ? { label: root.querySelector('.panel .pin').getAttribute('aria-label'), ...middle(root.querySelector('.panel .pin')) } : null,
+    // The taskbar's own buttons beside the windows' (the launcher, the failed operations' tray): nothing pinned there.
+    own: [...root.querySelectorAll('.panel > button')].map((b) => b.className),
     tray: (() => {
       const t = root.querySelector('.panel .f-tray');
       return t && !t.hidden ? { label: t.getAttribute('aria-label'), open: t.getAttribute('aria-expanded') === 'true', ...middle(t) } : null;
@@ -1166,27 +1167,14 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await p.evaluate(() => window.box.unmount('/mnt/usb'));
     s = await shows(p, frame, 'the place gone', (x) => !icon(x, 'usb') && !x.windows[0].side.some((b) => b.name === 'usb'), 5000);
 
-    // 8. The taskbar's file explorer: the window there is raised with the keyboard; with Ctrl, another, on the home directory;
-    // the launcher's first entry is another too.
-    await click(p, DESK);
-    await until(p, 'the desktop has the keyboard', async () => (await focusOf(p)).every(([, f]) => !f));
-    assert.equal(s.pin.label, 'File Explorer');
-    await click(p, s.pin);
-    await until(p, 'the file window has the keyboard again', async () => (await windows(p)).find((x) => x.id === fid).focused);
-    assert.equal((await windows(p)).length, 1);
-    await clickWith(p, 'Control', s.pin);
-    const second = await until(p, 'another file window', async () => (await windows(p)).find((x) => x.kind === 'files' && x.id !== fid));
-    await until(p, 'on the home directory, with the keyboard', async () => {
-      const w = (await windows(p)).find((x) => x.id === second.id);
-      return w.path === '/root' && w.title === 'Home' && w.focused;
-    });
-    await call(p, 'close', second.id);
+    // 8. No file explorer of its own on the taskbar or in the launcher (the file windows open from the desktop: This PC,
+    // a folder; and by openFiles()): the launcher's menu is the task manager, then the applications.
+    assert.deepEqual(s.own, ['launcher', 'f-tray'], 'nothing pinned on the taskbar');
     await click(p, s.launcher);
     s = await shows(p, frame, "the launcher's menu", (x) => x.launcherMenu.length > 0);
-    assert.deepEqual(s.launcherMenu.map((m) => m.text), ['File Explorer', 'Task Manager', 'Sheets', 'Term'], 'the file explorer and the task manager, then the applications in the menus');
-    await click(p, s.launcherMenu[0]);
-    const third = await until(p, "another by the launcher's entry", async () => (await windows(p)).find((x) => x.kind === 'files' && x.id !== fid && x.id !== second.id));
-    await call(p, 'close', third.id);
+    assert.deepEqual(s.launcherMenu.map((m) => m.text), ['Task Manager', 'Sheets', 'Term'], 'the task manager, then the applications in the menus');
+    await p.keyboard.press('Escape');
+    await shows(p, frame, "the launcher's menu closed", (x) => x.launcherMenu.length === 0);
     assert.deepEqual((await state(p, frame)).violations, [], "nothing the document's policy stopped");
   };
 
@@ -1887,7 +1875,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
         const p = await open();
         await commands(p, frame, label);
       });
-      await step(`file windows (${label}): the desktop and a file window are one (items, keys, one clipboard, drags between them, both live), the taskbar's file explorer`, async () => {
+      await step(`file windows (${label}): the desktop and a file window are one (items, keys, one clipboard, drags between them, both live), no file explorer on the taskbar or in the launcher`, async () => {
         const p = await open(true);
         await unity(p, frame, label);
       });

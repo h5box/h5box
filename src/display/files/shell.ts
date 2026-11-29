@@ -128,8 +128,8 @@ export interface FileShell {
    * text), else downloaded.
    */
   open(items: Item[], enter?: (path: string) => void): void;
-  /** A new file window on `path` (the home directory by default). */
-  openWindow(path?: string): void;
+  /** A new file window on `path`. */
+  openWindow(path: string): void;
   /** Says why a window of the desktop's own did not open (too many of them: in the desktop's words). */
   openFailed(err: unknown): void;
   /** A menu of `items` at `at` of the page (above it where there is no room below); `back` has the keyboard when it closes, if nothing had. */
@@ -798,7 +798,7 @@ export function createFileShell(h: FileShellHost): FileShell {
         }
       }
     },
-    openWindow: (path) => void (h.call('openFiles', ...(path === undefined ? [] : [path])) as Promise<number>).catch(openFailed),
+    openWindow: (path) => void (h.call('openFiles', path) as Promise<number>).catch(openFailed),
     openFailed,
     menu,
     confirm,
