@@ -166,6 +166,12 @@ export function withExtension(name: string, f: PickFilter | undefined): string {
   return m && !extOf(name) ? `${name}.${m[1]}` : name;
 }
 
+/** The name a save starts with: the last part of the one asked for (a path's: the folder is not the asker's to pick so); none for '', '.', '..'. */
+export function startName(name: string): string {
+  const n = name.slice(name.lastIndexOf('/') + 1);
+  return n === '.' || n === '..' ? '' : n;
+}
+
 /** The name to save as (withExtension()), or what is wrong with it (badName()): as typed, or once it has the extension. */
 export function saveName(name: string, f: PickFilter | undefined): string | { bad: NonNullable<ReturnType<typeof badName>> } {
   const full = withExtension(name, f);
@@ -448,7 +454,7 @@ export function createPicker(h: PickerHost) {
     true,
   );
 
-  name.value = o.kind === 'save' ? o.currentName : '';
+  name.value = o.kind === 'save' ? startName(o.currentName) : '';
   chosen = o.kind !== 'save';
   // The name to save as chosen up to its extension, to type over.
   const dot = name.value.lastIndexOf('.');
