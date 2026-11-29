@@ -263,28 +263,44 @@ describe('Node.js runtime: http', { skip }, () => {
           req.end();
         });
 
-        // 3. req.destroy(err) inside 'response' preserves original error (no HPE_CB_HEADERS_COMPLETE).
+        console.log('ok');
+      })();`);
+    assert.equal(out.trim(), 'ok');
+  });
+
+  it('preserves original error without HPE_CB_HEADERS_COMPLETE or post-free body when parser is freed during headers_complete', async () => {
+    const out = await node(`
+      const assert = require('assert');
+      const http = require('http');
+      const net = require('net');
+      (async () => {
         await new Promise((resolve, reject) => {
           const boom = new Error('boom');
-          const srv = http.createServer((req, res) => {
-            res.writeHead(200, { 'Content-Length': 100 });
-            res.write('part');
+          const srv = net.createServer((s) => {
+            s.once('data', () => {
+              s.write('HTTP/1.1 200 OK\\r\\nContent-Length: 4\\r\\n\\r\\npart');
+            });
           });
           srv.listen(0, '127.0.0.1', () => {
-            const req = http.get({ host: '127.0.0.1', port: srv.address().port, agent: false }, () => {
-              req.destroy(boom);
+            const errors = [];
+            let gotDataAfterError = false;
+            const req = http.get({ host: '127.0.0.1', port: srv.address().port, agent: false }, (res) => {
+              res.on('data', () => { gotDataAfterError = true; });
+              req.socket.emit('error', boom);
             });
-            req.on('error', (err) => {
+            req.on('error', (err) => errors.push(err));
+            req.on('close', () => {
               try {
-                assert.strictEqual(err, boom);
+                assert.strictEqual(errors.length, 1, 'expected 1 error, got ' + errors.map((e) => e.code || e.message));
+                assert.strictEqual(errors[0], boom);
+                assert.strictEqual(gotDataAfterError, false, 'body chunk delivered after parser.free()');
                 srv.close(resolve);
               } catch (e) {
-                reject(e);
+                srv.close(() => reject(e));
               }
             });
           });
         });
-
         console.log('ok');
       })();`);
     assert.equal(out.trim(), 'ok');

@@ -578,26 +578,40 @@ describe('Node.js runtime: http2 against native Node', { skip }, () => {
       const fs = require('fs');
       const creds = { key: fs.readFileSync('/tmp/key.pem'), cert: fs.readFileSync('/tmp/cert.pem') };
       const srv = http2.createSecureServer(creds);
-      const sessClosed = new Promise((resolve) => {
+      let client;
+      const sessClosed = new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('server session hung waiting for graceful close')), 3000);
         srv.on('session', (sess) => {
-          sess.on('goaway', () => {
-            // Submit ORIGIN while server GOAWAY write is still in progress on TLSWrap;
-            // nghttp2 drops it on the next h2_send (outgoing.length === 0) and must still
-            // notify graceful close completion.
-            process.nextTick(() => {
+          sess.once('remoteSettings', () => {
+            // sess.close() queues GOAWAY + setGracefulClose() and schedules sendPendingData()
+            // on the first immediate; our setImmediate runs right after GOAWAY enters TLSWrap's
+            // async write (WRITE_IN_PROGRESS), so ORIGIN stays queued in nghttp2 until the next
+            // sendPendingData(), where nghttp2 drops it leaving outgoing.length === 0.
+            sess.close();
+            setImmediate(() => {
               try { sess.origin('https://late.example.com'); } catch {}
             });
           });
-          sess.on('close', () => resolve(true));
+          sess.on('close', () => {
+            clearTimeout(timer);
+            resolve(true);
+          });
         });
       });
-      srv.listen(0, '127.0.0.1', () => {
-        const client = http2.connect('https://127.0.0.1:' + srv.address().port, { ca: creds.cert, servername: 'box.test' });
-        client.on('connect', () => client.destroy());
-        client.on('close', async () => {
-          const [serverClosed] = await Promise.all([sessClosed, new Promise((r) => srv.close(r))]);
+      srv.listen(0, '127.0.0.1', async () => {
+        client = http2.connect('https://127.0.0.1:' + srv.address().port, { ca: creds.cert, servername: 'box.test' });
+        client.on('goaway', () => {});
+        try {
+          const serverClosed = await sessClosed;
+          client.destroy();
+          await new Promise((r) => srv.close(r));
           console.log(JSON.stringify({ serverClosed }));
-        });
+        } catch (err) {
+          client.destroy();
+          srv.close();
+          console.error(err.message);
+          process.exit(1);
+        }
       });`,
     );
     assert.deepEqual(out, { serverClosed: true });
