@@ -301,6 +301,13 @@ foot 要的（第 2 步之余；原是第 4 步的一部分）。都在合成器
   整数缩放照旧（CSS 像素放）。窗口框与面板仍是 CSS 像素，由浏览器画。容器自己落在非整数的设备像素上时浏览器仍会重采样整块。
 - Firefox：原型那个只放 canvas 的页面里，Playwright 的 Firefox 的 `devicePixelRatio` 随 `deviceScaleFactor` 是 1.25–2；浏览器步骤的嵌入页里
   它总是 1（DPR 2、1.5 的几步都带原因跳过；没查是哪里不同），所以 Firefox 在分数缩放下没有端到端核对过（foot 的逐像素与数字只有 Chromium、WebKit）。
+- **`update()` 给的就是看到的**：`update()`、`windows()` 都是输出像素，页面上量到的 CSS 宽是单位数（给 760、1.25 倍时 CSS 608），乘
+  `devicePixelRatio` 才是给的数。给的数不是整单位时取最近的单位（1.5 倍 760 → 507 单位，显示 760.5、`windows()` 报 761）。外壳自己的窗口与
+  程序的窗口一样。Chromium 153 页面与 frame 各在 1、1.25、1.5、2 倍下实测相同（11-29）。**测试注意**：Playwright 的 `deviceScaleFactor`
+  只改顶层页面，跨源 frame（Chromium 里另一个进程）仍是浏览器自己的像素比 1，所以“frame 里不缩”是 frame 其实在 1 倍；要 frame 真在
+  分数倍下，浏览器得带 `--force-device-scale-factor` 启动。`tests/e2e/steps/99-display-window-scale.mjs`（两种模式 × 四种倍数：文件窗口的
+  位置与大小、760 的取整、程序窗口 `wlwin` 的位置，给的 = `windows()` = 屏幕文档里的盒 × 像素比；非 1 倍各起一个带这个参数的 Chromium，
+  Firefox 只跑页面 1 倍）；不带这个参数时 frame 的三步败在“frame 文档的像素比不是给的”（亲眼看过）。
 
 ## 页面上的屏幕
 
