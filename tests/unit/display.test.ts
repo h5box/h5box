@@ -13,7 +13,7 @@ import { convert } from '../../src/display/pixels.ts';
 import { encodePng } from '../../src/display/png.ts';
 import { ADJUST, newRules, place, type Rules } from '../../src/display/positioner.ts';
 import { GLOBALS } from '../../src/display/protocol.ts';
-import type { FromPage, FromPainter, ScreenCursor, ToPage, ToPainter } from '../../src/display/screen.ts';
+import type { FromPage, FromPainter, ScreenCursor, ScreenFrame, ToPage, ToPainter } from '../../src/display/screen.ts';
 import { utf8Length, utf8Pieces } from '../../src/display/textinput.ts';
 import { decodeArgs, encodeMessage, INTERFACES, MAX_MESSAGE, ProtocolError, type Value } from '../../src/display/wire.ts';
 import { decodePng } from '../integration/display-cases.ts';
@@ -277,7 +277,7 @@ class TestClient {
   }
 
   /** A toplevel showing `pixels` (BGRA rows) of `w` × `h`, mapped. */
-  async window(host: FakeHost, ids: Awaited<ReturnType<TestClient['setup']>>, w: number, h: number, pixels: Uint8Array, opts: { format?: number; scale?: number } = {}): Promise<{ surface: number; xdg: number; top: number; buffer: number; pool: number; file: FileHandle }> {
+  async window(host: FakeHost, ids: Awaited<ReturnType<TestClient['setup']>>, w: number, h: number, pixels: Uint8Array, opts: { format?: number; scale?: number; fixed?: boolean } = {}): Promise<{ surface: number; xdg: number; top: number; buffer: number; pool: number; file: FileHandle }> {
     const surface = this.id('wl_surface');
     const xdg = this.id('xdg_surface');
     const top = this.id('xdg_toplevel');
@@ -285,6 +285,8 @@ class TestClient {
     this.request(ids.wm, 'get_xdg_surface', [xdg, surface]);
     this.request(xdg, 'get_toplevel', [top]);
     this.request(top, 'set_title', ['t']);
+    // fixed: a size it cannot change (the same minimum and maximum).
+    if (opts.fixed) for (const r of ['set_min_size', 'set_max_size']) this.request(top, r, [w, h]);
     this.request(surface, 'commit');
     await tick();
     const serial = this.events().find((e) => e.name === 'configure' && e.id === xdg)!.args[0];
@@ -3886,7 +3888,7 @@ describe('display: web windows (docs/desktop.md 网页窗口)', () => {
       assert.equal(await display.launch('notes.desktop'), 2);
       // Placed as the second new window is (32 on, and its frame); its size within the work area: the output less the panel and a title bar.
       const [first, web] = display.windowList();
-      assert.deepEqual(web, { id: 2, title: 'Notes', appId: '', x: 37, y: 67, width: 400, height: 234, focused: true, pid: 0, state: 'normal', decorated: true, resizable: true, app: 'notes.desktop', kind: 'web', url: 'http://localhost:8123/index.html' });
+      assert.deepEqual(web, { id: 2, title: 'Notes', appId: '', x: 5, y: 35, width: 390, height: 224, focused: true, pid: 0, state: 'normal', decorated: true, resizable: true, app: 'notes.desktop', kind: 'web', url: 'http://localhost:8123/index.html' });
       assert.deepEqual([first.id, first.focused, first.kind], [1, false, undefined]);
       await tick();
       assert.deepEqual(names(c, keyboard), ['leave']);
@@ -3894,7 +3896,7 @@ describe('display: web windows (docs/desktop.md 网页窗口)', () => {
       const [w1, w2] = layoutOf(p);
       assert.deepEqual([w1.id, w2.id, w2.surfaces, w2.hidden], [1, 2, [], false]);
       assert.deepEqual(w2.web, { app: 'notes.desktop', url: 'http://127.0.0.1:8080/__portal__/b/8123/index.html' });
-      assert.deepEqual(w2.frame, { x: 32, y: 32, width: 410, height: 274, title: 30, border: 5 });
+      assert.deepEqual(w2.frame, { x: 0, y: 0, width: 400, height: 264, title: 30, border: 5 });
       // The client's window again: it has the keyboard back and is raised over the web window.
       display.update(1, { focused: true });
       await tick();
@@ -3965,22 +3967,22 @@ describe('display: web windows (docs/desktop.md 网页窗口)', () => {
       c.events();
       // The title bar, over the client's window (0, 0, 200 × 200): dragged by (50, 30).
       await press(16, 100, 50, [[120, 60], [150, 80]]);
-      assert.deepEqual([web().x, web().y, web().width], [87, 97, 150]);
+      assert.deepEqual([web().x, web().y, web().width], [55, 65, 150]);
       // Twice in a row: maximized; twice again: back.
       await press(16, 100, 80, []);
       await press(16, 100, 80, []);
       assert.equal(web().state, 'maximized');
       await press(16, 100, 10, [[150, 150]]);
       await press(16, 100, 10, []);
-      assert.deepEqual([web().state, web().x, web().y], ['normal', 87, 97]);
+      assert.deepEqual([web().state, web().x, web().y], ['normal', 55, 65]);
       // The left border: 20 wider to the left, its right edge where it was.
       await press(4, 84, 150, [[64, 150]]);
-      assert.deepEqual([web().x, web().width, web().x + web().width], [67, 170, 237]);
+      assert.deepEqual([web().x, web().width, web().x + web().width], [35, 170, 205]);
       // Another button (part 0): raised over the client's window, nothing more.
       display.update(1, { focused: true });
       await press(0, 100, 90, [[150, 150]], 'right');
       assert.deepEqual(display.windowList().map((w) => [w.id, w.focused]), [[1, false], [id, true]]);
-      assert.deepEqual([web().x, web().y], [67, 97]);
+      assert.deepEqual([web().x, web().y], [35, 65]);
       // (The pointer's coming and going over the frame is the page's to tell: webwin.ts says it left the clients' windows.)
       const got = names(c, pointer);
       assert.ok(!got.includes('button'), `the client under the frame heard of no press: ${got.join(' ')}`);
@@ -4003,7 +4005,7 @@ describe('display: web windows (docs/desktop.md 网页窗口)', () => {
       p.fromPage({ type: 'input', events: [{ type: 'pointer', x: 150, y: 80 }] });
       p.fromPage({ type: 'input', events: [{ type: 'button', button: 'left', pressed: false }] });
       await new Promise((r) => setTimeout(r, 20));
-      assert.deepEqual([web().x, web().y], [87, 97]);
+      assert.deepEqual([web().x, web().y], [55, 65]);
       assert.equal(display.operator().who, 'user');
     } finally {
       p.close();
@@ -4068,10 +4070,11 @@ describe('display: web windows (docs/desktop.md 网页窗口)', () => {
   it("a desktop's shell (ShellMetrics.left): new windows start right of its icons, of both kinds; without one as before", async () => {
     const host = new AppsHost();
     host.entries.set('notes.desktop', link('Notes'));
-    const display = new Display(host, { width: 400, height: 300 });
+    // Room for the web window (800 × 600) 32 on: else it would start the cascade over (where a new window goes, below).
+    const display = new Display(host, { width: 1280, height: 800 });
     display.asker = (a) => queueMicrotask(() => display.webAnswer(a.ask, { url: portalOf(a) }));
     display.start();
-    const p = attachPage(display, { width: 400, height: 300, scale: 1 }, true, { ...SHELL, left: 110 } as typeof SHELL);
+    const p = attachPage(display, { width: 1280, height: 800, scale: 1 }, true, { ...SHELL, left: 110 } as typeof SHELL);
     try {
       const c = await connect(host);
       const ids = await c.setup();
@@ -4466,14 +4469,14 @@ describe('display: file windows (docs/desktop.md 文件窗口)', () => {
       // The home directory by default; titled by the directory's name until the page says how it calls it.
       assert.equal(display.openFiles(), 2);
       const [first, files] = display.windowList();
-      assert.deepEqual(files, { id: 2, title: 'root', appId: '', x: 37, y: 67, width: 400, height: 234, focused: true, pid: 0, state: 'normal', decorated: true, resizable: true, kind: 'files', path: '/root' });
+      assert.deepEqual(files, { id: 2, title: 'root', appId: '', x: 5, y: 35, width: 390, height: 224, focused: true, pid: 0, state: 'normal', decorated: true, resizable: true, kind: 'files', path: '/root' });
       assert.deepEqual([first.id, first.focused, first.kind], [1, false, undefined]);
       await tick();
       assert.deepEqual(names(c, keyboard), ['leave'], 'the client is told the keyboard left');
       await until(() => layoutOf(p).length === 2, 'the layout with the file window');
       const w = layoutOf(p)[1];
       assert.deepEqual([w.id, w.surfaces, w.hidden, w.files, w.web], [2, [], false, { path: '/root' }, undefined]);
-      assert.deepEqual(w.frame, { x: 32, y: 32, width: 410, height: 274, title: 30, border: 5 });
+      assert.deepEqual(w.frame, { x: 0, y: 0, width: 400, height: 264, title: 30, border: 5 });
       // A directory given; what is none, or not there, or no directory.
       assert.equal(display.openFiles('/root/docs'), 3);
       assert.deepEqual([display.windowList()[2].path, display.windowList()[2].title], ['/root/docs', 'docs']);
@@ -4672,7 +4675,7 @@ describe('display: file windows (docs/desktop.md 文件窗口)', () => {
       try {
         assert.equal(display.openTasks('任务管理器'), 2);
         const at = () => display.windowList().find((x) => x.id === 2)!;
-        assert.deepEqual(at(), { id: 2, title: '任务管理器', appId: '', x: 37, y: 67, width: 400, height: 234, focused: true, pid: 0, state: 'normal', decorated: true, resizable: true, kind: 'tasks' });
+        assert.deepEqual(at(), { id: 2, title: '任务管理器', appId: '', x: 5, y: 35, width: 390, height: 224, focused: true, pid: 0, state: 'normal', decorated: true, resizable: true, kind: 'tasks' });
         await until(() => layoutOf(p).length === 2, 'the layout with it');
         const w = layoutOf(p)[1];
         assert.deepEqual([w.tasks, w.files, w.web, w.surfaces], [true, undefined, undefined, []]);
@@ -4811,5 +4814,93 @@ describe('display: file windows (docs/desktop.md 文件窗口)', () => {
         display.detach();
       }
     });
+  });
+});
+
+describe('display: where a new window goes on a page with a shell (docs/display.md 窗口管理)', () => {
+  // 400 × 300 with a desktop's icons (left 110): the work area is 400 × 264 (less the panel).
+  const DESK = { ...SHELL, left: 110 } as typeof SHELL;
+  const WORK = { width: 400, height: 300 - SHELL.panel };
+
+  async function setup() {
+    const { host, display } = start({ width: 400, height: 300 });
+    const p = attachPage(display, { width: 400, height: 300, scale: 1 }, true, DESK);
+    const c = await connect(host);
+    return { host, display, p, c, ids: await c.setup() };
+  }
+
+  /** The frames the page was last told of: each wholly within the work area. */
+  function framesInWork(p: ReturnType<typeof attachPage>): ScreenFrame[] {
+    const layout = p.toPage.filter((m): m is Extract<ToPage, { type: 'layout' }> => m.type === 'layout').at(-1)!;
+    const frames = layout.windows.map((w) => w.frame!);
+    for (const f of frames) assert.ok(f.x >= 0 && f.y >= 0 && f.x + f.width <= WORK.width && f.y + f.height <= WORK.height, `a frame past the work area: ${JSON.stringify(f)}`);
+    return frames;
+  }
+
+  it('one larger than the work area starts maximized; restored, it is smaller than the work area and wholly in it', async () => {
+    const { host, display, p, c, ids } = await setup();
+    try {
+      const w = await c.window(host, ids, 400, 300, solid(400, 300, RED));
+      let cf = configures(c.events(), w.top, w.xdg).at(-1)!;
+      assert.deepEqual([cf.width, cf.height, cf.states.includes(STATE.maximized)], [400, WORK.height - SHELL.title, true]);
+      await redraw(c, host, ids, w, cf.serial, cf.width, cf.height);
+      assert.deepEqual(display.windowList().map((x) => [x.state, x.x, x.y, x.width, x.height]), [['maximized', 0, SHELL.title, 400, WORK.height - SHELL.title]]);
+      await until(() => framesInWork(p).length === 1, 'the layout');
+      display.update(1, { state: 'normal' });
+      await tick();
+      cf = configures(c.events(), w.top, w.xdg).at(-1)!;
+      // Three quarters of the work area within the frame.
+      assert.deepEqual([cf.width, cf.height, cf.states.includes(STATE.maximized)], [292, 168, false]);
+      await redraw(c, host, ids, w, cf.serial, cf.width, cf.height);
+      assert.equal(display.windowList()[0].state, 'normal');
+      await until(() => framesInWork(p)[0].width === 292 + 2 * SHELL.border, 'the layout restored');
+    } finally {
+      p.close();
+      display.detach();
+    }
+  });
+
+  it('one that fits but takes 80% of the work area or more starts maximized', async () => {
+    const { host, display, p, c, ids } = await setup();
+    try {
+      // Its frame: 370 × 240 of 400 × 264, 84%.
+      const w = await c.window(host, ids, 360, 200, solid(360, 200, RED));
+      const cf = configures(c.events(), w.top, w.xdg).at(-1)!;
+      assert.ok(cf.states.includes(STATE.maximized));
+      await redraw(c, host, ids, w, cf.serial, cf.width, cf.height);
+      assert.equal(display.windowList()[0].state, 'maximized');
+    } finally {
+      p.close();
+      display.detach();
+    }
+  });
+
+  it('smaller ones cascade from right of the icons, 32 apart, starting over where the next would go past the work area', async () => {
+    const { host, display, p, c, ids } = await setup();
+    try {
+      // Frames of 160 × 140: the fifth would reach 268, past 264.
+      for (let i = 0; i < 5; i++) await c.window(host, ids, 150, 100, solid(150, 100, RED));
+      assert.deepEqual(display.windowList().map((x) => [x.state, x.x, x.y]), [['normal', 115, 35], ['normal', 147, 67], ['normal', 179, 99], ['normal', 211, 131], ['normal', 115, 35]]);
+      await until(() => framesInWork(p).length === 5, 'the layout');
+      // One that would go past on the right: the cascade starts over, and it is moved left to fit.
+      await c.window(host, ids, 300, 100, solid(300, 100, RED));
+      assert.deepEqual(display.windowList().slice(-1).map((x) => [x.state, x.x, x.y]), [['normal', 400 - 300 - SHELL.border, 35]]);
+      await until(() => framesInWork(p).length === 6, 'the layout');
+    } finally {
+      p.close();
+      display.detach();
+    }
+  });
+
+  it('one of a size it cannot change, larger than the work area, is not maximized: at the top left, its title bar on the output', async () => {
+    const { host, display, p, c, ids } = await setup();
+    try {
+      const w = await c.window(host, ids, 500, 400, solid(500, 400, RED), { fixed: true });
+      assert.ok(!configures(c.events(), w.top, w.xdg).some((cf) => cf.states.includes(STATE.maximized)));
+      assert.deepEqual(display.windowList().map((x) => [x.state, x.x, x.y]), [['normal', SHELL.border, SHELL.title + SHELL.border]]);
+    } finally {
+      p.close();
+      display.detach();
+    }
   });
 });

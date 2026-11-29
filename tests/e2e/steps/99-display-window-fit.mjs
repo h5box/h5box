@@ -1,0 +1,134 @@
+// Where a new window goes on the desktop (docs/display.md 窗口管理, docs/desktop.md 新窗口的摆放), with a real program
+// that asks for a window as large as the output (WordCraft, its desktop entry from the program package): it starts
+// maximized, its frame within the screen less the taskbar and its close button where a click finds it; a terminal (foot)
+// opened after it cascades within the work area; restored, WordCraft is smaller than the work area and wholly in it; its
+// close button, measured, closes it. On the page and in a frame on another origin. With H5BOX_FIT_SHOTS=<dir>, the
+// page's screenshots go there at 1280 × 800, 1440 × 900 and 1920 × 1080 (first open, the terminal after it, restored).
+import fs from 'node:fs';
+import path from 'node:path';
+import { linkCachedImage } from '../../integration/image-cache.ts';
+import { serveEmbedders } from '../embedders.mjs';
+
+const PROGRAMS = ['wordcraft', 'busybox', 'bash', 'foot'];
+const NEEDS = ['wordcraft.wasm', 'wordcraft.desktop', 'foot.wasm', 'foot-data.tar.gz', 'foot.desktop', 'busybox.wasm', 'bash.wasm'];
+
+/** In the page: boot() with the step's image, a fixed container. */
+async function setup(image) {
+  const { boot } = await import('/dist/h5box.js');
+  document.body.style.margin = '0';
+  window.g = { boot: (options = {}) => boot({ rootfs: `/${image}`, ...options }) };
+}
+
+/** In the screen's document: window `id`'s frame and its buttons (CSS pixels of that document), and the taskbar's top. */
+function frameOf(id) {
+  const root = (document.querySelector('#screen > div') ?? document.body.lastElementChild)?.shadowRoot;
+  const f = root?.querySelector(`.frame[data-window="${id}"]`);
+  if (!f) return null;
+  const rect = (e) => ((r) => ({ x: r.left, y: r.top, width: r.width, height: r.height }))(e.getBoundingClientRect());
+  const buttons = Object.fromEntries([...f.querySelectorAll('.bar button')].map((b) => {
+    const r = rect(b);
+    const at = root.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+    // What a click at its middle finds: the button itself (or what is in it).
+    return [b.className, { ...r, hit: !!at && b.contains(at), label: b.getAttribute('aria-label') }];
+  }));
+  return { frame: rect(f), buttons, taskbar: root.querySelector('.panel').getBoundingClientRect().top, screen: [innerWidth, innerHeight] };
+}
+
+export default async function ({ page, step, skip, assert, root, browserName }) {
+  const apps = path.join(root, 'demo/apps');
+  const missing = NEEDS.filter((f) => !fs.existsSync(path.join(apps, f)));
+  if (missing.length) return skip('new windows within the screen', `demo/apps has no ${missing.join(', ')} (WordCraft's program package)`);
+  const { image, cleanup } = await linkCachedImage(root, 'window-fit', { appsDir: apps, programs: PROGRAMS });
+  const shots = process.env.H5BOX_FIT_SHOTS;
+  const browser = page.context().browser();
+  const pages = await serveEmbedders(root);
+  const frameUrl = `http://localhost:${pages.port}/dist/frame.html`;
+
+  /** The desktop at `width` × `height`, on the page or in a frame: WordCraft, then foot, WordCraft restored and closed. */
+  const run = async (frame, width, height) => {
+    const label = `${frame ? 'frame' : 'page'} ${width}x${height}`;
+    const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1 });
+    try {
+      const p = await context.newPage();
+      await p.goto(pages.pageAt());
+      await p.evaluate(setup, image);
+      await p.evaluate(async ([url, image]) => {
+        const container = Object.assign(document.createElement('div'), { id: 'screen' });
+        container.style.cssText = 'position: fixed; inset: 0';
+        document.body.append(container);
+        window.box = await window.g.boot(url ? { frame: { url, parent: container }, rootfs: new URL(`/${image}`, url).href } : {});
+        await window.box.display.enable();
+        await window.box.display.attach(container, { desktop: { lang: 'zh-CN' } });
+      }, [frame ? frameUrl : null, image]);
+      const screen = frame ? p.frames().find((f) => f.url().startsWith(frameUrl)) : p;
+      if (!screen) return skip(`new windows within the screen (${label})`, "Playwright's Firefox cannot reach into a cross-origin iframe");
+      // Where the screen's document is on the page (a frame's own offset).
+      const offset = frame ? await (await screen.frameElement()).boundingBox() : { x: 0, y: 0 };
+      const windowOf = async (app, test, what) => {
+        let last;
+        for (const end = performance.now() + 60000; performance.now() < end; await p.waitForTimeout(50)) {
+          last = (await p.evaluate(() => window.box.display.windows())).find((w) => w.app === app);
+          const f = last && (await screen.evaluate(frameOf, last.id));
+          if (last && f && test(last, f)) return { w: last, f };
+        }
+        throw new Error(`${label}: ${what}: ${JSON.stringify(last)}`);
+      };
+      /** The frame wholly within the screen less the taskbar, its buttons each where a click finds it. */
+      const within = ({ frame: r, buttons, taskbar, screen: [sw] }, what) => {
+        assert.ok(r.x >= 0 && r.y >= 0 && r.x + r.width <= sw && r.y + r.height <= taskbar, `${label}: ${what}: the frame ${JSON.stringify(r)} past the work area (${sw} x ${taskbar})`);
+        for (const [name, b] of Object.entries(buttons)) assert.ok(b.hit && b.x + b.width <= sw && b.y >= 0, `${label}: ${what}: the ${name} button ${JSON.stringify(b)}`);
+      };
+      const shot = async (name) => {
+        if (shots && !frame) await p.screenshot({ path: path.join(shots, `${browserName}-${width}x${height}-${name}.png`) });
+      };
+      const click = async (b) => p.mouse.click(offset.x + b.x + b.width / 2, offset.y + b.y + b.height / 2);
+
+      await p.evaluate(() => window.box.display.launch('wordcraft.desktop'));
+      // It asks for the whole output (up to 1440 × 920): maximized, drawn at the work area's size; where that is under 80%
+      // of the work area (1920 × 1080), cascaded as it is.
+      const big = width * height <= 1440 * 900;
+      let word = await windowOf('wordcraft.desktop', (w, f) => (big ? w.state === 'maximized' && f.frame.height === w.height + 30 : w.state === 'normal' && f.frame.width > 100), 'WordCraft at first');
+      within(word.f, 'WordCraft at first');
+      assert.equal(word.f.buttons.maximize.label, big ? '还原' : '最大化', `${label}: the maximize button`);
+      // Painted (more than the background) before the picture is taken.
+      await p.waitForFunction(async (id) => (await window.box.display.screenshot({ window: id }))?.length > 20000, word.w.id, { timeout: 60000, polling: 200 });
+      await shot('1-wordcraft');
+
+      await p.evaluate(() => window.box.display.launch('foot.desktop'));
+      const foot = await windowOf('foot.desktop', (w, f) => w.state === 'normal' && f.frame.width > 100, 'foot');
+      within(foot.f, 'foot after WordCraft');
+      await p.waitForTimeout(500);
+      await shot('2-terminal');
+
+      // Restored by its frame's button, measured: smaller than the work area, wholly in it.
+      word = await windowOf('wordcraft.desktop', () => true, 'WordCraft');
+      if (big) await click(word.f.buttons.maximize);
+      word = await windowOf('wordcraft.desktop', (w, f) => w.state === 'normal' && f.frame.height === w.height + 40, 'WordCraft restored');
+      within(word.f, 'WordCraft restored');
+      assert.ok(word.f.frame.width < width && word.f.frame.height < word.f.taskbar, `${label}: restored smaller than the work area: ${JSON.stringify(word.f.frame)}`);
+      await p.waitForTimeout(500);
+      await shot('3-restored');
+
+      // The close button, where it is measured: WordCraft goes.
+      await click(word.f.buttons.close);
+      for (const end = performance.now() + 30000; performance.now() < end; await p.waitForTimeout(50)) {
+        if (!(await p.evaluate(() => window.box.display.windows())).some((w) => w.app === 'wordcraft.desktop')) break;
+      }
+      assert.ok(!(await p.evaluate(() => window.box.display.windows())).some((w) => w.app === 'wordcraft.desktop'), `${label}: WordCraft closed by its close button`);
+      await p.evaluate(() => window.box.shutdown());
+    } finally {
+      await context.close();
+    }
+  };
+
+  try {
+    await step('new windows within the screen: WordCraft maximized, the terminal cascaded, restored within, closed by its button (page)', () => run(false, 1280, 800));
+    await step('new windows within the screen: the same in a frame on another origin', () => run(true, 1280, 800));
+    if (shots) {
+      for (const [w, h] of [[1440, 900], [1920, 1080]]) await step(`new windows within the screen at ${w} x ${h} (pictures)`, () => run(false, w, h));
+    }
+  } finally {
+    await pages.close();
+    cleanup();
+  }
+}

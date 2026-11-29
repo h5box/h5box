@@ -277,6 +277,8 @@ const DOUBLE_PRESS_MS = 400;
 const DOUBLE_PRESS_SLOP = 4;
 /** Moved, a window keeps this much of it on the output (units), its title bar below the top. */
 const REACH = 32;
+/** On a page with a shell, a new window whose frame takes this much of the work area or more starts maximized (as GNOME's auto-maximize). */
+const BIG_SHARE = 0.8;
 const BTN_LEFT = 0x110;
 /** What a wheel step moves (as Weston). */
 const STEP = 10;
@@ -2061,10 +2063,9 @@ export class Display implements ClientHost {
   }
 
   private map(t: Toplevel): void {
-    const step = 32 * (this.placed++ % 8);
-    const f = this.framed(t) ? this.screen!.shell! : null;
-    const w: Window = { id: this.nextWindow++, top: t, x: step + (f?.border ?? 0) + (this.screen?.shell?.left ?? 0), y: step + (f ? f.title + f.border : 0), popups: [] };
+    const w: Window = { id: this.nextWindow++, top: t, x: 0, y: 0, popups: [] };
     t.window = w;
+    Object.assign(w, this.arrange(t, this.geometry(w)));
     this.appRegistry?.mapped(t.res.client.pid, t.appId);
     const s = t.xdg.surface;
     for (const out of this.seats.get(s.client)?.outputs ?? []) s.res.post('enter', out.id);
@@ -2173,6 +2174,44 @@ export class Display implements ClientHost {
     if (this.focus === w || this.pageFocus === w) this.focusOn(this.topmost());
     this.updatePointer();
     this.refresh();
+  }
+
+  /**
+   * Where a new client's window goes, its geometry `g` (docs/display.md 窗口管理): with a shell, one that does not fit
+   * the work area (or takes BIG_SHARE of it) is maximized, going back to three quarters of the work area; one of a size
+   * it cannot change goes to the top left. The others, and the restored size, cascade().
+   */
+  private arrange(t: Toplevel, g: { width: number; height: number }): { x: number; y: number } {
+    const shell = this.screen?.shell;
+    const [title, border] = this.framed(t) ? [shell!.title, shell!.border] : [0, 0];
+    if (!shell) return this.cascade(g.width, g.height, title, border);
+    const u = this.units();
+    const work = { width: u.width, height: u.height - shell.panel };
+    const [fw, fh] = [g.width + 2 * border, g.height + title + 2 * border];
+    if (fw <= work.width && fh <= work.height && fw * fh < BIG_SHARE * work.width * work.height) return this.cascade(fw, fh, title, border);
+    if (!this.resizable(t)) return { x: border, y: title + border };
+    this.ask(t, true, false);
+    const size = this.bounded(t, Math.min(g.width, Math.floor(((work.width - 2 * border) * 3) / 4)), Math.min(g.height, Math.floor(((work.height - title - 2 * border) * 3) / 4)));
+    t.normalSize = size;
+    return this.cascade(size[0] + 2 * border, size[1] + title + 2 * border, title, border);
+  }
+
+  /**
+   * Where a new window's geometry goes (units), its frame `fw` × `fh` with a title bar and borders of `title`, `border`:
+   * right of the desktop's icons (ShellMetrics.left), each 32 on from the last. With a shell, its frame within the work
+   * area: where the next step would go past it, the cascade starts over, and a frame still past it moves left and up.
+   */
+  private cascade(fw: number, fh: number, title: number, border: number): { x: number; y: number } {
+    const shell = this.screen?.shell;
+    let step = 32 * (this.placed++ % 8);
+    if (!shell) return { x: step + border, y: step + title + border };
+    const u = this.units();
+    const [left, bottom] = [shell.left ?? 0, u.height - shell.panel];
+    if (step && (left + step + fw > u.width || step + fh > bottom)) {
+      step = 0;
+      this.placed = 1;
+    }
+    return { x: Math.max(0, Math.min(left + step, u.width - fw)) + border, y: Math.max(0, Math.min(step, bottom - fh)) + title + border };
   }
 
   /** The place of a maximized window's geometry (units): the output, less the panel and its title bar. */
@@ -3049,15 +3088,14 @@ export class Display implements ClientHost {
     if (this.stack.filter(isPage).length >= MAX_PAGE_WINDOWS) throw new DisplayError(EAGAIN, `${what}: ${MAX_PAGE_WINDOWS} windows of the page's own (web windows, file windows, the task manager, notepads) are open already`);
     const f = this.screen!.shell;
     const area = this.areaFor(!!f);
-    const step = 32 * (this.placed++ % 8);
+    const [title, border] = f ? [f.title, f.border] : [0, 0];
+    const size = { width: Math.max(1, Math.min(width, area.width - 2 * border)), height: Math.max(1, Math.min(height, area.height - 2 * border)) };
     const w: PageWindow = {
       id: this.nextWindow++,
       ...shows,
       title: shows.title.slice(0, MAX_TITLE),
-      x: step + (f?.border ?? 0) + (f?.left ?? 0),
-      y: step + (f ? f.title + f.border : 0),
-      width: Math.max(1, Math.min(width, area.width)),
-      height: Math.max(1, Math.min(height, area.height)),
+      ...this.cascade(size.width + 2 * border, size.height + title + 2 * border, title, border),
+      ...size,
       state: 'normal',
       minimized: false,
     };
