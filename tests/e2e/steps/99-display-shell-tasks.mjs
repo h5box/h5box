@@ -11,7 +11,7 @@
 // evaluate in nor send input into a cross-origin frame: there the steps check what box.display says and skip the rest.
 import { linkCachedImage } from '../../integration/image-cache.ts';
 import { serveEmbedders } from '../embedders.mjs';
-import { clickIn, pressesReach } from '../frame-focus.mjs';
+import { clickIn, lateKeyboard, pressesReach } from '../frame-focus.mjs';
 
 const W = 1000;
 const H = 680;
@@ -485,18 +485,14 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await p.evaluate((e) => (window.hold = `kill ${e} 15`), e);
     await p.keyboard.press('Delete');
     await until(p, 'its SIGTERM not answered', async () => p.evaluate(() => !!window.held));
+    // A word of where the keyboard is on its way as it goes (a press on the desktop, the word late): the kills made
+    // meanwhile go all the same, ahead of the detach (none held back behind the word).
+    await p.evaluate(lateKeyboard, [60, true]);
     st = await p.evaluate(async (pids) => {
       const gone = new Promise((r) => {
         const check = () => window.box.processes().then((ps) => (ps.some((q) => pids.includes(q.pid) && q.state !== 'zombie') ? setTimeout(check, 20) : r('gone')));
         check();
       });
-      // A word of where the keyboard is on its way as it goes (a press on the desktop, the word held back 60 ms): the
-      // kills held behind it (page.ts late) go all the same, ahead of the detach.
-      const post = MessagePort.prototype.postMessage;
-      MessagePort.prototype.postMessage = function (m, ...rest) {
-        if (m?.type === 'keyboard') return void setTimeout(() => post.call(this, m, ...rest), 60);
-        return post.call(this, m, ...rest);
-      };
       document.querySelector('#screen > div').shadowRoot.querySelector('.desk').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, composed: true }));
       await window.box.display.detach();
       // The answer to the SIGTERM comes after the detach.

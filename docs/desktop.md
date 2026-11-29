@@ -352,7 +352,9 @@ interface DesktopOptions {          // 经 postMessage 进 frame：只能是数�
   松开贴左且框与预览重合、直角、按钮仍是“最大化”；拖离回原大小且在指针下；拖到顶最大化；贴右后两次按下最大化；扣住布局时显示桌面还原后紧接着 `Meta+←` 作用在得到键盘的那个窗口；
   记事本贴右与拖离；显示桌面来回、其间开过新窗口再全部最小化；`Meta+D`、`Meta+方向键`。开任何文件窗口之前（镜像里没有 `~/Desktop`）：`desktop.files.js`
   自己到；单按 `Alt` 程序收到按下与松开，没有 `leave`/`enter`。单元 `shell-files.test.ts` 核对 `desktop.js` 里没有 `winkeys.ts`、`desktop.files.js` 里有。
-  `keyboard` 消息走屏幕的端口、桌面的调用走内核链路，彼此不保次序：`page.ts` 在有消息没回（`said > heard`）时压住桌面的调用，等回了它的布局再发（见“选择框”的测试）。
+  `keyboard` 消息走屏幕的端口、桌面的调用走内核链路，彼此不保次序：桌面的调用照旧立刻发出，有消息没回（`said > heard`）时 `page.ts` 先在调用那条路上
+  补发最后那句（显示的 `keyboard` 调用），显示按 `seq` 只认一次、后到的那份略过（见“选择框”的测试）。2902aa6 曾把这样的调用压到布局回来再发：
+  之后的按键（走端口）就一定先到：同一任务里显示桌面去而复回、随即按一个键，程序没收到那个键的次数 主干 3/10、压住 14/15、现在 2/10（Chromium）。
   Playwright 的 Firefox 够不着跨源 frame，那一遍跳过。没自动测的：触摸拖动（同一条路，手测）、`prefers-reduced-motion`。
 - **数字**（gzip `-9`，字节，之前是并上瘦身之后的 3e6603b）：测试打的 `desktop.js` 26 444 → 26 690（+246：看键、按钮与它的字和样式、接线）；
   `desktop.files.js` 30 812 → 32 048（+1 236：面板、显示桌面的记账、`Meta` 键）；`shell.js` 2 866 → 3 123（+257：预览与它的样式）；
@@ -1371,7 +1373,7 @@ const a = await box.display.pick({ kind: 'save', currentName: 'a.md', filters: [
   坏名字说明、打的绝对路径补扩展名且框不建文件、detach 即取消与之后 `EOPNOTSUPP`；盖在 `wlwin` 上（客户收不到按下、键与 enter，客户关掉即取消）；只用键盘
   （Tab 转圈不出框、方向键与回车进文件夹打开文件、另存为打名字回车；整步把桌面“没人有键盘”的消息压后 60 ms：双击图标的这条晚于开记事本的调用时，
   显示先开记事本给它键盘、再听到这条把键盘拿走，`Ctrl+O` 落在桌面图标上、框不出来——整套回归 Firefox 败过的样子；
-  本机不注入 Firefox 40 遍败 3 遍、注入 5 ms 起两种浏览器都败，`page.ts` 压住调用之后都过）。`99-display-shell-notepad.mjs` 的按钮次序与“文件夹没了”一步跟着改。
+  本机不注入 Firefox 40 遍败 3 遍、注入 5 ms 起两种浏览器都败，`page.ts` 把词随调用补发之后都过；`99-display-shell-files` 文件窗口里双击文本那一处同理，词带文件窗口的 id，同样注入）。`99-display-shell-notepad.mjs` 的按钮次序与“文件夹没了”一步跟着改。
 - 本机（11-29）：Chromium 153 这 10 步过；Firefox 155 页面 4 步过，frame 3 步只核对 `windows()` 与答案（Playwright 进不去跨源 frame，带原因跳过其余）；WebKit 没跑。
   记事本、任务管理器、`99-display-shell-files.mjs`、`91-display-shell.mjs` 在 Chromium 上照旧过。
 - **数字**（`dist` 的原始 / `gzip -9`，之前是 int/b 的 e61af4b）：`desktop.js` 74 954 / 27 496 → 75 486 / 27 690（+532 / +194：窗口种类的入口、视图的 `pick`、

@@ -20,7 +20,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { linkCachedImage } from '../../integration/image-cache.ts';
 import { serveEmbedders } from '../embedders.mjs';
-import { clickIn, pressesReach } from '../frame-focus.mjs';
+import { clickIn, lateKeyboard, pressesReach } from '../frame-focus.mjs';
 
 const W = 1100;
 const H = 720;
@@ -959,9 +959,13 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
       for (const w of (await windows(p)).filter((x) => x.kind === 'notepad')) await call(p, 'close', w.id);
       return shows(p, frame, 'the notepad closed', (x) => !x.notepads.length);
     };
+    // The words of where the keyboard is (the double press's, the file window's id) late, after the call that opens the
+    // notepad (Firefox, loaded, has it so at times): the notepad has the keyboard all the same, the file window not raised.
+    await screenOf(p, frame).evaluate(lateKeyboard, [60, true]);
     await dbl(p, row(s, 'c.md'));
     s = await shows(p, frame, 'the text, in the notepad', (x) => x.notepads[0] === '# C');
     assert.equal(s.active, 'textarea.np-text');
+    await screenOf(p, frame).evaluate(lateKeyboard, [0, true]);
     s = await notepadGoes();
     await click(p, row(s, 'pic.png'));
     await press(p, 'Enter');

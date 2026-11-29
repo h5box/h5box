@@ -348,7 +348,8 @@ describe("the desktop's notepad: its saves (notepad.ts, on fake files)", () => {
     const files = (await readdir(dir, { recursive: true })).filter((f) => f.endsWith('.ts'));
     const makers = [];
     for (const f of files) if (/type: 'keyboard',/.test(await readFile(new URL(f, dir), 'utf8'))) makers.push(f);
-    assert.deepEqual(makers, ['page.ts']);
+    // display.ts: the same word taken from the calls' way (Display.keyboardWord(), page.ts ordered), not another maker.
+    assert.deepEqual(makers.sort(), ['display.ts', 'page.ts']);
   });
 
   it("Open… again while the last chooser's answer is still on its way (the chooser gone, this window with the keyboard): asked again, not lost; one over it already (EBUSY) said by nothing", async () => {

@@ -88,3 +88,20 @@ export function pressesReach(p, screen) {
   mouse.dblclick = async (x, y, options) => (await reach(x, y), dblclick(x, y, options));
   mouse.down = async (options) => (await reach(...at), down(options));
 }
+
+/**
+ * In the document the screen is in (`evaluate(lateKeyboard, [ms, all])`): its words of where the keyboard is (FromPage
+ * keyboard) held back `ms` ms from now on (0: no longer), only those that no window has it unless `all`. The calls,
+ * another way to the display, get there first: as Firefox, loaded, has it at times (page.ts sends the word on ahead of them).
+ */
+export function lateKeyboard([ms, all]) {
+  const had = window.lateKeyboard;
+  window.lateKeyboard = { ms, all };
+  if (had) return;
+  const post = MessagePort.prototype.postMessage;
+  MessagePort.prototype.postMessage = function (m, ...rest) {
+    const { ms, all } = window.lateKeyboard;
+    if (ms && m?.type === 'keyboard' && (all || m.window === null)) return void setTimeout(() => post.call(this, m, ...rest), ms);
+    return post.call(this, m, ...rest);
+  };
+}

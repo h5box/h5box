@@ -14,7 +14,7 @@
 import path from 'node:path';
 import { linkCachedImage } from '../../integration/image-cache.ts';
 import { serveEmbedders } from '../embedders.mjs';
-import { clickIn, pressesReach } from '../frame-focus.mjs';
+import { clickIn, lateKeyboard, pressesReach } from '../frame-focus.mjs';
 
 const W = 1100;
 const H = 720;
@@ -36,18 +36,6 @@ export async function setup(image) {
       document.body.append(d);
       return d;
     },
-  };
-}
-
-/**
- * In the page: the screen's words that no window has the keyboard (a press on the desktop) held back `ms` ms; the calls,
- * another way to the display, get there first.
- */
-function lateHold(ms) {
-  const post = MessagePort.prototype.postMessage;
-  MessagePort.prototype.postMessage = function (m, ...rest) {
-    if (m?.type === 'keyboard' && m.window === null) return void setTimeout(() => post.call(this, m, ...rest), ms);
-    return post.call(this, m, ...rest);
   };
 }
 
@@ -549,7 +537,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await start(p, false);
     // The double press's word late, after the call that opens the notepad (Firefox, loaded, has it so at times): the
     // notepad has the keyboard all the same, not taken from it by the word.
-    await p.evaluate(lateHold, 60);
+    await p.evaluate(lateKeyboard, [60, false]);
     await notepad(p, false);
     await press(p, 'Control+o');
     let s = await shows(p, false, 'the chooser, the keyboard in its list', (x) => x.pickers[0]?.rows.length && x.active?.startsWith('div.fv'));
