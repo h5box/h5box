@@ -1,0 +1,13 @@
+Translate the start screen's empty Recent list ("Files you open show here.", craft-ui-shell's startScreen.noRecent) in the Simplified Chinese catalog.
+
+diff --git a/locales/zh-hans/common.tsv b/locales/zh-hans/common.tsv
+--- a/locales/zh-hans/common.tsv
++++ b/locales/zh-hans/common.tsv
+@@ -435,6 +435,7 @@
+ 	File Name	文件名
+ 	File Size	文件大小
+ 	Files	文件
++	Files you open show here.	打开过的文件会显示在这里。
+ 	Fill	填充
+ 	Fill:	填色：
+ 	Filter	滤镜
