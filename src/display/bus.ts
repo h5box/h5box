@@ -33,7 +33,10 @@ export const LIMITS = {
   names: 64,
   /** Calls a connection made that wait for their replies. */
   replies: 128,
-  /** Bytes sent to a connection that it did not read yet: past them, it is closed (twice a message's bound). */
+  /**
+   * Bytes the bus holds for a connection: what it was sent and did not read yet, and the message it sends that has not
+   * come to its end. Past them, it is closed (twice a message's bound).
+   */
   queued: 2 << 20,
   /** Such bytes of all connections: past them, the one with the most is closed. */
   allQueued: 32 << 20,
@@ -225,8 +228,9 @@ interface Peer {
   /** A service's: gets its messages, their bodies decoded with strings cut at `cap` bytes (dbus-wire.ts readBody). */
   deliver: ((msg: Message) => void) | null;
   cap?: number;
-  /** A process's: what it was sent and has not read yet, and the sends in order. */
+  /** A process's: what it was sent and has not read yet, and the sends in order; the buffer of a message it did not finish. */
   queued: number;
+  partial: number;
   out: Promise<void>;
   closed: boolean;
 }
@@ -260,7 +264,7 @@ export class Bus {
   /** Calls waiting for replies: `${caller} ${serial}` → the callee's unique name. */
   private readonly calls = new Map<string, string>();
   private connections = 0;
-  /** The bytes of all connections that wait to be read (LIMITS.allQueued); the match rules of all (LIMITS.allRules). */
+  /** The bytes the bus holds for all connections (LIMITS.allQueued); the match rules of all (LIMITS.allRules). */
   queued = 0;
   private rules = 0;
   /** Calls when a unique name leaves the bus; when one adds a match rule. */
@@ -293,7 +297,7 @@ export class Bus {
       return;
     }
     this.connections++;
-    const peer: Peer = { name: null, pid: conn.pid, rules: [], names: new Set(), waiting: 0, conn, deliver: null, queued: 0, out: Promise.resolve(), closed: false };
+    const peer: Peer = { name: null, pid: conn.pid, rules: [], names: new Set(), waiting: 0, conn, deliver: null, queued: 0, partial: 0, out: Promise.resolve(), closed: false };
     try {
       await this.read(peer, conn);
     } catch (err) {
@@ -346,6 +350,11 @@ export class Bus {
         if (msg) this.receive(peer, msg);
         if (peer.closed) return;
       }
+      // What is left: a message not at its end yet, held in `bytes` (its buffer, while it has any), counted.
+      const held = bytes.length ? bytes.capacity : 0;
+      this.queued += held - peer.partial;
+      peer.partial = held;
+      if (!this.bound(peer)) return;
     }
   }
 
@@ -391,7 +400,7 @@ export class Bus {
   /** A display's service, on the bus at once under a unique name; `deliver` gets what is sent to it (strings past `cap` bytes cut). */
   service(deliver: (msg: Message) => void, cap = Infinity): Service {
     const name = `:1.${this.next++}`;
-    const peer: Peer = { name, pid: 0, rules: [], names: new Set(), waiting: 0, conn: null, deliver, cap, queued: 0, out: Promise.resolve(), closed: false };
+    const peer: Peer = { name, pid: 0, rules: [], names: new Set(), waiting: 0, conn: null, deliver, cap, queued: 0, partial: 0, out: Promise.resolve(), closed: false };
     this.peers.set(name, peer);
     this.ownerChanged(name, '', name);
     return {
@@ -420,8 +429,8 @@ export class Bus {
   private drop(peer: Peer): void {
     if (peer.closed) return;
     peer.closed = true;
-    this.queued -= peer.queued;
-    peer.queued = 0;
+    this.queued -= peer.queued + peer.partial;
+    peer.queued = peer.partial = 0;
     this.rules -= peer.rules.length;
     peer.conn?.close();
     const name = peer.name;
@@ -447,22 +456,13 @@ export class Bus {
     this.onGone?.(name);
   }
 
-  /**
-   * Sends `bytes` to `peer` (a process's). One that has more than LIMITS.queued not read is closed; past LIMITS.allQueued
-   * of all connections, the one with the most not read is.
-   */
+  /** Sends `bytes` to `peer` (a process's), within the bounds of what the bus holds for it (bound()). */
   private write(peer: Peer, bytes: Uint8Array): void {
     const conn = peer.conn!;
     const n = bytes.length;
     peer.queued += n;
     this.queued += n;
-    if (peer.queued > LIMITS.queued) return this.unread(peer, `has more than ${LIMITS.queued} bytes it did not read`);
-    if (this.queued > LIMITS.allQueued) {
-      let most = peer;
-      for (const p of this.peers.values()) if (p.queued > most.queued) most = p;
-      this.unread(most, `has the most of the ${this.queued} bytes not read on the bus (at most ${LIMITS.allQueued})`);
-      if (most === peer) return;
-    }
+    if (!this.bound(peer)) return;
     peer.out = peer.out.then(
       () =>
         conn.send(bytes, []).then(() => {
@@ -475,9 +475,27 @@ export class Bus {
     peer.out.catch(() => this.drop(peer));
   }
 
-  /** `peer` does not read what it is sent (`why`): it is closed, and what waits for it no longer counts. */
+  /**
+   * Whether `peer` stays open: one the bus holds more than LIMITS.queued for (not read, a message not at its end) is
+   * closed; past LIMITS.allQueued of all connections, the one it holds the most for is.
+   */
+  private bound(peer: Peer): boolean {
+    const held = (p: Peer): number => p.queued + p.partial;
+    if (held(peer) > LIMITS.queued) {
+      this.unread(peer, `has more than ${LIMITS.queued} bytes it did not read${peer.partial ? ' or finish' : ''}`);
+      return false;
+    }
+    if (this.queued <= LIMITS.allQueued) return true;
+    let most = peer;
+    for (const p of this.peers.values()) if (held(p) > held(most)) most = p;
+    this.unread(most, `has the most of the ${this.queued} bytes ${most.partial > most.queued ? 'held' : 'not read'} on the bus (at most ${LIMITS.allQueued})`);
+    return most !== peer;
+  }
+
+  /** `peer` does not read what it is sent, or finish what it sends (`why`): it is closed, and what the bus held for it no longer counts. */
   private unread(peer: Peer, why: string): void {
-    this.log(`bus: process ${peer.pid}${peer.name ? ` (${peer.name})` : ''} does not read what it is sent (it ${why}): its connection is closed`);
+    const what = peer.partial > peer.queued ? 'does not finish the message it sends' : 'does not read what it is sent';
+    this.log(`bus: process ${peer.pid}${peer.name ? ` (${peer.name})` : ''} ${what} (it ${why}): its connection is closed`);
     this.drop(peer);
   }
 

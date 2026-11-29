@@ -509,6 +509,35 @@ describe('session bus: connections (bus.ts)', () => {
     assert.equal((await w.bus('GetId')).type, RETURN);
     assert.ok(bus.queued < 31 * LIMITS.message);
   });
+
+  it('a message not sent to its end counts with the bytes not read: the one that holds the most goes first, logged', async () => {
+    const { bus, logs, c: w } = await setup(5);
+    // Each sends all but the last byte of a call of a message's size: about 1 MiB the bus holds for it.
+    const half = (c: Peer): void => {
+      const m = c.encode({ type: CALL, path: '/', member: 'M', dest: w.name, sig: 'ay', body: [new Uint8Array(LIMITS.message - 1024)] });
+      c.write(m.subarray(0, m.length - 1));
+    };
+    const senders: Peer[] = [];
+    for (let i = 0; i < 32; i++) {
+      const c = await join(bus, 200 + i);
+      half(c);
+      senders.push(c);
+    }
+    await w.bus('GetId');
+    assert.equal(senders.some((c) => c.closed), false);
+    assert.ok(bus.queued > 31 * LIMITS.message, `${bus.queued} bytes held`);
+    // One more: past 32 MiB, one of them goes; a sender that finishes its message is no longer counted for it.
+    const last = await join(bus, 300);
+    half(last);
+    await until(() => senders.concat(last).some((c) => c.closed), 'one closed');
+    assert.ok(bus.queued <= LIMITS.allQueued, `${bus.queued} bytes held`);
+    assert.match(logs.join('\n'), /process \d+ \(:1\.\d+\) does not finish the message it sends \(it has the most of the \d+ bytes held on the bus \(at most 33554432\)\)/);
+    const open = senders.find((c) => !c.closed)!;
+    const before = bus.queued;
+    open.write(new Uint8Array(1));
+    await open.bus('GetId');
+    assert.ok(bus.queued < before - LIMITS.message / 2, `${before} then ${bus.queued}`);
+  });
 });
 
 describe('session bus: the file chooser portal (portal.ts)', () => {
