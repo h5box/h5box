@@ -335,6 +335,20 @@ export default async function ({ page, step, assert, root, browserName }) {
       assert.deepEqual(l.buttons, [], 'trying again does not help');
     });
 
+    await step('desktop page: at a plain http address that is not localhost, it says to open it at https, not to send headers', async () => {
+      // No test reaches this machine by another address: the page is told what a browser tells it there, that it is no
+      // secure context (http://<an address of the LAN>:8080 on a phone; no header isolates such a page).
+      const q = await open();
+      await q.addInitScript(() => Object.defineProperty(window, 'isSecureContext', { value: false }));
+      await q.goto(at(plain, '?lang=en'));
+      await until(q, 'failed', () => document.documentElement.dataset.state === 'failed');
+      const l = await q.evaluate(look);
+      assert.equal(l.step, 'This address is not a secure connection, so the computer cannot start.');
+      assert.match(l.detail, /starts with https:\/\/.*localhost.*not a secure context/, l.detail);
+      assert.doesNotMatch(l.detail, /must send the headers/);
+      assert.deepEqual(l.buttons, [], 'trying again does not help');
+    });
+
     await step('desktop page: a file that did not come is named (the kernel worker, the display), and the retry works', async () => {
       const q = await open();
       // Not on the server (404: the site's administrator, no retry), or not downloaded (the network: a retry); in lines none of which is a word or two.

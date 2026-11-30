@@ -156,6 +156,29 @@ describe('kernel link over a port', () => {
     assert.ok(err.message.startsWith(`${NO_SHARED_MEMORY} in this page: it is not cross-origin isolated. Serve this page with "Cross-Origin-Opener-Policy`));
     assert.match(err.message, /boot\(\{ frame \}\)\) whose page is served with "Document-Isolation-Policy: isolate-and-require-corp"/);
   });
+
+  it('a page that is not a secure context: said so, with https or localhost as the way out, not the headers', () => {
+    // As a browser has it at a plain http address other than localhost, where no header isolates a page.
+    const g = globalThis as { isSecureContext?: boolean };
+    const had = Object.getOwnPropertyDescriptor(g, 'isSecureContext');
+    Object.defineProperty(g, 'isSecureContext', { value: false, configurable: true });
+    try {
+      const why = sharedMemoryMissing();
+      assert.equal(why, 'it is not a secure context');
+      const err = noSharedMemory(why!);
+      assert.equal(err.code, 'EOPNOTSUPP');
+      assert.ok(err.message.startsWith(`${NO_SHARED_MEMORY} in this page: it is not a secure context. Open this page at an https address, or at localhost`), err.message);
+      assert.doesNotMatch(err.message, /Cross-Origin-Opener-Policy|Document-Isolation-Policy/);
+      const framed = noSharedMemory(why!, 'http://box.example/frame.html');
+      const start = `${NO_SHARED_MEMORY} in the frame http://box.example/frame.html: it is not a secure context. Open the frame page and the page that embeds it at an https address`;
+      assert.ok(framed.message.startsWith(start), framed.message);
+    } finally {
+      if (had) Object.defineProperty(g, 'isSecureContext', had);
+      else delete g.isSecureContext;
+    }
+    // A secure context that is not isolated: the headers, as before.
+    assert.equal(sharedMemoryMissing(), 'it is not cross-origin isolated');
+  });
 });
 
 describe('portals of a box whose origin is elsewhere', () => {

@@ -46,7 +46,7 @@
   单个文件换 `test:unit`、`test:integration` 的通配或 `test:e2e` 的 `STEPS=`、`STEP_FILES=`；程序包解进 `demo/apps/`。
 - 测试：共用用例 `tests/integration/*-cases.ts`（Node 和浏览器都跑），环境 `http-box.ts`；夹具 `tests/fixtures/<名>/`
   （lockfile 入库，`tools/nodejs/fetch-fixtures.mjs` 取，缺了就跳过）；对真实互联网的手工检查 `tests/e2e/demo-smoke.mjs`。
-- 运行环境：页面（或 frame）要跨源隔离；没有共享内存时 boot() 当即以 `EOPNOTSUPP` 拒绝（按 `code` 判断）或回退到精简 box。
+- 运行环境：页面（或 frame）要跨源隔离且是安全上下文（https 或 localhost）；否则 boot() 以 `EOPNOTSUPP` 拒绝或回退到精简 box。
   测的 WebKit 是 Linux 构建（矩阵见 architecture.md“浏览器差异”）；真 Safari 与移动版没测。
 - 排查卡住：`boot({ trace: true })` 打印每个系统调用；`box.processes()` 的 `threads`（`request` 是内核没接手，`response`
   是线程没取走）；`dmesg` 的 `waitAsync:` 行；`KernelOptions.stats` 记调用与耗时；池子 `KernelService.workerPool()`。

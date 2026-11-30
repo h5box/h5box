@@ -38,6 +38,9 @@ const WORDS = {
     failed: '电脑没能启动，请重试。',
     unsupported: '这个浏览器打不开这台电脑。请换用新版的 Chrome、Edge 或 Firefox。',
     unsupportedWhy: '需要 WebAssembly 与共享内存（SharedArrayBuffer）。',
+    insecure: '这个地址不是安全连接，电脑启动不了。',
+    insecureWhy:
+      '请用 https:// 开头的地址打开；在提供这个网站的那台机器上，也可以用 localhost。给网站管理员：http 的非本机地址不是安全上下文，浏览器不给跨源隔离，响应头发对了也一样。',
     isolation: '这个网站的设置不对，电脑启动不了。',
     isolationWhy:
       '给网站管理员：页面没有跨源隔离。服务器要发 Cross-Origin-Opener-Policy: same-origin 与 Cross-Origin-Embedder-Policy: require-corp 两个响应头。',
@@ -86,6 +89,9 @@ const WORDS = {
     failed: 'The computer could not start. Please try again.',
     unsupported: 'This browser cannot run this computer. Please use a recent Chrome, Edge or Firefox.',
     unsupportedWhy: 'It needs WebAssembly and shared memory (SharedArrayBuffer).',
+    insecure: 'This address is not a secure connection, so the computer cannot start.',
+    insecureWhy:
+      'Open it at an address that starts with https://, or at localhost on the machine that serves it. For the site\'s administrator: a page at a plain http address other than localhost is not a secure context, and browsers isolate none of those, whatever headers it is served with.',
     isolation: 'This site is not set up right, so the computer cannot start.',
     isolationWhy:
       'For the site\'s administrator: the page is not cross-origin isolated. The server must send the headers Cross-Origin-Opener-Policy: same-origin and Cross-Origin-Embedder-Policy: require-corp.',
@@ -196,7 +202,11 @@ async function explain(err: unknown): Promise<Failure> {
 /** What the browser lacks for a box, before trying. */
 function preflight(): void {
   if (typeof WebAssembly !== 'object' || typeof Atomics !== 'object') throw new Failure(T.unsupported, false, T.unsupportedWhy);
-  if (!crossOriginIsolated) throw window.top !== window ? new Failure(T.framed, false) : new Failure(T.isolation, false, T.isolationWhy);
+  if (!crossOriginIsolated) {
+    if (window.top !== window) throw new Failure(T.framed, false);
+    // A plain http address other than localhost: no header isolates it, so the headers are not what to put right.
+    throw isSecureContext ? new Failure(T.isolation, false, T.isolationWhy) : new Failure(T.insecure, false, T.insecureWhy);
+  }
   if (typeof SharedArrayBuffer !== 'function') throw new Failure(T.unsupported, false, T.unsupportedWhy);
 }
 
