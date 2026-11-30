@@ -889,16 +889,17 @@ await box.display.input([{ type: 'text', text: 'ls -l\n' }]);                   
   （`InputMethodController::DeleteSurroundingText` 的 `before > 0 && selection_start > 0`），空的 textarea 上不删，也没有 `beforeinput` 与
   `input`，页面只见到那一对 229。原先 textarea 每次提交后清空，这样的删除到不了程序：退格走这个调用的输入法退格不起作用——AOSP 的
   LatinIME 就走它（没有选区时只在老程序、`TYPE_NULL` 的框、不知道光标位置三种情形发按键，其余 `deleteTextBeforeCursor`，光标前没字
-  也照调；`InputLogic.java`、`RichInputConnection.java`，读的是 LineageOS 21 的镜像；Gboard 不开源，没法读）；点候选词成了 `pyt` 接
-  `Python`（真机截图里见过 `pytPython`，是不是这样来的等用户确认）。组字盖住光标前的字有两种来法：选区先挪过去（CDP 的
+  也照调；`InputLogic.java`、`RichInputConnection.java`，读的是 LineageOS 21 的镜像；Gboard 不开源，没法读）；点候选词时靠它删掉已打字母的输入法，
+  程序里会成 `pyt` 接 `Python`（推断，没读到哪个输入法这样写）。**没有真机现象**：11-30 真机截图里的那一行 `pytPython` 用户说是手误，
+  那台手机（Android 的 Edge，输入法没说）改之前退格就正常。组字盖住光标前的字有两种来法：选区先挪过去（CDP 的
   `replacementStart/End`），或选区不动、只标出范围（Android 的 `setComposingRegion`：Blink 的 `SetCompositionFromExistingText` 发一个不带字的
   `compositionstart` 与带着原有文字的 `compositionupdate`，不动选区、没有 `input`）；后一种按组字的文字比选区处多出的长度认，只标不改
   就放手的什么也不发。顺带核对到的：`autocomplete="off"` 在 Android 上成 `TYPE_TEXT_FLAG_NO_SUGGESTIONS`（`ImeUtils.java`），LatinIME 据此
   不出候选（`InputAttributes.java`；别的输入法可以不理）；输入法提交单独一个 `"\n"` 时 Chromium 改发回车的按键
   （`ThreadedInputConnection.java`）。**验证到哪**：`99-display-ime-mobile.mjs` 用浏览器自己的删除（`keyCode` 229 的键带编辑命令
   `DeleteBackward`，可信事件）、CDP 的组字与 `insertText` 造这些序列，`setComposingRegion` 那一种是页面里造的事件；桌面的 Chromium 在空
-  textarea 上照样发 `beforeinput`，Android 那种“什么也不发”造不出来，是读源码的结论；真机没验，哪些输入法这样删字也只读到 LatinIME
-  一家。程序的文字没有放进 textarea（那要与程序的内容一直对得上，见“以后”），输入法读到的光标前文字只有空格：靠上文联想、按句首
+  textarea 上照样发 `beforeinput`，Android 那种“什么也不发”造不出来，是读源码的结论；哪些输入法这样删字只读到 LatinIME
+  一家，没有一台真机上见过；改后的构建 11-30 17:31 换到演示站，用户的手机上还没再试（要看原来好使的没被弄坏）。程序的文字没有放进 textarea（那要与程序的内容一直对得上，见“以后”），输入法读到的光标前文字只有空格：靠上文联想、按句首
   自动大写的得不到上文，同以前。
 - **按键与文字不重复**：没有组字时普通的键照旧经 `wl_keyboard`（程序自己按键表出字），而且照旧 `preventDefault`，于是不再进 textarea、
   没有 `input`；输入法的键不发给程序也不 `preventDefault`：组字中的（`isComposing`）与开始组字的那个（`keyCode` 229，它在 `compositionstart`
