@@ -875,6 +875,12 @@ await box.display.input([{ type: 'text', text: 'ls -l\n' }]);                   
   误松开，所以改为听 `focusout`：离开的是屏幕元素或 textarea、去的不是这两者之一，才算失焦（去页面上的按钮时 `relatedTarget` 是那个按钮，
   frame 里去 frame 外时是 null，都算）。D 节的推断（“焦点在屏幕内”算有键盘）就此核实。其余原型的结果：textarea 上的 `keydown` 冒泡到屏幕元素
   的监听；被 `preventDefault` 的键不往 textarea 里放字；拿掉 textarea 前先把焦点给屏幕元素，`focusout` 的 `relatedTarget` 是屏幕元素。
+- **软键盘（手机）**：软键盘的键常常不带 `code`（`key` 是 `Enter`、`ArrowLeft`、`Backspace`，iOS 是 `UIKeyInputLeftArrow` 一类）：`code` 为空而
+  `key` 本身是键表里的名字时，页面当即发按下与松开（它的 `keyup` 可能不来或对不上）。输入法不经组字的编辑（`beforeinput` 的 `insertLineBreak`、
+  `insertParagraph`、带换行的 `insertText`、`deleteContentBackward`、`deleteContentForward`；Gboard 的回车与退格是 `keyCode` 229 之后来这个）
+  成回车、退格、删除的按键，不留在 textarea 里。只在 Chromium 的手机设备描述下用合成的事件序列验证（`99-display-ime-mobile.mjs`），真机没验；
+  只移动选区的光标操作（空格滑动、触控板）到不了程序；程序没启用 text-input 时没有 textarea、软键盘不弹。开发者视图的 xterm.js 同样把收不到键的
+  换行与删除改送回车与退格（`demo/main.ts`）。
 - **按键与文字不重复**：没有组字时普通的键照旧经 `wl_keyboard`（程序自己按键表出字），而且照旧 `preventDefault`，于是不再进 textarea、
   没有 `input`；输入法的键不发给程序也不 `preventDefault`：组字中的（`isComposing`）与开始组字的那个（`keyCode` 229，它在 `compositionstart`
   之前、还不是 `isComposing`）。所以一个字要么是按键、要么是 `commit_string`，不会两样都到。组字：每个 `input` 事件（组字中，或 `inputType`

@@ -191,6 +191,7 @@ flowchart TB
 - `docs/node-{addons,async-context,sqlite}.md`：Node 子项目的专题（导航见 `src/nodejs/AGENTS.md`）。
 - `tests/programs/native/README.md`：在真实 Linux 上编测试程序、核对期望。
 - 子项目的 `AGENTS.md`：`gateway/`、`relay/`、`src/nodejs/`、`src/agent/`、`tools/toolchain/rust/`。
+- `docs/handover.md`：主会话的交接（11-30）：停在哪、接下来、等用户定的事，合入、回归、部署、发版的做法，红线与待办。
 - `README.md`：简介、快速开始、嵌入方法；保持精简，不随功能更新。`CLAUDE.md`：工作流约定。
 - `docs/demo.png`：演示页截图（README 引用）。`LICENSE`、`NOTICE`：Apache-2.0 与第三方材料的说明。
 
@@ -272,7 +273,7 @@ flowchart TB
   用户 Windows 主机的 `gh` 建草稿（`--target <全哈希>`，公开时打轻量标签；容器推标签 403）、核对再发（每次单独授权，删临时文件）。
 - 踩坑：单元测试里 MessageChannel 不关，test runner 不退出；BusyBox ash 前台跑 applet 不起新进程，按进程个数写的断言要分 shell。
 - 11-22 14:39 踩坑（显示）：WebKit 的 Worker 无 WebGL，26.6 没有 moveBefore；Firefox 不让画布跨源进出隔离文档，偶尔读不出带共享内存的消息。
-- 环境（11-16 04:45 授权，已延到 11-30）：工作站是用户 Windows 主机里的 WSL（Docker，24 核与内存共用）：主会话加子代理
+- 环境（11-16 04:45 授权，已延到 12-01 05:50）：工作站是用户 Windows 主机里的 WSL（Docker，24 核与内存共用）：主会话加子代理
   合计最多 16 个核、容器可同时跑（11-19 用户放宽；是 0-15 号线程，即 8 个物理核）；WSL 的文件缓存不还给 Windows，临时目录和大文件
   用完即删。一切在 `~/h5box-toolchain/` 和 Docker 里（名字以 `h5box-` 开头），不改动宿主。演示 `demo-w8/`（容器 `h5box-demo`，回环
   8080/8090/8091）；回归入口 `w11-regress/regress.sh <源码包> <sha256> [参数]`（缓存 `cache/`、结果 `results/`），
@@ -294,4 +295,4 @@ flowchart TB
   被丢，在回归快跑完、机器几乎空闲时出现）：压测除了加负载也要试空载串行；推测的原因要拿跟踪日志核实（这一批四条里三条推测不对）。
 - 11-30 04:48 踩坑（proc 道）：“杀线程时内核等宿主 Worker 停下”已退回：浏览器里每个 Worker 的终止要串行等约 100 ms，
   被杀线程持锁的窗口却没关上（只收窄，Chromium 的探针仍丢）；留下的是共享 env 的 CAS 解锁与奇数序号修复。
-- 11-30 07:16 踩坑（显示）：屏幕端口的键盘词与桌面的调用不保次序：词随调用补发、显示按序号只认一次；压住调用等布局让后来的键抢先，别再用。
+- 11-30 10:12 用户定：子代理只改不提交（它们的提交会被权限检查拒绝），由主会话审过后提交；不换写法绕过。
