@@ -13,9 +13,9 @@ import { after, describe, it } from 'node:test';
 import { WorkerLink } from '../../src/api/link.ts';
 import { AgentToolkit, runClaudeTool, runTool } from '../../src/agent/index.ts';
 import { LiteBox, LiteShell, startLite } from '../../src/lite/box.ts';
-import { dirClock, READ_MAX } from '../../src/lite/dirfs.ts';
+import { dirClock, DirFs, READ_MAX } from '../../src/lite/dirfs.ts';
 import { serveLite } from '../../src/lite/service.ts';
-import { RECHECK_MS } from '../../src/shared/dir-access.ts';
+import { handleAccess, RECHECK_MS } from '../../src/shared/dir-access.ts';
 import { fakeDirHandle, type FakeOptions } from '../integration/dir-handle.ts';
 
 const boxes: LiteBox[] = [];
@@ -410,6 +410,37 @@ describe('lite box: mounted directories', () => {
     // just-bash's commands say "No such file or directory" whatever reading failed with.
     assert.notEqual((await t.sh('head -c 1 huge.bin')).code, 0);
     assert.equal(t.count('getFile'), reads);
+  });
+
+  it('reads a file that another writer is replacing whole right then: its snapshot is taken again', async () => {
+    const dir = tempDir({ 'a.txt': 'one\n', 'b.txt': 'two\n' });
+    // The reads of a snapshot that fail as Chromium's do while a createWritable() elsewhere closes on the file. The
+    // directory's own access here, not the page's over a port: a File cloned on the way loses what the test did to it.
+    let reads = 0;
+    let fail = (_n: number): boolean => false;
+    const calls = new Map<string, number>();
+    const handle = fakeDirHandle(dir, { calls, reading: () => (fail(++reads) ? 'NotFoundError' : undefined) });
+    const d = await DirFs.open(await handleAccess(handle, false), false, '/mnt');
+    const snapshots = (): number => calls.get('getFile') ?? 0;
+    const text = async (p: string): Promise<string> => new TextDecoder().decode(await d.readFileBuffer(p));
+    // The snapshots a read takes when none fails.
+    let before = snapshots();
+    assert.equal(await text('/b.txt'), 'two\n');
+    const plain = snapshots() - before;
+    // The first read fails: the file as it is all the same, from one snapshot more.
+    [reads, fail, before] = [0, (n) => n === 1, snapshots()];
+    assert.equal(await text('/a.txt'), 'one\n');
+    assert.deepEqual([reads, snapshots() - before], [2, plain + 1], 'read again, from one snapshot more');
+    // Every read failing so: an error after three snapshots more, not a loop.
+    [reads, fail, before] = [0, () => true, snapshots()];
+    await assert.rejects(text('/b.txt'), /NotFoundError/);
+    assert.deepEqual([reads, snapshots() - before], [4, plain + 3], 'four reads, three snapshots more');
+    // A file that is gone: not there at its snapshot, and nothing read.
+    fs.rmSync(path.join(dir, 'a.txt'));
+    [reads, fail] = [0, () => false];
+    tick();
+    await assert.rejects(text('/a.txt'), /ENOENT/);
+    assert.equal(reads, 0);
   });
 
   it('mounts on a directory (made if missing), not on /, a file, twice, or inside another mount; unmounts what is not in use', async () => {

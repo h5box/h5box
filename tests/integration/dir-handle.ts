@@ -166,15 +166,18 @@ class FakeFile implements FileHandleLike {
     const file = new File([blob], this.name, { lastModified: Math.floor(st.mtimeMs) });
     const { reading } = this.o;
     if (!reading) return file;
-    // The box reads a part of it at a time: slice().arrayBuffer().
-    const slice = file.slice.bind(file);
-    file.slice = (...range) => {
-      const part = slice(...range);
-      const why = reading(this.at);
-      if (why) part.arrayBuffer = () => Promise.reject(dom(why));
-      return part;
+    // The full box reads a part of it at a time (slice().arrayBuffer()), the lite box all of it (arrayBuffer()).
+    const failing = <B extends Blob>(blob: B): B => {
+      const read = blob.arrayBuffer.bind(blob);
+      blob.arrayBuffer = () => {
+        const why = reading(this.at);
+        return why ? Promise.reject(dom(why)) : read();
+      };
+      return blob;
     };
-    return file;
+    const slice = file.slice.bind(file);
+    file.slice = (...range) => failing(slice(...range));
+    return failing(file);
   }
 
   async createWritable(options: { keepExistingData?: boolean } = {}): Promise<WritableLike> {

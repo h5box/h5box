@@ -58,6 +58,18 @@ export function fsError(err: unknown, how: { busy?: string; own?: boolean } = {}
 }
 
 /**
+ * Whether `err` is what the read of a file's snapshot (getFile()) fails with while the file is there: the file
+ * changed outside since the snapshot was taken (NotReadableError), or another writer's createWritable() is replacing
+ * it right then (NotFoundError: Chromium, 9 in 100 reads of a file the page writes over and over). Both boxes take
+ * the snapshot again then, at most SNAPSHOT_RETAKES times a read; a file that is gone fails at its new snapshot.
+ */
+export function snapshotUnreadable(err: unknown): boolean {
+  const name = (err as { name?: string })?.name;
+  return name === 'NotReadableError' || name === 'NotFoundError';
+}
+export const SNAPSHOT_RETAKES = 3;
+
+/**
  * Whether `handle` is the browser's own FileSystemHandle, of a directory or a file (of this realm: the
  * page's, or that of the kernel's worker it was cloned into), not an object of the embedder's with its
  * interface (DirHandleLike, FileHandleLike). Only the browser's can be cloned into a worker, its errors mean

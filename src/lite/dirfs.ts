@@ -20,7 +20,7 @@
 
 import type { CpOptions, CreateExclusiveOptions, FileContent, FsStat, IFileSystem, MkdirOptions, RmOptions } from 'just-bash/browser';
 import type { MountInfo } from '../api/h5box.ts';
-import { portAccess, RECHECK_MS, type DirAccess } from '../shared/dir-access.ts';
+import { portAccess, RECHECK_MS, SNAPSHOT_RETAKES, snapshotUnreadable, type DirAccess } from '../shared/dir-access.ts';
 import { DirGroup, joinGroups, keyedOverlap, type DirOverlap, type KeyedOverlap } from '../shared/dir-overlap.ts';
 import { E, errnoName, KError } from '../shared/errno.ts';
 import type { LinkFs } from './linkfs.ts';
@@ -361,7 +361,7 @@ export class DirFs implements IFileSystem {
       const tooLarge = (size: number): Error =>
         bashError(E.FBIG, 'read', this.shown(names), `a lite box reads a file of a mounted directory whole, up to ${READ_MAX >> 20} MiB; this one has ${size} bytes`);
       if (e.size > READ_MAX) throw tooLarge(e.size);
-      // Changed since the snapshot was taken (NotReadableError): once more, as it is now.
+      // Changed since the snapshot was taken, or being replaced right now (snapshotUnreadable()): again, as it is now.
       for (let tries = 0; ; tries++) {
         let file: File;
         try {
@@ -377,7 +377,7 @@ export class DirFs implements IFileSystem {
           this.put(names, { dir: false, size: file.size, mtime: file.lastModified ?? e.mtime });
           return bytes;
         } catch (err) {
-          if (tries > 0 || (err as Error)?.name !== 'NotReadableError') throw storageError(err, 'read', this.shown(names));
+          if (tries === SNAPSHOT_RETAKES || !snapshotUnreadable(err)) throw storageError(err, 'read', this.shown(names));
         }
       }
     });
