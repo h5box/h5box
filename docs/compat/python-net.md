@@ -64,7 +64,7 @@ node bin/h5box.mjs --rootfs demo/rootfs.h5img \
 | `test_asyncio.test_sslproto` | 40 / 27 / 0 / 0 / 13 | 40 / 27 / 0 / 0 / 13 | +0 | 全过（13 条 Windows） |
 | `test_asyncio.test_staggered` | 7 / 7 / 0 / 0 / 0 | 7 / 7 / 0 / 0 / 0 | +0 | 全过 |
 | `test_asyncio.test_streams` | 76 / 73 / 0 / 3 / 0 | **76 / 76 / 0 / 0 / 0** | **+3** | 全过（修 `127.0.0.1` 与 `::1` 同端口共存） |
-| `test_asyncio.test_subprocess` | 86 / 45 / 0 / 0 / 41 | 86 / 45 / 0 / 0 / 41 | +0 | 全过（41 条缺 `pidfd_open`） |
+| `test_asyncio.test_subprocess` | 86 / 45 / 0 / 0 / 41 | 86 / 45 / 0 / 0 / 41 | +0 | 全过（41 条缺 `pidfd_open`；11-30 工具链补了 `pidfd_open`，这 41 条现在跑到并通过，[python-fs.md](python-fs.md)第九节） |
 | `test_asyncio.test_taskgroups` | 96 / 96 / 0 / 0 / 0 | 96 / 96 / 0 / 0 / 0 | +0 | 全过 |
 | `test_asyncio.test_tasks` | 1110 / 1109 / 0 / 0 / 1 | 1110 / 1109 / 0 / 0 / 1 | +0 | 全过（1 条需 pydebug） |
 | `test_asyncio.test_threads` | 6 / 6 / 0 / 0 / 0 | 6 / 6 / 0 / 0 / 0 | +0 | 全过 |

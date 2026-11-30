@@ -1,0 +1,124 @@
+open pid 0: -1 EINVAL
+open pid -1: -1 EINVAL
+open missing pid: -1 ESRCH
+open flags 1: -1 EINVAL
+self cloexec: 1
+self accmode: 2 nonblock: 0
+self link: anon_inode:[pidfd]
+self read: -1 EINVAL
+self lseek: -1 ESPIPE
+self poll: 0
+waitid self: -1 ECHILD
+self signal 0: 0
+self signal 0 thread: 0
+self signal flags 8: -1 EINVAL
+self signal flags 3: -1 EINVAL
+self info code 1: 0
+self info code -1: 0
+self info code -6: 0
+self info code 1 process group: -1 EPERM
+self signal -1: -1 EINVAL
+self signal 65: -1 EINVAL
+signal bad fd: -1 EBADF
+signal a /proc dir: 0
+waitid a /proc dir: -1 EBADF
+signal a pipe: -1 EBADF
+waitid a pipe: -1 EBADF
+waitid fd -1: -1 EINVAL
+waitid fd 999: -1 EBADF
+dup cloexec: 0
+child poll running: 0
+child waitid running: none code=0 status=0
+child signal 0: 0
+child info code 1: -1 EPERM
+child info code -1: 0
+child process group, not its leader: -1 ESRCH
+child process group, its leader: 0
+child process group, info code 1: -1 EPERM
+epoll add: 0
+epoll before exit: 0
+select before exit: 0
+child poll after exit: 1
+epoll after exit: 1
+select after exit: 1
+signal a zombie: 0
+waitid WNOWAIT: child code=1 status=7
+waitid reap: child code=1 status=7
+poll after reap: 17
+waitid again: -1 ECHILD
+signal after reap: -1 ESRCH
+wait4 after reap: -1 ECHILD
+signal SIGTERM: 0
+waitid killed: child code=2 status=15
+nonblock flag: 1
+waitid nonblock running: -1 EAGAIN
+waitid nonblock exited: child code=1 status=3
+waitid grandchild: -1 ECHILD
+grandchild poll running: 0
+grandchild poll exited: 1
+forked watcher: 1
+waitid in the parent: child code=1 status=0
+preadv2 -1 flags 0x0: 4 pos=6 size=10
+preadv2 -1 flags 0x1: 4 pos=6 size=10
+preadv2 -1 flags 0x2: 4 pos=6 size=10
+preadv2 -1 flags 0x4: 4 pos=6 size=10
+preadv2 -1 flags 0x8: -1 EOPNOTSUPP pos=2 size=10
+preadv2 -1 flags 0x10: 4 pos=6 size=10
+preadv2 -1 flags 0x20: 4 pos=6 size=10
+preadv2 -1 flags 0x200: -1 EOPNOTSUPP pos=2 size=10
+preadv2 -1 flags 0x18: -1 EOPNOTSUPP pos=2 size=10
+preadv2 -1 flags 0x30: -1 EINVAL pos=2 size=10
+preadv2 -1 flags 0x38: -1 EINVAL pos=2 size=10
+pwritev2 -1 flags 0x0: 4 pos=6 size=10
+pwritev2 -1 flags 0x1: 4 pos=6 size=10
+pwritev2 -1 flags 0x2: 4 pos=6 size=10
+pwritev2 -1 flags 0x4: 4 pos=6 size=10
+pwritev2 -1 flags 0x8: -1 EOPNOTSUPP pos=2 size=10
+pwritev2 -1 flags 0x10: 4 pos=14 size=14
+pwritev2 -1 flags 0x20: 4 pos=6 size=10
+pwritev2 -1 flags 0x200: -1 EOPNOTSUPP pos=2 size=10
+pwritev2 -1 flags 0x18: -1 EOPNOTSUPP pos=2 size=10
+pwritev2 -1 flags 0x30: -1 EINVAL pos=2 size=10
+pwritev2 -1 flags 0x38: -1 EINVAL pos=2 size=10
+preadv2 at 3: 4 pos=2 size=10
+pwritev2 at 3: 4 pos=2 size=10
+pwritev2 at 3 on O_APPEND: 4 pos=2 size=14
+pwritev2 at 3 on O_APPEND with NOAPPEND: 4 pos=2 size=10
+pwritev2 at 3 with APPEND: 4 pos=2 size=14
+preadv2 at -2: -1 EINVAL pos=2 size=10
+pwritev2 at -2: -1 EINVAL pos=2 size=10
+pwritev2 on O_RDONLY: -1 EBADF pos=0 size=10
+preadv2 on O_WRONLY: -1 EBADF pos=0 size=10
+preadv2 on a bad fd: -1 EBADF pos=-1 size=0
+pipe preadv2 -1: 4 pos=-1 size=0
+pipe preadv2 at 0: -1 ESPIPE pos=-1 size=0
+pipe preadv2 NOWAIT with data: 2 pos=-1 size=0
+pipe preadv2 NOWAIT empty: -1 EAGAIN pos=-1 size=0
+pipe pwritev2 -1: 4 pos=-1 size=0
+pipe pwritev2 at 5: -1 ESPIPE pos=-1 size=0
+pipe pwritev2 APPEND: 4 pos=-1 size=0
+preadv2 two vectors: 6 234 567 pos=8
+preadv2 at 0: 6 012 345 pos=8
+memfd no seal at -1 flags 0x0: 4 size=10 pos=6
+memfd no seal at 5 flags 0x0: 4 size=10 pos=2
+memfd no seal at -1 flags 0x10: 4 size=14 pos=14
+memfd no seal at 5 flags 0x10: 4 size=18 pos=2
+memfd no seal at -1 flags 0x20: 4 size=18 pos=6
+memfd no seal at 5 flags 0x20: 4 size=18 pos=2
+memfd F_SEAL_GROW at -1 flags 0x0: 4 size=10 pos=6
+memfd F_SEAL_GROW at 5 flags 0x0: 4 size=10 pos=2
+memfd F_SEAL_GROW at -1 flags 0x10: -1 EPERM size=10 pos=2
+memfd F_SEAL_GROW at 5 flags 0x10: -1 EPERM size=10 pos=2
+memfd F_SEAL_GROW at -1 flags 0x20: 4 size=10 pos=6
+memfd F_SEAL_GROW at 5 flags 0x20: 4 size=10 pos=2
+memfd F_SEAL_WRITE at -1 flags 0x0: -1 EPERM size=10 pos=2
+memfd F_SEAL_WRITE at 5 flags 0x0: -1 EPERM size=10 pos=2
+memfd F_SEAL_WRITE at -1 flags 0x10: -1 EPERM size=10 pos=2
+memfd F_SEAL_WRITE at 5 flags 0x10: -1 EPERM size=10 pos=2
+memfd F_SEAL_WRITE at -1 flags 0x20: -1 EPERM size=10 pos=2
+memfd F_SEAL_WRITE at 5 flags 0x20: -1 EPERM size=10 pos=2
+memfd O_APPEND at 3: 4 pos=2 size=14
+memfd O_APPEND at 3 NOAPPEND: 4 pos=2 size=14
+memfd O_APPEND at -1 NOAPPEND: 4 pos=6 size=14
+memfd O_APPEND at -1: 4 pos=18 size=18
+pidfd ok

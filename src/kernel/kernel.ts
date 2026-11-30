@@ -75,6 +75,9 @@ import { installSendfileSyscall } from './sys/sendfile.ts';
 // --- python (begin) ---
 import { installWaitidSyscall } from './sys/waitid.ts';
 // --- python (end) ---
+// --- pidfd, preadv2 (begin) ---
+import { installPidfdSyscalls } from './sys/pidfd.ts';
+// --- pidfd, preadv2 (end) ---
 // --- signal poll (begin) ---
 import { assignPollWord, growthSeen, setPollWord } from './sigpoll.ts';
 // --- signal poll (end) ---
@@ -406,6 +409,9 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     // --- python (begin) ---
     installWaitidSyscall(this);
     // --- python (end) ---
+    // --- pidfd, preadv2 (begin) ---
+    installPidfdSyscalls(this);
+    // --- pidfd, preadv2 (end) ---
     // --- nodejs (begin) ---
     installSpawnSyscalls(this);
     // --- nodejs (end) ---

@@ -271,7 +271,48 @@ node bin/h5box.mjs --rootfs demo/rootfs.h5img \
   `len` 为 0 与未知 flags 的处理也与 Linux 不同；`removexattr` 一族报 `ENODATA`（原 `EOPNOTSUPP`）；PEP 383 的名字在 inotify、`/proc`
   （环境变量因此在新进程里被改）、符号链接的 `st_size`、Node 宿主目录、`installTree`、`tools/mkimage.mjs` 与盒里 Node 的 fs 绑定这些出口
   上原来仍按 UTF-8 编码；只收文本名字的外部存储（OPFS、目录句柄）现在对这种名字报 `EINVAL`。各有回归测试。
-- **第六节 5 的镜像时间，评估后不改**：标准库与 wheel 的 `.pyc` 都是 unchecked-hash，盒里把 `/usr/lib/python3.14` 全部 `touch` 成
+- **第六节 5 的镜像时间，评估后不改**（后来改了，见第九节）：标准库与 wheel 的 `.pyc` 都是 unchecked-hash，盒里把 `/usr/lib/python3.14` 全部 `touch` 成
   2000-01-01 后 `python3 -c pass` 不重编、不写 `.pyc`，`test_write_python_package` 的打包随之通过；但程序包里的字体数据包
   （`foot-data`、`fonts-noto-sans-sc`、`fonts-office`）带的 fontconfig 缓存是按目录日期 0 做的（`tools/toolchain/font-caches.mjs`），
   镜像换成别的时间 fontconfig 会重读字体、另写缓存。要改，得同时把这些缓存按新日期在工作站重做，交项目所有者定。
+
+## 九、工具链补齐之后（11-30，候选包 `w10/apps-sc1j-tc.tgz`）
+
+第六节 1、3、5 做完了（2、4 维持现状：musl 的 `sched_*` 有意是 `ENOSYS`，程序包不带 `_testcapi`）。Python 在工具链 `h5box-toolchain:sc2` 上重编
+（版本与配方不变，只多了 `python-wali-platform.patch` 里 `libc_ver()` 的一条），已有的 wheel 不重编（`tests/integration/wheels.test.ts` 64 条全过：
+numpy、pandas、matplotlib、pydantic 一族等照常 import 并跑各自的验证）。CPython 3.14.10 的测试集，同一个内核，旧的 `python3.wasm` 与新的各跑一遍（`-j1`，
+旧的那一遍也用新默认时间的镜像）：
+
+| 模块 | 改前（过/败/错/跳过） | 改后 | 变化 |
+| --- | --- | --- | --- |
+| `test_os`（385） | 失败 2、跳过 70 | 失败 0、跳过 72 | `test_fpathconf_bad_fd`、`test_pathconf_negative_fd_uses_fd_semantics` 由失败变为按 musl 的守卫跳过（第六节 1） |
+| `test_posix`（180） | 错误 2、跳过 39 | 错误 1、跳过 37 | `test_makedev` 由错误变通过；`test_pidfd_open`、`test_preadv_flags` 由跳过变通过；还错的 `test_pipe2_c_limits` 要 `_testcapi`；`test_pwritev_flags` 仍跳过（上游的守卫写成 `hasattr(posix, 'os.RWF_SYNC')`，永远是假） |
+| `test_signal`（57） | 失败 2、跳过 14 | 失败 2、跳过 13 | `PidfdSignalTest` 由跳过变通过（它用 `/proc/<pid>` 的目录描述符当 pidfd，内核认）；`test_itimer_prof`、`test_itimer_virtual` 两条原来就败 |
+| `test_asyncio.test_subprocess`（86） | 跳过 41 | 跳过 0 | `SubprocessPidfdWatcherTests` 41 条全过 |
+| `test_asyncio.test_unix_events`（90） | 跳过 1 | 跳过 0 | `PidfdChildWatcherTests.test_pidfd_closed_when_waitpid_raises` 通过 |
+| `test_subprocess`（353） | 跳过 41 | 跳过 41 | 全过，不变 |
+| `test_multiprocessing_main_handling`（39） | 全过 | 全过 | 不变（`test_multiprocessing_fork.test_processes` 太慢：旧的程序包上也在 600 秒的超时里跑不完，没拿来比） |
+| `test_zipfile`（388） | 跳过 3、0 败 | 跳过 3、0 败 | `test_write_python_package` 通过（第六节 5：镜像默认时间） |
+
+**第六节 3 的做法**（内核一侧，行为用真实 Linux 6.18 的输出对过：`tests/programs/musl/pidfd.c` 在 Linux 与盒里打印逐字相同，`pidfd.expected`）：
+
+- `pidfd_open(pid, flags)`：只收 `PIDFD_NONBLOCK`（`O_NONBLOCK`），别的标志 `EINVAL`（含 `PIDFD_THREAD`，没做）；`pid <= 0` 是 `EINVAL`，没有这个进程或不是线程组长是 `ESRCH`；
+  得到的描述符默认 close-on-exec，`F_GETFL` 是 `O_RDWR`，`/proc/self/fd/N` 指向 `anon_inode:[pidfd]`，`read`、`write` 是 `EINVAL`，`lseek` 是 `ESPIPE`。
+  它握着进程本身，不是号码：进程被收走、号码被别的进程用了也不会认错。
+- 进程结束（变僵尸）时 `poll`／`select`／`epoll` 报可读，等父进程回收之后再加 `POLLHUP`；`dup`、`fork` 后同一个对象，行为一致。
+- `waitid(P_PIDFD, fd, …)`：只能等自己的子进程，别的 `ECHILD`；不是 pidfd（`/proc/<pid>` 的目录描述符也不行，同 Linux）是 `EBADF`，`fd < 0` 是 `EINVAL`；描述符带 `O_NONBLOCK` 时不等、得 `EAGAIN`。
+- `pidfd_send_signal(fd, sig, info, flags)`：`flags` 取 0 或 `PIDFD_SIGNAL_THREAD`、`_THREAD_GROUP`、`_PROCESS_GROUP` 之一（最后一个发给以这个 pid 为组号的进程组，进程不是组长时 `ESRCH`）；`info` 里只看 `si_signo`（要等于 `sig`）与 `si_code`
+  （给别的进程、或给整个进程组发时，`si_code >= 0` 或 `SI_TKILL` 是 `EPERM`，在真实 Linux 6.18 上核对过）；对僵尸进程成功，被回收后 `ESRCH`。`/proc/<pid>` 的目录描述符在这个调用里也当 pidfd 用（同 Linux）。
+- `preadv2`/`pwritev2`：偏移 −1 用文件自己的位置并推进，小于 −1 是 `EINVAL`；`RWF_HIPRI`、`RWF_DSYNC`、`RWF_SYNC` 认了不做事；`RWF_APPEND` 把写接到文件尾（偏移被忽略），
+  `RWF_NOAPPEND` 让 `O_APPEND` 的文件按偏移写：实现是调用期间把这个打开文件描述的 `O_APPEND` 置上或去掉、再走文件自己的写（memfd 的封印、配额、租约、外部存储的异步写都照旧；
+  `memfd`、host 目录与目录句柄的挂载上与 Linux 逐项对过，`pidfd.c`、`python-fs.test.ts`）。检查次序同 Linux：未知标志 `EOPNOTSUPP`，两个一起 `EINVAL`，再是 `RWF_NOWAIT` 不支持的 `EOPNOTSUPP`；`RWF_NOWAIT` 在管道与套接字上读空得 `EAGAIN`，在文件上与 tmpfs 一样得 `EOPNOTSUPP`；
+  别的标志（含 `RWF_ATOMIC`、`RWF_DONTCACHE`）`EOPNOTSUPP`。偏移不是 −1 的在管道上 `ESPIPE`。
+  局限：外部存储上的写是异步的，那一次写完成之前，同一个打开文件描述上别的写看到的是临时改过的 `O_APPEND`（没有程序这样用，没测）。
+  对照时发现一处原有的差别（没改）：memfd 封了 `F_SEAL_GROW` 时跨过文件尾的写，Linux 整个 `EPERM`，盒里写到文件尾为止（短写）。
+- 没做、也没有程序要用的：`PIDFD_THREAD`（线程描述符）、`pidfd_getfd`、`clone3(CLONE_PIDFD)`、`PIDFD_GET_INFO` 一类的 ioctl、`/proc/<pid>/fdinfo`。
+  推断：`RWF_NOWAIT` 的“读空得 `EAGAIN`”是进内核之前先 `poll` 一次，两步之间别的读者抢走数据时仍会阻塞（单个读者没这个问题）。
+
+**第六节 5 的做法**：`SOURCE_DATE_EPOCH` 默认取 2000-01-01 00:00:00 UTC（946684800，`tools/image-epoch.mjs`）。不取 1980-01-01：zipfile 按本地时间算年份，西半球的时区里那一刻还是 1979 年；
+2000-01-01 是第八节试过的日期，`.pyc` 是 unchecked-hash 的、不看它。三个数据包的 fontconfig 缓存按这个日期重做（缓存里记着目录的日期，日期不同 fontconfig 就重读目录、另写缓存）：
+`foot-data` 410,229 → 410,300 字节、`fonts-noto-sans-sc` 7,209,006 → 7,209,012、`fonts-office` 3,714,631 → 3,714,632（`--image` 出的 CJK 层 7,244,782 → 7,244,793）；
+同样的输入两次出的包与镜像逐字节相同，`rootfs.test.ts` 核对默认时间与可复现。

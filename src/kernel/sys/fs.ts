@@ -12,6 +12,7 @@ import type { File, Path } from '../fs/file.ts';
 import type { Inode } from '../fs/inode.ts';
 import type { Kernel } from '../kernel.ts';
 import { breakLeases, grantLease } from '../lease.ts';
+import { Socket } from '../net/socket.ts';
 import { Pipe, PipeEnd } from '../pipe.ts';
 import type { Task } from '../task.ts';
 import { sleepOn, type WaitQueue } from '../wait.ts';
@@ -140,6 +141,54 @@ export function installFsSyscalls(k: Kernel): void {
     if (file.flags & A.O_PATH) throw new KError(E.BADF);
     return file.pwriteAsync(k.limits.fitWrite(task, file, pos, data), pos);
   };
+
+  // --- preadv2, pwritev2 (begin) ---
+  // What preadv2/pwritev2 add to a read or write: the flags are checked here (in Linux's order), and a write that
+  // appends (RWF_APPEND) or does not append although the file is O_APPEND (RWF_NOAPPEND) goes through the file's own
+  // write, with O_APPEND of its description set or cleared for the length of the call: its seals, quota, lease and
+  // storage (a memfd's, an external file's) are the file's.
+  const RWF_KNOWN = A.RWF_HIPRI | A.RWF_DSYNC | A.RWF_SYNC | A.RWF_NOWAIT | A.RWF_APPEND | A.RWF_NOAPPEND;
+
+  const rwfFile = (task: Task, fd: number, flags: number, write: boolean): File => {
+    const file = task.proc.fds.get(fd);
+    if (file.flags & A.O_PATH || !(write ? file.writable : file.readable)) throw new KError(E.BADF);
+    // Linux's order (kiocb_set_rw_flags): an unknown flag is not supported, both of append and no-append are invalid, and
+    // RWF_NOWAIT needs a file that can refuse to wait, which a file in a tree (memory, an image, external storage: tmpfs
+    // has none either) cannot.
+    if (flags & ~RWF_KNOWN) throw new KError(E.OPNOTSUPP);
+    if ((flags & (A.RWF_APPEND | A.RWF_NOAPPEND)) === (A.RWF_APPEND | A.RWF_NOAPPEND)) throw new KError(E.INVAL);
+    if (flags & A.RWF_NOWAIT && !(file instanceof PipeEnd || file instanceof Socket)) throw new KError(E.OPNOTSUPP);
+    return file;
+  };
+
+  h[K.rwf_check] = (task, fd: number, flags: number, write: number) => {
+    rwfFile(task, fd, flags, write !== 0);
+    return 0;
+  };
+
+  // `pos` -1: at the file's offset, which moves.
+  h[K.rwf_write] = (task, fd: number, data: Uint8Array, pos: number, flags: number) => {
+    const file = rwfFile(task, fd, flags, true);
+    const append = flags & A.RWF_APPEND ? A.O_APPEND : 0;
+    const saved = file.flags;
+    if (flags & (A.RWF_APPEND | A.RWF_NOAPPEND)) file.flags = (saved & ~A.O_APPEND) | append;
+    const restore = (): void => {
+      file.flags = (file.flags & ~A.O_APPEND) | (saved & A.O_APPEND);
+    };
+    let r: number | Promise<number>;
+    try {
+      r = pos < 0 ? file.write(task, k.limits.fitWrite(task, file, -1, data)) : file.pwriteAsync(k.limits.fitWrite(task, file, pos, data), pos);
+    } catch (err) {
+      restore();
+      throw err;
+    }
+    if (!(r instanceof Promise)) {
+      restore();
+      return r;
+    }
+    return r.finally(restore);
+  };
+  // --- preadv2, pwritev2 (end) ---
 
   h[K.lseek] = (task, fd: number, offset: number, whence: number) => {
     return task.proc.fds.get(fd).seek(offset, whence);

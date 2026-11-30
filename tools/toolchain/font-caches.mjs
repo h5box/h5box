@@ -1,9 +1,11 @@
 // fontconfig's caches of font directories, made as a box would make them, for the data packages that bring fonts
 // (foot-data.mjs, fonts-cjk.mjs, fonts-office.mjs): fontconfig's own fc-cache (build-foot.sh) runs in a kernel under Node on an image of
-// the files, its directories dated 0 as in an image (fontconfig takes the cache of a directory of that time without
-// comparing it; in an image of another time it reads the fonts again and writes caches of its own).
+// the files, its directories dated IMAGE_EPOCH as in an image (a cache holds the time of its directory, and
+// fontconfig takes it only of a directory of that time; in an image of another time it reads the fonts again and writes
+// caches of its own).
 
 import crypto from 'node:crypto';
+import { IMAGE_EPOCH } from '../image-epoch.mjs';
 import { buildImage } from '../mkimage.mjs';
 import { prepareWasm } from '../prepare-wasm.mjs';
 
@@ -23,7 +25,7 @@ export async function fontCaches(fcCache, files, dirs) {
   ];
   const kernel = createKernel({ log: (level, message) => level === 'error' && console.error(`[${level}] ${message}`) });
   try {
-    await mountImage(kernel, buildImage({ entries, level: 0 }).image);
+    await mountImage(kernel, buildImage({ entries, mtime: IMAGE_EPOCH * 1000, level: 0 }).image);
     const r = await run(kernel, { path: '/usr/bin/fc-cache', argv: ['fc-cache', '-f', '-v'], timeoutMs: 120000 });
     if (r.code !== 0) throw new Error(`fc-cache ${r.code === null ? `got signal ${r.signal}` : `exited with ${r.code}`}: ${r.stdout}${r.stderr}`);
     const names = kernel.vfs.resolveInode(kernel.hostCtx, kernel.vfs.root, CACHE_DIR, true, null).readdir(null).map((e) => e.name);

@@ -223,6 +223,19 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
     return { vecs, total };
   };
 
+  /**
+   * What preadv2/pwritev2 refuse because of `flags`: 0 for none (and no call to the kernel for no flags). RWF_NOWAIT, which
+   * the kernel allows on pipes and sockets only, makes the call fail with EAGAIN where it would have to wait.
+   */
+  const rwfRefused = (fd: number, flags: number, write: boolean): number => {
+    if (flags === 0) return 0;
+    const r = n(K.rwf_check, fd, flags, write ? 1 : 0);
+    if (r < 0 || !(flags & A.RWF_NOWAIT)) return r;
+    const ready = call(K.poll, [fd], [write ? A.POLLOUT : A.POLLIN], 0, null);
+    if (typeof ready === 'number') return ready;
+    return (ready as number[])[0] & (write ? A.POLLOUT | A.POLLERR : A.POLLIN | A.POLLHUP | A.POLLERR) ? 0 : -E.AGAIN;
+  };
+
   /** Validates fd open mode when a vectored read/write has zero total bytes. */
   const checkFdAccess = (fd: number, forWrite: boolean): number => {
     const fl = n(K.fcntl, fd, A.F_GETFL, 0);
@@ -755,6 +768,33 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
       }
       return done;
     },
+    // --- preadv2, pwritev2 (begin) ---
+    // As preadv/pwritev, with an offset of -1 for the file's own, and the flags (kernel/sys/fs.ts: rwf_check).
+    SYS_preadv2: (fd, iov, cnt, offset, _poshigh, flags) => {
+      if (offset < -1) return -E.INVAL;
+      const bad = rwfRefused(fd, flags, false);
+      if (bad !== 0) return bad;
+      return offset === -1 ? readv(fd, iov, cnt) : impl.SYS_preadv(fd, iov, cnt, offset);
+    },
+    SYS_pwritev2: (fd, iov, cnt, offset, _poshigh, flags) => {
+      if (offset < -1) return -E.INVAL;
+      const bad = rwfRefused(fd, flags, true);
+      if (bad !== 0) return bad;
+      if (flags & (A.RWF_APPEND | A.RWF_NOAPPEND)) {
+        const parsed = readIovecs(iov, cnt);
+        if (!parsed) return -E.INVAL;
+        const data = new Uint8Array(Math.min(parsed.total, MAX_IO_BYTES));
+        let off = 0;
+        for (const v of parsed.vecs) {
+          const take = Math.min(v.len, data.byteLength - off);
+          data.set(mem.bytes(v.base, take), off);
+          off += take;
+        }
+        return n(K.rwf_write, fd, data, offset, flags);
+      }
+      return offset === -1 ? writev(fd, iov, cnt) : impl.SYS_pwritev(fd, iov, cnt, offset);
+    },
+    // --- preadv2, pwritev2 (end) ---
     SYS_open: (path, flags, mode) => open(A.AT_FDCWD, path, flags, mode),
     SYS_openat: open,
     SYS_creat: (path, mode) => open(A.AT_FDCWD, path, A.O_CREAT | A.O_WRONLY | A.O_TRUNC, mode),
@@ -1313,6 +1353,18 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
     return 0;
   };
   // --- python (end) ---
+  // --- pidfd, preadv2 (begin) ---
+  impl.SYS_pidfd_open = (pid, flags) => n(K.pidfd_open, pid, flags >>> 0);
+  // pidfd_send_signal(pidfd, sig, siginfo_t *info, flags): of the siginfo_t only si_signo (it must be `sig`) and si_code count.
+  impl.SYS_pidfd_send_signal = (fd, sig, info, flags) => {
+    let code: number | null = null;
+    if (info >>> 0 !== 0) {
+      if (mem.i32at(info >>> 0) !== sig) return -E.INVAL;
+      code = mem.i32at((info >>> 0) + 8);
+    }
+    return n(K.pidfd_send_signal, fd, sig, flags >>> 0, code);
+  };
+  // --- pidfd, preadv2 (end) ---
   // --- kernel gaps (begin) ---
   // sendmsg, recvmsg, setsockopt, getsockopt: sockets.ts.
   Object.assign(impl, createSocketSyscalls({ mem, call, n, iovecs }));

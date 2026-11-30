@@ -3,6 +3,7 @@
 // committed, so this test needs no toolchain; see tests/programs/musl/hello.c.
 
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { installFile } from '../../src/node/index.ts';
@@ -87,6 +88,14 @@ describe('a program linked against wali-musl', () => {
     assert.ok(!t.logs.some((l) => l.includes('h5box_dl')), t.logs.join('\n'));
   });
   // --- dynamic loading (end) ---
+
+  // --- pidfd, preadv2 (begin) ---
+  it('pidfd_open, pidfd_send_signal, waitid(P_PIDFD), preadv2 and pwritev2 print what Linux prints (pidfd.c, run on a tmpfs there)', async () => {
+    const r = await t.exec(['musl-pidfd', '/tmp'], { timeoutMs: 60000 });
+    assert.equal(r.code, 0, r.stderr + t.logs.join('\n'));
+    assert.equal(r.stdout, readFileSync(join(PROGRAMS_DIR, '..', 'musl', 'pidfd.expected'), 'utf8'));
+  });
+  // --- pidfd, preadv2 (end) ---
 
   it("ignores a signal set to wali-musl's SIG_IGN (-2)", async () => {
     const r = await t.exec(['musl-hello', 'sigign']);

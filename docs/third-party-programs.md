@@ -737,6 +737,36 @@ WordCraft 另多打一条翻译补丁 `wordcraft-i18n-start-screen.patch`（首�
 
 源码附件 `h5box-apps-0.7.0-source.tar`（1,205,053,440 字节，sha256 `f96f598a70fb267c3ad3e88a87b6ccbabc4b63edf98b25415daeb9dd8b4f7b6f`）照常出、核对（核对脚本 106 项全过，出两遍逐字节相同），没有随 release 上传，与 `archive/` 一起留在工作站 `w50-rel070/out-1`。
 
+### 候选包 `apps-sc1j-tc`（11-30，随下一个版本；终端留边、默认镜像时间、pidfd/preadv2 与 `gles2-demo --resize`）
+
+工作站的 `w10/apps-sc1j-tc.tgz`（175,547,755 字节，sha256 `ed11dd9c96eb2adad525b691c4a24c852ba5a299801eec163a8352cf004ec93d`，`.files.txt` 同目录）= `apps-sc1j.tgz` 只换下表 6 个文件，
+144 个文件里别的 138 个逐字节相同。打法同 sc1j：`tar --sort=name --format=gnu --owner=admin:1000 --group=admin:115 --mtime=@0 … | gzip -n`，同法重打 `apps-sc1j.tgz` 逐字节复现
+（sha256 `64e62d57…771133b`），文件名、次序、属主、权限与时间同底包。这是候选包：最终的包名由并包时定，本段的几件事进下一个版本。
+
+| 换下的文件 | 字节（之前 → 之后） | sha256（之后） |
+| --- | ---: | --- |
+| `python3.wasm`（预处理后，`-O`） | 20,730,828 → 20,729,587 | `4071edc9c3492e3f90904275c5ea1f6061cdd916917a1f4a0bdad7a269b5545c` |
+| `python3-lib.tar.gz` | 12,469,093 → 12,469,611 | `5c7a24745047799a6e7734ca4d2ac070f0956109cbd973a032d518e5594b250a` |
+| `gles2-demo.wasm`（预处理后） | 140,165 → 140,937 | `78be7a969cce074878db5a671db154ac2748accf6a0e2f8126f395461bb19d7e` |
+| `foot-data.tar.gz` | 410,229 → 410,300 | `57d9f7cbd83e99960e4181710945b8c341ffae6934d0391ed62da42a7cb64fb2` |
+| `fonts-noto-sans-sc.tar.gz` | 7,209,006 → 7,209,012 | `bbe6aa43b382cecf52433d273dbc24bcc84837406f74cd34f07e2e516920972a` |
+| `fonts-office.tar.gz` | 3,714,631 → 3,714,632 | `e36dcfc370ee8e578b9ff04e37d010315d6d23baa56a63c1261612b5310e4aab` |
+
+- **Python**：`tools/toolchain/build-python.sh` 在 `h5box-toolchain:sc2`（[toolchain.md](toolchain.md)“现在的镜像”）上编，版本与源码包、补丁照旧（CPython 3.14.10，OpenSSL 3.5.9、SQLite 3.54.1、zlib 1.4、bzip2 1.0.8、
+  XZ 5.8.4、zstd 1.5.7，sha256 同脚本），只多 `python-wali-platform.patch` 里 `libc_ver()` 的一条；链接产物 `python3.wasm` 14,251,668 字节（sha256 `454249a7…b401cb8`）；
+  `python3-dev.tar.gz` 445,623 字节（`9d359b44…ad175857`）不在程序包里，只给交叉编扩展模块。许可与源码附件不变；但 wali-musl 的补丁目录多了一个文件（`wali-musl-pidfd-preadv2.patch`），
+  发版输入里的 `toolchain-<提交>` 要包含它（源码附件的 wali-musl 补丁来自那个提交）。已有的 wheel（numpy、pandas、matplotlib、pydantic 一族等）不重编，
+  `wheels.test.ts` 64 条全过（它们 import 的 libc 符号照旧由解释器导出）。
+- **`gles2-demo`**：`build-gles.sh`（同一个 `WAYLAND_SRC`：`build-wayland.sh`、`build-foot.sh` 之后）在 sc2 上编，链接产物 150,619 字节（sha256 `56a7fb5e…6d18ec`），带 `--resize`；
+  `95-display-gl` 里核对 EGL 改大小三种情形的那一步（原来在程序包上跳过）在 Chromium 里跑到并通过。同一次编出的 `es2gears`、`gles3-check`、`sdl3-gl-demo` 没换进包（没有变化的理由）。
+- **三个数据包**：`foot-data.mjs`、`fonts-cjk.mjs`、`fonts-office.mjs` 用 sc2 上重编的 `fc-cache.wasm`（仍与 `9493badf…ce339412a` 逐字节相同）按新的默认镜像时间重做缓存；
+  `foot.ini` 多了 `pad=6x6`（foot-data 因此多 71 字节）。两次做出的包逐字节相同，`--image` 出的 CJK 层 7,244,793 字节（sha256 `ac598f9a…90e852`）两次也相同。
+- **用候选包的回归**（工作站，`regress.sh` 经 `--plan-file` 只挑相关文件，Chromium 153 与 Firefox 155；结果 `w11-regress/results/w52-c-1130-224426`、`w52-c2-1130-232639`）：单元 6 个文件 157/0；
+  集成 12 个文件（rootfs、musl、python-fs、python、wheels、display、image、gaps、dl、desktop、python-ext、python-net）270 过 1 败，败的是 `python-fs.test.ts` 里我改坏的一行（把另一条 splice 断言的字符串 `"EINVAL"` 也换成了数字），改正后单跑 15/0；
+  Chromium 10 个步骤文件（`95-display-gl`、`92-display-foot`、`99-display-ime`、`99-display-ime-mobile`、`45-python`、`46-wheels`、`99-display-window-fit`、`99-display-webwin`、`99-display-desktop`、`99-desktop-page`）80 过 1 败，
+  Firefox 68 过 1 败，败的都是 `46-wheels` 的字体缓存文件日期还写着 0（改成取默认镜像时间），改正后两种浏览器单跑 6/0；不带程序包的一道 3/0。两种浏览器的“GL resized with no eglMakeCurrent after it”都跑到并通过。
+- 整个构建在工作站 `w52-c-toolchain/`（`build-python.sh`、`build-ws.sh`、`out/` 里是各产物）；源码包是别的批里已有的（Python、OpenSSL、SQLite…的 tarball，gitlab 上 wayland 的下载慢到不能用，复制了 `w48-brand/ws` 与 `w48-rel060` 里同一份，脚本照样按 sha256 核对）。
+
 ## 出附件：`tools/release/`
 
 程序包以及要在盒内使用的桌面条目、图标、fontconfig 配置和脚本，都从 WSL 检出或提交归档生成。

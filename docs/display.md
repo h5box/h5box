@@ -1219,9 +1219,9 @@ box.run('/usr/bin/foot', ['bash']);   // 不给命令时跑 $SHELL（没有就�
 | --- | --- |
 | `/usr/share/fonts/dejavu/` | DejaVu Sans Mono 2.35 的常规、粗体（340,240、331,536 字节）与 `LICENSE`：取自程序包里 matplotlib 的 wheel，与 DejaVu 的发布包逐字节相同。斜体不带，由 fontconfig 把正体斜切 |
 | `/etc/fonts/fonts.conf` | 字体目录（`/usr/share/fonts`、`/usr/local/share/fonts`、`~/.local/share/fonts`）、缓存目录，`monospace`、`sans-serif`、`serif` 都是 DejaVu Sans Mono，灰度抗锯齿、轻微 hinting；最后读 `/etc/fonts/conf.d`（有的话），字体层在那里加自己的目录与回落 |
-| `/var/cache/fontconfig/` | `/usr/share/fonts` 与它下面 `dejavu/` 的缓存（128 与 4,832 字节），按目录日期 0 做的：默认的镜像里 foot 起动时不读字体目录、不写缓存（集成测试核对）。镜像的日期不是 0 时缓存对不上，fontconfig 重读这两个字体、写新的缓存，本机量过起动用时的差别在噪声以内，mkrootfs 不为它特殊处理 |
+| `/var/cache/fontconfig/` | `/usr/share/fonts` 与它下面 `dejavu/` 的缓存（128 与 4,832 字节），按目录日期 `IMAGE_EPOCH`（2000-01-01，默认镜像的时间，[images.md](images.md)“可复现”）做的：默认的镜像里 foot 起动时不读字体目录、不写缓存（集成测试核对）。镜像的日期不是它时缓存对不上，fontconfig 重读这两个字体、写新的缓存，本机量过起动用时的差别在噪声以内，mkrootfs 不为它特殊处理 |
 | `/usr/share/terminfo/f/foot`、`foot-direct` | foot 自己的 terminfo |
-| `/etc/xdg/foot/foot.ini` | 只写与 foot 默认不同的（有 `~/.config/foot/foot.ini` 时读它）：`font=monospace:size=11`、`initial-window-size-chars=80x24`、`workers=0`、`selection-target=clipboard`，复制另认 Ctrl+Insert、粘贴另认 Shift+Insert，`primary-paste=none` |
+| `/etc/xdg/foot/foot.ini` | 只写与 foot 默认不同的（有 `~/.config/foot/foot.ini` 时读它）：`font=monospace:size=11`、`initial-window-size-chars=80x24`、`pad=6x6`（文字四周留 6 像素；点最后一行下面那一条——窗口不是整行高时 pad 加剩下的半行——foot 当作选区、抬起时把它放上剪贴板（WAYLAND_DEBUG 里是 foot 自己的 `wl_data_source` 与 `set_selection`），随后的粘贴得到的是它的选区；这是 foot 的行为，没有 pad 时点那一条同样，点在行里不会，提示符不贴窗口边；窗口是 80×24 个格子再加两倍的边：宽 `80 × 格宽 + 12`，量格子的测试用 `tests/foot-pad.mjs`，它读 `foot.ini`）、`workers=0`、`selection-target=clipboard`，复制另认 Ctrl+Insert、粘贴另认 Shift+Insert，`primary-paste=none` |
 
 **取舍**：
 

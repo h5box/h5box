@@ -15,6 +15,7 @@ import { tmpdir } from 'node:os';
 import { join, normalize } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { installTree, run } from '../../src/node/index.ts';
+import { imageSeconds } from '../../tools/image-epoch.mjs';
 import { buildRootfs, fontCacheEntries, rootfsEntries } from '../../tools/mkrootfs.mjs';
 import { checkWheel, csvText, entryData, readZip, recordHash, writeIndex, writeZip } from '../../tools/wheels.mjs';
 import { registryEntries } from './dl-cases.ts';
@@ -166,7 +167,7 @@ EOF`,
     );
     console.log(`    ${out.trim().split('\n').pop()}`);
     // The image's own time (SOURCE_DATE_EPOCH), not the time of a box that wrote it.
-    const mtime = Number(process.env.SOURCE_DATE_EPOCH ?? 0);
+    const mtime = imageSeconds();
     const cache = '/root/.cache/matplotlib/fontlist-v3.11.0.json';
     assert.equal(
       out.replace(/\n[^\n]*\n$/, '\n'),

@@ -54,7 +54,23 @@ clang 这时怎样编没有试，要异常就给 `-fwasm-exceptions`。带异常
 相同，sysroot 里只有 `bits/alltypes.h` 的 C++ 分支不同；`wali-cc` 新加的 `-fno-builtin-lrint…`（见“坑”）只改变调用这几个
 函数的程序，它们以前链接出的是会陷入的桩。所以已有程序不必重编。
 
-### 现在的镜像：`h5box-toolchain:sc1`
+### 现在的镜像：`h5box-toolchain:sc2`
+
+工作站上的标签是 `h5box-toolchain:sc2`（id `sha256:a8e417c0ce46…`，1,697,261,663 字节）。比 sc1 多一个补丁 `patches/wali-musl-pidfd-preadv2.patch`：
+`syscall()` 的表里有了 `pidfd_open`、`pidfd_send_signal`（musl 1.2.3 没有这两个的函数，程序经 `syscall(SYS_pidfd_open, …)` 去调，CPython 的
+`os.pidfd_open`、`signal.pidfd_send_signal` 就是这样，原来表里没有，得 `ENOSYS`，根本到不了内核）；libc 里多了 `preadv2`、`pwritev2`（照 `preadv`
+的写法，第六个参数是标志），`<sys/uio.h>` 在 `_GNU_SOURCE` 下声明它们与 `RWF_HIPRI`、`RWF_DSYNC`、`RWF_SYNC`、`RWF_NOWAIT`、`RWF_APPEND`。
+`waitid(P_PIDFD, …)` 原来就直接进内核（`P_PIDFD` 在 musl 的 `<sys/wait.h>` 里有）。内核一侧见 [compat/python-fs.md](compat/python-fs.md) 第六节 3。
+Rust 的镜像这一批不重出（推断：它的 sysroot 的 libc 只多了这几个函数，没有 Rust 程序要用）。
+
+**构建**：`tools/toolchain/build-image.sh`（`--cpuset-cpus 0-15`）一次出，LLVM、UAPI 两阶段命中缓存，wali-musl 与两份 libc++ 重编。起先用过拼的办法
+（11-30 夜里工作站到 Ubuntu 软件源 `archive.ubuntu.com` 一度连不上，最后一阶段的 `apt-get` 过不去：`docker build --target c`，再 `FROM sc1` 只 `COPY` 新的
+`libc.a` 与 `include/sys/uio.h`），Python、`gles2-demo`、字体缓存的工具是在那个拼出的镜像里编的；软件源通了以后整个重建，`/opt/wali` 下 2,992 个文件
+（含符号链接）与拼的逐个按 sha256 比相同（`/opt/llvm` 的文件清单摘要也相同），`sc2` 标签现在指向整建的那个。与 sc1 比：只有 `libc.a` 与
+`include/sys/uio.h` 不同。新旧镜像各编一遍 `tests/programs/musl/hello.c`：都是 54,866 字节，42 个导入、6 个导出相同，段大小逐段相同，只有代码段里有几个字节
+不同（`syscall()` 的分发多了两个 `case`）。
+
+### `h5box-toolchain:sc1`
 
 工作站上的标签是 `h5box-toolchain:sc1`（id `sha256:fa4b3ad585fd…`，1.7 GB）。同一个 Dockerfile，只换了 wali-musl 的补丁：
 `patches/wali-musl-syscall-var.patch` 并了原来的 `-sched`、`-silent` 两个，再让 `syscall()` 不带 fork（下文“坑”）。核对过：
@@ -1092,8 +1108,9 @@ sha256 `03d4e9d4…1ee74fe7d`，只有 `fonts.conf` 变了：最后读 `/etc/fon
 - `fonts.conf`、`foot.ini`：`tools/toolchain/foot/` 里的两份，说明在 [display.md](display.md)“foot”。
 - terminfo：foot 的 `foot`、`foot-direct`（构建时用镜像里 ncurses 6.4 的 `tic -x` 编的）。
 - 字体缓存：`/usr/share/fonts` 与 `/usr/share/fonts/dejavu` 各一个（`<md5>-le32d8.cache-12`），`foot-data.mjs` 在 Node 的盒里用 fontconfig 自己的
-  fc-cache 对这些文件（目录日期为 0，同默认的镜像）做的（`font-caches.mjs`，字体层也用它）；fontconfig 还写三个指向它的旧版本名的符号链接，盒里没有旧版本的读者，不带。
+  fc-cache 对这些文件（目录日期为 `IMAGE_EPOCH`，同默认的镜像；11-30 之前是 0）做的（`font-caches.mjs`，字体层也用它）；fontconfig 还写三个指向它的旧版本名的符号链接，盒里没有旧版本的读者，不带。
 - 同样的输入，两次做出的包逐字节相同（成员按名字排、属主 0、日期 0）。
+- 11-30：`foot.ini` 加了 `pad=6x6`，两份缓存按新的默认镜像时间（`IMAGE_EPOCH`）重做（大小仍是 128、4,832 字节）：`foot-data.tar.gz` 410,300 字节，sha256 `57d9f7cb…7cb64fb2`（候选包 `apps-sc1j-tc.tgz` 里的）。`fc-cache.wasm` 在 `sc2` 上重编，仍与 `9493badf…ce339412a` 逐字节相同。
 
 ## CJK 字体层
 
@@ -1113,7 +1130,7 @@ node tools/toolchain/fonts-cjk.mjs out/foot demo/apps [--zip 18_NotoSansSC.zip] 
   画得出；Noto Sans Mono CJK SC 只有全地区的版本（含韩文，发布附件 `13_NotoSansMonoCJKsc.zip` 两个字重 27,750,553 字节）。终端里拉丁字母仍由
   DejaVu Sans Mono 画，汉字本来就是两格宽，不必等宽版。只带常规体：粗体由 fontconfig 加粗（配置里的 `embolden`；foot 里 `\e[1m` 的中文截图看得出加粗），省 8.5 MB。许可 OFL 允许随软件再分发（不能单独卖字体）。
 - 配置 `tools/toolchain/fonts/65-noto-sans-sc.conf`：自己的目录 `/usr/share/fonts/noto-sans-sc`（单独列出：foot-data 的 `/usr/share/fonts` 缓存
-  按日期 0 不再比较，不会发现新的子目录），三个通用族在先前的之后回落到它，粗体加粗。
+  里记着自己的日期，只在目录日期相同时才用，不会发现新的子目录；原来按日期 0 做时它根本不比较），三个通用族在先前的之后回落到它，粗体加粗。
 - 同样的输入两次出的数据包与镜像逐字节相同（数据包 sha256 `68bec639…a46b4807dbe1`，镜像的摘要 `b619c84d…6733bde267`）。
 
 ## LVGL：小部件演示
@@ -1362,7 +1379,7 @@ libEGL、libGLESv2 与 Wayland 的库，用它的 wayland-scanner；imgui 链它
 - **`syscall()` 只认表里的号**。wali-musl 的 `syscall(n, ...)` 按号查表转成 `wali.SYS_*`；表里没有的号返回 ENOSYS
   （例如 `sched_getscheduler`，BusyBox `chrt` 因此失败）。原来还会往 stdout 打印 `Invalid syscall var call -- NR n`，
   探测系统调用的程序（CPython 用 `syscall(SYS_pidfd_open)` 决定 asyncio 怎么等子进程）的输出里就多一行；
-  `patches/wali-musl-syscall-var.patch` 去掉了它。
+  `patches/wali-musl-syscall-var.patch` 去掉了它。 sc2 起表里有 `pidfd_open`、`pidfd_send_signal`（`wali-musl-pidfd-preadv2.patch`），CPython 的探测因此成功、asyncio 改用 pidfd 看护。
 - **`syscall()` 原来带着 fork**。表里本有 `SYS_fork`，链进 `syscall()` 的程序就都导入 `wali.SYS_fork`，prepare-wasm
   给整个程序做 Asyncify。Rust 的 std 与 parking_lot 的锁经 `syscall()` 进内核，所以每个 Rust 程序都这样。镜像 sc1 起
   `patches/wali-musl-syscall-var.patch` 去掉了这一项：`syscall(SYS_fork)` 同 `SYS_vfork` 一样回 ENOSYS，

@@ -9,6 +9,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { linkCachedImage } from '../../integration/image-cache.ts';
+import { IMAGE_EPOCH } from '../../../tools/image-epoch.mjs';
 import { fillBox, serveHostFiles, urlPath } from '../host-files.mjs';
 
 /** Python that imports numpy, uses it, and says how long the import took, the process's memory and the libraries in it. */
@@ -87,7 +88,7 @@ print(im.format, im.size, im.mode, plt.get_backend(), cache)
 status = dict(l.split(":", 1) for l in open("/proc/self/status").read().splitlines() if ":" in l)
 print(f"import {ms:.0f} ms, PNG {png:.0f} ms, VmSize {status['VmSize'].split()[0]} kB, {loaded} libraries, {libs()} with a PNG")
 `;
-const RESULT_MATPLOTLIB = /^PNG \(320, 240\) RGBA agg 0\.0\nimport (\d+) ms, PNG (\d+) ms, VmSize (\d+) kB, (\d+) libraries, (\d+) with a PNG\n$/;
+const RESULT_MATPLOTLIB = new RegExp(String.raw`^PNG \(320, 240\) RGBA agg ${IMAGE_EPOCH}\.0\nimport (\d+) ms, PNG (\d+) ms, VmSize (\d+) kB, (\d+) libraries, (\d+) with a PNG\n$`);
 
 export default async function ({ page, step, skip, assert, has, capture, root, server, requested }) {
   const wheels = path.join(root, 'demo/apps/wheels');

@@ -586,3 +586,17 @@ export const MSG_CTRUNC = 0x8;
 export const MSG_TRUNC = 0x20;
 export const MSG_CMSG_CLOEXEC = 0x40000000;
 // --- kernel gaps (end) ---
+// --- pidfd, preadv2 (begin) ---
+// idtype_t of waitid(2) for a pidfd, the flags of pidfd_send_signal(2).
+export const P_PIDFD = 3;
+export const PIDFD_SIGNAL_THREAD = 1;
+export const PIDFD_SIGNAL_THREAD_GROUP = 2;
+export const PIDFD_SIGNAL_PROCESS_GROUP = 4;
+// The per-call flags of preadv2(2) and pwritev2(2).
+export const RWF_HIPRI = 0x01;
+export const RWF_DSYNC = 0x02;
+export const RWF_SYNC = 0x04;
+export const RWF_NOWAIT = 0x08;
+export const RWF_APPEND = 0x10;
+export const RWF_NOAPPEND = 0x20;
+// --- pidfd, preadv2 (end) ---

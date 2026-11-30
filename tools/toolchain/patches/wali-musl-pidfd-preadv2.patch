@@ -1,0 +1,84 @@
+pidfd_open, pidfd_send_signal, preadv2 and pwritev2.
+
+wali-musl lists the WALI imports of all of these (arch/wasm32/syscall_arch.h)
+but reaches few of them:
+
+- pidfd_open and pidfd_send_signal have no libc function in musl 1.2.3; a
+  program makes them through syscall(SYS_pidfd_open, ...) (CPython's
+  os.pidfd_open, signal.pidfd_send_signal), and syscall() found no case for
+  them in its table, so they failed with ENOSYS without reaching the kernel.
+  Both now have one. waitid(P_PIDFD, ...) already reached the kernel.
+- preadv2 and pwritev2 had no function at all (CPython's os.preadv(flags=)
+  and os.RWF_* were missing). They are written as preadv and pwritev are, with
+  the flags as a sixth argument, and sys/uio.h declares them with the RWF_*
+  flags of Linux 4.16 that a program may use (_GNU_SOURCE, as in glibc).
+
+The cases sit away from the ones patches/wali-musl-syscall-var.patch changes,
+so that the two apply in either order.
+
+diff --git a/arch/wasm32/syscall_var.h b/arch/wasm32/syscall_var.h
+--- a/arch/wasm32/syscall_var.h
++++ b/arch/wasm32/syscall_var.h
+@@ -39,6 +39,8 @@ static long __syscall_vargs(long n, va_list ap) {
+ 		CASE_SYSCALL (madvise, va_arg(ap, void*),va_arg(ap, unsigned int),va_arg(ap, int));
+ 		CASE_SYSCALL (dup, va_arg(ap, int));
+ 		CASE_SYSCALL (dup2, va_arg(ap, int),va_arg(ap, int));
++		CASE_SYSCALL (pidfd_open, va_arg(ap, int),va_arg(ap, unsigned int));
++		CASE_SYSCALL (pidfd_send_signal, va_arg(ap, int),va_arg(ap, int),va_arg(ap, void*),va_arg(ap, unsigned int));
+ 		CASE_SYSCALL (nanosleep, va_arg(ap, void*),va_arg(ap, void*));
+ 		CASE_SYSCALL (setitimer, va_arg(ap, int),va_arg(ap, void*),va_arg(ap, void*));
+ 		CASE_SYSCALL (getpid, );
+@@ -190,6 +192,8 @@ static long __syscall_var(long n, long a1, long a2, long a3, long a4, long a5, l
+ 		CASE_SYSCALL (madvise, (void*)a1,(unsigned int)a2,(int)a3);
+ 		CASE_SYSCALL (dup, (int)a1);
+ 		CASE_SYSCALL (dup2, (int)a1,(int)a2);
++		CASE_SYSCALL (pidfd_open, (int)a1,(unsigned int)a2);
++		CASE_SYSCALL (pidfd_send_signal, (int)a1,(int)a2,(void*)a3,(unsigned int)a4);
+ 		CASE_SYSCALL (nanosleep, (void*)a1,(void*)a2);
+ 		CASE_SYSCALL (setitimer, (int)a1,(void*)a2,(void*)a3);
+ 		CASE_SYSCALL (getpid, );
+diff --git a/include/sys/uio.h b/include/sys/uio.h
+--- a/include/sys/uio.h
++++ b/include/sys/uio.h
+@@ -37,6 +37,13 @@ ssize_t pwritev (int, const struct iovec *, int, off_t);
+ #endif
+
+ #ifdef _GNU_SOURCE
++#define RWF_HIPRI 0x00000001
++#define RWF_DSYNC 0x00000002
++#define RWF_SYNC 0x00000004
++#define RWF_NOWAIT 0x00000008
++#define RWF_APPEND 0x00000010
++ssize_t preadv2 (int, const struct iovec *, int, off_t, int);
++ssize_t pwritev2 (int, const struct iovec *, int, off_t, int);
+ ssize_t process_vm_writev(pid_t, const struct iovec *, unsigned long, const struct iovec *, unsigned long, unsigned long);
+ ssize_t process_vm_readv(pid_t, const struct iovec *, unsigned long, const struct iovec *, unsigned long, unsigned long);
+ #endif
+diff --git a/src/linux/preadv2.c b/src/linux/preadv2.c
+new file mode 100644
+--- /dev/null
++++ b/src/linux/preadv2.c
+@@ -0,0 +1,9 @@
++#define _GNU_SOURCE
++#include <sys/uio.h>
++#include "syscall.h"
++
++ssize_t preadv2(int fd, const struct iovec *iov, int count, off_t ofs, int flags)
++{
++	return syscall_cp(SYS_preadv2, fd, iov, count,
++		(long)(ofs), (long)(ofs>>32), flags);
++}
+diff --git a/src/linux/pwritev2.c b/src/linux/pwritev2.c
+new file mode 100644
+--- /dev/null
++++ b/src/linux/pwritev2.c
+@@ -0,0 +1,9 @@
++#define _GNU_SOURCE
++#include <sys/uio.h>
++#include "syscall.h"
++
++ssize_t pwritev2(int fd, const struct iovec *iov, int count, off_t ofs, int flags)
++{
++	return syscall_cp(SYS_pwritev2, fd, iov, count,
++		(long)(ofs), (long)(ofs>>32), flags);
++}

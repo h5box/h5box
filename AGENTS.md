@@ -38,7 +38,7 @@
   核对读到的每个字节；`tools/mkrootfs.mjs` 打（`--programs`、`--wheels` 按清单带依赖，`--extra` 放文件，`docs/images.md`）。
 - 用户态：默认 BusyBox（`/bin/sh` 是 ash，自带 `/bin/toolbox <applet>`）；GNU 工具、rg、fd 等按需下载（登记表
   `tools/userland.mjs`）。第三方产物放 `demo/apps/`，测试的 `boot()` 装到 `/usr/bin`。
-- 工具链：C/C++ `tools/toolchain/`、Rust 在其 `rust/`，镜像在工作站 Docker 里：`sc1`（Rust 的 `-rust:sc1`；
+- 工具链：C/C++ `tools/toolchain/`、Rust 在其 `rust/`，镜像在工作站 Docker 里：`sc2`（Rust 的仍是 `-rust:sc1`；
   LLVM 23、dlopen 255 个库、共享库与 C++ 异常；升级后重跑 `check-dl.py`），已发布的程序与集成一道仍用 `w10`。测试程序是无 libc 的 C。
 - 常用命令（`npm run`）：`build`、`serve`、`build:programs`、`build:rootfs`、`pack:dist`、`test:compat`。
 - 核心验证命令：`npm run regress`（按相对 `origin/main` 的改动挑；`-- --plan` 看计划、`-- full` 整套、`-- --lane <道>` 单跑）；

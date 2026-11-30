@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as esbuild from 'esbuild';
+import { imageSeconds } from '../../tools/image-epoch.mjs';
 import { buildImage, writeImage, type ImageSpecEntry } from '../../tools/mkimage.mjs';
 import { fontCacheEntries, rootfsEntries } from '../../tools/mkrootfs.mjs';
 
@@ -146,7 +147,7 @@ function publish(tmp: string, file: string): void {
  * only and never written into the shared cache.
  */
 async function resolveImage(opts: CachedImageOptions): Promise<ResolvedImage> {
-  const mtime = Number(process.env.SOURCE_DATE_EPOCH ?? 0) * 1000;
+  const mtime = imageSeconds() * 1000;
   const wantFontCache = opts.fontCache !== false;
   const cacheDir = opts.cacheDir ?? CACHE_DIR;
   const entries = await rootfsEntries({

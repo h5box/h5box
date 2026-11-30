@@ -13,6 +13,7 @@ import { BytesSource, openImage, type ImageEntry } from '../../src/kernel/fs/ima
 import { MemDir, MemSymlink } from '../../src/kernel/fs/memfs.ts';
 import { bootH5Box, run, type Kernel } from '../../src/node/index.ts';
 import { AMARO_FILE } from '../../src/nodejs/lib.ts';
+import { IMAGE_EPOCH } from '../../tools/image-epoch.mjs';
 import { buildImage, entriesFromDirectory, writeImage } from '../../tools/mkimage.mjs';
 import { buildRootfs, busyboxApplets, fontCacheEntries, rootfsEntries } from '../../tools/mkrootfs.mjs';
 import { EXT_SUFFIX } from '../../tools/wheels.mjs';
@@ -459,6 +460,30 @@ describe('an image of some programs (docs/images.md)', () => {
     const r = spawnSync(process.execPath, [cli, out('c.h5img'), '--apps', d, '--programs', 'curl', '--first', '/etc/ssl/certs', '--first', '/usr/bin/curl'], { encoding: 'utf8' });
     assert.equal(r.status, 0, r.stderr);
     assert.deepEqual(await info(out('c.h5img')), led);
+  });
+
+  it('the files of an image are dated IMAGE_EPOCH unless SOURCE_DATE_EPOCH says another: after 1980, and the same input gives the same bytes', async () => {
+    const saved = process.env.SOURCE_DATE_EPOCH;
+    delete process.env.SOURCE_DATE_EPOCH;
+    const { box, kernel } = bootH5Box({ log: () => {} });
+    try {
+      assert.ok(IMAGE_EPOCH > Date.UTC(1980, 0, 3) / 1000, 'a time zone west of Greenwich is still in 1980 (zipfile)');
+      const apps = dir({ 'bash.wasm': 'b' });
+      const one = await buildRootfs(join(tmp, 'epoch1.h5img'), { appsDir: apps });
+      const two = await buildRootfs(join(tmp, 'epoch2.h5img'), { appsDir: apps });
+      assert.equal(one.sha256, two.sha256);
+      await box.mountImage(readFileSync(join(tmp, 'epoch1.h5img')));
+      for (const p of ['/', '/usr', '/usr/bin', '/usr/bin/bash', '/etc/h5box/agent.md']) {
+        assert.equal(kernel.vfs.resolveInode(kernel.hostCtx, kernel.vfs.root, p, false, null).mtime, IMAGE_EPOCH * 1000, p);
+      }
+      process.env.SOURCE_DATE_EPOCH = '1700000000';
+      const other = await buildRootfs(join(tmp, 'epoch3.h5img'), { appsDir: apps });
+      assert.notEqual(other.sha256, one.sha256);
+    } finally {
+      if (saved === undefined) delete process.env.SOURCE_DATE_EPOCH;
+      else process.env.SOURCE_DATE_EPOCH = saved;
+      box.shutdown();
+    }
   });
 
   it("the image's digest: printed, in the result, found the same by sha256sum; mkimage --check reads the three versions and checks it", async () => {

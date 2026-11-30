@@ -197,6 +197,14 @@ export const K = {
   // thread that holds its lease, and a call that only lets the kernel see what the thread closed.
   lease_pread: 199,
   lease_sync: 200,
+  // --- pidfd, preadv2 (begin) ---
+  // pidfd_open(2), pidfd_send_signal(2) (sys/pidfd.ts); the checks of preadv2/pwritev2's flags and a write that
+  // appends or does not (sys/fs.ts).
+  pidfd_open: 201,
+  pidfd_send_signal: 202,
+  rwf_check: 203,
+  rwf_write: 204,
+  // --- pidfd, preadv2 (end) ---
   // --- nodejs (begin) ---
   // For processes that cannot fork or block their worker (JavaScript
   // programs, src/nodejs): start a child, and wait for events in a way the

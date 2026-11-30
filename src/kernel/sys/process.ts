@@ -12,6 +12,13 @@ import { sleepOn } from '../wait.ts';
 
 const NO_RUSAGE: KValue = { utime: 0, stime: 0, maxrss: 0 };
 
+/** Whether `task` may signal `target` (kill(2) and pidfd_send_signal(2)). */
+export function mayKill(task: Task, target: Process): boolean {
+  const c = task.proc.cred;
+  const t = target.cred;
+  return c.euid === 0 || c.uid === t.uid || c.euid === t.uid || c.uid === t.suid || c.euid === t.suid;
+}
+
 export function installProcessSyscalls(k: Kernel): void {
   const h = k.handlers;
 
@@ -72,12 +79,6 @@ export function installProcessSyscalls(k: Kernel): void {
       if (options & A.WNOHANG) return { pid: 0, status: 0, rusage: NO_RUSAGE };
       await sleepOn(task, proc.childWait);
     }
-  };
-
-  const mayKill = (task: Task, target: Process): boolean => {
-    const c = task.proc.cred;
-    const t = target.cred;
-    return c.euid === 0 || c.uid === t.uid || c.euid === t.uid || c.uid === t.suid || c.euid === t.suid;
   };
 
   h[K.kill] = (task, pid: number, sig: number) => {

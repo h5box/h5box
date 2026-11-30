@@ -3,7 +3,7 @@
 // test_tempfile, test_glob, test_stat, test_mmap, test_fcntl, test_zipfile).
 
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
@@ -464,6 +464,177 @@ print("ok")
     );
     assert.equal(out, 'ok\n');
   });
+
+  // --- pidfd, preadv2 (begin) ---
+  // Without them in the interpreter (a program package from before pidfd_open and preadv2) Python says so and this passes.
+  it('pidfds: os.pidfd_open, poll, waitid(P_PIDFD), signal.pidfd_send_signal, and asyncio waits for a subprocess with one', async () => {
+    const out = await py(
+      t,
+      `
+import asyncio, errno, os, select, signal, sys
+
+try:
+    os.close(os.pidfd_open(os.getpid()))
+except OSError as e:
+    assert e.errno == errno.ENOSYS
+    print("no pidfd")
+    raise SystemExit
+for pid, flags, want in [(0, 0, errno.EINVAL), (-1, 0, errno.EINVAL), (999999, 0, errno.ESRCH), (os.getpid(), 1, errno.EINVAL)]:
+    try:
+        os.pidfd_open(pid, flags)
+    except OSError as e:
+        assert e.errno == want, (pid, flags, e.errno)
+    else:
+        raise AssertionError((pid, flags))
+
+fd = os.pidfd_open(os.getpid())
+assert not os.get_inheritable(fd)
+try:
+    os.waitid(os.P_PIDFD, fd, os.WEXITED | os.WNOHANG)
+except ChildProcessError:
+    pass
+else:
+    raise AssertionError("own process is no child")
+signal.pidfd_send_signal(fd, 0)
+os.close(fd)
+
+child = os.fork()
+if child == 0:
+    signal.pause()
+    os._exit(0)
+fd = os.pidfd_open(child)
+p = select.poll()
+p.register(fd, select.POLLIN)
+assert p.poll(0) == []
+signal.pidfd_send_signal(fd, signal.SIGTERM)
+assert p.poll(5000) == [(fd, select.POLLIN)]
+info = os.waitid(os.P_PIDFD, fd, os.WEXITED)
+assert (info.si_pid, info.si_code, info.si_status) == (child, os.CLD_KILLED, signal.SIGTERM), info
+try:
+    signal.pidfd_send_signal(fd, 0)
+except ProcessLookupError:
+    pass
+else:
+    raise AssertionError("the child was waited for")
+os.close(fd)
+
+async def main():
+    loop = asyncio.get_running_loop()
+    assert type(loop._watcher).__name__ == "_PidfdChildWatcher", type(loop._watcher)
+    proc = await asyncio.create_subprocess_exec(sys.executable, "-c", "print(41 + 1)", stdout=asyncio.subprocess.PIPE)
+    out, _ = await proc.communicate()
+    return out, proc.returncode
+
+assert asyncio.run(main()) == (b"42\\n", 0)
+print("ok")
+`,
+      120000,
+    );
+    assert.match(out, /^(ok|no pidfd)\n$/);
+  });
+
+  it('preadv and pwritev take the RWF_* flags and an offset of -1 (preadv2, pwritev2)', async () => {
+    const out = await py(
+      t,
+      `
+import errno, os, tempfile
+
+if not hasattr(os, "RWF_SYNC"):
+    print("no preadv2")
+    raise SystemExit
+
+def err(f, *a):
+    try:
+        f(*a)
+    except OSError as e:
+        return e.errno
+    return None
+
+with tempfile.TemporaryFile() as f:
+    fd = f.fileno()
+    os.write(fd, b"0123456789")
+    os.lseek(fd, 2, os.SEEK_SET)
+    b = bytearray(4)
+    assert os.preadv(fd, [b], -1) == 4 and b == b"2345" and os.lseek(fd, 0, os.SEEK_CUR) == 6
+    assert os.preadv(fd, [b], 0, os.RWF_HIPRI) == 4 and b == b"0123" and os.lseek(fd, 0, os.SEEK_CUR) == 6
+    assert os.pwritev(fd, [b"ab", b"cd"], -1, os.RWF_DSYNC | os.RWF_SYNC) == 4 and os.lseek(fd, 0, os.SEEK_CUR) == 10
+    assert os.pread(fd, 10, 0) == b"012345abcd"
+    assert os.pwritev(fd, [b"XY"], 0, os.RWF_APPEND) == 2 and os.pread(fd, 20, 0) == b"012345abcdXY"
+    assert err(os.preadv, fd, [b], 0, os.RWF_NOWAIT) == errno.EOPNOTSUPP
+    assert err(os.preadv, fd, [b], 0, 0x200) == errno.EOPNOTSUPP
+    assert err(os.pwritev, fd, [b"x"], -2) == errno.EINVAL
+r, w = os.pipe()
+os.write(w, b"abcdef")
+b = bytearray(4)
+assert os.preadv(r, [b], -1) == 4
+assert err(os.preadv, r, [b], 0) == errno.ESPIPE
+assert os.preadv(r, [b], -1, os.RWF_NOWAIT) == 2
+assert err(os.preadv, r, [b], -1, os.RWF_NOWAIT) == errno.EAGAIN
+print("ok")
+`,
+    );
+    assert.match(out, /^(ok|no preadv2)\n$/);
+  });
+  it('pwritev2 appends and does not append on files of external storage (a host directory, a directory handle) as Linux does', async () => {
+    const script = `
+import os
+if not hasattr(os, 'RWF_SYNC'):
+    print('no preadv2')
+    raise SystemExit
+def show(label, fd, r):
+    print(label, r, os.lseek(fd, 0, os.SEEK_CUR), os.pread(fd, 100, 0).decode())
+path = "MOUNT/f"
+open(path, "w").write("0123456789")
+fd = os.open(path, os.O_RDWR)
+os.lseek(fd, 2, os.SEEK_SET)
+show("at 3", fd, os.pwritev(fd, [b"ab"], 3))
+show("at 3 APPEND", fd, os.pwritev(fd, [b"CD"], 3, 16))
+show("at -1 APPEND", fd, os.pwritev(fd, [b"E", b"F"], -1, 16))
+show("at -1", fd, os.pwritev(fd, [b"gh"], -1))
+os.close(fd)
+fd = os.open(path, os.O_RDWR | os.O_APPEND)
+os.lseek(fd, 2, os.SEEK_SET)
+show("O_APPEND at 3", fd, os.pwritev(fd, [b"IJ"], 3))
+show("O_APPEND at 3 NOAPPEND", fd, os.pwritev(fd, [b"kl"], 3, 32))
+show("O_APPEND at -1 NOAPPEND", fd, os.pwritev(fd, [b"mn"], -1, 32))
+show("O_APPEND at -1", fd, os.pwritev(fd, [b"OP"], -1))
+os.close(fd)
+print(open(path).read())
+`;
+    const expected = [
+      'at 3 2 2 012ab56789',
+      'at 3 APPEND 2 2 012ab56789CD',
+      'at -1 APPEND 2 14 012ab56789CDEF',
+      'at -1 2 16 012ab56789CDEFgh',
+      'O_APPEND at 3 2 2 012ab56789CDEFghIJ',
+      'O_APPEND at 3 NOAPPEND 2 2 012kl56789CDEFghIJ',
+      'O_APPEND at -1 NOAPPEND 2 4 01mnl56789CDEFghIJ',
+      'O_APPEND at -1 2 20 01mnl56789CDEFghIJOP',
+      '01mnl56789CDEFghIJOP',
+      '',
+    ].join('\n');
+    const dir = mkdtempSync(join(tmpdir(), 'h5box-rwf-'));
+    try {
+      for (const [at, spec] of [
+        ['/mnt/rwf-host', { type: 'host', directory: dir }],
+        ['/mnt/rwf-handle', { type: 'directory', handle: fakeDirHandle(dir) }],
+      ] as const) {
+        await mount(t.kernel, at, spec);
+        try {
+          const out = await py(t, script.replace('MOUNT', at));
+          if (out === 'no preadv2\n') return;
+          assert.equal(out, expected, at);
+          assert.equal(readFileSync(join(dir, 'f'), 'utf8'), '01mnl56789CDEFghIJOP', at);
+        } finally {
+          await unmount(t.kernel, at);
+        }
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // --- pidfd, preadv2 (end) ---
 
   it('splice leaves an input pipe as it was when the call is interrupted or refused', async () => {
     // Expectations from Linux 6.18 (the same snippet run natively on tmpfs).

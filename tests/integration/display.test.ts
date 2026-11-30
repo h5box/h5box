@@ -18,6 +18,7 @@ import { after, before, describe, it } from 'node:test';
 import { bootH5Box, type DisplayInput, type H5Box, type Kernel, type WindowInfo } from '../../src/node/index.ts';
 import { decodePng, keysFor, quadrant, WAYLAND_CLIENT_PY } from './display-cases.ts';
 import { APPS_DIR, hasApp, rootfsImage } from './helpers.ts';
+import { FOOT_PAD } from '../foot-pad.mjs';
 import { cachedRootfsImage } from './image-cache.ts';
 
 const ready = hasApp('python3') && existsSync(join(APPS_DIR, 'python3-lib.tar.gz'));
@@ -752,9 +753,9 @@ describe('foot, the terminal', { skip: footReady ? false : 'needs foot.wasm and 
   const inked = async (): Promise<number[]> => {
     const img = decodePng(await box.display.screenshot({ window: id }));
     const rows: number[] = [];
-    for (let r = 0; r * cell.height + cell.height <= img.height; r++) {
+    for (let r = 0; FOOT_PAD + r * cell.height + cell.height <= img.height; r++) {
       let n = 0;
-      for (let y = r * cell.height; y < (r + 1) * cell.height; y++) {
+      for (let y = FOOT_PAD + r * cell.height; y < FOOT_PAD + (r + 1) * cell.height; y++) {
         for (let x = 0; x < img.width; x++) if (at(img, x, y).some((v) => Math.abs(v - 0x24) > 24)) n++;
       }
       rows.push(n);
@@ -782,8 +783,8 @@ describe('foot, the terminal', { skip: footReady ? false : 'needs foot.wasm and 
     id = w.id;
     assert.deepEqual([w.title, w.appId, w.focused], ['foot', 'foot', true]);
     // 80 × 24 cells (foot.ini) of DejaVu Sans Mono at 11 points.
-    assert.ok(w.width % 80 === 0 && w.height % 24 === 0, `${w.width} x ${w.height}`);
-    Object.assign(cell, { width: w.width / 80, height: w.height / 24 });
+    assert.ok((w.width - 2 * FOOT_PAD) % 80 === 0 && (w.height - 2 * FOOT_PAD) % 24 === 0, `${w.width} x ${w.height}`);
+    Object.assign(cell, { width: (w.width - 2 * FOOT_PAD) / 80, height: (w.height - 2 * FOOT_PAD) / 24 });
     // The prompt, in the first row only.
     let rows: number[] = [];
     for (const end = performance.now() + 30000; !((rows = await inked())[0] > 0); await new Promise((r) => setTimeout(r, 50))) {
@@ -816,10 +817,10 @@ describe('foot, the terminal', { skip: footReady ? false : 'needs foot.wasm and 
       if (performance.now() > end) throw new Error(`the shell is not waiting for input: ${JSON.stringify(shell)}`);
     }
     await box.display.update(id, { width: 400, height: 300 });
-    for (const end = performance.now() + 30000; (await window()).width === 80 * cell.width && performance.now() < end; ) await new Promise((r) => setTimeout(r, 50));
+    for (const end = performance.now() + 30000; (await window()).width === 80 * cell.width + 2 * FOOT_PAD && performance.now() < end; ) await new Promise((r) => setTimeout(r, 50));
     const w = await window();
-    const [rows, cols] = [Math.floor(300 / cell.height), Math.floor(400 / cell.width)];
-    assert.deepEqual([w.width, w.height], [cols * cell.width, rows * cell.height], 'resized by whole cells');
+    const [rows, cols] = [Math.floor((300 - 2 * FOOT_PAD) / cell.height), Math.floor((400 - 2 * FOOT_PAD) / cell.width)];
+    assert.deepEqual([w.width, w.height], [cols * cell.width + 2 * FOOT_PAD, rows * cell.height + 2 * FOOT_PAD], 'resized by whole cells');
     await fileThat('/tmp/foot-winch', (t) => t.includes('winch'));
     await type('stty size > /tmp/foot-size\n');
     // Not the file the redirection has just made empty, before stty writes it.
@@ -841,12 +842,12 @@ describe('foot, the terminal', { skip: footReady ? false : 'needs foot.wasm and 
     let rows: number[] = [];
     for (const end = performance.now() + 10000; !((rows = await inked())[1] > 0 && rows[2] === 0) && performance.now() < end; ) await new Promise((r) => setTimeout(r, 50));
     const w = await window();
-    const y = w.y + cell.height / 2;
+    const y = w.y + FOOT_PAD + cell.height / 2;
     await box.display.input([
       { type: 'pointer', x: w.x + 1, y },
       { type: 'button', pressed: true },
-      { type: 'pointer', x: w.x + 4 * cell.width, y },
-      { type: 'pointer', x: w.x + 7 * cell.width - 1, y },
+      { type: 'pointer', x: w.x + FOOT_PAD + 4 * cell.width, y },
+      { type: 'pointer', x: w.x + FOOT_PAD + 7 * cell.width - 1, y },
       { type: 'button', pressed: false },
     ]);
     let text: string | null = null;
@@ -924,22 +925,24 @@ describe('foot with an input method, and the CJK font layer', { skip: footIme ? 
   /** The cells of row `r` of `w`'s picture from column `c` for `n` columns, as RGB bytes; and whether any is unlike the background. */
   const cells = async (box: H5Box, w: WindowInfo, r: number, c: number, n: number) => {
     const img = decodePng(await box.display.screenshot({ window: w.id }));
-    const cw = w.width / 80;
-    const ch = w.height / 24;
+    const cw = (w.width - 2 * FOOT_PAD) / 80;
+    const ch = (w.height - 2 * FOOT_PAD) / 24;
     const out: number[] = [];
-    for (let y = r * ch; y < (r + 1) * ch; y++) for (let x = c * cw; x < (c + n) * cw; x++) out.push(...at(img, x, y));
+    for (let y = FOOT_PAD + r * ch; y < FOOT_PAD + (r + 1) * ch; y++) for (let x = FOOT_PAD + c * cw; x < FOOT_PAD + (c + n) * cw; x++) out.push(...at(img, x, y));
     return { bytes: Buffer.from(out), ink: out.some((v) => Math.abs(v - 0x24) > 24) };
   };
 
   it('commits Chinese text from input() to bash (text-input-v3), and shows what is composed; with the layer the characters are drawn, not boxes; no font directory read, no cache written', async () => {
-    // The layer as an embedder mounts it: the package unpacked, an image of it dated 0 (docs/images.md).
+    // The layer as an embedder mounts it: the package unpacked, an image of it dated like the system's (docs/images.md).
     let layer: Uint8Array | null = null;
     if (cjkLayer) {
       const { buildImage, entriesFromDirectory } = await import('../../tools/mkimage.mjs');
+      const { IMAGE_EPOCH } = await import('../../tools/image-epoch.mjs');
       const dir = mkdtempSync(join(tmpdir(), 'h5box-cjk-'));
       try {
         execFileSync('tar', ['-xzf', join(APPS_DIR, 'fonts-noto-sans-sc.tar.gz'), '-C', dir]);
-        layer = buildImage({ entries: entriesFromDirectory(dir, '/', { mtime: 0 }).filter((e) => e.path !== '/'), mtime: 0, level: 0 }).image;
+        const mtime = IMAGE_EPOCH * 1000;
+        layer = buildImage({ entries: entriesFromDirectory(dir, '/', { mtime }).filter((e) => e.path !== '/'), mtime, level: 0 }).image;
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }

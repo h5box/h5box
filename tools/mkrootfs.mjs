@@ -43,6 +43,7 @@ import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import { parseArgs } from 'node:util';
+import { imageSeconds } from './image-epoch.mjs';
 import { buildImage, entriesFromDirectory, splitDirSpec, writeImage } from './mkimage.mjs';
 import { agentNotes, ON_DEMAND, onDemandEntries, shimEntries } from './userland.mjs';
 import { installEntries, normalizeName, wheelName } from './wheels.mjs';
@@ -613,12 +614,12 @@ export async function fontCacheEntries(entries, { onWarning } = {}) {
 
 /**
  * Writes the demo's root filesystem image (options as rootfsEntries), with matplotlib's font cache made last
- * (fontCacheEntries). Every entry gets the same time ($SOURCE_DATE_EPOCH, or the epoch), so that the same files
+ * (fontCacheEntries). Every entry gets the same time ($SOURCE_DATE_EPOCH, or IMAGE_EPOCH), so that the same files
  * always give the same image, and a browser that has its chunks cached keeps them. The result says what fell
  * short (`warnings`) and gives the image's digest (`sha256`), which boot({ rootfsSha256 }) pins it by.
  */
 export async function buildRootfs(outFile, options = {}) {
-  const mtime = Number(process.env.SOURCE_DATE_EPOCH ?? 0) * 1000;
+  const mtime = imageSeconds() * 1000;
   const warnings = [];
   const onWarning = (w) => (warnings.push(w), options.onWarning?.(w));
   const entries = await rootfsEntries({ ...options, onWarning });

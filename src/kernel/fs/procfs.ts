@@ -196,11 +196,14 @@ class ProcSpecial extends Inode {
 
 class ProcDir extends Inode {
   private readonly list: (task: Task | null) => Map<string, () => Inode>;
+  /** The process whose /proc/<pid> this is (not its task/<tid> directories): such a descriptor is a pidfd for the calls that take one. */
+  readonly process: Process | null;
 
-  constructor(sb: ProcFs, list: (task: Task | null) => Map<string, () => Inode>) {
+  constructor(sb: ProcFs, list: (task: Task | null) => Map<string, () => Inode>, process: Process | null = null) {
     super(sb, S_IFDIR | 0o555);
     this.nlink = 2;
     this.list = list;
+    this.process = process;
   }
 
   get size(): number {
@@ -238,6 +241,11 @@ class ProcDir extends Inode {
   link(): void {
     throw new KError(E.NOENT);
   }
+}
+
+/** The process a /proc/<pid> directory is of, or null for any other inode. */
+export function procDirProcess(inode: Inode): Process | null {
+  return inode instanceof ProcDir ? inode.process : null;
 }
 
 const STATE_NAMES: Record<string, string> = { R: 'R (running)', S: 'S (sleeping)', T: 'T (stopped)', Z: 'Z (zombie)' };
@@ -400,7 +408,7 @@ export class ProcFs extends SuperBlock {
     }));
     for (const proc of k.procs.values()) {
       if (proc.state === 'dead') continue;
-      m.set(String(proc.pid), () => new ProcDir(this, () => this.pidEntries(proc)));
+      m.set(String(proc.pid), () => new ProcDir(this, () => this.pidEntries(proc), proc));
     }
     return m;
   }

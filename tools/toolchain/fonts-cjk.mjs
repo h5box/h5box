@@ -8,11 +8,11 @@
 //   /etc/fonts/conf.d/65-noto-sans-sc.conf                 fonts/65-noto-sans-sc.conf: its directory, and monospace,
 //                                                          sans-serif and serif falling back to it (foot's fonts.conf
 //                                                          reads conf.d)
-//   /var/cache/fontconfig/<md5>-*.cache-*                  fontconfig's cache of that directory, dated 0 (font-caches.mjs):
+//   /var/cache/fontconfig/<md5>-*.cache-*                  fontconfig's cache of that directory, dated IMAGE_EPOCH (font-caches.mjs):
 //                                                          foot reads no font directory and writes no cache for it
 //
 // in two forms: <apps-dir>/fonts-noto-sans-sc.tar.gz, a data package (mkrootfs --programs fonts-noto-sans-sc puts it in
-// an image), and with --image, an image of the same files dated 0 to mount on a running box (box.mountImage()).
+// an image), and with --image, an image of the same files dated IMAGE_EPOCH to mount on a running box (box.mountImage()).
 //
 // Usage: node tools/toolchain/fonts-cjk.mjs <out-dir of build-foot.sh> <apps-dir> [--zip <18_NotoSansSC.zip>] [--image <out.h5img>]
 //   reads <out-dir>/fc-cache.wasm; the release archive (downloaded to <out-dir>/18_NotoSansSC.zip when not given),
@@ -24,6 +24,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
+import { IMAGE_EPOCH } from '../image-epoch.mjs';
 import { entriesFromDirectory, writeImage } from '../mkimage.mjs';
 import { entryData, readZip } from '../wheels.mjs';
 import { CACHE_DIR, fontCaches } from './font-caches.mjs';
@@ -84,8 +85,9 @@ async function main() {
     fs.writeFileSync(out, execFileSync('gzip', ['-n9'], { input: tar, maxBuffer: 1 << 30 }));
     console.log(`${out}: ${fs.statSync(out).size} bytes, sha256 ${sha256(fs.readFileSync(out))}; font cache ${cacheName} (${cache.byteLength} bytes)`);
     if (values.image) {
-      // The same files dated 0, without the root itself (mounted at /, its directories merge with the box's).
-      const image = writeImage(values.image, { entries: entriesFromDirectory(tree, '/', { mtime: 0 }).filter((e) => e.path !== '/'), mtime: 0 });
+      // The same files dated IMAGE_EPOCH, without the root itself (mounted at /, its directories merge with the box's).
+      const mtime = IMAGE_EPOCH * 1000;
+      const image = writeImage(values.image, { entries: entriesFromDirectory(tree, '/', { mtime }).filter((e) => e.path !== '/'), mtime });
       console.log(`${values.image}: ${image.bytes} bytes, sha256 ${image.sha256}`);
     }
   } finally {

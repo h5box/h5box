@@ -6,9 +6,11 @@ import * as A from '../../shared/abi.ts';
 import { E, KError } from '../../shared/errno.ts';
 import { K } from '../../shared/kcalls.ts';
 import type { Kernel } from '../kernel.ts';
+import { PidFile } from '../pidfd.ts';
+import type { Process } from '../task.ts';
 import { sleepOn } from '../wait.ts';
 
-/** idtype_t. P_PIDFD (3) is not supported: there are no pidfds. */
+/** idtype_t (P_PIDFD is in the ABI: `id` is a pidfd). */
 const P_ALL = 0;
 const P_PID = 1;
 const P_PGID = 2;
@@ -26,14 +28,28 @@ export function installWaitidSyscall(k: Kernel): void {
   // WNOHANG and no child to report, pid is 0.
   k.handlers[K.waitid] = async (task, idtype: number, id: number, options: number) => {
     const proc = task.proc;
-    if (idtype !== P_ALL && idtype !== P_PID && idtype !== P_PGID) throw new KError(E.INVAL);
+    if (idtype !== P_ALL && idtype !== P_PID && idtype !== P_PGID && idtype !== A.P_PIDFD) throw new KError(E.INVAL);
     if (!(options & (WEXITED | A.WUNTRACED | A.WCONTINUED))) throw new KError(E.INVAL);
+    // A pidfd names one process: only a child of the caller's can be waited for (ECHILD). With O_NONBLOCK on the
+    // descriptor the call does not wait, and says EAGAIN where WNOHANG would return an empty result.
+    let target: Process | null = null;
+    let nonblockFd = false;
+    if (idtype === A.P_PIDFD) {
+      if (id < 0) throw new KError(E.INVAL);
+      const file = proc.fds.get(id);
+      // Only a pidfd, not a /proc/<pid> directory (which pidfd_send_signal also takes).
+      if (!(file instanceof PidFile)) throw new KError(E.BADF);
+      target = file.proc;
+      nonblockFd = file.nonblock && !(options & A.WNOHANG);
+      if (nonblockFd) options |= A.WNOHANG;
+    }
     const keep = (options & A.WNOWAIT) !== 0;
     // P_PGID 0: the caller's process group (Linux 5.4).
     const pgid = idtype === P_PGID && id === 0 ? proc.pgid : id;
     for (;;) {
       let candidates = 0;
       for (const c of proc.children) {
+        if (target !== null && c !== target) continue;
         if (idtype === P_PID && c.pid !== id) continue;
         if (idtype === P_PGID && c.pgid !== pgid) continue;
         candidates++;
@@ -57,6 +73,7 @@ export function installWaitidSyscall(k: Kernel): void {
         }
       }
       if (candidates === 0) throw new KError(E.CHILD);
+      if (nonblockFd) throw new KError(E.AGAIN);
       if (options & A.WNOHANG) return { pid: 0, uid: 0, code: 0, status: 0 };
       await sleepOn(task, proc.childWait);
     }

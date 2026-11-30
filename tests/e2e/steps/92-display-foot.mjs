@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { keysFor, WAYLAND_CLIENT_PY } from '../../integration/display-cases.ts';
 import { linkCachedImage } from '../../integration/image-cache.ts';
+import { FOOT_PAD } from '../../foot-pad.mjs';
 import { serveEmbedders } from '../embedders.mjs';
 import { clickIn } from '../frame-focus.mjs';
 
@@ -167,8 +168,14 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
     const doc = p.frames().find((f) => f.url().startsWith(frameUrl)) ?? p.mainFrame();
     await doc.waitForFunction(() => document.hasFocus() && [...document.querySelectorAll('div')].find((d) => d.shadowRoot)?.shadowRoot.activeElement?.closest('.screen'), null, { timeout: 10000 });
   };
-  /** A click in the window's grid, away from text: it has the keyboard. */
-  const focus = (p, w) => clickToScreen(p, w.x + w.width - 20, w.y + w.height - 20);
+  /**
+   * A click in the window's grid, away from text: it has the keyboard. Not at the bottom: a click in the strip under the last
+   * row (what is left when the window is not a whole number of rows tall: the pad, and a part of a row) is a selection for
+   * foot, which sets it as the clipboard (WAYLAND_DEBUG: foot's own wl_data_source and set_selection at the button's release,
+   * the last row painted as selected), so what the page put there before is not what the next paste gives. foot does that with
+   * or without pad=; a click in a row does not.
+   */
+  const focus = (p, w) => clickToScreen(p, w.x + w.width - 20, w.y + w.height / 2);
   /** The device pixels of the page's screenshot that look blue (ls's directories). */
   const bluish = async (p, w) =>
     p.evaluate(
@@ -195,7 +202,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         await start(p, where === 'frame');
         ({ w } = await foot(p));
         assert.equal(w.decorated, true);
-        cell = { width: w.width / 80, height: w.height / 24 };
+        cell = { width: (w.width - 2 * FOOT_PAD) / 80, height: (w.height - 2 * FOOT_PAD) / 24 };
         if (noInput) return;
         await focus(p, w);
         await type(p, 'echo typed-on-a-page > /tmp/typed\n');
@@ -255,7 +262,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
           await fileThat(p, '/tmp/winch', (t) => t.includes('winch'));
           await focus(p, after);
           await type(p, 'stty size > /tmp/size\n');
-          assert.equal(await fileThat(p, '/tmp/size', (t) => t.length > 0 && t !== '24 80\n'), `${after.height / cell.height} ${after.width / cell.width}\n`);
+          assert.equal(await fileThat(p, '/tmp/size', (t) => t.length > 0 && t !== '24 80\n'), `${(after.height - 2 * FOOT_PAD) / cell.height} ${(after.width - 2 * FOOT_PAD) / cell.width}\n`);
           w = after;
         });
         await step(`foot (${where}): the wheel scrolls back through what went past, and down again`, async () => {
@@ -298,11 +305,11 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
           // A word alone on the first row, selected with the mouse: on the clipboard as the button goes up.
           await type(p, 'clear; echo copy-me\n');
           await settled(p, w.id);
-          const y = w.y + cell.height / 2;
+          const y = w.y + FOOT_PAD + cell.height / 2;
           await p.mouse.move(w.x + 1, y);
           await p.mouse.down();
-          await p.mouse.move(w.x + 4 * cell.width, y, { steps: 3 });
-          await p.mouse.move(w.x + 7 * cell.width - 1, y, { steps: 2 });
+          await p.mouse.move(w.x + FOOT_PAD + 4 * cell.width, y, { steps: 3 });
+          await p.mouse.move(w.x + FOOT_PAD + 7 * cell.width - 1, y, { steps: 2 });
           await p.mouse.up();
           await p.waitForTimeout(300);
           assert.equal(await pasted(), 'copy-me');

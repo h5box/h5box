@@ -8,6 +8,11 @@ wasm32 ports (long is 64 bits; errno values and structure layouts are
 Linux's). Cross builds set _PYTHON_HOST_PLATFORM=linux-wasm32-wali
 (tools/toolchain/python-cross.sh).
 
+platform.libc_ver() says ('musl', '1.2.3') there, wali-musl's version: it is
+a static binary with no ELF interpreter to look at, and test.support's
+linked_to_musl() (which skips the tests that musl's deviations break, and
+reads the version as dotted numbers) found no libc.
+
 --- a/Misc/platform_triplet.c
 +++ b/Misc/platform_triplet.c
 @@ -26,6 +26,11 @@
@@ -37,3 +42,17 @@ Linux's). Cross builds set _PYTHON_HOST_PLATFORM=linux-wasm32-wali
  
      if osname == "android" or sys.platform == "android":
          osname = "android"
+--- a/Lib/platform.py
++++ b/Lib/platform.py
+@@ -178,6 +178,11 @@
+             # it.
+             ver = ".".join(str(x) for x in sys._emscripten_info.emscripten_version)
+             return ("emscripten", ver)
++        # h5box: the interpreter of WALI is a static binary, in which the scan
++        # below finds no libc, and os.confstr() has no answer. The version is
++        # wali-musl's (its VERSION file); the tests read it as dotted numbers.
++        if getattr(sys.implementation, "_multiarch", "") == "wasm32-linux-muslwali":
++            return ("musl", "1.2.3")
+         try:
+             ver = os.confstr('CS_GNU_LIBC_VERSION')
+             # parse 'glibc 2.28' as ('glibc', '2.28')

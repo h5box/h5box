@@ -19,6 +19,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { keysFor, WAYLAND_CLIENT_PY } from '../../integration/display-cases.ts';
 import { linkCachedImage } from '../../integration/image-cache.ts';
+import { FOOT_PAD } from '../../foot-pad.mjs';
 import { serveEmbedders } from '../embedders.mjs';
 import { clickIn } from '../frame-focus.mjs';
 
@@ -354,8 +355,8 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
           const doc = await start(p, null, image);
           await p.evaluate(() => window.g.run('foot', '/usr/bin/foot', ['bash', '--norc', '--noprofile'], { HOME: '/root', PS1: '$ ' }));
           const w = await windowOf(p, 'foot');
-          const cw = w.width / 80;
-          const ch = w.height / 24;
+          const cw = (w.width - 2 * FOOT_PAD) / 80;
+          const ch = (w.height - 2 * FOOT_PAD) / 24;
           /** The cells of row `r` from column `c`, `n` of them, in the window's picture (RGB), and whether any is unlike foot's background. */
           const cells = (r, c, n) =>
             p.evaluate(
@@ -366,19 +367,19 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
                 const px = Array.from(g.getImageData(x0, y0, w, h).data).filter((_, i) => i % 4 !== 3);
                 return { px: px.join(','), ink: px.some((v) => Math.abs(v - 0x24) > 24) };
               },
-              [w.id, c * cw, r * ch, n * cw, ch],
+              [w.id, FOOT_PAD + c * cw, FOOT_PAD + r * ch, n * cw, ch],
             );
           for (const end = performance.now() + 30000; !(await cells(0, 0, 2)).ink; await p.waitForTimeout(50)) if (performance.now() > end) assert.fail('no prompt');
           // In the grid, within the container (640 x 400; foot's window is 720 x 432).
           await clickIn(p, w.x + 300, w.y + 200);
           await imeWhen(doc, (x) => x.focus === 'textarea', 'foot has text input: the textarea has the keyboard');
           // Its cursor rectangle: the textarea at the cursor, after the prompt ("$ "), then a cell on for each character.
-          const s = await imeWhen(doc, (x) => x.textarea && x.textarea.left - w.x === 2 * cw, 'the textarea after the prompt');
+          const s = await imeWhen(doc, (x) => x.textarea && x.textarea.left - w.x === FOOT_PAD + 2 * cw, 'the textarea after the prompt');
           for (const ch of 'clear; echo ') {
             const [first, second] = keysFor(ch);
             await p.keyboard.press(first.key === 'ShiftLeft' ? `Shift+${second.key}` : first.key);
           }
-          const moved = await imeWhen(doc, (x) => x.textarea && x.textarea.left - w.x === 14 * cw, 'the textarea 12 cells on');
+          const moved = await imeWhen(doc, (x) => x.textarea && x.textarea.left - w.x === FOOT_PAD + 14 * cw, 'the textarea 12 cells on');
           console.log(`  foot's cursor rectangle: the textarea at ${s.textarea.left - w.x}, ${s.textarea.top - w.y} (${s.textarea.height} high), then ${moved.textarea.left - w.x} after 12 characters; inputmode ${s.textarea.inputMode}`);
           // Composing: drawn at the cursor (row 0, after "$ clear; echo ": column 14).
           const before = await cells(0, 14, 4);
