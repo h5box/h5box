@@ -341,6 +341,8 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
 - 慢机器：DevTools 的 CPU 降速（CDP `Emulation.setCPUThrottlingRate`）只降页面主线程，对 Worker 报“只支持页面”，内核与进程都在 Worker 里，所以不用它。整个容器限到 1/4 个逻辑核时（偏悲观的上界）A 780、C 1144 ms，frame 1030、1489 ms，精简 580 ms。
 - 增量（B 之后，Chromium / Firefox，冷）：第一次 `node -e 0` 多 143 / 162 ms、取 2,707,135 B；第一次 `python3 -c 0` 多 355 / 353 ms、取 6,673,659 B；第二次各约 40–70 ms。
 - 估算网络：时间约为字节 × 8 ÷ 带宽加串行往返数 × RTT（完整 A 3 个，B、C 4 个）；按 brotli 与 RTT 50 ms，完整入口到 C 在 10 Mbps 约 1.2 s、50 Mbps 约 0.4 s。
+- 桌面页的串行链（11-30 实测，产品代码 3cd52ff；本机 4 核、Chromium 158，`scripts/serve.mjs` 前面加一层、每个请求晚答 D 毫秒当一个往返，只加延迟、不限带宽；各 3 遍取中位数）：从导航到 `data-state=ready`，D＝0／50／100 ms 时冷 247／730／1240 ms、热 198／629／1078 ms，即冷约 10 个、热约 9 个串行往返（热时文件都没变，仍各等一次 304）。次序：页面 → `computer.js` → `kernel.worker.js` 与 `process.worker.js`（并行）→ 镜像头 → `display.js`（`display.enable()` 时内核 `importScripts`）→ 镜像的一段（132,631 B）→ `screen.js` → `shell.js` → `desktop.js` → `display.worker.js` 与镜像的另一段（45,343 B；并行）；`desktop.files.js` 在画出之后（两段里是哪些文件没查）。纯 `boot()` 同样的量法（D＝0／100 ms）：A 冷 122／514、热 84／488 ms，B 冷 186／671、热 132／539 ms，即到 A 连页面本身 4 个往返，冷的 B 再加 1 个（shell 那一段）。
+  试过一项（只改演示页的副本，没提交）：`<head>` 里给 `screen.js`、`shell.js`、`desktop.js` 各加一行 `<link rel="modulepreload">`，D＝50 ms 时冷 730 → 578、热 629 → 474 ms，D＝100 ms 时冷 1240 → 917、热 1078 → 762 ms（少 3 个往返）。
 
 ## 接着做与待定（2026-11-26）
 
@@ -454,8 +456,13 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
   预处理后小 27–38%（WordCraft 94.9 → 58.7 MB，gzip 32.3 → 23.3 MB；预处理 12 分钟 → 19 秒；Chromium 里打开 20 页文档的第一帧 2.9 → 1.8–1.9 s）；WordCraft 桌面版起子进程的四处
   在配方里关掉。新程序包 `w10/apps-sc1.tgz` 以 `apps-wcb.tgz` 为底只换这 10 个（[third-party-programs.md](third-party-programs.md)）。
   rg、fd、wl-copy、wl-paste 直接 fork，照旧；C 的 `pgrep`、`xz` 按 11-17 定的不为此重编。合入后的门槛 5a75851 全过，回归默认用 `apps-sc1.tgz`。
-- 启动成本（11-28 实测，上面“嵌入方启动成本”）里产品侧能省的：`boot()` 一开始就预取 `kernel.worker.js` 与镜像头，
-  把“h5box.js → 两个 Worker 脚本 → 镜像头”的串行链缩短一到两个往返；Firefox 每次访问都重下镜像头的 256 KiB，可把它也放进 Cache API、只做验证。
+- 启动成本（11-28、11-30 实测，上面“嵌入方启动成本”）里产品侧能省的，都是把一个等一个的请求提前、并行（没排期）：
+  ① `screen.js`、`shell.js`、`desktop.js`：嵌入页面 `modulepreload`（演示页试过，少 3 个往返），`attach()` 自己也把要的几个一起要（不改页面的嵌入方少 2 个，估）；
+  ② `boot()` 一开始就由页面要镜像头，与两个 Worker 脚本并行，到手交给内核（现在内核起来、收到挂载的调用才要；估少 1 个）；
+  ③ `display.js` 与 `display.worker.js` 提前要（现在 `display.enable()` 时内核同步 `importScripts`，下载期间内核线程占着；估少 1–2 个）；
+  ④ 打桌面镜像时把启动要读的那两段（共 177,974 B）排到数据区最前，随第一次读回来（第一次读 262,144 B，桌面镜像的头与索引 78,557 B，余下 183,587 B 本来就留着用；纯 `boot()` 的 shell 已是这样排的，只是一次带不完；估冷启动少 2 个，刚好放得下、要留余量）；
+  ⑤ Firefox 每次访问都重下镜像头的 256 KiB：只有嵌入方给了摘要才能把它放进 Cache API（按摘要核对）；没给摘要不能放（[architecture.md](architecture.md)“启动时读、同源 JS 写得到的东西”，11-27 为此才把头与索引从 Cache API 里拿出来）。
+  ②–⑤ 没做原型，往返数是照上面的次序数的。全做完桌面页冷启动估约 4 个串行往返（现在 10 个）。
   部署一侧的建议（脚本发 brotli、带版本的路径加长缓存）写在 README 的“在页面里使用”。
 - 待用户定：
   - 发不发可挂载的 `.h5img`；字体只带简体中文够不够；默认的桌面图标只在没有 `~/Desktop` 时拷进去。
