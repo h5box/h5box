@@ -49,6 +49,27 @@ function needsGrant(k: Kernel, path: string): boolean {
   }
 }
 
+/** The home directory (display/home.ts HOME, which is not loaded here). */
+const HOME = '/root';
+
+/**
+ * The mounts `list` as the shell shows them (docs/desktop.md 位置): those the embedder named in `given`
+ * (DesktopOptions.places, by mount point: a name, or false), by that name or not at all; the home directory's volume
+ * otherwise named by the shell (''); two or more of one name each by its path (but those the embedder named, as named).
+ * `given` is the page's (outside the box), checked here too: what is neither a non-empty string nor false is not used.
+ */
+export function placeNames(list: readonly FilePlace[], given: unknown): FilePlace[] {
+  const of = (path: string): string | false | undefined => {
+    const v = typeof given === 'object' && given !== null && Object.hasOwn(given, path) ? (given as Record<string, unknown>)[path] : undefined;
+    return v === false || (typeof v === 'string' && v) ? v : undefined;
+  };
+  const out = list.filter((p) => of(p.path) !== false).map((p) => ({ ...p, name: of(p.path) || (p.path === HOME ? '' : p.name) }));
+  const count = new Map<string, number>();
+  for (const p of out) count.set(p.name, (count.get(p.name) ?? 0) + 1);
+  for (const p of out) if (p.name && of(p.path) === undefined && count.get(p.name)! > 1) p.name = p.path;
+  return out;
+}
+
 /** Where the display mounts dropped files (display/dnd.ts DROP_DIR, which is not loaded here): no places of the embedder's. */
 const DROP_DIR = '/run/user/0/drop';
 
@@ -209,17 +230,22 @@ class KernelFiles implements BoxFiles {
   }
 
   /**
-   * What the embedder mounted of external storage (and volumes): each at its mount point, by the point's last name. Not
-   * the drops' mounts (the display's own, DROP_DIR), nor what is mounted on / itself.
+   * What the embedder mounted of external storage (and volumes): each at its mount point, by the point's last name; each
+   * once, where it was first mounted (a bind mount a program of the box makes of one, or of a directory in one, is
+   * none: docs/desktop.md 位置). Not the drops' mounts (the display's own, DROP_DIR), nor what is mounted on / or on
+   * ~/Desktop itself (the desktop).
+   * Named as the embedder's `given` says (placeNames()).
    */
-  places(): FilePlace[] {
+  places(given?: unknown): FilePlace[] {
     const out: FilePlace[] = [];
+    const seen = new Set<unknown>();
     for (const m of this.k.vfs.listMounts()) {
-      if (m.path === '/' || m.path.startsWith(`${DROP_DIR}/`) || !(m.sb instanceof ExtFs || m.fstype === 'volume') || out.some((p) => p.path === m.path)) continue;
+      if (m.path === '/' || m.path === `${HOME}/Desktop` || m.path.startsWith(`${DROP_DIR}/`) || !(m.sb instanceof ExtFs || m.fstype === 'volume') || m.root !== m.sb.root || seen.has(m.sb) || out.some((p) => p.path === m.path)) continue;
+      seen.add(m.sb);
       const sb = m.sb;
       out.push({ path: m.path, name: m.path.slice(m.path.lastIndexOf('/') + 1), kind: 'mount', readOnly: sb.readOnly, granted: !sb.readOnly && sb.grants !== null });
     }
-    return out;
+    return placeNames(out, given);
   }
 
   async space(path: string): Promise<PlaceSpace> {
@@ -549,7 +575,7 @@ export async function displayCall(
       case 'openFiles':
         return await d.openFiles(args[0]);
       case 'places':
-        return d.places();
+        return d.places(args[0]);
       case 'openTasks':
         return d.openTasks(args[0]);
       case 'openNotepad':

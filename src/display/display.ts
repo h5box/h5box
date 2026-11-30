@@ -3440,13 +3440,13 @@ export class Display implements ClientHost {
    * The places a file window's side bar and the desktop show (docs/desktop.md 文件窗口): the home directory, the desktop,
    * the box's own file system from its root, and the external storage the embedder mounted (BoxFiles.places(); the home
    * directory too where it is one: then twice, as the folder and as the mount); each with what it is stored on and its
-   * room (BoxFiles.space()).
+   * room (BoxFiles.space()). `given`: the embedder's names of mounts (DesktopOptions.places), passed on.
    */
-  places(): Promise<FilePlace[]> {
+  places(given?: unknown): Promise<FilePlace[]> {
     const files = this.shellFiles();
     const own = (path: string, kind: FilePlace['kind']): FilePlace => ({ path, name: '', kind, readOnly: false, granted: false });
     // The home directory mounted (a volume): a place of its own too, besides the folder (docs/desktop.md 此电脑).
-    const list = [own(HOME, 'home'), own(DESKTOP, 'desktop'), own('/', 'root'), ...(files.places?.() ?? []).filter((p) => p.path !== DESKTOP && p.path !== '/')];
+    const list = [own(HOME, 'home'), own(DESKTOP, 'desktop'), own('/', 'root'), ...(files.places?.(given) ?? [])];
     return Promise.all(list.map(async (p) => ({ ...p, ...(await files.space?.(p.path).catch(() => undefined)) })));
   }
 

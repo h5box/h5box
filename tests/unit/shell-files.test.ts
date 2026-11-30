@@ -7,6 +7,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { AppInfo } from '../../src/display/apps.ts';
+import type { FilePlace } from '../../src/display/host.ts';
+import { placeNames } from '../../src/kernel/display.ts';
 import { CHUNK, LIST_MAX, codeOf, dirOf, isDir, join, nameOf, within, type FileEntry, type Files } from '../../src/display/files/client.ts';
 import { Dirs, itemsOf, sorted, sourceOf, type Item, type Listing } from '../../src/display/files/model.ts';
 import { appFor, badName, clipPaths, extOf, freeName, jpegSize, knownMime, pictureSize, previewOf, sizeText, textOf, timeText, typeOf } from '../../src/display/files/open.ts';
@@ -447,6 +449,24 @@ describe("the desktop's files: the listings the views share (files/model.ts)", (
     assert.deepEqual([within('/a/b', '/a'), within('/a', '/a'), within('/ab', '/a'), within('/x', '/')], [true, true, false, true]);
     assert.deepEqual([isDir({ type: 'directory' }), isDir({ type: 'symlink', targetType: 'directory' }), isDir({ type: 'symlink', targetType: 'file' }), isDir({ type: 'file' })], [true, true, false, false]);
     assert.deepEqual([codeOf(new Error('EROFS: read-only')), codeOf(new Error('EROFS')), codeOf(new Error('weird')), codeOf('ENOENT: x')], ['EROFS', 'EROFS', 'EIO', 'ENOENT']);
+  });
+
+  it("the places' names (kernel/display.ts placeNames): the embedder's name or none (DesktopOptions.places); two of one name each by its path", () => {
+    const place = (path: string): FilePlace => ({ path, name: nameOf(path), kind: 'mount', readOnly: false, granted: false });
+    const names = (paths: string[], given?: unknown): [string, string][] => placeNames(paths.map(place), given).map((p) => [p.path, p.name]);
+    // As they were where nothing is given and no two are of one name; the home directory's volume is named by the shell ('').
+    assert.deepEqual(names(['/mnt/data', '/mnt/work', '/root']), [['/mnt/data', 'data'], ['/mnt/work', 'work'], ['/root', '']]);
+    // Two volumes at /a/data and /b/data; nested, /mnt/data and /mnt/data/data; each by its path.
+    assert.deepEqual(names(['/a/data', '/b/data', '/mnt/media']), [['/a/data', '/a/data'], ['/b/data', '/b/data'], ['/mnt/media', 'media']]);
+    assert.deepEqual(names(['/mnt/data', '/mnt/data/data', '/x/mnt/data']), [['/mnt/data', '/mnt/data'], ['/mnt/data/data', '/mnt/data/data'], ['/x/mnt/data', '/x/mnt/data']]);
+    // The embedder's: a name in place of the path's, false: not shown; what is neither a non-empty string nor false is not used.
+    assert.deepEqual(names(['/mnt/data', '/mnt/media', '/mnt/work', '/root'], { '/mnt/data': 'Data', '/mnt/media': false, '/mnt/work': 7, '/nowhere': 'x' }), [['/mnt/data', 'Data'], ['/mnt/work', 'work'], ['/root', '']]);
+    assert.deepEqual(names(['/root'], { '/root': 'Home volume' }), [['/root', 'Home volume']]);
+    assert.deepEqual(names(['/root'], { '/root': false }), [], 'the volume left out (the home folder is no mount)');
+    for (const bad of [null, 'x', ['/a'], { '/mnt/data': '' }, { '/mnt/data': true }]) assert.deepEqual(names(['/mnt/data'], bad), [['/mnt/data', 'data']]);
+    // One of the path's name beside one the embedder gave that name: it is told apart, the given one stays as given; two given one name stay so.
+    assert.deepEqual(names(['/mnt/data', '/srv/x'], { '/srv/x': 'data' }), [['/mnt/data', '/mnt/data'], ['/srv/x', 'data']]);
+    assert.deepEqual(names(['/a/x', '/b/y'], { '/a/x': 'Same', '/b/y': 'Same' }), [['/a/x', 'Same'], ['/b/y', 'Same']]);
   });
 });
 

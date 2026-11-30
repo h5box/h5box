@@ -64,6 +64,8 @@ export interface FileShellHost {
   desktop: string;
   /** What each kind of storage is said to be (This PC, properties), where the embedder gave its own words (windowWords' otherwise). */
   storage: Partial<Record<Storage, string>>;
+  /** The embedder's names of mounts, or false: not shown (DesktopOptions.places; the kernel's places() names them). */
+  places?: Record<string, string | false>;
   /** The file windows' module is there, whatever asked for it first. */
   loaded(m: typeof import('./window.ts')): void;
 }
@@ -293,7 +295,7 @@ export function createFileShell(h: FileShellHost): FileShell {
   /** The places read again: told where they changed but for their room (which This PC reads again while it shows). */
   const room = async (): Promise<readonly FilePlace[]> => {
     const n = ++asked;
-    const list = (await h.call('places')) as FilePlace[];
+    const list = (await h.call('places', h.places)) as FilePlace[];
     if (n !== asked) return places;
     const bare = (l: FilePlace[]): string => JSON.stringify(l.map(({ total, free, ...p }) => p));
     const same = bare(list) === bare(places);
