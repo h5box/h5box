@@ -14,9 +14,11 @@
 # files and the wheels' rows filled in. It writes work/apps.sha256 and work/source.sha256; check.sh checks the
 # attachments. Light: links, small copies, sha256sum.
 #
-# As it is, it stages 0.7.0 on 0.6.0 (its stage/, and the archive/ next to it), with the package apps-sc1j.tgz:
-# WordCraft and GridCraft rebuilt (renamed, h5box's icons; wordcraft.wasm and gridcraft.wasm again with the EGL resize
-# fix), egui-glow-demo.wasm rebuilt, foot.desktop changed, node.jsexe and node-amaro.js the regression's.
+# As it is, it stages the release after 0.7.0 on 0.7.0 (its stage/, and the archive/ next to it), with the package
+# apps-sc2a.tgz: python3.wasm and python3-lib.tar.gz rebuilt on the image sc2 (wali-musl with pidfd_open, preadv2),
+# gles2-demo.wasm rebuilt, the three data packages (foot-data, fonts-noto-sans-sc, fonts-office) made again with the
+# default image time of 2000-01-01, wordcraft.wasm and gridcraft.wasm rebuilt with libdbus (the desktop's file chooser),
+# their two desktop entries changed; node.jsexe and node-amaro.js the regression's. The version number is the argument.
 set -eu
 [ $# -eq 1 ] || { echo "usage: stage.sh <version>" >&2; exit 2; }
 V=$1
@@ -29,7 +31,7 @@ R=$(cd "$RELEASE_OUT" && pwd)
 PREV=$(cd "$RELEASE_PREV" && pwd)
 IN=$(cd "$RELEASE_INPUTS" && pwd)
 APPS=$(cd "$(dirname "$RELEASE_APPS")" && pwd)/$(basename "$RELEASE_APPS")
-P=${RELEASE_PREV_VERSION:-0.6.0}
+P=${RELEASE_PREV_VERSION:-0.7.0}
 OLD_BIN=$PREV/h5box-apps-$P
 OLD_SRC=$PREV/h5box-apps-$P-source
 OLD_ARC=$(cd "$PREV/.." && pwd)/archive
@@ -38,16 +40,18 @@ BIN=$R/stage/h5box-apps-$V
 SRC=$R/stage/h5box-apps-$V-source
 H=$IN/h5box-src
 # The tree node.jsexe was built from (the whole repository, h5box-src/h5box-<commit>.tar.gz), and its sha256: those of
-# 0.7.0's release regression.
-NODE_COMMIT=d40ff8a
-NODE_SHA256=cf29e1dbdd250633cb238c02b0c47c97bfd25e76b92a5db8bb2792abe7fe5bf4
+# the release regression's of this tree, whose package is RELEASE_APPS. Set again when a later commit changes what
+# tools/nodejs/build.mjs reads (src/nodejs, the lock file, the build script) and the regression is run on that one.
+NODE_COMMIT=d005a88
+NODE_SHA256=a3bc32c03119ca367537669c79470474dd539ceb8be56f9711c21d4f9ad8b883
 # patches/ of the source attachment: this commit's tools/toolchain/patches, rust/patches and wheels/*.patch.
-PATCHES_COMMIT=cfe29cd
-# What the previous release's source attachment has that nothing in this package was built from any more: the
-# trees of its node.jsexe, WordCraft and GridCraft (b349dd4, 9d7de04, bfbf718; NODE_COMMIT, WORDCRAFT_COMMIT and
-# GRIDCRAFT_COMMIT add this release's). A name it lacks is no error. (h5box-6aa95a0.tar.gz stays when NODE_COMMIT
-# moves on: python3.wasm's prepare-wasm.)
-DROPPED='./h5box/h5box-b349dd4.tar.gz ./h5box/h5box-9d7de04.tar.gz ./h5box/h5box-bfbf718.tar.gz'
+PATCHES_COMMIT=d005a88
+# What the previous release's source attachment has that this release makes anew or that nothing in this package was
+# built from any more: the trees of its node.jsexe, WordCraft and GridCraft (d40ff8a, cfe29cd; NODE_COMMIT,
+# WORDCRAFT_COMMIT and GRIDCRAFT_COMMIT add this release's) and the crate lists of the two desktop programs (the new
+# ones have rfd and pollster too). A name it lacks is no error. (h5box-6aa95a0.tar.gz stays when NODE_COMMIT moves
+# on: the programs' prepare-wasm.)
+DROPPED='./h5box/h5box-d40ff8a.tar.gz ./h5box/h5box-cfe29cd.tar.gz ./rust/wordcraft.crates.txt ./rust/gridcraft.crates.txt'
 tab=$(printf '\t')
 mkdir -p "$W"
 cd "$W"

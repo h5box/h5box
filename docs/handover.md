@@ -49,15 +49,16 @@
    `exportSnapshot()` 指定排最前的路径、Firefox 与 WebKit 的启动时间没量。
 2. **“文档”“表格”的打开／保存框走桌面的选择框**（做完，12-01 合入主干 `d005a88d`；程序包 `w10/apps-sc2a.tgz`）：`docs/portal-chooser.md` 第 7 节第 3 步——libdbus 的客户库、
    rfd 与 zbus 的补丁，两个程序绕开选择框的补丁删到只剩必要的，重编；候选包 `w10/apps-sc1j-chooser.tgz`（只换 `wordcraft.wasm`、`gridcraft.wasm` 与两个桌面条目），
-   并包时用它的四个文件；发版输入多一份 libdbus 的源码包与 `components.tsv` 里 `cargo`／`pin` 行的新提交（[第三方清单](third-party-programs.md)“候选包”）。
+   并包时用它的四个文件；发版输入里多的（libdbus 的源码包、`rfd` 的 crate、两个程序新的 crate 清单）与 `components.tsv` 的 `cargo`／`pin` 行都备好、改好了（[第三方清单](third-party-programs.md)“出附件”）。
    连带查过办公程序二进制里上游名字的残留（默认主题名去掉了，LaTeX 导出头一行与只在 Nightly 渠道出现的话不动）与品牌许可文件（是商标条款，程序包不带）。
 3. **重编程序包时一起做的**（工作站）：`docs/status.md`“要在工作站重编才能修的问题”①–⑥ 与本文件第 9 节“下次重编程序包时”——
    做完，12-01 合入主干（`fb83b04c`；候选包 `w10/apps-sc1j-tc.tgz`，`third-party-programs.md`“候选包 apps-sc1j-tc”）：`pidfd_open`、`preadv2`／`pwritev2`（工具链 `sc2`、内核实现、重编
    Python 带 `libc_ver`）；镜像默认时间与三份 fontconfig 缓存；带 `--resize` 的 `gles2-demo`；终端留边（`pad=6x6`）。
    盒里 Node 的 WebCrypto 缺的算法与批量生成密钥慢——查清了（`docs/compat/node-misc.md`“C 侧问题清单”第 2、3 条），
    其中一个真 bug 已修（`8f623ad5`），做到哪一档等用户定（第 3 节）。
-4. **收尾**：并包（`w10/apps-sc2a.tgz`）、回归默认换包、整套回归（`d005a88d`，第 1 节）都做了。余下：发版准备——`tools/release/` 从“0.7.0 叠在 0.6.0 上”改到
-   “下一个版本叠在 0.7.0 上、程序包 `apps-sc2a.tgz`”并在工作站预演（12-01 派了一批在做，工作站 `w53-r-release/`）；预览站、演示站跟着换（替换线上先问用户）；
+4. **收尾**：并包（`w10/apps-sc2a.tgz`）、回归默认换包、整套回归（`d005a88d`，第 1 节）、发版准备都做了：`tools/release/` 改到了“下一个版本叠在 0.7.0 上、
+   程序包 `apps-sc2a.tgz`”（版本号不写在脚本里，是 `release.sh` 的参数），12-01 在工作站 `w53-r-release/` 预演过（三步都过、两遍逐字节相同；输入留在 `w53-r-release/inputs`，
+   [第三方清单](third-party-programs.md)“出附件”的预演一条）。余下：预览站、演示站跟着换（替换线上先问用户；12-01 往预览站目录传源码包被权限检查拒了，没有绕，等用户说可以再做）；
    发版（第 7 节，版本号与时间等用户定）。
 
 已了的与备查：
@@ -146,6 +147,9 @@
 - 脚本与步骤在 `tools/release/`（`release.sh <版本> [日期]`）与 `AGENTS.md`“项目记忆”的发版一条；`dist` 包、程序包、`SHA256SUMS` 三个附件，
   源码附件用户定暂不上传。发布经用户 Windows 主机上的 `gh`：先建草稿（`--draft --target <全哈希>`），核对附件的字节与摘要、正文，再公开。
   整套回归（`full`）过了才发；回归重编的 `node.jsexe` 要重钉 `NODE_COMMIT`／`NODE_SHA256`。
+  下一个版本的脚本、模板与输入已备好（第 2 节第 4 项）：现在钉的是 `d005a88` 那一轮整套回归的 `node.jsexe`。其后只加文档与 `tools/release/` 的话，发版当天只要给版本号与日期
+  （UTC 日期）；若又有改到 Node 的提交（`src/nodejs/`、`package-lock.json`、`tools/nodejs/`）或程序包再换文件，照[第三方清单](third-party-programs.md)“出附件”里
+  “现在的内容是…”一条末尾写的重跑整套、重钉、补行。
 - 下一个版本的发版说明要写（上一版的在工作站 `w50-rel070/record/release-notes-0.7.0.md`，照它的节来）：**不兼容**——键盘切换窗口（`Alt+PageDown`／`PageUp`／`Tab` 的面板）删掉；
   **安全修复**（v0.7.0 读代码看同样有）——frame 模式下屏幕按下后的“再拿焦点”会把键盘从嵌入页的输入框抢走，已修一种、剩一种在已知限制；
   **修复**——外壳的调用与键盘词不保次序（双击后没有窗口有键盘、选择框只用键盘打不开）、选择框的脚本晚到时拿不到键盘、位置图标重复、
