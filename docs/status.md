@@ -459,6 +459,8 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
   原生库的 Mbed TLS 没有或没导出，要在 `build-node-native.sh` 里接入或另换实现（部分也可在 data 道用纯 JS 补）；
   ⑤ 原生库里批量生成 2048–4096 位 RSA、ECDSA 密钥慢，Node 测试集 4 条超过 30 秒（`test-webcrypto-export-import-rsa.js` 等）：要看 Mbed TLS 的大数在 Wasm 里的编法。
   ④⑤ 的最小复现在 [compat/node-misc.md](compat/node-misc.md)“C 侧问题清单”。
+  ④⑤ 11-30 查清了做法与工作量（同一处的第 2、3 条）：缺的算法每一项都只缺绑定层，原生库不用动；“4 条超时”里 2 条是绑定的 bug（导出的 Buffer 带出整块缓冲区，已修），
+  2 条是测试顺手生成 RSA 慢——慢在 Mbed TLS 找素数时对每个候选数做的一次大 GCD，换成试除快 2.2 倍，异步的生成交给宿主的 WebCrypto 则到几十毫秒。做到哪一档等项目所有者定。
   ⑥ 带 `--resize` 的 `gles2-demo` 已重编进候选包（`95-display-gl` 里核对 EGL 改大小三种情形的那一步在 Chromium 里跑到并通过）。
 - frame 模式下键盘交接在负载下丢键（Firefox 的 webwin 4 次、Chromium 的 foot 1 次）：查清修掉（11-27，7002b50 合入，门槛全过）。
   同源网页窗口的页面没键盘时根元素设 `inert`，嵌入方一侧给每次聚焦记纪元号、等 Firefox 的 `activeElement` 真成了 iframe 再还，

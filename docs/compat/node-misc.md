@@ -159,6 +159,25 @@ Version 2.0”，没有 NOTICE 文件）；两段都取自 Node 的 LICENSE 写�
      /usr/bin/node -e "(async()=>{ for (const a of ['Ed448','X448','KMAC128','ML-DSA-44']) { try { await crypto.subtle.generateKey({name:a},true,['sign']); } catch(e){ console.log(a, e.name, e.message); } } try { await crypto.subtle.digest({name:'TurboSHAKE128',outputLength:256}, new Uint8Array(4)); } catch(e){ console.log('TurboSHAKE128', e.name, e.cause?.message); } })()"
      ```
    - **判断**：`node-native.wasmlib` 基于 Mbed TLS 而非 OpenSSL 3.5，本身不含 ML-DSA/ML-KEM/Argon2/TurboSHAKE/Ed448/X448 且未导出 AES-KW/AES-OCB（其中部分算法未来也可在 `data` 道 `src/nodejs/bindings/crypto.ts` 中通过纯 JS 密码库补齐，其余需在 C 原生库侧接入）。
+   - **11-30 查清（做法与工作量；做到哪等项目所有者定，见第 3 条末尾的分档）**：每一项都只缺绑定层（`src/nodejs/bindings/*.ts`），原生库不用动——Node 26 的
+     `lib/internal/crypto/util.js` 按绑定里有没有对应的 Job 决定认不认算法名。逐项（“原型”指调查时在仓库的拷贝里写过并跑过 Node 自带的相应测试，没进仓库）：
+
+     | 算法 | Mbed TLS 4.1.1 | 可行的来源 | 试验 | 估的工作量 |
+     | --- | --- | --- | --- | --- |
+     | Ed448、X448 | 无 EdDSA（X448 的 ECDH 有） | `@noble/curves` 的 `ed448`、`x448`（MIT，仓库已依赖） | 原型过 7 条相关测试；签名 0.85 ms、验证 2.9 ms、ECDH 1.9 ms | 1–1.5 天 |
+     | KMAC128/256 | 无 | `@noble/hashes` 的 `sha3-addons`（已依赖） | 原型过 3 条 | 0.5 天 |
+     | TurboSHAKE128/256、KT128/256 | 无 | 同上的 `turboshake`、`k12`；KT256 与 RFC 9861 的树形部分照标准自己写约 25 行 | 原型过 2 条，RFC 向量含 KT128、KT256 | 0.5 天 |
+     | Argon2d/i/id | 无 | `@noble/hashes` 的 `argon2`（纯 JS） | 原型过 `derivebits-argon2`；m＝19 MiB、t＝2 约 0.5 s，m＝64 MiB、t＝3 约 2.6 s | 0.5 天 |
+     | AES-KW | 无（PSA 不导出） | 照 RFC 3394 自己写约 35 行，底下用已有的 AES-ECB | 原型过 RFC 3394 的向量与 2 条测试 | 0.5 天 |
+     | AES-OCB | 无 | 照 RFC 7253 自己写约 100 行 | 只做了 WebCrypto 一次性的路，RFC 的 6 条向量过；`createCipheriv` 的流式没做 | 1.5 天 |
+     | ML-KEM-512/768/1024、ML-DSA-44/65/87 | 无 | `@noble/post-quantum`（MIT，纯 JS，自述尚未独立审计；新依赖），或 C 库 mlkem-native、mldsa-native 编进原生库 | 没做原型；纯 JS 的速度：ML-KEM-768 生成 1.1 ms，ML-DSA-65 签名 11 ms | 2–3 天（三种编码、JWK、十几条 `pqc-*` 测试最费事）；走 C 库另加 1–2 天 |
+
+     体积与启动（实测）：除 ML-* 外的原型全装上，`node.jsexe` 8,274,240 → 8,296,625 B（gzip 后 ＋8.3 KB），原生库不变；但 `ed448` 那个模块求值要约 70 ms，顶层导入让
+     `require('crypto')` 从约 78 变成约 114 ms（Chromium；Firefox 75 → 140、WebKit 75 → 108 ms），所以这些算法要做成按需载入的块（像 `node-amaro.js`），不用的程序零开销。
+     Node 自带测试（`crypto`、`webcrypto` 两类 246 条，各一轮）：只带三处小修是 94 过；加原型（不改版本号）107 过，本条的 10 条全部由败转过，另有 `crypto-argon2-unsupported` 1 条由过转败（它断言 Argon2 不可用）。
+     一个要定的事：绑定把 `process.versions.openssl` 报成 `0.0.0-h5box`，Node 的测试据此把 KMAC、Argon2、ML-* 的测试整批跳过；报成 3.5 之后那些会跑，同时约 20 条原先跳过的测试因错误文本不是 OpenSSL 3 的而败（合计 102 过）。
+     换成或并上 OpenSSL 3.5 也试了能不能编（实测）：3.5.9 用现在的工具链一次编过，裁剪后链接出的 wasm 1,534,796 B（gzip 542,278 B），而现在整个原生库 2.28 MB、其中 Mbed TLS 约 377 KiB；TLS 那一路（与 curl、tlsproxy 共用）不能动，只能并存。
+     估（推断）：配方、绑定从 PSA 改 EVP、回归合计 3–4 周，是在绑定层补的 4 倍。
 3. **Wasm 内 Mbed TLS 批量非对称密钥生成耗时触发 30s 超时（影响 `test-webcrypto-{export-import-cfrg,export-import-rsa,sign-verify-ecdsa,wrap-unwrap}.js`，共 4 条；另 `test-webcrypto-rsa-exponent-length.js` 偶发接近 30s 上限）**
    - **现象**：批量生成多组 2048–4096 位 RSA 或 ECDSA 密钥的 WebCrypto 测试在 30s 内未完成被判定超时。
    - **盒内最小复现**：
@@ -166,6 +185,30 @@ Version 2.0”，没有 NOTICE 文件）；两段都取自 Node 的 LICENSE 写�
      /usr/bin/node -e "const t=performance.now(); crypto.subtle.generateKey({name:'RSA-OAEP',modulusLength:4096,publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},true,['encrypt','decrypt']).then(()=>console.log(Math.round(performance.now()-t),'ms'))"
      ```
    - **判断**：Mbed TLS 大数素性检验在 Wasm 单线程解释/JIT 下算力受限（纯 C/Wasm 计算性能问题，非逻辑死锁）。
+   - **11-30 查清**：上面的判断不准，这 4 条也不是一回事。
+     - `export-import-rsa`、`export-import-cfrg` 是绑定的 bug，不是慢：密钥句柄导出的 Buffer 是一段视图，webcrypto 取它的 `.buffer`，32 字节的密钥成了 65600 字节、`publicExponent` 成了整个 SPKI；
+       断言失败时给这样的缓冲区算差异，把内存吃光（本机被系统杀掉，工作站上表现为超时）。已修（`src/nodejs/bindings/crypto.ts` 三处，集成测试 `nodejs-tls.test.ts` 加了一条）：修后 `export-import-rsa` 0.4 秒通过，`-cfrg` 还要 Ed448。
+     - `sign-verify-ecdsa`（24–28 s）、`rsa-exponent-length`（21–28 s）的时间花在测试顺手生成的 RSA-1024/2048 上；ECDSA 的生成、签名、验证只要 1–14 ms。`wrap-unwrap` 是缺算法（第 2 条）。
+     - 慢在哪（实测）：不是 Wasm 本身，是 Mbed TLS 4.1.1 找素数的筛。`mbedtls_mpi_gen_prime` 对每个候选数先做一次与 1380 位“小素数之积”的恒定时间 GCD（`mpi_check_small_factors`），过了才做米勒-拉宾；
+       RSA-2048 平均要约 700 次这样的 GCD。同一份源码在 x86-64 上用 callgrind 看，77% 的指令在 `gcd_modinv_odd`；按 32 位肢的通用 C（wasm 的条件）数指令，GCD 一族占 60%。
+       随机数来源、肢长、编译选项（`-O3`）都不是问题。
+     - 数字（RSA-2048 生成一个，毫秒，中位数）：
+
+       | | 原来 | 筛换成试除（补丁约 15 行，只改“要不要做米勒-拉宾”），再把窗口调到 6 | 交给宿主的 WebCrypto 生成 |
+       | --- | --- | --- | --- |
+       | Node 宿主里的盒（96 个） | 1350 | 584 | — |
+       | Chromium 里的盒（24 个） | 1153 | 311 | 49 |
+       | Firefox 里的盒 | 1201 | 389 | 35 |
+       | WebKit 里的盒 | 940 | 611 | 75 |
+
+       同一台机器上原生 Node 22（OpenSSL）中位 50 ms；RSA-4096 在盒里原来中位 13.5 秒、改后 7.4 秒。只换筛、不调窗口时均值 1585 → 734 ms（2.2 倍），窗口调到 6 只再多 6%；之后 93% 的指令在蒙哥马利乘的内循环里，不改大数核心就没有更多。
+       交给宿主生成的做法：异步的生成（`generateKeyPair`、WebCrypto）调页面的 `crypto.subtle.generateKey`，导出 JWK 取各个数；同步的、指数不是 3 或 65537 的、小于 1024 位的仍走 Mbed TLS；页面不是安全上下文时没有 `crypto.subtle`，退回慢的路。
+       改完之后那几条（Node 宿主，墙钟）：`sign-verify-ecdsa` 28.2 → 3.7（换筛加窗口）→ 1.2 秒（宿主生成），`rsa-exponent-length` 26.6 → 9.9 → 0.6 秒。
+     - **分档（等项目所有者定）**：
+       甲——三处小修（已进）、筛的补丁进配方、RSA 的异步生成交给宿主的 WebCrypto、AES-KW 与 TurboSHAKE/KT 落地：估 4–6 天；超时全消，RSA 生成在浏览器里到几十毫秒。
+       乙——甲之上把 Ed448/X448、KMAC、Argon2、AES-OCB（含流式）、ML-KEM、ML-DSA 都做成按需载入的 JS 块，定版本号怎么报并补错误文本：再估 8–10 天；第 2 条的 10 条全过，另约 15 条 `pqc-*`；原生库不变，`node.jsexe` 常驻约 ＋8 KB、块约 25 KB（gzip）。
+       丙——乙之上 ML-* 改走 C 库，或并入裁剪过的 OpenSSL 3.5：再 2–5 周；原生的速度与有第三方验证的实现，原生库 ＋1.5 MB（OpenSSL）或估 ＋60–150 KB（只 ML-* 的 C 库，推断）。
+       要一并定的两处：私钥由宿主页面的 `crypto.subtle` 生成再交给盒（盒本来就在页面里，没有新的暴露面，但属于安全边界上的取舍）；`process.versions.openssl` 报什么。
 4. **OpenSSL CA 选项测试（影响 `parallel/test-openssl-ca-options.js`，1 条）**
    - **现象**：断言 OpenSSL CA/CLI 行为失败。
    - **盒内最小复现**：`/usr/bin/node --use-openssl-ca -e "console.log(process.versions.openssl)"`（底层为 Mbed TLS 而非 OpenSSL）。
