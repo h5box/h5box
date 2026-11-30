@@ -36,8 +36,10 @@ function inputEvents([inputType, data, shadow]) {
   }
 }
 
-export default async function ({ page, step, skip, assert, url, requested, browserName }) {
+export default async function ({ page, step, skip, assert, has, url, requested, browserName }) {
   if (browserName !== 'chromium') return skip('soft keyboards', 'CDP makes the events (Chromium) and only Chromium emulates a phone');
+  // The client that prints its keys is Python's; the shell with a line editor and arithmetic, BusyBox's.
+  if (!(await has('/usr/bin/python3')) || !(await has('/bin/busybox'))) return skip('soft keyboards', 'the demo image has no python3 or BusyBox (demo/apps)');
   const { devices } = createRequire(import.meta.url)('playwright');
   const browser = page.context().browser();
   const contexts = [];
