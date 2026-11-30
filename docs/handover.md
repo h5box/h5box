@@ -157,8 +157,8 @@
 - **第二批余下**：通知区、文件拖进程序窗口没开始；“设置”用户定先不加（原型量到首屏包 +680，预算 400）。
 - **WebKit 记录道**：等指针的帮手、没有 OPFS 的几步、`99-display-shell-places` 在没有 `moveBefore` 时起不来，这三类测试的毛病已改
   （`8df58a8` 一批）。`99-desktop-page`“没取到的文件叫得出名字”一步 12-01 随“启动更快”改好了（WebKit 里第一次通过）。
-  还败、没查到根因的（`docs/testing.md` 偶发清单）：`99-display-shell-tasks` 页面一步（平常败在进程数到不了 40，有时等满 300 秒：
-  WebKit 里进程起不来、也不报错，主干上也有）、`89-display-portal` frame 的会话总线一步；帮手修好后才走得到的两条：`99-display-webwin`
+  还败、没查到根因的（`docs/testing.md` 偶发清单）：`99-display-shell-tasks` 页面一步（平常败在进程数到不了 40，约一半的情形等满 300 秒：
+  WebKit 里一次起 40 个进程，起来 9 个之后内核不再应答，主干与候选一样，值得单独查）、`89-display-portal` frame 的会话总线一步；帮手修好后才走得到的两条：`99-display-webwin`
   frame“屏幕的文档晚到”一步（没查）、`99-display-shell-notepad` frame 一步（查清：WebKit 里记事本按 Tab，`execCommand('insertText')`
   自己加内联样式，被 frame 的 CSP 记一条违规，制表符照常进文本；产品没改，要不要在 WebKit 里换写法或让步骤认这一条，没定）。
   见过一次：`73-ffmpeg-webcodecs` 从 VP9 一步起各步超 300 秒（单跑都过）。工作站的时钟被拨时 WebKit 里量时间的步骤会读到 3–4 秒
