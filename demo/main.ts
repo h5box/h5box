@@ -51,6 +51,15 @@ const fit = new FitAddon();
 xterm.loadAddon(fit);
 xterm.open(document.getElementById('terminal') as HTMLElement);
 fit.fit();
+// A soft keyboard's line break or deletion with no key of its own (an input method's edit; xterm.js takes keys, keyCode
+// 229 included, and text): Enter and Backspace, as its keys would be. Not when the browser would put it in anyway.
+xterm.textarea?.addEventListener('beforeinput', (ev) => {
+  const t = ev.inputType;
+  const data = t === 'insertLineBreak' || t === 'insertParagraph' || (t === 'insertText' && ev.data === '\n') ? '\r' : t === 'deleteContentBackward' ? '\x7f' : null;
+  if (data === null || ev.isComposing || !ev.cancelable) return;
+  ev.preventDefault();
+  xterm.input(data);
+});
 new ResizeObserver(() => fit.fit()).observe(document.getElementById('terminal') as HTMLElement);
 
 const portalsEl = document.getElementById('portals') as HTMLElement;

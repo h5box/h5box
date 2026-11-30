@@ -95,6 +95,13 @@ const INPUT_MODES: Record<number, string> = { 2: 'numeric', 3: 'decimal', 4: 'te
 /** content_hint's bits the textarea follows: spellcheck, auto_capitalization, uppercase, titlecase, multiline; the purpose terminal. */
 const HINT = { spellcheck: 0x2, capitalize: 0x4, upper: 0x10, title: 0x20, multiline: 0x200 };
 const TERMINAL = 13;
+/** The keys of an input method's edits that are no composition (beforeinput's inputType): its line breaks and deletions. */
+const EDIT_KEYS: Record<string, string> = { insertLineBreak: 'Enter', insertParagraph: 'Enter', deleteContentBackward: 'Backspace', deleteContentForward: 'Delete' };
+/** Key `code` pressed and released. */
+const tap = (code: string): InputEvent[] => [
+  { type: 'key', key: code, pressed: true },
+  { type: 'key', key: code, pressed: false },
+];
 
 /** An error with its errno, as the display's (DisplayError, which this module does not load). */
 const failure = (errno: number, message: string): Error => Object.assign(new Error(message), { errno });
@@ -675,7 +682,16 @@ class PageScreen implements Screen {
       (ev) => {
         // An input method's keys are its own: those of a composition, and the one that starts it (keyCode 229, before
         // compositionstart, not isComposing yet); they bring preedit and text instead (field()). Not prevented.
-        if (!this.mine(ev.target) || ev.isComposing || ev.keyCode === 229 || !Object.hasOwn(KEY_CODES, ev.code)) return;
+        if (!this.mine(ev.target) || ev.isComposing || ev.keyCode === 229) return;
+        if (!Object.hasOwn(KEY_CODES, ev.code)) {
+          // A soft keyboard's key (a phone's: no code) whose key names a key as a code does (Enter, the arrows; iOS's
+          // as UIKit does, UIKeyInputLeftArrow): pressed and released at once, as its keyup may not come or not match.
+          const soft = ev.key.replace(/^UIKeyInput(Escape|(\w+)Arrow)$/, (_, esc: string, arrow?: string) => (arrow ? `Arrow${arrow}` : esc));
+          if (ev.code !== '' || !Object.hasOwn(KEY_CODES, soft)) return;
+          ev.preventDefault();
+          if (soft !== 'Escape') this.gesture();
+          return this.input(tap(soft));
+        }
         // Repeats are the client's to make (wl_keyboard.repeat_info).
         if (ev.repeat || this.keys.has(ev.code)) return ev.preventDefault();
         this.keys.add(ev.code);
@@ -948,14 +964,26 @@ class PageScreen implements Screen {
       ime.base = ta.selectionStart;
       ime.tail = ta.value.length - ta.selectionEnd;
     });
+    // A soft keyboard's Enter and Backspace may be the input method's edits (keyCode 229, Gboard's), or a line break
+    // put in with no key: keys of the program, as the screen's keys are, and not left in the textarea.
+    ta.addEventListener('beforeinput', (ev) => {
+      const e = ev as globalThis.InputEvent;
+      if (ime.composing || e.isComposing) return;
+      const lines = e.inputType === 'insertText' ? e.data?.split('\n') : undefined;
+      const key = Object.hasOwn(EDIT_KEYS, e.inputType) ? EDIT_KEYS[e.inputType] : null;
+      if (!key && !(lines && lines.length > 1)) return;
+      e.preventDefault();
+      this.input(key ? tap(key) : lines!.flatMap((text, i): InputEvent[] => [...(i ? tap('Enter') : []), ...(text ? [{ type: 'text' as const, text }] : [])]));
+    });
     ta.addEventListener('input', (ev) => {
       const e = ev as globalThis.InputEvent;
       if (ime.composing && (e.isComposing || e.inputType === 'insertCompositionText')) {
         const text = ta.value.slice(ime.base, ta.value.length - ime.tail);
         const at = (i: number): number => Math.min(Math.max(i - ime.base, 0), text.length);
         this.input([{ type: 'preedit', text, cursor: at(ta.selectionStart), cursorEnd: at(ta.selectionEnd) }]);
-      } else if (!ime.composing && e.inputType === 'insertText' && e.data) {
-        this.input([{ type: 'text', text: e.data }]);
+      } else if (!ime.composing) {
+        // Without a composition nothing stays: what an edit the browser did not let be prevented put there (a line break) too.
+        if (e.inputType === 'insertText' && e.data) this.input([{ type: 'text', text: e.data }]);
         ta.value = '';
       }
     });
