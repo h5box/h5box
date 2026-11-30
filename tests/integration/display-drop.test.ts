@@ -109,8 +109,13 @@ describe('display: drops, typed clipboard and idle inhibitors under Node', { ski
     await c.p.until(/^dropped .*big\.bin \d+ \w+$/m, 60000);
     const ms = performance.now() - t0;
     clearInterval(sampler);
-    gc();
-    const kept = process.memoryUsage().arrayBuffers - before;
+    // On a busy machine the count of array buffers comes down a little after the collection (read at once it was
+    // still +27 to +52 MiB in 4 runs of 10 under load; a round or two later, 0).
+    let kept = Infinity;
+    for (const end = performance.now() + 5000; kept >= 24 << 20 && performance.now() < end; await new Promise((resolve) => setTimeout(resolve, 50))) {
+      gc();
+      kept = process.memoryUsage().arrayBuffers - before;
+    }
     assert.match(c.p.out, /^drag enter 20\.0 10\.0 text\/uri-list$/m);
     assert.match(c.p.out, /^action 1$/m);
     assert.match(c.p.out, new RegExp(`^dropped /run/user/0/drop/1/a file 中\\.txt ${small.byteLength} ${sha(small)}$`, 'm'));
