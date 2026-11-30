@@ -121,6 +121,8 @@ v0.7.0 的发版回归（11-30，工作站；提交 d40ff8a，其后到标签所
 
 frame 模式键盘交接的修复（11-30，工作站；候选 a287428：屏幕按下后的再拿不再把键盘从嵌入页的输入框拿走，嵌入页晚一个任务还焦点；按改动，单元 13 个文件、集成 99 个，Chromium、Firefox 两道全部步骤文件，不带程序包 1 个步骤文件；程序包 `apps-sc1j.tgz`）：类型检查过，单元 291/0/0、集成 1469/1/3、Chromium 153.0.8010.12 479/0/4、Firefox 155.0 433/1/53（过/败/跳过）；失败两条，各单跑一次都过（`w48-a287428-1130-091947`）：集成 `display.test.ts` 的“从 `input()` 提交中文”一条报 `the program with the keyboard has no text input enabled`（新见，没复现；这一轮改的 `ScreenKeyboard`、`watchKeyboard` 只在浏览器的页面里跑，Node 上的集成测试执行不到；读代码的推断：测试把“提示符画出来”当作 foot 已启用 text-input，两者没有先后保证）；Firefox `99-display-shell-tasks` 页面模式一步 `Target crashed`（已知的一类）。`99-display-webwin` 各步都过，另在候选上单独跑这个文件 6 遍全过（修之前主干单跑 3 遍都败）；整轮 870 秒，结果目录 `w48-a287428-1130-090405`。
 
+位置图标与手机软键盘那一批（11-30，工作站；候选 d018f32：桌面“位置”图标去重与 `desktop.places`（改名、不列）、手机软键盘的回车、方向键与退格、两处只改测试的（`99-display-shell-snap` 的 `Meta+D` 等页面跟上布局再按，集成 `display.test.ts` 提交中文先等 foot 启用 text-input）；按改动，单元 14 个文件、集成 99 个，Chromium、Firefox 两道全部步骤文件，不带程序包 3 个步骤文件；程序包 `apps-sc1j.tgz`）：类型检查过，单元 539/0/1、集成 1471/0/3、Chromium 153.0.8010.12 487/0/3、Firefox 155.0 439/0/56（过/败/跳过）；失败：不带程序包的那一道 2 步（10 过 2 败、跳过 26，重跑仍败），都在新步骤 `99-display-ime-mobile.mjs`：它要 Python 的客户端与 BusyBox 的行编辑，没有程序包时缺跳过——测试的毛病，带程序包的 Chromium 里这两步都过；补上跳过（42dcbb2），按改动在本机重跑全过（单元 2 个文件 55/0；这个步骤文件在 Chromium 两步都过、Firefox 照旧跳过、不带程序包的 Chromium 跳过并写明原因）；桌面两步先单独跑 11/0（`w48-d018f32-1130-101725`）；另单跑 `99-display-shell-snap` 6 遍、`99-display-webwin` 4 遍全过，集成 `display.test.ts` 3 遍各 37/0；整轮 834 秒，结果目录 `w48-d018f32-1130-101831`。
+
 v0.4.0 发版用的一轮整套（2026-11-21；工作站，WSL 里的 Docker，`h5box-playwright:1.63-all`：Chromium 153、Firefox 155、WebKit 26.6，与前三版同一个镜像；提交 6aa95a0，之后到发版只改了文档与出附件脚本里的两个值；`demo/apps` 里的文件与随这一版发的程序包逐字节相同；整轮 1111 秒）。括号里是 v0.3.0 那轮（1eb313c）的条数：
 
 | 项目 | 步骤 | 通过 | 失败 | 用时 |
