@@ -948,9 +948,16 @@ describe('foot with an input method, and the CJK font layer', { skip: footIme ? 
     for (const l of cjkLayer ? [null, layer] : [null]) {
       const { box, foot, w, logs, caches, mapped, memory, mountMs } = await footBox(l);
       const type = (text: string) => box.display.input(keysFor(text));
-      // The prompt drawn: then the keyboard and the text input are foot's.
+      // The prompt drawn: then the keyboard is foot's.
       for (const end = performance.now() + 30000; !(await cells(box, w, 0, 0, 2)).ink; await new Promise((r) => setTimeout(r, 50))) {
         if (performance.now() > end) throw new Error(`no prompt; foot printed:\n${foot.out}`);
+      }
+      // Its text input is enabled once foot has read the compositor's enter, which its first frames can come ahead of:
+      // an empty preedit (nothing to foot) is refused until then. What follows is not retried.
+      for (const end = performance.now() + 30000; ; await new Promise((r) => setTimeout(r, 20))) {
+        const refused = await box.display.input([{ type: 'preedit', text: '' }]).then(() => null, (err: Error) => err);
+        if (!refused) break;
+        if (performance.now() > end || !refused.message.includes('no text input enabled')) throw refused;
       }
       const t0 = performance.now();
       await type('clear; echo ');
