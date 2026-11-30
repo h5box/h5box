@@ -257,6 +257,38 @@ export function ecdh(rt: Runtime, priv: AsymKey, peer: Uint8Array): Uint8Array {
   });
 }
 
+/** The largest RSA key the native library works with (PSA's limit): a larger one would be made by the host and fail at its first use. */
+const RSA_MAX_BITS = 4096;
+
+/** Whether the host's WebCrypto makes this RSA key (RSA key generation is slow in the box, see generateRsaHost). */
+export function hostRsaWanted(rt: Runtime, bits: number, exponent: number): boolean {
+  return !!rt.host.subtle && bits >= 1024 && bits <= RSA_MAX_BITS && (exponent === 0x10001 || exponent === 3);
+}
+
+/**
+ * An RSA key pair made by the host's WebCrypto (native speed, a few tens of milliseconds for 2048 bits against
+ * about a second in the box), and exported as JWK to hold its numbers; they stay in this process. Null when the
+ * host refuses or returns a key that is not the one asked for: the caller then generates it with Mbed TLS.
+ */
+export async function generateRsaHost(rt: Runtime, kind: 'rsa' | 'rsa-pss', bits: number, exponent: number): Promise<AsymKey | null> {
+  try {
+    const subtle = rt.host.subtle!;
+    const e = exponent === 3 ? Uint8Array.of(3) : Uint8Array.of(1, 0, 1);
+    const pair = await subtle.generateKey({ name: 'RSASSA-PKCS1-v1_5', modulusLength: bits, publicExponent: e, hash: 'SHA-256' }, true, ['sign', 'verify']);
+    const j = (await subtle.exportKey('jwk', pair.privateKey)) as Record<string, string>;
+    const b = (name: string): Uint8Array => {
+      const bin = atob(j[name].replace(/-/g, '+').replace(/_/g, '/'));
+      return Uint8Array.from(bin, (c) => c.charCodeAt(0));
+    };
+    const rsa = { n: b('n'), e: b('e'), priv: ['d', 'p', 'q', 'dp', 'dq', 'qi'].map(b) };
+    const int = (x: Uint8Array): bigint => x.reduce((acc, v) => (acc << 8n) | BigInt(v), 0n);
+    if (int(rsa.n).toString(2).length !== bits || int(rsa.e) !== BigInt(exponent) || int(rsa.priv[1]) * int(rsa.priv[2]) !== int(rsa.n)) return null;
+    return new AsymKey(kind, true, { rsa, pss: null });
+  } catch {
+    return null;
+  }
+}
+
 /** A new key pair. */
 export function generate(rt: Runtime, kind: string, opts: { bits?: number; exponent?: number; curve?: Curve }): AsymKey {
   if (kind === 'ed25519' || kind === 'x25519') {

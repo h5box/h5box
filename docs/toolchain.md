@@ -491,7 +491,7 @@ npm run build:node                                                             #
 
 | 部件 | 版本 | 来源 |
 | --- | --- | --- |
-| Mbed TLS | 4.1.1 | 与 curl 同一个发布包（含 TF-PSA-Crypto），sha256 `3359a349…a375c98c` |
+| Mbed TLS | 4.1.1 | 与 curl 同一个发布包（含 TF-PSA-Crypto），sha256 `3359a349…a375c98c`；这里多打一个补丁（找素数的筛，见下） |
 | Brotli | 1.2.1（2026-10，与 Node v26 自带的同版本） | GitHub 的 `v1.2.1` 源码包，sha256 `98d35d11…bf7e8f` |
 | Zstandard | 1.5.7（与 Node v26 的 `deps/zstd` 同版本；BSD 与 GPLv2 双许可，按 BSD 用） | GitHub 发布页的 `zstd-1.5.7.tar.gz`，sha256 `eb33e51f…ee09e6fa3` |
 | nghttp2 | 1.71.0（2026-11-02 的最新稳定版；Node v26 自带 1.70.0；MIT） | GitHub 发布页的 `nghttp2-1.71.0.tar.xz`，sha256 `c0f55121…29f52116`（与 curl、git 的构建同一个包） |
@@ -515,6 +515,13 @@ nghttp2 的 `lib/` 也直接编进归档（它的构建探测的东西由命令�
 上编；SQLite 的版本、编译选项与数字见 [node-sqlite.md](node-sqlite.md)。同样的输入两次构建逐字节相同；不经
 prepare-wasm（它不是进程，不 fork、不收信号）。运行时怎样实例化它、它的系统调用由谁实现，见 `docs/architecture.md` 的
 “原生库、Brotli 与 Zstandard”。
+
+RSA 密钥生成：Mbed TLS 4.1.1 的 `mbedtls_mpi_gen_prime` 对每个候选数先做一次与“997 以内 167 个奇素数之积”的恒定时间 GCD，是 RSA 生成慢的主因
+（2048 位约 700 次，callgrind 里 77% 的指令在 `gcd_modinv_odd`）。`patches/mbedtls-small-factors-trial-division.patch`（约 15 行，`build-node-native.sh` 在解开源码后用 `patch -p1` 打）
+把这一步换成逐个素数试除，只改“要不要做米勒-拉宾”，米勒-拉宾照旧判定；`tls-config.h` 再把 `MBEDTLS_MPI_WINDOW_SIZE` 由 3 调到 6。数字（Node 宿主里的盒，RSA-2048 生成一个）、
+对正确性的核对与取舍（试除的用时随候选数变，对同机的计时侧信道比恒定时间的 GCD 弱）见 [compat/node-misc.md](compat/node-misc.md)“C 侧问题清单”第 3 条。Mbed TLS 的版本、sha256 与许可不变；
+Brotli、zstd、nghttp2、SQLite 与 `native.c` 等都没动。12-01 在 `h5box-toolchain:w7-ffmpeg`（上一次编这个库用的镜像）上重编：先去掉补丁与窗口的配置编一次，
+产物与随 `apps-sc2a` 的 `node-native.wasmlib` 逐字节相同（2,275,615 字节，sha256 `4a6b9cf8…`），所以新库与旧库的差异只来自这两处；带上它们的产物 2,275,722 字节（sha256 `092d3965…`，同样的输入编两次逐字节相同，17 秒）。
 
 ## git
 

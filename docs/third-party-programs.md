@@ -852,6 +852,29 @@ sha256 `7872f1016a695394886a33e59a872113b5da3bd355cd60fa3e9b3a19b6624278`；`.fi
   对着旧程序在本机败、对着新的命令行版本机与工作站都过）；`99-display-wordcraft.mjs`、`99-display-window-fit.mjs`、`99-display-shell-portal.mjs`、`99-display-shell-picker.mjs`、`89-display-portal.mjs`：
   Chromium 22 过 0 败（34 跳过：未给 `H5BOX_PORTAL_DEMO`）、Firefox 21 过 0 败（39 跳过：同上，加 Playwright 的 Firefox 够不到跨源 iframe）。（这一轮没有 GridCraft 的步骤，所以比 sc1j-chooser 那轮的 25／24 少。）
 
+### 候选包 `apps-sc2a-crypto.tgz`：盒里 Node 的 WebCrypto 做“甲”（原生库的找素数、候选包，随下一个版本）
+
+工作站的 `w10/apps-sc2a-crypto.tgz`（176,301,842 字节，sha256 `014142913c703baf5c05999d74069238fa5039d765a38048088ad29e2b58538a`，`.files.txt` 与 `.sha256` 在旁边）= `apps-sc2a.tgz` 只换下面这 1 个文件，
+144 个文件里别的 143 个逐字节相同。打法同前：先在 `w54-e-webcrypto/pkg/` 用 `tar --sort=name --format=gnu --owner=admin:1000 --group=admin:115 --mtime=@0 … | gzip -n` 重打 `apps-sc2a.tgz`，
+逐字节复现（sha256 `c2e739f0…8a8b5a`，176,301,627 字节），再换文件重打；次序、属主、权限与时间同底包。最终的包名由并包时定。
+
+| 换下的文件 | 字节（之前 → 之后） | sha256（之前 → 之后） |
+| --- | ---: | --- |
+| `node-native.wasmlib` | 2,275,615 → 2,275,722 | `4a6b9cf8…` → `092d396516979b5aeedeb1e7485664d73c390f200c91b9e02c6dce10f20dc6f7` |
+
+- 编法：`tools/toolchain/build-node-native.sh`，镜像 `h5box-toolchain:w7-ffmpeg`（上一次编原生库用的），16 个任务、0–15 号核，经 `with-lock.mjs` 排队；配方取自本批改动的工作区（当时没有提交号），17 秒。
+  先在同一镜像上去掉补丁与窗口的配置编一次，产物与随 `apps-sc2a` 的 `node-native.wasmlib` 逐字节相同（sha256 `4a6b9cf8…`），所以新旧两个库的差异只来自下面的补丁与配置；带上它们的那份编两次逐字节相同。
+- 补丁与配置：`tools/toolchain/patches/mbedtls-small-factors-trial-division.patch`（约 15 行，Mbed TLS 4.1.1 的 `bignum.c`：找素数前的“小素数”筛由与 167 个奇素数之积的恒定时间 GCD 换成试除，米勒-拉宾不动），
+  `tools/toolchain/node-native/tls-config.h` 里 `MBEDTLS_MPI_WINDOW_SIZE` 由 3 调到 6。补丁文件头与 [toolchain.md](toolchain.md)“Node.js 运行时的原生库”写了取舍。那个 GCD 的常数核对过就是 3 到 997 的 167 个奇素数之积（1379 位），
+  所以新旧两个筛接受与拒绝的数相同，差别只在用时。
+- 不变的：Mbed TLS 4.1.1（sha256 `3359a349…a375c98c`，`Apache-2.0 OR GPL-2.0-or-later`，按 Apache-2.0 用）、Brotli 1.2.1、zstd 1.5.7、nghttp2 1.71.0、SQLite 3.54.1 的版本、源码包与许可；补丁改的是 Mbed TLS 的文件，仍在它的许可下，
+  h5box 自有的部分另可按 Apache-2.0。这个库里别的 h5box 的 C 文件、`wali-cc` 的选项都没动。发版时 `patches/` 里多一个文件，源码附件里 `node-native.wasmlib` 那一行指的 `toolchain-<提交>` 要换成含它的提交。
+- 绑定（`src/nodejs/bindings/`：AES-KW、TurboSHAKE/KT、异步 RSA 交给宿主的 WebCrypto）不在包里：`node.jsexe` 由 `npm run build:node` 从仓库生成并内嵌这个库。
+- 用候选包的回归（工作站，`regress.sh`，`H5BOX_APPS` 指候选包，计划只含 Node 与 crypto 相关的文件；结果 `w11-regress/results/e-webcrypto-1201-051015`）：typecheck 1/0；单元 37/0（`nodejs-tls`、`nodejs-http2`、`nodejs`）；
+  集成 8 个文件（`nodejs`、`nodejs-tls`、`nodejs-misc`、`nodejs-http2`、`nodejs-http`、`nodejs-workers`、`nodejs-tools`、`nodejs-util`）126 过 0 败；浏览器 9 个步骤文件（`50-nodejs`、`55-node-workers`、`55-nodejs-tls`、`57-node-stack`、`58-node-http2`、
+  `59-node-debugger`、`60-vite`、`61-node-sqlite`、`65-vite-react`）：Chromium 153 18 过 0 败、Firefox 155 16 过 0 败；WebKit 26.6（只跑 `50-nodejs`、`55-nodejs-tls`）10 过 0 败。其中 `55-nodejs-tls` 新加的一步量 RSA-2048，数字在
+  [compat/node-misc.md](compat/node-misc.md)“C 侧问题清单”第 3 条。
+
 ## 出附件：`tools/release/`
 
 程序包以及要在盒内使用的桌面条目、图标、fontconfig 配置和脚本，都从 WSL 检出或提交归档生成。

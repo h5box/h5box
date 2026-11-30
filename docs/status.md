@@ -94,7 +94,7 @@
 
 **Python 3.14**（CPython 3.14.10，OpenSSL 3.5、SQLite、pip）已跑通：标准库、`subprocess`、线程、`multiprocessing`（`Pool`、`Queue`、锁）、`asyncio`、套接字与 HTTPS、`pip install` 纯 Python 包、终端上的交互式 REPL（含 `^C` 打断死循环）。标准库的 91 个扩展模块全部静态编入（v0.4.0 起含 `bz2`、`lzma`、`compression.zstd`），第三方的扩展按共享库装（下文“动态装载”各条）；没有 `ctypes`、`curses`、`readline`、tkinter。速度是原生 CPython 的 1/2 到 1/4。在 Chromium 里第一次启动约 0.7–1.2 秒（下载约 6.4 MiB，v0.4.0 的演示镜像），之后约 0.1–0.25 秒；加上它，演示镜像从 9.0 MiB 增到 26.4 MiB，但启动时的下载量几乎不变（文件按需下载）。
 
-**Node.js（实验性）**：用户的 JavaScript 跑在浏览器自己的引擎上，内置模块用 Node v26 自己的 `lib/`（不改），它下面的内部绑定实现在本内核之上。Firefox、WebKit 的调用栈不是 V8 的，运行时在这两种引擎里补了一层兼容：错误输出、`Error.captureStackTrace`、`Error.prepareStackTrace` 与原生 Node 同形（WebKit 里程序自己代码的帧没有文件位置），npm 因此在 WebKit 里也能经 HTTPS 装包。镜像里带 npm 和 npx，`npm install` 从真实的 registry 安装（经 https）；Express 5、TypeScript 的 `tsc`、ES 模块（活绑定）、`fetch`、`child_process`、`http`/`https` 的客户端与服务器（Portal 可达）、`crypto` 与 WebCrypto 都能用；`worker_threads` 能用，piscina、tinypool、synckit、terser、prettier、Rollup 和 esbuild 的 Wasm 版都跑过。TLS 与大部分密码学来自编成 Wasm 的 Mbed TLS（含会话复用），`zlib` 的 Brotli 和 Zstandard 来自各自的参考实现，证书用镜像里与 curl、Python 共用的根证书包；`dgram`（只在 box 内）和 `dns.resolve*` 可用。
+**Node.js（实验性）**：用户的 JavaScript 跑在浏览器自己的引擎上，内置模块用 Node v26 自己的 `lib/`（不改），它下面的内部绑定实现在本内核之上。Firefox、WebKit 的调用栈不是 V8 的，运行时在这两种引擎里补了一层兼容：错误输出、`Error.captureStackTrace`、`Error.prepareStackTrace` 与原生 Node 同形（WebKit 里程序自己代码的帧没有文件位置），npm 因此在 WebKit 里也能经 HTTPS 装包。镜像里带 npm 和 npx，`npm install` 从真实的 registry 安装（经 https）；Express 5、TypeScript 的 `tsc`、ES 模块（活绑定）、`fetch`、`child_process`、`http`/`https` 的客户端与服务器（Portal 可达）、`crypto` 与 WebCrypto 都能用；`worker_threads` 能用，piscina、tinypool、synckit、terser、prettier、Rollup 和 esbuild 的 Wasm 版都跑过。TLS 与大部分密码学来自编成 Wasm 的 Mbed TLS（含会话复用；找素数的筛换成试除，RSA-2048 生成一个在三种浏览器里中位约 0.4–0.5 秒，原来 0.7–1.4 秒），AES-KW、TurboSHAKE 与 KT 在绑定层补上；WebCrypto 与 `crypto.generateKeyPair` 的 RSA 异步生成交给页面的 `crypto.subtle`（私钥在盒外的宿主里生成，各个数只在这个进程里过手，所有者已同意；同步的、公开指数不是 3 或 65537 的、小于 1024 位或大于 4096 位的、页面不是安全上下文的仍用盒里的 Mbed TLS），中位几十毫秒，`zlib` 的 Brotli 和 Zstandard 来自各自的参考实现，证书用镜像里与 curl、Python 共用的根证书包；`dgram`（只在 box 内）和 `dns.resolve*` 可用。
 
 **前端工程**：`node:wasi` 已实现，napi-rs 发的 Wasm 绑定（rolldown、oxc、Tailwind 4 的 oxide）因此能加载，Vite 8 能用。`npm create vite@latest` 的 react-ts、react、vue-ts、vue、svelte-ts、svelte、vanilla-ts 七个模板照官方文档建好、装好依赖，`npm run dev`（页面出现在 Portal 预览里，改文件后热更新，React 与 Vue 保留组件状态）、`npm run build`（含模板的类型检查）、`npm run preview` 都能用，ESLint、svelte-check、vitest（node、happy-dom、jsdom 三种环境）也能跑。没有 wasm32 构建的原生依赖由镜像里的“替身”代劳，项目文件不用改：lightningcss 用同版本的 lightningcss-wasm，TypeScript 7（Go 写的原生编译器）的 `tsc` 用 TypeScript 6.0 代跑；替身第一次用到时从 registry 装进 `~/.cache`，并打印一行说明。无头 Chromium 对真实 registry 实测：创建加安装 3–14 秒，开发服务器 1–2 秒就绪，热更新约 0.1 秒，构建 1–5 秒。esbuild 与 Rollup 4 的原生绑定同样由替身代劳（同版本的 esbuild-wasm、`@rollup/wasm-node`），所以 Vite 5–7、tsx、tsup 也照文档可用（Vite 7 的 react-ts 模板：构建约 5 秒，开发服务器不到 1 秒就绪）。不能用的：oxlint 只发原生二进制（用 ESLint）；SWC、sass-embedded 现在由替身换成同版本的 `@swc/wasm` 和 `sass`（见下）。Tailwind 4 加 Vite 8 在空目录里安装并构建，产物与原生 Node 逐字节相同。
 
@@ -461,12 +461,13 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
   ③ 镜像默认时间（`SOURCE_DATE_EPOCH` 默认）由 0 换成 2000-01-01 00:00:00 UTC（`tools/image-epoch.mjs`），三个数据包的 fontconfig 缓存按它重做；
   Python 的 `zipfile` 打包盒里的标准库不再报 1980 年前（`test_zipfile` 388 条 3 跳过、0 败），foot 起动仍不读字体目录、不写缓存（`display.test.ts` 核对）。
   已有的镜像、程序包不变：旧的缓存（日期 0）在新默认时间的镜像里对不上，fontconfig 会重读目录，要换同一批的三个数据包（[images.md](images.md)“可复现”）。
-  ④ 盒里 Node 的 WebCrypto 缺 Ed448、X448、KMAC、Argon2、ML-DSA、ML-KEM、AES-OCB、TurboSHAKE、KangarooTwelve，AES-KW 短输入报错（Node 测试集 10 条）：
-  原生库的 Mbed TLS 没有或没导出，要在 `build-node-native.sh` 里接入或另换实现（部分也可在 data 道用纯 JS 补）；
-  ⑤ 原生库里批量生成 2048–4096 位 RSA、ECDSA 密钥慢，Node 测试集 4 条超过 30 秒（`test-webcrypto-export-import-rsa.js` 等）：要看 Mbed TLS 的大数在 Wasm 里的编法。
-  ④⑤ 的最小复现在 [compat/node-misc.md](compat/node-misc.md)“C 侧问题清单”。
-  ④⑤ 11-30 查清了做法与工作量（同一处的第 2、3 条）：缺的算法每一项都只缺绑定层，原生库不用动；“4 条超时”里 2 条是绑定的 bug（导出的 Buffer 带出整块缓冲区，已修），
-  2 条是测试顺手生成 RSA 慢——慢在 Mbed TLS 找素数时对每个候选数做的一次大 GCD，换成试除快 2.2 倍，异步的生成交给宿主的 WebCrypto 则到几十毫秒。做到哪一档等项目所有者定。
+  ④⑤ 12-01 做了“甲”一档（项目所有者定，候选包 `w10/apps-sc2a-crypto.tgz`，随下一个版本，[third-party-programs.md](third-party-programs.md)“候选包 apps-sc2a-crypto”；
+  做法、数字与取舍在 [compat/node-misc.md](compat/node-misc.md)“C 侧问题清单”第 2、3 条）：
+  ④ TurboSHAKE128/256、KT128/256、AES-KW 在绑定层补上（Node 测试集 `aes-kw-short-input`、`digest-turboshake`、`digest-turboshake-rfc` 由败转过，没有由过转败）；
+  Ed448、X448、KMAC、Argon2、ML-DSA、ML-KEM、AES-OCB 不做（原计划的乙、丙），`process.versions.openssl` 仍报 `0.0.0-h5box`，这一类的 Node 测试仍败。
+  ⑤ Mbed TLS 找素数的筛换成试除（`patches/mbedtls-small-factors-trial-division.patch`）并把大数窗口调到 6，需要重编原生库；异步的 RSA 生成交给宿主的 WebCrypto：
+  `test-webcrypto-sign-verify-ecdsa.js` 26.8 → 1.1 秒、`rsa-exponent-length` 15.6 → 0.46 秒，Node 测试集里不再有超过 8 秒的 webcrypto 测试（除了 24 MB 的 KT 向量一条 12.7 秒）；
+  剩下败的 `wrap-unwrap`、`keygen`、`export-import-cfrg` 败在缺算法，不是慢。
   ⑥ 带 `--resize` 的 `gles2-demo` 已重编进候选包（`95-display-gl` 里核对 EGL 改大小三种情形的那一步在 Chromium 里跑到并通过）。
 - frame 模式下键盘交接在负载下丢键（Firefox 的 webwin 4 次、Chromium 的 foot 1 次）：查清修掉（11-27，7002b50 合入，门槛全过）。
   同源网页窗口的页面没键盘时根元素设 `inert`，嵌入方一侧给每次聚焦记纪元号、等 Firefox 的 `activeElement` 真成了 iframe 再还，

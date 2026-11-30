@@ -337,6 +337,189 @@ describe('Node.js runtime: crypto against native Node', { skip }, () => {
     assert.deepEqual(out, { aes: 32, ed: 32, ec: 65, spki: 91, e: [1, 0, 1], eBuffer: 3, eAgain: [1, 0, 1] });
   });
 
+  it('WebCrypto: AES-KW wraps and unwraps as RFC 3394 and native Node do, and refuses short, odd-sized and altered input', async () => {
+    const { subtle } = globalThis.crypto;
+    // RFC 3394, 4.1 (128-bit KEK, 128-bit data) and 4.6 (256-bit KEK, 256-bit data).
+    const vectors = [
+      ['000102030405060708090a0b0c0d0e0f', '00112233445566778899aabbccddeeff', '1fa68b0a8112b447aef34bd8fb5a7b829d3e862371d2cfe5'],
+      ['000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f', '00112233445566778899aabbccddeeff000102030405060708090a0b0c0d0e0f',
+        '28c9f404c4b810f4cbccb35cfb87f8263f5786e2d80ed326cbc7f0e71a99f43bfb988b9b7a02dd21'],
+    ];
+    const out = await nodeJson(t, `
+      const { subtle } = globalThis.crypto;
+      (async () => {
+        const res = { wrapped: [], unwrapped: [], errors: {} };
+        for (const [kek, data] of input.vectors) {
+          const key = await subtle.importKey('raw', Buffer.from(kek, 'hex'), 'AES-KW', false, ['wrapKey', 'unwrapKey']);
+          const payload = await subtle.importKey('raw', Buffer.from(data, 'hex'), { name: 'AES-GCM' }, true, ['encrypt']);
+          const wrapped = await subtle.wrapKey('raw', payload, key, 'AES-KW');
+          res.wrapped.push(Buffer.from(wrapped).toString('hex'));
+          const back = await subtle.unwrapKey('raw', wrapped, key, 'AES-KW', 'AES-GCM', true, ['encrypt']);
+          res.unwrapped.push(Buffer.from(await subtle.exportKey('raw', back)).toString('hex'));
+        }
+        const key = await subtle.generateKey({ name: 'AES-KW', length: 192 }, true, ['wrapKey', 'unwrapKey']);
+        const attempt = async (name, f) => { try { await f(); res.errors[name] = 'none'; } catch (e) { res.errors[name] = e.name; } };
+        // The wrapped key must be 16 bytes at least, a wrapped one 24 and a multiple of 8.
+        await attempt('wrap 8 bytes', async () => subtle.wrapKey('raw', await subtle.importKey('raw', new Uint8Array(8), { name: 'HMAC', hash: 'SHA-256' }, true, ['sign']), key, 'AES-KW'));
+        for (const n of [0, 8, 16, 23, 25]) await attempt('unwrap ' + n, () => subtle.unwrapKey('raw', new Uint8Array(n), key, 'AES-KW', 'HKDF', false, ['deriveBits']));
+        const aes = await subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt']);
+        const good = new Uint8Array(await subtle.wrapKey('raw', aes, key, 'AES-KW'));
+        res.size = good.length;
+        good[3] ^= 1;
+        await attempt('unwrap altered', () => subtle.unwrapKey('raw', good, key, 'AES-KW', 'AES-GCM', true, ['encrypt']));
+        console.log(JSON.stringify(res));
+      })();`, { vectors: vectors.map(([kek, data]) => [kek, data]) });
+    assert.deepEqual(out.wrapped, vectors.map((v) => v[2]));
+    assert.deepEqual(out.unwrapped, vectors.map((v) => v[1]));
+    assert.equal(out.size, 40);
+    assert.deepEqual(
+      out.errors,
+      Object.fromEntries(['wrap 8 bytes', 'unwrap 0', 'unwrap 8', 'unwrap 16', 'unwrap 23', 'unwrap 25', 'unwrap altered'].map((k) => [k, 'OperationError'])),
+    );
+    // A key this machine's Node (OpenSSL) wraps, the box unwraps.
+    const kek = await subtle.generateKey({ name: 'AES-KW', length: 256 }, true, ['wrapKey', 'unwrapKey']);
+    const payload = await subtle.generateKey({ name: 'HMAC', hash: 'SHA-256' }, true, ['sign']);
+    const wrapped = Buffer.from(await subtle.wrapKey('raw', payload, kek, 'AES-KW')).toString('hex');
+    const raw = Buffer.from(await subtle.exportKey('raw', kek)).toString('hex');
+    const outside = await nodeJson(t, `
+      const { subtle } = globalThis.crypto;
+      (async () => {
+        const kek = await subtle.importKey('raw', Buffer.from(input.raw, 'hex'), 'AES-KW', false, ['unwrapKey', 'wrapKey']);
+        const key = await subtle.unwrapKey('raw', Buffer.from(input.wrapped, 'hex'), kek, 'AES-KW', { name: 'HMAC', hash: 'SHA-256' }, true, ['sign']);
+        const again = await subtle.wrapKey('raw', key, kek, 'AES-KW');
+        console.log(JSON.stringify({ key: Buffer.from(await subtle.exportKey('raw', key)).toString('hex'), again: Buffer.from(again).toString('hex') }));
+      })();`, { raw, wrapped });
+    assert.equal(outside.key, Buffer.from(await subtle.exportKey('raw', payload)).toString('hex'));
+    assert.equal(outside.again, wrapped);
+  });
+
+
+  it('WebCrypto: TurboSHAKE128/256 and KT128/256 give the vectors of RFC 9861: customization, domain byte, a message of several leaves', async () => {
+    // RFC 9861, section 5. A message is its hex, or the length of ptn(n) = the bytes 00 01 .. fa 00 01 ..; [algorithm, message, output bytes, expected, customization (hex or ptn length) | domain byte].
+    const vectors: [string, string | number, number, string, (string | number)?][] = [
+      ['TurboSHAKE128', '', 32, '1e415f1c5983aff2169217277d17bb538cd945a397ddec541f1ce41af2c1b74c'],
+      ['TurboSHAKE128', 'ffffff', 32, 'bf323f940494e88ee1c540fe660be8a0c93f43d15ec006998462fa994eed5dab', 0x01],
+      ['TurboSHAKE256', 17 ** 3, 64, 'c74ebc919a5b3b0dd1228185ba02d29ef442d69d3d4276a93efe0bf9a16a7dc0cd4eabadab8cd7a5edd96695f5d360abe09e2c6511a3ec397da3b76b9e1674fb'],
+      ['KT128', '', 32, '1ac2d450fc3b4205d19da7bfca1b37513c0803577ac7167f06fe2ce1f0ef39e5'],
+      ['KT128', 17 ** 4, 32, '8701045e22205345ff4dda05555cbb5c3af1a771c2b89baef37db43d9998b9fe'],
+      ['KT128', 'ff', 32, 'd848c5068ced736f4462159b9867fd4c20b808acc3d5bc48e0b06ba0a3762ec4', 41],
+      ['KT256', '', 64, 'b23d2e9cea9f4904e02bec06817fc10ce38ce8e93ef4c89e6537076af8646404e3e8b68107b8833a5d30490aa33482353fd4adc7148ecb782855003aaebde4a9'],
+      ['KT256', 17 ** 4, 64, 'b06275d284cd1cf205bcbe57dccd3ec1ff6686e3ed15776383e1f2fa3c6ac8f08bf8a162829db1a44b2a43ff83dd89c3cf1ceb61ede659766d5ccf817a62ba8d'],
+      ['KT256', 'ff', 64, '47ef96dd616f200937aa7847e34ec2feae8087e3761dc0f8c1a154f51dc9ccf845d7adbce57ff64b639722c6a1672e3bf5372d87e00aff89be97240756998853', 41],
+    ];
+    const out = await nodeJson(t, `
+      const { subtle } = globalThis.crypto;
+      const ptn = (n) => Buffer.from(Array.from({ length: n }, (_, i) => i % 251));
+      const bytes = (v) => (typeof v === 'number' ? ptn(v) : Buffer.from(v, 'hex'));
+      (async () => {
+        const digests = [];
+        for (const [name, message, length, , extra] of input) {
+          const algorithm = { name, outputLength: length * 8 };
+          if (extra !== undefined) {
+            if (name.startsWith('KT')) algorithm.customization = ptn(extra);
+            else algorithm.domainSeparation = extra;
+          }
+          digests.push(Buffer.from(await subtle.digest(algorithm, bytes(message))).toString('hex'));
+        }
+        console.log(JSON.stringify(digests));
+      })();`, vectors);
+    assert.deepEqual(out, vectors.map((v) => v[3]));
+  });
+
+  it('an RSA key larger than the native library can use is refused when it is generated, asynchronously as synchronously (the host is not asked for it)', async () => {
+    const out = await nodeJson(t, `
+      const crypto = require('crypto');
+      const options = { modulusLength: 5120 };
+      (async () => {
+        const res = {};
+        try { crypto.generateKeyPairSync('rsa', options); res.sync = 'made'; } catch (e) { res.sync = e.message; }
+        res.async = await new Promise((resolve) => crypto.generateKeyPair('rsa', options, (e) => resolve(e ? e.message : 'made')));
+        console.log(JSON.stringify(res));
+      })();`);
+    assert.notEqual(out.sync, 'made');
+    assert.equal(out.async, out.sync);
+  });
+
+  it('RSA keys the box generates asynchronously (the host makes them) or with Mbed TLS work alike: sign, verify, encrypt and every export format, against native Node', async () => {
+    // generateKeyPair and subtle.generateKey go to the host's WebCrypto for 1024 bits and more with e = 3 or 65537; the synchronous one, e = 5 and 512 bits are Mbed TLS's.
+    const cases: [string, number, number][] = [['async', 2048, 65537], ['webcrypto', 2048, 65537], ['webcrypto-e3', 1024, 3], ['sync', 1024, 65537], ['async-e5', 1024, 5], ['async-512', 512, 65537]];
+    const out = await nodeJson(t, `
+      const crypto = require('crypto');
+      const { subtle } = globalThis.crypto;
+      const message = Buffer.from('rsa test message');
+      const pair = (how, bits, e) => {
+        const options = { modulusLength: bits, publicExponent: e, publicKeyEncoding: { type: 'spki', format: 'pem' }, privateKeyEncoding: { type: 'pkcs8', format: 'pem' } };
+        if (how === 'sync') return crypto.generateKeyPairSync('rsa', options);
+        return new Promise((resolve, reject) => crypto.generateKeyPair('rsa', options, (err, publicKey, privateKey) => (err ? reject(err) : resolve({ publicKey, privateKey }))));
+      };
+      (async () => {
+        const res = {};
+        for (const [name, bits, e] of input) {
+          const r = {};
+          if (name.startsWith('webcrypto')) {
+            const exponent = e === 3 ? new Uint8Array([3]) : new Uint8Array([1, 0, 1]);
+            const key = await subtle.generateKey({ name: 'RSA-OAEP', modulusLength: bits, publicExponent: exponent, hash: 'SHA-256' }, true, ['encrypt', 'decrypt']);
+            r.algorithm = [key.publicKey.algorithm.modulusLength, Array.from(key.publicKey.algorithm.publicExponent)];
+            r.privateJwk = await subtle.exportKey('jwk', key.privateKey);
+            r.publicSpki = Buffer.from(await subtle.exportKey('spki', key.publicKey)).toString('base64');
+            r.privatePkcs8 = Buffer.from(await subtle.exportKey('pkcs8', key.privateKey)).toString('base64');
+            r.encrypted = Buffer.from(await subtle.encrypt({ name: 'RSA-OAEP' }, key.publicKey, message)).toString('base64');
+            r.decrypted = Buffer.from(await subtle.decrypt({ name: 'RSA-OAEP' }, key.privateKey, Buffer.from(r.encrypted, 'base64'))).toString();
+          } else {
+            const { publicKey, privateKey } = await pair(name, bits, e);
+            const priv = crypto.createPrivateKey(privateKey);
+            const pub = crypto.createPublicKey(publicKey);
+            r.details = [priv.asymmetricKeyDetails.modulusLength, Number(priv.asymmetricKeyDetails.publicExponent)];
+            r.publicPem = publicKey;
+            r.privatePem = privateKey;
+            r.pkcs1 = priv.export({ type: 'pkcs1', format: 'pem' });
+            r.jwk = priv.export({ format: 'jwk' });
+            r.signature = crypto.sign('sha256', message, priv).toString('base64');
+            r.verified = crypto.verify('sha256', message, pub, Buffer.from(r.signature, 'base64'));
+            r.pss = crypto.sign('sha256', message, { key: priv, padding: crypto.constants.RSA_PKCS1_PSS_PADDING }).toString('base64');
+            r.encrypted = crypto.publicEncrypt(pub, message).toString('base64');
+            r.decrypted = crypto.privateDecrypt(priv, Buffer.from(r.encrypted, 'base64')).toString();
+          }
+          res[name] = r;
+        }
+        console.log(JSON.stringify(res));
+      })();`, cases);
+    const message = Buffer.from('rsa test message');
+    for (const [name, bits, e] of cases) {
+      const r = out[name];
+      if (name.startsWith('webcrypto')) {
+        assert.deepEqual(r.algorithm, [bits, e === 3 ? [3] : [1, 0, 1]], name);
+        const priv = crypto.createPrivateKey({ key: r.privateJwk, format: 'jwk' });
+        const pub = crypto.createPublicKey({ key: Buffer.from(r.publicSpki, 'base64'), format: 'der', type: 'spki' });
+        assert.equal(priv.asymmetricKeyDetails!.modulusLength, bits, name);
+        assert.equal(Number(priv.asymmetricKeyDetails!.publicExponent), e, name);
+        assert.equal(crypto.createPrivateKey({ key: Buffer.from(r.privatePkcs8, 'base64'), format: 'der', type: 'pkcs8' }).export({ type: 'pkcs8', format: 'der' }).toString('base64'), priv.export({ type: 'pkcs8', format: 'der' }).toString('base64'), name);
+        assert.equal(crypto.privateDecrypt({ key: priv, oaepHash: 'sha256' }, Buffer.from(r.encrypted, 'base64')).toString(), message.toString(), name);
+        assert.equal(r.decrypted, message.toString(), name);
+        assert.equal(crypto.createPublicKey(priv).export({ type: 'spki', format: 'der' }).toString('base64'), r.publicSpki, name);
+        continue;
+      }
+      const priv = crypto.createPrivateKey(r.privatePem);
+      assert.deepEqual(r.details, [bits, e], name);
+      assert.equal(priv.asymmetricKeyDetails!.modulusLength, bits, name);
+      assert.equal(r.verified, true, name);
+      // Both primes are prime to OpenSSL's test, and their product is the modulus (whichever library searched for them).
+      const jwk = priv.export({ format: 'jwk' });
+      for (const prime of [jwk.p!, jwk.q!]) assert.equal(crypto.checkPrimeSync(Buffer.from(prime, 'base64url')), true, name);
+      assert.equal(BigInt('0x' + Buffer.from(jwk.p!, 'base64url').toString('hex')) * BigInt('0x' + Buffer.from(jwk.q!, 'base64url').toString('hex')), BigInt('0x' + Buffer.from(jwk.n!, 'base64url').toString('hex')), name);
+      // Native Node (OpenSSL) reads every form of the key, and the signatures and ciphertext of the box.
+      assert.equal(crypto.createPrivateKey(r.pkcs1).export({ type: 'pkcs8', format: 'pem' }), r.privatePem, name);
+      assert.equal(crypto.createPrivateKey({ key: r.jwk, format: 'jwk' }).export({ type: 'pkcs8', format: 'pem' }), r.privatePem, name);
+      assert.equal(crypto.createPublicKey(priv).export({ type: 'spki', format: 'pem' }), r.publicPem, name);
+      assert.equal(crypto.verify('sha256', message, r.publicPem, Buffer.from(r.signature, 'base64')), true, name);
+      assert.equal(crypto.verify('sha256', message, { key: r.publicPem, padding: crypto.constants.RSA_PKCS1_PSS_PADDING }, Buffer.from(r.pss, 'base64')), true, name);
+      assert.equal(crypto.privateDecrypt(priv, Buffer.from(r.encrypted, 'base64')).toString(), message.toString(), name);
+      assert.equal(r.decrypted, message.toString(), name);
+      // And the key is a key: signing with it natively gives what the box signs (PKCS#1 v1.5 is deterministic).
+      assert.equal(crypto.sign('sha256', message, priv).toString('base64'), r.signature, name);
+    }
+  });
+
   it('X509Certificate and the legacy certificate object read as with OpenSSL', async () => {
     const fields = ['subject', 'subjectAltName', 'issuer', 'infoAccess', 'validFrom', 'validTo', 'fingerprint', 'fingerprint256', 'fingerprint512', 'keyUsage', 'serialNumber', 'ca', 'signatureAlgorithm'] as const;
     const out = await nodeJson(t, `

@@ -8,6 +8,7 @@ import * as crypto from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 import type { Runtime } from '../../src/nodejs/runtime.ts';
+import { generateRsaHost, hostRsaWanted } from '../../src/nodejs/bindings/asym.ts';
 import * as D from '../../src/nodejs/bindings/der.ts';
 import { KEY_ENCODING, KEY_FORMAT, jwk, parseKey, pkcs1, pkcs8, spki } from '../../src/nodejs/bindings/keys.ts';
 import { PSA, SSL, mbedtls } from '../../src/nodejs/bindings/mbedtls.ts';
@@ -182,5 +183,72 @@ describe('Node.js runtime: Mbed TLS in the native library', { skip: !existsSync(
     lib.free(cp, kp, host);
     lib.x.nt_pk_free(key);
     lib.x.nt_crt_free(crt);
+  });
+});
+
+describe("Node.js runtime: RSA keys from the host's WebCrypto", () => {
+  /** A runtime with nothing but a WebCrypto: whatever else generating a key touches (the native library, random numbers) throws. */
+  const hostOnly = (subtle: unknown): Runtime => ({ host: { subtle } }) as unknown as Runtime;
+  /** Native Node's WebCrypto, recording what it was asked to generate and what it made. */
+  const recording = () => {
+    const calls: unknown[][] = [];
+    const made: CryptoKeyPair[] = [];
+    const subtle = {
+      generateKey: async (...args: unknown[]) => {
+        calls.push(args);
+        const pair = (await globalThis.crypto.subtle.generateKey(...(args as [RsaHashedKeyGenParams, boolean, KeyUsage[]]))) as CryptoKeyPair;
+        made.push(pair);
+        return pair;
+      },
+      exportKey: (...args: [string, CryptoKey]) => globalThis.crypto.subtle.exportKey(...(args as ['jwk', CryptoKey])),
+    };
+    return { subtle, calls, made };
+  };
+
+  it('is wanted for 1024 to 4096 bits (what the native library can then use) with e = 3 or 65537, when the host has a WebCrypto', () => {
+    const wanted = hostOnly({});
+    assert.deepEqual(
+      [[2048, 65537], [1024, 3], [4096, 65537], [1023, 65537], [512, 65537], [2048, 5], [2048, 17], [4097, 65537], [8192, 65537]].map(([bits, e]) => hostRsaWanted(wanted, bits, e)),
+      [true, true, true, false, false, false, false, false, false],
+    );
+    assert.equal(hostRsaWanted(hostOnly(null), 2048, 65537), false);
+  });
+
+  it('asks the host for one key, returns its numbers as a key of the box, and touches nothing else', async () => {
+    for (const kind of ['rsa', 'rsa-pss'] as const) {
+      const { subtle, calls, made } = recording();
+      const key = (await generateRsaHost(hostOnly(subtle), kind, 1024, 65537))!;
+      assert.equal(calls.length, 1);
+      const [algorithm, extractable] = calls[0] as [RsaHashedKeyGenParams, boolean];
+      assert.deepEqual([algorithm.modulusLength, [...algorithm.publicExponent], extractable], [1024, [1, 0, 1], true]);
+      assert.equal(key.kind, kind);
+      assert.equal(key.isPrivate, true);
+      // The numbers are the host key's: the same key, to native Node.
+      const jwk = (await globalThis.crypto.subtle.exportKey('jwk', made[0].privateKey)) as Record<string, string>;
+      assert.deepEqual(Buffer.from(pkcs1(key)), crypto.createPrivateKey({ key: jwk as never, format: 'jwk' }).export({ type: 'pkcs1', format: 'der' }));
+    }
+  });
+
+  it('takes e = 3', async () => {
+    const { subtle, calls } = recording();
+    const key = await generateRsaHost(hostOnly(subtle), 'rsa', 1024, 3);
+    assert.deepEqual([...(calls[0][0] as RsaHashedKeyGenParams).publicExponent], [3]);
+    assert.deepEqual([...key!.rsa!.e], [3]);
+  });
+
+  it('gives null, for the caller to use the native library, when the host refuses or makes another key', async () => {
+    const refuses = { generateKey: async () => Promise.reject(new DOMException('no', 'NotSupportedError')), exportKey: async () => ({}) };
+    assert.equal(await generateRsaHost(hostOnly(refuses), 'rsa', 2048, 65537), null);
+    // A key of another size, and one whose numbers do not make its modulus.
+    const { subtle } = recording();
+    const jwkOf = async (): Promise<Record<string, string>> => {
+      const pair = (await globalThis.crypto.subtle.generateKey({ name: 'RSASSA-PKCS1-v1_5', modulusLength: 1024, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['sign'])) as CryptoKeyPair;
+      return (await globalThis.crypto.subtle.exportKey('jwk', pair.privateKey)) as Record<string, string>;
+    };
+    const one = await jwkOf();
+    const other = await jwkOf();
+    for (const [bits, jwk] of [[2048, one], [1024, { ...one, p: other.p }]] as const) {
+      assert.equal(await generateRsaHost(hostOnly({ generateKey: subtle.generateKey, exportKey: async () => jwk }), 'rsa', bits, 65537), null);
+    }
   });
 });

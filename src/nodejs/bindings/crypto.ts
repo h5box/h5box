@@ -1,10 +1,12 @@
 // The crypto binding (node_crypto.cc over OpenSSL), over two libraries:
 // hashes, HMAC, PBKDF2, HKDF and scrypt with @noble/hashes (MIT), and the
 // rest with Mbed TLS (mbedtls.ts: ciphers and AEADs, RSA, ECDSA, ECDH, key
-// generation, TLS) and @noble/curves (Ed25519, X25519). Key formats are in
-// keys.ts, X.509 in x509.ts, TLS contexts in tls.ts. What is still missing
-// (classic Diffie-Hellman, DSA, Ed448/X448, ML-DSA/ML-KEM, AES-KW and OCB,
-// PKCS#12, primes) is a stand-in that throws when used.
+// generation, TLS) and @noble/curves (Ed25519, X25519); AES-KW is RFC 3394
+// over the ECB cipher, TurboSHAKE and KangarooTwelve (RFC 9861) are @noble/hashes'
+// TurboSHAKE with the tree. Key formats are in keys.ts, X.509 in x509.ts, TLS
+// contexts in tls.ts. What is still missing (classic Diffie-Hellman, DSA,
+// Ed448/X448, KMAC, Argon2, ML-DSA/ML-KEM, AES-OCB, PKCS#12, primes) is a
+// stand-in that throws when used.
 
 import { hkdf } from '@noble/hashes/hkdf';
 import { hmac } from '@noble/hashes/hmac';
@@ -13,6 +15,7 @@ import { pbkdf2 } from '@noble/hashes/pbkdf2';
 import { scrypt } from '@noble/hashes/scrypt';
 import { sha224, sha256, sha384, sha512, sha512_224, sha512_256 } from '@noble/hashes/sha2';
 import { sha3_224, sha3_256, sha3_384, sha3_512, shake128, shake256 } from '@noble/hashes/sha3';
+import { turboshake128, turboshake256 } from '@noble/hashes/sha3-addons';
 import type { AnyObject, Binding, Runtime } from '../runtime.ts';
 import * as asym from './asym.ts';
 import { bytes, decodeBytes, encodeString, encodingNumber } from './buffer.ts';
@@ -88,7 +91,7 @@ const kKeyVariantRSA_SSA_PKCS1_v1_5 = 0;
 const kKeyVariantRSA_PSS = 1;
 const kKeyVariantRSA_OAEP = 2;
 /** AES variants of WebCrypto's jobs: mode and key size. */
-const AES_VARIANTS = ['CTR', 'CBC', 'GCM'].flatMap((mode) => [128, 192, 256].map((bits) => ({ mode, bits })));
+const AES_VARIANTS = ['CTR', 'CBC', 'GCM', 'KW'].flatMap((mode) => [128, 192, 256].map((bits) => ({ mode, bits })));
 const POINT_CONVERSION_COMPRESSED = 2;
 
 function bytesOf(data: unknown, encoding?: string): Uint8Array {
@@ -265,6 +268,60 @@ function oneShot(lib: Lib, spec: CipherSpec, encrypt: boolean, key: Uint8Array, 
   } finally {
     op.close();
   }
+}
+
+/** KangarooTwelve (RFC 9861): KT128 or KT256 of `message` with `custom`, `length` bytes. */
+function kangarooTwelve(strength: 128 | 256, message: Uint8Array, custom: Uint8Array, length: number): Uint8Array {
+  const turbo = strength === 128 ? turboshake128 : turboshake256;
+  const cv = strength / 4;
+  const lengthEncode = (x: number): Uint8Array => {
+    const out: number[] = [];
+    for (; x > 0; x = Math.floor(x / 256)) out.unshift(x % 256);
+    out.push(out.length);
+    return Uint8Array.from(out);
+  };
+  const tail = lengthEncode(custom.length);
+  const s = new Uint8Array(message.length + custom.length + tail.length);
+  s.set(message);
+  s.set(custom, message.length);
+  s.set(tail, message.length + custom.length);
+  const B = 8192;
+  if (s.length <= B) return turbo(s, { D: 0x07, dkLen: length });
+  const n = Math.ceil(s.length / B);
+  const nodes = lengthEncode(n - 1);
+  const final = new Uint8Array(B + 8 + (n - 1) * cv + nodes.length + 2);
+  final.set(s.subarray(0, B));
+  final[B] = 3;
+  for (let i = 1; i < n; i++) final.set(turbo(s.subarray(i * B, (i + 1) * B), { D: 0x0b, dkLen: cv }), B + 8 + (i - 1) * cv);
+  final.set(nodes, B + 8 + (n - 1) * cv);
+  final.fill(0xff, final.length - 2);
+  return turbo(final, { D: 0x06, dkLen: length });
+}
+
+/** AES Key Wrap (RFC 3394) over the ECB cipher: whole 64-bit blocks, two at least to wrap, three (with the check value) to unwrap. */
+function aesKeyWrap(lib: Lib, spec: CipherSpec, wrap: boolean, key: Uint8Array, data: Uint8Array): Uint8Array {
+  const n = data.length / 8 - (wrap ? 0 : 1);
+  if (data.length % 8 !== 0 || n < 2) throw new Error('AES key wrap: invalid input length');
+  const none = new Uint8Array(0);
+  const r = Array.from({ length: n }, (_, i) => data.slice((wrap ? i : i + 1) * 8, (wrap ? i + 1 : i + 2) * 8));
+  let a = wrap ? new Uint8Array(8).fill(0xa6) : data.slice(0, 8);
+  const buf = new Uint8Array(16);
+  const step = (t: number, i: number): void => {
+    buf.set(a);
+    buf.set(r[i], 8);
+    if (!wrap) for (let k = 0; k < 4; k++) buf[7 - k] ^= (t >>> (8 * k)) & 0xff;
+    const b = oneShot(lib, spec, wrap, key, none, buf);
+    a = b.slice(0, 8);
+    r[i] = b.slice(8);
+    if (wrap) for (let k = 0; k < 4; k++) a[7 - k] ^= (t >>> (8 * k)) & 0xff;
+  };
+  if (wrap) for (let j = 0; j < 6; j++) for (let i = 0; i < n; i++) step(n * j + i + 1, i);
+  else for (let j = 5; j >= 0; j--) for (let i = n - 1; i >= 0; i--) step(n * j + i + 1, i);
+  if (!wrap && !a.every((x) => x === 0xa6)) throw authFailed();
+  const out = new Uint8Array(8 * (wrap ? n + 1 : n));
+  if (wrap) out.set(a);
+  r.forEach((x, i) => out.set(x, (wrap ? i + 1 : i) * 8));
+  return out;
 }
 
 // --- the binding -----------------------------------------------------------------------------
@@ -541,19 +598,25 @@ export function createCryptoBinding(rt: Runtime): Binding {
         this.args = args;
       }
       run(): unknown {
-        let error: unknown;
+        let failed = false;
         let result: unknown;
         try {
           result = work(this.args, this);
         } catch (e) {
-          error = e;
+          failed = true;
+          result = e;
         }
-        if (this.mode === kCryptoJobSync) return [error, result];
-        if (this.mode === kCryptoJobWebCrypto) {
-          return new Promise((resolve, reject) => rt.loop.defer(() => (error === undefined ? resolve(result) : reject(domError(error)))));
+        if (this.mode === kCryptoJobSync) return failed ? [result] : [undefined, result];
+        const deliver = (bad: boolean, value: unknown): unknown =>
+          this.mode === kCryptoJobWebCrypto
+            ? new Promise((resolve, reject) => rt.loop.defer(() => (bad ? reject(domError(value)) : resolve(value))))
+            : void rt.loop.defer(() => this.ondone?.call(this, bad ? value : null, bad ? undefined : value));
+        // Work that waits for the host (RsaKeyPairGenJob) returns a promise; the loop stays alive until it settles.
+        if (!failed && result instanceof Promise) {
+          const done = rt.loop.hold(result.then((r) => [false, r] as const, (e) => [true, e] as const));
+          return this.mode === kCryptoJobWebCrypto ? done.then(([bad, v]) => deliver(bad, v)) : void done.then(([bad, v]) => deliver(bad, v));
         }
-        rt.loop.defer(() => this.ondone?.call(this, error ?? null, result));
-        return undefined;
+        return deliver(failed, result);
       }
     };
 
@@ -893,6 +956,9 @@ export function createCryptoBinding(rt: Runtime): Binding {
       return toArrayBuffer(pbkdf2(f as never, secretBytes(password), bytesOf(salt), { c: iterations, dkLen: keylen }));
     }),
     HashJob: job(([algorithm, data, length]) => toArrayBuffer(digestBytes(algorithm, bytesOf(data), length))),
+    TurboShakeJob: job(([name, domain, length, data]) => toArrayBuffer((name === 'TurboSHAKE128' ? turboshake128 : turboshake256)(bytesOf(data), { D: domain, dkLen: length }))),
+    KangarooTwelveJob: job(([name, customization, length, data]) =>
+      toArrayBuffer(kangarooTwelve(name === 'KT128' ? 128 : 256, bytesOf(data), customization ? bytesOf(customization) : new Uint8Array(0), length))),
     HmacJob: job(([mode, hash, key, data, signature]) => {
       const f = hashOf(hash);
       if (!f) throw asym.invalidDigest(hash);
@@ -932,13 +998,19 @@ export function createCryptoBinding(rt: Runtime): Binding {
     }),
     RsaKeyPairGenJob: job((args, self) => {
       const [variant, bits, exponent] = args;
-      const key = asym.generate(rt, variant === kKeyVariantRSA_PSS ? 'rsa-pss' : 'rsa', { bits, exponent });
-      if (self.mode === kCryptoJobWebCrypto) return cryptoKeyPair(key, args[3], args[4], args[5], args[6]);
-      if (variant !== kKeyVariantRSA_PSS) return encodePair(key, args.slice(3));
-      const [hash, mgf1, salt] = args.slice(3, 6);
-      const pss = hash || mgf1 || salt !== undefined ? { hash: hashName(hash ?? 'sha1'), mgf1: hashName(mgf1 ?? hash ?? 'sha1'), salt } : null;
-      const withParams = new AsymKey('rsa-pss', true, { rsa: key.rsa, pss: pss as never });
-      return encodePair(withParams, args.slice(6));
+      const kind = variant === kKeyVariantRSA_PSS ? 'rsa-pss' : 'rsa';
+      const finish = (key: AsymKey): unknown => {
+        if (self.mode === kCryptoJobWebCrypto) return cryptoKeyPair(key, args[3], args[4], args[5], args[6]);
+        if (variant !== kKeyVariantRSA_PSS) return encodePair(key, args.slice(3));
+        const [hash, mgf1, salt] = args.slice(3, 6);
+        const pss = hash || mgf1 || salt !== undefined ? { hash: hashName(hash ?? 'sha1'), mgf1: hashName(mgf1 ?? hash ?? 'sha1'), salt } : null;
+        return encodePair(new AsymKey('rsa-pss', true, { rsa: key.rsa, pss: pss as never }), args.slice(6));
+      };
+      // Asynchronous generation is the host's WebCrypto's, when it can make this key; otherwise Mbed TLS's.
+      if (self.mode !== kCryptoJobSync && asym.hostRsaWanted(rt, bits, exponent)) {
+        return asym.generateRsaHost(rt, kind, bits, exponent).then((key) => finish(key ?? asym.generate(rt, kind, { bits, exponent })));
+      }
+      return finish(asym.generate(rt, kind, { bits, exponent }));
     }),
     EcKeyPairGenJob: job((args, self) => {
       const curve = curveNamed(args[0]);
@@ -961,6 +1033,7 @@ export function createCryptoBinding(rt: Runtime): Binding {
       const encrypt = cipherMode === kWebCryptoCipherEncrypt;
       const k = secretBytes(key);
       const input = bytesOf(data);
+      if (v.mode === 'KW') return toArrayBuffer(aesKeyWrap(lib(), cipherSpec(`aes-${v.bits}-ecb`)!, encrypt, k, input));
       if (v.mode === 'CTR') return toArrayBuffer(aesCtr(lib(), spec, encrypt, k, bytesOf(a), b, input));
       if (v.mode === 'CBC') return toArrayBuffer(oneShot(lib(), spec, encrypt, k, bytesOf(a), input));
       return toArrayBuffer(oneShot(lib(), spec, encrypt, k, bytesOf(a), input, { tagLength: b, ad: c ? bytesOf(c) : undefined }));

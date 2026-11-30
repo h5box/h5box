@@ -14,7 +14,8 @@
 # tools/mkrootfs.mjs install every demo/apps/*.wasm there). Mbed TLS is the
 # same pinned, checked release as curl's (build-curl.sh), built separately
 # with node-native/tls-config.h: entropy comes from the runtime, no key
-# storage, no DTLS, no debug output. Brotli is Google's release, built with
+# storage, no DTLS, no debug output; RSA key generation uses trial division
+# for small factors (one patch) and a window of 6 in modular exponentiation. Brotli is Google's release, built with
 # its tables computed on first use (BROTLI_STATIC_INIT_LAZY, brotli.c).
 # Zstandard is Meta's release (BSD licence; the same version as Node's
 # deps/zstd), its lib/ compiled as is: single-threaded, no legacy formats.
@@ -71,6 +72,8 @@ prefix="$build/prefix"
 rm -rf "$build"
 mkdir -p "$build/mbedtls" "$build/brotli" "$build/zstd" "$build/nghttp2" "$build/sqlite" "$prefix/lib"
 tar -xjf "$src/mbedtls-$mbedtls_version.tar.bz2" -C "$build/mbedtls" --strip-components=1
+# Prime search: trial division instead of the constant-time GCD (patches/mbedtls-small-factors-trial-division.patch).
+patch -s -p1 -d "$build/mbedtls" <"$here/../patches/mbedtls-small-factors-trial-division.patch"
 tar -xzf "$src/brotli-$brotli_version.tar.gz" -C "$build/brotli" --strip-components=1
 tar -xzf "$src/zstd-$zstd_version.tar.gz" -C "$build/zstd" --strip-components=1
 tar -xJf "$src/nghttp2-$nghttp2_version.tar.xz" -C "$build/nghttp2" --strip-components=1

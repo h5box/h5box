@@ -9,7 +9,7 @@
 // BusyBox, npm the Node.js source tarball (tools/nodejs/build.mjs's cache).
 
 import { execFileSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import * as crypto from 'node:crypto';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -24,7 +24,7 @@ export default async function ({ page, step, assert, has, root, url, requested }
   const { startGateway } = await import(pathToFileURL(path.join(root, 'gateway/server.ts')).href);
   const gateway = await startGateway({
     port: 0,
-    token: randomBytes(12).toString('hex'),
+    token: crypto.randomBytes(12).toString('hex'),
     origins: [new URL(url).origin],
     allowPrivate: true,
     lookup: async (name) => {
@@ -97,6 +97,47 @@ export default async function ({ page, step, assert, has, root, url, requested }
         console.log(`  16 MiB over TLS through Wisp: ${lines[5].slice(5)}`);
       });
     }
+
+    await step('Node.js crypto: RSA-2048 made asynchronously comes from the host\'s WebCrypto (faster than Mbed TLS\'s synchronous one) and works; AES-KW and KT128', async () => {
+      await write(`/tmp/rsa.js`, `
+        const crypto = require('crypto');
+        const { subtle } = globalThis.crypto;
+        const options = { modulusLength: 2048, publicKeyEncoding: { type: 'spki', format: 'pem' }, privateKeyEncoding: { type: 'pkcs8', format: 'pem' } };
+        const median = (a) => a.slice().sort((x, y) => x - y)[a.length >> 1];
+        const time = async (f) => { const t = performance.now(); const r = await f(); return [performance.now() - t, r]; };
+        (async () => {
+          const out = { async: [], sync: [], keys: [] };
+          for (let i = 0; i < 3; i++) {
+            const [ms, pair] = await time(() => new Promise((resolve, reject) => crypto.generateKeyPair('rsa', options, (e, publicKey, privateKey) => (e ? reject(e) : resolve({ publicKey, privateKey })))));
+            out.async.push(ms);
+            out.keys.push(pair);
+          }
+          for (let i = 0; i < 3; i++) {
+            const [ms, pair] = await time(async () => crypto.generateKeyPairSync('rsa', options));
+            out.sync.push(ms);
+            out.keys.push(pair);
+          }
+          out.subtle = (await time(() => subtle.generateKey({ name: 'RSA-OAEP', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['encrypt', 'decrypt'])))[0];
+          const kek = await subtle.importKey('raw', Buffer.from('000102030405060708090a0b0c0d0e0f', 'hex'), 'AES-KW', false, ['wrapKey']);
+          const data = await subtle.importKey('raw', Buffer.from('00112233445566778899aabbccddeeff', 'hex'), 'AES-GCM', true, ['encrypt']);
+          out.kw = Buffer.from(await subtle.wrapKey('raw', data, kek, 'AES-KW')).toString('hex');
+          out.kt = Buffer.from(await subtle.digest({ name: 'KT128', outputLength: 256 }, new Uint8Array(0))).toString('hex');
+          console.log(JSON.stringify(out));
+        })();`);
+      const out = JSON.parse((await sh(`node /tmp/rsa.js 2>/dev/null`)).trim());
+      const message = Buffer.from('signed in the box');
+      for (const { publicKey, privateKey } of out.keys) {
+        const signature = crypto.sign('sha256', message, crypto.createPrivateKey(privateKey));
+        assert.ok(crypto.verify('sha256', message, publicKey, signature));
+        assert.equal(crypto.createPrivateKey(privateKey).asymmetricKeyDetails.modulusLength, 2048);
+      }
+      assert.equal(out.kw, '1fa68b0a8112b447aef34bd8fb5a7b829d3e862371d2cfe5');
+      assert.equal(out.kt, '1ac2d450fc3b4205d19da7bfca1b37513c0803577ac7167f06fe2ce1f0ef39e5');
+      const median = (a) => a.slice().sort((x, y) => x - y)[a.length >> 1];
+      console.log(`  RSA-2048 in the box: generateKeyPair (host) ${out.async.map(Math.round)} ms, generateKeyPairSync (Mbed TLS) ${out.sync.map(Math.round)} ms, subtle.generateKey ${Math.round(out.subtle)} ms`);
+      // The host's WebCrypto takes tens of milliseconds, Mbed TLS in WebAssembly hundreds: the median of three of each leaves no room for luck.
+      assert.ok(median(out.async) < median(out.sync), `generateKeyPair ${out.async} ms, generateKeyPairSync ${out.sync} ms`);
+    });
 
     const tarball = path.join(root, 'node_modules/.cache/h5box-nodejs', `node-v${NODE_VERSION}.tar.gz`);
     if (existsSync(tarball)) {

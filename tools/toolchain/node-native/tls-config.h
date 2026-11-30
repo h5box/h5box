@@ -6,7 +6,10 @@
  * down to 512 bits can be generated, as with OpenSSL (Node's tests use them).
  * GCM uses the large tables: WebAssembly has no carry-less multiply, and they
  * make GHASH (and AES-GCM) a few times faster for 3.75 KiB per context.
+ * Modular exponentiation uses a window of 6 bits (default 3): RSA key
+ * generation 6% faster, for 64 instead of 8 precomputed values.
  */
+#define MBEDTLS_MPI_WINDOW_SIZE 6
 #define MBEDTLS_RSA_GEN_KEY_MIN_BITS 512
 #define MBEDTLS_GCM_LARGE_TABLE
 #undef MBEDTLS_PSA_BUILTIN_GET_ENTROPY

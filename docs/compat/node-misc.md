@@ -159,6 +159,16 @@ Version 2.0”，没有 NOTICE 文件）；两段都取自 Node 的 LICENSE 写�
      /usr/bin/node -e "(async()=>{ for (const a of ['Ed448','X448','KMAC128','ML-DSA-44']) { try { await crypto.subtle.generateKey({name:a},true,['sign']); } catch(e){ console.log(a, e.name, e.message); } } try { await crypto.subtle.digest({name:'TurboSHAKE128',outputLength:256}, new Uint8Array(4)); } catch(e){ console.log('TurboSHAKE128', e.name, e.cause?.message); } })()"
      ```
    - **判断**：`node-native.wasmlib` 基于 Mbed TLS 而非 OpenSSL 3.5，本身不含 ML-DSA/ML-KEM/Argon2/TurboSHAKE/Ed448/X448 且未导出 AES-KW/AES-OCB（其中部分算法未来也可在 `data` 道 `src/nodejs/bindings/crypto.ts` 中通过纯 JS 密码库补齐，其余需在 C 原生库侧接入）。
+   - **12-01 甲档做了其中的 TurboSHAKE、KT 与 AES-KW（跟下一个版本）**：只在绑定层（`src/nodejs/bindings/crypto.ts`），原生库不动。TurboSHAKE128/256 用 `@noble/hashes`（1.8.0）的 `turboshake128/256`；
+     KT128/256 的树形部分按 RFC 9861 自己写（`kangarooTwelve`，约 25 行，两档共用；`@noble/hashes` 的 `k12` 只有 KT128，没有用）；AES-KW 照 RFC 3394 写（`aesKeyWrap`，约 30 行），底下用已有的 AES-ECB。
+     输入不是 8 的整倍数、包装的不足两块、解包的不足三块、或解包后的校验值不对，都抛错，WebCrypto 里是 `OperationError`。
+     - Node 自带的测试（`crypto`、`webcrypto` 两类 246 条，同一台机器、改前改后各一轮）：`test-webcrypto-aes-kw-short-input.js`、`test-webcrypto-digest-turboshake.js`、
+       `test-webcrypto-digest-turboshake-rfc.js`（RFC 9861 第 5 节的全部向量，含 KT128、KT256 的 24 MB 的一条，在 Node 宿主里 12.7 秒）三条由败转过，没有由过转败；webcrypto 一类 36 → 39 过，crypto 一类不变（58 过）。
+       仓库的 `nodejs-tls.test.ts` 加了两条：AES-KW（RFC 3394 第 4.1、4.6 的向量、8/16/23/25 字节的解包与 8 字节的包装、改过一位的密文、与原生 Node 互相包装解包）与 TurboSHAKE/KT（RFC 9861 的 9 条向量：空消息、自定义串、域字节、8192 字节以上分成多片的消息），都在没改的树上先败。
+     - 体积与启动（实测）：`node.jsexe` 8,275,481 → 8,278,345 字节（＋2,864，＋0.03%）；`crypto` 绑定是按需载入的块（`LAZY_MODULES`），所以其中 2,842 字节在块里，常驻的程序只多 22 字节（`host.ts` 的一行 `subtle`），不用 `require('crypto')` 的 node 进程不会载入那一块。
+       `require('crypto')` 的求值时间交替各量：Node 宿主里的盒（各 40 次）中位 9.7 → 10.5 与 10.1 → 10.5 ms（先后次序各一遍）；Chromium（本机，各 6 组每组 10 次）中位 18.0 → 18.2 ms，两者的组间波动在 16–22 ms，看不出差别；
+       `node -e 0` 的墙钟 Chromium 里 63.5 → 67 ms（组内 62–74，推断是噪声：常驻的程序只多了那 22 字节与一次属性读取）。没有做成另一个按需载入的块：增量小到没有载入的理由，而且 `@noble/hashes` 的 SHA-3 与 SHAKE 已在这一块里。
+       （下面 11-30 一条里记的约 78 ms 与这里的量法不同：这里是同一个盒里启动过 node 以后的 `require('crypto')`，没有再查那个数是怎么量的。）
    - **11-30 查清（做法与工作量；做到哪等项目所有者定，见第 3 条末尾的分档）**：每一项都只缺绑定层（`src/nodejs/bindings/*.ts`），原生库不用动——Node 26 的
      `lib/internal/crypto/util.js` 按绑定里有没有对应的 Job 决定认不认算法名。逐项（“原型”指调查时在仓库的拷贝里写过并跑过 Node 自带的相应测试，没进仓库）：
 
@@ -166,9 +176,9 @@ Version 2.0”，没有 NOTICE 文件）；两段都取自 Node 的 LICENSE 写�
      | --- | --- | --- | --- | --- |
      | Ed448、X448 | 无 EdDSA（X448 的 ECDH 有） | `@noble/curves` 的 `ed448`、`x448`（MIT，仓库已依赖） | 原型过 7 条相关测试；签名 0.85 ms、验证 2.9 ms、ECDH 1.9 ms | 1–1.5 天 |
      | KMAC128/256 | 无 | `@noble/hashes` 的 `sha3-addons`（已依赖） | 原型过 3 条 | 0.5 天 |
-     | TurboSHAKE128/256、KT128/256 | 无 | 同上的 `turboshake`、`k12`；KT256 与 RFC 9861 的树形部分照标准自己写约 25 行 | 原型过 2 条，RFC 向量含 KT128、KT256 | 0.5 天 |
+     | TurboSHAKE128/256、KT128/256（12-01 已做） | 无 | 同上的 `turboshake`、`k12`；KT256 与 RFC 9861 的树形部分照标准自己写约 25 行 | 原型过 2 条，RFC 向量含 KT128、KT256 | 0.5 天 |
      | Argon2d/i/id | 无 | `@noble/hashes` 的 `argon2`（纯 JS） | 原型过 `derivebits-argon2`；m＝19 MiB、t＝2 约 0.5 s，m＝64 MiB、t＝3 约 2.6 s | 0.5 天 |
-     | AES-KW | 无（PSA 不导出） | 照 RFC 3394 自己写约 35 行，底下用已有的 AES-ECB | 原型过 RFC 3394 的向量与 2 条测试 | 0.5 天 |
+     | AES-KW（12-01 已做） | 无（PSA 不导出） | 照 RFC 3394 自己写约 35 行，底下用已有的 AES-ECB | 原型过 RFC 3394 的向量与 2 条测试 | 0.5 天 |
      | AES-OCB | 无 | 照 RFC 7253 自己写约 100 行 | 只做了 WebCrypto 一次性的路，RFC 的 6 条向量过；`createCipheriv` 的流式没做 | 1.5 天 |
      | ML-KEM-512/768/1024、ML-DSA-44/65/87 | 无 | `@noble/post-quantum`（MIT，纯 JS，自述尚未独立审计；新依赖），或 C 库 mlkem-native、mldsa-native 编进原生库 | 没做原型；纯 JS 的速度：ML-KEM-768 生成 1.1 ms，ML-DSA-65 签名 11 ms | 2–3 天（三种编码、JWK、十几条 `pqc-*` 测试最费事）；走 C 库另加 1–2 天 |
 
@@ -204,7 +214,38 @@ Version 2.0”，没有 NOTICE 文件）；两段都取自 Node 的 LICENSE 写�
        同一台机器上原生 Node 22（OpenSSL）中位 50 ms；RSA-4096 在盒里原来中位 13.5 秒、改后 7.4 秒。只换筛、不调窗口时均值 1585 → 734 ms（2.2 倍），窗口调到 6 只再多 6%；之后 93% 的指令在蒙哥马利乘的内循环里，不改大数核心就没有更多。
        交给宿主生成的做法：异步的生成（`generateKeyPair`、WebCrypto）调页面的 `crypto.subtle.generateKey`，导出 JWK 取各个数；同步的、指数不是 3 或 65537 的、小于 1024 位的仍走 Mbed TLS；页面不是安全上下文时没有 `crypto.subtle`，退回慢的路。
        改完之后那几条（Node 宿主，墙钟）：`sign-verify-ecdsa` 28.2 → 3.7（换筛加窗口）→ 1.2 秒（宿主生成），`rsa-exponent-length` 26.6 → 9.9 → 0.6 秒。
-     - **分档（等项目所有者定）**：
+     - **12-01 甲档做了（跟下一个版本；项目所有者 12-01 定）**：
+     - **找素数的筛**：`tools/toolchain/patches/mbedtls-small-factors-trial-division.patch`（约 15 行）与 `tls-config.h` 里的 `MBEDTLS_MPI_WINDOW_SIZE 6` 进了配方（`build-node-native.sh` 打补丁，见 [../toolchain.md](../toolchain.md)“Node.js 运行时的原生库”），
+       工作站上用上一次编这个库的镜像重编，候选包 `w10/apps-sc2a-crypto.tgz`（[../third-party-programs.md](../third-party-programs.md)）。补丁只把“与 167 个奇素数之积做恒定时间 GCD”换成逐个素数试除，米勒-拉宾照旧判定；
+       那个常数核对过就是 3 到 997 的 167 个奇素数之积，所以新旧两个筛接受和拒绝的候选数相同，差别只在用时。
+       证据：同一镜像去掉补丁与窗口的配置重编，产物与随 `apps-sc2a` 的 `node-native.wasmlib` 逐字节相同，带补丁的编两次逐字节相同；盒里用 Mbed TLS 生成的 95 个密钥（512 位 40 个、1024 位 40 个、2048 位 12 个、3072 位 3 个）
+       逐个交给原生 Node（OpenSSL）：两个素数都过 `checkPrime`（64 轮），积等于模数，位数对，签名、验签、加解密都通。（Mbed TLS 自带的 `mpi_self_test` 不覆盖找素数，没有用它。）
+     - **取舍**：试除的用时随候选数变（碰到第一个整除的素数就停），原来的 GCD 不随候选数变，所以生成密钥时对同一台机器上的旁观者，计时侧信道比原来弱。盒里的程序本来就与页面同在一个进程里，
+       项目的取舍是性能优先于盒内加固（[../handover.md](../handover.md) 第 4 节）。补丁文件头写了同样的话。
+     - **RSA 的异步生成交给宿主的 WebCrypto**（`src/nodejs/bindings/asym.ts` 的 `generateRsaHost`、`crypto.ts` 的 `RsaKeyPairGenJob`、`host.ts` 的 `subtle`）：`crypto.generateKeyPair` 与 `crypto.subtle.generateKey` 的 RSA（含 RSA-PSS、RSA-OAEP）
+       调页面的 `crypto.subtle.generateKey`，导出 JWK 取各个数，交给盒里的密钥对象；之后的签名、验签、加解密与各种格式的导出（PKCS#1、PKCS#8、SPKI、JWK）都由盒里的代码做，与 Mbed TLS 生成的密钥没有区别（集成测试对着原生 Node 逐项核）。
+       **仍走 Mbed TLS 的**（行为与报错不变）：`generateKeyPairSync`；公开指数不是 3 或 65537 的；小于 1024 位或大于 4096 位的；宿主没有 `crypto.subtle` 的（页面不是安全上下文、精简的 box、老的宿主）。
+       宿主拒绝、抛错，或返回的不是要的那把（位数、指数不对，p×q 不等于 n）时，退回 Mbed TLS，不把宿主的错误交给程序。
+       **安全边界**：私钥由盒外（宿主页面的 WebCrypto）生成，各个数只在这个进程里经 JWK 过手，不进日志、不进缓存、不跨进程；项目所有者已同意这个取舍（盒本来就在页面里，没有新的暴露面）。`docs/status.md` 的 Node 一段也写了。
+     - **数字**（RSA-2048 生成一个，毫秒，中位数；“原来”“筛＋窗口 6”都是盒里 Mbed TLS 的路，“宿主”是 `generateKeyPair`；每格改前改后轮流各量）：
+
+       | | 原来 | 筛换成试除、窗口 6 | 交给宿主的 WebCrypto |
+       | --- | --- | --- | --- |
+       | Node 宿主里的盒（本机，每格 24＋24 个） | 1846（异步）、1671（同步） | 666（异步）、495（同步）；只换筛、窗口 3：788、694 | 32 |
+       | Chromium（本机，12、12、24 个） | 1680 | 482 | 53 |
+       | Chromium 153（工作站，各 9 个） | 1368 | 498 | 46、39 |
+       | Firefox 155（工作站，各 9 个） | 882 | 398 | 24、40 |
+       | WebKit 26.6（工作站，各 9 个） | 658 | 511 | 62、76 |
+
+       宿主一列的两个数是旧包、新包那两轮各自的中位数（同一条路，差是波动）。盒里 Mbed TLS 的单个用时散得很开（Chromium 工作站的原来一列 353–4117 ms），所以只比中位数、也别指望每一个都快；
+       WebKit 里 Mbed TLS 本来就最快，换筛只快 22%（原因没查）。原生 Node 22（OpenSSL）同机中位约 50 ms。
+     - **Node 自带测试**（`crypto`、`webcrypto`，同上一轮对一轮，Node 宿主，jobs 2，单位秒；改后走宿主）：`sign-verify-ecdsa` 26.8 → 1.1，`rsa-exponent-length` 15.6 → 0.46，`sign-verify` 26.8 → 0.15，`wrap-unwrap` 16.3 → 0.63，
+       `deduplicate-usages` 9.8 → 0.28，`sign-verify-hmac` 8.5 → 0.17，`keygen` 8.1 → 0.18；改后没有超过 8 秒的（除了上面 24 MB 的 KT 一条）。没有由过转败的。仍败的（`wrap-unwrap`、`keygen`、`export-import-cfrg` 等）败在缺算法（Ed448、X448、KMAC、Argon2、ML-*、AES-OCB），属于乙。
+     - 仓库自己的：`tests/unit/nodejs-tls.test.ts` 4 条（宿主一路在什么条件下要、只向宿主要一把并且不碰原生库、e＝3、宿主拒绝或给了别的钥匙就给 null）；`nodejs-tls.test.ts` 一条（异步、WebCrypto、同步、e＝5、512 位六种生成，对着原生 Node 验各种格式、签名、加解密与两个素数）；
+       浏览器步骤 `55-nodejs-tls.mjs` 一步（Chromium、Firefox、WebKit 都过）：`generateKeyPair` 三个与 `generateKeyPairSync` 三个各量一遍，断言走宿主的那一路的中位数比走 Mbed TLS 的小（不写死毫秒数；盒里看不到宿主的 `crypto.subtle` 有没有被调，
+       “不碰原生库”由上面的单元测试保证），并核对每把密钥在原生 Node 里能用、AES-KW 的 RFC 向量与 KT128 的空消息向量。
+     - **没做、留着的**：RSA-PSS 的参数（`hash`、`mgf1`、`saltLength`）仍由盒里加到密钥上，与以前一样；超过 4096 位的密钥原生库用不了（实测：交给宿主的话 5120、8192、16384 位都生成得出来、也导得出 PKCS#8，但一签名就报 `operation not supported`；4096 位正常），所以宿主那一路限在 1024–4096 位，更大的照旧由原生库在生成时就拒绝，同步、异步报的错相同（`nodejs-tls.test.ts` 有一条）。
+   - **分档（项目所有者 12-01 定做甲；乙、丙不做）**：
        甲——三处小修（已进）、筛的补丁进配方、RSA 的异步生成交给宿主的 WebCrypto、AES-KW 与 TurboSHAKE/KT 落地：估 4–6 天；超时全消，RSA 生成在浏览器里到几十毫秒。
        乙——甲之上把 Ed448/X448、KMAC、Argon2、AES-OCB（含流式）、ML-KEM、ML-DSA 都做成按需载入的 JS 块，定版本号怎么报并补错误文本：再估 8–10 天；第 2 条的 10 条全过，另约 15 条 `pqc-*`；原生库不变，`node.jsexe` 常驻约 ＋8 KB、块约 25 KB（gzip）。
        丙——乙之上 ML-* 改走 C 库，或并入裁剪过的 OpenSSL 3.5：再 2–5 周；原生的速度与有第三方验证的实现，原生库 ＋1.5 MB（OpenSSL）或估 ＋60–150 KB（只 ML-* 的 C 库，推断）。

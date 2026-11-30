@@ -26,6 +26,8 @@ export interface Host {
   /** The JavaScript heap of this worker isolate (Chromium's performance.memory or Node worker's own heap); null elsewhere. */
   heap(): { used: number; total: number; limit: number } | null;
   getRandomValues<T extends ArrayBufferView>(array: T): T;
+  /** The host's WebCrypto (native: RSA key generation takes tens of milliseconds there); null where the host has none (a page that is not a secure context). */
+  readonly subtle: SubtleCrypto | null;
   queueMicrotask(cb: () => void): void;
   /** Resolves in a new host task: by then every microtask queued before has run. */
   macrotask(): Promise<void>;
@@ -86,6 +88,7 @@ export function takeHost(): Host {
       return nm ? { used: nm.heapUsed, total: nm.heapTotal, limit: 4 * 2 ** 30 } : null;
     },
     getRandomValues: (array) => crypto.getRandomValues(array as unknown as Uint8Array<ArrayBuffer>) as unknown as typeof array,
+    subtle: crypto.subtle ?? null,
     queueMicrotask: (cb) => hostQueueMicrotask(cb),
     macrotask: () => new Promise<void>((resolve) => hop(resolve)),
     onRejection(handler) {

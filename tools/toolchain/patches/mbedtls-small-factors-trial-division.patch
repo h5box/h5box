@@ -1,0 +1,86 @@
+Mbed TLS 4.1.1 (TF-PSA-Crypto bignum.c), applied by build-node-native.sh with patch -p1 in the release's top directory.
+
+What: mpi_check_small_factors(), the filter mbedtls_mpi_gen_prime() runs on every
+candidate before the Miller-Rabin rounds, divided the candidate's GCD with the
+product of the 167 odd primes below 1000 (a 1380-bit constant-time GCD). It now
+tries each of those primes by trial division (mbedtls_mpi_mod_int). It still
+answers only "may be prime, go on to Miller-Rabin" or "certainly composite"; the
+Miller-Rabin rounds are untouched, so the numbers that are accepted as prime
+are the ones the unpatched library accepts.
+
+Why: generating an RSA-2048 key needs about 700 such GCDs. Measured in the box
+(Node host, 96 keys): 1350 ms median before, 584 ms with this patch and
+MBEDTLS_MPI_WINDOW_SIZE 6 (tls-config.h); 2.2 times faster with this patch alone
+(mean 1585 -> 734 ms). In callgrind on x86-64, 77% of the instructions of the
+unpatched generation were in gcd_modinv_odd.
+
+Trade-off: the time of the trial division depends on the candidate (it stops at
+the first prime that divides it), the GCD it replaces did not. Generating a key
+is therefore easier to time for a spy sharing the machine than with the
+unpatched library. Programs in the box already share one process with the page
+that runs them, and the project prefers speed to hardening inside the box
+(docs/handover.md, section 4).
+
+--- a/tf-psa-crypto/drivers/builtin/src/bignum.c
++++ b/tf-psa-crypto/drivers/builtin/src/bignum.c
+@@ -2110,12 +2110,9 @@
+  */
+ static int mpi_check_small_factors(const mbedtls_mpi *X)
+ {
+-    int ret = 0;
+-    mbedtls_mpi g;
++    (void) small_primes_product;
+
+-    mbedtls_mpi_init(&g);
+-
+-    /* The GCD test below only works if X > small_primes_limit. */
++    /* The test below only works if X > small_primes_limit. */
+     if (mbedtls_mpi_cmp_int(X, small_primes_limit) <= 0) {
+         return MBEDTLS_ERR_MPI_BAD_INPUT_DATA;
+     }
+@@ -2124,22 +2121,30 @@
+         return MBEDTLS_ERR_MPI_NOT_ACCEPTABLE;
+     }
+
+-    /* We can't directly use mbedtls_mpi_gcd_modinv_odd() because we don't know
+-     * if X is larger than prod or not (prod is 1380 bits). So, use this generic
+-     * wrapper - it does a bit more than what we need (handles even inputs as
+-     * well, while we know our inputs are both odd), but that's OK. */
+-    MBEDTLS_MPI_CHK(mbedtls_mpi_gcd(&g, &small_primes_product, X));
+-
+-    if (mbedtls_mpi_cmp_int(&g, 1) == 0) {
+-        /* X is not divisible by a small prime */
+-        ret = 0;
+-    } else {
+-        ret = MBEDTLS_ERR_MPI_NOT_ACCEPTABLE;
++    /* Trial division by each odd prime up to small_primes_limit. The
++     * candidates d that are not prime are skipped (a composite d divides X
++     * only if one of its prime factors does). */
++    for (mbedtls_mpi_sint d = 3; d <= small_primes_limit; d += 2) {
++        int is_prime = 1;
++        for (mbedtls_mpi_sint q = 3; q * q <= d; q += 2) {
++            if (d % q == 0) {
++                is_prime = 0;
++                break;
++            }
++        }
++        if (!is_prime) {
++            continue;
++        }
++        mbedtls_mpi_uint r;
++        int ret = mbedtls_mpi_mod_int(&r, X, d);
++        if (ret != 0) {
++            return ret;
++        }
++        if (r == 0) {
++            return MBEDTLS_ERR_MPI_NOT_ACCEPTABLE;
++        }
+     }
+-
+-cleanup:
+-    mbedtls_mpi_free(&g);
+-    return ret;
++    return 0;
+ }
+
+ /*
