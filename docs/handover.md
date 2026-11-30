@@ -28,6 +28,11 @@
 1. **请用户在真机上验手机输入**（合成序列下过了，真机从没验过）：Android Chrome + Gboard 在“终端”里打 `echo hi` 再按回车
    （分别试开着候选栏与关掉自动更正）；Gboard 编辑面板的方向键、长按退格；换一个中文输入法再来一遍；iPhone Safari 的回车与退格；
    记事本与改名框里的回车、退格。问清：哪个程序、什么手机与浏览器与输入法、普通字符与退格是否正常。
+   手机怎么连（11-30 查）：演示站的三个端口只发布在工作站的回环上（`docker port h5box-demo`），WSL 又是 NAT 模式，局域网够不着；
+   即使放出去，`http://<局域网地址>:8080` 也不是安全上下文，页面不隔离、起不来（本机 Chromium 实测：桌面页报
+   `the page is not cross-origin isolated`，开发者视图 `EOPNOTSUPP: no shared memory`）。Android：电脑上 Chrome 的 `chrome://inspect`
+   做端口转发（8080 → `localhost:8080`），手机上开 `http://localhost:8080/`，不用改工作站。iPhone 与不接线的：要一个手机信得过的
+   HTTPS 地址（反向代理或隧道），怎么给等用户定；网关、中继的 `--origin` 只放行 `localhost:8080`，要联网还得把新地址加进 `start.sh`。
 2. **把“位置”图标的说明转给下游**（要点：同一个存储只列一次；两个不同挂载同名时各显示完整路径；
    `attach(el, { desktop: { places: { '/mnt/data': '资料', '/mnt/cache': false } } })` 改名或不列，默认不变，`false` 只是不列、目录照常进得去；
    桌面的主文件夹固定是盒里的 `/root`，“~”做成别处的卷时它就是一个普通位置；下一个版本带上）。顺便问：反馈里重复的两项是同一个目录还是两个路径。
