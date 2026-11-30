@@ -146,6 +146,9 @@ export class ScreenKeyboard {
   private pageSeq: number | undefined;
   private pagePending = false;
   private took = false;
+  /** The embedder said the keyboard came into the frame since the screen last took it (but by the re-take below). */
+  private entry = false;
+  private retaking = false;
   private winFocused = false;
   private refocus: ReturnType<typeof setTimeout> | undefined;
   private gone = false;
@@ -176,6 +179,7 @@ export class ScreenKeyboard {
   take(focus: () => void): void {
     const had = this.hasFocus();
     if (this.away || !had) this.took = true;
+    this.entry &&= this.retaking;
     this.pagePending = false;
     this.setAway(false);
     focus();
@@ -187,7 +191,13 @@ export class ScreenKeyboard {
       clearTimeout(this.refocus);
       this.refocus = setTimeout(() => {
         this.refocus = undefined;
-        if (!this.gone && !this.hasFocus()) this.onTake();
+        if (this.gone || this.hasFocus()) return;
+        this.retaking = true;
+        try {
+          this.onTake();
+        } finally {
+          this.retaking = false;
+        }
       }, 0);
     }
   }
@@ -195,6 +205,7 @@ export class ScreenKeyboard {
   /** focusin on an element of the screen's host (not a web window's iframe). */
   entered(): void {
     if (this.away || !this.winFocused) this.took = true;
+    this.entry &&= this.retaking;
     this.pagePending = false;
     this.winFocused = true;
     this.setAway(false);
@@ -216,6 +227,7 @@ export class ScreenKeyboard {
   /** Embedder reports keyboard moved to `page` or into `frame`. */
   to(where: 'page' | 'frame', seq?: number): void {
     if (where === 'frame') {
+      this.entry = true;
       this.pagePending = false;
       if (this.took) {
         this.took = false;
@@ -226,9 +238,17 @@ export class ScreenKeyboard {
       return;
     }
     this.pageSeq = seq;
+    // After a 'frame' (one port, in order) that came since the screen's own last take: the user went to the embedder's
+    // page after that take, so whatever this document holds since (the 0 ms re-take, ahead of this word or still to come)
+    // is not the user's: the keyboard is away, and a 'frame' after this is a page of the box's that took it.
+    if (this.entry) {
+      clearTimeout(this.refocus);
+      this.refocus = undefined;
+      this.took = false;
+    }
     // A delayed 'page' from before this screen took the keyboard (e.g. a click's pointerdown jumped ahead of this
     // MessagePort task): answer 'away' so the embedder arms, but stay not-away for the 'frame' that follows.
-    if (this.took && this.hasFocus()) {
+    else if (this.took && this.hasFocus()) {
       this.pagePending = true;
       this.embedder?.('away', seq);
       return;

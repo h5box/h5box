@@ -392,6 +392,43 @@ describe('display on a page: frame keyboard handoff (ScreenKeyboard)', () => {
     kb.stop();
   });
 
+  it('a real blur ahead of the 0 ms re-take (the user went to the embedder): the next page is away, its frame taken', () => {
+    const { kb, state, sent } = setup(false);
+    state.hasFocus = true;
+    // A press on a shell button: its focusin, then the take; the embedder's 'frame' for it.
+    kb.entered();
+    kb.take(() => {});
+    kb.to('frame', 4);
+    // The user goes to the embedder's input before the re-take's task runs: it takes the focus back.
+    state.hasFocus = false;
+    kb.blurred();
+    mock.timers.tick(0);
+    assert.deepEqual([state.retakes, state.hasFocus], [1, true]);
+    // The input's 'page' after the 'frame' since the press: away, and a page of the box's that takes it is taken.
+    kb.to('page', 5);
+    assert.deepEqual([kb.away, sent.splice(0)], [true, [['away', 5]]]);
+    kb.to('frame', 5);
+    assert.deepEqual(sent.splice(0), [['taken', 5]]);
+    kb.stop();
+  });
+
+  it('a page after the frame since the press: the re-take still to come is dropped', () => {
+    const { kb, state, sent } = setup(false);
+    state.hasFocus = true;
+    kb.entered();
+    kb.take(() => {});
+    kb.to('frame', 4);
+    state.hasFocus = false;
+    kb.blurred();
+    kb.to('page', 5);
+    assert.deepEqual([kb.away, sent.splice(0)], [true, [['away', 5]]]);
+    mock.timers.tick(0);
+    assert.equal(state.retakes, 0);
+    kb.to('frame', 5);
+    assert.deepEqual(sent.splice(0), [['taken', 5]]);
+    kb.stop();
+  });
+
   it('handles a shell button click (entered) ahead of a delayed to(page) without replying taken', () => {
     const { kb, state, sent } = setup(true);
     state.hasFocus = false;

@@ -442,9 +442,11 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
    * at most one a page, the key at the instant it took the keyboard, docs/desktop.md). Then with the user idle, a page
    * that focuses itself: the next keys go to the input. Then the keyboard into the screen (the panel's button) and back
    * to the input, and the same with typing. Then the user clicks the topmost web window: one click gives its page the
-   * keyboard, and a key goes there. Where the keys went goes in the numbers.
+   * keyboard, and a key goes there. Where the keys went goes in the numbers. `late` (ms, a frame): the timers of no delay
+   * that the screen's document sets as the panel's button is pressed run that late (as on a busy machine: the screen's
+   * re-take after its press, the web windows' checks), after the user went back to the input.
    */
-  const embedderTyping = async (p, frame, label) => {
+  const embedderTyping = async (p, frame, label, late = 0) => {
     await p.evaluate(() => {
       const input = Object.assign(document.createElement('input'), { id: 'mine' });
       input.style.cssText = 'position: fixed; left: 10px; top: 715px; width: 300px';
@@ -540,19 +542,31 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
       const r = (document.querySelector('#screen > div') ?? document.body.lastElementChild).shadowRoot.querySelector('.panel .tasks button').getBoundingClientRect();
       return [r.left + r.width / 2, r.top + r.height / 2];
     });
+    if (late)
+      await screenOf(p, frame).evaluate((ms) => {
+        const set = window.setTimeout;
+        let until = 0;
+        window.setTimeout = (f, d, ...a) => set(f, !d && performance.now() < until ? ms : d, ...a);
+        addEventListener('pointerdown', () => (until = performance.now() + 50), { capture: true, once: true });
+      }, late);
     await clickIn(p, ...button);
     await until(p, 'the screen has the keyboard', async () => (await p.evaluate(() => document.activeElement?.id)) !== 'mine');
     await p.mouse.click(100, 725);
     await until(p, 'the input has the keyboard again', () => p.evaluate(() => document.activeElement?.id === 'mine'));
     const start2 = await input();
+    const screen2 = await screenOf(p, frame).evaluate(() => window.screenKeys);
     const typed2 = await typing(async () => {
       await tool('desktop_manage', { action: 'launch', app: `${ids.panel}.desktop`, timeout_ms: 30000 });
       await told(ids.panel, 'refocused');
       await p.waitForTimeout(300);
     });
     const panel = (await keysOf(ids.panel)).join('');
-    assert.ok(panel.length <= (frame && browserName === 'chromium' ? 1 : 0), `after the screen had the keyboard: no key in the page (it got ${JSON.stringify(panel)})`);
-    assert.equal((await input()).length - start2.length + panel.length, typed2.length, 'after the screen had the keyboard: every other key in the input');
+    // In a frame (Chromium) the key at the instant of a handoff: into the page as above, or onto the screen where its re-take
+    // after the press ran after the user went back to the input (the frame knows once the embedder's word comes).
+    const onScreen = (await screenOf(p, frame).evaluate(() => window.screenKeys)) - screen2;
+    const got = `the page got ${JSON.stringify(panel)}, the screen ${onScreen}`;
+    assert.ok(panel.length + onScreen <= (frame && browserName === 'chromium' ? 1 : 0), `after the screen had the keyboard: no key in the page (${got})`);
+    assert.equal((await input()).length - start2.length + panel.length + onScreen, typed2.length, `after the screen had the keyboard: every other key in the input (${got})`);
     // The user clicks the topmost web window: its page has the keyboard after one click, and the next key goes there.
     const w = (await windows(p)).at(-1);
     const id = Object.values(ids).find((x) => w.url.includes(`id=${x}`));
@@ -786,6 +800,15 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
         await embedderTyping(p, frame, label);
         await p.evaluate(() => window.box.shutdown());
       });
+
+      // The screen's 0 ms re-take after a press (Chromium: a blur already queued) once ran after the user went to the
+      // embedder's input and kept the keyboard; the embedder then gave it back in the blur event itself (no effect there).
+      if (frame && reach)
+        await step(`web windows (${label}): with the screen's document late after the panel's press, a page that focuses itself still gets no key once the user is back in the embedder's input`, async () => {
+          const p = await open({ viewport: { width: 1000, height: 760 } });
+          await embedderTyping(p, frame, label, 300);
+          await p.evaluate(() => window.box.shutdown());
+        });
 
       await step(`web windows (${label}): what an agent starts while the user types in foot opens under it and gets no key; the agent's once they stop`, async () => {
         if (!reach) {

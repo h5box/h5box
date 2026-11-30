@@ -437,7 +437,7 @@ function frameScreens(iframe: HTMLIFrameElement, watchKeys: (on: boolean) => voi
  * activeElement is still body during blur (becoming the iframe on a later task while document.hasFocus() stays true),
  * and the frame's own `taken` notice can arrive before blur finishes updating activeElement: each page focus carries a
  * monotonic `seq` so an early `taken` for the current epoch waits for activeElement to become the iframe and restores
- * immediately without another round trip, while a stale `taken` from an earlier epoch is ignored. A frame that has not
+ * a task later without another round trip, while a stale `taken` from an earlier epoch is ignored. A frame that has not
  * said it heard `away` (one older than this script) says nothing more either.
  */
 export function watchKeyboard(
@@ -475,8 +475,8 @@ export function watchKeyboard(
   };
   const intoFrame = (): void => {
     cancelBlur();
-    if (takenSeq === seq && seq > 0) return restore();
-    if (armed) tell('frame', seq);
+    if (takenSeq === seq && seq > 0) blurTimer = setTimeout(restore, 0);
+    else if (armed) tell('frame', seq);
   };
   // In Firefox activeElement is still body during window.blur (becoming the iframe on a later task while
   // document.hasFocus() stays true), and after a programmatic restore Firefox can move activeElement straight
