@@ -286,7 +286,7 @@ flowchart TB
 - 踩坑：空桩与不实的说明要到真实使用才暴露：新功能合入前拿真实工程在演示里跑；发版前在干净树上照 README 走一遍。
 - 踩坑：Node 的递归 `fs.watch` 在文件被改名替换后不再报告；WebKit 对 CORS 请求也查 CORP；工作站跑测试不是 root，本机是。
 - 踩坑：box 之间进程号重复，临时文件名别用 `$$`；`curl … | head -1` 在 Firefox、WebKit 里报写失败；工作站到 8.8.8.8 的
-  UDP 丢约两成（223.5.5.5 不丢）；`await box.shutdown()` 之后才停网关。判断回归或修好，要两棵树在同样负载下轮流各跑几十遍。
+  UDP 丢约两成（223.5.5.5 不丢）；`await box.shutdown()` 之后才停网关。判回归或修好：两棵树同负载轮流各跑几十遍；整轮都慢先看宿主的处理器。
 - 踩坑：`helpers.boot()` 的裸环境先 `busybox --install -s`，git 还要 `git-core` 下的链接；测 REPL 等屏幕不变再按键；内核也写内核日志。
 - 踩坑（子代理）：worktree 可能从 `main` 起头，任务书写明先对齐工作分支；带 git 字样的参数或 heredoc、多行 heredoc 会被 worktree
   检查拦下（写成文件再跑）；scratchpad 各放各的子目录；主会话一律 `git -C`。合并时核对报告里的“没查清”“偶发”，合并后整体复测；留下的测试进程
