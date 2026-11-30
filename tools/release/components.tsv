@@ -158,6 +158,7 @@ pin	f28f030	build-wayland.sh	wayland_sha256 protocols_sha256 xkbcommon_sha256 sd
 pin	f28f030	build-gles.sh	demos_sha256 EGL/egl.h EGL/eglext.h EGL/eglplatform.h KHR/khrplatform.h GLES2/gl2.h GLES2/gl2ext.h GLES2/gl2platform.h GLES3/gl3.h GLES3/gl3platform.h
 pin	f28f030	rust/Dockerfile	RUST_SRC_SHA256
 pin	d005a88	build-dbus.sh	dbus_sha256
+pin	5f9bdc8	build-node-native.sh	mbedtls_sha256 brotli_sha256 zstd_sha256 nghttp2_sha256 sqlite_sha256
 pin	8ad6f03	rust/build-wl-clipboard.sh	sha256
 
 up	wayland	wayland-1.24.0.tar.xz	COPYING
@@ -211,8 +212,8 @@ cargo	egui-webgpu-demo	063ca2e	rust/egui-demo/Cargo.lock
 cargo	egui-webgpu-gl-demo	063ca2e	rust/egui-demo/Cargo.lock
 cargo	wl-copy	8ad6f03	rust/wl-clipboard/Cargo.lock
 cargo	wl-paste	8ad6f03	rust/wl-clipboard/Cargo.lock
-cargo	wordcraft	d005a88	upstream/wordcraft/wordcraft-77a530b1796b7d19cfac3242502bf294751606b9.tar.gz
-cargo	wordcraft-cli	c65221e	upstream/wordcraft/wordcraft-77a530b1796b7d19cfac3242502bf294751606b9.tar.gz
+cargo	wordcraft	85545e2	upstream/wordcraft/wordcraft-77a530b1796b7d19cfac3242502bf294751606b9.tar.gz
+cargo	wordcraft-cli	85545e2	upstream/wordcraft/wordcraft-77a530b1796b7d19cfac3242502bf294751606b9.tar.gz
 cargo	gridcraft	d005a88	upstream/gridcraft/gridcraft-296a4bf9a64a738c255877b546548a8594264092.tar.gz	rust/patches/gridcraft-craft-dialogs-dep.patch
 cargo	gridcraft-cli	c65221e	upstream/gridcraft/gridcraft-296a4bf9a64a738c255877b546548a8594264092.tar.gz	rust/patches/gridcraft-craft-dialogs-dep.patch
 

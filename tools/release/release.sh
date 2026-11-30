@@ -32,7 +32,7 @@
 # what the rebuilt programs' scripts pin) and in the documents, THIRD-PARTY.md.in, README-bin.md.in and
 # README-src.md.in here (edited by hand for each release; stage.sh fills in the numbers and the wheels' rows).
 # As they are, they make the attachments of the release after 0.7.0 on 0.7.0's (the version is the argument),
-# with the package apps-sc2a.tgz.
+# with the package apps-sc2b.tgz.
 set -eu
 [ $# -ge 1 ] && [ $# -le 2 ] || { echo "usage: release.sh <version> [YYYY-MM-DD]" >&2; exit 2; }
 here=$(cd "$(dirname "$0")" && pwd)

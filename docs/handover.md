@@ -5,7 +5,7 @@
 
 ## 1. 现在停在哪
 
-<!-- 状态：接手后先核对这一节，再往下做（写于 12-01 06:32） -->
+<!-- 状态：接手后先核对这一节，再往下做（写于 12-01 06:43） -->
 - **主干 `main` 与开发分支是同一个头**（产品代码到 `034b91a1`，其后只有文档；12-01 06:32；`git log --format='%h %s' -3 origin/main` 核对；开发分支随会话换名，
   这一个会话用 `claude/cool-maxwell-416xei`）。v0.7.0 之后、下一个版本要带的三项都合入了：`a422727c`“启动更快”（第 2 节第 1 项）、
   `d005a88d`“文档”“表格”的打开／保存框走桌面的选择框（第 2 项）、`fb83b04c`“重编程序包时一起做的”（第 3 项；`8f623ad5` 是连带查出的盒里 Node 导出密钥带出整块缓冲区的修正）。
@@ -33,7 +33,7 @@
   `533b3168`（重编程序包那一批与两处小修，程序包 `apps-sc1j-tc.tgz`）一轮全过。`d005a88d`（办公程序走桌面的选择框，程序包 `apps-sc2a.tgz`）跑的是**整套**，
   六道拦截道第一遍全过。`5f9bdc83`（WebCrypto 甲与 LaTeX 头一行，程序包 `apps-sc2b.tgz`）也是整套，六道拦截道第一遍全过（门槛表末行）。
   `034b91a1`（键盘交接的根治）同样是整套、六道拦截道第一遍全过（门槛表末行）：**这一轮是下一个版本定版候选的整套回归**，其后只加文档与 `tools/release/` 的话不必重跑。
-  它用的 `node.jsexe` 是回归缓存里与 `5f9bdc83` 那一轮同一个键的那一份（sha256 `21d276cd…dd9edd`）；`tools/release/` 的 `NODE_COMMIT`／`NODE_SHA256` 要钉到它（发版准备的增量那一批在做，第 2 节）。
+  它用的 `node.jsexe` 是回归缓存里与 `5f9bdc83` 那一轮同一个键的那一份（sha256 `21d276cd…dd9edd`）；`tools/release/` 的 `NODE_COMMIT`／`NODE_SHA256` 已钉到它（`NODE_COMMIT=034b91a`）。
 - **演示站**：线上跑的是主干头 `c7ad9bd3` 的构建（12-01 04:55 换的，用户说换；产品代码到 `d005a88d`，程序包 `apps-sc2a.tgz`）：预览站的自检、浏览器检查与巡览全过，
   替换停机 2 秒，替换后的验证两遍 `verify: ok`，线上的 `main.js`、`desktop.js`、`screen.js`、`display.js`、`shell.js` 与三个 Worker 脚本同本机按主干头构建的逐字节相同。
   之后进主干的（WebCrypto 甲、LaTeX 头一行、键盘交接的根治）线上还没有，换站先问用户（12-01 06:32 问了，等答复）。预览站 current＝`site-c7ad9bd`、previous＝`site-edc9f48`；回退位 `demo-src-prev` 是 `edc9f48`
@@ -59,7 +59,7 @@
    盒里 Node 的 WebCrypto 缺的算法与批量生成密钥慢——查清了（`docs/compat/node-misc.md`“C 侧问题清单”第 2、3 条），
    其中一个真 bug 已修（`8f623ad5`），做到哪一档等用户定（第 3 节）。
 4. **收尾**：并包（`w10/apps-sc2a.tgz`）、回归默认换包、整套回归（`d005a88d`，第 1 节）、发版准备都做了：`tools/release/` 改到了“下一个版本叠在 0.7.0 上、
-   程序包 `apps-sc2a.tgz`”（版本号不写在脚本里，是 `release.sh` 的参数），12-01 在工作站 `w53-r-release/` 预演过（三步都过、两遍逐字节相同；输入留在 `w53-r-release/inputs`，
+   程序包 `apps-sc2a.tgz`”（版本号不写在脚本里，是 `release.sh` 的参数），12-01 在工作站 `w53-r-release/` 预演过（先按 `apps-sc2a.tgz`，程序包换成 `apps-sc2b.tgz` 后又预演一遍，见第 5 项；三步都过、两遍逐字节相同；输入留在 `w53-r-release/inputs`，
    [第三方清单](third-party-programs.md)“出附件”的预演一条）。余下：预览站、演示站跟着换（替换线上先问用户；12-01 往预览站目录传源码包被权限检查拒了，没有绕，等用户说可以再做）；
    发版（第 7 节，版本号与时间等用户定）。
 5. **12-01 04:41 用户又定了三件，都跟这一版**（各一批子代理做，主会话审、提交、过门槛）：
@@ -70,9 +70,10 @@
      （字是主会话拟的，已报给用户）；重编了 `wordcraft.wasm` 与 `wordcraft-cli.wasm`。
    - **frame 模式键盘交接剩下的一种漏键根治**（做完，12-01 06:32 合入主干 `034b91a1`；`docs/desktop.md`“键盘交接”与“测试与数字”，`docs/status.md`“启动、任务栏与键盘的已知限制”写了还剩的情形）：
      嵌入页的 `keyboard` 消息带时钟读数与手势的时刻，屏幕与自己最近一次按下的时间戳比；公开接口没改，旧版本的嵌入页退回原来的判定。
-   前两批的程序文件并成了 `w10/apps-sc2b.tgz`（并包脚本在工作站 `w53-pack/pack2.sh`），回归与预览站默认的包已换，整套过了（第 1 节）。余下的收尾：
-   `tools/release/` 补行（原生库的 `pin` 行与构建记录、`cargo wordcraft`／`wordcraft-cli` 指到 `85545e2`、`PATCHES_COMMIT` 指到 `5f9bdc8`、三个模板里“命令行版没有换进包”的话对 WordCraft 不再成立，
-   子代理交活时列过清单）；定版的树上重跑整套并重钉 `NODE_COMMIT`／`NODE_SHA256`；照 `w53-r-release/` 的做法再预演一遍（输入里要补新提交的 `toolchain-*`、`h5box-*` 归档与命令行版新的 crate 清单）；演示站再换（先问）。
+   前两批的程序文件并成了 `w10/apps-sc2b.tgz`（并包脚本在工作站 `w53-pack/pack2.sh`），回归与预览站默认的包已换，整套过了（第 1 节）。
+   `tools/release/` 也跟着补齐了（12-01 提交）：原生库的 `pin` 行与构建记录、`cargo wordcraft`／`wordcraft-cli` 指到 `85545e2`、`PATCHES_COMMIT=5f9bdc8`、`NODE_COMMIT=034b91a`，
+   三个模板里 WordCraft 命令行版与桌面版同一次构建；在工作站 `w53-r-release/` 用 `apps-sc2b.tgz` 再预演过：三步都过、没有 `FAIL`、两遍逐字节相同，输出留在 `out-3`，输入在 `inputs/`
+   （[第三方清单](third-party-programs.md)“出附件”末尾的两条）。**余下只有要用户点头的**：演示站再换一次；发版（第 7 节，版本号与时间）。
 
 已了的与备查：
 
@@ -159,7 +160,7 @@
 - 脚本与步骤在 `tools/release/`（`release.sh <版本> [日期]`）与 `AGENTS.md`“项目记忆”的发版一条；`dist` 包、程序包、`SHA256SUMS` 三个附件，
   源码附件用户定暂不上传。发布经用户 Windows 主机上的 `gh`：先建草稿（`--draft --target <全哈希>`），核对附件的字节与摘要、正文，再公开。
   整套回归（`full`）过了才发；回归重编的 `node.jsexe` 要重钉 `NODE_COMMIT`／`NODE_SHA256`。
-  下一个版本的脚本、模板与输入已备好（第 2 节第 4 项）：现在钉的是 `d005a88` 那一轮整套回归的 `node.jsexe`。其后只加文档与 `tools/release/` 的话，发版当天只要给版本号与日期
+  下一个版本的脚本、模板与输入已备好（第 2 节第 4 项）：现在钉的是 `034b91a` 那一轮整套回归用的 `node.jsexe`，程序包是 `apps-sc2b.tgz`。其后只加文档与 `tools/release/` 的话，发版当天只要给版本号与日期
   （UTC 日期）；若又有改到 Node 的提交（`src/nodejs/`、`package-lock.json`、`tools/nodejs/`）或程序包再换文件，照[第三方清单](third-party-programs.md)“出附件”里
   “现在的内容是…”一条末尾写的重跑整套、重钉、补行。
 - 下一个版本的发版说明要写（上一版的在工作站 `w50-rel070/record/release-notes-0.7.0.md`，照它的节来）：**不兼容**——键盘切换窗口（`Alt+PageDown`／`PageUp`／`Tab` 的面板）删掉；

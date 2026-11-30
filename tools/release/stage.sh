@@ -15,10 +15,12 @@
 # attachments. Light: links, small copies, sha256sum.
 #
 # As it is, it stages the release after 0.7.0 on 0.7.0 (its stage/, and the archive/ next to it), with the package
-# apps-sc2a.tgz: python3.wasm and python3-lib.tar.gz rebuilt on the image sc2 (wali-musl with pidfd_open, preadv2),
+# apps-sc2b.tgz: python3.wasm and python3-lib.tar.gz rebuilt on the image sc2 (wali-musl with pidfd_open, preadv2),
 # gles2-demo.wasm rebuilt, the three data packages (foot-data, fonts-noto-sans-sc, fonts-office) made again with the
 # default image time of 2000-01-01, wordcraft.wasm and gridcraft.wasm rebuilt with libdbus (the desktop's file chooser),
-# their two desktop entries changed; node.jsexe and node-amaro.js the regression's. The version number is the argument.
+# their two desktop entries changed, wordcraft.wasm and wordcraft-cli.wasm rebuilt again for the first line of the
+# LaTeX export, node-native.wasmlib rebuilt with the Mbed TLS prime-search patch and window size 6; node.jsexe and
+# node-amaro.js the regression's. The version number is the argument.
 set -eu
 [ $# -eq 1 ] || { echo "usage: stage.sh <version>" >&2; exit 2; }
 V=$1
@@ -42,10 +44,12 @@ H=$IN/h5box-src
 # The tree node.jsexe was built from (the whole repository, h5box-src/h5box-<commit>.tar.gz), and its sha256: those of
 # the release regression's of this tree, whose package is RELEASE_APPS. Set again when a later commit changes what
 # tools/nodejs/build.mjs reads (src/nodejs, the lock file, the build script) and the regression is run on that one.
-NODE_COMMIT=d005a88
-NODE_SHA256=a3bc32c03119ca367537669c79470474dd539ceb8be56f9711c21d4f9ad8b883
+# 034b91a's regression took node.jsexe from the cache under the key 5f9bdc8's had (no commit between them touches
+# what the build reads), so this is the same file that one built.
+NODE_COMMIT=034b91a
+NODE_SHA256=21d276cde89de3ff188e79d913d8202c75f191a6321c1107f1e21dab70dd9edd
 # patches/ of the source attachment: this commit's tools/toolchain/patches, rust/patches and wheels/*.patch.
-PATCHES_COMMIT=d005a88
+PATCHES_COMMIT=5f9bdc8
 # What the previous release's source attachment has that this release makes anew or that nothing in this package was
 # built from any more: the trees of its node.jsexe, WordCraft and GridCraft (d40ff8a, cfe29cd; NODE_COMMIT,
 # WORDCRAFT_COMMIT and GRIDCRAFT_COMMIT add this release's) and the crate lists of the two desktop programs (the new
