@@ -395,6 +395,38 @@ describe('a directory of the user\'s disk', () => {
     );
   });
 
+  it('reads a file that another writer is replacing whole right then: the snapshot is taken again, no ENOENT', async () => {
+    const dir = tempDir({ 'a.txt': 'one\n', 'b.txt': 'two\n', 'c.txt': 'three\n' });
+    // The reads of a snapshot that fail as Chromium's do while a createWritable() elsewhere closes on the file.
+    let reads = 0;
+    let fail = (_n: number): boolean => false;
+    const t = await setup(dir, { reading: () => (fail(++reads) ? 'NotFoundError' : undefined) });
+    const snapshots = (): number => t.calls.get('getFile') ?? 0;
+    // The snapshots a file's first read takes when none fails.
+    let before = snapshots();
+    assert.equal(await t.read('/mnt/b.txt'), 'two\n');
+    const plain = snapshots() - before;
+    // The first read fails: the file as it is all the same, from one snapshot more.
+    [reads, fail, before] = [0, (n) => n === 1, snapshots()];
+    assert.equal(await t.read('/mnt/a.txt'), 'one\n');
+    assert.deepEqual([reads, snapshots() - before], [2, plain + 1], 'read again, from one snapshot more');
+    assert.deepEqual(t.errors, []);
+    // Every read failing so: the file's error after three snapshots more, not a loop.
+    [reads, fail, before] = [0, () => true, snapshots()];
+    await assert.rejects(t.read('/mnt/c.txt'), (err: KError) => err.errno === E.NOENT);
+    assert.deepEqual([reads, snapshots() - before], [4, plain + 3], 'four reads, three snapshots more');
+    // And read once it can be.
+    fail = () => false;
+    assert.equal(await t.read('/mnt/c.txt'), 'three\n');
+    // A file that is really gone since it was opened: not there at the snapshot taken again.
+    const f = await t.open('/mnt/a.txt', A.O_RDONLY);
+    fs.rmSync(path.join(dir, 'a.txt'));
+    [reads, fail, before] = [0, () => true, snapshots()];
+    await assert.rejects(Promise.resolve(f.preadAsync(10, 0)), (err: KError) => err.errno === E.NOENT);
+    assert.deepEqual([reads, snapshots() - before], [1, 1], 'one read, one snapshot asked for');
+    await t.close(f);
+  });
+
   it('is told what changes on the disk where the browser can (FileSystemObserver), and tells inotify', async () => {
     const { uninstall } = installFakeObserver();
     try {

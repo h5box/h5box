@@ -28,6 +28,13 @@ export const KEEP_REMOVED = 64 << 20;
 /** The mode files show: the disk keeps none the API can read; any file may be executed all the same (SuperBlock.execAll). */
 const FILE_MODE = 0o644;
 const EMPTY = new Uint8Array(0);
+/**
+ * What the read of a snapshot fails with while the file is there: it changed outside since the snapshot was taken
+ * (NotReadableError), or another writer's createWritable() is replacing it right then (NotFoundError: Chromium, 9 in
+ * 100 reads of a file the page writes over and over). The snapshot is taken again then, at most RETAKES times a read.
+ */
+const UNREADABLE: ReadonlySet<string | undefined> = new Set(['NotReadableError', 'NotFoundError']);
+const RETAKES = 3;
 
 /** Ranges of bytes written, in order and apart (ranges that meet are merged). */
 export class Extents {
@@ -202,23 +209,20 @@ class WriteBack implements ExtHandle {
   }
 
   private async readFile(pos: number, end: number): Promise<Uint8Array> {
-    try {
-      return await this.reader.read(pos, end - pos);
-    } catch (err) {
-      if ((err as Error)?.name !== 'NotReadableError') throw fsError(err);
-    }
-    // The file changed outside since the snapshot: read it as it is now.
-    const fresh = await this.mount.access.file(this.path);
-    if (this.busy()) {
-      this.reader.drop();
-      this.base = fresh;
-      this.reader = this.mount.cache.reader(fresh);
-      this.valid = Math.min(this.valid, fresh.size);
-    } else this.take(fresh);
-    try {
-      return await this.reader.read(pos, Math.max(0, Math.min(end, this.valid) - pos));
-    } catch (err) {
-      throw fsError(err);
+    for (let taken = 0; ; taken++) {
+      try {
+        return await this.reader.read(pos, Math.max(0, Math.min(end, this.valid) - pos));
+      } catch (err) {
+        if (taken === RETAKES || !UNREADABLE.has((err as Error)?.name)) throw fsError(err);
+      }
+      // Read as it is now. A file that is gone fails here, at its snapshot (ENOENT).
+      const fresh = await this.mount.access.file(this.path);
+      if (this.busy()) {
+        this.reader.drop();
+        this.base = fresh;
+        this.reader = this.mount.cache.reader(fresh);
+        this.valid = Math.min(this.valid, fresh.size);
+      } else this.take(fresh);
     }
   }
 

@@ -48,6 +48,12 @@ export interface FakeOptions {
    * however the file changes since, never failing (NotReadableError) as the browser's snapshot does.
    */
   copy?: boolean;
+  /**
+   * Asked at each read of a snapshot (a File getFile() gave) of the file at `at`: the name of the DOMException the
+   * read fails with, none if it says none. Chromium's read of a file that another writer's createWritable() is
+   * replacing right then fails so, with NotFoundError (docs/local-dir.md).
+   */
+  reading?: (at: string) => string | undefined;
   /** Waited for as a writable at `at` closes, before the file takes what was written (a writing back that takes a while). */
   closing?: (at: string) => Promise<void> | void;
   /** The name of the DOMException that a change at `at` (made, written, moved, removed) fails with; none if it says none. */
@@ -157,7 +163,18 @@ class FakeFile implements FileHandleLike {
     const st = fs.statSync(this.at, { throwIfNoEntry: false });
     if (!st?.isFile() && !st?.isFIFO()) throw dom('NotFoundError');
     const blob = st.isFIFO() ? new Blob([]) : this.o.copy ? new Blob([fs.readFileSync(this.at)]) : await fs.openAsBlob(this.at);
-    return new File([blob], this.name, { lastModified: Math.floor(st.mtimeMs) });
+    const file = new File([blob], this.name, { lastModified: Math.floor(st.mtimeMs) });
+    const { reading } = this.o;
+    if (!reading) return file;
+    // The box reads a part of it at a time: slice().arrayBuffer().
+    const slice = file.slice.bind(file);
+    file.slice = (...range) => {
+      const part = slice(...range);
+      const why = reading(this.at);
+      if (why) part.arrayBuffer = () => Promise.reject(dom(why));
+      return part;
+    };
+    return file;
   }
 
   async createWritable(options: { keepExistingData?: boolean } = {}): Promise<WritableLike> {
