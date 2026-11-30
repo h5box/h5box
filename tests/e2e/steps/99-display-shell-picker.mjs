@@ -608,6 +608,28 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await shot(p, 'zh-open');
   };
 
+  /**
+   * The file windows' script not there yet when the chooser opens (a slow network, a page kept busy, so not loaded ahead):
+   * the notepad under the chooser is inert and the browser takes the keyboard from it; it waits in the screen, and is
+   * the chooser's once its content is there.
+   */
+  const scriptLate = async (p) => {
+    let come;
+    const held = new Promise((r) => (come = r));
+    await p.route('**/desktop.files.js', async (route) => {
+      await held;
+      await route.continue();
+    });
+    await start(p, false);
+    await notepad(p, false);
+    await press(p, 'Control+o');
+    await shows(p, false, 'the notepad under the chooser, the keyboard no longer in it', (x) => x.notepads[0]?.inert && x.active !== 'textarea.np-text');
+    come();
+    await shows(p, false, 'the chooser, the keyboard in its list', (x) => x.pickers[0]?.rows.length && x.active?.startsWith('div.fv'));
+    await press(p, 'Escape');
+    await shows(p, false, 'cancelled, the keyboard in the notepad again', (x) => !x.pickers.length && x.active === 'textarea.np-text');
+  };
+
   try {
     for (const frame of [false, true]) {
       const label = frame ? 'frame' : 'page';
@@ -616,6 +638,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
       await step(`file chooser (${label}): modal over a program's window`, async () => overProgram(await open(), frame, label));
     }
     await step('file chooser (page): by the keyboard alone', async () => keyboard(await open()));
+    await step("file chooser (page): its script late, the keyboard is the chooser's all the same", async () => scriptLate(await open()));
     if (SHOTS) await step('file chooser (page): pictures in Chinese', async () => zh(await open('zh-CN')));
   } finally {
     for (const c of opened) await c.close().catch(() => {});

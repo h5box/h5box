@@ -1157,13 +1157,16 @@ class PageScreen implements Screen {
    */
   private layout(windows: ScreenWindow[], snap?: Extract<ToPage, { type: 'layout' }>['snap']): void {
     if (this.gone) return;
-    // The focus in a window going or hidden now (its content, its frame's buttons): to the screen's element first, so it stays
-    // in the screen (and follows the keyboard from there) rather than falls out of it, where nothing moves it back.
+    // The focus in a window going or hidden now (its content, its frame's buttons), or in the content of one that a modal
+    // window is over now (inert below: the browser takes the focus from it, a little later): to the screen's element
+    // first, so it stays in the screen (and follows the keyboard from there) rather than falls out of it, where nothing
+    // moves it back.
     const a = this.kb.away ? null : this.shadow.activeElement;
     if (a) {
       let of = Number((a.closest('.frame') as HTMLElement | null)?.dataset.window);
-      for (const [id, box] of this.boxes) if (box.contains(a)) of = id;
-      if (of && !windows.some((w) => w.id === of && !w.hidden)) this.takeKeyboard();
+      let within = false;
+      for (const [id, box] of this.boxes) if (box.contains(a)) (of = id), (within = true);
+      if (of && !windows.some((w) => w.id === of && !w.hidden && !(within && w.blocked))) this.takeKeyboard();
     }
     this.windows = windows;
     const t0 = performance.now();
