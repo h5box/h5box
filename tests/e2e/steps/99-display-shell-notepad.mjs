@@ -473,8 +473,13 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     assert.ok(keys.median < 100, `a key in 1 MiB: ${keys.median} ms`);
   };
 
+  // Playwright's WebKit has no origin private file system in a context that is not persistent: getDirectory() fails.
+  const NO_OPFS = 'no origin private file system in this browser context';
+  const hasOpfs = (p) => p.evaluate(() => navigator.storage.getDirectory().then(() => true, () => false));
+
   /** On OPFS (in the page): saved through the storage's own writer; saved again without being asked (the stamp it gave). */
   const opfs = async (p) => {
+    if (!(await hasOpfs(p))) return skip('notepad (page): saves on OPFS', NO_OPFS);
     const dir = `notepad-${Math.random().toString(36).slice(2)}`;
     await start(p, false, null, dir);
     const disk = () => p.evaluate(async (d) => (await (await (await (await navigator.storage.getDirectory()).getDirectoryHandle(d)).getFileHandle('note.txt')).getFile()).text(), dir);
@@ -499,6 +504,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
    * again unasked; changed in the box then: read again. Mounted read-only: shown read-only at once, and why.
    */
   const handles = async (p) => {
+    if (!(await hasOpfs(p))) return skip("notepad (page): on a directory's handle", NO_OPFS);
     const dir = `notepad-handle-${Math.random().toString(36).slice(2)}`;
     // A directory of the page's origin private file system with f.txt in it (each context has its own).
     const seed = (page, text) =>

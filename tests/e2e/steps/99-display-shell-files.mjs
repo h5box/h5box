@@ -600,6 +600,9 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
 
   const UNREACHABLE = "Playwright's Firefox cannot reach into a cross-origin iframe (no evaluation, no input)";
   const reachable = (p, frame) => !!screenOf(p, frame) && !(frame && browserName === 'firefox');
+  // Playwright's WebKit has no origin private file system in a context that is not persistent: getDirectory() fails.
+  const NO_OPFS = 'no origin private file system in this browser context';
+  const hasOpfs = (p) => p.evaluate(() => navigator.storage.getDirectory().then(() => true, () => false));
   const click = (p, o, options) => clickIn(p, o.x, o.y, options);
   const dbl = (p, o) => p.mouse.dblclick(o.x, o.y);
   /** A press with a key held (Control, Shift). */
@@ -1637,11 +1640,14 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
       assert.deepEqual([(await windows(p)).find((w) => w.id === id).path, await exists(p, T)], [`${T}/files`, false]);
       return;
     }
-    await p.evaluate(async () => {
+    // The other file system of part 7 is the origin private one: where there is none, that part is left out.
+    const opfs = await hasOpfs(p);
+    await p.evaluate(async (opfs) => {
       await window.box.writeFile('/root/docs/d.txt', 'D');
+      if (!opfs) return;
       await window.box.mount('/mnt/o', { type: 'opfs', directory: `trash-${Math.random()}` });
       await window.box.writeFile('/mnt/o/far.txt', 'F');
-    });
+    }, opfs);
     const fid = await call(p, 'openFiles', '/root/docs');
     await call(p, 'update', fid, { x: 300, y: 40, width: 780, height: 500 });
     const icon = (x) => x.desk.find((i) => i.name === 'Recycle Bin');
@@ -1778,18 +1784,20 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await call(p, 'close', bid);
 
     // 7. Elsewhere (another file system): asked, saying why, and for good.
-    await call(p, 'openFiles', '/mnt/o').then((id) => call(p, 'update', id, { x: 200, y: 120, width: 700, height: 400 }));
-    // Drawn where it was put (its row is pressed where the state says it is), and chosen before Delete goes to it.
-    const far = (x) => x.windows.findIndex((w) => w.rect.join() === '200,120,700,400' && w.rows.some((r) => r.name === 'far.txt'));
-    s = await shows(p, frame, 'the other file system', (x) => far(x) >= 0);
-    await click(p, row(s, 'far.txt', far(s)));
-    s = await shows(p, frame, 'far.txt chosen', (x) => far(x) >= 0 && row(x, 'far.txt', far(x)).selected);
-    await press(p, 'Delete');
-    s = await shows(p, frame, 'asked why', (x) => x.dialog);
-    assert.match(s.dialog, /permanently delete .far\.txt.\?This location does not go through the Recycle Bin/);
-    await press(p, 'Enter');
-    await until(p, 'gone for good', async () => !(await exists(p, '/mnt/o/far.txt')));
-    assert.deepEqual(await dirNames(p, `${T}/files`), []);
+    if (opfs) {
+      await call(p, 'openFiles', '/mnt/o').then((id) => call(p, 'update', id, { x: 200, y: 120, width: 700, height: 400 }));
+      // Drawn where it was put (its row is pressed where the state says it is), and chosen before Delete goes to it.
+      const far = (x) => x.windows.findIndex((w) => w.rect.join() === '200,120,700,400' && w.rows.some((r) => r.name === 'far.txt'));
+      s = await shows(p, frame, 'the other file system', (x) => far(x) >= 0);
+      await click(p, row(s, 'far.txt', far(s)));
+      s = await shows(p, frame, 'far.txt chosen', (x) => far(x) >= 0 && row(x, 'far.txt', far(x)).selected);
+      await press(p, 'Delete');
+      s = await shows(p, frame, 'asked why', (x) => x.dialog);
+      assert.match(s.dialog, /permanently delete .far\.txt.\?This location does not go through the Recycle Bin/);
+      await press(p, 'Enter');
+      await until(p, 'gone for good', async () => !(await exists(p, '/mnt/o/far.txt')));
+      assert.deepEqual(await dirNames(p, `${T}/files`), []);
+    } else skip(`file windows (${label}): the Recycle Bin: elsewhere asked`, NO_OPFS);
 
     // 8. A thousand at once (the page's calls, one after another): how long until they are in the trash.
     {
@@ -1818,6 +1826,8 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
    * sight), nothing made there, up from the root to it; the properties of a file, a folder, several, a place, the trash.
    */
   const computer = async (p, frame, label) => {
+    // One of its places throughout (its tile, its room, its menus, its properties) is a mount of the origin private file system.
+    if (!(await hasOpfs(p))) return skip(`file windows (${label}): This PC and properties`, NO_OPFS);
     await start(p, frame, {}, null, { limits: { fsBytes: 64 << 20 } });
     if (!reachable(p, frame)) {
       skip(`file windows (${label}): This PC and properties`, UNREACHABLE);

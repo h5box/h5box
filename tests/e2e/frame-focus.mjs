@@ -36,9 +36,10 @@ export async function clickIn(p, x, y, options) {
 // that never came). A person's pointer is over the point before they press.
 
 /**
- * Moves page `p`'s mouse to (x, y) (the page's CSS pixels), a pixel aside and back in turn, until the document of frame
- * `screen` has had the pointer there; the mouse ends at (x, y). Nothing to wait for where the point is outside that
- * frame, or on a frame inside it.
+ * Moves page `p`'s mouse to (x, y) (the page's CSS pixels), two pixels aside and back in turn, until the document of
+ * frame `screen` has had the pointer there; the mouse ends at (x, y). Nothing to wait for where the point is outside
+ * that frame, or on a frame inside it. There: within a pixel, as WebKit gives a pointer event's place in whole pixels
+ * (536.5 comes as 536); the two places are two pixels apart so that the event of one is never taken for the other's.
  */
 export async function pointerReaches(p, screen, x, y, ms = 10000) {
   const box = await (await screen.frameElement()).boundingBox();
@@ -55,10 +56,10 @@ export async function pointerReaches(p, screen, x, y, ms = 10000) {
   );
   if (inner) return;
   for (let n = 0, end = performance.now() + ms; ; n++, await p.waitForTimeout(20)) {
-    const at = [x - (n % 2), y];
+    const at = [x - 2 * (n % 2), y];
     await p.mouse.move(...at);
     const got = await screen.evaluate(() => window.pointerHeard);
-    if (got && Math.abs(got[0] + box.x - at[0]) < 0.5 && Math.abs(got[1] + box.y - at[1]) < 0.5) {
+    if (got && Math.abs(got[0] + box.x - at[0]) < 1 && Math.abs(got[1] + box.y - at[1]) < 1) {
       if (n % 2) await p.mouse.move(x, y);
       return;
     }
