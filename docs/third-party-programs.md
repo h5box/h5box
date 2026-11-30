@@ -743,6 +743,11 @@ WordCraft 另多打一条翻译补丁 `wordcraft-i18n-start-screen.patch`（首�
 144 个文件，旁边有 `.files.txt` 与 `.sha256`）：`apps-sc1j-tc.tgz` 的全部文件，再换上 `apps-sc1j-chooser.tgz` 的四个。与 `apps-sc1j.tgz` 相比正好差下面两节列的
 10 个文件，别的 134 个逐字节相同。打法同前；并包之前先用同一条命令重打 `apps-sc1j.tgz`，逐字节复现（sha256 `64e62d57…771133b`）。
 
+12-01 又有两批各换了文件（下面后两节），并成 `w10/apps-sc2b.tgz`（176,409,829 字节，sha256 `020d34b024dc5f052548c24e41d951569cacbdf84463b2733b15f386513db3b7`，144 个文件，
+`.files.txt` 与 `.sha256` 在旁边）：`apps-sc2a.tgz` 换上 `apps-sc2a-crypto.tgz` 的 `node-native.wasmlib` 与 `apps-sc2a-latex.tgz` 的 `wordcraft.wasm`、`wordcraft-cli.wasm`，别的 141 个逐字节相同
+（并包的脚本先核对两个候选包各自只在这几个文件上与 `apps-sc2a.tgz` 不同，同法重打 `apps-sc2a.tgz` 逐字节复现，出的包打两遍相同）。与 `apps-sc1j.tgz` 相比差 12 个文件
+（`wordcraft.wasm` 两批都换过）。整套回归用它过了（`testing.md` 门槛表 5f9bdc83 一行），回归与预览站默认的包随之换成它。
+
 ### 候选包 `apps-sc1j-tc`（11-30，随下一个版本；终端留边、默认镜像时间、pidfd/preadv2 与 `gles2-demo --resize`）
 
 工作站的 `w10/apps-sc1j-tc.tgz`（175,547,755 字节，sha256 `ed11dd9c96eb2adad525b691c4a24c852ba5a299801eec163a8352cf004ec93d`，`.files.txt` 同目录）= `apps-sc1j.tgz` 只换下表 6 个文件，
