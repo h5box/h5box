@@ -490,6 +490,18 @@ const DEFAULT_ENV: Record<string, string> = {
 };
 
 /**
+ * H5Box.mountImage() over `link`. `first` is boot()'s: what the page read of an image from a URL while the kernel
+ * started (src/shared/image-head.ts).
+ */
+export function mountImageOver(link: KernelLink, image: string | URL | Uint8Array | Blob, sha256: string | null, first?: ImageFirst | null): Promise<ImageInfo> {
+  const location = (globalThis as { location?: { href: string } }).location;
+  const source =
+    image instanceof Uint8Array ? image : image instanceof Blob ? handedOver(image) : location ? new URL(String(image), location.href).href : String(image);
+  const given = first && typeof source === 'string' ? handing({ ...first }, [first.bytes.buffer as ArrayBuffer]) : undefined;
+  return link.call<ImageInfo>('mountImage', source, sha256, given);
+}
+
+/**
  * A box: one kernel with its filesystem, processes and terminals.
  *
  * Create one with the platform-specific `boot()` function; this class only
@@ -941,16 +953,7 @@ export class H5Box {
    * checked too, against damage only (docs/snapshots.md, 格式与完整性).
    */
   mountImage(image: string | URL | Uint8Array | Blob, options: { sha256?: string } = {}): Promise<ImageInfo> {
-    return this.mountImageFirst(image, options.sha256 ?? null);
-  }
-
-  /** @internal mountImage() for boot(): `first` is what the page read of an image from a URL while the kernel started (src/shared/image-head.ts). */
-  mountImageFirst(image: string | URL | Uint8Array | Blob, sha256: string | null, first?: ImageFirst | null): Promise<ImageInfo> {
-    const location = (globalThis as { location?: { href: string } }).location;
-    const source =
-      image instanceof Uint8Array ? image : image instanceof Blob ? handedOver(image) : location ? new URL(String(image), location.href).href : String(image);
-    const given = first && typeof source === 'string' ? handing({ ...first }, [first.bytes.buffer as ArrayBuffer]) : undefined;
-    return this.link.call<ImageInfo>('mountImage', source, sha256, given);
+    return mountImageOver(this.link, image, options.sha256 ?? null);
   }
 
   // --- snapshots (docs/snapshots.md) -------------------------------------------------------

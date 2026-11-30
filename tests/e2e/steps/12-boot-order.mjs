@@ -13,6 +13,12 @@ const PAGE = `<!doctype html><meta charset="utf-8"><title>boot order</title>
 <script type="module">
   import { boot } from './dist/h5box.js';
   window.boot = boot;
+  window.container = () => {
+    const el = document.createElement('div');
+    el.style.cssText = 'position:fixed;left:0;top:0;width:800px;height:500px';
+    document.body.append(el);
+    return el;
+  };
 </script>`;
 
 export default async function ({ page, step, assert, root, server, url, requested }) {
@@ -41,6 +47,8 @@ export default async function ({ page, step, assert, root, server, url, requeste
       const from = log.length;
       const mode = await p.evaluate(
         async ([image, options]) => {
+          // Where a frame cannot be moved into the screen's element afterwards (no moveBefore(): WebKit 26.6), it is made in it.
+          if (options.frame && typeof Element.prototype.moveBefore !== 'function') options.frame = { url: options.frame, parent: (window.el = window.container()) };
           window.box = await window.boot({ rootfs: new URL(image, location.href).href, ...options });
           return window.box.mode ?? 'full';
         },
@@ -56,11 +64,8 @@ export default async function ({ page, step, assert, root, server, url, requeste
   /** Shows the box's display on the page, a desktop or not. */
   const attach = (p, desktop) =>
     p.evaluate(async (desktop) => {
-      const el = document.createElement('div');
-      el.style.cssText = 'position:fixed;left:0;top:0;width:800px;height:500px';
-      document.body.append(el);
       await window.box.display.enable();
-      await window.box.display.attach(el, desktop ? { desktop: true } : {});
+      await window.box.display.attach(window.el ?? window.container(), desktop ? { desktop: true } : {});
     }, desktop);
 
   try {

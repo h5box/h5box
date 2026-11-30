@@ -350,7 +350,6 @@ export default async function ({ page, step, assert, root, browserName }) {
     });
 
     await step('desktop page: a file that did not come is named (the kernel worker, the display), and the retry works', async () => {
-      const q = await open();
       // Not on the server (404: the site's administrator, no retry), or not downloaded (the network: a retry); in lines none of which is a word or two.
       const cases = [
         ['kernel.worker.js', (r) => r.fulfill({ status: 404, body: 'not found' }), '服务器上没有 kernel.worker.js，这台电脑启动不了。请联系网站的管理员。', []],
@@ -358,7 +357,10 @@ export default async function ({ page, step, assert, root, browserName }) {
         ['kernel.worker.js', (r) => r.abort(), '没能下载 kernel.worker.js，可能是网络的问题。检查一下网络，再点重试。', ['重试']],
         ['screen.js', (r) => r.abort(), '没能下载 screen.js，可能是网络的问题。检查一下网络，再点重试。', ['重试']],
       ];
+      let q;
       for (const [file, how, said, buttons] of cases) {
+        // Each in a context of its own: nothing an earlier load of the page fetched stands in for the file.
+        q = await open();
         await q.route(`**/dist/${file}`, how);
         await q.goto(at(server, '?lang=zh'));
         await until(q, 'failed', () => document.documentElement.dataset.state === 'failed');

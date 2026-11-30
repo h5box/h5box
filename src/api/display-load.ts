@@ -23,7 +23,14 @@ export function screenModules(options: Pick<ScreenOptions, 'shell' | 'desktop'> 
  * as it would have without this.
  */
 export function loadScreen(base: string | URL, modules: string[]): Promise<PageModule> {
-  const load = (name: string): Promise<unknown> => import(/* @vite-ignore */ new URL(name, base).href);
+  const load = (name: string): Promise<unknown> => {
+    const url = new URL(name, base).href;
+    // Not every browser says which module did not come (WebKit: "Importing a module script failed.").
+    return import(/* @vite-ignore */ url).catch((err: unknown) => {
+      if (err instanceof TypeError && !err.message.includes(url)) err.message += ` (${url})`;
+      throw err;
+    });
+  };
   for (const name of modules) load(name).catch(() => {});
   return load('screen.js') as Promise<PageModule>;
 }

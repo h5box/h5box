@@ -6,7 +6,7 @@
 //   await box.run('/bin/sh', [], { terminal: term });
 
 import { openFrame, type FrameOptions } from './api/frame.ts';
-import { H5Box, type PortalHost } from './api/h5box.ts';
+import { H5Box, mountImageOver, type PortalHost } from './api/h5box.ts';
 import { pageScreens, type ScreenHost } from './api/display.ts';
 import { playAudio } from './api/audio.ts'; // sound
 import { servePageFetch, type FetchHandlers } from './api/fetchnet.ts';
@@ -452,7 +452,7 @@ async function start(options: BootOptions, images: BootImage[]): Promise<H5Box |
   };
   const box = new H5Box(link, portals, cloneOf, !!options.audit, screens);
   try {
-    for (const [i, { image, sha256 }] of images.entries()) await box.mountImageFirst(image, sha256, await firsts[i]);
+    for (const [i, { image, sha256 }] of images.entries()) await mountImageOver(link, image, sha256, await firsts[i]);
     // --- host commands (begin) ---
     if (options.maxCommandCalls !== undefined) await link.call('hostCommandMaxCalls', options.maxCommandCalls);
     // Over the images' files: before anything runs in the box.
