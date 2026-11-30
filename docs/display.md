@@ -899,7 +899,7 @@ await box.display.input([{ type: 'text', text: 'ls -l\n' }]);                   
   （`ThreadedInputConnection.java`）。**验证到哪**：`99-display-ime-mobile.mjs` 用浏览器自己的删除（`keyCode` 229 的键带编辑命令
   `DeleteBackward`，可信事件）、CDP 的组字与 `insertText` 造这些序列，`setComposingRegion` 那一种是页面里造的事件；桌面的 Chromium 在空
   textarea 上照样发 `beforeinput`，Android 那种“什么也不发”造不出来，是读源码的结论；哪些输入法这样删字只读到 LatinIME
-  一家，没有一台真机上见过；改后的构建 11-30 17:31 换到演示站，用户的手机上还没再试（要看原来好使的没被弄坏）。程序的文字没有放进 textarea（那要与程序的内容一直对得上，见“以后”），输入法读到的光标前文字只有空格：靠上文联想、按句首
+  一家，没有一台真机上见过；改后的构建 11-30 17:31 换到演示站，用户 20:31 回话：同一台手机上打字、退格、回车、中文都正常（原来好使的没被弄坏；这一处要对付的现象那台手机上本来就没有，它修了什么仍没有真机上的证据）。程序的文字没有放进 textarea（那要与程序的内容一直对得上，见“以后”），输入法读到的光标前文字只有空格：靠上文联想、按句首
   自动大写的得不到上文，同以前。
 - **按键与文字不重复**：没有组字时普通的键照旧经 `wl_keyboard`（程序自己按键表出字），而且照旧 `preventDefault`，于是不再进 textarea、
   没有 `input`；输入法的键不发给程序也不 `preventDefault`：组字中的（`isComposing`）与开始组字的那个（`keyCode` 229，它在 `compositionstart`
