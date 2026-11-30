@@ -310,8 +310,8 @@ export interface BootOptions {
    * 'desktop': also shell.js and desktop.js, for attach(el, { desktop: true }). It enables and attaches nothing,
    * and a script that cannot be loaded is no error here (attach() is the one that says so). Ignored by a lite box and under Node.
    * display.js is handed to the kernel as a blob: URL, as process.worker.js is (`cacheWorkerScript`; a box in a frame
-   * always); a page may also list screen.js, shell.js and desktop.js in <link rel="modulepreload"> in its head, which
-   * is a round trip sooner still (README.md, "在页面里使用").
+   * always); a page may also name screen.js, shell.js and desktop.js in its head, each a
+   * <script type="module" async src>, which is a round trip sooner still (README.md, "在页面里使用").
    */
   preload?: 'display' | 'desktop';
   /**

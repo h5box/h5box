@@ -17,34 +17,62 @@ export function screenModules(options: Pick<ScreenOptions, 'shell' | 'desktop'> 
 }
 
 /**
- * screen.js from the directory `base` (a URL ending in "/"), and with it `modules`, the ones screen.js asks for next
- * (screenModules(), preloadModules()): they are requested together, so that screen.js's own imports of them (which
- * name the same URLs) find them in the module map. A module that cannot be loaded fails where screen.js imports it,
- * as it would have without this.
+ * The page's modules of the display in the directory `base` (a URL ending in "/"), each asked for once: screen.js, and
+ * with it those screen.js asks for next (screenModules(), preloadModules()), so that its own imports of them (which
+ * name the same URLs) find them in the module map.
  */
-export function loadScreen(base: string | URL, modules: string[]): Promise<PageModule> {
-  const load = (name: string): Promise<unknown> => {
-    const url = new URL(name, base).href;
+export class PageModules {
+  /** screen.js. */
+  readonly screen: Promise<PageModule>;
+  private readonly base: string | URL;
+  private readonly asked = new Map<string, Promise<void>>();
+
+  constructor(base: string | URL, modules: string[]) {
+    this.base = base;
+    this.screen = this.load('screen.js') as Promise<PageModule>;
+    // Whoever attaches hears of it; no one else need.
+    this.screen.catch(() => {});
+    void this.want(modules);
+  }
+
+  private load(name: string): Promise<unknown> {
+    const url = new URL(name, this.base).href;
     // Not every browser says which module did not come (WebKit: "Importing a module script failed.").
     return import(/* @vite-ignore */ url).catch((err: unknown) => {
       if (err instanceof TypeError && !err.message.includes(url)) err.message += ` (${url})`;
       throw err;
     });
-  };
-  for (const name of modules) load(name).catch(() => {});
-  return load('screen.js') as Promise<PageModule>;
+  }
+
+  /** Asks for those of `modules` not asked for yet; resolves once each has loaded, or failed: that one fails where screen.js imports it, as it would have without this. */
+  private want(modules: string[]): Promise<unknown> {
+    return Promise.all(
+      modules.map((name) => {
+        let loaded = this.asked.get(name);
+        if (!loaded) this.asked.set(name, (loaded = this.load(name).then(() => {}, () => {})));
+        return loaded;
+      }),
+    );
+  }
+
+  /**
+   * screen.js, once `modules` are there too. An attach waits for them: screen.js's own import of a module that has
+   * come but is not ready yet is a second request for it in WebKit.
+   */
+  async with(modules: string[]): Promise<PageModule> {
+    const [screen] = await Promise.all([this.screen, this.want(modules)]);
+    return screen;
+  }
 }
 
 /** What an attach needs, asked for ahead of it: the page's modules and the painter's worker (display.worker.js). */
 export class ScreenLoad {
-  readonly module: Promise<PageModule>;
+  readonly modules: PageModules;
   private worker: Worker | null;
   private failure: string | null = null;
 
   constructor(base: URL, modules: string[]) {
-    this.module = loadScreen(base, modules);
-    // Whoever attaches hears of it; no one else need.
-    this.module.catch(() => {});
+    this.modules = new PageModules(base, modules);
     const worker = (this.worker = new Worker(new URL('display.worker.js', base), { name: 'h5box-display' }));
     // A script that did not load says so once: before the screen listens, it is kept for it.
     worker.addEventListener('error', (ev) => (this.failure = ev.message || 'it could not be loaded'), { once: true });

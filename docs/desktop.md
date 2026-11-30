@@ -1682,7 +1682,7 @@ WebKit 26.6 的记录轮（工作站，八个步骤文件同时跑）：`attach(
   每行不短于最长一行的四分之一、Worker 抛出没有消息的错误不当成没下载下来、重试；
   有程序包时核对桌面上的终端与文字处理。打印冷启动与再次打开的耗时、字节。
 - **启动时的请求**（11-30，Chromium 158，本机回环，每个请求晚答 D ms 当一个往返，[status.md](status.md)“嵌入方启动成本”）：`boot({ preload: 'desktop' })`（`demo/desktop.ts`）与
-  `<head>` 里 `screen.js`、`shell.js`、`desktop.js` 的 `modulepreload`（`demo/index.html`）让整条链是：页面 → `computer.js` 与这三个脚本 → `kernel.worker.js`、
+  `<head>` 里把 `screen.js`、`shell.js`、`desktop.js` 写成 `<script type="module" async src>`（`demo/index.html`；不用 `modulepreload`：WebKit 里没下成的预载重载也救不回）让整条链是：页面 → `computer.js` 与这三个脚本 → `kernel.worker.js`、
   `process.worker.js`、`display.js`、`display.worker.js` 与镜像头 → 画出，到 `data-state=ready` 冷 2.7–2.8、热 2.8–3.0 个串行往返（以前 9.7 与 8.8）；
   桌面镜像把启动要读的桌面条目与图标排在数据区最前（`DESKTOP_FIRST`），随第一次读回来，`display.enable()`、`attach()` 之后不再有读镜像的请求（以前两段，132,631 与 45,343 B）。
   测试 `tests/e2e/steps/12-boot-order.mjs` 钉住请求的次序（`boot()` 返回时脚本都已发出、镜像头只发一次、`attach()` 不再发）。

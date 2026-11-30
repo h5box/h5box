@@ -95,6 +95,13 @@ export default async function ({ page, step, assert, root, server, url, requeste
       });
     }
 
+    await step("preload: 'display', then a desktop attached: what the preload did not name is asked for by attach(), once each, and nothing twice", async () => {
+      await withBox({ preload: 'display' }, async ({ p, at }) => {
+        await attach(p, true);
+        for (const s of SCRIPTS) assert.equal(count(at(), s), 1, `${s}: ${JSON.stringify(at())}`);
+      });
+    });
+
     await step("preload without cacheWorkerScript: the page does not fetch display.js; the kernel's own request, once, when it loads the display", async () => {
       await withBox({ preload: 'display', cacheWorkerScript: false }, async ({ p, at }) => {
         assert.equal(count(at(), 'display.js'), 0);

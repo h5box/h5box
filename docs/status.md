@@ -362,7 +362,9 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
   | 同上，改后 | 135–136 | 272–276 | 421–448 | 2.9–3.1 |
 
   桌面页冷 13 → 11 个请求、1,515,807 → 1,341,329 B（镜像那两段共 177,974 B 并进了第一次读），热 11 个不变。D＝0 的数没有变差（纯 `boot()` 冷的 A 另跑 3 × 15 遍交替：改前 110／113／114 ms、改后 108／114／110 ms）。
-  桌面页剩下的 3 个往返：页面 → `computer.js` 与三个 `modulepreload` 的脚本 → `kernel.worker.js`、`process.worker.js`、`display.js`、`display.worker.js` 与镜像头（都是 `boot()` 里才发得出的）。
+  桌面页剩下的 3 个往返：页面 → `computer.js` 与页面 `<head>` 里提前载入的三个模块脚本（`<script type="module" async src>`）→ `kernel.worker.js`、`process.worker.js`、`display.js`、`display.worker.js` 与镜像头（都是 `boot()` 里才发得出的）。
+  这三个脚本起先写成 `<link rel="modulepreload">`，合入前换掉了：WebKit 26.6 里预载没下成的那一份会被以后每次重载直接拿去用（重载、`location.replace`、等 20 秒再重载都一样，服务器没被问到，只有离开这个文档再回来才好），页面的“重试”就救不回来；换成模块脚本后重试一次就起来（`docs/testing.md` 偶发清单里有探针的记录）。
+  两种写法一样快（Chromium 158，本机，D＝100 ms，冷，各两组 5 遍的中位数）：预载标记 499、512 ms，模块脚本 496、523 ms，都不写 539、582 ms（HTTP/1.1 下一轮并发超过 6 个连接，多等一轮）。
   推断、没量：再给 `process.worker.js`、`display.js` 与镜像头各加一行 `<link rel="preload" as="fetch" crossorigin>`，它们能与 `computer.js` 同时发出，到 2 个；`kernel.worker.js` 是 Worker 的脚本，没有预取的办法。
   Firefox、WebKit 没量（交主会话在工作站量）。
 
@@ -479,7 +481,7 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
   在配方里关掉。新程序包 `w10/apps-sc1.tgz` 以 `apps-wcb.tgz` 为底只换这 10 个（[third-party-programs.md](third-party-programs.md)）。
   rg、fd、wl-copy、wl-paste 直接 fork，照旧；C 的 `pgrep`、`xz` 按 11-17 定的不为此重编。合入后的门槛 5a75851 全过，回归默认用 `apps-sc1.tgz`。
 - 启动成本（11-28、11-30 实测，上面“嵌入方启动成本”）里产品侧能省的，都是把一个等一个的请求提前、并行（项目所有者 11-30 定：下一个版本带上）。做完了五项（桌面页冷 9.7 → 2.8、热 8.8 → 2.9 个串行往返，数见上）：
-  ① `attach()` 自己把 `screen.js`、`shell.js`、`desktop.js` 与画师的 Worker 一起要（`src/api/display-load.ts`；frame 里同样），页面再给三个脚本加 `modulepreload`（演示页做了，README“在页面里使用”）；
+  ① `attach()` 自己把 `screen.js`、`shell.js`、`desktop.js` 与画师的 Worker 一起要（`src/api/display-load.ts`；frame 里同样），页面再在 `<head>` 里把三个脚本写成 `<script type="module" async src>`（演示页做了，README“在页面里使用”；不用 `modulepreload`，见“嵌入方启动成本”）；
   ② `boot()` 起内核 Worker 的同时由页面要镜像头，一个 206 随挂载交给内核，内核当作自己第一次读的结果、检查一条不少，不对就丢掉自己读（`src/shared/image-head.ts`、`HttpSource.adopt`）；
   ③ `boot({ preload: 'display' | 'desktop' })`：纯提示，`display.js` 的正文随启动消息交给内核（从 `blob:` 载入，不行退回地址），页面一侧同时要上 `screen.js`、画师的 Worker，`'desktop'` 再加 `shell.js`、`desktop.js`；
   ④ 镜像打包时 `first` 指定的路径排在数据区最前，索引记 `warm`，第一次读没带回的部分挂载后立即去要（`docs/images.md`“启动要读的排最前”）；桌面镜像用 `/usr/share/applications` 与 `/usr/share/icons/hicolor`；

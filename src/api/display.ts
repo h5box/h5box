@@ -7,7 +7,7 @@ import type { Screen, ScreenOptions } from '../display/page.ts';
 import type { GpuStart } from '../gpu/protocol.ts';
 import { E } from '../shared/errno.ts';
 import { handedIfBlob } from '../shared/handoff.ts';
-import { loadScreen, preloadModules, ScreenLoad, screenModules } from './display-load.ts';
+import { preloadModules, ScreenLoad, screenModules } from './display-load.ts';
 import { H5BoxError, type KernelLink, type WorkerLink } from './link.ts';
 
 export type { Capture as DisplayCapture, DisplayInfo, DisplayOptions, InputEvent as DisplayInput, InputOptions as DisplayInputOptions, Operator as DisplayOperator, WindowChange, WindowInfo, WindowState };
@@ -84,12 +84,11 @@ export function pageScreens(link: WorkerLink, base: URL, preload?: 'display' | '
       busy = true;
       let load: ScreenLoad | undefined;
       try {
-        // The scripts and the painter's worker are asked for together (at boot() with `preload`); attachScreen() then finds them there.
+        // The scripts and the painter's worker are asked for together (at boot() with `preload`, and now what it did
+        // not name but these options want); attachScreen() then finds them there.
         load = ahead ?? new ScreenLoad(base, screenModules(options));
-        // What `preload` did not name but these options want.
-        if (ahead) loadScreen(base, screenModules(options)).catch(() => {});
         ahead = null;
-        const { attachScreen } = await load.module;
+        const { attachScreen } = await load.modules.with(screenModules(options));
         const own = load;
         screen = await attachScreen(container, (op, ...args) => link.call('display', op, ...args), () => own.takeWorker(), options);
         return screen.info;

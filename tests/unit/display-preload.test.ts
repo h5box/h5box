@@ -15,6 +15,9 @@ interface Counts {
   loaded: Record<string, number>;
   workers: FakeWorker[];
   taken: number;
+  /** The slow shell.js has run; and whether it had when the screen was attached. */
+  slow?: boolean;
+  slowAtAttach?: boolean;
 }
 const counts: Counts = { loaded: {}, workers: [], taken: 0 };
 (globalThis as { __preload?: Counts }).__preload = counts;
@@ -108,6 +111,28 @@ describe('what the page asks for ahead of attach()', () => {
     await host.attach(element, {});
     assert.equal(created('display.worker.js').length, 1);
     host.remove();
+  });
+
+  it("attach() waits for the modules it asks for (the screen's own import of one still on its way is a second request in WebKit); one that does not load fails only where the screen imports it", async () => {
+    const slow = mkdtempSync(join(tmpdir(), 'h5box-preload-slow-'));
+    try {
+      writeFileSync(
+        join(slow, 'screen.js'),
+        `export async function attachScreen(container, call, painter) {
+           globalThis.__preload.slowAtAttach = globalThis.__preload.slow === true;
+           const worker = painter();
+           return { info: {}, detach: async () => {}, remove: () => worker.terminate() };
+         }`,
+      );
+      writeFileSync(join(slow, 'shell.js'), 'await new Promise((resolve) => setTimeout(resolve, 80)); globalThis.__preload.slow = true; export default 1;');
+      // No desktop.js there: the stand-in screen imports none, and the attach goes on.
+      const host = pageScreens(link(), new URL(`${pathToFileURL(slow).href}/`));
+      await host.attach(element, { desktop: true });
+      assert.equal(counts.slowAtAttach, true, 'shell.js had loaded when the screen was attached');
+      host.remove();
+    } finally {
+      rmSync(slow, { recursive: true, force: true });
+    }
   });
 
   it('a preload that was not used goes with the box; one that attach() did not take is ended when that fails', async () => {

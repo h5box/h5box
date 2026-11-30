@@ -32,7 +32,7 @@ import { workerScriptUrl } from '../shared/worker-script.ts';
 import type { Screen } from '../display/page.ts';
 import type { GpuStart } from '../gpu/protocol.ts';
 import { playAudio } from '../api/audio.ts'; // sound
-import { loadScreen, preloadModules, screenModules } from '../api/display-load.ts';
+import { PageModules, preloadModules, screenModules } from '../api/display-load.ts';
 import { FRAME_HELLO, fetchSources, framePolicy, type FrameBoot, type FrameReply, type FrameRequest, type FrameStart } from './protocol.ts';
 
 const kernelUrl = new URL('kernel.worker.js', location.href).href;
@@ -105,10 +105,10 @@ let serveDisplay: (req: Extract<FrameRequest, { type: 'display' }>) => Promise<F
 });
 
 /** What the display needs from the network, asked for together: screen.js with its modules, and the painter's source. */
-function askForDisplay(modules: string[]): { screen: Promise<typeof import('../display/page.ts')>; painter: Promise<string> } {
+function askForDisplay(modules: string[]): { modules: PageModules; painter: Promise<string> } {
   const painter = download(painterUrl);
   painter.catch(() => {});
-  return { screen: loadScreen(pageBase, modules), painter };
+  return { modules: new PageModules(pageBase, modules), painter };
 }
 /** BootOptions.preload: asked for while the box starts; the first attach() takes it. */
 let ahead: ReturnType<typeof askForDisplay> | null = null;
@@ -117,9 +117,8 @@ let ahead: ReturnType<typeof askForDisplay> | null = null;
 async function showDisplay(kernel: FrameKernel, options: Extract<FrameRequest, { type: 'display' }>['options'], keyboard: (is: 'away' | 'taken', seq?: number) => void): Promise<Screen> {
   // The scripts and the painter's source are asked for together; attachScreen() then finds them there.
   const asked = ahead ?? askForDisplay(screenModules(options));
-  if (ahead) loadScreen(pageBase, screenModules(options)).catch(() => {});
   ahead = null;
-  const { attachScreen } = await asked.screen;
+  const { attachScreen } = await asked.modules.with(screenModules(options));
   document.documentElement.style.height = '100%';
   Object.assign(document.body.style, { margin: '0', height: '100%', overflow: 'hidden' });
   const painter = async (): Promise<Worker> => startWorker(painterUrl, await asked.painter, 'h5box-display');
