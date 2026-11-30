@@ -292,6 +292,8 @@
 
 - **WordCraft** 的 JPEG 编码使用 Independent JPEG Group 的代码，经 libjpeg-turbo 移植到 `jpeg-encoder`。原版权和许可在 `LICENSES/rust-crates/jpeg-encoder-0.6.1/src/fdct.rs`。`webpki-roots` 附 CDLA-Permissive-2.0 原文。ring 的 ISC、BoringSSL 和其他代码的许可在 `LICENSES/rust-crates/ring-0.17.14/`。两个程序的 crates.io 及 Git 依赖分别见 `LICENSES/rust-crates/crates.tsv`、`LICENSES/rust-crates/git-crates.tsv`。桌面版内嵌按简中界面裁过的 Noto Sans CJK SC，办公字体原样分发。各字族的 `OFL.txt` 在 `LICENSES/craft-fonts/fonts/` 下。WordCraft 源码树 `assets/fonts/` 的四套字体（Inter 三个字面、JetBrains Mono 一个、Source Sans 3 四个、Source Serif 4 五个）原样（与源码包里的文件逐字节相同）编进桌面版与命令行版，各自的版权行与 SIL Open Font License 1.1 原文在 `LICENSES/wordcraft/assets/fonts/`；Source Sans 3、Source Serif 4 的版权行声明保留字体名 'Source'，并写明 Source 是 Adobe 在美国和/或其他国家的商标。0.6.0 及之前的程序包没带这四份许可文本。
 
+- **上游的名称与标识**：`LICENSES/wordcraft/NOTICE`、`LICENSES/gridcraft/NOTICE` 提到的 `docs/brand/LICENSE-brand.txt` 是上游名称、字标与图形的商标条款，不是软件许可。这两个程序是改名的构建，不带那些标识，程序包也不带这份文件；全文在上游源码归档的 `docs/brand/` 里。
+
 - **GridCraft** 用纯 Rust 的 skrifa 直接读镜像里的 Noto Sans SC 与办公字体层，不内嵌中文字体。数学公式排版用 RaTeX（`ratex-*`，MIT），它的 crate 不带许可文件，原文取自仓库同一提交，在 `LICENSES/rust-crates/ratex-*-0.1.14/LICENSE`。两个程序的依赖见 `LICENSES/rust-crates/crates.tsv`、`LICENSES/rust-crates/git-crates.tsv`。
 
 ### h5box 自己的部分
