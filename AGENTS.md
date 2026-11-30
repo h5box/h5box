@@ -99,7 +99,7 @@ h5box/
 ├── gateway/          Wisp 网关（子项目，有 AGENTS.md）：出站网络的服务器端。禁：wisp-js（LGPL）出这里
 ├── relay/            公网 Portal 中继（子项目，有 AGENTS.md）
 ├── LICENSES/         MIT.txt：链接进第三方程序的自有源文件可另按 MIT（`Apache-2.0 OR MIT`；wali_rt.c 是 MIT）
-└── docs/             现状、架构、各专题手册、截图；`tasks/` 交出去做的任务书
+└── docs/、prototypes/ 现状、架构、各专题手册、截图，`tasks/` 交出去做的任务书；调研留下的原型（不接进构建）
 ```
 
 ## 项目架构图
@@ -162,6 +162,8 @@ flowchart TB
 - `docs/agent.md`：给外部 agent 的执行沙箱：`box.exec` 与进程控制、`h5box/agent` 的会话、文件与桌面工具、各家适配。
 - `docs/agent-remote.md`：agent 在服务器、box 在浏览器：部署、断线语义、MCP 与边车、协议（可照着实现另一端）、安全边界。
 - `docs/craft-mcp-explore.md`：两个办公程序自带 MCP 的探索（盒里通、耗时、互相覆盖、三个方案），原型在 `prototypes/craft-mcp/`。
+- `docs/gridcraft-explore.md`：GridCraft 进盒子的探索（已移植，定案处有标注）；`docs/wordcraft-size.md`：WordCraft 的体积。
+- `docs/inbox-cc.md`：盒内 C 编译器的探索（11-27 定先不做）；`docs/rolldown-wasm-panic.md`：Rolldown 绑定偶发 panic 的查因。
 - `docs/fetch-network.md`：免网关的 fetch 网络：分流、TLS 终结、证书与信任、头的规则、失败时、密钥注入与白名单。
 - `docs/local-dir.md`：本地目录挂载：用法、语义映射、覆盖层、写入与缓存、句柄报的错、自己写的句柄、同一个目录挂两处。
 - `docs/images.md`：打镜像：`--programs` 与依赖的两张表、放自己的文件（`--extra` 或手拼，签名是对嵌入方的承诺）、摘要、CJK 字体层。
@@ -273,7 +275,7 @@ flowchart TB
   用户 Windows 主机的 `gh` 建草稿（`--target <全哈希>`，公开时打轻量标签；容器推标签 403）、核对再发（每次单独授权，删临时文件）。
 - 踩坑：单元测试里 MessageChannel 不关，test runner 不退出；BusyBox ash 前台跑 applet 不起新进程，按进程个数写的断言要分 shell。
 - 11-22 14:39 踩坑（显示）：WebKit 的 Worker 无 WebGL，26.6 没有 moveBefore；Firefox 不让画布跨源进出隔离文档，偶尔读不出带共享内存的消息。
-- 环境（11-16 04:45 授权，已延到 12-01 05:50）：工作站是用户 Windows 主机里的 WSL（Docker，24 核与内存共用）：主会话加子代理
+- 环境（11-16 04:45 授权，已延到 12-01 11:39）：工作站是用户 Windows 主机里的 WSL（Docker，24 核与内存共用）：主会话加子代理
   合计最多 16 个核、容器可同时跑（11-19 用户放宽；是 0-15 号线程，即 8 个物理核）；WSL 的文件缓存不还给 Windows，临时目录和大文件
   用完即删。一切在 `~/h5box-toolchain/` 和 Docker 里（名字以 `h5box-` 开头），不改动宿主。演示 `demo-w8/`（容器 `h5box-demo`，回环
   8080/8090/8091）；回归入口 `w11-regress/regress.sh <源码包> <sha256> [参数]`（缓存 `cache/`、结果 `results/`），
