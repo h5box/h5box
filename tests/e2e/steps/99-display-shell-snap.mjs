@@ -87,15 +87,16 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
   };
   /**
    * The layouts the screen's document gets from the display, held while `layouts.held` is set there (in the order they
-   * came, the other messages not), and given on by `layouts.give()`: what arrives late in the page, made so.
+   * came, the other messages not), and given on by `layouts.give()`; each `layouts.late` ms late while that is set: what
+   * arrives late in the page, made so.
    */
   const holdLayouts = () => {
     const d = Object.getOwnPropertyDescriptor(MessagePort.prototype, 'onmessage');
-    const layouts = (window.layouts = { held: false, queue: [], give: () => ((layouts.held = false), layouts.queue.splice(0).forEach((f) => f())) });
+    const layouts = (window.layouts = { held: false, late: 0, queue: [], give: () => ((layouts.held = false), layouts.queue.splice(0).forEach((f) => f())) });
     Object.defineProperty(MessagePort.prototype, 'onmessage', {
       ...d,
       set(f) {
-        d.set.call(this, f && ((ev) => (layouts.held && ev.data?.type === 'layout' ? layouts.queue.push(() => f(ev)) : f(ev))));
+        d.set.call(this, f && ((ev) => (ev.data?.type !== 'layout' ? f(ev) : layouts.held ? layouts.queue.push(() => f(ev)) : layouts.late ? setTimeout(() => f(ev), layouts.late) : f(ev))));
       },
     });
   };
@@ -136,7 +137,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     });
   const of = (ws, id) => ws.find((w) => w.id === id);
   const call = (p, op, ...args) => p.evaluate(([op, args]) => window.box.display[op](...args), [op, args]);
-  const layouts = (p, frame, what) => screenOf(p, frame).evaluate((what) => (what === 'hold' ? (window.layouts.held = true) : window.layouts.give()), what);
+  const layouts = (p, frame, what) => screenOf(p, frame).evaluate((what) => (what === 'hold' ? (window.layouts.held = true) : what === 'give' ? window.layouts.give() : (window.layouts.late = what)), what);
   const termLog = (p) => p.evaluate(() => window.box.readFile('/tmp/term.log', 'utf-8').catch(() => ''));
   const shot = async (p, name) => shots && (await p.screenshot({ path: `${shots}/${name}.png` }));
 
@@ -299,11 +300,15 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await clickIn(p, s.show.x + 5, s.show.y + s.show.height / 2);
     await settled(p, 'down again, the new one too', (ws) => ws.every((w) => w.state === 'minimized'));
     await call(p, 'close', fresh);
+    // Brought back, their layouts 300 ms late here: Meta+D, where the browser gives it, is pressed once the page shows them
+    // all and Term with the keyboard (what it minimizes and gives back is what the page's last layout says).
+    await layouts(p, frame, 300);
     for (const w of before) await call(p, 'update', w.id, { focused: true });
     await settled(p, 'shown', (ws) => ws.every((w) => w.state !== 'minimized'));
-    // Meta+D, where the browser gives it: the same.
     await call(p, 'update', term, { focused: true });
-    await clickIn(p, ...(({ x, y }) => [x, y])(titleOf(frameOf(await state(p, frame), term))));
+    s = await shows(p, frame, 'shown on the page, Term with the keyboard', (x) => x.frames.every((f) => f.shown) && frameOf(x, term)?.focused);
+    await layouts(p, frame, 0);
+    await clickIn(p, ...(({ x, y }) => [x, y])(titleOf(frameOf(s, term))));
     await p.keyboard.press('Meta+KeyD');
     await settled(p, 'Meta+D: all minimized', (ws) => ws.every((w) => w.state === 'minimized'));
     await shows(p, frame, 'all minimized on the page', (x) => x.frames.every((f) => !f.shown));
