@@ -110,8 +110,9 @@
 - **WebKit 记录道**：等指针的帮手、没有 OPFS 的几步、`99-display-shell-places` 在没有 `moveBefore` 时起不来，这三类测试的毛病已改
   （`8df58a8` 一批）。还败、没查的（`docs/testing.md` 偶发清单）：`99-desktop-page`“没取到的文件叫得出名字”一步、
   `99-display-shell-tasks` 页面一步、`89-display-portal` frame 的会话总线一步；帮手修好后才走得到的两条：`99-display-webwin`
-  frame“屏幕的文档晚到”一步、`99-display-shell-notepad` frame 一步（frame 的文档记到 `style-src-attr inline` 的 CSP 违规，
-  值得先查：可能是 WebKit 里真有一处样式被拦）。见过一次：`73-ffmpeg-webcodecs` 从 VP9 一步起各步超 300 秒（单跑都过）。
+  frame“屏幕的文档晚到”一步（没查）、`99-display-shell-notepad` frame 一步（查清：WebKit 里记事本按 Tab，`execCommand('insertText')`
+  自己加内联样式，被 frame 的 CSP 记一条违规，制表符照常进文本；产品没改，要不要在 WebKit 里换写法或让步骤认这一条，没定）。
+  见过一次：`73-ffmpeg-webcodecs` 从 VP9 一步起各步超 300 秒（单跑都过）。
   每批门槛要不要带上 WebKit 记录道，等用户定（按改动的门槛不含它，上面三类是整套才看到的）。
 - **手机端**：只移动选区的光标操作到不了程序；程序没启用 text-input 时不弹软键盘；没有附加键栏。
 - **下次重编程序包时**：终端提示符留白（`foot.ini` 的 `pad=`）；办公程序二进制里三处上游名字的残留；一份品牌许可文件未核实。
