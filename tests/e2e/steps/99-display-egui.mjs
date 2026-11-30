@@ -82,9 +82,11 @@ async function start({ image, frameUrl }) {
 function compose(text) {
   const textarea = [...document.querySelectorAll('div')].map((el) => el.shadowRoot?.querySelector('textarea.ime')).find(Boolean);
   if (!textarea) throw new Error('egui has no Wayland text input');
+  // The composition after what the textarea holds (its pads), where a browser puts it.
+  const before = textarea.value;
   textarea.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
-  textarea.value = 'ni';
-  textarea.setSelectionRange(2, 2);
+  textarea.value = before + 'ni';
+  textarea.setSelectionRange(before.length + 2, before.length + 2);
   textarea.dispatchEvent(new CompositionEvent('compositionupdate', { data: 'ni', bubbles: true }));
   textarea.dispatchEvent(new InputEvent('input', { data: 'ni', inputType: 'insertCompositionText', isComposing: true, bubbles: true }));
   textarea.dispatchEvent(new CompositionEvent('compositionend', { data: text, bubbles: true }));

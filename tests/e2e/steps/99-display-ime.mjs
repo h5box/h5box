@@ -22,6 +22,9 @@ import { linkCachedImage } from '../../integration/image-cache.ts';
 import { serveEmbedders } from '../embedders.mjs';
 import { clickIn } from '../frame-focus.mjs';
 
+/** What the screen's textarea holds while nothing is composed (src/display/page.ts). */
+const PAD = ' '.repeat(16);
+
 /** In the page: boot() (`image` the root filesystem), a fixed container, programs whose output is kept, a textarea of the page's. */
 async function setup(image) {
   const { boot } = await import('/dist/h5box.js');
@@ -67,26 +70,28 @@ function ime() {
   const ta = shadow?.querySelector('.ime');
   const active = shadow?.activeElement;
   return {
-    textarea: ta ? { left: ta.offsetLeft, top: ta.offsetTop, height: ta.offsetHeight, value: ta.value, inputMode: ta.inputMode, enterKeyHint: ta.enterKeyHint } : null,
+    textarea: ta ? { left: ta.offsetLeft, top: ta.offsetTop, height: ta.offsetHeight, value: ta.value, caret: [ta.selectionStart, ta.selectionEnd], scrollLeft: ta.scrollLeft, room: ta.scrollWidth - ta.clientWidth, inputMode: ta.inputMode, enterKeyHint: ta.enterKeyHint } : null,
     focus: !active ? `none (the document's: ${document.activeElement?.tagName}, has focus: ${document.hasFocus()})` : active === ta ? 'textarea' : active.classList.contains('screen') ? 'screen' : active.tagName,
   };
 }
 
 /**
  * In the screen's document: events made in the page at the input method's textarea (untrusted), as a browser sends them.
- * `steps`: ['start'] | ['update', text, selectionStart, selectionEnd] (the textarea's text and selection, then
- * compositionupdate and input as composing) | ['end', data] | ['input-after', data] (Firefox's input after
- * compositionend) | ['key', code, init] (a keydown and keyup; `init.keyCode` set on the event, as the constructor
- * does not take it everywhere).
+ * `steps`: ['start'] | ['update', text, selectionStart, selectionEnd] (the composition's text and the selection in it,
+ * put after what the textarea held when it started, then compositionupdate and input as composing) | ['end', data] |
+ * ['input-after', data] (Firefox's input after compositionend) | ['key', code, init] (a keydown and keyup;
+ * `init.keyCode` set on the event, as the constructor does not take it everywhere).
  */
 function synth(steps) {
   const host = [...document.querySelectorAll('div')].find((d) => d.shadowRoot?.querySelector('.screen'));
   const ta = host.shadowRoot.querySelector('.ime');
   for (const [what, a, b, c] of steps) {
-    if (what === 'start') ta.dispatchEvent(new CompositionEvent('compositionstart', { data: '', bubbles: true }));
-    else if (what === 'update') {
-      ta.value = a;
-      ta.setSelectionRange(b, c);
+    if (what === 'start') {
+      ta.before = ta.value;
+      ta.dispatchEvent(new CompositionEvent('compositionstart', { data: '', bubbles: true }));
+    } else if (what === 'update') {
+      ta.value = ta.before + a;
+      ta.setSelectionRange(ta.before.length + b, ta.before.length + c);
       ta.dispatchEvent(new CompositionEvent('compositionupdate', { data: a, bubbles: true }));
       ta.dispatchEvent(new InputEvent('input', { data: a, inputType: 'insertCompositionText', isComposing: true, bubbles: true }));
     } else if (what === 'end') ta.dispatchEvent(new CompositionEvent('compositionend', { data: a, bubbles: true }));
@@ -190,12 +195,15 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
     assert.deepEqual([s.textarea.left - w.x, s.textarea.top - w.y, s.textarea.height, s.textarea.enterKeyHint], [10, 20, 18, 'enter']);
     await clickIn(p, w.x + 100, w.y + 60);
     s = await imeWhen(doc, (x) => x.focus === 'textarea', 'the textarea has the keyboard after a click');
-    // Keys without a composition are keys (wl_keyboard), not text: nothing goes into the textarea.
+    // Its pads, the caret after them and in sight (the candidate window is where the caret is).
+    assert.deepEqual([s.textarea.value, s.textarea.caret], [PAD, [PAD.length, PAD.length]]);
+    assert.ok(s.textarea.room > 0 && s.textarea.scrollLeft >= s.textarea.room - 1, `the caret after the pads is in sight: ${JSON.stringify(s.textarea)}`);
+    // Keys without a composition are keys (wl_keyboard), not text: nothing goes into the textarea (its pads alone).
     let from = (await out(p, 'ti')).length;
     await p.keyboard.press('KeyA');
     await since(p, 'ti', from, /^key 30 1\nkey 30 0$/);
     assert.doesNotMatch((await out(p, 'ti')).slice(from), /^(commit|preedit)/m);
-    assert.equal((await doc.evaluate(ime)).textarea.value, '');
+    assert.equal((await doc.evaluate(ime)).textarea.value, PAD);
     // Committed text, once, a surrogate pair in it; the textarea follows the cursor (10 units a character).
     from = (await out(p, 'ti')).length;
     await commitText(p, '你好𠮷');
@@ -203,7 +211,8 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
     await p.waitForTimeout(300);
     assert.equal((await out(p, 'ti')).slice(from).match(/^commit /gm).length, 1, 'one commit');
     s = await imeWhen(doc, (x) => x.textarea?.left - w.x === 40, 'the textarea at the cursor moved by three characters');
-    assert.equal(s.textarea.value, '');
+    assert.deepEqual([s.textarea.value, s.textarea.caret], [PAD, [PAD.length, PAD.length]]);
+    assert.ok(s.textarea.scrollLeft >= s.textarea.room - 1, `the caret still in sight: ${JSON.stringify(s.textarea)}`);
     if (full) {
       // A composition: preedit at each update, its end the text; Enter (and any key) while composing is the input
       // method's, not the client's. Chromium's own (CDP), then one made in the page in every browser, each update in a
@@ -271,7 +280,7 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
       await since(p, 'ti', from, /^key 47 0$/);
       for (let i = 0; i < 100 && (await p.evaluate(() => window.box.display.readClipboard())) !== 'pasted while composing'; i++) await p.waitForTimeout(30);
       assert.equal(await p.evaluate(() => window.box.display.readClipboard()), 'pasted while composing');
-      assert.equal((await doc.evaluate(ime)).textarea.value, '');
+      assert.equal((await doc.evaluate(ime)).textarea.value, PAD);
     }
     // The client gone: its text input with it, the textarea too; the screen keeps the keyboard.
     await p.evaluate((id) => window.box.display.close(id), w.id);

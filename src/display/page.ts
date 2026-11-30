@@ -95,13 +95,37 @@ const INPUT_MODES: Record<number, string> = { 2: 'numeric', 3: 'decimal', 4: 'te
 /** content_hint's bits the textarea follows: spellcheck, auto_capitalization, uppercase, titlecase, multiline; the purpose terminal. */
 const HINT = { spellcheck: 0x2, capitalize: 0x4, upper: 0x10, title: 0x20, multiline: 0x200 };
 const TERMINAL = 13;
-/** The keys of an input method's edits that are no composition (beforeinput's inputType): its line breaks and deletions. */
-const EDIT_KEYS: Record<string, string> = { insertLineBreak: 'Enter', insertParagraph: 'Enter', deleteContentBackward: 'Backspace', deleteContentForward: 'Delete' };
-/** Key `code` pressed and released. */
-const tap = (code: string): InputEvent[] => [
-  { type: 'key', key: code, pressed: true },
-  { type: 'key', key: code, pressed: false },
-];
+/**
+ * What the input method's textarea holds while nothing is composed, the caret after it: spaces, no word of any input
+ * method's. An input method that deletes what it committed (the letters a candidate replaces, a Backspace that is its
+ * own edit and no key) deletes of these, and the program gets a Backspace for each. With nothing before the caret such
+ * a deletion is no event at all (Chromium on Android: InputMethodController::DeleteSurroundingText does nothing).
+ */
+const PAD = ' '.repeat(16);
+/** The keys of an input method's edits that are no composition (beforeinput's inputType): its line breaks, a deletion after the caret. */
+const EDIT_KEYS: Record<string, string> = { insertLineBreak: 'Enter', insertParagraph: 'Enter', deleteContentForward: 'Delete' };
+/** Key `code` pressed and released, `times` times. */
+const tap = (code: string, times = 1): InputEvent[] =>
+  Array.from({ length: times }, (): InputEvent[] => [
+    { type: 'key', key: code, pressed: true },
+    { type: 'key', key: code, pressed: false },
+  ]).flat();
+
+/** The input method's textarea and its composition: where it starts, what follows it, the pads it took the place of. */
+interface Ime {
+  ta: HTMLTextAreaElement;
+  composing: boolean;
+  base: number;
+  tail: number;
+  /** Pads the composition replaced: Backspaces the program had for them. */
+  gone: number;
+  /** An input of the composition came: it changed the textarea. */
+  edited: boolean;
+  /** The textarea's value when the composition started. */
+  was: string;
+  /** beforeinput made keys of the edit under way: its input, where the browser makes the edit all the same, is none. */
+  skip: boolean;
+}
 
 /** An error with its errno, as the display's (DisplayError, which this module does not load). */
 const failure = (errno: number, message: string): Error => Object.assign(new Error(message), { errno });
@@ -354,7 +378,7 @@ class PageScreen implements Screen {
    * While a program has text input enabled (ToPage field): the textarea an input method composes in, at the program's
    * cursor, and of a composition under way the part of the textarea's text before and after it (`base`, `tail`).
    */
-  private ime: { ta: HTMLTextAreaElement; composing: boolean; base: number; tail: number } | null = null;
+  private ime: Ime | null = null;
   /** The screen kept on while a window's program asks (WindowInfo.inhibitsIdle). */
   private readonly wake = new ScreenWake(document, (err, blocked) => this.refuse('wake-lock', err, blocked));
   /** Drags onto the screen (page-drop.ts), unless the embedder keeps them. */
@@ -950,8 +974,8 @@ class PageScreen implements Screen {
    * takes the keyboard while the screen has it, so that an input method composes in it and the browser puts its
    * candidate window by the program's cursor; nothing of it shows (the program draws what is composed). Its composition
    * goes to the program as preedit (each update) and text (at its end); text put in without one (an emoji panel,
-   * dictation) as text; keys go as before (keydown), prevented, so that nothing a key types comes twice. None, it goes:
-   * nothing listens or is sent.
+   * dictation) as text; what the input method deletes before its caret as Backspaces (PAD); keys go as before (keydown),
+   * prevented, so that nothing a key types comes twice. None, it goes: nothing listens or is sent.
    */
   private field(f: ScreenField | null): void {
     let ime = this.ime;
@@ -967,14 +991,18 @@ class PageScreen implements Screen {
       ta.className = 'ime';
       for (const [k, v] of Object.entries({ autocomplete: 'off', tabindex: '-1', 'aria-hidden': 'true' })) ta.setAttribute(k, v);
       const had = this.focused();
-      ime = this.ime = { ta, composing: false, base: 0, tail: 0 };
+      ime = this.ime = { ta, composing: false, base: 0, tail: 0, gone: 0, edited: false, was: '', skip: false };
       this.listenField(ime);
       this.root.append(ta);
       if (had) ta.focus({ preventScroll: true });
     }
     const height = f.height || 16;
-    Object.assign(ime.ta.style, { left: `${f.x}px`, top: `${f.y}px`, width: `${Math.max(1, f.width)}px`, height: `${height}px`, fontSize: `${height}px`, lineHeight: `${height}px` });
     const ta = ime.ta;
+    const size = { width: `${Math.max(1, f.width)}px`, fontSize: `${height}px` };
+    const resized = ta.style.width !== size.width || ta.style.fontSize !== size.fontSize;
+    Object.assign(ta.style, { left: `${f.x}px`, top: `${f.y}px`, height: `${height}px`, lineHeight: `${height}px`, ...size });
+    // The caret, after the pads, in sight: the candidate window is where the caret is.
+    if (resized) ta.scrollLeft = 1e6;
     ta.inputMode = INPUT_MODES[f.purpose] ?? 'text';
     ta.autocapitalize = f.hint & HINT.upper ? 'characters' : f.hint & HINT.title ? 'words' : f.hint & HINT.capitalize ? 'sentences' : 'off';
     ta.spellcheck = (f.hint & HINT.spellcheck) !== 0;
@@ -984,19 +1012,24 @@ class PageScreen implements Screen {
   }
 
   /**
-   * The textarea's composition and text, to the display. A composition is read from the textarea at each of its input
-   * events (after the update: the text and the selection in it); its end commits its data. Text arrives once: Firefox
-   * fires one more input after compositionend (insertCompositionText, not composing), which is no new text.
+   * The textarea's composition, text and deletions, to the display. A composition is read from the textarea at each of
+   * its input events (after the update: the text and the selection in it); its end commits its data. Text arrives once:
+   * Firefox fires one more input after compositionend (insertCompositionText, not composing), which is no new text.
+   * Between the input method's edits the textarea holds its pads alone, the caret after them.
    */
-  private listenField(ime: { ta: HTMLTextAreaElement; composing: boolean; base: number; tail: number }): void {
+  private listenField(ime: Ime): void {
     const ta = ime.ta;
+    const pad = (): void => {
+      if (ta.value !== PAD) ta.value = PAD;
+      else if (ta.selectionStart !== PAD.length || ta.selectionEnd !== PAD.length) ta.setSelectionRange(PAD.length, PAD.length);
+      ta.scrollLeft = 1e6;
+    };
+    pad();
     ta.addEventListener('compositionstart', () => {
-      ime.composing = true;
-      ime.base = ta.selectionStart;
-      ime.tail = ta.value.length - ta.selectionEnd;
+      Object.assign(ime, { composing: true, base: ta.selectionStart, tail: ta.value.length - ta.selectionEnd, gone: 0, edited: false, was: ta.value });
     });
-    // A soft keyboard's Enter and Backspace may be the input method's edits (keyCode 229, Gboard's), or a line break
-    // put in with no key: keys of the program, as the screen's keys are, and not left in the textarea.
+    // A soft keyboard's Enter may be the input method's edit (keyCode 229, Gboard's), or a line break put in with no
+    // key: a key of the program, as the screen's keys are, and not left in the textarea.
     ta.addEventListener('beforeinput', (ev) => {
       const e = ev as globalThis.InputEvent;
       if (ime.composing || e.isComposing) return;
@@ -1004,24 +1037,47 @@ class PageScreen implements Screen {
       const key = Object.hasOwn(EDIT_KEYS, e.inputType) ? EDIT_KEYS[e.inputType] : null;
       if (!key && !(lines && lines.length > 1)) return;
       e.preventDefault();
+      ime.skip = true;
+      setTimeout(() => (ime.skip = false));
       this.input(key ? tap(key) : lines!.flatMap((text, i): InputEvent[] => [...(i ? tap('Enter') : []), ...(text ? [{ type: 'text' as const, text }] : [])]));
     });
     ta.addEventListener('input', (ev) => {
       const e = ev as globalThis.InputEvent;
+      const v = ta.value;
       if (ime.composing && (e.isComposing || e.inputType === 'insertCompositionText')) {
-        const text = ta.value.slice(ime.base, ta.value.length - ime.tail);
+        const end = v.length - ime.tail;
+        // The composition starts where the selection was. One that took in what was before it (Android's
+        // setComposingRegion, which moves no selection) is known by its text, in which what it replaced then ends.
+        const data = e.data ?? '';
+        if (data.length > end - ime.base && v.endsWith(data, end)) ime.base = end - data.length;
+        const text = v.slice(ime.base, end);
         const at = (i: number): number => Math.min(Math.max(i - ime.base, 0), text.length);
-        this.input([{ type: 'preedit', text, cursor: at(ta.selectionStart), cursorEnd: at(ta.selectionEnd) }]);
+        // The pads it took the place of (selected for it, or taken in): characters of the program's to the input method.
+        const gone = Math.max(ime.gone, PAD.length - ime.base - ime.tail);
+        this.input([...tap('Backspace', gone - ime.gone), { type: 'preedit', text, cursor: at(ta.selectionStart), cursorEnd: at(ta.selectionEnd) }]);
+        ime.gone = gone;
+        ime.edited = true;
       } else if (!ime.composing) {
-        // Without a composition nothing stays: what an edit the browser did not let be prevented put there (a line break) too.
-        if (e.inputType === 'insertText' && e.data) this.input([{ type: 'text', text: e.data }]);
-        ta.value = '';
+        // Each pad gone is a Backspace of the program's, what is there besides the pads new text; nothing of it stays
+        // (nor what an edit the browser did not let be prevented put there: a line break).
+        if (!ime.skip && e.inputType !== 'insertCompositionText') {
+          let lead = 0;
+          while (lead < PAD.length && v[lead] === ' ') lead++;
+          let trail = 0;
+          while (trail < PAD.length - lead && v.length - trail > lead && v[v.length - 1 - trail] === ' ') trail++;
+          const text = v.slice(lead, v.length - trail);
+          this.input([...tap('Backspace', PAD.length - lead - trail), ...(text ? [{ type: 'text' as const, text }] : [])]);
+        }
+        pad();
       }
     });
     ta.addEventListener('compositionend', (ev) => {
       ime.composing = false;
-      this.input([{ type: 'text', text: ev.data ?? '' }]);
-      ta.value = '';
+      const data = ev.data ?? '';
+      // One that changed nothing (an input method that marked pads as composed, and let go) commits nothing.
+      if (!ime.edited && ta.value === ime.was && /^ *$/.test(data)) return;
+      this.input([{ type: 'text', text: data }]);
+      pad();
     });
   }
 

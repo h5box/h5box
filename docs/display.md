@@ -876,33 +876,38 @@ await box.display.input([{ type: 'text', text: 'ls -l\n' }]);                   
   frame 里去 frame 外时是 null，都算）。D 节的推断（“焦点在屏幕内”算有键盘）就此核实。其余原型的结果：textarea 上的 `keydown` 冒泡到屏幕元素
   的监听；被 `preventDefault` 的键不往 textarea 里放字；拿掉 textarea 前先把焦点给屏幕元素，`focusout` 的 `relatedTarget` 是屏幕元素。
 - **软键盘（手机）**：软键盘的键常常不带 `code`（`key` 是 `Enter`、`ArrowLeft`、`Backspace`，iOS 是 `UIKeyInputLeftArrow` 一类）：`code` 为空而
-  `key` 本身是键表里的名字时，页面当即发按下与松开（它的 `keyup` 可能不来或对不上）。输入法不经组字的编辑（`beforeinput` 的 `insertLineBreak`、
-  `insertParagraph`、带换行的 `insertText`、`deleteContentBackward`、`deleteContentForward`；Gboard 的回车与退格是 `keyCode` 229 之后来这个）
-  成回车、退格、删除的按键，不留在 textarea 里。自动的验证只有 Chromium 的手机设备描述下合成的事件序列（`99-display-ime-mobile.mjs`），真机的
-  情况见下一条与 status.md；只移动选区的光标操作（空格滑动、触控板）到不了程序；程序没启用 text-input 时没有 textarea、软键盘不弹。开发者视图的 xterm.js 同样把收不到键的
-  换行与删除改送回车与退格（`demo/main.ts`）。
-- **输入法删它提交过的字：到不了程序**（11-30；读源码得出，真机上只有一张截图对得上，没逐项量）。textarea 每次提交之后清空，输入法眼里
-  光标前面什么也没有。Android 的 Chromium 把输入法的 `deleteSurroundingText(n, 0)` 夹在一对 `keyCode` 229 的按下与松开之间交给 Blink
-  （`ImeAdapterImpl.java`），Blink 只在光标前有字时才删（`InputMethodController::DeleteSurroundingText` 的
-  `before > 0 && selection_start > 0`）：空的 textarea 上不删，也就没有 `beforeinput` 与 `input`，页面只见到那一对 229。后果两样：
-  (1) 输入法若逐字提交、点候选词时靠这个调用删掉已打的字母再提交整词（推断，没读到哪个输入法这样写），就删不掉，程序里是 `pyt` 接
-  `Python`——真机截图里的 `pytPython`，是不是这样来的等用户确认；(2) 退格走这个调用的输入法退格不起作用。AOSP 的 LatinIME 就走它：
-  没有选区时只在老程序、`TYPE_NULL` 的框、不知道光标位置三种情形发按键，其余 `deleteTextBeforeCursor`，光标前没字也照调
-  （`InputLogic.java` 的 `handleBackspaceEvent`、`RichInputConnection.java`，读的是 LineageOS 21 的镜像）；Gboard 不开源，没法读；退格发按键
-  （`sendKeyEvent(KEYCODE_DEL)`，页面上是 `key` 为 `Backspace` 的键）的输入法照常。上一条说的“退格是 229 之后来 `deleteContentBackward`”
-  只在 textarea 里有字时成立；`99-display-ime-mobile.mjs` 的那一条对着空 textarea 造事件，真机上不会这样来。顺带核对到的：
-  `autocomplete="off"` 在 Android 上成 `TYPE_TEXT_FLAG_NO_SUGGESTIONS`（`ImeUtils.java`），LatinIME 据此不出候选（`InputAttributes.java`；
-  别的输入法可以不理）；输入法提交单独一个 `"\n"` 时 Chromium 改发回车的按键（`ThreadedInputConnection.java`）。修法的方向（没做，要真机
-  配合）：textarea 里在光标前留一个垫底的字符，外加这一个词里已提交的字，让输入法的删除落在它们上面——`deleteContentBackward` 按选中的
-  长度发几次退格，删到垫底的字符时发一次退格并把它补回；按键、指针、焦点一动就只留垫底的字符。
+  `key` 本身是键表里的名字时，页面当即发按下与松开（它的 `keyup` 可能不来或对不上）。输入法不经组字的换行与光标后的删除（`beforeinput` 的
+  `insertLineBreak`、`insertParagraph`、带换行的 `insertText`、`deleteContentForward`；Gboard 的回车是 `keyCode` 229 之后来这个）成回车、
+  删除的按键，不留在 textarea 里；光标前的删除见下一条。自动的验证只有 Chromium 的手机设备描述下造的事件序列（`99-display-ime-mobile.mjs`），
+  真机的情况见 status.md；只移动选区的光标操作（空格滑动、触控板）到不了程序；程序没启用 text-input 时没有 textarea、软键盘不弹。开发者视图的 xterm.js 同样把收不到键的
+  换行与删除改送回车与退格（`demo/main.ts`）；它没有垫空格，自己的 textarea 空着时输入法的这种删除同样到不了（没查它何时清空）。
+- **输入法删它提交过的字**（11-30）：没有组字时 textarea 不是空的，光标前常驻 16 个空格（`page.ts` 的 `PAD`；空格不是任何输入法的词；
+  光标滚到看得见处，候选框照旧在程序的光标旁）。输入法删光标前的字，删掉的是这些空格：每少一个程序收到一次退格，随后补齐；空格之外
+  多出来的字是提交的文字（`text`）。于是不经按键的退格、点候选词时“先删已打的字母再提交整词”、把光标前的几个字选中或并进组字再替换，
+  程序里都对得上；一次删得比空格多（全选删除）按空格的个数发。为什么要垫：Android 的 Chromium 把输入法的 `deleteSurroundingText(n, 0)`
+  夹在一对 `keyCode` 229 的按下与松开之间交给 Blink（`ImeAdapterImpl.java`），Blink 只在光标前有字时才删
+  （`InputMethodController::DeleteSurroundingText` 的 `before > 0 && selection_start > 0`），空的 textarea 上不删，也没有 `beforeinput` 与
+  `input`，页面只见到那一对 229。原先 textarea 每次提交后清空，这样的删除到不了程序：退格走这个调用的输入法退格不起作用——AOSP 的
+  LatinIME 就走它（没有选区时只在老程序、`TYPE_NULL` 的框、不知道光标位置三种情形发按键，其余 `deleteTextBeforeCursor`，光标前没字
+  也照调；`InputLogic.java`、`RichInputConnection.java`，读的是 LineageOS 21 的镜像；Gboard 不开源，没法读）；点候选词成了 `pyt` 接
+  `Python`（真机截图里见过 `pytPython`，是不是这样来的等用户确认）。组字盖住光标前的字有两种来法：选区先挪过去（CDP 的
+  `replacementStart/End`），或选区不动、只标出范围（Android 的 `setComposingRegion`：Blink 的 `SetCompositionFromExistingText` 发一个不带字的
+  `compositionstart` 与带着原有文字的 `compositionupdate`，不动选区、没有 `input`）；后一种按组字的文字比选区处多出的长度认，只标不改
+  就放手的什么也不发。顺带核对到的：`autocomplete="off"` 在 Android 上成 `TYPE_TEXT_FLAG_NO_SUGGESTIONS`（`ImeUtils.java`），LatinIME 据此
+  不出候选（`InputAttributes.java`；别的输入法可以不理）；输入法提交单独一个 `"\n"` 时 Chromium 改发回车的按键
+  （`ThreadedInputConnection.java`）。**验证到哪**：`99-display-ime-mobile.mjs` 用浏览器自己的删除（`keyCode` 229 的键带编辑命令
+  `DeleteBackward`，可信事件）、CDP 的组字与 `insertText` 造这些序列，`setComposingRegion` 那一种是页面里造的事件；桌面的 Chromium 在空
+  textarea 上照样发 `beforeinput`，Android 那种“什么也不发”造不出来，是读源码的结论；真机没验，哪些输入法这样删字也只读到 LatinIME
+  一家。程序的文字没有放进 textarea（那要与程序的内容一直对得上，见“以后”），输入法读到的光标前文字只有空格：靠上文联想、按句首
+  自动大写的得不到上文，同以前。
 - **按键与文字不重复**：没有组字时普通的键照旧经 `wl_keyboard`（程序自己按键表出字），而且照旧 `preventDefault`，于是不再进 textarea、
   没有 `input`；输入法的键不发给程序也不 `preventDefault`：组字中的（`isComposing`）与开始组字的那个（`keyCode` 229，它在 `compositionstart`
   之前、还不是 `isComposing`）。所以一个字要么是按键、要么是 `commit_string`，不会两样都到。组字：每个 `input` 事件（组字中，或 `inputType`
-  为 `insertCompositionText`）读 textarea 里的组字串与选区，当即成 `preedit`；`compositionend` 的 `data` 成 `text`，然后清空 textarea
+  为 `insertCompositionText`）读 textarea 里的组字串与选区，当即成 `preedit`；`compositionend` 的 `data` 成 `text`，然后 textarea 只留那些空格
   （Chromium 的提交是同一任务里的“最后一次更新 + 结束”：一个 `preedit` 紧跟着 `text`，程序照协议用后者）。不经组字放
-  进来的文字（`inputType` 为 `insertText`：表情面板、听写、软键盘的整词）成 `text`。Firefox 在 `compositionend` 之后还来一个 `input`
-  （`insertCompositionText`，不是组字中；Playwright 的 `insertText` 在 Firefox 里就是这样，可信事件），它不是新的字，不发。别的 `inputType`
-  （替换、删除、拖放）不发；粘贴被拦下，走剪贴板。
+  进来的文字（表情面板、听写、软键盘的整词）成 `text`。Firefox 在 `compositionend` 之后还来一个 `input`
+  （`insertCompositionText`，不是组字中；Playwright 的 `insertText` 在 Firefox 里就是这样，可信事件），它不是新的字，不发。别的编辑都按
+  textarea 里的结果算（上一条：少了的空格成退格，多出的字成 `text`）；粘贴被拦下，走剪贴板。
 - **Enter 确认候选**：Chromium 里确认组字的 Enter 是 `isComposing` 的 `keydown`（CDP 驱动核对），不发。D 节记的“Safari 的 `compositionend`
   早于 `keydown`”在 Linux 的 WebKit 无头里没有输入法，**没法核实**；那时的 `keydown` 是 `keyCode` 229（输入法处理过的键），按上一条也不发——
   这是推断，列在“要人测”。浏览器步骤用页面里造的事件核对了这个次序（`compositionend` 之后来 `keyCode` 229 的 Enter：只有一次提交、没有按键）。
@@ -1818,8 +1823,8 @@ foot 打了补丁、页面不再合并组字更新之后（`apps-g10b.tgz`，与
   要人测：三家桌面版里 Esc、Ctrl+W 在键盘锁下是否进程序，真鼠标锁住后的相对移动，Linux 之外的 `unadjustedMovement`，Firefox、Safari 的
   `keyboardLock` 选项在 frame 里行不行（[browser-capabilities.md](browser-capabilities.md)“要人测的”）。
 - 输入法以后可加的：Chromium 的 EditContext（不用 textarea，组字与周围文字直接对上程序的文字）；把 `set_surrounding_text` 放进 textarea 当
-  输入法的上下文，并发 `delete_surrounding_text`（自动更正、重新转换）；输入法删它提交过的字（“页面上”那一条的修法）与整词替换
-  （`insertReplacementText`，现在不发）；`sdl3-demo` 打印 `SDL_EVENT_TEXT_EDITING`（组字串、起点、长度）并调 `SDL_SetTextInputArea` 报光标（SDL3 的重编归声音那一批，合到一起后
+  输入法的上下文，并发 `delete_surrounding_text`（按上文联想、句首大写、重新转换；现在光标前只垫空格，输入法删改它提交过的字成退格
+  与文字）；软键盘上只移动选区的光标操作成方向键；`sdl3-demo` 打印 `SDL_EVENT_TEXT_EDITING`（组字串、起点、长度）并调 `SDL_SetTextInputArea` 报光标（SDL3 的重编归声音那一批，合到一起后
   再改）；旧的 `zwp_text_input_v1`/`v2`（GTK3 的老版本、Qt5 用）有程序要时再说。字体：韩文（Noto Sans KR）与日文专用字形（Noto Sans JP）各做一层，
   字体只读用到的块（镜像现在整份读入一个打开的文件），foot 开 HarfBuzz 塑形（toolchain.md“foot”量过：多 1.3 MB）。
 - 拖入、剪贴板与常亮以后可加的：盒里程序之间的拖放（`start_drag`：合成器当源与目标之间的中间人，图标表面、指针的隐式抓取）；从盒里拖出到系统

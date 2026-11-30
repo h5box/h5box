@@ -6,15 +6,24 @@
 // Input.imeSetComposition: the browser's own events, trusted), so Chromium only. No phone is in the loop: these are the
 // sequences that phones are reported to send, not a phone's.
 //
+// What an input method deletes before the caret is the browser's own deletion in the textarea (Android's Chromium:
+// deleteSurroundingText between a keyCode 229 down and up; with nothing before the caret it deletes nothing and fires
+// nothing, its InputMethodController::DeleteSurroundingText): here a keyCode 229 key whose default is the editing
+// command DeleteBackward, on what the caller selected. The textarea keeps pads before its caret for it (PAD).
+//
 // The desktop page (demo/index.html): a Wayland client with text input (the Python client of display-cases.ts, its
 // keys printed as evdev codes) gets each as a key pressed and released, and nothing in the textarea stays; text and a
 // composition as before; the notepad's text (the shell's own textarea) takes them as the browser does. The developer
 // view (dev.html, xterm.js): the same sequences reach bash.
+import fs from 'node:fs';
 import { createRequire } from 'node:module';
+import path from 'node:path';
 import { WAYLAND_CLIENT_PY } from '../../integration/display-cases.ts';
 
 const ENTER = 28;
 const BACKSPACE = 14;
+/** What the screen's textarea holds while nothing is composed (src/display/page.ts). */
+const PAD = ' '.repeat(16);
 const ARROWS = { ArrowUp: [38, 103], ArrowLeft: [37, 105], ArrowRight: [39, 106], ArrowDown: [40, 108] };
 
 /** In the desktop page: the screen's input method textarea (null: none) and whether it has the keyboard. */
@@ -23,7 +32,27 @@ function imeState() {
   const ta = shadow?.querySelector('.ime');
   if (!ta) return null;
   const r = ta.getBoundingClientRect();
-  return { x: r.left, y: r.top, value: ta.value, focused: shadow.activeElement === ta };
+  return { x: r.left, y: r.top, value: ta.value, focused: shadow.activeElement === ta, caret: [ta.selectionStart, ta.selectionEnd], scrollLeft: ta.scrollLeft, room: ta.scrollWidth - ta.clientWidth };
+}
+
+/**
+ * In the desktop page: a composition over the `n` characters before the textarea's caret with the selection where it was,
+ * as Android's Chromium makes of setComposingRegion (compositionstart with no data, compositionupdate with what is
+ * there, nothing of the text changed), then its text set to `text` and committed (null: let go as it is). Events made
+ * in the page: nothing here drives a real setComposingRegion.
+ */
+function recompose([text, n]) {
+  const ta = document.querySelector('#screen > div').shadowRoot.querySelector('.ime');
+  const v = ta.value;
+  const marked = v.slice(v.length - n);
+  ta.dispatchEvent(new CompositionEvent('compositionstart', { data: '', bubbles: true }));
+  ta.dispatchEvent(new CompositionEvent('compositionupdate', { data: marked, bubbles: true }));
+  if (text !== null) {
+    ta.dispatchEvent(new CompositionEvent('compositionupdate', { data: text, bubbles: true }));
+    ta.value = v.slice(0, v.length - n) + text;
+    ta.dispatchEvent(new InputEvent('input', { data: text, inputType: 'insertCompositionText', isComposing: true, bubbles: true }));
+  }
+  ta.dispatchEvent(new CompositionEvent('compositionend', { data: text ?? marked, bubbles: true }));
 }
 
 /** In a page: a beforeinput and then an input of `inputType` at the focused element (`shadow`: in the screen's shadow root), its value changed by `change` between them as the browser would. */
@@ -36,7 +65,7 @@ function inputEvents([inputType, data, shadow]) {
   }
 }
 
-export default async function ({ page, step, skip, assert, has, url, requested, browserName }) {
+export default async function ({ page, step, skip, assert, has, url, root, requested, browserName }) {
   if (browserName !== 'chromium') return skip('soft keyboards', 'CDP makes the events (Chromium) and only Chromium emulates a phone');
   // The client that prints its keys is Python's; the shell with a line editor and arithmetic, BusyBox's.
   if (!(await has('/usr/bin/python3')) || !(await has('/bin/busybox'))) return skip('soft keyboards', 'the demo image has no python3 or BusyBox (demo/apps)');
@@ -61,6 +90,25 @@ export default async function ({ page, step, skip, assert, has, url, requested, 
     await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Unidentified', code: '', windowsVirtualKeyCode: 229 });
     await cdp.send('Input.insertText', { text: '\n' });
     await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Unidentified', code: '', windowsVirtualKeyCode: 229 });
+  };
+  /** A key of the input method's (keyCode 229) whose default is the browser's editing command: its edit of the textarea, trusted. */
+  const imeEdit = async (cdp, command) => {
+    await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Unidentified', code: '', windowsVirtualKeyCode: 229, commands: [command] });
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Unidentified', code: '', windowsVirtualKeyCode: 229 });
+  };
+  /** The `n` characters before the screen's textarea's caret selected, as the browser does for what an input method deletes or composes over. */
+  const selectBefore = (p, n) =>
+    p.evaluate((n) => {
+      const ta = document.querySelector('#screen > div').shadowRoot.querySelector('.ime');
+      ta.setSelectionRange(ta.value.length - n, ta.value.length);
+    }, n);
+  /** Text an input method commits letter by letter, composing nothing: each a keyCode 229 down, the letter put in, up. */
+  const letters = async (cdp, text) => {
+    for (const ch of text) {
+      await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Unidentified', code: '', windowsVirtualKeyCode: 229 });
+      await cdp.send('Input.insertText', { text: ch });
+      await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Unidentified', code: '', windowsVirtualKeyCode: 229 });
+    }
   };
 
   try {
@@ -91,19 +139,26 @@ export default async function ({ page, step, skip, assert, has, url, requested, 
         const s = document.querySelector('#screen > div').shadowRoot;
         return s.activeElement === s.querySelector('.ime');
       });
-      /** `run`, then the client printed `keys` (evdev codes) pressed and released, in order, and nothing else of keys or text; the textarea empty. */
-      // Each sequence is checked and the textarea emptied, whatever the one before did: every miss is said at the end.
+      // The pads, the caret after them and in sight (the candidate window is where the caret is).
+      const idle = await p.evaluate(imeState);
+      assert.deepEqual([idle.value, idle.caret], [PAD, [PAD.length, PAD.length]]);
+      assert.ok(idle.room > 0 && idle.scrollLeft >= idle.room - 1, `the caret after the pads is in sight: ${JSON.stringify(idle)}`);
+      /**
+       * `run`, then the client printed `codes` (evdev codes) pressed and released, in order, then `rest` (its lines of
+       * text), and nothing else of keys or text; the textarea with its pads alone.
+       */
+      // Each sequence is checked and the textarea set right, whatever the one before did: every miss is said at the end.
       const missed = [];
-      const keys = async (what, run, codes) => {
+      const keys = async (what, run, codes, rest = []) => {
         const from = (await out()).length;
         await run();
-        const want = codes.map((c) => `key ${c} 1\nkey ${c} 0`).join('\n');
-        await p.waitForFunction(([f, s]) => new RegExp(s, 'm').test(window.out.slice(f)), [from, `^${want}$`], { timeout: 3000 }).catch(() => {});
+        const want = [...codes.map((c) => `key ${c} 1\nkey ${c} 0`), ...rest].join('\n');
+        await p.waitForFunction(([f, s]) => window.out.slice(f).split('\n').filter((l) => /^(key|commit|preedit) /.test(l)).join('\n') === s, [from, want], { timeout: 3000 }).catch(() => {});
         await p.waitForTimeout(200);
         const got = (await out()).slice(from);
         const value = (await p.evaluate(imeState)).value;
-        if ((got.match(/^(key|commit|preedit) .*$/gm) ?? []).join('\n') !== want || value !== '') missed.push(`${what}: the client printed ${JSON.stringify(got)}, the textarea holds ${JSON.stringify(value)}`);
-        await p.evaluate(() => (document.querySelector('#screen > div').shadowRoot.querySelector('.ime').value = ''));
+        if ((got.match(/^(key|commit|preedit) .*$/gm) ?? []).join('\n') !== want || value !== PAD) missed.push(`${what}: the client printed ${JSON.stringify(got)}, the textarea holds ${JSON.stringify(value)}`);
+        await p.evaluate((pad) => (document.querySelector('#screen > div').shadowRoot.querySelector('.ime').value = pad), PAD);
       };
       await keys('Enter of a soft keyboard (keyCode 13, no code)', () => softKey(cdp, 'Enter', 13, '\r'), [ENTER]);
       for (const [key, [vk, code]] of Object.entries(ARROWS)) await keys(`${key} of a soft keyboard (no code)`, () => softKey(cdp, key, vk), [code]);
@@ -116,6 +171,31 @@ export default async function ({ page, step, skip, assert, has, url, requested, 
         await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Unidentified', code: '', windowsVirtualKeyCode: 229 });
       }, [BACKSPACE]);
       await keys('an Enter that inserts a paragraph (beforeinput insertParagraph)', () => p.evaluate(inputEvents, ['insertParagraph', null, true]), [ENTER]);
+      // The input method's own deletions, the browser's (trusted): each character it deletes before the caret a Backspace.
+      await keys("Backspace as the browser makes it of an input method's deletion (keyCode 229, its own deleteContentBackward)", () => imeEdit(cdp, 'DeleteBackward'), [BACKSPACE]);
+      await keys('again, at once: the pads are back', async () => {
+        await imeEdit(cdp, 'DeleteBackward');
+        await imeEdit(cdp, 'DeleteBackward');
+      }, [BACKSPACE, BACKSPACE]);
+      await keys('a candidate that replaces three letters typed: three before the caret deleted, then the word put in', async () => {
+        await selectBefore(p, 3);
+        await imeEdit(cdp, 'DeleteBackward');
+        await cdp.send('Input.insertText', { text: 'Python ' });
+      }, [BACKSPACE, BACKSPACE, BACKSPACE], ['commit "Python "']);
+      await keys('the same as one edit: the word put in over the three selected', async () => {
+        await selectBefore(p, 3);
+        await cdp.send('Input.insertText', { text: 'Python' });
+      }, [BACKSPACE, BACKSPACE, BACKSPACE], ['commit "Python"']);
+      await keys('a composition over three before the caret (selected for it: CDP), committed', async () => {
+        await cdp.send('Input.imeSetComposition', { text: 'Python', selectionStart: 6, selectionEnd: 6, replacementStart: PAD.length - 3, replacementEnd: PAD.length });
+        await cdp.send('Input.insertText', { text: 'Python' });
+      }, [BACKSPACE, BACKSPACE, BACKSPACE], ['preedit "Python" 6 6', 'preedit "Python" 6 6', 'commit "Python"']);
+      await keys("a composition over three before the caret, the selection not moved (Android's setComposingRegion), its text set and committed", () => p.evaluate(recompose, ['Python', 3]), [BACKSPACE, BACKSPACE, BACKSPACE], ['preedit "Python" 6 6', 'commit "Python"']);
+      await keys('such a composition let go as it is: nothing', () => p.evaluate(recompose, [null, 3]), []);
+      await keys('more deleted than there are pads: as many Backspaces as pads', async () => {
+        await p.evaluate(() => document.querySelector('#screen > div').shadowRoot.querySelector('.ime').select());
+        await imeEdit(cdp, 'DeleteBackward');
+      }, Array(PAD.length).fill(BACKSPACE));
       assert.deepEqual(missed, [], missed.join('\n'));
       // Text as before: put in, and composed, each a commit; a word and its line break, the text then the key.
       let from = (await out()).length;
@@ -160,6 +240,35 @@ export default async function ({ page, step, skip, assert, has, url, requested, 
       await cdp.send('Input.insertText', { text: 'x' });
       assert.deepEqual(await np(), { value: 'abx\n\n', focused: true, at: 3 }, 'the notepad takes a soft keyboard\'s keys as the browser does');
     });
+
+    // The terminal of the desktop itself (foot, the shell in it): what the shell gets is what the input method meant.
+    if (fs.existsSync(path.join(root, 'demo/apps/foot.wasm')))
+      await step("soft keyboard, the desktop's terminal: letters typed, three of them replaced by a candidate, a deletion of the input method's and its Enter make the shell's command", async () => {
+        const { p, cdp } = await open();
+        await p.goto(new URL('/?lang=en', url).href);
+        await p.waitForFunction(() => document.documentElement.dataset.state === 'ready' && !document.getElementById('splash'), null, { timeout: 120_000 });
+        await p.evaluate(() => window.h5box.display.launch('foot.desktop'));
+        // foot has the keyboard and text input enabled: the textarea at its cursor; a tap there gives it the keyboard.
+        await p.waitForFunction(imeState, null, { timeout: 30_000 });
+        const at = await p.evaluate(imeState);
+        await p.touchscreen.tap(at.x + 4, at.y + 4);
+        await p.waitForFunction(() => {
+          const s = document.querySelector('#screen > div').shadowRoot;
+          return s.activeElement === s.querySelector('.ime');
+        });
+        await letters(cdp, 'echo pyt');
+        // The candidate "Python" for "pyt": the three letters deleted, the word and its space put in.
+        await selectBefore(p, 3);
+        await imeEdit(cdp, 'DeleteBackward');
+        await cdp.send('Input.insertText', { text: 'Python ' });
+        await letters(cdp, '> /tmp/ime-phone.txtx');
+        await imeEdit(cdp, 'DeleteBackward');
+        await imeEnter(cdp);
+        const wrote = () => p.evaluate(() => window.h5box.readFile('/tmp/ime-phone.txt', 'utf-8').catch(() => null));
+        for (let i = 0; i < 100 && (await wrote()) === null; i++) await p.waitForTimeout(100);
+        assert.equal(await wrote(), 'Python\n', `the shell's command; /tmp has: ${JSON.stringify(await p.evaluate(async () => (await window.h5box.exec('ls /tmp')).stdout))}`);
+      });
+    else skip("soft keyboard, the desktop's terminal", 'the desktop has no terminal (demo/apps has no foot.wasm)');
 
     await step('soft keyboard, developer view: Enter, the arrows and Backspace as a phone sends them reach the shell', async () => {
       const { p, cdp } = await open();
