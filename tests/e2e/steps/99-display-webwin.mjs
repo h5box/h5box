@@ -13,7 +13,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { linkCachedImage } from '../../integration/image-cache.ts';
 import { serveEmbedders } from '../embedders.mjs';
-import { clickIn, pressesReach } from '../frame-focus.mjs';
+import { clickIn, pointerReaches, pressesReach } from '../frame-focus.mjs';
 
 const PROGRAMS = ['busybox', 'bash', 'foot'];
 const NEEDS = ['foot.wasm', 'foot-data.tar.gz', 'foot.desktop', 'busybox.wasm', 'bash.wasm'];
@@ -581,6 +581,156 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
   };
 
   /**
+   * The keyboard is in the screen (a frame), the user presses it again and goes to the embedder's input before the screen's
+   * document gets to the press: its main thread is busy for `busy` ms from the moment before the press, so that the press,
+   * the blur of the window and the embedder's word of the click all wait there and are handled together, the press first
+   * (docs/desktop.md 键盘交接). The keys typed meanwhile go to the input (the browser's), and once the screen's document is
+   * free, the keyboard is where the user last acted: the input's. A press that the screen's document does handle at once,
+   * after the click into the input (the click first, its word late), is the last: the keyboard stays on the screen.
+   * Where the browser sends the second press while the first waits (Chromium's compositor does: its page is another process)
+   * the order is the test's; elsewhere the clicks come one after the other and the first half is as trivial as it looks.
+   */
+  const busyScreen = async (p, frame, label, busy = 400) => {
+    await p.evaluate(() => {
+      const input = Object.assign(document.createElement('input'), { id: 'mine' });
+      input.style.cssText = 'position: fixed; left: 10px; top: 715px; width: 300px';
+      document.body.append(input);
+    });
+    await start(p, frame, {});
+    const screen = screenOf(p, frame);
+    await screen.evaluate(() => {
+      const root = (document.querySelector('#screen > div') ?? document.body.lastElementChild).shadowRoot.querySelector('.screen');
+      window.screenKeys = 0;
+      root.addEventListener('keydown', () => window.screenKeys++, true);
+    });
+    const active = () => p.evaluate(() => document.activeElement?.id || document.activeElement?.localName);
+    const input = () => p.evaluate(() => document.getElementById('mine').value);
+    const typing = async (text) => {
+      for (const ch of text) {
+        await p.keyboard.type(ch);
+        await p.waitForTimeout(30);
+      }
+    };
+    // The keyboard in the screen: one click, the iframe has it.
+    await clickIn(p, 500, 300);
+    await until(p, 'the screen has the keyboard', async () => (await active()) === 'iframe');
+    await p.waitForTimeout(300);
+    await p.keyboard.type('s');
+    await until(p, 'the key on the screen', async () => (await screen.evaluate(() => window.screenKeys)) === 1);
+    // Busy from now, the press made while it lasts, the click into the input 40 ms after it.
+    await pointerReaches(p, screen, 500, 300);
+    await screen.evaluate((ms) => void setTimeout(() => { for (const end = performance.now() + ms; performance.now() < end; ); }, 0), busy);
+    await p.waitForTimeout(30);
+    p.mouse.blind = true;
+    const t0 = performance.now();
+    const press = p.mouse.click(500, 300);
+    await p.waitForTimeout(40);
+    await p.mouse.click(100, 725);
+    const clicked = Math.round(performance.now() - t0);
+    p.mouse.blind = false;
+    await typing('abc');
+    await press;
+    const held = Math.round(performance.now() - t0);
+    await p.waitForTimeout(500);
+    const got = { input: await input(), screen: await screen.evaluate(() => window.screenKeys), active: await active() };
+    const line = `${label} (${browserName}): the screen's document busy ${busy} ms from before a press on it, the click into the embedder's input done at ${clicked} ms and the press at ${held}: after 'abc', ${JSON.stringify(got)}`;
+    console.log(`    ${line}`);
+    numbers.push(line);
+    assert.deepEqual([got.input, got.screen, got.active], ['abc', 1, 'mine'], `the keys went to the input, the focus stayed there (${line})`);
+    // And the next key too (the keyboard was not taken after the fact).
+    await p.keyboard.type('d');
+    await p.waitForTimeout(100);
+    assert.deepEqual([await input(), await screen.evaluate(() => window.screenKeys)], ['abcd', 1], 'the next key goes to the input too');
+    // The user then presses the screen once more, as soon as it is free: it has the keyboard, and the key goes there.
+    await clickIn(p, 500, 300);
+    await until(p, 'the screen has the keyboard again', async () => (await active()) === 'iframe');
+    await p.keyboard.type('t');
+    await until(p, 'the key on the screen again', async () => (await screen.evaluate(() => window.screenKeys)) === 2);
+    assert.equal(await input(), 'abcd', 'not in the input');
+    // The other way: the click into the input first, the press on the screen right after it, handled at once: the screen's.
+    await p.mouse.click(100, 725);
+    await until(p, 'the input has the keyboard', async () => (await active()) === 'mine');
+    await clickIn(p, 500, 300);
+    await until(p, 'the screen has the keyboard once more', async () => (await active()) === 'iframe');
+    await p.waitForTimeout(100);
+    await p.keyboard.type('u');
+    await until(p, 'the key on the screen once more', async () => (await screen.evaluate(() => window.screenKeys)) === 3);
+    assert.equal(await input(), 'abcd', 'not in the input either');
+    // The same busy document, the other order: the click into the input first (while it is busy), the press on the screen 40 ms
+    // after it: the press is the user's last, the screen has the keyboard once its document is free.
+    await p.mouse.click(100, 725);
+    await until(p, 'the input has the keyboard once more', async () => (await active()) === 'mine');
+    await pointerReaches(p, screen, 500, 300);
+    await screen.evaluate((ms) => void setTimeout(() => { for (const end = performance.now() + ms; performance.now() < end; ); }, 0), busy);
+    await p.waitForTimeout(30);
+    p.mouse.blind = true;
+    await p.mouse.click(100, 725);
+    await p.waitForTimeout(40);
+    await p.mouse.click(500, 300);
+    p.mouse.blind = false;
+    await p.waitForTimeout(200);
+    await typing('vwx');
+    await p.waitForTimeout(200);
+    const last = { input: await input(), screen: await screen.evaluate(() => window.screenKeys), active: await active() };
+    const lastLine = `${label} (${browserName}): the same, the click into the input first and the press on the screen 40 ms after it: ${JSON.stringify(last)}`;
+    console.log(`    ${lastLine}`);
+    numbers.push(lastLine);
+    assert.deepEqual([last.input, last.screen, last.active], ['abcd', 6, 'iframe'], `the keys went to the screen, the press being the last (${lastLine})`);
+  };
+
+  /**
+   * The keyboard is in the screen, with no web window; a page of the box takes it (the screen gives it back to itself), and
+   * the user goes to the embedder's other input before the screen's document makes its checks of that (the timers of no delay
+   * it sets in the 2 seconds after are `late` ms late, as on a busy machine). The late check finds the keyboard on the
+   * embedder's page and tells it a page took it there, which it did not: the embedder then takes the focus into the frame for a
+   * theft for 500 ms and gives it back. The user presses the screen after that check: the keyboard is the screen's.
+   */
+  const lateCheck = async (p, frame, label, late = 700) => {
+    await p.evaluate(() => {
+      for (const [id, top] of [['mine', 715], ['more', 740]]) {
+        const input = Object.assign(document.createElement('input'), { id });
+        input.style.cssText = `position: fixed; left: 10px; top: ${top}px; width: 300px`;
+        document.body.append(input);
+      }
+    });
+    await start(p, frame, {}, frame ? undefined : 'all');
+    await serve(p, frame);
+    const screen = screenOf(p, frame);
+    const id = `${label}-lc`;
+    await link(p, id, { url: `http://localhost:${PORT}/index.html?id=${id}&focus=none&refocus=300` });
+    const active = () => p.evaluate(() => document.activeElement?.id || document.activeElement?.localName);
+    await clickIn(p, 950, 100);
+    await until(p, 'the screen has the keyboard', async () => (await active()) === 'iframe');
+    await p.waitForTimeout(300);
+    await screen.evaluate((ms) => {
+      const set = window.setTimeout;
+      const until = performance.now() + 3000;
+      window.setTimeout = (f, d, ...a) => set(f, !d && performance.now() < until ? ms : d, ...a);
+    }, late);
+    await call(p, 'launch', `${id}.desktop`);
+    await until(p, 'the page took the keyboard', async () => (await said(p)).some((m) => m.webwin === id && m.refocused), 20000);
+    const t0 = performance.now();
+    await p.mouse.click(100, 750);
+    await until(p, 'the other input has the keyboard', async () => (await active()) === 'more');
+    await p.waitForTimeout(Math.max(0, late + 100 - (performance.now() - t0)));
+    // A place on the screen that no window is on.
+    const ws = await windows(p);
+    const [x, y] = [[950, 100], [50, 100], [500, 500], [950, 500]].find(([x, y]) => !ws.some((w) => x >= w.x && x < w.x + w.width && y >= w.y && y < w.y + w.height));
+    await p.mouse.click(x, y);
+    await until(p, 'the screen has the keyboard again', async () => (await active()) === 'iframe');
+    await p.waitForTimeout(300);
+    const got = { active: await active(), more: await p.evaluate(() => document.getElementById('more').value) };
+    await p.keyboard.type('k');
+    await p.waitForTimeout(100);
+    got.after = { active: await active(), more: await p.evaluate(() => document.getElementById('more').value) };
+    const line = `${label} (${browserName}): the screen had the keyboard, a page took it, the user went to another input, the screen's checks ${late} ms late, then pressed the screen: ${JSON.stringify(got)}`;
+    console.log(`    ${line}`);
+    numbers.push(line);
+    assert.deepEqual([got.active, got.more, got.after.active, got.after.more], ['iframe', '', 'iframe', ''], `the press on the screen kept the keyboard (${line})`);
+    for (const w of await windows(p)) await call(p, 'close', w.id);
+  };
+
+  /**
    * The user types into foot without a pause long enough to end their quiet time (a key every 40 ms) while the agent's
    * tools start three programs: one launched (an entry's foot, which writes what it gets as it gets it), one run (a job's
    * foot, the same), a web window. Each opens under foot, without the keyboard, and the tools say so; foot gets every
@@ -807,6 +957,22 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
         await step(`web windows (${label}): with the screen's document late after the panel's press, a page that focuses itself still gets no key once the user is back in the embedder's input`, async () => {
           const p = await open({ viewport: { width: 1000, height: 760 } });
           await embedderTyping(p, frame, label, 300);
+          await p.evaluate(() => window.box.shutdown());
+        });
+
+      // The press the screen's document handles after the user went to the embedder's input: the keyboard stays where the user last acted.
+      if (frame && reach)
+        await step(`web windows (${label}): the screen's document busy from before a press until the user went to the embedder's input: the keyboard stays there`, async () => {
+          const p = await open({ viewport: { width: 1000, height: 760 } });
+          await busyScreen(p, frame, label);
+          await p.evaluate(() => window.box.shutdown());
+        });
+
+      // The checks of a page that took the keyboard from the screen, late after the user went to the embedder's other input.
+      if (frame && reach)
+        await step(`web windows (${label}): a page took the keyboard from the screen and the checks of it came after the user went to the embedder's other input: a press on the screen keeps the keyboard`, async () => {
+          const p = await open({ viewport: { width: 1000, height: 760 } });
+          await lateCheck(p, frame, label);
           await p.evaluate(() => window.box.shutdown());
         });
 

@@ -464,3 +464,170 @@ describe('display on a page: frame keyboard handoff (ScreenKeyboard)', () => {
     kb.stop();
   });
 });
+
+// The words come in the order they were sent, not the order the user acted in: the screen's press may be handled long
+// after it was made (its document busy), the embedder's word of a later click before or after it. Both sides' clocks
+// are performance.now() of their own document: the embedder's is 60 ms ahead of the screen's here (F = E - 60).
+describe('display on a page: frame keyboard handoff by the user\'s order (ScreenKeyboard, clocks)', () => {
+  afterEach(() => {
+    mock.timers.reset();
+    mock.restoreAll();
+  });
+
+  const AHEAD = 60;
+  function setup() {
+    mock.timers.enable({ apis: ['setTimeout'] });
+    const state = { hasFocus: true, now: 0, retakes: 0 };
+    const sent: [string, number | undefined][] = [];
+    const kb = new ScreenKeyboard(
+      () => state.hasFocus,
+      () => {},
+      () => {
+        state.retakes++;
+        kb.take(() => {
+          state.hasFocus = true;
+        });
+      },
+      (is, seq) => sent.push([is, seq]),
+      () => state.now,
+    );
+    kb.init(false);
+    /** A word the embedder sent at `sent` (its clock; so the screen's now less AHEAD, give or take the delay) of a gesture at `at`. */
+    const word = (where: 'page' | 'frame', seq: number, at: number | undefined, sentAt = at ?? 0) => kb.to(where, seq, { ...(at === undefined ? {} : { at }), now: sentAt });
+    /** The word's own delay: it comes at screen time `state.now`, `sent` (embedder clock) is when it was sent. */
+    const settle = () => {
+      // One word that came at once, from which the clocks are known.
+      state.now = 10;
+      word('page', 1, 70);
+      sent.splice(0);
+    };
+    return { kb, state, sent, word, settle };
+  }
+
+  it('the user pressed the screen, then went to the embedder\'s input while the screen\'s document was busy: the re-take is dropped', () => {
+    const { kb, state, sent, word, settle } = setup();
+    settle();
+    // The press at 100 (screen clock) is handled at 500; the click into the input at 190 (embedder clock, 130 here) came to the page at once.
+    state.now = 500;
+    kb.pressed(100);
+    kb.take(() => {});
+    state.hasFocus = false;
+    kb.blurred();
+    word('page', 2, 190, 191);
+    assert.deepEqual([kb.away, sent.splice(0)], [true, [['away', 2]]]);
+    mock.timers.tick(0);
+    assert.deepEqual([state.retakes, state.hasFocus], [0, false]);
+    kb.stop();
+  });
+
+  it('the same, the re-take ahead of the word: the keyboard is the embedder\'s once the word comes, and what then enters the frame is taken', () => {
+    const { kb, state, sent, word, settle } = setup();
+    settle();
+    state.now = 500;
+    kb.pressed(100);
+    kb.take(() => {});
+    state.hasFocus = false;
+    kb.blurred();
+    mock.timers.tick(0);
+    assert.deepEqual([state.retakes, state.hasFocus, kb.away], [1, true, false]);
+    word('page', 2, 190, 191);
+    assert.deepEqual([kb.away, sent.splice(0)], [true, [['away', 2]]]);
+    // The re-take's focus reaches the embedder as the keyboard entering the frame: the screen did not take it since.
+    kb.to('frame', 2, { now: 192 });
+    assert.deepEqual(sent.splice(0), [['taken', 2]]);
+    kb.stop();
+  });
+
+  it('the click into the input before the press (its word late): the screen\'s press is the last, the re-take is made and kept', () => {
+    const { kb, state, sent, word, settle } = setup();
+    settle();
+    // The click at 150 (embedder clock: 90 here), the press at 120 (screen clock), handled at once; the word of the click comes after.
+    state.now = 130;
+    kb.pressed(120);
+    kb.take(() => {});
+    state.hasFocus = false;
+    kb.blurred();
+    word('page', 2, 150, 151);
+    assert.deepEqual(sent.splice(0), [['away', 2]]);
+    mock.timers.tick(0);
+    assert.deepEqual([state.retakes, state.hasFocus, kb.away], [1, true, false]);
+    kb.to('frame', 2, { now: 152 });
+    assert.deepEqual(sent, []);
+    kb.stop();
+  });
+
+  it('words that were late are no later than they were sent: the clocks come from the least delay', () => {
+    const { kb, state, sent, word, settle } = setup();
+    settle();
+    // The press at 100 is handled at 500, where the words of 190 and (the user back on the screen's page again and out of it) 400 come together.
+    state.now = 500;
+    kb.pressed(100);
+    kb.take(() => {});
+    state.hasFocus = false;
+    kb.blurred();
+    word('page', 2, 190, 191);
+    word('page', 3, 400, 401);
+    sent.splice(0);
+    mock.timers.tick(0);
+    assert.equal(state.retakes, 0);
+    // Then the user presses the screen again (at 600): after both, the screen's.
+    kb.pressed(600);
+    state.now = 601;
+    kb.take(() => {
+      state.hasFocus = true;
+    });
+    assert.deepEqual([kb.away, state.hasFocus], [false, true]);
+    kb.to('frame', 3, { now: 402 });
+    assert.deepEqual(sent, []);
+    kb.stop();
+  });
+
+  it('a word of an embedder that sends no clock: the words\' order decides, as before', () => {
+    const { kb, state, sent } = setup();
+    state.now = 500;
+    kb.pressed(100);
+    kb.take(() => {});
+    state.hasFocus = false;
+    kb.blurred();
+    kb.to('page', 2);
+    assert.deepEqual(sent.splice(0), [['away', 2]]);
+    mock.timers.tick(0);
+    assert.deepEqual([state.retakes, state.hasFocus], [1, true]);
+    kb.to('frame', 2);
+    assert.deepEqual(sent, []);
+    kb.stop();
+  });
+
+  it('a word with its time but no earlier word to set the clocks by comes with its own: the one gesture it tells of', () => {
+    const { kb, state, sent, word } = setup();
+    // No settle(): the first word is this one, which came 300 late (sent at 191, here at 500): the user's gesture is no later than it came.
+    state.now = 500;
+    kb.pressed(100);
+    kb.take(() => {});
+    state.hasFocus = false;
+    kb.blurred();
+    word('page', 2, 190, 191);
+    // 190 + (500 - 191) = 499 > 100: after the press, as late as it can be taken to be.
+    assert.deepEqual(sent.splice(0), [['away', 2]]);
+    mock.timers.tick(0);
+    assert.equal(state.retakes, 0);
+    kb.stop();
+  });
+
+  it('a press time that is from the future, or before the document: no later than now, and not before the last', () => {
+    const { kb, state, sent, word, settle } = setup();
+    settle();
+    state.now = 200;
+    kb.pressed(1e12);
+    kb.pressed(50);
+    kb.take(() => {});
+    state.hasFocus = false;
+    kb.blurred();
+    // The word of 190 (130 here) is before the press at 200 (not 1e12, nor 50): not left.
+    word('page', 2, 190, 191);
+    sent.splice(0);
+    mock.timers.tick(0);
+    assert.equal(state.retakes, 1);
+    kb.stop();
+  });
+});

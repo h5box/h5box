@@ -213,8 +213,11 @@ export function createWebWindows(h: WebHost): WebWindows {
     } catch {
       return false;
     }
-    if (h.away()) h.giveBack();
-    else h.focusScreen();
+    if (h.away()) {
+      // A check that comes after the user went to the embedder's page (this document has lost the focus altogether) finds no theft.
+      if (!doc.hasFocus()) return false;
+      h.giveBack();
+    } else h.focusScreen();
     return true;
   };
   const reclaim = (page?: Shown): void => {

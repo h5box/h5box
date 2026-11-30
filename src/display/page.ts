@@ -47,6 +47,15 @@ export interface ScreenOptions {
  */
 export type DisplayCall = (op: FrameDisplayOp, ...args: unknown[]) => Promise<unknown>;
 
+/**
+ * What the embedder's word says of its clock (`performance.now()` there, which is not this document's): `now`, when it
+ * sent the word, and `at`, when the user's gesture it tells of happened (a word that the keyboard went to its page).
+ */
+export interface WordClock {
+  at?: number;
+  now: number;
+}
+
 export interface Screen {
   /** The output as it was when attached. */
   readonly info: DisplayInfo;
@@ -54,7 +63,7 @@ export interface Screen {
    * Where the keyboard went, as the embedder's page sees it (the screen in a frame sees none of it): to an element of that
    * page, or from it into the frame (a page of the box's took it if the screen did not since: `taken`, attachScreen()).
    */
-  keyboardTo(to: 'page' | 'frame', seq?: number): void;
+  keyboardTo(to: 'page' | 'frame', seq?: number, clock?: WordClock): void;
   /** Takes the screen off the page and the display back to no page. */
   detach(): Promise<void>;
   /** Takes the screen off the page, without telling the display (the box is gone). */
@@ -183,16 +192,37 @@ export class ScreenKeyboard {
   private winFocused = false;
   private refocus: ReturnType<typeof setTimeout> | undefined;
   private gone = false;
+  /**
+   * This document's clock less the embedder's, as far as its words showed it: the least of what each came to (a word
+   * only comes later than it was sent). Where the user went to the embedder's page, `pageAt`, and when they last pressed
+   * on the screen, `pressAt`, both in this document's clock: the words come in the order they were sent, this order is
+   * the user's. An embedder that sends no clock leaves `pageAt` where it is, and the words' order decides.
+   */
+  private lag = Infinity;
+  private pressAt = -Infinity;
+  private pageAt = -Infinity;
+  private readonly now: () => number;
   private readonly hasFocus: () => boolean;
   private readonly onAway: (on: boolean) => void;
   private readonly onTake: () => void;
   private readonly embedder: ((is: 'away' | 'taken', seq?: number) => void) | undefined;
 
-  constructor(hasFocus: () => boolean, onAway: (on: boolean) => void, onTake: () => void, embedder?: (is: 'away' | 'taken', seq?: number) => void) {
+  constructor(hasFocus: () => boolean, onAway: (on: boolean) => void, onTake: () => void, embedder?: (is: 'away' | 'taken', seq?: number) => void, now: () => number = () => performance.now()) {
+    this.now = now;
     this.hasFocus = hasFocus;
     this.onAway = onAway;
     this.onTake = onTake;
     this.embedder = embedder;
+  }
+
+  /** The user pressed on the screen: `at` is the event's time stamp, from when the press was made, not when it is handled. */
+  pressed(at: number): void {
+    this.pressAt = Math.max(this.pressAt, Math.min(at, this.now()));
+  }
+
+  /** The user went to the embedder's page after their last press on the screen: what this document holds since is not theirs. */
+  private left(): boolean {
+    return this.pageAt > this.pressAt;
   }
 
   /** Syncs initial focus state once the screen starts listening. */
@@ -222,7 +252,7 @@ export class ScreenKeyboard {
       clearTimeout(this.refocus);
       this.refocus = setTimeout(() => {
         this.refocus = undefined;
-        if (this.gone || this.hasFocus()) return;
+        if (this.gone || this.hasFocus() || this.left()) return;
         this.retaking = true;
         try {
           this.onTake();
@@ -256,7 +286,11 @@ export class ScreenKeyboard {
   }
 
   /** Embedder reports keyboard moved to `page` or into `frame`. */
-  to(where: 'page' | 'frame', seq?: number): void {
+  to(where: 'page' | 'frame', seq?: number, clock?: WordClock): void {
+    if (clock) {
+      this.lag = Math.min(this.lag, this.now() - clock.now);
+      if (where === 'page' && clock.at !== undefined) this.pageAt = Math.min(clock.at, clock.now) + this.lag;
+    }
     if (where === 'frame') {
       this.entry = true;
       this.pagePending = false;
@@ -269,10 +303,11 @@ export class ScreenKeyboard {
       return;
     }
     this.pageSeq = seq;
-    // After a 'frame' (one port, in order) that came since the screen's own last take: the user went to the embedder's
-    // page after that take, so whatever this document holds since (the 0 ms re-take, ahead of this word or still to come)
-    // is not the user's: the keyboard is away, and a 'frame' after this is a page of the box's that took it.
-    if (this.entry) {
+    // After a 'frame' (one port, in order) that came since the screen's own last take, or after the press by the clocks
+    // (a press handled late, the word's gesture the user's last): the user went to the embedder's page after that take,
+    // so whatever this document holds since (the 0 ms re-take, ahead of this word or still to come) is not the user's:
+    // the keyboard is away, and a 'frame' after this is a page of the box's that took it.
+    if (this.entry || this.left()) {
       clearTimeout(this.refocus);
       this.refocus = undefined;
       this.took = false;
@@ -633,8 +668,8 @@ class PageScreen implements Screen {
     );
   }
 
-  keyboardTo(to: 'page' | 'frame', seq?: number): void {
-    this.kb.to(to, seq);
+  keyboardTo(to: 'page' | 'frame', seq?: number, clock?: WordClock): void {
+    this.kb.to(to, seq, clock);
   }
 
   /** The keyboard back to the embedder's page, from a page of the box's that took it while it was away there. */
@@ -804,10 +839,15 @@ class PageScreen implements Screen {
       this.kb.setAway(true);
     };
     const onWinBlur = (): void => this.kb.blurred();
+    const onPress = (ev: PointerEvent): void => {
+      if (ev.isTrusted) this.kb.pressed(ev.timeStamp);
+    };
     doc.addEventListener('focusin', focusIn, true);
+    doc.addEventListener('pointerdown', onPress, true);
     doc.defaultView?.addEventListener('blur', onWinBlur);
     this.off.push(() => {
       doc.removeEventListener('focusin', focusIn, true);
+      doc.removeEventListener('pointerdown', onPress, true);
       doc.defaultView?.removeEventListener('blur', onWinBlur);
     });
     let active = doc.activeElement;

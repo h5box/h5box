@@ -69,7 +69,7 @@ export async function pointerReaches(p, screen, x, y, ms = 10000) {
 
 /**
  * From here on, page `p`'s presses (mouse.click, dblclick, down: at the pointer's place) wait for pointerReaches() into
- * the frame `screen()` gives (none: no wait). Once per page; for the steps whose screen is in a frame.
+ * the frame `screen()` gives (none: no wait; none either while `p.mouse.blind` is set). Once per page; for the steps whose screen is in a frame.
  */
 export function pressesReach(p, screen) {
   const mouse = p.mouse;
@@ -78,7 +78,8 @@ export function pressesReach(p, screen) {
   const [move, click, dblclick, down] = [mouse.move, mouse.click, mouse.dblclick, mouse.down].map((f) => f.bind(mouse));
   let at = [0, 0];
   const reach = async (x, y) => {
-    const s = screen();
+    // `mouse.blind`: the frame's document is kept busy on purpose, nothing can be asked of it.
+    const s = mouse.blind ? null : screen();
     if (s) await pointerReaches(p, s, x, y);
   };
   mouse.move = async (x, y, options) => {

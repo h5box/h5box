@@ -71,8 +71,12 @@ export type FrameRequest =
    * not take it then, docs/desktop.md 网页窗口), or from there into the frame (`frame`: the frame answers `taken` if the
    * screen did not take it since, a page of the box's did). `seq` marks each focus epoch on the embedder's page so early
    * or late `taken` notices match only the epoch they came from. A frame.js older than h5box.js does nothing with either.
+   * `now` and `at`: the embedder's `performance.now()` when it sent the word and when the user's gesture it tells of
+   * (`to: 'page'`) happened, which the frame sets against its own press (`WordClock`, display/page.ts): words come in
+   * the order they were sent, not the order the user acted in. Without them (an h5box.js older than frame.js) the frame
+   * goes by the order the words came in.
    */
-  | { type: 'keyboard'; to: 'page' | 'frame'; seq?: number };
+  | { type: 'keyboard'; to: 'page' | 'frame'; seq?: number; at?: number; now?: number };
 
 export type FrameReply =
   /**

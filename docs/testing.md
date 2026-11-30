@@ -961,6 +961,7 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
   input …”败 1 次（11-28，门槛 b620d79，各道同时跑）：`after the screen had the keyboard: no key in the page (it got "jklmnop")`
   ——屏幕拿过键盘再还给嵌入方的输入框之后，用户打的 7 个键进了自己拿焦点的页面（Chromium 的 frame 至多容 1 个）。那一批只在这条
   路上多了对空集合的一次遍历，与它无关；单独复跑这个文件 19/0。再出现时先看键盘交接的纪元号与 `taken` 的先后。
+  12-01 起 frame 模式的键盘交接多按用户操作的先后排（[desktop.md](desktop.md)“键盘交接”）：再出现时先看 `keyboard` 消息的 `at`、`now` 与屏幕按下的时间戳（再拿被撤的是这一条路）。
 - 没查清（WebKit，只作记录）：`99-display-webwin` 页面模式的“what an agent starts while the user types in foot opens under it and gets no key”
   败 1 次（11-25，303de82 的记录轮，显示的 18 个步骤文件加 `56-frame-reach`、八片同时跑）：foot 收到的少了一个 `h`。
   同一代码只跑这一个步骤文件两轮、2bd6e5c 两轮都过。那一批的改动在页面模式下不起作用（没有嵌入方的端口）。

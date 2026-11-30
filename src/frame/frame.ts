@@ -29,7 +29,7 @@ import { requestCapture, servePortals, workerCaptures } from '../portal/client.t
 import { portalPolicyError } from '../portal/protocol.ts';
 import { E } from '../shared/errno.ts';
 import { workerScriptUrl } from '../shared/worker-script.ts';
-import type { Screen } from '../display/page.ts';
+import type { Screen, WordClock } from '../display/page.ts';
 import type { GpuStart } from '../gpu/protocol.ts';
 import { playAudio } from '../api/audio.ts'; // sound
 import { PageModules, preloadModules, screenModules } from '../api/display-load.ts';
@@ -95,7 +95,7 @@ async function startLite(boot: FrameBoot, reason: string, port: MessagePort, con
 /** Serves the embedder's requests for portals once the kernel has been started (start()). */
 let servePortalRequest: ((req: Extract<FrameRequest, { type: 'portals' }>) => void) | null = null;
 /** The embedder says where the keyboard went, for the display shown here. */
-let keyboardTo: (to: 'page' | 'frame', seq?: number) => void = () => {};
+let keyboardTo: (to: 'page' | 'frame', seq?: number, clock?: WordClock) => void = () => {};
 /** Serves box.display.attach() and detach() once the kernel has been started; until then they fail. */
 let serveDisplay: (req: Extract<FrameRequest, { type: 'display' }>) => Promise<FrameReply> = async (req) => ({
   type: 'display',
@@ -187,7 +187,7 @@ async function start(boot: FrameBoot, port: MessagePort, control: MessagePort): 
     );
   };
   let screen: Screen | null = null;
-  keyboardTo = (to, seq) => screen?.keyboardTo(to, seq);
+  keyboardTo = (to, seq, clock) => screen?.keyboardTo(to, seq, clock);
   serveDisplay = async (req) => {
     try {
       if (req.op === 'detach') {
@@ -220,7 +220,7 @@ addEventListener('message', function onStart(ev: MessageEvent) {
     // Passed on as it is: the worker checks it, the document answers the embedder on the port.
     else if (req?.type === 'capture' && ev.ports[0]) requestCapture(req.request, ev.ports[0]);
     else if (req?.type === 'display') void serveDisplay(req).then((reply) => control.postMessage(reply));
-    else if (req?.type === 'keyboard' && (req.to === 'page' || req.to === 'frame')) keyboardTo(req.to, typeof req.seq === 'number' ? req.seq : undefined);
+    else if (req?.type === 'keyboard' && (req.to === 'page' || req.to === 'frame')) keyboardTo(req.to, typeof req.seq === 'number' ? req.seq : undefined, typeof req.now === 'number' ? { now: req.now, ...(typeof req.at === 'number' ? { at: req.at } : {}) } : undefined);
     // box.persistStorage() (a lite box's storage is this origin's too): always answered, the embedder waits for it.
     else if (req?.type === 'persist') {
       persistHere().then(

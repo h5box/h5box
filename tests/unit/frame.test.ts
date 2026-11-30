@@ -971,16 +971,25 @@ describe('watching the keyboard in a frame (watchKeyboard)', () => {
     };
     (iframe as unknown as { ownerDocument: unknown }).ownerDocument = doc;
     const sent: [string, number][] = [];
-    const kb = watchKeyboard(iframe as unknown as HTMLIFrameElement, (to, seq) => sent.push([to, seq]));
+    const ats: (number | undefined)[] = [];
+    const kb = watchKeyboard(iframe as unknown as HTMLIFrameElement, (to, seq, at) => (sent.push([to, seq]), ats.push(at)));
     const fireBlur = () => {
       for (const fn of [...(viewListeners.get('blur') ?? [])]) fn();
     };
-    const fireFocusIn = (target: FakeEl) => {
+    const fireFocusIn = (target: FakeEl, timeStamp?: number) => {
       state.active = target;
-      for (const fn of [...(docListeners.get('focusin') ?? [])]) fn({ composedPath: () => [target] });
+      for (const fn of [...(docListeners.get('focusin') ?? [])]) fn({ composedPath: () => [target], timeStamp });
     };
-    return { kb, state, body, input, iframe, log, sent, fireBlur, fireFocusIn };
+    return { kb, state, body, input, iframe, log, sent, ats, fireBlur, fireFocusIn };
   }
+
+  it('tells the frame when the user\'s gesture that put the keyboard on an element of the page was (the event\'s time stamp; at the start, now)', () => {
+    const { kb, input, ats, sent, fireFocusIn } = setup();
+    assert.deepEqual([sent.splice(0), typeof ats.splice(0)[0]], [[['page', 1]], 'number']);
+    fireFocusIn(input, 1234.5);
+    assert.deepEqual([sent.splice(0), ats.splice(0)], [[['page', 2]], [1234.5]]);
+    kb.stop();
+  });
 
   it('asks the frame on sync blur (Chromium) and restores focus on taken', () => {
     const { kb, state, iframe, log, sent, fireBlur } = setup();

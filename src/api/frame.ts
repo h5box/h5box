@@ -344,7 +344,7 @@ export async function openFrame(options: FrameOptions, boot: FrameBoot): Promise
   };
   const watchKeys = (on: boolean): void => {
     keyboard?.stop();
-    keyboard = on ? watchKeyboard(iframe, (to, seq) => control.port1.postMessage({ type: 'keyboard', to, seq } satisfies FrameRequest)) : null;
+    keyboard = on ? watchKeyboard(iframe, (to, seq, at) => control.port1.postMessage({ type: 'keyboard', to, seq, at, now: performance.now() } satisfies FrameRequest)) : null;
   };
   return { link, portals, screens: frameScreens(iframe, watchKeys, (request) => {
     const id = nextId++;
@@ -438,11 +438,14 @@ function frameScreens(iframe: HTMLIFrameElement, watchKeys: (on: boolean) => voi
  * and the frame's own `taken` notice can arrive before blur finishes updating activeElement: each page focus carries a
  * monotonic `seq` so an early `taken` for the current epoch waits for activeElement to become the iframe and restores
  * a task later without another round trip, while a stale `taken` from an earlier epoch is ignored. A frame that has not
- * said it heard `away` (one older than this script) says nothing more either.
+ * said it heard `away` (one older than this script) says nothing more either. Each word that the keyboard went to an
+ * element of this page carries `at`, when the gesture was (the focus event's time stamp, this page's `performance.now()`),
+ * for the frame to set against its own press: the words come in the order they were sent, which a frame whose document
+ * was busy handles after a press that was made before them.
  */
 export function watchKeyboard(
   iframe: HTMLIFrameElement,
-  tell: (to: 'page' | 'frame', seq: number) => void,
+  tell: (to: 'page' | 'frame', seq: number, at?: number) => void,
 ): { said(is: 'away' | 'taken', seq?: number): void; stop(): void } {
   const doc = iframe.ownerDocument;
   const view = doc.defaultView!;
@@ -506,7 +509,7 @@ export function watchKeyboard(
     cancelBlur();
     takenSeq = 0;
     last = at instanceof HTMLElement ? at : null;
-    tell('page', ++seq);
+    tell('page', ++seq, ev.timeStamp);
   };
   // Into the frame: this window loses the focus, the iframe the active element as it does (or a task later in Firefox).
   const onBlur = (): void => {
@@ -517,7 +520,7 @@ export function watchKeyboard(
   };
   doc.addEventListener('focusin', onFocusIn, true);
   view.addEventListener('blur', onBlur);
-  if (now !== iframe) tell('page', ++seq);
+  if (now !== iframe) tell('page', ++seq, performance.now());
   return {
     said(is, replySeq) {
       if (is === 'away') {
