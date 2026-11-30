@@ -9,12 +9,15 @@ const W = 1100;
 const H = 720;
 const UNREACHABLE = "Playwright's Firefox cannot evaluate in a cross-origin iframe";
 
-/** In the page: boot() with `image`, from the origin the kernel is on (the frame's, in a frame); a volume store in memory. */
+/**
+ * In the page: boot() with `image`, from the origin the kernel is on (the frame's, in a frame: its URL, or that with the
+ * element it is made in); a volume store in memory.
+ */
 async function setup(image) {
   const { boot } = await import('/dist/h5box.js');
   document.body.style.margin = '0';
   window.g = {
-    boot: (frame) => boot({ rootfs: new URL(`/${image}`, frame ?? location.href).href, ...(frame && { frame }) }),
+    boot: (frame) => boot({ rootfs: new URL(`/${image}`, frame?.url ?? frame ?? location.href).href, ...(frame && { frame }) }),
     store() {
       const m = new Map();
       return { list: async () => [...m.keys()], get: async (n) => m.get(n) ?? null, put: async (n, d) => void m.set(n, d), delete: async (ns) => ns.forEach((n) => m.delete(n)) };
@@ -51,14 +54,16 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await p.evaluate(setup, IMAGE);
     await p.evaluate(
       async ([frame, w, h, places]) => {
-        const box = (window.box = await window.g.boot(frame));
-        await box.display.enable();
-        for (const [i, at] of ['/a/data', '/b/data', '/mnt/media', '/mnt/media/media'].entries()) await box.mount(at, { type: 'volume', store: window.g.store(), key: `v${i}` });
-        await box.mount('/mnt/work', { type: 'files', files: [{ path: 'w.txt', blob: new Blob(['w']) }] });
         const d = document.createElement('div');
         d.id = 'screen';
         d.style.cssText = `position: fixed; left: 0; top: 0; width: ${w}px; height: ${h}px`;
         document.body.append(d);
+        // Where a frame cannot be moved into the screen's element afterwards (no moveBefore(): WebKit 26.6), it is made in it.
+        const movable = typeof Element.prototype.moveBefore === 'function';
+        const box = (window.box = await window.g.boot(frame && (movable ? frame : { url: frame, parent: d })));
+        await box.display.enable();
+        for (const [i, at] of ['/a/data', '/b/data', '/mnt/media', '/mnt/media/media'].entries()) await box.mount(at, { type: 'volume', store: window.g.store(), key: `v${i}` });
+        await box.mount('/mnt/work', { type: 'files', files: [{ path: 'w.txt', blob: new Blob(['w']) }] });
         await box.display.attach(d, { desktop: { lang: 'en', ...(places && { places }) } });
         await box.display.openFiles('');
       },
