@@ -121,8 +121,8 @@ export interface BoxFiles {
    * stops it. Nothing where `path` is no directory. A host without it: the shell's views are told of no change.
    */
   watchDir?(path: string, changed: () => void): () => void;
-  /** The external storage the embedder mounted (not the drops' mounts): where, and whether the shell may change it. */
-  places?(): FilePlace[];
+  /** The external storage the embedder mounted (not the drops' mounts): where, and whether the shell may change it; named as `given` says. */
+  places?(given?: unknown): FilePlace[];
   /** What the file system `path` is on is stored on, and its room as the storage says now (none where it cannot say). */
   space?(path: string): Promise<PlaceSpace>;
   /** Calls `changed` when the box's mounts change; returns what stops it. */

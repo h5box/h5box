@@ -654,7 +654,7 @@ export function createFileWindow(h: FileWindowHost): FileWindow {
    */
   const renderPc = (): void => {
     const all = shell.places();
-    const of = (kinds: string[]): Item[] => all.filter((p) => kinds.includes(p.kind)).map((p) => ({ path: p.kind === 'mount' && p.path === shell.home ? `${p.path}/` : p.path, name: shell.name(p.path), dir: true, place: p }));
+    const of = (kinds: string[]): Item[] => all.filter((p) => kinds.includes(p.kind)).map((p) => ({ path: p.kind === 'mount' && p.path === shell.home ? `${p.path}/` : p.path, name: (p.kind === 'mount' && p.name) || shell.name(p.path), dir: true, place: p }));
     let items = [...order(of(['home', 'desktop'])), ...order(of(['root', 'mount']))];
     if (query) items = items.filter((i) => i.name.toLowerCase().includes(query));
     view.show(items, query ? own.noMatch : '');

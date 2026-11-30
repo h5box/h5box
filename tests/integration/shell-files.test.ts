@@ -125,6 +125,30 @@ describe("the desktop's files (display calls files, places, watchFiles, openFile
     }
   });
 
+  it("places: each of the embedder's mounts once; a program's bind mount of one, or of a directory in one, is no place of its own", async () => {
+    await attach();
+    const vfs = kernel.vfs;
+    // As mount(2) with MS_BIND makes one (sys/mount.ts): the test's image has no mount(8).
+    const bind = (from: string, to: string) => {
+      const at = vfs.walk(kernel.hostCtx, vfs.root, from, true, null).path;
+      const of = vfs.mountOf(at);
+      return vfs.addMount(vfs.walk(kernel.hostCtx, vfs.root, to, true, null).path, { sb: at[at.length - 1].inode.sb, root: at[at.length - 1].inode, rootPath: from.slice(of.path.length) || '/', source: of.source, fstype: of.fstype, statfs: of.statfs });
+    };
+    await box.exec('mkdir -p /srv/again /srv/part /srv/ro /mnt/open/sub');
+    const binds = [bind('/mnt/open', '/srv/again'), bind('/mnt/open/sub', '/srv/part'), bind('/mnt/ro', '/srv/ro')];
+    try {
+      const places = (await call('places')) as FilePlace[];
+      assert.deepEqual(places.filter((p) => p.kind === 'mount').map((p) => p.path), ['/mnt/granted', '/mnt/open', '/mnt/ro']);
+      // The embedder's names (DesktopOptions.places), which the call brings: one named, one left out.
+      const named = (await call('places', { '/mnt/open': 'Open', '/mnt/ro': false })) as FilePlace[];
+      assert.deepEqual(named.filter((p) => p.kind === 'mount').map((p) => [p.path, p.name]), [['/mnt/granted', 'granted'], ['/mnt/open', 'Open']]);
+    } finally {
+      for (const m of binds.reverse()) vfs.removeMount(m);
+      await box.exec('rmdir /mnt/open/sub');
+      await detach();
+    }
+  });
+
   it('places say what each is stored on (memory, a volume, a local folder, files given read-only) and how much room it has, where the storage can say', async () => {
     await box.mount('/mnt/vol', { type: 'volume', store: hostDirVolumeStore(join(host, 'vol')), key: 'v', size: 8 << 20 });
     await box.writeFile('/mnt/vol/one', new Uint8Array(1 << 20));

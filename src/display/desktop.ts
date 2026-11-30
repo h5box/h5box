@@ -69,6 +69,11 @@ export interface DesktopOptions {
   style?: Record<string, string>;
   /** More environment for the applications it starts (box.display.launch()'s `env`; takes precedence over the desktop's language). */
   env?: Record<string, string>;
+  /**
+   * The places of the storage mounted (box.mount()), by mount point: the name shown on the desktop, in This PC and at a
+   * file window's side in place of the point's last name, or false: not shown there (a folder all the same).
+   */
+  places?: Record<string, string | false>;
 }
 
 /** The built-in words: Chinese for a zh language, else English. */
@@ -223,14 +228,16 @@ function dataUrl(icon: AppIcon): string {
 /** Checks the options, which come from the embedder (through a frame: data only). */
 function checked(o: DesktopOptions): DesktopOptions {
   if (typeof o !== 'object' || o === null || Array.isArray(o)) throw failure('not an object');
-  const strings = (v: unknown, name: string): void => {
-    if (v !== undefined && (typeof v !== 'object' || v === null || Array.isArray(v) || Object.values(v).some((x) => typeof x !== 'string'))) throw failure(`${name} is not an object of strings`);
+  // `names`: of non-empty strings or false (places).
+  const strings = (v: unknown, name: string, names?: 1): void => {
+    if (v !== undefined && (typeof v !== 'object' || v === null || Array.isArray(v) || Object.values(v).some((x) => (typeof x === 'string' ? names && !x : !(names && x === false))))) throw failure(`${name} is not an object of strings`);
   };
   if (o.lang !== undefined && typeof o.lang !== 'string') throw failure('lang is not a string');
   if (o.apps !== undefined && (!Array.isArray(o.apps) || o.apps.some((x) => typeof x !== 'string'))) throw failure('apps is not a list of ids');
   strings(o.strings, 'strings');
   strings(o.env, 'env');
   strings(o.style, 'style');
+  strings(o.places, 'places', 1);
   const bad = Object.keys(o.style ?? {}).find((k) => !/^--h5box-[a-z0-9-]+$/.test(k));
   if (bad !== undefined) throw failure(`style: ${bad.slice(0, 60)} is not a custom property of the desktop's (--h5box-…)`);
   return o;
@@ -312,6 +319,7 @@ export function createDesktop(h: DesktopHost): Desktop {
     own: (el) => h.own(el),
     home: HOME,
     desktop: DESKTOP_DIR,
+    places: options.places,
     storage: { memory: words.storageMemory, volume: words.storageVolume, opfs: words.storageOpfs, local: words.storageLocal, files: words.storageFiles },
     loaded: (m) => (mod = m),
   });
