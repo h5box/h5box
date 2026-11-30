@@ -1180,6 +1180,27 @@ libwayland-client、-cursor 与 libxkbcommon，用它的 wayland-scanner 与下�
 
 `liblvgl.a` 1,413,648。预处理后的 sha256：UNSCII 的 `54b3840c…1322d43a3`，Montserrat 的 `10e381ce…`。
 
+## libdbus：盒里程序的会话总线客户库
+
+```sh
+H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain:sc1 tools/toolchain/run.sh tools/toolchain/build-dbus.sh src out/dbus-build out/dbus-root out/dbus.log   # 4 个线程约 20 秒
+```
+
+`build-dbus.sh <src> <空的构建目录> <根> <日志>`（做法同 `build-font-libs.sh`）：dbus.freedesktop.org 的 libdbus 1.14.10（`dbus-1.14.10.tar.xz`，sha256
+`ba1f21d2bd9d339da2d4aa8780c09df32fea87998b73da24f49ab9df1e36a50f`，1.14 系列的最后一版）只编客户库 `libdbus-1.a`（587,818 字节）与头文件，装进根的 `/usr`。
+给 rfd 0.17 用：它在运行时 `dlopen("libdbus-1.so.3")` 调 23 个函数，`rust/static-dl.sh` 的 `dbus` 项把头文件里声明、库里定义的 `dbus_*`（240 个）排成表，
+由 `static-dl.c` 回答这个 `dlopen`，程序不带共享库。`build-craft.sh` 在 `$WAYLAND_SRC` 里先备好源码包，在每个应用的私有根里编一次。
+
+- **许可**：源码包的 `COPYING` 开头写明 libdbus “is licensed to you under your choice of the Academic Free License version 2.1, or the GNU General Public
+  License version 2 (or, at your option any later version)”，两份全文都附在后面（552 行）。两个办公程序取 **Academic Free License 2.1**（宽松，不是著佐权），
+  `COPYING` 原文随程序包的许可附件（[第三方清单](third-party-programs.md)）。源码文件头也是这两种之选。
+- **不起子进程**：`--disable-x11-autolaunch`（没有 `dbus-launch` 的 fork 与 exec）之外，`dbus-sysdeps-unix.c` 里还有两处用 `fork`、`execv`、`execvp`
+  的代码是配置项关不掉的：`unixexec:` 传输（`_dbus_connect_exec`）与读一个辅助程序输出的 `_read_subprocess_line_argv`。配方给 `CPPFLAGS` 加
+  `-Dfork=h5box_dbus_fork -Dexecv=h5box_dbus_execv -Dexecvp=h5box_dbus_execvp`，把 `tools/toolchain/dbus-no-spawn.c`（三个函数，设 `ENOSYS`、返回 -1）并进
+  `libdbus-1.a`；脚本最后查归档里没有对 `fork`、`vfork`、`execv`、`execvp`、`execve`、`posix_spawn`、`posix_spawnp`、`system`、`popen` 的未定义引用，有就失败。
+  这样链它的程序不导入 `SYS_fork`，`prepare-wasm` 不给它做 Asyncify（[toolchain-rust.md](toolchain-rust.md)“ArtCraft 应用”记了两个程序的核对）。
+- 只有 rfd 的 portal 后端会用它；`DBUS_SESSION_BUS_ADDRESS` 与 `XDG_RUNTIME_DIR/bus` 的找法是 libdbus 的（[portal-chooser.md](portal-chooser.md)第 1.1 节）。
+
 ## OpenGL ES：libEGL、libGLESv2 与示例
 
 ```sh

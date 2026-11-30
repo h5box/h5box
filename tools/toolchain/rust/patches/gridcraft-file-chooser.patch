@@ -1,4 +1,4 @@
-Wire craft-dialogs FileService and FileChooser for Open, Save As, Export, Save a Copy and Insert Picture (always on WALI, GRIDCRAFT_FILE_DIALOG=builtin on native).
+Wire craft-dialogs FileService and FileChooser for Open, Save As, Export, Save a Copy and Insert Picture (always on WALI, GRIDCRAFT_FILE_DIALOG=builtin on native): the system's dialog first, the in-app chooser when it cannot be shown or when GRIDCRAFT_FILE_DIALOG=builtin.
 
 diff --git a/apps/gridcraft/src/main.rs b/apps/gridcraft/src/main.rs
 index 2ef3d8e..0997351 100644
@@ -225,13 +225,13 @@ new file mode 100644
 index 0000000..0929ac8
 --- /dev/null
 +++ b/crates/ui-egui/src/app/file_chooser.rs
-@@ -0,0 +1,325 @@
+@@ -0,0 +1,330 @@
 +//! Built-in file chooser over `craft-host`'s [`Files`](craft_host::Files) service (`craft-dialogs`).
 +//!
-+//! Used unconditionally on WALI (the box has no desktop portal or `rfd` backend) and on native
-+//! builds when `GRIDCRAFT_FILE_DIALOG=builtin` is set. Every file action (Open, Save As, Export,
-+//! Save a Copy, Insert Picture) queues a [`PickRequest`] with `fallback(true)` so `FilePanels`
-+//! shows the in-app `FileChooser` on [`SheetApp::framework_dialogs`].
++//! Every file action (Open, Save As, Export, Save a Copy, Insert Picture) queues a [`PickRequest`]: the system's
++//! dialog (the desktop portal, through `rfd`) answers it, and `FilePanels` shows the in-app `FileChooser` on
++//! [`SheetApp::framework_dialogs`] when that dialog cannot be shown (the box without a desktop attached), or at once
++//! when `GRIDCRAFT_FILE_DIALOG=builtin` is set.
 +
 +use std::ffi::OsStr;
 +use std::path::{Path, PathBuf};
@@ -266,6 +266,11 @@ index 0000000..0929ac8
 +    SAVE_TYPES.iter().find(|(_, ext)| *ext == fmt).map_or("All Files", |(label, _)| *label)
 +}
 +
++/// `GRIDCRAFT_FILE_DIALOG=builtin`: the in-app chooser alone, without asking the system's dialog first.
++fn builtin_only() -> bool {
++    std::env::var("GRIDCRAFT_FILE_DIALOG").is_ok_and(|v| v.trim().eq_ignore_ascii_case("builtin"))
++}
++
 +fn stem_of(name: &str) -> String {
 +    Path::new(name).file_stem().and_then(OsStr::to_str).unwrap_or("Book1").to_string()
 +}
@@ -296,7 +301,7 @@ index 0000000..0929ac8
 +        if let Some(previous) = self.pending_file_pick.take() {
 +            self.framework_host.files().forget(previous.id);
 +        }
-+        let id = self.framework_host.files().pick(request.fallback(true));
++        let id = self.framework_host.files().pick(request.fallback(builtin_only()));
 +        self.pending_file_pick = Some(PendingFilePick { id, action });
 +    }
 +
@@ -532,7 +537,7 @@ index 0000000..0929ac8
 +
 +        let reqs = files.requests();
 +        assert_eq!(reqs.len(), 4);
-+        assert!(reqs.iter().all(|r| r.fallback), "every built-in request forces the in-app chooser");
++        assert!(reqs.iter().all(|r| r.fallback == super::builtin_only()), "only GRIDCRAFT_FILE_DIALOG=builtin forces the in-app chooser");
 +        assert_eq!(reqs[0].kind, PickKind::Save);
 +        assert_eq!(reqs[1].kind, PickKind::Save);
 +        assert_eq!(reqs[2].kind, PickKind::Open);

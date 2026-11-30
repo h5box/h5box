@@ -7,7 +7,7 @@ GenericName=Word Processor
 GenericName[zh_CN]=文字处理
 Comment=Open, edit and save documents
 Comment[zh_CN]=打开、编辑和保存文档
-Exec=env WORDCRAFT_FILE_DIALOG=builtin wordcraft %F
+Exec=wordcraft %F
 TryExec=wordcraft
 Icon=wordcraft
 Terminal=false

@@ -737,6 +737,12 @@ WordCraft 另多打一条翻译补丁 `wordcraft-i18n-start-screen.patch`（首�
 
 源码附件 `h5box-apps-0.7.0-source.tar`（1,205,053,440 字节，sha256 `f96f598a70fb267c3ad3e88a87b6ccbabc4b63edf98b25415daeb9dd8b4f7b6f`）照常出、核对（核对脚本 106 项全过，出两遍逐字节相同），没有随 release 上传，与 `archive/` 一起留在工作站 `w50-rel070/out-1`。
 
+## v0.7.0 之后的候选包（随下一个版本，未发布）
+
+两批各换了几个文件，12-01 并成工作站的 `w10/apps-sc2a.tgz`（176,301,627 字节，sha256 `c2e739f0eed53d71fb68bf3fcfc3457b3564fe9863724095c962eb5d208a8b5a`，
+144 个文件，旁边有 `.files.txt` 与 `.sha256`）：`apps-sc1j-tc.tgz` 的全部文件，再换上 `apps-sc1j-chooser.tgz` 的四个。与 `apps-sc1j.tgz` 相比正好差下面两节列的
+10 个文件，别的 134 个逐字节相同。打法同前；并包之前先用同一条命令重打 `apps-sc1j.tgz`，逐字节复现（sha256 `64e62d57…771133b`）。
+
 ### 候选包 `apps-sc1j-tc`（11-30，随下一个版本；终端留边、默认镜像时间、pidfd/preadv2 与 `gles2-demo --resize`）
 
 工作站的 `w10/apps-sc1j-tc.tgz`（175,547,755 字节，sha256 `ed11dd9c96eb2adad525b691c4a24c852ba5a299801eec163a8352cf004ec93d`，`.files.txt` 同目录）= `apps-sc1j.tgz` 只换下表 6 个文件，
@@ -766,6 +772,50 @@ WordCraft 另多打一条翻译补丁 `wordcraft-i18n-start-screen.patch`（首�
   Chromium 10 个步骤文件（`95-display-gl`、`92-display-foot`、`99-display-ime`、`99-display-ime-mobile`、`45-python`、`46-wheels`、`99-display-window-fit`、`99-display-webwin`、`99-display-desktop`、`99-desktop-page`）80 过 1 败，
   Firefox 68 过 1 败，败的都是 `46-wheels` 的字体缓存文件日期还写着 0（改成取默认镜像时间），改正后两种浏览器单跑 6/0；不带程序包的一道 3/0。两种浏览器的“GL resized with no eglMakeCurrent after it”都跑到并通过。
 - 整个构建在工作站 `w52-c-toolchain/`（`build-python.sh`、`build-ws.sh`、`out/` 里是各产物）；源码包是别的批里已有的（Python、OpenSSL、SQLite…的 tarball，gitlab 上 wayland 的下载慢到不能用，复制了 `w48-brand/ws` 与 `w48-rel060` 里同一份，脚本照样按 sha256 核对）。
+
+### 候选包 `apps-sc1j-chooser.tgz`：“文档”“表格”的打开／保存框走桌面（候选包，随下一个版本）
+
+工作站的 `w10/apps-sc1j-chooser.tgz` = `apps-sc1j.tgz` 只换下表 4 个文件，144 个文件里别的 140 个逐字节相同（176,302,777 字节，sha256
+`0c12a3abdcb0472db286a58aa410318851fd4d65fd0fbf726172f7facc8b2ae1`；`.files.txt` 与 `.sha256` 在旁边）。打法同 sc1i、sc1j：先在 `w52-b-chooser/pkg/` 用同一条
+`tar --sort=name --format=gnu --owner=admin:1000 --group=admin:115 --mtime=@0 … | gzip -n`（默认压缩级别）重打 `apps-sc1j.tgz`，逐字节复现（sha256 `64e62d57…771133b`，
+175,548,451 字节），再换文件重打；次序、属主、权限与时间同底包。最终的包名由并包时定。
+
+| 换下的文件 | 字节（之前） | sha256（之前 → 之后） |
+| --- | ---: | --- |
+| `wordcraft.wasm` | 59,874,884（58,750,302） | `5e8d6b06…` → `b2259e1e8ff4041b59b403e7e72ee7af33fb5c07efccb3fa614e66d6f7e41dff` |
+| `gridcraft.wasm` | 26,229,183（25,123,258） | `ea64f3db…` → `f2aa496b4478ed6b08e7650676d2cd9d9d36d6f30815ba38073b8ffbe4308073` |
+| `wordcraft.desktop` | 469（503） | `d7174ea6…` → `917fb3cc72f168785d9aaf18ec6794a4d1505592e83a13c92cb294bf68a69393` |
+| `gridcraft.desktop` | 705（735） | `af79d23e…` → `40bd53f45b307b89180923b69b3aae0bb2985b28ffeb940de07ced383db1d644` |
+
+- 两个桌面条目不再设 `*_FILE_DIALOG=builtin`（`tools/toolchain/desktop/`，`desktop.mjs` 原样放）。两个 CLI 没换：它们不带选择框，改动只让它们的链接产物有无关的变化（执行器 crate 的条件改了：
+  WordCraft 的 CLI 多约 380 KB、GridCraft 的多 484 字节）；重编的 CLI 在 `w52-b-chooser/out/prepared/`（`wordcraft-cli.wasm` 28,033,402、`gridcraft-cli.wasm` 10,121,579），没进包。
+- 编法：`h5box-toolchain-rust:sc1`，工作站 `w52-b-chooser/`（16 个任务、0–15 号核，经 `with-lock.mjs` 排队），`rust/build-craft.sh` 两份配方；取自本批改动的工作区（还没有提交号：
+  提交后 `components.tsv` 的 `cargo` 行与 `stage.sh` 的 `PATCHES_COMMIT` 改成那个提交，`pin` 行加 `build-dbus.sh` 的 `dbus_sha256`，见“出附件”）。取源码到链完 WordCraft 约 9 分钟、
+  GridCraft 约 5 分钟（缓存都在）；`prepare-wasm.mjs` 不加 `-O`：WordCraft 17 秒（79,734,262 → 59,874,884）、GridCraft 10 秒（34,294,470 → 26,229,183），都只加信号检查，**不过 Asyncify**。
+  之前（sc1j）的链接体积 78,190,083、32,764,290。预处理后的体积 +1.12 MB（+1.9%）、+1.11 MB（+4.4%），（推断）来自 libdbus、zbus 与 rfd 的 portal 部分。
+- **第一次编出的程序有一个错**（已改，包里是改后的）：静态库前缀借了上一轮（`w48-brand/`）的，`libEGL.a` 是 EGL 改大小那一帧画错的修复之前的，`99-display-window-fit.mjs` 因此败（本机 Chromium 两遍，工作站 Chromium 与 Firefox 都败，旧包都过）；
+  用同一树的 `build-wayland.sh`、`build-gles.sh` 重出前缀、再强制重链（cargo 不认静态库的内容，见 [toolchain-rust.md](toolchain-rust.md)“选择框经 portal”）后，两个程序只差 269 个字节，该步骤本机与工作站两个浏览器都过。
+- 工作站回归（`regress.sh`，`H5BOX_APPS` 指候选包，Chromium 153 三片、Firefox 155 五片）：`99-display-wordcraft.mjs`、`99-display-gridcraft.mjs`、`99-display-window-fit.mjs`、`99-display-shell-portal.mjs`、`99-display-shell-picker.mjs`、
+  `89-display-portal.mjs`：Chromium 25 过 0 败、Firefox 24 过 0 败（Firefox 里 frame 的几步按 Playwright 的限制跳过）；结果在 `w11-regress/results/w52-b-chooser-2-1201-012243/`。
+- 导入表（`WebAssembly.Module.imports`）：WordCraft 171（之前 172）、GridCraft 166（167），进程类只有 `wali.SYS_execve` 与 `wali.SYS_wait4`（同之前），没有 `SYS_fork`。
+  第一次链出来（没有 `zbus-5.19-no-spawn.patch`）两个程序都导入 `SYS_fork`，WordCraft 的 Asyncify 在本机（4 核）跑了 8 分钟以上还没完，停了（之前的小例子 66 秒），那份没用。
+- `crates.txt`（`w52-b-chooser/out/<程序>/crates.txt`）与 sc1i 的相比两个程序各多两行：`rfd v0.17.2  MIT`、`pollster v0.4.0  Apache-2.0/MIT`（别的 crate、版本与许可都不变；zbus 一族原来就在清单里）。
+- **libdbus 1.14.10**（C，静态，只有客户库）：源码包 `dbus-1.14.10.tar.xz`，sha256 `ba1f21d2bd9d339da2d4aa8780c09df32fea87998b73da24f49ab9df1e36a50f`（dbus.freedesktop.org，1.14 系列最后一版）。
+  **许可**：源码包 `COPYING` 开头原文：“dbus is licensed to you under your choice of the Academic Free License version 2.1, or the GNU General Public License version 2 (or, at your option any later version).”
+  后面附两份全文（552 行）。程序取 **Academic Free License 2.1**（宽松，不是著佐权的；要求保留版权、专利、商标与署名声明，分发时给源码）：随程序包的许可附件 `LICENSES/dbus/COPYING`
+  （`components.tsv` 加了 `up dbus dbus-1.14.10.tar.xz COPYING`，`THIRD-PARTY.md.in` 的“文件”“组件”两张表加了行；程序包自己不放许可文件，这一点同原来），NOTICE 写明所取的是哪一种。
+  它的 `fork`、`execv`、`execvp`（`dbus-sysdeps-unix.c` 的 `unixexec:` 与读辅助程序输出的两处，配置项关不掉）编成 `h5box_dbus_*` 三个失败桩（`tools/toolchain/dbus-no-spawn.c`，Apache-2.0 OR MIT）；
+  `--disable-x11-autolaunch` 去掉 `dbus-launch`。归档里没有对这几个与 `posix_spawn`、`system`、`popen` 的未定义引用（`build-dbus.sh` 末尾查）。源码包要进 `RELEASE_INPUTS` 的 `dl/`。
+- 上游名字的残留（`handover.md` 第 9 节“三处”，逐条查过：先在上游源码里找出处，再用 `grep -a -o` 数新旧四个程序：`ArtCraft` 在 WordCraft 7 → 6 处、GridCraft 6 → 5 处，`"name": "ArtCraft"` 各 1 → 0；`getartcraft` 只在 WordCraft 里 1 处，没变）：
+  1. 默认主题在主题列表里叫“ArtCraft”（`craft-theme` 的 `themes/artcraft.json`）：**已去掉**，`craft-theme-default-name.patch` 改成“Default”（id `craft.artcraft` 不变，存下的选择认 id）；上游的商标条件（`docs/brand/LICENSE-brand.txt`）要求改版不以 ArtCraft 称呼。
+  2. `craft-latex` 导出 LaTeX 时写进文件头的 `% Written by WordCraft (https://getartcraft.com/apps/wordcraft).`（只在两个 WordCraft 程序里）：**不动**——写进用户文档的内容，不是许可或署名原文；要不要换成别的字由项目所有者定。
+  3. “ArtCraft Launcher”只出现在 Nightly 渠道的几句话里（`build_flavor.rs`、`updates_ui.rs`、`main.rs` 与 `profile_root.rs` 的 Windows 路径名）：盒里的构建没有 Nightly 渠道的入口，这些是上游自己的功能代码，**不动**。
+  还在的：三处版权行 “ArtCraft Team and the WordCraft/GridCraft contributors”（上游署名原文）、“关于”里“许可”页的上游 NOTICE 原文（含 “The ArtCraft name, wordmark and logos in docs/brand/ are trademarks…”）、
+  源码与语言包的 `storytold/…` 网址（“关于”的源码链接、语言包下载地址、字体归属说明）。
+  **品牌许可文件**：`docs/brand/LICENSE-brand.txt`（WordCraft 与 GridCraft 各一份，内容不同；sha256 `ed4475ea…`、`d60f1608…`）是 ArtCraft 名称、字标与图形（“ArtCraft Marks”，在 `docs/brand/` 里）的商标条款，
+  不是软件许可：只许在 WordCraft 官方构建里表明出自 ArtCraft 团队，改版必须去掉这些标记、不得叫 ArtCraft，可以用纯文字说明“基于 WordCraft”。核对结果：标记文件不参与编译（源码里只有 `xtask` 引用 `docs/brand/`），
+  产物里没有它们（`check-upstream-icons.py` 核图标，“关于”首屏用纯文字说明基于的开源项目）；所以**程序包不带它**；它在上游源码归档里（发版附的 `upstream/wordcraft`、`upstream/gridcraft` 的归档本来就含整棵树）。仍然要项目所有者看的一点：
+  “许可”页逐字带着 NOTICE 里那句指向 `docs/brand/LICENSE-brand.txt` 的话，而盒里看不到那个路径（要不要把它也放进 `LICENSES/wordcraft/` 随附件发，由所有者定；做法是 `components.tsv` 里两个 `git-src` 行的许可文件列加 `docs/brand/LICENSE-brand.txt`，没改）。
 
 ## 出附件：`tools/release/`
 

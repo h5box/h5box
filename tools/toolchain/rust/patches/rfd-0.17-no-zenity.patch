@@ -1,0 +1,20 @@
+rfd runs zenity when the portal does not answer. The box cannot start a process, and a program that could would go through Asyncify: the fallback fails at once.
+
+diff -ruN a/src/backend/linux/zenity.rs b/src/backend/linux/zenity.rs
+--- a/src/backend/linux/zenity.rs
++++ b/src/backend/linux/zenity.rs
+@@ -64,6 +64,14 @@
+     }
+ }
+
++// The box cannot start a process, and a program that could would go through Asyncify: no zenity.
++#[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++async fn run(command: Command) -> ZenityResult<Option<String>> {
++    drop(command);
++    Err(std::io::Error::from(std::io::ErrorKind::Unsupported).into())
++}
++
++#[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+ async fn run(mut command: Command) -> ZenityResult<Option<String>> {
+     let res = {
+         let (tx, rx) = crate::oneshot::channel();

@@ -1,82 +1,23 @@
-Keep FileService and its egui chooser. The box has no desktop portal or zenity, so reject requests for the native backend without waiting.
+Show the file dialogs of craft-dialogs through rfd and zbus as on Linux, the desktop portal answering. A message dialog needs zenity, which the box cannot start: Unavailable at once. The probe runs ldconfig: left out.
 
-diff --git a/Cargo.toml b/Cargo.toml
-index aee0763..1481d77 100644
---- a/Cargo.toml
-+++ b/Cargo.toml
-@@ -80,11 +80,6 @@ version = "0.37"
- optional = true
- default-features = false
+diff -ruN a/src/native.rs b/src/native.rs
+--- a/src/native.rs
++++ b/src/native.rs
+@@ -184,6 +184,13 @@
+     if at_once(&answer, start) { Answer::Unavailable(crate::portal::CLOSED_AT_ONCE.into()) } else { answer }
+ }
 
--[dependencies.rfd]
--version = "0.17.2"
--features = ["xdg-portal"]
--default-features = false
--
- [dependencies.serde_json]
- version = "1"
- optional = true
-@@ -93,11 +88,11 @@ optional = true
- path = "../ui"
- features = ["suite"]
-
--[target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))'.dependencies]
-+[target.'cfg(all(not(all(target_arch = "wasm32", target_os = "linux")), any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd")))'.dependencies]
- futures-lite = "2"
- log = "0.4"
-
--[target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))'.dependencies.zbus]
-+[target.'cfg(all(not(all(target_arch = "wasm32", target_os = "linux")), any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd")))'.dependencies.zbus]
- version = "5"
- features = [
-     "async-io",
-@@ -105,6 +100,11 @@ features = [
- ]
- default-features = false
-
-+[target.'cfg(not(all(target_arch = "wasm32", target_os = "linux")))'.dependencies.rfd]
-+version = "0.17.2"
-+features = ["xdg-portal"]
-+default-features = false
-+
- [target.'cfg(target_os = "macos")'.dependencies]
- block2 = "0.6.2"
-
-diff --git a/src/lib.rs b/src/lib.rs
-index 48cc97d..ef6ec83 100644
---- a/src/lib.rs
-+++ b/src/lib.rs
-@@ -20,8 +20,27 @@
- #![warn(missing_docs)]
-
- mod filter;
-+#[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
- mod native;
--#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))]
++/// rfd shows a message with zenity, a process the box cannot start: the service asks its own dialogs.
 +#[cfg(all(target_arch = "wasm32", target_os = "linux"))]
-+mod native {
-+    use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
-+
-+    use super::{Answer, Reply, Request};
-+
-+    #[derive(Default)]
-+    pub(crate) struct Shown;
-+
-+    impl Shown {
-+        pub(crate) fn cancel_save(&mut self) {}
-+    }
-+
-+    pub(crate) fn show<W: HasWindowHandle + HasDisplayHandle>(_: Request, _: Option<&W>, reply: Reply) -> Shown {
-+        reply.send(Answer::Unavailable("the box has no desktop portal".into()));
-+        Shown
-+    }
++fn show_message<W: HasWindowHandle + HasDisplayHandle>(_: Message, _: Option<&W>, reply: Reply) {
++    reply.send(Answer::Unavailable("the box has no zenity".into()));
 +}
-+#[cfg(all(not(all(target_arch = "wasm32", target_os = "linux")), any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd")))]
- pub(crate) mod portal;
- pub(crate) mod probe;
- pub mod save;
-diff --git a/src/probe.rs b/src/probe.rs
-index 14276af..bc9f6cc 100644
++
++#[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
+ fn show_message<W: HasWindowHandle + HasDisplayHandle>(m: Message, parent: Option<&W>, reply: Reply) {
+     #[cfg(target_os = "macos")]
+     let parent = match crate::macos::sheet_parent(parent) {
+diff -ruN a/src/probe.rs b/src/probe.rs
 --- a/src/probe.rs
 +++ b/src/probe.rs
 @@ -12,7 +12,7 @@
@@ -88,61 +29,14 @@ index 14276af..bc9f6cc 100644
      allow(dead_code)
  )]
 
-@@ -58,7 +58,7 @@ fn on_path(program: &str, path: &std::ffi::OsStr) -> bool {
+@@ -58,7 +58,9 @@
  /// Runs once per process, and only on Linux and the BSDs.
  // pc: apps/photocraft/src/file_dialog_probe.rs:56 start
  pub(crate) fn start() {
 -    #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))]
++    // Not in the box: it has no linker cache to read (`ldconfig` is a process it cannot start), and the portal's
++    // answer to a dialog says as much as the probe would.
 +    #[cfg(all(not(all(target_arch = "wasm32", target_os = "linux")), any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd")))]
      {
          use std::sync::Once;
          static STARTED: Once = Once::new();
-@@ -115,7 +115,7 @@ fn ldconfig_output_is_valid(output: &str) -> bool {
- /// Whether the linker cache lists `soname`; `None` when the cache can't be read, which proves
- /// nothing (musl, NixOS, some containers).
- // pc: apps/photocraft/src/linux_libs.rs:247 read_ldconfig, :270 cached
--#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))]
-+#[cfg(all(not(all(target_arch = "wasm32", target_os = "linux")), any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd")))]
- fn linker_cache_has(soname: &str) -> Option<bool> {
-     // `/sbin` isn't on a normal user's PATH on Debian. The listing is parsed, so it must be the
-     // untranslated one.
-@@ -134,7 +134,7 @@ fn linker_cache_has(soname: &str) -> Option<bool> {
- /// one a property read fails with `InvalidArgs` ("No such interface"). The interface list answers
- /// the question directly.
- // pc: apps/photocraft/src/file_dialog_probe.rs:79 file_chooser_portal
--#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))]
-+#[cfg(all(not(all(target_arch = "wasm32", target_os = "linux")), any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd")))]
- fn file_chooser_portal() -> Option<bool> {
-     const REPLY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
-     let Ok(conn) = zbus::blocking::connection::Builder::session().and_then(|b| b.method_timeout(REPLY_TIMEOUT).build()) else {
-@@ -156,7 +156,7 @@ fn file_chooser_portal() -> Option<bool> {
- /// Whether introspection XML lists the portal's `FileChooser` interface (not a longer name such as
- /// `FileChooser2`).
- // pc: apps/photocraft/src/file_dialog_probe.rs:102 interface_listed
--#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))]
-+#[cfg(all(not(all(target_arch = "wasm32", target_os = "linux")), any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd")))]
- fn interface_listed(xml: &str) -> bool {
-     ["\"", "'"].iter().any(|quote| xml.contains(&format!("<interface name={quote}org.freedesktop.portal.FileChooser{quote}")))
- }
-@@ -165,7 +165,7 @@ fn interface_listed(xml: &str) -> bool {
- /// service, object or interface isn't there, `None` for anything else (a timeout, a dropped
- /// connection, an unknown error), which counts as present.
- // pc: apps/photocraft/src/file_dialog_probe.rs:110 classify_error
--#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))]
-+#[cfg(all(not(all(target_arch = "wasm32", target_os = "linux")), any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd")))]
- fn classify_error(e: &zbus::Error) -> Option<bool> {
-     use zbus::fdo::Error as Fdo;
-     // Names a bus daemon or portal answers with when the thing asked about is absent.
-diff --git a/src/service.rs b/src/service.rs
-index 9c16797..bfc2377 100644
---- a/src/service.rs
-+++ b/src/service.rs
-@@ -978,7 +978,7 @@ pub(crate) mod service_tests {
-
-     // A closed document forgets its save: the portal Save on screen is cancelled, and the answer it
-     // gives anyway is dropped without a write.
--    #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))]
-+    #[cfg(all(not(all(target_arch = "wasm32", target_os = "linux")), any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd")))]
-     #[trial]
-     fn forgetting_a_pending_save_cancels_its_panel() {
-         let late = std::env::temp_dir().join(format!("craft-dialogs-forgotten-{}.txt", std::process::id()));

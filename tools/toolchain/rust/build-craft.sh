@@ -25,7 +25,11 @@ CRAFT_STAGE_FILES=()
 CRAFT_WORKSPACE_PATCHES=()
 CRAFT_VENDOR_PATCHES=()
 CRAFT_CFG_CRATES=('craft-*' eframe egui egui-winit egui_extras egui_glow egui-wgpu
-                  glow glutin glutin-winit winit fontique arboard rfd sys-locale)
+                  glow glutin glutin-winit winit fontique arboard rfd sys-locale
+                  # zbus (craft-dialogs saves through the portal with it) waits and spawns tasks in these: with the
+                  # web's conditions they panic on wasm32 (docs/portal-chooser.md, section 2).
+                  blocking event-listener event-listener-strategy async-lock async-channel async-broadcast
+                  async-executor concurrent-queue fastrand)
 CRAFT_SKIP_BROWSER_CFG=()
 CRAFT_FONT_FILES=()
 CRAFT_FONTCONFIG=1
@@ -233,13 +237,17 @@ elif [[ ! -f "$root/usr/lib/libEGL.a" || -f "$root/usr/lib/libfontconfig.a" ]]; 
   rm -rf "$root" "$build_dir/font-libs"
   cp -a "$wayland_src/wayland-root" "$root"
 fi
+if [[ ! -f "$root/usr/lib/libdbus-1.a" ]]; then
+  rm -rf "$build_dir/dbus"
+  JOBS="$jobs" "$here/../build-dbus.sh" "$wayland_src" "$build_dir/dbus" "$root" "$out/dbus.log"
+fi
 . "$here/static-dl.sh"
 if [[ $CRAFT_FONTCONFIG == 1 ]]; then
-  static_dl "$build_dir" egl wayland_client wayland_egl xkbcommon fontconfig
-  static_dl_link "$build_dir" -lEGL -lGLESv2 -lwayland-client -lwayland-egl -lxkbcommon -lfontconfig -lfreetype -lexpat
+  static_dl "$build_dir" egl wayland_client wayland_egl xkbcommon fontconfig dbus
+  static_dl_link "$build_dir" -lEGL -lGLESv2 -lwayland-client -lwayland-egl -lxkbcommon -lfontconfig -lfreetype -lexpat -ldbus-1
 else
-  static_dl "$build_dir" egl wayland_client wayland_egl xkbcommon
-  static_dl_link "$build_dir" -lEGL -lGLESv2 -lwayland-client -lwayland-egl -lxkbcommon
+  static_dl "$build_dir" egl wayland_client wayland_egl xkbcommon dbus
+  static_dl_link "$build_dir" -lEGL -lGLESv2 -lwayland-client -lwayland-egl -lxkbcommon -ldbus-1
 fi
 
 (

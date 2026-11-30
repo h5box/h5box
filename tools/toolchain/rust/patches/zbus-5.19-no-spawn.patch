@@ -1,0 +1,31 @@
+zbus starts a program for the unixexec: and ibus: bus addresses (async-process). The box starts no process, and a program that could would go through Asyncify: Command::spawn and process::run fail at once.
+
+diff -ruN a/src/abstractions/process.rs b/src/abstractions/process.rs
+--- a/src/abstractions/process.rs
++++ b/src/abstractions/process.rs
+@@ -92,7 +92,11 @@
+
+     /// Executes the command as a child process, returning a handle to it.
+     pub fn spawn(&mut self) -> Result<Child, Error> {
+-        self.0.spawn()
++        // The box starts no process, and a program that could would go through Asyncify.
++        #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++        return Err(Error::from(std::io::ErrorKind::Unsupported));
++        #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
++        return self.0.spawn();
+     }
+ }
+
+@@ -103,5 +107,11 @@
+     I: IntoIterator<Item = S>,
+     S: AsRef<OsStr>,
+ {
+-    Command::new(program).args(args).output().await
++    #[cfg(all(target_arch = "wasm32", target_os = "linux"))]
++    return Err({
++        let _ = (program, args);
++        Error::from(std::io::ErrorKind::Unsupported)
++    });
++    #[cfg(not(all(target_arch = "wasm32", target_os = "linux")))]
++    return Command::new(program).args(args).output().await;
+ }

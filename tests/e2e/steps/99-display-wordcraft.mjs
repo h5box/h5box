@@ -9,6 +9,7 @@ import {
 } from '../../integration/wordcraft-cases.ts';
 import { serveEmbedders } from '../embedders.mjs';
 import { clickIn } from '../frame-focus.mjs';
+import { officeChooser, setup as officeSetup, startDesktop } from '../office-chooser.mjs';
 import { firefoxWithGl, hasWorkerGl, startEgui, waitFor } from './99-display-egui.mjs';
 
 const EGUI = 'egui-glow-demo';
@@ -21,6 +22,53 @@ const SAVE_AS_DIR = '/tmp/wordcraft-chooser';
 const SAVE_AS_NAME = 'wordcraft-dialog.docx';
 const SAVE_AS_PATH = SAVE_AS_DIR + '/' + SAVE_AS_NAME;
 
+/** What officeChooser() (../office-chooser.mjs) needs of WordCraft. */
+const OFFICE = {
+  name: 'WordCraft',
+  desktop: 'wordcraft.desktop',
+  cli: '/usr/bin/wordcraft-cli',
+  env: WORDCRAFT_ENV,
+  ext: 'docx',
+  saveName: 'saved.docx',
+  saveAsName: 'as-text.txt',
+  keys: { open: [['ControlLeft'], 'KeyO'], save: [['ControlLeft'], 'KeyS'], saveAs: [[], 'F12'] },
+  typed: 'x',
+  title: (file) => `${file.split('/').pop().replace(/\.[^.]*$/, '')} - 文档`,
+  async make({ exec, assert }, file, text) {
+    const made = await exec(['run', '--cmd', 'format.font=' + JSON.stringify({ name: DOCUMENT_FONT }), '--cmd', 'text.insert=' + JSON.stringify({ text }), '--save', file]);
+    assert.equal(made.exitCode, 0, JSON.stringify(made));
+  },
+  async text({ exec, assert }, file) {
+    const read = await exec(['text', file]);
+    assert.equal(read.exitCode, 0, JSON.stringify(read));
+    return read.stdout.trimEnd();
+  },
+  async blank({ chord, input, p, windowOf }, pid) {
+    await chord(['ControlLeft'], 'KeyN');
+    await p.waitForTimeout(1500);
+    // The page of the new document gets the caret by a click (as composeChinese does).
+    const w = await windowOf(pid);
+    await input([{ type: 'pointer', x: w.x + 330, y: w.y + 295 }, { type: 'button', pressed: true }, { type: 'button', pressed: false }]);
+    await p.waitForTimeout(500);
+  },
+  async type({ input }) {
+    await input([key('End', true), key('End', false), key('KeyX', true), key('KeyX', false)]);
+  },
+  async saveInPlace({ p, chord, until }, file) {
+    const mtime = () => p.evaluate(async (file) => (await window.box.stat(file)).mtimeMs, file);
+    const before = await mtime();
+    await chord(['ControlLeft'], 'KeyS');
+    await until(`Ctrl+S writes ${file}`, async () => (await mtime()) !== before, 15000);
+  },
+  otherType: (names) => names.find((n) => /txt|text|文本/i.test(n)),
+  savedAsText: /beta 乙x/,
+  async opened({ p, until, windowOf }, pid, file) {
+    await until(`${file} is open`, () => windowOf(pid, OFFICE.title(file)), 20000).catch(async (error) => {
+      throw new Error(`${error.message}: ${JSON.stringify((await p.evaluate(() => window.box.display.windows())).map((w) => [w.pid, w.kind, w.title]))}`);
+    });
+  },
+};
+
 function runCli(p, args) {
   return p.evaluate(([args, env]) => window.box.exec(['/usr/bin/wordcraft-cli', ...args], { env, timeoutMs: 30000 }), [args, WORDCRAFT_ENV]);
 }
@@ -31,7 +79,8 @@ async function startWordCraft(p, file, launch = false) {
     if (launch) {
       const apps = await window.box.display.apps({ lang: 'zh_CN' });
       if (!apps.some((a) => a.id === 'wordcraft.desktop')) throw new Error('wordcraft.desktop is not registered');
-      run.pid = await window.box.display.launch('wordcraft.desktop', { files: [file], env: { LANG: env.LANG } });
+      // The entry sets no chooser variable: this step is about the program's own chooser, which the variable asks for alone.
+      run.pid = await window.box.display.launch('wordcraft.desktop', { files: [file], env: { LANG: env.LANG, WORDCRAFT_FILE_DIALOG: env.WORDCRAFT_FILE_DIALOG } });
       return;
     }
     window.box.exec(['/usr/bin/wordcraft', ...(file ? [file] : [])], { env, timeoutMs: 180000 }).then(
@@ -389,6 +438,23 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         await closeWindow(p, w.id);
         await launchedWordCraftGone(p);
       }));
+      await step("WordCraft's Open, Save and Save As are the desktop's chooser (the portal): the file it gives, the type changed, cancel; its own chooser once the page is gone or there is no bus", async () => {
+        const context = await browser.newContext({ viewport: { width: 1100, height: 760 }, deviceScaleFactor: 1, locale: 'zh-CN' });
+        try {
+          const p = await context.newPage();
+          p.on('pageerror', (e) => console.log(`    page error: ${e}`));
+          await p.goto(pages.pageAt());
+          await p.evaluate(officeSetup, image);
+          await startDesktop(p, 'zh-CN');
+          try {
+            console.log('  ', JSON.stringify(await officeChooser({ p, assert, app: OFFICE })));
+          } finally {
+            await p.evaluate(() => window.box.shutdown());
+          }
+        } finally {
+          await context.close();
+        }
+      });
     }
   } finally {
     await extraFirefox?.close();

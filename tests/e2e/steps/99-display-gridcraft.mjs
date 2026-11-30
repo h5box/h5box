@@ -15,7 +15,9 @@ import {
   NO_GRIDCRAFT_GPU,
   WORKBOOK_PATH,
 } from '../../integration/gridcraft-cases.ts';
+import { keysFor } from '../../integration/display-cases.ts';
 import { serveEmbedders } from '../embedders.mjs';
+import { officeChooser, setup as officeSetup, startDesktop } from '../office-chooser.mjs';
 import { firefoxWithGl, hasWorkerGl, startEgui, waitFor } from './99-display-egui.mjs';
 
 const PLAIN_MIME = 'text/plain;charset=utf-8';
@@ -24,6 +26,51 @@ const SAVE_AS_DIR = '/tmp/gridcraft-chooser';
 const SAVE_AS_NAME = 'gridcraft-dialog.xlsx';
 const SAVE_AS_PATH = `${SAVE_AS_DIR}/${SAVE_AS_NAME}`;
 const WORKBOOK_NAME = path.posix.basename(WORKBOOK_PATH);
+
+const keyEvent = (key, pressed) => ({ type: 'key', key, pressed });
+
+/** What officeChooser() (../office-chooser.mjs) needs of GridCraft: A1 is the text, A2 what the keyboard types (two different keys: the same one twice in one input() is one). */
+const OFFICE = {
+  name: 'GridCraft',
+  desktop: 'gridcraft.desktop',
+  cli: '/usr/bin/gridcraft-cli',
+  env: GRIDCRAFT_ENV,
+  ext: 'xlsx',
+  saveName: 'saved.xlsx',
+  saveAsName: 'as-csv.csv',
+  keys: { open: [['ControlLeft'], 'KeyO'], save: [['ControlLeft'], 'KeyS'], saveAs: [['ControlLeft', 'ShiftLeft'], 'KeyS'] },
+  typed: '\nab',
+  title: (file) => file.split('/').pop(),
+  async make({ exec, assert }, file, text) {
+    const made = await exec(['run', '--cmd', `cell.set=${JSON.stringify({ cell: 'A1', input: text })}`, '--out', file]);
+    assert.equal(made.exitCode, 0, JSON.stringify(made));
+  },
+  async text({ exec, assert }, file) {
+    const read = await exec(['cat', file, '--range', 'A1:A2']);
+    assert.equal(read.exitCode, 0, JSON.stringify(read));
+    return read.stdout.trimEnd();
+  },
+  async type({ input, p }) {
+    // A key at a time: GridCraft takes one edit key a frame, and one input() is one batch of events.
+    for (const events of [[keyEvent('ArrowDown', true), keyEvent('ArrowDown', false)], ...keysFor('ab').reduce((all, e, i) => (i % 2 ? (all.at(-1).push(e), all) : [...all, [e]]), []), keysFor('\n')]) {
+      await input(events);
+      await p.waitForTimeout(150);
+    }
+  },
+  async saveInPlace({ p, chord, until }, file) {
+    const mtime = () => p.evaluate(async (file) => (await window.box.stat(file)).mtimeMs, file);
+    const before = await mtime();
+    await chord(['ControlLeft'], 'KeyS');
+    await until(`Ctrl+S writes ${file}`, async () => (await mtime()) !== before, 15000);
+  },
+  otherType: (names) => names.find((n) => /csv/i.test(n)),
+  savedAsText: /beta 乙\nab/,
+  async opened({ p, until, windowOf }, pid, file) {
+    await until(`${file} is open`, () => windowOf(pid, OFFICE.title(file)), 20000).catch(async (error) => {
+      throw new Error(`${error.message}: ${JSON.stringify((await p.evaluate(() => window.box.display.windows())).map((w) => [w.pid, w.kind, w.title]))}`);
+    });
+  },
+};
 
 function runCli(p, args) {
   return p.evaluate(([args, env]) => window.box.exec(['/usr/bin/gridcraft-cli', ...args], { env, timeoutMs: 30000 }), [args, GRIDCRAFT_ENV]);
@@ -51,7 +98,8 @@ async function startGridCraft(p, file, launch = false) {
     if (launch) {
       const apps = await window.box.display.apps({ lang: 'zh_CN' });
       if (!apps.some((a) => a.id === 'gridcraft.desktop')) throw new Error('gridcraft.desktop is not registered');
-      run.pid = await window.box.display.launch('gridcraft.desktop', { files: file ? [file] : [], env: { LANG: env.LANG } });
+      // The entry sets no chooser variable: the steps that use the program's own chooser ask for it alone.
+      run.pid = await window.box.display.launch('gridcraft.desktop', { files: file ? [file] : [], env: { LANG: env.LANG, GRIDCRAFT_FILE_DIALOG: env.GRIDCRAFT_FILE_DIALOG } });
       return;
     }
     window.box.exec(['/usr/bin/gridcraft', ...(file ? [file] : [])], { env, timeoutMs: 180000 }).then(
@@ -311,6 +359,25 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
           const ui = await p.evaluate(async () => new TextDecoder().decode(await window.box.readFile('/root/.config/gridcraft/ui.json')));
           assert.equal(Object.hasOwn(JSON.parse(ui), 'language'), false, ui.slice(0, 300));
         }));
+    }
+    if (browserName !== 'webkit') {
+      await step("GridCraft's Open, Save and Save As are the desktop's chooser (the portal): the file it gives, the type changed, cancel; its own chooser once the page is gone or there is no bus", async () => {
+        const context = await browser.newContext({ viewport: { width: 1100, height: 760 }, deviceScaleFactor: 1, locale: 'zh-CN' });
+        try {
+          const p = await context.newPage();
+          p.on('pageerror', (e) => console.log(`    page error: ${e}`));
+          await p.goto(pages.pageAt());
+          await p.evaluate(officeSetup, image);
+          await startDesktop(p, 'zh-CN');
+          try {
+            console.log('  ', JSON.stringify(await officeChooser({ p, assert, app: OFFICE })));
+          } finally {
+            await p.evaluate(() => window.box.shutdown());
+          }
+        } finally {
+          await context.close();
+        }
+      });
     }
   } finally {
     await extraFirefox?.close();

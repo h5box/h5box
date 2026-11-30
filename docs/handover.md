@@ -46,12 +46,14 @@
 1. **启动更快**（做完，12-01 合入主干 `a422727c`）：`docs/status.md`“接着做与待定”启动成本一条的五处，量法与前后的数在同一文件的
    “嵌入方启动成本”；页面要提前载入脚本时用模块脚本、不用 `modulepreload`（README“在页面里使用”）。没做的：frame 模式里页面预取镜像开头、
    `exportSnapshot()` 指定排最前的路径、Firefox 与 WebKit 的启动时间没量。
-2. **“文档”“表格”的打开／保存框走桌面的选择框**（工作站；C 与 Rust 工具链）：`docs/portal-chooser.md` 第 7 节第 3 步——libdbus 的客户库、
-   rfd 与 zbus 的补丁，WordCraft 与 GridCraft 各自绕开选择框的补丁删到只剩必要的，重编这两个程序。
+2. **“文档”“表格”的打开／保存框走桌面的选择框**（做完，12-01；门槛用并好的包 `w10/apps-sc2a.tgz`）：`docs/portal-chooser.md` 第 7 节第 3 步——libdbus 的客户库、
+   rfd 与 zbus 的补丁，两个程序绕开选择框的补丁删到只剩必要的，重编；候选包 `w10/apps-sc1j-chooser.tgz`（只换 `wordcraft.wasm`、`gridcraft.wasm` 与两个桌面条目），
+   并包时用它的四个文件；发版输入多一份 libdbus 的源码包与 `components.tsv` 里 `cargo`／`pin` 行的新提交（[第三方清单](third-party-programs.md)“候选包”）。
+   连带查过办公程序二进制里上游名字的残留（默认主题名去掉了，LaTeX 导出头一行与只在 Nightly 渠道出现的话不动）与品牌许可文件（是商标条款，程序包不带）。
 3. **重编程序包时一起做的**（工作站）：`docs/status.md`“要在工作站重编才能修的问题”①–⑥ 与本文件第 9 节“下次重编程序包时”——
    做完，12-01 合入主干（`fb83b04c`；候选包 `w10/apps-sc1j-tc.tgz`，`third-party-programs.md`“候选包 apps-sc1j-tc”）：`pidfd_open`、`preadv2`／`pwritev2`（工具链 `sc2`、内核实现、重编
-   Python 带 `libc_ver`）；镜像默认时间与三份 fontconfig 缓存；带 `--resize` 的 `gles2-demo`；终端留边（`pad=6x6`）。还没做：办公程序二进制里上游名字的残留、
-   一份品牌许可文件（归第 2 项那一批）；盒里 Node 的 WebCrypto 缺的算法与批量生成密钥慢——查清了（`docs/compat/node-misc.md`“C 侧问题清单”第 2、3 条），
+   Python 带 `libc_ver`）；镜像默认时间与三份 fontconfig 缓存；带 `--resize` 的 `gles2-demo`；终端留边（`pad=6x6`）。
+   盒里 Node 的 WebCrypto 缺的算法与批量生成密钥慢——查清了（`docs/compat/node-misc.md`“C 侧问题清单”第 2、3 条），
    其中一个真 bug 已修（`8f623ad5`），做到哪一档等用户定（第 3 节）。
 4. **收尾**：各批的产物并成一个新程序包（新名字，不覆盖 `w10/apps-*.tgz`），回归默认换包，定版的树上跑整套（`full`），
    预览站、演示站跟着换（替换线上先问用户），发版（第 7 节）。
@@ -82,6 +84,9 @@
 - 按改动的门槛要不要带上 WebKit 记录道（只跑计划里的步骤文件、只作记录）：`8df58a8` 那一轮带了，29 个步骤文件 291 秒、与别的道同时跑，
   整轮没有变长；不带的话，只在 WebKit 败的测试毛病要到发版前的整套才看得到（这次攒了三类 23 条）。
 - 余下的五条兼容道（Node 的 data；npm 的 web、data；CPython 的 proc、rest，任务书在 `docs/tasks/`）还交不交出去。
+- 办公程序那一批留下的三处（12-01 已报给用户）：libdbus 的 `COPYING` 让人在 Academic Free License 2.1 与 GPL-2.0-or-later 里选，取了前者（宽松许可；
+  `NOTICE` 与第三方清单写明）；LaTeX 导出的头一行带上游的名字与网址（写进用户的文档，没动）要不要换；上游的品牌许可文件（商标条款，程序包不带）
+  要不要放进 `LICENSES/`（“许可”页里有一句指向它）。
 - 定了的（11-30）：手机端的附加键栏（Tab、Esc、Ctrl、Alt）与只移动选区的光标操作（空格滑动、触控板）暂不考虑；可挂载的 `.h5img`
   （字体层做成能直接 `mountImage()` 的镜像随 release 发）暂时不做；
   下游的挂载配置那一问（反馈里重复的两项是同一个目录还是两个路径）由用户转告时一并问。
@@ -167,7 +172,7 @@
   （`50-signal-poll`、`45-python` 各见一次；`architecture.md` 缺口 16 里还在的那一条）。
   每批门槛要不要带上 WebKit 记录道，等用户定（按改动的门槛不含它，上面三类是整套才看到的）。
 - **手机端**：只移动选区的光标操作到不了程序、没有附加键栏（用户 11-30 定暂不考虑）；程序没启用 text-input 时不弹软键盘。
-- **下次重编程序包时**（已排进下一个版本，第 2 节第 3 项）：办公程序二进制里三处上游名字的残留；一份品牌许可文件未核实。终端留白已在候选包里（`foot.ini` 的 `pad=6x6`）。
+- **下次重编程序包时**：原先记的几项都做了或查清了——终端留边在 `apps-sc1j-tc` 里（`foot.ini` 的 `pad=6x6`），办公程序二进制里上游名字的残留与品牌许可文件见第 2 节第 2 项；留给用户定的两处小事在第 3 节。
 - **其余**：显示缩放（估 1–2 天）；记事本最小宽 360 在窄屏上超出；任务栏按钮右键没有“关闭”；启动占位不认子进程的载入；
   `npm audit` 报开发依赖带进来的 `undici` 3 条（发布件里不含）；README 的 `boot({ frame })` 一句只写了核实过的做法；
   `docs/compat/node-proc.md` 把 4 个 JSStream 测试列为不支持而 `js_stream.ts` 已有；`docs/architecture.md` 的 Node 表里几行过时；

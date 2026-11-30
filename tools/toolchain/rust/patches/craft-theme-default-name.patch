@@ -1,0 +1,14 @@
+The default built-in theme is named "ArtCraft" in the theme picker: the upstream name. Name it "Default" (its id stays: saved choices refer to the id).
+
+diff -ruN a/themes/artcraft.json b/themes/artcraft.json
+--- a/themes/artcraft.json
++++ b/themes/artcraft.json
+@@ -2,7 +2,7 @@
+   "schema": "craft-design-theme",
+   "schema_version": 1,
+   "id": "craft.artcraft",
+-  "name": "ArtCraft",
++  "name": "Default",
+   "version": 1,
+   "variants": "both",
+   "contrast_intent": "standard",

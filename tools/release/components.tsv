@@ -162,6 +162,7 @@ up	libxkbcommon	libxkbcommon-1.13.2.tar.gz	LICENSE
 up	sdl3	SDL3-3.4.20.tar.gz	LICENSE.txt
 up	pixman	pixman-0.46.4.tar.xz	COPYING
 up	fontconfig	fontconfig-2.18.4.tar.xz	COPYING
+up	dbus	dbus-1.14.10.tar.xz	COPYING
 up	fcft	fcft-3.3.3.tar.gz	LICENSE
 up	tllist	tllist-1.1.0.tar.gz	LICENSE
 up	foot	foot-1.28.0.tar.gz	LICENSE

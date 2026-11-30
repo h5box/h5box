@@ -574,6 +574,20 @@ the epaint default fonts of its egui fork, with their MIT, Bitstream Vera,
 Ubuntu Font Licence and SIL Open Font License notices, and reads the CJK and
 office faces from the font layers at run time.
 
+Both programs ask the desktop's file chooser through the XDG desktop portal
+(rfd 0.17.2, MIT, loading libdbus; zbus 5.19.0, MIT). They link libdbus 1.14.10
+(the client library only, static, built from the source archive of
+dbus.freedesktop.org by tools/toolchain/build-dbus.sh; sha256
+ba1f21d2bd9d339da2d4aa8780c09df32fea87998b73da24f49ab9df1e36a50f). Its COPYING
+offers the Academic Free License 2.1 or the GNU General Public License 2 (or
+later) at the recipient's choice; the programs take the Academic Free License
+2.1 (a permissive licence), and COPYING as published is in the program
+package's licence files. Three calls that would start a process (fork, execv,
+execvp) in it are replaced by h5box's stand-ins that fail
+(tools/toolchain/dbus-no-spawn.c, Apache-2.0 OR MIT). rfd's zenity fallback and
+zbus's program transports (unixexec, ibus), which start processes, are patched out
+(tools/toolchain/rust/patches/).
+
 The optional fonts-office.tar.gz layer carries twenty unchanged font faces
 from the same craft-fonts commit. Carlito, Caladea and the Liberation Sans,
 Serif and Mono families retain their separate SIL Open Font License 1.1

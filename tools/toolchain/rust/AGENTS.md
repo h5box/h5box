@@ -48,3 +48,5 @@ flowchart TB
 - 11-26 09:24 epoll 的 WALI 事件是 12 字节。`patch-rustix.sh` 总打 rustix 1.1 的 epoll 补丁。
 - 11-27 14:10 GridCraft（`craft/gridcraft.env`）复用 6 条 WordCraft vendor 补丁并设 `CRAFT_FONTCONFIG=0`。
 - 11-28 01:15 GridCraft 在 sc1 实编，两个程序不导入 fork；它的锁文件只由取依赖前补丁改，Git 依赖另钉 craft-libs、egui 的提交。
+- 11-30 23:00 办公程序的选择框走 portal：libdbus 静态链入（`../build-dbus.sh`、`static-dl.sh` 的 `dbus` 项）。
+- 11-30 23:00 程序不得导入 `SYS_fork`，否则整个程序过 Asyncify（WordCraft 8 分钟跑不完）：rfd、zbus、libdbus 的起进程处已堵。

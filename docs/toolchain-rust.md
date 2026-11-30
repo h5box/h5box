@@ -383,8 +383,8 @@ done
 文件留给单独的补丁。winit 0.30 走 Wayland 和 rustix 0.38，rustix 1.1 也启用 WALI epoll 布局。
 cap-primitives 沿用上游在没有 `openat2` 时的逐级查找。libc 的控制消息沿用剪贴板命令的补丁。
 ring 走 wasm32 的 C 实现，下载字体的代码可编入。WordCraft 用 eframe 的 Glow 渲染器，保留
-egui 自己的 AccessKit 树。构建去掉平台读屏器、自动更新和 X11 窗口。盒内启动设
-`WORDCRAFT_FILE_DIALOG=builtin`，文档剪贴板经 `ext_data_control_v1`。
+egui 自己的 AccessKit 树。构建去掉平台读屏器、自动更新和 X11 窗口。打开与保存框走桌面的选择框
+（见下“选择框经 portal”），文档剪贴板经 `ext_data_control_v1`。
 
 FreeType、Expat 和 fontconfig 与 foot 共用 `build-font-libs.sh` 的配方。静态表也提供
 `FcFreeTypeQuery`、`FcPatternGetFTFace`。翻译只取 `craft-i18n.rev` 对应的 `locales/zh-hans`，
@@ -399,7 +399,8 @@ Discord 入口及“关于”里的官网与源码外链（示例文档的社区
 在 sc1 上编，预处理只加信号检查，不过 Asyncify。按 [镜像用法](images.md#放自己的文件) 选装，程序包见 [第三方清单](third-party-programs.md)。
 
 启用显示后，可用 `box.display.launch('wordcraft.desktop', { files: ['/tmp/example.docx'] })` 从桌面条目打开文档。
-条目设好内置选择框。直接用 `box.exec` 启动时设置 `WORDCRAFT_FILE_DIALOG=builtin`，用 `LANG=zh_CN.UTF-8` 选择简体中文。
+条目不设选择框的环境变量（11-30 起；`apps-sc1j-chooser.tgz` 之前的条目设 `WORDCRAFT_FILE_DIALOG=builtin`）：打开与保存问桌面的选择框，
+没有页面或页面没有桌面时退回程序自己画的框；设 `WORDCRAFT_FILE_DIALOG=builtin` 仍可只用自己的（测试里用）。用 `LANG=zh_CN.UTF-8` 选择简体中文。
 CLI 转换示例：`wordcraft-cli convert input.txt output.docx`，用 `wordcraft-cli text output.docx` 读回文本。
 
 在 g14（rustc 1.102.0-nightly `5df8c02af`）上的测量以字节为单位，下表的 gzip 用 `gzip -n -9`。
@@ -549,17 +550,17 @@ done
 - **`gridcraft-sandbox-wali.patch`**：WALI 上从 `crates/sandbox` 剥离 `landlock`、`seccompiler`、`libc`、`nix`，将沙箱实现切至 `unsupported` 分支并停用 `launch`/`probe`/`sandbox-check` 子进程。
 - **`gridcraft-desktop-services.patch`**：WALI 上从 `apps/gridcraft` 与 `crates/ui-egui` 剥离 `craft-print`、`craft-update`、`rfd`、`zbus`（连带去掉 `ureq`/`rustls`/`ring`），关闭 `xdg-open`、打印子进程、`rfd::MessageDialog`、自更新与 4 秒 D-Bus 主题轮询线程；保留 `arboard`（`wayland-data-control`）剪贴板。
 - **`gridcraft-fonts-h5box.patch`**：WALI 上跳过 `fontconfig_arabic()`（去 `fc-match` 子进程），在 `cjk_han_simplified()` 补 `/usr/share/fonts/noto-sans-sc/NotoSansSC-Regular.otf`，在 `font_setup.rs::candidates()` 补 `/usr/share/fonts/office`（`carlito/`、`caladea/`、`liberation-*/`）。
-- **`gridcraft-file-chooser.patch`**：新增 `crates/ui-egui/src/app/file_chooser.rs` 并把 `craft-dialogs` 的 `FileService` / `FilePanels` 接到打开、另存为、导出（CSV/HTML/PDF）、保存副本与插入图片；WALI 上始终启用，原生版可通过 `GRIDCRAFT_FILE_DIALOG=builtin` 选用，同时为模态框补齐快捷键与焦点保护。
+- **`gridcraft-file-chooser.patch`**：新增 `crates/ui-egui/src/app/file_chooser.rs` 并把 `craft-dialogs` 的 `FileService` / `FilePanels` 接到打开、另存为、导出（CSV/HTML/PDF）、保存副本与插入图片；WALI 上始终启用（11-30 起请求先问系统的框，即桌面经 portal 给的；框开不出来才画内置的，`GRIDCRAFT_FILE_DIALOG=builtin` 时只画内置的；原生版同样可用这个变量选内置的），同时为模态框补齐快捷键与焦点保护。
 - **`gridcraft-language.patch`**（独立补丁，不分平台）：默认跟随系统语言（`Language::system()`），不再在退出时把未手动选过的语言写入 `ui.json`；只有用户在“视图”功能区、“文件 › 选项”或 `app.language.set` 明确选过才持久化 `"language"`，并提供“系统 / System”选项切回跟随系统（旧家目录里已存过的 `ui.json` 不迁移）。
 - **`gridcraft-brand.patch`**（不分平台）：可见名称与初始标题改为简中“表格”/其余 18 种语言 `Spreadsheets`（稳定版打开文件后的窗口标题仍仅显示文件名），去掉 macOS 菜单及翻译里的 Discord 与官网项，重写“关于”首屏（保留上游版本与版权行、说明基于开源项目 GridCraft）并新增程序内“许可”页（纯文本上游源码地址与 `NOTICE`/`LICENSE-MIT`/`LICENSE-APACHE` 原文）。
-- **复用的 6 条 WordCraft vendor 补丁**：`wordcraft-craft-dialogs.patch`（`src/service.rs` 偏移 +113）、`wordcraft-craft-ui-shell.patch`、`wordcraft-craft-print.patch`、`wordcraft-craft-ui-contract.patch`、`wordcraft-craft-dialog-focus.patch`（`src/runtime/overlay.rs` 偏移 +76）、`wordcraft-craft-window.patch`，加上共用基础补丁（`patch-craft-platform.sh`、`patch-rustix.sh --vendor`、`dirs-sys-0.5-no-option-ext.patch`、`libc-0.2-wali-cmsg.patch`）。
+- **复用的 6 条 WordCraft vendor 补丁**：`wordcraft-craft-dialogs.patch`（11-30 起只剩消息框与探测两处，见下“选择框经 portal”）、`wordcraft-craft-ui-shell.patch`、`wordcraft-craft-print.patch`、`wordcraft-craft-ui-contract.patch`、`wordcraft-craft-dialog-focus.patch`（`src/runtime/overlay.rs` 偏移 +76）、`wordcraft-craft-window.patch`，加上共用基础补丁（`patch-craft-platform.sh`、`patch-rustix.sh --vendor`、`dirs-sys-0.5-no-option-ext.patch`、`libc-0.2-wali-cmsg.patch`）。
 
 与 WordCraft 的主要差别：
 
 - **无 C 字体栈、无内嵌简中字面**：GridCraft 用纯 Rust 的 `skrifa` 直接扫描 `/usr/share/fonts`，`CRAFT_FONTCONFIG=0`；盒内通过镜像 `WANTS` 点名携带 `fonts-noto-sans-sc.tar.gz` 与 `fonts-office.tar.gz`（`gridcraft-cli` 不需要字体层）。
 - **内置翻译与语言切换**：19 种语言（含简体中文 `zh.rs`）已编进 `crates/ui-egui`，启动时读 `LANG` / `LC_ALL`；经 `gridcraft-language.patch` 后默认跟随系统语言而不写死 `ui.json`。注意不要设 `GRIDCRAFT_NO_PREFS=1`，该开关会跳过 `Language::system()` 导致退回英文。
 - **无空闲重绘循环**：静止时不闪烁光标，不需要 `wordcraft-idle.patch`。
-- **桌面条目与标题栏**：`tools/toolchain/desktop/gridcraft.desktop`（`Name=Spreadsheets`、`Name[zh_CN]=表格`）默认设置 `GRIDCRAFT_FILE_DIALOG=builtin` 与 `GRIDCRAFT_SYSTEM_TITLEBAR=1`，配合 h5box 服务端画框避免双标题栏控制按钮；桌面图标用本项目的 `tools/toolchain/desktop/gridcraft.svg`，内嵌窗口图标由 `CRAFT_STAGE_FILES` 换为 `tools/toolchain/desktop/gridcraft-256.png`（Apache-2.0）。
+- **桌面条目与标题栏**：`tools/toolchain/desktop/gridcraft.desktop`（`Name=Spreadsheets`、`Name[zh_CN]=表格`）设置 `GRIDCRAFT_SYSTEM_TITLEBAR=1`（11-30 起不再设 `GRIDCRAFT_FILE_DIALOG=builtin`），配合 h5box 服务端画框避免双标题栏控制按钮；桌面图标用本项目的 `tools/toolchain/desktop/gridcraft.svg`，内嵌窗口图标由 `CRAFT_STAGE_FILES` 换为 `tools/toolchain/desktop/gridcraft-256.png`（Apache-2.0）。
 
 不连工作站的验证：`CRAFT_ACTION=prepare` 按真实顺序把全部补丁以 `--fuzz=0` 打上；用假的 `git`、`cargo` 等对照，`wordcraft.env`
 展开的 55 条命令与 `prepare.log` 前后一致；钉住的 nightly 对 `wasm32-wali-linux-musl` 离线 `cargo check` 通过；打了补丁的原生
@@ -602,6 +603,52 @@ WordCraft 1 分 23 秒、GridCraft 34 秒；cargo 编译 WordCraft 12 分 24 秒
 - 每个工作簿一个窗口（DocWindows）：Ctrl+N 与“打开”都新开一个 Wayland 窗口，第二个窗口能画、能关，进程不退。
 - GridCraft 静止时不出帧；截图读 GL 窗口最后交换的那一帧（[display.md](display.md)“OpenGL ES 的窗口”），静止时也截得到。
 - `xkbcommon` 报找不到 `zh_CN.UTF-8` 的 Compose 文件，只影响死键组合，与 WordCraft 相同。
+
+
+### 选择框经 portal
+
+11-30 起两个程序的打开、保存、另存为经桌面的选择框回答（[portal-chooser.md](portal-chooser.md)第 7 节第 3 步），程序回到上游的路径：rfd 0.17.2 在运行时
+`dlopen("libdbus-1.so.3")` 调 portal 的 `OpenFile`，craft-dialogs 的保存经 zbus 5.19.0 调 `SaveFile`（为拿回用户选的文件类型）。构建上多的：
+
+- **libdbus 1.14.10**（`tools/toolchain/build-dbus.sh`，静态客户库，[toolchain.md](toolchain.md)“libdbus”）：`build-craft.sh` 在每个应用的私有根里编一次，
+  `static-dl.sh` 的 `dbus` 项（240 个 `dbus_*`）回答 rfd 的 `dlopen`，链接加 `-ldbus-1`。许可按 AFL 2.1 取（[第三方清单](third-party-programs.md)）。
+- **zbus 一族的执行器 crate**（blocking、event-listener、event-listener-strategy、async-lock、async-channel、async-broadcast、async-executor、concurrent-queue、fastrand）
+  把 wasm32 一律当网页：不改时 `blocking` 的 `spawn` 在盒里直接 panic。它们进 `build-craft.sh` 的 `CRAFT_CFG_CRATES`，`patch-craft-platform.sh` 把条件改成“不含 Linux”
+  （原型是 `patch-wasm-linux.sh` 对单个工程做的）。这些 crate 别处也用，两个 CLI 的链接产物因此也变了（WordCraft 的 CLI 多约 380 KB，GridCraft 的多 484 字节；没进候选包）。
+- **不起子进程**（起了，程序就导入 `SYS_fork`，`prepare-wasm` 给整个程序做 Asyncify：WordCraft 的 79.7 MB 在本机 4 核上 8 分钟以上跑不完，小例子都要 66 秒）：
+  libdbus 三个失败桩（`dbus-no-spawn.c`）；`rfd-0.17-no-zenity.patch`（zenity 的 `run` 失败，选择框与消息框都走它）；`zbus-5.19-no-spawn.patch`（zbus 为 `unixexec:`、`ibus:`
+  地址带着 async-process，`Command::spawn` 与 `process::run` 失败）；`wordcraft-craft-dialogs.patch`（探测的 `ldconfig -p` 在盒里不跑；消息框答 `Unavailable`，由程序自己的框接）。
+  最后一条之外的三条是第一次链出来才全找到的：看导入表有没有 `SYS_fork`，有就用 `binaryen` 的 `wasm-opt --print-call-graph` 反查是谁调的（zbus 的 `Transport::connect` →
+  `async_process::Child::new` → `posix_spawnp`／`fork`）。
+- **静态库前缀要是当前树出的**：本批第一次编用了前一轮（`w48-brand/`）的 `ws/wayland-root`，里面的 `libEGL.a` 是 EGL 改大小那一帧画错修复之前的；程序别的都对，
+  `99-display-window-fit.mjs` 的“WordCraft restored: drawn at the size of its window”却败（本机 Chromium 两遍都败，旧包都过）。换用同一树的 `build-wayland.sh`、`build-gles.sh`
+  重出的前缀重编后才过。换了树或库的配方后，先重出前缀、删掉各应用工作目录里的 `root/`（`build-craft.sh` 见 `root/` 在就不再复制）；cargo 不把静态库的内容当指纹，要再删掉桌面程序那个 crate 的构建目录
+  （`craft-target/<应用>/release/build/<应用>/`）与它的 `.wasm`，否则 `cargo build` 十几秒就“完成”、产物与旧的逐字节相同。
+- **主题名**：`craft-theme-default-name.patch` 把默认主题的显示名“ArtCraft”改成“Default”（id 不变），见[第三方清单](third-party-programs.md)“上游名字的残留”。
+
+首帧、空闲与内存（11-30，本机云端容器 4 核、Chromium 158、软件 GL，同一个脚本把旧程序 `apps-sc1j` 与新程序交替各跑多遍；窗口标题出现、截图有内容才算首帧，随后等 1 秒再看 4 秒的进程 CPU，线性内存取 `box.usage()`；
+两个都带 `*_FILE_DIALOG=builtin`，量的是启动本身）：
+
+| 程序 | 旧 首帧（ms） | 新 首帧（ms） | 空闲 4 秒 CPU | 线性内存（旧 → 新） |
+| --- | --- | --- | ---: | ---: |
+| WordCraft（6 遍；前一次 4 遍：2,165–2,300 对 2,232–2,287） | 1,723–1,859（中位约 1,828） | 1,837–2,047（中位约 1,890） | 0 ms / 0 ms | 54.8 → 54.8 MiB |
+| GridCraft（6 遍；前一次 8 遍中位 1,364 对 1,371） | 937–1,104（中位约 1,000） | 933–1,102（中位约 967） | 0 ms / 0 ms | 27.2 → 27.3 MiB |
+
+WordCraft 的首帧最后一组慢约 60 ms（3%），前一组量不出差别，GridCraft 量不出差别；预处理后的体积 +1.12 MB（WordCraft）与 +1.11 MB（GridCraft）。
+
+程序一侧的行为（`tests/e2e/office-chooser.mjs`，`99-display-wordcraft.mjs`、`99-display-gridcraft.mjs` 的新步骤，Chromium 本机与工作站）：桌面上的“打开”是发起窗口的模态框，选的文件就是程序打开的文件，
+键入后保存写进它；Esc 与取消按钮不开任何东西（**取消要在框出现 300 ms 之后**：craft-dialogs 把更快的空回答当成 portal 没能显示、重问一次，这是上游的做法）；另存为换类型，文件是那个类型；
+没有名字的新文档保存时问放哪；页面断开后（`detach()`，portal 离开总线）与程序启动时 `DBUS_SESSION_BUS_ADDRESS` 指向不存在的套接字（没有总线）两种情形，下一次“打开”由程序自己的选择框回答
+（带一行说明系统的框开不出来），在那个框里键入路径回车能打开文件。从按键到框画出来（步骤每 0.1 秒左右截一次窗口的图找它，数里含这个间隔；本机 Chromium，步骤共跑了 7 遍的范围）：
+
+| 情形 | WordCraft | GridCraft | 怎么来的 |
+| --- | ---: | ---: | --- |
+| 页面断开（`detach()`），portal 不占名字 | 0.95–1.30 秒 | 0.75–0.96 秒 | `ServiceUnknown`；rfd 的 zenity 回退（补丁让它立即失败）后，craft-dialogs 对 300 ms 内的空回答重问一次、再答 `Unavailable`（读源码） |
+| 页面接着、没有桌面也没有处理函数 | 0.51–1.10 秒 | 0.43–0.50 秒 | portal 立即答 2，同上 |
+| 没有总线（地址指向不存在的套接字） | 0.53–0.92 秒 | 0.42–0.61 秒 | 连不上，同上 |
+| 嵌入方的处理函数一直不答 | 不退回 | 不退回 | 设计如此（没有时限替用户取消）：程序一直等，窗口照常收键、改文档；处理函数取消登记，那个请求答 2，程序当取消 |
+| 用户取消（Esc、按钮） | 立即 | 立即 | 响应码 1，不退回；要在框出现 300 ms 之后 |
+
 
 
 ## 第三方 crate

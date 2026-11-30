@@ -1,6 +1,6 @@
 # 盒里的会话总线与文件选择 portal：程序回到上游路径的探路（调研）
 
-> 状态：调研与原型（2026-11-29），没有改产品代码，产品设计待项目所有者拍板。原型在
+> 状态：调研与原型（2026-11-29）；第 7 节的 ①、②a、②b 与 ③（11-30）已做，现状以 [display.md](display.md)“会话总线与 portal”、[desktop.md](desktop.md)“选择框”为准。原型在
 > [prototypes/portal-chooser/](../prototypes/portal-chooser/README.md)。实测三处：本机（4 核的云端容器，Ubuntu 24.04，系统的
 > libdbus 1.14.10、GLib 的 `gdbus`、systemd 的 `busctl`）、工作站的容器（`h5box-toolchain-rust:sc1` 里原生编，libdbus 取 Ubuntu 的
 > `libdbus-1-3_1.14.10-4ubuntu4.1` 解包、不安装）、盒里（同一镜像编成 WALI，本机的 Node 宿主跑，总线用盒里的 Node.js 运行时）。
@@ -219,12 +219,21 @@ S: (o) 路径；…  S: Response [0, {uris:<as>[…], current_filter:<(sa(us))>[
 2. ~~**②b 接页面**~~ **已做**（11-29，[desktop.md](desktop.md)“选择框”里“盒里程序经 portal 来的”）：没有嵌入方的处理函数时外壳的选择框答，
    发起窗口是属主，同窗口至多一个、全局至多 8 个；`fileAnswer` 留在 `FRAME_DISPLAY_OPS` 给嵌入方的处理函数。原来的验收：Chromium 一个步骤文件，盒里程序要
    打开、外壳出选择框、键盘选中确认、程序拿到路径；`detach()` 时在等的保存退回程序自己的选择框。
-3. **③ 程序回到上游路径**：
-   - 工具链：`static-dl.sh` 加 `dbus` 一项、C 工具链加 `build-dbus.sh`（libdbus 1.14.10 只编客户库，原型的 `build-box.sh` 做法）；
-     rfd 与 zbus 执行器那几个 crate 走 `patch-wasm-linux.sh`。
-   - WordCraft：`wordcraft-craft-dialogs.patch` 删到只剩（或不剩）条件，带 libdbus；验收：盒里桌面上打开、保存、另存为类型、取消、
-     页面断开五种情形，与现有 `99-display-wordcraft.mjs` 一起跑。
-   - GridCraft：`gridcraft-desktop-services.patch` 还回 rfd 的选择框（消息框仍需 zenity 或保留补丁），主题轮询等 Settings。
+3. ~~**③ 程序回到上游路径**~~ **已做**（11-30，候选包 `apps-sc1j-chooser.tgz`，随下一个版本；程序一侧的做法在 [toolchain-rust.md](toolchain-rust.md)“ArtCraft 应用”，
+   libdbus 在 [toolchain.md](toolchain.md)“libdbus”，换了哪些文件在 [third-party-programs.md](third-party-programs.md)）。与上面计划不同的地方：
+   - **工具链**：libdbus 由 `tools/toolchain/build-dbus.sh` 编（1.14.10，只编客户库），`static-dl.sh` 的 `dbus` 项回答 rfd 的 `dlopen`；它用的 `fork`、`execv`、`execvp`
+     （`unixexec:` 传输与读辅助程序输出的函数，配置项关不掉）用 `dbus-no-spawn.c` 的三个失败桩。rfd 与 zbus 执行器那几个 crate 的 `wasm` 条件
+     不走 `patch-wasm-linux.sh`（那是给单个工程的），而是并进 `build-craft.sh` 的 `CRAFT_CFG_CRATES`（`patch-craft-platform.sh`，同一种改法）。
+   - **起子进程的路堵了四处**，程序仍不导入 `SYS_fork`、不过 Asyncify：libdbus 三个桩（上）；`rfd-0.17-no-zenity.patch`（zenity 的 `run` 直接失败）；
+     `zbus-5.19-no-spawn.patch`——这条是第一次链出来才发现的：zbus 为 `unixexec:`、`ibus:` 地址带着 async-process，`Transport::connect` →
+     `async_process::Child::new` → `posix_spawnp`／`fork`，第一次的 WordCraft 与 GridCraft 都因此导入 `SYS_fork`（binaryen 的 `--print-call-graph` 反查到的）；
+     craft-dialogs 的探测（`ldconfig -p` 是个进程）在盒里关掉。
+   - **WordCraft**：`wordcraft-craft-dialogs.patch` 从 148 行删到 40 行：只剩两处——消息框（rfd 在 Linux 上只走 zenity）答 `Unavailable`，由程序自己的框接；探测不跑。
+     不再有“原生后端一律不可用”的桩，`FileService` 的原生路径照上游走。桌面条目不再设 `WORDCRAFT_FILE_DIALOG=builtin`（环境变量还认，测试里用它）。
+   - **GridCraft**：`gridcraft-file-chooser.patch` 里的请求原来都带 `fallback(true)`（只用内置的），改成只有 `GRIDCRAFT_FILE_DIALOG=builtin` 时才带：先问系统的框（portal），
+     框开不出来（`Unavailable`）才画内置的；没有照原来还给 rfd 的直接调用（那条会在界面线程里阻塞，不适合盒里）。条目不再设这个变量。
+   - **没做的**：Settings（主题轮询）、消息框走 portal（portal 没有消息框）、zenity 的小命令。
+
 
 ## 8. 风险
 
@@ -244,9 +253,11 @@ S: (o) 路径；…  S: Response [0, {uris:<as>[…], current_filter:<(sa(us))>[
 | 本机（真实 Linux，原生） | 八个命令全对（见 README）；没有 portal、portal 答 2、没有总线、portal 不答（25 s／5 s／不停）四种情形如第 1 节；`dbus-send`、`gdbus introspect`、`busctl get-property` 都拿到结果 |
 | 工作站的容器（原生，`h5box-toolchain-rust:sc1`，Ubuntu 的 libdbus 解包） | 八个命令与本机逐条相同；没有 portal、portal 答 2 两种情形相同 |
 | 盒里（WALI，sc1 编，Node 宿主，总线在盒里的 Node.js 运行时） | 八个命令全对（rfd 的每个 4xx ms，答案自己等 400 ms；zbus 见第 2 节）；没有 portal 13–44 ms、portal 答 2 6–18 ms 得 `None`；只设 `XDG_RUNTIME_DIR` 能找到总线。第一次构建 zbus 三个命令 abort，改条件后全对（第 2 节） |
+| 真程序（11-30，WordCraft、GridCraft 的 `apps-sc1j-chooser.tgz`，Chromium 158 页面，桌面外壳的选择框） | 打开、保存（没有名字的新文档）、另存为换类型（文件是那个类型）、取消（Esc、按钮）都对：选的路径就是程序打开、写的文件，框是程序窗口的模态框；页面断开后、没有桌面的页面（portal 答 2）、没有总线三种情形程序画自己的框，按键到框画出 0.42–1.30 秒（每 0.1 秒轮询一次截图），框里键入路径回车能打开；嵌入方的处理函数一直不答：程序一直等、窗口照常能用，处理函数取消登记后那一个请求当取消。工作站的 Chromium 153 与 Firefox 155 同样过（[第三方清单](third-party-programs.md)“候选包”） |
 
-- 没验证：GTK、Qt、SDL3 的整个选择流程（只读源码；GDBus 与 sd-bus 只实测了握手、Introspect 与属性）；WordCraft 本身不打补丁的构建
-  （只把它的调用序列照搬进小例子）；浏览器里的盒（只在 Node 宿主里跑）；描述符传递；`parent_window` 用 pid 找窗口（只读了代码）。
+- 没验证：GTK、Qt、SDL3 的整个选择流程（只读源码；GDBus 与 sd-bus 只实测了握手、Introspect 与属性）；描述符传递；`parent_window` 用 pid 找窗口（11-30 后两个办公程序实际走过，
+  它们发的 `parent_window` 是空串，窗口靠连接的 pid 找，选择框盖对了窗口）；libdbus 的 25 秒与 `Response` 的无限等待只在总线不答的假想下才碰到，产品的总线对每个调用都答，没有造出这种总线去量；
+  WordCraft 的消息框（portal 没有）、GridCraft 的主题轮询（要 Settings）仍照旧。已验证（11-30）：WordCraft、GridCraft 不打 craft-dialogs 的桩的构建，浏览器里的盒（Chromium 与工作站的 Firefox）。
 - 盒里 Node.js 运行时的 `import.meta.main` 是 `undefined`（真 Node 是 true）：原型的入口因此另做一个脚本 `session-bus.mjs`。
 
 ## 来源
