@@ -5,11 +5,11 @@
 
 ## 1. 现在停在哪
 
-<!-- 状态：接手后先核对这一节，再往下做（写于 12-01 06:06） -->
-- **主干 `main` 与开发分支是同一个头**（产品代码到 `5f9bdc83`，其后只有文档；12-01 06:06；`git log --format='%h %s' -3 origin/main` 核对；开发分支随会话换名，
+<!-- 状态：接手后先核对这一节，再往下做（写于 12-01 06:32） -->
+- **主干 `main` 与开发分支是同一个头**（产品代码到 `034b91a1`，其后只有文档；12-01 06:32；`git log --format='%h %s' -3 origin/main` 核对；开发分支随会话换名，
   这一个会话用 `claude/cool-maxwell-416xei`）。v0.7.0 之后、下一个版本要带的三项都合入了：`a422727c`“启动更快”（第 2 节第 1 项）、
   `d005a88d`“文档”“表格”的打开／保存框走桌面的选择框（第 2 项）、`fb83b04c`“重编程序包时一起做的”（第 3 项；`8f623ad5` 是连带查出的盒里 Node 导出密钥带出整块缓冲区的修正）。
-  12-01 用户又定了三件跟这一版（第 2 节第 5 项），其中两件进了主干：`85545e2d`“文档”导出 LaTeX 的头一行、`5f9bdc83` 盒里 Node 的 WebCrypto 做“甲”；键盘交接那一件还在做。
+  12-01 用户又定了三件跟这一版（第 2 节第 5 项），都进了主干：`85545e2d`“文档”导出 LaTeX 的头一行、`5f9bdc83` 盒里 Node 的 WebCrypto 做“甲”、`034b91a1` frame 模式键盘交接的根治。
   **程序包现在是 `w10/apps-sc2b.tgz`**（与 v0.7.0 的 `apps-sc1j.tgz` 差 12 个文件，`third-party-programs.md`“候选包”）：仓库里终端、Python、盒里 Node 的密码学与两个办公程序的测试要配它；
   工作站回归与预览站默认的包 12-01 06:05 换成了它（改前的脚本是 `regress.sh.bak-sc2a`、`preview.sh.bak-sc2a`），不必再带 `H5BOX_APPS`；本机的 `demo/apps` 也要是这个包的。
   环境的停止检查要求未推的提交都推上去，所以没过门槛的提交也会先在开发分支上，`main` 只快进到过了门槛的那个提交。
@@ -32,10 +32,11 @@
   WebKit 记录道查出并改掉两处产品的问题（预载标记、重复导入），另有时钟被拨与进程起不来两类与树无关的（`docs/testing.md` 偶发清单 12-01 的四条）。
   `533b3168`（重编程序包那一批与两处小修，程序包 `apps-sc1j-tc.tgz`）一轮全过。`d005a88d`（办公程序走桌面的选择框，程序包 `apps-sc2a.tgz`）跑的是**整套**，
   六道拦截道第一遍全过。`5f9bdc83`（WebCrypto 甲与 LaTeX 头一行，程序包 `apps-sc2b.tgz`）也是整套，六道拦截道第一遍全过（门槛表末行）。
-  **定版的树还没有**：键盘交接那一批进主干后，在定版的树上再跑一遍整套，`tools/release/` 的 `NODE_COMMIT`／`NODE_SHA256` 跟着重钉（现在钉的还是 `d005a88` 那一轮的）。
+  `034b91a1`（键盘交接的根治）同样是整套、六道拦截道第一遍全过（门槛表末行）：**这一轮是下一个版本定版候选的整套回归**，其后只加文档与 `tools/release/` 的话不必重跑。
+  它用的 `node.jsexe` 是回归缓存里与 `5f9bdc83` 那一轮同一个键的那一份（sha256 `21d276cd…dd9edd`）；`tools/release/` 的 `NODE_COMMIT`／`NODE_SHA256` 要钉到它（发版准备的增量那一批在做，第 2 节）。
 - **演示站**：线上跑的是主干头 `c7ad9bd3` 的构建（12-01 04:55 换的，用户说换；产品代码到 `d005a88d`，程序包 `apps-sc2a.tgz`）：预览站的自检、浏览器检查与巡览全过，
   替换停机 2 秒，替换后的验证两遍 `verify: ok`，线上的 `main.js`、`desktop.js`、`screen.js`、`display.js`、`shell.js` 与三个 Worker 脚本同本机按主干头构建的逐字节相同。
-  之后进主干的（WebCrypto 甲、LaTeX 头一行，以及还在做的键盘交接）线上还没有，定版后再换，换站先问用户。预览站 current＝`site-c7ad9bd`、previous＝`site-edc9f48`；回退位 `demo-src-prev` 是 `edc9f48`
+  之后进主干的（WebCrypto 甲、LaTeX 头一行、键盘交接的根治）线上还没有，换站先问用户（12-01 06:32 问了，等答复）。预览站 current＝`site-c7ad9bd`、previous＝`site-edc9f48`；回退位 `demo-src-prev` 是 `edc9f48`
   的构建；`demo-src-v030` 任何时候都不动。`preview.sh` 默认的程序包 12-01 改成了 `apps-sc2a.tgz`（改前的一份是 `preview.sh.bak-sc1j`）。
 - **授权**：工作站的 ssh 授权是按会话给的，接手的会话要请用户重新授权（经用户配的 SSH 连接器申请：给用户授权页的链接，
   批了才能用，一次一天；到期时间记在 `AGENTS.md`“项目记忆”的环境一条）；用户的 Windows 主机（发版用）每次单独授权。
@@ -67,9 +68,9 @@
      AES-KW、TurboSHAKE／KT。乙、丙不做，`process.versions.openssl` 不改。
    - **“文档”导出 LaTeX 的头一行换掉上游的名字与网址**（做完，同时合入，`85545e2d`）：换成 `% Written by Documents (based on the open-source project WordCraft).`
      （字是主会话拟的，已报给用户）；重编了 `wordcraft.wasm` 与 `wordcraft-cli.wasm`。
-   - **frame 模式键盘交接剩下的一种漏键根治**（子代理在做，没交活；`docs/status.md`“启动、任务栏与键盘的已知限制”）：先复现，再让两边按用户操作的先后判定，协议可以改，分不清时偏向嵌入页。
-     任务书的要点：公开接口不改；不靠加长等待来修；`display.js`、`desktop.js` 的体积上限不破；Firefox、WebKit 在工作站过门槛。
-   前两批的程序文件并成了 `w10/apps-sc2b.tgz`（并包脚本在工作站 `w53-pack/pack2.sh`），回归与预览站默认的包已换，整套过了（第 1 节）。余下的收尾：键盘交接那一批进主干；
+   - **frame 模式键盘交接剩下的一种漏键根治**（做完，12-01 06:32 合入主干 `034b91a1`；`docs/desktop.md`“键盘交接”与“测试与数字”，`docs/status.md`“启动、任务栏与键盘的已知限制”写了还剩的情形）：
+     嵌入页的 `keyboard` 消息带时钟读数与手势的时刻，屏幕与自己最近一次按下的时间戳比；公开接口没改，旧版本的嵌入页退回原来的判定。
+   前两批的程序文件并成了 `w10/apps-sc2b.tgz`（并包脚本在工作站 `w53-pack/pack2.sh`），回归与预览站默认的包已换，整套过了（第 1 节）。余下的收尾：
    `tools/release/` 补行（原生库的 `pin` 行与构建记录、`cargo wordcraft`／`wordcraft-cli` 指到 `85545e2`、`PATCHES_COMMIT` 指到 `5f9bdc8`、三个模板里“命令行版没有换进包”的话对 WordCraft 不再成立，
    子代理交活时列过清单）；定版的树上重跑整套并重钉 `NODE_COMMIT`／`NODE_SHA256`；照 `w53-r-release/` 的做法再预演一遍（输入里要补新提交的 `toolchain-*`、`h5box-*` 归档与命令行版新的 crate 清单）；演示站再换（先问）。
 
@@ -187,7 +188,7 @@
   （`8df58a8` 一批）。`99-desktop-page`“没取到的文件叫得出名字”一步 12-01 随“启动更快”改好了（WebKit 里第一次通过）。
   还败、没查到根因的（`docs/testing.md` 偶发清单）：`99-display-shell-tasks` 页面一步（平常败在进程数到不了 40，约一半的情形等满 300 秒：
   WebKit 里一次起 40 个进程，起来 9 个之后内核不再应答，主干与候选一样，值得单独查）、`89-display-portal` frame 的会话总线一步；帮手修好后才走得到的两条：`99-display-webwin`
-  frame“屏幕的文档晚到”一步（没查）、`99-display-shell-notepad` frame 一步（查清：WebKit 里记事本按 Tab，`execCommand('insertText')`
+  frame“屏幕的文档晚到”一步（12-01 随键盘交接的根治 `034b91a1` 第一次通过）、`99-display-shell-notepad` frame 一步（查清：WebKit 里记事本按 Tab，`execCommand('insertText')`
   自己加内联样式，被 frame 的 CSP 记一条违规，制表符照常进文本；产品没改，要不要在 WebKit 里换写法或让步骤认这一条，没定）。
   见过一次：`73-ffmpeg-webcodecs` 从 VP9 一步起各步超 300 秒（单跑都过）。工作站的时钟被拨时 WebKit 里量时间的步骤会读到 3–4 秒
   （`50-signal-poll`、`45-python` 各见一次；`architecture.md` 缺口 16 里还在的那一条）。
