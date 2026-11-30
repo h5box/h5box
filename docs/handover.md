@@ -33,7 +33,7 @@
 - 发不发 v0.7.1、何时发（主会话的倾向：真机验过手机输入之后）。
 - frame 模式键盘交接剩下的一种漏键要不要现在根治（`docs/status.md`“启动、任务栏与键盘的已知限制”最后一条；是协议改动，主会话的倾向是先记着）。
 - 手机端要不要做：只移动选区的光标操作（空格滑动、触控板）、软键盘上没有的键（Tab、Esc、Ctrl、Alt）的附加键栏。
-- 下游的挂载配置（见上面第 4 步的那一问）。
+- 下游的挂载配置（见上面第 3 步的那一问）。
 
 ## 4. 用户定下的工作方式（长期有效，`AGENTS.md`“项目记忆”里也有）
 
@@ -53,7 +53,8 @@
   作者与提交者用主干头上那个提交的身份（自己用 git 读，不要打印到对话或文档里）；合入前数一遍：新出现的作者／提交者 0、不合格式的标题 0。
   看历史一律 `--format='%h %s'`。
 - **门槛**：`npm run --silent regress -- --plan --json --since <基线>` 出按改动的计划（发版前用 `full`），计划给什么就跑什么。
-  本机没有程序包（`demo/apps` 的真包不在容器里），带程序的测试只在工作站跑。工作站上（`~/h5box-toolchain/w11-regress/`）：
+  新容器里没有程序包（`demo/apps` 不进仓库），带程序的测试在工作站跑；本机 `demo/apps` 里放了程序包时计划也能直接在本机跑
+  （`42dcbb2` 那次小验证就是）。工作站上（`~/h5box-toolchain/w11-regress/`）：
   1. 本机 `git archive --format=tar.gz -o <绝对路径> <全哈希>` 出源码包，连同计划传到 `upload/`，两边核 sha256。
   2. `(setsid nohup ./regress.sh upload/src-w48-<h>.tar.gz <sha256> --plan-file upload/plan-<h>.json --lane <计划里的道> > logs/w48-<h>.out 2>&1 < /dev/null &)`；
      它自己经 `with-lock.mjs` 排队（≤16 线程）。等 `results/runs.txt` 出现这一轮的行；按改动约 15 分钟，整套约 20 分钟。
