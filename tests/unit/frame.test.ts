@@ -1028,6 +1028,20 @@ describe('watching the keyboard in a frame (watchKeyboard)', () => {
     kb.stop();
   });
 
+  it('an early taken met by the blur into the frame (Chromium) restores a task later, not in the blur event', () => {
+    const { kb, state, iframe, log, sent, fireBlur } = setup();
+    sent.splice(0);
+    kb.said('away', 1);
+    kb.said('taken', 1);
+    state.active = iframe;
+    fireBlur();
+    assert.deepEqual(log, [], 'not in the blur event: the keys would still go to the page');
+    mock.timers.tick(0);
+    assert.deepEqual(sent, []);
+    assert.deepEqual(log, ['focus:window', 'focus:input:true']);
+    kb.stop();
+  });
+
   it('expires an unmatched early taken so it cannot steal focus from a later user click into the frame', () => {
     let now = 1000;
     mock.method(performance, 'now', () => now);
