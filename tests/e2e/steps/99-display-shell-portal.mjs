@@ -124,6 +124,16 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     const w = await until(p, `${what} in windows()`, async () => {
       const all = (await windows(p)).filter((x) => x.kind === 'picker');
       return all.length === 1 && !p.seen.has(all[0].id) && all[0];
+    }).catch(async (err) => {
+      // What there is instead: the windows, what the clients printed, the portal's lines in the kernel log.
+      const more = await p
+        .evaluate(async () => ({
+          windows: (await window.box.display.windows()).map((x) => `${x.id} ${x.kind} ${x.title}`),
+          outs: window.outs,
+          log: await window.box.exec('dmesg | grep -i portal | tail -n 6').then((r) => r.stdout, (e) => String(e)),
+        }))
+        .catch((e) => String(e));
+      throw new Error(`${err.message}: seen ${[...p.seen]}; ${JSON.stringify(more).slice(0, 4000)}`);
     });
     p.seen.add(w.id);
     const s = await shows(p, frame, what, (x) => x.pickers.length === 1 && x.pickers[0].window === w.id && test(x.pickers[0], x));
