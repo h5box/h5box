@@ -128,6 +128,9 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     });
   const windows = (p) => p.evaluate(() => window.box.display.windows());
   const notepads = async (p) => (await windows(p)).filter((w) => w.kind === 'notepad');
+  // The notepad's title as the display has it: it comes there by the page's port, windows() by the kernel's link, and
+  // neither is ahead of the other, so a title is waited for, never read once after what the page shows.
+  const titled = (p, title) => until(p, `the notepad titled ${title}`, async () => (await notepads(p))[0].title === title);
   const call = (p, fn, ...args) => p.evaluate(([fn, args]) => window.box.display[fn](...args), [fn, args]);
   const click = (p, at, options) => clickIn(p, at.x, at.y, options);
   const dbl = (p, at) => p.mouse.dblclick(at.x, at.y);
@@ -220,7 +223,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await p.keyboard.type('X');
     await press(p, 'Tab');
     s = await shows(p, frame, 'typed, the caret where it is', (x) => x.notepads[0].text === 'one\ntwo\nX\t' && x.notepads[0].status[1] === 'Ln 3, Col 3');
-    assert.equal((await notepads(p))[0].title, '● note.txt - Notepad');
+    await titled(p, '● note.txt - Notepad');
     await press(p, 'Escape');
     await press(p, 'Tab');
     s = await shows(p, frame, 'Tab after Escape moves on', (x) => x.active !== 'textarea.np-text');
@@ -232,7 +235,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await press(p, 'Control+s');
     s = await shows(p, frame, 'saved', (x) => x.notepads[0].note === 'Saved');
     assert.deepEqual(await read(p, FILE), bytes('one\r\ntwo\r\nX\t'));
-    await until(p, 'the title without its mark', async () => (await notepads(p))[0].title === 'note.txt - Notepad');
+    await titled(p, 'note.txt - Notepad');
 
     // Changed in the box with nothing unsaved: read again.
     await write(p, FILE, 'three\n');
@@ -267,7 +270,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     s = await shows(p, frame, 'asked to reload', (x) => x.dialog);
     await click(p, answer(s, 'Reload'));
     s = await shows(p, frame, 'reloaded', (x) => !x.dialog && x.notepads[0].text === 'five\n');
-    assert.equal((await notepads(p))[0].title, 'note.txt - Notepad');
+    await titled(p, 'note.txt - Notepad');
     // Gone: saved back where it was, when asked to.
     await p.keyboard.type('W');
     await p.evaluate((f) => window.box.remove(f), FILE);
@@ -476,13 +479,28 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
   // Playwright's WebKit has no origin private file system in a context that is not persistent: getDirectory() fails.
   const NO_OPFS = 'no origin private file system in this browser context';
   const hasOpfs = (p) => p.evaluate(() => navigator.storage.getDirectory().then(() => true, () => false));
+  /**
+   * The text of file `name` in directory `dir` of the page's origin private file system, read as the box reads one
+   * (docs/local-dir.md): a snapshot the file was written past cannot be read (NotReadableError), and is taken again.
+   */
+  const onDisk = (p, dir, name) =>
+    p.evaluate(async ([dir, name]) => {
+      const file = await (await (await navigator.storage.getDirectory()).getDirectoryHandle(dir)).getFileHandle(name);
+      for (let tries = 0; ; tries++) {
+        try {
+          return await (await file.getFile()).text();
+        } catch (err) {
+          if (err.name !== 'NotReadableError' || tries === 20) throw err;
+        }
+      }
+    }, [dir, name]);
 
   /** On OPFS (in the page): saved through the storage's own writer; saved again without being asked (the stamp it gave). */
   const opfs = async (p) => {
     if (!(await hasOpfs(p))) return skip('notepad (page): saves on OPFS', NO_OPFS);
     const dir = `notepad-${Math.random().toString(36).slice(2)}`;
     await start(p, false, null, dir);
-    const disk = () => p.evaluate(async (d) => (await (await (await (await navigator.storage.getDirectory()).getDirectoryHandle(d)).getFileHandle('note.txt')).getFile()).text(), dir);
+    const disk = () => onDisk(p, dir, 'note.txt');
     let s = await shows(p, false, 'the files on the desktop', (x) => icon(x, 'note.txt'));
     await dbl(p, icon(s, 'note.txt'));
     s = await shows(p, false, 'the notepad, read', (x) => x.notepads[0]?.text === 'one\ntwo\n' && x.active === 'textarea.np-text');
@@ -495,7 +513,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await press(p, 'Control+s');
     s = await shows(p, false, 'saved again, unasked', (x) => x.notepads[0].note === 'Saved' && !x.notepads[0].bad && !x.dialog && !x.notepads[0].text.endsWith('A\n') && x.notepads[0].text.endsWith('AB'));
     assert.deepEqual([await disk(), s.dialog], ['one\r\ntwo\r\nAB', null]);
-    assert.equal((await notepads(p))[0].title, 'note.txt - Notepad');
+    await titled(p, 'note.txt - Notepad');
     await p.evaluate((d) => navigator.storage.getDirectory().then((r) => r.removeEntry(d, { recursive: true })).catch(() => {}), dir);
   };
 
@@ -517,7 +535,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await seed(p, 'one\n');
     await start(p, false, null, null, { dir });
     const FILE = '/root/Desktop/f.txt';
-    const disk = () => p.evaluate(async (d) => (await (await (await (await navigator.storage.getDirectory()).getDirectoryHandle(d)).getFileHandle('f.txt')).getFile()).text(), dir);
+    const disk = () => onDisk(p, dir, 'f.txt');
     let s = await shows(p, false, 'the file on the desktop', (x) => icon(x, 'f.txt'));
     await dbl(p, icon(s, 'f.txt'));
     s = await shows(p, false, 'the notepad, read', (x) => x.notepads[0]?.text === 'one\n' && x.active === 'textarea.np-text');
@@ -528,7 +546,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await press(p, 'Control+s');
     s = await shows(p, false, 'saved, unasked', (x) => x.dialog || (x.notepads[0].note === 'Saved' && !x.notepads[0].bad));
     assert.deepEqual([s.dialog, await disk()], [null, 'one\nA']);
-    await until(p, 'the mark gone', async () => (await notepads(p))[0].title === 'f.txt - Notepad');
+    await titled(p, 'f.txt - Notepad');
     await p.keyboard.type('B');
     await press(p, 'Control+s');
     s = await shows(p, false, 'saved again, unasked', (x) => x.dialog || (x.notepads[0].note === 'Saved' && x.notepads[0].text === 'one\nAB'));

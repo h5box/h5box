@@ -269,6 +269,13 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await start(p, frame);
     if (!reachable(p, frame)) return skip(`file chooser (${label}): over the notepad`, UNREACHABLE);
     const np = await notepad(p, frame);
+    // The notepad's window once the display has that title of it: the title comes there by the page's port, windows() by
+    // the kernel's link, and neither is ahead of the other (Firefox, loaded: the old title read right after the new text showed).
+    const titled = (title) =>
+      until(p, `the notepad titled ${title}`, async () => {
+        const w = (await windows(p)).find((x) => x.id === np);
+        return w.title === title && w;
+      });
     await call(p, 'update', np, { x: 100, y: 40, width: 900, height: 600 });
     let s = await shows(p, frame, 'the notepad with its new buttons', (x) => x.notepads[0].buttons.length === 5);
     assert.deepEqual(s.notepads[0].buttons.map((b) => b.text), ['Open…', 'Save', 'Save As…', 'Word wrap', 'Find']);
@@ -317,8 +324,8 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     s = await shows(p, frame, 'b.md chosen, named', (x) => x.pickers[0].name === 'b.md' && !x.pickers[0].accept.disabled);
     await click(p, s.pickers[0].accept);
     s = await shows(p, frame, 'its text shown, the chooser gone', (x) => !x.pickers.length && x.notepads[0].text === 'B\n');
-    let pad = (await windows(p)).find((x) => x.id === np);
-    assert.deepEqual([pad.title, pad.path, pad.focused, s.notepads[0].inert, s.shields], ['b.md - Notepad', '/root/Documents/sub/b.md', true, false, 0]);
+    let pad = await titled('b.md - Notepad');
+    assert.deepEqual([pad.path, pad.focused, s.notepads[0].inert, s.shields], ['/root/Documents/sub/b.md', true, false, 0]);
     await shows(p, frame, 'the keyboard back in its text', (x) => x.active === 'textarea.np-text');
 
     // Save As…: the name chosen up to its extension; a new one typed over it; this window on that file from then on.
@@ -332,15 +339,15 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     await press(p, 'Enter');
     s = await shows(p, frame, 'saved as copy.md', (x) => !x.pickers.length && x.notepads[0].note === 'Saved');
     assert.equal(await read(p, '/root/Documents/sub/copy.md'), 'ZB\n');
-    pad = (await windows(p)).find((x) => x.id === np);
-    assert.deepEqual([pad.title, pad.path], ['copy.md - Notepad', '/root/Documents/sub/copy.md']);
+    pad = await titled('copy.md - Notepad');
+    assert.equal(pad.path, '/root/Documents/sub/copy.md');
     // A name with no extension: the text filter's first (.txt).
     await press(p, 'Control+Shift+s');
     s = await shows(p, frame, 'the chooser to save again', (x) => x.pickers[0]?.name === 'copy.md' && x.active === 'input.' && x.pickers[0].address.length);
     await press(p, 'Control+a');
     await p.keyboard.type('plain');
     await press(p, 'Enter');
-    await until(p, 'on plain.txt', async () => (await windows(p)).find((x) => x.id === np).title === 'plain.txt - Notepad');
+    await titled('plain.txt - Notepad');
     s = await shows(p, frame, 'saved as plain.txt', (x) => !x.pickers.length && x.notepads[0].note === 'Saved');
     assert.equal(await read(p, '/root/Documents/sub/plain.txt'), 'ZB\n');
     // One that is there: asked first; Replace.
@@ -353,7 +360,7 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
     assert.match(s.dialog, /“b\.md” already exists\. Do you want to replace it\?/);
     if (!frame) await shot(p, 'en-replace');
     await click(p, answer(s, 'Replace'));
-    await until(p, 'on b.md again', async () => (await windows(p)).find((x) => x.id === np).title === 'b.md - Notepad');
+    await titled('b.md - Notepad');
     s = await shows(p, frame, 'replaced', (x) => !x.pickers.length && x.notepads[0].note === 'Saved');
     assert.equal(await read(p, '/root/Documents/sub/b.md'), 'ZB\n');
 
