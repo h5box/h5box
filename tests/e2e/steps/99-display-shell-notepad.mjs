@@ -480,17 +480,21 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
   const NO_OPFS = 'no origin private file system in this browser context';
   const hasOpfs = (p) => p.evaluate(() => navigator.storage.getDirectory().then(() => true, () => false));
   /**
-   * The text of file `name` in directory `dir` of the page's origin private file system, read as the box reads one
-   * (docs/local-dir.md): a snapshot the file was written past cannot be read (NotReadableError), and is taken again.
+   * The text of file `name` in directory `dir` of the page's origin private file system, while the box may be saving
+   * it. A save replaces the file whole (createWritable()), and the read of a snapshot fails if the file was replaced
+   * since it was taken (NotReadableError) or is being replaced right then (NotFoundError; Chromium, 1 read in 100 of
+   * a file written over and over): the snapshot is taken again, as the box does (docs/local-dir.md). A file that is
+   * not there fails at its handle or its snapshot, not here.
    */
   const onDisk = (p, dir, name) =>
     p.evaluate(async ([dir, name]) => {
       const file = await (await (await navigator.storage.getDirectory()).getDirectoryHandle(dir)).getFileHandle(name);
       for (let tries = 0; ; tries++) {
+        const snapshot = await file.getFile();
         try {
-          return await (await file.getFile()).text();
+          return await snapshot.text();
         } catch (err) {
-          if (err.name !== 'NotReadableError' || tries === 20) throw err;
+          if ((err.name !== 'NotReadableError' && err.name !== 'NotFoundError') || tries === 50) throw err;
         }
       }
     }, [dir, name]);
