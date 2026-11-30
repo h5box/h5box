@@ -14,6 +14,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { linkCachedImage } from '../../integration/image-cache.ts';
 import { DBUS_CLIENT_PY } from '../../integration/session-bus-cases.ts';
+import { PORTAL_LIMITS } from '../../../src/display/portal.ts';
 import { serveEmbedders } from '../embedders.mjs';
 import { clickIn } from '../frame-focus.mjs';
 import { look, setup } from './99-display-shell-picker.mjs';
@@ -83,9 +84,31 @@ export default async function ({ page, step: run, skip, assert, root, browserNam
    * Client `id` asking (`args` of DBUS_CLIENT_PY's request): alone, or (`owner`) under a wlwin of its own, the window
    * it asks over; `twice`: two clients under the one wlwin. Its output is window.outs[id].
    */
+  /**
+   * The portal's bucket of choosers (PORTAL_LIMITS) as this page's requests have left it, by this step's own count (every
+   * request counted, one that gets no chooser too): the next one waits until a chooser is in it, as a person's requests
+   * find one. On a quick machine the tenth request of a page comes within its first second otherwise, and is answered
+   * 2 ("file choosers were opened too often").
+   */
+  const paced = async (p) => {
+    const b = (p.bucket ??= { tokens: PORTAL_LIMITS.choosers, at: performance.now() });
+    const fill = () => {
+      const now = performance.now();
+      b.tokens = Math.min(PORTAL_LIMITS.choosers, b.tokens + (now - b.at) / PORTAL_LIMITS.chooserMs);
+      b.at = now;
+    };
+    fill();
+    if (b.tokens < 1) {
+      await p.waitForTimeout(Math.ceil((1 - b.tokens) * PORTAL_LIMITS.chooserMs) + 50);
+      fill();
+    }
+    b.tokens--;
+  };
   const client = async (p, id, args, { owner = false, twice = false, program = null } = {}) => {
     // The chooser of the step before gone first: the one that comes is this request's.
     await none(p, p.frameMode, `no chooser before ${id}`);
+    // Not a program that asks as fast as it can (the churn): the bucket is what stops that one.
+    if (!program) for (let i = twice ? 2 : 1; i; i--) await paced(p);
     await p.evaluate(
       ([id, args, owner, twice, program]) => {
         const q = (s) => `'${s.replace(/'/g, `'\\''`)}'`;
