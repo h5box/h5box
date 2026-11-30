@@ -809,9 +809,11 @@ WordCraft 另多打一条翻译补丁 `wordcraft-i18n-start-screen.patch`（首�
   （`components.tsv` 加了 `up dbus dbus-1.14.10.tar.xz COPYING`，`THIRD-PARTY.md.in` 的“文件”“组件”两张表加了行；程序包自己不放许可文件，这一点同原来），NOTICE 写明所取的是哪一种。
   它的 `fork`、`execv`、`execvp`（`dbus-sysdeps-unix.c` 的 `unixexec:` 与读辅助程序输出的两处，配置项关不掉）编成 `h5box_dbus_*` 三个失败桩（`tools/toolchain/dbus-no-spawn.c`，Apache-2.0 OR MIT）；
   `--disable-x11-autolaunch` 去掉 `dbus-launch`。归档里没有对这几个与 `posix_spawn`、`system`、`popen` 的未定义引用（`build-dbus.sh` 末尾查）。源码包要进 `RELEASE_INPUTS` 的 `dl/`。
-- 上游名字的残留（`handover.md` 第 9 节“三处”，逐条查过：先在上游源码里找出处，再用 `grep -a -o` 数新旧四个程序：`ArtCraft` 在 WordCraft 7 → 6 处、GridCraft 6 → 5 处，`"name": "ArtCraft"` 各 1 → 0；`getartcraft` 只在 WordCraft 里 1 处，没变）：
+- 上游名字的残留（`handover.md` 第 9 节“三处”，逐条查过：先在上游源码里找出处，再用 `grep -a -o` 数新旧四个程序：`ArtCraft` 在 WordCraft 7 → 6 处、GridCraft 6 → 5 处，`"name": "ArtCraft"` 各 1 → 0；`getartcraft` 只在 WordCraft 里 1 处，没变；第 2 条换掉之后 0 处）：
   1. 默认主题在主题列表里叫“ArtCraft”（`craft-theme` 的 `themes/artcraft.json`）：**已去掉**，`craft-theme-default-name.patch` 改成“Default”（id `craft.artcraft` 不变，存下的选择认 id）；上游的商标条件（`docs/brand/LICENSE-brand.txt`）要求改版不以 ArtCraft 称呼。
-  2. `craft-latex` 导出 LaTeX 时写进文件头的 `% Written by WordCraft (https://getartcraft.com/apps/wordcraft).`（只在两个 WordCraft 程序里）：**不动**——写进用户文档的内容，不是许可或署名原文；要不要换成别的字由项目所有者定。
+  2. `craft-latex` 导出 LaTeX 时写进文件头的 `% Written by WordCraft (https://getartcraft.com/apps/wordcraft).`（只在两个 WordCraft 程序里）：**已换**，12-01 项目所有者定，
+     `craft-latex-written-by.patch` 改成 `% Written by Documents (based on the open-source project WordCraft).`（不带网址；中文界面下也是这句：它是写进 LaTeX 源文件的注释，上游本来就是固定的英文）。
+     换成这一句后两个 WordCraft 程序里 `getartcraft` 都是 0 处（候选包 `apps-sc2a-latex.tgz`，见下）；GridCraft 不带 LaTeX 导出，不涉及。
   3. “ArtCraft Launcher”只出现在 Nightly 渠道的几句话里（`build_flavor.rs`、`updates_ui.rs`、`main.rs` 与 `profile_root.rs` 的 Windows 路径名）：盒里的构建没有 Nightly 渠道的入口，这些是上游自己的功能代码，**不动**。
   还在的：三处版权行 “ArtCraft Team and the WordCraft/GridCraft contributors”（上游署名原文）、“关于”里“许可”页的上游 NOTICE 原文（含 “The ArtCraft name, wordmark and logos in docs/brand/ are trademarks…”）、
   源码与语言包的 `storytold/…` 网址（“关于”的源码链接、语言包下载地址、字体归属说明）。
@@ -819,6 +821,36 @@ WordCraft 另多打一条翻译补丁 `wordcraft-i18n-start-screen.patch`（首�
   不是软件许可：只许在 WordCraft 官方构建里表明出自 ArtCraft 团队，改版必须去掉这些标记、不得叫 ArtCraft，可以用纯文字说明“基于 WordCraft”。核对结果：标记文件不参与编译（源码里只有 `xtask` 引用 `docs/brand/`），
   产物里没有它们（`check-upstream-icons.py` 核图标，“关于”首屏用纯文字说明基于的开源项目）；所以**程序包不带它**；它在上游源码归档里（发版附的 `upstream/wordcraft`、`upstream/gridcraft` 的归档本来就含整棵树）。仍然要项目所有者看的一点：
   “许可”页逐字带着 NOTICE 里那句指向 `docs/brand/LICENSE-brand.txt` 的话，而盒里看不到那个路径（要不要把它也放进 `LICENSES/wordcraft/` 随附件发，由所有者定；做法是 `components.tsv` 里两个 `git-src` 行的许可文件列加 `docs/brand/LICENSE-brand.txt`，没改）。
+
+### 候选包 `apps-sc2a-latex.tgz`：“文档”导出 LaTeX 的头一行换成本构建的名字（候选包，随下一个版本）
+
+工作站的 `w10/apps-sc2a-latex.tgz` = `apps-sc2a.tgz` 只换下表 2 个文件，144 个文件里别的 142 个逐字节相同（176,409,907 字节，比 `apps-sc2a.tgz` 的 176,301,627 多 108,280；
+sha256 `7872f1016a695394886a33e59a872113b5da3bd355cd60fa3e9b3a19b6624278`；`.files.txt` 与 `.sha256` 在旁边）。打法同前：先在 `w54-f-latex/pkg/` 用
+`tar --sort=name --format=gnu --owner=admin:1000 --group=admin:115 --mtime=@0 … | gzip -n` 重打 `apps-sc2a.tgz`，逐字节复现（sha256 `c2e739f0…208a8b5a`），再换文件重打；次序、属主、权限与时间同底包。
+
+| 换下的文件 | 字节（之前 → 之后） | sha256（之前 → 之后） |
+| --- | ---: | --- |
+| `wordcraft.wasm` | 59,874,884 → 59,874,884 | `b2259e1e…` → `2ab68671e5dca081d828bbef8f498d6d7001577cef0db94fa8129d5d416bec20` |
+| `wordcraft-cli.wasm` | 27,705,366 → 28,033,625 | `7432202f…` → `faddcfd33b07cb2e280a3ef955f1d838391c905407fa8f7ba4e10eadb15341a5` |
+
+- **补丁**：`tools/toolchain/rust/patches/craft-latex-written-by.patch`（`craft-latex-0.1.0` 的 `src/export.rs` 一行），接在 `wordcraft.env` 的 `CRAFT_VENDOR_PATCHES`。出处与读处是在钉住的提交
+  （craft-libs `b436ae99`，WordCraft `77a530b1`）的源码里查的：`craft-latex` 里这行字只有这一处，导入端不认它（当普通注释），别的 crate 不引用同一个字符串。
+  上游有一条单元测试（`crates/formats/src/tests.rs` 里 `tex.starts_with("% Written by WordCraft")`）断言旧的头一行，没有改：盒里的构建不跑上游的测试，照这些补丁重编后跑上游的 `cargo test` 会败这一条。
+- **编法**：`h5box-toolchain-rust:sc1`，工作站 `w54-f-latex/`，`rust/build-craft.sh rust/craft/wordcraft.env`（16 个任务、0–15 号核，经 `with-lock.mjs` 排队），取自本批改动的工作区（当时没有提交号，
+  发版时 `components.tsv` 的 `cargo wordcraft`、`cargo wordcraft-cli` 两行与 `stage.sh` 的 `PATCHES_COMMIT` 要指到含这条补丁的提交）。静态库前缀用同一树的 `build-wayland.sh`、`build-gles.sh` 重出
+  （17 秒与 14 秒），与 `w52-b-chooser/ws/wayland-root` 的 124 个文件逐字节相同（`cmp`）。取源码到链完约 9 分钟；`prepare-wasm.mjs` 不加 `-O`：桌面版 18 秒（79,734,262 → 59,874,884）、命令行版 7 秒
+  （34,272,796 → 28,033,625），**不过 Asyncify**。
+- **与上一份相差多少**：桌面版链接产物与预处理后都与上一份**字节数相同**（79,734,262；59,874,884），内容只差一处：字符串长 4 字节（64 → 68，不含换行），其后的数据地址整体后移 4 字节，
+  代码里引用这些地址的常量随之变（`cmp` 约 160 万字节不同，起于第 244,023 字节；新旧的串都在同一偏移 48,455,927）；（推断）总长不变是数据段末尾的对齐空位吃掉了这 4 字节。
+  命令行版比包里的（更早的提交 c65221e 编的）大 328,259 字节：比 `w52-b-chooser` 那次预处理后的 28,033,402 多 223（链接产物多 269；同一个数字也是上一批“旧前缀”与“新前缀”桌面版的差，
+  （推断）那份命令行版是在旧前缀时链的，这次用的是重出的前缀）。
+- **导入表**（`WebAssembly.Module.imports`）：预处理后桌面版 173、命令行版 166，与包里现有的两份相同；进程类只有 `wali.SYS_execve`、`wali.SYS_wait4`，没有 `SYS_fork`；没有 Asyncify 导出。
+- **crate 清单**：`crates.txt` 与 `w52-b-chooser/out/wordcraft/crates.txt` 排序后逐行相同，**没有变**（`craft-latex` 1 行，版本与许可不变）；补丁只改源码里的一个字符串，没有新依赖。
+- **GridCraft 不重编**：核实两处——钉住的提交（`296a4bf9`）的 `Cargo.lock`（49 个 `craft-*` 包）里 `craft-latex` 0 个；包里的 `gridcraft.wasm`、`gridcraft-cli.wasm` 里 `grep -a -c` 旧头一行与 `getartcraft.com/apps/wordcraft` 都是 0
+  （两个 WordCraft 程序旧的各 1，新的 `getartcraft` 0）。
+- 工作站回归（`regress.sh`，`H5BOX_APPS` 指候选包，Chromium 153 与 Firefox 155；结果 `w11-regress/results/f-latex-1201-050455/`）：集成 `wordcraft.test.ts` 2 过 0 败（新断言：导出的 LaTeX 第一行就是新句、没有 `getartcraft`，
+  对着旧程序在本机败、对着新的命令行版本机与工作站都过）；`99-display-wordcraft.mjs`、`99-display-window-fit.mjs`、`99-display-shell-portal.mjs`、`99-display-shell-picker.mjs`、`89-display-portal.mjs`：
+  Chromium 22 过 0 败（34 跳过：未给 `H5BOX_PORTAL_DEMO`）、Firefox 21 过 0 败（39 跳过：同上，加 Playwright 的 Firefox 够不到跨源 iframe）。（这一轮没有 GridCraft 的步骤，所以比 sc1j-chooser 那轮的 25／24 少。）
 
 ## 出附件：`tools/release/`
 

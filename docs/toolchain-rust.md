@@ -625,6 +625,8 @@ WordCraft 1 分 23 秒、GridCraft 34 秒；cargo 编译 WordCraft 12 分 24 秒
   重出的前缀重编后才过。换了树或库的配方后，先重出前缀、删掉各应用工作目录里的 `root/`（`build-craft.sh` 见 `root/` 在就不再复制）；cargo 不把静态库的内容当指纹，要再删掉桌面程序那个 crate 的构建目录
   （`craft-target/<应用>/release/build/<应用>/`）与它的 `.wasm`，否则 `cargo build` 十几秒就“完成”、产物与旧的逐字节相同。
 - **主题名**：`craft-theme-default-name.patch` 把默认主题的显示名“ArtCraft”改成“Default”（id 不变），见[第三方清单](third-party-programs.md)“上游名字的残留”。
+- **LaTeX 导出的头一行**：`craft-latex-written-by.patch`（只在 `wordcraft.env`，GridCraft 不依赖 `craft-latex`）把导出文件第一行的上游名字与网址换成
+  `% Written by Documents (based on the open-source project WordCraft).`；上游源码里没有别处读这行（导入端把它当普通注释），见[第三方清单](third-party-programs.md)“上游名字的残留”。
 
 首帧、空闲与内存（11-30，本机云端容器 4 核、Chromium 158、软件 GL，同一个脚本把旧程序 `apps-sc1j` 与新程序交替各跑多遍；窗口标题出现、截图有内容才算首帧，随后等 1 秒再看 4 秒的进程 CPU，线性内存取 `box.usage()`；
 两个都带 `*_FILE_DIALOG=builtin`，量的是启动本身）：

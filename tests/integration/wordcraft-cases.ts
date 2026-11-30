@@ -6,3 +6,5 @@ export const NO_WORDCRAFT_GPU = /libEGL: no GPU here.*OpenGL ES needs a browser 
 export const SOURCE_TEXT = 'A page from WordCraft.\n简体中文：书、简、线。';
 export const SOURCE_PATH = '/tmp/wordcraft.txt';
 export const DOCUMENT_PATH = '/tmp/wordcraft.docx';
+export const LATEX_PATH = '/tmp/wordcraft.tex';
+export const LATEX_HEADER = '% Written by Documents (based on the open-source project WordCraft).';

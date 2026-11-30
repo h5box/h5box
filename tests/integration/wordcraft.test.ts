@@ -4,10 +4,10 @@ import { bootH5Box } from '../../src/node/index.ts';
 import { APPS_DIR, hasApp } from './helpers.ts';
 import { cachedRootfsImage } from './image-cache.ts';
 import {
-  DOCUMENT_PATH, NO_WORDCRAFT_GPU, SOURCE_PATH, SOURCE_TEXT, WORDCRAFT, WORDCRAFT_CLI, WORDCRAFT_ENV,
+  DOCUMENT_PATH, LATEX_HEADER, LATEX_PATH, NO_WORDCRAFT_GPU, SOURCE_PATH, SOURCE_TEXT, WORDCRAFT, WORDCRAFT_CLI, WORDCRAFT_ENV,
 } from './wordcraft-cases.ts';
 
-it('wordcraft-cli converts UTF-8 text to DOCX and reads back both lines', { skip: !hasApp(WORDCRAFT_CLI) && 'demo/apps has no wordcraft-cli.wasm' }, async () => {
+it('wordcraft-cli converts UTF-8 text to DOCX and reads back both lines, and exports LaTeX naming Documents', { skip: !hasApp(WORDCRAFT_CLI) && 'demo/apps has no wordcraft-cli.wasm' }, async () => {
   const { box } = bootH5Box();
   try {
     await box.mountImage(await cachedRootfsImage({ label: WORDCRAFT_CLI, appsDir: APPS_DIR, programs: [WORDCRAFT_CLI], fontCache: false }));
@@ -19,6 +19,11 @@ it('wordcraft-cli converts UTF-8 text to DOCX and reads back both lines', { skip
     const read = await cli('text', DOCUMENT_PATH);
     assert.equal(read.exitCode, 0, JSON.stringify(read));
     assert.equal(read.stdout.trimEnd(), SOURCE_TEXT);
+    const exported = await cli('convert', DOCUMENT_PATH, LATEX_PATH);
+    assert.equal(exported.exitCode, 0, JSON.stringify(exported));
+    const latex = new TextDecoder().decode(await box.readFile(LATEX_PATH));
+    assert.equal(latex.split('\n')[0], LATEX_HEADER);
+    assert.ok(!latex.includes('getartcraft'), latex);
   } finally {
     await box.shutdown();
   }

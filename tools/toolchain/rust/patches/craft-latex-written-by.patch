@@ -1,0 +1,14 @@
+The LaTeX export writes a first line naming the upstream product and its web address into the user's file. Name this build instead ("Documents", its name in the English UI) and say what it is based on, without the address. Nothing reads the line back: the importer treats it as any other comment.
+
+diff -ruN a/src/export.rs b/src/export.rs
+--- a/src/export.rs
++++ b/src/export.rs
+@@ -25,7 +25,7 @@
+ 
+     let meta = &flow.meta;
+     let mut o = String::new();
+-    o.push_str("% Written by WordCraft (https://getartcraft.com/apps/wordcraft).\n");
++    o.push_str("% Written by Documents (based on the open-source project WordCraft).\n");
+     o.push_str("\\documentclass{article}\n");
+     o.push_str("\\usepackage[T1]{fontenc}\n");
+     if w.uses.ulem {
