@@ -313,6 +313,30 @@ describe('Node.js runtime: crypto against native Node', { skip }, () => {
     assert.ok(crypto.createPublicKey({ key: Buffer.from(out.rsaSpki, 'base64'), format: 'der', type: 'spki' }).asymmetricKeyType === 'rsa');
   });
 
+  it("WebCrypto: what a key exports is an ArrayBuffer of exactly its bytes, and an RSA key's publicExponent its three", async () => {
+    // The webcrypto code takes `.buffer` of what the key handle exports: a Buffer that was a view gave the whole of what it looked into.
+    const out = await nodeJson(t, `
+      const { subtle } = globalThis.crypto;
+      (async () => {
+        const res = {};
+        // From a Buffer out of the pool, as most are.
+        const aes = await subtle.importKey('raw', Buffer.from('07'.repeat(32), 'hex'), 'AES-GCM', true, ['encrypt']);
+        res.aes = (await subtle.exportKey('raw', aes)).byteLength;
+        const ed = await subtle.generateKey('Ed25519', true, ['sign', 'verify']);
+        res.ed = (await subtle.exportKey('raw', ed.publicKey)).byteLength;
+        const ec = await subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+        res.ec = (await subtle.exportKey('raw', ec.publicKey)).byteLength;
+        res.spki = (await subtle.exportKey('spki', ec.publicKey)).byteLength;
+        const rsa = await subtle.generateKey({ name: 'RSA-PSS', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['sign', 'verify']);
+        res.e = Array.from(rsa.publicKey.algorithm.publicExponent);
+        res.eBuffer = rsa.publicKey.algorithm.publicExponent.buffer.byteLength;
+        const again = await subtle.importKey('spki', await subtle.exportKey('spki', rsa.publicKey), { name: 'RSA-PSS', hash: 'SHA-256' }, true, ['verify']);
+        res.eAgain = Array.from(new Uint8Array(again.algorithm.publicExponent.buffer));
+        console.log(JSON.stringify(res));
+      })();`);
+    assert.deepEqual(out, { aes: 32, ed: 32, ec: 65, spki: 91, e: [1, 0, 1], eBuffer: 3, eAgain: [1, 0, 1] });
+  });
+
   it('X509Certificate and the legacy certificate object read as with OpenSSL', async () => {
     const fields = ['subject', 'subjectAltName', 'issuer', 'infoAccess', 'validFrom', 'validTo', 'fingerprint', 'fingerprint256', 'fingerprint512', 'keyUsage', 'serialNumber', 'ca', 'signatureAlgorithm'] as const;
     const out = await nodeJson(t, `

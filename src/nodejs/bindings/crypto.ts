@@ -271,9 +271,11 @@ function oneShot(lib: Lib, spec: CipherSpec, encrypt: boolean, key: Uint8Array, 
 
 export function createCryptoBinding(rt: Runtime): Binding {
   const Buffer = (): AnyObject => rt.require('buffer').Buffer;
-  const toBuffer = (u: Uint8Array): Uint8Array => Buffer().from(u.buffer, u.byteOffset, u.byteLength);
+  /** A Buffer on exactly the bytes of `u`: the webcrypto code takes `.buffer` of what the handle exports. */
+  const toBuffer = (u: Uint8Array): Uint8Array =>
+    u.byteOffset === 0 && u.byteLength === u.buffer.byteLength ? Buffer().from(u.buffer) : Buffer().from(Uint8Array.prototype.slice.call(u).buffer as ArrayBuffer);
   const toArrayBuffer = (u: Uint8Array): ArrayBuffer =>
-    (u.byteOffset === 0 && u.byteLength === u.buffer.byteLength ? u.buffer : u.slice().buffer) as ArrayBuffer;
+    (u.byteOffset === 0 && u.byteLength === u.buffer.byteLength ? u.buffer : Uint8Array.prototype.slice.call(u).buffer) as ArrayBuffer;
   const output = (digest: Uint8Array, encoding?: string): string | Uint8Array =>
     encoding && encoding !== 'buffer' ? decodeBytes(digest, encodingNumber(encoding)) : toBuffer(digest);
   const aliases: Record<string, number> = Object.fromEntries(Object.keys(HASHES).map((n, i) => [n, i]));
@@ -390,7 +392,7 @@ export function createCryptoBinding(rt: Runtime): Binding {
       const k = this.key!;
       if (k.rsa) {
         out.modulusLength = k.modulusBits();
-        out.publicExponent = k.rsa.e.slice().buffer;
+        out.publicExponent = Uint8Array.from(k.rsa.e).buffer;
         if (k.pss) {
           if (k.pss.hash) out.hashAlgorithm = k.pss.hash;
           if (k.pss.mgf1) out.mgf1HashAlgorithm = k.pss.mgf1;
